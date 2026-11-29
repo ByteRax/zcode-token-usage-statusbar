@@ -720,9 +720,13 @@ def _sync_runtime_locked(runtime, verify=lambda: None):
             continue
         data = src.read_bytes()
         src_hash = hashlib.sha256(data).hexdigest()
-        planned_targets[name] = hashlib.sha256(dst.read_bytes()).hexdigest() if dst.is_file() else None
-        if dst.is_file():
-            dst_hash = hashlib.sha256(dst.read_bytes()).hexdigest()
+        # 规划阶段同一次读取所得目标摘要全程复用（原实现对每个目标文件 read_bytes 两次、
+        # sha256 算两遍）；空文件 dst_data=b"" 走 is_file 分支（is not None 判据，不落 None）。
+        # 实际写入前的独立复验（下方 writes 循环的重读比对）不受影响、不得省。
+        dst_data = dst.read_bytes() if dst.is_file() else None
+        dst_hash = hashlib.sha256(dst_data).hexdigest() if dst_data is not None else None
+        planned_targets[name] = dst_hash
+        if dst_data is not None:
             if dst_hash == src_hash:
                 hashes[name] = src_hash
                 skipped.append(name)

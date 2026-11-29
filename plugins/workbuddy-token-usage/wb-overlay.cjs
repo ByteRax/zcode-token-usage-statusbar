@@ -1357,6 +1357,33 @@ async function inject(cdp) {
   return res && res.result && res.result.value;
 }
 
+/* 稳定态探针：页面已挂载且版本一致时，每拍只发这 ~150 字节的表达式确认「还活着」，
+   不再整份传输 PAGE_SCRIPT（约 40KB/拍）。探针口径与 PAGE_SCRIPT 开头的复用守卫
+   完全一致（版本 + update 函数 + 状态条根节点在文档里）；返回 false 或抛错（导航中
+   执行上下文销毁）都按「需要全量注入」处理，由 PAGE_SCRIPT 自身的版本守卫重建。 */
+function probeExpression() {
+  return '!!(window.__zusageWB_version===\'' + PAGE_VERSION + '\''
+    + '&&typeof window.__zusageWB_update===\'function\''
+    + '&&(function(){var b=document.getElementById(\'zusage-wb-bar\');'
+    + 'return !!(b&&b.isConnected)})())';
+}
+
+async function probeMounted(cdp) {
+  try {
+    const res = await cdp.call('Runtime.evaluate', {
+      expression: probeExpression(), returnByValue: true, awaitPromise: false,
+    });
+    return res && res.result && res.result.value === true;
+  } catch (e) {
+    return false;   // 导航/上下文销毁：当拍退回全量注入自愈
+  }
+}
+
+async function ensureInjected(cdp) {
+  if (await probeMounted(cdp)) return 'exists';
+  return inject(cdp);
+}
+
 async function push(cdp, payload) {
   await cdp.call('Runtime.evaluate', {
     expression: 'window.__zusageWB_update && window.__zusageWB_update(' + JSON.stringify(payload) + ')',
@@ -1402,7 +1429,7 @@ async function main() {
         retry = 0;
         log('已连接页面：' + (target.title || target.url || ''));
       }
-      const injected = await inject(cdp);
+      const injected = await ensureInjected(cdp);
       const line = py ? await py.query() : null;
       const payload = line ? toPayload(JSON.parse(line)) : null;
       if (payload) await push(cdp, payload);

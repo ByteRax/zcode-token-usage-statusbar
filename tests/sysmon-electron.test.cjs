@@ -23,6 +23,7 @@ const EL_DEFAULT = {
   app: undefined, metrics: null, metricsGen: 0, probe: null, probeGen: 0,
   scanFs: null, ps: null, platform: null, here: null, pluginCache: null, scanTimeoutMs: null, hostDbFile: null,
   tree: null, treePending: null, treeErr: null, treeGen: 0, treeProbe: NO_TREE, rootPid: null, python: null, pythonCmd: null,
+  pythonCmdPending: null, rusageWorker: null, rusageSpawn: null,   // 2026-11-30 常驻磁盘 I/O 助手（04 分片）的新缝：随用例归零防跨用例泄漏
 };
 function elReset() { Object.assign(EL, EL_DEFAULT); relay.children.clear(); }
 elReset();   // 模块加载即归零：首个用例之前也要走「进程表取不到」替身，绝不触真实 ps
@@ -1290,3 +1291,188 @@ test("内嵌 Python 助手：请求的 flavor 与声明结构体同为 v2（静�
   assert.equal(f.stdout, "overflow\n", "不出任何数值行");
 });
 function clientCaps(c) { return c.capabilities(); }
+
+/* ---------- 2026-11-30 常驻磁盘 I/O 助手 worker（specs/app-scope-process-tree.md §3）---------- */
+/* 假 child：mode="rows" 时按 stdin 写入的 pid 行回「pid 读 写」行 + END 哨兵；mode=数字时进程以该码退出。
+ * 生命周期用例经 RC_EL.rusageSpawn 注入，绝不触真实进程；真跑用例（macOS）经透传 seam 记录真实 child。 */
+function fakeWorkerChild(mode) {
+  const child = {
+    exitCode: null, killed: false, _exit: null, _data: null, _err: null,
+    stdin: {
+      writes: [], ended: false,
+      write(s) { this.writes.push(String(s)); this.ended = false; queueMicrotask(() => child._respond(String(s))); },
+      end() { this.ended = true; },
+    },
+    stdout: { on(ev, fn) { if (ev === "data") child._data = fn; } },
+    stderr: { subs: 0, on(ev) { if (ev === "data") this.subs++; } },   // 订阅计数：排空断言用
+    on(ev, fn) { if (ev === "exit") child._exit = fn; if (ev === "error") child._err = fn; },
+    kill() { child.killed = true; if (mode !== "manual" && child._exit) { const f = child._exit; child._exit = null; f(null); } },
+    /* manual：kill 不发 exit（由用例择机 _emitExit 制造「迟到 exit」）；_respond 不应答（在途请求靠 kill 结算） */
+    _emitExit(code) { if (child._exit) { const f = child._exit; child._exit = null; f(code); } },
+    _emitData(text) { if (child._data) child._data(text); },
+    _respond(line) {
+      if (mode === "manual") return;
+      if (typeof mode === "number") { if (child._exit) { const f = child._exit; child._exit = null; f(mode); } return; }
+      const rows = line.trim().split(",").filter((x) => x).map((p) => p.trim() + " 1 2").join("\n");
+      if (child._data) child._data((rows ? rows + "\n" : "") + "END\n");
+    },
+  };
+  return child;
+}
+test("常驻助手生命周期：worker 应答后常驻；异常退出（码 3）带码结算 + 回退单次模式；退订（stopExtras）即收", async () => {
+  const sent = [];
+  EL.rusageSpawn = () => { sent.push(1); return fakeWorkerChild(3); };
+  EL.python = "missingpython-fallback";   // 退避窗内的单次模式走 rcElRun(rcPythonCmd(), …)：真实 execFile 必 ENOENT
+  try {
+    const r1 = await I.rcRusageRead("100,102");
+    assert.equal(r1.error && r1.error.code, 3, "启动期 no-libproc 退出码原样带给调用方（分类 no-helper 不变）");
+    assert.equal(sent.length, 1);
+    assert.ok(I.rcRusageWorkerAlive() === false, "退出后不在册");
+    const r2 = await I.rcRusageRead("100,102");
+    assert.equal(r2.error && r2.error.code, "ENOENT", "退避窗内回退单次模式（rcPythonCmd → rcElRun），不再起 worker");
+    assert.equal(sent.length, 1, "指数退避：本轮不重启 worker");
+    /* 正常应答形态 + 退订钩子：换一个能应答的假 child，先等退避到期前手动清退避（单测直接重置状态） */
+    EL.rusageWorker = null;
+    EL.python = null;
+    EL.rusageSpawn = () => fakeWorkerChild("rows");
+    const r3 = await I.rcRusageRead("100");
+    assert.equal(r3.error, null);
+    assert.deepEqual([...I.rcParseRusage(r3.stdout).entries()], [[100, { read: 1, write: 2 }]], "行格式与单次版一致");
+    assert.equal(I.rcRusageWorkerAlive(), true, "应答成功：worker 常驻复用");
+    const c = mod.createSysmonClient({ onFrame: () => { }, log: () => { }, collectors: [] });
+    c.setSubscribed(true);
+    c.setSubscribed(false);   // 退订 → stopExtras → rcRusageRelease
+    assert.equal(I.rcRusageWorkerAlive(), false, "退订即收（关 stdin + kill），不留孤儿");
+  } finally {
+    try { I.rcRusageRelease(); } catch (e) { }
+    elReset();
+  }
+});
+test("常驻助手真跑（macOS）：真实 python3 起一个 worker、多 pid 逐行应答；release 后进程退出", { skip: process.platform !== "darwin" }, async () => {
+  let realChild = null;
+  EL.rusageSpawn = (cmd, args, opts) => {
+    const { spawn } = require("node:child_process");
+    realChild = spawn(cmd, args, opts);   // 透传真实 spawn，只为拿到 child 句柄验退出
+    return realChild;
+  };
+  EL.python = "python3";
+  try {
+    const pidLine = [process.pid, 1].join(",");
+    const r1 = await I.rcRusageRead(pidLine);
+    assert.equal(r1.error, null, "worker 真跑应答无错：" + JSON.stringify(r1.error || ""));
+    const rows1 = I.rcParseRusage(r1.stdout);
+    assert.ok(rows1.has(process.pid), "真实 pid 有读数行");
+    const r2 = await I.rcRusageRead(pidLine);
+    assert.equal(r2.error, null);
+    assert.ok(I.rcRusageWorkerAlive(), "第二拍复用同一 worker");
+    I.rcRusageRelease();
+    const end = Date.now() + 3000;
+    while (Date.now() < end && (realChild.exitCode === null && realChild.signalCode === null)) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(realChild.exitCode !== null || realChild.signalCode !== null, "release 后子进程退出（关 stdin + SIGTERM），无残留");
+  } finally {
+    try { I.rcRusageRelease(); } catch (e) { }
+    /* 收尾不依赖产品实现（变异验证时 release 被改坏也绝不把真实子进程泄漏给测试运行器） */
+    try { if (realChild && realChild.exitCode === null && typeof realChild.kill === "function") realChild.kill(); } catch (e) { }
+    elReset();
+  }
+});
+test("rcPythonCmd 异步解析：config.json 的 python_path 只读一次并缓存；无配置回平台默认（主进程零同步读）", async () => {
+  const fs = require("node:fs"), ppath = require("node:path"), osp = require("node:os");
+  const dir = fs.mkdtempSync(ppath.join(osp.tmpdir(), "zusage-pycmd-"));
+  fs.writeFileSync(ppath.join(dir, "config.json"), JSON.stringify({ python_path: " pypycmd " }));
+  EL.python = null; EL.pythonCmd = null; EL.pythonCmdPending = null; EL.here = dir; EL.platform = "win32";
+  try {
+    assert.equal(await I.rcPythonCmd(), "pypycmd", "读 config.json 的 python_path（trim 后采用）");
+    fs.unlinkSync(ppath.join(dir, "config.json"));
+    assert.equal(await I.rcPythonCmd(), "pypycmd", "缓存生效：配置删掉也不重读");
+    const both = await Promise.all([rcPythonCmdFresh(dir), rcPythonCmdFresh(dir)]);
+    assert.deepEqual(both, ["python", "python"], "无配置回平台默认；并发解析去重不双读（同值收敛）");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    elReset();
+  }
+});
+async function rcPythonCmdFresh(dir) {
+  EL.pythonCmd = null; EL.pythonCmdPending = null; EL.here = dir; EL.platform = "win32";
+  return I.rcPythonCmd();
+}
+
+/* ---------- 主控审查修复（2026-11-30 第二轮）：spawn 失败的异步 error 事件、旧 child 迟到事件越代、stderr 排空 ---------- */
+test("常驻助手：spawn 失败走异步 error 事件——带码结算 + 采样器落 unavailable/no-helper，绝不成为主进程未捕获异常", async () => {
+  let uncaught = 0, spawned = 0;
+  const onUncaught = () => { uncaught++; };
+  process.on("uncaughtException", onUncaught);   // 变异（去掉 error 监听）时兜住进程并让本用例红
+  EL.python = "brokenpython";   // 退避窗内回退的单次模式走 rcElRun(rcPythonCmd())：真实 execFile 必 ENOENT，路径确定性
+  EL.rusageSpawn = () => {
+    spawned++;
+    const c = fakeWorkerChild("rows");
+    queueMicrotask(() => { if (c._err) c._err(Object.assign(new Error("spawn brokenpython ENOENT"), { code: "ENOENT" })); });
+    return c;
+  };
+  try {
+    const r = await I.rcRusageRead("100");
+    assert.equal(r.error && r.error.code, "ENOENT", "异步 error 事件带原始 code 结算在途请求（调用方分类不变）");
+    /* 采样器契约：diskIo:electron 对 ENOENT 落 unavailable/no-helper + retryMs（与单次模式同款降级） */
+    elTree("darwin");
+    EL.treeProbe = async () => ({ rows: new Map([[100, {}]]), tree: new Set([100]), source: "ps" });   // 替身契约：只给「系统进程表」半边（rows+tree），Electron 合并照常走
+    EL.rootPid = 100;
+    EL.app = fakeApp([[proc(100, "Browser", Date.now() - 1000, 1, 0, 10)]]);
+    EL.rusageWorker = null;   // 清退避：让采样器这条链也走「起 worker → error」的真实路径
+    EL.rusageSpawn = () => {
+      spawned++;
+      const c = fakeWorkerChild("rows");
+      queueMicrotask(() => { if (c._err) c._err(Object.assign(new Error("spawn brokenpython ENOENT"), { code: "ENOENT" })); });
+      return c;
+    };
+    const client = await runKeys(["diskIo:electron"]);
+    try {
+      const s = await waitSample(client, "diskIo:electron");
+      assert.equal(s.state, "unavailable");
+      assert.equal(s.reason, "no-helper");
+      assert.equal(s.retryMs, 60000);
+    } finally { client.dispose(); }
+    await new Promise((r2) => setImmediate(r2));
+    assert.equal(uncaught, 0, "error 事件已挂监听：全程零 uncaughtException");
+  } finally {
+    process.removeListener("uncaughtException", onUncaught);
+    try { I.rcRusageRelease(); } catch (e) { }
+    elReset();
+  }
+});
+test("常驻助手：被 kill 的旧 child 迟到 exit / 迟到数据不越代——新 worker 的在途与后续应答不受污染", async () => {
+  let A = null, B = null;
+  EL.rusageSpawn = () => (A = fakeWorkerChild("manual"));
+  const p1 = I.rcRusageRead("100");   // A 静默：请求在途
+  await new Promise((r) => setImmediate(r));
+  I.rcRusageRelease();                 // kill：在途请求立即结算
+  const r1 = await p1;
+  assert.equal(r1.error && r1.error.code, "helper-failed", "kill 立即结算在途请求（不等 3s 应答超时）");
+  EL.rusageWorker.failures = 0; EL.rusageWorker.nextSpawnAt = 0;   // 清退避：让新一代立即可 spawn
+  EL.rusageSpawn = () => (B = fakeWorkerChild("rows"));
+  const r2 = await I.rcRusageRead("100");
+  assert.equal(r2.error, null);
+  assert.deepEqual([...I.rcParseRusage(r2.stdout).entries()], [[100, { read: 1, write: 2 }]], "新 worker 正常应答");
+  A._emitData("999 7 7\nEND\n");       // 旧 child 迟到数据（若越代会留在新代缓冲、污染下一次应答）
+  A._emitExit(0);                       // 旧 child 迟到 exit（若越代会把新 worker 记为已退/误结算在途）
+  await new Promise((r) => setImmediate(r));
+  assert.equal(I.rcRusageWorkerAlive(), true, "迟到 exit 不得清掉新一代 worker");
+  const r3 = await I.rcRusageRead("100");
+  assert.equal(r3.error, null);
+  assert.deepEqual([...I.rcParseRusage(r3.stdout).entries()], [[100, { read: 1, write: 2 }]], "迟到数据不进新代缓冲（无 999 行）");
+  try { I.rcRusageRelease(); } catch (e) { }
+  elReset();
+});
+test("常驻助手：stderr 挂排空监听（Python traceback 写满 64KB 管道不会卡死 worker）", async () => {
+  let last = null;
+  EL.rusageSpawn = () => { last = fakeWorkerChild("rows"); return last; };
+  try {
+    const r = await I.rcRusageRead("100");
+    assert.equal(r.error, null);
+    assert.ok(last.stderr.subs >= 1, "spawn 时给 stderr 接了 data 排空监听");
+  } finally {
+    try { I.rcRusageRelease(); } catch (e) { }
+    elReset();
+  }
+});

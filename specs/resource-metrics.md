@@ -104,6 +104,8 @@
 - Windows PowerShell 慢车道（2026-11-30 实测修订，以实现为准）：各 CIM 查询独立 spawn（`-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`，首句 `[Console]::OutputEncoding=UTF8` 钉输出编码），按各自采集组节流（net 2s / io·sys·gpu 5s / batt 30s），单次超时 5s；实测热态单查询 9–80ms（冷首跳 240ms），2s 网络节拍占空比 <1% 单核，不合并单次 spawn（合并省不了可感开销，反而加帧内时延抖动）；stderr 含 not found/InvalidClass → `unavailable cim-unavailable`（如无 GPU 计数器类、无电池实例），其余失败 `error cim-failed`；只走 CIM 英文类名。
 - spawn 延迟与周期匹配：macOS diskIo 复读抖动 12–33ms 建议 5s 而非 2s；network `netstat` 4–6ms 稳定可保 2s；`ps` 17ms 挂在订阅启停之下（want→0 停采）。
 - 命令纪律：全部外部命令 `execFile` 数组参数、禁 shell 拼接、有界输出与超时、abort/kill 清理、不阻塞主线程；不提权、不装驱动/依赖；输出形状用固定 fixture 契约测试锁定（命令缺失/输出变形 → `error` 不崩溃）。
+- Windows CIM 同拍合批评估后不做（2026-11-30 空载治理批）：真实定时器探针（macOS，win32 替身，12.6 秒）显示多键合批只在订阅首拍全合、稳态仅同周期且相位对齐的组 2 合 1（PowerShell 派生 21→12 次），Windows 默认配置每拍恰一条 CIM、零收益；且要把实机核验过的调用形态换成无法在 macOS 验证的多键脚本形态——收益不抵风险，维持各查询独立 spawn。mock 时钟把到期定时器同步连发，会把这类跨组合批的收益高估成「全合」（同条件 mock 60 秒 68→12），合批/收批类优化必须用真实定时器复核。
+- `net` 组默认周期 2026-11-30 起 5s（下限 2000 保留；已持久化配置里的显式 2000 不重置）——上文按 2s 节拍给出的占空比是当时实测值，默认配置下派生频率随之减半。
 
 ## §5 帧协议
 

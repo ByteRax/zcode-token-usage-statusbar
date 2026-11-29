@@ -989,10 +989,11 @@
   var snapRefNeed = {};
   function zuSnapRef(d, isMobile) {
     if (!d || typeof d !== "object") return;
-    for (var i = 0; i < 2; i++) {
-      var field = i === 0 ? "speed_history" : "all_projects", v = d[field];
+    for (var i = 0; i < 3; i++) {
+      var field = i === 0 ? "speed_history" : i === 1 ? "all_projects" : "speed_days", v = d[field];
       if (v && typeof v === "object" && typeof v._ref === "string") {
-        var cached = field === "speed_history" ? lastSpeedHistory : lastAllProjects;
+        var cached = field === "speed_history" ? lastSpeedHistory
+          : field === "all_projects" ? lastAllProjects : lastSpeedDays;
         if (v._ref === "unchanged" && !isMobile && cached) { d[field] = cached; continue; }
         delete d[field];
         if (!isMobile && !snapRefNeed[field]) {
@@ -1005,6 +1006,12 @@
         if (field === "all_projects" && !isMobile) {
           lastAllProjects = v;
           try { window.__zusageAllProjSticky = v; } catch (_) { }
+        }
+        /* WP6：speed_days 全量在此同款捕获（粘性链只捕获 days 非空帧；主进程对空 days
+         * 帧不去重不记录，_ref 只会跟在 days 非空的全量帧之后，两处口径拼起来封闭） */
+        if (field === "speed_days" && !isMobile && Array.isArray(v.days) && v.days.length) {
+          lastSpeedDays = v;   /* 与粘性链同口径：只捕获 days 非空帧；主进程对空 days 不去重不记录，_ref 永远跟在非空全量帧之后 */
+          try { window.__zusageSpdDaysSticky = v; } catch (_) { }
         }
       }
     }

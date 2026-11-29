@@ -65,8 +65,37 @@
     if (frame && frame.v2) { d.gen = frame.v2.gen; d.seq = frame.v2.seq; }
   }
   /* 帧体积硬上限（256KB，specs §4.4）：主进程已按软上限打包，这里是渲染端的最后一道门。
-   * 量法 = 一次 JSON 序列化的长度（正常帧几 KB，微秒级）；超限或序列化失败一律丢弃。 */
+   * 量法（2026-11-30 空载治理）= 轻量结构估算先行（逐帧 JSON.stringify 是纯税）：字符串与键按 6×长度
+   * 计入转义上界（键 +8 计引号冒号逗号）、数值按 26、布尔/null/容器按字面上界——估算恒 ≥ 序列化长度。
+   * 估算未超软上限（硬限一半）直接放行；估算超软上限、走到深度上限（深层内容未计入，不能放行）、
+   * 或估算途中结构畸形（循环引用 / bigint 等让 JSON.stringify 抛错的成员）才走精确路径：超限或
+   * 序列化失败一律丢弃。接受 / 丢弃判定与「一次 JSON 序列化长度」逐帧等价。 */
+  var ZU_RC_FRAME_SOFT = ZU_RC_FRAME_HARD / 2, ZU_RC_FRAME_DEPTH = 6;
   function zuRcSFrameBig(v2) {
+    var est = 0, deep = false;
+    function walk(o, depth, stack) {
+      for (var k in o) {
+        if (!Object.prototype.hasOwnProperty.call(o, k)) continue;
+        est += k.length * 6 + 8;
+        var v = o[k];
+        if (v === null) est += 4;
+        else if (typeof v === "number") est += 26;
+        else if (typeof v === "boolean") est += 5;
+        else if (typeof v === "string") est += v.length * 6 + 3;
+        else if (typeof v === "object") {
+          est += 2;
+          /* 循环引用与 JSON.stringify 同判：祖先在栈上即抛，按「序列化失败」丢弃 */
+          if (stack.indexOf(v) >= 0) throw 0;
+          if (depth < ZU_RC_FRAME_DEPTH) { stack.push(v); walk(v, depth + 1, stack); stack.pop(); }
+          else deep = true;   // 深层内容未计入估算：不能凭不完整的上界放行，转精确复核
+        }
+        else if (typeof v === "bigint") throw 0;   // bigint 不可 JSON 序列化：与循环引用同判丢弃
+        else est += 8;   // function / symbol 等 JSON 跳过的成员照记上界
+        if (est > ZU_RC_FRAME_SOFT) return;
+      }
+    }
+    try { walk(v2, 0, [v2]); } catch (e) { return true; }
+    if (!deep && est <= ZU_RC_FRAME_SOFT) return false;
     var n = -1;
     try { n = JSON.stringify(v2).length; } catch (e) { return true; }
     return n < 0 || n > ZU_RC_FRAME_HARD;

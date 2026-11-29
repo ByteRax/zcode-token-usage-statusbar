@@ -25,18 +25,51 @@
 - 费用：按模型分组走 token_pricing 的牌价（MODEL_ALIASES 处理 v4.1 这类命名差异）；价表查不到就不算，返回 None 并在 cost_unknown 里点名，绝不按兜底均价冒充。
 - code 变更：WorkBuddy 没有逐会话增删行统计，返回 None（展示层按不可用处理）。
 
-缓存：按 (path, mtime_ns, size) 记住解析结果；文件不变就不重复解析。
+缓存：解析结果按 (path, mtime_ns, size, ino, dev) 记住（LRU 有界，条目数与粗粒度
+体积双上限）；目录清单带子目录 mtime 哨兵跨帧复用。文件不变就不重复解析。
 """
 import json
 import os
+import time
+from collections import OrderedDict
 from pathlib import Path
 
 MIN_GEN_MS = 200
 MAX_GEN_MS = 3_600_000
 _SESSION_TIMEOUT_MS = 30 * 60 * 1000
 
-_CACHE = {}
-_CACHE_MAX = 512   # 本机会话数可上百；上限太小会反复全量重解析（0.9s/帧）
+# 解析缓存（LRU 有界）：键含 (path, mtime_ns, size, ino, dev)，文件不变就不重复解析。
+# 之前「超 512 条整表清空」在 600 文件的真机项目上每帧自清、下一帧全部重解析（1.2s/帧）；
+# 改为 LRU 淘汰后热帧零读盘。条目数与粗粒度体积（请求/事件条数和）双上限兜内存。
+# 上限依据：完整解析只需覆盖「今日窗口内改过的 ∪ 当前 cwd 的」文件（真机 600 文件项目
+# 全命中也够，×3 余量）；超出的部分由 _SUMMARY 先筛（cwd 不匹配的不进这里），最坏退化为
+# 「窗口内文件重解析」，不是全量。
+_CACHE = OrderedDict()
+_CACHE_MAX = 2048
+_CACHE_WEIGHT_MAX = 200_000
+_CACHE_WEIGHT = 0
+
+# 轻量摘要缓存（与完整解析缓存分离）：键同款文件身份键，值只存归一化后的 cwd。
+# aggregate_cwd 先查它：cwd 不匹配的文件直接跳过——不碰完整缓存、不读盘。没有这一层，
+# 文件数超过完整缓存上限时逐帧顺序扫描是 LRU 最坏访问模式（命中率归零、退回全量重解析）。
+# 值约定：""=解析过但没有 cwd 或解析失败；None（get 缺席）=查无摘要、需要解析。
+# 每条约 0.3KB（路径串 + 4 个整数 + 短串 + 槽位），1 万条 ≈ 3MB 封顶。
+_SUMMARY = OrderedDict()
+_SUMMARY_MAX = 10_000
+
+# 目录清单缓存：projects 根 → 子目录哨兵 + 文件清单。文件增删/改名必然改动所在目录
+# 的 mtime，哨兵失配即重建；文件内容修改不在这里判断——由解析键的逐文件 stat 兜住。
+_LISTING = {}
+_LISTING_MAX_AGE_MS = 5000
+
+
+def cache_clear():
+    """清空解析缓存与目录清单（测试与排查用）：条目与体积计数一起重置。"""
+    global _CACHE_WEIGHT
+    _CACHE.clear()
+    _CACHE_WEIGHT = 0
+    _LISTING.clear()
+    _SUMMARY.clear()
 
 # 价表是可选增强：旧构建/精简包里没有 token_pricing.py 时，费用整体降级为「不可得」，
 # 其余指标照常，不因缺价表把整帧拖垮。
@@ -121,17 +154,80 @@ def projects_root(home=None):
     return base / "projects"
 
 
+def _dir_sentinel(root):
+    """root 下各项目目录的 (ino, dev, mtime_ns, size)。
+
+    文件增删/改名必然改动所在目录的 mtime（POSIX/NTFS 语义），所以「子目录集合 +
+    各自 stat」不变 ⇒ 清单里的 .jsonl 集合没变；子目录自身被改写也会让 size/ino 漂移。"""
+    out = {}
+    try:
+        with os.scandir(root) as it:
+            for entry in it:
+                try:
+                    if entry.is_dir():
+                        st = entry.stat()
+                        out[entry.name] = (st.st_ino, st.st_dev, st.st_mtime_ns, st.st_size)
+                except OSError:
+                    continue   # 单个目录探测失败不拖垮整帧，交给 glob 重建兜底
+    except OSError:
+        return None
+    return out
+
+
+def _transcripts(home=None):
+    """目录清单（哨兵缓存复用）+ 逐文件新鲜 stat → [(path, stat_result)]。
+
+    清单（路径集合）可以跨帧共享；元数据每次现取——排序「新到旧」与今日窗口过滤
+    都必须用新鲜 stat，语义与「每调用全量重扫」逐字段一致（刚被改写的文件不会拿旧
+    mtime 去比窗口）。"""
+    root = projects_root(home)
+    key = str(root)
+    files = None
+    memo = _LISTING.get(key)
+    # 兜底年龄走单调时钟：墙钟回拨会让「now − at」为负、清单被当成永久新鲜
+    if memo is not None and time.monotonic() * 1000.0 - memo["at"] <= _LISTING_MAX_AGE_MS:
+        if _dir_sentinel(root) == memo["sentinel"]:
+            files = memo["files"]
+    if files is None:
+        if not root.is_dir():
+            _LISTING.pop(key, None)
+            return []
+        # 先取哨兵再扫描、扫完复核一次：glob 期间新建的文件若被「旧清单 + 新哨兵」
+        # 组合掩盖，会缺席到 5s 兜底。两次仍不一致就只本帧用现扫结果、不落缓存，
+        # 下一帧全量重建（自愈收敛）。
+        scan = None
+        for attempt in (0, 1):
+            before = _dir_sentinel(root)
+            try:
+                scan = [p for p in root.glob("*/*.jsonl") if p.is_file()]
+            except OSError:
+                return []
+            after = _dir_sentinel(root)
+            if before is not None and before == after:
+                _LISTING[key] = {"sentinel": after, "files": scan,
+                                 "at": time.monotonic() * 1000.0}
+                break
+        files = scan
+    pairs = []
+    for p in files:
+        try:
+            pairs.append((p, p.stat()))
+        except OSError:
+            continue   # 清单里的文件刚被删：当帧剔除，下一拍哨兵失配重建清单
+    return pairs
+
+
+def _transcripts_sorted(home=None):
+    """新到旧的 [(path, stat)]：与 transcript_paths 同一排序（mtime 降序，稳定排序
+    保留 glob 顺序），供聚合按与旧实现一致的顺序累加。"""
+    pairs = _transcripts(home)
+    pairs.sort(key=lambda ps: ps[1].st_mtime, reverse=True)
+    return pairs
+
+
 def transcript_paths(home=None):
     """所有会话 JSONL（新到旧）。目录结构 projects/<cwd-slug>/<sessionId>.jsonl。"""
-    root = projects_root(home)
-    if not root.is_dir():
-        return []
-    try:
-        files = [p for p in root.glob("*/*.jsonl") if p.is_file()]
-    except OSError:
-        return []
-    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    return files
+    return [p for p, _st in _transcripts_sorted(home)]
 
 
 def session_file(sid, home=None):
@@ -188,7 +284,53 @@ def _usage_of(rec):
     }
 
 
-def parse_transcript(path):
+def _file_key(path, st):
+    """文件身份键（完整缓存与摘要缓存共用）：path + mtime_ns + size + ino + dev。"""
+    return (str(path), st.st_mtime_ns, st.st_size, st.st_ino, st.st_dev)
+
+
+def _summary_put(key, cwd_norm):
+    """记一条轻量摘要（LRU 有界）：cwd 归一化串，失败/无 cwd 记 \"\"。"""
+    _SUMMARY[key] = cwd_norm
+    _SUMMARY.move_to_end(key)
+    while len(_SUMMARY) > _SUMMARY_MAX:
+        _SUMMARY.popitem(last=False)
+
+
+def _parse_weight(result):
+    """粗粒度体积：请求/事件条数和。工具很重的会话（事件上万条）不能只按条目数算内存。"""
+    return (len(result.get("requests") or []) + len(result.get("tool_events") or [])
+            + len(result.get("turn_starts") or []) + len(result.get("tools") or []))
+
+
+def _cache_get(key):
+    """命中即移到最新端（LRU 触碰）。值是 (weight, result) 二元组，这里只还 result。"""
+    hit = _CACHE.get(key)
+    if hit is None:
+        return None
+    _CACHE.move_to_end(key)
+    return hit[1]
+
+
+def _cache_put(key, result):
+    """插入并按 LRU 淘汰：条目数超 _CACHE_MAX 或体积超 _CACHE_WEIGHT_MAX 时从最旧端出。
+
+    之前是「超限整表清空」：600 文件的真机项目必然超旧上限（512），缓存每帧自清、
+    下一帧全部重解析（1.2k 次正文打开/帧）。LRU 只淘汰最旧条目，热会话常驻。"""
+    global _CACHE_WEIGHT
+    prev = _CACHE.get(key)
+    if prev is not None:
+        _CACHE_WEIGHT -= prev[0]
+    weight = _parse_weight(result)
+    _CACHE[key] = (weight, result)
+    _CACHE_WEIGHT += weight
+    _CACHE.move_to_end(key)
+    while len(_CACHE) > _CACHE_MAX or (_CACHE_WEIGHT > _CACHE_WEIGHT_MAX and len(_CACHE) > 1):
+        _k, (_evicted_w, _evicted_result) = _CACHE.popitem(last=False)
+        _CACHE_WEIGHT -= _evicted_w
+
+
+def parse_transcript(path, st=None):
     """解析单个会话正文 → {requests, turns, tool_calls, tool_errors, ...}。失败返回空结构。
 
     扫描是单趟顺序的：`trigger_ts` 记「上一条能触发模型调用的记录」（用户消息 / 工具结果），
@@ -200,13 +342,18 @@ def parse_transcript(path):
              "started": 0, "last_at": 0, "cwd": "", "model": "", "title": "",
              "credit": 0.0, "messages": 0, "tools": [], "tool_events": [],
              "turn_starts": []}
-    try:
-        st = path.stat()
-    except OSError:
-        return empty
-    key = (str(path), st.st_mtime_ns, st.st_size)
-    hit = _CACHE.get(key)
+    if st is None:
+        try:
+            st = path.stat()
+        except OSError:
+            return empty
+    # 键带 ino/dev：同 size 同 mtime_ns 的换文件替换（原子改名保存、mtime 一并带回）
+    # 只剩 inode 可辨，少了它会把旧正文当新鲜缓存
+    key = _file_key(path, st)
+    hit = _cache_get(key)
     if hit is not None:
+        if _SUMMARY.get(key) is None:   # 摘要被淘汰而完整缓存还在：顺手补回
+            _summary_put(key, _norm_path(hit.get("cwd") or ""))
         return hit
 
     seen = {}
@@ -286,6 +433,7 @@ def parse_transcript(path):
                 if not model:
                     model = usage["model"]
     except OSError:
+        _summary_put(key, "")   # 读失败也记空摘要：同一文件身份不逐帧反复重试读盘
         return empty
 
     requests = [seen[k] for k in order]
@@ -309,9 +457,8 @@ def parse_transcript(path):
         "tool_events": events,
         "turn_starts": turn_starts,
     }
-    if len(_CACHE) > _CACHE_MAX:
-        _CACHE.clear()
-    _CACHE[key] = result
+    _cache_put(key, result)
+    _summary_put(key, _norm_path(cwd))
     return result
 
 
@@ -404,13 +551,10 @@ def aggregate_since(since_ms, home=None):
               "cache_write": 0, "total": 0, "credits": 0.0, "sessions": 0,
               "tool_calls": 0, "tool_errors": 0, "by_model": {}, "by_cwd": {},
               "cost_usd": None, "cost_unknown": [], "first_at": 0, "last_at": 0}
-    for path in transcript_paths(home):
-        try:
-            if path.stat().st_mtime * 1000 < since_ms:
-                continue
-        except OSError:
+    for path, st in _transcripts_sorted(home):
+        if st.st_mtime * 1000 < since_ms:
             continue
-        parsed = parse_transcript(path)
+        parsed = parse_transcript(path, st=st)
         reqs = [r for r in parsed.get("requests") or [] if r["ts"] >= since_ms]
         if not reqs:
             continue
@@ -468,7 +612,8 @@ def aggregate_since(since_ms, home=None):
 
 
 def aggregate_cwd(cwd, home=None):
-    """同一工作区的跨会话聚合（项目累计）。只解析 cwd 命中的文件，命中结果按文件缓存。"""
+    """同一工作区的跨会话聚合（项目累计）。先查轻量 cwd 摘要直通筛掉不匹配的文件，
+    cwd 命中的才取完整解析结果（按文件身份缓存）。"""
     cwd = str(cwd or "")
     out = {"sessions": 0, "requests": 0, "turns": 0, "input": 0, "output": 0,
            "cache_read": 0, "total": 0,
@@ -477,9 +622,15 @@ def aggregate_cwd(cwd, home=None):
            "priced_sessions": 0, "first_at": 0, "last_at": 0, "models": []}
     if not cwd:
         return out
-    for path in transcript_paths(home):
-        parsed = parse_transcript(path)
-        if _norm_path(parsed.get("cwd")) != _norm_path(cwd):
+    cwd_norm = _norm_path(cwd)
+    for path, st in _transcripts_sorted(home):
+        # 轻量摘要直通：cwd 不匹配的文件不碰完整缓存、不读盘。摘要缺失才解析
+        # （解析会同时填充两份缓存）；cwd 匹配的文件才取完整解析结果。
+        norm = _SUMMARY.get(_file_key(path, st))
+        if norm is not None and norm != cwd_norm:
+            continue
+        parsed = parse_transcript(path, st=st)
+        if _norm_path(parsed.get("cwd")) != cwd_norm:
             continue
         summ = summarize(parsed)
         out["sessions"] += 1

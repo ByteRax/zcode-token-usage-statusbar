@@ -75,7 +75,7 @@ UI 分域规格。总规格见 [resource-performance-center.md](resource-perform
 | `thresholds.warnMs` / `badMs` | 1–4999 / 2–10000 | 50 / 100 | 观测 | 否（`warnMs ≥ badMs` 非法回退） |
 | `thresholds.batteryLow` | 1–99 | 20 | 显示 | 否 |
 | `intervalMs` / `diskIntervalMs` | int ms | V1 默认 | 资源监控 | 是 |
-| `netIntervalMs` / `ioIntervalMs` | 2000–60000 | 2000 / 5000 | 资源监控 | 是 |
+| `netIntervalMs` / `ioIntervalMs` | 2000–60000 | 5000 / 5000（2026-11-30 `net` 默认对齐 `cpu` 拍，下限 2000 保留；老配置显式存过的 2000 不重置） | 资源监控 | 是 |
 | `dirScanIntervalMs` | 30000–600000 | 120000 | 资源监控 | 是 |
 | `gpuIntervalMs` / `tempIntervalMs` / `batteryIntervalMs` | 3000–60000 / 5000–120000 / 10000–600000 | 5000 / 10000 / 30000 | 资源监控 | 是 |
 | `procNetIntervalMs` | 10000–60000 | 10000 | 资源监控（应用范围的进程级网络） | 是 |
@@ -90,7 +90,7 @@ UI 分域规格。总规格见 [resource-performance-center.md](resource-perform
 | `throttleMs` | 30–1000 | 120 | 优化 | 是 |
 | `diagnostics.log` / `logBudgetMB` / `retentionDays` | bool / 20\|50\|100\|200 / 1–30 | false / 50 / 14 | 维护 | 是（日志链） |
 
-- `cfg.rc`（随 `sysmon-sub` 发主进程，`zuRcRcBlock(cfg)`）：`{proto:2, metrics:[启用指标], scopes:enabledScopes, intervals:{cpu:intervalMs, disk:diskIntervalMs, dirs:dirScanIntervalMs, net:netIntervalMs, io:ioIntervalMs, gpu:gpuIntervalMs, temp:tempIntervalMs, batt:batteryIntervalMs,pnet:procNetIntervalMs}, details}`。设计包 phase0/08 曾提 `sampling.*` 秒制嵌套键，未采——以本表扁平 ms 键为准，设置页数字框按秒输入、存储换算 ms。
+- `cfg.rc`（随 `sysmon-sub` 发主进程，`zuRcRcBlock(cfg)`）：`{proto:2, metrics:[启用指标], scopes:（details 为真 = enabledScopes 全量；否则 = 顶栏展示范围 zuRcTopScopesFor，见总规格 §4.2 的收窄规则）, intervals:{cpu:intervalMs, disk:diskIntervalMs, dirs:dirScanIntervalMs, net:netIntervalMs, io:ioIntervalMs, gpu:gpuIntervalMs, temp:tempIntervalMs, batt:batteryIntervalMs,pnet:procNetIntervalMs}, details}`。设计包 phase0/08 曾提 `sampling.*` 秒制嵌套键，未采——以本表扁平 ms 键为准，设置页数字框按秒输入、存储换算 ms。
 - **v1→v2 迁移**（读时归一）：
   1. `metrics.mem→memory`、`disk→storage`（同值双写），三项旧开关原样带走，新增指标不强开。
   2. `intervalMs/diskIntervalMs` 原名保留；阈值六键原样；format/warnColors/projectVol/systemVol 原样。

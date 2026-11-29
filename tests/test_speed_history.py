@@ -974,6 +974,100 @@ class SpeedHistoryRevTests(unittest.TestCase):
         self.assertNotEqual(a["speed_history_rev"], b["speed_history_rev"], "内存库不缓存、逐帧真算")
 
 
+class SpeedDaysRevTests(unittest.TestCase):
+    """规则 27（WP6 扩展）：桌面快照帧带 speed_days_rev——与 speed_history_rev 同款语义：
+    同一常驻进程内「值被重算才变、命中缓存/水位续用不变」，降级省略时一并省略；
+    CLI 报表 / MCP / 远端子查询 / lean 的 stdout 契约不新增。"""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("frame_schema_sd_rev", ROOT / "tests/test_statusbar_rate.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        td = tempfile.TemporaryDirectory(prefix="zusage-sd-rev-")
+        self.addCleanup(td.cleanup)                      # LIFO：先关连接再删目录（Windows 文件占用）
+        self.con = sqlite3.connect(str(Path(td.name) / "db.sqlite"))
+        self.addCleanup(self.con.close)
+        self.con.row_factory = sqlite3.Row
+        self.con.executescript(mod.SCHEMA)
+        self.con.execute("insert into session(id,title) values ('s1','one')")
+        self.add_usage("a", "t1")
+        zusage._COVERS_CACHE.update(ts=0.0, set=frozenset())
+        for name in ("_AGG_CACHE", "_AGG_WM", "_SPEED_CACHE", "_SPEED_WM", "_DAYS_CACHE", "_DAYS_WM",
+                     "_PROJ_CACHE", "_PROJ_WM", "_REV_MEM"):
+            getattr(zusage, name).clear()
+
+    def add_usage(self, rid, tid):
+        # completed_at 取当前时刻：speed_days 只聚合 550 日窗口内的行，1970 年代时间戳
+        # 不进任何日桶、水位不登记（wm pop），TTL 过期必重算——与门控用例同款口径。
+        now = int(time.time() * 1000)
+        self.con.execute("""insert into model_usage
+            (id,session_id,turn_id,query_source,provider_id,model_id,status,
+             started_at,first_token_at,completed_at,input_tokens,output_tokens,
+             reasoning_tokens,cache_read_input_tokens,cache_creation_input_tokens)
+            values (?,'s1',?,'main_turn','p','glm','completed',?,?,?,100,300,0,0,0)""",
+            (rid, tid, now - 4000, now - 3000, now))
+        self.con.commit()
+
+    def snap(self, **kw):
+        with mock.patch.object(zusage, "load_config", return_value={"context_window": 1}):
+            return zusage.snapshot("s1", serve_con=self.con, **kw)
+
+    def expire_days_cache(self):
+        (key,), = [(k,) for k in zusage._DAYS_CACHE]
+        ts, val = zusage._DAYS_CACHE[key]
+        zusage._DAYS_CACHE[key] = (ts - zusage._SPEED_HISTORY_TTL_MS - 1, val)
+
+    def test_desktop_frame_carries_rev_and_other_links_do_not(self):
+        d = self.snap(include_speed_days=True)
+        self.assertIsInstance(d["speed_days_rev"], str)
+        self.assertGreater(len(d["speed_days_rev"]), 8)
+        self.assertNotIn("speed_days_rev", self.snap(),
+                         "CLI 报表 / MCP / 远端子查询（不带桌面增强字段）stdout 契约不新增 rev")
+        self.assertNotIn("speed_days_rev", zusage.render_current(self.con))
+
+    def test_rev_stable_on_cache_hit_and_changes_on_recompute(self):
+        first = self.snap(include_speed_days=True)
+        second = self.snap(include_speed_days=True)
+        self.assertEqual(first["speed_days_rev"], second["speed_days_rev"], "TTL 内命中缓存：rev 不变")
+        self.assertIs(first["speed_days"], second["speed_days"], "缓存命中返回同一对象（主进程 _ref 判等基础）")
+        self.expire_days_cache()
+        third = self.snap(include_speed_days=True)
+        self.assertEqual(third["speed_days_rev"], first["speed_days_rev"],
+                         "TTL 过期但水位未变（流式期间 model_usage 恒定）：续用缓存，rev 不变")
+        self.add_usage("b", "t2")                        # 新请求落库：水位变化
+        self.expire_days_cache()
+        fourth = self.snap(include_speed_days=True)
+        self.assertNotEqual(fourth["speed_days_rev"], first["speed_days_rev"], "重算即换代")
+        self.assertIsNot(fourth["speed_days"], second["speed_days"])
+
+    def test_stale_fallback_keeps_the_old_rev(self):
+        first = self.snap(include_speed_days=True)
+        with mock.patch.object(zusage, "_speed_days_cached",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            second = self.snap(include_speed_days=True)
+        self.assertIs(second["speed_days"], first["speed_days"], "查询失败回退最近成功日桶帧")
+        self.assertEqual(second["speed_days_rev"], first["speed_days_rev"], "回退旧对象沿用旧 rev")
+
+    def test_degraded_frame_omits_field_and_rev(self):
+        first = self.snap(include_speed_days=True)
+        zusage._DAYS_CACHE.clear()                       # 无可回退的成功日桶
+        with mock.patch.object(zusage, "_speed_days_cached",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            d = self.snap(include_speed_days=True)
+        self.assertNotIn("speed_days", d)
+        self.assertNotIn("speed_days_rev", d, "降级省略时 rev 一并省略，主进程不会把缺失说成未变")
+        self.assertIn("speed_days_rev", first)
+
+    def test_lean_and_remote_child_gating_keeps_rev_out(self):
+        # lean / 远端子查询在 serve/json 入口即不含 speed_days（既有门控用例锁定字段本身），
+        # 这里锁定同一门控下 rev 也不可能出现：快照形参不开就没有装配点。
+        with mock.patch.object(zusage.os, "environ", {k: v for k, v in zusage.os.environ.items()
+                                                      if k != "ZUSAGE_REMOTE_CHILD"}):
+            d = self.snap()
+        self.assertNotIn("speed_days", d)
+        self.assertNotIn("speed_days_rev", d)
+
+
 class RevNonceTests(unittest.TestCase):
     """rev 的进程启动随机量：两个进程代际即使计数都从 1 起算也不得撞号（真子进程对照见
     tests/test_serve_stdio.py）。"""

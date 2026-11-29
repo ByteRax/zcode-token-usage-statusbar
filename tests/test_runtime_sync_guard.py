@@ -273,6 +273,78 @@ class RuntimeSyncGuardTests(unittest.TestCase):
         self.save_state()
         self.assertEqual(self.sync()["preserved"], [])
 
+    # ---------- 规划阶段目标摘要复用（WP6）：每个目标文件 read_bytes 恰一次 ----------
+    def _all_identical_runtime(self):
+        """运行目录写全 RUNTIME_FILES 同内容副本 + 与之匹配的 hash 记录：稳态同步。
+        更新器三模块用真 HEAD 字节（node 验收子进程要从运行目录 require 它们，
+        setUp 里的桩内容过不了验收）；插件侧同步为同一份，保证「全部同内容」。"""
+        from tests.helpers.py_test_support import cached_head_bytes
+        head = cached_head_bytes(ROOT, ("plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs"))
+        hashes = {}
+        for name in self.installer.RUNTIME_FILES:
+            data = head[name] if name in head else (self.plugin / name).read_bytes()
+            (self.plugin / name).write_bytes(data)
+            (self.runtime / name).write_bytes(data)
+            hashes[name] = hashlib.sha256(data).hexdigest()
+        self.write(self.runtime / "plugin-runtime.json", {
+            "version": self.version, "plugin_root": str(self.plugin), "hashes": hashes})
+
+    def _count_runtime_reads(self):
+        """包装 Path.read_bytes，返回 (调用包装器, 按目录分组计数)；with 结束后读计数。"""
+        real_read = Path.read_bytes
+        counts = {"runtime": 0, "plugin": 0, "other": 0}
+
+        def counting(self_path):
+            text = str(self_path)
+            if text.startswith(str(self.runtime)):
+                counts["runtime"] += 1
+            elif text.startswith(str(self.plugin)):
+                counts["plugin"] += 1
+            else:
+                counts["other"] += 1
+            return real_read(self_path)
+
+        return counting, counts
+
+    def test_sync_planning_reads_each_target_once(self):
+        """全部目标文件同内容（稳态）：规划阶段每目标恰读 1 次（原实现读 2 次）。
+        源文件仍每文件恰读 1 次；无写入、无 preserved。runtime 侧另有验收器快照的
+        固定开销：_sync_verifier 对 3 个验收器模块（updater/release/storage）读两遍
+        （快照 + 防读取期篡改复检，与规划循环无关、不可省），每次 sync_runtime 计 6。"""
+        verifier_reads = 2 * 3
+        self.pending = {}
+        self.save_state()
+        self._all_identical_runtime()
+        counting, counts = self._count_runtime_reads()
+        with mock.patch.object(Path, "read_bytes", counting):
+            self.sync()   # 首轮建立记录（record 比 previous 多结果字段，非稳态）
+            self.sync()   # 稳态轮：规划读取减半的计量口径
+        n = len(self.installer.RUNTIME_FILES)
+        self.assertEqual(counts["runtime"], 2 * (verifier_reads + n),
+                         "稳态同步对每个目标文件 read_bytes 恰一次（规划摘要复用）")
+        self.assertEqual(counts["plugin"], 2 * n, "源文件保持每文件恰读一次")
+
+    def test_sync_write_phase_keeps_independent_reverify(self):
+        """有写入：规划 N 次 + 写入前对目标独立复验恰 1 次（删掉复验本用例变红）。
+        写入内容与计划一致、手改保护（preserved）路径不受影响。verifier_reads 口径
+        同上一个用例。"""
+        verifier_reads = 2 * 3
+        self.pending = {}
+        self.save_state()
+        self._all_identical_runtime()
+        target = "resmon_tool.py"   # 非 cold_files：不牵动重启标记链
+        (self.plugin / target).write_bytes(b"# changed payload for wp6\n")
+        counting, counts = self._count_runtime_reads()
+        with mock.patch.object(Path, "read_bytes", counting):
+            result = self.sync()
+        n = len(self.installer.RUNTIME_FILES)
+        self.assertEqual(result["changed"], [target])
+        self.assertEqual(result["preserved"], [])
+        self.assertEqual((self.runtime / target).read_bytes(), b"# changed payload for wp6\n")
+        self.assertEqual(counts["runtime"], verifier_reads + n + 1,
+                         "规划 N 次 + 写入前对目标独立复验 1 次（复验不可省、不可提前）")
+        self.assertEqual(counts["plugin"], n)
+
     def test_head_runtime_wrong_release_version_rejected_before_writes(self):
         self.use_head_runtime()
         self.record["version"] = "1.2.0"

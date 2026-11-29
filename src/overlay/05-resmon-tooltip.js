@@ -1097,14 +1097,17 @@
     ZU_RC_TIP_PIN = !!pin;
     ZU_RC_TIP_HOVER = !pin;
     ZU_RC_TIP_METRIC = metricId || "";
+    var wasOpen = ZU_RC_TIP_OPEN, prevTab = ZU_RC_TIP_TAB;
     ZU_RC_TIP_TAB = tab || zuRcTipDefaultTab();
     var tabs = zuRcTipTabs();
     if (!tabs.some(function (t) { return t[0] === ZU_RC_TIP_TAB; })) ZU_RC_TIP_TAB = "overview";
     clearTimeout(ZU_RC_TIP_CLOSE_T);
     ZU_RC_TIP_CLOSE_T = 0;
     ZU_RC_TIP_OPEN = true;
-    /* MAJOR-1：打开即申请放宽采样（details 全指标）——空闲窗口无人搭车也要立即生效；sig 去重幂等 */
-    try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(); } catch (eWr) { }
+    /* MAJOR-1：打开即申请放宽采样（details 全指标）——空闲窗口无人搭车也要立即生效；sig 去重幂等。
+     * 已开着时换锚点落到不同 Tab：rc 块随 Tab 变了而 cfg 签名没变，须 force 重发（同切 Tab）。 */
+    if (wasOpen && prevTab !== ZU_RC_TIP_TAB) { try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(true); } catch (eWrF) { } }
+    else { try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(); } catch (eWr) { } }
     ZU_RC_TIP.__zuTipSig = "";
     zuRcTipRender(true, true);   /* 打开 / API 切页签：用户动作，不受焦点冻结 */
     ZU_RC_TIP.style.display = "flex";
@@ -1135,6 +1138,8 @@
     if (ZU_RC_TIP) ZU_RC_TIP.style.display = "none";
   }
   function zuRcTipIsOpen() { return !!ZU_RC_TIP_OPEN; }
+  /* 当前激活 Tab（注册表 zuRcRcBlock 按 Tab 懒订阅用，总规格 §4.2）：未打开按总览（全范围，旧行为） */
+  function zuRcTipActiveTab() { return ZU_RC_TIP_OPEN ? String(ZU_RC_TIP_TAB || "overview") : "overview"; }
   function zuRcTipWants() { return { want: !!ZU_RC_TIP_OPEN, details: !!ZU_RC_TIP_OPEN }; }
   function zuRcTipDispose() {
     zuRcTipUnwire();
@@ -1215,6 +1220,9 @@
       ZU_RC_TIP_METRIC = "";
       ZU_RC_TIP_EVTKEY = "";
       zuRcTipRender(true, true);   /* Tab 切换才重置滚动；用户动作（鼠标点页签时按钮已拿到焦点） */
+      /* 按 Tab 懒订阅（总规格 §4.2）：切 Tab 即重发 rc（force——00 分片的签名不含 rc 块，非 force 会被去重挡掉；
+       * 主进程 rcRcSig 未变时 syncExtras 是空操作，重复发送只付一条消息） */
+      try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(true); } catch (eWr3) { }
       return;
     }
     if (el.hasAttribute("data-zu-rc-pin")) {

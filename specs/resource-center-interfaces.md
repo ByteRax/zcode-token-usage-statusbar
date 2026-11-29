@@ -91,6 +91,8 @@ rcRegisterCollectors([
 - 每个入口先过守卫：`window.__zusageMobileMode` 为真（移动远控页）→ 不挂载、不起观测器 / 补丁、不发 pluginRequest；`stale()` → 异步回调直接返回。
 - 新增定时器、监听器、observer 必须登记到本模块的 dispose，`zuRcDispose()` / `zuPatchDispose()` / `zuPerfStop()` 一撤即净。
 - 不新增 window `scroll` / `resize` 监听（规则 §4 监听预算）：顶栏几何只由 `zuRcTick()`（既有 600ms 对账拍）+ 顶栏容器上的一个 `ResizeObserver` + 锚点 `MutationObserver` 驱动。
+- **锚点 `MutationObserver` 不吃自身写入**（2026-11-30 空载治理）：回调过滤本批 mutations——全部 target 都落在 `zuRcTopRoot` 内部的批次直接忽略（组件写值 / 写 title / 写样式触发的记录不再回环进对账），任一 target 在组件外（宿主 React 重写标题、锚点换节点、根被摘除等）照旧触发；组件自身挂载 / 摘除的批次 target 在组件外，不受影响。
+- **数值刷新不触发同步回流**（同上）：`zuRcTopWriteValues` 之后的溢出复核不再同步 `getBoundingClientRect()`（写后立即读 = 强制回流），延后到下一帧 rAF 复核——仍超宽才置脏重判，未超宽零成本；数值列 `font-variant-numeric: tabular-nums` 使数字等宽、写值不改变列宽，是延迟复核的前提。挂载决策（`zuRcTopDecide`）内部的「渲染 → 量宽 → 降档」试探循环保持同步（只发生在配置 / 几何变化时，不随数据帧发生）。
 - HTML 中的类名前缀：`zu-rc-`（资源中心）、`zu-perf-`、`zu-patch-`。
 
 ### B.2 门面（`05-resmon-zz-boot.js`，集成者维护；既有分片只调这些）

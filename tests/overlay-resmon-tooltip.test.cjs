@@ -1387,3 +1387,29 @@ test('tip 样式兜底图标尺寸：插件页头部与重试按钮里的 SVG �
   assert.ok(head > 0 && src.slice(Math.max(0, head - 200), head).includes('zu-rc-rowic'), '插件页头部图标未走 .zu-rc-rowic');
   assert.ok(src.includes('ellipsis;white-space:nowrap">Token Usage Statusbar'), '插件页名称行缺省略号兜底');
 });
+
+/* ---------- 2026-11-30 按 Tab 懒订阅（总规格 §4.2）：激活 Tab 经 zuRcTipActiveTab 交给 zuRcRcBlock；
+ * 切页签 / 已打开时换锚点换 Tab 都要 force 重发（00 分片的发送签名不含 rc 块，非 force 会被去重挡掉）。 */
+test('zuRcTipActiveTab 与切页签 force 重发：打开返回当前 Tab、关闭按总览、切页签 sysmonWantRecalc(true)', () => {
+  const calls = [];
+  const ctx = load((c) => {
+    feed(c);
+    c.sysmonWantRecalc = (force) => calls.push(force === true);
+  });
+  assert.equal(ctx.zuRcTipActiveTab(), 'overview', '未打开按总览（注册表收窄退化为旧行为）');
+  ctx.zuRcTipShow(ctx.document.body, 'electron', '', true);
+  assert.equal(ctx.zuRcTipActiveTab(), 'electron', '打开时返回当前激活 Tab');
+  assert.equal(calls[calls.length - 1], false, '打开走常规重发（cfg 签名随 details 翻转已变化）');
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const target = tip.querySelector('.zu-rc-tab[data-zu-rc-tab="performance"]');
+  tip.fire('click', { target });
+  assert.equal(ctx.zuRcTipActiveTab(), 'performance', '切页签后激活 Tab 跟随');
+  assert.equal(calls[calls.length - 1], true, '切页签必须 force 重发（rc 块变了而 cfg 签名没变）');
+  const openCalls = calls.length;
+  ctx.zuRcTipShow(ctx.document.body, 'diagnostics', '', true);   // 已打开：换锚点落到不同 Tab
+  assert.equal(ctx.zuRcTipActiveTab(), 'diagnostics');
+  assert.equal(calls.length, openCalls + 1, '已打开换锚点换 Tab：恰好再发一次');
+  assert.equal(calls[calls.length - 1], true, '同样 force');
+  ctx.zuRcTipHideNow();
+  assert.equal(ctx.zuRcTipActiveTab(), 'overview', '关闭回到总览口径');
+});

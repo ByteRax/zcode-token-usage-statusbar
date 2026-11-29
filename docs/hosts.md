@@ -109,6 +109,11 @@ agent 跟随读 WorkBuddy 库（清单 `mcpServers.env` 的 `ZUSAGE_HOST=workbud
   属**近似值**，与 ZCode 的精确段计时不同口径。窗口 < 200ms 视为无效样本。
 - **今日 / 项目累计**：跨会话文件聚合，按请求时间归属（不是按会话创建日）。
 - **缓存命中率** = `cached_tokens` ÷ `prompt_tokens`。
+- **读盘缓存**：正文解析结果按 `(path, mtime_ns, size, ino, dev)` 记住（LRU 有界，
+  条目数与粗粒度体积双上限），目录清单带子目录 mtime 哨兵跨帧复用——文件未变的
+  刷新帧零正文打开，文件增删/截断/替换（含同 size 同 mtime 换 inode）下一拍只重读
+  必要文件。契约与验收见 [specs/workbuddy-transcript-cache.md](
+  ../specs/workbuddy-transcript-cache.md)。
 
 ### 预估费用
 
