@@ -212,6 +212,43 @@ test('zuRcSetCfg：预设语义（自定义快照、均衡取已验证常规项�
   assert.equal(Object.keys(ctx.state.sysmonCfg.patches).filter((k) => ctx.state.sysmonCfg.patches[k]).length, 0, '当前宿主无已验证项时均衡为空集');
 });
 
+/* 离开自定义时的快照（2026-11-30）：「一键还原」「恢复默认」显式带着全关快照，此前被「离开 custom 前自动存当前补丁选择」盖掉，
+ * 切回自定义会把已清掉的补丁恢复出来；切「仅观测」则显式带着现有快照要保留。 */
+test('zuRcSetCfg：离开自定义时显式带了 customPatchSnapshot 对象就以它为准；没带（或不是对象）才自动存当前补丁选择', () => {
+  const { api, ctx } = load();
+  ctx.state.sysmonCfg = api.zuRcNormalizeCfg(null);
+  api.zuRcSetCfg({ patches: { throttle: true, mask: true } });   // 逐项改动进入自定义，快照跟随
+  assert.equal(ctx.state.sysmonCfg.protectionMode, 'custom');
+  assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.throttle, true);
+  // 「一键还原」/「恢复默认」的载荷形状：显式全关快照
+  let r = api.zuRcSetCfg({ protectionMode: 'observe', patches: { throttle: false, mask: false }, customPatchSnapshot: { throttle: false, mask: false } });
+  assert.equal(r.ok, true);
+  assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.throttle, false, '显式快照优先于「离开自定义前自动存」');
+  assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.mask, false);
+  api.zuRcSetCfg({ protectionMode: 'custom' });
+  assert.equal(ctx.state.sysmonCfg.patches.throttle, false, '回到自定义不再恢复已清空的选择');
+  assert.equal(ctx.state.sysmonCfg.patches.mask, false);
+  // 切「仅观测」的载荷形状：显式带着现有快照 → 保留
+  api.zuRcSetCfg({ patches: { pace: true } });
+  assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.pace, true);
+  r = api.zuRcSetCfg({ protectionMode: 'observe', customPatchSnapshot: { pace: true } });
+  assert.equal(r.ok, true);
+  assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.pace, true, '显式带来的快照原样保留');
+  api.zuRcSetCfg({ protectionMode: 'custom' });
+  assert.equal(ctx.state.sysmonCfg.patches.pace, true, '回到自定义恢复它');
+  // 没带快照：维持原语义（自动存当前补丁选择）
+  api.zuRcSetCfg({ protectionMode: 'observe' });
+  assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.pace, true, '没带快照 → 自动存');
+  api.zuRcSetCfg({ protectionMode: 'custom' });
+  assert.equal(ctx.state.sysmonCfg.patches.pace, true);
+  // 不是对象的值不算显式快照
+  api.zuRcSetCfg({ patches: { cv: true } });
+  r = api.zuRcSetCfg({ protectionMode: 'observe', customPatchSnapshot: 'junk' });
+  assert.equal(r.ok, true);
+  assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.cv, true, '非对象值不算显式快照，仍自动存');
+  assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.pace, true);
+});
+
 test('zuRcRcBlock：details=true 上报全部注册指标（展示门不参与采样，M-1）；details=false 只报已启用', () => {
   const { api } = load();
   const cfg = api.zuRcNormalizeCfg({ metrics: { gpu: true }, enabledScopes: ['system', 'plugin'], netIntervalMs: 4000 });

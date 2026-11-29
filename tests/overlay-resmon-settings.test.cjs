@@ -617,6 +617,109 @@ test('恢复默认设置经 zuConfirm；仅重置本插件配置（不写 state.
   assert.ok(!('sysmon' in p));
 });
 
+/* 真实联动上下文：00 分片的真实 normalizeSysmonCfg + 真实注册表 + 设置分片同场。mkctx 里的 normalizeSysmonCfg 是恒等替身，
+ * 会让「V1 键」等于整份配置，把重置范围这条链盖住——验「恢复默认 / 一键还原」必须用这里。 */
+function realChain() {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const boot = fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay', '00-boot-state-i18n.js'), 'utf8');
+  const v1Src = boot.slice(boot.indexOf('function normalizeSysmonCfg(raw) {'), boot.indexOf('function loadSysmonCfg()'));
+  assert.ok(v1Src.startsWith('function normalizeSysmonCfg(raw) {') && v1Src.length > 300, '00 分片的 V1 归一源码切片取到了');
+  const registrySrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay', '05-resmon-registry.js'), 'utf8');
+  const store = new Map();
+  const confirms = [];
+  const ctx = {
+    window: {},
+    state: { lang: 'zh', show: { sysmon: 1 }, sysmonCfg: null },
+    L: (zh, en) => (ctx.state.lang === 'en' ? en : zh),
+    ls: (k, d) => (store.has(k) ? store.get(k) : d),
+    lsSet: (k, v) => { store.set(k, v); },
+    LS: { show: 'zusage3.show', sysmonCfg: 'zusage3.sysmonCfg' },
+    stale: () => false,
+    FATAL: {},
+    persistSysmonCfg: () => { store.set('zusage3.sysmonCfg', JSON.stringify(ctx.state.sysmonCfg)); },
+    sysmonWantRecalc: () => { },
+    zuRcStoreNotify: () => { },
+    zuConfirm: (title, desc, okText, onOk) => { confirms.push({ title, desc, okText, onOk }); }
+  };
+  vm.runInNewContext(v1Src + '\n' + registrySrc + '\n' + SRC, ctx, { filename: 'v1+registry+settings.js' });
+  /* 点设置里的动作按钮（经 zuConfirm 确认后执行），返回生效配置 */
+  const clickAct = (act) => {
+    confirms.length = 0;
+    const actBtn = elStub({ attrs: { 'data-zu-rc-act': act } });
+    assert.equal(ctx.zuRcSetClick(elStub({ closestFn: (sel) => (sel === '[data-zu-rc-act]' ? actBtn : null) })), true);
+    assert.equal(confirms.length, 1, '先确认再写');
+    confirms[0].onOk();
+    return j(ctx.zuRcCfg());
+  };
+  return { ctx, confirms, store, clickAct };
+}
+
+/* 「恢复默认设置」的重置范围（2026-11-30）：只重置资源中心自己的 V2 配置；总开关与状态条「系统状态」格共用的 V1 键
+ * 沿用当前生效值。此前把整份默认对象原样写入——重置一次就把总开关关掉、把状态条那一格的间隔与阈值一并打回默认，
+ * 与设置行文案相反。 */
+test('恢复默认设置：V2 配置回默认，总开关与状态条「系统状态」格共用的 V1 键保持当前值（真实 V1 归一 + 真实注册表）', () => {
+  const { ctx, store, clickAct } = realChain();
+  const resetAll = () => clickAct('resetall');
+  for (const enabled of [true, false]) {
+    // 用户改过的现场：V2 键与 V1 键全部偏离默认（V1 键同时是状态条「系统状态」格的配置）
+    ctx.state.sysmonCfg = ctx.zuRcRegNormalize(Object.assign(ctx.zuRcDefaultCfg(), {
+      enabled, skin: 'A', autoCollapse: false, history: false, observe: false, collectSec: 10, netIntervalMs: 30000,
+      protectionMode: 'custom', patches: { throttle: true },
+      metrics: { cpu: false, memory: false, gpu: true }, format: 'compact', intervalMs: 10000, diskIntervalMs: 120000,
+      warnColors: false, projectVol: false, systemVol: false,
+      thresholds: { cpuWarn: 60, cpuCrit: 70, memWarn: 70, memCrit: 75, diskFreeWarn: 25, diskFreeCrit: 20, warnMs: 30, badMs: 60, batteryLow: 30 },
+      diagnostics: { log: true, logBudgetMB: 200, retentionDays: 30 }
+    }), true);
+    assert.equal(ctx.zuRcCfg().patches.throttle, true, '现场成立：自定义模式开了补丁');
+    const after = resetAll();
+    // 保持当前值：总开关 + 与状态条「系统状态」格共用的 V1 键
+    assert.equal(after.enabled, enabled, '主开关不动（' + enabled + '）');
+    assert.equal(after.format, 'compact');
+    assert.equal(after.intervalMs, 10000);
+    assert.equal(after.diskIntervalMs, 120000);
+    assert.equal(after.warnColors, false);
+    assert.equal(after.projectVol, false);
+    assert.equal(after.systemVol, false);
+    assert.deepEqual(after.thresholds, { cpuWarn: 60, cpuCrit: 70, memWarn: 70, memCrit: 75, diskFreeWarn: 25, diskFreeCrit: 20, warnMs: 50, badMs: 100, batteryLow: 20 }, '六个资源阈值保持；帧阈值与电池低量回默认');
+    assert.equal(after.metrics.cpu, false, '状态条那一格的 CPU 显示开关不动');
+    assert.equal(after.metrics.memory, false, '内存显示开关不动');
+    assert.equal(after.metrics.mem, false, '旧键与规范键同值');
+    assert.equal(after.metrics.storage, true, '存储显示开关不动（现场只关了 CPU / 内存）');
+    assert.equal(after.metrics.disk, true);
+    // 回默认：资源中心自己的 V2 配置
+    assert.equal(after.skin, 'C');
+    assert.equal(after.autoCollapse, true);
+    assert.equal(after.history, true);
+    assert.equal(after.observe, true);
+    assert.equal(after.collectSec, 5);
+    assert.equal(after.netIntervalMs, 2000);
+    assert.equal(after.protectionMode, 'observe');
+    assert.equal(after.metrics.gpu, false, 'GPU 是资源中心自己的指标开关，回默认关');
+    for (const id of PATCH_IDS) assert.equal(after.patches[id], false, id);
+    assert.deepEqual(after.diagnostics, { log: false, logBudgetMB: 50, retentionDays: 14 });
+    for (const id of PATCH_IDS) assert.equal(after.customPatchSnapshot[id], false, id + ' 补丁快照随重置清空');
+    assert.equal(JSON.parse(store.get('zusage3.sysmonCfg')).enabled, enabled, '落盘的配置里主开关也没动');
+  }
+});
+
+/* 还原入口清空补丁快照（2026-11-30）：zuRcSetCfg 离开自定义时会把当前补丁选择存进快照（切回自定义时恢复）；
+ * 「一键还原」与「恢复默认」显式带着全关快照，此前被这一步盖掉——切回自定义会把已经清掉的补丁恢复出来。 */
+test('一键还原 / 恢复默认（自定义模式下）：补丁快照一并清空，切回自定义不再恢复旧的补丁选择', () => {
+  const { ctx, store, clickAct } = realChain();
+  for (const [act, label] of [['restore', '一键还原'], ['resetall', '恢复默认']]) {
+    ctx.state.sysmonCfg = ctx.zuRcRegNormalize(Object.assign(ctx.zuRcDefaultCfg(), { protectionMode: 'custom', patches: { throttle: true, mask: true }, customPatchSnapshot: { throttle: true, mask: true } }), true);   // 设置页逐项开关的落盘形状：补丁与快照同值
+    assert.equal(ctx.zuRcCfg().customPatchSnapshot.throttle, true, label + '：现场成立——自定义模式下快照跟着补丁');
+    const after = clickAct(act);
+    assert.equal(after.protectionMode, 'observe', label);
+    for (const id of PATCH_IDS) assert.equal(after.patches[id], false, label + '：' + id);
+    for (const id of PATCH_IDS) assert.equal(after.customPatchSnapshot[id], false, label + '：快照 ' + id + ' 已清空');
+    assert.equal(JSON.parse(store.get('zusage3.sysmonCfg')).customPatchSnapshot.throttle, false, label + '：落盘的快照也清空');
+    ctx.zuRcSetModeApply('custom');
+    for (const id of PATCH_IDS) assert.equal(ctx.zuRcCfg().patches[id], false, label + '：切回自定义不再恢复 ' + id);
+  }
+});
+
 /* ---------- 子页：迁移预览 / 报告 / 探针 / 返回与焦点 ---------- */
 
 test('迁移子页：预览映射表来自报告模块桩；导入经 zuConfirm 后调 zuRcMigrateApply(raw)', () => {
@@ -932,8 +1035,7 @@ test('真实联动：与 05-resmon-registry 分片同场——HTML 用真实注�
     }
   };
   vm.runInNewContext(registrySrc + '\n' + SRC, ctx, { filename: 'registry+settings.js' });
-  ctx.state.sysmonCfg = ctx.zuRcDefaultCfg();
-  ctx.state.sysmonCfg.enabled = true;   // 真实默认配置的总开关是关，夹具里默认开
+  ctx.state.sysmonCfg = ctx.zuRcDefaultCfg();   // 真实默认配置（总开关默认开）
   // HTML：真实注册表名称（内存/存储）与 11 行
   const html = ctx.zuRcSetHtml();
   assert.ok(html.includes('内存'));
@@ -1854,3 +1956,4 @@ test('应用网络间隔：读不到配置时的兜底默认值也是 10 秒（�
   assert.ok(m, '输入框渲染');
   assert.ok(/value="10"/.test(m[0]) && /min="10"/.test(m[0]) && /max="60"/.test(m[0]), '兜底默认 10 秒 → ' + m[0]);
 });
+

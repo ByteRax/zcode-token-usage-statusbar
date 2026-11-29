@@ -86,7 +86,7 @@ UI 分域规格。总规格见 [resource-performance-center.md](resource-perform
 | `observations` | 15 键 bool | frame…internal 开；timer/anchor 关 | 观测 | 是 |
 | `protectionMode` | `observe`\|`balanced`\|`custom` | `observe` | 优化 | 是（patch 链；observe 强制 patches 全 false） |
 | `patches` | 13 键 bool | 全 false | 优化 | 是 |
-| `customPatchSnapshot` | 同 `patches` | 全 false | 优化 | 否（离开 custom 前存快照，patch 变更即同步并置 custom） |
+| `customPatchSnapshot` | 同 `patches` | 全 false | 优化 | 否（离开 custom 前存快照——调用方显式带了快照对象时以它为准；patch 变更即同步并置 custom） |
 | `throttleMs` | 30–1000 | 120 | 优化 | 是 |
 | `diagnostics.log` / `logBudgetMB` / `retentionDays` | bool / 20\|50\|100\|200 / 1–30 | false / 50 / 14 | 维护 | 是（日志链） |
 
@@ -105,8 +105,8 @@ UI 分域规格。总规格见 [resource-performance-center.md](resource-perform
 - **显示**：总开关「启用资源与性能中心」（`cfg.enabled`，关闭撤全部新增功能、保留配置；与状态条「系统状态」格的开关各自独立）、三皮肤卡＋实值预览（真实采样，无帧显 `—`+采集中尾注，不用演示数字）、显示模式、三范围开关（仅剩一范围该行禁用）、当前范围（skin=C）/融合配对（A/B 且 ≥2 范围）、自动折叠、危险优先、11 行指标排序（拖拽仅手柄行可拖＋键盘 select+上移/下移＋显示开关＋优先级下拉）、全部启用/恢复默认。
 - **资源监控**：七个采样间隔数字框（秒）、项目卷/系统卷开关、历史开关、颜色告警开关、三组阈值数字对、当前能力只读行（按真实 caps：可用/部分/不可用）。
 - **性能观测**：只读总开关（关闭暂停依赖实时观测的保护）、周期档位、帧阈值数字对、15 项观测开关（实验项带「实验」标签，高级项默认折叠可选）；分区副标题固定隐私承诺（不读会话正文、不改消息、不上传日志）。
-- **性能优化**：三预设卡（仅观测=默认；均衡=`zuPatchBalancedSet()`，验收前禁用+说明；自定义=逐项）、外部 lagfix 冲突横幅（`zuRcConflictHtml(signals)`，检测命中时显示，不改外部插件）、基础通知窗口（30–1000ms，注明不与插件消费预算串联）、9 常规＋4 实验开关＋ⓘ 帮助（做什么/不做什么/代价/生效状态，状态读 `zuPatchStatus()` 的 appliedState，「配置启用 ≠ 已生效 ≠ 有收益」分层）＋一键还原（zuConfirm：mode→observe、patches 全 false、快照同步）。
-- **维护诊断**：当前模式/宿主与上游参考/外部 lagfix 检测三只读行（fail-closed 检测，不自动停用外部插件）、持久日志开关＋预算（20/50/100/200，!log 禁用）＋保留天数（1–30，!log 禁用）＋当前日志大小只读（未启用显「未启用」）、报告子页（`zuRcReportText()` 预览/复制/导出脱敏文本）、A/B 子页（`zuRcAbTemplateHtml()` 验收模板表，「待实测」占位不伪造）、Windows 探针子页（手动、有超时/取消；macOS/Linux 标注不适用）、迁移子页（`zuRcMigratePreviewHtml()` 预览映射表＋`zuRcMigrateApply()` 授权导入，注明不卸载外部插件）、还原宿主行为/恢复默认（均 zuConfirm；恢复默认只重置资源中心自己的 V2 配置，总开关与状态条「系统状态」格共用的 V1 键——格式、双间隔、卷开关、警告色、六个资源阈值、CPU / 内存 / 存储三个显示开关——沿用当前生效值，2026-11-30 修复：此前整份默认对象直接写入，会把总开关关掉、把状态条那一格的间隔与阈值一并打回默认，与本行文案相反）、更新/反馈只读指向既有插件更新分区（不接第二个更新器）。
+- **性能优化**：三预设卡（仅观测=默认；均衡=`zuPatchBalancedSet()`，验收前禁用+说明；自定义=逐项）、外部 lagfix 冲突横幅（`zuRcConflictHtml(signals)`，检测命中时显示，不改外部插件）、基础通知窗口（30–1000ms，注明不与插件消费预算串联）、9 常规＋4 实验开关＋ⓘ 帮助（做什么/不做什么/代价/生效状态，状态读 `zuPatchStatus()` 的 appliedState，「配置启用 ≠ 已生效 ≠ 有收益」分层）＋一键还原（zuConfirm：mode→observe、patches 全 false、快照清空）。
+- **维护诊断**：当前模式/宿主与上游参考/外部 lagfix 检测三只读行（fail-closed 检测，不自动停用外部插件）、持久日志开关＋预算（20/50/100/200，!log 禁用）＋保留天数（1–30，!log 禁用）＋当前日志大小只读（未启用显「未启用」）、报告子页（`zuRcReportText()` 预览/复制/导出脱敏文本）、A/B 子页（`zuRcAbTemplateHtml()` 验收模板表，「待实测」占位不伪造）、Windows 探针子页（手动、有超时/取消；macOS/Linux 标注不适用）、迁移子页（`zuRcMigratePreviewHtml()` 预览映射表＋`zuRcMigrateApply()` 授权导入，注明不卸载外部插件）、还原宿主行为/恢复默认（均 zuConfirm；恢复默认只重置资源中心自己的 V2 配置，总开关与状态条「系统状态」格共用的 V1 键——格式、双间隔、卷开关、警告色、六个资源阈值、CPU / 内存 / 存储三个显示开关——沿用当前生效值，2026-11-30 修复：此前整份默认对象直接写入，会把总开关关掉、把状态条那一格的间隔与阈值一并打回默认，与本行文案相反；补丁快照一并清空，「一键还原新增宿主补丁」同样——两者显式带来的全关快照此前被「离开自定义即存快照」盖掉，切回自定义会恢复已清掉的补丁）、更新/反馈只读指向既有插件更新分区（不接第二个更新器）。
 - **禁用依赖**：mode=observe 全禁 patches 并标「仅观测」；冲突态全禁并标「冲突暂停」；adaptive 依赖 throttle＋observe；switchGuard/hidden/quiet 依赖 throttle；quiet 另依赖 paneHold。
 - **阈值非法回填**：非法候选不写入、不悄悄交换——回填原生效值＋行内红字＋输入框红边＋提示「已保留原生效值」；合法写入回填 clamp 后实际值。全部文案 `L("中文","English")`；控件写入走 `zuRcSettingsChange/Click` 委托（返回是否已处理），事件不与既有设置分支互相吞并。
 

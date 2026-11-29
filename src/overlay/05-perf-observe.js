@@ -334,6 +334,22 @@ function zuPerfDisposeChain() {
     var prev = zuPerfPrevDispose;
     zuPerfPrevDispose = null;
     if (typeof prev === "function") { try { prev(); } catch (e) { } }
+    /* 链顶是自己时复刻 03 分片 disposeOverlay 的句柄自删（O8）：被本环包住的 disposeOverlay 与资源中心的 rcDispose
+     * 都只认「链顶是自己」，而观测一启动链顶恒为本环——不复刻的话八个别名会连同旧代闭包留在 window 上
+     * （总开关 2026-11-30 起默认开，这条成了默认路径）。仍有第三方包在本环之上时不删，与基线语义一致。 */
+    if (window.__zusageDispose === zuPerfDisposeChain) {
+      try {
+        delete window.__zusageDispose;
+        delete window.__zusageUpdate;
+        delete window.__zusagePluginUpdate;
+        delete window.__zusagePluginResult;
+        delete window.__zusageGitState;
+        delete window.__zusageDeliverTurnText;
+        delete window.__zusageSidWs;
+        delete window.__zusagePaneScopes;
+        window.__zusageOverlay = false;
+      } catch (e) { }
+    }
   }
 }
 

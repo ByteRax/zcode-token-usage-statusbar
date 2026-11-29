@@ -251,10 +251,13 @@
         next[k] = Object.assign({}, next[k] || {}, patch[k]);
       } else next[k] = patch[k];
     }
-    /* 预设语义：离开 custom 前存快照；切到 custom 恢复快照；切到均衡取「当前宿主已验证常规项」；仅观测恒全关 */
+    /* 预设语义：离开 custom 前存快照；切到 custom 恢复快照；切到均衡取「当前宿主已验证常规项」；仅观测恒全关。
+     * 离开 custom 时调用方显式带了快照对象就以它为准（「一键还原」「恢复默认」要清空快照，切「仅观测」要保留），
+     * 没带才自动存当前的补丁选择——此前无条件存，两个还原入口显式带来的全关快照被盖掉，切回自定义会把已清掉的补丁恢复出来。 */
     var toMode = patch.protectionMode;
+    var snapGiven = !!(patch.customPatchSnapshot && typeof patch.customPatchSnapshot === "object" && !Array.isArray(patch.customPatchSnapshot));
     if (toMode && toMode !== cur.protectionMode) {
-      if (cur.protectionMode === "custom") next.customPatchSnapshot = Object.assign({}, cur.patches);
+      if (cur.protectionMode === "custom" && !snapGiven) next.customPatchSnapshot = Object.assign({}, cur.patches);
       if (toMode === "custom") next.patches = Object.assign({}, next.customPatchSnapshot);
       if (toMode === "balanced") {
         var set = typeof zuPatchBalancedSet === "function" ? zuPatchBalancedSet() : {};

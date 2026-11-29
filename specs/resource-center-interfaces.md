@@ -136,6 +136,7 @@ function zuRcRegNormalize(raw)      // 归一化：先按 V1 规则保旧键，�
 function zuRcCfg()                  // → state.sysmonCfg
 function zuRcSetCfg(patch)          // 深合并已知键 → 归一化 → persistSysmonCfg() → sysmonWantRecalc(true)
                                     //   → zuRcStoreNotify("cfg")；返回 { ok:true, cfg } 或 { ok:false, errors:[{key,msg}] }
+                                    //   离开 custom 时调用方显式带了 customPatchSnapshot 对象就以它为准（一键还原 / 恢复默认清空快照），没带才自动存当前补丁选择
 function zuRcRcBlock(cfg)           // → sysmon-sub 的 cfg.rc 块
 function zuRcReasonText(reason)     // 原因码 → 本地化短文案
 function zuRcEsc(s)
@@ -183,7 +184,7 @@ function zuRcSevSmoothed(id, scope, sample, cfg, now)  // 预警连续 2 个不�
 | `observations` | 15 个 bool | `frame longtask laf lafCtx dom scroll input session older switch pane browser internal` 开；`timer` `anchor` 关 | |
 | `protectionMode` | `observe` \| `balanced` \| `custom` | `observe` | `observe` 时强制 `patches` 全 false |
 | `patches` | `{ throttle adaptive switchGuard hidden bigSession mask paneSwitch paneHold refocus pace cv quiet backfill }` | 全 false | 9 常规 + 4 实验 |
-| `customPatchSnapshot` | 同 `patches` | 全 false | 离开 custom 前存快照 |
+| `customPatchSnapshot` | 同 `patches` | 全 false | 离开 custom 前存快照（调用方显式带了快照对象时以它为准） |
 | `throttleMs` | 30–1000 | 120 | |
 | `diagnostics` | `{ log, logBudgetMB, retentionDays }` | `{ false, 50, 14 }` | `logBudgetMB` ∈ 20/50/100/200；`retentionDays` 1–30 |
 
@@ -303,7 +304,7 @@ function zuRcLagfixDetect()          // 外部 lagfix 信号并集 → null | { 
 function zuRcConflictHtml(signals)
 ```
 
-**「恢复默认设置」的重置范围**（2026-11-30 修复）：`zuRcSetResetPatch()` 只把资源中心自己的 V2 配置写回默认；总开关 `enabled` 与状态条「系统状态」格共用的 V1 键（00 分片 `normalizeSysmonCfg` 归一的那一组：`format`、`intervalMs`、`diskIntervalMs`、`warnColors`、`projectVol`、`systemVol`、六个资源阈值，以及 `metrics` 的 CPU / 内存 / 存储三个显示开关）沿用当前生效值。此前把整份 `zuRcDefaultCfg()` 原样写入——重置一次就把总开关关掉、把状态条那一格的间隔与阈值一并打回默认，与设置行的文案相反。回归锁在 `tests/overlay-resmon-settings.test.cjs`（用 00 分片的真实 `normalizeSysmonCfg`，同名替身会把这条链盖住）。
+**「恢复默认设置」的重置范围**（2026-11-30 修复）：`zuRcSetResetPatch()` 只把资源中心自己的 V2 配置写回默认；总开关 `enabled` 与状态条「系统状态」格共用的 V1 键（00 分片 `normalizeSysmonCfg` 归一的那一组：`format`、`intervalMs`、`diskIntervalMs`、`warnColors`、`projectVol`、`systemVol`、六个资源阈值，以及 `metrics` 的 CPU / 内存 / 存储三个显示开关）沿用当前生效值。补丁快照 `customPatchSnapshot` 属于资源中心自己的 V2 配置，随重置回到默认（全关）——`zuRcSetCfg` 在离开 custom 时，调用方显式带了快照对象就以它为准；没带才把当前补丁选择存进快照（此前无条件存，重置与「一键还原新增宿主补丁」显式带来的全关快照被它盖掉，切回自定义会把已清掉的补丁选择恢复出来）。此前把整份 `zuRcDefaultCfg()` 原样写入——重置一次就把总开关关掉、把状态条那一格的间隔与阈值一并打回默认，与设置行的文案相反。回归锁在 `tests/overlay-resmon-settings.test.cjs`（用 00 分片的真实 `normalizeSysmonCfg`，同名替身会把这条链盖住）。
 
 **挂载态对账已删除**（2026-11-29）：原先的 `zuRcMountSync()` 在顶部组件挂载态变化时调 `syncSysmonChip()`，保证「顶部组件与旧位置系统状态格恒恰好一个在显示」。两套改成各自独立开关、并行显示之后，状态条那一格不再看顶栏有没有挂上，这段整体删除；`zuRcOnFrame` / `zuRcTick` 也不再调它。
 

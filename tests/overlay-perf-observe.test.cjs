@@ -729,8 +729,15 @@ test('启停幂等：stop 撤 observer/rAF/监听/MO/hook/timer，dispose 链先
   const docCount = Object.keys(env.doc.listeners).reduce((n, k) => n + env.doc.listeners[k].length, 0);
   const winCount = Object.keys(env.winL).reduce((n, k) => n + env.winL[k].length, 0);
   assert.ok(docCount > 0 && winCount > 0);
+  /* 旧代的八个 window 句柄：观测启动后本环恒为链顶，被包住的旧链不会自删——由本环复刻（2026-11-30，总开关默认开后是默认路径） */
+  const HANDLES = ['__zusageDispose', '__zusageUpdate', '__zusagePluginUpdate', '__zusagePluginResult', '__zusageGitState', '__zusageDeliverTurnText', '__zusageSidWs', '__zusagePaneScopes'];
+  for (const k of HANDLES.slice(1)) env.sandbox[k] = function staleGenerationHandle() {};
+  env.sandbox.__zusageOverlay = true;
+  assert.equal(env.sandbox.__zusageDispose.name, 'zuPerfDisposeChain', 'the perf wrapper owns the chain top');
   env.sandbox.__zusageDispose();     /* dispose 链：zuPerfStop → 旧链 */
   assert.equal(prevCalled, 1);
+  for (const k of HANDLES) assert.equal(env.sandbox[k], undefined, k + ' removed once the chain has run');
+  assert.equal(env.sandbox.__zusageOverlay, false);
   assert.equal(env.snap().started, false);
   assert.equal(env.sandbox.__zuPerfNotify, undefined, '全局 hook 已删除');
   assert.equal(env.rafPending(), 0);
@@ -750,6 +757,23 @@ test('启停幂等：stop 撤 observer/rAF/监听/MO/hook/timer，dispose 链先
   assert.ok(env3.doc.listeners.keydown && env3.doc.listeners.keydown.length === 1);
   env3.sandbox.zuPerfStop();
   assert.ok(!env3.doc.listeners.keydown || env3.doc.listeners.keydown.length === 0, 'keydown 监听已撤');
+});
+
+test('dispose 链自删只在本环占链顶时生效：第三方仍包在本环之上时旧代句柄保留', () => {
+  const env = makeEnv();
+  let prevCalled = 0;
+  env.sandbox.__zusageDispose = function () { prevCalled++; };
+  boot(env);
+  env.tick();
+  const inner = env.sandbox.__zusageDispose;
+  assert.equal(inner.name, 'zuPerfDisposeChain', '观测启动后本环在链上');
+  env.sandbox.__zusageUpdate = function keep() {};
+  env.sandbox.__zusageOverlay = true;
+  env.sandbox.__zusageDispose = function () { inner(); };   /* 第三方包在链顶 */
+  env.sandbox.__zusageDispose();
+  assert.equal(prevCalled, 1);
+  assert.equal(typeof env.sandbox.__zusageUpdate, 'function', 'handles kept when another wrapper owns the chain top');
+  assert.equal(env.sandbox.__zusageOverlay, true);
 });
 
 test('stale 守卫：异步回调直接返回，collect 拍自停；移动模式不启动', () => {

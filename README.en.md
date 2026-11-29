@@ -114,7 +114,7 @@ An optional extension of the existing system-status cell (CPU / memory / disk): 
 
 Defaults and boundaries:
 
-- The master switch is the center's own "Enable Resource & Performance Center" switch (off by default; independent of the status bar's System status cell). When enabled the center is **observe-only by default**: read-only sampling and display; all 9 regular + 4 experimental host-protection patches are off by default, the persistent diagnostic log is off by default, and no telemetry is added or uploaded.
+- The master switch is the center's own "Enable Resource & Performance Center" switch (on by default — turn it off in that section if you don't need it; independent of the status bar's System status cell). When enabled the center is **observe-only by default**: read-only sampling and display; all 9 regular + 4 experimental host-protection patches are off by default, the persistent diagnostic log is off by default, and no telemetry is added or uploaded.
 - The system scope contains the app and the app may contain the plugin; scopes are **never summed**. Plugin and host share processes — CPU / memory that cannot be attributed is shown as "unavailable", and missing values are never faked as 0.
 - The ZCode app scope covers the whole process tree (main process, renderers, GPU, Agent, MCP and the task processes they spawn). On macOS it also shows the app's own network traffic, physical disk reads/writes and GPU time share; Linux has process-tree disk I/O only, and Windows falls back to the Electron processes alone.
 - Platform capability matrix: verified on macOS; Linux / Windows degrade per platform capability and are **not individually verified on real machines**.

@@ -90,7 +90,7 @@ function harness(ls = { getItem: () => null, setItem() {} }) {
 }
 
 test('coordinator quota counts only live panes and handles more than four sequential IDs', () => {
-  const h = harness(); h.setPanes(['a', 'b', 'c', 'd', 'overflow']); h.inject(); h.boot();
+  const h = harness(seededLs(RC_MASTER_OFF_SEED)); h.setPanes(['a', 'b', 'c', 'd', 'overflow']); h.inject(); h.boot();
   assert.equal(h.window.lifecycleTest.instances().length, 4);
   assert.equal(h.frames.size, 4);
   const old = [...h.window.lifecycleTest.instances()];
@@ -382,7 +382,7 @@ test('v408 mountBelowCard resets cardHost so stale wrapper rivals cannot suppres
 });
 
 test('reinjection and repeated cleanup leave one live generation', () => {
-  const h = harness(); h.setPanes(['a']); h.inject(); h.boot();
+  const h = harness(seededLs(RC_MASTER_OFF_SEED)); h.setPanes(['a']); h.inject(); h.boot();
   const cleanup = h.window.__zusageDispose;
   h.inject(); h.boot(); cleanup();
   assert.equal(h.frames.size, 1); assert.equal(h.observers.filter(e => e.connected).length, 3);   // v105：theme + 弹层压缩按钮 body 观察器；v486：文档级「在 Finder 中打开」body 观察器（旧代的已随 cleanup 断开）
@@ -596,7 +596,7 @@ test('pane-less native main coexists with side while unknown candidate is discar
 });
 
 test('side visibility switching admits only one and disposes old instance idempotently', () => {
-  const h = harness(); h.setPanes(['a']);
+  const h = harness(seededLs(RC_MASTER_OFF_SEED)); h.setPanes(['a']);
   const first = sidePaneFixture(h, 'selection-side-chat:one', 'one');
   const second = sidePaneFixture(h, 'selection-side-chat:two', 'two');
   second.rootEl.style.display = 'none'; h.inject(); h.boot();
@@ -1056,7 +1056,8 @@ test('issue #452: mount diag reports track frame and pass counters', () => {
  * 产物级生命周期夹具完全不触碰 perf-observe）。观测已启动（PO / rAF / collect 定时器在手）后触发
  * __zusageDispose：observer disconnect、rAF 链断、collect 定时器清、再启动不产生双链。 */
 test('perf-observe dispose: observation handles torn down by __zusageDispose, restart stays single-chain', () => {
-  const h = harness(), cards = h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  /* 夹具显式关掉总开关（2026-11-30 起默认开）：本例锁的是「关 → 开」的启动链，默认开的足迹见后面的 default-on 用例 */
+  const h = harness(seededLs(RC_MASTER_OFF_SEED)), cards = h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
   const frameIn = () => h.window.__zusageSysmon({ cpu: {}, mem: {}, disk: {} });
   frameIn();   // 帧入口先暴露 __zusageRc 门面（此时资源中心总开关关，观测未启）
   assert.ok(h.window.__zusageRc, 'zuRcExpose facade registered');
@@ -1136,6 +1137,9 @@ test('perf-observe master off without a frame: the 600ms reconciliation tick alo
  * 00 分片顶层首载时注册表的 var 还没赋值，loadSysmonCfg 只能走 V1 归一化——返回只含 8 个 V1 键的新对象，
  * V2 键（总开关 enabled / 皮肤 / 范围 / 指标…）全被剥掉；zz-boot 顶层的升级块若拿这个对象去升级，V2 键就全回默认：
  * 每次热重注入 / 重启后总开关被打回关。本夹具整份求值 overlay.js，与热重注入是同一条启动链。 */
+/* 资源中心总开关 2026-11-30 起默认开：全新配置启动即带一条只读观测 rAF 链与采集定时器。锁实例基线（帧 / 观察器 /
+ * 定时器计数）的既有用例显式关掉它；默认开的足迹与清理见「brand-new profile (default on)」一例。 */
+const RC_MASTER_OFF_SEED = { 'zusage3.sysmonCfg': JSON.stringify({ schemaVersion: 2, enabled: false }) };
 function seededLs(seed) {
   const store = new Map(Object.entries(seed));
   return { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); }, removeItem: (k) => { store.delete(k); },
@@ -1181,6 +1185,43 @@ test('a brand-new profile starts with the resource center on (default since 2026
   assert.equal(h.window.__zusageRc.master(1), true, 'master(1) returns the resulting state');
   assert.equal(h.window.__zusageRc.cfg().enabled, true);
   h.window.__zusageDispose();
+});
+
+/* 默认开（2026-11-30）的产品级足迹：全新配置启动后，不等帧、只走一拍 600ms 对账，只读观测即启动——实例帧之外恰好多
+ * 一条观测 rAF 链；周期定时器仍只有既有六个桌面循环（资源中心分片不使用 setInterval）；代际清理后帧 / 定时器 /
+ * 观察器 / 监听 / 浮层 DOM / window 句柄全部归零。 */
+test('brand-new profile (default on): one observation rAF chain beyond the instance frames, and dispose leaves nothing behind', () => {
+  /* 用普通挂载形态：卡内挂载形态下夹具的 insertBefore 会退化成 appendChild（不从旧父节点摘除），「body 残留」在该形态是夹具假象 */
+  const h = harness(), cards = h.setPanes(['a', 'b']); h.inject(); h.boot();
+  const now = fakeClock(h, 1000000);
+  const inst = h.window.lifecycleTest.instances().length;
+  assert.equal(inst, 2);
+  now.v += 600; h.tick();
+  now.v += 1100;   // 门面 perf() 快照有 1 秒缓存：读之前把钟拨过缓存期
+  assert.equal(h.window.__zusageRc.perf().started, true, 'observation runs on a brand-new profile without any frame');
+  assert.equal(h.frames.size, inst + 1, 'instance frames + exactly one read-only observation rAF chain');
+  /* 基线区间定时器（fork/main 的 F-01 之后）= 每实例一条 100ms（updateLive）与一条 600ms（heavy）+ 一条进程级 600ms（协调器）；
+   * 速率扫描已改消息流观察器、轮播默认关闭不再挂 65ms 区间。资源中心只加自续约的 timeout（采集 / 顶栏同步 / 启动扫描），
+   * 不加 interval——所以「开着」与「关着」的区间定时器数必须相等，且关着时恰是上面这份基线 */
+  const intervalsOn = [...h.timers.values()].filter((t) => t.interval).length;
+  now.v += 600; h.window.__zusageRc.master(0); h.tick();
+  const intervalsOff = [...h.timers.values()].filter((t) => t.interval).length;
+  assert.equal(intervalsOff, 2 * inst + 1, 'baseline desktop interval timers with the resource center off');
+  assert.equal(intervalsOn, intervalsOff, 'the baseline desktop loops are still the only interval timers');
+  assert.equal(h.frames.size, inst, 'master off: the observation chain is torn down');
+  now.v += 600; h.window.__zusageRc.master(1); h.tick();
+  assert.equal(h.frames.size, inst + 1, 'master back on: single chain again, no double chain');
+  h.window.__zusageDispose();
+  assert.equal(h.frames.size, 0, 'no frame left'); assert.equal(h.timers.size, 0, 'no timer left');
+  assert.equal(h.observers.filter((e) => e.connected).length, 0, 'no observer left');
+  assert.equal(h.document.count() + h.window.count() + h.root.count(), 0, 'no listener left');
+  assert.equal(h.body.children.filter((e) => /zusage/.test(e.className || '')).length, 0, 'no overlay DOM left');
+  for (const k of ['__zusageDispose', '__zusageUpdate', '__zusagePluginUpdate', '__zusagePluginResult', '__zusageGitState',
+    '__zusageDeliverTurnText', '__zusageSidWs', '__zusagePaneScopes']) {
+    assert.equal(h.window[k], undefined, k + ' removed');
+  }
+  assert.equal(h.window.__zusageOverlay, false);
+  assert.equal(h.window.__zusageRc, undefined, 'facade removed with its generation');
 });
 
 /* 两套各自独立：在状态条「系统状态」设置卡里改阈值 / 改指标，资源中心的 V2 键（总开关、皮肤）不能被写丢。
@@ -1233,19 +1274,23 @@ test('perf-observe track mark counts only real-run frames, idle-gated frames are
 });
 
 /* v500：资源中心的 dispose 包装恒为链顶，03 分片「链顶是自己才删句柄」的 O8 自删因此失效——由包装复刻
- * 同款自删；__zusageRc 诊断句柄随代际摘除，不把旧代闭包留在 window 上。 */
-test('v500 dispose removes the eight window handles again and drops __zusageRc', () => {
-  const h = harness(); h.setPanes(['a']); h.inject(); h.boot();
-  h.window.__zusageSysmon({ cpu: {}, mem: {}, disk: {} });
-  assert.ok(h.window.__zusageRc, 'facade registered before dispose');
-  assert.equal(typeof h.window.__zusageDispose, 'function');
-  h.window.__zusageDispose();
-  for (const k of ['__zusageDispose', '__zusageUpdate', '__zusagePluginUpdate', '__zusagePluginResult', '__zusageGitState',
-    '__zusageDeliverTurnText', '__zusageSidWs', '__zusagePaneScopes']) {
-    assert.equal(h.window[k], undefined, k + ' removed');
+ * 同款自删；__zusageRc 诊断句柄随代际摘除，不把旧代闭包留在 window 上。
+ * 2026-11-30 起总开关默认开：观测一启动，perf-observe 的 zuPerfDisposeChain 又包在 rcDispose 之上成为链顶，
+ * 它同样要复刻自删（此前没有——默认关时这条路只有手动开过资源中心的用户才走到）。两种链顶各验一遍。 */
+test('v500 dispose removes the eight window handles again and drops __zusageRc (chain top: perf wrapper when on, rc wrapper when off)', () => {
+  const HANDLES = ['__zusageDispose', '__zusageUpdate', '__zusagePluginUpdate', '__zusagePluginResult', '__zusageGitState',
+    '__zusageDeliverTurnText', '__zusageSidWs', '__zusagePaneScopes'];
+  for (const [label, ls, topOwner] of [['default on', null, 'zuPerfStop'], ['master off', seededLs(RC_MASTER_OFF_SEED), 'zuRcDispose()']]) {
+    const h = ls ? harness(ls) : harness(); h.setPanes(['a']); h.inject(); h.boot();
+    h.window.__zusageSysmon({ cpu: {}, mem: {}, disk: {} });
+    assert.ok(h.window.__zusageRc, label + ': facade registered before dispose');
+    assert.equal(typeof h.window.__zusageDispose, 'function');
+    assert.ok(String(h.window.__zusageDispose).indexOf(topOwner) >= 0, label + ': the chain top is the expected wrapper (' + topOwner + ')');
+    h.window.__zusageDispose();
+    for (const k of HANDLES) assert.equal(h.window[k], undefined, label + ': ' + k + ' removed');
+    assert.equal(h.window.__zusageOverlay, false, label);
+    assert.equal(h.window.__zusageRc, undefined, label + ': facade removed with its generation');
   }
-  assert.equal(h.window.__zusageOverlay, false);
-  assert.equal(h.window.__zusageRc, undefined, 'facade removed with its generation');
   /* 第三方仍包在本包装之上时不删句柄——与基线「链顶是自己才删」语义一致 */
   const h2 = harness(); h2.setPanes(['a']); h2.inject(); h2.boot();
   const inner = h2.window.__zusageDispose;
@@ -1253,3 +1298,4 @@ test('v500 dispose removes the eight window handles again and drops __zusageRc',
   h2.window.__zusageDispose();
   assert.equal(typeof h2.window.__zusageUpdate, 'function', 'handles kept when another wrapper owns the chain top');
 });
+
