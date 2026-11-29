@@ -1637,25 +1637,303 @@ test('cancelled enhance leaves no pending enhance request and never touches the 
   assert.equal(ui.editor.__zuDraft, '草稿');
   assert.equal(ui.editor.setTextCalls || 0, 0);
 });
-test('structured mention draft is rejected before network request', () => {
-  const h=harness(); const ui=h.buildComposer('workspace-main','sid_main',{provider:'p',model:'m',draft:'@file'});
-  ui.editor.__zcodeLexicalInputE2E.getEditorState=()=>({root:{children:[{type:'prompt-mention',markdown:'@file'}]}});
-  ui.editor.__zcodeLexicalInputE2E.setEditorStateJson=()=>{};
+/* ---------- v499 含引用草稿：占位符通道 + 结构化回写（specs/prompt-enhance.md 验收 13–20） ---------- */
+const txt = text => ({ detail: 0, format: 0, mode: 'normal', style: '', text, type: 'text', version: 1 });
+const para = (children, extra) => Object.assign({ children, direction: null, format: '', indent: 0, type: 'paragraph', version: 1, textFormat: 0, textStyle: '' }, extra);
+const doc = (...blocks) => ({ root: { children: blocks, direction: null, format: '', indent: 0, type: 'root', version: 1 } });
+/* 宿主 PromptMentionNode.exportJSON 的形状（4.0.0 包内 importJSON 字段核对）：TextNode 字段 + mentionId/category/value/markdown/description/data */
+const FILE_REF = { detail: 0, format: 0, mode: 'token', style: '', text: 'a.ts', type: 'prompt-mention', version: 1, mentionId: 'm1', category: 'files', value: 'src/a.ts', markdown: '[a.ts](./src/a.ts)', description: '', data: { kind: 'file', path: '/repo/src/a.ts', relativePath: 'src/a.ts' } };
+const CMD_REF = { detail: 0, format: 0, mode: 'token', style: '', text: 'review', type: 'prompt-mention', version: 1, mentionId: 'c1', category: 'commands', value: 'review', markdown: '/review', description: '', data: { scope: 'built-in' } };
+/* 带状态的迷你桥：模拟宿主 E2E 桥语义——getText 按 Lexical $getPromptMarkdown 拼接（文本原样、linebreak=\n、
+ * tab=\t、prompt-mention 输出其 markdown、段落间 \n\n）；getEditorState 返回可 JSON.stringify 的状态；
+ * setEditorStateJson 解析后成为当前状态并同步 __zuDraft（宿主 setEditorState 同步提交），setText 按
+ * replaceEditorText 语义重建纯文本段落。writes 记每次结构化写入。 */
+function stateBridge(editor, state) {
+  const toMd = s => s.root.children.map(p => (p.children || (p.type === 'prompt-mention' ? [p] : [])).map(n => n.type === 'prompt-mention' ? n.markdown : n.type === 'linebreak' ? '\n' : n.type === 'tab' ? '\t' : (n.text || '')).join('')).join('\n\n');   // 非段落形态（拒绝用例的夹具）也能算出初值
+  const rec = { state, writes: [] };
+  const bridge = editor.__zcodeLexicalInputE2E;
+  bridge.getEditorState = () => rec.state;
+  bridge.setEditorStateJson = json => { rec.state = JSON.parse(json); rec.writes.push(rec.state); editor.__zuDraft = toMd(rec.state); };
+  bridge.setText = t => { rec.state = doc(...String(t).split('\n\n').map(line => para(line ? [txt(line)] : []))); editor.__zuDraft = toMd(rec.state); editor.setTextCalls = (editor.setTextCalls || 0) + 1; };
+  bridge.getText = () => toMd(rec.state);
+  editor.__zuDraft = toMd(state);
+  return rec;
+}
+function mentionHarness(state) {   // 装好迷你桥并走到「可点击」；返回 { h, ui, btn, rec }
+  const h = harness(); const ui = h.buildComposer('workspace-main', 'sid_main', { provider: 'p', model: 'm' });
+  const rec = stateBridge(ui.editor, state);
+  h.inject(); h.boot(); h.coordAttach(ui.editor, 'sid_main'); h.window.__zusageUpdate(h.payload({ provider: 'p', model: 'm' })); h.tick();
+  return { h, ui, btn: h.enhOf(ui.wrap), rec };
+}
+test('v499: mention draft is enhanced through placeholders and written back with the reference node intact', () => {
+  const { h, ui, btn, rec } = mentionHarness(doc(para([txt('帮我看下 '), FILE_REF, txt(' 里 handleX 为什么报错')])));
+  const before = ui.editor.__zuDraft;
+  btn.listeners.get('click')[0]();
+  const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  assert.ok(req, 'mention draft issues a request instead of being rejected');
+  assert.equal(req.text, '帮我看下 ⟦1:a.ts⟧ 里 handleX 为什么报错');   // 占位文本只带 chip 显示文字
+  assert.doesNotMatch(req.text, /src\/a\.ts|\/repo/, 'reference path never leaves the renderer');
+  h.respond(req.requestId, { ok: true, text: '请分析 ⟦1:a.ts⟧ 中 handleX 报错的原因，并给出修复方案。' });
+  assert.equal(rec.writes.length, 1, 'exactly one structured write-back');
+  assert.equal(ui.editor.setTextCalls || 0, 0, 'setText is never used for a mention draft');
+  assert.deepEqual(rec.writes[0].root.children[0].children.map(n => n.type), ['text', 'prompt-mention', 'text']);
+  assert.deepEqual(rec.writes[0].root.children[0].children[1], FILE_REF, 'reference node is reused verbatim');
+  assert.equal(ui.editor.__zuDraft, '请分析 [a.ts](./src/a.ts) 中 handleX 报错的原因，并给出修复方案。');   // 读回=占位符换回 markdown
+  assert.match(btn.getAttribute('aria-label'), /增强提示词/, 'button is back to idle');
+  const hist = h.takeRequests().find(r => r.action === 'enhance-history-add');
+  assert.ok(hist, 'history is recorded only after read-back matches');
+  assert.equal(hist.record.originalText, before);
+  assert.equal(hist.record.enhancedText, ui.editor.__zuDraft);
+});
+test('v499: reply that drops, duplicates, forges, leaks or displaces a reference token is never written back', () => {
+  const cases = [
+    ['dropped', doc(para([txt('看下 '), FILE_REF])), '请分析这段代码。'],
+    ['forged id', doc(para([txt('看下 '), FILE_REF])), '请分析 ⟦2:a.ts⟧。'],
+    ['forged extra id beside the real one', doc(para([txt('看下 '), FILE_REF])), '请分析 ⟦1:a.ts⟧ 与 ⟦2:b.ts⟧ 的差异。'],   // 真引用都在、另多出一个不存在的编号：只让「编号范围」这一条不成立
+    ['stray open bracket', doc(para([txt('看下 '), FILE_REF])), '请分析 ⟦1:a.ts⟧ 与 ⟦ 的差异。'],
+    ['stray close bracket', doc(para([txt('看下 '), FILE_REF])), '请分析 ⟦1:a.ts⟧⟧。'],
+    ['broken token', doc(para([txt('看下 '), FILE_REF])), '请分析 ⟦1:a.ts 与 ⟦2⟧ 的差异。'],
+    ['leading slash-command reference displaced', doc(para([CMD_REF, txt(' 的改动')])), '请审查 ⟦1:/review⟧ 的改动，按严重程度列出问题。'],
+    ['leading slash-command displaced after an empty first paragraph', doc(para([]), para([CMD_REF, txt(' 的改动')])), '\n\n请审查 ⟦1:/review⟧ 的改动，按严重程度列出问题。'],   // 空首段不算「句首有字」：命令仍是文档首个内容，被挪开照样拒绝
+  ];
+  for (const [name, state, reply] of cases) {
+    const { h, ui, btn, rec } = mentionHarness(state);
+    const before = ui.editor.__zuDraft;
+    btn.listeners.get('click')[0]();
+    /* 负向用例的前置：通道成立、请求已发出，只让「回包校验」这一环失败（其余条件全部成立） */
+    const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+    assert.ok(req, name);
+    h.respond(req.requestId, { ok: true, text: reply });
+    assert.equal(rec.writes.length, 0, name + ': no structured write');
+    assert.equal(ui.editor.setTextCalls || 0, 0, name + ': no setText');
+    assert.equal(ui.editor.__zuDraft, before, name + ': draft untouched');
+    assert.match(btn.getAttribute('aria-label'), /引用未被完整保留/, name);
+  }
+});
+test('v499: a reference the reply mentions again keeps a single chip; later mentions become plain display text', () => {
+  /* 真机保真度探针实证：英文多引用草稿里模型会在正文再次提到同一文件。重复不丢引用，不该拒——首个仍是引用节点，
+   * 其后降为原显示文字的纯文本（不复制 chip、不带路径）；模型改了重复处的显示文字也以原文字为准 */
+  const { h, ui, btn, rec } = mentionHarness(doc(para([txt('看下 '), FILE_REF])));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  h.respond(req.requestId, { ok: true, text: '解释 ⟦1:a.ts⟧ 的作用，再说明 ⟦1:a.ts 改名⟧ 里的测试为何失败。' });
+  assert.equal(rec.writes.length, 1);
+  const kids = rec.writes[0].root.children[0].children;
+  assert.deepEqual(kids.map(n => n.type), ['text', 'prompt-mention', 'text']);
+  assert.deepEqual(kids[1], FILE_REF);
+  assert.equal(kids[2].text, ' 的作用，再说明 a.ts 里的测试为何失败。');
+  assert.equal(ui.editor.__zuDraft, '解释 [a.ts](./src/a.ts) 的作用，再说明 a.ts 里的测试为何失败。');
+  assert.equal((ui.editor.__zuDraft.match(/\[a\.ts\]\(\.\/src\/a\.ts\)/g) || []).length, 1, 'the canonical link appears exactly once');
+});
+test('v499: a reply that only alters the display part of a token still writes back the original reference', () => {
+  const { h, ui, btn, rec } = mentionHarness(doc(para([txt('看下 '), FILE_REF])));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  h.respond(req.requestId, { ok: true, text: '请分析 ⟦1:a.ts 改名⟧ 中 handleX 报错的原因。' });
+  assert.equal(rec.writes.length, 1);
+  assert.deepEqual(rec.writes[0].root.children[0].children[1], FILE_REF, 'display part is not trusted; the original node is restored');
+  assert.equal(ui.editor.__zuDraft, '请分析 [a.ts](./src/a.ts) 中 handleX 报错的原因。');
+});
+test('v499: a slash command that starts the draft must stay first; its token shows the command form', () => {
+  const { h, ui, btn, rec } = mentionHarness(doc(para([CMD_REF, txt(' 的改动')])));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  assert.equal(req.text, '⟦1:/review⟧ 的改动', 'commands use their markdown in the token so the model recognises a slash command');
+  h.respond(req.requestId, { ok: true, text: '⟦1:/review⟧ 请检查这段改动是否有问题，按严重程度列出。' });
+  assert.equal(rec.writes.length, 1);
+  assert.deepEqual(rec.writes[0].root.children[0].children.map(n => n.type), ['prompt-mention', 'text']);
+  assert.equal(ui.editor.__zuDraft, '/review 请检查这段改动是否有问题，按严重程度列出。');
+});
+test('v499: a non-command reference that starts the draft may be moved by the reply', () => {
+  /* 真机保真度探针实证：模型会在句首的文件引用前加词；位置对非命令引用没有功能语义，锁死只会造成无谓拒绝 */
+  const { h, ui, btn, rec } = mentionHarness(doc(para([FILE_REF, txt(' 里 handleX 为什么报错')])));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  assert.equal(req.text, '⟦1:a.ts⟧ 里 handleX 为什么报错');
+  h.respond(req.requestId, { ok: true, text: '请分析 ⟦1:a.ts⟧ 中 handleX 报错的原因。' });
+  assert.equal(rec.writes.length, 1);
+  assert.deepEqual(rec.writes[0].root.children[0].children.map(n => n.type), ['text', 'prompt-mention', 'text']);
+  assert.equal(ui.editor.__zuDraft, '请分析 [a.ts](./src/a.ts) 中 handleX 报错的原因。');
+});
+test('v499: mention draft edited while in flight is not overwritten', () => {
+  const { h, ui, btn, rec } = mentionHarness(doc(para([txt('看下 '), FILE_REF])));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  rec.state = doc(para([txt('看下 '), FILE_REF, txt('，顺便看下测试')]));   // 在途期间正文变化（结构不变、文本变）
+  const edited = ui.editor.__zuDraft;
+  h.respond(req.requestId, { ok: true, text: '请分析 ⟦1:a.ts⟧。' });
+  assert.equal(rec.writes.length, 0); assert.equal(ui.editor.setTextCalls || 0, 0);
+  assert.equal(ui.editor.__zuDraft, edited);
+  assert.match(btn.getAttribute('aria-label'), /草稿已变化/);
+});
+test('v499: bridge without state serialization still rejects plain-text mention links before any request', () => {
+  const h=harness(); const ui=h.buildComposer('workspace-main','sid_main',{provider:'p',model:'m',draft:'看下 [@x](plugin://x@market) 的用法'});
   h.inject(); h.boot(); h.coordAttach(ui.editor,'sid_main'); h.window.__zusageUpdate(h.payload({provider:'p',model:'m'})); h.tick();
   const btn=h.enhOf(ui.wrap); btn.listeners.get('click')[0]();
   assert.equal(h.takeRequests().filter(r=>r.action==='prompt-enhance').length,0);
-  assert.match(btn.getAttribute('aria-label'),/草稿含引用/); assert.equal(ui.editor.__zuDraft,'@file');
+  assert.match(btn.getAttribute('aria-label'),/草稿含引用/); assert.equal(ui.editor.__zuDraft,'看下 [@x](plugin://x@market) 的用法');
+});
+test('v499: unsupported mention snapshots keep the fail-closed rejection', () => {
+  const cases = [
+    ['unknown inline node beside a reference', doc(para([txt('看下 '), FILE_REF, { type: 'artificial', version: 1 }]))],
+    ['non-paragraph block', { root: { children: [{ type: 'quote', version: 1, children: [FILE_REF] }] } }],
+    ['mention directly under root', { root: { children: [{ ...FILE_REF }] } }],
+    ['mention label carries a bracket', doc(para([{ ...FILE_REF, text: '⟧a.ts' }]))],
+    ['mention label carries a newline', doc(para([txt('看下 '), { ...FILE_REF, text: 'a\nb.ts' }]))],
+    ['text carries a bracket', doc(para([txt('看下 ⟦1:a.ts⟧ '), FILE_REF]))],
+    ['mention without markdown', doc(para([txt('看下 '), { ...FILE_REF, markdown: undefined }]))],   // 旁边留正文：草稿非空，只让「引用缺 markdown」这一条不成立
+  ];
+  for (const [name, state] of cases) {
+    const { h, btn, rec } = mentionHarness(state);
+    btn.listeners.get('click')[0]();
+    assert.equal(h.takeRequests().filter(r=>r.action==='prompt-enhance').length,0, name);
+    assert.match(btn.getAttribute('aria-label'),/草稿含引用/, name);
+    assert.equal(rec.writes.length, 0, name);
+  }
+});
+test('v499: multi-paragraph draft with linebreak, tab and repeated references round-trips; CRLF is normalized', () => {
+  const SAME_FILE = { ...FILE_REF, mentionId: 'm2' };
+  const { h, ui, btn, rec } = mentionHarness(doc(
+    para([txt('第一行\t'), { type: 'linebreak', version: 1 }, txt('对比 '), FILE_REF, txt(' 和 '), SAME_FILE]),
+    para([txt('给出结论')], { direction: 'rtl', indent: 2 })));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  assert.equal(req.text, '第一行\t\n对比 ⟦1:a.ts⟧ 和 ⟦2:a.ts⟧\n\n给出结论');   // 与 getText 的拼接同构：\t、\n、\n\n，引用按文档序编号
+  h.respond(req.requestId, { ok: true, text: '第一行：\r\n请对比 ⟦1:a.ts⟧ 与 ⟦2:a.ts⟧ 的差异，\r\n\r\n第二段\r\n\r\n结论' });
+  assert.equal(rec.writes.length, 1);
+  const blocks = rec.writes[0].root.children;
+  assert.equal(blocks.length, 3);
+  assert.deepEqual(blocks[0].children.map(n => n.type), ['text', 'prompt-mention', 'text', 'prompt-mention', 'text']);
+  assert.equal(blocks[0].children[0].text, '第一行：\n请对比 ');   // 段内换行留在文本节点（与宿主 replaceEditorText 同款）
+  assert.deepEqual(blocks[0].children[1], FILE_REF); assert.deepEqual(blocks[0].children[3], SAME_FILE);
+  assert.equal(blocks[1].children[0].text, '第二段'); assert.equal(blocks[2].children[0].text, '结论');
+  assert.equal(blocks[0].direction, null, 'paragraph fields come from the matching source block');
+  assert.equal(blocks[1].direction, 'rtl'); assert.equal(blocks[1].indent, 2);
+  assert.equal(blocks[2].direction, 'rtl', 'extra paragraphs clone the last source block');
+  assert.equal(ui.editor.__zuDraft, '第一行：\n请对比 [a.ts](./src/a.ts) 与 [a.ts](./src/a.ts) 的差异，\n\n第二段\n\n结论');
+});
+test('v499: the length gate measures the placeholder text that is actually sent', () => {
+  /* A 路审查：上方 20000 预检量的是 getText 草稿；规范文本短、显示文字长的引用会让占位文本更长——按实际发送的串预检 */
+  const LONG_REF = { ...FILE_REF, mentionId: 'long', markdown: '/c', text: 'x'.repeat(20010) };
+  const { h, ui, btn, rec } = mentionHarness(doc(para([txt('看下 '), LONG_REF])));
+  assert.equal(ui.editor.__zuDraft.length < 20000, true, 'the draft itself is within the limit');
+  btn.listeners.get('click')[0]();
+  assert.equal(h.takeRequests().filter(r => r.action === 'prompt-enhance').length, 0, 'no request for an over-limit placeholder text');
+  assert.match(btn.getAttribute('aria-label'), /草稿过长/);
+  assert.equal(rec.writes.length, 0);
+});
+test('v499: a reference repeated across paragraphs still yields a single chip', () => {
+  /* B 路审查：首个出现的判定必须跨段落共享（每段重置会让第二段再长出一个 chip） */
+  const { h, ui, btn, rec } = mentionHarness(doc(para([txt('看下 '), FILE_REF]), para([txt('给出结论')])));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  assert.equal(req.text, '看下 ⟦1:a.ts⟧\n\n给出结论');
+  h.respond(req.requestId, { ok: true, text: '请分析 ⟦1:a.ts⟧。\n\n⟦1:a.ts⟧ 的修复方案如下。' });
+  assert.equal(rec.writes.length, 1);
+  const blocks = rec.writes[0].root.children;
+  assert.deepEqual(blocks.map(b => b.children.map(n => n.type)), [['text', 'prompt-mention', 'text'], ['text']]);
+  assert.equal(blocks[1].children[0].text, 'a.ts 的修复方案如下。');
+  assert.equal((ui.editor.__zuDraft.match(/\[a\.ts\]\(\.\/src\/a\.ts\)/g) || []).length, 1, 'canonical link appears once');
+});
+test('v499: a repeated slash-command reference degrades to the command form, not the chip label', () => {
+  const { h, ui, btn, rec } = mentionHarness(doc(para([CMD_REF, txt(' 的改动')])));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  h.respond(req.requestId, { ok: true, text: '⟦1:/review⟧ 的改动：先审查，再给出 ⟦1:/review⟧ 的改进建议。' });
+  assert.equal(rec.writes.length, 1);
+  assert.deepEqual(rec.writes[0].root.children[0].children.map(n => n.type), ['prompt-mention', 'text']);
+  assert.equal(rec.writes[0].root.children[0].children[1].text, ' 的改动：先审查，再给出 /review 的改进建议。');
+});
+test('v499: a slash command after an empty first paragraph still counts as leading and tolerates the kept blank line', () => {
+  const { h, ui, btn, rec } = mentionHarness(doc(para([]), para([CMD_REF, txt(' 的改动')])));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  assert.equal(req.text, '\n\n⟦1:/review⟧ 的改动');
+  h.respond(req.requestId, { ok: true, text: '\n\n⟦1:/review⟧ 请检查这段改动是否有问题。' });
+  assert.equal(rec.writes.length, 1);
+  assert.deepEqual(rec.writes[0].root.children.map(b => b.children.map(n => n.type)), [[], ['prompt-mention', 'text']]);
+});
+test('v499: read-back that comes back with CRLF still matches the LF expectation in the mention path', () => {
+  const { h, ui, btn, rec } = mentionHarness(doc(para([txt('看下 '), FILE_REF]), para([txt('结论')])));
+  const bridge = ui.editor.__zcodeLexicalInputE2E, realSet = bridge.setEditorStateJson;
+  bridge.setEditorStateJson = json => { realSet(json); const realGet = bridge.getText; bridge.getText = () => realGet().replace(/\n/g, '\r\n'); };   // 宿主桥读回时把换行规范化为 CRLF
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  h.respond(req.requestId, { ok: true, text: '请分析 ⟦1:a.ts⟧。\n\n并给出修复方案。' });
+  assert.equal(rec.writes.length, 1);
+  assert.match(btn.getAttribute('aria-label'), /增强提示词/);
+  const hist = h.takeRequests().find(r => r.action === 'enhance-history-add');
+  assert.ok(hist, 'history is recorded because both sides are normalized before comparing');
+  assert.equal(hist.record.enhancedText, '请分析 [a.ts](./src/a.ts)。\n\n并给出修复方案。');
+});
+test('v499: plain draft keeps the setText path and never touches the structured channel', () => {
+  const { h, ui, btn, rec } = mentionHarness(doc(para([txt('解释这段代码')])));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  assert.equal(req.text, '解释这段代码');
+  h.respond(req.requestId, { ok: true, text: '解释这段代码的主要功能、执行流程和关键逻辑。' });
+  assert.equal(rec.writes.length, 0); assert.equal(ui.editor.setTextCalls, 1);
+  assert.equal(ui.editor.__zuDraft, '解释这段代码的主要功能、执行流程和关键逻辑。');
+  assert.match(btn.getAttribute('aria-label'), /增强提示词/);
+});
+test('v499: bridge losing setEditorStateJson while in flight applies nothing and says the input is unreadable', () => {
+  const { h, ui, btn, rec } = mentionHarness(doc(para([txt('看下 '), FILE_REF])));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  delete ui.editor.__zcodeLexicalInputE2E.setEditorStateJson;   // 在途期间桥被换成不支持序列化的
+  h.respond(req.requestId, { ok: true, text: '请分析 ⟦1:a.ts⟧。' });
+  assert.equal(rec.writes.length, 0); assert.equal(ui.editor.setTextCalls || 0, 0);
+  assert.match(btn.getAttribute('aria-label'), /输入框暂不可读/);
+});
+test('v499: read-back after the structured write must match the expected markdown, or the result stays unrecorded', () => {
+  const { h, ui, btn, rec } = mentionHarness(doc(para([txt('看下 '), FILE_REF])));
+  const bridge = ui.editor.__zcodeLexicalInputE2E, realSet = bridge.setEditorStateJson;
+  bridge.setEditorStateJson = json => { realSet(json); bridge.getText = () => '宿主改写后的内容'; };   // 写入成功但读回与预期不符
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  h.respond(req.requestId, { ok: true, text: '请分析 ⟦1:a.ts⟧。' });
+  assert.equal(rec.writes.length, 1, 'the structured write itself happened');
+  assert.match(btn.getAttribute('aria-label'), /写回输入框失败或草稿已变化/);
+  assert.equal(h.takeRequests().filter(r => r.action === 'enhance-history-add').length, 0, 'history is not recorded when read-back disagrees');
+});
+test('v499: a cancelled mention request cannot leak its plan into the next enhance', () => {
+  const SKILL_REF = { ...CMD_REF, mentionId: 's1', category: 'skills', value: 'zcode-token-usage', text: 'zcode-token-usage', markdown: '[$zcode-token-usage](/Users/x/.zcode/skills/zcode-token-usage/SKILL.md)', data: { scope: 'user', path: '/Users/x/.zcode/skills/zcode-token-usage/SKILL.md' } };
+  const { h, ui, btn, rec } = mentionHarness(doc(para([txt('看下 '), FILE_REF])));
+  btn.listeners.get('click')[0](); const r1 = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  btn.listeners.get('click')[0]();   // 增强中再点 = 取消
+  assert.ok(h.takeRequests().some(r => r.action === 'prompt-enhance-cancel' && r.requestId === r1.requestId), 'cancel aborts R1 in the main process');
+  rec.state = doc(para([txt('用 '), SKILL_REF, txt(' 检查状态条')]));   // 取消后换了草稿再点
+  btn.listeners.get('click')[0](); const r2 = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  assert.equal(r2.text, '用 ⟦1:zcode-token-usage⟧ 检查状态条');
+  h.respond(r1.requestId, { ok: true, text: '迟到的 ⟦1:a.ts⟧ 结果' });   // R1 迟到回包
+  assert.equal(rec.writes.length, 0, 'late R1 reply writes nothing');
+  h.respond(r2.requestId, { ok: true, text: '请用 ⟦1:zcode-token-usage⟧ 检查状态条为什么不显示，并给出修法。' });
+  assert.equal(rec.writes.length, 1);
+  assert.deepEqual(rec.writes[0].root.children[0].children[1], SKILL_REF, 'R2 writes its own reference, never R1');
+  assert.equal(ui.editor.__zuDraft, '请用 [$zcode-token-usage](/Users/x/.zcode/skills/zcode-token-usage/SKILL.md) 检查状态条为什么不显示，并给出修法。');
+});
+test('v499: empty paragraphs survive the placeholder round trip', () => {
+  const { h, ui, btn, rec } = mentionHarness(doc(para([txt('看下 '), FILE_REF]), para([]), para([txt('结论')], { indent: 1 })));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  assert.equal(req.text, '看下 ⟦1:a.ts⟧\n\n\n\n结论');
+  h.respond(req.requestId, { ok: true, text: '请分析 ⟦1:a.ts⟧。\n\n\n\n总结。' });
+  assert.equal(rec.writes.length, 1);
+  const blocks = rec.writes[0].root.children;
+  assert.deepEqual(blocks.map(b => b.children.length), [3, 0, 1]);   // 文本+引用+文本、空段、文本
+  assert.equal(blocks[2].indent, 1, 'third paragraph keeps its own source fields');
+  assert.equal(ui.editor.__zuDraft, '请分析 [a.ts](./src/a.ts)。\n\n\n\n总结。');
+});
+test('v499: token ids tolerate a leading zero and an empty display part; out-of-range ids are rejected', () => {
+  const run = reply => {
+    const x = mentionHarness(doc(para([txt('看下 '), FILE_REF])));
+    x.btn.listeners.get('click')[0](); const req = x.h.takeRequests().find(r => r.action === 'prompt-enhance');
+    x.h.respond(req.requestId, { ok: true, text: reply });
+    return x;
+  };
+  const a = run('请分析 ⟦01:a.ts⟧。');
+  assert.equal(a.rec.writes.length, 1, 'leading zero is the same id'); assert.deepEqual(a.rec.writes[0].root.children[0].children[1], FILE_REF);
+  const b = run('请分析 ⟦1:⟧。');
+  assert.equal(b.rec.writes.length, 1, 'empty display part still names id 1'); assert.deepEqual(b.rec.writes[0].root.children[0].children[1], FILE_REF);
+  const c = run('请分析 ⟦999999999999999999999:a.ts⟧。');
+  assert.equal(c.rec.writes.length, 0, 'out-of-range id is rejected'); assert.match(c.btn.getAttribute('aria-label'), /引用未被完整保留/);
 });
 
 
 test('structural change with identical text prevents writeback', () => {
   const h=harness(); const ui=h.buildComposer('workspace-main','sid_main',{provider:'p',model:'m',draft:'same'});
-  let state={root:{children:[{type:'text',text:'same'}]}};
-  ui.editor.__zcodeLexicalInputE2E.getEditorState=()=>state; ui.editor.__zcodeLexicalInputE2E.setEditorStateJson=()=>{};
+  let state={root:{children:[{type:'text',text:'same'}]}}, stateWrites=0;
+  ui.editor.__zcodeLexicalInputE2E.getEditorState=()=>state; ui.editor.__zcodeLexicalInputE2E.setEditorStateJson=()=>{stateWrites++};
   h.inject(); h.boot(); h.coordAttach(ui.editor,'sid_main'); h.window.__zusageUpdate(h.payload({provider:'p',model:'m'})); h.tick();
   const btn=h.enhOf(ui.wrap); btn.listeners.get('click')[0](); const req=h.takeRequests().find(r=>r.action==='prompt-enhance');
   state={root:{children:[{type:'prompt-mention',markdown:'same'}]}}; h.respond(req.requestId,{ok:true,text:'changed'});
-  assert.equal(ui.editor.__zuDraft,'same'); assert.equal(ui.editor.setTextCalls||0,0);
+  assert.equal(ui.editor.__zuDraft,'same'); assert.equal(ui.editor.setTextCalls||0,0); assert.equal(stateWrites,0,'v499：结构化通道同样不写');
 });
 
 

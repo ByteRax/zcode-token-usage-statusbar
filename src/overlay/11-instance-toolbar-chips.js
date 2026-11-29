@@ -1050,6 +1050,96 @@
       }
       enhanceSetPhase(enhancePhase);
     }
+    /* v499 含引用草稿的安全增强（specs/prompt-enhance.md「含引用草稿」条）。宿主 setText 即 replaceEditorText：
+     * 清空根节点后按 \n\n 重建纯 TextNode、不解析引用语法（4.0.0 安装包与 3.18.2 源码镜像核对），整体文本回填会把
+     * prompt-mention chip 降级成普通文字——此前含引用一律拒绝。现改走占位符通道：快照里的引用节点按文档序换成
+     * 占位符 ⟦n:显示文字⟧ 发给模型（路径、URI、插件身份、data 不外发），回包校验通过后用原序列化对象逐字节回填，
+     * 经宿主自带 setEditorStateJson 结构化写回（宿主草稿恢复同款通道；4.0.0 包内静态核实：parseEditorState 只导入
+     * root、不处理光标，setEditorState 把根标脏故宿主正文监听照常发布、提交读编辑器实时快照）。
+     * 只认 paragraph 块与 text/linebreak/tab/prompt-mention 行内节点；其余形态与自带 ⟦⟧ 的草稿一律判不支持，
+     * 调用方维持原拒绝文案（fail-closed）。无引用草稿仍走 getText→setText 原路径，零改动。 */
+    var ENH_REF_OPEN = "\u27e6", ENH_REF_CLOSE = "\u27e7";   // ⟦ ⟧：数学白方括号，草稿里几乎不出现；校验不过即不写回
+    var ENH_REF_TOKEN = /\u27e6(\d+)(?::[^\u27e6\u27e7\n]*)?\u27e7/g;   // 占位符整体；只用于 match/replace/split（带 g，勿用 test）
+    var ENH_REF_STRAY = /[\u27e6\u27e7]/;                            // 游离括号（无 g，test 无状态）
+    var ENH_REF_ID = /^\u27e6(\d+)/;
+    /* 快照 JSON → { text, mentions, labels, leadingId, state, blocks }；无引用或形态不受支持回 null。text 与
+     * 宿主 $getPromptMarkdown 同构（文本原样、linebreak=\n、tab=\t、块间 \n\n），只是引用换成占位符。 */
+    function enhanceMentionPlan(stateJson) {
+      var state, blocks, out = [], mentions = [], labels = [], leadingId = 0, b, kids, i, node, text, label, isRef, isCmd;
+      try { state = JSON.parse(stateJson); } catch (e) { return null; }
+      blocks = state && state.root && state.root.children;
+      if (!Array.isArray(blocks) || !blocks.length) return null;
+      for (b = 0; b < blocks.length; b++) {
+        kids = blocks[b] && blocks[b].children;
+        if (!blocks[b] || blocks[b].type !== "paragraph" || !Array.isArray(kids)) return null;
+        for (i = 0; i < kids.length; i++) {
+          node = kids[i], isRef = false, isCmd = false;
+          if (!node || typeof node !== "object") return null;
+          if (node.type === "text") text = typeof node.text === "string" ? node.text : "";
+          else if (node.type === "linebreak") text = "\n";
+          else if (node.type === "tab") text = "\t";
+          else if (node.type === "prompt-mention") {
+            isRef = true;
+            /* /命令类引用的位置有功能语义（宿主按文本前缀识别斜杠命令）：占位符用其 markdown（形如 /review）
+             * 让模型认得出是命令，并要求结果仍以它开头；其它类别只锁「不丢」，允许模型调整语序
+             * （真机保真度探针实证：模型会在句首的文件引用前加词，一律锁句首会造成无谓拒绝）。 */
+            isCmd = node.category === "commands" && typeof node.markdown === "string" && !ENH_REF_STRAY.test(node.markdown) && node.markdown.indexOf("\n") < 0;
+            label = String(isCmd ? node.markdown : node.text == null ? "" : node.text);
+            if (typeof node.markdown !== "string" || ENH_REF_STRAY.test(label) || label.indexOf("\n") >= 0) return null;   // 显示文字自带括号/换行：占位符无法无歧义识别
+            mentions.push(node);
+            labels.push(label);
+            text = ENH_REF_OPEN + mentions.length + ":" + label + ENH_REF_CLOSE;
+          } else return null;
+          if (!isRef && ENH_REF_STRAY.test(text)) return null;   // 正文自带括号：同上（占位符自身的括号不算）
+          if (leadingId === 0 && text.trim()) leadingId = isCmd ? mentions.length : -1;   // 第一个非空白内容是 /命令引用→记其编号（>0），否则 -1
+          out.push(text);
+        }
+        if (b < blocks.length - 1) out.push("\n\n");
+      }
+      return mentions.length ? { text: out.join(""), mentions: mentions, labels: labels, leadingId: leadingId > 0 ? leadingId : 0, state: state, blocks: blocks } : null;
+    }
+    /* 回包 → { json, markdown }；校验不过回 ""（调用方提示「引用未被完整保留」）。markdown=回包文本里的占位符
+     * 换回各自 markdown（重复出现的降为显示文字），供读回比对与历史记录。 */
+    function enhanceMentionBuild(plan, reply) {
+      var text = String(reply || "").replace(/\r\n/g, "\n"), tokens = text.match(ENH_REF_TOKEN) || [], seen = {}, used = {}, mdUsed = {}, i, k, id, lines, parts, kids, para, tmpl, buf;
+      if (ENH_REF_STRAY.test(text.replace(ENH_REF_TOKEN, ""))) return "";
+      for (i = 0; i < tokens.length; i++) {   // 编号只认 1..N：不改号、不编造
+        k = ENH_REF_ID.exec(tokens[i]);
+        k = k ? parseInt(k[1], 10) : NaN;
+        if (!(k >= 1 && k <= plan.mentions.length)) return "";
+        seen[k] = true;
+      }
+      for (k = 1; k <= plan.mentions.length; k++) if (!seen[k]) return "";   // 不丢：每个引用至少出现一次
+      if (plan.leadingId) {   // 句首的 /命令引用仍在句首（宿主按文本前缀识别斜杠命令，位置有功能语义）
+        k = /^\s*\u27e6(\d+)/.exec(text);
+        if (!k || parseInt(k[1], 10) !== plan.leadingId) return "";
+      }
+      lines = text.split("\n\n");
+      for (i = 0; i < lines.length; i++) {
+        parts = lines[i].split(ENH_REF_TOKEN), kids = [], buf = "", tmpl = plan.blocks[Math.min(i, plan.blocks.length - 1)];
+        for (k = 0; k < parts.length; k++) {
+          if (!(k % 2)) buf += parts[k];   // 偶数位=文本；相邻文本并入同一节点
+          else {
+            id = parseInt(parts[k], 10);
+            /* 同一引用重复出现（真机保真度探针实证：模型会在正文里再次提到同一文件）：文档序首个仍是引用节点，
+             * 其后降为显示文字的纯文本——不复制 chip、不带路径。 */
+            if (used[id]) buf += plan.labels[id - 1];
+            else {
+              used[id] = true;
+              if (buf) kids.push({ detail: 0, format: 0, mode: "normal", style: "", text: buf, type: "text", version: 1 });
+              buf = "";
+              kids.push(plan.mentions[id - 1]);   // 原序列化引用对象逐字节复用
+            }
+          }
+        }
+        if (buf) kids.push({ detail: 0, format: 0, mode: "normal", style: "", text: buf, type: "text", version: 1 });
+        para = i < plan.blocks.length ? tmpl : JSON.parse(JSON.stringify(tmpl));   // 原段落对象就地复用（字段逐字节保留）；多出的段落克隆末段
+        para.children = kids;
+        lines[i] = para;
+      }
+      plan.state.root.children = lines;   // 快照是本请求 JSON.parse 所得、独有，就地改写（不用 for…in 拷贝：会丢 __proto__ 同名自有键）
+      return { json: JSON.stringify(plan.state), markdown: text.replace(ENH_REF_TOKEN, function (m, id) { var n = parseInt(id, 10); if (mdUsed[n]) return plan.labels[n - 1]; mdUsed[n] = true; return String(plan.mentions[n - 1].markdown); }) };
+    }
     function onEnhanceClick() {
       if (inactive()) return;
       if (enhancePhase === "enhancing") {
@@ -1112,7 +1202,16 @@
       try {
         if (typeof api.getEditorState === "function" && typeof api.setEditorStateJson === "function") enhanceOriginalState = JSON.stringify(api.getEditorState());
       } catch (e) { enhanceWarn(L("无法保存草稿状态", "Cannot preserve draft state")); return; }
-      if (enhanceOriginalState && /"type"\s*:\s*"prompt-mention"/.test(enhanceOriginalState) || !enhanceOriginalState && /\]\((?:file|plugin|skill|agent):\/\//.test(draft)) {
+      /* v499：含引用草稿分三路——桥有序列化能力且快照形态受支持→占位符通道（plan）；桥缺序列化能力且草稿文本
+       * 带可识别引用、或快照形态不受支持→维持原拒绝（fail-closed）；其余→原路径。 */
+      var plan = null;
+      if (enhanceOriginalState && /"type"\s*:\s*"prompt-mention"/.test(enhanceOriginalState)) {
+        plan = enhanceMentionPlan(enhanceOriginalState);
+        if (!plan) { enhanceOriginalState = ""; enhanceWarn(L("草稿含引用，暂不能安全增强", "Cannot safely enhance a draft with mentions")); return; }
+        if (plan.text.length > 20000) {   // 长度上限按实际发送的占位文本预检：上方那道量的是 getText 草稿，两串不保证同长
+          enhanceOriginalState = ""; enhanceWarn(L("草稿过长（上限 20000 字符）", "Draft exceeds the 20000-character limit")); return;
+        }
+      } else if (!enhanceOriginalState && /\]\((?:file|plugin|skill|agent):\/\//.test(draft)) {
         enhanceOriginalState = "";
         enhanceWarn(L("草稿含引用，暂不能安全增强", "Cannot safely enhance a draft with mentions")); return;
       }
@@ -1146,7 +1245,7 @@
       }, ENHANCE_WAIT_MS);
       enhanceStartedAt = Date.now();   // 历史记录 durationMs 起点（含网络等待与重试）
       enhanceInFlightId = "";
-      myId = pluginRequest(useCustom ? "prompt-enhance-v2" : "prompt-enhance", useCustom ? { revision: ep.revision, text: draft } : { providerId: providerId, modelId: modelId, text: draft }, function (res) {
+      myId = pluginRequest(useCustom ? "prompt-enhance-v2" : "prompt-enhance", useCustom ? { revision: ep.revision, text: plan ? plan.text : draft } : { providerId: providerId, modelId: modelId, text: plan ? plan.text : draft }, function (res) {
         finish(function () {
           if (state.enhanceEnabled === false) { restoreEnhanceBtn(true); return; }
           if (res && res.ok && typeof res.text === "string" && res.text) {
@@ -1171,7 +1270,20 @@
               enhanceSetPhase("idle");
               return;
             }
-            try { apiNow.setText(res.text); } catch (e) {
+            var built = plan ? enhanceMentionBuild(plan, res.text) : null;
+            if (plan && !built) {   // v499：引用占位符未完整保留——不写回
+              enhanceWarn(L("引用未被完整保留，本次结果未应用", "References were not preserved; the result was not applied"));
+              enhanceSetPhase("idle");
+              return;
+            }
+            if (built && typeof apiNow.setEditorStateJson !== "function") {   // 在途期间桥被换成不支持序列化的
+              enhanceWarn(L("输入框暂不可读，本次结果未应用", "Input box not readable; the result was not applied"));
+              enhanceSetPhase("idle");
+              return;
+            }
+            try {
+              if (built) apiNow.setEditorStateJson(built.json); else apiNow.setText(res.text);   // v499：含引用草稿经结构化通道写回，引用节点逐字节保留
+            } catch (e) {
               enhanceWarn(L("写回输入框失败", "Failed to write back"));
               enhanceSetPhase("idle");
               return;
@@ -1188,15 +1300,16 @@
                 var committed = "";
                 try { committed = String(apiNow.getText() || ""); } catch (e) { }
                 /* 换行归一后再比对：模型回包可能含 CRLF，宿主 E2E 桥读回时规范化为 LF，
-                 * 逐字比对会恒不等→误报「写回失败或草稿已变化」（文本实际已替换）。 */
-                if (enhanceInputApi() !== apiNow || committed.replace(/\r\n/g, "\n") !== res.text.replace(/\r\n/g, "\n")) {
+                 * 逐字比对会恒不等→误报「写回失败或草稿已变化」（文本实际已替换）。v499：含引用草稿的期望值
+                 * 是「回包文本的占位符换回各自 markdown」。 */
+                if (enhanceInputApi() !== apiNow || committed.replace(/\r\n/g, "\n") !== (built ? built.markdown : res.text).replace(/\r\n/g, "\n")) {
                   enhanceWarn(L("写回输入框失败或草稿已变化", "Write failed or draft changed"));
                   enhanceSetPhase("idle");
                   return;
                 }
                 /* v350.1 撤销相位已删除：应用成功即记录历史并回初始态（不再展示 20s 撤销窗） */
                 enhanceSetPhase("idle");
-                if (typeof enhanceHistoryAdd === "function") enhanceHistoryAdd({ requestId: myId, source: "chat", providerName: useCustom ? (ep.providerId || "custom") : providerId, modelId: useCustom ? ep.model : modelId, originalText: enhanceOriginal, enhancedText: res.text, usage: res.usage || null, createdAt: new Date().toISOString(), durationMs: Date.now() - (enhanceStartedAt || Date.now()) });
+                if (typeof enhanceHistoryAdd === "function") enhanceHistoryAdd({ requestId: myId, source: "chat", providerName: useCustom ? (ep.providerId || "custom") : providerId, modelId: useCustom ? ep.model : modelId, originalText: enhanceOriginal, enhancedText: built ? built.markdown : res.text, usage: res.usage || null, createdAt: new Date().toISOString(), durationMs: Date.now() - (enhanceStartedAt || Date.now()) });
               }, 0);
           } else {
             /* kind 转可读文案；主进程不回传上游错误正文（仅 status/ kind），error 字段只承载
