@@ -596,7 +596,7 @@ test('mobile relay failure retains the newest broadcast and detached panes relea
 });
 
 const ISSUES_URL = 'https://github.com/ByteRax/zcode-token-usage-statusbar/issues';
-const MOBILE_SCRIPT_URL = 'https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/main/zusage-mobile.user.js';
+const MOBILE_SCRIPT_URL = 'https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.user.js';
 test('mobile settings owns the localized script entry and relay disclosure stays in about', () => {
   const buildSource = extract('  var ZU_BAR_KEYS =', '  var state = {') + '\n' +
     extract('    function settingRow(', '    function syncSettingsScroll() {');
@@ -639,6 +639,293 @@ test('mobile settings owns the localized script entry and relay disclosure stays
     }
   }
 });
+/* ---------- 额度分级与单源熔断（⚙ 面板，specs/quota-tier-circuit-breaker.md） ----------
+ * 这组走整 IIFE 夹具（quota-chip-harness，读构建产物 overlay.js）：验证真实链路——插件状态推送 →
+ * syncQuotaSources 重建源列表 innerHTML → 面板点击委托发 quota-src-refresh。 */
+const { harness: quotaHarness, Element: QuotaElement } = require('./helpers/quota-chip-harness.cjs');
+function renderQuotaSources(sources, lang) {
+  const h = quotaHarness({ prefs: lang === 'en' ? { 'zusage3.lang': 'en' } : {} });
+  const ui = h.buildComposer('workspace-main', 'sid_main');
+  h.inject(); h.boot(); h.tick();
+  h.window.__zusageUpdate(h.payload());
+  h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: sources });
+  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  void ui;
+  return { h, panel, html: panel.queries.get('.zu-src-list').innerHTML || '' };
+}
+const srcRowOrder = html => Array.from(html.matchAll(/class="zu-src-row" data-src="([^"]+)"/g), m => m[1]);
+const srcRowsOf = html => html.split('<div class="zu-src-row"').slice(1);
+const srcEntry = (id, extra) => Object.assign(
+  { id, label: id.toUpperCase(), kind: 'plan', enabled: true, credentialFields: ['apiKey'], keyConfigured: true, status: 'ok' }, extra);
+
+test('quota source list puts active sources first among enabled rows and keeps the relative order of the rest', () => {
+  const active = renderQuotaSources([
+    srcEntry('a', { active: false }), srcEntry('b', { active: true }), srcEntry('c', { active: false }), srcEntry('d', { active: true })]);
+  assert.deepEqual(srcRowOrder(active.html), ['b', 'd', 'a', 'c']);
+  // 旧主进程不带 active 字段：退化为勾选在前；这里全都勾选，所以等于原顺序
+  const legacy = renderQuotaSources([srcEntry('a'), srcEntry('b'), srcEntry('c'), srcEntry('d')]);
+  assert.deepEqual(srcRowOrder(legacy.html), ['a', 'b', 'c', 'd']);
+  const mixed = renderQuotaSources([srcEntry('a', { active: false }), srcEntry('b'), srcEntry('c', { active: true })]);
+  assert.deepEqual(srcRowOrder(mixed.html), ['c', 'a', 'b']);
+  // 两个字段都不带（更旧的主进程）：全同序 = 原顺序逐字不变
+  const bare = id => ({ id, label: id.toUpperCase(), kind: 'plan', credentialFields: ['apiKey'], status: 'ok' });
+  const neither = renderQuotaSources([bare('a'), bare('b'), bare('c'), bare('d')]);
+  assert.deepEqual(srcRowOrder(neither.html), ['a', 'b', 'c', 'd']);
+});
+
+test('quota source list ranks active sources first, then checked-but-unconfigured rows, and never interleaves checked rows with inactive unchecked ones', () => {
+  // 按真机实况裁剪的示意：默认开启但未配密钥的源 enabled 却不在活动集合——必须排在关闭的行之前，
+  // 活动源（已配凭据）最先
+  const real = renderQuotaSources([
+    srcEntry('mimo', { enabled: false, active: false }), srcEntry('deepseek', { active: true }), srcEntry('scnet', { enabled: false }),
+    srcEntry('opencode', { active: false }), srcEntry('r4', { active: false }), srcEntry('stepfun', { active: false })]);
+  assert.deepEqual(srcRowOrder(real.html), ['deepseek', 'opencode', 'r4', 'stepfun', 'mimo', 'scnet']);
+  // 在用但未勾选的行（内置 BigModel/Z.ai 靠宿主登录态经账户复合源在用时开关是关的）仍排在勾选但未配密钥的行之前
+  const host = renderQuotaSources([srcEntry('on', { enabled: true, active: false }), srcEntry('off', { enabled: false, active: true })]);
+  assert.deepEqual(srcRowOrder(host.html), ['off', 'on']);
+  // 两个都在用的源：显式勾选且活动的排在仅活动的之前（活动源内部的次序）
+  const both = renderQuotaSources([srcEntry('host', { enabled: false, active: true }), srcEntry('keyed', { enabled: true, active: true })]);
+  assert.deepEqual(srcRowOrder(both.html), ['keyed', 'host']);
+  // 本机实况的子集，按适配器注册表顺序（src/quota 的 ADAPTERS，省略同档重复行）：唯一在用的是开关关着的
+  // BigModel 行；六个默认开启无密钥的源；其余关闭
+  const machine = renderQuotaSources([
+    srcEntry('bigmodel', { enabled: false, active: true }), srcEntry('zai', { enabled: false, active: false }), srcEntry('minimax', { enabled: false, active: false }),
+    srcEntry('qianwen', { enabled: false, active: false }), srcEntry('deepseek', { active: false }), srcEntry('openrouter', { active: false }), srcEntry('siliconflow', { active: false }),
+    srcEntry('mimo', { enabled: false, active: false }), srcEntry('volcano', { enabled: false, active: false }), srcEntry('scnet', { enabled: false, active: false }),
+    srcEntry('opencode', { active: false }), srcEntry('r4', { active: false }), srcEntry('ollama', { enabled: false, active: false }), srcEntry('stepfun', { active: false })]);
+  assert.deepEqual(srcRowOrder(machine.html), ['bigmodel', 'deepseek', 'openrouter', 'siliconflow', 'opencode', 'r4', 'stepfun',
+    'zai', 'minimax', 'qianwen', 'mimo', 'volcano', 'scnet', 'ollama']);
+  // 旧主进程不带 active：退化为勾选的在前，其余原顺序
+  const legacy = renderQuotaSources([srcEntry('a', { enabled: false }), srcEntry('b'), srcEntry('c', { enabled: false }), srcEntry('d')]);
+  assert.deepEqual(srcRowOrder(legacy.html), ['b', 'd', 'a', 'c']);
+});
+
+test('quota source rows keep their positions only while the quota section is displayed; rank flips while it is not displayed re-sort on the next render', () => {
+  const h = quotaHarness({});
+  h.buildComposer('workspace-main', 'sid_main');
+  h.inject(); h.boot(); h.tick();
+  h.window.__zusageUpdate(h.payload());
+  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const html = () => panel.queries.get('.zu-src-list').innerHTML || '';
+  const order = () => Array.from(html().matchAll(/class="zu-src-row" data-src="([^"]+)"/g), m => m[1]);
+  const rowChecked = id => new RegExp('class="zu-src-enable" data-src="' + id + '" checked').test(html());
+  const rowStatus = id => { const m = html().match(new RegExp('zu-src-row" data-src="' + id + '">[\\s\\S]*?zu-src-status"[^>]*>([^<]*)<')); return m ? m[1] : null; };
+  const push = sources => h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: sources });
+  const host = extra => srcEntry('host', Object.assign({ enabled: false, active: true }, extra));
+  const show = (on, sec) => { if (on) panel.classList.add('open'); else panel.classList.remove('open'); h.window.quotaTest.state().settingsSec = sec || 'quota'; };
+
+  /* 面板没打开：每次推送都按当下状态重排，不记序（关闭期间的档位翻转不能被旧序吞掉） */
+  push([host(), srcEntry('a', { enabled: false, active: false }), srcEntry('b', { enabled: false, active: false })]);
+  assert.deepEqual(order(), ['host', 'a', 'b']);
+  push([host(), srcEntry('a', { enabled: true, active: true }), srcEntry('b', { enabled: false, active: false })]);
+  assert.deepEqual(order(), ['a', 'host', 'b'], '未展示时的档位翻转必须立即反映到顺序');
+  /* 打开面板并停在套餐额度分区：从现在起冻结 */
+  show(true);
+  push([host(), srcEntry('a', { enabled: true, active: true }), srcEntry('b', { enabled: false, active: false, status: 'idle' })]);
+  assert.deepEqual(order(), ['a', 'host', 'b'], '展示时按当下状态排并记下行序');
+  /* 展示期间 b 升档：行不挪位，但行内内容照常更新 */
+  push([host(), srcEntry('a', { enabled: true, active: true }), srcEntry('b', { enabled: true, active: true })]);
+  assert.deepEqual(order(), ['a', 'host', 'b'], '展示期间档位翻转不挪行');
+  assert.equal(rowChecked('b'), true, '冻结期间复选框勾选态照常更新');
+  assert.equal(rowStatus('b'), '查询成功', '冻结期间状态文案照常更新');
+  /* 紧接着的第二次冻结推送：行序照旧，行内内容仍是当下数据（不是记序那一刻的旧行） */
+  push([host(), srcEntry('a', { enabled: true, active: true, status: 'idle' }), srcEntry('b', { enabled: true, active: true })]);
+  assert.deepEqual(order(), ['a', 'host', 'b'], '连续第二次冻结推送仍不挪行');
+  assert.equal(rowStatus('a'), '待查询', '连续冻结推送后行内内容仍是当下数据');
+  /* 成员等量替换（b → c，且 c 仅活动）：必须重排，不能沿用旧序 */
+  push([host(), srcEntry('a', { enabled: true, active: true }), srcEntry('c', { enabled: false, active: true })]);
+  assert.deepEqual(order(), ['a', 'host', 'c'], '成员变化按当下档位重排');
+  /* 关闭面板：之后的推送按当下状态重排、不记序 */
+  show(false);
+  push([host(), srcEntry('a', { enabled: false, active: true }), srcEntry('c', { enabled: false, active: false })]);
+  assert.deepEqual(order(), ['host', 'a', 'c'], '面板关闭后不再沿用旧序');
+  /* 重新展示：按当下状态重排并重新记序 */
+  show(true);
+  push([host({ status: 'idle' }), srcEntry('a', { enabled: false, active: true }), srcEntry('c', { enabled: false, active: false })]);
+  assert.deepEqual(order(), ['host', 'a', 'c'], '重新展示按当下状态重排');
+  /* 面板开着但停在别的分区：同样不冻结 */
+  show(true, 'display');
+  push([host(), srcEntry('a', { enabled: false, active: true }), srcEntry('c', { enabled: true, active: true })]);
+  assert.deepEqual(order(), ['c', 'host', 'a'], '不在套餐额度分区时档位翻转立即重排');
+  h.window.__zusageDispose();
+});
+
+test('the frozen quota row order is dropped by the real handlers: nav section switch, Escape close, gear open and the compact chip open each re-sort the next render', () => {
+  /* 上面那条用例直接改 classList 与 settingsSec，绕开了真实处理器；这条经真实注册的监听器走清除点，并且对每个
+   * 清除点单独隔离：其余清除点用直接置开/关态绕开，删掉被测的那一处就会沿用旧序。 */
+  const h = quotaHarness({ prefs: { 'zusage3.theme': 'compact' } });   // 精简主题：chip 是齿轮之外的第二个打开入口
+  h.buildComposer('workspace-main', 'sid_main');
+  h.inject(); h.boot(); h.tick();
+  const withTps = h.payload();
+  withTps.recent[0].last.tps = 87.3;
+  h.window.__zusageUpdate(withTps);
+  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const html = () => panel.queries.get('.zu-src-list').innerHTML || '';
+  const order = () => Array.from(html().matchAll(/class="zu-src-row" data-src="([^"]+)"/g), m => m[1]);
+  const push = sources => h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: sources });
+  /* A. 真实齿轮点击打开面板，真实导航点击委托进入套餐额度分区。每次推送都带新的 fetchedAt：
+   * 内容相同的推送会被 __zusagePluginUpdate 去重，不触发重绘。 */
+  let seq = 0;
+  const host = () => srcEntry('host', { enabled: false, active: true, fetchedAt: ++seq });
+  const rank = (id, high) => srcEntry(id, high ? { enabled: true, active: true } : { enabled: false, active: false });
+  const rows = (aHigh, bHigh) => [host(), rank('a', aHigh), rank('b', bHigh)];
+  const fire = (el, type, ev) => { for (const fn of (el.listeners.get(type) || [])) fn(Object.assign({ stopPropagation() {}, preventDefault() {} }, ev)); };
+  const findEl = (root, pred) => {
+    if (pred(root)) return root;
+    for (const c of root.children) { const hit = c.querySelector ? findEl(c, pred) : null; if (hit) return hit; }
+    return null;
+  };
+  /* spawnInstance 里 gear = bar.querySelector(".zu-gear")：夹具对未知类选择器返回 queries 里的桩，点击处理器就注册在桩上 */
+  const gearStub = e => e.queries && e.queries.get('.zu-gear');
+  const bar = findEl(h.body, e => !!(gearStub(e) && gearStub(e).listeners.has('click')));
+  const gear = bar && gearStub(bar);
+  const chip = findEl(h.body, e => typeof e.__zuOpen === 'function');
+  assert.ok(gear, '找到注册了点击处理器的齿轮元素');
+  assert.ok(chip, '精简主题下挂载了带 __zuOpen 的 chip');
+  const navItem = sec => ({ dataset: { sec }, getAttribute: k => (k === 'data-sec' ? sec : null), hasAttribute: () => false });
+  const clickNav = sec => fire(panel, 'click', { target: { closest: sel => (sel === '.zu-navitem' ? navItem(sec) : null) } });
+
+  /* A. 真实齿轮点击打开面板，真实导航点击委托进入套餐额度分区 */
+  fire(gear, 'click');
+  assert.equal(panel.classList.contains('open'), true, '齿轮点击打开面板');
+  clickNav('quota');
+  push(rows(true, false));
+  assert.deepEqual(order(), ['a', 'host', 'b'], '展示时按当下档位排并记序');
+  push(rows(false, true));
+  assert.deepEqual(order(), ['a', 'host', 'b'], '展示期间档位翻转不挪行');
+  /* 切到别的分区再切回（之间没有任何推送、面板不关）：只有 activateSettingsSec 这一个清除点，并且不等下一次
+   * 推送、当场按当下档位重排 */
+  clickNav('display'); clickNav('quota');
+  assert.deepEqual(order(), ['b', 'host', 'a'], '切回套餐额度分区后当场按当下档位重排（没有新推送）');
+  push(rows(false, true));
+  assert.deepEqual(order(), ['b', 'host', 'a'], '重排后的推送沿用新序');
+  /* B. 真实 Escape → closeSettings；之后不经过任何打开入口、直接置回打开态：只有 closeSettings 这一个清除点 */
+  push(rows(true, false));
+  assert.deepEqual(order(), ['b', 'host', 'a'], '冻结期间不挪行');
+  fire(panel, 'keydown', { key: 'Escape' });
+  assert.equal(panel.classList.contains('open'), false, 'Escape 关闭面板');
+  panel.classList.add('open');
+  push(rows(true, false));
+  assert.deepEqual(order(), ['a', 'host', 'b'], '关闭面板后旧序已丢弃');
+  /* C. 不经 closeSettings、直接置回关闭态（旧序仍在），再经真实齿轮点击重开：只有齿轮分支这一个清除点 */
+  push(rows(false, true));
+  assert.deepEqual(order(), ['a', 'host', 'b'], '冻结期间不挪行');
+  panel.classList.remove('open');
+  fire(gear, 'click');
+  assert.equal(panel.classList.contains('open'), true, '齿轮点击重开面板');
+  assert.deepEqual(order(), ['b', 'host', 'a'], '重开面板后当场按当下档位重排');
+  /* D. 同样绕开 closeSettings，改经精简模式 chip 的真实右键入口重开：只有镜像打开路径这一个清除点 */
+  push(rows(true, false));
+  assert.deepEqual(order(), ['b', 'host', 'a'], '冻结期间不挪行');
+  panel.classList.remove('open');
+  fire(chip, 'contextmenu');
+  assert.equal(panel.classList.contains('open'), true, 'chip 右键重开面板');
+  assert.deepEqual(order(), ['a', 'host', 'b'], 'chip 重开面板后当场按当下档位重排');
+  h.window.__zusageDispose();
+});
+
+test('the frozen quota row order is dropped on section switch, panel open (gear and compact chip) and panel close (source locks)', () => {
+  const fnSource = head => { const i = source.indexOf(head); assert.ok(i >= 0, '未找到 ' + head); return source.slice(i, source.indexOf('\n    function ', i + 1)); };
+  const hook = /if \(typeof srcOrderReset === "function"\) srcOrderReset\(\);/;
+  assert.match(fnSource('    function activateSettingsSec(sec) {'), hook);
+  assert.match(fnSource('    function closeSettings(restoreFocus) {'), hook);
+  const gearOpen = source.indexOf('gear.addEventListener("click", function (e) {');
+  assert.ok(gearOpen >= 0, '未找到齿轮点击分支');
+  assert.match(source.slice(gearOpen, gearOpen + 700), hook);
+  const chipOpen = source.indexOf('chip.__zuOpen = function () {');
+  assert.ok(chipOpen >= 0, '未找到精简模式 chip 的打开分支');
+  assert.match(source.slice(chipOpen, chipOpen + 420), hook);
+  assert.match(fnSource('    function srcOrderReset() {'), /srcOrder = null;/);
+});
+
+test('experimental sources carry a neutral localized badge next to the name; verified or tier-less rows render none', () => {
+  const sources = [srcEntry('minimax', { tier: 'experimental', unverified: true }), srcEntry('bigmodel', { tier: 'verified' }), srcEntry('r4')];
+  const zh = renderQuotaSources(sources);
+  const rows = srcRowsOf(zh.html);
+  assert.equal(rows.length, 3);
+  const badge = zh.html.match(/<span class="zu-src-tier" style="([^"]*)"/);
+  assert.ok(badge, 'experimental 源带徽标');
+  assert.equal((rows[0].match(/zu-src-tier/g) || []).length, 1);
+  assert.match(rows[0], /<\/label><span class="zu-src-tier"[\s\S]*?>实验性<\/span>/, '徽标紧跟名称');
+  assert.match(badge[1], /color:var\(--color-foreground-subtle,#a1a1a1\)/, '中性色');
+  assert.doesNotMatch(badge[1], /#f5b944|#ff6b57|#d8482f|warning|error|danger/i, '徽标不着警示色');
+  assert.doesNotMatch(rows[0], /zu-feedback-error/, '徽标不复用错误反馈样式');
+  assert.match(rows[0], /MINIMAX\*/, '既有 unverified 星号保留');
+  assert.doesNotMatch(rows[1], /zu-src-tier|实验性/, 'Tier 1 不显示徽标');
+  assert.doesNotMatch(rows[2], /zu-src-tier|实验性/, 'tier 字段缺失（旧主进程）不渲染徽标');
+  const en = renderQuotaSources(sources, 'en');
+  const enRows = srcRowsOf(en.html);
+  assert.match(enRows[0], />Experimental<\/span>/);
+  assert.doesNotMatch(en.html, /实验性/);
+});
+
+test('a circuit-open source shows the neutral retry hint with the local HH:mm and a retry button that reuses quota-src-refresh', () => {
+  const until = new Date(2026, 10, 29, 18, 5).getTime();
+  const sources = [srcEntry('minimax', { tier: 'experimental', status: 'network_error', circuitOpen: true, circuitUntil: until, consecutiveFails: 3 })];
+  const zh = renderQuotaSources(sources);
+  assert.match(zh.html, /<span class="zu-src-status" role="status" aria-live="polite">连续查询失败，已暂停自动查询，将于 18:05 重试<\/span>/);
+  const btn = zh.html.match(/<button type="button" class="zu-src-refresh" data-src="minimax"([^>]*)>([\s\S]*?)<\/button>/);
+  assert.ok(btn, '重试按钮复用 .zu-src-refresh 与 data-src');
+  assert.match(btn[1], /aria-label="立即重试"/);
+  assert.match(btn[1], /title="跳过熔断等待，立即重新查询该源"/);
+  assert.doesNotMatch(btn[1], /\sdisabled/, '熔断态可点击');
+  assert.match(btn[2], /立即重试/);
+  assert.doesNotMatch(btn[2], /↻/);
+  // 点击：走既有面板点击委托 → quota-src-refresh（与「立即刷新」同一强制刷新动作）
+  const retry = new QuotaElement('button');
+  retry.classList.add('zu-src-refresh'); retry.dataset.src = 'minimax'; retry.disabled = false;
+  retry.closest = sel => (sel === '.zu-src-refresh' ? retry : null);
+  zh.panel.listeners.get('click')[0]({ target: retry });
+  const reqs = zh.h.window.__zusagePluginRequests.filter(r => r.action === 'quota-src-refresh');
+  assert.equal(reqs.length, 1);
+  assert.equal(reqs[0].id, 'minimax');
+  const en = renderQuotaSources(sources, 'en');
+  assert.match(en.html, /Repeated query failures; automatic queries are paused until 18:05/);
+  assert.match(en.html, /aria-label="Retry now"/);
+  // circuitUntil 非法：不带时刻的中性提示，不渲染 "NaN:NaN" 之类
+  const bad = renderQuotaSources([srcEntry('minimax', { circuitOpen: true, circuitUntil: 'soon', consecutiveFails: 3 })]);
+  assert.match(bad.html, />连续查询失败，已暂停自动查询<\/span>/);
+  assert.doesNotMatch(bad.html, /NaN|Invalid/);
+});
+
+test('a circuit-open row whose switch is off but which is in use keeps its retry button clickable; off the circuit the old disable rule stands', () => {
+  const until = new Date(2026, 10, 29, 18, 5).getTime();
+  // 靠宿主登录态在用的内置行：enabled 回显为 false、active 为 true。熔断态也会出现在这类行上——
+  // 按钮若沿用「开关没勾就禁用」，唯一在用的源熔断后反而点不了重试（规格对源码核对时发现）。
+  const host = renderQuotaSources([srcEntry('bigmodel', { tier: 'verified', enabled: false, active: true, status: 'network_error', circuitOpen: true, circuitUntil: until, consecutiveFails: 3 })]);
+  const btn = host.html.match(/<button type="button" class="zu-src-refresh" data-src="bigmodel"([^>]*)>/);
+  assert.match(btn[1], /aria-label="立即重试"/);
+  assert.doesNotMatch(btn[1], /\sdisabled/, '开关关着但在用的行：熔断态的重试按钮可点');
+  // 点下去：走既有点击委托 → quota-src-refresh（主进程一侧不看 enabled 回显）
+  const retry = new QuotaElement('button');
+  retry.classList.add('zu-src-refresh'); retry.dataset.src = 'bigmodel'; retry.disabled = false;
+  retry.closest = sel => (sel === '.zu-src-refresh' ? retry : null);
+  host.panel.listeners.get('click')[0]({ target: retry });
+  const reqs = host.h.window.__zusagePluginRequests.filter(r => r.action === 'quota-src-refresh');
+  assert.equal(reqs.length, 1, '开关关着但在用的行：点重试发出 quota-src-refresh');
+  assert.equal(reqs[0].id, 'bigmodel');
+  const busy = renderQuotaSources([srcEntry('bigmodel', { enabled: false, active: true, busy: true, circuitOpen: true, circuitUntil: until, consecutiveFails: 3 })]);
+  assert.match(busy.html.match(/<button type="button" class="zu-src-refresh" data-src="bigmodel"([^>]*)>/)[1], /\sdisabled/, '查询进行中仍禁用');
+  const off = renderQuotaSources([srcEntry('kimi', { tier: 'experimental', enabled: false, status: 'network_error' })]);
+  assert.match(off.html.match(/<button type="button" class="zu-src-refresh" data-src="kimi"([^>]*)>/)[1], /\sdisabled/, '非熔断态：开关未勾选仍禁用（既有规则不变）');
+});
+
+test('old protocol rows without tier/circuit fields render no badge or hint and keep the refresh button wording', () => {
+  const until = new Date(2026, 10, 29, 18, 5).getTime();
+  const legacy = renderQuotaSources([
+    srcEntry('minimax', { status: 'network_error', circuitUntil: until, consecutiveFails: 3 }),   // 缺 circuitOpen：忽略
+    srcEntry('kimi', { status: 'network_error', enabled: false }),
+  ]);
+  assert.doesNotMatch(legacy.html, /zu-src-tier|实验性|连续查询失败|立即重试/);
+  assert.match(legacy.html, /<span class="zu-src-status" role="status" aria-live="polite">查询失败<\/span>/);
+  const refresh = legacy.html.match(/<button type="button" class="zu-src-refresh" data-src="minimax"([^>]*)>([\s\S]*?)<\/button>/);
+  assert.match(refresh[1], /aria-label="立即刷新"/);
+  assert.match(refresh[1], /title="跳过缓存，立即重新查询该源"/);
+  assert.equal(refresh[2], '↻');
+  const off = legacy.html.match(/<button type="button" class="zu-src-refresh" data-src="kimi"([^>]*)>/);
+  assert.match(off[1], /\sdisabled/, '关闭源的刷新按钮仍禁用（既有行为不变）');
+});
+
 test('mobile mode keeps desktop relay authorization in navigation and content in both languages', () => {
   const buildSource = extract('  var ZU_BAR_KEYS =', '  var state = {') + '\n' +
     extract('    function settingRow(', '    function syncSettingsScroll() {');

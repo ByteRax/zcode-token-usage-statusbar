@@ -1384,13 +1384,25 @@ test('OpenRouter account credits require an explicit management key, not the inf
 
 test('env-only credentials activate enabled vendor adapters, explicit per-source opt-out prevents requests', async () => {
   for (const [env, id] of [
-    [{ MINIMAX_API_KEY: 'mm' }, 'minimax'], [{ KIMI_CODING_API_KEY: 'kimi' }, 'kimi'],
-    [{ DEEPSEEK_API_KEY: 'ds' }, 'deepseek'], [{ COMMANDCODE_API_KEY: 'cc' }, 'commandcode'],
-    [{ SILICONFLOW_API_KEY: 'sf' }, 'siliconflow'],
+    [{ DEEPSEEK_API_KEY: 'ds' }, 'deepseek'], [{ SILICONFLOW_API_KEY: 'sf' }, 'siliconflow'],
   ]) {
     const x = adapterClient({ env }); x.client.tick();
     assert.equal(x.calls.length, 1, id + ' env credential reaches fetch');
     x.client.dispose();
+  }
+  // 额度分级（specs/quota-tier-circuit-breaker.md）：minimax/kimi/commandcode 改为 Tier 2 且 defaultOn:false——
+  // 仅凭 env key 不再自动激活，须在 ⚙ 面板显式打开（sources.<id>.enabled === true）才发请求
+  for (const [env, id] of [
+    [{ MINIMAX_API_KEY: 'mm' }, 'minimax'], [{ KIMI_CODING_API_KEY: 'kimi' }, 'kimi'],
+    [{ COMMANDCODE_API_KEY: 'cc' }, 'commandcode'],
+  ]) {
+    const off = adapterClient({ env }); off.client.tick();
+    assert.equal(off.calls.length, 0, id + ' env credential alone no longer auto-activates');
+    assert.equal(off.client.sourcesConfig().find(x => x.id === id).enabled, false);
+    const on = adapterClient({ env, secrets: { sources: { [id]: { enabled: true } } } });
+    on.client.tick();
+    assert.equal(on.calls.length, 1, id + ' explicitly enabled with an env-only credential reaches fetch');
+    off.client.dispose(); on.client.dispose();
   }
   const cline = adapterClient({ env: { CLINE_API_KEY: 'cline' }, secrets: { sources: { cline: { enabled: true } } } });
   cline.client.tick();

@@ -219,7 +219,12 @@ function harness(withBridge = true, bootLs = {}, keepDisp = false) {
   const executable = source.replace(/\}\)\(\);\s*$/,
     dispTune + 'window.bridgeTest = { instances: function() { return instances; } };})();');
   function inject() { window.__zusageOverlay = false; vm.runInContext(executable, sandbox); }
-  const runTimers = ms => { for (const t of [...timers.values()]) if (t.interval && t.ms === ms) t.fn(); };
+  /* F-01 规则 25：桥心跳由 100ms setInterval 改为 setTimeout 链（非 interval）。runTimers(100) 同时取走并执行
+   * 在途的 100ms 心跳拍（浏览器语义：已触发的 timeout 即出队，链在拍内自行重武装）；其余非 interval 定时器
+   * 仍只在 boot() 里跑 0ms 档，既有用例的 runTimers(500) 与 runTimers(600) 语义不变。 */
+  const runTimers = ms => { for (const [n, t] of [...timers.entries()]) if (t.interval ? t.ms === ms : (ms === 100 && t.ms === 100)) { if (!t.interval) timers.delete(n); t.fn(); } };
+  /* 桥静默满 3s 后心跳退避为 1000ms 一拍（规则 25）：runHeartbeat 取走并执行在途的那一拍，不论档位。 */
+  const runHeartbeat = () => { for (const [n, t] of [...timers]) if (!t.interval && (t.ms === 100 || t.ms === 1000)) { timers.delete(n); t.fn(); } };
   function boot() { for (const [, t] of [...timers]) if (!t.interval && t.ms === 0) { timers.delete(t); t.fn(); } }
   function setPanes(keys) {
     panes = keys.map(k => {
@@ -229,7 +234,7 @@ function harness(withBridge = true, bootLs = {}, keepDisp = false) {
     });
   }
   return {
-    window, body, timers, frames, inject, boot, runTimers, setPanes, clock,
+    window, body, timers, frames, inject, boot, runTimers, runHeartbeat, setPanes, clock,
     advanceDate: ms => { dateSkew.ms += ms; },
     pane: () => panes[0].parentElement,
     diagSessions, bindCalls: () => bindCalls,
@@ -912,13 +917,15 @@ test('⑪ heartbeat tick alone (no new store push) still advances the observed-s
   assert.equal(instanceOf(h).statsFor('pt1').characterRate, null);
   // 没有新快照也要能走字：证明心跳本身驱动了刷新，而不是只等 store 通知
   assert.equal(instanceOf(h).liveEl().textContent, '思考03s');
+  /* F-01 规则 25：桥静默满 3s（距上次 store 通知）后心跳退避为 1000ms 一拍——走字改按秒推进，
+   * 不再每 100ms 一拍；下面每一项触发在途的那一拍（首拍仍可能在快档，之后是 1000ms 档）。 */
   for (const [now, expected] of [
     [59999, '思考59s'], [60000, '思考1:00'], [70000, '思考1:10'], [3599999, '思考59:59'],
     // v464 长计时面：满 1 小时起状态词不出、只剩时间（进位写法仍逐拍钉住）
     [3600000, '1:00:00'], [3610000, '1:00:10'], [3660000, '1:01:00'], [3670000, '1:01:10'],
   ]) {
     h.clock.now = now;
-    h.runTimers(100);
+    h.runHeartbeat();
     assert.equal(instanceOf(h).liveEl().textContent, expected);
   }
   // 无可测字符流=思考态：chip 图标切到动效脑（v77：用户语义"生成中"改"思考中"）
@@ -1610,11 +1617,14 @@ test('§7.3 桥静默（存储不再推送）：估算值随内核既有 2s 陈�
   h.advanceDate(3100);             // （内核既有窗口；协调器不加第二个 2 秒判定）
   h.advanceDate(100); h.runTimers(100);
   assert.equal(liveText(h), '1.5t/s', '真实态刚变：防抖窗内仍是旧态');
+  /* F-01 规则 25：存储静默满 3s，上一拍已把心跳退避到 1000ms 档——不再有 100ms 拍可触发，
+   * 180ms 防抖在下一拍（≤1s）兑现：离开估算态最迟 1s，而非此前的 300ms。 */
   h.advanceDate(100); h.runTimers(100);
   assert.equal(liveText(h), '1.5t/s', '100ms：仍不足防抖');
-  h.advanceDate(100); h.runTimers(100);
+  h.advanceDate(800);
+  h.runHeartbeat();
   const after = liveText(h);
-  assert.ok(/^思考/.test(after), '300ms：已离开估算值、进入思考态：' + after);
+  assert.ok(/^思考/.test(after), '1000ms 拍：已离开估算值、进入思考态：' + after);
 });
 
 test('§7.3 工具报错（或结束）：工具一出错就不算运行中，速度格只受 180ms 防抖约束，不被计时节流/最短显示/颜色稳定挽留', () => {

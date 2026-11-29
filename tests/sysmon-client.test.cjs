@@ -633,3 +633,139 @@ test("apfsContainerOf/markDarwinContainer：同 diskN 前缀标共享、容量�
   markDarwinContainer(f);
   assert.ok(!("container" in f[0]));
 });
+
+/* ---------- F-01 规则 29（specs/perf-lag-reduction.md）：隐藏档、swap 缓存、隔拍 ---------- */
+const settleMicrotasks = () => new Promise((r) => setImmediate(r));
+const memStub = (counter) => async () => { counter.n++; return { state: "ok", total: 1, used: 0, avail: 1, pct: 0 }; };
+
+test("rule 29：全部窗口隐藏时 CPU/内存链放宽到 max(intervalMs, 30000)，恢复可见立即补采一拍", async (t) => {
+  const a = { n: 0 }, b = { n: 0 };
+  const client = mod.createSysmonClient({ onFrame: () => { }, memFn: memStub(a), diskFn: async () => ({ state: "ok", vols: [] }) });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    client.applyConfig({ intervalMs: 5000 });
+    client.setSubscribed(true);
+    await advanceTimers(t);
+    assert.strictEqual(a.n, 1, "订阅首采");
+    client.setHidden(true);
+    await advanceTimers(t, 29999); await settleMicrotasks();
+    assert.strictEqual(a.n, 1, "隐藏档：30s 内不重采（可见档本应 5s 一拍）");
+    await advanceTimers(t, 1); await settleMicrotasks();
+    assert.strictEqual(a.n, 2, "隐藏档：恰 max(5000, 30000) 一拍");
+    client.applyConfig({ intervalMs: 60000 });          // 改间隔立即重采一次，之后仍按 60s（隐藏档只抬下限）
+    await settleMicrotasks();
+    assert.strictEqual(a.n, 3);
+    await advanceTimers(t, 59999); await settleMicrotasks();
+    assert.strictEqual(a.n, 3, "intervalMs > 30000 时隐藏档保持 60000");
+    await advanceTimers(t, 1); await settleMicrotasks();
+    assert.strictEqual(a.n, 4);
+    client.setHidden(false);                             // 恢复可见：不等下一拍
+    await settleMicrotasks();
+    assert.strictEqual(a.n, 5, "恢复可见立即补采一拍");
+    await advanceTimers(t, 59999); await settleMicrotasks();
+    assert.strictEqual(a.n, 5, "之后回到可见档 cfg.intervalMs（60000）");
+    await advanceTimers(t, 1); await settleMicrotasks();
+    assert.strictEqual(a.n, 6);
+    /* 隐藏态下才订阅的采样器直接进隐藏档 */
+    const late = mod.createSysmonClient({ onFrame: () => { }, memFn: memStub(b), diskFn: async () => ({ state: "ok", vols: [] }) });
+    try {
+      late.applyConfig({ intervalMs: 5000 });
+      late.setHidden(true);
+      late.setSubscribed(true);
+      await advanceTimers(t); await settleMicrotasks();
+      assert.strictEqual(b.n, 1);
+      await advanceTimers(t, 29999); await settleMicrotasks();
+      assert.strictEqual(b.n, 1, "隐藏态订阅：首采之后 30s 内不重采");
+      await advanceTimers(t, 1); await settleMicrotasks();
+      assert.strictEqual(b.n, 2);
+    } finally { late.dispose(); }
+    assert.strictEqual(I.LIMITS.HIDDEN_MIN_MS, 30000);
+  } finally {
+    client.dispose();
+  }
+});
+
+test("rule 29：子进程派生的内存指标隔拍计算，os.* 廉价指标（CPU）每拍照旧；tooltip 按需刷新立即真采", async (t) => {
+  const counter = { n: 0 };
+  let cpuCalls = 0, lastMemArg = "unset";
+  const os = require("node:os");
+  const realCpus = os.cpus;
+  os.cpus = () => { cpuCalls++; return realCpus(); };
+  let client;
+  try {
+    client = mod.createSysmonClient({
+      onFrame: () => { }, memTickDivisor: 2,   // 显式隔拍（缺省档位：注入替身的测试为 1，生产按平台）
+      memFn: async (arg) => { counter.n++; lastMemArg = arg; return { state: "ok", total: 1, used: 0, avail: 1, pct: 0 }; },
+      diskFn: async () => ({ state: "ok", vols: [] }),
+    });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    client.applyConfig({ intervalMs: 5000 });
+    client.setSubscribed(true);
+    await advanceTimers(t); await settleMicrotasks();
+    assert.strictEqual(counter.n, 1, "首拍真采");
+    const cpu0 = cpuCalls;
+    await advanceTimers(t, 5000); await settleMicrotasks();
+    assert.strictEqual(counter.n, 1, "第 2 拍：隔拍，沿用 lastMem");
+    assert.strictEqual(cpuCalls, cpu0 + 1, "CPU（os.cpus）每拍都算");
+    await advanceTimers(t, 5000); await settleMicrotasks();
+    assert.strictEqual(counter.n, 2, "第 3 拍：真采");
+    assert.strictEqual(cpuCalls, cpu0 + 2);
+    assert.strictEqual(lastMemArg, undefined, "常规采样不带按需刷新参数");
+    client.refreshNow(); await settleMicrotasks();
+    assert.strictEqual(counter.n, 3, "tooltip 打开：立即真采");
+    assert.deepStrictEqual(lastMemArg, { forceSwap: true }, "并绕过 swap 缓存一次");
+    assert.strictEqual(I.LIMITS.SWAP_CACHE_MS, 60000);
+  } finally {
+    os.cpus = realCpus;
+    if (client) client.dispose();
+  }
+});
+
+test("rule 29：macOS swap 读数 60s 内不重复派生子进程；按需刷新绕过一次；失败不缓存", async (t) => {
+  const cp = require("child_process");
+  const realExec = cp.execFile;
+  const modPath = require.resolve("../sysmon-client.cjs");
+  const saved = require.cache[modPath];
+  const calls = [];
+  let reply = "total = 3072.00M used = 2101.25M free = 970.75M", fail = false;
+  /* 模块在加载期解构捕获 execFile：行为开关必须做在同一个替身里，不能事后换函数 */
+  cp.execFile = (cmd, args, opts, cb) => {
+    calls.push(cmd + " " + args.join(" "));
+    if (fail) cb(new Error("boom"), "", "");
+    else cb(null, cmd === "sysctl" ? reply : "", "");
+  };
+  t.mock.timers.enable({ apis: ["Date"], now: 1700000000000 });
+  try {
+    delete require.cache[modPath];                       // execFile 在模块加载期被解构捕获：换一份新实例吃替身
+    const fresh = require("../sysmon-client.cjs");
+    const readSwap = fresh._internals.readSwap;
+    const first = await readSwap();
+    assert.deepStrictEqual(first, { total: 3072 * 1024 * 1024, used: Math.round(2101.25 * 1024 * 1024) });
+    await readSwap(); await readSwap();
+    assert.deepStrictEqual(calls, ["sysctl -n vm.swapusage"], "60s 内三次读取只派生一次 sysctl");
+    t.mock.timers.tick(59999);
+    await readSwap();
+    assert.strictEqual(calls.length, 1, "59.999s 仍命中缓存");
+    t.mock.timers.tick(1);
+    assert.deepStrictEqual(await readSwap(), first);
+    assert.strictEqual(calls.length, 2, "满 60s 重新派生");
+    await readSwap(true);
+    assert.strictEqual(calls.length, 3, "tooltip 按需刷新绕过缓存");
+    reply = "";                                          // 无 error 但解析不出：缓存 null
+    t.mock.timers.tick(60000);                           // 按需刷新刷新过缓存戳：此刻已满 60s
+    assert.strictEqual(await readSwap(), null);
+    assert.strictEqual(calls.length, 4, "过期后重新派生一次");
+    await readSwap();
+    assert.strictEqual(calls.length, 4, "解析失败的 null 同样缓存到 60s");
+    fail = true;                                         // 子进程失败：按无值降级，且不缓存
+    t.mock.timers.tick(60000);
+    assert.strictEqual(await readSwap(), null, "子进程失败按无值降级");
+    const n = calls.length;
+    await readSwap();
+    assert.strictEqual(calls.length, n + 1, "失败不缓存：下一次照常重试");
+  } finally {
+    cp.execFile = realExec;
+    delete require.cache[modPath];
+    if (saved) require.cache[modPath] = saved;
+  }
+});

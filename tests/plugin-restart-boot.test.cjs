@@ -19,7 +19,9 @@ async function bootLoader(t, markerHashes, createdAt, installation = {}) {
     hashes[name] = crypto.createHash("sha256").update(body).digest("hex");
   }
   fs.copyFileSync(path.join(__dirname, "..", "runtime_lock.py"), path.join(root, "runtime_lock.py"));
-  fs.writeFileSync(path.join(root, "config.json"), JSON.stringify({ python_path: process.env.ZUSAGE_TEST_PYTHON || "python3" }));
+  // 解释器：Windows 没有 python3 别名（缺省 python），与 tests/mobile-userscript.test.cjs 同款约定
+  fs.writeFileSync(path.join(root, "config.json"), JSON.stringify({
+    python_path: process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3") }));
   const marker = path.join(root, ".plugin-restart-required");
   fs.writeFileSync(marker, JSON.stringify({ createdAt: createdAt || Date.now() / 1000 - 1,
     hashes: markerHashes ? markerHashes(hashes) : hashes, ...installation }));

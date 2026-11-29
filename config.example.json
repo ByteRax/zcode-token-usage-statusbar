@@ -2,7 +2,7 @@
   "python_path": "C:\\path\\to\\python.exe",
   "activity_min_ms": 1500,
   "heartbeat_ms": 30000,
-  "diag": true,
+  "diag": false,
   "answer_rate_line": true,
   "restart_notice": true,
   "quota_enabled": true,

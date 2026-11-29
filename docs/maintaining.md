@@ -51,15 +51,21 @@ python install.py --dev
 
 代码修改后先检查并同步插件副本。`sync_plugin.py` 构建桌面 overlay、额度客户端和模型拉取产物，再同步共享清单；它的普通同步和 `--check` 都不处理油猴脚本。
 
-根目录 `zusage-mobile.user.js` 与 `zusage-mobile.debug.user.js` 是通过上游 `main` 的 Raw HTTPS 链接分发的发布快照，可落后于当前桌面源码。日常功能提交不打包、不暂存、不提交这两份产物，也不升脚本 `@version`。只有明确需要打包油猴脚本或[正式发版](#本地打包与校验)时才单独运行构建器。预览产物不提交；若对外更新，应升号后同时提交版本源与两份产物。油猴脚本的更新方式见[用户指南](user-guide.md#移动端远程控制页面)。
+油猴脚本（`zusage-mobile.user.js`、`zusage-mobile.debug.user.js`）的构建产物不入库：两份脚本随桌面插件的正式 Release 作为资产分发，仓库只在发版时由 `release_tool.py publish` 自动构建并上传。日常功能提交不构建、不暂存任何油猴产物，也不升脚本 `@version`。需要本地预览时手动构建到仓库根的 `dist/`（已被 Git 忽略）或用 `--out-dir` 指定其它目录：
+
+```bash
+python3 scripts/build_mobile_userscript.py                      # 构建到 dist/
+python3 scripts/build_mobile_userscript.py --out-dir /tmp/预览目录
+python3 scripts/build_mobile_userscript.py --check              # 只读核对 dist/ 里的两份产物
+```
+
+两份脚本各自的 `@downloadURL`、`@updateURL` 指向最新正式 Release 的同名资产，调试版更新后仍是调试版。`scripts/check_all.py` 会按当前源码在临时目录构建、做语法检查并跑一次只读 `--check`，不在仓库根留产物。构建细节见[油猴脚本构建规格](../specs/mobile-userscript-build.md)，更新方式见[用户指南](user-guide.md#移动端远程控制页面)。
 
 ```bash
 python3 sync_plugin.py
 python3 sync_plugin.py --check
 node --check overlay.js
 node --check inject-main.cjs
-node --check zusage-mobile.user.js
-node --check zusage-mobile.debug.user.js
 ```
 
 不要通过直接删运行目录来更新文件；同步器用可信 hash 基线保护本地热修、协调并发更新。overlay、查询库与主进程插件模块（八个 .cjs 子模块：六个基础模块 + v356 起的 sysmon-client.cjs + mobile-relay.cjs）可热更新（子模块经 loader 热换循环），`inject-main.cjs` 和 `app.asar` 内的持久中继钩子在完全重启后生效。中继钩子的写入与待替换流程见 [app.asar 安装规格](../specs/asar-install.md)。
@@ -107,16 +113,14 @@ python3 sync_plugin.py --check
 
 ### 本地打包与校验
 
-每次正式发布插件新版本时，在独立发布 worktree 内更新两份 `plugin.json` 和根 `marketplace.json` 的插件版本，并递增 `src/mobile/00-meta.js` 的 `@version`。新脚本版本必须高于上一正式插件 tag 中的脚本版本及当前公开分发的脚本版本；若上一 tag 无脚本，以当前公开分发版本为准。脚本版本独立编号，正式版与调试版必须一致。重建并检查两份脚本后，将三个 manifest、脚本版本源和两份脚本产物一并纳入专用 `release: vX.Y.Z` 提交，tag 指向该提交。脚本不加入插件 ZIP；现有流程在正式 Release 验收后合并源码 PR，届时上游 `main` 的 Raw 链接才提供新的 `@version`。
+每次正式发布插件新版本时，在独立发布 worktree 内更新两份 `plugin.json` 和根 `marketplace.json` 的插件版本，并递增 `src/mobile/00-meta.js` 的 `@version`。新脚本版本必须高于上一正式 Release 的脚本版本（以该 Release 的 `zusage-mobile.user.js` 资产为准）。脚本版本独立编号，正式版与调试版必须一致。将三个 manifest 与脚本版本源纳入专用 `release: vX.Y.Z` 提交，tag 指向该提交。油猴脚本产物不提交：`release_tool.py publish` 按发布提交的源码自动构建正式版与调试版，随 Release 作为资产上传；脚本不加入插件 ZIP。正式 Release 验收后合并源码 PR。
 
-若正式版已经发布但漏升脚本版本，从包含该发版提交的上游 `main` 创建独立 PR，递增脚本 `@version` 并重建两份产物，不改插件版本、不移动既有 tag，也不重发插件。若发版前又改动桌面浮层或油猴脚本源码，须重建后重新校验；`release_tool.py build` 只构建插件 ZIP，不会替你构建或检查脚本。
+若正式版已经发布但漏升脚本版本，脚本管理器不会把同版本号的新字节当作更新：在源码里递增 `@version`，随下一次正式发版生效；要立即更正已发布 Release 的资产，须按发布技能的[发布失败与回退](../.zcode/skills/zcode-github-release/references/publish-failures.md#要求替换已发布版本)取得用户对该动作的明确授权，不移动既有 tag。若发版前又改动桌面浮层或油猴脚本源码，无需手工重建脚本：`publish` 每次都按当前发布源码现建两份产物（预演也会构建到发布目录供检查），`build` 与 `verify` 仍只管插件 ZIP 与清单。
 
 在发布 worktree 根目录执行，输出目录必须尚不存在：
 
 ```bash
 python3 sync_plugin.py
-python3 scripts/build_mobile_userscript.py
-python3 scripts/build_mobile_userscript.py --check
 python3 release_tool.py build --repo OWNER/REPO --out /tmp/zusage-release-build
 ```
 
@@ -125,6 +129,8 @@ python3 release_tool.py build --repo OWNER/REPO --out /tmp/zusage-release-build
 - `zcode-token-usage-statusbar-v版本号.zip`
 - `release-manifest.json`
 - `marketplace-release.json`
+
+两份油猴脚本不在这里生成：`publish` 的预演与正式发布会把它们构建到同一个输出目录。
 
 再次校验，把 ZIP 路径换成构建输出的实际路径：
 
@@ -140,6 +146,8 @@ python3 release_tool.py verify --repo OWNER/REPO \
 
 `release_tool.py publish --dry-run` 使用同样的 `--repo`、`--zip` 和 `--manifest` 参数，并必须提供 `--notes-file /绝对路径/release-notes.md`。先核对上一正式 tag 到目标提交的实际变化，生成非空 UTF-8 更新说明（仅「新功能」「修复与改进」两章节，必要提醒并入相关条目）；不要只填版本号。预演会展示完整正文，说明变化后应重新预演。预演仍要求相关源码已提交、目标仓库权限可用、本地与远端 tag 指向该提交且 Release 尚不存在；它不是绕过这些前置条件的离线检查。
 
+油猴脚本由 `publish` 自动构建：预演与正式发布都先按发布源码把 `zusage-mobile.user.js` 与 `zusage-mobile.debug.user.js` 构建到 `--manifest` 所在的发布目录，计划的 `userscripts` 列出这两份产物。正式发布时它们与 ZIP、`release-manifest.json` 一并上传，草稿回读要求资产恰为这四个名字并逐一比对字节，缺任何一份都不转正。脚本的构建输入（`scripts/build_overlay.py`、`scripts/build_mobile_userscript.py`、`src/mobile/`、`src/overlay/`）与发布包源码一样必须已提交且与 HEAD 逐字节一致。
+
 发布包取工作区字节，必须与 HEAD 逐字节一致。`.gitattributes` 固定 `eol=lf`，Windows 新检出也是 LF；在此之前检出的 Windows 工作区可能仍是 CRLF，预演会报 `line endings differ from HEAD`。先提交或暂存改动，再执行 `git rm --cached -r -q . && git reset --hard` 重新检出。
 
 正式发布还需明确 `--publish` 与 `--confirm OWNER/REPO/v版本号`，先上传草稿并核验下载字节，再发布。提交、tag 推送、Release 和渠道清单推送分别需要授权；用户调用[发布技能](../.zcode/skills/zcode-github-release/SKILL.md)发版时按该技能的默认全链执行（提交与 tag 推送、GitHub Release 与 GitCode 镜像、两个渠道清单、源码 PR 合并，不再逐项询问），此外默认不替用户执行。
@@ -150,7 +158,7 @@ GitHub 自动更新要求已注册市场的 `marketplace.json` 指向同一个 R
 
 国内用户可将市场注册到 `https://gitcode.com/tanranran/zcode-token-usage-statusbar.git#plugin-releases-gitcode`（宿主按通用 git 来源拉取清单，ZIP 从 GitCode Release 资产下载并核对 SHA256）。发布时在 `publish` 追加 `--gitcode-repo tanranran/zcode-token-usage-statusbar`：
 
-1. 前提：GitCode 镜像上已有同一个 tag 且指向发布提交。创建 Release 的请求（`tag_name`、`name`、`body`）不带 `target_commitish`，GitCode 官方 API 文档写的是不传则取默认分支的最新提交，缺 tag 时可能据此建出指向错误提交的 tag（未实测）；发布前核对镜像上的 tag（附注 tag 要看 `^{}` 行）：`git ls-remote gitcode 'refs/tags/vX.Y.Z' 'refs/tags/vX.Y.Z^{}' | tail -n 1 | cut -f1` 须等于 `git rev-parse 'vX.Y.Z^{commit}'`，细节见发布技能的「GitCode tag 闸门」。GitHub Release 验收通过后，工具自动在 GitCode 创建（或复用）同 tag Release，正文与 GitHub 一致，上传同一字节的 ZIP 与 `release-manifest.json`，回读逐字节核对，再按真实 `browser_download_url` 生成 `marketplace-release-gitcode.json` 到资产目录。
+1. 前提：GitCode 镜像上已有同一个 tag 且指向发布提交。创建 Release 的请求（`tag_name`、`name`、`body`）不带 `target_commitish`，GitCode 官方 API 文档写的是不传则取默认分支的最新提交，缺 tag 时可能据此建出指向错误提交的 tag（未实测）；发布前核对镜像上的 tag（附注 tag 要看 `^{}` 行）：`git ls-remote gitcode 'refs/tags/vX.Y.Z' 'refs/tags/vX.Y.Z^{}' | tail -n 1 | cut -f1` 须等于 `git rev-parse 'vX.Y.Z^{commit}'`，细节见发布技能的「GitCode tag 闸门」。GitHub Release 验收通过后，工具自动在 GitCode 创建（或复用）同 tag Release，正文与 GitHub 一致，上传同一字节的 ZIP、`release-manifest.json` 与两份油猴脚本，回读逐字节核对，再按真实 `browser_download_url` 生成 `marketplace-release-gitcode.json` 到资产目录。
 2. 将该清单作为 `plugin-releases-gitcode` 分支根目录的 `marketplace.json` 提交并推送（与其它分支一样经双 push URL 同步两台主机；该分支内容刻意与 `plugin-releases` 不同，指向 GitCode 资产 URL）。
 3. 回读两个渠道分支，核对版本、ZIP URL 与 hash。任一渠道未就绪都不得宣称该渠道可更新。
 

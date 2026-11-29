@@ -1023,5 +1023,7 @@
     if (first) richTextDiag.ok++;
     capPut(richTextCache, key, text, 256);
     delete richTextAttempts[key];
-    scanDeterministicLines();
+    /* 观察态只扫到位的这一轮（03 分片 zuScanDetTurn 把它并入限界集合）：到位的轮若早于各容器末 5 轮，
+     * 按默认限界扫不到，会停在桥接占位文本。非观察态或找不到该轮时返回 false，走原全文档扫描。 */
+    if (!(typeof zuScanDetTurn === "function" && zuScanDetTurn(pending.owner, pending.tid))) scanDeterministicLines();
   };

@@ -346,6 +346,11 @@ class SessionStartChannelTests(unittest.TestCase):
     def test_optout_suppresses_normal_and_failed_selfcheck_without_config_changes(self):
         optout = self.runtime / ".plugin-overlay-optout"
         optout.write_text("1", encoding="utf-8")
+        # Zero-Patch 纯原生模式的一次性运行模式说明（specs/zero-patch-mode.md §4）是 optout 下唯一允许的
+        # 会话提示，每个插件版本发一次，专门用例在 tests/test_zero_patch_mode.py；这里预置「本版本已
+        # 提示过」的记账，只看静默出口本身。
+        nudge = self.runtime / ".plugin-overlay-nudge"
+        nudge.write_text(self.installer._plugin_version(), encoding="utf-8")
         self.notice.record_restart(self.runtime)
         before = self.config.read_bytes()
         for fail in (False, True):
@@ -356,6 +361,7 @@ class SessionStartChannelTests(unittest.TestCase):
                 self.assertEqual("fixture opted-out failure" in errors, fail)
                 self.assertEqual(self.config.read_bytes(), before)
                 self.assertEqual(optout.read_text(encoding="utf-8"), "1")
+                self.assertEqual(nudge.read_text(encoding="utf-8"), self.installer._plugin_version())
         self.install.assert_not_called()
 
     def test_optout_suppresses_entry_and_import_failures(self):

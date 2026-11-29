@@ -83,8 +83,17 @@ Issue #338。在既有「排序 → 优先级 → 自适应 → 自动折叠 →
 - 生命周期：采样器定时器只随订阅存在；窗口 destroyed 记账清理；插件热重载后渲染端重发订阅；`hot_reload:false`/旧 loader 回退重启生效（inject-main.cjs 与 sysmon-client.cjs 首次接线为冷变更）。
 - 诊断：`FATAL.sysFrame = {t, has, want}` 原地更新；主进程不新增诊断文件。
 
+## 后台节奏与子进程成本（F-01，perf-lag-reduction 规则 29）
+
+- **全部窗口隐藏**：主进程的窗口状态对账（`inject-main.cjs` 的 `syncMainCadence`，与热更节拍同拍）经 `setHidden(true)` 通知采样器，CPU/内存链的下一次排程取 `max(intervalMs, 30000)`；`intervalMs` 本就大于 30s 时保持原值（隐藏档只抬下限）。磁盘链间隔本就 ≥30s，不变。恢复可见时 `setHidden(false)` 立即补采一拍并回到可见档间隔。采样器在隐藏态被（重）建（热换、缺席后补建）时直接进隐藏档。
+- **macOS swap 缓存**：`sysctl -n vm.swapusage` 的结果缓存 60 秒（`SWAP_CACHE_MS`），缓存期内内存采样不再为 swap 派生子进程；`vm_stat` 照常每拍执行。`refreshNow()`（Tooltip 打开 / 手动刷新的 `sysmon-refresh`）带 `forceSwap` 绕过缓存至多刷新一次。子进程失败不缓存（下一拍照常重试，不把一次抖动放大成一分钟空值）；解析不出的 `null` 按值缓存。
+- **隔拍计算**：子进程派生的内存指标（仅 macOS：`vm_stat` / `sysctl`）常规采样每两拍真采一次，中间一拍沿用上一份 `lastMem`（`sampledAt` 不变）；`os.*` 的廉价指标（CPU tick 差分、`totalmem`/`freemem`、Linux 的 `/proc/meminfo` 文件读）每拍照旧。首拍、重新订阅、重新启用内存指标、`refreshNow` 不受隔拍约束。Linux / Windows 的内存口径不是子进程派生，不隔拍。
+- **渲染端注意**：macOS 上内存行的 `sampledAt` 最旧可达约 `2 × intervalMs`（缺省 10s），按 `sampledAt` 判过期的阈值须容纳它；隐藏档下整帧最旧可达 30s（仅不可见期间，恢复可见即补采）。
+- 测试接缝：`opts.memTickDivisor`（1–8）显式指定隔拍比；未指定时生产走真采样按平台取（darwin=2，其它=1），注入 `memFn` 替身的测试缺省 1（既有逐拍断言在各平台不变）。
+
 ## 验收
 
+- 规则 29（`tests/sysmon-client.test.cjs`）：隐藏档 `max(intervalMs, 30000)`（恰 30s 一拍、`intervalMs=60000` 时仍 60s）、恢复可见立即补采、隐藏态订阅直接进隐藏档；隔拍（第 2 拍不采、第 3 拍采、CPU 每拍都算、`refreshNow` 立即真采并带 `forceSwap`）；swap 60s 缓存（三次读取一次派生、59.999s 仍命中、满 60s 重派、按需刷新绕过、失败不缓存）。macOS 真机上的 `vm_stat` / `sysctl` 实际派生次数与 Tooltip 新鲜度需桌面验收。
 - VM 切片：cfg 归一化 clamp、severity 含等号边界、face 三格式×auto 档位映射、帧 handler 状态写入与 tick 触发、远端门控、stale 推导、字节格式化、排序卡行出现；采样器缺席时 `sysmon-sub` 记账 + `ok:false`、热换重建回放 cfg/projectPath、want=false 摘订阅（inject 切片）。
 - 采样器单测（注入 os/fs 替身）：CPU 差分数学与 loading 首帧、三平台内存口径解析、磁盘枚举去重/上限/role 标注、订阅启停定时器、want=0 停采。
 - 真实 Electron（speed-tooltip-host harness 加 SYS 链 + 真机 CDP）：排序卡截图、宽屏完整、中等宽度折叠（sysmon 高优先级存活）、极窄「···」菜单、预警红色态、精简模式 chip、完整 Tooltip、浅色主题、数据不可用态。

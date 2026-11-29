@@ -8,6 +8,7 @@
     var ZU_C2T_MEMO = Object.create(null);   // 无原型：按任意会话 sid 取值不会撞上 constructor 之类的继承属性
     function bridgeDetach(handle) {
       if (!handle || handle.dead) return;
+      if (typeof hbStop === "function" && inactive()) hbStop();   // F-01 rule 25: heartbeat chain timer is released with the instance (dispose-time detach)
       handle.dead = true;
       handle.snap = null;   // issue #309：整窗快照记录不随已死 handle 滞留
       try { if (handle.off) handle.off(); } catch (e) { }   // 停订阅 + dispose tracker
@@ -654,6 +655,7 @@
     }
     function bridgeTick() {
       if (inactive()) return;
+      if (typeof zuStreamSyncInst === "function") zuStreamSyncInst();   // F-01 rule 23: keep this instance's stream watch bound to its session
       if (!state.rateLine || !TURN_STATS) { bridgeDetach(bridge.handle); updateLive(); return; }
       var sid = instSid || pickedSid || "";
       if (!sid) { bridgeDetach(bridge.handle); updateLive(); return; }
@@ -689,6 +691,7 @@
       var handle = { dead: false, sid: sid, sideKey: sideKey, store: store, tracker: tracker, alias: {}, off: null, charsPerToken: (typeof ZU_C2T_MEMO !== "undefined" && ZU_C2T_MEMO[sid]) || null, bornAt: Date.now(), snap: null, snapAt: null };
       var off = TURN_STATS.subscribeStore(store, tracker, function (st) {
         if (inactive() || handle.dead) return;
+        if (typeof zuBridgeEvent === "function") zuBridgeEvent();   // F-01 rule 25: a store notification is bridge activity (heartbeat back to the fast gear)
         if (!sideHandleValid(handle)) { bridgeDetach(handle); updateLive(); return; }
         /* issue #309：st 是 subscribeStore 本次通知已读的 state（桥 v2 每读一次 = 一份整窗深拷贝），
          * 直接用，不再 getState()；同时记到 handle 上供 100ms 心跳消费（handleSnapshot）。 */
@@ -704,6 +707,7 @@
           }
         }
         bridge.turnId = zuActiveTurnId(snap);
+        if (typeof zuBridgeTurnDone === "function") zuBridgeTurnDone();   // F-01 rule 23: active turn just completed -> request one bounded rescan
         /* 同上：宿主 store 通知分发内的回调不留异常出口 */
         try { updateLive(); } catch (e) { FATAL.bridgeLiveErr = String((e && e.stack) || e); }
       });
@@ -919,13 +923,114 @@
     /* v90：心跳 0.5s→0.1s——0.5s 秒数走字仍有可感卡顿；render 有 lastHtml 幂等守卫，
      * 内容未变时仅字符串构建+比较、不写 DOM，10Hz 空转无性能顾虑。扫描 tick 保持 0.5s。 */
     /* 移动端只消费中继投影帧，不桥接本页 store；不启动 10Hz 心跳（避免空转唤醒）。 */
-    if (!(typeof mobileMode !== "undefined" && mobileMode)) {
-      bridge.timer = setInterval(bridgeTick, 100);
-      bridgeTick();
+    /* F-01（specs/perf-lag-reduction.md 规则 25，取代规则 18d 的「bridgeTick 不降频」）：桥心跳由固定 100ms
+     * setInterval 改为自适应 setTimeout 链。距上一次桥状态变化（store 通知 zuBridgeEvent、快照帧 render 换帧、
+     * 绑定变化）不足 ZU_HB_IDLE_MS 时 ZU_HB_FAST_MS 一拍，静止满 ZU_HB_IDLE_MS 退避到 ZU_HB_SLOW_MS；tooltip
+     * 打开期间（条面或 tip 内悬停与聚焦）视为活动保持快档（规则 1 的悬停跟手不变）。隐藏暂停（规则 21：
+     * document.hidden 的拍不执行也不重武装），切回可见由 50ms 槽（03 分片 zuResumeBridgeTick 经实例入口钩子
+     * __zuBridgeWake）立即一拍并回快档；退避中来新事件立即唤醒（ZU_HB_FAST_MS 内执行一拍）。心跳体内的桥读取
+     * 仍全部经 handleSnapshot（规则 10 至 12），本段不新增任何 getState 直读。在途定时器归本实例闭包
+     * （bridge.timer 存 timeout id，12 分片 dispose 的 clearInterval(bridge.timer) 一并清掉），实例销毁或旧代
+     * （inactive）后链自然终止。静止判定走 perfMs()（单调时钟，不受系统时钟回拨影响）。 */
+    var ZU_HB_FAST_MS = 100, ZU_HB_SLOW_MS = 1000, ZU_HB_IDLE_MS = 3000;
+    var hbEventAt = perfMs(), hbArmed = 0, hbSlow = false, hbDone = false, hbFrame = null, hbTurnKey = "", hbReg = false;
+    function hbHidden() { try { return typeof document !== "undefined" && document.hidden === true; } catch (e) { return false; } }
+    function hbTipOpen() {
+      if (typeof tipFor !== "undefined" && tipFor) return true;
+      if (typeof tipHoverPend !== "undefined" && tipHoverPend) return true;
+      return typeof zuTipAnyOpen === "function" && zuTipAnyOpen();
     }
+    function hbArm(delay) {
+      if (hbArmed) clearTimeout(hbArmed);
+      hbArmed = setTimeout(hbTick, delay);
+      bridge.timer = hbArmed;
+      if (hbArmed && typeof hbArmed.unref === "function") hbArmed.unref();
+    }
+    function hbStop() {
+      if (hbArmed) clearTimeout(hbArmed);
+      hbArmed = 0;
+      bridge.timer = 0;
+    }
+    function zuHbReg() {   // 50ms 槽的实例入口钩子（03 分片 zuResumeBridgeTick / zuBridgeTouchAll 经它找回实例闭包）：首拍即登记、不论是否隐藏（移动端接收页没有心跳可唤，不登记——否则 render 首行的补登记会让 50ms 槽在手机页面上起链）。api 在 12 分片才赋值，spawn 首拍拿不到——mount 首渲染（render 首行）与每个心跳拍都会补登记；隐藏中启动的代际没有可见拍，缺了这一步恢复后 50ms 槽唤不醒
+      if (hbReg || inactive() || (typeof mobileMode !== "undefined" && mobileMode) || typeof api === "undefined" || !api) return;
+      hbReg = true; api.__zuBridgeWake = zuBridgeWake; api.__zuBridgeTouch = zuBridgeEvent;
+    }
+    function hbTick() {
+      hbArmed = 0;
+      if (inactive()) return;   // 实例已销毁或旧代：链终止，不重武装
+      zuHbReg();   // 先登记、后判隐藏：隐藏中的拍也登记入口钩子
+      if (hbHidden()) { bridge.timer = 0; return; }   // 隐藏暂停：本拍不执行、不重武装
+      var before = bridge.handle, err = null;
+      try { bridgeTick(); } catch (e) { err = e; }   // 与 setInterval 时代同款：异常照常上抛，但链不断（先重武装再抛）
+      if (!inactive()) {
+        if (before !== bridge.handle) zuBridgeEvent();   // 绑定变化（绑上、脱离、换代）=桥状态变化
+        var active = (perfMs() - hbEventAt) < ZU_HB_IDLE_MS || hbTipOpen();
+        hbSlow = !active;
+        hbArm(active ? ZU_HB_FAST_MS : ZU_HB_SLOW_MS);
+      }
+      if (err) throw err;
+    }
+    function zuBridgeEvent() {   // 桥状态变化：记活动时刻；退避中（在途慢拍）立即改回快档
+      if (typeof mobileMode !== "undefined" && mobileMode) return;   // 移动端接收页不桥接本页 store：帧到达、tooltip 打开都不武装心跳（与「不启动 10Hz 心跳」同一约定）
+      hbEventAt = perfMs();
+      if (hbHidden()) return;   // 暂停中保持暂停（规则 21：隐藏期任务回调为 0），恢复由 50ms 槽负责
+      if (!hbArmed) { if (inactive()) return; hbArm(ZU_HB_FAST_MS); return; }   // 暂停后已可见：事件即唤醒
+      if (hbSlow) hbArm(ZU_HB_FAST_MS);
+    }
+    function zuBridgeWake() {   // 50ms 槽：立即执行一拍并回到快档
+      if (inactive()) return;
+      hbEventAt = perfMs();
+      if (hbHidden()) { hbStop(); return; }
+      hbStop();   // 先清在途拍：慢档下隐藏不足一拍即恢复时旧慢拍仍在途，直接 hbTick 会分叉出第二条链（拍数翻倍）；任一时刻至多一个在途心跳定时器
+      hbTick();
+    }
+    function zuBridgeTurnDone() {   // 活跃轮翻到完成态的那次通知即「新轮完成」：观察态没有周期扫描兜底，请求一次有界补扫（规则 23）
+      var h = bridge.handle, s = h && h.tracker && h.tracker.get && bridge.turnId ? h.tracker.get(bridge.turnId) : null;
+      var done = !!(s && s.complete);
+      if (done && !hbDone && typeof zuStreamRescanAll === "function") zuStreamRescanAll();
+      hbDone = done;
+    }
+    function zuFrameArrived(d) {   // 新快照帧：桥状态变化（心跳回快档）；last 换行即新轮完成，请求一次有界补扫
+      if (d === hbFrame) return;
+      hbFrame = d;
+      zuBridgeEvent();
+      var l = d && d.last, key = l ? [l.provider_id, l.model, l.started, l.ended].join("|") : "";
+      if (!key || key === hbTurnKey) return;
+      hbTurnKey = key;
+      if (typeof zuStreamRescanAll === "function") zuStreamRescanAll();
+    }
+    /* F-01 规则 23：本实例的消息流观察项随会话绑定同步（03 分片 zuStreamAttach）。会话、会话根或容器任一
+     * 变化才重绑，稳态每拍只剩几次引用与 isConnected 比较。容器=composer 所在的 v4 timeline（ZCode 4.0
+     * 实测 composer 以 sticky 悬浮其内，timeline 在 data-session-id 会话根内）；找不到（旧宿主、异形布局）
+     * 回落周期扫描。惰性造节点的测试桩过不了 data-testid 复核，天然走回退态。 */
+    var streamSid = null, streamRoot = null, streamTl = null, streamProbeAt = -1e9;
+    function zuStreamContainer(root) {
+      var tl = null;
+      try { tl = composer && composer.closest ? composer.closest('[data-testid="v4-timeline"]') : null; } catch (e) { tl = null; }
+      if (!tl && root && root.querySelector) { try { tl = root.querySelector('[data-testid="v4-timeline"]'); } catch (e) { tl = null; } }
+      if (!tl || tl.isConnected === false || typeof tl.querySelectorAll !== "function") return null;
+      try { if (String(tl.getAttribute("data-testid") || "") !== "v4-timeline") return null; } catch (e) { return null; }
+      if (root && !root.contains(tl)) return null;
+      return tl;
+    }
+    function zuStreamSyncInst() {
+      if (inactive() || typeof zuStreamAttach !== "function") return;
+      if (typeof mobileMode !== "undefined" && mobileMode) return;
+      if (typeof api === "undefined" || !api) return;
+      var root = typeof detRootEl !== "undefined" && detRootEl && detRootEl.isConnected ? detRootEl : null;
+      var sid = instSid || pickedSid || "";
+      /* found: nothing to do until the session, the root or the container changes; not found (old host, odd
+       * layout): re-probe at most once per second instead of on every beat and render */
+      if (sid === streamSid && root === streamRoot && ((streamTl && streamTl.isConnected) || perfMs() - streamProbeAt < 1000)) return;
+      streamProbeAt = perfMs();
+      streamSid = sid; streamRoot = root; streamTl = root ? zuStreamContainer(root) : null;
+      zuStreamAttach(api, sid, root, streamTl);
+    }
+    if (!(typeof mobileMode !== "undefined" && mobileMode)) hbTick();
 
     var mobileViewKey = "";
     function render(d) {
+      if (typeof zuHbReg === "function") zuHbReg();   // 首渲染即登记入口钩子（api 此时已赋值）：隐藏中启动的代际恢复后靠它被 50ms 槽唤醒（render 常被单独切片求值，缺函数即跳过）
       trackDirty = true;   // v444（规则 19）：条面重建后下一帧重判几何（宽度/溢出可能已变），不等 100ms 兜底
       /* v262：只有真实快照帧才更新共享数据。空对象兜底渲染（实例 spawn 首渲染/桥空窗的
        * `render(state.data || {session:{},...})`）若覆盖 state.data，会把统一轮表连同整帧
@@ -933,6 +1038,8 @@
        * spdRender 实证 hasH:false，正是「老会话旧卡、新会话正常」的根因）。真帧自有
        * __zusageUpdate 外层写入，这里条件写只防回退，渲染本身仍按入参 d 照常执行。 */
       if (d && d.session && d.session.sid) state.data = d;
+      if (d && d.session && d.session.sid && typeof zuFrameArrived === "function") zuFrameArrived(d);   // F-01 rules 23 and 25: new snapshot frame = bridge activity; a changed last turn = bounded rescan
+      if (typeof zuStreamSyncInst === "function") zuStreamSyncInst();
       var pc = null, p = null;
       var mobile = typeof mobileMode !== "undefined" && mobileMode ? mobileContext(d, instSid) : null;
       if (mobile) {
@@ -1386,6 +1493,7 @@
       if (tipFor && tipFor !== el && tipFor.removeAttribute) tipFor.removeAttribute("aria-describedby");
       tipFor = el;
       if (el.setAttribute) el.setAttribute("aria-describedby", tip.id);
+      if (typeof zuBridgeEvent === "function") zuBridgeEvent();   // F-01 rule 25: an open tooltip keeps the heartbeat in the fast gear
       var its = main.querySelectorAll(".it");
       el.__idx = el === main ? -1 : Array.prototype.indexOf.call(its, el);
       el.__n = its.length;   // render 接管时校验条目数未变，数量变了 __idx 就不可信

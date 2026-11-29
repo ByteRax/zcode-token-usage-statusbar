@@ -4,6 +4,14 @@
 
 不读取可能滞后的根 overlay.js；通过 build_overlay.assemble_bytes 取得含 VERSION
 台账折叠的桌面完整输出。运行时不下载代码，也不提取/复制 CSS、图标或设置子集。
+
+产物不入库（specs/mobile-userscript-build.md）：默认写到仓库根 dist/（已忽略），
+--out-dir 指定其它目录；正式发版由 release_tool.py publish 调用 build() 现建并上传。
+
+用法：
+  python3 scripts/build_mobile_userscript.py                                # 构建到 dist/
+  python3 scripts/build_mobile_userscript.py --out-dir <目录>
+  python3 scripts/build_mobile_userscript.py --check [--out-dir <目录>]     # 只读核对，不写文件
 """
 import importlib.util
 import json
@@ -14,8 +22,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = ROOT / "src" / "mobile"
 OVERLAY_SRC_DIR = ROOT / "src" / "overlay"
-TARGET = ROOT / "zusage-mobile.user.js"
-TARGET_DEBUG = ROOT / "zusage-mobile.debug.user.js"
+DEFAULT_OUT_DIR = ROOT / "dist"
+RELEASE_NAME = "zusage-mobile.user.js"
+DEBUG_NAME = "zusage-mobile.debug.user.js"
+# 两变体各自指向最新正式 Release 的同名资产：调试版更新后仍是调试版。
+ASSET_BASE = "https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/"
+RELEASE_URL = ASSET_BASE + RELEASE_NAME
+DEBUG_URL = ASSET_BASE + DEBUG_NAME
 PART_RE = re.compile(r"^[0-9]{2}-[A-Za-z0-9_-]+\.js$")
 PLACEHOLDER_RE = re.compile(r"\b__ZM_[A-Z0-9_]+__\b")
 DEBUG_NAME_REPL = (
@@ -23,10 +36,6 @@ DEBUG_NAME_REPL = (
     "// @name         ZCode 用量状态条（远控中继接收端·调试版）",
 )
 DEBUG_DESC = "// @description  调试版：默认显示排障面板（帧统计/overlay 加载状态）；日常使用请安装正式版 zusage-mobile.user.js"
-DEBUG_URL_REPL = (
-    "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/main/zusage-mobile.user.js",
-    "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/main/zusage-mobile.debug.user.js",
-)
 
 
 class BuildError(Exception):
@@ -94,8 +103,7 @@ def finalize(common_src, debug):
     src = replace_once(common_src, "var DEBUG_BUILD = __ZM_DEBUG__;",
                        "var DEBUG_BUILD = " + ("true" if debug else "false") + ";", "__ZM_DEBUG__")
     for prefix in ("// @downloadURL  ", "// @updateURL    "):
-        src = replace_once(src, prefix + DEBUG_URL_REPL[0],
-                           prefix + DEBUG_URL_REPL[1 if debug else 0], prefix.strip())
+        src = replace_once(src, prefix + RELEASE_URL, prefix + (DEBUG_URL if debug else RELEASE_URL), prefix.strip())
     if debug:
         src = replace_once(src, *DEBUG_NAME_REPL, "调试版 @name")
         header, end, body = src.partition("// ==/UserScript==")
@@ -108,32 +116,62 @@ def finalize(common_src, debug):
     return src
 
 
+def build(root=ROOT):
+    """按 root 下的源码组装两变体，返回 [(文件名, 字节)]；两变体都组装成功才返回，不写文件。"""
+    root = Path(root)
+    common = assemble(root / "src" / "mobile", root / "src" / "overlay")
+    return [(RELEASE_NAME, finalize(common, False).encode("utf-8")),
+            (DEBUG_NAME, finalize(common, True).encode("utf-8"))]
+
+
+def parse_args(argv):
+    """返回 (只读核对, 输出目录或 None)。只认 --check 与 --out-dir <目录>。"""
+    check_only, out_dir, pending = False, None, False
+    for arg in argv:
+        if pending:
+            out_dir, pending = arg, False
+        elif arg == "--check":
+            check_only = True
+        elif arg == "--out-dir":
+            pending = True
+        elif arg.startswith("--out-dir="):
+            out_dir = arg[len("--out-dir="):]
+        else:
+            raise BuildError("未知参数 " + arg + "（仅支持 --check、--out-dir <目录>）")
+    if pending:
+        raise BuildError("--out-dir 后缺少目录")
+    if out_dir is not None and not out_dir.strip():
+        raise BuildError("--out-dir 的目录不能为空")
+    return check_only, out_dir
+
+
 def main(argv=None, root=ROOT):
     argv = sys.argv[1:] if argv is None else list(argv)
-    unknown = [arg for arg in argv if arg != "--check"]
-    if unknown:
-        print("build_mobile_userscript: 未知参数 " + " ".join(unknown) + "（仅支持 --check）", file=sys.stderr)
+    try:
+        check_only, out_dir = parse_args(argv)
+    except BuildError as exc:
+        print("build_mobile_userscript: " + str(exc), file=sys.stderr)
         return 2
     root = Path(root)
     try:
-        common = assemble(root / "src" / "mobile", root / "src" / "overlay")
-        variants = [
-            (root / TARGET.name, finalize(common, False).encode("utf-8")),
-            (root / TARGET_DEBUG.name, finalize(common, True).encode("utf-8")),
-        ]
+        variants = build(root)
     except BuildError as exc:
         print("build_mobile_userscript: " + str(exc), file=sys.stderr)
         return 1
+    # 相对路径按调用方的工作目录解析；默认落仓库根 dist/，不在仓库根留产物。
+    out_dir = Path(out_dir) if out_dir is not None else root / DEFAULT_OUT_DIR.name
     failed = False
     try:
-        for target, expected in variants:
+        if not check_only:
+            out_dir.mkdir(parents=True, exist_ok=True)
+        for name, expected in variants:
+            target = out_dir / name
             current = target.read_bytes() if target.is_file() else None
-            if "--check" in argv:
+            if check_only:
                 if current != expected:
                     print(target.name + " 与油猴脚本分片及内嵌桌面 overlay 不一致（请运行构建脚本）", file=sys.stderr)
                     failed = True
             elif current != expected:
-                target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(expected)
                 print(f"已构建 {target.name}（{len(expected)} 字节）")
             else:

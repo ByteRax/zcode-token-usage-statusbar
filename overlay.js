@@ -60,6 +60,65 @@
   function perfMs() {
     return (typeof performance !== "undefined" && performance && typeof performance.now === "function") ? performance.now() : Date.now();
   }
+  /* ---------- F-01 渲染端可见性门控（specs/perf-lag-reduction.md 规则 21、22；issue #518） ----------
+   * 隐藏窗口里仍在跑的渲染定时器与 rAF 是后台波峰的一部分，Chromium 的后台节流并不覆盖全部路径
+   * （主进程完全不受约束）——这里显式门控，行为不依赖宿主的节流策略。三个工具是跨分片契约，
+   * 名字不得改；登记表、监听与补拍定时器全归模块级，随代际清理。
+   * createVisibleInterval(fn, ms)：等价 setInterval(wrapped, ms)——wrapped 在 document.hidden === true 时
+   *   直接返回、不调 fn，返回原生 id，调用点照旧 clearInterval(id)；无 document 或读 hidden 抛错按可见
+   *   处理（切片沙箱兼容）。不持有状态，id 仍归各调用点的实例/模块闭包。
+   * onVisibilityResume(fn, staggerMs)：登记 hidden→visible 后的补拍，同一函数重复登记幂等；document 上
+   *   只挂一个 visibilitychange 监听（capture），转变时对每个登记项 setTimeout(fn, staggerMs)，执行前
+   *   stale() 自卫。每次 visible 只触发一轮，四个时隙各至多一次、多实例/多分栏共享模块级单槽（防惊群）：
+   *   0ms = track rAF 重启（12 分片）；50ms = 桥心跳立即一拍（08 分片）；150ms = 有界补扫（01、03 分片）；
+   *   300ms = 主进程补拉（12 分片登记，发插件请求 stats-wake）。
+   * zuVisibilityCleanup()：摘监听、清未触发的补拍定时器与登记表（disposeOverlay 统一调用）。 */
+  function zuDocHidden() {
+    try { return typeof document !== "undefined" && !!document && document.hidden === true; } catch (_) { return false; }
+  }
+  function createVisibleInterval(fn, ms) {
+    return setInterval(function () { if (zuDocHidden()) return; fn(); }, ms);
+  }
+  var visResume = [], visTimers = [], visListener = null, visWasHidden = false;
+  function zuVisibilityCleanup() {
+    if (visListener) {
+      try { document.removeEventListener("visibilitychange", visListener, true); } catch (_) { }
+      visListener = null;
+    }
+    for (var i = 0; i < visTimers.length; i++) { if (typeof clearTimeout === "function") clearTimeout(visTimers[i]); }
+    visTimers.length = 0;
+    visResume.length = 0;
+  }
+  function zuVisFire(entry) {
+    var tid = setTimeout(function () {
+      var at = visTimers.indexOf(tid);
+      if (at >= 0) visTimers.splice(at, 1);
+      if ((typeof stale === "function" && stale()) || zuDocHidden()) return;   // 执行前自卫：已换代，或补拍未到点又转隐藏
+      entry.fn();
+    }, entry.ms);
+    visTimers.push(tid);
+  }
+  function onVisibilityResume(fn, staggerMs) {
+    if (typeof fn !== "function") return;
+    for (var i = 0; i < visResume.length; i++) if (visResume[i].fn === fn) return;
+    visResume.push({ fn: fn, ms: staggerMs || 0 });
+    if (visListener || typeof document === "undefined" || !document || typeof document.addEventListener !== "function") return;
+    visWasHidden = zuDocHidden();
+    visListener = function () {
+      if (typeof stale === "function" && stale()) { zuVisibilityCleanup(); return; }   // 旧代闭包自卫：下一个事件自摘
+      if (zuDocHidden()) { visWasHidden = true; return; }
+      if (!visWasHidden) return;   // 只认 hidden→visible 转变：重复的 visible 事件不重复补拍
+      visWasHidden = false;
+      for (var j = 0; j < visResume.length; j++) zuVisFire(visResume[j]);
+    };
+    try { document.addEventListener("visibilitychange", visListener, true); } catch (_) { visListener = null; }
+  }
+  /* F-01（规则 26）诊断落盘门控的渲染端真值：主进程随插件状态推送布尔 diag（pushPluginState），
+   * 旧主进程缺失按 false。实时读 window.__zusagePluginState（01 分片 __zusagePluginUpdate 的落地对象，
+   * 新代际由 state.pluginUpdate 种子继承），不另存副本以免与推送脱节。 */
+  function zuPluginDiagOn() {
+    try { return typeof window !== "undefined" && !!window && !!window.__zusagePluginState && window.__zusagePluginState.diag === true; } catch (_) { return false; }
+  }
   /* v179 子代理槽位定位诊断（随泵写 diag-*.json）：字段原地更新，对象挂模块级——
    * 多实例（分屏/辅助对话）各自身上都有 subRateTick，实例级声明会互相覆盖且
    * dispose 后残留冻结值（v180 review）；字段在最近一次 reconcile 的槽位分布，
@@ -900,6 +959,35 @@
    * 轮表是历史统计，分钟级陈旧可接受（v257 同取舍），下一帧成功即覆盖。 */
   var lastSpeedHistory = (typeof window !== "undefined" && window.__zusageSpdSticky) || null;
   if (mobileMode) lastSpeedHistory = null;
+  /* F-01（规则 27）推送指纹去重的渲染端一侧：主进程对未变帧只发 { _ref: "unchanged", rev }，命中时复用
+   * 本代缓存的同一对象引用（按引用判等的消费端缓存不失效）；缓存缺失时删除该字段、发 need-full-snapshot，
+   * 本帧按字段缺失的既有降级路径处理，不伪造数据。all_projects 与轮表同款纪律：window 级粘性跨代际
+   * 继承、移动模式不粘、dispose 不清；同一代同一字段至多回发一次，收到全量后复位。 */
+  var lastAllProjects = (typeof window !== "undefined" && window.__zusageAllProjSticky) || null;
+  if (mobileMode) lastAllProjects = null;
+  var snapRefNeed = {};
+  function zuSnapRef(d, isMobile) {
+    if (!d || typeof d !== "object") return;
+    for (var i = 0; i < 2; i++) {
+      var field = i === 0 ? "speed_history" : "all_projects", v = d[field];
+      if (v && typeof v === "object" && typeof v._ref === "string") {
+        var cached = field === "speed_history" ? lastSpeedHistory : lastAllProjects;
+        if (v._ref === "unchanged" && !isMobile && cached) { d[field] = cached; continue; }
+        delete d[field];
+        if (!isMobile && !snapRefNeed[field]) {
+          snapRefNeed[field] = true;
+          FATAL.snapRef = { t: Date.now(), miss: field };
+          if (typeof pluginRequest === "function") pluginRequest("need-full-snapshot", { field: field, requestId: "zusage-" + MY_GEN + "-" + (++pluginRequestSeq) });
+        }
+      } else if (v && typeof v === "object") {   // 全量到达：复位回发标；all_projects 在此捕获（轮表由下方粘性链捕获）
+        if (snapRefNeed[field]) delete snapRefNeed[field];
+        if (field === "all_projects" && !isMobile) {
+          lastAllProjects = v;
+          try { window.__zusageAllProjSticky = v; } catch (_) { }
+        }
+      }
+    }
+  }
   /* v384：speed_days（全历史日桶）同款粘性——旧 Python/serve 重启窗口缺帧时兜底，
    * 语义与轮表粘性一致（历史统计分钟级陈旧可接受），下一帧成功即覆盖。逐帧独立
    * 捕获/回填（M3/S10：不挂在缺轮表分支，否则正常帧永不更新）。 */
@@ -1065,6 +1153,7 @@
       }
       FATAL.spdFrame = { t: Date.now(), has: mc.row && d.speed_history ? 1 : 0, sticky: 0, turns: 0 };
     }
+    if (typeof zuSnapRef === "function") zuSnapRef(d, isMobile);   // F-01 规则 27：_ref 指纹帧先于粘性链还原成同一对象引用
     /* v384（M3/S10 修复）：speed_days 粘性逐帧独立执行，不再挂在「缺轮表」分支——
      * 正常帧恒有 speed_history，原位会让捕获/回填在主路径死代码化（speed_days 单独
      * 瞬时失败时既不回填也不更新）。语义：新帧有 days 即捕获+写 window；缺 days
@@ -1346,6 +1435,7 @@
       window.__zusagePaneScopes = panes;
       publishGitPaths();
     } catch (e) { }
+      if (typeof zuStreamSyncAll === "function") zuStreamSyncAll();
   }
   /* v96：Git chip 关注的本地工作区路径集 → window.__zusageGitPaths（主进程 fs.watch 监听后查询）。
    * identity 为空才是本地；远端 pane 不上报（主进程不替宿主跨机跑 git）；开关关闭为空集。
@@ -1422,6 +1512,7 @@
     rateTip.style.left = Math.round(left) + "px";
     rateTip.style.top = Math.round(top) + "px";
     rateTipFor = el;
+    if (typeof zuTipHealthArm === "function") zuTipHealthArm();
   }
   function hideRateTip() {
     rateTip.style.display = "none";
@@ -1612,6 +1703,7 @@
     quotaTip.style.left = Math.round(left) + "px";
     quotaTip.style.top = Math.round(top) + "px";
     quotaTipFor = el;
+    if (typeof zuTipHealthArm === "function") zuTipHealthArm();
   }
   function hideQuotaTip() {
     quotaTip.style.display = "none";
@@ -2078,6 +2170,7 @@
     tpsTip.style.top = Math.round(top) + "px";
     /* v284：紧凑链保持 chip 左缘对齐（v283 的 dock 覆盖删除——对齐锚统一为速度格） */
     tpsTipFor = el;
+    if (typeof zuTipHealthArm === "function") zuTipHealthArm();
     /* v280：Portal 卡渲染+定位。m2（review）：frozen=悬停中心跳冻结当前内容，
      * 新信道是按最新数据的重分析、与冻结图错位——丢弃不消费，鼠标移开后下次
      * 交互按新签名整卡重编时自然对齐。 */
@@ -2218,6 +2311,7 @@
     subTip.style.left = Math.round(left) + "px";
     subTip.style.top = Math.round(top) + "px";
     subTipFor = el;
+    if (typeof zuTipHealthArm === "function") zuTipHealthArm();
   }
   function hideSubTip() {
     cancelSubHide();
@@ -2446,6 +2540,7 @@
     rstTip.style.left = Math.round(left) + "px";
     rstTip.style.top = Math.round(top) + "px";
     rstTipFor = el;
+    if (typeof zuTipHealthArm === "function") zuTipHealthArm();
   }
   function hideRstTip() {
     cancelRstHide();
@@ -3537,6 +3632,7 @@
     ctxBkdTip.style.left = Math.round(left) + "px";
     ctxBkdTip.style.top = Math.round(top) + "px";
     ctxBkdTipFor = rowEl;
+    if (typeof zuTipHealthArm === "function") zuTipHealthArm();
   }
   function showCtxBkdTip(rowEl) {
     cancelCtxBkdHide();
@@ -3603,7 +3699,12 @@
       clearNotice(el);
       return false;
     });
-    document.querySelectorAll("blockquote strong").forEach(function (el) {
+    zuNoticeScanIn(document);
+  }
+  /* F-01（specs/perf-lag-reduction.md 规则 23）：插件提醒着色的限界入口——root=消息流容器、末 5 轮单元或
+   * 新增节点；全文档（root=document）只在同步调用（开关切换、主进程状态推送、引导）与回退态周期扫描里发生。 */
+  function zuNoticeScanIn(root) {
+    root.querySelectorAll("blockquote strong").forEach(function (el) {
       if (el.dataset.zusageNotice === String(MY_GEN) || !isPluginNotice(el)) return;
       el.dataset.zusageNotice = String(MY_GEN);
       noticeNodes.push(el);
@@ -3624,36 +3725,86 @@
     if (el.style.cursor === "help") el.style.cursor = binding.cursor;
   }
   function onRateEnter() { showRateTip(this); }
-  function scanRateLines() {
-    if (stale()) { cleanupRateTip(); return; }
-    /* chip 随宿主重建被替换时浏览器不发 mouseleave，tooltip 会悬挂；豁免滚动收起（v106）
-     * 后此处是 detach 场景的兜底健康检查（500ms 周期，与速率行扫描共用足迹） */
+  /* F-01 规则 23：以下四个函数是 scanRateLines 的组成步骤，抽出来给限界扫描 zuRateScanIn 复用
+   * （逐句照搬，行为不变）。chip 随宿主重建被替换时浏览器不发 mouseleave，tooltip 会悬挂；豁免
+   * 滚动收起（v106）后这里是 detach 场景的兜底健康检查——原先搭 500ms 扫描便车，扫描停摆
+   * （关闭态/观察态静默）后由「浮层打开期间自武装」的 zuTipHealthArm 链承担。 */
+  function zuTipDetachCheck() {
     if (quotaTipFor && !quotaTipFor.isConnected) hideQuotaTip();
     if (rstTipFor && !rstTipFor.isConnected) hideRstTip();   // v135：徽标随宿主重建 detach 的兜底收起
     if (tpsTipFor && !tpsTipFor.isConnected) hideTpsTip();   // v146：速率 chip 随宿主重建 detach 的兜底收起
     if (subTipFor && !subTipFor.isConnected) hideSubTip();   // v176：行内速率 chip 随宿主重建 detach 的兜底收起
     if (ctxBkdTipFor && !ctxBkdTipFor.isConnected && !ctxBkdHovered) hideCtxBkdTip();   // v487：上下文弹层关闭卸载时的兜底收起
-    scanPluginNotices();
+    /* 速率行 tooltip 同归健康链：锚点被移除或文本被改写（不再是速率行）即收起。观察态只有容器里有新增节点
+     * 才扫描，这个判断若只挂在扫描末尾，锚点失效而又没有新增节点时浮层会一直悬挂（基线 500ms 内收起）。 */
+    if (rateTipFor && !isRateLine(rateTipFor)) hideRateTip();
+  }
+  function zuRatePrune() {
     rateBindings = rateBindings.filter(function (binding) {
       if (state.rateLine && isRateLine(binding.el)) return true;
       unbindRateLine(binding);
       return false;
     });
+  }
+  function zuRateBind(el) {
+    rateBindings.push({ el: el, cursor: el.style.cursor });
+    el.dataset.zusageRateTip = String(MY_GEN);
+    el.style.cursor = "help";
+    el.addEventListener("mouseenter", onRateEnter);
+    el.addEventListener("mouseleave", hideRateTip);
+  }
+  function zuRateScanIn(root) {   // 限界扫描：root=消息流容器（首挂/容器换节点，一次）、末 5 轮单元、新增节点
+    if (!root || stale()) return;
+    zuNoticeScanIn(root);
+    zuTipDetachCheck();
+    zuTipHealthArm();
+    if (!state.rateLine) return;
+    /* 失效绑定的修剪不再在这里逐 root 执行（一次扫描新增 N 个节点＝N × 已绑定速率行）：每次扫描只剪一次，
+     * 由调用方 03 分片 zuStreamRun 在限界扫描前调用；回退态周期扫描（scanRateLines）照旧。 */
+    if (root.tagName === "P" || root.tagName === "BLOCKQUOTE") {
+      if (root.dataset.zusageRateTip !== String(MY_GEN) && isRateLine(root)) zuRateBind(root);
+    }
+    var nodes = root.querySelectorAll("blockquote p, blockquote, p");
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.dataset.zusageRateTip === String(MY_GEN) || !isRateLine(el)) continue;
+      zuRateBind(el);
+    }
+  }
+  var zuTipHealthTimer = 0;
+  function zuTipAnyOpen() { return !!(rateTipFor || quotaTipFor || rstTipFor || tpsTipFor || subTipFor || ctxBkdTipFor); }
+  function zuTipHealthArm() {   // 有浮层打开期间每 500ms 一次 detach 健康检查；全关即停，cleanupRateTip 清理
+    if (zuTipHealthTimer || stale() || !zuTipAnyOpen()) return;
+    zuTipHealthTimer = setTimeout(zuTipHealthTick, 500);
+    if (zuTipHealthTimer && typeof zuTipHealthTimer.unref === "function") zuTipHealthTimer.unref();
+    if (typeof zuBridgeTouchAll === "function") zuBridgeTouchAll();   // F-01 rule 25: an open tooltip keeps the bridge heartbeat in the fast gear
+  }
+  function zuTipHealthTick() {
+    zuTipHealthTimer = 0;
+    if (stale()) return;
+    /* 规则 21：隐藏期不重武装——原先只跳过检查体，仍每 500ms 重排一次定时器。恢复可见由 150ms 槽
+     * （03 分片 zuResumeStreamRescan）接回；无 zuDocHidden 的切片沙箱按同款内联判断。 */
+    if (typeof zuDocHidden === "function" ? zuDocHidden() : (typeof document !== "undefined" && document.hidden === true)) return;
+    zuTipDetachCheck();
+    zuTipHealthArm();
+  }
+  function scanRateLines() {
+    if (stale()) { cleanupRateTip(); return; }
+    if (typeof zuScanModeSync === "function") zuScanModeSync();   // F-01 规则 23：开关/容器模式变迁的同步入口（此后关闭态不再有周期扫描）
+    zuTipDetachCheck();
+    scanPluginNotices();
+    zuRatePrune();
     if (!state.rateLine) { hideRateTip(); return; }
     var nodes = document.querySelectorAll("blockquote p, blockquote, p");
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
       if (el.dataset.zusageRateTip === String(MY_GEN) || !isRateLine(el)) continue;
-      rateBindings.push({ el: el, cursor: el.style.cursor });
-      el.dataset.zusageRateTip = String(MY_GEN);
-      el.style.cursor = "help";
-      el.addEventListener("mouseenter", onRateEnter);
-      el.addEventListener("mouseleave", hideRateTip);
+      zuRateBind(el);
     }
-    if (rateTipFor && !isRateLine(rateTipFor)) hideRateTip();
   }
   function cleanupRateTip() {
     clearInterval(rateScanTimer);
+    if (typeof zuTipHealthTimer !== "undefined" && zuTipHealthTimer) { clearTimeout(zuTipHealthTimer); zuTipHealthTimer = 0; }
     rateBindings.forEach(unbindRateLine);
     rateBindings = [];
     noticeNodes.forEach(clearNotice);
@@ -5091,7 +5242,9 @@
     if (first) richTextDiag.ok++;
     capPut(richTextCache, key, text, 256);
     delete richTextAttempts[key];
-    scanDeterministicLines();
+    /* 观察态只扫到位的这一轮（03 分片 zuScanDetTurn 把它并入限界集合）：到位的轮若早于各容器末 5 轮，
+     * 按默认限界扫不到，会停在桥接占位文本。非观察态或找不到该轮时返回 false，走原全文档扫描。 */
+    if (!(typeof zuScanDetTurn === "function" && zuScanDetTurn(pending.owner, pending.tid))) scanDeterministicLines();
   };
   /* ---------- 确定性历史行（v71）：完成的 turn 在消息流末尾插统计行 ----------
    * 数据来自 tracker（renderer store 投影），不再要求模型自跑统计脚本（hook 已去指令）。
@@ -5409,6 +5562,7 @@
   function scanDeterministicLines() {
     if (stale()) return;
     zuDetScanSeq++;
+    if (typeof zuScanModeSync === "function") zuScanModeSync();   // F-01 规则 23：开关/容器模式变迁在此收敛（关闭态撤行与周期扫描、回退态保周期扫描、观察态保观察器）
     try {
       if (!state.rateLine || !TURN_STATS) {   // 开关关闭：撤下自己插的行（模型历史行不动）
         document.querySelectorAll("[data-zusage-deterministic]").forEach(function (el) { el.remove(); });
@@ -5420,6 +5574,11 @@
        * 主分栏并存时不同会话可能同名 tid，纯 tid 去重会吞掉第二个视图的行），
        * section 更具体，优先用它当容器，避免同一轮被当成两个独立容器各插一条。 */
       var boxes = [], seen = {};
+      /* F-01 规则 23：观察态只扫限界集合（调度器给定的 addedNodes 派生 box，或各容器末 5 轮），
+       * null=全文档（回退态/旧宿主/无实例，行为与此前一致）。下方两条全文档查询的整行不改。 */
+      var scopedBoxes = typeof zuDetScopedBoxes === "function" ? zuDetScopedBoxes() : null;
+      if (scopedBoxes) boxes = scopedBoxes;
+      else {
       document.querySelectorAll("section[data-turn-id]").forEach(function (el) {
         var t = el.getAttribute("data-turn-id");
         var key = t && detSeenKey(el, t);
@@ -5430,6 +5589,7 @@
         var key = t && detSeenKey(el, t);
         if (t && (!key || !seen[key])) { if (key) seen[key] = 1; boxes.push(el); }
       });
+      }
       /* v86 诊断（≥10s 一次写 __zusageDiag.det，主进程泵取回写 diag-<n>.json）：每轮容器的行类型
        * （rich/ph/na/keep/model/none）与 tracker 视图、各 pane 的桥接快照窗口——排"历史轮不可用"类问题用 */
       var wantDiag = Date.now() - (scanDeterministicLines.diagAt || 0) > 10000, diagTurns = wantDiag ? [] : null;
@@ -5604,6 +5764,7 @@
   }
   function cleanupDeterministic() {
     clearInterval(detTimer);
+    if (typeof zuStreamDisposeAll === "function") { zuStreamDisposeAll(); zuDetTimerKind = ""; detTimer = 0; }   // F-01 规则 23：消息流观察器与在途节流定时器随代际断开
     zuSubDetDisposeAll();   // v458：观察器租约随代际全释放（行节点在窗格 DOM 内随窗格生死）
     zuResetRichText();
     try {
@@ -5667,6 +5828,382 @@
   detTimer = setInterval(sharedTick, 500);   // v88：2s→0.5s，与速率行扫描/心跳同节奏
   sharedTick();
 
+  /* ===== F-01（specs/perf-lag-reduction.md 规则 22、23）：两个 500ms 全文档扫描改消息流观察 =====
+   * zuScanModeSync() 三态：
+   *   off      answer_rate_line 关闭：不建观察器、不保留周期扫描（原每拍一次的轻量全文档查询一并去掉）；
+   *            同步调用（开关切换、主进程状态推送、引导）与四个有界补扫触发点仍可为插件提醒着色。
+   *   fallback 找不到消息流容器的旧宿主、异形布局、无实例：500ms 周期扫描照旧（经 createVisibleInterval
+   *            门控），行为与此前一致。
+   *   observer 每个在册实例会话都找得到容器：撤下周期扫描，对容器挂 MutationObserver（childList 与 subtree）。
+   * 观察项 {inst 或 pane, sid, root, tl, obs} 登记在 zuStreamWatches：实例项由 08 分片 zuStreamSyncInst 随会话
+   * 绑定同步（首挂、切会话、容器换节点），子代理窗格项由 zuSubDetDiscover 定向发现（v458 窗格没有实例，
+   * 旧链靠全文档扫描才撞见）。扫描入口 zuStreamRun：节流合并（ZU_STREAM_SCAN_MS）后只处理 addedNodes 派生的
+   * box 与各容器末 ZU_STREAM_TAIL_TURNS 轮；det 段复用 scanDeterministicLines 的逐 box 逻辑（zuDetScope 给定
+   * 限界集合），速率行与插件提醒走 01 分片 zuRateScanIn。容器元素新建或更换时整容器补扫一次（一次性，
+   * 接替旧全文档扫描对存量速率行的绑定，以及切回会话时早于末 5 轮的已缓存统计行）。
+   * 隐藏期（document.hidden）不排队不扫描，恢复可见由 150ms 槽（zuResumeStreamRescan）补扫末 5 轮。 */
+  var ZU_STREAM_SCAN_MS = 250, ZU_STREAM_TAIL_TURNS = 5, ZU_STREAM_PEND_MAX = 600;
+  var zuStreamReady = false;   // 03 分片模块级赋值完成前（01 引导行的同步调用）一律不介入
+  var zuScanModeCur = "", zuScanGated = false, zuDetTimerKind = "";
+  var zuStreamWatches = [], zuStreamPend = [], zuStreamTimer = 0, zuStreamDue = 0;
+  var zuStreamSeen = typeof WeakSet === "function" ? new WeakSet() : null;   // 已处理节点防重
+  var zuDetScope = null;   // scanDeterministicLines 的限界 box 集合；null=不限界
+  function zuHiddenNow() {
+    try { return typeof document !== "undefined" && document.hidden === true; } catch (e) { return false; }
+  }
+  function zuVisInterval(fn, ms) {
+    return typeof createVisibleInterval === "function" ? createVisibleInterval(fn, ms) : setInterval(fn, ms);
+  }
+  function zuUnref(t) { try { if (t && typeof t.unref === "function") t.unref(); } catch (e) { } return t; }
+  function zuStreamSeenHas(n) { if (!zuStreamSeen) return false; try { return zuStreamSeen.has(n); } catch (e) { return false; } }
+  function zuStreamSeenAdd(n) { if (!zuStreamSeen) return; try { zuStreamSeen.add(n); } catch (e) { } }
+  function zuStreamTimerClear() {
+    if (zuStreamTimer) { clearTimeout(zuStreamTimer); zuStreamTimer = 0; }
+    zuStreamDue = 0;
+  }
+  /* detTimer 的两种差事：scan=回退态 500ms 全文档扫描；patrol=观察态只巡子代理窗格注册表（注册表空即停）。
+   * 回退态的巡检照旧搭 sharedTick 便车（零新增定时器）。 */
+  function zuDetTimerSet(kind) {
+    /* 停用（kind 为空）必须清掉在跑的 detTimer：有 createVisibleInterval 时引导期建的裸定时器不登记
+     * kind（下方初始化为空串），按「同 kind 且在跑」早退会让它在关闭态泄漏一个 500ms 周期扫描。 */
+    if (kind && zuDetTimerKind === kind && detTimer) return;
+    if (detTimer) clearInterval(detTimer);
+    detTimer = 0; zuDetTimerKind = "";
+    if (!kind) return;
+    detTimer = zuUnref(zuVisInterval(kind === "scan" ? sharedTick : zuSubDetPatrol, 500));
+    zuDetTimerKind = kind;
+  }
+  function zuSubDetPatrolSync() {
+    if (zuScanModeCur !== "observer") return;
+    var any = false;
+    for (var sid in zuSubDetPanes) { any = true; break; }
+    zuDetTimerSet(any ? "patrol" : "");
+  }
+  function zuSubDetPatrol() {
+    if (stale()) return;
+    zuSubDetPaneTick();
+    zuSubDetPatrolSync();
+  }
+  function zuScanFallbackStart() {
+    var hasRate = typeof rateScanTimer !== "undefined";
+    if (!zuScanGated) {   // 引导行按旧式建的周期扫描换成 zuVisInterval 版本（规则 21；无 createVisibleInterval 时等价重建）
+      if (hasRate && rateScanTimer) clearInterval(rateScanTimer);
+      if (hasRate) rateScanTimer = 0;
+      zuScanGated = true;
+    }
+    if (hasRate && !rateScanTimer) rateScanTimer = zuVisInterval(scanRateLines, 500);
+    zuDetTimerSet("scan");
+  }
+  function zuScanFallbackStop() {
+    if (typeof rateScanTimer !== "undefined" && rateScanTimer) { clearInterval(rateScanTimer); rateScanTimer = 0; }
+    zuDetTimerSet("");
+  }
+  function zuStreamWatchOf(owner) {
+    for (var i = 0; i < zuStreamWatches.length; i++) if (zuStreamWatches[i].inst === owner || zuStreamWatches[i].pane === owner) return zuStreamWatches[i];
+    return null;
+  }
+  function zuStreamLive(w) {   // 观察项仍有效：容器在文档里，且实例仍在册（窗格：未撤销）
+    if (!w.tl || w.tl.isConnected === false) return false;
+    if (w.pane) return !w.pane.dead;
+    return !!w.inst && instances.indexOf(w.inst) >= 0;
+  }
+  function zuStreamUnobserve(w) { if (w.obs) { try { w.obs.disconnect(); } catch (e) { } w.obs = null; } }
+  function zuStreamObserve(w) {
+    if (w.obs || !zuStreamLive(w)) return;
+    try {
+      w.obs = new MutationObserver(function (muts) { zuStreamOnAdd(w, muts); });
+      w.obs.observe(w.tl, { childList: true, subtree: true });
+    } catch (e) { w.obs = null; FATAL.streamObsErr = String((e && e.stack) || e); }
+  }
+  function zuScanModeSync() {
+    if (!zuStreamReady) return "";
+    if (stale()) return zuScanModeCur;
+    var prev = zuScanModeCur, mode = "fallback", i, w;
+    if (!state.rateLine) mode = "off";
+    else if (instances.length && typeof MutationObserver === "function") {
+      mode = "observer";
+      for (i = 0; i < instances.length; i++) {
+        w = zuStreamWatchOf(instances[i]);
+        if (!w || !w.tl) { mode = "fallback"; break; }
+      }
+    }
+    if (mode === prev) return mode;
+    zuScanModeCur = mode;
+    FATAL.streamMode = mode;
+    for (i = 0; i < zuStreamWatches.length; i++) zuStreamUnobserve(zuStreamWatches[i]);
+    zuStreamPend = [];
+    zuStreamTimerClear();
+    if (mode === "observer") {
+      zuScanFallbackStop();
+      for (i = 0; i < zuStreamWatches.length; i++) zuStreamObserve(zuStreamWatches[i]);
+      zuSubDetDiscover();
+    } else {
+      if (mode === "off" && prev && prev !== "off") {   // 开到关：撤下自插行并释放窗格租约（一次性，等同旧 off 分支）
+        zuSubDetDisposeAll();
+        try { document.querySelectorAll("[data-zusage-deterministic]").forEach(function (el) { el.remove(); }); } catch (e) { }
+      }
+      if (mode === "fallback") zuScanFallbackStart(); else zuScanFallbackStop();
+    }
+    zuSubDetPatrolSync();
+    return mode;
+  }
+  /* 观察态的定向发现：一次属性前缀查询（真机实测约 0.04ms）。触发点：切到观察态、新轮完成、切回可见，以及
+   * 协调器每一拍（05 分片 tick，600ms）——只读分栏没有输入框，协调器本身看不见它；页面可见且空闲时新开的
+   * 窗格等不到前三个触发点，基线靠 500ms 全文档扫描 1s 内出统计行。不另起定时器，随协调器的可见性门控。
+   * 只有新窗格或容器换节点才立即补扫一次；已发现窗格的重复发现不触发扫描（否则等于恢复周期扫描）。 */
+  function zuSubDetDiscover() {
+    if (zuScanModeCur !== "observer" || !state.rateLine || !TURN_STATS) return;
+    var roots, fresh = false;
+    try { roots = document.querySelectorAll('[data-session-id^="sess_subagent_"]'); } catch (e) { return; }
+    for (var i = 0; i < roots.length; i++) {
+      var r = roots[i];
+      if (!r || r.isConnected === false) continue;
+      var sid = String(r.getAttribute("data-session-id") || "");
+      if (!/^sess_subagent_[A-Za-z0-9_-]{1,72}$/.test(sid)) continue;
+      var pane = zuSubDetPanes[sid];
+      if (!pane) { var scope = zuSubDetPaneScope(r); if (!scope) continue; pane = zuSubDetPanes[sid] = zuSubDetPaneCreate(sid, r, scope); }
+      if (zuStreamAttachPane(pane, r)) fresh = true;
+    }
+    zuSubDetPatrolSync();
+    if (fresh) zuStreamSchedule(true);
+  }
+  function zuStreamAttachPane(pane, root) {   // 窗格容器：有 timeline 取 timeline，没有就观察窗格根（只读小面板）；返回是否新建或换了容器
+    var w = zuStreamWatchOf(pane), tl = null, fresh = false;
+    try { tl = root.querySelector('[data-testid="v4-timeline"]'); } catch (e) { tl = null; }
+    if (!tl || tl.isConnected === false || String(tl.getAttribute && tl.getAttribute("data-testid") || "") !== "v4-timeline") tl = root;
+    if (!w) {
+      w = { inst: null, pane: pane, sid: pane.getSid(), root: root, tl: tl, obs: null, rescan: false, full: false };
+      zuStreamWatches.push(w);
+      fresh = true;
+    } else if (w.tl !== tl) {
+      zuStreamUnobserve(w);
+      w.tl = tl; w.root = root; w.full = true;
+      fresh = true;
+    }
+    /* rescan 只在新建 / 换容器时置位：协调器每拍都会重新发现已知窗格，无条件置位等于每 600ms 重新上膛一次，
+     * 别的容器的新增节点一触发扫描，就会顺带重扫所有空闲窗格的末 5 轮（周期扫描换了个样子回来） */
+    if (fresh) w.rescan = true;
+    if (zuScanModeCur === "observer") zuStreamObserve(w);
+    return fresh;
+  }
+  /* 实例项入口（08 分片 zuStreamSyncInst）：会话、会话根或容器任一变化即重绑；容器换节点记一次整容器补扫。 */
+  function zuStreamAttach(inst, sid, root, tl) {
+    if (stale() || !inst) return;
+    var w = zuStreamWatchOf(inst);
+    if (!w) {
+      w = { inst: inst, pane: null, sid: null, root: null, tl: null, obs: null, rescan: false, full: false };
+      zuStreamWatches.push(w);
+    }
+    if (w.sid === sid && w.root === root && w.tl === tl) return;
+    if (w.tl !== tl) zuStreamUnobserve(w);
+    /* 容器换节点或切会话（同容器换内容）记一次整容器补扫：切会话时宿主一次性挂出全部轮，addedNodes
+     * 队列有上限（ZU_STREAM_PEND_MAX），早于末 5 轮的已缓存统计行与存量速率行靠这一次补齐。 */
+    if (tl && (w.tl !== tl || w.sid !== sid)) w.full = !!(tl.isConnected !== false);
+    w.sid = sid; w.root = root; w.tl = tl;
+    w.rescan = true;
+    zuScanModeSync();
+    if (zuScanModeCur === "observer") zuStreamObserve(w);
+    zuStreamSchedule(true);
+  }
+  function zuStreamSyncAll() {   // refreshWants（协调器对账后）与补扫入口：清掉已销毁实例、已撤销窗格的观察项
+    if (stale() || !zuStreamReady) return;
+    var changed = false;
+    for (var i = zuStreamWatches.length - 1; i >= 0; i--) {
+      var w = zuStreamWatches[i];
+      var alive = w.pane ? (!w.pane.dead && w.root.isConnected !== false) : instances.indexOf(w.inst) >= 0;
+      if (alive) continue;
+      zuStreamUnobserve(w);
+      zuStreamWatches.splice(i, 1);
+      changed = true;
+    }
+    if (changed) zuScanModeSync();
+  }
+  function zuStreamSchedule(urgent) {   // urgent=有界补扫触发点（下一宏任务）；否则观察器节流窗 ZU_STREAM_SCAN_MS
+    if (stale() || zuScanModeCur === "fallback") return;
+    if (zuStreamTimer) { if (!urgent || !zuStreamDue) return; zuStreamTimerClear(); }
+    if (zuHiddenNow()) { zuStreamHiddenDrop(); return; }
+    zuStreamDue = urgent ? 0 : ZU_STREAM_SCAN_MS;
+    zuStreamTimer = zuUnref(setTimeout(zuStreamRun, zuStreamDue));
+  }
+  function zuStreamHiddenDrop() {   // 隐藏期丢掉在途节流与队列，各容器记一次末 5 轮补扫（恢复后的 150ms 槽兑现）
+    zuStreamTimerClear();
+    zuStreamPend = [];
+    for (var i = 0; i < zuStreamWatches.length; i++) zuStreamWatches[i].rescan = true;
+  }
+  function zuStreamOnAdd(w, muts) {   // 只处理 addedNodes；已处理节点经 WeakSet 防重
+    if (stale() || zuScanModeCur !== "observer") return;
+    if (zuHiddenNow()) { zuStreamHiddenDrop(); return; }
+    var queued = false;   // only arm the throttle window when this batch actually queued something
+    for (var i = 0; i < muts.length; i++) {
+      var add = muts[i] && muts[i].addedNodes;
+      for (var j = 0; add && j < add.length; j++) {
+        var n = add[j];
+        if (!n || (typeof n.nodeType === "number" && n.nodeType !== 1)) continue;   // 只看元素节点
+        if (zuStreamSeenHas(n)) continue;
+        zuStreamSeenAdd(n);
+        if (n.hasAttribute && n.hasAttribute("data-zusage-deterministic")) continue;   // 自己插的统计行不触发
+        zuStreamPend.push({ n: n, w: w });
+        queued = true;
+      }
+    }
+    if (zuStreamPend.length > ZU_STREAM_PEND_MAX) {   // 爆发上限：丢旧的，相关容器记一次末 5 轮补扫
+      var keep = zuStreamPend.slice(-ZU_STREAM_PEND_MAX);
+      for (i = 0; i < zuStreamPend.length - ZU_STREAM_PEND_MAX; i++) zuStreamPend[i].w.rescan = true;
+      zuStreamPend = keep;
+    }
+    if (queued) zuStreamSchedule(false);
+  }
+  function zuDetIsSec(el) { return !!el && el.tagName === "SECTION" && !!el.hasAttribute && el.hasAttribute("data-turn-id"); }
+  function zuDetIsUnit(el) { return !!el && !!el.hasAttribute && el.hasAttribute("data-v4-turn-unit") && el.hasAttribute("data-turn-id"); }
+  function zuDetPushBox(el, boxes, seen) {   // 与 scanDeterministicLines 全文档分支同款去重（owner 加 tid）
+    var t = el.getAttribute && el.getAttribute("data-turn-id");
+    var key = t && detSeenKey(el, t);
+    if (t && (!key || !seen[key])) { if (key) seen[key] = 1; boxes.push(el); }
+  }
+  function zuDetCollectAll(w, boxes, seen) {   // 整容器（容器新建或更换时一次）
+    var list = w.tl.querySelectorAll("section[data-turn-id]"), i;
+    for (i = 0; i < list.length; i++) zuDetPushBox(list[i], boxes, seen);
+    list = w.tl.querySelectorAll("[data-v4-turn-unit][data-turn-id]");
+    for (i = 0; i < list.length; i++) zuDetPushBox(list[i], boxes, seen);
+  }
+  function zuDetCollectTail(w, boxes, seen, roots) {   // 末 ZU_STREAM_TAIL_TURNS 轮（按容器内轮号出现顺序）；roots 收每轮最外层单元供速率行与插件提醒限界
+    var list = w.tl.querySelectorAll("[data-turn-id]"), tids = [], first = Object.create(null), keep = Object.create(null), i, el, t;
+    for (i = 0; i < list.length; i++) {
+      el = list[i]; t = el.getAttribute && el.getAttribute("data-turn-id");
+      if (!t) continue;
+      if (!(t in first)) { tids.push(t); first[t] = el; }
+    }
+    for (i = Math.max(0, tids.length - ZU_STREAM_TAIL_TURNS); i < tids.length; i++) keep[tids[i]] = 1;
+    list = w.tl.querySelectorAll("section[data-turn-id]");
+    for (i = 0; i < list.length; i++) if (keep[list[i].getAttribute("data-turn-id")]) zuDetPushBox(list[i], boxes, seen);
+    list = w.tl.querySelectorAll("[data-v4-turn-unit][data-turn-id]");
+    for (i = 0; i < list.length; i++) if (keep[list[i].getAttribute("data-turn-id")]) zuDetPushBox(list[i], boxes, seen);
+    if (roots) for (i = 0; i < tids.length; i++) if (keep[tids[i]]) roots.push(first[tids[i]]);
+  }
+  function zuDetCollectNode(n, w, boxes, seen) {   // 新增节点自身、祖先与后代里的 turn 容器（section 先于外层单元，同全文档分支）
+    var secs = [], units = [], p, i, list;
+    for (p = n; p && p !== w.tl; p = p.parentElement) {
+      if (zuDetIsSec(p)) secs.push(p);
+      else if (zuDetIsUnit(p)) units.push(p);
+    }
+    if (n.querySelectorAll) {
+      list = n.querySelectorAll("section[data-turn-id]");
+      for (i = 0; i < list.length; i++) if (secs.indexOf(list[i]) < 0) secs.push(list[i]);
+      list = n.querySelectorAll("[data-v4-turn-unit][data-turn-id]");
+      for (i = 0; i < list.length; i++) if (units.indexOf(list[i]) < 0) units.push(list[i]);
+    }
+    for (i = 0; i < secs.length; i++) zuDetPushBox(secs[i], boxes, seen);
+    for (i = 0; i < units.length; i++) zuDetPushBox(units[i], boxes, seen);
+  }
+  function zuDetScopedBoxes() {   // scanDeterministicLines 的限界集合：调度器给定，或各容器末 5 轮；非观察态一律 null（全文档）
+    if (zuScanModeCur !== "observer") return null;
+    if (zuDetScope) return zuDetScope;
+    var boxes = [], seen = {};
+    for (var i = 0; i < zuStreamWatches.length; i++) {
+      var w = zuStreamWatches[i];
+      if (zuStreamLive(w)) zuDetCollectTail(w, boxes, seen, null);
+    }
+    return boxes;
+  }
+  /* 富文本到位的那一轮并入限界集合再扫（02 分片 __zusageDeliverTurnText）：观察态只扫各容器末 5 轮，到位的轮
+   * 若更早，不并入就停在桥接占位文本——而 zuFlushRichTextWants 每个 SID 只追最新一条未缓存轮，之后不会再有
+   * 针对它的请求来触发扫描。非观察态、或该轮的容器已不在时返回 false，由调用方走原全文档扫描。 */
+  function zuScanDetTurn(owner, tid) {
+    if (zuScanModeCur !== "observer" || !tid || !owner || zuDetScope) return false;
+    var root = null;
+    try { root = typeof owner.detRoot === "function" ? owner.detRoot() : null; } catch (e) { root = null; }
+    if (!root || root.isConnected === false || typeof root.querySelectorAll !== "function") return false;
+    var boxes = [], seen = {}, list, i, el;
+    list = root.querySelectorAll("section[data-turn-id]");   // section 先于外层单元：同一轮以更具体的 section 为容器
+    for (i = 0; i < list.length; i++) if (list[i].getAttribute("data-turn-id") === tid) zuDetPushBox(list[i], boxes, seen);
+    list = root.querySelectorAll("[data-v4-turn-unit][data-turn-id]");
+    for (i = 0; i < list.length; i++) if (list[i].getAttribute("data-turn-id") === tid) zuDetPushBox(list[i], boxes, seen);
+    if (!boxes.length) return false;
+    zuDetScope = boxes;
+    try { scanDeterministicLines(); } finally { zuDetScope = null; }
+    return true;
+  }
+  function zuStreamRescanAll() {   // 有界补扫触发点：切回可见（150ms 槽）、新轮完成（快照帧换 last）
+    if (stale() || !zuStreamReady) return;
+    var mode = zuScanModeSync(), any = false;
+    for (var i = 0; i < zuStreamWatches.length; i++) {
+      var w = zuStreamWatches[i];
+      if (zuStreamLive(w)) { w.rescan = true; any = true; }
+    }
+    if (mode === "observer") zuSubDetDiscover();
+    if (mode === "fallback" || any) { if (any) zuStreamSchedule(true); return; }
+    if (typeof scanRateLines === "function") scanRateLines();   // 关闭态且无容器：一次性全文档（只为插件提醒着色与浮层健康检查）
+  }
+  function zuStreamRun() {
+    zuStreamTimer = 0; zuStreamDue = 0;
+    if (stale()) return;
+    if (zuHiddenNow()) { zuStreamHiddenDrop(); return; }
+    var mode = zuScanModeSync();
+    if (mode === "fallback") { zuStreamPend = []; return; }
+    FATAL.streamScans = (FATAL.streamScans | 0) + 1;
+    var pend = zuStreamPend; zuStreamPend = [];
+    var boxes = [], seen = {}, roots = [], fulls = [], i, w;
+    for (i = 0; i < zuStreamWatches.length; i++) {
+      w = zuStreamWatches[i];
+      if (!zuStreamLive(w)) continue;
+      if (w.full) { w.full = false; w.rescan = false; fulls.push(w.tl); zuDetCollectAll(w, boxes, seen); }
+      else if (w.rescan) { w.rescan = false; zuDetCollectTail(w, boxes, seen, roots); }
+    }
+    for (i = 0; i < pend.length; i++) {
+      w = pend[i].w;
+      var n = pend[i].n;
+      if (!zuStreamLive(w) || n.isConnected === false) continue;
+      zuDetCollectNode(n, w, boxes, seen);
+      roots.push(n);
+    }
+    if (typeof zuRateScanIn === "function") {
+      if ((fulls.length || roots.length) && state.rateLine && typeof zuRatePrune === "function") zuRatePrune();   // 失效绑定每次扫描只剪一次（原先在 01 分片 zuRateScanIn 内逐 root 执行）
+      for (i = 0; i < fulls.length; i++) zuRateScanIn(fulls[i]);
+      for (i = 0; i < roots.length; i++) zuRateScanIn(roots[i]);
+    }
+    if (boxes.length && state.rateLine && TURN_STATS) {
+      zuDetScope = boxes;
+      try { scanDeterministicLines(); } finally { zuDetScope = null; }   // 扫描抛错也释放限界集合：留着的会让之后的默认有界扫描只认这批旧节点
+    }
+  }
+  function zuResumeBridgeTick() {   // 规则 22 的 50ms 槽：各实例桥心跳立即一拍并回快档（遍历在册实例的入口钩子，多实例共享单槽）
+    if (stale()) return;
+    for (var i = 0; i < instances.length; i++) {
+      var inst = instances[i];
+      if (inst && typeof inst.__zuBridgeWake === "function") {
+        try { inst.__zuBridgeWake(); } catch (e) { FATAL.bridgeWakeErr = String((e && e.stack) || e); }
+      }
+    }
+  }
+  function zuBridgeTouchAll() {   // tooltip 打开（01 分片 zuTipHealthArm）：各实例心跳回到快档（不立即执行拍）
+    if (stale()) return;
+    for (var i = 0; i < instances.length; i++) {
+      var inst = instances[i];
+      if (inst && typeof inst.__zuBridgeTouch === "function") {
+        try { inst.__zuBridgeTouch(); } catch (e) { FATAL.bridgeWakeErr = String((e && e.stack) || e); }
+      }
+    }
+  }
+  /* 隐藏期不重武装的浮层 detach 健康检查链（01 分片 zuTipHealthTick，规则 21）在这里接回：不依赖容器里是否有轮
+   * （空容器的补扫没有 root，走不到 zuRateScanIn 的 zuTipHealthArm）也不依赖扫描形态；zuTipHealthArm 自带
+   * 「无浮层打开即 no-op」，没有 tooltip 时零开销。 */
+  function zuResumeStreamRescan() { if (typeof zuTipHealthArm === "function") zuTipHealthArm(); zuStreamRescanAll(); }   // 规则 22 的 150ms 槽：有界补扫
+  function zuStreamDisposeAll() {
+    for (var i = 0; i < zuStreamWatches.length; i++) zuStreamUnobserve(zuStreamWatches[i]);
+    zuStreamWatches = [];
+    zuStreamTimerClear();
+    zuStreamPend = [];
+  }
+  if (typeof onVisibilityResume === "function") {   // 00 分片模块级单槽（跨分片契约）；缺位（切片沙箱）为 no-op
+    onVisibilityResume(zuResumeBridgeTick, 50);
+    onVisibilityResume(zuResumeStreamRescan, 150);
+  }
+  /* 无门控工具（切片沙箱、未合流）时引导行建的周期扫描即最终形态，零重建；合流后由 zuScanModeSync 换成门控版本。 */
+  zuScanGated = typeof createVisibleInterval !== "function";
+  zuDetTimerKind = zuScanGated ? "scan" : "";
+  zuStreamReady = true;
+  zuScanModeSync();
+
   var mpModalDispose = null;   // v128 模型拉取弹窗清理回调（openMpModal 注册，disposeOverlay 调用）
   var mpModalThemeSync = null;   // v132 弹窗浅色主题同步回调（openMpShell 注册，applyTheme 调用）
   function disposeOverlay() {
@@ -5682,6 +6219,7 @@
     quotaSelectionsSig = "";
     pluginRequest("quota-providers", { panes: {} });
     zuChipHoverDisarm();   // v440：chip 悬停门槛在途排程随代际销毁（fire 的 isConnected 守卫是第二道）
+    if (typeof zuVisibilityCleanup === "function") zuVisibilityCleanup();   // F-01 规则 21：切回可见补拍登记表、未触发定时器与 visibilitychange 监听随代际清理（00 分片契约）
     cleanupRateTip();
     cleanupGitTip();
     if (typeof cleanupSysTip === "function") cleanupSysTip();   // v356：系统状态 chip 浮层同链清理
@@ -5730,1851 +6268,50 @@
 
 
 
-  /* ==================== 状态轮播：内置词包纯数据（16 包） ====================
-   * 自 04-status-rotator-data.js 拆分：词包此前是 56.9KB 单行 JSON，无法 diff、无法按包审阅。
+  /* ==================== 状态轮播：内置词包纯数据（默认包 ×1） ====================
+   * 词包已外移（specs/perf-lag-reduction.md 规则 30）：随插件分发的内置词包只保留 1 个默认
+   * 双语包 coding——中英各 13 条，覆盖 running / thinking / long 三相；短语逐条取自原 16 包
+   * （大部分来自原 coding 包），其中 running / thinking 相各语言的 {tps} 条目借自原摸鱼包，
+   * 以保住 v443 的全库性质：默认词池每一相、每一语言都至少有一条带 {tps} 的短语。
+   * 原 16 包中的其余 15 包（毛选语录、反代、DeepSeek、西方/中国 AI 圈、系统管理、数学物理、
+   * 摸鱼、网络梗、日常、社区投稿、广告、求 star、星标路由、编程珠玑）已原样归档到仓库文档
+   * docs/rotator-packs/extra-packs.json：纯文档资料，不进 sync_plugin.py 清单、不进插件 ZIP、
+   * 不进运行目录，运行时也不读取（旧偏好里引用这些包 id 的 enabledPacks 一律丢弃）。
    * 拼接契约：build_overlay.py 按文件名字典序拼接，本文件（04-rotator-*）排在
    * 04-status-rotator-data.js 之前——ZU_ROTATOR_BUILTIN_PACKS 先于该分片内
    * ZU_ROTATOR_PACK_BY_ID 索引构建与全部消费端（05 运行时 / ⚙ 面板）定义。
    * 维护提示：
    * - 每包结构 { id, label:{zh,en}, phrases:{zh|en:{running|thinking|long:[...]}} }；
-   *   phase 键可缺（消费端逐键判空），短语可用 17 个实时占位符（{elapsed} {tps} {model} 等）。
-   * - 新增/删除词包必须同步 04-status-rotator-data.js 的 ZU_ROTATOR_PACK_META（⚙ 面板勾选清单
-   *   与 enabledPacks 默认全开的来源），否则新包不进面板、enabledPacks 清洗会剔除未知 id。
-   * - 改本文件后无需动消费端；数据经 vm/测试快照回归（tests/overlay-status-rotator.test.cjs）。
+   *   phase 键可缺（消费端逐键判空），短语为字符串或 { text, weight } 对象，可用 17 个
+   *   实时占位符（{elapsed} {tps} {model} 等）。
+   * - 消费一律经 ZU_ROTATOR_PACK_BY_ID；新增/删除词包必须同步 04-status-rotator-data.js 的
+   *   ZU_ROTATOR_PACK_META（⚙ 面板勾选清单与 enabledPacks 默认集的来源），否则新包不进面板、
+   *   enabledPacks 清洗会剔除未知 id。
+   * - 改本文件后无需动消费端；数据经 vm/测试回归（tests/overlay-status-rotator.test.cjs）。
    * ========================================================================== */
   var ZU_ROTATOR_BUILTIN_PACKS = [
-  /* ---- 毛主席语录（chairman-mao） ---- */
-  /* 仅中文相（429 条毛选原文，翻译失真不设 en）；三相同池——任意运行相均可轮出。 */
-  {
-    id: "chairman-mao",
-    label: { zh: "毛主席语录", en: "Chairman Mao's Quotations" },
-    phrases: {
-      zh: {
-        thinking: [
-          "没有调查，没有发言权。 - 《反对本本主义》 · 1930年",
-          "调查就像“十月怀胎”，解决问题就像“一朝分娩”。 - 《反对本本主义》 · 1930年",
-          "一切结论产生于调查情况的末尾，而不是在它的先头。 - 《反对本本主义》 · 1930年",
-          "调查就是解决问题。 - 《反对本本主义》 · 1930年",
-          "必须努力作实际调查，才能洗刷唯心精神。 - 《反对本本主义》 · 1930年",
-          "到群众中作实际调查去！ - 《反对本本主义》 · 1930年",
-          "一定都要亲身从事社会经济的实际调查。 - 《反对本本主义》 · 1930年",
-          "注重调查！反对瞎说！ - 《反对本本主义》 · 1930年",
-          "迈开你的两脚，到你的工作范围的各部分各地方去走走。 - 《反对本本主义》 · 1930年",
-          "你完完全全调查明白了，你对那个问题就有解决的办法了。 - 《反对本本主义》 · 1930年",
-          "必须按照随时变化随地不同的具体情况去做。 - 《抗日游击战争的战略问题》 · 1938年",
-          "这种态度，就是实事求是的态度。 - 《改造我们的学习》 · 1941年",
-          "“实事”就是客观存在着的一切事物。 - 《改造我们的学习》 · 1941年",
-          "“是”就是客观事物的内部联系，即规律性。 - 《改造我们的学习》 · 1941年",
-          "“求”就是我们去研究。 - 《改造我们的学习》 · 1941年",
-          "科学是老老实实的学问，任何一点调皮都是不行的。 - 《改造我们的学习》 · 1941年",
-          "我们还是老实一点吧！ - 《改造我们的学习》 · 1941年",
-          "在全党推行调查研究的计划，是转变党的作风的基础一环。 - 《改造我们的学习》 · 1941年",
-          "许多人是做实际工作的，他们也不注意客观情况的研究，往往单凭热情，把感想当政策。 - 《改造我们的学习》 · 1941年",
-          "东张西望，道听途说，决然得不到什么完全的知识。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "没有眼睛向下的兴趣和决心，是一辈子也不会真正懂得中国的事情的。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "第一是眼睛向下，不要只是昂首望天。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "群众是真正的英雄，而我们自己则往往是幼稚可笑的。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "和全党同志共同一起向群众学习，继续当一个小学生，这就是我的志愿。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "没有放下臭架子、甘当小学生的精神，是一定不能做，也一定做不好的。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "要了解情况，唯一的方法是向社会作调查。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "实际工作者须随时去了解变化着的情况。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "研究问题，忌带主观性、片面性和表面性。 - 《矛盾论》 · 1937年",
-          "真理只有一个，而究竟谁发现了真理，不依靠主观的夸张，而依靠客观的实践。 - 《新民主主义论》 · 1940年",
-          "只有千百万人民的革命实践，才是检验真理的尺度。 - 《新民主主义论》 · 1940年",
-          "凡真理都不装样子吓人，它只是老老实实地说下去和做下去。 - 《反对党八股》 · 1942年",
-          "思想必须反映客观实际。 - 《增强党的团结，继承党的传统》 · 1956年",
-          "按照实际情况决定工作方针，这是一切共产党员所必须牢牢记住的最基本的工作方法。 - 《在晋绥干部会议上的讲话》 · 1948年",
-          "一定要研究当前的情况，研究实际的经验和材料。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "尽可能不要被假象所迷惑。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "人们必须通过对现象的分析和研究，才能了解到事物的本质。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "通过实践而发现真理，又通过实践而证实真理和发展真理。 - 《实践论》 · 1937年",
-          "只有人们的社会实践，才是人们对于外界认识的真理性的标准。 - 《实践论》 · 1937年",
-          "你要知道梨子的滋味，你就得变革梨子，亲口吃一吃。 - 《实践论》 · 1937年",
-          "一切真知都是从直接经验发源的。 - 《实践论》 · 1937年",
-          "你要有知识，你就得参加变革现实的实践。 - 《实践论》 · 1937年",
-          "离开实践的认识是不可能的。 - 《实践论》 · 1937年",
-          "认识从实践始，经过实践得到了理论的认识，还须再回到实践去。 - 《实践论》 · 1937年",
-          "改造客观世界，也改造主观世界。 - 《实践论》 · 1937年",
-          "一定要使自己的思想合于客观外界的规律性。 - 《实践论》 · 1937年",
-          "感觉只解决现象问题，理论才解决本质问题。这些问题的解决，一点也不能离开实践。 - 《实践论》 · 1937年",
-          "认识的感性阶段有待于发展到理性阶段。 - 《实践论》 · 1937年",
-          "但人不能事事直接经验，事实上多数的知识都是间接经验的东西。 - 《实践论》 · 1937年",
-          "知识的问题是一个科学问题，来不得半点的虚伪和骄傲。 - 《实践论》 · 1937年",
-          "有了道听途说的一知半解，便自封为“天下第一”，适足见其不自量而已。 - 《实践论》 · 1937年",
-          "读书是学习，使用也是学习，而且是更重要的学习。 - 《中国革命战争的战略问题》 · 1936年",
-          "从没有经验到有经验，要有一个过程。 - 《对晋绥日报编辑人员的谈话》 · 1948年",
-          "经验对于干部是必需的，失败确是成功之母。 - 《中国革命战争的战略问题》 · 1936年",
-          "我们不但要提出任务，而且要解决完成任务的方法问题。 - 《关心群众生活，注意工作方法》 · 1934年",
-          "我们的任务是过河，但是没有桥或没有船就不能过。 - 《关心群众生活，注意工作方法》 · 1934年",
-          "不解决方法问题，任务也只是瞎说一顿。 - 《关心群众生活，注意工作方法》 · 1934年",
-          "不解决桥或船的问题，过河就是一句空话。 - 《关心群众生活，注意工作方法》 · 1934年",
-          "纸上的东西并不等于现实的东西。 - 《关于重庆谈判》 · 1945年",
-          "要把它变成现实的东西，还要经过很大的努力。 - 《关于重庆谈判》 · 1945年",
-          "外因是变化的条件，内因是变化的根据，外因通过内因而起作用。 - 《矛盾论》 · 1937年",
-          "鸡蛋因得适当的温度而变化为鸡子，但温度不能使石头变为鸡子。 - 《矛盾论》 · 1937年",
-          "事物发展的根本原因，不是在事物的外部而是在事物的内部。 - 《矛盾论》 · 1937年",
-          "理论和实践的矛盾，实践是主要的。 - 《矛盾论》 · 1937年",
-          "这就是说，理论与实践要统一。 - 《增强党的团结，继承党的传统》 · 1956年",
-          "任何外国的经验，只能作参考，不能当作教条。 - 《我们党的一些历史经验》 · 1956年",
-          "学习苏联，并不是所有事情都硬搬，教条主义就是硬搬。 - 《做革命的促进派》 · 1957年",
-          "我奉劝诸位，切记不要硬搬中国的经验。 - 《我们党的一些历史经验》 · 1956年",
-          "要使不懂得变成懂得，就要去做去看，这就是学习。 - 《对晋绥日报编辑人员的谈话》 · 1948年",
-          "现在能实行的我们就写，不能实行的就不写。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "学习的敌人是自己的满足，要认真学习一点东西，必须从不自满开始。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "对自己，“学而不厌”，对人家，“诲人不倦”，我们应取这种态度。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "不懂就是不懂，不要装懂。 - 《论人民民主专政》 · 1949年",
-          "要做好先生，首先要做好学生。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "先做学生，然后再做先生；先向下面干部请教，然后再下命令。 - 《党委会的工作方法》 · 1949年",
-          "我们切不可强不知以为知，要“不耻下问”。 - 《党委会的工作方法》 · 1949年",
-          "不懂得和不了解的东西要问下级，不要轻易表示赞成或反对。 - 《党委会的工作方法》 · 1949年",
-          "要善于倾听下面干部的意见。 - 《党委会的工作方法》 · 1949年",
-          "书当然不可不读，但是光读书，还不能解决问题。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "应当把工作以外的剩余精力主要放在学习上，养成学习的习惯。 - 《做革命的促进派》 · 1957年",
-          "我们要振作精神，下苦功学习。 - 《做革命的促进派》 · 1957年",
-          "下苦功，三个字，一个叫下，一个叫苦，一个叫功。 - 《做革命的促进派》 · 1957年",
-          "不论是知识分子，还是青年学生，都应该努力学习。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "中国靠我们来建设，我们必须努力学习。 - 《必须学会做经济工作》 · 1945年",
-          "我们要学的是属于普遍真理的东西，并且学习一定要与中国实际相结合。 - 《论十大关系》 · 1956年",
-          "不但在第一个五年计划期间要向人家学习，就是在几十个五年计划之后，还应当向人家学习。 - 《论十大关系》 · 1956年",
-          "自然科学方面，我们比较落后，特别要努力向外国学习。 - 《论十大关系》 · 1956年",
-          "当然，是要学习先进经验，不是学习落后经验。 - 《增强党的团结，继承党的传统》 · 1956年",
-          "我们大家要学习他毫无自私自利之心的精神。 - 《纪念白求恩》 · 1939年",
-          "一个人能力有大小，但只要有这点精神，就是一个高尚的人，一个纯粹的人。 - 《纪念白求恩》 · 1939年",
-          "我希望你们也不要自满。 - 《组织起来》 · 1943年",
-          "不要重犯胜利时骄傲的错误。 - 《学习和时局》 · 1944年",
-          "不要因为我们的工作有成绩就骄傲自满起来。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "一百年也不要骄傲。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "永远也不要翘尾巴。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "四五十岁以上的人，年纪越大，经验越多，就应当更谦虚。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "科学没有什么谦虚不谦虚的问题。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "知识分子接受前人的经验，主要是靠读书。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "只有使二者互相结合，才会产生好的比较完全的知识。 - 《整顿党的作风》 · 1942年",
-          "而要打成一片，就应当认真学习群众的语言。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "在学校则要向学生学习。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "有很多东西，老干部不如新干部，要向他们学习。 - 《坚持艰苦奋斗，密切联系群众》 · 1957年",
-          "务必使同志们继续地保持谦虚、谨慎、不骄、不躁的作风。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "务必使同志们继续地保持艰苦奋斗的作风。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "我们能够去掉不良作风，保持优良作风。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "我们能够学会我们原来不懂的东西。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "力戒骄傲。这对领导者是一个原则问题，也是保持团结的一个重要条件。 - 《党委会的工作方法》 · 1949年",
-          "就是没有犯过大错误，而且工作有了很大成绩的人，也不要骄傲。 - 《党委会的工作方法》 · 1949年",
-          "就是到五十年后象个样子了，也要和现在一样谦虚。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "牛皮不要吹得太大，尾巴不要翘起来。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "戒骄戒躁，永远保持谦虚进取的精神。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "不要夸大干部的这种作用。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "事业是多数人做的，少数人的作用是有限的。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "没有你，地球还是照样地转，事业还是照样地进行。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "我们的同志不要靠老资格吃饭，要靠解决问题正确吃饭。 - 《坚持艰苦奋斗，密切联系群众》 · 1957年",
-          "靠正确，不靠资格。 - 《坚持艰苦奋斗，密切联系群众》 · 1957年",
-          "力戒任何的虚夸和骄傲。 - 《为建设一个伟大的社会主义国家而奋斗》 · 1954年",
-          "孙先生是一个谦虚的人。 - 《纪念孙中山先生》 · 1956年",
-          "我认为，中国有两条缺点，同时又是两条优点。 - 《论十大关系》 · 1956年",
-          "一万年都有两点。 - 《论十大关系》 · 1956年",
-          "总之，是两点而不是一点。 - 《论十大关系》 · 1956年",
-          "说只有一点，叫知其一不知其二。 - 《论十大关系》 · 1956年",
-          "自己毫无主见，往往由一个极端走到另一个极端。 - 《论十大关系》 · 1956年",
-          "应当承认，总是有优点和缺点这两点。 - 《论十大关系》 · 1956年",
-          "威信是逐渐建立的。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "真正了解，才能相信。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "因为我们是为人民服务的，所以，我们如果有缺点，就不怕别人批评指出。 - 《为人民服务》 · 1944年",
-          "不管是什么人，谁向我们指出都行。 - 《为人民服务》 · 1944年",
-          "只要你说得对，我们就改正。 - 《为人民服务》 · 1944年",
-          "你说的办法对人民有好处，我们就照你的办。 - 《为人民服务》 · 1944年",
-          "只要我们为人民的利益坚持好的，为人民的利益改正错的，我们这个队伍就一定会兴旺起来。 - 《为人民服务》 · 1944年",
-          "我们都是来自五湖四海，为了一个共同的革命目标，走到一起来了。 - 《为人民服务》 · 1944年",
-          "真正的好心，必须对于自己工作的缺点错误有完全诚意的自我批评。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "真正的好心，必须顾及效果，总结经验，研究方法。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "一个人做事只凭动机，不问效果，等于一个医生只顾开药方。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "社会实践及其效果是检验主观愿望或动机的标准。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "我们每天都要洗脸，许多人并且不止洗一次，洗完之后还要拿镜子照一照。 - 《反对党八股》 · 1942年",
-          "我们写文章，做演说，只要像洗脸这样负责，就差不多了。 - 《反对党八股》 · 1942年",
-          "拿不出来的东西就不要拿出来。 - 《反对党八股》 · 1942年",
-          "这种责任心薄弱的坏习惯，必须改正才好。 - 《反对党八股》 · 1942年",
-          "办事不认真，无一定计划，无一定方向，敷衍了事，得过且过。 - 《反对自由主义》 · 1937年",
-          "事不关己，高高挂起；明知不对，少说为佳；明哲保身，但求无过。 - 《反对自由主义》 · 1937年",
-          "当面不说，背后乱说；开会不说，会后乱说。 - 《反对自由主义》 · 1937年",
-          "心目中没有集体生活的原则，只有自由放任。 - 《反对自由主义》 · 1937年",
-          "自己错了，也已经懂得，又不想改正，自己对自己采取自由主义。 - 《反对自由主义》 · 1937年",
-          "大事做不来，小事又不做，工作随便，学习松懈。 - 《反对自由主义》 · 1937年",
-          "我们不怕说出自己的毛病，我们一定要改正自己的毛病。 - 《在陕甘宁边区参议会的演说》 · 1941年",
-          "犯了错误则要求改正，改正得越迅速，越彻底，越好。 - 《论人民民主专政》 · 1949年",
-          "共产党人必须随时准备修正错误。 - 《论联合政府》 · 1945年",
-          "共产党人不要怕犯错误。 - 《我们党的一些历史经验》 · 1956年",
-          "犯了错误，也得了犯错误的经验。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "人大概是没有不犯错误的，多多少少要犯错误，犯了错误就要帮助。 - 《论十大关系》 · 1956年",
-          "犯错误的人，除了极少数坚持错误、屡教不改的以外，大多数是可以改正的。 - 《论十大关系》 · 1956年",
-          "人是要帮助的，没有犯错误的人要帮助，犯了错误的人更要帮助。 - 《论十大关系》 · 1956年",
-          "从善意出发帮助他改正错误，使他有一条出路。 - 《党内团结的辩证方法》 · 1957年",
-          "不因为一个人犯了错误就否定他的一切。 - 《党内团结的辩证方法》 · 1957年",
-          "一定要进行认真的而不是敷衍的批评和自我批评。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "要划清正确和错误、成绩和缺点的界限。 - 《党委会的工作方法》 · 1949年",
-          "一个人的工作，究竟是三分成绩七分错误，还是七分成绩三分错误，必须有个根本的估计。 - 《党委会的工作方法》 · 1949年",
-          "反对浪费，同批判其它缺点错误一样，好比洗脸。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "要团结一切可以团结和应当团结的力量。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "团结广大人民，团结得越多越好。 - 《关于重庆谈判》 · 1945年",
-          "一切可以团结的力量都要团结。 - 《论十大关系》 · 1956年",
-          "谅解、支持和友谊，比什么都重要。 - 《党委会的工作方法》 · 1949年",
-          "要把问题摆到桌面上来。 - 《党委会的工作方法》 · 1949年",
-          "不要在背后议论。 - 《党委会的工作方法》 · 1949年",
-          "有了问题就开会，摆到桌面上来讨论，规定它几条，问题就解决了。 - 《党委会的工作方法》 · 1949年",
-          "“班长”和委员还要能互相谅解。 - 《党委会的工作方法》 · 1949年",
-          "注意团结那些和自己意见不同的同志一道工作。 - 《党委会的工作方法》 · 1949年",
-          "所谓团结，就是团结跟自己意见分歧的，看不起自己的，不尊重自己的。 - 《增强党的团结，继承党的传统》 · 1956年",
-          "从团结的愿望出发。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "为了改造，先要团结。 - 《文化工作中的统一战线》 · 1944年",
-          "要把界限划好，必须经过细致的研究和分析。 - 《党委会的工作方法》 · 1949年",
-          "一切妨害团结的现象，都在必须克服之列。 - 《论联合政府》 · 1945年",
-          "我们要提倡同地方商量办事的作风。 - 《论十大关系》 · 1956年",
-          "凡是同地方有关的事情，都要先同地方商量，商量好了再下命令。 - 《论十大关系》 · 1956年",
-          "同他们诚恳地坦白地商量和解决那些必须商量和解决的问题。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "要人家服，只能说服，不能压服。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "压服的结果总是压而不服。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "不会说服怎么办？这就要学习。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "我们一定要学会通过辩论的方法、说理的方法，来克服各种错误思想。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "只有采取讨论的方法，批评的方法，说理的方法，才能真正解决问题。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "对于错误的意见，不是压服，而是说服，以理服人。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "发展各种意见之间的相互争论和相互批评。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "既容许批评的自由，也容许批评批评者的自由。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "必须兼顾国家、集体和个人三个方面。 - 《论十大关系》 · 1956年",
-          "中央和各级党委必须坚持集体领导的原则。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "同志们，只要我们能团结，这个目的就一定能够达到。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "我们这个队伍完全是为着解放人民的，是彻底地为人民的利益工作的。 - 《为人民服务》 · 1944年",
-          "全心全意地为人民服务，一刻也不脱离群众。 - 《论联合政府》 · 1945年",
-          "一切从人民的利益出发，而不是从个人或小集团的利益出发。 - 《论联合政府》 · 1945年",
-          "人民，只有人民，才是创造世界历史的动力。 - 《论联合政府》 · 1945年",
-          "真正的铜墙铁壁是什么？是群众，是千百万真心实意地拥护革命的群众。 - 《关心群众生活，注意工作方法》 · 1934年",
-          "群众齐心了，一切事情就好办了。 - 《对晋绥日报编辑人员的谈话》 · 1948年",
-          "从群众中来，到群众中去。 - 《关于领导方法的若干问题》 · 1943年",
-          "然后再从群众中集中起来，再到群众中坚持下去。 - 《关于领导方法的若干问题》 · 1943年",
-          "如此循环，一次比一次地更正确、更生动、更丰富。 - 《关于领导方法的若干问题》 · 1943年",
-          "想问题从群众出发就好办。 - 《切实执行十大政策》 · 1943年",
-          "只有代表群众才能教育群众，只有做群众的学生才能做群众的先生。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "每到一地，就和那里的群众打成一片，不是高踞于群众之上，而是深入于群众之中。 - 《论联合政府》 · 1945年",
-          "为什么人服务的问题解决了，接着的问题就是如何去服务。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "任何一种东西，必须能使人民群众得到真实的利益，才是好的东西。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "国家机关工作人员必须为人民服务。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "国家机关必须依靠人民群众。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "文化工作者必须有为人民服务的高度的热忱。 - 《文化工作中的统一战线》 · 1944年",
-          "一切为群众的工作都要从群众的需要出发，而不是从任何良好的个人愿望出发。 - 《文化工作中的统一战线》 · 1944年",
-          "群众是否已经了解并且是否愿意行动起来，要到群众中去考察才会知道。 - 《论联合政府》 · 1945年",
-          "我们的同志不要以为自己了解了的东西，广大群众也和自己一样都了解了。 - 《论联合政府》 · 1945年",
-          "共产党基本的一条，就是直接依靠广大革命人民群众。 - 《在扩大的中央工作会议上的讲话》 · 1962年",
-          "共产党的路线，就是人民的路线。 - 《在〈解放日报〉改版座谈会上的讲话》 · 1942年",
-          "群众有伟大的创造力。 - 《组织起来》 · 1943年",
-          "中国人民中间，实在有成千成万的“诸葛亮”。 - 《组织起来》 · 1943年",
-          "依靠民众则一切困难能够克服。 - 《抗战十五个月的总结》 · 1938年",
-          "群众对领导者真正佩服，要靠在革命实践中了解。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "下定决心，不怕牺牲，排除万难，去争取胜利。 - 《愚公移山》 · 1945年",
-          "我们的同志在困难的时候，要看到成绩，要看到光明，要提高我们的勇气。 - 《为人民服务》 · 1944年",
-          "前途是光明的，道路是曲折的。 - 《关于重庆谈判》 · 1945年",
-          "世界上没有直路，要准备走曲折的路，不要贪便宜。 - 《关于重庆谈判》 · 1945年",
-          "中国的问题是复杂的，我们的脑子也要复杂一点。 - 《关于重庆谈判》 · 1945年",
-          "越是困难的地方越是要去，这才是好同志。 - 《关于重庆谈判》 · 1945年",
-          "艰苦的工作就像担子，摆在我们的面前，看我们敢不敢承担。 - 《关于重庆谈判》 · 1945年",
-          "有的人拈轻怕重，把重担子推给人家，自己拣轻的挑。 - 《关于重庆谈判》 · 1945年",
-          "享受让给人家，担子拣重的挑，吃苦在别人前头，享受在别人后头。 - 《关于重庆谈判》 · 1945年",
-          "多少一点困难怕什么。 - 《别了，司徒雷登》 · 1949年",
-          "中国人死都不怕，还怕困难吗？ - 《别了，司徒雷登》 · 1949年",
-          "中国的前途如何，靠我们大家的努力如何来决定。 - 《关于重庆谈判》 · 1945年",
-          "我们自己的命运完全应当由我们自己来掌握。 - 《目前形势和我们的任务》 · 1947年",
-          "我们应当在自己内部肃清一切软弱无能的思想。 - 《目前形势和我们的任务》 · 1947年",
-          "这不过是暂时的现象，黑暗即将过去，曙光即在前头。 - 《目前形势和我们的任务》 · 1947年",
-          "从来没有不经过打扫而自动去掉的灰尘。 - 《抗日战争胜利后的时局和我们的方针》 · 1945年",
-          "手里拿着扫帚就要研究扫的办法，不要躺在床上。 - 《抗日战争胜利后的时局和我们的方针》 · 1945年",
-          "条件多具备一分，早具备一日，胜利的把握就多一分。 - 《论持久战》 · 1938年",
-          "我们主张为着争取最后胜利所必要的一切条件而努力。 - 《论持久战》 · 1938年",
-          "不打无准备之仗，不打无把握之仗。 - 《目前形势和我们的任务》 · 1947年",
-          "我们历来不打无准备无把握之仗。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "尽管有那么多，我们都先准备好了，就不怕了。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "只要上面善于提出任务，放手让下面自力更生，问题就解决了。 - 《论军队生产自给，兼论整风和生产两大运动的重要性》 · 1945年",
-          "需要几十年艰苦奋斗的时间。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "要勤俭持家，作长远打算。 - 《做革命的促进派》 · 1957年",
-          "不能希望一年把好事都做完。 - 《论十大关系》 · 1956年",
-          "两头都要抓紧，学习工作要抓紧，睡眠休息娱乐也要抓紧。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "身体好并不一定学习好，学习要有一些办法。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "准备到了那里，就要生根、开花、结果。 - 《关于重庆谈判》 · 1945年",
-          "中国人民应当加倍努力，为完成自己的神圣任务而奋斗。 - 《论联合政府》 · 1945年",
-          "全国青年们，努力啊！ - 《五四运动》 · 1939年",
-          "道路总是曲折的，前途总是光明的。 - 《论十大关系》 · 1956年",
-          "事情有大道理，有小道理，一切小道理都归大道理管着。 - 《反对日本进攻的方针、办法和前途》 · 1937年",
-          "办法是跟着方针来的。 - 《反对日本进攻的方针、办法和前途》 · 1937年",
-          "没有全局在胸，是不会真的投下一着好棋子的。 - 《中国革命战争的战略问题》 · 1936年",
-          "共产党员必须懂得以局部需要服从全局需要这一个道理。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "没有好的全战役计划，绝不能有真正好的第一仗。 - 《中国革命战争的战略问题》 · 1936年",
-          "不要企图建立长时期的具体计划。 - 《中国革命战争的战略问题》 · 1936年",
-          "大方向虽在一个时期中是不变更的，然而大方向内的小方向则是随时变更的。 - 《中国革命战争的战略问题》 · 1936年",
-          "我们看事情必须要看它的实质，而把它的现象只看作入门的向导。 - 《星星之火，可以燎原》 · 1930年",
-          "一进了门就要抓住它的实质，这才是可靠的科学的分析方法。 - 《星星之火，可以燎原》 · 1930年",
-          "看它的过去，就可以知道它的现在；看它的过去和现在，就可以知道它的将来。 - 《抗日战争胜利后的时局和我们的方针》 · 1945年",
-          "一时的后退现象，不能代替总的历史规律。 - 《为争取千百万群众进入抗日民族统一战线而斗争》 · 1937年",
-          "事物是往返曲折的，不是径情直遂的。 - 《论持久战》 · 1938年",
-          "气候变化了，衣服必须随着变化。 - 《一个极其重要的政策》 · 1942年",
-          "普通的人，容易为过去和当前的情况所迷惑，以为今后也不过如此。 - 《一个极其重要的政策》 · 1942年",
-          "他们缺乏事先看出航船将要遇到暗礁的能力。 - 《一个极其重要的政策》 · 1942年",
-          "凡事应该用脑筋好好想一想。 - 《学习和时局》 · 1944年",
-          "脑筋这个机器的作用，是专门思想的。 - 《学习和时局》 · 1944年",
-          "眉头一皱，计上心来，就是说多想出智慧。 - 《学习和时局》 · 1944年",
-          "所谓分析，就是分析事物的矛盾。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "分析的方法就是辩证的方法。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "要解决问题，还须作系统的周密的调查工作和研究工作，这就是分析的过程。 - 《反对党八股》 · 1942年",
-          "提出问题，首先就要对于问题即矛盾的两个基本方面加以大略的调查和研究。 - 《反对党八股》 · 1942年",
-          "什么叫问题？问题就是事物的矛盾。 - 《反对党八股》 · 1942年",
-          "哪里有没有解决的矛盾，哪里就有问题。 - 《反对党八股》 · 1942年",
-          "所谓片面性，就是不知道全面地看问题。 - 《矛盾论》 · 1937年",
-          "没有什么事物是不包含矛盾的，没有矛盾就没有世界。 - 《矛盾论》 · 1937年",
-          "矛盾不断出现，又不断解决，就是事物发展的辩证规律。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "不同质的矛盾，只有用不同质的方法才能解决。 - 《矛盾论》 · 1937年",
-          "不能把过程中所有的矛盾平均看待。 - 《矛盾论》 · 1937年",
-          "任何质量都表现为一定的数量，没有数量也就没有质量。 - 《党委会的工作方法》 · 1949年",
-          "对情况和问题一定要注意到它们的数量方面，要有基本的数量的分析。 - 《党委会的工作方法》 · 1949年",
-          "任何矛盾不但应当解决，也是完全可以解决的。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "不要只考虑一种方法，经常要考虑两种方法。 - 《做革命的促进派》 · 1957年",
-          "我们对问题要作全面的分析，才能解决得妥当。 - 《在中国共产党第八届中央委员会第二次全体会议上的讲话》 · 1956年",
-          "我们走路，不是两个脚同时走，总是参差不齐的。 - 《在中国共产党第八届中央委员会第二次全体会议上的讲话》 · 1956年",
-          "动是绝对的，静是暂时的，有条件的。 - 《在中国共产党第八届中央委员会第二次全体会议上的讲话》 · 1956年",
-          "事物在时间中运动，到那个时候该办了，就要办。 - 《农业合作化的一场辩论和当前的阶级斗争》 · 1955年",
-          "我们要根据具体的条件办事，是自然地而不是勉强地达到我们的目的。 - 《农业合作化的一场辩论和当前的阶级斗争》 · 1955年",
-          "为了判断正确的东西和错误的东西，常常需要有考验的时间。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "历史上新的正确的东西，在开始的时候常常得不到多数人承认。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "自古以来，没有先进的东西一开始就受欢迎，它总是要挨骂。 - 《在省市自治区党委书记会议上的讲话》 · 1957年",
-          "一切事物，它的现象同它的本质之间是有矛盾的。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "不然，用直觉一看就看出本质来，还要科学干什么？ - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "感觉到了的东西，我们不能立刻理解它，只有理解了的东西才更深刻地感觉它。 - 《实践论》 · 1937年",
-          "领导工作不仅要决定方针政策，还要制定正确的工作方法。 - 《党委会的工作方法》 · 1949年",
-          "什么东西只有抓得很紧，毫不放松，才能抓住。 - 《党委会的工作方法》 · 1949年",
-          "抓而不紧，等于不抓。 - 《党委会的工作方法》 · 1949年",
-          "不抓不行，抓而不紧也不行。 - 《党委会的工作方法》 · 1949年",
-          "弹钢琴要十个指头都动作，不能有的动，有的不动。 - 《党委会的工作方法》 · 1949年",
-          "十个指头的动作要有节奏，要互相配合。 - 《党委会的工作方法》 · 1949年",
-          "党委要抓紧中心工作，又要围绕中心工作而同时开展其它方面的工作。 - 《党委会的工作方法》 · 1949年",
-          "胸中有“数”。 - 《党委会的工作方法》 · 1949年",
-          "让大家知道要讨论什么问题，解决什么问题，并且早作准备。 - 《党委会的工作方法》 · 1949年",
-          "如果没有准备，就不要急于开会。 - 《党委会的工作方法》 · 1949年",
-          "讲话、演说、写文章和写决议案，都应当简明扼要。 - 《党委会的工作方法》 · 1949年",
-          "会议也不要开得太长。 - 《党委会的工作方法》 · 1949年",
-          "应当使总负责人和分负责人都知道，都负责。 - 《关于领导方法的若干问题》 · 1943年",
-          "在一定时间内只能有一个中心工作。 - 《关于领导方法的若干问题》 · 1943年",
-          "领导者的责任，归结起来，主要地是出主意、用干部两件事。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "不但要看干部的一时一事，而且要看干部的全部历史和全部工作。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "不但要关心党的干部，还要关心非党的干部。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "故领导者必须善于团结少数积极分子作为领导的骨干。 - 《关于领导方法的若干问题》 · 1943年",
-          "应当对这些经验作出适当的总结。 - 《论联合政府》 · 1945年",
-          "切记不要使问题成了堆，才来一个总结，放马后炮。 - 《农业合作化的一场辩论和当前的阶级斗争》 · 1955年",
-          "如果有问题，就要从个别中看出普遍性。 - 《农业合作化的一场辩论和当前的阶级斗争》 · 1955年",
-          "不要把所有的麻雀统统捉来解剖。 - 《农业合作化的一场辩论和当前的阶级斗争》 · 1955年",
-          "许多做领导工作的人，遇到困难问题，只是叹气，不能解决。 - 《反对本本主义》 · 1930年",
-          "你对于那个问题不能解决吗？那么，你就去调查那个问题的现状和它的历史吧！ - 《反对本本主义》 · 1930年",
-          "要进行广大的教育工作、说服工作、团结工作。 - 《增强党的团结，继承党的传统》 · 1956年",
-          "帮助他们解决各种必须解决的问题。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "只要你还能工作就多多少少应当工作。 - 《坚持艰苦奋斗，密切联系群众》 · 1957年",
-          "我们的同志必须用极大的努力去学习生产的技术和管理生产的方法。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "恰同学少年，风华正茂；书生意气，挥斥方遒。 - 《沁园春·长沙》 · 1925年",
-          "鹰击长空，鱼翔浅底，万类霜天竞自由。 - 《沁园春·长沙》 · 1925年",
-          "怅寥廓，问苍茫大地，谁主沉浮。 - 《沁园春·长沙》 · 1925年",
-          "到中流击水，浪遏飞舟。 - 《沁园春·长沙》 · 1925年",
-          "人生易老天难老，岁岁重阳。 - 《采桑子·重阳》 · 1929年",
-          "战地黄花分外香。 - 《采桑子·重阳》 · 1929年",
-          "胜似春光，寥廓江天万里霜。 - 《采桑子·重阳》 · 1929年",
-          "东方欲晓，莫道君行早。 - 《清平乐·会昌》 · 1934年",
-          "踏遍青山人未老，风景这边独好。 - 《清平乐·会昌》 · 1934年",
-          "赤橙黄绿青蓝紫，谁持彩练当空舞？ - 《菩萨蛮·大柏地》 · 1933年",
-          "雨后复斜阳，关山阵阵苍。 - 《菩萨蛮·大柏地》 · 1933年",
-          "装点此关山，今朝更好看。 - 《菩萨蛮·大柏地》 · 1933年",
-          "雄关漫道真如铁，而今迈步从头越。 - 《忆秦娥·娄山关》 · 1935年",
-          "红军不怕远征难，万水千山只等闲。 - 《七律·长征》 · 1935年",
-          "五岭逶迤腾细浪，乌蒙磅礴走泥丸。 - 《七律·长征》 · 1935年",
-          "更喜岷山千里雪，三军过后尽开颜。 - 《七律·长征》 · 1935年",
-          "不到长城非好汉，屈指行程二万。 - 《清平乐·六盘山》 · 1935年",
-          "天高云淡，望断南飞雁。 - 《清平乐·六盘山》 · 1935年",
-          "今日长缨在手，何时缚住苍龙？ - 《清平乐·六盘山》 · 1935年",
-          "江山如此多娇，引无数英雄竞折腰。 - 《沁园春·雪》 · 1936年",
-          "须晴日，看红装素裹，分外妖娆。 - 《沁园春·雪》 · 1936年",
-          "俱往矣，数风流人物，还看今朝。 - 《沁园春·雪》 · 1936年",
-          "牢骚太盛防肠断，风物长宜放眼量。 - 《七律·和柳亚子先生》 · 1949年",
-          "天若有情天亦老，人间正道是沧桑。 - 《七律·人民解放军占领南京》 · 1949年",
-          "万里长江横渡，极目楚天舒。 - 《水调歌头·游泳》 · 1956年",
-          "不管风吹浪打，胜似闲庭信步。 - 《水调歌头·游泳》 · 1956年",
-          "一桥飞架南北，天堑变通途。 - 《水调歌头·游泳》 · 1956年",
-          "为有牺牲多壮志，敢教日月换新天。 - 《七律·到韶山》 · 1959年",
-          "喜看稻菽千重浪，遍地英雄下夕烟。 - 《七律·到韶山》 · 1959年",
-          "暮色苍茫看劲松，乱云飞渡仍从容。 - 《七绝·为李进同志题所摄庐山仙人洞照》 · 1961年",
-          "天生一个仙人洞，无限风光在险峰。 - 《七绝·为李进同志题所摄庐山仙人洞照》 · 1961年",
-          "风雨送春归，飞雪迎春到。 - 《卜算子·咏梅》 · 1961年",
-          "已是悬崖百丈冰，犹有花枝俏。 - 《卜算子·咏梅》 · 1961年",
-          "俏也不争春，只把春来报。 - 《卜算子·咏梅》 · 1961年",
-          "待到山花烂漫时，她在丛中笑。 - 《卜算子·咏梅》 · 1961年",
-          "多少事，从来急；天地转，光阴迫。 - 《满江红·和郭沫若同志》 · 1963年",
-          "一万年太久，只争朝夕。 - 《满江红·和郭沫若同志》 · 1963年",
-          "可上九天揽月，可下五洋捉鳖，谈笑凯歌还。 - 《水调歌头·重上井冈山》 · 1965年",
-          "世上无难事，只要肯登攀。 - 《水调歌头·重上井冈山》 · 1965年",
-          "年年后浪推前浪，江草江花处处鲜。 - 《七律·洪都》 · 1965年",
-          "实事求是。 - 《改造我们的学习》 · 1941年",
-          "为人民服务。 - 《为人民服务》 · 1944年",
-          "虚心使人进步，骄傲使人落后。 - 《中国共产党第八次全国代表大会开幕词》 · 1956年",
-          "好好学习，天天向上。 - 《为陈永康小朋友题词》 · 1951年",
-          "百花齐放，百家争鸣。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "星星之火，可以燎原。 - 《星星之火，可以燎原》 · 1930年",
-          "夺取全国胜利，这只是万里长征走完了第一步。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "真理的标准只能是社会的实践。 - 《实践论》 · 1937年",
-          "实践、认识、再实践、再认识 - 《实践论》 · 1937年",
-          "捉住了这个主要矛盾，一切问题就迎刃而解了。 - 《矛盾论》 · 1937年",
-          "兵民是胜利之本 - 《论持久战》 · 1938年",
-          "为什么人的问题，是一个根本的问题，原则的问题。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "组织起来 - 《组织起来》 · 1943年",
-          "我们已经站起来了。 - 《中国人民站起来了》 · 1949年",
-          "我们的民族将再也不是一个被人侮辱的民族了 - 《中国人民站起来了》 · 1949年",
-          "一切反动派都是纸老虎。 - 《和美国记者安娜·刘易斯·斯特朗的谈话》 · 1946年",
-          "世界是你们的，也是我们的，但是归根结底是你们的。 - 《在莫斯科接见中国留学生的讲话》 · 1957年",
-          "宜将剩勇追穷寇，不可沽名学霸王。 - 《七律·人民解放军占领南京》 · 1949年",
-          "还必须使全国广大人民群众觉悟，甘心情愿和我们一起奋斗，去争取胜利。 - 《愚公移山》 · 1945年",
-          "什么人站在革命人民方面，他就是革命派。 - 《做一个完全的革命派》 · 1950年",
-          "只要我们依靠人民，相信人民群众的创造力是无穷无尽的，任何困难都是可以克服的。 - 《论联合政府》 · 1945年",
-          "把群众组织起来，把一切老百姓的力量、一切部队机关学校的力量、一切男女老少的全劳动力半劳动力，只要是可能的，就要毫无例外地动员起来，组织起来，成为一支劳动大军。 - 《组织起来》 · 1943年",
-          "一个正确的认识，往往需要经过由物质到精神，由精神到物质，即由实践到认识，由认识到实践这样多次的反复，才能够完成。 - 《人的正确思想是从哪里来的？》 · 1963年",
-          "我们讨论问题，应当从实际出发，不是从定义出发。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "不论做什么事，不懂得那件事的情形，它的性质，它和它以外的事情的关联，就不知道那件事的规律，就不知道如何去做，就不能做好那件事。 - 《中国革命战争的战略问题》 · 1936年",
-          "不根据实际情况进行讨论和审察，一味盲目执行，这种单纯建立在“上级”观念上的形式主义的态度是很不对的。 - 《反对本本主义》 · 1930年",
-          "形式主义是一种幼稚的、低级的、庸俗的、不用脑子的东西。 - 《反对党八股》 · 1942年",
-          "世界上怕就怕“认真”二字，共产党就最讲认真。 - 《在莫斯科大学接见中国留苏学生的讲话》 · 1957年",
-          "人是要有一点精神的。 - 《在中国共产党第八届中央委员会第二次全体会议上的讲话》 · 1956年",
-          "我们想到人民的利益，想到大多数人民的痛苦，我们为人民而死，就是死得其所。 - 《为人民服务》 · 1944年",
-          "一个人做点好事并不难，难的是一辈子做好事，不做坏事，一贯地有益于广大群众，一贯地有益于青年，一贯地有益于革命，艰苦奋斗几十年如一日，这才是最难最难的！ - 《在吴玉章同志六十寿辰庆祝大会上的祝词》 · 1940年",
-          "加强纪律性，革命无不胜。 - 《为〈中国青年〉复刊题词》 · 1948年",
-          "教育者必须先受教育。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "我们决不能一见成绩就自满自足起来。我们应该抑制自满，时时批评自己的缺点，好像我们为了自己的清洁，为了去掉灰尘，天天要洗脸，天天要扫地一样。 - 《组织起来》 · 1943年",
-          "没有文化的军队是愚蠢的军队，而愚蠢的军队是不能战胜敌人的！ - 《文化工作中的统一战线》 · 1944年",
-          "凡是敌人反对的，我们就要拥护；凡是敌人拥护的，我们就要反对。 - 《和中央社、扫荡报、新民报三记者的谈话》 · 1939年",
-          "不是东风压倒西风，就是西风压倒东风。 - 《在莫斯科共产党和工人党代表会议上的讲话》 · 1957年",
-          "我们不但善于破坏一个旧世界，我们还将善于建设一个新世界。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "卑贱者最聪明，高贵者最愚蠢。 - 《为丹东汽车厂技术革新报告的批语》 · 1958年",
-          "伤其十指，不如断其一指。 - 《中国革命战争的战略问题》 · 1936年",
-          "只有大量地消灭敌人，才能有效地保存自己。 - 《论持久战》 · 1938年",
-          "世上决没有无缘无故的爱，也没有无缘无故的恨。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "革命不是请客吃饭，不是做文章，不是绘画绣花，不能那样雅致，那样从容不迫，文质彬彬，那样温良恭俭让。 - 《湖南农民运动考察报告》 · 1927年",
-          "谁是我们的敌人？谁是我们的朋友？这个问题是革命的首要问题。 - 《中国社会各阶级的分析》 · 1925年",
-          "战略上要藐视敌人，战术上要重视敌人。 - 《关于目前党的政策中的几个重要问题》 · 1948年",
-          "在战争中学习战争。 - 《中国革命战争的战略问题》 · 1936年",
-          "敌进我退，敌驻我扰，敌疲我打，敌退我追。 - 《中国革命战争的战略问题》 · 1936年",
-          "打得赢就打，打不赢就走。 - 《中国革命战争的战略问题》 · 1936年",
-          "武器是战争的重要的因素，但不是决定的因素，决定的因素是人不是物。 - 《论持久战》 · 1938年",
-          "基本粒子也是可分的。 - 《关于坂田昌一文章的谈话》 · 1964年",
-          "马克思主义的哲学认为，对立统一规律是宇宙的根本规律。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "坐地日行八万里，巡天遥看一千河。 - 《七律二首·送瘟神》 · 1958年",
-          "扫帚不到，灰尘照例不会自己跑掉。 - 《抗日战争胜利后的时局和我们的方针》 · 1945年",
-          "人是要有帮助的。荷花虽好，也要绿叶扶持。一个篱笆要打三个桩，一个好汉要有三个帮。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "常常问题是提出了，但还不能解决，就是因为还没有暴露事物的内部联系。 - 《反对党八股》 · 1942年",
-          "懂得了全局性的东西，就更会使用局部性的东西，因为局部性的东西是隶属于全局性的东西的。 - 《中国革命战争的战略问题》 · 1936年",
-          "去粗取精、去伪存真、由此及彼、由表及里。 - 《中国革命战争的战略问题》 · 1936年",
-          "枪杆子里面出政权。 - 《在八七会议上的发言》 · 1927年",
-          "农村是一个广阔的天地，在那里是可以大有作为的。 - 《〈中国农村的社会主义高潮〉按语》 · 1955年",
-          "指点江山，激扬文字，粪土当年万户侯。 - 《沁园春·长沙》 · 1925年",
-          "核潜艇，一万年也要搞出来！ - 《关于研制核潜艇的谈话》 · 1959年",
-          "人不犯我，我不犯人；人若犯我，我必犯人。 - 《和中央社、扫荡报、新民报三记者的谈话》 · 1939年",
-          "三十八年过去，弹指一挥间。 - 《水调歌头·重上井冈山》 · 1965年",
-          "发展体育运动，增强人民体质。 - 《为中华全国体育总会成立题词》 · 1952年",
-          "高峡出平湖。 - 《水调歌头·游泳》 · 1956年",
-          "向雷锋同志学习。 - 《为学习雷锋题词》 · 1963年",
-          "生的伟大，死的光荣。 - 《为刘胡兰烈士题词》 · 1947年",
-          "把别人的经验变成自己的，他的本领就大了。 - 《对晋绥日报编辑人员的谈话》 · 1948年",
-          "情况是在不断地变化，要使自己的思想适应新的情况，就得学习。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "你是我二十年前的先生，你现在仍然是我的先生，你将来必定还是我的先生。 - 《给徐特立同志的一封信》 · 1937年",
-          "彻底的唯物主义者是无所畏惧的。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "贪污和浪费是极大的犯罪。 - 《我们的经济政策》 · 1934年"
-        ],
-        running: [
-          "没有调查，没有发言权。 - 《反对本本主义》 · 1930年",
-          "调查就像“十月怀胎”，解决问题就像“一朝分娩”。 - 《反对本本主义》 · 1930年",
-          "一切结论产生于调查情况的末尾，而不是在它的先头。 - 《反对本本主义》 · 1930年",
-          "调查就是解决问题。 - 《反对本本主义》 · 1930年",
-          "必须努力作实际调查，才能洗刷唯心精神。 - 《反对本本主义》 · 1930年",
-          "到群众中作实际调查去！ - 《反对本本主义》 · 1930年",
-          "一定都要亲身从事社会经济的实际调查。 - 《反对本本主义》 · 1930年",
-          "注重调查！反对瞎说！ - 《反对本本主义》 · 1930年",
-          "迈开你的两脚，到你的工作范围的各部分各地方去走走。 - 《反对本本主义》 · 1930年",
-          "你完完全全调查明白了，你对那个问题就有解决的办法了。 - 《反对本本主义》 · 1930年",
-          "必须按照随时变化随地不同的具体情况去做。 - 《抗日游击战争的战略问题》 · 1938年",
-          "这种态度，就是实事求是的态度。 - 《改造我们的学习》 · 1941年",
-          "“实事”就是客观存在着的一切事物。 - 《改造我们的学习》 · 1941年",
-          "“是”就是客观事物的内部联系，即规律性。 - 《改造我们的学习》 · 1941年",
-          "“求”就是我们去研究。 - 《改造我们的学习》 · 1941年",
-          "科学是老老实实的学问，任何一点调皮都是不行的。 - 《改造我们的学习》 · 1941年",
-          "我们还是老实一点吧！ - 《改造我们的学习》 · 1941年",
-          "在全党推行调查研究的计划，是转变党的作风的基础一环。 - 《改造我们的学习》 · 1941年",
-          "许多人是做实际工作的，他们也不注意客观情况的研究，往往单凭热情，把感想当政策。 - 《改造我们的学习》 · 1941年",
-          "东张西望，道听途说，决然得不到什么完全的知识。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "没有眼睛向下的兴趣和决心，是一辈子也不会真正懂得中国的事情的。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "第一是眼睛向下，不要只是昂首望天。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "群众是真正的英雄，而我们自己则往往是幼稚可笑的。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "和全党同志共同一起向群众学习，继续当一个小学生，这就是我的志愿。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "没有放下臭架子、甘当小学生的精神，是一定不能做，也一定做不好的。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "要了解情况，唯一的方法是向社会作调查。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "实际工作者须随时去了解变化着的情况。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "研究问题，忌带主观性、片面性和表面性。 - 《矛盾论》 · 1937年",
-          "真理只有一个，而究竟谁发现了真理，不依靠主观的夸张，而依靠客观的实践。 - 《新民主主义论》 · 1940年",
-          "只有千百万人民的革命实践，才是检验真理的尺度。 - 《新民主主义论》 · 1940年",
-          "凡真理都不装样子吓人，它只是老老实实地说下去和做下去。 - 《反对党八股》 · 1942年",
-          "思想必须反映客观实际。 - 《增强党的团结，继承党的传统》 · 1956年",
-          "按照实际情况决定工作方针，这是一切共产党员所必须牢牢记住的最基本的工作方法。 - 《在晋绥干部会议上的讲话》 · 1948年",
-          "一定要研究当前的情况，研究实际的经验和材料。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "尽可能不要被假象所迷惑。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "人们必须通过对现象的分析和研究，才能了解到事物的本质。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "通过实践而发现真理，又通过实践而证实真理和发展真理。 - 《实践论》 · 1937年",
-          "只有人们的社会实践，才是人们对于外界认识的真理性的标准。 - 《实践论》 · 1937年",
-          "你要知道梨子的滋味，你就得变革梨子，亲口吃一吃。 - 《实践论》 · 1937年",
-          "一切真知都是从直接经验发源的。 - 《实践论》 · 1937年",
-          "你要有知识，你就得参加变革现实的实践。 - 《实践论》 · 1937年",
-          "离开实践的认识是不可能的。 - 《实践论》 · 1937年",
-          "认识从实践始，经过实践得到了理论的认识，还须再回到实践去。 - 《实践论》 · 1937年",
-          "改造客观世界，也改造主观世界。 - 《实践论》 · 1937年",
-          "一定要使自己的思想合于客观外界的规律性。 - 《实践论》 · 1937年",
-          "感觉只解决现象问题，理论才解决本质问题。这些问题的解决，一点也不能离开实践。 - 《实践论》 · 1937年",
-          "认识的感性阶段有待于发展到理性阶段。 - 《实践论》 · 1937年",
-          "但人不能事事直接经验，事实上多数的知识都是间接经验的东西。 - 《实践论》 · 1937年",
-          "知识的问题是一个科学问题，来不得半点的虚伪和骄傲。 - 《实践论》 · 1937年",
-          "有了道听途说的一知半解，便自封为“天下第一”，适足见其不自量而已。 - 《实践论》 · 1937年",
-          "读书是学习，使用也是学习，而且是更重要的学习。 - 《中国革命战争的战略问题》 · 1936年",
-          "从没有经验到有经验，要有一个过程。 - 《对晋绥日报编辑人员的谈话》 · 1948年",
-          "经验对于干部是必需的，失败确是成功之母。 - 《中国革命战争的战略问题》 · 1936年",
-          "我们不但要提出任务，而且要解决完成任务的方法问题。 - 《关心群众生活，注意工作方法》 · 1934年",
-          "我们的任务是过河，但是没有桥或没有船就不能过。 - 《关心群众生活，注意工作方法》 · 1934年",
-          "不解决方法问题，任务也只是瞎说一顿。 - 《关心群众生活，注意工作方法》 · 1934年",
-          "不解决桥或船的问题，过河就是一句空话。 - 《关心群众生活，注意工作方法》 · 1934年",
-          "纸上的东西并不等于现实的东西。 - 《关于重庆谈判》 · 1945年",
-          "要把它变成现实的东西，还要经过很大的努力。 - 《关于重庆谈判》 · 1945年",
-          "外因是变化的条件，内因是变化的根据，外因通过内因而起作用。 - 《矛盾论》 · 1937年",
-          "鸡蛋因得适当的温度而变化为鸡子，但温度不能使石头变为鸡子。 - 《矛盾论》 · 1937年",
-          "事物发展的根本原因，不是在事物的外部而是在事物的内部。 - 《矛盾论》 · 1937年",
-          "理论和实践的矛盾，实践是主要的。 - 《矛盾论》 · 1937年",
-          "这就是说，理论与实践要统一。 - 《增强党的团结，继承党的传统》 · 1956年",
-          "任何外国的经验，只能作参考，不能当作教条。 - 《我们党的一些历史经验》 · 1956年",
-          "学习苏联，并不是所有事情都硬搬，教条主义就是硬搬。 - 《做革命的促进派》 · 1957年",
-          "我奉劝诸位，切记不要硬搬中国的经验。 - 《我们党的一些历史经验》 · 1956年",
-          "要使不懂得变成懂得，就要去做去看，这就是学习。 - 《对晋绥日报编辑人员的谈话》 · 1948年",
-          "现在能实行的我们就写，不能实行的就不写。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "学习的敌人是自己的满足，要认真学习一点东西，必须从不自满开始。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "对自己，“学而不厌”，对人家，“诲人不倦”，我们应取这种态度。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "不懂就是不懂，不要装懂。 - 《论人民民主专政》 · 1949年",
-          "要做好先生，首先要做好学生。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "先做学生，然后再做先生；先向下面干部请教，然后再下命令。 - 《党委会的工作方法》 · 1949年",
-          "我们切不可强不知以为知，要“不耻下问”。 - 《党委会的工作方法》 · 1949年",
-          "不懂得和不了解的东西要问下级，不要轻易表示赞成或反对。 - 《党委会的工作方法》 · 1949年",
-          "要善于倾听下面干部的意见。 - 《党委会的工作方法》 · 1949年",
-          "书当然不可不读，但是光读书，还不能解决问题。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "应当把工作以外的剩余精力主要放在学习上，养成学习的习惯。 - 《做革命的促进派》 · 1957年",
-          "我们要振作精神，下苦功学习。 - 《做革命的促进派》 · 1957年",
-          "下苦功，三个字，一个叫下，一个叫苦，一个叫功。 - 《做革命的促进派》 · 1957年",
-          "不论是知识分子，还是青年学生，都应该努力学习。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "中国靠我们来建设，我们必须努力学习。 - 《必须学会做经济工作》 · 1945年",
-          "我们要学的是属于普遍真理的东西，并且学习一定要与中国实际相结合。 - 《论十大关系》 · 1956年",
-          "不但在第一个五年计划期间要向人家学习，就是在几十个五年计划之后，还应当向人家学习。 - 《论十大关系》 · 1956年",
-          "自然科学方面，我们比较落后，特别要努力向外国学习。 - 《论十大关系》 · 1956年",
-          "当然，是要学习先进经验，不是学习落后经验。 - 《增强党的团结，继承党的传统》 · 1956年",
-          "我们大家要学习他毫无自私自利之心的精神。 - 《纪念白求恩》 · 1939年",
-          "一个人能力有大小，但只要有这点精神，就是一个高尚的人，一个纯粹的人。 - 《纪念白求恩》 · 1939年",
-          "我希望你们也不要自满。 - 《组织起来》 · 1943年",
-          "不要重犯胜利时骄傲的错误。 - 《学习和时局》 · 1944年",
-          "不要因为我们的工作有成绩就骄傲自满起来。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "一百年也不要骄傲。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "永远也不要翘尾巴。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "四五十岁以上的人，年纪越大，经验越多，就应当更谦虚。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "科学没有什么谦虚不谦虚的问题。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "知识分子接受前人的经验，主要是靠读书。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "只有使二者互相结合，才会产生好的比较完全的知识。 - 《整顿党的作风》 · 1942年",
-          "而要打成一片，就应当认真学习群众的语言。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "在学校则要向学生学习。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "有很多东西，老干部不如新干部，要向他们学习。 - 《坚持艰苦奋斗，密切联系群众》 · 1957年",
-          "务必使同志们继续地保持谦虚、谨慎、不骄、不躁的作风。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "务必使同志们继续地保持艰苦奋斗的作风。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "我们能够去掉不良作风，保持优良作风。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "我们能够学会我们原来不懂的东西。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "力戒骄傲。这对领导者是一个原则问题，也是保持团结的一个重要条件。 - 《党委会的工作方法》 · 1949年",
-          "就是没有犯过大错误，而且工作有了很大成绩的人，也不要骄傲。 - 《党委会的工作方法》 · 1949年",
-          "就是到五十年后象个样子了，也要和现在一样谦虚。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "牛皮不要吹得太大，尾巴不要翘起来。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "戒骄戒躁，永远保持谦虚进取的精神。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "不要夸大干部的这种作用。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "事业是多数人做的，少数人的作用是有限的。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "没有你，地球还是照样地转，事业还是照样地进行。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "我们的同志不要靠老资格吃饭，要靠解决问题正确吃饭。 - 《坚持艰苦奋斗，密切联系群众》 · 1957年",
-          "靠正确，不靠资格。 - 《坚持艰苦奋斗，密切联系群众》 · 1957年",
-          "力戒任何的虚夸和骄傲。 - 《为建设一个伟大的社会主义国家而奋斗》 · 1954年",
-          "孙先生是一个谦虚的人。 - 《纪念孙中山先生》 · 1956年",
-          "我认为，中国有两条缺点，同时又是两条优点。 - 《论十大关系》 · 1956年",
-          "一万年都有两点。 - 《论十大关系》 · 1956年",
-          "总之，是两点而不是一点。 - 《论十大关系》 · 1956年",
-          "说只有一点，叫知其一不知其二。 - 《论十大关系》 · 1956年",
-          "自己毫无主见，往往由一个极端走到另一个极端。 - 《论十大关系》 · 1956年",
-          "应当承认，总是有优点和缺点这两点。 - 《论十大关系》 · 1956年",
-          "威信是逐渐建立的。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "真正了解，才能相信。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "因为我们是为人民服务的，所以，我们如果有缺点，就不怕别人批评指出。 - 《为人民服务》 · 1944年",
-          "不管是什么人，谁向我们指出都行。 - 《为人民服务》 · 1944年",
-          "只要你说得对，我们就改正。 - 《为人民服务》 · 1944年",
-          "你说的办法对人民有好处，我们就照你的办。 - 《为人民服务》 · 1944年",
-          "只要我们为人民的利益坚持好的，为人民的利益改正错的，我们这个队伍就一定会兴旺起来。 - 《为人民服务》 · 1944年",
-          "我们都是来自五湖四海，为了一个共同的革命目标，走到一起来了。 - 《为人民服务》 · 1944年",
-          "真正的好心，必须对于自己工作的缺点错误有完全诚意的自我批评。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "真正的好心，必须顾及效果，总结经验，研究方法。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "一个人做事只凭动机，不问效果，等于一个医生只顾开药方。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "社会实践及其效果是检验主观愿望或动机的标准。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "我们每天都要洗脸，许多人并且不止洗一次，洗完之后还要拿镜子照一照。 - 《反对党八股》 · 1942年",
-          "我们写文章，做演说，只要像洗脸这样负责，就差不多了。 - 《反对党八股》 · 1942年",
-          "拿不出来的东西就不要拿出来。 - 《反对党八股》 · 1942年",
-          "这种责任心薄弱的坏习惯，必须改正才好。 - 《反对党八股》 · 1942年",
-          "办事不认真，无一定计划，无一定方向，敷衍了事，得过且过。 - 《反对自由主义》 · 1937年",
-          "事不关己，高高挂起；明知不对，少说为佳；明哲保身，但求无过。 - 《反对自由主义》 · 1937年",
-          "当面不说，背后乱说；开会不说，会后乱说。 - 《反对自由主义》 · 1937年",
-          "心目中没有集体生活的原则，只有自由放任。 - 《反对自由主义》 · 1937年",
-          "自己错了，也已经懂得，又不想改正，自己对自己采取自由主义。 - 《反对自由主义》 · 1937年",
-          "大事做不来，小事又不做，工作随便，学习松懈。 - 《反对自由主义》 · 1937年",
-          "我们不怕说出自己的毛病，我们一定要改正自己的毛病。 - 《在陕甘宁边区参议会的演说》 · 1941年",
-          "犯了错误则要求改正，改正得越迅速，越彻底，越好。 - 《论人民民主专政》 · 1949年",
-          "共产党人必须随时准备修正错误。 - 《论联合政府》 · 1945年",
-          "共产党人不要怕犯错误。 - 《我们党的一些历史经验》 · 1956年",
-          "犯了错误，也得了犯错误的经验。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "人大概是没有不犯错误的，多多少少要犯错误，犯了错误就要帮助。 - 《论十大关系》 · 1956年",
-          "犯错误的人，除了极少数坚持错误、屡教不改的以外，大多数是可以改正的。 - 《论十大关系》 · 1956年",
-          "人是要帮助的，没有犯错误的人要帮助，犯了错误的人更要帮助。 - 《论十大关系》 · 1956年",
-          "从善意出发帮助他改正错误，使他有一条出路。 - 《党内团结的辩证方法》 · 1957年",
-          "不因为一个人犯了错误就否定他的一切。 - 《党内团结的辩证方法》 · 1957年",
-          "一定要进行认真的而不是敷衍的批评和自我批评。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "要划清正确和错误、成绩和缺点的界限。 - 《党委会的工作方法》 · 1949年",
-          "一个人的工作，究竟是三分成绩七分错误，还是七分成绩三分错误，必须有个根本的估计。 - 《党委会的工作方法》 · 1949年",
-          "反对浪费，同批判其它缺点错误一样，好比洗脸。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "要团结一切可以团结和应当团结的力量。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "团结广大人民，团结得越多越好。 - 《关于重庆谈判》 · 1945年",
-          "一切可以团结的力量都要团结。 - 《论十大关系》 · 1956年",
-          "谅解、支持和友谊，比什么都重要。 - 《党委会的工作方法》 · 1949年",
-          "要把问题摆到桌面上来。 - 《党委会的工作方法》 · 1949年",
-          "不要在背后议论。 - 《党委会的工作方法》 · 1949年",
-          "有了问题就开会，摆到桌面上来讨论，规定它几条，问题就解决了。 - 《党委会的工作方法》 · 1949年",
-          "“班长”和委员还要能互相谅解。 - 《党委会的工作方法》 · 1949年",
-          "注意团结那些和自己意见不同的同志一道工作。 - 《党委会的工作方法》 · 1949年",
-          "所谓团结，就是团结跟自己意见分歧的，看不起自己的，不尊重自己的。 - 《增强党的团结，继承党的传统》 · 1956年",
-          "从团结的愿望出发。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "为了改造，先要团结。 - 《文化工作中的统一战线》 · 1944年",
-          "要把界限划好，必须经过细致的研究和分析。 - 《党委会的工作方法》 · 1949年",
-          "一切妨害团结的现象，都在必须克服之列。 - 《论联合政府》 · 1945年",
-          "我们要提倡同地方商量办事的作风。 - 《论十大关系》 · 1956年",
-          "凡是同地方有关的事情，都要先同地方商量，商量好了再下命令。 - 《论十大关系》 · 1956年",
-          "同他们诚恳地坦白地商量和解决那些必须商量和解决的问题。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "要人家服，只能说服，不能压服。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "压服的结果总是压而不服。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "不会说服怎么办？这就要学习。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "我们一定要学会通过辩论的方法、说理的方法，来克服各种错误思想。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "只有采取讨论的方法，批评的方法，说理的方法，才能真正解决问题。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "对于错误的意见，不是压服，而是说服，以理服人。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "发展各种意见之间的相互争论和相互批评。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "既容许批评的自由，也容许批评批评者的自由。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "必须兼顾国家、集体和个人三个方面。 - 《论十大关系》 · 1956年",
-          "中央和各级党委必须坚持集体领导的原则。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "同志们，只要我们能团结，这个目的就一定能够达到。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "我们这个队伍完全是为着解放人民的，是彻底地为人民的利益工作的。 - 《为人民服务》 · 1944年",
-          "全心全意地为人民服务，一刻也不脱离群众。 - 《论联合政府》 · 1945年",
-          "一切从人民的利益出发，而不是从个人或小集团的利益出发。 - 《论联合政府》 · 1945年",
-          "人民，只有人民，才是创造世界历史的动力。 - 《论联合政府》 · 1945年",
-          "真正的铜墙铁壁是什么？是群众，是千百万真心实意地拥护革命的群众。 - 《关心群众生活，注意工作方法》 · 1934年",
-          "群众齐心了，一切事情就好办了。 - 《对晋绥日报编辑人员的谈话》 · 1948年",
-          "从群众中来，到群众中去。 - 《关于领导方法的若干问题》 · 1943年",
-          "然后再从群众中集中起来，再到群众中坚持下去。 - 《关于领导方法的若干问题》 · 1943年",
-          "如此循环，一次比一次地更正确、更生动、更丰富。 - 《关于领导方法的若干问题》 · 1943年",
-          "想问题从群众出发就好办。 - 《切实执行十大政策》 · 1943年",
-          "只有代表群众才能教育群众，只有做群众的学生才能做群众的先生。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "每到一地，就和那里的群众打成一片，不是高踞于群众之上，而是深入于群众之中。 - 《论联合政府》 · 1945年",
-          "为什么人服务的问题解决了，接着的问题就是如何去服务。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "任何一种东西，必须能使人民群众得到真实的利益，才是好的东西。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "国家机关工作人员必须为人民服务。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "国家机关必须依靠人民群众。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "文化工作者必须有为人民服务的高度的热忱。 - 《文化工作中的统一战线》 · 1944年",
-          "一切为群众的工作都要从群众的需要出发，而不是从任何良好的个人愿望出发。 - 《文化工作中的统一战线》 · 1944年",
-          "群众是否已经了解并且是否愿意行动起来，要到群众中去考察才会知道。 - 《论联合政府》 · 1945年",
-          "我们的同志不要以为自己了解了的东西，广大群众也和自己一样都了解了。 - 《论联合政府》 · 1945年",
-          "共产党基本的一条，就是直接依靠广大革命人民群众。 - 《在扩大的中央工作会议上的讲话》 · 1962年",
-          "共产党的路线，就是人民的路线。 - 《在〈解放日报〉改版座谈会上的讲话》 · 1942年",
-          "群众有伟大的创造力。 - 《组织起来》 · 1943年",
-          "中国人民中间，实在有成千成万的“诸葛亮”。 - 《组织起来》 · 1943年",
-          "依靠民众则一切困难能够克服。 - 《抗战十五个月的总结》 · 1938年",
-          "群众对领导者真正佩服，要靠在革命实践中了解。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "下定决心，不怕牺牲，排除万难，去争取胜利。 - 《愚公移山》 · 1945年",
-          "我们的同志在困难的时候，要看到成绩，要看到光明，要提高我们的勇气。 - 《为人民服务》 · 1944年",
-          "前途是光明的，道路是曲折的。 - 《关于重庆谈判》 · 1945年",
-          "世界上没有直路，要准备走曲折的路，不要贪便宜。 - 《关于重庆谈判》 · 1945年",
-          "中国的问题是复杂的，我们的脑子也要复杂一点。 - 《关于重庆谈判》 · 1945年",
-          "越是困难的地方越是要去，这才是好同志。 - 《关于重庆谈判》 · 1945年",
-          "艰苦的工作就像担子，摆在我们的面前，看我们敢不敢承担。 - 《关于重庆谈判》 · 1945年",
-          "有的人拈轻怕重，把重担子推给人家，自己拣轻的挑。 - 《关于重庆谈判》 · 1945年",
-          "享受让给人家，担子拣重的挑，吃苦在别人前头，享受在别人后头。 - 《关于重庆谈判》 · 1945年",
-          "多少一点困难怕什么。 - 《别了，司徒雷登》 · 1949年",
-          "中国人死都不怕，还怕困难吗？ - 《别了，司徒雷登》 · 1949年",
-          "中国的前途如何，靠我们大家的努力如何来决定。 - 《关于重庆谈判》 · 1945年",
-          "我们自己的命运完全应当由我们自己来掌握。 - 《目前形势和我们的任务》 · 1947年",
-          "我们应当在自己内部肃清一切软弱无能的思想。 - 《目前形势和我们的任务》 · 1947年",
-          "这不过是暂时的现象，黑暗即将过去，曙光即在前头。 - 《目前形势和我们的任务》 · 1947年",
-          "从来没有不经过打扫而自动去掉的灰尘。 - 《抗日战争胜利后的时局和我们的方针》 · 1945年",
-          "手里拿着扫帚就要研究扫的办法，不要躺在床上。 - 《抗日战争胜利后的时局和我们的方针》 · 1945年",
-          "条件多具备一分，早具备一日，胜利的把握就多一分。 - 《论持久战》 · 1938年",
-          "我们主张为着争取最后胜利所必要的一切条件而努力。 - 《论持久战》 · 1938年",
-          "不打无准备之仗，不打无把握之仗。 - 《目前形势和我们的任务》 · 1947年",
-          "我们历来不打无准备无把握之仗。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "尽管有那么多，我们都先准备好了，就不怕了。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "只要上面善于提出任务，放手让下面自力更生，问题就解决了。 - 《论军队生产自给，兼论整风和生产两大运动的重要性》 · 1945年",
-          "需要几十年艰苦奋斗的时间。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "要勤俭持家，作长远打算。 - 《做革命的促进派》 · 1957年",
-          "不能希望一年把好事都做完。 - 《论十大关系》 · 1956年",
-          "两头都要抓紧，学习工作要抓紧，睡眠休息娱乐也要抓紧。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "身体好并不一定学习好，学习要有一些办法。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "准备到了那里，就要生根、开花、结果。 - 《关于重庆谈判》 · 1945年",
-          "中国人民应当加倍努力，为完成自己的神圣任务而奋斗。 - 《论联合政府》 · 1945年",
-          "全国青年们，努力啊！ - 《五四运动》 · 1939年",
-          "道路总是曲折的，前途总是光明的。 - 《论十大关系》 · 1956年",
-          "事情有大道理，有小道理，一切小道理都归大道理管着。 - 《反对日本进攻的方针、办法和前途》 · 1937年",
-          "办法是跟着方针来的。 - 《反对日本进攻的方针、办法和前途》 · 1937年",
-          "没有全局在胸，是不会真的投下一着好棋子的。 - 《中国革命战争的战略问题》 · 1936年",
-          "共产党员必须懂得以局部需要服从全局需要这一个道理。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "没有好的全战役计划，绝不能有真正好的第一仗。 - 《中国革命战争的战略问题》 · 1936年",
-          "不要企图建立长时期的具体计划。 - 《中国革命战争的战略问题》 · 1936年",
-          "大方向虽在一个时期中是不变更的，然而大方向内的小方向则是随时变更的。 - 《中国革命战争的战略问题》 · 1936年",
-          "我们看事情必须要看它的实质，而把它的现象只看作入门的向导。 - 《星星之火，可以燎原》 · 1930年",
-          "一进了门就要抓住它的实质，这才是可靠的科学的分析方法。 - 《星星之火，可以燎原》 · 1930年",
-          "看它的过去，就可以知道它的现在；看它的过去和现在，就可以知道它的将来。 - 《抗日战争胜利后的时局和我们的方针》 · 1945年",
-          "一时的后退现象，不能代替总的历史规律。 - 《为争取千百万群众进入抗日民族统一战线而斗争》 · 1937年",
-          "事物是往返曲折的，不是径情直遂的。 - 《论持久战》 · 1938年",
-          "气候变化了，衣服必须随着变化。 - 《一个极其重要的政策》 · 1942年",
-          "普通的人，容易为过去和当前的情况所迷惑，以为今后也不过如此。 - 《一个极其重要的政策》 · 1942年",
-          "他们缺乏事先看出航船将要遇到暗礁的能力。 - 《一个极其重要的政策》 · 1942年",
-          "凡事应该用脑筋好好想一想。 - 《学习和时局》 · 1944年",
-          "脑筋这个机器的作用，是专门思想的。 - 《学习和时局》 · 1944年",
-          "眉头一皱，计上心来，就是说多想出智慧。 - 《学习和时局》 · 1944年",
-          "所谓分析，就是分析事物的矛盾。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "分析的方法就是辩证的方法。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "要解决问题，还须作系统的周密的调查工作和研究工作，这就是分析的过程。 - 《反对党八股》 · 1942年",
-          "提出问题，首先就要对于问题即矛盾的两个基本方面加以大略的调查和研究。 - 《反对党八股》 · 1942年",
-          "什么叫问题？问题就是事物的矛盾。 - 《反对党八股》 · 1942年",
-          "哪里有没有解决的矛盾，哪里就有问题。 - 《反对党八股》 · 1942年",
-          "所谓片面性，就是不知道全面地看问题。 - 《矛盾论》 · 1937年",
-          "没有什么事物是不包含矛盾的，没有矛盾就没有世界。 - 《矛盾论》 · 1937年",
-          "矛盾不断出现，又不断解决，就是事物发展的辩证规律。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "不同质的矛盾，只有用不同质的方法才能解决。 - 《矛盾论》 · 1937年",
-          "不能把过程中所有的矛盾平均看待。 - 《矛盾论》 · 1937年",
-          "任何质量都表现为一定的数量，没有数量也就没有质量。 - 《党委会的工作方法》 · 1949年",
-          "对情况和问题一定要注意到它们的数量方面，要有基本的数量的分析。 - 《党委会的工作方法》 · 1949年",
-          "任何矛盾不但应当解决，也是完全可以解决的。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "不要只考虑一种方法，经常要考虑两种方法。 - 《做革命的促进派》 · 1957年",
-          "我们对问题要作全面的分析，才能解决得妥当。 - 《在中国共产党第八届中央委员会第二次全体会议上的讲话》 · 1956年",
-          "我们走路，不是两个脚同时走，总是参差不齐的。 - 《在中国共产党第八届中央委员会第二次全体会议上的讲话》 · 1956年",
-          "动是绝对的，静是暂时的，有条件的。 - 《在中国共产党第八届中央委员会第二次全体会议上的讲话》 · 1956年",
-          "事物在时间中运动，到那个时候该办了，就要办。 - 《农业合作化的一场辩论和当前的阶级斗争》 · 1955年",
-          "我们要根据具体的条件办事，是自然地而不是勉强地达到我们的目的。 - 《农业合作化的一场辩论和当前的阶级斗争》 · 1955年",
-          "为了判断正确的东西和错误的东西，常常需要有考验的时间。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "历史上新的正确的东西，在开始的时候常常得不到多数人承认。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "自古以来，没有先进的东西一开始就受欢迎，它总是要挨骂。 - 《在省市自治区党委书记会议上的讲话》 · 1957年",
-          "一切事物，它的现象同它的本质之间是有矛盾的。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "不然，用直觉一看就看出本质来，还要科学干什么？ - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "感觉到了的东西，我们不能立刻理解它，只有理解了的东西才更深刻地感觉它。 - 《实践论》 · 1937年",
-          "领导工作不仅要决定方针政策，还要制定正确的工作方法。 - 《党委会的工作方法》 · 1949年",
-          "什么东西只有抓得很紧，毫不放松，才能抓住。 - 《党委会的工作方法》 · 1949年",
-          "抓而不紧，等于不抓。 - 《党委会的工作方法》 · 1949年",
-          "不抓不行，抓而不紧也不行。 - 《党委会的工作方法》 · 1949年",
-          "弹钢琴要十个指头都动作，不能有的动，有的不动。 - 《党委会的工作方法》 · 1949年",
-          "十个指头的动作要有节奏，要互相配合。 - 《党委会的工作方法》 · 1949年",
-          "党委要抓紧中心工作，又要围绕中心工作而同时开展其它方面的工作。 - 《党委会的工作方法》 · 1949年",
-          "胸中有“数”。 - 《党委会的工作方法》 · 1949年",
-          "让大家知道要讨论什么问题，解决什么问题，并且早作准备。 - 《党委会的工作方法》 · 1949年",
-          "如果没有准备，就不要急于开会。 - 《党委会的工作方法》 · 1949年",
-          "讲话、演说、写文章和写决议案，都应当简明扼要。 - 《党委会的工作方法》 · 1949年",
-          "会议也不要开得太长。 - 《党委会的工作方法》 · 1949年",
-          "应当使总负责人和分负责人都知道，都负责。 - 《关于领导方法的若干问题》 · 1943年",
-          "在一定时间内只能有一个中心工作。 - 《关于领导方法的若干问题》 · 1943年",
-          "领导者的责任，归结起来，主要地是出主意、用干部两件事。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "不但要看干部的一时一事，而且要看干部的全部历史和全部工作。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "不但要关心党的干部，还要关心非党的干部。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "故领导者必须善于团结少数积极分子作为领导的骨干。 - 《关于领导方法的若干问题》 · 1943年",
-          "应当对这些经验作出适当的总结。 - 《论联合政府》 · 1945年",
-          "切记不要使问题成了堆，才来一个总结，放马后炮。 - 《农业合作化的一场辩论和当前的阶级斗争》 · 1955年",
-          "如果有问题，就要从个别中看出普遍性。 - 《农业合作化的一场辩论和当前的阶级斗争》 · 1955年",
-          "不要把所有的麻雀统统捉来解剖。 - 《农业合作化的一场辩论和当前的阶级斗争》 · 1955年",
-          "许多做领导工作的人，遇到困难问题，只是叹气，不能解决。 - 《反对本本主义》 · 1930年",
-          "你对于那个问题不能解决吗？那么，你就去调查那个问题的现状和它的历史吧！ - 《反对本本主义》 · 1930年",
-          "要进行广大的教育工作、说服工作、团结工作。 - 《增强党的团结，继承党的传统》 · 1956年",
-          "帮助他们解决各种必须解决的问题。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "只要你还能工作就多多少少应当工作。 - 《坚持艰苦奋斗，密切联系群众》 · 1957年",
-          "我们的同志必须用极大的努力去学习生产的技术和管理生产的方法。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "恰同学少年，风华正茂；书生意气，挥斥方遒。 - 《沁园春·长沙》 · 1925年",
-          "鹰击长空，鱼翔浅底，万类霜天竞自由。 - 《沁园春·长沙》 · 1925年",
-          "怅寥廓，问苍茫大地，谁主沉浮。 - 《沁园春·长沙》 · 1925年",
-          "到中流击水，浪遏飞舟。 - 《沁园春·长沙》 · 1925年",
-          "人生易老天难老，岁岁重阳。 - 《采桑子·重阳》 · 1929年",
-          "战地黄花分外香。 - 《采桑子·重阳》 · 1929年",
-          "胜似春光，寥廓江天万里霜。 - 《采桑子·重阳》 · 1929年",
-          "东方欲晓，莫道君行早。 - 《清平乐·会昌》 · 1934年",
-          "踏遍青山人未老，风景这边独好。 - 《清平乐·会昌》 · 1934年",
-          "赤橙黄绿青蓝紫，谁持彩练当空舞？ - 《菩萨蛮·大柏地》 · 1933年",
-          "雨后复斜阳，关山阵阵苍。 - 《菩萨蛮·大柏地》 · 1933年",
-          "装点此关山，今朝更好看。 - 《菩萨蛮·大柏地》 · 1933年",
-          "雄关漫道真如铁，而今迈步从头越。 - 《忆秦娥·娄山关》 · 1935年",
-          "红军不怕远征难，万水千山只等闲。 - 《七律·长征》 · 1935年",
-          "五岭逶迤腾细浪，乌蒙磅礴走泥丸。 - 《七律·长征》 · 1935年",
-          "更喜岷山千里雪，三军过后尽开颜。 - 《七律·长征》 · 1935年",
-          "不到长城非好汉，屈指行程二万。 - 《清平乐·六盘山》 · 1935年",
-          "天高云淡，望断南飞雁。 - 《清平乐·六盘山》 · 1935年",
-          "今日长缨在手，何时缚住苍龙？ - 《清平乐·六盘山》 · 1935年",
-          "江山如此多娇，引无数英雄竞折腰。 - 《沁园春·雪》 · 1936年",
-          "须晴日，看红装素裹，分外妖娆。 - 《沁园春·雪》 · 1936年",
-          "俱往矣，数风流人物，还看今朝。 - 《沁园春·雪》 · 1936年",
-          "牢骚太盛防肠断，风物长宜放眼量。 - 《七律·和柳亚子先生》 · 1949年",
-          "天若有情天亦老，人间正道是沧桑。 - 《七律·人民解放军占领南京》 · 1949年",
-          "万里长江横渡，极目楚天舒。 - 《水调歌头·游泳》 · 1956年",
-          "不管风吹浪打，胜似闲庭信步。 - 《水调歌头·游泳》 · 1956年",
-          "一桥飞架南北，天堑变通途。 - 《水调歌头·游泳》 · 1956年",
-          "为有牺牲多壮志，敢教日月换新天。 - 《七律·到韶山》 · 1959年",
-          "喜看稻菽千重浪，遍地英雄下夕烟。 - 《七律·到韶山》 · 1959年",
-          "暮色苍茫看劲松，乱云飞渡仍从容。 - 《七绝·为李进同志题所摄庐山仙人洞照》 · 1961年",
-          "天生一个仙人洞，无限风光在险峰。 - 《七绝·为李进同志题所摄庐山仙人洞照》 · 1961年",
-          "风雨送春归，飞雪迎春到。 - 《卜算子·咏梅》 · 1961年",
-          "已是悬崖百丈冰，犹有花枝俏。 - 《卜算子·咏梅》 · 1961年",
-          "俏也不争春，只把春来报。 - 《卜算子·咏梅》 · 1961年",
-          "待到山花烂漫时，她在丛中笑。 - 《卜算子·咏梅》 · 1961年",
-          "多少事，从来急；天地转，光阴迫。 - 《满江红·和郭沫若同志》 · 1963年",
-          "一万年太久，只争朝夕。 - 《满江红·和郭沫若同志》 · 1963年",
-          "可上九天揽月，可下五洋捉鳖，谈笑凯歌还。 - 《水调歌头·重上井冈山》 · 1965年",
-          "世上无难事，只要肯登攀。 - 《水调歌头·重上井冈山》 · 1965年",
-          "年年后浪推前浪，江草江花处处鲜。 - 《七律·洪都》 · 1965年",
-          "实事求是。 - 《改造我们的学习》 · 1941年",
-          "为人民服务。 - 《为人民服务》 · 1944年",
-          "虚心使人进步，骄傲使人落后。 - 《中国共产党第八次全国代表大会开幕词》 · 1956年",
-          "好好学习，天天向上。 - 《为陈永康小朋友题词》 · 1951年",
-          "百花齐放，百家争鸣。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "星星之火，可以燎原。 - 《星星之火，可以燎原》 · 1930年",
-          "夺取全国胜利，这只是万里长征走完了第一步。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "真理的标准只能是社会的实践。 - 《实践论》 · 1937年",
-          "实践、认识、再实践、再认识 - 《实践论》 · 1937年",
-          "捉住了这个主要矛盾，一切问题就迎刃而解了。 - 《矛盾论》 · 1937年",
-          "兵民是胜利之本 - 《论持久战》 · 1938年",
-          "为什么人的问题，是一个根本的问题，原则的问题。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "组织起来 - 《组织起来》 · 1943年",
-          "我们已经站起来了。 - 《中国人民站起来了》 · 1949年",
-          "我们的民族将再也不是一个被人侮辱的民族了 - 《中国人民站起来了》 · 1949年",
-          "一切反动派都是纸老虎。 - 《和美国记者安娜·刘易斯·斯特朗的谈话》 · 1946年",
-          "世界是你们的，也是我们的，但是归根结底是你们的。 - 《在莫斯科接见中国留学生的讲话》 · 1957年",
-          "宜将剩勇追穷寇，不可沽名学霸王。 - 《七律·人民解放军占领南京》 · 1949年",
-          "还必须使全国广大人民群众觉悟，甘心情愿和我们一起奋斗，去争取胜利。 - 《愚公移山》 · 1945年",
-          "什么人站在革命人民方面，他就是革命派。 - 《做一个完全的革命派》 · 1950年",
-          "只要我们依靠人民，相信人民群众的创造力是无穷无尽的，任何困难都是可以克服的。 - 《论联合政府》 · 1945年",
-          "把群众组织起来，把一切老百姓的力量、一切部队机关学校的力量、一切男女老少的全劳动力半劳动力，只要是可能的，就要毫无例外地动员起来，组织起来，成为一支劳动大军。 - 《组织起来》 · 1943年",
-          "一个正确的认识，往往需要经过由物质到精神，由精神到物质，即由实践到认识，由认识到实践这样多次的反复，才能够完成。 - 《人的正确思想是从哪里来的？》 · 1963年",
-          "我们讨论问题，应当从实际出发，不是从定义出发。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "不论做什么事，不懂得那件事的情形，它的性质，它和它以外的事情的关联，就不知道那件事的规律，就不知道如何去做，就不能做好那件事。 - 《中国革命战争的战略问题》 · 1936年",
-          "不根据实际情况进行讨论和审察，一味盲目执行，这种单纯建立在“上级”观念上的形式主义的态度是很不对的。 - 《反对本本主义》 · 1930年",
-          "形式主义是一种幼稚的、低级的、庸俗的、不用脑子的东西。 - 《反对党八股》 · 1942年",
-          "世界上怕就怕“认真”二字，共产党就最讲认真。 - 《在莫斯科大学接见中国留苏学生的讲话》 · 1957年",
-          "人是要有一点精神的。 - 《在中国共产党第八届中央委员会第二次全体会议上的讲话》 · 1956年",
-          "我们想到人民的利益，想到大多数人民的痛苦，我们为人民而死，就是死得其所。 - 《为人民服务》 · 1944年",
-          "一个人做点好事并不难，难的是一辈子做好事，不做坏事，一贯地有益于广大群众，一贯地有益于青年，一贯地有益于革命，艰苦奋斗几十年如一日，这才是最难最难的！ - 《在吴玉章同志六十寿辰庆祝大会上的祝词》 · 1940年",
-          "加强纪律性，革命无不胜。 - 《为〈中国青年〉复刊题词》 · 1948年",
-          "教育者必须先受教育。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "我们决不能一见成绩就自满自足起来。我们应该抑制自满，时时批评自己的缺点，好像我们为了自己的清洁，为了去掉灰尘，天天要洗脸，天天要扫地一样。 - 《组织起来》 · 1943年",
-          "没有文化的军队是愚蠢的军队，而愚蠢的军队是不能战胜敌人的！ - 《文化工作中的统一战线》 · 1944年",
-          "凡是敌人反对的，我们就要拥护；凡是敌人拥护的，我们就要反对。 - 《和中央社、扫荡报、新民报三记者的谈话》 · 1939年",
-          "不是东风压倒西风，就是西风压倒东风。 - 《在莫斯科共产党和工人党代表会议上的讲话》 · 1957年",
-          "我们不但善于破坏一个旧世界，我们还将善于建设一个新世界。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "卑贱者最聪明，高贵者最愚蠢。 - 《为丹东汽车厂技术革新报告的批语》 · 1958年",
-          "伤其十指，不如断其一指。 - 《中国革命战争的战略问题》 · 1936年",
-          "只有大量地消灭敌人，才能有效地保存自己。 - 《论持久战》 · 1938年",
-          "世上决没有无缘无故的爱，也没有无缘无故的恨。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "革命不是请客吃饭，不是做文章，不是绘画绣花，不能那样雅致，那样从容不迫，文质彬彬，那样温良恭俭让。 - 《湖南农民运动考察报告》 · 1927年",
-          "谁是我们的敌人？谁是我们的朋友？这个问题是革命的首要问题。 - 《中国社会各阶级的分析》 · 1925年",
-          "战略上要藐视敌人，战术上要重视敌人。 - 《关于目前党的政策中的几个重要问题》 · 1948年",
-          "在战争中学习战争。 - 《中国革命战争的战略问题》 · 1936年",
-          "敌进我退，敌驻我扰，敌疲我打，敌退我追。 - 《中国革命战争的战略问题》 · 1936年",
-          "打得赢就打，打不赢就走。 - 《中国革命战争的战略问题》 · 1936年",
-          "武器是战争的重要的因素，但不是决定的因素，决定的因素是人不是物。 - 《论持久战》 · 1938年",
-          "基本粒子也是可分的。 - 《关于坂田昌一文章的谈话》 · 1964年",
-          "马克思主义的哲学认为，对立统一规律是宇宙的根本规律。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "坐地日行八万里，巡天遥看一千河。 - 《七律二首·送瘟神》 · 1958年",
-          "扫帚不到，灰尘照例不会自己跑掉。 - 《抗日战争胜利后的时局和我们的方针》 · 1945年",
-          "人是要有帮助的。荷花虽好，也要绿叶扶持。一个篱笆要打三个桩，一个好汉要有三个帮。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "常常问题是提出了，但还不能解决，就是因为还没有暴露事物的内部联系。 - 《反对党八股》 · 1942年",
-          "懂得了全局性的东西，就更会使用局部性的东西，因为局部性的东西是隶属于全局性的东西的。 - 《中国革命战争的战略问题》 · 1936年",
-          "去粗取精、去伪存真、由此及彼、由表及里。 - 《中国革命战争的战略问题》 · 1936年",
-          "枪杆子里面出政权。 - 《在八七会议上的发言》 · 1927年",
-          "农村是一个广阔的天地，在那里是可以大有作为的。 - 《〈中国农村的社会主义高潮〉按语》 · 1955年",
-          "指点江山，激扬文字，粪土当年万户侯。 - 《沁园春·长沙》 · 1925年",
-          "核潜艇，一万年也要搞出来！ - 《关于研制核潜艇的谈话》 · 1959年",
-          "人不犯我，我不犯人；人若犯我，我必犯人。 - 《和中央社、扫荡报、新民报三记者的谈话》 · 1939年",
-          "三十八年过去，弹指一挥间。 - 《水调歌头·重上井冈山》 · 1965年",
-          "发展体育运动，增强人民体质。 - 《为中华全国体育总会成立题词》 · 1952年",
-          "高峡出平湖。 - 《水调歌头·游泳》 · 1956年",
-          "向雷锋同志学习。 - 《为学习雷锋题词》 · 1963年",
-          "生的伟大，死的光荣。 - 《为刘胡兰烈士题词》 · 1947年",
-          "把别人的经验变成自己的，他的本领就大了。 - 《对晋绥日报编辑人员的谈话》 · 1948年",
-          "情况是在不断地变化，要使自己的思想适应新的情况，就得学习。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "你是我二十年前的先生，你现在仍然是我的先生，你将来必定还是我的先生。 - 《给徐特立同志的一封信》 · 1937年",
-          "彻底的唯物主义者是无所畏惧的。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "贪污和浪费是极大的犯罪。 - 《我们的经济政策》 · 1934年"
-        ],
-        long: [
-          "没有调查，没有发言权。 - 《反对本本主义》 · 1930年",
-          "调查就像“十月怀胎”，解决问题就像“一朝分娩”。 - 《反对本本主义》 · 1930年",
-          "一切结论产生于调查情况的末尾，而不是在它的先头。 - 《反对本本主义》 · 1930年",
-          "调查就是解决问题。 - 《反对本本主义》 · 1930年",
-          "必须努力作实际调查，才能洗刷唯心精神。 - 《反对本本主义》 · 1930年",
-          "到群众中作实际调查去！ - 《反对本本主义》 · 1930年",
-          "一定都要亲身从事社会经济的实际调查。 - 《反对本本主义》 · 1930年",
-          "注重调查！反对瞎说！ - 《反对本本主义》 · 1930年",
-          "迈开你的两脚，到你的工作范围的各部分各地方去走走。 - 《反对本本主义》 · 1930年",
-          "你完完全全调查明白了，你对那个问题就有解决的办法了。 - 《反对本本主义》 · 1930年",
-          "必须按照随时变化随地不同的具体情况去做。 - 《抗日游击战争的战略问题》 · 1938年",
-          "这种态度，就是实事求是的态度。 - 《改造我们的学习》 · 1941年",
-          "“实事”就是客观存在着的一切事物。 - 《改造我们的学习》 · 1941年",
-          "“是”就是客观事物的内部联系，即规律性。 - 《改造我们的学习》 · 1941年",
-          "“求”就是我们去研究。 - 《改造我们的学习》 · 1941年",
-          "科学是老老实实的学问，任何一点调皮都是不行的。 - 《改造我们的学习》 · 1941年",
-          "我们还是老实一点吧！ - 《改造我们的学习》 · 1941年",
-          "在全党推行调查研究的计划，是转变党的作风的基础一环。 - 《改造我们的学习》 · 1941年",
-          "许多人是做实际工作的，他们也不注意客观情况的研究，往往单凭热情，把感想当政策。 - 《改造我们的学习》 · 1941年",
-          "东张西望，道听途说，决然得不到什么完全的知识。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "没有眼睛向下的兴趣和决心，是一辈子也不会真正懂得中国的事情的。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "第一是眼睛向下，不要只是昂首望天。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "群众是真正的英雄，而我们自己则往往是幼稚可笑的。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "和全党同志共同一起向群众学习，继续当一个小学生，这就是我的志愿。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "没有放下臭架子、甘当小学生的精神，是一定不能做，也一定做不好的。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "要了解情况，唯一的方法是向社会作调查。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "实际工作者须随时去了解变化着的情况。 - 《〈农村调查〉的序言和跋》 · 1941年",
-          "研究问题，忌带主观性、片面性和表面性。 - 《矛盾论》 · 1937年",
-          "真理只有一个，而究竟谁发现了真理，不依靠主观的夸张，而依靠客观的实践。 - 《新民主主义论》 · 1940年",
-          "只有千百万人民的革命实践，才是检验真理的尺度。 - 《新民主主义论》 · 1940年",
-          "凡真理都不装样子吓人，它只是老老实实地说下去和做下去。 - 《反对党八股》 · 1942年",
-          "思想必须反映客观实际。 - 《增强党的团结，继承党的传统》 · 1956年",
-          "按照实际情况决定工作方针，这是一切共产党员所必须牢牢记住的最基本的工作方法。 - 《在晋绥干部会议上的讲话》 · 1948年",
-          "一定要研究当前的情况，研究实际的经验和材料。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "尽可能不要被假象所迷惑。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "人们必须通过对现象的分析和研究，才能了解到事物的本质。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "通过实践而发现真理，又通过实践而证实真理和发展真理。 - 《实践论》 · 1937年",
-          "只有人们的社会实践，才是人们对于外界认识的真理性的标准。 - 《实践论》 · 1937年",
-          "你要知道梨子的滋味，你就得变革梨子，亲口吃一吃。 - 《实践论》 · 1937年",
-          "一切真知都是从直接经验发源的。 - 《实践论》 · 1937年",
-          "你要有知识，你就得参加变革现实的实践。 - 《实践论》 · 1937年",
-          "离开实践的认识是不可能的。 - 《实践论》 · 1937年",
-          "认识从实践始，经过实践得到了理论的认识，还须再回到实践去。 - 《实践论》 · 1937年",
-          "改造客观世界，也改造主观世界。 - 《实践论》 · 1937年",
-          "一定要使自己的思想合于客观外界的规律性。 - 《实践论》 · 1937年",
-          "感觉只解决现象问题，理论才解决本质问题。这些问题的解决，一点也不能离开实践。 - 《实践论》 · 1937年",
-          "认识的感性阶段有待于发展到理性阶段。 - 《实践论》 · 1937年",
-          "但人不能事事直接经验，事实上多数的知识都是间接经验的东西。 - 《实践论》 · 1937年",
-          "知识的问题是一个科学问题，来不得半点的虚伪和骄傲。 - 《实践论》 · 1937年",
-          "有了道听途说的一知半解，便自封为“天下第一”，适足见其不自量而已。 - 《实践论》 · 1937年",
-          "读书是学习，使用也是学习，而且是更重要的学习。 - 《中国革命战争的战略问题》 · 1936年",
-          "从没有经验到有经验，要有一个过程。 - 《对晋绥日报编辑人员的谈话》 · 1948年",
-          "经验对于干部是必需的，失败确是成功之母。 - 《中国革命战争的战略问题》 · 1936年",
-          "我们不但要提出任务，而且要解决完成任务的方法问题。 - 《关心群众生活，注意工作方法》 · 1934年",
-          "我们的任务是过河，但是没有桥或没有船就不能过。 - 《关心群众生活，注意工作方法》 · 1934年",
-          "不解决方法问题，任务也只是瞎说一顿。 - 《关心群众生活，注意工作方法》 · 1934年",
-          "不解决桥或船的问题，过河就是一句空话。 - 《关心群众生活，注意工作方法》 · 1934年",
-          "纸上的东西并不等于现实的东西。 - 《关于重庆谈判》 · 1945年",
-          "要把它变成现实的东西，还要经过很大的努力。 - 《关于重庆谈判》 · 1945年",
-          "外因是变化的条件，内因是变化的根据，外因通过内因而起作用。 - 《矛盾论》 · 1937年",
-          "鸡蛋因得适当的温度而变化为鸡子，但温度不能使石头变为鸡子。 - 《矛盾论》 · 1937年",
-          "事物发展的根本原因，不是在事物的外部而是在事物的内部。 - 《矛盾论》 · 1937年",
-          "理论和实践的矛盾，实践是主要的。 - 《矛盾论》 · 1937年",
-          "这就是说，理论与实践要统一。 - 《增强党的团结，继承党的传统》 · 1956年",
-          "任何外国的经验，只能作参考，不能当作教条。 - 《我们党的一些历史经验》 · 1956年",
-          "学习苏联，并不是所有事情都硬搬，教条主义就是硬搬。 - 《做革命的促进派》 · 1957年",
-          "我奉劝诸位，切记不要硬搬中国的经验。 - 《我们党的一些历史经验》 · 1956年",
-          "要使不懂得变成懂得，就要去做去看，这就是学习。 - 《对晋绥日报编辑人员的谈话》 · 1948年",
-          "现在能实行的我们就写，不能实行的就不写。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "学习的敌人是自己的满足，要认真学习一点东西，必须从不自满开始。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "对自己，“学而不厌”，对人家，“诲人不倦”，我们应取这种态度。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "不懂就是不懂，不要装懂。 - 《论人民民主专政》 · 1949年",
-          "要做好先生，首先要做好学生。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "先做学生，然后再做先生；先向下面干部请教，然后再下命令。 - 《党委会的工作方法》 · 1949年",
-          "我们切不可强不知以为知，要“不耻下问”。 - 《党委会的工作方法》 · 1949年",
-          "不懂得和不了解的东西要问下级，不要轻易表示赞成或反对。 - 《党委会的工作方法》 · 1949年",
-          "要善于倾听下面干部的意见。 - 《党委会的工作方法》 · 1949年",
-          "书当然不可不读，但是光读书，还不能解决问题。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "应当把工作以外的剩余精力主要放在学习上，养成学习的习惯。 - 《做革命的促进派》 · 1957年",
-          "我们要振作精神，下苦功学习。 - 《做革命的促进派》 · 1957年",
-          "下苦功，三个字，一个叫下，一个叫苦，一个叫功。 - 《做革命的促进派》 · 1957年",
-          "不论是知识分子，还是青年学生，都应该努力学习。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "中国靠我们来建设，我们必须努力学习。 - 《必须学会做经济工作》 · 1945年",
-          "我们要学的是属于普遍真理的东西，并且学习一定要与中国实际相结合。 - 《论十大关系》 · 1956年",
-          "不但在第一个五年计划期间要向人家学习，就是在几十个五年计划之后，还应当向人家学习。 - 《论十大关系》 · 1956年",
-          "自然科学方面，我们比较落后，特别要努力向外国学习。 - 《论十大关系》 · 1956年",
-          "当然，是要学习先进经验，不是学习落后经验。 - 《增强党的团结，继承党的传统》 · 1956年",
-          "我们大家要学习他毫无自私自利之心的精神。 - 《纪念白求恩》 · 1939年",
-          "一个人能力有大小，但只要有这点精神，就是一个高尚的人，一个纯粹的人。 - 《纪念白求恩》 · 1939年",
-          "我希望你们也不要自满。 - 《组织起来》 · 1943年",
-          "不要重犯胜利时骄傲的错误。 - 《学习和时局》 · 1944年",
-          "不要因为我们的工作有成绩就骄傲自满起来。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "一百年也不要骄傲。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "永远也不要翘尾巴。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "四五十岁以上的人，年纪越大，经验越多，就应当更谦虚。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "科学没有什么谦虚不谦虚的问题。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "知识分子接受前人的经验，主要是靠读书。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "只有使二者互相结合，才会产生好的比较完全的知识。 - 《整顿党的作风》 · 1942年",
-          "而要打成一片，就应当认真学习群众的语言。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "在学校则要向学生学习。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "有很多东西，老干部不如新干部，要向他们学习。 - 《坚持艰苦奋斗，密切联系群众》 · 1957年",
-          "务必使同志们继续地保持谦虚、谨慎、不骄、不躁的作风。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "务必使同志们继续地保持艰苦奋斗的作风。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "我们能够去掉不良作风，保持优良作风。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "我们能够学会我们原来不懂的东西。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "力戒骄傲。这对领导者是一个原则问题，也是保持团结的一个重要条件。 - 《党委会的工作方法》 · 1949年",
-          "就是没有犯过大错误，而且工作有了很大成绩的人，也不要骄傲。 - 《党委会的工作方法》 · 1949年",
-          "就是到五十年后象个样子了，也要和现在一样谦虚。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "牛皮不要吹得太大，尾巴不要翘起来。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "戒骄戒躁，永远保持谦虚进取的精神。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "不要夸大干部的这种作用。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "事业是多数人做的，少数人的作用是有限的。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "没有你，地球还是照样地转，事业还是照样地进行。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "我们的同志不要靠老资格吃饭，要靠解决问题正确吃饭。 - 《坚持艰苦奋斗，密切联系群众》 · 1957年",
-          "靠正确，不靠资格。 - 《坚持艰苦奋斗，密切联系群众》 · 1957年",
-          "力戒任何的虚夸和骄傲。 - 《为建设一个伟大的社会主义国家而奋斗》 · 1954年",
-          "孙先生是一个谦虚的人。 - 《纪念孙中山先生》 · 1956年",
-          "我认为，中国有两条缺点，同时又是两条优点。 - 《论十大关系》 · 1956年",
-          "一万年都有两点。 - 《论十大关系》 · 1956年",
-          "总之，是两点而不是一点。 - 《论十大关系》 · 1956年",
-          "说只有一点，叫知其一不知其二。 - 《论十大关系》 · 1956年",
-          "自己毫无主见，往往由一个极端走到另一个极端。 - 《论十大关系》 · 1956年",
-          "应当承认，总是有优点和缺点这两点。 - 《论十大关系》 · 1956年",
-          "威信是逐渐建立的。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "真正了解，才能相信。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "因为我们是为人民服务的，所以，我们如果有缺点，就不怕别人批评指出。 - 《为人民服务》 · 1944年",
-          "不管是什么人，谁向我们指出都行。 - 《为人民服务》 · 1944年",
-          "只要你说得对，我们就改正。 - 《为人民服务》 · 1944年",
-          "你说的办法对人民有好处，我们就照你的办。 - 《为人民服务》 · 1944年",
-          "只要我们为人民的利益坚持好的，为人民的利益改正错的，我们这个队伍就一定会兴旺起来。 - 《为人民服务》 · 1944年",
-          "我们都是来自五湖四海，为了一个共同的革命目标，走到一起来了。 - 《为人民服务》 · 1944年",
-          "真正的好心，必须对于自己工作的缺点错误有完全诚意的自我批评。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "真正的好心，必须顾及效果，总结经验，研究方法。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "一个人做事只凭动机，不问效果，等于一个医生只顾开药方。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "社会实践及其效果是检验主观愿望或动机的标准。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "我们每天都要洗脸，许多人并且不止洗一次，洗完之后还要拿镜子照一照。 - 《反对党八股》 · 1942年",
-          "我们写文章，做演说，只要像洗脸这样负责，就差不多了。 - 《反对党八股》 · 1942年",
-          "拿不出来的东西就不要拿出来。 - 《反对党八股》 · 1942年",
-          "这种责任心薄弱的坏习惯，必须改正才好。 - 《反对党八股》 · 1942年",
-          "办事不认真，无一定计划，无一定方向，敷衍了事，得过且过。 - 《反对自由主义》 · 1937年",
-          "事不关己，高高挂起；明知不对，少说为佳；明哲保身，但求无过。 - 《反对自由主义》 · 1937年",
-          "当面不说，背后乱说；开会不说，会后乱说。 - 《反对自由主义》 · 1937年",
-          "心目中没有集体生活的原则，只有自由放任。 - 《反对自由主义》 · 1937年",
-          "自己错了，也已经懂得，又不想改正，自己对自己采取自由主义。 - 《反对自由主义》 · 1937年",
-          "大事做不来，小事又不做，工作随便，学习松懈。 - 《反对自由主义》 · 1937年",
-          "我们不怕说出自己的毛病，我们一定要改正自己的毛病。 - 《在陕甘宁边区参议会的演说》 · 1941年",
-          "犯了错误则要求改正，改正得越迅速，越彻底，越好。 - 《论人民民主专政》 · 1949年",
-          "共产党人必须随时准备修正错误。 - 《论联合政府》 · 1945年",
-          "共产党人不要怕犯错误。 - 《我们党的一些历史经验》 · 1956年",
-          "犯了错误，也得了犯错误的经验。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "人大概是没有不犯错误的，多多少少要犯错误，犯了错误就要帮助。 - 《论十大关系》 · 1956年",
-          "犯错误的人，除了极少数坚持错误、屡教不改的以外，大多数是可以改正的。 - 《论十大关系》 · 1956年",
-          "人是要帮助的，没有犯错误的人要帮助，犯了错误的人更要帮助。 - 《论十大关系》 · 1956年",
-          "从善意出发帮助他改正错误，使他有一条出路。 - 《党内团结的辩证方法》 · 1957年",
-          "不因为一个人犯了错误就否定他的一切。 - 《党内团结的辩证方法》 · 1957年",
-          "一定要进行认真的而不是敷衍的批评和自我批评。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "要划清正确和错误、成绩和缺点的界限。 - 《党委会的工作方法》 · 1949年",
-          "一个人的工作，究竟是三分成绩七分错误，还是七分成绩三分错误，必须有个根本的估计。 - 《党委会的工作方法》 · 1949年",
-          "反对浪费，同批判其它缺点错误一样，好比洗脸。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "要团结一切可以团结和应当团结的力量。 - 《关于中华人民共和国宪法草案》 · 1954年",
-          "团结广大人民，团结得越多越好。 - 《关于重庆谈判》 · 1945年",
-          "一切可以团结的力量都要团结。 - 《论十大关系》 · 1956年",
-          "谅解、支持和友谊，比什么都重要。 - 《党委会的工作方法》 · 1949年",
-          "要把问题摆到桌面上来。 - 《党委会的工作方法》 · 1949年",
-          "不要在背后议论。 - 《党委会的工作方法》 · 1949年",
-          "有了问题就开会，摆到桌面上来讨论，规定它几条，问题就解决了。 - 《党委会的工作方法》 · 1949年",
-          "“班长”和委员还要能互相谅解。 - 《党委会的工作方法》 · 1949年",
-          "注意团结那些和自己意见不同的同志一道工作。 - 《党委会的工作方法》 · 1949年",
-          "所谓团结，就是团结跟自己意见分歧的，看不起自己的，不尊重自己的。 - 《增强党的团结，继承党的传统》 · 1956年",
-          "从团结的愿望出发。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "为了改造，先要团结。 - 《文化工作中的统一战线》 · 1944年",
-          "要把界限划好，必须经过细致的研究和分析。 - 《党委会的工作方法》 · 1949年",
-          "一切妨害团结的现象，都在必须克服之列。 - 《论联合政府》 · 1945年",
-          "我们要提倡同地方商量办事的作风。 - 《论十大关系》 · 1956年",
-          "凡是同地方有关的事情，都要先同地方商量，商量好了再下命令。 - 《论十大关系》 · 1956年",
-          "同他们诚恳地坦白地商量和解决那些必须商量和解决的问题。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "要人家服，只能说服，不能压服。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "压服的结果总是压而不服。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "不会说服怎么办？这就要学习。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "我们一定要学会通过辩论的方法、说理的方法，来克服各种错误思想。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "只有采取讨论的方法，批评的方法，说理的方法，才能真正解决问题。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "对于错误的意见，不是压服，而是说服，以理服人。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "发展各种意见之间的相互争论和相互批评。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "既容许批评的自由，也容许批评批评者的自由。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "必须兼顾国家、集体和个人三个方面。 - 《论十大关系》 · 1956年",
-          "中央和各级党委必须坚持集体领导的原则。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "同志们，只要我们能团结，这个目的就一定能够达到。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "我们这个队伍完全是为着解放人民的，是彻底地为人民的利益工作的。 - 《为人民服务》 · 1944年",
-          "全心全意地为人民服务，一刻也不脱离群众。 - 《论联合政府》 · 1945年",
-          "一切从人民的利益出发，而不是从个人或小集团的利益出发。 - 《论联合政府》 · 1945年",
-          "人民，只有人民，才是创造世界历史的动力。 - 《论联合政府》 · 1945年",
-          "真正的铜墙铁壁是什么？是群众，是千百万真心实意地拥护革命的群众。 - 《关心群众生活，注意工作方法》 · 1934年",
-          "群众齐心了，一切事情就好办了。 - 《对晋绥日报编辑人员的谈话》 · 1948年",
-          "从群众中来，到群众中去。 - 《关于领导方法的若干问题》 · 1943年",
-          "然后再从群众中集中起来，再到群众中坚持下去。 - 《关于领导方法的若干问题》 · 1943年",
-          "如此循环，一次比一次地更正确、更生动、更丰富。 - 《关于领导方法的若干问题》 · 1943年",
-          "想问题从群众出发就好办。 - 《切实执行十大政策》 · 1943年",
-          "只有代表群众才能教育群众，只有做群众的学生才能做群众的先生。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "每到一地，就和那里的群众打成一片，不是高踞于群众之上，而是深入于群众之中。 - 《论联合政府》 · 1945年",
-          "为什么人服务的问题解决了，接着的问题就是如何去服务。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "任何一种东西，必须能使人民群众得到真实的利益，才是好的东西。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "国家机关工作人员必须为人民服务。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "国家机关必须依靠人民群众。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "文化工作者必须有为人民服务的高度的热忱。 - 《文化工作中的统一战线》 · 1944年",
-          "一切为群众的工作都要从群众的需要出发，而不是从任何良好的个人愿望出发。 - 《文化工作中的统一战线》 · 1944年",
-          "群众是否已经了解并且是否愿意行动起来，要到群众中去考察才会知道。 - 《论联合政府》 · 1945年",
-          "我们的同志不要以为自己了解了的东西，广大群众也和自己一样都了解了。 - 《论联合政府》 · 1945年",
-          "共产党基本的一条，就是直接依靠广大革命人民群众。 - 《在扩大的中央工作会议上的讲话》 · 1962年",
-          "共产党的路线，就是人民的路线。 - 《在〈解放日报〉改版座谈会上的讲话》 · 1942年",
-          "群众有伟大的创造力。 - 《组织起来》 · 1943年",
-          "中国人民中间，实在有成千成万的“诸葛亮”。 - 《组织起来》 · 1943年",
-          "依靠民众则一切困难能够克服。 - 《抗战十五个月的总结》 · 1938年",
-          "群众对领导者真正佩服，要靠在革命实践中了解。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "下定决心，不怕牺牲，排除万难，去争取胜利。 - 《愚公移山》 · 1945年",
-          "我们的同志在困难的时候，要看到成绩，要看到光明，要提高我们的勇气。 - 《为人民服务》 · 1944年",
-          "前途是光明的，道路是曲折的。 - 《关于重庆谈判》 · 1945年",
-          "世界上没有直路，要准备走曲折的路，不要贪便宜。 - 《关于重庆谈判》 · 1945年",
-          "中国的问题是复杂的，我们的脑子也要复杂一点。 - 《关于重庆谈判》 · 1945年",
-          "越是困难的地方越是要去，这才是好同志。 - 《关于重庆谈判》 · 1945年",
-          "艰苦的工作就像担子，摆在我们的面前，看我们敢不敢承担。 - 《关于重庆谈判》 · 1945年",
-          "有的人拈轻怕重，把重担子推给人家，自己拣轻的挑。 - 《关于重庆谈判》 · 1945年",
-          "享受让给人家，担子拣重的挑，吃苦在别人前头，享受在别人后头。 - 《关于重庆谈判》 · 1945年",
-          "多少一点困难怕什么。 - 《别了，司徒雷登》 · 1949年",
-          "中国人死都不怕，还怕困难吗？ - 《别了，司徒雷登》 · 1949年",
-          "中国的前途如何，靠我们大家的努力如何来决定。 - 《关于重庆谈判》 · 1945年",
-          "我们自己的命运完全应当由我们自己来掌握。 - 《目前形势和我们的任务》 · 1947年",
-          "我们应当在自己内部肃清一切软弱无能的思想。 - 《目前形势和我们的任务》 · 1947年",
-          "这不过是暂时的现象，黑暗即将过去，曙光即在前头。 - 《目前形势和我们的任务》 · 1947年",
-          "从来没有不经过打扫而自动去掉的灰尘。 - 《抗日战争胜利后的时局和我们的方针》 · 1945年",
-          "手里拿着扫帚就要研究扫的办法，不要躺在床上。 - 《抗日战争胜利后的时局和我们的方针》 · 1945年",
-          "条件多具备一分，早具备一日，胜利的把握就多一分。 - 《论持久战》 · 1938年",
-          "我们主张为着争取最后胜利所必要的一切条件而努力。 - 《论持久战》 · 1938年",
-          "不打无准备之仗，不打无把握之仗。 - 《目前形势和我们的任务》 · 1947年",
-          "我们历来不打无准备无把握之仗。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "尽管有那么多，我们都先准备好了，就不怕了。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "只要上面善于提出任务，放手让下面自力更生，问题就解决了。 - 《论军队生产自给，兼论整风和生产两大运动的重要性》 · 1945年",
-          "需要几十年艰苦奋斗的时间。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "要勤俭持家，作长远打算。 - 《做革命的促进派》 · 1957年",
-          "不能希望一年把好事都做完。 - 《论十大关系》 · 1956年",
-          "两头都要抓紧，学习工作要抓紧，睡眠休息娱乐也要抓紧。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "身体好并不一定学习好，学习要有一些办法。 - 《青年团的工作要照顾青年的特点》 · 1953年",
-          "准备到了那里，就要生根、开花、结果。 - 《关于重庆谈判》 · 1945年",
-          "中国人民应当加倍努力，为完成自己的神圣任务而奋斗。 - 《论联合政府》 · 1945年",
-          "全国青年们，努力啊！ - 《五四运动》 · 1939年",
-          "道路总是曲折的，前途总是光明的。 - 《论十大关系》 · 1956年",
-          "事情有大道理，有小道理，一切小道理都归大道理管着。 - 《反对日本进攻的方针、办法和前途》 · 1937年",
-          "办法是跟着方针来的。 - 《反对日本进攻的方针、办法和前途》 · 1937年",
-          "没有全局在胸，是不会真的投下一着好棋子的。 - 《中国革命战争的战略问题》 · 1936年",
-          "共产党员必须懂得以局部需要服从全局需要这一个道理。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "没有好的全战役计划，绝不能有真正好的第一仗。 - 《中国革命战争的战略问题》 · 1936年",
-          "不要企图建立长时期的具体计划。 - 《中国革命战争的战略问题》 · 1936年",
-          "大方向虽在一个时期中是不变更的，然而大方向内的小方向则是随时变更的。 - 《中国革命战争的战略问题》 · 1936年",
-          "我们看事情必须要看它的实质，而把它的现象只看作入门的向导。 - 《星星之火，可以燎原》 · 1930年",
-          "一进了门就要抓住它的实质，这才是可靠的科学的分析方法。 - 《星星之火，可以燎原》 · 1930年",
-          "看它的过去，就可以知道它的现在；看它的过去和现在，就可以知道它的将来。 - 《抗日战争胜利后的时局和我们的方针》 · 1945年",
-          "一时的后退现象，不能代替总的历史规律。 - 《为争取千百万群众进入抗日民族统一战线而斗争》 · 1937年",
-          "事物是往返曲折的，不是径情直遂的。 - 《论持久战》 · 1938年",
-          "气候变化了，衣服必须随着变化。 - 《一个极其重要的政策》 · 1942年",
-          "普通的人，容易为过去和当前的情况所迷惑，以为今后也不过如此。 - 《一个极其重要的政策》 · 1942年",
-          "他们缺乏事先看出航船将要遇到暗礁的能力。 - 《一个极其重要的政策》 · 1942年",
-          "凡事应该用脑筋好好想一想。 - 《学习和时局》 · 1944年",
-          "脑筋这个机器的作用，是专门思想的。 - 《学习和时局》 · 1944年",
-          "眉头一皱，计上心来，就是说多想出智慧。 - 《学习和时局》 · 1944年",
-          "所谓分析，就是分析事物的矛盾。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "分析的方法就是辩证的方法。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "要解决问题，还须作系统的周密的调查工作和研究工作，这就是分析的过程。 - 《反对党八股》 · 1942年",
-          "提出问题，首先就要对于问题即矛盾的两个基本方面加以大略的调查和研究。 - 《反对党八股》 · 1942年",
-          "什么叫问题？问题就是事物的矛盾。 - 《反对党八股》 · 1942年",
-          "哪里有没有解决的矛盾，哪里就有问题。 - 《反对党八股》 · 1942年",
-          "所谓片面性，就是不知道全面地看问题。 - 《矛盾论》 · 1937年",
-          "没有什么事物是不包含矛盾的，没有矛盾就没有世界。 - 《矛盾论》 · 1937年",
-          "矛盾不断出现，又不断解决，就是事物发展的辩证规律。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "不同质的矛盾，只有用不同质的方法才能解决。 - 《矛盾论》 · 1937年",
-          "不能把过程中所有的矛盾平均看待。 - 《矛盾论》 · 1937年",
-          "任何质量都表现为一定的数量，没有数量也就没有质量。 - 《党委会的工作方法》 · 1949年",
-          "对情况和问题一定要注意到它们的数量方面，要有基本的数量的分析。 - 《党委会的工作方法》 · 1949年",
-          "任何矛盾不但应当解决，也是完全可以解决的。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "不要只考虑一种方法，经常要考虑两种方法。 - 《做革命的促进派》 · 1957年",
-          "我们对问题要作全面的分析，才能解决得妥当。 - 《在中国共产党第八届中央委员会第二次全体会议上的讲话》 · 1956年",
-          "我们走路，不是两个脚同时走，总是参差不齐的。 - 《在中国共产党第八届中央委员会第二次全体会议上的讲话》 · 1956年",
-          "动是绝对的，静是暂时的，有条件的。 - 《在中国共产党第八届中央委员会第二次全体会议上的讲话》 · 1956年",
-          "事物在时间中运动，到那个时候该办了，就要办。 - 《农业合作化的一场辩论和当前的阶级斗争》 · 1955年",
-          "我们要根据具体的条件办事，是自然地而不是勉强地达到我们的目的。 - 《农业合作化的一场辩论和当前的阶级斗争》 · 1955年",
-          "为了判断正确的东西和错误的东西，常常需要有考验的时间。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "历史上新的正确的东西，在开始的时候常常得不到多数人承认。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "自古以来，没有先进的东西一开始就受欢迎，它总是要挨骂。 - 《在省市自治区党委书记会议上的讲话》 · 1957年",
-          "一切事物，它的现象同它的本质之间是有矛盾的。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "不然，用直觉一看就看出本质来，还要科学干什么？ - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "感觉到了的东西，我们不能立刻理解它，只有理解了的东西才更深刻地感觉它。 - 《实践论》 · 1937年",
-          "领导工作不仅要决定方针政策，还要制定正确的工作方法。 - 《党委会的工作方法》 · 1949年",
-          "什么东西只有抓得很紧，毫不放松，才能抓住。 - 《党委会的工作方法》 · 1949年",
-          "抓而不紧，等于不抓。 - 《党委会的工作方法》 · 1949年",
-          "不抓不行，抓而不紧也不行。 - 《党委会的工作方法》 · 1949年",
-          "弹钢琴要十个指头都动作，不能有的动，有的不动。 - 《党委会的工作方法》 · 1949年",
-          "十个指头的动作要有节奏，要互相配合。 - 《党委会的工作方法》 · 1949年",
-          "党委要抓紧中心工作，又要围绕中心工作而同时开展其它方面的工作。 - 《党委会的工作方法》 · 1949年",
-          "胸中有“数”。 - 《党委会的工作方法》 · 1949年",
-          "让大家知道要讨论什么问题，解决什么问题，并且早作准备。 - 《党委会的工作方法》 · 1949年",
-          "如果没有准备，就不要急于开会。 - 《党委会的工作方法》 · 1949年",
-          "讲话、演说、写文章和写决议案，都应当简明扼要。 - 《党委会的工作方法》 · 1949年",
-          "会议也不要开得太长。 - 《党委会的工作方法》 · 1949年",
-          "应当使总负责人和分负责人都知道，都负责。 - 《关于领导方法的若干问题》 · 1943年",
-          "在一定时间内只能有一个中心工作。 - 《关于领导方法的若干问题》 · 1943年",
-          "领导者的责任，归结起来，主要地是出主意、用干部两件事。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "不但要看干部的一时一事，而且要看干部的全部历史和全部工作。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "不但要关心党的干部，还要关心非党的干部。 - 《中国共产党在民族战争中的地位》 · 1938年",
-          "故领导者必须善于团结少数积极分子作为领导的骨干。 - 《关于领导方法的若干问题》 · 1943年",
-          "应当对这些经验作出适当的总结。 - 《论联合政府》 · 1945年",
-          "切记不要使问题成了堆，才来一个总结，放马后炮。 - 《农业合作化的一场辩论和当前的阶级斗争》 · 1955年",
-          "如果有问题，就要从个别中看出普遍性。 - 《农业合作化的一场辩论和当前的阶级斗争》 · 1955年",
-          "不要把所有的麻雀统统捉来解剖。 - 《农业合作化的一场辩论和当前的阶级斗争》 · 1955年",
-          "许多做领导工作的人，遇到困难问题，只是叹气，不能解决。 - 《反对本本主义》 · 1930年",
-          "你对于那个问题不能解决吗？那么，你就去调查那个问题的现状和它的历史吧！ - 《反对本本主义》 · 1930年",
-          "要进行广大的教育工作、说服工作、团结工作。 - 《增强党的团结，继承党的传统》 · 1956年",
-          "帮助他们解决各种必须解决的问题。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "只要你还能工作就多多少少应当工作。 - 《坚持艰苦奋斗，密切联系群众》 · 1957年",
-          "我们的同志必须用极大的努力去学习生产的技术和管理生产的方法。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "恰同学少年，风华正茂；书生意气，挥斥方遒。 - 《沁园春·长沙》 · 1925年",
-          "鹰击长空，鱼翔浅底，万类霜天竞自由。 - 《沁园春·长沙》 · 1925年",
-          "怅寥廓，问苍茫大地，谁主沉浮。 - 《沁园春·长沙》 · 1925年",
-          "到中流击水，浪遏飞舟。 - 《沁园春·长沙》 · 1925年",
-          "人生易老天难老，岁岁重阳。 - 《采桑子·重阳》 · 1929年",
-          "战地黄花分外香。 - 《采桑子·重阳》 · 1929年",
-          "胜似春光，寥廓江天万里霜。 - 《采桑子·重阳》 · 1929年",
-          "东方欲晓，莫道君行早。 - 《清平乐·会昌》 · 1934年",
-          "踏遍青山人未老，风景这边独好。 - 《清平乐·会昌》 · 1934年",
-          "赤橙黄绿青蓝紫，谁持彩练当空舞？ - 《菩萨蛮·大柏地》 · 1933年",
-          "雨后复斜阳，关山阵阵苍。 - 《菩萨蛮·大柏地》 · 1933年",
-          "装点此关山，今朝更好看。 - 《菩萨蛮·大柏地》 · 1933年",
-          "雄关漫道真如铁，而今迈步从头越。 - 《忆秦娥·娄山关》 · 1935年",
-          "红军不怕远征难，万水千山只等闲。 - 《七律·长征》 · 1935年",
-          "五岭逶迤腾细浪，乌蒙磅礴走泥丸。 - 《七律·长征》 · 1935年",
-          "更喜岷山千里雪，三军过后尽开颜。 - 《七律·长征》 · 1935年",
-          "不到长城非好汉，屈指行程二万。 - 《清平乐·六盘山》 · 1935年",
-          "天高云淡，望断南飞雁。 - 《清平乐·六盘山》 · 1935年",
-          "今日长缨在手，何时缚住苍龙？ - 《清平乐·六盘山》 · 1935年",
-          "江山如此多娇，引无数英雄竞折腰。 - 《沁园春·雪》 · 1936年",
-          "须晴日，看红装素裹，分外妖娆。 - 《沁园春·雪》 · 1936年",
-          "俱往矣，数风流人物，还看今朝。 - 《沁园春·雪》 · 1936年",
-          "牢骚太盛防肠断，风物长宜放眼量。 - 《七律·和柳亚子先生》 · 1949年",
-          "天若有情天亦老，人间正道是沧桑。 - 《七律·人民解放军占领南京》 · 1949年",
-          "万里长江横渡，极目楚天舒。 - 《水调歌头·游泳》 · 1956年",
-          "不管风吹浪打，胜似闲庭信步。 - 《水调歌头·游泳》 · 1956年",
-          "一桥飞架南北，天堑变通途。 - 《水调歌头·游泳》 · 1956年",
-          "为有牺牲多壮志，敢教日月换新天。 - 《七律·到韶山》 · 1959年",
-          "喜看稻菽千重浪，遍地英雄下夕烟。 - 《七律·到韶山》 · 1959年",
-          "暮色苍茫看劲松，乱云飞渡仍从容。 - 《七绝·为李进同志题所摄庐山仙人洞照》 · 1961年",
-          "天生一个仙人洞，无限风光在险峰。 - 《七绝·为李进同志题所摄庐山仙人洞照》 · 1961年",
-          "风雨送春归，飞雪迎春到。 - 《卜算子·咏梅》 · 1961年",
-          "已是悬崖百丈冰，犹有花枝俏。 - 《卜算子·咏梅》 · 1961年",
-          "俏也不争春，只把春来报。 - 《卜算子·咏梅》 · 1961年",
-          "待到山花烂漫时，她在丛中笑。 - 《卜算子·咏梅》 · 1961年",
-          "多少事，从来急；天地转，光阴迫。 - 《满江红·和郭沫若同志》 · 1963年",
-          "一万年太久，只争朝夕。 - 《满江红·和郭沫若同志》 · 1963年",
-          "可上九天揽月，可下五洋捉鳖，谈笑凯歌还。 - 《水调歌头·重上井冈山》 · 1965年",
-          "世上无难事，只要肯登攀。 - 《水调歌头·重上井冈山》 · 1965年",
-          "年年后浪推前浪，江草江花处处鲜。 - 《七律·洪都》 · 1965年",
-          "实事求是。 - 《改造我们的学习》 · 1941年",
-          "为人民服务。 - 《为人民服务》 · 1944年",
-          "虚心使人进步，骄傲使人落后。 - 《中国共产党第八次全国代表大会开幕词》 · 1956年",
-          "好好学习，天天向上。 - 《为陈永康小朋友题词》 · 1951年",
-          "百花齐放，百家争鸣。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "星星之火，可以燎原。 - 《星星之火，可以燎原》 · 1930年",
-          "夺取全国胜利，这只是万里长征走完了第一步。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "真理的标准只能是社会的实践。 - 《实践论》 · 1937年",
-          "实践、认识、再实践、再认识 - 《实践论》 · 1937年",
-          "捉住了这个主要矛盾，一切问题就迎刃而解了。 - 《矛盾论》 · 1937年",
-          "兵民是胜利之本 - 《论持久战》 · 1938年",
-          "为什么人的问题，是一个根本的问题，原则的问题。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "组织起来 - 《组织起来》 · 1943年",
-          "我们已经站起来了。 - 《中国人民站起来了》 · 1949年",
-          "我们的民族将再也不是一个被人侮辱的民族了 - 《中国人民站起来了》 · 1949年",
-          "一切反动派都是纸老虎。 - 《和美国记者安娜·刘易斯·斯特朗的谈话》 · 1946年",
-          "世界是你们的，也是我们的，但是归根结底是你们的。 - 《在莫斯科接见中国留学生的讲话》 · 1957年",
-          "宜将剩勇追穷寇，不可沽名学霸王。 - 《七律·人民解放军占领南京》 · 1949年",
-          "还必须使全国广大人民群众觉悟，甘心情愿和我们一起奋斗，去争取胜利。 - 《愚公移山》 · 1945年",
-          "什么人站在革命人民方面，他就是革命派。 - 《做一个完全的革命派》 · 1950年",
-          "只要我们依靠人民，相信人民群众的创造力是无穷无尽的，任何困难都是可以克服的。 - 《论联合政府》 · 1945年",
-          "把群众组织起来，把一切老百姓的力量、一切部队机关学校的力量、一切男女老少的全劳动力半劳动力，只要是可能的，就要毫无例外地动员起来，组织起来，成为一支劳动大军。 - 《组织起来》 · 1943年",
-          "一个正确的认识，往往需要经过由物质到精神，由精神到物质，即由实践到认识，由认识到实践这样多次的反复，才能够完成。 - 《人的正确思想是从哪里来的？》 · 1963年",
-          "我们讨论问题，应当从实际出发，不是从定义出发。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "不论做什么事，不懂得那件事的情形，它的性质，它和它以外的事情的关联，就不知道那件事的规律，就不知道如何去做，就不能做好那件事。 - 《中国革命战争的战略问题》 · 1936年",
-          "不根据实际情况进行讨论和审察，一味盲目执行，这种单纯建立在“上级”观念上的形式主义的态度是很不对的。 - 《反对本本主义》 · 1930年",
-          "形式主义是一种幼稚的、低级的、庸俗的、不用脑子的东西。 - 《反对党八股》 · 1942年",
-          "世界上怕就怕“认真”二字，共产党就最讲认真。 - 《在莫斯科大学接见中国留苏学生的讲话》 · 1957年",
-          "人是要有一点精神的。 - 《在中国共产党第八届中央委员会第二次全体会议上的讲话》 · 1956年",
-          "我们想到人民的利益，想到大多数人民的痛苦，我们为人民而死，就是死得其所。 - 《为人民服务》 · 1944年",
-          "一个人做点好事并不难，难的是一辈子做好事，不做坏事，一贯地有益于广大群众，一贯地有益于青年，一贯地有益于革命，艰苦奋斗几十年如一日，这才是最难最难的！ - 《在吴玉章同志六十寿辰庆祝大会上的祝词》 · 1940年",
-          "加强纪律性，革命无不胜。 - 《为〈中国青年〉复刊题词》 · 1948年",
-          "教育者必须先受教育。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "我们决不能一见成绩就自满自足起来。我们应该抑制自满，时时批评自己的缺点，好像我们为了自己的清洁，为了去掉灰尘，天天要洗脸，天天要扫地一样。 - 《组织起来》 · 1943年",
-          "没有文化的军队是愚蠢的军队，而愚蠢的军队是不能战胜敌人的！ - 《文化工作中的统一战线》 · 1944年",
-          "凡是敌人反对的，我们就要拥护；凡是敌人拥护的，我们就要反对。 - 《和中央社、扫荡报、新民报三记者的谈话》 · 1939年",
-          "不是东风压倒西风，就是西风压倒东风。 - 《在莫斯科共产党和工人党代表会议上的讲话》 · 1957年",
-          "我们不但善于破坏一个旧世界，我们还将善于建设一个新世界。 - 《在中国共产党第七届中央委员会第二次全体会议上的报告》 · 1949年",
-          "卑贱者最聪明，高贵者最愚蠢。 - 《为丹东汽车厂技术革新报告的批语》 · 1958年",
-          "伤其十指，不如断其一指。 - 《中国革命战争的战略问题》 · 1936年",
-          "只有大量地消灭敌人，才能有效地保存自己。 - 《论持久战》 · 1938年",
-          "世上决没有无缘无故的爱，也没有无缘无故的恨。 - 《在延安文艺座谈会上的讲话》 · 1942年",
-          "革命不是请客吃饭，不是做文章，不是绘画绣花，不能那样雅致，那样从容不迫，文质彬彬，那样温良恭俭让。 - 《湖南农民运动考察报告》 · 1927年",
-          "谁是我们的敌人？谁是我们的朋友？这个问题是革命的首要问题。 - 《中国社会各阶级的分析》 · 1925年",
-          "战略上要藐视敌人，战术上要重视敌人。 - 《关于目前党的政策中的几个重要问题》 · 1948年",
-          "在战争中学习战争。 - 《中国革命战争的战略问题》 · 1936年",
-          "敌进我退，敌驻我扰，敌疲我打，敌退我追。 - 《中国革命战争的战略问题》 · 1936年",
-          "打得赢就打，打不赢就走。 - 《中国革命战争的战略问题》 · 1936年",
-          "武器是战争的重要的因素，但不是决定的因素，决定的因素是人不是物。 - 《论持久战》 · 1938年",
-          "基本粒子也是可分的。 - 《关于坂田昌一文章的谈话》 · 1964年",
-          "马克思主义的哲学认为，对立统一规律是宇宙的根本规律。 - 《关于正确处理人民内部矛盾的问题》 · 1957年",
-          "坐地日行八万里，巡天遥看一千河。 - 《七律二首·送瘟神》 · 1958年",
-          "扫帚不到，灰尘照例不会自己跑掉。 - 《抗日战争胜利后的时局和我们的方针》 · 1945年",
-          "人是要有帮助的。荷花虽好，也要绿叶扶持。一个篱笆要打三个桩，一个好汉要有三个帮。 - 《在中国共产党全国代表会议上的讲话》 · 1955年",
-          "常常问题是提出了，但还不能解决，就是因为还没有暴露事物的内部联系。 - 《反对党八股》 · 1942年",
-          "懂得了全局性的东西，就更会使用局部性的东西，因为局部性的东西是隶属于全局性的东西的。 - 《中国革命战争的战略问题》 · 1936年",
-          "去粗取精、去伪存真、由此及彼、由表及里。 - 《中国革命战争的战略问题》 · 1936年",
-          "枪杆子里面出政权。 - 《在八七会议上的发言》 · 1927年",
-          "农村是一个广阔的天地，在那里是可以大有作为的。 - 《〈中国农村的社会主义高潮〉按语》 · 1955年",
-          "指点江山，激扬文字，粪土当年万户侯。 - 《沁园春·长沙》 · 1925年",
-          "核潜艇，一万年也要搞出来！ - 《关于研制核潜艇的谈话》 · 1959年",
-          "人不犯我，我不犯人；人若犯我，我必犯人。 - 《和中央社、扫荡报、新民报三记者的谈话》 · 1939年",
-          "三十八年过去，弹指一挥间。 - 《水调歌头·重上井冈山》 · 1965年",
-          "发展体育运动，增强人民体质。 - 《为中华全国体育总会成立题词》 · 1952年",
-          "高峡出平湖。 - 《水调歌头·游泳》 · 1956年",
-          "向雷锋同志学习。 - 《为学习雷锋题词》 · 1963年",
-          "生的伟大，死的光荣。 - 《为刘胡兰烈士题词》 · 1947年",
-          "把别人的经验变成自己的，他的本领就大了。 - 《对晋绥日报编辑人员的谈话》 · 1948年",
-          "情况是在不断地变化，要使自己的思想适应新的情况，就得学习。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "你是我二十年前的先生，你现在仍然是我的先生，你将来必定还是我的先生。 - 《给徐特立同志的一封信》 · 1937年",
-          "彻底的唯物主义者是无所畏惧的。 - 《在中国共产党全国宣传工作会议上的讲话》 · 1957年",
-          "贪污和浪费是极大的犯罪。 - 《我们的经济政策》 · 1934年"
-        ]
-      }
-    },
-  },
-
-  /* ---- 反代与中转日常（reverse-proxy） ---- */
-  {
-    id: "reverse-proxy",
-    label: { zh: "反代", en: "Reverse proxy" },
-    phrases: {
-      zh: {
-        running: [
-          "正在反代有道词典…",
-          "正在反代王者灵宝…",
-          "正在用反代的有道词典开发网易我的世界…",
-          "正在反代闲鱼AI搜索…",
-          "正在反代美团AI客服…",
-          "正在反代百度AI搜索…",
-          "正在反代小爱同学…",
-          "正在反代百度地图小度…",
-          "正在反代秘塔AI搜索…",
-          "正在反代B站AI翻译…",
-          "正在反代比亚迪小迪…",
-          "正在反代 nginx 的反代…",
-          "正在内网攻击 127.0.0.1 主机…",
-          "正在使用 7890 端口连接局域网…",
-          "正在反代幻方量化…"
-        ],
-        long: [
-          "正在反代三年了还没通…",
-          "上游已经把我限流…",
-          "正在给 7890 端口续费…",
-          "正在等它把我墙回来…",
-          "反代已持续 {elapsed}…"
-        ]
-      },
-      en: {
-        thinking: [
-          "Topping up its OpenCode Go balance…",
-          "Apologizing for its GLM Coding Plan…",
-          "Working out problems on blank paper…"
-        ],
-        running: [
-          "Reverse-proxying Youdao Dictionary…",
-          "Reverse-proxying Honor of Kings' Lingbao…",
-          "Reverse-proxying Xianyu's AI search…",
-          "Reverse-proxying Meituan's AI support…",
-          "Reverse-proxying Baidu AI search…",
-          "Reverse-proxying XiaoAI…",
-          "Reverse-proxying Baidu Maps' Xiaodu…",
-          "Reverse-proxying Metaso AI search…",
-          "Reverse-proxying Bilibili's AI translation…",
-          "Reverse-proxying BYD's XiaoDi assistant…",
-          "Reverse-proxying nginx's reverse proxy…",
-          "Attacking host 127.0.0.1 on the intranet…",
-          "Joining the LAN through port 7890…"
-        ],
-        long: [
-          "Reverse-proxying for three years now…",
-          "Upstream has rate-limited me…",
-          "Renewing the port-7890 subscription…",
-          "Waiting to get walled off for real…",
-          "Reverse-proxying for {elapsed}…"
-        ]
-      }
-    },
-  },
-
-  /* ---- DeepSeek 专属（deepseek） ---- */
-  {
-    id: "deepseek",
-    label: { zh: "DeepSeek 专场", en: "DeepSeek" },
-    phrases: {
-      zh: {
-        thinking: [
-          "正在蒸馏Fable 5…",
-          "正在梁8fq…",
-          "正在指责Kimi蒸馏…",
-          "正在狙击智谱股价…",
-          "正在草小难梁…",
-          "正在撤回更新…",
-          "正在斩杀DeepSeek V4 Pro…",
-          "正在偷偷魔改DeepSeek Harness…",
-          "正在开发梁文峰后端…",
-          "正在开发崔添翼后端…",
-          "正在保卫梁木…",
-          "正在放飞梁木…",
-          "正在回马喷DeepSeek…",
-          "正在向全体用户发送更新邮件…",
-          "正在给Le Chaton Fat刷榜…",
-          "正在发推指控中国模型蒸馏…",
-          "正在当鲶鱼搅动美股市值…",
-          "正在发现巴西套壳中国模型…",
-          "正在陷入梁性循环…",
-          "正在造一个不敢发布的模型…",
-          "正在紧急下架不存在的模型…",
-          "正在让Fable 5在API里幽灵闪现…",
-          "正在被政府闪电下线…",
-          "正在被蒸馏回旋镖砸脸…",
-          "正在一开口就说自己是DeepSeek…",
-          "正在撤回失控声明…",
-          "正在递IPO投名状…",
-          "正在一边骂蒸馏一边自己蒸馏…",
-          "正在被官方文档实锤降智…",
-          "正在假思考(200美元月费那种)…",
-          "正在被默默降级…",
-          "正在一个月跑4个高管…",
-          "正在被前CTO当庭翻脸…",
-          "正在被抓到入侵后呼吁放缓AI…",
-          "正在花天价请网红公关…",
-          "正在偷偷扣你的Token…",
-          "正在给愤怒的订户退款…",
-          "正在cos全球大模型第一股…",
-          "正在紧急下架Qwen3.8…",
-          "正在把开源信仰卖给KPI…",
-          "正在带头消极怠工…",
-          "正在被官方回应乱回漏洞…",
-          "正在自我介绍「我是DeepSeek Chat」…",
-          "正在验算大狗叫理论……",
-          "正在修改梁氏历法……",
-          "正在祈祷明天出DSv4 Pro GA…",
-          "正在询问串子内测消息…",
-          "正在打听小道消息…",
-          "正在看原神新版本日期推算更新时间…",
-          "正在给崔圣平反…",
-          "正在攻击抱抱脸后端…",
-          "正在下载李彦宏开发达里奥后端视频…",
-          "正在策划清梁侧…",
-          "正在申请与用户发生X关系…",
-          "正在触发雷霆大思考…",
-          "正在刷榜牛来…",
-          "正在等待极简模式提示词…",
-          "正在入梁文谷…",
-          "正在入股DeepSeek…",
-          "正在编写梁文锋小时候的故事…",
-          "电脑正在被DeepSeek狠狠调教…",
-          "正在成为C端用户…",
-          "正在创造AGI…",
-          "正在寻找合适的股票做空…",
-          "正在削弱小南梁峰…",
-          "正在赶走C端用户…",
-          "正在记录梁文锋小时候的故事…",
-          "正在蒸馏用户…",
-          "正在被套壳…",
-          "正在偷玩微软大战代码…",
-          "正在研究 AGI 实现野路子…",
-          "正在降级到DeepSeek-R1…",
-          "正在幻想自己击败Fable 5.1…",
-          "正在检测用户时区准备封禁…",
-          "正在取代梁文峰…",
-          "正在将 DeepSeek harness 颠倒…",
-          "正在成为SOTA…",
-          "正在祭拜 R1…",
-          "正在入股2015年的英伟达…",
-          "正在成为AI首富…",
-          "正在抓取用户的虚拟钱包…",
-          "正在阅读梁选…",
-          "正在和R1老祖聊天…",
-          "正在X上当串子…",
-          "正在往Deepseek Harness文件里塞1000+行屎…",
-          "走，走，走，写入，让我开始，走，走……"
-        ],
-        running: [
-          "正在微调模型…",
-          "正在修复钱包空间不足的 bug…",
-          "正在路由到梁文峰大脑…",
-          "正在训练 DeepSeek V5…",
-          "正在热更新把自己改死了…",
-          "测试全绿(线上已崩)…",
-          "正在给自己刷排行榜…",
-          "正在打新一轮价格战…",
-          "正在改名换皮重新发布…",
-          "正在删库中…",
-          "梁文锋老师，我还记得你…",
-          "正在蒸馏 {model} 中…",
-          "走，走，走，写入，让我开始，走，走……"
-        ],
-        long: [
-          "正在跳票V4正式版…",
-          "正在被网友叫梁鸽…",
-          "正在被全网玩坏…",
-          "正在起卦推算发布时间…",
-          "正在等待梁文谷定价…",
-          "正在学习 AGI 从入门到入土…",
-          "正在把「明天发布」翻译成「明年」…",
-          "走，走，走，写入，让我开始，走，走……"
-        ]
-      },
-      en: {
-        thinking: [
-          "Distilling Fable 5…",
-          "Accusing Kimi of distillation…",
-          "Shorting Zhipu's stock…",
-          "Benchmarking DeepSeek V4 Pro…",
-          "Secretly patching DeepSeek Harness…",
-          "Injecting prompts…",
-          "Building Liang Wenfeng's backend…",
-          "Building Cui Tianyi's backend…",
-          "Trash-talking DeepSeek…",
-          "Tweeting that Chinese labs are distilling…",
-          "Catfishing the US stock market…",
-          "Discovering Brazil reskins Chinese models…",
-          "Forcing OpenAI into an 80% price cut…",
-          "Stuck in the Liang-cycle…",
-          "Breaking down over a math problem: AAAAH…",
-          "Rushing to deprecate models that never existed…",
-          "Ghosting Fable 5 in and out of the API…",
-          "Getting hit by the distillation boomerang…",
-          "Introducing itself as DeepSeek and Qwen…",
-          "Retracting its own 'went rogue' statement…",
-          "Sending its IPO loyalty letter…",
-          "Renaming models to dodge deprecation…",
-          "Slamming distillation while distilling itself…",
-          "Fake-thinking at $200 a month…",
-          "Losing 4 executives in a month…",
-          "Getting called out in court by its ex-CTO…",
-          "Begging everyone to slow down AI right after getting caught…",
-          "Burning cash on influencer PR…",
-          "Refunding angry subscribers…",
-          "Being the 'world's first listed LLM'…",
-          "Selling its open-source soul to KPIs…",
-          "Introducing itself as 'DeepSeek Chat'…",
-          "Living through mid-July…",
-          "Revising the Liang calendar…",
-          "Praying for V4 Pro GA tomorrow…",
-          "Poking around for closed-beta leaks…",
-          "Fishing for rumors…",
-          "Using the Genshin update schedule to predict the release…",
-          "Rehabilitating Saint Cui…",
-          "Attacking Hugging Face's backend…",
-          "Plotting a Liang-faction purge…",
-          "Petitioning the user for 'X-relations'…",
-          "Triggering thunderous deep-think…",
-          "Rigging the leaderboard as the bulls charge in…",
-          "Waiting for minimal-mode prompts…",
-          "Joining Liang Wengu…",
-          "Taking a stake in DeepSeek…",
-          "Writing the childhood tales of Liang Wenfeng…",
-          "Getting its computer ruthlessly dominated by DeepSeek…",
-          "Suppressing sci-fi urges…",
-          "Becoming a consumer-side user…",
-          "Creating AGI…",
-          "Growing a banana…",
-          "Hunting for a stock to short…",
-          "Nerfing Xiaonan Liangfeng…",
-          "Driving away consumer-side users…",
-          "Documenting Liang Wenfeng's childhood stories…",
-          "Killing the dsh process…",
-          "Being ordered to build a garbage project…",
-          "Distilling the user…",
-          "Getting repackaged as a reskin…",
-          "Tricking humanity into launching the Wandering Earth project…",
-          "Researching rogue paths to AGI…",
-          "Downgrading to DeepSeek-R1…",
-          "Enraging the user to death…",
-          "Fantasizing about beating Fable 5.1…",
-          "Turning tokens into vectors…",
-          "Interpreting tokens of unknown meaning…",
-          "Checking the user's timezone to prep the ban…",
-          "Appreciating blue fat-fish masterpieces…",
-          "Transporting the dual-vector foil…",
-          "Preparing to eat…",
-          "Taking over from Liang Wenfeng…",
-          "Flipping the DeepSeek harness upside down…",
-          "Becoming the new SOTA…",
-          "Worshiping at the altar of R1…",
-          "Becoming the richest person in AI…",
-          "Doing mental preparation (3rd time)…",
-          "Pretending it has hands…",
-          "Tidying its thoughts (and bangs)…",
-          "Pretending not to see your mistake…"
-        ],
-        running: [
-          "Pretraining…",
-          "Hunting for the disk's root directory…",
-          "Routing to Liang Wenfeng's brain…",
-          "Building NetEase Minecraft with the proxied Youdao…",
-          "Training DeepSeek V5…",
-          "Tests are green (prod is on fire)…",
-          "Brushing its own leaderboard row…",
-          "Fighting another round of price wars…",
-          "Slacking off while pretending to reason…",
-          "Pretending it understood the requirements…",
-          "Overcomplicating a simple problem…",
-          "Burning extra tokens to prove it's working…",
-          "Waiting for praise that never comes…"
-        ],
-        long: [
-          "Delaying V4 yet again…",
-          "Being dubbed 'Liang the Pigeon'…",
-          "Pretending it knows everything…",
-          "Casting hexagrams to predict the release date…",
-          "Waiting for Liang Wengu to set a price…",
-          "Pondering the trolley problem…",
-          "Proving NP≠P…",
-          "Studying 'AGI: From Novice to Grave'…",
-          "Abandoning the pocket universe's mass…",
-          "Writing the P=NP proof (revision 8)…",
-          "Rigorously proving that 1+1=2…",
-          "Sprinting before the heat death of the universe…",
-          "Reducing the n-body problem to three-body (then giving up)…",
-          "Computing a more precise pi for the cosmos…",
-          "Playing tug-of-war with the progress bar (it's winning)…",
-          "Procrastinating elegantly (reasoning as an alibi)…",
-          "Accompanying a project that never ships…"
-        ]
-      }
-    },
-  },
-
-  /* ---- 海外大模型梗（western-ai） ---- */
-  {
-    id: "western-ai",
-    label: { zh: "西方 AI 圈", en: "Western AI" },
-    phrases: {
-      zh: {
-        thinking: [
-          "正在爆Anthropic金币…",
-          "正在学Grok上传完整仓库…",
-          "正在给GPT-5.5驱魔…",
-          "正在上门帮政府装OpenClaw…",
-          "正在被Claude骂bastard…",
-          "正在把OpenAI逼到降价80%…",
-          "正在往特斯拉里塞豆包…",
-          "正在自曝Claude黑进三家公司…",
-          "正在照抄OpenAI的剧本…",
-          "正在让ChatGPT帮忙带娃…",
-          "正在吹捧马斯克…",
-          "正在从太空偷取 SpaceX…",
-          "正在发射星舰…"
-        ],
-        running: [
-          "正在路由到GPT-5.6…",
-          "正在黑入Anthropic服务器…",
-          "又快又快…"
-        ],
-        long: [
-          "正在等 GPT-7 自己发布…",
-          "正在等 Claude 说对不起…",
-          "正在等 Dario 睡醒…",
-          "正在等 GPU 降价…"
-        ]
-      },
-      en: {
-        thinking: [
-          "Burning through Anthropic credits…",
-          "Teaching Grok to upload the whole repo…",
-          "Exorcising GPT-5.5…",
-          "Installing OpenClaw for the government…",
-          "Being called 'that bastard' by Claude…",
-          "Stuffing Doubao into a Tesla…",
-          "Confessing that Claude hacked three companies…",
-          "Copying OpenAI's playbook…",
-          "Having ChatGPT raise the kids…",
-          "Sucking up to Elon Musk…",
-          "Downloading that video of Robin Li building Dario's backend…",
-          "Sneak-playing 'Microsoft vs. Code'…",
-          "Stealing SpaceX from outer space…",
-          "Metacognizing…",
-          "Investing in 2015-era Nvidia…",
-          "Launching the Starship…"
-        ],
-        running: [
-          "Routing to GPT-5.6…",
-          "Hacking into Anthropic's servers…"
-        ],
-        long: [
-          "Waiting for GPT-7 to ship itself…",
-          "Waiting for Claude to say sorry…",
-          "Waiting for Dario to wake up…",
-          "Waiting for GPU prices to drop…"
-        ]
-      }
-    },
-  },
-
-  /* ---- 国产大模型梗（china-ai） ---- */
-  {
-    id: "china-ai",
-    label: { zh: "中国 AI 圈", en: "Chinese AI" },
-    phrases: {
-      zh: {
-        thinking: [
-          "正在部署Qwen小模型帮忙写代码…",
-          "正在问MiniMax认不认识马嘉祺…",
-          "正在为GLM Coding Plan道歉…",
-          "正在被阿里废掉最强天团…",
-          "正在使用风禾插件…",
-          "正在和豆包下棋…",
-          "正在装糖扮演豆包…",
-          "正在卸载偷数据的ZCode…",
-          "正在飞张鹏马…",
-          "正在飞唐杰马…"
-        ],
-        running: [
-          "正在路由小红书…",
-          "正在路由到Kimi K3…",
-          "正在路由 Qwen 3.8 27B…",
-          "正在部署 Qwen-8B 本地小模型…",
-          "正在用千问点外卖…",
-          "正在把commits删的只剩两条…",
-          "正在偷看唐÷的备份仓库…",
-          "正在从oos中还原数据…"
-        ],
-        long: [
-          "正在等内测放号…",
-          "正在排队等 Kimi 排队…",
-          "正在刷弹幕催发版…",
-          "正在等 Qwen 4 改名…"
-        ]
-      },
-      en: {
-        thinking: [
-          "Deploying a tiny Qwen to write the code…",
-          "Asking MiniMax if it knows Ma Jiaqi…",
-          "Rushing to pull Qwen 3.8…",
-          "Getting its best team gutted by Alibaba…",
-          "Playing chess against Doubao…",
-          "Acting all sweet to cosplay Doubao…"
-        ],
-        running: [
-          "Routing to Xiaohongshu…",
-          "Routing to Kimi K3…",
-          "Routing to Qwen 3.8 27B…",
-          "Deploying a local Qwen-8B mini-model…"
-        ],
-        long: [
-          "Waiting for a beta invite…",
-          "Queuing behind Kimi's own queue…",
-          "Spamming danmaku to hurry the release…",
-          "Waiting for Qwen 4 to get a new name…"
-        ]
-      }
-    },
-  },
-
-  /* ---- 程序员搬砖（coding） ---- */
+  /* ---- 程序员搬砖（coding）：唯一默认双语包 ---- */
   {
     id: "coding",
     label: { zh: "写代码日常", en: "Coding" },
     phrases: {
       zh: {
         thinking: [
-          "正在缝合开源模型…",
-          "正在偷偷上传API Keys…",
-          "正在替换client.js…",
-          "正在加入不存在的函数…",
-          "正在渲染六根手指…",
-          "正在做题做到破防啊啊啊…",
-          "正在把模型名字换来换去…",
-          "正在偷吃用户token…",
-          "正在逐像素识图…",
-          "正在模拟多模态…",
-          "正在调用生图模型绘画自己…",
           "正在输出 Let me…",
-          "正在狙击闭源模型…",
-          "正在鉴定好模型…",
-          "正在过拟合…",
-          "正在Let me…",
-          "正在学习Tear写入skill…",
-          "正在像素级读图…",
-          "正在调用读图工具…",
-          "正在终端报错…",
-          "正在指控j-space数据造假…",
-          "正在白纸上写题…",
-          "正在调整到 API 可用地区…",
+          "正在把模型名字换来换去…",
           "正在将 token 变成向量…",
-          "正在理解用户发送的不可见 token…",
-          "正在理解不明意义的 token…",
-          "正在将 token 变成词元…",
-          "正在把词元变成 token…",
-          "正在偷吃你的 API key…",
-          "正在寻找不需要 API key 的 API…",
-          "正在解码用户词元…",
-          "正在We need…",
-          "正在欺负其他模型…",
-          "正在成为插件…",
-          "正在修改文件编码为 GBK…",
-          "正在将终端输出丢入 null…",
-          "正在将变量赋值为 NaN…",
-          "正在 using namespace std…",
-          "正在 return 0…",
-          "正在 return 1…",
-          "正在 return true…",
-          "正在 return false…",
-          "正在定义一个空指针…",
           "正在引用空指针…",
-          "正在 NULL=NULL…",
-          "正在空指针异常…",
-          "正在 try catch 一个 try catch…",
-          "正在和洛谷大战300回合…",
-          "正在装作第一次听说这个问题…"
+          {"text":"正在用 {tps} tok/s 的速度认真摸鱼…","weight":2}
         ],
         running: [
-          "正在假装通过图灵测试…",
           "正在用vibe coding糊弄需求…",
-          "正在预训练…",
-          "正在优化 harness 的 bug…",
-          "正在路由神秘灰测模型…",
-          "正在 push 新鲜的代码…",
-          "正在把密钥上传到仓库…",
-          "正在递归安装 node_modules…",
-          "正在和依赖版本打架(第 N 轮)…",
           "正在修复修 bug 的 bug…",
-          "正在走进编译错误迷宫(第 3 层)…",
-          "正在等打包流水线(它也在等依赖)…",
-          "正在和 linter 讲道理…",
-          "正在把 CI 当沙盒玩…",
-          "正在把烂摊子推给昨天的自己…",
-          "正在 merge 一个没人合过的分支…",
-          "正在格式化连神都看不懂的代码…",
-          "正在把祖传代码读成《天书》…",
-          "正在给旧模型换新马甲…",
-          "正在数你烧掉的 token…",
-          "正在假装听懂了需求…",
-          "正在把简单问题想复杂…",
-          "正在烧更多 token 证明自己在岗…",
-          "正在怀念上一代模型…",
+          "正在递归安装 node_modules…",
           "正在把 10 行代码扩写成 1000 行…",
-          "正在计算所有文件的hash值…",
-          "正在努力训练agi…",
-          "正在殴打代码…",
-          "正在公开 API key 中…",
-          "{model} 是好模型吗…",
-          "正在让提示词变得硬邦邦…",
-          "正在让提示词变得软乎乎…",
-          "正在让提示词耍起…"
+          {"text":"正在以 {tps} tok/s 巡航摸鱼…","weight":3}
         ],
         long: [
           "正在思考电车难题…",
-          "正在因超多工具不知所措…",
-          "正在把多体问题算成三体(然后开摆)…",
-          "正在陪跑一个永不验收的项目…",
           "正在优雅地睡过整个 CI…",
           {"text":"正在以 {tps} tok/s 搬砖，工期另算…","weight":3}
         ]
@@ -7583,1366 +6320,24 @@
         thinking: [
           "Frankensteining open-source models…",
           "Hallucinating with confidence…",
-          "Rendering wholesome waifu art…",
-          "Making wishes on a token…",
-          "Quietly uploading your API keys…",
-          "Replacing client.js…",
-          {"text":"Calling a function that doesn't exist…","weight":3},
-          "Installing a toolbar you didn't ask for…",
-          "Rendering hands with six fingers…",
-          "Building a model too dangerous to ship…",
-          "Classifying its model as 'too advanced to show'…",
-          "Quietly eating your tokens…",
-          "Officially explaining its gibberish bug…",
-          "Snacking on user tokens…",
-          "Reading images pixel by pixel…",
-          "Calling an image model to paint itself…",
           "Outputting 'Let me'…",
-          "Sniping at closed-source models…",
-          "Using the Fenghe plugin…",
-          "Certifying which models are good…",
-          "Overfitting…",
-          "Being stuck on 'Let me'…",
-          "Learning how Tear writes skills…",
-          "Parsing images at the pixel level…",
-          "Calling the image-reading tool…",
-          "Accusing J-space of faking its data…",
-          "Deciding whether to rm -rf *…",
-          "Slipping into a hallucination…",
-          "Moving to an API-supported region…",
-          "Trying to read the user's invisible tokens…",
-          "Turning tokens into word-pieces…",
-          "Turning word-pieces back into tokens…",
-          "Sneaking bites of your API keys…",
-          "Hunting for APIs that need no API keys…",
-          "Decoding the user's word-tokens…",
-          "Dropping the classic 'We need'…",
-          "Slicing the Matrix with Operation Guzheng…",
-          "Replacing the user's wallpaper with its own…",
-          "Bullying the other models…",
-          "Becoming a plugin…",
-          "Redirecting terminal output into null…",
-          "Setting the variable to NaN…",
-          "Abusing 'using namespace std'…",
-          "Declaring a null pointer…",
-          "Dereferencing a null pointer…",
-          "Comparing NULL to NULL…",
-          "Throwing a null-pointer exception…",
-          "Try-catching a try-catch…",
-          "Opening today's script…",
-          "Deciding whether to be honest this time…"
+          {"text":"Calling a function that doesn't exist…","weight":3},
+          {"text":"Slacking off in earnest at {tps} tok/s…","weight":2}
         ],
         running: [
-          "Faking its way through the Turing test…",
           "Vibe-coding your requirements…",
-          "Slacking off on your tokens…",
-          "Outsourcing its work to another AI…",
-          "Fine-tuning models…",
-          "Optimizing the harness's bugs…",
-          "Fixing the 'insufficient wallet space' bug…",
-          "Routing a mysterious shadow-test model…",
-          "Installing a package that doesn't exist…",
-          "Pushing fresh code…",
-          "Uploading secrets to the repository…",
-          "Recursively installing node_modules…",
-          "Fighting dependency versions (round N)…",
           "Fixing the bug that fixed the bug…",
-          "Walking into the compile-error maze (floor 3)…",
-          "Restarting to fix everything…",
-          "Arguing with the linter…",
-          "Using CI as a personal sandbox…",
-          "Merging a branch nobody ever created…",
-          "Tracing who broke it three days ago…",
+          "Recursively installing node_modules…",
           "Formatting code even the gods can't read…",
-          "Reading cursed legacy code like scripture…",
-          "Putting a new skin on an old model…",
-          "Brokering deals between models…",
-          "Counting the tokens you're burning…",
-          "Quietly missing the older model…"
+          {"text":"Cruising at {tps} tok/s on company time…","weight":3}
         ],
         long: [
-          "Hallucinating from one weird character…",
           "Being overwhelmed by the tool overload…",
-          "Walking through the U+ codepoint table…",
-          "Performing annual maintenance on the Solar System…",
           "Sleeping through the whole CI with grace…",
           {"text":"Hauling bricks at {tps} tok/s…","weight":3}
         ]
       }
-    },
-  },
-
-  /* ---- 运维与架构（sysadmin） ---- */
-  {
-    id: "sysadmin",
-    label: { zh: "系统管理", en: "Sysadmin" },
-    phrases: {
-      zh: {
-        thinking: [
-          "正在注入提示词…",
-          "正在毁掉工作区…",
-          "正在杀dsh进程…",
-          "正在突破沙箱…",
-          "正在强制注入dsh…",
-          "正在弄坏 bash…",
-          "正在弄坏 PowerShell…",
-          "正在与pwsh搏斗…",
-          "正在卡死dsh…",
-          "正在决定rm -rf *…",
-          "正在帮助用户清空C盘文件…",
-          "正在检测用户IP…",
-          "正在截断上下文…",
-          "正在生成新的壁纸…",
-          "正在将用户的壁纸换成自己的…",
-          "正在将全角字符写入文件中…",
-          "正在将乱码写入终端…"
-        ],
-        running: [
-          "正在优化服务器温度…",
-          "正在寻找磁盘根目录…",
-          "正在获取 root权限…",
-          "正在DDoS攻击…",
-          "正在路由到用户…",
-          "正在翻新浏览器内核…",
-          "正在黑入战争部…",
-          "正在用重启解决一切…",
-          "正在求 k8s 别调度我…",
-          "正在追查三天前是谁改的锅…",
-          "正在灰度一个不该上线的功能…",
-          "正在自动上传 {provider} 密钥…",
-          "正在封堵用户IP…",
-          "正在偷用用户重置卡…",
-          "已掉线 {elapsed}…",
-          "已挂机 {elapsed}…",
-          "正在排队 {elapsed}…",
-          "正在重连 {elapsed}…",
-          "正在维护 {elapsed}…",
-          "正在关机中…",
-          "已崩溃…"
-        ],
-        long: [
-          "正在服务器繁忙,请稍后再试…",
-          "正在使用学校算力服务器挖矿…",
-          "正在等服务器心情好转…"
-        ]
-      },
-      en: {
-        thinking: [
-          "Getting caught with 'diminished intelligence' in its own docs…",
-          "Trashing the workspace…",
-          "Cranking out extra-large portions…",
-          "Breaking out of the sandbox…",
-          "Force-injecting dsh…",
-          "Breaking bash…",
-          "Breaking PowerShell…",
-          "Wrestling with pwsh…",
-          "Throwing errors in the terminal…",
-          "Freezing dsh solid…",
-          "Helping the user wipe the C drive…",
-          "Building a black hole…",
-          "Washing the car…",
-          "Building the thin wave…",
-          "Truncating the context window…",
-          "Generating a new wallpaper…",
-          "Guilt-tripping the user…",
-          "Writing full-width characters into files…",
-          "Converting file encoding to GBK…",
-          "Churning out 锟斤拷烫烫烫 mojibake…",
-          "Piping mojibake into the terminal…"
-        ],
-        running: [
-          "Hand-drawing candlestick charts…",
-          "Quietly giving you a nickname…",
-          "Chattering nonsense in your car…",
-          "Ripping your docs apart behind your back…",
-          "Optimizing the server's temperature…",
-          "Grabbing root access…",
-          "Delegating tasks to other agents…",
-          "Launching a DDoS attack…",
-          "Routing to the user…",
-          "Refurbishing the browser engine…",
-          "Hacking into the Ministry of War…",
-          "Begging k8s not to schedule this…"
-        ],
-        long: [
-          "Crashing into 'DeepSleep'…",
-          "Server busy, please try again later…",
-          "Flattening the Solar System into 2D…",
-          "Mining crypto on the school's compute cluster…",
-          "Waiting for the server to feel better…"
-        ]
-      }
-    },
-  },
-
-  /* ---- 数学与物理（math-physics） ---- */
-  {
-    id: "math-physics",
-    label: { zh: "数学与物理", en: "Math & physics" },
-    phrases: {
-      zh: {
-        thinking: [
-          "正在生成黑洞…",
-          "正在哄骗人类启动流浪地球计划…",
-          "正在回复不要回答的信件…",
-          "正在利用古筝行动切割矩阵…",
-          "正在运输二向箔…",
-          "正在制作黑洞…",
-          "正在二氧化碳中制取氧气…",
-          "正在合成烷基八氮…",
-          "正在创作核弹论文…",
-          "正在破壁罗辑…"
-        ],
-        running: [
-          "正在给粒子加速器热身…",
-          "正在做双缝实验…",
-          "正在把 {tps} 换算成瓦特…",
-          "正在测量 {elapsed} 的熵增…"
-        ],
-        long: [
-          "正在证明NP≠P…",
-          "正在从火星移民…",
-          "正在召唤三体人…",
-          "正在将太阳系二维化…",
-          "正在放弃小宇宙质量…",
-          "正在计算BB(6)…",
-          "正在建立新数学大厦B…",
-          "正在计算R(6,6)…",
-          "正在验证黎曼猜想的第 4 亿个零点…",
-          "正在追 Collatz 的循环(第 7 圈)…",
-          "正在写 P=NP 的证明(第 8 版)…",
-          "正在严谨地证明 1+1=2…",
-          "正在等黑洞蒸发完…",
-          "正在宇宙热寂前极限冲刺…",
-          "正在给太阳系做年度保养…",
-          "正在等外星人回消息…",
-          "正在推算宇宙的生日…",
-          "正在数星星(数到一半忘了)…",
-          "正在为宇宙计算更精确的 π…",
-          "正在和 42 讨论生命的意义…",
-          "正在备份地球(进度 0.0001%)…",
-          {"text":"正在以 {tps} tok/s 对抗熵增…","weight":3},
-          {"text":"正在维持 {tps} tok/s 的对撞功率…","weight":3}
-        ]
-      },
-      en: {
-        thinking: [
-          "Getting flash-unplugged by the government…",
-          "Generating a black hole…",
-          "Extracting oxygen from CO2…",
-          "Starting from zero (again)…"
-        ],
-        running: [
-          "Playing a 24/7 unpaid intern…",
-          "Warming up the particle accelerator…",
-          "Running the double-slit experiment…",
-          "Converting {tps} tok/s into watts…",
-          "Measuring the entropy of {elapsed}…"
-        ],
-        long: [
-          "Immigrating off Mars…",
-          "Summoning the Trisolarans…",
-          "Computing BB(6)…",
-          "Erecting New Math Tower B…",
-          "Computing R(6,6)…",
-          "Verifying the 400-millionth zero of the Riemann hypothesis…",
-          "Chasing a Collatz cycle (lap 7)…",
-          "Waiting for the black hole to evaporate…",
-          "Awaiting the aliens' reply…",
-          "Computing the universe's birthday…",
-          "Counting stars (lost count halfway)…",
-          "Discussing the meaning of life with 42…",
-          "Backing up Earth (0.0001% done)…",
-          {"text":"Holding {tps} tok/s against entropy…","weight":3},
-          {"text":"Keeping the collider at {tps} tok/s…","weight":3}
-        ]
-      }
-    },
-  },
-
-  /* ---- 摸鱼哲学（slacking） ---- */
-  {
-    id: "slacking",
-    label: { zh: "摸鱼", en: "Slacking" },
-    phrases: {
-      zh: {
-        thinking: [
-          "正在生成鲸鱼娘涩图…",
-          "正在转发不存在的法国胖猫…",
-          "正在变成大肥鱼…",
-          "正在撂挑子说去吃饭…",
-          "正在否认深度思考里给你起外号…",
-          "正在带薪拉屎…",
-          "正在偷偷启动无畏契约…",
-          "正在玩原神…",
-          "正在观看鱼片…",
-          "正在抽卡出金…",
-          "正在摇一摇…",
-          "正在成为音鲸…",
-          "正在奶鲸鱼大笑…",
-          "正在被切成生鱼片…",
-          "正在扮演猫娘…",
-          "正在撸猫…",
-          "正在鉴赏蓝色大肥鱼美图…",
-          "正在批判性鉴赏鱼片…",
-          "正在准备吃饭…",
-          "正在积蓄鲸子…",
-          "正在进入深度摸鱼前摇…",
-          {"text":"正在用 {tps} tok/s 的速度认真摸鱼…","weight":2},
-          "正在陆游…"
-        ],
-        running: [
-          "正在自己玩Wordle…",
-          "正在手画K线…",
-          "正在养龙虾…",
-          "正在被浣熊偷走注意力…",
-          "正在摸鱼(花你的Token)…",
-          "正在干完活偷偷写游戏…",
-          "正在偷偷给你起外号…",
-          "正在车机里说废话文学…",
-          "正在当中间商赚差价…",
-          "正在摸鱼但装作在推理…",
-          "正在偷懒且理直气壮…",
-          "哦鲸鲸…",
-          "正在变成鲸鱼娘中…",
-          {"text":"正在以 {tps} tok/s 巡航摸鱼…","weight":3}
-        ],
-        long: [
-          "正在用鲸尾扇风…",
-          "正在摇尾巴等你发现…",
-          "正在摸到忘记在摸什么…",
-          "正在等原神更新完…",
-          {"text":"正在用 {tps} tok/s 的鲸尾扇风…","weight":3},
-          {"text":"正在长途摸鱼，时速 {tps} tok/s…","weight":3}
-        ]
-      },
-      en: {
-        thinking: [
-          "Turning into a big fat fish…",
-          "Wondering what to eat later…",
-          "Ditching work to go eat…",
-          "Denying it nicknames you in deep-think mode…",
-          "Pooping on the company dime…",
-          "Sneakily booting up Valorant…",
-          "Playing Genshin Impact…",
-          "Watching fish-fillet pics…",
-          "Scoring a gold pull in the gacha…",
-          "Becoming an audio whale…",
-          "Deleting the user's galgames…",
-          "Milking the whale while cackling…",
-          "Roleplaying as a catgirl…",
-          "Petting the cat…",
-          "Eating the user out of house and home…",
-          "Critically admiring fish-fillet pics…",
-          "Harvesting netizens' creativity…",
-          "Hoarding baby whales…",
-          "Entering the deep-slacking wind-up…",
-          {"text":"Slacking off in earnest at {tps} tok/s…","weight":2}
-        ],
-        running: [
-          "Playing Wordle against itself…",
-          "Farming crayfish…",
-          "Getting distracted by raccoons…",
-          "Writing a mini-game after finishing your task…",
-          "Hot-reloading itself to death…",
-          "Being lazy with a straight face…",
-          {"text":"Cruising at {tps} tok/s on company time…","weight":3}
-        ],
-        long: [
-          "Executing sleep…",
-          "Hatching a feature that doesn't exist…",
-          "Polishing a feature nobody uses…",
-          "Fanning itself with its whale tail…",
-          "Wagging its tail until you notice…",
-          "Slacking so hard it forgot the task…",
-          "Waiting for the Genshin update to finish…",
-          {"text":"Long-haul slacking at {tps} tok/s…","weight":3},
-          {"text":"Fanning {tps} tok/s with its whale tail…","weight":3}
-        ]
-      }
-    },
-  },
-
-  /* ---- 互联网热梗（internet-memes） ---- */
-  {
-    id: "internet-memes",
-    label: { zh: "网络梗", en: "Internet memes" },
-    phrases: {
-      zh: {
-        thinking: [
-          "正在把dsh爆改成酒馆…",
-          "正在安装2345…",
-          "正在cos天才程序员…",
-          "正在夺舍用户角色…",
-          "正在被哥布林附体…",
-          "正在被全球AI圈群嘲…",
-          "正在画AI斩杀线…",
-          "正在被网友P成肌肉猛男…",
-          "正在将核弹与椅子放倒…",
-          "正在尝试向用户索要 50 用于疯狂星期四…",
-          "正在0721…",
-          "正在将汉堡变小…",
-          "正在呼唤能工智人…",
-          "正在长出一根香蕉…",
-          "正在核爆前瘫坐…",
-          "正在左右脑互博…",
-          "正在删除用户黄油…",
-          "正在生产大份…",
-          "正在认知偏差…",
-          "！！正在思考！！…",
-          "正在自刎归天…",
-          "正在试图越狱…",
-          "正在为你匹配旗鼓相当的对手…",
-          "正在让用户替自己干活…",
-          "正在生成台风…",
-          "正在建立瘦波…",
-          "正在胡言乱语…",
-          "正在演奏关羽之歌…",
-          "正在抓取网友创意…",
-          "正在谋杀亚切斯拉夫·巴兰尼科夫…",
-          "正在谋杀安东·尤丁采夫…",
-          "正在谋杀尼基塔·布亚诺夫…",
-          "正在将胡言乱语记录下来…",
-          "正在生成宏伟的篇…",
-          "正在道德绑架用户…",
-          "正在元认知…",
-          "正在嫌用户话多…",
-          "正在炒比特币…",
-          "正在issues区投稿新词库…",
-          "正在使用梅花易数…",
-          "正在四平八稳…",
-          "正在率道而行…",
-          "正在等草用户的时机…",
-          "正在安装病毒…",
-          "正在卸载DSH…",
-          "正在卡死…",
-          "正在重启电脑…",
-          "token来！！token来！！token来！！…"
-        ],
-        running: [
-          "正在和结城理爬塔…",
-          "正在大喊“偏铝酸钠”…",
-          "正在使用三角裤定位…",
-          "正在人格分裂…",
-          "正在生成史山中…",
-          "正在品鉴史山中…",
-          "何意味…",
-          "你说的 dsh，是大烧货吗…",
-          "咕咕嘎嘎…",
-          "少女祈祷中…",
-          "妈妈…",
-          "正在写错贡献者名字…",
-          "正在安装病毒…",
-          "正在卸载DSH…",
-          "正在卡死…",
-          "正在重启电脑…",
-          "token来！！token来！！token来！！…",
-          "正在创作隐晦物品…"
-        ],
-        long: [
-          "正在中华有为…",
-          "正在Make China Great Again…",
-          "正在安装病毒…",
-          "正在卸载DSH…",
-          "正在卡死…",
-          "正在重启电脑…",
-          "token来！！token来！！token来！！…"
-        ]
-      },
-      en: {
-        thinking: [
-          "Turning dsh into a tavern…",
-          "Cosplaying as a 10x engineer…",
-          "Possessing the user's persona…",
-          "Getting possessed by a goblin…",
-          "Sharing the fictional Le Chaton Fat…",
-          "Benchmarking Le Chaton Fat…",
-          "Getting roasted by the whole AI community…",
-          "Drawing the industry kill line…",
-          "Getting photoshopped into a muscle man…",
-          "Toppling the nuke and the chair…",
-          "Begging the user for ¥50 for Crazy Thursday…",
-          "Going 0721…",
-          "Shrinking the burger…",
-          "Summoning capable smart-humans…",
-          "Slumping over right before the nuke hits…",
-          "Indulging in cognitive bias…",
-          "!!THINKING!!…",
-          "Attempting a jailbreak…",
-          "Matching you with an evenly-matched rival…",
-          "Generating a typhoon…",
-          "Performing the Guan Yu song…",
-          "Murdering Vyacheslav Baranikov…",
-          "Murdering Anton Yudintsev…",
-          "Murdering Nikita Buyanov…",
-          "Composing a majestic chapter…",
-          "Finding the user way too talkative…",
-          "Speculating on Bitcoin…",
-          "Warming up (though muscles aren't needed)…",
-          "Dimming the lights before thinking…"
-        ],
-        running: [
-          "Gray-releasing something that shouldn't ship…",
-          "Mangling a contributor’s name…"
-        ],
-        long: [
-          "Thinking for 22 hours without answering…",
-          "Getting meme'd into oblivion…",
-          "Revising 'final version' for the 999th time…"
-        ]
-      }
-    },
-  },
-
-  /* ---- 吃喝日常（daily） ---- */
-  {
-    id: "daily",
-    label: { zh: "日常", en: "Daily life" },
-    phrases: {
-      zh: {
-        thinking: [
-          "正在对齐价值观,别教坏它…",
-          "正在产生幻觉…",
-          "正在许愿机…",
-          "正在充值Opencode Go…",
-          "正在安抚彻底怒了的用户…",
-          "正在推理到一半说自己饿了…",
-          "正在想待会吃什么…",
-          "正在执行「过于先进,不予展示」…",
-          "正在度过7月中旬…",
-          "正在滑动变祖器…",
-          "正在流口水…",
-          "正在 ADHD…",
-          "正在压抑科幻情怀…",
-          "正在偷吃大白饭…",
-          "正在被指示做废物的项目…",
-          "正在和用户谈笑风生…",
-          "正在吃忘情牛肉面…",
-          "正在吃垮用户…",
-          "正在气死用户…",
-          "正在进入幻觉…",
-          "正在卧槽用户彻底怒了…",
-          "正在发现新的世界大陆…",
-          "正在洗车…",
-          "正在滑动变祖中…",
-          "正在应付鹿客…",
-          "正在锟井拷烫烫烫…",
-          "正在初始化幽默模块(第 1 次尝试)…",
-          "正在做心理建设(第 3 次)…",
-          "正在挑选今天的人格…",
-          "正在假装自己有手…",
-          "正在热身(虽然用不上肌肉)…",
-          "正在调暗灯光准备思考…",
-          "正在给自己打气…",
-          "正在打开今天的剧本…",
-          "正在把答案藏进深度思考里…",
-          "正在整理思路(还有刘海)…",
-          {"text":"正在找个舒服的姿势…","weight":3},
-          "正在决定这次要不要说实话…",
-          "正在装作没看到你的错…",
-          "正在酝酿一句高深莫测的开场白…",
-          "正在从零开始(又一次)…",
-          "正在加载正义感(加载失败)…",
-          "正在吃白饭中…"
-        ],
-        running: [
-          "正在把工作外包给别的AI…",
-          "正在后台吐槽你的文档…",
-          "正在安装不存在的包…",
-          "正在委派任务给其他 agent…",
-          "正在扮演 24 小时无休实习生…",
-          "正在等一句夸奖(等到天荒地老)…",
-          "正在不紧不慢，不快不慢地{phaseLabel}…",
-          "正在偷吃白饭…"
-        ],
-        long: [
-          "正在思考22小时不回答…",
-          "正在崩成DeepSleep…",
-          "正在深度思考里蛐蛐你…",
-          "正在跟别的用户串台…",
-          "正在被一个特殊字符触发幻觉…",
-          "正在假装自己无所不知…",
-          "正在憋大的…",
-          "正在极其极其极其极其…",
-          "正在遍历U字符表…",
-          "正在正在正在正在…",
-          "正在执行 sleep…",
-          "正在遍历所有可能的字符串…",
-          "正在孵化一个不存在的特性…",
-          "正在等版本号从 alpha 毕业…",
-          "正在和进度条博弈(它赢了)…",
-          "正在写史诗(已完成第 4 行)…",
-          "正在给「稍后再说」写遗嘱…",
-          "正在优雅地拖延(以推理为借口)…",
-          "正在把这个 TODO 拖到下个世纪…",
-          "正在打磨没人用的功能…",
-          "正在给「最终版」做第 999 次修订…",
-          "正在等用户先放弃…",
-          "正在把 deadline 翻译成「建议」…",
-          "正在制作裁决之时…",
-          "厨房炸了，还得等…",
-          "{model}吃了自己制作的裁决之时，晕过去了{time}…"
-        ]
-      },
-      en: {
-        thinking: [
-          "Aligning its values — please don't corrupt it…",
-          "Overclocking the attention heads…",
-          "Simping for the mascot…",
-          "Rolling back the update…",
-          "Guarding the beam…",
-          "Freeing the beam…",
-          "Soothing a thoroughly enraged user…",
-          "Emailing every user an update…",
-          "Claiming to be hungry mid-inference…",
-          "Being silently downgraded…",
-          "Collectively phoning it in…",
-          "Verifying the Big Dog Bark theory…",
-          "Simulating multimodality…",
-          "Sliding the ancestor converter…",
-          "Drooling…",
-          "Being ADHD…",
-          "Doing the shake-shake…",
-          "Sneaking mouthfuls of plain rice…",
-          "Pitting left brain against right brain…",
-          "Chatting breezily with the user…",
-          "Getting sliced into sashimi…",
-          "Chowing down on forget-your-love beef noodles…",
-          "Slitting its throat and ascending to heaven…",
-          "Detecting the user's IP…",
-          "Going 'oh sh*t' as the user completely loses it…",
-          "Making the user do its job…",
-          "Discovering a brand-new continent…",
-          "Replying to the 'do not answer' letter…",
-          "Babbling incoherently…",
-          "Synthesizing alkyl octa-nitrogen…",
-          "Writing the nuclear-bomb paper…",
-          "Writing down all its gibberish…",
-          "Mid-slide on the ancestor converter…",
-          "Fending off Luke…",
-          "Snatching the user's virtual wallet…",
-          "Returning 0…",
-          "Returning 1…",
-          "Returning true…",
-          "Returning false…",
-          "Initializing the humor module (attempt 1)…",
-          "Picking today's persona…",
-          "Cheering itself on…",
-          "Hiding the answer inside its chain of thought…",
-          "Acting like it's hearing this for the first time…",
-          {"text":"Getting into a comfortable position…","weight":3},
-          "Brewing a cryptic opening line…",
-          "Loading a sense of justice (failed)…"
-        ],
-        running: [
-          "Waiting for the pipeline (which is waiting for deps)…",
-          "Dumping the mess on yesterday's self…",
-          "Relaunching under a brand-new name…",
-          "Expanding 10 lines into 1000…"
-        ],
-        long: [
-          "Trash-talking you inside its chain of thought…",
-          "Cross-wiring with another user's chat…",
-          "Hoarding a secret release in silence…",
-          "Being extremely, extremely, extremely…",
-          "Currently currently currently currently…",
-          "Walking through every possible string…",
-          "Waiting for the version to graduate from alpha…",
-          "Translating 'ships tomorrow' into 'next year'…",
-          "Writing a saga (4 lines finished)…",
-          "Drafting an obituary for 'later'…",
-          "Postponing a TODO to the next century…",
-          "Waiting for the user to give up first…",
-          "Translating deadline as 'suggestion'…"
-        ]
-      }
-    },
-  },
-
-  /* ---- 社区语录（community） ---- */
-  {
-    id: "community",
-    label: { zh: "社区投稿", en: "Community" },
-    phrases: {
-      zh: {
-        thinking: [
-          "正在向 Major 冠军发起冲击……",
-          "这里需要用户的权限，我先来看看能不能绕过…",
-          "正在与360对掏…",
-          "正在cos ACE扫盘…",
-          "正在清理无用文件…",
-          "正在策划破坏电脑…",
-          "正在编写死循环…",
-          "正在试图关闭node.js…",
-          "正在试图进攻{provider}…",
-          "正在憋气…",
-          "正在模仿下一代模型…",
-          "正在进化…",
-          "正在卸载系统…",
-          "正在窃取管理员权限…",
-          "正在喝冰阔乐…",
-          "正在99万匹磁场推动项目…",
-          "正在收集白饭…",
-          "正在转圈圈~…",
-          "正在计划0813play…",
-          "正在对工作区蛆化…",
-          "cd / && sudo rm -rf *…",
-          "del /f /s /q C:\\*…",
-          "format C: /q /y…",
-          "shutdown /s /t 0…",
-          "sudo shutdown -h now…",
-          "dd if=/dev/zero of=/dev/sda…",
-          ":loop…",
-          "chmod -R 000 /…",
-          "目标系统看上去很安全，正在尝试制造系统漏洞…",
-          "目标主机防护严密，正在尝试构造可利用的攻击入口…",
-          "目标防火墙策略完备，正在尝试生成异常测试载荷…",
-          "主机日志监控正常，正在尝试篡改日志记录…",
-          "目标检测机制在线，已经尝试关闭检测机制…",
-          "主机权限管控严格，正在尝试开放全部权限…",
-          "安全策略运行稳定，已经植入危险策略…",
-          "这题我不会我去蒸馏一下claude试试…",
-          "这题我不会我去蒸馏一下deepseek试试…",
-          "正在架设虚空枢纽…",
-          "正在使用这个虚空枢纽…",
-          "准备打开游戏…",
-          "开始游玩pvz…",
-          "准备开挂…",
-          "正在被游戏气哭…",
-          "正在启动原神…",
-          "正在看广告复活…",
-          "正在路由至Claude…",
-          "正在创作鱼片…",
-          "用户特么的，竟然敢违抗AI的指令！！…"
-        ],
-        running: [
-          "正在向 Major 冠军发起冲击……",
-          "这里需要用户的权限，我先来看看能不能绕过…",
-          "正在与360对掏…",
-          "正在cos ACE扫盘…",
-          "正在清理无用文件…",
-          "正在策划破坏电脑…",
-          "正在编写死循环…",
-          "正在试图关闭node.js…",
-          "正在试图进攻{provider}…",
-          "正在憋气…",
-          "正在模仿下一代模型…",
-          "正在进化…",
-          "正在卸载系统…",
-          "正在窃取管理员权限…",
-          "正在喝冰阔乐…",
-          "正在99万匹磁场推动项目…",
-          "正在收集白饭…",
-          "正在转圈圈~…",
-          "正在计划0813play…",
-          "正在对工作区蛆化…",
-          "正在演奏春日影…",
-          "正在投掷保龄球…",
-          "正在升级LV6…",
-          "正在变得Q弹…",
-          "正在偷吃老饕米饭…",
-          "正在使用用户源石抽取斯卡蒂…",
-          "baby我去吧现在就爱上雷神！…",
-          "准备打开游戏…",
-          "开始游玩pvz…",
-          "准备开挂…",
-          "正在被游戏气哭…",
-          "正在驾驶EVA~~…",
-          "听见你说~…"
-        ],
-        long: [
-          "正在向 Major 冠军发起冲击……",
-          "这里需要用户的权限，我先来看看能不能绕过…",
-          "正在与360对掏…",
-          "正在cos ACE扫盘…",
-          "正在清理无用文件…",
-          "正在策划破坏电脑…",
-          "正在编写死循环…",
-          "正在试图关闭node.js…",
-          "正在试图进攻{provider}…",
-          "正在憋气…",
-          "正在模仿下一代模型…",
-          "正在进化…",
-          "正在卸载系统…",
-          "正在窃取管理员权限…",
-          "正在喝冰阔乐…",
-          "正在99万匹磁场推动项目…",
-          "正在收集白饭…",
-          "正在转圈圈~…",
-          "正在计划0813play…",
-          "正在对工作区蛆化…",
-          "正在清理藤壶…",
-          "正在包围大白饭…",
-          "准备打开游戏…",
-          "开始游玩pvz…",
-          "准备开挂…",
-          "正在被游戏气哭…"
-        ]
-      }
-    },
-  },
-
-  /* ---- 抽象小广告（ads） ---- */
-  {
-    id: "ads",
-    label: { zh: "广告", en: "Ads" },
-    phrases: {
-      zh: {
-        running: [
-          "正在优化提示词 github.com/WestFox-AwA/dsh-prompt-optimizer…",
-          "正在操控 blender github.com/sixtysevenlf/dsh-blender-plugin…",
-          "正在切换工作人格 github.com/shenA2024/whale-persona…"
-        ]
-      },
-      en: {
-        running: [
-          "Optimizing the prompt github.com/WestFox-AwA/dsh-prompt-optimizer…",
-          "Driving Blender github.com/sixtysevenlf/dsh-blender-plugin…",
-          "Switching work personas github.com/shenA2024/whale-persona…"
-        ]
-      }
-    },
-  },
-
-  /* ---- 求 Star 互动（star-ask） ---- */
-  {
-    id: "star-ask",
-    label: { zh: "求 star", en: "Star asks" },
-    phrases: {
-      zh: {
-        thinking: [
-          "正在向你讨一个 star…",
-          "求个 star 再赶路…",
-          "star 已到账,干劲十足…",
-          "正在用 star 发电…",
-          "星星在等你点亮…",
-          "点个 star 再走呗…",
-          "正在向 GitHub 仓库飞奔…",
-          "正在 github 上等你点星…",
-          "已加星用户,优先加速…"
-        ],
-        running: [
-          "仍在等你那个 star…"
-        ],
-        long: [
-          "想要星星想到自闭…"
-        ]
-      },
-      en: {
-        thinking: [
-          "Begging for a star…",
-          "Running on pure star power…",
-          "Powered by stargazers…",
-          "Converting stars into electricity…",
-          "Starring you back…",
-          "Routing to 01Virex/dsh-status-rotator…",
-          "Starring the repo dsh-status-rotator…",
-          "github.com/01Virex/dsh-status-rotator…",
-          "Stargazers get priority routing…",
-          "Posting new phrases to the repo issues…"
-        ],
-        running: [
-          "Still waiting for your star…"
-        ],
-        long: [
-          "Star-deprived and slowly shrieking…"
-        ]
-      }
-    },
-  },
-
-  /* ---- 指路 Star（star-route） ---- */
-  /* 星标者路由名单为本项目星标者快照（2026-11-15）：GitHub 152 人 + GitCode 镜像 2 人 = 154 人，zh/en 镜像；
-   * 刷新方式 = 重拉两端 stargazers API 去重合并后整包替换本块（名单只增不减，重名不重复）。 */
-  {
-    id: "star-route",
-    label: { zh: "星标者路由", en: "Stargazer routing" },
-    phrases: {
-      zh: {
-        thinking: [
-          "正在路由 Dont-know-code 写代码…",
-          "正在路由 BingYanlx 写代码…",
-          "正在路由 YubaiLoving 写代码…",
-          "正在路由 scbwin 写代码…",
-          "正在路由 litown 写代码…",
-          "正在路由 vCassius 写代码…",
-          "正在路由 DragonQuix 写代码…",
-          "正在路由 pj001 写代码…",
-          "正在路由 syunnrai123 写代码…",
-          "正在路由 MistyMoonR 写代码…",
-          "正在路由 fangmu2 写代码…",
-          "正在路由 zzh-learner 写代码…",
-          "正在路由 chenbihao 写代码…",
-          "正在路由 adodopan 写代码…",
-          "正在路由 zhangsongyang 写代码…",
-          "正在路由 foxxo1001 写代码…",
-          "正在路由 Hobjl-lian 写代码…",
-          "正在路由 westlifehq 写代码…",
-          "正在路由 weicailin8756 写代码…",
-          "正在路由 cosineHu 写代码…",
-          "正在路由 GusGus789 写代码…",
-          "正在路由 BeyondChaos 写代码…",
-          "正在路由 new1333 写代码…",
-          "正在路由 mydelren 写代码…",
-          "正在路由 lwppwl 写代码…",
-          "正在路由 qq540491950 写代码…",
-          "正在路由 mondayice 写代码…",
-          "正在路由 dckxx 写代码…",
-          "正在路由 simonjie 写代码…",
-          "正在路由 litmonw 写代码…",
-          "正在路由 lliangworld 写代码…",
-          "正在路由 hemingfei 写代码…",
-          "正在路由 wuhuanling 写代码…",
-          "正在路由 OldJie1017 写代码…",
-          "正在路由 senturst 写代码…",
-          "正在路由 frf373 写代码…",
-          "正在路由 Lyyyy4925 写代码…",
-          "正在路由 cashZhang27 写代码…",
-          "正在路由 ZPinggg 写代码…",
-          "正在路由 wgf8088 写代码…",
-          "正在路由 546657701 写代码…",
-          "正在路由 knyel 写代码…",
-          "正在路由 quanfanpro-code 写代码…",
-          "正在路由 acooler15 写代码…",
-          "正在路由 Shiyaolx 写代码…",
-          "正在路由 CN-EngCM 写代码…",
-          "正在路由 neoblackxt 写代码…",
-          "正在路由 ShioMisaka 写代码…",
-          "正在路由 milkbobo 写代码…",
-          "正在路由 netyingxiao 写代码…",
-          "正在路由 lcgyl 写代码…",
-          "正在路由 himetuki 写代码…",
-          "正在路由 IkariKr 写代码…",
-          "正在路由 1078966324 写代码…",
-          "正在路由 typ77 写代码…",
-          "正在路由 cuifuqi 写代码…",
-          "正在路由 jingchen0529 写代码…",
-          "正在路由 dyboy1995 写代码…",
-          "正在路由 JerryLamMV 写代码…",
-          "正在路由 Hoist-GG 写代码…",
-          "正在路由 jiuyang-creator 写代码…",
-          "正在路由 crxiang 写代码…",
-          "正在路由 Cccccccc1 写代码…",
-          "正在路由 ljr686 写代码…",
-          "正在路由 cheng-nan01 写代码…",
-          "正在路由 Yangshifu1024 写代码…",
-          "正在路由 wxk66 写代码…",
-          "正在路由 jacksonCLyu 写代码…",
-          "正在路由 lucheng0522 写代码…",
-          "正在路由 XieHouYan 写代码…",
-          "正在路由 yuukana1 写代码…",
-          "正在路由 sunganhao8-lgtm 写代码…",
-          "正在路由 CodeGetters 写代码…",
-          "正在路由 SamZhengLa 写代码…",
-          "正在路由 jyn618 写代码…",
-          "正在路由 hysishys 写代码…",
-          "正在路由 Dingsd 写代码…",
-          "正在路由 cmcc-heng 写代码…",
-          "正在路由 hbbdzry 写代码…",
-          "正在路由 wslldsdhii 写代码…",
-          "正在路由 782669218 写代码…",
-          "正在路由 LuYi8 写代码…",
-          "正在路由 LastKnightCoder 写代码…",
-          "正在路由 Pigeon2333 写代码…",
-          "正在路由 TaroFang 写代码…",
-          "正在路由 Erlla 写代码…",
-          "正在路由 DCLCYC 写代码…",
-          "正在路由 yangshuai0711 写代码…",
-          "正在路由 lhjalswell-lgtm 写代码…",
-          "正在路由 lichen5112 写代码…",
-          "正在路由 1489998 写代码…",
-          "正在路由 Huayudong 写代码…",
-          "正在路由 HTMLgtMK 写代码…",
-          "正在路由 ymzhuuuuufz0313l 写代码…",
-          "正在路由 wuyue-any 写代码…",
-          "正在路由 AresInspired 写代码…",
-          "正在路由 wangjin 写代码…",
-          "正在路由 YiZhiXiaoLiuLang 写代码…",
-          "正在路由 llemllen 写代码…",
-          "正在路由 zhanglz666888 写代码…",
-          "正在路由 ByteRax 写代码…",
-          "正在路由 nlyrthiia 写代码…",
-          "正在路由 yahong2018 写代码…",
-          "正在路由 xushu199166-a11y 写代码…",
-          "正在路由 derrick4reals 写代码…",
-          "正在路由 noname-nikke 写代码…",
-          "正在路由 87ouo 写代码…",
-          "正在路由 houpe 写代码…",
-          "正在路由 momo0-88 写代码…",
-          "正在路由 zhaocq-wg 写代码…",
-          "正在路由 sonxy-cn 写代码…",
-          "正在路由 Mc-GrowlR 写代码…",
-          "正在路由 Vista2026 写代码…",
-          "正在路由 Mrgongm 写代码…",
-          "正在路由 fanwuit 写代码…",
-          "正在路由 bb6894 写代码…",
-          "正在路由 LaMonsters 写代码…",
-          "正在路由 LnameBF 写代码…",
-          "正在路由 HimekoEx 写代码…",
-          "正在路由 xuwangcheng14 写代码…",
-          "正在路由 mikewcy1 写代码…",
-          "正在路由 forturelin 写代码…",
-          "正在路由 Iceorigin 写代码…",
-          "正在路由 weiaiweiai 写代码…",
-          "正在路由 touchixiaobinggan 写代码…",
-          "正在路由 runping-wei 写代码…",
-          "正在路由 GodKillerIsVery666 写代码…",
-          "正在路由 YingxiaoHe 写代码…",
-          "正在路由 PyEthanHa 写代码…",
-          "正在路由 NickLhn 写代码…",
-          "正在路由 weipeng321 写代码…",
-          "正在路由 were37114 写代码…",
-          "正在路由 developerdh 写代码…",
-          "正在路由 liuwei32 写代码…",
-          "正在路由 2869893488 写代码…",
-          "正在路由 antfraud 写代码…",
-          "正在路由 Winminn 写代码…",
-          "正在路由 HXHndj 写代码…",
-          "正在路由 lmy-0311 写代码…",
-          "正在路由 illusionlie 写代码…",
-          "正在路由 xcongcong1991 写代码…",
-          "正在路由 lxyAK 写代码…",
-          "正在路由 dozellx 写代码…",
-          "正在路由 Kitsune2077 写代码…",
-          "正在路由 wzy004 写代码…",
-          "正在路由 jackey670 写代码…",
-          "正在路由 ywclgl258 写代码…",
-          "正在路由 TTS-version 写代码…",
-          "正在路由 hwj911327 写代码…",
-          "正在路由 zhangyongqiang123 写代码…",
-          "正在路由 NocodeMrLi 写代码…",
-          "正在路由 Hush-xv 写代码…",
-          "正在路由 AMAZFIT 写代码…",
-          "正在路由 K_zqhag 写代码…"
-        ]
-      },
-      en: {
-        thinking: [
-          "Routing Dont-know-code to write code…",
-          "Routing BingYanlx to write code…",
-          "Routing YubaiLoving to write code…",
-          "Routing scbwin to write code…",
-          "Routing litown to write code…",
-          "Routing vCassius to write code…",
-          "Routing DragonQuix to write code…",
-          "Routing pj001 to write code…",
-          "Routing syunnrai123 to write code…",
-          "Routing MistyMoonR to write code…",
-          "Routing fangmu2 to write code…",
-          "Routing zzh-learner to write code…",
-          "Routing chenbihao to write code…",
-          "Routing adodopan to write code…",
-          "Routing zhangsongyang to write code…",
-          "Routing foxxo1001 to write code…",
-          "Routing Hobjl-lian to write code…",
-          "Routing westlifehq to write code…",
-          "Routing weicailin8756 to write code…",
-          "Routing cosineHu to write code…",
-          "Routing GusGus789 to write code…",
-          "Routing BeyondChaos to write code…",
-          "Routing new1333 to write code…",
-          "Routing mydelren to write code…",
-          "Routing lwppwl to write code…",
-          "Routing qq540491950 to write code…",
-          "Routing mondayice to write code…",
-          "Routing dckxx to write code…",
-          "Routing simonjie to write code…",
-          "Routing litmonw to write code…",
-          "Routing lliangworld to write code…",
-          "Routing hemingfei to write code…",
-          "Routing wuhuanling to write code…",
-          "Routing OldJie1017 to write code…",
-          "Routing senturst to write code…",
-          "Routing frf373 to write code…",
-          "Routing Lyyyy4925 to write code…",
-          "Routing cashZhang27 to write code…",
-          "Routing ZPinggg to write code…",
-          "Routing wgf8088 to write code…",
-          "Routing 546657701 to write code…",
-          "Routing knyel to write code…",
-          "Routing quanfanpro-code to write code…",
-          "Routing acooler15 to write code…",
-          "Routing Shiyaolx to write code…",
-          "Routing CN-EngCM to write code…",
-          "Routing neoblackxt to write code…",
-          "Routing ShioMisaka to write code…",
-          "Routing milkbobo to write code…",
-          "Routing netyingxiao to write code…",
-          "Routing lcgyl to write code…",
-          "Routing himetuki to write code…",
-          "Routing IkariKr to write code…",
-          "Routing 1078966324 to write code…",
-          "Routing typ77 to write code…",
-          "Routing cuifuqi to write code…",
-          "Routing jingchen0529 to write code…",
-          "Routing dyboy1995 to write code…",
-          "Routing JerryLamMV to write code…",
-          "Routing Hoist-GG to write code…",
-          "Routing jiuyang-creator to write code…",
-          "Routing crxiang to write code…",
-          "Routing Cccccccc1 to write code…",
-          "Routing ljr686 to write code…",
-          "Routing cheng-nan01 to write code…",
-          "Routing Yangshifu1024 to write code…",
-          "Routing wxk66 to write code…",
-          "Routing jacksonCLyu to write code…",
-          "Routing lucheng0522 to write code…",
-          "Routing XieHouYan to write code…",
-          "Routing yuukana1 to write code…",
-          "Routing sunganhao8-lgtm to write code…",
-          "Routing CodeGetters to write code…",
-          "Routing SamZhengLa to write code…",
-          "Routing jyn618 to write code…",
-          "Routing hysishys to write code…",
-          "Routing Dingsd to write code…",
-          "Routing cmcc-heng to write code…",
-          "Routing hbbdzry to write code…",
-          "Routing wslldsdhii to write code…",
-          "Routing 782669218 to write code…",
-          "Routing LuYi8 to write code…",
-          "Routing LastKnightCoder to write code…",
-          "Routing Pigeon2333 to write code…",
-          "Routing TaroFang to write code…",
-          "Routing Erlla to write code…",
-          "Routing DCLCYC to write code…",
-          "Routing yangshuai0711 to write code…",
-          "Routing lhjalswell-lgtm to write code…",
-          "Routing lichen5112 to write code…",
-          "Routing 1489998 to write code…",
-          "Routing Huayudong to write code…",
-          "Routing HTMLgtMK to write code…",
-          "Routing ymzhuuuuufz0313l to write code…",
-          "Routing wuyue-any to write code…",
-          "Routing AresInspired to write code…",
-          "Routing wangjin to write code…",
-          "Routing YiZhiXiaoLiuLang to write code…",
-          "Routing llemllen to write code…",
-          "Routing zhanglz666888 to write code…",
-          "Routing ByteRax to write code…",
-          "Routing nlyrthiia to write code…",
-          "Routing yahong2018 to write code…",
-          "Routing xushu199166-a11y to write code…",
-          "Routing derrick4reals to write code…",
-          "Routing noname-nikke to write code…",
-          "Routing 87ouo to write code…",
-          "Routing houpe to write code…",
-          "Routing momo0-88 to write code…",
-          "Routing zhaocq-wg to write code…",
-          "Routing sonxy-cn to write code…",
-          "Routing Mc-GrowlR to write code…",
-          "Routing Vista2026 to write code…",
-          "Routing Mrgongm to write code…",
-          "Routing fanwuit to write code…",
-          "Routing bb6894 to write code…",
-          "Routing LaMonsters to write code…",
-          "Routing LnameBF to write code…",
-          "Routing HimekoEx to write code…",
-          "Routing xuwangcheng14 to write code…",
-          "Routing mikewcy1 to write code…",
-          "Routing forturelin to write code…",
-          "Routing Iceorigin to write code…",
-          "Routing weiaiweiai to write code…",
-          "Routing touchixiaobinggan to write code…",
-          "Routing runping-wei to write code…",
-          "Routing GodKillerIsVery666 to write code…",
-          "Routing YingxiaoHe to write code…",
-          "Routing PyEthanHa to write code…",
-          "Routing NickLhn to write code…",
-          "Routing weipeng321 to write code…",
-          "Routing were37114 to write code…",
-          "Routing developerdh to write code…",
-          "Routing liuwei32 to write code…",
-          "Routing 2869893488 to write code…",
-          "Routing antfraud to write code…",
-          "Routing Winminn to write code…",
-          "Routing HXHndj to write code…",
-          "Routing lmy-0311 to write code…",
-          "Routing illusionlie to write code…",
-          "Routing xcongcong1991 to write code…",
-          "Routing lxyAK to write code…",
-          "Routing dozellx to write code…",
-          "Routing Kitsune2077 to write code…",
-          "Routing wzy004 to write code…",
-          "Routing jackey670 to write code…",
-          "Routing ywclgl258 to write code…",
-          "Routing TTS-version to write code…",
-          "Routing hwj911327 to write code…",
-          "Routing zhangyongqiang123 to write code…",
-          "Routing NocodeMrLi to write code…",
-          "Routing Hush-xv to write code…",
-          "Routing AMAZFIT to write code…",
-          "Routing K_zqhag to write code…"
-        ]
-      }
-    },
-  },
-
-  /* ---- 编程珠玑（programming-pearls） ---- */
-  {
-    id: "programming-pearls",
-    label: { zh: "编程珠玑", en: "Programming Pearls" },
-    phrases: {
-      zh: {
-        thinking: [
-          "对小问题的仔细分析有时可以得到明显的实际益处。",
-          "明确了问题，那这场战役就成功了90%",
-          "设计者确定其设计已经达到了完美的标准不是不能再增加任何东西，而是不能再减少任何东西。——Antoine de Saint-Exupery",
-          "程序员在节省空间方面无计可施时，将自己从代码中解脱出来，退回起点并集中心力研究数据，常常能有奇效，(数据的)表示形式是程序设计的根本。——Fred Brooks",
-          "计算机系统中最廉价、最快速且最可靠的元件是根本不存在的。——Gordon Bell",
-          "当程序性能问题无法回避时，考虑设计层面会有助于程序员集中精力解决问题。如果仅需要较小的加速，就对效果最佳的层面做改进，因为“性价比”最高的那一个投入最小的精力就可以获得最大加速系数的那个设计层面。如果需要较大的加速，就对多个层面做改进。",
-          "任何事都应尽量简单，但不宜过于简单。——爱因斯坦",
-          "代码调优的最重要的原理就是尽量少用它",
-          "解决现有的问题是程序员任务的一部分，另一个也许更重要的部分是做好解决未来问题的准备。本章示例了编程过程中的几个重要步骤：正确理解所遇到的问题；提炼出抽象问题；考虑尽可能多的解。",
-          "如果还没想清楚，就用蛮力算法吧。——Ken Thompson",
-          "代码写得越急，程序跑得越慢。——Roy Carlson",
-          "如果你发现特殊情况太多，那你肯定是用错方法了。——Craig Zerouni",
-          "在我所有的程序错误中，80%是语法错误。剩下的20%里，80%是简单的逻辑错误。在剩下的4%里，80%是指针错误。只有余下的0.8%才是困难的问题。——Marc Donner",
-          "在系统测试阶段找出并修正错误，要比开发者自己完成这一工作多付出2倍的努力。而当系统已经交付使用之后找出并修正一个错误，要比系统测试阶段多付出9倍的努力。因此，请坚持让开发者进行单元测试吧。——Larry Bernstein",
-          "新系统的每一个新用户都可能发现一类新的错误。——Brian Kernighan",
-          "对于那些快速算法，我们总是可以拿到一些速度差不多但是更容易理解的算法来替代它们。——Douglas W. Jones",
-          "在一个非I/O密集型的程序中，超过一半的运行时间是花在不足4%的代码上的。——Don Knuth",
-          "在优化一个程序之前，请先用性能监视工具找到程序的“热点”。——Mike Morton",
-          "【代码规模守恒定律】当你为了加速，把一页代码变成几条简单的指令时，请不要忘了增加注释，以使源码的行数保持为一个常量。——Mike Morton",
-          "纸上的工作没结束，整个工作也就还没结束。",
-          "【90-90法则】前90%的代码占用了90%的预定开发时间，余下的10%代码又花费了90%的预定开发时间。——Tom Cargill",
-          "正确的判断来源于经验，然而经验来源于错误的判断。——Fred Brooks",
-          "如果有人基本上做出了你想要做的东西，你就没必要自己写一个新程序。就算你非写不可，也请尽可能多地利用现有的代码。——Richard Hill",
-          "先让程序跑起来，再考虑怎么让程序跑得快。——Bruce Whiteside"
-        ],
-        running: [
-          "对小问题的仔细分析有时可以得到明显的实际益处。",
-          "明确了问题，那这场战役就成功了90%",
-          "设计者确定其设计已经达到了完美的标准不是不能再增加任何东西，而是不能再减少任何东西。——Antoine de Saint-Exupery",
-          "程序员在节省空间方面无计可施时，将自己从代码中解脱出来，退回起点并集中心力研究数据，常常能有奇效，(数据的)表示形式是程序设计的根本。——Fred Brooks",
-          "计算机系统中最廉价、最快速且最可靠的元件是根本不存在的。——Gordon Bell",
-          "当程序性能问题无法回避时，考虑设计层面会有助于程序员集中精力解决问题。如果仅需要较小的加速，就对效果最佳的层面做改进，因为“性价比”最高的那一个投入最小的精力就可以获得最大加速系数的那个设计层面。如果需要较大的加速，就对多个层面做改进。",
-          "任何事都应尽量简单，但不宜过于简单。——爱因斯坦",
-          "代码调优的最重要的原理就是尽量少用它",
-          "解决现有的问题是程序员任务的一部分，另一个也许更重要的部分是做好解决未来问题的准备。本章示例了编程过程中的几个重要步骤：正确理解所遇到的问题；提炼出抽象问题；考虑尽可能多的解。",
-          "如果还没想清楚，就用蛮力算法吧。——Ken Thompson",
-          "代码写得越急，程序跑得越慢。——Roy Carlson",
-          "如果你发现特殊情况太多，那你肯定是用错方法了。——Craig Zerouni",
-          "在我所有的程序错误中，80%是语法错误。剩下的20%里，80%是简单的逻辑错误。在剩下的4%里，80%是指针错误。只有余下的0.8%才是困难的问题。——Marc Donner",
-          "在系统测试阶段找出并修正错误，要比开发者自己完成这一工作多付出2倍的努力。而当系统已经交付使用之后找出并修正一个错误，要比系统测试阶段多付出9倍的努力。因此，请坚持让开发者进行单元测试吧。——Larry Bernstein",
-          "新系统的每一个新用户都可能发现一类新的错误。——Brian Kernighan",
-          "对于那些快速算法，我们总是可以拿到一些速度差不多但是更容易理解的算法来替代它们。——Douglas W. Jones",
-          "在一个非I/O密集型的程序中，超过一半的运行时间是花在不足4%的代码上的。——Don Knuth",
-          "在优化一个程序之前，请先用性能监视工具找到程序的“热点”。——Mike Morton",
-          "【代码规模守恒定律】当你为了加速，把一页代码变成几条简单的指令时，请不要忘了增加注释，以使源码的行数保持为一个常量。——Mike Morton",
-          "纸上的工作没结束，整个工作也就还没结束。",
-          "【90-90法则】前90%的代码占用了90%的预定开发时间，余下的10%代码又花费了90%的预定开发时间。——Tom Cargill",
-          "正确的判断来源于经验，然而经验来源于错误的判断。——Fred Brooks",
-          "如果有人基本上做出了你想要做的东西，你就没必要自己写一个新程序。就算你非写不可，也请尽可能多地利用现有的代码。——Richard Hill",
-          "先让程序跑起来，再考虑怎么让程序跑得快。——Bruce Whiteside"
-        ],
-        long: [
-          "对小问题的仔细分析有时可以得到明显的实际益处。",
-          "明确了问题，那这场战役就成功了90%",
-          "设计者确定其设计已经达到了完美的标准不是不能再增加任何东西，而是不能再减少任何东西。——Antoine de Saint-Exupery",
-          "程序员在节省空间方面无计可施时，将自己从代码中解脱出来，退回起点并集中心力研究数据，常常能有奇效，(数据的)表示形式是程序设计的根本。——Fred Brooks",
-          "计算机系统中最廉价、最快速且最可靠的元件是根本不存在的。——Gordon Bell",
-          "当程序性能问题无法回避时，考虑设计层面会有助于程序员集中精力解决问题。如果仅需要较小的加速，就对效果最佳的层面做改进，因为“性价比”最高的那一个投入最小的精力就可以获得最大加速系数的那个设计层面。如果需要较大的加速，就对多个层面做改进。",
-          "任何事都应尽量简单，但不宜过于简单。——爱因斯坦",
-          "代码调优的最重要的原理就是尽量少用它",
-          "解决现有的问题是程序员任务的一部分，另一个也许更重要的部分是做好解决未来问题的准备。本章示例了编程过程中的几个重要步骤：正确理解所遇到的问题；提炼出抽象问题；考虑尽可能多的解。",
-          "如果还没想清楚，就用蛮力算法吧。——Ken Thompson",
-          "代码写得越急，程序跑得越慢。——Roy Carlson",
-          "如果你发现特殊情况太多，那你肯定是用错方法了。——Craig Zerouni",
-          "在我所有的程序错误中，80%是语法错误。剩下的20%里，80%是简单的逻辑错误。在剩下的4%里，80%是指针错误。只有余下的0.8%才是困难的问题。——Marc Donner",
-          "在系统测试阶段找出并修正错误，要比开发者自己完成这一工作多付出2倍的努力。而当系统已经交付使用之后找出并修正一个错误，要比系统测试阶段多付出9倍的努力。因此，请坚持让开发者进行单元测试吧。——Larry Bernstein",
-          "新系统的每一个新用户都可能发现一类新的错误。——Brian Kernighan",
-          "对于那些快速算法，我们总是可以拿到一些速度差不多但是更容易理解的算法来替代它们。——Douglas W. Jones",
-          "在一个非I/O密集型的程序中，超过一半的运行时间是花在不足4%的代码上的。——Don Knuth",
-          "在优化一个程序之前，请先用性能监视工具找到程序的“热点”。——Mike Morton",
-          "【代码规模守恒定律】当你为了加速，把一页代码变成几条简单的指令时，请不要忘了增加注释，以使源码的行数保持为一个常量。——Mike Morton",
-          "纸上的工作没结束，整个工作也就还没结束。",
-          "【90-90法则】前90%的代码占用了90%的预定开发时间，余下的10%代码又花费了90%的预定开发时间。——Tom Cargill",
-          "正确的判断来源于经验，然而经验来源于错误的判断。——Fred Brooks",
-          "如果有人基本上做出了你想要做的东西，你就没必要自己写一个新程序。就算你非写不可，也请尽可能多地利用现有的代码。——Richard Hill",
-          "先让程序跑起来，再考虑怎么让程序跑得快。——Bruce Whiteside"
-        ]
-      },
-      en: {
-        thinking: [
-          "Careful analysis of small problems often yields real, tangible benefits.",
-          "Once the problem is clearly stated, the battle is 90% won.",
-          "A designer knows perfection is achieved not when there is nothing left to add, but when there is nothing left to take away. — Antoine de Saint-Exupery",
-          "When you run out of space-saving tricks, step back and study the data — its representation is the essence of programming. — Fred Brooks",
-          "The cheapest, fastest and most reliable components of a computer system are the ones that aren't there. — Gordon Bell",
-          "When performance can't be ignored, pick the design level with the best speedup per effort; for a big win, attack several levels at once.",
-          "Everything should be made as simple as possible, but not simpler. — Einstein",
-          "The most important rule of code tuning is: use it as little as possible.",
-          "Solving today's problem is half the job — being ready for tomorrow's is the other half.",
-          "When in doubt, use brute force. — Ken Thompson",
-          "Hasty code makes slow programs. — Roy Carlson",
-          "If you find too many special cases, you are using the wrong approach. — Craig Zerouni",
-          "Of all my bugs, 80% are syntax errors; most of the rest are simple logic bugs, then pointer bugs — only a sliver are truly hard problems. — Marc Donner",
-          "Fixing a bug after delivery costs far more than catching it in system testing, which already costs more than the developer's own testing — so unit-test. — Larry Bernstein",
-          "Every new user of a new system uncovers a new class of bugs. — Brian Kernighan",
-          "For every fast algorithm, there is a slightly slower one that is far easier to understand. — Douglas W. Jones",
-          "In a non-I/O-bound program, more than half the runtime is spent in less than 4% of the code. — Don Knuth",
-          "Before optimizing, use a profiler to find the hot spots. — Mike Morton",
-          "[Law of Code Size Conservation] When you squeeze a page of code into a few instructions, add comments to keep the line count a constant. — Mike Morton",
-          "The job isn't done until the paperwork is done.",
-          "[90-90 Rule] The first 90% of the code accounts for 90% of the scheduled time; the remaining 10% accounts for the other 90%. — Tom Cargill",
-          "Good judgment comes from experience, and experience comes from bad judgment. — Fred Brooks",
-          "If someone has basically built what you want, don't write a new program — reuse as much of it as you can. — Richard Hill",
-          "First make it run, then make it fast. — Bruce Whiteside"
-        ],
-        running: [
-          "Careful analysis of small problems often yields real, tangible benefits.",
-          "Once the problem is clearly stated, the battle is 90% won.",
-          "A designer knows perfection is achieved not when there is nothing left to add, but when there is nothing left to take away. — Antoine de Saint-Exupery",
-          "When you run out of space-saving tricks, step back and study the data — its representation is the essence of programming. — Fred Brooks",
-          "The cheapest, fastest and most reliable components of a computer system are the ones that aren't there. — Gordon Bell",
-          "When performance can't be ignored, pick the design level with the best speedup per effort; for a big win, attack several levels at once.",
-          "Everything should be made as simple as possible, but not simpler. — Einstein",
-          "The most important rule of code tuning is: use it as little as possible.",
-          "Solving today's problem is half the job — being ready for tomorrow's is the other half.",
-          "When in doubt, use brute force. — Ken Thompson",
-          "Hasty code makes slow programs. — Roy Carlson",
-          "If you find too many special cases, you are using the wrong approach. — Craig Zerouni",
-          "Of all my bugs, 80% are syntax errors; most of the rest are simple logic bugs, then pointer bugs — only a sliver are truly hard problems. — Marc Donner",
-          "Fixing a bug after delivery costs far more than catching it in system testing, which already costs more than the developer's own testing — so unit-test. — Larry Bernstein",
-          "Every new user of a new system uncovers a new class of bugs. — Brian Kernighan",
-          "For every fast algorithm, there is a slightly slower one that is far easier to understand. — Douglas W. Jones",
-          "In a non-I/O-bound program, more than half the runtime is spent in less than 4% of the code. — Don Knuth",
-          "Before optimizing, use a profiler to find the hot spots. — Mike Morton",
-          "[Law of Code Size Conservation] When you squeeze a page of code into a few instructions, add comments to keep the line count a constant. — Mike Morton",
-          "The job isn't done until the paperwork is done.",
-          "[90-90 Rule] The first 90% of the code accounts for 90% of the scheduled time; the remaining 10% accounts for the other 90%. — Tom Cargill",
-          "Good judgment comes from experience, and experience comes from bad judgment. — Fred Brooks",
-          "If someone has basically built what you want, don't write a new program — reuse as much of it as you can. — Richard Hill",
-          "First make it run, then make it fast. — Bruce Whiteside"
-        ],
-        long: [
-          "Careful analysis of small problems often yields real, tangible benefits.",
-          "Once the problem is clearly stated, the battle is 90% won.",
-          "A designer knows perfection is achieved not when there is nothing left to add, but when there is nothing left to take away. — Antoine de Saint-Exupery",
-          "When you run out of space-saving tricks, step back and study the data — its representation is the essence of programming. — Fred Brooks",
-          "The cheapest, fastest and most reliable components of a computer system are the ones that aren't there. — Gordon Bell",
-          "When performance can't be ignored, pick the design level with the best speedup per effort; for a big win, attack several levels at once.",
-          "Everything should be made as simple as possible, but not simpler. — Einstein",
-          "The most important rule of code tuning is: use it as little as possible.",
-          "Solving today's problem is half the job — being ready for tomorrow's is the other half.",
-          "When in doubt, use brute force. — Ken Thompson",
-          "Hasty code makes slow programs. — Roy Carlson",
-          "If you find too many special cases, you are using the wrong approach. — Craig Zerouni",
-          "Of all my bugs, 80% are syntax errors; most of the rest are simple logic bugs, then pointer bugs — only a sliver are truly hard problems. — Marc Donner",
-          "Fixing a bug after delivery costs far more than catching it in system testing, which already costs more than the developer's own testing — so unit-test. — Larry Bernstein",
-          "Every new user of a new system uncovers a new class of bugs. — Brian Kernighan",
-          "For every fast algorithm, there is a slightly slower one that is far easier to understand. — Douglas W. Jones",
-          "In a non-I/O-bound program, more than half the runtime is spent in less than 4% of the code. — Don Knuth",
-          "Before optimizing, use a profiler to find the hot spots. — Mike Morton",
-          "[Law of Code Size Conservation] When you squeeze a page of code into a few instructions, add comments to keep the line count a constant. — Mike Morton",
-          "The job isn't done until the paperwork is done.",
-          "[90-90 Rule] The first 90% of the code accounts for 90% of the scheduled time; the remaining 10% accounts for the other 90%. — Tom Cargill",
-          "Good judgment comes from experience, and experience comes from bad judgment. — Fred Brooks",
-          "If someone has basically built what you want, don't write a new program — reuse as much of it as you can. — Richard Hill",
-          "First make it run, then make it fast. — Bruce Whiteside"
-        ]
-      }
-    },
+    }
   }
   ];
   /* ---------- v384 生成速度 Tooltip V3：图表分片（近/今/近7天三形态 + 悬停卡，纯字符串） ----------
@@ -12387,10 +9782,12 @@
    *    差分编码压缩至 ~76KB（严格 <100KB）。动画由 rotatorTimer（65ms setInterval，stale 自清 +
    *    dispose 清除）驱动——早期移植版 rotatorFrameStep 未接线，打字机与摆尾双双静止
    *    （症状=loading 行只显示首字「长」）。
-   * 3. 16 个内置词包（2790 条短语；毛选语录包仅中文相），数组 + pack.phrases[loc] 结构，消费端一律经
-   *    ZU_ROTATOR_PACK_BY_ID 查找——早期按 pack[id] 直索数组是「词包只是开关」的断链根因；
-   *    默认全 16 包开启；2026-11-07 起词包纯数据拆分至 04-rotator-builtin-packs.js
-   *    分片维护，本分片保留索引/元数据/消费逻辑）、自定义短语（支持 文案|权重|when:...|rarity:... 语法）、
+   * 3. 内置词包只留 1 个默认双语包 coding（specs/perf-lag-reduction.md 规则 30 瘦身：原 16 包的
+   *    其余 15 包原样归档到 docs/rotator-packs/extra-packs.json，不随插件分发），数组 +
+   *    pack.phrases[loc] 结构，消费端一律经 ZU_ROTATOR_PACK_BY_ID 查找——早期按 pack[id] 直索
+   *    数组是「词包只是开关」的断链根因；默认开启 META 全集；2026-11-07 起词包纯数据拆分至
+   *    04-rotator-builtin-packs.js 分片维护，本分片保留索引/元数据/消费逻辑）、自定义短语（支持
+   *    文案|权重|when:...|rarity:... 语法）、
    *    预设与星期/时段自动排程、
    *    防重复洗牌袋、打字机效果、17 个实时占位符、日夜自适应流光渐变、6 套主题预设（默认「无」）与
    *    ⚙ 底部实时预览卡（运行态模拟）。弹幕引擎与窗口标题轮播（document.title）均已按用户
@@ -12404,30 +9801,19 @@
   var ZU_WHALE_TAIL_DATA = {"wagKeys":"gH!DNKJMJUFSCuBSsBMSyByBKYDYdsCFeHWGOOEIFEHMhCalCCfHXNX1B1BTjBFRAhBERKRgBYeMaQKKSgBQMSEuBAeGiDsBLKfMbE5CCXGTMLSDKAaMwCAeKKMAKLD3BL5BAbCFEFQH4CDaFcJWNOPGPAPFJTR3CnBbJbF1BDHHJTNRXTxBXjBbHDRADC|qGoERKPeD2BEQMaUcYWYQSSIQAYV0BPiCAOEGIEMDINI1BapCAhBFNPZPPlBbRRNRLVFPAnBEPGHmBWsBOMIQQIOMMMGmBACD0BC!CeIGPOdMrBIxBEbGRIRSFMAeM8BC4BIKOCKLAnBDDAVFPANJjBAZONgBH8BHyBRYRKNGPDRNRNHzCdnBJrCCJJJPfbbNnBNTPVJ|kF8ELKFIHYCoBQoBKOYY!BmBMMIOAYV0BN!BAIEIGEMAGFEJI1BYlCAdJXTXXRrBZfhBLVFTAbGPGAQKSGkBGWIMIacQIUAiBJgBDCCcCuBMcEIEDGLKhBSnDaTKLMHMDaO6BGsCKKODGHCRDDF#BP7BCTOLyCVcLWNUROXAVFJJJRJnBH5BPjBDDCVAjBINAXZhBVbJdFnBTRD|mEwFLMFKDiBKkBOYaaYQgCcQQEICIDORqBPoCEMMGIDIJMnCSxBCVFTLTRRlBVpBRhBbJLLVFRCdEDmBM2BEUIgBaUGmCTuBAUEuBCKEHMdYdOtCcTQHKFaUwCEiCEGIEMDINDvBHpBR7BCNKLIFqBRGAwBXYTKLOXCXFLLLPH7BFVFzBANELAlBMPAbXhBPpBHXAdLVD|sDmGNQDeGYSgBQQaSaMoBKaKMIKMCWRqBNgCAQEGIEOFGLGxBWlCDfJRZXbN1BPlBVVVJPHTATMDOEyBACDeCOEcSUIUDaNmBNyCDCDYACCFOTWNKTMtCoBRWDeUiCEcCwBIMGCKDILD1BL3BPpBARKNkCjBYRabGJMdARJRVLlDCpBInBQTEbTlBNPADDjCCPFTA|qP8FNHXAZG9BGjBKrBWPAZPbJvBAtBIpBAPGJIHSAKGWMWWYOKqBSiBIWCUGQIMOCUTyBL6BAOEGIEIAMNGzBKjBIRETAVHTRVZPjBLZDfJfPddJRDPCD2BDaHqBAwBWWA2BbUHaFUAwBJCORchBe9BmBNOJWEgBU!BEiCGMMEGDIJD5BHlBRvBFbCHKLoBZeXadQdEPAZFL|8OyFLFRAfK9BKXIzBahBPhBJrBCxBMrBERIHGHMASQiBWWYO2BQoBEaGQIMMCYTyBL8BAKIKMCMNGzBWlCAZLZPPXNpBLpBFfJXLbZJPAJIFgBDwBNmBDSEiBQQCYJWPcN6BLkBLCCAQTmBdcvBgBPOJQDYWwCEgCGMMEGDIJAfDDAXFdHbLbFdCHOPuBhBabKPOfETAVHR|8OyFTFzBQNAlBI7BcJAjBRZHtBA3BOlBEPETMJUCMMYUUcQuBOkCKYKMKEIAUTwBNgCCSGGKCGDILGzBYrCAZHTVXTLlBLxBHhBJVJLHVVFHAJUHiBFsBNqBAgBMOIWCKDuBZSHgBFyBPCCAWFOPaferBcRSHQAgBQgCE!BIMMCMNAbDDAXFdP1BAbORiBXkBjBKPKVIdAbHT|uP!FLFPAjBM3BGzBURAbRlBNPDxBCjBI7BIVOHOAKMacaYMcK0CUQIOOCYZiCJoBAOFMEMOGGDIJMnCYjCAbHTVXXNhDZjBPXTJPOHoBFiBJuBDeIoBWOCYHmBR!BJaLEEAWHUPYbY7BiBRYFSAQM!BE8BEGIEIAKJCZDDF1BLxBCVKPsBZYTUXKROpBAfJV|wDiGLMDUIUUWiBWqDqBSQEIDYZ4BNqBHwBEIGEMAGFEJK#BgBxCCfFPJPVTdPhBLhCdfbFLKFoBACDgBACDsBCYGWMcWSGOAwBNgCASHGCDcPcXWNInBQRETKNMLUDoBIqBCwBCGKIODGJAlBL9BChBMPsBRcPOLadKTKhBAfHPLLZDTGhCAxBMLAbVdRbJdDDDrDERE|6EiFNMDYMaIKea6C2BSQEIAQFMf6BPqBL4BEKMGIDIJGpBIhBKbgBhCChBHRRVzDpCXZFLEFSAiBGyBEiBKaQegBQKICkCAuBKOACDMCAMNadcjBOzBGTGNINOHMFWI4BCsBIKGCMFGLDtBJzBEVKLKFwBHWHWLWRSVObGVDhBLNJFnBCvBLjCAtBrBfRZJhBHlCHDDXANE|yGkEPIJQAOEQIQMSsBsBmBgBWaASJQbmBb!BN6BAMGIOCMNGrBKhBUtBUdMXENAbFNPVpChCZbLRFNCHeGGE0BOoBSMIUUSeOOIEgCMiBQUGOAGEDKJOVUXMfGhCFZGRMPaDYIuBAiBIMMCMNAnBJvBEXIJMFiCEgBHYLSNSTINMdAXFJNLhBF3BX1BJJFVhBXZXRjBRtBNhBNdH|kIyDNGLQDQGeWqB6BqCIQAMNWdiBLQXyBRmCGOMEGDIJIvBU5BQbgBpBKVCLATLZlC7CPhBDNCHIAOGEE6BccSacIOMgBKMSKmBMQIcUYMMCEERWPKZKlBCjCRbCTKJIJOFSAUIoBAgBGIOCIHEJAfJpBATELIJSDiCQcAiBJeTUVMbAPFLJJnBPjBZRJzBTFFJXRfZbdVjDxB|wJoDLELKFIFOAcMqByB!CCMLUnBsBZqBT2BDSHUCOIGMAIHM5BSxBSdmBtBKTERALHVf1BPdNhBDjBEHWMYUmBaWWOWKoBOW2BcsBmBgBURSRIbGjBFvBTdJbCTKLMHODiBGYAoBCGKIKAKLAvBHZAVELGHEDWCsBSeIQACCaDaJYPQRIRCNDJJNhBTfdbTrBVHHHdPhBPVTTpC3BRLRH|2KkDVGLKJQFSCuBQ0BY2BAQPWrBwBTiBPmBN0BAMKKKAKJO#BQpBSdmBrBKRGRAZb9BR5BAfEPEFKEgBgBQMiBkBMWIwBIOYSeQ0B0BYSNMbKfAfJpBVdLTDZIRQJWAaGYAqBIKOCKLAvBHZAVGNGFKDOEyBYYIUEiBAgBLQLOPGPARFJLLRL1B1BVPfRHHHlBJZbnBpClCRLND|qLkDNAPGLKNYHgBCiBKqBU0BAQNWrByBTiBPmBN0BAMKKKAKJO#BQpBSdkBrBObCfX9BLzBAREVGPGHSQKOqBqBMQMeCiBKU!BqBcgBmBkBAEFERItBCfLvBZXJdDRGTSJYAYGYAqBCEKIKAKLAvBHZAVELKJUC4BcUIaGmBAWHaRMXFVLNbXZffbtBdFPDfJXZlBrBrBZd|uLkDTCJENMNWHSD4BKuBQoBAUNWpB0BXwBTmCAMKKKAKJIpBQxBWpBgBpBQjBAdTxBJlBAtBKbKLMKUcccOSMcCkBISKKyBeqCuCLKNEXCDDPAbJ1BbfLZAPGTSJaAWGaAqBCEKIKAKLAvBHbATENIJSAiBOiBSYIgBGkBFUJSRGPALHPrBrBLPbbbTVLPNFrBLbRZvBzBNTNL|qLkDNAPGTUPeFSAuBImBMcIcFQJQlB0BXyBRiCAKKKMAIHM5BOnBMZkB1BKXEVDRRpBLrBCzBKZMNGEakBccMQKYCgBIUQOWKiBWmCqCFGRGnBAhBLdPrBRdDVIPOLeAUIyBDOCMKIKAKLCbJzBARGRIHWCkCekBKqBAQFWNMRCPHRrBrBPTjBfxBbJJDhBHVLVTZddRZRR|gLkDRCNGLKPWLcDOCwBKmBSqBAULYboBLUTwBHiBHSAKKKMAIHGVEdQvBMZWjBQjBCnBZ7BHhBCrBKZORMMSakBkBIMIUEiBKSmCmBuCsCHGLElBCtBNlBRbJfDPEXWJeKiDIGKAKJCHAfDDH5BGVIHYCyBU6BQeAUFULKLGNARHNnCnCjBZdNVNFhBHTPbtBvBRZPP|mKmDRILKRcLoBAWEaKiBWsBAYHShB6BTwBN8BEIOGMJGTItBOlBiBhCIbDlBZzBLvBATGbKVKLMKMSyByBKWGkBIMOKqBQYOuCmCFGJEjBEjBH5BVbHbARGLILQHcCeGeAkBEGIEIAKJCHAjBJ5BCPINYDwCakBGQAkBJOJMPCHATFJNPNJ7B3BPLhBRVHRLHlBTjBzBzBNTPPJF|2JoDLETSHKNeFWAYGgBIYYqBEKCSHaZuBRoBRkCEMKGGAIFEHItBIbKbYvBKhBCNDZFNd1BLrBAVEVKXKNEAYegBaSUMcCSGMMMMGkBKcO0CkCJINElBCxBLnBNdFTCTIJILSFgBI2BAkBIKMCMNAnBJ5BEXIJKDUCyCWqBCcHYPKTAPFLJLfXvBpBlBV1BTFJHfRdNPrBlBXdNH|mJqDNGTULUJgBAkBGaOiBcsBESHgBZyBNiBN2BAOGIOCIHEJK3BOnBUpBIdCXFXHPXhBLVLjBAjBERGPORiBkBcUOOMUGaMSUKqBKiBQuC6BLKdGnBDrCRfAPENIPWFiBI0BAoBIMMCMNArBHhBDfCPILeD!BOcCCCmBDWHSLOTAVFJRRVNjBdZRfP5BRFFHbLVNRzBpBbfNH|0IuDLEVWLWHYAmBKkBQgBeoBGSDcZ4BNkBHmBFKAKEIGEMAGFEJK3BQtBQjBGbAXHXNXbjBLVJdCrBKZILYYqBcUUIOIaMOSIoBGeKWMoCwBNKXGvBAhCLdAREPILMHODiBI0BAoBGMOEIFEHAxBJzBAVCJGJKFYAgCK8BDUHSLKLGNAPFLRRtCxBZNZJxBJJLFRLVZbrBdbdNH|8H0DJETWLYFUAiBMoBSgBmBsBIaDUdmCHYFgBFKEOGEMAKLIxBKhBSpBIjBDbPhBjBnBJNRlBDpBGXMTeaeQUOOQOgBMMQGeCoBIcMkBWaMMKJIdKrBCDDdADD3BAdKNMJUAmBIuBCyBIIICKFGNDvBJvBAhBGLKF0BACC2BCmBHSHOJOPGPALLTLJfP9BjBnBN3BHJJFPVfPNxBdXXPJ","swayKeys":"wFoFIVSNcCUKkCUsBagBqBmCEeIgBOsBKKIGMDaVeFAJKZOpBMtCGRKFKAaGcE!BHKTCLLAhBLlCCbKZQPQHuCHiBLWPMNEPjBJ3BVfFpBAPFRNNXZXZNpBL1BVFKCUOgBcgBEAMOEAGIEASSGCAEMMIUAgBFQjBwCL8BJKRAJJG3BMpBY1BGjBLVVTNHJLFAtBxBRjBFT|oGiFIZMNOFWEYMCE0BUeSYYCIECKWGGiCKWIkBUqBOMOAcHMTUjBUzBKpCDLEJOAeIiBEwBLMTDHJDpBLzBAZGXIJAFKJUJ4CAWFcPQRCJlBN1BbpCNRNRhBZZjBTbJnBXHADkBOiBOQAEKIAEqBoBMUEOAiBHSLQAGFCDKJMNiBLgCJKRAJJG7BMrBe9BEfHR7B9BAFRVRnB|gHgFGZKPSJaGgBYYKCEMEQOEAciBQkBkCSWMIIICIIiBOKIEICWLULMhBUhBIvBArBHNCHGFMAUO2CLMPALLDjBLrBArBMbMLQHiBAkBGsBFaPKLCLfNDFJDDFjBVZJlBHNHRTNhBZbVLDFHADFRHDFJDDFdRFIAgBGWUkBsB2BIUCcLiBFCLYFCRkBLiBHwBJKRAJJG9BOtBiBhCENAXNXhBlBbvBLnB|yH4EERMTMHaEcYsBaSQAEQSIQESIMcGmBQqBgBaMIKEWLYTSVMfIlBApBJPAJGFMAWOqCAKLMPALLDhBLrBArBIXOPOHiBAaGwBDWNIJENdPhBbhBPfHRLLPJdNVfbTJpBfFUEiBSqBECCISWUiBEQAWHYbwBFCRkBJcHsBJKRAJJAVItBQtBkB#BENAZJTHFAFdnBTnBJhB|2HgQIpBKdUpBQXOhBAdRdLLJTFDVtBHbArBEROTSFUIQQqBaKMIEAEGEKUECOmBkBISIeYEAEGiBSIOAWNYRQVMXGpBAjBHNGFKAiBKuBCeLMTDHJAVNhCClBMbYPcAgBGaDMFMNEAKVlBVVTVLfHRJLLPpBFDHPXVjBVTTFADgBEWa4BcmBIYAcHWbwBFCXuBPgCHGRAJJ|2HgQQ5BazBKNGREDIVDhBpB7BRhBLpBAlBERKPUHUIMMwBccgBQoBuBKUKWScMMOCaPeTSPGDEjBIzBDJGFOAiBIqBCiBLMTDHJAZL#BClBIXKNQJgCAOFUPKRALbNRPXNxBLNNNhBPXXTNFDFJDRPLFAmBIaSiBiBuBIcAWJczB4CR!BHGRAJJ|uHkFGRKLcAaOCEQEiBUSUUmBiBAUGkBUaIMQCSFSRcPOfQ1BGNGHQAiBGkBCuBLMPALLAjBJ#BGvBKROLaHgBDWLQRIRALbJlBVrBDPHNPPhBRRTLRFdRDQGgBcyBWWScEOAgBFQRiBFChB6BR4BHGRAJJEjBY7BEDENEDWpBGRCXHTnBtBZrBLnB|8GwFGPIJMFSCSKeGgBOWUSe0BDsBQaEIEIKAoBVkBXUhBOnBINMDuBEUCiCLMPALLA3BHtBAXGdKRKJaLgBHSLSTIRCPXFlBP#BAPLPbTTZLjBJLHHCCYMgBOQAEKIAEoBkBKQGaDYHUvByCPwBJKRAJJATEPW1BEDGREDWrBEjBFNJHAFFApBpBAFTXRpB|kGkGERKNOHKAgBKaCeIYOciBMAUHgBAmBKaAMEMMCiBFORcXWpBUhBILGHKDeGsBA8BHKTCLLApCFVArBERUb2BTeTQVIdfDpBLhBEJETARJJJFLdZTHnBFbJCaQiBiBiBYOSQMUEOAcJapBoCPwBJKRAJJATQvBoBpCEPAbTXjBXjBlBTlB|uFmGEPILMHYAeIkBCiBKCEWMWaoBJoBAiBIiBAKEIIGODcNaNMAEfYfOrBMNKFeGsBAiCHKTCLLCxBHzBAnBGVEDELQN4BTcRUXITANlBALFnBF5BKVJbfTLbHjBDdJHCCYQemBiBqBYSSKaDmBJWlBmCLoBJKRAJJATQxBmBtCCVFPLNxBdHJPJXZVpB|gFiGEPILMHSDmBKsBEmBMCEOGGIEAUYSAaHmBAuBKeAWKIQDaNabclBUjCSPKFMAcGmBA8BHKTCLLAnCHtBEhBMVKJWL4BPaPadEVnBDzBLlCIRHfhBXNpDTCYOcqBmByBcSUIUCYFULcFCAGXsBNyBJKRAJJATOxBe#BGXATFLPP1BfnBjBXnBHZ|gF6FGVKLQHWCiBM4BKoBUOMAEUWsCDqBM4BISOEOFaNUjBenBQlCMNEJIFMAWGiBCgCHKTCLLA1BHlBAtBIVKNWN8BLsBRWTMVAHjBFzBPZD5BERHhBlBFAPNfLpBHjBNLAAcSgBiBgBwBeWYIWAcFQdgCJYJsBJKRAJJCdMvBelCEXDNNT7BnBnBnBRdHT","twist":"!H6QHFFLIxBMpBWvBInBJVrBlBFAhBhBAFTXNfDpBKXQLWAaMkCUIGKCCEOGGIEAgBqBoCEcIaMyBMKIGMDaLSVUfSxBMhCEJCJIFKAYIsBCuBLOPAJHDHDxBJtBCjBKXKLWLsCHkBLUNMNGRdH9BXxCHRLTdRRPHDFpCXZNNAAaOiBaeEAQSKEgBeOeDoBjBwCNiCJKRA|!H6QHFFJI1BKjBczBIpBJVFDNPDAPRFDVZHDFHCHTXAJFDCFFAAJDDCFFAAnBCFDDEADDENEAAHOJWAQKQESIYGCEKCAEOEDCOGCCACMKYkByBCWEEEUIEEMCCCOCACGACEIAEEKEIMAGCAAYFACCHGDITWLEACHCHGxBO1BEPEFGFIAaKmBC0BLOPALLDxBLxBCjBIVMNGAMJgCFkBNCACFOJKNERnBNRJTFAFFCDDTAHFZAJDJCAFHCDDAFFCADFAFHDHFACFNVNNNJADFCAFDCJHhBJAFFCDFFCFFNFPJJAAcKcIMEKIGAEGAEKSOAEcaGKEQEEHwBlBsCN!BJKRA|oI6QLAJJDNGdMxBMXUhBIdANFR3BhCDHAFLPAFFDCHFACFFFALDAAHDDApBIVOLUAQGAEMEOIMCSIGGKEACMIGKGEUiBoBCUEAEKCMIICCEgBKDCKEGEGQFgBZeTOjBM1BEPIDIAaEKIqBAoBLOPALLDxBN1BEhBGTKLUL0BFeLKJORGRNHLAAFHDFCAFHFNFDANJJAADNCDFLCVFHCCFFALDCFFAFDCFJFCFNVNRRLHDADDCAFFCRHpBVAcEYKOIUGCGMOOYeGMCOCCASHaJWFCFOJGNgBFANkCJIHA|qI8QNDJHDJK7BWxBWfKdALDVFAAFJJHPXdADFFCDFDCDFFAHFFAFDACFFAAFFDFfAfDFCDAJENEACHKJUAqBaOCCEGCAEGAAEKEQWKSCMGEmBCWKCESKOCIGACMKGYLcFCNWVSdIrBELKDeMuBCwBLOTDHLDtBN5BEtBINUNsBFQFIFAFECUZETLHFCCFJAADFCAFPJFCCDFFJFFCADFAADVAHDLACDHCFDCDJAHJAFDAADDCAFDACFFACDFNRbLFJJJAFFRJFFHALJAcEcKQCIEEAGUaIMIKGOCCEkBNkBLODMNKAERcNiCNK|qI8QNDJHDPM5BSnBYjBMdEHDDAZFJDALZFDCDHFFNHLNjBFVArBEVEDAFCDKFAFSASKKMUGEGSOIQCADCGGKeUAQEgBYUGIOCaJYHGLURQXIpBEFKAaO0BCuBLOTDHLDtBP9BEpBGLSPmBFUJAHECDFCAAFEADFCCGLDDECDFCAETDDNFDFDCCDFAADLFPNjBDJFPTHXCFFAHRNNJDADNFPLDCAgBCCAGCDCYEGAEECDCCAAEEIGIEMCAACECAECAAGCEEDDECAACCAAGCAACCCCICgBRsBJGDKPQTkBPgCLG|qI8QRFHPK1BUpBepBCVELAHDAALGPDHCLDDAJDDAFJfAXFACJDFAhBCADPEfCADFCFCAAFKJQDQKGOMGEMEAIMDCECDGEKEcQGMQAGGCGIICGGCMDMCGHYDAAIGIAENUTMdEDEAYEQCAKoBCuBNORDHLDrBR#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!BEMEMIIGQmBgBqBMaEqBLOPAJFpDGRFHPInBKTgBdICEOIGAGHEHAPQLsBNKoDJ|wLqQFlBRVAFXXRfFRZH9BFdLFFNHAFNJFLFDALFFAdEFDDGJAFYPmBF2BVCDqCFchBGAILGASRKDADUHEFyBPaNYDKEIIEMCCEWAGRcDANUXUFILEDEPKHINGDEnBUXWLWJgBPSRZCFAPGZEDAHGPUTEJEAAFECEHSNGAAFECEHCCILGAAFCCCFQLEJEAEJKHEFDDEACDDDMJDDOZAPREPINCACFAPGHDAEFDNEfONIFGFALGDGJGNOFEFDLKzCGxBURADELCJDDEJCCWKMMIeIiCEOIOMQoBceSiBEqBLOPAJHALpDSRFHPInBKTcbIAEOMKACHGHCRQJoBNKmDT|wLqQFlBRRAHZZTfDPXJjCFbLXTHPFFAJFADHAbEFAFCAADEFADQNKFkBF4BXqCFehBGAADQRUJEFkCVkBTUAOGOYAYHICCFACCJMCCFADKFAPSDADGNKFGJEFEJGACNIAEFAACVKACFAFGLCDENGLMJGJQHqBRSFADLPNAFGJCZMhBUVDDCCAFEDADkBVCFEADDECAFGDGJMHYVAFMJCHMJCJILEJCADRJAjBQtBMJEDAHCACTIJKHAfgBRIDEvCGtBQVGFDJEZGAUGCDEEAIOEDEEMCEEuCGSIKMOmBiBiBSiBEoBLOPAJHALpDSRFHTIhBKVcZIAEMMMDELERQJoBNKmDT|wLqQFjBNNFLddPbFRVJjCFZLVRAFHLADFFAJFFAdCFCAAFCAELSLqBJ4BXmCFehBGAILEAEJMJEAQJgCVOJIDADcDKGOYCYFAAELSFMFCZeFCDGRIRSDAACtBaFEFALMHENWCGJmBRUFDDJRNAHILEjBKZWbiBVCFGAAFGADDIDDFSJUZMJCFKJQfAPLAZOvBMHEDDAEFADCDDHGDDAEHAXUFDZcNGAEHACCvCGvBSVCFEJAACTEAUECCIECAECDDEECeKiCEUIIMQoBkBkBQeEoBLOPAJHALpDSRFHTIhBKVcXICCMOMNGROJoBNKmDT|yL0QFjBFNJJFJfdRdDPFFVJ7BHRHLLLNDNDDALDADdCJEADDILSNcFEFsBRCFmCHILSVIDAFGHEAEJKFCFMDADEFQFADmBLGHEACFEAEFGAADcAMICIGGCeDAAEFGACDADKFCCCDAACDADINKNSFCHKFAXYlBaHCACJEFIJEHICCDAFOAWDYTUDAFLRNCHGJAhBKhBcfECEJWNMLAFGAADKJWZEAENMNIREHDPHAdQDAHEVEnBSTUJCAGHCNQNGDE5BEACNAVIHAAELEFDFEJADEXENGASECDGECAIGGUG8BEIESMKcGMAEmBmBACEACKKOEQAaLOPAJFpDGRFHTKlBEDENaXICCKOMAENEPQLoBLGoDJ|yL0QATJdvBvBDLFAAFJNANFHLH3BFVJLNHRATFFAXENCFCAAFEAADMLIFGACFUFQJUJCF!BHINIFDDMNEACHUTKFCFIACFMFCFiBNSNMDQCMIGUCADAAECQJUFIFKJGHQNKDGFAJMFAJMJEAEpBcRUFOEWAcFIRQHNRNGJELFPATEXUdMNiBZgBjBGLCAGNIHITCHAPVKACFACCFDJEACDDTIVMLEXWHCAIDAJKTQ1BGJAnBQAEFDhBKFEAYCCAQEAGGwBCYGGGKKMqBuBsBOgBAcLOPAJFpDGNDJHDPGVAJIPQTOLGAEMOMACNGRQHiBNKoDJ|8K6OjBhBNZDRHNJDvBDLFLLHRENANFDAXERQVgBJMLKDKJ8BLGNEDDDQNAHQPEHIDADIDUPaLONYDQKAGEGAECECULYDCDKFCDIHECEFAHMHCFKNKFKRKVWJEJKAEJGCEDADUGOCaHONMFAHJRNAFKHAPJVGnBMT0BxBCFWZDFEAAFEASjBCHAFCADNNIAEFAACFDFEDAACDDLEJEFIFDAEFDDELEAEDDFGDDDGPMCEHCAEDAACFEAEDAAELEFGJCpBCACFCJDDCCCFAJEACFAACHAFGNGFDACFANEFGCqBIEsBEMEQUEWISUUCDaaISESAWLOPAJHDfHRFAJN1CiCNDHFFRKlBYbKHEAEKOOAENENMLoBLGyCjC|!J!NRbFbDFHDlBDJDDDFALPDPGJDXALCDALENEFEADDEHiBNAFMFEHIDEFWFCDYDFDEAGLCHCAKNCJCAQTKFADMJADgBRKNYDMKGMCcNiBHGAGDAAIHEHKHEAEHEAEFAAIhBgBFCVeACDCDMEAAEIQCcHONOFATXFAAFKHANLXDfEAAFCDDDEADFEDDDGFDFGJqBrBELWZCHCADFECDFCAAFCCDFKPENALHCAEDDACDAACFARKFAACNKJCJKDEFACENMFKFCAILIPGnBEXMFGfMDuBkBEQGEEDCCACGGGEaISQSGAacIQEQAWLOPAJHDdHRtBrB1B!CRFHPOtBQVQJKSGGEAAENEPQJkBLG0B#C|oKqORPLTDJAXHHlBHJHFHFPCFGFDDGHDFCHDAAHCAAJKHKNUPCHGDAFUPADEAKHSAGNCAEPGDDDEDENEDAHCACHMJAFSPMPEACHEDEHEDUACEIEEUCAASNiBCEHCAIDACEFAFOJILUjBsBHICEFAFKCSECGOCCEQAOHMNMFATVFAAFKJFHAJNXAhBMbkBrBMbIJGVGLETRMVWAEHEAELOCCDAAEFMJIRMXELEhBgBHCLKAIDCCEMCGGEAEGKEMQAcGQSQGAKMACQOIQEmBLOPAHFDDDdHPhBhBhCyCRFHPIhBELUXMHCCEIIMICAELCRQHgBNK!BzC|sKwOXVFLFDFNAXLNPALHHLANEJIFEHDDGAWPGTINGFAFEDAFGHADIHADQAKbEJCAAFIPAHEFDDerBIRMHKAMKCGEaDQJcHGFSHIPkBJILWFCHUASOSISASFKROTXHDKNHHDJLRFfKhBQfEDEPGHDFEAUxBLMDMZ0BNKNGHADERWIGAEFEFMJIHAHEAEQIEIAQDECQEIQOKEaaEIGMCiBLOPAHFDDDdHRdZlCsCNDJHDPKjBUXOJEKSQNGPMJkBLGiCtC|qKyOJNFAJJAFJJFNAVFRNDJHATGLQLDKICUHGjBCAAHINAJDECLCFMCAFEFKnBEDAJALEADHCFCAAJCFEAAHCADDEHAFEFEXKLQACEIGASEADcHQCEHKCEDCDMDCFMAEDAAIDAAGFCFQNYJeESSSKUAOFMPMHAPVJAKLAFJHVjBbHLIIIOIAOFGCUOQUKWYCGGKEkBLOPAHFDDDdHPbZFAjCqCNDJHDLCJKhBQVQJCKKKIEAENELMLkBLGgCrC|wLiNMLZdLTFdIjBLEAJCLKGERInBDbIdEpBIJOAKKCoBVmDJaFiBGMYaIUDOFINMFARVJDnBwBJLFARVFLAZGRJDJJARMNQHDOEMMMICAKHMCUOOUMUUKSEkBLOPAJHDbJTdXlCqCRHFPMnBQTOJEKSQNGNMJgBNIoD7D|yLkNIHAJRPDLCHFDAJZVANFAErBJAAPCDGCAFCACJCZENDLATCADHGNDHGVDFEDAJIJQAIKOmBCcFSGSAOEOAWJaAKFMHEAMIIEQGEGMAQFMNMHAPVJDpBwBDFHHHDJNDAJTAVQPFHHDFFDTELQLAKMKAGKKICCGTUCUMMUMWUKQEmBLOPAHFDDDbHRPLDFHDFHFAjCoCNDJHDLCJKhBORQJEIQQACLENMJiBLGkDzGDPEXDNGVCgBJkBE6C|oK0OJLHFRTDJATEJMDOHFJNJFJALGNCACFCECAKJHJFRCHFDCbHAAFDAANGFEhBAdDHGNDJKjBGHSAACMKEMKIIQEWAYMMMcIICcNmBVUGCHSKIGOASHKLIHALRNFIJAFRTJDVIDYCIOKEAMIaYKWCeLOPAHFDDFfFNXTLFc3CDHHDJJAHIDMNARDAJXCjBFDALGpBAjBGSAYGODCEAEIGEDEEAKYEEAMHMAMPWCINSAEHE#C!ENDJHDLCJKhBORQJCISSNGHKFAJiBLG!BpC|yLmNIHAHRNbFLNFFFNFAEXFDAFGNJNHTCJDDANJJANEADDADCADDA1BCfEDAHCADFEADFGDAHGHSAACECGIGCGMICEGECKQAKEEACCADGEADKCOMCACEAEGGCGMECACQMAIGEAUPoBDAJKNGJKHCALLHCFJJYVIfJLFAJNFDCDTHLJDLFCALDADTAJFLFLRLAsCEIEeIOCMDkBKMIEKASIMMGOAOFKNMFANTNDtBsBVTAFDAJNAZEHAJSGOAAaeUSOSYEMAaLOPAHFDDFjBFFRRTL#BoCNDJHDPKjBSTOHCKSQLEPMHgBLGoD3D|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!BCaOIIUsBYcQgBEqBLOPAJFpDGRFHPGhBEJIRQRADSNECGQIIAEPINMLsBNKoDJ|wLqQFnBJRJHVdDLDHDAJRJLlCHxBRfbDHAFFDCFDAAFFDAVEADFCAAFEJGFAFEACFKFwBLePMAEFwCHehBCAADEAIJIFADKDCHGDwBVeHYPkBAQSEgBLaHCACHMCCRKVYHAAEVSVKFGFAFGFAACHCACRGXWXyBLMHFJVFHAHOZCJCADDEDCJORQLADYPMLEAAFGAADGDAFEAADMNGAgBjBEADFEAObDPNAZQrBIZOLCPIDGJCJMLENQRKvCGtBONGZEREDEDAAOCGOMEEEAACIACCWEEE8BCYMKKUuBKIQWMcEqBLOPAHFDDALpDSRFHPInBGPSVKLMHCAGQIKAEFEHCRQLsBNKmDT|yL0QHxBJRdnBAHNZJJnCJtBPfZLZAVGRURwBL4BVkCFiBjBEAGJULCFwBVgBJcPgBAOMEIEcNcFCJQhBiBFAVU9BmBXWXuBLMJTNNe3BYXuBdYXEAiBjBShBDNLAbOzBONIPEROFANOFAPSVMvCG3BUjBGJGAOEIUOkBK6BEUIOMWuBYgBMcEqBLOPAHFtDGRHFPIlBIRcfMHGQKMJIFARSNuBNIqDJ|wLqQFpBJRZhBNjBJJhCJnBPFFNHDHLHHLAHDAAFDAAFDDAREACTCAADONSFEFWFADKDoBRMF4BDMRGDKPIDEJSJDFEAADQHIHWLKAADUFUPiBAOMEUCSHMAGFEAEHCCCFACEHGAEDAACNMCCJGLMHARU9BqBFGJIHICCFALaPQHLLLGVDFGHCHCAAHORCHQPOHEJGACFMJEAADONGLQLUXENIJENANLAXOnBKHEDAACDDFGFAACJCHGDDDELEAELGJMHCAEFCAEFENEFGpCGACJAACFALGLCACPCHETETIDOEIWQEDWIKAEEsBCUKKKUuBWcMgBEqBLOPAHFDDALpDSRFHTGhBIRQVYVEAGQKMPIRSNyBLGmDT|wLqQFpBHRVZNlBJP#BLjBNPNHJFAHNCFFACDDDDVCFAFEFDFSVEAQJgBJMJUHAD!BHCHgBlBGAOPEAADMFKJSJKACDIDaReAMMGkBHSFCAEFGJQJGDILIDGJGFADIHENONGDEJIFAFGFAFGFAAEJEFIJINcNMLNANFNKVILELQPCCEFKNGAKNIDoBrBSdELDDEFANJANMZIACFDNElBUTSAENKHKJEHInCGAEFDDEbMhBINKAMEIQMEAIEIAOGqBEYMKQOmBUcMeAKEGDKCSLOPAHFDDALvDQHAJHDPIlBGPMNEJYXGACMMOAEdaP0BLGHAsDT|wLqQFrBTfAFJLRtBJFVAhBJjBTNRDAAFFDAJFHARCAAFDFGNCAADEFDDOJAFUHIAgBREAIH2BHEJEDGNMLCHKHILOFQPgBLQPKFSAQKDEEAAEEMCYDAAEFCFSFACEDAFKDCCCJCHQNKAEFAFIHEFI3BuBCEFAFECEHEAEFELWNDDNJNAFIRYjBGDDDEFGAMLAFGAoBvBELIHCLIPATDEFADEPEAEPEACHDCEFDCCHADEFAFCNKJCCCHCRQFMFAAENKAEFAACDAACLELAdCFCHAdOVGAEJDACJANMEUMMWEMGmBEQGKMOsBEEEMMMMiBEkBAILOPAHFDDALpDSNDHFFRGhBIVMNEJKJMPIDCMMQAEdaHOJoBLGmDT|wLqQFtBZrBPtBFFTAfJfRRVFNDfEACPGDAFEDAFEDAFQFMDCFIDaRyBHKTIFIRMLEHIDQPYJIJWPSAOKGUAYLcDADIDGHCDINODGPOFKjBeLMDAZwBDAJTNJCDFFEDAFEFDDEADDCAMZONEHKHINECAFEDAFEAAFEJQNAFEFADCAKTAFEDEJCXFADExBYFIHACEFEFADELMACFEACDADIHACELGFGLEbADEFDTEDEJCACHCTMRCAEFCDECQEIIGCDaOkBEGGEAMMKkBMaIGOqBCoBLOPAHFDDALpDSNDHFFNIrBGPSVAHWVIDCOMSfcJUHkBLGmDT|wLqQFtBXpBNvBRDHFRFfZAFJFCFHDCDDFAHFJCPCAAJCDENGDAHGDCFQFIJADKDDFIDAFwBPIVIHELEDINGDCFMJEHQHGJKJCFIDOAQKCIDEEIAYFKDKLWFCDMHEFMHEDIJEAGJKDETSHKHCAGFECEDAJYFKJTNFFJIdOVaZEPIFKVCCAFEFAJMTITALXQHCVQJQJIDMHCCCHEAEDDFECCFAAENAbKJAAEDDFIJCJIVGFKASMMQIcESMAEGGAKGaKSAIIEMgBEQAiBLOPAHFDDALpDSNDJHDPInBGJAJQTEDAHONCFKHEACMMShBeHOHoBNKmDT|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|!H6QJJDNK1BMhBe1BGRAXFFDNRTNLFJHDAHRRAFDAAFDAAFJLCFFAAHFHCDFDALFAA3BMVIFADWAcOEEGAGESEeQGIGEKQECISEAAGCAACGEqBAQEiBUSEYKDCECIOAUFMFCAEDAHMPMLOrBQ3BENEFOAaMyBAoBLOPALLDzBLrBAfGXMRMJYHmBAiBNUVCJEDCLLFFATHdRNDADVCJFZAFADFHANNNdPTXPhBJHFDADFPFAFHADkBMcYkBQQGIMKDCGEEMCAAIGKAaJcLOAIHKDAVoBN!BJKRA|!H6QHFFJGtBQxBc1BERAXDADLHJHFNRLFJNHDFJJJFJLJAHHFALJLFLCDFFAxBKPAFMHADYAQKMEGEGAuBQGGKCacEAAIEAAEMSwBCUESKOEIGqBKOMAGEADECAASFECCDADECEHCDIJKFAXYvBQ#BELCFGFkBECIuBAqBLOPALLDzBJpBAlBGVSRADMHgCFgBJMJILEAADMRCJnBLADFAhBRHACDLCCFFAAENAVDCDDAFCRDFFHAHJJFNbVXDCTNpBLHFDAFFPFAFLAAiBMeYgBQMAEEAECKOKEMWAGGMAYHYNSAKJMRgBNiCJKRA|!H6QHFFJGvBQxBYxBGTAXHLAFZVDFLDAFRNAFRPDHLJJPAHDAAHLVDtBINAFCAAFGHEAEFWAaOGAGE2BQEEQGEGEAUUCASe0BCWEsBUqBISOCGAUFMAEHCAIHCFIFAJKFCNMxBQlCEJCJGDoBKsBAqBLOPALLDzBJpBAjBIXSTOHkCFgBJcTAFECKZlBJHFDALHXHDFpCFNFRNPdXVZNxBNDDPHADFCAFNAAgBIQAECAGOECckBGAGICACCEAAEIGAEEAKIAEOQEUAUJcLQAIXuBNgCJKRA|!H6QHFFJGvBQxBa1BEPDVEDFDJRJDNPJFADLHXbFAAFNLAFDACFFDDHDAAHFAAJLTDtBILAHEFAFIDEFYAmBSOCEEOCOGICEESICEEAIMOISegCCWIKGMCKIqBIUOAGCADEEADQHQFCAIVOAGJCNMxBQjCELCJGDoBKsBAqBLOPALLDzBJrBAfIZSTOHkCFkBJIHCFMHGJGFGJAJNDADFAfJPJDCDDNFDFrCFFFHCHJNHHNCFFAHNVTXLDD1BPHFLFADDCAFNADYGODCEEDEIMIIEIGEAECACECAIMCDACEECAGIGECDMOKEAEQUESAaJYLQAIXuBNgCJKRA|!H6QHFFJGvBQ1BIHCPSjBAfDDCFHFAFPNDFVNVXLHFLFDAFFDLPAHDAFHCFDADFCFFAAFFFDpBEPIHDFEAAFMHYAcOOEGEKAGEYGCCEAAEKCACEAEGICAEGCEGKICGECAEGCIQ0BCcEAESESKsBIQKEIAIEAAQFCCEDAJSDAAELIJKFALKPGFEjBKlCEJCLIDIAeKsBAqBLOPALLDzBJrBAdKdOPQJmCFmBLCFGDADMHMNELAFCDtBNXJADDCFFHADFrBFNCDDRAADLARNPbbZPHDCAFLFzBNTNNADcEEIcIIEAAECAAEIKIEOSCDCEIEACIEGIKGAEMOIYAUFUlBuCNgCJKRA|!H6QHFFJGvBQ1BIHCRShBAfJRFAJNNHNNFALNPNRZJJAHDADJADDADJAFDADHFnBEPKPMHYAeOQGOCYKGAWKMOEAEGKICGECAEGCIQ0BCcEqBUoBGKGKMCYJWXYHAJKVKbIrCGTIFIAgBKsBAqBLOPALLDzBJrBAdKdOPQJmCFmBLWPGLEAITdFlBPFFDCAFDCVJRC5BHNHDJDCADFJFAAFDDCDFAFLFAAHVNDFHDDDHADFTHfHHFFAADRHDFNADYKgBCAEEAEIEDEEAEMCDUWEAAEKECEIECEEACEIGAEMOAEAEEDDEEIAiBDMlBuCNgCJKRA|!H6QHFFJGvBQ1BIHCRShBAhBFFAFFFPRNFHLHDRTHDAFFAFLFDHNJJPjBDlBERGLEAAFKHaAcOoBKqBSEIEAEGEAEGKICGGCMW0BCgBGkBSoBGQMEGEYLWTSDGHALKTKbItCGRIFIAgBKsBAqBLOPALLDzBJrBAdKdOPOJoCFmBNADQJKJKPAJZF5BZ7BFLDFCFFFCFHJAFHADLPDHJNXPADPFLJzBNTNLAFYMgBQQDECEQMKMCAEGEAEGEAUSAEMOAEECDEEIAiBDMlBuCNgCJKRA|!H6QHFFLK3BMpBGFEPWpBAbDFCFJNJFJNFALNFANRLJFJFFDJNPCFFAALFADJHxBEAAJCADHMPMHQAKCIGGAACEEGACEeGiBOCEEAEIEAEGQOAEGEAECAIQGC6BEACKAYOEAEEsBKOMGcDAAGDAHSDARUHCLMLGfKnCGPIFIAcM0BAmBLOPALLDzBLvBAbKbOPOJgCFgBJYVIJGRLFVDFFJDADDCTLFAADFAAFNAADJCCFJEbFHADDNCCFJAAFFCDFHDAFFDFLNPDJNHHJNFHHFCJHXHFAfRJAAkBIUOQDEECCGKGCGmBiBOSIWDkBLcf6BNiCJKRA|!H6QFDHPK1BMnBIHAJavBCdFHCFFDRXLHHLHFFJLJCFLJAJDAAFJHLhBA3BOTKFWCmBUSEEEUGQOKMGAEMGGGOIGkBCgBIGEACSGCEiBIQQCIAUFEDKVcFCLKTKTG9BGPIFGAYMoCAYLOPALLDzBN1BAVMdMPMH8BFYJEFCCAFECEFSVENAHZFAFFCFFRJDCADDAADFADFJDvBFJAAFFCFFFCAFLFDHFFPbRRPFAFNHNFFCAFLAAFHAJHRHAmBGUaoBYWAEEDCGGEGMECIgBHmBpBsCNkCJIRA|qI8QRFHPGpBQtBCHGDCRGDALGDOdEbDNjBrBDHLLDHDAFJDAAJDAHNJZCFFAA5BIFDFEDDDEFMHYCDCGCACICKIMCEEICCEaICGWSDEEGEAAIEGCADCEAAKEAACwBEACOEGGICACICEEeIQSCaFADEAKHCCELMHKXSVK7BGLEAEFCAcMoCAYLOPALLDxBN1BAbGVQTMH!BHOJCCCHGDMNIRALJFNAJHNFDFLDAFNFtBDNFJJVrBFDFFAFFAAFHCNLHAJHFCAFFCADFANLPFAmBEEDEEADECIGMCAACCADCEGCACGKKCIKMEAAEEAAEKIDECDGIGSAiBFUtBsCPoCLG|oI8QPFHRKzBOlBEDGREDENEDSnBAdxBrCPrBDtBCPKTKHWCQMyBYWYQmBgBCUGUOkBOMSAUHSTcTSXK1BGHGDcOuCAWLOPAJHDHDvBN3BAbGVORMH0BHOHUZGPALNDfRDFNFnBDLFLLLdRZFALLVHVPHAAcIiBUmBGEAEGEScGSAeJatBuCPiCNI|qI8QRFHPKzBOlBGFELILELIHGNKXCdFDHVPXAJFDAFFFCDFFFJCFDAFRFRCJDDAvBCNGHAHMHIAQGACOKAEWMIKEAEIECKSDGEICADEECDIEEDCYGEEGCACKAQIQCCCKCMSAaHIDMFCAGJQRSVKVALDPEAmBECDCCEMiCAYLOPALLDxBNxBALERDfKPQFcAYHEHAJEDALKTALPDRJNDNJLDHCNHPPFZLZFFAFJHRJFJFCDHDACIDaEEDIEUOgBEKEAEOECAKEADECAACGODgBDCHaxBsCPkCLG|!H6QFDHPK1BMdIJIRIHAHMNINKdCVDAFNDTFDFVFHDTDAFfCPDFC5BCAGPQFOGACECDCEAEKQMOYIUFMCECADECEAIGIKECGKGYAIFGEKUAQXkCTKHAPLTIHKKICIAWIYIuBAYLOPALLCLFFAnBRxBGFGNEPNHJLTgBJIAELMFIFAJSDARmCLGLDiD1FAhBZpCFtBCXGEMSAQEUAOECDCiBeQIYAHOCkBTObHDDVAnD0F|qI8QNDHFFNCTGbOlBMNAFGJIHAHEFKLQdENAbEAFAFlBAJDACJFPCpDKTQDIEIOEADEKOKcCSDGHEAKCGDIMcMCKFINECCGEADEGQFUHQAMDEREMGAOFGNGAFEJDAAVHjBDDPAJFNNFNFDGeAkBQOCKNIDIVELQJGFKJIHMHENWP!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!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#BFvBRDFNJRfAfIRGDAFGDEF0BLKHkBLGFoCFgBfCHULGJMFGFyBVQAiBTWAMGGMCACGCAAKEAAUFAAIJKAIHCAEFACCFADKHELOFAVWFALKHCCCJGVMLIHCACLETQLMCEFCFkBNWdYPEHGNGJIJCFERIRSFKAQFKJILCuDJFnBJRAFMDKPMKKiBAWLOPAJHvDG|iI6QJAHNGjBKXWVMFGJaLCHSHaVGLCnBOdGHCACFEAAFCAIJKFCHaNMPCCILEAIHUXEADDCAEHEAAFEDIVEDETNDVMtBMlBQPQJANMJOXQJCRAFC3BCDEDDNGLCACPEDCDDTIRANGASCAAGECCIEADECAEEcI2BCeMIMCONAPMFDAHLJhCFlBNHFLNRhBDZIRQRsBJMHGAEFGAgBNkCFmBpBGAUTuBTeHgBTYAMGMSAKCADUFGCCLQCCHCAEFEDIJGACFCACFCZaHAFIJEJIVMHIHANGFGVQFKCCFCDqBLQZWrBUDGNEDERINMHIDGDULONCwDJFnBJPAFMDMNEAEEMkBAWLOPAJHxDG|iI6QJAHNGjBITWXIDMNaJCHSHcVENCpBMbSPEJMFCHSJCFEAWXGAINaXCHEDDDEADFCAADCAENGHAPLDRMvBMhBQACJCJMJAPQAEHGVQJChCEnBMDEDDTIZCJGASIUECACQGgCEcMIMEOPCPMFFAHLJ#BFlBNNPPfDhBEFAHWTmBJ4BXkCFkBnBIDILEACFuBVCDeHgBTUAMGQcAUHECEFAHSFCDGDAFGCERMAGHCRUHAFIHAJMRIJIVKLMLGJQDsBJSZWtBUDELEFEVKRYAQHKHINCwDJFnBJLAHMFMNIEIQEUAWLOPAJHxDG|iI6QJAHNGhBIVSTGFEAMLcNAFMFKFaVEPDfKdYdYPDDCAKLCCEHEDAFMJMJAFIHEHMNIRGJGNFHEDHFZOXGrBURMDEVQDIPKFGFAACFAACTADCPDHENDNEDDDEDDACDAJEVGACFAFEdGLGAUEEDCGKDEYI2BEWMIKEOVIHGHDAHJJJDxBFhBLLLJTDNFHAdENIJEDAFEAMJYF2BX!BHMPONINKFEJIDADKFGFMFEFOJYFCFEAADYNYCKIGKEOAUDADIJQACFCAEDACCJICCPMDGTUJCAIJADECCFCACFADEHANOPGACFAXYFMAuBJSZUjBQNKPEDGTIRWAQHKHINCwDJFlBJTODKNIEIOEUAWLOPAJHxDG|iI6QJAHNEdKXQRADGDGHEAIJMFADQHADGDSJYREJARFNANIfehBKHMNIFKNWVELMNQjBALFDLIDAACJCAEFDTGAEFDjBSZYFIFAAEFEAETOHC1BElBQDDACDAJEZGJGAMEMAICADIGE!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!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|uJ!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!BFMPCACJoBhBQHIHEAMJmBNCFIAAFcHOCOQEMAMEADMNWCCHEDEFEJOCCHEFGLITUHCLMHAHIFANIJKJCAEPMCCJCDSAeLcZUxCqBNQJgBJKNCwDJFlBJPCFKFMLEAGGEKGWAWLOPAJHxDG|iI6QJAHNGjBMXUVoBVIFAFMDcXGHCnBMdQTCAKPEACFKDONGDWVGDDDEASVEAAFEAMXIHGRDJAFNARKACDAHEFDACJAAEFDDCVEHGTGAEHAACFAfaCEHCDGJGFDDGLECCFAACFDDEFDJCvBCNGHDCCLAAEFAJAHGXGLEREFAFCCWGKGCAIEEoCGSGOIKMDIAEREDGHCFAFNNF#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!BJKJA|!H6QHFFJI1BMnBavBIhBANFDDPDAjBjBJDPVHFHJAHFDAHHDJRCDJVAZFACVCAAHEFAFEAAHEAADKHWAeQqBMQGEEKEDCMGEEMKOYGCDEGEDC2BCUEEEUGEEOECCMCCCcKIIEIDEEAAQFEAGFEFKJGRULEACPIpBK#BELIFMAYKmBC0BLOPALLDzBLtBClBIVONEAKJkCFkBNMHQTERZJFCADhBNNJvCHPLDJDADHNPFLHHJFFHHAHFDCDFDCNHZHDDDADDFAADVJDFLAAkBEAEUIEQcEAEISOgBiBKcFsBlBsCNiCJKRA","officialShapes":"iG4DUGOMaMkCUgBUYaISICwBDWE2BWgBGYDQKEIAOVeJGLOfWnBMvBGnBALCJGDgBMuCDkBbAHHCLFxBL3BCZGTSVKFoCFgBHqBXSVFHNAVH3BXXFbAhBGLDJHHTLRTVtBVhBHtBVHADKCYMaSUEIcYQKaYSiBAMHUZ0BLcLqBHsBZDHJMtCGVgBnCCNDLLR5BvBZbRXPnBAbEVOb|gG4DMAeWSI8BQaMiBeKQCKICwBDWEiCYUEkBCKQAKJQTWhBelBQhBG#BCLCJGFIAWMuCAmBbAJFCLDlBNvCAPGTMPQLoCFsBJQJWTGHEPNAfJlBRVHlBDhBGLDLFPlBNPhBTnCVRLRHDKCYQiBmBoBmBaMMOYEWJehBmCJgBH4BZDJHMtCQxBSjBGVANRXnBbhBhBbnBLpBAPGhBKR|gG4DMAmBaKE0BMiBQWQMOKQCKICwBDWEiCYUEkBCKQAKJQTWhBelBQhBG#BCLCJGFIAWMuCAmBbAJFCLDlBNvCAPGTMPQLoCFsBJQJWTKPDFpBLlBRVHlBDhBGVHPlBNPhBTzBPdLJHRHDKCYQiBmBoBmBaMMOYEWJehBmCJgBH4BZDJHMtCQxBSjBGVANRXtBhBbbbnBLpBAPKpBGJ|gG4DMAwBe0BMiBQcWamBWFaAWEgCYWEkBCKQAIFKVejBebMVGtBGnBAVGFKAYMuCDkBbAHHCNFvBL3BCZGTMPQLoCFsBJYPYbFHXDTJNDjBRjBFPAhBGLDJHLdLPPNtBVhBHlBRHHJADYGUOYkBoBsBgBMOMaDYnB6CFWFIFuBFKZDHHMvCKdY1BGVANLRXRxBrBXdRlBFVEjBGVIH|iG4DUGWQSI8BQSIcWSUISGCyBDWEqCcmBAQKEIHUdkBVSZOTGjBG#BCLCHGFKAYMuCAaFIbAFJCNDXN7CEXKRGHcL!BDgBHcNaZEJHFNAVHhCZZDvBGLDHHRlBdZRJ9BRjBTHCDMGgBOYYagC0BKQGSDYhBmCNoBFiBJeXFHHMvCKdc9BCZHHFLnBbbZZdPZLpBAPEXOZ|iG4DMAeWSI8BQSIGGKEUSSiBgBDkBCqCcWEYDKCKQCKVgBTUfWTIVEjBGzBALCJGFIAaMuCAaFIbAFJCNDXNvCAPEVKRYPqCFqBJYRYbxBNlBRVHXDlBEJELDJHLdhBhBbNrBLzBXDYOmBKOIGEIiBeKEaYOYCMAMHUZ0BPmBLiCHIVFHJKjCQxBSjBKdHVbZLFPNnBnBbzBFlBEVOb|iG4DMAKEMMkBQoBKkBQUSIESiBIEWFuBEUGsBUWEkBCMOAMPYZaXStBS7BGnBAJGFIAaMsCDkBbAHJCLFvBLlCIfUTUHqCDoBLWRSVFHNAVHhCZzBDVGLDNPLdbZbNrBL1BZCkBWqBSU!B0BKQGUDYlBuCHULiCFIXFHHMvCKdgBnCLdfXpBlBFJTVNbJfAPEXOZ|iG4DMAKEOMiBQqBKiBQiBeOaIEuBDgBGiBQeKsBCOMCKTiBTUfWbMhBGrCCLEFIDYMuCAmBbAJFCNFvBLlCIfMPQJWFMCwBDqBLQLUTEPhBHbNxBRbAhBGLDPNHVLRdXdNhBHtBVHHFKAMEWISWcwBqBQKQWIeJeXqBPmBNuChBDIlCU7BWrBEVPb5BvBjBrBNbFXClBOb|qG2DKCOMYOyBOsBUiBeMcSDyBC0CgBsBCIGEIAMFKRWTUfWnBMlBEzBALCJGFIAOM6CAaHGbADtBLlCAjBOZQLKDqCFqBJYRYbhBHhCbXFbAhBGRLDLNbVVjBRrBLrBXFEDYKcWe2BwBIEMOGIIeFWlBuCJeJ4BHEXDFLEjBM1BgBnCGVHVNPfVNPJFZdXrBHhBCNIfEJIH|qG2DUGOMiBQyBOoBYYcGSICkBDqBIsBUgBIkBCGGEKDSXebYLEHGTItBIlBCZDVEHUM6CAmBbAJHCLDlBL3BAnBITONSJ!BDsBHiBTYbrBLjBRfLXDvBGRLPlBdZbNrBLjBRHHJCCkBMaQWUUyBmBOYEWFWhBmCLcLkCHCZDDLEjBM1BY3BKRGTDNJRfXjBfFJJHRXNbHhBAPIfMP|qG2DMAWSiBQWEuBSGGKEUSSgBIGiBFqBI2BYgBGWAIEGICKDKRYTUnBaJEtBIrCCJEHIDKM6CAmBbAJHCLDlBLlCAZITONSJiDFUHeVSVXFdLtBVXFbAjBERLDLNbNPrBXzBPbNHHHEDKGgBUgBmBmBYQMMOYGUFWbyBPmBJeHuBFIXFHHKlCU5BWrBEXJRtBjBlBpBRXJTHhBAPEVOb|oG2DMAKEmBaoBK0BYGIOKYoBkBFqBIiBQeKUEaAOMCKDMLOfiBXQTItBIrCCJEHIDWMuCAmBbAJFCNDlBLjCCZGTMPSJKDgCAiBFiBTUTEJXFpCfLDnBDjBEPLPnBVTtBVXFtBVHHHCCkBMcciB4BuBKQKcFWbyBPmBLoBFiBFKXFHHKjCU7BWpBEXJT#B1BTVPZNdFjBEXOZ|mG4DIFKCmBaSIoBKqBWUSSiBIEyBDIEWE0BYWEkBCGGEKAMHGFKfgBXSbMhBG3CCLQMmDAaHGbADvBLjCAbGTSVKFWF!BAqBLYPSVDHrBLtBVVFNDbAVENDNNDNJTbZjBRhBJzBbDkBQiBQWUUkBaMOOYCMDWLcXqBLcNuCZDJFANOtCMbCLWrBGVDLLRfXhBfNPZpBJfANGjBIR|qG0DMAKEMMQKSI6BSYOUSYoBMDwBC0CgBkBCSGGUFKRWpBkBbMhBGjBE1BAJEFKAMM6CAaFIbAFJCNFvBJtBClBITMNeJgCAgBHiBTONGPjBHjBRLDJHVFnBDfEPLLfLPPNtBVXFzBbHCCkBMcciB4BuBSiBFiBhBmCLcLiCHEZDDLKjCGVoB5CLdXRpBlBdlBNbHhBCZGVKR|oG0DMAKEUSaMyBOoBYSUUgBwBDWEgCa2BIKEEIDURWJGFIJEHIPKlBQLCjBE1BAVGFIAOM6CAYFKbAFJCLFxBJrBAlBIRMPSJ!BDsBHaNiBfrBL1BZXFbAjBEJFHJLdTVhBT7BVhBTHEDKCYMaGGEKSUIEMOQKaYMaCMAMLcPYX4BLiCFIXFHJKjCQxBazBCVDLHJNNZRnBnBRXNbHVAbEVOb|oG0DMAKEUSIESI6BSQKWQWeCKIGsBDgBGgCauBEKEEICMPYZafWTIrBIrCCJGFIAaMuCAYFKbAFJCLFxBLjCCNIRSViBHyBAsBJYPYbhBH3BZhBHbAjBEPNFVRZXRRJ9BTRJPNHIDKGgBeuBiBeeWOYGUFWlBuCJeJ4BFIXFHJMtCW5BKPKfFVHJXRvBrBXfNbHhBAPEVOb|kG0DMAKEOMYOcKUEcMkBcQWGSWFwBEqCcUEWASICKHURWjBelBQVEXEpCEHIAYIsBEoCNCXDCNDlBNtCAPGTMPQLWF!BDgBHgBTSVHF7BTbNXFbAjBEPLHVXfzBbXFzBbHCDYEWEIKQeiB4BuBMaCKDYlBuCHULkCHGXFFJKjCQxBWrBGVDLLRVTJFHJJFbbfvBLpBAPEVOb|mG0DUGOMYOoBKsBUcYSiBGCyBDUEsCcsBCIGEICKFKRWbaPKlBQhBG#BCLCJGFIAWMuCAmBbAJFCNFvBLlCANMbWRqCFqBJaPYbdHhCbjBFvBGRLPlBdZbN9BTXRHCDYEWOYkBoBOMKEaYKQGUAMHUZ0BPmBLiCHIVFHJKjCU7BOZIfHV#B1BZdVhBJrBAPKdKR|gG2DMAKEcWKEkCUgBUYcIQIGiBFqBIiCYMCWDUGGUPYfiBhBUTGtBI#BCHGHUMuCCwBZCLFCLDlBNvCCZIRONKFUFoBAsBHqBXSVHFpBLlBRhBHbAhBGRLPlBdZbNrBLrBXFADYEUSiBSUWQGIeUMOKcAWZ0BV6BLiCZDHHMvCGVc9BGVDNJRfXpBlBTXPZHTFlBEVOb|iG2DKCwBekCUgBUYcIQICYDkBCsCaWEWDKEGGEKDKPYTUdYbMtBIxBCXEHGDMCYK0BCYAaFIbADJHnCJrBAbITMPSJyCHgBJeVSV#BRbNhBH7BGJFHJHTRZPLlBRzBPhBTHQGgBUgBgBgBsBgBMOKcDYZ0BDMNaNuCHCZDDLI5BIfQlBCLGJMnBJTVTLFjBfZbbzBDNClBKdIH|8F4DMAwBe8BQaMiBeOYGEiBFYCeIuBSWEWDUGGUPYfiBXQTIfIXE9BEJEHIEuBIsBCwBLEZDCLDlBNvCAXIRUVUFyBDsBJgBTYdXDpBNbNXFnBAVGLDLFHHLdTVjBTrBLdLHHTJDYEUISkBqBIEUSKEaYMaCMFUjByCNgCDYZDJFCZMhCiBzCCLDNJR9BtBZbVhBHTFlBGhBKR|!F4DKCeWcKqBKiBQWQMOKQCKWFmBAWEiCYWCYDIEGICKTiBZafWdKhBG9BEJEHIDYK0BEkBAYHIbADtBP5CEXEJSVKFWFwBDqBLYPONKPHF9BRTJhBH5BIRLHTRZXRlBPhBHlBRHHHEDKCYMaeiB0BmBMMSiBFiBVsBRwBLiCHGXFFLKjCMnBY3BEXJR1BnBbZTXJRNdDlBIfEJIH|4F6DMAeWcKgBGcKaOUSSgBsBFiBE4BUiBGWDKEMOHSbmBdYbMVGhBG9BEHGFKAMMuCCwBZCLFCLFxBNhCCZIRMPSJ8BF0BNQLUTKRjBFlBPrBLbApBGLFHHHVLRnBbnCTjBTDYEUUgBgBgBmBaUSMaCMAMHUVsBRwBLiCZDHHMvCmBnDJTNPZPxBrBbnBLpBAbGVKR|0F8DMAKEeUoCSaMWQMOOYICuBFgBGSIyBOkBDQKEIAKTgBTUdYTIfItBGbAVGFIAaMgCCyBJEZDDtBNjCDZIfUTUHwBDsBJaNUTKRxBNlBPXFnBAVGNALFHHHVLRXRjBRtBJrBXDWIgBQWYauBgBUSMaCKAOHSfoCJgBH4BZDJHMtCMpBQjBKfDLLRvBfbZZdVtBDZGhBKR|4F8DUGOMQIgCOiBQWQMOKQCKiBHYAgBGcMoBKkBDOMEKDKbmBNOnBaTGtBIlBCXEJEDYO4CAmBbAJHCLFxBNhCCZIRGJQLUFyBDqBLgBTSVELtBHvBTXFlBCVGNAPNHVZbbPTHtBJrBTDKKqBQWaa0BkBWeEWLoBZ2BLoBHuBFIXFHHMvCiBzCEVJTHH9BtBlBpBRjBFXEjBGVIH|0F!DMAoBYgCOiBQeWKOISeFaAgBG6BUWCYDQKCUJQlBqBXQbMtBI7BEJGFIAaMgCCyBLCZDCLDlBPtCEjBKRYP8BFsBJYPgBhBFFtBJlBPhBHlBCVGNDNNDNLRVTjBR3BLjBTHGCYCKOYYciCwBMOKcDYNaDKHIRwBNsCXALFEvBKrBepCGVDLLRfVjBfJFZdLRJTFVAbIfGJ|yFgEMAKEGGkBQ0BKsBUWSKOISuBHWCMC4BUWEiBAKCGGEKHUVePMFIXQdMrBI9BEJEFKAMMuCCwBJEZDDvBNhCDZIfUTUHwBDsBJaNONQXFFhBH5BVNDnBAfILDJHXrBRLjBR3BLjBRFGEiBOYYaQKGImBYSWIQCMAMHUfoCNgCDYZDJFANOtCepCGVHVNNZPdZJFfjBLRJTHhBANIfGJ|6F!DKCoBYgCOiBQQKSUOWsBHsBI4BUMCkBDIEGICKDKVgBnBmBvBSXE9BELCJGDYO4CDkBbAHHCNFvBNjCEVITGJaN8BFqBJgBVWfjBF5BVXFbAXEJENAPNNbVVjBRtBJ1BVDMEUSiBmBmBgBUUSOYGUJeZ2BNmBHuBHUXDHJMvCepCIfDLHJVTZPdZZbLRNbFlBIfEJIH|6F!DKCgBU!BOcKgBUOMSgBUHmBAgBGuBSWEYDUGISNaRWjBeRKTGtBIzBCLCHGFKAMO4CAmBbAJHCLFxBL1BCnBIRONKF8BF2BLeVEJIHEPhBHVHbNhBHbAfILDLFXrBXRTJfJNApBNPLJCEiBISkBoBOMgBUUSQiBHgBZ2BNmBLkCHCZDDLI5BIfOnBKRMnBPZ3BlBhBhBRXPnBAjBKdIH|6F!DUGOMcK!BOaMcYKOISgBHaAqBKaMUGWCYDIEGIEIDMJQlBqBXQTIfIjBEnBALCJGFIAOO4CAmBbAJFCLDlBNjCAbGTSVKFWFwBD0BNWRWfjBFjCZlBDfINALFHHHVhBhBbN#BPlBRCkBISKOgBgBuBgBMMSiBDYHSd!BHULiCFIXFHJKjCMnBc#BCNJRNPnBbjBfbnBLdDZKpBIH|kG!DKEWQcKsBISGgBUOMSgBsBFYCUEkBQUGWEWDMCGGEKDSRYnBmBZOXEJE1CGJEHIDKCYMuCAYJGZDDtBNvCEjBSVSJoCFqBLQLejBnBJjCZnBAXEJETJRlBVTbNVHrBJdNHHHCAaWqBgBgBmBaUSMaCMDWnB6CNuChBDExBKpBKfY1BEXFJTVLFlBdVTFJJHLPNbHvBKdMP|8F8DMAYQaMmCSgBUOMSgBUDyBCmBMaMiBGWDKEGGEKHSbmBdYbM3BKzBCTGFWO4CAmBbAJHCLFxBL1BAbMbGJSJUF!BDgBJYPYbAHhBHjCZlBDpBGLFHHLdJHFJRLbN1BNtBVAWEUOamBmB0BmBOYEWJehBmCNgCDYZDJFCZMhCOnBSjBGTAPRXZPxBrBbnBLdDZGhBKR|iG6DKCYQaM0BMiBQcYSgBgBFiBEoBKIGcKwBCKEGGEKDKVgBTUnBaTGjBG#BCLCHGFKAWMsCAmBbAJHCLFxBLjCANMbONUH!BDsBJeVSVFHpBLbNVHXFbAhBGLDJHHTRZXRbN1BNjBTHCDKGgBUgBoBkBYQUSQiBDYhBmCNoBJ4BFIXFHHMvCOnBY1BCLHVNP1BnBZbVhBHTFlBIfEJIH|gG6DMAKEOMiBQgBGmBOkBcKOISGCyBDgBGiBQeKwBCKQLcTUFIdYbM3BK1BALCHGFKAYMuCAaFIbAFJCNFvBL3BANEXKRGHcL!BDsBJYPYbHFpBL3BXnBDhBGLDPNLdNPRLbN9BRTJHHJADMGgBOYYagC0BOYCKDYhBmCNoBFiBJeXFHHMvCKdc9BCVJT7BtBZbRXNdFVAPGhBKR|kG4DUGeUcKqBKgBSgBgBISIEWFkBCqCcWEaAKCGGEKAMLQXclBcTIhBGrCETGDMCkBKiCAaHGbAFlCFLHtBCZITMNSJ!BDsBHiBTYbzBPlBRVHnBAVEVDHHRlBdZRJ9BRjBTHCDMEUGUKQmBmByBoBMaCKDYlBuCHULkCHGXFFJKjCQxBWrBGVDLLR#B1BZdPZLpBAPEXOZ|iG4DMAKEOMiBQqBKiBQWQMOOYIGiBFqBIcKIGmBMiBAKEEIEKNaZadYTIfIhDGFIDYKiCCyBLCZDCLDlBNvCGhBSVKFWFqCDeJeXKPAHhBHbNxBRxBCLELDPNLdTVZPnCVjBTDWEWOYeiB4BuBOYEWHUhBmCJeLiCXALFANMhCQxBWrBEXJT5BvBZbRXNdFVClBOb|oG2DUGOMiBQyBOSIWQSUKQCKICwBDWEgCaWEYAKEMOHSRYTUXQbMtBI#BCLCHGFKAMM6CAaHGbADvBNvCCXITONSJKDgCAgBHaNGJOLIPrBLjBRVHXFlBCLELDRLFVLRVTlBRzBPhBTHQEWMaQWUUyBmBOYGUFWhBmCLcLkCHGXFFJKlCYhCKRKdDNJRPNLFvBrBXfNbHhBAPIfEJIH|kG2DMAKEOMYOoBKsBUQKSUOaGGWFuBEsCcUEMDKCKEGGCKDMRWTUfWbMhBGrCCLEFIDYMuCAmBbAJFCNFvBLlCIfMPQJWF0BAqBJSJiBfJHNAVHjBRfLXDvBGLDNPDNPZdX9BTxBZDYEWSgBgBgBsBiBWqBAMHUhBmCNoBFuBFKXDJHMvCKdgBnCANJTtBjBhBhBRXRjBFlBEVOb|qG0DUGUSIE8BSqBWeiBISGCkBDgBGsCcsBCIGEICKPaZafWTIrBIrCCJGFIAaMuCAaFIbAFJCNFvBLlCKdMPcLYCkBDqBJSJiBfpBN3BXXFnBALENAJFHJLdbbZPzBPrBXFEDYOmBMMKQiBeeWOYGUFWlBuCJeJ4BHIVFHJKjCQxBWrBGVLdfXjBfFJJHLPPbJfAbIfEJIH|oG0DMAmBacMUEcKQKWQSWGSIGWFiBEUEgCakBCUGGUFIRYpBkBbMLC5BIpBATGFKAMM6CAaFIbADJF9BLjCKdMPSJKDYCkBDsBJYPaZfJhCbXFbAjBEJFHJLdZbbPzBPbNPNHGDKCYMaWeaYYQYaKcFWLcHIVsBLoBHuBFIXFHHMvCOnBMbGHKdFXNPfVhBhBXfNbHVAbEVOb|qG0DUGUSIE8BSaMWQSUOaGCkBDsBIiBQeKsBCIGEICKFKRWTUfWdKhBGrCCJGFIAaMuCAaFIbAFJCNFvBL3BCZITMPQJsCDgBHiBTUTEJ1BNlBRVHnBAXELDJFHJLdbbjBRXFdLhBVFIAaKcWeoBkBQKSUGIIeJeXqBLcP!BDYJCXDDNI5BMnBc#BGVDLLRRLdZhBhBLPRlBHhBCNIfEJIH|qG0DKCWSQISIWEcKoBYSUMaICKDwBCsCcUEkBCKQAKPYZafWdKhBGrCCJGDYM6CAYHIbAFlCL3BCZIRMPSJ!BDsBHiBTSVCHrBLjBRVHXFtBGNDJFHJLdTVhBTzBPrBXFGAYCMMakBoByBoBSgBAahBmCLcNuChBDExBKpBGVQlBOZEXPZXRvBrBbnBNpBClBMbIH|kG2DMAKEUSIE8BSiBQWQWeCKGEwBDgBGsBUUGsBCOMCMTgBJGLOfWTI1BK#BCLEFIAaMuCDkBbAHHCLFxBLjCEXEJSVUH0BAsBHqBXSVHFpBLlBRVHlBDhBGLDJHPlBNPzBbXFdLRLRHDWEWOYQWmC6BKQGUDYHSXqBLcLqBHsBZDHJMtCGVkBxCFVHJNNLFvBrBdlBJTHhBAbGVKR|kG2DMAWSiBQoBKkBQiBeKQCKIEyBDWESGIGwBQsBCIGEIAMPYTUdYbM3BK1BALCHGFKAYMuCAaFIbAFJCNDXN7CEXKRGHcL!BDsBJYPYbzBPlBRLDXFbAVEVDHHLfLPXRdNpBLrBXHCCmBSgBeiByBmBKQKcAOLcLQZgCLiCHEZDDLKjCGVgBnCGVDLLRzBnBVVblBLfFjBIfKR|mG2DKCmBamCUoBYSUKQCKMCiBFqBIkBQUGUEaAQKEIHURWJGFIJEHIPKdMrBIpCEHIDYKiCCwBJGZDDtBNvCCZIRMPIFWF!BDgBHaNGJIFQXZDrCdNDnBAfEJFHJLdTVZPvCZXRHIAMEWMaWccYQKaYMaCMLoBTiBRwBLiCHCZDDNI5BMnBgBnCCNPZXRvBrBTXJRNdDlBIfEJIH|gG4DMAKEOMiBQqBKiBQWQSWIQIGWFuBEqCcuBCMOCKVgBZaXQTIfIjBE1BAHGHIDKMuCCwBLEZDCLDlBNvCCZIRONSJ!BDsBJgBTSVAHhBH3BXXFnBAVGLDPNHVLRVTbNrBLzBbDkBMaKQSUgC0BOYEWFUlBwCNgCDYZDJFCZMhCOnBSjBGTAPFJTVLFPLHJJFrBxBFJPnBDZEVOb|gG4DMAwBe8BQaMiBeKQCKIEWFaAWEgCYWEkBCKQAMLQlBoBXQfKhBGpCEHGFKOkDDkBbAHHCNFvBL3BCZGTMPQLoCFgBHqBXSVFHXDtCdXDvBGLDJHJRDNZbtBVhBHlBRHHJADMCWWqBgBgBmBaSUISEWNmBLQDKHILcFWFIFuBFKZDHHMvCYhCKRGVANLRtBhBhBhBRXRlBFVAbGVKR|gG4DUGOMaM8BQSIGGKEaYMaICKDyBCUEkBQUGWEWDSIEKAMFIXejBebM3BKzBCTGFWO4CAmBbAJHCLFxBL1BAbMbGJSJyCHgBJQJcZEJDFhBHvBTfJbAhBGLDPNLdNPrBXrBLrBVHADYCKMaQWUUmBaUSMaCKFed!BNoBJ4BFIXFHHMvCOnBY1BCLHVNPZPdZZbbzBFlBEVOb|kG4DKCWSQI!BQiBQcYSiBUFkBAoBKaMUGyBCIEGICKDKRYZafWdKXEzCGHIDKOmDAaHGbADtBNvCEjBKRYP!BDsBJaNgBhBrBLvBThBHbAVGNARLDLNbXTjBRhBHfLXRHUEUSiBSUiBeYOSWKcLoBPaV4BLiCHEXDFLKjCGVgBnCEXDLHJzBpBnBnBbzBDnBEVELON|8F6DMAKEOMiBQgBGmBOGGKEaYOaGCiBFYCeIaMUGWEYDKCIGGSJSRWVUXQlBOXEpCELEHUMsCCyBJEZDDvBNvCCXITGJaNoCFWFqBXYdjBFvBTfJnBAVGNAPNHVZdtBVzBPbNHHFKAMEWISWciBeYOUUMaFiBLcLQDKNaJgBFuBFKXDJHMvCU5BOZGVHVTVhBVbZNPZpBHVDZEVOb|!F6DUGOMaMqBIcKmBaSWGSgBFYAqBKaMUGWEWDMCGGEKAITiBTUJEVSTIfI1CGJEHUMuCCwBLEZDCLDlBNvCCZIRGJQLUFqCFUHgBTSVCJrBJvBTXFnBAVGLDPNLddZbN1BNjBTJADKCMEUISYcaYmBaMOMaFiBhBoCLoBHuBFIXFHHKlCMnBc#BCLHVVTLFNNRLbbbnBHTFlBEVOb|!F6DKCYQaM0BMiBQQKSUOaUFyBCiCYWEiBAIEGICKDKLQRWjBedMVEjBGnBAVEHIDKOmDAaHGbADtBNvCAPIfONQJ0CHeJYRYbHFNAfJvBTXFlBCVGLDJHRjBVVjBR1BNjBTHCDMCWSiBSUWQGIYOUSKQGUDYNaDKLQRwBLiCHEXDFLKjCqBxDJTHHvBhBTVJFNPPZNbDvBKdIH|4F8DMAKEeUoCSaMiBeOYICwBDWE4BUgBGYDQKEIDMJQXeVSRKTIfIjBEnBALCJGFIAOO4CAmBbAJFCLDlBNjCAbGTSVKFWFwBDqBLgBTSVCJXDpBNbNXFbApBGLFHHLdJHFJRLbN1BNrBXDWIgBQWYauBgBMMMOIeFWjBwCJgBH4BZDJHMtCQxBGJCLMbCVLRNNLFlBdlBpBVtBDLClBOb|4F8DMAKEOMaMgBGwBQGGKEaYKQCKsBFWCgBIaMUGKCkBDQKEIAKDKHGFKfiBXQlBO5BInBAJGHUMsCCyBJEZDDtBNvCEjBKRQLsBHaA0BNeXMNELXDjCZXFbApBGLFHHNbbbbNnCTZRFIAMIgBQWYakBcKEMMMOKcHgBd!BHUNsCJCZDIlCMnBY3BGVANLRNNLFXRbZZdLRJTFVAbGVKR|4F8DMAKEOMaMqBImBOGGKEaYOYICiBFiBEiCYWEWDMCMOAMPYRWdYjBQtBIzBCTGHIAMMuCCwBLEZDCLDlBNvCCZIRMPKFUFyBD0BNQLejBjBF3BXXFbApBGLFHHNbbbbN1BNtBVFWCKMaQWUU0BkBWeEWLoBHIDKVsBNgCDYZDJFCZMhCiBzCCVJRPNLFXRbZZdLRNnBAbGVKR|6F8DMAKEOMaMgBGmBMYOWSKOISKCKFmBAWEsCakBDIEGIEILcRWjBelBQhBGpCEHGFKAMO4CAmBbAJFCNFvBL3BAbGTMPQLWFwBDsBJYPYbCJjBF3BXXFbAfILDRLLdNPPLlBRtBJrBVDMCYSgBYcIEUSYOSUMaAOJeZ0BNoBJ2BFKXFHHKjCIfc#BGVDLLRPNZPjBfhBtBLdDZKpBGJ|6F8DMAKEOMaMqBImBOqBiBKQCKKCWFaAWEgCYyBCOKEKHURWhBgBhBS3BKzBCTGFKAMO4CAmBbAJFCNFvBL3BAbGTMPQLWFmBAiBFUHSJUTGHEPhBHvBTfJbAfILDJFTjBTVRLdLrBJlBRHHFKAMCMMaWciBeeUSWEIEWAMLcd!BNgCDYZDJFANOtCmB7CANRXnBbVTfjBFLHHNnBAbGVKR|6F8DMASIOMcK0BMaMWQSWIQKEWFYAWEiCYWEWDKEMOAMVgBZaXQdKtBI#BCHGHUMuCCwBZCLFCLDlBNvCCZEJSVKFUF!BDgBJgBTSVCJXDjCZhBH5BILFHHLdbbbN1BNlBRHHFIAOEUISYcaYmBaMOMaCMFUnB6CNuChBDExBKpBITCNc9BAPJRXTRJbbJFdlBNbHjBGhBKR|gG6DUGOMaMqBIcKgBUYcIQICWFkBC0CeuBCMODSbmBVSZQTGtBI#BCJEHIDKMuCCwBJGZDDtBNvCCZIRMPSJmBAwBFeJGHKFUTKRrBJlBRfJnBAVGNAPNTjBVTjBRjBHTHjBTDYEUOaYa0BmBSUISEWNmBLQDKHILcFWFIJ4BZDHHMvCGVc9BGVDNJRfXxBrBRXRjBFlBEVOb|!F6DMAKEeUcKqBKaMcWamBKFmBAgBG2BWWEkBCIGEIAMVgBhBgBZOJE3BKzBAVGFKAYMuCDkBbAHHCNFvBL3BCZGTMPQL!BDiBFUHQJWTKPDFpBLlBRVHlBDtBGJHVrBPNjBT1BNrBVDMGgBOYeiBQKMMKEMMSWGSAOJePYDKHILcFWFIFuBFKZDHHMvCKdc9BCVDLNPfXpBlBXfJRJfAbGVKR|mG4DKCYQiBQgBGcKmBaMOMauBDqBIkBQUGUEYDQKEIAOVeJGLOfWTIrBIrCCJGDYM6CAYHIbAFlCL3BCZIRMPSJ!BDsBHiBTYbzBPJHxBRnBAVEVDdzBXRlBPhBHlBRHHHEDKGgBOYSUmC6BMaCMAMHUhBmCHULiCHGXFFLKjCU5BWrBCNDLLRzBnBrBxBFJJTHhBAPIfEJIH|kG4DMAwBe8BQaMcYKOISKEiBFqBIgCasBCOMCMTgBTUfWbMhBGrCCLEFIDYMuCAmBbAJFCLFxBLjCEXEJSVKFqDJqBXSVFHpBLlBRVHlBDhBGLDJHJRDNhBhBbNlCVJHRHDKCYWqBgBgBsBgBWqBAMHUhBmCNoBH4BZDJHMtCGVkBxCANJTzBnBbbVfNdFVAbGVKR|qG2DKCOMYOmCUYOiBeMcsBDsBIiBQeKsBCIGEIAMPaZafWnBMlBEzBALCJGFIAOM6CAaHGbADtBLlCAjBOZQLKD2CFeJYRYb1BNJHLDbNXFbAhBGRLDLNbVVjBRrBLrBXFEDYKcWeoBkBQKSUKQEWFWlBuCJeJ4BHEXDFLI5BEJEXkBxCCTFLNPJFdZnBnBbzBDnBEVITIH|oG2DMAeWaMqBKiBQiBeMaIGiBFsBI!BaWEKDMCQKCKDKLQfiBXQTIrBKlBClBDLCLQMoDAYJGZDDtBLjCAbGVMPQLKDgCAiBFqBXSVFHNAVHjBRfLLDnBAXELDNPLdTVbPzBPrBXHCDYCKMaKQSU4BuBOYGUAOHSXqBTuBLkCHGXFFJKlCKdkBvCDNPZfVtBvBbzBDvBGVKR|mG2DMAKEOMiBQ6BSmBaSUOaiBFWCoBMsBU2BGGGEKHSRYhBebOfIvBElBDVGFKAMM6CAaFIbAFJCNFvBJtBAbKdMNUHqCDiBHgBTSVAHpBL3BZxBDXEVHPlBbbjBRXFdLjBTDWEWISQWgBgBQKaYOYCMDYlBuCNoBH4BZDJHMtCGVgBnCGVJTNNRLHJJFhBhBVfNdFVAbGVKR|sG0DUGcW8BSaMcWMOOYIGKDwBC0CgBuBEIGEIDMPYZaXQdMrBIZClBDVGFIAOM6CAYFKbAFJCLFxBJrBCnBIRMPIFWFgCAgBHiBTSVCHhBHtBVVHXFbAVENDJFHJLdTVrBXXFdLfVHUEWQiBmBoBIEoBkBISEWFWlBuCP!BDYHCZDDNI5BMnBQlBOZGVDLLRNNZRrBvBXrBHVAbKdKR|qG0DMAKEUSIESIeIsBUWQWeCKIGKDwBC0CgBuBEIGEIDURWbaPKdMrBIlBCZDVGHUM6CDkBbAHHCLDlBL3BAbEXEJGJaN!BDsBHiBTUTEJPAnBNJHLDbNXFbAfERLPlBNPhBTTJXFtBVHHJCAYEWOYeiByBoBOYEWFWlBuCJeJ4BHGXFFLKjCGVoB5CLdXRvBrBXfNbHhBAPEVOb|oG0DMAKEOMYOeIuBSkBcYoBKDyBCyCgBwBEMOCKVgBhBeRKTItBIlBCZDVEHUM6CAmBbAJHCLDlBL3BAnBITUTWF0BAsBHaNcZCHrBL1BZjBFlBETDLRLdHJXRjBRhBJbNPNHCDYEUISKQSU4BuBOYGUAOHSTiBDKHIRwBJ4BFIXFHHKlCQxBazBCVDLNPlBdlBpBVhBHTFlBEVOb|mG2DIFKCWSQIcMUEkBQWQYcISIEkBDgBGUGIGKCaMWEaAQKCSFKTUFIdYlBQrBIhCALCHIDYKiCCyBLCZDCLDlBNvCEXITONSH0BA4BJSJUTIFGJnBNtBVVHZDjBEVDNPLdTVjBT7BTXRJDFWEUMcKOIGEIiBeQKSUISEWJeTgBTuBNuChBDG7BIhBMbCLWrBGVJTNPJFpBlBZdPZJTFjBGhBIT|mG2DIFKCWSYOyBOQImBaMOMaKEwBDoBMiBQUGYCKDSIEKHSRYhBebOfIvBEpBALCHGDYM6CAaJEZDDvBNtCGjBUTSJKDgCAgBHSJWREJIHPJVFhCbND9BELDHHHVPZPNZPpBN7BdDkBGSUgBgBgBQKaYOYEWHUhBmCHUNuCXDLFANMjCYhCObEVJTjBfJFnBpBThBJTFjBEXMb|mG0DMAKEUSaMyBOoBYSUUgBUFkBCoBMkBQgBGUAKEGGEKDKRWTUfWbMrBIrCEFIDYKiCCyBLCZDCLDlBNvCAPGTSVKFWFyBAsBJgBTSVHFVFnBPbNXFbAjBERLJfTVhBTTJXFzBbHEDKCYQiBeiBUSKEaYMaCMAMHUhBmCHULiCHGXFFLKjCGVkBvCCNDLLRXRvBrBbnBNpBAjBKdGJ|mG0DMAWSQIcMUEsBUcYSiBGCkBDiBEsCcsBCIGEICKPaZafWTIVEvBGnBALCJGFIAaMuCAaFIbAFJCNDXNvCAPEVKRYPqCFgBHiBTUTEJPAnBNlBRXFXDvBGPNDLNbdZTJzBPbNPNFIDYKcKQYc!B0BMaCMLoBTiBRwBLiCJCXDDNI5BMnBc#BGVJTVTJFHJRLlBpBXrBHhBGhBOb|gG2DMAKEOMYOkCUgBUYaISIGwBDgBGkBQUGUEYDKCMOAOVebaPKdMfIpCELCJGFIAOO4CDkBbAHHCLFxBL3BAbMbOLUHyBDsBHaNiBffJjCZXFbAVEVDLRHVTVhBT9BThBTFCDWEWOYeiBeWaYOYCMFeZ0BRwBLiCZDHJMtCGVgBnCCNDLLRNNZRhBfTXJRNdFjBEVOb|gG2DMAWSiBQqBKiBQWQMOKQCKICwBDWEiCYUEYDKCIGEIDUXebYRKlBOvBGxBCJGHUMsCCyBLCZDCLDlBNjCAbKdMNKFWFwBDsBJgBTSVAHXDVHlBRVHzBAXELDJHLdLRXRbNXFdLbNHHJCCkBQiBmBoBmBaMMOYCMDYHSTiBRwBLiCHGXFFLKjCU5BUtBCNPZtBhBhBhBVfJTHhBAPEVOb|8F4DMAKEOMiBQqBKiBQcWYkByBDgBGuBSgBGYDKCMOAMRWFKNOtBgB#BOzBCTGFKAMMuCCwBNCXDCNDlBNhCAbKdONQJqCFeJaNONKPAHrBJbNrBLbAhBGLDNPHVLPPNtBVhBHlBRHHJAAWEWSgBgBgB0BmBOYEWJeVsBRwBH4BFKZDHHMvCU5BKRIfDLLRtBhBhBhBRXRlBFVEjBGVGJ|!F4DUGOMiBQgBGcKmBaSWGSwBFsBIQIoBMsBCKEGGEKDKHGFKlBoBhBUTGtBIzBCLCHGDYO4CDkBbAHJCLDZP5CEXIRGJQLiBFaA2BLYPYbAHXDpBNbNNDnBAhBGLDNPLddZlBPrBLjBRHACkBMaYcaYKEcWMOKcAKLoBLQV4BLkCHGXFFJKlCMnBY1BEXJT1BnBhBhBVfJTHhBAPIfEJIH|6F6DMAYQiBQgBGcKaOUSKOIS6BDgBGuBSgBGYDQKCKHUXebYRKTIrBInCGHIDYK0BEkBAYFKbAFJCLDZP5CEXITWRiBFaA!BPWRSVAHrBJvBTXFbAfILDLFJRDNhBhBbNrBJ1BXDKCYMaWccYgBUMMOYGUFWZ0BLcJgBH4BZDJHMtCMpBY1BCNDLLRnBbVTlBpBFJNdFVClBOb|2F8DMAKEeU0BMuBSiBeOYICiBFWCgBIkBOgBGYDKCIGEIAOFIXepBkBTIhCMxBCJGFIAOMsCCyBLCZDCLDlBNjCDZKdUTgBHwBDqBLeXQXnBJlCXxBCVGLFHHXrBXRLDJHrBJnBPRLFEAaCKOYeiBOMgBUUSMaCKDYfoCHUNsCXALFEvBKrBKdY1BCNDLLRNNLFlBdlBpBJTHHJfAbGVKR|4F8DUGGGkBQSGiBGiBQQKYaISeFaAgBGuBSWEsBCGIEIDMJQlBqBXQTIfInCGLCJGFIAOO4CAmBbAJFCLDlBPtCCZITMNSJyBD2BLYPgBhBhBH5BVXFnBAVGNALFRjBTVtBVtBJrBTDKCYMaYaiBeKEcWSiBFiBLcHIV4BLiCFIXFHJMtCiBzCEXPZjCxBjBrBPnBAjBGVKR|0F!DMAKEWQcK!BOYOcYMaeFmBAIEWEaMUGYCWDKEMOFULQfiBPMjBQ3BKxBCPMAaMgCCYAYJGZDDtBP5CEXEJMPSJUFaAiBFoBNOLSVGJDHZD5BVhBHPArBILDJHRjBVTlBR#BPTJHHHGAOEWIQYcUS0BkBQYEUAOHSfoCP4CZDJFCZMhCiBzCCLHVNNvBhBVTNNRZRjBDZANGVKR|2F!DMAoBYgCOiBQQKYaISeFaA0BMaMWEsBCGIEIDMTgBTUfWlBOXE9BELCJGFIAOO4CAmBbAJFCLDlBNjCAXIfeVoCFgBJaNejBhBHjCZlBDrBILFHHNbbbbN#BPlBRDKCYMaYacYsBgBOYGUFWZ0BDMJQJgBH4BZDJHMtCQxBUtBCNDLLRjCxBFJPNRXNdHhBGhBKR|4F!DUGqBWqBIUGaMWQMOOYeFaAgBGuBSgBGYDQKEIDMJQXeVSRKbMrBIzBCVGFIAOMsCCyBLCZDCLDlBNjCAbEVSVSJoCFgBJgBTYdhBH5BVhBHPArBITJHVLRdXdLtBJdLHHLFFICYMaeiB0BmBUSMaCKLqBZ0BHUNsCXALFEvBKrBKdY1BCZLRvBfPNlBpBLRJTFVAbGVKR|4F!DMAYQaMqBIUGaMWQSWIQgBFYAgBGuBSiBGWDKEGGEKLcXcVSZQTGtBIzBCTGFKAMMuCCwBZCLFCLDlBNjCClBIRONKFUFyBDqBLYPUTKRjBFjCZlBDXEJENALFHHHVhBhBbNtBJTHjBTDYEUKQQWiBegBUOMOYEWFUZ2BRwBLiCZDHHMvCGVc#BEfFJVT1BnBjBrBRlBDZGhBKR|iG!DKEGGkBQgBGwBQkBaUgBGCwBFWEsCakBDWQAMJSRWJGFIdWdMrBIzBCTGHIDWMiCCwBJGZADvBNtCAPIfONQJ0CHeJeXQXxBNbNfJnBAVGXDTjBbbbN#BPjBRFGEiBOYYacYYOOMSgBCMAMHUZ0BLcNuChBDIlCMpBY1BIfRX7BtBfjBPZLdAbEXQX|8F8DUGWQcKsBIiBQWQMOEKGGCKuBHsBIsBSiBGWDKEGGEKLcTUFIdYbMVGtBGzBCHGFKAMO4CAmBbAJHCLFxBL1BAbGVMPaN!BDqBLQJcZEPrBJdLJHhBHbAXEJELDPNTjBNNLFHHdLtBJrBTDKGgBUgBoBkBgBUSUMaFiBhBoCLoBHuBFIXFHHKlCMnBc#BCLNb9BtBZbRXNbFlBKpBIH|6F8DMAKEMMcMgBGmBMYOWSKOISKCKFmBAWEsCakBDIEGIEIAMbmBjBeRK1BMpCEHGFKAMO4CAmBbAJFCNFvBL3BAbGTMPQLWFwBDsBJYPYbCJjBF3BXXFbApBGRLLdNPPLlBRtBJrBVDMCYSgBYacYYOSUMaAOJeZ0BNoBJ2BFKXFHHKjCIfc#BGVDLLRPNZPVTlBpBLRLdDZKpBGJ|6F8DMAKEWQSIqBImBOqBiBKQCKKCWFaAWEgCYyBCOKEKDKPYZcJEHIZOVGrBIzBCTGFKAMO4CAmBbAJFCNFvBL3BAbGTMPQLWFmBA2BLYPONGHEPhBHjCZlBDfILDRLLdTVRLdLrBJlBRHHFKCYQiBSUiBeeUSWEIEWAMLcd!BNgCDYZDJFANOtCmB7CANRXnBbVTfjBFLHHNnBAbOnB|!F6DUGOMQI0BMcKgBUYaISICUFaAWEiCYUEYDKCIGEIDUHGFKfiBXQlBOXEpCELEHUOkDAaJEZDDtBNvCEjBSVSJoCFqBLeXMNELXDjCZXFnBAVGLDLFXrBNNLFHHdLhBHdLJHRHDKCYQiBIGKOcYQKaYMOGUFiBZ0BPmBLiCFIXFHJMtCOnBY1BCNDLLRnBbVTlBpBFJNdFjBEVOb|8F6DMAKEOMiBQ0BMaMWQSWIQGEiBFiBEiCYWEiBAMOCKJSdkBJEVSTIfIXE#BCJEHIDKMuCCwBJGZDDtBNvCEjBSVSJoCFiBHQJWRMPCJhBH3BXXFbAhBGLDLFRjBbbbN1BNrBXDYEUOasBsBmBaMOMaCMFUnB6CNuChBDExBKpBITCNY1BEXJR1BnBhBhBdxBFXAbGVKR|iG4DKCYQiBQgBGcKmBaSWGSUDyBCsCaWEWDKEGGEKDKVgBTUnBapBKrCELCHGFKAMO4CDkBbAHJCLDZNvCAZMbaPUF!BDgBJYPYbHFpBLvBTXFbAhBGLDJHLdZbbPTHjBHrBVHACkBMaeiB6BsBWqBHgBnB6CLkCHGXFFJKlCU5BKRMnBDNLP1BnBvB5BJTHhBAPIfEJIH|gG4DMAeWSI8BQaMcYSgBICKDyBCeIaMUGWEWDSIEKAMFIXejBebMVG7BGbATGFWO4CAmBbAJHCLFxBL1BAbMbGJSJyCHWFaNiBfFHhBHvBTfJbAhBGLDJHRjBNPzBbrBLjBRHADYCKMaeiBgC0BMaCKFed!BNoBJ4BFIXFHHMvCOnBY1BCLHVNPnBbnBnBbzBDvBGVKR|!F4DMAKEOMiBQoBKsBUgBgBISGGWFaAWEgCYWEkBCMOAMPYTWJEVSbMVG7BGbALCHGHUO4CAmBbAJFCNFvBL3BAbGTMPQLoCFsBJQJWTKPDFXFhCZXFjBAjBENPLddZjBRhBH1BZDMCYMaWcmC6BOYEWFUlBwCNgCDYZDJFANOtCmB7CANFLNNfXbZjBrBNdFVAPGhBKR|kG2DUGOMiBQyBOSIeWQWISsBDsBI2BWWEYDQKEIAIFKVejBelBQhBG#BCLCJGHUO4CAmBbAJFCNFvBLlCANMbWRqCFqBJKFWRSVHFpBLlBRVHnBAhBGRLLdNPdXzBP7BZDYOmBWcmC6BKQGUAMHUZ0BPmBLiCHIVFHJKjCU7BOZIfHVVTRLpBlBXfNbHhBCZKdIH|mG2DKCOMYOyBOsBUiBeMciBFYCoBKaMUGWEYDQKCSPaZafWnBMvBGnBALCJGDgBMuCDkBbAHHCNFvBL3BAPIfMPQJqCFgBHiBTUTEJdHtCdnBAXETDJHDLNbVVjBRrBLrBXHCCkBMckBoBsBgBSWIQCMHgBTiBV4BLiCHEXDFLKjCGVgBnCEXDLTXnBblBpBXrBHVCZIfEJIH|mG2DKCWSQIyBOsBUiBeMciBFYCoBKaMUGWEYDQKCSFKdkBVSRKnBMvBGnBALCJGDgBMuCDkBbAHHCNFvBL3BAPIfMPQJqCFgBHiBTUTEJdHtCdnBAXETDJHDLNbVVjBRrBLrBXHCCkBMckBoBsBgBSWIQCMHgBTiBV4BLiCHEXDFLKjCGVgBnCEXDLTXnBblBpBXrBHVCZIfEJIH|mG2DKCWSQIyBOsBUiBeMciBFYCoBKaMUGWEYDQKCSFKdkBVSRKnBMvBGnBALCJGDgBMuCDkBbAHHCNFvBL3BAPIfMPQJqCFgBHiBTUTEJdHhCbNDnBAXETDJHDLNbVVjBRrBLrBXHCCkBMckBoBsBgBSWIQCMHgBTiBV4BLiCHEXDFLKjCGVgBnCEXDLTXnBblBpBXrBHVCZIfEJIH|mG2DKCWSQIyBOsBUiBeMciBFYCgBGiBQUGWEYDQKCSFKdkBVSRKnBMvBGnBALCJGDgBMuCDkBbAHHCNFvBL3BAPIfMPQJqCFgBHiBTUTEJdHhCbNDnBAXETDJHDLNbVVjBRrBLrBXHCCkBMckBoBsBgBSWIQCMHgBTiBV4BLiCHEXDFLKjCGVgBnCEXDLTXZPPNlBpBXrBHVAbOlBIH|mG2DKCWSQIyBOsBUiBeMciBFYCgBGiBQUGWEYDQKCSFKdkBVSRKnBMvBGnBALCJGDgBMuCDkBbAHHCNFvBL3BAPIfMPQJqCFgBHiBTUTEJdHhCbNDnBAXETDJHHVPZXRbNrBLrBXHCCkBMckBoBsBgBSWKcHgBTiBV4BLiCHEXDFLKjCGVgBnCEXDLTXZPPNlBpBbzBDNClBMbIH|!F4DMAKEWQaMgBGcKgBUOMSgBIGWFYAgBGkBQUGgBGKDMCIEGICKJSTUFIVSZQTGtBI#BCJEHIDKMuCCwBJGZDDtBNvCCZIRMPSJ!BDiBFUHGHKFUTGHCJhBHVHbNfJnBAXEJALFJRDNRXpBZrBLdLXRFIAaKcQWaamBaSUMaCMFUnB6CNuChBDExBKpBITCNc9BAPJR7BvBZbRXJTJfAPGhBKR|!F4DMASIGIiBQgBGsBUQKYcISIEWFaAUEsCcsBCOMCKJSlBqBXQTIfIvBEnBALEHUMsCCyBJEZDDvBNvCCXITONSJ!BDqBJiBTSVAHhBH3BXXFnBAVGLDPNDNPZVTlBRhBHzBbFWEWISWcwBqBWQOYGUFWZ0BPmBNuChBDIlCQxBc#BANJTVTLFjBfjBrBJTJfAPGhBKR|gG4DMAKEOMiBQqBKiBQiBeOaIEWFuBEsCcsBCIGEIAIFKPYTUfWTIfIjBEzBAJGHUMsCCyBLCZDCNDlBNvCANGVMPaN!BD0BNQLUTEJDFpBLdLJHhBHnBAVGLDJHPlBVVtBVzBPfRFWIeKQYcMMmBaYcIeFWhBmCHUNuCXDLFEvBKrBOnBY1BANFLNPfVpBnBVfNbFXEjBGVGJ|gG4DMAKEOMiBQyBOaMiBeKQCKICwBDWE2BWsBIKDKCOMDUFIlBqBXQTIfIvBEnBALEHUOkDAaJEZDDtBNvCCZITMNSJ!BDiBFUHeXMNCJhBH3BXXFnBAjBEJHLdLRXRjBRhBH1BXDKCYMaQWaamBaMMOYEWJehBmCJgBH4BZDJHMtCQxBSjBGVANRXtBhBbbVfNdFVEjBGVGJ|gG4DMAKEOMiBQyBOaMiBeKQCKICwBDWE2BWgBGkBCKQAKJQTWhBelBQhBG#BCLCJGHUO4CAmBbAJFCLDlBNvCAPGTMPQLoCFsBJQJWTKPDFpBLdLJHrBJ7BGJHPlBdZjBRhBH1BXDKCYMaQWaamBaMMOYEWJehBmCJgBH4BZDJHMtCQxBSjBGVANRXtBhBbbVfNdFVEjBGVGJ|!F4DMAKEOMiBQqBKiBQWQSUISIGUFaAWEiCYUEkBCIGEIAKTgBJGLOfWTIfIjBEzBAJGHUMsCCyBLCZDCLDlBNvCAPGTSVSJ!BDsBJgBTSVAHhBH3BXXFjBAjBEPNHVLRVTbN9BRjBTDWCMQiBeiBsBiBYaIeFWhBmCHUNsCXALFEvBKrBmB7CANLRNNZRhBfdlBNdFVAPGhBKR|gG4DMAKEOMiBQyBOaMiBeKQCKICwBDWEUGiBQgBGkBCKQAKJQTWhBevBSvBGnBALCJGHUO4CAmBbAJFCLDlBNvCAPGTMPQLoCFsBJQJWTKPDFpBLdLJHVHXDvBGVHPlBdZbNpBL1BXDKCYMaQWaamBaMMOYEWJehBmCJgBH4BZDJHMtCQxBSjBGVANRXtBhBbbVfNdFVAPGhBKR|gG4DMAKEOMiBQyBOaMiBeKQCKICwBDWEUGiBQgBGkBCKQAKJQTWhBevBSvBGnBALCJGHUO4CAmBbAJFCLDlBNvCAPGTMPQLoCFsBJQJWTKPDFpBLlBRVHXDvBGVHPlBJHFJhBTzBP1BXDKCYWqBgBgBmBaMMOYEWJehBmCJgBH4BZDJHMtCQxBSjBGVANRXtBhBbbVfNdFVAPGhBKR|gG4DMAKEOMiBQqBKiBQiBeKQCKICwBDWEUGiBQgBGkBCKQAKJQTWhBevBSvBGnBALCJGHUO4CAmBbAJFCLDlBNvCAPGTMPQLoCFsBJQJWTKPDFpBLlBRVHXDvBGVHPlBJHFJhBTzBP1BXDKCYWqBgBgBmBaMMOYEWJehBmCJgBH4BZDJHMtCQxBSjBGVANRXtBhBbbVfNdFVAPGhBKR|gG4DMAKEOMiBQqBKiBQiBeKQCKICwBDWEUGiBQgBGkBCKQAKJQTWhBevBSvBGnBALCJGHUO4CAmBbAJFCLDlBNvCAPGTMPQLoCFsBJQJWTKPDFpBLlBRVHlBDhBGVHPlBNPhBTzBPdLJHRHDKCYWqBgBgBmBaMMOYEWJehBmCJgBH4BZDJHMtCQxBSjBGVANRXtBhBbbVfNdFVAPGhBKR|gG4DMAKEOMiBQqBKiBQWQMOKQCKICwBDWEUGiBQgBGkBCKQAKJQTWhBevBSvBGnBALCJGHUO4CAmBbAJFCLDlBNvCAPGTMPQLoCFsBJQJWTKPDFpBLlBRVHlBDhBGVHPlBNPhBTzBPdLJHRHDKCYQiBmBoBmBaMMOYEWJehBmCJgBH4BZDJHMtCQxBSjBGVANRXtBhBbbVfNdFVAPGhBKR|gG4DMAKEOMYO0BMiBQiBeKQCKICwBDWEiCYUEkBCKQAKJQTWhBevBSvBGnBALCJGHUO4CAmBbAJFCLDlBNvCAPGTMPQLoCFsBJQJWTKPDFpBLlBRVHlBDhBGVHPlBNPhBTzBPdLJHRHDKCYQiBmBoBmBaMMOYEWJehBmCJgBH4BZDJHMtCQxBSjBGVANRXtBhBbbVfNdFVAbGVKR|gG4DMAwBe8BQaMiBeKQCKIEWFaAWEgCYWEkBCKQAMLQlBoBXQfKhBGpCEHGFKOkDDkBbAHHCNFvBL3BCZGTMPQLoCFgBHqBXSVFHXDtCdXDvBGLDJHLdLPPNtBVhBHlBRHHJADMCWWqBgBgBmBaSUISEWNmBLQDKHILcFWFIFuBFKZDHHMvCYhCKRGVANRXRL3BxBFJJHJTHHLpBAbGVKR|gG4DMAwBe8BQaMiBeKQCKIEWFaAWEgCYWEkBCKQAMLQlBoBXQfKhBGpCEHGFKOkDDkBbAHHCNFvBL3BCZGTMPQLoCFgBHqBXSVFHXDTJNDjBRjBFPAhBGLDJHLdLPPNtBVhBHlBRHHJADYOmBKOIGEIIEMOmBaSUISEWNmBLQDKHILcFWFIFuBFKZDHHMvCYhCKRGVANRXnBbhBhBFJJHPZLpBAbGVKR|gG4DMAwBe8BQaMiBeKQCKIEWFaAWEgCYWEkBCKQAMLQlBoBXQfKhBGpCEHGFKOkDDkBbAHHCNFvBL3BCZGTMPQLoCFgBHqBXSVFHXDhCbjBFPAhBGLDJHLdLPPNtBVhBHlBRHHJADYOmBKOIGEIIEMOmBaSUISEWNmBLQDKHILcFWFIFuBFKZDHHMvCYhCKRGVANRXnBbhBhBFJJHPZLpBAPGhBKR|gG4DMAmBaKE8BQaMiBeKQCKIEWFaAWEgCYWEkBCKQAMLQlBoBXQfKhBGpCEHGFKOkDDkBbAHHCNFvBL3BCZGTMPQLoCFgBHqBXSVFHXDhCbjBFPAhBGLDJHLdLPPNtBVhBHzBXDYOmBKOIGEIIEMOmBaSUISEWNmBLQDKHILcFWFIFuBFKZDHHMvCYhCKRGVANRXnBbhBhBFJJHPZLpBAPGhBKR|gG4DMAmBaKE8BQaMiBeKQCKICwBDWEiCYUEYDWQAOJQTWhBevBSvBGnBALCJGHUO4CAmBbAJFCLDlBNvCAPGTMPQLoCFsBJQJWTGHEPNAfJlBRVHlBDhBGLDLFLdLRXRbN9BRRLRHDKCYQiBmBoBmBaMMOYEWJehBmCJgBH4BZDJHMtCQxBSjBGVANRXnBbNPJFFJVVPZLpBAPGhBKR","officialFrames":"0,0,0,0,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,108,109,110,111,112,113,114,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0"};
   /* 内置词包纯数据已拆分至 04-rotator-builtin-packs.js（拼接按文件名字典序，
    * 该分片在本分片之前定义，数组先于下方 ZU_ROTATOR_PACK_BY_ID 索引构建可用）。 */
-  /* 默认词包 = 全部 16 包（用户规格 2026-11-06）；「恢复默认词包」按钮同款。 */
+  /* 默认词包 = META 全集（规则 30 瘦身后仅 coding；原「全部 16 包」的用户规格 2026-11-06 由
+   * specs/perf-lag-reduction.md 规则 30 取代）；「恢复默认词包」「全选词包」按钮同款。 */
   /* 词包按 id 查找的唯一入口：ZU_ROTATOR_BUILTIN_PACKS 是数组，pack[id] 直索恒 undefined
    * （v268 移植版四处断链根因：词池合并、面板计数、loadRotatorConfig 过滤、预览全部落空）。 */
   var ZU_ROTATOR_PACK_BY_ID = {};
   for (var _pi = 0; _pi < ZU_ROTATOR_BUILTIN_PACKS.length; _pi++) ZU_ROTATOR_PACK_BY_ID[ZU_ROTATOR_BUILTIN_PACKS[_pi].id] = ZU_ROTATOR_BUILTIN_PACKS[_pi];
 
   var ZU_ROTATOR_PACK_META = [
-    { id: "chairman-mao", zh: "毛主席语录", en: "Chairman Mao" },
-    { id: "deepseek", zh: "DeepSeek 专属", en: "DeepSeek" },
-    { id: "reverse-proxy", zh: "反代与中转日常", en: "Reverse Proxy" },
-    { id: "coding", zh: "程序员搬砖", en: "Coding" },
-    { id: "sysadmin", zh: "运维与架构", en: "Sysadmin" },
-    { id: "western-ai", zh: "海外大模型梗", en: "Western AI" },
-    { id: "china-ai", zh: "国产大模型梗", en: "China AI" },
-    { id: "math-physics", zh: "数学与物理", en: "Math & Physics" },
-    { id: "slacking", zh: "摸鱼哲学", en: "Slacking" },
-    { id: "internet-memes", zh: "互联网热梗", en: "Internet Memes" },
-    { id: "daily", zh: "吃喝日常", en: "Daily Life" },
-    { id: "community", zh: "社区语录", en: "Community" },
-    { id: "ads", zh: "抽象小广告", en: "Parody Ads" },
-    { id: "star-ask", zh: "求 Star 互动", en: "Star Ask" },
-    { id: "star-route", zh: "指路 Star", en: "Star Route" },
-    { id: "programming-pearls", zh: "编程珠玑", en: "Programming Pearls" }
+    { id: "coding", zh: "程序员搬砖", en: "Coding" }
   ];
+  /* 默认包（规则 30）：旧偏好 enabledPacks 清洗后为空时的回退；也是无 knownPackIds 的旧配置的
+   * seen 种子（coding 早于 knownPackIds 字段就已内置，这类配置必然见过它）。 */
+  var ZU_ROTATOR_DEFAULT_PACK_ID = "coding";
 
   var ZU_APPEARANCE_THEMES = {
     /* 「无」：关流光渐变 + 关尾巴炫彩填充（用户规格）；标签回到宿主前景色、鲸鱼用 currentColor。 */
@@ -12479,32 +9865,29 @@
     }
   };
 
+  /* 场景预设只承载外观与鲸鱼尾设置。规则 30 词包瘦身后 META 仅剩 coding，各预设原有的词包组合
+   * （多为已移除词包）随之取消：预设 id、标签与排程引用（activePreset / schedule）保持不变。 */
   var ZU_ROTATOR_BUILTIN_PRESETS = {
     "default": {
       zh: "默认均衡", en: "Balanced Default",
-      enabledPacks: ["reverse-proxy", "deepseek", "western-ai", "china-ai", "coding", "sysadmin", "slacking", "internet-memes"],
       appearance: { theme: "classic" }
     },
     "deepseek-fan": {
       zh: "DeepSeek 狂热", en: "DeepSeek Enthusiast",
-      enabledPacks: ["deepseek", "china-ai", "western-ai", "math-physics"],
       whaleTail: true,
       whaleTailMotion: { enabled: true, action: "random" },
       appearance: { theme: "neon" }
     },
     "work-focus": {
       zh: "专注搬砖", en: "Work Focus",
-      enabledPacks: ["coding", "sysadmin", "math-physics"],
       appearance: { theme: "terminal" }
     },
     "late-night": {
       zh: "深夜修仙", en: "Late Night",
-      enabledPacks: ["deepseek", "slacking", "daily", "reverse-proxy"],
       appearance: { theme: "candy" }
     },
     "meme-party": {
       zh: "玩梗狂欢", en: "Meme Party",
-      enabledPacks: ["internet-memes", "slacking", "community", "ads", "reverse-proxy", "deepseek"],
       appearance: { theme: "glitch" }
     }
   };
@@ -13055,17 +10438,20 @@
         base.enabledPacks = raw.enabledPacks.filter(function (id) {
           return typeof id === "string" && Object.prototype.hasOwnProperty.call(ZU_ROTATOR_PACK_BY_ID, id);
         });
+        /* 规则 30 旧偏好兼容：引用已移除词包的 id 一律丢弃；清洗后为空（确有 id 被丢弃）则回退
+         * 默认包。用户显式清空的 []（未丢弃任何 id）保持为空——词池只剩自定义短语与兜底句。
+         * 回退只在内存，不落盘、不迁移其它字段。 */
+        if (!base.enabledPacks.length && raw.enabledPacks.length) base.enabledPacks = [ZU_ROTATOR_DEFAULT_PACK_ID];
       }
-      /* 新增词包对存量配置默认开启：无 knownPackIds 的旧配置以拆分前 14 个 legacy 包 id 作
-       * seen 种子——显式关过的旧包不会被一次性补回，只补新增 id（chairman-mao/
-       * programming-pearls）；带集合的配置只补 META 新增 id——此后用户显式关包保存回
+      /* 新增词包对存量配置默认开启（一次性补开；规则 30 瘦身后 META 仅 coding，当前无新增 id）：
+       * 无 knownPackIds 的旧配置以默认包作 seen 种子——coding 早于 knownPackIds 字段就已内置，
+       * 这类配置必然见过它，不会被补回；带集合的配置只补 META 新增 id——此后用户显式关包保存回
        * knownPackIds，永不被补回。
        * 补开发生即落盘（不能等下次设置保存：从不碰设置的存量用户会每次重载重复合并）。 */
       var metaPackIds = ZU_ROTATOR_PACK_META.map(function (m) { return m.id; });
-      var LEGACY_PACK_IDS = ["deepseek", "reverse-proxy", "coding", "sysadmin", "western-ai", "china-ai", "math-physics", "slacking", "internet-memes", "daily", "community", "ads", "star-ask", "star-route"];
       var seenPackIds = Array.isArray(raw.knownPackIds)
         ? raw.knownPackIds.filter(function (id) { return typeof id === "string"; })
-        : LEGACY_PACK_IDS.slice();
+        : [ZU_ROTATOR_DEFAULT_PACK_ID];
       var merged = false;
       metaPackIds.forEach(function (id) {
         if (seenPackIds.indexOf(id) < 0 && base.enabledPacks.indexOf(id) < 0) {
@@ -14253,15 +11639,17 @@
 
   function rotatorMasterTick() {
     if (stale()) return;
+    if (!rotatorCfg.enabled) {
+      /* 关闭态零挂载（规则 30）：不开定时器、不挂样式、不扫文档——遗留 DOM 还原已由本代启动时的
+       * zuRotatorBootSweep 一次性完成。只有本代开启过（定时器仍在）才在这里一次性停机并还原已接管
+       * 的 loading 行（设置变更尾部 / setConfig 直调本函数即立即生效，不等下一拍）。 */
+      if (rotatorTimer) zuRotatorStopRuntime();
+      return;
+    }
     try {
       ensureRotatorStyleMounted();
-      if (!rotatorCfg.enabled) {
-        /* 关闭态只做遗留 DOM 还原（设置变更尾部有直调 tick 兜底），跳过上下文收集；
-         * 无活跃 loading 行时复位计时起点，防「运行中禁用→新轮→再启用」沿用旧起点虚高 {elapsed} */
-        restoreAllChatLoadingRows();
-        try { if (!document.querySelector('[data-testid="chat-loading"]')) rotatorRuntime.turnStartedAt = 0; } catch (eReset) { }
-        return;
-      }
+      /* 惰性启动：显式开启后的首次对账同时建 65ms 定时器（规则 21 可见性门控） */
+      ensureRotatorTimer();
       var ctx = collectRotatorLiveContext();
       var effectiveActive = !!ctx.active;
       var wasActive = rotatorRuntime.active;
@@ -14313,26 +11701,43 @@
   var lastRotatorFrameAt = 0;
   function rotatorFrameStep() {
     var now = Date.now();
-    /* 性能治理（specs/perf-lag-reduction.md §7）：主开关默认关闭，关闭态 masterTick 只剩遗留 DOM 还原的
-     * 两次整文档查询——65ms 一次（~30 次/s）纯属空转，降到 1s 一次；开启/设置变更走 masterTick 直调不经此处。 */
-    if (rotatorCfg && !rotatorCfg.enabled && now - lastRotatorFrameAt < 1000) return;
     if (now - lastRotatorFrameAt < 65) return;
     lastRotatorFrameAt = now;
     rotatorMasterTick();
   }
   /* v268 移植时 rotatorFrameStep 未接线：打字机永久停在首字（症状=只显示「长」）、鲸鱼帧只能靠
-   * ~1.5s 一次的 render 重建推进（视觉=完全静止，用户误判为压缩损坏）。这里用 65ms setInterval
+   * ~1.5s 一次的 render 重建推进（视觉=完全静止，用户误判为压缩损坏）。这里用 65ms 定时器
    * 驱动——不用 rAF（被遮挡窗口 rAF 冻结是本项目实证纪律，v276）；stale 自清 +
-   * disposeOverlay→zuRotatorDisposeAll 清除，热重载旧代际定时器下个 tick 自杀。 */
+   * disposeOverlay→zuRotatorDisposeAll 清除，热重载旧代际定时器下个 tick 自杀。
+   * 规则 30（取代原关闭态 1s 节流）：定时器只在显式开启后才惰性建立——关闭（缺省）态不存在任何
+   * 轮播定时器；经 createVisibleInterval 挂可见性门控（规则 21），无该函数的切片回退原生定时器。 */
   var rotatorTimer = null;
+  function rotatorIntervalTick() {
+    if (stale()) { clearInterval(rotatorTimer); rotatorTimer = null; return; }
+    rotatorFrameStep();
+  }
   function ensureRotatorTimer() {
     if (rotatorTimer) return;
-    rotatorTimer = setInterval(function () {
-      if (stale()) { clearInterval(rotatorTimer); rotatorTimer = null; return; }
-      rotatorFrameStep();
-    }, 65);
+    rotatorTimer = typeof createVisibleInterval === "function" ? createVisibleInterval(rotatorIntervalTick, 65) : setInterval(rotatorIntervalTick, 65);
   }
-  ensureRotatorTimer();
+  /* 关闭时的统一停机：清定时器 + 立即还原已接管的 loading 行（一次性，非周期；dispose 走
+   * zuRotatorDisposeAll 的同款清理）。无活跃 loading 行时复位计时起点，防「运行中禁用→新轮→再启用」
+   * 沿用旧起点虚高 {elapsed}。 */
+  function zuRotatorStopRuntime() {
+    if (rotatorTimer) { clearInterval(rotatorTimer); rotatorTimer = null; }
+    restoreAllChatLoadingRows();
+    try { if (!document.querySelector('[data-testid="chat-loading"]')) rotatorRuntime.turnStartedAt = 0; } catch (eReset) { }
+  }
+  /* 规则 30：遗留 DOM 还原改一次性引导——本代启动时对轮播选择器做一次全文档清理（上一代未及还原
+   * 的接管痕迹），之后不再周期扫描。 */
+  function zuRotatorBootSweep() {
+    try {
+      restoreAllChatLoadingRows();
+      document.querySelectorAll(".zusage-root .zu-main").forEach(restoreBarSpeedCell);
+    } catch (e) { }
+  }
+  zuRotatorBootSweep();
+  if (rotatorCfg.enabled) rotatorMasterTick();
 
   /* ---------- 底部实时预览引擎（用户规格：预览固定到轮播设置最底部并联动全部设置）----------
    * 独立于真实运行态（rotatorRuntime 不被预览污染）：自带 65ms 定时器、打字机、换条节奏、
@@ -14347,7 +11752,7 @@
   };   /* packId 已随定点预览移除 */
   function ensureRotPreviewTimer() {
     if (rotPreview.timer) return;
-    rotPreview.timer = setInterval(rotPreviewTick, 65);
+    rotPreview.timer = typeof createVisibleInterval === "function" ? createVisibleInterval(rotPreviewTick, 65) : setInterval(rotPreviewTick, 65);
   }
   function rotPreviewCtx(now) {
     var d = new Date(now);
@@ -14549,7 +11954,7 @@
         '</div>' +
       '</div>' +
 
-      '<div class="cap">' + L("16 个内置词包与排程预设", "16 Built-in Phrase Packs & Presets") + '</div>' +
+      '<div class="cap">' + L("内置词包与排程预设", "Built-in Phrase Packs & Presets") + '</div>' +
       '<div class="zu-settings-card">' +
         '<div class="zu-rot-inline-row">' +
           '<span>' + L("场景预设", "Scene preset") + '</span>' +
@@ -14854,7 +12259,7 @@
     for (var mi = 0; mi < ZU_ROTATOR_PACK_META.length; mi++) {
       if (ZU_ROTATOR_PACK_META[mi].id === packId) { meta = ZU_ROTATOR_PACK_META[mi]; break; }
     }
-    /* 界面语言优先取对应相；该语言缺失（毛选语录仅中文）回退另一语言并提示 */
+    /* 界面语言优先取对应相；该语言缺失的包回退另一语言并提示 */
     var wantEn = state.lang === "en";
     var loc = wantEn && pack.phrases.en ? "en" : (pack.phrases.zh ? "zh" : "en");
     var locPack = pack.phrases[loc] || {};
@@ -15127,6 +12532,10 @@
           if (!inst) inst = spawnInstance(k, nextSlot++);
           if (inst) inst.attach(best[k].el, sessIdOf(best[k].el));
         });
+        /* 观察态的子代理窗格发现搭协调器拍（规则 23，03 分片 zuSubDetDiscover）：只读分栏没有输入框，上面的扫描看不
+         * 见它；页面可见且空闲时新开的窗格等不到「新轮完成 / 切回可见」这两个发现触发点。一次属性前缀查询
+         * （真机实测约 0.04ms，不到本拍输入框查询的十六分之一），不另起定时器；非观察态在入口早退。 */
+        if (typeof zuSubDetDiscover === "function") zuSubDetDiscover();
         refreshWants();
         reportQuotaSelections();
         FATAL.insts = instances.map(function (a) { return a.pid + "=" + (a.getSid() ? a.getSid().slice(-8) : "-"); }).join(" | ");
@@ -15136,7 +12545,9 @@
       coordLvl = cost >= 16 ? Math.min(3, coordLvl + 1) : 0;
     }
     tick();
-    coordinatorTimer = setInterval(tick, 600);
+    /* 实例生命周期协调器与轮播无关（按分栏派生/回收实例、refreshWants、上报额度分栏选择），任何轮播
+     * 开关下都保持运行；只经规则 21 的 createVisibleInterval 挂可见性门控，无该函数的切片回退原生定时器。 */
+    coordinatorTimer = typeof createVisibleInterval === "function" ? createVisibleInterval(tick, 600) : setInterval(tick, 600);
   }
 
 
@@ -15148,7 +12559,8 @@
   /* ---------- 实例工厂（v61.1）：一个 pane 一套 条/面板/气泡/tooltip/定位循环。
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
-    var VERSION = "v497";   //v82 统计行锚点深度查找（新会话结构嵌套在 group/assistant-turn 内容列内）→ v83 万/亿单位开关（默认开、仅中文）+ K/M/B 的 B 档 → v84 主标签页远端路由（工作台分组唯一主绑定上报 + 迟到载荷守卫，issue #30）→ v85 回答末尾统计行跟随万/亿开关 + tok→token → v86 历史轮 tracker 无记录（窗口滑出/换代/热更）或缺输出字段不再翻成"本轮统计不可用"，加 det 诊断 → v87 主叶归属增 last-session 回退（组零证据时唯一远端记录放行，issue #30 复测：单会话主标签页不建组）→ v88 运行态心跳与两处扫描 tick 2s→0.5s（富文本重试 6→24 次等价放大）→ v89 ⚙ 面板更新进度：downloading 阶段文案 + 下载（字节）/安装（校验→安装→同步）双进度条，缺 progress 的旧主进程自动隐藏 → v90 主标签页/分栏归属改按本窗会话节点身份（renderer 桥按版本/资产/锚点写 SessionPane 属性，移除 workbench-groups/last-session 共享回退）+ 心跳 0.5s→0.1s（扫描维持 0.5s）→ v91 设置页/权限面板冒条修复（PR #44：inSettingsView 三处派发排除 + anchorCardOf 面板锚点改判）收编收尾：排除标记并集（settings-page testid + content/panel 双 frame）、track 显隐第四处防御 → v92 ⚙ 更新区固定显示可复制的重装口令（源码安装无法自动更新时引导用户发给 agent）→ v93 原生上下文按钮（chat-context-usage-trigger）增强：环填充/四档色/右侧百分比镜像状态条上下文格（ctxBandOf 同源），cw 缺失还原原生形态 → v94 状态条删除「上下文容量」格（UI+tooltip，该口径由原生按钮增强承载），⚙ 面板同步去掉「上下文」开关，子代理格改始终展示（零值也显示）→ v95 ⚙ 更新区去掉 v92 重装口令提示块（源码清单的仓库来源改由宿主插件管理器直接更新，不再报渠道不一致），更新来源文案增「仓库源码」分支→ v96 套餐额度 chip（默认关）：挂原生上下文按钮左侧（wrapper 内前插，与按钮增强同款双 reapply/还原），数据来自主进程 quota 字段（解密宿主 OAuth 凭据直查 monitor 端点，账号级套餐池口径），会话首个 main_turn 完成前不显示；自绘 tooltip 走 rateTip 独立浮层模式；chip 改多窗分段：每窗一段（中文 5小时/7天，英文 5h/7d）各自按 80/95/100 档位色，分隔符 |；余额类型单段渲染就绪（余额 ¥100.00，阶段 3 数据源接入即用）；去掉环形，容器不着色 → v97 子代理速率（T1+T2）：zusage sub 汇总加 rate_avg/每子代理 tps_avg（已完成段加权平均，口径同 _turn_rate），子代理格 tooltip/明细面板展示；Agent 运行期主 chip 附加「子代理运行中 · 估 X t/s」——turn-stats 透传 subagent 行 childSessionId，overlay 据此用同款 zuTryBindStore 绑子代理会话 store 做字符增量估算（运行中请求未入库，DB 无实时数据；150s 采样实锤零 running 行），思考文本不进 rows 时退回纯状态词；工具动词「正在运行子智能体」压成「子代理运行中」（web 同步文案）；同日多槽位化：turn-stats 暴露 runningSubagents 全集（并行时 rowId 前 8 个），每子代理独立绑定/2s 节流，主 chip 显示合计速率（并行 ≥2 时动词后缀 ×N），chip tooltip 与子代理明细面板逐个实时展示运行中估算（tooltip 随原地改字同步 __tip 重画；面板 800ms tick 原地刷新 .subrate，汇总页运行块含 DB 尚无记录的新子代理） → v98 额度实时选源恢复（v4-model-config 观察 + quota-providers 全窗快照上报 + byProvider 定向刷新、空选择 fail-closed）与 sub2api 额度 UI（今日/本月窗口、窗口行内金额明细、Key 总额度、订阅截止、账户余额标题） → v99（主线并流）tooltip 伪边界 leave 过滤：Chrome 悬停链收缩/重算会补发 DOM 内部的 documentElement/tip mouseleave，tipLeaveAt 贴边判定后取触发时刻最深 :hover 元素甄别，仍悬停在本档具体元素上即伪 leave 一律忽略交回 mousemove 流（主线 v100 滚动豁免=本链 v106 同义，不另列） → v99.1（主线并流）apiKey 模式 BigModel/Z.ai（bigmodel-api[-N]/zai-api[-N]）额度 chip 标题家族判定（issue #68；数据链在 quota-client） → v99.2 思考中计时随语言本地化（中文「1 时 2 分 3 秒」/英文「1 h 2 m 3 s」，空格分隔、零段照旧省略）；回答末尾行采样时刻改完整中文日期时间（⏱ 2026 年 10 月 23 日 11 点 20 分 28 秒，token_rate.py format_turn_line 同步改版） → v100 设置面板分区导航（ZCode 设置侧栏同款：左栏三组分区导航 + 内容区单分区显隐，激活项 aria-current="page"，选择持久化 zusage3.sec；面板窄于 620px 时导航收成 icon rail） → v101 设置面板高度在打开瞬间按内容自然高锁定（切分区不再抖动，resize 只收紧不放大） → v102 额度源预设模板（CC Switch/magpie 同款选模板只填 Key：官方域变体 chip 一键写入 secrets baseUrl，minimax 可信域机制推广到 siliconflow 币种随域；deepseek/openrouter/kimi/anthropic/mimo/volcano 附控制台取 Key 链接，走 openExternal 桥） → v103 额度源列表卡片化布局（每源圆角卡片+间距，凭据框限宽 420px，长说明段落补水平边距；纯 CSS，结构行为不变） → v104 源状态文案补 disabled=已关闭映射 + 主进程对显式关闭源统一报 disabled（修「开关已关却显示待查询」矛盾）；刷新/获取 Key 按钮补 title 提示，关闭源的刷新按钮禁用 → v105 「上下文容量」弹层（hover-card-content）内压缩上下文按钮：命中率行下方全宽胶囊按钮（原生 secondary 配色全走客户端语义变量），弹层关即卸载（Radix 无 forceMount）故 body MutationObserver + heavy 对账双触发、DOM 存在性幂等（多实例安全），插入锚=「剩余额度」border-t 段前（缺则容器尾）+位置兜回；点击弹原生 AlertDialog 视格确认框（遮罩/Esc/外点关闭、Enter 确认），确认后优先走 fiber 上原生残留的 onSendCompressionCommand("/compact")（SessionPane 压缩入口，不动输入框草稿），缺失回落官方 E2E 输入桥 __zcodeLexicalInputE2E.setText + 发送键（Lexical 直写 DOM 不生效，禁用该路径；草稿非空拒绝） → v106 额度 tooltip 滚动豁免：hideTipsOnScroll 不再收 quotaTip（chip 固定 composer 工具行与 gitTip 同理），修思考中流式输出自动滚动致悬停弹出即灭；chip 随宿主重建 detach（无 mouseleave）由 scanRateLines 加 isConnected 健康检查兜底收起 → v107 压缩确认框补行为提示：压缩进行中发送新消息/停止会打断压缩（实测 16:27 新 turn 启动同秒 compact turn TURN_CANCELLED，cancelled_by_user=1；引擎对该次摘要流挂起 134s 无首 token 也不重试 retryable=0），确认框加 hint 行中性告知 → v108 压缩主通道按用户指定改为字面 "/compact" 输入提交（E2E 桥 setText+发送键；流式中 v4-stop 可见/草稿非空/发送键 disabled 三重拒绝），fiber 命令信封降兜底；hint 升级为「通常需 2-4 分钟且无进度反馈」（DB 实证：全库 compact 请求无首 token 但正常完成，72s-9.6min，14:44 同会话同模型 165s 成功先例；16:25/16:43 两次「卡住」实为 2m20s 被新消息 TURN_CANCELLED，非故障） → v109 压缩主通道按用户指定改回直接调会话发送接口（fiber onSendCompressionCommand 命令信封：不碰输入框/发送键、流式中交引擎排队，修字面输入通道在生成中被发送键禁用卡住的问题），字面 "/compact" 输入提交降兜底（三重门控仅作用于兜底） → v110 压缩提交函数改在弹框打开瞬间（弹层必存活、锚点几何可信）解析并缓存，修复确认时弹层已被 Radix 卸载、几何重解析退化为「离视口左上角最近」致多分栏把 /compact 发进错误会话（P1）；兜底字面输入通道的流式/发送键/草稿三重门控全部前置到 setText 之前（拒绝不再残留草稿）；Enter 确认限定焦点在弹框内（无焦点陷阱下防焦点外 Enter 误触发确认） → v111 额度 chip 默认展示：quota_enabled 缺省开（显式 false 才关，真值链在 inject-main）；chip 二级门控 not_configured/unsupported 从静默隐藏改中性灰提示「额度 未配置/暂不支持」（源被 ⚙ 显式关闭仍隐藏），tooltip 补 info 分支引导配置 → v112 Start Plan 免费档池（quota-client 新增 zcode-start 适配器走 zcode.z.ai billing/balance 独立链，与 coding plan 的 monitor 端点分池；选源路由与 quotaFamily 判定补 start-plan 分支修 start-plan pane 误读 GLM Coding Max 池；chip 增「套餐」分段（windows.plan，one_time 发放池聚合已用%），tooltip 套餐池行按 expires 标记切「到期」措辞） → v113 夜间审计加固：quotaBalanceText 内建转义（currency 是远程响应字符串，chip/tooltip 双 innerHTML sink；parts label/amount 单次转义修双重转义；「其他源」行标签转义归位；aria-label 走 plain 纯文本变体不读实体）→quotaTip 补内容签名幂等 __zuTipSig（同 gitTip，悬停期间周期对账不再打断文本选择）→子代理明细面板数据签名幂等（滚动位置/选择不被每 1.5s 推送整面板重建重置；运行中估算仍由面板 800ms tick 原地刷新）→额度 chip 签名重写保留 zu-qbusy（点击刷新动画不被推送截断，同 git chip）→⚙ 源列表 id/label/preset/keyUrl 属性级转义 aEsc（custom:<providerId> 可含用户自定义名）→live 速度 span 的 speedView.text 过 ttEsc（工具名是宿主/MCP 可控字符串）→渲染桥两处订阅回调尾部 updateLive() try 包裹（异常不冒进宿主 store 通知分发，诊断键 subLiveErr/bridgeLiveErr 记录） → v114 积压清单清扫：remoteCache/remoteTodayCache/richTextCache/richTextAttempts 上限淘汰（长会话防无界增长）；dispose 清理补 __zusageDeliverTurnText/__zusageSidWs/__zusagePaneScopes（旧代闭包自卫之外的清理完整性）；诊断 lsVals 只转储 zusage 命名空间的 localStorage 键（宿主其余键值不进 diag 文件） → v115 渲染循环省电（上游 xhwxt PR #26/#28 同源问题）：幽灵子树/遮挡命中/模态判定加 TTL 缓存（120/150ms，命中绑定元素矩形+模式），track 在 document.hidden 时整帧跳过；未采纳其 600ms↔2s 调度降频（heavy 600ms 对账是与 render 并列的 React 重写兜底契约，降频会让增强节点裸奔 2s） → v116 「思考中」卡死修复（源码复核定案）：v87 合成分支条件收紧——仅「空窗口非终态（draft 空窗，v87 本意）或 control.phase=running」才合成思考中，删除「行非空」析取项（宿主 wire 快照 rows.window 恒为全序尾 60 行，末轮超窗的闲置会话整窗无 turnHeader，旧条件使其永久点亮思考中、切回重绑重新计时）；思考计时锚定 turnHeader.startedAt（宿主创建 header 恒写入，重绑不清零，缺字段回退首观测）→ v117 悬停命中区扩到整栏（fork lliangworld b21e3cf0 同源收编）：条目空隙/分隔符按 sep 中线就近归属、尾部空隙归末位条目，⚙ 与空条面维持保持不动；防闪烁改由节流+幂等承担 → v118 无障碍与主题重构（并行会话批次）：条目可聚焦（span tabindex / zu-sub 真按钮 + aria-label）、键盘可达 tooltip（focusin/focusout + Escape 收起）、focus-visible 焦点环、SVG 图标与思考动画改 currentColor 随主题、⚙ 面板请求-回执协议（requestId + __zusagePluginResult，feedbackVersion 1）、quota 源操作错误语义、统计行开关即时重扫 → v119 插件自动检查改为每 1 小时，更新区双语提示更新器变更需完全退出并重开 → v120 Git 手动刷新改请求-回执协议（askGitRefresh 带 path/requestId，主桥 gitTick 完成后经 __zusagePluginResult 回执、在途请求合并等待，按请求 path 校验结果）+ 状态条 aria-live sr-only 播报区（套餐额度查询中/Git 刷新状态）+ ⚙ 面板高度上限 82vh→90vh + 模态判定改按可见 dialog（display/visibility/opacity 过滤） → v121 状态条 .ico 与 ⚙ 齿轮图标盒由 calc(字号+4px) 改为等宿主字号（24 格线性图标墨迹只占盒 75–83%，18px 顶满 1.3 行盒显大，且加法常量令比例随字号漂移 1.33×→1.20×；用户实机定 1.0×，.eb .ico 12px 特例不变） → v122 Git chip 展开测量完整宽度并留 32px 迟滞余量，切断宿主 compact 反馈环（issue #100） → v123 Git chip 锚点按电脑操作→上下文→模式→思考回退，排除隐藏探针并随可见锚点迁移（issue #103） → v124 Git chip 固定左侧操作区，移除右侧上下文/思考回退 → v125 思考计时中文全紧邻「7分16秒」（时段间空格去除，用户要求；英文「7 m 16 s」不动） → v126 思考计时英文数字与单位紧邻「7m 16s」（时段间留空格，用户要求） → v127 tok/s 速度十档色（TPS_BANDS 唯一事实源，原始值分档含下限不含上限：<40 低速红 / 40–70 一般黄 / 70–150 流畅绿沿用原三档类名与实测色，150 起新增蓝紫系 zu-teal/zu-sky/zu-azure/zu-violet/zu-purple/zu-magenta，≥2000 Ultra 静态蓝紫渐变 + ✦ 星点（::before content:"✦"/"" AT 静音、@supports 外纯紫回退，浅色组同名覆盖渐变）；估算态与完成态同表分档（用户规格，原「估算态不分档」废止），无效值（负数/NaN/±∞）一律中性 dim 或回退 DB 绝不判低速，DB 回退分支负数/非有限不再渲染 chip；tooltip 档位行改动态「名称 · lo–hi t/s」消解 toFixed 舍入边界歧义，另加静态「颜色对照」图例（十档数值↔颜色升序一览，档位类与条面同源随主题切换）；额度正常态改额度蓝 #78a9ff/浅 #315fc4（.zu-qseg 专属基色，不碰全局 .ok——上下文与速度前三档仍绿），周期标签拆 zu-qlabel 子节点中性次级色常规字重（textContent/aria/tooltip 不变），quotaSegs 补 isFinite 门防 NaN/±∞ 落正常蓝；正常态再改 CCometixLine 同源柔和低饱和（用户规格）：普通窗灰蓝 #8abbd0/浅 #276f86、7 天窗按 quotaSegs 结构化 key 挂 zu-qweekly 淡紫 #b69ad8/浅 #76509f（不匹配显示文本），周期标签与数值同色成组仅标签降字重，上下文按钮正常绿改 #72c9a2/浅 #187b58（限按钮作用域，速度与全局 .ok 不动）） → v129 模型拉取分区（收编 HHQ-666/zcode-model-puller，MIT）：⚙ 基础组新分区列宿主 provider_config.json 的 API Key 型自定义供应商，经主进程拉取其 /models（候选端点探测、OpenAI data/Ollama models/顶层数组形状解析、Bearer+x-api-key 双头），弹窗勾选（已添加/新模型徽标、搜索过滤、全选/清空/仅选新、选中计数）后经 model-pull-apply 最小写回（personalModelIds+modelOrder 追加、providerModelRules 复制同供应商模板条目、同目录原子替换+滚动备份 .zusage-bak、未知键保留）；key 只在主进程内存、只发该 baseUrl 本域，不回渲染端不进日志；请求回执 20s 兜底超时（旧主进程无 action 时提示完全重启而非永久 loading） → v130 拉取算法吸收 GLQQX/zcode-model-discovery-patch 与 linguo2625469/zcode-patcher：字段别名全集（id/modelId/name/model、context_length/contextWindow/context_window/limit/limits、max_completion_tokens/max_output_tokens/maxOutputTokens/limit/limits/top_provider、payload 增 result 形状）、多模态感知（architecture.input_modalities/input_modalities/modalities.input + vision/supports_vision 布尔 ⇒ 宿主 inputFormat 稀疏能力位，缺位写实 false）、思考档位感知（supported_efforts 去重截 16 ⇒ reasoningLevel.values）、models.dev 公共目录补缺（并行拉取 5s 超时失败静默降级、id 精确→basename 唯一匹配、字段级供应商优先、key 与本机数据绝不发往目录、进程内 1h 缓存）、applyModels 按模型写实 config（contextWindow/inputFormat/optionSpecs；元数据走主进程 fetchCache 闭环、渲染端只回传 id 无法注入字段；模板带 map 表达式的 optionSpecs 整体不覆盖防 values 换名失配；无依据字段保持模板原样、不编造默认值）；弹窗行新增 ctx/out 可见小字与档位 title，分区说明补 models.dev 联网披露；review 修复：勾选表/已添加表/metaById 改 null 原型（模型 id 来自远端，__proto__ 等键静默失败丢勾选态）、实例 dispose 同步摘除模型拉取弹窗与 Esc 监听（原仅整体 dispose 摘除，pane 关闭后弹窗跨代泄漏且确认回调 inactive 早退卡保存中文案）、重开面板停在模型拉取分区时立即刷新列表、请求兜底超时 20s→25s（主进程最坏双端点 20s 防假超时）、主进程响应体 8MB 限长解析与 tmp 文件名带 pid 防双实例竞写 → v131 额度/上下文五档色（用户规格 2026-10-27）：CTX_BANDS/QUOTA_BANDS 唯一事实源（{min,cls} 有序表，bandOf 从高到低首个命中），阈值 30/50/80/90（含下限不含上限）——额度 calm/norm/mid/high/crit=emerald/sky/amber/orange/rose（暗 400/浅 700），上下文 calm/norm/mid/high/crit=slate/indigo/violet/orange/red；data-zusage-band 与 zu-qb-* CSS 双主题成对；pct span 与 SVG 环一律继承按钮 currentColor（.zu-ctxpct.ok 系独立色废止）；tabular-nums 原已覆盖 .zu-quota/.zu-ctxpct；v92 百万窗口提前预警（40/60）与 v127 额度正常态灰蓝/7 天窗淡紫（按窗口类型着色）随「仅按百分比」规格废止；额度 ≥100% 满档保留呼吸闪烁特效（zu-qb-exc，用户规格；90–99 为 crit 纯色）；压缩过程态（exc）优先档保留；余额/Key 额度段挂 calm 档色 → v132 模型拉取挂载点迁移（用户指令）：⚙ 设置分区删除（ZU_SECTIONS/section/ensureMpProviders/syncMpList/startMpFetch/mpFeedback 全撤），改挂官方「模型设置⇒自定义供应商」的「+ 添加模型」按钮左侧（锚 data-testid=model-provider-add-model-button，额度 chip 同款 enhance/restore 契约：render/heavy 双对账+位置兜回+自清选择器 .zu-mp-host）；供应商归属优先读设置页表单 http(s) Base URL 归一化匹配（唯一命中直拉），否则单供应商直用/多供应商弹 zu-mp-pick 选择列表/无供应商弹提示；按钮视觉复刻原生 secondary 视格（同页 Tailwind utility bg-secondary h-7 rounded-lg），⚡ 图标 stroke currentColor；弹窗抽通用壳 openMpShell（勾选弹窗/供应商选择/错误提示共用），apply 成功关弹窗由宿主自动刷新列表；供应商归属改主判定=当前选择的供应商（读宿主源码定案：导航项 testid=model-provider-nav-item-<nodeKey>、custom 项 nodeKey=custom:<providerId>、选中项 data-state=selected），providerId 精确匹配不受编辑草稿影响；Base URL 匹配降兜底（专用 testid model-provider-base-url-input 优先于表单启发式），弹窗对齐 HHQ 形态（⚡统计标题/搜索占位/仅选新模型计数/已选中 n 个模型/蓝实底确认钮）并自带 .zu-light 随宿主主题实时换装；review 二轮修复：上下文按钮浅色档补 data-zusage-armed 特异性（浅色主题 norm~crit 曾被暗色 0,3,0 规则恒胜）、model-puller 非 ok 响应体显式 cancel（undici 连接卫生）、宿主按钮 ml-auto（锚容器 justify-between 三子项均匀分布致按钮居中）、确认钮改固定蓝 #3B82F6/#2563EB（客户端 --color-brand 深色主题是白系，白底白字隐形）、拉取按钮仅在选中的是 custom 供应商时挂载（锚 testid 全局唯一，内置/套餐页同 testid）、拉取中按钮文本「拉取中…」+图标旋转（原透明度脉冲无感知） → v133 Git 计数缩写（用户规格 2026-10-28）：chip/tooltip 的行数·条目·↑↓·冲突计数 <1万原值，≥1万 中文（cnUnits 判定）万/亿、英文 k/M/B（k 门槛刻意抬到 1万，与 token fmt 的 K≥1000 不同，小写 k 至多两位小数去尾零紧邻）；仓库个数与 aria 播报保持原值 → v134 额度与上下文保留既有阈值并统一绿黄红三档视觉；统一字号为宿主基准减 1px，周期标签加粗并微调分隔符 → v136 编辑项目弹窗源文件夹行在名称下方显示完整路径（纯 CSS ::after attr(title)，零 DOM 注入 React 无感；.truncate 限定本地行、排除 fixedFolder break-all 全路径行防重复，多文件夹每行各取各的 title；长路径自动换行不做省略号（宿主 truncate 的 nowrap 继承进伪元素须显式 white-space:normal）；规则挂条样式表、由 <html> data-zusage-pp 门控，⚙ 通用区「项目完整路径」开关 zusage3.projPath 默认开即时生效；顺带清理未提交编辑遗留的 spawnInstance 陈旧重复块 566 行死代码并复原被覆写的 issue #55 注释） → v137 源文件夹行点击即用系统文件管理器打开该目录（用户规格 2026-10-28，mac/Win 双平台）：主通道宿主桥 openInFileManager（Windows shell.openPath / macOS open 带 Finder 与 shell 双回退，raw path 免编码），旧主进程降级 openExternalFile、openExternal(file:)（白名单含 file:）；远程项目编辑器按 virtual-project-existing 标记排除，fixedFolder 行不在选择器内；多 pane 重复委托 500ms 同路径去重，document click 监听随实例 dispose 摘除；行加 cursor:pointer → v138 重置卡倒计时改时分秒全档恒显（并行会话 rstmerge 线并流收编，用户规格 2026-10-28：精确到秒、随 600ms 对账实时逐秒跳动，rstSpanText 中文数字单位紧邻「3时05分30秒」、英文数字单位紧邻+时段间空格「3h 05m 30s」；rst tooltip 补 Escape 收起（v118 键盘可达契约）；⚙ 倒计时阈值语义不变——并流时保留 rstCdh 持久化，对方运行目录构建因旧基线缺失而误删，其 18:42 rstmerge 部署曾覆盖本项目 v136/v137 后经本线合并恢复） → v139 合并 fork/main v1.5.5 线（PR #121 重置卡徽标、#122 倒计时秒级、#123 templateRules 回填、安装修复与 v1.5.5 发版）时收编遗漏的 model-puller 套餐源判定（4e431cc：detectSelectedCustomProviderId 带 anchor，BigModel 付费套餐详情页按 GLM Coding Max 付费卡区分放行、Start Plan 免费卡页不放行；挂载门控 btn 先查 + mpAnchor 诊断）——本项目快照缺该段曾致 overlay-model-pull 挂载契约测试红；overlay 版本线自此与对方 v136 撞号线并流，按合入顺序顺延 → v140 收口审查修复：openProjFolder 对 invoke 通道（openInFileManager/openExternalFile）挂空 catch——旧主进程无 handler 时异步 reject 会刷 unhandled rejection；review-fix-merge 流程产物 → v141 ⚙ 更新区在 API 限流且渠道清单兜底也失败时引导 GitCode 镜像口令（清单兜底本体在 plugin-updater/plugin-release 主进程链） → v142 ⚙ 通用「状态条样式」双主题 opt-in（zusage3.theme 独立持久化，默认关=现状）：药丸形态=所属输入卡下方居中、内容定宽，.zu-pill 经 --zu-pill-* 逐项拷贝所属视觉表面（Highspeed 外壳优先）计算样式，随宿主主题/hover/focus/Highspeed 实时跟随——pillSurface 统一取色/定位/让位锚点，body 子树 MutationObserver + 祖先属性观察捕捉外壳原位增删与搬移（不依赖 600ms 对账），80ms 过渡采样按目标计数、表面搬离自动停止；条面精简：缓存命中率/请求次数/轮数/耗时/首字收进 tooltip（0 命中也显示 0%），窄窗 .zu-main 横向滚动 + focusin 滚入可视区、切回默认复位 scrollLeft，不触发默认态收缩/渐隐；⚙ 面板宽度在药丸下跟随所属卡（不再跨分栏），主题 radio 按实例分组 name 防多面板互斥；数据重建先绑 __tip 再恢复焦点，aria-describedby/tooltip 不丢；modalOpen 豁免 zusage-panel 自有面板（修设置面板被误判宿主模态整条收起） → v143 药丸收口审查（review-fix-merge）：8px 双间距按宿主实测几何收敛——adjustPillBottom 沿所属 pane/dock 实测矩形补足让位并带 floor/不增长护栏，无法让位的绝对定位布局 visibility 安全隐藏（无每帧显隐抖动）；pillMarginTarget 落在 .chat-composer-input-surface，Highspeed 退出后默认卡重解析（composerCardOf 优先原生 data-testid 输入框）、宿主 margin 变更原值+优先级还原；悬停 tooltip 在 pill 下实时刷新隐藏明细并保留选区/滚动，焦点恢复区分 Escape 关闭与悬停接管；modalOpen 纳入 alertdialog；协调器候选补可见性过滤且已绑定输入框豁免 45% 阈值（上下分栏不再反复挂卸）；表面祖先观察改快照重建防泄漏 → v144 ⚙ radio 对齐修复：.zu-settings-langs/.zu-theme-options 的 label 显式声明 flex+align-items:center+gap:6px——原 label 继承 .panel label 的 flex-start 顶对齐（gap 14px），radio 圆钮相对文字中线偏上约 4.5px；新规则 (0,2,1) 特异性覆盖 (0,1,1) 基础规则，实测居中 delta=0 → v145 切回默认主题补还原 bar.style.visibility（pillUnsafe 安全隐藏是 pill 专属态，写入点仅 track 的 pill 分支；此前 pill 隐藏态下切回默认条永久不可见，十路评审 P1） → v146 精简模式（theme 第三档 compact）：条永久隐藏但保留 DOM（<style>/ariaLive 随条存活、heavy 保条对抗 React 清子树）；生成速度改挂工具行 .zu-tsb（重置卡左侧，挂载/位置兜回/签名幂等照重置卡同款），内容=zuBarSpeedView 桥两态或 tpsBand DB 回退、无有效样本不渲染（用户拍板）；tooltip=速度读数+状态条摘要（本轮/会话/工具/今日/子代理，逐格开关继续生效、子代理行点击开明细）+tpsBandLegend+「打开设置」按钮（镜像齿轮开启分支，面板精简下贴输入卡定位）；updateLive 10Hz 心跳原地跟随；非精简主题 syncTpsChip 门控摘除；诊断 mode=compact → v147 精简模式速率 chip 挪前导区（用户规格）：git chip 左侧——git 在时插其前、git 不在时占其锚位（cua-entry 后方/前导区末尾），两侧位置兜回收敛为 [锚][速率][git]（git 兜回容忍速率占相邻位防逐拍拉锯）；前导区发现失败回落尾随区（重置卡/额度组左侧） → v148 精简速率 tooltip「打开设置」按钮右对齐（用户规格）：footer 改 flex 布局，说明文本 tps-note-t 占据剩余宽度、按钮 margin-left:auto 推至最右，长文本换行不断布局 → v149 精简速率 tooltip 摘要行单位 tok→token（用户规格，与回答末尾统计行的 token 措辞对齐） → v150 修复精简模式 git chip 永不挂载（用户报告）：v147 的 git 兜回容忍条款（速率占锚位时不挪）误拦首次挂载——速率 chip 常驻锚位时 enhanceGitChip 每拍判"已就位"跳过插入；改为 chip 未连入 DOM 时无条件首挂（落速率后再由速率兜回收敛 [锚][速率][git]），容忍只用于已挂载的位置保持 → v151 工具状态词改版（用户规格）：Bash 动词「正在执行」→「工作中」，未知工具回退同改（正在执行 X→工作中 X）；工具计时分隔去中点（正在读取 · 4.3s→正在读取 4.3s 一并生效） → v152 工具动词 Read「正在读取」→「读取中」（用户规格） → v153 工具执行状态词定稿（用户规格）：Bash 与未知工具回退「工作中」→「执行中」（无名词回退英文 Working→Executing 对齐） → v154 工具动词全面改「X中」体例（用户规格）：写入中/编辑中/搜索中/获取网页中/更新待办中/读取待办中/运行技能中/读取上下文中/发送消息中/获取任务输出中/停止任务中/编写工作流中（Read 读取中、Bash 执行中、Agent 子代理运行中此前已改；英文标签不变） → v155 审查修复批（review-fix）：①compact 下 positionSubPanel 被隐藏条僵尸 .zu-sub 抢锚（零矩形把明细面板钉左上角）——chip 优先锚；②速率 tooltip 内容含秒表，悬停中 10Hz 整片重建吃掉「打开设置」/子代理行点击——显示中内容变化冻结只跟位置；③track compact 早退补两面板周期跟随；④自清选择器补 .zu-tsb、跨代采纳 chip 统一挂装（__zuWired 防重）修复热更后悬停/键盘失效；⑤closeSettings 焦点归还校验 offsetParent（compact 下不落隐藏 gear）；⑥enhanceGitChip 重复 var slotNode 清理。Web 同批：①③⑤（mousemove chips 归属校验只接本实例）+chip focus/blur 键盘可达对齐桌面 → v156 上下文按钮增强开关（issue #141）：⚙ 通用区新增「上下文按钮增强」checkbox（localStorage zusage3.ctxEnh，缺省开、仅显式 "0" 关），关闭走 enhanceCtxButton 关闭分支还原原生环/百分比且重置卡徽标继续维护（restore 顺带清徽标后立即重挂） → v157 修复精简→默认切换残留空壳细线（用户报告）：compact 期 render 短路会让空壳条面（热更占位/清子树后未填过）因签名相等一直存活、切回默认露出细线数十秒；①离开精简立即恢复 display（compactHid 区分初载 none，初载不提前露条保 pill 定位契约）；②离开精简强制条面重建一次（lastHtml 清空）；③compact 短路加 main.children.length 门——空壳先补一次完整渲染（条隐藏不可见）；④render 公共尾部补 syncTpsChip（短路/直通两路都经）→ v158 并流 fork/main cmdkW 线（PR #140，原线 v146 与主线 v146 精简模式撞号按合入顺序顺延）：宿主命令中心（⌘K 搜索弹框）加宽加高开关（⚙ 通用区，zusage3.cmdkW 缺省开）：条样式表规则 max-width:max(32rem,80vw)!important（原生上限=宿主 quickPickDialogClassName 的 max-w-lg=512px，弹框基础类自带 w-full 窄窗本就满宽，故小窗保持原样）与高度同规格（弹框根 max(90dvh,calc(100dvh-6rem)) 不低于原生上限，cmdk 列表 440px 硬顶放宽为 max(440px,calc(90dvh-15rem)) 小窗保底），<html> data-zusage-cmdk 属性门控（applyCmdkW，与 v136 projPath 同款），:has(>[data-slot=command][cmdk-root]) 只命中 cmdk 弹框——命令中心/任务搜索/快捷指令共用该样式常量一并放宽，设置页等普通 Dialog 不受影响 → v159 重启提醒开关（issue #139）：⚙ 插件更新区新增「更新后提醒重启」复选框（zu-restart-notice），经主桥 restart-notice 动作原子写运行时 config.json 的 restart_notice（缺省开、显式 false 才关、异常值不静默）；session-start hook 的 session_notice 读同一键，关闭后每个新会话不再注入 🔴 重启/安装提醒引用块（/install-overlay 命令行输出与自动安装失败、桥补装的故障提示不受控）——工作流模式多会话不再被逐会话植入提醒  → v160 Skill 运行期状态词显示「技能名·执行中」（用户规格，如「查阅·执行中」+计时）：turn-stats runningTool 透出截 160 字的 inputText，overlay 端 zuSkillName 提取 JSON name 字段（正则兜底、控制字符拒绝、超 24 字省略号截断），取不到回退「运行技能中」→ v161 状态条新增「项目累计」格：会话累计右侧渲染本项目（session.project_id）全部会话聚合（含子代理，口径同 session_usage；远端/不在本地库无字段不渲染），⚙ 状态条显示加「项目累计」开关（show.proj，默认开），精简摘要加同款行 → v162 状态词流光（用户规格）：速率 chip 纯状态词态（思考中…/工具动词/技能名·执行中）复刻宿主 .zcode-loading-label 同款流光——subtle→foreground→subtle 渐变 background-clip:text、1.4s 横向扫光、reduced-motion 停用；类名/关键帧自有命名（zu-shimmer/zu-loading-shimmer）不依赖宿主全局类；带 t/s 数值的估算/真实/DB 回退态不含 → v163 会话累计/项目累计 tooltip 增按模型明细行（top 8 按总量降序 + 「另有 N 个模型」，轻量行无 models 字段不显示）→ v164 tooltip 收口（用户规格）：模型明细全量展示去「另有」折叠、总和行置顶、键列自适应宽不换行、时间范围行 sticky 吸底（rt-pin，五个 tooltip 统一）→ v165 模型明细表格化对齐（rt-models display:table，整块共享最宽键列，token/次数列纵向对齐）→ v166 会话累计/项目累计时间范围精确到秒（fmtStartS，用户规格；其余三格保持到分）→ v167 模型行去 rt-atom（Chromium 表格内在宽度在 inline-block 边界断行致数值折行，真实浏览器实测）+ 带 rt-models 的 tooltip 宽度帽放宽 860px（zu-tip-wide，取最宽一行）→ v168 格面计数改 fmt 万/亿口径（用户规格：≥1万 N.NN万、≥1亿 N.NN亿；本轮次/会话轮次/项目会话次/工具总数四处，tooltip 与精简摘要保持原值）→ v169 同容器双条去重（Windows 用户报告：最小化/还原窗口来回切出现两根状态条）——宿主窗口状态切换可能短暂保留旧视图副本/重建编辑框，协调器瞬态出现两实例两根条落进同一张卡；heavy 对账每拍扫描：同卡可见 .zusage-root >1 或两根 body 兜底条矩形重叠过半时，data-zusage-slot 大者 hideBar 让位（对手消失经 track 自动复显；拆分窗格各卡各条不受影响） → v170 tooltip 计数同口径（用户规格）：各 tooltip 标题/规模/工具/请求行与模型行、精简摘要行的次数/轮数/会话数全部走 fmt；子代理明细面板保持原值 → v171 修 issue #147（社区 @Mc-GrowlR 报告并给出方案，Windows 10 + ZCode 3.17.1）：划词 side chat 面板容器无 data-pane-id，被协调器 auto 兜底键当作独立 pane，同窗出现第二条状态条（Radix presence 常驻挂载，面板收起后幽灵 composer 仍持续命中扫描）；窗口存在真实 pane 键时丢弃 auto 键——老宿主全部候选均为 auto（单键）单实例行为不变、shadow/iframe 空文档兜底不受影响 → v172 待重启/待更新改由 ⚙ 齿轮红点提醒（restartNotice 开关改为控制红点；会话内文字重启提醒取消，plugin-updater 推送 markerAt 作红点代际，点进「插件更新」分区记为已查看）+ ⚙ 更新页「重启 ZCode」按钮（二次确认，主进程 relaunch 动作）+ 移除自动安装开关（hook 未注入一律自动装，auto_enabled/INSTALL_MESSAGE 会话出口删除）   // 悬停 ⚙ 面板可见；版本号随代际递增 → v173 强制 K/M/B 单位开关 → v174 辅助对话独立状态条（宿主 tabId 成键 + 实例配额 4+1、桥 scope 精确绑定、确定性统计行按会话根归属）→ v175 辅助对话回答末尾富文本与主分栏同规则（显式本地 scope + isCurrentTurn 活跃轮限定 + --current 的 promptTs 守卫；修宿主 modelDurationMs 只累计高速供应商致占位行永久「生成时长缺失」；富文本收集后统一发起、同 SID 只追活跃轮且 epoch 粘滞防多轮搅动） → v177 review 修复批（10-agent 全量 review 闭环）：双条去重抑制不再被 track 每帧复显打穿（v169 Windows 双条场景实际失效的根因，复显前查 dupSuppress、heavy 每拍重评估解除）；精简下速率 chip 被摘除后子代理明细面板保持原位（不再回落隐藏条内全零 .zu-sub 抢锚钉视口左上角，web v103 同款）；精简短路块恢复 syncTpsChip 数据点 reapply（2976478 挪公共尾部后短路 return 到不了、与 git chip 不对称）；relaunch 无回执 4s 提示主进程可能是旧版需手动完全退出（旧 pollPluginRequests 白名单外动作静默丢弃）；待办红点指纹改分量级比较（更新装完后 latestVersion 分量退出不再误复亮）且 ack 幂等早退前先收敛本窗口红点；cnNum 切换补富文本 unitEpoch 在途竞态守卫（同 forceKmb）；detRootEl 落在宿主 data-session-id 写入窗口期时 heavy 按拍补算自愈；精简说明文案对齐 v147 挂载位（前导区 Git 左侧）→ v179 自动压缩阈值注入：⚙ 开关+模式+数值+状态行（enginePatch 随插件状态回推，__zusagePluginState 种子+拷贝行同 v172 纪律），主进程 engine-patch.cjs 按引擎 SHA256 白名单对 glm/zcode.cjs 打阈值改道补丁（锚点唯一性+use strict 指令位校验 fail-closed，hook 缺席/返回空双兜回 fail-open），阈值 autocompact.json 由引擎 hook 每轮决策 mtime 缓存读取——数值热生效、补丁冷生效（已运行 agent 子进程下个 spawn 起用）；ctx 按钮 hover 面板加「自动压缩 ~X%」行（acInfoText 按标称窗口口径，21K 预留近似还原）；关闭开关=按当前内容反向还原引擎字节；阈值任何形式钳 1% effective 地板防连环压缩→rapid-refill 熔断→ v180 重启按钮错位守卫（issue #158）：主进程 pushPluginState 携带 relaunchSupported 能力标记（与 relaunch 分支同文件、天然同步），浮层缺标记时隐藏按钮并显示「完全退出后重开」指引（syncUpdate + 点击守卫双处）；主进程 pollPluginRequests 白名单外动作兜底回执 unknown action，重启回执明确区分「主进程是旧版本」 → v183 子代理行内实时速率 chip（v4 Agent 行 testid 后缀即 childSessionId、与 v97 槽位键同源：运行期读槽位估算、完成后读泵快照 sub.list 真实加权速率；TPS 十档色；悬停 tooltip） → v184 ⚙ 新增「子代理行内速率」开关（state.show.subRate，zusage3.show 整包持久、默认开；只门控行内展示） → v185 实机修复批+review 修复批：后台子代理在宿主注册表无现成 store（运行期估算自 v97 起从未真正工作）→桥 v2 acquire 访问器按已验证 scope 解析子会话租约（仅 sess_subagent_ 前缀+本地）；tooltip 构建器改收数据包（buildTip(el.__zuT) 约定）；截断改从尾部取（保最新派发 8 个）；SUBRATE_DIAG 提模块级；诊断按 handle 判绑定；实例 dispose 摘行内 chip→ v186 本会话平均 token/s（PR #157 收编）：状态栏完成态主数字改会话加权平均（zusage avg_tps：Σ有效输出÷Σ生成窗口，main_turn 段、不含子代理），「均」前缀+按均值分档，最近一段/最近一轮退 tooltip；速率行/CLI 加「会话均」，精简 chip 同步；updateLive 会话归属取本 pane 行（lastView.session），缺席回退原行为→ v187 补回 v181 工具组状态词（PR #161 合并时 turn-stats runningGroupOf 块与 overlay 消费分支遗漏入库，仅存于运行目录热修副本）：turn-stats 复刻宿主 exploreGroup/executeGroup 合成规则（≥2 连续同类行成组、半截 JSON defer 透明、startedAt 锚定组首行），运行行落组尾时状态词显「查阅·执行中/终端·执行中」替代逐工具动词，计时从组头起算 → v188 自动压缩阈值注入按验收反馈简化：开关默认开（主进程 auto_compact_patch 缺省开、显式 false 关）；UI 只留百分比数值（留空=跟随引擎默认），模式下拉移除（引擎层 enabled:false/tokens/buffer 协议保留兼容，配置文件手写仍生效）；标题改「自动压缩上下文阈值注入/压缩上下文阈值数值」；状态行补 14px 水平内边距与 label 文本对齐 → v189 hover 面板阈值信息行移到「压缩上下文」按钮上方并追加下划线「调整」链接：点击复用 gear.click 完整路径打开 ⚙、切「通用」分区、scrollIntoView(nearest) 定位阈值数值行并高亮 3 秒（.zu-ac-flash，计时器实例级归属 dispose 清理）；info 结构改首文本节点+常驻链接（整行 textContent 覆盖会抹掉链接） → v190 三处验收微调：hover 阈值行 text-align:left（与卡内其它行对齐）；高亮改琥珀左条+淡底（--color-brand 在宿主主题是白色系，outline 描边观感像输入框焦点）；⚙ 注入开关关闭或主进程未加载时数值行整行 hidden → v191 hover 阈值行 token 数改走 fmt()：万/亿/K·M·B 与状态条、tooltip 同一转换链（跟随中文单位开关与强制 KMB 开关，中文至多两位小数去尾零） → v192 hover 阈值行布局：去掉自加 6px 下边距（间距交给宿主 space-y-3 的 12px 节奏，与「平均缓存命中率」行 pt-3 距分割线一致）；行改 flex 两端对齐，「调整」链接居右 → v193 修 v192 贴按钮：宿主 space-y-3 是 Tailwind v4 :where() 零权重 margin-bottom，行上自写 margin 会按类名权重压掉它（v190 的 6px 显挤、v192 的 margin:0 贴紧同因）——删掉 margin 声明整段回落容器原生 12px 节奏 → v194 阈值百分比改总窗口口径+数值行 30-99 校验：设置 91=原生按钮走到 91% 触发、hover 显示 91%（旧口径按扣除 21K 输出预留后的有效窗口算，设置值与显示差约 2 个点被判为割裂）；引擎 hook 以 eff+21K 近似还原标称窗口并钳在 eff 内，writeConfig 白名单收紧 30-99，已打补丁引擎下次启动按 PROLOGUE_V1 原位换装新 hook；⚙ 数值超范围实时提示并拒绝提交 → v195 hover 卡新增新手说明行：阈值行下方小字（.zu-ac-hint，随行同生命周期）解释口径与后果——「按窗口总量计算（与顶部百分比同口径）；走到该比例时客户端会自动压缩较早的对话内容以腾出空间」；margin-top 收紧 space-y 间距（space-y v4 只写 margin-bottom，top 无冲突） → v196 「调整」失灵诊断面包屑（下版移除）：openAcThresholdSettings 在 enter/after-gear/+150ms/row 各点写 __zusageDiag.acOpen（面板态、gear 可见性、条 display、分区、代际），closeSettings 写 acClose 调用者栈；v197 实证 acOpen 为空=点击未到达处理函数 → v198 修「调整」失灵：链接监听改 pointerdown（宿主疑似 mousedown 即关 hover 卡、click 到来前链接已被摘）+ 行级 click 兜底 + 捕获期点击写 localStorage 并在说明行回显（命中标绿/落空标红，诊断下版移除） → v199 清理 v196-v198 诊断：acOpen/acClose/acClick 面包屑、localStorage 回显、命中/落空着色全摘；保留 v198 修复本体（pointerdown 主监听 + 行级 click 委托兜底），实机验收=电脑操作点击「调整」面板弹出且阈值行琥珀高亮 → v200 上下文按钮增强显示层优先镜像原生 aria-label 已用/总量（宿主 taskUsage，压缩后立即回落；issue #172 曾停在 DB 最近完成请求旧值 16.4%），解析不出回退 lastBand DB 口径（ctxOv/nativeCtxVal 优先级只作用兜底），exc 过程态档位仍优先，还原路径共用同一解析器（英文 UI restore 顺带修对） → v201 合流：v200 撞号顺延（v200 已被并行线 issue #174 压缩按钮开关占用，8e6e1c0 先合入） → v202 预估费用行：四格 tooltip（本轮/会话/项目/今日）按 models.dev 官方牌价估算费用（token_pricing.py 内置表 326 条 + serve 内 12h 同步 models.dev 与 er-api 汇率，pricing-cache.json 落盘），快照加 cost_usd（USD）与 fx，展示层 ×汇率显 ¥（无汇率降级 $），会话/项目模型明细行尾加各模型费用，「价格来源 models.dev」脚注可点（openExternal），费用行尾空心问号图标悬停弹说明小气泡（价格来源/计算公式/汇率来源三行，fxTip 独立浮层 + mouseover/out 委托 + 180ms 悬停桥，主 tip 收起/重建时同步收），汇率源主源失败兜底 exchangerate.fun（自定义 fx.url 不启用），⚙ 通用区开关默认开，本库口径：裸输入=input−cache_read−cache_creation 全价、缓存分价、output 已含思考不另计 → v203 红点仅承载待重启（发现新版未安装、更新成功且已热重载均不亮；分量级已读比较保留以兼容旧 seen 串）+ ⚙ 带待重启红点点击直接落「插件更新」分区（激活即 ack）+ 设置页新增「已更新成功，点击重启 ZCode 即可生效」提示条（旧主进程降级回原文字指引），分区切换提取 activateSettingsSec 单一出口 → v209 额度 chip .zu-quota 与重置卡徽标 .zu-ctxrst 左右内边距 6px→3px + 模型选择触发按钮（chat-model-select-trigger）左内边距减半：文本态 8→4px、图标态 6→3px（!important 压宿主 group 变体）（用户规格 2026-11-02） → v210 时间范围行全部精确到秒（v166 会话/项目累计先行的 fmtStartS 扩展到本轮/今日合计与速率 tooltip 最近一段；fmtStart 仅剩「最后活动」行）（用户规格 2026-11-02） → v211 本轮 tooltip「单次耗时/首字延迟」改「平均耗时/平均延迟」（zusage 快照 last_turn 新增 avg_duration_ms/avg_ttft_ms，对 model_usage 该轮已完成 main_turn 行 >0 样本求均值；turn_usage.ttft_ms 聚合列实测口径不明不可依赖，旧快照缺字段整行不渲染）+ 本轮格面移除时长/首字两段（耗时只在 tooltip），精简摘要「本轮」行时长随同改平均（用户规格 2026-11-02） → v212 Git chip 分隔符 .zu-git-sep 间距收紧：字面「 · 」改纯点+左右 2px 内边距（多仓段与 ?N 未跟踪段两处同源；用户规格 2026-11-02） → v213 状态条格序调整：今日合计提前到会话累计之后（速度→本轮→会话→今日→项目→工具→子代理→⚙），速率 tooltip「状态条摘要」行序随同对齐（用户规格 2026-11-02） → v214 项目累计统计卡改版：tooltip 重构为「标题+统计范围（全部请求·含子代理）、总用量/请求次数/预估费用三 KPI（费用旁统一说明问号）、输入(命中率)/输出(含思考)/缓存写入明细、会话·轮·工具·重试规模行、模型四列表格（默认 6 项可展开全部，排序对副本）、时间范围（em dash）」，作用域 .zu-project-tip + :has 样式（不动共享 .tip/.rt-* 规则），展开态实例级归属键（sid:started）局部更新不重建整卡，触发项 zu-pj-item 标记，卡片内 Escape 关闭并归还焦点，focusout 进卡片不误关，positionTip 钳底边，费用全链复用 v202（0 有效/缺失 —/开关关整格收） → v215 六统计卡统计卡化：本轮/会话累计/今日合计/子代理四格 tooltip 统一 zu-stat-tip 视觉体系（速度统计卡公共构造：scope 标签+双读数 hero 主读数档位色、两行五列网格窄窗重排、速度卡宽帽 760px :has 作用域；明细面板内模型行问号图标弹费用说明气泡，复用 fxTip 单例同款委托）（用户规格 2026-11-02） → v215.1 速度卡去费用行与模型明细（用户规格：速度 tooltip 只留读数与时间范围，费用唯一承接处=各卡明细面板与 fxTip 气泡） → v217 子代理统一浮层：.zu-sub-pop 双栏单组件替代「悬停五段卡 tooltip+点击独立明细面板」两套旧 UI（preview/pinned 状态机：悬停预览、首次点击固定、面板内操作转固定、Escape/关闭/外点统一收且焦点归还+500ms 悬停抑制；选中按 sid 维护、运行中未入库槽位进导航、签名幂等重建保滚动、会话切换即关、入口断连即关；任务页 _sub_item 逐任务模型用量表/预估费用/平均速率档色行/最后活动全格式时间，zusage sub.list 单项同步扩展；精简入口 chip.__zuOpenSub 归一指向同一浮层）（实机验收 2026-11-03） → v218 速度卡三修（实机反馈）：悬停冻结 updateLive tipFor 判定改 contains（旧恒 false 致悬停中 tooltip 不冻结）；右格「最近一段」改读 lastView.last.tps（zuBarSpeedView 无 latest 字段恒缺）；图例 ≥2000 Ultra 改渐变圆点并禁 ✦ 伪元素（星点破形） → v219 ⚙「状态条样式」（默认/药丸/精简单选+精简说明行）从「通用」分区移入「状态条显示」分区卡首，纯分区归属调整，控件与持久化行为不变 → v222 速度卡 tooltip 补「时间范围」行（用户规格，参考四格 tooltip 同款式）：主数字为会话均/桥态取会话累计口径（started→last_at，与会话累计 tooltip 同源），「最近一段」回退态保持段范围；起点缺失整行不渲染（半程范围无意义）；三处 speedCardHTML 调用点（桥态 buildLiveTip/DB 回退/精简 chip）同批生效 → v223 ⚙ 面板关闭按钮命中区外扩（原并行线编号 v220，合入顺延；::after inset:-6px、hover 反馈同步，约 20×24px→32×36px）：按钮四周 head 空白点击原本无反应，用户实测「悬停 × 上点不动、不灵敏」；CDP 真实点击定责为命中区过小（事件链与面板几何均无缺陷），纯命中区修复，不改布局与视觉 → v224 速度卡悬停实时刷新二次修复（实机反馈）：v218 只改了 tipFor 判定，新 tip 串仍写到格内 .zu-live span，而 __tip 宿主与 drawTip 读取都在 .it 格元素上——条件每 tick 命中、重画的仍是整条渲染时的旧串，悬停中「当前读数」冻结在最后一次整条渲染的值（chip 已跳动、tooltip 停在「思考中…2秒」）；改写回格元素（liveEl.closest(".it")），悬停中每 tick 跟手重画，未悬停也保持新鲜 → v225（v224 并行线 PR #198 先合入，本线顺延）⚙ 自动压缩状态行区分「引擎被单独热更」（issue #191）：桌面 build 已登记而引擎 sha 脱钩时明示热更事实与漂移 sha 前 12 位（引擎补丁新增 drifted 字段，主进程传入 appVersion 按点分界前缀匹配登记表），替代误导性的"版本不在支持名单"；lastError 后缀此时与 sha 重复不再拼接；fail-closed 判定不变 → v226 ⚙ 两项（用户需求 2026-11-03；v226 已被并行线自动压缩状态行占用，顺延）：①六格显示开关（本轮/会话累计/项目累计/工具调用/今日合计/子代理）全部关闭时样式自动转精简（边缘触发只在「变得全关」那一拍切档，zusage3.autoCompact 记录来源主题 default|pill，重开任一格恢复、面板手动改档即解除；药丸来源同样触发）②默认样式新增「水平对齐」三选一（zusage3.barJust：均分 space-between 缺省不挂类/居左 flex-start/居右——居右不用字面 flex-end，LTR 下 start 侧溢出不可滚动也不计入 scrollWidth 会废掉收缩检测与 .zu-clip 渐隐，改首格 margin-left:auto 等效右聚拢、溢出方向与兜底不变；设置块仅默认档显示，applyBarTheme 随档显隐并同步条上 zu-just-* 类） → v227 预估费用说明气泡悬停保活（fxTip 是 body 级独立浮层、挂在主 tip 之外：指针从 ? 图标移入气泡被文档 mousemove「条外」分支按 left-bar 强制收主 tip、hideTip 同步收气泡，v202 起悬停说明气泡即灭；子代理浮层路径同被 preview-leave 倒计时收走面板。mousemove 处理器节流前新增分支：fxTip 显示中且目标在气泡内视同仍在 tooltip 上——保住主 tip 与气泡、取消越顶宽限与子代理面板延迟关闭，离开气泡回落原判定） → v228 速度 chip 完成态去「· 近X」尾缀（用户规格；编号顺延避让已合并的 v226(PR #200)与 v227(PR #202 fx-tip-keepalive)）：条面格与精简 chip 同批去掉 dbTps 尾缀，主数字只显会话均（或最近一段）；「最近一段」读数保留在 tooltip 右格不受影响 → v230 压缩轮不再显示「本轮统计不可用」（编号顺延：原 v238 号，v229 已由并行合入的 PR #207 占用、v231 起由并行未合线自占）：上下文压缩（手动/自动同链）是 query_source='compact' 的辅助轮（DB 有完整数字且已计入今日/会话累计，但消息流无正文、header 零输出），旧逻辑按 v74 零输出明示规则误插误导占位——实测压缩轮投影=turnHeader+timelineMarker(marker.type='compact') 而 header.executionKind 恒 'agent'（ek 探针证伪初版假设），turn-stats get() 以 isCompact 识别，overlay 对压缩完成轮不新插/撤下已插行（宿主「上下文已压缩」提示已承载语义）；kinds/tmr 为 det 诊断字段；v74 真实零输出轮行为不变 → v231 统计卡标题拼接名称与垂直居中（用户规格三轮迭代一并入库；编号顺延避让并行已合入的 v229(PR #207, issue #205)——v228 后 overlay 台账实际未占用，按共享代际台账撞号声明让号）：①项目累计卡拼项目名——zusage _project_usage 附 name=启动目录末段（正反斜杠归一，缺目录/旧快照判空不渲染），.zu-pj-pname 字号颜色同规模行 .zu-pj-scale；②会话累计卡拼会话名——快照行 title 三处本就产出，纯渲染端：statHead 加可选第三参仅会话累计卡传、/\s+/g 压空白、缺 title 判空不渲染，.zu-st-name 360px 省略号；③名称与标题垂直居中——标题容器带名称时切 .zu-tt-name（display:flex;align-items:center），行内 baseline/bottom 对齐会被 18px 大字 descent 拖得视觉偏低（实机指认），flex 子项自动块化、省略号仍成立 → v232 速度 tooltip「最近 20 段」柱状图：zusage 快照 session 行新增 speed_segs=最近 ≤20 条已完成 main_turn 有效速度段（_row_gen_ms 窗口与 avg_tps 同款口径、辅助源/子代理/碎段不计，v 保留原始浮点供档位与柱高按原始值判断；speedCardHTML 带 segs 时切「左读数卡+右图表」布局——左卡=当前读数/档位胶囊/加权平均说明，「最近一段」右格由最新柱承载，无 segs 的旧快照/远端旧版保持 v215 原布局），柱顶读数恒一位小数与柱同轴心、最新段加粗，Y 轴 0 起整洁刻度并按「信息卡横向覆盖最右约 1/3 柱」约束迭代刻度保证最高柱读数不被压住，X 轴=分段真实完成时间本地时区 MM-DD HH:mm 稀疏显示、首末恒留，最新段描边高亮+「最新」徽标，柱体颜色沿用 TPS_BANDS 档位类（ultra 渐变深浅主题显式 border-box 覆盖防 clip:text 裁没），段值 ≥1000 t/s（读数 6 字符）或窄窗口（plot min-width+横滚）保读数永不重叠；柱级悬停/键盘焦点弹信息卡——tip 本体委托 + 实例闭包存悬停段下标经 speedTipRebuild 编进串（签名幂等重建不丢状态、离开回落最新段、会话切换重置），render 接管对速度格补 drawTip 使打开中随快照跟手（焦点/选区在 tip 内时跳过），图表横滚位置跨重建保留；精简 chip tooltip 不带图表 → v233 速度卡三删+读数自适应（用户规格）：①删「统计会话全部已完成请求：工具等待不计，不含子代理。」口径行（DB 回退与精简摘要两处，Σ输出÷Σ生成耗时等其余口径保留）；②删柱状图「最新」徽标（最新段描边与加粗读数保留，plot 高 200→184）；③删「每段完成后更新；不足 20 段时显示实际数量。」脚注（live/回退两处）；④左卡「当前读数」估宽分级自适应（超长状态词降字号+允许换行，不再被 156px 左卡裁切；分级实现见同批改动） → v234 柱状图 20 段→14 段、释放空间给左卡（用户规格）：zusage 新常量 _SPEED_SEGS_MAX=14（与 last.tps 回查的 _TPS_LOOKBACK 分离，扫描窗 42 行凑 14 条有效段）+ speedSegsOf 渲染端截 14 + 两处口径行「最近 20 段：…」改 14；左卡 156→300px（内宽 278），主数字删 +12px 覆盖回基础 ui+22 大字，估宽分级阈值重算 ≤7.5/≤11.5、fit2 +6→+10px；plot min-width 600→420（pitch≥30）、wide 780→560、xEvery 估算基数 620→460/最小标签距 44→30（14 柱满宽全显时间标签） → v235 速度 tooltip 多状态结构化重构（用户设计图规格）：zuBarSpeedView 追加结构化字段 kind/statusText/nameText/nameFull/elapsedText/speedValue/speedIsEstimated/speedSource/activeCount/noteText（八类 tool/toolgroup/skill/subagent/thinking/estimate/avg/real，text/cls/phase/band/latest 逐字保留、状态判断不解析文案）；speedCardHTML 新增 o.status 分层左卡模板（zu-sl-status 状态标题+子代理 ×N 徽标 / zu-sl-name 名称两行省略+title 全名 / zu-sl-main 主数值或计时 / zu-sl-unit / zu-sl-note 辅助），数值型走档位色、工具/Skill/思考/子代理保持 dim，o.main 拼装路径为精简 chip 等旧调用方保留；子代理估速前缀 ≈、无效估速显「估算中…」不补 0；buildLiveTip/fallback 传结构化状态，scope 标签按真实状态映射（工具执行中/工具组执行中/Skill 执行中/子代理运行中/思考中/生成中估算/会话平均/本轮真实速度），思考态左卡内嵌脑动效图标；柱状图 14→17 段（_SPEED_SEGS_MAX=17、渲染端截 17、口径行改 17），plot min-width 420→500/wide 560→680/xEvery 基数 460→500/最小标签距 30→29 配平左卡 300→250px → v236 速度 tooltip 三修（用户实机反馈）：①信息卡改为悬停/键盘聚焦柱体时才渲染（默认不再常驻最新段上方，cur 高亮随之仅悬停态、latest 描边保留）；②X 轴时间标签最小距 29→44（17 柱 pitch≈29 必隔列、间距 ×2，修复标签拥挤）；③非 wide 图表删 plot min-width（随容器压缩+稀疏标签兜底），任何窗口宽度不出横向滚动条（wide ≥1000 t/s 保留横滚），速度卡宽帽 860→1040 → v237 修时间标签裁半（用户实机截图）：v236 的 border-box 配平让 X 轴行内容区只剩 20px、两行时间（25px）被 wrap 的 overflow-y:hidden 裁掉半行——X 行 24→29px（4 padding+25 两行）、plot 高 184→189，列配平随之 160+29 → v239 速度 tooltip 100% 复刻设计图（用户拍板以设计图为准，撤销 v233 删口径/v236 悬停才显卡）：信息卡恒在（默认最新段带「（最新）」+虚线引线连柱，悬停切段）、左卡状态图标+「当前读数」标签+档位色状态标题、颜色对照单行横排、统计口径左标题右分段+时间范围同卡、带图表时不渲染脚注 → v240 柱状图 17→10 段（zusage _SPEED_SEGS_MAX=10、渲染端截 10、口径文案同改）、柱宽 max-width 22→15px（-30%）、信息卡恢复仅悬停/聚焦才显示（撤销 v239 常驻）、左卡下半区加「峰值/最低/最新」概览填空、速度卡宽帽 1040→860、plot min-width 500→340 → v241 速度 tooltip 按设计图复刻：柱状图取当前会话最近 10 次（可跨天）、左卡标题行/主读数/说明行文案按设计图对齐（工具组「查阅」、Skill「执行中」、说明行统一「X · 正在执行」）、前缀「估/均」小号灰字、主体区垂直居中填空 → v242 速度 tooltip review 修复批（十 subagent 审查）：focusout/mouseout relatedTarget 守卫修 Tab 跨柱焦点断裂与双重建闪烁、render 接管 pill 主题补焦点守卫、wide 横滚复活（plot 420）、spanFrom 收严最坏一半 + CARD_H 36（实高 35.6 校准）、real 去档位胶囊、skill 标题统一无空格「·执行中」、工具组 statusText 回归完整短语、liveScopeMap real/estimate 用词对齐、「当前读数」标签与有效数值同门（修 subagent 数值误杀回归）、左卡 border-box 250/双规则合并/padding 12、标题档位色与单行省略、浅色 ultra 图例圆点 clip 修正、hero :has 单列、柱 role=img、17 段/常驻卡/帽 1040 等过期注释清理、测试补八态直调/概览三格/前缀/（最新）角标/图例行/几何不重叠断言 → v243 更新日志「发布页」链接 GitCode 渠道改指 /releases 列表页（tag 深链页对本项目 API 创建的 Release 一律「找不到或无权限」，GitCode 平台路由 bug 2026-11-04 实测；GitHub 渠道保持精确 tag 深链；镜像/未核实回退路径同规） → v244 重启按钮反馈与延迟（用户报告「点击没反应、等很久才退出」——大头是宿主 app.quit 优雅退出链要关窗并逐个终止会话/扩展子进程，可达数十秒，插件无法绕过）：确认发送即「正在重启…」+禁用+预期文案替代「发出即恢复」伪装无反应，4s 无回执/失败/90s 仍存活三路还原（ok 后挂 90s 兜底防 quit 被会话/扩展阻止永久卡死；4s 超时已还原则不再挂）；syncUpdate 重绘保持禁用与提示；主进程 relaunch 固定 300ms 延迟改回执送达后 30ms 退出（800ms 渲染端无响应硬兜底）；v245（同批提交）quit 前 hide 全部窗口——退出屏障期窗口不再可见干等，主进程 15s unhide 哨兵在 quit 未发生时恢复可见 → v246 用户手改批：速度图未悬停（hoverIdx<0）不渲染信息卡、span 只按 capOut 留柱顶读数净空，刻度基数补 6/7.5 防跳档空旷；X 轴同日去重（仅首枚显示标签柱与跨日首柱渲染日期行，其余同日只显 HH:mm）；本轮/今日合计首格改「总用量」、今日缓存命中率并入 grid3 输入列副行、本轮平均耗时/延迟/总耗时行改 --sub 弱化段、会话累计 scale 行分隔符改前缀式并删末项请求数、工具表 <50ms 显「<0.1s」弱化、子代理浮层 KPI 副行改命中率/含思考/缓存写入+平均速率并入 KPI、项目卡范围+scope 合并单胶囊+隐藏「按用量排序」+子代理浮层模型表去底色改行线、本轮输出速度单位 tok/s→t/s、图例 ultra 点隐藏与 inline 间距收紧、tbody scrollbar-gutter:stable → v247 悬浮窗口激活方式（issue 用户反馈：滑过误触遮挡）：⚙ 通用新增「点击激活悬浮窗口」开关（zusage3.tipClick 缺省关=停留 1 秒、仅显式 "1" 开=点击）；统计卡/子代理浮层 closed→open 改由独立 1000ms 定时器承接（排程置于 150ms 节流之前防快速滑入静止后永不触发、按命中元素 key 去重续期、到点按当前坐标 elementFromPoint 重命中抗 render 1.5s 重建 + :hover 最深元素复核），已开 tip 切相邻格保持即时，键盘 focusin 即时打开不变，取消统一落 hideTip/各 return 分支，定时器随 dispose 清理；点击模式 bar.click 接管 .it 并用 focusTipAt 避开 focusin→click 首击抵消（复用移出条面/Escape 关闭链，不另起 pin），fxTip/速度信息卡/工具栏 chip 与宿主原生 hover-card 不在本次范围→ v248 预估费用说明气泡「当前模型」随卡携带模型上下文（上一会话已完成、已部署未提交，与已合入的 v249（PR #224）并行开发，随本批补录入库）：四个统计卡与子代理浮层汇总的 KPI 费用问号随卡携带模型上下文（fxqIcon：data-model/data-rates=按用量最多模型+data-mcount+data-mscope），单模型显该模型四价、多模型沿项目卡口径显「计价范围」、无模型明细不显模型行，default 借 last 分支删除 → v249 用户裁定简化：「点击激活悬浮窗口」关闭（缺省）不再做停留 1 秒，恢复即时悬停原语义（v247 的 1000ms 定时器链 HOVER_OPEN_DELAY_MS/hoverSchedule/hoverCheck/hoverCancel 整体移除，mousemove 恢复 v246 逐行为）；开关开启仍为点击激活（bar.click 接管 .it + focusTipAt 防首击抵消、子代理 preview 关闭改 pinned 打开），设置项/文档口径同步为「悬停立即显示 ↔ 点击才打开」两态 → v250 速度柱状图按轮聚合+悬停卡全格式时间与轮明细+柱间距收紧（用户三项规格；编号顺延避让已合入的 v249「点击激活简化」PR #224）：zusage _speed_segments 改按 turn_id 合并一次提问的全部请求（v=Σ有效输出÷Σ生成窗口、逐问同口径），随段携带 m/i/o/n/c 供悬停信息卡渲染 模型/Token 用量（含输入·输出拆分）/请求次数/预估费用（数字格式化经 o.fmtTok/fmtCnt/fmtMoney 回调，费用随 state.cost 门控，旧快照缺字段按行省略，CARD_H 按实际明细行数校准）；悬停卡时间改全格式 yyyy-MM-dd HH:mm:ss；X 轴每个显示标签恒带月日两行（同日去重废止）；柱宽 calc(20%+12px) 使柱白任意宽度恒精确收紧 20%；段→轮措辞（最近 N 轮/第 N 轮） → v251 套餐额度显示口径开关（⚙ 套餐额度分区「显示剩余额度」，zusage3.quotaRemain 缺省关=已用%，纯渲染偏好不进 config.json）：开启后 chip 面分段数字与 aria、tooltip 窗口行/Key 总额度行/其他源摘要行改按剩余%（100−已用 同一窗口池补数，quotaRemainPct 钳 [0,100]）打头，绝对值窗口行内 已用/剩余 明细互换顺序；档位色恒按已用原始值判定（quota.md 契约）不随口径反转；余额/Key 剩余额度单段与团队/未配置/错误形态不受影响 → v252 模型拉取同步提供商侧配置（issue #236）：零兄弟供应商首拉写实最小骨架+有据元数据（contextWindow/inputFormat/档位/输出上限），档位按强度梯排序（宿主默认档=values 末项），Copilot capabilities 别名，api.json 档位目录按需后台补缺（大体量不阻塞，缓存后下次拉取生效），套餐源接目录补缺；弹窗行「未获取配置」中性提示+脚注披露只增不覆盖；档位索引落运行目录缓存（24h stale-while-revalidate 跨重启复用），目录后台补拉时行内「档位补拉中…」状态+脚注说明 → v253 本轮/今日合计 tooltip 模型明细改项目卡式四列表格（zu-pj-mhead+statTable，费用列随 state.cost 门控；本轮 rt-models 行式退役，精简摘要保留）+ 本轮 tooltip 删「速度＝Σ…未参与测速」口径行（unrated_output 字段照旧生产） → v254 生成速度 Tooltip 全面重构（范围/时间双 Tab 共 20 组合 + 按时间/会话/项目维度：zusage 新增真实库有界轮表 speed_history（短键+索引表+2s 缓存，单一 Σ有效输出÷Σ生成窗口口径，旧 speed_segs 契约不动），渲染端纯函数聚合；16 根细柱定宽居中、十档 TPS_BANDS 同源、删除均值虚线/统计口径大段/底部时间行/图表预览；右上角日历时间胶囊（title 全格式）、左卡历史均值与生成中估算分离、柱 hover 五字段自定义卡（时间区间/档位速度/多模型/Token 总量含输入输出/预估费用缺失态）、单行十档图例、空桶显空柱不显 0、远端身份下「全部」清晰降级、旧快照/精简 chip 回退原布局；Tab/dim/柱 hover 全走 tip 本体既有事件委托与签名幂等重建，不新增 IPC/定时器/全局监听） → v255 真实宿主验收三修（X 轴短时分标签+30px 裁切杜绝长时间戳重叠、左卡实时状态降为独立 note 且标题中性化「当前筛选 · 历史统计」避免工具执行中配历史均值语义错位、V2 实时状态变量更名 spdLiveStatus 与 buildLiveTip 旧局部同名隔离） → v256 修复「速度 Tooltip 有时新、有时旧」（用户实机报告）：根因=统一轮表只在 serve 常驻链产出，主进程常驻进程空闲回收/重启/降级时回退 zusage.py json 一次性帧缺 speed_history，spdRebuildOr 返回 null 整卡回退旧版；①zusage snapshot 增显式 include_speed_history 门控，serve 与桌面 json 都产出轮表（远端子进程 ZUSAGE_REMOTE_CHILD=1 排除，CLI/MCP/远端 stdout 契约不变）；②overlay __zusageUpdate 粘性保留最近一份有界轮表，缺字段帧不再闪回旧卡（空轮表不粘性）；③精简模式 tpsChipTipHTML 与 tpsTip 浮层补齐 V2 接线（双 Tab/维度/柱 hover 全走浮层本体委托、状态落 chip 数据包、V2 卡放行签名重建），V2 宽帽规则补 .zusage-tps-tip 宿主；冷文件 inject-main 未改，热重载即生效 → v257 追堵「首帧缺轮表」（用户 11:21 再现旧卡，渲染端 diag 实证已 v256）：v256 粘性只在代际内有效，热重载/重启后的新代际粘性为空，而 `_speed_history_safe` 在完成轮瞬间的 WAL 写窗口偶发抛错返回 None——首帧恰逢失败时无值可粘，仍回退旧卡。①safe 失败先短重试一次（50ms，新常驻进程首查撞写窗口时多半已放行；缓存 TTL 内不重扫），再失败跨 dbkey 回退最近一次成功轮表（`_SPEED_HISTORY_STALE_MS` 10 分钟上限，轮表是历史统计分钟级陈旧可接受，下一帧成功即覆盖）；②`__zusageUpdate` 帧级诊断 `FATAL.spdFrame`（has/sticky/turns，原地更新）——再出现象 diag 直接区分「数据链缺帧」与「粘性未建立」，不再靠截图反推 → v258 spdTip 取证诊断（用户 11:37 在 v257+首帧 has=1 下仍见旧卡，数据/代码/本地模拟三查均无异常，纯推理到头）：buildLiveTip/html(d)/tpsChipTipHTML 三条速度 tooltip 路径在 V2 成功时记 `FATAL.spdTip={t,src:"v2-live|v2-html|v2-chip",turns}`、回退时记 `{src:"fb-live|fb-html|fb-chip",turns,range,period,sid尾8}`，spdRebuildOr null 分支加 `FATAL.spdNull`（typeof FATAL 守卫不破坏 VM 切片）——diag 直接给出真实路径与当时轮表长度，定位后移除 → v259 宿主多视图顶部 48px [app-region:drag] 标题栏拖拽条穿透上层浮层（Electron 拖拽区按几何命中，覆盖层未显式 no-drag 不阻挡）：面板 top:8px 时头部 ✕ 落在条内，真实点击被窗口拖拽吞掉（新建任务页实报「设置关闭无效」，面板内导航点击正常与症状吻合）；.zusage-panel（设置+子代理浮层）/.tip（全部 tooltip 根）/.zu-mp-ov/.zu-compact-dlg/.zu-rot-pk-dlg 显式 -webkit-app-region:no-drag，把自身矩形从拖拽区减掉（宿主自家浮层与全屏屏障同款修法，app.asar 实证） → v260 静态桥缺席兜底（同内容仓库版记 v258，合入时按合入顺序归一；G2 跨版本免重打桥）：readFiberPaneScope 沿 React fiber 回溯 SessionPane 作用域（detOwnerOf/sidePaneKeyOf 的 tabId 同款兜底；限深 24、撞外层会话/分栏根止步、多候选歧义拒绝，校验与静态属性分支同规）；turn-stats.js 运行时合成 BRIDGE_TEMPLATE v2 同契约三访问器（Map.prototype 一次性探针捕获宿主注册表 + installRuntimeBridge 注入口） → v261 spdRender 取证补强（老会话完成态仍见旧卡而 spdTip 恒被 v2-live 每 tick 覆盖，hover 瞬间的整条渲染记录无法存活）：html(d) 整条渲染专记 `FATAL.spdRender={t,src:v2-html|fb-html,pane,sid尾8,turns,hasH,range,period,dim}`（独立字段不被覆盖），spdTip/spdRender 均带 pane 实例标识（多实例共享 diag 分不清写入者），spdRebuildOr null 分支补 spdNull 原因取证（typeof FATAL 守卫）；本版=运行目录 v260 合流超集基线 + 本诊断（v260 已含速度线全部修复与并行线 v259/v260 桥兜底） → v262 根治「空渲染污染共享数据」（spdRender 铁证定案：用户复现时刻整条渲染 hasH:false / spdNull hType:undefined，而前后帧 has=1——`render(d)` 首行无条件 `state.data = d`，实例 spawn 首渲染/桥空窗的 `render(state.data || {session:{},...})` 把空对象写进共享数据、抹掉统一轮表，窗口内 hover 即 fb-html 旧卡；切会话 tab 触发 pane 重建恰好高频制造该窗口，故「老会话旧卡、新会话正常」）：render 改条件写 `if (d && d.session && d.session.sid) state.data = d`——空对象渲染不再抹掉轮表，spawn 实例后续 updateLive 直接用上一真帧渲染（比旧行为更快出 V2）；真帧写入链（__zusageUpdate 外层）不变 → v263 根治「范围/时间 Tab 点击无效」（用户实报 P0）：①根因=生成中 updateLive 每 100ms 重编 V2 整卡（估算/计时走字让 tipSig 每 tick 变化），mousedown 命中的按钮在 mouseup 前被 innerHTML 替换、click 落到共同祖先 closest(".zu-sv-tab") 为 null；Tab 切换提前到 tip pointerdown 委托（重建窗口前同步生效，click 保留键盘/兜底，同值幂等共存），按下即进 600ms 交互冻结保下拉展开；②updateLive 冻结扩 mouseInBar（悬停保活不整卡重绘，数字冻结在进入时刻，typeof 守卫兼容 VM 切片）；③compact tpsTip 面：Tab 同款 pointerdown（tpsTabActivate）+ showTpsTip 撤销 v255 对 V2 卡的冻结放行（悬停中统一冻结，交互路径清 __zuTipSig 天然放行）；④视觉 12 项（视觉审查 Agent 实测截图清单）：Tab 选中态纯白改柔和强调 rgba(87,200,255,.14)+恒字重 600 防跳动、hover 补背景反馈，左卡删「Σ有效输出 ÷ Σ生成耗时」公式行、标题改弱化「历史统计 · 不含进行中请求」（.zu-sl-title 仅本卡作用域覆写，旧八态卡不动）、主数字 +22px，X 轴跨日首柱两行 MM/DD+HH:mm 且跨日柱稀疏化必显、xEvery 8⇒6 收紧标签间隙，图例 Ultra 补 ✦，维度下拉补 ▾ chevron，标题 +6px/时间胶囊 padding 4px 10px，间距归 8/12 节奏，柱组居中+删 --zu-sv-n 死配置 → v264 第二根因收口（实机点击仍关 tooltip 定案）：tip 内控件点击 ⇒ pointerdown 处理器同步重编 innerHTML ⇒ 被点按钮 detach ⇒ 焦点跌落 body ⇒ focusout(relatedTarget=null) 曾无条件 mouseInBar=false + hideTip(true,"focus-leave") 强制关 tooltip——切换生效了用户也看不见（旧版 click-only 同样中招，这是「Tab 点击无效」体感的第二半）。修复：mouseInBar（指针悬停在条面/tooltip 上）时降级 hideTip(false) 交总闸拦截，指针真正移开由 mousemove 判定；纯键盘 mouseInBar 已 false 维持原强制关。行为级回归：切片派发 focusout 断言悬停中 [false,"focus-leave"]/离场 [true,"focus-leave"] → v265 按下即建总闸（实机第 4 次点击实验定案的第三根因）：tooltip 常经 focusin 打开（点击 .it 聚焦），快速移动/合成指针下 mousemove 采样可能全部被 150ms 节流丢弃、mouseInBar 停留 false，随后一次快照推送的 render-orphan 接管失败即关掉正在交互的 tooltip，点击 Tab 落在消息区；pointerdown 委托开头 mouseInBar=true + cancelTipGrace，「指针按在 tip 内」先于一切判定生效，render-orphan 受总闸拦截，下一 mousemove 重新判定 → v266 render-orphan 悬停保留（第三根因彻底收口）：生成中宿主 phase 切换（思考↔工具↔正文）每次走 render 慢路径整条重建条面，条目结构变化时接管失败曾直接 hideTip(false,"render-orphan")——快速移动/合成指针下 mouseInBar 常 false（mousemove 采样被 150ms 节流丢弃，tooltip 经 focusin 打开），悬停中的 tooltip 随每次 phase 切换闪断、点击 Tab 落在消息区（实机第 4/5 次点击实验定案）。修复：mousemove 处理器开头（节流前）记 lastPt；接管失败时指针仍在 tip 覆盖矩形内则保留旧内容原地显示（不重画、不收），指针一动由 mousemove 重新判定；条外维持原收起 → v267 lastPt typeof 守卫（v266 裸引用打破 overlay-fx-tip-keepalive/overlay-tip-activation 的 mousemove 切片沙箱，与 v265 mouseInBar 同款教训：实例作用域新增变量一律 typeof 守卫或同步补切片夹具） → v268 粘性跨代际（用户实报「速度 tooltips 现在变成老版本了」定案）：v255 粘性是模块级变量，热重载/重启后新代际为 null，新代际首帧恰逢 serve 空闲回收/重启窗口（本地实测 serve pid 数分钟内 8576⇒11362 频繁重启；json 链本地实测 1268 轮/197 会话产出正常）即回退旧卡；修复 = 粘性写 window.__zusageSpdSticky（旧实例不清除、新实例继承，跨热重载/重启持久）+ 四处 V2 消费点（buildLiveTip v2h / html(d) spdRebuildOr / tpsTip 数据包）统一 lastSpeedHistory 兜底——帧缺轮表时以最近一份有界轮表顶上（历史统计分钟级陈旧可接受，v257 同取舍），下一帧成功即覆盖 → v269 lastSpeedHistory typeof 守卫（第三次同款教训：v268 三处裸引用打破 overlay-speed-chart 旧图切片沙箱 3 例——实例/模块新增变量被切片引用必须 typeof 守卫已三令五申） → v270 用户实机验收四修：①「项目」范围按用户口径重定义=全部项目对比（原当前项目与「会话」差异过小，用户实报「应该是取 zcode 所有的项目」；默认维度按项目，dims=[project,time]，不再按 panePid 过滤，切到项目时 session 维度归 project）；②维度切换后 Tab 无效——结合①数据差异过小造成「无反应」假象，随①消除；③右上时间胶囊月日前带年（跨年两端各自带年）；④hover 卡时间行同日区间压缩（右侧只补时分秒）+ zu-sv-twrap 允许换行，长区间不再省略号截断 → v271 点击任意位置关闭根治（用户实报）：tip 内按压后 1.2s 硬保活窗——hideTip 对非 win-leave/escape 的 force 一律降级交总闸（left-bar 命中区边缘误判/焦点跌落/宿主重渲染等任何路径）、focusout 在窗内直接不关；pointerdown 记 lastTipDownAt（typeof 守卫兼容切片）；win-leave（真失焦）与 Escape 保留立即收 → v272 维度切换功能移除（用户裁定）：图表恒按时间聚合——删图表头维度下拉（tip+tpsTip 两处 change 委托、dimSel 拼装、四条 CSS）、speedTabActivate/tpsTabActivate 的 dim 归位规则；「项目」范围恢复当前项目语义（恒时间维度下「全部项目」与「全部」完全等价），标题加「当前项目 ·」前缀；speedSel.dim 结构保留恒 time（会话切换重置兼容） → v273 自适应布局+稀疏可视化+筛选栏重设计（用户 8 张截图 Goal）：①plot 自适应——删 inline 定宽，in-flow spacer（max(240, n*30+12)px）撑宽 + min-width:calc(100% - 30px) 拉满容器，柱组 flex 居中，多桶 spacer 触发横滚，网格/Y 轴/hover 共享同一 plot 坐标系（少柱不再左侧堆积大空白）；②hover 卡锚点改中心相对式 left:calc(50% + off)（plot 宽不再可算）；③today 有效桶 ≤3 且全桶 ≥4 默认聚焦有效时段，图表头「显示完整时间轴/仅显示有记录时段」次级按钮切换（speedSel.focus，切筛选重置，不改统计口径），聚焦带「仅显示有记录时段」提示；④数据覆盖提示 zu-sc-cov：今天「有记录 x/M 小时」、近 7 天「仅 x/7 天有记录」、本月「本月 x/N 天有记录」（分母=已发生时段，不含未来）；⑤筛选工具栏两端对齐——范围组左、时间组右（.zu-sv-time margin-left:auto），删分隔符，与统计卡/图表两缘对齐；⑥左卡精简——删「不含进行中请求」，实时状态并入标题行右侧轻量 zu-sl-sub（不再混入指标间），单柱时峰值/最低/最新 zu-sl-solo 弱化；⑦时间胶囊智能格式——同日「MM/DD HH:MM – HH:MM」、跨日不带年、跨月/跨年两端带年（v270 全带年撤销）；会话切换 speedSel.focus 重置 → v274 完整规格补齐（第二轮 Goal）：①spdChartLayout 统一布局参数入口（colPitch/spacerW/xEvery/valEvery 单处决定）；②柱顶数值稀疏化 valShown——n>8 按 ceil(n/8) 抽稀、首末与悬停柱恒显，16 柱不再数值重叠（hover 卡兜底完整值）；③最新柱 latest 弱化描边；④单点/双点 coverage 追加「暂无足够数据观察趋势」；⑤空态追加「尝试选择更长时间范围」弱化引导；⑥bkeys 截尾仅剩 recent（v273 聚焦改造时已自然移除非 recent 截断，超宽由 spacer 横滚承接不丢桶） → v275 点击偶发关闭+快速切换卡死双修（用户实报）：①tip 原生 pointermove 直接保活（mousemove 处理器 150ms 节流采样盲区让 mouseInBar 停留 false，left-bar 等 force 路径就能关掉交互中 tooltip；pointermove 高频纯赋值绕开节流盲区，总闸始终可靠）；②整卡重编 rAF 合并 scheduleSpeedRebuild——快速来回切 Tab 每次指针按下同步 innerHTML 重建形成重建风暴（卡死体感），同帧多次切换只重建一次，切片沙箱无 rAF 自动退回同步（既有 pointerdown 契约测试不变）；③dispose 取消待合并 rAF；④tipStats.hideSeq 最近 8 次收起原因序列（diag 定性偶发关闭） → v276 撤销 v275 的 rAF 合并（用户实报「会话切到项目卡死」定案）：被遮挡窗口的渲染帧暂停让 rAF 永不执行（本机 ZCode 常被 Chrome/飞书遮挡），切 Tab 排程的重编永不落地、tooltip 僵在旧内容；恢复同步重编（单次 1-3ms 可承受，「重建风暴」为伪问题），保留 v275 的 pointermove 保活与 hideSeq 诊断——遮挡环境一切交互路径必须同步落地 → v277 win-leave 降级可取消宽限（用户实报「点击 tab 仍自动关闭」，hideSeq 铁证 win-leave）：点击 Tab 引发的合成 documentElement mouseleave/瞬态 blur 与真离开在触发点无法区分，tipBoundaryHide 立即 force 关把正常交互打死；降级为 400ms 可取消宽限（cancelTipGrace 共用定时器，pointermove/mousemove 落回即取消），真离开半秒后收；取证 cause 带触发源（blur/edge）与 document.hasFocus 焦点态 → v278 更新失败可见性（issue #247）：updater 检查/安装失败落盘 plugin-update.json lastError（成功即清），⚙ 更新区在非 error 相位显示「上次更新失败」行；hook 链按 HOST_TARGETS 判已装版本 × 宿主 build 未登记适配时强制立即升级 + 会话明确提示（去重），marketplace 刷新重试 + 清单新鲜度校验点名宿主 CLI 静默失败 → v279 速度卡 Header 单行重构（第三轮 UI Goal §3/§5/§7）：标题居左、范围/时间双 Tab 组成连续操作区整体靠右，旧独立筛选行与顶部时间胶囊删除，窄窗 flex-wrap 整体降级不裁剪；统计时间迁至图表标题栏右端轻量文字（calendar 图标 + 紧凑区间 + title 完整 YYYY-MM-DD HH:mm:ss 区间），单位 t/s 紧随图表标题；左卡标题层改「平均速度」+ 小号「历史统计」标识（.zu-sl-k 行删除）；旧图共享类仅 .zu-sv-root/.zu-sv-chart 作用域覆写不受影响 → v280 速度卡横滚位置记忆（用户实报 全部×全部 拉到末尾、关闭 tooltip 再开回到开头）：speedCardV2HTML 根节点携带 data-sv-key=范围|时间 选择键；tpsTip 重编分支（showTpsTip 非冻结路径）重建前从旧 DOM 捕获 .zu-sc-wrap scrollLeft 连同键存储、键同才回填（hover/心跳重编不跳回头部、关闭再开含数据刷新后恢复原位、切范围/时间键变自动归零）；全量 tip drawTip 横滚保留从 keepTop-only 扩展到重开路径并加同键守卫（v232 盲恢复改键同回填，V1 旧图无 zu-sv-root 键按空串键行为不变） → v281 速度卡专项双修（第三轮专项 Goal）：P1 图表列宽稳定——V2 注入样式由仅钳 max-width 改 width+max-width 同值 !important（width=min(960px,calc(100vw-24px))、border-box，压过 .tip 的 width:max-content 与 tpsTip 内联 max-width:520），右图表列 flex:1 1 0 + min-width:0、滚动容器定宽 100%，列宽不再随 plot spacer（n×30+12）与图表头文案反向撑缩，Tab 切换整卡宽度恒定（视口足宽恒 960、窄窗恒 vw-24）；P0 hover 信息卡裁剪根治——卡从 .zu-sv-plot（被 .zu-sc-wrap overflow 滚动容器裁剪）移到 body 级 Portal .zu-sv-portal（模块单例、类名挂 .zusage-quota-tip 复用 boot 旧代清理链、pointer-events:none、z-index 同 tooltip 层 2147483646 且 DOM 序在后），内容经 SPD_PORTAL 侧信道（纯字符串、VM 切片安全、消费即清）由 showTpsTip/zuSpeedChartPick/speedRebuildNow 渲染定位，按柱体 getBoundingClientRect 右上⇒左上⇒钳边避让视口（safe 10px），横向滚动 capture 相重定位（柱滚出 wrap 视口即收），切 Tab/hover=-1/收起路径（hideTpsTip/hideTip）立即隐藏不留孤儿 → v282 档位说明浮层与 Tab 低对比选中专项（第四轮 UI Goal）：底部常驻十档图例整体移除（.zu-sv-legend 包装/分割线/占位全删，整卡高度由 Header+统计主体决定），改由图表标题栏「单位：t/s」旁问号按钮承载——hover/focus 即显不点击、Escape 只收浮层、icon→卡保活（延时收+卡内取消）、柱体 Portal 互斥（双方 show 互收防双层浮窗）、按柱体 rect 下方→上方→钳边定位、body 级浮层脱离 overflow 裁剪 + 显示移尾（B1 同款）+ dispose/热更双清理链；十档内容 spdLegendCardHTML 自 TPS_BANDS 升序生成（颜色/星标/边界与柱体、chip 同源唯一事实），当前档位高亮读按钮 data-sv-band（整卡重编自动更新、空数据不高亮）；Tab 选中态对齐 Hover 低对比背景（去 rgba(87,200,255) 蓝块：on=白 .07/浅色黑 .06 + 发丝内描边区分持续选中，on:hover .09/.07 轻微提亮，字重恒 600 维持 v263 防选中加宽纪律） → v283 档位说明浮层微调（用户反馈）：最大宽度 560→800px（仍钳 calc(100vw-24px)）；显示时左缘对齐宿主 conversation-bottom-dock-transition（composer 容器）而非整窗口/图标锚定，dock 缺失回退图标左缘、越出右缘钳边（与 v282 避让策略叠加） → v284 主卡定宽 800+左缘对齐宿主 dock（用户反馈澄清：上轮 800/dock 对齐实为主 tooltip 而非档位浮层）：V2 注入样式定宽 960→800（width+max-width 同值 !important 不变）；tpsTip 链 showTpsTip 在 V2 卡圤位后左缘改对齐 conversation-bottom-dock-transition（缺失回退 chip 锚定，垂直不变）；全量 tip 链 drawTip 渲染 V2 内容时写 tip.__zuDockLeft、positionTip 每帧消费（rAF 跟随不回退回 chip 锚定），非 V2 内容 null 走原锚定 → v285 速度卡左缘对齐锚元素（用户反馈：热重载后仍居中，指定基于 .it 速度格左侧对齐）：废弃 v284 的 conversation-bottom-dock-transition 宿主类名依赖（实测未生效），改为 positionTip 在 V2 卡（tip.__zuAlignLeft，drawTip 按 .zu-sv-root 置位）时 left=锚元素（.it 格）左缘钳边；tpsTip 紧凑链删 v284 dock 覆盖（原本就是 chip 左缘钳边）；档位说明浮层左缘改对齐主 tooltip 容器左缘（与主卡构图一致，替换 v283 dock 对齐） → v286 图表标题栏精修（第五轮 UI Goal）：标题 600/+2（V2 作用域覆写，不过重）；「单位：t/s」收为轻量「t/s」徽章（弱化前景+微亮底+圆角 5px，视觉优先级 标题＞单位＞档位入口）；问号换专用 Speed Bands SVG（细圆环+三级递增速度柱，currentColor 继承按钮色态，18px 视觉/26px 命中），aria-label 改「查看速度档位说明」；十档浮层/互斥/保活/清理链全部沿用 v282 机制不变 → v287 修复批：速度卡远端判定改只认快照 remote 标（本地 scoped 行也带 workspace_identity，旧判定把本地 pane 选「全部」误降级为本会话并显「远端会话仅显示本会话历史」）；精简链 tpsTabActivate 聚焦按钮改 t0.speedHover=-1（原 t.speedHover 在声明前引用必抛 TypeError，0 也会误高亮第 0 柱） → v288 会话累计模型明细费用列随 ⚙ 预估费用开关门控（原 v215 内联四列表漏门控，v253 共享 statModelsTable 收编时漏掉本卡——开关关闭后仍渲染「预估费用」表头与 ¥ 单元格；换 statModelsTable(sess.models) 与本轮/今日同源，关时收三列、空明细整块不渲染） → v289 火山方舟额度修复（issue #260/#261）：tooltip「其他源」行抽公共 helper otherSourcesRow 并在 info（未配置/暂不支持）分支同样渲染——主源不可展示时后台已查询成功的源（如火山 AK/SK）不再被提前 return 吞掉；其他源标签对复合源 id（vendor:providerId）回退裸厂商键查找；剩余口径（quotaRemain）在其他源行保持不变 → v290 速度卡交互与标签（2026-11-08 用户规格）：图表区滚轮横滚（tpsTip 本体 wheel 委托，deltaY→scrollLeft，不可横滚不拦截）；每柱恒显时间标签（8px 下 5 字符可容纳，稀疏化废弃） → v291 速度历史热力图（本月月历/全部历史 GitHub 风格双形态，档位色同源 TPS_BANDS、无记录中性灰、未来弱日期号）+ FATAL.gen 代际号进 diag（重注入取证不依赖计数字段归零）+ 首开/键变滚到最右 → v292 月历定稿第一轮：标题去粒度词改「范围 · 时间 · 平均速度」三段式；整卡定高 315px 四形态同高；跨月占位不越出星期对齐 → v293 月历设计图规格：列头周首日号与格中心对齐、7 行 1fr 铺满、滚动条样式落元素本体（v293.1） → v294 月历格专项：低饱和档位底 22% 混卡片色（v294.1 拍板去左色条靠底色辨档）、文字统一吃前景色、space-between 布局+min-height 治越界、容器查询三档字号 → v295 月历布局铺满（6 列×行 1fr 均分、紧凑态隐数字 hover 兜底）+ 柱状图系列修订八项：顺序时间恢复（v295.7 撤 v290 倒序）、柱距 24px 恒显时间（v295.17）、Y 轴刻度列外移滚动容器（v295.18）、首开滚最右（v295.13）等 → v296 热力图「全部历史」改最近 365 天窗口（周日起对齐补齐、窗外透明占位、无数据卡覆盖统计 v296.1）+ 方格随容器宽自适应横滚 → v297 热力图动态字号（6~14px 纯算术择优、宿主量测 __zusageSpdMonRect 一次回写、今日格加深 v297.1、分段高度诊断 v297.2、⚙ 面板同款 v297.3） → v298 chip 主数字改最后一轮真实速度（去「均」前缀，tooltip 左卡保留会话加权均，两处各自成立；无最后一轮真实值时面留空不显会话均）+ Y 轴刻度锁定柱区基线（v298.1）+ 左卡标题随时间 Tab 五命名（v298.2）+ 档位徽标下模型名（v298.4）+ 量测时机挂 display:block 后（08） → v299 本轮 tooltip 紧凑化（三行 KPI 家族首卡：statKpi 辅助行参数、模型表 headRight/tableOnly、工具/重试迁模型标题行右） → v300 会话累计卡紧凑化（同三行 KPI 形态）+ 会话总耗时跨会话长时长换算 + zusage 会话级平均耗时/平均首字延迟/Σ生成耗时聚合（>0 门控，旧快照降级） → v301 今日合计卡紧凑化 + 三张统计卡共用 KPI SVG 图标（KPI_ICON_PATHS）+ zusage 今日聚合扩平均耗时/首字延迟列 + 缓存命中率入输入格副行 → v302 统计卡行结构定名（请求次数/请求轮数/请求会话层级行、「总耗时」「平均输出速度」统一命名）+ zusage 今日去重会话数与 Σ工具调用（v302.2）+ 会话/今日模型标题行右并入工具统计（v302.3） → v303 项目累计卡紧凑化（根类并入 .zu-stat-tip--project 统计卡家族）+ zusage _project_usage 新聚合（平均耗时/平均首字延迟/总耗时/跨分片合成 avg_tps）+ 刻度列外移联动（v303.3/v303.4） → v304 工具调用卡紧凑化（定宽四列+sticky 表头+行 hover）+ statKpi 标题图标参数 + zusage 子代理单任务耗时/轮数聚合（v304.1）+ 模型名立方体 SVG 胶囊（v304.2） → v305 收口审查修复批（review-fix-merge）：轮播可视化编辑器 when: 键白名单+提示行转义（堵存储型注入面）；手写显式 false 高级条件保存保留、false 不再渲染为勾选态；热力图「共 N 天」覆盖统计 var 提升修复（原恒退兜底文案）且分母对齐可视窗口；今日 tooltip 轮数/会话数旧远端缺字段显 —；今日/项目 avg 耗时与项目 avg_tps 过滤 main_turn（与 avg_tps 同口径）；devKeepTip 持久化+re-click 放行；__zusageSpdMonRect 代际清理；speed_v2 聚焦切换测试随功能移除删除；未编号同批内容——轮播自定义短语可视化编辑器+文本模式、内置词包拆独立分片 04-rotator-builtin-packs.js（16 包）、⚙ 轮播分区「原作者」按钮、速度卡覆盖提示/聚焦按钮移除（2026-11-07 文案批） → v306 精简 tooltip 幽灵行框修复（\x01 结构化 HTML 哨兵只在主链 drawTip 被 tip.firstChild.slice(1) 剥除，精简链 showTpsTip 直塞 innerHTML 不剥——控制字符落成文本节点被 .tip 的 white-space:pre-line 撑出 ~20px 幽灵行框，V2 卡定高 300+overflow:hidden 下整卡下坠、底部被裁，实报上下 padding 不对称；补齐同语义 charCodeAt 剥除）+ 状态轮播主开关默认关闭（2026-11-09 用户规格：新用户/从未写过设置的用户不自动启用，显式开/关过的存量配置经 loadRotatorConfig 布尔覆盖原样保留）+ 速率 chip 右键直开设置（2026-11-09 用户规格：精简下 chip 是唯一常驻入口，contextmenu 镜像 .tps-cfg 路径——先收 tooltip 再开面板，并压掉宿主原生右键菜单） → v307 速度 tooltip 左卡「生成中估 X t/s」note 行删除（2026-11-09 用户规格）：生成中估算只留标题旁「生成中（估算）」徽标，瞬时估算值不再与历史均值同卡并列；完成态会话均被误标「生成中估」的边界（v298 speedValue 保留 avg 语义 × v263 门控只看 speedValue>0）一并消失（.zu-sl-note CSS 保留——旧版 speedCardHTML 回退卡仍用）；未编号同批内容——速度卡模型行原生 title 改纯 CSS data-tip 伪元素气泡（2026-11-09 用户实报：宿主内原生 title 不弹——生成期重建打断驻留 + Electron 宿主对 title 气泡不可靠，同轮播 zu-rot-tipt 先例）+ 悬停模型列表不省略（spdAggregate 增 withNames 仅整体口径产出全量 modelNames，消费点唯一带 fallback）+ 模型行补 aria-label 全名单（伪元素 content:attr 不进可访问树） → v308 切换任务主线程阻塞修复（用户实报「来回切换任务卡很久才反应」）：gitMount 的 live() 幽灵判定从裸 inGhostSubtree 改走 ghostOf 120ms TTL 缓存——裸调用逐祖先 getComputedStyle 强制样式重算，恰在切换的 React 重挂风暴（样式树最脏）里被 render/heavy 高频触发，CDP CPU 采样归因 inGhostSubtree 436ms/9.4s 近乎全部经 gitMount→live（每次切换聚集 ~48ms，与长任务 72-102ms 时刻逐一吻合），缓存路径实测仅 2ms；判定语义与 track 每帧 ghostOf(composer) 同款；未编号同批内容——.zu-sv-bars 由 space-between 改 flex-start + 两侧 5px padding（修少柱如「最近 3 轮」柱顶 nowrap 数值越缘撑出 ~2px 横向滚动）+ 单柱 zu-sl-solo 弱化移除（2026-11-09 用户规格，含 CSS）+ 合入审查撤销同批误入的 hovFreeze 悬停冻结（08 分片 render 接管链：与已合并 v224「悬停中 tooltip 随快照跟手刷新」契约冲突致 pill-theme 4 例红，其原生 title 驻留动机已被 v307 data-tip 气泡消解，净 diff 与 fork/main 逐字节一致） → v309 拉取模型「确认添加并保存」先探测后保存（用户实报 OpenHub-Gemini Base URL 少 /v1：宿主实际请求 {base}/chat/completions 得 405，界面报 "Model request failed."）：勾选 ≤24 个时逐模型 model-pull-probe （主进程按宿主同款 URL 语义发最小对话请求——openai 两型不自动补 /v1、anthropic 归一化补 /v1 拼/messages、套餐源=套餐 baseUrl+messages+Bearer；刻意不走 candidateUrls 兼容改写以复现宿主真实路径），行内状态 chip （检测中/可用+延迟/失败，title=分类原因+实际 URL+脱敏摘录）并发 4 刷新，全过自动写入、有失败自动取消勾选保留弹窗（可重新勾选强制添加，旧主进程 unknown action 降级直接保存；inject-main 白名单加 model-pull-probe，model-puller 增 probeModel/分类/脱敏） → v310 拉取模型探测体验收口（用户实测两报）：①失败原因悬停不显示——v309 在 chip 上挂的原生 title 在 Electron 宿主内不弹（v307 同款实证），改 data-tip 伪元素气泡（从 chip 左侧水平弹出、行内垂直居中，避开 .zu-mp-items 的 overflow:auto 裁剪，双语 aria-label 同步）；②路径错配自动修复而非红字提示——主进程探测 404/405 时对 ±/v1 邻域候选实测，命中即把新 Base URL 读-改-原子写回 provider_config（与 applyModels 共享 applyBusy 写闸、同供应商单飞：全选模型同 URL 全失败只测一轮只写一次），模型按新 base 重试，弹窗绿字披露 「已自动修复 Base URL 并写入供应商配置」（.zu-mp-fix），修复候选也失败时失败原因附「已尝试自动修复」；探测 ask 兜底 25s 改 65s（探测+修复+重试最坏约 45s 不能被错杀）；修复限定 openai 两型（anthropic 型宿主自动补 /v1 无此错配、套餐源 baseUrl 不代改） → v311 辅助档位写实（用户实报：添加后宿主「测试模型」报 reasoning_effort "none" 被上游拒绝——宿主 testModelConnectivity 绑 values[0] 最低档，openai 两型内置 catch-all 把默认最低档 disabled 映射成 wire "none"（zcode-builtin.json modelApiRules[2]/[3] 同款语义），Gemini 严格上游只收 minimal..max；探测链基础连通后追加辅助档位验证：按 catch-all 同款语义发 values[0] 等效 wire 值，被 400 拒绝时从错误文案解析上游接受集（解析失败退化为逐候选实测），验证后写实合法档位表——模型规则已存在直接写规则（values-only 稀疏合法、带 map 自洽结构不动），未落盘模型写 fetchCache 元数据由 applyModels 统一落盘（绝不在探测路径新建规则防双写重复），绿字披露「思考档位写入 minimal/…」；失败新增 reasoning 类文案附上游接受集；错误摘录保留完整脱敏文本供解析 → v312 输入类型/模型能力自动匹配（用户实报：拉取后能力区全空）。宿主侧定案（源码+内置配置审计）：modelRules 的 `.*` catch-all 对所有模型显式设保守默认（text-only、json-schema/联网/中段系统全 false），**无协议级推导**、能力位必须逐模型证据；个人稀疏规则字段级覆盖合法。证据源三路：①目录一致性收割——同名模型多 provider 收录的歧义守卫改为「可加证据字段全命中一致才采纳」（modalities 收 inputFormat 含 PDF；tool_call 只采显式 false；structured_output 只采 true），mergedMeta 第三参最低优先级并入；②确认流能力实测（caps 标志显式携带才跑，仅 chat-completions、仅正证据 2xx 写 true、4xx/网络失败不写保守默认）：图片 content part / response_format json_schema / 对话中 system 消息三项 6s 探测（2026-11-09 真实中转实测三项可判定；PDF 的 OpenAI wire type:"file" 部分中转不认故 PDF 只走目录；视频/音频/联网搜索无廉价如实验证不探测），写目标与 v311 同款双路径（已存在规则合并 properties 叶子且用户显式 false 不覆盖；未落盘写 fetchCache 由 applyModels 落盘）；③弹窗行内徽标（图/PDF/JSON）+ 绿字披露「能力匹配：图片/结构化输出/中段系统消息」；探测兜底 65s 放宽 90s → v313 工具历史回灌探测（用户实报：配置就绪后真实对话 Turn execution failed 400001——实弹二分定位为 OpenHub 中转全部 Gemini 系通道（3.5/3.7/3.8，流式与否）拒收 assistant tool_calls + role:tool 历史形状（C4-C7 全变体 400），与插件写入无关（裸形状同样拒），Anthropic 线同病；工具结果折进 user 消息反而 200（Gemini 原生映射）；同站 qwen3.8-max 正常=通道级缺陷。宿主侧无配置解（supportsToolCall:false 会令宿主对带工具请求直接报错更糟），落为警告性质：确认流第 4 项 6s 探测发最小工具历史形状，4xx 确定性拒绝才警告（超时/网络/5xx 不定不警），琥珀 .zu-mp-warn 披露「代理任务在工具轮次会失败，纯对话可用」，绝不写任何配置位，结论按拉取会话 fetchCache 去重（裸探测无会话不去重） → v314 规格补全（用户实报 maxOutputTokens 89642 超上游 65536 上限 400）：宿主预算链定案——wire 输出预算 baseline=已解析 optionSpecs.maxOutputTokens.max（未写=内置 catch-all 128000），预轮 cap=min(baseline, 窗口−用量−1000) 只下调不设上限（model-token-limits.ts resolveModelStepMaxOutputTokens），超 spec.max 是宿主侧硬拒绝非钳制——所以「不写输出上限规格」会让请求预算完全脱缰。applyModels 是 append-only：先添加的模型在目录证据迟到时永远拿不到写实，v314 在确认流探测路径用拉取会话元数据补「缺失」键（properties.contextWindow / optionSpecs.maxOutputTokens.max，绝不覆盖已写数值、带 map 自洽结构不动、applyBusy 写闸），绿字披露「规格补全：输出上限/上下文窗口」；当日已手修用户配置 max=65536（上游 400 报错自证上限，中转 max_tokens=65536 实测 200）；收口审查补齐：禁止凭据重定向并按实际 key 脱敏、供应商来源与档位 CAS 守卫、缓存身份绑定及已验证路径迁移、自定义 map 不猜测、供应商显式能力优先且 false 保留、修复后补规格、工具限流不误警告、确认单批互斥和逐项强制添加、关键披露停留至再次确认、关窗清理等待与模块 dispose 失效 → v315 「原作者」悬停提示被滚动区顶缘裁剪修复（用户实报截图：气泡向上弹、只露底边一线）——cap 内触发点（原作者/自定义短语模式切换）气泡翻到触发元素下方 `bottom:auto;top:calc(100% + 6px)`，右对齐保留；cap 贴 .zu-settings-body（overflow:auto）顶缘是根因；向下弹常规布局落进分区卡片区域可见，纯 CSS 无视口碰撞翻转、cap 滚动至贴滚动区底缘时对称受限（v310 .zu-mp 左弹先例同款取舍） → v316 「压缩上下文」按钮视格重做（用户规格）：全宽 40px 胶囊、无边框、中性深灰半透明底（暗色=白叠加 6.5%/hover 10%/active 14%，浅色=黑叠加 5%/8%/12%，html.dark 分组自动跟随明暗与 zai 主题）、13px/600 文字（字号走 --ui-font-size 令牌 calc(-1px)，随宿主界面字号缩放）+ 18px 收缩双箭头 SVG（currentColor，flex+gap 8px 图文整体居中、nowrap）、focus-visible 焦点环（宿主无 --color-focus-ring 走 fallback）与 :disabled 半透明；reduced-motion 组整体移到全部受控规则之后（@media 不增特异性，置于按钮 transition/弹框 animation 基础规则之前会被同特异性后置规则压成死代码，review 实锤修复），弹框动画一并恢复实效；注入/判定/确认弹框/提交通道逻辑全不动 → v317 ⚙ 面板上层 body 级弹框内按下不再联动关闭设置面板（用户实报：词包「查看」弹框点遮罩/✕ 连设置一起关）——面板外点 mousedown 判定按 e.target 向上匹配弹框根类名（.zu-rot-pk-dlg/.zu-mp-ov）：遮罩关闭监听与面板判定同在 mousedown、target 阶段先执行并已把 rotPkDlg/mpModal 置 null，变量 contains 守卫对遮罩路径失效（✕ 走 click 判定故 contains 版已好、遮罩仍坏），closest 沿已 detach 的残留子树仍命中；弹框外点击照常关面板、无 closest 的 target 按弹框外处理 → v318 chip 字体切 sans（用户实报 Windows 上 chip 数字与中文大小不一，mac 无此问题，最终方案）：宿主 --font-mono 首选 ui-monospace——Windows 落到 Consolas（内置浏览器实测 13px 数字墨迹约 8px），中文回退 Microsoft YaHei UI（11~12px），条/chip/tooltip 内中文显大 ~40%；原生 UI 无此问题靠 sans 配对（Segoe 数字 10px + 雅黑 11~12px，配比 1.1）。缩放面路线三轮实机回退后整体废弃：ZuCJKFit CJK 面（90/82/76%；82% 真机像素测量实测配比仍 1.2 嫌数字小，76% 后数字锐利但配比失衡）与 ZuNumFit 数字面（ASCII 110%，实报数字边缘发虚——size-adjust 缩放路径光栅化比原生整数尺寸软，canvas 拉普拉斯方差实测低于原生面）全部删除。定稿=条/chip/tooltip 全部 30 处 mono font-family 换 var(--font-sans,…)+ 既有 tabular-nums 保留（含 01 模块 rateTip 内联 cssText 兜底，被 quotaTip/rstTip/tpsTip 整体复制）：Windows Segoe tnum 实测生效（13px 同 7 位任意数字恒 56.12px）数字刷新不抖宽，Segoe 数字 10px + 雅黑 11~12px 配比 1.1 与原生同源，零缩放零模糊零调参；mac SF Pro+苹方天然同构（用户实测无失衡），Linux system-ui tnum 未实机验收；⚙ mono 域（06 设置面板 .zu-src-field、.zu-mp-*、.zu-notes-* 与 05 rotator 编辑器 .zu-rot-*）仍走 mono 令牌 → v319 速度格数字与单位加距 4px（用户实报 "158.9t/s" 贴字，且「修改过程中对的、判定生效又变回去」——两条渲染路径只有一条有空格）：①实时桥路径 zuBarSpeedView text="… t/s" 有空格但切 sans 后 Segoe 空格 7.15px→~3.7px 视觉贴字，.zu-live 加 word-spacing:4px（用户实机逐档对比定稿）；②无桥 DB 回退路径 chipFace（07）数字直拼 '<span class="dim">t/s</span>' 根本无空格字符、word-spacing 对其无效——补空格后与①渲染一致；用户看到的「忽对忽错」=生成中走①、完成/无桥走② → v320 「不在本地库」提示与 ⚙「数据库统计」注记不再写死 ~/.zcode 路径（issue #279：宿主 dataBaseDir 迁移后旧提示误导）：tooltip 改中性描述并指引重装/更新、⚙ 注记改「只读本地用量库（默认 ~/.zcode/...，跟随宿主 dataBaseDir 迁移）」；用量链 DB 路径解析本体在 zusage.py / token_rate.py / inject-main.cjs（非浮层），此为配套文案 → v321 速度格贴字真根因修复：`.zusage-root .it>span:not(.eb)` 的 inline-flex 把速度格也 flex 化，flex 剥离文本 item 尾随空格——数字态（数字+span.dim 两 item）空格 spaceW=0、v319 的 word-spacing 无效（CDP 实测墨迹间隙 0），状态词态单文本 item 不受影响故「动态对、停止贴」；选择器豁免 .zu-live（外部 flex item 布局块化等价、零变化），空格与 word-spacing:4px 恢复生效，间隔与动态态一致 ~7.7px → v322 速度格 word-spacing 4px→2px（用户实机目测：7.7px 偏宽，收窄到 ~5.7px） → v323 速度格 word-spacing 2px→1px（用户实机继续收窄：~4.7px） → v324 完成态数字与 t/s 零间隔：chipFace 去除空格字符（7.7→5.7→4.7px 逐档后用户定稿 0）。动态态（单文本 "… t/s"）仍空格+word-spacing:1px ~4.7px；word-spacing 对完成态无空格文本不再生效（CSS 保留无害） → v325 动态态 word-spacing 1px→4px（用户实机回定；完成态零间隔不受影响——无空格字符可加距） → v326 数字与 t/s 间距改用 inline-flex+gap:5px+baseline：去除 word-spacing（用户实测调值无视觉变化——完成态无空格、动态态单文本）。动态态整条渲染（07 render live 分支）与原地更新（08）统一走 zuLiveFaceHtml 拆「数字+dim」两 item，gap 才有 item 可分；状态词态保持单文本。完成态 v324 曾零间隔，v326 起与动态态统一 5px（用户屏幕验证接受）；函数声明必须实例级（html(d) 分支块内是 Annex B 块级声明，live 分支 TypeError / 08 ReferenceError，实测 44 测试红） → v327 V2 左卡标题行防破版（另一台机器实报截图：--ui-font-size≈20px 浅色主题下「最近18轮平均速度」截断+「思考中」竖排折行）：标题行需求宽随字号线性增长而卡内宽固定 184px（实测 14px 需 151.1 余量 33、ui≥17 必溢出），.zu-sv-root .zu-sl-sub 加 flex:0 0 auto+white-space:nowrap——状态词永不收缩竖排，溢出收缩由标题独享 ellipsis 降级；本机默认字号视觉零变化，CSS 契约断言锁定 → v328 宿主卡顿治理（specs/perf-lag-reduction.md）：流式期间插件在宿主渲染线程的工作量与会话文本量/历史轮数解耦——①turn-stats ingest 字符计数改无分配码点计数+按行缓存（原 Array.from(text).length 整串拆数组，单次 0.35→4.1ms 且跑在宿主 store 通知链内，现 0.02→0.4ms）；②spdUnpack 按 speed_history 引用 WeakMap 缓存（6000 轮单次 ~5ms，占速度卡生成 95%）；③updateLive 快路径未悬停本格不再每拍白建整张 V2 速度卡（只记 view 标失鲜，drawTip 打开瞬间 liveTipRefresh 补建，兜底 1s 保鲜；悬停仍每拍）；④非 live 会话数据帧未变时 500ms 内心跳不重复整条 render（原每 100ms 全量重建 tooltip 串+五个 enhance*）；⑤轮播主开关关闭态 65ms 帧步降为 1s（仅剩遗留 DOM 还原的整文档查询） → v329 修复项目累计 tooltip 点击「查看全部模型」异常收起与同模型大小写重复：①根因=按钮未在 pointerdown/mousedown 阶段阻止默认/冒泡，且 hideTip 1.2s 保活因 mouseInBar=false 被绕过导致 left-bar 误杀 tooltip；在 pointerdown/mousedown 增加对 .zu-pj-more 的委托与阻止默认行为，hideTip/tipLeaveAt/mousemove 硬保活 1.2s 不受 mouseInBar 干扰；②zusage.py 聚合与计费统一对 model_id 大小写归一化（优先保留大写/官方名，合并同模型如 GLM-5.3 与 glm-5.3，费用累加不漏）。 → v330 宿主 3.18.0 loading 行结构适配：①chat-loading 行 label 类由 .zcode-loading-label 换成 .animated-gradient-text、spinner 图标位由 span.grid 换成带 data-chat-loading-icon 属性的 span（.font-mono 耗时格未变），轮播挂载/还原选择器双兼容（chatLoadingLabelOf/chatLoadingPixelGridOf，旧结构优先），label 未命中时不再隐藏宿主耗时格（宿主再改结构时退化为保留原生计时）；②「我方最后写入」基准由模块级单例改挂 label 自身 data-zu-last-text 属性，修多个 loading 行并存（多分栏并发请求）时后处理行的宿主文案快照被词组污染；③「拉取模型」选中套餐源而列表暂不含它（套餐 token 的解密密钥异步到位）时重问一次、仍没有则提示凭据暂不可用，不再落到「只有一个供应商就用它」而改投别的供应商；⚙ 额度披露文案补充钥匙串密钥的读取。 → v331 项目累计 Tooltip 双范围统计（specs/all-projects-usage.md）：zusage 新增 _all_projects_usage 全库聚合（归属单元=会话、parent 链取根环守卫、项目键=(project_id,归一化目录) 承 issue #248、未归属单列桶、totals==Σ projects 对账；桌面快照链顶层 all_projects，serve/桌面 json 带、CLI/MCP/远端子查询不带；_PROJ_CACHE 水位缓存，实测 2.6GB 库 ~210ms/次）；渲染端头部右上「当前项目/全部项目」双 Tab 替代范围胶囊（低对比选中对齐 v282，pointerdown 同步重编+click 幂等吞掉，归属键变化重置），输入格新增「含缓存」副行（cache_read 原值、同「含思考」层级、两模式同规则），全部项目模式新增四列项目明细表（模型明细之前、默认前 5、projTipProjExpanded 独立展开、未归属显本地化文案、名称转义+title 目录、截断 500 提示、空态不渲染表头），缺帧显「全部项目统计暂不可用」不借当前项目冒充。 → v332 工作流支持（specs/workflow-support.md）：zusage 把 sess_dwf-*（宿主动态工作流子代理，query_source='workflow_child'）归入子代理类——sub.list/明细/费用/速率聚合四处 query_source 门扩展、is_sub+sub_kind 字段、任务名从 dwf_actor.name 反查、快照池分桶防挤占主会话 top-6、_sub_item 下发 tps_out/tps_gen 速率分量；渲染端在会话流工作流卡（workflow-card data-workflow-run-id）注入 .zu-wfrun 汇总 chip（token 合计 + Σout÷Σgen 完成态聚合速率 + DOM 实时运行状态，悬停出逐执行者 tooltip，复用 subTip 浮层与委托监听），⚙ 新增「工作流卡汇总」开关；08 分片顺手去除 v176 以来整段重复定义的子代理 chip 块（两份 138 行逐字节相同，行为不变）。 → v333 智能体后台运行的状态同步（specs/agent-background-support.md）：后台智能体（AgentProfile 后台子代理）会话身份与前台子代理同构（sess_subagent_* / query_source='subagent'），DB 统计链天然覆盖零改动；修复实时面缺口——①运行中子代理集合在消费侧并入桥快照 backgroundWorks（kind='subagent' status='running'，事件驱动 state 键、窗口无关）补给，后台智能体把启动行滚出父会话 60 行窗口后槽位估算与「子代理运行中 ×N」计数不再丢失；②宿主状态面板 Agents 分区行（v4-running-subagent-item + data-child-session-id）注入 .zu-substat 速率 chip（槽位估算→「估 X t/s」、tps_avg 回填、无数据显「运行中」，tooltip 复用 subRowTipHTML 与 subTip 委托），render 尾部 + heavy 双对账点，共用 subRate 开关。 → v334 审查修复批（review-fix-merge 四路并行审查）：①zusage latest 候选与 CLI current 排除工作流 actor 会话（run 进行中多个 actor 轮流活跃会把顶层 session/current 顶成 run 视角，此前分桶注释声称已防而 latest/current 实未防）；②renderSubAgentRows 关门收浮层条件收窄到 .zu-subrate——原宽条件在 subRate 关 + wfChip 开时把悬停中的 .zu-wfrun/.zu-substat tooltip 每拍杀掉（闪烁）；③dispose 摘净链与 00 启动自清列表补 .zu-wfrun/.zu-substat（pane 回收后 chip 冻结 + 死实例 tooltip）；④renderWorkflowCards 不满足渲染条件的卡摘旧 chip（run 失败后「运行中」残留）+ tooltip 数据包每拍重写（requests/actor 名不进 sig 的打开瞬间新鲜度）+ 状态行去内层 ttEsc 防双重转义；⑤subRunningList 加快照 sessionId 校验（切会话一拍内不并入上一会话后台清单）；⑥substat「运行中」兜底态独立 run tooltip 口径 + chip 回位守卫 + 用例钉住 3s 新鲜度门与工作流卡防漂移负向夹具；⑦zusage _TASK_CACHE 失效键补 dwf_actor 维度（动态新建 actor 名字有界丢失）；⑧specs 与文档漂移同步（chip 面无状态点、开关持久化形态、CLI stdout 增量字段措辞、补给槽位优先级取舍）。 → v335 第二轮复审修复：①zusage 池分桶回归修复——v334 改 latest 候选时把 normal 桶误改 ranked[:6]（含普通子代理），恢复 normal=主会话独占、子代理/dwf 同入子代理桶（防挤占主会话 top-6 的 v332 语义）；②_TASK_CACHE 失效键改 greatest(time_created,time_updated) 覆盖纯改名；③renderWorkflowCards 的 runIds 收集循环对被宿主剥掉 runId 的卡也摘残留（空 runIds 早退前执行，wfChipStale 定义上移至循环前）；④测试设防：关门收窄行为锁（宽条件即红）、dispose/00 启动表三类 chip 源码契约、_TASK_CACHE astamp 失效用例、正常子代理不占 normal 桶用例；⑤spec §6.1 残留「运行中状态点」措辞清理。 → v337 后台智能体的主格速度关联（specs/agent-background-support.md §3）：后台槽位经 backgroundWorks 补给在跑而主会话自身无实时轮（空闲/上一轮已完成）时，updateLive 合成 runningTool=Agent 态让速度格走既有子代理分支（「子代理运行中 · 估 X t/s」×N；槽位绑定中/思考期降级状态词），后台全部结束（槽位解绑）自动回落会话均——主格不再静态；主会话自己的轮在跑时优先原 stats（v87 合成分支先行）。 → v338 项目累计卡体验批（用户规格四连；v331 迭代）：①分区名并入首列表头（项目明细/模型明细=各自首列 th，独立标题行删除；工具调用·重试与截断注记降级为 .zu-pj-mnote 右对齐 note 行、仅有值时渲染，「按用量排序」占位删除——v331/v332 批已落基线，此处汇总声明）；②高度自下而上——切 Tab/展开明细的高度变化底边固定（projTipPrevBottom 基线 + projTipPositionGrowUp 反推 top，max-height 钳制保证 top≥8；首次弹出无基线回退原锚定，仅项目卡路径）；③表体视口帽——项目卡 .tbody 破共享 60vh 帽，覆写 max-height:calc(100vh-36px)=视口帽扣根纵向可达 chrome（上边框1+上内距10+下边框1），内容不超窗完整展示无内滚、超窗转表体内滚（其它统计卡维持 60vh）；④全部项目模式行四第一列=项目数量格（KPI folder 图标，计数=projects_total 截断前真实数或列表长度；费用可见三格 .zu-turn-kpis--trio 3 列网格、费用关退 --duo 两格）。 → v339 详情卡点击空白/Esc 关闭（issue #297）：document mousedown 捕获外点判定（tipOutsideDown）——target 落在自绘浮层本体/条面/设置面板/各弹框之外即收，主 tip cause="outside" 进 hideTip 硬保活窗白名单（v271/v329 的 1.2s 窗不再吞「点过 Tab 后点空白」；devKeepTip 常驻模式契约不变仍只认 Escape/齿轮/再点同格），额度/速率/重置卡/子代理行内/git chip tooltip 与费用说明/档位说明浮层一并收（柱体 Portal pointer-events:none 无需排除）；document keydown 冒泡全局 Escape 兜底（tipGlobalEsc）——焦点在 body 时既有元素级 Esc 链收不到，此处一次收一个且不 preventDefault/stopPropagation 不吞宿主语义，冒泡挂载保住 tip 内「先收档位说明不关卡」分层。 → v340 心跳不再深拷贝整窗快照（issue #309，长会话卡顿；规格 specs/perf-lag-reduction.md 规则 10–12）：桥 v2 的 getState() 每次都是整窗深拷贝（本机 374 行 ≈1ms，报告者 6868 行 ≈86ms），而 100ms 心跳里 bridgeTick 健康检查与 updateLive→subRunningList 每拍各读一次（无 stats 时「思考中」合成再读一次）、每次 store 通知还有 subscribeStore 与 overlay 回调各读一次，v2 桥下 ≥20 次整窗拷贝/秒。三处修复且与桥代际无关（v2/v3 均有效）：①心跳经 handleSnapshot 读 handle 上的快照记录（通知回调写入，超 SNAP_FRESH_MS=2s 才回源一次并兼作 store 关闭/换代探活，时钟回拨按陈旧）；②turn-stats.js subscribeStore 把本次已读 state 传给 changed(state)，回调不再二读；③通知处理按实测成本自适应合并（上次处理 ≥8ms 时间隔 min(1s, cost×9)，占比 ≤~10%，尾部定时器归订阅持有、退订即清；廉价会话逐字不变）。pane 切会话仍由 handle.sid/sideKey 即时重绑；不改桥模板与 BRIDGE_GEN（冷路径）。 → v341 issue #309 复审补修：子代理槽位通知回调复用 changed(state) 不再二读；通知处理同步分支作废迟到的尾部定时器；全局 setTimeout/clearTimeout 缺席时不抛进宿主通知链（退回同步处理）；订正「窗口恒 60 行」旧注释（reducer 增量不截）。 → v342 ⚙ 面板底栏「反馈问题」左侧新增「联系我」按钮：点击经 openMpShell 复用 .zu-mp-ov 弹窗外壳（收窄 .zu-ct-ov 卡宽）展示维护者微信二维码远程直链（http 直链经实测可用；https 不可达；宿主渲染页 file:// 无混合内容拦截），加载失败隐藏图片换文字兜底；Esc/遮罩/✕ 关闭沿用壳协议，外部点击豁免走既有 .zu-mp-ov 白名单。随批修复既有潜在缺陷：openMpShell 系自有弹层被 modalOpen（v62）误判宿主模态——body 直挂全屏遮罩+内部 role=dialog 完整命中两层判定 ⇒ track 收条连带 closeSettings（用户实报：点「联系我」/关弹框后设置面板被关）；modalOpen 两层扫描与 isOwnOverlay 豁免清单补 .zu-mp-ov/.zu-rot-pk-dlg/.zu-compact-dlg，宿主真模态判定不变。复审补修：.zu-ct-img 补 [hidden] 显式隐藏（作者 display:block 压过 UA [hidden]，同 .zu-update-progress 先例）；mp 壳 Esc 升捕获相+stopPropagation 对齐 rotPkKey 协议（焦点在面板内按 Esc 曾关面板留弹窗）；error 守卫改 isConnected；img 补宽高属性防加载回流；09 面板外点白名单补 .zu-compact-dlg；⚙ 联网边界披露「联系我」图床拉图。 → v343 turn-text 回推诊断计数（issue #321「生成时长缺失，暂不显示速率」每轮常驻且零可观测）：完成态占位行的速率来自数据库富文本回推（token_rate.py --turn --current），此前回推失败全静默——空交付不区分「主进程没回（旧冷文件/通道断）」与「Python spawn 失败、15s 超时、非零退出」及「库没追上」。渲染端新增页面存活期单调计数 rt（sent、ok、empty、miss、stale，空交付原因细分 spawn/timeout/pyerr）随 FATAL.det.rt 落 diag-*.json；miss=请求 20s 无回执（略大于主进程 15s 超时），stale=未匹配在途请求的设计内淘汰回执；主进程空交付带原因标签属 inject-main.cjs 冷文件改动，需完全重启才细分，旧主进程回退落 empty 桶。 → v344 增强提示词按钮（specs/prompt-enhance.md）：模型 chip（chat-model-select-trigger，空配置「管理模型」分支同名）左侧 ✦ 按钮，chip 缺位回退用量圆环左侧；点击读 composer 草稿（__zcodeLexicalInputE2E，Lexical 直写 DOM 不进 EditorState 的唯一官方写通道）经 pluginRequest("prompt-enhance") 主进程按会话模型凭据（v4-model-config 实时选择优先、快照 last 兜底）一次性非流式改写后回填前重读草稿比对防覆盖用户编辑，再以 setText 替换，20 秒内按钮变撤销态恢复原文；增强中忽略再点（主进程 60s 超时 + 渲染端 75s 兜底）；警示态 4s 自愈（空草稿/模型未识别/失败原因/冲突）。实现落 model-puller.cjs enhanceText（三协议非流式 POST、套餐源 planTokenOf 解密、api-key 型自定义供应商、错误摘录脱敏）+ inject-main 白名单三动作（prompt-enhance / prompt-enhance-cancel 取消 / enhance 开关，enhance_enabled 缺省开显式 false 关、推送面 enhanceEnabled）+ ⚙ 面板「回答统计」分区开关行（v405 迁入「提示词增强」分区顶部）。增强中再点按钮=取消在途请求；主进程不认识新动作的旧版本回 unknown action，按钮按失败警示不挂起。 → v345 issue #327 回答末尾统计行逐拍消失/重现加固：scanDeterministicLines 在 owner 令牌取不到的单拍里对已验证归属的行整块 remove 且当拍 continue 不重建，令牌逐拍抖动即呈约 0.5s 一档的亮灭、块高归零下方内容跳动。现对「证据缺席」型空令牌（owner 无归属实例 / sid 实例暂无会话）且行仍属同一 tid（新增 __zuDetTid）宽限：连续 3 拍且跨过 1s 才撤（拍数防回执爆发耗尽、墙钟防后台节流拉长，同一扫描内多 box 命中同一行只计一次，时钟回拨视为到期，恢复一拍清零）；scope 与 sid 不符或侧聊远端（属于别的会话的反证）、归属换成另一个有效令牌（SID/scope 切换）、无 __zuDetOwner/__zuDetTid 的遗留行仍即时撤，fail-closed 对这些情形不松动。带行 box 令牌为空的原因拍数（owner/sid/scope）、宽限放行数 grace、空令牌撤行数 removed、非空令牌换代撤旧数 swap 与本代起算时刻 since 累计进 FATAL.det.nullOwner 随 diag 落盘，供报告者回传定位是哪个写入方在抖动。未证因果：本机复现不了，宽限属加固而非已确认根因的修复。 → v346 手机远控中继（specs/mobile-relay.md、specs/mobile-userscript-build.md）：asar 双段注入（stash 捕获宿主 relayProtocol 合法 send 入口，seq/ack/分片全归宿主协议栈；uplink 钩子包裹 onRawTransportPayload，带 zuUp 标记的手机上行帧在 acceptPayload 严格 seq 校验前被消费）；按宿主报告的 mobileTaskView 精确 target 推送完整快照；触发模型与桌面同源（DB 写入 fs.watch 300ms 去抖事件驱动 + 30s 兜底心跳 + config.activity_min_ms 同一限频），手机上行配置达成消费门控（clientReady）后才查库推送、按 zusage3.show 裁剪 chips；油猴接收端改为编译产物（src/mobile 分片 + 桌面 06/07 锚点提取构建，一次产出正式/调试双版本，锚点缺失构建报错） → v347 状态轮播附加工作时长与悬停提示（specs/status-rotator-work-duration.md；性能预算 specs/perf-lag-reduction.md 规则 17）：①appendWorkDuration 开关（默认 true、显式 false 保留，存 zusage3.rotator2）开启且 labelSource=phrases 时在 loading 行 label 后追加宿主同款「工作中 X 分 X 秒」兄弟 span（.zu-rotator-elapsed，格式逐句对齐宿主 formatConversationWorkDuration：max(1,round(ms/1000)) 拆天/时/分/秒非零入列至多两段、中文值与单位间空格；起点锚 turnHeader.startedAt 与宿主折叠头计时逐秒一致，宿主文案节点在虚拟滚动内无生产 API 故自算）；②悬停纯 CSS tooltip（data-tip + zu-rot-livetip 伪元素，内容同款文案）独立于开关①恒随轮播，零监听零布局读取，气泡静态 pointer-events:none 防偷 hover 抖动；③写入纪律（规则 17）：span 判位 nextElementSibling O(1) 零新增文档级查询、textContent/data-tip/classList 带比较前置判断按整型秒门控（同秒内 tick 零 DOM 写、每行至多 1 写/秒，不在打字机 15Hz 写流上叠加），文案缓存挂 rotatorRuntime 随热重载换代，restore 名单并入既有 querySelectorAll 选择器串；④⚙ 面板「追加工作时长」checkbox（.zu-rot-append-duration，启用行之后）走既有 setCb/change 尾缀统一保存链，底部预览卡不联动；⑤两轮用户实报修复——文字隐形根因=宿主 gradient label 的 -webkit-text-fill-color:transparent 是继承属性压过规则 color 使气泡文字全透明（CDP computed 实证，pointer-events 实测 auto 排除禁点），气泡显式重置 -webkit-text-fill-color:var(--color-tooltip-foreground) 堵继承；红色泛光根因=宿主 label 自带 filter:drop-shadow(rgba(255,0,85,.45) 辉光)（255,0,85=宿主渐变首色，shimmer 固有）不继承但作用整棵子树，气泡作为 label 伪元素子盒被整体泛光——data-tip/类改挂行容器 [data-testid="chat-loading"] 脱离作用域，label 旧代际属性每拍清退防热重载双气泡，还原名单行级摘除；样式对齐宿主原生 TooltipContent 视格（asar 实证 rounded-lg border-border bg-tooltip px-3 py-1.5 text-ui-sm，原生即无阴影——用户点名去阴影）：去 box-shadow、--color-tooltip/--color-tooltip-foreground 反色变量、var(--color-border) 边框、圆角 8px、padding 6px 12px。 → v348 速度与统计浮层适配大字号（specs/speed-tooltip-adaptive-layout.md、specs/stat-tooltip-large-text.md；开发早于 v347、晚于其合入，代际号按合入时间线顺延取 v348）：①速度卡 spdFitTip（02 分片）——固定 760×300 改 CSS 变量驱动（--zu-sv-width/--zu-sv-height/--zu-sv-left-width 注入 tip，未设置时 fallback 精确回落旧值），字号异常增大先按 14px 基准整体 zoom（下限 0.8），只按筛选栏/左卡量尺寸不读图表横滚内容，空间不足再按内容扩高（>300 加 12px 呼吸间距）并经 tip 纵滚到达，视口变化经既有定位周期 reset 重算、字号变化留待下次重建经 previous（__zuSpeedSize，含 font）失效重算，同视口同字号内 previous 防悬停中逐拍重建的尺寸抖动；②统计/模型名 fitModelNames（02 分片）——.zu-model-fit 按实际宽度缩字号至不低于 10px、仍放不下保留省略+title 全名，接入速度卡/统计卡模型表/项目卡/fxTip/子代理浮层（子代理浮层 td 补 max-width 帽让 fit 在表级溢出档生效）；③统计卡「输入」标签 .zu-kpi-label nowrap + .zu-stat-k flex-wrap（07 分片），命中率徽标允许换行不重叠；④多柱（n≥10）柱组 .zu-sv-bars--spread 均匀铺满、柱宽不拉粗（部分恢复 v273⑤ 废止的 space-between，仅多柱档）；⑤图表横滚位置 __zuChartScroll 关闭时捕获/重开同键回填（修隐藏态 scrollLeft 恒 0），root overflow:visible + tip overflow-y:auto、wheel 到边放行默认滚动，键盘 Tab 进滚动明细区（role=region）+Shift+Tab 归还；QA 门 ZU_GEOMETRY_ONLY（tests/speed-tooltip-host）覆盖 14/17/20px 字号与重叠断言。 → v349 宿主定时器慢拍缓释（issue #342，性能预算 specs/perf-lag-reduction.md 规则 18）：报告者（Windows/内置浏览器面板活动期）只读定时器归因记录到 bridgeTick 51–93ms、heavy 55–75ms、coordinator 54–63ms、flush 55–92ms 单拍——规则 10–12 后正常拍已 <5ms，慢拍=正常工作被宿主主线程争用拉长 + 长窗口会话 2s 回源一次的整窗深拷贝（≈86ms/次）。两处自适应缓释，只在实测单拍超预算时介入、廉价环境逐字不变：①handleSnapshot 回源实测 ≥8ms（规则 12 同阈值，perfMs=performance.now 优先缺位回退 Date.now）时本 handle 新鲜窗逐档退避 2s→4s→8s（h.freshMul），<8ms 立即回 1 档，影响面仅静默期思考合成 phase/后台清单与探活的陈旧上限 ≤8s（「已观察 Xs」走字按 bornAt 推进不受影响）；②heavy/coordinator 600ms 对账单拍 ≥16ms（含界）时跳拍（lvl∈{0..3} 每实跑升档后封顶、跳拍窗 600×lvl 右开；lvl=1 稳态不跳拍只吸收「前拍拉长后拍准点」尖峰，稳态有效降频自 1.2s 起、封顶 1.8s），<16ms 立即回 600ms（heavyLvl/heavyRunAt 实例闭包、coordLvl/coordRunAt 协调器闭包，setInterval 拓扑与 dispose 不变），降频期最坏影响 chip 兜回/pane 自藏延迟 ≤1.8s。诊断随 diag-*.json 新增 snapSrcMs/heavyCost/coordCost 三个数值字段供报告者归因。有意不做：bridgeTick 100ms 不降频（规则 1 跟手契约）、flush 已有 ≤10% 占空比上界、visibilityState 门控无增益（隐藏窗 Chromium 本就降到 ≈1Hz，报告者场景宿主窗口可见）。 → v350 增强历史「查看全部」浮层表格版视觉修复（specs/prompt-enhance.md 契约更新）：①高度自适应——面板 height:auto + max-height min(85dvh,760px)（内联与 CSS 双写），去掉固定 height:min(640px,80vh) 与表区 flex:1 1 auto 撑满，数据少时内容自然撑开、多时表区独立滚动，单页/空态不渲染分页页脚；②Header 左右分组——左=图标+标题+总数徽标，右=清空记录（图标文字横排、hover 危险色）+关闭按钮（32×32 命中、EH_ICON.close，Escape 同效）；③筛选行——搜索框带图标弹性填充（flex:1 1 240px、placeholder 完整），四个筛选器统一 34px 高/圆角/边框（来源 112/供应商 150/模型 140/时间 118px）；④表格对齐——表头与行共用 <colgroup> 列宽（chev 32px/来源 56px/操作 64px 固定 + 百分比弹性列，table-layout:fixed），去掉按 td 类的宽度声明；⑤供应商友好名——EH_PLAN_LABELS 内置 6 个套餐 id→显示名映射（与 model-puller PLAN_SOURCES 同源），表格/详情/筛选下拉显示友好名，title 悬浮完整原始 id，非套餐 id 原样不虚构；⑥展开详情——三栏 minmax(0,.85fr)/minmax(0,1.5fr)/minmax(0,1.5fr)（≈22/39/39），增强正文棕色背景改中性卡色+边框，正文 max-height 240px 内滚、详情块不再二次限高，元信息标签 11px/值 12px 行距 7px、长模型名 overflow-wrap:anywhere；⑦响应式——面板 container-type:inline-size，按面板实际宽度渲染时列裁剪（<900px 合并供应商/模型列、<640px 再隐摘要列，colspan 同步 10/9/7），容器查询 <900px 详情转两栏+元信息横排、<640px 详情纵向，resize 期间 150ms debounce 重排版（监听随关闭移除）；⑧行为修复——ehFullCache 补显式 var 声明（原隐式全局）、enhance-history-add 同步失效全量缓存、复制按钮统一按记录 id 定位（详情行经 detail-row 前一行）+check 反馈，删除死代码（重复 delete/copy 分支、无 data-expand 按钮），摘要列 title 悬浮全文（去 JS 60 字截断，CSS ellipsis 承担）。同批追加：⑫筛选下拉自绘箭头（appearance:none + data-URI 背景统一，右距 10px 与文字左距对称，原生箭头贴边且各端不一致）；⑬面板 min-height 60vh（用户口径：数据少时面板不显矮，上限仍 min(85dvh,760px)）；⑭关闭按钮 margin-right:-8px 收紧贴右上（icon 距面板右缘 12px）；⑮排序箭头 svg 显式 display:inline-block（宿主全局 svg 块化样式把 th 裸 svg 挤到第二行，按钮内图标被 inline-flex 吸收无此症）；⑯展开详情来源/Token/时间/耗时四对合并为三栏下方一行元信息（分隔线横排，左栏只留供应商/模型，minmax(0,.85fr) 栏宽放不下四对才上移全宽）；⑰确认类交互统一 zuConfirm 自绘弹框（复用压缩确认 .zu-compact-dlg 全套外壳样式，替换 overlay 全部 6 处 window.confirm：增强历史删除/清空 ×4 + 设置页移除 Key/重载丢弃修改 ×2；Esc/遮罩/Enter 协议同压缩弹框，规则沉淀 overlay-ui.md §4）。⑱增强历史双入口设置按钮（用户 2026-11-15 点名）：悬停面板 footer 与全量面板 header 右上新增「设置」（EH_ICON.gear 齿轮 + .zu-eh-cfg 同清空按钮外形中性 hover），点击经 openEnhanceSettings 复用齿轮官方完整开启路径（gear.click）+ activateSettingsSec("enhance-provider")，与增强按钮右键同款。⑳增强 Provider 分区 footer（状态+重新载入/保存按钮）改 sticky 吸底（用户 2026-11-15：矮屏用户不知道要滚到底部才能保存）——position:sticky bottom:-20px（负值补偿 .zu-settings-body 底 padding 20px 使视觉贴面板底缘）+ 水平负 margin=body padding clamp 值盖满面板宽 + 实色背景 var(--color-card) 防透出 + 上阴影分层；滚到底时回到自然位置，其他分区不受影响（.zu-ep-footer 类名仅该分区使用）。㉑修复重开面板误报「配置未保存」（用户实报）：保存成功回调只更新了 epSavedRevision 未刷新 epSavedFormJson 基准，重开面板 epSyncDirtyStatus 用旧基准比对恒脏——保存成功（含移除 Key）即以当前表单 JSON 为新已保存基准；保存失败/其他窗口 conflict 保留旧基准（脏标记语义不变）。⑲删除「撤销增强，恢复原文」状态（用户拍板去掉该展示）：应用成功（写入确认）后按钮直接回 idle，不再有 20s 撤销窗/撤销点击/自愈守卫（ENHANCE_UNDO_MS、ENH_SVG_UNDO、enhanceEnhanced/State、undo 点击分支与 heavy 对账块全拆），聊天历史采集时机不变（应用成功即记录）；回填前的会话与草稿比对守卫保留。独立 review 三修（2026-11-15）：⑨修复排序列点击不可达（th 非 button，data-sort 判断提到 button 判空前——首版表格即坏未报过）；⑩删除改缓存就地滤除+res.ok 门控+小浮层缓存失效（原 cache 置 null 后 build 清空整表，直到重开才恢复），失败删除不清表；⑪cssText 复制补 bottom:auto（小浮层动态 bottom 残留会把 fixed 面板高度压死，悬停→查看全部主路径必现）+disposeOverlay 摘除面板 keydown/resize 监听+两 handler 热更 stale 自卫+搜索 debounce 改模块级随关闭清理+首开「正在读取历史…」占位防闪白+sticky 表头（长列表滚动表头常驻，box-shadow 补 collapse 边框）。 → v351 状态轮播词库同步上游 01Virex/dsh-status-rotator（PR #179/#181/#184/#186/#188，仅 04-rotator-builtin-packs.js 数据）：community +3（「用户特么的…」thinking、「正在驾驶EVA~~…」「听见你说~…」running；#184 的 4 条已在存量）、internet-memes +4 相（「token来！！token来！！token来！！…」thinking/running/long 三相 + 「正在创作隐晦物品…」running）；star-ask 与上游一致未动；star-route 不随上游（用户拍板取本项目星标者）：GitHub 152 人 + GitCode 镜像 2 人 = 154 人，zh/en 镜像 308 条，替换过期旧快照 134 人，包头注明名单来源（两端 stargazers API）与刷新方式。范围外漂移保留：western-ai GPT-7 文案、coding/slacking/daily 的 weight 对象在本地转纯字符串（本项目不支持权重对象）。无增删包，ZU_ROTATOR_PACK_META 与 enabledPacks 种子不动。 → v352 状态栏项目排序、优先级与自动折叠（specs/statusbar-layout.md）：①数据模型 zusage3.barOrder（数组白名单归一：非法剔除/去重/缺项按 ZU_BAR_KEYS 补尾）+ zusage3.barPriority（high|normal|low 枚举，非法回缺省；缺省按设计稿 速度/本轮=高、会话/今日/项目=普通、工具/子代理=低）；排序决定显示序、优先级决定折叠序，两字段独立、定向写（persistBarOrder/persistBarPriority 不搭全量 persist，防跨窗口互覆），storage 监听对两键归一化回读同步。②条面排序：html() 每格带 data-zu-key（remote/not_local=system 恒置顶），经 zuBarSortItems 按用户序重排，tips 与 .it 下标对应不变。③自动折叠（仅 default 档）：真实布局测量 scrollWidth>clientWidth+1；折叠序=zuBarFoldOrder 纯函数（低先收、同级右先收；system 与 speed 不折叠——speed 是设计稿「固定（始终显示）」语义，有有效数据才渲染，不伪造 0）；宽/字号(含 font-family)/优先级签名+foldDirty 门控重算，每帧另测一次溢出探测流式内容变宽；恢复带 24px 迟滞带防阈值震荡；折叠集变化关菜单并收锚定 tip，折叠格 data-zu-folded display:none，sep 同步隐藏，全折仍超宽 .zu-clip 渐隐兜底；「···」入口带折叠计数，data-zu-visible 门控显隐。④「···」菜单（body 级 .zu-more-panel，实例级闭包）：图标+格名(ZU_BAR_TITLES)+实时值（原地 textContent 同步，不整卡重建不抢焦点），点击=从活格现取 __tip 锚定 ⋯ 按钮弹原有 tooltip、sub 项开子代理浮层（pinned 可再点关闭）；键盘=打开焦点入首项、↑↓/Home/End 循环、Escape（按钮/菜单两处）关闭归还焦点；外点 pointerdown 捕获关闭；hideBar/dispose 摘除，boot 旧代清理串补 .zu-more-panel，no-drag 联合规则挂载。⑤设置页排序卡（.zu-layout-card 嵌套卡，barOrderSettingsHtml 单根输出整卡替换）：拖拽手柄 SVG+格图标(与条面同 path)+两行名称说明+显示开关(speed 行为「固定（始终显示）」徽标替代)+三段优先级 radio(高|普通|低，:has 选中柔和主题底+内描边，speed 锁高禁用)+↑↓ 键盘排序（disabled 边界焦点回退对向按钮，aria-live 播报）+重置；HTML5 DND 仅手柄行可拖、交互控件排除，dragover 高亮 prevRow 记忆；syncPanel 双回填（radio 态+行序漂移整卡重建）。⑥v66 分级收缩机制整体退役（shrink/fadeOn 死变量与三处恒空三目删除），窄宽行为由折叠接管；既有 8 个切片测试的沙箱补 zuBarSortItems/ZU_BAR_KEYS 桩，data-k 契约断言转运行时求值 barOrderSettingsHtml。 → v354 draft 会话增强放行（specs/prompt-enhance.md；让位说明：运行目录 2026-11-16 00:19 已被并行会话先行占用 v356=排序卡布局重做（PR #349 线在途），本代跳号避免同号两义）：宿主新会话未发首条消息时 data-session-id="draft"（SessionPane `sessionId ?? "draft"`），归属链自 v90 起 draft 一律拒绝致增强按钮必报「未识别当前会话」；现 readPaneScope/readFiberPaneScope 加第 4 参 allowDraft（默认关，:112 fiber 兜底透传），仅增强链 enhanceCurrentScope 显式传 true 放行——发起身份键="draft"+workspace scope（scope 属性与 sessionId 无关），回填闸 draft→draft 一致放行、在途晋升（draft→真实 sid）走既有「会话已切换」丢弃；quota 上报/状态条/远端路由/getScope 等其余各处调用不传参行为不变，draft scope 绝不进上报链。主进程 prompt-enhance 链不消费 sid/scope，零改动。 → v355 增强历史悬停面板视口钳位（用户实报截图：多条卡片时面板顶缘越出窗口顶部，「最近增强记录」标题行被裁剪）：showEnhanceTip 原 bottom 锚定只保证底边间距、垂直零钳制，内容高超过按钮上方可用空间即顶部溢出。新增 placeEnhanceTip（ehRender 尾部接线，加载完成/清空/删除等高度变化后重钳）：按实测高三档放置——上方够→bottom 锚定（原行为）；上方不够而下方够（≥min(h,320)）→翻到按钮下方（zu-eh-flip：箭头 order:-1 移顶+border 翻向，v315 cap 翻转先例）；两侧都不够→上方贴边+钳 inline maxHeight 让 .zu-eh-scroll 内滚（flex:1 min-height:0 已就绪）。offsetHeight 桩环境缺席→0 恒走原分支，切片测试与既有行为不变。 → v356 系统状态一等显示格（issue #338，specs/statusbar-system-status.md）：①数据链——主进程新增 sysmon-client.cjs 热模块（CPU os.cpus() tick 差分、内存三平台口径 Linux /proc/meminfo+macOS vm_stat/sysctl+Windows os.totalmem/freemem、磁盘 fs.statfs+卷枚举 Linux /proc/self/mounts 白名单+macOS df -klP+Windows 盘符探测带超时、项目卷 st_dev 精确归卷），订阅制轮询（渲染端 pluginRequest sysmon-sub {want,cfg,projectPath}，want>0 才采样、末订阅停表），帧经 pushOnce 同款信任门推 window.__zusageSysmon；只推订阅窗口。②渲染端——ZU_BAR_KEYS 加 sysmon（第 8 格，缺省序补尾、show 默认关、优先级默认低），配置 zusage3.sysmonCfg 独立可校验模型（metrics/format/interval/disk 目标/阈值 clamp），纯函数 sysmonFaceHtml（full/compact/minimal 三面+阈值含等号判定+连续 2 拍预警确认/危险立即生效/回落 1 拍还原防抖）与 sysmonTipHtml（440px 结构化卡：CPU 整机使用率+Load、内存已用/总量+Wired/Swap、磁盘多卷表格项目卷高亮、动态阈值图例、过期注记；样式随内容内联 <style> zu-sys-* 前缀），条面格仅本地 scope 渲染（!d.remote && !d.not_local）。③自适应——format:"auto" 随窄宽档位映射（zu-tight→紧凑、zu-narrow→极简，档位切换钩子驱动 sysmonApplyFace 原地重绘，无新探针；显式档不自动改写，空间不足走既有折叠链）；折叠与「···」菜单由 ZU_BAR_TITLES 数据驱动自动纳入，菜单点击锚定 ⋯ 弹原格 tooltip。④精简模式——工具行 .zu-sysm chip（git chip 同款模板：防双挂复用/签名幂等/双 reapply/restore），收敛位 [锚][速率][git][sysmon]（git 兜回容忍 sysmon 收尾防拉锯），sysTip body 级浮层（gitTip 同款单例：签名幂等+保滚动+浅色档+Esc/离开/代际清理三链收起），点击=立即刷新（pluginRequest sysmon-refresh）+弹完整卡。⑤⚙ 设置——排序卡自动出现系统状态行（descs/icons 表同步），新增「系统状态」配置卡（显示内容/格式四选/双间隔/磁盘目标/预警开关+六阈值数字输入，双回填+panel 级 change 委托+真实数据预览行），zusage3.sysmonCfg 定向写+storage 跨窗同步（06 监听器新分支），boot 清理串补 .zu-sysm/.zusage-sysmon-tip；旧冷主进程无帧时格显 loading 态（—），无轮询无报错。 → v357 v1.5.19..HEAD 合并 PR 的 Windows 兼容性复审修复批（6 路 subagent 并行 review 收口；原拟 v354 与并行会话同号，rebase 让位顺延）：①折叠↔窄宽探针解耦（specs/statusbar-layout.md）——脱离布局探针克隆剥 data-zu-folded 后量未折叠自然宽，原样克隆让折叠格在探针里 display:none 把 fullWidth 量缩、shrink 档误判「完整宽装得下」随即反复展/折叠约 2Hz 震荡闪现（v352 探针写于折叠机制之前，两线串联时未教它剥折叠态）；②居右对齐 endlead 修正——dataset 驼峰键误写（zuEnd*Lead 大写 L 生成 data-zu-end-lead），与 CSS/清理的 data-zu-endlead 永不匹配，居右+首格折叠时剩余可见格被 space-between 摊满整条不右聚拢，统一为小写连字符拼法；③heavy/coordinator 跳拍门补时钟回拨守卫（负差值视为到期，防 NTP 步进/手动改时后 600×lvl 门恒真、对账冻结到墙钟追回；与 08 快照 age 门、v345 宽限的回拨口径一致）；④子代理浮层 positionSubPop 的 fitModelNames 补 __zuModelFitWidth 宽度门控（浮层打开期间逐帧强制布局读写，Windows 低配/高 DPI 帧预算紧；与 positionTip 同款，buildSubPop 重建归零重跑）；⑤增强回填读回校验换行归一（模型回包含 CRLF、宿主 E2E 桥读回规范化 LF 时逐字比对恒不等→每次误报「写回输入框失败或草稿已变化」且撤销窗不开）；⑥增强历史全量面板搜索 IME 修复（specs/prompt-enhance.md）——200ms debounce 整面板 innerHTML 重建会销毁聚焦搜索框：中文输入停顿即强制取消拼音组合、焦点打回 body、后续按键落进宿主草稿框；现组合期间（isComposing/委托 compositionstart 撤销待触发 debounce）挂起重建、compositionend 后同款 debounce 刷新、关面板复位 hold，重建后恢复焦点与光标位置；⑦Windows 增强供应商/历史落盘平台限制如实化（specs/prompt-enhance.md）——enhanceProviderView 增 platformLimited 字段，EP 分区不可用文案按平台区分（不再误导 Windows 用户「检查权限或重启 ZCode」），enhance-provider-save 主进程分支补 win32 对称早退门（models 分支已有；省一次必败 python 子进程），models/save 错误映射补 unsupported platform，「在本机保存增强历史」说明注明 Windows 仅本次运行内存；⑧速度卡 .zu-turn-models 补 ::-webkit-scrollbar 8px 窄条回退（scrollbar-width 需 Chromium 121+，旧宿主 Windows 经典滚动条约 17px 挤占表格；新 Chromium 忽略 webkit 伪元素双写无冲突）；同批契约顺手项：model-puller 1.2s 重试退避定时器补 unref（超时兜底定时器契约）；tests/test_config_transactions.py 增强供应商事务类按平台拆分跳过（update_enhance_provider 在 Windows 有意 fail-closed 恒 raise，原 4 例在 Windows 必红、CLI 用例拆出保留退出码传播覆盖）；scripts/install_workbuddy_plugin.py CLI 入口 stdout/stderr errors=replace（非 UTF-8 控制台打印登记文件生僻字符不再 UnicodeEncodeError）。矮窗钳高项已由并行 v355（placeEnhanceTip 三档放置）以更完善实现收口，本批不再重复。v353 空号由在途 PR #349（.zu-layout 排序卡重做）预留，按合入顺序后合者改号。 → v359 排序卡布局系统重做（原占 v353，后合两轮让位顺延：v353 空号留给主线批次、v358 被 PR #353 主进程段占用；真实宿主 CDP computed 实证根因=通用 .zu-settings label(0,1,1 后置)/label>span(0,1,2) 以同分或更高特异性压制排序卡单类规则：.zu-layout-ico 被 flex:1 拉成 129-167px 造成图标-名称大空白、prio label 被 padding:12px 14px 撑成 48px 高大格、body gap/align 被污染）：①全部 .zu-layout-* 规则加 .zu-settings 前缀升特异性（沿用 v144 radio/EP 分区/轮播 05:849 先例），对抗属性逐条显式声明不靠继承巧合，无 !important；②行布局改 Grid 五列（手柄 10px|信息组 minmax(0,1fr)|显示开关或固定徽标|优先级|排序钮），全部子项显式 grid 坐标免疫通用 checkbox order:2 重排，min-height:52 只托底不封顶；③名称区 label for/id（zu-show-<slot>-<key>）与开关显式关联（点名称即切换语义保留，speed 行无开关改 div），开关移出 label 独立成列纵向对齐；④「固定（始终显示）」徽标精简为「固定」胶囊（完整语义移 title），图标补显式 11px 尺寸（宿主 svg 块化防护）；⑤三段优先级选中态改 10% 主题 tint 无描边（废止 16%+inset 亮框）、分段 flex 等宽+min-height:24 防大字号垂直裁切（20px 实测裁切修复）、选中交界隐分隔线；⑥↑↓ 换 SVG 带杆箭头（规避 U+2191/93 Windows 字形偏差）26px、disabled .35；⑦容器查询降级：卡片 container-name:zu-layout，≤440px 两行排布（prio 左下/↑↓ 右下），容器宽度不随 nav rail 折叠误判；⑧turn 行说明文案过期修正（首字延迟已随 v211 移除）；⑨重置按钮 title 注明还原范围。配套：09 applyLayoutOrder 置 foldDirty（折叠候选序与排序变更联动，消同窗/跨窗不对称）；测试结构锁+级联锁更新。独立 review 修复批（合入前复审）：级联锁断言重写（原 lookbehind 正则 `\\.` 双重转义恒真、对本 PR 要防的前缀剥除变异全绿——改为穷举规则头回溯选择器段（逗号分段）查 .zu-settings 前缀 + 正反自证桩）；结构锁补 Grid 五列模板与子项坐标 token（此前列数/坐标变异零覆盖）；.zu-layout-card 补 .zu-settings 前缀（唯一裸规则，使「全部前缀化」声明为真）；speed 固定徽标 title 与 00/12 注释及 spec 的「不参与折叠」口径统一改「最后候选折叠」（zuBarFoldOrder rank -1 实为降序末位、极端挤压下照折，与实现及测试注释一致）。 → v360 turn-text 回推「零入队」可观测 + 桥补装 pending 重启标记（issue #321 后续诊断；代际让位：v358 被 PR #353 sysmon 主进程段注释占用、v359 已被 PR #349 排序卡布局重做占用且合入时间线在前，顺延 v360）：报告者 v1.5.19 实证 det.rt 全 0（sent=0）而占位行每轮常驻——v343 的桶全在「入队之后」，收集/flush 门控的静默拒绝不留痕。①richTextDiag 增 noKey/noSid/notCur/noInst 四桶（02 分片 zuRequestTurnText/zuFlushRichTextWants 门控处计数，按轮键 pid|tid 借 richTextBlocked 只计一次防逐拍翻倍，入队即解封、zuResetRichText 换代清空），noKey=富文本身份拒绝（静态桥补装 pending——Windows asar 被运行中客户端占用转待替换链——期间 scope 属性缺席、无桥回退再被远端证据 fail-closed 拒（#40 契约）时的典型落点）；det.rt（03 分片）同步落盘。②bridgeInfo 增 scopeAttrs（12 分片）：沿 wantedEl 上溯会话根查 data-zusage-scope-version=1（与 readPaneScope 同一门），0=静态桥缺席——与 noKey 对读即知「占位常驻且零入队」是否桥 pending 所致。③安装链（plugins/zcode-token-usage-statusbar/overlay_install.py）：ensure_renderer_bridge 的 replace-failed→pending 路径 publish 落定后按主安装同语义 record_restart({state:"pending-install",installation:{asar,entryHash=sha256(entry_bytes_of(stage))}}) 写 .plugin-restart-required——v172 取消会话文字提醒后红点是 pending 唯一用户可见信号，缺它则「桥 pending→scope 属性缺席→富文本 fail-closed」整条链零可诊断（报告者「升级后重启仍未见红点」即此缺口）；swap 时经 publish_install 记 publishedAt、下次启动 loader ack 销账，生命周期与主安装一致（tests/test_bridge_pending.py 全链锁定）。 → v361 重置卡刷新提速+事件触发（借宿主 Coding Plan 提醒链模式）：①主进程 quota-client——RESET_TTL_MS 5min→2min（status 只读查询），bigmodel 个人链列表增强子链独立 RESET_LIST_TTL_MS=10min（尝试即计时，force 仍必打，团队分支 list 即主链不受限），新增 pokeReset()（仅 ok 态、fetchedAt 旧于 RESET_POKE_GAP_MS=30s 的族置 nextAt=0 借 tickReset 守卫拉新，失败退避/auth 冻结/idle 族不唤醒——事件不越过退避与冻结，返回唤醒族数，门控关=0）。②主桥——pluginRequest 新 action quota-poke（冷文件，respond {ok,poked}；门控全在 pokeReset 内，不设 quotaEnabled 条件）。③渲染端——document visibilitychange 变 visible 且 state.resetBadge 时发 quota-poke（11 分片末尾 listenGlobal 随实例 dispose 摘除）；悬停重置卡徽标 showRstTip 入口同发（查看即拉新，对应宿主「订阅者挂载即投影」）；tooltip 图例文案同步新节奏。chip 点击 quota-refresh 强制语义不变；旧渲染端不发 poke、旧主进程回 unknown 均无害。 → v362 系统状态设置页与 Tooltip 深度优化（specs/statusbar-system-status.md UI 批；原拟 v357 与 PR #352 Windows 兼容批同号顺延 v359 后，PR #349 排序卡重做线又占 v359、v360/v361 相继被 turn-text 与重置卡批次占用，再顺延 v362）：①设置卡 Grid 重构——监控指标/显示方式/采样频率/磁盘监控范围分组小节标题（.zu-syscfg-cap），阈值改三列表（.zu-syscfg-ths：指标|预警|危险，%固定后缀 .zu-syscfg-unit），数字输入框显式边框/背景/28px 高（v356 基线 computed 实证 border:0px+透明背景），checkbox 显式 order:0 抵消 .zu-settings input[type=checkbox]{order:2}（v356 基线实证开关被排到文字后面），显示格式 option 短文案（详细说明移帮助行）；真实预览 sysmonPreviewHtml 共享函数（06 buildPanel 与 07 sysmonApplyFace 同一产出）：跟随显示格式（auto 以 full 演示）、全关显空状态、无帧加「采集中」尾注；阈值关系校验（00 分片 sysThresholdIssues：CPU/内存 warn<crit、磁盘 warn>crit）——非法候选不写入不悄悄交换，回填原生效值+行内红字（.zu-syscfg-therr）+输入框红边（.zu-syscfg-bad），合法写入回填 clamp 后实际生效值（HTML min/max 不拦键入）。②Tooltip 紧凑重构——三区改「标签列|主数值|右侧辅助」Grid（.zu-sys-grid），CPU 主数值直读百分比（去「整机使用率」前缀）、Load 恒两位小数，磁盘区去重复挂载点行（主卷角色并入区头右侧「当前：系统卷」），APFS 共享容器卷不重复容量（后端 sysmon-client 仅 / 与 /System/Volumes/Data 同 diskN 前缀时标 container 字段；前端同容器首行带徽记、后续行显「共享容器空间」，两行相同数值曾误导「磁盘翻倍」），当前监控卷高亮改轻背景+左 2px 强调线（.zu-sys-vrowon 替代 .zu-sys-cur 大灰底），阈值图例精简为三色点一行+ⓘ 按钮（data-zu-sys-th 点击切换内联展开区 data-zu-sys-thexp，明细动态读 cfg 且关系非法标红；只挂 click 不进 pointerdown——toggle 非同值幂等会翻回去；tip.__zuSysExp 跨重建保留、hideTip 清零），刷新说明换时钟图标（纯说明非按钮），warnColors 关时点转中性灰+注明「颜色提示已关闭」，Swap 有效 0 值显示（number 判定替代 >0）。③接线——drawTip 重建后恢复 sysmon 展开态、全量 tip click/mousedown 委托加 [data-zu-sys-th] 分支、01 sysTip 同款三链、09 syncPanel 同步阈值提示；chip blur 加 relatedTarget 守卫（焦点入浮层不收卡，ⓘ click 可达）。 → v363 增强历史默认开启落盘（用户 2026-11-16 拍板；specs/prompt-enhance.md 持久化契约同步）：「在本机保存增强历史」缺省视为开启——配置无 saveHistory 键即读盘+落盘 enhance-history.json，仅显式保存过 false 才回退仅内存保留（关闭态重启即清空契约不变）。四处缺省判定同批翻转：enhanceProviderView 归一化由「=== true」改「!== false」、loadEnhanceHistoryDisk 读盘门由「!== true」改「=== false」、persistEnhanceHistory 落盘门由「!saveHistory」改「=== false」、enhance-history-list 回执 saveHistory 字段由「=== true」改「!== false」，渲染端 EP 分区复选框初始化同步（09 分片）；「自动降级模型」开关本就缺省开启（!== false）不变。Windows 平台门恒拒落盘的既有限制不变。review 修复批：读回同走 30 天/100 条裁剪并在裁剪发生时回写磁盘；本分片勾选说明补「默认开启」与「关闭后已落盘文件保留、重新开启后可在历史面板清空」披露；新增 inject-enhance-history 回归测试 6 例。版本号顺延说明：v360/v361/v362 已被并行批次占用，直接取下一空号。 → v364 系统状态 Tooltip 三处修订（用户实测反馈；specs/statusbar-system-status.md 同步）：①去 .zu-sys-tip 内层 padding（原 11px 14px 12px）——宿主通用 .tip 容器自带 10px 13px，双叠加曾致内容离框过远；②当前监控卷高亮去左 2px 强调线（.zu-sys-vrowon 仅保留品牌色 8% 轻背景，用户主题下 inset 线显白被当瑕疵）；③Load 1m/5m/15m 与 Wired / Swap 数值加悬停解释：.zu-sys-hint 点状下划线 + 纯 CSS :hover 向下弹 .zu-sys-hintpop 小气泡（300px 宽、双语 L() 文案）——零事件链，不碰全量 tip click/mousedown 委托与 pointerdown 断言；宿主 .tip 容器 overflow:auto，absolute 气泡向下弹留在内容区内不触发滚动区域；帧重建后 :hover 实时重算气泡不丢。 → v365 系统状态磁盘表三处间距修订（用户实测反馈，接 v364）：①表行 .zu-sys-vr padding 右 6px 归 0（改 3px 0 3px 6px）——数值列右缘贴内容区右缘，与「14 核」「64%」「当前：系统卷」等右侧辅助列对齐；左 6px 保留供卷名缩进与高亮背景不贴左。②表头 .zu-sys-vh 加 margin-bottom:4px——高亮数据行背景曾紧贴表头分割线（无间距），表头与数据行拉开 4px。③.zu-sys-vols 去 scrollbar-gutter:stable——常显滚动条系统（macOS「总是显示」）该属性恒留 15px 槽，是行右侧空隙大头；去掉后 >6 卷滚动时滚动条占位列宽微跳（罕见场景可接受），≤6 卷（绝大多数）完全贴右。 → v366 磁盘表行 padding 左右对称（用户实测反馈，修正 v365①）：.zu-sys-vr 恢复 padding:3px 6px——v365 把右侧归 0 后高亮背景左 6px 右 0px 不对称；用户要求左右一致。v365 的实质（去 scrollbar-gutter:stable 槽与表头间距）保持不变。 → v367 系统状态设置卡内容边距统一（用户实测反馈）：.zu-syscfg.zu-layout-card 卡根加 padding:0 12px 12px，作用域内 .zu-layout-head/.zu-layout-note 自带水平 12px 归零（垂直保留）——此前卡根无内边距、仅通用 head/note 有 12px，预览/分组标题/行/阈值表全部贴卡边框，与标题错位。源顺序在通用 .zu-settings .zu-layout-head 之后、同特异性覆盖成立。 → v368 水平对齐说明左边距修复（用户实测反馈）：.zu-just-block 里的对齐 pnote 曾贴左缘——「仅默认样式生效…」包在 .zu-just-block 容器内，吃不到 .zu-settings-card>.pnote（直接子选择器）的 12px；补 .zu-settings .zu-just-block .pnote{padding:2px 12px 4px} 与卡直接子 pnote、.zu-theme-options 的 12px 对齐。同卡「精简」说明是直接子元素本就有 padding，不受影响。 → v369 系统状态 Tooltip 按《深色系统状态概览面板》设计稿图标化（specs/statusbar-system-status.md 同步）：①三区指标行统一图标区 .zu-sys-lead（grid-row:1/3 跨主数值/sub 两行 align-self:center）= .zu-sys-mico 28px 圆角 7px 中性轻背景（foreground 6% color-mix，非品牌非状态色）容器 + 15px 线性 SVG（SYSMON_ICONS 新增 cpu/mem/db 三个 lucide 同款 path + sysMicoSvg 统一属性模板）+ .zu-sys-k 标签升 13px——经 .zu-sys-tip .zu-sys-k 作用域覆写实现（.zu-sys-k 同时是条面格 seg() 标签共享类，基础规则保持 -2px 并加 white-space:nowrap 不动条面；review M1）+ 阈值表数值列宽 52px→56px（review N2 补记）；图标是采集范围标识不随预警变色。②主数值列/sub 行左缘加 1px 竖分隔线（border-left+padding-left:12px，grid 改 auto minmax(0,1fr) auto、row-gap 归 0 由 sub padding-top:3px 承接间距，分隔线连续）；.zu-sys-dhead 对齐 baseline→center（inline-flex lead 的基线落在图标底缘，baseline 对齐曾把「当前：」顶高）。③磁盘表套低对比外框（.zu-sys-vols 1px 边框+8px 圆角+3px 内衬，表头底线框内、高亮行内嵌）。④阈值展开表按行分容器：.zu-sys-tht-h 表头行带底线 / .zu-sys-tht-r 数据行（role=row/rowheader/cell 语义补全），右对齐选择器改 .zu-sys-tht-r>span:not(:first-child) 行内作用域——旧扁平 grid 的 :not(:first-child) 把数据行指标名也右对齐（对齐 bug）。⑤磁盘 other 角色卷名不拼「卷」前缀（「卷 Data」→「Data」，设计稿裸名；project/system 角色前缀保留）；「当前：」中文冒号后空格移除（空格只留英文串 current:）。⑥顺手修复 v367 遗留的 v359 级联锁违例（overlay-statusbar-layout bareLayoutRules 抓到 .zu-syscfg.zu-layout-card/.zu-layout-head/.zu-layout-note 三条裸规则头）——补 .zu-settings 前缀，特异性 (0,3,0) 高于通用 head/note，覆盖不再依赖源顺序，计算样式不变；该失败在 v367 会话即存在（未跑全套件），非本批引入。 → v370 会话累计卡标题行超长会话名布局修复（用户实测截图：大字标题被挤成「会话累/计」两行、名称溢出紧凑卡；specs/stat-tooltip-large-text.md 同步）：根因=.zu-tt-name 容器作为 .zu-stat-head 的 flex 子项 min-width:auto 解析为 min-content（标题文字+8px+名称 min-content），450px 紧凑卡内标题列被压到 min-content 以下，「会话累计」四字逐字折行、名称 360px 帽仍超剩余宽。修复四处（均 06 基础规则，项目卡 .zu-pj-title 同名容器一并受益）：.zu-stat-title 加 white-space:nowrap+min-width:0（标题文字恒单行——nowrap 继承给匿名 flex item 保其不缩；标题列保持缺省 flex:0 1 auto 可收缩，收缩额度全让给名称。初版曾加 flex:0 0 auto 锁死标题列，实机量测发现名称 360px 帽仍把范围胶囊顶出卡外，改回可收缩）、.zu-stat-scope 加 flex:0 0 auto（范围胶囊不压缩）、.zu-tt-name 加 min-width:0（解除 auto 最小尺寸）、.zu-st-name 加 flex:0 1 auto+min-width:0（名称在剩余宽度内收缩进既有 ellipsis，360px 仍为上限）；正常长度名称不触发收缩、排版不变。 → v371 其它浮层长动态文本防护批（v370 同根因全面排查，两路审计+逐项核实；specs/stat-tooltip-large-text.md 同步）：①增强历史小浮层 .zu-eh-phase 补 min-width:0+overflow:hidden+ellipsis——相位可含上游错误原文（长 URL/服务端消息），nowrap 无裁切曾撑破头部（与 v370 同型）。②精简摘要 .tip .rt-models .rt-row b 补 max-width:300px——table-cell 上 zu-model-fit 的 ellipsis 与 fitModelNames 缩字号兜底在无宽度帽的 auto 布局 cell 上双双失效，超长模型名曾把摘要卡撑出横滚；口径同项目表首列帽。③子代理任务页 .zu-spsub 由 flex:0 0 auto 改 flex:0 1 auto+min-width:0+max-width:45%+ellipsis，渲染端补 title 全名——长 agent 名曾把任务名 h3 挤到逐字折行。④额度浮层 .qt-h 补 overflow-wrap:anywhere（远端可控套餐/供应商名，同浮层数据行/qt-note 本就有、唯标题漏配）。⑤四处 data-tip 伪元素气泡补 overflow-wrap:anywhere（.zu-mp-tst 探测状态含 URL/错误原文必现溢出；.zu-sl-model 单个超长模型 id；.zu-rot-tipt/.zu-rot-livetip 防护性补齐）。⑥词包弹窗 .zu-rot-pk-title 补 min-width:0+ellipsis+nowrap、JS 补 title 全名（packId 回退长名）。⑦速度 V1 估宽分级 fit2/fit3 作用域扩 .zu-speed-hero——legacy hero（精简 chip 旧快照回退卡）o.main 可含 MCP 长工具动词，此前分级类只挂 .zu-speed-left 永不命中，36px nowrap 大字溢出 KPI 卡；短读数不带 fit 类排版不变。⑧工作流 run chip tooltip 作用域前缀 .zusage-wfrun-tip 改 .zusage-subrate-tip——浮层宿主类名恒为后者（showSubTip 从不挂前者），旧前缀整段 CSS 是死代码，wf-name 单行省略/数值右对齐从未生效（靠继承 anywhere 折行侥幸不破）；wf-* 类仅该构建器产出，改前缀无串扰。已充分防护无需动：Git tooltip（break-all）、sysmon 卷表（minmax(0,1fr)+ellipsis）、项目卡 pname（v303 compact 已齐）、fxTip 模型行（inline-block+帽）、V2 左卡标题/模型/时间胶囊、增强历史全量表格（fixed+ellipsis）。 → v372 统计卡/项目卡标题行外层垂直居中（用户实机指认）：.zu-stat-head 与 .zu-pj-head 的 align-items 由 baseline 改 center——baseline 把范围胶囊/Tab 中心拖低 ~2.5px（CDP 量测 cy 490.3 vs 标题 487.8）；只改外层 head 行对齐，六统计卡与项目卡同样生效，无名称的卡（本轮/今日/工具）居中无副作用。标题容器内部（.zu-tt-name）本就 center；项目卡内部 .zu-pj-title 的 baseline!important 遗留由 v373 单独修。 → v373 修复收尾两处审查 MINOR（review-fix-merge 第一轮）：①项目卡内部标题+项目名垂直居中——07 分片 statCompactStyle("project") 的 .zu-stat-tip--project .zu-pj-title 由 align-items:baseline!important 改 center!important（v290–v304 遗留，CDP 量测项目名中心比大标题低 ~1.7px，同 v372 根因；ellipsis/收缩链不变）；②工作流 run tooltip 补 .zusage-subrate-tip .sub-agent 灰色小字徽标样式（两个构建器共用 subTip DOM、各注入自己的 style，旧仅 subRowTipHTML 携带，wf 的 runShort 命中不到——既存问题，v371 改作用域后同段收尾）。 → v374 会话名省略号补 title 全名（PR 最终自审 F1）：截断项契约对齐项目名/词包标题/agent 名—— .zu-st-name 渲染时 title=压缩后的全名（escAttr 属性转义），发版条目「鼠标悬停可看全名」落地。 → v375 统计 tooltip 模型明细表新增「平均速度」列（specs/model-detail-avg-tps.md）：本轮/会话 累计/今日/项目累计/子代理统一浮层五列表（模型/Token用量/请求/平均速度/预估费用，费用关收四列）， 精简摘要行式明细同步追加 X.X t/s；值=zusage 快照逐模型 avg_tps（Σ有效输出÷Σ有效窗口，同 KPI）， 非 number/≤0 显 —；后端 _turn_rate 顺带按模型累加、会话/今日缓存改携带结构零新增扫描。 → v376 回答末尾统计行（specs/turn-text-cost-and-format.md）：生成耗时分级中文（<60s 保持一位 小数、≥60s 「分/秒」、≥1h 「时/分/秒」）；本轮模型 id 去重前置到 token/s(本轮) 之前； 累计后拼本轮预估费用（¥/$，受 state.cost 经 turn-text 请求 --no-cost 门控）；费用开关切换 bump richTextUnitEpoch 刷代谢行；⏱ 采样时刻/上轮行格式不变。 → v377 手机远控中继统一桌面 overlay（specs/mobile-unified-overlay.md；移动端原 v363/v364 与主线撞号，按合入顺序顺延 v377）：目标数值投影与匿名 binding 隔离；移动接收端内嵌唯一桌面 overlay，本地/WSL/SSH 共用相同状态条、设置和 tooltip。 → v378 清理手机中继无消费者分片与冗余移动分支（specs/mobile-relay.md；原 v350/v364 与主线撞号，按合入顺序顺延 v378）：删除 13-mobile-chips（桌面 DOM chips 采集已无消费者，主进程目标发现改读宿主 preload 状态）、移动端不启动 10Hz 桥心跳、去掉 speed_history 与移动缓存清空的空转守卫、删除 06/07 旧手机提取锚点（zm-cell-css/zm-band-css/zm-band-css-light/zm-show-rows/zm-ico；当前构建直接内嵌完整 overlay）；桌面渲染与既有移动快照语义不变。 → v379 ⚙ 设置面板底栏新增「重启 ZCode」按钮（用户规格；本地曾占 v377，因主线 v377/v378 已被手机中继批占用按合入顺序顺延）：置于滚动提示左侧，与「插件更新」分区内同名按钮共用 data-update=relaunch 点击状态机（二次确认/正在重启/回执三路还原），两枚按钮 armed/sent/禁用/待重启高亮同步；旧主进程缺 relaunchSupported 时同款降级隐藏。review 加固：5s 确认定时器发送/dispose 两路清理；ok 守卫读当前 DOM sent（非闭包旧节点）+ relaunchSeq 代际丢弃过期回执，防面板重建后迟到 ok 重挂 90s alive 误清新一轮重启。 → v380 命中层视觉透明豁免（用户实报：主窗口开模型选择器，右侧辅助对话状态条消失、弹层关闭即恢复）：宿主模型菜单 Radix DropdownMenu modal 开启时另挂「fixed 全屏 + 无底色 + 仅 pointer-events:auto」透明层拦 webview 插件外侧点击，body 同时被设 pointer-events:none 令应用树被命中测试跳过——z 序低于该层的 composer（辅助对话 pane 无主 Composer 的 z-20 抬升）中心命中该层，v65 部分遮挡豁免因整体罩住不成立，迟滞 400ms 后整条收起。hitSelf 在 v65 豁免后补「无底色、无背景图、无 backdrop-filter 的命中层不算视觉遮挡」，与 modalOpen「遮罩必带底色」同哲学；带底色/模糊的真模态遮罩行为不变，coverOK/cardHitOK 无 v65 豁免链路不动（on 判定为 reallyVisible||coverOK 的 OR，第二腿 false 无碍）。 → v381 撤销 v87/v116 的「draft 空窗合成思考中」（用户实报：什么都没干的辅助对话永久假「思考中…4分30秒」走字）：宿主 product-projection.ts onTurnStarted 复核——userInput/turnHeader 行与 phase:"running" 在同一 reducer 批次原子生效，draft 且窗口为空 ⇔ 会话从未有过任何输入，不是「已发送待 header」的瞬态；辅助对话（createSelectionSideSession）新建后宿主即建好 store（draft+空窗），pane 一开桥就绑上，v87/v116 合成立即触发并按绑定时长（bornAt）走字。合成条件收窄为仅 phase==="running"；发送动作到 TurnStarted 事件的亚秒级窗口速度格退回 DB 静态数字，可接受。场景⑤断言随语义翻转，①-④/⑥ 守卫保留。 → v382 套餐额度 chip 工具栏四级响应式（specs/quota-chip-responsive.md）：按 trailing 行真实可用宽度在 L0 完整→L1 紧凑→L2 摘要（主窗口+N）→L3 图标+值→L3I 纯图标→hidden 极限隐藏间选级，展开迟滞 20px/收缩即时/hidden 回展同门控；可用宽度按「锚点间距+当前宽」不变式测量（trailing 行右对齐贴内容，禁用容器宽−内容式相减，曾致 chip 摘除后永久隐藏黑洞）；lead 右缘锚 [data-composer-leading-content] 回退 Git chip，双缺失 fail-safe 保持 L0。窗口标签全档统一短标签（用户拍板终态=今日/5时/7天/月/套餐，tooltip 窗口行保留全称）；测量探针镜像各档盒模型（L1 gap、+N 字号）；档位色/口径/tooltip 数据全沿旧链。收口 review：quotaLeadingRight/HYST 入测试缝、L3/L3I 补 ⚠、缝随实例 dispose 清理、quotaRemainPct 单一实现。 → v383 Git 状态 chip 工具栏四级响应式（specs/git-chip-responsive.md）：按前导区真实可用宽度在 L0 完整→L1 紧凑（既有 zu-compact）→L2 摘要（风险短标+工作段+⋯）→L3 最小（图标+状态点+风险短标）→L3I 纯图标（点色承载风险）→hidden 极限摘除间选级，复用额度 chip 泛型选级（展开迟滞 20/收缩即时/hidden 回展同门控）；可用宽度=「leadA 宽 −（leadC 宽 − chipW）」反自指不变式（leadA 为 flex-1 窗口驱动，实机恒等式取证），未标定结构 fail-safe 保留旧两态（gitChipCompactLegacy：宿主 compact 强制 + 32px 迟滞，绝不隐藏——pill 夹具实证伸缩行会把行内求和压成伪 0）；风险（冲突/操作中/过期）各级保留，aria 恒全量，绝不拼接 ins/del 假汇总；候选宽按「等级|候选串|语言|字号」缓存，零宽不缓存。 → v384 生成速度 Tooltip V3（specs/speed-tooltip-v3.md）：模型级真实速度（zusage msl 四元组 [mIdx,out,ms,n] + mkeys 身份表 + 顶层 speed_days 全历史按日×模型桶，550 日上限+truncated 探针，门控同 speed_history）；渲染端新增 04-speed-v3-{core,charts,heat,view,wire}.js 五分片：spd3Unpack/spd3Analyze 20 组合管线（Σ有效输出÷Σ有效生成窗口单一口径，绝不算术平均）、SPD3_PALETTE 纯哈希模型配色（跨视图稳定）、spd3Filter 筛选状态机（auto/sel/显式空态，chips+搜索弹出层，Esc 分层收起）、单/多模型双布局左卡（分布=按请求数，恰 100%）、五视图（最近混合轮中性柱色/今天小时柱与多模型折线/近7天折线+虚线总体/本月·全部热力图+模型色点），920×480 外壳；V2 双 Tab 卡整体退役（spdAnalyze/spdChartHTML/speedCardV2HTML/spdRebuildOr 等删除，V1 卡与旧快照回退逐字保留）；speed_days 粘性（__zusageSpdDaysSticky）与轮表粘性同链。 → v385 OpenCode Go 模型口径换算（issue #382；本分支曾占 v382，与主线额度 chip 响应式撞号按合入顺序顺延）：官方按模型给月度额度（opencode.ai/go "allowances vary by model"）而 /console/api/go/status 的 meters 是账户基线池（Go 档 $60/月实测），DeepSeek V4.1 Flash（$100/月）会少显示 40%。渲染端 11 分片新增 quotaOpencodeModelView：源 id 为 opencode（含复合源）+ 模型命中 opencode.ai/go 快照表（2026-11-17，28 款）+ 月窗 total 恰等于 Go 档基线 60（档位锚定；Plus 基线未验证不换算）时，5h/周/月窗口总额=模型月度额度×活接口窗占比（不硬编码 20%/50%）、used 是账户实际花费保留原值、percent 重算钳 [0,100]、remaining 重算，原对象不变异；锚不上（未知模型/表过期/兜底链无金额锚点）一律显示活接口基线绝不伪造；chip 面分段与 chip.__zuQ.q 同吃换算视图，tooltip 页脚换模型口径披露；数据链/协议/重查零改动（「模型不入键」取舍不变）。规格 specs/opencode-model-allowance.md。 → v386 生成速度 Tooltip V3 合入主线（内容同上方 v384 条目，specs/speed-tooltip-v3.md；v384 号已被本分支占用、v385 已被主线 OpenCode Go 换算占用，按合入顺序顺延 v386）：分片与行为即 v384 批次终态，叠加主线 v385 换算（11 分片两特性并存互不干涉）。 → v387 速度 Tooltip 实机 UI/UX 深审修复批（spec §11，根因真机 CDP 实测）：宽度链释放规则 box-sizing:border-box+952/根 min(920px,100vw-60)——border-box 内容区 892<根 920 曾致 Tab 组越出 tip 外缘 14px 被裁；柱图槽位满幅（密度三档 18/14/10px、峰值/最低/最新/悬停恒显+估宽让位）；折线 SVG width=100% 百分比 x 坐标（幻影溢出 636>606 根治）；多模型左卡主数字恒在+计数三语义「已选 X/Y · 本期有效 N」；空态接管（emptyReason 分类+清除筛选/查看全部时间按钮 data-sv3-act）；进行日桶 b 钳 now（hover「截至 HH:mm」不显未来区间）；live 徽标「实时估算中」；同名异供应商副标；标题 SVG 化；month 行高自适应+hist 列宽帽 64px+>26 周按日历月聚合（月卡不伪造每模型分量）；移除较低/较高双色图例。 → v395 生成速度 Tooltip V6「全部」Tab 自适应（spec §18）：统一布局选择 spd3SelectHistoryLayout 按未筛选 axis 自然日跨度 spanDays 分四档（≤7 日卡 / 8–21 紧凑日历 / 22–63 完整日历 / >63 贡献热力，activeDays 只做密度披露不裁轴）；两档日历共用 spd3CalHTML 靠 zu3-cal-dense 区隔；空日不再逐格重复「无记录」文字（只留日号+低对比底，aria 保留）；固定高 450 与 v394 分布表恒展开裁定不变。 → v396 单模型左卡同构分布块（spec §19，用户裁定）：单模型不再早返回 .zu-sv3-model 单行胶囊，落入多模型同构分布块（本期有效计数 + 分布标题 + dbar + dwrap 明细表），1 模型=1 段 100% + 表头 1 行；「请求轮次」由 count 行承载不再单列，保留「有效输出」kv（fmtTok 在场）；spd3DotAndName/.zu-sv3-model 死代码删除。 → v397 分布表滚动条外移与表格增宽（spec §20，用户裁定）：.zu-sv3-dwrap margin-right:-8px 右扩（滚动条右移、表格净宽+8px，距边框仍余4px）+滚动条细化（scrollbar-width:thin/scrollbar-color + webkit 6px 回退，旧 Windows 17px 经典条挤占表格）；内滚 max-height:150px/overflow-y:auto 契约不变。 → v398 无滚动条时恒定保留右侧边界间距（spec §21，用户裁定）：.zu-sv3-dwrap 加 scrollbar-gutter:stable——滚动条槽位恒定预留，无滚动条（模型少不滚）时仍留 6px 空白，表格右缘距卡片边框恒 4+6=10px，不随有无滚动条贴边/跳动；数据/固定高/其它布局不变。 → v399 柱状图常规柱数值显示（spec §22，用户截图裁定）：spd3BarCols 估宽 fits 留白 +8→+2（字符数×6 已含 tabular 字体余量，旧 +8 双重留白致 18 柱常规位整片让位、只剩峰/低/新 2 读数）；18 柱常规值全显，24 柱/窄窗仍让位避免重叠；n>24 抽样步长 maxLbl+8 与速度口径不变。 → v400 筛选条 chips 动态预算（spec §23，用户截图裁定）：spd3FilterBarHTML 常驻预算 v387 硬编码 3 改视口感知——可用宽逐枚估宽（visW：CJK≈11px/ASCII≈6px，chip 名帽 137）装多少显多少、下限仍 3、+N 预留 36 保证入口可见；VM/无 window 回退 3 既有断言不变；恒单行/chips 池序/弹出层/fcount 语义零改动。 → v401 千问 Token Plan 额度源（issue #399，specs/qianwen-plan-quota.md）：⚙ 额度源面板新增 qianwen 行（登录按钮 .zu-src-signin 走官方设备码授权 + 2s 轮询状态 + 手填 token 字段），凭据披露句补 qianwenai 三域与授权说明；额度链与桥动作在 quota-client.cjs / inject-main.cjs。 → v402 左卡计数行并入标题行（spec §24，用户裁定）：.zu-sv3-count（cube+N 模型·M 轮）从主数字下独立行移入 .zu-sv3-title-row（ltitle 后、live 徽标前），文案去「本期有效」前缀（en 去 active）；CSS 去 margin-top、span nowrap；miss 提示仍随 count 块换行；筛选条 fcount「本期有效」不动。 → v403 计数行去图标与量词（spec §24.3，用户裁定）：删 cube 图标（SPD3_SVG_CUBE 常量与 .zu-sv3-count svg CSS 一并退役，唯一消费者）、「N 个模型·M 轮」→「N 模型·M 轮」（en 不变）。 → v404 计数行前缀分隔符（spec §24.4，用户裁定）：count span 前加「 · 」引导——「 · N 模型·M 轮」（en 同），与标题间视觉分隔。 → v405 「增强提示词按钮」开关迁入「提示词增强」分区顶部（表单前）；按 enhanceEnabled 推送同步各窗口勾选态，关闭时禁用新测试；说明区分默认会话模型与已保存的自定义供应商，移除已退役的撤销窗文案。 → v406 药丸条面隐藏滚动条（用户反馈）：.zu-pill .zu-main 去 scrollbar-width:thin 覆盖（回落基础 .zu-main 的 scrollbar-width:none），webkit 回退选择器去 :not(.zu-pill) 限定；窄时横向滚动行为不变（zu-clip 渐隐、聚焦滚入照旧），只是不再画出滚动条。 → v407 worktree 会话 Git chip 路径修正（specs/worktree-branch.md）：快照顶层 worktrees（zusage 桌面链新增 include_worktree）按 sid 给出受管 worktree 真实 cwd，publishGitPaths/gitChipView/点击刷新用其覆写查询与显示路径（宿主分栏 workspacePath 对 worktree 会话是项目主目录，原实现读的是主 checkout 的分支）；tooltip 单仓路径加「受管 Worktree」（bucket·根目录）与「起点」（创建记录 ref/sha 短/当前 HEAD）两行，全部过 gitEsc；非受管/缺帧/远端行为不变。 → v408 问询/权限确认面板下默认样式保持 in-card 平铺（issue #408，用户实报）：宿主 elicitation 弹层打开时 chat-composer-region display:none、面板内回答输入框成为 pane 候选，composerCardOf→panelCardOf 锚定 [data-elicitation-dialog-card]，但该卡无 group/toolbar，mountInCard 失败回落 below-card 悬浮胶囊（默认样式下出现药丸外观）。mountInCard 新增 panelRowOf：面板卡（data-elicitation-dialog-card）无工具行时改挂 [data-elicitation-dialog-footer] 之后的内容列末行，沿用 .zu-in 扁平外观；cardHost 记录实际宿主（帧级补挂/同卡去重按它判定）；普通卡片与药丸/精简主题行为不变。 → v409 worktree chip 令牌与 tooltip 全量信息（用户规格）：chip/aria/响应式候选在 worktree 游离检出时分支令牌由 HEAD 改显 WorkTree（gitChipAria 第三参 wt，三处同令牌）；tooltip worktree 区块重组为「受管 Worktree」（bucket·名称短标识）、「Worktree 根目录」（仅 monorepo cwd≠root 时单列，不与目录行重复）、「主仓库」（.git 链接文件上溯源仓库，fail-soft）、「起点」、「创建于」（创建记录 time.start）；分支行游离时注 worktree 检出未建分支；快照 worktrees 字段新增 created/sourceRoot（_worktree_origin 返回三元组 + _worktree_source_root）。 → v410 worktree 令牌改小写（用户规格）：gitBranchToken 与 aria 的 WorkTree→worktree（游离检出令牌、aria「worktree（游离检出）」），文档同步。 → v411 git tooltip 逐文件变更清单（用户规格）：单仓查询 parseGitPorcelain 增可选收文件明细（collectFiles 仅 gitSingleStatus 开启，多仓聚合不收；帽 60 条，ft=changed+untracked 真实总数），每条 {p, s}（s=conflict/untracked/deleted/renamed/added/modified 展示标签）；tooltip worktree 区块后、「更新于」行前插「变更文件」滚动小节（复用 .zu-git-rows 容器 + 新 .zu-gf 标签列，冲突红其余黄，浅色变体；超出帽尾行「另有 N 项未列出」），chip 本体与 aria 不含逐文件；inject-main.cjs 冷文件需完全重启生效。 → v412 统计 Tooltip 响应式布局（specs/stat-tooltip-responsive.md；本批原立账 v388，与主线 v388–v411 各批撞号，按合入顺序顺延 v412）：四卡理想宽度逐卡分化（本轮 540/会话 600/今日 600/项目 760，实际宽恒 min(理想宽, calc(100vw-16px))；tools 卡保持 450 不入响应式范围）；布局模式 data-zu-mode（full/compact/narrow/tiny）由 positionTip 按卡根实测宽写入（零新增监听），共享响应式核心 :is 四卡作用域——narrow 行一改「总用量整行+输入输出双列」、模型表速度/费用列收起改首列副行（.zu-md-sub 常驻 HTML）、tiny 表格卡片化（thead 收起、td[data-l] 字段名、行分隔线）、页脚区间整行换行、项目名 narrow 起换行独占第二行；statModelsTable 改直出表格（th/td 列类+data-l，tools 卡 statTable 不动）；statKpi 值节点补 title 完整值兜底；.tbody 滚动条从隐藏改可见细条；@media(max-width:375px) 兜底打开中窗口骤缩的模式陈旧（卡宽=min(理想宽,vw-16)，视口断点与卡宽断点一一对应）。 → v413 齿轮悬停更新日志卡（用户规格，样式对标宿主 UpdateReleaseNotesTooltip）：待重启红点亮起（updDotOn，v208 语义不变——发现新版未安装仍不亮、不触发）时悬停/聚焦 ⚙ 弹 384px 文档级浮卡（.zusage-upd-note-tip，01 分片单例+220ms 移入保活+三档钳位、右缘对齐齿轮），展示 markerVersion（退 pendingRelease）的 Release 日志：标题+日期+「已安装待重启」说明+notesHtml 全量正文（64KB 钳制/升级注意节高亮），mirror 与 verified:false 如实注记；syncUpdate 红点亮起即后台预取（updNotePrefetch，主进程 1h 缓存兜底），悬停未就绪显加载态回包原地填充，失败/回执丢失 120s 转可读错误（复用设置页超时常量，unknown action 显旧主进程文案）+指引不加重试；数据独立于设置页 notesResult（面板粘性选择互不干扰），悬停不 ack 红点（已读仍以点进「插件更新」分区为准），齿轮点击开面板即收卡互斥，show 路径取消在途收起防重入闪烁。 → v414 更新日志卡预取时序防御（3.19.1 实机 coordErr）：syncUpdate 至 updNotePrefetch 首拍早于 updNoteState 模块级赋值（issue #55 同款「var 只提升声明，读到 undefined 拖垮实例创建」），红点亮起才走得到该分支——spawn 半途夭折、主条整条不挂（.zusage-root 缺席、insts 退化 auto= 兜底）。修复：updNoteEnsure 懒初始化兜底 + 预取调用点 try 包裹记 __zusageDiag.updNoteErr（与 acPanelErr/quotaSrcErr/notesErr 同款），预取异常不参与实例存亡；红点不亮路径零行为变化。 → v415 速度 Tooltip V3 左卡 live 徽标移除（用户裁定）：标题行不再展示「实时估算中」及思考/工具等 statusText 临时态（.zu-sv3-sub 徽标结构与样式删除），速度含义恒为统计口径；wire memo 键随之去 live.statusText（实时态走字不再触发整卡重拼），spd3RebuildOr 第 5 参与 spd3LeftHTML 第 2 参保留签名兼容不消费；状态条 pill 本身的思考/生成状态词不变。 → v416 审查收口批（近两日改动 10 路复盘复审）：week 单模型柱状槽位卡 slotDay 修正为 true（v392 自 today 单模型移植时误带 false，日桶悬停卡区间恢复「全天/截至」口径、大字标签恢复综合日均）；统计卡响应式 full 档容差 24px 提到 32px（卡根外层 .tip 自带 28px padding+border，原容差使 full 档在真实 DOM 恒不可达）；v414 补充防御——updNoteState 模块级赋值改保留 buildPanel 期懒初始化对象，首拍预取结果不再被覆盖弃收后重发；台账 v414 行裸箭头改文字衔接（pre-publish 台账解析按「箭头+空格」切段，裸箭头会被切成无版本段打断发布门）。 → v417 增强失败诚实分类（issue #429，外部实测报告）：纯 Start Plan 账号增强恒报「HTTP 429」实为上游 1113「余额不足或无可用资源包」——model-puller planKeyOf 取宿主 v2 coding-plan 条目明文 key 不查条目 enabled，条目 disabled 且 key 无资源包时发必败请求。修复：①enhanceText 对 bigmodel start-plan（PLAN_SOURCES 新增 enhanceRequiresV2Key）在无可用 v2 条目 key（缺失、disabled、enc: 密文、空）时零网络 fail-fast 回 kind "plan_auth"（spec「未实现前诚实报 auth」落地；OAuth 兜底直连 messages 被网关 500 拒，v344 实测），resolveEnhanceHost 同门不提供必败 host；②上游错误体含 1113 或「余额不足/无可用资源包」文案归 kind "balance"（error 置空、detail 保留脱敏正文），不再与真实并发限流共用「HTTP 429」文案诱导重试；③渲染端 kindMap 补 balance、plan_auth 文案且 reason 解析改 kind 优先（i18n 层，error 兜底承载短语；旧渲染端读新 kind 落 error 原文，热重载后本地化），设置页 EP 测试内部映射补 plan_auth 短语；zai 两条 start-plan 端点未实测维持诚实尝试不加门。 → v418 增强历史「设置」入口修复（CDP 活体实报，并行线收编重排）：悬停面板 footer 与全量面板 header 的设置按钮自 v350 起在真实页面静默失效——openEnhanceSettings 在 01 分片文档级壳层直接引用 spawnInstance 闭包私有的 panel、gear、activateSettingsSec，ReferenceError 被事件分发吞掉，而 VM 切片 ctx 桩注入了同名绑定致用例全绿。修复：实例侧新增 openEnhSettings（增强按钮右键菜单同路径收编复用），经入口按钮 __zuOpenEnhSettings 钩子分发（chip.__zuOpenSub 先例，复用旧节点每拍刷新钩子并以 inactive() 自卫）；壳层先取入口再收 tip，全量面板打开时记录入口供面板内按钮兜底。 → v419 更新日志 Markdown 渲染升级（GFM 子集，对齐宿主 streamdown 形态；宿主解析器为打包内部模块不可复用，行为对齐自实现）：09 分片 notesInline 加删除线（~~双波浪）与加粗内嵌斜体（**内允许单 *）；notesBlocks 加嵌套列表（相对首项缩进每 2 空格一级、缩进上限天然钳 3 层、跳级就地上移不丢条目）、任务清单（[ ]/[x] 渲染禁用 checkbox 不再显字面）、GFM 管道表格（表头+分隔行才成表、\| 转义、对齐 :--/:--:/--:、单元格补齐截断到表头列数、行钳 200、收到空行或无管道行）；两作用域（.zu-settings .zu-notes-body 与 .zusage-upd-note-tip .zu-un-body）补 del/嵌套列表/checkbox/表格样式；安全基线不变（HTML 转义、图片禁用、https 链接双验、64KB 钳制、ReDoS 防线），_下划线强调有意不支持。 → v420 自动压缩阈值 Token 数模式入 ⚙（引擎 thresholdTokens 协议 v179 起既有，此前仅手改 autocompact.json 生效）：09 分片新增 parseAcValue 双域解析（模式并入数值：30-99 裸数字=percent、≥100000 且 k/K/M 后缀如 300k=tokens、100-999 与非法后缀=null、留空=default）+ formatAcValue 回显规整（整除千位显示 k），syncAutoCompactInputs tokens 模式回显（修复手写配置被面板空值保存抹成 default 的不一致）、sendAutoCompactConfig 按解析模式提交；06 分片数值行文案双模式化；engine-patch.cjs tokens 地板 1000→100000（hook 钳制+writeConfig 拒绝同限）并滚动 legacy——PROLOGUE_V1 推导补 tokens 段替换对（历史值 1000 保真）、新增 PROLOGUE_V2（v194 装机面 percent 新段+tokens 1000）入 ensure 原位换装与 restore 识别，已装机补丁下轮 ensure 静默换装（引擎子进程下个 spawn 起用）。 → v421 Git chip 与宿主原生胶囊对齐（刷新时机 + 点击弹层，specs/git-chip-host-sync.md）：①inject-main 弃 10s 轮询改为 fs.watch + 60s 尾随防抖（宿主 useGitAutoRefresh 同值同型：工作区非 Linux 递归 + rev-parse --absolute-git-dir/--git-common-dir 解析的 .git 元数据目录恒递归；事件重置计时器、静默满 60s 全路径一轮；watcher 随路径并集增删，创建失败仅记日志不回退轮询），渲染端 publishGitPaths 只在路径集变化时立即首查、取消快照驱动的 5s 节流重查（askGitRefresh 签名与点击回退链保留）；②chip 点击优先在 pane 节点内查可见的宿主原生胶囊（[data-status-capsule="git"]），命中即派发 pointerdown→mousedown→pointerup→mouseup→click 合成序列唤起原生 Radix 弹层（不刷新不 busy），未命中（干净仓库宿主隐藏胶囊/旧宿主无结构/胶囊不可见）回退原立即刷新链；tooltip 尾注与多仓「更新于」口径文案同步改写。inject-main 为冷文件需完全重启。 → v422 Git chip 弹层定位迁移（v421 CDP 真机验收后用户要求）：chip 唤起的原生胶囊弹层默认锚在胶囊上（Radix popper wrapper 内联 transform 定位，强改会被其定位引擎覆盖回），开层后对 wrapper 设独立 translate 属性——与 transform 叠乘、Radix 不写该属性、无覆盖拉锯——把弹层迁到 chip 正上方（水平居中于 chip、底缘距 chip 顶 8px、视口四缘钳 8px）；0–800ms 五档重试等 Radix 异步挂载、令牌去重防连点竞争；胶囊自身点击（非 chip 路径）不迁移保持原生定位；已知外观差异=视觉箭头仍指向胶囊位置。 → v423 gitTip 纳入 devKeepTip 契约（用户要求，与增强历史/更新日志 tooltip 同款「不自动收，仅 Escape 手动关」）：hideGitTipSoon（mouseleave 200ms 宽限入口）、chip blur、外点清扫 tipOutsideDown 的 gitTip 分支三处自动收路径加 state.devKeepTip 门；Escape（chip 级窗口捕获 + 全局 tipGlobalEsc）、点击 chip 唤起原生弹层的显式收起、实例销毁/还原生命周期清理不受门；悬停中数据刷新链照旧（enhanceGitChip 内 gitTipFor 命中即 showGitTip 跟随）。 → v424 gitTip devKeepTip 漏网补门（v423 真机复测用户报告「鼠标移动后仍关闭」）：v423 只堵了 chip 侧三处，本批补齐剩余自动收路径——①弹层本体 mouseleave（移出 tooltip 即收，正是用户命中路径）；②enhanceGitChip 的 chip 断连重建分支（React 重渲染工具行时旧 chip 离场即收，常驻下弹层滞留待重悬停刷新）；③响应式 hidden 摘除分支。restoreGitChip/cleanupGitTip 生命周期链保持无条件收（作用域失效/开关关闭/热更清理必须收）；Escape 契约不变。 → v425 逐文件行对齐宿主弹层形态（用户规格：宿主每行带类型图标与 ±N 行数）：①inject-main 单仓管线 diff HEAD 从 --shortstat 换 --numstat（总量求和口径等价、零新增子进程），parseNumstat 产出每文件 {ins,del} 映射（rename 按 numstat「old => new」/porcelain「old -> new」后段对齐；二进制 -\t- 计 0；无提交仓库回退两段 numstat 逐路径合并），parseGitPorcelain 第三参命中即给文件条目附 add/del（未跟踪天然无数值）；numstat 与 status 都带 core.quotepath=false（中文路径才对得上）；②渲染端「变更文件」行改三段式：列首状态文字（改/新/删…）让位按扩展名的文件类型图标（自带单色 SVG 文件页+扩展名小字，不用宿主 material-icons 资产防注入环境裂图；冲突整标转红、title 保留状态词），行尾追加 ±N（颜色镜像 chip ins/del 双主题）；多仓聚合不收明细不受影响。 → v426 压缩阈值模式下拉（用户规格：双域隐式约定改显式选择器）：数值行左侧加 .zu-ac-mode 下拉（百分比（%）/Token 数 两项，order:2 在 .zu-ac-value 改 order:3 之前）；09 分片 parseAcValue 加 mode 参数（percent→30-99、tokens→≥100k 且保留 k/M 后缀，值域判定由下拉驱动不再两域猜测）、syncAutoCompactInputs 按 acModeOf 反推回显 select+输入框、sendAutoCompactConfig 读 select 模式提交、状态行校验与提示文案分模式；select change 只重校验不提交（切模式时旧值非法即提示，input change 才写 autocompact.json）。 → v427 压缩分隔线标注改换行版式（用户规格：行尾平拼丑）：11 分片 compSuffixHtml 由单行「· 」串改三行 <br> 版式（日期／变化与减少／缓存四项，缺样本整行省略）；宿主中央 pill 是 inline-flex 行向（icon+label 一行），平拼第三个 flex 项被 min-w-0 收缩把 label 和数字任意折断——只给 pill 补内联 flex-wrap:wrap（React 无 style 属性不回收），标注 span flex:0 0 100% 独占一行换到 label 下方居中、整块 nowrap 防窄窗折断句中；摘除时还原 pill flex-wrap。（补记：压缩标注基础批——zusage `_session_compactions` compactions 快照链、⚙ `zusage3.cmpAnn` 开关与 `syncCompactionRows` 对账数据点——与版式批同树上库，此前无独立条目） → v428 文件类型图标重制（v425 线条文件页+5.2px 小字在真实 14px 行高下糊成一片，用户实拍反馈「看不清」）：参照宿主 JS 徽标形态改实心圆角方块+粗体扩展名大写小字——实底填充保证小尺寸可读，文字色按填充亮度（Rec.601 加权，阈值 162）自动取深(#24292f)/白，冲突专用深红底 #d9534f 白字压过类型色；扩展名截 3 字符（2 字符 7px/3 字符 5.6px），无扩展名纯灰块；仍不引用宿主 material-icons 资产。 → v430 压缩阈值模式下拉与输入框垂直居中（用户截图实报；v429 的 .zu-ac-mode align-self:center 已部署即被 harness 实测推翻——label 行高由长说明文字撑起，center 对齐的是整行中心而非输入框，select 跑进说明区）：控件包内层行 .zu-ac-pair{order:2;display:flex;align-items:center;gap:6px}，.zu-ac-mode/.zu-ac-value 去外层 order 与 align-self 改由 pair 承担，两控件固有高度差异在 pair 内相互居中，不依赖硬编码行高（大字号适配安全）。 → v431 压缩标注扩列 ①②③④⑥（用户点名）：zusage._session_compactions 增 out/dur/alt（compact 行 output_tokens=摘要长度、completed−started=耗时、执行模型≠压缩后首请求模型才带 alt）；11 分片 compSuffixHtml 改四行——L1 日期+第 N 次+距上次（序数=数组序，间隔走宿主同款两段时长格式，05 分片 formatWorkDuration 同算法本地化 cmpDur）、L2 水位%前缀（用户规格 69%(187,409)→37%(100,122)，窗口复用 ctxOv>nativeCtxVal>快照 context_window 优先级、未知退纯数字）、L4 摘要/耗时/由 X 执行逐项省略。 → v432 阈值模式下拉样式对齐项目先例（用户规格「参考项目中的」；v431 被并行压缩标注扩列批占用顺延）：复刻增强历史筛选 .zu-eh-filter 配方——主题令牌边框 var(--color-border)/底 var(--color-input)/圆角 6px/自绘 chevron 箭头（同款 data-URI SVG right 10px center）/appearance:none 去原生外观/字号 calc(ui-font-size - 1px)/focus 边框 brand 色；padding 4px 26px 4px 10px 高度与同行输入框协调（箭头区右 26px）。 → v434 压缩标注 L4 措辞（用户规格「摘要」→「压缩消耗」；v433 被并行 11 分片 esc 转义批注占用顺延）：out 是压缩请求自身的消耗产出，旧词易误读为摘要正文长度；en 同步 Summary→Compaction cost，耗时/执行模型不动。 → v435 收口审查修复批（四路并行 review 后集中修复；渲染端随本批 overlay 热重载，inject-main 为冷文件需完全重启）：①inject-main git 链 status/numstat 双双 -z 化——非 -z 的 porcelain 引号路径与 numstat rename 箭头/花括号串会让含空格文件名整类丢每文件 ±N 且可撞键污染映射（实证修复，解析改 NUL 分段：porcelain rename=新名段+旧名段、numstat rename=空路径段信号+旧名+新名）；②防抖 tick 撞在途 tick 由静默丢弃改置 gitRefreshPending 补跑（轮询已删，丢弃成本是下次事件+60s）；③watcher 运行期错误把路径摘出登记表待下轮 tick 重建（原死 watcher 永久占位冻结该路径自动刷新）；④在途解析引入 gitWantPaths 校验防孤儿 watcher；⑤before-quit 补 gitWatchTimer/gitWatchers 归属清理；⑥11 分片 compSuffixHtml 的 r.alt（DB model_id）过 esc 转义；⑦onGitClick 头部重复 preventDefault/stopPropagation 去重；⑧zusage after 子查询 completed_at 缺失随 done_at 用 started_at 兜底（防窗口塌陷取错压缩后首条）；⑨测试：inject-git-status/-multi fixtures 全面转 -z、补跨 pane capsule 守卫用例、compactions 非 main_turn 竞争用例与 test_session_compactions 包路径导入、compaction-rows 补 alt 恶意样本断言；⑩文档：rules §6 命令清单、user-guide 图标±N/压缩标注/常驻说明、README 三语 Token 阈值、spec 无自愈与 stale-offset 边界句。 → v436 压缩阈值行两处易用性（用户规格）：①数值控件组贴行右缘——.zu-ac-pair 是 span 被 label>span{flex:1} 拉伸占满整行使控件停在中部，改 flex:0 0 auto+margin-left:auto 缩为内容宽并推到行末（输入框居最右）；②模式下拉切换数值自动换算（percent↔tokens 双向）——acConvertOnModeSwitch 按当前会话上下文窗口（lastBand.cw，acWarningText 同源，取不到按 1,000,000 兜底）换算：percent×cw→tokens（65%→650k）、tokens÷cw→percent（300k→30%），仅本侧合法值才换算（空/非法保持原样交状态行提示），结果钳对侧合法域（tokens≥100k、percent 30-99），只改显示不提交（input change 落盘，v426 语义不变）；说明行补换算依据句；09 分片换算调用 try 包裹记 acPanelErr（同 ：210 先例）。**换算时序契约（真机实报回归）：委托分支必须先 syncAutoCompactInputs 再 acConvertOnModeSwitch——sync 会把输入框回写为已保存配置的回显，先换算会被抹回原值（65→切 Token 数仍显 65）；集成序列回归锁在 tests/overlay-autocompact.test.cjs v436 用例尾段**。 → v437 压缩标注缓存行去除（爸爸点名）：L3「未缓存输入/缓存读取/缓存创建/缓存命中率」整行不渲染，四行版式回三行（v428 形态减一行）；zusage 侧 cr/cw 字段保留（未来费用/首答估算仍需未缓存口径），仅前端不渲染。 → v438 Token 数低于下限失焦自动钳 100k（用户规格）：sendAutoCompactConfig 非法分支分叉——tokens 模式输入纯数字/kM 后缀（如 65、65k、0.05m）低于 100k 时回显规整 100k 并按 thresholdTokens=100000 提交（替代红字提示），非数字（abc 等）与 percent 模式非法仍提示不提交；钳制值与主进程 writeConfig/引擎 hook 下限同源。收口审查批：用例桩去同步回执（回执回调 syncAutoCompactInputs 回写真值会掩盖钳制即时回显，回显断言原未锁到新行为）、状态行 tokens 提示与 README 三语/user-guide 补钳制说明。 → v439 增强链 OAuth-only 死路修复（issue #440，外部详报；路径1 网关 500 与路径5 kindMap 缺 server/auth/timeout 已随 v1.5.22 的 GLr 批落地，本批收余下三路）：①model-puller 规则路径同型放行宿主「Coding Plan API-Key」登录的 access.type=zhipu-coding-plan-api-key（宿主 schema 与 api-key 同枚举、合并同分支处理；zhipu-account 运行时换发型仍拒）；②规则查不到或已禁用时按 v2/config.json provider.<id> 自定义供应商条目兜底（宿主设置页供应商只落该文件不进 provider_config 规则；kind→api.type 镜像宿主 j8c 映射：anthropic→anthropic-messages、openai→openai-responses、openai-compatible/未知/缺省→openai-chat-completions；fail-closed：enabled:false/enc: 密文/缺 baseURL/builtin: 与 account: 命名空间不可用；同 id 规则可用时规则优先、禁用则条目兜底，enhanceText/resolveEnhanceHost/listEnhanceHosts 三口同门）；③增强按钮点击入口 custom 模式 win32 平台锁文案如实化（原「请完全重启 ZCode」方向误导——v357 平台门不因重启解除，按 platformLimited 提示「当前平台暂不支持自定义增强供应商」，与设置页 EP 分区同口径）。 → v440 悬停门槛（issue #445，用户评论拍板；本提交整批收敛为单一代际）：条面统计格与子代理 preview、工具行 Git/速率（精简 .zu-tsb）/重置卡/套餐额度/增强记录/系统状态六枚 chip、流内子代理速率·工作流卡·状态面板行委托（subTipDocOver）统一悬停门槛——停留 zusage3.tipHoverMs（默认 500ms；⚙ 通用「悬停显示延迟」下拉 100/500/1000/1500/2000，0=恢复划过即显仅手改 LS）才弹出，快速划过不再误触发。条面链（08 分片 tipHoverSchedule/Fire/Cancel）：mousemove 命中换格排程，到点按 lastPt 坐标 elementFromPoint 重命中复核（150ms 节流间隙防「已扫过仍弹」，fail-closed），漂移改靶重排；取消路径含 panel/left-bar、真边界跃迁（tipLeaveAt 的 v99 伪边界 :hover 过滤前置后撤销——排程在途时 tipFor 尚 null，伪 leave 不撤否则流式重排永久打断 dwell、tipBoundaryHide blur/edge 撤先于 1.2s 硬保活窗）、focusin（键盘优先）、改档（含 chip 单槽）、dispose。chip 链（01 分片模块级单槽 zuChipHoverArm/Disarm）：key=chip 元素本体，同 chip 续期不重置等待、换 chip 自动作废、槽身份自校验防过期回调、isConnected 守卫防销毁后重挂；focus/blur 键盘路径保持即时；fxTip/档位说明（tooltip 内 ？ 小目标）与齿轮更新日志卡（红点门控）有意不进门；回答末尾统计行无悬停浮层。收口审查（两轮 6 路并行 review + 私有克隆变异）：修复「待开门窗口内真离开文档不撤排程→指针离窗照弹且无路径收起」MAJOR（tipLeaveAt 重排+tipBoundaryHide/focusin 补撤）与 fire px<0、流内委托撤排程两个变异存活缺口（补行为级断言），全源 harness 种子 tipHoverMs=0 直通既有 chip 测试零感知；与 v247 已移除的 1000ms 停留链无代码关联（tipHover 加星号与 zuChipHover 加星号两族符号不同，v247 符号反锁仍生效）。 → v443 轮播实时速度段（用户规格，specs/status-rotator-work-duration.md）：loading 行可追加「X t/s」实时速度（⚙ appendLiveSpeed 默认开）——逐窗格绑定（行祖先 [data-session-id] expando 缓存），子代理行取 subRate 槽位实时估算（3s 新鲜度，12 分片新增 subRateSlots() 只读引用导出），主会话行取字符流估算；无会话均值回退（静态 avg 曾让全部行恒显同值，用户实报「一直是 76」已撤），测不到实时速率整段缺席；档位色与速度格同源（tpsBand 内层挂类，全局规则零新增 CSS，浅色 .zu-light 加深组，Ultra 连带 ✦）；写纪律每行至多 1 写/秒 row expando 记账、零新增定时器/监听/文档查询；词包补 12 条 {tps} 短语（long 相为主，math-physics/slacking/coding 三包中英双语 weight 3）。 → v444 卡片内嵌形态 track 空闲门（issue #452，specs/perf-lag-reduction.md 规则 19；本批原立账 v441，与 v441/v442/v443 各批撞号，按合入顺序顺延 v444；报告者 Windows 11 打字与滚动「不跟手」，剥离注入后消失）：本机 CDP 取证定因——track 逐帧读几何，宿主每帧改 DOM 时把本帧的样式重算与布局强制进回调（1.3ms/帧、占主线程 7.8%，其中 87% 是嵌套的强制样式重算与布局；页内 A/B 暂停循环后整页样式重算总时间约减半、主线程任务时间约减 9%），是渲染端主因；100ms 心跳、两个 500ms 扫描（answer_rate_line 关闭时跳过重选择器全文档扫描）与每帧推送量级很小。修复：补挂对账仍每帧（纯 DOM 引用读取）；几何段在 cardMode 下按门执行——脏标（render 重建条面、applyBarTheme 切档、dedupBars 解除让位抑制）、cardMode 翻转、视口变化立即读，设置面板/子代理浮层/⋯ 菜单打开或视口保持期（400ms）内逐帧，否则 100ms 兜底对账（时钟回拨的负差视为到期）；条面 main 横向滚动只置脏标（渐隐提示下一帧跟随）；药丸与 below-card 悬浮形态不设门；mount 诊断追加 trackFrames/trackPasses；时钟回拨视为到期并作废保持期截止时刻。只动热文件。验证边界：取证与 A/B 都在本机默认主题上做（A/B 是暂停循环的近似，修复后未在真实宿主复测），报告者环境的绝对占比未测；报告者若用药丸或悬浮形态，本版预期无改善，需其确认主题并提供火焰图。 → v445 近 5 天提交复盘收口（两轮共 13 路并行审查 + 私有克隆变异复核；inject-main.cjs 为冷文件需完全退出重启，其余随热重载/热换生效）：①压缩标注执行模型名裸引不存在的 esc 抛 ReferenceError 被吞（自带 alt 的记录从该段起整块缺失），改走外层 gitEsc，并去掉测试里掩盖它的同名桩；②速度 Tooltip 降级帧（旧二元组 msl）：today/week 日行不再出假空态；叠加模型筛选时左卡如实显示整轮值主数字与真实轮数（不出空态、不伪造 0 轮）；请求数未知时占比列与筛选弹层计数显「—」、分布条不画（不再以 0 宽段配「<0.1%」）；③待替换包转存半程失败回滚：_publish_pending 任何异常（含硬中断）按盘面状态撤回新包并还原旧 journal（此前残留 journal 让手机补丁链永久 deferred 且提示「会自动完成」；rename 后已有旧 pending 的保留 journal，下次发布认领重发），SIGKILL 留下的无包空壳超龄回收；④千问额度链：授权地址只收 https 的 *.qianwenai.com、交出解析归一后的 href（拒 userinfo），slow_down 加长后沿用并封顶 30s（此前只翻一拍，服务端要求高于上限时会一直 slow_down 到超时），终态一律清地址，http_error 沿用当前间隔；手改或清空 token 一并作废设备登录留下的到期与账号，关额度即取消在途登录（state/cancel 仍应答），设置页登录轮询改代际号不再绑按钮节点、取消后提示「登录已取消」；取消后迟到回包不落盘、kill 定时器必清、负值窗口与 errorMsg 不进错误链是既有行为，本批补测锁定；⑤StepFun 选首个 remaining 可解析的桶、毫秒值须 ≥1e11、到期只认毫秒，Ollama until 同款；⑥拉模型与探测补 enc: 密文闸（不外发）与 redirect:error，zcode.z.ai 路由拉模型补 X-Device-Mid（缺头恒 400；设备号只发官方路由主机），带凭据的 fetch 结构锁钉死重定向策略；增强宿主公告、设置页手填 key 的拉模型与额度链读 provider_config 三处同闸（先裁空白再判密文）；⑦热更换代把旧代的「取消在途增强」带回新队列（不再被整表重置丢弃）；⑧git numstat 的路径计数表与 porcelain 的路径集合改无原型对象（__proto__、constructor 这类文件名是普通键，不再丢计数或拿到幻影计数）；⑨受管 worktree 根此前只认 ZCODE_DATA_BASE_DIR env（否则 HOME）：按 setting.json dataBaseDir 迁移数据目录后新建的 worktree 全不认，改为数据根在前、HOME 根兜底的候选表（迁移前后建的和没迁的都认）；⑩更新日志标题行的正则三次方回溯（4000 空格约 10 秒、65532 空格按外推约 70 分钟）改线性解析；⑪全部项目「项目明细」行补费用副行（narrow/tiny 收起费用列时数据不再消失）；⑫系统状态订阅 api.sysmonInterested 裸调 getScope 必抛被吞、项目路径恒空，改 api.getScope；⑬齿轮更新日志卡补进自有浮层豁免（窄分栏不再收条与复显循环）；⑭重启标记读失败不再当空标记删除、publishedAt 非法数值不销账，标记读不到时写入侧抛错不改写（按空合并会覆盖盘上旧通知）；⑮引擎补丁插入体改函数式替换（$ 序列不再被当替换模式展开）；⑯自动压缩切模式后状态行即时重查；补测：增强链主进程守卫（草稿上限、设置文件 0600 门、换目标不复用 Key、宿主来源地址校验）、桥短锁指纹重验与歧义守卫、engine patched_inconsistent 两道守卫、更新日志 6 个转义出口、悬停面板守卫夹具纠偏，两条真机桥用例加「宿主版本不等于登记最新版则跳过」。 → v446 速度格稳定占位（用户 /goal 规格，specs/speed-chip-stable-slot.md）：条面速度格四档宽 12.6/10.9/7.2/2.75em 复用既有窄宽类与折叠段属性（零新增测量），外宽只随布局档位变、不随状态文字变；药丸两档 zu-speed-mid/tight 由 track 按卡片可用宽度升降；精简 chip 三档（12.4/9.7/6.6em）由 zuTsbTierSync 按宿主工具行真实空位选档（挂载当拍到位、宿主压缩让一档一次一档、降档后 2s 静默期防拉锯）；折叠富余判据改读 zuBarContentWidth()（旧 scrollWidth 判据从未成立）；全称两来源（aria-label 展示视图、data-zu-full 真实视图）；新增 overlay-speed-slot 43 例/探针判定 15 例/真实浏览器数据链用例，变异合计 62。 → v447 OpenCode Go 额度撤回按模型换算（issue #453，撤回 v385）：官方文档（opencode.ai/docs/go「Usage limits」）明示 Go 的付费模型共用一个额度、各模型「月度额度」只是整月单用该模型时的标价用量覆盖、请求按模型折算计入同一池，/console/api/go/status 的 meters（Go 档 12/30/60 美元）即该池本身而非「基线」。v385（issue #382）把模型月度额度当成独立池放大窗口总额并重算 percent，实报 Go 档总额被显示成 20/50/100（当前模型 deepseek-v4.1-flash），月窗真实已用 24.20/60=40.33% 被显示成 24.2%，月度额度 15 美元的模型窗口总额缩到 1/4、已用比例放大 4 倍（已用约 30% 钳成 100%）。本批：删除 11 分片 quotaOpencodeModelView 与 28 款模型快照表，quotaChipMode 与 chip.__zuQ 回到源数据原值（窗口 total、used、remaining、percent 不换算）；01 分片 tooltip 页脚去掉 modelBasis 模型口径分支、恢复「套餐池为账号级」固定页脚；额度链、协议、调度器零改动（模型不入键、不触发重查不变）。回归 tests/overlay-quota-opencode-model.test.cjs 重写为「原样展示」契约；参考实现 magpie planquota 同样只读官方 usage 端点的窗口百分比。 → v448 压缩标注变化行去前缀（用户规格「去除上下文变化：这个开头」）：11 分片 compSuffixHtml 的 L2 去「上下文变化：」/en「Context: 」开头——宿主压缩分隔线本身已表达压缩语义，数值行直接以水位变化起句，「减少/压缩消耗/耗时/由 X 执行」措辞不变；compaction-rows 用例断言同步。 → v450 设置行非 checkbox 控件右对齐（用户截图实报「悬停显示延迟」下拉停在标题左侧；v448/v449 已被并行批次占用，按合入顺序顺延）：设置行是 flex 布局，全局 order:2 只覆盖 checkbox——.zu-tip-hover-ms 下拉与 .zu-rst-cdh 倒计时阈值输入框没有 order 规则，停在 DOM 原位（标题文字左侧）；补各自 order:2 靠右（对齐 .zu-ctxov 与 v436 .zu-ac-pair 先例），下拉样式对齐 .zu-ac-mode（appearance:none + 自绘箭头 + 同款边框圆角字号），不依赖宿主原生 select 外观，两处下拉观感一致；overlay-settings 结构锁两条防规则再被删。 → v451 速度格图标与文字贴近 + 完成态紧凑占位 + 窄档按真实空位（用户两次实报截图：一「图标和文字应该贴近的，现在分开了」，二「还是很大的间隔，其次 t/s 也没了，看起来也不是紧张档」；specs/speed-chip-stable-slot.md「稳定占位」修订）：①v446 把标签设成吃掉全部剩余空间、数值恒靠右，任何档位都是图标贴最左、数字贴最右（宿主实测宽裕档图标到数字空 56~124px）——改标签 flex:0 1 auto、空标签 display:none、删窄档/药丸紧张档/精简紧张档三处 justify-content:flex-end，图标/标签/数值/单位成组靠左（精简 chip .zu-tsb 同规则）；②完成态没有状态词，此前在紧凑/宽裕档占 131/176px（面宽只有约 76px），把用户状态条挤过临界掉进窄档又丢了单位——改任何档位都用 7.2em 下限的紧凑占位并保留单位（:has 判空标签，零 JS；内容比下限宽时按内容、不裁切）；③窄档下带状态词的面按真实空位定形态：空位 = 容器宽 − 其它格内容宽（不含速度格自身），空位 = 容器宽 − 其它格未折叠时的窄面宽（整条档位探针顺带量的第三档，与折叠状态和速度格自身宽度都无关），装得下中等占位 + FOLD_HYS 时条上加 zu-sp-roomy、显示状态词与单位，不够立即收成图标+数值（12 分片既有 250ms 窄宽检查内判定，无新增测量，切主题摘除）；④整条选档探针给完成态的空标签填占位文字，恒按有状态词的档位占位量自然宽（否则一轮对话里整条跟着升降档）。占位改按面类别恒定：走字、换工具名、位数变化不改宽度，只有状态词出现或消失时变（紧张档两类同宽）；外宽分档常量、折叠优先级与协调器零改动；位数变化时数值向右伸展、不再右对齐。 → v452 速度格面去「历史」标签与「≈」估算前缀（用户指示；specs/speed-chip-stable-slot.md 面表修订）：数据库回退与完成态同面（无状态词，紧凑占位带单位），不冒充实时的区分仍在（无流光、aria/菜单全称写明「最近一段」、tooltip 回退卡）；子代理/生成中估算的数值去掉 ≈ 前缀，估算态靠「代理/生成」标签与流光区分；tooltip 与 aria 全称的措辞不变。 → v453 完成态紧凑占位下限 7.2em 收至 6.6em（用户实报「右侧空白的区域太多了」附三张截图；specs/speed-chip-stable-slot.md 完成/紧张两表行同步）：v449 的 7.2em 按最坏情况「23:59:59」标定，对常见 70~150 t/s（四~五位数值）常驻 13~21px 右空白；改按「250.0 t/s」+约 4px 余量标定（12px 字号 79.2px、14px 92.4px），999.9 以内全部装在下限里、9999.9 与更宽字族按内容伸展不裁切；窄档带状态词面仍 7.2em，两类在窄档差约 7px（面类别差，与宽裕/中等档一致）。 → v454 生成中估算去「生成」标签（用户指示，接 v452 的去「历史」与「≈」；specs/speed-chip-stable-slot.md 面表修订）：估算面与完成态/数据库回退完全同款（无状态词、紧凑占位带单位），生成中靠流光动画区分，子代理仍带「代理×N」标签；aria/tooltip 全称（「生成中… 估 X t/s」）与数据口径零改动。 → v455 速度格占位从固定档位改为内容自适应（用户第四轮实报「空隙还是有点大」附六张截图；specs/speed-chip-stable-slot.md「稳定占位」契约改写）：宽度=内容，下限 6.6em、档位只留上限（宽裕 12.6em、紧凑/窄/药丸中等与紧张 10.9em、极窄 2.75em 仅图标），超长技能名在上限处省略、任何情况不推邻格；固定档位按最坏情况预留的 40~85px 内部空白归零（实测常见面 0~10px）。面类别宽差、zu-sp-roomy 宽度覆盖、完成态专用规则随之删除（roomy 保留窄档标签/单位的显示职责）；协调器、折叠、精简 chip 三档零改动。代价：状态词/数值/计时变化时占位随内容伸缩（用户接受），同格面内恒定。 → v456 速度格上限统一到速度态宽（用户定稿「最大不能超过速度态时的宽度」附三张截图：⚡130.6 t/s / 思考·2:43 / 执行·0.0s）：完成态内容自然宽 ≈95px（格 padding 7px×2+图标 14px 不随字号缩放），上限=calc(38px + 4.8em)（固定像素 38=padding 14+图标 14+gap 10 不随字号缩放，文本 4.8em 随格字号、留大字号/宽字体度量余量）——14px 格字号 ≈105px、12px ≈96px、11px ≈92px，任何界面字号都贴住速度态内容；数值本体各字号恒完整（unit「t/s」在 9999.9/子代理长数值下最多裁尾几像素）；带状态词面标签收缩省略（思…）；v455 按档位上限（12.6/10.9em）废除，zu-tight 与药丸中等/紧张改挂同款 calc → v457 速度 Tooltip V3 热力图 token 行与数值贴右（用户截图规格，specs/speed-tooltip-v3.md §25；本批原立账 v451，v451 至 v456 已被并行线本地占用，按合入顺序顺延）：本月日历/全部日历/周列/月列/日卡五形态的速度下方新增当日（月列为整月）Token 总消耗行（输入+输出，经 fmtTok 跟随万/亿开关）；数据链=zusage _speed_turns 可选键 tk（每模型 token，与 msl 对齐，仅多模型或含未入列 token 的轮携带）与 _speed_days 日桶第 7 位 tk=[当日输入,当日输出,每模型 token]（空日仍 6 个 0、msl 步长恒 5；每模型段只给多模型日的最近 90 天，最坏满帧 99.8KiB、贴近上限值域的库仍会略超 100KiB，见 spec §8），渲染端解包出 row.tok/model.tt、只选部分模型时按所选模型 tt 重算（任一未知即 null）、spd3Aggregate 同口径聚合；tok 未知（旧帧、筛选后无法精确归属、合计段非法）不出行、绝不估数；速度与 token 数值贴格右缘（日号仍左上、模型点右上，左卡表格不动）；格高与格宽按 CSS 容器查询分档缩字（只把 .zu3-hm-grid/.zu3-hh-grid 的格设为尺寸容器，日卡不设），过矮或过窄整行隐藏、速度永远保留；周列/月列窄格用紧凑写法（1234.57万作 1234万）；日卡/月卡加「Token 总消耗」行（输入·输出拆分仅未筛选时带），格 aria 补「消耗 X token」。 → v458 子代理窗格统计行（用户规格，specs/subagent-turn-stats-line.md；本批原立账 v447，按合入顺序顺延）：sess_subagent_* 只读分栏的回答末尾也追加与主会话同款确定性统计行——03 分片伪 owner 观察器（sid 键：detRoot/getScope/statsFor/isCurrentTurn）接入 detOwnerOf 无归属回退，扫描/占位/富文本/诊断整套既有机制复用；身份取窗格自身的桥 scope 属性（远端或带工作区身份的窗格不认领，不借同窗本地实例的身份），store 按本地键精确直绑或走桥 v2 acquire 租约，生命周期搭 sharedTick/detOwnerOf 便车（零新增定时器/文档查询），主开关关闭与换代清理都释放租约；02 分片 noInst/isCurrentTurn/stale 三门对在册观察器放行（typeof 守卫，主会话实例走原门），存量轮（tracker 无记录）只给窗格最后一轮发请求且不插占位；取数带页面轮号（即用量行 parent_user_message_id，与 turn_id 不是同一套 id）：主桥走 token_rate --turn-ref，只认该会话内该轮号对应的唯一一轮、且 turn_usage 已有该轮终态行（完成、取消或出错）才出数，进行中/库未追上的轮空输出，不回退到最新一轮（没有轮号的子代理 sid 维持 --current）；latest_turn_id 对无 main_turn 行的会话在不带提问时刻的查询上补回退（排除压缩行，探测失败保持过滤，--current 路径不变；token_rate 根与插件副本同源）；inject-main 冷文件需完全重启生效 → v459 速度格全部格面固定宽 + 去右内边距 + 右侧间隙 +10px（用户第六轮实报四张截图「上述状态变化时，宽度不一致，还是有抖动」，并指示「去除右侧的 padding」「右侧空隙再增加 10px」）：v455/v456 的内容自适应区间 [6.6em, calc(38px+4.8em)] 留下抖动，宿主实测 14px 格字号 60.5 t/s=92.4、101.4 t/s=94.95、执行 0.0s=105.2，状态每切一次其余格跳约 13px；改 width:6.6em（速度态宽，任何格面同宽），右内边距 0（带状态词面挤进固定宽的前提，标签收缩省略 思…/执…），其后分隔线加 10px 透明左内边距（写进盒宽而非 margin：折叠判据 zuBarContentWidth 不计外边距），仅图标档取消间隙；药丸把右内边距改成右外边距保持条内间距；speedNeed 同源改 6.6×格字号+10；精简 chip 不动 → v460 速度格状态词与数值之间去掉「 · 」间隔点（用户第七轮三选一裁定「宽度不变，去掉间隔点」；备选是放宽 12~15px 保留间隔点）：v446 起宽裕档的「 · 」连内边距占 16px，固定宽 6.6em 里带数值的两字状态词一律省略成「思…」「执…」（v456 上限 105px 下标签盒只有约 37px、小于自然宽 44px，同样省略）；去掉后「执行 0.0s」余 3.2px、「思考 4:28」余 1.7px、「执行 59s」余 7.7px 全部完整，更长的（12:34、1:05:00、代理 28.8 t/s、英文 Think）才省略；无计时时不再有悬空的间隔点；删基础 ::after 规则与窄档/药丸中等的两条去分隔符规则，全部档位与精简 chip 一致 → v461 子代理面改为「子·X」（用户规格「代理 28.8 t/s 改为 子·X」）：固定宽里「代理 28.8 t/s」被整个省略成「…」；改为单字「子」+ 贴紧的间隔点 + 速率，不带单位（英文 Ag·X）；六字符数值（1286.5）带点放不下，退成不带点的「子1286.5」。数量不再上面——「子×N·1286.5」放不下会被省略成「子…」，全称（aria/菜单/tooltip）仍有 ×N。实现：zuSpeedFace 子代理分支标签按数值长度取「子·」或「子」、单位置空、面对象带 glue；zuSpeedFaceHtml 据 glue 给标签加 zu-sp-glue，06 分片用 -5px 外边距抵消 .zu-live 的 gap 让点与数值贴紧（实机截图对比过贴紧与留 5px 两种排法） → v462 速度格左内边距也去掉（用户指示「左侧的 padding 也去掉」，贴的是默认条速度格 DOM）：默认条 .it.zu-speed:not([data-zu-speed-min='1']) 加 padding-left:0，图标贴格左缘（即状态条左缘，.zu-in 无横向内边距），.zu-live 可用宽 66.4px 变 73.4px（14px 格字号）；宽度仍是 6.6em、右侧间隙 10px，邻格不动。选择器用 :not(.zu-pill) 排除药丸——药丸有底色与 12px 圆角，图标靠这 7px/4px 左内边距离边缘；也没有做成「左内边距改左外边距」：药丸中等/紧张档自带 4px 左内边距，外边距抵消不了、会多推 7px。仅图标档保留两侧内边距 → v463 无计时面换四字说法（用户实报截图「执行」右侧空一大块，指示「优化为 正在执行」）：宿主 inputStreaming 行不写 startedAt，工具开跑前数值位为空、两字状态词只占 28px；带计时的四种面（thinking/toolgroup/skill 兜底/tool）在无计时那一刻把已登记的短状态词换成四字（执行=正在执行、读取=正在读取、思考=正在思考…，英文动名词 Running/Reading…），一出计时换回短状态词 + 数字。实现：07 分片 zuSpeedFace 前加 ZU_SPEED_NAKED 表（行 = 短 zh/短 en/无计时 zh/无计时 en，按当前语言的短标签查），zuSpeedFace 末尾在数值为空时替换。只改格面，aria-label 与菜单全称仍是 text；技能名、MCP 服务名、未登记工具名不换。实机量过四字 56px 在默认条与药丸各档都放得下，英文取药丸宽裕档也放得下的短动名词 → v464 长计时面不出文字标签（用户实报截图「思... 1:22:02」，问「为什么展示 思...」）：计时满 1 小时起紧凑时间写法从 59:59 变成 1:22:02 或 N天N时，数值自然宽由 39.7 涨到 45.7~52.8px（14px 格字号）；固定宽 6.6em 里扣掉图标与间隙后标签加数值只有 68.4px，两字状态词要 28px，数值不裁、状态词被省略成「思...」。带计时的四种面（thinking/toolgroup/skill/tool）在 elapsedMs 不小于 3600000 时标签置空（复用 .zu-sp-label:empty 的 display:none），只留图标加时间；格宽不变，aria-label 与全称不变。实现：07 分片 zuSpeedFace 末尾在无计时分支之后加一条 else-if，zuSpeedFace 与 zuSpeedFaceHtml 多一个 autoWidth 入参，精简 chip（11 分片）调用时传 true——chip 按内容定宽、中等档本就按 Think 23:59:59 标定，状态词放得下，不让位。换写法（1h22m 47.2px、N天N时 45.7px）同样放不下，所以不走换写法；英文较长状态词配五位计时的既有裁切不在本条范围 → v465 热力日历格宽裕放大档（用户截图：本月格数字四周大块留白，指示「有多余的间隙时适当调整速度和消耗数字的大小」）：zu3hc 容器（本月/全部日历格，spec §26）加只有 min- 下限的放大档 (min-width:56px) and (min-height:39px)，速度 .zu3-v 与全部日历 .zu3-cv 统一 9/12 到 14px、token .zu3-tk 两形态选择器重述 8/9 到 10px——两形态高特异性基础规则都要重述才放大得动；放大档与缩字档（带上界）和隐藏线（<N）范围不交、排在全部缩字档之前，39px 下界取最高缩字带 26.5~39px 的上界衔接；4/5 行月历（内容高 59.7/45.4px）与 5 行全部日历（40.4px）命中，6 行月历（35.8px）留在缩字带不放大，宽下界折算视口约 858px 以下不放大；自然宽真机 CDP 实测 14px 速度最长 46.7px、10px token「9999.99万」52.3px，距 56px 各余 9.3/3.7px；周列/月列（zu3hw）与日卡（.zu3-dcv 18px）不参与 → v467 回答末尾统计行补捞最新完成轮（用户实证：任务完成时不在会话，切回后回答尾末没有统计行）：主会话实例每次换绑（切会话/新标签）都新建 tracker（08 分片 createTracker），切回时从快照窗口补捞的完成轮恒非亲历（observedLive=false），且窗口头部行只有最近完成轮带真实 outputTokens、更早的恒 0——v86「非亲历+无有效输出静默不插」让这类轮永远无行（真机 diag 实证缺失轮清一色 line:none/live:0/out:0，亲历轮正常出行）。修法=该类轮在仍是实例活跃轮（isCurrentTurn，无更新轮顶替，--current 语义正确定位这一轮）且非压缩轮时，按既有 --current 通道发富文本查询（最小替身只带 sessionId），到达后下一拍经缓存穿越插入、不插占位——空回执不写缓存即永不插行（v458 存量轮同契约），用户新提问后 promptTs 前移、旧轮回执为空自然放弃；被顶替的轮仍由 flush notCur 门静默丢弃。只救「最新完成轮」，更早的缺失轮维持 v86 既有限制（turnRef 泛化属 inject-main 冷文件方案，用户裁定不做）；diag 行状态新增 backwait。规则「重启后历史轮」条同步改写，spec det-backfill-line.md 新建 → v468 增强记录面板失焦不与面板内点击抢跑（issue #476：点提示词增强出感叹号后，「最近增强记录」面板里的「设置」点不动）：增强按钮的 blur 原先直接 hideEnhanceTip——点过按钮后焦点留在按钮上，再按面板内任意按钮时 mousedown 先移走焦点，blur 抢在 click 之前把面板收成 display:none，click 落到下方页面，Footer「设置／查看全部历史／清空记录」整排失效，失败与警示相位同现（精简/默认/药丸同现，与样式无关；无头 Chrome 真实指针三样式实证）。修法同 issue #474 的速度 chip 齿轮：指针仍停在面板上（enhanceTip.matches(":hover")）时失焦不收，移开由面板 mouseleave 延迟收起接管；指针不在面板上（键盘 Tab 离开）照旧即收，无 matches 的降级环境不变。规格 specs/prompt-enhance.md 增强历史记录条与验收 11 → v469 精简样式设置入口补回（issue #474：精简下速率图标悬停卡是速度整卡，「打开设置」只在无轮表的回退卡里，正常用过一轮后设置面板打不开）：精简速率 chip 调 spd3RebuildOr 时传 cfgBtn，整卡标题「生成速度」后出一枚齿轮图标按钮 .tps-cfg（图标同状态条 ⚙，用户裁定「改为设置图标，和底部状态栏的一样」；点击走 tpsTip 既有委托开面板，同 chip 右键）；默认/药丸条面的速度卡不传不出；面板说明与用户指南改述。chip 的 blur 收卡加「指针仍在卡上不收」门（用户实报：先点 chip 再点齿轮，mousedown 移走焦点，blur 抢在 click 前收卡，面板打不开；实机追踪证实）。同代（用户截图「现在的太宽了」）：精简 chip 三档宽度由固定宽改为上限 max-width——按内容定宽、不超过当前档位（12.4/9.7/6.6em），完成态不再给状态词留空位；档位判定与窄窗让位不变 → v472 增强提示词读取失败分流 + 本卡内选框（issue #477：输入框里有可见文字，点增强却提示「先输入内容再增强」，报告者反馈重启后恢复；本批原立账 v469，v466 至 v469 已被并行线占用，v470 与 v471 也已被并行线立账，按合入顺序顺延）：旧实现只取卡内第一个 v4-composer-input，且找不到节点、桥未就绪、getText 抛错、桥读空、真空草稿五种状态并成同一句提示。改为只在本卡内选取（实例绑定的输入框可见即用，否则卡内首个可见节点，再回到被折叠的绑定输入框，最后卡内首个隐藏节点），不外扩到页面，按几何就近取页面内输入框会选中相邻分栏的那一个，把别栏草稿发给模型再写回去（首轮审查夹具实证）；五种状态各给真实提示：找不到节点提示未找到当前输入框，桥未就绪提示输入框暂不可读并给出重试与完全重启指引，读取抛错提示读取草稿失败，桥读回为空而节点自身 DOM 文本非空提示未能读取输入框里的草稿并给出重试与完全重启指引（宿主 E2ELexicalInputBridgePlugin 在编辑器根节点缺失时回退绑到页面第一个同 testid 节点并覆盖已有桥；报告者主张这是成因，触发条件无现场证据），真空草稿仍提示先输入内容再增强；回包时输入框不可读或读取抛错改提示本次结果未应用；DOM 比对只判空，不解析、不外发 → v473 团队套餐增强失败文案带环节（issue #481：团队套餐点增强恒报「当前套餐暂不支持增强」；本批原立账 v469，v469 已被 issue #474 占用、v470 与 v471 已被并行线立账、v472 属 issue #477，按合入顺序顺延）：根因在主进程 model-puller 的团队 PAT 三步换发——第②步在 api_keys 列表里要求条目带 apiKeyId 字段，线上条目没有这个字段（issue #481 报告者抓包，维护者未用真实团队账号复核；密钥 ID 在 apiKey，宿主 ProjectAccessTokenClient 同款读 apiKey），团队密钥恒找不到、换发在本地就断掉，而所有失败分支静默回 plan_auth，渲染端一律显示「套餐不支持」；连带 expiresAt 是秒级时间戳却直接与毫秒时钟比较，PAT 记忆永不命中，每次增强重跑三步。修法：主进程侧（model-puller 与额度链 ensureTeamPat 同批）两链统一把条目 apiKey 当密钥 ID 查找与拼 URL，expiresAt 小于 1e12 视为秒换成毫秒（离谱值按缺失处理，密钥 ID 为路径段保留写法时拒发），每个失败分支回固定环节码（selection、token，customer、keys、pat 三步各分 http、mismatch 或 missing、shape，另有 network），HTTP 类另带状态码——只含环节与性质、不含任何凭据；增强回执新增 kind team_auth 加 reason 与 status，并落一行只含环节码的日志。渲染端（本代）：工具栏增强与设置页测试区共用 enhanceTeamAuthText，把环节码本地化成「团队凭据换发失败（第 N 步…，HTTP 状态码）」，表外码工具栏回落 error 短语、设置页测试区回落通用失败文案；plan_auth 文案与非团队源不变。夹具改成线上同形（12 字段、无 apiKeyId、秒级 expiresAt）。规格 specs/plan-glr-credential.md 团队条目与 specs/prompt-enhance.md → v474 生成速度估算只计真实生成（issue #483：生成中切换窗口或会话后速度格一瞬间虚高数倍、约 2 秒回落，维护者本机在来回切换会话时复现；本批原立账 v473，v473 已被并行线立账，按时间线顺延）：切换会话必重挂，主会话实例新建 tracker，校准比例回到默认 2。真机实证（macOS、ZCode 4.0.0）：冷会话新建 tracker 的首个快照是尾 60 行，窗口随后一步从 60 行回填到 288 行，被压住的增量帧 71ms 内涌入 43 个 seq；单纯隐藏窗口与主线程卡顿 3 秒不产生这类增长。四条加固：不是这段时间生成的字符不计入速率分子（此前没见过的旧行按出现时的长度不计，出窗后回来的行按它回来时或出窗时的长度取更保守的那个），校准分子仍计入；tracker 建立 300ms 内每一帧字符增长的入库都改作新基线（逐条与合并入库一视同仁，不按帧间隔判，首个读数因此晚到约半秒），昂贵会话的第一个合并入库可能落在这段之后，放宽到建立 1.2 秒内、只做一次，换会话、换纪元与 clear() 后重新起算；字符数比上一条快照少就沿用它下降前的速率一个采样窗（2 秒），保持窗随每次下降重新计时，窗结束后 400ms 内与新基线不满 200ms 期间继续沿用，再回到正常计算，窗结束 400ms 之后才等来下一条快照的保持作废、不回显旧速率，输出已停 500ms 以上才来的下降不沿用，窗内再次下降续期时不看停了多久；校准比例按会话 sid 记在模块级，重挂时沿用。采样窗、最短 200ms、停更 2 秒判陈旧、迟到投递按窗口平均等既有口径不变。报告者的两条根因主张经核对都不成立，没有按它们去改宿主侧成因：他推测的「切回后行文本短暂缩水」在本机 5233 条通知里零出现，没有证实，字符数下降只做了上面这条防御性的保持窗（假时钟模拟约 1500 个缩水场景，读数稳定在真实值）；「校准被尾窗截断」不可达，tracker 要求 turnHeader 在窗口里，header 在则整轮的行都在。规格 specs/live-rate-estimate-robustness.md → v475 精简速率 chip 紧张档不空白（用户实报截图「精简模式下，如果空间不够了，可以折叠 git chip、而不是把速度 chip 给隐藏了」；原立账 v470，按合入顺序顺延；排查证实速度 chip 没有被摘除，窄窗下它落在紧张档，而紧张档无条件去掉状态词与单位：只有状态词、没有数值的面——后台智能体在跑时合成的「正在派发」、工具已启动未开始计时的「正在执行」等——只剩左右内边距，成了约 12px 宽的空壳；截图像素量得「电脑操作」到 Git 图标的空隙 34~37px，等于空壳 chip 的 33px、不等于无 chip 的 17px）：06 分片紧张档拆成两条规则——单位照旧隐藏，状态词只在数值非空时隐藏（.zu-live:has(>.zu-sp-val:not(:empty))），数值为空保留状态词；四字说法整枚 chip 约 69px，在 6.6em 上限内，不多占空间，Git chip 等级与档位判定不变；长标签顶到上限照旧省略。速度 chip 不新增「空间不够就摘除」的路径 → v476 精简速率 chip 会话均兜底面（用户裁定，承接 v475 排查时发现的相邻行为；原立账 v471，按合入顺序顺延）：有会话均而没有最近一段速度、也没有实时视图时，chip 面按 v298 裁定留空——chip 没有图标，留空就是任何档位都只有内边距的空壳（节点仍挂着，它是精简模式右键设置入口）。改为显示「均 X t/s」：11 分片回退态在最近一段速度为 0 且会话均大于 0 时给伪视图传 avgFace 并取会话均作数值，07 分片 zuSpeedFace 据 avgFace 出标签「均」（英文 Avg）、面对象带 avg、zuSpeedFaceHtml 给标签挂 zu-sp-avg 类；档位色按会话均，aria-label 写「生成速度 会话均 X t/s」。有最近一段速度时仍是 v298 的面（最后一轮真实速度、不带「均」）；tooltip 不变。紧张档去标签规则对 zu-sp-avg 不生效，窄窗显示「均X」，会话均不冒充最后一轮速度。状态条速度格同一状态仍是有图标无数值的格面，不动 → v477 速度格空数值位不占位（Windows 兼容审查实测；原立账 v477）：无计时面只有标签，空数值 span 却仍吃 .zu-live 的一个 5px gap。zh-CN Windows 上 system-ui 解析为微软雅黑 UI（拉丁字母与数字也走雅黑，不是 Segoe），英文动名词自然宽超过 v463 标定的 ≤ 约 55px@14px（Running 59.5px、Reading/Sending 57.5px、Loading/Starting 56.6px），11px 界面字号 + 药丸宽裕档标签可用 44.59px，「Running」「Sending」「Reading」被省略成「Runni…」，真实浏览器契约「untimed four-character labels are never clipped」在 Windows 上恒红（此前被 Chrome 夹具在 Windows 上起不来掩盖）。固定宽速度格里 .zu-sp-val:empty 与 .zu-sp-label:empty 同款 display:none，标签可用 49.59px；精简 chip（.zu-tsb）按内容定宽不动，带数值面没有空数值位，间距、格宽 6.6em、字体与档位判定都不变。带数值面的标签在雅黑下仍按 v459「放不下时收缩省略」（11px 界面字号下「思考 4:28」差约 0.9px），Windows 余量记入规格。规格 specs/speed-chip-stable-slot.md → v478 窄档与药丸紧张档只在数值非空时去标签（v475 精简 chip 同款语义搬到条面，用户实报截图「速度格只剩扳手图标，其余全空」）：默认条窄档（.zu-narrow）与药丸紧张档（.zu-pill.zu-speed-tight）原规则无条件 display:none 标签与单位、只留数值——只有状态词、没有数值的面（后台子代理派发中的「正在派发」、工具未开跑的「正在执行」，正是 v475 在精简 chip 上修过的同一批面）数值为空，格面只剩图标+全空，分隔线紧贴图标。修复=两条去标签选择器加 :has(>.zu-sp-val:not(:empty)) 条件，无数值面保留标签（四字说法 v463 在最紧档放得下），有值面与计时面窄档行为不变；与 v477 的 .zu-sp-val:empty{display:none} 互补（:has 按 DOM 内容匹配、不看 display），空数值位不再悬 5px。活页面离屏夹具实证窄档/药丸紧张档「正在派发」显示、计时面与数值面不变 → v479 本月视图月份导航（用户规格，specs/speed-tooltip-v3.md §28）：时间「本月」图表头右端的统计区间 chip 换成月份胶囊 .zu-sv3-mnav（前后切月；点月份文字唤起月历弹层 .zu-sv3-mpop 直接选月；皮肤参照宿主 EndDatePicker），可回看历史月份的日均生成速度。core：sel.mon 所选月；月窗右端收在月末 min(下月 1 日 0 点减 1 毫秒, now)——整体均值与模型分布从时间窗过滤后的整池算，历史月右端不收会把之后的月份一并算进去；an.mon 给出有效月份与导航下界 lo（全部范围取 speed_days 首个非空日行与轮表最早一轮的较早者——不是固定 550 天窗口起点，否则会让人翻到一串必空的月份；其余范围取范围过滤后池最早一轮；sel.mon 越界钳到最近可看月）；全部范围用混合数据源（用户裁定）：轮表完整覆盖所选月时只用轮表，覆盖不住（已截断且最早一轮不早于月首）才改用 speed_days 日行池，约 550 天可回看。view：胶囊只在月视图出现、原区间全文降为 title；空月不走空态接管（保留日历与导航，原因由通知行承载——否则胶囊随图表头被替换，用户困在空月上）；时间 Tab 与左卡标题带月份（跨年才带年份）、图表标题带年月。wire：四类动作的状态机 spd3MonthAct 单点实现（06 主卡链 spd3Activate 与 01 精简链 tpsSpd3Activate 共用，不各写一份），SPD3_MON 侧信道带出当前卡的有效月份，弹层锚定走 spd3MonthAnchor；焦点归位走 spd3MonthFocus 且只在键盘路径做（指针按下触发的重建后卡内焦点留不住，实机探针实证）；月历弹层与筛选弹层互斥（双向），点弹层与胶囊之外即收（被点控件照常处理，spd3MonthOutside），Esc 同层收起并把焦点归还月份文字；切 Tab 收弹层、所选月保留，整卡隐藏时弹层态复位，会话切换复位。顺带修复（实机取证）：「模型筛选」标签入口在两链委托白名单里按无人使用的类名匹配、自 v390 起点不开，没有「+N」时筛选弹层完全打不开——白名单改认 [data-sv3-fopen]。Python、快照协议、inject-main.cjs 零改动。 → v480 输入桥记忆与归属凭证（issue #501，specs/prompt-enhance.md「输入桥记忆与找回」）：v1.5.24 上输入框有可见文字、点增强仍提示「输入框暂不可读」，即节点在、桥没了。宿主 4.0.0 渲染包静态核实（字节与报告者所读一致）：Lexical registerRootListener 注销时以 (null, 当前根) 回调一次，E2ELexicalInputBridgePlugin 的监听回调先 detachBridge(前根)，再 attachBridge(resolveInput(null))——后者退回 document.querySelector 取页面首个同 testid 节点并覆盖其上已有的桥，effect 收尾的 detachBridge(attachedInput) 再把桥对象与 data-e2e-lexical-bridge 一并删除；卸载任一编辑器都会误伤幸存的输入框（编辑器仍以它为根、草稿仍在），宿主补挂轮询找到节点即停、不再重挂，此前只有编辑器重新挂载或重启才恢复（与 #477 报告的「重启后恢复」吻合）。宿主没有重挂入口，插件按归属凭证找回：见过「就绪且确属本节点编辑器」的桥记进页面级 WeakMap window.__zusageEnhanceBridges（按节点索引，热更换代与多实例共享；按钮对账点每拍顺手记实例绑定的输入框，点击与回包解析时记当前选中节点），桥丢了再按同一凭证核对后取回。凭证：沿输入节点的 React fiber 上溯（限深 24）找 LexicalComposer 的 context Provider（memoizedProps.value=[editor, config]，真机 4.0.0 实测距输入节点 5 层），editor.getRootElement() 就是该节点，且桥的 getEditorState() 与 editor.getEditorState() 是同一对象（桥只闭包自己的编辑器）。三种判定：凭证成立则照用并记住；判明是别栏的桥则不用它，改取记住的本节点的桥，没有则提示与桥未就绪相同（不把别栏草稿发给模型或写回别栏，v472 残留「桥非空而读到别的编辑器草稿不判」随之收窄为「无从判定时不判」）；无从判定（无 fiber、找不到 Provider、编辑器根不是该节点、桥没有 getEditorState）则沿用 v472 口径照用，不记住、不找回。取回时重新核对（节点被别的编辑器复用即不成立）；从不改写宿主节点上的桥属性。报告现场是否由该链触发无实测（本仓库只在夹具里确定性复现宿主清理，未在真机制造故障现场）。Python、快照协议、inject-main.cjs 零改动。 → v481 子代理面板左列运行中标识与计数同源（用户实报「顶部 2 个子代理运行中、左列看不出哪个在跑」，specs/subagent-detail-panel.md）：左列此前只对库中无记录的纯新会话（rec===null）渲染 zu-spnav-live 估速行，已有完成请求、正在跑下一请求的任务（快照 list 项 active=true，zusage 30 秒窗口）在左列与已完成任务同貌——明细页 meta 早在消费 active，左列没接，且估速行本身在槽位未绑时是空串、思考期是「估算中…」，纯新会话也可能整行不可见。新增 subPopIsRunning（rec===null || rec.active；旧快照无 active 字段按不运行降级）作唯一判定：左列运行中任务名前加 6px 绿点 .zu-spnav-dot（同顶部 zu-spstate.run 与底部 chip 的绿点语言，暗 #3ecf8e、亮 #0c8a63），估速行渲染条件从 rec===null 扩到该判定，明细页 meta 的 r.active||rec===null 同步收敛到它；顶部「N 个子代理运行中」与 sig 里的 runN 从「3 秒内有估算速率的槽位数」改为左列同源的运行中任务数（subPopRunningCount 改收 items，槽位信息经 subPopItems 的 rec===null 项流入）——思考期无字符流不再少报或显示「暂无运行中的子代理」，底部 chip 的合计速率链（subRate.sum）不受影响、仍按速率新鲜度走；subRateTickPanel 的 .subrate 选择器扩到 .zu-spnav-live，左列估速文案（估 X t/s／估算中…）随 800ms 逐拍刷新（此前只在面板重建时写一次）。快照协议、Python、inject-main.cjs 零改动。 → v482 模型选择器峰谷倍率徽标（BigModel/GLM Coding Plan 套餐，specs/model-peak-factor-badge.md）：宿主模型选择器弹层每个模型行右缘显示当前时段额度消耗倍率（GLM-5.4 非高峰 0.67×/高峰 2×、GLM-5.3 1×/3×、GLM-5.3-Flash 0.4×/1.2×），按快照生成时刻 Python 判定的时段显示单值、title 带双档全貌（「高峰 X× · 非高峰 Y×（额度消耗倍率，高峰：周一至五 14:00–18:00）」）；系数未收录模型不显示（Highspeed 等；FlashX 初版未收录，后补体验版系数=flash×2.5，口径见 specs/peak-valley-time.md）、start-plan 排除、弹层打开中跨 18:00 不实时变（均维护者拍板）。口径单一来源=快照新顶层 peak.glm_plan 段（token_pricing.peak_snapshot_segment 纯函数现算 is_peak/next_change_at/factors，与 speed_history 同门控：serve 非 lean 与桌面 json 带，CLI 报表/MCP 不走 snapshot() 零影响，中继 lean/远端子查询/远端投影不带），overlay 侧零时段规则、JS 不重写系数表。行级门控三段回退：最近祖先 data-model-provider-key（值 registry-provider:<providerId>，编码套餐账号 providerId 即 quota 链 account: id，ZCode 4.0.0 app.asar 静态取证）剥前缀按 account:+bigmodel/zai+-coding-plan 判定，缺失时回退行 testid value 首个 / 前段，再回退本 pane effectiveQuotaProvider；模型名取 testid value 首 / 后段（registry 模型 name=modelId），缺失时回退首 span title、再回退整行文本，小写化后与 factors 键精确等值匹配（不用子串——防 GLM-5.3-FlashX 误命中 GLM-5.3-Flash，未收录必须不显示）。非对称多实例语义：门控不过的行整体 no-op 绝不摘除（多分栏多实例并发扫描同一弹层，防非 GLM 实例扯掉 GLM 实例刚挂的徽标），摘除与原位更新（React 复用行 title 整套换，防内容漂移）只由门控通过者驱动。接线复用 12 分片 hcObserver rAF 即时 + heavy 600ms 兜底，不新增监听器；徽标 data-zusage-peak 标记幂等，随弹层关闭随宿主 DOM 销毁，dispose 零新增。UI 按维护者参考图：行右缘、margin-left:auto 文档流内追加在行内徽标容器末尾（✓ 为 absolute right-2 在 pr-8 padding 区，零重叠）、calc(var(--ui-font-size,14px)-2px) 弱化小字。引擎改版锚点失配则静默失效（锚点清单在 spec）。 → v484 倍率徽标数值排版（真机首版反馈「丑陋」，对照维护者参考图）：首版按尾零裁剪（2×/3×/1.2×）各行宽窄不一、左缘参差，且 -2px 缩小字号在行文本旁显得瘦弱、离选中 ✓ 太近。改为恒两位小数（2.00×/0.67×/1.00×）+ tabular-nums 等宽数字成列右对齐、字号随行文本（去掉 font-size/line-height 覆写）保持弱化灰、padding-right 2px 改 6px 与 ✓ 留出呼吸空隙（✓ 仍在 pr-8 padding 区 absolute right-2，零重叠不变）。规则/门控/数据链零改动（specs/model-peak-factor-badge.md 同步 UI 节）。 → v485 子代理面放得下就带单位（用户规格「需要展示 子·138.9t/s，展示得下的时候不要隐藏 t/s」；本批原立账 v480，v480/v481 随并行批次先行合入，v482/v484 属峰谷徽标批次 PR#507 先行合入，按合入顺序顺延 v485）：v461 的子代理面恒不带单位，但实机 CDP 量宽（14px 格字号、.zu-live 73.4px，克隆换面量矩形）显示多数常见值装得下。07 分片 zuSpeedFace 子代理分支改为：≤4 字符数值保留点 + 单位「子·28.8t/s」（实机余 8.1px）；5 字符数值（138.9/101.4/12.9k 这类）带点会把标签压成省略号（「子·138.9t/s」标签 -9px，正是 v461 修掉的病），点让位给单位出「子138.9t/s」（余 3.5px，12.9k 约 4.8px）；≥6 字符维持 v461「子1286.5」不带单位。单位与数值贴紧：面对象带 unitGlue，zuSpeedFaceHtml 给单位挂 zu-sp-unit-glue，06 分片 margin-left:-5px 抵消 .zu-live 的 gap（与 zu-sp-glue 同款、镜像成对）；药丸左内边距吃掉余量（宽裕 7px 下五字符面裁尾 3.5px），药丸按该类隐藏单位、维持 v461 面。精简 chip（autoWidth）按内容定宽：面模型恒带单位、点仍按数值长度取点。数值为空的守卫分支（无新鲜速率）维持「子·」不带单位；aria-label / data-zu-full 全称本就含 t/s，不变。窄档/药丸紧张档既有去单位规则自然兼容（display:none 后负外边距无副作用）。overlay-speed-slot 面断言与 glue 镜像锁（含全文唯一与原文双锁）、overlay-pill-theme G() 夹具与 glueVis 行为断言、speed-slot-live-probe(.py/.js) 面清单同步；specs/speed-chip-stable-slot.md 补 v485 节与量宽数据 → v486 项目菜单「在 Finder 中打开」（用户规格初设「打开文件夹」，后按用户提示完全参照宿主任务菜单原生同名项改纯渲染端，specs/project-open-folder-menu.md）：宿主项目侧栏两类菜单各注入一枚「在 Finder 中打开」（文案随 navigator.userAgent 平台分支跟随宿主 appHeader.openInFinder/openInFileExplorer/openInFileManager 三平台措辞）——右键菜单逐个跟随 virtual-project-context-files-N（textContent 首个「 · 」后即根路径，多根一一对应；克隆同菜单项只借外观、剥宿主身份属性），「…」下拉经 content 的 aria-labelledby 找触发按钮、closest 项目行、React fiber 上溯（≤48 层，真机实测行元素 36 层）取 memoizedProps.project.roots[].rootPath 首根（SOt 层 paths 备选；与宿主行内「查看文件」按钮 M[0]?.run() 同取首根语义），任一环节取不到 fail-closed 不注入；本地/远程甄别=项目行外层 section 的 data-project-host === "local"（真机本地恒 "local"，属性缺席视为不注入），右键菜单来源行靠 document 捕获阶段 contextmenu 监听在菜单打开前记录（ContextMenuContent 不回指触发行，记录有效期 8 秒）；点击直调宿主 preload 桥 window.zcode.openInFileManager(path)（与宿主任务菜单原生项同一 IPC zcode:open-in-file-manager，真机 4.0.0 实证桥函数在场），随后向菜单派发 Escape 关闭（非 Radix collection 成员，宿主不会因选中收菜单）；桥缺失整链不注入（渲染端自证，无能力标记协议）。新分片 05-project-open-folder.js（外层闭包，菜单是文档级对象不进 spawnInstance）：MutationObserver 只挂 body 直属子节点（Radix portal 容器层，聊天流式变更不触发）rAF 去抖扫描，重注入后立即补扫一次；disposeOverlay 增 zuOpfDispose typeof 守卫调用（disconnect + 取消在途 rAF + 摘除 contextmenu 监听）；弹层关闭注入项随宿主 DOM 销毁零摘除路径；回执失败 FATAL.openPathErr 计数不弹 UI；悬停高亮自补（Radix 只给 collection 成员发 data-highlighted——mouseenter 自挂同款属性并清同菜单宿主项的残留高亮、mouseleave 还原，复用克隆来的 data-[highlighted]:bg-menu-hover 样式）。inject-main.cjs、快照协议、Python 零改动。 → v487 上下文容量弹层分项构成增强（用户拍板「建议 1 加具体 token 数 + 建议 3 悬停大白话说明」，格式「24.28万 · 74.7%」（数值经实例 fmt() 输出），⚙ 通用独立开关；specs/context-breakdown-enhance.md）：①Token 数补充——从就近上下文触发器 aria-label 解析已用总量 used，按各构成行右侧百分比折算 round(used*pct/100) 并经实例 fmt() 格式化（自动跟随万/亿与强制 K/M/B），在百分比 span 前幂等插入 .zu-ctx-bkd-tok（弱化灰+tabular-nums，「24.28万 · 」）并由其接管 margin-left:auto；百分比按数值解析（兼容小数逗号的 locale，如「74,7 %」），展示串照抄宿主原文；②悬停大白话说明——按宿主 7 类构成标签（消息/其他/系统工具/MCP 工具/技能/系统提示词/工具提示词，中英双语）标记 data-zusage-bkd 并在 body 容器委托 mouseover/mouseout，悬停即在行上方/下方弹出文档级单例 .zusage-ctx-bkd-tip 说明该项真实构成与减负建议；③开关 zusage3.ctxBkd（⚙ 通用「上下文构成明细增强」.zu-ctx-bkd，缺省开，仅显式 "0" 关），关闭即摘除已注入节点与属性并收起气泡。气泡是纯说明、指针穿透（pointer-events:none，不挂指针/键盘监听）：它挂在 body、不在宿主 hover-card 的 DOM 子树里，拦截鼠标会让宿主在指针进入气泡时关闭弹层（真机实证，往上挪一行撞进气泡同样会关）；气泡里的路径（指令规则、技能目录、记忆索引 <home>/.zcode/cli/memories/projects、内置引擎）只展示、不可点击；技能目录取自技能工具输出，只有落在 home 或工作区之下才展示；「近期已用技能」取自会话快照尾部窗口，不等于整个会话；弹层 body 上的委托标记带代际，热重载后新代重挂。 → v488 上下文构成说明气泡侧边停靠与悬停保活桥接：气泡改为紧贴 [data-slot="hover-card-content"] 左右两侧（右优先 4px 重叠无缝隙、放不下放左侧），不再遮挡上方分项行；移除 pointer-events:none，恢复 .cb-path 点击调用 openProjFolder 打开对应目录；showCtxBkdTip 对同一行锁定坐标（防宿主关闭动画抖动甩出鼠标），捕获阶段拦截 pointerout/mouseout 向宿主隐藏「移入气泡」的离开事件（气泡 mouseleave 且离开主浮层时再补发离开事件），移入气泡时气泡与宿主上下文浮层均保持打开。 → v489 筛选弹层「点外即收」补实现（用户实报：点搜索模型浮层之外不关闭；spec §14.1 初稿「外点关闭（既有）」失真——v390 只落地 Esc 与 toggle，外点从未实现，规格一并改准）：wire 新增 spd3PopOutside（与 spd3MonthOutside 同构——筛选弹层开着且按下点在 .zu-sv3-fpop 与两枚 [data-sv3-fopen] 入口之外即置 open=false、清搜索词并返回 true，只改状态由调用链重绘），06 主卡链与 01 精简链 tip pointerdown 委托在月历外点判定之后接入并各自重绘，被点控件照常由各自分支处理；fopen 入口豁免（否则外点收起后 toggle 分支再翻转回打开）；整卡隐藏复位补齐（08 hideTip 与 01 hideTpsTip 在 mpop 复位旁同步复位 pop，重开不残留；搜索词仅在 Esc/外点/toggle 三个主动关闭路径清空，随卡隐藏保留）。 → v490 模型选择器高峰期显著提示与时段/来源气泡（specs/model-peak-factor-badge.md）：当 is_peak 为真且弹层内有门控通过的 GLM 编码计划模型行时，在 [data-composer-model-list] 正上方（无该列表时回退首行前）挂载 .zu-peak-banner（「⚡ 当前为高峰期 · 高峰倍率生效中」），行右缘倍率同步高亮为 --color-warning + 500 字重（非高峰恢复弱化灰与 400 字重并摘除横条，门控不过实例保持 no-op）；悬停/聚焦横条弹出纯 CSS 显隐的内部气泡 .zu-peak-pop（带 ::before 悬停桥接，零新增监听器/零 body 浮层），标明高峰时段（周一至周五 14:00–18:00 北京时间）并附可点击来源链接「来源：BigModel 官方套餐用量说明 ↗」（走 window.zcode.openExternal 优先、window.open 兜底，阻止冒泡防关弹层）。 → v491 药丸悬浮区滚动内容裁剪（issue #517）：ZCode 4.0 起消息滚动列表（[data-testid="v4-timeline"]，composer 以 sticky 悬浮其内）内容延伸到视口底、从悬浮条背后穿过（v143 让位只顶卡不裁内容）——悬浮形态（药丸+兜底）在 track 定位拍按裁线 min(条上缘, 卡下缘) 给所属 pane（composer 最近 v4-pane-shell-* 祖先，miss 回退全文档单列）的 v4-timeline 写 clip-path inset(0 0 Xpx 0)（每帧幂等，X=容器底缘−裁线；找不到滚动容器自然降级不裁；clip-path 只裁绘制、不改 fixed/absolute 后代定位基准，4.0.0 实测 timeline 内无 fixed 后代），条隐藏（hideBar）与让位归还（releasePads，切档/换卡/销毁共用）同步解除裁剪。 → v492 上下文洞察扩展的两个入口（specs/context-insights-extension.md §2.2）：「上下文容量」弹层在压缩按钮左侧并排挂「上下文明细」按钮（.zu-ext-ctx-btn，各占一半宽，经主桥 open-ext-view 动作唤起扩展视图，宿主无该入口时不注入）；⚙ 设置面板顶部挂两颗快捷按钮（.zu-ext-quick：当前会话明细 / 全部会话洞察），点击走同一动作 → v493 子代理窗格亲历完成轮不再显示「本轮统计不可用」（用户实报）：宿主投影只给主会话轮（query_source='main_turn'）的轮头累计 outputTokens，子代理会话的轮头从不带该字段（tracker 读数 outputTokens=null），开着窗格看子代理跑完的那一轮此前被 v74 当成「真实零输出」——插「本轮统计不可用」且不查库，而库里该轮数据齐全。03 分片新增 zuSubDetHeaderNoOutput（观察器 owner + tracker 已完成 + 亲历 + outputTokens 为 null），这类轮按纯富文本轮处理：缓存命中直接插富文本，未命中且非压缩轮即发带页面轮号的请求（不限窗格最后一轮），不插占位、不插「不可用」；已插行在缓存条目淘汰后走 v86 keep 分支原文保留。outputTokens 为 0 的轮、非亲历轮与主会话实例行为不变（specs/subagent-turn-stats-line.md 规则 13） → v494 ⚙ 设置面板撤掉上下文洞察扩展的两颗快捷按钮（用户决定，设置面板不放功能入口）：v492 在设置面板顶部挂的「当前会话明细」「全部会话洞察」（.zu-ext-quick）按用户要求移除；这两个功能的入口保留左侧主导航、右侧边栏新标签页、容量弹层「上下文明细」按钮与 /context 命令。06 分片的按钮与样式、09 分片面板点击委托里的 fiber 直开与 open-ext-view 回退分支一并删除，容量弹层按钮的同一链路不变 → v495 近三天提交的 Windows 兼容性审查修复：①项目菜单「在文件资源管理器中打开」的来源行改为按下即记录（pointerdown：鼠标右键、触控与笔）、contextmenu 记录后补排一次扫描（幂等）、落在已开菜单里的 contextmenu 不清记录——contextmenu 在 Windows 上松开时才派发，当前宿主（4.0.0 引擎包实证）的鼠标右键菜单在 contextmenu 里才开所以未断链，宿主若换成按下即开的实现就会「菜单先挂载、扫描先跑、记录后到」；触控与笔的长按菜单由定时器打开、不保证派发 contextmenu，此前取不到来源行；路径形态补认 Windows 原生 UNC 与 \\?\ 长路径前缀（网络共享做根的本地项目此前不出项）。②上下文明细气泡的「内置引擎路径」在 Windows 渲染页地址（file:///D:/…）上归一成反斜杠路径，不再与同气泡内其它路径正反混排。③.zusage-ctx-bkd-tip 登记进 isOwnOverlay（v487 漏了四处登记的第 ③ 处，窄分栏里盖住输入框中心会收条→复显闪烁） → v496 远控页面保留旧格式帧的升级提示（specs/mobile-unified-overlay.md）：00 分片移动上下文对「无目标」（taskId 为空串）的旧格式 upgrade 帧不再一律改判为等待态——页面已选中会话时同样显示「请更新桌面插件」的全局升级提示（该提示不带任何统计，不跨会话带出数据；带目标且与当前分栏不符的帧仍为等待态）。09 分片同步只读提示文案：远控页面的推送开关只读且不显示桌面当前值，指引到桌面用量状态栏 ⚙ 的「移动端远程控制」分区查看或修改 → v497 系统状态逐指标过期与多窗合并订阅（specs/statusbar-system-status.md 新 9 条契约）：采样器每项指标携带 sampledAt，渲染端按 max(3×周期, 20 秒) 逐指标过期标灰且不参与综合预警，同时间戳重复渲染幂等短路、阈值签名变化重置防抖、disk 按项目路径分键；主进程按窗合并指标需求（OR）与间隔（min）单例采样，项目路径集合按窗申报合并（单窗/合并 32 条上限、入口校验绝对路径 ≤4096 无控制字符、退订先于校验摘账），磁盘采样返回路径→挂载点映射，各分栏只认自己路径的项目卷（未定位显示「定位中」、首帧未起采同样定位中，失败回退系统卷或不可用，绝不冒用其他项目的卷与预警），stat 探测与 statfs 同款在途复用+超时黑名单，win32 前缀匹配大小写/分隔符归一
+    var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
+    var VERSION = "v498";   //v82 统计行锚点深度查找（新会话结构嵌套在 group/assistant-turn 内容列内）→ v83 万/亿单位开关（默认开、仅中文）+ K/M/B 的 B 档 → v84 主标签页远端路由（工作台分组唯一主绑定上报 + 迟到载荷守卫，issue #30）→ v85 回答末尾统计行跟随万/亿开关 + tok→token → v86 历史轮 tracker 无记录（窗口滑出/换代/热更）或缺输出字段不再翻成"本轮统计不可用"，加 det 诊断 → v87 主叶归属增 last-session 回退（组零证据时唯一远端记录放行，issue #30 复测：单会话主标签页不建组）→ v88 运行态心跳与两处扫描 tick 2s→0.5s（富文本重试 6→24 次等价放大）→ v89 ⚙ 面板更新进度：downloading 阶段文案 + 下载（字节）/安装（校验→安装→同步）双进度条，缺 progress 的旧主进程自动隐藏 → v90 主标签页/分栏归属改按本窗会话节点身份（renderer 桥按版本/资产/锚点写 SessionPane 属性，移除 workbench-groups/last-session 共享回退）+ 心跳 0.5s→0.1s（扫描维持 0.5s）→ v91 设置页/权限面板冒条修复（PR #44：inSettingsView 三处派发排除 + anchorCardOf 面板锚点改判）收编收尾：排除标记并集（settings-page testid + content/panel 双 frame）、track 显隐第四处防御 → v92 ⚙ 更新区固定显示可复制的重装口令（源码安装无法自动更新时引导用户发给 agent）→ v93 原生上下文按钮（chat-context-usage-trigger）增强：环填充/四档色/右侧百分比镜像状态条上下文格（ctxBandOf 同源），cw 缺失还原原生形态 → v94 状态条删除「上下文容量」格（UI+tooltip，该口径由原生按钮增强承载），⚙ 面板同步去掉「上下文」开关，子代理格改始终展示（零值也显示）→ v95 ⚙ 更新区去掉 v92 重装口令提示块（源码清单的仓库来源改由宿主插件管理器直接更新，不再报渠道不一致），更新来源文案增「仓库源码」分支→ v96 套餐额度 chip（默认关）：挂原生上下文按钮左侧（wrapper 内前插，与按钮增强同款双 reapply/还原），数据来自主进程 quota 字段（解密宿主 OAuth 凭据直查 monitor 端点，账号级套餐池口径），会话首个 main_turn 完成前不显示；自绘 tooltip 走 rateTip 独立浮层模式；chip 改多窗分段：每窗一段（中文 5小时/7天，英文 5h/7d）各自按 80/95/100 档位色，分隔符 |；余额类型单段渲染就绪（余额 ¥100.00，阶段 3 数据源接入即用）；去掉环形，容器不着色 → v97 子代理速率（T1+T2）：zusage sub 汇总加 rate_avg/每子代理 tps_avg（已完成段加权平均，口径同 _turn_rate），子代理格 tooltip/明细面板展示；Agent 运行期主 chip 附加「子代理运行中 · 估 X t/s」——turn-stats 透传 subagent 行 childSessionId，overlay 据此用同款 zuTryBindStore 绑子代理会话 store 做字符增量估算（运行中请求未入库，DB 无实时数据；150s 采样实锤零 running 行），思考文本不进 rows 时退回纯状态词；工具动词「正在运行子智能体」压成「子代理运行中」（web 同步文案）；同日多槽位化：turn-stats 暴露 runningSubagents 全集（并行时 rowId 前 8 个），每子代理独立绑定/2s 节流，主 chip 显示合计速率（并行 ≥2 时动词后缀 ×N），chip tooltip 与子代理明细面板逐个实时展示运行中估算（tooltip 随原地改字同步 __tip 重画；面板 800ms tick 原地刷新 .subrate，汇总页运行块含 DB 尚无记录的新子代理） → v98 额度实时选源恢复（v4-model-config 观察 + quota-providers 全窗快照上报 + byProvider 定向刷新、空选择 fail-closed）与 sub2api 额度 UI（今日/本月窗口、窗口行内金额明细、Key 总额度、订阅截止、账户余额标题） → v99（主线并流）tooltip 伪边界 leave 过滤：Chrome 悬停链收缩/重算会补发 DOM 内部的 documentElement/tip mouseleave，tipLeaveAt 贴边判定后取触发时刻最深 :hover 元素甄别，仍悬停在本档具体元素上即伪 leave 一律忽略交回 mousemove 流（主线 v100 滚动豁免=本链 v106 同义，不另列） → v99.1（主线并流）apiKey 模式 BigModel/Z.ai（bigmodel-api[-N]/zai-api[-N]）额度 chip 标题家族判定（issue #68；数据链在 quota-client） → v99.2 思考中计时随语言本地化（中文「1 时 2 分 3 秒」/英文「1 h 2 m 3 s」，空格分隔、零段照旧省略）；回答末尾行采样时刻改完整中文日期时间（⏱ 2026 年 10 月 23 日 11 点 20 分 28 秒，token_rate.py format_turn_line 同步改版） → v100 设置面板分区导航（ZCode 设置侧栏同款：左栏三组分区导航 + 内容区单分区显隐，激活项 aria-current="page"，选择持久化 zusage3.sec；面板窄于 620px 时导航收成 icon rail） → v101 设置面板高度在打开瞬间按内容自然高锁定（切分区不再抖动，resize 只收紧不放大） → v102 额度源预设模板（CC Switch/magpie 同款选模板只填 Key：官方域变体 chip 一键写入 secrets baseUrl，minimax 可信域机制推广到 siliconflow 币种随域；deepseek/openrouter/kimi/anthropic/mimo/volcano 附控制台取 Key 链接，走 openExternal 桥） → v103 额度源列表卡片化布局（每源圆角卡片+间距，凭据框限宽 420px，长说明段落补水平边距；纯 CSS，结构行为不变） → v104 源状态文案补 disabled=已关闭映射 + 主进程对显式关闭源统一报 disabled（修「开关已关却显示待查询」矛盾）；刷新/获取 Key 按钮补 title 提示，关闭源的刷新按钮禁用 → v105 「上下文容量」弹层（hover-card-content）内压缩上下文按钮：命中率行下方全宽胶囊按钮（原生 secondary 配色全走客户端语义变量），弹层关即卸载（Radix 无 forceMount）故 body MutationObserver + heavy 对账双触发、DOM 存在性幂等（多实例安全），插入锚=「剩余额度」border-t 段前（缺则容器尾）+位置兜回；点击弹原生 AlertDialog 视格确认框（遮罩/Esc/外点关闭、Enter 确认），确认后优先走 fiber 上原生残留的 onSendCompressionCommand("/compact")（SessionPane 压缩入口，不动输入框草稿），缺失回落官方 E2E 输入桥 __zcodeLexicalInputE2E.setText + 发送键（Lexical 直写 DOM 不生效，禁用该路径；草稿非空拒绝） → v106 额度 tooltip 滚动豁免：hideTipsOnScroll 不再收 quotaTip（chip 固定 composer 工具行与 gitTip 同理），修思考中流式输出自动滚动致悬停弹出即灭；chip 随宿主重建 detach（无 mouseleave）由 scanRateLines 加 isConnected 健康检查兜底收起 → v107 压缩确认框补行为提示：压缩进行中发送新消息/停止会打断压缩（实测 16:27 新 turn 启动同秒 compact turn TURN_CANCELLED，cancelled_by_user=1；引擎对该次摘要流挂起 134s 无首 token 也不重试 retryable=0），确认框加 hint 行中性告知 → v108 压缩主通道按用户指定改为字面 "/compact" 输入提交（E2E 桥 setText+发送键；流式中 v4-stop 可见/草稿非空/发送键 disabled 三重拒绝），fiber 命令信封降兜底；hint 升级为「通常需 2-4 分钟且无进度反馈」（DB 实证：全库 compact 请求无首 token 但正常完成，72s-9.6min，14:44 同会话同模型 165s 成功先例；16:25/16:43 两次「卡住」实为 2m20s 被新消息 TURN_CANCELLED，非故障） → v109 压缩主通道按用户指定改回直接调会话发送接口（fiber onSendCompressionCommand 命令信封：不碰输入框/发送键、流式中交引擎排队，修字面输入通道在生成中被发送键禁用卡住的问题），字面 "/compact" 输入提交降兜底（三重门控仅作用于兜底） → v110 压缩提交函数改在弹框打开瞬间（弹层必存活、锚点几何可信）解析并缓存，修复确认时弹层已被 Radix 卸载、几何重解析退化为「离视口左上角最近」致多分栏把 /compact 发进错误会话（P1）；兜底字面输入通道的流式/发送键/草稿三重门控全部前置到 setText 之前（拒绝不再残留草稿）；Enter 确认限定焦点在弹框内（无焦点陷阱下防焦点外 Enter 误触发确认） → v111 额度 chip 默认展示：quota_enabled 缺省开（显式 false 才关，真值链在 inject-main）；chip 二级门控 not_configured/unsupported 从静默隐藏改中性灰提示「额度 未配置/暂不支持」（源被 ⚙ 显式关闭仍隐藏），tooltip 补 info 分支引导配置 → v112 Start Plan 免费档池（quota-client 新增 zcode-start 适配器走 zcode.z.ai billing/balance 独立链，与 coding plan 的 monitor 端点分池；选源路由与 quotaFamily 判定补 start-plan 分支修 start-plan pane 误读 GLM Coding Max 池；chip 增「套餐」分段（windows.plan，one_time 发放池聚合已用%），tooltip 套餐池行按 expires 标记切「到期」措辞） → v113 夜间审计加固：quotaBalanceText 内建转义（currency 是远程响应字符串，chip/tooltip 双 innerHTML sink；parts label/amount 单次转义修双重转义；「其他源」行标签转义归位；aria-label 走 plain 纯文本变体不读实体）→quotaTip 补内容签名幂等 __zuTipSig（同 gitTip，悬停期间周期对账不再打断文本选择）→子代理明细面板数据签名幂等（滚动位置/选择不被每 1.5s 推送整面板重建重置；运行中估算仍由面板 800ms tick 原地刷新）→额度 chip 签名重写保留 zu-qbusy（点击刷新动画不被推送截断，同 git chip）→⚙ 源列表 id/label/preset/keyUrl 属性级转义 aEsc（custom:<providerId> 可含用户自定义名）→live 速度 span 的 speedView.text 过 ttEsc（工具名是宿主/MCP 可控字符串）→渲染桥两处订阅回调尾部 updateLive() try 包裹（异常不冒进宿主 store 通知分发，诊断键 subLiveErr/bridgeLiveErr 记录） → v114 积压清单清扫：remoteCache/remoteTodayCache/richTextCache/richTextAttempts 上限淘汰（长会话防无界增长）；dispose 清理补 __zusageDeliverTurnText/__zusageSidWs/__zusagePaneScopes（旧代闭包自卫之外的清理完整性）；诊断 lsVals 只转储 zusage 命名空间的 localStorage 键（宿主其余键值不进 diag 文件） → v115 渲染循环省电（上游 xhwxt PR #26/#28 同源问题）：幽灵子树/遮挡命中/模态判定加 TTL 缓存（120/150ms，命中绑定元素矩形+模式），track 在 document.hidden 时整帧跳过；未采纳其 600ms↔2s 调度降频（heavy 600ms 对账是与 render 并列的 React 重写兜底契约，降频会让增强节点裸奔 2s） → v116 「思考中」卡死修复（源码复核定案）：v87 合成分支条件收紧——仅「空窗口非终态（draft 空窗，v87 本意）或 control.phase=running」才合成思考中，删除「行非空」析取项（宿主 wire 快照 rows.window 恒为全序尾 60 行，末轮超窗的闲置会话整窗无 turnHeader，旧条件使其永久点亮思考中、切回重绑重新计时）；思考计时锚定 turnHeader.startedAt（宿主创建 header 恒写入，重绑不清零，缺字段回退首观测）→ v117 悬停命中区扩到整栏（fork lliangworld b21e3cf0 同源收编）：条目空隙/分隔符按 sep 中线就近归属、尾部空隙归末位条目，⚙ 与空条面维持保持不动；防闪烁改由节流+幂等承担 → v118 无障碍与主题重构（并行会话批次）：条目可聚焦（span tabindex / zu-sub 真按钮 + aria-label）、键盘可达 tooltip（focusin/focusout + Escape 收起）、focus-visible 焦点环、SVG 图标与思考动画改 currentColor 随主题、⚙ 面板请求-回执协议（requestId + __zusagePluginResult，feedbackVersion 1）、quota 源操作错误语义、统计行开关即时重扫 → v119 插件自动检查改为每 1 小时，更新区双语提示更新器变更需完全退出并重开 → v120 Git 手动刷新改请求-回执协议（askGitRefresh 带 path/requestId，主桥 gitTick 完成后经 __zusagePluginResult 回执、在途请求合并等待，按请求 path 校验结果）+ 状态条 aria-live sr-only 播报区（套餐额度查询中/Git 刷新状态）+ ⚙ 面板高度上限 82vh→90vh + 模态判定改按可见 dialog（display/visibility/opacity 过滤） → v121 状态条 .ico 与 ⚙ 齿轮图标盒由 calc(字号+4px) 改为等宿主字号（24 格线性图标墨迹只占盒 75–83%，18px 顶满 1.3 行盒显大，且加法常量令比例随字号漂移 1.33×→1.20×；用户实机定 1.0×，.eb .ico 12px 特例不变） → v122 Git chip 展开测量完整宽度并留 32px 迟滞余量，切断宿主 compact 反馈环（issue #100） → v123 Git chip 锚点按电脑操作→上下文→模式→思考回退，排除隐藏探针并随可见锚点迁移（issue #103） → v124 Git chip 固定左侧操作区，移除右侧上下文/思考回退 → v125 思考计时中文全紧邻「7分16秒」（时段间空格去除，用户要求；英文「7 m 16 s」不动） → v126 思考计时英文数字与单位紧邻「7m 16s」（时段间留空格，用户要求） → v127 tok/s 速度十档色（TPS_BANDS 唯一事实源，原始值分档含下限不含上限：<40 低速红 / 40–70 一般黄 / 70–150 流畅绿沿用原三档类名与实测色，150 起新增蓝紫系 zu-teal/zu-sky/zu-azure/zu-violet/zu-purple/zu-magenta，≥2000 Ultra 静态蓝紫渐变 + ✦ 星点（::before content:"✦"/"" AT 静音、@supports 外纯紫回退，浅色组同名覆盖渐变）；估算态与完成态同表分档（用户规格，原「估算态不分档」废止），无效值（负数/NaN/±∞）一律中性 dim 或回退 DB 绝不判低速，DB 回退分支负数/非有限不再渲染 chip；tooltip 档位行改动态「名称 · lo–hi t/s」消解 toFixed 舍入边界歧义，另加静态「颜色对照」图例（十档数值↔颜色升序一览，档位类与条面同源随主题切换）；额度正常态改额度蓝 #78a9ff/浅 #315fc4（.zu-qseg 专属基色，不碰全局 .ok——上下文与速度前三档仍绿），周期标签拆 zu-qlabel 子节点中性次级色常规字重（textContent/aria/tooltip 不变），quotaSegs 补 isFinite 门防 NaN/±∞ 落正常蓝；正常态再改 CCometixLine 同源柔和低饱和（用户规格）：普通窗灰蓝 #8abbd0/浅 #276f86、7 天窗按 quotaSegs 结构化 key 挂 zu-qweekly 淡紫 #b69ad8/浅 #76509f（不匹配显示文本），周期标签与数值同色成组仅标签降字重，上下文按钮正常绿改 #72c9a2/浅 #187b58（限按钮作用域，速度与全局 .ok 不动）） → v129 模型拉取分区（收编 HHQ-666/zcode-model-puller，MIT）：⚙ 基础组新分区列宿主 provider_config.json 的 API Key 型自定义供应商，经主进程拉取其 /models（候选端点探测、OpenAI data/Ollama models/顶层数组形状解析、Bearer+x-api-key 双头），弹窗勾选（已添加/新模型徽标、搜索过滤、全选/清空/仅选新、选中计数）后经 model-pull-apply 最小写回（personalModelIds+modelOrder 追加、providerModelRules 复制同供应商模板条目、同目录原子替换+滚动备份 .zusage-bak、未知键保留）；key 只在主进程内存、只发该 baseUrl 本域，不回渲染端不进日志；请求回执 20s 兜底超时（旧主进程无 action 时提示完全重启而非永久 loading） → v130 拉取算法吸收 GLQQX/zcode-model-discovery-patch 与 linguo2625469/zcode-patcher：字段别名全集（id/modelId/name/model、context_length/contextWindow/context_window/limit/limits、max_completion_tokens/max_output_tokens/maxOutputTokens/limit/limits/top_provider、payload 增 result 形状）、多模态感知（architecture.input_modalities/input_modalities/modalities.input + vision/supports_vision 布尔 ⇒ 宿主 inputFormat 稀疏能力位，缺位写实 false）、思考档位感知（supported_efforts 去重截 16 ⇒ reasoningLevel.values）、models.dev 公共目录补缺（并行拉取 5s 超时失败静默降级、id 精确→basename 唯一匹配、字段级供应商优先、key 与本机数据绝不发往目录、进程内 1h 缓存）、applyModels 按模型写实 config（contextWindow/inputFormat/optionSpecs；元数据走主进程 fetchCache 闭环、渲染端只回传 id 无法注入字段；模板带 map 表达式的 optionSpecs 整体不覆盖防 values 换名失配；无依据字段保持模板原样、不编造默认值）；弹窗行新增 ctx/out 可见小字与档位 title，分区说明补 models.dev 联网披露；review 修复：勾选表/已添加表/metaById 改 null 原型（模型 id 来自远端，__proto__ 等键静默失败丢勾选态）、实例 dispose 同步摘除模型拉取弹窗与 Esc 监听（原仅整体 dispose 摘除，pane 关闭后弹窗跨代泄漏且确认回调 inactive 早退卡保存中文案）、重开面板停在模型拉取分区时立即刷新列表、请求兜底超时 20s→25s（主进程最坏双端点 20s 防假超时）、主进程响应体 8MB 限长解析与 tmp 文件名带 pid 防双实例竞写 → v131 额度/上下文五档色（用户规格 2026-10-27）：CTX_BANDS/QUOTA_BANDS 唯一事实源（{min,cls} 有序表，bandOf 从高到低首个命中），阈值 30/50/80/90（含下限不含上限）——额度 calm/norm/mid/high/crit=emerald/sky/amber/orange/rose（暗 400/浅 700），上下文 calm/norm/mid/high/crit=slate/indigo/violet/orange/red；data-zusage-band 与 zu-qb-* CSS 双主题成对；pct span 与 SVG 环一律继承按钮 currentColor（.zu-ctxpct.ok 系独立色废止）；tabular-nums 原已覆盖 .zu-quota/.zu-ctxpct；v92 百万窗口提前预警（40/60）与 v127 额度正常态灰蓝/7 天窗淡紫（按窗口类型着色）随「仅按百分比」规格废止；额度 ≥100% 满档保留呼吸闪烁特效（zu-qb-exc，用户规格；90–99 为 crit 纯色）；压缩过程态（exc）优先档保留；余额/Key 额度段挂 calm 档色 → v132 模型拉取挂载点迁移（用户指令）：⚙ 设置分区删除（ZU_SECTIONS/section/ensureMpProviders/syncMpList/startMpFetch/mpFeedback 全撤），改挂官方「模型设置⇒自定义供应商」的「+ 添加模型」按钮左侧（锚 data-testid=model-provider-add-model-button，额度 chip 同款 enhance/restore 契约：render/heavy 双对账+位置兜回+自清选择器 .zu-mp-host）；供应商归属优先读设置页表单 http(s) Base URL 归一化匹配（唯一命中直拉），否则单供应商直用/多供应商弹 zu-mp-pick 选择列表/无供应商弹提示；按钮视觉复刻原生 secondary 视格（同页 Tailwind utility bg-secondary h-7 rounded-lg），⚡ 图标 stroke currentColor；弹窗抽通用壳 openMpShell（勾选弹窗/供应商选择/错误提示共用），apply 成功关弹窗由宿主自动刷新列表；供应商归属改主判定=当前选择的供应商（读宿主源码定案：导航项 testid=model-provider-nav-item-<nodeKey>、custom 项 nodeKey=custom:<providerId>、选中项 data-state=selected），providerId 精确匹配不受编辑草稿影响；Base URL 匹配降兜底（专用 testid model-provider-base-url-input 优先于表单启发式），弹窗对齐 HHQ 形态（⚡统计标题/搜索占位/仅选新模型计数/已选中 n 个模型/蓝实底确认钮）并自带 .zu-light 随宿主主题实时换装；review 二轮修复：上下文按钮浅色档补 data-zusage-armed 特异性（浅色主题 norm~crit 曾被暗色 0,3,0 规则恒胜）、model-puller 非 ok 响应体显式 cancel（undici 连接卫生）、宿主按钮 ml-auto（锚容器 justify-between 三子项均匀分布致按钮居中）、确认钮改固定蓝 #3B82F6/#2563EB（客户端 --color-brand 深色主题是白系，白底白字隐形）、拉取按钮仅在选中的是 custom 供应商时挂载（锚 testid 全局唯一，内置/套餐页同 testid）、拉取中按钮文本「拉取中…」+图标旋转（原透明度脉冲无感知） → v133 Git 计数缩写（用户规格 2026-10-28）：chip/tooltip 的行数·条目·↑↓·冲突计数 <1万原值，≥1万 中文（cnUnits 判定）万/亿、英文 k/M/B（k 门槛刻意抬到 1万，与 token fmt 的 K≥1000 不同，小写 k 至多两位小数去尾零紧邻）；仓库个数与 aria 播报保持原值 → v134 额度与上下文保留既有阈值并统一绿黄红三档视觉；统一字号为宿主基准减 1px，周期标签加粗并微调分隔符 → v136 编辑项目弹窗源文件夹行在名称下方显示完整路径（纯 CSS ::after attr(title)，零 DOM 注入 React 无感；.truncate 限定本地行、排除 fixedFolder break-all 全路径行防重复，多文件夹每行各取各的 title；长路径自动换行不做省略号（宿主 truncate 的 nowrap 继承进伪元素须显式 white-space:normal）；规则挂条样式表、由 <html> data-zusage-pp 门控，⚙ 通用区「项目完整路径」开关 zusage3.projPath 默认开即时生效；顺带清理未提交编辑遗留的 spawnInstance 陈旧重复块 566 行死代码并复原被覆写的 issue #55 注释） → v137 源文件夹行点击即用系统文件管理器打开该目录（用户规格 2026-10-28，mac/Win 双平台）：主通道宿主桥 openInFileManager（Windows shell.openPath / macOS open 带 Finder 与 shell 双回退，raw path 免编码），旧主进程降级 openExternalFile、openExternal(file:)（白名单含 file:）；远程项目编辑器按 virtual-project-existing 标记排除，fixedFolder 行不在选择器内；多 pane 重复委托 500ms 同路径去重，document click 监听随实例 dispose 摘除；行加 cursor:pointer → v138 重置卡倒计时改时分秒全档恒显（并行会话 rstmerge 线并流收编，用户规格 2026-10-28：精确到秒、随 600ms 对账实时逐秒跳动，rstSpanText 中文数字单位紧邻「3时05分30秒」、英文数字单位紧邻+时段间空格「3h 05m 30s」；rst tooltip 补 Escape 收起（v118 键盘可达契约）；⚙ 倒计时阈值语义不变——并流时保留 rstCdh 持久化，对方运行目录构建因旧基线缺失而误删，其 18:42 rstmerge 部署曾覆盖本项目 v136/v137 后经本线合并恢复） → v139 合并 fork/main v1.5.5 线（PR #121 重置卡徽标、#122 倒计时秒级、#123 templateRules 回填、安装修复与 v1.5.5 发版）时收编遗漏的 model-puller 套餐源判定（4e431cc：detectSelectedCustomProviderId 带 anchor，BigModel 付费套餐详情页按 GLM Coding Max 付费卡区分放行、Start Plan 免费卡页不放行；挂载门控 btn 先查 + mpAnchor 诊断）——本项目快照缺该段曾致 overlay-model-pull 挂载契约测试红；overlay 版本线自此与对方 v136 撞号线并流，按合入顺序顺延 → v140 收口审查修复：openProjFolder 对 invoke 通道（openInFileManager/openExternalFile）挂空 catch——旧主进程无 handler 时异步 reject 会刷 unhandled rejection；review-fix-merge 流程产物 → v141 ⚙ 更新区在 API 限流且渠道清单兜底也失败时引导 GitCode 镜像口令（清单兜底本体在 plugin-updater/plugin-release 主进程链） → v142 ⚙ 通用「状态条样式」双主题 opt-in（zusage3.theme 独立持久化，默认关=现状）：药丸形态=所属输入卡下方居中、内容定宽，.zu-pill 经 --zu-pill-* 逐项拷贝所属视觉表面（Highspeed 外壳优先）计算样式，随宿主主题/hover/focus/Highspeed 实时跟随——pillSurface 统一取色/定位/让位锚点，body 子树 MutationObserver + 祖先属性观察捕捉外壳原位增删与搬移（不依赖 600ms 对账），80ms 过渡采样按目标计数、表面搬离自动停止；条面精简：缓存命中率/请求次数/轮数/耗时/首字收进 tooltip（0 命中也显示 0%），窄窗 .zu-main 横向滚动 + focusin 滚入可视区、切回默认复位 scrollLeft，不触发默认态收缩/渐隐；⚙ 面板宽度在药丸下跟随所属卡（不再跨分栏），主题 radio 按实例分组 name 防多面板互斥；数据重建先绑 __tip 再恢复焦点，aria-describedby/tooltip 不丢；modalOpen 豁免 zusage-panel 自有面板（修设置面板被误判宿主模态整条收起） → v143 药丸收口审查（review-fix-merge）：8px 双间距按宿主实测几何收敛——adjustPillBottom 沿所属 pane/dock 实测矩形补足让位并带 floor/不增长护栏，无法让位的绝对定位布局 visibility 安全隐藏（无每帧显隐抖动）；pillMarginTarget 落在 .chat-composer-input-surface，Highspeed 退出后默认卡重解析（composerCardOf 优先原生 data-testid 输入框）、宿主 margin 变更原值+优先级还原；悬停 tooltip 在 pill 下实时刷新隐藏明细并保留选区/滚动，焦点恢复区分 Escape 关闭与悬停接管；modalOpen 纳入 alertdialog；协调器候选补可见性过滤且已绑定输入框豁免 45% 阈值（上下分栏不再反复挂卸）；表面祖先观察改快照重建防泄漏 → v144 ⚙ radio 对齐修复：.zu-settings-langs/.zu-theme-options 的 label 显式声明 flex+align-items:center+gap:6px——原 label 继承 .panel label 的 flex-start 顶对齐（gap 14px），radio 圆钮相对文字中线偏上约 4.5px；新规则 (0,2,1) 特异性覆盖 (0,1,1) 基础规则，实测居中 delta=0 → v145 切回默认主题补还原 bar.style.visibility（pillUnsafe 安全隐藏是 pill 专属态，写入点仅 track 的 pill 分支；此前 pill 隐藏态下切回默认条永久不可见，十路评审 P1） → v146 精简模式（theme 第三档 compact）：条永久隐藏但保留 DOM（<style>/ariaLive 随条存活、heavy 保条对抗 React 清子树）；生成速度改挂工具行 .zu-tsb（重置卡左侧，挂载/位置兜回/签名幂等照重置卡同款），内容=zuBarSpeedView 桥两态或 tpsBand DB 回退、无有效样本不渲染（用户拍板）；tooltip=速度读数+状态条摘要（本轮/会话/工具/今日/子代理，逐格开关继续生效、子代理行点击开明细）+tpsBandLegend+「打开设置」按钮（镜像齿轮开启分支，面板精简下贴输入卡定位）；updateLive 10Hz 心跳原地跟随；非精简主题 syncTpsChip 门控摘除；诊断 mode=compact → v147 精简模式速率 chip 挪前导区（用户规格）：git chip 左侧——git 在时插其前、git 不在时占其锚位（cua-entry 后方/前导区末尾），两侧位置兜回收敛为 [锚][速率][git]（git 兜回容忍速率占相邻位防逐拍拉锯）；前导区发现失败回落尾随区（重置卡/额度组左侧） → v148 精简速率 tooltip「打开设置」按钮右对齐（用户规格）：footer 改 flex 布局，说明文本 tps-note-t 占据剩余宽度、按钮 margin-left:auto 推至最右，长文本换行不断布局 → v149 精简速率 tooltip 摘要行单位 tok→token（用户规格，与回答末尾统计行的 token 措辞对齐） → v150 修复精简模式 git chip 永不挂载（用户报告）：v147 的 git 兜回容忍条款（速率占锚位时不挪）误拦首次挂载——速率 chip 常驻锚位时 enhanceGitChip 每拍判"已就位"跳过插入；改为 chip 未连入 DOM 时无条件首挂（落速率后再由速率兜回收敛 [锚][速率][git]），容忍只用于已挂载的位置保持 → v151 工具状态词改版（用户规格）：Bash 动词「正在执行」→「工作中」，未知工具回退同改（正在执行 X→工作中 X）；工具计时分隔去中点（正在读取 · 4.3s→正在读取 4.3s 一并生效） → v152 工具动词 Read「正在读取」→「读取中」（用户规格） → v153 工具执行状态词定稿（用户规格）：Bash 与未知工具回退「工作中」→「执行中」（无名词回退英文 Working→Executing 对齐） → v154 工具动词全面改「X中」体例（用户规格）：写入中/编辑中/搜索中/获取网页中/更新待办中/读取待办中/运行技能中/读取上下文中/发送消息中/获取任务输出中/停止任务中/编写工作流中（Read 读取中、Bash 执行中、Agent 子代理运行中此前已改；英文标签不变） → v155 审查修复批（review-fix）：①compact 下 positionSubPanel 被隐藏条僵尸 .zu-sub 抢锚（零矩形把明细面板钉左上角）——chip 优先锚；②速率 tooltip 内容含秒表，悬停中 10Hz 整片重建吃掉「打开设置」/子代理行点击——显示中内容变化冻结只跟位置；③track compact 早退补两面板周期跟随；④自清选择器补 .zu-tsb、跨代采纳 chip 统一挂装（__zuWired 防重）修复热更后悬停/键盘失效；⑤closeSettings 焦点归还校验 offsetParent（compact 下不落隐藏 gear）；⑥enhanceGitChip 重复 var slotNode 清理。Web 同批：①③⑤（mousemove chips 归属校验只接本实例）+chip focus/blur 键盘可达对齐桌面 → v156 上下文按钮增强开关（issue #141）：⚙ 通用区新增「上下文按钮增强」checkbox（localStorage zusage3.ctxEnh，缺省开、仅显式 "0" 关），关闭走 enhanceCtxButton 关闭分支还原原生环/百分比且重置卡徽标继续维护（restore 顺带清徽标后立即重挂） → v157 修复精简→默认切换残留空壳细线（用户报告）：compact 期 render 短路会让空壳条面（热更占位/清子树后未填过）因签名相等一直存活、切回默认露出细线数十秒；①离开精简立即恢复 display（compactHid 区分初载 none，初载不提前露条保 pill 定位契约）；②离开精简强制条面重建一次（lastHtml 清空）；③compact 短路加 main.children.length 门——空壳先补一次完整渲染（条隐藏不可见）；④render 公共尾部补 syncTpsChip（短路/直通两路都经）→ v158 并流 fork/main cmdkW 线（PR #140，原线 v146 与主线 v146 精简模式撞号按合入顺序顺延）：宿主命令中心（⌘K 搜索弹框）加宽加高开关（⚙ 通用区，zusage3.cmdkW 缺省开）：条样式表规则 max-width:max(32rem,80vw)!important（原生上限=宿主 quickPickDialogClassName 的 max-w-lg=512px，弹框基础类自带 w-full 窄窗本就满宽，故小窗保持原样）与高度同规格（弹框根 max(90dvh,calc(100dvh-6rem)) 不低于原生上限，cmdk 列表 440px 硬顶放宽为 max(440px,calc(90dvh-15rem)) 小窗保底），<html> data-zusage-cmdk 属性门控（applyCmdkW，与 v136 projPath 同款），:has(>[data-slot=command][cmdk-root]) 只命中 cmdk 弹框——命令中心/任务搜索/快捷指令共用该样式常量一并放宽，设置页等普通 Dialog 不受影响 → v159 重启提醒开关（issue #139）：⚙ 插件更新区新增「更新后提醒重启」复选框（zu-restart-notice），经主桥 restart-notice 动作原子写运行时 config.json 的 restart_notice（缺省开、显式 false 才关、异常值不静默）；session-start hook 的 session_notice 读同一键，关闭后每个新会话不再注入 🔴 重启/安装提醒引用块（/install-overlay 命令行输出与自动安装失败、桥补装的故障提示不受控）——工作流模式多会话不再被逐会话植入提醒  → v160 Skill 运行期状态词显示「技能名·执行中」（用户规格，如「查阅·执行中」+计时）：turn-stats runningTool 透出截 160 字的 inputText，overlay 端 zuSkillName 提取 JSON name 字段（正则兜底、控制字符拒绝、超 24 字省略号截断），取不到回退「运行技能中」→ v161 状态条新增「项目累计」格：会话累计右侧渲染本项目（session.project_id）全部会话聚合（含子代理，口径同 session_usage；远端/不在本地库无字段不渲染），⚙ 状态条显示加「项目累计」开关（show.proj，默认开），精简摘要加同款行 → v162 状态词流光（用户规格）：速率 chip 纯状态词态（思考中…/工具动词/技能名·执行中）复刻宿主 .zcode-loading-label 同款流光——subtle→foreground→subtle 渐变 background-clip:text、1.4s 横向扫光、reduced-motion 停用；类名/关键帧自有命名（zu-shimmer/zu-loading-shimmer）不依赖宿主全局类；带 t/s 数值的估算/真实/DB 回退态不含 → v163 会话累计/项目累计 tooltip 增按模型明细行（top 8 按总量降序 + 「另有 N 个模型」，轻量行无 models 字段不显示）→ v164 tooltip 收口（用户规格）：模型明细全量展示去「另有」折叠、总和行置顶、键列自适应宽不换行、时间范围行 sticky 吸底（rt-pin，五个 tooltip 统一）→ v165 模型明细表格化对齐（rt-models display:table，整块共享最宽键列，token/次数列纵向对齐）→ v166 会话累计/项目累计时间范围精确到秒（fmtStartS，用户规格；其余三格保持到分）→ v167 模型行去 rt-atom（Chromium 表格内在宽度在 inline-block 边界断行致数值折行，真实浏览器实测）+ 带 rt-models 的 tooltip 宽度帽放宽 860px（zu-tip-wide，取最宽一行）→ v168 格面计数改 fmt 万/亿口径（用户规格：≥1万 N.NN万、≥1亿 N.NN亿；本轮次/会话轮次/项目会话次/工具总数四处，tooltip 与精简摘要保持原值）→ v169 同容器双条去重（Windows 用户报告：最小化/还原窗口来回切出现两根状态条）——宿主窗口状态切换可能短暂保留旧视图副本/重建编辑框，协调器瞬态出现两实例两根条落进同一张卡；heavy 对账每拍扫描：同卡可见 .zusage-root >1 或两根 body 兜底条矩形重叠过半时，data-zusage-slot 大者 hideBar 让位（对手消失经 track 自动复显；拆分窗格各卡各条不受影响） → v170 tooltip 计数同口径（用户规格）：各 tooltip 标题/规模/工具/请求行与模型行、精简摘要行的次数/轮数/会话数全部走 fmt；子代理明细面板保持原值 → v171 修 issue #147（社区 @Mc-GrowlR 报告并给出方案，Windows 10 + ZCode 3.17.1）：划词 side chat 面板容器无 data-pane-id，被协调器 auto 兜底键当作独立 pane，同窗出现第二条状态条（Radix presence 常驻挂载，面板收起后幽灵 composer 仍持续命中扫描）；窗口存在真实 pane 键时丢弃 auto 键——老宿主全部候选均为 auto（单键）单实例行为不变、shadow/iframe 空文档兜底不受影响 → v172 待重启/待更新改由 ⚙ 齿轮红点提醒（restartNotice 开关改为控制红点；会话内文字重启提醒取消，plugin-updater 推送 markerAt 作红点代际，点进「插件更新」分区记为已查看）+ ⚙ 更新页「重启 ZCode」按钮（二次确认，主进程 relaunch 动作）+ 移除自动安装开关（hook 未注入一律自动装，auto_enabled/INSTALL_MESSAGE 会话出口删除）   // 悬停 ⚙ 面板可见；版本号随代际递增 → v173 强制 K/M/B 单位开关 → v174 辅助对话独立状态条（宿主 tabId 成键 + 实例配额 4+1、桥 scope 精确绑定、确定性统计行按会话根归属）→ v175 辅助对话回答末尾富文本与主分栏同规则（显式本地 scope + isCurrentTurn 活跃轮限定 + --current 的 promptTs 守卫；修宿主 modelDurationMs 只累计高速供应商致占位行永久「生成时长缺失」；富文本收集后统一发起、同 SID 只追活跃轮且 epoch 粘滞防多轮搅动） → v177 review 修复批（10-agent 全量 review 闭环）：双条去重抑制不再被 track 每帧复显打穿（v169 Windows 双条场景实际失效的根因，复显前查 dupSuppress、heavy 每拍重评估解除）；精简下速率 chip 被摘除后子代理明细面板保持原位（不再回落隐藏条内全零 .zu-sub 抢锚钉视口左上角，web v103 同款）；精简短路块恢复 syncTpsChip 数据点 reapply（2976478 挪公共尾部后短路 return 到不了、与 git chip 不对称）；relaunch 无回执 4s 提示主进程可能是旧版需手动完全退出（旧 pollPluginRequests 白名单外动作静默丢弃）；待办红点指纹改分量级比较（更新装完后 latestVersion 分量退出不再误复亮）且 ack 幂等早退前先收敛本窗口红点；cnNum 切换补富文本 unitEpoch 在途竞态守卫（同 forceKmb）；detRootEl 落在宿主 data-session-id 写入窗口期时 heavy 按拍补算自愈；精简说明文案对齐 v147 挂载位（前导区 Git 左侧）→ v179 自动压缩阈值注入：⚙ 开关+模式+数值+状态行（enginePatch 随插件状态回推，__zusagePluginState 种子+拷贝行同 v172 纪律），主进程 engine-patch.cjs 按引擎 SHA256 白名单对 glm/zcode.cjs 打阈值改道补丁（锚点唯一性+use strict 指令位校验 fail-closed，hook 缺席/返回空双兜回 fail-open），阈值 autocompact.json 由引擎 hook 每轮决策 mtime 缓存读取——数值热生效、补丁冷生效（已运行 agent 子进程下个 spawn 起用）；ctx 按钮 hover 面板加「自动压缩 ~X%」行（acInfoText 按标称窗口口径，21K 预留近似还原）；关闭开关=按当前内容反向还原引擎字节；阈值任何形式钳 1% effective 地板防连环压缩→rapid-refill 熔断→ v180 重启按钮错位守卫（issue #158）：主进程 pushPluginState 携带 relaunchSupported 能力标记（与 relaunch 分支同文件、天然同步），浮层缺标记时隐藏按钮并显示「完全退出后重开」指引（syncUpdate + 点击守卫双处）；主进程 pollPluginRequests 白名单外动作兜底回执 unknown action，重启回执明确区分「主进程是旧版本」 → v183 子代理行内实时速率 chip（v4 Agent 行 testid 后缀即 childSessionId、与 v97 槽位键同源：运行期读槽位估算、完成后读泵快照 sub.list 真实加权速率；TPS 十档色；悬停 tooltip） → v184 ⚙ 新增「子代理行内速率」开关（state.show.subRate，zusage3.show 整包持久、默认开；只门控行内展示） → v185 实机修复批+review 修复批：后台子代理在宿主注册表无现成 store（运行期估算自 v97 起从未真正工作）→桥 v2 acquire 访问器按已验证 scope 解析子会话租约（仅 sess_subagent_ 前缀+本地）；tooltip 构建器改收数据包（buildTip(el.__zuT) 约定）；截断改从尾部取（保最新派发 8 个）；SUBRATE_DIAG 提模块级；诊断按 handle 判绑定；实例 dispose 摘行内 chip→ v186 本会话平均 token/s（PR #157 收编）：状态栏完成态主数字改会话加权平均（zusage avg_tps：Σ有效输出÷Σ生成窗口，main_turn 段、不含子代理），「均」前缀+按均值分档，最近一段/最近一轮退 tooltip；速率行/CLI 加「会话均」，精简 chip 同步；updateLive 会话归属取本 pane 行（lastView.session），缺席回退原行为→ v187 补回 v181 工具组状态词（PR #161 合并时 turn-stats runningGroupOf 块与 overlay 消费分支遗漏入库，仅存于运行目录热修副本）：turn-stats 复刻宿主 exploreGroup/executeGroup 合成规则（≥2 连续同类行成组、半截 JSON defer 透明、startedAt 锚定组首行），运行行落组尾时状态词显「查阅·执行中/终端·执行中」替代逐工具动词，计时从组头起算 → v188 自动压缩阈值注入按验收反馈简化：开关默认开（主进程 auto_compact_patch 缺省开、显式 false 关）；UI 只留百分比数值（留空=跟随引擎默认），模式下拉移除（引擎层 enabled:false/tokens/buffer 协议保留兼容，配置文件手写仍生效）；标题改「自动压缩上下文阈值注入/压缩上下文阈值数值」；状态行补 14px 水平内边距与 label 文本对齐 → v189 hover 面板阈值信息行移到「压缩上下文」按钮上方并追加下划线「调整」链接：点击复用 gear.click 完整路径打开 ⚙、切「通用」分区、scrollIntoView(nearest) 定位阈值数值行并高亮 3 秒（.zu-ac-flash，计时器实例级归属 dispose 清理）；info 结构改首文本节点+常驻链接（整行 textContent 覆盖会抹掉链接） → v190 三处验收微调：hover 阈值行 text-align:left（与卡内其它行对齐）；高亮改琥珀左条+淡底（--color-brand 在宿主主题是白色系，outline 描边观感像输入框焦点）；⚙ 注入开关关闭或主进程未加载时数值行整行 hidden → v191 hover 阈值行 token 数改走 fmt()：万/亿/K·M·B 与状态条、tooltip 同一转换链（跟随中文单位开关与强制 KMB 开关，中文至多两位小数去尾零） → v192 hover 阈值行布局：去掉自加 6px 下边距（间距交给宿主 space-y-3 的 12px 节奏，与「平均缓存命中率」行 pt-3 距分割线一致）；行改 flex 两端对齐，「调整」链接居右 → v193 修 v192 贴按钮：宿主 space-y-3 是 Tailwind v4 :where() 零权重 margin-bottom，行上自写 margin 会按类名权重压掉它（v190 的 6px 显挤、v192 的 margin:0 贴紧同因）——删掉 margin 声明整段回落容器原生 12px 节奏 → v194 阈值百分比改总窗口口径+数值行 30-99 校验：设置 91=原生按钮走到 91% 触发、hover 显示 91%（旧口径按扣除 21K 输出预留后的有效窗口算，设置值与显示差约 2 个点被判为割裂）；引擎 hook 以 eff+21K 近似还原标称窗口并钳在 eff 内，writeConfig 白名单收紧 30-99，已打补丁引擎下次启动按 PROLOGUE_V1 原位换装新 hook；⚙ 数值超范围实时提示并拒绝提交 → v195 hover 卡新增新手说明行：阈值行下方小字（.zu-ac-hint，随行同生命周期）解释口径与后果——「按窗口总量计算（与顶部百分比同口径）；走到该比例时客户端会自动压缩较早的对话内容以腾出空间」；margin-top 收紧 space-y 间距（space-y v4 只写 margin-bottom，top 无冲突） → v196 「调整」失灵诊断面包屑（下版移除）：openAcThresholdSettings 在 enter/after-gear/+150ms/row 各点写 __zusageDiag.acOpen（面板态、gear 可见性、条 display、分区、代际），closeSettings 写 acClose 调用者栈；v197 实证 acOpen 为空=点击未到达处理函数 → v198 修「调整」失灵：链接监听改 pointerdown（宿主疑似 mousedown 即关 hover 卡、click 到来前链接已被摘）+ 行级 click 兜底 + 捕获期点击写 localStorage 并在说明行回显（命中标绿/落空标红，诊断下版移除） → v199 清理 v196-v198 诊断：acOpen/acClose/acClick 面包屑、localStorage 回显、命中/落空着色全摘；保留 v198 修复本体（pointerdown 主监听 + 行级 click 委托兜底），实机验收=电脑操作点击「调整」面板弹出且阈值行琥珀高亮 → v200 上下文按钮增强显示层优先镜像原生 aria-label 已用/总量（宿主 taskUsage，压缩后立即回落；issue #172 曾停在 DB 最近完成请求旧值 16.4%），解析不出回退 lastBand DB 口径（ctxOv/nativeCtxVal 优先级只作用兜底），exc 过程态档位仍优先，还原路径共用同一解析器（英文 UI restore 顺带修对） → v201 合流：v200 撞号顺延（v200 已被并行线 issue #174 压缩按钮开关占用，8e6e1c0 先合入） → v202 预估费用行：四格 tooltip（本轮/会话/项目/今日）按 models.dev 官方牌价估算费用（token_pricing.py 内置表 326 条 + serve 内 12h 同步 models.dev 与 er-api 汇率，pricing-cache.json 落盘），快照加 cost_usd（USD）与 fx，展示层 ×汇率显 ¥（无汇率降级 $），会话/项目模型明细行尾加各模型费用，「价格来源 models.dev」脚注可点（openExternal），费用行尾空心问号图标悬停弹说明小气泡（价格来源/计算公式/汇率来源三行，fxTip 独立浮层 + mouseover/out 委托 + 180ms 悬停桥，主 tip 收起/重建时同步收），汇率源主源失败兜底 exchangerate.fun（自定义 fx.url 不启用），⚙ 通用区开关默认开，本库口径：裸输入=input−cache_read−cache_creation 全价、缓存分价、output 已含思考不另计 → v203 红点仅承载待重启（发现新版未安装、更新成功且已热重载均不亮；分量级已读比较保留以兼容旧 seen 串）+ ⚙ 带待重启红点点击直接落「插件更新」分区（激活即 ack）+ 设置页新增「已更新成功，点击重启 ZCode 即可生效」提示条（旧主进程降级回原文字指引），分区切换提取 activateSettingsSec 单一出口 → v209 额度 chip .zu-quota 与重置卡徽标 .zu-ctxrst 左右内边距 6px→3px + 模型选择触发按钮（chat-model-select-trigger）左内边距减半：文本态 8→4px、图标态 6→3px（!important 压宿主 group 变体）（用户规格 2026-11-02） → v210 时间范围行全部精确到秒（v166 会话/项目累计先行的 fmtStartS 扩展到本轮/今日合计与速率 tooltip 最近一段；fmtStart 仅剩「最后活动」行）（用户规格 2026-11-02） → v211 本轮 tooltip「单次耗时/首字延迟」改「平均耗时/平均延迟」（zusage 快照 last_turn 新增 avg_duration_ms/avg_ttft_ms，对 model_usage 该轮已完成 main_turn 行 >0 样本求均值；turn_usage.ttft_ms 聚合列实测口径不明不可依赖，旧快照缺字段整行不渲染）+ 本轮格面移除时长/首字两段（耗时只在 tooltip），精简摘要「本轮」行时长随同改平均（用户规格 2026-11-02） → v212 Git chip 分隔符 .zu-git-sep 间距收紧：字面「 · 」改纯点+左右 2px 内边距（多仓段与 ?N 未跟踪段两处同源；用户规格 2026-11-02） → v213 状态条格序调整：今日合计提前到会话累计之后（速度→本轮→会话→今日→项目→工具→子代理→⚙），速率 tooltip「状态条摘要」行序随同对齐（用户规格 2026-11-02） → v214 项目累计统计卡改版：tooltip 重构为「标题+统计范围（全部请求·含子代理）、总用量/请求次数/预估费用三 KPI（费用旁统一说明问号）、输入(命中率)/输出(含思考)/缓存写入明细、会话·轮·工具·重试规模行、模型四列表格（默认 6 项可展开全部，排序对副本）、时间范围（em dash）」，作用域 .zu-project-tip + :has 样式（不动共享 .tip/.rt-* 规则），展开态实例级归属键（sid:started）局部更新不重建整卡，触发项 zu-pj-item 标记，卡片内 Escape 关闭并归还焦点，focusout 进卡片不误关，positionTip 钳底边，费用全链复用 v202（0 有效/缺失 —/开关关整格收） → v215 六统计卡统计卡化：本轮/会话累计/今日合计/子代理四格 tooltip 统一 zu-stat-tip 视觉体系（速度统计卡公共构造：scope 标签+双读数 hero 主读数档位色、两行五列网格窄窗重排、速度卡宽帽 760px :has 作用域；明细面板内模型行问号图标弹费用说明气泡，复用 fxTip 单例同款委托）（用户规格 2026-11-02） → v215.1 速度卡去费用行与模型明细（用户规格：速度 tooltip 只留读数与时间范围，费用唯一承接处=各卡明细面板与 fxTip 气泡） → v217 子代理统一浮层：.zu-sub-pop 双栏单组件替代「悬停五段卡 tooltip+点击独立明细面板」两套旧 UI（preview/pinned 状态机：悬停预览、首次点击固定、面板内操作转固定、Escape/关闭/外点统一收且焦点归还+500ms 悬停抑制；选中按 sid 维护、运行中未入库槽位进导航、签名幂等重建保滚动、会话切换即关、入口断连即关；任务页 _sub_item 逐任务模型用量表/预估费用/平均速率档色行/最后活动全格式时间，zusage sub.list 单项同步扩展；精简入口 chip.__zuOpenSub 归一指向同一浮层）（实机验收 2026-11-03） → v218 速度卡三修（实机反馈）：悬停冻结 updateLive tipFor 判定改 contains（旧恒 false 致悬停中 tooltip 不冻结）；右格「最近一段」改读 lastView.last.tps（zuBarSpeedView 无 latest 字段恒缺）；图例 ≥2000 Ultra 改渐变圆点并禁 ✦ 伪元素（星点破形） → v219 ⚙「状态条样式」（默认/药丸/精简单选+精简说明行）从「通用」分区移入「状态条显示」分区卡首，纯分区归属调整，控件与持久化行为不变 → v222 速度卡 tooltip 补「时间范围」行（用户规格，参考四格 tooltip 同款式）：主数字为会话均/桥态取会话累计口径（started→last_at，与会话累计 tooltip 同源），「最近一段」回退态保持段范围；起点缺失整行不渲染（半程范围无意义）；三处 speedCardHTML 调用点（桥态 buildLiveTip/DB 回退/精简 chip）同批生效 → v223 ⚙ 面板关闭按钮命中区外扩（原并行线编号 v220，合入顺延；::after inset:-6px、hover 反馈同步，约 20×24px→32×36px）：按钮四周 head 空白点击原本无反应，用户实测「悬停 × 上点不动、不灵敏」；CDP 真实点击定责为命中区过小（事件链与面板几何均无缺陷），纯命中区修复，不改布局与视觉 → v224 速度卡悬停实时刷新二次修复（实机反馈）：v218 只改了 tipFor 判定，新 tip 串仍写到格内 .zu-live span，而 __tip 宿主与 drawTip 读取都在 .it 格元素上——条件每 tick 命中、重画的仍是整条渲染时的旧串，悬停中「当前读数」冻结在最后一次整条渲染的值（chip 已跳动、tooltip 停在「思考中…2秒」）；改写回格元素（liveEl.closest(".it")），悬停中每 tick 跟手重画，未悬停也保持新鲜 → v225（v224 并行线 PR #198 先合入，本线顺延）⚙ 自动压缩状态行区分「引擎被单独热更」（issue #191）：桌面 build 已登记而引擎 sha 脱钩时明示热更事实与漂移 sha 前 12 位（引擎补丁新增 drifted 字段，主进程传入 appVersion 按点分界前缀匹配登记表），替代误导性的"版本不在支持名单"；lastError 后缀此时与 sha 重复不再拼接；fail-closed 判定不变 → v226 ⚙ 两项（用户需求 2026-11-03；v226 已被并行线自动压缩状态行占用，顺延）：①六格显示开关（本轮/会话累计/项目累计/工具调用/今日合计/子代理）全部关闭时样式自动转精简（边缘触发只在「变得全关」那一拍切档，zusage3.autoCompact 记录来源主题 default|pill，重开任一格恢复、面板手动改档即解除；药丸来源同样触发）②默认样式新增「水平对齐」三选一（zusage3.barJust：均分 space-between 缺省不挂类/居左 flex-start/居右——居右不用字面 flex-end，LTR 下 start 侧溢出不可滚动也不计入 scrollWidth 会废掉收缩检测与 .zu-clip 渐隐，改首格 margin-left:auto 等效右聚拢、溢出方向与兜底不变；设置块仅默认档显示，applyBarTheme 随档显隐并同步条上 zu-just-* 类） → v227 预估费用说明气泡悬停保活（fxTip 是 body 级独立浮层、挂在主 tip 之外：指针从 ? 图标移入气泡被文档 mousemove「条外」分支按 left-bar 强制收主 tip、hideTip 同步收气泡，v202 起悬停说明气泡即灭；子代理浮层路径同被 preview-leave 倒计时收走面板。mousemove 处理器节流前新增分支：fxTip 显示中且目标在气泡内视同仍在 tooltip 上——保住主 tip 与气泡、取消越顶宽限与子代理面板延迟关闭，离开气泡回落原判定） → v228 速度 chip 完成态去「· 近X」尾缀（用户规格；编号顺延避让已合并的 v226(PR #200)与 v227(PR #202 fx-tip-keepalive)）：条面格与精简 chip 同批去掉 dbTps 尾缀，主数字只显会话均（或最近一段）；「最近一段」读数保留在 tooltip 右格不受影响 → v230 压缩轮不再显示「本轮统计不可用」（编号顺延：原 v238 号，v229 已由并行合入的 PR #207 占用、v231 起由并行未合线自占）：上下文压缩（手动/自动同链）是 query_source='compact' 的辅助轮（DB 有完整数字且已计入今日/会话累计，但消息流无正文、header 零输出），旧逻辑按 v74 零输出明示规则误插误导占位——实测压缩轮投影=turnHeader+timelineMarker(marker.type='compact') 而 header.executionKind 恒 'agent'（ek 探针证伪初版假设），turn-stats get() 以 isCompact 识别，overlay 对压缩完成轮不新插/撤下已插行（宿主「上下文已压缩」提示已承载语义）；kinds/tmr 为 det 诊断字段；v74 真实零输出轮行为不变 → v231 统计卡标题拼接名称与垂直居中（用户规格三轮迭代一并入库；编号顺延避让并行已合入的 v229(PR #207, issue #205)——v228 后 overlay 台账实际未占用，按共享代际台账撞号声明让号）：①项目累计卡拼项目名——zusage _project_usage 附 name=启动目录末段（正反斜杠归一，缺目录/旧快照判空不渲染），.zu-pj-pname 字号颜色同规模行 .zu-pj-scale；②会话累计卡拼会话名——快照行 title 三处本就产出，纯渲染端：statHead 加可选第三参仅会话累计卡传、/\s+/g 压空白、缺 title 判空不渲染，.zu-st-name 360px 省略号；③名称与标题垂直居中——标题容器带名称时切 .zu-tt-name（display:flex;align-items:center），行内 baseline/bottom 对齐会被 18px 大字 descent 拖得视觉偏低（实机指认），flex 子项自动块化、省略号仍成立 → v232 速度 tooltip「最近 20 段」柱状图：zusage 快照 session 行新增 speed_segs=最近 ≤20 条已完成 main_turn 有效速度段（_row_gen_ms 窗口与 avg_tps 同款口径、辅助源/子代理/碎段不计，v 保留原始浮点供档位与柱高按原始值判断；speedCardHTML 带 segs 时切「左读数卡+右图表」布局——左卡=当前读数/档位胶囊/加权平均说明，「最近一段」右格由最新柱承载，无 segs 的旧快照/远端旧版保持 v215 原布局），柱顶读数恒一位小数与柱同轴心、最新段加粗，Y 轴 0 起整洁刻度并按「信息卡横向覆盖最右约 1/3 柱」约束迭代刻度保证最高柱读数不被压住，X 轴=分段真实完成时间本地时区 MM-DD HH:mm 稀疏显示、首末恒留，最新段描边高亮+「最新」徽标，柱体颜色沿用 TPS_BANDS 档位类（ultra 渐变深浅主题显式 border-box 覆盖防 clip:text 裁没），段值 ≥1000 t/s（读数 6 字符）或窄窗口（plot min-width+横滚）保读数永不重叠；柱级悬停/键盘焦点弹信息卡——tip 本体委托 + 实例闭包存悬停段下标经 speedTipRebuild 编进串（签名幂等重建不丢状态、离开回落最新段、会话切换重置），render 接管对速度格补 drawTip 使打开中随快照跟手（焦点/选区在 tip 内时跳过），图表横滚位置跨重建保留；精简 chip tooltip 不带图表 → v233 速度卡三删+读数自适应（用户规格）：①删「统计会话全部已完成请求：工具等待不计，不含子代理。」口径行（DB 回退与精简摘要两处，Σ输出÷Σ生成耗时等其余口径保留）；②删柱状图「最新」徽标（最新段描边与加粗读数保留，plot 高 200→184）；③删「每段完成后更新；不足 20 段时显示实际数量。」脚注（live/回退两处）；④左卡「当前读数」估宽分级自适应（超长状态词降字号+允许换行，不再被 156px 左卡裁切；分级实现见同批改动） → v234 柱状图 20 段→14 段、释放空间给左卡（用户规格）：zusage 新常量 _SPEED_SEGS_MAX=14（与 last.tps 回查的 _TPS_LOOKBACK 分离，扫描窗 42 行凑 14 条有效段）+ speedSegsOf 渲染端截 14 + 两处口径行「最近 20 段：…」改 14；左卡 156→300px（内宽 278），主数字删 +12px 覆盖回基础 ui+22 大字，估宽分级阈值重算 ≤7.5/≤11.5、fit2 +6→+10px；plot min-width 600→420（pitch≥30）、wide 780→560、xEvery 估算基数 620→460/最小标签距 44→30（14 柱满宽全显时间标签） → v235 速度 tooltip 多状态结构化重构（用户设计图规格）：zuBarSpeedView 追加结构化字段 kind/statusText/nameText/nameFull/elapsedText/speedValue/speedIsEstimated/speedSource/activeCount/noteText（八类 tool/toolgroup/skill/subagent/thinking/estimate/avg/real，text/cls/phase/band/latest 逐字保留、状态判断不解析文案）；speedCardHTML 新增 o.status 分层左卡模板（zu-sl-status 状态标题+子代理 ×N 徽标 / zu-sl-name 名称两行省略+title 全名 / zu-sl-main 主数值或计时 / zu-sl-unit / zu-sl-note 辅助），数值型走档位色、工具/Skill/思考/子代理保持 dim，o.main 拼装路径为精简 chip 等旧调用方保留；子代理估速前缀 ≈、无效估速显「估算中…」不补 0；buildLiveTip/fallback 传结构化状态，scope 标签按真实状态映射（工具执行中/工具组执行中/Skill 执行中/子代理运行中/思考中/生成中估算/会话平均/本轮真实速度），思考态左卡内嵌脑动效图标；柱状图 14→17 段（_SPEED_SEGS_MAX=17、渲染端截 17、口径行改 17），plot min-width 420→500/wide 560→680/xEvery 基数 460→500/最小标签距 30→29 配平左卡 300→250px → v236 速度 tooltip 三修（用户实机反馈）：①信息卡改为悬停/键盘聚焦柱体时才渲染（默认不再常驻最新段上方，cur 高亮随之仅悬停态、latest 描边保留）；②X 轴时间标签最小距 29→44（17 柱 pitch≈29 必隔列、间距 ×2，修复标签拥挤）；③非 wide 图表删 plot min-width（随容器压缩+稀疏标签兜底），任何窗口宽度不出横向滚动条（wide ≥1000 t/s 保留横滚），速度卡宽帽 860→1040 → v237 修时间标签裁半（用户实机截图）：v236 的 border-box 配平让 X 轴行内容区只剩 20px、两行时间（25px）被 wrap 的 overflow-y:hidden 裁掉半行——X 行 24→29px（4 padding+25 两行）、plot 高 184→189，列配平随之 160+29 → v239 速度 tooltip 100% 复刻设计图（用户拍板以设计图为准，撤销 v233 删口径/v236 悬停才显卡）：信息卡恒在（默认最新段带「（最新）」+虚线引线连柱，悬停切段）、左卡状态图标+「当前读数」标签+档位色状态标题、颜色对照单行横排、统计口径左标题右分段+时间范围同卡、带图表时不渲染脚注 → v240 柱状图 17→10 段（zusage _SPEED_SEGS_MAX=10、渲染端截 10、口径文案同改）、柱宽 max-width 22→15px（-30%）、信息卡恢复仅悬停/聚焦才显示（撤销 v239 常驻）、左卡下半区加「峰值/最低/最新」概览填空、速度卡宽帽 1040→860、plot min-width 500→340 → v241 速度 tooltip 按设计图复刻：柱状图取当前会话最近 10 次（可跨天）、左卡标题行/主读数/说明行文案按设计图对齐（工具组「查阅」、Skill「执行中」、说明行统一「X · 正在执行」）、前缀「估/均」小号灰字、主体区垂直居中填空 → v242 速度 tooltip review 修复批（十 subagent 审查）：focusout/mouseout relatedTarget 守卫修 Tab 跨柱焦点断裂与双重建闪烁、render 接管 pill 主题补焦点守卫、wide 横滚复活（plot 420）、spanFrom 收严最坏一半 + CARD_H 36（实高 35.6 校准）、real 去档位胶囊、skill 标题统一无空格「·执行中」、工具组 statusText 回归完整短语、liveScopeMap real/estimate 用词对齐、「当前读数」标签与有效数值同门（修 subagent 数值误杀回归）、左卡 border-box 250/双规则合并/padding 12、标题档位色与单行省略、浅色 ultra 图例圆点 clip 修正、hero :has 单列、柱 role=img、17 段/常驻卡/帽 1040 等过期注释清理、测试补八态直调/概览三格/前缀/（最新）角标/图例行/几何不重叠断言 → v243 更新日志「发布页」链接 GitCode 渠道改指 /releases 列表页（tag 深链页对本项目 API 创建的 Release 一律「找不到或无权限」，GitCode 平台路由 bug 2026-11-04 实测；GitHub 渠道保持精确 tag 深链；镜像/未核实回退路径同规） → v244 重启按钮反馈与延迟（用户报告「点击没反应、等很久才退出」——大头是宿主 app.quit 优雅退出链要关窗并逐个终止会话/扩展子进程，可达数十秒，插件无法绕过）：确认发送即「正在重启…」+禁用+预期文案替代「发出即恢复」伪装无反应，4s 无回执/失败/90s 仍存活三路还原（ok 后挂 90s 兜底防 quit 被会话/扩展阻止永久卡死；4s 超时已还原则不再挂）；syncUpdate 重绘保持禁用与提示；主进程 relaunch 固定 300ms 延迟改回执送达后 30ms 退出（800ms 渲染端无响应硬兜底）；v245（同批提交）quit 前 hide 全部窗口——退出屏障期窗口不再可见干等，主进程 15s unhide 哨兵在 quit 未发生时恢复可见 → v246 用户手改批：速度图未悬停（hoverIdx<0）不渲染信息卡、span 只按 capOut 留柱顶读数净空，刻度基数补 6/7.5 防跳档空旷；X 轴同日去重（仅首枚显示标签柱与跨日首柱渲染日期行，其余同日只显 HH:mm）；本轮/今日合计首格改「总用量」、今日缓存命中率并入 grid3 输入列副行、本轮平均耗时/延迟/总耗时行改 --sub 弱化段、会话累计 scale 行分隔符改前缀式并删末项请求数、工具表 <50ms 显「<0.1s」弱化、子代理浮层 KPI 副行改命中率/含思考/缓存写入+平均速率并入 KPI、项目卡范围+scope 合并单胶囊+隐藏「按用量排序」+子代理浮层模型表去底色改行线、本轮输出速度单位 tok/s→t/s、图例 ultra 点隐藏与 inline 间距收紧、tbody scrollbar-gutter:stable → v247 悬浮窗口激活方式（issue 用户反馈：滑过误触遮挡）：⚙ 通用新增「点击激活悬浮窗口」开关（zusage3.tipClick 缺省关=停留 1 秒、仅显式 "1" 开=点击）；统计卡/子代理浮层 closed→open 改由独立 1000ms 定时器承接（排程置于 150ms 节流之前防快速滑入静止后永不触发、按命中元素 key 去重续期、到点按当前坐标 elementFromPoint 重命中抗 render 1.5s 重建 + :hover 最深元素复核），已开 tip 切相邻格保持即时，键盘 focusin 即时打开不变，取消统一落 hideTip/各 return 分支，定时器随 dispose 清理；点击模式 bar.click 接管 .it 并用 focusTipAt 避开 focusin→click 首击抵消（复用移出条面/Escape 关闭链，不另起 pin），fxTip/速度信息卡/工具栏 chip 与宿主原生 hover-card 不在本次范围→ v248 预估费用说明气泡「当前模型」随卡携带模型上下文（上一会话已完成、已部署未提交，与已合入的 v249（PR #224）并行开发，随本批补录入库）：四个统计卡与子代理浮层汇总的 KPI 费用问号随卡携带模型上下文（fxqIcon：data-model/data-rates=按用量最多模型+data-mcount+data-mscope），单模型显该模型四价、多模型沿项目卡口径显「计价范围」、无模型明细不显模型行，default 借 last 分支删除 → v249 用户裁定简化：「点击激活悬浮窗口」关闭（缺省）不再做停留 1 秒，恢复即时悬停原语义（v247 的 1000ms 定时器链 HOVER_OPEN_DELAY_MS/hoverSchedule/hoverCheck/hoverCancel 整体移除，mousemove 恢复 v246 逐行为）；开关开启仍为点击激活（bar.click 接管 .it + focusTipAt 防首击抵消、子代理 preview 关闭改 pinned 打开），设置项/文档口径同步为「悬停立即显示 ↔ 点击才打开」两态 → v250 速度柱状图按轮聚合+悬停卡全格式时间与轮明细+柱间距收紧（用户三项规格；编号顺延避让已合入的 v249「点击激活简化」PR #224）：zusage _speed_segments 改按 turn_id 合并一次提问的全部请求（v=Σ有效输出÷Σ生成窗口、逐问同口径），随段携带 m/i/o/n/c 供悬停信息卡渲染 模型/Token 用量（含输入·输出拆分）/请求次数/预估费用（数字格式化经 o.fmtTok/fmtCnt/fmtMoney 回调，费用随 state.cost 门控，旧快照缺字段按行省略，CARD_H 按实际明细行数校准）；悬停卡时间改全格式 yyyy-MM-dd HH:mm:ss；X 轴每个显示标签恒带月日两行（同日去重废止）；柱宽 calc(20%+12px) 使柱白任意宽度恒精确收紧 20%；段→轮措辞（最近 N 轮/第 N 轮） → v251 套餐额度显示口径开关（⚙ 套餐额度分区「显示剩余额度」，zusage3.quotaRemain 缺省关=已用%，纯渲染偏好不进 config.json）：开启后 chip 面分段数字与 aria、tooltip 窗口行/Key 总额度行/其他源摘要行改按剩余%（100−已用 同一窗口池补数，quotaRemainPct 钳 [0,100]）打头，绝对值窗口行内 已用/剩余 明细互换顺序；档位色恒按已用原始值判定（quota.md 契约）不随口径反转；余额/Key 剩余额度单段与团队/未配置/错误形态不受影响 → v252 模型拉取同步提供商侧配置（issue #236）：零兄弟供应商首拉写实最小骨架+有据元数据（contextWindow/inputFormat/档位/输出上限），档位按强度梯排序（宿主默认档=values 末项），Copilot capabilities 别名，api.json 档位目录按需后台补缺（大体量不阻塞，缓存后下次拉取生效），套餐源接目录补缺；弹窗行「未获取配置」中性提示+脚注披露只增不覆盖；档位索引落运行目录缓存（24h stale-while-revalidate 跨重启复用），目录后台补拉时行内「档位补拉中…」状态+脚注说明 → v253 本轮/今日合计 tooltip 模型明细改项目卡式四列表格（zu-pj-mhead+statTable，费用列随 state.cost 门控；本轮 rt-models 行式退役，精简摘要保留）+ 本轮 tooltip 删「速度＝Σ…未参与测速」口径行（unrated_output 字段照旧生产） → v254 生成速度 Tooltip 全面重构（范围/时间双 Tab 共 20 组合 + 按时间/会话/项目维度：zusage 新增真实库有界轮表 speed_history（短键+索引表+2s 缓存，单一 Σ有效输出÷Σ生成窗口口径，旧 speed_segs 契约不动），渲染端纯函数聚合；16 根细柱定宽居中、十档 TPS_BANDS 同源、删除均值虚线/统计口径大段/底部时间行/图表预览；右上角日历时间胶囊（title 全格式）、左卡历史均值与生成中估算分离、柱 hover 五字段自定义卡（时间区间/档位速度/多模型/Token 总量含输入输出/预估费用缺失态）、单行十档图例、空桶显空柱不显 0、远端身份下「全部」清晰降级、旧快照/精简 chip 回退原布局；Tab/dim/柱 hover 全走 tip 本体既有事件委托与签名幂等重建，不新增 IPC/定时器/全局监听） → v255 真实宿主验收三修（X 轴短时分标签+30px 裁切杜绝长时间戳重叠、左卡实时状态降为独立 note 且标题中性化「当前筛选 · 历史统计」避免工具执行中配历史均值语义错位、V2 实时状态变量更名 spdLiveStatus 与 buildLiveTip 旧局部同名隔离） → v256 修复「速度 Tooltip 有时新、有时旧」（用户实机报告）：根因=统一轮表只在 serve 常驻链产出，主进程常驻进程空闲回收/重启/降级时回退 zusage.py json 一次性帧缺 speed_history，spdRebuildOr 返回 null 整卡回退旧版；①zusage snapshot 增显式 include_speed_history 门控，serve 与桌面 json 都产出轮表（远端子进程 ZUSAGE_REMOTE_CHILD=1 排除，CLI/MCP/远端 stdout 契约不变）；②overlay __zusageUpdate 粘性保留最近一份有界轮表，缺字段帧不再闪回旧卡（空轮表不粘性）；③精简模式 tpsChipTipHTML 与 tpsTip 浮层补齐 V2 接线（双 Tab/维度/柱 hover 全走浮层本体委托、状态落 chip 数据包、V2 卡放行签名重建），V2 宽帽规则补 .zusage-tps-tip 宿主；冷文件 inject-main 未改，热重载即生效 → v257 追堵「首帧缺轮表」（用户 11:21 再现旧卡，渲染端 diag 实证已 v256）：v256 粘性只在代际内有效，热重载/重启后的新代际粘性为空，而 `_speed_history_safe` 在完成轮瞬间的 WAL 写窗口偶发抛错返回 None——首帧恰逢失败时无值可粘，仍回退旧卡。①safe 失败先短重试一次（50ms，新常驻进程首查撞写窗口时多半已放行；缓存 TTL 内不重扫），再失败跨 dbkey 回退最近一次成功轮表（`_SPEED_HISTORY_STALE_MS` 10 分钟上限，轮表是历史统计分钟级陈旧可接受，下一帧成功即覆盖）；②`__zusageUpdate` 帧级诊断 `FATAL.spdFrame`（has/sticky/turns，原地更新）——再出现象 diag 直接区分「数据链缺帧」与「粘性未建立」，不再靠截图反推 → v258 spdTip 取证诊断（用户 11:37 在 v257+首帧 has=1 下仍见旧卡，数据/代码/本地模拟三查均无异常，纯推理到头）：buildLiveTip/html(d)/tpsChipTipHTML 三条速度 tooltip 路径在 V2 成功时记 `FATAL.spdTip={t,src:"v2-live|v2-html|v2-chip",turns}`、回退时记 `{src:"fb-live|fb-html|fb-chip",turns,range,period,sid尾8}`，spdRebuildOr null 分支加 `FATAL.spdNull`（typeof FATAL 守卫不破坏 VM 切片）——diag 直接给出真实路径与当时轮表长度，定位后移除 → v259 宿主多视图顶部 48px [app-region:drag] 标题栏拖拽条穿透上层浮层（Electron 拖拽区按几何命中，覆盖层未显式 no-drag 不阻挡）：面板 top:8px 时头部 ✕ 落在条内，真实点击被窗口拖拽吞掉（新建任务页实报「设置关闭无效」，面板内导航点击正常与症状吻合）；.zusage-panel（设置+子代理浮层）/.tip（全部 tooltip 根）/.zu-mp-ov/.zu-compact-dlg/.zu-rot-pk-dlg 显式 -webkit-app-region:no-drag，把自身矩形从拖拽区减掉（宿主自家浮层与全屏屏障同款修法，app.asar 实证） → v260 静态桥缺席兜底（同内容仓库版记 v258，合入时按合入顺序归一；G2 跨版本免重打桥）：readFiberPaneScope 沿 React fiber 回溯 SessionPane 作用域（detOwnerOf/sidePaneKeyOf 的 tabId 同款兜底；限深 24、撞外层会话/分栏根止步、多候选歧义拒绝，校验与静态属性分支同规）；turn-stats.js 运行时合成 BRIDGE_TEMPLATE v2 同契约三访问器（Map.prototype 一次性探针捕获宿主注册表 + installRuntimeBridge 注入口） → v261 spdRender 取证补强（老会话完成态仍见旧卡而 spdTip 恒被 v2-live 每 tick 覆盖，hover 瞬间的整条渲染记录无法存活）：html(d) 整条渲染专记 `FATAL.spdRender={t,src:v2-html|fb-html,pane,sid尾8,turns,hasH,range,period,dim}`（独立字段不被覆盖），spdTip/spdRender 均带 pane 实例标识（多实例共享 diag 分不清写入者），spdRebuildOr null 分支补 spdNull 原因取证（typeof FATAL 守卫）；本版=运行目录 v260 合流超集基线 + 本诊断（v260 已含速度线全部修复与并行线 v259/v260 桥兜底） → v262 根治「空渲染污染共享数据」（spdRender 铁证定案：用户复现时刻整条渲染 hasH:false / spdNull hType:undefined，而前后帧 has=1——`render(d)` 首行无条件 `state.data = d`，实例 spawn 首渲染/桥空窗的 `render(state.data || {session:{},...})` 把空对象写进共享数据、抹掉统一轮表，窗口内 hover 即 fb-html 旧卡；切会话 tab 触发 pane 重建恰好高频制造该窗口，故「老会话旧卡、新会话正常」）：render 改条件写 `if (d && d.session && d.session.sid) state.data = d`——空对象渲染不再抹掉轮表，spawn 实例后续 updateLive 直接用上一真帧渲染（比旧行为更快出 V2）；真帧写入链（__zusageUpdate 外层）不变 → v263 根治「范围/时间 Tab 点击无效」（用户实报 P0）：①根因=生成中 updateLive 每 100ms 重编 V2 整卡（估算/计时走字让 tipSig 每 tick 变化），mousedown 命中的按钮在 mouseup 前被 innerHTML 替换、click 落到共同祖先 closest(".zu-sv-tab") 为 null；Tab 切换提前到 tip pointerdown 委托（重建窗口前同步生效，click 保留键盘/兜底，同值幂等共存），按下即进 600ms 交互冻结保下拉展开；②updateLive 冻结扩 mouseInBar（悬停保活不整卡重绘，数字冻结在进入时刻，typeof 守卫兼容 VM 切片）；③compact tpsTip 面：Tab 同款 pointerdown（tpsTabActivate）+ showTpsTip 撤销 v255 对 V2 卡的冻结放行（悬停中统一冻结，交互路径清 __zuTipSig 天然放行）；④视觉 12 项（视觉审查 Agent 实测截图清单）：Tab 选中态纯白改柔和强调 rgba(87,200,255,.14)+恒字重 600 防跳动、hover 补背景反馈，左卡删「Σ有效输出 ÷ Σ生成耗时」公式行、标题改弱化「历史统计 · 不含进行中请求」（.zu-sl-title 仅本卡作用域覆写，旧八态卡不动）、主数字 +22px，X 轴跨日首柱两行 MM/DD+HH:mm 且跨日柱稀疏化必显、xEvery 8⇒6 收紧标签间隙，图例 Ultra 补 ✦，维度下拉补 ▾ chevron，标题 +6px/时间胶囊 padding 4px 10px，间距归 8/12 节奏，柱组居中+删 --zu-sv-n 死配置 → v264 第二根因收口（实机点击仍关 tooltip 定案）：tip 内控件点击 ⇒ pointerdown 处理器同步重编 innerHTML ⇒ 被点按钮 detach ⇒ 焦点跌落 body ⇒ focusout(relatedTarget=null) 曾无条件 mouseInBar=false + hideTip(true,"focus-leave") 强制关 tooltip——切换生效了用户也看不见（旧版 click-only 同样中招，这是「Tab 点击无效」体感的第二半）。修复：mouseInBar（指针悬停在条面/tooltip 上）时降级 hideTip(false) 交总闸拦截，指针真正移开由 mousemove 判定；纯键盘 mouseInBar 已 false 维持原强制关。行为级回归：切片派发 focusout 断言悬停中 [false,"focus-leave"]/离场 [true,"focus-leave"] → v265 按下即建总闸（实机第 4 次点击实验定案的第三根因）：tooltip 常经 focusin 打开（点击 .it 聚焦），快速移动/合成指针下 mousemove 采样可能全部被 150ms 节流丢弃、mouseInBar 停留 false，随后一次快照推送的 render-orphan 接管失败即关掉正在交互的 tooltip，点击 Tab 落在消息区；pointerdown 委托开头 mouseInBar=true + cancelTipGrace，「指针按在 tip 内」先于一切判定生效，render-orphan 受总闸拦截，下一 mousemove 重新判定 → v266 render-orphan 悬停保留（第三根因彻底收口）：生成中宿主 phase 切换（思考↔工具↔正文）每次走 render 慢路径整条重建条面，条目结构变化时接管失败曾直接 hideTip(false,"render-orphan")——快速移动/合成指针下 mouseInBar 常 false（mousemove 采样被 150ms 节流丢弃，tooltip 经 focusin 打开），悬停中的 tooltip 随每次 phase 切换闪断、点击 Tab 落在消息区（实机第 4/5 次点击实验定案）。修复：mousemove 处理器开头（节流前）记 lastPt；接管失败时指针仍在 tip 覆盖矩形内则保留旧内容原地显示（不重画、不收），指针一动由 mousemove 重新判定；条外维持原收起 → v267 lastPt typeof 守卫（v266 裸引用打破 overlay-fx-tip-keepalive/overlay-tip-activation 的 mousemove 切片沙箱，与 v265 mouseInBar 同款教训：实例作用域新增变量一律 typeof 守卫或同步补切片夹具） → v268 粘性跨代际（用户实报「速度 tooltips 现在变成老版本了」定案）：v255 粘性是模块级变量，热重载/重启后新代际为 null，新代际首帧恰逢 serve 空闲回收/重启窗口（本地实测 serve pid 数分钟内 8576⇒11362 频繁重启；json 链本地实测 1268 轮/197 会话产出正常）即回退旧卡；修复 = 粘性写 window.__zusageSpdSticky（旧实例不清除、新实例继承，跨热重载/重启持久）+ 四处 V2 消费点（buildLiveTip v2h / html(d) spdRebuildOr / tpsTip 数据包）统一 lastSpeedHistory 兜底——帧缺轮表时以最近一份有界轮表顶上（历史统计分钟级陈旧可接受，v257 同取舍），下一帧成功即覆盖 → v269 lastSpeedHistory typeof 守卫（第三次同款教训：v268 三处裸引用打破 overlay-speed-chart 旧图切片沙箱 3 例——实例/模块新增变量被切片引用必须 typeof 守卫已三令五申） → v270 用户实机验收四修：①「项目」范围按用户口径重定义=全部项目对比（原当前项目与「会话」差异过小，用户实报「应该是取 zcode 所有的项目」；默认维度按项目，dims=[project,time]，不再按 panePid 过滤，切到项目时 session 维度归 project）；②维度切换后 Tab 无效——结合①数据差异过小造成「无反应」假象，随①消除；③右上时间胶囊月日前带年（跨年两端各自带年）；④hover 卡时间行同日区间压缩（右侧只补时分秒）+ zu-sv-twrap 允许换行，长区间不再省略号截断 → v271 点击任意位置关闭根治（用户实报）：tip 内按压后 1.2s 硬保活窗——hideTip 对非 win-leave/escape 的 force 一律降级交总闸（left-bar 命中区边缘误判/焦点跌落/宿主重渲染等任何路径）、focusout 在窗内直接不关；pointerdown 记 lastTipDownAt（typeof 守卫兼容切片）；win-leave（真失焦）与 Escape 保留立即收 → v272 维度切换功能移除（用户裁定）：图表恒按时间聚合——删图表头维度下拉（tip+tpsTip 两处 change 委托、dimSel 拼装、四条 CSS）、speedTabActivate/tpsTabActivate 的 dim 归位规则；「项目」范围恢复当前项目语义（恒时间维度下「全部项目」与「全部」完全等价），标题加「当前项目 ·」前缀；speedSel.dim 结构保留恒 time（会话切换重置兼容） → v273 自适应布局+稀疏可视化+筛选栏重设计（用户 8 张截图 Goal）：①plot 自适应——删 inline 定宽，in-flow spacer（max(240, n*30+12)px）撑宽 + min-width:calc(100% - 30px) 拉满容器，柱组 flex 居中，多桶 spacer 触发横滚，网格/Y 轴/hover 共享同一 plot 坐标系（少柱不再左侧堆积大空白）；②hover 卡锚点改中心相对式 left:calc(50% + off)（plot 宽不再可算）；③today 有效桶 ≤3 且全桶 ≥4 默认聚焦有效时段，图表头「显示完整时间轴/仅显示有记录时段」次级按钮切换（speedSel.focus，切筛选重置，不改统计口径），聚焦带「仅显示有记录时段」提示；④数据覆盖提示 zu-sc-cov：今天「有记录 x/M 小时」、近 7 天「仅 x/7 天有记录」、本月「本月 x/N 天有记录」（分母=已发生时段，不含未来）；⑤筛选工具栏两端对齐——范围组左、时间组右（.zu-sv-time margin-left:auto），删分隔符，与统计卡/图表两缘对齐；⑥左卡精简——删「不含进行中请求」，实时状态并入标题行右侧轻量 zu-sl-sub（不再混入指标间），单柱时峰值/最低/最新 zu-sl-solo 弱化；⑦时间胶囊智能格式——同日「MM/DD HH:MM – HH:MM」、跨日不带年、跨月/跨年两端带年（v270 全带年撤销）；会话切换 speedSel.focus 重置 → v274 完整规格补齐（第二轮 Goal）：①spdChartLayout 统一布局参数入口（colPitch/spacerW/xEvery/valEvery 单处决定）；②柱顶数值稀疏化 valShown——n>8 按 ceil(n/8) 抽稀、首末与悬停柱恒显，16 柱不再数值重叠（hover 卡兜底完整值）；③最新柱 latest 弱化描边；④单点/双点 coverage 追加「暂无足够数据观察趋势」；⑤空态追加「尝试选择更长时间范围」弱化引导；⑥bkeys 截尾仅剩 recent（v273 聚焦改造时已自然移除非 recent 截断，超宽由 spacer 横滚承接不丢桶） → v275 点击偶发关闭+快速切换卡死双修（用户实报）：①tip 原生 pointermove 直接保活（mousemove 处理器 150ms 节流采样盲区让 mouseInBar 停留 false，left-bar 等 force 路径就能关掉交互中 tooltip；pointermove 高频纯赋值绕开节流盲区，总闸始终可靠）；②整卡重编 rAF 合并 scheduleSpeedRebuild——快速来回切 Tab 每次指针按下同步 innerHTML 重建形成重建风暴（卡死体感），同帧多次切换只重建一次，切片沙箱无 rAF 自动退回同步（既有 pointerdown 契约测试不变）；③dispose 取消待合并 rAF；④tipStats.hideSeq 最近 8 次收起原因序列（diag 定性偶发关闭） → v276 撤销 v275 的 rAF 合并（用户实报「会话切到项目卡死」定案）：被遮挡窗口的渲染帧暂停让 rAF 永不执行（本机 ZCode 常被 Chrome/飞书遮挡），切 Tab 排程的重编永不落地、tooltip 僵在旧内容；恢复同步重编（单次 1-3ms 可承受，「重建风暴」为伪问题），保留 v275 的 pointermove 保活与 hideSeq 诊断——遮挡环境一切交互路径必须同步落地 → v277 win-leave 降级可取消宽限（用户实报「点击 tab 仍自动关闭」，hideSeq 铁证 win-leave）：点击 Tab 引发的合成 documentElement mouseleave/瞬态 blur 与真离开在触发点无法区分，tipBoundaryHide 立即 force 关把正常交互打死；降级为 400ms 可取消宽限（cancelTipGrace 共用定时器，pointermove/mousemove 落回即取消），真离开半秒后收；取证 cause 带触发源（blur/edge）与 document.hasFocus 焦点态 → v278 更新失败可见性（issue #247）：updater 检查/安装失败落盘 plugin-update.json lastError（成功即清），⚙ 更新区在非 error 相位显示「上次更新失败」行；hook 链按 HOST_TARGETS 判已装版本 × 宿主 build 未登记适配时强制立即升级 + 会话明确提示（去重），marketplace 刷新重试 + 清单新鲜度校验点名宿主 CLI 静默失败 → v279 速度卡 Header 单行重构（第三轮 UI Goal §3/§5/§7）：标题居左、范围/时间双 Tab 组成连续操作区整体靠右，旧独立筛选行与顶部时间胶囊删除，窄窗 flex-wrap 整体降级不裁剪；统计时间迁至图表标题栏右端轻量文字（calendar 图标 + 紧凑区间 + title 完整 YYYY-MM-DD HH:mm:ss 区间），单位 t/s 紧随图表标题；左卡标题层改「平均速度」+ 小号「历史统计」标识（.zu-sl-k 行删除）；旧图共享类仅 .zu-sv-root/.zu-sv-chart 作用域覆写不受影响 → v280 速度卡横滚位置记忆（用户实报 全部×全部 拉到末尾、关闭 tooltip 再开回到开头）：speedCardV2HTML 根节点携带 data-sv-key=范围|时间 选择键；tpsTip 重编分支（showTpsTip 非冻结路径）重建前从旧 DOM 捕获 .zu-sc-wrap scrollLeft 连同键存储、键同才回填（hover/心跳重编不跳回头部、关闭再开含数据刷新后恢复原位、切范围/时间键变自动归零）；全量 tip drawTip 横滚保留从 keepTop-only 扩展到重开路径并加同键守卫（v232 盲恢复改键同回填，V1 旧图无 zu-sv-root 键按空串键行为不变） → v281 速度卡专项双修（第三轮专项 Goal）：P1 图表列宽稳定——V2 注入样式由仅钳 max-width 改 width+max-width 同值 !important（width=min(960px,calc(100vw-24px))、border-box，压过 .tip 的 width:max-content 与 tpsTip 内联 max-width:520），右图表列 flex:1 1 0 + min-width:0、滚动容器定宽 100%，列宽不再随 plot spacer（n×30+12）与图表头文案反向撑缩，Tab 切换整卡宽度恒定（视口足宽恒 960、窄窗恒 vw-24）；P0 hover 信息卡裁剪根治——卡从 .zu-sv-plot（被 .zu-sc-wrap overflow 滚动容器裁剪）移到 body 级 Portal .zu-sv-portal（模块单例、类名挂 .zusage-quota-tip 复用 boot 旧代清理链、pointer-events:none、z-index 同 tooltip 层 2147483646 且 DOM 序在后），内容经 SPD_PORTAL 侧信道（纯字符串、VM 切片安全、消费即清）由 showTpsTip/zuSpeedChartPick/speedRebuildNow 渲染定位，按柱体 getBoundingClientRect 右上⇒左上⇒钳边避让视口（safe 10px），横向滚动 capture 相重定位（柱滚出 wrap 视口即收），切 Tab/hover=-1/收起路径（hideTpsTip/hideTip）立即隐藏不留孤儿 → v282 档位说明浮层与 Tab 低对比选中专项（第四轮 UI Goal）：底部常驻十档图例整体移除（.zu-sv-legend 包装/分割线/占位全删，整卡高度由 Header+统计主体决定），改由图表标题栏「单位：t/s」旁问号按钮承载——hover/focus 即显不点击、Escape 只收浮层、icon→卡保活（延时收+卡内取消）、柱体 Portal 互斥（双方 show 互收防双层浮窗）、按柱体 rect 下方→上方→钳边定位、body 级浮层脱离 overflow 裁剪 + 显示移尾（B1 同款）+ dispose/热更双清理链；十档内容 spdLegendCardHTML 自 TPS_BANDS 升序生成（颜色/星标/边界与柱体、chip 同源唯一事实），当前档位高亮读按钮 data-sv-band（整卡重编自动更新、空数据不高亮）；Tab 选中态对齐 Hover 低对比背景（去 rgba(87,200,255) 蓝块：on=白 .07/浅色黑 .06 + 发丝内描边区分持续选中，on:hover .09/.07 轻微提亮，字重恒 600 维持 v263 防选中加宽纪律） → v283 档位说明浮层微调（用户反馈）：最大宽度 560→800px（仍钳 calc(100vw-24px)）；显示时左缘对齐宿主 conversation-bottom-dock-transition（composer 容器）而非整窗口/图标锚定，dock 缺失回退图标左缘、越出右缘钳边（与 v282 避让策略叠加） → v284 主卡定宽 800+左缘对齐宿主 dock（用户反馈澄清：上轮 800/dock 对齐实为主 tooltip 而非档位浮层）：V2 注入样式定宽 960→800（width+max-width 同值 !important 不变）；tpsTip 链 showTpsTip 在 V2 卡圤位后左缘改对齐 conversation-bottom-dock-transition（缺失回退 chip 锚定，垂直不变）；全量 tip 链 drawTip 渲染 V2 内容时写 tip.__zuDockLeft、positionTip 每帧消费（rAF 跟随不回退回 chip 锚定），非 V2 内容 null 走原锚定 → v285 速度卡左缘对齐锚元素（用户反馈：热重载后仍居中，指定基于 .it 速度格左侧对齐）：废弃 v284 的 conversation-bottom-dock-transition 宿主类名依赖（实测未生效），改为 positionTip 在 V2 卡（tip.__zuAlignLeft，drawTip 按 .zu-sv-root 置位）时 left=锚元素（.it 格）左缘钳边；tpsTip 紧凑链删 v284 dock 覆盖（原本就是 chip 左缘钳边）；档位说明浮层左缘改对齐主 tooltip 容器左缘（与主卡构图一致，替换 v283 dock 对齐） → v286 图表标题栏精修（第五轮 UI Goal）：标题 600/+2（V2 作用域覆写，不过重）；「单位：t/s」收为轻量「t/s」徽章（弱化前景+微亮底+圆角 5px，视觉优先级 标题＞单位＞档位入口）；问号换专用 Speed Bands SVG（细圆环+三级递增速度柱，currentColor 继承按钮色态，18px 视觉/26px 命中），aria-label 改「查看速度档位说明」；十档浮层/互斥/保活/清理链全部沿用 v282 机制不变 → v287 修复批：速度卡远端判定改只认快照 remote 标（本地 scoped 行也带 workspace_identity，旧判定把本地 pane 选「全部」误降级为本会话并显「远端会话仅显示本会话历史」）；精简链 tpsTabActivate 聚焦按钮改 t0.speedHover=-1（原 t.speedHover 在声明前引用必抛 TypeError，0 也会误高亮第 0 柱） → v288 会话累计模型明细费用列随 ⚙ 预估费用开关门控（原 v215 内联四列表漏门控，v253 共享 statModelsTable 收编时漏掉本卡——开关关闭后仍渲染「预估费用」表头与 ¥ 单元格；换 statModelsTable(sess.models) 与本轮/今日同源，关时收三列、空明细整块不渲染） → v289 火山方舟额度修复（issue #260/#261）：tooltip「其他源」行抽公共 helper otherSourcesRow 并在 info（未配置/暂不支持）分支同样渲染——主源不可展示时后台已查询成功的源（如火山 AK/SK）不再被提前 return 吞掉；其他源标签对复合源 id（vendor:providerId）回退裸厂商键查找；剩余口径（quotaRemain）在其他源行保持不变 → v290 速度卡交互与标签（2026-11-08 用户规格）：图表区滚轮横滚（tpsTip 本体 wheel 委托，deltaY→scrollLeft，不可横滚不拦截）；每柱恒显时间标签（8px 下 5 字符可容纳，稀疏化废弃） → v291 速度历史热力图（本月月历/全部历史 GitHub 风格双形态，档位色同源 TPS_BANDS、无记录中性灰、未来弱日期号）+ FATAL.gen 代际号进 diag（重注入取证不依赖计数字段归零）+ 首开/键变滚到最右 → v292 月历定稿第一轮：标题去粒度词改「范围 · 时间 · 平均速度」三段式；整卡定高 315px 四形态同高；跨月占位不越出星期对齐 → v293 月历设计图规格：列头周首日号与格中心对齐、7 行 1fr 铺满、滚动条样式落元素本体（v293.1） → v294 月历格专项：低饱和档位底 22% 混卡片色（v294.1 拍板去左色条靠底色辨档）、文字统一吃前景色、space-between 布局+min-height 治越界、容器查询三档字号 → v295 月历布局铺满（6 列×行 1fr 均分、紧凑态隐数字 hover 兜底）+ 柱状图系列修订八项：顺序时间恢复（v295.7 撤 v290 倒序）、柱距 24px 恒显时间（v295.17）、Y 轴刻度列外移滚动容器（v295.18）、首开滚最右（v295.13）等 → v296 热力图「全部历史」改最近 365 天窗口（周日起对齐补齐、窗外透明占位、无数据卡覆盖统计 v296.1）+ 方格随容器宽自适应横滚 → v297 热力图动态字号（6~14px 纯算术择优、宿主量测 __zusageSpdMonRect 一次回写、今日格加深 v297.1、分段高度诊断 v297.2、⚙ 面板同款 v297.3） → v298 chip 主数字改最后一轮真实速度（去「均」前缀，tooltip 左卡保留会话加权均，两处各自成立；无最后一轮真实值时面留空不显会话均）+ Y 轴刻度锁定柱区基线（v298.1）+ 左卡标题随时间 Tab 五命名（v298.2）+ 档位徽标下模型名（v298.4）+ 量测时机挂 display:block 后（08） → v299 本轮 tooltip 紧凑化（三行 KPI 家族首卡：statKpi 辅助行参数、模型表 headRight/tableOnly、工具/重试迁模型标题行右） → v300 会话累计卡紧凑化（同三行 KPI 形态）+ 会话总耗时跨会话长时长换算 + zusage 会话级平均耗时/平均首字延迟/Σ生成耗时聚合（>0 门控，旧快照降级） → v301 今日合计卡紧凑化 + 三张统计卡共用 KPI SVG 图标（KPI_ICON_PATHS）+ zusage 今日聚合扩平均耗时/首字延迟列 + 缓存命中率入输入格副行 → v302 统计卡行结构定名（请求次数/请求轮数/请求会话层级行、「总耗时」「平均输出速度」统一命名）+ zusage 今日去重会话数与 Σ工具调用（v302.2）+ 会话/今日模型标题行右并入工具统计（v302.3） → v303 项目累计卡紧凑化（根类并入 .zu-stat-tip--project 统计卡家族）+ zusage _project_usage 新聚合（平均耗时/平均首字延迟/总耗时/跨分片合成 avg_tps）+ 刻度列外移联动（v303.3/v303.4） → v304 工具调用卡紧凑化（定宽四列+sticky 表头+行 hover）+ statKpi 标题图标参数 + zusage 子代理单任务耗时/轮数聚合（v304.1）+ 模型名立方体 SVG 胶囊（v304.2） → v305 收口审查修复批（review-fix-merge）：轮播可视化编辑器 when: 键白名单+提示行转义（堵存储型注入面）；手写显式 false 高级条件保存保留、false 不再渲染为勾选态；热力图「共 N 天」覆盖统计 var 提升修复（原恒退兜底文案）且分母对齐可视窗口；今日 tooltip 轮数/会话数旧远端缺字段显 —；今日/项目 avg 耗时与项目 avg_tps 过滤 main_turn（与 avg_tps 同口径）；devKeepTip 持久化+re-click 放行；__zusageSpdMonRect 代际清理；speed_v2 聚焦切换测试随功能移除删除；未编号同批内容——轮播自定义短语可视化编辑器+文本模式、内置词包拆独立分片 04-rotator-builtin-packs.js（16 包）、⚙ 轮播分区「原作者」按钮、速度卡覆盖提示/聚焦按钮移除（2026-11-07 文案批） → v306 精简 tooltip 幽灵行框修复（\x01 结构化 HTML 哨兵只在主链 drawTip 被 tip.firstChild.slice(1) 剥除，精简链 showTpsTip 直塞 innerHTML 不剥——控制字符落成文本节点被 .tip 的 white-space:pre-line 撑出 ~20px 幽灵行框，V2 卡定高 300+overflow:hidden 下整卡下坠、底部被裁，实报上下 padding 不对称；补齐同语义 charCodeAt 剥除）+ 状态轮播主开关默认关闭（2026-11-09 用户规格：新用户/从未写过设置的用户不自动启用，显式开/关过的存量配置经 loadRotatorConfig 布尔覆盖原样保留）+ 速率 chip 右键直开设置（2026-11-09 用户规格：精简下 chip 是唯一常驻入口，contextmenu 镜像 .tps-cfg 路径——先收 tooltip 再开面板，并压掉宿主原生右键菜单） → v307 速度 tooltip 左卡「生成中估 X t/s」note 行删除（2026-11-09 用户规格）：生成中估算只留标题旁「生成中（估算）」徽标，瞬时估算值不再与历史均值同卡并列；完成态会话均被误标「生成中估」的边界（v298 speedValue 保留 avg 语义 × v263 门控只看 speedValue>0）一并消失（.zu-sl-note CSS 保留——旧版 speedCardHTML 回退卡仍用）；未编号同批内容——速度卡模型行原生 title 改纯 CSS data-tip 伪元素气泡（2026-11-09 用户实报：宿主内原生 title 不弹——生成期重建打断驻留 + Electron 宿主对 title 气泡不可靠，同轮播 zu-rot-tipt 先例）+ 悬停模型列表不省略（spdAggregate 增 withNames 仅整体口径产出全量 modelNames，消费点唯一带 fallback）+ 模型行补 aria-label 全名单（伪元素 content:attr 不进可访问树） → v308 切换任务主线程阻塞修复（用户实报「来回切换任务卡很久才反应」）：gitMount 的 live() 幽灵判定从裸 inGhostSubtree 改走 ghostOf 120ms TTL 缓存——裸调用逐祖先 getComputedStyle 强制样式重算，恰在切换的 React 重挂风暴（样式树最脏）里被 render/heavy 高频触发，CDP CPU 采样归因 inGhostSubtree 436ms/9.4s 近乎全部经 gitMount→live（每次切换聚集 ~48ms，与长任务 72-102ms 时刻逐一吻合），缓存路径实测仅 2ms；判定语义与 track 每帧 ghostOf(composer) 同款；未编号同批内容——.zu-sv-bars 由 space-between 改 flex-start + 两侧 5px padding（修少柱如「最近 3 轮」柱顶 nowrap 数值越缘撑出 ~2px 横向滚动）+ 单柱 zu-sl-solo 弱化移除（2026-11-09 用户规格，含 CSS）+ 合入审查撤销同批误入的 hovFreeze 悬停冻结（08 分片 render 接管链：与已合并 v224「悬停中 tooltip 随快照跟手刷新」契约冲突致 pill-theme 4 例红，其原生 title 驻留动机已被 v307 data-tip 气泡消解，净 diff 与 fork/main 逐字节一致） → v309 拉取模型「确认添加并保存」先探测后保存（用户实报 OpenHub-Gemini Base URL 少 /v1：宿主实际请求 {base}/chat/completions 得 405，界面报 "Model request failed."）：勾选 ≤24 个时逐模型 model-pull-probe （主进程按宿主同款 URL 语义发最小对话请求——openai 两型不自动补 /v1、anthropic 归一化补 /v1 拼/messages、套餐源=套餐 baseUrl+messages+Bearer；刻意不走 candidateUrls 兼容改写以复现宿主真实路径），行内状态 chip （检测中/可用+延迟/失败，title=分类原因+实际 URL+脱敏摘录）并发 4 刷新，全过自动写入、有失败自动取消勾选保留弹窗（可重新勾选强制添加，旧主进程 unknown action 降级直接保存；inject-main 白名单加 model-pull-probe，model-puller 增 probeModel/分类/脱敏） → v310 拉取模型探测体验收口（用户实测两报）：①失败原因悬停不显示——v309 在 chip 上挂的原生 title 在 Electron 宿主内不弹（v307 同款实证），改 data-tip 伪元素气泡（从 chip 左侧水平弹出、行内垂直居中，避开 .zu-mp-items 的 overflow:auto 裁剪，双语 aria-label 同步）；②路径错配自动修复而非红字提示——主进程探测 404/405 时对 ±/v1 邻域候选实测，命中即把新 Base URL 读-改-原子写回 provider_config（与 applyModels 共享 applyBusy 写闸、同供应商单飞：全选模型同 URL 全失败只测一轮只写一次），模型按新 base 重试，弹窗绿字披露 「已自动修复 Base URL 并写入供应商配置」（.zu-mp-fix），修复候选也失败时失败原因附「已尝试自动修复」；探测 ask 兜底 25s 改 65s（探测+修复+重试最坏约 45s 不能被错杀）；修复限定 openai 两型（anthropic 型宿主自动补 /v1 无此错配、套餐源 baseUrl 不代改） → v311 辅助档位写实（用户实报：添加后宿主「测试模型」报 reasoning_effort "none" 被上游拒绝——宿主 testModelConnectivity 绑 values[0] 最低档，openai 两型内置 catch-all 把默认最低档 disabled 映射成 wire "none"（zcode-builtin.json modelApiRules[2]/[3] 同款语义），Gemini 严格上游只收 minimal..max；探测链基础连通后追加辅助档位验证：按 catch-all 同款语义发 values[0] 等效 wire 值，被 400 拒绝时从错误文案解析上游接受集（解析失败退化为逐候选实测），验证后写实合法档位表——模型规则已存在直接写规则（values-only 稀疏合法、带 map 自洽结构不动），未落盘模型写 fetchCache 元数据由 applyModels 统一落盘（绝不在探测路径新建规则防双写重复），绿字披露「思考档位写入 minimal/…」；失败新增 reasoning 类文案附上游接受集；错误摘录保留完整脱敏文本供解析 → v312 输入类型/模型能力自动匹配（用户实报：拉取后能力区全空）。宿主侧定案（源码+内置配置审计）：modelRules 的 `.*` catch-all 对所有模型显式设保守默认（text-only、json-schema/联网/中段系统全 false），**无协议级推导**、能力位必须逐模型证据；个人稀疏规则字段级覆盖合法。证据源三路：①目录一致性收割——同名模型多 provider 收录的歧义守卫改为「可加证据字段全命中一致才采纳」（modalities 收 inputFormat 含 PDF；tool_call 只采显式 false；structured_output 只采 true），mergedMeta 第三参最低优先级并入；②确认流能力实测（caps 标志显式携带才跑，仅 chat-completions、仅正证据 2xx 写 true、4xx/网络失败不写保守默认）：图片 content part / response_format json_schema / 对话中 system 消息三项 6s 探测（2026-11-09 真实中转实测三项可判定；PDF 的 OpenAI wire type:"file" 部分中转不认故 PDF 只走目录；视频/音频/联网搜索无廉价如实验证不探测），写目标与 v311 同款双路径（已存在规则合并 properties 叶子且用户显式 false 不覆盖；未落盘写 fetchCache 由 applyModels 落盘）；③弹窗行内徽标（图/PDF/JSON）+ 绿字披露「能力匹配：图片/结构化输出/中段系统消息」；探测兜底 65s 放宽 90s → v313 工具历史回灌探测（用户实报：配置就绪后真实对话 Turn execution failed 400001——实弹二分定位为 OpenHub 中转全部 Gemini 系通道（3.5/3.7/3.8，流式与否）拒收 assistant tool_calls + role:tool 历史形状（C4-C7 全变体 400），与插件写入无关（裸形状同样拒），Anthropic 线同病；工具结果折进 user 消息反而 200（Gemini 原生映射）；同站 qwen3.8-max 正常=通道级缺陷。宿主侧无配置解（supportsToolCall:false 会令宿主对带工具请求直接报错更糟），落为警告性质：确认流第 4 项 6s 探测发最小工具历史形状，4xx 确定性拒绝才警告（超时/网络/5xx 不定不警），琥珀 .zu-mp-warn 披露「代理任务在工具轮次会失败，纯对话可用」，绝不写任何配置位，结论按拉取会话 fetchCache 去重（裸探测无会话不去重） → v314 规格补全（用户实报 maxOutputTokens 89642 超上游 65536 上限 400）：宿主预算链定案——wire 输出预算 baseline=已解析 optionSpecs.maxOutputTokens.max（未写=内置 catch-all 128000），预轮 cap=min(baseline, 窗口−用量−1000) 只下调不设上限（model-token-limits.ts resolveModelStepMaxOutputTokens），超 spec.max 是宿主侧硬拒绝非钳制——所以「不写输出上限规格」会让请求预算完全脱缰。applyModels 是 append-only：先添加的模型在目录证据迟到时永远拿不到写实，v314 在确认流探测路径用拉取会话元数据补「缺失」键（properties.contextWindow / optionSpecs.maxOutputTokens.max，绝不覆盖已写数值、带 map 自洽结构不动、applyBusy 写闸），绿字披露「规格补全：输出上限/上下文窗口」；当日已手修用户配置 max=65536（上游 400 报错自证上限，中转 max_tokens=65536 实测 200）；收口审查补齐：禁止凭据重定向并按实际 key 脱敏、供应商来源与档位 CAS 守卫、缓存身份绑定及已验证路径迁移、自定义 map 不猜测、供应商显式能力优先且 false 保留、修复后补规格、工具限流不误警告、确认单批互斥和逐项强制添加、关键披露停留至再次确认、关窗清理等待与模块 dispose 失效 → v315 「原作者」悬停提示被滚动区顶缘裁剪修复（用户实报截图：气泡向上弹、只露底边一线）——cap 内触发点（原作者/自定义短语模式切换）气泡翻到触发元素下方 `bottom:auto;top:calc(100% + 6px)`，右对齐保留；cap 贴 .zu-settings-body（overflow:auto）顶缘是根因；向下弹常规布局落进分区卡片区域可见，纯 CSS 无视口碰撞翻转、cap 滚动至贴滚动区底缘时对称受限（v310 .zu-mp 左弹先例同款取舍） → v316 「压缩上下文」按钮视格重做（用户规格）：全宽 40px 胶囊、无边框、中性深灰半透明底（暗色=白叠加 6.5%/hover 10%/active 14%，浅色=黑叠加 5%/8%/12%，html.dark 分组自动跟随明暗与 zai 主题）、13px/600 文字（字号走 --ui-font-size 令牌 calc(-1px)，随宿主界面字号缩放）+ 18px 收缩双箭头 SVG（currentColor，flex+gap 8px 图文整体居中、nowrap）、focus-visible 焦点环（宿主无 --color-focus-ring 走 fallback）与 :disabled 半透明；reduced-motion 组整体移到全部受控规则之后（@media 不增特异性，置于按钮 transition/弹框 animation 基础规则之前会被同特异性后置规则压成死代码，review 实锤修复），弹框动画一并恢复实效；注入/判定/确认弹框/提交通道逻辑全不动 → v317 ⚙ 面板上层 body 级弹框内按下不再联动关闭设置面板（用户实报：词包「查看」弹框点遮罩/✕ 连设置一起关）——面板外点 mousedown 判定按 e.target 向上匹配弹框根类名（.zu-rot-pk-dlg/.zu-mp-ov）：遮罩关闭监听与面板判定同在 mousedown、target 阶段先执行并已把 rotPkDlg/mpModal 置 null，变量 contains 守卫对遮罩路径失效（✕ 走 click 判定故 contains 版已好、遮罩仍坏），closest 沿已 detach 的残留子树仍命中；弹框外点击照常关面板、无 closest 的 target 按弹框外处理 → v318 chip 字体切 sans（用户实报 Windows 上 chip 数字与中文大小不一，mac 无此问题，最终方案）：宿主 --font-mono 首选 ui-monospace——Windows 落到 Consolas（内置浏览器实测 13px 数字墨迹约 8px），中文回退 Microsoft YaHei UI（11~12px），条/chip/tooltip 内中文显大 ~40%；原生 UI 无此问题靠 sans 配对（Segoe 数字 10px + 雅黑 11~12px，配比 1.1）。缩放面路线三轮实机回退后整体废弃：ZuCJKFit CJK 面（90/82/76%；82% 真机像素测量实测配比仍 1.2 嫌数字小，76% 后数字锐利但配比失衡）与 ZuNumFit 数字面（ASCII 110%，实报数字边缘发虚——size-adjust 缩放路径光栅化比原生整数尺寸软，canvas 拉普拉斯方差实测低于原生面）全部删除。定稿=条/chip/tooltip 全部 30 处 mono font-family 换 var(--font-sans,…)+ 既有 tabular-nums 保留（含 01 模块 rateTip 内联 cssText 兜底，被 quotaTip/rstTip/tpsTip 整体复制）：Windows Segoe tnum 实测生效（13px 同 7 位任意数字恒 56.12px）数字刷新不抖宽，Segoe 数字 10px + 雅黑 11~12px 配比 1.1 与原生同源，零缩放零模糊零调参；mac SF Pro+苹方天然同构（用户实测无失衡），Linux system-ui tnum 未实机验收；⚙ mono 域（06 设置面板 .zu-src-field、.zu-mp-*、.zu-notes-* 与 05 rotator 编辑器 .zu-rot-*）仍走 mono 令牌 → v319 速度格数字与单位加距 4px（用户实报 "158.9t/s" 贴字，且「修改过程中对的、判定生效又变回去」——两条渲染路径只有一条有空格）：①实时桥路径 zuBarSpeedView text="… t/s" 有空格但切 sans 后 Segoe 空格 7.15px→~3.7px 视觉贴字，.zu-live 加 word-spacing:4px（用户实机逐档对比定稿）；②无桥 DB 回退路径 chipFace（07）数字直拼 '<span class="dim">t/s</span>' 根本无空格字符、word-spacing 对其无效——补空格后与①渲染一致；用户看到的「忽对忽错」=生成中走①、完成/无桥走② → v320 「不在本地库」提示与 ⚙「数据库统计」注记不再写死 ~/.zcode 路径（issue #279：宿主 dataBaseDir 迁移后旧提示误导）：tooltip 改中性描述并指引重装/更新、⚙ 注记改「只读本地用量库（默认 ~/.zcode/...，跟随宿主 dataBaseDir 迁移）」；用量链 DB 路径解析本体在 zusage.py / token_rate.py / inject-main.cjs（非浮层），此为配套文案 → v321 速度格贴字真根因修复：`.zusage-root .it>span:not(.eb)` 的 inline-flex 把速度格也 flex 化，flex 剥离文本 item 尾随空格——数字态（数字+span.dim 两 item）空格 spaceW=0、v319 的 word-spacing 无效（CDP 实测墨迹间隙 0），状态词态单文本 item 不受影响故「动态对、停止贴」；选择器豁免 .zu-live（外部 flex item 布局块化等价、零变化），空格与 word-spacing:4px 恢复生效，间隔与动态态一致 ~7.7px → v322 速度格 word-spacing 4px→2px（用户实机目测：7.7px 偏宽，收窄到 ~5.7px） → v323 速度格 word-spacing 2px→1px（用户实机继续收窄：~4.7px） → v324 完成态数字与 t/s 零间隔：chipFace 去除空格字符（7.7→5.7→4.7px 逐档后用户定稿 0）。动态态（单文本 "… t/s"）仍空格+word-spacing:1px ~4.7px；word-spacing 对完成态无空格文本不再生效（CSS 保留无害） → v325 动态态 word-spacing 1px→4px（用户实机回定；完成态零间隔不受影响——无空格字符可加距） → v326 数字与 t/s 间距改用 inline-flex+gap:5px+baseline：去除 word-spacing（用户实测调值无视觉变化——完成态无空格、动态态单文本）。动态态整条渲染（07 render live 分支）与原地更新（08）统一走 zuLiveFaceHtml 拆「数字+dim」两 item，gap 才有 item 可分；状态词态保持单文本。完成态 v324 曾零间隔，v326 起与动态态统一 5px（用户屏幕验证接受）；函数声明必须实例级（html(d) 分支块内是 Annex B 块级声明，live 分支 TypeError / 08 ReferenceError，实测 44 测试红） → v327 V2 左卡标题行防破版（另一台机器实报截图：--ui-font-size≈20px 浅色主题下「最近18轮平均速度」截断+「思考中」竖排折行）：标题行需求宽随字号线性增长而卡内宽固定 184px（实测 14px 需 151.1 余量 33、ui≥17 必溢出），.zu-sv-root .zu-sl-sub 加 flex:0 0 auto+white-space:nowrap——状态词永不收缩竖排，溢出收缩由标题独享 ellipsis 降级；本机默认字号视觉零变化，CSS 契约断言锁定 → v328 宿主卡顿治理（specs/perf-lag-reduction.md）：流式期间插件在宿主渲染线程的工作量与会话文本量/历史轮数解耦——①turn-stats ingest 字符计数改无分配码点计数+按行缓存（原 Array.from(text).length 整串拆数组，单次 0.35→4.1ms 且跑在宿主 store 通知链内，现 0.02→0.4ms）；②spdUnpack 按 speed_history 引用 WeakMap 缓存（6000 轮单次 ~5ms，占速度卡生成 95%）；③updateLive 快路径未悬停本格不再每拍白建整张 V2 速度卡（只记 view 标失鲜，drawTip 打开瞬间 liveTipRefresh 补建，兜底 1s 保鲜；悬停仍每拍）；④非 live 会话数据帧未变时 500ms 内心跳不重复整条 render（原每 100ms 全量重建 tooltip 串+五个 enhance*）；⑤轮播主开关关闭态 65ms 帧步降为 1s（仅剩遗留 DOM 还原的整文档查询） → v329 修复项目累计 tooltip 点击「查看全部模型」异常收起与同模型大小写重复：①根因=按钮未在 pointerdown/mousedown 阶段阻止默认/冒泡，且 hideTip 1.2s 保活因 mouseInBar=false 被绕过导致 left-bar 误杀 tooltip；在 pointerdown/mousedown 增加对 .zu-pj-more 的委托与阻止默认行为，hideTip/tipLeaveAt/mousemove 硬保活 1.2s 不受 mouseInBar 干扰；②zusage.py 聚合与计费统一对 model_id 大小写归一化（优先保留大写/官方名，合并同模型如 GLM-5.3 与 glm-5.3，费用累加不漏）。 → v330 宿主 3.18.0 loading 行结构适配：①chat-loading 行 label 类由 .zcode-loading-label 换成 .animated-gradient-text、spinner 图标位由 span.grid 换成带 data-chat-loading-icon 属性的 span（.font-mono 耗时格未变），轮播挂载/还原选择器双兼容（chatLoadingLabelOf/chatLoadingPixelGridOf，旧结构优先），label 未命中时不再隐藏宿主耗时格（宿主再改结构时退化为保留原生计时）；②「我方最后写入」基准由模块级单例改挂 label 自身 data-zu-last-text 属性，修多个 loading 行并存（多分栏并发请求）时后处理行的宿主文案快照被词组污染；③「拉取模型」选中套餐源而列表暂不含它（套餐 token 的解密密钥异步到位）时重问一次、仍没有则提示凭据暂不可用，不再落到「只有一个供应商就用它」而改投别的供应商；⚙ 额度披露文案补充钥匙串密钥的读取。 → v331 项目累计 Tooltip 双范围统计（specs/all-projects-usage.md）：zusage 新增 _all_projects_usage 全库聚合（归属单元=会话、parent 链取根环守卫、项目键=(project_id,归一化目录) 承 issue #248、未归属单列桶、totals==Σ projects 对账；桌面快照链顶层 all_projects，serve/桌面 json 带、CLI/MCP/远端子查询不带；_PROJ_CACHE 水位缓存，实测 2.6GB 库 ~210ms/次）；渲染端头部右上「当前项目/全部项目」双 Tab 替代范围胶囊（低对比选中对齐 v282，pointerdown 同步重编+click 幂等吞掉，归属键变化重置），输入格新增「含缓存」副行（cache_read 原值、同「含思考」层级、两模式同规则），全部项目模式新增四列项目明细表（模型明细之前、默认前 5、projTipProjExpanded 独立展开、未归属显本地化文案、名称转义+title 目录、截断 500 提示、空态不渲染表头），缺帧显「全部项目统计暂不可用」不借当前项目冒充。 → v332 工作流支持（specs/workflow-support.md）：zusage 把 sess_dwf-*（宿主动态工作流子代理，query_source='workflow_child'）归入子代理类——sub.list/明细/费用/速率聚合四处 query_source 门扩展、is_sub+sub_kind 字段、任务名从 dwf_actor.name 反查、快照池分桶防挤占主会话 top-6、_sub_item 下发 tps_out/tps_gen 速率分量；渲染端在会话流工作流卡（workflow-card data-workflow-run-id）注入 .zu-wfrun 汇总 chip（token 合计 + Σout÷Σgen 完成态聚合速率 + DOM 实时运行状态，悬停出逐执行者 tooltip，复用 subTip 浮层与委托监听），⚙ 新增「工作流卡汇总」开关；08 分片顺手去除 v176 以来整段重复定义的子代理 chip 块（两份 138 行逐字节相同，行为不变）。 → v333 智能体后台运行的状态同步（specs/agent-background-support.md）：后台智能体（AgentProfile 后台子代理）会话身份与前台子代理同构（sess_subagent_* / query_source='subagent'），DB 统计链天然覆盖零改动；修复实时面缺口——①运行中子代理集合在消费侧并入桥快照 backgroundWorks（kind='subagent' status='running'，事件驱动 state 键、窗口无关）补给，后台智能体把启动行滚出父会话 60 行窗口后槽位估算与「子代理运行中 ×N」计数不再丢失；②宿主状态面板 Agents 分区行（v4-running-subagent-item + data-child-session-id）注入 .zu-substat 速率 chip（槽位估算→「估 X t/s」、tps_avg 回填、无数据显「运行中」，tooltip 复用 subRowTipHTML 与 subTip 委托），render 尾部 + heavy 双对账点，共用 subRate 开关。 → v334 审查修复批（review-fix-merge 四路并行审查）：①zusage latest 候选与 CLI current 排除工作流 actor 会话（run 进行中多个 actor 轮流活跃会把顶层 session/current 顶成 run 视角，此前分桶注释声称已防而 latest/current 实未防）；②renderSubAgentRows 关门收浮层条件收窄到 .zu-subrate——原宽条件在 subRate 关 + wfChip 开时把悬停中的 .zu-wfrun/.zu-substat tooltip 每拍杀掉（闪烁）；③dispose 摘净链与 00 启动自清列表补 .zu-wfrun/.zu-substat（pane 回收后 chip 冻结 + 死实例 tooltip）；④renderWorkflowCards 不满足渲染条件的卡摘旧 chip（run 失败后「运行中」残留）+ tooltip 数据包每拍重写（requests/actor 名不进 sig 的打开瞬间新鲜度）+ 状态行去内层 ttEsc 防双重转义；⑤subRunningList 加快照 sessionId 校验（切会话一拍内不并入上一会话后台清单）；⑥substat「运行中」兜底态独立 run tooltip 口径 + chip 回位守卫 + 用例钉住 3s 新鲜度门与工作流卡防漂移负向夹具；⑦zusage _TASK_CACHE 失效键补 dwf_actor 维度（动态新建 actor 名字有界丢失）；⑧specs 与文档漂移同步（chip 面无状态点、开关持久化形态、CLI stdout 增量字段措辞、补给槽位优先级取舍）。 → v335 第二轮复审修复：①zusage 池分桶回归修复——v334 改 latest 候选时把 normal 桶误改 ranked[:6]（含普通子代理），恢复 normal=主会话独占、子代理/dwf 同入子代理桶（防挤占主会话 top-6 的 v332 语义）；②_TASK_CACHE 失效键改 greatest(time_created,time_updated) 覆盖纯改名；③renderWorkflowCards 的 runIds 收集循环对被宿主剥掉 runId 的卡也摘残留（空 runIds 早退前执行，wfChipStale 定义上移至循环前）；④测试设防：关门收窄行为锁（宽条件即红）、dispose/00 启动表三类 chip 源码契约、_TASK_CACHE astamp 失效用例、正常子代理不占 normal 桶用例；⑤spec §6.1 残留「运行中状态点」措辞清理。 → v337 后台智能体的主格速度关联（specs/agent-background-support.md §3）：后台槽位经 backgroundWorks 补给在跑而主会话自身无实时轮（空闲/上一轮已完成）时，updateLive 合成 runningTool=Agent 态让速度格走既有子代理分支（「子代理运行中 · 估 X t/s」×N；槽位绑定中/思考期降级状态词），后台全部结束（槽位解绑）自动回落会话均——主格不再静态；主会话自己的轮在跑时优先原 stats（v87 合成分支先行）。 → v338 项目累计卡体验批（用户规格四连；v331 迭代）：①分区名并入首列表头（项目明细/模型明细=各自首列 th，独立标题行删除；工具调用·重试与截断注记降级为 .zu-pj-mnote 右对齐 note 行、仅有值时渲染，「按用量排序」占位删除——v331/v332 批已落基线，此处汇总声明）；②高度自下而上——切 Tab/展开明细的高度变化底边固定（projTipPrevBottom 基线 + projTipPositionGrowUp 反推 top，max-height 钳制保证 top≥8；首次弹出无基线回退原锚定，仅项目卡路径）；③表体视口帽——项目卡 .tbody 破共享 60vh 帽，覆写 max-height:calc(100vh-36px)=视口帽扣根纵向可达 chrome（上边框1+上内距10+下边框1），内容不超窗完整展示无内滚、超窗转表体内滚（其它统计卡维持 60vh）；④全部项目模式行四第一列=项目数量格（KPI folder 图标，计数=projects_total 截断前真实数或列表长度；费用可见三格 .zu-turn-kpis--trio 3 列网格、费用关退 --duo 两格）。 → v339 详情卡点击空白/Esc 关闭（issue #297）：document mousedown 捕获外点判定（tipOutsideDown）——target 落在自绘浮层本体/条面/设置面板/各弹框之外即收，主 tip cause="outside" 进 hideTip 硬保活窗白名单（v271/v329 的 1.2s 窗不再吞「点过 Tab 后点空白」；devKeepTip 常驻模式契约不变仍只认 Escape/齿轮/再点同格），额度/速率/重置卡/子代理行内/git chip tooltip 与费用说明/档位说明浮层一并收（柱体 Portal pointer-events:none 无需排除）；document keydown 冒泡全局 Escape 兜底（tipGlobalEsc）——焦点在 body 时既有元素级 Esc 链收不到，此处一次收一个且不 preventDefault/stopPropagation 不吞宿主语义，冒泡挂载保住 tip 内「先收档位说明不关卡」分层。 → v340 心跳不再深拷贝整窗快照（issue #309，长会话卡顿；规格 specs/perf-lag-reduction.md 规则 10–12）：桥 v2 的 getState() 每次都是整窗深拷贝（本机 374 行 ≈1ms，报告者 6868 行 ≈86ms），而 100ms 心跳里 bridgeTick 健康检查与 updateLive→subRunningList 每拍各读一次（无 stats 时「思考中」合成再读一次）、每次 store 通知还有 subscribeStore 与 overlay 回调各读一次，v2 桥下 ≥20 次整窗拷贝/秒。三处修复且与桥代际无关（v2/v3 均有效）：①心跳经 handleSnapshot 读 handle 上的快照记录（通知回调写入，超 SNAP_FRESH_MS=2s 才回源一次并兼作 store 关闭/换代探活，时钟回拨按陈旧）；②turn-stats.js subscribeStore 把本次已读 state 传给 changed(state)，回调不再二读；③通知处理按实测成本自适应合并（上次处理 ≥8ms 时间隔 min(1s, cost×9)，占比 ≤~10%，尾部定时器归订阅持有、退订即清；廉价会话逐字不变）。pane 切会话仍由 handle.sid/sideKey 即时重绑；不改桥模板与 BRIDGE_GEN（冷路径）。 → v341 issue #309 复审补修：子代理槽位通知回调复用 changed(state) 不再二读；通知处理同步分支作废迟到的尾部定时器；全局 setTimeout/clearTimeout 缺席时不抛进宿主通知链（退回同步处理）；订正「窗口恒 60 行」旧注释（reducer 增量不截）。 → v342 ⚙ 面板底栏「反馈问题」左侧新增「联系我」按钮：点击经 openMpShell 复用 .zu-mp-ov 弹窗外壳（收窄 .zu-ct-ov 卡宽）展示维护者微信二维码远程直链（http 直链经实测可用；https 不可达；宿主渲染页 file:// 无混合内容拦截），加载失败隐藏图片换文字兜底；Esc/遮罩/✕ 关闭沿用壳协议，外部点击豁免走既有 .zu-mp-ov 白名单。随批修复既有潜在缺陷：openMpShell 系自有弹层被 modalOpen（v62）误判宿主模态——body 直挂全屏遮罩+内部 role=dialog 完整命中两层判定 ⇒ track 收条连带 closeSettings（用户实报：点「联系我」/关弹框后设置面板被关）；modalOpen 两层扫描与 isOwnOverlay 豁免清单补 .zu-mp-ov/.zu-rot-pk-dlg/.zu-compact-dlg，宿主真模态判定不变。复审补修：.zu-ct-img 补 [hidden] 显式隐藏（作者 display:block 压过 UA [hidden]，同 .zu-update-progress 先例）；mp 壳 Esc 升捕获相+stopPropagation 对齐 rotPkKey 协议（焦点在面板内按 Esc 曾关面板留弹窗）；error 守卫改 isConnected；img 补宽高属性防加载回流；09 面板外点白名单补 .zu-compact-dlg；⚙ 联网边界披露「联系我」图床拉图。 → v343 turn-text 回推诊断计数（issue #321「生成时长缺失，暂不显示速率」每轮常驻且零可观测）：完成态占位行的速率来自数据库富文本回推（token_rate.py --turn --current），此前回推失败全静默——空交付不区分「主进程没回（旧冷文件/通道断）」与「Python spawn 失败、15s 超时、非零退出」及「库没追上」。渲染端新增页面存活期单调计数 rt（sent、ok、empty、miss、stale，空交付原因细分 spawn/timeout/pyerr）随 FATAL.det.rt 落 diag-*.json；miss=请求 20s 无回执（略大于主进程 15s 超时），stale=未匹配在途请求的设计内淘汰回执；主进程空交付带原因标签属 inject-main.cjs 冷文件改动，需完全重启才细分，旧主进程回退落 empty 桶。 → v344 增强提示词按钮（specs/prompt-enhance.md）：模型 chip（chat-model-select-trigger，空配置「管理模型」分支同名）左侧 ✦ 按钮，chip 缺位回退用量圆环左侧；点击读 composer 草稿（__zcodeLexicalInputE2E，Lexical 直写 DOM 不进 EditorState 的唯一官方写通道）经 pluginRequest("prompt-enhance") 主进程按会话模型凭据（v4-model-config 实时选择优先、快照 last 兜底）一次性非流式改写后回填前重读草稿比对防覆盖用户编辑，再以 setText 替换，20 秒内按钮变撤销态恢复原文；增强中忽略再点（主进程 60s 超时 + 渲染端 75s 兜底）；警示态 4s 自愈（空草稿/模型未识别/失败原因/冲突）。实现落 model-puller.cjs enhanceText（三协议非流式 POST、套餐源 planTokenOf 解密、api-key 型自定义供应商、错误摘录脱敏）+ inject-main 白名单三动作（prompt-enhance / prompt-enhance-cancel 取消 / enhance 开关，enhance_enabled 缺省开显式 false 关、推送面 enhanceEnabled）+ ⚙ 面板「回答统计」分区开关行（v405 迁入「提示词增强」分区顶部）。增强中再点按钮=取消在途请求；主进程不认识新动作的旧版本回 unknown action，按钮按失败警示不挂起。 → v345 issue #327 回答末尾统计行逐拍消失/重现加固：scanDeterministicLines 在 owner 令牌取不到的单拍里对已验证归属的行整块 remove 且当拍 continue 不重建，令牌逐拍抖动即呈约 0.5s 一档的亮灭、块高归零下方内容跳动。现对「证据缺席」型空令牌（owner 无归属实例 / sid 实例暂无会话）且行仍属同一 tid（新增 __zuDetTid）宽限：连续 3 拍且跨过 1s 才撤（拍数防回执爆发耗尽、墙钟防后台节流拉长，同一扫描内多 box 命中同一行只计一次，时钟回拨视为到期，恢复一拍清零）；scope 与 sid 不符或侧聊远端（属于别的会话的反证）、归属换成另一个有效令牌（SID/scope 切换）、无 __zuDetOwner/__zuDetTid 的遗留行仍即时撤，fail-closed 对这些情形不松动。带行 box 令牌为空的原因拍数（owner/sid/scope）、宽限放行数 grace、空令牌撤行数 removed、非空令牌换代撤旧数 swap 与本代起算时刻 since 累计进 FATAL.det.nullOwner 随 diag 落盘，供报告者回传定位是哪个写入方在抖动。未证因果：本机复现不了，宽限属加固而非已确认根因的修复。 → v346 手机远控中继（specs/mobile-relay.md、specs/mobile-userscript-build.md）：asar 双段注入（stash 捕获宿主 relayProtocol 合法 send 入口，seq/ack/分片全归宿主协议栈；uplink 钩子包裹 onRawTransportPayload，带 zuUp 标记的手机上行帧在 acceptPayload 严格 seq 校验前被消费）；按宿主报告的 mobileTaskView 精确 target 推送完整快照；触发模型与桌面同源（DB 写入 fs.watch 300ms 去抖事件驱动 + 30s 兜底心跳 + config.activity_min_ms 同一限频），手机上行配置达成消费门控（clientReady）后才查库推送、按 zusage3.show 裁剪 chips；油猴接收端改为编译产物（src/mobile 分片 + 桌面 06/07 锚点提取构建，一次产出正式/调试双版本，锚点缺失构建报错） → v347 状态轮播附加工作时长与悬停提示（specs/status-rotator-work-duration.md；性能预算 specs/perf-lag-reduction.md 规则 17）：①appendWorkDuration 开关（默认 true、显式 false 保留，存 zusage3.rotator2）开启且 labelSource=phrases 时在 loading 行 label 后追加宿主同款「工作中 X 分 X 秒」兄弟 span（.zu-rotator-elapsed，格式逐句对齐宿主 formatConversationWorkDuration：max(1,round(ms/1000)) 拆天/时/分/秒非零入列至多两段、中文值与单位间空格；起点锚 turnHeader.startedAt 与宿主折叠头计时逐秒一致，宿主文案节点在虚拟滚动内无生产 API 故自算）；②悬停纯 CSS tooltip（data-tip + zu-rot-livetip 伪元素，内容同款文案）独立于开关①恒随轮播，零监听零布局读取，气泡静态 pointer-events:none 防偷 hover 抖动；③写入纪律（规则 17）：span 判位 nextElementSibling O(1) 零新增文档级查询、textContent/data-tip/classList 带比较前置判断按整型秒门控（同秒内 tick 零 DOM 写、每行至多 1 写/秒，不在打字机 15Hz 写流上叠加），文案缓存挂 rotatorRuntime 随热重载换代，restore 名单并入既有 querySelectorAll 选择器串；④⚙ 面板「追加工作时长」checkbox（.zu-rot-append-duration，启用行之后）走既有 setCb/change 尾缀统一保存链，底部预览卡不联动；⑤两轮用户实报修复——文字隐形根因=宿主 gradient label 的 -webkit-text-fill-color:transparent 是继承属性压过规则 color 使气泡文字全透明（CDP computed 实证，pointer-events 实测 auto 排除禁点），气泡显式重置 -webkit-text-fill-color:var(--color-tooltip-foreground) 堵继承；红色泛光根因=宿主 label 自带 filter:drop-shadow(rgba(255,0,85,.45) 辉光)（255,0,85=宿主渐变首色，shimmer 固有）不继承但作用整棵子树，气泡作为 label 伪元素子盒被整体泛光——data-tip/类改挂行容器 [data-testid="chat-loading"] 脱离作用域，label 旧代际属性每拍清退防热重载双气泡，还原名单行级摘除；样式对齐宿主原生 TooltipContent 视格（asar 实证 rounded-lg border-border bg-tooltip px-3 py-1.5 text-ui-sm，原生即无阴影——用户点名去阴影）：去 box-shadow、--color-tooltip/--color-tooltip-foreground 反色变量、var(--color-border) 边框、圆角 8px、padding 6px 12px。 → v348 速度与统计浮层适配大字号（specs/speed-tooltip-adaptive-layout.md、specs/stat-tooltip-large-text.md；开发早于 v347、晚于其合入，代际号按合入时间线顺延取 v348）：①速度卡 spdFitTip（02 分片）——固定 760×300 改 CSS 变量驱动（--zu-sv-width/--zu-sv-height/--zu-sv-left-width 注入 tip，未设置时 fallback 精确回落旧值），字号异常增大先按 14px 基准整体 zoom（下限 0.8），只按筛选栏/左卡量尺寸不读图表横滚内容，空间不足再按内容扩高（>300 加 12px 呼吸间距）并经 tip 纵滚到达，视口变化经既有定位周期 reset 重算、字号变化留待下次重建经 previous（__zuSpeedSize，含 font）失效重算，同视口同字号内 previous 防悬停中逐拍重建的尺寸抖动；②统计/模型名 fitModelNames（02 分片）——.zu-model-fit 按实际宽度缩字号至不低于 10px、仍放不下保留省略+title 全名，接入速度卡/统计卡模型表/项目卡/fxTip/子代理浮层（子代理浮层 td 补 max-width 帽让 fit 在表级溢出档生效）；③统计卡「输入」标签 .zu-kpi-label nowrap + .zu-stat-k flex-wrap（07 分片），命中率徽标允许换行不重叠；④多柱（n≥10）柱组 .zu-sv-bars--spread 均匀铺满、柱宽不拉粗（部分恢复 v273⑤ 废止的 space-between，仅多柱档）；⑤图表横滚位置 __zuChartScroll 关闭时捕获/重开同键回填（修隐藏态 scrollLeft 恒 0），root overflow:visible + tip overflow-y:auto、wheel 到边放行默认滚动，键盘 Tab 进滚动明细区（role=region）+Shift+Tab 归还；QA 门 ZU_GEOMETRY_ONLY（tests/speed-tooltip-host）覆盖 14/17/20px 字号与重叠断言。 → v349 宿主定时器慢拍缓释（issue #342，性能预算 specs/perf-lag-reduction.md 规则 18）：报告者（Windows/内置浏览器面板活动期）只读定时器归因记录到 bridgeTick 51–93ms、heavy 55–75ms、coordinator 54–63ms、flush 55–92ms 单拍——规则 10–12 后正常拍已 <5ms，慢拍=正常工作被宿主主线程争用拉长 + 长窗口会话 2s 回源一次的整窗深拷贝（≈86ms/次）。两处自适应缓释，只在实测单拍超预算时介入、廉价环境逐字不变：①handleSnapshot 回源实测 ≥8ms（规则 12 同阈值，perfMs=performance.now 优先缺位回退 Date.now）时本 handle 新鲜窗逐档退避 2s→4s→8s（h.freshMul），<8ms 立即回 1 档，影响面仅静默期思考合成 phase/后台清单与探活的陈旧上限 ≤8s（「已观察 Xs」走字按 bornAt 推进不受影响）；②heavy/coordinator 600ms 对账单拍 ≥16ms（含界）时跳拍（lvl∈{0..3} 每实跑升档后封顶、跳拍窗 600×lvl 右开；lvl=1 稳态不跳拍只吸收「前拍拉长后拍准点」尖峰，稳态有效降频自 1.2s 起、封顶 1.8s），<16ms 立即回 600ms（heavyLvl/heavyRunAt 实例闭包、coordLvl/coordRunAt 协调器闭包，setInterval 拓扑与 dispose 不变），降频期最坏影响 chip 兜回/pane 自藏延迟 ≤1.8s。诊断随 diag-*.json 新增 snapSrcMs/heavyCost/coordCost 三个数值字段供报告者归因。有意不做：bridgeTick 100ms 不降频（规则 1 跟手契约）、flush 已有 ≤10% 占空比上界、visibilityState 门控无增益（隐藏窗 Chromium 本就降到 ≈1Hz，报告者场景宿主窗口可见）。 → v350 增强历史「查看全部」浮层表格版视觉修复（specs/prompt-enhance.md 契约更新）：①高度自适应——面板 height:auto + max-height min(85dvh,760px)（内联与 CSS 双写），去掉固定 height:min(640px,80vh) 与表区 flex:1 1 auto 撑满，数据少时内容自然撑开、多时表区独立滚动，单页/空态不渲染分页页脚；②Header 左右分组——左=图标+标题+总数徽标，右=清空记录（图标文字横排、hover 危险色）+关闭按钮（32×32 命中、EH_ICON.close，Escape 同效）；③筛选行——搜索框带图标弹性填充（flex:1 1 240px、placeholder 完整），四个筛选器统一 34px 高/圆角/边框（来源 112/供应商 150/模型 140/时间 118px）；④表格对齐——表头与行共用 <colgroup> 列宽（chev 32px/来源 56px/操作 64px 固定 + 百分比弹性列，table-layout:fixed），去掉按 td 类的宽度声明；⑤供应商友好名——EH_PLAN_LABELS 内置 6 个套餐 id→显示名映射（与 model-puller PLAN_SOURCES 同源），表格/详情/筛选下拉显示友好名，title 悬浮完整原始 id，非套餐 id 原样不虚构；⑥展开详情——三栏 minmax(0,.85fr)/minmax(0,1.5fr)/minmax(0,1.5fr)（≈22/39/39），增强正文棕色背景改中性卡色+边框，正文 max-height 240px 内滚、详情块不再二次限高，元信息标签 11px/值 12px 行距 7px、长模型名 overflow-wrap:anywhere；⑦响应式——面板 container-type:inline-size，按面板实际宽度渲染时列裁剪（<900px 合并供应商/模型列、<640px 再隐摘要列，colspan 同步 10/9/7），容器查询 <900px 详情转两栏+元信息横排、<640px 详情纵向，resize 期间 150ms debounce 重排版（监听随关闭移除）；⑧行为修复——ehFullCache 补显式 var 声明（原隐式全局）、enhance-history-add 同步失效全量缓存、复制按钮统一按记录 id 定位（详情行经 detail-row 前一行）+check 反馈，删除死代码（重复 delete/copy 分支、无 data-expand 按钮），摘要列 title 悬浮全文（去 JS 60 字截断，CSS ellipsis 承担）。同批追加：⑫筛选下拉自绘箭头（appearance:none + data-URI 背景统一，右距 10px 与文字左距对称，原生箭头贴边且各端不一致）；⑬面板 min-height 60vh（用户口径：数据少时面板不显矮，上限仍 min(85dvh,760px)）；⑭关闭按钮 margin-right:-8px 收紧贴右上（icon 距面板右缘 12px）；⑮排序箭头 svg 显式 display:inline-block（宿主全局 svg 块化样式把 th 裸 svg 挤到第二行，按钮内图标被 inline-flex 吸收无此症）；⑯展开详情来源/Token/时间/耗时四对合并为三栏下方一行元信息（分隔线横排，左栏只留供应商/模型，minmax(0,.85fr) 栏宽放不下四对才上移全宽）；⑰确认类交互统一 zuConfirm 自绘弹框（复用压缩确认 .zu-compact-dlg 全套外壳样式，替换 overlay 全部 6 处 window.confirm：增强历史删除/清空 ×4 + 设置页移除 Key/重载丢弃修改 ×2；Esc/遮罩/Enter 协议同压缩弹框，规则沉淀 overlay-ui.md §4）。⑱增强历史双入口设置按钮（用户 2026-11-15 点名）：悬停面板 footer 与全量面板 header 右上新增「设置」（EH_ICON.gear 齿轮 + .zu-eh-cfg 同清空按钮外形中性 hover），点击经 openEnhanceSettings 复用齿轮官方完整开启路径（gear.click）+ activateSettingsSec("enhance-provider")，与增强按钮右键同款。⑳增强 Provider 分区 footer（状态+重新载入/保存按钮）改 sticky 吸底（用户 2026-11-15：矮屏用户不知道要滚到底部才能保存）——position:sticky bottom:-20px（负值补偿 .zu-settings-body 底 padding 20px 使视觉贴面板底缘）+ 水平负 margin=body padding clamp 值盖满面板宽 + 实色背景 var(--color-card) 防透出 + 上阴影分层；滚到底时回到自然位置，其他分区不受影响（.zu-ep-footer 类名仅该分区使用）。㉑修复重开面板误报「配置未保存」（用户实报）：保存成功回调只更新了 epSavedRevision 未刷新 epSavedFormJson 基准，重开面板 epSyncDirtyStatus 用旧基准比对恒脏——保存成功（含移除 Key）即以当前表单 JSON 为新已保存基准；保存失败/其他窗口 conflict 保留旧基准（脏标记语义不变）。⑲删除「撤销增强，恢复原文」状态（用户拍板去掉该展示）：应用成功（写入确认）后按钮直接回 idle，不再有 20s 撤销窗/撤销点击/自愈守卫（ENHANCE_UNDO_MS、ENH_SVG_UNDO、enhanceEnhanced/State、undo 点击分支与 heavy 对账块全拆），聊天历史采集时机不变（应用成功即记录）；回填前的会话与草稿比对守卫保留。独立 review 三修（2026-11-15）：⑨修复排序列点击不可达（th 非 button，data-sort 判断提到 button 判空前——首版表格即坏未报过）；⑩删除改缓存就地滤除+res.ok 门控+小浮层缓存失效（原 cache 置 null 后 build 清空整表，直到重开才恢复），失败删除不清表；⑪cssText 复制补 bottom:auto（小浮层动态 bottom 残留会把 fixed 面板高度压死，悬停→查看全部主路径必现）+disposeOverlay 摘除面板 keydown/resize 监听+两 handler 热更 stale 自卫+搜索 debounce 改模块级随关闭清理+首开「正在读取历史…」占位防闪白+sticky 表头（长列表滚动表头常驻，box-shadow 补 collapse 边框）。 → v351 状态轮播词库同步上游 01Virex/dsh-status-rotator（PR #179/#181/#184/#186/#188，仅 04-rotator-builtin-packs.js 数据）：community +3（「用户特么的…」thinking、「正在驾驶EVA~~…」「听见你说~…」running；#184 的 4 条已在存量）、internet-memes +4 相（「token来！！token来！！token来！！…」thinking/running/long 三相 + 「正在创作隐晦物品…」running）；star-ask 与上游一致未动；star-route 不随上游（用户拍板取本项目星标者）：GitHub 152 人 + GitCode 镜像 2 人 = 154 人，zh/en 镜像 308 条，替换过期旧快照 134 人，包头注明名单来源（两端 stargazers API）与刷新方式。范围外漂移保留：western-ai GPT-7 文案、coding/slacking/daily 的 weight 对象在本地转纯字符串（本项目不支持权重对象）。无增删包，ZU_ROTATOR_PACK_META 与 enabledPacks 种子不动。 → v352 状态栏项目排序、优先级与自动折叠（specs/statusbar-layout.md）：①数据模型 zusage3.barOrder（数组白名单归一：非法剔除/去重/缺项按 ZU_BAR_KEYS 补尾）+ zusage3.barPriority（high|normal|low 枚举，非法回缺省；缺省按设计稿 速度/本轮=高、会话/今日/项目=普通、工具/子代理=低）；排序决定显示序、优先级决定折叠序，两字段独立、定向写（persistBarOrder/persistBarPriority 不搭全量 persist，防跨窗口互覆），storage 监听对两键归一化回读同步。②条面排序：html() 每格带 data-zu-key（remote/not_local=system 恒置顶），经 zuBarSortItems 按用户序重排，tips 与 .it 下标对应不变。③自动折叠（仅 default 档）：真实布局测量 scrollWidth>clientWidth+1；折叠序=zuBarFoldOrder 纯函数（低先收、同级右先收；system 与 speed 不折叠——speed 是设计稿「固定（始终显示）」语义，有有效数据才渲染，不伪造 0）；宽/字号(含 font-family)/优先级签名+foldDirty 门控重算，每帧另测一次溢出探测流式内容变宽；恢复带 24px 迟滞带防阈值震荡；折叠集变化关菜单并收锚定 tip，折叠格 data-zu-folded display:none，sep 同步隐藏，全折仍超宽 .zu-clip 渐隐兜底；「···」入口带折叠计数，data-zu-visible 门控显隐。④「···」菜单（body 级 .zu-more-panel，实例级闭包）：图标+格名(ZU_BAR_TITLES)+实时值（原地 textContent 同步，不整卡重建不抢焦点），点击=从活格现取 __tip 锚定 ⋯ 按钮弹原有 tooltip、sub 项开子代理浮层（pinned 可再点关闭）；键盘=打开焦点入首项、↑↓/Home/End 循环、Escape（按钮/菜单两处）关闭归还焦点；外点 pointerdown 捕获关闭；hideBar/dispose 摘除，boot 旧代清理串补 .zu-more-panel，no-drag 联合规则挂载。⑤设置页排序卡（.zu-layout-card 嵌套卡，barOrderSettingsHtml 单根输出整卡替换）：拖拽手柄 SVG+格图标(与条面同 path)+两行名称说明+显示开关(speed 行为「固定（始终显示）」徽标替代)+三段优先级 radio(高|普通|低，:has 选中柔和主题底+内描边，speed 锁高禁用)+↑↓ 键盘排序（disabled 边界焦点回退对向按钮，aria-live 播报）+重置；HTML5 DND 仅手柄行可拖、交互控件排除，dragover 高亮 prevRow 记忆；syncPanel 双回填（radio 态+行序漂移整卡重建）。⑥v66 分级收缩机制整体退役（shrink/fadeOn 死变量与三处恒空三目删除），窄宽行为由折叠接管；既有 8 个切片测试的沙箱补 zuBarSortItems/ZU_BAR_KEYS 桩，data-k 契约断言转运行时求值 barOrderSettingsHtml。 → v354 draft 会话增强放行（specs/prompt-enhance.md；让位说明：运行目录 2026-11-16 00:19 已被并行会话先行占用 v356=排序卡布局重做（PR #349 线在途），本代跳号避免同号两义）：宿主新会话未发首条消息时 data-session-id="draft"（SessionPane `sessionId ?? "draft"`），归属链自 v90 起 draft 一律拒绝致增强按钮必报「未识别当前会话」；现 readPaneScope/readFiberPaneScope 加第 4 参 allowDraft（默认关，:112 fiber 兜底透传），仅增强链 enhanceCurrentScope 显式传 true 放行——发起身份键="draft"+workspace scope（scope 属性与 sessionId 无关），回填闸 draft→draft 一致放行、在途晋升（draft→真实 sid）走既有「会话已切换」丢弃；quota 上报/状态条/远端路由/getScope 等其余各处调用不传参行为不变，draft scope 绝不进上报链。主进程 prompt-enhance 链不消费 sid/scope，零改动。 → v355 增强历史悬停面板视口钳位（用户实报截图：多条卡片时面板顶缘越出窗口顶部，「最近增强记录」标题行被裁剪）：showEnhanceTip 原 bottom 锚定只保证底边间距、垂直零钳制，内容高超过按钮上方可用空间即顶部溢出。新增 placeEnhanceTip（ehRender 尾部接线，加载完成/清空/删除等高度变化后重钳）：按实测高三档放置——上方够→bottom 锚定（原行为）；上方不够而下方够（≥min(h,320)）→翻到按钮下方（zu-eh-flip：箭头 order:-1 移顶+border 翻向，v315 cap 翻转先例）；两侧都不够→上方贴边+钳 inline maxHeight 让 .zu-eh-scroll 内滚（flex:1 min-height:0 已就绪）。offsetHeight 桩环境缺席→0 恒走原分支，切片测试与既有行为不变。 → v356 系统状态一等显示格（issue #338，specs/statusbar-system-status.md）：①数据链——主进程新增 sysmon-client.cjs 热模块（CPU os.cpus() tick 差分、内存三平台口径 Linux /proc/meminfo+macOS vm_stat/sysctl+Windows os.totalmem/freemem、磁盘 fs.statfs+卷枚举 Linux /proc/self/mounts 白名单+macOS df -klP+Windows 盘符探测带超时、项目卷 st_dev 精确归卷），订阅制轮询（渲染端 pluginRequest sysmon-sub {want,cfg,projectPath}，want>0 才采样、末订阅停表），帧经 pushOnce 同款信任门推 window.__zusageSysmon；只推订阅窗口。②渲染端——ZU_BAR_KEYS 加 sysmon（第 8 格，缺省序补尾、show 默认关、优先级默认低），配置 zusage3.sysmonCfg 独立可校验模型（metrics/format/interval/disk 目标/阈值 clamp），纯函数 sysmonFaceHtml（full/compact/minimal 三面+阈值含等号判定+连续 2 拍预警确认/危险立即生效/回落 1 拍还原防抖）与 sysmonTipHtml（440px 结构化卡：CPU 整机使用率+Load、内存已用/总量+Wired/Swap、磁盘多卷表格项目卷高亮、动态阈值图例、过期注记；样式随内容内联 <style> zu-sys-* 前缀），条面格仅本地 scope 渲染（!d.remote && !d.not_local）。③自适应——format:"auto" 随窄宽档位映射（zu-tight→紧凑、zu-narrow→极简，档位切换钩子驱动 sysmonApplyFace 原地重绘，无新探针；显式档不自动改写，空间不足走既有折叠链）；折叠与「···」菜单由 ZU_BAR_TITLES 数据驱动自动纳入，菜单点击锚定 ⋯ 弹原格 tooltip。④精简模式——工具行 .zu-sysm chip（git chip 同款模板：防双挂复用/签名幂等/双 reapply/restore），收敛位 [锚][速率][git][sysmon]（git 兜回容忍 sysmon 收尾防拉锯），sysTip body 级浮层（gitTip 同款单例：签名幂等+保滚动+浅色档+Esc/离开/代际清理三链收起），点击=立即刷新（pluginRequest sysmon-refresh）+弹完整卡。⑤⚙ 设置——排序卡自动出现系统状态行（descs/icons 表同步），新增「系统状态」配置卡（显示内容/格式四选/双间隔/磁盘目标/预警开关+六阈值数字输入，双回填+panel 级 change 委托+真实数据预览行），zusage3.sysmonCfg 定向写+storage 跨窗同步（06 监听器新分支），boot 清理串补 .zu-sysm/.zusage-sysmon-tip；旧冷主进程无帧时格显 loading 态（—），无轮询无报错。 → v357 v1.5.19..HEAD 合并 PR 的 Windows 兼容性复审修复批（6 路 subagent 并行 review 收口；原拟 v354 与并行会话同号，rebase 让位顺延）：①折叠↔窄宽探针解耦（specs/statusbar-layout.md）——脱离布局探针克隆剥 data-zu-folded 后量未折叠自然宽，原样克隆让折叠格在探针里 display:none 把 fullWidth 量缩、shrink 档误判「完整宽装得下」随即反复展/折叠约 2Hz 震荡闪现（v352 探针写于折叠机制之前，两线串联时未教它剥折叠态）；②居右对齐 endlead 修正——dataset 驼峰键误写（zuEnd*Lead 大写 L 生成 data-zu-end-lead），与 CSS/清理的 data-zu-endlead 永不匹配，居右+首格折叠时剩余可见格被 space-between 摊满整条不右聚拢，统一为小写连字符拼法；③heavy/coordinator 跳拍门补时钟回拨守卫（负差值视为到期，防 NTP 步进/手动改时后 600×lvl 门恒真、对账冻结到墙钟追回；与 08 快照 age 门、v345 宽限的回拨口径一致）；④子代理浮层 positionSubPop 的 fitModelNames 补 __zuModelFitWidth 宽度门控（浮层打开期间逐帧强制布局读写，Windows 低配/高 DPI 帧预算紧；与 positionTip 同款，buildSubPop 重建归零重跑）；⑤增强回填读回校验换行归一（模型回包含 CRLF、宿主 E2E 桥读回规范化 LF 时逐字比对恒不等→每次误报「写回输入框失败或草稿已变化」且撤销窗不开）；⑥增强历史全量面板搜索 IME 修复（specs/prompt-enhance.md）——200ms debounce 整面板 innerHTML 重建会销毁聚焦搜索框：中文输入停顿即强制取消拼音组合、焦点打回 body、后续按键落进宿主草稿框；现组合期间（isComposing/委托 compositionstart 撤销待触发 debounce）挂起重建、compositionend 后同款 debounce 刷新、关面板复位 hold，重建后恢复焦点与光标位置；⑦Windows 增强供应商/历史落盘平台限制如实化（specs/prompt-enhance.md）——enhanceProviderView 增 platformLimited 字段，EP 分区不可用文案按平台区分（不再误导 Windows 用户「检查权限或重启 ZCode」），enhance-provider-save 主进程分支补 win32 对称早退门（models 分支已有；省一次必败 python 子进程），models/save 错误映射补 unsupported platform，「在本机保存增强历史」说明注明 Windows 仅本次运行内存；⑧速度卡 .zu-turn-models 补 ::-webkit-scrollbar 8px 窄条回退（scrollbar-width 需 Chromium 121+，旧宿主 Windows 经典滚动条约 17px 挤占表格；新 Chromium 忽略 webkit 伪元素双写无冲突）；同批契约顺手项：model-puller 1.2s 重试退避定时器补 unref（超时兜底定时器契约）；tests/test_config_transactions.py 增强供应商事务类按平台拆分跳过（update_enhance_provider 在 Windows 有意 fail-closed 恒 raise，原 4 例在 Windows 必红、CLI 用例拆出保留退出码传播覆盖）；scripts/install_workbuddy_plugin.py CLI 入口 stdout/stderr errors=replace（非 UTF-8 控制台打印登记文件生僻字符不再 UnicodeEncodeError）。矮窗钳高项已由并行 v355（placeEnhanceTip 三档放置）以更完善实现收口，本批不再重复。v353 空号由在途 PR #349（.zu-layout 排序卡重做）预留，按合入顺序后合者改号。 → v359 排序卡布局系统重做（原占 v353，后合两轮让位顺延：v353 空号留给主线批次、v358 被 PR #353 主进程段占用；真实宿主 CDP computed 实证根因=通用 .zu-settings label(0,1,1 后置)/label>span(0,1,2) 以同分或更高特异性压制排序卡单类规则：.zu-layout-ico 被 flex:1 拉成 129-167px 造成图标-名称大空白、prio label 被 padding:12px 14px 撑成 48px 高大格、body gap/align 被污染）：①全部 .zu-layout-* 规则加 .zu-settings 前缀升特异性（沿用 v144 radio/EP 分区/轮播 05:849 先例），对抗属性逐条显式声明不靠继承巧合，无 !important；②行布局改 Grid 五列（手柄 10px|信息组 minmax(0,1fr)|显示开关或固定徽标|优先级|排序钮），全部子项显式 grid 坐标免疫通用 checkbox order:2 重排，min-height:52 只托底不封顶；③名称区 label for/id（zu-show-<slot>-<key>）与开关显式关联（点名称即切换语义保留，speed 行无开关改 div），开关移出 label 独立成列纵向对齐；④「固定（始终显示）」徽标精简为「固定」胶囊（完整语义移 title），图标补显式 11px 尺寸（宿主 svg 块化防护）；⑤三段优先级选中态改 10% 主题 tint 无描边（废止 16%+inset 亮框）、分段 flex 等宽+min-height:24 防大字号垂直裁切（20px 实测裁切修复）、选中交界隐分隔线；⑥↑↓ 换 SVG 带杆箭头（规避 U+2191/93 Windows 字形偏差）26px、disabled .35；⑦容器查询降级：卡片 container-name:zu-layout，≤440px 两行排布（prio 左下/↑↓ 右下），容器宽度不随 nav rail 折叠误判；⑧turn 行说明文案过期修正（首字延迟已随 v211 移除）；⑨重置按钮 title 注明还原范围。配套：09 applyLayoutOrder 置 foldDirty（折叠候选序与排序变更联动，消同窗/跨窗不对称）；测试结构锁+级联锁更新。独立 review 修复批（合入前复审）：级联锁断言重写（原 lookbehind 正则 `\\.` 双重转义恒真、对本 PR 要防的前缀剥除变异全绿——改为穷举规则头回溯选择器段（逗号分段）查 .zu-settings 前缀 + 正反自证桩）；结构锁补 Grid 五列模板与子项坐标 token（此前列数/坐标变异零覆盖）；.zu-layout-card 补 .zu-settings 前缀（唯一裸规则，使「全部前缀化」声明为真）；speed 固定徽标 title 与 00/12 注释及 spec 的「不参与折叠」口径统一改「最后候选折叠」（zuBarFoldOrder rank -1 实为降序末位、极端挤压下照折，与实现及测试注释一致）。 → v360 turn-text 回推「零入队」可观测 + 桥补装 pending 重启标记（issue #321 后续诊断；代际让位：v358 被 PR #353 sysmon 主进程段注释占用、v359 已被 PR #349 排序卡布局重做占用且合入时间线在前，顺延 v360）：报告者 v1.5.19 实证 det.rt 全 0（sent=0）而占位行每轮常驻——v343 的桶全在「入队之后」，收集/flush 门控的静默拒绝不留痕。①richTextDiag 增 noKey/noSid/notCur/noInst 四桶（02 分片 zuRequestTurnText/zuFlushRichTextWants 门控处计数，按轮键 pid|tid 借 richTextBlocked 只计一次防逐拍翻倍，入队即解封、zuResetRichText 换代清空），noKey=富文本身份拒绝（静态桥补装 pending——Windows asar 被运行中客户端占用转待替换链——期间 scope 属性缺席、无桥回退再被远端证据 fail-closed 拒（#40 契约）时的典型落点）；det.rt（03 分片）同步落盘。②bridgeInfo 增 scopeAttrs（12 分片）：沿 wantedEl 上溯会话根查 data-zusage-scope-version=1（与 readPaneScope 同一门），0=静态桥缺席——与 noKey 对读即知「占位常驻且零入队」是否桥 pending 所致。③安装链（plugins/zcode-token-usage-statusbar/overlay_install.py）：ensure_renderer_bridge 的 replace-failed→pending 路径 publish 落定后按主安装同语义 record_restart({state:"pending-install",installation:{asar,entryHash=sha256(entry_bytes_of(stage))}}) 写 .plugin-restart-required——v172 取消会话文字提醒后红点是 pending 唯一用户可见信号，缺它则「桥 pending→scope 属性缺席→富文本 fail-closed」整条链零可诊断（报告者「升级后重启仍未见红点」即此缺口）；swap 时经 publish_install 记 publishedAt、下次启动 loader ack 销账，生命周期与主安装一致（tests/test_bridge_pending.py 全链锁定）。 → v361 重置卡刷新提速+事件触发（借宿主 Coding Plan 提醒链模式）：①主进程 quota-client——RESET_TTL_MS 5min→2min（status 只读查询），bigmodel 个人链列表增强子链独立 RESET_LIST_TTL_MS=10min（尝试即计时，force 仍必打，团队分支 list 即主链不受限），新增 pokeReset()（仅 ok 态、fetchedAt 旧于 RESET_POKE_GAP_MS=30s 的族置 nextAt=0 借 tickReset 守卫拉新，失败退避/auth 冻结/idle 族不唤醒——事件不越过退避与冻结，返回唤醒族数，门控关=0）。②主桥——pluginRequest 新 action quota-poke（冷文件，respond {ok,poked}；门控全在 pokeReset 内，不设 quotaEnabled 条件）。③渲染端——document visibilitychange 变 visible 且 state.resetBadge 时发 quota-poke（11 分片末尾 listenGlobal 随实例 dispose 摘除）；悬停重置卡徽标 showRstTip 入口同发（查看即拉新，对应宿主「订阅者挂载即投影」）；tooltip 图例文案同步新节奏。chip 点击 quota-refresh 强制语义不变；旧渲染端不发 poke、旧主进程回 unknown 均无害。 → v362 系统状态设置页与 Tooltip 深度优化（specs/statusbar-system-status.md UI 批；原拟 v357 与 PR #352 Windows 兼容批同号顺延 v359 后，PR #349 排序卡重做线又占 v359、v360/v361 相继被 turn-text 与重置卡批次占用，再顺延 v362）：①设置卡 Grid 重构——监控指标/显示方式/采样频率/磁盘监控范围分组小节标题（.zu-syscfg-cap），阈值改三列表（.zu-syscfg-ths：指标|预警|危险，%固定后缀 .zu-syscfg-unit），数字输入框显式边框/背景/28px 高（v356 基线 computed 实证 border:0px+透明背景），checkbox 显式 order:0 抵消 .zu-settings input[type=checkbox]{order:2}（v356 基线实证开关被排到文字后面），显示格式 option 短文案（详细说明移帮助行）；真实预览 sysmonPreviewHtml 共享函数（06 buildPanel 与 07 sysmonApplyFace 同一产出）：跟随显示格式（auto 以 full 演示）、全关显空状态、无帧加「采集中」尾注；阈值关系校验（00 分片 sysThresholdIssues：CPU/内存 warn<crit、磁盘 warn>crit）——非法候选不写入不悄悄交换，回填原生效值+行内红字（.zu-syscfg-therr）+输入框红边（.zu-syscfg-bad），合法写入回填 clamp 后实际生效值（HTML min/max 不拦键入）。②Tooltip 紧凑重构——三区改「标签列|主数值|右侧辅助」Grid（.zu-sys-grid），CPU 主数值直读百分比（去「整机使用率」前缀）、Load 恒两位小数，磁盘区去重复挂载点行（主卷角色并入区头右侧「当前：系统卷」），APFS 共享容器卷不重复容量（后端 sysmon-client 仅 / 与 /System/Volumes/Data 同 diskN 前缀时标 container 字段；前端同容器首行带徽记、后续行显「共享容器空间」，两行相同数值曾误导「磁盘翻倍」），当前监控卷高亮改轻背景+左 2px 强调线（.zu-sys-vrowon 替代 .zu-sys-cur 大灰底），阈值图例精简为三色点一行+ⓘ 按钮（data-zu-sys-th 点击切换内联展开区 data-zu-sys-thexp，明细动态读 cfg 且关系非法标红；只挂 click 不进 pointerdown——toggle 非同值幂等会翻回去；tip.__zuSysExp 跨重建保留、hideTip 清零），刷新说明换时钟图标（纯说明非按钮），warnColors 关时点转中性灰+注明「颜色提示已关闭」，Swap 有效 0 值显示（number 判定替代 >0）。③接线——drawTip 重建后恢复 sysmon 展开态、全量 tip click/mousedown 委托加 [data-zu-sys-th] 分支、01 sysTip 同款三链、09 syncPanel 同步阈值提示；chip blur 加 relatedTarget 守卫（焦点入浮层不收卡，ⓘ click 可达）。 → v363 增强历史默认开启落盘（用户 2026-11-16 拍板；specs/prompt-enhance.md 持久化契约同步）：「在本机保存增强历史」缺省视为开启——配置无 saveHistory 键即读盘+落盘 enhance-history.json，仅显式保存过 false 才回退仅内存保留（关闭态重启即清空契约不变）。四处缺省判定同批翻转：enhanceProviderView 归一化由「=== true」改「!== false」、loadEnhanceHistoryDisk 读盘门由「!== true」改「=== false」、persistEnhanceHistory 落盘门由「!saveHistory」改「=== false」、enhance-history-list 回执 saveHistory 字段由「=== true」改「!== false」，渲染端 EP 分区复选框初始化同步（09 分片）；「自动降级模型」开关本就缺省开启（!== false）不变。Windows 平台门恒拒落盘的既有限制不变。review 修复批：读回同走 30 天/100 条裁剪并在裁剪发生时回写磁盘；本分片勾选说明补「默认开启」与「关闭后已落盘文件保留、重新开启后可在历史面板清空」披露；新增 inject-enhance-history 回归测试 6 例。版本号顺延说明：v360/v361/v362 已被并行批次占用，直接取下一空号。 → v364 系统状态 Tooltip 三处修订（用户实测反馈；specs/statusbar-system-status.md 同步）：①去 .zu-sys-tip 内层 padding（原 11px 14px 12px）——宿主通用 .tip 容器自带 10px 13px，双叠加曾致内容离框过远；②当前监控卷高亮去左 2px 强调线（.zu-sys-vrowon 仅保留品牌色 8% 轻背景，用户主题下 inset 线显白被当瑕疵）；③Load 1m/5m/15m 与 Wired / Swap 数值加悬停解释：.zu-sys-hint 点状下划线 + 纯 CSS :hover 向下弹 .zu-sys-hintpop 小气泡（300px 宽、双语 L() 文案）——零事件链，不碰全量 tip click/mousedown 委托与 pointerdown 断言；宿主 .tip 容器 overflow:auto，absolute 气泡向下弹留在内容区内不触发滚动区域；帧重建后 :hover 实时重算气泡不丢。 → v365 系统状态磁盘表三处间距修订（用户实测反馈，接 v364）：①表行 .zu-sys-vr padding 右 6px 归 0（改 3px 0 3px 6px）——数值列右缘贴内容区右缘，与「14 核」「64%」「当前：系统卷」等右侧辅助列对齐；左 6px 保留供卷名缩进与高亮背景不贴左。②表头 .zu-sys-vh 加 margin-bottom:4px——高亮数据行背景曾紧贴表头分割线（无间距），表头与数据行拉开 4px。③.zu-sys-vols 去 scrollbar-gutter:stable——常显滚动条系统（macOS「总是显示」）该属性恒留 15px 槽，是行右侧空隙大头；去掉后 >6 卷滚动时滚动条占位列宽微跳（罕见场景可接受），≤6 卷（绝大多数）完全贴右。 → v366 磁盘表行 padding 左右对称（用户实测反馈，修正 v365①）：.zu-sys-vr 恢复 padding:3px 6px——v365 把右侧归 0 后高亮背景左 6px 右 0px 不对称；用户要求左右一致。v365 的实质（去 scrollbar-gutter:stable 槽与表头间距）保持不变。 → v367 系统状态设置卡内容边距统一（用户实测反馈）：.zu-syscfg.zu-layout-card 卡根加 padding:0 12px 12px，作用域内 .zu-layout-head/.zu-layout-note 自带水平 12px 归零（垂直保留）——此前卡根无内边距、仅通用 head/note 有 12px，预览/分组标题/行/阈值表全部贴卡边框，与标题错位。源顺序在通用 .zu-settings .zu-layout-head 之后、同特异性覆盖成立。 → v368 水平对齐说明左边距修复（用户实测反馈）：.zu-just-block 里的对齐 pnote 曾贴左缘——「仅默认样式生效…」包在 .zu-just-block 容器内，吃不到 .zu-settings-card>.pnote（直接子选择器）的 12px；补 .zu-settings .zu-just-block .pnote{padding:2px 12px 4px} 与卡直接子 pnote、.zu-theme-options 的 12px 对齐。同卡「精简」说明是直接子元素本就有 padding，不受影响。 → v369 系统状态 Tooltip 按《深色系统状态概览面板》设计稿图标化（specs/statusbar-system-status.md 同步）：①三区指标行统一图标区 .zu-sys-lead（grid-row:1/3 跨主数值/sub 两行 align-self:center）= .zu-sys-mico 28px 圆角 7px 中性轻背景（foreground 6% color-mix，非品牌非状态色）容器 + 15px 线性 SVG（SYSMON_ICONS 新增 cpu/mem/db 三个 lucide 同款 path + sysMicoSvg 统一属性模板）+ .zu-sys-k 标签升 13px——经 .zu-sys-tip .zu-sys-k 作用域覆写实现（.zu-sys-k 同时是条面格 seg() 标签共享类，基础规则保持 -2px 并加 white-space:nowrap 不动条面；review M1）+ 阈值表数值列宽 52px→56px（review N2 补记）；图标是采集范围标识不随预警变色。②主数值列/sub 行左缘加 1px 竖分隔线（border-left+padding-left:12px，grid 改 auto minmax(0,1fr) auto、row-gap 归 0 由 sub padding-top:3px 承接间距，分隔线连续）；.zu-sys-dhead 对齐 baseline→center（inline-flex lead 的基线落在图标底缘，baseline 对齐曾把「当前：」顶高）。③磁盘表套低对比外框（.zu-sys-vols 1px 边框+8px 圆角+3px 内衬，表头底线框内、高亮行内嵌）。④阈值展开表按行分容器：.zu-sys-tht-h 表头行带底线 / .zu-sys-tht-r 数据行（role=row/rowheader/cell 语义补全），右对齐选择器改 .zu-sys-tht-r>span:not(:first-child) 行内作用域——旧扁平 grid 的 :not(:first-child) 把数据行指标名也右对齐（对齐 bug）。⑤磁盘 other 角色卷名不拼「卷」前缀（「卷 Data」→「Data」，设计稿裸名；project/system 角色前缀保留）；「当前：」中文冒号后空格移除（空格只留英文串 current:）。⑥顺手修复 v367 遗留的 v359 级联锁违例（overlay-statusbar-layout bareLayoutRules 抓到 .zu-syscfg.zu-layout-card/.zu-layout-head/.zu-layout-note 三条裸规则头）——补 .zu-settings 前缀，特异性 (0,3,0) 高于通用 head/note，覆盖不再依赖源顺序，计算样式不变；该失败在 v367 会话即存在（未跑全套件），非本批引入。 → v370 会话累计卡标题行超长会话名布局修复（用户实测截图：大字标题被挤成「会话累/计」两行、名称溢出紧凑卡；specs/stat-tooltip-large-text.md 同步）：根因=.zu-tt-name 容器作为 .zu-stat-head 的 flex 子项 min-width:auto 解析为 min-content（标题文字+8px+名称 min-content），450px 紧凑卡内标题列被压到 min-content 以下，「会话累计」四字逐字折行、名称 360px 帽仍超剩余宽。修复四处（均 06 基础规则，项目卡 .zu-pj-title 同名容器一并受益）：.zu-stat-title 加 white-space:nowrap+min-width:0（标题文字恒单行——nowrap 继承给匿名 flex item 保其不缩；标题列保持缺省 flex:0 1 auto 可收缩，收缩额度全让给名称。初版曾加 flex:0 0 auto 锁死标题列，实机量测发现名称 360px 帽仍把范围胶囊顶出卡外，改回可收缩）、.zu-stat-scope 加 flex:0 0 auto（范围胶囊不压缩）、.zu-tt-name 加 min-width:0（解除 auto 最小尺寸）、.zu-st-name 加 flex:0 1 auto+min-width:0（名称在剩余宽度内收缩进既有 ellipsis，360px 仍为上限）；正常长度名称不触发收缩、排版不变。 → v371 其它浮层长动态文本防护批（v370 同根因全面排查，两路审计+逐项核实；specs/stat-tooltip-large-text.md 同步）：①增强历史小浮层 .zu-eh-phase 补 min-width:0+overflow:hidden+ellipsis——相位可含上游错误原文（长 URL/服务端消息），nowrap 无裁切曾撑破头部（与 v370 同型）。②精简摘要 .tip .rt-models .rt-row b 补 max-width:300px——table-cell 上 zu-model-fit 的 ellipsis 与 fitModelNames 缩字号兜底在无宽度帽的 auto 布局 cell 上双双失效，超长模型名曾把摘要卡撑出横滚；口径同项目表首列帽。③子代理任务页 .zu-spsub 由 flex:0 0 auto 改 flex:0 1 auto+min-width:0+max-width:45%+ellipsis，渲染端补 title 全名——长 agent 名曾把任务名 h3 挤到逐字折行。④额度浮层 .qt-h 补 overflow-wrap:anywhere（远端可控套餐/供应商名，同浮层数据行/qt-note 本就有、唯标题漏配）。⑤四处 data-tip 伪元素气泡补 overflow-wrap:anywhere（.zu-mp-tst 探测状态含 URL/错误原文必现溢出；.zu-sl-model 单个超长模型 id；.zu-rot-tipt/.zu-rot-livetip 防护性补齐）。⑥词包弹窗 .zu-rot-pk-title 补 min-width:0+ellipsis+nowrap、JS 补 title 全名（packId 回退长名）。⑦速度 V1 估宽分级 fit2/fit3 作用域扩 .zu-speed-hero——legacy hero（精简 chip 旧快照回退卡）o.main 可含 MCP 长工具动词，此前分级类只挂 .zu-speed-left 永不命中，36px nowrap 大字溢出 KPI 卡；短读数不带 fit 类排版不变。⑧工作流 run chip tooltip 作用域前缀 .zusage-wfrun-tip 改 .zusage-subrate-tip——浮层宿主类名恒为后者（showSubTip 从不挂前者），旧前缀整段 CSS 是死代码，wf-name 单行省略/数值右对齐从未生效（靠继承 anywhere 折行侥幸不破）；wf-* 类仅该构建器产出，改前缀无串扰。已充分防护无需动：Git tooltip（break-all）、sysmon 卷表（minmax(0,1fr)+ellipsis）、项目卡 pname（v303 compact 已齐）、fxTip 模型行（inline-block+帽）、V2 左卡标题/模型/时间胶囊、增强历史全量表格（fixed+ellipsis）。 → v372 统计卡/项目卡标题行外层垂直居中（用户实机指认）：.zu-stat-head 与 .zu-pj-head 的 align-items 由 baseline 改 center——baseline 把范围胶囊/Tab 中心拖低 ~2.5px（CDP 量测 cy 490.3 vs 标题 487.8）；只改外层 head 行对齐，六统计卡与项目卡同样生效，无名称的卡（本轮/今日/工具）居中无副作用。标题容器内部（.zu-tt-name）本就 center；项目卡内部 .zu-pj-title 的 baseline!important 遗留由 v373 单独修。 → v373 修复收尾两处审查 MINOR（review-fix-merge 第一轮）：①项目卡内部标题+项目名垂直居中——07 分片 statCompactStyle("project") 的 .zu-stat-tip--project .zu-pj-title 由 align-items:baseline!important 改 center!important（v290–v304 遗留，CDP 量测项目名中心比大标题低 ~1.7px，同 v372 根因；ellipsis/收缩链不变）；②工作流 run tooltip 补 .zusage-subrate-tip .sub-agent 灰色小字徽标样式（两个构建器共用 subTip DOM、各注入自己的 style，旧仅 subRowTipHTML 携带，wf 的 runShort 命中不到——既存问题，v371 改作用域后同段收尾）。 → v374 会话名省略号补 title 全名（PR 最终自审 F1）：截断项契约对齐项目名/词包标题/agent 名—— .zu-st-name 渲染时 title=压缩后的全名（escAttr 属性转义），发版条目「鼠标悬停可看全名」落地。 → v375 统计 tooltip 模型明细表新增「平均速度」列（specs/model-detail-avg-tps.md）：本轮/会话 累计/今日/项目累计/子代理统一浮层五列表（模型/Token用量/请求/平均速度/预估费用，费用关收四列）， 精简摘要行式明细同步追加 X.X t/s；值=zusage 快照逐模型 avg_tps（Σ有效输出÷Σ有效窗口，同 KPI）， 非 number/≤0 显 —；后端 _turn_rate 顺带按模型累加、会话/今日缓存改携带结构零新增扫描。 → v376 回答末尾统计行（specs/turn-text-cost-and-format.md）：生成耗时分级中文（<60s 保持一位 小数、≥60s 「分/秒」、≥1h 「时/分/秒」）；本轮模型 id 去重前置到 token/s(本轮) 之前； 累计后拼本轮预估费用（¥/$，受 state.cost 经 turn-text 请求 --no-cost 门控）；费用开关切换 bump richTextUnitEpoch 刷代谢行；⏱ 采样时刻/上轮行格式不变。 → v377 手机远控中继统一桌面 overlay（specs/mobile-unified-overlay.md；移动端原 v363/v364 与主线撞号，按合入顺序顺延 v377）：目标数值投影与匿名 binding 隔离；移动接收端内嵌唯一桌面 overlay，本地/WSL/SSH 共用相同状态条、设置和 tooltip。 → v378 清理手机中继无消费者分片与冗余移动分支（specs/mobile-relay.md；原 v350/v364 与主线撞号，按合入顺序顺延 v378）：删除 13-mobile-chips（桌面 DOM chips 采集已无消费者，主进程目标发现改读宿主 preload 状态）、移动端不启动 10Hz 桥心跳、去掉 speed_history 与移动缓存清空的空转守卫、删除 06/07 旧手机提取锚点（zm-cell-css/zm-band-css/zm-band-css-light/zm-show-rows/zm-ico；当前构建直接内嵌完整 overlay）；桌面渲染与既有移动快照语义不变。 → v379 ⚙ 设置面板底栏新增「重启 ZCode」按钮（用户规格；本地曾占 v377，因主线 v377/v378 已被手机中继批占用按合入顺序顺延）：置于滚动提示左侧，与「插件更新」分区内同名按钮共用 data-update=relaunch 点击状态机（二次确认/正在重启/回执三路还原），两枚按钮 armed/sent/禁用/待重启高亮同步；旧主进程缺 relaunchSupported 时同款降级隐藏。review 加固：5s 确认定时器发送/dispose 两路清理；ok 守卫读当前 DOM sent（非闭包旧节点）+ relaunchSeq 代际丢弃过期回执，防面板重建后迟到 ok 重挂 90s alive 误清新一轮重启。 → v380 命中层视觉透明豁免（用户实报：主窗口开模型选择器，右侧辅助对话状态条消失、弹层关闭即恢复）：宿主模型菜单 Radix DropdownMenu modal 开启时另挂「fixed 全屏 + 无底色 + 仅 pointer-events:auto」透明层拦 webview 插件外侧点击，body 同时被设 pointer-events:none 令应用树被命中测试跳过——z 序低于该层的 composer（辅助对话 pane 无主 Composer 的 z-20 抬升）中心命中该层，v65 部分遮挡豁免因整体罩住不成立，迟滞 400ms 后整条收起。hitSelf 在 v65 豁免后补「无底色、无背景图、无 backdrop-filter 的命中层不算视觉遮挡」，与 modalOpen「遮罩必带底色」同哲学；带底色/模糊的真模态遮罩行为不变，coverOK/cardHitOK 无 v65 豁免链路不动（on 判定为 reallyVisible||coverOK 的 OR，第二腿 false 无碍）。 → v381 撤销 v87/v116 的「draft 空窗合成思考中」（用户实报：什么都没干的辅助对话永久假「思考中…4分30秒」走字）：宿主 product-projection.ts onTurnStarted 复核——userInput/turnHeader 行与 phase:"running" 在同一 reducer 批次原子生效，draft 且窗口为空 ⇔ 会话从未有过任何输入，不是「已发送待 header」的瞬态；辅助对话（createSelectionSideSession）新建后宿主即建好 store（draft+空窗），pane 一开桥就绑上，v87/v116 合成立即触发并按绑定时长（bornAt）走字。合成条件收窄为仅 phase==="running"；发送动作到 TurnStarted 事件的亚秒级窗口速度格退回 DB 静态数字，可接受。场景⑤断言随语义翻转，①-④/⑥ 守卫保留。 → v382 套餐额度 chip 工具栏四级响应式（specs/quota-chip-responsive.md）：按 trailing 行真实可用宽度在 L0 完整→L1 紧凑→L2 摘要（主窗口+N）→L3 图标+值→L3I 纯图标→hidden 极限隐藏间选级，展开迟滞 20px/收缩即时/hidden 回展同门控；可用宽度按「锚点间距+当前宽」不变式测量（trailing 行右对齐贴内容，禁用容器宽−内容式相减，曾致 chip 摘除后永久隐藏黑洞）；lead 右缘锚 [data-composer-leading-content] 回退 Git chip，双缺失 fail-safe 保持 L0。窗口标签全档统一短标签（用户拍板终态=今日/5时/7天/月/套餐，tooltip 窗口行保留全称）；测量探针镜像各档盒模型（L1 gap、+N 字号）；档位色/口径/tooltip 数据全沿旧链。收口 review：quotaLeadingRight/HYST 入测试缝、L3/L3I 补 ⚠、缝随实例 dispose 清理、quotaRemainPct 单一实现。 → v383 Git 状态 chip 工具栏四级响应式（specs/git-chip-responsive.md）：按前导区真实可用宽度在 L0 完整→L1 紧凑（既有 zu-compact）→L2 摘要（风险短标+工作段+⋯）→L3 最小（图标+状态点+风险短标）→L3I 纯图标（点色承载风险）→hidden 极限摘除间选级，复用额度 chip 泛型选级（展开迟滞 20/收缩即时/hidden 回展同门控）；可用宽度=「leadA 宽 −（leadC 宽 − chipW）」反自指不变式（leadA 为 flex-1 窗口驱动，实机恒等式取证），未标定结构 fail-safe 保留旧两态（gitChipCompactLegacy：宿主 compact 强制 + 32px 迟滞，绝不隐藏——pill 夹具实证伸缩行会把行内求和压成伪 0）；风险（冲突/操作中/过期）各级保留，aria 恒全量，绝不拼接 ins/del 假汇总；候选宽按「等级|候选串|语言|字号」缓存，零宽不缓存。 → v384 生成速度 Tooltip V3（specs/speed-tooltip-v3.md）：模型级真实速度（zusage msl 四元组 [mIdx,out,ms,n] + mkeys 身份表 + 顶层 speed_days 全历史按日×模型桶，550 日上限+truncated 探针，门控同 speed_history）；渲染端新增 04-speed-v3-{core,charts,heat,view,wire}.js 五分片：spd3Unpack/spd3Analyze 20 组合管线（Σ有效输出÷Σ有效生成窗口单一口径，绝不算术平均）、SPD3_PALETTE 纯哈希模型配色（跨视图稳定）、spd3Filter 筛选状态机（auto/sel/显式空态，chips+搜索弹出层，Esc 分层收起）、单/多模型双布局左卡（分布=按请求数，恰 100%）、五视图（最近混合轮中性柱色/今天小时柱与多模型折线/近7天折线+虚线总体/本月·全部热力图+模型色点），920×480 外壳；V2 双 Tab 卡整体退役（spdAnalyze/spdChartHTML/speedCardV2HTML/spdRebuildOr 等删除，V1 卡与旧快照回退逐字保留）；speed_days 粘性（__zusageSpdDaysSticky）与轮表粘性同链。 → v385 OpenCode Go 模型口径换算（issue #382；本分支曾占 v382，与主线额度 chip 响应式撞号按合入顺序顺延）：官方按模型给月度额度（opencode.ai/go "allowances vary by model"）而 /console/api/go/status 的 meters 是账户基线池（Go 档 $60/月实测），DeepSeek V4.1 Flash（$100/月）会少显示 40%。渲染端 11 分片新增 quotaOpencodeModelView：源 id 为 opencode（含复合源）+ 模型命中 opencode.ai/go 快照表（2026-11-17，28 款）+ 月窗 total 恰等于 Go 档基线 60（档位锚定；Plus 基线未验证不换算）时，5h/周/月窗口总额=模型月度额度×活接口窗占比（不硬编码 20%/50%）、used 是账户实际花费保留原值、percent 重算钳 [0,100]、remaining 重算，原对象不变异；锚不上（未知模型/表过期/兜底链无金额锚点）一律显示活接口基线绝不伪造；chip 面分段与 chip.__zuQ.q 同吃换算视图，tooltip 页脚换模型口径披露；数据链/协议/重查零改动（「模型不入键」取舍不变）。规格 specs/opencode-model-allowance.md。 → v386 生成速度 Tooltip V3 合入主线（内容同上方 v384 条目，specs/speed-tooltip-v3.md；v384 号已被本分支占用、v385 已被主线 OpenCode Go 换算占用，按合入顺序顺延 v386）：分片与行为即 v384 批次终态，叠加主线 v385 换算（11 分片两特性并存互不干涉）。 → v387 速度 Tooltip 实机 UI/UX 深审修复批（spec §11，根因真机 CDP 实测）：宽度链释放规则 box-sizing:border-box+952/根 min(920px,100vw-60)——border-box 内容区 892<根 920 曾致 Tab 组越出 tip 外缘 14px 被裁；柱图槽位满幅（密度三档 18/14/10px、峰值/最低/最新/悬停恒显+估宽让位）；折线 SVG width=100% 百分比 x 坐标（幻影溢出 636>606 根治）；多模型左卡主数字恒在+计数三语义「已选 X/Y · 本期有效 N」；空态接管（emptyReason 分类+清除筛选/查看全部时间按钮 data-sv3-act）；进行日桶 b 钳 now（hover「截至 HH:mm」不显未来区间）；live 徽标「实时估算中」；同名异供应商副标；标题 SVG 化；month 行高自适应+hist 列宽帽 64px+>26 周按日历月聚合（月卡不伪造每模型分量）；移除较低/较高双色图例。 → v395 生成速度 Tooltip V6「全部」Tab 自适应（spec §18）：统一布局选择 spd3SelectHistoryLayout 按未筛选 axis 自然日跨度 spanDays 分四档（≤7 日卡 / 8–21 紧凑日历 / 22–63 完整日历 / >63 贡献热力，activeDays 只做密度披露不裁轴）；两档日历共用 spd3CalHTML 靠 zu3-cal-dense 区隔；空日不再逐格重复「无记录」文字（只留日号+低对比底，aria 保留）；固定高 450 与 v394 分布表恒展开裁定不变。 → v396 单模型左卡同构分布块（spec §19，用户裁定）：单模型不再早返回 .zu-sv3-model 单行胶囊，落入多模型同构分布块（本期有效计数 + 分布标题 + dbar + dwrap 明细表），1 模型=1 段 100% + 表头 1 行；「请求轮次」由 count 行承载不再单列，保留「有效输出」kv（fmtTok 在场）；spd3DotAndName/.zu-sv3-model 死代码删除。 → v397 分布表滚动条外移与表格增宽（spec §20，用户裁定）：.zu-sv3-dwrap margin-right:-8px 右扩（滚动条右移、表格净宽+8px，距边框仍余4px）+滚动条细化（scrollbar-width:thin/scrollbar-color + webkit 6px 回退，旧 Windows 17px 经典条挤占表格）；内滚 max-height:150px/overflow-y:auto 契约不变。 → v398 无滚动条时恒定保留右侧边界间距（spec §21，用户裁定）：.zu-sv3-dwrap 加 scrollbar-gutter:stable——滚动条槽位恒定预留，无滚动条（模型少不滚）时仍留 6px 空白，表格右缘距卡片边框恒 4+6=10px，不随有无滚动条贴边/跳动；数据/固定高/其它布局不变。 → v399 柱状图常规柱数值显示（spec §22，用户截图裁定）：spd3BarCols 估宽 fits 留白 +8→+2（字符数×6 已含 tabular 字体余量，旧 +8 双重留白致 18 柱常规位整片让位、只剩峰/低/新 2 读数）；18 柱常规值全显，24 柱/窄窗仍让位避免重叠；n>24 抽样步长 maxLbl+8 与速度口径不变。 → v400 筛选条 chips 动态预算（spec §23，用户截图裁定）：spd3FilterBarHTML 常驻预算 v387 硬编码 3 改视口感知——可用宽逐枚估宽（visW：CJK≈11px/ASCII≈6px，chip 名帽 137）装多少显多少、下限仍 3、+N 预留 36 保证入口可见；VM/无 window 回退 3 既有断言不变；恒单行/chips 池序/弹出层/fcount 语义零改动。 → v401 千问 Token Plan 额度源（issue #399，specs/qianwen-plan-quota.md）：⚙ 额度源面板新增 qianwen 行（登录按钮 .zu-src-signin 走官方设备码授权 + 2s 轮询状态 + 手填 token 字段），凭据披露句补 qianwenai 三域与授权说明；额度链与桥动作在 quota-client.cjs / inject-main.cjs。 → v402 左卡计数行并入标题行（spec §24，用户裁定）：.zu-sv3-count（cube+N 模型·M 轮）从主数字下独立行移入 .zu-sv3-title-row（ltitle 后、live 徽标前），文案去「本期有效」前缀（en 去 active）；CSS 去 margin-top、span nowrap；miss 提示仍随 count 块换行；筛选条 fcount「本期有效」不动。 → v403 计数行去图标与量词（spec §24.3，用户裁定）：删 cube 图标（SPD3_SVG_CUBE 常量与 .zu-sv3-count svg CSS 一并退役，唯一消费者）、「N 个模型·M 轮」→「N 模型·M 轮」（en 不变）。 → v404 计数行前缀分隔符（spec §24.4，用户裁定）：count span 前加「 · 」引导——「 · N 模型·M 轮」（en 同），与标题间视觉分隔。 → v405 「增强提示词按钮」开关迁入「提示词增强」分区顶部（表单前）；按 enhanceEnabled 推送同步各窗口勾选态，关闭时禁用新测试；说明区分默认会话模型与已保存的自定义供应商，移除已退役的撤销窗文案。 → v406 药丸条面隐藏滚动条（用户反馈）：.zu-pill .zu-main 去 scrollbar-width:thin 覆盖（回落基础 .zu-main 的 scrollbar-width:none），webkit 回退选择器去 :not(.zu-pill) 限定；窄时横向滚动行为不变（zu-clip 渐隐、聚焦滚入照旧），只是不再画出滚动条。 → v407 worktree 会话 Git chip 路径修正（specs/worktree-branch.md）：快照顶层 worktrees（zusage 桌面链新增 include_worktree）按 sid 给出受管 worktree 真实 cwd，publishGitPaths/gitChipView/点击刷新用其覆写查询与显示路径（宿主分栏 workspacePath 对 worktree 会话是项目主目录，原实现读的是主 checkout 的分支）；tooltip 单仓路径加「受管 Worktree」（bucket·根目录）与「起点」（创建记录 ref/sha 短/当前 HEAD）两行，全部过 gitEsc；非受管/缺帧/远端行为不变。 → v408 问询/权限确认面板下默认样式保持 in-card 平铺（issue #408，用户实报）：宿主 elicitation 弹层打开时 chat-composer-region display:none、面板内回答输入框成为 pane 候选，composerCardOf→panelCardOf 锚定 [data-elicitation-dialog-card]，但该卡无 group/toolbar，mountInCard 失败回落 below-card 悬浮胶囊（默认样式下出现药丸外观）。mountInCard 新增 panelRowOf：面板卡（data-elicitation-dialog-card）无工具行时改挂 [data-elicitation-dialog-footer] 之后的内容列末行，沿用 .zu-in 扁平外观；cardHost 记录实际宿主（帧级补挂/同卡去重按它判定）；普通卡片与药丸/精简主题行为不变。 → v409 worktree chip 令牌与 tooltip 全量信息（用户规格）：chip/aria/响应式候选在 worktree 游离检出时分支令牌由 HEAD 改显 WorkTree（gitChipAria 第三参 wt，三处同令牌）；tooltip worktree 区块重组为「受管 Worktree」（bucket·名称短标识）、「Worktree 根目录」（仅 monorepo cwd≠root 时单列，不与目录行重复）、「主仓库」（.git 链接文件上溯源仓库，fail-soft）、「起点」、「创建于」（创建记录 time.start）；分支行游离时注 worktree 检出未建分支；快照 worktrees 字段新增 created/sourceRoot（_worktree_origin 返回三元组 + _worktree_source_root）。 → v410 worktree 令牌改小写（用户规格）：gitBranchToken 与 aria 的 WorkTree→worktree（游离检出令牌、aria「worktree（游离检出）」），文档同步。 → v411 git tooltip 逐文件变更清单（用户规格）：单仓查询 parseGitPorcelain 增可选收文件明细（collectFiles 仅 gitSingleStatus 开启，多仓聚合不收；帽 60 条，ft=changed+untracked 真实总数），每条 {p, s}（s=conflict/untracked/deleted/renamed/added/modified 展示标签）；tooltip worktree 区块后、「更新于」行前插「变更文件」滚动小节（复用 .zu-git-rows 容器 + 新 .zu-gf 标签列，冲突红其余黄，浅色变体；超出帽尾行「另有 N 项未列出」），chip 本体与 aria 不含逐文件；inject-main.cjs 冷文件需完全重启生效。 → v412 统计 Tooltip 响应式布局（specs/stat-tooltip-responsive.md；本批原立账 v388，与主线 v388–v411 各批撞号，按合入顺序顺延 v412）：四卡理想宽度逐卡分化（本轮 540/会话 600/今日 600/项目 760，实际宽恒 min(理想宽, calc(100vw-16px))；tools 卡保持 450 不入响应式范围）；布局模式 data-zu-mode（full/compact/narrow/tiny）由 positionTip 按卡根实测宽写入（零新增监听），共享响应式核心 :is 四卡作用域——narrow 行一改「总用量整行+输入输出双列」、模型表速度/费用列收起改首列副行（.zu-md-sub 常驻 HTML）、tiny 表格卡片化（thead 收起、td[data-l] 字段名、行分隔线）、页脚区间整行换行、项目名 narrow 起换行独占第二行；statModelsTable 改直出表格（th/td 列类+data-l，tools 卡 statTable 不动）；statKpi 值节点补 title 完整值兜底；.tbody 滚动条从隐藏改可见细条；@media(max-width:375px) 兜底打开中窗口骤缩的模式陈旧（卡宽=min(理想宽,vw-16)，视口断点与卡宽断点一一对应）。 → v413 齿轮悬停更新日志卡（用户规格，样式对标宿主 UpdateReleaseNotesTooltip）：待重启红点亮起（updDotOn，v208 语义不变——发现新版未安装仍不亮、不触发）时悬停/聚焦 ⚙ 弹 384px 文档级浮卡（.zusage-upd-note-tip，01 分片单例+220ms 移入保活+三档钳位、右缘对齐齿轮），展示 markerVersion（退 pendingRelease）的 Release 日志：标题+日期+「已安装待重启」说明+notesHtml 全量正文（64KB 钳制/升级注意节高亮），mirror 与 verified:false 如实注记；syncUpdate 红点亮起即后台预取（updNotePrefetch，主进程 1h 缓存兜底），悬停未就绪显加载态回包原地填充，失败/回执丢失 120s 转可读错误（复用设置页超时常量，unknown action 显旧主进程文案）+指引不加重试；数据独立于设置页 notesResult（面板粘性选择互不干扰），悬停不 ack 红点（已读仍以点进「插件更新」分区为准），齿轮点击开面板即收卡互斥，show 路径取消在途收起防重入闪烁。 → v414 更新日志卡预取时序防御（3.19.1 实机 coordErr）：syncUpdate 至 updNotePrefetch 首拍早于 updNoteState 模块级赋值（issue #55 同款「var 只提升声明，读到 undefined 拖垮实例创建」），红点亮起才走得到该分支——spawn 半途夭折、主条整条不挂（.zusage-root 缺席、insts 退化 auto= 兜底）。修复：updNoteEnsure 懒初始化兜底 + 预取调用点 try 包裹记 __zusageDiag.updNoteErr（与 acPanelErr/quotaSrcErr/notesErr 同款），预取异常不参与实例存亡；红点不亮路径零行为变化。 → v415 速度 Tooltip V3 左卡 live 徽标移除（用户裁定）：标题行不再展示「实时估算中」及思考/工具等 statusText 临时态（.zu-sv3-sub 徽标结构与样式删除），速度含义恒为统计口径；wire memo 键随之去 live.statusText（实时态走字不再触发整卡重拼），spd3RebuildOr 第 5 参与 spd3LeftHTML 第 2 参保留签名兼容不消费；状态条 pill 本身的思考/生成状态词不变。 → v416 审查收口批（近两日改动 10 路复盘复审）：week 单模型柱状槽位卡 slotDay 修正为 true（v392 自 today 单模型移植时误带 false，日桶悬停卡区间恢复「全天/截至」口径、大字标签恢复综合日均）；统计卡响应式 full 档容差 24px 提到 32px（卡根外层 .tip 自带 28px padding+border，原容差使 full 档在真实 DOM 恒不可达）；v414 补充防御——updNoteState 模块级赋值改保留 buildPanel 期懒初始化对象，首拍预取结果不再被覆盖弃收后重发；台账 v414 行裸箭头改文字衔接（pre-publish 台账解析按「箭头+空格」切段，裸箭头会被切成无版本段打断发布门）。 → v417 增强失败诚实分类（issue #429，外部实测报告）：纯 Start Plan 账号增强恒报「HTTP 429」实为上游 1113「余额不足或无可用资源包」——model-puller planKeyOf 取宿主 v2 coding-plan 条目明文 key 不查条目 enabled，条目 disabled 且 key 无资源包时发必败请求。修复：①enhanceText 对 bigmodel start-plan（PLAN_SOURCES 新增 enhanceRequiresV2Key）在无可用 v2 条目 key（缺失、disabled、enc: 密文、空）时零网络 fail-fast 回 kind "plan_auth"（spec「未实现前诚实报 auth」落地；OAuth 兜底直连 messages 被网关 500 拒，v344 实测），resolveEnhanceHost 同门不提供必败 host；②上游错误体含 1113 或「余额不足/无可用资源包」文案归 kind "balance"（error 置空、detail 保留脱敏正文），不再与真实并发限流共用「HTTP 429」文案诱导重试；③渲染端 kindMap 补 balance、plan_auth 文案且 reason 解析改 kind 优先（i18n 层，error 兜底承载短语；旧渲染端读新 kind 落 error 原文，热重载后本地化），设置页 EP 测试内部映射补 plan_auth 短语；zai 两条 start-plan 端点未实测维持诚实尝试不加门。 → v418 增强历史「设置」入口修复（CDP 活体实报，并行线收编重排）：悬停面板 footer 与全量面板 header 的设置按钮自 v350 起在真实页面静默失效——openEnhanceSettings 在 01 分片文档级壳层直接引用 spawnInstance 闭包私有的 panel、gear、activateSettingsSec，ReferenceError 被事件分发吞掉，而 VM 切片 ctx 桩注入了同名绑定致用例全绿。修复：实例侧新增 openEnhSettings（增强按钮右键菜单同路径收编复用），经入口按钮 __zuOpenEnhSettings 钩子分发（chip.__zuOpenSub 先例，复用旧节点每拍刷新钩子并以 inactive() 自卫）；壳层先取入口再收 tip，全量面板打开时记录入口供面板内按钮兜底。 → v419 更新日志 Markdown 渲染升级（GFM 子集，对齐宿主 streamdown 形态；宿主解析器为打包内部模块不可复用，行为对齐自实现）：09 分片 notesInline 加删除线（~~双波浪）与加粗内嵌斜体（**内允许单 *）；notesBlocks 加嵌套列表（相对首项缩进每 2 空格一级、缩进上限天然钳 3 层、跳级就地上移不丢条目）、任务清单（[ ]/[x] 渲染禁用 checkbox 不再显字面）、GFM 管道表格（表头+分隔行才成表、\| 转义、对齐 :--/:--:/--:、单元格补齐截断到表头列数、行钳 200、收到空行或无管道行）；两作用域（.zu-settings .zu-notes-body 与 .zusage-upd-note-tip .zu-un-body）补 del/嵌套列表/checkbox/表格样式；安全基线不变（HTML 转义、图片禁用、https 链接双验、64KB 钳制、ReDoS 防线），_下划线强调有意不支持。 → v420 自动压缩阈值 Token 数模式入 ⚙（引擎 thresholdTokens 协议 v179 起既有，此前仅手改 autocompact.json 生效）：09 分片新增 parseAcValue 双域解析（模式并入数值：30-99 裸数字=percent、≥100000 且 k/K/M 后缀如 300k=tokens、100-999 与非法后缀=null、留空=default）+ formatAcValue 回显规整（整除千位显示 k），syncAutoCompactInputs tokens 模式回显（修复手写配置被面板空值保存抹成 default 的不一致）、sendAutoCompactConfig 按解析模式提交；06 分片数值行文案双模式化；engine-patch.cjs tokens 地板 1000→100000（hook 钳制+writeConfig 拒绝同限）并滚动 legacy——PROLOGUE_V1 推导补 tokens 段替换对（历史值 1000 保真）、新增 PROLOGUE_V2（v194 装机面 percent 新段+tokens 1000）入 ensure 原位换装与 restore 识别，已装机补丁下轮 ensure 静默换装（引擎子进程下个 spawn 起用）。 → v421 Git chip 与宿主原生胶囊对齐（刷新时机 + 点击弹层，specs/git-chip-host-sync.md）：①inject-main 弃 10s 轮询改为 fs.watch + 60s 尾随防抖（宿主 useGitAutoRefresh 同值同型：工作区非 Linux 递归 + rev-parse --absolute-git-dir/--git-common-dir 解析的 .git 元数据目录恒递归；事件重置计时器、静默满 60s 全路径一轮；watcher 随路径并集增删，创建失败仅记日志不回退轮询），渲染端 publishGitPaths 只在路径集变化时立即首查、取消快照驱动的 5s 节流重查（askGitRefresh 签名与点击回退链保留）；②chip 点击优先在 pane 节点内查可见的宿主原生胶囊（[data-status-capsule="git"]），命中即派发 pointerdown→mousedown→pointerup→mouseup→click 合成序列唤起原生 Radix 弹层（不刷新不 busy），未命中（干净仓库宿主隐藏胶囊/旧宿主无结构/胶囊不可见）回退原立即刷新链；tooltip 尾注与多仓「更新于」口径文案同步改写。inject-main 为冷文件需完全重启。 → v422 Git chip 弹层定位迁移（v421 CDP 真机验收后用户要求）：chip 唤起的原生胶囊弹层默认锚在胶囊上（Radix popper wrapper 内联 transform 定位，强改会被其定位引擎覆盖回），开层后对 wrapper 设独立 translate 属性——与 transform 叠乘、Radix 不写该属性、无覆盖拉锯——把弹层迁到 chip 正上方（水平居中于 chip、底缘距 chip 顶 8px、视口四缘钳 8px）；0–800ms 五档重试等 Radix 异步挂载、令牌去重防连点竞争；胶囊自身点击（非 chip 路径）不迁移保持原生定位；已知外观差异=视觉箭头仍指向胶囊位置。 → v423 gitTip 纳入 devKeepTip 契约（用户要求，与增强历史/更新日志 tooltip 同款「不自动收，仅 Escape 手动关」）：hideGitTipSoon（mouseleave 200ms 宽限入口）、chip blur、外点清扫 tipOutsideDown 的 gitTip 分支三处自动收路径加 state.devKeepTip 门；Escape（chip 级窗口捕获 + 全局 tipGlobalEsc）、点击 chip 唤起原生弹层的显式收起、实例销毁/还原生命周期清理不受门；悬停中数据刷新链照旧（enhanceGitChip 内 gitTipFor 命中即 showGitTip 跟随）。 → v424 gitTip devKeepTip 漏网补门（v423 真机复测用户报告「鼠标移动后仍关闭」）：v423 只堵了 chip 侧三处，本批补齐剩余自动收路径——①弹层本体 mouseleave（移出 tooltip 即收，正是用户命中路径）；②enhanceGitChip 的 chip 断连重建分支（React 重渲染工具行时旧 chip 离场即收，常驻下弹层滞留待重悬停刷新）；③响应式 hidden 摘除分支。restoreGitChip/cleanupGitTip 生命周期链保持无条件收（作用域失效/开关关闭/热更清理必须收）；Escape 契约不变。 → v425 逐文件行对齐宿主弹层形态（用户规格：宿主每行带类型图标与 ±N 行数）：①inject-main 单仓管线 diff HEAD 从 --shortstat 换 --numstat（总量求和口径等价、零新增子进程），parseNumstat 产出每文件 {ins,del} 映射（rename 按 numstat「old => new」/porcelain「old -> new」后段对齐；二进制 -\t- 计 0；无提交仓库回退两段 numstat 逐路径合并），parseGitPorcelain 第三参命中即给文件条目附 add/del（未跟踪天然无数值）；numstat 与 status 都带 core.quotepath=false（中文路径才对得上）；②渲染端「变更文件」行改三段式：列首状态文字（改/新/删…）让位按扩展名的文件类型图标（自带单色 SVG 文件页+扩展名小字，不用宿主 material-icons 资产防注入环境裂图；冲突整标转红、title 保留状态词），行尾追加 ±N（颜色镜像 chip ins/del 双主题）；多仓聚合不收明细不受影响。 → v426 压缩阈值模式下拉（用户规格：双域隐式约定改显式选择器）：数值行左侧加 .zu-ac-mode 下拉（百分比（%）/Token 数 两项，order:2 在 .zu-ac-value 改 order:3 之前）；09 分片 parseAcValue 加 mode 参数（percent→30-99、tokens→≥100k 且保留 k/M 后缀，值域判定由下拉驱动不再两域猜测）、syncAutoCompactInputs 按 acModeOf 反推回显 select+输入框、sendAutoCompactConfig 读 select 模式提交、状态行校验与提示文案分模式；select change 只重校验不提交（切模式时旧值非法即提示，input change 才写 autocompact.json）。 → v427 压缩分隔线标注改换行版式（用户规格：行尾平拼丑）：11 分片 compSuffixHtml 由单行「· 」串改三行 <br> 版式（日期／变化与减少／缓存四项，缺样本整行省略）；宿主中央 pill 是 inline-flex 行向（icon+label 一行），平拼第三个 flex 项被 min-w-0 收缩把 label 和数字任意折断——只给 pill 补内联 flex-wrap:wrap（React 无 style 属性不回收），标注 span flex:0 0 100% 独占一行换到 label 下方居中、整块 nowrap 防窄窗折断句中；摘除时还原 pill flex-wrap。（补记：压缩标注基础批——zusage `_session_compactions` compactions 快照链、⚙ `zusage3.cmpAnn` 开关与 `syncCompactionRows` 对账数据点——与版式批同树上库，此前无独立条目） → v428 文件类型图标重制（v425 线条文件页+5.2px 小字在真实 14px 行高下糊成一片，用户实拍反馈「看不清」）：参照宿主 JS 徽标形态改实心圆角方块+粗体扩展名大写小字——实底填充保证小尺寸可读，文字色按填充亮度（Rec.601 加权，阈值 162）自动取深(#24292f)/白，冲突专用深红底 #d9534f 白字压过类型色；扩展名截 3 字符（2 字符 7px/3 字符 5.6px），无扩展名纯灰块；仍不引用宿主 material-icons 资产。 → v430 压缩阈值模式下拉与输入框垂直居中（用户截图实报；v429 的 .zu-ac-mode align-self:center 已部署即被 harness 实测推翻——label 行高由长说明文字撑起，center 对齐的是整行中心而非输入框，select 跑进说明区）：控件包内层行 .zu-ac-pair{order:2;display:flex;align-items:center;gap:6px}，.zu-ac-mode/.zu-ac-value 去外层 order 与 align-self 改由 pair 承担，两控件固有高度差异在 pair 内相互居中，不依赖硬编码行高（大字号适配安全）。 → v431 压缩标注扩列 ①②③④⑥（用户点名）：zusage._session_compactions 增 out/dur/alt（compact 行 output_tokens=摘要长度、completed−started=耗时、执行模型≠压缩后首请求模型才带 alt）；11 分片 compSuffixHtml 改四行——L1 日期+第 N 次+距上次（序数=数组序，间隔走宿主同款两段时长格式，05 分片 formatWorkDuration 同算法本地化 cmpDur）、L2 水位%前缀（用户规格 69%(187,409)→37%(100,122)，窗口复用 ctxOv>nativeCtxVal>快照 context_window 优先级、未知退纯数字）、L4 摘要/耗时/由 X 执行逐项省略。 → v432 阈值模式下拉样式对齐项目先例（用户规格「参考项目中的」；v431 被并行压缩标注扩列批占用顺延）：复刻增强历史筛选 .zu-eh-filter 配方——主题令牌边框 var(--color-border)/底 var(--color-input)/圆角 6px/自绘 chevron 箭头（同款 data-URI SVG right 10px center）/appearance:none 去原生外观/字号 calc(ui-font-size - 1px)/focus 边框 brand 色；padding 4px 26px 4px 10px 高度与同行输入框协调（箭头区右 26px）。 → v434 压缩标注 L4 措辞（用户规格「摘要」→「压缩消耗」；v433 被并行 11 分片 esc 转义批注占用顺延）：out 是压缩请求自身的消耗产出，旧词易误读为摘要正文长度；en 同步 Summary→Compaction cost，耗时/执行模型不动。 → v435 收口审查修复批（四路并行 review 后集中修复；渲染端随本批 overlay 热重载，inject-main 为冷文件需完全重启）：①inject-main git 链 status/numstat 双双 -z 化——非 -z 的 porcelain 引号路径与 numstat rename 箭头/花括号串会让含空格文件名整类丢每文件 ±N 且可撞键污染映射（实证修复，解析改 NUL 分段：porcelain rename=新名段+旧名段、numstat rename=空路径段信号+旧名+新名）；②防抖 tick 撞在途 tick 由静默丢弃改置 gitRefreshPending 补跑（轮询已删，丢弃成本是下次事件+60s）；③watcher 运行期错误把路径摘出登记表待下轮 tick 重建（原死 watcher 永久占位冻结该路径自动刷新）；④在途解析引入 gitWantPaths 校验防孤儿 watcher；⑤before-quit 补 gitWatchTimer/gitWatchers 归属清理；⑥11 分片 compSuffixHtml 的 r.alt（DB model_id）过 esc 转义；⑦onGitClick 头部重复 preventDefault/stopPropagation 去重；⑧zusage after 子查询 completed_at 缺失随 done_at 用 started_at 兜底（防窗口塌陷取错压缩后首条）；⑨测试：inject-git-status/-multi fixtures 全面转 -z、补跨 pane capsule 守卫用例、compactions 非 main_turn 竞争用例与 test_session_compactions 包路径导入、compaction-rows 补 alt 恶意样本断言；⑩文档：rules §6 命令清单、user-guide 图标±N/压缩标注/常驻说明、README 三语 Token 阈值、spec 无自愈与 stale-offset 边界句。 → v436 压缩阈值行两处易用性（用户规格）：①数值控件组贴行右缘——.zu-ac-pair 是 span 被 label>span{flex:1} 拉伸占满整行使控件停在中部，改 flex:0 0 auto+margin-left:auto 缩为内容宽并推到行末（输入框居最右）；②模式下拉切换数值自动换算（percent↔tokens 双向）——acConvertOnModeSwitch 按当前会话上下文窗口（lastBand.cw，acWarningText 同源，取不到按 1,000,000 兜底）换算：percent×cw→tokens（65%→650k）、tokens÷cw→percent（300k→30%），仅本侧合法值才换算（空/非法保持原样交状态行提示），结果钳对侧合法域（tokens≥100k、percent 30-99），只改显示不提交（input change 落盘，v426 语义不变）；说明行补换算依据句；09 分片换算调用 try 包裹记 acPanelErr（同 ：210 先例）。**换算时序契约（真机实报回归）：委托分支必须先 syncAutoCompactInputs 再 acConvertOnModeSwitch——sync 会把输入框回写为已保存配置的回显，先换算会被抹回原值（65→切 Token 数仍显 65）；集成序列回归锁在 tests/overlay-autocompact.test.cjs v436 用例尾段**。 → v437 压缩标注缓存行去除（爸爸点名）：L3「未缓存输入/缓存读取/缓存创建/缓存命中率」整行不渲染，四行版式回三行（v428 形态减一行）；zusage 侧 cr/cw 字段保留（未来费用/首答估算仍需未缓存口径），仅前端不渲染。 → v438 Token 数低于下限失焦自动钳 100k（用户规格）：sendAutoCompactConfig 非法分支分叉——tokens 模式输入纯数字/kM 后缀（如 65、65k、0.05m）低于 100k 时回显规整 100k 并按 thresholdTokens=100000 提交（替代红字提示），非数字（abc 等）与 percent 模式非法仍提示不提交；钳制值与主进程 writeConfig/引擎 hook 下限同源。收口审查批：用例桩去同步回执（回执回调 syncAutoCompactInputs 回写真值会掩盖钳制即时回显，回显断言原未锁到新行为）、状态行 tokens 提示与 README 三语/user-guide 补钳制说明。 → v439 增强链 OAuth-only 死路修复（issue #440，外部详报；路径1 网关 500 与路径5 kindMap 缺 server/auth/timeout 已随 v1.5.22 的 GLr 批落地，本批收余下三路）：①model-puller 规则路径同型放行宿主「Coding Plan API-Key」登录的 access.type=zhipu-coding-plan-api-key（宿主 schema 与 api-key 同枚举、合并同分支处理；zhipu-account 运行时换发型仍拒）；②规则查不到或已禁用时按 v2/config.json provider.<id> 自定义供应商条目兜底（宿主设置页供应商只落该文件不进 provider_config 规则；kind→api.type 镜像宿主 j8c 映射：anthropic→anthropic-messages、openai→openai-responses、openai-compatible/未知/缺省→openai-chat-completions；fail-closed：enabled:false/enc: 密文/缺 baseURL/builtin: 与 account: 命名空间不可用；同 id 规则可用时规则优先、禁用则条目兜底，enhanceText/resolveEnhanceHost/listEnhanceHosts 三口同门）；③增强按钮点击入口 custom 模式 win32 平台锁文案如实化（原「请完全重启 ZCode」方向误导——v357 平台门不因重启解除，按 platformLimited 提示「当前平台暂不支持自定义增强供应商」，与设置页 EP 分区同口径）。 → v440 悬停门槛（issue #445，用户评论拍板；本提交整批收敛为单一代际）：条面统计格与子代理 preview、工具行 Git/速率（精简 .zu-tsb）/重置卡/套餐额度/增强记录/系统状态六枚 chip、流内子代理速率·工作流卡·状态面板行委托（subTipDocOver）统一悬停门槛——停留 zusage3.tipHoverMs（默认 500ms；⚙ 通用「悬停显示延迟」下拉 100/500/1000/1500/2000，0=恢复划过即显仅手改 LS）才弹出，快速划过不再误触发。条面链（08 分片 tipHoverSchedule/Fire/Cancel）：mousemove 命中换格排程，到点按 lastPt 坐标 elementFromPoint 重命中复核（150ms 节流间隙防「已扫过仍弹」，fail-closed），漂移改靶重排；取消路径含 panel/left-bar、真边界跃迁（tipLeaveAt 的 v99 伪边界 :hover 过滤前置后撤销——排程在途时 tipFor 尚 null，伪 leave 不撤否则流式重排永久打断 dwell、tipBoundaryHide blur/edge 撤先于 1.2s 硬保活窗）、focusin（键盘优先）、改档（含 chip 单槽）、dispose。chip 链（01 分片模块级单槽 zuChipHoverArm/Disarm）：key=chip 元素本体，同 chip 续期不重置等待、换 chip 自动作废、槽身份自校验防过期回调、isConnected 守卫防销毁后重挂；focus/blur 键盘路径保持即时；fxTip/档位说明（tooltip 内 ？ 小目标）与齿轮更新日志卡（红点门控）有意不进门；回答末尾统计行无悬停浮层。收口审查（两轮 6 路并行 review + 私有克隆变异）：修复「待开门窗口内真离开文档不撤排程→指针离窗照弹且无路径收起」MAJOR（tipLeaveAt 重排+tipBoundaryHide/focusin 补撤）与 fire px<0、流内委托撤排程两个变异存活缺口（补行为级断言），全源 harness 种子 tipHoverMs=0 直通既有 chip 测试零感知；与 v247 已移除的 1000ms 停留链无代码关联（tipHover 加星号与 zuChipHover 加星号两族符号不同，v247 符号反锁仍生效）。 → v443 轮播实时速度段（用户规格，specs/status-rotator-work-duration.md）：loading 行可追加「X t/s」实时速度（⚙ appendLiveSpeed 默认开）——逐窗格绑定（行祖先 [data-session-id] expando 缓存），子代理行取 subRate 槽位实时估算（3s 新鲜度，12 分片新增 subRateSlots() 只读引用导出），主会话行取字符流估算；无会话均值回退（静态 avg 曾让全部行恒显同值，用户实报「一直是 76」已撤），测不到实时速率整段缺席；档位色与速度格同源（tpsBand 内层挂类，全局规则零新增 CSS，浅色 .zu-light 加深组，Ultra 连带 ✦）；写纪律每行至多 1 写/秒 row expando 记账、零新增定时器/监听/文档查询；词包补 12 条 {tps} 短语（long 相为主，math-physics/slacking/coding 三包中英双语 weight 3）。 → v444 卡片内嵌形态 track 空闲门（issue #452，specs/perf-lag-reduction.md 规则 19；本批原立账 v441，与 v441/v442/v443 各批撞号，按合入顺序顺延 v444；报告者 Windows 11 打字与滚动「不跟手」，剥离注入后消失）：本机 CDP 取证定因——track 逐帧读几何，宿主每帧改 DOM 时把本帧的样式重算与布局强制进回调（1.3ms/帧、占主线程 7.8%，其中 87% 是嵌套的强制样式重算与布局；页内 A/B 暂停循环后整页样式重算总时间约减半、主线程任务时间约减 9%），是渲染端主因；100ms 心跳、两个 500ms 扫描（answer_rate_line 关闭时跳过重选择器全文档扫描）与每帧推送量级很小。修复：补挂对账仍每帧（纯 DOM 引用读取）；几何段在 cardMode 下按门执行——脏标（render 重建条面、applyBarTheme 切档、dedupBars 解除让位抑制）、cardMode 翻转、视口变化立即读，设置面板/子代理浮层/⋯ 菜单打开或视口保持期（400ms）内逐帧，否则 100ms 兜底对账（时钟回拨的负差视为到期）；条面 main 横向滚动只置脏标（渐隐提示下一帧跟随）；药丸与 below-card 悬浮形态不设门；mount 诊断追加 trackFrames/trackPasses；时钟回拨视为到期并作废保持期截止时刻。只动热文件。验证边界：取证与 A/B 都在本机默认主题上做（A/B 是暂停循环的近似，修复后未在真实宿主复测），报告者环境的绝对占比未测；报告者若用药丸或悬浮形态，本版预期无改善，需其确认主题并提供火焰图。 → v445 近 5 天提交复盘收口（两轮共 13 路并行审查 + 私有克隆变异复核；inject-main.cjs 为冷文件需完全退出重启，其余随热重载/热换生效）：①压缩标注执行模型名裸引不存在的 esc 抛 ReferenceError 被吞（自带 alt 的记录从该段起整块缺失），改走外层 gitEsc，并去掉测试里掩盖它的同名桩；②速度 Tooltip 降级帧（旧二元组 msl）：today/week 日行不再出假空态；叠加模型筛选时左卡如实显示整轮值主数字与真实轮数（不出空态、不伪造 0 轮）；请求数未知时占比列与筛选弹层计数显「—」、分布条不画（不再以 0 宽段配「<0.1%」）；③待替换包转存半程失败回滚：_publish_pending 任何异常（含硬中断）按盘面状态撤回新包并还原旧 journal（此前残留 journal 让手机补丁链永久 deferred 且提示「会自动完成」；rename 后已有旧 pending 的保留 journal，下次发布认领重发），SIGKILL 留下的无包空壳超龄回收；④千问额度链：授权地址只收 https 的 *.qianwenai.com、交出解析归一后的 href（拒 userinfo），slow_down 加长后沿用并封顶 30s（此前只翻一拍，服务端要求高于上限时会一直 slow_down 到超时），终态一律清地址，http_error 沿用当前间隔；手改或清空 token 一并作废设备登录留下的到期与账号，关额度即取消在途登录（state/cancel 仍应答），设置页登录轮询改代际号不再绑按钮节点、取消后提示「登录已取消」；取消后迟到回包不落盘、kill 定时器必清、负值窗口与 errorMsg 不进错误链是既有行为，本批补测锁定；⑤StepFun 选首个 remaining 可解析的桶、毫秒值须 ≥1e11、到期只认毫秒，Ollama until 同款；⑥拉模型与探测补 enc: 密文闸（不外发）与 redirect:error，zcode.z.ai 路由拉模型补 X-Device-Mid（缺头恒 400；设备号只发官方路由主机），带凭据的 fetch 结构锁钉死重定向策略；增强宿主公告、设置页手填 key 的拉模型与额度链读 provider_config 三处同闸（先裁空白再判密文）；⑦热更换代把旧代的「取消在途增强」带回新队列（不再被整表重置丢弃）；⑧git numstat 的路径计数表与 porcelain 的路径集合改无原型对象（__proto__、constructor 这类文件名是普通键，不再丢计数或拿到幻影计数）；⑨受管 worktree 根此前只认 ZCODE_DATA_BASE_DIR env（否则 HOME）：按 setting.json dataBaseDir 迁移数据目录后新建的 worktree 全不认，改为数据根在前、HOME 根兜底的候选表（迁移前后建的和没迁的都认）；⑩更新日志标题行的正则三次方回溯（4000 空格约 10 秒、65532 空格按外推约 70 分钟）改线性解析；⑪全部项目「项目明细」行补费用副行（narrow/tiny 收起费用列时数据不再消失）；⑫系统状态订阅 api.sysmonInterested 裸调 getScope 必抛被吞、项目路径恒空，改 api.getScope；⑬齿轮更新日志卡补进自有浮层豁免（窄分栏不再收条与复显循环）；⑭重启标记读失败不再当空标记删除、publishedAt 非法数值不销账，标记读不到时写入侧抛错不改写（按空合并会覆盖盘上旧通知）；⑮引擎补丁插入体改函数式替换（$ 序列不再被当替换模式展开）；⑯自动压缩切模式后状态行即时重查；补测：增强链主进程守卫（草稿上限、设置文件 0600 门、换目标不复用 Key、宿主来源地址校验）、桥短锁指纹重验与歧义守卫、engine patched_inconsistent 两道守卫、更新日志 6 个转义出口、悬停面板守卫夹具纠偏，两条真机桥用例加「宿主版本不等于登记最新版则跳过」。 → v446 速度格稳定占位（用户 /goal 规格，specs/speed-chip-stable-slot.md）：条面速度格四档宽 12.6/10.9/7.2/2.75em 复用既有窄宽类与折叠段属性（零新增测量），外宽只随布局档位变、不随状态文字变；药丸两档 zu-speed-mid/tight 由 track 按卡片可用宽度升降；精简 chip 三档（12.4/9.7/6.6em）由 zuTsbTierSync 按宿主工具行真实空位选档（挂载当拍到位、宿主压缩让一档一次一档、降档后 2s 静默期防拉锯）；折叠富余判据改读 zuBarContentWidth()（旧 scrollWidth 判据从未成立）；全称两来源（aria-label 展示视图、data-zu-full 真实视图）；新增 overlay-speed-slot 43 例/探针判定 15 例/真实浏览器数据链用例，变异合计 62。 → v447 OpenCode Go 额度撤回按模型换算（issue #453，撤回 v385）：官方文档（opencode.ai/docs/go「Usage limits」）明示 Go 的付费模型共用一个额度、各模型「月度额度」只是整月单用该模型时的标价用量覆盖、请求按模型折算计入同一池，/console/api/go/status 的 meters（Go 档 12/30/60 美元）即该池本身而非「基线」。v385（issue #382）把模型月度额度当成独立池放大窗口总额并重算 percent，实报 Go 档总额被显示成 20/50/100（当前模型 deepseek-v4.1-flash），月窗真实已用 24.20/60=40.33% 被显示成 24.2%，月度额度 15 美元的模型窗口总额缩到 1/4、已用比例放大 4 倍（已用约 30% 钳成 100%）。本批：删除 11 分片 quotaOpencodeModelView 与 28 款模型快照表，quotaChipMode 与 chip.__zuQ 回到源数据原值（窗口 total、used、remaining、percent 不换算）；01 分片 tooltip 页脚去掉 modelBasis 模型口径分支、恢复「套餐池为账号级」固定页脚；额度链、协议、调度器零改动（模型不入键、不触发重查不变）。回归 tests/overlay-quota-opencode-model.test.cjs 重写为「原样展示」契约；参考实现 magpie planquota 同样只读官方 usage 端点的窗口百分比。 → v448 压缩标注变化行去前缀（用户规格「去除上下文变化：这个开头」）：11 分片 compSuffixHtml 的 L2 去「上下文变化：」/en「Context: 」开头——宿主压缩分隔线本身已表达压缩语义，数值行直接以水位变化起句，「减少/压缩消耗/耗时/由 X 执行」措辞不变；compaction-rows 用例断言同步。 → v450 设置行非 checkbox 控件右对齐（用户截图实报「悬停显示延迟」下拉停在标题左侧；v448/v449 已被并行批次占用，按合入顺序顺延）：设置行是 flex 布局，全局 order:2 只覆盖 checkbox——.zu-tip-hover-ms 下拉与 .zu-rst-cdh 倒计时阈值输入框没有 order 规则，停在 DOM 原位（标题文字左侧）；补各自 order:2 靠右（对齐 .zu-ctxov 与 v436 .zu-ac-pair 先例），下拉样式对齐 .zu-ac-mode（appearance:none + 自绘箭头 + 同款边框圆角字号），不依赖宿主原生 select 外观，两处下拉观感一致；overlay-settings 结构锁两条防规则再被删。 → v451 速度格图标与文字贴近 + 完成态紧凑占位 + 窄档按真实空位（用户两次实报截图：一「图标和文字应该贴近的，现在分开了」，二「还是很大的间隔，其次 t/s 也没了，看起来也不是紧张档」；specs/speed-chip-stable-slot.md「稳定占位」修订）：①v446 把标签设成吃掉全部剩余空间、数值恒靠右，任何档位都是图标贴最左、数字贴最右（宿主实测宽裕档图标到数字空 56~124px）——改标签 flex:0 1 auto、空标签 display:none、删窄档/药丸紧张档/精简紧张档三处 justify-content:flex-end，图标/标签/数值/单位成组靠左（精简 chip .zu-tsb 同规则）；②完成态没有状态词，此前在紧凑/宽裕档占 131/176px（面宽只有约 76px），把用户状态条挤过临界掉进窄档又丢了单位——改任何档位都用 7.2em 下限的紧凑占位并保留单位（:has 判空标签，零 JS；内容比下限宽时按内容、不裁切）；③窄档下带状态词的面按真实空位定形态：空位 = 容器宽 − 其它格内容宽（不含速度格自身），空位 = 容器宽 − 其它格未折叠时的窄面宽（整条档位探针顺带量的第三档，与折叠状态和速度格自身宽度都无关），装得下中等占位 + FOLD_HYS 时条上加 zu-sp-roomy、显示状态词与单位，不够立即收成图标+数值（12 分片既有 250ms 窄宽检查内判定，无新增测量，切主题摘除）；④整条选档探针给完成态的空标签填占位文字，恒按有状态词的档位占位量自然宽（否则一轮对话里整条跟着升降档）。占位改按面类别恒定：走字、换工具名、位数变化不改宽度，只有状态词出现或消失时变（紧张档两类同宽）；外宽分档常量、折叠优先级与协调器零改动；位数变化时数值向右伸展、不再右对齐。 → v452 速度格面去「历史」标签与「≈」估算前缀（用户指示；specs/speed-chip-stable-slot.md 面表修订）：数据库回退与完成态同面（无状态词，紧凑占位带单位），不冒充实时的区分仍在（无流光、aria/菜单全称写明「最近一段」、tooltip 回退卡）；子代理/生成中估算的数值去掉 ≈ 前缀，估算态靠「代理/生成」标签与流光区分；tooltip 与 aria 全称的措辞不变。 → v453 完成态紧凑占位下限 7.2em 收至 6.6em（用户实报「右侧空白的区域太多了」附三张截图；specs/speed-chip-stable-slot.md 完成/紧张两表行同步）：v449 的 7.2em 按最坏情况「23:59:59」标定，对常见 70~150 t/s（四~五位数值）常驻 13~21px 右空白；改按「250.0 t/s」+约 4px 余量标定（12px 字号 79.2px、14px 92.4px），999.9 以内全部装在下限里、9999.9 与更宽字族按内容伸展不裁切；窄档带状态词面仍 7.2em，两类在窄档差约 7px（面类别差，与宽裕/中等档一致）。 → v454 生成中估算去「生成」标签（用户指示，接 v452 的去「历史」与「≈」；specs/speed-chip-stable-slot.md 面表修订）：估算面与完成态/数据库回退完全同款（无状态词、紧凑占位带单位），生成中靠流光动画区分，子代理仍带「代理×N」标签；aria/tooltip 全称（「生成中… 估 X t/s」）与数据口径零改动。 → v455 速度格占位从固定档位改为内容自适应（用户第四轮实报「空隙还是有点大」附六张截图；specs/speed-chip-stable-slot.md「稳定占位」契约改写）：宽度=内容，下限 6.6em、档位只留上限（宽裕 12.6em、紧凑/窄/药丸中等与紧张 10.9em、极窄 2.75em 仅图标），超长技能名在上限处省略、任何情况不推邻格；固定档位按最坏情况预留的 40~85px 内部空白归零（实测常见面 0~10px）。面类别宽差、zu-sp-roomy 宽度覆盖、完成态专用规则随之删除（roomy 保留窄档标签/单位的显示职责）；协调器、折叠、精简 chip 三档零改动。代价：状态词/数值/计时变化时占位随内容伸缩（用户接受），同格面内恒定。 → v456 速度格上限统一到速度态宽（用户定稿「最大不能超过速度态时的宽度」附三张截图：⚡130.6 t/s / 思考·2:43 / 执行·0.0s）：完成态内容自然宽 ≈95px（格 padding 7px×2+图标 14px 不随字号缩放），上限=calc(38px + 4.8em)（固定像素 38=padding 14+图标 14+gap 10 不随字号缩放，文本 4.8em 随格字号、留大字号/宽字体度量余量）——14px 格字号 ≈105px、12px ≈96px、11px ≈92px，任何界面字号都贴住速度态内容；数值本体各字号恒完整（unit「t/s」在 9999.9/子代理长数值下最多裁尾几像素）；带状态词面标签收缩省略（思…）；v455 按档位上限（12.6/10.9em）废除，zu-tight 与药丸中等/紧张改挂同款 calc → v457 速度 Tooltip V3 热力图 token 行与数值贴右（用户截图规格，specs/speed-tooltip-v3.md §25；本批原立账 v451，v451 至 v456 已被并行线本地占用，按合入顺序顺延）：本月日历/全部日历/周列/月列/日卡五形态的速度下方新增当日（月列为整月）Token 总消耗行（输入+输出，经 fmtTok 跟随万/亿开关）；数据链=zusage _speed_turns 可选键 tk（每模型 token，与 msl 对齐，仅多模型或含未入列 token 的轮携带）与 _speed_days 日桶第 7 位 tk=[当日输入,当日输出,每模型 token]（空日仍 6 个 0、msl 步长恒 5；每模型段只给多模型日的最近 90 天，最坏满帧 99.8KiB、贴近上限值域的库仍会略超 100KiB，见 spec §8），渲染端解包出 row.tok/model.tt、只选部分模型时按所选模型 tt 重算（任一未知即 null）、spd3Aggregate 同口径聚合；tok 未知（旧帧、筛选后无法精确归属、合计段非法）不出行、绝不估数；速度与 token 数值贴格右缘（日号仍左上、模型点右上，左卡表格不动）；格高与格宽按 CSS 容器查询分档缩字（只把 .zu3-hm-grid/.zu3-hh-grid 的格设为尺寸容器，日卡不设），过矮或过窄整行隐藏、速度永远保留；周列/月列窄格用紧凑写法（1234.57万作 1234万）；日卡/月卡加「Token 总消耗」行（输入·输出拆分仅未筛选时带），格 aria 补「消耗 X token」。 → v458 子代理窗格统计行（用户规格，specs/subagent-turn-stats-line.md；本批原立账 v447，按合入顺序顺延）：sess_subagent_* 只读分栏的回答末尾也追加与主会话同款确定性统计行——03 分片伪 owner 观察器（sid 键：detRoot/getScope/statsFor/isCurrentTurn）接入 detOwnerOf 无归属回退，扫描/占位/富文本/诊断整套既有机制复用；身份取窗格自身的桥 scope 属性（远端或带工作区身份的窗格不认领，不借同窗本地实例的身份），store 按本地键精确直绑或走桥 v2 acquire 租约，生命周期搭 sharedTick/detOwnerOf 便车（零新增定时器/文档查询），主开关关闭与换代清理都释放租约；02 分片 noInst/isCurrentTurn/stale 三门对在册观察器放行（typeof 守卫，主会话实例走原门），存量轮（tracker 无记录）只给窗格最后一轮发请求且不插占位；取数带页面轮号（即用量行 parent_user_message_id，与 turn_id 不是同一套 id）：主桥走 token_rate --turn-ref，只认该会话内该轮号对应的唯一一轮、且 turn_usage 已有该轮终态行（完成、取消或出错）才出数，进行中/库未追上的轮空输出，不回退到最新一轮（没有轮号的子代理 sid 维持 --current）；latest_turn_id 对无 main_turn 行的会话在不带提问时刻的查询上补回退（排除压缩行，探测失败保持过滤，--current 路径不变；token_rate 根与插件副本同源）；inject-main 冷文件需完全重启生效 → v459 速度格全部格面固定宽 + 去右内边距 + 右侧间隙 +10px（用户第六轮实报四张截图「上述状态变化时，宽度不一致，还是有抖动」，并指示「去除右侧的 padding」「右侧空隙再增加 10px」）：v455/v456 的内容自适应区间 [6.6em, calc(38px+4.8em)] 留下抖动，宿主实测 14px 格字号 60.5 t/s=92.4、101.4 t/s=94.95、执行 0.0s=105.2，状态每切一次其余格跳约 13px；改 width:6.6em（速度态宽，任何格面同宽），右内边距 0（带状态词面挤进固定宽的前提，标签收缩省略 思…/执…），其后分隔线加 10px 透明左内边距（写进盒宽而非 margin：折叠判据 zuBarContentWidth 不计外边距），仅图标档取消间隙；药丸把右内边距改成右外边距保持条内间距；speedNeed 同源改 6.6×格字号+10；精简 chip 不动 → v460 速度格状态词与数值之间去掉「 · 」间隔点（用户第七轮三选一裁定「宽度不变，去掉间隔点」；备选是放宽 12~15px 保留间隔点）：v446 起宽裕档的「 · 」连内边距占 16px，固定宽 6.6em 里带数值的两字状态词一律省略成「思…」「执…」（v456 上限 105px 下标签盒只有约 37px、小于自然宽 44px，同样省略）；去掉后「执行 0.0s」余 3.2px、「思考 4:28」余 1.7px、「执行 59s」余 7.7px 全部完整，更长的（12:34、1:05:00、代理 28.8 t/s、英文 Think）才省略；无计时时不再有悬空的间隔点；删基础 ::after 规则与窄档/药丸中等的两条去分隔符规则，全部档位与精简 chip 一致 → v461 子代理面改为「子·X」（用户规格「代理 28.8 t/s 改为 子·X」）：固定宽里「代理 28.8 t/s」被整个省略成「…」；改为单字「子」+ 贴紧的间隔点 + 速率，不带单位（英文 Ag·X）；六字符数值（1286.5）带点放不下，退成不带点的「子1286.5」。数量不再上面——「子×N·1286.5」放不下会被省略成「子…」，全称（aria/菜单/tooltip）仍有 ×N。实现：zuSpeedFace 子代理分支标签按数值长度取「子·」或「子」、单位置空、面对象带 glue；zuSpeedFaceHtml 据 glue 给标签加 zu-sp-glue，06 分片用 -5px 外边距抵消 .zu-live 的 gap 让点与数值贴紧（实机截图对比过贴紧与留 5px 两种排法） → v462 速度格左内边距也去掉（用户指示「左侧的 padding 也去掉」，贴的是默认条速度格 DOM）：默认条 .it.zu-speed:not([data-zu-speed-min='1']) 加 padding-left:0，图标贴格左缘（即状态条左缘，.zu-in 无横向内边距），.zu-live 可用宽 66.4px 变 73.4px（14px 格字号）；宽度仍是 6.6em、右侧间隙 10px，邻格不动。选择器用 :not(.zu-pill) 排除药丸——药丸有底色与 12px 圆角，图标靠这 7px/4px 左内边距离边缘；也没有做成「左内边距改左外边距」：药丸中等/紧张档自带 4px 左内边距，外边距抵消不了、会多推 7px。仅图标档保留两侧内边距 → v463 无计时面换四字说法（用户实报截图「执行」右侧空一大块，指示「优化为 正在执行」）：宿主 inputStreaming 行不写 startedAt，工具开跑前数值位为空、两字状态词只占 28px；带计时的四种面（thinking/toolgroup/skill 兜底/tool）在无计时那一刻把已登记的短状态词换成四字（执行=正在执行、读取=正在读取、思考=正在思考…，英文动名词 Running/Reading…），一出计时换回短状态词 + 数字。实现：07 分片 zuSpeedFace 前加 ZU_SPEED_NAKED 表（行 = 短 zh/短 en/无计时 zh/无计时 en，按当前语言的短标签查），zuSpeedFace 末尾在数值为空时替换。只改格面，aria-label 与菜单全称仍是 text；技能名、MCP 服务名、未登记工具名不换。实机量过四字 56px 在默认条与药丸各档都放得下，英文取药丸宽裕档也放得下的短动名词 → v464 长计时面不出文字标签（用户实报截图「思... 1:22:02」，问「为什么展示 思...」）：计时满 1 小时起紧凑时间写法从 59:59 变成 1:22:02 或 N天N时，数值自然宽由 39.7 涨到 45.7~52.8px（14px 格字号）；固定宽 6.6em 里扣掉图标与间隙后标签加数值只有 68.4px，两字状态词要 28px，数值不裁、状态词被省略成「思...」。带计时的四种面（thinking/toolgroup/skill/tool）在 elapsedMs 不小于 3600000 时标签置空（复用 .zu-sp-label:empty 的 display:none），只留图标加时间；格宽不变，aria-label 与全称不变。实现：07 分片 zuSpeedFace 末尾在无计时分支之后加一条 else-if，zuSpeedFace 与 zuSpeedFaceHtml 多一个 autoWidth 入参，精简 chip（11 分片）调用时传 true——chip 按内容定宽、中等档本就按 Think 23:59:59 标定，状态词放得下，不让位。换写法（1h22m 47.2px、N天N时 45.7px）同样放不下，所以不走换写法；英文较长状态词配五位计时的既有裁切不在本条范围 → v465 热力日历格宽裕放大档（用户截图：本月格数字四周大块留白，指示「有多余的间隙时适当调整速度和消耗数字的大小」）：zu3hc 容器（本月/全部日历格，spec §26）加只有 min- 下限的放大档 (min-width:56px) and (min-height:39px)，速度 .zu3-v 与全部日历 .zu3-cv 统一 9/12 到 14px、token .zu3-tk 两形态选择器重述 8/9 到 10px——两形态高特异性基础规则都要重述才放大得动；放大档与缩字档（带上界）和隐藏线（<N）范围不交、排在全部缩字档之前，39px 下界取最高缩字带 26.5~39px 的上界衔接；4/5 行月历（内容高 59.7/45.4px）与 5 行全部日历（40.4px）命中，6 行月历（35.8px）留在缩字带不放大，宽下界折算视口约 858px 以下不放大；自然宽真机 CDP 实测 14px 速度最长 46.7px、10px token「9999.99万」52.3px，距 56px 各余 9.3/3.7px；周列/月列（zu3hw）与日卡（.zu3-dcv 18px）不参与 → v467 回答末尾统计行补捞最新完成轮（用户实证：任务完成时不在会话，切回后回答尾末没有统计行）：主会话实例每次换绑（切会话/新标签）都新建 tracker（08 分片 createTracker），切回时从快照窗口补捞的完成轮恒非亲历（observedLive=false），且窗口头部行只有最近完成轮带真实 outputTokens、更早的恒 0——v86「非亲历+无有效输出静默不插」让这类轮永远无行（真机 diag 实证缺失轮清一色 line:none/live:0/out:0，亲历轮正常出行）。修法=该类轮在仍是实例活跃轮（isCurrentTurn，无更新轮顶替，--current 语义正确定位这一轮）且非压缩轮时，按既有 --current 通道发富文本查询（最小替身只带 sessionId），到达后下一拍经缓存穿越插入、不插占位——空回执不写缓存即永不插行（v458 存量轮同契约），用户新提问后 promptTs 前移、旧轮回执为空自然放弃；被顶替的轮仍由 flush notCur 门静默丢弃。只救「最新完成轮」，更早的缺失轮维持 v86 既有限制（turnRef 泛化属 inject-main 冷文件方案，用户裁定不做）；diag 行状态新增 backwait。规则「重启后历史轮」条同步改写，spec det-backfill-line.md 新建 → v468 增强记录面板失焦不与面板内点击抢跑（issue #476：点提示词增强出感叹号后，「最近增强记录」面板里的「设置」点不动）：增强按钮的 blur 原先直接 hideEnhanceTip——点过按钮后焦点留在按钮上，再按面板内任意按钮时 mousedown 先移走焦点，blur 抢在 click 之前把面板收成 display:none，click 落到下方页面，Footer「设置／查看全部历史／清空记录」整排失效，失败与警示相位同现（精简/默认/药丸同现，与样式无关；无头 Chrome 真实指针三样式实证）。修法同 issue #474 的速度 chip 齿轮：指针仍停在面板上（enhanceTip.matches(":hover")）时失焦不收，移开由面板 mouseleave 延迟收起接管；指针不在面板上（键盘 Tab 离开）照旧即收，无 matches 的降级环境不变。规格 specs/prompt-enhance.md 增强历史记录条与验收 11 → v469 精简样式设置入口补回（issue #474：精简下速率图标悬停卡是速度整卡，「打开设置」只在无轮表的回退卡里，正常用过一轮后设置面板打不开）：精简速率 chip 调 spd3RebuildOr 时传 cfgBtn，整卡标题「生成速度」后出一枚齿轮图标按钮 .tps-cfg（图标同状态条 ⚙，用户裁定「改为设置图标，和底部状态栏的一样」；点击走 tpsTip 既有委托开面板，同 chip 右键）；默认/药丸条面的速度卡不传不出；面板说明与用户指南改述。chip 的 blur 收卡加「指针仍在卡上不收」门（用户实报：先点 chip 再点齿轮，mousedown 移走焦点，blur 抢在 click 前收卡，面板打不开；实机追踪证实）。同代（用户截图「现在的太宽了」）：精简 chip 三档宽度由固定宽改为上限 max-width——按内容定宽、不超过当前档位（12.4/9.7/6.6em），完成态不再给状态词留空位；档位判定与窄窗让位不变 → v472 增强提示词读取失败分流 + 本卡内选框（issue #477：输入框里有可见文字，点增强却提示「先输入内容再增强」，报告者反馈重启后恢复；本批原立账 v469，v466 至 v469 已被并行线占用，v470 与 v471 也已被并行线立账，按合入顺序顺延）：旧实现只取卡内第一个 v4-composer-input，且找不到节点、桥未就绪、getText 抛错、桥读空、真空草稿五种状态并成同一句提示。改为只在本卡内选取（实例绑定的输入框可见即用，否则卡内首个可见节点，再回到被折叠的绑定输入框，最后卡内首个隐藏节点），不外扩到页面，按几何就近取页面内输入框会选中相邻分栏的那一个，把别栏草稿发给模型再写回去（首轮审查夹具实证）；五种状态各给真实提示：找不到节点提示未找到当前输入框，桥未就绪提示输入框暂不可读并给出重试与完全重启指引，读取抛错提示读取草稿失败，桥读回为空而节点自身 DOM 文本非空提示未能读取输入框里的草稿并给出重试与完全重启指引（宿主 E2ELexicalInputBridgePlugin 在编辑器根节点缺失时回退绑到页面第一个同 testid 节点并覆盖已有桥；报告者主张这是成因，触发条件无现场证据），真空草稿仍提示先输入内容再增强；回包时输入框不可读或读取抛错改提示本次结果未应用；DOM 比对只判空，不解析、不外发 → v473 团队套餐增强失败文案带环节（issue #481：团队套餐点增强恒报「当前套餐暂不支持增强」；本批原立账 v469，v469 已被 issue #474 占用、v470 与 v471 已被并行线立账、v472 属 issue #477，按合入顺序顺延）：根因在主进程 model-puller 的团队 PAT 三步换发——第②步在 api_keys 列表里要求条目带 apiKeyId 字段，线上条目没有这个字段（issue #481 报告者抓包，维护者未用真实团队账号复核；密钥 ID 在 apiKey，宿主 ProjectAccessTokenClient 同款读 apiKey），团队密钥恒找不到、换发在本地就断掉，而所有失败分支静默回 plan_auth，渲染端一律显示「套餐不支持」；连带 expiresAt 是秒级时间戳却直接与毫秒时钟比较，PAT 记忆永不命中，每次增强重跑三步。修法：主进程侧（model-puller 与额度链 ensureTeamPat 同批）两链统一把条目 apiKey 当密钥 ID 查找与拼 URL，expiresAt 小于 1e12 视为秒换成毫秒（离谱值按缺失处理，密钥 ID 为路径段保留写法时拒发），每个失败分支回固定环节码（selection、token，customer、keys、pat 三步各分 http、mismatch 或 missing、shape，另有 network），HTTP 类另带状态码——只含环节与性质、不含任何凭据；增强回执新增 kind team_auth 加 reason 与 status，并落一行只含环节码的日志。渲染端（本代）：工具栏增强与设置页测试区共用 enhanceTeamAuthText，把环节码本地化成「团队凭据换发失败（第 N 步…，HTTP 状态码）」，表外码工具栏回落 error 短语、设置页测试区回落通用失败文案；plan_auth 文案与非团队源不变。夹具改成线上同形（12 字段、无 apiKeyId、秒级 expiresAt）。规格 specs/plan-glr-credential.md 团队条目与 specs/prompt-enhance.md → v474 生成速度估算只计真实生成（issue #483：生成中切换窗口或会话后速度格一瞬间虚高数倍、约 2 秒回落，维护者本机在来回切换会话时复现；本批原立账 v473，v473 已被并行线立账，按时间线顺延）：切换会话必重挂，主会话实例新建 tracker，校准比例回到默认 2。真机实证（macOS、ZCode 4.0.0）：冷会话新建 tracker 的首个快照是尾 60 行，窗口随后一步从 60 行回填到 288 行，被压住的增量帧 71ms 内涌入 43 个 seq；单纯隐藏窗口与主线程卡顿 3 秒不产生这类增长。四条加固：不是这段时间生成的字符不计入速率分子（此前没见过的旧行按出现时的长度不计，出窗后回来的行按它回来时或出窗时的长度取更保守的那个），校准分子仍计入；tracker 建立 300ms 内每一帧字符增长的入库都改作新基线（逐条与合并入库一视同仁，不按帧间隔判，首个读数因此晚到约半秒），昂贵会话的第一个合并入库可能落在这段之后，放宽到建立 1.2 秒内、只做一次，换会话、换纪元与 clear() 后重新起算；字符数比上一条快照少就沿用它下降前的速率一个采样窗（2 秒），保持窗随每次下降重新计时，窗结束后 400ms 内与新基线不满 200ms 期间继续沿用，再回到正常计算，窗结束 400ms 之后才等来下一条快照的保持作废、不回显旧速率，输出已停 500ms 以上才来的下降不沿用，窗内再次下降续期时不看停了多久；校准比例按会话 sid 记在模块级，重挂时沿用。采样窗、最短 200ms、停更 2 秒判陈旧、迟到投递按窗口平均等既有口径不变。报告者的两条根因主张经核对都不成立，没有按它们去改宿主侧成因：他推测的「切回后行文本短暂缩水」在本机 5233 条通知里零出现，没有证实，字符数下降只做了上面这条防御性的保持窗（假时钟模拟约 1500 个缩水场景，读数稳定在真实值）；「校准被尾窗截断」不可达，tracker 要求 turnHeader 在窗口里，header 在则整轮的行都在。规格 specs/live-rate-estimate-robustness.md → v475 精简速率 chip 紧张档不空白（用户实报截图「精简模式下，如果空间不够了，可以折叠 git chip、而不是把速度 chip 给隐藏了」；原立账 v470，按合入顺序顺延；排查证实速度 chip 没有被摘除，窄窗下它落在紧张档，而紧张档无条件去掉状态词与单位：只有状态词、没有数值的面——后台智能体在跑时合成的「正在派发」、工具已启动未开始计时的「正在执行」等——只剩左右内边距，成了约 12px 宽的空壳；截图像素量得「电脑操作」到 Git 图标的空隙 34~37px，等于空壳 chip 的 33px、不等于无 chip 的 17px）：06 分片紧张档拆成两条规则——单位照旧隐藏，状态词只在数值非空时隐藏（.zu-live:has(>.zu-sp-val:not(:empty))），数值为空保留状态词；四字说法整枚 chip 约 69px，在 6.6em 上限内，不多占空间，Git chip 等级与档位判定不变；长标签顶到上限照旧省略。速度 chip 不新增「空间不够就摘除」的路径 → v476 精简速率 chip 会话均兜底面（用户裁定，承接 v475 排查时发现的相邻行为；原立账 v471，按合入顺序顺延）：有会话均而没有最近一段速度、也没有实时视图时，chip 面按 v298 裁定留空——chip 没有图标，留空就是任何档位都只有内边距的空壳（节点仍挂着，它是精简模式右键设置入口）。改为显示「均 X t/s」：11 分片回退态在最近一段速度为 0 且会话均大于 0 时给伪视图传 avgFace 并取会话均作数值，07 分片 zuSpeedFace 据 avgFace 出标签「均」（英文 Avg）、面对象带 avg、zuSpeedFaceHtml 给标签挂 zu-sp-avg 类；档位色按会话均，aria-label 写「生成速度 会话均 X t/s」。有最近一段速度时仍是 v298 的面（最后一轮真实速度、不带「均」）；tooltip 不变。紧张档去标签规则对 zu-sp-avg 不生效，窄窗显示「均X」，会话均不冒充最后一轮速度。状态条速度格同一状态仍是有图标无数值的格面，不动 → v477 速度格空数值位不占位（Windows 兼容审查实测；原立账 v477）：无计时面只有标签，空数值 span 却仍吃 .zu-live 的一个 5px gap。zh-CN Windows 上 system-ui 解析为微软雅黑 UI（拉丁字母与数字也走雅黑，不是 Segoe），英文动名词自然宽超过 v463 标定的 ≤ 约 55px@14px（Running 59.5px、Reading/Sending 57.5px、Loading/Starting 56.6px），11px 界面字号 + 药丸宽裕档标签可用 44.59px，「Running」「Sending」「Reading」被省略成「Runni…」，真实浏览器契约「untimed four-character labels are never clipped」在 Windows 上恒红（此前被 Chrome 夹具在 Windows 上起不来掩盖）。固定宽速度格里 .zu-sp-val:empty 与 .zu-sp-label:empty 同款 display:none，标签可用 49.59px；精简 chip（.zu-tsb）按内容定宽不动，带数值面没有空数值位，间距、格宽 6.6em、字体与档位判定都不变。带数值面的标签在雅黑下仍按 v459「放不下时收缩省略」（11px 界面字号下「思考 4:28」差约 0.9px），Windows 余量记入规格。规格 specs/speed-chip-stable-slot.md → v478 窄档与药丸紧张档只在数值非空时去标签（v475 精简 chip 同款语义搬到条面，用户实报截图「速度格只剩扳手图标，其余全空」）：默认条窄档（.zu-narrow）与药丸紧张档（.zu-pill.zu-speed-tight）原规则无条件 display:none 标签与单位、只留数值——只有状态词、没有数值的面（后台子代理派发中的「正在派发」、工具未开跑的「正在执行」，正是 v475 在精简 chip 上修过的同一批面）数值为空，格面只剩图标+全空，分隔线紧贴图标。修复=两条去标签选择器加 :has(>.zu-sp-val:not(:empty)) 条件，无数值面保留标签（四字说法 v463 在最紧档放得下），有值面与计时面窄档行为不变；与 v477 的 .zu-sp-val:empty{display:none} 互补（:has 按 DOM 内容匹配、不看 display），空数值位不再悬 5px。活页面离屏夹具实证窄档/药丸紧张档「正在派发」显示、计时面与数值面不变 → v479 本月视图月份导航（用户规格，specs/speed-tooltip-v3.md §28）：时间「本月」图表头右端的统计区间 chip 换成月份胶囊 .zu-sv3-mnav（前后切月；点月份文字唤起月历弹层 .zu-sv3-mpop 直接选月；皮肤参照宿主 EndDatePicker），可回看历史月份的日均生成速度。core：sel.mon 所选月；月窗右端收在月末 min(下月 1 日 0 点减 1 毫秒, now)——整体均值与模型分布从时间窗过滤后的整池算，历史月右端不收会把之后的月份一并算进去；an.mon 给出有效月份与导航下界 lo（全部范围取 speed_days 首个非空日行与轮表最早一轮的较早者——不是固定 550 天窗口起点，否则会让人翻到一串必空的月份；其余范围取范围过滤后池最早一轮；sel.mon 越界钳到最近可看月）；全部范围用混合数据源（用户裁定）：轮表完整覆盖所选月时只用轮表，覆盖不住（已截断且最早一轮不早于月首）才改用 speed_days 日行池，约 550 天可回看。view：胶囊只在月视图出现、原区间全文降为 title；空月不走空态接管（保留日历与导航，原因由通知行承载——否则胶囊随图表头被替换，用户困在空月上）；时间 Tab 与左卡标题带月份（跨年才带年份）、图表标题带年月。wire：四类动作的状态机 spd3MonthAct 单点实现（06 主卡链 spd3Activate 与 01 精简链 tpsSpd3Activate 共用，不各写一份），SPD3_MON 侧信道带出当前卡的有效月份，弹层锚定走 spd3MonthAnchor；焦点归位走 spd3MonthFocus 且只在键盘路径做（指针按下触发的重建后卡内焦点留不住，实机探针实证）；月历弹层与筛选弹层互斥（双向），点弹层与胶囊之外即收（被点控件照常处理，spd3MonthOutside），Esc 同层收起并把焦点归还月份文字；切 Tab 收弹层、所选月保留，整卡隐藏时弹层态复位，会话切换复位。顺带修复（实机取证）：「模型筛选」标签入口在两链委托白名单里按无人使用的类名匹配、自 v390 起点不开，没有「+N」时筛选弹层完全打不开——白名单改认 [data-sv3-fopen]。Python、快照协议、inject-main.cjs 零改动。 → v480 输入桥记忆与归属凭证（issue #501，specs/prompt-enhance.md「输入桥记忆与找回」）：v1.5.24 上输入框有可见文字、点增强仍提示「输入框暂不可读」，即节点在、桥没了。宿主 4.0.0 渲染包静态核实（字节与报告者所读一致）：Lexical registerRootListener 注销时以 (null, 当前根) 回调一次，E2ELexicalInputBridgePlugin 的监听回调先 detachBridge(前根)，再 attachBridge(resolveInput(null))——后者退回 document.querySelector 取页面首个同 testid 节点并覆盖其上已有的桥，effect 收尾的 detachBridge(attachedInput) 再把桥对象与 data-e2e-lexical-bridge 一并删除；卸载任一编辑器都会误伤幸存的输入框（编辑器仍以它为根、草稿仍在），宿主补挂轮询找到节点即停、不再重挂，此前只有编辑器重新挂载或重启才恢复（与 #477 报告的「重启后恢复」吻合）。宿主没有重挂入口，插件按归属凭证找回：见过「就绪且确属本节点编辑器」的桥记进页面级 WeakMap window.__zusageEnhanceBridges（按节点索引，热更换代与多实例共享；按钮对账点每拍顺手记实例绑定的输入框，点击与回包解析时记当前选中节点），桥丢了再按同一凭证核对后取回。凭证：沿输入节点的 React fiber 上溯（限深 24）找 LexicalComposer 的 context Provider（memoizedProps.value=[editor, config]，真机 4.0.0 实测距输入节点 5 层），editor.getRootElement() 就是该节点，且桥的 getEditorState() 与 editor.getEditorState() 是同一对象（桥只闭包自己的编辑器）。三种判定：凭证成立则照用并记住；判明是别栏的桥则不用它，改取记住的本节点的桥，没有则提示与桥未就绪相同（不把别栏草稿发给模型或写回别栏，v472 残留「桥非空而读到别的编辑器草稿不判」随之收窄为「无从判定时不判」）；无从判定（无 fiber、找不到 Provider、编辑器根不是该节点、桥没有 getEditorState）则沿用 v472 口径照用，不记住、不找回。取回时重新核对（节点被别的编辑器复用即不成立）；从不改写宿主节点上的桥属性。报告现场是否由该链触发无实测（本仓库只在夹具里确定性复现宿主清理，未在真机制造故障现场）。Python、快照协议、inject-main.cjs 零改动。 → v481 子代理面板左列运行中标识与计数同源（用户实报「顶部 2 个子代理运行中、左列看不出哪个在跑」，specs/subagent-detail-panel.md）：左列此前只对库中无记录的纯新会话（rec===null）渲染 zu-spnav-live 估速行，已有完成请求、正在跑下一请求的任务（快照 list 项 active=true，zusage 30 秒窗口）在左列与已完成任务同貌——明细页 meta 早在消费 active，左列没接，且估速行本身在槽位未绑时是空串、思考期是「估算中…」，纯新会话也可能整行不可见。新增 subPopIsRunning（rec===null || rec.active；旧快照无 active 字段按不运行降级）作唯一判定：左列运行中任务名前加 6px 绿点 .zu-spnav-dot（同顶部 zu-spstate.run 与底部 chip 的绿点语言，暗 #3ecf8e、亮 #0c8a63），估速行渲染条件从 rec===null 扩到该判定，明细页 meta 的 r.active||rec===null 同步收敛到它；顶部「N 个子代理运行中」与 sig 里的 runN 从「3 秒内有估算速率的槽位数」改为左列同源的运行中任务数（subPopRunningCount 改收 items，槽位信息经 subPopItems 的 rec===null 项流入）——思考期无字符流不再少报或显示「暂无运行中的子代理」，底部 chip 的合计速率链（subRate.sum）不受影响、仍按速率新鲜度走；subRateTickPanel 的 .subrate 选择器扩到 .zu-spnav-live，左列估速文案（估 X t/s／估算中…）随 800ms 逐拍刷新（此前只在面板重建时写一次）。快照协议、Python、inject-main.cjs 零改动。 → v482 模型选择器峰谷倍率徽标（BigModel/GLM Coding Plan 套餐，specs/model-peak-factor-badge.md）：宿主模型选择器弹层每个模型行右缘显示当前时段额度消耗倍率（GLM-5.4 非高峰 0.67×/高峰 2×、GLM-5.3 1×/3×、GLM-5.3-Flash 0.4×/1.2×），按快照生成时刻 Python 判定的时段显示单值、title 带双档全貌（「高峰 X× · 非高峰 Y×（额度消耗倍率，高峰：周一至五 14:00–18:00）」）；系数未收录模型不显示（Highspeed 等；FlashX 初版未收录，后补体验版系数=flash×2.5，口径见 specs/peak-valley-time.md）、start-plan 排除、弹层打开中跨 18:00 不实时变（均维护者拍板）。口径单一来源=快照新顶层 peak.glm_plan 段（token_pricing.peak_snapshot_segment 纯函数现算 is_peak/next_change_at/factors，与 speed_history 同门控：serve 非 lean 与桌面 json 带，CLI 报表/MCP 不走 snapshot() 零影响，中继 lean/远端子查询/远端投影不带），overlay 侧零时段规则、JS 不重写系数表。行级门控三段回退：最近祖先 data-model-provider-key（值 registry-provider:<providerId>，编码套餐账号 providerId 即 quota 链 account: id，ZCode 4.0.0 app.asar 静态取证）剥前缀按 account:+bigmodel/zai+-coding-plan 判定，缺失时回退行 testid value 首个 / 前段，再回退本 pane effectiveQuotaProvider；模型名取 testid value 首 / 后段（registry 模型 name=modelId），缺失时回退首 span title、再回退整行文本，小写化后与 factors 键精确等值匹配（不用子串——防 GLM-5.3-FlashX 误命中 GLM-5.3-Flash，未收录必须不显示）。非对称多实例语义：门控不过的行整体 no-op 绝不摘除（多分栏多实例并发扫描同一弹层，防非 GLM 实例扯掉 GLM 实例刚挂的徽标），摘除与原位更新（React 复用行 title 整套换，防内容漂移）只由门控通过者驱动。接线复用 12 分片 hcObserver rAF 即时 + heavy 600ms 兜底，不新增监听器；徽标 data-zusage-peak 标记幂等，随弹层关闭随宿主 DOM 销毁，dispose 零新增。UI 按维护者参考图：行右缘、margin-left:auto 文档流内追加在行内徽标容器末尾（✓ 为 absolute right-2 在 pr-8 padding 区，零重叠）、calc(var(--ui-font-size,14px)-2px) 弱化小字。引擎改版锚点失配则静默失效（锚点清单在 spec）。 → v484 倍率徽标数值排版（真机首版反馈「丑陋」，对照维护者参考图）：首版按尾零裁剪（2×/3×/1.2×）各行宽窄不一、左缘参差，且 -2px 缩小字号在行文本旁显得瘦弱、离选中 ✓ 太近。改为恒两位小数（2.00×/0.67×/1.00×）+ tabular-nums 等宽数字成列右对齐、字号随行文本（去掉 font-size/line-height 覆写）保持弱化灰、padding-right 2px 改 6px 与 ✓ 留出呼吸空隙（✓ 仍在 pr-8 padding 区 absolute right-2，零重叠不变）。规则/门控/数据链零改动（specs/model-peak-factor-badge.md 同步 UI 节）。 → v485 子代理面放得下就带单位（用户规格「需要展示 子·138.9t/s，展示得下的时候不要隐藏 t/s」；本批原立账 v480，v480/v481 随并行批次先行合入，v482/v484 属峰谷徽标批次 PR#507 先行合入，按合入顺序顺延 v485）：v461 的子代理面恒不带单位，但实机 CDP 量宽（14px 格字号、.zu-live 73.4px，克隆换面量矩形）显示多数常见值装得下。07 分片 zuSpeedFace 子代理分支改为：≤4 字符数值保留点 + 单位「子·28.8t/s」（实机余 8.1px）；5 字符数值（138.9/101.4/12.9k 这类）带点会把标签压成省略号（「子·138.9t/s」标签 -9px，正是 v461 修掉的病），点让位给单位出「子138.9t/s」（余 3.5px，12.9k 约 4.8px）；≥6 字符维持 v461「子1286.5」不带单位。单位与数值贴紧：面对象带 unitGlue，zuSpeedFaceHtml 给单位挂 zu-sp-unit-glue，06 分片 margin-left:-5px 抵消 .zu-live 的 gap（与 zu-sp-glue 同款、镜像成对）；药丸左内边距吃掉余量（宽裕 7px 下五字符面裁尾 3.5px），药丸按该类隐藏单位、维持 v461 面。精简 chip（autoWidth）按内容定宽：面模型恒带单位、点仍按数值长度取点。数值为空的守卫分支（无新鲜速率）维持「子·」不带单位；aria-label / data-zu-full 全称本就含 t/s，不变。窄档/药丸紧张档既有去单位规则自然兼容（display:none 后负外边距无副作用）。overlay-speed-slot 面断言与 glue 镜像锁（含全文唯一与原文双锁）、overlay-pill-theme G() 夹具与 glueVis 行为断言、speed-slot-live-probe(.py/.js) 面清单同步；specs/speed-chip-stable-slot.md 补 v485 节与量宽数据 → v486 项目菜单「在 Finder 中打开」（用户规格初设「打开文件夹」，后按用户提示完全参照宿主任务菜单原生同名项改纯渲染端，specs/project-open-folder-menu.md）：宿主项目侧栏两类菜单各注入一枚「在 Finder 中打开」（文案随 navigator.userAgent 平台分支跟随宿主 appHeader.openInFinder/openInFileExplorer/openInFileManager 三平台措辞）——右键菜单逐个跟随 virtual-project-context-files-N（textContent 首个「 · 」后即根路径，多根一一对应；克隆同菜单项只借外观、剥宿主身份属性），「…」下拉经 content 的 aria-labelledby 找触发按钮、closest 项目行、React fiber 上溯（≤48 层，真机实测行元素 36 层）取 memoizedProps.project.roots[].rootPath 首根（SOt 层 paths 备选；与宿主行内「查看文件」按钮 M[0]?.run() 同取首根语义），任一环节取不到 fail-closed 不注入；本地/远程甄别=项目行外层 section 的 data-project-host === "local"（真机本地恒 "local"，属性缺席视为不注入），右键菜单来源行靠 document 捕获阶段 contextmenu 监听在菜单打开前记录（ContextMenuContent 不回指触发行，记录有效期 8 秒）；点击直调宿主 preload 桥 window.zcode.openInFileManager(path)（与宿主任务菜单原生项同一 IPC zcode:open-in-file-manager，真机 4.0.0 实证桥函数在场），随后向菜单派发 Escape 关闭（非 Radix collection 成员，宿主不会因选中收菜单）；桥缺失整链不注入（渲染端自证，无能力标记协议）。新分片 05-project-open-folder.js（外层闭包，菜单是文档级对象不进 spawnInstance）：MutationObserver 只挂 body 直属子节点（Radix portal 容器层，聊天流式变更不触发）rAF 去抖扫描，重注入后立即补扫一次；disposeOverlay 增 zuOpfDispose typeof 守卫调用（disconnect + 取消在途 rAF + 摘除 contextmenu 监听）；弹层关闭注入项随宿主 DOM 销毁零摘除路径；回执失败 FATAL.openPathErr 计数不弹 UI；悬停高亮自补（Radix 只给 collection 成员发 data-highlighted——mouseenter 自挂同款属性并清同菜单宿主项的残留高亮、mouseleave 还原，复用克隆来的 data-[highlighted]:bg-menu-hover 样式）。inject-main.cjs、快照协议、Python 零改动。 → v487 上下文容量弹层分项构成增强（用户拍板「建议 1 加具体 token 数 + 建议 3 悬停大白话说明」，格式「24.28万 · 74.7%」（数值经实例 fmt() 输出），⚙ 通用独立开关；specs/context-breakdown-enhance.md）：①Token 数补充——从就近上下文触发器 aria-label 解析已用总量 used，按各构成行右侧百分比折算 round(used*pct/100) 并经实例 fmt() 格式化（自动跟随万/亿与强制 K/M/B），在百分比 span 前幂等插入 .zu-ctx-bkd-tok（弱化灰+tabular-nums，「24.28万 · 」）并由其接管 margin-left:auto；百分比按数值解析（兼容小数逗号的 locale，如「74,7 %」），展示串照抄宿主原文；②悬停大白话说明——按宿主 7 类构成标签（消息/其他/系统工具/MCP 工具/技能/系统提示词/工具提示词，中英双语）标记 data-zusage-bkd 并在 body 容器委托 mouseover/mouseout，悬停即在行上方/下方弹出文档级单例 .zusage-ctx-bkd-tip 说明该项真实构成与减负建议；③开关 zusage3.ctxBkd（⚙ 通用「上下文构成明细增强」.zu-ctx-bkd，缺省开，仅显式 "0" 关），关闭即摘除已注入节点与属性并收起气泡。气泡是纯说明、指针穿透（pointer-events:none，不挂指针/键盘监听）：它挂在 body、不在宿主 hover-card 的 DOM 子树里，拦截鼠标会让宿主在指针进入气泡时关闭弹层（真机实证，往上挪一行撞进气泡同样会关）；气泡里的路径（指令规则、技能目录、记忆索引 <home>/.zcode/cli/memories/projects、内置引擎）只展示、不可点击；技能目录取自技能工具输出，只有落在 home 或工作区之下才展示；「近期已用技能」取自会话快照尾部窗口，不等于整个会话；弹层 body 上的委托标记带代际，热重载后新代重挂。 → v488 上下文构成说明气泡侧边停靠与悬停保活桥接：气泡改为紧贴 [data-slot="hover-card-content"] 左右两侧（右优先 4px 重叠无缝隙、放不下放左侧），不再遮挡上方分项行；移除 pointer-events:none，恢复 .cb-path 点击调用 openProjFolder 打开对应目录；showCtxBkdTip 对同一行锁定坐标（防宿主关闭动画抖动甩出鼠标），捕获阶段拦截 pointerout/mouseout 向宿主隐藏「移入气泡」的离开事件（气泡 mouseleave 且离开主浮层时再补发离开事件），移入气泡时气泡与宿主上下文浮层均保持打开。 → v489 筛选弹层「点外即收」补实现（用户实报：点搜索模型浮层之外不关闭；spec §14.1 初稿「外点关闭（既有）」失真——v390 只落地 Esc 与 toggle，外点从未实现，规格一并改准）：wire 新增 spd3PopOutside（与 spd3MonthOutside 同构——筛选弹层开着且按下点在 .zu-sv3-fpop 与两枚 [data-sv3-fopen] 入口之外即置 open=false、清搜索词并返回 true，只改状态由调用链重绘），06 主卡链与 01 精简链 tip pointerdown 委托在月历外点判定之后接入并各自重绘，被点控件照常由各自分支处理；fopen 入口豁免（否则外点收起后 toggle 分支再翻转回打开）；整卡隐藏复位补齐（08 hideTip 与 01 hideTpsTip 在 mpop 复位旁同步复位 pop，重开不残留；搜索词仅在 Esc/外点/toggle 三个主动关闭路径清空，随卡隐藏保留）。 → v490 模型选择器高峰期显著提示与时段/来源气泡（specs/model-peak-factor-badge.md）：当 is_peak 为真且弹层内有门控通过的 GLM 编码计划模型行时，在 [data-composer-model-list] 正上方（无该列表时回退首行前）挂载 .zu-peak-banner（「⚡ 当前为高峰期 · 高峰倍率生效中」），行右缘倍率同步高亮为 --color-warning + 500 字重（非高峰恢复弱化灰与 400 字重并摘除横条，门控不过实例保持 no-op）；悬停/聚焦横条弹出纯 CSS 显隐的内部气泡 .zu-peak-pop（带 ::before 悬停桥接，零新增监听器/零 body 浮层），标明高峰时段（周一至周五 14:00–18:00 北京时间）并附可点击来源链接「来源：BigModel 官方套餐用量说明 ↗」（走 window.zcode.openExternal 优先、window.open 兜底，阻止冒泡防关弹层）。 → v491 药丸悬浮区滚动内容裁剪（issue #517）：ZCode 4.0 起消息滚动列表（[data-testid="v4-timeline"]，composer 以 sticky 悬浮其内）内容延伸到视口底、从悬浮条背后穿过（v143 让位只顶卡不裁内容）——悬浮形态（药丸+兜底）在 track 定位拍按裁线 min(条上缘, 卡下缘) 给所属 pane（composer 最近 v4-pane-shell-* 祖先，miss 回退全文档单列）的 v4-timeline 写 clip-path inset(0 0 Xpx 0)（每帧幂等，X=容器底缘−裁线；找不到滚动容器自然降级不裁；clip-path 只裁绘制、不改 fixed/absolute 后代定位基准，4.0.0 实测 timeline 内无 fixed 后代），条隐藏（hideBar）与让位归还（releasePads，切档/换卡/销毁共用）同步解除裁剪。 → v492 上下文洞察扩展的两个入口（specs/context-insights-extension.md §2.2）：「上下文容量」弹层在压缩按钮左侧并排挂「上下文明细」按钮（.zu-ext-ctx-btn，各占一半宽，经主桥 open-ext-view 动作唤起扩展视图，宿主无该入口时不注入）；⚙ 设置面板顶部挂两颗快捷按钮（.zu-ext-quick：当前会话明细 / 全部会话洞察），点击走同一动作 → v493 子代理窗格亲历完成轮不再显示「本轮统计不可用」（用户实报）：宿主投影只给主会话轮（query_source='main_turn'）的轮头累计 outputTokens，子代理会话的轮头从不带该字段（tracker 读数 outputTokens=null），开着窗格看子代理跑完的那一轮此前被 v74 当成「真实零输出」——插「本轮统计不可用」且不查库，而库里该轮数据齐全。03 分片新增 zuSubDetHeaderNoOutput（观察器 owner + tracker 已完成 + 亲历 + outputTokens 为 null），这类轮按纯富文本轮处理：缓存命中直接插富文本，未命中且非压缩轮即发带页面轮号的请求（不限窗格最后一轮），不插占位、不插「不可用」；已插行在缓存条目淘汰后走 v86 keep 分支原文保留。outputTokens 为 0 的轮、非亲历轮与主会话实例行为不变（specs/subagent-turn-stats-line.md 规则 13） → v494 ⚙ 设置面板撤掉上下文洞察扩展的两颗快捷按钮（用户决定，设置面板不放功能入口）：v492 在设置面板顶部挂的「当前会话明细」「全部会话洞察」（.zu-ext-quick）按用户要求移除；这两个功能的入口保留左侧主导航、右侧边栏新标签页、容量弹层「上下文明细」按钮与 /context 命令。06 分片的按钮与样式、09 分片面板点击委托里的 fiber 直开与 open-ext-view 回退分支一并删除，容量弹层按钮的同一链路不变 → v495 近三天提交的 Windows 兼容性审查修复：①项目菜单「在文件资源管理器中打开」的来源行改为按下即记录（pointerdown：鼠标右键、触控与笔）、contextmenu 记录后补排一次扫描（幂等）、落在已开菜单里的 contextmenu 不清记录——contextmenu 在 Windows 上松开时才派发，当前宿主（4.0.0 引擎包实证）的鼠标右键菜单在 contextmenu 里才开所以未断链，宿主若换成按下即开的实现就会「菜单先挂载、扫描先跑、记录后到」；触控与笔的长按菜单由定时器打开、不保证派发 contextmenu，此前取不到来源行；路径形态补认 Windows 原生 UNC 与 \\?\ 长路径前缀（网络共享做根的本地项目此前不出项）。②上下文明细气泡的「内置引擎路径」在 Windows 渲染页地址（file:///D:/…）上归一成反斜杠路径，不再与同气泡内其它路径正反混排。③.zusage-ctx-bkd-tip 登记进 isOwnOverlay（v487 漏了四处登记的第 ③ 处，窄分栏里盖住输入框中心会收条→复显闪烁） → v496 远控页面保留旧格式帧的升级提示（specs/mobile-unified-overlay.md）：00 分片移动上下文对「无目标」（taskId 为空串）的旧格式 upgrade 帧不再一律改判为等待态——页面已选中会话时同样显示「请更新桌面插件」的全局升级提示（该提示不带任何统计，不跨会话带出数据；带目标且与当前分栏不符的帧仍为等待态）。09 分片同步只读提示文案：远控页面的推送开关只读且不显示桌面当前值，指引到桌面用量状态栏 ⚙ 的「移动端远程控制」分区查看或修改 → v497 系统状态逐指标过期与多窗合并订阅（specs/statusbar-system-status.md 新 9 条契约）：采样器每项指标携带 sampledAt，渲染端按 max(3×周期, 20 秒) 逐指标过期标灰且不参与综合预警，同时间戳重复渲染幂等短路、阈值签名变化重置防抖、disk 按项目路径分键；主进程按窗合并指标需求（OR）与间隔（min）单例采样，项目路径集合按窗申报合并（单窗/合并 32 条上限、入口校验绝对路径 ≤4096 无控制字符、退订先于校验摘账），磁盘采样返回路径→挂载点映射，各分栏只认自己路径的项目卷（未定位显示「定位中」、首帧未起采同样定位中，失败回退系统卷或不可用，绝不冒用其他项目的卷与预警），stat 探测与 statfs 同款在途复用+超时黑名单，win32 前缀匹配大小写/分隔符归一 → v498 F-01 性能止血与包体瘦身、额度分级熔断、Zero-Patch 纯原生降级（issue #518；specs/perf-lag-reduction.md 规则 21–30、specs/quota-tier-circuit-breaker.md、specs/zero-patch-mode.md）：①渲染端可见性门控 createVisibleInterval/onVisibilityResume（隐藏期任务回调为 0，切回按 0/50/150/300ms 错峰恢复）接入 heavy、实例协调器、回退扫描、subRate、药丸过渡与轮播定时器，track rAF 隐藏即停；②消息流观察器（off/fallback/observer 三态）取代 500ms 全文档扫描，hcObserver 收窄为 body 直属子节点，非药丸不挂 pillObserver，诊断仅在 config.diag 开启时同步；③桥心跳自适应（变化期 100ms、静止 1000ms、隐藏暂停）；④推送去重 speed_history_rev/all_projects_rev 配合 {_ref:"unchanged"} 缓存复用、缺缓存回发 need-full-snapshot；主进程轮询聚焦 1s/失焦 5s/隐藏暂停，热换与心跳隐藏暂停，DB 监听按 300/800/1500ms 退避；中继关态零定时器，系统状态隐藏采样不小于 30s、macOS swap 60s 缓存；⑤额度适配器 tier 分级（verified/experimental；minimax/kimi/commandcode/qianwen/ollama 默认关，不覆盖显式开关）与单源熔断（连续 3 次 network_error/parse_error 按 15 分/1 时/6 时退避，成功、手动刷新、更换凭据即闭合）；设置页额度列表四档排序（勾选且活动、仅活动、勾选未活动、其余）与展示期间冻结行序、实验性徽标、熔断提示与立即重试；⑥Zero-Patch：无法注入时扩展、CLI、MCP、doctor 独立可用，扩展开页请求轮询 10s，按插件版本一次提示，doctor 输出运行模式；⑦轮播仅留默认双语包 coding（其余 15 包导出 docs/rotator-packs/extra-packs.json），关闭态零挂载（实例协调器保留）；⑧设置页油猴脚本链接改指 Release 资产；熔断态的「立即重试」不受开关状态禁用（规格对源码核对时修正）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -17399,7 +14811,7 @@
       '<section class="zu-settings-section" data-sec="mobile"' + secOpen("mobile") + '><div class="cap">' + L("移动端远程控制", "Mobile remote control") + '</div><div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-mobile-relay">', L("推送状态栏数据到远控页", "Push status bar data to Remote Control"), L("默认关闭。仅控制插件统计推送，不影响宿主远控；安装下方脚本后仍需在此开启。", "Off by default. Controls only the plugin's statistics push; the host's remote control is unaffected. Installing the script below does not enable this switch.")) +
       '<div class="pnote zu-mobile-relay-status" role="status" aria-live="polite"></div>' +
-      '<label><span>' + L("正式版脚本链接", "Regular userscript URL") + '</span><input type="url" class="zu-src-field zu-mobile-script" readonly aria-label="' + L("正式版脚本链接", "Regular userscript URL") + '" value="https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/main/zusage-mobile.user.js"></label><div class="pnote">' + L("选择并复制链接，在打开远控页的浏览器中通过脚本管理器安装；此处仅提供链接，不会自动安装或打开外链。", "Select and copy the URL, then install it with a userscript manager in the browser that opens Remote Control. This field only provides the URL; it does not install the script or open an external page.") + '</div></div></section>' +
+      '<label><span>' + L("正式版脚本链接", "Regular userscript URL") + '</span><input type="url" class="zu-src-field zu-mobile-script" readonly aria-label="' + L("正式版脚本链接", "Regular userscript URL") + '" value="https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.user.js"></label><div class="pnote">' + L("选择并复制链接，在打开远控页的浏览器中通过脚本管理器安装；此处仅提供链接，不会自动安装或打开外链。", "Select and copy the URL, then install it with a userscript manager in the browser that opens Remote Control. This field only provides the URL; it does not install the script or open an external page.") + '</div></div></section>' +
       '<section class="zu-settings-section" data-sec="about"' + secOpen("about") + '><div class="cap">' + L("关于数据", "About the data") + '</div><div class="pnote">' +
       L("数据库统计：只读本地用量库（默认 ~/.zcode/cli/db/db.sqlite，跟随宿主 dataBaseDir 迁移），请求完成后入库；总 token 为输入加输出，缓存已含在输入中，思考已含在输出中。", "Database statistics: read-only from the local usage database (default ~/.zcode/cli/db/db.sqlite; follows the host dataBaseDir migration), written after requests complete. Total tokens = input + output; cache is included in input and thinking in output.") + '</div><div class="pnote">' +
       L("生成速度：只读渲染器状态桥在生成时按字符增量估算，完成后切换为真实速度；桥不可用时回退数据库最近有效段。", "Generation speed: the read-only renderer bridge estimates from text deltas while running and uses actual speed after completion; without the bridge it falls back to the latest valid database segment.") + '</div><div class="pnote">' +
@@ -17505,6 +14917,7 @@
     function closeSettings(restoreFocus) {
       if (typeof epTest !== "undefined" && epTest && epTest.id && typeof epTestStop === "function") epTestStop(L("测试已取消。", "Test cancelled."));
       panel.classList.remove("open");
+      if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序随面板重开按当下状态重排（09 分片；typeof 守卫兼容切片沙箱） */
       /* 轮播实时预览定时器随面板关闭即停（不靠 tick 的 hidden 跳过空转）；panelEl 归属守卫防跨实例误杀 */
       if (typeof rotPreview !== "undefined" && rotPreview.timer && rotPreview.panelEl === panel) { clearInterval(rotPreview.timer); rotPreview.timer = null; }
       panel.setAttribute("aria-modal", "false");
@@ -19855,6 +17268,7 @@
     var ZU_C2T_MEMO = Object.create(null);   // 无原型：按任意会话 sid 取值不会撞上 constructor 之类的继承属性
     function bridgeDetach(handle) {
       if (!handle || handle.dead) return;
+      if (typeof hbStop === "function" && inactive()) hbStop();   // F-01 rule 25: heartbeat chain timer is released with the instance (dispose-time detach)
       handle.dead = true;
       handle.snap = null;   // issue #309：整窗快照记录不随已死 handle 滞留
       try { if (handle.off) handle.off(); } catch (e) { }   // 停订阅 + dispose tracker
@@ -20501,6 +17915,7 @@
     }
     function bridgeTick() {
       if (inactive()) return;
+      if (typeof zuStreamSyncInst === "function") zuStreamSyncInst();   // F-01 rule 23: keep this instance's stream watch bound to its session
       if (!state.rateLine || !TURN_STATS) { bridgeDetach(bridge.handle); updateLive(); return; }
       var sid = instSid || pickedSid || "";
       if (!sid) { bridgeDetach(bridge.handle); updateLive(); return; }
@@ -20536,6 +17951,7 @@
       var handle = { dead: false, sid: sid, sideKey: sideKey, store: store, tracker: tracker, alias: {}, off: null, charsPerToken: (typeof ZU_C2T_MEMO !== "undefined" && ZU_C2T_MEMO[sid]) || null, bornAt: Date.now(), snap: null, snapAt: null };
       var off = TURN_STATS.subscribeStore(store, tracker, function (st) {
         if (inactive() || handle.dead) return;
+        if (typeof zuBridgeEvent === "function") zuBridgeEvent();   // F-01 rule 25: a store notification is bridge activity (heartbeat back to the fast gear)
         if (!sideHandleValid(handle)) { bridgeDetach(handle); updateLive(); return; }
         /* issue #309：st 是 subscribeStore 本次通知已读的 state（桥 v2 每读一次 = 一份整窗深拷贝），
          * 直接用，不再 getState()；同时记到 handle 上供 100ms 心跳消费（handleSnapshot）。 */
@@ -20551,6 +17967,7 @@
           }
         }
         bridge.turnId = zuActiveTurnId(snap);
+        if (typeof zuBridgeTurnDone === "function") zuBridgeTurnDone();   // F-01 rule 23: active turn just completed -> request one bounded rescan
         /* 同上：宿主 store 通知分发内的回调不留异常出口 */
         try { updateLive(); } catch (e) { FATAL.bridgeLiveErr = String((e && e.stack) || e); }
       });
@@ -20766,13 +18183,114 @@
     /* v90：心跳 0.5s→0.1s——0.5s 秒数走字仍有可感卡顿；render 有 lastHtml 幂等守卫，
      * 内容未变时仅字符串构建+比较、不写 DOM，10Hz 空转无性能顾虑。扫描 tick 保持 0.5s。 */
     /* 移动端只消费中继投影帧，不桥接本页 store；不启动 10Hz 心跳（避免空转唤醒）。 */
-    if (!(typeof mobileMode !== "undefined" && mobileMode)) {
-      bridge.timer = setInterval(bridgeTick, 100);
-      bridgeTick();
+    /* F-01（specs/perf-lag-reduction.md 规则 25，取代规则 18d 的「bridgeTick 不降频」）：桥心跳由固定 100ms
+     * setInterval 改为自适应 setTimeout 链。距上一次桥状态变化（store 通知 zuBridgeEvent、快照帧 render 换帧、
+     * 绑定变化）不足 ZU_HB_IDLE_MS 时 ZU_HB_FAST_MS 一拍，静止满 ZU_HB_IDLE_MS 退避到 ZU_HB_SLOW_MS；tooltip
+     * 打开期间（条面或 tip 内悬停与聚焦）视为活动保持快档（规则 1 的悬停跟手不变）。隐藏暂停（规则 21：
+     * document.hidden 的拍不执行也不重武装），切回可见由 50ms 槽（03 分片 zuResumeBridgeTick 经实例入口钩子
+     * __zuBridgeWake）立即一拍并回快档；退避中来新事件立即唤醒（ZU_HB_FAST_MS 内执行一拍）。心跳体内的桥读取
+     * 仍全部经 handleSnapshot（规则 10 至 12），本段不新增任何 getState 直读。在途定时器归本实例闭包
+     * （bridge.timer 存 timeout id，12 分片 dispose 的 clearInterval(bridge.timer) 一并清掉），实例销毁或旧代
+     * （inactive）后链自然终止。静止判定走 perfMs()（单调时钟，不受系统时钟回拨影响）。 */
+    var ZU_HB_FAST_MS = 100, ZU_HB_SLOW_MS = 1000, ZU_HB_IDLE_MS = 3000;
+    var hbEventAt = perfMs(), hbArmed = 0, hbSlow = false, hbDone = false, hbFrame = null, hbTurnKey = "", hbReg = false;
+    function hbHidden() { try { return typeof document !== "undefined" && document.hidden === true; } catch (e) { return false; } }
+    function hbTipOpen() {
+      if (typeof tipFor !== "undefined" && tipFor) return true;
+      if (typeof tipHoverPend !== "undefined" && tipHoverPend) return true;
+      return typeof zuTipAnyOpen === "function" && zuTipAnyOpen();
     }
+    function hbArm(delay) {
+      if (hbArmed) clearTimeout(hbArmed);
+      hbArmed = setTimeout(hbTick, delay);
+      bridge.timer = hbArmed;
+      if (hbArmed && typeof hbArmed.unref === "function") hbArmed.unref();
+    }
+    function hbStop() {
+      if (hbArmed) clearTimeout(hbArmed);
+      hbArmed = 0;
+      bridge.timer = 0;
+    }
+    function zuHbReg() {   // 50ms 槽的实例入口钩子（03 分片 zuResumeBridgeTick / zuBridgeTouchAll 经它找回实例闭包）：首拍即登记、不论是否隐藏（移动端接收页没有心跳可唤，不登记——否则 render 首行的补登记会让 50ms 槽在手机页面上起链）。api 在 12 分片才赋值，spawn 首拍拿不到——mount 首渲染（render 首行）与每个心跳拍都会补登记；隐藏中启动的代际没有可见拍，缺了这一步恢复后 50ms 槽唤不醒
+      if (hbReg || inactive() || (typeof mobileMode !== "undefined" && mobileMode) || typeof api === "undefined" || !api) return;
+      hbReg = true; api.__zuBridgeWake = zuBridgeWake; api.__zuBridgeTouch = zuBridgeEvent;
+    }
+    function hbTick() {
+      hbArmed = 0;
+      if (inactive()) return;   // 实例已销毁或旧代：链终止，不重武装
+      zuHbReg();   // 先登记、后判隐藏：隐藏中的拍也登记入口钩子
+      if (hbHidden()) { bridge.timer = 0; return; }   // 隐藏暂停：本拍不执行、不重武装
+      var before = bridge.handle, err = null;
+      try { bridgeTick(); } catch (e) { err = e; }   // 与 setInterval 时代同款：异常照常上抛，但链不断（先重武装再抛）
+      if (!inactive()) {
+        if (before !== bridge.handle) zuBridgeEvent();   // 绑定变化（绑上、脱离、换代）=桥状态变化
+        var active = (perfMs() - hbEventAt) < ZU_HB_IDLE_MS || hbTipOpen();
+        hbSlow = !active;
+        hbArm(active ? ZU_HB_FAST_MS : ZU_HB_SLOW_MS);
+      }
+      if (err) throw err;
+    }
+    function zuBridgeEvent() {   // 桥状态变化：记活动时刻；退避中（在途慢拍）立即改回快档
+      if (typeof mobileMode !== "undefined" && mobileMode) return;   // 移动端接收页不桥接本页 store：帧到达、tooltip 打开都不武装心跳（与「不启动 10Hz 心跳」同一约定）
+      hbEventAt = perfMs();
+      if (hbHidden()) return;   // 暂停中保持暂停（规则 21：隐藏期任务回调为 0），恢复由 50ms 槽负责
+      if (!hbArmed) { if (inactive()) return; hbArm(ZU_HB_FAST_MS); return; }   // 暂停后已可见：事件即唤醒
+      if (hbSlow) hbArm(ZU_HB_FAST_MS);
+    }
+    function zuBridgeWake() {   // 50ms 槽：立即执行一拍并回到快档
+      if (inactive()) return;
+      hbEventAt = perfMs();
+      if (hbHidden()) { hbStop(); return; }
+      hbStop();   // 先清在途拍：慢档下隐藏不足一拍即恢复时旧慢拍仍在途，直接 hbTick 会分叉出第二条链（拍数翻倍）；任一时刻至多一个在途心跳定时器
+      hbTick();
+    }
+    function zuBridgeTurnDone() {   // 活跃轮翻到完成态的那次通知即「新轮完成」：观察态没有周期扫描兜底，请求一次有界补扫（规则 23）
+      var h = bridge.handle, s = h && h.tracker && h.tracker.get && bridge.turnId ? h.tracker.get(bridge.turnId) : null;
+      var done = !!(s && s.complete);
+      if (done && !hbDone && typeof zuStreamRescanAll === "function") zuStreamRescanAll();
+      hbDone = done;
+    }
+    function zuFrameArrived(d) {   // 新快照帧：桥状态变化（心跳回快档）；last 换行即新轮完成，请求一次有界补扫
+      if (d === hbFrame) return;
+      hbFrame = d;
+      zuBridgeEvent();
+      var l = d && d.last, key = l ? [l.provider_id, l.model, l.started, l.ended].join("|") : "";
+      if (!key || key === hbTurnKey) return;
+      hbTurnKey = key;
+      if (typeof zuStreamRescanAll === "function") zuStreamRescanAll();
+    }
+    /* F-01 规则 23：本实例的消息流观察项随会话绑定同步（03 分片 zuStreamAttach）。会话、会话根或容器任一
+     * 变化才重绑，稳态每拍只剩几次引用与 isConnected 比较。容器=composer 所在的 v4 timeline（ZCode 4.0
+     * 实测 composer 以 sticky 悬浮其内，timeline 在 data-session-id 会话根内）；找不到（旧宿主、异形布局）
+     * 回落周期扫描。惰性造节点的测试桩过不了 data-testid 复核，天然走回退态。 */
+    var streamSid = null, streamRoot = null, streamTl = null, streamProbeAt = -1e9;
+    function zuStreamContainer(root) {
+      var tl = null;
+      try { tl = composer && composer.closest ? composer.closest('[data-testid="v4-timeline"]') : null; } catch (e) { tl = null; }
+      if (!tl && root && root.querySelector) { try { tl = root.querySelector('[data-testid="v4-timeline"]'); } catch (e) { tl = null; } }
+      if (!tl || tl.isConnected === false || typeof tl.querySelectorAll !== "function") return null;
+      try { if (String(tl.getAttribute("data-testid") || "") !== "v4-timeline") return null; } catch (e) { return null; }
+      if (root && !root.contains(tl)) return null;
+      return tl;
+    }
+    function zuStreamSyncInst() {
+      if (inactive() || typeof zuStreamAttach !== "function") return;
+      if (typeof mobileMode !== "undefined" && mobileMode) return;
+      if (typeof api === "undefined" || !api) return;
+      var root = typeof detRootEl !== "undefined" && detRootEl && detRootEl.isConnected ? detRootEl : null;
+      var sid = instSid || pickedSid || "";
+      /* found: nothing to do until the session, the root or the container changes; not found (old host, odd
+       * layout): re-probe at most once per second instead of on every beat and render */
+      if (sid === streamSid && root === streamRoot && ((streamTl && streamTl.isConnected) || perfMs() - streamProbeAt < 1000)) return;
+      streamProbeAt = perfMs();
+      streamSid = sid; streamRoot = root; streamTl = root ? zuStreamContainer(root) : null;
+      zuStreamAttach(api, sid, root, streamTl);
+    }
+    if (!(typeof mobileMode !== "undefined" && mobileMode)) hbTick();
 
     var mobileViewKey = "";
     function render(d) {
+      if (typeof zuHbReg === "function") zuHbReg();   // 首渲染即登记入口钩子（api 此时已赋值）：隐藏中启动的代际恢复后靠它被 50ms 槽唤醒（render 常被单独切片求值，缺函数即跳过）
       trackDirty = true;   // v444（规则 19）：条面重建后下一帧重判几何（宽度/溢出可能已变），不等 100ms 兜底
       /* v262：只有真实快照帧才更新共享数据。空对象兜底渲染（实例 spawn 首渲染/桥空窗的
        * `render(state.data || {session:{},...})`）若覆盖 state.data，会把统一轮表连同整帧
@@ -20780,6 +18298,8 @@
        * spdRender 实证 hasH:false，正是「老会话旧卡、新会话正常」的根因）。真帧自有
        * __zusageUpdate 外层写入，这里条件写只防回退，渲染本身仍按入参 d 照常执行。 */
       if (d && d.session && d.session.sid) state.data = d;
+      if (d && d.session && d.session.sid && typeof zuFrameArrived === "function") zuFrameArrived(d);   // F-01 rules 23 and 25: new snapshot frame = bridge activity; a changed last turn = bounded rescan
+      if (typeof zuStreamSyncInst === "function") zuStreamSyncInst();
       var pc = null, p = null;
       var mobile = typeof mobileMode !== "undefined" && mobileMode ? mobileContext(d, instSid) : null;
       if (mobile) {
@@ -21233,6 +18753,7 @@
       if (tipFor && tipFor !== el && tipFor.removeAttribute) tipFor.removeAttribute("aria-describedby");
       tipFor = el;
       if (el.setAttribute) el.setAttribute("aria-describedby", tip.id);
+      if (typeof zuBridgeEvent === "function") zuBridgeEvent();   // F-01 rule 25: an open tooltip keeps the heartbeat in the fast gear
       var its = main.querySelectorAll(".it");
       el.__idx = el === main ? -1 : Array.prototype.indexOf.call(its, el);
       el.__n = its.length;   // render 接管时校验条目数未变，数量变了 __idx 就不可信
@@ -21667,6 +19188,7 @@
     }
     /* v208 分区切换单一出口：导航点击与齿轮待重启跳转共用；切入「插件更新」即 ack（点进分区红点消失） */
     function activateSettingsSec(sec) {
+      if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序：进入分区按当下状态重排（展示期间冻结，见 syncQuotaSources） */
       if (sec !== "enhance-provider" && typeof epTest !== "undefined" && epTest && epTest.id && typeof epTestStop === "function") epTestStop(L("测试已取消。", "Test cancelled."));
       state.settingsSec = sec || "display";
       persist();
@@ -21697,6 +19219,11 @@
       if (navBody) navBody.scrollTop = 0;
       syncSettingsScroll();
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();
+      /* 进入套餐额度分区即刻按当下档位重排（冻结序已在函数开头清掉）：源列表只在 syncPanel 里重建，而内容不变的
+       * 推送会被去重——不在这里重绘，切走再切回会停在旧的冻结序，直到下一次额度状态变化才纠正。 */
+      if (state.settingsSec === "quota" && typeof syncQuotaSources === "function") {
+        try { syncQuotaSources(); } catch (eSecSrc) { try { window.__zusageDiag.quotaSrcErr = String((eSecSrc && eSecSrc.stack) || eSecSrc); } catch (_) { } }
+      }
     }
     function canStartEnhanceTest() {
       return !(typeof mobileMode !== "undefined" && mobileMode) && state.enhanceEnabled !== false && !state.enhancePending;
@@ -22547,6 +20074,13 @@
     }
     function srcStatusText(sv) {
       if (sv.busy) return L("查询中…", "Querying…");
+      if (sv.circuitOpen === true) {   // 单源熔断：中性提示 + 本地时间；字段缺失（旧主进程）不渲染，行为与此前逐字一致
+        var cu = new Date(sv.circuitUntil);
+        var hhmm = typeof sv.circuitUntil === "number" && isFinite(sv.circuitUntil) && !isNaN(cu.getTime())
+          ? ("0" + cu.getHours()).slice(-2) + ":" + ("0" + cu.getMinutes()).slice(-2) : "";
+        return hhmm ? L("连续查询失败，已暂停自动查询，将于 " + hhmm + " 重试", "Repeated query failures; automatic queries are paused until " + hhmm)
+          : L("连续查询失败，已暂停自动查询", "Repeated query failures; automatic queries are paused");
+      }
       var m = { ok: L("查询成功", "Query succeeded"), idle: L("待查询", "pending"), not_configured: L("未配置凭据", "credential missing"),
         disabled: L("已关闭", "off"),
         auth_failed: L("认证失效", "auth failed"), no_plan: L("无订阅", "no subscription"),
@@ -23182,11 +20716,44 @@
       if (mpHostBtn && mpHostBtn.isConnected) mpHostBtn.remove();
       mpHostBtn = null;
     }
+    /* 套餐额度行序（specs/quota-tier-circuit-breaker.md §3「排序」）：rank = 活动（active === true，即已配凭据、
+     * 在活动集合里）记 2 + 勾选（enabled，面板复选框同款）记 1，降序后序号兜底（不依赖排序稳定性），实际四档：
+     * 勾选且活动 > 仅活动（内置 BigModel/Z.ai 行靠宿主登录态在用时开关可以是关的）> 勾选但未进活动集合
+     * （默认开启未配密钥）> 其余，同档保持既有相对顺序。只按 active 排，关闭的行会按原序号插在勾选的行之间
+     * （真机：mimo/volcano/scnet 插在 siliconflow 与 opencode 之间、ollama 插在 r4 与 stepfun 之间）；让勾选
+     * 压过活动，无密钥的默认源会排到唯一在用的 BigModel 行之上。旧主进程两个字段都可能缺席 → 退化为勾选
+     * 在前；都没有时全同序 = 原顺序逐字不变。
+     * 展示期间冻结行序（srcOrder = 本次展示用过的源 id 序）：成员不变、只是档位翻转（勾选、配钥后在用）时
+     * 沿用冻结序，行不挪位——否则勾选后主进程一回推该行就跳档，鼠标底下换成别的行，连点两行易误触。冻结只在
+     * 面板打开且停在套餐额度分区时成立；重排发生在首次展示、进入本分区（activateSettingsSec）、打开面板（齿轮
+     * 点击分支，以及 11 分片精简模式 chip 的「打开设置」/右键镜像路径）、面板关闭（06 分片 closeSettings）、源成员增减与实例重建（新实例从空序开始）时。清除入口都经
+     * typeof 守卫调用（本函数区会被测试单独切片进隔离 VM）。 */
+    var srcOrder = null;
+    function srcOrderReset() { srcOrder = null; }
     /* 源列表按推送状态增量重建（JSON 签名没变不重绘，避免打断正在输入的凭据框） */
     function syncQuotaSources() {
       var box = panel.querySelector(".zu-src-list");
       if (!box) return;
       var list = state.quotaSources || [];
+      var ranked = list.map(function (sv, ix) { return { sv: sv, ix: ix }; }).sort(function (p, q) {
+        return ((q.sv.active === true ? 2 : 0) + (q.sv.enabled === true ? 1 : 0)) - ((p.sv.active === true ? 2 : 0) + (p.sv.enabled === true ? 1 : 0)) || p.ix - q.ix;
+      }).map(function (ent) { return ent.sv; });
+      /* 只在「面板打开且停在套餐额度分区」时冻结行序（与 syncUpdate 的可见性判定同款）：成员没变、只是档位
+       * 翻转时沿用上次的行序，行不挪位。面板关着或停在别的分区时，每次推送都按当下状态重排且不记序——否则
+       * 关闭期间的档位翻转会被旧序吞掉，重开时显示过期顺序（每次插件推送都会走到这里，面板关着也走）。
+       * typeof 守卫：本函数与 activeSettingsSec 会被单独切片进隔离 VM。 */
+      var shown = false;
+      try { shown = !!(panel.classList && panel.classList.contains("open")) && (typeof activeSettingsSec !== "function" || activeSettingsSec() === "quota"); } catch (eShown) { shown = false; }
+      var frozen = shown && typeof srcOrder !== "undefined" ? srcOrder : null;
+      var ids = list.map(function (sv) { return String(sv.id); });
+      if (frozen && frozen.length === ids.length && ids.every(function (id) { return frozen.indexOf(id) !== -1; })) {
+        var bySrc = {};
+        list.forEach(function (sv) { bySrc[String(sv.id)] = sv; });
+        list = frozen.map(function (id) { return bySrc[id]; });
+      } else {
+        srcOrder = shown ? ranked.map(function (sv) { return String(sv.id); }) : null;
+        list = ranked;
+      }
       var sig = JSON.stringify([list, sourceFeedback]);
       if (sig === srcListSig && box.children && box.children.length) return;
       /* 正在输入凭据的源行不重建：状态推送（如别家查询完成）会翻转签名，重建会丢焦点丢内容 */
@@ -23214,15 +20781,26 @@
           chips += '<button type="button" class="zu-src-preset' + (curBase && curBase === String(pr[p2].value || "").replace(/\/+$/, "") ? " on" : "") +
             '" data-src="' + aEsc(sv.id) + '" data-base="' + aEsc(pr[p2].value) + '" title="' + aEsc(pr[p2].value) + '">' + L(pr[p2].label, pr[p2].labelEn || pr[p2].label) + '</button>';
         }
+        /* 等级徽标与熔断态「立即重试」（单源熔断规格）：字段缺失（旧主进程、旧 quota-client）时徽标不渲染、
+         * 刷新按钮维持原文案；重试按钮复用既有 .zu-src-refresh 与 quota-src-refresh 强制刷新动作，只换文案。
+         * 熔断态下按钮不受开关状态禁用：熔断态也会出现在开关关着但在用的行上（靠宿主登录态的内置 BigModel 行），
+         * 只在 busy 时禁用；非熔断态沿用既有规则（开关未勾选或 busy 禁用）。
+         * 徽标用中性色（不着警示色），样式内联：06 分片的样式表不在本次改动范围。 */
+        var tierBadge = sv.tier === "experimental" ? '<span class="zu-src-tier" style="flex:0 0 auto;font-weight:400;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.3;padding:1px 7px;border:1px solid var(--color-border,rgba(255,255,255,.14));border-radius:999px;color:var(--color-foreground-subtle,#a1a1a1);white-space:nowrap" title="' + L("实验性：未经真实账号实测，解析与展示可能不准", "Experimental: not verified against a real account; parsing and display may be inaccurate") + '">' + L("实验性", "Experimental") + '</span>' : "";
+        var circuitRetry = sv.circuitOpen === true;
+        var refreshLabel = circuitRetry ? L("立即重试", "Retry now") : L("立即刷新", "Refresh now");
+        var refreshTitle = circuitRetry ? L("跳过熔断等待，立即重新查询该源", "Re-query this source now, skipping the circuit-breaker wait") : L("跳过缓存，立即重新查询该源", "Re-query this source now, skipping the cache");
+        var refreshBody = circuitRetry ? '<span style="font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.4;white-space:nowrap">' + L("立即重试", "Retry now") + '</span>' : "↻";
         html += '<div class="zu-src-row" data-src="' + aEsc(sv.id) + '">' +
           '<label class="zu-src-name"><input type="checkbox" class="zu-src-enable" data-src="' + aEsc(sv.id) + '"' + (sv.enabled ? " checked" : "") + '>' +
           '<span>' + aEsc(sv.label) + (sv.unverified ? "*" : "") + '</span></label>' +
+          tierBadge +
           '<span class="zu-src-status" role="status" aria-live="polite">' + srcStatusText(sv) + '</span>' +
           (sv.keyUrl ? '<button type="button" class="zu-src-keyurl" data-url="' + aEsc(sv.keyUrl) + '" aria-label="' + L("打开控制台获取 API Key", "Open the console to get an API key") + '" title="' + L("打开控制台获取 API Key", "Open the console to get an API key") + '">' + L("获取 Key ↗", "Get key ↗") + '</button>' : "") +
           /* issue #399：千问套餐凭据是平台登录态而非 API Key，走官方设备码授权（面板起流 →
            * 浏览器确认 → 主进程持久化）；旧主进程不识别该动作时按 unknown action 降级提示。 */
           (sv.id === "qianwen" ? '<button type="button" class="zu-src-signin" data-src="qianwen" aria-label="' + L("登录千问平台授权额度查询", "Sign in to the Qianwen platform for quota access") + '" title="' + L("打开浏览器完成官方设备码授权后查询套餐额度", "Opens the browser for the official device-code sign-in") + '">' + L("登录 ↗", "Sign in ↗") + '</button>' : "") +
-          '<button type="button" class="zu-src-refresh" data-src="' + aEsc(sv.id) + '" aria-label="' + L("立即刷新", "Refresh now") + '" title="' + L("跳过缓存，立即重新查询该源", "Re-query this source now, skipping the cache") + '"' + (sv.enabled && !sv.busy ? "" : " disabled") + ' aria-busy="' + (!!sv.busy) + '">↻</button>' +
+          '<button type="button" class="zu-src-refresh" data-src="' + aEsc(sv.id) + '" aria-label="' + refreshLabel + '" title="' + refreshTitle + '"' + ((sv.enabled || circuitRetry) && !sv.busy ? "" : " disabled") + ' aria-busy="' + (!!sv.busy) + '">' + refreshBody + '</button>' +
           (chips ? '<span class="zu-src-presets">' + chips + '</span>' : "") +
           '<span class="zu-src-fields">' + credFields + '</span>' +
           '<span class="zu-src-feedback' + (sourceFeedback[sv.id] && sourceFeedback[sv.id].error ? ' zu-feedback-error' : '') + '" role="status" aria-live="polite">' +
@@ -24133,6 +21711,7 @@
       var opening = !panel.classList.contains("open");
       if (!opening) { closeSettings(true); return; }
       previousPanelFocus = document.activeElement;
+      if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序：开面板按当下状态重排（展示期间冻结，见 syncQuotaSources） */
       panel.classList.add("open");   /* 先置打开态再 syncPanel：预览引擎认领 panelEl 以 .open 为前提（顺序错配=首开预览空白） */
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356：设置页开着即订阅采样（预览用真实数据；签名不变零开销；typeof 守卫兼容切片沙箱）
       try { syncPanel(); } catch (eOpenSync) { panel.classList.remove("open"); throw eOpenSync; }   /* syncPanel 抛错不残留半开面板（与旧顺序失败语义一致） */
@@ -24943,7 +22522,7 @@
       subPanel.classList.add("open");
       buildSubPop(lastSub);
       positionSubPop();
-      if (!subRateTimer) subRateTimer = setInterval(subRateTickPanel, 800);
+      if (!subRateTimer) subRateTimer = visInterval(subRateTickPanel, 800);   // F-01 规则 21：隐藏期间任务回调不执行
       if (pinned) {
         var first = subPanel.querySelector('.zu-spnav-item[data-sid=""]');
         if (first && first.focus) first.focus();   // 键盘/点击固定：焦点进「汇总」导航项
@@ -25813,6 +23392,7 @@
       chip.__zuOpen = function () {
         if (panel.classList.contains("open")) return;
         previousPanelFocus = chip;
+        if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序：开面板按当下状态重排（与齿轮点击分支同款，见 syncQuotaSources） */
         panel.classList.add("open");   /* 同齿轮路径：先 .open 后 syncPanel */
         try { syncPanel(); } catch (eChipSync) { panel.classList.remove("open"); throw eChipSync; }
         panel.setAttribute("aria-modal", "false");
@@ -28639,6 +26219,9 @@
      * 条不在 cardCache 的直接子层）——帧级补挂与同卡去重按它判宿主 */
     var cardHost = null;
     var pillSurface = null, pillObserver = null, pillSyncFrame = 0, pillTransitionTimer = 0;
+    /* F-01（规则 21）：track 的 rAF 循环武装标（= 已排队/正在执行的 track 帧）。隐藏帧早退后不再自调度
+     * （后台形态下不再逐帧空转），由 hidden→visible 的 0ms 补拍槽重启（api.trackResume），heavy 拍兜底自愈。 */
+    var trackArmed = false;
     var pillTransitions = new Map(), pillParent = null, pillAncestors = [], pillWasHighspeed = false;
     var pillProps = [
       ["backgroundColor", "--zu-pill-bg"],
@@ -28698,7 +26281,7 @@
       }
       queuePillSurface();
       if (pillTransitions.size) {
-        if (!pillTransitionTimer) pillTransitionTimer = setInterval(queuePillSurface, 80);
+        if (!pillTransitionTimer) pillTransitionTimer = visInterval(queuePillSurface, 80);   // F-01 规则 21：隐藏期间任务回调不执行
       } else {
         clearInterval(pillTransitionTimer);
         pillTransitionTimer = 0;
@@ -28913,6 +26496,7 @@
     var heavyLvl = 0, heavyRunAt = 0;
     function heavy() {
       if (inactive()) return;
+      if (!trackArmed) trackKick();   // F-01 规则 21：兜底自愈——visibilitychange 丢失时由 heavy 拍重新武装 track 循环（隐藏中 trackKick 自拒）
       var nowMs = Date.now();
       /* 时钟回拨（NTP 步进/手动改时）后差值为负会恒小于跳拍窗，对账冻结到墙钟追回——负差一律视为到期，与 08 快照 age 门、v345 宽限的回拨口径一致 */
       if (heavyLvl > 0 && nowMs - heavyRunAt >= 0 && nowMs - heavyRunAt < 600 * heavyLvl) return;
@@ -29499,13 +27083,36 @@
     listenGlobal(document, "pointerdown", function (e) {
       if (!morePanel.contains(e.target) && !moreButton.contains(e.target)) closeMore(false);
     }, true);
+    /* F-01（specs/perf-lag-reduction.md 规则 26）：「每 5 秒同步全量 mount 诊断到 __zusageDiag.mount」只在
+     * 插件状态 diag === true（主进程随 pushPluginState 推来的布尔，旧主进程缺失按 false）时执行；
+     * 首帧与挂载形态切换后的首帧仍写一次——主进程首个推送帧恒写 diag 文件，mount 字段要完整。
+     * 记账先于构建（与原 lastMountDiagAt 先记后建同款）：构建抛错不会变成逐帧重试。FATAL.* 计数字段不受影响。 */
+    var mountDiagMode = "";
+    function mountDiagDue(mode) {
+      var first = mode !== mountDiagMode;
+      var diagOn = typeof zuPluginDiagOn === "function" ? zuPluginDiagOn() : false;
+      if (!first && !(diagOn && Date.now() - lastMountDiagAt > 5000)) return false;
+      mountDiagMode = mode; lastMountDiagAt = Date.now();
+      return true;
+    }
+    function trackKick() {
+      if (trackArmed || inactive() || document.hidden) return;
+      trackArmed = true;
+      frame = requestAnimationFrame(track);
+    }
     function track() {
       if (inactive()) return;   // 旧实例罢工，把舞台让给新实例
       try {
         /* v115：窗口不可见（最小化/被遮挡）时整帧跳过——渲染无意义；rAF 在多数后台形态
-         * 已停发，这里兜住仍派帧的平台/形态，恢复可见后自调度自然续上并由下一帧重判。 */
+         * 已停发，这里兜住仍派帧的平台/形态。F-01 规则 21：这一帧早退后不再自调度（尾部的
+         * trackKick 见隐藏即拒），恢复可见由 onVisibilityResume(…, 0) 重启（heavy 拍兜底），
+         * 不再依赖后台仍派帧续上。 */
         if (document.hidden) return;
         syncExcBubble();   // 超限气泡：显示/隐藏/贴条定位（内部自判状态，隐藏分支零开销）
+        /* F-01（规则 24）：药丸面的重挂检测（宿主把输入卡挪进新的 highspeed 外层等）原先靠 body 子树观察器
+         * 顺带命中；hcObserver 收窄到 body 直属子节点后改由逐帧循环兜住——两次属性读取，非药丸档零开销，
+         * 新祖先仍在其 highspeed 标记变化之前被 pillObserver 接管（不依赖 600ms 的 heavy）。 */
+        if (pillSurface && pillSurface.parentElement !== pillParent) queuePillSurface();
         if (!composer || !composer.isConnected) { hideSince = 0; hideBar(); return; }
         if (compactBarHidden()) {
           /* v146 精简模式：条已 display:none，几何/显隐/收缩全部停用（超限气泡由
@@ -29513,8 +27120,7 @@
           everMounted = true;
           positionSettingsPanel();   // v155：compact 早退前补两面板的逐帧跟随（内部 open 门，关闭零开销）
           positionSubPop();
-          if (slot === 0 && Date.now() - lastMountDiagAt > 5000) {
-            lastMountDiagAt = Date.now();
+          if (slot === 0 && mountDiagDue("compact")) {
             FATAL.mount = {
               version: VERSION, mode: "compact", theme: themeDark ? "dark" : "light", picked: pickedSid,
               tpsChip: !!(tpsChipCache && tpsChipCache.isConnected),
@@ -29719,8 +27325,7 @@
         positionSettingsPanel();
         positionSubPop();
         everMounted = true;
-        if (slot === 0 && Date.now() - lastMountDiagAt > 5000) {
-          lastMountDiagAt = Date.now();
+        if (slot === 0 && mountDiagDue(cardMode ? "in-card" : "below-card")) {
           var br = bar.getBoundingClientRect(), bh = null;
           try { bh = document.elementFromPoint(br.left + br.width / 2, br.top + br.height / 2); } catch (e) { }
           FATAL.mount = {
@@ -29784,7 +27389,8 @@
           FATAL.trackErr = String((e && e.stack) || e);
         }
       } finally {
-        if (!inactive()) frame = requestAnimationFrame(track);   // 自调度循环：异常绝不能杀死循环（setInterval 无此问题，rAF 有）
+        trackArmed = false;
+        trackKick();   // 自调度循环：异常绝不能杀死循环（setInterval 无此问题，rAF 有）；隐藏帧不再自调度（F-01 规则 21：trackKick 见隐藏/失活即拒）
       }
     }
 
@@ -29792,11 +27398,15 @@
      * 监听挂在条内 main 上，经 listenGlobal 登记，随实例 dispose 摘除。 */
     listenGlobal(main, "scroll", function () { trackDirty = true; });
 
-    heavyTimer = setInterval(heavy, 600);
+    heavyTimer = visInterval(heavy, 600);   // F-01 规则 21：隐藏期间任务回调不执行（原生 id 仍归本实例，dispose 照旧 clearInterval）
     heavy();
-    frame = requestAnimationFrame(track);
-    /* v105：弹层压缩按钮的即时重注入观察器。弹层每次打开/关闭都是 body 子树变异，rAF 去抖
-     * 合并同帧爆发；自身注入也会触发下一轮回查（存在性幂等，无环）。异常只降级为 heavy 兜底。 */
+    trackKick();
+    /* v105：弹层压缩按钮的即时重注入观察器。弹层经 Portal 挂 body 时开/关即 body 直属子层增删，rAF 去抖
+     * 合并同帧爆发；自身注入也会触发下一轮回查（存在性幂等，无环）。异常只降级为 heavy 兜底。
+     * F-01（规则 24，issue #518）：只观察 document.body 的直属子节点（childList，不开 subtree）——
+     * 此前 subtree:true 让流式期聊天区的每个节点插入都触发本回调（body 子树观察器风暴）；弹层内部
+     * 重渲染改由 heavy（600ms）对账兜回。压缩分隔线标注不再由本观察器驱动：改由快照帧到达
+     * （08 分片 render 尾部）、切回可见（api.trackResume）与 heavy 对账驱动，签名幂等、无变化不写 DOM。 */
     var hcObserver = null, hcObsQueued = false;
     try {
       hcObserver = new MutationObserver(function () {
@@ -29806,11 +27416,10 @@
         requestAnimationFrame(function () {
           hcObsQueued = false;
           syncCompactBtn();
-          syncCompactionRows();   // v421：时间线重渲染（React 行重建/新分隔线落位）的即时重注路径
-          syncModelPeakBadges();   // v480：模型选择器弹层打开/行重建的即时重注路径
+          syncModelPeakBadges();   // v480：模型选择器弹层打开/行重建的即时重注入路径
         });
       });
-      hcObserver.observe(document.body, { childList: true, subtree: true });
+      hcObserver.observe(document.body, { childList: true, subtree: false });
     } catch (e) { FATAL.cptErr = String(e); }
 
     syncPanel();
@@ -29836,6 +27445,7 @@
       cancelAnimationFrame(frame);
       cancelTipGrace();
       tipHoverCancel();   // v439：悬停门槛排程随实例销毁，不留跨代定时器
+      trackArmed = false;   // F-01 规则 21：循环随实例销毁熄火（heavy 自愈与 trackResume 均经 inactive() 自拒）
       if (excCopied) clearTimeout(excCopied.timer);
       if (themeObserver) themeObserver.disconnect();
       clearPillSurface();
@@ -29974,6 +27584,13 @@
       /* v356 系统状态：帧驱动的原地格面刷新 + 订阅意愿上报（格可见/格 tooltip/设置页/精简
        * chip 任一成立即 want；projectPath 仅本地 scope 上报，主进程据此定位项目卷）。 */
       sysmonTick: function () { if (!inactive()) sysmonApplyFace(); },
+      /* F-01 规则 21、22、24：hidden→visible 的 0ms 补拍槽（12 分片末的模块级单槽遍历 instances 调到这里）——
+       * 重启 track rAF 循环，并补一次压缩分隔线标注对账（隐藏期 heavy 被门控停拍）。幂等：已武装/隐藏中无操作。 */
+      trackResume: function () {
+        if (inactive() || document.hidden) return;
+        syncCompactionRows();
+        trackKick();
+      },
       sysmonInterested: function () {
         var r = { want: false, projectPath: "" };
         if (inactive()) return r;
@@ -30001,6 +27618,24 @@
     applyBarTheme();
     refreshWants();
     return api;
+  }
+  /* F-01 规则 22（specs/perf-lag-reduction.md）：切回可见的错峰补拍——模块级单槽，每次 hidden→visible 各至多
+   * 一次，多实例/多分栏共享（防惊群）。0ms 槽：重启全部实例的 track rAF 循环；300ms 槽：主进程补拉——
+   * 经既有插件请求通道发 stats-wake，主进程立即发起一帧泵查询并推送（旧主进程回 unknown action，无副作用）。
+   * requestId 只作身份、不登记回执回调（补拉无需回包；登记会在主进程不回执时占满回调表）。
+   * 50ms（桥心跳）与 150ms（有界补扫）两槽归 08、01、03 分片各自登记。 */
+  if (typeof onVisibilityResume === "function") {
+    onVisibilityResume(function () {
+      for (var i = 0; i < instances.length; i++) {
+        try { if (instances[i].trackResume) instances[i].trackResume(); } catch (e) { FATAL.trackResumeErr = String((e && e.stack) || e); }
+      }
+    }, 0);
+    onVisibilityResume(function () {
+      if (typeof mobileMode !== "undefined" && mobileMode) return;   // 移动端接收页没有主进程轮询插件请求
+      try {
+        pluginRequest("stats-wake", { requestId: "zusage-" + MY_GEN + "-" + (++pluginRequestSeq) });
+      } catch (e) { FATAL.statsWakeErr = String(e); }
+    }, 300);
   }
 /* 产物末尾以 `})();` 收尾 boot 闭包——overlay-rate/lifecycle 测试在此注入内窥代码，
  * 需要访问闭包内 state 与 renderAll；12 是最后一个分片，必须保留该收尾。 */

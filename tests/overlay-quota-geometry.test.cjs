@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
+const { withLiveWindowLock } = require('./helpers/live-window-lock.cjs');
 
 /* v382 真实 ZCode CDP 几何验收：证明响应式测量目标（额度 chip 所在的宿主 trailing 行）
  * 的真实 geometry 前提成立——overflow:hidden + clientWidth 随窗口宽度变化 + chip 贴按钮左侧。
@@ -37,7 +38,7 @@ function connect(wsUrl) {
   });
 }
 
-test('real ZCode toolbar: measurement row is overflow:hidden and clientWidth tracks window width', { skip: HAS_CDP ? false : 'ZCode CDP 9229 未运行' }, async (t) => {
+test('real ZCode toolbar: measurement row is overflow:hidden and clientWidth tracks window width', { skip: HAS_CDP ? false : 'ZCode CDP 9229 未运行' }, async (t) => withLiveWindowLock(async () => {
   const c = await connect(target.webSocketDebuggerUrl);
   try {
     /* 若当前会话没有输入框工具栏（设置页/演示页/正在恢复），本环境无法取证，显式跳过而非假绿。 */
@@ -69,5 +70,8 @@ test('real ZCode toolbar: measurement row is overflow:hidden and clientWidth tra
     for (const r of rows) assert.ok(r.btn && r.btn.w > 20, 'context button keeps a clickable width at ' + r.innerW);
     /* 离屏测量探针不入全局查询，且即便在也不影响 row 宽度（aria-hidden/absolute） */
     for (const r of rows) if (r.probe) assert.ok(r.probe.x < -1000 || r.probe.w === 0, 'probe stays offscreen');
-  } finally { c.close(); }
-});
+  } finally {
+    try { await c.send('Emulation.clearDeviceMetricsOverride', {}); } catch (e) { }   /* 中途出错也不把真机窗口留在仿真尺寸 */
+    c.close();
+  }
+}));

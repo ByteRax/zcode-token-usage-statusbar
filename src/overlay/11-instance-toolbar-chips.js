@@ -347,6 +347,7 @@
       chip.__zuOpen = function () {
         if (panel.classList.contains("open")) return;
         previousPanelFocus = chip;
+        if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序：开面板按当下状态重排（与齿轮点击分支同款，见 syncQuotaSources） */
         panel.classList.add("open");   /* 同齿轮路径：先 .open 后 syncPanel */
         try { syncPanel(); } catch (eChipSync) { panel.classList.remove("open"); throw eChipSync; }
         panel.setAttribute("aria-modal", "false");

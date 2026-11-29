@@ -6,6 +6,9 @@
 然后两套测试并行跑。它只汇总结果，不替人判断新增失败与既有环境红灯（见 .zcode/rules/tests.md §3）。
 契约见 specs/dev-loop-speed.md。
 
+油猴脚本产物不入库（specs/mobile-userscript-build.md）：这里按当前源码构建到临时目录，对构建结果
+做语法检查，再跑一次只读 --check；仓库根不留 .user.js。
+
 用法：
   python3 -B scripts/check_all.py                     # 全部
   python3 -B scripts/check_all.py --quick             # 只跑语法检查与一致性检查
@@ -17,6 +20,7 @@ import glob
 import locale
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,8 +28,10 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "quota-client.cjs", "model-puller.cjs",
-                  "zusage-mobile.user.js", "zusage-mobile.debug.user.js")
+SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "quota-client.cjs", "model-puller.cjs")
+USERSCRIPTS = ("zusage-mobile.user.js", "zusage-mobile.debug.user.js")
+USERSCRIPT_SCRIPT = "scripts/build_mobile_userscript.py"
+USERSCRIPT_DIR = "userscripts"   # 工作目录下的构建子目录，快检查结束即删
 MAX_FAILURE_NAMES = 20
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW：父进程没有控制台时子进程不闪黑框
 _TAP_COUNT = re.compile(r"^# (tests|pass|fail|skipped) (\d+)", re.M)
@@ -68,6 +74,21 @@ def consistency_commands():
             ("一致性", "build_quota.py --check", [py, "-B", "scripts/build_quota.py", "--check"], "build_quota"),
             ("一致性", "build_puller.py --check", [py, "-B", "scripts/build_puller.py", "--check"], "build_puller"),
             ("一致性", "sync_plugin.py --check", [py, "-B", "sync_plugin.py", "--check"], "sync_plugin")]
+
+
+def userscript_commands(node, out_dir):
+    """油猴脚本三步：构建到 out_dir → 对两份构建结果做语法检查 → 只读 --check 核对磁盘产物与当前源码
+    逐字节一致。out_dir 在 --list 里是占位串，不起子进程也不建目录。"""
+    py = sys.executable
+    script = Path(USERSCRIPT_SCRIPT).name
+    out = str(out_dir)
+    steps = [("油猴脚本", f"{script} --out-dir {out}",
+              [py, "-B", USERSCRIPT_SCRIPT, "--out-dir", out], "build_mobile_userscript")]
+    for name in USERSCRIPTS:
+        steps.append(("语法", f"node --check {name}", [node, "--check", str(Path(out_dir) / name)], "node-check-" + name))
+    steps.append(("一致性", f"{script} --check --out-dir {out}",
+                  [py, "-B", USERSCRIPT_SCRIPT, "--check", "--out-dir", out], "build_mobile_userscript_check"))
+    return steps
 
 
 def node_test_files(root=ROOT):
@@ -163,46 +184,58 @@ def main(argv=None, run=subprocess.run, popen=subprocess.Popen):
     args = parser.parse_args(argv)
     try:
         syntax = syntax_commands(args.node)
-        quick = syntax + consistency_commands()
+        consistency = consistency_commands()
         tests = [] if args.quick else test_commands(args.node)
     except FileNotFoundError as exc:
         print(str(exc), file=sys.stderr)
         return 2
     if args.list:
-        for step in quick + tests:
+        for step in syntax + consistency + userscript_commands(args.node, "<临时目录>") + tests:
             print(" ".join(step[2]))
         return 0
 
     began = time.time()
-    failed = _run_quick(quick, run)
-    if failed is not None:
-        name, output = failed
-        print(f"[失败] {name}（后面的检查没有跑）")
-        print(output.rstrip()[-2000:])
-        return 1
-    print(f"[通过] 语法检查 {len(syntax)} 项，构建与副本一致性 {len(quick) - len(syntax)} 项")
+    # 临时工作目录：油猴脚本先构建到它的子目录（跑完即删），两套测试的日志也落在这里。
+    # 不在仓库根留产物；快检查失败或没有测试可跑时整个目录一并清掉。
+    work_dir = Path(tempfile.mkdtemp(prefix="zusage-check-"))
+    keep = False
+    try:
+        quick = syntax + consistency + userscript_commands(args.node, work_dir / USERSCRIPT_DIR)
+        failed = _run_quick(quick, run)
+        if failed is not None:
+            name, output = failed
+            print(f"[失败] {name}（后面的检查没有跑）")
+            print(output.rstrip()[-2000:])
+            return 1
+        counts = {kind: sum(1 for step in quick if step[0] == kind) for kind in ("语法", "一致性", "油猴脚本")}
+        print(f"[通过] 语法检查 {counts['语法']} 项，构建与副本一致性 {counts['一致性']} 项，"
+              f"油猴脚本构建 {counts['油猴脚本']} 项")
 
-    log_dir = tempfile.mkdtemp(prefix="zusage-check-")
-    if not tests:
-        print(f"全部通过，用时 {_minutes(time.time() - began)}")
-        return 0
-    print(f"两套测试并行运行中，日志目录：{log_dir}")
-    clean = True
-    for name, code, log, seconds in _run_tests(tests, popen, log_dir):
-        text = decode_output(log.read_bytes())
-        total, bad, skipped, names = parse_tap(text) if log.name == "node-test.log" else parse_unittest(text)
-        clean = clean and code == 0 and bad == 0
-        print(f"[{'通过' if code == 0 and bad == 0 else '失败'}] {name}：共 {total}，失败 {bad}，跳过 {skipped}，"
-              f"退出码 {code}，用时 {_minutes(seconds)}")
-        for item in names[:MAX_FAILURE_NAMES]:
-            print(f"    - {item}")
-        if len(names) > MAX_FAILURE_NAMES:
-            print(f"    …另有 {len(names) - MAX_FAILURE_NAMES} 个，见 {log}")
-        if bad == 0 and code != 0:
-            print("    测试进程以非零退出，但没有解析到失败用例。末尾输出：")
-            print("    " + "\n    ".join(text.rstrip().splitlines()[-15:]))
-    print(f"{'全部通过' if clean else '有失败'}，总用时 {_minutes(time.time() - began)}")
-    return 0 if clean else 1
+        if not tests:
+            print(f"全部通过，用时 {_minutes(time.time() - began)}")
+            return 0
+        keep = True
+        print(f"两套测试并行运行中，日志目录：{work_dir}")
+        clean = True
+        for name, code, log, seconds in _run_tests(tests, popen, work_dir):
+            text = decode_output(log.read_bytes())
+            total, bad, skipped, names = parse_tap(text) if log.name == "node-test.log" else parse_unittest(text)
+            clean = clean and code == 0 and bad == 0
+            print(f"[{'通过' if code == 0 and bad == 0 else '失败'}] {name}：共 {total}，失败 {bad}，跳过 {skipped}，"
+                  f"退出码 {code}，用时 {_minutes(seconds)}")
+            for item in names[:MAX_FAILURE_NAMES]:
+                print(f"    - {item}")
+            if len(names) > MAX_FAILURE_NAMES:
+                print(f"    …另有 {len(names) - MAX_FAILURE_NAMES} 个，见 {log}")
+            if bad == 0 and code != 0:
+                print("    测试进程以非零退出，但没有解析到失败用例。末尾输出：")
+                print("    " + "\n    ".join(text.rstrip().splitlines()[-15:]))
+        print(f"{'全部通过' if clean else '有失败'}，总用时 {_minutes(time.time() - began)}")
+        return 0 if clean else 1
+    finally:
+        shutil.rmtree(work_dir / USERSCRIPT_DIR, ignore_errors=True)
+        if not keep:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

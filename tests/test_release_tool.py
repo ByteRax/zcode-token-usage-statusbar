@@ -97,7 +97,7 @@ elif args[:2] == ["release", "upload"]:
     server.mkdir(exist_ok=True)
     state["paths"] = {}
     state["assets"] = []
-    for i, p in enumerate(args[3:5], 1):
+    for i, p in enumerate(args[3:args.index("--repo")], 1):
         data = pathlib.Path(p).read_bytes()
         stored = server / str(i)
         stored.write_bytes(data)
@@ -144,6 +144,18 @@ class ReleaseToolTests(unittest.TestCase):
         script = (ROOT / "release_tool.py").read_bytes()
         (troot / "release_tool.py").write_bytes(script)
         (troot / "sync_plugin.py").write_text("# fixture\n")
+        # 油猴脚本不入库、publish 时现建（specs/mobile-userscript-build.md）：夹具带真实构建脚本与 mobile
+        # 分片，桌面分片用一份最小夹具，免得每个用例都拼接并转义 1.1MB 的 overlay。
+        for name in ("build_overlay.py", "build_mobile_userscript.py"):
+            (troot / "scripts").mkdir(exist_ok=True)
+            (troot / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+        shutil.copytree(ROOT / "src" / "mobile", troot / "src" / "mobile")
+        (troot / "src" / "overlay").mkdir(parents=True)
+        (troot / "src" / "overlay" / "00-boot.js").write_bytes(b"(() => { window.exact = 'fixture'; })();\n")
+        # 预检要求 overlay.js 等于分片拼接结果（分片已提交但漏同步会让油猴脚本内嵌的 overlay 与 ZIP 不一致）：
+        # 夹具的两份 overlay.js（根与插件副本）写成同一份最小分片的内容
+        for name in ("overlay.js", tool.PREFIX + "overlay.js"):
+            (troot / name).write_bytes((troot / "src" / "overlay" / "00-boot.js").read_bytes())
         def tgit(*args):
             return subprocess.check_output(["git", *args], cwd=troot, stderr=subprocess.PIPE).decode()
         tgit("init", "--quiet")
@@ -267,13 +279,19 @@ class ReleaseToolTests(unittest.TestCase):
                 server.mkdir(exist_ok=True)
                 state["paths"] = {}
                 state["assets"] = []
-                for i, p in enumerate(gh_args[3:5], 1):
+                # 上传命令 = upload <tag> <资产…> --repo <仓库>：资产按显式列表给全
+                listed = list(gh_args[3:gh_args.index("--repo")])
+                if mode == "legacyupload":   # 只收下 ZIP 与清单（两份油猴脚本缺席）
+                    listed = listed[:2]
+                for i, p in enumerate(listed, 1):
                     data = Path(p).read_bytes()
                     stored = server / str(i)
                     stored.write_bytes(data)
                     state["paths"][str(i)] = str(stored)
                     state["assets"].append({"id": i, "name": Path(p).name,
                                             "size": len(data), "state": "uploaded"})
+                if mode == "extraasset":     # 远端多出一份不该有的资产
+                    state["assets"].append({"id": 99, "name": "unexpected.txt", "size": 1, "state": "uploaded"})
             elif gh_args[:2] == ("release", "edit"):
                 state["draft"] = mode == "badpublish"
             else:
@@ -680,6 +698,18 @@ class ReleaseToolTests(unittest.TestCase):
                 self.assertEqual(plan["notes"], notes)
         self.assert_no_publish()
 
+    def test_preflight_rejects_a_committed_overlay_that_is_not_the_assembled_shards(self):
+        """分片已提交但漏同步：overlay.js 不等于 src/overlay 的拼接结果时，油猴脚本内嵌的 overlay 会与 ZIP 里的不一致。"""
+        shard = self.root / "src" / "overlay" / "00-boot.js"
+        shard.write_bytes(shard.read_bytes() + b"window.later = 'committed but never synced';\n")
+        self.git("add", "src/overlay/00-boot.js")
+        self.git("commit", "--quiet", "-m", "shard changed without sync_plugin.py")
+        manifest = tool.verify(self.asset, self.manifest, REPO)   # publish 同款：先验包，再把解析后的清单交给预检
+        with self.assertRaisesRegex(tool.ReleaseError,
+                                    "overlay.js does not match the assembled src/overlay shards; run sync_plugin.py"):
+            tool.preflight(self.root, REPO, manifest, self.asset)
+        self.assertEqual(self.calls(), [], "预检失败不触达任何 GitHub 调用")
+
     def test_deep_and_angle_url_link_placeholders_rejected_before_preflight(self):
         destinations = ("https://example.invalid/a(b(c(d(e))))",
                         "<https://example.invalid/a(b(c))>",
@@ -722,7 +752,8 @@ seed = "[v1.2.3]("
 notes = seed * (tool.MAX_MANIFEST // len(seed))
 cases = (seed * 29100, notes + "x" * (tool.MAX_MANIFEST - len(notes)),
          "[" * tool.MAX_MANIFEST)
-with mock.patch.object(tool, "preflight", return_value="0" * 40):
+with mock.patch.object(tool, "preflight", return_value="0" * 40), \
+        mock.patch.object(tool, "build_userscripts", return_value=[]):   # 本用例只测说明正文的界
     for notes in cases:
         assert len(notes.encode("utf-8")) <= tool.MAX_MANIFEST
         notes_file.write_text(notes, encoding="utf-8")
@@ -811,11 +842,84 @@ print("bounded unclosed notes completed")
         self.assertIn("--draft", calls[write_positions[0]])
         self.assertIn("--verify-tag", calls[write_positions[0]])
         between = calls[write_positions[1] + 1:write_positions[2]]
-        self.assertEqual(sum("/releases/assets/" in c[1] for c in between), 2)
+        self.assertEqual(sum("/releases/assets/" in c[1] for c in between), 4)
         self.assertIn("--draft=false", calls[write_positions[2]])
         self.assertTrue(calls[-2][1].endswith("/releases/tags/v1.2.3"))
         self.assertIn("/contents/marketplace.json", calls[-1][1])
         self.assertFalse(any("--clobber" in c or "--force" in c for c in calls))
+
+    # ---- 油猴脚本随 Release 分发（specs/mobile-userscript-build.md）：publish 现建、四份资产、缺一不转正 ----
+
+    def userscript_header(self, text):
+        header = text.partition("// ==/UserScript==")[0]
+        return dict(line.split(None, 3)[1:3] for line in header.splitlines()
+                    if line.startswith("// @") and len(line.split(None, 3)) >= 3)
+
+    def test_dry_run_builds_userscripts_next_to_the_package_and_plans_four_assets(self):
+        plan = tool.publish(self.root, REPO, self.asset, self.manifest, notes_file=self.notes_file)
+        release_dir = self.manifest.parent
+        # 工具内部路径经 resolve()（Windows 上展开 8.3 短名），两侧按真实路径比较
+        self.assertEqual([str(Path(p).resolve()) for p in plan["userscripts"]],
+                         [str((release_dir / name).resolve()) for name in tool.USCRIPT_NAMES])
+        base = "https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/"
+        for name, url in zip(tool.USCRIPT_NAMES, (base + "zusage-mobile.user.js", base + "zusage-mobile.debug.user.js")):
+            fields = self.userscript_header((release_dir / name).read_text(encoding="utf-8"))
+            # 两变体各指最新正式 Release 的同名资产：调试版更新后仍是调试版
+            self.assertEqual((fields["@downloadURL"], fields["@updateURL"]), (url, url), name)
+        self.assertNotEqual((release_dir / tool.USCRIPT_NAMES[0]).read_bytes(),
+                            (release_dir / tool.USCRIPT_NAMES[1]).read_bytes())
+        self.assertFalse((self.root / "dist").exists(), "发布不往仓库里留产物")
+        upload = plan["commands"][1]
+        self.assertEqual(upload[:4], ["gh", "release", "upload", "v1.2.3"])
+        self.assertEqual([Path(p).name for p in upload[4:-2]],
+                         [self.asset.name, self.manifest.name, *tool.USCRIPT_NAMES])
+        self.assertEqual(upload[-2:], ["--repo", "github.com/" + REPO])
+        self.assert_no_publish()
+
+    def test_publish_uploads_and_rereads_all_four_assets_from_owned_snapshots(self):
+        tool.publish(self.root, REPO, self.asset, self.manifest, True, REPO + "/v1.2.3", notes_file=self.notes_file)
+        upload = next(call for call in self.calls() if call[:2] == ["release", "upload"])
+        paths = [Path(p) for p in upload[3:upload.index("--repo")]]   # gh.log 记的是去掉 gh 的参数
+        self.assertEqual([p.name for p in paths], [self.asset.name, self.manifest.name, *tool.USCRIPT_NAMES])
+        self.assertEqual(len({p.parent for p in paths}), 1, "上传的是同一目录里的自有快照")
+        self.assertNotEqual(paths[0].parent, self.manifest.parent)
+        self.assertFalse(paths[0].parent.exists(), "快照目录用完即删")
+        state = json.loads((self.base / "gh-state.json").read_text())
+        self.assertFalse(state["draft"])
+        self.assertEqual([Path(state["paths"][str(entry["id"])]).read_bytes() for entry in state["assets"]],
+                         [(self.manifest.parent / p.name).read_bytes() for p in paths])
+
+    def test_draft_with_missing_or_extra_assets_is_never_published(self):
+        for mode in ("legacyupload", "extraasset"):
+            with self.subTest(mode=mode), mock.patch.dict(os.environ, {"STUB_MODE": mode}):
+                with self.assertRaisesRegex(tool.ReleaseError, "remote assets disagree"):
+                    tool.publish(self.root, REPO, self.asset, self.manifest, True, REPO + "/v1.2.3",
+                                 notes_file=self.notes_file)
+                self.assertEqual([c[1] for c in self.calls() if c[0] == "release"], ["create", "upload"])
+                self.assertTrue(json.loads((self.base / "gh-state.json").read_text())["draft"])
+                (self.base / "gh-state.json").unlink()
+                (self.base / "gh.log").unlink()
+
+    def test_userscript_sources_must_be_committed_and_clean(self):
+        relay = self.root / "src" / "mobile" / "10-relay.js"
+        original = relay.read_bytes()
+        relay.write_bytes(original + b"\n// uncommitted\n")
+        with self.assertRaisesRegex(tool.ReleaseError, "dirty or untracked"):
+            tool.publish(self.root, REPO, self.asset, self.manifest, notes_file=self.notes_file)
+        relay.write_bytes(original)
+        stray = self.root / "src" / "mobile" / "notes.txt"   # 构建器只看 .js，但未跟踪文件照样拦发布
+        stray.write_text("untracked")
+        with self.assertRaisesRegex(tool.ReleaseError, "dirty or untracked"):
+            tool.publish(self.root, REPO, self.asset, self.manifest, True, REPO + "/v1.2.3", notes_file=self.notes_file)
+        self.assertEqual(self.calls(), [])
+
+    def test_userscript_build_failure_stops_before_preflight_and_github(self):
+        (self.root / "src" / "overlay" / "10-empty.js").write_bytes(b"")
+        with self.assertRaisesRegex(tool.ReleaseError, "userscript build failed"):
+            tool.publish(self.root, REPO, self.asset, self.manifest, True, REPO + "/v1.2.3", notes_file=self.notes_file)
+        self.assertEqual(self.calls(), [])
+        for name in tool.USCRIPT_NAMES:
+            self.assertFalse((self.manifest.parent / name).exists(), "构建失败不落半份产物")
 
     def test_channel_lag_reported_when_manifest_behind_release(self):
         (self.base / "gh-state.json").write_text(json.dumps({"channelVersion": "1.2.2"}))
@@ -900,6 +1004,7 @@ print("bounded unclosed notes completed")
         self.assertEqual([path.name for path in snapshots], [self.asset.name, self.manifest.name])
         self.assertNotEqual(snapshots[0], self.asset)
         self.assertNotEqual(snapshots[1], self.manifest)
+        expected.update({name: (self.manifest.parent / name).read_bytes() for name in tool.USCRIPT_NAMES})
         state = json.loads((self.base / "gh-state.json").read_text())
         self.assertFalse(state["draft"])
         for entry in state["assets"]:
@@ -921,6 +1026,7 @@ print("bounded unclosed notes completed")
             plan = tool.publish(self.root, REPO, self.asset, self.manifest, True, REPO + "/v1.2.3",
                                 notes_file=self.notes_file)
         self.assertFalse(plan["dryRun"])
+        expected.update({name: (self.manifest.parent / name).read_bytes() for name in tool.USCRIPT_NAMES})
         state = json.loads((self.base / "gh-state.json").read_text())
         self.assertFalse(state["draft"])
         for entry in state["assets"]:
@@ -1107,13 +1213,16 @@ print("bounded unclosed notes completed")
         state = {"created": [], "puts": [], "release": None, "anonymous": []}
         tag, git_repo = "v1.2.3", "tanranran/zcode-token-usage-statusbar"
         zip_name, manifest_name = self.asset.name, self.manifest.name
-        files = {zip_name: self.asset.read_bytes(), manifest_name: self.manifest.read_bytes()}
+        # 两份油猴脚本由 publish 现建；同一份源码的构建是确定性的，先建一份当远端回读的字节源
+        userscripts = tool.build_userscripts(self.root, self.base / "gitcode-expected")
+        files = {zip_name: self.asset.read_bytes(), manifest_name: self.manifest.read_bytes(),
+                 **{path.name: path.read_bytes() for path in userscripts}}
 
         def refresh():
             state["release"] = {"tag_name": tag, "html_url": f"https://gitcode.com/{git_repo}/releases/tag/{tag}",
                                 "assets": [{"name": name, "browser_download_url":
                                             f"https://{zip_host}/{git_repo}/releases/download/{tag}/{name}"}
-                                           for name in (zip_name, manifest_name)]}
+                                           for name in files]}
 
         if existing:
             refresh()
@@ -1194,10 +1303,12 @@ print("bounded unclosed notes completed")
         self.assertFalse(plan["dryRun"])
         self.assertEqual(state["created"], ["v1.2.3"])
         self.assertEqual(sorted(entry["name"] for entry in state["puts"]),
-                         sorted([self.asset.name, self.manifest.name]))
+                         sorted([self.asset.name, self.manifest.name, *tool.USCRIPT_NAMES]))
+        origins = {path.name: path for path in (self.asset, self.manifest,
+                                                *(self.manifest.parent / name for name in tool.USCRIPT_NAMES))}
+        self.assertEqual(len(origins), len(state["puts"]))
         for entry in state["puts"]:
-            origin = self.asset if entry["name"] == self.asset.name else self.manifest
-            self.assertEqual(entry["data"], origin.read_bytes())
+            self.assertEqual(entry["data"], origins[entry["name"]].read_bytes())
         catalog_path = Path(plan["gitcode"]["catalog"])
         self.assertEqual(catalog_path.resolve(),
                          (self.base / "out" / "marketplace-release-gitcode.json").resolve())
@@ -1213,7 +1324,7 @@ print("bounded unclosed notes completed")
     def test_gitcode_mirror_reuses_existing_release(self):
         plan, state = self.run_gitcode_publish(existing=True)
         self.assertEqual(state["created"], [])
-        self.assertEqual(len(state["puts"]), 2)
+        self.assertEqual(len(state["puts"]), 2 + len(tool.USCRIPT_NAMES))
         self.assertTrue(Path(plan["gitcode"]["catalog"]).exists())
 
     # ---- GitCode Release 镜像的接口鉴权（specs/gitcode-mirror-auth.md）----
@@ -1225,7 +1336,7 @@ print("bounded unclosed notes completed")
         plan, state = self.run_gitcode_publish(anonymous_status=429)
         self.assertEqual(state["anonymous"], [])
         self.assertEqual(state["created"], ["v1.2.3"])
-        self.assertEqual(len(state["puts"]), 2)
+        self.assertEqual(len(state["puts"]), 2 + len(tool.USCRIPT_NAMES))
         self.assertTrue(Path(plan["gitcode"]["catalog"]).exists())
 
     def test_gitcode_mirror_reread_carries_token_when_anonymous_pool_is_limited(self):
@@ -1234,7 +1345,7 @@ print("bounded unclosed notes completed")
         plan, state = self.run_gitcode_publish(existing=True, anonymous_status=429)
         self.assertEqual(state["anonymous"], [])
         self.assertEqual(state["created"], [])
-        self.assertEqual(len(state["puts"]), 2)
+        self.assertEqual(len(state["puts"]), 2 + len(tool.USCRIPT_NAMES))
         self.assertTrue(Path(plan["gitcode"]["catalog"]).exists())
 
     def test_gitcode_mirror_rejected_token_fails_at_lookup_before_any_write(self):

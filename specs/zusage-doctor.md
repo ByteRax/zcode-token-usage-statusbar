@@ -12,7 +12,7 @@
 ## 输出契约
 
 - stdout 只有体检文本：标题、按组的检查行、汇总行 `体检结果: OK n / WARN n / FAIL n`、以及「建议动作」编号列表；没有需要处理的问题时写「未发现需要处理的问题」。
-- 每条检查行形如 `[级别] 项目: 事实`。`OK` 表示正常，`WARN` 表示需要注意但不挡主功能，`FAIL` 表示状态条或速率行当前无法工作。
+- 每条检查行形如 `[级别] 项目: 事实`。`OK` 表示正常，`WARN` 表示需要注意但不挡主功能，`FAIL` 表示状态条或速率行当前无法工作。`INFO` 是中性说明（只有 Zero-Patch 运行模式结论行，见 [zero-patch-mode.md](zero-patch-mode.md) §5），不进统计字典、汇总行与建议动作。
 - 退出码：体检跑完恒为 0，有无问题都一样，结论只看文本；体检脚本自身出错时非 0，并以「体检未能完成」开头。
 - 某一项检查抛异常只把这一组记成 `FAIL`，其余各组照常执行。
 - 建议动作按优先级排列并去重；涉及修改客户端文件、提权、重启或卸载的动作只写进文本，由命令说明要求执行者先征得用户同意。
@@ -27,14 +27,15 @@
 | 插件登记 | 启用状态 | 宿主 CLI 配置的 `plugins.enabled` 与 `plugins.enabledPlugins` | 总开关关闭或本插件被禁用 `FAIL`；未显式设置按默认启用 `OK` |
 | 插件登记 | 市场登记 | 宿主插件存储的 `known_marketplaces.json` | `#plugin-releases` / `.git#plugin-releases-gitcode` 为正式渠道 `OK`；裸 GitHub 地址为「仓库源码」`WARN`；带刷新失败记录 `WARN` |
 | 客户端 | 归档位置、客户端版本、是否在运行 | `patch_install` 的目标探测、`read_asar_package`、`client_running` | 找不到归档 `FAIL`；其余如实报告（进程名探测可能漏检，输出里注明） |
-| 注入 | 状态条注入行 | 归档快照中的主入口与注入行比对 | 未注入或归档读不出 `FAIL`；指向别的目录 `WARN` |
+| 注入 | 状态条注入行 | 归档快照中的主入口与注入行比对 | 未注入或归档读不出 `FAIL`；指向别的目录 `WARN`；存在卸载豁免且未注入时事实为「未注入（已豁免自动安装）」，动作只给「需要状态条时运行 /install-overlay」，不写「新建会话也会自动安装」 |
 | 注入 | 远控中继补丁 | 与状态条注入检查共用归档快照，由 `patch_install.py` 返回判定及文案 | 钩子齐全时任何语言均为 `OK`，其余 `WARN` |
 | 注入 | 逐问速率行补丁（渲染桥） | `renderer_bridge._inspect_deploy` | `present` `OK`；缺桥或无法验证 `WARN` |
 | 注入 | 客户端版本适配 | `_host_registered` | 未登记 `WARN` |
 | 待替换 | 待替换包与收尾监控 | `pending_operation`、`pending_tmp`、`monitor_instance_lock` | 安装待替换 `FAIL`（客户端退出后才生效）；卸载待替换 `WARN`；输出注明监控是否在运行 |
 | 待替换 | 待重启改动 | 运行目录的 `.plugin-restart-required` | 存在 `WARN` |
-| 运行目录 | 同步记录、运行文件与插件来源是否一致、配置可解析、卸载豁免、最近一次会话启动记录 | `plugin-runtime.json`、`RUNTIME_FILES` 逐文件比对、`load_runtime_config`、`.plugin-overlay-optout`、`plugin-session-start.json` | 配置损坏 `FAIL`；文件缺失或不一致 `WARN`；存在卸载豁免 `WARN`；启动记录带故障提示 `WARN` |
+| 运行目录 | 同步记录、运行文件与插件来源是否一致、配置可解析、卸载豁免、最近一次会话启动记录 | `plugin-runtime.json`、`RUNTIME_FILES` 逐文件比对、`load_runtime_config`、`.plugin-overlay-optout`、`plugin-session-start.json` | 配置损坏 `FAIL`；文件缺失或不一致 `WARN`；存在卸载豁免 `WARN`；启动记录带故障提示 `WARN`，带一次性的 Zero-Patch 中性说明记 `OK` |
 | 更新 | 自动更新开关与最近一次更新结果 | `config.json` 的 `plugin_auto_update`、`plugin-update.json` | 关闭 `WARN`；最近检查或安装失败 `WARN` |
+| 原生链路 | 上下文扩展（manifest 声明与入口/视图文件）、MCP（`.mcp.json` 的启动脚本与 `token_usage` 声明）、`/usage` `/context` `/zusage-doctor` 三份命令文件 | 插件目录与两份 manifest，全部只读 | 在位 `OK`；缺失 `WARN` 并带「重新安装」建议。注入不可用且三项全 `OK` 时追加 `INFO` 结论行 `[INFO] 运行模式：Zero-Patch 纯原生模式（原生扩展 / CLI / MCP 就绪）` |
 
 宿主插件存储根的解析与宿主一致取三处：环境变量 `ZCODE_STORAGE_DIR`，其次宿主 CLI 配置的 `storage.dir`，都没有则用 `~/.zcode`；再拼到 `cli/plugins`。项目级配置（`zcode.json`、`.zcode/config.json`）不参与，保证体检在任何工作目录下结果一致。
 

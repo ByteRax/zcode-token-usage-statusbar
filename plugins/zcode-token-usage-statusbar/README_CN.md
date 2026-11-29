@@ -6,7 +6,7 @@
 
 ## 你能得到什么
 
-- 桌面悬浮状态条：生成速度（tok/s）、本轮 / 会话 / 今日 token 用量、缓存命中率、子代理明细、上下文容量、套餐额度 chip、Git 状态 chip。悬停看明细，⚙ 面板可调整显示项。
+- 桌面悬浮状态条：生成速度（tok/s）、本轮 / 会话 / 今日 token 用量、缓存命中率、子代理明细、上下文容量、套餐额度 chip、Git 状态 chip。悬停看明细，⚙ 面板可调整显示项。额度源按实测证据分级：未经实测的源带「实验性」徽标、默认不凭 key 自动激活（可在 ⚙ 面板打开）；单个源连续查询失败会暂停它的自动查询，面板里可「立即重试」。
 - 每条回答末尾自动追加逐问速率行：tok/s、首字延迟、输出 token、生成耗时、会话累计。
 - `/usage` 命令（today / week / models / current）、`token_usage` MCP 工具，以及一个教会智能体查询用量的技能。
 - 源码能力：宿主模型设置中的「⚡ 拉取模型」在确认保存前检测勾选模型，可提示路径修复、补齐有依据的模型配置和工具历史兼容性警告。检测会请求当前供应商、可能消耗额度；正式渠道可用范围及操作边界见[用户指南（中文）](https://github.com/ByteRax/zcode-token-usage-statusbar/blob/main/docs/user-guide.md#拉取模型与确认检测)。
@@ -23,15 +23,15 @@
 2. 新建或重新打开会话，插件会自动安装 / 修复状态条。**这一步会修改 `app.asar`，请确认信任此项目。**
 3. **完全退出并重开 ZCode。**
 
-自动安装始终开启（旧配置 `plugin_auto_install_overlay` 与环境变量 `ZUSAGE_PLUGIN_AUTO_INSTALL` 已不再读取）；`/uninstall-overlay` 会留下卸载豁免标记，是阻止自动重注入的唯一出口。待重启/有新版本时状态条 ⚙ 齿轮显示红点（点进 ⚙ 面板「插件更新」分区后消失），也可在该分区直接点「重启 ZCode」；不再注入会话内文字提醒（自动安装失败的故障提示和远控中继补装提示除外）。自动安装失败时执行 `/install-overlay` 按输出排查，成功后仍需完全重启。状态条、工具栏 chip 或回答末尾的速率行不显示时，新开一个会话运行 `/zusage-doctor`：它只读、不改任何文件，逐项报告哪里不对并给出对应的修法。
+自动安装始终开启（旧配置 `plugin_auto_install_overlay` 与环境变量 `ZUSAGE_PLUGIN_AUTO_INSTALL` 已不再读取）；`/uninstall-overlay` 会留下卸载豁免标记，是阻止自动重注入的唯一出口。待重启/有新版本时状态条 ⚙ 齿轮显示红点（点进 ⚙ 面板「插件更新」分区后消失），也可在该分区直接点「重启 ZCode」；不再注入会话内文字提醒（自动安装失败的故障提示、远控中继补装提示，以及卸载豁免后每个插件版本一次的 Zero-Patch 运行模式说明除外）。自动安装失败时执行 `/install-overlay` 按输出排查，成功后仍需完全重启。状态条、工具栏 chip 或回答末尾的速率行不显示时，新开一个会话运行 `/zusage-doctor`：它只读、不改任何文件，逐项报告哪里不对并给出对应的修法。
 
 GitHub 访问受限时，改用 `https://gitcode.com/tanranran/zcode-token-usage-statusbar.git#plugin-releases-gitcode` 添加市场（同一份经过校验的正式 Release；需本机装有 Git，地址里的 `.git` 不能省）。
 
 ## 移动端远程控制页面
 
-在打开远控页面的浏览器中，用 Tampermonkey 等脚本管理器[安装正式版油猴脚本](https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/main/zusage-mobile.user.js)。在桌面状态栏的 **⚙ → 维护 → 移动端远程控制** 开启「推送状态栏数据到远控页」（默认关闭）。同一分区也可复制「正式版脚本链接」。随后开启 ZCode 自带的「移动端远程控制」，打开 `https://zcode.z.ai/remote/`。
+在打开远控页面的浏览器中，用 Tampermonkey 等脚本管理器[安装正式版油猴脚本](https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.user.js)。在桌面状态栏的 **⚙ → 维护 → 移动端远程控制** 开启「推送状态栏数据到远控页」（默认关闭）。同一分区也可复制「正式版脚本链接」。随后开启 ZCode 自带的「移动端远程控制」，打开 `https://zcode.z.ai/remote/`。
 
-脚本链接提供 `main` 上的发布快照，可能落后于桌面源码。请搭配支持同一中继协议的桌面插件。桌面正式渠道的功能可用性以对应 Release 说明为准。安装、数据范围与排障见[移动端远程控制页面指南](https://github.com/ByteRax/zcode-token-usage-statusbar/blob/main/docs/user-guide.md#手机远控页面)。
+脚本链接指向最新正式 Release 的资产，随桌面插件发版一起更新。请搭配支持同一中继协议的桌面插件。桌面正式渠道的功能可用性以对应 Release 说明为准。从旧版本升级：旧脚本的更新地址已失效，请在脚本管理器里删除旧脚本后从上面的链接重新安装一次。安装、数据范围与排障见[移动端远程控制页面指南](https://github.com/ByteRax/zcode-token-usage-statusbar/blob/main/docs/user-guide.md#手机远控页面)。
 
 ## 工作原理与副作用
 

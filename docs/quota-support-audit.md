@@ -10,6 +10,39 @@
 - **sub2api 已接入自定义中转适配路径**，同源 `/v1/usage` 命中即停止 legacy 探测；尚未发布。
 - 未新增任意域管理接口探测；自定义中转仅在配置地址同源内查询已知用量协议，不猜测管理凭据或跨域发送 key。
 
+## 适配器等级（Tier 1 / Tier 2）与单源熔断
+
+2026-11-29 增补。规格见 [specs/quota-tier-circuit-breaker.md](../specs/quota-tier-circuit-breaker.md)。每个适配器对象带 `tier` 字段，取 `verified`（Tier 1）或 `experimental`（Tier 2）。注册表以 `src/quota/` 源码为准，下表是它的证据说明：**改等级先补证据再改表**。
+
+- **判据**：Tier 1 = 该适配器已用**真实账号**跑通全链（真实 HTTP 响应 + 解析 + 源状态与视图），并在本矩阵留有日期；Tier 2 = 仅有夹具验证或源码转写证据，**未用真实账号验收**。等级是证据等级，不是功能开关：Tier 2 适配器照常解析、照常展示，只在 ⚙ 面板带一枚中性「实验性」徽标（不着警示色、不抑制任何操作）。
+- **与 `unverified` 的关系**：既有 `unverified` 标记原样保留（适配器注释与既有测试引用它），`tier` 与它并存，是面向调度与展示的唯一等级字段。未标 `unverified` 不等于 Tier 1——夹具验证只是夹具验证。
+- **`defaultOn`**：只影响「凭据存在即自动激活」这一条路径。`defaultOn: false` 的适配器仅凭 env 变量或 `quota-secrets.json` 里填了 key **不再自动激活**，需要在 ⚙ 面板显式打开该源。以下三类与 `defaultOn` 无关、行为逐字不变：用户显式启用的源（`sources.<id>.enabled === true`）；本分栏会话模型归属的源（primary 解析命中，照常进集合、照常随模型主显）；显式关闭的源（`enabled === false` 仍禁用）。
+- **单源熔断**：调度器为每个源独立计数连续的 `network_error` / `parse_error`，达到 3 次即只暂停**该源**的自动查询 15 分钟；到期放行一次探测，再失败升档为 1 小时、6 小时（封顶）。成功、限流（429）、鉴权失败（401/403）与无订阅都把计数清零并走各自既有规则；⚙ 面板「立即重试」与凭据指纹变化立即清零并发请求。某源同步抛错只记到该源，不影响其余源。重置卡轮询器是独立链，不接熔断器。
+
+| 适配器 id | tier | `defaultOn` | 依据 |
+|---|---|---|---|
+| `bigmodel` | verified | false（不变） | 本机真实账号实测 |
+| `zcode-start` | verified | false（不变） | 本机实测（bigmodel 家族） |
+| `opencode` | verified | true（不变） | 2026-11-15 实测 |
+| `r4` | verified | true（不变） | 2026-11-17 实测 |
+| `stepfun` | verified | true（不变） | 2026-11-21 外部贡献者真账号 |
+| `custom` | verified | false（不变） | sub2api `/v1/usage` 全链实测 |
+| `zai` | experimental | false（不变） | 源码/夹具证据，未真账号验收 |
+| `bigmodel-team` / `zai-team` | experimental | false（不变） | 线上形状来自报告者抓包，未用团队账号复核 |
+| `minimax` | experimental | **false**（原 true） | 未真账号实测 |
+| `kimi` | experimental | **false**（原 true） | 未真账号实测 |
+| `commandcode` | experimental | **false**（原 true） | 未真账号实测 |
+| `qianwen` | experimental | **false**（原 true） | 未真账号实测 |
+| `ollama` | experimental | **false**（原 true） | 未真账号实测 |
+| `cline` | experimental | false（不变） | 未真账号实测 |
+| `anthropic` | experimental | false（不变） | 未真账号实测 |
+| `mimo` | experimental | false（不变） | 未真账号实测 |
+| `volcano` | experimental | false（不变） | 未真账号实测 |
+| `scnet` | experimental | false（不变） | 账本估算，非官方在线额度接口 |
+| `deepseek` | experimental | true（不变） | 夹具验证，未真账号实测 |
+| `openrouter` | experimental | true（不变） | 夹具验证，未真账号实测 |
+| `siliconflow` | experimental | true（不变） | 夹具验证，未真账号实测 |
+
 ## 实装、凭据与验证矩阵
 
 “实装”指开发源码具有适配逻辑，不等于账号可访问、自动激活正确或桌面展示已实测。

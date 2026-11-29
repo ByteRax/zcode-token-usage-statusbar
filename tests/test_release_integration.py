@@ -70,6 +70,18 @@ class ReleaseIntegrationTests(unittest.TestCase):
         for name in source_tool.SYNC_FILES:
             (self.root / name).write_bytes(self.source_bytes[source_tool.PREFIX + name])
         (self.root / "release_tool.py").write_bytes((ROOT / "release_tool.py").read_bytes())
+        # 油猴脚本不入库、publish 时按发布源码现建（specs/mobile-userscript-build.md）：夹具带真实构建输入
+        # （两个构建脚本、mobile 分片与桌面分片），它们不进 ZIP，所以不并入 source_bytes。
+        self.script_bytes = {}
+        for name in ("scripts/build_overlay.py", "scripts/build_mobile_userscript.py"):
+            self.script_bytes[name] = (ROOT / name).read_bytes()
+        for folder in ("src/mobile", "src/overlay"):
+            for path in sorted((ROOT / folder).glob("*.js")):
+                self.script_bytes[path.relative_to(ROOT).as_posix()] = path.read_bytes()
+        for name, content in self.script_bytes.items():
+            destination = self.root / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(content)
         self.tool = load_module("integration_fixture_release_tool", self.root / "release_tool.py")
         self.helper = load_module("integration_fixture_release_unpack", self.root / "release_unpack.py")
         self.plugin_manifest = json.loads(self.source_bytes[self.tool.PREFIX + ".zcode-plugin/plugin.json"])
@@ -106,10 +118,11 @@ class ReleaseIntegrationTests(unittest.TestCase):
             return b""
         if len(args) == 4 and args[:3] == ("git", "hash-object", "--"):
             return (self.blob_oid((self.root / args[3]).read_bytes()) + "\n").encode()
+        committed = {**self.script_bytes, **self.source_bytes}
         if len(args) == 3 and args[:2] == ("git", "rev-parse") and args[2].startswith("HEAD:"):
-            return (self.blob_oid(self.source_bytes[args[2][len("HEAD:"):]]) + "\n").encode()
+            return (self.blob_oid(committed[args[2][len("HEAD:"):]]) + "\n").encode()
         if len(args) == 4 and args[:3] == ("git", "cat-file", "blob") and args[3].startswith("HEAD:"):
-            return self.source_bytes[args[3][len("HEAD:"):]]
+            return committed[args[3][len("HEAD:"):]]
         if args == ("git", "remote", "-v"):
             return ("origin https://github.com/" + REPOSITORY + ".git (fetch)\n").encode()
         if args == ("gh", "auth", "status", "--hostname", "github.com"):
@@ -270,7 +283,7 @@ class ReleaseIntegrationTests(unittest.TestCase):
         self.assertEqual({path.relative_to(self.output).as_posix() for path in self.output.rglob("*")
                           if path.is_file()}, set(self.tool.NAMES))
 
-    def test_clean_fixture_publish_preflight_is_read_only_and_returns_plan(self):
+    def test_clean_fixture_publish_is_read_only_except_userscripts_built_into_the_release_directory(self):
         before = {path.relative_to(self.base).as_posix(): path.read_bytes()
                   for path in self.base.rglob("*") if path.is_file()}
         with mock.patch.object(self.tool, "run", side_effect=self.stub_run):
@@ -289,8 +302,32 @@ class ReleaseIntegrationTests(unittest.TestCase):
         self.assertFalse(any("--force" in command or "--clobber" in command for command in plan["commands"]))
         self.assertTrue(any(call[:2] == ("gh", "api") for call in self.calls))
         self.assertFalse(any(call[:2] == ("gh", "release") for call in self.calls))
-        self.assertEqual(before, {path.relative_to(self.base).as_posix(): path.read_bytes()
-                                 for path in self.base.rglob("*") if path.is_file()})
+        # 预演唯一落盘的是现建的两份油猴脚本：在发布目录（ZIP 与清单旁），不进仓库、不进 ZIP
+        userscripts = [self.base / "release" / name for name in self.tool.USCRIPT_NAMES]
+        self.assertEqual([Path(path).resolve() for path in plan["userscripts"]], userscripts)
+        upload = plan["commands"][1]
+        self.assertEqual([Path(path).resolve() for path in upload[4:6]], [self.archive, self.manifest])
+        self.assertEqual([Path(path).resolve() for path in upload[6:8]], userscripts)
+        self.assertEqual(upload[8:], ["--repo", "github.com/" + REPOSITORY])
+        base = "https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/"
+        texts = []
+        for path, url in zip(userscripts, (base + "zusage-mobile.user.js", base + "zusage-mobile.debug.user.js")):
+            text = path.read_text(encoding="utf-8")
+            texts.append(text)
+            header = dict(line.split(None, 3)[1:3] for line in text.partition("// ==/UserScript==")[0].splitlines()
+                          if line.startswith("// @") and len(line.split(None, 3)) >= 3)
+            self.assertEqual((header["@downloadURL"], header["@updateURL"]), (url, url))
+            marker = "var OVERLAY_CODE = "
+            desktop, _ = json.JSONDecoder().raw_decode(text[text.index(marker) + len(marker):])
+            # 内嵌的桌面代码与同一次发布里 ZIP 的 overlay.js 逐字节一致
+            self.assertEqual(desktop.encode("utf-8"), self.source_bytes[self.tool.PREFIX + "overlay.js"])
+        self.assertNotEqual(texts[0], texts[1])
+        after = {path.relative_to(self.base).as_posix(): path.read_bytes()
+                 for path in self.base.rglob("*") if path.is_file()}
+        built = [after.pop("release/" + name) for name in self.tool.USCRIPT_NAMES]
+        self.assertEqual(after, before)
+        self.assertEqual(built, [text.encode("utf-8") for text in texts])
+        self.assertEqual(sorted(path.relative_to(self.root).as_posix() for path in self.root.rglob("*.user.js")), [])
         self.assertFalse((self.root / ".git").exists())
         self.assertEqual(list((self.base / "home").iterdir()), [])
 

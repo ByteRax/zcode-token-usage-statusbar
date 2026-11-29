@@ -27,7 +27,7 @@
 
 ## 插件推送开关与油猴脚本入口
 
-- 桌面 ⚙「维护」组新增独立 `mobile` 分区「移动端远程控制」，开关「推送状态栏数据到远控页」与正式版油猴脚本链接均放在此；链接从「关于数据」移除，URL 为 `https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/main/zusage-mobile.user.js`。共享 overlay 拥有链接展示：沿用现有字段样式，以带中英文标签的只读、可聚焦和选择复制的 URL 输入框呈现，不禁用字段，不新增复制按钮；不自动安装、不打开外链，也不为此发送配置或主进程请求。用户自行复制到远控浏览器的脚本管理器安装。关于数据的「联网边界」说明官方中继、服务端可见载荷、当前会话标识与统计范围、正文/路径/凭据排除项及对宿主远控无影响。
+- 桌面 ⚙「维护」组新增独立 `mobile` 分区「移动端远程控制」，开关「推送状态栏数据到远控页」与正式版油猴脚本链接均放在此；链接从「关于数据」移除，URL 为最新正式 Release 的资产地址 `https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.user.js`（产物不入库，见 [mobile-userscript-build.md](mobile-userscript-build.md)）。共享 overlay 拥有链接展示：沿用现有字段样式，以带中英文标签的只读、可聚焦和选择复制的 URL 输入框呈现，不禁用字段，不新增复制按钮；不自动安装、不打开外链，也不为此发送配置或主进程请求。用户自行复制到远控浏览器的脚本管理器安装。关于数据的「联网边界」说明官方中继、服务端可见载荷、当前会话标识与统计范围、正文/路径/凭据排除项及对宿主远控无影响。
 - 开关唯一真值来自运行目录 `config.json`，主进程状态下发 `mobileRelayEnabled`（严格布尔）和 `mobileRelaySupported: true`；旧主进程缺能力字段时控件禁用并提示需完全重启/更新桌面插件，不能显示已保存。前端固定动作 `mobile-relay` 只接受布尔开关值，按现有本地页面与窗口校验；锁内重读，仅合并 `mobile_relay.enabled`，保留其余嵌套/顶层未知键，损坏配置不重建；写后回读必须存在与请求一致的显式布尔值，旧事务助手忽略合并字段时返回失败。写成功后清配置缓存、关闭时撤销目标/递增代际丢弃在途响应并回收中继常驻查询，广播实际状态并回执；写失败回滚控件并提示。快速切换期间控件禁用直到回执，多窗口由状态广播收敛。新行为涉及冷文件 `inject-main.cjs`：旧 loader 必须先安全部署匹配的安装副本与实际加载运行文件，再完全退出并重启 ZCode，才能加载新增动作及模块装配；仅更新浮层或仅重启均不能替代部署。
 - 缺字段用户（含旧版缺省开启者）升级后关闭；已有显式 `true` 保持开启、显式 `false` 保持关闭。不开启时仍可访问脚本链接，安装脚本不自动授权推送。共享 overlay 在 `mobileMode` 下保留 `mobile` 导航项与分区 HTML（与桌面一致），但页面上的 `mobileRelayEnabled`/`mobileRelaySupported` 恒为 false：推送开关显示为未勾选且禁用，状态文案提示到桌面「设置 → 维护 → 移动端远程控制」修改，页面不显示桌面当前值；页面上的 change 事件早退，无配置请求或桌面配置写入。
 - 远控页面沿用统一桌面 overlay 的设置与移动模式，图标、CSS、控件和空态由共享分片拥有。桌面配置动作仅由可信本地窗口处理，远控页面的显示偏好继续走既有 `zuCfg.prefs`，不新增通用远端配置 RPC。状态轮播沿用共享 overlay 的 `zusage3.rotator2` 偏好，缺省关闭，已有启用状态与配置保留。
@@ -70,6 +70,7 @@
 - `inject-main.cjs`（冷）：拥有远控目标发现和信任验证，将验证后的目标及实时复验器传给 mobile-relay；传入严格 opt-in 能力 `strictOptIn: true`、固定配置动作 `mobile-relay` 与实际状态广播。
 - `overlay.js`（src/overlay 分片）是唯一渲染方；显式移动模式只接受受限 mobile 上下文，按目标/绑定隔离缓存与空态，普通桌面身份校验不变。
 - 配置：`config.json` 的 `mobile_relay: {"enabled": false}`；仅对象内显式布尔 true 开启。缺省及非法值关闭，不因安装脚本或页面连接自动写 true。
+- 关闭态零定时器（F-01，perf-lag-reduction 规则 29）：`bridgeTimer`（30s 桥维护/兜底）、`remoteTimer`（1s 远端周期）、`dataTimer`（10s 本地数据心跳）、`announceTimer`（2.5s 能力公告）四个节拍只在**启用边沿**登记（`isEnabled()` 观察到「关闭 → 开启」，或实例创建时已启用），`disable()` / `dispose()` 即全部注销。关闭态不注册任何定时器/心跳，也不派生常驻或一次性 Python（查询入口 `pump` 本就以 `isEnabled` 为门）。启用边沿由任一入口观察到即可：`inject-main.cjs` 的目标发现 `push`、DB 事件的 `pump`、上行拦截与 ⚙ 开关 setter。关闭态仍在创建时同步装一次上行安全拦截（`wrapUplinkHooks`：关闭期间拦截并吞掉 `zuUp` 帧），这是安全门，不是节拍。开启后的四个节拍与 AC16 的行为不变。
 
 ## 验收场景
 
@@ -95,4 +96,5 @@
 - AC20 已有 loader 的 SessionStart 同时缺桥和中继时只重打包一次，产物同时含两项改写。遇到已有待替换操作时让位，归档变更时重新验证。见 `tests/test_mobile_relay_install.py`。
 - AC21 提示门控与行为分离：配置缺省、false、非布尔或损坏时 SessionStart 中继补装提示静默且不读写限频文件；显式 true 时按 pending / 已有操作 / 其它 deferred 分流。两种状态下归档补丁、让位及 restart marker 行为相同，显式 CLI 不受门控。对应 `test_mobile_relay_install.py` 的提示门控测试与 hook 提示回归。
 - AC22 `globalThis.__zusageRelayUplinkQueue` 的新对象携带捕获的 bridge/relay 引用，旧裸帧不得猜绑当前 bridge；旧 v1、旧 v2、marked v2 升级与逐字节移除兼容，重复/混代/未知 marker fail-closed。以 `tests/test_mobile_relay_patch.py` 夹具执行测试验证，持久钩子真实生效仍需完全重启后的实机验收。
+- AC23 关闭态零定时器（F-01 规则 29）：`mobile_relay.enabled` 缺省 / false / 非法时创建 relay 不注册任何 interval（改前常驻 1s / 2.5s / 10s / 30s 四个），`push` / `pump` / `disable` 之后仍为 0，派生 Python 次数为 0；上行安全拦截照常安装并吞掉 `zuUp` 帧。显式开启后的首个入口调用登记恰好四个节拍（重复入口不重复登记），关闭后全部注销，再次开启重新登记，`dispose` 后为 0。回归 `tests/mobile-relay-gating.test.cjs`；关闭态 relay 的夹具驱动函数对缺席节拍静默返回（`tests/mobile-relay-remote.test.cjs`）。
 - 待实机验证：油猴脚本能否捕获页面 WebSocket，iOS 上脚本管理器是否兼容。调试版可辅助观察 Worker 创建，零接收帧无法判定连接来源。

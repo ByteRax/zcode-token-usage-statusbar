@@ -13,7 +13,7 @@ const FIXTURE = process.platform === 'win32' ? 'C:\\fixture' : '/fixture';
 function harness(initialCfg) {
   const timers = new Map(), intervals = [], procs = [], injected = [], deliveries = [];
   const app = new EventEmitter(); app.getPath = () => FIXTURE;
-  let id = 0, cfg = initialCfg || {}, overlay = 'window.revision=1;', mtime = 1, reads = 0;
+  let id = 0, cfg = initialCfg || {}, overlay = 'window.revision=1;', mtime = 1, reads = 0, diagReply = 'null';
   const queue = [];   // 页面 __zusagePluginRequests 的替代：测试往这里推动作，poll 取走
   const wc = new EventEmitter(); Object.assign(wc, { id: 1, getType: () => 'window', isDestroyed: () => false,
     getURL: () => (process.platform === 'win32' ? 'file:///C:/fixture/index.html' : 'file:///fixture/index.html'), isLoading: () => false,
@@ -21,6 +21,7 @@ function harness(initialCfg) {
       injected.push(s);
       if (s.includes('__zusageDeliverTurnText')) deliveries.push(s);
       if (s.includes('__zusagePluginRequests')) return queue.splice(0, 8);   // poll 每秒取走页面队列
+      if (s.includes('window.__zusageDiag')) return diagReply;   // 规则 26：渲染端 __zusageDiag 的读回（缺省 null = 尚未注入）
       return s.includes('WantSids') ? '[]' : null;
     } });
   const windows = [wc];
@@ -63,6 +64,7 @@ function harness(initialCfg) {
   return { timers, intervals, procs, windows, wc, app, injected, deliveries, queue, evalCode, runTimer, runLastTimer, timersAt,
     setCfg: c => { cfg = c; evalCode('cfgCache = null'); },
     setOverlay: (s, m) => { overlay = s; mtime = m; }, reads: () => reads,
+    setDiagReply: (s) => { diagReply = s; },
     poll: () => intervals.find(t => t.ms === 1000).fn() };
 }
 /* v12 融合后收集链多一层 Promise.resolve().then（renderer 同步销毁防御），microtask 深度 +2；
@@ -359,15 +361,46 @@ test('turn-text multibyte output split across stdout chunks is decoded intact', 
  * maybeSpawn 的去重在 wants/db mtime 均未变化时直接短路——新窗口/整页重载后若无新写入
  * 就没有下一次推送，条只能停在零值；注入成功后必须立刻喂上一帧 lastGoodPayload。
  * 无快照时（首启）不得推空数据，等启动查询接管。 */
-/* v14 收编回归：诊断收集受 config.diag 门控（缺省开，显式 false 关——关的是每 ~15 次拉取
- * 的 executeJavaScript 取 __zusageDiag + 同步写盘，不再无条件执行）。 */
-test('diag collection honors config.diag switch (default on, explicit false off)', async () => {
-  const on = harness(); await flush();
+/* v14 收编回归 → F-01 规则 26（specs/perf-lag-reduction.md）诊断落盘门控：缺省由开改关。
+ * 首个推送帧（pushCount === 1）恒收集——install_monitor.py 只靠 diag-<n>.json 的更新时间确认注入
+ * 链路已加载；此后仅 config.diag === true 时按原节奏（每 15 次拉取）收集，缺省 / false / 非布尔
+ * 一律不再执行那次 executeJavaScript。首帧渲染端尚无 __zusageDiag 时沿原节奏续探到首次成功落盘
+ * （否则 monitor 永远等不到注入证据）；injectOverlay 成功后若首份 diag 仍未落盘，立即补探一次
+ * （首帧可能早于注入，而空闲会话的下一帧要等到第 16 次推送）。完整矩阵见
+ * tests/inject-speed-dedup.test.cjs。 */
+test('diag collection: first frame always, afterwards only while the boot diag is missing', async () => {
+  const reads = h => h.injected.filter(s => s.includes('window.__zusageDiag')).length;
+  for (const cfg of [{}, { diag: false }, { diag: 1 }, { diag: 'true' }]) {
+    /* 建 harness 时注入即完成：首份 diag 未落盘 → 立即补探一次（此刻读回 null，不写） */
+    const boot = harness(cfg); await flush();
+    assert.equal(reads(boot), 1, 'a finished injection probes the still-missing boot diag at once: ' + JSON.stringify(cfg));
+    /* 首帧即写成交付（渲染端已有 __zusageDiag）：此后 diag !== true 不再收集 */
+    boot.setDiagReply('{"mount":{}}');
+    boot.evalCode('handlePayload({ recent: [] })'); await flush();   // 读回经 promise 落账：先让首帧写成交付
+    for (let i = 0; i < 29; i++) boot.evalCode('handlePayload({ recent: [] })');
+    assert.equal(reads(boot), 2, 'first frame always collects; diag !== true collects nothing more: ' + JSON.stringify(cfg));
+    /* 渲染端一直没有 __zusageDiag（读回 null = 注入失败或被拦）：沿每 15 次续探到首次成功落盘 */
+    const pending = harness(cfg); await flush();
+    pending.evalCode('handlePayload({ recent: [] })');
+    for (let i = 0; i < 14; i++) pending.evalCode('handlePayload({ recent: [] })');
+    assert.equal(reads(pending), 2, 'frames 2..15 never collect (injection probe + first frame only): ' + JSON.stringify(cfg));
+    pending.setDiagReply('{"mount":{}}');
+    pending.evalCode('handlePayload({ recent: [] })'); await flush();   // 第 16 帧：续探并写成交付
+    for (let i = 0; i < 15; i++) pending.evalCode('handlePayload({ recent: [] })');
+    assert.equal(reads(pending), 3, 'boot diag delivered on the 16th frame; no further collection while diag !== true: ' + JSON.stringify(cfg));
+  }
+  const on = harness({ diag: true }); await flush();
+  on.setDiagReply('{"mount":{}}');
+  on.evalCode('handlePayload({ recent: [] })'); await flush();
+  for (let i = 0; i < 14; i++) on.evalCode('handlePayload({ recent: [] })');
+  assert.equal(reads(on), 2, 'diag:true keeps the 15-frame cadence (injection probe + first frame, no extra reads)');
   on.evalCode('handlePayload({ recent: [] })');
-  assert.ok(on.injected.some(s => s.includes('window.__zusageDiag')), 'default collects diag');
-  const off = harness({ diag: false }); await flush();
-  off.evalCode('handlePayload({ recent: [] })');
-  assert.ok(!off.injected.some(s => s.includes('window.__zusageDiag')), 'diag:false skips collection');
+  assert.equal(reads(on), 3, 'diag:true collects again on the 16th frame');
+  on.evalCode('handlePayload({ recent: [] })');
+  for (let i = 0; i < 13; i++) on.evalCode('handlePayload({ recent: [] })');
+  assert.equal(reads(on), 3, 'diag:true: frames 17..30 collect nothing');
+  on.evalCode('handlePayload({ recent: [] })');
+  assert.equal(reads(on), 4, 'diag:true collects again on the 31st frame');
 });
 
 /* v14 收编回归：热更新检查心跳缺省降频到 5s，显式 hot_reload: true 保持开发档 2s；

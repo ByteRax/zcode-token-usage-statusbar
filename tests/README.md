@@ -16,7 +16,7 @@ node --check inject-main.cjs
 python3 sync_plugin.py --check
 ```
 
-手机回归使用内存或临时目录构建，不覆盖根目录两份发布快照。仅在显式更新脚本产物或正式发版时，额外运行 `python3 scripts/build_mobile_userscript.py --check` 核对它们与当前源码逐字节一致。
+手机回归在内存或临时目录用当前源码构建，仓库根不留油猴产物（两份脚本随正式 Release 作为资产分发，发版时由 `release_tool.py publish` 自动构建并上传）。`python3 scripts/check_all.py` 会按当前源码在临时目录构建两份脚本、做语法检查并跑一次只读 `--check`，不需要单独运行构建器的 `--check`。
 
 覆盖自动更新默认开启、缺失字段/配置的默认行为、显式关闭跨重启保持、损坏/非布尔配置禁止自动执行、开启时按限频规则检测/安装、1 小时限频（独立固定毫秒边界）与跨重启保持、手动检测不安装、手动更新、错误与重试、禁用插件保护、固定动作与本地窗口信任边界、版本比较、原子同步、手改保护和旧会话防回滚。
 另覆盖逐问速率行：`--current` 守卫（本会话提问时刻按会话记录，多窗口交替提问互不误吞；纯问答轮输出为空）、思考口径（分子 = output 已含思考不另加、含思考段窗口 = completed−started，据 raw_usage_json 裁决）、加权速率/首字/段数峰值/会话累计口径、⚙ 面板开关（`answer_rate_line` 关→不注入指令仍写状态、缺省/损坏/显式 true→开启）、hook 输出严格 JSON（`test_token_rate.py`）。

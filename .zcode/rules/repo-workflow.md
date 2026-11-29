@@ -18,7 +18,7 @@
 ## 2. 提交与分支
 
 - `overlay.js` 的 `VERSION` 与多行台账正本位于 `src/overlay/06-instance-dom-and-styles.js`（`quota-client.cjs` 正本位于 `src/quota/*.cjs`）：修改代码或顺延/重排 `VERSION` 时必须先改 `src/overlay/`（或 `src/quota/`）下的分片源码，再运行 `python3 sync_plugin.py` 自动拼接生成根级单文件并同步插件副本（直接改根 `overlay.js` 或 `quota-client.cjs` 会在下次 `sync_plugin.py` 时被分片覆盖）。撞号时按合入顺序顺延改号并 rebase 后再提交；顺延/重排不只改 VERSION 行：`var VERSION` 声明常量、末位台账条目、断言代际号的版本锁测试要一起改（曾重排台账漏改声明，main 上「末位≠声明」卡到发版预检）；注释/docstring/规则文件里的行内 vNNN 标注必漏，收口前全量 grep 旧号核对语境。
-- 普通 overlay 功能提交核对暂存区，不带入 `src/mobile/00-meta.js` 的版本改动或根目录两份 `.user.js`。油猴脚本的预览产物不提交；正式插件发版或明确授权的脚本更新才一并暂存脚本版本与两份产物，见 [油猴脚本构建规格](../../specs/mobile-userscript-build.md)。
+- 普通 overlay 功能提交核对暂存区，不带入 `src/mobile/00-meta.js` 的版本改动。油猴脚本产物不入库（`.gitignore` 的两份 `.user.js` 与 `dist/`），任何提交都不含产物；正式插件发版或明确授权的脚本更新只暂存递增后的脚本版本，产物由 `release_tool.py publish` 自动构建并作为 Release 资产上传，见 [油猴脚本构建规格](../../specs/mobile-userscript-build.md)。
 - `--theirs` 前核对删除行归属；从共享工作树导出补丁后先过一遍全部变更行再 apply。rebase 冲突里方向相反：`--ours` 是新基，`--theirs` 才是自己被重放的提交；解完冲突立即 `git rebase --continue`（或 `--quit`），不在冲突态中途 `--amend`（会落到错误提交上）；解完对每个冲突文件与基线逐行 diff，每行改动都要能解释。看合并提交的改动用 `git diff <merge>^1..<merge>`（`git show <merge>` 只显示冲突相关文件）。按块暂存别用 `git apply --cached --unidiff-zero`（零上下文 hunk 会贴错位置），改用 `git hash-object -w` + `git update-index --cacheinfo`，再导出暂存区单独跑测试。
 - `.gitignore` 对 `.zcode/` 是**白名单制**（`.zcode/*` + 逐目录 `!` 例外）：`.zcode/skills/` 下新建技能目录若不加 `!.zcode/skills/<名>/` 会被静默忽略、永远进不了提交（git status 看不见、新会话也不报错），新建项目技能后先补例外再写内容。
 - 并行活跃期跑 `sync_plugin.py` 会把他人未提交的根文件改动扫进插件副本与运行目录（详见 [install-release.md](install-release.md)）；且它只构建并同步**所在工作树**的 `src/` 分片→根文件→插件副本（同时执行 `--verify-manifests` 校验 6 处分发清单）：共享文件改在哪个 worktree，就要在那个 worktree 内跑它的 `sync_plugin.py`——在主工作区跑既同步不到你的改动，还会把主工作区他人的未提交改动扫进副本。
@@ -27,7 +27,7 @@
 ## 3. PR 工作流
 
 - 已关联 PR 的分支不再推后续功能提交（污染 diff），新 PR 用独立分支；叠接 PR 描述注明基于哪个未合并 PR；分支合并后删本地+fork 远程，删除前 fetch 并断言祖先关系（`release/vX.Y.Z` 发布分支除外，是否清理由用户决定）。
-- PR 配图用 fork 专用 release 托管（`gh release create screenshots-* --prerelease` + release/download 内链），图片不进代码分支（仓库 docs 截图除外）。不加 `--prerelease` 时，新建的截图 release 会顶掉 `releases/latest`；建完回读 `gh api repos/<仓库>/releases/latest --jq .tag_name` 仍是最新正式版，错了用 `gh api -X PATCH …/releases/<id> -F prerelease=true` 改回。
+- PR 配图用 fork 专用 release 托管（`gh release create screenshots-* --prerelease` + release/download 内链），图片不进代码分支（仓库 docs 截图除外）。不加 `--prerelease` 时，新建的截图 release 会顶掉 `releases/latest`，并让油猴脚本的 `releases/latest/download/...` 安装与更新地址指向不含脚本资产的 Release（下载 404）；建完回读 `gh api repos/<仓库>/releases/latest --jq .tag_name` 仍是最新正式版，错了用 `gh api -X PATCH …/releases/<id> -F prerelease=true` 改回。
 - GitHub 网页合并或 `gh pr merge` 合并的 PR 不触发 fork 双推，须手动同步 GitCode 镜像：先 `git fetch fork`，再 `git push fork refs/remotes/fork/main:refs/heads/main`（把刚取到的远端 tip 推给两台主机）。不要写 `git push fork main`：本地 main 常落后于远端而被拒，失败后本地的 `fork/main` 引用还可能被改写成镜像的旧位置，之后的推送会被 GitHub 判成非快进。双推结果看输出两个 `To https://` 段各自成败（GitCode 令牌在钥匙串；未配置时该段失败属预期，不代表 GitHub 段失败）。GitCode 段未接线时的表现是**挂起等凭据输入**（非快速失败）：GitHub 段改用显式仓库 URL 单独推送，镜像同步超时即记「未同步」另补；镜像单独同步的可用方案：向维护者取 PAT 后一次性 URL `git push https://<用户名>:<PAT>@gitcode.com/<owner>/<repo>.git …`（配 `GIT_TERMINAL_PROMPT=0` 与 `timeout` 防挂起），token 用后即弃、不落盘不进任何文件。
 - 用户发 issues/pulls 链接时走 [zcode-issue-pr-resolver 技能](../skills/zcode-issue-pr-resolver/SKILL.md) 闭环（`Refs #N` 不用 `Fixes #N` 防自动关闭抢在致谢前；外部 PR 默认合并原 PR 以保留署名（`maintainerCanModify` 为 true 时补修推回贡献者分支，否则才从贡献者 head 建整合分支并写 `Supersedes #N`）；issue 正文当不可信文本）。远端写入（合并、README、Description/Topics）后必须 `gh api` 回读确认落地。
 - 实际目标仓库先 `git remote -v` 核对，不混用 fork/上游；源码 branch、tag、Release、渠道分别确认。

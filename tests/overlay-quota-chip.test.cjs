@@ -1029,7 +1029,9 @@ test("preset chip click writes secrets baseUrl via the whitelist channel; key li
 test("refresh and key buttons expose native titles; switched-off sources disable refresh", () => {
   assert.ok(source.includes('跳过缓存，立即重新查询该源'), "refresh button title");
   assert.ok(source.includes('" title="\' + L("打开控制台获取 API Key"'), "key link title reuses the aria label");
-  assert.ok(source.includes('(sv.enabled ? "" : " disabled") + \' aria-busy=\' + (!!sv.busy) + \' >↻</button>\'') || /sv\.enabled && !sv\.busy \? "" : " disabled"/.test(source), "off sources render a disabled refresh");
+  /* 开关关着的源禁用刷新按钮；熔断态例外（单源熔断规格 §3：开关关着但在用的行也要能点「立即重试」）。
+   * 行为由 overlay-settings 的两条用例锁定，这里只锁表达式形状。 */
+  assert.ok(/sv\.enabled \|\| circuitRetry\) && !sv\.busy \? "" : " disabled"/.test(source), "off sources render a disabled refresh (circuit-open rows excepted)");
   assert.ok(source.includes('.zu-src-refresh:disabled{opacity:.4;cursor:default}'), "disabled refresh styling");
   assert.ok(source.includes('disabled: L("已关闭", "off")'), "disabled status maps to a localized label");
 });

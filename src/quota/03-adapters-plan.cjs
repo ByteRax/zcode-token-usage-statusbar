@@ -1,9 +1,15 @@
 /* ---------- 适配器注册表 ----------
- * 契约：{id, label, kind, envKeys[], defaultOn, unverified?,
+ * 契约：{id, label, kind, envKeys[], defaultOn, unverified?, tier,
  *   detect(j, providerId) → ctx|null   （providerId 驱动的零配置发现；返回 null=不命中）
  *   resolveCred(j, ctx) → {token|cookie|ak|sk|none, fingerprint, source} | null | {decryptFailed}
  *   fetchOne(j, ctx, cred, ctl) → value | {noPlan:true}   （抛 qErr 分类错误）}
  * j = {env, now, fetchImpl, readFile, secrets, customCfgPath, customProviderOf, log, http} */
+/* tier = 证据等级（specs/quota-tier-circuit-breaker.md，依据见 docs/quota-support-audit.md）：
+ *   "verified" = Tier 1，真账号实测；"experimental" = Tier 2，仅夹具/源码证据、未真账号实测。
+ * tier 不是功能开关：Tier 2 适配器照常解析、照常展示，只在 ⚙ 面板带一枚中性徽标；它与既有
+ * unverified 标记并存，tier 是面向调度与展示的唯一等级字段。改等级先补证据再改表。
+ * defaultOn 只影响「凭据存在即自动激活」（仅 env 或 quota-secrets.json 填了 key）：false 的适配器
+ * 须用户在 ⚙ 面板显式打开；primary 解析命中与显式 enabled:true 不受它影响。 */
 const ADAPTERS = [];
 
 /* --- BigModel / Z.ai 内置套餐（主链，v96 同款） --- */
@@ -14,7 +20,7 @@ for (const fam of ["bigmodel", "zai"]) {
     : { credKey: "oauth:zai:access_token", origin: "https://api.z.ai", bearer: true,
         envKeys: [], envUrl: "", subPath: null };
   ADAPTERS.push({
-    id: fam, label: fam === "bigmodel" ? "BigModel" : "Z.ai", kind: "plan", defaultOn: false, envKeys: conf.envKeys,
+    id: fam, label: fam === "bigmodel" ? "BigModel" : "Z.ai", kind: "plan", defaultOn: false, tier: fam === "bigmodel" ? "verified" : "experimental", envKeys: conf.envKeys,
     detect(j, providerId) {
       if (providerId.indexOf("account:") !== 0) return null;
       if (isTeamProviderId(providerId)) return { team: true };
@@ -177,7 +183,7 @@ for (const teamFam of ["bigmodel", "zai"]) {
   const teamBearer = teamFam === "zai";   // BigModel 业务 token 裸 Authorization，Z.ai 走 Bearer
   const teamCredKey = teamFam === "bigmodel" ? "oauth:bigmodel:access_token" : "oauth:zai:access_token";
   ADAPTERS.push({
-    id: teamFam + "-team", label: teamFam === "bigmodel" ? "BigModel 团队套餐" : "Z.ai 团队套餐", kind: "plan", defaultOn: false, envKeys: [],
+    id: teamFam + "-team", label: teamFam === "bigmodel" ? "BigModel 团队套餐" : "Z.ai 团队套餐", kind: "plan", defaultOn: false, tier: "experimental", envKeys: [],
     detect(j, providerId) { return teamFamilyOf(providerId) === teamFam ? { family: teamFam, team: true } : null; },
     resolveCred(j, ctx) {
       const sel = teamSelectionOf(j, teamFam);
@@ -236,7 +242,7 @@ function readZcodeDeviceMid(j) {   // 宿主设备号：与 credentials.json 同
   return "";
 }
 ADAPTERS.push({
-  id: "zcode-start", label: "ZCode Start Plan", kind: "plan", defaultOn: false, envKeys: [],
+  id: "zcode-start", label: "ZCode Start Plan", kind: "plan", defaultOn: false, tier: "verified", envKeys: [],
   detect(j, providerId) {
     return zcodeStartDetectOf(providerId) ? { family: "zcode-start" } : null;
   },
@@ -266,7 +272,7 @@ ADAPTERS.push({
 
 /* --- MiniMax Token Plan（零配置：api.minimaxi.com/.cn/.io 自定义供应商；可信域可配） --- */
 ADAPTERS.push({
-  id: "minimax", label: "MiniMax", kind: "plan", defaultOn: true, unverified: true,
+  id: "minimax", label: "MiniMax", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["MINIMAX_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -323,7 +329,7 @@ ADAPTERS.push({
 
 /* --- Kimi Code（订阅 usages，401/403 回落 moonshot PAYG 余额） --- */
 ADAPTERS.push({
-  id: "kimi", label: "Kimi", kind: "plan", defaultOn: true, unverified: true,
+  id: "kimi", label: "Kimi", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["KIMI_CODING_API_KEY", "MOONSHOT_API_KEY", "KIMI_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -403,7 +409,7 @@ ADAPTERS.push({
 
 /* --- CommandCode（控制面四连；credits 三分） --- */
 ADAPTERS.push({
-  id: "commandcode", label: "CommandCode", kind: "plan", defaultOn: true, unverified: true,
+  id: "commandcode", label: "CommandCode", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["COMMANDCODE_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -473,7 +479,7 @@ ADAPTERS.push({
 
 /* --- Cline Pass（配置型：独立 Key；三窗口已用%） --- */
 ADAPTERS.push({
-  id: "cline", label: "Cline Pass", kind: "plan", defaultOn: false, unverified: true,
+  id: "cline", label: "Cline Pass", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["CLINE_API_KEY"],
   detect() { return null; },
   resolveCred(j) {
@@ -498,7 +504,7 @@ ADAPTERS.push({
 ADAPTERS.push({
   /* 显式启用（非零配置默认）：凭据自动发现读的是第三方应用 Claude Code 的凭据文件，
    * 属跨应用读取，必须用户在 ⚙ 单独打开（披露句随面板/README）。 */
-  id: "anthropic", label: "Anthropic", kind: "plan", defaultOn: false, unverified: true,
+  id: "anthropic", label: "Anthropic", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["ANTHROPIC_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"],
   detect() { return null; },
   resolveCred(j) {
@@ -680,7 +686,7 @@ function qianwenReadWindows(node) {
   return out;
 }
 ADAPTERS.push({
-  id: "qianwen", label: "千问 Token Plan", kind: "plan", defaultOn: true, unverified: true,
+  id: "qianwen", label: "千问 Token Plan", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["ZCODE_QIANWEN_ACCESS_TOKEN"],
   /* 官方域精确命中，或 qianwenaiapi.com 域内 + sk-sp- key 前缀（token-plan key 被用于
    * 同族其它网关路径时仍认领）；不按 provider 名判定（模板名与实际套餐常不一致，issue

@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import io
@@ -249,8 +250,18 @@ class RendererBridgeTests(unittest.TestCase):
         with self.assertRaises(bridge.BridgeError):
             bridge.rewrite_asar(self.src, existing)
         self.assertEqual(existing.read_bytes(), b'keep')
+
+    def test_output_restriction_dangling_symlink(self):
+        # 从 test_output_restrictions 拆出：建符号链接在 Windows 无特权时抛 WinError 1314，
+        # 跳过只落在本用例，不连累前三条（输出位置白名单、已存在文件不覆盖）照常运行。
         link = self.root / 'dangling.asar'
-        link.symlink_to(self.root / 'new-target.asar')
+        try:
+            link.symlink_to(self.root / 'new-target.asar')
+        except OSError as e:
+            # 只在 Windows 上按「无符号链接特权」跳过；POSIX 上同样的 errno 属于真实失败，照常抛出
+            if sys.platform == "win32" and (getattr(e, "winerror", None) == 1314 or e.errno == errno.EPERM):
+                self.skipTest("Windows 无符号链接特权（WinError 1314）")
+            raise
         with self.assertRaises(bridge.BridgeError):
             bridge.rewrite_asar(self.src, link)
         self.assertFalse((self.root / 'new-target.asar').exists())
@@ -793,7 +804,11 @@ class EnsureDeployedTests(unittest.TestCase):
         result = bridge.ensure_deployed(self.target)
         self.assertEqual(result["status"], "patched")
         self.assertEqual(result["version"], bridge.HOST_VERSION)
-        self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o644)
+        if os.name == "nt":
+            # Windows 的 st_mode 恒 0o666、chmod 只切只读位：精确 0o644 不可观测，只锁「未被降成只读」（可写位保住）
+            self.assertEqual(stat.S_IMODE(self.target.stat().st_mode) & 0o222, 0o222)
+        else:
+            self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o644)
         self.assertIn(".zusage.lock".replace(".zusage", "zusage"), str(list(self.root.iterdir()) or ""))  # 锁文件随 asar 命名
         with self.target.open('rb') as stream:
             header, base = asar.read_header(stream)
@@ -803,7 +818,11 @@ class EnsureDeployedTests(unittest.TestCase):
         self.assertEqual(bridge.ensure_deployed(self.target)["status"], "present")
         # 卸载对称清理 → removed → 还原为干净模块 → absent
         self.assertEqual(bridge.remove_deployed(self.target)["status"], "removed")
-        self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o644)
+        if os.name == "nt":
+            # Windows 的 st_mode 恒 0o666、chmod 只切只读位：精确 0o644 不可观测，只锁「未被降成只读」（可写位保住）
+            self.assertEqual(stat.S_IMODE(self.target.stat().st_mode) & 0o222, 0o222)
+        else:
+            self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o644)
         with self.target.open('rb') as stream:
             header, base = asar.read_header(stream)
             data = bridge._read(stream, dict(asar.iter_files(header)), base, bridge.ASSET)

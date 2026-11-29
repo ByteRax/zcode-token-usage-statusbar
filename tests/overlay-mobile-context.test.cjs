@@ -257,13 +257,59 @@ test('mounted mobile empty bar keeps its original gear/settings and restores com
 test('mobile mode does not start the 10Hz bridge heartbeat', () => {
   /* 移动端只消费中继投影帧：不绑本页 store，也不启动 100ms 桥心跳（空转唤醒）。 */
   const mobile = mountedFixture('default', true);
-  assert.equal([...mobile.timers.values()].filter(t => t.interval && t.ms === 100).length, 0);
+  assert.equal([...mobile.timers.values()].filter(t => t.ms === 100).length, 0);
   mobile.window.__zusageDispose();
   assert.equal(mobile.timers.size, 0);
 
   const desktop = mountedFixture('default', false);
-  assert.equal([...desktop.timers.values()].filter(t => t.interval && t.ms === 100).length, 1);
+  /* F-01 规则 25：桥心跳是 100ms 的 setTimeout 链（非 interval）——桌面态恒有且只有一个在途 100ms 拍。 */
+  assert.equal([...desktop.timers.values()].filter(t => t.ms === 100).length, 1);
   desktop.window.__zusageDispose();
+});
+
+test('mobile mode never arms the bridge heartbeat for relay frames carrying a session.sid', () => {
+  /* F-01 规则 25 的移动端约定：接收页只消费中继投影帧。中继帧带 session.sid，render 里的 zuFrameArrived 会经
+   * zuBridgeEvent 武装心跳——首帧即起链，此后页面再静默也每 100ms/1000ms 空转一拍。上一用例只断言首帧之前。 */
+  const isBeat = t => !t.interval && !!t.fn && t.fn.name === 'hbTick';   // setTimeout(hbTick, …) 直传函数，按名识别心跳拍
+  const heartbeatTimers = h => [...h.timers.values()].filter(isBeat);
+  const mobile = mountedFixture('default', true);
+  for (let i = 1; i <= 3; i++) {
+    const relay = frame({ taskId: 'sid_a', row: numbers(10 * i), today: numbers(20 * i) });
+    assert.equal(relay.session.sid, 'sid_a', 'harness sanity: the relay frame carries session.sid');
+    mobile.window.__zusageUpdate(relay);
+    assert.equal(heartbeatTimers(mobile).length, 0, 'relay frame ' + i + ': no heartbeat timer armed');
+  }
+  /* 假时钟 60 秒：每 100ms 一步，步内把到点的一次性定时器全部执行，数 hbTick 任务回调的执行次数。 */
+  let beats = 0;
+  const runOneShots = () => {
+    for (const [n, t] of [...mobile.timers]) {
+      if (t.interval) continue;
+      mobile.timers.delete(n);
+      if (isBeat(t)) beats++;
+      t.fn();
+    }
+  };
+  for (let step = 0; step < 600; step++) {
+    runOneShots();
+    assert.equal(heartbeatTimers(mobile).length, 0, 'fake time +' + (step + 1) * 100 + 'ms: no heartbeat timer in flight');
+  }
+  /* 切回可见的真实路径：document 上的 visibilitychange 监听（00 分片模块级单槽）→ 50ms 槽 zuResumeBridgeTick →
+   * 实例入口钩子。钩子若在移动端登记（首渲染补登记），这条路径同样会把链拉起来；隐藏期再推一帧也不得 armed。 */
+  const visibility = () => mobile.document.listeners.get('visibilitychange') || [];
+  assert.ok(visibility().length >= 1, 'harness sanity: the module-level visibilitychange listener is attached');
+  for (let round = 1; round <= 3; round++) {
+    mobile.document.hidden = true;
+    for (const fn of [...visibility()]) fn();
+    mobile.window.__zusageUpdate(frame({ taskId: 'sid_a', row: numbers(30 + round), today: numbers(40 + round) }));
+    assert.equal(heartbeatTimers(mobile).length, 0, 'hidden round ' + round + ': a relay frame arms nothing');
+    mobile.document.hidden = false;
+    for (const fn of [...visibility()]) fn();
+    runOneShots();   // 0 / 50 / 150 / 300ms 四个补拍槽一并兑现
+    assert.equal(heartbeatTimers(mobile).length, 0, 'visible again, round ' + round + ': the 50ms resume slot armed no heartbeat');
+  }
+  assert.equal(beats, 0, 'zero heartbeat beats over 60s of fake time and three hide/show rounds after relay frames');
+  mobile.window.__zusageDispose();
+  assert.equal(mobile.timers.size, 0);
 });
 
 test('current source fragments parse together without generating build artifacts', () => {

@@ -203,10 +203,17 @@ class CheckAllMainTests(unittest.TestCase):
         code, out, calls, started, _ = self._run(["--list"])
         self.assertEqual((code, calls, started), (0, [], []))
         lines = out.splitlines()
-        self.assertEqual(sum(1 for line in lines if line.startswith("node --check ")), len(check_all.SYNTAX_TARGETS))
-        self.assertEqual(sum(1 for line in lines if "--check" in line and "node" not in line), 4)
+        self.assertEqual(sum(1 for line in lines if line.startswith("node --check ")),
+                         len(check_all.SYNTAX_TARGETS) + len(check_all.USERSCRIPTS))
+        self.assertEqual(sum(1 for line in lines if "--check" in line and "node" not in line), 5)
         self.assertEqual(sum(1 for line in lines if "--test-reporter=tap" in line), 1)
         self.assertEqual(sum(1 for line in lines if "unittest discover" in line), 1)
+        # 油猴脚本三步只列命令：目录用占位串，不为列命令建临时目录，也不指向仓库根的产物
+        userscript = [line for line in lines if "build_mobile_userscript.py" in line]
+        self.assertEqual(len(userscript), 2)
+        self.assertTrue(all("<临时目录>" in line for line in userscript), userscript)
+        self.assertTrue(any(line.startswith("node --check <临时目录>") for line in lines), lines)
+        self.assertNotIn(str(self._tmp.name), out, "--list 不建临时目录")
 
     def test_quick_failure_stops_and_exits_non_zero(self):
         code, out, calls, started, _ = self._run(["--quick"], quick_outputs=[(0, ""), (1, "SyntaxError: boom\n")])
@@ -219,9 +226,59 @@ class CheckAllMainTests(unittest.TestCase):
     def test_quick_pass_exits_zero_without_tests(self):
         code, out, _, started, _ = self._run(["--quick"])
         self.assertEqual(code, 0)
-        self.assertIn("[通过] 语法检查 6 项，构建与副本一致性 4 项", out)
+        self.assertIn("[通过] 语法检查 6 项，构建与副本一致性 5 项，油猴脚本构建 1 项", out)
         self.assertIn("全部通过", out)
         self.assertEqual(started, [])
+
+    def _userscript_steps(self, calls):
+        """快检查里与油猴脚本有关的 (构建, [语法检查…], 核对) 三组命令，按各自脚本名辨认。"""
+        script = "scripts/build_mobile_userscript.py"
+        build = [call for call in calls if script in call and "--check" not in call]
+        check = [call for call in calls if script in call and "--check" in call]
+        syntax = [call for call in calls if call[1:2] == ["--check"] and any(
+            call[-1].endswith(name) for name in check_all.USERSCRIPTS)]
+        return build, syntax, check
+
+    def test_userscripts_are_built_checked_and_verified_in_a_scratch_directory(self):
+        # 油猴产物不入库：check_all 不读仓库根的 .user.js，而是按当前源码构建到临时目录，
+        # 对构建结果做语法检查，再跑一次只读 --check；跑完删掉构建目录。
+        out = Path(self._tmp.name) / check_all.USERSCRIPT_DIR
+        code, _, calls, started, _ = self._run(["--quick"])
+        self.assertEqual((code, started), (0, []))
+        build, syntax, check = self._userscript_steps(calls)
+        self.assertEqual(len(build), 1)
+        self.assertEqual(build[0], [check_all.sys.executable, "-B", check_all.USERSCRIPT_SCRIPT, "--out-dir", str(out)])
+        self.assertEqual(syntax, [["node", "--check", str(out / name)] for name in check_all.USERSCRIPTS])
+        self.assertEqual(check, [[check_all.sys.executable, "-B", check_all.USERSCRIPT_SCRIPT,
+                                  "--check", "--out-dir", str(out)]])
+        order = [calls.index(step) for step in (build[0], syntax[0], syntax[1], check[0])]
+        self.assertEqual(order, sorted(order), "先构建，再语法检查，最后只读核对")
+        sync = next(call for call in calls if "sync_plugin.py" in call)
+        self.assertLess(calls.index(sync), order[0], "桌面产物一致性检查在油猴脚本之前")
+        self.assertFalse(str(out).startswith(str(check_all.ROOT)), "构建目录在仓库之外")
+        self.assertFalse((check_all.ROOT / "zusage-mobile.user.js").exists(), "仓库根不留产物")
+        self.assertFalse(Path(self._tmp.name).exists(), "--quick 跑完清掉工作目录")
+
+    def test_userscript_build_directory_is_removed_even_when_test_logs_are_kept(self):
+        out = Path(self._tmp.name) / check_all.USERSCRIPT_DIR
+        out.mkdir()
+        (out / "zusage-mobile.user.js").write_bytes(b"// built\n")
+        outputs = {"node-test": (0, "# tests 0\n# pass 0\n# fail 0\n# skipped 0\n"),
+                   "python-test": (0, "Ran 0 tests in 0.001s\n\nOK\n")}
+        code, _, _, started, _ = self._run([], test_outputs=outputs)
+        self.assertEqual((code, started), (0, ["node-test", "python-test"]))
+        self.assertFalse(out.exists(), "构建产物用完即删")
+        self.assertTrue((Path(self._tmp.name) / "node-test.log").is_file(), "测试日志保留在同一工作目录")
+
+    def test_userscript_build_failure_stops_before_syntax_check_and_cleans_up(self):
+        # 前 8 条（4 条根产物语法 + 4 条桌面一致性）通过，第 9 条油猴脚本构建失败
+        code, out, calls, started, _ = self._run(["--quick"], quick_outputs=[(0, "")] * 8 + [(1, "mobile 分片命名须匹配\n")])
+        self.assertEqual(code, 1)
+        self.assertEqual(len(calls), 9)
+        self.assertIn("[失败] build_mobile_userscript.py --out-dir", out)
+        self.assertIn("mobile 分片命名须匹配", out)
+        self.assertEqual(started, [])
+        self.assertFalse(Path(self._tmp.name).exists())
 
     def test_missing_node_is_a_named_failure_with_a_hint(self):
         # Windows 开发机 PATH 里没有 node：默认 --node 起不来，要给指路而不是一段 WinError 2 的 traceback

@@ -509,7 +509,7 @@ test('v458 存量轮：zuSubDetIsLastTurnBox 只认窗格最后一个轮 tid（�
 
 /* ---------- 全链夹具：富文本请求/回执 + 观察器 + 扫描循环 + 换代清理 + sharedTick ---------- */
 const CHAIN = '(function(){\n' +
-  sliceOverlay('  var richTextDiag = ', '    scanDeterministicLines();\n  };', { includeEnd: true }) + '\n' +
+  sliceOverlay('  var richTextDiag = ', '    if (!(typeof zuScanDetTurn === "function" && zuScanDetTurn(pending.owner, pending.tid))) scanDeterministicLines();\n  };', { includeEnd: true }) + '\n' +
   sliceOverlay('  /* ---------- 确定性历史行', '  function zuDiagStats(') + '\n' +
   '  function zuDiagStats() { return null; }\n' +
   sliceOverlay('  function cleanupDeterministic() {', '  /* ---------- 工具动词表') + '\n' +
@@ -711,7 +711,7 @@ test('v458 接线（行为）：sharedTick 里巡检观察器——根断连即�
 });
 
 const SLICE02 = '(function(){\n' +
-  sliceOverlay('  var richTextDiag = ', '    scanDeterministicLines();\n  };', { includeEnd: true }) +
+  sliceOverlay('  var richTextDiag = ', '    if (!(typeof zuScanDetTurn === "function" && zuScanDetTurn(pending.owner, pending.tid))) scanDeterministicLines();\n  };', { includeEnd: true }) +
   '\nreturn { flush: zuFlushRichTextWants, deliver: window.__zusageDeliverTurnText, diag: richTextDiag,' +
   ' cache: richTextCache, tids: richTextRequestTids, wants: richTextWants, keyOf: zuRichKey,' +
   ' reqs: function () { return window.__zusagePluginRequests || []; } };})()';

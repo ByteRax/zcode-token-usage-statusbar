@@ -97,17 +97,20 @@
         base.enabledPacks = raw.enabledPacks.filter(function (id) {
           return typeof id === "string" && Object.prototype.hasOwnProperty.call(ZU_ROTATOR_PACK_BY_ID, id);
         });
+        /* 规则 30 旧偏好兼容：引用已移除词包的 id 一律丢弃；清洗后为空（确有 id 被丢弃）则回退
+         * 默认包。用户显式清空的 []（未丢弃任何 id）保持为空——词池只剩自定义短语与兜底句。
+         * 回退只在内存，不落盘、不迁移其它字段。 */
+        if (!base.enabledPacks.length && raw.enabledPacks.length) base.enabledPacks = [ZU_ROTATOR_DEFAULT_PACK_ID];
       }
-      /* 新增词包对存量配置默认开启：无 knownPackIds 的旧配置以拆分前 14 个 legacy 包 id 作
-       * seen 种子——显式关过的旧包不会被一次性补回，只补新增 id（chairman-mao/
-       * programming-pearls）；带集合的配置只补 META 新增 id——此后用户显式关包保存回
+      /* 新增词包对存量配置默认开启（一次性补开；规则 30 瘦身后 META 仅 coding，当前无新增 id）：
+       * 无 knownPackIds 的旧配置以默认包作 seen 种子——coding 早于 knownPackIds 字段就已内置，
+       * 这类配置必然见过它，不会被补回；带集合的配置只补 META 新增 id——此后用户显式关包保存回
        * knownPackIds，永不被补回。
        * 补开发生即落盘（不能等下次设置保存：从不碰设置的存量用户会每次重载重复合并）。 */
       var metaPackIds = ZU_ROTATOR_PACK_META.map(function (m) { return m.id; });
-      var LEGACY_PACK_IDS = ["deepseek", "reverse-proxy", "coding", "sysadmin", "western-ai", "china-ai", "math-physics", "slacking", "internet-memes", "daily", "community", "ads", "star-ask", "star-route"];
       var seenPackIds = Array.isArray(raw.knownPackIds)
         ? raw.knownPackIds.filter(function (id) { return typeof id === "string"; })
-        : LEGACY_PACK_IDS.slice();
+        : [ZU_ROTATOR_DEFAULT_PACK_ID];
       var merged = false;
       metaPackIds.forEach(function (id) {
         if (seenPackIds.indexOf(id) < 0 && base.enabledPacks.indexOf(id) < 0) {
@@ -1295,15 +1298,17 @@
 
   function rotatorMasterTick() {
     if (stale()) return;
+    if (!rotatorCfg.enabled) {
+      /* 关闭态零挂载（规则 30）：不开定时器、不挂样式、不扫文档——遗留 DOM 还原已由本代启动时的
+       * zuRotatorBootSweep 一次性完成。只有本代开启过（定时器仍在）才在这里一次性停机并还原已接管
+       * 的 loading 行（设置变更尾部 / setConfig 直调本函数即立即生效，不等下一拍）。 */
+      if (rotatorTimer) zuRotatorStopRuntime();
+      return;
+    }
     try {
       ensureRotatorStyleMounted();
-      if (!rotatorCfg.enabled) {
-        /* 关闭态只做遗留 DOM 还原（设置变更尾部有直调 tick 兜底），跳过上下文收集；
-         * 无活跃 loading 行时复位计时起点，防「运行中禁用→新轮→再启用」沿用旧起点虚高 {elapsed} */
-        restoreAllChatLoadingRows();
-        try { if (!document.querySelector('[data-testid="chat-loading"]')) rotatorRuntime.turnStartedAt = 0; } catch (eReset) { }
-        return;
-      }
+      /* 惰性启动：显式开启后的首次对账同时建 65ms 定时器（规则 21 可见性门控） */
+      ensureRotatorTimer();
       var ctx = collectRotatorLiveContext();
       var effectiveActive = !!ctx.active;
       var wasActive = rotatorRuntime.active;
@@ -1355,26 +1360,43 @@
   var lastRotatorFrameAt = 0;
   function rotatorFrameStep() {
     var now = Date.now();
-    /* 性能治理（specs/perf-lag-reduction.md §7）：主开关默认关闭，关闭态 masterTick 只剩遗留 DOM 还原的
-     * 两次整文档查询——65ms 一次（~30 次/s）纯属空转，降到 1s 一次；开启/设置变更走 masterTick 直调不经此处。 */
-    if (rotatorCfg && !rotatorCfg.enabled && now - lastRotatorFrameAt < 1000) return;
     if (now - lastRotatorFrameAt < 65) return;
     lastRotatorFrameAt = now;
     rotatorMasterTick();
   }
   /* v268 移植时 rotatorFrameStep 未接线：打字机永久停在首字（症状=只显示「长」）、鲸鱼帧只能靠
-   * ~1.5s 一次的 render 重建推进（视觉=完全静止，用户误判为压缩损坏）。这里用 65ms setInterval
+   * ~1.5s 一次的 render 重建推进（视觉=完全静止，用户误判为压缩损坏）。这里用 65ms 定时器
    * 驱动——不用 rAF（被遮挡窗口 rAF 冻结是本项目实证纪律，v276）；stale 自清 +
-   * disposeOverlay→zuRotatorDisposeAll 清除，热重载旧代际定时器下个 tick 自杀。 */
+   * disposeOverlay→zuRotatorDisposeAll 清除，热重载旧代际定时器下个 tick 自杀。
+   * 规则 30（取代原关闭态 1s 节流）：定时器只在显式开启后才惰性建立——关闭（缺省）态不存在任何
+   * 轮播定时器；经 createVisibleInterval 挂可见性门控（规则 21），无该函数的切片回退原生定时器。 */
   var rotatorTimer = null;
+  function rotatorIntervalTick() {
+    if (stale()) { clearInterval(rotatorTimer); rotatorTimer = null; return; }
+    rotatorFrameStep();
+  }
   function ensureRotatorTimer() {
     if (rotatorTimer) return;
-    rotatorTimer = setInterval(function () {
-      if (stale()) { clearInterval(rotatorTimer); rotatorTimer = null; return; }
-      rotatorFrameStep();
-    }, 65);
+    rotatorTimer = typeof createVisibleInterval === "function" ? createVisibleInterval(rotatorIntervalTick, 65) : setInterval(rotatorIntervalTick, 65);
   }
-  ensureRotatorTimer();
+  /* 关闭时的统一停机：清定时器 + 立即还原已接管的 loading 行（一次性，非周期；dispose 走
+   * zuRotatorDisposeAll 的同款清理）。无活跃 loading 行时复位计时起点，防「运行中禁用→新轮→再启用」
+   * 沿用旧起点虚高 {elapsed}。 */
+  function zuRotatorStopRuntime() {
+    if (rotatorTimer) { clearInterval(rotatorTimer); rotatorTimer = null; }
+    restoreAllChatLoadingRows();
+    try { if (!document.querySelector('[data-testid="chat-loading"]')) rotatorRuntime.turnStartedAt = 0; } catch (eReset) { }
+  }
+  /* 规则 30：遗留 DOM 还原改一次性引导——本代启动时对轮播选择器做一次全文档清理（上一代未及还原
+   * 的接管痕迹），之后不再周期扫描。 */
+  function zuRotatorBootSweep() {
+    try {
+      restoreAllChatLoadingRows();
+      document.querySelectorAll(".zusage-root .zu-main").forEach(restoreBarSpeedCell);
+    } catch (e) { }
+  }
+  zuRotatorBootSweep();
+  if (rotatorCfg.enabled) rotatorMasterTick();
 
   /* ---------- 底部实时预览引擎（用户规格：预览固定到轮播设置最底部并联动全部设置）----------
    * 独立于真实运行态（rotatorRuntime 不被预览污染）：自带 65ms 定时器、打字机、换条节奏、
@@ -1389,7 +1411,7 @@
   };   /* packId 已随定点预览移除 */
   function ensureRotPreviewTimer() {
     if (rotPreview.timer) return;
-    rotPreview.timer = setInterval(rotPreviewTick, 65);
+    rotPreview.timer = typeof createVisibleInterval === "function" ? createVisibleInterval(rotPreviewTick, 65) : setInterval(rotPreviewTick, 65);
   }
   function rotPreviewCtx(now) {
     var d = new Date(now);
@@ -1591,7 +1613,7 @@
         '</div>' +
       '</div>' +
 
-      '<div class="cap">' + L("16 个内置词包与排程预设", "16 Built-in Phrase Packs & Presets") + '</div>' +
+      '<div class="cap">' + L("内置词包与排程预设", "Built-in Phrase Packs & Presets") + '</div>' +
       '<div class="zu-settings-card">' +
         '<div class="zu-rot-inline-row">' +
           '<span>' + L("场景预设", "Scene preset") + '</span>' +
@@ -1896,7 +1918,7 @@
     for (var mi = 0; mi < ZU_ROTATOR_PACK_META.length; mi++) {
       if (ZU_ROTATOR_PACK_META[mi].id === packId) { meta = ZU_ROTATOR_PACK_META[mi]; break; }
     }
-    /* 界面语言优先取对应相；该语言缺失（毛选语录仅中文）回退另一语言并提示 */
+    /* 界面语言优先取对应相；该语言缺失的包回退另一语言并提示 */
     var wantEn = state.lang === "en";
     var loc = wantEn && pack.phrases.en ? "en" : (pack.phrases.zh ? "zh" : "en");
     var locPack = pack.phrases[loc] || {};
@@ -2169,6 +2191,10 @@
           if (!inst) inst = spawnInstance(k, nextSlot++);
           if (inst) inst.attach(best[k].el, sessIdOf(best[k].el));
         });
+        /* 观察态的子代理窗格发现搭协调器拍（规则 23，03 分片 zuSubDetDiscover）：只读分栏没有输入框，上面的扫描看不
+         * 见它；页面可见且空闲时新开的窗格等不到「新轮完成 / 切回可见」这两个发现触发点。一次属性前缀查询
+         * （真机实测约 0.04ms，不到本拍输入框查询的十六分之一），不另起定时器；非观察态在入口早退。 */
+        if (typeof zuSubDetDiscover === "function") zuSubDetDiscover();
         refreshWants();
         reportQuotaSelections();
         FATAL.insts = instances.map(function (a) { return a.pid + "=" + (a.getSid() ? a.getSid().slice(-8) : "-"); }).join(" | ");
@@ -2178,7 +2204,9 @@
       coordLvl = cost >= 16 ? Math.min(3, coordLvl + 1) : 0;
     }
     tick();
-    coordinatorTimer = setInterval(tick, 600);
+    /* 实例生命周期协调器与轮播无关（按分栏派生/回收实例、refreshWants、上报额度分栏选择），任何轮播
+     * 开关下都保持运行；只经规则 21 的 createVisibleInterval 挂可见性门控，无该函数的切片回退原生定时器。 */
+    coordinatorTimer = typeof createVisibleInterval === "function" ? createVisibleInterval(tick, 600) : setInterval(tick, 600);
   }
 
 

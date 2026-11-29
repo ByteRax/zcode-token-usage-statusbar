@@ -100,6 +100,10 @@ class McpConfigTests(unittest.TestCase):
         self.config.chmod(0o600)
         with mock.patch("builtins.print"):
             self.assertTrue(installer.register_mcp(dry=False, dev=False))
+        if os.name == "nt":
+            # 只跳过这一条断言：Windows 无 POSIX 权限位（st_mode 恒 0o666/0o444），0600 不可观测；
+            # 上面的原子写入成功仍照常断言。
+            self.skipTest("Windows 无 POSIX 权限位，0600 不可观测")
         self.assertEqual(stat_mod.S_IMODE(self.config.stat().st_mode), 0o600,
                          "os.replace 按新文件落权限，须按原 mode 归位（umask 不放宽 0600）")
 

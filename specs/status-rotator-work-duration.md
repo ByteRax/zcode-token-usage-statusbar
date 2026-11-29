@@ -33,7 +33,7 @@
 3. 挂载：phrases+开关开 → label 后兄弟 `.zu-rotator-elapsed`、内容逐秒更新、行容器带 `zu-rot-livetip` 类与 `data-tip`；开关关或 host 模式 → span 摘除、tooltip 仍在（host 模式）；label 未命中 → 两者都不挂。
 4. 还原：`restoreChatLoadingRow` / 关闭主开关 / `zuRotatorDisposeAll` 后无残留 span、label 无 `data-tip` 与 `zu-rot-livetip`（无原生 title）。
 5. 面板：checkbox 存在、`zuRotatorSyncPanel` 回填、change 写回并保存（既有尾缀链触发 masterTick 即时生效）。
-6. 性能（perf-lag §17 / 验收 12）：同一秒内连续 tick → textContent/data-tip/classList 零写入；秒跨变首个 tick → 恰各 1 次；`document.querySelectorAll` 调用计数不增；主开关关闭态 1s 节流不变。
+6. 性能（perf-lag §17 / 验收 12）：同一秒内连续 tick → textContent/data-tip/classList 零写入；秒跨变首个 tick → 恰各 1 次；`document.querySelectorAll` 调用计数不增；主开关关闭态无任何轮播定时器与查询（[perf-lag-reduction.md](perf-lag-reduction.md) 规则 30 的零挂载取代原规则 7 的关闭态 1s 节流：关闭时不建 `rotatorTimer`、不做轮播选择器查询，遗留 DOM 还原只剩本代启动时的一次性引导清理；关闭或 `dispose()` 立即清理并还原已接管的 loading 行）。
 7. 实机：追加文案与宿主 turn 折叠头「工作中」数值逐秒一致；悬停出气泡不被消息流容器裁剪；开关切换即时生效；中英文跟随。
 
 ## 实时速度段（appendLiveSpeed，2026-11-23 用户规格）

@@ -160,7 +160,7 @@ def check_manifests(root=ROOT):
 
 
 def _maybe_build_bundles(root=ROOT, check_only=False):
-    """构建桌面、额度和模型拉取产物；手机发布快照由独立脚本管理。"""
+    """构建桌面、额度和模型拉取产物；油猴脚本产物不入库，由独立脚本在发版时构建。"""
     for script_name, mod_name in (
         ("build_overlay.py", "sync_build_overlay"),
         ("build_quota.py", "sync_build_quota"),

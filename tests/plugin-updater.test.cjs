@@ -5,6 +5,8 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { cliExecutable, createUpdater, compareVersions, INTERVAL_MS, PLUGIN_ID, listOverview, runAutoCommand } = require("../plugin-updater.cjs");
+// 夹具解释器跟随环境（同 tests/mobile-userscript.test.cjs 先例）：本机可能只有 python、没有 python3 别名
+const PYTHON = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
 
 function fixture(t, settings = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-update-test-"));
@@ -14,7 +16,7 @@ function fixture(t, settings = {}) {
   fs.mkdirSync(runtime); fs.mkdirSync(inventory, { recursive: true });
   const recordFile = path.join(inventory, "installed_plugins.json");
   const configFile = path.join(runtime, "config.json");
-  fs.writeFileSync(configFile, JSON.stringify({ python_path: "python3", lang: "en", remote: { enabled: false }, ...settings }));
+  fs.writeFileSync(configFile, JSON.stringify({ python_path: PYTHON, lang: "en", remote: { enabled: false }, ...settings }));
   const record = { id: PLUGIN_ID, version: "1.0.0", scope: "user", installPath: path.join(dir, "installed") };
   const writeRecord = () => fs.writeFileSync(recordFile, JSON.stringify({ version: 1, plugins: [record] }));
   writeRecord();
@@ -340,7 +342,7 @@ test("runAutoCommand wires --force through to the updater tick despite a fresh l
     { id: PLUGIN_ID, version: "1.0.0", scope: "user", installPath: path.join(dir, "installed") }] }));
   fs.writeFileSync(path.join(inventory, "known_marketplaces.json"), JSON.stringify({ marketplaces: [
     { id: "zusage-marketplace", source: { source: "directory", path: dir } }] }));
-  fs.writeFileSync(path.join(runtime, "config.json"), JSON.stringify({ python_path: "python3", plugin_auto_update: true }));
+  fs.writeFileSync(path.join(runtime, "config.json"), JSON.stringify({ python_path: PYTHON, plugin_auto_update: true }));
   const run = async (argv) => {
     // 10 分钟前的 lastAttempt：普通 tick 应被 1h 限频挡住，--force 必须绕过
     fs.writeFileSync(path.join(runtime, "plugin-update.json"),
@@ -412,7 +414,9 @@ test("pending runtime synchronization recovers offline without waiting an hour",
   assert.equal(u.status().phase, "updated"); assert.equal(u.status().pendingSync, false);
   assert.equal(f.calls.length, 0); assert.equal(f.syncs.length, 1);
 });
-test("multiple hook and loader instances serialize updates across the shared runtime", async (t) => {
+// 兜底超时：该用例靠第二个实例等锁来兑现回调；夹具解释器不可用（如 Windows 上没有 python3 别名）时
+// 锁助手 spawn 失败、tick 以 error 结束，回调永不兑现——本机基线上就是这样无限挂起的（诊断实证）
+test("multiple hook and loader instances serialize updates across the shared runtime", { timeout: 60000 }, async (t) => {
   const f = fixture(t, { plugin_auto_update: true }); let release, entered;
   const blocked = new Promise((resolve) => { release = resolve; });
   const started = new Promise((resolve) => { entered = resolve; });
@@ -635,7 +639,11 @@ test("macOS CLI child prefers the LSUIElement Helper bundle and falls back when 
   fs.writeFileSync(helper, ""); fs.chmodSync(helper, 0o755);
   assert.equal(cliExecutable(main, "darwin"), helper); // Helper 就位：Dock 不再闪图标
   fs.chmodSync(helper, 0o644);
-  assert.equal(cliExecutable(main, "darwin"), main);   // 不可执行：回退，宁可闪图标不可更新失败
+  // Windows 的 st_mode 恒 0o666、chmod 只切只读位，accessSync(X_OK) 等价于存在性检查：
+  // 「不可执行 → 回退」在 Windows 不可观测，只在 POSIX 断言（下一行的目录态照常覆盖回退分支）。
+  if (process.platform !== "win32") {
+    assert.equal(cliExecutable(main, "darwin"), main);   // 不可执行：回退，宁可闪图标不可更新失败
+  }
   fs.rmSync(helper); fs.mkdirSync(helper);
   assert.equal(cliExecutable(main, "darwin"), main);   // Helper 位置是目录：同样回退
   assert.equal(cliExecutable("/usr/local/bin/node", "darwin"), "/usr/local/bin/node");   // 非 bundle 路径不动

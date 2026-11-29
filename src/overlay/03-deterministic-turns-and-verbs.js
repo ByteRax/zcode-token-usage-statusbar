@@ -314,6 +314,7 @@
   function scanDeterministicLines() {
     if (stale()) return;
     zuDetScanSeq++;
+    if (typeof zuScanModeSync === "function") zuScanModeSync();   // F-01 规则 23：开关/容器模式变迁在此收敛（关闭态撤行与周期扫描、回退态保周期扫描、观察态保观察器）
     try {
       if (!state.rateLine || !TURN_STATS) {   // 开关关闭：撤下自己插的行（模型历史行不动）
         document.querySelectorAll("[data-zusage-deterministic]").forEach(function (el) { el.remove(); });
@@ -325,6 +326,11 @@
        * 主分栏并存时不同会话可能同名 tid，纯 tid 去重会吞掉第二个视图的行），
        * section 更具体，优先用它当容器，避免同一轮被当成两个独立容器各插一条。 */
       var boxes = [], seen = {};
+      /* F-01 规则 23：观察态只扫限界集合（调度器给定的 addedNodes 派生 box，或各容器末 5 轮），
+       * null=全文档（回退态/旧宿主/无实例，行为与此前一致）。下方两条全文档查询的整行不改。 */
+      var scopedBoxes = typeof zuDetScopedBoxes === "function" ? zuDetScopedBoxes() : null;
+      if (scopedBoxes) boxes = scopedBoxes;
+      else {
       document.querySelectorAll("section[data-turn-id]").forEach(function (el) {
         var t = el.getAttribute("data-turn-id");
         var key = t && detSeenKey(el, t);
@@ -335,6 +341,7 @@
         var key = t && detSeenKey(el, t);
         if (t && (!key || !seen[key])) { if (key) seen[key] = 1; boxes.push(el); }
       });
+      }
       /* v86 诊断（≥10s 一次写 __zusageDiag.det，主进程泵取回写 diag-<n>.json）：每轮容器的行类型
        * （rich/ph/na/keep/model/none）与 tracker 视图、各 pane 的桥接快照窗口——排"历史轮不可用"类问题用 */
       var wantDiag = Date.now() - (scanDeterministicLines.diagAt || 0) > 10000, diagTurns = wantDiag ? [] : null;
@@ -509,6 +516,7 @@
   }
   function cleanupDeterministic() {
     clearInterval(detTimer);
+    if (typeof zuStreamDisposeAll === "function") { zuStreamDisposeAll(); zuDetTimerKind = ""; detTimer = 0; }   // F-01 规则 23：消息流观察器与在途节流定时器随代际断开
     zuSubDetDisposeAll();   // v458：观察器租约随代际全释放（行节点在窗格 DOM 内随窗格生死）
     zuResetRichText();
     try {
@@ -572,6 +580,382 @@
   detTimer = setInterval(sharedTick, 500);   // v88：2s→0.5s，与速率行扫描/心跳同节奏
   sharedTick();
 
+  /* ===== F-01（specs/perf-lag-reduction.md 规则 22、23）：两个 500ms 全文档扫描改消息流观察 =====
+   * zuScanModeSync() 三态：
+   *   off      answer_rate_line 关闭：不建观察器、不保留周期扫描（原每拍一次的轻量全文档查询一并去掉）；
+   *            同步调用（开关切换、主进程状态推送、引导）与四个有界补扫触发点仍可为插件提醒着色。
+   *   fallback 找不到消息流容器的旧宿主、异形布局、无实例：500ms 周期扫描照旧（经 createVisibleInterval
+   *            门控），行为与此前一致。
+   *   observer 每个在册实例会话都找得到容器：撤下周期扫描，对容器挂 MutationObserver（childList 与 subtree）。
+   * 观察项 {inst 或 pane, sid, root, tl, obs} 登记在 zuStreamWatches：实例项由 08 分片 zuStreamSyncInst 随会话
+   * 绑定同步（首挂、切会话、容器换节点），子代理窗格项由 zuSubDetDiscover 定向发现（v458 窗格没有实例，
+   * 旧链靠全文档扫描才撞见）。扫描入口 zuStreamRun：节流合并（ZU_STREAM_SCAN_MS）后只处理 addedNodes 派生的
+   * box 与各容器末 ZU_STREAM_TAIL_TURNS 轮；det 段复用 scanDeterministicLines 的逐 box 逻辑（zuDetScope 给定
+   * 限界集合），速率行与插件提醒走 01 分片 zuRateScanIn。容器元素新建或更换时整容器补扫一次（一次性，
+   * 接替旧全文档扫描对存量速率行的绑定，以及切回会话时早于末 5 轮的已缓存统计行）。
+   * 隐藏期（document.hidden）不排队不扫描，恢复可见由 150ms 槽（zuResumeStreamRescan）补扫末 5 轮。 */
+  var ZU_STREAM_SCAN_MS = 250, ZU_STREAM_TAIL_TURNS = 5, ZU_STREAM_PEND_MAX = 600;
+  var zuStreamReady = false;   // 03 分片模块级赋值完成前（01 引导行的同步调用）一律不介入
+  var zuScanModeCur = "", zuScanGated = false, zuDetTimerKind = "";
+  var zuStreamWatches = [], zuStreamPend = [], zuStreamTimer = 0, zuStreamDue = 0;
+  var zuStreamSeen = typeof WeakSet === "function" ? new WeakSet() : null;   // 已处理节点防重
+  var zuDetScope = null;   // scanDeterministicLines 的限界 box 集合；null=不限界
+  function zuHiddenNow() {
+    try { return typeof document !== "undefined" && document.hidden === true; } catch (e) { return false; }
+  }
+  function zuVisInterval(fn, ms) {
+    return typeof createVisibleInterval === "function" ? createVisibleInterval(fn, ms) : setInterval(fn, ms);
+  }
+  function zuUnref(t) { try { if (t && typeof t.unref === "function") t.unref(); } catch (e) { } return t; }
+  function zuStreamSeenHas(n) { if (!zuStreamSeen) return false; try { return zuStreamSeen.has(n); } catch (e) { return false; } }
+  function zuStreamSeenAdd(n) { if (!zuStreamSeen) return; try { zuStreamSeen.add(n); } catch (e) { } }
+  function zuStreamTimerClear() {
+    if (zuStreamTimer) { clearTimeout(zuStreamTimer); zuStreamTimer = 0; }
+    zuStreamDue = 0;
+  }
+  /* detTimer 的两种差事：scan=回退态 500ms 全文档扫描；patrol=观察态只巡子代理窗格注册表（注册表空即停）。
+   * 回退态的巡检照旧搭 sharedTick 便车（零新增定时器）。 */
+  function zuDetTimerSet(kind) {
+    /* 停用（kind 为空）必须清掉在跑的 detTimer：有 createVisibleInterval 时引导期建的裸定时器不登记
+     * kind（下方初始化为空串），按「同 kind 且在跑」早退会让它在关闭态泄漏一个 500ms 周期扫描。 */
+    if (kind && zuDetTimerKind === kind && detTimer) return;
+    if (detTimer) clearInterval(detTimer);
+    detTimer = 0; zuDetTimerKind = "";
+    if (!kind) return;
+    detTimer = zuUnref(zuVisInterval(kind === "scan" ? sharedTick : zuSubDetPatrol, 500));
+    zuDetTimerKind = kind;
+  }
+  function zuSubDetPatrolSync() {
+    if (zuScanModeCur !== "observer") return;
+    var any = false;
+    for (var sid in zuSubDetPanes) { any = true; break; }
+    zuDetTimerSet(any ? "patrol" : "");
+  }
+  function zuSubDetPatrol() {
+    if (stale()) return;
+    zuSubDetPaneTick();
+    zuSubDetPatrolSync();
+  }
+  function zuScanFallbackStart() {
+    var hasRate = typeof rateScanTimer !== "undefined";
+    if (!zuScanGated) {   // 引导行按旧式建的周期扫描换成 zuVisInterval 版本（规则 21；无 createVisibleInterval 时等价重建）
+      if (hasRate && rateScanTimer) clearInterval(rateScanTimer);
+      if (hasRate) rateScanTimer = 0;
+      zuScanGated = true;
+    }
+    if (hasRate && !rateScanTimer) rateScanTimer = zuVisInterval(scanRateLines, 500);
+    zuDetTimerSet("scan");
+  }
+  function zuScanFallbackStop() {
+    if (typeof rateScanTimer !== "undefined" && rateScanTimer) { clearInterval(rateScanTimer); rateScanTimer = 0; }
+    zuDetTimerSet("");
+  }
+  function zuStreamWatchOf(owner) {
+    for (var i = 0; i < zuStreamWatches.length; i++) if (zuStreamWatches[i].inst === owner || zuStreamWatches[i].pane === owner) return zuStreamWatches[i];
+    return null;
+  }
+  function zuStreamLive(w) {   // 观察项仍有效：容器在文档里，且实例仍在册（窗格：未撤销）
+    if (!w.tl || w.tl.isConnected === false) return false;
+    if (w.pane) return !w.pane.dead;
+    return !!w.inst && instances.indexOf(w.inst) >= 0;
+  }
+  function zuStreamUnobserve(w) { if (w.obs) { try { w.obs.disconnect(); } catch (e) { } w.obs = null; } }
+  function zuStreamObserve(w) {
+    if (w.obs || !zuStreamLive(w)) return;
+    try {
+      w.obs = new MutationObserver(function (muts) { zuStreamOnAdd(w, muts); });
+      w.obs.observe(w.tl, { childList: true, subtree: true });
+    } catch (e) { w.obs = null; FATAL.streamObsErr = String((e && e.stack) || e); }
+  }
+  function zuScanModeSync() {
+    if (!zuStreamReady) return "";
+    if (stale()) return zuScanModeCur;
+    var prev = zuScanModeCur, mode = "fallback", i, w;
+    if (!state.rateLine) mode = "off";
+    else if (instances.length && typeof MutationObserver === "function") {
+      mode = "observer";
+      for (i = 0; i < instances.length; i++) {
+        w = zuStreamWatchOf(instances[i]);
+        if (!w || !w.tl) { mode = "fallback"; break; }
+      }
+    }
+    if (mode === prev) return mode;
+    zuScanModeCur = mode;
+    FATAL.streamMode = mode;
+    for (i = 0; i < zuStreamWatches.length; i++) zuStreamUnobserve(zuStreamWatches[i]);
+    zuStreamPend = [];
+    zuStreamTimerClear();
+    if (mode === "observer") {
+      zuScanFallbackStop();
+      for (i = 0; i < zuStreamWatches.length; i++) zuStreamObserve(zuStreamWatches[i]);
+      zuSubDetDiscover();
+    } else {
+      if (mode === "off" && prev && prev !== "off") {   // 开到关：撤下自插行并释放窗格租约（一次性，等同旧 off 分支）
+        zuSubDetDisposeAll();
+        try { document.querySelectorAll("[data-zusage-deterministic]").forEach(function (el) { el.remove(); }); } catch (e) { }
+      }
+      if (mode === "fallback") zuScanFallbackStart(); else zuScanFallbackStop();
+    }
+    zuSubDetPatrolSync();
+    return mode;
+  }
+  /* 观察态的定向发现：一次属性前缀查询（真机实测约 0.04ms）。触发点：切到观察态、新轮完成、切回可见，以及
+   * 协调器每一拍（05 分片 tick，600ms）——只读分栏没有输入框，协调器本身看不见它；页面可见且空闲时新开的
+   * 窗格等不到前三个触发点，基线靠 500ms 全文档扫描 1s 内出统计行。不另起定时器，随协调器的可见性门控。
+   * 只有新窗格或容器换节点才立即补扫一次；已发现窗格的重复发现不触发扫描（否则等于恢复周期扫描）。 */
+  function zuSubDetDiscover() {
+    if (zuScanModeCur !== "observer" || !state.rateLine || !TURN_STATS) return;
+    var roots, fresh = false;
+    try { roots = document.querySelectorAll('[data-session-id^="sess_subagent_"]'); } catch (e) { return; }
+    for (var i = 0; i < roots.length; i++) {
+      var r = roots[i];
+      if (!r || r.isConnected === false) continue;
+      var sid = String(r.getAttribute("data-session-id") || "");
+      if (!/^sess_subagent_[A-Za-z0-9_-]{1,72}$/.test(sid)) continue;
+      var pane = zuSubDetPanes[sid];
+      if (!pane) { var scope = zuSubDetPaneScope(r); if (!scope) continue; pane = zuSubDetPanes[sid] = zuSubDetPaneCreate(sid, r, scope); }
+      if (zuStreamAttachPane(pane, r)) fresh = true;
+    }
+    zuSubDetPatrolSync();
+    if (fresh) zuStreamSchedule(true);
+  }
+  function zuStreamAttachPane(pane, root) {   // 窗格容器：有 timeline 取 timeline，没有就观察窗格根（只读小面板）；返回是否新建或换了容器
+    var w = zuStreamWatchOf(pane), tl = null, fresh = false;
+    try { tl = root.querySelector('[data-testid="v4-timeline"]'); } catch (e) { tl = null; }
+    if (!tl || tl.isConnected === false || String(tl.getAttribute && tl.getAttribute("data-testid") || "") !== "v4-timeline") tl = root;
+    if (!w) {
+      w = { inst: null, pane: pane, sid: pane.getSid(), root: root, tl: tl, obs: null, rescan: false, full: false };
+      zuStreamWatches.push(w);
+      fresh = true;
+    } else if (w.tl !== tl) {
+      zuStreamUnobserve(w);
+      w.tl = tl; w.root = root; w.full = true;
+      fresh = true;
+    }
+    /* rescan 只在新建 / 换容器时置位：协调器每拍都会重新发现已知窗格，无条件置位等于每 600ms 重新上膛一次，
+     * 别的容器的新增节点一触发扫描，就会顺带重扫所有空闲窗格的末 5 轮（周期扫描换了个样子回来） */
+    if (fresh) w.rescan = true;
+    if (zuScanModeCur === "observer") zuStreamObserve(w);
+    return fresh;
+  }
+  /* 实例项入口（08 分片 zuStreamSyncInst）：会话、会话根或容器任一变化即重绑；容器换节点记一次整容器补扫。 */
+  function zuStreamAttach(inst, sid, root, tl) {
+    if (stale() || !inst) return;
+    var w = zuStreamWatchOf(inst);
+    if (!w) {
+      w = { inst: inst, pane: null, sid: null, root: null, tl: null, obs: null, rescan: false, full: false };
+      zuStreamWatches.push(w);
+    }
+    if (w.sid === sid && w.root === root && w.tl === tl) return;
+    if (w.tl !== tl) zuStreamUnobserve(w);
+    /* 容器换节点或切会话（同容器换内容）记一次整容器补扫：切会话时宿主一次性挂出全部轮，addedNodes
+     * 队列有上限（ZU_STREAM_PEND_MAX），早于末 5 轮的已缓存统计行与存量速率行靠这一次补齐。 */
+    if (tl && (w.tl !== tl || w.sid !== sid)) w.full = !!(tl.isConnected !== false);
+    w.sid = sid; w.root = root; w.tl = tl;
+    w.rescan = true;
+    zuScanModeSync();
+    if (zuScanModeCur === "observer") zuStreamObserve(w);
+    zuStreamSchedule(true);
+  }
+  function zuStreamSyncAll() {   // refreshWants（协调器对账后）与补扫入口：清掉已销毁实例、已撤销窗格的观察项
+    if (stale() || !zuStreamReady) return;
+    var changed = false;
+    for (var i = zuStreamWatches.length - 1; i >= 0; i--) {
+      var w = zuStreamWatches[i];
+      var alive = w.pane ? (!w.pane.dead && w.root.isConnected !== false) : instances.indexOf(w.inst) >= 0;
+      if (alive) continue;
+      zuStreamUnobserve(w);
+      zuStreamWatches.splice(i, 1);
+      changed = true;
+    }
+    if (changed) zuScanModeSync();
+  }
+  function zuStreamSchedule(urgent) {   // urgent=有界补扫触发点（下一宏任务）；否则观察器节流窗 ZU_STREAM_SCAN_MS
+    if (stale() || zuScanModeCur === "fallback") return;
+    if (zuStreamTimer) { if (!urgent || !zuStreamDue) return; zuStreamTimerClear(); }
+    if (zuHiddenNow()) { zuStreamHiddenDrop(); return; }
+    zuStreamDue = urgent ? 0 : ZU_STREAM_SCAN_MS;
+    zuStreamTimer = zuUnref(setTimeout(zuStreamRun, zuStreamDue));
+  }
+  function zuStreamHiddenDrop() {   // 隐藏期丢掉在途节流与队列，各容器记一次末 5 轮补扫（恢复后的 150ms 槽兑现）
+    zuStreamTimerClear();
+    zuStreamPend = [];
+    for (var i = 0; i < zuStreamWatches.length; i++) zuStreamWatches[i].rescan = true;
+  }
+  function zuStreamOnAdd(w, muts) {   // 只处理 addedNodes；已处理节点经 WeakSet 防重
+    if (stale() || zuScanModeCur !== "observer") return;
+    if (zuHiddenNow()) { zuStreamHiddenDrop(); return; }
+    var queued = false;   // only arm the throttle window when this batch actually queued something
+    for (var i = 0; i < muts.length; i++) {
+      var add = muts[i] && muts[i].addedNodes;
+      for (var j = 0; add && j < add.length; j++) {
+        var n = add[j];
+        if (!n || (typeof n.nodeType === "number" && n.nodeType !== 1)) continue;   // 只看元素节点
+        if (zuStreamSeenHas(n)) continue;
+        zuStreamSeenAdd(n);
+        if (n.hasAttribute && n.hasAttribute("data-zusage-deterministic")) continue;   // 自己插的统计行不触发
+        zuStreamPend.push({ n: n, w: w });
+        queued = true;
+      }
+    }
+    if (zuStreamPend.length > ZU_STREAM_PEND_MAX) {   // 爆发上限：丢旧的，相关容器记一次末 5 轮补扫
+      var keep = zuStreamPend.slice(-ZU_STREAM_PEND_MAX);
+      for (i = 0; i < zuStreamPend.length - ZU_STREAM_PEND_MAX; i++) zuStreamPend[i].w.rescan = true;
+      zuStreamPend = keep;
+    }
+    if (queued) zuStreamSchedule(false);
+  }
+  function zuDetIsSec(el) { return !!el && el.tagName === "SECTION" && !!el.hasAttribute && el.hasAttribute("data-turn-id"); }
+  function zuDetIsUnit(el) { return !!el && !!el.hasAttribute && el.hasAttribute("data-v4-turn-unit") && el.hasAttribute("data-turn-id"); }
+  function zuDetPushBox(el, boxes, seen) {   // 与 scanDeterministicLines 全文档分支同款去重（owner 加 tid）
+    var t = el.getAttribute && el.getAttribute("data-turn-id");
+    var key = t && detSeenKey(el, t);
+    if (t && (!key || !seen[key])) { if (key) seen[key] = 1; boxes.push(el); }
+  }
+  function zuDetCollectAll(w, boxes, seen) {   // 整容器（容器新建或更换时一次）
+    var list = w.tl.querySelectorAll("section[data-turn-id]"), i;
+    for (i = 0; i < list.length; i++) zuDetPushBox(list[i], boxes, seen);
+    list = w.tl.querySelectorAll("[data-v4-turn-unit][data-turn-id]");
+    for (i = 0; i < list.length; i++) zuDetPushBox(list[i], boxes, seen);
+  }
+  function zuDetCollectTail(w, boxes, seen, roots) {   // 末 ZU_STREAM_TAIL_TURNS 轮（按容器内轮号出现顺序）；roots 收每轮最外层单元供速率行与插件提醒限界
+    var list = w.tl.querySelectorAll("[data-turn-id]"), tids = [], first = Object.create(null), keep = Object.create(null), i, el, t;
+    for (i = 0; i < list.length; i++) {
+      el = list[i]; t = el.getAttribute && el.getAttribute("data-turn-id");
+      if (!t) continue;
+      if (!(t in first)) { tids.push(t); first[t] = el; }
+    }
+    for (i = Math.max(0, tids.length - ZU_STREAM_TAIL_TURNS); i < tids.length; i++) keep[tids[i]] = 1;
+    list = w.tl.querySelectorAll("section[data-turn-id]");
+    for (i = 0; i < list.length; i++) if (keep[list[i].getAttribute("data-turn-id")]) zuDetPushBox(list[i], boxes, seen);
+    list = w.tl.querySelectorAll("[data-v4-turn-unit][data-turn-id]");
+    for (i = 0; i < list.length; i++) if (keep[list[i].getAttribute("data-turn-id")]) zuDetPushBox(list[i], boxes, seen);
+    if (roots) for (i = 0; i < tids.length; i++) if (keep[tids[i]]) roots.push(first[tids[i]]);
+  }
+  function zuDetCollectNode(n, w, boxes, seen) {   // 新增节点自身、祖先与后代里的 turn 容器（section 先于外层单元，同全文档分支）
+    var secs = [], units = [], p, i, list;
+    for (p = n; p && p !== w.tl; p = p.parentElement) {
+      if (zuDetIsSec(p)) secs.push(p);
+      else if (zuDetIsUnit(p)) units.push(p);
+    }
+    if (n.querySelectorAll) {
+      list = n.querySelectorAll("section[data-turn-id]");
+      for (i = 0; i < list.length; i++) if (secs.indexOf(list[i]) < 0) secs.push(list[i]);
+      list = n.querySelectorAll("[data-v4-turn-unit][data-turn-id]");
+      for (i = 0; i < list.length; i++) if (units.indexOf(list[i]) < 0) units.push(list[i]);
+    }
+    for (i = 0; i < secs.length; i++) zuDetPushBox(secs[i], boxes, seen);
+    for (i = 0; i < units.length; i++) zuDetPushBox(units[i], boxes, seen);
+  }
+  function zuDetScopedBoxes() {   // scanDeterministicLines 的限界集合：调度器给定，或各容器末 5 轮；非观察态一律 null（全文档）
+    if (zuScanModeCur !== "observer") return null;
+    if (zuDetScope) return zuDetScope;
+    var boxes = [], seen = {};
+    for (var i = 0; i < zuStreamWatches.length; i++) {
+      var w = zuStreamWatches[i];
+      if (zuStreamLive(w)) zuDetCollectTail(w, boxes, seen, null);
+    }
+    return boxes;
+  }
+  /* 富文本到位的那一轮并入限界集合再扫（02 分片 __zusageDeliverTurnText）：观察态只扫各容器末 5 轮，到位的轮
+   * 若更早，不并入就停在桥接占位文本——而 zuFlushRichTextWants 每个 SID 只追最新一条未缓存轮，之后不会再有
+   * 针对它的请求来触发扫描。非观察态、或该轮的容器已不在时返回 false，由调用方走原全文档扫描。 */
+  function zuScanDetTurn(owner, tid) {
+    if (zuScanModeCur !== "observer" || !tid || !owner || zuDetScope) return false;
+    var root = null;
+    try { root = typeof owner.detRoot === "function" ? owner.detRoot() : null; } catch (e) { root = null; }
+    if (!root || root.isConnected === false || typeof root.querySelectorAll !== "function") return false;
+    var boxes = [], seen = {}, list, i, el;
+    list = root.querySelectorAll("section[data-turn-id]");   // section 先于外层单元：同一轮以更具体的 section 为容器
+    for (i = 0; i < list.length; i++) if (list[i].getAttribute("data-turn-id") === tid) zuDetPushBox(list[i], boxes, seen);
+    list = root.querySelectorAll("[data-v4-turn-unit][data-turn-id]");
+    for (i = 0; i < list.length; i++) if (list[i].getAttribute("data-turn-id") === tid) zuDetPushBox(list[i], boxes, seen);
+    if (!boxes.length) return false;
+    zuDetScope = boxes;
+    try { scanDeterministicLines(); } finally { zuDetScope = null; }
+    return true;
+  }
+  function zuStreamRescanAll() {   // 有界补扫触发点：切回可见（150ms 槽）、新轮完成（快照帧换 last）
+    if (stale() || !zuStreamReady) return;
+    var mode = zuScanModeSync(), any = false;
+    for (var i = 0; i < zuStreamWatches.length; i++) {
+      var w = zuStreamWatches[i];
+      if (zuStreamLive(w)) { w.rescan = true; any = true; }
+    }
+    if (mode === "observer") zuSubDetDiscover();
+    if (mode === "fallback" || any) { if (any) zuStreamSchedule(true); return; }
+    if (typeof scanRateLines === "function") scanRateLines();   // 关闭态且无容器：一次性全文档（只为插件提醒着色与浮层健康检查）
+  }
+  function zuStreamRun() {
+    zuStreamTimer = 0; zuStreamDue = 0;
+    if (stale()) return;
+    if (zuHiddenNow()) { zuStreamHiddenDrop(); return; }
+    var mode = zuScanModeSync();
+    if (mode === "fallback") { zuStreamPend = []; return; }
+    FATAL.streamScans = (FATAL.streamScans | 0) + 1;
+    var pend = zuStreamPend; zuStreamPend = [];
+    var boxes = [], seen = {}, roots = [], fulls = [], i, w;
+    for (i = 0; i < zuStreamWatches.length; i++) {
+      w = zuStreamWatches[i];
+      if (!zuStreamLive(w)) continue;
+      if (w.full) { w.full = false; w.rescan = false; fulls.push(w.tl); zuDetCollectAll(w, boxes, seen); }
+      else if (w.rescan) { w.rescan = false; zuDetCollectTail(w, boxes, seen, roots); }
+    }
+    for (i = 0; i < pend.length; i++) {
+      w = pend[i].w;
+      var n = pend[i].n;
+      if (!zuStreamLive(w) || n.isConnected === false) continue;
+      zuDetCollectNode(n, w, boxes, seen);
+      roots.push(n);
+    }
+    if (typeof zuRateScanIn === "function") {
+      if ((fulls.length || roots.length) && state.rateLine && typeof zuRatePrune === "function") zuRatePrune();   // 失效绑定每次扫描只剪一次（原先在 01 分片 zuRateScanIn 内逐 root 执行）
+      for (i = 0; i < fulls.length; i++) zuRateScanIn(fulls[i]);
+      for (i = 0; i < roots.length; i++) zuRateScanIn(roots[i]);
+    }
+    if (boxes.length && state.rateLine && TURN_STATS) {
+      zuDetScope = boxes;
+      try { scanDeterministicLines(); } finally { zuDetScope = null; }   // 扫描抛错也释放限界集合：留着的会让之后的默认有界扫描只认这批旧节点
+    }
+  }
+  function zuResumeBridgeTick() {   // 规则 22 的 50ms 槽：各实例桥心跳立即一拍并回快档（遍历在册实例的入口钩子，多实例共享单槽）
+    if (stale()) return;
+    for (var i = 0; i < instances.length; i++) {
+      var inst = instances[i];
+      if (inst && typeof inst.__zuBridgeWake === "function") {
+        try { inst.__zuBridgeWake(); } catch (e) { FATAL.bridgeWakeErr = String((e && e.stack) || e); }
+      }
+    }
+  }
+  function zuBridgeTouchAll() {   // tooltip 打开（01 分片 zuTipHealthArm）：各实例心跳回到快档（不立即执行拍）
+    if (stale()) return;
+    for (var i = 0; i < instances.length; i++) {
+      var inst = instances[i];
+      if (inst && typeof inst.__zuBridgeTouch === "function") {
+        try { inst.__zuBridgeTouch(); } catch (e) { FATAL.bridgeWakeErr = String((e && e.stack) || e); }
+      }
+    }
+  }
+  /* 隐藏期不重武装的浮层 detach 健康检查链（01 分片 zuTipHealthTick，规则 21）在这里接回：不依赖容器里是否有轮
+   * （空容器的补扫没有 root，走不到 zuRateScanIn 的 zuTipHealthArm）也不依赖扫描形态；zuTipHealthArm 自带
+   * 「无浮层打开即 no-op」，没有 tooltip 时零开销。 */
+  function zuResumeStreamRescan() { if (typeof zuTipHealthArm === "function") zuTipHealthArm(); zuStreamRescanAll(); }   // 规则 22 的 150ms 槽：有界补扫
+  function zuStreamDisposeAll() {
+    for (var i = 0; i < zuStreamWatches.length; i++) zuStreamUnobserve(zuStreamWatches[i]);
+    zuStreamWatches = [];
+    zuStreamTimerClear();
+    zuStreamPend = [];
+  }
+  if (typeof onVisibilityResume === "function") {   // 00 分片模块级单槽（跨分片契约）；缺位（切片沙箱）为 no-op
+    onVisibilityResume(zuResumeBridgeTick, 50);
+    onVisibilityResume(zuResumeStreamRescan, 150);
+  }
+  /* 无门控工具（切片沙箱、未合流）时引导行建的周期扫描即最终形态，零重建；合流后由 zuScanModeSync 换成门控版本。 */
+  zuScanGated = typeof createVisibleInterval !== "function";
+  zuDetTimerKind = zuScanGated ? "scan" : "";
+  zuStreamReady = true;
+  zuScanModeSync();
+
   var mpModalDispose = null;   // v128 模型拉取弹窗清理回调（openMpModal 注册，disposeOverlay 调用）
   var mpModalThemeSync = null;   // v132 弹窗浅色主题同步回调（openMpShell 注册，applyTheme 调用）
   function disposeOverlay() {
@@ -587,6 +971,7 @@
     quotaSelectionsSig = "";
     pluginRequest("quota-providers", { panes: {} });
     zuChipHoverDisarm();   // v440：chip 悬停门槛在途排程随代际销毁（fire 的 isConnected 守卫是第二道）
+    if (typeof zuVisibilityCleanup === "function") zuVisibilityCleanup();   // F-01 规则 21：切回可见补拍登记表、未触发定时器与 visibilitychange 监听随代际清理（00 分片契约）
     cleanupRateTip();
     cleanupGitTip();
     if (typeof cleanupSysTip === "function") cleanupSysTip();   // v356：系统状态 chip 浮层同链清理

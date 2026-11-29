@@ -5,6 +5,8 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { createUpdater, PLUGIN_ID } = require("../plugin-updater.cjs");
+// 夹具解释器跟随环境（同 tests/mobile-userscript.test.cjs 先例）：本机可能只有 python、没有 python3 别名
+const PYTHON = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
 
 /* 更新日志（v202）状态供给测试：markerVersion / channelRepo / lastFailure 的产生、
  * 持久化与清除。fixture 模式与 plugin-updater.test.cjs 同款（依赖注入 cli/sync/notify）。 */
@@ -16,7 +18,7 @@ function fixture(t, { settings = {}, marketSource = null, fetchRelease = null } 
   fs.mkdirSync(runtime);
   fs.mkdirSync(inventory, { recursive: true });
   const recordFile = path.join(inventory, "installed_plugins.json");
-  fs.writeFileSync(path.join(runtime, "config.json"), JSON.stringify({ python_path: "python3", plugin_auto_update: false, ...settings }));
+  fs.writeFileSync(path.join(runtime, "config.json"), JSON.stringify({ python_path: PYTHON, plugin_auto_update: false, ...settings }));
   const record = { id: PLUGIN_ID, version: "1.0.0", scope: "user", installPath: path.join(dir, "installed") };
   const writeRecord = () => fs.writeFileSync(recordFile, JSON.stringify({ version: 1, plugins: [record] }));
   writeRecord();

@@ -25,6 +25,10 @@ enhance-provider.json
 enhance-provider.lock
 .enhance-provider-*.tmp
 .update-baseline.json
+# 油猴脚本产物不入库（specs/mobile-userscript-build.md）：发版时由 release_tool.py publish 现建并上传
+dist/
+zusage-mobile.user.js
+zusage-mobile.debug.user.js
 
 .idea/
 .DS_Store

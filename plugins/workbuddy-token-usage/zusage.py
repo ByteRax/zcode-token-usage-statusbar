@@ -351,7 +351,13 @@ def _open_ro(path, probe):
     try:
         con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=3,
                               factory=_HostConn)
-        con.execute(probe).fetchone()
+        try:
+            con.execute(probe).fetchone()
+        except BaseException:
+            # 探测失败就显式关掉这条连接再抛/再换：连接对象与语句缓存互相引用、只能等循环 GC 回收，
+            # Windows 下这段时间库文件保持占用（WinError 32），调用方的临时目录清理会炸。
+            con.close()
+            raise
     except sqlite3.OperationalError:
         if not path.exists():
             raise
@@ -663,6 +669,62 @@ def _cached_project(dbkey, key, fn, con=None):
     else:
         _PROJ_WM[full] = wm
     return val
+
+
+# ---------- 推送指纹（specs/perf-lag-reduction.md 规则 27） ----------
+# speed_history（~160KB）与 all_projects（~6KB）是桌面快照帧里最大的两个可选字段，常驻进程
+# 命中 _SPEED_CACHE / _PROJ_CACHE 时逐帧把同一对象原样重发。这里给值对象配一个不透明 rev：
+# 同一常驻进程内「值被重算才变、命中缓存不变」——缓存命中返回同一对象 → 同一 rev；真算产出
+# 新对象 → 新 rev；查询失败回退 _speed_history_stale 的旧对象 → 旧 rev。rev 绑定对象身份并持
+# 强引用（每字段至多 _REV_MEM_MAX 条，超出丢最旧的，只影响「能否省一次全量」不影响正确性）。
+# 进程启动随机量（pid + 首次使用时刻 + 随机字节）+ 进程内单调计数：常驻进程重启、一次性 json
+# 与远端子进程之间绝不重复，新进程首帧必为全量。只进桌面快照帧（serve 与桌面 json），
+# CLI 报表 / MCP / 远端子查询 / 手机中继 lean 请求的 stdout 契约不带。不落盘。
+_REV_MEM_MAX = 4
+_REV_NONCE = None
+_REV_SEQ = 0
+_REV_MEM = {}          # 字段名 → [(val, rev), ...]（新者在前）
+
+
+def _rev_remember(field, val, rev):
+    lst = _REV_MEM.setdefault(field, [])
+    lst.insert(0, (val, rev))
+    del lst[_REV_MEM_MAX:]
+
+
+def _rev_new(field, val):
+    """为 val 分配一个新 rev 并登记（真算路径调用；返回 rev）。"""
+    global _REV_NONCE, _REV_SEQ
+    if _REV_NONCE is None:   # 首次使用时取进程启动随机量（不新增顶层 import：os/time 已在）
+        try:
+            rand = os.urandom(4).hex()
+        except Exception:
+            rand = "%x" % id(_REV_MEM)
+        _REV_NONCE = "%x.%x.%s" % (os.getpid() & 0xFFFFFFFF, int(time.time() * 1000) & 0xFFFFFFFFFFFF, rand)
+    _REV_SEQ += 1
+    rev = "%s.%x" % (_REV_NONCE, _REV_SEQ)
+    if val is not None:
+        _rev_remember(field, val, rev)
+    return rev
+
+
+def _rev_of(field, val):
+    """val 当前的 rev：已登记的同一对象返回原 rev，未见过的对象（如被逐出登记表的旧缓存值）
+    现分配一个——分配只会让主进程多送一次全量，绝不会把新值说成旧值。"""
+    if val is None:
+        return None
+    for seen, rev in _REV_MEM.get(field, ()):
+        if seen is val:
+            return rev
+    return _rev_new(field, val)
+
+
+def _with_rev(field, val):
+    """{field: val[, field_rev: rev}]；val 为 None（降级省略）时返回空映射，省略语义不变。"""
+    if val is None:
+        return {}
+    rev = _rev_of(field, val)
+    return {field: val} if rev is None else {field: val, field + "_rev": rev}
 
 
 _SESS_CACHE = {}
@@ -2045,10 +2107,15 @@ def _all_projects_usage(con):
             out["projects_total"] = len(projects)   # 截断前的真实项目数（明细表提示用）
         return out
 
+    def compute():   # 规则 27：真算出口统一换代 rev（_cached_project 命中时不经过这里）
+        val = run()
+        _rev_new("all_projects", val)
+        return val
+
     dbkey = _db_cache_key(con)
     if dbkey is None:   # 内存库（测试夹具）：不缓存，就地聚合
-        return run()
-    return _cached_project(dbkey, _ALLPROJ_CACHE_KEY, run, con)
+        return compute()
+    return _cached_project(dbkey, _ALLPROJ_CACHE_KEY, compute, con)
 
 
 def _all_projects_usage_safe(con):
@@ -3374,7 +3441,9 @@ def _speed_history_cached(con, sid=""):
     里的 scan/today/todaydetail 热条目（_cached_project 同款教训）。"""
     dbkey = _db_cache_key(con)
     if dbkey is None:
-        return _speed_history(con, sid)
+        val = _speed_history(con, sid)
+        _rev_new("speed_history", val)   # 规则 27：真算即换代（内存库每帧真算，rev 每帧不同）
+        return val
     key = dbkey
     hit = _SPEED_CACHE.get(key)
     now = int(time.time() * 1000)
@@ -3386,6 +3455,7 @@ def _speed_history_cached(con, sid=""):
             return hit[1]
     wm = _usage_watermark(con)
     val = _speed_history(con, sid)
+    _rev_new("speed_history", val)   # 规则 27：真算即换代；上面两条命中路径返回同一对象、rev 不变
     if len(_SPEED_CACHE) > 4:
         _SPEED_CACHE.clear()
         _SPEED_WM.clear()
@@ -4989,7 +5059,9 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
             # （serve 常驻与 legacySpawn 一次性 json 都显式带桌面标记，避免常驻进程空闲
             # 回收/重启交替期偶发缺字段而回退旧版整卡）。CLI / MCP / 远端子查询的 stdout
             # 契约不夹带这份 ~200KB 增强字段；旧远端/无本地连接/缺列降级时省略，渲染端判空回退。
-            **({"speed_history": _speed_history_safe(con, latest_sid)} if include_speed_history else {}),
+            # 规则 27：同时带 speed_history_rev（对象身份绑定的不透明串，见 _rev_of），主进程据此
+            # 把 rev 未变的后续帧改发 {_ref:"unchanged"}；降级省略时 rev 一并省略。
+            **(_with_rev("speed_history", _speed_history_safe(con, latest_sid)) if include_speed_history else {}),
             # v384 全历史按日聚合（specs/speed-tooltip-v3.md §1.2）：与 speed_history 同款
             # 门控/降级（None=失败，渲染端判空）；CLI / MCP / 远端子查询 stdout 不夹带
             **({"speed_days": _speed_days_safe(con)} if include_speed_days else {}),
@@ -4999,7 +5071,8 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
             **({"peak": _peak_segment_safe()} if include_peak else {}),
             # v331 全部项目聚合（specs/all-projects-usage.md）：桌面快照链顶层可选字段；
             # 无连接/缺列降级时省略，渲染端判空显「暂不可用」，不借当前项目数据冒充
-            **({"all_projects": all_proj} if all_proj is not None else {}),
+            # 规则 27：同时带 all_projects_rev（与 speed_history_rev 同款；降级省略时 rev 一并省略）
+            **_with_rev("all_projects", all_proj),
             # 受管 worktree 会话路径与创建记录（specs/worktree-branch.md）：桌面链顶层可选
             # 字段；无命中/降级省略（不是 null），渲染端判空回退现状
             **({"worktrees": wt_facts} if wt_facts is not None else {}),
@@ -5816,6 +5889,7 @@ def main(argv):
             print(exc)
             return 2
     cmd = argv[0] if argv else "now"
+    con = None   # finally 里按「是否已开」关连接：host/json/serve 与 connect 失败路径都未绑定
     try:
         if cmd == "host":
             print(describe_host())
@@ -5894,7 +5968,6 @@ def main(argv):
                 time.sleep(sec)
         else:
             print(__doc__)
-        con.close()
     except sqlite3.DatabaseError as e:
         # 列/表变更不在 connect 的表存在性探测内（那会破坏按需裁剪的测试夹具库），
         # 在入口统一转换成可行动提示，替代整段查询栈回溯。宿主名按当前判定取值，
@@ -5906,6 +5979,11 @@ def main(argv):
                 f"Most likely {label} changed the usage DB schema in an update. "
                 "Update this plugin before querying; stored history is unaffected."))
         return 1
+    finally:
+        # 失败路径同样关连接（原先只在成功路径关）：Windows 下被占用的库文件删不掉（WinError 32），
+        # 调用方（测试夹具的临时目录）清理会炸；stdout/stderr 文案与退出码逐字不变。
+        if con is not None:
+            con.close()
     return 0
 
 
