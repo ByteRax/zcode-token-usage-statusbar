@@ -24253,6 +24253,9 @@
       if (enhanceOriginalState && /"type"\s*:\s*"prompt-mention"/.test(enhanceOriginalState)) {
         plan = enhanceMentionPlan(enhanceOriginalState);
         if (!plan) { enhanceOriginalState = ""; enhanceWarn(L("草稿含引用，暂不能安全增强", "Cannot safely enhance a draft with mentions")); return; }
+        if (plan.text.length > 20000) {   // 长度上限按实际发送的占位文本预检：上方那道量的是 getText 草稿，两串不保证同长
+          enhanceOriginalState = ""; enhanceWarn(L("草稿过长（上限 20000 字符）", "Draft exceeds the 20000-character limit")); return;
+        }
       } else if (!enhanceOriginalState && /\]\((?:file|plugin|skill|agent):\/\//.test(draft)) {
         enhanceOriginalState = "";
         enhanceWarn(L("草稿含引用，暂不能安全增强", "Cannot safely enhance a draft with mentions")); return;

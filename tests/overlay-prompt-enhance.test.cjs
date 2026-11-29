@@ -1805,6 +1805,56 @@ test('v499: multi-paragraph draft with linebreak, tab and repeated references ro
   assert.equal(blocks[2].direction, 'rtl', 'extra paragraphs clone the last source block');
   assert.equal(ui.editor.__zuDraft, '第一行：\n请对比 [a.ts](./src/a.ts) 与 [a.ts](./src/a.ts) 的差异，\n\n第二段\n\n结论');
 });
+test('v499: the length gate measures the placeholder text that is actually sent', () => {
+  /* A 路审查：上方 20000 预检量的是 getText 草稿；规范文本短、显示文字长的引用会让占位文本更长——按实际发送的串预检 */
+  const LONG_REF = { ...FILE_REF, mentionId: 'long', markdown: '/c', text: 'x'.repeat(20010) };
+  const { h, ui, btn, rec } = mentionHarness(doc(para([txt('看下 '), LONG_REF])));
+  assert.equal(ui.editor.__zuDraft.length < 20000, true, 'the draft itself is within the limit');
+  btn.listeners.get('click')[0]();
+  assert.equal(h.takeRequests().filter(r => r.action === 'prompt-enhance').length, 0, 'no request for an over-limit placeholder text');
+  assert.match(btn.getAttribute('aria-label'), /草稿过长/);
+  assert.equal(rec.writes.length, 0);
+});
+test('v499: a reference repeated across paragraphs still yields a single chip', () => {
+  /* B 路审查：首个出现的判定必须跨段落共享（每段重置会让第二段再长出一个 chip） */
+  const { h, ui, btn, rec } = mentionHarness(doc(para([txt('看下 '), FILE_REF]), para([txt('给出结论')])));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  assert.equal(req.text, '看下 ⟦1:a.ts⟧\n\n给出结论');
+  h.respond(req.requestId, { ok: true, text: '请分析 ⟦1:a.ts⟧。\n\n⟦1:a.ts⟧ 的修复方案如下。' });
+  assert.equal(rec.writes.length, 1);
+  const blocks = rec.writes[0].root.children;
+  assert.deepEqual(blocks.map(b => b.children.map(n => n.type)), [['text', 'prompt-mention', 'text'], ['text']]);
+  assert.equal(blocks[1].children[0].text, 'a.ts 的修复方案如下。');
+  assert.equal((ui.editor.__zuDraft.match(/\[a\.ts\]\(\.\/src\/a\.ts\)/g) || []).length, 1, 'canonical link appears once');
+});
+test('v499: a repeated slash-command reference degrades to the command form, not the chip label', () => {
+  const { h, ui, btn, rec } = mentionHarness(doc(para([CMD_REF, txt(' 的改动')])));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  h.respond(req.requestId, { ok: true, text: '⟦1:/review⟧ 的改动：先审查，再给出 ⟦1:/review⟧ 的改进建议。' });
+  assert.equal(rec.writes.length, 1);
+  assert.deepEqual(rec.writes[0].root.children[0].children.map(n => n.type), ['prompt-mention', 'text']);
+  assert.equal(rec.writes[0].root.children[0].children[1].text, ' 的改动：先审查，再给出 /review 的改进建议。');
+});
+test('v499: a slash command after an empty first paragraph still counts as leading and tolerates the kept blank line', () => {
+  const { h, ui, btn, rec } = mentionHarness(doc(para([]), para([CMD_REF, txt(' 的改动')])));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  assert.equal(req.text, '\n\n⟦1:/review⟧ 的改动');
+  h.respond(req.requestId, { ok: true, text: '\n\n⟦1:/review⟧ 请检查这段改动是否有问题。' });
+  assert.equal(rec.writes.length, 1);
+  assert.deepEqual(rec.writes[0].root.children.map(b => b.children.map(n => n.type)), [[], ['prompt-mention', 'text']]);
+});
+test('v499: read-back that comes back with CRLF still matches the LF expectation in the mention path', () => {
+  const { h, ui, btn, rec } = mentionHarness(doc(para([txt('看下 '), FILE_REF]), para([txt('结论')])));
+  const bridge = ui.editor.__zcodeLexicalInputE2E, realSet = bridge.setEditorStateJson;
+  bridge.setEditorStateJson = json => { realSet(json); const realGet = bridge.getText; bridge.getText = () => realGet().replace(/\n/g, '\r\n'); };   // 宿主桥读回时把换行规范化为 CRLF
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  h.respond(req.requestId, { ok: true, text: '请分析 ⟦1:a.ts⟧。\n\n并给出修复方案。' });
+  assert.equal(rec.writes.length, 1);
+  assert.match(btn.getAttribute('aria-label'), /增强提示词/);
+  const hist = h.takeRequests().find(r => r.action === 'enhance-history-add');
+  assert.ok(hist, 'history is recorded because both sides are normalized before comparing');
+  assert.equal(hist.record.enhancedText, '请分析 [a.ts](./src/a.ts)。\n\n并给出修复方案。');
+});
 test('v499: plain draft keeps the setText path and never touches the structured channel', () => {
   const { h, ui, btn, rec } = mentionHarness(doc(para([txt('解释这段代码')])));
   btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
