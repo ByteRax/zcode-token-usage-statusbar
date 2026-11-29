@@ -51,14 +51,13 @@ function makeMemFs() {
     files.set(fp, { size: opts.size != null ? opts.size : (data ? data.length : 0), mtimeMs: opts.mtimeMs != null ? opts.mtimeMs : Date.now(), data });
   };
   api.addLink = (p, target) => { links.set(pathModule.resolve(p), target); };
-  const lstatShape = (p) => {
+  api.lstatSync = (p) => {
     const fp = pathModule.resolve(p);
     if (links.has(fp)) return { isFile: () => false, isDirectory: () => false, isSymbolicLink: () => true, size: 0, mtimeMs: 0 };
     if (files.has(fp)) { const f = files.get(fp); return { isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false, size: f.size, mtimeMs: f.mtimeMs }; }
     if (dirs.has(fp)) return { isFile: () => false, isDirectory: () => true, isSymbolicLink: () => false, size: 0, mtimeMs: 0 };
     const e = new Error("ENOENT"); e.code = "ENOENT"; throw e;
   };
-  api.lstatSync = (p) => lstatShape(p);
   api.existsSync = (p) => { const fp = pathModule.resolve(p); return files.has(fp) || dirs.has(fp) || links.has(fp); };
   api.readdirSync = (p) => {
     const fp = resolveTarget(pathModule.resolve(p));
@@ -110,15 +109,6 @@ function makeMemFs() {
     return enc === "utf8" || enc === "utf-8" ? f.data.toString("utf8") : f.data;
   };
   api.promises = {
-    /* resmon-lagfix-scan 2026-11-30 走 fs.promises（主进程零同步 FS）：lstat/readFile 与同步版同款形状；
-     * 实现取同一底座但不经同步入口委托——零同步断言计数只反映产品真实走的同步口 */
-    lstat: async (p) => lstatShape(p),
-    readFile: async (p, enc) => {
-      const fp = resolveTarget(pathModule.resolve(p));
-      const f = files.get(fp);
-      if (!f) { const e = new Error("ENOENT"); e.code = "ENOENT"; throw e; }
-      return enc === "utf8" || enc === "utf-8" ? f.data.toString("utf8") : f.data;
-    },
     open: async (p) => {
       const fp = resolveTarget(pathModule.resolve(p));
       const f = files.get(fp);
@@ -134,6 +124,24 @@ function makeMemFs() {
         close: async () => { },
       };
     },
+  };
+  /* resmon-lagfix-scan 2026-11-30 走 fs.promises（主进程零同步 FS）：lstat/readFile 与同步版同款形状；
+   * 实现取同一底座但不经同步入口委托——零同步断言计数只反映产品真实走的同步口。键归一跟随 files/dirs/links
+   * 的既有口径（未归一的 pathModule.resolve，或引入 P() 之后的正斜杠归一），两种形态下都能查到键 */
+  const normKey = (p) => (typeof P === "function" ? P(p) : pathModule.resolve(p));
+  const lstatShape = (p) => {
+    const fp = normKey(p);
+    if (links.has(fp)) return { isFile: () => false, isDirectory: () => false, isSymbolicLink: () => true, size: 0, mtimeMs: 0 };
+    if (files.has(fp)) { const f = files.get(fp); return { isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false, size: f.size, mtimeMs: f.mtimeMs }; }
+    if (dirs.has(fp)) return { isFile: () => false, isDirectory: () => true, isSymbolicLink: () => false, size: 0, mtimeMs: 0 };
+    const e = new Error("ENOENT"); e.code = "ENOENT"; throw e;
+  };
+  api.promises.lstat = async (p) => lstatShape(p);
+  api.promises.readFile = async (p, enc) => {
+    const fp = resolveTarget(normKey(p));
+    const f = files.get(fp);
+    if (!f) { const e = new Error("ENOENT"); e.code = "ENOENT"; throw e; }
+    return enc === "utf8" || enc === "utf-8" ? f.data.toString("utf8") : f.data;
   };
   return api;
 }

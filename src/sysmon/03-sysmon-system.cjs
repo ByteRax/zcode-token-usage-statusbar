@@ -31,119 +31,8 @@ const RC_WIN_CIM = {
   battery: "Get-CimInstance Win32_Battery | ForEach-Object { \"{0}|{1}|{2}\" -f $_.EstimatedChargeRemaining, $_.BatteryStatus, $_.EstimatedRunTime }",
   os: "Get-CimInstance Win32_OperatingSystem | ForEach-Object { \"{0}\" -f $_.NumberOfProcesses }",
 };
-/* Windows CIM 同拍合批（2026-11-30 空载治理二轮；specs/resource-metrics.md §4 慢车道）：
- * - 单键批（Windows 默认配置每拍只有 network:system 一条）**逐字直跑原查询串**——argv 与合批前
- *   逐字节相同（rcCimBatchScript 的标记/包装只用于多键批，默认路径零改变）。
- * - 多键批才合并：首查建批后用 10ms 真实定时器收批（依据：PowerShell 单次 300–1500ms，10ms 可忽略；
- *   Node 每个定时器回调后都排空微任务，queueMicrotask 收批跨不过「各组各自的定时器回调」——已由
- *   真实定时器探针证伪）。脚本内顺序执行各查询，流内 ==ZU:<key> 分节、!!ZUERR: 行承载该项错误；
- *   Node 侧拆分后每项仍是 {stdout, stderr, error} 形状，rcCimFailure 分类与调度器退避语义逐字不变。
- *   失败隔离：某项查询报错只让该项落 error/unavailable（2>&1 捕获为流内 ErrorRecord）。
- * - 回退与粘滞停用：多键批拆分后任一键缺节 / 输出里没有任何标记 / 顶层失败（脚本形态在该 PowerShell
- *   上不成立的迹象）→ 本轮对失败键各跑一次原查询串（每批至多回退一轮）并置 rcCimBatchDisabled，
- *   此后不再合批——异常 PowerShell 最多多付一轮。批超时 = 5s 基数 + 每多一项 +2.5s；采集器自身的
- *   timeoutMs 与退避兜底不变。
- * - 稳态合批面（如实）：只有周期相同且相位对齐的组会合批（如 net/io 同拍 2 合 1）；不同周期的组只在
- *   重合拍合并；订阅首拍 / 可见恢复补采是各组同步连发，全部入批。 */
-const RC_CIM_BATCH_WINDOW_MS = 10;   // 收批窗（真实定时器）：跨组到齐后再起跑，见上
-let rcCimBatchOpen = null;           // 未起跑的收集批 { keys, jobs: Map(key → {resolve}), timer }
-let rcCimBatchDisabled = false;      // 进程级粘滞：合批输出拆不开即停用，此后逐条原样（与合批前同形态）
-function rcCimBatchReset() { rcCimBatchDisabled = false; rcCimBatchOpen = null; }   // 单测缝：粘滞是进程级单向，跨用例复位专用
-function rcRunCimWinRaw(io, key) {
-  return io.run("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", RC_WIN_CIM[key]], 5000);
-}
-function rcCimBatchScript(keys) {
-  const lines = [];
-  for (const k of keys) {
-    lines.push("'==ZU:" + k + "'");
-    lines.push("try { & { " + RC_WIN_CIM[k] + " } 2>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { '!!ZUERR:' + ($_.Exception.Message -replace '[\\r\\n]+', ' ') } else { $_ } } } catch { '!!ZUERR:' + ($_.Exception.Message -replace '[\\r\\n]+', ' ') }");
-  }
-  return lines.join("\n");
-}
-function rcCimBatchResult(rows, errs, topErr) {
-  return { stdout: rows.join("\n") + (rows.length ? "\n" : ""), stderr: errs.join("\n"), error: topErr || (errs.length ? new Error(errs[0]) : null) };
-}
-function rcSplitCimBatch(stdout, stderr, topErr, keys) {
-  const text = String(stdout || "");
-  const out = {};
-  if (topErr) {
-    for (const k of keys) out[k] = { stdout: "", stderr: String(stderr || ""), error: topErr };
-    return out;
-  }
-  if (text.indexOf("==ZU:") < 0) {
-    for (const k of keys) out[k] = { stdout: "", stderr: "cim-batch-section-missing", error: new Error("cim-batch-section-missing") };
-    return out;
-  }
-  let cur = null;
-  const buf = {};
-  for (const line of text.split("\n")) {
-    const t = line.replace(/\r$/, "");
-    const m = /^==ZU:(\w+)$/.exec(t);
-    if (m && keys.indexOf(m[1]) >= 0) { cur = m[1]; buf[cur] = { rows: [], errs: [] }; continue; }
-    const e = /^!!ZUERR:(.*)$/.exec(t);
-    if (e && cur) { buf[cur].errs.push(e[1].slice(0, 200)); continue; }
-    if (cur && t !== "") buf[cur].rows.push(t);
-  }
-  for (const k of keys) {
-    const b = buf[k];
-    out[k] = b ? rcCimBatchResult(b.rows, b.errs, null) : { stdout: "", stderr: "cim-batch-section-missing", error: new Error("cim-batch-section-missing") };
-  }
-  return out;
-}
-function rcCimBatchSettle(io, b, keys, stdout, stderr, topErr) {
-  const parts = rcSplitCimBatch(stdout, stderr, topErr, keys);
-  /* 脚本形态不成立（缺节 / 无标记 / 顶层失败）：本轮对失败键逐条原样重跑一次 + 粘滞停用；
-   * 流内 !!ZUERR 是脚本正常工作的隔离路径，不触发回退。 */
-  const failed = keys.filter((k) => parts[k] && parts[k].error !== null && parts[k].error.message === "cim-batch-section-missing");
-  const fallback = topErr !== null || failed.length > 0;
-  if (fallback) rcCimBatchDisabled = true;
-  for (const k of keys) {
-    const job = b.jobs.get(k);
-    if (!job) continue;
-    if (fallback && (topErr !== null || failed.indexOf(k) >= 0)) {
-      Promise.resolve().then(() => rcRunCimWinRaw(io, k)).then((res) => job.resolve(res), (err) => job.resolve({ stdout: "", stderr: "", error: err }));
-    } else job.resolve(parts[k]);
-  }
-}
-function rcCimBatchStart(io) {
-  const b = rcCimBatchOpen;
-  rcCimBatchOpen = null;
-  if (b && b.timer) { try { if (typeof clearTimeout === "function") clearTimeout(b.timer); } catch (e) { } b.timer = null; }
-  if (!b) return;
-  const keys = b.keys.slice();
-  if (keys.length === 1) {
-    /* 单键批：原查询串逐字直跑（默认配置每拍恰一条 CIM——argv 与合批前逐字节相同） */
-    Promise.resolve().then(() => rcRunCimWinRaw(io, keys[0])).then(
-      (res) => { const j = b.jobs.get(keys[0]); if (j) j.resolve(res); },
-      (err) => { const j = b.jobs.get(keys[0]); if (j) j.resolve({ stdout: "", stderr: "", error: err }); });
-    return;
-  }
-  const timeoutMs = 5000 + 2500 * (keys.length - 1);
-  Promise.resolve().then(() => io.run("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", rcCimBatchScript(keys)], timeoutMs))
-    .then((res) => rcCimBatchSettle(io, b, keys, res && res.stdout, res && res.stderr, (res && res.error) || null),
-      (err) => rcCimBatchSettle(io, b, keys, "", "", err || new Error("powershell failed")));
-}
-function rcCimWinBatch(io, key) {
-  const query = RC_WIN_CIM[key];
-  if (!query) return Promise.resolve({ stdout: "", stderr: "cim-unknown-key", error: new Error("cim-unknown-key") });
-  if (rcCimBatchDisabled) return rcRunCimWinRaw(io, key);   // 粘滞停用：与合批前完全同形态
-  let b = rcCimBatchOpen;
-  if (!b) {
-    b = { keys: [], jobs: new Map(), timer: null };
-    rcCimBatchOpen = b;
-    const start = () => { b.timer = null; rcCimBatchStart(io); };
-    if (typeof setTimeout === "function") {
-      b.timer = setTimeout(start, RC_CIM_BATCH_WINDOW_MS);   // 真实定时器收批：同一 timers 阶段（及相位差 ≤10ms）到期的组全部入批
-      if (b.timer && typeof b.timer.unref === "function") b.timer.unref();
-    } else start();
-  } else if (b.keys.indexOf(key) >= 0) {
-    return b.jobs.get(key).promise;   // 同拍重复请求（理论上采集器不重入）：并到同一段
-  }
-  const job = {};
-  job.promise = new Promise((resolve) => { job.resolve = resolve; });
-  b.keys.push(key);
-  b.jobs.set(key, job);
-  return job.promise;
+function rcRunCimWin(io, query) {
+  return io.run("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", query], 5000);
 }
 function rcCimFailure(res) {
   if (res && !res.error && !String(res.stderr || "").trim()) return null;   // 成功（含空结果 = 无实例，如无电池）
@@ -247,7 +136,7 @@ async function rcSampleNetworkSystem(ctx) {
     if (!ifaces.length) return { state: "error", reason: "parse-failed" };
   } else {
     source = "cim-network";
-    const res = await rcCimWinBatch(io, "network");
+    const res = await rcRunCimWin(io, RC_WIN_CIM.network);
     const fail = rcCimFailure(res);
     if (fail) return fail;
     ifaces = rcParseCimNetwork(res.stdout);
@@ -333,7 +222,7 @@ async function rcSampleDiskIoSystem(ctx) {
     if (!devices.length) return { state: "error", reason: "parse-failed" };
   } else {
     source = "cim-physicaldisk";
-    const res = await rcCimWinBatch(io, "diskIo");
+    const res = await rcRunCimWin(io, RC_WIN_CIM.diskIo);
     const fail = rcCimFailure(res);
     if (fail) return fail;
     devices = rcParseCimPhysicalDisk(res.stdout);
@@ -427,7 +316,7 @@ async function rcSampleGpuSystem(ctx) {
     if (devices === null || !devices.length) return { state: "unavailable", reason: "no-gpu-sysfs", retryMs: RC_SYS_RETRY_MS };
   } else {
     source = "cim-gpu-engine";
-    const res = await rcCimWinBatch(io, "gpu");
+    const res = await rcRunCimWin(io, RC_WIN_CIM.gpu);
     const fail = rcCimFailure(res);
     if (fail) return fail;
     let util = null;   // 多引擎/多进程求和会双计 → 取 engtype_3D 原始值最大者（未实机验证）
@@ -574,7 +463,7 @@ async function rcSampleBatterySystem(ctx) {
     if (info === null) return { state: "notApplicable", reason: "no-battery", unit: "percent", retryMs: RC_SYS_RETRY_MS };
   } else {
     source = "cim-battery";
-    const res = await rcCimWinBatch(io, "battery");
+    const res = await rcRunCimWin(io, RC_WIN_CIM.battery);
     const fail = rcCimFailure(res);
     if (fail) return fail;
     const rows = rcParseCimRows(res.stdout, 3);
@@ -613,7 +502,7 @@ async function rcSampleProcessesSystem(ctx) {
     if (!count) return { state: "error", reason: "parse-failed" };
   } else {
     source = "cim-os";
-    const res = await rcCimWinBatch(io, "os");
+    const res = await rcRunCimWin(io, RC_WIN_CIM.os);
     const fail = rcCimFailure(res);
     if (fail) return fail;
     const rows = rcParseCimRows(res.stdout, 1);

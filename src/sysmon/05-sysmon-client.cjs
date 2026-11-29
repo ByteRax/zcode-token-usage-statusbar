@@ -442,7 +442,7 @@ module.exports = {
     /* ZCode 进程树（specs/app-scope-process-tree.md）：解析器与纯函数 */
     rcParsePsCpuSec, rcBaseName, rcTreeFromRows, rcParsePsTree, rcParseProcStatRow, rcTreeCpuBase, rcTreeCpuDelta,
     rcParseNettop, rcParseRusage, rcParseGpuUsage, rcPidCountersDiff, RC_PY_RUSAGE, RC_PY_RUSAGE_WORKER,
-    rcPythonCmd, rcRusageRead, rcRusageRelease, rcRusageWorkerAlive, rcSplitCimBatch, RC_WIN_CIM, rcCimBatchReset,
+    rcPythonCmd, rcRusageRead, rcRusageRelease, rcRusageWorkerAlive,
     LIMITS: { CPU_DEFAULT_MS, DISK_DEFAULT_MS, CPU_MIN_MS, CPU_MAX_MS, DISK_MIN_MS, DISK_MAX_MS, MAX_VOLS, HIDDEN_MIN_MS, SWAP_CACHE_MS },
   },
 };
