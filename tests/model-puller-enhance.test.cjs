@@ -1994,6 +1994,7 @@ test("GLr: a signalled enhance never rides a shared exchange — a cancelled enh
   const dir = path.dirname(file);
   fs.writeFileSync(path.join(dir, "credentials.json"), JSON.stringify({ "oauth:bigmodel:access_token": "enc:oauth-1", [GLR_LOC_KEY]: "enc:loc-1" }));
   let exchanges = 0;
+  const gates = [];   // 每次换发的放行闸门：由测试决定何时返回——不靠定时器，事件循环被负载卡多久都不改变先后
   const messages = [];
   const mp = M.createModelPuller({
     customCfgPath: file, modelsDevUrl: MODELS_DEV_TEST_URL, modelsDevApiUrl: "",
@@ -2002,24 +2003,39 @@ test("GLr: a signalled enhance never rides a shared exchange — a cancelled enh
     fetchImpl: async (url, o) => {
       if (url === MODELS_DEV_TEST_URL) return { ok: false, status: 503, body: { cancel() { } } };
       if (url === GLR_EXCHANGE_URL) {
-        exchanges++;
-        await new Promise((resolve, reject) => {   // 换发挂起到 60ms 后，途中可被 signal 取消
-          const t = setTimeout(resolve, 60);
-          o.signal.addEventListener("abort", () => { clearTimeout(t); reject(Object.assign(new Error("aborted"), { name: "AbortError" })); }, { once: true });
+        const n = ++exchanges;
+        await new Promise((resolve, reject) => {   // 换发挂起到测试放行，途中可被 signal 取消
+          const onAbort = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          if (o.signal) o.signal.addEventListener("abort", onAbort, { once: true });
+          gates.push(() => { if (o.signal) o.signal.removeEventListener("abort", onAbort); resolve(); });
         });
-        return { ok: true, status: 200, text: async () => JSON.stringify({ code: 200, data: { enabled: true, accessToken: "glr-tok-" + exchanges } }) };
+        return { ok: true, status: 200, text: async () => JSON.stringify({ code: 200, data: { enabled: true, accessToken: "glr-tok-" + n } }) };
       }
       messages.push(o.headers.Authorization);
       return sseRes(['data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}\n\n', 'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n', 'data: {"type":"message_stop"}\n\n']);
     },
   });
+  /* 等到条件成立，不等固定时长：原先靠「10ms + 10ms 内取消、换发 60ms 后才返回」的墙上时钟排序，全量并行负载下
+   * 事件循环一卡过 60ms，被取消的那路换发已经返回、增强照常成功（2026-11-29 全量实证，单跑恒过）。 */
+  const capAfter = (label, ms) => {   // 等待上限：到点拒绝。上限属于整个等待，结算后才清定时器——每次轮询都清会让上限永远到不了
+    let t;
+    const cap = new Promise((_, reject) => { t = setTimeout(() => reject(new Error("timed out: " + label)), ms); if (t.unref) t.unref(); });
+    return { cap, clear: () => { if (typeof clearTimeout === "function") clearTimeout(t); } };
+  };
+  const waitUntil = async (pred, label) => {
+    const c = capAfter(label, 5000);
+    try { while (!pred()) await Promise.race([new Promise((r) => setTimeout(r, 10)), c.cap]); }
+    finally { c.clear(); }
+  };
+  const settle = (p, label) => { const c = capAfter(label, 5000); return Promise.race([p, c.cap]).finally(c.clear); };
   const ctl = new AbortController();
   const first = mp.enhanceText(PLAN_ID, "GLM-5.3-Flash", "第一个", { signal: ctl.signal });
-  await new Promise((r) => setTimeout(r, 10));
+  await waitUntil(() => exchanges >= 1, "the signalled enhance never reached its exchange");
   const second = mp.enhanceText(PLAN_ID, "GLM-5.3-Flash", "第二个");
-  await new Promise((r) => setTimeout(r, 10));
-  ctl.abort();
-  const [ra, rb] = await Promise.all([first, second]);
+  await waitUntil(() => exchanges >= 2, "the peer never reached its exchange");   // >=：多发了换发也放行，由下面的 exchanges === 2 如实报出
+  ctl.abort();   // 两个换发都在途时才取消：被取消的那路此刻必然还在换发里
+  for (const g of gates.slice(1)) g();   // 放行首路（被取消的那路）之外的全部闸门：多发的换发也能结算，失败快且落在如实的那条断言上
+  const [ra, rb] = await Promise.all([settle(first, "the cancelled enhance never settled"), settle(second, "the peer never settled")]);
   assert.equal(ra.ok, false, "cancelled caller fails");
   assert.equal(rb.ok, true, "the peer that was never cancelled must still succeed: " + JSON.stringify(rb).slice(0, 160));
   assert.equal(exchanges, 2, "each signalled caller runs its own exchange");

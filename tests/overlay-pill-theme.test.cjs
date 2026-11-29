@@ -646,7 +646,10 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.equal(await b.evaluate(`getComputedStyle(document.querySelector('.zusage-root .zu-main')).justifyContent`), 'space-between', '缺省均分');
     await b.evaluate(`document.querySelector('.zu-settings .zu-just-choice[value="start"]').click()`);
     assert.equal(await b.evaluate(`localStorage.getItem('zusage3.barJust')`), 'start');
-    assert.equal(await b.evaluate(`getComputedStyle(document.querySelector('.zusage-root .zu-main')).justifyContent`), 'flex-start');
+    // Chrome 158（本机系统 Chrome 158.0.8127.37）起 getComputedStyle 把 justify-content: flex-start 序列化成
+    // 'flow-start'（CSS Box 演进后的同义别名，语义相同）：两种写法都接受，不再锁死一种序列化。
+    const justifyStart = await b.evaluate(`getComputedStyle(document.querySelector('.zusage-root .zu-main')).justifyContent`);
+    assert.ok(['flex-start', 'flow-start'].includes(justifyStart), `justify-content: ${justifyStart}`);
     await choose(b, 'pill');
     assert.equal(await b.evaluate(`getComputedStyle(document.querySelector('.zu-just-block')).display`), 'none', '药丸档隐藏设置块');
     await choose(b, 'default');
@@ -3166,15 +3169,33 @@ test('speed slot in the compact toolbar chip through the live data chain (isolat
   }
 
   await t.test('control: with the chip pinned at the wide width the host does compact — so "never compacted" above is the chip yielding', async () => {
+    /* 行里争空间的有三方：宿主按钮、本插件速率 chip、同区的 Git chip。控制组只证「宿主确实会压缩」，所以另两方都钉住——
+     * 速率 chip 钉到宽裕上限 161.2px（空位 140px，行溢出约 21px），Git chip 钉住当前宽度。Git chip 不钉时它与宿主赛跑：
+     * 宿主的压缩由夹具的 ResizeObserver 在钉宽后的下一帧判定（Git chip 一改级，夹具的 MutationObserver 还会在同一任务末尾
+     * 立即重判），而 Git chip 在插件的任一对账点（600ms 对账拍、Git 状态推送等都会重跑选级）发现自己放不下就先降级让出
+     * 宽度，行不再溢出，宿主就不压缩（2026-11-29 诊断副本实测：
+     * Git chip 134.8→78.4px，宿主 2.6s 内始终未压缩）。单跑时帧先到所以稳定通过；全量并行负载下帧被推迟，Git chip 的对账
+     * 更容易先落进「已钉宽、宿主尚未判定」的窗口。
+     * 判定仍等到条件成立：帧在负载下可能晚到，固定的 settle() 不够；超时才判失败。 */
+    const waitHostCompact = async (want, label) => {
+      for (const deadline = Date.now() + 8000; ; ) {
+        if ((await geo()).hostCompact === want) return;
+        if (Date.now() > deadline) { assert.equal((await geo()).hostCompact, want, label); return; }
+        await delay(100);
+      }
+    };
     await setup(140);
-    assert.equal((await geo()).hostCompact, false);
+    const g0 = await geo();
+    assert.equal(g0.hostCompact, false);
+    assert.equal(g0.tier, 'mid', `control starts from the mid tier (room ${g0.room}px)`);
     /* v469 起三档是 max-width：钉宽要同时压过上限，否则 161px 的 width 被 9.7em 的上限截掉、宿主照样放得下 */
-    await b.evaluate(`(() => { const s = document.createElement('style'); s.id = 'pin-wide'; s.textContent = '.zu-tsb{width:12.4em!important;max-width:12.4em!important}'; document.head.appendChild(s); return true; })()`);
+    const pinCss = '.zu-tsb{width:12.4em!important;max-width:12.4em!important}#pane-a .zu-git{width:' + g0.git[2] + 'px!important;min-width:' + g0.git[2] + 'px!important}';
+    await b.evaluate(`(() => { const s = document.createElement('style'); s.id = 'pin-wide'; s.textContent = ${JSON.stringify(pinCss)}; document.head.appendChild(s); return true; })()`);
     await settle();
-    assert.equal((await geo()).hostCompact, true, 'host compacts its own controls when the chip does not yield');
+    await waitHostCompact(true, 'host compacts its own controls when the chip does not yield');
     await b.evaluate(`document.getElementById('pin-wide').remove()`);
     await settle();
-    assert.equal((await geo()).hostCompact, false, 'host expands again once the chip yields');
+    await waitHostCompact(false, 'host expands again once the chip yields');
   });
 
   await t.test('widening the pane raises the tier back within a few seconds and then settles', async () => {

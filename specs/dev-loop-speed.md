@@ -22,7 +22,7 @@
 
 ## 一键检查 `scripts/check_all.py`
 
-- 一条命令跑完 [AGENTS.md](../AGENTS.md) 的全部基础检查：六个 `node --check`、三个 `build_*.py --check`、`sync_plugin.py --check`、Node 测试、Python 测试。
+- 一条命令跑完 [AGENTS.md](../AGENTS.md) 的全部基础检查：根目录产物的 `node --check`、三个 `build_*.py --check`、`sync_plugin.py --check`、油猴脚本（临时目录构建、对构建结果的语法检查、一次只读 `--check`）、Node 测试、Python 测试。油猴产物不入库（[构建规格](mobile-userscript-build.md)），所以脚本不从仓库根读 `.user.js`，而是按当前源码构建到临时工作目录的子目录，快检查结束即删该子目录；跑测试时工作目录保留给日志，没有测试可跑或快检查失败时整个目录一并清掉。
 - 顺序：先语法检查，再构建与副本一致性（都快，失败即停），然后 Node 与 Python 两套测试并行跑。
 - 测试文件通配由脚本自己展开，不依赖 shell（仓库路径含 `[` 时也照常展开）；Python 一律用 `sys.executable`，`--node` 指定别的 Node（Windows 开发机用宿主自带的 Node，见 [tests.md](../.zcode/rules/tests.md) §1）。
 - 子进程环境自带 `ELECTRON_RUN_AS_NODE=1`（语法检查、构建检查与两套测试的子进程一并带上）：`--node` 可以直接指向宿主的 `ZCode.exe`，不必自己导出这个变量（缺了它 Electron 以客户端身份启动，`--check` 落空）。

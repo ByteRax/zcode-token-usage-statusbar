@@ -814,11 +814,17 @@ function resolveFamilyApiKey(family, providerId, readFile2, cfgPath, builtinCfgP
 }
 
 /* ---------- 适配器注册表 ----------
- * 契约：{id, label, kind, envKeys[], defaultOn, unverified?,
+ * 契约：{id, label, kind, envKeys[], defaultOn, unverified?, tier,
  *   detect(j, providerId) → ctx|null   （providerId 驱动的零配置发现；返回 null=不命中）
  *   resolveCred(j, ctx) → {token|cookie|ak|sk|none, fingerprint, source} | null | {decryptFailed}
  *   fetchOne(j, ctx, cred, ctl) → value | {noPlan:true}   （抛 qErr 分类错误）}
  * j = {env, now, fetchImpl, readFile, secrets, customCfgPath, customProviderOf, log, http} */
+/* tier = 证据等级（specs/quota-tier-circuit-breaker.md，依据见 docs/quota-support-audit.md）：
+ *   "verified" = Tier 1，真账号实测；"experimental" = Tier 2，仅夹具/源码证据、未真账号实测。
+ * tier 不是功能开关：Tier 2 适配器照常解析、照常展示，只在 ⚙ 面板带一枚中性徽标；它与既有
+ * unverified 标记并存，tier 是面向调度与展示的唯一等级字段。改等级先补证据再改表。
+ * defaultOn 只影响「凭据存在即自动激活」（仅 env 或 quota-secrets.json 填了 key）：false 的适配器
+ * 须用户在 ⚙ 面板显式打开；primary 解析命中与显式 enabled:true 不受它影响。 */
 const ADAPTERS = [];
 
 /* --- BigModel / Z.ai 内置套餐（主链，v96 同款） --- */
@@ -829,7 +835,7 @@ for (const fam of ["bigmodel", "zai"]) {
     : { credKey: "oauth:zai:access_token", origin: "https://api.z.ai", bearer: true,
         envKeys: [], envUrl: "", subPath: null };
   ADAPTERS.push({
-    id: fam, label: fam === "bigmodel" ? "BigModel" : "Z.ai", kind: "plan", defaultOn: false, envKeys: conf.envKeys,
+    id: fam, label: fam === "bigmodel" ? "BigModel" : "Z.ai", kind: "plan", defaultOn: false, tier: fam === "bigmodel" ? "verified" : "experimental", envKeys: conf.envKeys,
     detect(j, providerId) {
       if (providerId.indexOf("account:") !== 0) return null;
       if (isTeamProviderId(providerId)) return { team: true };
@@ -992,7 +998,7 @@ for (const teamFam of ["bigmodel", "zai"]) {
   const teamBearer = teamFam === "zai";   // BigModel 业务 token 裸 Authorization，Z.ai 走 Bearer
   const teamCredKey = teamFam === "bigmodel" ? "oauth:bigmodel:access_token" : "oauth:zai:access_token";
   ADAPTERS.push({
-    id: teamFam + "-team", label: teamFam === "bigmodel" ? "BigModel 团队套餐" : "Z.ai 团队套餐", kind: "plan", defaultOn: false, envKeys: [],
+    id: teamFam + "-team", label: teamFam === "bigmodel" ? "BigModel 团队套餐" : "Z.ai 团队套餐", kind: "plan", defaultOn: false, tier: "experimental", envKeys: [],
     detect(j, providerId) { return teamFamilyOf(providerId) === teamFam ? { family: teamFam, team: true } : null; },
     resolveCred(j, ctx) {
       const sel = teamSelectionOf(j, teamFam);
@@ -1051,7 +1057,7 @@ function readZcodeDeviceMid(j) {   // 宿主设备号：与 credentials.json 同
   return "";
 }
 ADAPTERS.push({
-  id: "zcode-start", label: "ZCode Start Plan", kind: "plan", defaultOn: false, envKeys: [],
+  id: "zcode-start", label: "ZCode Start Plan", kind: "plan", defaultOn: false, tier: "verified", envKeys: [],
   detect(j, providerId) {
     return zcodeStartDetectOf(providerId) ? { family: "zcode-start" } : null;
   },
@@ -1081,7 +1087,7 @@ ADAPTERS.push({
 
 /* --- MiniMax Token Plan（零配置：api.minimaxi.com/.cn/.io 自定义供应商；可信域可配） --- */
 ADAPTERS.push({
-  id: "minimax", label: "MiniMax", kind: "plan", defaultOn: true, unverified: true,
+  id: "minimax", label: "MiniMax", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["MINIMAX_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -1138,7 +1144,7 @@ ADAPTERS.push({
 
 /* --- Kimi Code（订阅 usages，401/403 回落 moonshot PAYG 余额） --- */
 ADAPTERS.push({
-  id: "kimi", label: "Kimi", kind: "plan", defaultOn: true, unverified: true,
+  id: "kimi", label: "Kimi", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["KIMI_CODING_API_KEY", "MOONSHOT_API_KEY", "KIMI_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -1218,7 +1224,7 @@ ADAPTERS.push({
 
 /* --- CommandCode（控制面四连；credits 三分） --- */
 ADAPTERS.push({
-  id: "commandcode", label: "CommandCode", kind: "plan", defaultOn: true, unverified: true,
+  id: "commandcode", label: "CommandCode", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["COMMANDCODE_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -1288,7 +1294,7 @@ ADAPTERS.push({
 
 /* --- Cline Pass（配置型：独立 Key；三窗口已用%） --- */
 ADAPTERS.push({
-  id: "cline", label: "Cline Pass", kind: "plan", defaultOn: false, unverified: true,
+  id: "cline", label: "Cline Pass", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["CLINE_API_KEY"],
   detect() { return null; },
   resolveCred(j) {
@@ -1313,7 +1319,7 @@ ADAPTERS.push({
 ADAPTERS.push({
   /* 显式启用（非零配置默认）：凭据自动发现读的是第三方应用 Claude Code 的凭据文件，
    * 属跨应用读取，必须用户在 ⚙ 单独打开（披露句随面板/README）。 */
-  id: "anthropic", label: "Anthropic", kind: "plan", defaultOn: false, unverified: true,
+  id: "anthropic", label: "Anthropic", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["ANTHROPIC_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"],
   detect() { return null; },
   resolveCred(j) {
@@ -1495,7 +1501,7 @@ function qianwenReadWindows(node) {
   return out;
 }
 ADAPTERS.push({
-  id: "qianwen", label: "千问 Token Plan", kind: "plan", defaultOn: true, unverified: true,
+  id: "qianwen", label: "千问 Token Plan", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["ZCODE_QIANWEN_ACCESS_TOKEN"],
   /* 官方域精确命中，或 qianwenaiapi.com 域内 + sk-sp- key 前缀（token-plan key 被用于
    * 同族其它网关路径时仍认领）；不按 provider 名判定（模板名与实际套餐常不一致，issue
@@ -1659,7 +1665,7 @@ function installQianwenFlow(client, j, o) {
 
 /* --- DeepSeek（官方域零配置；total/granted/topped_up 三分拆分） --- */
 ADAPTERS.push({
-  id: "deepseek", label: "DeepSeek", kind: "balance", defaultOn: true,
+  id: "deepseek", label: "DeepSeek", kind: "balance", defaultOn: true, tier: "experimental",
   envKeys: ["DEEPSEEK_API_KEY", "DEEPSEEK_BALANCE_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -1713,7 +1719,7 @@ ADAPTERS.push({
 
 /* --- OpenRouter credits --- */
 ADAPTERS.push({
-  id: "openrouter", label: "OpenRouter", kind: "balance", defaultOn: true,
+  id: "openrouter", label: "OpenRouter", kind: "balance", defaultOn: true, tier: "experimental",
   envKeys: ["OPENROUTER_MANAGEMENT_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -1744,7 +1750,7 @@ ADAPTERS.push({
 
 /* --- SiliconFlow（端点存在 410 废弃风险，失败中性引导） --- */
 ADAPTERS.push({
-  id: "siliconflow", label: "SiliconFlow", kind: "balance", defaultOn: true,
+  id: "siliconflow", label: "SiliconFlow", kind: "balance", defaultOn: true, tier: "experimental",
   envKeys: ["SILICONFLOW_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -1794,7 +1800,7 @@ function normalizeMimoCookie(raw) {
   return s;
 }
 ADAPTERS.push({
-  id: "mimo", label: "小米 MiMo", kind: "plan", defaultOn: false, unverified: true,
+  id: "mimo", label: "小米 MiMo", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["MIMO_COOKIE", "XIAOMI_MIMO_COOKIE"],
   detect() { return null; },
   resolveCred(j) {
@@ -1880,7 +1886,7 @@ async function volcCall(http, host, action, region, ak, sk) {
   return res;
 }
 ADAPTERS.push({
-  id: "volcano", label: "火山方舟", kind: "plan", defaultOn: false, unverified: true,
+  id: "volcano", label: "火山方舟", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["VOLCENGINE_ACCESS_KEY_ID", "VOLCENGINE_SECRET_ACCESS_KEY"],
   /* Ark Agent Plan 自定义供应商认领（issue #261）：官方域 + /api/plan 前缀才命中（/api/v3
    * 按量版无套餐查询语义，不认领）。只解析 provider baseUrl，不查凭据、不发请求——无 AK/SK
@@ -1948,7 +1954,7 @@ ADAPTERS.push({
 
 /* --- SCNet（账本估算，无网络；数据由 zusage 快照侧聚合注入） --- */
 ADAPTERS.push({
-  id: "scnet", label: "SCNet", kind: "ledger", defaultOn: false, unverified: true,
+  id: "scnet", label: "SCNet", kind: "ledger", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: [],
   detect() { return null; },
   resolveCred(j) {
@@ -2121,7 +2127,7 @@ function normalizeOpencodeGo(body) {
 }
 
 ADAPTERS.push({
-  id: "opencode", label: "OpenCode Go", kind: "plan", defaultOn: true,
+  id: "opencode", label: "OpenCode Go", kind: "plan", defaultOn: true, tier: "verified",
   envKeys: ["OPENCODE_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -2283,7 +2289,7 @@ function r4MetaUsable(body) {
   return true;
 }
 ADAPTERS.push({
-  id: "r4", label: "R4 Coder", kind: "plan", defaultOn: true,
+  id: "r4", label: "R4 Coder", kind: "plan", defaultOn: true, tier: "verified",
   envKeys: ["R4_API_KEY", "R4_CODER_API_KEY", "R4CODES_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -2401,7 +2407,7 @@ function normalizeOllama(body) {
   return out;
 }
 ADAPTERS.push({
-  id: "ollama", label: "Ollama Cloud", kind: "plan", defaultOn: true, unverified: true,
+  id: "ollama", label: "Ollama Cloud", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["OLLAMA_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -2489,7 +2495,7 @@ function normalizeStepfun(body) {
   return out;
 }
 ADAPTERS.push({
-  id: "stepfun", label: "StepFun", kind: "plan", defaultOn: true,
+  id: "stepfun", label: "StepFun", kind: "plan", defaultOn: true, tier: "verified",
   envKeys: ["STEPFUN_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -2517,7 +2523,7 @@ ADAPTERS.push({
 
 /* --- 自定义中转（sub2api / OpenAI legacy；仅查询配置地址的同源） --- */
 ADAPTERS.push({
-  id: "custom", label: "中转站", kind: "balance", defaultOn: false,
+  id: "custom", label: "中转站", kind: "balance", defaultOn: false, tier: "verified",
   envKeys: [],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -2580,6 +2586,11 @@ const SOURCE_PRESETS = {
 };
 
 /* ---------- 多源调度器 ---------- */
+/* 单源熔断（specs/quota-tier-circuit-breaker.md）：同一源连续 CIRCUIT_THRESHOLD 次 network_error /
+ * parse_error 即熔断，按 CIRCUIT_MS 升档（15 分 → 1 小时 → 6 小时封顶）只暂停该源的自动查询，
+ * 不拖慢、不阻塞其它源；限流、鉴权、无订阅与成功都清零计数。状态只在内存，随主进程生灭，不落盘。 */
+const CIRCUIT_THRESHOLD = 3;
+const CIRCUIT_MS = [15 * 60 * 1000, 60 * 60 * 1000, 6 * 60 * 60 * 1000];
 function createQuotaClient(opts) {
   const o = opts || {};
   const env = o.env || process.env;
@@ -2710,12 +2721,14 @@ function createQuotaClient(opts) {
   let primaryId = "";        // 本 pane 会话模型归属的源（chip 主显）
   let primaryProvider = "";  // 最近一次 noteProvider 的原始 provider 串
   let seq = 0;
+  let isolatedSettled = false;   // activeSet 里发生过未通知的隔离结算：tick 循环后补一次通知
 
   function stateOf(id) {
     let st = states.get(id);
     if (!st) {
       st = { id, status: "idle", reason: "", value: null, fetchedAt: 0, nextAt: 0, backoffIdx: 0,
-        fingerprint: "", epoch: 0, inFlight: null, ctl: null, lastError: "", ctx: null };
+        fingerprint: "", epoch: 0, inFlight: null, ctl: null, lastError: "", ctx: null,
+        consecutiveFails: 0, circuitUntil: 0 };
       states.set(id, st);
     }
     return st;
@@ -2753,17 +2766,29 @@ function createQuotaClient(opts) {
     return { id: "custom:" + p, ctx, provider: p };
   }
 
-  function settleError(st, ep, err) {
+  /* 熔断判定：连续失败达阈值且仍在熔断期内（到期后的半开探测期间为 false）。 */
+  function isCircuitOpen(st, t) {
+    return (st.consecutiveFails || 0) >= CIRCUIT_THRESHOLD && t < (st.circuitUntil || 0);
+  }
+  /* 结算：network_error / parse_error 连续累计，达 CIRCUIT_THRESHOLD 即熔断并按档位置 nextAt；
+   * notify=false 仅供 activeSet 的隔离结算（不触发 onUpdate，见 isolateThrow）。 */
+  function settleError(st, ep, err, notify) {
     if (ep !== st.epoch) return;   // 代际守卫：源凭据/身份已切换，旧响应丢弃
     const code = err && err.code || "network_error";
+    const t = now();
     st.lastError = String(err && err.message || code).slice(0, 120);
     st.status = code;
+    if (code === "network_error" || code === "parse_error") st.consecutiveFails = (st.consecutiveFails || 0) + 1;
+    else { st.consecutiveFails = 0; st.circuitUntil = 0; }   // 限流/鉴权/无订阅/其它结果清零，各自既有规则不变
     if (code === "auth_failed" || code === "no_plan") st.nextAt = Infinity;
-    else if (code === "parse_error") st.nextAt = now() + PARSE_BACKOFF_MS;
-    else if (code === "rate_limited") st.nextAt = now() + (err.retryAfterMs || 60 * 1000);
-    else st.nextAt = now() + BACKOFF_MS[Math.min(st.backoffIdx++, BACKOFF_MS.length - 1)];
+    else if (code === "rate_limited") st.nextAt = t + (err.retryAfterMs || 60 * 1000);
+    else if (st.consecutiveFails >= CIRCUIT_THRESHOLD) {   // 本次结算即达阈值：熔断，不再走原退避阶梯
+      st.circuitUntil = t + CIRCUIT_MS[Math.min(st.consecutiveFails - CIRCUIT_THRESHOLD, CIRCUIT_MS.length - 1)];
+      st.nextAt = st.circuitUntil;
+    } else if (code === "parse_error") st.nextAt = t + PARSE_BACKOFF_MS;
+    else st.nextAt = t + BACKOFF_MS[Math.min(st.backoffIdx++, BACKOFF_MS.length - 1)];
     log("quota settle:", st.id, code, st.lastError);
-    if (onUpdate) onUpdate();
+    if (onUpdate && notify !== false) onUpdate();
   }
   function settleOk(st, ep, value) {
     if (ep !== st.epoch) return;
@@ -2772,11 +2797,33 @@ function createQuotaClient(opts) {
     st.status = "ok";
     st.lastError = "";
     st.backoffIdx = 0;
+    st.consecutiveFails = 0;
+    st.circuitUntil = 0;   // 成功即闭合熔断
     const a = adapterOf(st.id);
     st.nextAt = now() + (a && a.kind === "balance" ? TTL_BALANCE_MS : TTL_MS);
     if (onUpdate) onUpdate();
   }
 
+  /* 强隔离（单源熔断规格）：某源同步抛错（resolveCred 或调度内部）只记一条日志、按一次 network_error
+   * 结算记到该源，循环继续处理其余源。异常原文可能夹带配置片段，不进 view 与日志（固定文案）。
+   * isolateTick：tick 循环 / refreshSource 的逐源包装，本次就是一次尝试，无条件结算并通知；
+   * isolateThrow：activeSet 重评路径（处在 view 推送内，不通知），只在到期的那次尝试计一次，
+   * 防推送节奏累加计数；tick 循环后补一次通知。
+   * 熔断期内的同步抛错不算一次请求尝试（见 isolateThrow 内注释）。 */
+  function isolateTick(adapter, st, force) {
+    try { return tickSource(adapter, st, force); }
+    catch (e) { isolateThrow(st, true, force); return false; }
+  }
+  function isolateThrow(st, notify, force) {
+    if (!notify && now() < st.nextAt) return false;
+    /* 熔断期内不结算、不升档，按熔断门同款拦回到期探测：credentialsChanged 会把熔断中的源 nextAt 置 0，而下一拍
+     * 先到 resolveCred 才到 tickSource 的熔断门（指纹要凭它才算得出），在这里结算会让没发请求的源一路升档到 6 小时。
+     * 抛错时无从判定换没换 key，按指纹未变处理；force（手动刷新）与到期后的那次探测照常结算。 */
+    if (!force && isCircuitOpen(st, now())) { st.nextAt = st.circuitUntil; return false; }
+    settleError(st, st.epoch, qErr("network_error", "internal error"), notify);
+    if (!notify) isolatedSettled = true;
+    return true;
+  }
   function startFetch(adapter, st) {
     st.epoch += 1;
     const ep = st.epoch;
@@ -2795,8 +2842,8 @@ function createQuotaClient(opts) {
     })()
       .catch((e) => {
         const target = e && e.st || st;
-        if (e && e.code === "no_plan") { if (ep === target.epoch) { target.status = "no_plan"; target.nextAt = Infinity; target.lastError = "no plan"; if (onUpdate) onUpdate(); } return; }
-        if (e && e.code === "unsupported") { if (ep === target.epoch) { target.status = "unsupported"; target.reason = e.reason || "gateway"; target.value = null; target.lastError = ""; target.nextAt = now() + PARSE_BACKOFF_MS; if (onUpdate) onUpdate(); } return; }
+        if (e && e.code === "no_plan") { if (ep === target.epoch) { target.status = "no_plan"; target.consecutiveFails = 0; target.circuitUntil = 0; target.nextAt = Infinity; target.lastError = "no plan"; if (onUpdate) onUpdate(); } return; }
+        if (e && e.code === "unsupported") { if (ep === target.epoch) { target.status = "unsupported"; target.reason = e.reason || "gateway"; target.value = null; target.lastError = ""; target.consecutiveFails = 0; target.circuitUntil = 0; target.nextAt = now() + PARSE_BACKOFF_MS; if (onUpdate) onUpdate(); } return; }
         settleError(target, ep, e);
       })
       .finally(() => { clearTimeout(kill); });
@@ -2815,6 +2862,7 @@ function createQuotaClient(opts) {
     if (((j.secrets.sources || {})[adapter.id] || {}).enabled === false) return false;
     const t = now();
     if (st.inFlight) return false;
+    if (force) { st.consecutiveFails = 0; st.circuitUntil = 0; }   // 手动刷新：清零熔断后立即发请求，绕过熔断与一切退避
     if (!force && t < st.nextAt) return false;
     const ctx = st.ctx;
     if (!ctx) {
@@ -2839,10 +2887,13 @@ function createQuotaClient(opts) {
     if (cred.fingerprint !== st.fingerprint) {
       st.fingerprint = cred.fingerprint;
       st.backoffIdx = 0;
+      st.consecutiveFails = 0;   // 换 key 立即解冻熔断
+      st.circuitUntil = 0;
       if (st.status === "auth_failed" || st.status === "no_plan" || (st.status === "unsupported" && st.reason === "gateway")) st.status = "idle";
       st.nextAt = 0;
     }
     if (!force && (st.status === "auth_failed" || st.status === "no_plan")) return false;
+    if (!force && isCircuitOpen(st, t)) { st.nextAt = st.circuitUntil; return false; }   // 熔断期内非强制拍不发请求（挡住 credentialsChanged 等置 nextAt=0 的唤醒）；到期后放行一次探测，升降由结算定
     /* 凭据刚就绪（钥匙串密钥到位、用户补了 key）：离开「未配置」，无论 token 是否临期——
      * 否则临期早退会把上一拍的 decrypt 失败状态原样留在面板上 */
     if (st.status === "not_configured") { st.status = "idle"; st.reason = ""; st.lastError = ""; }
@@ -2861,7 +2912,7 @@ function createQuotaClient(opts) {
     st.epoch += 1;
     if (st.ctl) { try { st.ctl.abort(); } catch (e) { } }
     Object.assign(st, { status, reason: "", value: null, fetchedAt: 0, nextAt: 0,
-      backoffIdx: 0, fingerprint: "", cred: null, ctl: null, inFlight: null, lastError: "" });
+      backoffIdx: 0, fingerprint: "", cred: null, ctl: null, inFlight: null, lastError: "", consecutiveFails: 0, circuitUntil: 0 });
   }
 
   /* 活跃源集合：primary + 全部可解析的零配置适配器 + secrets 显式启用的配置适配器 */
@@ -2919,8 +2970,16 @@ function createQuotaClient(opts) {
          * 禁用（enabled=false）与凭据失效（resolveCred 空）的撤销在各自分支执行。 */
         if (id.indexOf(":") < 0) deactivateSource(st, "not_configured");
       } else if (set.has(id) && st.ctx) {
-        const cred = a.resolveCred(j, st.ctx);
-        if (!cred || cred.decryptFailed) {
+        let cred = null, threw = false;
+        try { cred = a.resolveCred(j, st.ctx); }
+        catch (e) {
+          /* 强隔离：单源 resolveCred 同步抛错只按一次 network_error 记到该源（不外抛、不撤销——凭据
+           * 未必失效），循环继续处理其余源；重评路径不通知、只在到期的那次尝试计一次（见 isolateThrow）。 */
+          threw = true;
+          isolateThrow(st, false);
+        }
+        if (threw) { /* 已结算，保留在集 */ }
+        else if (!cred || cred.decryptFailed) {
           deactivateSource(st, "not_configured");
           if (cred && cred.decryptFailed) {
             st.reason = "decrypt";
@@ -2939,8 +2998,11 @@ function createQuotaClient(opts) {
     void ensureDefaultV2Key();   // v2 密钥缓存预热：已缓存/在途时为廉价空转（memoize）
     const qOn = quotaOn();
     const set = activeSet();   // 撤销/禁用重评始终执行；额度关时只停联网查询
-    if (qOn) for (const { a, st } of set.values()) if (tickSource(a, st, force)) started++;
+    const settledInSet = isolatedSettled;   // 本轮 activeSet 的隔离结算未通知：循环后补一次
+    isolatedSettled = false;
+    if (qOn) for (const { a, st } of set.values()) if (isolateTick(a, st, force)) started++;   // 强隔离：单源同步抛错只记到该源，循环继续
     tickReset(force);
+    if (settledInSet && onUpdate) onUpdate();
     return started;
   }
 
@@ -2966,6 +3028,8 @@ function createQuotaClient(opts) {
       st.lastError = "";
       st.fingerprint = "";
       st.backoffIdx = 0;
+      st.consecutiveFails = 0;
+      st.circuitUntil = 0;
       st.nextAt = 0;
     }
     return r;
@@ -2978,6 +3042,11 @@ function createQuotaClient(opts) {
     const cfg = a ? ((j.secrets.sources || {})[a.id] || {}) : {};
     const v = { status: cfg.enabled === false ? "disabled" : st.status, reason: st.reason, fetchedAt: st.fetchedAt,
       stale: !!(st.fetchedAt && t - st.fetchedAt > ttl), error: st.lastError };
+    /* 等级与熔断（additive，旧渲染端判空不渲染）：tier 取适配器等级，复合源经 adapterOf 解析，缺 tier 按 experimental */
+    v.tier = (a && a.tier) || "experimental";
+    v.consecutiveFails = st.consecutiveFails || 0;
+    v.circuitUntil = st.circuitUntil || 0;
+    v.circuitOpen = isCircuitOpen(st, t);
     if (cfg.enabled === false) return v;
     v.busy = !!st.inFlight;
     if (st.value) {
@@ -3215,9 +3284,9 @@ function createQuotaClient(opts) {
       let started = false;
       if (String(id).indexOf(":") >= 0) {
         const st = states.get(id);
-        if (st) started = tickSource(a, st, true);
+        if (st) started = isolateTick(a, st, true);
       } else {
-        for (const st of states.values()) if (adapterOf(st.id) === a) started = tickSource(a, st, true) || started;
+        for (const st of states.values()) if (adapterOf(st.id) === a) started = isolateTick(a, st, true) || started;
       }
       return started;
     },
@@ -3269,6 +3338,7 @@ function createQuotaClient(opts) {
        * ok 态保持 TTL——指纹在其自然到期重查时校验，避免一次 secrets 写入全源冗余刷新。 */
       for (const st of states.values()) {
         if (st.nextAt === Infinity || st.status === "not_configured" || (st.cred && st.cred.source === "host")) st.nextAt = 0;
+        if (isCircuitOpen(st, now())) st.nextAt = 0;   // 熔断中：凭据/配置可能已换，交 tickSource 指纹分支判定（指纹未变仍被熔断门拦回）
       }
       if (resetGateOpen()) for (const famConf of RESET_FAMILIES) {
         const st = resetStates.get(famConf.fam);
@@ -3285,6 +3355,8 @@ function createQuotaClient(opts) {
         if (st && (st.status === "no_plan" || st.status === "network_error")) {
           st.status = "idle";
           st.nextAt = 0;   // 估算就绪：立即重查（首次启用早于首个快照的自我冻结修复）
+          st.consecutiveFails = 0;   // 新账本到位等同数据源更换：清零熔断
+          st.circuitUntil = 0;
         }
       }
     },
@@ -3300,6 +3372,7 @@ function createQuotaClient(opts) {
         level: prim.level, plan: prim.plan, balance: prim.balance,
         windows: prim.windows, tools: prim.tools, models: prim.models, ledger: prim.ledger,
         label: prim.label, kind: prim.kind, subscription: prim.subscription, quotaSummary: prim.quotaSummary,
+        tier: prim.tier, circuitOpen: prim.circuitOpen, circuitUntil: prim.circuitUntil, consecutiveFails: prim.consecutiveFails,
       });
       if (resetGateOpen()) {   // v135：重置卡独立字段（关开关不暴露旧值，fail-closed）
         const t = now(), resets = {};
@@ -3319,15 +3392,26 @@ function createQuotaClient(opts) {
     },
     sourcesConfig() {   // ⚙ 面板数据源列表（不回显凭据值）
       resetGateOpen();   // 宿主切换开关时先广播设置，及时中止关闭的 reset 链
-      activeSet();
+      const active = activeSet();
       const list = [];
       for (const a of ADAPTERS) {
         if (a.id === "custom") continue;
         const cfg = (j.secrets.sources || {})[a.id] || {};
         const accounts = Array.from(states.values()).filter((st) => adapterOf(st.id) === a && st.ctx);
         const st = accounts.find((entry) => entry.status === "ok") || accounts[0] || states.get(a.id);
+        /* 熔断字段取该适配器下正在熔断的源，不取上面那一个代表状态：复合源（同适配器多账户）里
+         * 另一个账户熔断时，面板这一行同样要出提示与「立即重试」（按钮本来就刷新该厂商各账户）；
+         * 多个账户同时熔断时取到期最晚的那个——提示写的是「全部恢复」的时间，不会先显示一个较早的再跳变 */
+        const circuitSt = accounts.reduce((latest, entry) => (
+          isCircuitOpen(entry, now()) && (!latest || entry.circuitUntil > latest.circuitUntil) ? entry : latest), null) || st;
         list.push({
           id: a.id, label: a.label, kind: a.kind, defaultOn: a.defaultOn, unverified: !!a.unverified,
+          /* 等级/熔断/在集（additive）：⚙ 面板「实验性」徽标、熔断提示与列表排序（在用置顶）用；旧渲染端判空不渲染 */
+          tier: a.tier || "experimental",
+          active: Array.from(active.keys()).some((key) => adapterOf(key) === a),
+          circuitOpen: !!(circuitSt && isCircuitOpen(circuitSt, now())),
+          circuitUntil: (circuitSt && circuitSt.circuitUntil) || 0,
+          consecutiveFails: (circuitSt && circuitSt.consecutiveFails) || 0,
           enabled: cfg.enabled !== false && (a.defaultOn || cfg.enabled === true),
           credentialFields: a.id === "mimo" ? ["cookie"] : a.id === "volcano" ? ["accessKeyId", "secretAccessKey"] : a.id === "scnet" ? ["planCredits", "planStart"] : (a.id === "anthropic" || a.id === "qianwen") ? ["token"] : ["apiKey"],
           keyConfigured: !!(cfg.apiKey || cfg.cookie || cfg.token || cfg.accessKeyId ||
@@ -3407,6 +3491,8 @@ module.exports = {
     return null;
   },
   TTL_MS,
+  CIRCUIT_THRESHOLD,
+  CIRCUIT_MS,
   RESET_TTL_MS,
   RESET_LIST_TTL_MS,
   RESET_POKE_GAP_MS,

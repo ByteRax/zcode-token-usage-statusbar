@@ -50,7 +50,7 @@
 | `token_pricing.py` | 模型单价表（models.dev 内置 326 条 + 12h 运行时同步）与预估费用计算（本库口径：input 已含 cache，output 已含思考）；快照 `cost_usd`/`fx` 生产方 |
 | `overlay.js` / `src/overlay/` / `scripts/build_overlay.py` | 桌面浮层、设置、tooltip、子代理明细、套餐额度 chip、Git 状态 chip、模型选择器峰谷倍率徽标及速率展示；`src/overlay/00-*.js`..`12-*.js`（21 个模块，`04-` 前缀七文件：词包 `04-rotator-builtin-packs.js` + 速度 V3 `04-speed-v3-core/charts/heat/view/wire.js` 五分片 + `04-status-rotator-data.js`，另有 `05-project-open-folder.js` 项目菜单「在 Finder 中打开」，字典序加载）为模块化分片源码，经零依赖 `scripts/build_overlay.py` 拼接产出单文件 `overlay.js`（仓库仍提交完整 `overlay.js` 以免除用户安装期构建步骤）；旧油猴脚本的 overlay 提取锚点（`/*zm-cell-css*/`、`/*zm-band-css*/`、`/*zm-band-css-light*/`、`/*zm-show-rows*/`、`/*zm-ico:*/`）已随 v378 清理删除；当前油猴脚本构建直接内嵌完整 overlay，见 specs/mobile-userscript-build.md |
 | `mobile-relay.cjs` | 主进程热换模块（inject-main 经 `initMobileRelay` 挂载）：常驻 `zusage.py serve` 查询与官方中继 rpc-frame 快照推送（编码/分片/心跳/去重），供 `zcode.z.ai/remote` 页面油猴接收端渲染；速度主数字等口径与桌面状态条同源（specs/mobile-relay.md）。统计刷新由本地 DB 事件、数据心跳和远端周期查询驱动，收到同桥 `zuUp` 配置后才查询与推送。已登记共享分发清单（`sync_plugin.py` 的 `FILES`）。 |
-| `src/mobile/` / `scripts/build_mobile_userscript.py` | 移动端远程控制页面所用油猴脚本的传输/校验/偏好握手/诊断分片；构建时内嵌桌面完整 overlay，输出根目录 `zusage-mobile.user.js` 正式版与 `zusage-mobile.debug.user.js` 调试版。两份产物作为发布快照提交（仅正式发版或显式脚本更新时更新），安装与更新入口为上游 main 的根目录 Raw HTTPS 地址，不进插件 ZIP 或稳定运行目录。调试面板只在调试版创建；桌面状态条、设置和 tooltip 均直接复用，不提取或复制 CSS/图标子集（specs/mobile-userscript-build.md） |
+| `src/mobile/` / `scripts/build_mobile_userscript.py` | 移动端远程控制页面所用油猴脚本的传输/校验/偏好握手/诊断分片；构建时内嵌桌面完整 overlay，输出 `zusage-mobile.user.js` 正式版与 `zusage-mobile.debug.user.js` 调试版到 `dist/`（或 `--out-dir` 指定目录）。两份产物**不入库**：随正式 Release 作为资产分发（`release_tool.py publish` 自动构建并上传），`@downloadURL`/`@updateURL` 指向 `releases/latest/download/` 的同名资产；不进插件 ZIP 或稳定运行目录。调试面板只在调试版创建；桌面状态条、设置和 tooltip 均直接复用，不提取或复制 CSS/图标子集（specs/mobile-userscript-build.md） |
 | `turn-stats.js` | 渲染进程统计行 tracker：历史轮记录、运行中子代理身份透传 |
 | `renderer_bridge.py` | 渲染桥：按客户端版本指纹（HOST_TARGETS 登记 + derive 推导）向 SessionPane 节点写 scope 身份属性 |
 | `inject-main.cjs` | 主进程加载、窗口/工作区 IPC、查询泵、文件监听、快照推送、受限写操作与八个子模块热换循环（唯一冷文件） |
@@ -84,9 +84,9 @@
 ## 3. 源文件、副本与正在运行的文件
 
 - `sync_plugin.py` 的 `FILES` 是共享分发清单（根目录是源，以脚本内定义为准）：
-  `usage_mcp.py`、`zusage.py`、`patch_install.py`、`install_monitor.py`、`inject-main.cjs`、`plugin-updater.cjs`、`plugin-release.cjs`、`plugin-storage.cjs`、`quota-client.cjs`、`model-puller.cjs`、`engine-patch.cjs`、`release_unpack.py`、`runtime_lock.py`、`usage_stats.py`、`turn-stats.js`、`overlay.js`、`token_rate.py`、`renderer_bridge.py`、`token_pricing.py`、`mobile-relay.cjs`、`pending_zip_patch.py`。
+  `usage_mcp.py`、`zusage.py`、`patch_install.py`、`install_monitor.py`、`inject-main.cjs`、`plugin-updater.cjs`、`plugin-release.cjs`、`plugin-storage.cjs`、`quota-client.cjs`、`model-puller.cjs`、`engine-patch.cjs`、`mobile-relay.cjs`、`sysmon-client.cjs`、`release_unpack.py`、`runtime_lock.py`、`usage_stats.py`、`turn-stats.js`、`overlay.js`、`token_rate.py`、`renderer_bridge.py`、`token_pricing.py`、`pending_zip_patch.py`。
 - **桌面 `overlay.js`、`quota-client.cjs` 与 `model-puller.cjs` 模块化源码约定**：`src/overlay/00-*.js`..`12-*.js`（21 个模块，`04-` 前缀七文件——词包纯数据、速度 V3 五分片（`04-speed-v3-{charts,core,heat,view,wire}.js`，v384 生成速度 Tooltip V3，规格 specs/speed-tooltip-v3.md）按字典序插在词包与 `04-status-rotator-data.js` 之间加载；`05-project-open-folder.js`（v486 项目菜单「在 Finder 中打开」）按字典序排在 `05-status-rotator-runtime.js` 之前；`VERSION` 与多行代际台账位于 `src/overlay/06-instance-dom-and-styles.js`）、`src/quota/00-*.cjs`..`05-*.cjs`（6 个模块）与 `src/puller/00-*.cjs`..`03-*.cjs`（4 个模块）分别是 `overlay.js`、`quota-client.cjs` 和 `model-puller.cjs` 的模块化分片源，由零依赖脚本 `scripts/build_overlay.py`、`scripts/build_quota.py` 与 `scripts/build_puller.py` 拼接生成根产物（`build_overlay.py` 同时校验 `_CLOSURE_ANCHORS` 跨分片闭包符号表）；仓库内仍同时提交拼接后的完整单文件产物及其 `plugins/zcode-token-usage-statusbar/` 副本，保证用户直接从 GitHub 市场安装、Release 包安装或 `git clone` 独立安装时**无需执行任何构建步骤**。修改桌面浮层、额度客户端或模型拉取代码时，必须优先修改 `src/overlay/`、`src/quota/` 或 `src/puller/` 下的对应分片，再运行 `python3 sync_plugin.py`（会先构建桌面、额度与模型拉取产物，再同步既有插件副本；直接改生成文件会被对应分片覆盖）。
-- **油猴脚本独立出包**：普通功能提交（包括修改桌面 overlay）不构建、不暂存、不提交根目录两份 `.user.js`，不升 `@version`。`sync_plugin.py` 与其 `--check` 不处理油猴脚本发布快照。只有明确需要打包油猴脚本或正式发版时，才运行 `python3 scripts/build_mobile_userscript.py`，随后加 `--check` 严格校验。临时预览不提交；对外更新时将递增的 `src/mobile/00-meta.js` 版本与两份脚本一并提交，常规发版放在同一 `release: vX.Y.Z` 提交。两份发布快照由上游 `main` Raw 分发，不进插件分发清单，见 [油猴脚本构建规格](specs/mobile-userscript-build.md)。
+- **油猴脚本产物不入库**：两份 `.user.js` 在 `.gitignore`，任何提交都不含它们，普通功能提交（包括修改桌面 overlay）不构建、不升 `@version`。`sync_plugin.py` 与其 `--check` 不处理油猴脚本。构建器默认输出到 `dist/`（`--out-dir` 可改），`--check [--out-dir]` 只读核对指定目录的产物。正式发版时递增 `src/mobile/00-meta.js` 的 `@version` 并随 `release: vX.Y.Z` 提交，产物由 `release_tool.py publish` 自动构建并随插件 ZIP、`release-manifest.json` 一起上传为 Release 资产（用户经 `releases/latest/download/` 安装与更新）。油猴脚本不进插件分发清单，见 [油猴脚本构建规格](specs/mobile-userscript-build.md)。
 - **6 处分发清单统一校验**：`sync_plugin.py` 维护 `FILES`、`PLUGIN_ONLY_FILES`、`STANDALONE_RUNTIME_FILES`、`PLUGIN_RUNTIME_FILES`、`COLD_FILES`、`RESTART_HASH_FILES`、`RELEASE_PLUGIN_FILES`、`RELEASE_ZIP_FILES` 派生集合，并在 `sync_plugin.py`、`--check`、`--verify-manifests`（以及 `test_plugin_package.py`）中通过 `check_manifests()` 自动核对 `release_tool.py`、`release_unpack.py`、`install.py`、`overlay_install.py`、`restart_notice.py` 与两份 `plugin.json` 的 `packageLayout.files`。共享文件先改根源码，再同步插件副本；清单外的插件入口、hooks、命令、技能和 manifest **不是生成文件**，应直接维护。新增分发文件须同步的全部登记处见 [.zcode/rules/install-release.md](.zcode/rules/install-release.md)。
 - 共享文件（或 `src/overlay/*.js`、`src/quota/*.cjs`、`src/puller/*.cjs`）修改后在仓库根运行：
 
@@ -114,7 +114,7 @@ python3 sync_plugin.py --check
    - `zusage.py`：同一轮询发现变化后自动重启已有常驻 Python（若单独修改被导入的 `usage_stats.py` 或 `token_pricing.py`，因主桥仅监听 `zusage.py` mtime，须连带更新运行目录 `zusage.py` mtime 或确认常驻进程已重启）；未启动常驻进程时，下一次启动读取新代码。
    - 八个 .cjs 子模块 `quota-client.cjs`、`model-puller.cjs`、`plugin-updater.cjs`、`plugin-release.cjs`、`plugin-storage.cjs`、`engine-patch.cjs`、`sysmon-client.cjs`、`mobile-relay.cjs`：部署后由 loader `hotReloadMainModules` 在同一 mtime 轮询内热换（语法预检→dispose→清 require.cache→按依赖方向重建→`_hotLoadedAt`→ack 自动销账 marker），零重启生效；旧版 loader（未含热换循环）上仍需完全重启。`inject-main.cjs` 自身与首次注入、加载路径、asar 桥补丁变化：不能热重载，只记录并报告待完全重启，不自行退出或重启 ZCode。关闭热重载（`hot_reload:false`）时上述文件一律回退为重启生效。
    - 其它 Python 工具按下一次相关调用／新进程生效；MCP 已导入的模块需重启对应 MCP 进程，不能把文件同步或下一次工具调用当作重新载入。
-5. **验证确实生效。** 部署热文件前记录基线，部署后至少留出一个轮询周期，再检查运行证据：同一 renderer 未导航、未刷新时 `window.__zusageGen` 递增；Python 则核对常驻子进程更替及启动日志；主进程子模块热换的证据是 sync 链写入的 `.plugin-restart-required` 在一个热 tick 内被 `_hotLoadedAt` 路径自动销账（或该模块行为恢复），`__zusageGen` 只证明渲染端。**轮询本身可能被宿主窗口后台节流无限期延迟**（客户端被遮挡时部署可数十分钟不重注入，2026-11-07 实证）：部署后可 `touch` 运行目录热文件强制重触发，并以 `diag-0.json` 的 `FATAL.*` 计数字段归零/消失作为重注入证据（判定法与边界见 [.zcode/rules/install-release.md](.zcode/rules/install-release.md) §2）；未拿到归零证据前交付措辞保持「已部署、待重注入验证」。随后按 §6 验证本次目标行为，桌面 UI 优先用真机 CDP，并检查新增错误。文件 hash 一致、单条触发日志或可能滞后的 `diag-*.json` 均不能单独证明成功；客户端未运行、通道不可用或受保护而未部署时，如实标记「未触发／未验证」，不得声称热更完成。
+5. **验证确实生效。** 部署热文件前记录基线，部署后至少留出一个轮询周期，再检查运行证据：同一 renderer 未导航、未刷新时 `window.__zusageGen` 递增；Python 则核对常驻子进程更替及启动日志；主进程子模块热换的证据是 sync 链写入的 `.plugin-restart-required` 在一个热 tick 内被 `_hotLoadedAt` 路径自动销账（或该模块行为恢复），`__zusageGen` 只证明渲染端。**轮询本身可能被宿主窗口后台节流无限期延迟**（客户端被遮挡时部署可数十分钟不重注入，2026-11-07 实证）：部署后可 `touch` 运行目录热文件强制重触发，并以 `diag-0.json` 的 `FATAL.*` 计数字段归零/消失作为重注入证据（**前提是运行目录 `config.json` 的 `diag` 为 `true`**：缺省配置下 `diag-<n>.json` 只在启动首帧写一次，见 [specs/perf-lag-reduction.md](specs/perf-lag-reduction.md) 规则 26；拿不到 diag 时只用 `__zusageGen` 递增作证据。判定法与边界见 [.zcode/rules/install-release.md](.zcode/rules/install-release.md) §2）；未拿到归零证据前交付措辞保持「已部署、待重注入验证」。随后按 §6 验证本次目标行为，桌面 UI 优先用真机 CDP，并检查新增错误。文件 hash 一致、单条触发日志或可能滞后的 `diag-*.json` 均不能单独证明成功；客户端未运行、通道不可用或受保护而未部署时，如实标记「未触发／未验证」，不得声称热更完成。
 
 ## 4. 开发与兼容性约定
 
@@ -127,7 +127,7 @@ python3 sync_plugin.py --check
 - Windows 进程查询沿用 `subprocess` argv 与相应解码，不让 Git Bash 转换 `/FI` 等开关；asar 被占用的收尾必须由宿主以外的监控进程执行，不能依赖 ZCode 自己的定时任务。
 - 配置只合并需要的键，不整体覆盖 `config.json`；保留未知键、用户显式关闭与个人路径。插件配置事务在锁内重读、合并，再同目录原子替换；损坏或非对象配置不能被默默重建。
 - `config.example.json` 是模板，不可原样执行占位的 Python/SSH 路径。缺字段默认值、非布尔异常值与显式 `false` 不能混为一谈，各开关应读相应实现。
-- 自动安装恒开（v172 移除 `plugin_auto_install_overlay` 与 `ZUSAGE_PLUGIN_AUTO_INSTALL`，遗留值只保留不消费）：SessionStart 未注入即自动装，仅 `.plugin-overlay-optout` 能豁免；失败只给故障 `_nudge`。`plugin_auto_update` 是独立开关；损坏或非布尔更新配置不能启动自动更新。
+- 自动安装恒开（v172 移除 `plugin_auto_install_overlay` 与 `ZUSAGE_PLUGIN_AUTO_INSTALL`，遗留值只保留不消费）：SessionStart 未注入即自动装，仅 `.plugin-overlay-optout` 能豁免；失败只给故障 `_nudge`。豁免或目标不可写且原生链路就绪时，hook 额外发**一次** Zero-Patch 运行模式的中性说明（`.plugin-overlay-nudge` 按插件版本记账，[specs/zero-patch-mode.md](specs/zero-patch-mode.md)）。`plugin_auto_update` 是独立开关；损坏或非布尔更新配置不能启动自动更新。
 - 会话内重启/安装提醒文字已取消（v172）：待重启由 ⚙ 齿轮红点承载（`plugin-updater.cjs` 推送 `restartRequired`/`markerAt` 代际，overlay 消费；v208 起红点仅待重启驱动——发现新版未安装、更新成功且已热重载均不亮，分量级已读比较保留以兼容旧 seen 串）；带待重启红点点 ⚙ 直接落「插件更新」分区（激活即 ack），设置页该分区有待重启提示条（标记带 version 即更新安装时为「已更新成功，点击重启 ZCode 即可生效」，无 version 键的标记（v360 起桥补装 pending 也写标记）为中性「有待生效的改动，点击重启 ZCode」；旧主进程降级回文字指引）；`restart_notice` 显式 `false` 关红点；`reminder()` 只服务 `/install-overlay` 命令行反馈与故障 `_nudge`。⚙ 更新页有「重启 ZCode」按钮（主进程 `relaunch` 白名单动作，浮层二次确认）。渠道落后察觉（issue #497，规格 specs/channel-lag-detection.md）：market 渠道与 GitCode Release 渠道结论为「已是最新」时交叉核对不依赖用户克隆的 Release 列表，清单落后于最新发布则写入 `lastError` 提示（只提示不换源；交叉核对失败静默；GitHub Release 渠道的清单兜底路径不核对）。
 - CLI 普通报表、JSON 快照、hook JSON、MCP stdio 各有输出契约：机器协议的 stdout 不夹日志、安装提示或调试文本；诊断走已有 stderr/诊断文件路径。
 - 常驻查询是一请求一行 JSON 的协议；MCP 是 JSON-RPC，不可混用两者消息形状。增字段需兼容生产者、消费者与测试夹具。三条 stdio 链的入站帧都在脚本入口按 UTF-8 解码（`usage_mcp.py`、`zusage.py serve` 出入站一并 `reconfigure(encoding="utf-8")`；`runtime_lock.py` 命令行只钉入站且用严格解码——一次性 CLI 让畸形字节直接失败，输出按构造恒 ASCII）：宿主按 UTF-8 写帧，而宿主只给工具 shell 与 hooks 的执行环境注入 `PYTHONUTF8`，MCP 子进程与主桥、更新器拉起的 Python 都拿不到这层注入，中文 Windows 的管道默认按区域代码页解码——中文 `scope` 与含非 ASCII 的远端身份曾被读成乱码（真子进程用例见 `tests/test_usage_mcp_stdio.py`、`tests/test_serve_stdio.py`、`tests/test_runtime_lock_windows.py`）。
@@ -188,7 +188,7 @@ python3 sync_plugin.py --check
 ### 安装、数据保护与网络
 
 - 卸载只移除本项目注入，不用旧 asar 备份回滚客户端版本；未注入时移除可成功，但读不到目标不能假装已卸载。
-- 插件卸载浮层保留 `.plugin-overlay-optout` 阻止自动重注入和安装提醒，但不关闭运行文件同步/插件更新；仅卸载宿主插件也不保证旧主进程引用/浮层消失。
+- 插件卸载浮层保留 `.plugin-overlay-optout` 阻止自动重注入和安装提醒，但不关闭运行文件同步/插件更新；仅卸载宿主插件也不保证旧主进程引用/浮层消失。豁免（或 `app.asar` 所在目录不可写）且运行目录没有注入链文件时是 **Zero-Patch 纯原生模式**：上下文洞察扩展、`token_usage` MCP、`/usage`、`/context`、`/zusage-doctor` 独立可用，optout 下唯一的会话输出是每插件版本一次的中性说明（specs/zero-patch-mode.md）。
 - 自动安装/修复可能受权限、事件触发、宿主结构影响；成功后仍需重启。不替用户自行重启，不用强制提权掩盖失败；sudo 提示必须保留目标用户 HOME/PATH 和用户产物归属。
 - 配置、数据库、诊断、本地热修不是发布素材；可信同步保护用户改动，解包保留路径穿越、链接、重复项和文件集限制。
 - 本地统计只读数据库，不上传用量；预估费用链每 12 小时匿名下载 models.dev 牌价与 er-api/exchangerate.fun 汇率（后者仅作默认源失败兜底，显式配置 `pricing.fx.url` 时不启用；`pricing.fetch: false` 可关，`pricing-cache.json` 落运行目录）；远端查询使用配置/宿主连接通道，插件更新另行联网下载代码，不能笼统宣称整个插件“不联网”。
@@ -203,7 +203,7 @@ python3 sync_plugin.py --check
 
 **桌面视觉与交互验收（含 Goal 模式）优先使用真机 CDP。** 目标是 ZCode 桌面状态条、浮层或宿主集成时，先连接正在运行的 ZCode Electron 调试端口，确认是目标窗口，再实际操作、检查结果和新增错误，按需截图。目标不涉及桌面视觉或交互时，仍按改动范围选择测试。此条是桌面宿主验收对通用「内置浏览器优先」规则的例外：只有真机 CDP 不可用或无法覆盖该场景时，才用内置浏览器或 Electron 夹具补验，并报告原因和仍未验证的真机行为。独立网页仍优先使用内置浏览器。操作细则见 [测试与实机验证方法](.zcode/rules/tests.md#4-实机验证)。
 
-在仓库根运行；除 `scripts/build_overlay.py`、`scripts/build_quota.py`、`scripts/build_puller.py` 与 `scripts/build_mobile_userscript.py`（零依赖拼接 `src/overlay/*.js` → `overlay.js`、`src/quota/*.cjs` → `quota-client.cjs`、`src/puller/*.cjs` → `model-puller.cjs`、`src/mobile/*.js` + 完整桌面 overlay → 根目录 `zusage-mobile.user.js` 与 `zusage-mobile.debug.user.js`）外没有第三方构建、lint 或格式化脚本。基础命令：
+在仓库根运行；除 `scripts/build_overlay.py`、`scripts/build_quota.py`、`scripts/build_puller.py` 与 `scripts/build_mobile_userscript.py`（零依赖拼接 `src/overlay/*.js` → `overlay.js`、`src/quota/*.cjs` → `quota-client.cjs`、`src/puller/*.cjs` → `model-puller.cjs`、`src/mobile/*.js` + 完整桌面 overlay → `dist/` 下的 `zusage-mobile.user.js` 与 `zusage-mobile.debug.user.js`，产物不入库）外没有第三方构建、lint 或格式化脚本。基础命令：
 
 ```bash
 node --test tests/*.test.cjs
@@ -212,8 +212,6 @@ node --check overlay.js
 node --check inject-main.cjs
 node --check quota-client.cjs
 node --check model-puller.cjs
-node --check zusage-mobile.user.js
-node --check zusage-mobile.debug.user.js
 python3 scripts/build_overlay.py --check
 python3 scripts/build_quota.py --check
 python3 scripts/build_puller.py --check
@@ -221,7 +219,7 @@ python3 sync_plugin.py --check
 python3 -B scripts/check_all.py   # 上面全部的一键跑法：两套测试并行，汇总失败用例名
 ```
 
-- 仅在显式更新油猴脚本产物或正式发版时，另用 `python3 scripts/build_mobile_userscript.py --check` 确认两份根产物与当前源码逐字节一致；普通回归在内存或临时目录验证当前源码。
+- 油猴脚本产物不在仓库根：`scripts/check_all.py` 每次在临时目录按当前源码构建并做语法与 `--check` 校验；发版前或显式预览时用 `python3 scripts/build_mobile_userscript.py` 构建到 `dist/`，再加 `--check` 核对该目录产物与当前源码逐字节一致。
 - Node 回归以 VM/stub 为主（`overlay.js` 与 `inject-main.cjs` 源码切片优先复用 `tests/helpers/overlay-extract.cjs` 的 `getNamedSlice`/`sliceOverlay` 与 `getInjectSlice`/`sliceInject`）；Python 回归使用临时数据库、目录和公共夹具 `tests/helpers/py_test_support.py`（提供 `load_module`、`make_asar`、`cached_plugin_runtime_bytes`、`cached_head_bytes`；禁止在测试文件间写 `from test_xxx import ...` 裸同级导入，确保单文件 `python3 -B -m unittest tests/test_xxx.py` 可独立运行）。`-B` 避免主解释器写 bytecode，不保证子进程不写；需要时同时设 `PYTHONDONTWRITEBYTECODE=1`。
 - `ZCODE_USAGE_DB` 只隔离插件逐问脚本，不能当根 `zusage.py` 的通用数据库隔离开关；新测试沿用夹具替换数据库入口，默认不执行真实查询。
 - 首两条是自动化回归，`--check` 是语法/分片拼接一致性/副本同步与 6 处分发清单漂移检查，不等于行为验证；无需因仅修改文档而跑安装/发布。
@@ -264,7 +262,7 @@ python3 -B scripts/check_all.py   # 上面全部的一键跑法：两套测试�
 - 本地同步 ≠ 打包 ≠ 校验 ≠ 发布预演 ≠ 提交/tag/Release/渠道推送；源码改版、正式渠道发布、用户安装副本升级是不同步骤。
 - 两份 `.zcode-plugin/plugin.json`、`.claude-plugin/plugin.json` 与根 `marketplace.json` 的插件身份/版本须一致；正式渠道清单是生成的 `marketplace-release.json`，不要覆盖源码市场入口。
 - `release_tool.py build` 的输出目录须尚不存在，包只含枚举分发文件；`verify` 校验身份、文件集、SHA256 与安全解包，参数示例见维护文档。
-- `publish --dry-run` 不是离线检查：仍有 GitHub 只读 preflight，要求已提交源码、本地/远端 tag 与目标提交一致、Release 不存在及非空 UTF-8 更新说明。预演不授予正式发布权限。
+- `publish --dry-run` 不是离线检查：仍有 GitHub 只读 preflight，要求已提交源码、本地/远端 tag 与目标提交一致、Release 不存在及非空 UTF-8 更新说明；油猴脚本的构建输入（`scripts/build_mobile_userscript.py`、`scripts/build_overlay.py`、`src/mobile/`、`src/overlay/`）也须已提交，预演同样把两份产物构建到 `--manifest` 所在目录。预演不授予正式发布权限。
 - 更新渠道由 `readChannel` 按注册来源**和市场缓存清单**共同判定：清单为 zip 源的 GitHub/GitCode 来源是 Release 渠道（ZIP、manifest、版本一致，安装后由 `verifyCommittedRelease` 复核宿主安装记录）；清单为源码路径的仓库来源判为 `market` 渠道，与本地目录来源同链，由宿主插件管理器按清单直接更新。原「市场清单必须与 Release 一致」的安装前校验门（`validateCatalog`）已按维护者决定移除，不要重新加回。不静默切换用户市场来源，不启用被禁用插件；渠道判定陷阱见 [.zcode/rules/install-release.md](.zcode/rules/install-release.md)。
 - `--publish`/`--confirm` 是工具安全门，不是用户授权的替代。提交、推送、tag、创建 Release、渠道写入均按**当前明确授权**执行，本指南不授予持续发布权限；用户调用[发布技能](.zcode/skills/zcode-github-release/SKILL.md)时，授权范围以该技能写明的默认全链为准。
 - 渠道分支（`plugin-releases`、`plugin-releases-gitcode`）只进不退：tip 只能从远端当前 tip 快进，禁止孤儿提交、强推、换根（用户授权也不豁免）；任何会话推送之后都做消费者验收——两端 tip 一致、旧 tip 是新 tip 的祖先、停在旧 tip 的克隆 `pull --ff-only` 后清单版本正确。宿主的市场克隆按快进跟进，断链即全体渠道用户静默卡在旧版（issue #497）。改渠道的交付方式，或在规格/规则里写下「宿主如何消费渠道」之前先取证；细则见[发布技能](.zcode/skills/zcode-github-release/SKILL.md#渠道分支不变量硬约束)。

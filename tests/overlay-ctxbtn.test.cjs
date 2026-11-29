@@ -521,11 +521,21 @@ test('v361: window becoming visible pokes once; hidden and gate-off and dispose 
   assert.equal(pokes().length, 1, 'badge gate off: no poke');
   h.window.__zusagePluginUpdate({ resetBadgeEnabled: true });
   h.tick();
+  /* F-01（规则 21）：document 上另有补拍登记表的模块级监听（模块加载时首个登记，代际级、不随实例走）。
+   * 实例自身的 v361 监听必须随实例 dispose 同步摘除，登记表监听留到代际 dispose。 */
+  const vcAll = () => (h.document.listeners.get('visibilitychange') || []);
+  const registryListener = vcAll()[0];
+  assert.equal(vcAll().length, 2, 'harness sanity: 登记表监听 + 实例 v361 监听');
   h.window.ctxBtnTest.instances()[0].dispose();
   fireVc();
   assert.equal(pokes().length, 1, 'disposed instance no longer pokes');
-  assert.equal((h.document.listeners.get('visibilitychange') || []).length, 0,
-    'dispose removes the visibilitychange listener itself (listenGlobal cleanup)');
+  assert.equal(vcAll().length, 1, 'instance dispose removes its own visibilitychange listener (listenGlobal cleanup)');
+  assert.equal(vcAll()[0], registryListener, 'only the generation-level registry listener remains');
+  /* 代际 dispose：登记表监听随 disposeOverlay → zuVisibilityCleanup 清理（D1b 接线）；未接线时旧代在
+   * 换代后的首个事件自摘——派一个事件后必须归零，对两种接线状态都成立；接线合流后可去掉对该事件的依赖。 */
+  h.window.__zusageDispose();
+  fireVc();
+  assert.equal(vcAll().length, 0, 'generation dispose leaves no visibilitychange listener');
 });
 
 test('v361: stale generation (hot reload, not disposed) never pokes', () => {

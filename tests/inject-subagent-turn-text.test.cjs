@@ -124,7 +124,10 @@ test('v458 主桥：cn/forceKmb/noCost 开关在轮号分支同样透传', () =>
 test('v458 主桥：子会话查空（轮没结束 / 库未追上）仍按 empty 原因回推，回推只带 sid 不带轮号明文', async () => {
   const h = harness({ code: 0 });
   call(h, 'sess_subagent_x', 'msg_t2');
-  await new Promise(r => setTimeout(r, 20));
+  /* 等回推到达而不是等固定 20ms：夹具把子进程 close 放在 setImmediate 上，全量并行负载下进程被调度出去超过
+   * 20ms 时，恢复后事件循环先跑到期的定时器、后跑 setImmediate，断言就会先于回推执行（2026-11-29 全量实证
+   * 0 !== 1，单跑通过）。上限 2 秒，仍未到达则由下面的断言照常报失败。 */
+  for (const deadline = Date.now() + 2000; !h.delivered.length && Date.now() < deadline;) await new Promise(r => setTimeout(r, 5));
   assert.equal(h.delivered.length, 1);
   assert.ok(h.delivered[0].indexOf('__zusageDeliverTurnText') > 0);
   assert.ok(h.delivered[0].indexOf('"empty"') > 0);

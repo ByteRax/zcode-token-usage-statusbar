@@ -21,6 +21,7 @@ function loadPump(config = {}, desktopHome = path.join(FX, "home")) {
   let now = 100000, id = 0, cfgStamp = 1, settingStamp = 1, dbStamp = 1;
   const timers = new Map(), intervals = [], procs = [], lines = [], windows = [], ipc = new EventEmitter();
   let cfg = { activity_min_ms: 300, remote: { poll_ms: 1000 }, ...config };
+  let dbWatch = null;   // 规则 28：db 目录 fs.watch 的回调（装载时 watchDb 第一个建档）
   class Clock extends Date { static now() { return now; } }
   const mockFs = {
     readFileSync: file => String(file).endsWith("config.json") ? JSON.stringify(cfg) : "{}",
@@ -36,7 +37,7 @@ function loadPump(config = {}, desktopHome = path.join(FX, "home")) {
       }
       throw Object.assign(new Error("ENOENT: " + file), { code: "ENOENT" });
     },
-    existsSync: () => false, watch: () => ({ on() {} }), writeFileSync() {},
+    existsSync: () => false, watch: (dir, cb) => { if (!dbWatch && typeof cb === "function") dbWatch = cb; return { on() {} }; }, writeFileSync() {},
   };
   const sandbox = {
     __dirname: path.join(FX, "runtime"), console: { error() {} }, Date: Clock,
@@ -81,6 +82,9 @@ function loadPump(config = {}, desktopHome = path.join(FX, "home")) {
     setCfg(value) { cfg = { ...cfg, ...value }; cfgStamp++; },
     settingChanged() { settingStamp++; },
     bumpDb() { dbStamp++; },   // 模拟宿主写 WAL：db 戳变化才会越过 maybeSpawn 的去重短路
+    /* 规则 28：真实链路是 fs.watch 事件 → 按上帧耗时节流（300/800/1500ms）→ maybeSpawn。
+     * 这里直接投递 watcher 回调，节流定时器由 advance 驱动。 */
+    dbEvent(file = "db.sqlite") { if (dbWatch) dbWatch("change", file); },
     async advance(ms) {
       const end = now + ms;
       for (;;) {
@@ -488,12 +492,13 @@ test("slow frame cools down for its own duration after settling (duty cycle capp
   await f.advance(700);                                      // 总冷却 6.2s ≥ 6s + 50ms
   assert.equal(f.lines.length, 2, "冷却满后由 scheduleRetry 自驱放行");
 });
-/* 占空比驱动：宿主持续写库（bumpDb + maybeSpawn 代表 fs.watch 事件，夹具 watch 是空桩），
+/* 占空比驱动：宿主持续写库——每步 bumpDb 后投递真实的 db watcher 事件（规则 28 起事件先过
+ * 按上帧耗时节流的 300/800/1500ms 定时器，再进 maybeSpawn；突发内后到事件不顺延），
  * 每帧放行后 FRAME 毫秒结算（模拟 serve 返回）；返回放行帧数、结算帧数与帧间空闲时长。 */
 async function drivePump(f, FRAME, WINDOW, STEP) {
   let sent = f.lines.length, settleAt = FRAME, frames = 0, idleMs = 0;
   for (let t = 0; t < WINDOW; t += STEP) {
-    f.bumpDb(); f.api.maybeSpawn();
+    f.bumpDb(); f.dbEvent();
     if (t >= settleAt && sent > frames) { f.respond({ recent: [] }); frames = sent; settleAt = Infinity; }
     await f.advance(STEP);
     if (f.lines.length > sent) { sent = f.lines.length; settleAt = t + STEP + FRAME; }

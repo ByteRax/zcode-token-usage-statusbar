@@ -60,6 +60,65 @@
   function perfMs() {
     return (typeof performance !== "undefined" && performance && typeof performance.now === "function") ? performance.now() : Date.now();
   }
+  /* ---------- F-01 渲染端可见性门控（specs/perf-lag-reduction.md 规则 21、22；issue #518） ----------
+   * 隐藏窗口里仍在跑的渲染定时器与 rAF 是后台波峰的一部分，Chromium 的后台节流并不覆盖全部路径
+   * （主进程完全不受约束）——这里显式门控，行为不依赖宿主的节流策略。三个工具是跨分片契约，
+   * 名字不得改；登记表、监听与补拍定时器全归模块级，随代际清理。
+   * createVisibleInterval(fn, ms)：等价 setInterval(wrapped, ms)——wrapped 在 document.hidden === true 时
+   *   直接返回、不调 fn，返回原生 id，调用点照旧 clearInterval(id)；无 document 或读 hidden 抛错按可见
+   *   处理（切片沙箱兼容）。不持有状态，id 仍归各调用点的实例/模块闭包。
+   * onVisibilityResume(fn, staggerMs)：登记 hidden→visible 后的补拍，同一函数重复登记幂等；document 上
+   *   只挂一个 visibilitychange 监听（capture），转变时对每个登记项 setTimeout(fn, staggerMs)，执行前
+   *   stale() 自卫。每次 visible 只触发一轮，四个时隙各至多一次、多实例/多分栏共享模块级单槽（防惊群）：
+   *   0ms = track rAF 重启（12 分片）；50ms = 桥心跳立即一拍（08 分片）；150ms = 有界补扫（01、03 分片）；
+   *   300ms = 主进程补拉（12 分片登记，发插件请求 stats-wake）。
+   * zuVisibilityCleanup()：摘监听、清未触发的补拍定时器与登记表（disposeOverlay 统一调用）。 */
+  function zuDocHidden() {
+    try { return typeof document !== "undefined" && !!document && document.hidden === true; } catch (_) { return false; }
+  }
+  function createVisibleInterval(fn, ms) {
+    return setInterval(function () { if (zuDocHidden()) return; fn(); }, ms);
+  }
+  var visResume = [], visTimers = [], visListener = null, visWasHidden = false;
+  function zuVisibilityCleanup() {
+    if (visListener) {
+      try { document.removeEventListener("visibilitychange", visListener, true); } catch (_) { }
+      visListener = null;
+    }
+    for (var i = 0; i < visTimers.length; i++) { if (typeof clearTimeout === "function") clearTimeout(visTimers[i]); }
+    visTimers.length = 0;
+    visResume.length = 0;
+  }
+  function zuVisFire(entry) {
+    var tid = setTimeout(function () {
+      var at = visTimers.indexOf(tid);
+      if (at >= 0) visTimers.splice(at, 1);
+      if ((typeof stale === "function" && stale()) || zuDocHidden()) return;   // 执行前自卫：已换代，或补拍未到点又转隐藏
+      entry.fn();
+    }, entry.ms);
+    visTimers.push(tid);
+  }
+  function onVisibilityResume(fn, staggerMs) {
+    if (typeof fn !== "function") return;
+    for (var i = 0; i < visResume.length; i++) if (visResume[i].fn === fn) return;
+    visResume.push({ fn: fn, ms: staggerMs || 0 });
+    if (visListener || typeof document === "undefined" || !document || typeof document.addEventListener !== "function") return;
+    visWasHidden = zuDocHidden();
+    visListener = function () {
+      if (typeof stale === "function" && stale()) { zuVisibilityCleanup(); return; }   // 旧代闭包自卫：下一个事件自摘
+      if (zuDocHidden()) { visWasHidden = true; return; }
+      if (!visWasHidden) return;   // 只认 hidden→visible 转变：重复的 visible 事件不重复补拍
+      visWasHidden = false;
+      for (var j = 0; j < visResume.length; j++) zuVisFire(visResume[j]);
+    };
+    try { document.addEventListener("visibilitychange", visListener, true); } catch (_) { visListener = null; }
+  }
+  /* F-01（规则 26）诊断落盘门控的渲染端真值：主进程随插件状态推送布尔 diag（pushPluginState），
+   * 旧主进程缺失按 false。实时读 window.__zusagePluginState（01 分片 __zusagePluginUpdate 的落地对象，
+   * 新代际由 state.pluginUpdate 种子继承），不另存副本以免与推送脱节。 */
+  function zuPluginDiagOn() {
+    try { return typeof window !== "undefined" && !!window && !!window.__zusagePluginState && window.__zusagePluginState.diag === true; } catch (_) { return false; }
+  }
   /* v179 子代理槽位定位诊断（随泵写 diag-*.json）：字段原地更新，对象挂模块级——
    * 多实例（分屏/辅助对话）各自身上都有 subRateTick，实例级声明会互相覆盖且
    * dispose 后残留冻结值（v180 review）；字段在最近一次 reconcile 的槽位分布，
@@ -900,6 +959,35 @@
    * 轮表是历史统计，分钟级陈旧可接受（v257 同取舍），下一帧成功即覆盖。 */
   var lastSpeedHistory = (typeof window !== "undefined" && window.__zusageSpdSticky) || null;
   if (mobileMode) lastSpeedHistory = null;
+  /* F-01（规则 27）推送指纹去重的渲染端一侧：主进程对未变帧只发 { _ref: "unchanged", rev }，命中时复用
+   * 本代缓存的同一对象引用（按引用判等的消费端缓存不失效）；缓存缺失时删除该字段、发 need-full-snapshot，
+   * 本帧按字段缺失的既有降级路径处理，不伪造数据。all_projects 与轮表同款纪律：window 级粘性跨代际
+   * 继承、移动模式不粘、dispose 不清；同一代同一字段至多回发一次，收到全量后复位。 */
+  var lastAllProjects = (typeof window !== "undefined" && window.__zusageAllProjSticky) || null;
+  if (mobileMode) lastAllProjects = null;
+  var snapRefNeed = {};
+  function zuSnapRef(d, isMobile) {
+    if (!d || typeof d !== "object") return;
+    for (var i = 0; i < 2; i++) {
+      var field = i === 0 ? "speed_history" : "all_projects", v = d[field];
+      if (v && typeof v === "object" && typeof v._ref === "string") {
+        var cached = field === "speed_history" ? lastSpeedHistory : lastAllProjects;
+        if (v._ref === "unchanged" && !isMobile && cached) { d[field] = cached; continue; }
+        delete d[field];
+        if (!isMobile && !snapRefNeed[field]) {
+          snapRefNeed[field] = true;
+          FATAL.snapRef = { t: Date.now(), miss: field };
+          if (typeof pluginRequest === "function") pluginRequest("need-full-snapshot", { field: field, requestId: "zusage-" + MY_GEN + "-" + (++pluginRequestSeq) });
+        }
+      } else if (v && typeof v === "object") {   // 全量到达：复位回发标；all_projects 在此捕获（轮表由下方粘性链捕获）
+        if (snapRefNeed[field]) delete snapRefNeed[field];
+        if (field === "all_projects" && !isMobile) {
+          lastAllProjects = v;
+          try { window.__zusageAllProjSticky = v; } catch (_) { }
+        }
+      }
+    }
+  }
   /* v384：speed_days（全历史日桶）同款粘性——旧 Python/serve 重启窗口缺帧时兜底，
    * 语义与轮表粘性一致（历史统计分钟级陈旧可接受），下一帧成功即覆盖。逐帧独立
    * 捕获/回填（M3/S10：不挂在缺轮表分支，否则正常帧永不更新）。 */
@@ -1065,6 +1153,7 @@
       }
       FATAL.spdFrame = { t: Date.now(), has: mc.row && d.speed_history ? 1 : 0, sticky: 0, turns: 0 };
     }
+    if (typeof zuSnapRef === "function") zuSnapRef(d, isMobile);   // F-01 规则 27：_ref 指纹帧先于粘性链还原成同一对象引用
     /* v384（M3/S10 修复）：speed_days 粘性逐帧独立执行，不再挂在「缺轮表」分支——
      * 正常帧恒有 speed_history，原位会让捕获/回填在主路径死代码化（speed_days 单独
      * 瞬时失败时既不回填也不更新）。语义：新帧有 days 即捕获+写 window；缺 days

@@ -286,7 +286,7 @@
       subPanel.classList.add("open");
       buildSubPop(lastSub);
       positionSubPop();
-      if (!subRateTimer) subRateTimer = setInterval(subRateTickPanel, 800);
+      if (!subRateTimer) subRateTimer = visInterval(subRateTickPanel, 800);   // F-01 规则 21：隐藏期间任务回调不执行
       if (pinned) {
         var first = subPanel.querySelector('.zu-spnav-item[data-sid=""]');
         if (first && first.focus) first.focus();   // 键盘/点击固定：焦点进「汇总」导航项

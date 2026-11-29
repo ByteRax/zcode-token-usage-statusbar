@@ -127,6 +127,17 @@ function harness(t, options = {}, setup = {}) {
   });
   let relay = createRelay();
   t.after(() => relay.dispose());
+  /* 规则 29（specs/perf-lag-reduction.md）起节拍只在启用边沿登记、关闭即注销：关闭态没有可驱动的
+   * 节拍——这正是规则要保证的，驱动函数对缺席节拍静默返回（用例随后断言「什么都没发」）；
+   * 启用态取最近一个未注销的定时器（reload 后旧实例的已由 clearInterval 标记 cleared）。
+   * 生产里启用边沿由 inject-main 的目标发现 push / db 事件 pump 观察到之后节拍才存在，这里同样
+   * 先经 pump 入口（关闭态是空操作）再驱动。 */
+  const drive = (ms) => {
+    const pending = () => intervals.filter((item) => item.ms === ms && !item.cleared).pop();
+    let timer = pending();
+    if (!timer) { relay.pump(); timer = pending(); }
+    if (timer) timer.fn();
+  };
   return {
     get relay() { return relay; },
     requests, spawns, processes, frames, globals, bridge, hostCalls, fsWrites,
@@ -150,11 +161,11 @@ function harness(t, options = {}, setup = {}) {
         runtime.currentBridge.relayProtocol.acceptPayload(payload);
     },
     dataFrames() { return frames.filter((f) => f.body.snap || f.body.chips); },
-    announce() { const timer = intervals.find((item) => item.ms === 2500); assert.ok(timer); timer.fn(); },
-    bridgeTick() { const timer = intervals.find((item) => item.ms === 30000); assert.ok(timer); timer.fn(); },
-    dataTick() { const timer = intervals.find((item) => item.ms === 10000); assert.ok(timer); timer.fn(); },
+    announce() { drive(2500); },
+    bridgeTick() { drive(30000); },
+    dataTick() { drive(10000); },
     advance(ms) { now += ms; },
-    remoteTick() { const timer = intervals.find((item) => item.ms === 1000); assert.ok(timer); timer.fn(); },
+    remoteTick() { drive(1000); },
   };
 }
 

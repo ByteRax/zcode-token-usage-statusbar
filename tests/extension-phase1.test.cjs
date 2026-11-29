@@ -464,8 +464,9 @@ test("open-request bridge: a request file that predates activation is not replay
     // macOS 的 fs.watch 会把建监听之前刚落盘的写入补发给新 watcher：上面这 250ms 里 watcher 路径
     // 已经排定并处理过一次，靠的是激活时按 id 种下的去重，而不是轮询的 mtime 种子
     assert.deepEqual(opened, [], "激活前已在的请求文件不当成新请求，不重放");
-    const poll = intervals.find((i) => i.ms === 3000);
-    assert.ok(poll, "登记了 3 秒轮询");
+    const poll = intervals.find((i) => i.ms === 10000);
+    assert.ok(poll, "登记了 10 秒轮询（specs/zero-patch-mode.md §3；原为 3 秒）");
+    assert.equal(intervals.length, 1, "只有这一个周期定时器，没有快轮询档");
     // 平台无关的锁：直接触碰请求文件（id 与内容不变、mtime 前移），让 watcher 与轮询两条路径都
     // 再次排定处理——已种下的 id 必须被去重（Windows / Linux 的 fs.watch 不补发既有文件，
     // 只靠上面那次自然事件在这两个平台上锁不住这层保护）
@@ -521,8 +522,8 @@ test("open-request bridge: a watcher that reports an error is closed and rebuilt
   let handle = null;
   try {
     handle = await activate(minimalCtx(opened));
-    const poll = intervals.find((i) => i.ms === 3000);
-    assert.ok(poll, "登记了 3 秒轮询");
+    const poll = intervals.find((i) => i.ms === 10000);
+    assert.ok(poll, "登记了 10 秒轮询（specs/zero-patch-mode.md §3；原为 3 秒）");
     assert.equal(watchers.length, 1, "激活时建一个 watcher");
     // fs.watch 报 error 后不再派发事件：必须关掉并置空，留给轮询重建——否则唤起链到进程重启前只剩轮询
     watchers[0].emit("error", new Error("EPERM"));

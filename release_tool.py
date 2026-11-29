@@ -26,6 +26,11 @@ MAX_FILE = 8 * 1024 * 1024
 MAX_ASSET = 16 * 1024 * 1024
 MAX_MANIFEST = 256 * 1024
 MAX_TOTAL = 64 * 1024 * 1024
+# 油猴脚本产物不入库（specs/mobile-userscript-build.md）：publish 按发布源码现建，随 Release 作为资产分发。
+# 构建输入因此与 NAMES 一样必须已提交且与 HEAD 逐字节一致。
+USCRIPT_NAMES = ("zusage-mobile.user.js", "zusage-mobile.debug.user.js")
+USCRIPT_BUILDER = "scripts/build_mobile_userscript.py"
+USCRIPT_SOURCES = (USCRIPT_BUILDER, "scripts/build_overlay.py", "src/mobile", "src/overlay")
 SYNC_FILES = ("usage_mcp.py", "zusage.py", "patch_install.py", "install_monitor.py",
               "inject-main.cjs", "plugin-updater.cjs", "runtime_lock.py", "usage_stats.py", "turn-stats.js", "overlay.js",
               "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "release_unpack.py", "token_rate.py", "renderer_bridge.py", "token_pricing.py",
@@ -39,7 +44,8 @@ SOURCES = (*SYNC_FILES, "overlay_install.py", "plugin_auto_update.py",
            "extension-main.cjs", "extension-view-context.js", "extension-view-insights.js",
            "skills/zcode-token-usage/SKILL.md")
 NAMES = tuple(sorted(("LICENSE", "marketplace.json", *(PREFIX + p for p in SOURCES))))
-RELEVANT = ("LICENSE", "marketplace.json", "plugins", "release_tool.py", "sync_plugin.py", *SYNC_FILES)
+RELEVANT = ("LICENSE", "marketplace.json", "plugins", "release_tool.py", "sync_plugin.py", *SYNC_FILES,
+            *USCRIPT_SOURCES)
 
 
 class ReleaseError(ValueError):
@@ -364,6 +370,60 @@ def download_traced(url, hops, timeout=120):
         return response.read(MAX_ASSET + 1), response.geturl()
 
 
+def userscript_inputs(root):
+    """油猴脚本的构建输入文件：两个构建脚本与 src/mobile 下的全部分片。src/overlay 整个目录登记在 RELEVANT
+    里做脏/未跟踪检查，其行尾差异由 NAMES 里逐字节比对的 overlay.js 兜住（两者由同一批分片构建）。
+    产物不入库，发布时现建，所以这些输入必须与 NAMES 同样已提交。"""
+    mobile = sorted(path for path in (root / "src" / "mobile").glob("*.js") if path.is_file())
+    require(mobile, "missing userscript sources under src/mobile")
+    return (USCRIPT_BUILDER, "scripts/build_overlay.py",
+            *(path.relative_to(root).as_posix() for path in mobile))
+
+
+def build_userscripts(root, out_dir):
+    """按被发布仓库自己的源码构建正式/调试两份油猴脚本到发布目录（specs/mobile-userscript-build.md）。
+    构建器取自该仓库：连同它的输入一起受 preflight 的「已提交且与 HEAD 一致」约束。"""
+    path = root / USCRIPT_BUILDER
+    read_file(path)
+    spec = importlib.util.spec_from_file_location("release_tool_userscript_builder", path)
+    builder = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(builder)
+        variants = builder.build(root)
+    except (getattr(builder, "BuildError", ()), ValueError, OSError) as error:
+        # 构建器自身的 BuildError，或桌面构建器的 ValueError / 分片读写失败：都是发布前可读的失败
+        raise ReleaseError(f"userscript build failed: {error}") from None
+    require([name for name, _ in variants] == list(USCRIPT_NAMES),
+            "userscript builder returned unexpected products")
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for name, data in variants:
+        require(0 < len(data) <= MAX_ASSET, "oversize userscript: " + name)
+        target = out_dir / name
+        target.write_bytes(data)
+        paths.append(target)
+    return paths
+
+
+def upload_command(tag, paths, repo):
+    """显式的资产列表：ZIP、release-manifest.json 与两份油猴脚本，不用下标切片拼参。"""
+    return ["gh", "release", "upload", tag, *(str(path) for path in paths), "--repo", "github.com/" + repo]
+
+
+def assemble_overlay(root):
+    """用被发布仓库自己的拼接脚本组装 src/overlay 分片——与油猴构建器同一入口（build_overlay.assemble_bytes）。"""
+    path = root / "scripts" / "build_overlay.py"
+    spec = importlib.util.spec_from_file_location("release_tool_overlay_builder", path)
+    builder = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(builder)
+        assembled, _ = builder.assemble_bytes(root / "src" / "overlay")
+    except (ValueError, OSError) as error:   # 分片缺失、命名不符、非 UTF-8、闭包锚点缺失：构建器以这两类报错
+        raise ReleaseError(f"overlay assembly failed: {error}") from None
+    return assembled
+
+
 def preflight(root, repo, manifest, asset):
     data = source_data(root, manifest["version"])
     with zipfile.ZipFile(asset) as archive:
@@ -374,15 +434,23 @@ def preflight(root, repo, manifest, asset):
     head = run(root, "git", "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
     require(not run(root, "git", "status", "--porcelain", "--untracked-files=all", "--", *RELEVANT),
             "relevant git files are dirty or untracked")
-    for name in NAMES:
+    for name in (*NAMES, *userscript_inputs(root)):
         # 先比经 git 清洗过滤器（CRLF→LF 归一化）后的 blob OID，区分“内容未提交”；
         # 再要求逐字节一致：发布包取的是工作区字节，Windows 的 CRLF 检出会让同一 tag
         # 打出不同产物。.gitattributes 已固定 eol=lf，旧检出须按 maintaining.md 重新检出。
         oid = run(root, "git", "hash-object", "--", name).decode().strip()
         require(oid == run(root, "git", "rev-parse", f"HEAD:{name}").decode().strip(),
                 "source not committed in HEAD")
-        require(run(root, "git", "cat-file", "blob", "HEAD:" + name) == data[name],
+        working = data[name] if name in data else read_file(root / name)
+        require(run(root, "git", "cat-file", "blob", "HEAD:" + name) == working,
                 f"line endings differ from HEAD: {name}; re-checkout with LF (see docs/maintaining.md)")
+    # 分片已提交但漏同步（改了 src/overlay 却没跑 sync_plugin.py 就提交）：油猴脚本内嵌的是发布时现建的分片拼接，
+    # ZIP 里的是 overlay.js，两边会不一致。发布包取的是工作区字节，上面的循环已保证它与 HEAD 逐字节一致，
+    # 所以拿工作区的分片拼接结果比两份 overlay.js（根目录与插件副本）即可。
+    assembled = assemble_overlay(root)
+    for name in ("overlay.js", PREFIX + "overlay.js"):
+        require(assembled == (data[name] if name in data else read_file(root / name)),
+                "overlay.js does not match the assembled src/overlay shards; run sync_plugin.py and commit")
     remotes = run(root, "git", "remote", "-v").decode().splitlines()
     urls = [line.split()[1] for line in remotes if len(line.split()) >= 2]
     require(any(re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)" +
@@ -411,15 +479,17 @@ def preflight(root, repo, manifest, asset):
     return head
 
 
-def gitcode_mirror(asset, manifest_path, manifest, notes, tag, gitcode_repo, out_dir):
+def gitcode_mirror(asset, manifest_path, manifest, notes, tag, gitcode_repo, out_dir, userscripts=()):
     # Mirrors an already-verified GitHub release to GitCode and derives the GitCode
     # channel catalog from the observed asset URLs. Runs only after --publish won.
     token = (os.environ.get("GITCODE_TOKEN") or "").strip()
     require(token, "GITCODE_TOKEN is required for --gitcode-repo")
     version = manifest["version"]
+    uploads = (asset, manifest_path, *userscripts)
 
     def asset_bytes(path):
-        return read_file(path, MAX_ASSET if path.suffix == ".zip" else MAX_MANIFEST)
+        # 清单按 JSON 上限读，ZIP 与两份油猴脚本按资产上限读
+        return read_file(path, MAX_MANIFEST if path.suffix == ".json" else MAX_ASSET)
 
     # Lookups carry the token too: anonymous calls draw on a shared robot-account pool
     # (HTTP 429 "Limited account:p_repoRobot" once it is exhausted), and this step runs
@@ -439,7 +509,7 @@ def gitcode_mirror(asset, manifest_path, manifest, notes, tag, gitcode_repo, out
         require(isinstance(release, dict) and release.get("tag_name") == tag,
                 "gitcode release tag disagrees after create")
 
-    for path in (asset, manifest_path):
+    for path in uploads:
         status, payload = gitcode_api(f"/repos/{gitcode_repo}/releases/{tag}/upload_url", token=token,
                                       query={"file_name": path.name})
         require(status == 200, f"gitcode upload_url for {path.name} -> HTTP {status}")
@@ -465,14 +535,14 @@ def gitcode_mirror(asset, manifest_path, manifest, notes, tag, gitcode_repo, out
     assets = release.get("assets") or []
     require(isinstance(assets, list), "gitcode release assets disagree")
     urls = {}
-    for path in (asset, manifest_path):
+    for path in uploads:
         entry = next((a for a in assets if isinstance(a, dict) and a.get("name") == path.name), None)
         require(isinstance(entry, dict) and isinstance(entry.get("browser_download_url"), str),
                 f"gitcode asset {path.name} missing after upload")
         urls[path.name] = entry["browser_download_url"]
 
     hops = []
-    for path in (asset, manifest_path):
+    for path in uploads:
         url = urls[path.name]
         require(urllib.parse.urlsplit(url).hostname in GITCODE_ASSET_HOSTS,
                 f"unexpected GitCode asset host for {path.name}; extend GITCODE_ASSET_HOSTS and "
@@ -586,24 +656,32 @@ def publish(root, repo, asset, manifest_path, approved=False, confirm=None, note
         require(label and label.lower() not in (PLUGIN, "zusage-marketplace") and not re.fullmatch(
             rf"(?:(?:{re.escape(PLUGIN)}|zusage-marketplace|release)\s*[-:–—]?\s*)?v?"
             + re.escape(manifest["version"]), label, re.I), "release notes are empty or placeholder-only")
+        # 油猴脚本产物不入库（specs/mobile-userscript-build.md）：预演与正式发布都按发布源码现建到发布目录
+        # （ZIP 与清单所在处），随后与 ZIP、清单同纪律——只上传、回读和比对自有快照，不碰可变的输入文件。
+        userscripts = build_userscripts(root, Path(manifest_input).parent)
+        uploads = [asset, manifest_path]
+        for path in userscripts:
+            snapshot = directory / path.name
+            snapshot.write_bytes(read_file(path, MAX_ASSET))
+            uploads.append(snapshot)
         head = preflight(root, repo, manifest, asset)
         commands = [
             ["gh", "release", "create", tag, "--repo", "github.com/" + repo, "--draft", "--verify-tag",
              "--target", head, "--title", tag, "--notes-file", str(notes_file)],
-            ["gh", "release", "upload", tag, asset_input, manifest_input,
-             "--repo", "github.com/" + repo],
+            upload_command(tag, (asset_input, manifest_input, *userscripts), repo),
             ["gh", "release", "edit", tag, "--repo", "github.com/" + repo, "--draft=false", "--verify-tag"],
         ]
         plan = {"dryRun": not approved, "repository": repo, "tag": tag, "commit": head,
-                "zip": asset_input, "manifest": manifest_input, "commands": commands,
+                "zip": asset_input, "manifest": manifest_input,
+                "userscripts": [str(path) for path in userscripts], "commands": commands,
                 "notesFile": str(notes_file), "notes": notes,
                 "betweenUploadAndPublish": "verify draft identity, body and downloaded asset bytes"}
         if gitcode_repo is not None:
             plan["gitcode"] = {
                 "repository": gitcode_repo, "tag": tag, "approved": approved,
                 "steps": ["create or reuse release with the same tag and notes",
-                          "upload the zip and release-manifest.json attachments",
-                          "reread and byte-compare both assets",
+                          "upload the zip, release-manifest.json and both userscript attachments",
+                          "reread and byte-compare all four assets",
                           f"write marketplace-release-gitcode.json next to {manifest_input}"]}
         if not approved:
             return plan
@@ -611,7 +689,7 @@ def publish(root, repo, asset, manifest_path, approved=False, confirm=None, note
         snapshot = directory / "release-notes.md"
         snapshot.write_bytes(notes.encode("utf-8"))
         run(root, *commands[0][:-1], str(snapshot))
-        run(root, *commands[1][:4], str(asset), str(manifest_path), *commands[1][6:])
+        run(root, *upload_command(tag, uploads, repo))
         pages = gh_json(root, f"repos/{repo}/releases?per_page=100", "--paginate", "--slurp")
         drafts = [r for page in pages for r in page if r.get("tag_name") == tag]
         require(len(drafts) == 1, "remote draft missing/ambiguous; left unpublished")
@@ -622,9 +700,10 @@ def publish(root, repo, asset, manifest_path, approved=False, confirm=None, note
                 draft["body"].replace("\r\n", "\n").rstrip() == notes.replace("\r\n", "\n").rstrip(),
                 "remote draft body disagrees; draft left unpublished")
         assets = draft.get("assets", [])
-        require(len(assets) == 2 and {a.get("name") for a in assets} == {asset.name, manifest_path.name},
+        # 资产集合恰为上传的那四个名字：缺任何一份或多出一份都不转正。
+        require(len(assets) == len(uploads) and {a.get("name") for a in assets} == {path.name for path in uploads},
                 "remote assets disagree; draft left unpublished")
-        for path in (asset, manifest_path):
+        for path in uploads:
             entry = next(a for a in assets if a.get("name") == path.name)
             require(type(entry.get("id")) is int and entry.get("state") == "uploaded" and
                     entry.get("size") == path.stat().st_size, "remote asset metadata disagrees")
@@ -648,7 +727,7 @@ def publish(root, repo, asset, manifest_path, approved=False, confirm=None, note
         if gitcode_repo is not None:
             plan["gitcode"].update(gitcode_mirror(
                 asset, manifest_path, manifest, notes, tag, gitcode_repo,
-                Path(manifest_input).parent))
+                Path(manifest_input).parent, uploads[2:]))
         plan["channelLag"] = channel_lag(root, repo, manifest["version"])
         return plan
 

@@ -9,7 +9,6 @@ import importlib.util
 import io
 import json
 import os
-import pwd
 import struct
 import sys
 import tempfile
@@ -17,6 +16,19 @@ import types
 import unittest
 from pathlib import Path
 from unittest import mock
+
+try:
+    import pwd
+except ImportError:   # Windows 没有 pwd
+    pwd = None
+
+# 只跳过真依赖 POSIX 符号的用例，其余（卸载只读路径、sudo_hint 子命令选择、报错文案）在 Windows 上照常跑。
+# 不用模块级 raise SkipTest（`python -m unittest <文件>` 走 loadTestsFromName、只捕获 ImportError，SkipTest 会原样
+# traceback 退出 1），也不用 load_tests 整模块门——门太宽，会把本可以跑的用例一起藏掉（37 条里 15 条）。
+needs_posix = unittest.skipUnless(pwd is not None and hasattr(os, "getuid") and hasattr(os, "chown"),
+                                  "需要 POSIX（pwd / os.getuid / os.chown）")
+needs_sudo_hint = unittest.skipUnless(sys.platform != "win32",
+                                      "断言 sudo 提示文案；Windows 的权限提示写的是「需要管理员」")
 
 
 PLUGIN_ROOT = (Path(__file__).resolve().parents[1] / "plugins" /
@@ -58,6 +70,7 @@ def write_asar(path, entry=b"official;\n", name="zcode-desktop"):
                      encoded + b"\0" * (aligned - len(encoded) - 4) + payload)
 
 
+@needs_posix
 class SudoRuntimeLocationTests(unittest.TestCase):
     """default_runtime() 必须落在真实用户家目录，而不是 sudo 重置后的 /root。"""
 
@@ -144,6 +157,7 @@ class SudoRuntimeLocationTests(unittest.TestCase):
         pi.set_target.assert_called_once_with(Path("/opt/ZCode/resources/app.asar").resolve())
 
 
+@needs_posix
 class SudoNodeDiscoveryTests(unittest.TestCase):
     """sudo 清空 PATH 后，验收器仍要能找到 node（含 nvm 与系统位置）。"""
 
@@ -401,6 +415,7 @@ class ReadonlyRemoveTests(unittest.TestCase):
         repack.assert_not_called()
         self.assertEqual(self.asar.read_bytes(), before)
 
+    @needs_sudo_hint
     def test_remove_with_injection_still_requires_root_and_reports_it(self):
         self.inject()
         with self.unwritable():
@@ -410,6 +425,7 @@ class ReadonlyRemoveTests(unittest.TestCase):
         self.assertFalse((self.runtime / ".plugin-overlay-optout").exists())
         self.assertTrue(self.pi.ZUSAGE_LINE_RE.search(self.pi.entry_bytes_of(self.asar)))
 
+    @needs_sudo_hint
     def test_remove_with_injection_message_points_at_home_and_path_preservation(self):
         self.inject()
         with self.unwritable():
@@ -437,6 +453,7 @@ class ReadonlyRemoveTests(unittest.TestCase):
         self.assertFalse(self.pi.ZUSAGE_LINE_RE.search(self.pi.entry_bytes_of(self.asar)))
 
 
+@needs_posix
 class SudoOwnershipTests(unittest.TestCase):
     """root 写进真实用户家目录的运行时文件须归还给 SUDO_USER。"""
 

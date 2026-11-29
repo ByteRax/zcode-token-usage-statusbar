@@ -1,6 +1,6 @@
 /* --- DeepSeek（官方域零配置；total/granted/topped_up 三分拆分） --- */
 ADAPTERS.push({
-  id: "deepseek", label: "DeepSeek", kind: "balance", defaultOn: true,
+  id: "deepseek", label: "DeepSeek", kind: "balance", defaultOn: true, tier: "experimental",
   envKeys: ["DEEPSEEK_API_KEY", "DEEPSEEK_BALANCE_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -54,7 +54,7 @@ ADAPTERS.push({
 
 /* --- OpenRouter credits --- */
 ADAPTERS.push({
-  id: "openrouter", label: "OpenRouter", kind: "balance", defaultOn: true,
+  id: "openrouter", label: "OpenRouter", kind: "balance", defaultOn: true, tier: "experimental",
   envKeys: ["OPENROUTER_MANAGEMENT_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -85,7 +85,7 @@ ADAPTERS.push({
 
 /* --- SiliconFlow（端点存在 410 废弃风险，失败中性引导） --- */
 ADAPTERS.push({
-  id: "siliconflow", label: "SiliconFlow", kind: "balance", defaultOn: true,
+  id: "siliconflow", label: "SiliconFlow", kind: "balance", defaultOn: true, tier: "experimental",
   envKeys: ["SILICONFLOW_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -135,7 +135,7 @@ function normalizeMimoCookie(raw) {
   return s;
 }
 ADAPTERS.push({
-  id: "mimo", label: "小米 MiMo", kind: "plan", defaultOn: false, unverified: true,
+  id: "mimo", label: "小米 MiMo", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["MIMO_COOKIE", "XIAOMI_MIMO_COOKIE"],
   detect() { return null; },
   resolveCred(j) {
@@ -221,7 +221,7 @@ async function volcCall(http, host, action, region, ak, sk) {
   return res;
 }
 ADAPTERS.push({
-  id: "volcano", label: "火山方舟", kind: "plan", defaultOn: false, unverified: true,
+  id: "volcano", label: "火山方舟", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["VOLCENGINE_ACCESS_KEY_ID", "VOLCENGINE_SECRET_ACCESS_KEY"],
   /* Ark Agent Plan 自定义供应商认领（issue #261）：官方域 + /api/plan 前缀才命中（/api/v3
    * 按量版无套餐查询语义，不认领）。只解析 provider baseUrl，不查凭据、不发请求——无 AK/SK
@@ -289,7 +289,7 @@ ADAPTERS.push({
 
 /* --- SCNet（账本估算，无网络；数据由 zusage 快照侧聚合注入） --- */
 ADAPTERS.push({
-  id: "scnet", label: "SCNet", kind: "ledger", defaultOn: false, unverified: true,
+  id: "scnet", label: "SCNet", kind: "ledger", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: [],
   detect() { return null; },
   resolveCred(j) {
@@ -462,7 +462,7 @@ function normalizeOpencodeGo(body) {
 }
 
 ADAPTERS.push({
-  id: "opencode", label: "OpenCode Go", kind: "plan", defaultOn: true,
+  id: "opencode", label: "OpenCode Go", kind: "plan", defaultOn: true, tier: "verified",
   envKeys: ["OPENCODE_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -624,7 +624,7 @@ function r4MetaUsable(body) {
   return true;
 }
 ADAPTERS.push({
-  id: "r4", label: "R4 Coder", kind: "plan", defaultOn: true,
+  id: "r4", label: "R4 Coder", kind: "plan", defaultOn: true, tier: "verified",
   envKeys: ["R4_API_KEY", "R4_CODER_API_KEY", "R4CODES_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -742,7 +742,7 @@ function normalizeOllama(body) {
   return out;
 }
 ADAPTERS.push({
-  id: "ollama", label: "Ollama Cloud", kind: "plan", defaultOn: true, unverified: true,
+  id: "ollama", label: "Ollama Cloud", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["OLLAMA_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -830,7 +830,7 @@ function normalizeStepfun(body) {
   return out;
 }
 ADAPTERS.push({
-  id: "stepfun", label: "StepFun", kind: "plan", defaultOn: true,
+  id: "stepfun", label: "StepFun", kind: "plan", defaultOn: true, tier: "verified",
   envKeys: ["STEPFUN_API_KEY"],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;
@@ -858,7 +858,7 @@ ADAPTERS.push({
 
 /* --- 自定义中转（sub2api / OpenAI legacy；仅查询配置地址的同源） --- */
 ADAPTERS.push({
-  id: "custom", label: "中转站", kind: "balance", defaultOn: false,
+  id: "custom", label: "中转站", kind: "balance", defaultOn: false, tier: "verified",
   envKeys: [],
   detect(j, providerId) {
     if (providerId.indexOf("account:") === 0) return null;

@@ -1,4 +1,9 @@
 /* ---------- 多源调度器 ---------- */
+/* 单源熔断（specs/quota-tier-circuit-breaker.md）：同一源连续 CIRCUIT_THRESHOLD 次 network_error /
+ * parse_error 即熔断，按 CIRCUIT_MS 升档（15 分 → 1 小时 → 6 小时封顶）只暂停该源的自动查询，
+ * 不拖慢、不阻塞其它源；限流、鉴权、无订阅与成功都清零计数。状态只在内存，随主进程生灭，不落盘。 */
+const CIRCUIT_THRESHOLD = 3;
+const CIRCUIT_MS = [15 * 60 * 1000, 60 * 60 * 1000, 6 * 60 * 60 * 1000];
 function createQuotaClient(opts) {
   const o = opts || {};
   const env = o.env || process.env;
@@ -129,12 +134,14 @@ function createQuotaClient(opts) {
   let primaryId = "";        // 本 pane 会话模型归属的源（chip 主显）
   let primaryProvider = "";  // 最近一次 noteProvider 的原始 provider 串
   let seq = 0;
+  let isolatedSettled = false;   // activeSet 里发生过未通知的隔离结算：tick 循环后补一次通知
 
   function stateOf(id) {
     let st = states.get(id);
     if (!st) {
       st = { id, status: "idle", reason: "", value: null, fetchedAt: 0, nextAt: 0, backoffIdx: 0,
-        fingerprint: "", epoch: 0, inFlight: null, ctl: null, lastError: "", ctx: null };
+        fingerprint: "", epoch: 0, inFlight: null, ctl: null, lastError: "", ctx: null,
+        consecutiveFails: 0, circuitUntil: 0 };
       states.set(id, st);
     }
     return st;
@@ -172,17 +179,29 @@ function createQuotaClient(opts) {
     return { id: "custom:" + p, ctx, provider: p };
   }
 
-  function settleError(st, ep, err) {
+  /* 熔断判定：连续失败达阈值且仍在熔断期内（到期后的半开探测期间为 false）。 */
+  function isCircuitOpen(st, t) {
+    return (st.consecutiveFails || 0) >= CIRCUIT_THRESHOLD && t < (st.circuitUntil || 0);
+  }
+  /* 结算：network_error / parse_error 连续累计，达 CIRCUIT_THRESHOLD 即熔断并按档位置 nextAt；
+   * notify=false 仅供 activeSet 的隔离结算（不触发 onUpdate，见 isolateThrow）。 */
+  function settleError(st, ep, err, notify) {
     if (ep !== st.epoch) return;   // 代际守卫：源凭据/身份已切换，旧响应丢弃
     const code = err && err.code || "network_error";
+    const t = now();
     st.lastError = String(err && err.message || code).slice(0, 120);
     st.status = code;
+    if (code === "network_error" || code === "parse_error") st.consecutiveFails = (st.consecutiveFails || 0) + 1;
+    else { st.consecutiveFails = 0; st.circuitUntil = 0; }   // 限流/鉴权/无订阅/其它结果清零，各自既有规则不变
     if (code === "auth_failed" || code === "no_plan") st.nextAt = Infinity;
-    else if (code === "parse_error") st.nextAt = now() + PARSE_BACKOFF_MS;
-    else if (code === "rate_limited") st.nextAt = now() + (err.retryAfterMs || 60 * 1000);
-    else st.nextAt = now() + BACKOFF_MS[Math.min(st.backoffIdx++, BACKOFF_MS.length - 1)];
+    else if (code === "rate_limited") st.nextAt = t + (err.retryAfterMs || 60 * 1000);
+    else if (st.consecutiveFails >= CIRCUIT_THRESHOLD) {   // 本次结算即达阈值：熔断，不再走原退避阶梯
+      st.circuitUntil = t + CIRCUIT_MS[Math.min(st.consecutiveFails - CIRCUIT_THRESHOLD, CIRCUIT_MS.length - 1)];
+      st.nextAt = st.circuitUntil;
+    } else if (code === "parse_error") st.nextAt = t + PARSE_BACKOFF_MS;
+    else st.nextAt = t + BACKOFF_MS[Math.min(st.backoffIdx++, BACKOFF_MS.length - 1)];
     log("quota settle:", st.id, code, st.lastError);
-    if (onUpdate) onUpdate();
+    if (onUpdate && notify !== false) onUpdate();
   }
   function settleOk(st, ep, value) {
     if (ep !== st.epoch) return;
@@ -191,11 +210,33 @@ function createQuotaClient(opts) {
     st.status = "ok";
     st.lastError = "";
     st.backoffIdx = 0;
+    st.consecutiveFails = 0;
+    st.circuitUntil = 0;   // 成功即闭合熔断
     const a = adapterOf(st.id);
     st.nextAt = now() + (a && a.kind === "balance" ? TTL_BALANCE_MS : TTL_MS);
     if (onUpdate) onUpdate();
   }
 
+  /* 强隔离（单源熔断规格）：某源同步抛错（resolveCred 或调度内部）只记一条日志、按一次 network_error
+   * 结算记到该源，循环继续处理其余源。异常原文可能夹带配置片段，不进 view 与日志（固定文案）。
+   * isolateTick：tick 循环 / refreshSource 的逐源包装，本次就是一次尝试，无条件结算并通知；
+   * isolateThrow：activeSet 重评路径（处在 view 推送内，不通知），只在到期的那次尝试计一次，
+   * 防推送节奏累加计数；tick 循环后补一次通知。
+   * 熔断期内的同步抛错不算一次请求尝试（见 isolateThrow 内注释）。 */
+  function isolateTick(adapter, st, force) {
+    try { return tickSource(adapter, st, force); }
+    catch (e) { isolateThrow(st, true, force); return false; }
+  }
+  function isolateThrow(st, notify, force) {
+    if (!notify && now() < st.nextAt) return false;
+    /* 熔断期内不结算、不升档，按熔断门同款拦回到期探测：credentialsChanged 会把熔断中的源 nextAt 置 0，而下一拍
+     * 先到 resolveCred 才到 tickSource 的熔断门（指纹要凭它才算得出），在这里结算会让没发请求的源一路升档到 6 小时。
+     * 抛错时无从判定换没换 key，按指纹未变处理；force（手动刷新）与到期后的那次探测照常结算。 */
+    if (!force && isCircuitOpen(st, now())) { st.nextAt = st.circuitUntil; return false; }
+    settleError(st, st.epoch, qErr("network_error", "internal error"), notify);
+    if (!notify) isolatedSettled = true;
+    return true;
+  }
   function startFetch(adapter, st) {
     st.epoch += 1;
     const ep = st.epoch;
@@ -214,8 +255,8 @@ function createQuotaClient(opts) {
     })()
       .catch((e) => {
         const target = e && e.st || st;
-        if (e && e.code === "no_plan") { if (ep === target.epoch) { target.status = "no_plan"; target.nextAt = Infinity; target.lastError = "no plan"; if (onUpdate) onUpdate(); } return; }
-        if (e && e.code === "unsupported") { if (ep === target.epoch) { target.status = "unsupported"; target.reason = e.reason || "gateway"; target.value = null; target.lastError = ""; target.nextAt = now() + PARSE_BACKOFF_MS; if (onUpdate) onUpdate(); } return; }
+        if (e && e.code === "no_plan") { if (ep === target.epoch) { target.status = "no_plan"; target.consecutiveFails = 0; target.circuitUntil = 0; target.nextAt = Infinity; target.lastError = "no plan"; if (onUpdate) onUpdate(); } return; }
+        if (e && e.code === "unsupported") { if (ep === target.epoch) { target.status = "unsupported"; target.reason = e.reason || "gateway"; target.value = null; target.lastError = ""; target.consecutiveFails = 0; target.circuitUntil = 0; target.nextAt = now() + PARSE_BACKOFF_MS; if (onUpdate) onUpdate(); } return; }
         settleError(target, ep, e);
       })
       .finally(() => { clearTimeout(kill); });
@@ -234,6 +275,7 @@ function createQuotaClient(opts) {
     if (((j.secrets.sources || {})[adapter.id] || {}).enabled === false) return false;
     const t = now();
     if (st.inFlight) return false;
+    if (force) { st.consecutiveFails = 0; st.circuitUntil = 0; }   // 手动刷新：清零熔断后立即发请求，绕过熔断与一切退避
     if (!force && t < st.nextAt) return false;
     const ctx = st.ctx;
     if (!ctx) {
@@ -258,10 +300,13 @@ function createQuotaClient(opts) {
     if (cred.fingerprint !== st.fingerprint) {
       st.fingerprint = cred.fingerprint;
       st.backoffIdx = 0;
+      st.consecutiveFails = 0;   // 换 key 立即解冻熔断
+      st.circuitUntil = 0;
       if (st.status === "auth_failed" || st.status === "no_plan" || (st.status === "unsupported" && st.reason === "gateway")) st.status = "idle";
       st.nextAt = 0;
     }
     if (!force && (st.status === "auth_failed" || st.status === "no_plan")) return false;
+    if (!force && isCircuitOpen(st, t)) { st.nextAt = st.circuitUntil; return false; }   // 熔断期内非强制拍不发请求（挡住 credentialsChanged 等置 nextAt=0 的唤醒）；到期后放行一次探测，升降由结算定
     /* 凭据刚就绪（钥匙串密钥到位、用户补了 key）：离开「未配置」，无论 token 是否临期——
      * 否则临期早退会把上一拍的 decrypt 失败状态原样留在面板上 */
     if (st.status === "not_configured") { st.status = "idle"; st.reason = ""; st.lastError = ""; }
@@ -280,7 +325,7 @@ function createQuotaClient(opts) {
     st.epoch += 1;
     if (st.ctl) { try { st.ctl.abort(); } catch (e) { } }
     Object.assign(st, { status, reason: "", value: null, fetchedAt: 0, nextAt: 0,
-      backoffIdx: 0, fingerprint: "", cred: null, ctl: null, inFlight: null, lastError: "" });
+      backoffIdx: 0, fingerprint: "", cred: null, ctl: null, inFlight: null, lastError: "", consecutiveFails: 0, circuitUntil: 0 });
   }
 
   /* 活跃源集合：primary + 全部可解析的零配置适配器 + secrets 显式启用的配置适配器 */
@@ -338,8 +383,16 @@ function createQuotaClient(opts) {
          * 禁用（enabled=false）与凭据失效（resolveCred 空）的撤销在各自分支执行。 */
         if (id.indexOf(":") < 0) deactivateSource(st, "not_configured");
       } else if (set.has(id) && st.ctx) {
-        const cred = a.resolveCred(j, st.ctx);
-        if (!cred || cred.decryptFailed) {
+        let cred = null, threw = false;
+        try { cred = a.resolveCred(j, st.ctx); }
+        catch (e) {
+          /* 强隔离：单源 resolveCred 同步抛错只按一次 network_error 记到该源（不外抛、不撤销——凭据
+           * 未必失效），循环继续处理其余源；重评路径不通知、只在到期的那次尝试计一次（见 isolateThrow）。 */
+          threw = true;
+          isolateThrow(st, false);
+        }
+        if (threw) { /* 已结算，保留在集 */ }
+        else if (!cred || cred.decryptFailed) {
           deactivateSource(st, "not_configured");
           if (cred && cred.decryptFailed) {
             st.reason = "decrypt";
@@ -358,8 +411,11 @@ function createQuotaClient(opts) {
     void ensureDefaultV2Key();   // v2 密钥缓存预热：已缓存/在途时为廉价空转（memoize）
     const qOn = quotaOn();
     const set = activeSet();   // 撤销/禁用重评始终执行；额度关时只停联网查询
-    if (qOn) for (const { a, st } of set.values()) if (tickSource(a, st, force)) started++;
+    const settledInSet = isolatedSettled;   // 本轮 activeSet 的隔离结算未通知：循环后补一次
+    isolatedSettled = false;
+    if (qOn) for (const { a, st } of set.values()) if (isolateTick(a, st, force)) started++;   // 强隔离：单源同步抛错只记到该源，循环继续
     tickReset(force);
+    if (settledInSet && onUpdate) onUpdate();
     return started;
   }
 
@@ -385,6 +441,8 @@ function createQuotaClient(opts) {
       st.lastError = "";
       st.fingerprint = "";
       st.backoffIdx = 0;
+      st.consecutiveFails = 0;
+      st.circuitUntil = 0;
       st.nextAt = 0;
     }
     return r;
@@ -397,6 +455,11 @@ function createQuotaClient(opts) {
     const cfg = a ? ((j.secrets.sources || {})[a.id] || {}) : {};
     const v = { status: cfg.enabled === false ? "disabled" : st.status, reason: st.reason, fetchedAt: st.fetchedAt,
       stale: !!(st.fetchedAt && t - st.fetchedAt > ttl), error: st.lastError };
+    /* 等级与熔断（additive，旧渲染端判空不渲染）：tier 取适配器等级，复合源经 adapterOf 解析，缺 tier 按 experimental */
+    v.tier = (a && a.tier) || "experimental";
+    v.consecutiveFails = st.consecutiveFails || 0;
+    v.circuitUntil = st.circuitUntil || 0;
+    v.circuitOpen = isCircuitOpen(st, t);
     if (cfg.enabled === false) return v;
     v.busy = !!st.inFlight;
     if (st.value) {
@@ -634,9 +697,9 @@ function createQuotaClient(opts) {
       let started = false;
       if (String(id).indexOf(":") >= 0) {
         const st = states.get(id);
-        if (st) started = tickSource(a, st, true);
+        if (st) started = isolateTick(a, st, true);
       } else {
-        for (const st of states.values()) if (adapterOf(st.id) === a) started = tickSource(a, st, true) || started;
+        for (const st of states.values()) if (adapterOf(st.id) === a) started = isolateTick(a, st, true) || started;
       }
       return started;
     },
@@ -688,6 +751,7 @@ function createQuotaClient(opts) {
        * ok 态保持 TTL——指纹在其自然到期重查时校验，避免一次 secrets 写入全源冗余刷新。 */
       for (const st of states.values()) {
         if (st.nextAt === Infinity || st.status === "not_configured" || (st.cred && st.cred.source === "host")) st.nextAt = 0;
+        if (isCircuitOpen(st, now())) st.nextAt = 0;   // 熔断中：凭据/配置可能已换，交 tickSource 指纹分支判定（指纹未变仍被熔断门拦回）
       }
       if (resetGateOpen()) for (const famConf of RESET_FAMILIES) {
         const st = resetStates.get(famConf.fam);
@@ -704,6 +768,8 @@ function createQuotaClient(opts) {
         if (st && (st.status === "no_plan" || st.status === "network_error")) {
           st.status = "idle";
           st.nextAt = 0;   // 估算就绪：立即重查（首次启用早于首个快照的自我冻结修复）
+          st.consecutiveFails = 0;   // 新账本到位等同数据源更换：清零熔断
+          st.circuitUntil = 0;
         }
       }
     },
@@ -719,6 +785,7 @@ function createQuotaClient(opts) {
         level: prim.level, plan: prim.plan, balance: prim.balance,
         windows: prim.windows, tools: prim.tools, models: prim.models, ledger: prim.ledger,
         label: prim.label, kind: prim.kind, subscription: prim.subscription, quotaSummary: prim.quotaSummary,
+        tier: prim.tier, circuitOpen: prim.circuitOpen, circuitUntil: prim.circuitUntil, consecutiveFails: prim.consecutiveFails,
       });
       if (resetGateOpen()) {   // v135：重置卡独立字段（关开关不暴露旧值，fail-closed）
         const t = now(), resets = {};
@@ -738,15 +805,26 @@ function createQuotaClient(opts) {
     },
     sourcesConfig() {   // ⚙ 面板数据源列表（不回显凭据值）
       resetGateOpen();   // 宿主切换开关时先广播设置，及时中止关闭的 reset 链
-      activeSet();
+      const active = activeSet();
       const list = [];
       for (const a of ADAPTERS) {
         if (a.id === "custom") continue;
         const cfg = (j.secrets.sources || {})[a.id] || {};
         const accounts = Array.from(states.values()).filter((st) => adapterOf(st.id) === a && st.ctx);
         const st = accounts.find((entry) => entry.status === "ok") || accounts[0] || states.get(a.id);
+        /* 熔断字段取该适配器下正在熔断的源，不取上面那一个代表状态：复合源（同适配器多账户）里
+         * 另一个账户熔断时，面板这一行同样要出提示与「立即重试」（按钮本来就刷新该厂商各账户）；
+         * 多个账户同时熔断时取到期最晚的那个——提示写的是「全部恢复」的时间，不会先显示一个较早的再跳变 */
+        const circuitSt = accounts.reduce((latest, entry) => (
+          isCircuitOpen(entry, now()) && (!latest || entry.circuitUntil > latest.circuitUntil) ? entry : latest), null) || st;
         list.push({
           id: a.id, label: a.label, kind: a.kind, defaultOn: a.defaultOn, unverified: !!a.unverified,
+          /* 等级/熔断/在集（additive）：⚙ 面板「实验性」徽标、熔断提示与列表排序（在用置顶）用；旧渲染端判空不渲染 */
+          tier: a.tier || "experimental",
+          active: Array.from(active.keys()).some((key) => adapterOf(key) === a),
+          circuitOpen: !!(circuitSt && isCircuitOpen(circuitSt, now())),
+          circuitUntil: (circuitSt && circuitSt.circuitUntil) || 0,
+          consecutiveFails: (circuitSt && circuitSt.consecutiveFails) || 0,
           enabled: cfg.enabled !== false && (a.defaultOn || cfg.enabled === true),
           credentialFields: a.id === "mimo" ? ["cookie"] : a.id === "volcano" ? ["accessKeyId", "secretAccessKey"] : a.id === "scnet" ? ["planCredits", "planStart"] : (a.id === "anthropic" || a.id === "qianwen") ? ["token"] : ["apiKey"],
           keyConfigured: !!(cfg.apiKey || cfg.cookie || cfg.token || cfg.accessKeyId ||
@@ -826,6 +904,8 @@ module.exports = {
     return null;
   },
   TTL_MS,
+  CIRCUIT_THRESHOLD,
+  CIRCUIT_MS,
   RESET_TTL_MS,
   RESET_LIST_TTL_MS,
   RESET_POKE_GAP_MS,

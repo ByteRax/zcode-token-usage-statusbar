@@ -18,6 +18,9 @@ const CAPTURE_FILE = "req-capture.json";
 const INSIGHTS_STATE_URI = "ui://zcode-token-usage-statusbar/insights/state";
 const CONTEXT_STATE_URI = "ui://zcode-token-usage-statusbar/context/state";
 const STALE_OPEN_REQ_MS = 15000;
+/* 唤起请求轮询兜底的周期（specs/zero-patch-mode.md §3）：fs.watch 之外的兜底，10 秒一拍，
+ * 激活时读一次；watcher 报 error 时另立即补一拍。 */
+const OPEN_REQ_POLL_MS = 10000;
 /* 会话 id 的形状：ext-open-request.json 文件链与 zusage_open_context 工具入参同一道门
  * （与主桥写请求文件前的校验同款正则）。 */
 const SESSION_ID_RE = /^sess_[A-Za-z0-9_-]{1,120}$/;
@@ -506,6 +509,7 @@ async function activate(ctx) {
   let watchTimer = null;
   let pollTimer = null;
   let disposed = false;
+  const pollMs = OPEN_REQ_POLL_MS;   // 轮询周期：激活时读一次
   const warmTimers = new Set();   // 视图打开后的洞察预热定时器：停用时统一清掉，且不拖住进程
 
   const uiStatePath = path.join(ctx.extension.dataPath, STATE_FILE);
@@ -874,6 +878,7 @@ async function activate(ctx) {
 
   let openReqMtime = -1;
   let openReqSeeded = false;
+  let lastErrorPollAt = 0;   // 上一次由 watcher error 触发的补轮询时刻
   function scheduleOpenRequest() {
     if (watchTimer) clearTimeout(watchTimer);
     watchTimer = setTimeout(() => {
@@ -881,8 +886,8 @@ async function activate(ctx) {
       void processOpenRequestFile();
     }, 30);
   }
-  /* 轮询兜底：Windows 上 fs.watch 可能漏事件，报过 error 之后更是不再派发——每 3 秒比对一次请求文件的
-   * mtime（异步 stat，不阻塞扩展进程的事件循环），watcher 不在场时顺带重建。
+  /* 轮询兜底：Windows 上 fs.watch 可能漏事件，报过 error 之后更是不再派发——每 10 秒（OPEN_REQ_POLL_MS）
+   * 比对一次请求文件的 mtime（异步 stat，不阻塞扩展进程的事件循环），watcher 不在场时顺带重建。
    * 激活时已在的请求文件不当成新请求（否则扩展进程在一次点击后 15 秒内重启会把那次打开重放一遍：
    * processOpenRequestFile 只拒绝 15 秒前的请求，lastHandledReqId 只在内存里）：轮询这条路上它的
    * mtime 只作种子；真正的门是 seedOpenRequest 记下的 id，watcher 路径同样被它去重。 */
@@ -910,6 +915,13 @@ async function activate(ctx) {
         // 报 error 后 watcher 不再派发事件：关掉，留给轮询去重建
         if (watcher === w) watcher = null;
         try { w.close(); } catch { /* ignore */ }
+        // 周期已是 10 秒：error 之后立即补一次轮询（核对请求文件并重建监听），不让这个周期里的
+        // 唤起请求干等。一个周期内只补这一次：刚重建又报错的 watcher 不再连环触发，否则
+        // error → 重建 → error 会转成忙循环，那种情况交给周期轮询去重建。不是快轮询档。
+        if (Date.now() - lastErrorPollAt >= pollMs) {
+          lastErrorPollAt = Date.now();
+          pollOpenRequest();
+        }
       });
     } catch { /* 目录暂不可用：轮询时再试 */ }
   }
@@ -924,7 +936,7 @@ async function activate(ctx) {
   })();
   startOpenRequestWatcher(true);
   pollOpenRequest();   // 激活即取一次种子
-  pollTimer = setInterval(pollOpenRequest, 3000);
+  pollTimer = setInterval(pollOpenRequest, pollMs);
   if (pollTimer.unref) pollTimer.unref();
 
   return {

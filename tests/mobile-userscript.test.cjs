@@ -1,22 +1,32 @@
-/* 校验仓库发布快照，并在 VM 中启动当前源码的内存构建产物。 */
+/* 在临时目录按当前源码构建油猴脚本（仓库不保留产物）：校验地址、内嵌桌面代码与只读 --check，并在 VM 中启动构建结果。 */
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
+const { after } = require('node:test');
 
 const ROOT = path.join(__dirname, '..');
-const build = spawnSync(process.env.ZUSAGE_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3'), ['-B', '-c', `
-import importlib.util, json, pathlib, sys
-root = pathlib.Path(sys.argv[1])
-spec = importlib.util.spec_from_file_location('mobile_build', root / 'scripts/build_mobile_userscript.py')
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-common = mod.assemble()
-print(json.dumps({'release': mod.finalize(common, False), 'debug': mod.finalize(common, True)}))
-`, ROOT], { encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }, maxBuffer: 32 * 1024 * 1024 });
-assert.equal(build.status, 0, build.stderr || build.error?.message);
-const products = JSON.parse(build.stdout);
+const BUILDER = path.join(ROOT, 'scripts', 'build_mobile_userscript.py');
+const NAMES = ['zusage-mobile.user.js', 'zusage-mobile.debug.user.js'];
+const ASSET_BASE = 'https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/';
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'zusage-userscript-'));
+const out = path.join(scratch, 'out');
+const python = process.env.ZUSAGE_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+function run(args) {
+  return spawnSync(python, ['-B', BUILDER, ...args], { cwd: ROOT, encoding: 'utf8',
+    env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }, maxBuffer: 16 * 1024 * 1024 });
+}
+const build = run(['--out-dir', out]);
+after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+// 找不到 Python 时带原因跳过（不给空串：空串会让用例体照跑、失败却计为 SKIP）
+const missing = build.error && build.error.code === 'ENOENT' && `未找到 Python（${python}）：用 ZUSAGE_TEST_PYTHON 指定解释器`;
+function built(name) {
+  assert.equal(build.status, 0, build.stderr || build.error?.message);
+  return fs.readFileSync(path.join(out, name), 'utf8');
+}
 function embedded(source) {
   const prefix = 'var OVERLAY_CODE = ', start = source.indexOf(prefix);
   assert.ok(start >= 0);
@@ -69,36 +79,61 @@ function boot(source) {
   return { nodes, document, updates, embeddedScripts, timers, context };
 }
 
-test('committed release snapshots share a version and the same desktop overlay', () => {
-  // 发布快照允许落后于当前源码；对当前源码的字节校验由发版时的 build --check 负责。
-  const fs = require('node:fs');
-  const variants = ['zusage-mobile.user.js', 'zusage-mobile.debug.user.js'].map(name => {
-    const source = fs.readFileSync(path.join(ROOT, name), 'utf8');
-    new vm.Script(source, { filename: name });
+test('built products stay out of the repository and point at their own release assets', { skip: missing }, () => {
+  const desktop = {};
+  let version;
+  for (const name of NAMES) {
+    const source = built(name);
+    new vm.Script(source, { filename: name });   // 构建结果本身必须是合法脚本
     const header = source.split('// ==/UserScript==')[0];
-    const version = header.match(/^\/\/ @version\s+(\S+)$/m);
-    assert.ok(version, `${name} is missing @version`);
-    return { version: version[1], desktop: Buffer.from(embedded(source), 'utf8') };
-  });
-  assert.equal(variants[0].version, variants[1].version);
-  assertBytesEqual(variants[0].desktop, variants[1].desktop, 'released variants embed different desktop overlays');
+    const field = (key) => {
+      const match = header.match(new RegExp('^// @' + key + '\\s+(\\S+)$', 'm'));
+      assert.ok(match, `${name} is missing @${key}`);
+      return match[1];
+    };
+    // 两变体各自指向最新正式 Release 的同名资产：调试版更新后仍是调试版
+    assert.equal(field('downloadURL'), ASSET_BASE + name, name);
+    assert.equal(field('updateURL'), ASSET_BASE + name, name);
+    version = version || field('version');
+    assert.equal(field('version'), version, '正式版与调试版共享 @version');
+    desktop[name] = Buffer.from(embedded(source), 'utf8');
+  }
+  const meta = fs.readFileSync(path.join(ROOT, 'src/mobile/00-meta.js'), 'utf8').match(/^\/\/ @version\s+(\S+)$/m);
+  assert.equal(version, meta[1], '构建不改 @version');
+  assertBytesEqual(desktop[NAMES[0]], desktop[NAMES[1]], 'variants embed different desktop overlays');
+  assert.ok(desktop[NAMES[0]].length > 0);
+  for (const name of NAMES) assert.equal(fs.existsSync(path.join(ROOT, name)), false, `${name} 不得留在仓库根`);
+  assert.deepEqual(fs.readdirSync(out).sort(), [...NAMES].sort());
+  // 刚构建的目录通过只读核对；手改后必须失败，且不改写被改的文件
+  const fresh = run(['--check', '--out-dir', out]);
+  assert.equal(fresh.status, 0, fresh.stderr);
+  const drifted = path.join(scratch, 'drifted');
+  fs.cpSync(out, drifted, { recursive: true });
+  const file = path.join(drifted, NAMES[0]), tampered = fs.readFileSync(file, 'utf8') + '\n// drift\n';
+  fs.writeFileSync(file, tampered);
+  const check = run(['--check', '--out-dir', drifted]);
+  assert.equal(check.status, 1, 'hand-edited product must fail --check');
+  assert.match(check.stderr, /zusage-mobile\.user\.js/);
+  assert.equal(fs.readFileSync(file, 'utf8'), tampered, '--check must be read-only');
 });
 
-test('actual release activates the embedded desktop code with waiting and no receiver UI', () => {
-  const h = boot(products.release);
+test('actual release activates the embedded desktop code with waiting and no receiver UI', { skip: missing }, () => {
+  const source = built(NAMES[0]);
+  const h = boot(source);
   assert.equal(h.embeddedScripts.length, 1);
-  assert.equal(h.embeddedScripts[0], embedded(products.release));
+  assert.equal(h.embeddedScripts[0], embedded(source));
   assert.equal(h.updates.length, 1); assert.equal(h.updates[0].mobile.state, 'waiting');
   assert.equal(h.nodes.filter(el => el.parentNode).length, 0, 'formal receiver creates no status/settings/debug DOM');
   assert.equal(h.timers.size, 2);
   h.context.__zmDispose(); assert.equal(h.timers.size, 0);
 });
 
-test('actual debug creates only its diagnostic panel and toggle, cleaned by dispose', () => {
-  const h = boot(products.debug);
+test('actual debug creates only its diagnostic panel and toggle, cleaned by dispose', { skip: missing }, () => {
+  const source = built(NAMES[1]);
+  const h = boot(source);
   const attached = h.nodes.filter(el => el.parentNode);
   assert.deepEqual(attached.map(el => el.className || el.tag).sort(), ['style', 'zm-dbg', 'zm-toggle']);
   assert.match(attached.find(el => el.className === 'zm-dbg').textContent, /内嵌桌面 overlay/);
-  assert.equal(h.embeddedScripts[0], embedded(products.debug));
+  assert.equal(h.embeddedScripts[0], embedded(source));
   h.context.__zmDispose(); assert.equal(h.nodes.filter(el => el.parentNode).length, 0);
 });

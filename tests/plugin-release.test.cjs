@@ -237,16 +237,23 @@ test("unpack result paths compare by resolved identity, tolerating Windows 8.3 s
   t.mock.method(os, "tmpdir", () => parent);
   // Windows 上 os.tmpdir() 可能是 8.3 短路径，解包器返回 Path.resolve() 展开后的长路径：
   // 两侧字符串不等但指向同一目录。用 junction/symlink 别名作为「另一字符串形态」的可移植模拟。
+  let alias;   // 别名 junction 的路径：cleanup 前须先摘掉链接本身
+  // 兜底：下方断言若先失败，junction 会留在 directory 树内，Windows 上 rmSync 清不掉——用例结束时再摘一次
+  t.after(() => { try { if (alias) fs.unlinkSync(alias); } catch { /* 已摘或从未建成 */ } });
   const unpackViaAlias = async (command, args) => {
     const output = args[args.indexOf("--output") + 1];
     fs.mkdirSync(path.join(output, "plugins", "zcode-token-usage-statusbar"), { recursive: true });
-    const alias = path.join(path.dirname(output), "marketplace-aliased");
+    alias = path.join(path.dirname(output), "marketplace-aliased");
     fs.symlinkSync(output, alias, "junction");
     return { ok: true, version: f.selected.version, marketplaceRoot: alias,
       pluginRoot: path.join(alias, "plugins", "zcode-token-usage-statusbar") };
   };
   const downloaded = await downloadRelease(f.selected, "python3", f.fetch, unpackViaAlias);
   assert.equal(fs.realpathSync(downloaded.pluginRoot), fs.realpathSync(path.join(downloaded.marketplaceRoot, "plugins", "zcode-token-usage-statusbar")));
+  // 别名 junction 位于 directory 树内：Node 24 的 fs.rmSync(recursive) 在 Windows 先删掉 marketplace/ 后，
+  // 遇到已悬空的 junction 删不掉、留下残骸，使下一行断言失败。cleanup 前只摘链接本身——
+  // unlink 不动目标目录（downloaded.marketplaceRoot 是解包输出目录，不是链接）；POSIX 上它是目录符号链接，同样 unlink。
+  fs.unlinkSync(alias);
   downloaded.cleanup();
   assert.equal(fs.existsSync(downloaded.directory), false);
   // 归一化不得放宽校验：指向别处的解包结果即使真实存在也仍拒绝。

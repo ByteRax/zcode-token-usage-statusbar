@@ -336,32 +336,33 @@ class AllProjectsCacheTests(FixtureBase):
         self.usage(con, "r1", "m1", total=100)
         zusage._all_projects_usage(con)   # 内存库：不缓存
         self.assertFalse(any(k[1] == zusage._ALLPROJ_CACHE_KEY for k in zusage._PROJ_CACHE))
-        with tempfile.TemporaryDirectory() as td:
-            fcon = sqlite3.connect(str(Path(td) / "db.sqlite"))
-            self.addCleanup(fcon.close)
-            fcon.row_factory = sqlite3.Row
-            fcon.executescript(SCHEMA)
-            self.sess(fcon, "m1")
-            self.usage(fcon, "r1", "m1", total=100)
-            full = (zusage._db_cache_key(fcon), zusage._ALLPROJ_CACHE_KEY)
-            self.assertEqual(zusage._all_projects_usage(fcon)["total"], 100)
-            self.assertIn(full, zusage._PROJ_CACHE)
-            self.usage(fcon, "r2", "m1", turn="t2", total=200)
-            self.assertEqual(zusage._all_projects_usage(fcon)["total"], 100, "TTL 内命中旧值")
-            ts, val = zusage._PROJ_CACHE[full]
-            zusage._PROJ_CACHE[full] = (ts - zusage._AGG_TTL_MS - 1, val)
-            self.assertEqual(zusage._all_projects_usage(fcon)["total"], 300, "TTL 过期重算")
-            # 水位语义（specs §5）：水位=model_usage max(rowid)。新请求落库使水位变化 →
-            # TTL 过期后 _wm_alive 判失败立即重算（不等 20s 上限）
-            self.usage(fcon, "r9", "m1", turn="t9", total=400)
-            ts, val = zusage._PROJ_CACHE[full]
-            zusage._PROJ_CACHE[full] = (ts - zusage._AGG_TTL_MS - 1, val)
-            self.assertEqual(zusage._all_projects_usage(fcon)["total"], 700, "水位变化即重算")
-            # 仅 session 表变更（无新 model_usage 行）：水位未变 → TTL 过期仍续用（20s 兜底）
-            self.sess(fcon, "m2")
-            ts, val = zusage._PROJ_CACHE[full]
-            zusage._PROJ_CACHE[full] = (ts - zusage._AGG_TTL_MS - 1, val)
-            self.assertEqual(zusage._all_projects_usage(fcon)["total"], 700, "水位未变续用")
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)                     # LIFO：先关连接再删目录（Windows 文件占用）
+        fcon = sqlite3.connect(str(Path(td.name) / "db.sqlite"))
+        self.addCleanup(fcon.close)
+        fcon.row_factory = sqlite3.Row
+        fcon.executescript(SCHEMA)
+        self.sess(fcon, "m1")
+        self.usage(fcon, "r1", "m1", total=100)
+        full = (zusage._db_cache_key(fcon), zusage._ALLPROJ_CACHE_KEY)
+        self.assertEqual(zusage._all_projects_usage(fcon)["total"], 100)
+        self.assertIn(full, zusage._PROJ_CACHE)
+        self.usage(fcon, "r2", "m1", turn="t2", total=200)
+        self.assertEqual(zusage._all_projects_usage(fcon)["total"], 100, "TTL 内命中旧值")
+        ts, val = zusage._PROJ_CACHE[full]
+        zusage._PROJ_CACHE[full] = (ts - zusage._AGG_TTL_MS - 1, val)
+        self.assertEqual(zusage._all_projects_usage(fcon)["total"], 300, "TTL 过期重算")
+        # 水位语义（specs §5）：水位=model_usage max(rowid)。新请求落库使水位变化 →
+        # TTL 过期后 _wm_alive 判失败立即重算（不等 20s 上限）
+        self.usage(fcon, "r9", "m1", turn="t9", total=400)
+        ts, val = zusage._PROJ_CACHE[full]
+        zusage._PROJ_CACHE[full] = (ts - zusage._AGG_TTL_MS - 1, val)
+        self.assertEqual(zusage._all_projects_usage(fcon)["total"], 700, "水位变化即重算")
+        # 仅 session 表变更（无新 model_usage 行）：水位未变 → TTL 过期仍续用（20s 兜底）
+        self.sess(fcon, "m2")
+        ts, val = zusage._PROJ_CACHE[full]
+        zusage._PROJ_CACHE[full] = (ts - zusage._AGG_TTL_MS - 1, val)
+        self.assertEqual(zusage._all_projects_usage(fcon)["total"], 700, "水位未变续用")
 
 
 class AllProjectsCapTests(FixtureBase):
@@ -436,6 +437,7 @@ class AllProjectsFrameGateTests(unittest.TestCase):
         self.con = sqlite3.connect(":memory:")
         self.con.row_factory = sqlite3.Row
         self.con.executescript(mod.SCHEMA)
+        self.schema = mod.SCHEMA
         self.con.execute("insert into session(id,title,project_id,directory) values ('s1','one','proj_repo','/repo')")
         self.con.execute("""insert into model_usage
             (id,session_id,turn_id,query_source,provider_id,model_id,status,
@@ -477,6 +479,8 @@ class AllProjectsFrameGateTests(unittest.TestCase):
         d = self.frame(["json", "s1"], {"ZUSAGE_REMOTE_CHILD": "1"})
         self.assertNotIn("all_projects", d, "远端子查询 stdout 不夹带桌面增强字段")
         self.assertNotIn("speed_history", d)
+        self.assertNotIn("all_projects_rev", d, "规则 27：rev 只随桌面增强字段一起出现")
+        self.assertNotIn("speed_history_rev", d)
         self.assertNotIn("error", d)
 
     def test_lean_serve_frame_omits_all_projects(self):
@@ -490,12 +494,110 @@ class AllProjectsFrameGateTests(unittest.TestCase):
         d = json.loads(out.getvalue())
         self.assertNotIn("all_projects", d, "手机中继 projection 不消费全部项目聚合")
         self.assertNotIn("speed_history", d)
+        self.assertNotIn("all_projects_rev", d, "规则 27：lean 请求的 stdout 契约不变")
+        self.assertNotIn("speed_history_rev", d)
 
     def test_lean_oneshot_json_frame_omits_all_projects(self):
         request = json.dumps({"sids": ["s1"], "scopes": [], "lean": True})
         d = self.frame(["json", request])
         self.assertNotIn("all_projects", d, "常驻回退的一次性 json 复用同一 lean 请求")
         self.assertNotIn("speed_history", d)
+        self.assertNotIn("all_projects_rev", d)
+        self.assertNotIn("speed_history_rev", d)
+
+    def test_desktop_oneshot_json_frame_carries_rev(self):
+        """规则 27：桌面 json 链带 all_projects_rev / speed_history_rev；CLI 文本报表走 render_*，不带。"""
+        d = self.frame(["json", json.dumps({"sids": ["s1"], "scopes": []})])
+        self.assertIsInstance(d["all_projects_rev"], str)
+        self.assertIsInstance(d["speed_history_rev"], str)
+        # json 路径收尾会关掉夹具连接（owns_con）：render_* 换一张同构内存库
+        other = sqlite3.connect(":memory:")
+        self.addCleanup(other.close)
+        other.row_factory = sqlite3.Row
+        other.executescript(self.schema)
+        with mock.patch.object(zusage, "connect", return_value=other):
+            self.assertNotIn("all_projects_rev", zusage.render_current(other))
+            self.assertNotIn("speed_history_rev", zusage.render_today(other))
+
+    def test_serve_frame_carries_rev(self):
+        """规则 27：常驻 serve 链同样带两个 rev（与桌面 json 同门控）。"""
+        request = json.dumps({"sids": ["s1"], "scopes": []})
+        out = io.StringIO()
+        with mock.patch.object(zusage, "connect", return_value=self.con), \
+                mock.patch.object(zusage, "load_config", return_value={"context_window": 1}), \
+                mock.patch.object(zusage.sys, "stdout", out), \
+                mock.patch.object(zusage.sys, "stdin", io.StringIO(request + "\n")):
+            zusage.main(["serve"])
+        d = json.loads(out.getvalue())
+        self.assertNotIn("error", d)
+        self.assertIsInstance(d["all_projects_rev"], str)
+        self.assertIsInstance(d["speed_history_rev"], str)
+
+
+class AllProjectsRevTests(FixtureBase):
+    """规则 27（specs/perf-lag-reduction.md）：all_projects_rev 与 _PROJ_CACHE 同生命周期——
+    TTL 内与水位续用期不变，水位变化重算才换代；内存库不缓存、逐帧真算逐帧换代。"""
+
+    def setUp(self):
+        super().setUp()
+        zusage._REV_MEM.clear()
+
+    def file_db(self):
+        td = tempfile.TemporaryDirectory(prefix="zusage-ap-rev-")
+        self.addCleanup(td.cleanup)                     # LIFO：先关连接再删目录（Windows 文件占用）
+        con = sqlite3.connect(str(Path(td.name) / "db.sqlite"))
+        self.addCleanup(con.close)
+        con.row_factory = sqlite3.Row
+        con.executescript(SCHEMA)
+        return con
+
+    def snap(self, con, **kw):
+        with mock.patch.object(zusage, "load_config", return_value={"context_window": 1}):
+            return zusage.snapshot("m1", serve_con=con, **kw)
+
+    def test_rev_stable_on_cache_hit_and_changes_on_recompute(self):
+        con = self.file_db()
+        self.sess(con, "m1")
+        self.usage(con, "r1", "m1", total=100)
+        con.commit()
+        first = self.snap(con, include_all_projects=True)
+        second = self.snap(con, include_all_projects=True)
+        self.assertIsInstance(first["all_projects_rev"], str)
+        self.assertEqual(first["all_projects_rev"], second["all_projects_rev"], "TTL 内命中缓存：rev 不变")
+        self.assertIs(first["all_projects"], second["all_projects"])
+        full = (zusage._db_cache_key(con), zusage._ALLPROJ_CACHE_KEY)
+        self.assertIn(full, zusage._PROJ_CACHE)
+        ts, val = zusage._PROJ_CACHE[full]
+        zusage._PROJ_CACHE[full] = (ts - zusage._AGG_TTL_MS - 1, val)
+        third = self.snap(con, include_all_projects=True)
+        self.assertEqual(third["all_projects_rev"], first["all_projects_rev"], "水位未变续用：rev 不变")
+        self.usage(con, "r2", "m1", turn="t2", total=200)   # 新请求落库：水位变化
+        con.commit()
+        ts, val = zusage._PROJ_CACHE[full]
+        zusage._PROJ_CACHE[full] = (ts - zusage._AGG_TTL_MS - 1, val)
+        fourth = self.snap(con, include_all_projects=True)
+        self.assertEqual(fourth["all_projects"]["total"], 300)
+        self.assertNotEqual(fourth["all_projects_rev"], first["all_projects_rev"], "重算即换代")
+
+    def test_memory_db_rev_changes_every_frame(self):
+        con = self.fixture()
+        self.sess(con, "m1")
+        self.usage(con, "r1", "m1")
+        a = self.snap(con, include_all_projects=True)
+        b = self.snap(con, include_all_projects=True)
+        self.assertNotEqual(a["all_projects_rev"], b["all_projects_rev"], "内存库不缓存、逐帧真算")
+
+    def test_degraded_frame_omits_field_and_rev(self):
+        con = self.file_db()
+        self.sess(con, "m1")
+        con.commit()
+        self.assertIn("all_projects_rev", self.snap(con, include_all_projects=True))
+        with mock.patch.object(zusage, "_all_projects_usage",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            d = self.snap(con, include_all_projects=True)
+        self.assertNotIn("all_projects", d)
+        self.assertNotIn("all_projects_rev", d, "降级省略时 rev 一并省略")
+        self.assertNotIn("error", d)
 
 
 if __name__ == "__main__":

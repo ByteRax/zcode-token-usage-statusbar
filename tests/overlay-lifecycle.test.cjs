@@ -104,6 +104,10 @@ test('coordinator quota counts only live panes and handles more than four sequen
   assert.equal(h.frames.size, 4);
   h.window.__zusageDispose();
   assert.equal(h.frames.size, 0); assert.equal(h.timers.size, 0);
+  /* F-01（规则 21）：补拍登记表的模块级 visibilitychange 监听随 disposeOverlay → zuVisibilityCleanup 清理
+   * （D1b 接线）；未接线时旧代在换代后的首个事件自摘。派一个事件后整代监听必须归零——接线合流后
+   * 本段可收紧为「dispose 后同步归零」。 */
+  for (const fn of [...(h.document.listeners.get('visibilitychange') || [])]) fn();
   assert.equal(h.document.count() + h.window.count() + h.root.count(), 0);
   assert.equal(h.observers.filter(e => e.connected).length, 0);
   assert.equal(h.body.children.filter(e => /zusage/.test(e.className || '')).length, 0);
@@ -382,9 +386,10 @@ test('reinjection and repeated cleanup leave one live generation', () => {
   const cleanup = h.window.__zusageDispose;
   h.inject(); h.boot(); cleanup();
   assert.equal(h.frames.size, 1); assert.equal(h.observers.filter(e => e.connected).length, 3);   // v105：theme + 弹层压缩按钮 body 观察器；v486：文档级「在 Finder 中打开」body 观察器（旧代的已随 cleanup 断开）
-  // 六个桌面循环：coordinator/heavy(600ms)、rate/deterministic/bridge(2s)、rotator(65ms)。
-  assert.equal([...h.timers.values()].filter(t => t.interval).length, 6);
-  assert.equal(h.timers.size, 6);
+  // 四个桌面 interval：coordinator/heavy(600ms)、rate/deterministic 回退扫描(500ms)，全部经可见性门控；
+  // 桥心跳是 setTimeout 链（perf-lag-reduction 规则 25），轮播关闭态零挂载（规则 30）。
+  assert.deepEqual([...h.timers.values()].filter(t => t.interval).map(t => t.ms).sort(), [500, 500, 600, 600]);
+  assert.equal(h.timers.size, 5);
   h.window.__zusageDispose(); cleanup();
   assert.equal(h.timers.size, 0); assert.equal(h.frames.size, 0);
   assert.deepEqual(Array.from(h.window.__zusageWantSids), []); assert.equal(h.window.__zusageWantSid, '');
@@ -1035,6 +1040,9 @@ test('issue #452: mount diag reports track frame and pass counters', () => {
   const now = fakeClock(h, Date.now());
   h.runFrame();
   for (let i = 0; i < 30; i++) h.runFrame();   // 时钟不动：帧数增长、几何段不执行
+  /* F-01（规则 26）：5 秒 mount 诊断同步按插件状态 diag 门控（缺省关，首帧仍写一次；门控本身由
+   * tests/overlay-visibility-throttle.test.cjs 锁）——本用例验证同步内容，显式开 diag。 */
+  h.window.__zusagePluginUpdate({ diag: true });
   now.v += 5001; h.runFrame();   // 越过 5 秒 mount 诊断节流，且兜底节奏到期
   const mount = h.window.__zusageDiag.mount;
   // 走到门的帧数 = 首帧 + 30 个空闲帧 + 本次；几何段只在首帧与本次执行（trackPasses++ 删除在此变红）

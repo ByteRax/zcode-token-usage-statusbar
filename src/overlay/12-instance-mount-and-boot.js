@@ -71,6 +71,9 @@
      * 条不在 cardCache 的直接子层）——帧级补挂与同卡去重按它判宿主 */
     var cardHost = null;
     var pillSurface = null, pillObserver = null, pillSyncFrame = 0, pillTransitionTimer = 0;
+    /* F-01（规则 21）：track 的 rAF 循环武装标（= 已排队/正在执行的 track 帧）。隐藏帧早退后不再自调度
+     * （后台形态下不再逐帧空转），由 hidden→visible 的 0ms 补拍槽重启（api.trackResume），heavy 拍兜底自愈。 */
+    var trackArmed = false;
     var pillTransitions = new Map(), pillParent = null, pillAncestors = [], pillWasHighspeed = false;
     var pillProps = [
       ["backgroundColor", "--zu-pill-bg"],
@@ -130,7 +133,7 @@
       }
       queuePillSurface();
       if (pillTransitions.size) {
-        if (!pillTransitionTimer) pillTransitionTimer = setInterval(queuePillSurface, 80);
+        if (!pillTransitionTimer) pillTransitionTimer = visInterval(queuePillSurface, 80);   // F-01 规则 21：隐藏期间任务回调不执行
       } else {
         clearInterval(pillTransitionTimer);
         pillTransitionTimer = 0;
@@ -345,6 +348,7 @@
     var heavyLvl = 0, heavyRunAt = 0;
     function heavy() {
       if (inactive()) return;
+      if (!trackArmed) trackKick();   // F-01 规则 21：兜底自愈——visibilitychange 丢失时由 heavy 拍重新武装 track 循环（隐藏中 trackKick 自拒）
       var nowMs = Date.now();
       /* 时钟回拨（NTP 步进/手动改时）后差值为负会恒小于跳拍窗，对账冻结到墙钟追回——负差一律视为到期，与 08 快照 age 门、v345 宽限的回拨口径一致 */
       if (heavyLvl > 0 && nowMs - heavyRunAt >= 0 && nowMs - heavyRunAt < 600 * heavyLvl) return;
@@ -931,13 +935,36 @@
     listenGlobal(document, "pointerdown", function (e) {
       if (!morePanel.contains(e.target) && !moreButton.contains(e.target)) closeMore(false);
     }, true);
+    /* F-01（specs/perf-lag-reduction.md 规则 26）：「每 5 秒同步全量 mount 诊断到 __zusageDiag.mount」只在
+     * 插件状态 diag === true（主进程随 pushPluginState 推来的布尔，旧主进程缺失按 false）时执行；
+     * 首帧与挂载形态切换后的首帧仍写一次——主进程首个推送帧恒写 diag 文件，mount 字段要完整。
+     * 记账先于构建（与原 lastMountDiagAt 先记后建同款）：构建抛错不会变成逐帧重试。FATAL.* 计数字段不受影响。 */
+    var mountDiagMode = "";
+    function mountDiagDue(mode) {
+      var first = mode !== mountDiagMode;
+      var diagOn = typeof zuPluginDiagOn === "function" ? zuPluginDiagOn() : false;
+      if (!first && !(diagOn && Date.now() - lastMountDiagAt > 5000)) return false;
+      mountDiagMode = mode; lastMountDiagAt = Date.now();
+      return true;
+    }
+    function trackKick() {
+      if (trackArmed || inactive() || document.hidden) return;
+      trackArmed = true;
+      frame = requestAnimationFrame(track);
+    }
     function track() {
       if (inactive()) return;   // 旧实例罢工，把舞台让给新实例
       try {
         /* v115：窗口不可见（最小化/被遮挡）时整帧跳过——渲染无意义；rAF 在多数后台形态
-         * 已停发，这里兜住仍派帧的平台/形态，恢复可见后自调度自然续上并由下一帧重判。 */
+         * 已停发，这里兜住仍派帧的平台/形态。F-01 规则 21：这一帧早退后不再自调度（尾部的
+         * trackKick 见隐藏即拒），恢复可见由 onVisibilityResume(…, 0) 重启（heavy 拍兜底），
+         * 不再依赖后台仍派帧续上。 */
         if (document.hidden) return;
         syncExcBubble();   // 超限气泡：显示/隐藏/贴条定位（内部自判状态，隐藏分支零开销）
+        /* F-01（规则 24）：药丸面的重挂检测（宿主把输入卡挪进新的 highspeed 外层等）原先靠 body 子树观察器
+         * 顺带命中；hcObserver 收窄到 body 直属子节点后改由逐帧循环兜住——两次属性读取，非药丸档零开销，
+         * 新祖先仍在其 highspeed 标记变化之前被 pillObserver 接管（不依赖 600ms 的 heavy）。 */
+        if (pillSurface && pillSurface.parentElement !== pillParent) queuePillSurface();
         if (!composer || !composer.isConnected) { hideSince = 0; hideBar(); return; }
         if (compactBarHidden()) {
           /* v146 精简模式：条已 display:none，几何/显隐/收缩全部停用（超限气泡由
@@ -945,8 +972,7 @@
           everMounted = true;
           positionSettingsPanel();   // v155：compact 早退前补两面板的逐帧跟随（内部 open 门，关闭零开销）
           positionSubPop();
-          if (slot === 0 && Date.now() - lastMountDiagAt > 5000) {
-            lastMountDiagAt = Date.now();
+          if (slot === 0 && mountDiagDue("compact")) {
             FATAL.mount = {
               version: VERSION, mode: "compact", theme: themeDark ? "dark" : "light", picked: pickedSid,
               tpsChip: !!(tpsChipCache && tpsChipCache.isConnected),
@@ -1151,8 +1177,7 @@
         positionSettingsPanel();
         positionSubPop();
         everMounted = true;
-        if (slot === 0 && Date.now() - lastMountDiagAt > 5000) {
-          lastMountDiagAt = Date.now();
+        if (slot === 0 && mountDiagDue(cardMode ? "in-card" : "below-card")) {
           var br = bar.getBoundingClientRect(), bh = null;
           try { bh = document.elementFromPoint(br.left + br.width / 2, br.top + br.height / 2); } catch (e) { }
           FATAL.mount = {
@@ -1216,7 +1241,8 @@
           FATAL.trackErr = String((e && e.stack) || e);
         }
       } finally {
-        if (!inactive()) frame = requestAnimationFrame(track);   // 自调度循环：异常绝不能杀死循环（setInterval 无此问题，rAF 有）
+        trackArmed = false;
+        trackKick();   // 自调度循环：异常绝不能杀死循环（setInterval 无此问题，rAF 有）；隐藏帧不再自调度（F-01 规则 21：trackKick 见隐藏/失活即拒）
       }
     }
 
@@ -1224,11 +1250,15 @@
      * 监听挂在条内 main 上，经 listenGlobal 登记，随实例 dispose 摘除。 */
     listenGlobal(main, "scroll", function () { trackDirty = true; });
 
-    heavyTimer = setInterval(heavy, 600);
+    heavyTimer = visInterval(heavy, 600);   // F-01 规则 21：隐藏期间任务回调不执行（原生 id 仍归本实例，dispose 照旧 clearInterval）
     heavy();
-    frame = requestAnimationFrame(track);
-    /* v105：弹层压缩按钮的即时重注入观察器。弹层每次打开/关闭都是 body 子树变异，rAF 去抖
-     * 合并同帧爆发；自身注入也会触发下一轮回查（存在性幂等，无环）。异常只降级为 heavy 兜底。 */
+    trackKick();
+    /* v105：弹层压缩按钮的即时重注入观察器。弹层经 Portal 挂 body 时开/关即 body 直属子层增删，rAF 去抖
+     * 合并同帧爆发；自身注入也会触发下一轮回查（存在性幂等，无环）。异常只降级为 heavy 兜底。
+     * F-01（规则 24，issue #518）：只观察 document.body 的直属子节点（childList，不开 subtree）——
+     * 此前 subtree:true 让流式期聊天区的每个节点插入都触发本回调（body 子树观察器风暴）；弹层内部
+     * 重渲染改由 heavy（600ms）对账兜回。压缩分隔线标注不再由本观察器驱动：改由快照帧到达
+     * （08 分片 render 尾部）、切回可见（api.trackResume）与 heavy 对账驱动，签名幂等、无变化不写 DOM。 */
     var hcObserver = null, hcObsQueued = false;
     try {
       hcObserver = new MutationObserver(function () {
@@ -1238,11 +1268,10 @@
         requestAnimationFrame(function () {
           hcObsQueued = false;
           syncCompactBtn();
-          syncCompactionRows();   // v421：时间线重渲染（React 行重建/新分隔线落位）的即时重注路径
-          syncModelPeakBadges();   // v480：模型选择器弹层打开/行重建的即时重注路径
+          syncModelPeakBadges();   // v480：模型选择器弹层打开/行重建的即时重注入路径
         });
       });
-      hcObserver.observe(document.body, { childList: true, subtree: true });
+      hcObserver.observe(document.body, { childList: true, subtree: false });
     } catch (e) { FATAL.cptErr = String(e); }
 
     syncPanel();
@@ -1268,6 +1297,7 @@
       cancelAnimationFrame(frame);
       cancelTipGrace();
       tipHoverCancel();   // v439：悬停门槛排程随实例销毁，不留跨代定时器
+      trackArmed = false;   // F-01 规则 21：循环随实例销毁熄火（heavy 自愈与 trackResume 均经 inactive() 自拒）
       if (excCopied) clearTimeout(excCopied.timer);
       if (themeObserver) themeObserver.disconnect();
       clearPillSurface();
@@ -1406,6 +1436,13 @@
       /* v356 系统状态：帧驱动的原地格面刷新 + 订阅意愿上报（格可见/格 tooltip/设置页/精简
        * chip 任一成立即 want；projectPath 仅本地 scope 上报，主进程据此定位项目卷）。 */
       sysmonTick: function () { if (!inactive()) sysmonApplyFace(); },
+      /* F-01 规则 21、22、24：hidden→visible 的 0ms 补拍槽（12 分片末的模块级单槽遍历 instances 调到这里）——
+       * 重启 track rAF 循环，并补一次压缩分隔线标注对账（隐藏期 heavy 被门控停拍）。幂等：已武装/隐藏中无操作。 */
+      trackResume: function () {
+        if (inactive() || document.hidden) return;
+        syncCompactionRows();
+        trackKick();
+      },
       sysmonInterested: function () {
         var r = { want: false, projectPath: "" };
         if (inactive()) return r;
@@ -1433,6 +1470,24 @@
     applyBarTheme();
     refreshWants();
     return api;
+  }
+  /* F-01 规则 22（specs/perf-lag-reduction.md）：切回可见的错峰补拍——模块级单槽，每次 hidden→visible 各至多
+   * 一次，多实例/多分栏共享（防惊群）。0ms 槽：重启全部实例的 track rAF 循环；300ms 槽：主进程补拉——
+   * 经既有插件请求通道发 stats-wake，主进程立即发起一帧泵查询并推送（旧主进程回 unknown action，无副作用）。
+   * requestId 只作身份、不登记回执回调（补拉无需回包；登记会在主进程不回执时占满回调表）。
+   * 50ms（桥心跳）与 150ms（有界补扫）两槽归 08、01、03 分片各自登记。 */
+  if (typeof onVisibilityResume === "function") {
+    onVisibilityResume(function () {
+      for (var i = 0; i < instances.length; i++) {
+        try { if (instances[i].trackResume) instances[i].trackResume(); } catch (e) { FATAL.trackResumeErr = String((e && e.stack) || e); }
+      }
+    }, 0);
+    onVisibilityResume(function () {
+      if (typeof mobileMode !== "undefined" && mobileMode) return;   // 移动端接收页没有主进程轮询插件请求
+      try {
+        pluginRequest("stats-wake", { requestId: "zusage-" + MY_GEN + "-" + (++pluginRequestSeq) });
+      } catch (e) { FATAL.statsWakeErr = String(e); }
+    }, 300);
   }
 /* 产物末尾以 `})();` 收尾 boot 闭包——overlay-rate/lifecycle 测试在此注入内窥代码，
  * 需要访问闭包内 state 与 renderAll；12 是最后一个分片，必须保留该收尾。 */

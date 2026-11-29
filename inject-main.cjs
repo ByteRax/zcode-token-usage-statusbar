@@ -2,7 +2,8 @@
  * 由 patch_install.py 在 app.asar 入口尾部追加一行 import 引入。
  * 职责：1) 向每个窗口注入 turn-stats.js + overlay.js（前者先注入：renderer 会话
  *          store 的只读投影统计，overlay 读 globalThis.ZUsageTurnStats；mtime 热更新）；
- *       2) 触发式拉取：fs.watch 监听 db 目录，db.sqlite/-wal 一有写入（去抖 300ms）就
+ *       2) 触发式拉取：fs.watch 监听 db 目录，db.sqlite/-wal 一有写入（按上帧耗时 300/800/1500ms
+ *          节流，规则 28）就
  *          查询并推送。限频 config.activity_min_ms（默认 1500ms），限频到点
  *          自动补拉，最后一笔写入不漏；完全空闲时零进程零轮询，仅兜底心跳
  *          （config.heartbeat_ms，默认 30s）防文件事件丢失（Node 官方文档：fs.watch
@@ -197,6 +198,36 @@ function isMainWindowState(wc) {
   try { return wc.getType() === "window"; } catch (e) { return false; }
 }
 
+/* 规则 27（specs/perf-lag-reduction.md）：speed_history / all_projects 推送指纹去重。
+ * zusage.py 给这两个字段各带一个不透明 rev（同一常驻进程内值被重算才变）；sentRevByWc 记每个
+ * 窗口「上一次实际发出的」rev（webContents.id → {字段: rev}）。本次载荷的 rev 与之相同 → 把该
+ * 字段换成 {_ref:"unchanged", rev}，渲染端复用本代缓存的对象引用；rev 不同或缺失（旧 zusage.py /
+ * 降级省略）→ 原样发送。全部推送路径都经 pushOnce，无一例外。
+ * 失效：窗口 destroyed / did-navigate / 重注入（injectOverlay）时删除——渲染端的全局缓存随页面与
+ * 代际清空，删记录保证下一帧必为全量；渲染端发现缓存缺失也会回发 need-full-snapshot。
+ * 只读载荷、只写 pushOnce 的浅拷贝：同一份 payload 推给多个窗口时不得改写共用对象。
+ * 随主进程生灭，不落盘。 */
+const REV_FIELDS = ["speed_history", "all_projects"];
+const sentRevByWc = new Map();
+function applyRevDedup(wcId, obj) {
+  const sent = sentRevByWc.get(wcId);
+  const next = {};
+  for (let i = 0; i < REV_FIELDS.length; i++) {
+    const field = REV_FIELDS[i];
+    const val = obj[field];
+    const rev = obj[field + "_rev"];
+    /* 字段缺失 / null / 无 rev：不记录（该字段上次的记录一并作废），原样发送 */
+    if (val === null || typeof val !== "object" || typeof rev !== "string" || !rev) continue;
+    /* 空轮表不去重、不记录：渲染端的轮表粘性链对空表不建缓存（不把「无数据」冒充历史），_ref 到了
+     * 只会换来一次 need-full-snapshot 再推全量、再登记，新库用户每帧多一次往返。空表本来就小。 */
+    if (field === "speed_history" && !(Array.isArray(val.turns) && val.turns.length)) continue;
+    if (sent && sent[field] === rev) obj[field] = { _ref: "unchanged", rev };
+    next[field] = rev;
+  }
+  if (next.speed_history !== undefined || next.all_projects !== undefined) sentRevByWc.set(wcId, next);
+  else sentRevByWc.delete(wcId);
+}
+
 function pushOnce(wc, payload) {
   if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc) || !payload || typeof payload !== "object") return;
   /* isLocalHostPage：用量快照是数据出口，与 pollPluginRequests 的信任边界同口径——
@@ -211,10 +242,111 @@ function pushOnce(wc, payload) {
     /* 未收集过按“可能有远端”处理（保守 fail-closed）；收集后无任何远端证据才是 false。 */
     remote_evidence: remoteEvidence.get(wc.id) !== false,
   });
+  applyRevDedup(wc.id, obj);   // 规则 27：只改上面这份浅拷贝
   /* U+2028/2029 转义：JSON.stringify 会输出裸字符，放进 executeJavaScript 字符串字面量
    * 有语法风险（zusage.py 侧 ensure_ascii 的同款考量；会话标题可能含任意文本） */
   const js = `window.__zusageUpdate && window.__zusageUpdate(${JSON.stringify(obj).replace(/[\u2028\u2029]/g, (c) => c === "\u2028" ? "\\u2028" : "\\u2029")})`;
   wc.executeJavaScript(js, true).catch(() => { });
+}
+
+/* 规则 22 / 28：渲染端切回可见（300ms 槽）经插件请求通道请求立即补拉一帧。不等 activity_min_ms
+ * 间隔，但仍受规则 16 的慢帧冷却约束（冷却期内保留请求，由到点的 scheduleRetry 补拍）；查询在途
+ * 或正在收集 wants 时忽略——那一帧本来就会推。返回是否受理（回执给渲染端）。 */
+let wakePending = false;
+function requestStatsWake() {
+  if (shuttingDown || busy || collectingWants || wakePending) return false;
+  wakePending = true;
+  maybeSpawn();
+  return true;
+}
+
+/* 规则 28（specs/perf-lag-reduction.md）：主进程后台节奏按宿主窗口状态分档。判定只读宿主窗口状态
+ * （BrowserWindow 的可见 / 最小化 / 焦点），不落盘。取不到窗口句柄的窗口（极简桩、非 BrowserWindow
+ * 载体）按「可见且聚焦」计：判不出来时退回旧版最勤的档位，绝不因为判不出而把插件请求通道冻住；
+ * 只有明确「全部隐藏」才暂停。 */
+function hostWindowOf(wc) {
+  try {
+    if (typeof BrowserWindow !== "function" || typeof BrowserWindow.fromWebContents !== "function") return null;
+    return BrowserWindow.fromWebContents(wc) || null;
+  } catch (e) { return null; }
+}
+function windowActivity() {   // "focused"（有窗口聚焦）| "visible"（全部失焦但仍有可见窗口）| "hidden"
+  let visible = false;
+  for (const wc of webContents.getAllWebContents()) {
+    if (!isMainWindowState(wc) || wc.isDestroyed()) continue;
+    const win = hostWindowOf(wc);
+    if (!win) return "focused";
+    let shown = true, min = false, focused = false;
+    try { shown = win.isVisible(); min = win.isMinimized(); focused = win.isFocused(); } catch (e) { }
+    if (!shown || min) continue;
+    visible = true;
+    if (focused) return "focused";
+  }
+  return visible ? "visible" : "hidden";
+}
+const PLUGIN_POLL_VISIBLE_MS = 5000;
+let pluginPolledAt = 0;
+/* 插件请求通道是否到拍：定时器拓扑不变（仍是 1s 节拍、回调仍是 pollPluginRequests），任务回调按
+ * 窗口状态限频——聚焦时每拍执行（节拍即 1000ms）；全部失焦但仍可见 5s 一次；全部隐藏不执行
+ * （每拍只剩这一次宿主窗口状态判定，零 executeJavaScript）。直接调用 pollPluginRequests（测试 /
+ * 窗口事件补拍）不经本门。 */
+function pluginPollDue(now) {
+  const activity = windowActivity();
+  if (activity === "hidden") return false;
+  if (activity === "focused") { pluginPolledAt = now; return true; }
+  if (now - pluginPolledAt < PLUGIN_POLL_VISIBLE_MS - 20) return false;
+  pluginPolledAt = now;
+  return true;
+}
+/* 热更轮询与兜底心跳的隐藏暂停态。mainPausedNow 记最近一次判定是否「全部隐藏」；
+ * hot_reload === true（开发档）不受影响。 */
+let mainPausedNow = false;
+function mainPaused(cfg) { return mainPausedNow && !(cfg && cfg.hot_reload === true); }
+/* 窗口状态对账。event 为真表示来自窗口事件（show / restore / focus）：立即补一拍请求通道轮询；
+ * 若此前处于全隐藏暂停态，再把暂停期间欠下的一拍热更与心跳补上（「恢复可见立即执行一拍」）。
+ * event 为假（热更节拍内）只更新档位：它是窗口事件丢失时的恢复哨兵——下一拍（≤ hotTickMs）自己对账，
+ * 不会永久暂停。 */
+function syncMainCadence(event) {
+  const next = windowActivity();
+  const wasPaused = mainPausedNow;
+  mainPausedNow = next === "hidden";
+  /* 规则 29：系统状态采样器在全部窗口隐藏时放宽到 max(intervalMs, 30000)，恢复可见立即补采一拍 */
+  if (sysmonClient && typeof sysmonClient.setHidden === "function") sysmonClient.setHidden(mainPausedNow);
+  if (mainPausedNow || !event) return;
+  pluginPolledAt = 0;
+  pollPluginRequests();
+  if (wasPaused) { hotTickBody(); maybeSpawn(); }
+}
+function onHostWindowActivity() {
+  if (shuttingDown) return;
+  syncMainCadence(true);
+}
+const activityHooked = new Set();   // 已挂窗口事件监听的 webContents.id
+function hookHostWindowActivity(wc) {
+  if (activityHooked.has(wc.id)) return;
+  try {
+    const win = hostWindowOf(wc);
+    if (!win || typeof win.on !== "function") return;   // 窗口句柄尚未就绪：injectOverlay / 下一拍再试
+    for (const ev of ["show", "restore", "focus"]) win.on(ev, onHostWindowActivity);
+    activityHooked.add(wc.id);
+  } catch (e) { }
+}
+
+/* 规则 28：wants（各窗口上报的会话 id 集）5s 内复用，请求集未变不重算。缓存只存各窗口 wants 求值的
+ * 原始返回串，按窗口 id 对齐；窗口集合变化、导航 / 重载 / 重注入、窗口 IPC（焦点会话 / 工作区 / 任务）
+ * 变化即作废该窗——会话切换仍即时生效，渲染端自发的 pane 级切换（无 IPC）最晚 5s 被看到。
+ * 主进程内存，不落盘。 */
+const WANTS_REUSE_MS = 5000;
+let wantsCacheAt = 0;
+const wantsCache = new Map();   // webContents.id → wants 求值返回串
+/* 作废代际：在途的 wants 求值结算时对不上就丢弃。作废缓存的那一刻可能正有一次求值在途——页面加载时渲染进程忙，
+ * 求值会排在注入脚本之后执行，读到的是新浮层尚未认领输入框时的空回退串；它若在作废之后才结算，会把空串当
+ * 「成功读」写回缓存并复用 5s，作废等于白做。每窗一个代际，整表作废另有总代际（clear 会抹掉逐窗记录）。 */
+const wantsGen = new Map();     // webContents.id → 该窗的作废代际
+let wantsGenAll = 0;
+function invalidateWants(wcId) {
+  if (wcId === undefined) { wantsCache.clear(); wantsGen.clear(); wantsGenAll++; }
+  else { wantsCache.delete(wcId); wantsGen.set(wcId, (wantsGen.get(wcId) || 0) + 1); }
 }
 
 /* 每窗口焦点会话：客户端渲染端把 activeTaskId 经此通道同步给主进程（CUA PiP 所用通道），
@@ -261,6 +393,7 @@ try {
     if (normalized.some((r) => r.kind === "remote" && REMOTE_IDENTITY_RE.test(r.identity))) {
       remoteEvidence.set(e.sender.id, true);
     }
+    invalidateWants(e.sender.id);   // 规则 28：该窗 wants 缓存作废，下一拍重新求值
     scheduleRetry(300);
   });
   ipcMain.on("zcode:sync-web-remote-control-tasks", (e, rows) => {
@@ -274,6 +407,7 @@ try {
     }
     windowTasks.set(e.sender.id, tasks);
     invalidateMobileTarget(e.sender.id);
+    invalidateWants(e.sender.id);
     let remoteTask = false;
     for (const scopes of tasks.values()) {
       if ([...scopes].some((id) => REMOTE_IDENTITY_RE.test(id))) { remoteTask = true; break; }
@@ -287,6 +421,7 @@ try {
     const val = s && s.length <= 255 && /^[A-Za-z0-9_-]+$/.test(s) ? s : "";
     const prev = activeSid.get(e.sender.id);
     activeSid.set(e.sender.id, val);
+    invalidateWants(e.sender.id);
     if (prev !== val) scheduleRetry(800);   // 会话切换/窗口就绪：尽快按新会话拉一次（限频器仍生效）
   });
 } catch (e) { LOG("ipc hook failed:", e.message); }
@@ -446,6 +581,7 @@ function remotePollMs() {
 
 let busy = false;
 let pushCount = 0;
+let diagBootPending = true;   // 规则 26：首个成功落盘的 diag 之前为真（见 handlePayload）
 let lastSpawn = 0;    // 上次发起查询时刻（activity_min_ms 限频用）
 let lastQueryMs = 0;  // 上一帧实际耗时（规则 16：慢帧自适应冷却，占空比封顶约 50%）
 let lastDoneAt = 0;   // 上一帧结算时刻（冷却从结算起算：从发起起算时慢帧结算瞬间间隔已满，仍会无缝连发）
@@ -567,35 +703,51 @@ function handlePayload(payload) {
   if (disabled) clearRemoteRecovery(); // 关闭期间返回的迟到成功快照也不能重建粘性标记。
   else lastHadRemote = keys.some((key) => isRemoteSid(key) || pendingSids.has(key));
   for (const wc of webContents.getAllWebContents()) pushOnce(wc, payload);
-  // 定位诊断：每 ~15 次拉取收集每个窗口各自的 __zusageDiag，附加泵侧证据后写 diag-<n>.json
-  // （多窗口互不覆盖）。config.diag 显式 false 关闭（省常驻 executeJavaScript + 同步写盘，
-  // 排障时设回 true 或删键即恢复，缺省开）。
-  if (++pushCount % 15 === 1 && readCfgCached().diag !== false) {
-    let idx = 0;
-    for (const wc of webContents.getAllWebContents()) {
-      if (!isMainWindowState(wc) || wc.isDestroyed()) continue;
-      const file = path.join(HERE, "diag-" + idx + ".json");
-      idx++;
-      wc.executeJavaScript("JSON.stringify(window.__zusageDiag||null)", true)
-        .then((s) => {
-          if (s && s !== "null") {
-            try {
-              const obj = JSON.parse(s);
-              obj.pump = {
-                version: 10,
-                resident: !!pyRes,
-                activeMap: Array.from(activeSid.entries()).slice(0, 12),
-                wants: lastWants,
-              };
-              obj.enginePatch = enginePatcher ? enginePatcher.status() : null;
-              fs.writeFileSync(file, JSON.stringify(obj));
-            } catch (e2) {
-              try { fs.writeFileSync(file, s); } catch (e) { }
-            }
+  /* 定位诊断：收集每个窗口各自的 __zusageDiag，附加泵侧证据后写 diag-<n>.json（多窗口互不覆盖）。
+   * 规则 26（specs/perf-lag-reduction.md）诊断落盘门控：首个推送帧（pushCount === 1）恒写——
+   * install_monitor.py 只靠 diag-<n>.json 的更新时间确认注入链路已加载；此后仅 config.diag === true
+   * （显式开启）时按原节奏（每 15 次推送）收集，diag 缺省 / false / 非布尔一律关闭（缺省由开改关，
+   * 省掉常驻 executeJavaScript + 同步写盘）。
+   * diagBootPending：首帧时渲染端可能尚未注入（__zusageDiag 不存在，读回 "null" 不落盘）——这不算
+   * 「首帧已写」，否则默认关的用户 monitor 永远等不到注入证据；于是沿每 15 次的节奏续探，直到首次
+   * 成功落盘为止（失败探测只多一次 evaluate，不写盘）。 */
+  pushCount++;
+  const diagOn = readCfgCached().diag === true;
+  if (pushCount === 1 || (pushCount % 15 === 1 && (diagOn || diagBootPending))) collectDiag();
+}
+
+/* 收集每个窗口各自的 __zusageDiag 写 diag-<n>.json（多窗口互不覆盖）。泵侧按上面的门控调用；
+ * injectOverlay 成功后若首份 diag 还没落盘也补探一次——首帧可能早于注入（读回 null），而空闲会话
+ * 的下一帧要等到第 16 次推送才来，install_monitor 会在 120 秒后才见不到注入证据。 */
+function collectDiag() {
+  let idx = 0;
+  for (const wc of webContents.getAllWebContents()) {
+    if (!isMainWindowState(wc) || wc.isDestroyed()) continue;
+    const file = path.join(HERE, "diag-" + idx + ".json");
+    idx++;
+    /* 只读宿主本地页（与 pushOnce / pollPluginRequests 同口径）：外部页面既没有 __zusageDiag，
+     * 也不能把它返回的任意内容落盘。文件序号仍按窗口顺序编，不受跳过影响。 */
+    if (!isLocalHostPage(wc)) continue;
+    wc.executeJavaScript("JSON.stringify(window.__zusageDiag||null)", true)
+      .then((s) => {
+        if (s && s !== "null") {
+          diagBootPending = false;
+          try {
+            const obj = JSON.parse(s);
+            obj.pump = {
+              version: 10,
+              resident: !!pyRes,
+              activeMap: Array.from(activeSid.entries()).slice(0, 12),
+              wants: lastWants,
+            };
+            obj.enginePatch = enginePatcher ? enginePatcher.status() : null;
+            fs.writeFileSync(file, JSON.stringify(obj));
+          } catch (e2) {
+            try { fs.writeFileSync(file, s); } catch (e) { }
           }
-        })
-        .catch(() => { });
-    }
+        }
+      })
+      .catch(() => { });
   }
 }
 
@@ -800,6 +952,8 @@ function maybeSpawn() {
     activeSid.clear();
     lastWants = "";
     lastStamp = 0;
+    wakePending = false;      // 规则 22/28：无窗时丢弃未消费的唤醒请求
+    invalidateWants();
     return;
   }
   if (busy || collectingWants) { scheduleRetry(300); return; }
@@ -825,6 +979,14 @@ function maybeSpawn() {
   let sysmonPruned = false;   // v356：兜底清订阅（destroyed 常规路径之外）；删过要补一次同步，否则渲染端请求在队列中时窗口销毁会留下泄漏订阅
   for (const id of sysmonSubs.keys()) if (!liveIds.has(id)) { sysmonSubs.delete(id); sysmonConfigs.delete(id); sysmonPaths.delete(id); sysmonPruned = true; }
   if (sysmonPruned) sysmonSyncSubscribed();
+  /* 规则 27/28：已销毁窗口的 rev 记录与 wants 缓存一并修剪（destroyed 回调漏注册时兜底），防长进程内无界累积 */
+  for (const id of sentRevByWc.keys()) if (!liveIds.has(id)) sentRevByWc.delete(id);
+  for (const id of wantsCache.keys()) if (!liveIds.has(id)) wantsCache.delete(id);
+  for (const id of wantsGen.keys()) if (!liveIds.has(id)) wantsGen.delete(id);
+  /* 规则 28：wants 5s 内复用——全部窗口都有 5s 内的成功求值串时跳过本轮页面求值（每窗一次
+   * executeJavaScript 是泵在渲染端的主进程外开销），直接用缓存拼请求；请求集未变仍由下方短路
+   * 不重算。窗口集合变化 / 导航重载 / 窗口 IPC（焦点会话、工作区、任务）已各自作废对应缓存。 */
+  const wantsFresh = Date.now() - wantsCacheAt < WANTS_REUSE_MS && wcs.every((wc) => wantsCache.has(wc.id));
   const withTimeout = (p, ms) => {
     let timer;
     return Promise.race([p, new Promise((r) => { timer = setTimeout(() => r(""), ms); })])
@@ -835,10 +997,23 @@ function maybeSpawn() {
    * 多服务器路由）。 */
   collectingWants = true;
   const readWantsJs = '(function(){var a=window.__zusageWantSids;if(!a||!a.length){a=window.__zusageWantSid?[window.__zusageWantSid]:[]}return JSON.stringify({s:a,w:window.__zusageSidWs||{},p:window.__zusagePaneScopes||{}})})()';
+  /* 发起时的作废代际：结算时对不上（求值期间该窗被重注入 / 导航 / 窗口 IPC 作废）就不进缓存 */
+  const genAll = wantsGenAll, genOf = new Map(wcs.map((wc) => [wc.id, wantsGen.get(wc.id) || 0]));
   /* Promise.resolve().then 包裹：renderer 同步销毁时 executeJavaScript 直接 throw，
    * 转成 rejected promise 交给 catch 吞掉，别把整轮收集锁死 */
-  Promise.all(wcs.map((wc) => withTimeout(Promise.resolve().then(() => wc.executeJavaScript(readWantsJs, true)).catch(() => ""), 1000)))
+  Promise.all(wcs.map((wc) => wantsFresh
+    ? Promise.resolve(wantsCache.get(wc.id))
+    : withTimeout(Promise.resolve().then(() => wc.executeJavaScript(readWantsJs, true)).catch(() => ""), 1000)))
     .then((vals) => {
+      if (!wantsFresh) {   // 规则 28：真实求值的结果进缓存；读失败的空串不缓存（下一拍重读）
+        let kept = false;
+        for (let i = 0; i < wcs.length; i++) {
+          if (wantsGenAll !== genAll || (wantsGen.get(wcs[i].id) || 0) !== genOf.get(wcs[i].id)) continue;   // 求值期间已作废：结果是作废前的页面状态，丢弃
+          if (vals[i]) wantsCache.set(wcs[i].id, vals[i]); else wantsCache.delete(wcs[i].id);
+          kept = true;
+        }
+        if (kept) wantsCacheAt = Date.now();   // 有窗口被丢弃时它没有缓存项，下一拍 wantsFresh 不成立、重新求值
+      }
       if (shuttingDown || !hasWindows()) { stopResident(); return; }
       /* 汇总全部窗口的全部 pane 会话（去重）：request.sids 无 identity、
        * request.scopes 带 workspaceIdentity（远端路由键）；add 的去重按 (sid, identity) 对。 */
@@ -906,15 +1081,19 @@ function maybeSpawn() {
       const now = Date.now();
       const remoteActive = keys.some((s) => isRemoteSid(s));
       const pendingDue = keys.some((s) => { const t = pendingSids.get(s); return t !== undefined && t <= now; });
-      if (key === lastWants && src === lastSourceStamp && st && st === lastStamp && !remoteActive && !pendingDue) return;
+      /* 规则 22/28：stats-wake 置位的 wakePending 让本帧越过「请求集未变」短路与 activity_min_ms
+       * 限频（切回可见立即补拉一帧）；下面的规则 16 冷却门仍生效。 */
+      const forced = wakePending;
+      if (!forced && key === lastWants && src === lastSourceStamp && st && st === lastStamp && !remoteActive && !pendingDue) return;
       const effWait = (remoteActive || pendingDue) ? remotePollMs() : wait;
       /* 规则 16 慢帧冷却：结算后须再等 ≥ 上帧实耗才放行 → 占空比 T/(T+T) ≤ 50%。对所有帧生效、
        * 不设「T > 有效间隔」门槛：真库实测冷帧 ~1.05s 低于 activity_min_ms(1.5s)，有门槛时冷却不介入，
        * 占空比仍达 ~70%（T 贴近间隔时近 100%），且在 T 跨过间隔处从 ~100% 骤降到 50%（不连续）。
        * T ≤ 有效间隔/2 时该门被上面的旧限频门覆盖（下一帧 ≥ 发起+间隔 ≥ 结算+T），行为逐字不变。 */
       const cool = lastDoneAt + lastQueryMs - now;
-      if (cool > 0) { scheduleRetry(cool + 50); return; }
-      if (now - lastSpawn < effWait) { scheduleRetry(effWait - (now - lastSpawn) + 50); return; }
+      if (cool > 0) { scheduleRetry(cool + 50); return; }   // 冷却期内 wakePending 保留：到点的补拍即唤醒帧
+      if (!forced && now - lastSpawn < effWait) { scheduleRetry(effWait - (now - lastSpawn) + 50); return; }
+      wakePending = false;
       lastWants = key;
       lastSourceStamp = src;
       lastRequest = request;
@@ -927,23 +1106,37 @@ function maybeSpawn() {
     .finally(() => { collectingWants = false; });
 }
 
-/* 监听 db 目录：WAL/主库一有写入立刻（去抖 300ms）触发拉取；完全空闲时零进程零轮询 */
+/* 监听 db 目录：WAL/主库一有写入就触发拉取；完全空闲时零进程零轮询。
+ * 规则 28（specs/perf-lag-reduction.md）：事件触发的对账间隔按上一帧实耗动态退避——
+ * lastQueryMs < 300 → 300ms，< 800 → 800ms，否则 1500ms（慢帧用户不再被每次写入立刻拖进下一帧）。
+ * 实现是「突发首事件起一个档位时长内必对账、后到事件不顺延」的节流，不是尾随去抖：去抖间隔拉长后，
+ * 流式期持续写入（事件间隔恒小于去抖）会把定时器无限重置、泵被饿死；节流保证任一写入之后 ≤ 一个
+ * 档位时长必有 maybeSpawn（其内 activity_min_ms 限频与规则 16 冷却照旧），突发结束后的最后一笔
+ * 同样不漏。 */
 let debounceTimer = 0;
 let dbWatcher = null;
+function dbEventDelayMs() {
+  const t = lastQueryMs;
+  return t >= 800 ? 1500 : t >= 300 ? 800 : 300;
+}
+function fireDbEvent() {
+  debounceTimer = 0;
+  maybeSpawn();
+  /* v348：远控页面用量与桌面用量采用相同的刷新触发条件——DB 写入（每次请求落库）即对账推送，
+   * 不再由 mobile-relay 自己 1.5s 轮询；查询节流在其内部（MIN_PUSH_INTERVAL_MS）。 */
+  try { if (mobileRelay) mobileRelay.pump(); } catch (e) { }
+}
+function onDbEvent(ev, f) {
+  const base = path.basename(dbFile()) || "db.sqlite";
+  if (f && !String(f).startsWith(base)) return;
+  if (debounceTimer) return;   // 本突发已排程：不顺延（见上）
+  debounceTimer = setTimeout(fireDbEvent, dbEventDelayMs());
+  if (debounceTimer && typeof debounceTimer.unref === "function") debounceTimer.unref();
+}
 function watchDb() {
   if (dbWatcher) return;
   try {
-    const base = path.basename(dbFile()) || "db.sqlite";
-    dbWatcher = fs.watch(dbDir(), (ev, f) => {
-      if (f && !String(f).startsWith(base)) return;
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
-        maybeSpawn();
-        /* v348：远控页面用量与桌面用量采用相同的刷新触发条件——DB 写入（每次请求落库）即对账推送，
-         * 不再由 mobile-relay 自己 1.5s 轮询；查询节流在其内部（MIN_PUSH_INTERVAL_MS）。 */
-        try { if (mobileRelay) mobileRelay.pump(); } catch (e) { }
-      }, 300);
-    });
+    dbWatcher = fs.watch(dbDir(), onDbEvent);
     dbWatcher.on("error", () => {
       LOG("db watcher error, re-arm in 5s");
       try { dbWatcher.close(); } catch (e) { }
@@ -966,10 +1159,13 @@ let overlayMtimeKnown = false;
 let zusageMtime = 0;
 let pricingMtime = 0;
 const hotTickMs = readCfg().hot_reload === true ? 2000 : 5000;
-setInterval(() => {
+function hotTickBody() {
   const cfg = readCfgCached();
-  if (!residentAllowed()) stopResident();
-    if (cfg.hot_reload === false) return;
+  if (!residentAllowed()) stopResident();   // 常驻 Python 的启停守卫：不受规则 28 的隐藏暂停影响
+  syncMainCadence(false);                    // 规则 28：窗口状态对账（窗口事件丢失时的恢复哨兵）
+  /* 规则 28：全部窗口隐藏且 hot_reload !== true（开发档不受影响）时暂停 mtime 轮询与 .cjs 热换；
+   * 显式 false 仍是每次 tick 现读、即时禁用。 */
+  if (cfg.hot_reload === false || mainPaused(cfg)) return;
     hotReloadIfChanged();
     hotReloadMainModules();   // v258：主进程 .cjs 子模块同拍热换（八个：六基础模块 + sysmon-client.cjs + mobile-relay.cjs；mtime 轮询，与 renderer 资产同节奏）
   try {
@@ -992,8 +1188,11 @@ setInterval(() => {
     }
     overlayMtimeKnown = true;
   } catch (e) { }
-}, hotTickMs);
-setInterval(maybeSpawn, Math.max(10000, readCfg().heartbeat_ms | 0 || 30000));   // 兜底心跳：防文件事件丢失
+}
+setInterval(hotTickBody, hotTickMs);
+/* 兜底心跳：防文件事件丢失。规则 28：全部窗口隐藏且 hot_reload !== true 时暂停（恢复可见由
+ * syncMainCadence 立即补一拍）；定时器拓扑不变，暂停只是该拍不查询。 */
+setInterval(() => { if (!mainPaused(readCfgCached())) maybeSpawn(); }, Math.max(10000, readCfg().heartbeat_ms | 0 || 30000));
 watchDb();
 maybeSpawn();   // 启动先拉一次
 
@@ -1010,8 +1209,19 @@ function pushPluginState(wc, state) {
     resetBadgeEnabled: resetBadgeEnabled(), restartNotice: readCfgCached().restart_notice !== false,
     enhanceEnabled: enhanceEnabled(), enhanceProvider: enhanceProviderView(), mobileRelayEnabled: mobileEnabled(), mobileRelaySupported: true,
     quotaSources: quotaClient ? quotaClient.sourcesConfig() : [], enginePatch: enginePatcher ? enginePatcher.status() : null, feedbackVersion: 1,
+    /* 规则 26：诊断真值随插件状态下发——渲染端「每 5 秒同步 mount 诊断」只在显式 true 时执行；旧主进程缺键按 false。 */
+    diag: readCfgCached().diag === true,
     relaunchSupported: true };   // v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main），缺标记=旧主进程必然没有该动作分支
   wc.executeJavaScript(`window.__zusagePluginUpdate && window.__zusagePluginUpdate(${JSON.stringify(payload)})`, true).catch(() => { });
+}
+/* 最近一次成功快照的原样补推（含额度合并；quota 开关语义与 handlePayload / injectOverlay 的暖推同款）。
+ * 规则 27 的 need-full-snapshot 用它在清掉 rev 记录后立即补一帧全量；无快照返回 false。 */
+function pushLastGoodFull(wc) {
+  if (!lastGoodPayload) return false;
+  const warm = (quotaClient && quotaEnabled())
+    ? Object.assign({}, lastGoodPayload, { quota: quotaClient.view() }) : lastGoodPayload;
+  pushOnce(wc, warm);
+  return true;
 }
 /* ack 必须先于更新器初始化：createUpdater 会在创建瞬间快照 marker 状态并作为首帧
  * 推送——若 ack 后跑，已清除的「待重启」会在重启后的第一分钟被误报（实测 2026-11-01）。 */
@@ -1508,6 +1718,8 @@ function createSysmonClientInstance() {
     if (sysmonSubMeta) {   // v358 热换重建/缺席后补建：回放最近一次 want 请求的 cfg 与项目卷（未订阅态只写字段，不触发采样）
       try { sysmonClient.applyConfig(sysmonSubMeta.cfg, sysmonSubMeta.hasProjectPath ? sysmonSubMeta.projectPath : undefined); } catch (e) { LOG("sysmon meta replay failed:", (e && e.message) || e); }
     }
+    /* 规则 29：实例（重）建时对齐当前窗口状态——全部隐藏期间热换/补建的采样器直接进隐藏档 */
+    if (sysmonClient && typeof sysmonClient.setHidden === "function" && typeof mainPausedNow !== "undefined" && mainPausedNow) sysmonClient.setHidden(true);
     return sysmonClient;
   } catch (e) {
     sysmonClient = null;   // 热换路径旧实例已 dispose：不留僵尸引用（冷启动本就是 null）
@@ -2788,6 +3000,9 @@ function syncGitWatchers(all) {
 }
 
 async function pollPluginRequests() {
+  /* 规则 28：1s 节拍内按窗口状态限频（聚焦每拍 / 失焦可见 5s / 全隐藏不执行）。typeof 守卫：切片
+   * 测试只装载本函数体，没有 pluginPollDue 时按到拍处理。 */
+  if (typeof pluginPollDue === "function" && !pluginPollDue(Date.now())) return;
   if (pluginRequestBusy) return;
   pluginRequestBusy = true;
   try {
@@ -2861,6 +3076,12 @@ async function pollPluginRequests() {
           const refreshed = !!(sysmonClient && sysmonWantAny());
           if (refreshed) sysmonClient.refreshNow();
           deliverPluginRequest(wc, req.requestId, refreshed ? { ok: true, pending: true } : { ok: false, error: "sysmon not subscribed" });
+        } else if (req && req.action === "stats-wake") {   // 规则 22/28：切回可见，立即补拉一帧（不等 activity_min_ms，仍受规则 16 冷却）
+          deliverPluginRequest(wc, req.requestId, requestStatsWake() ? { ok: true } : { ok: false, error: "busy" });
+        } else if (req && req.action === "need-full-snapshot") {   // 规则 27：渲染端 _ref 缓存缺失 → 清记录并立即补推全量
+          sentRevByWc.delete(wc.id);
+          const pushed = pushLastGoodFull(wc);
+          deliverPluginRequest(wc, req.requestId, pushed ? { ok: true } : { ok: false, error: "no snapshot" });
         } else if (req && req.action === "open-ext-view") {   // Phase 1：弹层/设置快捷按钮唤起扩展视图
           const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : "";
           if (!viewId) {
@@ -2975,6 +3196,11 @@ if (pluginUpdater) pluginUpdater.tick().catch((e) => LOG("plugin auto update:", 
 
 function injectOverlay(wc, reload = false) {
   if (!overlaySrc || !isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) return;   // 外部页面不注入（数据面门控，同 pollPluginRequests）
+  /* 规则 27：首注入 / 重注入 = 渲染端全局缓存换代，rev 记录作废，下一帧必为全量（下方暖推即全量）。
+   * 规则 28：页面可能是重载后的新文档，wants 缓存作废；窗口句柄此刻必已就绪，补挂可见性事件。 */
+  sentRevByWc.delete(wc.id);
+  invalidateWants(wc.id);
+  hookHostWindowActivity(wc);
   const cleanup = '(function(){if(window.__zusageDispose)window.__zusageDispose();else{document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc").forEach(function(e){e.remove()});if(window.__zusageRateCleanup)window.__zusageRateCleanup()}window.__zusageOverlay=false;})();\n';
   /* turn-stats.js 先于 overlay.js 注入（IIFE 幂等，重复执行只是重挂 ZUsageTurnStats）：
    * overlay 启动即读取该全局做实时/确定性统计；overlay 缺它时自动降级为 DB 轮询路径。 */
@@ -2989,6 +3215,14 @@ function injectOverlay(wc, reload = false) {
         ? Object.assign({}, lastGoodPayload, { quota: quotaClient.view() }) : lastGoodPayload;
       pushOnce(wc, warm);
     }
+    /* 规则 26：首份 diag 还没落盘（首帧早于注入）时，渲染端既已就绪就立即补探一次 */
+    if (diagBootPending) collectDiag();
+    /* 规则 28：注入入口那次作废只管得住它之前发起的求值（代际对不上会丢弃）。注入在途期间发起的求值排在注入
+     * 脚本之后执行，读到的是浮层首个有效 refreshWants 之前的空回退串（输入框未就绪），而它算「成功读」会缓存 5s——
+     * 新窗口 / 整页重载后，分栏里的非聚焦会话与远端绑定要等下一个触发点才被看到（聚焦会话恒由 activeSid 带上，
+     * 不受影响）。注入脚本完成后再作废一次（换代，丢弃那批在途求值）并安排补拍。 */
+    invalidateWants(wc.id);
+    scheduleRetry(300);
   }).catch(() => { });
 }
 
@@ -2998,6 +3232,10 @@ const hook = (wc) => {
                      // 省重启后首查的串行解释器启动；pyRes 已在/无窗/不稳定时内部自拒，
                      // 预热后无查询则随 30s 空闲自停回收（空闲零进程契约不变）。
   wc.on("destroyed", () => {
+    /* 规则 27/28：随窗口销毁释放本窗的 rev 记录、wants 缓存与窗口事件挂载标记 */
+    sentRevByWc.delete(wc.id);
+    invalidateWants(wc.id);
+    activityHooked.delete(wc.id);
     activeSid.delete(wc.id);
     windowWorkspaces.delete(wc.id);
     windowTasks.delete(wc.id);
@@ -3020,19 +3258,31 @@ const hook = (wc) => {
   wc.on("did-start-navigation", (event, url, inPlace, isMainFrame) => {
     if (isMainFrame === false || inPlace) return;
     if (mobileTarget && mobileTarget.wc === wc) { mobileDiscovery++; revokeMobileTarget(); }
+    /* 规则 27/28：主文档即将换新（渲染端全局缓存随之清空）——rev 记录与 wants 缓存先行作废 */
+    sentRevByWc.delete(wc.id);
+    invalidateWants(wc.id);
     windowQuotaSelections.set(wc.id, {});
     syncQuotaProviders();
   });
+  /* 规则 27/28：主文档导航完成（整页重载 / 跳转；SPA 的 pushState 属 did-navigate-in-page，不触发）。
+   * did-start-navigation 后导航被取消时这里多删一次记录，代价只是下一帧全量，安全方向。 */
+  wc.on("did-navigate", () => { sentRevByWc.delete(wc.id); invalidateWants(wc.id); });
+  hookHostWindowActivity(wc);   // 规则 28：窗口可见性/焦点事件（句柄未就绪时由 injectOverlay 重试）
   /* dom-ready 即注入（v13）：did-finish-load 要等全部子资源（图片/字体/懒加载）结束才
    * 触发，重启后条晚出现数秒；dom-ready 在 DOM 可用时到达，overlay 自带输入框轮询等待，
    * 早注入无副作用；did-finish-load 保留兜底（SPA 内部导航后重新装载的情况）。 */
-  wc.on("dom-ready", () => injectOverlay(wc));
-  wc.on("did-finish-load", () => injectOverlay(wc));
+  /* 规则 27/28：页面装载完成 = 渲染端全局缓存换代。rev 记录与 wants 缓存先行作废再注入——injectOverlay
+   * 自己也会删，但它对未就绪 / 外部页会早退，did-finish-load 与 dom-ready 必须是独立成立的失效点。 */
+  const onLoad = () => { sentRevByWc.delete(wc.id); invalidateWants(wc.id); injectOverlay(wc); };
+  wc.on("dom-ready", onLoad);
+  wc.on("did-finish-load", onLoad);
   if (wc.isLoading()) return;
   injectOverlay(wc);
 };
 app.on("web-contents-created", (e, wc) => hook(wc));
 for (const wc of webContents.getAllWebContents()) hook(wc);
+/* 规则 28：app 级窗口焦点变化也补一拍（窗口自身的 focus 事件之外的双保险） */
+app.on("browser-window-focus", onHostWindowActivity);
 
 /* 测试接缝：vm 沙箱加载后取内部引用复现真实控制流；生产加载方（asar 动态 import）不用它。 */
 if (typeof module === "object" && module && module.exports) {
@@ -3045,6 +3295,11 @@ if (typeof module === "object" && module && module.exports) {
     disposeQuotaSubsystem,   // v258：退出清理测试入口（watcher 关闭断言）
     quotaWatcherCount: () => quotaWatchers.length,
     hotModuleState: () => ({ mtimes: { ...hotModuleMtimes }, busy: hotMainBusy, hashes: { ...loadedHashes } }),
+    /* F-01（specs/perf-lag-reduction.md 规则 26–28）主进程侧测试入口 */
+    pollPluginRequests, pushOnce, requestStatsWake, pushLastGoodFull, hotTickBody, onDbEvent, fireDbEvent,
+    windowActivity, syncMainCadence, pluginPollDue,
+    perfState: () => ({ sentRevByWc, wantsCache, sent: (id) => ({ ...(sentRevByWc.get(id) || {}) }),
+      wakePending, mainPausedNow, pushCount, diagBootPending }),
   };
 }
 
@@ -3057,6 +3312,8 @@ app.on("before-quit", () => {
   if (mobileRelay) { try { mobileRelay.dispose(); } catch (e) { } mobileRelay = null; }
   clearTimeout(retryTimer);
   clearTimeout(debounceTimer);
+  debounceTimer = 0;
+  wakePending = false;
   clearTimeout(pendingZipDebounce);
   stopResident();
   disposeQuotaSubsystem();   // v258：连同凭据目录 watcher 一并释放（此前 watcher 从不关闭）

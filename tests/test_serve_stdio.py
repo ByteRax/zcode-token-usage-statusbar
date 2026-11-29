@@ -60,6 +60,10 @@ class ServeStdinTests(unittest.TestCase):
         self.home.mkdir()
 
     def serve(self, env, raw):
+        return self.frames(env, raw, 1)[0]
+
+    def frames(self, env, raw, count):
+        """起一个 serve 子进程喂 count 行请求，返回逐行解析的快照帧。"""
         proc = subprocess.Popen(
             [sys.executable, "-B", str(self.root / "zusage.py"), "serve"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -71,12 +75,32 @@ class ServeStdinTests(unittest.TestCase):
             proc.communicate()
             raise
         self.assertEqual(proc.returncode, 0, err[-400:])
-        self.assertEqual(out.count(b"\n"), 1, "一个请求一行快照")
-        return json.loads(out.decode("utf-8"))
+        self.assertEqual(out.count(b"\n"), count, "一个请求一行快照")
+        return [json.loads(line) for line in out.decode("utf-8").splitlines()]
 
     @staticmethod
     def scoped_row(payload):
         return next(row for row in payload["recent"] if row.get("workspace_identity"))
+
+    def seed_db(self):
+        """隔离 HOME 下建一张带完整表结构的用量库（桌面帧的 speed_history / all_projects 才有数据源）。"""
+        import sqlite3
+        sys.path.insert(0, str(REPO))
+        from tests.helpers.py_test_support import load_module
+        schema = load_module("serve_stdio_schema", REPO / "tests/test_statusbar_rate.py").SCHEMA
+        db = self.home / ".zcode" / "cli" / "db" / "db.sqlite"
+        db.parent.mkdir(parents=True)
+        con = sqlite3.connect(str(db))
+        self.addCleanup(con.close)
+        con.executescript(schema)
+        con.execute("insert into session(id,title,project_id,directory) values ('s1','one','proj_repo','/repo')")
+        con.execute("""insert into model_usage
+            (id,session_id,turn_id,query_source,provider_id,model_id,status,
+             started_at,first_token_at,completed_at,input_tokens,output_tokens,
+             reasoning_tokens,cache_read_input_tokens,cache_creation_input_tokens)
+            values ('a','s1','t1','main_turn','p','glm','completed',1000,1100,5000,100,300,0,0,0)""")
+        con.commit()
+        con.close()
 
     def test_non_ascii_workspace_identity_survives_legacy_stdio_encoding(self):
         env = isolated_env(self.home)
@@ -88,6 +112,34 @@ class ServeStdinTests(unittest.TestCase):
         self.assertEqual(row["remote_target"], "")
         self.assertEqual(row["remote_error"], "remote target not configured")
         self.assertTrue(row["remote_missing"])
+
+    def test_push_rev_stable_within_process_and_fresh_per_process(self):
+        """规则 27（specs/perf-lag-reduction.md）真子进程对照：同一常驻进程内缓存命中 rev 不变，
+        换一个进程必换号（主进程据此保证新进程首帧全量）；lean 请求与远端子查询的 stdout
+        既不带两个增强字段、也不带它们的 rev（契约不变）。"""
+        self.seed_db()
+        env = isolated_env(self.home)
+        request = (json.dumps({"sids": ["s1"], "scopes": []}) + "\n").encode("utf-8")
+        same = self.frames(env, request * 2, 2)
+        self.assertIn("speed_history_rev", same[0])
+        self.assertIn("all_projects_rev", same[0])
+        self.assertEqual(same[0]["speed_history_rev"], same[1]["speed_history_rev"], "同进程缓存命中：rev 不变")
+        self.assertEqual(same[0]["all_projects_rev"], same[1]["all_projects_rev"])
+        other = self.frames(env, request, 1)[0]
+        self.assertNotEqual(same[0]["speed_history_rev"], other["speed_history_rev"], "跨进程不重复")
+        self.assertNotEqual(same[0]["all_projects_rev"], other["all_projects_rev"])
+        lean = self.frames(env, (json.dumps({"sids": ["s1"], "scopes": [], "lean": True}) + "\n").encode("utf-8"), 1)[0]
+        for key in ("speed_history", "speed_history_rev", "all_projects", "all_projects_rev"):
+            self.assertNotIn(key, lean, "手机中继 lean 请求不带桌面增强字段及其 rev")
+        child_env = dict(env)
+        child_env["ZUSAGE_REMOTE_CHILD"] = "1"
+        child = subprocess.run(
+            [sys.executable, "-B", str(self.root / "zusage.py"), "json", '{"sids":["s1"],"scopes":[]}'],
+            capture_output=True, env=child_env, cwd=str(self.root), timeout=60, creationflags=NO_WINDOW)
+        self.assertEqual(child.returncode, 0, child.stderr[-400:])
+        d = json.loads(child.stdout.decode("utf-8"))
+        for key in ("speed_history", "speed_history_rev", "all_projects", "all_projects_rev"):
+            self.assertNotIn(key, d, "远端子查询 stdout 契约不变")
 
     def test_malformed_utf8_request_is_replaced_not_fatal(self):
         """畸形字节按 U+FFFD 替换后照常回一帧快照，读循环不被击穿（errors="replace"）。"""

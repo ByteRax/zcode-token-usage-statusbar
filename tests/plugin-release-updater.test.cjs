@@ -9,6 +9,8 @@ const { execFile } = require("child_process");
 const { promisify } = require("util");
 const { createUpdater, PLUGIN_ID, INTERVAL_MS, verifyRuntimeSync } = require("../plugin-updater.cjs");
 const { validateRelease, validateManifest, downloadRelease, gitcodeReleaseFromCatalog } = require("../plugin-release.cjs");
+// 夹具解释器跟随环境（同 tests/mobile-userscript.test.cjs 先例）：本机可能只有 python、没有 python3 别名
+const PYTHON = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
 
 const PLUGIN = "zcode-token-usage-statusbar";
 const MARKET = "zusage-marketplace";
@@ -35,7 +37,7 @@ function fixture(t, settings = {}, customStorage = false, variant = "github") {
   const recordFile = path.join(inventory, "installed_plugins.json");
   const knownFile = path.join(inventory, "known_marketplaces.json");
   const catalogFile = path.join(marketRoot, "marketplace.json");
-  writeJson(configFile, { python_path: "python3", lang: "en", ...settings });
+  writeJson(configFile, { python_path: PYTHON, lang: "en", ...settings });
   const source = variant === "gitcode"
     ? { source: "git", url: `https://gitcode.com/${GITCODE_REPOSITORY}.git`, ref: "plugin-releases-gitcode" }
     : { source: "github", repo: REPOSITORY, ref: "plugin-releases" };
@@ -1081,7 +1083,7 @@ test("renamed repository: a real built ZIP for the new name installs through the
   const run = promisify(execFile), repositoryRoot = path.resolve(__dirname, "..");
   const env = { HOME: f.home, USERPROFILE: f.home, TMPDIR: f.dir, PYTHONDONTWRITEBYTECODE: "1",
     PATH: process.env.PATH, LANG: "en_US.UTF-8" };
-  const built = JSON.parse((await run("python3", ["-B", "-c", REAL_BUILD_SCRIPT, repositoryRoot, f.dir, RENAMED],
+  const built = JSON.parse((await run(PYTHON, ["-B", "-c", REAL_BUILD_SCRIPT, repositoryRoot, f.dir, RENAMED],
     { cwd: f.dir, env, timeout: 30000 })).stdout);
   const zip = fs.readFileSync(built.zip), manifestBytes = fs.readFileSync(built.manifest);
   renamedFixture(f, zip, readJson(built.manifest));
@@ -1096,7 +1098,7 @@ test("renamed repository: a real built ZIP for the new name installs through the
   f.options = renamedOptions(f, { fetchRelease: fetch, probeRename: async () => RENAMED,
     prepareRelease: async (release) => {
       f.events.push("prepare");
-      const result = await downloadRelease(release, "python3", fetch, async (command, args) => {
+      const result = await downloadRelease(release, PYTHON, fetch, async (command, args) => {
         unpacked.push(args[args.indexOf("--repository") + 1]);
         return JSON.parse((await run(command, ["-B", ...args], { cwd: f.dir, env, timeout: 30000 })).stdout);
       });
@@ -1631,7 +1633,7 @@ test("Release updater installs a real built ZIP through downloadRelease and unpa
   const env = { HOME: f.home, USERPROFILE: f.home, TMPDIR: f.dir, PYTHONDONTWRITEBYTECODE: "1",
     PATH: process.env.PATH, LANG: "en_US.UTF-8" };
   const code = REAL_BUILD_SCRIPT;
-  const built = JSON.parse((await run("python3", ["-B", "-c", code, repositoryRoot, f.dir, REPOSITORY],
+  const built = JSON.parse((await run(PYTHON, ["-B", "-c", code, repositoryRoot, f.dir, REPOSITORY],
     { cwd: f.dir, env, timeout: 30000 })).stdout);
   f.setRelease("1.1.0", fs.readFileSync(built.zip), readJson(built.manifest));
   f.catalog = readJson(built.catalog);
@@ -1645,8 +1647,8 @@ test("Release updater installs a real built ZIP through downloadRelease and unpa
   const prepared = [];
   f.options.prepareRelease = async (release) => {
     f.events.push("prepare");
-    const result = await downloadRelease(release, "python3", fetch, async (command, args) => {
-      assert.equal(command, "python3"); assert.equal(args[0], path.join(repositoryRoot, "release_unpack.py"));
+    const result = await downloadRelease(release, PYTHON, fetch, async (command, args) => {
+      assert.equal(command, PYTHON); assert.equal(args[0], path.join(repositoryRoot, "release_unpack.py"));
       return JSON.parse((await run(command, ["-B", ...args], { cwd: f.dir, env, timeout: 30000 })).stdout);
     });
     prepared.push(result.directory); t.after(result.cleanup);
@@ -1793,7 +1795,7 @@ script = (Path(sys.argv[1]) / "release_tool.py").read_bytes()
 (root / "release_tool.py").write_bytes(script)
 print(json.dumps(tool.build(root, sys.argv[3], Path(sys.argv[2]) / "assets")))
 `;
-  const built = JSON.parse((await run("python3", ["-B", "-c", code, repositoryRoot, f.dir, REPOSITORY],
+  const built = JSON.parse((await run(PYTHON, ["-B", "-c", code, repositoryRoot, f.dir, REPOSITORY],
     { cwd: f.dir, env, timeout: 30000 })).stdout);
   f.setGitcodeRelease("1.1.0", fs.readFileSync(built.zip), readJson(built.manifest));
   f.catalog = readJson(built.catalog);
@@ -1809,8 +1811,8 @@ print(json.dumps(tool.build(root, sys.argv[3], Path(sys.argv[2]) / "assets")))
   };
   f.options.prepareRelease = async (release) => {
     f.events.push("prepare");
-    const result = await downloadRelease(release, "python3", fetch, async (command, args) => {
-      assert.equal(command, "python3"); assert.equal(args[0], path.join(repositoryRoot, "release_unpack.py"));
+    const result = await downloadRelease(release, PYTHON, fetch, async (command, args) => {
+      assert.equal(command, PYTHON); assert.equal(args[0], path.join(repositoryRoot, "release_unpack.py"));
       return JSON.parse((await run(command, ["-B", ...args], { cwd: f.dir, env, timeout: 30000 })).stdout);
     });
     prepared.push(result.directory); t.after(result.cleanup);

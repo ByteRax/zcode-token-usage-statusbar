@@ -81,7 +81,7 @@ function harness(lang = 'zh', rateLine = true) {
   });
   // Execute the actual entire IIFE. Only expose its real shared-state/render path;
   // delayed composer discovery is outside the document-level rate tooltip tests.
-  const executable = source.replace(/\}\)\(\);\s*$/, 'window.rateTest = { language: function(lang) { state.lang = lang; renderAll(true); } };})();');
+  const executable = source.replace(/\}\)\(\);\s*$/, 'window.rateTest = { language: function(lang) { state.lang = lang; renderAll(true); }, scan: function () { scanRateLines(); } };})();');
   function inject() { window.__zusageOverlay = false; vm.runInContext(executable, sandbox); }
   inject();
   function addNotice(text = '🔴 zcode-token-usage-statusbar 插件提醒：请退出并重新打开 ZCode。') {
@@ -98,12 +98,16 @@ function harness(lang = 'zh', rateLine = true) {
   return { window, body, line, quote, intervals, inject, addNotice,
     tip: () => body.children.find(el => el.className.includes('zusage-rate-tip')),
     noticeStyle: () => body.children.find(el => el.tagName === 'STYLE' && el.textContent.includes('data-zusage-notice')),
-    scan: () => { for (const timer of [...intervals.values()]) if (timer.ms === 500) timer.fn(); },
+    /* F-01 规则 23：answer_rate_line 关闭时不再有 500ms 周期扫描（开关开启且找不到消息流容器时才保留）。
+     * scan() 改为同步跑一次扫描入口（等价开关切换、主进程状态推送与回退态周期拍走的那一拍）。 */
+    scan: () => window.rateTest.scan(),
   };
 }
 
 test('plugin notices are red and bold independently of answer rate toggle', () => {
   const h = harness('zh', false), n = h.addNotice();
+  /* F-01 规则 23：关闭态不保留周期扫描（本夹具无消息流容器，也不建观察器）——提醒着色只由同步扫描入口承担 */
+  assert.equal([...h.intervals.values()].filter(timer => timer.ms === 500).length, 0, 'no periodic 500ms scan while the switch is off');
   h.scan();
   assert.equal(n.strong.dataset.zusageNotice, String(h.window.__zusageGen));
   assert.match(h.noticeStyle().textContent, /color:#ef4444!important/);
@@ -130,8 +134,8 @@ test('notice styling cleans recycled nodes, detached nodes and previous injectio
   h.inject();
   assert.equal(previous.parentElement, null);
   assert.equal(n.strong.dataset.zusageNotice, String(h.window.__zusageGen));
-  // 三个桌面循环：rate-line scan + deterministic-line scan + rotator。
-  assert.equal(h.intervals.size, 3);
+  // 两个桌面循环：rate-line scan + deterministic-line scan（回退态，经可见性门控）；rotator 关闭态零挂载（规则 30）。
+  assert.equal(h.intervals.size, 2);
   assert.equal([...h.intervals.values()].some(timer => timer.ms === 1000), false);
   n.strong.textContent = 'ordinary reply'; h.scan();
   assert.equal(n.strong.dataset.zusageNotice, undefined);
@@ -172,7 +176,7 @@ test('R10: reinjection rebinds existing nodes and removes old listeners, scan in
     assert.equal(h.tip().style.display, 'block');
     assert.equal(h.line.count('mouseenter'), 1); assert.equal(h.line.count('mouseleave'), 1);
     assert.equal(h.quote.count('mouseenter'), 0);
-    assert.equal(h.window.count('scroll'), 1); assert.equal(h.intervals.size, 3);
+    assert.equal(h.window.count('scroll'), 1); assert.equal(h.intervals.size, 2);
     oldTips.push(h.tip()); oldScans.push([...h.intervals.values()][0].fn);
     h.inject();
     assert.equal(oldTips.at(-1).parentElement, null);

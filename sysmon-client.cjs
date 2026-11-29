@@ -15,6 +15,10 @@ const CPU_DEFAULT_MS = 5000, DISK_DEFAULT_MS = 60000;
 const CPU_MIN_MS = 2000, CPU_MAX_MS = 60000, DISK_MIN_MS = 30000, DISK_MAX_MS = 600000;
 const MAX_VOLS = 8;               // 系统卷/项目卷恒保留，其余本地卷裁到此上限
 const STATFS_TIMEOUT_MS = 3000;   // 断连网络盘/慢卷不拖垮采样链
+/* 规则 29（specs/perf-lag-reduction.md，issue #518 后台波峰） */
+const HIDDEN_MIN_MS = 30000;      // 全部窗口隐藏时采样间隔下限：max(intervalMs, 30000)
+const SWAP_CACHE_MS = 60000;      // macOS `sysctl -n vm.swapusage` 结果缓存：子进程派生，60s 内不重复 spawn
+const MEM_SUBPROCESS = process.platform === "darwin";   // 内存口径是否子进程派生（vm_stat / sysctl）
 
 function clampInt(v, lo, hi, dflt) {
   const n = Math.floor(Number(v));
@@ -135,14 +139,27 @@ function parseVmStat(out) {
     compressor: page("Pages occupied by compressor"),
   };
 }
-async function sampleMem() {
+let swapCacheAt = 0, swapCacheValue;   // undefined = 尚无缓存（与「缓存了 null」区分）
+/* 规则 29：swap 读数走 60s 缓存；force（tooltip 打开时的按需刷新）绕过缓存至多刷新一次。
+ * 子进程失败不缓存——下一拍照常重试，不会把一次抖动放大成一分钟的空值。 */
+async function readSwap(force) {
+  if (!force && swapCacheValue !== undefined && Date.now() - swapCacheAt < SWAP_CACHE_MS) return swapCacheValue;
+  const sw = await runCmd("sysctl", ["-n", "vm.swapusage"], 2000);
+  if (sw.error) return null;
+  swapCacheAt = Date.now();
+  swapCacheValue = parseSwapusage(sw.stdout);
+  return swapCacheValue;
+}
+async function sampleMem(opts) {
+  /* opts.forceSwap（规则 29）：系统状态 tooltip 打开时的按需刷新，绕过 60s swap 缓存刷新一次 */
+  const forceSwap = !!(opts && opts.forceSwap);
   try {
     if (process.platform === "linux") {
       const info = parseMemInfo(fs.readFileSync("/proc/meminfo", "utf8"));
       return info ? Object.assign({ state: "ok" }, info) : { state: "error", err: "meminfo parse" };
     }
     if (process.platform === "darwin") {
-      const [vm, sw] = await Promise.all([runCmd("vm_stat", [], 3000), runCmd("sysctl", ["-n", "vm.swapusage"], 2000)]);
+      const [vm, swap] = await Promise.all([runCmd("vm_stat", [], 3000), readSwap(forceSwap)]);
       if (vm.error || !vm.stdout) return { state: "error", err: "vm_stat unavailable" };
       const v = parseVmStat(vm.stdout);
       /* 页大小解析失败不猜（arm 16384 / Intel 4096，猜错即 4 倍失真）；页计数全零是解析
@@ -153,7 +170,6 @@ async function sampleMem() {
        * 口径互补自洽；spec 的 avail=free+inactive+speculative 为另一等价面，展示层不混用）。 */
       const total = os.totalmem();
       const used = Math.min(total, (v.active + v.wired + v.compressor) * v.pageSize);
-      const swap = sw.error ? null : parseSwapusage(sw.stdout);
       return { state: "ok", total, used, avail: Math.max(0, total - used), pct: r1(used / total * 100), wired: v.wired * v.pageSize, swap_total: swap ? swap.total : null, swap_used: swap ? swap.used : null };
     }
     if (process.platform === "win32") {
@@ -463,6 +479,16 @@ function createSysmonClient(opts) {
   let lastFrame = null;
   let cpuGeneration = 0;
   let diskGeneration = 0;
+  /* 规则 29：全部窗口隐藏时 CPU/内存链间隔放宽到 max(intervalMs, HIDDEN_MIN_MS)（由 inject-main 的
+   * 窗口状态对账经 setHidden 通知）；子进程派生的内存指标常规采样隔拍计算——memDivisor=2 时每两拍
+   * 真采一次、中间沿用 lastMem，os.* 的廉价指标（CPU tick）每拍照旧。首拍、重新启用内存指标、
+   * tooltip 按需刷新（refreshNow）不受隔拍约束。缺省档位：生产走真采样时按平台取（darwin=2）；
+   * 注入 memFn 替身的测试缺省 1（既有逐拍断言在各平台不变），显式 opts.memTickDivisor 优先。 */
+  let hidden = false;
+  const memDivisor = clampInt(opts && opts.memTickDivisor, 1, 8,
+    opts && typeof opts.memFn === "function" ? 1 : (MEM_SUBPROCESS ? 2 : 1));
+  let memTickParity = 0;
+  const cpuIntervalMs = () => (hidden ? Math.max(cfg.intervalMs, HIDDEN_MIN_MS) : cfg.intervalMs);
 
   const buildFrame = () => {
     lastFrame = {
@@ -479,7 +505,7 @@ function createSysmonClient(opts) {
   };
   const schedCpu = () => {
     if (!subscribed || disposed || cpuTimer || (!cfg.metrics.cpu && !cfg.metrics.mem)) return;
-    cpuTimer = setTimeout(() => { cpuTimer = null; cpuTick(); }, cfg.intervalMs);
+    cpuTimer = setTimeout(() => { cpuTimer = null; cpuTick(); }, cpuIntervalMs());
     if (cpuTimer && typeof cpuTimer.unref === "function") cpuTimer.unref();
   };
   const schedDisk = () => {
@@ -487,7 +513,7 @@ function createSysmonClient(opts) {
     diskTimer = setTimeout(() => { diskTimer = null; diskTick(); }, cfg.diskIntervalMs);
     if (diskTimer && typeof diskTimer.unref === "function") diskTimer.unref();
   };
-  const cpuTick = async (needed) => {
+  const cpuTick = async (needed, force) => {
     if (!subscribed || disposed || cpuBusy || (!cfg.metrics.cpu && !cfg.metrics.mem)) { schedCpu(); return; }
     cpuBusy = true;
     const generation = cpuGeneration;
@@ -498,11 +524,15 @@ function createSysmonClient(opts) {
         lastCpu = { state: snap.state, pct: snap.pct, cores: snap.cores, load: snap.load, sampledAt: Date.now() };
       }
       if (cfg.metrics.mem && (!needed || needed.mem)) {
-        try {
-          const memory = await memFn();
-          if (generation === cpuGeneration) lastMem = Object.assign({}, memory, { sampledAt: Date.now() });
-        } catch (e) {
-          if (generation === cpuGeneration) lastMem = { state: "error", err: String((e && e.message) || e), sampledAt: Date.now() };
+        memTickParity++;
+        const sample = force || (needed && needed.mem) || !lastMem || memDivisor <= 1 || memTickParity % memDivisor === 1;
+        if (sample) {
+          try {
+            const memory = await memFn(force ? { forceSwap: true } : undefined);
+            if (generation === cpuGeneration) lastMem = Object.assign({}, memory, { sampledAt: Date.now() });
+          } catch (e) {
+            if (generation === cpuGeneration) lastMem = { state: "error", err: String((e && e.message) || e), sampledAt: Date.now() };
+          }
         }
       }
     } catch (e) {
@@ -533,18 +563,31 @@ function createSysmonClient(opts) {
     if (cpuTimer) { clearTimeout(cpuTimer); cpuTimer = null; }
     if (diskTimer) { clearTimeout(diskTimer); diskTimer = null; }
   };
-  /* 立即起采。旧代 tick 仍在途时退化为「完成即重入」：kick 早退只排下一拍，新一代采样
+  /* kick(force)：订阅/配置变化后的立即起采；force 同时让内存真采并绕过 swap 缓存（tooltip 按需刷新）。
+   * 旧代 tick 仍在途时退化为「完成即重入」：kick 早退只排下一拍，新一代采样
    * 由 tick 尾部代际失配分支接棒（review 2026-11-28：重订「立即」为尽力语义，旧结果
    * 不会被误用）。 */
-  const kick = () => { cpuTick(); diskTick(); };
+  const kick = (force) => { cpuTick(undefined, force); diskTick(); };
   return {
+    /* 规则 29：全部窗口隐藏时 CPU/内存链间隔放宽到 max(intervalMs, 30000)——只影响下一次排程；
+     * 恢复可见立即补采一拍并回到原间隔。由 inject-main 的窗口状态对账调用（磁盘链 ≥30s 不变）。 */
+    setHidden(want) {
+      want = !!want;
+      const was = hidden;
+      hidden = want;
+      if (disposed || !subscribed || was === want || !cpuTimer) return;
+      clearTimeout(cpuTimer);
+      cpuTimer = null;
+      if (want) schedCpu();
+      else cpuTick(undefined, true);
+    },
     setSubscribed(want) {
       want = !!want;
       if (disposed || want === subscribed) return;
       subscribed = want;
       if (subscribed) {
         prevCpuTicks = null;   // 重新订阅从新差分窗口起步，避免长窗均值冒充实测
-        kick();
+        kick(true);            // 规则 29：重新订阅立即真采一拍（不受隔拍约束）
       } else {
         cpuGeneration++;
         diskGeneration++;
@@ -589,7 +632,7 @@ function createSysmonClient(opts) {
       if (subscribed && !disposed) { if (diskTimer) clearTimeout(diskTimer); diskTimer = null; diskTick(); }
     },
     refreshNow() {
-      if (subscribed && !disposed) kick();
+      if (subscribed && !disposed) kick(true);   // 规则 29：tooltip 打开时的按需刷新绕过 swap 缓存与隔拍
     },
     view() { return lastFrame; },
     dispose() {
@@ -610,6 +653,7 @@ module.exports = {
     parseMemInfo, parseSwapusage, parseVmStat,
     parseProcMounts, parseDfLocal, longestMountPrefix, pickProjectMount, volNameOf, pathDriveMount, statfsWithTimeout,
     sampleMem, sampleDisk, pickVolumes, resolveProjectMount, statWithTimeout, darwinVolAllowed, apfsContainerOf, markDarwinContainer,
-    LIMITS: { CPU_DEFAULT_MS, DISK_DEFAULT_MS, CPU_MIN_MS, CPU_MAX_MS, DISK_MIN_MS, DISK_MAX_MS, MAX_VOLS },
+    readSwap,
+    LIMITS: { CPU_DEFAULT_MS, DISK_DEFAULT_MS, CPU_MIN_MS, CPU_MAX_MS, DISK_MIN_MS, DISK_MAX_MS, MAX_VOLS, HIDDEN_MIN_MS, SWAP_CACHE_MS },
   },
 };

@@ -1,12 +1,21 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
 const vm = require('node:vm');
 const test = require('node:test');
 const { readOverlaySource, readOverlayPart, getNamedSlice } = require('./helpers/overlay-extract.cjs');
 
+const ROOT = path.resolve(__dirname, '..');
 const source = readOverlaySource();
 const rotatorSlice = getNamedSlice('statusRotator');
 // 词包纯数据已拆分至独立分片（拼接产物中位于 statusRotator 切片起点之前），测试环境须显式载入
 const packDataSlice = readOverlayPart('04-rotator-builtin-packs.js');
+// 实例生命周期协调器（05 末尾，位于 statusRotator 切片之外）：规则 30 要求它与轮播开关无关地常驻
+const coordinatorBlock = getNamedSlice('coordinatorBlock');
+const sha256 = s => crypto.createHash('sha256').update(Buffer.from(s, 'utf8')).digest('hex');
+/* 规则 30 瘦身后不再随插件分发的 15 个内置词包 id（归档顺序即 docs/rotator-packs/extra-packs.json 的顺序） */
+const RETIRED_PACK_IDS = ['chairman-mao', 'reverse-proxy', 'deepseek', 'western-ai', 'china-ai', 'sysadmin', 'math-physics', 'slacking', 'internet-memes', 'daily', 'community', 'ads', 'star-ask', 'star-route', 'programming-pearls'];
 
 function makeFakeElement(tag = 'div') {
   const attrs = {};
@@ -159,7 +168,19 @@ function makeFakeElement(tag = 'div') {
     },
     getBoundingClientRect() { return { width: 200, height: 100, top: 0, left: 0 }; },
     querySelectorAll(sel) {
-      const out = [];
+      if (activeQueryLog) activeQueryLog.push(String(sel));
+      return runQsa(el, sel);
+    },
+    querySelector(sel) {
+      if (activeQueryLog) activeQueryLog.push(String(sel));
+      return runQsa(el, sel)[0] || null;
+    }
+  };
+  return el;
+}
+/* 夹具元素的选择器匹配（不带流水记录）：文档级桩直接调它，避免 body 元素方法把同一选择器记两遍 */
+function runQsa(el, sel) {
+    const out = [];
       function matchOne(node, s) {
         s = s.trim();
         if (s === 'path') return node.tagName === 'PATH';
@@ -183,15 +204,9 @@ function makeFakeElement(tag = 'div') {
       }
       walk(el);
       return out;
-    },
-    querySelector(sel) {
-      return el.querySelectorAll(sel)[0] || null;
-    }
-  };
-  return el;
 }
 
-function makeRotatorEnv(lang = 'zh', savedCfg = null, legacyCfg = null) {
+function makeRotatorEnv(lang = 'zh', savedCfg = null, legacyCfg = null, hooks = {}) {
   const storage = {};
   if (savedCfg) storage['zusage3.rotator2'] = JSON.stringify(savedCfg);
   if (legacyCfg) storage['zusage3.rotator'] = JSON.stringify(legacyCfg);   // 求值前预置，loadRotatorConfig 真实读到
@@ -205,14 +220,25 @@ function makeRotatorEnv(lang = 'zh', savedCfg = null, legacyCfg = null) {
     static now() { return NOW; }
   }
 
+  /* 规则 30 观测面（求值前就位，启动引导那一次清理也要计入）：
+   * - queryLog：document 级与元素级全部 querySelector(All) 的选择器流水；
+   * - observers：MutationObserver 构造计数；
+   * - visCalls：经 createVisibleInterval 登记的周期（规则 21 契约桩：记录后委托同一张定时器表，
+   *   返回原生 id，调用点照旧 clearInterval）。 */
+  const queryLog = [];
+  const observers = [];
+  const visCalls = [];
+  activeQueryLog = queryLog;
+
   const docListeners = new Map();
   const document = {
     title: 'ZCode Host Title',
+    hidden: false,
     body,
     documentElement: docEl,
     createElement: tag => makeFakeElement(tag),
-    querySelectorAll: sel => body.querySelectorAll(sel),
-    querySelector: sel => body.querySelector(sel),
+    querySelectorAll: sel => { queryLog.push(String(sel)); return runQsa(body, sel); },
+    querySelector: sel => { queryLog.push(String(sel)); return runQsa(body, sel)[0] || null; },
     addEventListener(type, fn, capture) {
       const key = capture ? 'cap:' + type : type;
       (docListeners.get(key) || docListeners.set(key, []).get(key)).push(fn);
@@ -249,16 +275,37 @@ function makeRotatorEnv(lang = 'zh', savedCfg = null, legacyCfg = null) {
     clearInterval: n => timers.delete(n),
     setTimeout: (fn, ms) => { timers.set(++tid, { fn, ms, interval: false }); return tid; },
     clearTimeout: n => timers.delete(n),
+    MutationObserver: class {
+      constructor(fn) { this.fn = fn; this.connected = false; observers.push(this); }
+      observe() { this.connected = true; }
+      disconnect() { this.connected = false; }
+    },
     Date: FakeDate, Math, JSON, Number, String, Array, Object, RegExp, Infinity, isFinite, parseInt, parseFloat
   });
+  if (!hooks.noCreateVisibleInterval) {
+    ctx.createVisibleInterval = (fn, ms) => { visCalls.push(ms); return ctx.setInterval(fn, ms); };
+  }
+  if (hooks.beforeEval) hooks.beforeEval({ body, document });
   vm.runInContext(packDataSlice, ctx);
   vm.runInContext(rotatorSlice, ctx);
   return {
-    ctx, window, document, body, storage, state, instances, timers,
+    ctx, window, document, body, storage, state, instances, timers, queryLog, observers, visCalls,
     advanceNow: ms => { NOW += ms; },
     now: () => NOW
   };
 }
+
+/* 最近一次 makeRotatorEnv 的选择器流水：夹具元素的 querySelector(All) 也记进来（元素级查询同属
+ * 「轮播选择器查询」）。makeRotatorEnv 每次重绑；用例内清空即从该时刻起计数。 */
+let activeQueryLog = null;
+/* 轮播运行时触碰宿主/自身节点所用的全部选择器特征（规则 30 关闭态必须零命中） */
+const ROTATOR_SEL_RE = /chat-loading|rotator-slot|zu-rotator|zu-whale|zcode-loading|animated-gradient|font-mono|span\.grid|zu-main/;
+function rotatorQueries(log) { return log.filter(sel => ROTATOR_SEL_RE.test(sel)); }
+/* statusRotator 具名切片里夹着同前缀的 05-project-open-folder（v486 项目菜单的 body 观察器），它不是轮播的：
+ * 按回调源码识别轮播自己的观察器。 */
+function rotatorObservers(env) { return env.observers.filter(o => /rotator|chat-loading/i.test(String(o.fn || ''))); }
+function liveIntervals(env, ms) { return [...env.timers.values()].filter(t => t.interval && t.ms === ms); }
+function countEntries(loc) { return ['thinking', 'running', 'long'].reduce((n, ph) => n + loc[ph].length, 0); }
 
 function buildChatRow(body, labelText = '工作中...') {
   const chatRow = makeFakeElement('div');
@@ -362,58 +409,62 @@ test('custom phrase line parser and 17 live placeholders format accurately', () 
 test('builtin pack pool flows through the id map (regression: packs were indexed as an object and never reached the pool)', () => {
   const { ctx } = makeRotatorEnv('zh');
   const pool = vm.runInContext('getMergedPhrasePool("running", "zh", new Date())', ctx);
-  assert.ok(pool.length >= 50, `default packs feed the pool, got ${pool.length}`);
-  assert.ok(pool.every(p => p.pack !== 'fallback'), 'builtin phrases present, not just the fallback line');
+  // 规则 30 后默认包只余 coding：池大小 = 该包 zh/running 条数，且全部带 coding 来源标记（非兜底句）
+  const want = vm.runInContext('ZU_ROTATOR_PACK_BY_ID.coding.phrases.zh.running.length', ctx);
+  assert.equal(pool.length, want, `default pack feeds the pool, got ${pool.length}`);
+  assert.ok(pool.every(p => p.pack === 'coding'), 'builtin phrases present, not just the fallback line');
   const poolLong = vm.runInContext('getMergedPhrasePool("long", "en", new Date())', ctx);
   assert.ok(poolLong.length > 0 && poolLong.every(p => p.pack !== 'fallback'), 'en long pool populated');
 
-  // 保存过词包选择：旧版 `id in 数组` 恒 false 把选择清空，现在必须保留合法 id、丢弃未知 id。
-  // 无 knownPackIds 的存量配置以拆分前 14 个 legacy id 作 seen 种子：曾显式关掉的旧包不被
-  // 补回，只补拆分后新增的 id（review 修复：旧「升级即全开」会覆盖用户的关包选择），未知 id 仍被剔除
-  const env2 = makeRotatorEnv('zh', { enabledPacks: ['deepseek', 'bogus-pack'], mountTarget: 'bar' });
-  const upgraded = vm.runInContext('rotatorCfg.enabledPacks.slice().sort().join(",")', env2.ctx);
-  const metaJoined = vm.runInContext('ZU_ROTATOR_PACK_META.map(function (m) { return m.id; }).sort().join(",")', env2.ctx);
-  assert.equal(upgraded, 'chairman-mao,deepseek,programming-pearls', 'legacy config keeps explicit opt-outs, adds only split-era packs, unknown id dropped');
-  assert.notEqual(upgraded, metaJoined, 'disabled legacy packs are not force-re-enabled');
+  // 保存过词包选择：旧版 `id in 数组` 恒 false 把选择清空，现在必须保留合法 id、丢弃未知 id
+  // （已移除词包 id 的丢弃与回退见「规则 30 旧偏好兼容」用例）
+  const env2 = makeRotatorEnv('zh', { enabledPacks: ['coding', 'bogus-pack'], mountTarget: 'bar' });
+  assert.deepEqual(Array.from(vm.runInContext('rotatorCfg.enabledPacks', env2.ctx)), ['coding'], 'legal id kept, unknown id dropped');
   assert.equal(vm.runInContext('rotatorCfg.mountTarget', env2.ctx), undefined, 'bar mount config is gone');
 });
 
 test('new builtin packs are force-enabled for existing configs once, then respect explicit opt-outs (knownPackIds)', () => {
   const env0 = makeRotatorEnv('zh');
-  const metaJoined = vm.runInContext('ZU_ROTATOR_PACK_META.map(function (m) { return m.id; }).sort().join(",")', env0.ctx);
+  const metaIds = JSON.parse(JSON.stringify(vm.runInContext('ZU_ROTATOR_PACK_META.map(function (m) { return m.id; })', env0.ctx)));
+  assert.deepEqual(metaIds, ['coding']);
 
-  // 旧配置（无 knownPackIds）：以 legacy 14 包为 seen 种子——只补拆分后新增 id，
-  // 曾显式关掉的旧包不被补回（review 修复：原「升级即全开」覆盖用户关包选择）
-  const legacy = makeRotatorEnv('zh', { enabledPacks: ['deepseek'] });
-  const upgradedLegacy = vm.runInContext('rotatorCfg.enabledPacks.slice().sort().join(",")', legacy.ctx);
-  assert.equal(upgradedLegacy, 'chairman-mao,deepseek,programming-pearls', 'legacy config adds only split-era packs');
-  assert.ok(vm.runInContext('rotatorCfg.enabledPacks.indexOf("programming-pearls")', legacy.ctx) >= 0, 'new pack enabled');
-  assert.ok(vm.runInContext('rotatorCfg.enabledPacks.indexOf("coding")', legacy.ctx) < 0, 'explicitly disabled legacy pack stays disabled');
-  assert.equal(vm.runInContext('rotatorCfg.knownPackIds.slice().sort().join(",")', legacy.ctx), metaJoined, 'seen set recorded');
   // 全新安装（无任何配置）：落 META 全集默认
   const fresh = makeRotatorEnv('zh', { enabledPacks: undefined });
-  assert.equal(vm.runInContext('rotatorCfg.enabledPacks.slice().sort().join(",")', fresh.ctx), metaJoined, 'fresh install defaults to full META set');
+  assert.deepEqual(Array.from(vm.runInContext('rotatorCfg.enabledPacks.slice()', fresh.ctx)), ['coding'], 'fresh install defaults to the full META set');
 
-  // 升级后用户显式关掉新包（knownPackIds 已含全部 META）：不再被补回
-  const optedOut = makeRotatorEnv('zh', {
-    enabledPacks: ['deepseek'],
-    knownPackIds: metaJoined.split(','),
-  });
-  assert.deepEqual(vm.runInContext('rotatorCfg.enabledPacks.slice()', optedOut.ctx), ['deepseek'], 'explicit opt-out survives reload');
+  // 规则 30 后 META 只剩 coding：合成一个「将来新增」的内置包，走真实重载链验证一次性补开机制仍在——
+  // 无 knownPackIds 的旧配置以默认包作 seen 种子（coding 早于该字段就已内置，不被补回），只补新 id，
+  // 补开即落盘 knownPackIds
+  const FUTURE = 'ZU_ROTATOR_PACK_META.push({ id: "future-pack", zh: "f", en: "f" });' +
+    'ZU_ROTATOR_PACK_BY_ID["future-pack"] = { id: "future-pack", phrases: { zh: { running: ["x"] } } };';
+  const legacy = makeRotatorEnv('zh', { enabledPacks: ['coding'] });
+  vm.runInContext(FUTURE, legacy.ctx);
+  vm.runInContext('rotatorCfg = loadRotatorConfig()', legacy.ctx);
+  assert.deepEqual(Array.from(vm.runInContext('rotatorCfg.enabledPacks', legacy.ctx)), ['coding', 'future-pack'], 'legacy config without knownPackIds adds only the new id');
+  assert.deepEqual(JSON.parse(legacy.storage['zusage3.rotator2']).knownPackIds, ['coding', 'future-pack'], 'merge persists the seen set once');
+
+  // 升级后用户显式关掉新包（knownPackIds 已含全部 META）：不再被补回——显式清空的 [] 同样保持为空
+  const optedOut = makeRotatorEnv('zh', { enabledPacks: [], knownPackIds: ['coding', 'future-pack'] });
+  vm.runInContext(FUTURE, optedOut.ctx);
+  const rawBefore = optedOut.storage['zusage3.rotator2'];
+  vm.runInContext('rotatorCfg = loadRotatorConfig()', optedOut.ctx);
+  assert.deepEqual(Array.from(vm.runInContext('rotatorCfg.enabledPacks', optedOut.ctx)), [], 'explicit opt-out survives reload');
+  assert.equal(optedOut.storage['zusage3.rotator2'], rawBefore, 'nothing re-enabled, nothing persisted');
 });
 
 test('65ms rotator timer drives the typewriter past the first character (regression: stuck at 「长」)', () => {
   const env = makeRotatorEnv('zh');
-  const { ctx, window, body, timers, advanceNow } = env;
+  const { ctx, window, body, timers, advanceNow, visCalls } = env;
 
-  const ivs = [...timers.values()].filter(t => t.interval && t.ms === 65);
-  assert.equal(ivs.length, 1, 'module-level ensureRotatorTimer schedules exactly one 65ms interval');
-
+  // 规则 30：缺省关闭态不建定时器；显式开启后的首次对账（惰性启动）才建，并经规则 21 的可见性门控登记
+  assert.equal(liveIntervals(env, 65).length, 0, 'no 65ms interval while the rotator is off');
   buildChatRow(body);
-  vm.runInContext('rotatorCfg.enabled = true;', ctx);   // 2026-11-09 起默认关闭：直改不触发 masterTick，保持首帧开始打字
   api_typeZero(ctx);
-  advanceNow(1000);
-  ivs[0].fn();
+  vm.runInContext('rotatorCfg.enabled = true; rotatorMasterTick();', ctx);   // 设置变更尾部同款：直调 masterTick = 首次对账
+  const ivs = liveIntervals(env, 65);
+  assert.equal(ivs.length, 1, 'lazy start schedules exactly one 65ms interval');
+  assert.deepEqual(visCalls, [65], 'the rotator interval is registered through createVisibleInterval');
+
   const label = body.querySelector('.zcode-loading-label');
   const first = label.textContent;
   assert.equal(first.length, 1, `starts typing at character 1, got "${first}"`);
@@ -423,8 +474,14 @@ test('65ms rotator timer drives the typewriter past the first character (regress
   const later = label.textContent;
   assert.ok(later.length > first.length, `typewriter advances across interval ticks, got "${later}"`);
 
+  // 代际失效（热重载后旧代）：定时器下一拍自杀，不留悬挂 interval
+  ctx.stale = () => true;
+  ivs[0].fn();
+  assert.equal(vm.runInContext('rotatorTimer', ctx), null, 'stale generation self-clears its interval');
+  assert.equal(liveIntervals(env, 65).length, 0, 'interval gone from the timer table');
+
   window.__zusageRotatorDispose();
-  assert.equal(timers.size, 0, 'dispose clears the rotator interval');
+  assert.equal(timers.size, 0, 'dispose leaves no rotator timer');
 });
 
 function api_typeZero(ctx) {
@@ -684,26 +741,33 @@ test('danmaku engine is fully removed; settings render pack counts and themeable
 test('pack view dialog: view buttons precede checkboxes, dialog lists deduped phrases at 500px/80vh, closes on demand', () => {
   const { ctx, window, document } = makeRotatorEnv('zh');
   const html = vm.runInContext('zuRotatorSectionHtml(true)', ctx);
-  // 每包一个查看按钮，且位于其 checkbox 之前（「开启按钮前面」）
-  assert.equal(html.split('zu-rot-pack-view').length - 1, 16, 'one view button per pack');
+  // 规则 30：⚙ 词包清单只列保留的包（coding）——每包一个查看按钮，且位于其 checkbox 之后（标题右侧）
+  assert.equal(html.split('zu-rot-pack-view').length - 1, 1, 'one view button per pack');
+  assert.equal(html.split('zu-rot-pack-cb').length - 1, 1, 'one checkbox per pack');
+  assert.ok(html.indexOf('data-pack="coding"') >= 0, 'the retained default pack is listed');
+  RETIRED_PACK_IDS.forEach(id => assert.equal(html.indexOf('data-pack="' + id + '"'), -1, id + ' no longer listed'));
+  assert.ok(html.indexOf('内置词包与排程预设') > 0 && html.indexOf('16 个内置词包') < 0, 'section caption no longer hardcodes the old pack count');
   const firstItem = html.slice(html.indexOf('zu-rot-pack-item'));
   assert.ok(firstItem.indexOf('zu-rot-pack-cb') < firstItem.indexOf('zu-rot-pack-view'), 'view button follows the pack title (right side)');
-  // 毛选包在首位（PACK_META 首项）
-  assert.ok(html.indexOf('data-pack="chairman-mao"') >= 0 && html.indexOf('data-pack="chairman-mao"') < html.indexOf('data-pack="deepseek"'), 'chairman-mao listed first');
 
-  // 打开毛选包：429 条去重平铺（三相同池去重后 429）
-  vm.runInContext('openRotPackDlg("chairman-mao")', ctx);
+  // 打开 coding 包：界面语言 zh → 该语言三相同池去重平铺。弹框只列字符串条目（带权重的 { text, weight }
+  // 对象条目既有逻辑就不列），zh 13 条里 3 条是对象（三相各一条 {tps}）→ 10 条
+  vm.runInContext('openRotPackDlg("coding")', ctx);
   assert.ok(document.body.querySelector('.zu-rot-pk-dlg'), 'dialog appended to body');
-  assert.equal(vm.runInContext('rotPkDlg.querySelectorAll(".zu-rot-pk-item").length', ctx), 429, 'deduped phrase list');
-  assert.ok(vm.runInContext('rotPkDlg.querySelector(".zu-rot-pk-txt").textContent', ctx).includes('没有调查'), 'first phrase rendered');
+  assert.equal(vm.runInContext('rotPkDlg.querySelectorAll(".zu-rot-pk-item").length', ctx), 10, 'deduped phrase list');
+  assert.equal(vm.runInContext('rotPkDlg.querySelector(".zu-rot-pk-title").textContent', ctx), '程序员搬砖', 'title uses the META label');
+  assert.ok(vm.runInContext('rotPkDlg.querySelector(".zu-rot-pk-txt").textContent', ctx).includes('正在输出 Let me'), 'first phrase rendered');
   assert.equal(vm.runInContext('rotPkDlg.querySelector(".zu-rot-pk-no").textContent', ctx), '1.', 'serial number starts at 1');
-  const maoNos = vm.runInContext('rotPkDlg.querySelectorAll(".zu-rot-pk-no")', ctx);
-  assert.equal(maoNos[maoNos.length - 1].textContent, String(maoNos.length) + '.', 'last serial equals item count');
+  const nos = vm.runInContext('rotPkDlg.querySelectorAll(".zu-rot-pk-no")', ctx);
+  assert.equal(nos[nos.length - 1].textContent, String(nos.length) + '.', 'last serial equals item count');
   assert.ok(vm.runInContext('rotPkDlg.querySelector(".zu-rot-pk-card").className', ctx).includes('zu-rot-pk-card'), 'card node present');
 
-  // 再开其他包先关旧的（单例），珠玑包 24 条
-  vm.runInContext('openRotPackDlg("programming-pearls")', ctx);
-  assert.equal(vm.runInContext('rotPkDlg.querySelectorAll(".zu-rot-pk-item").length', ctx), 24, 'singleton: old dialog replaced');
+  // 已移除词包：查看入口不存在，直接调用也不建弹框
+  vm.runInContext('closeRotPackDlg(); openRotPackDlg("deepseek")', ctx);
+  assert.equal(vm.runInContext('rotPkDlg', ctx), null, 'retired pack has no dialog');
+  // 再开同包先关旧的（单例）
+  vm.runInContext('openRotPackDlg("coding")', ctx);
+  assert.equal(vm.runInContext('rotPkDlg.querySelectorAll(".zu-rot-pk-item").length', ctx), 10, 'singleton: old dialog replaced');
 
   // Escape keydown 关闭（捕获监听）
   const escapeHandler = vm.runInContext('rotPkKey', ctx);
@@ -747,8 +811,8 @@ test('live preview card: last card of the section, follows every setting, self-c
   window.__pvPanel = panel;
   vm.runInContext('zuRotatorSyncPanel(window.__pvPanel)', ctx);
 
-  const iv65 = [...timers.values()].filter(t => t.interval && t.ms === 65);
-  assert.equal(iv65.length, 2, 'preview timer joins the module rotator timer while the panel is open');
+  const iv65 = liveIntervals(env, 65);
+  assert.equal(iv65.length, 1, 'rule 30: with the rotator off the panel preview timer is the only 65ms interval');
 
   advanceNow(1000);
   iv65[iv65.length - 1].fn();   // 预览 tick：立即取第一条短语（来自开启的词包池）
@@ -793,7 +857,7 @@ test('live preview card: last card of the section, follows every setting, self-c
   panel.remove();
   advanceNow(100);
   iv65[iv65.length - 1].fn();
-  assert.equal([...timers.values()].filter(t => t.interval && t.ms === 65).length, 1, 'preview timer self-clears when the panel detaches');
+  assert.equal(liveIntervals(env, 65).length, 0, 'preview timer self-clears when the panel detaches (rotator interval was never started)');
 
   window.__zusageRotatorDispose();
   assert.equal(timers.size, 0, 'dispose clears every rotator timer');
@@ -841,8 +905,8 @@ test('rotator defaults follow the 2026-11-06 user spec (2026-11-09: master switc
   assert.equal(cfg.appearance.animation, 'none', 'no animation by default');
   assert.equal(cfg.appearance.glow, false, 'no glow by default');
   assert.equal(cfg.appearance.gradient.enabled, false, 'no flowing gradient by default');
-  assert.equal(cfg.enabledPacks.length, 16, 'all 16 packs enabled by default');
-  assert.equal(cfg.enabledPacks.slice().sort().join(','), vm.runInContext('ZU_ROTATOR_PACK_META.map(function (m) { return m.id; })', ctx).sort().join(','), 'every pack id enabled');
+  assert.deepEqual(cfg.enabledPacks, ['coding'], 'rule 30: the single retained default pack is enabled by default');
+  assert.equal(cfg.enabledPacks.slice().sort().join(','), vm.runInContext('ZU_ROTATOR_PACK_META.map(function (m) { return m.id; })', ctx).sort().join(','), 'every listed pack id enabled');
   assert.equal('zusage3.rotator' in storage, false, 'legacy v1 key untouched on fresh load');
 
   // 旧键内容不再被读取（求值前预置才有真实读路径）；新键保存值照常生效
@@ -1256,27 +1320,7 @@ test('review fix: phrase when: keys are whitelisted and unknown keys never reach
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/, 'stored key is entity-escaped in the note');
 });
 
-test('rotator 关闭态（默认）：65ms 定时器的帧步降到 1s 一次；开启后恢复 65ms（perf-lag-reduction §7）', () => {
-  const env = makeRotatorEnv('zh');
-  const { ctx, timers, advanceNow } = env;
-  let ticks = 0;
-  ctx.rotatorMasterTick = () => { ticks++; };                       // 帧步的唯一下游：计数即可，不执行整文档还原扫描
-  const iv = [...timers.values()].find(t => t.interval && t.ms === 65);
-  assert.equal(vm.runInContext('rotatorCfg.enabled', ctx), false, '主开关默认关闭');
-  advanceNow(5000); iv.fn();
-  assert.equal(ticks, 1, '首拍执行');
-  for (let i = 0; i < 14; i++) { advanceNow(65); iv.fn(); }          // 约 0.9s 内的 65ms 心跳
-  assert.equal(ticks, 1, '关闭态 1s 内心跳全部跳过');
-  advanceNow(200); iv.fn();
-  assert.equal(ticks, 2, '满 1s 后再执行一次');
-  advanceNow(999); iv.fn();
-  assert.equal(ticks, 2, '距上次 999ms：仍跳过');
-  advanceNow(1); iv.fn();
-  assert.equal(ticks, 3, '距上次恰 1000ms：执行');
-  vm.runInContext('rotatorCfg.enabled = true;', ctx);
-  for (let i = 0; i < 5; i++) { advanceNow(70); iv.fn(); }           // 开启后恢复 65ms 节奏：每个心跳都执行
-  assert.equal(ticks, 8);
-});
+/* 规则 30（取代原「关闭态 1s 节流」）：关闭态零挂载的用例统一见文末「规则 30」段。 */
 
 /* ---------- 宿主中途改写同节点文案：重拍分支与还原路径（v330 之后补的设防） ---------- */
 test('host rewrites the mounted label: snapshot re-takes; host mode A→B→A ends on A; empty beat is not a rewrite', () => {
@@ -1329,21 +1373,6 @@ test('phrases 模式直接关闭（不经 host 模式中转）：耗时格恢复
   api.setConfig({ enabled: false });
   assert.equal(clock.style.display, '', 'clock restored on direct disable');
   assert.equal(label.classList.contains('zu-rotator-active-label'), false, 'active label class removed');
-});
-
-test('关闭态的整文档还原不碰从未挂载过的 loading 行（新旧结构都要守卫）', () => {
-  const env = makeRotatorEnv('zh');
-  const { body, timers, advanceNow } = env;
-  const rows = [buildChatRow(body, '工作中...'), buildChatRow3180(body, 'Thinking')];
-  const tick = [...timers.values()].filter(t => t.interval && t.ms === 65).pop().fn;
-  advanceNow(2000); tick();   // 关闭态（默认）的 1s 帧步会扫全文档还原
-  advanceNow(2000); tick();
-  const want = ['工作中...', 'Thinking'];
-  rows.forEach((row, i) => {
-    assert.equal(row.label.textContent, want[i], 'untouched row keeps its host text');
-    assert.equal(row.chatRow.hasAttribute('data-zusage-rotator-slot'), false);
-    assert.equal(row.label.hasAttribute('data-zu-host-label'), false);
-  });
 });
 
 /* ---------- v347 附加工作时长与悬停提示（specs/status-rotator-work-duration.md；
@@ -1608,15 +1637,20 @@ test('live speed segment binds per pane: sub-agent rows use their slot estimate,
   assert.equal(body.querySelectorAll('.zu-rotator-speed').length, 0, 'restore clears every speed span');
 });
 
-/* v443 词包池覆盖锁：本轮修复的原始缺口=long 相全库零条 {tps}——各相×语言至少一条，
- * 防后续词包整理再次把速度占位符清零（变异⑨锁）。 */
+/* v443 词包池覆盖锁：各相×语言至少一条 {tps} 是 16 包时代的全库性质；规则 30 只留默认包 coding 后，
+ * running / thinking 相的 {tps} 条目借自归档的摸鱼包（逐字，含权重），所以原断言原样保留并加强——
+ * 每相每语言那条 {tps} 必须来自唯一的内置包（防词包整理后某相只剩兜底句或只能靠自定义短语凑数）。 */
 test('pack pool carries {tps} phrases in every phase and language', () => {
   const { ctx } = makeRotatorEnv('zh');
   for (const lang of ['zh', 'en']) {
     for (const phase of ['thinking', 'running', 'long']) {
       const pool = vm.runInContext('getMergedPhrasePool(' + JSON.stringify(phase) + ',' + JSON.stringify(lang) + ', new Date())', ctx);
+      const builtin = pool.filter(p => p.pack === 'coding');
+      assert.ok(builtin.length >= 1, lang + '/' + phase + ' pool carries builtin phrases');
       const tps = pool.filter(p => typeof p.text === 'string' && p.text.indexOf('{tps}') >= 0);
       assert.ok(tps.length >= 1, lang + '/' + phase + ' pool carries at least one {tps} phrase');
+      assert.ok(builtin.some(p => typeof p.text === 'string' && p.text.indexOf('{tps}') >= 0),
+        lang + '/' + phase + ': the {tps} phrase comes from the single builtin pack (v443 holds with one pack)');
     }
   }
 });
@@ -1666,7 +1700,9 @@ test('v347 source contracts: zero queries/listeners/timers in the surface sync, 
   assert.ok(!/label\.setAttribute\("data-tip"/.test(rotatorSlice), 'tip never written back onto the gradient label (v349 filter scope)');
   assert.ok(/row\.setAttribute\("data-tip"/.test(fnSrc[0]) && /row\.getAttribute\("data-tip"\) !== text/.test(fnSrc[0]), 'tooltip lives on the row, attr compare-gated');
   assert.ok(/contains\("zu-rot-livetip"\)\) row\.classList\.add/.test(fnSrc[0]) && /contains\("zu-rot-livetip"\)\) row\.classList\.remove/.test(fnSrc[0]), 'tooltip class ops are contains-gated (no unconditional class writes)');
-  assert.equal((rotatorSlice.match(/setInterval\(/g) || []).length, 2, 'no new intervals (rotator tick + preview tick only)');
+  assert.equal((rotatorSlice.match(/setInterval\(/g) || []).length, 2, 'no new intervals (rotator tick + preview tick only; both behind the createVisibleInterval fallback)');
+  assert.equal((rotatorSlice.match(/createVisibleInterval\(/g) || []).length, 2, 'rule 21: both intervals in the rotator shard go through createVisibleInterval');
+  assert.ok(!/setInterval\([^)]*,\s*1000\)/.test(rotatorSlice), 'rule 30: the retired 1s closed-state throttle interval is gone');
 
   const css = vm.runInContext('rotatorStyleEl.textContent', ctx);
   assert.ok(css.indexOf('.zu-rot-livetip{position:relative}') >= 0, 'tooltip anchor rule present');
@@ -1678,4 +1714,366 @@ test('v347 source contracts: zero queries/listeners/timers in the surface sync, 
   assert.ok(/\.zu-rot-livetip:hover::after\{[^}]*background:var\(--color-tooltip,/.test(css), 'system tooltip background (bg-tooltip)');
   assert.ok(/\.zu-rot-livetip:hover::after\{[^}]*border:1px solid var\(--color-border,/.test(css), 'system tooltip border (border-border)');
   assert.ok(!/\.zu-rot-livetip:hover::after\{[^}]*box-shadow/.test(css), 'no shadow on the bubble (native TooltipContent has none)');
+});
+
+/* ---------- 规则 30（specs/perf-lag-reduction.md，验收 19）：轮播关闭态零挂载 + 内置词包瘦身 ----------
+ * 口径：关闭（缺省）时轮播运行时不建 rotatorTimer、不建 MutationObserver、不做任何轮播选择器的
+ * querySelector(All)（文档级与元素级都算）；遗留 DOM 还原只剩本代启动时的一次性引导清理。 */
+
+/* 启动前铺好的夹具：两行从未接管的宿主行（新旧结构）+ 一行上一代未及还原的接管痕迹 */
+function bootRows(body) {
+  const untouched = [buildChatRow(body, '工作中...'), buildChatRow3180(body, 'Thinking')];
+  const residue = buildChatRow(body, '工作中...');
+  residue.label.textContent = '正在修复修 bug 的 bug…';
+  residue.label.setAttribute('data-zu-host-label', '工作中...');
+  residue.label.setAttribute('data-zu-last-text', '正在修复修 bug 的 bug…');
+  residue.label.classList.add('zu-rotator-active-label');
+  residue.chatRow.setAttribute('data-zusage-rotator-slot', '1');
+  residue.clock.style.display = 'none';
+  residue.pixelGrid.style.display = 'none';
+  const elapsed = makeFakeElement('span'); elapsed.className = 'zu-rotator-elapsed';
+  const tail = makeFakeElement('span'); tail.className = 'zu-whale-tail-wrap';
+  residue.label.insertAdjacentElement('afterend', elapsed);
+  residue.chatRow.appendChild(tail);
+  return { untouched, residue };
+}
+function assertUntouched(row, host, when) {
+  assert.equal(row.label.textContent, host, 'untouched row keeps its host text ' + when);
+  assert.equal(row.chatRow.hasAttribute('data-zusage-rotator-slot'), false, 'no slot marker ' + when);
+  assert.equal(row.label.hasAttribute('data-zu-host-label'), false, 'no host snapshot ' + when);
+  assert.equal(row.label.classList.contains('zu-rotator-active-label'), false, 'no active class ' + when);
+}
+function assertRestored(row, host, when) {
+  assert.equal(row.label.textContent, host, 'label back to its own host text ' + when);
+  assert.equal(row.label.hasAttribute('data-zu-host-label'), false, 'host snapshot removed ' + when);
+  assert.equal(row.label.hasAttribute('data-zu-last-text'), false, 'write baseline removed ' + when);
+  assert.equal(row.label.classList.contains('zu-rotator-active-label'), false, 'active class removed ' + when);
+  assert.equal(row.chatRow.hasAttribute('data-zusage-rotator-slot'), false, 'slot marker removed ' + when);
+  assert.equal(row.clock.style.display, '', 'host elapsed clock visible ' + when);
+  assert.equal(row.pixelGrid.style.display, '', 'host spinner slot visible ' + when);
+  assert.equal(row.chatRow.querySelector('.zu-whale-tail-wrap'), null, 'whale tail removed ' + when);
+  assert.equal(row.chatRow.querySelector('.zu-rotator-elapsed'), null, 'duration span removed ' + when);
+}
+function assertTakenOver(row, host, when) {
+  assert.equal(row.chatRow.getAttribute('data-zusage-rotator-slot'), '1', 'row claimed ' + when);
+  assert.equal(row.label.getAttribute('data-zu-host-label'), host, 'host label snapshotted ' + when);
+  assert.notEqual(row.label.textContent, host, 'phrase replaces the host label ' + when);
+}
+
+test('rule 30 zero-mount: rotator off (default) → rotatorTimer null, 0 observers, 0 rotator-selector queries after the one-time boot sweep', () => {
+  let rows;
+  const env = makeRotatorEnv('zh', null, null, { beforeEval: ({ body }) => { rows = bootRows(body); } });
+  const { ctx } = env;
+
+  // 一次性引导：启动时恰好各做一次全文档清理（loading 行 + 状态条速度格），残留行就地还原，从未接管的行不被碰
+  const bootDoc = rotatorQueries(env.queryLog).filter(sel => sel.indexOf('[data-testid="chat-loading"]') === 0 || sel === '.zusage-root .zu-main');
+  assert.deepEqual(bootDoc, ['[data-testid="chat-loading"],[data-zusage-rotator-slot]', '.zusage-root .zu-main'], 'boot sweep = exactly one whole-document pass per rotator surface');
+  assertRestored(rows.residue, '工作中...', 'by the boot sweep');
+  rows.untouched.forEach((row, i) => assertUntouched(row, i ? 'Thinking' : '工作中...', 'through the boot sweep'));
+
+  // 引导之后：关闭态的每一个入口都不再触碰轮播选择器
+  env.queryLog.length = 0;
+  assert.equal(vm.runInContext('rotatorCfg.enabled', ctx), false, 'master switch defaults off');
+  assert.equal(vm.runInContext('rotatorTimer', ctx), null, 'rotatorTimer never created while off');
+  assert.equal(liveIntervals(env, 65).length, 0, 'no 65ms interval while off');
+  assert.equal(rotatorObservers(env).length, 0, 'the rotator builds no MutationObserver');
+  assert.deepEqual(env.visCalls, [], 'the rotator registers no interval at all');
+  assert.equal(vm.runInContext('rotatorStyleEl.parentElement', ctx), null, 'rotator stylesheet stays unmounted while off');
+  // 设置变更尾部 / setConfig / 状态条重建回调（08 分片）都是直调 rotatorMasterTick
+  for (let i = 0; i < 6; i++) { env.advanceNow(700); vm.runInContext('rotatorMasterTick()', ctx); }
+  env.window.__zusageStatusRotator.setConfig({ intervalMs: 2500 });
+  for (let i = 0; i < 6; i++) { env.advanceNow(700); vm.runInContext('rotatorMasterTick()', ctx); }
+  assert.deepEqual(rotatorQueries(env.queryLog), [], 'zero rotator-selector queries (document- and element-level) while off');
+  assert.equal(vm.runInContext('rotatorTimer', ctx), null);
+  assert.equal(liveIntervals(env, 65).length, 0);
+  assert.equal(rotatorObservers(env).length, 0, 'still no rotator observer after closed-state ticks');
+  assertRestored(rows.residue, '工作中...', 'after further closed-state ticks');
+  rows.untouched.forEach((row, i) => assertUntouched(row, i ? 'Thinking' : '工作中...', 'after further closed-state ticks'));
+});
+
+test('rule 30: a user who never wrote rotator settings gets nothing persisted by the closed state', () => {
+  const env = makeRotatorEnv('zh');
+  for (let i = 0; i < 4; i++) { env.advanceNow(1000); vm.runInContext('rotatorMasterTick()', env.ctx); }
+  assert.equal('zusage3.rotator2' in env.storage, false, 'closed state never writes the rotator2 key');
+  assert.equal('zusage3.rotatorPickMemory' in env.storage, false, 'no pick memory written either');
+  assert.deepEqual(Array.from(vm.runInContext('rotatorCfg.enabledPacks', env.ctx)), ['coding'], 'in-memory default = the retained pack');
+  assert.deepEqual(Array.from(vm.runInContext('rotatorCfg.knownPackIds', env.ctx)), ['coding'], 'seen set = META');
+});
+
+test('rule 30 lazy start: enabling builds the timer + first reconcile; disabling or dispose() clears it at once and restores taken-over rows', () => {
+  const env = makeRotatorEnv('zh');
+  const { ctx, window, body, timers, visCalls } = env;
+  const api = window.__zusageStatusRotator;
+  window.__rotPanel = makeFakeElement('div');
+  const row = buildChatRow(body, '工作中...');
+  assertUntouched(row, '工作中...', 'before enabling');
+  const obsBefore = env.observers.length;
+
+  // ⚙ 面板勾选「启用状态轮播」：真实 change 委托 → 惰性启动（建定时器 + 首次对账）
+  const cb = makeFakeElement('input'); cb.className = 'zu-rot-enable'; cb.checked = true;
+  window.__rotEnable = cb;
+  env.queryLog.length = 0;
+  vm.runInContext('zuRotatorPanelChange({ target: window.__rotEnable }, window.__rotPanel)', ctx);
+  assert.notEqual(vm.runInContext('rotatorTimer', ctx), null, 'enabling creates the 65ms timer');
+  assert.equal(liveIntervals(env, 65).length, 1, 'exactly one rotator interval');
+  assert.deepEqual(visCalls, [65], 'registered through createVisibleInterval (rule 21)');
+  assert.equal(env.observers.length, obsBefore, 'enabling builds no MutationObserver either (timer-driven only)');
+  assertTakenOver(row, '工作中...', 'by the first reconcile (no wait for the next tick)');
+  assert.ok(row.chatRow.querySelector('.zu-whale-tail-wrap'), 'whale tail mounted');
+  for (let i = 0; i < 5; i++) { env.advanceNow(120); liveIntervals(env, 65)[0].fn(); }
+  assertTakenOver(row, '工作中...', 'across interval ticks');
+
+  // 取消勾选：立即停机并还原（同步，不等下一拍）
+  cb.checked = false;
+  vm.runInContext('zuRotatorPanelChange({ target: window.__rotEnable }, window.__rotPanel)', ctx);
+  assert.equal(vm.runInContext('rotatorTimer', ctx), null, 'disabling clears the timer synchronously');
+  assert.equal(liveIntervals(env, 65).length, 0, 'interval gone');
+  assertRestored(row, '工作中...', 'on disable');
+  // 停机还原是一次性的：之后关闭态零查询
+  env.queryLog.length = 0;
+  for (let i = 0; i < 4; i++) { env.advanceNow(700); vm.runInContext('rotatorMasterTick()', ctx); }
+  assert.deepEqual(rotatorQueries(env.queryLog), [], 'no rotator query after the one-time stop restore');
+
+  // 再启用（setConfig 链）→ 再接管；dispose() → 立即清理并还原
+  api.setConfig({ enabled: true });
+  assert.equal(liveIntervals(env, 65).length, 1, 're-enabled: timer rebuilt');
+  assertTakenOver(row, '工作中...', 'after re-enable');
+  window.__zusageRotatorDispose();
+  assert.equal(vm.runInContext('rotatorTimer', ctx), null, 'dispose clears the timer');
+  assert.equal(timers.size, 0, 'no timer survives dispose');
+  assertRestored(row, '工作中...', 'on dispose');
+  // dispose 之后惰性启动入口不再重建定时器（代际已失效）
+  ctx.stale = () => true;
+  vm.runInContext('rotatorMasterTick()', ctx);
+  assert.equal(liveIntervals(env, 65).length, 0, 'a disposed/stale generation never re-arms the timer');
+});
+
+test('rule 30: a saved enabled config starts at boot (timer + first reconcile) instead of waiting for the first tick', () => {
+  let row;
+  const env = makeRotatorEnv('zh', { enabled: true }, null, { beforeEval: ({ body }) => { row = buildChatRow(body, '工作中...'); } });
+  assert.equal(liveIntervals(env, 65).length, 1, 'saved opt-in: timer built during boot');
+  assert.deepEqual(env.visCalls, [65], 'registered through createVisibleInterval (rule 21)');
+  assert.equal(row.chatRow.getAttribute('data-zusage-rotator-slot'), '1', 'first reconcile ran during boot');
+  assert.equal(row.label.getAttribute('data-zu-host-label'), '工作中...');
+  // 没有该函数的切片（旧夹具 / 局部分片）回退原生定时器，行为不变
+  const plain = makeRotatorEnv('zh', { enabled: true }, null, { noCreateVisibleInterval: true });
+  assert.equal(liveIntervals(plain, 65).length, 1, 'fallback setInterval keeps the rotator ticking');
+});
+
+test('rule 30 legacy prefs: enabledPacks naming retired packs are dropped, an emptied list falls back to ["coding"], other fields and storage stay untouched', () => {
+  const saved = {
+    enabled: true, labelSource: 'host', appendWorkDuration: false, appendLiveSpeed: false,
+    intervalMs: 4321, typeSpeedMs: 33, longAfterMs: 45000, weightedRandom: false,
+    antiRepeat: { recentLimit: 9, persist: false },
+    enabledPacks: ['deepseek', 'slacking', 'bogus-pack'],
+    knownPackIds: RETIRED_PACK_IDS.slice(1).concat(['coding']),
+    activePreset: 'meme-party', scheduleEnabled: true,
+    schedule: [{ days: [1], hours: '9-18', preset: 'work-focus' }],
+    customPhrases: { zh: { running: ['自定义 {tps} t/s'] } },
+    appearance: { theme: 'neon', fontSizePx: 15, fontWeight: '600', glow: true, glowColor: 'x', animation: 'breathe' },
+    whaleTail: false, whaleTailRainbow: true,
+    whaleTailMotion: { enabled: false, action: 'sway', speedMode: 'fixed', fixedSpeedHz: 2, officialRecommendedSpeed: false, toolSwitchEnabled: false, toolSwitchChance: 0.2, tpsTiers: [{ minTps: 0, speedHz: 1 }] }
+  };
+  const raw = JSON.stringify(saved);
+  const env = makeRotatorEnv('zh', saved);
+  const cfg = JSON.parse(JSON.stringify(vm.runInContext('rotatorCfg', env.ctx)));
+  assert.deepEqual(cfg.enabledPacks, ['coding'], 'retired + unknown ids dropped, emptied list falls back to the retained default pack');
+  assert.equal(cfg.enabled, true);
+  assert.equal(cfg.labelSource, 'host');
+  assert.equal(cfg.appendWorkDuration, false);
+  assert.equal(cfg.appendLiveSpeed, false);
+  assert.equal(cfg.intervalMs, 4321);
+  assert.equal(cfg.typeSpeedMs, 33);
+  assert.equal(cfg.longAfterMs, 45000);
+  assert.equal(cfg.weightedRandom, false);
+  assert.deepEqual(cfg.antiRepeat, { recentLimit: 9, persist: false });
+  assert.equal(cfg.activePreset, 'meme-party', 'preset id kept even though the preset no longer defines a pack set');
+  assert.equal(cfg.scheduleEnabled, true);
+  assert.deepEqual(cfg.schedule, saved.schedule);
+  assert.deepEqual(cfg.customPhrases, { zh: { thinking: [], running: ['自定义 {tps} t/s'], long: [] }, en: { thinking: [], running: [], long: [] } });
+  assert.equal(cfg.appearance.theme, 'neon');
+  assert.equal(cfg.appearance.fontSizePx, 15);
+  assert.equal(cfg.appearance.fontWeight, '600');
+  assert.equal(cfg.appearance.glow, true);
+  assert.equal(cfg.appearance.animation, 'breathe');
+  assert.equal(cfg.whaleTail, false);
+  assert.equal(cfg.whaleTailRainbow, true);
+  assert.deepEqual(cfg.whaleTailMotion, Object.assign({ randomActions: ['wag', 'sway', 'twist', 'official'] }, saved.whaleTailMotion), 'motion settings untouched (randomActions = untouched default)');
+  assert.equal(env.storage['zusage3.rotator2'], raw, 'nothing persisted / migrated on load');
+  assert.deepEqual(cfg.knownPackIds, ['coding'], 'in-memory seen set = META');
+
+  // 混合：保留包与已移除包并存 → 只留保留包，顺序不变
+  const mixed = makeRotatorEnv('zh', { enabledPacks: ['coding', 'deepseek', 'coding'] });
+  assert.deepEqual(Array.from(vm.runInContext('rotatorCfg.enabledPacks', mixed.ctx)), ['coding', 'coding'], 'retired ids dropped, kept ids untouched');
+  // 用户显式清空（未丢弃任何 id）保持为空：词池只剩自定义短语与兜底句
+  const cleared = makeRotatorEnv('zh', { enabledPacks: [], knownPackIds: ['coding'] });
+  assert.deepEqual(Array.from(vm.runInContext('rotatorCfg.enabledPacks', cleared.ctx)), [], 'explicit empty list stays empty');
+  const pool = vm.runInContext('getMergedPhrasePool("running", "zh", new Date())', cleared.ctx);
+  assert.ok(pool.length >= 1 && pool.every(p => p.pack === 'fallback' || p.pack === 'custom'), 'empty selection → fallback/custom only');
+  // 全是未知脏值：等同清洗后为空 → 回退
+  const dirty = makeRotatorEnv('zh', { enabledPacks: ['bogus-pack', 42] });
+  assert.deepEqual(Array.from(vm.runInContext('rotatorCfg.enabledPacks', dirty.ctx)), ['coding']);
+});
+
+test('rule 30 pack slimming: exactly one default bilingual pack `coding`, 10–15 phrases per language across all three phases, phrases locked', () => {
+  const { ctx } = makeRotatorEnv('zh');
+  const packs = JSON.parse(JSON.stringify(vm.runInContext('ZU_ROTATOR_BUILTIN_PACKS', ctx)));
+  assert.equal(packs.length, 1, 'single builtin pack');
+  assert.equal(packs[0].id, 'coding');
+  assert.deepEqual(packs[0].label, { zh: '写代码日常', en: 'Coding' });
+  for (const loc of ['zh', 'en']) {
+    const total = countEntries(packs[0].phrases[loc]);
+    assert.ok(total >= 10 && total <= 15, loc + ' has ' + total + ' phrases (want 10..15)');
+    ['thinking', 'running', 'long'].forEach(ph => assert.ok(Array.isArray(packs[0].phrases[loc][ph]) && packs[0].phrases[loc][ph].length >= 1, loc + '/' + ph + ' present'));
+  }
+  // 快照锁（中英各 13 条；running / thinking 相各一条 {tps} 借自原摸鱼包，见分片头注释）
+  assert.deepEqual(packs[0].phrases, {
+    zh: {
+      thinking: ['正在输出 Let me…', '正在把模型名字换来换去…', '正在将 token 变成向量…', '正在引用空指针…', { text: '正在用 {tps} tok/s 的速度认真摸鱼…', weight: 2 }],
+      running: ['正在用vibe coding糊弄需求…', '正在修复修 bug 的 bug…', '正在递归安装 node_modules…', '正在把 10 行代码扩写成 1000 行…', { text: '正在以 {tps} tok/s 巡航摸鱼…', weight: 3 }],
+      long: ['正在思考电车难题…', '正在优雅地睡过整个 CI…', { text: '正在以 {tps} tok/s 搬砖，工期另算…', weight: 3 }]
+    },
+    en: {
+      thinking: ["Frankensteining open-source models…", 'Hallucinating with confidence…', "Outputting 'Let me'…", { text: "Calling a function that doesn't exist…", weight: 3 }, { text: 'Slacking off in earnest at {tps} tok/s…', weight: 2 }],
+      running: ["Vibe-coding your requirements…", 'Fixing the bug that fixed the bug…', 'Recursively installing node_modules…', "Formatting code even the gods can't read…", { text: 'Cruising at {tps} tok/s on company time…', weight: 3 }],
+      long: ['Being overwhelmed by the tool overload…', 'Sleeping through the whole CI with grace…', { text: 'Hauling bricks at {tps} tok/s…', weight: 3 }]
+    }
+  });
+  // 索引与元数据只列保留的包；默认包常量
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('ZU_ROTATOR_PACK_META.map(function (m) { return m.id; })', ctx))), ['coding'], 'PACK_META lists only the retained pack');
+  assert.deepEqual(Object.keys(vm.runInContext('ZU_ROTATOR_PACK_BY_ID', ctx)).sort(), ['coding'], 'PACK_BY_ID built from the remaining packs');
+  assert.equal(vm.runInContext('ZU_ROTATOR_PACK_BY_ID.coding === ZU_ROTATOR_BUILTIN_PACKS[0]', ctx), true);
+  assert.equal(vm.runInContext('ZU_ROTATOR_DEFAULT_PACK_ID', ctx), 'coding');
+  // 分片体积与残留引用
+  assert.ok(packDataSlice.split('\n').length - 1 <= 120, 'pack shard within 120 lines');
+  RETIRED_PACK_IDS.forEach(id => {
+    assert.equal(packDataSlice.indexOf('"' + id + '"'), -1, id + ' gone from the pack shard');
+    assert.equal(rotatorSlice.indexOf('"' + id + '"'), -1, id + ' gone from the data/runtime shards');
+  });
+  assert.equal(rotatorSlice.indexOf('LEGACY_PACK_IDS'), -1, 'no retired-id seed list left in the runtime');
+  assert.equal(rotatorSlice.indexOf('16 个内置词包'), -1, 'no hardcoded pack count left');
+  assert.ok(!/enabledPacks:\s*\[/.test(rotatorSlice), 'presets no longer embed pack sets');
+  Object.keys(vm.runInContext('ZU_ROTATOR_BUILTIN_PRESETS', ctx)).forEach(k => assert.equal(vm.runInContext('ZU_ROTATOR_BUILTIN_PRESETS[' + JSON.stringify(k) + '].enabledPacks', ctx), undefined, 'preset ' + k + ' carries no pack set'));
+});
+
+test('rule 30 archive docs/rotator-packs/extra-packs.json: parseable, the 15 retired packs plus the pre-slimming coding pack, ids intact, data byte-locked, never distributed', () => {
+  const rel = 'docs/rotator-packs/extra-packs.json';
+  const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const arch = JSON.parse(text);   // 纯数据：JSON 解析通过即不含注释
+  assert.deepEqual(Object.keys(arch), ['format', 'exportedFrom', 'note', 'packs']);
+  assert.equal(arch.format, 1);
+  assert.equal(arch.exportedFrom, 'src/overlay/04-rotator-builtin-packs.js');
+  assert.equal(arch.note, '扩展词包存档，不随插件分发；coding-full 是瘦身前的默认 coding 包原样（保留版只留了其中一部分短语）');
+  assert.deepEqual(arch.packs.map(p => p.id), RETIRED_PACK_IDS.concat('coding-full'), 'the 15 retired packs in their original order, then the pre-slimming default pack');
+  assert.ok(!arch.packs.some(p => p.id === 'coding'), 'the retained pack itself is not archived');
+  const count = p => Object.values(p.phrases).reduce((n, phs) => n + Object.values(phs).reduce((m, a) => m + a.length, 0), 0);
+  arch.packs.forEach(p => {
+    assert.deepEqual(Object.keys(p), ['id', 'label', 'phrases']);
+    assert.ok(typeof p.label.zh === 'string' && typeof p.label.en === 'string', p.id + ' has a bilingual label');
+    Object.keys(p.phrases).forEach(loc => {
+      assert.ok(loc === 'zh' || loc === 'en', p.id + ' locale ' + loc);
+      Object.keys(p.phrases[loc]).forEach(ph => {
+        assert.ok(['thinking', 'running', 'long'].includes(ph), p.id + ' phase ' + ph);
+        assert.ok(Array.isArray(p.phrases[loc][ph]) && p.phrases[loc][ph].length >= 1, p.id + ' ' + loc + '/' + ph + ' non-empty');
+      });
+    });
+  });
+  assert.equal(arch.packs.slice(0, 15).reduce((n, p) => n + count(p), 0), 2679, 'every retired phrase entry is archived');
+  assert.equal(count(arch.packs[15]), 170, 'the pre-slimming coding pack is archived whole (zh 88 + en 82)');
+  assert.deepEqual(arch.packs[15].label, { zh: '写代码日常（瘦身前完整版）', en: 'Coding (pre-slimming full)' });
+  // 逐字锁：规范化 JSON 的 SHA-256（导出时对瘦身前 d2adf4a 的原数组同法计算）。前 15 个退役包沿用原锁，
+  // 证明追加 coding-full 没有动到它们
+  assert.equal(sha256(JSON.stringify(arch.packs.slice(0, 15))), '77ef8b3cb2c28fb6ae24434aa5446c7c0f4e170891b15f85c799d504f34a1d86', 'the 15 retired packs match the export byte for byte');
+  assert.equal(sha256(JSON.stringify(arch.packs)), '11da338623fd8b35fecbc35b2c541ebc958694e6c00c6aa86f1a01ef3020eb74', 'archive data matches the export byte for byte');
+  // 保留版 26 条全部在档：22 条逐字取自瘦身前的 coding 包，另 4 条 {tps}（中英 thinking / running 各一）逐字取自原摸鱼包
+  const canon = v => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v && typeof v === 'object'
+    ? '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v);
+  const keys = p => new Set(Object.values(p.phrases).flatMap(phs => Object.values(phs).flat().map(canon)));
+  const built = JSON.parse(JSON.stringify(vm.runInContext('ZU_ROTATOR_BUILTIN_PACKS[0]', makeRotatorEnv('zh').ctx)));
+  const full = keys(arch.packs[15]), slacking = keys(arch.packs.find(p => p.id === 'slacking'));
+  const all = Object.values(built.phrases).flatMap(phs => Object.values(phs).flat());
+  assert.equal(all.length, 26);
+  assert.equal(all.filter(e => full.has(canon(e))).length, 22);
+  assert.deepEqual(all.filter(e => !full.has(canon(e))).map(e => canon(e).includes('{tps}')), [true, true, true, true]);
+  assert.ok(all.every(e => full.has(canon(e)) || slacking.has(canon(e))), 'nothing in the retained pack is missing from the archive');
+  // 文档资料：不进分发清单、不进插件目录、不进拼接产物
+  assert.equal(fs.readFileSync(path.join(ROOT, 'sync_plugin.py'), 'utf8').indexOf(rel.split('/').pop()), -1, 'not in the distribution manifest');
+  assert.equal(fs.existsSync(path.join(ROOT, 'plugins/zcode-token-usage-statusbar/docs')), false, 'not copied into the plugin dir');
+  assert.equal(source.indexOf('毛主席语录'), -1, 'archived pack data absent from overlay.js');
+  assert.equal(source.indexOf('反代与中转日常'), -1, 'archived pack labels absent from overlay.js');
+});
+
+test('rule 30: ZU_WHALE_TAIL_DATA is byte-identical to the pre-slimming statement (shard and built overlay.js)', () => {
+  const pick = text => {
+    const line = text.split('\n').find(l => l.startsWith('  var ZU_WHALE_TAIL_DATA = '));
+    assert.ok(line, 'ZU_WHALE_TAIL_DATA statement present');
+    return line;
+  };
+  // 瘦身前（HEAD d2adf4a）该语句整行 77740 字节的 SHA-256，`git show HEAD:src/overlay/04-status-rotator-data.js` 同法核对
+  const WANT = '5d78bb0da23aad1ee3c4a6aab829575f36c72f998e9b43ccd3d9d21aa382dc72';
+  [pick(source), pick(readOverlayPart('04-status-rotator-data.js'))].forEach(line => {
+    assert.equal(Buffer.byteLength(line, 'utf8'), 77740, 'statement length unchanged');
+    assert.equal(sha256(line), WANT, 'statement bytes unchanged');
+  });
+});
+
+test('rule 30: the instance lifecycle coordinator is independent of the rotator switch — createVisibleInterval(600), spawns a new pane within one period, does no rotator work', () => {
+  const env = makeRotatorEnv('zh');
+  const { ctx, document, body, timers, visCalls } = env;
+  const COORD_SEL = 'textarea, [contenteditable="true"], [role="textbox"], .ProseMirror, .ql-editor';
+  let candidates = [];
+  const spawned = []; let wants = 0, quotaReports = 0, masterTicks = 0;
+  ctx.spawnInstance = pid => {
+    const inst = { pid, attaches: [], disposed: false, ownsComposer: () => false,
+      attach(el, sid) { this.attaches.push({ el, sid }); }, getSid() { return 'session_' + pid; }, dispose() { this.disposed = true; } };
+    spawned.push(inst);
+    vm.runInContext('instances', ctx).push(inst);   // 真实 spawnInstance 会把实例推入模块级 instances
+    return inst;
+  };
+  ctx.refreshWants = () => { wants++; };
+  ctx.reportQuotaSelections = () => { quotaReports++; };
+  ctx.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
+  ctx.innerHeight = 800; ctx.nextSlot = 0; ctx.perfMs = () => 0;
+  document.querySelectorAll = sel => sel === COORD_SEL ? candidates.slice() : body.querySelectorAll(sel);
+  const realMasterTick = vm.runInContext('rotatorMasterTick', ctx);
+  ctx.rotatorMasterTick = () => { masterTicks++; };   // 协调器若做轮播工作，这里计数
+
+  vm.runInContext(coordinatorBlock, ctx);
+  vm.runInContext('coordinator()', ctx);               // 与 03 分片引导同款：启动时调用一次
+  const coordIv = () => [...timers.values()].find(t => t.interval && t.ms === 600);
+  assert.ok(coordIv(), 'coordinator 600ms interval exists with the rotator off (default)');
+  assert.deepEqual(visCalls, [600], 'registered through createVisibleInterval (rule 21)');
+  assert.equal(vm.runInContext('rotatorTimer', ctx), null, 'the rotator itself stays unmounted');
+  const coordId = vm.runInContext('coordinatorTimer', ctx);
+  assert.deepEqual(spawned.map(i => i.pid), ['auto'], 'boot tick: no composer candidate → auto shadow/iframe fallback instance');
+
+  // 新分栏出现：下一个 600ms 周期内派出实例并挂载
+  const pane = makeFakeElement('div'); pane.setAttribute('data-pane-id', 'pane-new'); pane.setAttribute('data-session-id', 'session_new');
+  const ta = makeFakeElement('textarea'); ta.setAttribute('data-testid', 'v4-composer-input');
+  ta.getBoundingClientRect = () => ({ width: 500, height: 40, top: 600, bottom: 640, left: 20, right: 520 });   // 可见候选
+  pane.appendChild(ta); body.appendChild(pane);
+  candidates = [ta];
+  env.queryLog.length = 0;
+  for (let i = 0; i < 3; i++) { env.advanceNow(600); coordIv().fn(); }
+  assert.deepEqual(Array.from(vm.runInContext('instances', ctx), i => i.pid), ['pane-new'], 'new pane got its instance within one coordinator period; the auto fallback was retired');
+  assert.equal(spawned[0].disposed, true, 'retired fallback instance disposed');
+  assert.equal(spawned[1].pid, 'pane-new');
+  assert.equal(spawned[1].attaches[0].el, ta, 'instance attached to the new composer');
+  assert.ok(spawned[1].attaches.every(a => a.sid === 'session_new'), 'attached under the pane session id');
+  assert.ok(wants >= 2 && quotaReports >= 2, 'refreshWants / quota pane reporting run on every tick');
+  assert.equal(masterTicks, 0, 'coordinator ticks never call rotatorMasterTick');
+  assert.deepEqual(rotatorQueries(env.queryLog), [], 'coordinator ticks run no rotator-selector query');
+  assert.equal(vm.runInContext('rotatorTimer', ctx), null);
+
+  // 轮播开 / 关 / dispose 都不触碰协调器定时器（它归 disposeOverlay 的 clearInterval(coordinatorTimer) 管）
+  ctx.rotatorMasterTick = realMasterTick;
+  env.window.__zusageStatusRotator.setConfig({ enabled: true });
+  assert.equal(liveIntervals(env, 65).length, 1, 'rotator started lazily beside the coordinator');
+  env.window.__zusageStatusRotator.setConfig({ enabled: false });
+  assert.equal(vm.runInContext('coordinatorTimer', ctx), coordId, 'rotator stop leaves the coordinator interval alone');
+  assert.ok(coordIv(), 'coordinator interval still armed');
+  env.window.__zusageRotatorDispose();
+  assert.ok(coordIv(), 'zuRotatorDisposeAll clears rotator timers only');
+  env.advanceNow(600); coordIv().fn();
+  assert.equal(vm.runInContext('instances.length', ctx), 1, 'coordinator still reconciling after the rotator was torn down');
 });

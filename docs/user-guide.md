@@ -197,6 +197,8 @@ macOS 上若本地待装更新缓存里残留着旧版插件（≤1.5.16）预�
 
 卸载产生的 `.plugin-overlay-optout` 会阻止重注入；删除它表示恢复参与自动安装/提示，而不是立即执行安装。
 
+卸载豁免之后（或客户端安装目录没有写权限、注入无法完成时）插件进入 **Zero-Patch 纯原生模式**：不向 ZCode 客户端注入任何代码，但左侧导航的「上下文洞察」扩展、`token_usage` MCP 工具、`/usage`、`/context`、`/zusage-doctor` 照常可用。进入该模式后的第一个会话会收到一条一次性的运行模式说明（每个插件版本至多一次），之后保持静默。`/zusage-doctor` 的体检里会有一行 `[INFO] 运行模式：Zero-Patch 纯原生模式（原生扩展 / CLI / MCP 就绪）`。需要状态条时运行 `/install-overlay`。
+
 ### 源码安装的更新
 
 ```bash
@@ -237,11 +239,11 @@ Windows 对应用户目录下的 `.zcode\zcode-token-usage-statusbar\config.json
 | `lang` | `zh` / `en`，查询报表语言 |
 | `python_path` | Python 可执行文件；安装器会设置，无法启动 Python 时检查 |
 | `hot_reload` | 状态条脚本热更新：缺省开（约 5 秒检查一次）；显式 `true` 加速到 2 秒（开发改脚本时用），`false` 完全关闭（改文件需重启 ZCode 才生效）；检查间隔在启动时读取，改动需重启 |
-| `diag` | 定位诊断文件（运行目录 `diag-<n>.json`，约每 15 次拉取落盘），默认开；显式 `false` 关闭常驻诊断写入，需要排查问题时设回 `true` 或删掉该键 |
+| `diag` | 定位诊断文件（运行目录 `diag-<n>.json`），默认关：只在主进程启动后的首个推送帧写一次（安装监控靠它确认注入链路已加载），之后不再落盘；显式 `true` 恢复约每 15 次拉取落盘一次并让浮层每 5 秒同步挂载诊断，排查问题时临时打开，查完改回 `false` 或删掉该键 |
 | `answer_rate_line` | 插件回答末尾的统计行（含子智能体窗格），默认开。面板切换会立即重扫：关闭撤下插件生成的行，开启补回可用记录；下一问沿用该设置，历史正文和缓存数字不重算 |
 | 压缩分隔线统计标注（`zusage3.cmpAnn`，默认开） | 消息流「上下文已压缩」分隔线下方显示日期与第几次压缩（及距上次间隔）、压缩前后水位变化与减少量、压缩消耗、耗时与执行模型（缺样本的段整体省略；v437 起不再显示缓存构成与摘要长度）；⚙「回答统计」分区可关。纯渲染端展示，随消息流重渲染自动兜回 |
 | `restart_notice` | 待重启的红点提醒，默认开：更新包含需重启的文件时，状态条 ⚙ 齿轮与 ⚙ 面板「插件更新」项显示红点，点进「插件更新」分区后消失；更新成功且无需重启（自动热重载）不显示红点（⚙ 面板「更新后在状态条显示红点提醒」同一开关）。显式 `false` 关闭红点；`/install-overlay` 的命令行输出、自动安装失败的故障提示不受它控制，异常值视为开启 |
-| `quota_enabled` | 套餐额度 chip（BigModel / Z.ai 个人编码套餐、ZCode Start Plan 免费档），默认开（显式 `false` 关闭）。建议用 ⚙ 面板开关而不是手改：主进程读取凭据查询套餐/余额接口（仅内存使用、不落盘、不进日志与诊断）：内置套餐走 ZCode 登录凭据（bigmodel.cn / api.z.ai，Start Plan 走 zcode.z.ai；ZCode 3.18.0 起解密登录凭据所需的密钥存放在系统钥匙串或宿主 managed secret（`ZCODE_CREDENTIAL_SECRET`、`ZCODE_CREDENTIAL_SECRET_FILE`、凭据同目录 `credential-secret`），插件在 ZCode 进程内读取、只在内存使用）；自定义供应商余额用其自己的 key，只发官方域（api.deepseek.com、openrouter.ai、api.siliconflow.cn、api.minimaxi.com、api.kimi.com、api.commandcode.ai、api.cline.bot、api.anthropic.com、platform.xiaomimimo.com、open.volcengineapi.com、opencode.ai 等）或你配置的中转站本域；⚙ 面板可为各数据源（MiniMax/Kimi/Cline/Anthropic/MiMo/火山/SCNet/OpenCode 等）单独配置凭据与开关（保存在运行目录 quota-secrets.json，0600）。套餐额度是账号级套餐池口径，不是单模型额度；BigModel 悬停还显示套餐名/版本与周期（自动续费显示"下次续费"，非自动续费显示"有效期至"；无法确认当前周期时不显示日期）；Start Plan 悬停显示套餐名、套餐池已用百分比与到期时间（选中 Start Plan 档位时 chip 显示该池，不与编码套餐池混用）；团队套餐暂不支持，未配置凭据/形状不支持的源 chip 显示中性「额度 未配置／额度 暂不支持」提示。chip 默认显示各窗口的已用比例；⚙ 面板「显示剩余额度」开关（默认关，纯渲染端偏好存 `zusage3.quotaRemain`，不写配置文件）切换为剩余口径：剩余% = 100 − 已用%（同一额度窗口的补数），chip 面分段、悬停明细与读屏文案跟随，段位颜色仍按已用量判定（剩得越少越红）；账户余额与 Key 剩余额度本身是剩余口径，不受该开关影响 |
+| `quota_enabled` | 套餐额度 chip（BigModel / Z.ai 个人编码套餐、ZCode Start Plan 免费档），默认开（显式 `false` 关闭）。建议用 ⚙ 面板开关而不是手改：主进程读取凭据查询套餐/余额接口（仅内存使用、不落盘、不进日志与诊断）：内置套餐走 ZCode 登录凭据（bigmodel.cn / api.z.ai，Start Plan 走 zcode.z.ai；ZCode 3.18.0 起解密登录凭据所需的密钥存放在系统钥匙串或宿主 managed secret（`ZCODE_CREDENTIAL_SECRET`、`ZCODE_CREDENTIAL_SECRET_FILE`、凭据同目录 `credential-secret`），插件在 ZCode 进程内读取、只在内存使用）；自定义供应商余额用其自己的 key，只发官方域（api.deepseek.com、openrouter.ai、api.siliconflow.cn、api.minimaxi.com、api.kimi.com、api.commandcode.ai、api.cline.bot、api.anthropic.com、platform.xiaomimimo.com、open.volcengineapi.com、opencode.ai 等）或你配置的中转站本域；⚙ 面板可为各数据源（MiniMax/Kimi/Cline/Anthropic/MiMo/火山/SCNet/OpenCode 等）单独配置凭据与开关（保存在运行目录 quota-secrets.json，0600）。套餐额度是账号级套餐池口径，不是单模型额度；BigModel 悬停还显示套餐名/版本与周期（自动续费显示"下次续费"，非自动续费显示"有效期至"；无法确认当前周期时不显示日期）；Start Plan 悬停显示套餐名、套餐池已用百分比与到期时间（选中 Start Plan 档位时 chip 显示该池，不与编码套餐池混用）；团队套餐暂不支持，未配置凭据/形状不支持的源 chip 显示中性「额度 未配置／额度 暂不支持」提示。chip 默认显示各窗口的已用比例；⚙ 面板「显示剩余额度」开关（默认关，纯渲染端偏好存 `zusage3.quotaRemain`，不写配置文件）切换为剩余口径：剩余% = 100 − 已用%（同一额度窗口的补数），chip 面分段、悬停明细与读屏文案跟随，段位颜色仍按已用量判定（剩得越少越红）；账户余额与 Key 剩余额度本身是剩余口径，不受该开关影响。额度源分两级：经真实账号实测的源不带标记，其余在 ⚙ 额度源列表里带中性「实验性」徽标；MiniMax / Kimi / CommandCode / 千问 Token Plan / Ollama Cloud 仅填 key 不再自动激活，需要在 ⚙ 面板打开该源（已保存的 key 不丢，此前已显式启用的不受影响）。某一源连续 3 次查询失败（网络或解析错误）会暂停它的自动查询，先 15 分钟，再失败依次延长到 1 小时、6 小时，期间其它源照常刷新；面板会显示中性提示与「立即重试」按钮，手动刷新或更换凭据立即恢复 |
 | `reset_badge_enabled` | 重置卡徽标（v135：额度 chip 左侧「重置 · N」，多账号张数 `+` 连接），默认开（显式 `false` 关闭）。独立于 `quota_enabled`：关闭额度 chip 后本开关开启时主进程仍解密登录凭据、仅查询官方 `reset/status` 只读接口（zcode.z.ai，与登录凭据同域）维护徽标。悬停徽标显示每账号 5 小时卡/周卡的张数与到期时间（yyyy-MM-dd HH:mm），并列出服务端返回的近 7 天已过期记录与上次重置时间（BigModel 账号；数据由网页控制台同款列表接口提供，接口未返回时不显示）；剩余 >3 小时绿、3 小时–30 分钟黄、<30 分钟红并呼吸闪烁；剩余时间短于阈值（⚙ 面板可配，默认 24 小时）时在徽标上显示倒计时。需要 ZCode 登录态；仅 API Key 用户与团队套餐无重置卡。每 2 分钟查询一次（BigModel 账号开启列表补充后，列表接口与 status 同一轮、同为 2 分钟刷新，徽标张数与逐卡明细同轮更新；有可用数据时，切回窗口或悬停徽标会触发 30 秒防抖的即时拉新（只重查徽标张数所用的 status 接口，逐卡明细随 2 分钟周期更新；失败退避与登录冻结期间仍按退避节奏重试，事件不越过退避）），倒计时为本地推算 |
 | `enhance_enabled` | 控制输入框工具条模型选择按钮左侧的 ✦ 按钮。默认开启，在状态条 ⚙ →「提示词增强」顶部切换「增强提示词按钮」，无需另点「保存配置」。关闭后隐藏工具栏按钮、拒绝新增强或测试，仍可编辑配置和取消已开始的设置页测试。工具栏默认使用会话供应商和模型，自定义时使用已保存的增强配置；自定义测试使用当前表单，无需保存。主动增强或测试会发送草稿，可能消耗额度或产生费用。工具栏回填前会核对会话和草稿；测试不会回填聊天输入框。统计快照、CLI 和 MCP 不受影响 |
 | `auto_compact_patch` | 自动压缩上下文阈值注入（v179；v188 起默认开，显式 `false` 关闭）。开启后主进程给客户端引擎 `glm/zcode.cjs` 打阈值改道补丁：按引擎构建 SHA256 白名单，不支持的版本拒绝注入并在 ⚙ 明示（v225 起区分「引擎文件被单独热更」：客户端 build 仍在白名单而引擎 sha 脱钩时，明示热更事实与漂移 sha 前 12 位，便于反馈维护者加快登记；fail-closed 拒注入判定不变）；关闭开关按当前内容反向还原引擎。补丁把「到达阈值自动压缩上下文」的触发点变为可配置（引擎内置 ≈ 窗口 − 21K 输出预留 − 13K 缓冲，200K 窗口约 83%）。阈值存运行目录 `autocompact.json`（⚙ 数值行左侧 v426 起有模式下拉：**百分比（%）**=30-99、**Token 数**=≥100000 支持 k/M 后缀（如 `300k`），留空=跟随引擎默认；`enabled:false`/`bufferTokens` 引擎层协议保留，配置文件手写仍生效），引擎每轮决策读取（mtime 缓存）——数值改完下一轮即生效；补丁本身冷生效（已运行 agent 子进程保持旧阈值，新会话/重启客户端后生效）。百分比 v194 起以总窗口为基准（30-99）：设置 91 即原生上下文按钮走到 91% 时触发（旧口径按扣除输出预留后的有效窗口计算，与显示差约 2 个点）；引擎按有效窗口 +21K 近似还原标称窗口，任何形式都会被钳到不早于有效窗口的 1%、且不晚于有效窗口，避免连环压缩触发熔断中断回合。⚙ 数值行模式下拉选「Token 数」后接受 ≥100000 的数值（如 `300k`；窗口不足 300k 的模型不会提前压缩，钳到有效窗口走超窗兜底）。只影响桌面客户端内置引擎，终端 CLI 不受影响 |
@@ -358,11 +360,13 @@ token 数量单位默认跟随 **⚙ → 通用 →「中文单位（万/亿）�
 
 ### 安装和启用
 
-1. 在使用远控页面的浏览器中通过 Tampermonkey 等扩展[安装正式版油猴脚本](https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/main/zusage-mobile.user.js)。插件设置中的「移动端远程控制」分区（**⚙ → 维护 → 移动端远程控制**）也提供可选中复制的「正式版脚本链接」。
+1. 在使用远控页面的浏览器中通过 Tampermonkey 等扩展[安装正式版油猴脚本](https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.user.js)。插件设置中的「移动端远程控制」分区（**⚙ → 维护 → 移动端远程控制**）也提供可选中复制的「正式版脚本链接」，与这里的地址相同。
 2. 使用支持同一中继协议的桌面插件，在该分区开启「推送状态栏数据到远控页」，再开启 ZCode 自带的「移动端远程控制」。推送默认关闭，安装油猴脚本后仍需在桌面启用。
 3. 在浏览器中打开 `https://zcode.z.ai/remote/`，按宿主授权流程连接会话。油猴脚本匹配 `https://zcode.z.ai/remote/*`，安装后请刷新已经打开的远控页面。
 
-油猴脚本的安装地址提供上游 `main` 根目录的发布快照，可能落后于桌面源码。脚本管理器按各自的 `@updateURL` 和 `@downloadURL` 检查和下载更新，检查频率和确认方式由管理器设置决定。桌面正式渠道的功能可用性以对应 Release 说明为准。
+油猴脚本随桌面插件的正式 Release 一起分发：安装地址指向最新正式 Release 的同名资产，仓库里不保存构建产物。脚本管理器按各自的 `@updateURL` 和 `@downloadURL` 检查和下载更新，检查频率和确认方式由管理器设置决定，桌面插件不会替你安装或更新脚本。桌面正式渠道的功能可用性以对应 Release 说明为准。
+
+从旧版本升级时注意：旧脚本的更新地址指向仓库里的 `zusage-mobile.user.js`，该文件已移出仓库，旧地址不再可用，脚本管理器检查更新会失败。请在脚本管理器里删除旧脚本，按上面的 Release 地址重新安装一次；之后由新地址检查和下载更新。在包含脚本资产的正式 Release 发布之前，新地址同样不可用。
 
 ### 显示与数据
 
@@ -374,7 +378,7 @@ token 数量单位默认跟随 **⚙ → 通用 →「中文单位（万/亿）�
 
 ### 排查连接与补装
 
-排查时可切换到[调试版油猴脚本](https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/main/zusage-mobile.debug.user.js)，两版只启用其中一个。调试面板没有捕获到连接时，可手动刷新远控页面。
+排查时可切换到[调试版油猴脚本](https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.debug.user.js)，两版只启用其中一个；调试版的更新地址同样指向调试版资产，不会变成正式版。调试面板没有捕获到连接时，可手动刷新远控页面。
 
 `app.asar` 中的中继钩子由插件 `/install-overlay` 和 SessionStart 安装链维护。开启推送后，SessionStart 可按归档状态给出以下提示。
 
@@ -606,7 +610,7 @@ python3 patch_install.py check
 
 `patch_install.py` standalone 运行（不经 install.py/overlay_install.py 拉起）不会自动探测安装位置；非默认位置须传 `--asar <app.asar 完整路径>` 或设置环境变量 `ZCODE_ASAR`（命令行参数优先），否则会按平台默认位置猜测，猜错时报 `FileNotFoundError`。`install --finalize` 还须额外传 `--runtime <运行时目录>` 或设 `ZCODE_RUNTIME`：pending TMP 的 sidecar 记录了生成时的运行时目录，standalone 默认用脚本自身所在目录，插件安装的运行时数据目录通常不是同一个，不传会被来源授权校验拒绝；`remove`/`check` 不需要这个参数。收尾/卸载失败后的提示会给出带正确路径的完整命令，照着复制执行即可；独立安装的运行目录同样携带 `patch_install.py`/`install_monitor.py`，源码 clone 已删除时直接用其中的副本执行提示命令。安装监控窗口若被提前关闭（Windows 上 breakaway 被拒时也可能没有窗口、只有后台监控），下次会话启动（插件链为 SessionStart hook 自检、独立链为 MCP 进程拉起）会检测到未收尾的待替换包并静默重新拉起监控；也可随时按提示手动收尾。
 
-运行目录中的 `plugin-session-start.json` 是启动钩子诊断，`plugin-update.json` 是更新状态，`diag-*.json` 是窗口诊断。没有自然启动事件记录时，手动脚本成功不能证明钩子自动执行过；空闲时窗口诊断不持续更新并不等于故障。
+运行目录中的 `plugin-session-start.json` 是启动钩子诊断，`plugin-update.json` 是更新状态，`diag-*.json` 是窗口诊断（默认只在启动首帧写一次，见上表 `diag`）。没有自然启动事件记录时，手动脚本成功不能证明钩子自动执行过；空闲时窗口诊断不持续更新并不等于故障。
 
 ## 彻底卸载
 

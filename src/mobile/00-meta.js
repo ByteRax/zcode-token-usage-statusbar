@@ -3,8 +3,8 @@
 // @namespace    zusage-mobile
 // @version      0.1.6
 // @description  在 ZCode 移动端远程控制页面显示 token 用量。确认宿主支持后才同步显示偏好
-// @downloadURL  https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/main/zusage-mobile.user.js
-// @updateURL    https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/main/zusage-mobile.user.js
+// @downloadURL  https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.user.js
+// @updateURL    https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.user.js
 // @match        https://zcode.z.ai/remote/*
 // @run-at       document-start
 // @grant        none

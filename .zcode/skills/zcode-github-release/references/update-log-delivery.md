@@ -43,7 +43,7 @@
 
 ## 4. 打包、冻结与兼容
 
-先核对 `release_tool.py`、`release_unpack.py`、两个插件 manifest 和已落地的日志消费者。当前 `--notes-file` 是外置发布正文，非第三个 Release 资产，不进入 ZIP；只有另行实现并验证的合同才能改变此规则。
+先核对 `release_tool.py`、`release_unpack.py`、两个插件 manifest 和已落地的日志消费者。当前 `--notes-file` 是外置发布正文，不作为 Release 资产上传，不进入 ZIP；只有另行实现并验证的合同才能改变此规则。
 
 - 不直接向 ZIP 塞入 `CHANGELOG.md` 或新增日志资产。不因日志 UI 需求擅自改 schemaVersion、文件白名单或更新校验。
 - 如当前合同已支持随包日志，在 build 前完成对应内容和副本同步，并核对 `packageLayout.files`、打包白名单及实际部署读取位置。对非运行资料不机械加入冷文件/运行时名单。

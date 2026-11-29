@@ -158,3 +158,51 @@ test("gen 幂等：旧 gen 的配置帧不覆盖新配置", async (t) => {
   await wait(120);
   assert.equal(relay.status().clientCfgGen, 5, "旧 gen 忽略");
 });
+
+/* F-01 规则 29（specs/perf-lag-reduction.md）：mobile_relay.enabled 不是显式 true（缺省关）时
+ * mobile-relay.cjs 不注册任何定时器/心跳、不派生常驻 Python；启用边沿才登记四个节拍，关闭即全部
+ * 注销。关闭态仍同步装一次上行安全拦截（zuUp 帧被拦截并吞掉，属安全门，不属节拍）。 */
+test("门控：关闭态零定时器零派生；启用边沿登记节拍、关闭即全部注销", async (t) => {
+  const realSet = globalThis.setInterval, realClear = globalThis.clearInterval;
+  const live = new Set(), spawned = [];
+  let enabled = false;
+  globalThis.setInterval = (fn, ms) => { const id = { ms }; live.add(id); return id; };
+  globalThis.clearInterval = (id) => { live.delete(id); };
+  const bridge = { p: { send: () => { } }, b: { readyAnnounced: true } };
+  bridge.b.relayProtocol = { protocol: bridge.p, acceptPayload() { return "original"; } };
+  globalThis.__zusageRelayStash = [bridge];
+  const relay = createMobileRelay({ strictOptIn: true, isEnabled: () => enabled,
+    spawnProc: () => { spawned.push(1); return { stdin: { on() {}, write() {} }, stdout: { on() {} }, stderr: { on() {} }, on() {}, kill() {} }; } });
+  t.after(() => {
+    relay.dispose();
+    globalThis.setInterval = realSet; globalThis.clearInterval = realClear;
+    delete globalThis.__zusageRelayStash; delete globalThis.__zusageRelayUplinkQueue;
+  });
+  assert.equal(live.size, 0, "创建于关闭态：不注册任何 interval（改前：1s / 2.5s / 10s / 30s 四个常驻）");
+  relay.push({ zm: 1, ts: Date.now(), target: { taskId: "sess_x", workspaceIdentity: "" } });
+  relay.pump();
+  relay.disable();
+  assert.equal(live.size, 0);
+  assert.equal(spawned.length, 0, "关闭态不派生常驻/一次性 Python");
+  /* 关闭态的上行安全拦截仍在：zuUp 帧被吞掉、不入队、不交给宿主 */
+  const relayProtocol = bridge.b.relayProtocol;
+  assert.equal(typeof relayProtocol.acceptPayload, "function", "关闭态也装了上行拦截");
+  assert.equal(relayProtocol.__zusageUplinkDispatcherV2, relayProtocol.acceptPayload);
+  assert.equal(relayProtocol.acceptPayload({ zuUp: 2, zuCfg: { gen: 1 } }), true);
+  assert.equal((globalThis.__zusageRelayUplinkQueue || []).length, 0, "关闭态不应用也不排队");
+  /* 启用边沿：任一入口（这里是目标发现 push）观察到开启即登记节拍 */
+  enabled = true;
+  relay.push({ zm: 1, ts: Date.now(), target: { taskId: "sess_x", workspaceIdentity: "" } });
+  assert.deepEqual([...live].map((x) => x.ms).sort((a, b) => a - b), [1000, 2500, 10000, 30000], "启用边沿登记四个节拍");
+  relay.pump();
+  assert.equal(live.size, 4, "重复入口不重复登记");
+  enabled = false;
+  relay.pump();
+  assert.equal(live.size, 0, "关闭即全部注销");
+  assert.equal(spawned.length, 0, "未收到页面配置的门控下始终不派生");
+  enabled = true;
+  relay.pump();
+  assert.equal(live.size, 4, "再次开启重新登记");
+  relay.dispose();
+  assert.equal(live.size, 0, "dispose 后零定时器");
+});

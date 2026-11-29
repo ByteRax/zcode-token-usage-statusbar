@@ -62,14 +62,14 @@ git worktree add -b release/vX.Y.Z .worktrees/release-vX.Y.Z fork/main     # 常
 git worktree add --detach .worktrees/release-vX.Y.Z <目标提交>              # 仅当目标提交已在默认分支上且已含正确版本号
 ```
 
-- 常规路径在 worktree 里改两份 `plugin.json`（内容须一致）与 `marketplace.json` 的版本号，并递增 `src/mobile/00-meta.js` 的 `@version`。新脚本版本必须高于上一正式插件 tag 中的脚本版本及当前公开分发的脚本版本；若上一 tag 无脚本，以当前公开分发版本为准。脚本版本独立于插件，日常功能提交不构建、不提交两份脚本产物，也不升号。运行 `python3 sync_plugin.py` 同步桌面插件，再用 `python3 scripts/build_mobile_userscript.py` 单独重建正式版与调试版；改动留到阶段 B 一并提交。分离路径仅用于默认分支上的目标提交已满足上述版本与产物要求时；它没有本地分支，推送时只推 tag，源码 PR 阶段验收后跳过。
+- 常规路径在 worktree 里改两份 `plugin.json`（内容须一致）与 `marketplace.json` 的版本号，并递增 `src/mobile/00-meta.js` 的 `@version`。新脚本版本必须高于上一正式 Release 的脚本版本（该 Release 的 `zusage-mobile.user.js` 资产；等于上一 tag 里 `src/mobile/00-meta.js` 的取值）。脚本版本独立于插件，日常功能提交不构建、不提交两份脚本产物，也不升号：产物不入库，由阶段 C/D 的 `publish` 按发布源码自动构建。运行 `python3 sync_plugin.py` 同步桌面插件；改动留到阶段 B 一并提交。分离路径仅用于默认分支上的目标提交已满足上述版本要求时；它没有本地分支，推送时只推 tag，源码 PR 阶段验收后跳过。
 - 遇到 `line endings differ from HEAD`：不要照 `docs/maintaining.md` 旧段落执行 `git rm --cached -r -q . && git reset --hard`（`AGENTS.md` §8 明令不要），换一个全新 worktree 检出后重做。
 
 ## 检查与打包（阶段 A，可派发多 Subagent）
 
 - **打包前先验渠道现状**：两个渠道分支各查一次——`git fetch fork <分支>` 与 `git fetch gitcode <分支>` 之后，两端 tip 相同、tip 有父提交、清单版本等于最新正式 Release 的版本。对不上说明渠道在上次发版之后被弄坏或一直没更新（#497 就是发版之后被改写）：先按[渠道分支不变量](#渠道分支不变量硬约束)修好并做消费者验收，再继续本次发版；不要把新版本叠在坏掉的渠道上。
 - **打包前**读取 [更新日志交付](references/update-log-delivery.md)，核对目标提交的日志消费者与来源合同；若已支持随包日志，先完成日志内容、版本关联和副本同步再 build。仅外置 Release 正文可在验证结果齐备后定稿，不能据此在 build 后再补包内文件。
-- 核对两份插件 manifest 与市场条目版本/name 一致。正式版与调试版 `@version` 都必须与脚本版本源一致，并满足上面的升号规则；`python3 scripts/build_mobile_userscript.py --check` 核对两份产物与发布源码一致，不能用桌面 `sync_plugin.py --check` 或脚本升号检查代替。若此后改了 overlay（含重排 `VERSION` 台账）或油猴脚本分片（`src/mobile/`），必须重新构建并校验两份脚本。
+- 核对两份插件 manifest 与市场条目版本/name 一致。脚本 `@version` 取自 `src/mobile/00-meta.js`（正式版与调试版共用），并满足上面的升号规则。油猴脚本产物不入库，不要手工构建后提交：发布时由 `publish` 按发布提交的源码现建，构建输入（两个构建脚本、`src/mobile/`、`src/overlay/`）与发布包源码一样必须已提交且与 HEAD 一致。发版前的脚本校验用 `python3 -B scripts/check_all.py --quick`（在临时目录构建两份脚本、做语法检查并跑只读 `--check`，仓库根不留产物）。
 - 直接使用仓库根 `release_tool.py` 与同目录可信 `release_unpack.py`，本技能不保存脚本副本。`build` 只读工作区文件，版本改动不必先提交：
 
 ```bash
@@ -77,16 +77,14 @@ python3 -B release_tool.py build --root /abs/.worktrees/release-vX.Y.Z --repo OW
 python3 -B release_tool.py verify --zip /new/artifact-directory/zcode-token-usage-statusbar-vX.Y.Z.zip --manifest /new/artifact-directory/release-manifest.json --repo OWNER/REPO
 ```
 
-- 不覆盖已有未知资产目录。检查 JSON 输出、ZIP、SHA256、版本/tag/repository。发布包仅包含市场、许可证与插件运行所需白名单文件；不包含本项目发布技能、发布工具、用量数据、用户配置、凭据、缓存、锁或截图。`build` 另输出 `marketplace-release.json`，是渠道清单，不是第三个 Release 资产；根目录本地 `marketplace.json` 保持不变。
+- 不覆盖已有未知资产目录。检查 JSON 输出、ZIP、SHA256、版本/tag/repository。发布包仅包含市场、许可证与插件运行所需白名单文件；不包含本项目发布技能、发布工具、用量数据、用户配置、凭据、缓存、锁或截图。`build` 另输出 `marketplace-release.json`，是渠道清单，不是 Release 资产；根目录本地 `marketplace.json` 保持不变。两份油猴脚本（`zusage-mobile.user.js`、`zusage-mobile.debug.user.js`）不在这里生成：`publish` 的预演与正式发布会把它们构建到同一资产目录。
 - **派发执行阶段 A 核查**：按上方「多 Subagent 派发策略」派发只读 subagent（默认模型逐路，`review-runner` 可同时跑），完成：
   1. `overlay.js` 的 `VERSION` 代际台账、升级链验证（用历史 tag 里的 `release_unpack.py` 校验新 ZIP，任何一版拒绝或取不到都不得发布）、重启要求判定（命令都在 [发布前检查](references/pre-publish-checks.md)）；并行工作各自递增会出现同号不同义或乱序（实证：两处 v92 各指不同功能；热修 `v99.1` 被插到台账最前面），发现就由主 agent 在 `src/overlay/06-instance-dom-and-styles.js` 按时间线重排后运行 `python3 sync_plugin.py` 重新生成根 `overlay.js` 与插件副本，再重新 build/verify。
   2. 全量测试与静态检查（可交给 `review-runner` 跑；出现环境基线之外的新失败时先修复，修不了就报告阻塞，不能继续发布；在 subagent 中运行时必须保证不往发布 worktree 写入任何字节或缓存）：
 
 ```bash
 python3 -B sync_plugin.py --check
-python3 -B scripts/build_mobile_userscript.py --check
-node --check overlay.js && node --check inject-main.cjs
-node --check zusage-mobile.user.js && node --check zusage-mobile.debug.user.js
+python3 -B scripts/check_all.py --quick      # 油猴脚本在这里：临时目录构建 + 语法检查 + 只读 --check；Windows 开发机加 --node
 node --test tests/*.test.cjs
 python3 -B -m unittest discover -s tests -p 'test_*.py'
 ```
@@ -97,19 +95,19 @@ python3 -B -m unittest discover -s tests -p 'test_*.py'
 
 可由阶段 A 的只读 subagent 先完成提交/PR 扫描、冷文件 diff 核对与日志消费者合同核查，再由主 agent 汇总并写入最终说明文件：
 
-- 先执行 [更新日志交付](references/update-log-delivery.md) 的消费者能力检查与来源映射：以目标提交中实际实现为准，未实现日志 UI 时只准备 Release 正文，不将设计计划写成已发布功能；已实现时检查其数据合同与适用回归。日志必须对应准确仓库、渠道和版本/提交，不用 latest 或同版本号猜测源码对应关系。不要为此擅自新增包内文件、第三个资产或修改发布 schema。
+- 先执行 [更新日志交付](references/update-log-delivery.md) 的消费者能力检查与来源映射：以目标提交中实际实现为准，未实现日志 UI 时只准备 Release 正文，不将设计计划写成已发布功能；已实现时检查其数据合同与适用回归。日志必须对应准确仓库、渠道和版本/提交，不用 latest 或同版本号猜测源码对应关系。不要为此擅自新增包内文件、新增 Release 资产或修改发布 schema。
 - 按 [更新说明规范](references/release-notes.md) 核实范围、对齐 ZCode 官方更新日志风格撰写短说明：只保留「新功能」「修复与改进」，空节省略，条数随本版改动体量自然呈现，每条一句白话（句末不加句号、不加粗前置标签）；必要的重启或迁移提醒并入相关条目，不附安装说明、验证或提交范围。未发布的渠道、未安装的客户端、仅夹具验证的平台必须如实区分。使用 Write 保存为新的 UTF-8 `release-notes.md`，放在独立资产目录或临时目录，不混入 ZIP 或修改用户现有文件；拒绝空正文和仅项目名/版本的一行占位，发布工具不会自动编造说明。
 - 更新说明由主 agent 按上述规范起草、自检并定稿，直接用于预演与发布，不向用户征询「要不要改」；用户在调用时给了具体修改意见的，按意见修订并重新预演。发布之后用户要求补充或修订的，走「修订已发布说明」。
 
 ## 提交与 tag（阶段 B，默认已授权）
 
-1. 提交本次发布需要的**全部**改动，仅暂存这些文件，不使用 `git add .`：三个 manifest、`src/mobile/00-meta.js` 和根目录 `zusage-mobile.user.js`、`zusage-mobile.debug.user.js`；若阶段 A 重排了 `VERSION` 台账，还有 `src/overlay/06-instance-dom-and-styles.js`、根 `overlay.js`、插件副本和断言该代际号的测试（这类改动先向用户确认）。提交信息沿用 `release: vX.Y.Z`。默认分支上需提交时先创建分支（常规路径已在 `release/vX.Y.Z`）。
+1. 提交本次发布需要的**全部**改动，仅暂存这些文件，不使用 `git add .`：三个 manifest 与 `src/mobile/00-meta.js`（两份油猴脚本的构建产物不入库；预演落在资产目录或仓库 `dist/` 的 `.user.js` 已被 Git 忽略，不要暂存）；若阶段 A 重排了 `VERSION` 台账，还有 `src/overlay/06-instance-dom-and-styles.js`、根 `overlay.js`、插件副本和断言该代际号的测试（这类改动先向用户确认）。提交信息沿用 `release: vX.Y.Z`。默认分支上需提交时先创建分支（常规路径已在 `release/vX.Y.Z`）。
 2. **推 tag 之前的闸门**。已推送的 tag 不能移动，而 preflight 的多数检查要等 tag 推送后才第一次运行，所以先在本地把它们跑出来。命令都在发布 worktree 里执行：
 
    ```bash
    git status --porcelain --untracked-files=all          # 必须为空
-   python3 -B scripts/build_mobile_userscript.py --check  # 必须通过，否则不打 tag
    R=$(mktemp -d)
+   python3 -B scripts/build_mobile_userscript.py --out-dir "$R/userscripts" && node --check "$R/userscripts/zusage-mobile.user.js" && node --check "$R/userscripts/zusage-mobile.debug.user.js" && python3 -B scripts/build_mobile_userscript.py --check --out-dir "$R/userscripts"   # 在临时目录构建并校验两份油猴脚本；任一步失败就不打 tag
    python3 -B release_tool.py build --root /abs/.worktrees/release-vX.Y.Z --repo OWNER/REPO --out "$R/recheck"
    cmp /new/artifact-directory/zcode-token-usage-statusbar-vX.Y.Z.zip "$R/recheck/zcode-token-usage-statusbar-vX.Y.Z.zip" && echo "ZIP 与重新构建的一致"   # build 是确定性的
    git ls-remote fork 'refs/tags/vX.Y.Z' 'refs/tags/vX.Y.Z^{}' | tail -n 1 | cut -f1   # 必须无输出（远端还没有这个 tag）；有输出就停，别往下走
@@ -118,7 +116,7 @@ python3 -B -m unittest discover -s tests -p 'test_*.py'
    gh api 'repos/OWNER/REPO/releases?per_page=100' --paginate --jq '.[] | select(.tag_name=="vX.Y.Z") | .tag_name'   # 必须无输出：没有同名 Release 或 draft
    ```
 
-   上面 `git ls-remote` 的 stderr 有报错（网络、认证）说明没查成，不等于「远端没有这个 tag」，先修好再继续。预期这次 `--dry-run` **恰好**在查远端 tag 处失败（`gh api repos/OWNER/REPO/git/ref/tags/vX.Y.Z … Not Found (HTTP 404)`），这说明此前的检查（相关文件已提交且与 HEAD 逐字节一致、ZIP 等于当前源码、GitHub 远程匹配、本地 tag 指向 HEAD、gh 登录与推送权限）都通过了；`gh` 未登录或网络故障会在更早一步以别的错误停下，不会与这个 404 混淆。**只要报错不是这个 404，一律视为「没查成」，重试，不能当作通过**（`net/http: TLS handshake timeout`、`EOF` 这类瞬时错误在实测里出现过）。其它结果这样处理：
+   上面 `git ls-remote` 的 stderr 有报错（网络、认证）说明没查成，不等于「远端没有这个 tag」，先修好再继续。预期这次 `--dry-run` **恰好**在查远端 tag 处失败（`gh api repos/OWNER/REPO/git/ref/tags/vX.Y.Z … Not Found (HTTP 404)`），这说明此前的检查（相关文件——含油猴脚本的构建输入——已提交且与 HEAD 逐字节一致、ZIP 等于当前源码、两份油猴脚本已按发布源码构建、GitHub 远程匹配、本地 tag 指向 HEAD、gh 登录与推送权限）都通过了；`gh` 未登录或网络故障会在更早一步以别的错误停下，不会与这个 404 混淆。**只要报错不是这个 404，一律视为「没查成」，重试，不能当作通过**（`net/http: TLS handshake timeout`、`EOF` 这类瞬时错误在实测里出现过）。其它结果这样处理：
    - 更早失败（`dirty or untracked`、`ZIP is not the current repository source`、权限等）：修好、重新 build，再来一遍。本地 tag 需要重打时，先用上面的 `git ls-remote` 确认远端没有（无输出且 stderr 干净），再 `git tag -f vX.Y.Z`。
    - 远端已经有这个 tag，但指向的不是 HEAD（上面 `git ls-remote` 那行输出的 SHA 与 `git rev-parse HEAD` 不同，或预演报 `remote tag does not point to HEAD`）：停下来报告，不要 `git tag -f`、不要再推送——已推送的 tag 不能移动，处置见 [发布失败与回退](references/publish-failures.md#tag-或提交需要变更)。
    - 远端 tag 已经指向 HEAD（那行输出的 SHA 等于 `git rev-parse HEAD`），且还没有 Release（预演意外**完整通过**）：此前推送过。不要重推，报告用户，由用户决定直接进入阶段 C/D。
@@ -129,7 +127,7 @@ python3 -B -m unittest discover -s tests -p 'test_*.py'
 
 ## 预演与正式发布（阶段 C、D）
 
-- 默认镜像 GitCode：预演与正式发布都带 `--gitcode-repo tanranran/zcode-token-usage-statusbar`，用户调用时明确说不同步才去掉。推送 tag 之后、进入 D 之前，对已推送的 tag 执行带 `--notes-file` 与同一个 `--gitcode-repo` 的完整预演（就是上一节第 2 步代码块里那条 `publish … --dry-run` 再加 `--gitcode-repo`；预演不检查令牌、不写远端，但会把 GitCode 步骤算进计划）。用户只要预览时，报告里写明「未含正式发布」。预演仍联网只读 GitHub，不授予发布权限。这次应当完整通过（退出码 0）：检查 JSON 的 `notesFile`、`notes`、创建命令的 `--notes-file` 和 `gitcode` 步骤；说明修改后必须重新预演。报告将发布的仓库、版本、目标 commit、tag、资产、更新说明及实际预演结果；源码未提交或 tag 未就绪时报告阻塞，不把 build 成功称为已发布。
+- 默认镜像 GitCode：预演与正式发布都带 `--gitcode-repo tanranran/zcode-token-usage-statusbar`，用户调用时明确说不同步才去掉。推送 tag 之后、进入 D 之前，对已推送的 tag 执行带 `--notes-file` 与同一个 `--gitcode-repo` 的完整预演（就是上一节第 2 步代码块里那条 `publish … --dry-run` 再加 `--gitcode-repo`；预演不检查令牌、不写远端，但会把 GitCode 步骤算进计划）。用户只要预览时，报告里写明「未含正式发布」。预演仍联网只读 GitHub，不授予发布权限。这次应当完整通过（退出码 0）：检查 JSON 的 `notesFile`、`notes`、创建命令的 `--notes-file` 和 `gitcode` 步骤；说明修改后必须重新预演。预演会把两份油猴脚本按发布源码构建到资产目录（计划的 `userscripts` 给出路径），此时核对它们元数据头的 `@downloadURL`、`@updateURL` 是 Release 资产地址（调试版指向 `zusage-mobile.debug.user.js`）、`@version` 已升号。报告将发布的仓库、版本、目标 commit、tag、资产、更新说明及实际预演结果；源码未提交或 tag 未就绪时报告阻塞，不把 build 成功称为已发布。
 - 执行 D 之前不再向用户询问：E 与 GitCode 镜像都在默认全链内。只做一项核对——令牌。环境变量 `GITCODE_TOKEN` 未设置时（`test -n "$GITCODE_TOKEN" && echo 已设置`，不要回显令牌；`--dry-run` 不检查它），用 `git credential fill`（`protocol=https`、`host=gitcode.com`）取钥匙串里 gitcode 的 git 凭据 password 导出，做法见[发布后收尾·GitCode 渠道](references/post-release.md#gitcode-渠道)；令牌只经环境变量传给发布命令，不落盘、不进日志。取不到令牌就停下报告，由用户处理；不要去掉 `--gitcode-repo` 悄悄只发 GitHub。D 结束时 `publish` 输出的 `channelLag` 滞后警告属流程内常态（E 紧随其后），E 推送并回读一致后即消除；用户调用时排除了 E 的，收尾报告**第一行**写「渠道清单未更新，注册用户暂收不到本版」并给出补推路径（[发布后收尾·补推](references/post-release.md#补推release-已发渠道清单未更新)），不得只在末尾遗留项里一笔带过。
 - **GitCode tag 闸门**（仅本次带 `--gitcode-repo` 时）：工具创建 GitCode Release 的请求只有 `tag_name`、`name`、`body` 三个字段，不带 `target_commitish`。GitCode 官方 API 文档（`docs.gitcode.com/docs/apis/post-api-v-5-repos-owner-repo-releases`）对 `target_commitish` 的描述原文是「分支名称或者commit SHA，如果tag不存在，需要新建tag则传入该参数，如果不传入该参数，则为默认分支的最新提交」。文档没有明说缺 tag 时是否会自动新建，按字面最坏的情况是据此建出一个指向错误提交的 tag（未实测）。所以执行 D 之前先确认 `gitcode` 远程就是 `--gitcode-repo` 指向的仓库，并且镜像上已有同一个 tag、指向发布提交。本项目历史上有附注 tag（v1.4.0、v1.4.1），所以同时查剥离后的 `^{}` 行并取最后一行（轻量 tag 只有一行，附注 tag 的最后一行才是提交）：
 
@@ -140,9 +138,9 @@ python3 -B -m unittest discover -s tests -p 'test_*.py'
   ```
 
   第 1 条与 `--gitcode-repo` 指向的仓库不符：停下报告，不改 remote 配置、不补推。第 2 条的 stderr 有报错（远程缺失、网络或认证问题）：这是「无法核对」，不是「镜像缺 tag」，不执行 D、不补推，报告用户。第 2 条干净地输出为空（命令成功，镜像上确实没有这个 tag）：阶段 B 推送时 GitCode 段多半失败了，不执行 D，报告用户；补好 HTTPS 凭据后，**优先重跑阶段 B 步骤 3 的 `git push fork …`**（两段推送都幂等，只补缺的一端，不移动 tag；默认全链已含 B 的推送，用户调用时只授权了 D、tag 是用户自己或更早的会话推的，先问用户、等答复再推）。重跑仍补不上时再 `git push gitcode refs/tags/vX.Y.Z`，同样只补这一端。SHA 不同：镜像上已有同名却指向别处的 tag，不得移动，停下报告。
-- 预演通过后，以同一说明执行 `--publish --confirm OWNER/REPO/vX.Y.Z --gitcode-repo tanranran/zcode-token-usage-statusbar`（默认全链已授权；用户调用时说明不同步 GitCode 的去掉 `--gitcode-repo`）。工具读取说明快照、建 draft、上传双资产、下载逐字节核验、检查 draft 正文并重查远端 commit，再转正式并核验正文/状态。同一命令会在 GitHub 验收后镜像 GitCode Release（需环境变量 `GITCODE_TOKEN`，缺失时 `--publish` 在创建 draft 之前就整体失败，见 [发布后收尾](references/post-release.md#gitcode-渠道)）。
+- 预演通过后，以同一说明执行 `--publish --confirm OWNER/REPO/vX.Y.Z --gitcode-repo tanranran/zcode-token-usage-statusbar`（默认全链已授权；用户调用时说明不同步 GitCode 的去掉 `--gitcode-repo`）。工具读取说明快照、按发布源码现建两份油猴脚本、建 draft、上传四份资产（ZIP、`release-manifest.json`、`zusage-mobile.user.js`、`zusage-mobile.debug.user.js`）、逐一下载核验字节、检查 draft 正文并重查远端 commit，再转正式并核验正文/状态；草稿资产缺任一份或多出一份都不转正式。同一命令会在 GitHub 验收后镜像 GitCode Release（需环境变量 `GITCODE_TOKEN`，缺失时 `--publish` 在创建 draft 之前就整体失败，见 [发布后收尾](references/post-release.md#gitcode-渠道)）。
 - 失败保留现场，不盲删重建、不自行转正：draft 残留、已公开但核验不符等情形的处置见 [发布失败与回退](references/publish-failures.md)。
-- 发布后通过 `gh release view vX.Y.Z --repo OWNER/REPO --json url,body,isDraft,isPrerelease,tagName,assets` 确认正式状态与两个资产；将 `body` 与说明比较（仅允许 CRLF 与末尾空白差异），报告真实 URL。正文缺失或不一致不是验收成功。GitCode 镜像完成后，还须按 [更新日志交付](references/update-log-delivery.md#5-发布前与发布后验证) 单独回读同 tag 的正文与提交（可派发只读 subagent 分别验收 GitHub Release 与 GitCode 镜像正文/资产，节奏按审查并发规格）；镜像工具资产验收不能代替正文验收。日志未就绪的渠道暂停清单推进，已完成的其它渠道分别报告。
+- 发布后通过 `gh release view vX.Y.Z --repo OWNER/REPO --json url,body,isDraft,isPrerelease,tagName,assets` 确认正式状态与四个资产（资产名恰为插件 ZIP、`release-manifest.json`、`zusage-mobile.user.js`、`zusage-mobile.debug.user.js`）；将 `body` 与说明比较（仅允许 CRLF 与末尾空白差异），报告真实 URL。正文缺失或不一致不是验收成功。GitCode 镜像完成后，还须按 [更新日志交付](references/update-log-delivery.md#5-发布前与发布后验证) 单独回读同 tag 的正文与提交（可派发只读 subagent 分别验收 GitHub Release 与 GitCode 镜像正文/资产，节奏按审查并发规格）；镜像工具资产验收不能代替正文验收。日志未就绪的渠道暂停清单推进，已完成的其它渠道分别报告。
 - 用户要求替换已发布版本时，按 [发布失败与回退](references/publish-failures.md#要求替换已发布版本) 存快照后停止，逐步取得授权。
 
 ## 修订已发布说明

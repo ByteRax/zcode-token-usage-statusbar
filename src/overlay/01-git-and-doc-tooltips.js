@@ -179,6 +179,7 @@
       window.__zusagePaneScopes = panes;
       publishGitPaths();
     } catch (e) { }
+      if (typeof zuStreamSyncAll === "function") zuStreamSyncAll();
   }
   /* v96：Git chip 关注的本地工作区路径集 → window.__zusageGitPaths（主进程 fs.watch 监听后查询）。
    * identity 为空才是本地；远端 pane 不上报（主进程不替宿主跨机跑 git）；开关关闭为空集。
@@ -255,6 +256,7 @@
     rateTip.style.left = Math.round(left) + "px";
     rateTip.style.top = Math.round(top) + "px";
     rateTipFor = el;
+    if (typeof zuTipHealthArm === "function") zuTipHealthArm();
   }
   function hideRateTip() {
     rateTip.style.display = "none";
@@ -445,6 +447,7 @@
     quotaTip.style.left = Math.round(left) + "px";
     quotaTip.style.top = Math.round(top) + "px";
     quotaTipFor = el;
+    if (typeof zuTipHealthArm === "function") zuTipHealthArm();
   }
   function hideQuotaTip() {
     quotaTip.style.display = "none";
@@ -911,6 +914,7 @@
     tpsTip.style.top = Math.round(top) + "px";
     /* v284：紧凑链保持 chip 左缘对齐（v283 的 dock 覆盖删除——对齐锚统一为速度格） */
     tpsTipFor = el;
+    if (typeof zuTipHealthArm === "function") zuTipHealthArm();
     /* v280：Portal 卡渲染+定位。m2（review）：frozen=悬停中心跳冻结当前内容，
      * 新信道是按最新数据的重分析、与冻结图错位——丢弃不消费，鼠标移开后下次
      * 交互按新签名整卡重编时自然对齐。 */
@@ -1051,6 +1055,7 @@
     subTip.style.left = Math.round(left) + "px";
     subTip.style.top = Math.round(top) + "px";
     subTipFor = el;
+    if (typeof zuTipHealthArm === "function") zuTipHealthArm();
   }
   function hideSubTip() {
     cancelSubHide();
@@ -1279,6 +1284,7 @@
     rstTip.style.left = Math.round(left) + "px";
     rstTip.style.top = Math.round(top) + "px";
     rstTipFor = el;
+    if (typeof zuTipHealthArm === "function") zuTipHealthArm();
   }
   function hideRstTip() {
     cancelRstHide();
@@ -2370,6 +2376,7 @@
     ctxBkdTip.style.left = Math.round(left) + "px";
     ctxBkdTip.style.top = Math.round(top) + "px";
     ctxBkdTipFor = rowEl;
+    if (typeof zuTipHealthArm === "function") zuTipHealthArm();
   }
   function showCtxBkdTip(rowEl) {
     cancelCtxBkdHide();
@@ -2436,7 +2443,12 @@
       clearNotice(el);
       return false;
     });
-    document.querySelectorAll("blockquote strong").forEach(function (el) {
+    zuNoticeScanIn(document);
+  }
+  /* F-01（specs/perf-lag-reduction.md 规则 23）：插件提醒着色的限界入口——root=消息流容器、末 5 轮单元或
+   * 新增节点；全文档（root=document）只在同步调用（开关切换、主进程状态推送、引导）与回退态周期扫描里发生。 */
+  function zuNoticeScanIn(root) {
+    root.querySelectorAll("blockquote strong").forEach(function (el) {
       if (el.dataset.zusageNotice === String(MY_GEN) || !isPluginNotice(el)) return;
       el.dataset.zusageNotice = String(MY_GEN);
       noticeNodes.push(el);
@@ -2457,36 +2469,86 @@
     if (el.style.cursor === "help") el.style.cursor = binding.cursor;
   }
   function onRateEnter() { showRateTip(this); }
-  function scanRateLines() {
-    if (stale()) { cleanupRateTip(); return; }
-    /* chip 随宿主重建被替换时浏览器不发 mouseleave，tooltip 会悬挂；豁免滚动收起（v106）
-     * 后此处是 detach 场景的兜底健康检查（500ms 周期，与速率行扫描共用足迹） */
+  /* F-01 规则 23：以下四个函数是 scanRateLines 的组成步骤，抽出来给限界扫描 zuRateScanIn 复用
+   * （逐句照搬，行为不变）。chip 随宿主重建被替换时浏览器不发 mouseleave，tooltip 会悬挂；豁免
+   * 滚动收起（v106）后这里是 detach 场景的兜底健康检查——原先搭 500ms 扫描便车，扫描停摆
+   * （关闭态/观察态静默）后由「浮层打开期间自武装」的 zuTipHealthArm 链承担。 */
+  function zuTipDetachCheck() {
     if (quotaTipFor && !quotaTipFor.isConnected) hideQuotaTip();
     if (rstTipFor && !rstTipFor.isConnected) hideRstTip();   // v135：徽标随宿主重建 detach 的兜底收起
     if (tpsTipFor && !tpsTipFor.isConnected) hideTpsTip();   // v146：速率 chip 随宿主重建 detach 的兜底收起
     if (subTipFor && !subTipFor.isConnected) hideSubTip();   // v176：行内速率 chip 随宿主重建 detach 的兜底收起
     if (ctxBkdTipFor && !ctxBkdTipFor.isConnected && !ctxBkdHovered) hideCtxBkdTip();   // v487：上下文弹层关闭卸载时的兜底收起
-    scanPluginNotices();
+    /* 速率行 tooltip 同归健康链：锚点被移除或文本被改写（不再是速率行）即收起。观察态只有容器里有新增节点
+     * 才扫描，这个判断若只挂在扫描末尾，锚点失效而又没有新增节点时浮层会一直悬挂（基线 500ms 内收起）。 */
+    if (rateTipFor && !isRateLine(rateTipFor)) hideRateTip();
+  }
+  function zuRatePrune() {
     rateBindings = rateBindings.filter(function (binding) {
       if (state.rateLine && isRateLine(binding.el)) return true;
       unbindRateLine(binding);
       return false;
     });
+  }
+  function zuRateBind(el) {
+    rateBindings.push({ el: el, cursor: el.style.cursor });
+    el.dataset.zusageRateTip = String(MY_GEN);
+    el.style.cursor = "help";
+    el.addEventListener("mouseenter", onRateEnter);
+    el.addEventListener("mouseleave", hideRateTip);
+  }
+  function zuRateScanIn(root) {   // 限界扫描：root=消息流容器（首挂/容器换节点，一次）、末 5 轮单元、新增节点
+    if (!root || stale()) return;
+    zuNoticeScanIn(root);
+    zuTipDetachCheck();
+    zuTipHealthArm();
+    if (!state.rateLine) return;
+    /* 失效绑定的修剪不再在这里逐 root 执行（一次扫描新增 N 个节点＝N × 已绑定速率行）：每次扫描只剪一次，
+     * 由调用方 03 分片 zuStreamRun 在限界扫描前调用；回退态周期扫描（scanRateLines）照旧。 */
+    if (root.tagName === "P" || root.tagName === "BLOCKQUOTE") {
+      if (root.dataset.zusageRateTip !== String(MY_GEN) && isRateLine(root)) zuRateBind(root);
+    }
+    var nodes = root.querySelectorAll("blockquote p, blockquote, p");
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.dataset.zusageRateTip === String(MY_GEN) || !isRateLine(el)) continue;
+      zuRateBind(el);
+    }
+  }
+  var zuTipHealthTimer = 0;
+  function zuTipAnyOpen() { return !!(rateTipFor || quotaTipFor || rstTipFor || tpsTipFor || subTipFor || ctxBkdTipFor); }
+  function zuTipHealthArm() {   // 有浮层打开期间每 500ms 一次 detach 健康检查；全关即停，cleanupRateTip 清理
+    if (zuTipHealthTimer || stale() || !zuTipAnyOpen()) return;
+    zuTipHealthTimer = setTimeout(zuTipHealthTick, 500);
+    if (zuTipHealthTimer && typeof zuTipHealthTimer.unref === "function") zuTipHealthTimer.unref();
+    if (typeof zuBridgeTouchAll === "function") zuBridgeTouchAll();   // F-01 rule 25: an open tooltip keeps the bridge heartbeat in the fast gear
+  }
+  function zuTipHealthTick() {
+    zuTipHealthTimer = 0;
+    if (stale()) return;
+    /* 规则 21：隐藏期不重武装——原先只跳过检查体，仍每 500ms 重排一次定时器。恢复可见由 150ms 槽
+     * （03 分片 zuResumeStreamRescan）接回；无 zuDocHidden 的切片沙箱按同款内联判断。 */
+    if (typeof zuDocHidden === "function" ? zuDocHidden() : (typeof document !== "undefined" && document.hidden === true)) return;
+    zuTipDetachCheck();
+    zuTipHealthArm();
+  }
+  function scanRateLines() {
+    if (stale()) { cleanupRateTip(); return; }
+    if (typeof zuScanModeSync === "function") zuScanModeSync();   // F-01 规则 23：开关/容器模式变迁的同步入口（此后关闭态不再有周期扫描）
+    zuTipDetachCheck();
+    scanPluginNotices();
+    zuRatePrune();
     if (!state.rateLine) { hideRateTip(); return; }
     var nodes = document.querySelectorAll("blockquote p, blockquote, p");
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
       if (el.dataset.zusageRateTip === String(MY_GEN) || !isRateLine(el)) continue;
-      rateBindings.push({ el: el, cursor: el.style.cursor });
-      el.dataset.zusageRateTip = String(MY_GEN);
-      el.style.cursor = "help";
-      el.addEventListener("mouseenter", onRateEnter);
-      el.addEventListener("mouseleave", hideRateTip);
+      zuRateBind(el);
     }
-    if (rateTipFor && !isRateLine(rateTipFor)) hideRateTip();
   }
   function cleanupRateTip() {
     clearInterval(rateScanTimer);
+    if (typeof zuTipHealthTimer !== "undefined" && zuTipHealthTimer) { clearTimeout(zuTipHealthTimer); zuTipHealthTimer = 0; }
     rateBindings.forEach(unbindRateLine);
     rateBindings = [];
     noticeNodes.forEach(clearNotice);

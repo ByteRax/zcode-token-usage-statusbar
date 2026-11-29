@@ -86,7 +86,7 @@
 
 ## 套餐额度、多源凭据、重置卡与峰谷倍率
 
-在上下文按钮左侧显示当前账号套餐的已用比例（可在 ⚙ 切换为剩余比例）、重置时间或账户余额，支持 GLM Coding Plan、ZCode Start Plan、千问 Coding Plan、DeepSeek、OpenCode Go、R4 Coder、StepFun、MiniMax、Kimi、Cline、Anthropic、MiMo、火山方舟、SCNet、Ollama Cloud 等多种数据源（详见 [额度支持矩阵](quota-support-audit.md)）：
+在上下文按钮左侧显示当前账号套餐的已用比例（可在 ⚙ 切换为剩余比例）、重置时间或账户余额，支持 GLM Coding Plan、ZCode Start Plan、千问 Coding Plan、DeepSeek、OpenCode Go、R4 Coder、StepFun、MiniMax、Kimi、Cline、Anthropic、MiMo、火山方舟、SCNet、Ollama Cloud 等多种数据源（详见 [额度支持矩阵](quota-support-audit.md)）。未经真实账号实测的源带「实验性」徽标；MiniMax / Kimi / CommandCode / 千问 / Ollama Cloud 仅填 key 不自动激活，需在 ⚙ 面板打开该源；某源连续查询失败会暂停它的自动查询并可「立即重试」：
 
 [<img src="promo/features/live/quota.webp" width="520" alt="套餐额度">](promo/features/live/quota.webp)
 
@@ -138,7 +138,7 @@
 
   <sub>演示</sub>
 
-- **状态轮播**：默认关闭；开启后在 AI 思考与生成时轮播趣味短语（内置 16 个词包与日程排程，支持自定义词包、附加工作耗时与估算速率）。
+- **状态轮播**：默认关闭；开启后在 AI 思考与生成时轮播趣味短语（内置默认词包与日程排程，支持自定义词包、附加工作耗时与估算速率）。内置词包只有一个默认包 `coding`；此前版本另有 15 个内置词包，现已归档到仓库的 `docs/rotator-packs/extra-packs.json`（连同瘦身前的完整默认包 `coding-full`），不再随插件分发。升级前启用过这些词包的，失效的选择会被丢弃——全部失效时回退到默认包，只失效一部分时保留仍然有效的那部分（显式清空过的选择保持为空）；想继续用归档里的短语，把它们填进「自定义短语」即可。
 
   [<img src="promo/features/live/rotator.webp" width="560" alt="状态轮播">](promo/features/live/rotator.webp)
 

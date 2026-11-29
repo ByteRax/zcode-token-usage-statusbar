@@ -63,6 +63,7 @@ class Element {
     return [];
   }
   contains(el) { return el === this || this.children.some(e => e.contains(el)); }
+  focus() {}   // 真实齿轮/面板处理器会对导航项调 focus；夹具里是空操作
   closest() { return null; }
   hasAttribute(k) { return k === 'data-pane-id' ? !!this.pid : k === 'data-session-id' ? !!this.sid : Object.prototype.hasOwnProperty.call(this.dataset, k); }
   getAttribute(k) { return k === 'data-pane-id' ? (this.pid || null) : k === 'data-session-id' ? (this.sid || null) : (this.dataset[k] !== undefined ? this.dataset[k] : null); }

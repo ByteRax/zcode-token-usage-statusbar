@@ -50,6 +50,7 @@
     }
     /* v208 分区切换单一出口：导航点击与齿轮待重启跳转共用；切入「插件更新」即 ack（点进分区红点消失） */
     function activateSettingsSec(sec) {
+      if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序：进入分区按当下状态重排（展示期间冻结，见 syncQuotaSources） */
       if (sec !== "enhance-provider" && typeof epTest !== "undefined" && epTest && epTest.id && typeof epTestStop === "function") epTestStop(L("测试已取消。", "Test cancelled."));
       state.settingsSec = sec || "display";
       persist();
@@ -80,6 +81,11 @@
       if (navBody) navBody.scrollTop = 0;
       syncSettingsScroll();
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();
+      /* 进入套餐额度分区即刻按当下档位重排（冻结序已在函数开头清掉）：源列表只在 syncPanel 里重建，而内容不变的
+       * 推送会被去重——不在这里重绘，切走再切回会停在旧的冻结序，直到下一次额度状态变化才纠正。 */
+      if (state.settingsSec === "quota" && typeof syncQuotaSources === "function") {
+        try { syncQuotaSources(); } catch (eSecSrc) { try { window.__zusageDiag.quotaSrcErr = String((eSecSrc && eSecSrc.stack) || eSecSrc); } catch (_) { } }
+      }
     }
     function canStartEnhanceTest() {
       return !(typeof mobileMode !== "undefined" && mobileMode) && state.enhanceEnabled !== false && !state.enhancePending;
@@ -930,6 +936,13 @@
     }
     function srcStatusText(sv) {
       if (sv.busy) return L("查询中…", "Querying…");
+      if (sv.circuitOpen === true) {   // 单源熔断：中性提示 + 本地时间；字段缺失（旧主进程）不渲染，行为与此前逐字一致
+        var cu = new Date(sv.circuitUntil);
+        var hhmm = typeof sv.circuitUntil === "number" && isFinite(sv.circuitUntil) && !isNaN(cu.getTime())
+          ? ("0" + cu.getHours()).slice(-2) + ":" + ("0" + cu.getMinutes()).slice(-2) : "";
+        return hhmm ? L("连续查询失败，已暂停自动查询，将于 " + hhmm + " 重试", "Repeated query failures; automatic queries are paused until " + hhmm)
+          : L("连续查询失败，已暂停自动查询", "Repeated query failures; automatic queries are paused");
+      }
       var m = { ok: L("查询成功", "Query succeeded"), idle: L("待查询", "pending"), not_configured: L("未配置凭据", "credential missing"),
         disabled: L("已关闭", "off"),
         auth_failed: L("认证失效", "auth failed"), no_plan: L("无订阅", "no subscription"),
@@ -1565,11 +1578,44 @@
       if (mpHostBtn && mpHostBtn.isConnected) mpHostBtn.remove();
       mpHostBtn = null;
     }
+    /* 套餐额度行序（specs/quota-tier-circuit-breaker.md §3「排序」）：rank = 活动（active === true，即已配凭据、
+     * 在活动集合里）记 2 + 勾选（enabled，面板复选框同款）记 1，降序后序号兜底（不依赖排序稳定性），实际四档：
+     * 勾选且活动 > 仅活动（内置 BigModel/Z.ai 行靠宿主登录态在用时开关可以是关的）> 勾选但未进活动集合
+     * （默认开启未配密钥）> 其余，同档保持既有相对顺序。只按 active 排，关闭的行会按原序号插在勾选的行之间
+     * （真机：mimo/volcano/scnet 插在 siliconflow 与 opencode 之间、ollama 插在 r4 与 stepfun 之间）；让勾选
+     * 压过活动，无密钥的默认源会排到唯一在用的 BigModel 行之上。旧主进程两个字段都可能缺席 → 退化为勾选
+     * 在前；都没有时全同序 = 原顺序逐字不变。
+     * 展示期间冻结行序（srcOrder = 本次展示用过的源 id 序）：成员不变、只是档位翻转（勾选、配钥后在用）时
+     * 沿用冻结序，行不挪位——否则勾选后主进程一回推该行就跳档，鼠标底下换成别的行，连点两行易误触。冻结只在
+     * 面板打开且停在套餐额度分区时成立；重排发生在首次展示、进入本分区（activateSettingsSec）、打开面板（齿轮
+     * 点击分支，以及 11 分片精简模式 chip 的「打开设置」/右键镜像路径）、面板关闭（06 分片 closeSettings）、源成员增减与实例重建（新实例从空序开始）时。清除入口都经
+     * typeof 守卫调用（本函数区会被测试单独切片进隔离 VM）。 */
+    var srcOrder = null;
+    function srcOrderReset() { srcOrder = null; }
     /* 源列表按推送状态增量重建（JSON 签名没变不重绘，避免打断正在输入的凭据框） */
     function syncQuotaSources() {
       var box = panel.querySelector(".zu-src-list");
       if (!box) return;
       var list = state.quotaSources || [];
+      var ranked = list.map(function (sv, ix) { return { sv: sv, ix: ix }; }).sort(function (p, q) {
+        return ((q.sv.active === true ? 2 : 0) + (q.sv.enabled === true ? 1 : 0)) - ((p.sv.active === true ? 2 : 0) + (p.sv.enabled === true ? 1 : 0)) || p.ix - q.ix;
+      }).map(function (ent) { return ent.sv; });
+      /* 只在「面板打开且停在套餐额度分区」时冻结行序（与 syncUpdate 的可见性判定同款）：成员没变、只是档位
+       * 翻转时沿用上次的行序，行不挪位。面板关着或停在别的分区时，每次推送都按当下状态重排且不记序——否则
+       * 关闭期间的档位翻转会被旧序吞掉，重开时显示过期顺序（每次插件推送都会走到这里，面板关着也走）。
+       * typeof 守卫：本函数与 activeSettingsSec 会被单独切片进隔离 VM。 */
+      var shown = false;
+      try { shown = !!(panel.classList && panel.classList.contains("open")) && (typeof activeSettingsSec !== "function" || activeSettingsSec() === "quota"); } catch (eShown) { shown = false; }
+      var frozen = shown && typeof srcOrder !== "undefined" ? srcOrder : null;
+      var ids = list.map(function (sv) { return String(sv.id); });
+      if (frozen && frozen.length === ids.length && ids.every(function (id) { return frozen.indexOf(id) !== -1; })) {
+        var bySrc = {};
+        list.forEach(function (sv) { bySrc[String(sv.id)] = sv; });
+        list = frozen.map(function (id) { return bySrc[id]; });
+      } else {
+        srcOrder = shown ? ranked.map(function (sv) { return String(sv.id); }) : null;
+        list = ranked;
+      }
       var sig = JSON.stringify([list, sourceFeedback]);
       if (sig === srcListSig && box.children && box.children.length) return;
       /* 正在输入凭据的源行不重建：状态推送（如别家查询完成）会翻转签名，重建会丢焦点丢内容 */
@@ -1597,15 +1643,26 @@
           chips += '<button type="button" class="zu-src-preset' + (curBase && curBase === String(pr[p2].value || "").replace(/\/+$/, "") ? " on" : "") +
             '" data-src="' + aEsc(sv.id) + '" data-base="' + aEsc(pr[p2].value) + '" title="' + aEsc(pr[p2].value) + '">' + L(pr[p2].label, pr[p2].labelEn || pr[p2].label) + '</button>';
         }
+        /* 等级徽标与熔断态「立即重试」（单源熔断规格）：字段缺失（旧主进程、旧 quota-client）时徽标不渲染、
+         * 刷新按钮维持原文案；重试按钮复用既有 .zu-src-refresh 与 quota-src-refresh 强制刷新动作，只换文案。
+         * 熔断态下按钮不受开关状态禁用：熔断态也会出现在开关关着但在用的行上（靠宿主登录态的内置 BigModel 行），
+         * 只在 busy 时禁用；非熔断态沿用既有规则（开关未勾选或 busy 禁用）。
+         * 徽标用中性色（不着警示色），样式内联：06 分片的样式表不在本次改动范围。 */
+        var tierBadge = sv.tier === "experimental" ? '<span class="zu-src-tier" style="flex:0 0 auto;font-weight:400;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.3;padding:1px 7px;border:1px solid var(--color-border,rgba(255,255,255,.14));border-radius:999px;color:var(--color-foreground-subtle,#a1a1a1);white-space:nowrap" title="' + L("实验性：未经真实账号实测，解析与展示可能不准", "Experimental: not verified against a real account; parsing and display may be inaccurate") + '">' + L("实验性", "Experimental") + '</span>' : "";
+        var circuitRetry = sv.circuitOpen === true;
+        var refreshLabel = circuitRetry ? L("立即重试", "Retry now") : L("立即刷新", "Refresh now");
+        var refreshTitle = circuitRetry ? L("跳过熔断等待，立即重新查询该源", "Re-query this source now, skipping the circuit-breaker wait") : L("跳过缓存，立即重新查询该源", "Re-query this source now, skipping the cache");
+        var refreshBody = circuitRetry ? '<span style="font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.4;white-space:nowrap">' + L("立即重试", "Retry now") + '</span>' : "↻";
         html += '<div class="zu-src-row" data-src="' + aEsc(sv.id) + '">' +
           '<label class="zu-src-name"><input type="checkbox" class="zu-src-enable" data-src="' + aEsc(sv.id) + '"' + (sv.enabled ? " checked" : "") + '>' +
           '<span>' + aEsc(sv.label) + (sv.unverified ? "*" : "") + '</span></label>' +
+          tierBadge +
           '<span class="zu-src-status" role="status" aria-live="polite">' + srcStatusText(sv) + '</span>' +
           (sv.keyUrl ? '<button type="button" class="zu-src-keyurl" data-url="' + aEsc(sv.keyUrl) + '" aria-label="' + L("打开控制台获取 API Key", "Open the console to get an API key") + '" title="' + L("打开控制台获取 API Key", "Open the console to get an API key") + '">' + L("获取 Key ↗", "Get key ↗") + '</button>' : "") +
           /* issue #399：千问套餐凭据是平台登录态而非 API Key，走官方设备码授权（面板起流 →
            * 浏览器确认 → 主进程持久化）；旧主进程不识别该动作时按 unknown action 降级提示。 */
           (sv.id === "qianwen" ? '<button type="button" class="zu-src-signin" data-src="qianwen" aria-label="' + L("登录千问平台授权额度查询", "Sign in to the Qianwen platform for quota access") + '" title="' + L("打开浏览器完成官方设备码授权后查询套餐额度", "Opens the browser for the official device-code sign-in") + '">' + L("登录 ↗", "Sign in ↗") + '</button>' : "") +
-          '<button type="button" class="zu-src-refresh" data-src="' + aEsc(sv.id) + '" aria-label="' + L("立即刷新", "Refresh now") + '" title="' + L("跳过缓存，立即重新查询该源", "Re-query this source now, skipping the cache") + '"' + (sv.enabled && !sv.busy ? "" : " disabled") + ' aria-busy="' + (!!sv.busy) + '">↻</button>' +
+          '<button type="button" class="zu-src-refresh" data-src="' + aEsc(sv.id) + '" aria-label="' + refreshLabel + '" title="' + refreshTitle + '"' + ((sv.enabled || circuitRetry) && !sv.busy ? "" : " disabled") + ' aria-busy="' + (!!sv.busy) + '">' + refreshBody + '</button>' +
           (chips ? '<span class="zu-src-presets">' + chips + '</span>' : "") +
           '<span class="zu-src-fields">' + credFields + '</span>' +
           '<span class="zu-src-feedback' + (sourceFeedback[sv.id] && sourceFeedback[sv.id].error ? ' zu-feedback-error' : '') + '" role="status" aria-live="polite">' +
@@ -2516,6 +2573,7 @@
       var opening = !panel.classList.contains("open");
       if (!opening) { closeSettings(true); return; }
       previousPanelFocus = document.activeElement;
+      if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序：开面板按当下状态重排（展示期间冻结，见 syncQuotaSources） */
       panel.classList.add("open");   /* 先置打开态再 syncPanel：预览引擎认领 panelEl 以 .open 为前提（顺序错配=首开预览空白） */
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356：设置页开着即订阅采样（预览用真实数据；签名不变零开销；typeof 守卫兼容切片沙箱）
       try { syncPanel(); } catch (eOpenSync) { panel.classList.remove("open"); throw eOpenSync; }   /* syncPanel 抛错不残留半开面板（与旧顺序失败语义一致） */
