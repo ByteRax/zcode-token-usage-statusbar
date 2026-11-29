@@ -1694,6 +1694,7 @@ test('v499: reply that drops, duplicates, forges, leaks or displaces a reference
     ['stray close bracket', doc(para([txt('看下 '), FILE_REF])), '请分析 ⟦1:a.ts⟧⟧。'],
     ['broken token', doc(para([txt('看下 '), FILE_REF])), '请分析 ⟦1:a.ts 与 ⟦2⟧ 的差异。'],
     ['leading slash-command reference displaced', doc(para([CMD_REF, txt(' 的改动')])), '请审查 ⟦1:/review⟧ 的改动，按严重程度列出问题。'],
+    ['leading slash-command displaced after an empty first paragraph', doc(para([]), para([CMD_REF, txt(' 的改动')])), '\n\n请审查 ⟦1:/review⟧ 的改动，按严重程度列出问题。'],   // 空首段不算「句首有字」：命令仍是文档首个内容，被挪开照样拒绝
   ];
   for (const [name, state, reply] of cases) {
     const { h, ui, btn, rec } = mentionHarness(state);
