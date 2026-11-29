@@ -124,6 +124,7 @@ test("openai chat-completions: url/headers/body shape and content unwrap", async
   assert.ok(body.max_tokens >= 1024 && body.max_tokens <= 4096, "max_tokens out of sane range: " + body.max_tokens);
   assert.equal(body.messages[0].role, "system");
   assert.match(body.messages[0].content, /Prompt Engineering Expert/);
+  assert.match(body.messages[0].content, /8\. Tokens of the form ⟦N:name⟧ .*exactly once each/, "v499：含引用草稿的占位符保留规则须进 system 提示词（渲染端按占位符结构化回写）");
   assert.match(body.messages[1].content, /User draft \(JSON string\):\n"写个脚本"/);
 });
 
