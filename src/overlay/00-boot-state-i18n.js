@@ -131,6 +131,8 @@
   try {
     document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc,.zusage-rate-tip,.zusage-quota-tip,.zu-quota,.zu-git,.zu-tsb,.zu-compact-btn,.zu-ac-info,.zu-ac-hint,.zu-compact-dlg,.zu-ctx-bkd-tok,.zu-rot-pk-dlg,.zusage-git-tip,.zusage-panel,.zu-mp-host,.zu-mp-ov,[data-zusage-deterministic],[data-zusage-loading-status],.zu-more-panel,.zu-subrate,.zu-wfrun,.zu-substat,.zu-enhance,.zu-sysm,.zusage-sysmon-tip,.zusage-upd-note-tip").forEach(function (el) { el.remove(); });
   } catch (e) { }
+  /* v500：资源中心旧代顶栏 / Tooltip / 菜单 / 补丁样式自清（另起新语句，不改写上方既有清理行） */
+  try { document.querySelectorAll(".zu-rc-root,.zu-rc-tip,.zu-rc-menu,.zu-patch-style,.zu-perf-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
 
   try {
     document.querySelectorAll("[data-zu-pad],[data-zu-old-pad]").forEach(function (el) {
@@ -253,8 +255,19 @@
       }
     };
   }
-  function loadSysmonCfg() { try { return normalizeSysmonCfg(JSON.parse(ls(LS.sysmonCfg, "null"))); } catch (e) { return normalizeSysmonCfg(null); } }
+  function loadSysmonCfg() {
+    /* v500：资源中心注册表就绪后经它读取（保留 V2 键）；未就绪（00 顶层首载、切片沙箱）回退 V1 归一化——
+     * 函数声明有提升而 05 分片的 var 赋值没有，加载期调用会读到 undefined */
+    var nsc = (typeof zuRcRegReady === "function" && zuRcRegReady() && typeof zuRcNormalizeCfg === "function") ? zuRcNormalizeCfg : normalizeSysmonCfg;   // 两个名字成对探测：只装了注册表分片的切片夹具不会 ReferenceError
+    try { return nsc(JSON.parse(ls(LS.sysmonCfg, "null"))); } catch (e) { return nsc(null); }
+  }
   function persistSysmonCfg() { lsSet(LS.sysmonCfg, JSON.stringify(state.sysmonCfg)); }
+  /* 运行期写配置用的归一化（2026-11-29）：注册表就绪后走 V2（保留 enabled / 皮肤 / 范围 / 观测等 V2 键），
+   * 未就绪（切片沙箱）退回 V1。状态条「系统状态」设置卡（09 分片）的写路径必须用它：此前直接调 V1 归一化，
+   * 返回只含 V1 键的新对象——在卡里改一下阈值就把资源中心总开关写丢、顶栏被拆（两套本应各自独立）。 */
+  function normalizeSysmonCfgRuntime(raw) {
+    return (typeof zuRcRegReady === "function" && zuRcRegReady() && typeof zuRcNormalizeCfg === "function") ? zuRcNormalizeCfg(raw) : normalizeSysmonCfg(raw);
+  }
   /* 主卷挑选：项目卷优先（DISK 值=其可用空间），退系统卷、其余卷、首卷。 */
   function sysVolPick(vols) {
     if (!Array.isArray(vols)) return null;
@@ -408,7 +421,7 @@
   }
   /* chip 面（纯函数，html() 与原地刷新共用同一产出）：format 解析由调用方完成
    * （auto→窄宽档位映射在 07/11 接线层），本函数只认 full/compact/minimal。 */
-  function sysmonFaceHtml(cfg, frame, format, now) {
+  function sysmonFaceHtml(cfg, frame, format, now, forPreview) {
     format = ["full", "compact", "minimal"].indexOf(format) >= 0 ? format : "full";
     var m = cfg.metrics;
     var nOn = (m.cpu ? 1 : 0) + (m.mem ? 1 : 0) + (m.disk ? 1 : 0);
@@ -451,7 +464,7 @@
   function sysmonPreviewHtml(cfg, frame, now) {
     var nOn = (cfg.metrics.cpu ? 1 : 0) + (cfg.metrics.mem ? 1 : 0) + (cfg.metrics.disk ? 1 : 0);
     if (!nOn) return '<span class="zu-sys-dim">' + L("全部指标已关闭", "All metrics off") + "</span>";
-    var face = sysmonFaceHtml(cfg, frame, cfg.format === "auto" ? "full" : cfg.format, now);
+    var face = sysmonFaceHtml(cfg, frame, cfg.format === "auto" ? "full" : cfg.format, now, true);
     if (!frame) face += '<span class="zu-sys-dim">' + L(" · 采集中…", " · sampling…") + "</span>";
     return face;
   }
@@ -727,6 +740,10 @@
         }
       } catch (e) { }
     }
+    if (typeof zuRcWantsSamples === "function" && zuRcWantsSamples()) {   // v500：顶栏 / Tooltip 的采样意愿
+      want = true;
+      if (typeof zuRcWantsDetails === "function" && zuRcWantsDetails()) details = true;
+    }
     var cfg = details ? Object.assign({}, state.sysmonCfg, { metrics: { cpu: true, mem: true, disk: true } }) : state.sysmonCfg;
     var sig;
     projectPaths.sort();
@@ -739,6 +756,10 @@
     if (sysFrame) sysSevSnapshot = sysSeveritySmoothed(state.sysmonCfg, sysFrame);
     sysmonScheduleExpiry();
     if (typeof pluginRequest === "function" && !stale()) {
+      if (typeof zuRcRcBlock === "function" && state.sysmonCfg && state.sysmonCfg.schemaVersion === 2) {
+        /* v500：V2 采集需求块挂在 cfg.rc（主进程按 metrics ∩ scopes 决定采集；details 控制是否带明细） */
+        try { pluginRequest("sysmon-sub", { want: want, cfg: Object.assign({}, cfg, { rc: zuRcRcBlock(state.sysmonCfg, details) }), projectPath: projectPath, projectPaths: projectPaths.slice(0, 32) }); return; } catch (e) { }
+      }
       pluginRequest("sysmon-sub", { want: want, cfg: cfg, projectPath: projectPath, projectPaths: projectPaths.slice(0, 32) });
     }
   }
@@ -753,7 +774,7 @@
     barPriority: zuBarPriorityNormalize(null),
     /* v356 系统状态配置（刷新/格式/磁盘目标/阈值）：独立可校验模型，定向持久化
      * zusage3.sysmonCfg（不搭全量 persist），storage 跨窗同步见 06 分片监听器。 */
-    sysmonCfg: normalizeSysmonCfg(null),
+    sysmonCfg: normalizeSysmonCfg(null),   // v500：加载期只能用 V1 归一化——资源中心分片的 var 此时还未赋值；V2 升级由 05-resmon-zz-boot 顶层完成
     /* 万/亿单位开关：缺省开启，仅显式 "0" 关闭；只在中文界面展示并生效（英文始终 K/M/B） */
     cnNum: 1,
     /* v136 编辑项目弹窗完整路径开关：缺省开启，仅显式 "0" 关闭；纯展示偏好存 localStorage */
@@ -1223,6 +1244,7 @@
     for (var i = 0; i < instances.length; i++) {
       try { if (instances[i].sysmonTick) instances[i].sysmonTick(); } catch (e) { FATAL.sysTickErr = String((e && e.stack) || e); }
     }
+    if (typeof zuRcOnFrame === "function") zuRcOnFrame(frame);   // v500：资源中心 V2 入库（自带守卫与异常隔离）
   };
   window.__zusagePluginRequests = [];
   for (var ci = 0; Array.isArray(prevRequests) && ci < prevRequests.length; ci++) {

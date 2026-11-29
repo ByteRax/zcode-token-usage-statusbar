@@ -364,7 +364,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
     def test_quick_pass_exits_zero_without_tests(self):
         code, out, _, started, _ = self._run(["--quick"])
         self.assertEqual(code, 0)
-        self.assertIn("[通过] 语法检查 6 项，构建与副本一致性 5 项，油猴脚本构建 1 项", out)
+        self.assertIn("[通过] 语法检查 7 项，构建与副本一致性 6 项，油猴脚本构建 1 项", out)   # 主干 4+2 项语法、5 项一致性，加本批的 sysmon-client.cjs 与 build_sysmon.py --check
         self.assertIn("全部通过", out)
         self.assertEqual(started, [])
 

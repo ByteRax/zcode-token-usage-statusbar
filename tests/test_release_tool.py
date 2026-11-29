@@ -378,6 +378,21 @@ class ReleaseToolTests(unittest.TestCase):
                                  for name in archive.namelist()))
         self.assertNotIn(b"PRIVATE-USAGE-TOKEN", self.asset.read_bytes())
 
+    def test_third_party_notices_repo_only_never_packaged(self):
+        # THIRD_PARTY_NOTICES.md 只随源码仓分发：记录上游参考（ck-ys/zcode-lagfix）与 MIT 许可字样；
+        # 旧版解包器拒绝顶层 .md，白名单文件集（NAMES=ZIP 内容、SOURCES=插件文件）与构建产物都不得包含它。
+        notices = ROOT / "THIRD_PARTY_NOTICES.md"
+        self.assertTrue(notices.is_file(), "THIRD_PARTY_NOTICES.md 应存在于源码仓根")
+        text = notices.read_text(encoding="utf-8")
+        self.assertIn("ck-ys/zcode-lagfix", text)
+        self.assertIn("MIT", text)
+        self.assertNotIn("THIRD_PARTY_NOTICES.md", tool.NAMES)
+        self.assertNotIn("THIRD_PARTY_NOTICES.md", tool.SOURCES)
+        with zipfile.ZipFile(self.asset) as archive:
+            names = archive.namelist()
+        self.assertNotIn("THIRD_PARTY_NOTICES.md", names)
+        self.assertNotIn(tool.PREFIX + "THIRD_PARTY_NOTICES.md", names)
+
     def test_official_catalog_url_hash_path_and_internal_market_stays_local(self):
         catalog = json.loads((self.asset.parent / "marketplace-release.json").read_text())
         entry = catalog["plugins"][0]

@@ -2,6 +2,8 @@
 
 Issue #338。在既有「排序 → 优先级 → 自适应 → 自动折叠 → 更多菜单 → Tooltip」链上新增第 8 个一等显示格 `sysmon`，展示本机 CPU / 内存 / 磁盘实时水位，含预警变色与完整资源 Tooltip。禁止第三行状态条、禁止输入框外悬浮入口、禁止第二套排序/折叠/Tooltip 框架。
 
+> **范围说明（资源中心批）**：本规格描述 V1 子集（系统范围 CPU / 内存 / 磁盘三指标格）；V2 资源监控与性能优化中心（「系统 / Electron / 插件」三范围 11 指标、分组调度、V2 帧载荷）见 [resource-performance-center.md](resource-performance-center.md)。底部格式的本规格「禁止输入框外悬浮入口」有一条**显式例外**：资源中心顶部组件内嵌在输入框上方的工具行区域（布局流内嵌、随卡片排版，非 fixed 浮条），不构成第二套悬浮状态条。
+
 ## 数据流与采样架构
 
 - 链路：**本机采样器（主进程热模块 `sysmon-client.cjs`）→ 主进程统一调度与缓存 → `pushOnce` 同款信任门推 `window.__zusageSysmon(frame)` → 渲染端共享 `state.sysmon` → 条面格 / Tooltip / 折叠菜单 / 精简 chip**。

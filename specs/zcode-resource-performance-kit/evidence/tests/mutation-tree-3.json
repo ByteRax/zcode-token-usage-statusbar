@@ -1,0 +1,129 @@
+{
+ "base": {
+  "sysmon-client.cjs": "55b59cb146d4d98e",
+  "src/overlay/05-resmon-registry.js": "89a05362a0e3508f"
+ },
+ "restored": true,
+ "results": [
+  {
+   "id": "H01",
+   "file": "sysmon-client.cjs",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "sysmon-electron.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "内嵌 Python 助手：请求的 flavor 与声明结构体同为 v2（静态契约）+ 多个真实 pid 真跑 + 哨兵自检（只读；没有 python3 或不是 macOS 就跳过真跑）"
+   ],
+   "verdict": "killed",
+   "sec": 1.8
+  },
+  {
+   "id": "H02",
+   "file": "sysmon-client.cjs",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "sysmon-electron.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "内嵌 Python 助手：请求的 flavor 与声明结构体同为 v2（静态契约）+ 多个真实 pid 真跑 + 哨兵自检（只读；没有 python3 或不是 macOS 就跳过真跑）"
+   ],
+   "verdict": "killed",
+   "sec": 1.8
+  },
+  {
+   "id": "H03",
+   "file": "sysmon-client.cjs",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "sysmon-electron.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "内嵌 Python 助手：请求的 flavor 与声明结构体同为 v2（静态契约）+ 多个真实 pid 真跑 + 哨兵自检（只读；没有 python3 或不是 macOS 就跳过真跑）"
+   ],
+   "verdict": "killed",
+   "sec": 1.9
+  },
+  {
+   "id": "H04",
+   "file": "sysmon-client.cjs",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "sysmon-electron.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "内嵌 Python 助手：请求的 flavor 与声明结构体同为 v2（静态契约）+ 多个真实 pid 真跑 + 哨兵自检（只读；没有 python3 或不是 macOS 就跳过真跑）"
+   ],
+   "verdict": "killed",
+   "sec": 1.8
+  },
+  {
+   "id": "H07",
+   "file": "sysmon-client.cjs",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "sysmon-electron.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "内嵌 Python 助手：请求的 flavor 与声明结构体同为 v2（静态契约）+ 多个真实 pid 真跑 + 哨兵自检（只读；没有 python3 或不是 macOS 就跳过真跑）"
+   ],
+   "verdict": "killed",
+   "sec": 1.8
+  },
+  {
+   "id": "H05",
+   "file": "sysmon-client.cjs",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "sysmon-electron.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "diskIo:electron：macOS 经内嵌 Python 助手（proc_pid_rusage）逐 pid 差分；Linux 走 /proc；其余 unavailable"
+   ],
+   "verdict": "killed",
+   "sec": 1.8
+  },
+  {
+   "id": "H06",
+   "file": "sysmon-client.cjs",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "sysmon-electron.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "diskIo:electron：macOS 经内嵌 Python 助手（proc_pid_rusage）逐 pid 差分；Linux 走 /proc；其余 unavailable"
+   ],
+   "verdict": "killed",
+   "sec": 1.8
+  },
+  {
+   "id": "R20",
+   "file": "src/overlay/05-resmon-registry.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-store.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "磁盘 I/O 助手对不上系统接口时：unavailable helper-mismatch，原因文案点明「已停用」"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  }
+ ]
+}

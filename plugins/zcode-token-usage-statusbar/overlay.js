@@ -131,6 +131,8 @@
   try {
     document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc,.zusage-rate-tip,.zusage-quota-tip,.zu-quota,.zu-git,.zu-tsb,.zu-compact-btn,.zu-ac-info,.zu-ac-hint,.zu-compact-dlg,.zu-ctx-bkd-tok,.zu-rot-pk-dlg,.zusage-git-tip,.zusage-panel,.zu-mp-host,.zu-mp-ov,[data-zusage-deterministic],[data-zusage-loading-status],.zu-more-panel,.zu-subrate,.zu-wfrun,.zu-substat,.zu-enhance,.zu-sysm,.zusage-sysmon-tip,.zusage-upd-note-tip").forEach(function (el) { el.remove(); });
   } catch (e) { }
+  /* v500：资源中心旧代顶栏 / Tooltip / 菜单 / 补丁样式自清（另起新语句，不改写上方既有清理行） */
+  try { document.querySelectorAll(".zu-rc-root,.zu-rc-tip,.zu-rc-menu,.zu-patch-style,.zu-perf-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
 
   try {
     document.querySelectorAll("[data-zu-pad],[data-zu-old-pad]").forEach(function (el) {
@@ -253,8 +255,19 @@
       }
     };
   }
-  function loadSysmonCfg() { try { return normalizeSysmonCfg(JSON.parse(ls(LS.sysmonCfg, "null"))); } catch (e) { return normalizeSysmonCfg(null); } }
+  function loadSysmonCfg() {
+    /* v500：资源中心注册表就绪后经它读取（保留 V2 键）；未就绪（00 顶层首载、切片沙箱）回退 V1 归一化——
+     * 函数声明有提升而 05 分片的 var 赋值没有，加载期调用会读到 undefined */
+    var nsc = (typeof zuRcRegReady === "function" && zuRcRegReady() && typeof zuRcNormalizeCfg === "function") ? zuRcNormalizeCfg : normalizeSysmonCfg;   // 两个名字成对探测：只装了注册表分片的切片夹具不会 ReferenceError
+    try { return nsc(JSON.parse(ls(LS.sysmonCfg, "null"))); } catch (e) { return nsc(null); }
+  }
   function persistSysmonCfg() { lsSet(LS.sysmonCfg, JSON.stringify(state.sysmonCfg)); }
+  /* 运行期写配置用的归一化（2026-11-29）：注册表就绪后走 V2（保留 enabled / 皮肤 / 范围 / 观测等 V2 键），
+   * 未就绪（切片沙箱）退回 V1。状态条「系统状态」设置卡（09 分片）的写路径必须用它：此前直接调 V1 归一化，
+   * 返回只含 V1 键的新对象——在卡里改一下阈值就把资源中心总开关写丢、顶栏被拆（两套本应各自独立）。 */
+  function normalizeSysmonCfgRuntime(raw) {
+    return (typeof zuRcRegReady === "function" && zuRcRegReady() && typeof zuRcNormalizeCfg === "function") ? zuRcNormalizeCfg(raw) : normalizeSysmonCfg(raw);
+  }
   /* 主卷挑选：项目卷优先（DISK 值=其可用空间），退系统卷、其余卷、首卷。 */
   function sysVolPick(vols) {
     if (!Array.isArray(vols)) return null;
@@ -408,7 +421,7 @@
   }
   /* chip 面（纯函数，html() 与原地刷新共用同一产出）：format 解析由调用方完成
    * （auto→窄宽档位映射在 07/11 接线层），本函数只认 full/compact/minimal。 */
-  function sysmonFaceHtml(cfg, frame, format, now) {
+  function sysmonFaceHtml(cfg, frame, format, now, forPreview) {
     format = ["full", "compact", "minimal"].indexOf(format) >= 0 ? format : "full";
     var m = cfg.metrics;
     var nOn = (m.cpu ? 1 : 0) + (m.mem ? 1 : 0) + (m.disk ? 1 : 0);
@@ -451,7 +464,7 @@
   function sysmonPreviewHtml(cfg, frame, now) {
     var nOn = (cfg.metrics.cpu ? 1 : 0) + (cfg.metrics.mem ? 1 : 0) + (cfg.metrics.disk ? 1 : 0);
     if (!nOn) return '<span class="zu-sys-dim">' + L("全部指标已关闭", "All metrics off") + "</span>";
-    var face = sysmonFaceHtml(cfg, frame, cfg.format === "auto" ? "full" : cfg.format, now);
+    var face = sysmonFaceHtml(cfg, frame, cfg.format === "auto" ? "full" : cfg.format, now, true);
     if (!frame) face += '<span class="zu-sys-dim">' + L(" · 采集中…", " · sampling…") + "</span>";
     return face;
   }
@@ -727,6 +740,10 @@
         }
       } catch (e) { }
     }
+    if (typeof zuRcWantsSamples === "function" && zuRcWantsSamples()) {   // v500：顶栏 / Tooltip 的采样意愿
+      want = true;
+      if (typeof zuRcWantsDetails === "function" && zuRcWantsDetails()) details = true;
+    }
     var cfg = details ? Object.assign({}, state.sysmonCfg, { metrics: { cpu: true, mem: true, disk: true } }) : state.sysmonCfg;
     var sig;
     projectPaths.sort();
@@ -739,6 +756,10 @@
     if (sysFrame) sysSevSnapshot = sysSeveritySmoothed(state.sysmonCfg, sysFrame);
     sysmonScheduleExpiry();
     if (typeof pluginRequest === "function" && !stale()) {
+      if (typeof zuRcRcBlock === "function" && state.sysmonCfg && state.sysmonCfg.schemaVersion === 2) {
+        /* v500：V2 采集需求块挂在 cfg.rc（主进程按 metrics ∩ scopes 决定采集；details 控制是否带明细） */
+        try { pluginRequest("sysmon-sub", { want: want, cfg: Object.assign({}, cfg, { rc: zuRcRcBlock(state.sysmonCfg, details) }), projectPath: projectPath, projectPaths: projectPaths.slice(0, 32) }); return; } catch (e) { }
+      }
       pluginRequest("sysmon-sub", { want: want, cfg: cfg, projectPath: projectPath, projectPaths: projectPaths.slice(0, 32) });
     }
   }
@@ -753,7 +774,7 @@
     barPriority: zuBarPriorityNormalize(null),
     /* v356 系统状态配置（刷新/格式/磁盘目标/阈值）：独立可校验模型，定向持久化
      * zusage3.sysmonCfg（不搭全量 persist），storage 跨窗同步见 06 分片监听器。 */
-    sysmonCfg: normalizeSysmonCfg(null),
+    sysmonCfg: normalizeSysmonCfg(null),   // v500：加载期只能用 V1 归一化——资源中心分片的 var 此时还未赋值；V2 升级由 05-resmon-zz-boot 顶层完成
     /* 万/亿单位开关：缺省开启，仅显式 "0" 关闭；只在中文界面展示并生效（英文始终 K/M/B） */
     cnNum: 1,
     /* v136 编辑项目弹窗完整路径开关：缺省开启，仅显式 "0" 关闭；纯展示偏好存 localStorage */
@@ -1223,6 +1244,7 @@
     for (var i = 0; i < instances.length; i++) {
       try { if (instances[i].sysmonTick) instances[i].sysmonTick(); } catch (e) { FATAL.sysTickErr = String((e && e.stack) || e); }
     }
+    if (typeof zuRcOnFrame === "function") zuRcOnFrame(frame);   // v500：资源中心 V2 入库（自带守卫与异常隔离）
   };
   window.__zusagePluginRequests = [];
   for (var ci = 0; Array.isArray(prevRequests) && ci < prevRequests.length; ci++) {
@@ -10082,6 +10104,3397 @@
     return Math.max(0.1, Math.min(4.0, hz));
   }
 
+/* src/overlay/05-perf-observe.js —— 资源中心只读性能观测：帧/长任务/LoAF/滚动/输入/多会话/切换/侧栏/回前台/浏览器/T1/锚点，样本与事件入渲染端共享 store（移植自 specs/zcode-resource-performance-kit/phase0/05-observe-port-design.md） */
+
+/* ---------- 常量（阈值与窗口取 phase0/05 §1 原文；环容量按 240Hz 设计）---------- */
+var ZU_PERF_WINDOW_MS = 30000;          /* 帧统计真实 30s 时间窗（按时间裁剪，不是固定帧数） */
+var ZU_PERF_RING_MAX = 7200;            /* 30s × 240Hz */
+var ZU_PERF_SCROLL_RING_MAX = 7200;
+var ZU_PERF_SCROLL_HOLD_MS = 200;       /* 滚动后 200ms 内的 rAF 帧才入滚动环 */
+var ZU_PERF_INPUT_RING_MAX = 3600;
+var ZU_PERF_INPUT_MAX_LAG_MS = 60000;   /* ≥60s 的输入代理样本丢弃 */
+var ZU_PERF_COMMIT_RING_MAX = 3600;
+var ZU_PERF_COMMIT_MAX_IV = 60000;      /* 提交间隔 >60s 不入环 */
+var ZU_PERF_LAF_CTX_WINDOW_MS = 1000;
+var ZU_PERF_LAF_MIN_DETAIL_MS = 100;    /* LoAF 明细门 */
+var ZU_PERF_LAF_DETAIL_MAX = 10;        /* LoAF/T1 明细 FIFO 容量 */
+var ZU_PERF_SESSION_MAX = 5;            /* 多会话桶上限 */
+var ZU_PERF_BUCKET_RING_MAX = 512;
+var ZU_PERF_SWITCH_RING_MAX = 10;
+var ZU_PERF_SWITCH_DEDUPE_MS = 150;
+var ZU_PERF_SWITCH_WINDOW_MS = 2000;    /* 切换后帧切片 */
+var ZU_PERF_SWITCH_TAIL_MS = 30000;     /* 切换后长帧/补页归并窗 */
+var ZU_PERF_SWITCH_F2_MAX = 512;
+var ZU_PERF_PANE_DEDUPE_MS = 150;
+var ZU_PERF_PANE_WINDOW_MS = 800;
+var ZU_PERF_PANE_GUARD_MS = 420;
+var ZU_PERF_PANE_RING_MAX = 240;
+var ZU_PERF_PANE_SAMPLE_MS = 250;
+var ZU_PERF_REFOCUS_DEDUPE_MS = 500;
+var ZU_PERF_REFOCUS_WINDOW_MS = 800;
+var ZU_PERF_REFOCUS_RING_MAX = 240;
+var ZU_PERF_TIMER_DETAIL_MAX = 10;
+var ZU_PERF_DOM_INTERVAL_MS = 60000;
+var ZU_PERF_DOM_RING_MAX = 8;
+var ZU_PERF_TASK_RING_MAX = 1440;
+var ZU_PERF_ERR_LIMIT = 50;             /* 错误熔断：计满自停（上游 ERR_LIMIT 同款） */
+var ZU_PERF_ANCHOR_JUMP_PX = 96;        /* 锚点异常位移阈值（默认关） */
+var ZU_PERF_OWN_UI_SEL = ".zusage-root,.zusage-tip-root,.zusage-panel,.zu-mp-host,.zu-mp-ov,.zu-more-panel,.zu-rot-pk-dlg,[class*=\"zu-rc-\"]";
+var ZU_PERF_OBS_KEYS = ["frame", "longtask", "laf", "lafCtx", "dom", "scroll", "input", "session", "older", "switch", "pane", "browser", "internal", "timer", "anchor"];
+var ZU_PERF_OBS_DEFAULT = { frame: 1, longtask: 1, laf: 1, lafCtx: 1, dom: 1, scroll: 1, input: 1, session: 1, older: 1, switch: 1, pane: 1, browser: 1, internal: 1, timer: 0, anchor: 0 };
+/* FRAME_TIERS 六档文案（phase0/05 §1.2 原文阈值；档位只定文案，染色走 warnMs/badMs 统一阈值） */
+var ZU_PERF_FRAME_TIERS = [
+  { max: 20, zh: "极流畅", en: "Silky", color: "#2ea043" },
+  { max: 35, zh: "流畅", en: "Smooth", color: "#3fb950" },
+  { max: 50, zh: "正常", en: "Normal", color: "#58a6ff" },
+  { max: 80, zh: "轻微", en: "Mild lag", color: "#d29922" },
+  { max: 120, zh: "卡", en: "Janky", color: "#f0883e" },
+  { max: Infinity, zh: "很卡", en: "Very janky", color: "#f85149" }
+];
+
+/* ---------- 模块状态 ---------- */
+var zuPerfS = null;            /* 非 null = 已启动 */
+var zuPerfRafGen = 0;          /* rAF 代际：stop/重启 ++，旧回调凭 gen 自灭（防双链） */
+var zuPerfRafHandle = 0;       /* 在途 rAF 句柄：stop 时 cancel，不留挂起回调 */
+var zuPerfPrevDispose = null;  /* 被包装的上一段 __zusageDispose */
+var zuPerfSentFp = {};         /* 明细环 version key：未变化发 [] */
+
+function zuPerfR1(x) { x = Number(x); return isFinite(x) ? Math.round(x * 10) / 10 : null; }
+function zuPerfRound(x) { x = Number(x); return isFinite(x) ? Math.round(x) : null; }
+function zuPerfTrunc(s, n) { s = String(s == null ? "" : s); return s.length > n ? s.slice(0, n) : s; }
+function zuPerfHash(s) {  /* 匿名短哈希（base36），用于事件 w/p/s 与来源编号 */
+  var h = 5381, i, str = String(s == null ? "" : s);
+  for (i = 0; i < str.length; i++) { h = ((h << 5) + h + str.charCodeAt(i)) & 0x7fffffff; }
+  return h.toString(36);
+}
+function zuPerfHashNum(s) { var h = zuPerfHash(s), n = parseInt(h, 36); return isFinite(n) ? n : 0; }
+
+/* ---------- 环形缓冲（容量按 240Hz 设计，迭代旧→新）---------- */
+function zuPerfRingNew(cap) { return { a: [], i: 0, cap: cap }; }
+function zuPerfRingPush(r, v) {
+  if (r.a.length < r.cap) { r.a.push(v); return; }
+  r.a[r.i] = v;
+  r.i = (r.i + 1) % r.cap;
+}
+function zuPerfRingEach(r, fn) {
+  var len = r.a.length, start = r.a.length >= r.cap ? r.i : 0, k;
+  for (k = 0; k < len; k++) { fn(r.a[(start + k) % len]); }
+}
+function zuPerfWindowVals(r, now, win) {
+  var vals = [];
+  zuPerfRingEach(r, function (e) { if (e && now - e.t <= win) vals.push(e.ms); });
+  return vals;
+}
+function zuPerfSortedStats(vals) {  /* vals 升序后取 P50/P95/mean/max/n（round((len-1)*p) 索引，phase0/05 §1.1） */
+  var n = vals.length, i, sum = 0;
+  vals.sort(function (a, b) { return a - b; });
+  for (i = 0; i < n; i++) { sum += vals[i]; }
+  return {
+    n: n,
+    p50: n ? vals[Math.round((n - 1) * 0.5)] : null,
+    p95: n ? vals[Math.round((n - 1) * 0.95)] : null,
+    mean: n ? zuPerfR1(sum / n) : null,
+    max: n ? vals[n - 1] : null
+  };
+}
+
+/* ---------- 档位与判定（phase0/05 §1.2）---------- */
+function zuPerfTierOf(p95) {
+  if (p95 == null || !isFinite(p95)) return null;
+  for (var i = 0; i < ZU_PERF_FRAME_TIERS.length; i++) { if (p95 < ZU_PERF_FRAME_TIERS[i].max) return ZU_PERF_FRAME_TIERS[i]; }
+  return ZU_PERF_FRAME_TIERS[ZU_PERF_FRAME_TIERS.length - 1];
+}
+function zuPerfThresholdColor(v) {  /* 颜色唯一口径：>=badMs 红、>=warnMs 黄、否则绿；档位不染色 */
+  var s = zuPerfS;
+  var warn = s ? s.opts.warnMs : 50, bad = s ? s.opts.badMs : 100;
+  if (v == null || !isFinite(v)) return null;
+  if (v >= bad) return "#f85149";
+  if (v >= warn) return "#d29922";
+  return "#3fb950";
+}
+function zuPerfVerdictOf(fs, commitRate) {
+  if (fs.max != null && fs.max > 500) return { zh: "卡死", en: "Frozen", color: "#f85149" };
+  if (fs.max != null && fs.max >= 300) return { zh: "刚卡过", en: "Just stalled", color: "#f0883e" };
+  if (!fs.n) {  /* 无有效帧：有提交无帧不宣称流畅（spec §C，中性提示不染色）；完全无信号 = 空闲 */
+    return (commitRate > 0) ? { zh: "无帧样本", en: "No frame samples", color: null } : { zh: "空闲", en: "Idle", color: "#8b949e" };
+  }
+  var tier = zuPerfTierOf(fs.p95);
+  return { zh: tier.zh, en: tier.en, color: zuPerfThresholdColor(fs.p95) };
+}
+
+/* ---------- store 出口（平行模块缺席时静默降级）---------- */
+function zuPerfPublish(key, sample) {
+  try { if (typeof zuRcStorePublish === "function") zuRcStorePublish(key, sample); } catch (e) { }
+}
+function zuPerfEvent(k, v, q, ctx, sid, paneKey) {
+  var s = zuPerfS;
+  if (!s) return;
+  var rec = { t: Date.now(), mt: Math.round(perfMs()), k: k, w: s.winId, p: paneKey ? zuPerfHash(paneKey) : null, s: sid ? zuPerfHash(sid) : null, v: v || {}, q: q == null ? "measured" : q };
+  if (ctx) rec.ctx = ctx;
+  try { if (typeof zuRcStoreEventPush === "function") zuRcStoreEventPush(rec); } catch (e) { }
+}
+
+/* ---------- 配置归一（opts 只来自 zuPerfSync 的 zuRcCfg 或显式 zuPerfStart）---------- */
+function zuPerfOptsFromRaw(raw) {
+  var o = raw && typeof raw === "object" ? raw : {};
+  var obsRaw = o.observations && typeof o.observations === "object" ? o.observations : {};
+  var obs = {}, i, k;
+  for (i = 0; i < ZU_PERF_OBS_KEYS.length; i++) {
+    k = ZU_PERF_OBS_KEYS[i];
+    obs[k] = typeof obsRaw[k] === "boolean" ? (obsRaw[k] ? 1 : 0) : ZU_PERF_OBS_DEFAULT[k];
+  }
+  var collect = [1, 3, 5, 10, 30].indexOf(o.collectSec) >= 0 ? o.collectSec : 5;
+  var warn = Number(o.warnMs), bad = Number(o.badMs);
+  if (!isFinite(warn) || warn < 1 || warn > 4999) warn = 50;
+  if (!isFinite(bad) || bad < 2 || bad > 10000) bad = 100;
+  if (warn >= bad) { warn = 50; bad = 100; }  /* 阈值关系非法回默认（zuRcSetCfg 已拒绝，此处兜底） */
+  return { collectSec: collect, warnMs: warn, badMs: bad, observations: obs };
+}
+function zuPerfOptsFromCfg(cfg) {
+  if (!cfg || typeof cfg !== "object") return null;
+  return zuPerfOptsFromRaw({
+    collectSec: cfg.collectSec,
+    warnMs: cfg.thresholds && cfg.thresholds.warnMs,
+    badMs: cfg.thresholds && cfg.thresholds.badMs,
+    observations: cfg.observations
+  });
+}
+function zuPerfAnyObs(obs) {
+  for (var i = 0; i < ZU_PERF_OBS_KEYS.length; i++) { if (obs[ZU_PERF_OBS_KEYS[i]]) return true; }
+  return false;
+}
+
+/* ---------- 判定辅助 ---------- */
+function zuPerfElVisible(el) {
+  try {
+    if (typeof el.checkVisibility === "function" && !el.checkVisibility({ checkVisibilityCSS: true })) return false;
+    var r = el.getBoundingClientRect();
+    return !!(r && r.width > 0 && r.height > 0);
+  } catch (e) { return false; }
+}
+function zuPerfPaneRoots() {
+  var roots = [];
+  try { roots = Array.prototype.slice.call(document.querySelectorAll("div[data-session-pane-root][data-session-id]")); } catch (e) { roots = []; }
+  if (!roots.length) {
+    try { roots = Array.prototype.slice.call(document.querySelectorAll("[data-session-id][data-projection-seq]")); } catch (e) { roots = []; }
+  }
+  return roots;
+}
+function zuPerfPaneKeyOf(el) {
+  try { return el.getAttribute("data-testid") || ("root" + zuPerfHashNum(el.getAttribute("data-session-id"))); } catch (e) { return "root"; }
+}
+function zuPerfLagOf(ts, st, en) {  /* 信号在帧开始前 = round(start-ts)；帧内（含帧首）= 0；帧后/未发生 = null */
+  if (ts == null) return null;
+  if (ts < st) return Math.round(st - ts);
+  if (ts <= en) return 0;
+  return null;
+}
+function zuPerfLafCtxOf(st, en) {  /* flush/notify/scroll 取滞后最小者，同 lag 取更早 ts，同毫秒按 flush→notify→scroll */
+  var s = zuPerfS;
+  var cands = [["flush", s ? s.lastFlushAt : null], ["notify", s ? s.lastNotifyAt : null], ["scroll", s ? s.lastScrollAt : null]];
+  var best = null, i, ts, lag;
+  for (i = 0; i < cands.length; i++) {
+    ts = cands[i][1];
+    if (ts == null) continue;
+    lag = zuPerfLagOf(ts, st, en);
+    if (lag == null) continue;
+    if (best == null || lag < best.lag || (lag === best.lag && ts < best.ts)) best = { src: cands[i][0], lag: lag, ts: ts };
+  }
+  return best;
+}
+
+/* ---------- 启动 / 停止 / 同步 ---------- */
+function zuPerfStart(opts) {
+  if (window.__zusageMobileMode === true) return null;  /* 移动远控页：不挂载、不采集 */
+  if (typeof stale === "function" && stale()) return null;
+  var next = zuPerfOptsFromRaw(opts);
+  if (zuPerfS) { zuPerfApplyOpts(next); return { gen: window.__zusageGen || 0 }; }
+  var s = {
+    opts: next,
+    gen: window.__zusageGen || 0,
+    startedAt: Date.now(),
+    monoAtStart: perfMs(),
+    hidden: !!document.hidden,
+    visibleAt: document.hidden ? null : perfMs(),
+    hiddenAt: null,
+    hadBlur: false,
+    lastRefocusAt: null,
+    err: 0,
+    winId: zuPerfHash(String(Math.random()) + String(Date.now())),
+    rafLast: 0,
+    frameRing: zuPerfRingNew(ZU_PERF_RING_MAX),
+    frameAllMax: 0,
+    lastNotifyAt: null, notifyCount: 0,
+    lastFlushAt: null,
+    lastScrollAt: null,
+    lastCommitAt: null,
+    commitRing: zuPerfRingNew(ZU_PERF_COMMIT_RING_MAX),
+    commitCount: 0, commitRate: null,
+    paneSeq: {}, paneSid: {},
+    mo: null, moKey: null,
+    perfObs: null, obsTimer: 0,
+    ltSupported: 0, lafSupported: 0,
+    lt: { count: 0, max: 0, totalMs: 0 },
+    laf: { count: 0, max: 0, detail: { items: [], fp: 0 } },
+    lafCtxCounts: { flush: 0, notify: 0, scroll: 0, other: 0 },
+    scrollEl: null, scroll: { detected: 0, ring: zuPerfRingNew(ZU_PERF_SCROLL_RING_MAX), events: 0, anyEvents: 0 },
+    input: { supported: 0, ring: zuPerfRingNew(ZU_PERF_INPUT_RING_MAX), pendingAt: null },
+    inputSel: null, keyAttached: false,
+    sidebarEl: null, paneLastW: null, paneNextAt: 0, paneDedupeAt: 0, paneWindowAt: null,
+    pane: { detected: 0, open: null, panelOpen: null, panelPx: null, switches: 0, ring: zuPerfRingNew(ZU_PERF_PANE_RING_MAX), guardHits: 0 },
+    refocus: { hiddenMs: null, sinceVisibleMs: null, ring: zuPerfRingNew(ZU_PERF_REFOCUS_RING_MAX), flushes: 0, guardHits: 0 },
+    refocusWindowAt: null,
+    buckets: {}, bucketCount: 0,
+    switchRecs: [], switchActive: null, switchDedupeAt: 0, lastSwitchAt: null, switchFp: 0,
+    older: { detected: 0, scrollEl: null, sid: undefined, minNum: null, scrollTop: 0, anchorId: null, anchorRel: null, detail: { items: [], fp: 0 }, wrapped: 0 },
+    anchor: { lastSt: null },
+    dom: { count: null, heapMB: null, turns: null, ring: zuPerfRingNew(ZU_PERF_DOM_RING_MAX), peak: null },
+    domLastAt: 0,
+    browser: { focus: null, webview: null, sentKey: null },
+    timer: { supported: null, count: 0, max: 0, epoch: 0, detail: { items: [], fp: 0 } },
+    tasks: {},
+    listeners: [],
+    collectTimer: 0
+  };
+  zuPerfS = s;
+  window.__zuPerfFlush = function (ms) { zuPerfMark("flush", ms); };   /* turn-stats.js 合并批尾部耗时入口（独立脚本只能经全局） */
+  window.__zuPerfNotify = function () {  /* 集成者在 turn-stats.js subscribeStore.update() 顶部调用；仅计数（µs 级） */
+    var st = zuPerfS;
+    if (!st) return;
+    var t = perfMs();
+    st.lastNotifyAt = t;
+    st.notifyCount++;
+  };
+  zuPerfAddListener(document, "scroll", zuPerfOnScroll, true);
+  zuPerfAddListener(document, "visibilitychange", zuPerfOnVisibility, false);
+  zuPerfAddListener(window, "blur", zuPerfOnBlur, false);
+  zuPerfAddListener(window, "focus", zuPerfOnFocus, false);
+  zuPerfAddListener(window, "pagehide", zuPerfOnPagehide, false);
+  try {
+    if (!FATAL.perf) FATAL.perf = { on: 0, t: 0, err: 0 };  /* 诊断原地更新，不替换共享引用 */
+    FATAL.perf.on = 1;
+    FATAL.perf.t = s.startedAt;
+  } catch (e) { }
+  zuPerfArmDisposeChain();
+  zuPerfCollectTick();                 /* 首拍：探测宿主契约 + 立即挂 MO/会话桶 + 排下拍 */
+  zuPerfArmObserver();
+  zuPerfRafSchedule();
+  return { gen: s.gen };
+}
+function zuPerfStop() {  /* 幂等：撤 observer / rAF / 监听 / MO / 全局 hook，清 ring */
+  var s = zuPerfS;
+  if (!s) return;
+  zuPerfS = null;
+  zuPerfRafGen++;
+  if (zuPerfRafHandle) { try { cancelAnimationFrame(zuPerfRafHandle); } catch (e) { } zuPerfRafHandle = 0; }
+  zuPerfSentFp = {};
+  if (s.obsTimer) { try { clearTimeout(s.obsTimer); } catch (e) { } s.obsTimer = 0; }
+  if (s.collectTimer) { try { clearTimeout(s.collectTimer); } catch (e) { } s.collectTimer = 0; }
+  if (s.perfObs) { try { s.perfObs.disconnect(); } catch (e) { } }
+  if (s.mo) { try { s.mo.disconnect(); } catch (e) { } }
+  for (var i = 0; i < s.listeners.length; i++) {
+    var li = s.listeners[i];
+    try { li.tgt.removeEventListener(li.type, li.fn, li.cap); } catch (e) { }
+  }
+  try { delete window.__zuPerfFlush; } catch (e) { window.__zuPerfFlush = undefined; }
+  try { delete window.__zuPerfNotify; } catch (e) { window.__zuPerfNotify = undefined; }
+  try { if (FATAL.perf) { FATAL.perf.on = 0; } } catch (e) { }
+}
+function zuPerfSync() {  /* 读 zuRcCfg()：主开关 + observe + 至少一项观测 → start/apply，否则 stop */
+  if (window.__zusageMobileMode === true) { zuPerfStop(); return; }
+  if (typeof stale === "function" && stale()) return;
+  var cfg = (typeof zuRcCfg === "function") ? zuRcCfg() : null;
+  var mainOn = zuRcMasterOn();   /* 资源中心总开关 cfg.enabled */
+  var opts = mainOn ? zuPerfOptsFromCfg(cfg) : null;
+  if (!opts || !cfg.observe || !zuPerfAnyObs(opts.observations)) { zuPerfStop(); return; }
+  if (zuPerfS) { zuPerfApplyOpts(opts); return; }
+  zuPerfStart(opts);
+}
+function zuPerfApplyOpts(next) {
+  var s = zuPerfS;
+  if (!s) return;
+  var secChanged = next.collectSec !== s.opts.collectSec;
+  s.opts = next;
+  if (secChanged && s.collectTimer) {
+    try { clearTimeout(s.collectTimer); } catch (e) { }
+    s.collectTimer = setTimeout(zuPerfCollectTick, next.collectSec * 1000);
+  }
+  zuPerfKeydownGate();
+  if (s.collectTimer) zuPerfSyncMoTargets();  /* 首拍之前 opts 即最终态，无需提前挂 */
+}
+function zuPerfAddListener(tgt, type, fn, cap) {
+  try { tgt.addEventListener(type, fn, cap); } catch (e) { return; }
+  if (zuPerfS) zuPerfS.listeners.push({ tgt: tgt, type: type, fn: fn, cap: cap });
+}
+
+/* dispose 链包装（phase0/05 §2）：首启时把 zuPerfStop 接进既有 __zusageDispose 前段 */
+function zuPerfArmDisposeChain() {
+  try {
+    if (window.__zusageDispose === zuPerfDisposeChain) return;
+    zuPerfPrevDispose = window.__zusageDispose;
+    window.__zusageDispose = zuPerfDisposeChain;
+  } catch (e) { }
+}
+function zuPerfDisposeChain() {
+  try { zuPerfStop(); } finally {
+    var prev = zuPerfPrevDispose;
+    zuPerfPrevDispose = null;
+    if (typeof prev === "function") { try { prev(); } catch (e) { } }
+  }
+}
+
+/* ---------- 事件监听（scroll / keydown / visibility / focus）---------- */
+function zuPerfOnScroll(ev) {
+  var s = zuPerfS;
+  if (!s || !s.opts.observations.scroll || (typeof stale === "function" && stale())) return;
+  var el = null;
+  try { el = ev && ev.target ? ev.target : null; } catch (e) { el = null; }
+  if (!el || (el.nodeType !== 1 && el.nodeType !== 9)) return;
+  if (el.nodeType === 1) {
+    var own = null;
+    try { own = el.closest ? el.closest(ZU_PERF_OWN_UI_SEL) : null; } catch (e) { own = null; }
+    if (own) return;  /* 插件自身 UI 滚动不计 */
+  }
+  var t = perfMs();
+  var isTl = !!(s.scrollEl && el === s.scrollEl);
+  if (isTl) {
+    s.scroll.events++;
+    s.lastScrollAt = t;  /* LoAF 上下文 scroll 信号只认时间线滚动 */
+    var sid = null;
+    try {
+      var root = el.closest ? el.closest("[data-session-pane-root]") : null;
+      sid = root ? root.getAttribute("data-session-id") : null;
+    } catch (e) { sid = null; }
+    if (sid && s.buckets[sid]) {
+      s.buckets[sid].lastActive = t;  /* LRU 只按真实提交/滚动更新 */
+      s.buckets[sid].hasScroll = t;   /* 滚动后 200ms 内的帧在 rAF 侧入桶环 */
+    }
+  } else {
+    /* 非时间线滚动只在会话 pane 子树或 document 级才计 anyEvents */
+    var any = el.nodeType === 9 || el === document.documentElement;
+    if (!any) {
+      try { any = !!(el.closest && el.closest("[data-session-pane-root]")); } catch (e) { any = false; }
+    }
+    if (any) s.scroll.anyEvents++;
+  }
+}
+function zuPerfOnKeydown(ev) {
+  var s = zuPerfS;
+  if (!s || !s.opts.observations.input || (typeof stale === "function" && stale())) return;
+  if (s.input.pendingAt != null) return;  /* 连按只记第一个（最坏等待） */
+  var el = null;
+  try { el = ev && ev.target && ev.target.nodeType === 1 ? ev.target : null; } catch (e) { el = null; }
+  if (!el) return;
+  var hit = null;
+  try { hit = el.closest ? el.closest(s.inputSel) : null; } catch (e) { hit = null; }
+  if (!hit) return;
+  s.input.pendingAt = perfMs();  /* 只记时间戳，从不读 ev.key/value */
+}
+function zuPerfOnVisibility() {
+  var s = zuPerfS;
+  if (!s || (typeof stale === "function" && stale())) return;
+  var t = perfMs();
+  s.hidden = !!document.hidden;
+  if (s.hidden) {
+    s.hiddenAt = t;
+    s.rafLast = 0;  /* 后台不算长帧：清基线（P01） */
+    return;
+  }
+  s.visibleAt = t;
+  s.refocus.sinceVisibleMs = 0;
+  var hiddenMs = null;
+  if (s.hiddenAt != null) { hiddenMs = Math.round(t - s.hiddenAt); s.hiddenAt = null; s.refocus.hiddenMs = hiddenMs; }
+  zuPerfRefocusHit(t, hiddenMs);
+}
+function zuPerfOnBlur() {
+  var s = zuPerfS;
+  if (!s || (typeof stale === "function" && stale())) return;
+  s.hadBlur = true;
+}
+function zuPerfOnFocus() {
+  var s = zuPerfS;
+  if (!s || (typeof stale === "function" && stale())) return;
+  if (!s.hadBlur) return;  /* 首次 focus（无前置 blur）不算回前台 */
+  s.hadBlur = false;
+  var t = perfMs(), hiddenMs = null;
+  if (s.hiddenAt != null) { hiddenMs = Math.round(t - s.hiddenAt); s.hiddenAt = null; s.refocus.hiddenMs = hiddenMs; }
+  zuPerfRefocusHit(t, hiddenMs);
+}
+function zuPerfRefocusHit(t, hiddenMs) {
+  var s = zuPerfS;
+  if (!s) return;
+  if (s.lastRefocusAt != null && t - s.lastRefocusAt < ZU_PERF_REFOCUS_DEDUPE_MS) { s.lastRefocusAt = t; return; }  /* 双信号 500ms 去重 */
+  s.lastRefocusAt = t;
+  s.refocus.flushes++;
+  s.refocusWindowAt = t;
+  if (hiddenMs != null) zuPerfEvent("refocus", { hiddenMs: hiddenMs }, "measured");
+}
+function zuPerfOnPagehide() {
+  if (zuPerfS) zuPerfStop();  /* 页面卸载：撤全部句柄（对齐上游 onPageUnload；SPA 换页不走这里，由 stale() 兜底） */
+}
+
+/* ---------- rAF 链（单链独占，rafGen 防双链；帧窗 = 真实 30s）---------- */
+function zuPerfRafSchedule() {
+  var gen = zuPerfRafGen;
+  try {
+    zuPerfRafHandle = requestAnimationFrame(function () {
+      zuPerfRafHandle = 0;
+      if (gen !== zuPerfRafGen || !zuPerfS) return;  /* 旧代回调自灭 */
+      try { zuPerfRafTick(); } catch (e) { zuPerfBumpErr(e); }
+    });
+  } catch (e) { zuPerfBumpErr(e); }
+}
+function zuPerfRafTick() {
+  var s = zuPerfS;
+  if (!s) return;
+  if (typeof stale === "function" && stale()) return;  /* 代际过期：链自灭 */
+  if (document.hidden) { s.hidden = true; s.rafLast = 0; zuPerfRafSchedule(); return; }
+  var t = perfMs();
+  if (s.rafLast > 0) {
+    var ms = t - s.rafLast;
+    if (ms > 0 && ms < ZU_PERF_COMMIT_MAX_IV) {
+      zuPerfRingPush(s.frameRing, { t: t, ms: ms });
+      if (ms > s.frameAllMax) s.frameAllMax = ms;
+      if (ms >= 300) zuPerfEvent("frame", { ms: zuPerfRound(ms) }, "measured");  /* 停顿证据（≥300 = 刚卡过档） */
+      if (s.opts.observations.scroll && s.lastScrollAt != null && t - s.lastScrollAt <= ZU_PERF_SCROLL_HOLD_MS) {
+        zuPerfRingPush(s.scroll.ring, { t: t, ms: ms });
+      }
+      if (s.opts.observations.pane && s.paneWindowAt != null) {
+        if (t - s.paneWindowAt <= ZU_PERF_PANE_WINDOW_MS) {
+          zuPerfRingPush(s.pane.ring, { t: t, ms: ms });
+          if (t - s.paneWindowAt <= ZU_PERF_PANE_GUARD_MS) s.pane.guardHits++;
+        } else { s.paneWindowAt = null; }
+      }
+      if (s.opts.observations.session || s.opts.observations.switch) {
+        for (var sid in s.buckets) {
+          var b = s.buckets[sid];
+          if (b.hasScroll && t - b.hasScroll <= ZU_PERF_SCROLL_HOLD_MS) zuPerfRingPush(b.scrollRing, { t: t, ms: ms });
+        }
+      }
+      if (s.refocusWindowAt != null) {
+        if (t - s.refocusWindowAt <= ZU_PERF_REFOCUS_WINDOW_MS) {
+          zuPerfRingPush(s.refocus.ring, { t: t, ms: ms });
+          s.refocus.guardHits++;
+        } else { s.refocusWindowAt = null; }
+      }
+      if (s.opts.observations.switch && s.switchActive) {
+        var rec = s.switchActive;
+        if (t - rec.mt <= ZU_PERF_SWITCH_TAIL_MS) {
+          if (t - rec.mt <= ZU_PERF_SWITCH_WINDOW_MS && rec.f2.length < ZU_PERF_SWITCH_F2_MAX) rec.f2.push(ms);
+          else if (t - rec.mt > ZU_PERF_SWITCH_WINDOW_MS && !rec.settled) { rec.settled = 1; s.switchFp++; }  /* 内容变化：指纹前进 */
+        } else { s.switchActive = null; }
+      }
+    }
+  }
+  s.rafLast = t;
+  if (s.opts.observations.input && s.input.pendingAt != null) {
+    var lag = Math.round(t - s.input.pendingAt);
+    s.input.pendingAt = null;
+    if (lag >= 0 && lag < ZU_PERF_INPUT_MAX_LAG_MS) {
+      zuPerfRingPush(s.input.ring, { t: t, ms: lag });
+      zuPerfEvent("input", { ms: lag }, "measured");
+    }
+  }
+  if (s.opts.observations.pane) zuPerfPaneSample(t);
+  zuPerfRafSchedule();
+}
+
+/* ---------- 侧栏 / 面板观测（宽度差分 + data-state；选择器失配 detected:false）---------- */
+function zuPerfPaneSample(t) {
+  var s = zuPerfS;
+  if (!s || !s.opts.observations.pane) return;
+  if (s.paneNextAt && t < s.paneNextAt) return;
+  s.paneNextAt = t + ZU_PERF_PANE_SAMPLE_MS;
+  if (!s.sidebarEl) {
+    try { s.sidebarEl = document.querySelector('aside[data-testid="sidebar"]'); } catch (e) { s.sidebarEl = null; }
+  }
+  var w = null;
+  try { w = s.sidebarEl ? s.sidebarEl.getBoundingClientRect().width : null; } catch (e) { w = null; }
+  if (typeof w === "number" && isFinite(w) && w > 0) {
+    s.pane.detected = 1;
+    s.pane.panelPx = Math.round(w);
+    if (s.paneLastW != null && Math.abs(w - s.paneLastW) > 2 && t - s.paneDedupeAt >= ZU_PERF_PANE_DEDUPE_MS) {
+      s.paneDedupeAt = t;
+      s.pane.switches++;
+      s.paneWindowAt = t;
+      s.pane.open = w > s.paneLastW ? 1 : 0;
+      zuPerfEvent("pane", { open: s.pane.open, w: Math.round(w) }, "measured");
+    }
+    s.paneLastW = w;
+  } else {
+    s.pane.detected = 0;
+    s.paneLastW = null;
+    s.pane.panelPx = null;
+  }
+  var st = null;  /* 面板开合：按钮 data-state；缺失 → null 不猜（与侧栏开合分开记） */
+  try {
+    var bt = document.querySelector('[data-testid="terminal-toggle"]');
+    var bp = document.querySelector('[data-testid="side-pane-toggle"]');
+    var v1 = bt ? bt.getAttribute("data-state") : null;
+    var v2 = bp ? bp.getAttribute("data-state") : null;
+    if (v1 === "open" || v2 === "open") st = 1;
+    else if (v1 === "closed" || v2 === "closed") st = 0;
+  } catch (e) { st = null; }
+  s.pane.panelOpen = st;
+}
+
+/* ---------- 提交速率 / 会话切换（MutationObserver 只盯 pane 根 data-projection-seq）---------- */
+function zuPerfMoWanted() {
+  var s = zuPerfS;
+  return !!(s && (s.opts.observations.frame || s.opts.observations.switch || s.opts.observations.session));
+}
+function zuPerfAttachMo() {
+  var s = zuPerfS;
+  if (!s || !zuPerfMoWanted() || typeof MutationObserver !== "function") return;
+  if (!s.mo) {
+    try { s.mo = new MutationObserver(zuPerfOnMo); } catch (e) { s.mo = null; return; }
+  }
+  zuPerfSyncMoTargets();
+}
+function zuPerfSyncMoTargets() {
+  var s = zuPerfS;
+  if (!s) return;
+  if (!zuPerfMoWanted() || !s.mo) { if (s.mo) { try { s.mo.disconnect(); } catch (e) { } } s.moKey = null; return; }
+  var roots = zuPerfPaneRoots(), key = "", i;
+  for (i = 0; i < roots.length; i++) { key += zuPerfPaneKeyOf(roots[i]) + "|"; }
+  if (key === s.moKey) return;
+  s.moKey = key;
+  try { s.mo.disconnect(); } catch (e) { }
+  for (i = 0; i < roots.length; i++) {
+    try { s.mo.observe(roots[i], { attributes: true, attributeFilter: ["data-projection-seq", "data-session-id"] }); } catch (e) { }
+  }
+}
+function zuPerfOnMo(muts) {
+  var s = zuPerfS;
+  if (!s || (typeof stale === "function" && stale())) return;
+  try {
+    var t = perfMs();
+    for (var i = 0; i < muts.length; i++) {
+      var m = muts[i];
+      if (!m || m.type !== "attributes") continue;
+      var isSeq = m.attributeName === "data-projection-seq";
+      if (!isSeq && m.attributeName !== "data-session-id") continue;
+      var el = m.target;
+      var sid = null, seq = null;
+      try { sid = el.getAttribute("data-session-id"); seq = el.getAttribute("data-projection-seq"); } catch (e) { }
+      zuPerfSidCheck(el, sid, t);          /* sid 检查先于 seq（phase0/05 §1.1）；sid 原地切换不依赖 seq 同批变更 */
+      if (isSeq && s.opts.observations.frame) zuPerfCommitHit(sid, seq, t);
+    }
+  } catch (e) { zuPerfBumpErr(e); }
+}
+function zuPerfCommitHit(sid, seq, t) {
+  var s = zuPerfS;
+  if (!s) return;
+  var key = sid || "?";
+  var pc = s.paneSeq[key] || (s.paneSeq[key] = { seq: null, primed: false, lastAt: null });
+  if (seq === pc.seq) return;  /* 同值不计 */
+  pc.seq = seq;
+  if (sid) {
+    /* 会话桶归属先于间隔口径：真实提交即活跃（LRU 只按真实提交/滚动更新） */
+    if (s.buckets[sid]) { s.buckets[sid].lastActive = t; s.buckets[sid].commits++; }
+    else if (s.opts.observations.session) {
+      zuPerfAdmitBucket(sid, t);  /* 活跃路径建桶：满 5 走 LRU 淘汰 */
+      if (s.buckets[sid]) s.buckets[sid].commits++;
+    }
+  }
+  if (s.hidden) { pc.primed = true; pc.lastAt = t; return; }   /* 暂停期只推进基线 */
+  if (!pc.primed) { pc.primed = true; pc.lastAt = t; return; } /* 首变（primed）不算间隔 */
+  if (pc.lastAt != null) {
+    var iv = t - pc.lastAt;
+    if (iv > 0 && iv < ZU_PERF_COMMIT_MAX_IV) {
+      zuPerfRingPush(s.commitRing, { t: t, ms: iv });
+      s.commitCount++;
+    }
+  }
+  pc.lastAt = t;
+  s.lastCommitAt = t;  /* LoAF 上下文 commit 信号 */
+}
+function zuPerfSidCheck(el, sid, t) {
+  var s = zuPerfS;
+  if (!s || !s.opts.observations.switch || sid == null) return;
+  var key = zuPerfPaneKeyOf(el);
+  var prev = s.paneSid[key];
+  if (prev === sid) return;
+  s.paneSid[key] = sid;
+  if (prev == null) return;  /* 首次发现不算切换 */
+  if (t - s.switchDedupeAt < ZU_PERF_SWITCH_DEDUPE_MS && s.switchRecs.length) {
+    var last = s.switchRecs[s.switchRecs.length - 1];
+    if (last && last.from === sid) { s.switchRecs.pop(); s.switchActive = s.switchRecs.length ? s.switchRecs[s.switchRecs.length - 1] : null; s.switchFp++; s.switchDedupeAt = t; return; }  /* A→B→A 往返合并：活动记录跟着退回，尾随窗计数不落空 */
+    last.to = sid;
+    last.mt = t;
+    s.switchFp++;
+    s.switchDedupeAt = t;
+    return;
+  }
+  s.switchDedupeAt = t;
+  if (s.switchActive && t - s.switchActive.mt <= ZU_PERF_SWITCH_WINDOW_MS) { s.switchActive.settledEarly = 1; s.switchFp++; }
+  var b = s.buckets[prev];
+  s.switchRecs.push({
+    t: Date.now(), mt: t, from: prev, to: sid,
+    domBefore: b ? b.dom : null, turnsBefore: b ? b.turns : null,  /* 冻结走缓存，绝不扫 DOM */
+    f2: [], lafN30s: 0, lafMs30s: 0, loN30s: 0, loRows30s: null,
+    settled: 0, settledEarly: 0
+  });
+  if (s.switchRecs.length > ZU_PERF_SWITCH_RING_MAX) s.switchRecs.shift();
+  s.switchFp++;
+  s.switchActive = s.switchRecs[s.switchRecs.length - 1];
+  s.lastSwitchAt = t;
+  s.frameAllMax = 0;  /* attach/切会话以来 max 单列（切会话重置） */
+  zuPerfEvent("switch", { fromH: zuPerfHashNum(prev) }, "measured", null, sid, zuPerfPaneKeyOf(el));
+}
+
+/* ---------- 多会话桶（有界 5 桶 LRU）---------- */
+function zuPerfAdmitBucket(sid, t) {
+  var s = zuPerfS;
+  if (!s || !sid || sid === "draft") return;  /* 占位不占名额 */
+  if (s.buckets[sid]) return;
+  if (s.bucketCount >= ZU_PERF_SESSION_MAX) {
+    var victim = null;
+    for (var k in s.buckets) {
+      var b = s.buckets[k];
+      if (!victim || b.lastActive < victim.lastActive ||
+        (b.lastActive === victim.lastActive && (b.firstSeenAt < victim.firstSeenAt ||
+          (b.firstSeenAt === victim.firstSeenAt && k < victim.sid)))) { victim = b; }
+    }
+    if (victim) { delete s.buckets[victim.sid]; s.bucketCount--; }
+  }
+  s.buckets[sid] = {
+    sid: sid, firstSeenAt: t, lastActive: t, commits: 0, bornAt: t,
+    visible: 0, dom: null, turns: null, hasScroll: null,
+    scrollRing: zuPerfRingNew(ZU_PERF_BUCKET_RING_MAX)
+  };
+  s.bucketCount++;
+}
+function zuPerfSyncSessions() {
+  var s = zuPerfS;
+  if (!s || !s.opts.observations.session) return;
+  var roots = zuPerfPaneRoots(), t = perfMs(), i;
+  for (i = 0; i < roots.length; i++) {
+    var el = roots[i], sid = null;
+    try { sid = el.getAttribute("data-session-id"); } catch (e) { sid = null; }
+    if (!sid || sid === "draft") continue;
+    var pk = zuPerfPaneKeyOf(el);
+    if (!(pk in s.paneSid)) s.paneSid[pk] = sid;  /* 发现即建立切换基线（首个 MO 变更才算切换） */
+    if (!s.buckets[sid]) {
+      /* 发现路径（admit=false）：满 5 不建桶不淘汰，防抖动 */
+      if (s.bucketCount < ZU_PERF_SESSION_MAX) {
+        zuPerfAdmitBucket(sid, t);
+        if (s.buckets[sid]) s.buckets[sid].lastActive = t;  /* 发现不算活跃：压回 bornAt */
+      }
+    }
+    if (s.buckets[sid]) s.buckets[sid].visible = zuPerfElVisible(el) ? 1 : 0;
+  }
+}
+
+/* ---------- PerformanceObserver（单实例两次 observe；延迟首挂 + try/catch 判支持）---------- */
+function zuPerfArmObserver() {
+  var s = zuPerfS;
+  if (!s || typeof PerformanceObserver !== "function") return;
+  if (s.obsTimer) { try { clearTimeout(s.obsTimer); } catch (e) { } }
+  s.obsTimer = setTimeout(function () {
+    var st = zuPerfS;
+    if (!st || (typeof stale === "function" && stale())) return;
+    st.obsTimer = 0;
+    try {
+      var obs = new PerformanceObserver(function (list) { zuPerfOnPerfEntries(list); });
+      var ok = false;
+      try { obs.observe({ type: "longtask", buffered: false }); ok = true; st.ltSupported = 1; } catch (e) { }
+      try { obs.observe({ type: "long-animation-frame", buffered: false }); ok = true; st.lafSupported = 1; } catch (e) { }
+      if (ok) st.perfObs = obs;
+    } catch (e) { zuPerfBumpErr(e); }
+  }, 0);
+}
+function zuPerfOnPerfEntries(list) {
+  var s = zuPerfS;
+  if (!s || (typeof stale === "function" && stale())) return;
+  var entries = [];
+  try { entries = list.getEntries() || []; } catch (e) { return; }
+  for (var i = 0; i < entries.length; i++) {
+    try { zuPerfOnPerfEntry(entries[i]); } catch (e) { zuPerfBumpErr(e); }
+  }
+}
+function zuPerfOnPerfEntry(en) {
+  var s = zuPerfS;
+  if (!s || !en) return;
+  var type = en.entryType;
+  var ms = Number(en.duration);
+  if (!isFinite(ms) || ms < 0) return;
+  if (type === "longtask") {
+    if (!s.opts.observations.longtask) return;
+    s.lt.count++;
+    if (ms > s.lt.max) s.lt.max = ms;
+    s.lt.totalMs += ms;
+    zuPerfEvent("longtask", { ms: zuPerfRound(ms) }, "measured");
+    return;
+  }
+  if (type !== "long-animation-frame") return;
+  if (!s.opts.observations.laf) return;
+  var st = Number(en.startTime);
+  if (!isFinite(st)) st = perfMs() - ms;  /* 个别探针/旧实现缺 startTime：按「刚结束」处理 */
+  var en2 = st + ms;
+  s.laf.count++;
+  if (ms > s.laf.max) s.laf.max = ms;
+  /* styleMs = 所有脚本 forcedStyleAndLayoutDuration 求和（帧级对象无此字段） */
+  var scriptsRaw = en.scripts || [], styleMs = 0, i, sc;
+  for (i = 0; i < scriptsRaw.length; i++) {
+    sc = scriptsRaw[i] || {};
+    var fsm = Number(sc.forcedStyleAndLayoutDuration);
+    if (isFinite(fsm)) styleMs += fsm;
+  }
+  var src = "other", lag = null, since = { notify: null, flush: null, scroll: null, commit: null };
+  if (s.opts.observations.lafCtx) {
+    since.notify = zuPerfLagOf(s.lastNotifyAt, st, en2);
+    since.flush = zuPerfLagOf(s.lastFlushAt, st, en2);
+    since.scroll = zuPerfLagOf(s.lastScrollAt, st, en2);
+    since.commit = zuPerfLagOf(s.lastCommitAt, st, en2);
+    var best = zuPerfLafCtxOf(st, en2);
+    src = best ? best.src : "other";
+    lag = best ? best.lag : null;
+    s.lafCtxCounts[src] = (s.lafCtxCounts[src] || 0) + 1;
+  }
+  if (ms >= ZU_PERF_LAF_MIN_DETAIL_MS) {
+    var scripts = [];
+    for (i = 0; i < scriptsRaw.length; i++) {
+      sc = scriptsRaw[i] || {};
+      var d = Number(sc.duration);
+      scripts.push({ n: zuPerfBaseName(sc.name), ms: isFinite(d) ? zuPerfRound(d) : 0, inv: zuPerfTrunc(sc.invoker, 120) });
+    }
+    scripts.sort(function (a, b) { return b.ms - a.ms; });
+    scripts = scripts.slice(0, 5);
+    s.laf.detail.items.push({
+      t: Date.now(), ms: zuPerfRound(ms), styleMs: zuPerfRound(styleMs),
+      src: src, lag: lag, sinceNotify: since.notify, sinceFlush: since.flush,
+      sinceScroll: since.scroll, sinceCommit: since.commit, scripts: scripts
+    });
+    if (s.laf.detail.items.length > ZU_PERF_LAF_DETAIL_MAX) s.laf.detail.items.shift();
+    s.laf.detail.fp++;
+  }
+  if (s.opts.observations.switch && s.switchActive && Date.now() - s.switchActive.t <= ZU_PERF_SWITCH_TAIL_MS) {
+    s.switchActive.lafN30s++;
+    s.switchActive.lafMs30s += ms;  /* 30s 长帧 live 累加 */
+  }
+  zuPerfEvent("laf", { ms: zuPerfRound(ms), styleMs: zuPerfRound(styleMs), scripts: scriptsRaw.length }, "measured", { src: src, lag: lag == null ? -1 : lag });
+}
+function zuPerfBaseName(u) {  /* 脚本只留 basename：去 query/hash，data:/blob: 返回空，认反斜杠，硬截 64 */
+  if (typeof u !== "string" || !u) return "";
+  if (u.indexOf("data:") === 0 || u.indexOf("blob:") === 0) return "";
+  var s = u.split("#")[0].split("?")[0];
+  var i = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\")) + 1;
+  s = s.slice(i);
+  return s.length > 64 ? s.slice(0, 64) : s;
+}
+function zuPerfBumpErr(e) {
+  var s = zuPerfS;
+  if (!s) return;
+  s.err++;
+  try { if (FATAL.perf) { FATAL.perf.err = s.err; } } catch (e2) { }
+  if (s.err >= ZU_PERF_ERR_LIMIT) zuPerfStop();  /* 错误熔断自停，绝不半死运行 */
+}
+
+/* ---------- 插件自身任务插桩（墙钟 ≠ CPU；timer 归另一路的包装）---------- */
+function zuPerfMark(name, ms) {  /* 永不抛 */
+  try {
+    if (typeof name !== "string" || !name) return;
+    var v = Number(ms);
+    if (!isFinite(v) || v < 0) return;
+    if (name === "flush") {  /* 插桩复用为 LoAF 上下文 flush 信号（turn-stats flush 合并批尾部） */
+      var s0 = zuPerfS;
+      if (s0) s0.lastFlushAt = perfMs();
+    }
+    var s = zuPerfS;
+    if (!s || !s.opts.observations.internal) return;
+    var tk = s.tasks[name] || (s.tasks[name] = { count: 0, totalMs: 0, max: 0, ring: zuPerfRingNew(ZU_PERF_TASK_RING_MAX) });
+    tk.count++;
+    tk.totalMs += v;
+    if (v > tk.max) tk.max = v;
+    zuPerfRingPush(tk.ring, { t: perfMs(), ms: v });
+    if (v >= 8) zuPerfEvent("task", { ms: zuPerfR1(v) }, "measured", { name: name });  /* name ∈ 固定插桩名单 = 枚举 */
+  } catch (e) { }
+}
+function zuPerfTimerRecord(rec) {  /* 补丁模块 T1 定时器归因：rec = { t, mt, ms, interval, name, loc }（冻结接口 §B.5，发送侧 05-perf-patches.js）；只存最近 10 条；字符串再截断一道（隐私守卫） */
+  try {
+    var s = zuPerfS;
+    if (!s || !s.opts.observations.timer || !rec || typeof rec !== "object") return;
+    var ms = Number(rec.ms);
+    if (!isFinite(ms) || ms < 0) return;
+    var iv = Number(rec.interval);
+    var delay = (isFinite(iv) && iv >= 0) ? Math.round(iv) : null;  /* interval 缺失/非有限数 = 未知，不落 0 假值 */
+    var src = zuPerfTrunc(rec.name, 80) || "anonymous";
+    var invoker = zuPerfTrunc(rec.loc, 120);
+    var kind = rec.kind === "interval" ? "interval" : "timeout";
+    s.timer.detail.items.push({
+      t: typeof rec.t === "number" ? rec.t : Date.now(),
+      ms: zuPerfR1(ms),
+      delay: delay,
+      kind: kind,
+      src: src,
+      invoker: invoker
+    });
+    if (s.timer.detail.items.length > ZU_PERF_TIMER_DETAIL_MAX) s.timer.detail.items.shift();
+    s.timer.detail.fp++;
+    s.timer.count++;
+    if (ms > s.timer.max) s.timer.max = ms;
+    zuPerfEvent("timer", { ms: zuPerfR1(ms), delay: delay, kind: kind }, "measured", { src: src, invoker: invoker });
+  } catch (e) { }
+}
+function zuPerfTimerSnapshotOut() {  /* T1 快照：观测关/未启用 → null；启用时经补丁分片探针取 installed/lost（探针缺席 = 从未装上，supported:false，不与 lost 混列） */
+  var s = zuPerfS;
+  if (!s || !s.opts.observations.timer) return null;
+  var probe = null;
+  try { if (typeof zuPatchTimerProbeState === "function") probe = zuPatchTimerProbeState(); } catch (e) { probe = null; }
+  return {
+    supported: !!(probe && typeof probe === "object" && probe.installed),
+    lost: !!(probe && typeof probe === "object" && probe.lost),
+    epoch: s.timer.epoch,
+    count: s.timer.count,
+    max: zuPerfR1(s.timer.max),
+    detail: zuPerfDetailOut(s.timer.detail, "timer")
+  };
+}
+
+/* ---------- 宿主契约探测（找不到选择器 → detected:false / supported:false，不猜、不显 0）---------- */
+function zuPerfProbeHost() {
+  var s = zuPerfS;
+  if (!s) return;
+  var o = s.opts.observations;
+  if (o.scroll || o.older || o.anchor) {
+    var el = null;
+    try { el = document.querySelector('[data-testid="v4-timeline"]'); } catch (e) { el = null; }
+    if (!el) { try { el = document.querySelector('[data-v4-timeline-scroll="true"]'); } catch (e) { el = null; } }
+    s.scrollEl = el || null;
+    s.scroll.detected = el ? 1 : 0;
+  }
+  if (o.input) {
+    var sel = null;
+    try { sel = document.querySelector(".chat-composer-input-surface") ? ".chat-composer-input-surface" : null; } catch (e) { sel = null; }
+    if (!sel) { try { sel = document.querySelector('[data-testid="v4-composer"]') ? '[data-testid="v4-composer"]' : null; } catch (e) { sel = null; } }
+    s.inputSel = sel;
+    s.input.supported = sel ? 1 : 0;
+  }
+  zuPerfKeydownGate();
+}
+function zuPerfKeydownGate() {  /* 输入选择器失配 → 不挂 keydown（「输入延迟不可用」） */
+  var s = zuPerfS;
+  if (!s) return;
+  var want = !!(s.opts.observations.input && s.input.supported && s.inputSel);
+  if (want === s.keyAttached) return;
+  if (want) zuPerfAddListener(document, "keydown", zuPerfOnKeydown, true);
+  else {
+    try { document.removeEventListener("keydown", zuPerfOnKeydown, true); } catch (e) { }
+    for (var i = s.listeners.length - 1; i >= 0; i--) {
+      if (s.listeners[i].type === "keydown") s.listeners.splice(i, 1);
+    }
+  }
+  s.keyAttached = want;
+}
+function zuPerfCountTurns() {  /* 回合计数：无时间线 → null；有行但无回合标记 → null（不伪造 0） */
+  try {
+    var tl = document.querySelector('[data-testid="v4-timeline"]') || document.querySelector('[data-v4-timeline-scroll="true"]');
+    if (!tl) return null;
+    var a = document.querySelectorAll('[data-v4-turn-unit="true"]').length;
+    if (a) return a;
+    var b = document.querySelectorAll('[data-row-kind="turnHeader"]').length;
+    if (b) return b;
+    return document.querySelectorAll("[data-row-id]").length ? null : 0;
+  } catch (e) { return null; }
+}
+
+/* ---------- 补页差分（桥未转发 loadOlder：不包装 store 方法，只读时间线 DOM）----------
+ * 宿主时间线是视口虚拟列表（@tanstack/react-virtual，只渲染视口附近的行）：DOM 里的首行跟着滚动走，不是已加载窗口的第一行，
+ * 所以「首行 id 变化 / 变小」本身证明不了补页——向上滚动同样会让首行 id 变小（2026-11-29 真机：scrollTop 44511 时渲染出的首行
+ * 在 34804px 处）。一次补页要三件事同时成立，缺一不记：
+ *   ① 渲染出的行里出现了比上一拍更小的行 id（更早的行进到了上方）；
+ *   ② 上一拍的「视口锚行」（视口顶下第一行）还在渲染；
+ *   ③ 锚行在滚动内容里的绝对位置下移了至少 ZU_PERF_OLDER_MIN_SHIFT_PX——用户滚动不改变这个位置，只有上方插入内容才会。
+ * 宁可漏记：补页与滚动落在同一采集间隔内、补页太高把锚行挤出渲染区时不记。这是推断（q=estimated），事件带推断的插入高度。 */
+var ZU_PERF_OLDER_MIN_SHIFT_PX = 16;
+function zuPerfRowIdNum(id) { return /^\d+$/.test(String(id)) ? Number(id) : null; }
+function zuPerfOlderReset(s) {
+  s.older.minNum = null; s.older.scrollTop = 0; s.older.anchorId = null; s.older.anchorRel = null;
+}
+function zuPerfOlderTick(t) {
+  var s = zuPerfS;
+  if (!s || !s.opts.observations.older) return;
+  if (!s.scrollEl) { s.older.detected = 0; zuPerfOlderReset(s); return; }
+  s.older.detected = 1;
+  /* 基线作废的三种情形：观测的时间线元素换了（分屏重排 / 重挂载）、所属会话换了（切会话后行 id 是另一套，首行必然不同） */
+  if (s.older.scrollEl !== s.scrollEl) { s.older.scrollEl = s.scrollEl; zuPerfOlderReset(s); }
+  var sid = null;
+  try { var pe = s.scrollEl.closest ? s.scrollEl.closest("[data-session-pane-root][data-session-id]") : null; sid = pe ? pe.getAttribute("data-session-id") : null; } catch (e) { sid = null; }
+  if (sid !== s.older.sid) { s.older.sid = sid; zuPerfOlderReset(s); }
+  var tl = s.scrollEl, rows = null, tr = null, st = 0;
+  try { rows = tl.querySelectorAll("[data-row-id]"); tr = tl.getBoundingClientRect(); st = tl.scrollTop || 0; } catch (e) { rows = null; }
+  if (!rows || !rows.length || !tr) { zuPerfOlderReset(s); return; }
+  var minNum = null, anchorEl = null, visId = null, visRel = null, i, el, idStr, n, rr;
+  for (i = 0; i < rows.length; i++) {
+    el = rows[i];
+    try { idStr = el.getAttribute("data-row-id"); } catch (e) { idStr = null; }
+    n = zuPerfRowIdNum(idStr);
+    if (n !== null && (minNum === null || n < minNum)) minNum = n;
+    if (s.older.anchorId != null && idStr === s.older.anchorId) anchorEl = el;
+    if (visId === null) {   /* 视口顶下第一行（零高度的标记行不算） */
+      try { rr = el.getBoundingClientRect(); } catch (e) { rr = null; }
+      if (rr && rr.height > 0 && rr.bottom > tr.top + 0.5) { visId = idStr; visRel = rr.top - tr.top; }
+    }
+  }
+  if (minNum === null) { zuPerfOlderReset(s); return; }   /* 行 id 不是数字串：判不了，不记 */
+  if (s.older.minNum !== null && minNum < s.older.minNum && anchorEl && s.older.anchorRel != null) {
+    var shift = 0;
+    try { shift = ((anchorEl.getBoundingClientRect().top - tr.top) + st) - (s.older.anchorRel + s.older.scrollTop); } catch (e) { shift = 0; }
+    if (shift >= ZU_PERF_OLDER_MIN_SHIFT_PX) {
+      var px = Math.round(shift);
+      s.older.detail.items.push({ t: Date.now(), mt: Math.round(t), prepend: 1, px: px });
+      if (s.older.detail.items.length > ZU_PERF_LAF_DETAIL_MAX) s.older.detail.items.shift();
+      s.older.detail.fp++;
+      zuPerfEvent("older", { prepend: 1, px: px }, "estimated");
+      if (s.opts.observations.switch && s.switchActive && t - s.switchActive.mt <= ZU_PERF_SWITCH_TAIL_MS) s.switchActive.loN30s++;
+    }
+  }
+  s.older.minNum = minNum; s.older.scrollTop = st; s.older.anchorId = visId; s.older.anchorRel = visRel;
+}
+/* 包装可用时（perf-patches §G 的 loadOlder 包装已装上）由包装器上报：时延 / 成败 / 前后行数 / 触发分类。
+ * 只读记录。resolve ≠ 加载成功——行数前后如实，不推断；读不到的行数记 null */
+function zuPerfOlderWrapped(rec) {
+  var s = zuPerfS;
+  if (!s || !s.opts.observations.older || !rec || typeof rec !== "object") return;
+  var num = function (x) { return typeof x === "number" && isFinite(x) ? x : null; };
+  var t = perfMs();
+  var trigger = rec.trigger === "initial" || rec.trigger === "scroll" ? rec.trigger : "unknown";
+  var item = {
+    t: num(rec.t) != null ? Math.round(rec.t) : Date.now(), mt: num(rec.mt) != null ? Math.round(rec.mt) : Math.round(t),
+    ms: zuPerfRound(num(rec.ms)), ok: rec.ok === true, rowsBefore: num(rec.rowsBefore), rowsAfter: num(rec.rowsAfter), trigger: trigger
+  };
+  s.older.wrapped++;
+  s.older.detail.items.push(item);
+  if (s.older.detail.items.length > ZU_PERF_LAF_DETAIL_MAX) s.older.detail.items.shift();
+  s.older.detail.fp++;
+  zuPerfEvent("older", { ms: item.ms, ok: item.ok, rowsBefore: item.rowsBefore, rowsAfter: item.rowsAfter }, "measured", { trigger: trigger, mode: "wrapped" });
+  if (s.opts.observations.switch && s.switchActive && item.ok && item.mt - s.switchActive.mt <= ZU_PERF_SWITCH_TAIL_MS) {
+    s.switchActive.loN30s++;   /* 真正打到原方法并返回的那次才算；pace 跳过的不上报 */
+  }
+}
+/* 观测键 older 关着时包装器不必做任何上报准备（省掉每次 loadOlder 的时钟与行数读取） */
+function zuPerfOlderWanted() {
+  var s = zuPerfS;
+  return !!(s && s.opts.observations.older);
+}
+
+/* ---------- 锚点（只读 scrollTop 异常位移，默认关）---------- */
+function zuPerfAnchorTick(t) {
+  var s = zuPerfS;
+  if (!s) return;
+  if (!s.opts.observations.anchor || !s.scrollEl) { s.anchor.lastSt = null; return; }
+  var st = null;
+  try { st = s.scrollEl.scrollTop; } catch (e) { st = null; }
+  if (typeof st === "number" && isFinite(st)) {
+    if (s.anchor.lastSt != null) {
+      var d = st - s.anchor.lastSt;
+      if (Math.abs(d) >= ZU_PERF_ANCHOR_JUMP_PX && s.scroll.events === 0 && s.scroll.anyEvents === 0) {
+        zuPerfEvent("anchor", { d: zuPerfRound(d), st: zuPerfRound(st) }, "measured");
+      }
+    }
+    s.anchor.lastSt = st;
+  }
+}
+
+/* ---------- DOM / Heap（低频 60s；9k 节点全量计数本身就是可观测成本）---------- */
+function zuPerfDomTick(t) {
+  var s = zuPerfS;
+  if (!s || !s.opts.observations.dom) return;
+  if (t - s.domLastAt < ZU_PERF_DOM_INTERVAL_MS) return;
+  s.domLastAt = t;
+  var n = null;
+  try { n = document.getElementsByTagName("*").length; } catch (e) { n = null; }
+  if (n != null) {
+    s.dom.count = n;
+    zuPerfRingPush(s.dom.ring, { t: t, ms: n });
+    var peak = null;
+    zuPerfRingEach(s.dom.ring, function (e) { if (t - e.t <= ZU_PERF_WINDOW_MS && (peak == null || e.ms > peak)) peak = e.ms; });
+    s.dom.peak = peak;
+  }
+  var heap = null;
+  try { heap = (typeof performance === "object" && performance && performance.memory) ? performance.memory.usedJSHeapSize : null; } catch (e) { heap = null; }
+  s.dom.heapMB = (typeof heap === "number" && isFinite(heap)) ? Math.round(heap / 1048576) : null;
+  s.dom.turns = zuPerfCountTurns();
+  var key, roots = zuPerfPaneRoots();
+  for (key in s.buckets) {  /* 会话桶每 60s 采一次 DOM/turn（挂缓存，切换冻结绝不现扫） */
+    var b = s.buckets[key], root = null, i;
+    for (i = 0; i < roots.length; i++) {
+      var sid = null;
+      try { sid = roots[i].getAttribute("data-session-id"); } catch (e) { sid = null; }
+      if (sid === key) { root = roots[i]; break; }
+    }
+    if (root) {
+      try { b.dom = root.getElementsByTagName("*").length; } catch (e) { b.dom = null; }
+    }
+  }
+}
+
+/* ---------- 浏览器面板（纯查表；不读 src/URL/标题/内容）---------- */
+function zuPerfBrowserTick() {
+  var s = zuPerfS;
+  if (!s || !s.opts.observations.browser) { if (s) { s.browser.focus = null; s.browser.webview = null; } return; }
+  var focus = null;
+  try { focus = document.hasFocus() ? 1 : 0; } catch (e) { focus = null; }
+  s.browser.focus = focus;
+  s.browser.webview = zuPerfReadWebview();
+  var key = s.browser.focus + ":" + s.browser.webview + ":" + s.pane.panelOpen;
+  if (key !== s.browser.sentKey) {
+    s.browser.sentKey = key;
+    var v = {};
+    if (s.browser.focus != null) v.focus = s.browser.focus;
+    if (s.browser.webview != null) v.webview = s.browser.webview;
+    if (s.pane.panelOpen != null) v.paneOpen = s.pane.panelOpen;
+    zuPerfEvent("browser", v, "measured");
+  }
+}
+function zuPerfReadWebview() {  /* 1/0/null 三态：有 browser-use 标记但都未选中 → 0；异常 → null；不得回退 0 */
+  try {
+    if (document.querySelector("[data-browser-use-tab-id]")) {
+      var w = document.querySelector('[data-browser-use-tab-id]:not([aria-hidden="true"]) webview');
+      return w ? 1 : 0;
+    }
+    var w2 = document.querySelector('[data-side-pane-content-slot] [data-slot="tabs-content"][data-state="active"] webview[data-testid="browser-webview"]');
+    if (w2) return 1;
+    var all = document.querySelectorAll('webview[data-testid="browser-webview"], webview[partition="persist:zcode-embedded-browser"]');
+    for (var i = 0; i < all.length; i++) {
+      try { if (all[i].getClientRects && all[i].getClientRects().length > 0) return 1; } catch (e) { }
+    }
+    return all.length ? 0 : null;
+  } catch (e) { return null; }
+}
+
+/* ---------- 采集拍（每 collectSec：发布样本 + 周期清零 + 探测对账）---------- */
+function zuPerfCollectTick() {
+  var s = zuPerfS;
+  if (!s) return;
+  s.collectTimer = 0;
+  if (typeof stale === "function" && stale()) { zuPerfStop(); return; }
+  var t = perfMs(), now = Date.now();
+  zuPerfProbeHost();
+  zuPerfAttachMo();
+  zuPerfSyncMoTargets();
+  zuPerfSyncSessions();
+  if (s.opts.observations.pane) { s.paneNextAt = 0; zuPerfPaneSample(t); }
+  zuPerfBrowserTick();
+  zuPerfOlderTick(t);
+  zuPerfAnchorTick(t);
+  zuPerfDomTick(t);
+  /* 提交速率（拍内计数 / 周期秒） */
+  s.commitRate = zuPerfR1(s.commitCount / s.opts.collectSec);
+  var commitP50 = null, commitP95 = null, commitN = 0;
+  var cv = zuPerfWindowVals(s.commitRing, t, ZU_PERF_WINDOW_MS);
+  commitN = cv.length;
+  var cs = zuPerfSortedStats(cv.slice());
+  commitP50 = cs.p50; commitP95 = cs.p95;
+  /* 帧统计（真实 30s 窗） */
+  var fv = zuPerfWindowVals(s.frameRing, t, ZU_PERF_WINDOW_MS);
+  var fs = zuPerfSortedStats(fv.slice());
+  var verdict = zuPerfVerdictOf(fs, s.commitRate != null ? s.commitRate : s.commitCount);
+  s.lastFrameStats = fs;
+  s.lastVerdict = verdict;
+  /* 样本一：performance:electron（frame 关时不发布） */
+  if (s.opts.observations.frame) {
+    zuPerfPublish("performance:electron", {
+      state: fs.n ? "ok" : "loading",
+      quality: "measured",
+      sampledAt: now,
+      sampleIntervalMs: s.opts.collectSec * 1000,
+      unit: "ms",
+      value: fs.n ? fs.p95 : null,
+      values: {
+        p50: fs.p50, max: fs.max, n: fs.n,
+        longTasks: s.lt.count,
+        longTaskTotalMs: zuPerfR1(s.lt.totalMs),
+        commitRate: s.commitRate,
+        maxSinceAttach: zuPerfR1(s.frameAllMax) || 0
+      },
+      source: "raf"
+    });
+  }
+  /* 样本二：performance:plugin（internal 关时不发布） */
+  if (s.opts.observations.internal) {
+    var tasks = [], name, maxP95 = null;
+    for (name in s.tasks) {
+      var tk = s.tasks[name];
+      var tv = zuPerfWindowVals(tk.ring, t, ZU_PERF_WINDOW_MS);
+      var ts = zuPerfSortedStats(tv.slice());
+      tasks.push({ name: name, count: tk.count, avg: tk.count ? zuPerfR1(tk.totalMs / tk.count) : null, p95: ts.p95, max: zuPerfR1(tk.max) });
+      if (ts.p95 != null && (maxP95 == null || ts.p95 > maxP95)) maxP95 = ts.p95;
+    }
+    zuPerfPublish("performance:plugin", {
+      state: maxP95 == null ? "loading" : "ok",  /* 窗内无有效样本 = 未知（value null），有效 0 保留 */
+      sampledAt: now,
+      sampleIntervalMs: s.opts.collectSec * 1000,
+      unit: "ms",
+      value: maxP95,
+      values: { tasks: tasks },
+      detail: { tasks: tasks },
+      source: "task-wall"
+    });
+  }
+  /* 周期口径清零（collect finally 清周期计数，phase0/05 §1.1） */
+  s.lt.count = 0; s.lt.max = 0; s.lt.totalMs = 0;
+  s.laf.count = 0; s.laf.max = 0;
+  s.lafCtxCounts = { flush: 0, notify: 0, scroll: 0, other: 0 };
+  s.scroll.events = 0; s.scroll.anyEvents = 0;
+  s.commitCount = 0;
+  s.timer.count = 0; s.timer.max = 0; s.timer.epoch++;
+  if (zuPerfS !== s) return;  /* 拍内发生同步 stop（错误熔断等）：不在 stop 之后重挂孤儿定时器 */
+  s.collectTimer = setTimeout(zuPerfCollectTick, s.opts.collectSec * 1000);
+}
+
+/* ---------- 快照（纯数据；明细环未变化发 []，version key 同上游）---------- */
+function zuPerfDetailOut(entry, key) {
+  if (entry.fp === zuPerfSentFp[key]) return [];
+  zuPerfSentFp[key] = entry.fp;
+  return entry.items.slice();
+}
+function zuPerfFrameSeries() {  /* 30s 逐帧样本（旧→新，{t: epoch ms, ms}），供 Tooltip 帧柱状图；无样本返回 null */
+  var s = zuPerfS;
+  if (!s || (typeof stale === "function" && stale())) return null;
+  var t = perfMs(), all = [];
+  zuPerfRingEach(s.frameRing, function (e) {
+    if (t - e.t <= ZU_PERF_WINDOW_MS) all.push(e);
+  });
+  if (!all.length) return null;
+  var step = Math.ceil(all.length / 360), out = [], i;  /* 高刷降采样，保时间分布不伪造密度 */
+  var epochOf = function (e) { return s.startedAt + Math.round(e.t - s.monoAtStart); };
+  for (i = 0; i < all.length; i += step) {
+    out.push({ t: epochOf(all[i]), ms: all[i].ms });
+  }
+  var lastE = all[all.length - 1];
+  if (out[out.length - 1].t !== epochOf(lastE)) out.push({ t: epochOf(lastE), ms: lastE.ms });  /* 恒含最新样本 */
+  return out;
+}
+function zuPerfSnapshot() {
+  var s = zuPerfS;
+  if (!s) {
+    return { started: false, gen: (typeof window !== "undefined" && window.__zusageGen) || 0 };
+  }
+  if (typeof stale === "function" && stale()) return { started: false, gen: s.gen };
+  var t = perfMs(), now = Date.now();
+  var fv = zuPerfWindowVals(s.frameRing, t, ZU_PERF_WINDOW_MS);
+  var fs = zuPerfSortedStats(fv.slice());
+  var verdict = zuPerfVerdictOf(fs, s.commitRate != null ? s.commitRate : s.commitCount);
+  var cv = zuPerfWindowVals(s.commitRing, t, ZU_PERF_WINDOW_MS);
+  var cs = zuPerfSortedStats(cv.slice());
+  var commitN = cs.n;
+  var sv = zuPerfWindowVals(s.scroll.ring, t, ZU_PERF_WINDOW_MS);
+  var ss = zuPerfSortedStats(sv.slice());
+  var iv = zuPerfWindowVals(s.input.ring, t, ZU_PERF_WINDOW_MS);
+  var is2 = zuPerfSortedStats(iv.slice());
+  var pv = zuPerfWindowVals(s.pane.ring, t, ZU_PERF_WINDOW_MS);
+  var ps = zuPerfSortedStats(pv.slice());
+  var rv = zuPerfWindowVals(s.refocus.ring, t, ZU_PERF_WINDOW_MS);
+  var rs = zuPerfSortedStats(rv.slice());
+  var tier = zuPerfTierOf(fs.p95);
+  var sessions = [], sidKey;
+  for (sidKey in s.buckets) {
+    var b = s.buckets[sidKey];
+    var dt = Math.round((t - b.bornAt) / 1000);
+    var bv = zuPerfWindowVals(b.scrollRing, t, ZU_PERF_WINDOW_MS);
+    var bs = zuPerfSortedStats(bv.slice());
+    sessions.push({
+      sid: String(b.sid).slice(0, 8),
+      visible: b.visible,
+      lastActive: Math.round(b.lastActive),
+      frames: b.commits,
+      commitRate: dt >= 1 ? zuPerfR1(b.commits / dt) : null,
+      mountedTurns: b.turns,
+      dom: b.dom,
+      scrollP95: bs.p95
+    });
+  }
+  sessions.sort(function (x, y) { return y.lastActive - x.lastActive; });
+  sessions = sessions.slice(0, ZU_PERF_SESSION_MAX);
+  var switchItems = [], i;
+  for (i = 0; i < s.switchRecs.length; i++) {
+    var rc = s.switchRecs[i];
+    var f2s = zuPerfSortedStats(rc.f2.slice());
+    switchItems.push({
+      t: rc.t, mt: Math.round(rc.mt),
+      from: String(rc.from).slice(0, 8), to: String(rc.to).slice(0, 8),
+      domBefore: rc.domBefore, turnsBefore: rc.turnsBefore,
+      f2n: f2s.n, f2p95: f2s.p95, f2max: f2s.max,
+      lafN30s: rc.lafN30s, lafMs30s: zuPerfR1(rc.lafMs30s),
+      loN30s: rc.loN30s, loRows30s: rc.loRows30s,
+      settled: rc.settled, settledEarly: rc.settledEarly
+    });
+  }
+  var sinceVisibleMs = (s.visibleAt != null && !s.hidden) ? Math.round(t - s.visibleAt) : null;
+  var sinceSwitchMs = s.lastSwitchAt != null ? Math.round(t - s.lastSwitchAt) : null;
+  var tasksOut = {}, name;
+  for (name in s.tasks) {
+    var tk = s.tasks[name];
+    var tv = zuPerfWindowVals(tk.ring, t, ZU_PERF_WINDOW_MS);
+    var ts2 = zuPerfSortedStats(tv.slice());
+    tasksOut[name] = { count: tk.count, totalMs: zuPerfR1(tk.totalMs), avg: tk.count ? zuPerfR1(tk.totalMs / tk.count) : null, p95: ts2.p95, max: zuPerfR1(tk.max) };
+  }
+  return {
+    started: true,
+    gen: s.gen,
+    at: now,
+    mono: Math.round(t),
+    collectSec: s.opts.collectSec,
+    warnMs: s.opts.warnMs,
+    badMs: s.opts.badMs,
+    observations: s.opts.observations,
+    supported: {
+      longtask: s.ltSupported, laf: s.lafSupported,
+      input: s.input.supported, scroll: s.scroll.detected,
+      pane: s.pane.detected, heap: s.dom.heapMB != null ? 1 : 0
+    },
+    frame: {
+      p50: fs.p50, p95: fs.p95, mean: fs.mean, max: fs.max, n: fs.n,
+      allTimeMax: zuPerfR1(s.frameAllMax),
+      paused: s.hidden ? 1 : 0,
+      tier: tier ? tier.zh : null,
+      tierEn: tier ? tier.en : null,
+      tierColor: tier ? tier.color : null,
+      verdictZh: verdict.zh, verdictEn: verdict.en, verdictColor: verdict.color
+    },
+    commit: { p50: cs.p50, p95: cs.p95, n: commitN, rate: s.commitRate },
+    longTask: { supported: s.ltSupported, count: s.lt.count, max: zuPerfR1(s.lt.max), totalMs: zuPerfR1(s.lt.totalMs) },
+    laf: {
+      supported: s.lafSupported, count: s.laf.count, max: zuPerfR1(s.laf.max),
+      ctxCounts: { flush: s.lafCtxCounts.flush, notify: s.lafCtxCounts.notify, scroll: s.lafCtxCounts.scroll, other: s.lafCtxCounts.other },
+      detail: zuPerfDetailOut(s.laf.detail, "laf")
+    },
+    scroll: {
+      detected: s.scroll.detected,
+      p95: ss.p95, max: ss.max,
+      events: s.scroll.events, anyEvents: s.scroll.anyEvents,
+      mismatch: (s.scroll.anyEvents > 0 && s.scroll.events === 0) ? 1 : 0
+    },
+    input: { supported: s.input.supported, p95: is2.p95, max: is2.max, samples: is2.n },
+    dom: { count: s.dom.count, peak: s.dom.peak, heapMB: s.dom.heapMB, turns: s.dom.turns },
+    sessions: sessions,
+    older: { detected: s.older.detected, wrapped: s.older.wrapped, events: zuPerfDetailOut(s.older.detail, "older") },
+    switch: { items: zuPerfDetailOut({ items: switchItems, fp: s.switchFp }, "switch") },
+    pane: {
+      detected: s.pane.detected, open: s.pane.open, panelOpen: s.pane.panelOpen, panelPx: s.pane.panelPx,
+      switches: s.pane.switches, switchP95: ps.p95, switchMax: ps.max, guardHits: s.pane.guardHits
+    },
+    refocus: {
+      hiddenMs: s.refocus.hiddenMs, sinceVisibleMs: sinceVisibleMs,
+      p95: rs.p95, max: rs.max, flushes: s.refocus.flushes, guardHits: s.refocus.guardHits
+    },
+    browser: {
+      focus: s.browser.focus, webview: s.browser.webview, paneOpen: s.pane.panelOpen,
+      sinceVisibleMs: sinceVisibleMs, sinceSwitchMs: sinceSwitchMs,
+      refocusRecent: (sinceVisibleMs != null && sinceVisibleMs <= 3000) ? 1 : 0,
+      switchRecent: (sinceSwitchMs != null && sinceSwitchMs <= 30000) ? 1 : 0
+    },
+    timer: zuPerfTimerSnapshotOut(),
+    tasks: tasksOut,
+    notify: { count: s.notifyCount, lastAgoMs: s.lastNotifyAt != null ? Math.round(t - s.lastNotifyAt) : null }
+  };
+}
+/* src/overlay/05-perf-patch-registry.js —— 宿主补丁注册表：身份校验、单层保证、写回复核与只还原自有引用的还原纪律。
+ * 冻结接口 specs/resource-center-interfaces.md §B.6；安装/还原/共存骨架按
+ * specs/zcode-resource-performance-kit/phase0/06-patch-port-design.md §3–§5 移植
+ * （上游参考 ck-ys/zcode-lagfix @ 520b224，MIT，© 2026 ck-ys；仅移植纪律与算法，不复制实现）。
+ * 核心不变量：
+ *   ① 身份校验不过 → unverified，绝不写目标；写回后读回复核，失败即回滚（绝不半包装）。
+ *   ② 每目标每方法至多一层：本注册表已登记的 wrapped 复用；外来/未知包装 → conflict fail-closed。
+ *   ③ 还原只认 target[method] === 自己的包装；宿主已换引用 → hostReplaced，保留宿主新实现。
+ *   ④ 旧闭包按 generation 直通：还原/换代后旧包装入口一律放行到原方法，不再叠加行为。
+ *   ⑤ 期望（配置 requestedEnabled）与实际（appliedState）分离；外部 lagfix 冲突 fail-closed。
+ * 进程级单例锚 window.__zuPatchRegistry：热重载重注入时探测旧代并 restoreAll 后接管，避免新旧两层并存。 */
+
+/* 宿主/插件版本 → 已通过真机验收的补丁 id 列表。初始为空：任何宿主版本上的补丁默认
+ * unverified 不安装；集成者完成 phase0/06 §5 的验收后，把通过的常规项 id 填进对应版本
+ * （或运行期经 zuPatchHostsVerify 登记，两条路等效）。bigSession 永不进均衡，但可登记为
+ * 「已验证」供自定义模式放行；四项实验与 T1 只走逐项显式开启 + 本表放行。 */
+var ZU_PATCH_VERIFIED_HOSTS = {};
+
+var ZU_PATCH_MARKER_KEY = "__zuPatch_";          // 目标上的标记前缀：__zuPatch_<patchId>
+var ZU_PATCH_REGULAR_IDS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus"];
+var ZU_PATCH_EXPERIMENT_IDS = ["pace", "cv", "quiet", "backfill"];
+
+var ZU_PATCH_ORDER = [];            // 状态表输出顺序（首次登记顺序）
+var ZU_PATCH_STATUS = {};           // patchId → {patchId, requestedEnabled, appliedState, reason, appliedAt}
+var ZU_PATCH_REG = {};              // patchId → 安装记录 {patchId, owner, target, method, kind, orig, wrapped, hadOwn, gen, dependencies, appliedAt}
+var ZU_PATCH_EXTERNAL = null;       // null | { since, signals: [] }——外部 lagfix 冲突态
+var ZU_PATCH_GEN = 1;               // 安装代际：还原/换代 +1，旧闭包入口按 gen 直通
+var ZU_PATCH_HOST_VER = "";         // 当前宿主版本缓存（由验证门解析；zuPatchBalancedSet 只读缓存、不做宿主访问）
+var ZU_PATCH_FACADE = null;         // window.__zuPatchRegistry 锚（惰性创建）
+var ZU_PATCH_BOOTED = false;
+
+/* 本插件创建过的全部包装（store 方法包装与 T1 定时器包装）在创建时登记：restore 之后仍可
+ * 识别（WeakSet 不随注册表/清理失效）。R2-A：30 秒检测拍的首见快照可能落在自有包装在位期
+ * （快照被自有包装污染）——漂移判定据此区分「本插件在位 / 本插件正常退场 / 真外部替换」，
+ * 不再把自家 restore 误判成外部包装造成冲突态锁死。ZU_PATCH_WRAP_SRC 记包装被创建时包住的
+ * 引用，作为「已还原成原引用」的比对基准。 */
+var ZU_PATCH_OWN_WRAPS = new WeakSet();
+var ZU_PATCH_WRAP_SRC = new WeakMap();
+
+function zuPatchOwnWrap(fn) {
+  try { return !!fn && ZU_PATCH_OWN_WRAPS.has(fn); } catch (e) { return false; }
+}
+function zuPatchWrapSrcOf(fn) {
+  try { return ZU_PATCH_WRAP_SRC.get(fn); } catch (e) { return undefined; }
+}
+
+function zuPatchNow() {
+  try {
+    if (typeof performance === "object" && performance && typeof performance.now === "function") return performance.now();
+  } catch (e) { }
+  return Date.now();
+}
+
+function zuPatchFault(where) {
+  try {
+    var f = FATAL.patchErr || (FATAL.patchErr = { n: 0 });
+    f.n++;
+    f.last = String(where || "").slice(0, 120);
+  } catch (e) { }
+}
+
+/* ---- 宿主版本与验证门 ----------------------------------------------------
+ * 宿主版本读 window.__zusagePluginState（主桥随插件状态推送；宿主版本字段缺席时退回
+ * 插件运行版本 currentVersion，它唯一确定被验收的渲染链组合）。拿不到 → ""（未登记）。 */
+function zuPatchHostVersion() {
+  try {
+    var st = window.__zusagePluginState;
+    if (st && typeof st === "object") {
+      if (typeof st.hostVersion === "string" && st.hostVersion) return st.hostVersion;
+      if (typeof st.currentVersion === "string" && st.currentVersion) return st.currentVersion;
+    }
+  } catch (e) { }
+  return "";
+}
+
+/* 验证门：当前宿主版本不在已验证表内的补丁拒绝安装（unverified），除非开发验收专用旁路
+ * window.__zuPatchDevBypass === true（仅供真机验证安装链，不出现在任何 UI）。副作用仅限
+ * 刷新宿主版本缓存。 */
+function zuPatchHostVerified(patchId) {
+  ZU_PATCH_HOST_VER = zuPatchHostVersion();
+  try { if (window.__zuPatchDevBypass === true) return true; } catch (e) { }
+  var list = ZU_PATCH_VERIFIED_HOSTS[ZU_PATCH_HOST_VER];
+  return !!list && list.indexOf(patchId) >= 0;
+}
+
+/* 集成/测试接缝：真机验收通过后登记某宿主版本的已验证补丁（与文件内字面量等效，幂等）。
+ * 只有 window.__zuPatchDevBypass === true 时放行——与安装验证门同一旁路，不把第二验证门
+ * 公开成页面任意脚本可调的登记入口；无旁路时静默不生效（返回 false，不写表）。
+ * 仅供集成者在验收收口时调用或测试注入，运行路径不会自动调用。 */
+function zuPatchHostsVerify(version, patchIds) {
+  try { if (window.__zuPatchDevBypass !== true) return false; } catch (eNoBypass) { return false; }
+  if (typeof version !== "string" || !version || !Array.isArray(patchIds)) return false;
+  var list = ZU_PATCH_VERIFIED_HOSTS[version] || (ZU_PATCH_VERIFIED_HOSTS[version] = []);
+  for (var i = 0; i < patchIds.length; i++) {
+    var id = patchIds[i];
+    if (typeof id === "string" && list.indexOf(id) < 0) list.push(id);
+  }
+  return true;
+}
+
+/* 均衡预设集合（冻结补充接口）：返回 { patchId: bool }，只含 9 个常规 id，表示「当前宿主
+ * 已通过真机验证的常规项」。只读缓存版本键（ZU_PATCH_HOST_VER，由验证门/同步解析），本函数
+ * 无副作用、无任何宿主访问。未验证宿主 → 全 false；bigSession 永不为 true（改变目录语义，
+ * plans/03 §2「需显式选择」）。配置注册表（zuRcSetCfg）在 protectionMode 切 balanced 时用它
+ * 决定 patches.* 的取值，本模块不回写配置。 */
+function zuPatchBalancedSet() {
+  var out = {};
+  for (var i = 0; i < ZU_PATCH_REGULAR_IDS.length; i++) out[ZU_PATCH_REGULAR_IDS[i]] = false;
+  var list = ZU_PATCH_VERIFIED_HOSTS[ZU_PATCH_HOST_VER];
+  if (list && typeof list.length === "number") {
+    for (var j = 0; j < list.length; j++) {
+      var id = list[j];
+      if (id === "bigSession") continue;
+      if (Object.prototype.hasOwnProperty.call(out, id)) out[id] = true;
+    }
+  }
+  return out;
+}
+
+/* ---- 状态表：期望（requestedEnabled，配置侧写入）与实际（appliedState，本注册表写入）分离 ---- */
+function zuPatchStatusEntry(patchId, requestedEnabled) {
+  var e = ZU_PATCH_STATUS[patchId];
+  if (!e) {
+    e = ZU_PATCH_STATUS[patchId] = { patchId: patchId, requestedEnabled: false, appliedState: "off", reason: "", appliedAt: 0 };
+    ZU_PATCH_ORDER.push(patchId);
+  }
+  if (requestedEnabled === true || requestedEnabled === false) e.requestedEnabled = requestedEnabled;
+  return e;
+}
+
+function zuPatchStatusState(patchId, appliedState, reason) {
+  var e = zuPatchStatusEntry(patchId);
+  e.appliedState = appliedState;
+  e.reason = reason || "";
+  if (appliedState === "applied") e.appliedAt = Date.now();
+  return e;
+}
+
+function zuPatchStatusSnapshot(patchId) {
+  var e = zuPatchStatusEntry(patchId);
+  return { patchId: e.patchId, requestedEnabled: e.requestedEnabled, appliedState: e.appliedState, reason: e.reason, appliedAt: e.appliedAt };
+}
+
+function zuPatchAppliedState(patchId) {
+  var e = ZU_PATCH_STATUS[patchId];
+  return e ? e.appliedState : "off";
+}
+
+/* ---- 外部包装指纹硬门（specs/perf-patches.md §A 第 2 步 / §E fail-closed）----
+ * 上游 lagfix 的包装带固定自有属性标记：store subscribe→__lagfixThrottle、loadAllOlder→
+ * __lagfixLoadAll、loadOlder→__lagfixLoadOlder（子标记 __lagfixLoadAllGuard / __lagfixPace /
+ * __lagfixSwitchPage），统一 /__lagfix/ 前缀；window 定时器被非原生且非本插件 T1 的函数替换同理。
+ * 本组辅助自足于注册表分片（不依赖补丁分片装载），在每次包装目标方法之前自检。 */
+function zuPatchLagfixMarkerHits(o) {
+  var hits = [];
+  try {
+    if (!o || (typeof o !== "object" && typeof o !== "function")) return hits;
+    var names = Object.getOwnPropertyNames(o);
+    for (var i = 0; i < names.length; i++) {
+      if (typeof names[i] === "string" && names[i].indexOf("__lagfix") === 0) hits.push(names[i]);
+    }
+  } catch (e) { return null; }   // 探测异常按 fail-closed 报告
+  return hits;
+}
+
+function zuPatchTimerLooksNative(fn) {
+  try {
+    if (typeof fn !== "function") return false;
+    return /^\s*function\s+\w*\(\)\s*\{\s*\[native code\]\s*\}\s*$/.test(Function.prototype.toString.call(fn));
+  } catch (e) { return false; }
+}
+
+/* 安装前自检：命中返回冲突原因串（external-wrap:<属性名> / external-wrap-timer:<方法名>），
+ * 未命中返回 ""。对象标记、当前函数值标记、window 定时器原生性三路全查。 */
+function zuPatchInstallWrapGate(target, method) {
+  try {
+    var tHits = zuPatchLagfixMarkerHits(target);
+    if (tHits === null) return "external-wrap:probe-error";
+    if (tHits.length) return "external-wrap:" + tHits[0];
+    var cur = null;
+    try { cur = target[method]; } catch (eCur) { return "external-wrap:probe-error"; }
+    var cHits = zuPatchLagfixMarkerHits(cur);
+    if (cHits === null) return "external-wrap:probe-error";
+    if (cHits.length) return "external-wrap:" + cHits[0];
+    try {
+      if (target === window && (method === "setTimeout" || method === "setInterval") && typeof cur === "function" && !zuPatchTimerLooksNative(cur)) {
+        var own = false;
+        var probe = (typeof ZU_PATCH_TIMER_PROBE === "object") ? ZU_PATCH_TIMER_PROBE : null;
+        if (probe && (cur === probe.wrappedTimeout || cur === probe.wrappedInterval)) own = true;
+        if (!own && zuPatchOwnWrap(cur)) own = true;   // 本插件历史包装（含已还原的旧 probe）不算外部
+        if (!own) return "external-wrap-timer:" + method;
+      }
+    } catch (eT) { return "external-wrap-timer:probe-error"; }
+  } catch (e) {
+    return "external-wrap:probe-error";
+  }
+  return "";
+}
+
+/* ---- 安装 ----------------------------------------------------------------
+ * spec = { patchId, owner, target, method, wrapperFactory, identityCheck, dependencies, kind }
+ * 顺序（phase0/06 §3）：冲突态拒装 → 复用/单层判定 → identityCheck → 宿主验证门 → 写回 →
+ * 读回复核 → marker 写入并复核；任何一步不过一律回滚，绝不半包装。 */
+function zuPatchInstall(spec) {
+  zuPatchBoot();
+  var id = spec && spec.patchId;
+  if (typeof id !== "string" || !id) return { patchId: "", appliedState: "unverified", reason: "bad-spec", requestedEnabled: false, appliedAt: 0 };
+  var entry = zuPatchStatusEntry(id);
+  if (ZU_PATCH_EXTERNAL) {
+    zuPatchStatusState(id, "deferred", "external-conflict");
+    return zuPatchStatusSnapshot(id);
+  }
+  var target = spec.target;
+  var method = spec.method;
+  if (!target || typeof method !== "string" || !method || typeof spec.wrapperFactory !== "function") {
+    zuPatchStatusState(id, "unverified", "bad-spec");
+    return zuPatchStatusSnapshot(id);
+  }
+  var prev = ZU_PATCH_REG[id] || null;
+  var markerKey = ZU_PATCH_MARKER_KEY + id;
+  var marker = null;
+  try {
+    var mkRaw = target[markerKey] || null;
+    // marker 按 (target, method) 绑定：本补丁换方法/换目标后旧 marker 不参与本次判定
+    if (mkRaw && mkRaw.method === method && mkRaw.target === target) marker = mkRaw;
+  } catch (e) { marker = null; }
+
+  /* ① 复用：目标方法仍指向本注册表的 wrapped 且 marker 一致（同 LO 复用三条件）。 */
+  if (prev && prev.wrapped && prev.target === target && prev.method === method && target[method] === prev.wrapped
+    && marker && marker.wrapped === prev.wrapped) {
+    prev.owner = spec.owner || prev.owner;
+    if (spec.dependencies) prev.dependencies = spec.dependencies;
+    zuPatchStatusState(id, "applied", "");
+    return zuPatchStatusSnapshot(id);
+  }
+
+  /* ② 单层保证：同目标同方法已被本注册表其它补丁占用 → conflict；本补丁旧层还挂在别的方法/目标
+   * 上时先静默还原（宿主换实例/换方法的常规换代路径）。 */
+  var layerOwner = null, k;
+  for (k in ZU_PATCH_REG) {
+    var r = ZU_PATCH_REG[k];
+    if (r && r.wrapped && r.target === target && r.method === method && k !== id) { layerOwner = k; break; }
+  }
+  if (layerOwner) {
+    zuPatchStatusState(id, "conflict", "layer-owned:" + layerOwner);
+    return zuPatchStatusSnapshot(id);
+  }
+
+  /* ③ 外来/未知包装 fail-closed：本补丁曾在该目标上装过（marker/旧记录在），但当前方法既不是
+   * 我们的 wrapped 也不是记录的 orig —— 说明有第三方在旧层之上/之下插了包装，来源不可验证，
+   * 绝不在未知层上再包一层。首次安装（无 marker 无旧记录）由 ③b 的包装指纹硬门兜住。 */
+  if ((marker || (prev && prev.target === target && prev.method === method)) && typeof target[method] !== "undefined") {
+    var knownOrig = (marker && marker.orig) || (prev && prev.target === target && prev.method === method ? prev.orig : null);
+    var knownWrapped = (marker && marker.wrapped) || (prev && prev.target === target && prev.method === method ? prev.wrapped : null);
+    if (target[method] !== knownOrig && target[method] !== knownWrapped) {
+      zuPatchStatusState(id, "conflict", "external-wrapper");
+      return zuPatchStatusSnapshot(id);
+    }
+  }
+
+  /* ③b 包装指纹硬门（每次包装目标方法之前自检，首装/换代一视同仁，不依赖 30 秒检测先行）：
+   * 目标对象与当前函数值带上游 lagfix 标记、或 window 定时器目标已被非原生且非本插件 T1 的
+   * 函数替换 → conflict 不包装，并把信号喂给 zuPatchExternal 让设置页/诊断显示冲突态。 */
+  var gateHit = zuPatchInstallWrapGate(target, method);
+  if (gateHit) {
+    zuPatchStatusState(id, "conflict", gateHit);
+    try { zuPatchExternal({ "external-wrap": true }); } catch (eGate) { zuPatchFault(id + ":gate"); }
+    zuPatchStatusState(id, "conflict", gateHit);   // 全局冲突态标 deferred 之外，本补丁行保持 conflict
+    return zuPatchStatusSnapshot(id);
+  }
+
+  /* ④ 身份校验：不过 → unverified，不写任何东西。 */
+  if (typeof spec.identityCheck === "function") {
+    var ok = false;
+    try { ok = spec.identityCheck(target) === true; } catch (e) { ok = false; }
+    if (!ok) {
+      zuPatchStatusState(id, "unverified", "identity");
+      return zuPatchStatusSnapshot(id);
+    }
+  }
+
+  /* ⑤ 宿主验证门：未登记宿主上的补丁即使配置开启也只到 unverified（测试可用 dev bypass 放行）。 */
+  if (!zuPatchHostVerified(id)) {
+    zuPatchStatusState(id, "unverified", "host-unverified");
+    return zuPatchStatusSnapshot(id);
+  }
+
+  /* ⑥ 旧目标换代：本补丁上一层的 target/method 与本次不同 → 先还原旧层再装新目标。 */
+  if (prev && prev.wrapped && (prev.target !== target || prev.method !== method)) {
+    zuPatchRestore(id);
+    prev = ZU_PATCH_REG[id] || null;
+  }
+  if (marker && marker.wrapped && target[method] === marker.wrapped) {
+    // 与 ① 的差异：marker 在但记录丢了（跨代接管）——重建记录，不重复包装。
+    prev = null;
+  }
+
+  var cur = target[method];
+  if (typeof cur !== "function") {
+    zuPatchStatusState(id, "unverified", "missing-method");
+    return zuPatchStatusSnapshot(id);
+  }
+  var wrappedInner = null;
+  try { wrappedInner = spec.wrapperFactory(cur); } catch (e) { wrappedInner = null; zuPatchFault(id + ":factory"); }
+  if (typeof wrappedInner !== "function") {
+    zuPatchStatusState(id, "unverified", "factory");
+    return zuPatchStatusSnapshot(id);
+  }
+  // 代际包装：还原/换代后旧引用入口按 gen 直通到原方法（旧闭包永不叠加行为）。
+  var instGen = ZU_PATCH_GEN;
+  var wrapped = function (_cb) {
+    // 声明一个形参：包装后 subscribe.length 保持 1，findRawStore 的身份契约不被自己破坏
+    if (instGen !== ZU_PATCH_GEN) return cur.apply(this, arguments);
+    return wrappedInner.apply(this, arguments);
+  };
+  // R2-A：创建即登记自有包装 + 被包引用，restore 后漂移判定仍可识别自家包装与「正常退场」
+  try { ZU_PATCH_OWN_WRAPS.add(wrapped); ZU_PATCH_WRAP_SRC.set(wrapped, cur); } catch (eOwn) { }
+  var hadOwn = false;
+  try { hadOwn = Object.prototype.hasOwnProperty.call(target, method); } catch (e) { hadOwn = true; }
+  var wrote = false;
+  try { target[method] = wrapped; wrote = target[method] === wrapped; } catch (e) { wrote = false; }
+  if (!wrote) {
+    // frozen/只读：赋值抛错或静默失败。可能已有一半换上，逐一回滚。
+    try { if (target[method] === wrapped) { if (hadOwn) target[method] = cur; else delete target[method]; } } catch (e2) { }
+    zuPatchStatusState(id, "unverified", "writeback");
+    return zuPatchStatusSnapshot(id);
+  }
+  var mk = { orig: cur, wrapped: wrapped, hadOwn: hadOwn, gen: instGen, patchId: id, target: target, method: method };
+  var mkOk = false;
+  try { target[markerKey] = mk; mkOk = target[markerKey] === mk && target[markerKey].wrapped === wrapped; } catch (e) { mkOk = false; }
+  if (!mkOk) {
+    // marker 写不进去（不可扩展）：回滚方法，避免下次再包一层后既无法识别也无法还原。
+    try { if (target[method] === wrapped) { if (hadOwn) target[method] = cur; else delete target[method]; } } catch (e2) { }
+    zuPatchStatusState(id, "unverified", "marker");
+    return zuPatchStatusSnapshot(id);
+  }
+  ZU_PATCH_REG[id] = {
+    patchId: id, owner: spec.owner || null, target: target, method: method,
+    kind: spec.kind || "storeMethod", orig: cur, wrapped: wrapped, hadOwn: hadOwn,
+    gen: instGen, dependencies: spec.dependencies || [], appliedAt: Date.now(),
+  };
+  zuPatchStatusState(id, "applied", "");
+  return zuPatchStatusSnapshot(id);
+}
+
+/* ---- 还原 ----------------------------------------------------------------
+ * 仅 target[method] === 自己的包装时还原（hadOwn ? =orig : delete 恢复原型查找）；宿主已换
+ * 引用 → hostReplaced，保留宿主新实现（同 LO restoreTarget 注释纪律），并清掉自己的 marker。 */
+function zuPatchRestore(patchId) {
+  zuPatchBoot();
+  var rec = ZU_PATCH_REG[patchId];
+  if (!rec || !rec.wrapped) return zuPatchStatusSnapshot(patchId);
+  var target = rec.target, method = rec.method;
+  var restored = false, hostReplaced = false;
+  try {
+    if (target[method] === rec.wrapped) {
+      if (rec.hadOwn) target[method] = rec.orig;
+      else delete target[method];
+      restored = target[method] !== rec.wrapped;
+      if (!restored) {
+        // delete 在原型同名词上不可用等异常形态：至少写回 orig，绝不能留下自己的包装。
+        try { target[method] = rec.orig; restored = target[method] !== rec.wrapped; } catch (e2) { }
+      }
+    } else {
+      hostReplaced = true;
+    }
+    var mkKey = ZU_PATCH_MARKER_KEY + patchId;
+    var mk = target[mkKey];
+    if (mk && mk.wrapped === rec.wrapped) delete target[mkKey];
+  } catch (e) {
+    zuPatchFault(patchId + ":restore");
+  }
+  /* R3-B：还原路径不再无条件刷新首见快照——hostReplaced 时当前引用可能是未知外部包装，
+   * 写进快照等于把它洗白进基线（冲突一拍即清、补丁叠装在未知层上）。「自有退场」由漂移
+   * 判定的 ZU_PATCH_WRAP_SRC 比对分支识别（补丁分片），无需这里提前刷新。 */
+  delete ZU_PATCH_REG[patchId];
+  // 单点还原也推进代际：在途旧包装（订阅 listener / loadOlder 闭包）入口立即直通
+  ZU_PATCH_GEN++;
+  if (!restored && hostReplaced) zuPatchStatusState(patchId, "hostReplaced", "host-swapped");
+  else if (restored) zuPatchStatusState(patchId, "off", "");
+  else zuPatchStatusState(patchId, "hostReplaced", "restore-failed");
+  return zuPatchStatusSnapshot(patchId);
+}
+
+/* 全量还原：dispose / 热重载换代 / 关总开关三路径共用。还原后代际 +1，旧闭包入口即直通；
+ * reason 给出时统一写进被还原项的状态行（供设置面板区分还原原因）。 */
+function zuPatchRestoreAll(reason) {
+  zuPatchBoot();
+  var ids = [];
+  for (var id in ZU_PATCH_REG) if (Object.prototype.hasOwnProperty.call(ZU_PATCH_REG, id)) ids.push(id);
+  for (var i = 0; i < ids.length; i++) zuPatchRestore(ids[i]);
+  ZU_PATCH_GEN++;
+  if (reason !== undefined) {
+    for (var j = 0; j < ids.length; j++) {
+      var e = ZU_PATCH_STATUS[ids[j]];
+      if (e && e.appliedState !== "hostReplaced") zuPatchStatusState(ids[j], "off", String(reason));
+    }
+  }
+}
+
+/* ---- 状态与外部冲突 ------------------------------------------------------ */
+function zuPatchStatus() {
+  var out = [];
+  for (var i = 0; i < ZU_PATCH_ORDER.length; i++) out.push(zuPatchStatusSnapshot(ZU_PATCH_ORDER[i]));
+  return out;
+}
+
+function zuPatchConflict() {
+  return ZU_PATCH_EXTERNAL ? { since: ZU_PATCH_EXTERNAL.since, signals: ZU_PATCH_EXTERNAL.signals.slice() } : null;
+}
+
+/* 外部 lagfix 检测结果 → 冲突态（fail-closed）：两种入参形状——
+ * ① { since, signals: [{ kind, detail }] }（zuRcLagfixDetect 现行返回）：取 kind 列表；
+ * ② 「键值真值图」（旧形状）：任一键为真 = 外部在场/未知。
+ * 列表非空 → 全部宿主补丁 deferred（external-conflict）并还原已装补丁；资源监控与只读观测
+ * 不受影响。signals 为 null/undefined 视为「检测确认无外部」；非对象形状按 fail-closed 处理
+ * （invalid-shape）。本接口不调用外部插件的任何 off、不删其配置/日志。 */
+function zuPatchExternal(signals) {
+  zuPatchBoot();
+  var list = [];
+  if (signals !== null && signals !== undefined) {
+    if (!signals || typeof signals !== "object") {
+      list = ["invalid-shape"];
+    } else if (signals.signals && typeof signals.signals.length === "number") {
+      for (var s = 0; s < signals.signals.length; s++) {
+        var sg = signals.signals[s];
+        var kd = sg && typeof sg === "object" ? sg.kind : sg;
+        if (typeof kd === "string" && kd && list.indexOf(kd) < 0) list.push(kd);
+      }
+    } else {
+      for (var key in signals) {
+        if (Object.prototype.hasOwnProperty.call(signals, key) && signals[key]) list.push(key);
+      }
+    }
+  }
+  if (!list.length) {
+    ZU_PATCH_EXTERNAL = null;
+    return { paused: false, reason: "" };
+  }
+  ZU_PATCH_EXTERNAL = { since: Date.now(), signals: list };
+  zuPatchRestoreAll("external-conflict");
+  for (var i = 0; i < ZU_PATCH_ORDER.length; i++) {
+    zuPatchStatusState(ZU_PATCH_ORDER[i], "deferred", "external-conflict");
+  }
+  return { paused: true, reason: "external-conflict" };
+}
+
+/* ---- 进程级单例与生命周期 --------------------------------------------------
+ * 热重载重注入：新模块首次入口探测 window.__zuPatchRegistry，存在即对旧代执行 restoreAll
+ * （旧代包装全部还原、旧闭包 gen 直通），再挂自己的门面，避免新旧两层并存。 */
+function zuPatchBoot() {
+  if (ZU_PATCH_BOOTED) return;
+  ZU_PATCH_BOOTED = true;
+  try {
+    var prev = window.__zuPatchRegistry;
+    if (prev && typeof prev.restoreAll === "function") {
+      try { prev.restoreAll("hot-reload"); } catch (e) { zuPatchFault("boot:prev-restore"); }
+    }
+    /* MINOR 1/2：接管不止还原 store 层——旧代 T1 包装与被拦补偿一并收尾（幂等入口，旧代缺席跳过）。 */
+    try { if (prev && typeof prev.timerOff === "function") prev.timerOff(); } catch (eT1) { zuPatchFault("boot:prev-timer"); }
+    try { if (prev && typeof prev.resumeBlocked === "function") prev.resumeBlocked(); } catch (eRes) { zuPatchFault("boot:prev-resume"); }
+  } catch (e) { }
+  if (!ZU_PATCH_FACADE) {
+    ZU_PATCH_FACADE = {
+      install: zuPatchInstall, restore: zuPatchRestore, restoreAll: zuPatchRestoreAll,
+      status: zuPatchStatus, sync: function () { try { return zuPatchSync(); } catch (e) { zuPatchFault("facade:sync"); return null; } },
+      external: zuPatchExternal, conflict: zuPatchConflict, dispose: zuPatchDispose,
+      balancedSet: zuPatchBalancedSet,
+      wrapSignals: function () { try { return zuPatchWrapSignals(); } catch (e) { return [{ kind: "probe-error" }]; } },
+      timerProbeState: function () { try { return zuPatchTimerProbeState(); } catch (e) { return { installed: false, lost: true }; } },
+      hostsVerify: zuPatchHostsVerify, hostVerified: zuPatchHostVerified,
+      /* MINOR 1/2：下一代 boot 接管时对旧代调用的两个幂等入口——还原旧代留在 window 定时器上的
+       * T1 包装（否则新代检测拍把它判成 external-wrap-timer）、补跑旧代被拦的 bigSession 一次性
+       * 补偿（dispose 未跑的异常路径里这是最后一次补齐机会）。旧代门面缺入口（更旧版本）时跳过。 */
+      timerOff: function () { try { return zuPatchTimerProbeSet(false); } catch (e) { return false; } },
+      resumeBlocked: function () { try { if (typeof zuPatchResumeTakeover === "function") zuPatchResumeTakeover(); } catch (e) { } },
+      /* R3-A 残余路径的显式出口（§F 第 4 步「复检」）：实现定义在补丁分片（快照与脏标记在那里），
+       * 注册表单独装载时守卫跳过；设置页「冲突暂停」子页也可直接 typeof 守卫调用闭包函数。 */
+      rebaseline: function () { try { return typeof zuPatchRebaseline === "function" ? zuPatchRebaseline() : false; } catch (eRb) { return false; } },
+      budgetFloor: function (ms) { try { return zuPatchBudgetFloor(ms); } catch (e) { return 0; } },
+      findRawStore: function (n) { try { return zuPatchFindRawStore(n); } catch (e) { return null; } },
+      gen: function () { return ZU_PATCH_GEN; },
+    };
+  }
+  try { window.__zuPatchRegistry = ZU_PATCH_FACADE; } catch (e) { zuPatchFault("boot:anchor"); }
+}
+
+/* 装载即 boot：本分片闭包内自举（非跨模块调用），挂门面并接管旧代。生产形态里外层 IIFE
+ * 每次注入都是新闭包，装载时机即热重载换代时机（phase0/06 §3）。 */
+var ZU_PATCH_BOOTED_AT = (zuPatchBoot(), 1);
+
+function zuPatchDispose() {
+  // 补丁侧清理（监听/observer/CSS/定时器/内部状态）先行；仅注册表单独装载时跳过
+  try { if (typeof zuPatchTeardownDispose === "function") zuPatchTeardownDispose(); } catch (e0) { zuPatchFault("dispose:teardown"); }
+  try { zuPatchRestoreAll("dispose"); } catch (e) { zuPatchFault("dispose:restore"); }
+  ZU_PATCH_REG = {};
+  ZU_PATCH_STATUS = {};
+  ZU_PATCH_ORDER = [];
+  ZU_PATCH_EXTERNAL = null;
+  ZU_PATCH_GEN++;
+  try { if (window.__zuPatchRegistry === ZU_PATCH_FACADE) delete window.__zuPatchRegistry; } catch (e) { }
+  ZU_PATCH_BOOTED = false;
+}
+/* src/overlay/05-perf-patches.js —— 13 项宿主性能保护补丁 + T1 定时器观测的包装工厂与同步装卸。
+ * 常量与算法按 specs/zcode-resource-performance-kit/phase0/06-patch-port-design.md §1/§2/§6 移植
+ * （上游参考 ck-ys/zcode-lagfix @ 520b224，MIT，© 2026 ck-ys；仅移植纪律与算法，不复制实现）。
+ * 关键不变量：
+ *   ① 合成统一下限：通知合并类补丁（throttle/adaptive/switchGuard/hidden/paneHold/quiet/refocus）
+ *      只在一个 wrapper 内 max 抬高同一个窗口，绝不串联多个 timeout、绝不多层包装；
+ *      有效间隔 = max(成本预算间隔（规则 12 缝），各场景下限)，只保留一个尾部定时器、尾随必达。
+ *   ② 插件自有订阅直通：listener 带 __zuOwnListener === true 原样交给原始 subscribe（集成者在
+ *      turn-stats.js 的 update 上打标记），成本仍由 turn-stats 规则 12 预算独占治理。
+ *   ③ 内部定时器一律走模块装载时捕获的原始 setTimeout/setInterval，根本不进 T1 包装；
+ *      T1 只记录同步执行 ≥50ms 的函数回调，不改调度/参数/返回/异常/clear 语义。
+ *   ④ loadOlder 三件共用原生 store 发现（桥包装层不转发 loadOlder/loadAllOlder）：
+ *      pace + backfill 共享唯一 loadOlder 包装（patchId "pace" 持层，backfill 镜像状态）；
+ *      bigSession 独占 loadAllOlder；找不到原生 store 一律 unverified(store-not-found)，绝不猜。
+ *   ⑤ CSS 类补丁（mask/paneSwitch/cv）只写 documentElement 的 data-zu-patch-<id> 属性 +
+ *      一份常量 <style>，dispose 全清；选择器失配 → unverified(selector-missing)。 */
+
+/* 模块装载时捕获的原始定时器：此刻 T1 必未安装（安装只发生在 zuPatchSync）。补丁内部
+ * 定时器（mask 停滚、paneSwitch 420ms、refocus 120ms、bigSession 补偿退避）一律走这里的
+ * setTimeout：周期性工作自续约，不新增 setInterval（轮播分片的「零新增 interval」源码契约覆盖本分片所在区段）。 */
+var ZU_PATCH_RAW_SET_TIMEOUT = typeof setTimeout === "function" ? setTimeout : null;
+var ZU_PATCH_RAW_CLEAR_TIMEOUT = typeof clearTimeout === "function" ? clearTimeout : null;
+
+/* 内部定时器统一入口：走装载时捕获的原始实现，根本不进 T1 包装（自任务去重第一层） */
+function zuPatchRawSetTimeout(fn, ms) {
+  if (ZU_PATCH_RAW_SET_TIMEOUT) return ZU_PATCH_RAW_SET_TIMEOUT(fn, ms);
+  if (typeof setTimeout === "function") return setTimeout(fn, ms);
+  return null;
+}
+function zuPatchRawClearTimeout(t) {
+  try { if (ZU_PATCH_RAW_CLEAR_TIMEOUT) ZU_PATCH_RAW_CLEAR_TIMEOUT(t); else if (typeof clearTimeout === "function") clearTimeout(t); } catch (e) { }
+}
+
+/* 场景下限常量（phase0/06 §1 原值）：throttle 基础窗口走 cfg.throttleMs（默认 120，clamp 30–1000） */
+var ZU_PATCH_FLOOR_SWITCH_MS = 250;      // 真实切会话 10s 冷静期
+var ZU_PATCH_SWITCH_WINDOW_MS = 10000;
+var ZU_PATCH_FLOOR_HIDDEN_MS = 1000;     // 后台窗口（Chromium 后台定时器本就 1/min）
+var ZU_PATCH_FLOOR_PANEHOLD_MS = 300;    // 面板常开期
+var ZU_PATCH_FLOOR_QUIET_MS = 400;       // 面板期进一步合并（实验）
+var ZU_PATCH_FLOOR_REFOCUS_MS = 400;     // 回前台 700ms 保护窗内
+var ZU_PATCH_ADAPT_HI_MS = 300, ZU_PATCH_ADAPT_LO_MS = 200;   // 帧 P95 ≥150 / ≥80
+var ZU_PATCH_FRAME_STALE_MS = 30000;     // 帧样本过期界（观测窗 30s）
+var ZU_PATCH_PANE_GUARD_MS = 420;        // 200ms flex 过渡 + 220ms settle
+var ZU_PATCH_PANE_SWITCH_DEDUPE_MS = 150;
+var ZU_PATCH_SWITCH_DEDUPE_MS = 150;
+var ZU_PATCH_MASK_IDLE_MS = 180;         // 停滚后恢复消息层遮罩
+var ZU_PATCH_REFOCUS_DELAY_MS = 120;     // 回前台合并补发延迟
+var ZU_PATCH_REFOCUS_GUARD_MS = 700;
+var ZU_PATCH_REFOCUS_DEDUPE_MS = 500;
+var ZU_PATCH_BIG_ROWS_GUARD = 800;       // rows.totalCount 超过才算大会话
+var ZU_PATCH_SHARE_INTENT_MS = 15000;    // 点击分享按钮后的放行意图位
+var ZU_PACE_MIN_ROWS = 3000;             // pace 只对大窗口生效
+var ZU_PACE_INTERVAL_MS = 600;
+var ZU_PACE_SCROLL_WINDOW_MS = 2000;     // 距最近时间线滚动 ≤2s 才算滚动触发
+var ZU_PACE_INITIAL_WINDOW_MS = 5000;    // 挂载初 5s 豁免（冷快照修复补拉依赖）
+var ZU_BACKFILL_WINDOW_MS = 30000;       // 真实切换后 30s 内
+var ZU_BACKFILL_PAGE_LIMIT = 120;        // 协议默认 60、上限 200，120 留一倍余量
+var ZU_BACKFILL_MAX_ROWS = 3000;
+var ZU_PATCH_TIMER_MIN_MS = 50;          // T1 只记同步执行 ≥50ms
+var ZU_PATCH_RESUME_MAX_TRIES = 6;
+var ZU_PATCH_RESUME_BACKOFF_MS = 600;    // stale/retryable-failure 退避 600ms×(attempt+1)
+var ZU_PATCH_SELF_FAULT_LIMIT = 8;       // 运行态自禁用阈（不改持久配置）
+
+var ZU_PATCH_TIMER_ID = "timer";
+var ZU_PATCH_IDS = ZU_PATCH_REGULAR_IDS.concat(ZU_PATCH_EXPERIMENT_IDS).concat([ZU_PATCH_TIMER_ID]);
+/* raw store 挂载时刻（perf 域）：pace 的挂载 5s 豁免窗口锚 */
+var ZU_PATCH_STORE_PERF_AT = -1;
+
+/* ---- 配置读取（zusage3.sysmonCfg v2，唯一事实源在 zuRcDefaultCfg/zuRcNormalizeCfg） ---- */
+function zuPatchCfgGet() {
+  try { var c = zuRcCfg(); if (c && typeof c === "object") return c; } catch (e) { }
+  try { var c2 = state.sysmonCfg; if (c2 && typeof c2 === "object") return c2; } catch (e2) { }
+  return null;
+}
+function zuPatchWants(id) {
+  var c = zuPatchCfgGet();
+  return !!(c && c.patches && typeof c.patches === "object" && c.patches[id] === true);
+}
+function zuPatchTimerWants() {
+  var c = zuPatchCfgGet();
+  return !!(c && c.observations && typeof c.observations === "object" && c.observations.timer === true);
+}
+function zuPatchThrottleBase() {
+  var c = zuPatchCfgGet();
+  var v = c && typeof c.throttleMs === "number" ? c.throttleMs : 120;
+  if (!isFinite(v)) v = 120;
+  return Math.min(1000, Math.max(30, Math.round(v)));
+}
+
+/* 成本预算缝（规则 12 合成）：集成者在 turn-stats.js subscribeStore 排定合并窗口时调用
+ * zuPatchBudgetFloor(wait)，把「成本预算间隔」喂给统一下限；补丁只取 max，不串联。
+ * 缺省 0 = 不抬（补丁关闭时插件行为逐字不变）。 */
+var ZU_PATCH_BUDGET_MS = 0;
+function zuPatchBudgetFloor(ms) {
+  if (typeof ms === "number" && isFinite(ms) && ms > 0) ZU_PATCH_BUDGET_MS = Math.min(5000, Math.round(ms));
+  else ZU_PATCH_BUDGET_MS = 0;
+  return ZU_PATCH_BUDGET_MS;
+}
+
+/* ---- 基础探测 ---- */
+function zuPatchDocHidden() {
+  try { return typeof document === "object" && document && document.hidden === true; } catch (e) { return false; }
+}
+function zuPatchQueryOne(sel) {
+  try { return typeof document === "object" && document && document.querySelector ? document.querySelector(sel) : null; } catch (e) { return null; }
+}
+function zuPatchPaneRootEl() {
+  try {
+    var nodes = typeof document === "object" && document && document.querySelectorAll ? document.querySelectorAll("div[data-session-pane-root]") : null;
+    if (!nodes || !nodes.length) return null;
+    for (var i = 0; i < nodes.length; i++) {
+      var tid = "";
+      try { tid = nodes[i].getAttribute("data-testid") || ""; } catch (e) { }
+      if (tid.indexOf("workspace-main") >= 0) return nodes[i];
+    }
+    return nodes[0];
+  } catch (e) { return null; }
+}
+
+/* ---- 原生 store 发现（桥包装层只有 getState/subscribe/off，不转发 loadOlder/loadAllOlder） ---- */
+var ZU_PATCH_STORE_PANE = null, ZU_PATCH_STORE_GEN = null, ZU_PATCH_STORE_REF = null;
+var ZU_PATCH_STORE_HINTS = ["store", "lease", "binding", "projectionStore", "conversationStore", "bundle", "value"];
+
+function zuPatchLooksRawStore(o) {
+  try {
+    if (!o || (typeof o !== "object" && typeof o !== "function")) return false;
+    return typeof o.subscribe === "function" && typeof o.getState === "function"
+      && typeof o.loadOlder === "function" && o.subscribe.length === 1;
+  } catch (e) { return false; }
+}
+
+function zuPatchSearchRaw(root, depth, box) {
+  if (!root || (typeof root !== "object" && typeof root !== "function")) return null;
+  if (depth > 3 || box.budget <= 0) return null;
+  box.budget--;
+  if (zuPatchLooksRawStore(root)) return root;
+  for (var i = 0; i < ZU_PATCH_STORE_HINTS.length; i++) {
+    var v = null;
+    try { v = root[ZU_PATCH_STORE_HINTS[i]]; } catch (e) { continue; }
+    if (!v || (typeof v !== "object" && typeof v !== "function")) continue;
+    var hit = zuPatchSearchRaw(v, depth + 1, box);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/* 从 SessionPane 根沿 fiber 有界搜索宿主原生 store：只接受同时满足
+ * subscribe/getState/loadOlder 均为函数且 subscribe.length === 1 的对象；找不到返回 null。
+ * 深度 ≤50 层 / 预算 6000 步 / hook 链 ≤60，单次同步完成；结果缓存到 pane 换代
+ * （pane 节点或其 data-session-generation 变化即重搜，切换会话换 store 不吃旧缓存）。 */
+function zuPatchFindRawStore(paneNode) {
+  try {
+    if (!paneNode || typeof paneNode !== "object") return null;
+    var gen = "";
+    try { gen = paneNode.getAttribute ? String(paneNode.getAttribute("data-session-generation") || "") : ""; } catch (e0) { gen = ""; }
+    if (ZU_PATCH_STORE_PANE === paneNode && ZU_PATCH_STORE_GEN === gen && zuPatchLooksRawStore(ZU_PATCH_STORE_REF)) {
+      return ZU_PATCH_STORE_REF;
+    }
+    var key = null, ks = null;
+    try { ks = Object.keys(paneNode); } catch (e1) { ks = []; }
+    for (var i = 0; i < ks.length; i++) {
+      if (ks[i].indexOf("__reactFiber$") === 0 || ks[i].indexOf("__reactInternalInstance$") === 0) { key = ks[i]; break; }
+    }
+    if (!key) return null;
+    var fiber = paneNode[key];
+    var box = { budget: 6000 };
+    for (var depth = 0; fiber && depth < 50 && box.budget > 0; depth++) {
+      var hit = null, props = null, ms = null;
+      try { props = fiber.memoizedProps; } catch (e2) { props = null; }
+      try { ms = fiber.memoizedState; } catch (e3) { ms = null; }
+      hit = zuPatchSearchRaw(props, 0, box);
+      if (hit) { ZU_PATCH_STORE_PANE = paneNode; ZU_PATCH_STORE_GEN = gen; ZU_PATCH_STORE_REF = hit; return hit; }
+      var hook = ms, guard = 0;
+      while (hook && typeof hook === "object" && guard < 60 && box.budget > 0) {
+        var hv = null;
+        try { hv = hook.memoizedState; } catch (e4) { hv = null; }
+        hit = zuPatchSearchRaw(hv, 0, box);
+        if (hit) { ZU_PATCH_STORE_PANE = paneNode; ZU_PATCH_STORE_GEN = gen; ZU_PATCH_STORE_REF = hit; return hit; }
+        try { hook = hook.next; } catch (e5) { break; }
+        guard++;
+      }
+      try { fiber = fiber.return; } catch (e6) { break; }
+    }
+  } catch (e) { zuPatchFault("findRawStore"); }
+  return null;
+}
+
+/* ---- 外部包装指纹信号（M1 fail-closed；specs/perf-patches.md §E 方法包装指纹）----
+ * 上游 lagfix 的包装带固定自有属性标记（store 三方法 /__lagfix/ 前缀）；window 定时器被非原生
+ * 且非本插件 T1 的函数替换同理。zuRcLagfixDetect 并入本结果（typeof 守卫）；安装层另有注册表
+ * ③b 硬门在每次包装前自检，不依赖本探测先行。探测全程 try/catch，抛错按 {kind:"probe-error"}
+ * 返回（fail-closed）。 */
+var ZU_PATCH_WRAP_ORIGS = new WeakMap();   // store → { subscribe, loadAllOlder, loadOlder } 首见原始引用快照
+
+function zuPatchTimerNativeFn(fn) {
+  try {
+    if (typeof fn !== "function") return false;
+    return /^\s*function\s+\w*\(\)\s*\{\s*\[native code\]\s*\}\s*$/.test(Function.prototype.toString.call(fn));
+  } catch (e) { return false; }
+}
+
+function zuPatchOwnTimerWrap(fn) {
+  try {
+    var p = ZU_PATCH_TIMER_PROBE;
+    if (p && (fn === p.wrappedTimeout || fn === p.wrappedInterval)) return true;
+    if (zuPatchOwnWrap(fn)) return true;   // restore 后的旧 probe 包装仍可识别（R2-A 同源登记）
+  } catch (e) { }
+  return false;
+}
+
+/* R3-A：带外部标记的包装识别——函数自身带 /__lagfix/ 前缀自有属性，或 store 上存在某个
+ * /__lagfix/ 自有属性值是对象且其 .wrapped === 该函数（上游 lagfix 的记录形状，如
+ * store.__lagfixThrottle = { orig, wrapped }）。首见快照据此给方法槽位打「带标记的外部
+ * 包装」标记；探测异常按未标记处理（保持既有严格判定，不额外放宽）。 */
+function zuPatchExtTaggedWrap(store, fn) {
+  try {
+    if (!fn || (typeof fn !== "object" && typeof fn !== "function")) return false;
+    var fh = zuPatchLagfixMarkerHits(fn);
+    if (fh && fh.length) return true;
+    if (store && (typeof store === "object" || typeof store === "function")) {
+      var names = Object.getOwnPropertyNames(store);
+      for (var i = 0; i < names.length; i++) {
+        if (typeof names[i] !== "string" || names[i].indexOf("__lagfix") !== 0) continue;
+        var v = null;
+        try { v = store[names[i]]; } catch (eV) { continue; }
+        if (v && typeof v === "object" && v.wrapped === fn) return true;
+      }
+    }
+  } catch (e) { }
+  return false;
+}
+
+function zuPatchWrapSignals() {
+  try {
+    var out = [];
+    var store = ZU_PATCH_STORE_REF;   // 最近一次发现的原生 store（未发现过为 null）
+    if (store && (typeof store === "object" || typeof store === "function")) {
+      /* (a) /__lagfix/ 自有属性标记：store 对象本身 + subscribe/loadAllOlder/loadOlder 三个方法 */
+      var hits = [], names = [], i;
+      try { names = Object.getOwnPropertyNames(store); } catch (e0) { return [{ kind: "probe-error" }]; }
+      for (i = 0; i < names.length; i++) {
+        if (typeof names[i] === "string" && names[i].indexOf("__lagfix") === 0) hits.push(names[i]);
+      }
+      var methods = ["subscribe", "loadAllOlder", "loadOlder"];
+      for (var m = 0; m < methods.length; m++) {
+        var fn = null;
+        try { fn = store[methods[m]]; } catch (eM) { return [{ kind: "probe-error" }]; }
+        if (fn && (typeof fn === "object" || typeof fn === "function")) {
+          var mn = [];
+          try { mn = Object.getOwnPropertyNames(fn); } catch (eN) { return [{ kind: "probe-error" }]; }
+          for (var q = 0; q < mn.length; q++) {
+            if (typeof mn[q] === "string" && mn[q].indexOf("__lagfix") === 0) hits.push(methods[m] + "." + mn[q]);
+          }
+        }
+      }
+      if (hits.length) out.push({ kind: "wrap-store", detail: hits.join(",") });
+      /* (b) 首见快照比对（R2-A/R3-A）：漂移按可归属性分类，不把自家退场或带标记外部卸载
+       * 误判成持续外部替换——
+       *   current === 快照            → 无事；
+       *   current 是自有包装           → 无事（本插件在位）；
+       *   快照是自有包装（首见落在在位期、被污染）→ 与 ZU_PATCH_WRAP_SRC 里「包装时刻的被包引用」
+       *     比对：current 已还原成该引用 = 本插件正常退场 → 刷快照不报信号；否则真漂移；
+       *   快照是带标记的外部包装、current 不是本插件包装 → 外部已卸载（§F 第 4 步）→ 刷快照、
+       *     清标记、不报信号；
+       *   其余（快照与 current 都不是自有包装且不相等）→ wrap-replaced（真阳性，含无标记外部
+       *     与宿主替换，fail-closed 不收编）。 */
+      var snap = null;
+      try { snap = ZU_PATCH_WRAP_ORIGS.get(store) || null; } catch (eW) { snap = null; }
+      if (!snap) {
+        try {
+          var snapNew = { subscribe: store.subscribe, loadAllOlder: store.loadAllOlder, loadOlder: store.loadOlder, tagged: {} };
+          for (var tm = 0; tm < methods.length; tm++) {
+            if (zuPatchExtTaggedWrap(store, snapNew[methods[tm]])) snapNew.tagged[methods[tm]] = true;
+          }
+          ZU_PATCH_WRAP_ORIGS.set(store, snapNew);
+        } catch (eS) { }
+      } else {
+        for (var r = 0; r < methods.length; r++) {
+          var meth = methods[r], now2 = null;
+          try { now2 = store[meth]; } catch (eC) { return [{ kind: "probe-error" }]; }
+          if (now2 === snap[meth]) continue;
+          if (zuPatchOwnWrap(now2)) continue;
+          if (zuPatchOwnWrap(snap[meth]) && now2 === zuPatchWrapSrcOf(snap[meth])) {
+            try { snap[meth] = now2; } catch (eR) { }
+            continue;
+          }
+          if (snap.tagged && snap.tagged[meth]) {
+            /* 带标记的外部包装已卸载：快照刷成当前引用并清标记，下一拍回到无信号基线 */
+            try { snap[meth] = now2; snap.tagged[meth] = false; } catch (eT) { }
+            continue;
+          }
+          out.push({ kind: "wrap-replaced", detail: meth });
+        }
+      }
+    }
+    /* (c) window 定时器非原生且非本插件 T1 包装（真机干净环境两者都是原生） */
+    var tnames = ["setTimeout", "setInterval"];
+    for (var t = 0; t < tnames.length; t++) {
+      var tf = null;
+      try { tf = window[tnames[t]]; } catch (eT) { return [{ kind: "probe-error" }]; }
+      if (typeof tf === "function" && !zuPatchTimerNativeFn(tf) && !zuPatchOwnTimerWrap(tf)) {
+        out.push({ kind: "wrap-timer", detail: tnames[t] });
+      }
+    }
+    return out;
+  } catch (e) {
+    return [{ kind: "probe-error" }];
+  }
+}
+
+/* ---- 会话切换信号（switchGuard / backfill 共用；MO 原地 sid 变化路径） ---- */
+var ZU_PATCH_SWITCH_WALL_AT = 0;      // Date.now 域：switchGuard 10s 窗
+var ZU_PATCH_SWITCH_PERF_AT = 0;      // perf 域
+var ZU_PATCH_BACKFILL_AT = -1;        // perf 域：backfill 30s 窗入口（-1 = 未切换）
+var ZU_PATCH_SWITCH_LAST_AT = -1e9;   // 150ms 去重
+var ZU_PATCH_SWITCH_PREV_SID = "", ZU_PATCH_SWITCH_LAST_SID = "";
+var ZU_PATCH_SID_MO = null;
+var ZU_PATCH_STORE_DIRTY = false;     // M3：sid 一变 store 可能换代，下一帧强制重查重装
+
+/* 真实切换判定：非 draft/空 sid 才算；A→B→A 往返合并为未切；150ms 双信号去重。
+ * 脏标记与 store 发现缓存在任何 sid 变化（含 draft/往返/去重丢弃）时都置位——
+ * 只要 pane 的 sid 属性动过，store 就可能已被宿主替换。 */
+function zuPatchRecordSwitch(fromSid, toSid) {
+  ZU_PATCH_STORE_DIRTY = true;
+  ZU_PATCH_STORE_PANE = null; ZU_PATCH_STORE_GEN = null; ZU_PATCH_STORE_REF = null;
+  var now = zuPatchNow();
+  if (now - ZU_PATCH_SWITCH_LAST_AT < ZU_PATCH_SWITCH_DEDUPE_MS) return;
+  if (toSid && toSid === ZU_PATCH_SWITCH_PREV_SID && fromSid === ZU_PATCH_SWITCH_LAST_SID) {
+    ZU_PATCH_SWITCH_PREV_SID = fromSid;
+    ZU_PATCH_SWITCH_LAST_AT = now;
+    return;   // A→B→A 往返丢弃
+  }
+  ZU_PATCH_SWITCH_LAST_AT = now;
+  ZU_PATCH_SWITCH_PREV_SID = fromSid || "";
+  ZU_PATCH_SWITCH_LAST_SID = toSid || "";
+  if (!toSid || toSid === "draft") return;
+  ZU_PATCH_SWITCH_WALL_AT = Date.now();
+  ZU_PATCH_SWITCH_PERF_AT = now;
+  ZU_PATCH_BACKFILL_AT = now;
+  ZU_PATCH_EFF_CACHE.at = -1e9;   // 冷静期下限立即生效
+}
+
+function zuPatchOnSidMutation(records) {
+  try {
+    if (stale()) return;
+    for (var i = 0; i < records.length; i++) {
+      var rec = records[i];
+      if (!rec || rec.attributeName !== "data-session-id" || !rec.target) continue;
+      var to = "";
+      try { to = rec.target.getAttribute("data-session-id") || ""; } catch (e) { continue; }
+      zuPatchRecordSwitch(String(rec.oldValue || ""), to);
+    }
+  } catch (e) { zuPatchFault("sidMo"); }
+}
+
+/* 读并清 store 脏标记（M3）：门面 zuRcSyncModules 每帧消费；为真时即使签名未变也强制
+ * 跑一次 zuPatchSync，让补丁迁到换代后的新 store（不新增定时器）。 */
+function zuPatchTakeStoreDirty() {
+  var v = ZU_PATCH_STORE_DIRTY;
+  ZU_PATCH_STORE_DIRTY = false;
+  return v;
+}
+
+/* R3-A 残余路径的用户授权重建基线（§F 第 4 步「复检」的显式出口，设置页「冲突暂停」子页
+ * 经 typeof 守卫调用）：清空首见快照（换新 WeakMap，旧 store 下个检测拍按当前现场重记）、
+ * 清外部冲突态（与 zuPatchExternal(null) 同款）、置 store 脏标记强制下一帧重跑 zuPatchSync。
+ * 幂等；不碰任何宿主方法、不卸载外部包装——只把本插件的判定基线归零，供用户在卸载无标记
+ * 外部 lagfix 后显式解除「卸载后持续报 wrap-replaced」的锁死。 */
+function zuPatchRebaseline() {
+  ZU_PATCH_WRAP_ORIGS = new WeakMap();
+  try { zuPatchExternal(null); } catch (e) { }
+  ZU_PATCH_STORE_DIRTY = true;
+  return true;
+}
+
+var ZU_PATCH_SID_MO_TARGET = null;
+function zuPatchSidProbeEnsure(paneEl) {
+  if (ZU_PATCH_SID_MO) {
+    if (ZU_PATCH_SID_MO_TARGET === paneEl) return true;
+    /* MINOR 2：pane 节点被宿主重建（同 sid 同 generation）时旧节点上的观察已死——
+     * 每次 sync 由调用方传入当前 pane 根，目标不一致即断开重挂，治理不静默丢失。 */
+    try { ZU_PATCH_SID_MO.disconnect(); } catch (eD) { }
+    ZU_PATCH_SID_MO_TARGET = null;
+    if (!paneEl) { zuPatchSidProbeRelease(); return false; }
+  }
+  if (typeof MutationObserver !== "function" || !paneEl) return false;
+  try {
+    if (!ZU_PATCH_SID_MO) ZU_PATCH_SID_MO = new MutationObserver(zuPatchOnSidMutation);
+    ZU_PATCH_SID_MO_TARGET = paneEl;
+    ZU_PATCH_SID_MO.observe(paneEl, { attributes: true, attributeFilter: ["data-session-id"], attributeOldValue: true });
+    return true;
+  } catch (e) { ZU_PATCH_SID_MO = null; ZU_PATCH_SID_MO_TARGET = null; return false; }
+}
+
+function zuPatchSidProbeRelease() {
+  try { if (ZU_PATCH_SID_MO) ZU_PATCH_SID_MO.disconnect(); } catch (e) { }
+  ZU_PATCH_SID_MO = null;
+  ZU_PATCH_SID_MO_TARGET = null;
+}
+
+/* ---- 面板信号（paneHold 常开检测 + paneSwitch 开合保护） ---- */
+var ZU_PATCH_PANE_FRAME = null, ZU_PATCH_PANE_PANEL = null;
+var ZU_PATCH_PANE_OPEN = false, ZU_PATCH_PANE_KNOWN = false;
+var ZU_PATCH_PANE_MO = null, ZU_PATCH_PANE_GUARD_TIMER = null;
+var ZU_PATCH_PANE_LAST_SWITCH_AT = -1e9, ZU_PATCH_PANE_LAST_SIGNAL = "";
+
+function zuPatchPaneProbeSync() {
+  var frame = zuPatchQueryOne('[data-workspace-side-frame="true"]');
+  ZU_PATCH_PANE_FRAME = frame || null;
+  ZU_PATCH_PANE_PANEL = null;
+  if (frame) {
+    try { ZU_PATCH_PANE_PANEL = frame.closest ? frame.closest("[data-panel]") : null; } catch (e) { ZU_PATCH_PANE_PANEL = null; }
+  }
+  ZU_PATCH_PANE_KNOWN = !!ZU_PATCH_PANE_FRAME;
+  return !!(ZU_PATCH_PANE_FRAME && ZU_PATCH_PANE_PANEL);
+}
+
+/* aria-hidden 非 "false" 按「不知道」处理：宁可不加常开保护，也不误关渐隐/抬节流。 */
+function zuPatchReadPaneOpen() {
+  try { return !!ZU_PATCH_PANE_FRAME && ZU_PATCH_PANE_FRAME.getAttribute("aria-hidden") === "false"; } catch (e) { return false; }
+}
+
+function zuPatchPaneOpenNow() {
+  return ZU_PATCH_PANE_KNOWN && zuPatchReadPaneOpen();
+}
+
+function zuPatchPaneGuardStart() {
+  zuPatchRootAttr("paneSwitch", true);
+  ZU_PATCH_EFF_CACHE.at = -1e9;
+  if (ZU_PATCH_PANE_GUARD_TIMER) { zuPatchRawClearTimeout(ZU_PATCH_PANE_GUARD_TIMER); ZU_PATCH_PANE_GUARD_TIMER = null; }
+  ZU_PATCH_PANE_GUARD_TIMER = zuPatchRawSetTimeout(function () {
+    ZU_PATCH_PANE_GUARD_TIMER = null;
+    if (stale()) { return; }
+    zuPatchRootAttr("paneSwitch", false);
+    ZU_PATCH_EFF_CACHE.at = -1e9;
+  }, ZU_PATCH_PANE_GUARD_MS);
+}
+
+function zuPatchOnPaneSwitch(source) {
+  var now = zuPatchNow();
+  if (now - ZU_PATCH_PANE_LAST_SWITCH_AT < ZU_PATCH_PANE_SWITCH_DEDUPE_MS && source && ZU_PATCH_PANE_LAST_SIGNAL && ZU_PATCH_PANE_LAST_SIGNAL !== source) {
+    return;   // 同一次开合同时改 aria-hidden 与 panel class：150ms 内只认一个来源
+  }
+  ZU_PATCH_PANE_LAST_SWITCH_AT = now;
+  if (source) ZU_PATCH_PANE_LAST_SIGNAL = source;
+  if (zuPatchAppliedState("paneSwitch") === "applied") zuPatchPaneGuardStart();
+  ZU_PATCH_EFF_CACHE.at = -1e9;
+}
+
+function zuPatchOnPaneMutation(records) {
+  try {
+    if (stale() || !ZU_PATCH_PANE_FRAME) return;
+    var saw = false, src = "";
+    for (var i = 0; i < records.length; i++) {
+      var rec = records[i];
+      if (!rec) continue;
+      if (rec.target === ZU_PATCH_PANE_FRAME && rec.attributeName === "aria-hidden") {
+        var open = zuPatchReadPaneOpen();
+        if (open !== ZU_PATCH_PANE_OPEN) { ZU_PATCH_PANE_OPEN = open; saw = true; src = "aria"; }
+      } else if (ZU_PATCH_PANE_PANEL && rec.target === ZU_PATCH_PANE_PANEL && rec.attributeName === "class") {
+        var cls = "", old = rec.oldValue || "";
+        try { cls = ZU_PATCH_PANE_PANEL.getAttribute("class") || ""; } catch (e) { }
+        // 宿主只在显式展开/收起时加 transition-[flex-grow]；拖拽改宽不加
+        if (cls.indexOf("transition-[flex-grow]") >= 0 && old.indexOf("transition-[flex-grow]") < 0) {
+          var open2 = zuPatchReadPaneOpen();
+          if (open2 !== ZU_PATCH_PANE_OPEN) ZU_PATCH_PANE_OPEN = open2;
+          saw = true;
+          if (!src) src = "class";
+        }
+      }
+    }
+    if (saw) zuPatchOnPaneSwitch(src);
+  } catch (e) { zuPatchFault("paneMo"); }
+}
+
+function zuPatchPaneSwitchProbeEnsure() {
+  if (ZU_PATCH_PANE_MO) return true;
+  if (typeof MutationObserver !== "function" || !ZU_PATCH_PANE_FRAME) return false;
+  try {
+    ZU_PATCH_PANE_MO = new MutationObserver(zuPatchOnPaneMutation);
+    ZU_PATCH_PANE_MO.observe(ZU_PATCH_PANE_FRAME, { attributes: true, attributeFilter: ["aria-hidden"] });
+    if (ZU_PATCH_PANE_PANEL) {
+      ZU_PATCH_PANE_MO.observe(ZU_PATCH_PANE_PANEL, { attributes: true, attributeFilter: ["class"], attributeOldValue: true });
+    }
+    return true;
+  } catch (e) { ZU_PATCH_PANE_MO = null; return false; }
+}
+
+function zuPatchPaneSwitchProbeRelease() {
+  try { if (ZU_PATCH_PANE_MO) ZU_PATCH_PANE_MO.disconnect(); } catch (e) { }
+  ZU_PATCH_PANE_MO = null;
+  if (ZU_PATCH_PANE_GUARD_TIMER) { zuPatchRawClearTimeout(ZU_PATCH_PANE_GUARD_TIMER); ZU_PATCH_PANE_GUARD_TIMER = null; }
+  zuPatchRootAttr("paneSwitch", false);
+  ZU_PATCH_PANE_LAST_SWITCH_AT = -1e9;
+  ZU_PATCH_PANE_LAST_SIGNAL = "";
+}
+
+/* ---- 回前台（refocus）与后台补发 ---- */
+var ZU_PATCH_BGFLUSHERS = [];
+var ZU_PATCH_REFOCUS_UNTIL = 0, ZU_PATCH_LAST_REFOCUS_AT = -1e9, ZU_PATCH_LAST_BLUR_AT = -1;
+var ZU_PATCH_REFOCUS_FLUSH_TIMER = null;
+var ZU_PATCH_VIS_BOUND = false, ZU_PATCH_FOCUS_BOUND = false;
+
+/* 每个合并订阅在 bgFlushers 登记一个只补发自己 pending 的 flusher；返回 true 才是真补发。 */
+function zuPatchFlushBackgroundNow() {
+  var list = ZU_PATCH_BGFLUSHERS.slice();
+  for (var i = 0; i < list.length; i++) {
+    try { list[i](); } catch (e) { }
+  }
+}
+
+function zuPatchOnRefocus(source, now) {
+  now = now || zuPatchNow();
+  if (stale()) return;
+  var fresh = !(now - ZU_PATCH_LAST_REFOCUS_AT < ZU_PATCH_REFOCUS_DEDUPE_MS);
+  if (fresh) {
+    ZU_PATCH_LAST_REFOCUS_AT = now;
+    if (zuPatchWants("refocus")) {
+      ZU_PATCH_REFOCUS_UNTIL = now + ZU_PATCH_REFOCUS_GUARD_MS;
+      ZU_PATCH_EFF_CACHE.at = -1e9;
+    }
+  }
+  if (zuPatchAppliedState("refocus") === "applied") {
+    // 不在事件回调里同步遍历补发：先让窗口恢复/首帧，120ms 后合并到同一任务补发一次
+    if (!ZU_PATCH_REFOCUS_FLUSH_TIMER) {
+      ZU_PATCH_REFOCUS_FLUSH_TIMER = zuPatchRawSetTimeout(function () {
+        ZU_PATCH_REFOCUS_FLUSH_TIMER = null;
+        if (stale()) return;
+        zuPatchFlushBackgroundNow();
+      }, ZU_PATCH_REFOCUS_DELAY_MS);
+    }
+  } else {
+    zuPatchFlushBackgroundNow();   // 基线：refocus 关闭时回前台仍立即补发挂起通知
+  }
+}
+
+function zuPatchOnVisibilityChange() {
+  try {
+    if (zuPatchDocHidden()) return;
+    zuPatchOnRefocus("visible");
+  } catch (e) { }
+}
+
+function zuPatchOnWindowBlur() {
+  try { ZU_PATCH_LAST_BLUR_AT = zuPatchNow(); } catch (e) { }
+}
+
+function zuPatchOnWindowFocus() {
+  try {
+    if (zuPatchDocHidden()) return;
+    if (ZU_PATCH_LAST_BLUR_AT < 0) return;   // 首次加载的 focus 没有前置 blur，不算回前台
+    ZU_PATCH_LAST_BLUR_AT = -1;
+    zuPatchOnRefocus("focus");
+  } catch (e) { }
+}
+
+function zuPatchVisListeners(on) {
+  try {
+    if (on && !ZU_PATCH_VIS_BOUND) {
+      document.addEventListener("visibilitychange", zuPatchOnVisibilityChange);
+      ZU_PATCH_VIS_BOUND = true;
+    } else if (!on && ZU_PATCH_VIS_BOUND) {
+      document.removeEventListener("visibilitychange", zuPatchOnVisibilityChange);
+      ZU_PATCH_VIS_BOUND = false;
+    }
+  } catch (e) { }
+}
+
+function zuPatchFocusListeners(on) {
+  try {
+    if (on && !ZU_PATCH_FOCUS_BOUND) {
+      window.addEventListener("blur", zuPatchOnWindowBlur);
+      window.addEventListener("focus", zuPatchOnWindowFocus);
+      ZU_PATCH_FOCUS_BOUND = true;
+    } else if (!on && ZU_PATCH_FOCUS_BOUND) {
+      window.removeEventListener("blur", zuPatchOnWindowBlur);
+      window.removeEventListener("focus", zuPatchOnWindowFocus);
+      ZU_PATCH_FOCUS_BOUND = false;
+    }
+  } catch (e) { }
+}
+
+/* ---- 滚动（mask 属性 + pace 的最近时间线滚动锚）；capture 阶段：scroll 不冒泡 ---- */
+var ZU_PATCH_SCROLL_AT = -1;
+var ZU_PATCH_MASK_TIMER = null, ZU_PATCH_MASK_DEADLINE = 0;
+var ZU_PATCH_SCROLL_BOUND = false;
+
+function zuPatchMaskIdleCheck() {
+  ZU_PATCH_MASK_TIMER = null;
+  if (stale()) { zuPatchRootAttr("mask", false); return; }
+  var left = ZU_PATCH_MASK_DEADLINE - zuPatchNow();
+  if (left > 0 && zuPatchAppliedState("mask") === "applied") {
+    // deadline + 单定时器自重排：不给每个 scroll 事件 clearTimeout 制造抖动
+    ZU_PATCH_MASK_TIMER = zuPatchRawSetTimeout(zuPatchMaskIdleCheck, Math.ceil(left));
+    return;
+  }
+  ZU_PATCH_MASK_DEADLINE = 0;
+  zuPatchRootAttr("mask", false);
+}
+
+function zuPatchOnDocScroll(ev) {
+  try {
+    if (stale()) return;
+    var el = ev && ev.target;
+    if (!el || el === document) return;
+    var hit = false;
+    if (typeof el.matches === "function") hit = !!el.matches('[data-v4-timeline-scroll="true"]');
+    if (!hit) return;
+    if (zuPatchAppliedState("pace") === "applied") ZU_PATCH_SCROLL_AT = zuPatchNow();
+    if (zuPatchAppliedState("mask") !== "applied") return;
+    zuPatchRootAttr("mask", true);
+    ZU_PATCH_MASK_DEADLINE = zuPatchNow() + ZU_PATCH_MASK_IDLE_MS;
+    if (!ZU_PATCH_MASK_TIMER) ZU_PATCH_MASK_TIMER = zuPatchRawSetTimeout(zuPatchMaskIdleCheck, ZU_PATCH_MASK_IDLE_MS);
+  } catch (e) { }
+}
+
+function zuPatchScrollListener(on) {
+  try {
+    if (on && !ZU_PATCH_SCROLL_BOUND) {
+      document.addEventListener("scroll", zuPatchOnDocScroll, true);
+      ZU_PATCH_SCROLL_BOUND = true;
+    } else if (!on && ZU_PATCH_SCROLL_BOUND) {
+      document.removeEventListener("scroll", zuPatchOnDocScroll, true);
+      ZU_PATCH_SCROLL_BOUND = false;
+      if (ZU_PATCH_MASK_TIMER) { zuPatchRawClearTimeout(ZU_PATCH_MASK_TIMER); ZU_PATCH_MASK_TIMER = null; }
+      ZU_PATCH_MASK_DEADLINE = 0;
+      zuPatchRootAttr("mask", false);
+    }
+  } catch (e) { }
+}
+
+/* ---- 分享意图位（bigSession 放行判定的一半） ---- */
+var ZU_PATCH_SHARE_UNTIL = 0, ZU_PATCH_SHARE_BOUND = false;
+
+function zuPatchOnShareClick(ev) {
+  try {
+    var t = ev && ev.target;
+    if (t && t.closest && t.closest('[data-testid="conversation-share-trigger"]')) {
+      ZU_PATCH_SHARE_UNTIL = Date.now() + ZU_PATCH_SHARE_INTENT_MS;
+    }
+  } catch (e) { }
+}
+
+function zuPatchShareListener(on) {
+  try {
+    if (on && !ZU_PATCH_SHARE_BOUND) {
+      document.addEventListener("click", zuPatchOnShareClick, true);
+      ZU_PATCH_SHARE_BOUND = true;
+    } else if (!on && ZU_PATCH_SHARE_BOUND) {
+      document.removeEventListener("click", zuPatchOnShareClick, true);
+      ZU_PATCH_SHARE_BOUND = false;
+      ZU_PATCH_SHARE_UNTIL = 0;
+    }
+  } catch (e) { }
+}
+
+function zuPatchShareActiveNow() {
+  if (Date.now() < ZU_PATCH_SHARE_UNTIL) return true;
+  return !!zuPatchQueryOne('[data-testid="conversation-share-popover"],[data-testid="conversation-share-selection-dock"],[data-testid="conversation-share-confirmation-dock"],[data-testid="conversation-share-permission-picker"]');
+}
+
+/* ---- CSS：一份常量 <style> + documentElement 属性（dispose 全清） ---- */
+var ZU_PATCH_CSS_TEXT =
+  '[data-zu-patch-mask="1"] [data-v4-timeline-message-layer="true"]{-webkit-mask-image:none !important;mask-image:none !important}' +
+  '[data-zu-patch-paneSwitch="1"] [data-panel]:has([data-workspace-side-frame="true"]){transition-duration:0s !important}' +
+  '[data-zu-patch-paneSwitch="1"] [data-v4-timeline-message-layer="true"]{-webkit-mask-image:none !important;mask-image:none !important}' +
+  '[data-zu-patch-cv="1"] [data-v4-turn-unit="true"]:not([data-v4-running-live-tail]) [data-row-id]{content-visibility:auto;contain-intrinsic-size:auto 160px}';
+var ZU_PATCH_STYLE_EL = null;
+
+function zuPatchStyleEnsure() {
+  if (ZU_PATCH_STYLE_EL) return;
+  try {
+    var el = document.createElement("style");
+    el.id = "zu-patch-style";
+    el.textContent = ZU_PATCH_CSS_TEXT;   // 固定常量串，无任何动态内容
+    (document.head || document.documentElement).appendChild(el);
+    ZU_PATCH_STYLE_EL = el;
+  } catch (e) { ZU_PATCH_STYLE_EL = null; }
+}
+
+function zuPatchStyleRemove() {
+  var el = ZU_PATCH_STYLE_EL;
+  ZU_PATCH_STYLE_EL = null;
+  if (!el) return;
+  try { if (el.parentNode) el.parentNode.removeChild(el); } catch (e) { }
+}
+
+function zuPatchRootAttr(id, on) {
+  try {
+    var root = document.documentElement;
+    if (!root || !root.setAttribute) return;
+    var name = "data-zu-patch-" + id;
+    if (on) {
+      if (root.getAttribute(name) !== "1") root.setAttribute(name, "1");
+    } else if (root.getAttribute(name) === "1") {
+      root.removeAttribute(name);
+    }
+  } catch (e) { }
+}
+
+/* ---- 统一有效窗口（合成下限；phase0/06 §2） ----
+ * 1s 缓存只装 adaptive/switchGuard/paneHold 三个慢变下限；成本预算间隔、quiet 与 refocus
+ * 即时项不进缓存——预算每通知可变、面板一关/窗口一结束必须当拍恢复。 */
+/* 1s 缓存按成分拆开（msAdaptive / msOther）：帧样本在两次 sync 之间过期（MINOR 5）时，
+ * 消费侧仍能只剔除 adaptive 分量、保留 switchGuard/paneHold，不整缓存作废重算。 */
+var ZU_PATCH_EFF_CACHE = { at: -1e9, msAdaptive: 0, msOther: 0 };
+var ZU_PATCH_LISTENER_ERR = 0;
+
+function zuPatchFrameFresh() {
+  try {
+    var s = zuRcStoreSample("performance", "electron");
+    if (!s || typeof s !== "object") return false;
+    var at = s.sampledAt;
+    if (typeof at !== "number" || !isFinite(at) || Date.now() - at > ZU_PATCH_FRAME_STALE_MS) return false;
+    var v = typeof s.value === "number" ? s.value : (s.values && typeof s.values.p95 === "number" ? s.values.p95 : NaN);
+    return isFinite(v);
+  } catch (e) { return false; }
+}
+
+function zuPatchAdaptiveFloor() {
+  try {
+    if (!zuPatchFrameFresh()) return 0;   // 过期样本不抬下限：观测停更后回落基础窗口，不沿用旧 P95
+    var s = zuRcStoreSample("performance", "electron");
+    if (!s || typeof s !== "object") return 0;
+    var v = typeof s.value === "number" ? s.value : (s.values && typeof s.values.p95 === "number" ? s.values.p95 : NaN);
+    if (!isFinite(v)) return 0;
+    if (v >= 150) return ZU_PATCH_ADAPT_HI_MS;
+    if (v >= 80) return ZU_PATCH_ADAPT_LO_MS;
+    return 0;   // 健康 P95：样本有效但不抬窗口（不因低值 deferred）
+  } catch (e) { return 0; }
+}
+
+function zuPatchEffMs(now) {
+  var ms = zuPatchThrottleBase();
+  if (ZU_PATCH_BUDGET_MS > ms) ms = ZU_PATCH_BUDGET_MS;   // 成本预算间隔：max 合成，不串联
+  var cached;
+  if (now - ZU_PATCH_EFF_CACHE.at < 1000) {
+    cached = ZU_PATCH_EFF_CACHE.msOther;
+    if (ZU_PATCH_EFF_CACHE.msAdaptive > 0 && zuPatchFrameFresh()) {
+      if (ZU_PATCH_EFF_CACHE.msAdaptive > cached) cached = ZU_PATCH_EFF_CACHE.msAdaptive;
+    }
+  } else {
+    cached = 0;
+    var adaptMs = 0;
+    if (zuPatchAppliedState("adaptive") === "applied") {
+      adaptMs = zuPatchAdaptiveFloor();
+      if (adaptMs > cached) cached = adaptMs;
+    }
+    var other = 0;
+    if (zuPatchAppliedState("switchGuard") === "applied" && Date.now() - ZU_PATCH_SWITCH_WALL_AT < ZU_PATCH_SWITCH_WINDOW_MS) {
+      if (ZU_PATCH_FLOOR_SWITCH_MS > other) other = ZU_PATCH_FLOOR_SWITCH_MS;
+    }
+    if (zuPatchAppliedState("paneHold") === "applied" && zuPatchPaneOpenNow()) {
+      if (ZU_PATCH_FLOOR_PANEHOLD_MS > other) other = ZU_PATCH_FLOOR_PANEHOLD_MS;
+    }
+    if (other > cached) cached = other;
+    ZU_PATCH_EFF_CACHE = { at: now, msAdaptive: adaptMs, msOther: other };
+  }
+  if (cached > ms) ms = cached;
+  if (zuPatchAppliedState("quiet") === "applied" && zuPatchPaneOpenNow() && ZU_PATCH_FLOOR_QUIET_MS > ms) ms = ZU_PATCH_FLOOR_QUIET_MS;
+  if (zuPatchAppliedState("refocus") === "applied" && ZU_PATCH_REFOCUS_UNTIL && now < ZU_PATCH_REFOCUS_UNTIL && ZU_PATCH_FLOOR_REFOCUS_MS > ms) ms = ZU_PATCH_FLOOR_REFOCUS_MS;
+  return ms;
+}
+
+/* ---- throttle：渲染通知合并（唯一的核心包装器） ----
+ * 只接管一参 subscribe(listener)；selector/未知签名原样放行；插件自有订阅（__zuOwnListener）
+ * 直通原始 subscribe。窗口按 store 实例存 WeakMap（React 每 commit 重订阅，闭包级窗口会归零）；
+ * trailing 必达：pending 必有唯一尾随定时器在窗口届满 fire，短轮终态最迟延迟一个下限窗口但不丢。 */
+function zuPatchMakeThrottleSubscribe(origSubscribe) {
+  var wins = new WeakMap();
+  var sharedWin = { last: 0 };
+  var gen = ZU_PATCH_GEN;
+  function winOf(self) {
+    if (!self || (typeof self !== "object" && typeof self !== "function")) return sharedWin;
+    var w = wins.get(self);
+    // last 初值 -1e9：页面启动早期 performance.now() 可能小于窗口，0 初值会让首个通知白等一个窗口
+    if (!w) { w = { last: -1e9 }; wins.set(self, w); }
+    return w;
+  }
+  return function (cb) {
+    // 只接管标准一参订阅：把 selector 当 listener 包会让真 listener 永不触发，等于冻结 UI
+    if (arguments.length !== 1 || typeof cb !== "function") return origSubscribe.apply(this, arguments);
+    // 插件自有订阅直通：通知保真（无宿主窗口延迟），成本由规则 12 预算独占治理
+    if (cb && cb.__zuOwnListener === true) return origSubscribe.call(this, cb);
+    var self = this;
+    var win = winOf(self);
+    var timer = null, pending = false, lastArgs = null, lastThis = null;
+    function fire() {
+      // 代际已变（还原/换代/总撤）：已排的尾随回调不得再按旧参数补发（订阅已直通，补发即重复）
+      if (gen !== ZU_PATCH_GEN) { lastArgs = null; lastThis = null; pending = false; return; }
+      win.last = zuPatchNow();
+      var args = lastArgs, deliverThis = lastThis;
+      lastArgs = null;
+      lastThis = null;
+      try { cb.apply(deliverThis, args || []); } catch (e) {
+        // 宿主 listener 的异常不向 React/宿主冒泡；每页只记一条诊断
+        if (!ZU_PATCH_LISTENER_ERR) {
+          ZU_PATCH_LISTENER_ERR = 1;
+          try { var f = FATAL.patchListenerErr || (FATAL.patchListenerErr = { n: 0 }); f.n++; } catch (e2) { }
+        }
+      }
+    }
+    function wrapped() {
+      // 旧闭包直通：还原/换代后旧订阅不再合并，立即放行（保留宿主调用 this）
+      if (gen !== ZU_PATCH_GEN) return cb.apply(this, arguments);
+      lastArgs = arguments;
+      lastThis = this;
+      // 运行态开关：关闭后已订阅组件立即恢复即时通知（不等待重订阅）
+      if (!zuPatchWants("throttle")) {
+        if (timer) { zuPatchRawClearTimeout(timer); timer = null; pending = false; }
+        fire();
+        return;
+      }
+      // 后台窗口：主动压到最多 1s 一通知；回前台补发由 refocus/visibility 路径完成，不丢终态
+      if (zuPatchAppliedState("hidden") === "applied" && zuPatchDocHidden()) {
+        if (!pending) {
+          pending = true;
+          timer = zuPatchRawSetTimeout(function () { timer = null; pending = false; fire(); }, ZU_PATCH_FLOOR_HIDDEN_MS);
+        }
+        return;
+      }
+      var nowMs = zuPatchNow();
+      var winMs = zuPatchEffMs(nowMs);
+      var wait = win.last + winMs - nowMs;
+      if (wait <= 0) {
+        if (timer) { zuPatchRawClearTimeout(timer); timer = null; pending = false; }
+        fire();
+      } else if (!pending) {
+        // 只在 pending 空时排一个尾随定时器：持续流式不无限推迟，窗口届满必达
+        pending = true;
+        timer = zuPatchRawSetTimeout(function () { timer = null; pending = false; fire(); }, wait);
+      }
+    }
+    var flushNow = function () {
+      if (!pending || !timer) return false;
+      zuPatchRawClearTimeout(timer);
+      timer = null;
+      pending = false;
+      fire();
+      return true;
+    };
+    ZU_PATCH_BGFLUSHERS.push(flushNow);
+    var un = origSubscribe.call(self, wrapped);
+    return function () {
+      var i = ZU_PATCH_BGFLUSHERS.indexOf(flushNow);
+      if (i >= 0) ZU_PATCH_BGFLUSHERS.splice(i, 1);
+      if (timer) { zuPatchRawClearTimeout(timer); timer = null; pending = false; }
+      try { if (typeof un === "function") un(); } catch (e) { }
+    };
+  };
+}
+
+/* ---- loadOlder 共享包装（pace + backfill；patchId "pace" 持层，backfill 镜像状态） ---- */
+function zuPatchReadLoadedRows(store) {
+  try {
+    var st = store && store.state ? store.state : null;
+    var snap = st && st.snapshot;
+    var rows = snap && snap.rows;
+    var win = rows && rows.window;
+    if (Array.isArray(win)) return win.length;
+    if (win && typeof win.length === "number") return win.length;
+  } catch (e) { }
+  return null;
+}
+
+function zuPatchMakeLoadOlderWrap(orig) {
+  var gen = ZU_PATCH_GEN;
+  var callsSeen = 0;   // 包装生命周期内所有调用数（首调豁免判定与观测/开关解耦）
+  var pace = { allowed: 0, skipped: 0, lastAllowedAt: -1e9 };
+  var page = { applied: 0, passthrough: 0 };
+  function callOrig(self, args) {
+    // backfill：只对「真实切换后 30s 内、无参、行数 ≤3000」的补页改用 120 行；
+    // 显式参数（含 undefined）一律原样直通且不计数；不跳过、不合并、不缓存
+    if (zuPatchWants("backfill") && args.length === 0) {
+      var since = ZU_PATCH_BACKFILL_AT >= 0 ? zuPatchNow() - ZU_PATCH_BACKFILL_AT : Infinity;
+      var rows = zuPatchReadLoadedRows(self);
+      if (since <= ZU_BACKFILL_WINDOW_MS && rows !== null && rows <= ZU_BACKFILL_MAX_ROWS) {
+        page.applied++;
+        return orig.call(self, ZU_BACKFILL_PAGE_LIMIT);
+      }
+      page.passthrough++;
+    }
+    return orig.apply(self, args);
+  }
+  var wrapped = function () {
+    "use strict";
+    // 旧闭包直通：还原/换 store/宿主替换后，旧引用必须彻底放行，不得再跳过或计数
+    if (gen !== ZU_PATCH_GEN) return orig.apply(this, arguments);
+    var firstSeen = callsSeen === 0;
+    callsSeen++;
+    // pace：只对「距最近时间线滚动 ≤2s」的调用降频；首调与挂载 5s 窗豁免
+    //（SessionPane 冷快照修复补拉依赖豁免，宿主不重试被跳的游标拉取）
+    if (zuPatchWants("pace")) {
+      var pn = zuPatchNow();
+      var initialHit = firstSeen || (ZU_PATCH_STORE_PERF_AT >= 0 && pn - ZU_PATCH_STORE_PERF_AT <= ZU_PACE_INITIAL_WINDOW_MS);
+      var scrollHit = !initialHit && ZU_PATCH_SCROLL_AT >= 0 && pn - ZU_PATCH_SCROLL_AT <= ZU_PACE_SCROLL_WINDOW_MS;
+      var bigEnough = false;
+      if (scrollHit) {
+        var rowsNow = zuPatchReadLoadedRows(this);
+        bigEnough = rowsNow !== null && rowsNow > ZU_PACE_MIN_ROWS;
+      }
+      if (scrollHit && bigEnough) {
+        if (pn - pace.lastAllowedAt < ZU_PACE_INTERVAL_MS) {
+          pace.skipped++;
+          // 返回已结算 promise：不碰原方法、不进明细、不计数——跳过的调用不消耗 backfill 的
+          // 120 行页（pace 先判、backfill 后定页大小）；下一次滚动会带更新锚点自然重试
+          return Promise.resolve();
+        }
+        pace.lastAllowedAt = pn;
+      }
+      pace.allowed++;
+    }
+    // 观测上报（perf-observe §B 补页观测）：只读记时延 / 成败 / 前后行数 / 触发分类，不改返回值
+    var observe = typeof zuPerfOlderWrapped === "function" && (typeof zuPerfOlderWanted !== "function" || zuPerfOlderWanted());   // 观测键 older 关着就不做任何准备
+    var t0 = observe ? zuPatchNow() : 0, rowsBefore = observe ? zuPatchReadLoadedRows(this) : null, trigger = "unknown";
+    if (observe) {
+      /* 带显式参数的调用是显式行为（搜索 / 分享等），不归进宿主自动补拉的 initial / scroll 桶。
+       * 滚动时刻 ZU_PATCH_SCROLL_AT 只在 pace 补丁生效时才更新：只开 backfill 时滚动触发会记成 unknown */
+      trigger = arguments.length > 0 ? "unknown"
+        : firstSeen || (ZU_PATCH_STORE_PERF_AT >= 0 && t0 - ZU_PATCH_STORE_PERF_AT <= ZU_PACE_INITIAL_WINDOW_MS) ? "initial"
+        : (ZU_PATCH_SCROLL_AT >= 0 && t0 - ZU_PATCH_SCROLL_AT <= ZU_PACE_SCROLL_WINDOW_MS) ? "scroll" : "unknown";
+    }
+    var self = this, report = function (ok, at) {
+      try { zuPerfOlderWrapped({ t: Date.now(), mt: Math.round(t0), ms: at - t0, ok: ok, rowsBefore: rowsBefore, rowsAfter: zuPatchReadLoadedRows(self), trigger: trigger }); } catch (e) { }
+    };
+    var ret;
+    // 主防线：原 Promise 引用 / this / 异常对象 / 加载状态原样保留（callOrig 单一出口）；观测只挂在旁边，不进这条链
+    try { ret = callOrig(this, arguments); }   // 同步异常/原 Promise 引用/this/加载状态原样保留：callOrig 出口统一
+    catch (e) { if (observe) report(false, zuPatchNow()); throw e; }
+    if (observe) {
+      if (ret && typeof ret.then === "function") ret.then(function () { report(true, zuPatchNow()); }, function () { report(false, zuPatchNow()); });
+      else report(true, zuPatchNow());
+    }
+    return ret;
+  };
+  try { wrapped.__zuPatchPace = pace; } catch (e) { }
+  try { wrapped.__zuPatchPage = page; } catch (e) { }
+  return wrapped;
+}
+
+/* ---- bigSession：loadAllOlder 守卫（非分享场景返回已结算 not-enough-queries） ---- */
+var ZU_PATCH_BLOCKED_STORE = null, ZU_PATCH_LOADALL_INFLIGHT_AT = 0, ZU_PATCH_RESUME_TIMER = null;
+var ZU_PATCH_BIG_WAS_APPLIED = false;
+
+function zuPatchMakeLoadAllGuard(orig) {
+  var gen = ZU_PATCH_GEN;
+  return function () {
+    if (gen !== ZU_PATCH_GEN) return orig.apply(this, arguments);
+    try {
+      if (zuPatchWants("bigSession") && !zuPatchShareActiveNow()) {
+        var st = this.state || {};
+        var snap = st.snapshot;
+        var rows = snap && snap.rows;
+        var total = rows && rows.totalCount;
+        var winRows = rows && rows.window;
+        // window 形状异常按 0 行处理（fail-closed 宁多拦，不 fail-open）
+        var loaded = Array.isArray(winRows) ? winRows.length : (winRows && typeof winRows.length === "number" ? winRows.length : 0);
+        if (isFinite(total) && total >= ZU_PATCH_BIG_ROWS_GUARD && loaded < total) {
+          // 记下被拦的是哪个 store：关保护时只补它（切会话后顶替会在错误会话全量补拉）
+          ZU_PATCH_BLOCKED_STORE = this;
+          ZU_PATCH_LOADALL_INFLIGHT_AT = Date.now() + 2000;
+          try { var f = FATAL.patchBigBlocked || (FATAL.patchBigBlocked = { n: 0 }); f.n++; } catch (e2) { }
+          return Promise.resolve({
+            status: "not-enough-queries",
+            logEpoch: (snap && snap.logEpoch) || "unknown",
+            directoryRevision: st.turnNavigatorDirectoryRevision || 0,
+          });
+        }
+      }
+    } catch (e) {
+      zuPatchSelfFault("bigSession");   // 判定异常不外抛：放行原方法（拦截是保护不是依赖）
+    }
+    return orig.apply(this, arguments);
+  };
+}
+
+/* 关保护后的恢复补偿：只补真被拦的 store；2s 防抖不丢补偿（快速关→开→关最后一次也补）；
+ * stale/retryable-failure 退避 600ms×(attempt+1)，最多 6 次。 */
+function zuPatchResumeStore(st, tries) {
+  if (stale() || !st) return;
+  try {
+    var r = st.loadAllOlder();
+    if (r && typeof r.then === "function") {
+      r.then(function (res) {
+        var status = res && res.status;
+        if ((status === "stale" || status === "retryable-failure") && tries < ZU_PATCH_RESUME_MAX_TRIES) {
+          var backoff = ZU_PATCH_RESUME_BACKOFF_MS * (tries + 1);
+          ZU_PATCH_LOADALL_INFLIGHT_AT = Date.now() + backoff;
+          zuPatchRawSetTimeout(function () { zuPatchResumeStore(st, tries + 1); }, backoff);
+        }
+      }, function () { });
+    }
+  } catch (e) { zuPatchSelfFault("bigSession:resume"); }
+}
+
+function zuPatchResumeFullHistory(force) {
+  var st = ZU_PATCH_BLOCKED_STORE;
+  ZU_PATCH_BLOCKED_STORE = null;
+  /* force=true（总关/移动/dispose 的 teardown）：配置项 bigSession 仍为 true（总开关 ≠ 补丁配置），
+   * 但补丁即将拆下、保护不再继续——必须照样补偿，否则被拦会话目录永久停在半截（M2）。 */
+  if (!st || st.closed) return;
+  if (!force && zuPatchWants("bigSession")) return;
+  if (Date.now() < ZU_PATCH_LOADALL_INFLIGHT_AT) {
+    ZU_PATCH_BLOCKED_STORE = st;
+    if (!ZU_PATCH_RESUME_TIMER) {
+      ZU_PATCH_RESUME_TIMER = zuPatchRawSetTimeout(function () {
+        ZU_PATCH_RESUME_TIMER = null;
+        var pending = ZU_PATCH_BLOCKED_STORE;
+        ZU_PATCH_BLOCKED_STORE = null;
+        if (pending && !pending.closed) zuPatchResumeStore(pending, 0);
+      }, Math.max(50, ZU_PATCH_LOADALL_INFLIGHT_AT - Date.now()));
+    }
+    return;
+  }
+  zuPatchResumeStore(st, 0);
+}
+
+/* 热重载接管路径的一次性补偿（MINOR 2，注册表 boot 经旧代门面 resumeBlocked 调用）：
+ * 新代已 live、旧代 restoreAll 已把 loadAllOlder 还原成原方法，这里绕过 stale() 直接补拉一次
+ * ——「旧代不再碰宿主」指不再挂保护，不是放弃已被拦会话的目录补齐；这是 dispose 未跑的异常
+ * 路径里最后一次补齐机会。只补旧代自己记录的被拦 store，幂等（取走即清）。 */
+function zuPatchResumeTakeover() {
+  var st = ZU_PATCH_BLOCKED_STORE;
+  ZU_PATCH_BLOCKED_STORE = null;
+  if (!st || st.closed) return;
+  try {
+    var r = st.loadAllOlder();
+    if (r && typeof r.then === "function") { r.then(function () { }, function () { }); }
+  } catch (e) { }
+}
+
+/* ---- T1：第三方定时器归因（实验，默认关；只包 window 的 handler，不改任何语义） ---- */
+var ZU_PATCH_TIMER_PROBE = null, ZU_PATCH_TIMER_LOST = false;
+var ZU_PATCH_TIMER_ORIG_TIMEOUT = null, ZU_PATCH_TIMER_ORIG_INTERVAL = null;
+var ZU_PATCH_TIMER_EXT_WRAP = "";    // 首装门命中时记外部包装的定时器名（sync 映射 conflict 用）
+
+function zuPatchTimerSrcOf(handler) {
+  var name = "";
+  try { name = handler && handler.name ? String(handler.name) : ""; } catch (e) { }
+  if (!name) name = "anonymous";
+  return name.length > 80 ? name.slice(0, 80) : name;
+}
+
+/* 只保留 basename:line:col：去协议/目录/盘符/查询串（不记完整路径/源码/堆栈全文） */
+function zuPatchTimerLoc(loc) {
+  var s = String(loc || "").replace(/^file:\/\/\/?/i, "").trim();
+  var m = s.match(/([^\\\/:\s]+):(\d+):(\d+)/);
+  if (m) return m[1] + ":" + m[2] + ":" + m[3];
+  return s.split(/[\\\/]/).pop() || "";
+}
+
+/* 调度时抓结构化栈，回调确认 ≥50ms 后才解析（T1 不能自己制造卡顿）；
+ * 跳过 Error 头与自己的包装帧，首个外部帧命中本插件标识（overlay.js/zusage）→ 自任务。 */
+function zuPatchTimerCallerInfo(err) {
+  try {
+    var stack = String((err && err.stack) || "");
+    var lines = stack.split("\n");
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i] || "";
+      if (!line) continue;
+      if (line.indexOf("zuPatchTimerCallerInfo") >= 0
+        || line.indexOf("zuPatchWrappedTimeout") >= 0
+        || line.indexOf("zuPatchWrappedInterval") >= 0) continue;
+      if (/^\s*Error\b/.test(line)) continue;
+      var m = line.match(/[(@]([^()]*?)[)]?$/) || line.match(/([^\s]+)$/);
+      var locPart = m ? m[1] : line;
+      var self = /overlay\.js|zusage/i.test(String(locPart));
+      return { self: self, loc: zuPatchTimerLoc(locPart) };
+    }
+  } catch (e) { }
+  return { self: false, loc: "" };
+}
+
+function zuPatchTimerProbeLive(p) {
+  try {
+    return !!(p && p.active && window.setTimeout === p.wrappedTimeout && window.setInterval === p.wrappedInterval);
+  } catch (e) { return false; }
+}
+
+/* 记录出口：交给观测模块 zuPerfTimerRecord；rec = { t, mt, ms, interval, name, loc }。
+ * probe 失配（宿主换引用）→ 丢样本并标 lost，绝不把失配期数据算进来。 */
+function zuPatchTimerRecord(probe, startPerf, startedAt, delayMs, kind, handler, callerErr) {
+  try {
+    if (!probe || !probe.active || ZU_PATCH_TIMER_PROBE !== probe || !zuPatchTimerProbeLive(probe)) {
+      ZU_PATCH_TIMER_LOST = true;
+      return;
+    }
+    var ms = zuPatchNow() - startPerf;
+    if (!(ms >= ZU_PATCH_TIMER_MIN_MS)) return;
+    if (handler && handler.__zuOwnTask) return;   // 插件自有任务由 zuPerfMark 独立归因，不与 T1 重复
+    var caller = zuPatchTimerCallerInfo(callerErr);
+    if (caller.self) return;   // 自身调用栈：既不计明细也不计数
+    if (typeof zuPerfTimerRecord === "function") {
+      var d = typeof delayMs === "number" && isFinite(delayMs) && delayMs > 0 ? Math.round(delayMs) : 0;
+      zuPerfTimerRecord({ t: startedAt, mt: startPerf, ms: Math.round(ms), interval: d, kind: kind, name: zuPatchTimerSrcOf(handler), loc: caller.loc || "" });
+    }
+  } catch (e) { zuPatchFault("timerRecord"); }
+}
+
+/* 装卸 T1 包装。fail-closed：window 方法不可写/装一半失败 → 整体回滚（返回 false → unverified）；
+ * 已有 probe 且宿主换了引用 → 先还原仍指向旧包装的一侧并标 lost，绝不覆盖宿主新实现。 */
+function zuPatchTimerProbeSet(on) {
+  var want = !!on;
+  if (want && ZU_PATCH_TIMER_PROBE) {
+    if (zuPatchTimerProbeLive(ZU_PATCH_TIMER_PROBE)) return true;   // 已装上：复用，不套两层
+    var old = ZU_PATCH_TIMER_PROBE;
+    old.active = false;
+    ZU_PATCH_TIMER_PROBE = null;
+    ZU_PATCH_TIMER_LOST = true;
+    try {
+      if (window.setTimeout === old.wrappedTimeout) {
+        if (old.hadOwnTimeout) window.setTimeout = old.timeout;
+        else delete window.setTimeout;
+      }
+      if (window.setInterval === old.wrappedInterval) {
+        if (old.hadOwnInterval) window.setInterval = old.interval;
+        else delete window.setInterval;
+      }
+    } catch (e) { }
+  }
+  if (!want) {
+    var p = ZU_PATCH_TIMER_PROBE;
+    ZU_PATCH_TIMER_PROBE = null;
+    ZU_PATCH_TIMER_LOST = false;
+    ZU_PATCH_TIMER_EXT_WRAP = "";
+    if (p) {
+      p.active = false;
+      try {
+        if (window.setTimeout === p.wrappedTimeout) {
+          if (p.hadOwnTimeout) window.setTimeout = p.timeout;
+          else delete window.setTimeout;
+        }
+        if (window.setInterval === p.wrappedInterval) {
+          if (p.hadOwnInterval) window.setInterval = p.interval;
+          else delete window.setInterval;
+        }
+      } catch (e2) { }
+    }
+    return false;
+  }
+  // 单层/冲突判定：记录过 orig 且当前引用既非 orig 又非我们上次的 wrapped → 外部包装，fail-closed
+  try {
+    if ((ZU_PATCH_TIMER_ORIG_TIMEOUT && window.setTimeout !== ZU_PATCH_TIMER_ORIG_TIMEOUT && !(ZU_PATCH_TIMER_PROBE && window.setTimeout === ZU_PATCH_TIMER_PROBE.wrappedTimeout))
+      || (ZU_PATCH_TIMER_ORIG_INTERVAL && window.setInterval !== ZU_PATCH_TIMER_ORIG_INTERVAL && !(ZU_PATCH_TIMER_PROBE && window.setInterval === ZU_PATCH_TIMER_PROBE.wrappedInterval))) {
+      return false;
+    }
+  } catch (ePre) { }
+  // R3（MINOR 1）：B.6 安装门对 T1 首装同样生效——将要包装的 window 定时器当前值非原生且
+  // 不是本插件 T1 包装（与 wrapSignals(c) 同款判定）→ T1 整体不装（两个定时器都不包），
+  // 状态由 sync 映射为 conflict/external-wrap-timer，并把信号喂 zuPatchExternal（fail-closed）。
+  try {
+    var extTimerName = "";
+    var gateNames = ["setTimeout", "setInterval"];
+    for (var gi = 0; gi < gateNames.length; gi++) {
+      var gfn = null;
+      try { gfn = window[gateNames[gi]]; } catch (eG2) { gfn = null; }
+      if (typeof gfn === "function" && !zuPatchTimerNativeFn(gfn) && !zuPatchOwnTimerWrap(gfn)) { extTimerName = gateNames[gi]; break; }
+    }
+    if (extTimerName) {
+      ZU_PATCH_TIMER_EXT_WRAP = extTimerName;
+      try { zuPatchExternal({ signals: [{ kind: "wrap-timer", detail: extTimerName }] }); } catch (eExt) { zuPatchFault("timerGate"); }
+      return false;
+    }
+  } catch (eGate) { zuPatchFault("timerGate"); }
+  ZU_PATCH_TIMER_EXT_WRAP = "";
+  if (typeof window.setTimeout !== "function" || typeof window.setInterval !== "function") return false;
+  var origTimeout = window.setTimeout;
+  var origInterval = window.setInterval;
+  var hadOwnTimeout = false, hadOwnInterval = false;
+  try { hadOwnTimeout = Object.prototype.hasOwnProperty.call(window, "setTimeout"); } catch (eH) { hadOwnTimeout = true; }
+  try { hadOwnInterval = Object.prototype.hasOwnProperty.call(window, "setInterval"); } catch (eH2) { hadOwnInterval = true; }
+  var probe = { active: true, timeout: origTimeout, interval: origInterval, wrappedTimeout: null, wrappedInterval: null, hadOwnTimeout: hadOwnTimeout, hadOwnInterval: hadOwnInterval };
+  var zuPatchWrappedTimeout = function (handler, delay) {
+    if (!probe.active || ZU_PATCH_TIMER_PROBE !== probe || !zuPatchTimerProbeLive(probe)) return origTimeout.apply(window, arguments);
+    if (typeof handler !== "function") return origTimeout.apply(window, arguments);   // 字符串等原样直通
+    var callerErr = null;
+    try {
+      callerErr = {};
+      if (typeof Error.captureStackTrace === "function") Error.captureStackTrace(callerErr, zuPatchWrappedTimeout);
+      else callerErr = new Error();
+    } catch (e) { callerErr = null; }
+    var args = Array.prototype.slice.call(arguments, 2);
+    var fn = function () {
+      if (!probe.active || ZU_PATCH_TIMER_PROBE !== probe || !zuPatchTimerProbeLive(probe)) return handler.apply(this, args);
+      var startedAt = Date.now();
+      var t0 = zuPatchNow();
+      try {
+        return handler.apply(this, args);
+      } finally {
+        zuPatchTimerRecord(probe, t0, startedAt, delay, "timeout", handler, callerErr);
+      }
+    };
+    return origTimeout.apply(window, [fn].concat(Array.prototype.slice.call(arguments, 1)));
+  };
+  var zuPatchWrappedInterval = function (handler, delay) {
+    if (!probe.active || ZU_PATCH_TIMER_PROBE !== probe || !zuPatchTimerProbeLive(probe)) return origInterval.apply(window, arguments);
+    if (typeof handler !== "function") return origInterval.apply(window, arguments);
+    var callerErr = null;
+    try {
+      callerErr = {};
+      if (typeof Error.captureStackTrace === "function") Error.captureStackTrace(callerErr, zuPatchWrappedInterval);
+      else callerErr = new Error();
+    } catch (e) { callerErr = null; }
+    var args = Array.prototype.slice.call(arguments, 2);
+    var fn = function () {
+      if (!probe.active || ZU_PATCH_TIMER_PROBE !== probe || !zuPatchTimerProbeLive(probe)) return handler.apply(this, args);
+      var startedAt = Date.now();
+      var t0 = zuPatchNow();
+      try {
+        return handler.apply(this, args);
+      } finally {
+        zuPatchTimerRecord(probe, t0, startedAt, delay, "interval", handler, callerErr);
+      }
+    };
+    return origInterval.apply(window, [fn].concat(Array.prototype.slice.call(arguments, 1)));
+  };
+  probe.wrappedTimeout = zuPatchWrappedTimeout;
+  probe.wrappedInterval = zuPatchWrappedInterval;
+  // R2-A：T1 包装创建即登记自有集合 + 被包引用；卸载后漂移判定与安装硬门仍可识别自家历史包装
+  try { ZU_PATCH_OWN_WRAPS.add(zuPatchWrappedTimeout); ZU_PATCH_WRAP_SRC.set(zuPatchWrappedTimeout, origTimeout); } catch (eOwnT) { }
+  try { ZU_PATCH_OWN_WRAPS.add(zuPatchWrappedInterval); ZU_PATCH_WRAP_SRC.set(zuPatchWrappedInterval, origInterval); } catch (eOwnI) { }
+  var wrote = false;
+  try {
+    window.setTimeout = zuPatchWrappedTimeout;
+    window.setInterval = zuPatchWrappedInterval;
+    wrote = window.setTimeout === zuPatchWrappedTimeout && window.setInterval === zuPatchWrappedInterval;
+  } catch (e) { wrote = false; }
+  if (!wrote) {
+    // 冻结/不可写：回滚已换上的那一半，不能留下半个包装
+    try {
+      if (window.setTimeout === zuPatchWrappedTimeout) {
+        if (hadOwnTimeout) window.setTimeout = origTimeout;
+        else delete window.setTimeout;
+      }
+      if (window.setInterval === zuPatchWrappedInterval) {
+        if (hadOwnInterval) window.setInterval = origInterval;
+        else delete window.setInterval;
+      }
+    } catch (e2) { }
+    return false;
+  }
+  ZU_PATCH_TIMER_PROBE = probe;
+  ZU_PATCH_TIMER_LOST = false;
+  ZU_PATCH_TIMER_ORIG_TIMEOUT = origTimeout;
+  ZU_PATCH_TIMER_ORIG_INTERVAL = origInterval;
+  return true;
+}
+
+/* T1 在位状态（只读、无副作用；观测快照的 timer.supported / timer.lost 消费）：
+ * installed = 本插件包装当前挂在 window.setTimeout 与 window.setInterval 上；
+ * lost = probe 在册但引用已失配（被宿主/外部替换），或失配后 probe 已清的丢样本态；
+ * 从未安装或已正常卸载 → 两者都 false。 */
+function zuPatchTimerProbeState() {
+  var out = { installed: false, lost: false };
+  try {
+    var p = ZU_PATCH_TIMER_PROBE;
+    if (p && zuPatchTimerProbeLive(p)) { out.installed = true; return out; }
+    if (p) { out.lost = true; return out; }
+    if (ZU_PATCH_TIMER_LOST) out.lost = true;
+  } catch (e) { }
+  return out;
+}
+
+/* ---- 运行态自禁用：只置 selfDisabled 并还原，不改 localStorage/config 持久开关 ---- */
+var ZU_PATCH_FAULTS = {};
+var ZU_PATCH_SELF_DISABLED = {};
+
+function zuPatchSelfFault(id) {
+  var n = (ZU_PATCH_FAULTS[id] || 0) + 1;
+  ZU_PATCH_FAULTS[id] = n;
+  if (n >= ZU_PATCH_SELF_FAULT_LIMIT) ZU_PATCH_SELF_DISABLED[id] = true;
+  if (ZU_PATCH_SELF_DISABLED[id]) {
+    try { zuPatchRestore(id); } catch (e) { }
+    zuPatchStatusState(id, "selfDisabled", "self-fault");
+  }
+  return n;
+}
+
+/* ---- 监听/探针总装卸 ---- */
+function zuPatchAllListeners(on) {
+  var vis = on && (zuPatchWants("refocus") || zuPatchWants("hidden"));
+  zuPatchVisListeners(vis);
+  zuPatchFocusListeners(on && zuPatchWants("refocus"));
+  var scroll = on && (zuPatchWants("mask") || zuPatchWants("pace"));
+  zuPatchScrollListener(scroll);
+  zuPatchShareListener(on && zuPatchAppliedState("bigSession") === "applied");
+}
+
+/* ---- zuPatchSync：读 zuRcCfg() 与冲突态，逐项安装/还原（期望与实际分离的唯一写点） ---- */
+function zuPatchDeclare() {
+  for (var i = 0; i < ZU_PATCH_IDS.length; i++) {
+    var id = ZU_PATCH_IDS[i];
+    var want = id === ZU_PATCH_TIMER_ID ? zuPatchTimerWants() : zuPatchWants(id);
+    zuPatchStatusEntry(id, want);
+  }
+}
+
+function zuPatchStampAll(state, reason) {
+  for (var i = 0; i < ZU_PATCH_IDS.length; i++) zuPatchStatusState(ZU_PATCH_IDS[i], state, reason);
+}
+
+function zuPatchTeardownAll(reason) {
+  // 先还原（拆包装 + 代际推进），清完各路句柄后再做 bigSession 恢复补偿（M2，与配置单关路径同序）：
+  // 补偿若在还原前执行，会被仍在位的 loadAllOlder 包装再次拦截（cfg.patches.bigSession
+  // 与总开关是两回事，包装还在时 zuPatchWants 仍为 true）；若在 RESUME_TIMER 清理前排定，
+  // 又会被自己的清理行清掉——所以补偿必须放在清理之后。
+  zuPatchRestoreAll(reason);
+  zuPatchTimerProbeSet(false);
+  zuPatchSidProbeRelease();
+  zuPatchPaneSwitchProbeRelease();
+  ZU_PATCH_PANE_KNOWN = false;
+  ZU_PATCH_PANE_OPEN = false;
+  zuPatchAllListeners(false);
+  if (ZU_PATCH_REFOCUS_FLUSH_TIMER) { zuPatchRawClearTimeout(ZU_PATCH_REFOCUS_FLUSH_TIMER); ZU_PATCH_REFOCUS_FLUSH_TIMER = null; }
+  if (ZU_PATCH_RESUME_TIMER) { zuPatchRawClearTimeout(ZU_PATCH_RESUME_TIMER); ZU_PATCH_RESUME_TIMER = null; }
+  ZU_PATCH_REFOCUS_UNTIL = 0;
+  ZU_PATCH_LAST_BLUR_AT = -1;
+  ZU_PATCH_EFF_CACHE = { at: -1e9, msAdaptive: 0, msOther: 0 };
+  // bigSession 曾拦过：总关/移动模式（同代内）执行恢复补偿（force：保护不再继续，配置不改）。
+  // stale（代际失效）路径里补偿实际是 no-op——zuPatchResumeStore 首行 stale() 直接放弃，旧代
+  // 不再碰宿主；热重载接管路径的旧代补偿由注册表 boot 经门面 resumeBlocked 入口补跑（MINOR 2）。
+  if (ZU_PATCH_BIG_WAS_APPLIED && ZU_PATCH_BLOCKED_STORE) {
+    ZU_PATCH_BIG_WAS_APPLIED = false;
+    try { zuPatchResumeFullHistory(true); } catch (e) { }
+  }
+  ZU_PATCH_BIG_WAS_APPLIED = false;
+  zuPatchStyleRemove();
+  zuPatchRootAttr("mask", false);
+  zuPatchRootAttr("cv", false);
+  zuPatchStampAll("off", String(reason || ""));
+}
+
+/* 非包装类补丁的宿主验证门（冻结接口 §B.6：未登记的补丁即使配置开启也只到 unverified、不安装）。
+   包装类经 zuPatchInstall 第 ⑤ 步过门；直接改 CSS 属性 / 挂监听 / DOM 契约的五个分支（refocus、paneHold、
+   mask、paneSwitch、cv）原先没有这道门——2026-11-29 真机验收里 mask 在未登记宿主上直接 applied 才暴露。
+   未放行时各分支按「关闭」分支同款撤干净已生效的部分，再由这里记 unverified。 */
+function zuPatchDirectGate(id) {
+  if (zuPatchHostVerified(id)) return true;
+  zuPatchStatusState(id, "unverified", "host-unverified");
+  return false;
+}
+
+function zuPatchSync() {
+  if (stale()) { zuPatchTeardownAll("stale"); return; }
+  try { if (window.__zusageMobileMode === true) { zuPatchTeardownAll("mobile-mode"); return; } } catch (eM) { }
+  zuPatchBoot();
+  zuPatchDeclare();
+  var master = zuRcMasterOn();   /* 资源中心总开关 cfg.enabled */
+  if (!master) { zuPatchTeardownAll("master-off"); return; }
+  if (ZU_PATCH_EXTERNAL) {
+    // 冲突已由 zuPatchExternal 还原全部已装补丁；这里只保持 deferred 标注，观测照常独立
+    zuPatchStampAll("deferred", "external-conflict");
+    return;
+  }
+  zuPatchAllListeners(true);
+
+  /* 原生 store：任一 store 类补丁需要时做一次有界发现（缓存到 pane 换代） */
+  var needStore = zuPatchWants("throttle") || zuPatchWants("bigSession") || zuPatchWants("pace") || zuPatchWants("backfill");
+  var raw = needStore ? zuPatchFindRawStore(zuPatchPaneRootEl()) : null;
+
+  /* throttle：渲染通知合并 */
+  if (zuPatchWants("throttle")) {
+    if (ZU_PATCH_SELF_DISABLED["throttle"]) {
+      zuPatchStatusState("throttle", "selfDisabled", "self-fault");
+    } else if (raw) {
+      zuPatchInstall({
+        patchId: "throttle", owner: "perf-patches", target: raw, method: "subscribe", kind: "storeSubscribe",
+        identityCheck: function (t) { return typeof t.subscribe === "function" && t.subscribe.length === 1 && typeof t.getState === "function"; },
+        wrapperFactory: zuPatchMakeThrottleSubscribe,
+      });
+    } else {
+      // 会话 pane 尚未挂载是时机问题（下个同步拍重试），不是身份问题 → deferred
+      zuPatchStatusState("throttle", "deferred", "store-not-found");
+    }
+  } else if (ZU_PATCH_REG["throttle"]) {
+    zuPatchRestore("throttle");
+  } else {
+    zuPatchStatusState("throttle", "off", "");
+  }
+
+  /* adaptive：帧自适应下限（依赖 throttle + 帧观测；观测关闭或样本过期 → deferred） */
+  if (zuPatchWants("adaptive")) {
+    if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("adaptive", "deferred", "needs-throttle");
+    else if (!zuPatchFrameFresh()) zuPatchStatusState("adaptive", "deferred", "frame-obs-unavailable");
+    else zuPatchStatusState("adaptive", "applied", "");
+  } else {
+    zuPatchStatusState("adaptive", "off", "");
+  }
+
+  /* sid 换代探针（R2-B）：任一 store 类补丁（throttle/bigSession/pace/backfill/switchGuard）在位
+   * 即挂载——sid 一变 store 就可能换代，脏标记/换代签名驱动重装；全部关闭才释放。
+   * switchGuard 的状态行只反映它自己的期望与依赖（needs-throttle 不再释放探针，探针同时服务
+   * 其它 store 类补丁）。 */
+  var sidWanted = zuPatchWants("throttle") || zuPatchWants("bigSession") || zuPatchWants("pace") || zuPatchWants("backfill") || zuPatchWants("switchGuard");
+  var sidPaneEl = sidWanted ? zuPatchPaneRootEl() : null;
+  var sidProbeOk = sidPaneEl ? zuPatchSidProbeEnsure(sidPaneEl) : false;
+  if (zuPatchWants("switchGuard")) {
+    if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("switchGuard", "deferred", "needs-throttle");
+    else if (!sidProbeOk) zuPatchStatusState("switchGuard", "deferred", "pane-not-found");
+    else zuPatchStatusState("switchGuard", "applied", "");
+  } else {
+    zuPatchStatusState("switchGuard", "off", "");
+  }
+  if (!sidWanted) zuPatchSidProbeRelease();
+
+  /* hidden：后台降频（实际生效点在 throttle wrapper 的 hidden 分支，MINOR 4）——throttle 未
+   * 实际生效时按依赖缺失标 deferred needs-throttle，不虚标 applied。 */
+  if (zuPatchWants("hidden")) {
+    if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("hidden", "deferred", "needs-throttle");
+    else zuPatchStatusState("hidden", "applied", "");
+  } else {
+    zuPatchStatusState("hidden", "off", "");
+  }
+
+  /* refocus：回前台合并（独立；visibility/blur/focus 监听） */
+  if (zuPatchWants("refocus")) {
+    if (!zuPatchDirectGate("refocus")) {
+      zuPatchFocusListeners(false);
+      if (ZU_PATCH_REFOCUS_FLUSH_TIMER) { zuPatchRawClearTimeout(ZU_PATCH_REFOCUS_FLUSH_TIMER); ZU_PATCH_REFOCUS_FLUSH_TIMER = null; }
+      ZU_PATCH_REFOCUS_UNTIL = 0;
+    } else {
+      zuPatchVisListeners(true);
+      zuPatchFocusListeners(true);
+      zuPatchStatusState("refocus", "applied", "");
+    }
+  } else {
+    zuPatchFocusListeners(false);
+    if (ZU_PATCH_REFOCUS_FLUSH_TIMER) { zuPatchRawClearTimeout(ZU_PATCH_REFOCUS_FLUSH_TIMER); ZU_PATCH_REFOCUS_FLUSH_TIMER = null; }
+    ZU_PATCH_REFOCUS_UNTIL = 0;
+    zuPatchStatusState("refocus", "off", "");
+  }
+
+  /* paneHold：面板常开保护（pane DOM 契约） */
+  if (zuPatchWants("paneHold")) {
+    if (!zuPatchDirectGate("paneHold")) {
+      ZU_PATCH_PANE_KNOWN = false;
+      ZU_PATCH_PANE_OPEN = false;
+    } else if (zuPatchPaneProbeSync()) {
+      ZU_PATCH_PANE_OPEN = zuPatchReadPaneOpen();
+      zuPatchStatusState("paneHold", "applied", "");
+    } else {
+      zuPatchStatusState("paneHold", "deferred", "pane-not-found");
+    }
+  } else {
+    ZU_PATCH_PANE_KNOWN = false;
+    ZU_PATCH_PANE_OPEN = false;
+    zuPatchStatusState("paneHold", "off", "");
+  }
+
+  /* quiet：面板期进一步合并（依赖 throttle + paneHold） */
+  if (zuPatchWants("quiet")) {
+    if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("quiet", "deferred", "needs-throttle");
+    else if (zuPatchAppliedState("paneHold") !== "applied") zuPatchStatusState("quiet", "deferred", "needs-paneHold");
+    else zuPatchStatusState("quiet", "applied", "");
+  } else {
+    zuPatchStatusState("quiet", "off", "");
+  }
+
+  /* mask：滚动期关消息层遮罩（CSS 属性补丁；选择器失配 → unverified） */
+  if (zuPatchWants("mask")) {
+    if (!zuPatchDirectGate("mask")) {
+      zuPatchScrollListener(zuPatchWants("pace"));
+      zuPatchRootAttr("mask", false);
+    } else if (!zuPatchQueryOne('[data-v4-timeline-message-layer="true"]')) {
+      zuPatchStatusState("mask", "unverified", "selector-missing");
+      zuPatchRootAttr("mask", false);
+    } else {
+      zuPatchStyleEnsure();
+      zuPatchScrollListener(true);
+      zuPatchStatusState("mask", "applied", "");
+    }
+  } else {
+    zuPatchScrollListener(zuPatchWants("pace"));
+    zuPatchRootAttr("mask", false);
+    zuPatchStatusState("mask", "off", "");
+  }
+
+  /* paneSwitch：开合 420ms 保护（CSS + MutationObserver） */
+  if (zuPatchWants("paneSwitch")) {
+    if (!zuPatchDirectGate("paneSwitch")) {
+      zuPatchPaneSwitchProbeRelease();
+    } else if (!zuPatchPaneProbeSync() || !zuPatchPaneSwitchProbeEnsure()) {
+      zuPatchStatusState("paneSwitch", "unverified", "selector-missing");
+      zuPatchPaneSwitchProbeRelease();
+    } else {
+      ZU_PATCH_PANE_OPEN = zuPatchReadPaneOpen();
+      zuPatchStyleEnsure();
+      zuPatchStatusState("paneSwitch", "applied", "");
+    }
+  } else {
+    zuPatchPaneSwitchProbeRelease();
+    zuPatchStatusState("paneSwitch", "off", "");
+  }
+
+  /* cv：turn 行 content-visibility（CSS 属性补丁） */
+  if (zuPatchWants("cv")) {
+    if (!zuPatchDirectGate("cv")) {
+      zuPatchRootAttr("cv", false);
+    } else if (!zuPatchQueryOne('[data-v4-turn-unit="true"]')) {
+      zuPatchStatusState("cv", "unverified", "selector-missing");
+      zuPatchRootAttr("cv", false);
+    } else {
+      zuPatchStyleEnsure();
+      zuPatchRootAttr("cv", true);
+      zuPatchStatusState("cv", "applied", "");
+    }
+  } else {
+    zuPatchRootAttr("cv", false);
+    zuPatchStatusState("cv", "off", "");
+  }
+
+  /* bigSession：loadAllOlder 守卫（永不进均衡；关闭时只补真被拦的 store） */
+  if (zuPatchWants("bigSession")) {
+    if (ZU_PATCH_SELF_DISABLED["bigSession"]) {
+      zuPatchStatusState("bigSession", "selfDisabled", "self-fault");
+    } else if (raw) {
+      zuPatchInstall({
+        patchId: "bigSession", owner: "perf-patches", target: raw, method: "loadAllOlder", kind: "storeMethod",
+        identityCheck: function (t) { return typeof t.loadAllOlder === "function"; },
+        wrapperFactory: zuPatchMakeLoadAllGuard,
+      });
+      zuPatchShareListener(zuPatchAppliedState("bigSession") === "applied");
+    } else {
+      zuPatchStatusState("bigSession", "unverified", "store-not-found");
+    }
+  } else {
+    zuPatchShareListener(false);
+    if (ZU_PATCH_REG["bigSession"] || ZU_PATCH_BIG_WAS_APPLIED) {
+      zuPatchRestore("bigSession");
+      if (ZU_PATCH_BLOCKED_STORE) {
+        try { zuPatchResumeFullHistory(); } catch (eR) { }
+      }
+    }
+    zuPatchStatusState("bigSession", "off", "");
+  }
+  ZU_PATCH_BIG_WAS_APPLIED = zuPatchAppliedState("bigSession") === "applied";
+
+  /* pace + backfill：共享唯一 loadOlder 包装（patchId "pace" 持层；backfill 镜像层状态） */
+  var paceWants = zuPatchWants("pace"), backfillWants = zuPatchWants("backfill");
+  if (paceWants || backfillWants) {
+    if (!raw) {
+      zuPatchStatusState("pace", "unverified", "store-not-found");
+      zuPatchStatusState("backfill", "unverified", "store-not-found");
+    } else {
+      var stPace = zuPatchInstall({
+        patchId: "pace", owner: "perf-patches", target: raw, method: "loadOlder", kind: "storeMethod",
+        identityCheck: function (t) { return typeof t.loadOlder === "function"; },
+        wrapperFactory: zuPatchMakeLoadOlderWrap,
+      });
+      if (stPace.appliedState === "applied" && ZU_PATCH_STORE_PERF_AT < 0) ZU_PATCH_STORE_PERF_AT = zuPatchNow();
+      zuPatchStatusState("pace", stPace.appliedState === "applied" ? "applied" : stPace.appliedState, stPace.reason);
+      zuPatchStatusState("backfill", stPace.appliedState === "applied" ? (backfillWants ? "applied" : "off") : stPace.appliedState, stPace.reason);
+    }
+  } else {
+    if (ZU_PATCH_REG["pace"]) zuPatchRestore("pace");
+    ZU_PATCH_STORE_PERF_AT = -1;
+    zuPatchStatusState("pace", "off", "");
+    zuPatchStatusState("backfill", "off", "");
+  }
+
+  /* T1：observations.timer（实验；宿主验证门同样生效） */
+  if (zuPatchTimerWants()) {
+    if (ZU_PATCH_SELF_DISABLED[ZU_PATCH_TIMER_ID]) {
+      zuPatchStatusState(ZU_PATCH_TIMER_ID, "selfDisabled", "self-fault");
+    } else if (!zuPatchHostVerified(ZU_PATCH_TIMER_ID)) {
+      zuPatchStatusState(ZU_PATCH_TIMER_ID, "unverified", "host-unverified");
+    } else {
+      var okT = zuPatchTimerProbeSet(true);
+      if (!okT && ZU_PATCH_TIMER_EXT_WRAP) {
+        /* MINOR 1：首装遇外部定时器包装 → conflict（非 unverified），B.6 门对 T1 生效 */
+        zuPatchStatusState(ZU_PATCH_TIMER_ID, "conflict", "external-wrap-timer");
+      } else {
+        zuPatchStatusState(ZU_PATCH_TIMER_ID, okT ? "applied" : "unverified", okT ? "" : (ZU_PATCH_TIMER_LOST ? "timer-lost" : "timer-frozen"));
+      }
+    }
+  } else {
+    zuPatchTimerProbeSet(false);
+    zuPatchStatusState(ZU_PATCH_TIMER_ID, "off", "");
+  }
+}
+
+/* ---- 补丁侧 dispose 清理（冻结入口是注册表的 zuPatchDispose，先走这里再清注册表状态）：
+ * 撤全部包装/监听/observer/CSS/定时器，热重载后新代际不残留旧句柄。 ---- */
+function zuPatchTeardownDispose() {
+  try { zuPatchTeardownAll("dispose"); } catch (e) { zuPatchFault("dispose"); }
+  ZU_PATCH_FAULTS = {};
+  ZU_PATCH_SELF_DISABLED = {};
+  ZU_PATCH_STORE_PANE = null;
+  ZU_PATCH_STORE_GEN = null;
+  ZU_PATCH_STORE_REF = null;
+  ZU_PATCH_STORE_PERF_AT = -1;
+  ZU_PATCH_STORE_DIRTY = false;
+  ZU_PATCH_TIMER_ORIG_TIMEOUT = null;
+  ZU_PATCH_TIMER_ORIG_INTERVAL = null;
+  ZU_PATCH_TIMER_LOST = false;
+  ZU_PATCH_TIMER_EXT_WRAP = "";
+  ZU_PATCH_BGFLUSHERS.length = 0;
+  ZU_PATCH_BUDGET_MS = 0;
+}
+
+
   /* ---------- v486 项目菜单「在 Finder 中打开」（specs/project-open-folder-menu.md） ----------
    * 宿主项目侧栏两类 Radix 菜单（项目行右键 contextmenu、行内「…」dropdown）弹出时注入一枚
    * 「在 Finder 中打开」（文案跟随宿主 appHeader.openInFinder / openInFileExplorer /
@@ -10339,6 +13752,6387 @@
     zuOpfCtxRow = null; zuOpfCtxAt = 0;
   }
   zuOpfScan();   // 热重载重注入后立即补一次（跨代际存活的已开菜单）
+/* src/overlay/05-resmon-registry.js —— 资源中心注册表：三范围、11 项指标、图标、配置 schema v2 归一化、格式化与严重度判定（specs/resource-center-interfaces.md §B.3） */
+  /* ---------- 资源中心（specs/resource-performance-center.md）：注册表与配置 v2。
+   * 本分片是进程级模块：只声明 var 与 function，顶层不调用其它模块、不触 DOM。
+   * V1 的 normalizeSysmonCfg（00 分片）逐字保留；zuRcRegNormalize 在其结果上叠加 V2 键，
+   * 旧键旧值一律带走、新增项按默认（不强开）。 */
+  var ZU_RC_SCOPES = [
+    { id: "system", zh: "整机系统", short: "系统", en: "System", shortEn: "System", icon: "monitor" },
+    { id: "electron", zh: "ZCode 应用", short: "应用", en: "ZCode app", shortEn: "App", icon: "app" },   // 范围 = ZCode 进程树（specs/app-scope-process-tree.md），键名沿用 electron
+    { id: "plugin", zh: "插件自身", short: "插件", en: "This plugin", shortEn: "Plugin", icon: "puzzle" }
+  ];
+  /* 默认显示序即数组序。pct：该范围是否百分比型（顶部 2px 进度线）；head：顶部标签覆盖
+   * （性能在系统/Electron 范围都是当前宿主窗口帧 P95，只显示一次并标注「帧 P95」，插件范围标「任务」）。 */
+  var ZU_RC_METRICS = [
+    { id: "cpu", zh: "CPU", en: "CPU", icon: "cpu", scopes: ["system", "electron", "plugin"],
+      unit: { system: "percent", electron: "percent", plugin: "percent" }, on: true, prio: "high", pct: { system: true, electron: true, plugin: true } },
+    { id: "memory", zh: "内存", en: "Memory", icon: "memory", scopes: ["system", "electron", "plugin"],
+      unit: { system: "percent", electron: "bytes", plugin: "bytes" }, on: true, prio: "high", pct: { system: true } },
+    { id: "storage", zh: "存储", en: "Storage", icon: "storage", scopes: ["system", "electron", "plugin"],
+      unit: { system: "bytes", electron: "bytes", plugin: "bytes" }, on: true, prio: "normal", pct: { system: true } },
+    { id: "network", zh: "网络", en: "Network", icon: "network", scopes: ["system", "electron", "plugin"],
+      unit: { system: "bytes/s", electron: "bytes/s", plugin: "bytes/s" }, on: true, prio: "normal", pct: {} },
+    { id: "diskIo", zh: "磁盘 I/O", en: "Disk I/O", icon: "diskIo", scopes: ["system", "electron", "plugin"],
+      unit: { system: "bytes/s", electron: "bytes/s", plugin: "bytes/s" }, on: false, prio: "low", pct: {} },
+    { id: "gpu", zh: "GPU", en: "GPU", icon: "gpu", scopes: ["system", "electron", "plugin"],
+      unit: { system: "percent", electron: "percent", plugin: "percent" }, on: false, prio: "normal", pct: { system: true } },
+    { id: "temperature", zh: "温度", en: "Temperature", icon: "temperature", scopes: ["system"],
+      unit: { system: "celsius" }, on: false, prio: "low", pct: {} },
+    { id: "battery", zh: "电池", en: "Battery", icon: "battery", scopes: ["system"],
+      unit: { system: "percent" }, on: false, prio: "low", pct: { system: true } },
+    { id: "processes", zh: "进程", en: "Processes", icon: "processes", scopes: ["system", "electron", "plugin"],
+      unit: { system: "count", electron: "count", plugin: "count" }, on: false, prio: "low", pct: {} },
+    { id: "uptime", zh: "运行时间", en: "Uptime", icon: "uptime", scopes: ["system", "electron", "plugin"],
+      unit: { system: "seconds", electron: "seconds", plugin: "seconds" }, on: false, prio: "low", pct: {} },
+    { id: "performance", zh: "性能", en: "Performance", icon: "performance", scopes: ["system", "electron", "plugin"],
+      unit: { system: "load", electron: "ms", plugin: "ms" }, on: false, prio: "high", pct: {},
+      /* 帧值只归属窗口：system 与 electron 两个范围在顶栏合成一段「帧 P95」（值取 electron 样本）——只显示一次、
+       * 不伪造双值；plugin 段标签「任务」。head 的值是 [zh, en]，消费方按语言取。 */
+      frame: { scopes: ["system", "electron"], sample: "electron", head: ["帧 P95", "Frame P95"] },
+      head: { electron: ["帧 P95", "Frame P95"], plugin: ["任务", "Task"] } }
+  ];
+  /* 观测项（15）：timer（T1）与 anchor（滚动锚点）是实验项，默认关。 */
+  var ZU_RC_OBS_KEYS = ["frame", "longtask", "laf", "lafCtx", "dom", "scroll", "input", "session", "older", "switch", "pane", "browser", "internal", "timer", "anchor"];
+  var ZU_RC_OBS_OFF = { timer: true, anchor: true };
+  /* 宿主补丁：9 常规 + 4 实验，全部默认关。 */
+  var ZU_RC_PATCH_KEYS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus", "pace", "cv", "quiet", "backfill"];
+  var ZU_RC_PATCH_REGULAR = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus"];   // 前九项常规；其后四项实验永不进「均衡」
+  var ZU_RC_COLLECT_SEC = [1, 3, 5, 10, 30];
+  var ZU_RC_LOG_MB = [20, 50, 100, 200];
+  /* 24×24 线性图标（stroke 1.7 currentColor），统一 viewBox，无 Emoji 无联网字体。 */
+  var ZU_RC_ICONS = {
+    cpu: '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>',
+    memory: '<rect x="3" y="6" width="18" height="10" rx="2"/><path d="M7 10v2m5-2v2m5-2v2M6 16v3m4-3v3m4-3v3m4-3v3"/>',
+    storage: '<rect x="4" y="3" width="16" height="18" rx="3"/><circle cx="12" cy="10" r="3"/><path d="m14 12-3 4m-3 2h.01m4 0h.01"/>',
+    network: '<path d="M7 3v18m-4-4 4 4 4-4m6 4V3m-4 4 4-4 4 4"/>',
+    diskIo: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 2 4 3 8 3s8-1 8-3V5M4 12v7c0 2 4 3 8 3s8-1 8-3v-7"/>',
+    gpu: '<rect x="3" y="5" width="18" height="13" rx="2"/><circle cx="9" cy="11.5" r="3"/><circle cx="16" cy="11.5" r="3"/><path d="M7 18v3m4-3v3m4-3v3"/>',
+    temperature: '<path d="M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0zM12 8v9"/><circle cx="12" cy="18" r="1"/>',
+    battery: '<rect x="3" y="6" width="16" height="12" rx="2"/><path d="M21 10v4M6 9h9v6H6z"/>',
+    processes: '<path d="m12 3 9 5-9 5-9-5 9-5zm-9 9 9 5 9-5m-18 4 9 5 9-5"/>',
+    uptime: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    performance: '<path d="M2 12h5l3-7 4 14 3-7h5"/>',
+    activity: '<path d="M2 12h5l3-7 4 14 3-7h5"/>',
+    monitor: '<rect x="3" y="3" width="18" height="13" rx="2"/><path d="M12 16v4m-5 1h10"/>',
+    app: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 8h18M7 5.5h.01m3 0h.01"/>',
+    puzzle: '<path d="M3 9V4h6a3 3 0 1 1 6 0h6v6a3 3 0 1 0 0 6v5h-6a3 3 0 1 0-6 0H3v-6a3 3 0 1 0 0-6z"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M10 2h4l1 3 3 1 3 3-2 3 1 3-3 3-3-1-2 4-4-1-1-3-3-1-2-3 2-3-1-3 3-3 3 1z"/>',
+    down: '<path d="m6 9 6 6 6-6"/>', up: '<path d="m6 15 6-6 6 6"/>',
+    left: '<path d="m15 6-6 6 6 6"/>', right: '<path d="m9 6 6 6-6 6"/>',
+    warning: '<path d="M12 3 2 21h20L12 3zm0 6v5m0 3h.01"/>',
+    pin: '<path d="M9 3h6l-1 7 4 4v2H6v-2l4-4-1-7zm3 13v6"/>',
+    download: '<path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/>',
+    copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/>',
+    refresh: '<path d="M20 8a8 8 0 1 0 0 8M20 3v5h-5"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
+    x: '<path d="m6 6 12 12M6 18 18 6"/>', check: '<path d="m5 12 4 4L19 6"/>',
+    grip: '<path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01" stroke-width="3"/>',
+    layout: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18m-9 0v12"/>',
+    wrench: '<path d="M14 6a6 6 0 0 0-8 8L2 18l4 4 4-4a6 6 0 0 0 8-8l-4 4-4-4z"/>',
+    zap: '<path d="m13 2-9 12h7l-1 8 10-12h-7z"/>',
+    list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+    eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
+    panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
+    search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>'
+  };
+  function zuRcMetricDef(id) {
+    for (var i = 0; i < ZU_RC_METRICS.length; i++) if (ZU_RC_METRICS[i].id === id) return ZU_RC_METRICS[i];
+    return null;
+  }
+  function zuRcScopeDef(id) {
+    for (var i = 0; i < ZU_RC_SCOPES.length; i++) if (ZU_RC_SCOPES[i].id === id) return ZU_RC_SCOPES[i];
+    return ZU_RC_SCOPES[0];
+  }
+  function zuRcIcon(name, cls) {
+    var p = ZU_RC_ICONS[name] || ZU_RC_ICONS.activity;
+    return '<svg class="' + (cls ? cls : "zu-rc-ico") + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + p + "</svg>";
+  }
+  /* 注册表层面的适用性：温度/电池只对系统范围有定义；其余三元都在表内（取不到由样本 state 表达）。 */
+  function zuRcApplicable(id, scope) {
+    var def = zuRcMetricDef(id);
+    return !!(def && def.scopes.indexOf(scope) >= 0);
+  }
+  function zuRcDefaultCfg() {
+    var m = {}, prio = {}, order = [], patches = {}, obs = {}, i, d, k;
+    for (i = 0; i < ZU_RC_METRICS.length; i++) {
+      d = ZU_RC_METRICS[i];
+      m[d.id] = !!d.on; prio[d.id] = d.prio; order.push(d.id);
+    }
+    m.mem = m.memory; m.disk = m.storage;   // 旧键别名（V1 读路径零改动）
+    for (i = 0; i < ZU_RC_PATCH_KEYS.length; i++) patches[ZU_RC_PATCH_KEYS[i]] = false;
+    for (i = 0; i < ZU_RC_OBS_KEYS.length; i++) obs[ZU_RC_OBS_KEYS[i]] = !ZU_RC_OBS_OFF[ZU_RC_OBS_KEYS[i]];
+    return {
+      schemaVersion: 2, enabled: true, skin: "C", format: "auto",
+      enabledScopes: ["system", "electron", "plugin"], activeScope: "system", compareScopes: ["system", "electron"],
+      metricOrder: order, metricPriority: prio,
+      metrics: m, autoCollapse: true, alertPriority: true,
+      intervalMs: 5000, diskIntervalMs: 60000, warnColors: true, projectVol: true, systemVol: true,
+      netIntervalMs: 2000, ioIntervalMs: 5000, dirScanIntervalMs: 120000, gpuIntervalMs: 5000, tempIntervalMs: 10000, batteryIntervalMs: 30000,
+      procNetIntervalMs: 10000,
+      history: true,
+      thresholds: { cpuWarn: 80, cpuCrit: 90, memWarn: 85, memCrit: 90, diskFreeWarn: 15, diskFreeCrit: 10, warnMs: 50, badMs: 100, batteryLow: 20 },
+      observe: true, collectSec: 5, observations: obs,
+      protectionMode: "observe", patches: patches, customPatchSnapshot: Object.assign({}, patches), throttleMs: 120,
+      diagnostics: { log: false, logBudgetMB: 50, retentionDays: 14 }
+    };
+  }
+  /* 注册表顶层 var 是否已赋值：00 分片加载期调用归一化前必须先探测（函数提升、var 赋值不提升） */
+  function zuRcRegReady() { return Array.isArray(ZU_RC_METRICS) && Array.isArray(ZU_RC_SCOPES); }
+  function zuRcRegNormalize(raw, strict) {
+    var c = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    var dflt = zuRcDefaultCfg();
+    var out = normalizeSysmonCfg(c);   // V1 键：旧值保留、clamp 规则不变
+    function bool(v, dflt) { return v === 0 || v === false ? false : v === 1 || v === true ? true : dflt; }
+    function clamp(v, lo, hi, dflt) { var n = Math.floor(Number(v)); return isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt; }
+    function intv(v, lo, hi, dflt) { var n = Number(v); return isFinite(n) && n > 0 ? Math.min(hi, Math.max(lo, Math.round(n))) : dflt; }
+    function obj(v) { return v && typeof v === "object" && !Array.isArray(v) ? v : {}; }
+    function inList(v, list, dflt) { return list.indexOf(v) >= 0 ? v : dflt; }
+    var i, k, def;
+    /* 指标开关：规范键优先，v1 对象只有旧键时读旧键（mem→memory、disk→storage），双键同值写回 */
+    var m = obj(c.metrics), metrics = {};
+    for (i = 0; i < ZU_RC_METRICS.length; i++) {
+      def = ZU_RC_METRICS[i];
+      var legacy = def.id === "memory" ? "mem" : def.id === "storage" ? "disk" : null;
+      var v = c.metrics && c.metrics[def.id] !== undefined ? c.metrics[def.id] : legacy && m[legacy] !== undefined ? m[legacy] : undefined;
+      metrics[def.id] = bool(v, def.on);
+    }
+    metrics.mem = metrics.memory; metrics.disk = metrics.storage;
+    /* 范围：白名单去重，至少一范围；当前范围与配对随之修正（配对不重复、只剩一范围则单值） */
+    var scopes = [];
+    if (Array.isArray(c.enabledScopes)) {
+      for (i = 0; i < c.enabledScopes.length && scopes.length < 4; i++) {
+        if (ZU_RC_SCOPES.some(function (s) { return s.id === c.enabledScopes[i]; }) && scopes.indexOf(c.enabledScopes[i]) < 0) scopes.push(c.enabledScopes[i]);
+      }
+    }
+    if (!scopes.length) scopes = Array.isArray(c.enabledScopes) ? ["system"] : dflt.enabledScopes.slice();   // 缺键取默认三范围；显式给空才退单范围
+    var active = scopes.indexOf(c.activeScope) >= 0 ? c.activeScope : scopes[0];
+    var pair = [];
+    if (Array.isArray(c.compareScopes)) {
+      for (i = 0; i < c.compareScopes.length && pair.length < 2; i++) {
+        if (scopes.indexOf(c.compareScopes[i]) >= 0 && pair.indexOf(c.compareScopes[i]) < 0) pair.push(c.compareScopes[i]);
+      }
+    }
+    for (i = 0; i < scopes.length && pair.length < 2; i++) if (pair.indexOf(scopes[i]) < 0) pair.push(scopes[i]);
+    /* 排序：去重剔非法，缺项按注册表序补尾；优先级非法回注册表默认 */
+    var order = [];
+    if (Array.isArray(c.metricOrder)) {
+      for (i = 0; i < c.metricOrder.length; i++) if (zuRcMetricDef(c.metricOrder[i]) && order.indexOf(c.metricOrder[i]) < 0) order.push(c.metricOrder[i]);
+    }
+    for (i = 0; i < ZU_RC_METRICS.length; i++) if (order.indexOf(ZU_RC_METRICS[i].id) < 0) order.push(ZU_RC_METRICS[i].id);
+    var pr = obj(c.metricPriority), prio = {};
+    for (i = 0; i < ZU_RC_METRICS.length; i++) {
+      def = ZU_RC_METRICS[i];
+      prio[def.id] = inList(pr[def.id], ["high", "normal", "low"], def.prio);
+    }
+    var th = out.thresholds, tr = obj(c.thresholds);
+    var warnMs = clamp(tr.warnMs, 1, 4999, dflt.thresholds.warnMs), badMs = clamp(tr.badMs, 2, 10000, dflt.thresholds.badMs);
+    if (badMs <= warnMs && !strict) badMs = Math.min(10000, warnMs + 1);   // 读入的遗留非法关系按上游同款修正；写入路径（strict）交由 zuRcSetCfg 拒绝
+    th.warnMs = warnMs; th.badMs = badMs;
+    th.batteryLow = clamp(tr.batteryLow, 1, 99, dflt.thresholds.batteryLow);
+    var obs = {}, ob = obj(c.observations);
+    for (i = 0; i < ZU_RC_OBS_KEYS.length; i++) { k = ZU_RC_OBS_KEYS[i]; obs[k] = bool(ob[k], dflt.observations[k]); }
+    var patches = {}, pa = obj(c.patches);
+    for (i = 0; i < ZU_RC_PATCH_KEYS.length; i++) { k = ZU_RC_PATCH_KEYS[i]; patches[k] = bool(pa[k], false); }
+    var snap = {}, sn = obj(c.customPatchSnapshot);
+    for (i = 0; i < ZU_RC_PATCH_KEYS.length; i++) { k = ZU_RC_PATCH_KEYS[i]; snap[k] = bool(sn[k], false); }
+    var dg = obj(c.diagnostics);
+    var mode = inList(c.protectionMode, ["observe", "balanced", "custom"], "observe");
+    if (mode === "observe") for (i = 0; i < ZU_RC_PATCH_KEYS.length; i++) patches[ZU_RC_PATCH_KEYS[i]] = false;   // 仅观测：补丁恒关
+    var collect = Number(c.collectSec);
+    out = Object.assign(out, {
+      schemaVersion: 2,
+      /* 总开关（2026-11-29 起与状态条「系统状态」格的开关 state.show.sysmon 分开）：默认开（2026-11-30 用户决定）——
+       * 显式布尔照用，缺键或其它值按开；只有显式关才关，关过一次就一直保持关。
+       * 原 location 键（顶部 / 原状态栏位置）同时删除：顶栏只挂标题栏，读到的旧值一律忽略。 */
+      enabled: bool(c.enabled, true),
+      skin: inList(c.skin, ["A", "B", "C"], "C"),
+      enabledScopes: scopes, activeScope: active, compareScopes: pair,
+      metricOrder: order, metricPriority: prio, metrics: metrics,
+      autoCollapse: bool(c.autoCollapse, true), alertPriority: bool(c.alertPriority, true),
+      netIntervalMs: intv(c.netIntervalMs, 2000, 60000, dflt.netIntervalMs),
+      ioIntervalMs: intv(c.ioIntervalMs, 2000, 60000, dflt.ioIntervalMs),
+      dirScanIntervalMs: intv(c.dirScanIntervalMs, 30000, 600000, dflt.dirScanIntervalMs),
+      gpuIntervalMs: intv(c.gpuIntervalMs, 3000, 60000, dflt.gpuIntervalMs),
+      tempIntervalMs: intv(c.tempIntervalMs, 5000, 120000, dflt.tempIntervalMs),
+      batteryIntervalMs: intv(c.batteryIntervalMs, 10000, 600000, dflt.batteryIntervalMs),
+      procNetIntervalMs: intv(c.procNetIntervalMs, 10000, 60000, dflt.procNetIntervalMs),   // 应用范围的进程级网络（组 pnet）
+      history: bool(c.history, true),
+      observe: bool(c.observe, true),
+      collectSec: ZU_RC_COLLECT_SEC.indexOf(collect) >= 0 ? collect : dflt.collectSec,
+      observations: obs,
+      protectionMode: mode, patches: patches, customPatchSnapshot: snap,
+      throttleMs: clamp(c.throttleMs, 30, 1000, dflt.throttleMs),
+      diagnostics: {
+        log: bool(dg.log, false),
+        logBudgetMB: ZU_RC_LOG_MB.indexOf(Number(dg.logBudgetMB)) >= 0 ? Number(dg.logBudgetMB) : dflt.diagnostics.logBudgetMB,
+        retentionDays: clamp(dg.retentionDays, 1, 30, dflt.diagnostics.retentionDays)
+      }
+    });
+    for (k in c) if (Object.prototype.hasOwnProperty.call(c, k) && !Object.prototype.hasOwnProperty.call(out, k)) out[k] = c[k];   // 未知键保留
+    delete out.location;   // 例外：「展示位置」已删除（2026-11-29），旧配置里的值不再随未知键保留下去
+    return out;
+  }
+  function zuRcCfg() { return state.sysmonCfg; }
+  /* 采集需求块：metrics 是顶部展示门，不参与采样（§D「详情有需求才采集」）——details=true
+   * （Tooltip 打开）时上报全部注册指标（11 个规范 id，mem/disk 别名不进列表），否则只报已启用。 */
+  function zuRcRcBlock(cfg, details) {
+    var ids = [], i;
+    if (details) {
+      for (i = 0; i < ZU_RC_METRICS.length; i++) ids.push(ZU_RC_METRICS[i].id);
+    } else {
+      for (i = 0; i < ZU_RC_METRICS.length; i++) if (cfg.metrics[ZU_RC_METRICS[i].id]) ids.push(ZU_RC_METRICS[i].id);
+    }
+    return {
+      proto: 2, metrics: ids, scopes: cfg.enabledScopes.slice(),
+      intervals: {
+        cpu: cfg.intervalMs, disk: cfg.diskIntervalMs, dirs: cfg.dirScanIntervalMs, net: cfg.netIntervalMs,
+        io: cfg.ioIntervalMs, gpu: cfg.gpuIntervalMs, temp: cfg.tempIntervalMs, batt: cfg.batteryIntervalMs, pnet: cfg.procNetIntervalMs
+      },
+      details: !!details
+    };
+  }
+  /* 配置写入的唯一出口：深合并已知嵌套键 → 候选归一化 → 阈值关系校验（非法不写入，回填原生效值）
+   * → 持久化 → 重发订阅 → 通知监听者。 */
+  function zuRcSetCfg(patch) {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) return { ok: false, errors: [{ key: "", msg: "invalid patch" }] };
+    var cur = zuRcCfg(), next = JSON.parse(JSON.stringify(cur)), k;
+    var NESTED = ["metrics", "thresholds", "observations", "patches", "customPatchSnapshot", "diagnostics", "metricPriority"];
+    for (k in patch) {
+      if (!Object.prototype.hasOwnProperty.call(patch, k)) continue;
+      if (NESTED.indexOf(k) >= 0 && patch[k] && typeof patch[k] === "object" && !Array.isArray(patch[k])) {
+        next[k] = Object.assign({}, next[k] || {}, patch[k]);
+      } else next[k] = patch[k];
+    }
+    /* 预设语义：离开 custom 前存快照；切到 custom 恢复快照；切到均衡取「当前宿主已验证常规项」；仅观测恒全关 */
+    var toMode = patch.protectionMode;
+    if (toMode && toMode !== cur.protectionMode) {
+      if (cur.protectionMode === "custom") next.customPatchSnapshot = Object.assign({}, cur.patches);
+      if (toMode === "custom") next.patches = Object.assign({}, next.customPatchSnapshot);
+      if (toMode === "balanced") {
+        var set = typeof zuPatchBalancedSet === "function" ? zuPatchBalancedSet() : {};
+        var bp = {};
+        for (var bi = 0; bi < ZU_RC_PATCH_KEYS.length; bi++) bp[ZU_RC_PATCH_KEYS[bi]] = ZU_RC_PATCH_REGULAR.indexOf(ZU_RC_PATCH_KEYS[bi]) >= 0 && ZU_RC_PATCH_KEYS[bi] !== "bigSession" && set[ZU_RC_PATCH_KEYS[bi]] === true;
+        next.patches = bp;
+      }
+    }
+    if (patch.patches && toMode === undefined && next.protectionMode !== "custom") next.protectionMode = "custom";   // 逐项改动即进入自定义
+    if (next.protectionMode === "custom") next.customPatchSnapshot = Object.assign({}, next.patches);
+    next = zuRcRegNormalize(next, true);
+    var th = next.thresholds, errors = [];
+    function bad(key, msg) { errors.push({ key: key, msg: msg }); }
+    if (th.cpuWarn >= th.cpuCrit) bad("thresholds.cpuWarn", L("CPU 预警阈值必须小于危险阈值", "CPU warn threshold must be below crit threshold"));
+    if (th.memWarn >= th.memCrit) bad("thresholds.memWarn", L("内存预警阈值必须小于危险阈值", "Memory warn threshold must be below crit threshold"));
+    if (th.diskFreeWarn <= th.diskFreeCrit) bad("thresholds.diskFreeWarn", L("磁盘可用率预警阈值必须大于危险阈值", "Disk-free warn threshold must be above crit threshold"));
+    if (th.warnMs >= th.badMs) bad("thresholds.warnMs", L("帧 P95 预警阈值必须小于危险阈值", "Frame warn threshold must be below crit threshold"));
+    if (errors.length) return { ok: false, errors: errors };
+    state.sysmonCfg = next;
+    try { if (typeof persistSysmonCfg === "function") persistSysmonCfg(); } catch (e) { }
+    try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(true); } catch (e) { }
+    if (typeof zuRcStoreNotify === "function") zuRcStoreNotify("cfg");
+    return { ok: true, cfg: next };
+  }
+  function zuRcReasonText(reason) {
+    var map = {
+      "shared-process": ["与宿主共享进程，无法拆分", "Shared with the host process; cannot be isolated"],
+      "no-attribution": ["本平台没有按进程的 GPU 时间数据（macOS 才有）", "No per-process GPU time data on this platform (macOS only)"],
+      "no-process-traffic": ["本平台没有按进程读流量的接口（macOS 才有）", "No per-process traffic API on this platform (macOS only)"],
+      "no-process-io": ["本平台没有按进程读磁盘 I/O 的接口（macOS / Linux 才有）", "No per-process disk I/O API on this platform (macOS / Linux only)"],
+      "no-process-tree": ["取不到 ZCode 的进程树", "Could not read the ZCode process tree"],
+      "no-helper": ["读不到磁盘 I/O 助手（需要 Python 的 ctypes 与系统 libproc）", "No disk I/O helper (needs Python ctypes and the system libproc)"],
+      "helper-mismatch": ["磁盘 I/O 助手与系统接口对不上，已停用", "Disk I/O helper mismatched the OS interface; disabled"],
+      "no-gpu": ["本机没有可读的 GPU 上下文", "No readable GPU contexts on this machine"],
+      "scope-not-applicable": ["该范围没有这项指标", "Not applicable to this scope"],
+      "no-sensor": ["本机无可用传感器（不提权、不装工具）", "No accessible sensor (no elevation, no extra tools)"],
+      "no-battery": ["本机没有电池", "No battery on this machine"],
+      "no-electron": ["当前进程不是 Electron 主进程", "Not running inside the Electron main process"],
+      "platform-unsupported": ["本平台不支持", "Not supported on this platform"],
+      timeout: ["采集超时", "Sampling timed out"],
+      "collector-error": ["采集器异常", "Collector error"],
+      "store-not-found": ["未找到可验证的宿主会话存储", "No verifiable host session store"],
+      "not-permitted": ["权限不足", "Permission denied"],
+      "cmd-failed": ["系统命令失败", "System command failed"],
+      "parse-failed": ["输出解析失败", "Failed to parse output"]
+    };
+    var pair = map[reason];
+    return pair ? (state.lang === "en" ? pair[1] : pair[0]) : (reason || "");
+  }
+  function zuRcEsc(s) {
+    return String(s === undefined || s === null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function zuRcFmtBytes(b) {
+    if (typeof b !== "number" || !isFinite(b) || b < 0) return "—";
+    var tb = 1024 * 1024 * 1024 * 1024, gb = 1024 * 1024 * 1024, mb = 1024 * 1024, kb = 1024;
+    function t1(n) { return n >= 100 ? String(Math.round(n)) : String(Math.round(n * 10) / 10); }
+    if (b >= tb) return t1(b / tb) + "T";
+    if (b >= gb) return t1(b / gb) + "G";
+    if (b >= mb) return t1(b / mb) + "M";
+    if (b >= kb) return t1(b / kb) + "K";
+    return Math.round(b) + "B";
+  }
+  function zuRcFmtBytesFull(b) {
+    var s = zuRcFmtBytes(b);
+    return s === "—" || /B$/.test(s) ? s : s.replace(/([KMGT])$/, " $1B");
+  }
+  function zuRcFmtRate(bps, full) { return (full ? zuRcFmtBytesFull(bps) : zuRcFmtBytes(bps)) + "/s"; }
+  function zuRcFmtSec(s) {
+    if (typeof s !== "number" || !isFinite(s) || s < 0) return "—";
+    var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+    if (d >= 1) return d + "d " + h + "h";
+    if (h >= 1) return h + "h " + m + "m";
+    if (m >= 1) return m + "m";
+    return Math.floor(s) + "s";
+  }
+  function zuRcFmtMs(v) {
+    if (typeof v !== "number" || !isFinite(v) || v < 0) return "—";
+    return (v >= 100 ? String(Math.round(v)) : String(Math.round(v * 10) / 10)) + "ms";
+  }
+  function zuRcFmtInt(n) {
+    if (typeof n !== "number" || !isFinite(n)) return "—";
+    var s = String(Math.round(n)), out = "", i;
+    for (i = 0; i < s.length; i++) {
+      if (i && (s.length - i) % 3 === 0) out += ",";
+      out += s.charAt(i);
+    }
+    return out;
+  }
+  /* 瞬时严重度（纯函数）：阈值边界含等号；过期 / 非 ok 样本不参与（既不冒充正常也不冒充危险）。
+   * extra.freePct 供存储传入主卷可用率。 */
+  function zuRcSevOf(id, scope, sample, cfg, now, extra) {
+    cfg = cfg || zuRcCfg();
+    var th = cfg.thresholds;
+    if (!sample || sample.state !== "ok" || zuRcStale(sample, cfg, now)) return "normal";
+    var v = sample.value, vals = sample.values || {};
+    if (id === "cpu" && scope === "system" && typeof v === "number") return v >= th.cpuCrit ? "critical" : v >= th.cpuWarn ? "warning" : "normal";
+    if (id === "memory" && scope === "system" && typeof vals.pct === "number") return vals.pct >= th.memCrit ? "critical" : vals.pct >= th.memWarn ? "warning" : "normal";
+    if (id === "storage" && scope === "system" && extra && typeof extra.freePct === "number") return extra.freePct <= th.diskFreeCrit ? "critical" : extra.freePct <= th.diskFreeWarn ? "warning" : "normal";
+    if (id === "performance" && scope !== "system" && typeof v === "number") return v >= th.badMs ? "critical" : v >= th.warnMs ? "warning" : "normal";
+    if (id === "battery" && scope === "system" && typeof v === "number") return v <= 5 ? "critical" : v <= th.batteryLow ? "warning" : "normal";
+    return "normal";
+  }
+  function zuRcStale(sample, cfg, now) {
+    if (!sample || typeof sample.sampledAt !== "number") return false;
+    var iv = sample.sampleIntervalMs || cfg.intervalMs || 5000;
+    return (now === undefined ? Date.now() : now) - sample.sampledAt > Math.max(3 * iv, 20000);
+  }
+  /* 防抖：预警需连续 2 个不同采样时间确认才亮，危险立即生效，回落 1 拍即还原。计数按「采样拍」推进——
+   * 同一 sampledAt 重复调用是幂等的（只读当前档），所以多个消费者可以各自调用。
+   * 状态键 = 指标:范围（存储按项目路径再分键，项目卷换了从零起步）。 */
+  var ZU_RC_SEV = {};
+  var ZU_RC_SEV_RANK = { normal: 0, warning: 1, critical: 2 };
+  var ZU_RC_SEV_SIG_OBJ = null, ZU_RC_SEV_SIG = "";   // 阈值签名按对象身份缓存：配置没换就不重复序列化（顶栏每个可见指标每拍都会调）
+  function zuRcSevSmoothed(id, scope, sample, cfg, now, extra) {
+    cfg = cfg || zuRcCfg();
+    var key = id + ":" + scope + (extra && extra.key ? ":" + extra.key : "");
+    var s = ZU_RC_SEV[key] || (ZU_RC_SEV[key] = { level: "normal", hits: 0, stamp: null });
+    var target = zuRcSevOf(id, scope, sample, cfg, now, extra);
+    var stamp = sample && sample.sampledAt;
+    if (cfg.thresholds !== ZU_RC_SEV_SIG_OBJ) { ZU_RC_SEV_SIG_OBJ = cfg.thresholds; ZU_RC_SEV_SIG = JSON.stringify(cfg.thresholds); }
+    var sig = ZU_RC_SEV_SIG;
+    if (!sample || sample.state !== "ok") { s.level = "normal"; s.hits = 0; s.stamp = stamp || null; return "normal"; }
+    if (zuRcStale(sample, cfg, now)) { s.level = "normal"; s.hits = 0; s.stamp = stamp; return "normal"; }
+    if (typeof stamp === "number" && typeof s.stamp === "number" && stamp - s.stamp > Math.max(3 * (sample.sampleIntervalMs || cfg.intervalMs), 20000)) { s.level = "normal"; s.hits = 0; }
+    if (typeof stamp === "number" && stamp === s.stamp) {
+      if (s.sig !== sig) {
+        s.hits = 0;
+        if (target === "critical" || ZU_RC_SEV_RANK[target] < ZU_RC_SEV_RANK[s.level]) s.level = target;
+      }
+      s.sig = sig;
+      return s.level;
+    }
+    s.sig = sig;
+    s.stamp = stamp;
+    if (ZU_RC_SEV_RANK[target] > ZU_RC_SEV_RANK[s.level]) {
+      s.hits++;
+      if (target === "critical" || s.hits >= 2) { s.level = target; s.hits = 0; }
+    } else if (target !== s.level) { s.level = target; s.hits = 0; }
+    else s.hits = 0;
+    return s.level;
+  }
+  function zuRcSevReset() { ZU_RC_SEV = {}; }
+/* src/overlay/05-resmon-report.js —— 资源与性能中心：本地诊断报告 / A·B 验收模板 / lagfix 配置迁移与外部冲突视图 / 持久日志行脱敏 */
+/* 接口契约：specs/resource-center-interfaces.md §B.7；报告段落：plans/03 §6；迁移表：plans/03 §5 + phase0/01 §3。
+ * 本分片是纯同步视图与纯函数：无定时器、无监听、无 observer、无浮层根、不发 pluginRequest，
+ * 因此没有需要登记的 dispose 句柄；渲染入口由 05-resmon-settings / 05-resmon-tooltip 既有面板调用。
+ * 依赖（均在其余 05-perf / 05-resmon 分片实现，此处只在函数体内按冻结接口调用）：
+ *   registry: zuRcEsc zuRcCfg zuRcSetCfg zuRcMetricDef zuRcReasonText zuRcFmtMs zuRcFmtBytes
+ *             zuRcFmtBytesFull zuRcFmtRate zuRcFmtInt zuRcFmtSec ZU_RC_METRICS ZU_RC_SCOPES
+ *   store:    zuRcStoreGet zuRcStoreSample zuRcStoreEvents zuRcStorePerf zuRcStoreHasV2
+ *   observe:  zuPerfSnapshot        patch: zuPatchStatus zuPatchConflict
+ * 隐私红线（phase0/10 §5）：报告与日志行不含正文、按键、密钥、URL、完整路径；文本出口恒经 zuRcScrub。
+ * 外部 lagfix 边界（plans/03 §4）：只读检测、fail-closed；不自动停用 / 卸载 / 修改其配置；
+ * lagfix.settings.v1 只读导入、永不写入（防上游 storage 事件回环，phase0/01 §8 风险 10）。 */
+
+var ZU_RC_REP_MAX_EVENTS = 8;      /* 报告事件时间线最多条数 */
+var ZU_RC_REP_URL_PH = "[URL已脱敏]";
+var ZU_RC_REP_PATH_PH = "[路径已脱敏]";
+var ZU_RC_REP_KEY_PH = "[凭据已脱敏]";
+var ZU_RC_LAGFIX_SINCE = 0;        /* 首次检测到外部信号的时刻（进程级记忆，重载即重置） */
+
+/* lagfix.settings.v1 逐键迁移规则（plans/03 §5 + phase0/01 §3）。
+ * st：ok=可导入  off=导入为关（补丁 / 实验 / T1 一律关）  skip=不导入  retired=已退役。
+ * kind：bool=严格布尔  num=严格数值并钳制  tier=数值取最近档。
+ * 「需验证」状态当前无键使用：上游补丁语义一律先导入为关，真机验收通过后才由用户手动开启。 */
+var ZU_RC_MIG_RULES = [
+  { k: "observe", st: "ok", kind: "bool", def: true, dst: "observe", zh: "只读性能观测总开关" },
+  { k: "throttleMs", st: "ok", kind: "num", def: 120, min: 30, max: 1000, dst: "throttleMs", zh: "通知合并基础窗口 ms" },
+  { k: "logMaxMB", st: "ok", kind: "tier", def: 50, clampMin: 5, clampMax: 1000, tiers: [20, 50, 100, 200], dst: "diagnostics.logBudgetMB", zh: "诊断日志预算（最近档）" },
+  { k: "warnMs", st: "ok", kind: "num", def: 50, min: 1, max: 4999, dst: "thresholds.warnMs", zh: "帧 P95 预警阈值 ms" },
+  { k: "badMs", st: "ok", kind: "num", def: 100, min: 2, max: 10000, dst: "thresholds.badMs", zh: "帧 P95 危险阈值 ms" },
+  { k: "collectSec", st: "ok", kind: "tier", def: 5, clampMin: 1, clampMax: 120, tiers: [1, 3, 5, 10, 30], dst: "collectSec", zh: "观测聚合周期 s（最近档）" },
+  { k: "scrollDiagOn", st: "ok", kind: "bool", def: true, dst: "observations.scroll", zh: "滚动观测" },
+  { k: "sessionDiagOn", st: "ok", kind: "bool", def: true, dst: "observations.session", zh: "多会话观测" },
+  { k: "inputLagOn", st: "ok", kind: "bool", def: true, dst: "observations.input", zh: "输入延迟观测" },
+  { k: "lafDiagOn", st: "ok", kind: "bool", def: true, dst: "observations.laf", zh: "LoAF 观测" },
+  { k: "lafCtxOn", st: "ok", kind: "bool", def: true, dst: "observations.lafCtx", zh: "LoAF 上下文观测" },
+  { k: "paneDiagOn", st: "ok", kind: "bool", def: true, dst: "observations.pane", zh: "侧栏与回前台观测" },
+  { k: "switchDiagOn", st: "ok", kind: "bool", def: true, dst: "observations.switch", zh: "会话切换观测" },
+  { k: "throttleOn", st: "off", dst: "patches.throttle", zh: "渲染通知合并（补丁）" },
+  { k: "adaptiveOn", st: "off", dst: "patches.adaptive", zh: "卡顿自适应节流（补丁）" },
+  { k: "switchGuardOn", st: "off", dst: "patches.switchGuard", zh: "切换会话保护（补丁）" },
+  { k: "hiddenSkipOn", st: "off", dst: "patches.hidden", zh: "后台降频（补丁）" },
+  { k: "bigSessionOn", st: "off", dst: "patches.bigSession", zh: "大历史会话保护（补丁）" },
+  { k: "maskOffOnScroll", st: "off", dst: "patches.mask", zh: "滚动遮罩优化（补丁）" },
+  { k: "paneSwitchGuardOn", st: "off", dst: "patches.paneSwitch", zh: "侧栏开合保护（补丁）" },
+  { k: "paneHoldOn", st: "off", dst: "patches.paneHold", zh: "面板常开保护（补丁）" },
+  { k: "refocusGuardOn", st: "off", dst: "patches.refocus", zh: "回前台保护（补丁）" },
+  { k: "loadOlderPaceOn", st: "off", dst: "patches.pace", zh: "大会话翻页降频（实验）" },
+  { k: "turnContentVisOn", st: "off", dst: "patches.cv", zh: "长回合渲染减负（实验）" },
+  { k: "panelQuietOn", st: "off", dst: "patches.quiet", zh: "面板进一步合并（实验）" },
+  { k: "switchBackfillPageOn", st: "off", dst: "patches.backfill", zh: "切换后大页补页（实验）" },
+  { k: "timerDiagOn", st: "off", dst: "observations.timer", zh: "第三方定时器归因（T1 实验）" },
+  { k: "badgeText", st: "skip", zh: "旧固定角标文本（并入新 UI，不迁移独立角标）" },
+  { k: "badgeMode", st: "skip", zh: "旧固定角标模式（并入新 UI，不迁移独立角标）" },
+  { k: "autoUpdateCheckOn", st: "skip", zh: "旧独立更新检查（更新复用本插件更新器，不导入为自动联网）" },
+  { k: "badgeVisible", st: "retired", zh: "上游已退役（A8 起不再读取），不恢复" },
+  { k: "loadOlderPageLimitOn", st: "retired", zh: "上游 v0.4.3 已退役，不恢复" }
+];
+
+var ZU_RC_REP_EVENT_ZH = {
+  frame: "帧", commit: "投影提交", longtask: "长任务", laf: "长帧 LoAF", scroll: "滚动",
+  input: "输入延迟", switch: "会话切换", pane: "侧栏开合", refocus: "回前台", browser: "浏览器面板",
+  older: "历史补页", session: "多会话", timer: "定时器", task: "插件任务", dom: "DOM", heap: "JS Heap"
+};
+
+/* ---------------------------------------------------------------- 公共小工具 */
+
+function zuRcRepIsN(v) { return typeof v === "number" && isFinite(v); }
+
+function zuRcRepPad2(n) { return (n < 10 ? "0" : "") + n; }
+
+function zuRcRepClock(ms) {
+  var d = new Date(zuRcRepIsN(ms) ? ms : Date.now());
+  try { return zuRcRepPad2(d.getHours()) + ":" + zuRcRepPad2(d.getMinutes()) + ":" + zuRcRepPad2(d.getSeconds()); } catch (e) { return "--:--:--"; }
+}
+
+function zuRcRepAge(ms) {
+  if (!zuRcRepIsN(ms)) return null;
+  var s = Math.round((Date.now() - ms) / 1000);
+  if (s < 0) s = 0;
+  if (s < 60) return s + "s";
+  return Math.floor(s / 60) + "m" + zuRcRepPad2(s % 60) + "s";
+}
+
+function zuRcRepMsOr(v, na) { return zuRcRepIsN(v) ? zuRcFmtMs(v) : na; }
+function zuRcRepIntOr(v, na) { return zuRcRepIsN(v) ? zuRcFmtInt(Math.round(v)) : na; }
+
+function zuRcRepReason(reason) {
+  if (reason === null || reason === undefined || reason === "") return "";
+  if (typeof zuRcReasonText === "function") { try { return String(zuRcReasonText(reason)); } catch (e) { } }
+  return String(reason);
+}
+
+/* 报告各段生成兜底：任何一段异常都不得让整份报告失败。 */
+function zuRcRepTry(out, fn) {
+  try { fn(); } catch (e) { out.push(L("（该段生成异常，已跳过）", "(section skipped after an error)")); }
+}
+
+/* ---------------------------------------------------------------- 脱敏 */
+
+/* 导出前强制过一遍：绝对路径（/Users/… /home/… /Volumes/… /private/var /tmp /var /etc /opt /usr、
+ * 含空格路径段、~ …、C:\…）、URL（http/https/ws/wss/file）、疑似密钥（key=/token=/secret=/
+ * password=/authorization=/client_secret=/access_token= 等带前缀参数名与 Bearer …）替换为占位符。 */
+function zuRcScrub(text) {
+  var s = String(text === null || text === undefined ? "" : text);
+  s = s.replace(/https?:\/\/[^\s"'<>）)】。，；]+/g, ZU_RC_REP_URL_PH);
+  s = s.replace(/wss?:\/\/[^\s"'<>）)】。，；]+/g, ZU_RC_REP_URL_PH);
+  s = s.replace(/file:\/\/[^\s"'<>）)】。，；]+/gi, ZU_RC_REP_URL_PH);
+  s = s.replace(/[A-Za-z]:\\[^\s"'<>）)】。，；]+/g, ZU_RC_REP_PATH_PH);
+  /* Unix 根路径（含 /Volumes /private/var /tmp 等）整体替换；含空格段仅在「空格 + 段名 + /」
+   * 时并入同一路径（如 App Support/x、My Disk/d.bin），纯散文词后无 / 不吞，防误吃普通句子。 */
+  s = s.replace(/\/(?:Users|home|Volumes|private|var|tmp|etc|opt|usr)\/[^\s"'<>）)】。，；]+(?: [^\s"'<>）)】。，；]+\/[^\s"'<>）)】。，；]*)*/g, ZU_RC_REP_PATH_PH);
+  s = s.replace(/~\/[^\s"'<>）)】。，；]+/g, ZU_RC_REP_PATH_PH);
+  s = s.replace(/\b((?:[A-Za-z0-9_-]+_)?(?:key|token|secret|password|authorization|apikey|api_key))[=:]\S+/gi, "$1=" + ZU_RC_REP_KEY_PH);
+  s = s.replace(/Bearer\s+\S+/gi, "Bearer " + ZU_RC_REP_KEY_PH);
+  return s;
+}
+
+/* ---------------------------------------------------------------- 报告文本 */
+
+function zuRcReportText() {
+  var out = [];
+  out.push(L("资源与性能中心 · 本地诊断报告", "Resource & Performance Center · local diagnostic report"));
+  out.push(L("生成时间 ", "generated at ") + zuRcRepClock() +
+    L(" · 本报告为本地只读观察数据，已脱敏：不含会话正文、按键内容、密钥、URL 与完整路径。",
+      " · read-only local observations, scrubbed: no message content, key input, secrets, URLs or full paths."));
+  zuRcRepTry(out, function () { zuRcRepEnv(out); });
+  zuRcRepTry(out, function () { zuRcRepMetrics(out); });
+  zuRcRepTry(out, function () { zuRcRepFrame(out); });
+  zuRcRepTry(out, function () { zuRcRepScrollDom(out); });
+  zuRcRepTry(out, function () { zuRcRepSessions(out); });
+  zuRcRepTry(out, function () { zuRcRepTasks(out); });
+  zuRcRepTry(out, function () { zuRcRepPatches(out); });
+  zuRcRepTry(out, function () { zuRcRepEvents(out); });
+  zuRcRepTry(out, function () { zuRcRepOverhead(out); });
+  zuRcRepTry(out, function () { zuRcRepLimits(out); });
+  return zuRcScrub(out.join("\n"));
+}
+
+function zuRcRepPerfSnap() {
+  var snap = null;
+  try { if (typeof zuPerfSnapshot === "function") snap = zuPerfSnapshot(); } catch (e) { snap = null; }
+  if (!snap && typeof zuRcStorePerf === "function") { try { snap = zuRcStorePerf(); } catch (e2) { snap = null; } }
+  return snap && typeof snap === "object" ? snap : null;
+}
+
+function zuRcRepObserveOn() {
+  var cfg = zuRcCfg();
+  return !!(cfg && cfg.observe);
+}
+
+function zuRcRepSec(out, title) { out.push(""); out.push("[" + title + "]"); }
+
+/* 段 1：环境 / 版本 / 能力 */
+function zuRcRepEnv(out) {
+  zuRcRepSec(out, L("环境与版本", "environment"));
+  var ps = null;
+  try { ps = window.__zusagePluginState; } catch (e) { ps = null; }
+  var ver = ps && typeof ps.version === "string" && ps.version.length <= 32 ? ps.version : null;
+  out.push(L("插件版本：", "plugin version: ") + (ver || L("未取得", "unavailable")));
+  var plat = null;
+  try { plat = navigator.platform; } catch (e2) { plat = null; }
+  out.push(L("宿主平台：", "host platform: ") + (plat ? String(plat).slice(0, 32) : L("未知", "unknown")));
+  var cfg = zuRcCfg();
+  out.push(L("配置 schema：", "config schema: ") + (cfg && zuRcRepIsN(cfg.schemaVersion) ? "v" + cfg.schemaVersion : L("未知", "unknown")));
+  var hasV2 = false;
+  try { hasV2 = zuRcStoreHasV2() === true; } catch (e3) { hasV2 = false; }
+  out.push(L("主进程 V2 资源帧：", "main-process V2 frame: ") + (hasV2
+    ? L("已收到", "received")
+    : L("未收到（尚未收到 V2 资源帧；旧主进程需完全重启以加载新采样器）", "not received yet (older main process needs a full restart)")));
+  var caps = null;
+  try { var st = zuRcStoreGet(); caps = st && st.caps; } catch (e4) { caps = null; }
+  if (caps && typeof caps === "object") {
+    var parts = [];
+    for (var k in caps) {
+      if (!Object.prototype.hasOwnProperty.call(caps, k)) continue;
+      var v = caps[k];
+      if (typeof v === "number" || typeof v === "boolean") parts.push(k + "=" + v);
+      else if (typeof v === "string" && v.length <= 24) parts.push(k + "=" + v);
+      else parts.push(k + "=…");
+      if (parts.length >= 12) break;
+    }
+    out.push(L("能力（caps）：", "capabilities: ") + (parts.length ? parts.join("; ") : L("空", "empty")));
+  } else {
+    out.push(L("能力（caps）：未采集（尚未收到资源帧）", "capabilities: not collected (no resource frame yet)"));
+  }
+  try { if (window.__zusageMobileMode) out.push(L("当前为移动远控页：无宿主主进程采样。", "mobile remote page: no host sampling here.")); } catch (e5) { }
+}
+
+/* 段 2：11 指标及质量（逐项 state/quality/样本年龄，不可用写原因，绝不写假 0） */
+function zuRcRepMetrics(out) {
+  zuRcRepSec(out, L("资源指标 · 状态与质量", "resource metrics · state and quality"));
+  var cfg = zuRcCfg();
+  var scopes = cfg && Array.isArray(cfg.enabledScopes) && cfg.enabledScopes.length ? cfg.enabledScopes : ["system", "electron", "plugin"];
+  var metrics = (typeof ZU_RC_METRICS !== "undefined" && ZU_RC_METRICS) || [];
+  if (!metrics.length) { out.push(L("注册表不可用。", "registry unavailable.")); return; }
+  for (var i = 0; i < metrics.length; i++) {
+    var m = metrics[i];
+    if (!m || !m.id) continue;
+    var cells = [];
+    for (var j = 0; j < scopes.length; j++) {
+      var scope = scopes[j];
+      cells.push(scope + "=" + zuRcRepMetricCell(m, scope, cfg));
+    }
+    out.push("  " + (m.zh || m.id) + "（" + m.id + "）：" + cells.join(L("　", " | ")));
+  }
+  out.push(L("  边界：系统包含应用资源，应用可能包含插件资源，三个范围不可直接相加；有效 0 与不可用分别陈述。",
+    "  scope note: system ⊃ electron ⊃ plugin; scopes must not be summed; a real 0 is never an \"unavailable\"."));
+}
+
+function zuRcRepMetricCell(m, scope, cfg) {
+  var mOn = !cfg || !cfg.metrics || cfg.metrics[m.id] !== false;
+  var scopesOk = !m.scopes || !m.scopes.length || m.scopes.indexOf(scope) >= 0;
+  if (!scopesOk) return L("不适用", "n/a");
+  if (!mOn) return L("未采集（指标未启用）", "not collected (metric off)");
+  var s = null;
+  try { s = zuRcStoreSample(m.id, scope); } catch (e) { s = null; }
+  if (!s || typeof s !== "object") return L("未采集（等待资源帧或宿主不支持）", "not collected (awaiting frame / unsupported)");
+  var txt = zuRcRepSampleVal(m, s, scope);
+  var head = txt === null ? L("值不可用", "value unavailable") : txt;
+  var meta = String(s.state || "unknown") + (s.quality ? "/" + s.quality : "");
+  var age = zuRcRepAge(s.sampledAt);
+  var line = head + "（" + meta;
+  if (age) line += L("，样本 ", ", sample ") + age + L(" 前", " ago");
+  var why = zuRcRepReason(s.reason);
+  if (why && s.state && s.state !== "ok") line += L("，原因：", ", reason: ") + why;
+  return line + "）";
+}
+
+function zuRcRepSampleVal(m, s, scope) {
+  var unit = (m.unit && m.unit[scope]) || m.unit || "";
+  if (zuRcRepIsN(s.value)) {
+    var v = s.value;
+    if (unit === "percent") return Math.round(v * 10) / 10 + "%";
+    if (unit === "bytes") return zuRcFmtBytes(v);
+    if (unit === "bytes/s") return zuRcFmtRate(v);
+    if (unit === "count") return zuRcFmtInt(Math.round(v));
+    if (unit === "celsius") return Math.round(v) + "°C";
+    if (unit === "seconds") return zuRcFmtSec(v);
+    if (unit === "ms") return zuRcFmtMs(v);
+    return String(Math.round(v * 100) / 100);
+  }
+  var vals = s.values;
+  if (vals && typeof vals === "object") {
+    if (zuRcRepIsN(vals.rx) && zuRcRepIsN(vals.tx)) return "↓" + zuRcFmtRate(vals.rx) + " ↑" + zuRcFmtRate(vals.tx);
+    if (zuRcRepIsN(vals.read) && zuRcRepIsN(vals.write)) return L("读 ", "R ") + zuRcFmtRate(vals.read) + L(" 写 ", " / W ") + zuRcFmtRate(vals.write);
+  }
+  if (s.state === "ok") return null;
+  return null;
+}
+
+/* 段 3：帧 / 提交 / 长任务 / LoAF */
+function zuRcRepFrame(out) {
+  zuRcRepSec(out, L("帧 / 提交 / 长任务 / LoAF", "frames / commits / long tasks / LoAF"));
+  if (!zuRcRepObserveOn()) { out.push(L("未采集（性能观测开关关闭）。", "not collected (observe switch off).")); return; }
+  var snap = zuRcRepPerfSnap();
+  if (!snap) { out.push(L("未采集（尚无观测快照）。", "not collected (no observation snapshot yet).")); return; }
+  var fr = snap.frame;
+  if (fr && typeof fr === "object") {
+    out.push(L("帧间隔（30 秒真实窗）：P50 ", "frame interval (30s window): P50 ") + zuRcRepMsOr(fr.p50, L("无样本", "n/a")) +
+      " · P95 " + zuRcRepMsOr(fr.p95, L("无样本", "n/a")) +
+      L(" · 窗口最长 ", " · max in window ") + zuRcRepMsOr(fr.max, L("无样本", "n/a")) +
+      L(" · 以来最长 ", " · longest since attach ") + zuRcRepMsOr(fr.allTimeMax !== undefined ? fr.allTimeMax : fr.windowMax, L("无样本", "n/a")) +
+      " · n=" + zuRcRepIntOr(fr.n, "0"));
+    if (!zuRcRepIsN(fr.p95)) out.push(L("  无有效帧：不宣称流畅（窗口隐藏或刚启动）。", "  no valid frames: smoothness is not claimed (hidden or just started)."));
+  } else {
+    out.push(L("帧间隔：未采集（帧观测未运行）。", "frame interval: not collected."));
+  }
+  var cm = snap.commit;
+  if (cm && typeof cm === "object") {
+    out.push(L("投影提交（通知≈提交，非帧率）：P50 ", "commits (notification≈commit, not fps): P50 ") + zuRcRepMsOr(cm.p50, L("无样本", "n/a")) +
+      " · P95 " + zuRcRepMsOr(cm.p95, L("无样本", "n/a")) + " · n=" + zuRcRepIntOr(cm.n, "0"));
+  }
+  var lt = snap.longTask;
+  if (lt && typeof lt === "object" && (zuRcRepIsN(lt.count) || zuRcRepIsN(lt.max))) {
+    out.push(L("Long Task（≥50ms）：", "long tasks (≥50ms): ") + zuRcRepIntOr(lt.count, "0") + L(" 次 · 最长 ", " · max ") + zuRcRepMsOr(lt.max, L("无样本", "n/a")));
+  } else {
+    out.push(L("Long Task：不支持（宿主无 LongTask API）——不能用帧模拟，不填 0。", "long tasks: unsupported (no LongTask API); never faked from frames."));
+  }
+  var laf = snap.laf;
+  if (laf && typeof laf === "object") {
+    if (laf.supported === false) {
+      out.push(L("LoAF：不支持（宿主无 long-animation-frame）。", "LoAF: unsupported."));
+    } else {
+      var ctx = laf.ctx && typeof laf.ctx === "object" ? laf.ctx : {};
+      out.push(L("LoAF：周期 ", "LoAF: period count ") + zuRcRepIntOr(laf.count, "0") + L(" 次 · 最长 ", " · max ") + zuRcRepMsOr(laf.max, L("无样本", "n/a")) +
+        L(" · 上下文计数 notify=", " · ctx notify=") + zuRcRepIntOr(ctx.notify, "0") + " flush=" + zuRcRepIntOr(ctx.flush, "0") +
+        " scroll=" + zuRcRepIntOr(ctx.scroll, "0") + " other=" + zuRcRepIntOr(ctx.other, "0") +
+        L(" · 保留明细 ", " · kept details ") + (Array.isArray(laf.detail) ? laf.detail.length : 0) + L(" 条", ""));
+      out.push(L("  LoAF 明细只含脚本 basename 与时长，不含路径；脚本来源为宿主 renderer，不能归因浏览器 guest 内部。",
+        "  LoAF details keep script basenames only; host renderer attribution cannot reach browser guests."));
+    }
+  } else {
+    out.push(L("LoAF：未采集。", "LoAF: not collected."));
+  }
+}
+
+/* 段 4：滚动 / 输入 / DOM / Heap */
+function zuRcRepScrollDom(out) {
+  zuRcRepSec(out, L("滚动 / 输入 / DOM / Heap", "scroll / input / DOM / heap"));
+  if (!zuRcRepObserveOn()) { out.push(L("未采集（性能观测开关关闭）。", "not collected (observe switch off).")); return; }
+  var snap = zuRcRepPerfSnap();
+  if (!snap) { out.push(L("未采集（尚无观测快照）。", "not collected (no observation snapshot yet).")); return; }
+  var sc = snap.scroll;
+  if (sc && typeof sc === "object") {
+    out.push(L("滚动（事件后 200ms 窗）：P95 ", "scroll (200ms after events): P95 ") + zuRcRepMsOr(sc.p95, L("无样本", "n/a")) +
+      L(" · 最长 ", " · max ") + zuRcRepMsOr(sc.max, L("无样本", "n/a")) +
+      L(" · 计时事件 ", " · timed events ") + zuRcRepIntOr(sc.events, "0") +
+      L(" / 全部滚动 ", " / all scroll events ") + zuRcRepIntOr(sc.anyEvents, "0") +
+      (sc.mismatch === true ? L(" · 选择器失配（计时事件为 0 但有滚动）", " · selector mismatch (scrolls seen, none timed)") : ""));
+  } else {
+    out.push(L("滚动：未采集。", "scroll: not collected."));
+  }
+  var inp = snap.input;
+  if (inp && typeof inp === "object" && (zuRcRepIsN(inp.p95) || zuRcRepIsN(inp.max))) {
+    out.push(L("输入延迟（按键→下一帧代理值，不读取内容）：P95 ", "input latency (keydown→rAF proxy, no content): P95 ") + zuRcRepMsOr(inp.p95, L("无样本", "n/a")) +
+      L(" · 最长 ", " · max ") + zuRcRepMsOr(inp.max, L("无样本", "n/a")) + " · n=" + zuRcRepIntOr(inp.samples, "0"));
+  } else {
+    out.push(L("输入延迟：不可用（输入框选择器失配或未采样）；代理值缺失不填 0。", "input latency: unavailable (selector mismatch or not sampled); never filled with 0."));
+  }
+  out.push(L("DOM 节点：", "DOM nodes: ") + zuRcRepIntOr(snap.dom, L("无样本", "n/a")) +
+    L("（30s 峰值 ", " (30s peak ") + zuRcRepIntOr(snap.domPeak, L("无样本", "n/a")) + "）");
+  out.push(L("JS Heap：", "JS heap: ") + (zuRcRepIsN(snap.heapMB)
+    ? Math.round(snap.heapMB) + " MB" + L("（performance.memory 口径，非独占物理内存）", " (performance.memory, not exclusive physical memory)")
+    : L("宿主不支持（performance.memory 缺失）。", "unsupported (performance.memory missing).")));
+}
+
+/* 段 5：多会话 / 补页 / 切换 / 侧栏 / 回前台 / 浏览器 */
+function zuRcRepSessions(out) {
+  zuRcRepSec(out, L("多会话 / 补页 / 切换 / 侧栏 / 回前台 / 浏览器", "sessions / loadOlder / switches / pane / refocus / browser"));
+  if (!zuRcRepObserveOn()) { out.push(L("未采集（性能观测开关关闭）。", "not collected (observe switch off).")); return; }
+  var snap = zuRcRepPerfSnap();
+  if (!snap) { out.push(L("未采集（尚无观测快照）。", "not collected (no observation snapshot yet).")); return; }
+  var ses = Array.isArray(snap.sessions) ? snap.sessions : [];
+  if (ses.length) {
+    var lines = [];
+    for (var i = 0; i < ses.length && i < 5; i++) {
+      var b = ses[i] || {};
+      lines.push("sid=" + (typeof b.sid === "string" ? b.sid.slice(0, 8) : "?") +
+        L(" 可见=", " visible=") + (b.visible === true ? "Y" : b.visible === false ? "N" : "?") +
+        (zuRcRepIsN(b.frames) ? " frames=" + b.frames : "") +
+        (zuRcRepIsN(b.dom) ? " DOM=" + zuRcFmtInt(b.dom) : "") +
+        (zuRcRepIsN(b.scrollP95) ? " scrollP95=" + zuRcFmtMs(b.scrollP95) : ""));
+    }
+    out.push(L("多会话分桶（≤5，LRU）：", "session buckets (≤5, LRU): ") + ses.length + L(" 个", ""));
+    for (var j = 0; j < lines.length; j++) out.push("  " + lines[j]);
+    out.push(L("  边界：多窗 / 多分栏共享 renderer，帧不能独占归属到单个会话。", "  note: panes share one renderer; frames cannot be owned by a single session."));
+  } else {
+    out.push(L("多会话：未采集（无会话桶样本）。", "sessions: not collected (no bucket samples)."));
+  }
+  var old = Array.isArray(snap.loadOlder) ? snap.loadOlder : (snap.scroll && Array.isArray(snap.scroll.loadOlder) ? snap.scroll.loadOlder : []);
+  if (old.length) {
+    var last = old[old.length - 1] || {};
+    out.push(L("历史补页（最近 ", "loadOlder (last ") + old.length + L(" 条）：最近一次 ", "): last call ") +
+      (zuRcRepIsN(last.ms) ? zuRcFmtMs(last.ms) : L("耗时未知", "duration n/a")) +
+      (zuRcRepIsN(last.rowsBefore) && zuRcRepIsN(last.rowsAfter)
+        ? L("，行数 ", ", rows ") + zuRcFmtInt(last.rowsBefore) + " → " + zuRcFmtInt(last.rowsAfter)
+        : L("，行数未知（store 形状失配）", ", rows unknown (store shape mismatch)")) +
+      (last.ok === false ? L(" · 未正常结算", " · not settled") : "") +
+      (last.trigger && typeof last.trigger === "string" ? L(" · 触发 ", " · trigger ") + last.trigger : ""));
+  } else {
+    out.push(L("历史补页：未采集（近期无调用或未包装）。", "loadOlder: not collected (no recent calls)."));
+  }
+  var sw = snap.switch || {};
+  var swItems = Array.isArray(sw.items) ? sw.items : [];
+  if (swItems.length) {
+    var lastSw = swItems[swItems.length - 1] || {};
+    out.push(L("会话切换：最近 ", "session switches: last ") + swItems.length +
+      L(" 次（最近一次 ", " (last at ") + zuRcRepClock(lastSw.t || lastSw.at) +
+      (zuRcRepIsN(lastSw.p95) ? L("，2s 帧 P95 ", ", 2s frame P95 ") + zuRcFmtMs(lastSw.p95) : "") + "）");
+  } else {
+    out.push(L("会话切换：近期无切换样本。", "session switches: no recent samples."));
+  }
+  var pn = snap.pane;
+  if (pn && typeof pn === "object") {
+    if (pn.detected === false) {
+      out.push(L("侧栏：未检测到侧栏结构（detected=false，不猜测选择器）。", "pane: side frame not detected (detected=false)."));
+    } else {
+      out.push(L("侧栏：开合 ", "pane: switches ") + zuRcRepIntOr(pn.switches, "0") +
+        L(" 次 · P95 ", " · P95 ") + zuRcRepMsOr(pn.switchP95, L("无样本", "n/a")) +
+        (pn.open === true || pn.open === false ? L(" · 当前", " · now ") + (pn.open ? L("开", "open") : L("关", "closed")) : ""));
+    }
+  } else {
+    out.push(L("侧栏：未采集。", "pane: not collected."));
+  }
+  var rf = snap.refocus;
+  if (rf && typeof rf === "object" && (zuRcRepIsN(rf.hiddenMs) || zuRcRepIsN(rf.p95))) {
+    out.push(L("回前台：后台 ", "refocus: hidden ") + (zuRcRepIsN(rf.hiddenMs) ? Math.round(rf.hiddenMs / 1000) + "s" : L("未知", "n/a")) +
+      L(" · 恢复后帧 P95 ", " · frame P95 after visible ") + zuRcRepMsOr(rf.p95, L("无样本", "n/a")) +
+      L(" · 补发 ", " · flushes ") + zuRcRepIntOr(rf.flushes, "0"));
+  } else {
+    out.push(L("回前台：近期无回前台样本。", "refocus: no recent samples."));
+  }
+  var br = snap.browser;
+  if (br && typeof br === "object") {
+    out.push(L("浏览器面板：文档焦点=", "browser pane: doc focus=") + tri(br.focus) +
+      L(" · 选中 guest=", " · selected guest=") + tri(br.webview) +
+      L("（未知不可视为无；不读 guest 的 src / 标题 / 内容）", " (unknown never reads as none; guest src/title/content unread)"));
+  } else {
+    out.push(L("浏览器面板：未采集。", "browser pane: not collected."));
+  }
+  function tri(v) { return v === true ? "Y" : v === false ? "N" : L("未知", "unknown"); }
+}
+
+/* 段 6：T1 / 自有慢任务 */
+function zuRcRepTasks(out) {
+  zuRcRepSec(out, L("T1 / 自有慢任务", "T1 timers / own slow tasks"));
+  if (!zuRcRepObserveOn()) { out.push(L("未采集（性能观测开关关闭）。", "not collected (observe switch off).")); return; }
+  var snap = zuRcRepPerfSnap();
+  if (!snap) { out.push(L("未采集（尚无观测快照）。", "not collected (no observation snapshot yet).")); return; }
+  var tm = snap.timer;
+  if (tm && typeof tm === "object" && tm.supported === true) {
+    var det = Array.isArray(tm.detail) ? tm.detail.length : 0;
+    out.push(L("T1 第三方定时器归因（实验）：", "T1 timer attribution (experimental): ") +
+      L("周期 ≥50ms 同步回调 ", "period sync callbacks ≥50ms ") + zuRcRepIntOr(tm.count, "0") +
+      L(" 次 · 最长 ", " · max ") + zuRcRepMsOr(tm.max, L("无样本", "n/a")) +
+      L(" · 保留 ", " · kept ") + det + L(" 条", " entries"));
+    if (tm.lost === true) out.push(L("注意：T1 包装已被宿主替换，采样不完整。", "Note: T1 wrapper was replaced by the host; sampling is incomplete."));
+  } else if (tm && typeof tm === "object" && tm.lost === true) {
+    out.push(L("T1 定时器归因：包装已被宿主替换，采样不完整。", "T1 timer attribution: wrapper replaced by the host; sampling incomplete."));
+  } else {
+    out.push(L("T1 定时器归因：未采集（实验默认关闭，或宿主包装不可用）。", "T1 timer attribution: not collected (experimental switch off by default)."));
+  }
+  var tasks = snap.tasks && typeof snap.tasks === "object" ? snap.tasks : null;
+  var names = tasks ? Object.keys(tasks) : [];
+  if (names.length) {
+    out.push(L("自有任务插桩（墙钟耗时，非 CPU；与 T1 互不归因）：", "own task marks (wall clock, not CPU):"));
+    for (var i = 0; i < names.length && i < 12; i++) {
+      var t = tasks[names[i]] || {};
+      var mean = zuRcRepIsN(t.count) && zuRcRepIsN(t.totalMs) && t.count > 0 ? t.totalMs / t.count : null;
+      out.push("  " + names[i] + " × " + zuRcRepIntOr(t.count, "0") +
+        L(" 均值 ", " mean ") + zuRcRepMsOr(mean, "—") +
+        " P95 " + zuRcRepMsOr(t.p95, "—") +
+        L(" 最大 ", " max ") + zuRcRepMsOr(t.max, "—"));
+    }
+  } else {
+    out.push(L("自有任务：暂无插桩样本。", "own tasks: no marks yet."));
+  }
+}
+
+/* 段 7：补丁请求与生效状态 */
+function zuRcRepPatches(out) {
+  zuRcRepSec(out, L("补丁请求与生效状态", "patch requests and applied state"));
+  var cfg = zuRcCfg();
+  out.push(L("保护模式：", "protection mode: ") + (cfg && cfg.protectionMode ? cfg.protectionMode : L("未知", "unknown")));
+  var conflict = null;
+  try { conflict = zuPatchConflict(); } catch (e) { conflict = null; }
+  if (conflict) {
+    var sigs = Array.isArray(conflict.signals) ? conflict.signals.length : 0;
+    out.push(L("外部冲突：生效中（自 ", "external conflict: active (since ") + zuRcRepClock(conflict.since) +
+      L("，", ", ") + sigs + L(" 类信号）——新增宿主补丁暂停，资源监控与只读观测照常。", " signal kinds) — new host patches paused; monitoring and read-only observation continue."));
+  }
+  var rows = [];
+  try { rows = zuPatchStatus() || []; } catch (e2) { rows = []; }
+  if (rows.length) {
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i] || {};
+      out.push("  " + String(r.patchId || "?") + L("：请求=", ": requested=") + (r.requestedEnabled ? "on" : "off") +
+        L(" 实际=", " applied=") + String(r.appliedState || "off") +
+        (r.reason ? L(" 原因=", " reason=") + String(r.reason).slice(0, 60) : "") +
+        (zuRcRepIsN(r.appliedAt) ? L(" 生效=", " at=") + zuRcRepClock(r.appliedAt) : ""));
+    }
+    out.push(L("  期望（配置）与实际（Registry）分开陈述；配置启用不代表已生效或有收益。",
+      "  requested vs applied are separate; a config toggle alone proves neither application nor benefit."));
+  } else {
+    out.push(L("无补丁请求记录（仅观测模式或全部关闭）。", "no patch requests (observe-only or all off)."));
+  }
+}
+
+/* 段 8：性能关联事件（只陈述时间相关） */
+function zuRcRepEvents(out) {
+  zuRcRepSec(out, L("性能关联事件（最近 ", "recent performance events (last ") + ZU_RC_REP_MAX_EVENTS + L(" 条）", ")"));
+  var evs = [];
+  try { evs = zuRcStoreEvents() || []; } catch (e) { evs = []; }
+  if (!evs.length) {
+    out.push(L("未采集（暂无事件；事件由观测在滚动 / 切换 / 补页等场景产生）。",
+      "not collected (no events yet; events come from scroll / switch / loadOlder observations)."));
+    return;
+  }
+  var start = Math.max(0, evs.length - ZU_RC_REP_MAX_EVENTS);
+  for (var i = start; i < evs.length; i++) {
+    var ev = evs[i] || {};
+    var t = zuRcRepIsN(ev.t) ? ev.t : ev.sampledAt;
+    var kind = ev.k || ev.kind || ev.type || ev.metricId || ev.name || "event";   // 性能事件（perf-observe zuPerfEvent）的类别字段是 k、量值在 v
+    out.push("  " + zuRcRepClock(zuRcRepIsN(t) ? t : null) + " " + (ZU_RC_REP_EVENT_ZH[kind] || kind) + zuRcRepEventVals(ev));
+  }
+  out.push(L("  边界：事件只记录发生时刻与量值；与资源样本（CPU / 内存等，秒级采样）只陈述时间先后，不构成因果或归责。",
+    "  note: events carry time and magnitude only; correlation with resource samples is temporal, never causal blame."));
+}
+
+function zuRcRepEventVals(ev) {
+  var src = ev.values && typeof ev.values === "object" ? ev.values : (ev.v && typeof ev.v === "object" ? ev.v : ev);
+  var parts = [];
+  for (var k in src) {
+    if (!Object.prototype.hasOwnProperty.call(src, k)) continue;
+    if (k === "t" || k === "sampledAt" || k === "at" || k === "kind" || k === "type" || k === "metricId" || k === "name") continue;
+    if (k === "k" || k === "mt" || k === "w" || k === "p" || k === "s" || k === "q") continue;   // 类别 / 单调钟 / 匿名窗、分栏、会话标识 / 证据质量：不是量值，不进报告
+    var v = src[k];
+    if (zuRcRepIsN(v)) { parts.push(k + "=" + (Math.abs(v) >= 100 ? Math.round(v) : Math.round(v * 100) / 100)); if (parts.length >= 3) break; }
+  }
+  return parts.length ? "：" + parts.join(" ") : "";
+}
+
+/* 段 9：资源监控自身开销 */
+function zuRcRepOverhead(out) {
+  zuRcRepSec(out, L("资源监控自身开销", "monitor self overhead"));
+  var snap = zuRcRepPerfSnap();
+  var tasks = snap && snap.tasks && typeof snap.tasks === "object" ? snap.tasks : null;
+  if (tasks) {
+    var n = 0, total = 0, max = 0, names = Object.keys(tasks);
+    for (var i = 0; i < names.length; i++) {
+      var t = tasks[names[i]] || {};
+      if (zuRcRepIsN(t.count)) n += t.count;
+      if (zuRcRepIsN(t.totalMs)) total += t.totalMs;
+      if (zuRcRepIsN(t.max) && t.max > max) max = t.max;
+    }
+    out.push(L("自有插桩任务合计：", "own task marks total: ") + zuRcFmtInt(n) + L(" 次 · 墙钟累计 ", " calls · wall total ") + zuRcFmtMs(total) +
+      L(" · 单次最大 ", " · single max ") + zuRcFmtMs(max));
+  } else {
+    out.push(L("自有任务统计：未采集（观测未运行）。", "own task stats: not collected."));
+  }
+  out.push(L("历史趋势为 15 分钟内存环形缓冲，有界；持久日志默认关闭，未启用时不写任何文件。",
+    "history is a bounded 15-minute in-memory ring; the persistent log is off by default and writes nothing."));
+  out.push(L("开销目标参考：整机 CPU 增量 <0.5 个百分点；普通 UI 更新 P95 <4ms；≥30 分钟无持续增长。",
+    "overhead targets: <0.5pp total CPU delta; UI update P95 <4ms; no growth over 30min."));
+}
+
+/* 段 10：A/B 与限制 */
+function zuRcRepLimits(out) {
+  zuRcRepSec(out, L("A/B 与限制", "A/B and limitations"));
+  out.push(L("A/B 验收：本报告不含 A/B 测量结果；正式对比须按「A/B 验收模板」在真实宿主执行（同设备 / 宿主 / 会话与操作序列，每组 ≥3 次）。",
+    "A/B: this report contains no benchmark results; run the bundled A/B template on the real host (same device/host/session, ≥3 runs per group)."));
+  out.push(L("限制：", "limitations:"));
+  out.push(L("  - 帧间隔与 LoAF 属当前 Renderer 窗口归因，不能证明浏览器 guest 内部性能；窗口冻结期间的停顿在恢复后才呈现。",
+    "  - frame/LoAF attribution covers this renderer only, never browser guests; freezes render after recovery."));
+  out.push(L("  - P95 为 30 秒滚动窗，可能包含更早尖峰；无有效帧时不宣称流畅。",
+    "  - P95 is a rolling 30s window and may include older spikes; no valid frames means smoothness is never claimed."));
+  out.push(L("  - 共享进程 CPU / 内存不可独立归属，显示为不可用而非 0；估算与部分覆盖均带标注。",
+    "  - shared-process CPU/memory cannot be split; shown as unavailable, never as 0; estimates are marked."));
+  out.push(L("  - 事件与资源样本只陈述时间相关；候选解释需另行验证，本报告不给概率、不归责。",
+    "  - event/sample correlation is temporal only; no probabilities, no blame."));
+  out.push(L("  - 报告已经脱敏；导出前请再核对预览（复制 / 下载均在渲染端完成）。",
+    "  - report is scrubbed; re-check the preview before export (copy/download happen in the renderer)."));
+}
+
+/* ---------------------------------------------------------------- HTML 视图 */
+
+function zuRcRepViewCss() {
+  return '<style>' +
+    '.zu-rc-repv{font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.6;color:var(--color-fg,#e2e2e2);font-family:var(--font-sans,-apple-system,"Segoe UI","Noto Sans CJK SC",sans-serif)}' +
+    '.zu-rc-repv pre{white-space:pre-wrap;font:11px/1.6 ui-monospace,Menlo,Consolas,"Noto Sans Mono CJK SC",monospace;background:var(--color-bg-subtle,rgba(127,127,127,.08));border:1px solid var(--color-border,rgba(127,127,127,.35));border-radius:7px;padding:12px;max-height:420px;overflow:auto;margin:8px 0}' +
+    '.zu-rc-repv table{border-collapse:collapse;width:100%;margin:8px 0;font-variant-numeric:tabular-nums}' +
+    '.zu-rc-repv th,.zu-rc-repv td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--color-border,rgba(127,127,127,.25));vertical-align:top;overflow-wrap:anywhere;font-weight:inherit}' +
+    '.zu-rc-repv th{color:var(--color-fg-subtle,#a0a0a0);font-weight:400;font-size:10px;background:var(--color-bg-subtle,rgba(127,127,127,.07))}' +
+    '.zu-rc-repv .zu-rc-flag{display:flex;gap:7px;align-items:flex-start;border:1px solid var(--color-warning,#e5b94e);color:var(--color-warning,#e5b94e);border-radius:6px;padding:8px 10px;margin:8px 0}' +
+    '.zu-rc-repv .zu-rc-note{color:var(--color-fg-subtle,#a0a0a0);font-size:11px;margin:6px 0}' +
+    '.zu-rc-repv h4{font-size:13px;margin:14px 0 6px;font-weight:600}' +
+    '.zu-rc-repv ul{margin:6px 0;padding-left:18px}' +
+    '.zu-rc-repv li{margin:4px 0}' +
+    '.zu-rc-repv .zu-rc-ok{color:var(--color-success,#40bd83)}' +
+    '.zu-rc-repv .zu-rc-warn{color:var(--color-warning,#e5b94e)}' +
+    '.zu-rc-repv .zu-rc-dim{color:var(--color-fg-subtle,#a0a0a0)}' +
+    '</style>';
+}
+
+function zuRcReportHtml() {
+  return '<div class="zu-rc-repv zu-rc-report-view">' + zuRcRepViewCss() +
+    '<h4>' + zuRcEsc(L("本地诊断报告", "Local diagnostic report")) + '</h4>' +
+    '<div class="zu-rc-note">' + zuRcEsc(L("预览并导出脱敏文本；复制 / 下载在渲染端完成，落盘须经主进程白名单动作。",
+      "Scrubbed text preview; copy/download stay in the renderer, any file write goes through whitelisted main-process actions.")) + '</div>' +
+    '<pre class="zu-rc-report-text">' + zuRcEsc(zuRcReportText()) + '</pre>' +
+    '</div>';
+}
+
+/* ---------------------------------------------------------------- A/B 验收模板 */
+
+function zuRcAbTemplateHtml() {
+  var cols = [L("指标", "metric"), L("A 原版", "A original"), L("B 仅观测", "B observe-only"), L("C 常规保护", "C proven guards"), L("D 单项实验", "D single experiment")];
+  var rows = [
+    [L("帧 P95", "frame P95"), "base", "t", "t", "t"],
+    [L("最长帧", "longest frame"), "t", "t", "t", "t"],
+    [L("长任务", "long tasks"), "t", "t", "t", "t"],
+    [L("LoAF", "LoAF"), "t", "t", "t", "t"],
+    [L("CPU 增量", "CPU delta"), "base", "t", "t", "t"],
+    [L("内存", "memory"), "base", "t", "t", "t"],
+    [L("滚动 P95", "scroll P95"), "t", "t", "t", "t"],
+    [L("补页 / 1000 行", "loadOlder / 1000 rows"), "t", "t", "t", "t"],
+    [L("锚点漂移", "anchor drift"), "t", "t", "t", "t"],
+    [L("监控自身开销", "monitor overhead"), "base", "t", "t", "t"]
+  ];
+  function cell(kind) { return "<td>" + zuRcEsc(kind === "base" ? L("基线", "baseline") : L("待实测", "to measure")) + "</td>"; }
+  var tbody = "";
+  for (var i = 0; i < rows.length; i++) {
+    tbody += "<tr><td>" + zuRcEsc(rows[i][0]) + "</td>" + cell(rows[i][1]) + cell(rows[i][2]) + cell(rows[i][3]) + cell(rows[i][4]) + "</tr>";
+  }
+  var thead = "<tr>";
+  for (var c = 0; c < cols.length; c++) thead += "<th>" + zuRcEsc(cols[c]) + "</th>";
+  thead += "</tr>";
+  var record =
+    L("平台/设备：                 宿主/Electron/Node：\n", "Device/platform:            Host/Electron/Node:\n") +
+    L("目标SHA/上游SHA：            实际运行目录/代际证据：\n", "Target SHA/upstream SHA:    runtime dir/generation evidence:\n") +
+    L("用例ID：                     测试级别 fixture / Electron / ZCode：\n", "Case ID:                    level fixture / Electron / ZCode:\n") +
+    L("前置条件与步骤：\n", "Preconditions and steps:\n") +
+    L("预期：                       实际：\n", "Expected:                   Actual:\n") +
+    L("截图/日志/原始样本：\n", "Screenshots/logs/raw samples:\n") +
+    L("状态 PASS / FAIL / BLOCKED / NOT_RUN：\n", "Status PASS / FAIL / BLOCKED / NOT_RUN:\n") +
+    L("限制/后续：", "Limits/follow-ups:");
+  return '<div class="zu-rc-repv zu-rc-ab-view">' + zuRcRepViewCss() +
+    '<h4>' + zuRcEsc(L("A/B 对比 · 验收模板", "A/B comparison · acceptance template")) + '</h4>' +
+    '<div class="zu-rc-flag">' + zuRcEsc(L("待测模板，不是测量结果：下表全部为「待实测」占位，不含任何已测数值。",
+      "Template pending measurement, NOT results: every cell is a placeholder; no measured values exist here.")) + '</div>' +
+    '<div class="zu-rc-note">' + zuRcEsc(L("真实数据须在同一设备 / OS / 宿主 / Electron / 会话历史 / 分屏 / 操作脚本 / 采样周期下采集，窗口可见性一致，冷 / 热缓存分组，交替或随机顺序。",
+      "Real data requires identical device/OS/host/Electron/session history/split/operation script/sampling, same window visibility, cold/hot cache groups, alternating or random order.")) + '</div>' +
+    '<table class="zu-rc-ab-table"><thead>' + thead + '</thead><tbody>' + tbody + '</tbody></table>' +
+    '<h4>' + zuRcEsc(L("场景清单", "Scenario checklist")) + '</h4>' +
+    '<div>' + zuRcEsc(L("空闲 / 短会话 / 千轮长会话 / 高频流式 / 连续输入与 IME / 快速滚动 / 自动补页 / 切换会话 / 侧栏开合 / 面板常开 / 内置浏览器 / 后台恢复 / 多窗口。隐藏窗单独测试，不计入前台收益。",
+      "idle / short session / 1000-turn session / streaming / typing+IME / fast scroll / auto backfill / session switch / pane toggle / open panel / embedded browser / refocus / multi-window. Hidden windows are measured separately and never count as foreground gains.")) + '</div>' +
+    '<h4>' + zuRcEsc(L("协议要点与收益门禁", "Protocol and gating")) + '</h4>' +
+    '<ul>' +
+    '<li>' + zuRcEsc(L("每组重复 ≥3 次；记录原始样本、样本数、P50 / P95 / max 及波动。", "≥3 runs per group; record raw samples, counts, P50/P95/max and variance.")) + '</li>' +
+    '<li>' + zuRcEsc(L("基线为同一真实宿主，不使用无头浏览器代替；不同时开启原 lagfix 与本插件补丁。", "Baseline is the same real host, never headless Chrome; upstream lagfix and local patches never run at the same time.")) + '</li>' +
+    '<li>' + zuRcEsc(L("实验收益门禁（参考上游，非当前结果）：翻页降频 / 屏外减负 / 面板进一步合并核心指标可重复改善 ≥20%；切换后大页补页按每 1000 实际新增行：调用次数下降 ≥30%，总耗时下降 ≥20% 或滚动 P95 / 长任务下降 ≥10%；切换后 2s 帧退化 ≤10%，顶部空白 ≤300ms，锚点漂移 ≤48px，DOM 峰值增加 ≤20%。",
+      "Gains gate (upstream reference, not current results): pace/cv/quiet core metrics repeatable ≥20%; switch backfill per 1000 real rows: calls −≥30%, total time −≥20% or scroll P95 / long tasks −≥10%; 2s post-switch frame regression ≤10%, blank top ≤300ms, anchor drift ≤48px, DOM peak +≤20%.")) + '</li>' +
+    '<li>' + zuRcEsc(L("监控自身开销门禁：整机 CPU 增量 <0.5 个百分点，普通 UI 更新 P95 <4ms，缓存有界（数 MB 内），≥30 分钟无持续增长。",
+      "Overhead gate: <0.5pp total CPU delta, UI update P95 <4ms, bounded caches (a few MB), no growth for ≥30min.")) + '</li>' +
+    '<li>' + zuRcEsc(L("收益与正确性门禁须同时通过；未达标保持实验默认关闭，不修改测量口径达标，不作收益宣传。",
+      "Gain and correctness gates must both pass; failing experiments stay off, metrics are never redefined to pass, gains are not advertised.")) + '</li>' +
+    '</ul>' +
+    '<h4>' + zuRcEsc(L("结果记录模板", "Result record template")) + '</h4>' +
+    '<pre class="zu-rc-ab-record">' + zuRcEsc(record) + '</pre>' +
+    '</div>';
+}
+
+/* ---------------------------------------------------------------- lagfix 迁移 */
+
+function zuRcRepMigParse(raw) {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) return { obj: raw };
+  if (typeof raw === "string") {
+    var obj = null;
+    try { obj = JSON.parse(raw); } catch (e) { return { err: L("解析失败：输入不是合法 JSON。", "parse failed: input is not valid JSON.") }; }
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) return { obj: obj };
+    return { err: L("解析失败：顶层必须是设置对象。", "parse failed: top level must be a settings object.") };
+  }
+  return { err: L("解析失败：未提供 lagfix.settings.v1 内容。", "parse failed: no lagfix.settings.v1 content given.") };
+}
+
+function zuRcRepMigRule(k) {
+  for (var i = 0; i < ZU_RC_MIG_RULES.length; i++) if (ZU_RC_MIG_RULES[i].k === k) return ZU_RC_MIG_RULES[i];
+  return null;
+}
+
+/* 逐键求值：{v, note, bad}；bad=类型非法（按默认）。 */
+function zuRcRepMigEval(rule, val) {
+  if (rule.kind === "bool") {
+    if (typeof val === "boolean") return { v: val, note: "" };
+    return { v: rule.def, note: L("类型非法，按默认 ", "wrong type, default ") + rule.def, bad: true };
+  }
+  if (!zuRcRepIsN(val)) return { v: rule.def, note: L("类型非法，按默认 ", "wrong type, default ") + rule.def, bad: true };
+  if (rule.kind === "num") {
+    var v = Math.min(rule.max, Math.max(rule.min, val));
+    return { v: v, note: v !== val ? L("钳制 ", "clamped ") + val + " → " + v : "" };
+  }
+  if (rule.kind === "tier") {
+    var c = Math.min(rule.clampMax, Math.max(rule.clampMin, val));
+    var best = rule.tiers[0];
+    for (var i = 1; i < rule.tiers.length; i++) {
+      if (Math.abs(rule.tiers[i] - c) < Math.abs(best - c)) best = rule.tiers[i];
+    }
+    return { v: best, note: best !== val ? val + " → " + best + L("（最近档）", " (nearest step)") : "" };
+  }
+  return { v: rule.def, note: "" };
+}
+
+function zuRcRepMigStatusText(st) {
+  if (st === "ok") return L("可导入", "importable");
+  if (st === "off") return L("导入为关", "imported as OFF");
+  if (st === "verify") return L("需验证", "needs verification");
+  if (st === "skip") return L("不导入", "not imported");
+  if (st === "retired") return L("已退役", "retired");
+  return L("未知键 · 忽略", "unknown key · ignored");
+}
+
+function zuRcRepShortVal(v) {
+  var s = "";
+  try { s = JSON.stringify(v); } catch (e) { s = String(v); }
+  if (s === undefined) s = "null";
+  if (s.length > 40) s = s.slice(0, 37) + "…";
+  return s;
+}
+
+/* 迁移预览：逐字段映射表；含阈值配对修正与补丁一律关。只展示，不写任何配置。 */
+function zuRcMigratePreviewHtml(raw) {
+  var parsed = zuRcRepMigParse(raw);
+  var body;
+  if (parsed.err) {
+    body = '<div class="zu-rc-flag">' + zuRcEsc(parsed.err) + '</div>';
+  } else {
+    var obj = parsed.obj;
+    var keys = Object.keys(obj);
+    var eff = zuRcRepMigEffective(obj);
+    if (!keys.length) {
+      body = '<div class="zu-rc-note">' + zuRcEsc(L("输入为空设置对象：没有可迁移的键。", "Input is an empty settings object: nothing to migrate.")) + '</div>';
+    } else {
+      var rows = "";
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        var val = obj[k];
+        var rule = zuRcRepMigRule(k);
+        var dst = "—", target = "—", status, note;
+        if (!rule) {
+          status = L("未知键 · 忽略", "unknown key · ignored");
+          note = L("不在迁移白名单，跳过。", "not on the migration whitelist; skipped.");
+        } else if (rule.st === "skip") {
+          status = L("不导入", "not imported");
+          note = rule.zh;
+        } else if (rule.st === "retired") {
+          status = L("已退役", "retired");
+          note = rule.zh;
+        } else if (rule.st === "off") {
+          status = L("导入为关", "imported as OFF");
+          dst = rule.dst;
+          target = "false";
+          note = L("补丁 / 实验 / T1 一律导入为关；如需启用，真机验收后手动逐项开启。", "patches / experiments / T1 always import OFF; enable manually after on-host validation.");
+        } else {
+          dst = rule.dst;
+          var res = zuRcRepMigEval(rule, val);
+          status = L("可导入", "importable") + (res.bad ? L(" · 类型非法按默认", " · wrong type, default used") : "");
+          if (k === "warnMs") {
+            target = String(eff.warn);
+            note = rule.zh + (eff.badFixed ? L("；badMs 配对修正为 warnMs+1=", "; badMs pair fixed to warnMs+1=") + eff.bad : "");
+          } else if (k === "badMs") {
+            target = String(eff.bad);
+            note = rule.zh + (eff.badFixed ? L("；badMs≤warnMs，已修正为 warnMs+1=", "; badMs≤warnMs, raised to warnMs+1=") + eff.bad : "");
+          } else {
+            target = String(res.v);
+            note = rule.zh + (res.note ? L("；", "; ") + res.note : "");
+          }
+        }
+        rows += "<tr><td>" + zuRcEsc(k) + "</td><td>" + zuRcEsc(zuRcScrub(zuRcRepShortVal(val))) + "</td><td>" + zuRcEsc(dst) +
+          "</td><td>" + zuRcEsc(target) + "</td><td>" + zuRcEsc(status) +
+          (note ? '<div class="zu-rc-note">' + zuRcEsc(note) + '</div>' : "") + "</td></tr>";
+      }
+      body = '<table class="zu-rc-mig-table"><thead><tr>' +
+        "<th>" + zuRcEsc(L("旧键", "old key")) + "</th><th>" + zuRcEsc(L("旧值", "old value")) + "</th><th>" + zuRcEsc(L("目标键", "target")) +
+        "</th><th>" + zuRcEsc(L("目标值", "target value")) + "</th><th>" + zuRcEsc(L("迁移状态", "status")) + "</th></tr></thead><tbody>" + rows + "</tbody></table>";
+    }
+    body += '<div class="zu-rc-note">' + zuRcEsc(L("确认后才写入；只导入上表白名单键，所有补丁 / 实验 / T1 一律为关；lagfix.settings.v1 只读，永不写回。",
+      "Nothing is written until you confirm; only whitelisted keys import, every patch / experiment / T1 imports OFF; lagfix.settings.v1 is read-only and never written back.")) + '</div>';
+    body += '<div class="zu-rc-note">' + zuRcEsc(L("不卸载、不停用外部插件，也不修改其配置；导入后请自行停用旧插件并核实信号消失。",
+      "The external plugin is never uninstalled, disabled or modified; after importing, disable it yourself and verify the signals disappear.")) + '</div>';
+  }
+  return '<div class="zu-rc-repv zu-rc-mig-view">' + zuRcRepViewCss() +
+    '<h4>' + zuRcEsc(L("迁移预览 · lagfix.settings.v1 → 本插件 v2 配置", "Migration preview · lagfix.settings.v1 → local v2 config")) + '</h4>' + body + '</div>';
+}
+
+/* 计算生效阈值（warnMs/badMs 配对修正，含只导入其一的场景）：
+ * 返回 { warn, bad, badFixed }。 */
+function zuRcRepMigEffective(obj) {
+  var cur = null;
+  try { cur = zuRcCfg(); } catch (e) { cur = null; }
+  var curWarn = cur && cur.thresholds && zuRcRepIsN(cur.thresholds.warnMs) ? cur.thresholds.warnMs : 50;
+  var curBad = cur && cur.thresholds && zuRcRepIsN(cur.thresholds.badMs) ? cur.thresholds.badMs : 100;
+  var warn = curWarn, bad = curBad, badFixed = false;
+  var rWarn = zuRcRepMigRule("warnMs"), rBad = zuRcRepMigRule("badMs");
+  if (Object.prototype.hasOwnProperty.call(obj, "warnMs")) warn = zuRcRepMigEval(rWarn, obj.warnMs).v;
+  if (Object.prototype.hasOwnProperty.call(obj, "badMs")) bad = zuRcRepMigEval(rBad, obj.badMs).v;
+  if (bad <= warn && (Object.prototype.hasOwnProperty.call(obj, "warnMs") || Object.prototype.hasOwnProperty.call(obj, "badMs"))) {
+    bad = Math.min(10000, warn + 1);
+    badFixed = true;
+  }
+  return { warn: warn, bad: bad, badFixed: badFixed };
+}
+
+/* 用户显式确认后的白名单导入：只写「可导入」与「导入为关」两类键；
+ * 对 lagfix.settings.v1 只读、永不写入；不调用外部插件任何函数。 */
+function zuRcMigrateApply(raw) {
+  try {
+    if (window.__zusageMobileMode) return { ok: false, applied: [], skipped: [], errors: [{ key: "", msg: L("移动远控页不执行配置导入。", "config import is not available on the mobile remote page.") }] };
+  } catch (eGuard) { }
+  var parsed = zuRcRepMigParse(raw);
+  if (parsed.err) return { ok: false, applied: [], skipped: [], errors: [{ key: "", msg: parsed.err }] };
+  var obj = parsed.obj;
+  var patch = {};
+  var applied = [];
+  var skipped = [];
+  var eff = zuRcRepMigEffective(obj);
+  function setPath(path, value) {
+    var parts = path.split(".");
+    var node = patch;
+    for (var i = 0; i < parts.length - 1; i++) {
+      if (!node[parts[i]] || typeof node[parts[i]] !== "object") node[parts[i]] = {};
+      node = node[parts[i]];
+    }
+    node[parts[parts.length - 1]] = value;
+  }
+  var warnTouched = false, badTouched = false;
+  var keys = Object.keys(obj);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    var rule = zuRcRepMigRule(k);
+    if (!rule) { skipped.push({ key: k, reason: L("未知键，忽略", "unknown key, ignored") }); continue; }
+    if (rule.st === "skip") { skipped.push({ key: k, reason: L("不导入：", "not imported: ") + rule.zh }); continue; }
+    if (rule.st === "retired") { skipped.push({ key: k, reason: L("已退役，不恢复：", "retired, not restored: ") + rule.zh }); continue; }
+    if (rule.st === "off") {
+      setPath(rule.dst, false);
+      applied.push({ from: k, to: rule.dst, value: false });
+      continue;
+    }
+    var res = zuRcRepMigEval(rule, obj[k]);
+    if (k === "warnMs") { setPath("thresholds.warnMs", eff.warn); applied.push({ from: k, to: rule.dst, value: eff.warn }); warnTouched = true; continue; }
+    if (k === "badMs") { setPath("thresholds.badMs", eff.bad); applied.push({ from: k, to: rule.dst, value: eff.bad }); badTouched = true; continue; }
+    setPath(rule.dst, res.v);
+    applied.push({ from: k, to: rule.dst, value: res.v });
+  }
+  /* 只迁移阈值之一时，另一侧一并携带生效值，避免 zuRcSetCfg 因 warn≥bad 拒绝整包。 */
+  if ((warnTouched || badTouched) && !warnTouched) { setPath("thresholds.warnMs", eff.warn); applied.push({ from: "warnMs", to: "thresholds.warnMs", value: eff.warn, carried: true }); }
+  if ((warnTouched || badTouched) && !badTouched) { setPath("thresholds.badMs", eff.bad); applied.push({ from: "badMs", to: "thresholds.badMs", value: eff.bad, carried: true }); }
+  var res2 = null;
+  try { res2 = zuRcSetCfg(patch); } catch (e) { res2 = { ok: false, errors: [{ key: "", msg: L("写入配置异常。", "config write threw.") }] }; }
+  if (!res2 || res2.ok !== true) {
+    return { ok: false, applied: [], skipped: skipped, errors: (res2 && res2.errors) || [{ key: "", msg: L("配置校验未通过，未写入。", "config validation failed; nothing written.") }] };
+  }
+  return { ok: true, applied: applied, skipped: skipped };
+}
+
+/* ---------------------------------------------------------------- 外部 lagfix 检测 */
+
+/* 渲染端只读联合检测（phase0/01 §4 渲染端可见信号）；未知 / 异常按「可能存在」计入（fail-closed）。
+ * 只判断存在性，不读取任何标志的值（__lagfixDataDir 等可能含路径）；不调用外部插件函数、不删任何文件。 */
+function zuRcLagfixDetect() {
+  var signals = [];
+  var mobile = false;
+  try { mobile = window.__zusageMobileMode === true; } catch (e0) { }
+  if (mobile) {
+    return { since: Date.now(), signals: [{ kind: "mobile-page", detail: L("移动远控页无法探测宿主渲染端，按可能存在计入（fail-closed）。", "mobile remote page cannot probe the host renderer; counted as possibly present (fail-closed).") }] };
+  }
+  var flagged = [], prelude = [];
+  var flagNames = ["__lagfixObs", "__lagfixOff", "__lagfixSettings", "__lagfixCollect", "__lagfixDiag", "__lagfixTest"];
+  var preludeNames = ["__lagfixDataDir", "__lagfixLogStats", "__lagfixUpdate"];
+  try {
+    for (var i = 0; i < flagNames.length; i++) {
+      if (window[flagNames[i]]) {
+        if (flagNames[i] === "__lagfixObs") signals.push({ kind: "observer-flag", detail: L("window.__lagfixObs 已置位：渲染端观察器可能正在运行。", "window.__lagfixObs is set: an observer may be running.") });
+        else flagged.push(flagNames[i]);
+      }
+    }
+    for (var j = 0; j < preludeNames.length; j++) {
+      if (window[preludeNames[j]]) prelude.push(preludeNames[j]);
+    }
+    if (flagged.length) signals.push({ kind: "console-flag", detail: L("检测到控制台全局：", "console globals found: ") + flagged.join(", ") });
+    if (prelude.length) signals.push({ kind: "prelude-flag", detail: L("检测到注入 prelude 全局：", "injection prelude globals found: ") + prelude.join(", ") });
+  } catch (eWin) {
+    signals.push({ kind: "probe-error", detail: L("window 标志探测异常，按可能存在计入（fail-closed）。", "window flag probe threw; counted as possibly present (fail-closed).") });
+  }
+  try {
+    var domHits = [];
+    if (document.querySelector("[data-lagfix-overlay]")) domHits.push("data-lagfix-overlay");
+    if (document.querySelector("[data-lagfix-stats]")) domHits.push("data-lagfix-stats");
+    if (document.querySelector("[data-lagfix-panel]")) domHits.push("data-lagfix-panel");
+    if (domHits.length) signals.push({ kind: "dom-node", detail: L("检测到旧角标 / 统计卡 / 面板节点：", "legacy badge / stats / panel nodes found: ") + domHits.join(", ") });
+  } catch (eDom) {
+    signals.push({ kind: "probe-error", detail: L("DOM 探测异常，按可能存在计入（fail-closed）。", "DOM probe threw; counted as possibly present (fail-closed).") });
+  }
+  try {
+    var de = document.documentElement;
+    var attrHits = [];
+    var attrs = ["data-lagfix-scroll", "data-lagfix-pane-switch", "data-lagfix-pane-open", "data-lagfix-cv"];
+    for (var a = 0; a < attrs.length; a++) {
+      if (de && de.getAttribute(attrs[a]) !== null) attrHits.push(attrs[a]);
+    }
+    if (attrHits.length) signals.push({ kind: "dom-attr", detail: L("documentElement 存在 lagfix 状态属性：", "documentElement carries lagfix state attributes: ") + attrHits.join(", ") });
+  } catch (eAttr) {
+    signals.push({ kind: "probe-error", detail: L("状态属性探测异常，按可能存在计入（fail-closed）。", "attribute probe threw; counted as possibly present (fail-closed).") });
+  }
+  try {
+    var ls = window.localStorage;
+    if (ls && ls.getItem("lagfix.settings.v1") !== null) {
+      signals.push({ kind: "localstorage", detail: L("localStorage 存在 lagfix.settings.v1（旧插件设置）。", "localStorage contains lagfix.settings.v1 (previous plugin settings).") });
+    }
+  } catch (eLs) {
+    signals.push({ kind: "probe-error", detail: L("localStorage 读取异常，按可能存在计入（fail-closed）。", "localStorage read threw; counted as possibly present (fail-closed).") });
+  }
+  /* 旧设置只读带出（迁移子页消费 det.settings）：lagfix.settings.v1 能解析成对象时原样携带；
+   * 键不存在 / 解析失败 / 不是对象 → null。绝不写该键。 */
+  var settingsOut = null;
+  try {
+    var ls2 = window.localStorage;
+    var rawSettings = ls2 ? ls2.getItem("lagfix.settings.v1") : null;
+    if (typeof rawSettings === "string" && rawSettings) {
+      var parsedSettings = JSON.parse(rawSettings);
+      if (parsedSettings && typeof parsedSettings === "object") settingsOut = parsedSettings;
+    }
+  } catch (eSettings) { settingsOut = null; }
+  /* 方法包装指纹（§E）：补丁分片在场时并入其探测结果（store 标记 / 引用快照漂移 / window 定时器
+   * 包装）；并入点抛错按 probe-error 计入，绝不按「确认无外部」处理（fail-closed）。 */
+  try {
+    if (typeof zuPatchWrapSignals === "function") {
+      var ws = zuPatchWrapSignals();
+      if (ws && ws.length) {
+        for (var wsi = 0; wsi < ws.length; wsi++) {
+          var wsg = ws[wsi];
+          if (!wsg || typeof wsg.kind !== "string" || !wsg.kind) continue;
+          var wDetail = "";
+          if (wsg.kind === "wrap-store") wDetail = L("宿主 store 方法带外部 lagfix 包装标记：", "host store methods carry external lagfix wrapper markers: ") + (wsg.detail || "");
+          else if (wsg.kind === "wrap-replaced") wDetail = L("宿主方法引用与首见快照不一致（可能被外部包装）：", "host method reference differs from the first-seen snapshot (possibly externally wrapped): ") + (wsg.detail || "");
+          else if (wsg.kind === "wrap-timer") wDetail = L("window 定时器已被非原生函数包装：", "window timer is wrapped by a non-native function: ") + (wsg.detail || "");
+          else wDetail = L("包装指纹探测异常，按可能存在计入（fail-closed）。", "wrapper fingerprint probe threw; counted as possibly present (fail-closed).");
+          signals.push({ kind: wsg.kind, detail: wDetail });
+        }
+      }
+    }
+  } catch (eWrap) {
+    signals.push({ kind: "probe-error", detail: L("包装指纹探测异常，按可能存在计入（fail-closed）。", "wrapper fingerprint probe threw; counted as possibly present (fail-closed).") });
+  }
+  /* 主进程静态安装痕迹（复审 11 m-1）：30 秒检测拍经 resmon-lagfix-scan 取回、存 zuRcBootScan
+   * （boot 分片），这里只读并入渲染端信号之后——kind 用 static-<项名>，detail 只含短名（无路径全文）。
+   * boot 分片缺席（单独装载）时静默跳过；并入点抛错按 probe-error 计入（fail-closed）。 */
+  try {
+    if (typeof zuRcBootScanGet === "function") {
+      var bootScan = zuRcBootScanGet();
+      if (bootScan && bootScan.signals && bootScan.signals.length) {
+        for (var bsi = 0; bsi < bootScan.signals.length; bsi++) {
+          var bsg = bootScan.signals[bsi];
+          if (bsg && typeof bsg.kind === "string" && bsg.kind) {
+            signals.push({ kind: bsg.kind, detail: typeof bsg.detail === "string" ? bsg.detail : "" });
+          }
+        }
+      }
+    }
+  } catch (eBootScan) {
+    signals.push({ kind: "probe-error", detail: L("静态安装痕迹并入异常，按可能存在计入（fail-closed）。", "static trace merge threw; counted as possibly present (fail-closed).") });
+  }
+  if (!signals.length) return null;
+  if (!ZU_RC_LAGFIX_SINCE) ZU_RC_LAGFIX_SINCE = Date.now();
+  return { since: ZU_RC_LAGFIX_SINCE, signals: signals, settings: settingsOut };
+}
+
+/* ---------------------------------------------------------------- 冲突视图 */
+
+function zuRcConflictKindText(kind) {
+  var map = {
+    "observer-flag": L("渲染端观察器标志", "renderer observer flag"),
+    "console-flag": L("控制台全局标志", "console globals"),
+    "prelude-flag": L("注入 prelude 全局", "injection prelude globals"),
+    "dom-node": L("旧角标 / 统计卡 / 面板节点", "legacy badge / stats / panel nodes"),
+    "dom-attr": L("documentElement 状态属性", "documentElement state attributes"),
+    "localstorage": L("旧插件设置（localStorage）", "previous settings (localStorage)"),
+    "wrap-store": L("store 方法外部包装标记", "store method wrapper markers"),
+    "wrap-replaced": L("store 方法引用与快照不符", "store method reference drift"),
+    "wrap-timer": L("window 定时器外部包装", "window timer external wrapper"),
+    "mobile-page": L("无法探测（移动页）", "unprobeable (mobile page)"),
+    "probe-error": L("探测异常（按可能存在）", "probe error (counted as present)")
+  };
+  return map[kind] || L("未知信号（按可能存在处理）", "unknown signal (counted as possibly present)");
+}
+
+function zuRcConflictHtml(signals) {
+  var list = Array.isArray(signals) ? signals : (signals && Array.isArray(signals.signals) ? signals.signals : []);
+  var rows = "";
+  var unknown = list.length === 0;
+  for (var i = 0; i < list.length; i++) {
+    var s = list[i] || {};
+    var kind = String(s.kind || "unknown");
+    if (kind === "unknown") unknown = true;
+    rows += "<li><b>" + zuRcEsc(zuRcConflictKindText(kind)) + "</b>" +
+      (s.detail ? '<div class="zu-rc-note">' + zuRcEsc(String(s.detail)) + '</div>' : "") + "</li>";
+  }
+  if (unknown) {
+    rows += "<li><b>" + zuRcEsc(L("未知信号（按可能存在处理）", "unknown signal (counted as possibly present)")) + "</b>" +
+      '<div class="zu-rc-note">' + zuRcEsc(L("存在无法判断的状态时按冲突处理（fail-closed）。", "undeterminable state is treated as conflict (fail-closed).")) + '</div></li>';
+  }
+  return '<div class="zu-rc-repv zu-rc-conflict-view">' + zuRcRepViewCss() +
+    '<div class="zu-rc-flag">' + zuRcEsc(L("检测到外部 zcode-lagfix：新增宿主补丁已暂停（fail-closed）。",
+      "External zcode-lagfix detected: new host patches are paused (fail-closed).")) + '</div>' +
+    '<h4>' + zuRcEsc(L("检测到的信号", "Detected signals")) + '</h4>' +
+    '<ul class="zu-rc-conflict-signals">' + rows + '</ul>' +
+    '<h4>' + zuRcEsc(L("当前影响", "Impact")) + '</h4>' +
+    '<ul>' +
+    '<li>' + zuRcEsc(L("新增宿主补丁全部暂停，不包装宿主方法；资源监控与只读观测照常运行。",
+      "All new host patches pause and no host method is wrapped; resource monitoring and read-only observation keep running.")) + '</li>' +
+    '<li>' + zuRcEsc(L("不调用外部插件任何函数，不自动停用、不卸载、不修改其配置或日志。",
+      "No external plugin function is called; nothing is auto-disabled, uninstalled or reconfigured.")) + '</li>' +
+    '</ul>' +
+    '<h4>' + zuRcEsc(L("如何解除", "How to resolve")) + '</h4>' +
+    '<ul>' +
+    '<li>' + zuRcEsc(L("1. 由你自行停用 / 卸载旧插件（必要时完全退出 ZCode）。", "1. Disable or uninstall the old plugin yourself (fully quit ZCode if needed).")) + '</li>' +
+    '<li>' + zuRcEsc(L("2. 重新打开本视图核实上述信号消失（__lagfixObs 不再置位、无注入痕迹）。", "2. Reopen this view and verify the signals are gone (no __lagfixObs, no injection traces).")) + '</li>' +
+    '<li>' + zuRcEsc(L("3. 之后在本插件设置中显式启用所需补丁并通过能力检查。", "3. Then enable the desired patches explicitly in this plugin's settings after capability checks.")) + '</li>' +
+    '</ul>' +
+    '<div class="zu-rc-note">' + zuRcEsc(L("如需沿用旧配置，先在「迁移预览」核对逐字段映射并确认；导入只写白名单键，补丁一律为关。",
+      "To reuse old settings, review the migration preview and confirm first; imports touch whitelisted keys only, patches always OFF.")) + '</div>' +
+    '</div>';
+}
+
+/* ---------------------------------------------------------------- 持久日志行（渲染端辅助） */
+
+/* 把样本 / 事件转成可写入日志的脱敏 JSON 行：只含数值、布尔、枚举 / 短哈希字符串
+ * （[A-Za-z0-9_.:@-]，≤64 字符）；路径 / URL / 自由文本等一律丢弃；深度 ≤3。 */
+function zuRcLogLines(kind, rec) {
+  var line = { k: /^[A-Za-z0-9_-]{1,32}$/.test(String(kind === null || kind === undefined ? "" : kind)) ? String(kind) : "log", t: Date.now() };
+  if (rec && typeof rec === "object") zuRcRepLogWalk(rec, line, 0);
+  try { return JSON.stringify(line); } catch (e) { return '{"k":"log","err":"serialize"}'; }
+}
+
+function zuRcRepLogWalk(src, dst, depth) {
+  for (var k in src) {
+    if (!Object.prototype.hasOwnProperty.call(src, k)) continue;
+    if (!/^[A-Za-z0-9_-]{1,32}$/.test(k)) continue;
+    var v = src[k];
+    if (typeof v === "number" && isFinite(v)) {
+      dst[k] = Math.round(v * 1000) / 1000;
+    } else if (typeof v === "boolean") {
+      dst[k] = v;
+    } else if (typeof v === "string" && v.length <= 64 && /^[A-Za-z0-9_.:@-]+$/.test(v)) {
+      dst[k] = v;
+    } else if (v && typeof v === "object" && !Array.isArray(v) && depth < 3) {
+      var sub = {};
+      zuRcRepLogWalk(v, sub, depth + 1);
+      var has = false;
+      for (var sk in sub) { if (Object.prototype.hasOwnProperty.call(sub, sk)) { has = true; break; } }
+      if (has) dst[k] = sub;
+    }
+    /* 数组与不合规字符串（含空格 / 斜杠的长文本、路径、URL、正文）一律不进日志 */
+  }
+}
+
+/* 主进程回执 {enabled, bytes, files} → 文案；字段缺失或类型未知显「未知」（缺字段 ≠ 显式 false）。 */
+function zuRcLogStatusText(status) {
+  if (!status || typeof status !== "object") return L("未知", "unknown");
+  if (status.enabled === false) return L("未启用", "off");
+  if (status.enabled !== true) return L("未知", "unknown");
+  var out = L("已启用", "on");
+  out += " · ";
+  out += zuRcRepIsN(status.bytes) ? zuRcFmtBytesFull(status.bytes) : L("未知", "unknown");
+  out += " / ";
+  out += zuRcRepIsN(status.files) ? zuRcFmtInt(Math.round(status.files)) + L(" 个文件", " files") : L("未知", "unknown");
+  return out;
+}
+/* src/overlay/05-resmon-settings.js —— 资源与性能中心 ⚙ 五分类设置（分区 HTML / change·click 委托 / 回填）。
+ * 进程级纯函数分片：HTML 由 zuRcSetHtml() 产出，事件经 09 分片 panel 委托（.zu-rc 门控）进入
+ * zuRcSetChange / zuRcSetClick，回填经 09 syncPanel → zuRcSetSync（集成者钩子）。配置修改一律
+ * 经 zuRcSetCfg(patch)（05-resmon-registry：归一化、持久化、重发订阅、通知）；阈值关系非法由它
+ * 拒绝并返回 {ok:false, errors}，本分片回填原生效值并显示行内红字。子 Tab 持久化 zusage3.resTab；
+ * 子页（报告/A·B/探针/迁移/冲突）在本分区内覆盖、返回触发前 Tab。不新增竞争性全局弹窗；
+ * 总开关是 cfg.enabled（2026-11-29 起与状态条「系统状态」格的开关 state.show.sysmon 分开，两套可并行显示；没有「展示位置」）。 */
+var ZU_RC_TAB_KEY = "zusage3.resTab";
+var ZU_RC_TABS = [
+  ["display", "显示设置", "Display"],
+  ["resources", "资源监控", "Resources"],
+  ["observe", "性能观测", "Observe"],
+  ["optimize", "性能优化", "Optimize"],
+  ["maintenance", "维护诊断", "Maintenance"]
+];
+/* 采集间隔（UI 单位秒，写入毫秒；范围与主进程 RC_GROUPS 一致，见 interfaces §B.3） */
+var ZU_RC_INT_FIELDS = [
+  ["intervalMs", 2, 60, "CPU / 内存", "CPU / memory", "系统和 Electron 共用调度。", "System and Electron share one scheduler."],
+  ["netIntervalMs", 2, 60, "网络接口", "Network interfaces", "物理接口计数器差分；重置不填 0。", "Physical-interface counter deltas; resets do not fill 0."],
+  ["ioIntervalMs", 2, 60, "磁盘 I/O", "Disk I/O", "块设备读写计数差分；重置不填 0。", "Block-device counter deltas; resets do not fill 0."],
+  ["diskIntervalMs", 30, 600, "系统磁盘容量", "System disk capacity", "文件系统容量，不扫描目录。", "Filesystem capacity, no directory scan."],
+  ["dirScanIntervalMs", 30, 600, "应用 / 插件存储", "App / plugin storage", "低频、异步、限额目录扫描。", "Low-frequency bounded directory scan."],
+  ["gpuIntervalMs", 3, 60, "GPU", "GPU", "能力检测后执行。", "Runs after capability detection."],
+  ["tempIntervalMs", 5, 120, "温度", "Temperature", "传感器可访问时采集。", "Sampled when sensors are accessible."],
+  ["batteryIntervalMs", 10, 600, "电池", "Battery", "无电池设备标记不适用。", "Marked not applicable without a battery."],
+  ["procNetIntervalMs", 10, 60, "应用网络", "App network", "ZCode 进程树的收发字节；每次采样本身约 5 秒，下限 10 秒。", "Network bytes of the ZCode process tree; one sample itself takes ~5 s, so 10 s is the floor."]
+];
+/* 13 项补丁（9 常规 + 4 实验）；文案四要素：做什么 / 不做什么 / 代价 / 生效状态（尾缀 + 动态状态） */
+var ZU_RC_PATCHES = [
+  ["throttle", false, "渲染通知合并", "Render-notice coalescing",
+    "仅合并经过验证的渲染通知，尾随必达；可能增加文字显示延迟。参考窗口见基础通知窗口，未在本机验证收益。", "Coalesces verified render notifications only, trailing delivery guaranteed; may add text-display latency. Reference window follows the base notice window; benefit not verified locally."],
+  ["adaptive", false, "卡顿自适应节流", "Adaptive throttle",
+    "有效帧 P95≥80/150ms 时参考下限 200/300ms；依赖通知合并与有效帧，不以过期数据自动降频。参考值，未在本机验证。", "When live frame P95 ≥80/150ms, raises the floor to 200/300ms (reference); needs notice coalescing and valid frames, never throttles on stale data. Reference values, not verified locally."],
+  ["switchGuard", false, "切换会话保护", "Switch guard",
+    "真实切换后 10 秒内参考下限 250ms；不延迟身份更新、不显示旧会话。参考值，未在本机验证。", "For 10s after a real switch, reference floor 250ms; never delays identity updates or shows a stale session. Reference values, not verified locally."],
+  ["hidden", false, "后台降频", "Background slowdown",
+    "后台约 1 秒一次，回前台补发；不暂停 Agent、网络或终态统计。", "About 1s cadence while hidden, catch-up on return; never pauses the agent, network or final stats."],
+  ["bigSession", false, "大历史会话保护", "Big-session guard",
+    "≥800 行且部分已载时仅拦安全的自动全量补拉；导航目录可能不完整，分享、导出、搜索等必须放行。目录语义需显式选择。", "At ≥800 rows with partial load, blocks only safe automatic full backfills; the navigation list may be incomplete while share, export and search always pass through. Directory semantics require explicit choice."],
+  ["mask", false, "滚动遮罩优化", "Scroll mask",
+    "滚动中仅给消息层加 mask-image，停滚约 180ms 恢复；不修改布局与滚动位置。", "Applies a mask-image to the message layer only while scrolling, restoring ~180ms after the scroll stops; no layout or scroll-position changes."],
+  ["paneSwitch", false, "侧栏开合保护", "Sidebar toggle guard",
+    "开合 420ms 窗口抑制经验证的过渡与 mask；可能取消开合动画，不影响其他组件。", "Suppresses verified transitions and masks for a 420ms toggle window; may cancel the open/close animation, other components unaffected."],
+  ["paneHold", false, "面板常开保护", "Panel hold",
+    "面板常开期参考通知下限 300ms，轻量减少 mask 与几何计算；不接管 guest、终端或预览内容。", "While a panel stays open, reference notice floor 300ms with lighter mask/geometry work; never takes over guest, terminal or preview content."],
+  ["refocus", false, "回前台保护", "Refocus guard",
+    "回前台 120ms 合并积压补发、700ms 参考 400ms 下限；不重复补发、不遮挡首屏、不丢焦点。", "On refocus, coalesces backlog for 120ms with a 700ms reference window; no duplicate flushes, no first-screen occlusion, focus preserved."],
+  ["pace", true, "大会话翻页降频", "Large-session pacing",
+    ">3000 行时自动补页最短 600ms，首调与挂载初期豁免；可能需再次滚动，不永久丢分页。", "Above 3000 rows, automatic backfill waits at least 600ms (first call and mount warm-up exempt); may need scrolling again, pagination never lost permanently."],
+  ["cv", true, "长回合渲染减负", "Long-turn render relief",
+    "仅屏外、非生成中的消息块跳过绘制（content-visibility），高度占位不变；需验证搜索、选择、复制与锚点。", "Skips painting only off-screen, non-generating message blocks (content-visibility) with heights reserved; search, selection, copy and anchors need verification."],
+  ["quiet", true, "面板进一步合并", "Deeper panel coalescing",
+    "面板期通知参考下限 300→400ms；有额外显示延迟，不复制旧角标定位。", "Raises the panel-period notice floor from 300 to 400ms (reference); adds display latency, no legacy badge positioning."],
+  ["backfill", true, "切换后大页补页", "Post-switch larger backfill",
+    "切换 30 秒内无参 loadOlder 且 ≤3000 行时参考 60→120 行；显式传参、草稿与超窗原样。", "Within 30s after a switch, argument-less loadOlder at ≤3000 rows requests 60→120 rows (reference); explicit arguments, drafts and oversized windows pass through."]
+];
+/* 15 项观测（timer/anchor 实验默认关） */
+var ZU_RC_OBS_ITEMS = [
+  ["frame", false, "帧间隔 / 投影提交", "Frame intervals / commits", "最近 30 秒真实帧窗口与投影序号；提交 ≠ 帧率。", "Real 30s frame window and projection sequence; commits are not frame rate."],
+  ["longtask", false, "主线程长任务", "Main-thread long tasks", "≥50ms 的 Long Task 次数、最长与总阻塞。", "Count, longest and total blocking of ≥50ms Long Tasks."],
+  ["laf", false, "长帧来源 LoAF", "Long-frame source (LoAF)", "≥100ms 长帧、强制布局及脚本来源（脚本名脱敏）。", "≥100ms long frames, forced layout and script origin (names redacted)."],
+  ["lafCtx", false, "长帧上下文", "Long-frame context", "距通知、补发、滚动与提交的时间差；时间相关不等于因果。", "Time gaps to notify, backfill, scroll and commit; time correlation is not causation."],
+  ["dom", false, "DOM / JS Heap", "DOM / JS Heap", "低频节点数量与堆内存（支持时）；不每帧遍历。", "Low-frequency node counts and heap size when supported; never per-frame walks."],
+  ["scroll", false, "滚动诊断", "Scroll diagnostics", "滚动后 200ms 相关帧与事件计数；排除插件自身 UI。", "Frames within 200ms after scrolls plus event counts; plugin UI excluded."],
+  ["input", false, "输入延迟", "Input latency", "按键到下一 rAF 的代理值；不读取按键或文本内容。", "Keydown-to-next-rAF proxy values; never reads keys or text content."],
+  ["session", false, "多会话归因", "Multi-session attribution", "按窗口、分栏与匿名会话分桶（有界 5 桶参考）。", "Buckets by window, split and anonymous session (bounded to 5 reference buckets)."],
+  ["older", false, "历史补页", "History backfill", "最近 10 次 loadOlder 的结算、行数增量与耗时。", "Last 10 loadOlder calls: settlement, row delta and duration."],
+  ["switch", false, "会话切换", "Session switches", "切换后 2 秒帧 / 30 秒补页窗口；按窗口统计。", "2s frame / 30s backfill windows after switches; counted per window."],
+  ["pane", false, "侧栏与回前台", "Sidebar & refocus", "侧栏开合与前后台切换归因。", "Attribution for sidebar toggles and foreground/background switches."],
+  ["browser", false, "浏览器面板", "Browser panel", "仅选中的浏览器 guest 结构；不读 src、URL、标题或页面内容。", "Only the selected browser guest structure; never reads src, URLs, titles or page content."],
+  ["internal", false, "插件任务插桩", "Plugin task tracing", "bridgeTick、track、flush 等自身任务墙钟耗时；不等同 CPU。", "Wall-clock of own tasks (bridgeTick, track, flush…); not CPU time."],
+  ["timer", true, "第三方定时器归因", "Third-party timer attribution", "实验 · ≥50ms 同步回调归因（回调名/间隔/位置脱敏）；默认关。", "Experimental · attributes ≥50ms synchronous timer callbacks (name/interval/redacted location); off by default."],
+  ["anchor", true, "滚动锚点诊断", "Scroll-anchor diagnostics", "新增只读观测：scrollTop 异常位移与补页前后锚点差；默认关。", "New read-only probe: abnormal scrollTop shifts and anchor deltas around backfills; off by default."]
+];
+/* 指标行「适用范围提示」（与 design 27 一致；以注册表 scopes 为兜底） */
+var ZU_RC_METRIC_HINTS = {
+  temperature: ["仅系统", "System only"], battery: ["仅系统", "System only"],
+  gpu: ["能力检测", "Capability"], performance: ["窗口 / 任务", "Window / tasks"]
+};
+/* 「当前能力」分组（interfaces §B.3 caps 键；可用/部分/不可用 + 原因） */
+var ZU_RC_CAP_GROUPS = [
+  ["cpu:system|memory:system|storage:system", "系统 CPU / 内存 / 存储", "System CPU / memory / storage", "操作系统基础能力。", "Operating-system basics."],
+  ["network:system|diskIo:system", "系统网络 / 磁盘 I/O", "System network / disk I/O", "物理接口与块设备计数器。", "Physical interface and block-device counters."],
+  ["cpu:electron|memory:electron|processes:electron|performance:electron|network:electron|diskIo:electron|gpu:electron", "ZCode 应用采集", "ZCode app sampling", "ZCode 进程树（含 Agent、MCP 与任务进程）的 CPU、内存、进程级网络 / 磁盘 I/O / GPU，以及帧观测。", "CPU, memory, per-process network / disk I/O / GPU of the ZCode process tree (Agent, MCP and task processes included), plus frame observation."],
+  ["cpu:plugin|memory:plugin", "插件独立 CPU / 内存", "Plugin-attributable CPU / memory", "仅可归属独立进程，不冒充独占。", "Attributable standalone processes only; never presented as exclusive."],
+  ["gpu:system|temperature:system|battery:system", "GPU / 温度 / 电池", "GPU / temperature / battery", "按设备、权限与平台探测。", "Probed per device, permission and platform."]
+];
+var ZU_RC_SECTION_SEL = '.zu-settings-section[data-sec="resmon"]';
+var zuRcSetHelpKey = "";      /* 当前展开的 ⓘ 帮助（会话内存态，不持久化） */
+var zuRcSetDndBound = false;  /* document 级拖拽委托是否已注册（惰性一次） */
+var zuRcSetStoreFn = null;    /* store 订阅句柄（预览/状态随帧原地刷新） */
+var zuRcSetEscBound = null;   /* 子页 Escape 处理器（打开期间挂，关闭即摘） */
+/* 主进程白名单动作接线状态（冷文件 inject-main 已实现；渲染端只消费，全部有界可弃） */
+var zuRcLogFwdT = 0;          /* 诊断日志转发链 5s 自续定时器（仅日志开启期间存在） */
+var zuRcLogFwdBusy = false;   /* 一批在途（8s 兜底未回不叠发） */
+var zuRcLogCursor = 0;        /* 已转发事件游标（时间戳） */
+var zuRcLogPatchSig = "";     /* 补丁状态签名（appliedState 变化才成行） */
+var zuRcLogPending = null;    /* 在途/待重试批次（m-B：显式拒答保留本批，下一拍重发；成功或最终丢弃才清） */
+var zuRcLogRetry = 0;         /* 当前批次已被显式拒答的次数（≤2，超过丢弃计数） */
+var zuRcLogDropped = 0;       /* 本地丢弃行数（拒答 3 拍 / 8s 超时；状态行「本地丢弃 N」体现） */
+var zuRcLogRestored = false;  /* m-A：本代际是否已按已启用配置补发过 log-config（每代一次） */
+var zuRcLogStatAt = 0;        /* resmon-log-status 查询节流 */
+var zuRcSetCapsReqAt = 0;     /* resmon-caps 请求节流 */
+var zuRcSetMainCaps = null;   /* 主进程能力表（帧 caps 优先，二者取并集） */
+var zuRcSetMigrateMirror = null; /* 主进程镜像的旧 lagfix 设置（只读渲染预览；绝不写 lagfix.settings.v1） */
+var zuRcSetProbeAt = 0;       /* 探针发起时刻（与主进程 1s 频控对齐） */
+var zuRcSetProbeBusy = false, zuRcSetProbeSeq = 0, zuRcSetProbeCancelAsked = false, zuRcSetProbeFb = 0, zuRcSetProbeCx = 0, zuRcSetProbeText = "";
+var ZU_RC_SET_PROBE_TIMEOUT_MS = 1000;    /* 每个样本的超时（界面文案「12 次 · 超时 1000ms」与之对应） */
+/* 渲染端兜底 = 主进程总预算 min(60s, 12 × timeoutMs + 20s) + 3s IPC 余量：由实际请求参数推导，不写死。
+ * 兜底若短于主进程预算，会恰好丢掉窗口真卡顿时的读数（卡顿越重探针跑得越久） */
+function zuRcSetProbeBudgetMs(timeoutMs) { return Math.min(60000, 12 * timeoutMs + 20000) + 3000; }
+var ZU_RC_PAGE_TABS = { report: "maintenance", ab: "maintenance", probe: "maintenance", migrate: "maintenance", conflict: "maintenance" };
+
+function zuRcSetEsc(s) {
+  if (typeof zuRcEsc === "function") return zuRcEsc(s);
+  return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function zuRcSetFail(where) {
+  try { if (typeof FATAL !== "undefined" && FATAL) { FATAL.rcSetErr = (FATAL.rcSetErr || 0) + 1; FATAL.rcSetWhere = String(where || ""); } } catch (e) { }
+}
+/* 归一化前 V1 沙箱兜底（注册表分片缺场时仍可渲染，不抛 ReferenceError） */
+function zuRcSetCfgSafe() {
+  if (typeof zuRcCfg === "function") {
+    try { var c = zuRcCfg(); if (c && typeof c === "object") return c; } catch (eCfg) { zuRcSetFail("cfg"); }
+  }
+  var base = (typeof normalizeSysmonCfg === "function") ? normalizeSysmonCfg(null) : { metrics: { cpu: 1, mem: 1, disk: 1 }, format: "auto", intervalMs: 5000, diskIntervalMs: 60000, warnColors: 1, projectVol: 1, systemVol: 1, thresholds: { cpuWarn: 80, cpuCrit: 90, memWarn: 85, memCrit: 90, diskFreeWarn: 15, diskFreeCrit: 10 } };
+  base.schemaVersion = 2; base.enabled = true; base.skin = "C";
+  base.enabledScopes = ["system", "electron", "plugin"]; base.activeScope = "system"; base.compareScopes = ["system", "electron"];
+  base.metricOrder = (typeof ZU_RC_METRICS !== "undefined" && ZU_RC_METRICS) ? ZU_RC_METRICS.map(function (m) { return m.id; }) : [];
+  base.metricPriority = {}; base.metrics = { cpu: true, memory: true, storage: true, network: true };
+  base.autoCollapse = true; base.alertPriority = true; base.history = true;
+  base.netIntervalMs = 2000; base.ioIntervalMs = 5000; base.dirScanIntervalMs = 120000; base.gpuIntervalMs = 5000; base.tempIntervalMs = 10000; base.batteryIntervalMs = 30000; base.procNetIntervalMs = 10000;
+  base.observe = true; base.collectSec = 5; base.observations = {}; base.protectionMode = "observe"; base.patches = {}; base.customPatchSnapshot = {};
+  base.throttleMs = 120; base.diagnostics = { log: false, logBudgetMB: 50, retentionDays: 14 };
+  return base;
+}
+function zuRcSetOn(v) { return v === 1 || v === true; }
+function zuRcSetMaster() {
+  var c = zuRcSetCfgSafe();   // 总开关 = cfg.enabled；与状态条「系统状态」格的开关（state.show.sysmon）无关
+  return !!(c && c.enabled === true);
+}
+function zuRcSetTabGet() {
+  var t = "";
+  try { t = ls(ZU_RC_TAB_KEY, "display") || "display"; } catch (eTab) { }
+  /* 兼容两种写入编码：本分片写裸字符串；tooltip 分片经 JSON.stringify 写 '"maintenance"' */
+  if (t && typeof t === "string" && t.charAt(0) === "\"") {
+    try { var p = JSON.parse(t); if (typeof p === "string") t = p; } catch (eJ) { }
+  }
+  for (var i = 0; i < ZU_RC_TABS.length; i++) if (ZU_RC_TABS[i][0] === t) return t;
+  return "display";
+}
+function zuRcSetTabSet(tab) {
+  for (var i = 0; i < ZU_RC_TABS.length; i++) if (ZU_RC_TABS[i][0] === tab) { lsSet(ZU_RC_TAB_KEY, tab); return tab; }
+  return zuRcSetTabGet();
+}
+function zuRcSetStatus(entry) {
+  /* appliedState → 本地化短标签（期望与实际分离；注册表缺场时只报配置值，不宣称已生效） */
+  var map = {
+    off: ["未启用", "Off"], applied: ["已生效", "Applied"], deferred: ["等待依赖", "Waiting for deps"],
+    conflict: ["冲突暂停", "Conflict paused"], unverified: ["宿主未验证", "Host unverified"],
+    hostReplaced: ["已被宿主替换", "Replaced by host"], selfDisabled: ["未启用", "Off"], restored: ["未启用", "Off"]
+  };
+  var m = entry && map[entry.appliedState];
+  if (m) return m[zuRcSetLangEn()];
+  return zuRcSetOn(entry && entry.requestedEnabled) ? ["已配置", "Configured"][zuRcSetLangEn()] : ["未启用", "Off"][zuRcSetLangEn()];
+}
+function zuRcSetLangEn() {
+  try { return (typeof state !== "undefined" && state && state.lang === "en") ? 1 : 0; } catch (e) { return 0; }
+}
+function zuRcSetPatchStatusMap() {
+  var out = {};
+  if (typeof zuPatchStatus !== "function") return out;
+  try {
+    var list = zuPatchStatus() || [];
+    for (var i = 0; i < list.length; i++) if (list[i] && list[i].patchId) out[list[i].patchId] = list[i];
+  } catch (eSt) { zuRcSetFail("patchStatus"); }
+  return out;
+}
+function zuRcSetConflict() {
+  if (typeof zuPatchConflict !== "function") return null;
+  try { return zuPatchConflict() || null; } catch (eCf) { return null; }
+}
+/* §F 第 4 步「复检」出口（perf-patches）：仅当冲突信号全部是方法包装类（kind 以 wrap- 开头，
+ * 无 static-* / window 全局 / DOM / 探测失败类信号）且补丁注册表提供只读 rebaseline 出口时，
+ * 才显示「重新建立基线」——任何非包装类信号都说明外部痕迹不止方法包装，重建基线不安全。 */
+function zuRcSetRebaselineOk(cf) {
+  if (typeof zuPatchRebaseline !== "function" || !cf) return false;
+  var sigs = cf.signals;
+  if (!sigs || typeof sigs.length !== "number" || !sigs.length) return false;
+  for (var i = 0; i < sigs.length; i++) {
+    var kd = sigs[i] && typeof sigs[i] === "object" ? sigs[i].kind : sigs[i];
+    if (typeof kd !== "string" || kd.indexOf("wrap-") !== 0) return false;
+  }
+  return true;
+}
+function zuRcSetThresholdIssues(c) {
+  /* 四组关系（interfaces §B.3）：CPU/内存 warn<crit、磁盘 warn>crit、性能 warnMs<badMs */
+  var t = (c && c.thresholds) || {}, out = [];
+  if (typeof t.cpuWarn === "number" && t.cpuWarn >= t.cpuCrit) out.push(L("CPU：预警阈值需小于危险阈值", "CPU: warn must be below crit"));
+  if (typeof t.memWarn === "number" && t.memWarn >= t.memCrit) out.push(L("内存：预警阈值需小于危险阈值", "Memory: warn must be below crit"));
+  if (typeof t.diskFreeWarn === "number" && t.diskFreeWarn <= t.diskFreeCrit) out.push(L("磁盘可用率：预警阈值需大于危险阈值", "Disk free: warn must be above crit"));
+  if (typeof t.warnMs === "number" && t.warnMs >= t.badMs) out.push(L("帧 P95：预警阈值需小于危险阈值", "Frame P95: warn must be below crit"));
+  return out;
+}
+/* ---------- 行模板 ---------- */
+function zuRcSetRow(opt) {
+  /* opt: {name, desc, ctrl, help, state, offReason, fid} */
+  var h = '<div class="zu-rc-row' + (opt.offReason ? " zu-rc-off" : "") + '"><div class="zu-rc-rmain"><div class="zu-rc-rhead">' +
+    '<span class="zu-rc-rname">' + opt.name + '</span>';
+  if (opt.help) h += '<button type="button" class="zu-rc-help" data-zu-rc-help="' + zuRcSetEsc(opt.help) + '" data-zu-rc-fid="help:' + zuRcSetEsc(opt.help) + '"' +
+    ' aria-expanded="' + (zuRcSetHelpKey === opt.help ? "true" : "false") + '" title="' + zuRcSetEsc(L("查看说明", "Details")) + '">' +
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M12 11v5"/></svg></button>';
+  if (opt.state) h += '<span class="zu-rc-rstate">' + opt.state + "</span>";
+  if (opt.offReason) h += '<span class="zu-rc-roff">' + opt.offReason + "</span>";
+  h += "</div>";
+  if (opt.desc) h += '<div class="zu-rc-rdesc">' + opt.desc + "</div>";
+  h += '</div><div class="zu-rc-rctl">' + opt.ctrl + "</div></div>";
+  if (opt.help && zuRcSetHelpKey === opt.help) h += '<div class="zu-rc-helpbody" data-zu-rc-helpbody="' + zuRcSetEsc(opt.help) + '">' + zuRcSetHelpBody(opt.help) + "</div>";
+  return h;
+}
+function zuRcSetSwitch(cls, attr, on, disabled, fid) {
+  return '<input type="checkbox" class="' + cls + '" ' + attr + (on ? " checked" : "") + (disabled ? " disabled" : "") +
+    (fid ? ' data-zu-rc-fid="' + zuRcSetEsc(fid) + '"' : "") + ">";
+}
+function zuRcSetSel(cls, opts, val, disabled, fid, label) {
+  var h = '<select class="' + cls + '"' + (disabled ? " disabled" : "") + (fid ? ' data-zu-rc-fid="' + zuRcSetEsc(fid) + '"' : "") +
+    (label ? ' aria-label="' + zuRcSetEsc(label) + '"' : "") + ">";
+  for (var i = 0; i < opts.length; i++) {
+    var o = opts[i];
+    h += '<option value="' + zuRcSetEsc(o[0]) + '"' + (String(o[0]) === String(val) ? " selected" : "") + ">" + zuRcSetEsc(o[1]) + "</option>";
+  }
+  return h + "</select>";
+}
+function zuRcSetNum(cls, attrs, val, min, max, disabled, fid, label, unit) {
+  return '<span class="zu-rc-numwrap"><input type="number" class="zu-rc-num ' + cls + '" min="' + min + '" max="' + max + '" step="1" value="' + zuRcSetEsc(val) + '"' +
+    attrs + (disabled ? " disabled" : "") + (fid ? ' data-zu-rc-fid="' + zuRcSetEsc(fid) + '"' : "") +
+    (label ? ' aria-label="' + zuRcSetEsc(label) + '"' : "") + ">" + (unit ? '<span class="zu-rc-unit">' + unit + "</span>" : "") + "</span>";
+}
+function zuRcSetBtn(cls, dataAttr, label, disabled, fid, title) {
+  return '<button type="button" class="zu-rc-btn ' + cls + '" ' + dataAttr + (disabled ? " disabled" : "") +
+    (fid ? ' data-zu-rc-fid="' + zuRcSetEsc(fid) + '"' : "") + (title ? ' title="' + zuRcSetEsc(title) + '"' : "") + ">" + label + "</button>";
+}
+function zuRcSetCap(t) { return '<div class="zu-rc-cap">' + t + "</div>"; }
+function zuRcSetNote(t) { return '<div class="zu-rc-note">' + t + "</div>"; }
+/* ---------- 帮助文案（四要素，08 §5） ---------- */
+function zuRcSetHelpItem(key) {
+  var i, it;
+  for (i = 0; i < ZU_RC_PATCHES.length; i++) if ("patch:" + ZU_RC_PATCHES[i][0] === key) it = ZU_RC_PATCHES[i];
+  if (it) return { kind: "patch", id: it[0], exp: it[1], name: it[2], nameEn: it[3], desc: it[4], descEn: it[5] };
+  for (i = 0; i < ZU_RC_OBS_ITEMS.length; i++) if ("obs:" + ZU_RC_OBS_ITEMS[i][0] === key) it = ZU_RC_OBS_ITEMS[i];
+  if (it) return { kind: "obs", id: it[0], exp: it[1], name: it[2], nameEn: it[3], desc: it[4], descEn: it[5] };
+  return null;
+}
+function zuRcSetHelpBody(key) {
+  var it = zuRcSetHelpItem(key);
+  if (!it) return "";
+  var en = zuRcSetLangEn();
+  var body = en ? it.descEn : it.desc;
+  if (it.kind === "patch") {
+    body += en
+      ? " Status: shows Applied only after this plugin's wrapper registers successfully; all pause while an external lagfix is detected."
+      : "生效状态：仅在本插件注册包装成功后显示已生效；检测到外部 lagfix 时全部暂停。";
+    if (it.exp) body += en ? " Off by default; not recommended until the A/B benefit and correctness gates pass." : "默认关闭；A/B 收益与正确性门禁通过前不推荐启用。";
+  } else if (it.id === "timer") {
+    body += en ? " Read-only: never changes scheduling, arguments, return/exception/clear semantics; originals restored when off." : "只读观测：不改调度、参数、返回/异常/clear 语义；关闭后恢复原定时器。";
+  } else if (it.id === "anchor") {
+    body += en ? " Off by default; read-only and never forces scrolls." : "默认关；只读，不强制滚动。";
+  }
+  if (it.kind === "obs") body += en ? " Read-only; never reads conversation text, key characters, URLs or full paths." : "只读；不读会话正文、按键字符、URL 或完整路径。";
+  if (it.kind === "patch" && typeof zuPatchStatus === "function") {
+    var st = zuRcSetPatchStatusMap()[it.id];
+    if (st) body += (en ? " Current: " : "当前：") + zuRcSetStatus(st);
+  }
+  return zuRcSetEsc(body);
+}
+/* ---------- 皮肤预览（真实数据；采集中 / 主开关关显 —） ---------- */
+function zuRcSetPvVal(id, scope, cfg) {
+  if (!zuRcSetMaster() || typeof zuRcStoreView !== "function") return "—";
+  try {
+    var v = zuRcStoreView(id, scope, { cfg: cfg, now: Date.now(), projectPath: "", density: "minimal" });
+    return (v && v.text) ? v.text : "—";
+  } catch (ePv) { return "—"; }
+}
+function zuRcSetSkinPreview(skin, c) {
+  var scopes = (c.enabledScopes && c.enabledScopes.length ? c.enabledScopes : ["system"]);
+  var s = scopes[0], b = scopes[1] || s;
+  var ids = skin === "B" ? ["cpu", "memory"] : ["cpu", "memory", "storage"];
+  var h = '<span class="zu-rc-spv" aria-hidden="true">';
+  if (skin === "C") h += '<span class="zu-rc-dim">' + zuRcSetEsc(zuRcSetScopeName(c.activeScope || s)) + "⌄</span>";
+  for (var i = 0; i < ids.length; i++) {
+    var x = zuRcSetPvVal(ids[i], skin === "C" ? (c.activeScope || s) : s, c);
+    h += '<span class="zu-rc-spv-it">' + zuRcSetIcon(ids[i]) + (skin === "A"
+      ? '<span class="zu-rc-stack"><b class="zu-rc-green">' + zuRcSetEsc(x) + "</b>" + '<span class="zu-rc-blue">' + zuRcSetEsc(zuRcSetPvVal(ids[i], b, c)) + "</span></span>"
+      : skin === "B"
+        ? '<b class="zu-rc-green">' + zuRcSetEsc(x) + '</b><span class="zu-rc-dim">/</span><span class="zu-rc-blue">' + zuRcSetEsc(zuRcSetPvVal(ids[i], b, c)) + "</span>"
+        : '<b class="zu-rc-green">' + zuRcSetEsc(x) + "</b>") + "</span>";
+  }
+  if (skin === "B") h += '<span class="zu-rc-dim">+1</span>';
+  return h + "</span>";
+}
+function zuRcSetScopeName(id) {
+  var map = { system: ["整机系统", "System"], electron: ["ZCode 应用", "ZCode app"], plugin: ["插件自身", "Plugin"] };
+  var m = map[id] || map.system;
+  return m[zuRcSetLangEn()];
+}
+function zuRcSetIcon(name) {
+  if (typeof zuRcIcon === "function") {
+    try { return '<span class="zu-rc-mico">' + zuRcIcon(name, "") + "</span>"; } catch (eIc) { }
+  }
+  return "";
+}
+function zuRcSetMetricDef(id) {
+  if (typeof ZU_RC_METRICS === "undefined" || !ZU_RC_METRICS) return null;
+  for (var i = 0; i < ZU_RC_METRICS.length; i++) if (ZU_RC_METRICS[i].id === id) return ZU_RC_METRICS[i];
+  return null;
+}
+function zuRcSetMetricName(id) {
+  var d = zuRcSetMetricDef(id);
+  if (d) return zuRcSetEsc(zuRcSetLangEn() ? (d.en || d.zh || id) : (d.zh || d.en || id));
+  return zuRcSetEsc(id);
+}
+function zuRcSetMetricHint(id, def) {
+  if (ZU_RC_METRIC_HINTS[id]) return L(ZU_RC_METRIC_HINTS[id][0], ZU_RC_METRIC_HINTS[id][1]);
+  var sc = def && def.scopes;
+  if (sc && sc.length && sc.length < 3) {
+    var names = [];
+    for (var i = 0; i < sc.length; i++) names.push(zuRcSetScopeName(sc[i]));
+    return zuRcSetEsc(names.join("/"));
+  }
+  return L("多范围", "Multi-scope");
+}
+/* ---------- 子 Tab：显示设置 ---------- */
+function zuRcSetOffMaster() { return L("主开关已关闭", "Master switch is off"); }
+function zuRcSetTopNote(master) {
+  var st = null;
+  try { st = typeof zuRcTopStatus === "function" ? zuRcTopStatus() : null; } catch (e) { st = null; }
+  if (!st || typeof st.why !== "string") return "";
+  var why = st.why, zh, en;
+  /* 兜底分支只给中性文案：过时或未知的原因码不得冒充某一种具体原因（审查 18 M-1） */
+  if (master === false && why !== "unavailable") { zh = "顶部入口：总开关已关闭"; en = "Top entry: master switch is off"; }
+  else if (why === "mounted") { zh = "顶部入口：已挂载"; en = "Top entry: mounted"; }
+  else if (why === "remote") { zh = "顶部入口：本窗分栏都是远端会话，不显示本机指标"; en = "Top entry: every pane in this window is a remote session; local metrics are not shown"; }
+  else if (why === "empty") { zh = "顶部入口：全部指标已关闭，入口隐藏"; en = "Top entry: hidden because every metric is turned off"; }
+  else if (why === "no-anchor") { zh = "顶部入口：没找到可用的顶栏位置，暂不显示"; en = "Top entry: no usable top-bar position for now"; }
+  else if (why === "narrow") { zh = "顶部入口：窗口太窄，暂时隐藏；拉宽窗口后自动恢复"; en = "Top entry: hidden while the window is this narrow; it comes back when the window gets wider"; }
+  else if (why === "unavailable") { zh = "顶部入口：暂时不可用（读不到配置）"; en = "Top entry: unavailable (settings could not be read)"; }
+  else { zh = "顶部入口：等待布局判定"; en = "Top entry: waiting for the layout decision"; }
+  return '<div class="zu-rc-note" data-zu-rc-topnote="' + zuRcSetEsc(why) + '">' + L(zh, en) + "</div>";
+}
+function zuRcSetTopNoteRefresh(panelEl) {
+  /* 状态行跟随顶栏决策原地刷新（zuRcSetSync ≤1 秒一次）：面板开着时开关翻转、窗口变窄，不必等下一次重渲染 */
+  if (!panelEl || !panelEl.querySelector) return;
+  var tn = null;
+  try { tn = panelEl.querySelector("[data-zu-rc-topnote]"); } catch (e) { tn = null; }
+  if (!tn) return;
+  var m = /^<div class="zu-rc-note" data-zu-rc-topnote="([^"]*)">([\s\S]*)<\/div>$/.exec(zuRcSetTopNote(zuRcSetMaster()));
+  if (!m) return;
+  try {
+    if (tn.getAttribute("data-zu-rc-topnote") !== m[1]) tn.setAttribute("data-zu-rc-topnote", m[1]);
+    if (tn.textContent !== m[2]) tn.textContent = m[2];   // 文案是纯文本（无实体），textContent 与 innerHTML 等价
+  } catch (eN) { }
+}
+function zuRcSetDisplayHtml(c) {
+  var master = zuRcSetMaster();
+  var scopes = (c.enabledScopes && c.enabledScopes.length ? c.enabledScopes : ["system"]);
+  var fmt = c.format || "auto";
+  var h = "";
+  h += '<div class="zu-settings-card zu-rc-card">' +
+    zuRcSetRow({
+      name: L("启用资源与性能中心", "Enable resource & performance center"),
+      desc: L("总开关：开启后才有顶栏、新增采集、观测与宿主补丁；关闭后清除这些，保留配置。与状态条里的「系统状态」格是两个独立的开关，可以同时开着。", "Master switch: the top component, extra sampling, observation and host patches exist only while it is on; turning it off removes them and keeps your settings. It is independent of the status bar's System status cell, so both can be on at once."),
+      ctrl: zuRcSetSwitch("zu-rc-master", 'data-k="sysmon"', master, false, "master"),
+      state: master ? L("已开启", "On") : L("已关闭", "Off")
+    }) + zuRcSetTopNote(master) + "</div>";
+  h += zuRcSetCap(L("资源监控皮肤", "Monitor skin"));
+  h += '<div class="zu-rc-skins">';
+  var skinDefs = [
+    ["A", "双层融合", "Dual-layer", "两个范围，上下排列", "Two scopes stacked"],
+    ["B", "单行融合", "Single-row", "两个范围，单行对照", "Two scopes on one row"],
+    ["C", "范围切换", "Scope switch", "单范围 · 默认", "One scope · default"]
+  ];
+  for (var i = 0; i < skinDefs.length; i++) {
+    var sd = skinDefs[i];
+    h += '<button type="button" class="zu-rc-skin' + (c.skin === sd[0] ? " zu-rc-on" : "") + '" data-zu-rc-skin="' + sd[0] + '" data-zu-rc-fid="skin:' + sd[0] + '"' +
+      (master ? "" : " disabled") + ' aria-pressed="' + (c.skin === sd[0] ? "true" : "false") + '">' +
+      '<span class="zu-rc-skin-head"><i class="zu-rc-radio" aria-hidden="true"></i><b>' + sd[0] + " · " + L(sd[1], sd[2]) + "</b></span>" +
+      zuRcSetSkinPreview(sd[0], c) +
+      '<span class="zu-rc-skin-desc">' + L(sd[3], sd[4]) + "</span></button>";
+  }
+  h += "</div>" + zuRcSetNote(L("预览使用真实采样：无帧或采集中显示 —，不使用演示数字。", "Previews use real samples; they show — while loading or without frames — never demo numbers."));
+  h += zuRcSetCap(L("展示与监控范围", "Display & monitored scopes"));
+  h += '<div class="zu-settings-card zu-rc-card">';
+  h += zuRcSetRow({
+    name: L("显示模式", "Format"),
+    desc: L("皮肤不变；按实际容器宽度降级。", "Skin unchanged; degrades with the real container width."),
+    ctrl: zuRcSetSel("zu-rc-sel zu-rc-fmt", [["auto", L("自动适配", "Auto")], ["full", L("完整", "Full")], ["compact", L("紧凑", "Compact")], ["minimal", L("极简", "Minimal")]], fmt, !master, "fmt", L("显示模式", "Format")),
+    offReason: master ? "" : zuRcSetOffMaster()
+  });
+  var scopeDefs = [["system", "整机系统", "System"], ["electron", "ZCode 应用", "ZCode app"], ["plugin", "插件自身", "Plugin"]];
+  for (var sc = 0; sc < scopeDefs.length; sc++) {
+    var sid = scopeDefs[sc][0];
+    var lastOn = scopes.length === 1 && scopes.indexOf(sid) >= 0;
+    h += zuRcSetRow({
+      name: L(scopeDefs[sc][1], scopeDefs[sc][2]),
+      desc: sid === "plugin" ? L("仅可归属资源，不冒充独占 CPU/内存。", "Attributable resources only; never presented as exclusive CPU/memory.") : "",
+      ctrl: zuRcSetSwitch("zu-rc-scope", 'data-zu-rc-scope="' + sid + '"', scopes.indexOf(sid) >= 0, !master || lastOn, "scope:" + sid),
+      offReason: master ? (lastOn ? L("至少保留一个范围", "Keep at least one scope") : "") : zuRcSetOffMaster()
+    });
+  }
+  if (c.skin === "C") {
+    var activeOpts = [];
+    for (var ai = 0; ai < scopes.length; ai++) activeOpts.push([scopes[ai], zuRcSetScopeName(scopes[ai])]);
+    h += zuRcSetRow({
+      name: L("当前监控范围", "Active scope"),
+      desc: L("顶部范围切换实时生效，不重采样不清历史。", "The top-bar scope switch takes effect live; no resampling, history kept."),
+      ctrl: zuRcSetSel("zu-rc-sel zu-rc-active", activeOpts, c.activeScope, !master, "active", L("当前监控范围", "Active scope")),
+      offReason: master ? "" : zuRcSetOffMaster()
+    });
+  } else if (scopes.length > 1) {
+    var pairOpts = [];
+    for (var pi = 0; pi < scopes.length; pi++) for (var pj = pi + 1; pj < scopes.length; pj++) {
+      pairOpts.push([scopes[pi] + "," + scopes[pj], zuRcSetScopeName(scopes[pi]) + " + " + zuRcSetScopeName(scopes[pj])]);
+    }
+    h += zuRcSetRow({
+      name: L("融合范围", "Compared scopes"),
+      desc: L("仅顶部展示两个范围；第三范围仍在详情。", "Only two scopes show at the top; the third stays in details."),
+      ctrl: zuRcSetSel("zu-rc-sel zu-rc-pair", pairOpts, (c.compareScopes || []).join(","), !master, "pair", L("融合范围", "Compared scopes")),
+      offReason: master ? "" : zuRcSetOffMaster()
+    });
+  }
+  h += zuRcSetRow({
+    name: L("自动折叠", "Auto collapse"),
+    desc: L("空间不足时保留原生工具栏操作。", "Keeps native toolbar actions when space runs short."),
+    ctrl: zuRcSetSwitch("zu-rc-b", 'data-zu-rc-key="autoCollapse"', zuRcSetOn(c.autoCollapse), !master, "autoCollapse"),
+    offReason: master ? "" : zuRcSetOffMaster()
+  });
+  h += zuRcSetRow({
+    name: L("危险指标优先", "Alert-first"),
+    desc: L("仅提高折叠保留等级，不改用户顺序。", "Only raises fold-keep priority; never changes your order."),
+    ctrl: zuRcSetSwitch("zu-rc-b", 'data-zu-rc-key="alertPriority"', zuRcSetOn(c.alertPriority), !master, "alertPriority"),
+    offReason: master ? "" : zuRcSetOffMaster()
+  });
+  h += "</div>";
+  h += zuRcSetMetricListHtml(c, master);
+  return h;
+}
+function zuRcSetMetricListHtml(c, master) {
+  var order = (c.metricOrder && c.metricOrder.length ? c.metricOrder : []).slice();
+  var prio = c.metricPriority || {}, metrics = c.metrics || {};
+  var nOn = 0;
+  for (var i = 0; i < order.length; i++) if (zuRcSetMetricOn(metrics, order[i])) nOn++;
+  var h = zuRcSetCap(L("指标排序与显示 · ", "Metric order & display · ") + nOn + "/11");
+  h += '<div class="zu-rc-mtools"><span class="zu-rc-dim">' + L("拖拽或上下移动 · 优先级独立于排序", "Drag or move up/down · priority is independent of order") + "</span>" +
+    zuRcSetBtn("", 'data-zu-rc-act="allon"', L("全部启用", "Enable all"), !master, "allon") +
+    zuRcSetBtn("", 'data-zu-rc-act="mreset"', L("恢复默认", "Reset"), !master, "mreset") + "</div>";
+  h += '<div class="zu-settings-card zu-rc-card zu-rc-mlist" data-zu-rc-mlist>' + zuRcSetMetricRowsHtml(c, master, order) + "</div>";
+  var moveOpts = [];
+  for (var m = 0; m < order.length; m++) moveOpts.push([order[m], zuRcSetMetricName(order[m])]);
+  h += '<div class="zu-rc-mkey"><label class="zu-rc-dim" for="zu-rc-movesel">' + L("键盘辅助排序", "Keyboard ordering") + "</label>" +
+    zuRcSetSel("zu-rc-sel zu-rc-movesel", moveOpts, order[0], !master, "movesel", L("键盘辅助排序", "Keyboard ordering")).replace("<select ", '<select id="zu-rc-movesel" ') +
+    zuRcSetBtn("", 'data-zu-rc-act="moveup"', "↑ " + L("上移", "Up"), !master, "moveup") +
+    zuRcSetBtn("", 'data-zu-rc-act="movedown"', "↓ " + L("下移", "Down"), !master, "movedown") + "</div>";
+  return h;
+}
+function zuRcSetMetricRowsHtml(c, master, order) {
+  var prio = c.metricPriority || {}, metrics = c.metrics || {};
+  var h = "";
+  for (var r = 0; r < order.length; r++) {
+    var id = order[r], def = zuRcSetMetricDef(id);
+    var pv = prio[id] || (def && def.prio) || "low";
+    h += '<div class="zu-rc-mrow" draggable="' + (master ? "true" : "false") + '" data-zu-rc-mid="' + zuRcSetEsc(id) + '">' +
+      '<span class="zu-rc-grip" aria-hidden="true"><svg viewBox="0 0 10 16" fill="currentColor"><circle cx="2.5" cy="3" r="1.4"/><circle cx="7.5" cy="3" r="1.4"/><circle cx="2.5" cy="8" r="1.4"/><circle cx="7.5" cy="8" r="1.4"/><circle cx="2.5" cy="13" r="1.4"/><circle cx="7.5" cy="13" r="1.4"/></svg></span>' +
+      '<span class="zu-rc-mname">' + zuRcSetIcon(id) + "<span>" + zuRcSetMetricName(id) + "</span></span>" +
+      '<span class="zu-rc-mhint">' + zuRcSetMetricHint(id, def) + "</span>" +
+      zuRcSetSel("zu-rc-sel zu-rc-mprio", [["high", L("高优先", "High")], ["normal", L("普通", "Normal")], ["low", L("低优先", "Low")]], pv, !master, "mprio:" + id, zuRcSetMetricName(id) + L(" 优先级", " priority")) +
+      '<span class="zu-rc-mshow-w">' + zuRcSetSwitch("zu-rc-mshow", 'data-zu-rc-mid="' + zuRcSetEsc(id) + '"', zuRcSetMetricOn(metrics, id), !master, "mshow:" + id) + "</span>" +
+      '<span class="zu-rc-mshift">' +
+      zuRcSetBtn("zu-rc-mbtn", 'data-zu-rc-shift="-1" data-zu-rc-mid="' + zuRcSetEsc(id) + '"', "↑", !master || r === 0, "mup:" + id, L("上移 ", "Move up ") + zuRcSetMetricName(id)) +
+      zuRcSetBtn("zu-rc-mbtn", 'data-zu-rc-shift="1" data-zu-rc-mid="' + zuRcSetEsc(id) + '"', "↓", !master || r === order.length - 1, "mdown:" + id, L("下移 ", "Move down ") + zuRcSetMetricName(id)) +
+      "</span></div>";
+  }
+  return h;
+}
+function zuRcSetMetricOn(metrics, id) {
+  /* 11 项规范键；V1 别名键（mem/disk）仅在规范键缺席时兜底 */
+  var v = metrics[id];
+  if (v !== undefined) return zuRcSetOn(v);
+  if (id === "memory" && metrics.mem !== undefined) return zuRcSetOn(metrics.mem);
+  if (id === "storage" && metrics.disk !== undefined) return zuRcSetOn(metrics.disk);
+  return id === "cpu" || id === "memory" || id === "storage" || id === "network";
+}
+/* ---------- 子 Tab：资源监控 ---------- */
+function zuRcSetResourcesHtml(c) {
+  var master = zuRcSetMaster();
+  var h = zuRcSetCap(L("采集间隔", "Sampling intervals"));
+  h += '<div class="zu-settings-card zu-rc-card">';
+  for (var i = 0; i < ZU_RC_INT_FIELDS.length; i++) {
+    var f = ZU_RC_INT_FIELDS[i];
+    h += zuRcSetRow({
+      name: L(f[3], f[4]), desc: L(f[5], f[6]),
+      ctrl: zuRcSetNum("zu-rc-int", ' data-zu-rc-int="' + f[0] + '"', Math.round((c[f[0]] || 0) / 1000), f[1], f[2], !master, "int:" + f[0], L(f[3], f[4]) + L(" 采样秒数", " seconds"), L("秒", "s")),
+      offReason: master ? "" : zuRcSetOffMaster()
+    });
+  }
+  h += "</div>";
+  h += zuRcSetCap(L("磁盘监控与历史", "Disk scope & history"));
+  h += '<div class="zu-settings-card zu-rc-card">' +
+    zuRcSetRow({
+      name: L("项目卷", "Project volume"), desc: L("当前本地项目所在卷优先。", "The current local project's volume comes first."),
+      ctrl: zuRcSetSwitch("zu-rc-b", 'data-zu-rc-key="projectVol"', zuRcSetOn(c.projectVol), !master, "projectVol"), offReason: master ? "" : zuRcSetOffMaster()
+    }) +
+    zuRcSetRow({
+      name: L("系统卷", "System volume"), desc: L("APFS 共享容器不重复求和。", "APFS shared containers are never double-counted."),
+      ctrl: zuRcSetSwitch("zu-rc-b", 'data-zu-rc-key="systemVol"', zuRcSetOn(c.systemVol), !master, "systemVol"), offReason: master ? "" : zuRcSetOffMaster()
+    }) +
+    zuRcSetRow({
+      name: L("历史趋势", "History"), desc: L("有界内存 15 分钟；不默认长期落盘。", "Bounded 15-minute in-memory ring; nothing persisted by default."),
+      ctrl: zuRcSetSwitch("zu-rc-b", 'data-zu-rc-key="history"', zuRcSetOn(c.history), !master, "history"), offReason: master ? "" : zuRcSetOffMaster()
+    }) + "</div>";
+  h += zuRcSetCap(L("颜色告警与阈值", "Color alerts & thresholds"));
+  h += '<div class="zu-settings-card zu-rc-card">' +
+    zuRcSetRow({
+      name: L("颜色告警", "Color alerts"), desc: L("识别状态不只依赖颜色（同时有警告三角图标）。", "State never relies on color alone (a warning triangle always accompanies it)."),
+      ctrl: zuRcSetSwitch("zu-rc-b", 'data-zu-rc-key="warnColors"', zuRcSetOn(c.warnColors), !master, "warnColors"), offReason: master ? "" : zuRcSetOffMaster()
+    });
+  var th = c.thresholds || {};
+  h += '<div class="zu-rc-ths">';
+  h += '<span class="zu-rc-thh">' + L("指标", "Metric") + '</span><span class="zu-rc-thh">' + L("预警", "Warn") + '</span><span class="zu-rc-thh">' + L("危险", "Crit") + "</span>";
+  h += '<span class="zu-rc-thl">' + L("CPU 使用率", "CPU usage") + "</span>" + zuRcSetNum("zu-rc-th", ' data-zu-rc-th="cpuWarn"', th.cpuWarn, 1, 100, !master, "th:cpuWarn", "CPU warn %", "%") + zuRcSetNum("zu-rc-th", ' data-zu-rc-th="cpuCrit"', th.cpuCrit, 1, 100, !master, "th:cpuCrit", "CPU critical %", "%");
+  h += '<span class="zu-rc-thl">' + L("内存使用率", "Memory usage") + "</span>" + zuRcSetNum("zu-rc-th", ' data-zu-rc-th="memWarn"', th.memWarn, 1, 100, !master, "th:memWarn", "Memory warn %", "%") + zuRcSetNum("zu-rc-th", ' data-zu-rc-th="memCrit"', th.memCrit, 1, 100, !master, "th:memCrit", "Memory critical %", "%");
+  h += '<span class="zu-rc-thl">' + L("磁盘可用率", "Disk free") + "</span>" + zuRcSetNum("zu-rc-th", ' data-zu-rc-th="diskFreeWarn"', th.diskFreeWarn, 0, 100, !master, "th:diskFreeWarn", "Disk free warn %", "%") + zuRcSetNum("zu-rc-th", ' data-zu-rc-th="diskFreeCrit"', th.diskFreeCrit, 0, 100, !master, "th:diskFreeCrit", "Disk free critical %", "%");
+  h += '<span class="zu-rc-thl">' + L("电池低量", "Battery low") + "</span>" + zuRcSetNum("zu-rc-th", ' data-zu-rc-th="batteryLow"', th.batteryLow, 1, 99, !master, "th:batteryLow", L("电池低量百分比", "Battery low %"), "%") + '<span class="zu-rc-thl"></span>';
+  var issues = zuRcSetThresholdIssues(c);
+  h += '<div class="zu-rc-therr" data-zu-rc-therr' + (issues.length ? "" : " hidden") + ">" + (issues.length ? zuRcSetEsc(issues.join(L("；", "; "))) : "") + "</div>";
+  h += "</div>";
+  h += zuRcSetNote(L("CPU/内存按使用率（≥触发），磁盘按可用率（≤触发），阈值含边界值；非法关系不写入并保留原生效值。", "CPU/memory by usage (≥ triggers), disk by free ratio (≤ triggers), inclusive bounds; invalid relations are rejected and the previous values kept."));
+  h += "</div>";
+  h += zuRcSetCapsHtml(c);
+  return h;
+}
+function zuRcSetCapsHtml(c) {
+  var h = zuRcSetCap(L("当前能力", "Current capabilities"));
+  if (typeof zuRcStoreHasV2 !== "function" || !zuRcStoreHasV2()) {
+    return h + '<div class="zu-settings-card zu-rc-card">' + zuRcSetNote(L("需要完全重启 ZCode 以加载新采样器；收到新版数据后此处显示各项能力。", "Fully restart ZCode to load the new sampler; capabilities appear here once new-format data arrives.")) + "</div>";
+  }
+  var store = null;
+  try { store = (typeof zuRcStoreGet === "function") ? zuRcStoreGet() : null; } catch (eG) { }
+  /* 能力表并集：主进程能力表（resmon-caps）打底，帧自带 caps 优先（字段同键时以帧为准） */
+  var caps = Object.assign({}, zuRcSetMainCaps || {}, (store && store.caps) || {});
+  h += '<div class="zu-settings-card zu-rc-card">';
+  for (var i = 0; i < ZU_RC_CAP_GROUPS.length; i++) {
+    var g = ZU_RC_CAP_GROUPS[i], keys = g[0].split("|");
+    var worst = "available", unknown = 0, reason = "";
+    for (var k = 0; k < keys.length; k++) {
+      var st = caps[keys[k]];
+      if (!st) { unknown++; continue; }
+      if (st === "unavailable") { worst = "unavailable"; if (!reason) reason = zuRcSetKeyReason(keys[k]); }
+      else if (st === "partial" && worst !== "unavailable") { worst = "partial"; if (!reason) reason = zuRcSetKeyReason(keys[k]); }
+    }
+    var cls, label;
+    if (unknown === keys.length) { cls = "zu-rc-dim"; label = L("未知", "Unknown"); }
+    else if (worst === "unavailable") { cls = "zu-rc-dim"; label = L("不可用", "Unavailable"); }
+    else if (worst === "partial") { cls = "zu-rc-yellow"; label = L("部分", "Partial"); }
+    else { cls = "zu-rc-green"; label = L("可用", "Available"); }
+    h += '<div class="zu-rc-caprow"><span class="zu-rc-capname">' + L(g[1], g[2]) + '<small class="zu-rc-capdesc">' + L(g[3], g[4]) + "</small></span>" +
+      '<span class="' + cls + '">' + label + (reason ? '<span class="zu-rc-capreason">' + zuRcSetEsc(reason) + "</span>" : "") + "</span></div>";
+  }
+  h += "</div>";
+  return h;
+}
+function zuRcSetKeyReason(key) {
+  /* 从样本取原因码并本地化（caps 只带状态，原因在样本） */
+  var idx = key.indexOf(":");
+  var id = idx > 0 ? key.slice(0, idx) : key, scope = idx > 0 ? key.slice(idx + 1) : "system";
+  try {
+    var smp = (typeof zuRcStoreSample === "function") ? zuRcStoreSample(id, scope) : null;
+    if (smp && smp.reason && typeof zuRcReasonText === "function") return zuRcReasonText(smp.reason);
+  } catch (eR) { }
+  return "";
+}
+/* ---------- 子 Tab：性能观测 ---------- */
+function zuRcSetObserveHtml(c) {
+  var master = zuRcSetMaster(), obs = zuRcSetOn(c.observe);
+  var obsOff = obs ? "" : L("性能观测已关闭", "Observation is off");
+  var masterOff = master ? "" : zuRcSetOffMaster();
+  var th = c.thresholds || {};
+  var h = '<div class="zu-settings-card zu-rc-card">' +
+    zuRcSetRow({
+      name: L("启用性能观测", "Enable observation"),
+      desc: L("只读观测；关闭后暂停依赖实时观测的自适应补丁。不读会话正文、不改消息、不上传日志。", "Read-only observation; adaptive patches that depend on live frames pause when off. Never reads conversation text, edits messages or uploads logs."),
+      ctrl: zuRcSetSwitch("zu-rc-observe", 'data-zu-rc-key="observe"', obs, !master, "observe"),
+      offReason: masterOff
+    }) +
+    zuRcSetRow({
+      name: L("采样间隔", "Collect period"),
+      desc: L("观测聚合周期；帧窗口始终为真实 30 秒。", "Aggregation period; the frame window is always a real 30 seconds."),
+      ctrl: zuRcSetSel("zu-rc-sel zu-rc-collect", [["1", "1 " + L("秒", "s")], ["3", "3 " + L("秒", "s")], ["5", "5 " + L("秒", "s")], ["10", "10 " + L("秒", "s")], ["30", "30 " + L("秒", "s")]], String(c.collectSec || 5), !master || !obs, "collect", L("采样间隔", "Collect period")),
+      offReason: masterOff || obsOff
+    }) +
+    zuRcSetRow({
+      name: L("帧 P95 预警 / 危险", "Frame P95 warn / crit"),
+      desc: L("统一阈值；不以历史峰值永久告警。参考值，未在本机验证。", "One shared threshold; historical peaks never latch alerts. Reference values, not verified locally."),
+      ctrl: zuRcSetNum("zu-rc-th zu-rc-ms", ' data-zu-rc-th="warnMs"', th.warnMs, 1, 4999, !master || !obs, "th:warnMs", "Frame P95 warn ms", "ms") +
+        zuRcSetNum("zu-rc-th zu-rc-ms", ' data-zu-rc-th="badMs"', th.badMs, 2, 10000, !master || !obs, "th:badMs", "Frame P95 critical ms", "ms"),
+      offReason: masterOff || obsOff
+    }) + "</div>";
+  h += zuRcSetCap(L("观测与归因", "Observation & attribution"));
+  h += '<div class="zu-settings-card zu-rc-card">';
+  for (var i = 0; i < ZU_RC_OBS_ITEMS.length; i++) {
+    var it = ZU_RC_OBS_ITEMS[i];
+    var on = (c.observations && c.observations[it[0]] !== undefined) ? zuRcSetOn(c.observations[it[0]]) : !it[1];
+    h += zuRcSetRow({
+      name: L(it[2], it[3]),
+      desc: L(it[4], it[5]),
+      ctrl: zuRcSetSwitch("zu-rc-obs", 'data-zu-rc-obs="' + it[0] + '"', on, !master || !obs, "obs:" + it[0]),
+      help: "obs:" + it[0],
+      state: it[1] ? '<span class="zu-rc-exp">' + L("实验", "Experimental") + "</span>" : "",
+      offReason: masterOff || obsOff
+    });
+  }
+  h += "</div>";
+  h += zuRcSetNote(L("只读观测的 loadOlder 包装同样需要身份验证和冲突保护；观测开关不代表所有平台数据均可用。", "The read-only loadOlder wrapper still needs identity verification and conflict guards; enabling observation does not make data available on every platform."));
+  return h;
+}
+/* ---------- 子 Tab：性能优化 ---------- */
+function zuRcSetOptimizeHtml(c) {
+  var master = zuRcSetMaster();
+  var obsOn = zuRcSetOn(c.observe);
+  var conflict = zuRcSetConflict();
+  var mode = c.protectionMode || "observe";
+  var patches = c.patches || {};
+  var statusMap = zuRcSetPatchStatusMap();
+  var modeOff = mode === "observe" ? L("仅观测模式下停用", "Disabled in Observe-only mode") : "";
+  var confOff = conflict ? L("冲突暂停", "Conflict paused") : "";
+  var h = "";
+  if (conflict) {
+    h += '<div class="zu-rc-warnbanner" role="alert">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 21.5 20h-19z"/><path d="M12 9.8v4.7m0 3h.01"/></svg>' +
+      "<span>" + L("检测到外部 zcode-lagfix；新增宿主补丁暂停，原插件配置不被修改。", "External zcode-lagfix detected; new host patches pause and the other plugin's config is not touched.") + "</span>" +
+      zuRcSetBtn("", 'data-zu-rc-act="conflict"', L("查看", "Details"), false, "conflictdetail") + "</div>";
+  }
+  h += '<div class="zu-rc-presets">';
+  var presets = [
+    ["observe", "仅观测", "Observe-only", "默认 · 不接管宿主", "Default · never takes over the host"],
+    ["balanced", "均衡", "Balanced", "验收通过前不可选", "Unavailable until acceptance passes"],
+    ["custom", "自定义", "Custom", "逐项启用", "Enable per item"]
+  ];
+  for (var i = 0; i < presets.length; i++) {
+    var p = presets[i], on = mode === p[0], dis = !master || p[0] === "balanced";
+    h += '<button type="button" class="zu-rc-preset' + (on ? " zu-rc-on" : "") + '" data-zu-rc-mode="' + p[0] + '" data-zu-rc-fid="mode:' + p[0] + '"' +
+      (dis ? " disabled" : "") + ' aria-pressed="' + (on ? "true" : "false") + '"' + (p[0] === "balanced" ? ' title="' + zuRcSetEsc(L("均衡预需在真实宿主通过安全与收益验收；验收前保持禁用。", "Balanced requires safety/benefit acceptance on the real host; it stays disabled until then.")) + '"' : "") + ">" +
+      '<span class="zu-rc-preset-head"><b>' + L(p[1], p[2]) + "</b>" + (on ? '<span class="zu-rc-blue">✓</span>' : "") + "</span>" +
+      '<span class="zu-rc-preset-desc">' + L(p[3], p[4]) + "</span></button>";
+  }
+  h += "</div>";
+  h += zuRcSetCap(L("常规优化", "Regular optimizations"));
+  h += '<div class="zu-settings-card zu-rc-card">';
+  var thrOn = zuRcSetOn(patches.throttle);
+  h += zuRcSetRow({
+    name: L("基础通知窗口", "Base notice window"),
+    desc: L("30–1000ms；不与插件消费预算串联。参考值，未在本机验证。", "30–1000ms; never chained with the plugin's own consumption budget. Reference values, not verified locally."),
+    ctrl: zuRcSetNum("zu-rc-num zu-rc-ms", ' data-zu-rc-num="throttleMs"', c.throttleMs, 30, 1000, !master || mode === "observe" || !thrOn, "throttleMs", L("基础通知窗口（毫秒）", "Base notice window (ms)"), "ms"),
+    offReason: master ? (mode === "observe" ? modeOff : (!thrOn ? L("依赖通知合并", "Needs notice coalescing") : "")) : zuRcSetOffMaster()
+  });
+  for (var pi = 0; pi < ZU_RC_PATCHES.length; pi++) {
+    var it = ZU_RC_PATCHES[pi], pid = it[0], isExp = it[1];
+    if (isExp) continue;
+    var dep = zuRcSetPatchDepReason(pid, patches, obsOn, modeOff, confOff);
+    var st = statusMap[pid];
+    h += zuRcSetRow({
+      name: L(it[2], it[3]), desc: "",
+      ctrl: zuRcSetSwitch("zu-rc-patch", 'data-zu-rc-patch="' + pid + '"', zuRcSetOn(patches[pid]), !master || !!dep, "patch:" + pid),
+      help: "patch:" + pid,
+      state: zuRcSetStateLabel(pid, patches, st),
+      offReason: master ? dep : zuRcSetOffMaster()
+    });
+  }
+  h += "</div>";
+  h += zuRcSetCap(L("实验性优化 · 默认关闭", "Experimental · off by default"));
+  h += '<div class="zu-settings-card zu-rc-card">';
+  for (var ei = 0; ei < ZU_RC_PATCHES.length; ei++) {
+    var eit = ZU_RC_PATCHES[ei];
+    if (!eit[1]) continue;
+    var edep = zuRcSetPatchDepReason(eit[0], patches, obsOn, modeOff, confOff);
+    h += zuRcSetRow({
+      name: L(eit[2], eit[3]),
+      desc: L(eit[4], eit[5]),
+      ctrl: zuRcSetSwitch("zu-rc-patch", 'data-zu-rc-patch="' + eit[0] + '"', zuRcSetOn(patches[eit[0]]), !master || !!edep, "patch:" + eit[0]),
+      help: "patch:" + eit[0],
+      state: '<span class="zu-rc-exp">' + L("实验", "Experimental") + "</span> " + zuRcSetStateLabel(eit[0], patches, statusMap[eit[0]]),
+      offReason: master ? edep : zuRcSetOffMaster()
+    });
+  }
+  h += "</div>";
+  h += zuRcSetNote(L("配置启用 ≠ 已生效 ≠ 有收益；正式版需验证当前 ZCode 版本与补丁身份，实验只有 A/B 达标后才允许推荐。", "Configured ≠ applied ≠ beneficial; the current ZCode build and patch identity must verify, and experiments are only recommended after their A/B gates pass."));
+  h += '<div class="zu-rc-actions">' + zuRcSetBtn("", 'data-zu-rc-act="restore"', "↺ " + L("一键还原新增宿主补丁", "Restore all new host patches"), !master, "restore") + '<span class="zu-rc-actstat" data-zu-rc-actstat></span></div>';
+  return h;
+}
+function zuRcSetPatchDepReason(pid, patches, obs, modeOff, confOff) {
+  if (confOff) return confOff;
+  if (modeOff) return modeOff;
+  if ((pid === "adaptive" || pid === "switchGuard" || pid === "hidden" || pid === "quiet") && !zuRcSetOn(patches.throttle)) return L("依赖通知合并", "Needs notice coalescing");
+  if (pid === "adaptive" && !obs) return L("依赖性能观测", "Needs live observation");
+  if (pid === "quiet" && !zuRcSetOn(patches.paneHold)) return L("依赖面板常开保护", "Needs panel hold");
+  return "";
+}
+function zuRcSetStateLabel(pid, patches, st) {
+  var en = zuRcSetLangEn();
+  if (st && st.appliedState === "conflict") return '<span class="zu-rc-yellow">' + L("冲突暂停", "Conflict paused") + "</span>";
+  if (st) return zuRcSetEsc(zuRcSetStatus(st));
+  return zuRcSetOn(patches[pid]) ? (en ? "Configured" : "已配置") : (en ? "Off" : "未启用");
+}
+/* ---------- 子 Tab：维护诊断 ---------- */
+function zuRcSetLogStat(c) {
+  if (!zuRcSetOn(c.diagnostics && c.diagnostics.log)) return L("未启用", "Off");
+  var d = null;
+  try { if (typeof zuRcStoreV1Frame === "function") { var f = zuRcStoreV1Frame(); if (f && f.diagLog) d = f.diagLog; } } catch (eF) { }
+  if (!d && typeof window !== "undefined") { try { d = window.__zuRcDiagLog; } catch (eW) { } }
+  if (d && typeof d === "object" && isFinite(d.bytes)) {
+    var size = (typeof zuRcFmtBytes === "function") ? zuRcFmtBytes(d.bytes) : String(d.bytes);
+    return size + " · " + (isFinite(d.files) ? d.files : "?") + " " + L("个文件", "files");
+  }
+  return L("未知", "Unknown");
+}
+function zuRcSetMaintHtml(c) {
+  var master = zuRcSetMaster();
+  var mode = c.protectionMode || "observe";
+  var modeNames = { observe: ["仅观测", "Observe-only"], balanced: ["均衡", "Balanced"], custom: ["自定义", "Custom"] };
+  var mn = modeNames[mode] || modeNames.observe;
+  var conflict = zuRcSetConflict();
+  var lag = "";
+  if (typeof zuRcLagfixDetect === "function") {
+    try {
+      var det = zuRcLagfixDetect();
+      if (det) {
+        var n = Array.isArray(det) ? det.length : (det.signals && det.signals.length ? det.signals.length : 0);
+        lag = '<span class="zu-rc-yellow">' + L("检测到外部 lagfix 信号", "External lagfix signals detected") + (n ? " ×" + n : "") + "</span>";
+      } else lag = '<span class="zu-rc-green">' + L("未检测到", "None detected") + "</span>";
+    } catch (eL) { lag = '<span class="zu-rc-dim">' + L("检测不可用", "Detection unavailable") + "</span>"; }
+  } else lag = '<span class="zu-rc-dim">' + L("检测不可用", "Detection unavailable") + "</span>";
+  var diag = c.diagnostics || {};
+  var h = '<div class="zu-settings-card zu-rc-card">' +
+    zuRcSetRow({
+      name: L("当前模式", "Current mode"), desc: master ? "" : L("总开关关闭：仅保留配置。", "Master switch is off: settings are kept."),
+      ctrl: '<span class="' + (master ? "zu-rc-green" : "zu-rc-dim") + '">' + L(mn[0], mn[1]) + "</span>"
+    }) +
+    zuRcSetRow({
+      name: L("宿主 / 上游参考", "Host / upstream reference"),
+      desc: L("上游 lagfix v0.4.5（参考提交 520b224f，只读移植参考，未在本机验证）。", "Upstream lagfix v0.4.5 (commit 520b224f, read-only porting reference, not verified locally)."),
+      /* 闭合标签在 zuRcSetEsc 之外：写进实参会被转义成正文（夹具截图里徽标显示成字面 v?</span>，2026-11-29 用例矩阵核对发现） */
+      ctrl: '<span class="zu-rc-pill">' + zuRcSetEsc("v" + ((typeof state !== "undefined" && state && state.pluginUpdate && state.pluginUpdate.version) || "?")) + "</span>"
+    }) +
+    zuRcSetRow({
+      name: L("外部 lagfix 检测", "External lagfix detection"),
+      desc: L("不自动停用或卸载外部插件。", "Never disables or uninstalls the other plugin."),
+      ctrl: lag + (conflict ? " " + zuRcSetBtn("", 'data-zu-rc-act="conflict"', L("详情", "Details"), false, "conflictdetail2") : "")
+    }) + "</div>";
+  h += zuRcSetCap(L("本地日志", "Local logs"));
+  h += '<div class="zu-settings-card zu-rc-card">' +
+    zuRcSetRow({
+      name: L("持久诊断日志", "Persistent diagnostics log"),
+      desc: L("默认关闭；只记录必要指标及匿名事件。", "Off by default; only necessary metrics and anonymous events."),
+      ctrl: zuRcSetSwitch("zu-rc-dlog", 'data-zu-rc-key="diaglog"', zuRcSetOn(diag.log), !master, "diaglog"),
+      offReason: master ? "" : zuRcSetOffMaster()
+    }) +
+    zuRcSetRow({
+      name: L("日志预算", "Log budget"),
+      desc: L("白名单清理，不删活动日志或其他插件文件。", "Whitelist cleanup only; never deletes active logs or other plugins' files."),
+      ctrl: zuRcSetSel("zu-rc-sel zu-rc-budget", [["20", "20 MB"], ["50", "50 MB"], ["100", "100 MB"], ["200", "200 MB"]], String(diag.logBudgetMB || 50), !master || !zuRcSetOn(diag.log), "budget", L("日志预算", "Log budget")),
+      offReason: master ? (zuRcSetOn(diag.log) ? "" : L("依赖诊断日志", "Needs the diagnostics log")) : zuRcSetOffMaster()
+    }) +
+    zuRcSetRow({
+      name: L("保留天数", "Retention"),
+      desc: L("默认 14 天，实际按安全清理规则。", "Default 14 days; actual cleanup follows the safe retention rules."),
+      ctrl: zuRcSetNum("zu-rc-num", ' data-zu-rc-num="retentionDays"', diag.retentionDays || 14, 1, 30, !master || !zuRcSetOn(diag.log), "retention", L("保留天数", "Retention days"), L("天", "d")),
+      offReason: master ? (zuRcSetOn(diag.log) ? "" : L("依赖诊断日志", "Needs the diagnostics log")) : zuRcSetOffMaster()
+    }) +
+    zuRcSetRow({
+      name: L("当前日志状态", "Current log status"),
+      desc: L("读取主进程状态；未启用 / 未知时如实显示。", "Reads main-process state; shown as off or unknown when unavailable."),
+      ctrl: '<span class="zu-rc-logsize" data-zu-rc-logstat>' + zuRcSetEsc(zuRcSetLogStat(c)) + "</span>"
+    }) + "</div>";
+  h += zuRcSetCap(L("报告与工具", "Reports & tools"));
+  h += '<div class="zu-settings-card zu-rc-card">' +
+    zuRcSetRow({ name: L("诊断报告", "Diagnostics report"), desc: L("查看、复制或下载脱敏文本。", "View, copy or download the redacted text."), ctrl: zuRcSetBtn("", 'data-zu-rc-act="report"', L("查看", "View"), false, "openreport") }) +
+    zuRcSetRow({ name: L("A/B 性能对比", "A/B comparison"), desc: L("验收模板（待测表，不是测量结果）。", "Acceptance template (to-be-measured table, not results)."), ctrl: zuRcSetBtn("", 'data-zu-rc-act="ab"', L("预览", "Preview"), false, "openab") }) +
+    zuRcSetRow({ name: L("外部响应探针", "External response probe"), desc: L("Windows WM_NULL；仅手动、有超时、可取消。", "Windows WM_NULL; manual only, with timeout and cancel."), ctrl: zuRcSetBtn("", 'data-zu-rc-act="probe"', L("说明", "About"), false, "openprobe") }) +
+    zuRcSetRow({ name: L("导入 lagfix 配置", "Import lagfix settings"), desc: L("需用户授权；仅导入白名单，不自动启用补丁。", "Requires consent; whitelist import only, patches never auto-enabled."), ctrl: zuRcSetBtn("", 'data-zu-rc-act="migrate"', L("预览迁移", "Preview import"), false, "openmigrate") }) +
+    zuRcSetRow({ name: L("还原宿主行为", "Restore host behavior"), desc: L("保留只读观测与既有性能治理。", "Keeps read-only observation and existing governance."), ctrl: zuRcSetBtn("", 'data-zu-rc-act="restore"', L("还原", "Restore"), !master, "restore2") }) +
+    "</div>";
+  h += zuRcSetCap(L("重置与更新", "Reset & updates"));
+  h += '<div class="zu-settings-card zu-rc-card">' +
+    zuRcSetRow({ name: L("恢复默认设置", "Restore defaults"), desc: L("仅重置本插件新增配置，不动既有状态条配置。", "Resets only this plugin's new settings; existing status bar settings untouched."), ctrl: zuRcSetBtn("", 'data-zu-rc-act="resetall"', L("重置", "Reset"), false, "resetall") }) +
+    zuRcSetRow({
+      name: L("更新 / 反馈", "Updates / feedback"),
+      desc: L("复用插件既有更新器与「插件更新」分区，不接入第二个更新器。", "Reuses the plugin's updater and its Plugin updates section; no second updater."),
+      ctrl: '<span class="zu-rc-dim">' + L("由宿主插件管理", "Managed by the host plugin") + "</span>"
+    }) + "</div>";
+  return h;
+}
+/* ---------- 子页（分区内覆盖，返回触发前 Tab） ---------- */
+function zuRcSetSubpageHtml(page, root) {
+  var back = '<div class="zu-rc-actions">' + zuRcSetBtn("", 'data-zu-rc-act="back"', "‹ " + L("返回维护诊断", "Back to Maintenance"), false, "back") + "</div>";
+  var h = '<div class="zu-rc-subpage" data-zu-rc-page="' + zuRcSetEsc(page) + '">';
+  if (page === "report") {
+    var body = "";
+    try { body = (typeof zuRcReportHtml === "function") ? (zuRcReportHtml() || "") : ""; } catch (eR) { zuRcSetFail("report"); }
+    h += "<h3>" + L("本地诊断报告", "Local diagnostics report") + "</h3><p>" + L("预览并导出脱敏文本；报告不包含会话正文、密钥、URL 或完整路径。", "Preview and export the redacted text; it never contains conversation text, secrets, URLs or full paths.") + "</p>" +
+      '<pre class="zu-rc-report" data-zu-rc-report>' + (body || zuRcSetEsc(L("报告模块未就绪。", "Report module not ready."))) + "</pre>" +
+      '<div class="zu-rc-actions">' + zuRcSetBtn("zu-rc-pri", 'data-zu-rc-act="copyreport"', L("复制报告", "Copy report"), false, "copyreport") +
+      zuRcSetBtn("", 'data-zu-rc-act="dlreport"', L("下载 TXT", "Download TXT"), false, "dlreport") + '<span class="zu-rc-actstat" data-zu-rc-actstat></span></div>';
+  } else if (page === "ab") {
+    var ab = "";
+    try { ab = (typeof zuRcAbTemplateHtml === "function") ? (zuRcAbTemplateHtml() || "") : ""; } catch (eA) { zuRcSetFail("ab"); }
+    h += "<h3>" + L("A/B 对比 · 验收模板", "A/B comparison · acceptance template") + "</h3><p>" + L("下表为验收结构，不是测量结果；真实数据须在同设备、同宿主、同会话、同操作序列下采集。所有数值标注「参考值，未在本机验证」。", "The table is an acceptance structure, not measurements; real data needs the same device, host, session and operation sequence. Every number is marked 'reference, not verified locally'.") + "</p>" +
+      (ab || '<div class="zu-rc-note">' + L("A/B 模板模块未就绪。", "A/B template module not ready.") + "</div>") +
+      '<div class="zu-rc-note">' + L("实验收益与正确性门禁均需通过；未通过保持默认关闭。", "Experiments need both benefit and correctness gates to pass; otherwise they stay off.") + "</div>";
+  } else if (page === "probe") {
+    var isWin = false;
+    try { isWin = typeof navigator !== "undefined" && /Win/i.test(String(navigator.platform || "")); } catch (eP) { }
+    h += "<h3>" + L("Windows 外部响应探针", "Windows external response probe") + "</h3><p>" +
+      L("参考上游 tools/lagfix-probe.py：用 WM_NULL 测窗口消息泵延迟，仅手动触发、有超时与取消；不注入、不读窗口内容。", "After the upstream tools/lagfix-probe.py: measures window message-pump latency with WM_NULL, manual only, with timeout and cancel; no injection, never reads window content.") + "</p>" +
+      '<div class="zu-rc-note">' + (isWin
+        ? L("本机平台：Windows — 该探针适用（仍需手动运行）。", "This platform: Windows — the probe applies (manual run required).")
+        : L("本机平台：非 Windows — 不适用（该能力仅 Windows 提供）。", "This platform: not Windows — not applicable (Windows-only capability).")) + "</div>" +
+      '<div class="zu-rc-actions">' + zuRcSetBtn("", 'data-zu-rc-act="runprobe"', L("运行探测（12 次 · 超时 1000ms）", "Run probe (12 samples · 1000ms timeout)"), zuRcSetProbeBusy, "runprobe") +
+      zuRcSetBtn("", 'data-zu-rc-act="cancelprobe"' + (zuRcSetProbeBusy ? "" : ' style="display:none"'), L("取消探测", "Cancel probe"), false, "cancelprobe") +
+      '<span class="zu-rc-actstat" data-zu-rc-probestat>' + zuRcSetEsc(zuRcSetProbeText || (isWin ? "" : L("仅 Windows 可用", "Windows only"))) + "</span></div>";   /* 重渲染沿用最近的状态文案（探测中 / 正在取消… / 结果） */
+  } else if (page === "migrate") {
+    var raw = null;
+    try {
+      var det2 = (typeof zuRcLagfixDetect === "function") ? zuRcLagfixDetect() : null;
+      if (det2 && typeof det2 === "object") raw = (det2.settings && typeof det2.settings === "object") ? det2.settings : null;
+    } catch (eM) { }
+    if (!raw && zuRcSetMigrateMirror && typeof zuRcSetMigrateMirror === "object") raw = zuRcSetMigrateMirror;   /* 渲染端检测不到 → 主进程镜像（resmon-migrate-read，只读） */
+    var tbl = "";
+    if (raw && typeof zuRcMigratePreviewHtml === "function") {
+      try { tbl = zuRcMigratePreviewHtml(raw) || ""; } catch (eT) { zuRcSetFail("migrate"); }
+    }
+    h += "<h3>" + L("迁移预览", "Import preview") + "</h3><p>" +
+      L("需用户明确选择旧 lagfix 配置并确认；下表为映射预览，不读取实际文件。", "You must explicitly pick the old lagfix config and confirm; the table is a mapping preview and reads no real files.") + "</p>" +
+      (raw
+        ? (tbl || '<div class="zu-rc-note">' + L("映射表模块未就绪。", "Mapping module not ready.") + "</div>")
+        : '<div class="zu-rc-note">' + L("未检测到外部 lagfix 配置；检测到后再来导入。", "No external lagfix settings detected; import again after detection.") + "</div>") +
+      '<div class="zu-rc-note">' + L("不卸载外部插件，不自动开启任何宿主补丁；补丁与实验一律导入为关。", "The other plugin is never uninstalled and no host patch is auto-enabled; patches and experiments always import as off.") + "</div>" +
+      (raw ? '<div class="zu-rc-actions">' + zuRcSetBtn("zu-rc-pri", 'data-zu-rc-act="applymigrate"', L("导入白名单配置", "Import whitelisted settings"), false, "applymigrate") + '<span class="zu-rc-actstat" data-zu-rc-actstat></span></div>' : "");
+  } else if (page === "conflict") {
+    var chtml = "";
+    var cf = zuRcSetConflict();
+    if (cf && typeof zuRcConflictHtml === "function") {
+      try { chtml = zuRcConflictHtml(cf.signals || cf) || ""; } catch (eC) { zuRcSetFail("conflict"); }
+    }
+    /* §F 第 4 步：全部信号均为方法包装类且注册表提供出口时，给「已卸载外部插件后重建基线」按钮（带确认） */
+    var rb = zuRcSetRebaselineOk(cf)
+      ? '<div class="zu-rc-actions">' + zuRcSetBtn("zu-rc-pri", 'data-zu-rc-act="rebaseline"', L("我已卸载外部插件，重新建立基线", "I uninstalled the other plugin — rebuild the baseline"), false, "rebaseline") + '<span class="zu-rc-actstat" data-zu-rc-actstat></span></div>'
+      : "";
+    h += "<h3>" + L("外部冲突详情", "External conflict details") + "</h3><p>" +
+      L("检测到外部 zcode-lagfix 时，本插件新增宿主补丁暂停（fail-closed）；只读资源监控与观测照常，外部插件不被修改。", "While an external zcode-lagfix is detected, this plugin's new host patches pause (fail-closed); read-only monitoring and observation continue, and the other plugin is never modified.") + "</p>" +
+      (chtml || '<div class="zu-rc-note">' + L("当前未持有冲突信号明细。", "No conflict signal details available right now.") + "</div>") + rb;
+  } else {
+    return "";
+  }
+  return h + back + "</div>";
+}
+/* ---------- 分区 HTML ---------- */
+function zuRcSetInner(c, page) {
+  var tab = zuRcSetTabGet();
+  var h = "<style>" +
+    '.zu-rc{min-width:0}' +
+    '.zu-rc .zu-rc-tabs{display:flex;gap:6px;overflow-x:auto;padding:2px 0 10px;scrollbar-width:thin}' +
+    '.zu-rc .zu-rc-tab{flex:0 0 auto;border:1px solid var(--color-border,rgba(255,255,255,.12));border-radius:8px;padding:5px 11px;color:var(--color-foreground-subtle,#a1a1a1);background:transparent;white-space:nowrap;font-size:calc(var(--ui-font-size,14px) - 1px)}' +
+    '.zu-rc .zu-rc-tab.zu-rc-on{color:var(--color-foreground,#fff);border-color:var(--color-brand,#57c7ff);background:var(--color-hover,rgba(87,199,255,.12))}' +
+    '.zu-rc .zu-rc-cap{font-weight:600;color:var(--color-foreground,#e9edf4);font-size:calc(var(--ui-font-size,14px) - 1px);margin:12px 0 6px}' +
+    '.zu-rc .zu-rc-note{padding:8px 2px;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.5;color:var(--color-foreground-subtle,#a1a1a1)}' +
+    '.zu-rc .zu-rc-card{margin:0 0 10px;padding:0 12px 6px}' +
+    '.zu-rc .zu-rc-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--color-border,rgba(255,255,255,.07));min-width:0}' +
+    '.zu-rc .zu-rc-row:last-child{border-bottom:0}' +
+    '.zu-rc .zu-rc-rmain{min-width:0;flex:1 1 auto}' +
+    '.zu-rc .zu-rc-rhead{display:flex;align-items:center;gap:6px;flex-wrap:wrap}' +
+    '.zu-rc .zu-rc-rname{font-size:var(--ui-font-size,14px);color:var(--color-foreground,#fff)}' +
+    '.zu-rc .zu-rc-rdesc{font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.5;color:var(--color-foreground-subtle,#a1a1a1);margin-top:2px}' +
+    '.zu-rc .zu-rc-rctl{flex:0 0 auto;display:flex;align-items:center;gap:8px}' +
+    '.zu-rc .zu-rc-row.zu-rc-off .zu-rc-rname,.zu-rc .zu-rc-row.zu-rc-off .zu-rc-rdesc{opacity:.55}' +
+    '.zu-rc .zu-rc-rstate{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-foreground-subtle,#a1a1a1);white-space:nowrap}' +
+    '.zu-rc .zu-rc-roff{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-foreground-subtle,#8b8b8b);white-space:nowrap}' +
+    '.zu-rc .zu-rc-help{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:5px;color:var(--color-foreground-subtle,#a1a1a1)}' +
+    '.zu-rc .zu-rc-help svg{width:13px;height:13px}' +
+    '.zu-rc .zu-rc-helpbody{margin:-4px 0 10px;padding:8px 10px;border:1px solid var(--color-border,rgba(255,255,255,.1));border-radius:8px;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.55;color:var(--color-foreground-subtle,#b8b8b8)}' +
+    '.zu-rc .zu-rc-sel{height:28px;padding:0 6px;border:1px solid var(--color-input-border,rgba(255,255,255,.16));border-radius:6px;background:var(--color-background,rgba(0,0,0,.2));color:var(--color-foreground,#fff);font-family:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);max-width:220px}' +
+    '.zu-rc .zu-rc-num{width:56px;height:28px;padding:0 7px;box-sizing:border-box;border:1px solid var(--color-input-border,rgba(255,255,255,.16));border-radius:6px;background:var(--color-background,rgba(0,0,0,.2));color:var(--color-foreground,#fff);font-family:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);font-variant-numeric:tabular-nums;text-align:right}' +
+    '.zu-rc .zu-rc-num.zu-rc-bad{border-color:#f85149}' +
+    '.zu-rc .zu-rc-numwrap{display:inline-flex;align-items:center;gap:5px}' +
+    '.zu-rc .zu-rc-unit{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-foreground-subtle,#a1a1a1)}' +
+    '.zu-rc .zu-rc-therr{color:#f85149;font-size:calc(var(--ui-font-size,14px) - 2px);grid-column:1/-1;padding-top:4px}' +
+    '.zu-rc .zu-rc-btn{border:1px solid var(--color-border,rgba(255,255,255,.14));border-radius:7px;padding:5px 10px;color:var(--color-foreground,#fff);background:transparent;white-space:nowrap;font-size:calc(var(--ui-font-size,14px) - 1px)}' +
+    '.zu-rc .zu-rc-btn:hover:not(:disabled){background:var(--color-hover,rgba(255,255,255,.06))}' +
+    '.zu-rc .zu-rc-btn:disabled{opacity:.4;cursor:default}' +
+    '.zu-rc .zu-rc-btn.zu-rc-pri{background:var(--color-brand,#57c7ff);border-color:var(--color-brand,#57c7ff);color:var(--color-background,#13161e)}' +
+    '.zu-rc .zu-rc-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 2px}' +
+    '.zu-rc .zu-rc-actstat{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--color-foreground-subtle,#a1a1a1)}' +
+    '.zu-rc .zu-rc-skins{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;padding:0 0 6px}' +
+    '.zu-rc .zu-rc-skin{display:flex;flex-direction:column;gap:7px;align-items:stretch;text-align:left;border:1px solid var(--color-border,rgba(255,255,255,.12));border-radius:10px;padding:10px;background:transparent;color:var(--color-foreground,#fff);min-width:0}' +
+    '.zu-rc .zu-rc-skin.zu-rc-on{border-color:var(--color-brand,#57c7ff)}' +
+    '.zu-rc .zu-rc-skin:disabled{opacity:.45;cursor:default}' +
+    '.zu-rc .zu-rc-skin-head{display:flex;align-items:center;gap:6px;font-size:calc(var(--ui-font-size,14px) - 1px)}' +
+    '.zu-rc .zu-rc-radio{width:11px;height:11px;border:1px solid var(--color-foreground-subtle,#a1a1a1);border-radius:50%;flex:0 0 auto}' +
+    '.zu-rc .zu-rc-skin.zu-rc-on .zu-rc-radio{border-color:var(--color-brand,#57c7ff);background:radial-gradient(circle,var(--color-brand,#57c7ff) 0 3px,transparent 3.5px)}' +
+    '.zu-rc .zu-rc-spv{display:flex;align-items:center;gap:6px;flex-wrap:wrap;border:1px solid var(--color-border,rgba(255,255,255,.09));border-radius:7px;padding:6px 8px;font-variant-numeric:tabular-nums;font-size:calc(var(--ui-font-size,14px) - 2px);min-height:26px;box-sizing:border-box}' +
+    '.zu-rc .zu-rc-spv-it{display:inline-flex;align-items:center;gap:3px;min-width:0}' +
+    '.zu-rc .zu-rc-stack{display:inline-flex;flex-direction:column;line-height:1.15}' +
+    '.zu-rc .zu-rc-green{color:#3fb950}.zu-rc .zu-rc-blue{color:#58a6ff}.zu-rc .zu-rc-yellow{color:#d29922}.zu-rc .zu-rc-dim{color:var(--color-foreground-subtle,#8b8b8b)}' +
+    '.zu-rc .zu-rc-skin-desc{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-foreground-subtle,#8b8b8b)}' +
+    '.zu-rc .zu-rc-mico{display:inline-flex;width:14px;height:14px}.zu-rc .zu-rc-mico svg{width:14px;height:14px}' +
+    '.zu-rc .zu-rc-mtools{display:flex;align-items:center;gap:8px;justify-content:flex-end;padding:0 2px 6px;flex-wrap:wrap}' +
+    '.zu-rc .zu-rc-mtools .zu-rc-dim{margin-right:auto}' +
+    '.zu-rc .zu-rc-mlist{padding-bottom:10px}' +
+    '.zu-rc .zu-rc-mrow{display:grid;grid-template-columns:12px minmax(0,1fr) auto auto auto auto;column-gap:8px;align-items:center;min-height:40px;padding:5px 6px;border:1px solid var(--color-border,rgba(255,255,255,.1));border-radius:8px;margin:5px 0 0;min-width:0;background:var(--color-card,transparent)}' +
+    '.zu-rc .zu-rc-mrow.zu-rc-drag-over{border-color:var(--color-brand,#57c7ff)}' +
+    '.zu-rc .zu-rc-grip{color:var(--color-foreground-subtle,#8b8b8b);cursor:grab}' +
+    '.zu-rc .zu-rc-mname{display:flex;align-items:center;gap:6px;min-width:0;font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--color-foreground,#fff)}' +
+    '.zu-rc .zu-rc-mname>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+    '.zu-rc .zu-rc-mhint{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-foreground-subtle,#8b8b8b);white-space:nowrap}' +
+    '.zu-rc .zu-rc-mshow-w{display:inline-flex;align-items:center}' +
+    '.zu-rc .zu-rc-mshift{display:inline-flex;gap:4px}' +
+    '.zu-rc .zu-rc-mbtn{padding:3px 7px;min-width:26px}' +
+    '.zu-rc .zu-rc-mkey{display:flex;align-items:center;gap:8px;padding:8px 2px;flex-wrap:wrap}' +
+    '.zu-rc .zu-rc-ths{display:grid;grid-template-columns:minmax(0,1.2fr) 86px 86px;column-gap:10px;row-gap:6px;align-items:center;padding:6px 0 0}' +
+    '.zu-rc .zu-rc-thh{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--color-foreground-subtle,#a1a1a1)}' +
+    '.zu-rc .zu-rc-thl{font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--color-foreground,#fff);min-width:0}' +
+    '.zu-rc .zu-rc-exp{border:1px solid var(--color-border,rgba(255,255,255,.16));border-radius:5px;padding:0 5px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-foreground-subtle,#a1a1a1);white-space:nowrap}' +
+    '.zu-rc .zu-rc-presets{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;padding:0 0 6px}' +
+    '.zu-rc .zu-rc-preset{display:flex;flex-direction:column;gap:4px;text-align:left;border:1px solid var(--color-border,rgba(255,255,255,.12));border-radius:10px;padding:10px;background:transparent;color:var(--color-foreground,#fff);min-width:0}' +
+    '.zu-rc .zu-rc-preset.zu-rc-on{border-color:var(--color-brand,#57c7ff)}' +
+    '.zu-rc .zu-rc-preset:disabled{opacity:.5;cursor:default}' +
+    '.zu-rc .zu-rc-preset-head{display:flex;align-items:center;justify-content:space-between;gap:6px}' +
+    '.zu-rc .zu-rc-preset-desc{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-foreground-subtle,#8b8b8b)}' +
+    '.zu-rc .zu-rc-warnbanner{display:flex;align-items:center;gap:8px;border:1px solid rgba(210,153,34,.45);border-radius:9px;padding:8px 10px;margin:0 0 10px;color:#d29922;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.5}' +
+    '.zu-rc .zu-rc-warnbanner svg{width:15px;height:15px;flex:0 0 auto}' +
+    '.zu-rc .zu-rc-caprow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--color-border,rgba(255,255,255,.07));min-width:0}' +
+    '.zu-rc .zu-rc-caprow:last-child{border-bottom:0}' +
+    '.zu-rc .zu-rc-capname{display:flex;flex-direction:column;min-width:0;font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--color-foreground,#fff)}' +
+    '.zu-rc .zu-rc-capdesc{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-foreground-subtle,#8b8b8b)}' +
+    '.zu-rc .zu-rc-capreason{margin-left:6px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-foreground-subtle,#8b8b8b)}' +
+    '.zu-rc .zu-rc-pill{border:1px solid var(--color-border,rgba(255,255,255,.16));border-radius:6px;padding:1px 7px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-foreground-subtle,#a1a1a1);white-space:nowrap}' +
+    '.zu-rc .zu-rc-report{max-height:300px;overflow:auto;border:1px solid var(--color-border,rgba(255,255,255,.1));border-radius:9px;padding:10px;font-family:var(--font-mono,ui-monospace,monospace);font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.55;white-space:pre-wrap;word-break:break-word;color:var(--color-foreground,#e9edf4);background:var(--color-background,rgba(0,0,0,.2))}' +
+    '.zu-rc .zu-rc-subpage h3{margin:4px 0 4px;font-size:calc(var(--ui-font-size,14px) + 2px)}' +
+    '.zu-rc .zu-rc-subpage p{margin:0 0 10px;font-size:calc(var(--ui-font-size,14px) - 1px);line-height:1.6;color:var(--color-foreground-subtle,#b8b8b8)}' +
+    '.zu-rc .zu-rc-subtable{width:100%;border-collapse:collapse;font-size:calc(var(--ui-font-size,14px) - 2px);margin:4px 0 10px}' +
+    '.zu-rc .zu-rc-subtable th,.zu-rc .zu-rc-subtable td{border-bottom:1px solid var(--color-border,rgba(255,255,255,.08));padding:6px 8px;text-align:left;vertical-align:top}' +
+    '@media (max-width:620px){.zu-rc .zu-rc-row{flex-wrap:wrap}.zu-rc .zu-rc-rctl{flex:1 1 100%;justify-content:flex-end}.zu-rc .zu-rc-mrow{grid-template-columns:12px minmax(0,1fr) auto auto auto}.zu-rc .zu-rc-mhint{display:none}}' +
+    "</style>";
+  /* 子 Tab 条（窄屏横向滑动，主内容不横滚） */
+  h += '<div class="zu-rc-tabs" role="tablist" aria-label="' + zuRcSetEsc(L("资源与性能分类", "Resource & performance categories")) + '">';
+  for (var i = 0; i < ZU_RC_TABS.length; i++) {
+    var t = ZU_RC_TABS[i];
+    h += '<button type="button" class="zu-rc-tab' + (t[0] === tab ? " zu-rc-on" : "") + '" role="tab" aria-selected="' + (t[0] === tab ? "true" : "false") + '" data-zu-rc-tab="' + t[0] + '" data-zu-rc-sub="' + t[0] + '" data-zu-rc-fid="tab:' + t[0] + '">' + L(t[1], t[2]) + "</button>";
+  }
+  h += "</div>";
+  h += '<div class="zu-rc-body" data-zu-rc-body>' + (page ? zuRcSetSubpageHtml(page, null) : zuRcSetTabHtml(tab, c)) + "</div>";
+  return h;
+}
+/* 分区根：buildPanel 经门面 zuRcSettingsHtml() → zuRcSetHtml() 拼进 <section data-sec="resmon">；
+ * <style> 挂根内，随根替换去旧挂新不累积。 */
+function zuRcSetHtml() {
+  if (typeof window !== "undefined" && window.__zusageMobileMode) return "";
+  if (typeof ZU_RC_METRICS === "undefined" || typeof zuRcSetCfg !== "function") {
+    return '<div class="zu-rc" data-zu-rc-root><div class="zu-rc-note">资源与性能中心配置模块未加载（缺少 05-resmon-registry 分片）。</div></div>';
+  }
+  return '<div class="zu-rc" data-zu-rc-root>' + zuRcSetInner(zuRcSetCfgSafe(), "") + "</div>";
+}
+function zuRcSetTabHtml(tab, c) {
+  if (tab === "display") return zuRcSetDisplayHtml(c);
+  if (tab === "resources") return zuRcSetResourcesHtml(c);
+  if (tab === "observe") return zuRcSetObserveHtml(c);
+  if (tab === "optimize") return zuRcSetOptimizeHtml(c);
+  if (tab === "maintenance") return zuRcSetMaintHtml(c);
+  return "";
+}
+/* 子页状态存根元素属性（多面板各自独立；重建后自然关闭） */
+function zuRcSetPageOf(root) {
+  try { return (root && root.__zuRcPage) || ""; } catch (e) { return ""; }
+}
+function zuRcSetSetPage(root, page) {
+  try { root.__zuRcPage = page || ""; } catch (e) { }
+}
+/* 原位重渲染：整根替换 root.innerHTML（<style> 在根内，随替换去旧挂新不累积）；
+ * 保留分区滚动与焦点（按 data-zu-rc-fid 归位）；无 DOM 沙箱静默跳过（配置已写入，
+ * 下次 buildPanel/syncPanel 生效）。 */
+function zuRcSetRerender(el) {
+  var root = el && el.closest ? el.closest(".zu-rc") : null;
+  if (!root || typeof root.innerHTML !== "string" || typeof root.querySelector !== "function") return false;
+  var sec = root.closest ? root.closest(ZU_RC_SECTION_SEL) : null;
+  var body = sec && sec.parentElement;
+  var scroll = 0;
+  try { scroll = body ? body.scrollTop : 0; } catch (eS) { }
+  var fid = "";
+  try {
+    var af = (typeof document !== "undefined" && document.activeElement) || null;
+    if (af && root.contains(af)) fid = af.getAttribute("data-zu-rc-fid") || "";
+  } catch (eF) { }
+  var inner = zuRcSetInner(zuRcSetCfgSafe(), zuRcSetPageOf(root));
+  if (!inner) return false;
+  try { root.innerHTML = inner; } catch (eH) { zuRcSetFail("rerender"); return false; }
+  try { root.__zuRcSig = zuRcSetTabGet() + "|" + zuRcSetPageOf(root); } catch (eSig) { }   /* 渲染签名：zuRcSetOpenSub 的幂等判据 */
+  try {
+    if (body && body.scrollTo) body.scrollTop = scroll;
+    if (fid) {
+      var tgt = root.querySelector('[data-zu-rc-fid="' + String(fid).replace(/"/g, "") + '"]');
+      if (tgt && tgt.focus) tgt.focus();
+    }
+  } catch (eR2) { }
+  return true;
+}
+/* ---------- 配置写入统一出口 ---------- */
+function zuRcSetApply(patch) {
+  if (typeof zuRcSetCfg !== "function") return { ok: false, errors: [{ key: "", msg: "registry missing" }] };
+  try { var r = zuRcSetCfg(patch); return (r && typeof r === "object") ? r : { ok: false, errors: [] }; } catch (e) { zuRcSetFail("apply"); return { ok: false, errors: [{ key: "", msg: String((e && e.message) || e) }] }; }
+}
+function zuRcSetShallowCopy(o) {
+  var out = {};
+  if (o && typeof o === "object") for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) out[k] = o[k];
+  return out;
+}
+/* 行内红字（.zu-rc-bad 红边 + [data-zu-rc-therr] 红字），范式同 06 sysThresholdIssues/.zu-syscfg-therr */
+function zuRcSetErrBox(el) {
+  var root = el && el.closest ? el.closest(".zu-rc") : null;
+  if (root && root.querySelector) { try { return root.querySelector("[data-zu-rc-therr]"); } catch (eQ) { return null; } }
+  return null;
+}
+function zuRcSetShowThErr(el, errors) {
+  var box = zuRcSetErrBox(el), msgs = [];
+  for (var i = 0; i < (errors || []).length; i++) {
+    var m = errors[i] && errors[i].msg;
+    if (m) msgs.push(String(m));
+  }
+  if (!msgs.length) msgs.push(L("阈值关系无效，已保留原生效值", "Invalid threshold relation; the previous value was kept"));
+  if (box) { try { box.textContent = msgs.join(L("；", "; ")); box.hidden = false; } catch (eT) { } }
+}
+function zuRcSetClearThErr(el) {
+  var box = zuRcSetErrBox(el);
+  if (box) { try { box.hidden = true; box.textContent = ""; } catch (eT) { } }
+  var root = el && el.closest ? el.closest(".zu-rc") : null;
+  if (root && root.querySelectorAll) {
+    var bads = root.querySelectorAll(".zu-rc-num.zu-rc-bad");
+    for (var i = 0; i < bads.length; i++) bads[i].classList.remove("zu-rc-bad");
+  }
+}
+/* 数字输入统一流：清空/乱码不写不回填；成功回填 clamp 后实际生效值；拒绝回退原生效值+红字 */
+function zuRcSetNumApply(el, buildPatch, readBack) {
+  var raw = el.value;
+  var n = Math.floor(Number(raw));
+  if (raw === "" || !isFinite(n)) return false;
+  var before = zuRcSetCfgSafe();
+  var res = zuRcSetApply(buildPatch(n));
+  if (res && res.ok) {
+    el.classList.remove("zu-rc-bad");
+    var now = readBack(zuRcSetCfgSafe());
+    if (now !== null && now !== undefined) { try { el.value = String(now); } catch (eV) { } }
+    zuRcSetClearThErr(el);
+  } else {
+    var old = readBack(before);
+    if (old !== null && old !== undefined) { try { el.value = String(old); } catch (eV2) { } }
+    el.classList.add("zu-rc-bad");
+    zuRcSetShowThErr(el, res && res.errors);
+  }
+  return true;
+}
+function zuRcSetIntSec(key) { return Math.round(((zuRcSetCfgSafe()[key]) || 0) / 1000); }
+/* ---------- change 委托（09 分片 .zu-rc 门控后调用；返回是否已处理） ---------- */
+function zuRcSetChange(el) {
+  if (!el || !el.classList || (typeof window !== "undefined" && window.__zusageMobileMode)) return false;
+  if (el.classList.contains("zu-rc-master")) { zuRcSetMasterApply(el); return true; }
+  if (el.classList.contains("zu-rc-movesel")) return true;   /* 键排选择器仅承载当前项，不落配置 */
+  if (el.classList.contains("zu-rc-fmt")) { zuRcSetApply({ format: ["auto", "full", "compact", "minimal"].indexOf(el.value) >= 0 ? el.value : "auto" }); zuRcSetRerender(el); return true; }
+  if (el.classList.contains("zu-rc-active")) { zuRcSetApply({ activeScope: el.value }); zuRcSetRerender(el); return true; }
+  if (el.classList.contains("zu-rc-pair")) {
+    var pr = String(el.value || "").split(",");
+    if (pr.length === 2 && pr[0] && pr[1] && pr[0] !== pr[1]) zuRcSetApply({ compareScopes: pr });
+    zuRcSetRerender(el);   /* 非法配对不改配置，回填恢复 */
+    return true;
+  }
+  if (el.classList.contains("zu-rc-collect")) { var cs = parseInt(el.value, 10); zuRcSetApply({ collectSec: [1, 3, 5, 10, 30].indexOf(cs) >= 0 ? cs : 5 }); zuRcSetRerender(el); return true; }
+  if (el.classList.contains("zu-rc-budget")) { var mb = parseInt(el.value, 10); zuRcSetApply({ diagnostics: { logBudgetMB: [20, 50, 100, 200].indexOf(mb) >= 0 ? mb : 50 } }); zuRcSetLogConfig(); return true; }
+  if (el.classList.contains("zu-rc-mprio")) {
+    var row = el.closest ? el.closest(".zu-rc-mrow") : null;
+    var mid = row && row.getAttribute ? row.getAttribute("data-zu-rc-mid") : "";
+    if (mid && ["high", "normal", "low"].indexOf(el.value) >= 0) { var p = {}; p[mid] = el.value; zuRcSetApply({ metricPriority: p }); }
+    return true;
+  }
+  if (el.classList.contains("zu-rc-scope")) { zuRcSetScopeToggle(el); return true; }
+  if (el.classList.contains("zu-rc-b") || el.classList.contains("zu-rc-observe")) {
+    var bk = el.getAttribute("data-zu-rc-key");
+    if (bk && ["autoCollapse", "alertPriority", "projectVol", "systemVol", "history", "warnColors", "observe"].indexOf(bk) >= 0) {
+      var bp = {}; bp[bk] = !!el.checked;
+      zuRcSetApply(bp);
+      if (bk === "observe") zuRcSetRerender(el);   /* 观测开关联动依赖行禁用态 */
+    }
+    return true;
+  }
+  if (el.classList.contains("zu-rc-dlog")) { zuRcSetApply({ diagnostics: { log: !!el.checked } }); zuRcSetLogConfig(); zuRcSetRerender(el); return true; }
+  if (el.classList.contains("zu-rc-mshow")) {
+    var mid2 = el.getAttribute("data-zu-rc-mid");
+    if (mid2) {
+      var mm = {}; mm[mid2] = !!el.checked;
+      if (mid2 === "memory") mm.mem = !!el.checked;
+      if (mid2 === "storage") mm.disk = !!el.checked;
+      zuRcSetApply({ metrics: mm });
+      zuRcSetRerender(el);   /* 标题 n/11 计数跟随 */
+    }
+    return true;
+  }
+  if (el.classList.contains("zu-rc-obs")) {
+    var ok2 = el.getAttribute("data-zu-rc-obs");
+    if (ok2) { var ob = {}; ob[ok2] = !!el.checked; zuRcSetApply({ observations: ob }); }
+    return true;
+  }
+  if (el.classList.contains("zu-rc-patch")) { zuRcSetPatchToggle(el); zuRcSetRerender(el); return true; }
+  if (el.classList.contains("zu-rc-int")) {
+    var ik = el.getAttribute("data-zu-rc-int");
+    if (!ik) return true;
+    zuRcSetNumApply(el, function (n) { var p = {}; p[ik] = n * 1000; return p; }, function (c) { return Math.round((c[ik] || 0) / 1000); });   /* 秒 → 毫秒 */
+    return true;
+  }
+  if (el.classList.contains("zu-rc-th")) {
+    var tk = el.getAttribute("data-zu-rc-th");
+    if (!tk) return true;
+    zuRcSetNumApply(el, function (n) { var p = {}; p[tk] = n; return { thresholds: p }; }, function (c) { return c.thresholds ? c.thresholds[tk] : undefined; });
+    return true;
+  }
+  if (el.classList.contains("zu-rc-num")) {
+    var nk = el.getAttribute("data-zu-rc-num");
+    if (nk === "throttleMs") zuRcSetNumApply(el, function (n) { return { throttleMs: n }; }, function (c) { return c.throttleMs; });
+    else if (nk === "retentionDays") { zuRcSetNumApply(el, function (n) { return { diagnostics: { retentionDays: n } }; }, function (c) { return c.diagnostics ? c.diagnostics.retentionDays : undefined; }); zuRcSetLogConfig(); }
+    return true;
+  }
+  return false;
+}
+function zuRcSetMasterApply(el) {
+  /* 写 cfg.enabled（持久化 + 重发订阅 + 通知 store）；不碰 state.show.sysmon——那是状态条「系统状态」格自己的开关 */
+  var on = !!(el && el.checked);
+  var res = zuRcSetApply({ enabled: on });
+  if (!(res && res.ok)) { try { el.checked = !on; } catch (eC) { } zuRcSetFail("master"); return; }
+  if (typeof sysmonWantRecalc === "function") { try { sysmonWantRecalc(true); } catch (eW) { } }
+  zuRcSetLogConfig();   /* 总开关关闭即停转发/关主进程日志；重开按当前配置恢复 */
+  zuRcSetRerender(el);
+}
+function zuRcSetScopeToggle(el) {
+  var id = el.getAttribute("data-zu-rc-scope");
+  var c = zuRcSetCfgSafe();
+  var scopes = (c.enabledScopes || []).slice();
+  var i = scopes.indexOf(id);
+  if (el.checked && i < 0) scopes.push(id);
+  if (!el.checked && i >= 0) scopes.splice(i, 1);
+  if (!scopes.length) { try { el.checked = true; } catch (eC) { } return; }   /* 至少保留一范围 */
+  var patch = { enabledScopes: scopes };
+  if (scopes.indexOf(c.activeScope) < 0) patch.activeScope = scopes[0];
+  var pair = [], cs = c.compareScopes || [];
+  for (var k = 0; k < cs.length; k++) if (scopes.indexOf(cs[k]) >= 0 && pair.indexOf(cs[k]) < 0) pair.push(cs[k]);
+  for (var k2 = 0; k2 < scopes.length && pair.length < 2; k2++) if (pair.indexOf(scopes[k2]) < 0) pair.push(scopes[k2]);
+  patch.compareScopes = pair.slice(0, 2);
+  zuRcSetApply(patch);
+  zuRcSetRerender(el);
+}
+function zuRcSetPatchToggle(el) {
+  var id = el.getAttribute("data-zu-rc-patch");
+  if (!id) return;
+  var c = zuRcSetCfgSafe();
+  var next = {};
+  for (var i = 0; i < ZU_RC_PATCHES.length; i++) next[ZU_RC_PATCHES[i][0]] = zuRcSetOn((c.patches || {})[ZU_RC_PATCHES[i][0]]);
+  next[id] = !!el.checked;
+  /* 单项补丁变更即进入自定义并同步快照（demo setVal patch.* 同语义） */
+  zuRcSetApply({ protectionMode: "custom", patches: zuRcSetShallowCopy(next), customPatchSnapshot: zuRcSetShallowCopy(next) });
+}
+function zuRcSetModeApply(mode) {
+  var c = zuRcSetCfgSafe();
+  if (mode === "observe") {
+    var off = {};
+    for (var i = 0; i < ZU_RC_PATCHES.length; i++) off[ZU_RC_PATCHES[i][0]] = false;
+    zuRcSetApply({ protectionMode: "observe", patches: off, customPatchSnapshot: (c.customPatchSnapshot && typeof c.customPatchSnapshot === "object") ? c.customPatchSnapshot : zuRcSetShallowCopy(c.patches || {}) });
+  } else if (mode === "custom") {
+    var snap = (c.customPatchSnapshot && typeof c.customPatchSnapshot === "object") ? c.customPatchSnapshot : {};
+    zuRcSetApply({ protectionMode: "custom", patches: zuRcSetShallowCopy(snap) });
+  }
+  /* balanced 验收前不可选（08 §9.2），UI 已禁用；到达此处即忽略 */
+}
+function zuRcSetMove(id, delta, el) {
+  var c = zuRcSetCfgSafe();
+  var order = (c.metricOrder || []).slice();
+  var i = order.indexOf(id);
+  if (i < 0) return;
+  var j = i + delta;
+  if (j < 0 || j >= order.length) return;   /* 首/尾不动（demo move 边界同款） */
+  order.splice(i, 1);
+  order.splice(j, 0, id);
+  zuRcSetApply({ metricOrder: order });
+  zuRcSetRerender(el);
+  var root = el && el.closest ? el.closest(".zu-rc") : null;
+  if (root && root.querySelector) {
+    var sel = root.querySelector(".zu-rc-movesel");
+    if (sel) { try { sel.value = id; } catch (eS) { } }   /* 移动后 select 保持当前项（demo 同款） */
+  }
+}
+/* ---------- 动作（click 委托） ---------- */
+function zuRcSetConfirmWrap(title, desc, okText, onOk) {
+  if (typeof zuConfirm !== "function") { onOk(); return; }   /* 沙箱降级：直接执行（测试桩同签名） */
+  zuConfirm(title, desc, okText, onOk);
+}
+function zuRcSetActStat(el, text) {
+  var root = el && el.closest ? el.closest(".zu-rc") : null;
+  if (!root || !root.querySelector) return;
+  var box = root.querySelector("[data-zu-rc-actstat]");
+  if (box) { try { box.textContent = text || ""; } catch (eS) { } }
+}
+function zuRcSetAllMetrics() {
+  var m = {};
+  var order = zuRcSetCfgSafe().metricOrder || [];
+  for (var i = 0; i < order.length; i++) {
+    m[order[i]] = true;
+    if (order[i] === "memory") m.mem = true;
+    if (order[i] === "storage") m.disk = true;
+  }
+  return zuRcSetApply({ metrics: m });
+}
+function zuRcSetResetMetrics() {
+  var d = (typeof zuRcDefaultCfg === "function") ? zuRcDefaultCfg() : null;
+  if (!d) return { ok: false, errors: [] };
+  return zuRcSetApply({ metrics: zuRcSetShallowCopy(d.metrics), metricPriority: zuRcSetShallowCopy(d.metricPriority || {}), metricOrder: (d.metricOrder || []).slice() });
+}
+function zuRcSetRestoreAll(el) {
+  zuRcSetConfirmWrap(
+    L("还原新增宿主补丁", "Restore new host patches"),
+    L("将关闭全部新增宿主补丁并回到「仅观测」；只读观测、资源监控与既有性能治理保留。", "Turns off every new host patch and returns to Observe-only; read-only observation, monitoring and existing governance are kept."),
+    L("还原", "Restore"),
+    function () {
+      var off = {};
+      for (var i = 0; i < ZU_RC_PATCHES.length; i++) off[ZU_RC_PATCHES[i][0]] = false;
+      var res = zuRcSetApply({ protectionMode: "observe", patches: zuRcSetShallowCopy(off), customPatchSnapshot: zuRcSetShallowCopy(off) });
+      if (typeof zuPatchRestoreAll === "function") { try { zuPatchRestoreAll("settings-restore"); } catch (eR) { zuRcSetFail("restoreAll"); } }
+      zuRcSetRerender(el);
+      zuRcSetActStat(el, (res && res.ok) ? L("已还原新增宿主补丁；只读观测与既有性能治理保留", "New host patches restored; read-only observation and existing governance kept") : L("还原失败，请重试", "Restore failed; try again"));
+    });
+}
+/* 「恢复默认设置」的重置补丁：只把资源中心自己的 V2 配置写回默认。总开关与状态条「系统状态」格共用的 V1 键
+ * （00 分片 normalizeSysmonCfg 归一的那一组，含 metrics 的 CPU / 内存 / 存储三个显示开关）沿用当前生效值——
+ * 2026-11-30 之前把整份默认对象原样写入：重置一次就把总开关关掉、把状态条那一格的间隔与阈值一并打回默认，
+ * 与设置行文案相反。 */
+function zuRcSetResetPatch() {
+  var cur = zuRcSetCfgSafe(), d = (typeof zuRcDefaultCfg === "function") ? zuRcDefaultCfg() : null;
+  if (!d || !cur) return null;
+  d.enabled = cur.enabled === true;
+  if (typeof normalizeSysmonCfg !== "function") return d;
+  var v1 = normalizeSysmonCfg(cur), k;
+  for (k in v1) {
+    if (!Object.prototype.hasOwnProperty.call(v1, k)) continue;
+    if (k === "metrics") { d.metrics.cpu = v1.metrics.cpu; d.metrics.memory = d.metrics.mem = v1.metrics.mem; d.metrics.storage = d.metrics.disk = v1.metrics.disk; }
+    else if (k === "thresholds") Object.assign(d.thresholds, v1.thresholds);
+    else d[k] = v1[k];
+  }
+  return d;
+}
+function zuRcSetResetAll(el) {
+  zuRcSetConfirmWrap(
+    L("恢复默认设置", "Restore defaults"),
+    L("仅重置资源与性能中心的新增配置（皮肤、阈值、观测与补丁开关等），不动既有状态条显示配置与主开关。", "Resets only the resource center's own settings (skin, thresholds, observation, patches…); existing status bar display settings and the master switch are untouched."),
+    L("重置", "Reset"),
+    function () {
+      var p = zuRcSetResetPatch();
+      if (!p) { zuRcSetActStat(el, L("恢复失败：默认配置不可用", "Reset failed: defaults unavailable")); return; }
+      var res = zuRcSetApply(p);
+      zuRcSetRerender(el);
+      zuRcSetActStat(el, (res && res.ok) ? L("已恢复默认设置", "Defaults restored") : L("恢复失败，请重试", "Reset failed; try again"));
+    });
+}
+function zuRcSetMigrateRaw() {
+  try {
+    var det = (typeof zuRcLagfixDetect === "function") ? zuRcLagfixDetect() : null;
+    if (det && typeof det === "object" && det.settings && typeof det.settings === "object") return det.settings;
+  } catch (e) { zuRcSetFail("migrateRaw"); }
+  return (zuRcSetMigrateMirror && typeof zuRcSetMigrateMirror === "object") ? zuRcSetMigrateMirror : null;
+}
+/* ---------- 主进程白名单动作接线（inject-main 冷文件已实现；渲染端只消费） ---------- */
+/* 千分位（注册表缺席时兜底；设置分片测试沙箱只桩部分注册表符号） */
+function zuRcSetFmtInt(n) {
+  if (typeof zuRcFmtInt === "function") { try { return zuRcFmtInt(n); } catch (e) { } }
+  return (n === null || n === undefined || !isFinite(n)) ? "—" : String(Math.round(n));
+}
+function zuRcSetLogWant() {
+  var c = zuRcSetCfgSafe(), dg = c.diagnostics || {};
+  return !!(zuRcSetMaster() && zuRcSetOn(dg.log));
+}
+/* 启停持久诊断日志：写配置走 zuRcSetCfg（diagnostics.log 已在 change 路径落），主进程侧经
+ * resmon-log-config 同步开关/预算/保留；关闭、总开关关、stale、dispose 停转发并清定时器。 */
+function zuRcSetLogConfig() {
+  var c = zuRcSetCfgSafe(), dg = c.diagnostics || {};
+  var on = zuRcSetLogWant();
+  if (typeof pluginRequest !== "function" || (typeof window !== "undefined" && window.__zusageMobileMode)) { if (!on) zuRcSetLogStop(); return; }
+  try {
+    pluginRequest("resmon-log-config", {
+      enabled: !!on,
+      budgetMB: [20, 50, 100, 200].indexOf(Number(dg.logBudgetMB)) >= 0 ? Number(dg.logBudgetMB) : 50,
+      retentionDays: Math.min(30, Math.max(1, Math.round(Number(dg.retentionDays) || 14)))
+    }, function (res) {
+      if (typeof stale === "function" && stale()) { zuRcSetLogStop(); return; }
+      if (!(res && res.ok === true)) zuRcSetLogStop();   /* 主进程拒绝：不转发，状态行如实显示 */
+    });
+  } catch (eL) { zuRcSetLogStop(); }
+  if (on) {
+    /* 从当前时刻起只转发新事件（不重放开启前的历史）；补丁状态基线一并重建 */
+    zuRcLogCursor = Date.now();
+    var st0 = (typeof zuPatchStatus === "function") ? zuPatchStatus() || [] : [];
+    var sig0 = [];
+    for (var i = 0; i < st0.length; i++) sig0.push(String(st0[i] && st0[i].patchId || "?") + "=" + String(st0[i] && st0[i].appliedState || "?"));
+    zuRcLogPatchSig = sig0.join("|");
+    zuRcSetLogArm();
+  } else zuRcSetLogStop();
+}
+/* 有界脱敏行：只留可打印 ASCII、截 200（主进程行上限 512、控制字符/URL/凭据兜底丢弃） */
+function zuRcSetLogLine(s) {
+  return String(s == null ? "" : s).replace(/[^\x20-\x7e]/g, " ").trim().slice(0, 200);
+}
+function zuRcSetLogClock(t) {
+  var d = new Date(t), p2 = function (n) { return (n < 10 ? "0" : "") + n; };
+  return p2(d.getHours()) + ":" + p2(d.getMinutes()) + ":" + p2(d.getSeconds());
+}
+/* 采集一批（≤20 行）：来源限于 store 性能事件时间线（时间/种类/数值/质量码）与补丁状态变化；
+ * 不含路径 / URL / 标题 / 正文 / 按键。 */
+function zuRcSetLogCollect() {
+  var lines = [];
+  try {
+    var evs = (typeof zuRcStoreEvents === "function") ? zuRcStoreEvents() : [], i;
+    for (i = 0; i < evs.length && lines.length < 20; i++) {
+      var e = evs[i];
+      if (!e || typeof e.t !== "number" || e.t <= zuRcLogCursor) continue;
+      var ms = e.v && typeof e.v.ms === "number" ? Math.round(e.v.ms) : -1;
+      var ln = zuRcSetLogLine("evt " + String(e.k || "?") + " at=" + zuRcSetLogClock(e.t) + (ms >= 0 ? " ms=" + ms : "") + (e.q && e.q !== "measured" ? " q=" + e.q : ""));
+      if (ln) lines.push(ln);
+      if (e.t > zuRcLogCursor) zuRcLogCursor = e.t;
+    }
+    var st = (typeof zuPatchStatus === "function") ? zuPatchStatus() || [] : [];
+    var sig = [], j;
+    for (j = 0; j < st.length; j++) sig.push(String(st[j] && st[j].patchId || "?") + "=" + String(st[j] && st[j].appliedState || "?"));
+    var sigS = sig.join("|");
+    if (sigS !== zuRcLogPatchSig) {
+      if (zuRcLogPatchSig) {
+        var old = {}, parts = zuRcLogPatchSig ? zuRcLogPatchSig.split("|") : [];
+        for (j = 0; j < parts.length; j++) { var kv0 = parts[j].split("="); old[kv0[0]] = kv0[1]; }
+        for (j = 0; j < sig.length && lines.length < 20; j++) {
+          var kv = sig[j].split("=");
+          if (old[kv[0]] !== undefined && old[kv[0]] !== kv[1]) {
+            var pl = zuRcSetLogLine("patch " + kv[0] + " " + kv[1]);
+            if (pl) lines.push(pl);
+          }
+        }
+      }
+      zuRcLogPatchSig = sigS;
+    }
+  } catch (eC) { }
+  return lines;
+}
+/* 发送一批（m-B）：显式拒答（ok:false）保留本批，下一拍重发同一批（主进程按行幂等去重），
+ * 最多重试 2 次；仍失败或 8s 未回 → 丢弃本批并计入本地丢弃计数（状态行「本地丢弃 N」），
+ * 不静默消失。结算即清兜底定时器并 unref。 */
+function zuRcSetLogSend(lines) {
+  if (!lines.length || typeof pluginRequest !== "function") return;
+  var settled = false, fb = null;
+  function settle(outcome) {
+    if (settled) return;
+    settled = true;
+    if (fb !== null) { try { clearTimeout(fb); } catch (e) { } fb = null; }
+    zuRcLogFwdBusy = false;
+    if (outcome === "ok") { zuRcLogPending = null; zuRcLogRetry = 0; return; }
+    /* 拒答 / 超时：日志已关或代际已换 → 直接弃置（不再有消费方，不计丢弃）；否则走重试/丢弃计数 */
+    var want = false;
+    try { want = zuRcSetLogWant(); } catch (eW) { }
+    if (!want) { zuRcLogPending = null; zuRcLogRetry = 0; return; }
+    if (outcome === "reject" && zuRcLogRetry < 2) { zuRcLogPending = lines; zuRcLogRetry++; return; }
+    zuRcLogDropped += lines.length;
+    zuRcLogPending = null;
+    zuRcLogRetry = 0;
+  }
+  try {
+    zuRcLogFwdBusy = true;
+    zuRcLogPending = lines;
+    fb = setTimeout(function () { settle("timeout"); }, 8000);   /* 8s 未回：本批作废不重试，计入丢弃 */
+    if (fb && typeof fb.unref === "function") fb.unref();
+    pluginRequest("resmon-log-append", { lines: lines }, function (res) { settle(res && res.ok === true ? "ok" : "reject"); });
+  } catch (e) { settle("timeout"); }
+}
+function zuRcSetLogArm() {
+  if (zuRcLogFwdT || typeof setTimeout !== "function") return;
+  if (!zuRcSetLogWant()) return;
+  zuRcLogFwdT = setTimeout(zuRcSetLogFwdTick, 5000);
+  if (zuRcLogFwdT && typeof zuRcLogFwdT.unref === "function") zuRcLogFwdT.unref();
+}
+function zuRcSetLogFwdTick() {
+  zuRcLogFwdT = 0;
+  if (typeof stale === "function" && stale()) return;   /* 旧代际不自续（dispose 链另行清理） */
+  if (!zuRcSetLogWant()) return;
+  if (!zuRcLogFwdBusy) zuRcSetLogSend(zuRcLogPending || zuRcSetLogCollect());   /* 有待重试批次：先重发同批 */
+  zuRcSetLogArm();
+}
+function zuRcSetLogStop() {
+  if (zuRcLogFwdT) { try { clearTimeout(zuRcLogFwdT); } catch (e) { } }
+  zuRcLogFwdT = 0;
+  zuRcLogFwdBusy = false;
+  zuRcLogPending = null;
+  zuRcLogRetry = 0;
+}
+/* 状态行（节流 5s）：resmon-log-status → [data-zu-rc-logstat] 原地更新；中性呈现，无日志「未启用」。 */
+function zuRcSetLogStatusRefresh(force) {
+  if (typeof pluginRequest !== "function" || typeof document === "undefined" || !document.querySelector) return;
+  var now = Date.now();
+  if (!force && now - zuRcLogStatAt < 5000) return;
+  zuRcLogStatAt = now;
+  try {
+    pluginRequest("resmon-log-status", {}, function (res) {
+      if (typeof stale === "function" && stale()) return;
+      var el = null;
+      try { el = document.querySelector(ZU_RC_SECTION_SEL + " [data-zu-rc-logstat]"); } catch (eQ) { }
+      if (!el) return;
+      try {
+        if (res && res.ok === true && res.enabled) {
+          var size = (typeof zuRcFmtBytes === "function") ? zuRcFmtBytes(res.bytes) : String(res.bytes);
+          el.textContent = L("启用 · ", "On · ") + size + " · " + zuRcSetFmtInt(res.files) + L(" 个文件", " files") +
+            " · " + (res.retentionDays || "?") + L(" 天", "d") +
+            (res.dropped ? " · " + L("丢弃 ", "dropped ") + zuRcSetFmtInt(res.dropped) : "") +
+            (zuRcLogDropped ? " · " + L("本地丢弃 ", "locally dropped ") + zuRcSetFmtInt(zuRcLogDropped) : "");
+        } else if (res && res.ok === true) el.textContent = L("未启用", "Off");
+        else el.textContent = L("状态未知（需完全重启加载采样器）", "unknown (fully restart to load the sampler)");
+      } catch (eW) { }
+    });
+  } catch (eR) { }
+}
+/* 能力表并集（打开资源子页时节流拉一次）：旧主进程拒答保持现状（「需完全重启」提示不变）。 */
+function zuRcSetCapsRefresh(force) {
+  if (typeof pluginRequest !== "function" || (typeof window !== "undefined" && window.__zusageMobileMode)) return;
+  if (typeof zuRcStoreHasV2 === "function" && !zuRcStoreHasV2()) return;
+  var now = Date.now();
+  if (!force && now - zuRcSetCapsReqAt < 60000) return;
+  zuRcSetCapsReqAt = now;
+  try {
+    pluginRequest("resmon-caps", {}, function (res) {
+      if (typeof stale === "function" && stale()) return;
+      if (!(res && res.ok === true) || !res.caps || typeof res.caps !== "object") return;
+      zuRcSetMainCaps = res.caps;
+      try {
+        var el = (typeof document !== "undefined" && document.querySelector) ? document.querySelector(ZU_RC_SECTION_SEL + " .zu-rc") : null;
+        if (el && zuRcSetTabGet() === "resources" && !zuRcSetPageOf(el)) zuRcSetRerender(el);   /* 仍在资源子页：原地并入 */
+      } catch (eR2) { }
+    });
+  } catch (eC) { }
+}
+/* 迁移预览来源兜底：渲染端 det.settings 为 null 时取主进程镜像（resmon-migrate-read，只读；
+ * 两者都无 → 子页维持「未检测到」。绝不写 lagfix.settings.v1。 */
+function zuRcSetMigrateMirrorFetch() {
+  if (zuRcSetMigrateMirror || typeof pluginRequest !== "function" || (typeof window !== "undefined" && window.__zusageMobileMode)) return;
+  try {
+    pluginRequest("resmon-migrate-read", { source: "lagfix-settings" }, function (res) {
+      if (typeof stale === "function" && stale()) return;
+      if (!(res && res.ok === true) || !res.settings || typeof res.settings !== "object") return;
+      zuRcSetMigrateMirror = res.settings;
+      try {
+        var el = (typeof document !== "undefined" && document.querySelector) ? document.querySelector(ZU_RC_SECTION_SEL + " .zu-rc") : null;
+        if (el && zuRcSetPageOf(el) === "migrate") zuRcSetRerender(el);   /* 仍在迁移子页：原地补渲染 */
+      } catch (eR2) { }
+    });
+  } catch (eM) { }
+}
+/* 窗口响应探测（仅 Windows；主进程 P/Invoke WM_NULL）：结果展示时延分位与是否超时；失败显原因。 */
+function zuRcSetProbeRoot(el) {
+  var root = el && el.closest ? el.closest(".zu-rc") : null;
+  try {   /* 面板重渲染后 el 已被换掉：以文档里活着的那个面板为准，状态不写进游离节点 */
+    var live = typeof document !== "undefined" && document.querySelector ? document.querySelector(".zu-rc [data-zu-rc-probestat]") : null;
+    var r2 = live && live.closest ? live.closest(".zu-rc") : null;
+    if (r2) root = r2;
+  } catch (e) { }
+  return root;
+}
+function zuRcSetProbeStat(el, text) {
+  zuRcSetProbeText = text || "";
+  var root = zuRcSetProbeRoot(el);
+  if (!root || !root.querySelector) return;
+  var box = root.querySelector("[data-zu-rc-probestat]");
+  if (box) { try { box.textContent = zuRcSetProbeText; } catch (eS) { } }
+}
+/* 忙态落到按钮上：运行禁用、取消可见。不重渲染面板（保留滚动位置与焦点） */
+function zuRcSetProbeSync(el) {
+  var root = zuRcSetProbeRoot(el);
+  if (!root || !root.querySelector) return;
+  var run = null, cx = null;
+  try { run = root.querySelector('[data-zu-rc-act="runprobe"]'); cx = root.querySelector('[data-zu-rc-act="cancelprobe"]'); } catch (eQ) { }
+  if (run) { try { run.disabled = !!zuRcSetProbeBusy; } catch (e1) { } }
+  if (cx) { try { cx.style.display = zuRcSetProbeBusy ? "" : "none"; } catch (e2) { } }
+}
+/* 结算：清两个兜底定时器、复位忙态、写状态行、复原按钮。序号对不上 = 这次探测已被取代，不动。
+ * supersede：由取消或兜底结算时作废这次探测的在途回执（序号前进），迟到的结果不得覆盖「已取消 / 超时」 */
+function zuRcSetProbeFinish(el, seq, text, supersede) {
+  if (seq !== zuRcSetProbeSeq) return;
+  if (supersede) zuRcSetProbeSeq++;
+  if (zuRcSetProbeFb) { try { clearTimeout(zuRcSetProbeFb); } catch (e) { } zuRcSetProbeFb = 0; }
+  if (zuRcSetProbeCx) { try { clearTimeout(zuRcSetProbeCx); } catch (e) { } zuRcSetProbeCx = 0; }
+  zuRcSetProbeBusy = false;
+  zuRcSetProbeCancelAsked = false;
+  if (typeof stale === "function" && stale()) { zuRcSetProbeText = ""; return; }   /* 面板已关/已换代：只复位状态，不碰 DOM */
+  zuRcSetProbeStat(el, text);
+  zuRcSetProbeSync(el);
+}
+function zuRcSetProbeRun(el) {
+  if (zuRcSetProbeBusy) {   /* 运行按钮此时是禁用的；程序化再点只提示，不改写「正在取消…」 */
+    if (!zuRcSetProbeCancelAsked) zuRcSetProbeStat(el, L("探测进行中", "probe already running"));
+    return;
+  }
+  if (typeof pluginRequest !== "function" || (typeof window !== "undefined" && window.__zusageMobileMode)) { zuRcSetProbeStat(el, L("主进程桥不可用", "bridge unavailable")); return; }
+  var now = Date.now();
+  if (now - zuRcSetProbeAt < 1000) { zuRcSetProbeStat(el, L("探测过于频繁，请稍候", "probe rate limited")); return; }
+  zuRcSetProbeAt = now;
+  var seq = ++zuRcSetProbeSeq;
+  zuRcSetProbeBusy = true;
+  zuRcSetProbeCancelAsked = false;
+  zuRcSetProbeStat(el, L("探测中…", "probing…"));
+  zuRcSetProbeSync(el);
+  zuRcSetProbeFb = setTimeout(function () { zuRcSetProbeFinish(el, seq, L("探测超时", "probe timed out"), true); }, zuRcSetProbeBudgetMs(ZU_RC_SET_PROBE_TIMEOUT_MS));
+  if (zuRcSetProbeFb && typeof zuRcSetProbeFb.unref === "function") zuRcSetProbeFb.unref();
+  try {
+    pluginRequest("resmon-probe", { timeoutMs: ZU_RC_SET_PROBE_TIMEOUT_MS }, function (res) {
+      if (typeof stale === "function" && stale()) { zuRcSetProbeFinish(el, seq, ""); return; }
+      var text;
+      if (res && res.error === "cancelled") text = L("已取消", "cancelled");
+      else if (zuRcSetProbeCancelAsked) text = L("已取消", "cancelled");   /* 取消与结果赛跑：按用户意图，不回写结果 */
+      else if (res && res.ok === true) {
+        var bad = (zuRcSetCfgSafe().thresholds || {}).badMs || 100, d = new Date();
+        /* 结果带本地时刻：面板关了再开、或隔了很久再翻回这一页，不会把旧读数当成现在的 */
+        var hh = d.getHours(), mm = d.getMinutes();
+        text = (hh < 10 ? "0" : "") + hh + ":" + (mm < 10 ? "0" : "") + mm + " · P50 " + zuRcSetFmtInt(res.p50Ms) + "ms · " + L("最大 ", "max ") + zuRcSetFmtInt(res.maxMs) + "ms · " +
+          L("样本 ", "samples ") + (res.samples && res.samples.length ? res.samples.length : "?") +
+          (res.maxMs >= bad ? " · " + L("疑似停顿", "possible stall") : "");
+      } else if (res && res.error === "probe timed out") text = L("探测超时", "probe timed out");   /* 主进程的总预算先到期：与渲染端兜底同一句话 */
+      else if (res && res.error === "windows-only") text = L("仅 Windows 可用", "Windows only");
+      else if (res && res.error === "probe already running") text = L("探测进行中（本窗口已有一次在途）", "probe already running in this window");
+      else text = L("探测失败：", "probe failed: ") + (res && res.error ? String(res.error).slice(0, 80) : L("未知原因", "unknown"));
+      zuRcSetProbeFinish(el, seq, text);
+    });
+  } catch (eP) { zuRcSetProbeFinish(el, seq, L("探测失败：", "probe failed: ") + String((eP && eP.message) || eP)); }
+}
+/* 手动取消（plans/03「有超时/取消」）：不回写结果；迟到的探针回执按序号丢弃 */
+function zuRcSetProbeCancel(el) {
+  if (!zuRcSetProbeBusy) { zuRcSetProbeStat(el, L("没有进行中的探测", "no probe in flight")); return; }
+  var seq = zuRcSetProbeSeq;
+  zuRcSetProbeCancelAsked = true;
+  zuRcSetProbeStat(el, L("正在取消…", "cancelling…"));
+  if (zuRcSetProbeCx) { try { clearTimeout(zuRcSetProbeCx); } catch (e) { } zuRcSetProbeCx = 0; }
+  if (typeof pluginRequest !== "function" || (typeof window !== "undefined" && window.__zusageMobileMode)) { zuRcSetProbeFinish(el, seq, L("已取消", "cancelled"), true); return; }
+  zuRcSetProbeCx = setTimeout(function () { zuRcSetProbeCx = 0; zuRcSetProbeFinish(el, seq, L("已请求取消（主进程未应答）", "cancel requested (main process did not answer)"), true); }, 1500);
+  if (zuRcSetProbeCx && typeof zuRcSetProbeCx.unref === "function") zuRcSetProbeCx.unref();
+  try {
+    pluginRequest("resmon-probe-cancel", {}, function (res) {
+      if (zuRcSetProbeCx) { try { clearTimeout(zuRcSetProbeCx); } catch (e) { } zuRcSetProbeCx = 0; }
+      if (zuRcSetProbeSeq !== seq || !zuRcSetProbeBusy) return;   /* 探针回执已先结算，或已被更新的探测取代 */
+      if (res && res.ok === true) { zuRcSetProbeFinish(el, seq, L("已取消", "cancelled"), true); return; }
+      if (res && res.error === "no probe in flight") { zuRcSetProbeFinish(el, seq, L("已取消", "cancelled"), true); return; }   /* 探针已自行结束：在途结果也不再回写 */
+      zuRcSetProbeCancelAsked = false;   /* 其它错误：取消没生效，保持忙态等探针自己结算 */
+      zuRcSetProbeStat(el, L("取消未生效：", "cancel did not take effect: ") + (res && res.error ? String(res.error).slice(0, 80) : L("未知原因", "unknown")));
+    });
+  } catch (eC) {
+    if (zuRcSetProbeCx) { try { clearTimeout(zuRcSetProbeCx); } catch (e) { } zuRcSetProbeCx = 0; }
+    zuRcSetProbeCancelAsked = false;
+    zuRcSetProbeStat(el, L("取消未生效：", "cancel did not take effect: ") + String((eC && eC.message) || eC));
+  }
+}
+function zuRcSetCopyReport(el) {
+  var txt = "";
+  try { txt = (typeof zuRcReportText === "function") ? (zuRcReportText() || "") : ""; } catch (e) { }
+  function done(ok) { zuRcSetActStat(el, ok ? L("已复制报告", "Report copied") : L("复制权限受限，请选择报告文本手动复制", "Clipboard blocked; select the report text to copy manually")); }
+  var nav = (typeof navigator !== "undefined") ? navigator : null;
+  if (txt && nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
+    try { nav.clipboard.writeText(txt).then(function () { done(true); }, function () { done(false); }); return; } catch (eC) { }
+  }
+  done(false);
+}
+function zuRcSetDlReportBlob(txt, el) {
+  try {
+    if (typeof Blob === "undefined" || typeof URL === "undefined" || !URL.createObjectURL || typeof document === "undefined") throw new Error("unavailable");
+    var url = URL.createObjectURL(new Blob([txt], { type: "text/plain" }));
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = "zusage-resmon-report.txt";
+    (document.body || document.documentElement).appendChild(a);
+    a.click();
+    if (a.parentElement && a.parentElement.removeChild) a.parentElement.removeChild(a);
+    var t = setTimeout(function () { try { URL.revokeObjectURL(url); } catch (eR) { } clearTimeout(t); }, 4000);
+    zuRcSetActStat(el, L("已触发浏览器下载", "Browser download triggered"));
+  } catch (eD) { zuRcSetActStat(el, L("下载失败：环境不可用", "Download failed: environment unavailable")); }
+}
+function zuRcSetDlReport(el) {
+  var txt = "";
+  try { txt = (typeof zuRcReportText === "function") ? (zuRcReportText() || "") : ""; } catch (eT) { }
+  if (!txt) { zuRcSetActStat(el, L("报告为空，未保存", "Report is empty; nothing saved")); return; }
+  /* 主路径：主进程白名单动作 resmon-report-save（固定目录、1B–256KB、时间戳防覆盖、原子写）；
+   * 桥不可用 / 旧主进程拒答 / 超时未回 → 回退 Blob <a download>。 */
+  var settled = false, fbTimer = null;
+  function fallback() {
+    if (settled) return;
+    settled = true;
+    if (fbTimer !== null) { clearTimeout(fbTimer); fbTimer = null; }
+    zuRcSetDlReportBlob(txt, el);
+  }
+  try {
+    if (typeof pluginRequest !== "function" || (typeof window !== "undefined" && window.__zusageMobileMode)) { fallback(); return; }
+    fbTimer = setTimeout(fallback, 8000);
+    pluginRequest("resmon-report-save", { text: txt }, function (res) {
+      if (fbTimer !== null) { clearTimeout(fbTimer); fbTimer = null; }
+      if (settled) return;
+      if (typeof stale === "function" && stale()) { settled = true; return; }
+      if (res && res.ok === true && res.path) { settled = true; zuRcSetActStat(el, L("已保存：", "Saved: ") + res.path); }
+      else fallback();
+    });
+  } catch (eD) { fallback(); }
+}
+function zuRcSetApplyMigrate(el) {
+  var raw = zuRcSetMigrateRaw();
+  if (!raw) { zuRcSetActStat(el, L("未检测到外部 lagfix 配置", "No external lagfix settings detected")); return; }
+  zuRcSetConfirmWrap(
+    L("导入 lagfix 配置", "Import lagfix settings"),
+    L("仅导入白名单字段；补丁与实验一律导入为关，外部插件不被卸载或修改。", "Whitelisted fields only; patches and experiments import as off, and the other plugin is never uninstalled or modified."),
+    L("导入", "Import"),
+    function () {
+      var ok = false, errMsg = "";
+      try {
+        var r = (typeof zuRcMigrateApply === "function") ? zuRcMigrateApply(raw) : null;
+        ok = !!(r && r.ok === true);   /* 真实返回形状 {ok,applied,skipped,errors}；对象 !== false 恒真，勿回退旧判定 */
+        if (!ok && r && r.errors && r.errors.length && r.errors[0] && r.errors[0].msg) errMsg = String(r.errors[0].msg);
+      } catch (eA) { ok = false; zuRcSetFail("migrateApply"); }
+      zuRcSetActStat(el, ok
+        ? L("已导入白名单配置；补丁保持关闭，可在「性能优化」逐项启用", "Whitelist imported; patches stay off — enable them individually in Optimize")
+        : (errMsg ? L("导入失败：", "Import failed: ") + errMsg : L("导入失败，已保留当前配置", "Import failed; current settings kept")));
+      if (ok) zuRcSetRerender(el);
+    });
+}
+/* §F 第 4 步「复检」：用户声明已卸载外部 lagfix 后重建方法包装基线（zuPatchRebaseline 只读安全：
+ * 清本插件快照与冲突态、不碰宿主方法、不卸载外部）。确认文案必须讲清叠加风险。 */
+function zuRcSetRebaseline(el) {
+  if (typeof zuPatchRebaseline !== "function") return;
+  zuRcSetConfirmWrap(
+    L("重新建立基线", "Rebuild the baseline"),
+    L("仅在你已卸载外部 lagfix 类插件后使用：确认后会把当前的方法引用重新当作干净基线；外部插件仍在时使用，可能导致本插件补丁叠加在外部包装之上。", "Use only after you have uninstalled the other lagfix-type plugin: the current method references will be treated as a clean baseline; if it is still present, this plugin's patches may stack on top of its wrappers."),
+    L("重新建立基线", "Rebuild baseline"),
+    function () {
+      try { zuPatchRebaseline(); } catch (eRb) { zuRcSetFail("rebaseline"); }
+      zuRcSetRerender(el);
+    });
+}
+function zuRcSetOpenPage(root, page, trigger) {
+  zuRcSetSetPage(root, page);
+  try { root.__zuRcTrigger = trigger || ""; } catch (eT) { }
+  zuRcSetEscBind(root);
+}
+function zuRcSetClosePage(root, el) {
+  zuRcSetSetPage(root, "");
+  zuRcSetEscUnbind();
+  zuRcSetRerender(el);
+  var fid = "";
+  try { fid = (root && root.__zuRcTrigger) || ""; } catch (eF) { }
+  if (fid && root && root.querySelector) {
+    var tgt = root.querySelector('[data-zu-rc-fid="' + String(fid).replace(/"/g, "") + '"]');
+    if (tgt && tgt.focus) tgt.focus();   /* 焦点回触发按钮（08 §3） */
+  }
+}
+/* 幂等打开指定子页（跨模块入口：Tooltip「诊断报告」等）。sub 可为子页名（report/ab/probe/migrate/conflict
+ * → 维护诊断分区的覆盖子页）或子 Tab 名；写 Tab 键、置子页状态、重渲染分区内容——与用户手点子 Tab +
+ * 子页按钮等价（activateSettingsSec 只切 hidden 不重建，直接调本函数避免「高亮变内容不动」）。
+ * 幂等判据是「上次渲染签名」（每次 zuRcSetRerender 更新）：Tab 键可能已被调用方先行写入，
+ * 不能拿 Tab 键本身当「内容已一致」的证据。 */
+function zuRcSetOpenSub(sub) {
+  try {
+    if (typeof window !== "undefined" && window.__zusageMobileMode) return false;
+    var tab = "", page = "";
+    if (sub && ZU_RC_PAGE_TABS[sub]) { tab = ZU_RC_PAGE_TABS[sub]; page = sub; }
+    else {
+      for (var i = 0; i < ZU_RC_TABS.length; i++) if (ZU_RC_TABS[i][0] === sub) { tab = sub; break; }
+    }
+    if (!tab) return false;
+    if (typeof document === "undefined" || !document.querySelector) return false;
+    var root = document.querySelector(ZU_RC_SECTION_SEL + " .zu-rc");
+    if (!root) return false;
+    if (page === "migrate") zuRcSetMigrateMirrorFetch();
+    if (root.__zuRcSig === tab + "|" + page) return true;   /* 幂等：分区内容已按该 Tab+子页渲染，不重写 DOM */
+    zuRcSetTabSet(tab);
+    zuRcSetSetPage(root, page);
+    if (page) { try { root.__zuRcTrigger = ""; } catch (eT) { } zuRcSetEscBind(root); }
+    else zuRcSetEscUnbind();
+    zuRcSetRerender(root);
+    return true;
+  } catch (e) { zuRcSetFail("openSub"); return false; }
+}
+function zuRcSetAction(act, btn, el) {
+  var root = el && el.closest ? el.closest(".zu-rc") : null;
+  var c, res;
+  if (act === "allon") { zuRcSetAllMetrics(); zuRcSetRerender(el); return true; }
+  if (act === "mreset") { zuRcSetResetMetrics(); zuRcSetRerender(el); return true; }
+  if (act === "moveup" || act === "movedown") {
+    var sel = root && root.querySelector ? root.querySelector(".zu-rc-movesel") : null;
+    var id = sel ? sel.value : "";
+    if (id) zuRcSetMove(id, act === "moveup" ? -1 : 1, el);
+    return true;
+  }
+  if (act === "restore") { zuRcSetRestoreAll(el); return true; }
+  if (act === "resetall") { zuRcSetResetAll(el); return true; }
+  if (act === "report" || act === "ab" || act === "probe" || act === "migrate" || act === "conflict") {
+    if (root) zuRcSetOpenPage(root, act, btn && btn.getAttribute ? (btn.getAttribute("data-zu-rc-fid") || "") : "");
+    if (act === "migrate") zuRcSetMigrateMirrorFetch();   /* 渲染端检测不到时经主进程镜像补渲染 */
+    zuRcSetRerender(el);
+    return true;
+  }
+  if (act === "back") { if (root) zuRcSetClosePage(root, el); return true; }
+  if (act === "copyreport") { zuRcSetCopyReport(el); return true; }
+  if (act === "dlreport") { zuRcSetDlReport(el); return true; }
+  if (act === "applymigrate") { zuRcSetApplyMigrate(el); return true; }
+  if (act === "runprobe") { zuRcSetProbeRun(el); return true; }
+  if (act === "cancelprobe") { zuRcSetProbeCancel(el); return true; }
+  if (act === "rebaseline") { zuRcSetRebaseline(el); return true; }
+  return false;
+}
+function zuRcSetClick(el) {
+  if (!el || !el.closest || (typeof window !== "undefined" && window.__zusageMobileMode)) return false;
+  var t = el.closest(".zu-rc-tab");
+  if (t) {
+    var tab = t.getAttribute("data-zu-rc-tab");
+    if (tab) {
+      zuRcSetTabSet(tab);
+      var rt = el && el.closest ? el.closest(".zu-rc") : null;
+      if (rt && zuRcSetPageOf(rt)) { zuRcSetSetPage(rt, ""); zuRcSetEscUnbind(); }   /* 子页打开时切 Tab：一并关子页，防「高亮变内容不动」死键 */
+      if (tab === "resources") zuRcSetCapsRefresh(false);   /* 打开资源子页：拉一次主进程能力表并入 */
+      if (tab === "maintenance") zuRcSetLogStatusRefresh(true);   /* 打开维护诊断：立即刷日志状态行 */
+      zuRcSetRerender(el);
+    }
+    return true;
+  }
+  t = el.closest(".zu-rc-skin");
+  if (t) {
+    if (!t.disabled) {
+      var sk = t.getAttribute("data-zu-rc-skin");
+      if (["A", "B", "C"].indexOf(sk) >= 0) { zuRcSetApply({ skin: sk }); zuRcSetRerender(el); }
+    }
+    return true;
+  }
+  t = el.closest(".zu-rc-preset");
+  if (t) {
+    if (!t.disabled) { zuRcSetModeApply(t.getAttribute("data-zu-rc-mode")); zuRcSetRerender(el); }
+    return true;
+  }
+  var shift = el.closest("[data-zu-rc-shift]");
+  if (shift) {
+    if (!shift.disabled) zuRcSetMove(shift.getAttribute("data-zu-rc-mid"), parseInt(shift.getAttribute("data-zu-rc-shift"), 10) || 0, el);
+    return true;
+  }
+  t = el.closest(".zu-rc-help");
+  if (t) {
+    var hk = t.getAttribute("data-zu-rc-help");
+    zuRcSetHelpKey = (zuRcSetHelpKey === hk) ? "" : hk;
+    zuRcSetRerender(el);
+    return true;
+  }
+  var act = el.closest("[data-zu-rc-act]");
+  if (act) return zuRcSetAction(act.getAttribute("data-zu-rc-act"), act, el);
+  return false;
+}
+/* ---------- 子页 Escape（capture，打开期间挂载，关闭/stale 即摘） ---------- */
+function zuRcSetEscBind(root) {
+  zuRcSetEscUnbind();
+  if (typeof document === "undefined" || !document.addEventListener) return;
+  zuRcSetEscBound = function (e) {
+    if (!e || e.key !== "Escape") return;
+    if (typeof stale === "function" && stale()) { zuRcSetEscUnbind(); return; }
+    e.preventDefault();
+    e.stopPropagation();
+    zuRcSetEscUnbind();
+    if (root) zuRcSetClosePage(root, root);
+  };
+  document.addEventListener("keydown", zuRcSetEscBound, true);
+}
+function zuRcSetEscUnbind() {
+  if (zuRcSetEscBound && typeof document !== "undefined" && document.removeEventListener) {
+    try { document.removeEventListener("keydown", zuRcSetEscBound, true); } catch (e) { }
+  }
+  zuRcSetEscBound = null;
+}
+/* ---------- 指标行拖拽（document 级委托，惰性注册；仅 .zu-rc-mrow，交互控件排除） ---------- */
+var zuRcSetDragKey = "", zuRcSetDragRow = null;
+function zuRcSetDndGuard() {
+  if (typeof stale === "function" && stale()) { zuRcSetDndUnbind(); return true; }
+  return false;
+}
+function zuRcSetOnDragStart(e) {
+  if (zuRcSetDndGuard()) return;
+  var row = e.target && e.target.closest && e.target.closest(".zu-rc-mrow");
+  if (!row || (e.target.closest && e.target.closest("input,select,button"))) { e.preventDefault(); return; }
+  zuRcSetDragKey = row.getAttribute("data-zu-rc-mid") || "";
+  if (!zuRcSetDragKey) { e.preventDefault(); return; }
+  if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; try { e.dataTransfer.setData("text/plain", zuRcSetDragKey); } catch (eD) { } }
+}
+function zuRcSetOnDragOver(e) {
+  if (zuRcSetDndGuard()) return;
+  if (!zuRcSetDragKey) return;
+  var row = e.target && e.target.closest && e.target.closest(".zu-rc-mrow");
+  if (!row) {
+    if (zuRcSetDragRow) { zuRcSetDragRow.classList.remove("zu-rc-drag-over"); zuRcSetDragRow = null; }
+    return;
+  }
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+  if (zuRcSetDragRow !== row) {
+    if (zuRcSetDragRow) zuRcSetDragRow.classList.remove("zu-rc-drag-over");
+    row.classList.add("zu-rc-drag-over");
+    zuRcSetDragRow = row;
+  }
+}
+function zuRcSetOnDragLeave(e) {
+  if (zuRcSetDndGuard()) return;
+  var row = e.target && e.target.closest && e.target.closest(".zu-rc-mrow");
+  if (row && (!e.relatedTarget || !row.contains(e.relatedTarget))) {
+    if (zuRcSetDragRow === row) zuRcSetDragRow = null;
+    row.classList.remove("zu-rc-drag-over");
+  }
+}
+function zuRcSetOnDrop(e) {
+  if (zuRcSetDndGuard()) return;
+  var row = e.target && e.target.closest && e.target.closest(".zu-rc-mrow");
+  if (!row || !zuRcSetDragKey) return;
+  e.preventDefault();
+  var target = row.getAttribute("data-zu-rc-mid") || "";
+  var c = zuRcSetCfgSafe();
+  var order = (c.metricOrder || []).slice();
+  var from = order.indexOf(zuRcSetDragKey), to = order.indexOf(target);
+  var moving = zuRcSetDragKey;
+  zuRcSetDragKey = "";
+  if (zuRcSetDragRow) { zuRcSetDragRow.classList.remove("zu-rc-drag-over"); zuRcSetDragRow = null; }
+  if (from < 0 || to < 0 || from === to) return;
+  order.splice(from, 1);
+  order.splice(to, 0, moving);
+  zuRcSetApply({ metricOrder: order });
+  zuRcSetRerender(row);
+}
+function zuRcSetOnDragEnd() {
+  zuRcSetDragKey = "";
+  if (zuRcSetDragRow) { zuRcSetDragRow.classList.remove("zu-rc-drag-over"); zuRcSetDragRow = null; }
+}
+function zuRcSetDndBind() {
+  if (zuRcSetDndBound || typeof document === "undefined" || !document.addEventListener) return;
+  zuRcSetDndBound = true;
+  document.addEventListener("dragstart", zuRcSetOnDragStart, true);
+  document.addEventListener("dragover", zuRcSetOnDragOver, true);
+  document.addEventListener("dragleave", zuRcSetOnDragLeave, true);
+  document.addEventListener("drop", zuRcSetOnDrop, true);
+  document.addEventListener("dragend", zuRcSetOnDragEnd, true);
+}
+function zuRcSetDndUnbind() {
+  if (!zuRcSetDndBound || typeof document === "undefined" || !document.removeEventListener) { zuRcSetDndBound = false; return; }
+  try {
+    document.removeEventListener("dragstart", zuRcSetOnDragStart, true);
+    document.removeEventListener("dragover", zuRcSetOnDragOver, true);
+    document.removeEventListener("dragleave", zuRcSetOnDragLeave, true);
+    document.removeEventListener("drop", zuRcSetOnDrop, true);
+    document.removeEventListener("dragend", zuRcSetOnDragEnd, true);
+  } catch (e) { }
+  zuRcSetDndBound = false;
+}
+/* ---------- 预览随帧原地刷新（store 订阅；不重建不夺焦点） ---------- */
+function zuRcSetRefreshPreviews() {
+  if (typeof document === "undefined" || !document.querySelectorAll) return;
+  var cards;
+  try { cards = document.querySelectorAll(".zu-rc-skin"); } catch (eQ) { return; }
+  if (!cards || !cards.length) return;
+  var c = zuRcSetCfgSafe();
+  for (var i = 0; i < cards.length; i++) {
+    var card = cards[i], sk = card.getAttribute("data-zu-rc-skin");
+    var pv = card.querySelector ? card.querySelector(".zu-rc-spv") : null;
+    if (pv && sk) { try { pv.innerHTML = zuRcSetSkinPreview(sk, c); } catch (eP) { } }
+  }
+}
+function zuRcSetStoreBind() {
+  if (zuRcSetStoreFn || typeof zuRcStoreSubscribe !== "function") return;
+  zuRcSetStoreFn = function () {
+    if (typeof stale === "function" && stale()) { zuRcSetDispose(); return; }
+    try { zuRcSetRefreshPreviews(); } catch (eR) { zuRcSetFail("preview"); }
+  };
+  try { zuRcStoreSubscribe(zuRcSetStoreFn); } catch (eS) { zuRcSetStoreFn = null; }
+}
+function zuRcSetDispose() {
+  zuRcSetEscUnbind();
+  zuRcSetDndUnbind();
+  zuRcSetLogStop();   /* 诊断日志转发链随代际撤净 */
+  if (zuRcSetStoreFn && typeof zuRcStoreUnsubscribe === "function") { try { zuRcStoreUnsubscribe(zuRcSetStoreFn); } catch (e) { } }
+  zuRcSetStoreFn = null;
+}
+/* ---------- 回填（09 syncPanel → zuRcSetSync(panel)；幂等，不夺焦点不重置滚动） ---------- */
+function zuRcSetSync(panelEl) {
+  if (!panelEl || !panelEl.querySelectorAll) return;
+  if (typeof window !== "undefined" && window.__zusageMobileMode) return;
+  zuRcSetStoreBind();   /* 面板打开即订阅：皮肤预览/能力随帧原地刷新；幂等 */
+  zuRcSetDndBind();
+  var c = zuRcSetCfgSafe();
+  function q(sel) { try { return panelEl.querySelectorAll(sel); } catch (e) { return []; } }
+  var i, el, k;
+  var tab = zuRcSetTabGet();
+  var tabs = q(".zu-rc-tab");
+  for (i = 0; i < tabs.length; i++) {
+    var on = tabs[i].getAttribute("data-zu-rc-tab") === tab;
+    try { tabs[i].classList[on ? "add" : "remove"]("zu-rc-on"); tabs[i].setAttribute("aria-selected", on ? "true" : "false"); } catch (eT) { }
+  }
+  var master = panelEl.querySelector(".zu-rc-master");
+  if (master) master.checked = zuRcSetMaster();
+  zuRcSetTopNoteRefresh(panelEl);
+  var scopes = (c.enabledScopes || []).slice();
+  var sc = q(".zu-rc-scope");
+  for (i = 0; i < sc.length; i++) {
+    var sid = sc[i].getAttribute("data-zu-rc-scope");
+    if (sid) sc[i].checked = scopes.indexOf(sid) >= 0;
+  }
+  var bools = q(".zu-rc-b, .zu-rc-observe, .zu-rc-dlog");
+  for (i = 0; i < bools.length; i++) {
+    k = bools[i].getAttribute("data-zu-rc-key");
+    if (!k) continue;
+    if (k === "diaglog") bools[i].checked = zuRcSetOn(c.diagnostics && c.diagnostics.log);
+    else bools[i].checked = zuRcSetOn(c[k]);
+  }
+  var sels = [
+    [".zu-rc-fmt", c.format, "auto"],
+    [".zu-rc-active", c.activeScope, scopes[0] || "system"],
+    [".zu-rc-pair", (c.compareScopes || []).join(","), ""],
+    [".zu-rc-collect", String(c.collectSec || 5), "5"],
+    [".zu-rc-budget", String((c.diagnostics && c.diagnostics.logBudgetMB) || 50), "50"]
+  ];
+  for (var s2 = 0; s2 < sels.length; s2++) {
+    var box = q(sels[s2][0]);
+    for (i = 0; i < box.length; i++) {
+      var want = String(sels[s2][1] == null ? sels[s2][2] : sels[s2][1]);
+      try { if (box[i].value !== want) box[i].value = want; } catch (eV) { }   /* 无该 option 时保持原值不抛 */
+    }
+  }
+  /* 周期回填守卫（M-3）：焦点所在控件跳过 value 回填（change 在 blur/Enter 才提交，未提交值
+   * 不得被配置值覆写）；红边与红字只在写入成功路径（zuRcSetNumApply/zuRcSetClearThErr）清除，
+   * 回填一律不改写错误状态。 */
+  var actEl = null;
+  try { actEl = (typeof document !== "undefined" && document) ? document.activeElement : null; } catch (eAc) { actEl = null; }
+  var ints = q(".zu-rc-int");
+  for (i = 0; i < ints.length; i++) {
+    if (actEl && ints[i] === actEl) continue;
+    var ik = ints[i].getAttribute("data-zu-rc-int");
+    if (ik) { try { ints[i].value = String(Math.round((c[ik] || 0) / 1000)); } catch (eI) { } }
+  }
+  var ths = q(".zu-rc-th");
+  for (i = 0; i < ths.length; i++) {
+    if (actEl && ths[i] === actEl) continue;
+    var tk = ths[i].getAttribute("data-zu-rc-th");
+    if (tk && c.thresholds && c.thresholds[tk] !== undefined) {
+      try { ths[i].value = String(c.thresholds[tk]); } catch (eTh) { }
+    }
+  }
+  var nums = q(".zu-rc-num");
+  for (i = 0; i < nums.length; i++) {
+    if (actEl && nums[i] === actEl) continue;
+    var nk = nums[i].getAttribute("data-zu-rc-num");
+    if (nk === "throttleMs") { try { nums[i].value = String(c.throttleMs); } catch (eN) { } }
+    else if (nk === "retentionDays") { try { nums[i].value = String((c.diagnostics && c.diagnostics.retentionDays) || 14); } catch (eN2) { } }
+  }
+  var obs = q(".zu-rc-obs");
+  for (i = 0; i < obs.length; i++) {
+    var ok3 = obs[i].getAttribute("data-zu-rc-obs");
+    if (ok3) {
+      var dflt = true;
+      for (var oi = 0; oi < ZU_RC_OBS_ITEMS.length; oi++) if (ZU_RC_OBS_ITEMS[oi][0] === ok3) dflt = !ZU_RC_OBS_ITEMS[oi][1];
+      obs[i].checked = (c.observations && c.observations[ok3] !== undefined) ? zuRcSetOn(c.observations[ok3]) : dflt;
+    }
+  }
+  var pts = q(".zu-rc-patch");
+  for (i = 0; i < pts.length; i++) {
+    var pk = pts[i].getAttribute("data-zu-rc-patch");
+    if (pk) pts[i].checked = zuRcSetOn((c.patches || {})[pk]);
+  }
+  /* 指标行：值回填 + 行序漂移整卡重建（barOrder 卡同范式）；焦点按 fid 归位由重建器负责 */
+  var mrows = q(".zu-rc-mrow");
+  if (mrows.length) {
+    var domOrder = [];
+    for (i = 0; i < mrows.length; i++) domOrder.push(mrows[i].getAttribute("data-zu-rc-mid"));
+    var wantOrder = (c.metricOrder || []).join("|");
+    if (domOrder.join("|") !== wantOrder) {
+      var list = panelEl.querySelector("[data-zu-rc-mlist]");
+      if (list && typeof list.innerHTML === "string") {
+        try { list.innerHTML = zuRcSetMetricRowsHtml(c, zuRcSetMaster(), (c.metricOrder || []).slice()); } catch (eL) { zuRcSetFail("listSync"); }
+      }
+    } else {
+      var prios = q(".zu-rc-mprio");
+      for (i = 0; i < prios.length; i++) {
+        var prow = prios[i].closest ? prios[i].closest(".zu-rc-mrow") : null;
+        var pid2 = prow ? prow.getAttribute("data-zu-rc-mid") : "";
+        if (pid2) { try { prios[i].value = (c.metricPriority && c.metricPriority[pid2]) || "low"; } catch (eP2) { } }
+      }
+      var shows = q(".zu-rc-mshow");
+      for (i = 0; i < shows.length; i++) {
+        var mid3 = shows[i].getAttribute("data-zu-rc-mid");
+        if (mid3) shows[i].checked = zuRcSetMetricOn(c.metrics || {}, mid3);
+      }
+    }
+  }
+  /* 阈值红字不随回填改写（M-3）：错误提示只由写入成功路径清除，保持到用户下一次修改该字段 */
+  zuRcSetRefreshPreviews();
+  /* m-A：诊断日志转发随已启用配置自恢复——页面重载 / 热更换代后主进程 enabled 仍是内存态 true，
+   * 但渲染端转发链没装配。每代际首次 sync 补发一次 resmon-log-config（幂等；总开关关 / 移动模式 /
+   * stale 不做；移动模式在函数入口已 return）。 */
+  if (!zuRcLogRestored) {
+    zuRcLogRestored = true;
+    try {
+      if (!(typeof stale === "function" && stale()) && zuRcSetLogWant()) zuRcSetLogConfig();
+    } catch (eLR) { }
+  }
+  /* 主进程动作按需刷新（节流内聚在本函数）：维护诊断 → 日志状态行；资源 → 能力表并集 */
+  try {
+    var tabNow = zuRcSetTabGet();
+    if (tabNow === "maintenance") zuRcSetLogStatusRefresh(false);
+    if (tabNow === "resources") zuRcSetCapsRefresh(false);
+  } catch (eT) { }
+}
+/* src/overlay/05-resmon-store.js —— 资源中心共享 store：V2 帧校验入库、15 分钟历史 ring、渲染端本地样本、视图模型、事件时间线（specs/resource-center-interfaces.md §B.4） */
+  /* ---------- 资源中心共享 store（进程级）：主进程 V2 帧与渲染端本地样本的唯一落点。
+   * 顶层只声明 var 与 function；跨模块调用（zuRcCfg / zuRcSevSmoothed / sysVolPick…）都在函数体内。
+   * 帧在校验前按不可信输入处理：版本、代际序号、注册键、有限数逐一过门；旧主进程只推 V1 帧时
+   * V2 数据保持「未知」并给出「需完全重启」的原因，不拿 V1 字段冒充 V2。 */
+  var zuRcSData = null;          // { at, gen, seq, caps, s }：最近一帧 V2 载荷（含合并进来的本地样本）
+  var zuRcSLocal = {};           // 渲染端本地样本（观测模块发布），跨主进程帧保留
+  var zuRcSHist = {};            // key → [{ t, v }]（按 sampledAt 升序、15 分钟有界）
+  var zuRcSListeners = [];
+  var zuRcSEvents = [];          // 性能事件时间线（有界，旧→新）
+  var zuRcSHasV2 = false;
+  var zuRcSPerfCache = null, zuRcSPerfAt = 0;
+  var zuRcSDiag = { drop: 0, bad: 0, big: 0 };
+  var ZU_RC_HIST_MS = 15 * 60 * 1000, ZU_RC_HIST_MAX = 512, ZU_RC_EVENT_MAX = 200;
+  var ZU_RC_FRAME_HARD = 262144;
+  var ZU_RC_STATES = ["loading", "ok", "error", "unavailable", "notApplicable"];
+
+  /* 单样本校验与清洗：返回净化后的副本，非法返回 null。数值非有限一律 null（有效 0 必须保留）。 */
+  function zuRcSCleanNum(v) { return typeof v === "number" && isFinite(v) ? v : null; }
+  function zuRcSCleanObj(o, depth) {
+    var out = {}, n = 0, k, v;
+    for (k in o) {
+      if (!Object.prototype.hasOwnProperty.call(o, k) || ++n > 64) continue;
+      v = o[k];
+      if (v === null || typeof v === "boolean") out[k] = v;
+      else if (typeof v === "number") out[k] = zuRcSCleanNum(v);
+      else if (typeof v === "string") out[k] = v.slice(0, 128);
+      else if (Array.isArray(v)) out[k] = v.slice(0, 64).map(zuRcSCleanLeaf);
+      else if (typeof v === "object" && (depth || 0) < 3) out[k] = zuRcSCleanObj(v, (depth || 0) + 1);
+    }
+    return out;
+  }
+  function zuRcSCleanLeaf(v) {
+    if (v === null || typeof v === "boolean") return v;
+    if (typeof v === "number") return zuRcSCleanNum(v);
+    if (typeof v === "string") return v.slice(0, 128);
+    if (v && typeof v === "object") return zuRcSCleanObj(v, 3);
+    return null;
+  }
+  function zuRcSValid(key, x) {
+    var i = String(key).indexOf(":");
+    if (i <= 0 || !zuRcMetricDef(key.slice(0, i))) return null;
+    if (["system", "electron", "plugin"].indexOf(key.slice(i + 1)) < 0) return null;
+    if (!x || typeof x !== "object" || ZU_RC_STATES.indexOf(x.state) < 0) return null;
+    if (typeof x.sampledAt !== "number" || !isFinite(x.sampledAt)) return null;
+    var out = { state: x.state, sampledAt: x.sampledAt };
+    if (typeof x.sampleIntervalMs === "number" && isFinite(x.sampleIntervalMs) && x.sampleIntervalMs > 0) out.sampleIntervalMs = x.sampleIntervalMs;
+    if (typeof x.unit === "string") out.unit = x.unit.slice(0, 24);
+    if (x.quality === "partial" || x.quality === "estimated") out.quality = x.quality;
+    if (x.value !== undefined) out.value = zuRcSCleanNum(x.value);
+    if (x.values && typeof x.values === "object") out.values = zuRcSCleanObj(x.values, 0);
+    if (typeof x.reason === "string") out.reason = x.reason.slice(0, 40);
+    if (typeof x.coverage === "string") out.coverage = x.coverage.slice(0, 40);
+    if (typeof x.source === "string") out.source = x.source.slice(0, 48);
+    if (x.detail && typeof x.detail === "object") out.detail = zuRcSCleanObj(x.detail, 0);
+    return out;
+  }
+  function zuRcSTouch(frame) {
+    if (typeof FATAL === "undefined" || !FATAL) return;
+    var d = FATAL.rcV2 || (FATAL.rcV2 = { t: 0, gen: 0, seq: 0, drop: 0, bad: 0, big: 0 });
+    d.t = Date.now();
+    d.drop = zuRcSDiag.drop;
+    d.bad = zuRcSDiag.bad;
+    d.big = zuRcSDiag.big;
+    if (frame && frame.v2) { d.gen = frame.v2.gen; d.seq = frame.v2.seq; }
+  }
+  /* 帧体积硬上限（256KB，specs §4.4）：主进程已按软上限打包，这里是渲染端的最后一道门。
+   * 量法 = 一次 JSON 序列化的长度（正常帧几 KB，微秒级）；超限或序列化失败一律丢弃。 */
+  function zuRcSFrameBig(v2) {
+    var n = -1;
+    try { n = JSON.stringify(v2).length; } catch (e) { return true; }
+    return n < 0 || n > ZU_RC_FRAME_HARD;
+  }
+  /* 帧入口（由门面 zuRcOnFrame 调用）：V1-only 帧不动 V2 数据；同代际 seq 必须递增。
+   * gen 回退视为采样器重启（sysmon-client 是热换模块，重载后代际从头数）：整帧接受，并以它为新的 seq 基线；
+   * gen / seq 缺失或非有限数按坏帧丢弃（specs §4.4）。 */
+  function zuRcStoreOnFrame(frame) {
+    var v2 = frame && frame.v2;
+    if (!v2 || typeof v2 !== "object") return;
+    if (v2.v !== 2 || !v2.s || typeof v2.s !== "object") { zuRcSDiag.bad++; zuRcSTouch(frame); return; }
+    if (typeof v2.gen !== "number" || !isFinite(v2.gen) || typeof v2.seq !== "number" || !isFinite(v2.seq)) { zuRcSDiag.bad++; zuRcSTouch(frame); return; }
+    if (zuRcSFrameBig(v2)) { zuRcSDiag.big++; zuRcSTouch(frame); return; }
+    if (zuRcSData && v2.gen === zuRcSData.gen && !(v2.seq > zuRcSData.seq)) { zuRcSDiag.drop++; zuRcSTouch(frame); return; }
+    var s = {}, k, x, n = 0;
+    for (k in v2.s) {
+      if (!Object.prototype.hasOwnProperty.call(v2.s, k) || ++n > 64) continue;
+      x = zuRcSValid(k, v2.s[k]);
+      if (x) s[k] = x;
+    }
+    for (k in zuRcSLocal) if (!s[k]) s[k] = zuRcSLocal[k];
+    var now = Date.now();
+    zuRcSData = { at: typeof frame.ts === "number" && isFinite(frame.ts) ? frame.ts : now, gen: v2.gen, seq: v2.seq,
+      caps: v2.caps && typeof v2.caps === "object" ? v2.caps : {}, s: s };
+    zuRcSHasV2 = true;
+    zuRcSHistIngest(s, frame, now);
+    zuRcSTouch(frame);
+    zuRcStoreNotify("frame");
+  }
+  /* 渲染端本地发布（观测模块）：同一套校验；跨主进程帧保留 */
+  function zuRcStorePublish(key, sample) {
+    var x = zuRcSValid(key, sample);
+    if (!x) return false;
+    zuRcSLocal[key] = x;
+    if (zuRcSData) zuRcSData.s[key] = x;
+    zuRcSHistIngest({}, null, Date.now(), key, x);
+    zuRcStoreNotify("local");
+    return true;
+  }
+  /* 历史 ring：只在开启时写；按实际 sampledAt 一点一位、乱序不插、15 分钟与点数双上限；掉样自然成缺口 */
+  function zuRcSHistValue(key, sample) {
+    var id = key.slice(0, key.indexOf(":")), vals = sample.values || {};
+    if (id === "uptime") return null;   // 单调递增，无趋势意义
+    if (id === "network") return zuRcSCleanNum(vals.rx);
+    if (id === "diskIo") return zuRcSCleanNum(vals.read);
+    if (key === "memory:system") return zuRcSCleanNum(vals.pct);
+    return zuRcSCleanNum(sample.value);
+  }
+  function zuRcSHistPush(key, t, v, now) {
+    if (typeof t !== "number" || typeof v !== "number") return;
+    var arr = zuRcSHist[key] || (zuRcSHist[key] = []);
+    var last = arr[arr.length - 1];
+    if (last && last.t === t) { last.v = v; return; }
+    if (last && t < last.t) return;
+    arr.push({ t: t, v: v });
+    var minT = now - ZU_RC_HIST_MS;
+    while (arr.length && (arr[0].t < minT || arr.length > ZU_RC_HIST_MAX)) arr.shift();
+  }
+  function zuRcSHistIngest(s, frame, now, onlyKey, onlySample) {
+    var cfg = zuRcCfg();
+    if (!cfg || !cfg.history) return;
+    var k, x;
+    if (onlyKey) { x = onlySample; if (x && x.state === "ok") zuRcSHistPush(onlyKey, x.sampledAt, zuRcSHistValue(onlyKey, x), now); return; }
+    for (k in s) {
+      if (!Object.prototype.hasOwnProperty.call(s, k)) continue;
+      x = s[k];
+      if (!x || x.state !== "ok") continue;
+      if (k === "storage:system") {
+        /* 系统存储的主值来自 V1 frame.disk 的主卷（项目卷优先）；按窗裁剪前先记全局主卷 */
+        var disk = frame && frame.disk;
+        var vol = disk && disk.state === "ok" && Array.isArray(disk.vols) && typeof sysVolPick === "function" ? sysVolPick(disk.vols) : null;
+        if (vol && vol.total > 0) zuRcSHistPush(k, x.sampledAt, Math.min(100, Math.max(0, vol.used / vol.total * 100)), now);
+        continue;
+      }
+      zuRcSHistPush(k, x.sampledAt, zuRcSHistValue(k, x), now);
+    }
+  }
+  function zuRcStoreHistory(id, scope) {
+    var arr = zuRcSHist[id + ":" + scope];
+    return arr ? arr.slice() : [];
+  }
+  function zuRcStoreGet() { return zuRcSData; }
+  function zuRcStoreSample(id, scope) {
+    var key = id + ":" + scope;
+    return (zuRcSData && zuRcSData.s[key]) || zuRcSLocal[key] || null;   // 本地样本在首帧主进程数据之前也可读
+  }
+  function zuRcStoreHasV2() { return zuRcSHasV2; }
+  function zuRcStoreV1Frame() { return typeof sysFrame !== "undefined" ? sysFrame : null; }
+  /* 性能快照 1 秒缓存：多个消费者（Tooltip / 报告 / 设置）同拍只算一次 */
+  function zuRcStorePerf() {
+    if (typeof zuPerfSnapshot !== "function") return null;
+    var now = Date.now();
+    if (!zuRcSPerfCache || now - zuRcSPerfAt > 1000) {
+      try { zuRcSPerfCache = zuPerfSnapshot(); } catch (e) { zuRcSPerfCache = null; }
+      zuRcSPerfAt = now;
+    }
+    return zuRcSPerfCache;
+  }
+  function zuRcStoreEventPush(rec) {
+    if (!rec || typeof rec !== "object" || typeof rec.t !== "number" || !isFinite(rec.t) || typeof rec.k !== "string") return;
+    zuRcSEvents.push(zuRcSCleanObj(rec, 0));
+    while (zuRcSEvents.length > ZU_RC_EVENT_MAX) zuRcSEvents.shift();
+  }
+  function zuRcStoreEvents() { return zuRcSEvents.slice(); }
+  function zuRcStoreSubscribe(fn) {
+    if (typeof fn === "function" && zuRcSListeners.indexOf(fn) < 0) zuRcSListeners.push(fn);
+  }
+  function zuRcStoreUnsubscribe(fn) {
+    var i = zuRcSListeners.indexOf(fn);
+    if (i >= 0) zuRcSListeners.splice(i, 1);
+  }
+  function zuRcStoreNotify(kind) {
+    var list = zuRcSListeners.slice(), i;
+    for (i = 0; i < list.length; i++) {
+      try { list[i](kind); } catch (e) { if (typeof FATAL !== "undefined" && FATAL) FATAL.rcListenerErr = String((e && e.message) || e); }
+    }
+  }
+  function zuRcStoreDispose() {
+    zuRcSData = null;
+    zuRcSLocal = {};
+    zuRcSHist = {};
+    zuRcSListeners = [];
+    zuRcSEvents = [];
+    zuRcSPerfCache = null;
+    zuRcSHasV2 = false;
+    zuRcSevReset();
+  }
+
+  /* ---------- 视图模型：皮肤与 Tooltip 只消费它。派生态（stale / disabled / unknown / loading）在这里判定 ---------- */
+  function zuRcStoreView(id, scope, ctx) {
+    ctx = ctx || {};
+    var cfg = ctx.cfg || zuRcCfg(), now = ctx.now || Date.now();
+    function t(zh, en) { return typeof L === "function" ? L(zh, en) : zh; }
+    var def = zuRcMetricDef(id), sd = zuRcScopeDef(scope);
+    var out = { id: id, scope: scope, state: "unknown", text: "—", full: "—", sub: null, cls: "dim", sev: "normal",
+      pct: null, est: false, partial: false, stale: false, ageSec: null, reason: null, reasonText: null, title: "" };
+    function finish() {
+      var name = def ? def.zh : id;
+      out.title = name + " · " + sd.zh + ": " + (out.full || out.text) + (out.sub ? " / " + out.sub : "") +
+        (out.partial ? " · " + t("部分覆盖", "partial coverage") : "") +
+        (id === "gpu" && scope !== "system" && out.state === "ok" ? " · " + t("GPU 时间占比", "GPU time share") : "") +   // 进程树的 GPU 时间 ÷ 全部进程 × 设备利用率
+        (out.state !== "ok" && out.reasonText ? "（" + out.reasonText + "）" : "");
+      if (out.est && out.state === "ok") { out.text = "≈" + out.text; out.full = "≈" + out.full; }
+      return out;
+    }
+    function sampleText(sample) {
+      var v = sample.value, vals = sample.values || {};
+      if (id === "cpu") {
+        out.text = out.full = typeof v === "number" ? Math.round(v) + "%" : "—";
+        if (typeof vals.cores === "number") out.sub = vals.cores + t(" 核", " cores");
+      } else if (id === "memory") {
+        if (scope === "system") {
+          out.text = out.full = typeof vals.pct === "number" ? Math.round(vals.pct) + "%" : "—";
+          if (typeof vals.used === "number" && typeof vals.total === "number") out.sub = zuRcFmtBytes(vals.used) + " / " + zuRcFmtBytes(vals.total);
+        } else { out.text = zuRcFmtBytes(v); out.full = zuRcFmtBytesFull(v); }
+      } else if (id === "storage") { out.text = zuRcFmtBytes(v); out.full = zuRcFmtBytesFull(v); }
+      else if (id === "network") {
+        out.text = "↓" + zuRcFmtRate(vals.rx); out.full = "↓" + zuRcFmtRate(vals.rx, true);
+        if (typeof vals.tx === "number") out.sub = "↑" + zuRcFmtRate(vals.tx, true);
+      } else if (id === "diskIo") {
+        out.text = t("读 ", "R ") + zuRcFmtRate(vals.read); out.full = t("读 ", "R ") + zuRcFmtRate(vals.read, true);
+        if (typeof vals.write === "number") out.sub = t("写 ", "W ") + zuRcFmtRate(vals.write, true);
+      } else if (id === "gpu" || id === "battery") {
+        out.text = out.full = typeof v === "number" ? Math.round(v) + "%" : "—";
+        if (id === "battery") out.sub = vals.charging === true ? t("充电中", "charging") : vals.external === true ? t("已接电源", "on AC") : null;
+      } else if (id === "temperature") { out.text = out.full = typeof v === "number" ? Math.round(v) + "°C" : "—"; }
+      else if (id === "processes") { out.text = out.full = zuRcFmtInt(v); }
+      else if (id === "uptime") { out.text = out.full = zuRcFmtSec(v); }
+      else if (id === "performance") { out.text = out.full = scope === "system" ? (typeof v === "number" ? v.toFixed(2) : "—") : zuRcFmtMs(v); }
+    }
+    function applySample(sample) {
+      var st = sample.state;
+      if (st !== "ok") {
+        out.state = st;
+        out.text = st === "notApplicable" ? t("不适用", "N/A") : "—";
+        out.full = out.text;
+        out.reason = sample.reason || null;
+        out.reasonText = st === "loading" ? t("采集中…", "sampling…")
+          : st === "error" ? t("采集失败", "sampling failed")
+          : sample.reason ? zuRcReasonText(sample.reason) : (st === "unavailable" ? t("本机不可用", "unavailable") : null);
+        return finish();
+      }
+      sampleText(sample);
+      if (zuRcStale(sample, cfg, now)) { out.state = "stale"; out.stale = true; out.ageSec = Math.max(0, Math.round((now - sample.sampledAt) / 1000)); }
+      else out.state = "ok";
+      out.est = sample.quality === "estimated";
+      out.partial = sample.quality === "partial";
+      var sev = out.state === "ok" ? zuRcSevSmoothed(id, scope, sample, cfg, now) : "normal";
+      out.sev = sev;
+      out.cls = zuRcClsOf(id, scope, sev, out, cfg);
+      if (def.pct[scope] && out.state === "ok") out.pct = zuRcPctOf(id, scope, sample);
+      return finish();
+    }
+    if (!def || !zuRcApplicable(id, scope)) { out.state = "notApplicable"; out.text = out.full = t("不适用", "N/A"); return finish(); }
+    var metricOn = !!(cfg.metrics && cfg.metrics[id]), scopeOn = !!(cfg.enabledScopes && cfg.enabledScopes.indexOf(scope) >= 0);
+    if (!metricOn || !scopeOn) { out.state = "disabled"; out.reason = "disabled"; out.reasonText = t("已关闭", "disabled"); return finish(); }
+    if (id === "performance") {
+      var obsKey = scope === "plugin" ? "internal" : "frame";
+      if (!cfg.observe) { out.state = "disabled"; out.reason = "observe-off"; out.reasonText = t("性能观测已关闭", "performance observation is off"); return finish(); }
+      if (scope !== "system" && !(cfg.observations && cfg.observations[obsKey])) { out.state = "disabled"; out.reason = "observation-off"; out.reasonText = t("该项观测已关闭", "this observation is off"); return finish(); }
+    }
+    if (id === "storage" && scope === "system") return zuRcStorageSystemView(out, cfg, now, ctx, t, finish);
+    var sample = zuRcStoreSample(id, scope);
+    if (!sample && id === "performance") {   // 渲染端本地样本：观测已开但尚未发布 = 采集中（与主进程采样器无关）
+      out.state = "loading"; out.reason = "not-sampled"; out.reasonText = t("采集中…", "sampling…");
+      return finish();
+    }
+    if (!sample) {
+      if (!zuRcSHasV2) { out.state = "unknown"; out.reason = "no-v2"; out.reasonText = t("采样器未加载：完全重启 ZCode 后可用", "Sampler not loaded; fully restart ZCode to load it"); }
+      else { out.state = "loading"; out.reason = "not-sampled"; out.reasonText = t("采集中…", "sampling…"); }
+      return finish();
+    }
+    return applySample(sample);
+  }
+  /* 阈值型：系统 CPU/内存/存储、窗口帧与任务 P95、电池 → green/yellow/red；其余按范围着色（颜色不替代文本） */
+  function zuRcIsThresholded(id, scope) {
+    return (id === "cpu" || id === "memory" || id === "storage" || id === "battery") && scope === "system" ||
+      id === "performance" && scope !== "system";
+  }
+  function zuRcClsOf(id, scope, sev, out, cfg) {
+    if (out.state === "stale") return "dim";
+    if (cfg.warnColors && zuRcIsThresholded(id, scope)) return sev === "critical" ? "red" : sev === "warning" ? "yellow" : "green";
+    return scope === "electron" ? "blue" : scope === "plugin" ? "purple" : "muted";
+  }
+  function zuRcPctOf(id, scope, sample) {
+    var vals = sample.values || {};
+    if (id === "memory" && scope === "system") return typeof vals.pct === "number" ? vals.pct : null;
+    return typeof sample.value === "number" ? sample.value : null;
+  }
+  /* 系统存储：主值取 V1 frame.disk 的主卷（项目卷优先），沿用既有按窗裁剪（绝不借用其他项目的卷） */
+  function zuRcStorageSystemView(out, cfg, now, ctx, t, finish) {
+    var frame = zuRcStoreV1Frame();
+    var scoped = frame;
+    if (frame && typeof sysmonProjectFrame === "function") {
+      try { scoped = sysmonProjectFrame(cfg, frame, ctx.projectPath || ""); } catch (e) { scoped = frame; }
+    }
+    var disk = scoped && scoped.disk;
+    var mirror = zuRcStoreSample("storage", "system");   // V2 镜像只提供采样时刻与周期
+    var stamp = mirror && typeof mirror.sampledAt === "number" ? mirror.sampledAt : disk && typeof disk.sampledAt === "number" ? disk.sampledAt : frame && typeof frame.ts === "number" ? frame.ts : null;
+    if (!disk || stamp === null) {
+      out.state = zuRcSHasV2 || frame ? "loading" : "unknown";
+      out.reasonText = out.state === "loading" ? t("采集中…", "sampling…") : t("采样器未加载：完全重启 ZCode 后可用", "Sampler not loaded; fully restart ZCode to load it");
+      return finish();
+    }
+    if (disk.state === "loading" || disk.projectPending) { out.state = "loading"; out.reasonText = disk.projectPending ? t("项目卷定位中…", "Locating project volume…") : t("采集中…", "sampling…"); return finish(); }
+    if (disk.projectUnavailable) { out.state = "unavailable"; out.reason = "project-volume"; out.reasonText = t("项目卷不可用", "Project volume unavailable"); return finish(); }
+    if (disk.state !== "ok") { out.state = disk.state; out.reason = disk.err || null; out.reasonText = disk.state === "error" ? t("采集失败", "sampling failed") : t("本平台不支持", "unavailable on this platform"); return finish(); }
+    var vol = typeof sysVolPick === "function" ? sysVolPick(disk.vols) : null;
+    if (!vol || !(vol.total > 0)) { out.state = "unavailable"; out.reason = "no-volume"; out.reasonText = t("未定位到可用卷", "No volume located"); return finish(); }
+    var usedPct = Math.min(100, Math.max(0, vol.used / vol.total * 100));
+    var pseudo = { state: "ok", sampledAt: stamp, sampleIntervalMs: mirror && mirror.sampleIntervalMs || cfg.diskIntervalMs };
+    var stale = zuRcStale(pseudo, cfg, now);
+    out.state = stale ? "stale" : "ok";
+    out.stale = stale;
+    if (stale) out.ageSec = Math.max(0, Math.round((now - stamp) / 1000));
+    out.text = out.full = Math.round(usedPct) + "%";
+    out.sub = zuRcFmtBytes(vol.used) + " / " + zuRcFmtBytes(vol.total);
+    out.pct = usedPct;
+    var sev = stale ? "normal" : zuRcSevSmoothed("storage", "system", pseudo, cfg, now, { freePct: vol.free_pct, key: ctx.projectPath || "system" });
+    out.sev = sev;
+    out.cls = stale ? "dim" : zuRcClsOf("storage", "system", sev, out, cfg);
+    var res = finish();
+    if (vol.role === "project") res.title = t("项目卷", "Project volume") + " · " + res.title;
+    return res;
+  }
+/* src/overlay/05-resmon-tooltip.js —— 资源中心六 Tab Tooltip：壳与定位、Tab 状态机、六 Tab 渲染、趋势图与交互保活（specs/resource-center-interfaces.md §B.7） */
+  /* ---------- 资源中心 Tooltip（进程级窗口单例）。
+   * 悬停打开由顶栏模块负责（它调 zuRcTipShow）；本模块负责：进入浮层保活、离开约 260ms 关
+   * （pin 时不关）、点击外部/Esc/销毁关闭、键盘可达、数据刷新保留 Tab / 趋势选择 / 筛选 /
+   * 排序 / 展开 / 焦点与滚动（签名幂等：内容签名不变不重建；焦点在 tip 内冻结重建）。
+   * 顶层只声明 var 与 function；跨模块调用一律发生在函数体内并带 typeof 守卫（并行分片可能缺席）。 */
+  var ZU_RC_TIP = null;            /* body 级单例壳（惰性创建；移动远控页永不创建） */
+  var ZU_RC_TIP_OPEN = false;
+  var ZU_RC_TIP_PIN = false;       /* 固定查看：hover 离开不关、外点仍关 */
+  var ZU_RC_TIP_HOVER = false;     /* 本次打开来自悬停（非固定）：zuRcTipHide 走 260ms 宽限 */
+  var ZU_RC_TIP_ANCHOR = null;
+  var ZU_RC_TIP_TAB = "overview";
+  var ZU_RC_TIP_METRIC = "";       /* 焦点指标（总览行高亮） */
+  var ZU_RC_TIP_PERIOD = 5;        /* 趋势窗口：1 / 5 / 15 分钟 */
+  var ZU_RC_TIP_TREND = "cpu";     /* 趋势指标选择 */
+  var ZU_RC_TIP_FILTER = "all";    /* 诊断场景筛选 */
+  var ZU_RC_TIP_EVTKEY = "";       /* 展开的事件（k@t 稳定键，刷新不丢） */
+  var ZU_RC_TIP_SORT = "cpu";      /* 进程明细排序：cpu / memory / type */
+  var ZU_RC_TIP_CLOSE_T = 0;       /* 关闭排程句柄 */
+  var ZU_RC_TIP_WIRED = false;     /* document 级监听与 store 订阅是否已挂 */
+  var ZU_RC_TIP_SUB = false;       /* store 订阅在挂（与 ZU_RC_TIP_WIRED 配对，防跨代际重复订阅） */
+  var ZU_RC_TIP_AGE_T = 0;         /* 停留期间年龄走动的 1s 心跳（仅打开期间存在；dispose/关闭即清） */
+  var ZU_RC_TIP_STYLE = ".zu-rc-tip{display:none;flex-direction:column;box-sizing:border-box;width:450px;max-width:calc(100vw - 16px);max-height:calc(100vh - 54px);padding:0;overflow:hidden;white-space:normal;line-height:1.5;-webkit-app-region:no-drag}" +
+    ".zu-rc-tip .zu-rc-head{display:flex;align-items:center;gap:7px;padding:12px 13px 9px;border-bottom:1px solid var(--color-popover-border,var(--color-border,rgba(255,255,255,.14)));flex:none}" +
+    ".zu-rc-tip .zu-rc-head .zu-rc-ico{width:15px;height:15px;flex:none}" +
+    ".zu-rc-title{font-weight:600;font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--color-tooltip-foreground,#fafafa);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".zu-rc-status{display:inline-flex;align-items:center;gap:4px;font-size:calc(var(--ui-font-size,14px) - 4px);flex:none}" +
+    ".zu-rc-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}" +
+    ".zu-rc-ib{display:inline-grid;place-items:center;width:26px;height:26px;border:0;background:transparent;border-radius:5px;color:var(--color-tooltip-tag-foreground,#a6a6a6);cursor:pointer;flex:none;padding:0}" +
+    ".zu-rc-ib:hover{background:var(--color-surface-hover,rgba(255,255,255,.08));color:var(--color-tooltip-foreground,#fafafa)}" +
+    ".zu-rc-ib .zu-rc-ico{width:14px;height:14px}" +
+    ".zu-rc-tabs{display:flex;align-items:center;gap:2px;padding:8px 10px 0;flex:none;flex-wrap:wrap}" +
+    ".zu-rc-tab{flex:1;min-width:0;white-space:nowrap;border:0;background:transparent;border-radius:5px;padding:5px 7px;color:var(--color-tooltip-tag-foreground,#a6a6a6);font-size:calc(var(--ui-font-size,14px) - 3px);cursor:pointer;font-family:inherit}" +
+    ".zu-rc-tab:hover{background:var(--color-surface-hover,rgba(255,255,255,.08))}" +
+    ".zu-rc-tab[aria-selected=\"true\"]{background:var(--color-surface-hover,rgba(255,255,255,.1));color:var(--color-tooltip-foreground,#fafafa);font-weight:600}" +
+    ".zu-rc-body{padding:12px 13px;overflow-y:auto;overflow-x:hidden;min-height:0;scrollbar-width:thin;scrollbar-color:var(--color-border,rgba(255,255,255,.14)) transparent;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--color-tooltip-foreground,#fafafa)}" +
+    ".zu-rc-foot{border-top:1px solid var(--color-popover-border,var(--color-border,rgba(255,255,255,.14)));padding:8px 13px;display:flex;align-items:center;gap:6px;flex:none;color:var(--color-tooltip-tag-foreground,#a6a6a6);font-size:calc(var(--ui-font-size,14px) - 4px)}" +
+    ".zu-rc-foot button{margin-left:auto;border:0;background:transparent;color:#82aaff;font-size:calc(var(--ui-font-size,14px) - 3px);cursor:pointer;display:inline-flex;align-items:center;gap:3px;padding:2px 4px;font-family:inherit}" +
+    ".zu-rc-foot button .zu-rc-ico{width:11px;height:11px}" +
+    ".zu-rc-sec{font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:600;margin:13px 0 7px;display:flex;gap:6px;align-items:center;color:var(--color-tooltip-foreground,#fafafa)}" +
+    ".zu-rc-body>.zu-rc-sec:first-child{margin-top:0}" +
+    ".zu-rc-sec .zu-rc-seg{margin-left:auto}" +
+    ".zu-rc-statgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}" +
+    ".zu-rc-stat{border:1px solid var(--color-border,rgba(255,255,255,.14));background:var(--color-card,#222);border-radius:7px;padding:9px;min-width:0}" +
+    ".zu-rc-stat .k{color:var(--color-tooltip-tag-foreground,#a6a6a6);font-size:calc(var(--ui-font-size,14px) - 4px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".zu-rc-stat .v{font-size:calc(var(--ui-font-size,14px) + 6px);font-weight:600;line-height:1.3;margin-top:3px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".zu-rc-stat .s{color:var(--color-tooltip-tag-foreground,#8b8b8b);font-size:calc(var(--ui-font-size,14px) - 4px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".zu-rc-track{height:2px;background:var(--color-border,rgba(255,255,255,.14));border-radius:2px;overflow:hidden;margin-top:6px;max-width:none}" +
+    ".zu-rc-track i{display:block;height:100%;border-radius:2px;background:currentColor}" +
+    ".zu-rc-kv{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0;color:var(--color-tooltip-tag-foreground,#a6a6a6);font-size:calc(var(--ui-font-size,14px) - 2px)}" +
+    ".zu-rc-kv>b{color:var(--color-tooltip-foreground,#fafafa);text-align:right;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".zu-rc-tbl{border-collapse:collapse;width:100%;font-size:calc(var(--ui-font-size,14px) - 3px);table-layout:fixed}" +
+    ".zu-rc-tbl th{color:var(--color-tooltip-tag-foreground,#8b8b8b);font-weight:400;text-align:left;background:var(--color-card,#222);padding:6px 7px;font-size:calc(var(--ui-font-size,14px) - 4px)}" +
+    ".zu-rc-tbl td{padding:7px;border-bottom:1px solid var(--color-border,rgba(255,255,255,.14));overflow-wrap:anywhere;font-variant-numeric:tabular-nums}" +
+    ".zu-rc-tbl th:not(:first-child),.zu-rc-tbl td:not(:first-child){text-align:right}" +
+    ".zu-rc-tbl tr:last-child td{border-bottom:0}" +
+    ".zu-rc-compare{border-collapse:collapse;width:100%;table-layout:fixed;font-size:calc(var(--ui-font-size,14px) - 3px)}" +
+    ".zu-rc-compare th{font-weight:400;color:var(--color-tooltip-tag-foreground,#8b8b8b);font-size:calc(var(--ui-font-size,14px) - 4px);text-align:right;padding:5px 3px 7px;border-bottom:1px solid var(--color-border,rgba(255,255,255,.14))}" +
+    ".zu-rc-compare th:first-child,.zu-rc-compare td:first-child{text-align:left;width:27%}" +
+    ".zu-rc-compare td{padding:7px 3px;text-align:right;border-bottom:1px solid var(--color-popover-border,var(--color-border,rgba(255,255,255,.08)));vertical-align:middle;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}" +
+    ".zu-rc-compare tr:last-child td{border-bottom:0}" +
+    ".zu-rc-compare .zu-rc-rowic{display:flex;align-items:center;gap:5px;min-width:0}" +
+    ".zu-rc-compare .zu-rc-rowic .zu-rc-ico{width:12px;height:12px;color:var(--color-tooltip-tag-foreground,#a6a6a6);flex:none}" +
+    ".zu-rc-sub{display:block;color:var(--color-tooltip-tag-foreground,#8b8b8b);font-size:calc(var(--ui-font-size,14px) - 5px);line-height:1.3;font-weight:400}" +
+    ".zu-rc-note{font-size:calc(var(--ui-font-size,14px) - 4px);color:var(--color-tooltip-tag-foreground,#8b8b8b);margin-top:6px;line-height:1.5}" +
+    ".zu-rc-info{background:var(--color-card,#222);border:1px solid var(--color-border,rgba(255,255,255,.14));padding:8px 10px;border-radius:6px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-tooltip-tag-foreground,#a6a6a6);display:flex;align-items:flex-start;gap:7px;line-height:1.55}" +
+    ".zu-rc-info .zu-rc-ico{width:13px;height:13px;margin-top:2px;flex:none}" +
+    ".zu-rc-info.warn{border-color:rgba(229,185,78,.4);color:#e5b94e}" +
+    ".zu-rc-trend{border-top:1px solid var(--color-popover-border,var(--color-border,rgba(255,255,255,.08)));padding-top:10px;margin-top:10px}" +
+    ".zu-rc-chart{width:100%;height:auto;display:block;overflow:visible}" +
+    ".zu-rc-chart text{fill:var(--color-tooltip-tag-foreground,#8b8b8b);font-size:9px;font-family:inherit}" +
+    ".zu-rc-chart .zu-rc-gl{stroke:var(--color-border,rgba(255,255,255,.14));stroke-dasharray:3 4}" +
+    ".zu-rc-chart .zu-rc-pt:hover{r:4}" +
+    ".zu-rc-seg{display:inline-flex;align-items:center;border:1px solid var(--color-border,rgba(255,255,255,.14));padding:2px;border-radius:6px;gap:2px;max-width:100%}" +
+    ".zu-rc-seg button{padding:4px 6px;border-radius:4px;border:0;background:transparent;color:var(--color-tooltip-tag-foreground,#a6a6a6);font-size:calc(var(--ui-font-size,14px) - 4px);white-space:nowrap;cursor:pointer;font-family:inherit}" +
+    ".zu-rc-seg button:hover{background:var(--color-surface-hover,rgba(255,255,255,.08))}" +
+    ".zu-rc-seg button[aria-pressed=\"true\"]{background:var(--color-surface-hover,rgba(255,255,255,.1));color:var(--color-tooltip-foreground,#fafafa)}" +
+    ".zu-rc-sel{background:var(--color-card,#222);border:1px solid var(--color-border,rgba(255,255,255,.14));border-radius:5px;padding:4px 7px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-tooltip-foreground,#fafafa);min-width:0;max-width:100%;font-family:inherit}" +
+    ".zu-rc-tag{font-size:calc(var(--ui-font-size,14px) - 4px);padding:2px 5px;border-radius:4px;background:var(--color-card,#222);color:var(--color-tooltip-tag-foreground,#a6a6a6);white-space:nowrap;flex:none}" +
+    ".zu-rc-pill{border:1px solid var(--color-border,rgba(255,255,255,.14));border-radius:5px;padding:2px 6px;font-size:calc(var(--ui-font-size,14px) - 4px);color:var(--color-tooltip-tag-foreground,#a6a6a6);white-space:nowrap;flex:none}" +
+    ".zu-rc-hl{background:var(--color-surface-hover,rgba(255,255,255,.07))}" +
+    ".zu-rc-ev{width:100%;display:flex;align-items:center;gap:8px;padding:8px 5px;border:0;border-bottom:1px solid var(--color-popover-border,var(--color-border,rgba(255,255,255,.08)));background:transparent;color:inherit;text-align:left;cursor:pointer;font-size:inherit;font-family:inherit}" +
+    ".zu-rc-ev:hover{background:var(--color-surface-hover,rgba(255,255,255,.06))}" +
+    ".zu-rc-ev .zu-rc-ico{width:13px;height:13px;color:var(--color-tooltip-tag-foreground,#a6a6a6);flex:none}" +
+    ".zu-rc-ev .zu-rc-evn{font-size:calc(var(--ui-font-size,14px) - 2px)}" +
+    ".zu-rc-ev .zu-rc-emeta{display:block;font-size:calc(var(--ui-font-size,14px) - 4px);color:var(--color-tooltip-tag-foreground,#8b8b8b)}" +
+    ".zu-rc-ev .zu-rc-evv{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:calc(var(--ui-font-size,14px) - 3px)}" +
+    ".zu-rc-evd{padding:8px;border:1px solid var(--color-border,rgba(255,255,255,.14));border-radius:6px;margin:4px 0 8px;background:var(--color-card,#222);font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-tooltip-tag-foreground,#a6a6a6);line-height:1.55}" +
+    ".zu-rc-rb{border:1px solid var(--color-border,rgba(255,255,255,.14));background:transparent;border-radius:5px;padding:2px 7px;color:#82aaff;font-size:calc(var(--ui-font-size,14px) - 4px);cursor:pointer;font-family:inherit}" +
+    ".zu-rc-green{color:#40bd83}.zu-rc-yellow{color:#e5b94e}.zu-rc-red{color:#ed6666}" +
+    ".zu-rc-blue{color:#82aaff}.zu-rc-purple{color:#c0a2ed}.zu-rc-dim{color:#8b8b8b}.zu-rc-muted{color:var(--color-tooltip-foreground,#e2e2e2)}" +
+    ".zu-rc-tip[data-zusage-light] .zu-rc-green{color:#087a4c}.zu-rc-tip[data-zusage-light] .zu-rc-yellow{color:#916400}" +
+    ".zu-rc-tip[data-zusage-light] .zu-rc-red{color:#bd3538}.zu-rc-tip[data-zusage-light] .zu-rc-blue{color:#315fb9}" +
+    ".zu-rc-tip[data-zusage-light] .zu-rc-purple{color:#7c4ab1}" +
+    ".zu-rc-tip[data-zusage-light] .zu-rc-info.warn{border-color:rgba(145,100,0,.4);color:#916400}" +
+    ".zu-rc-tip[data-zusage-light] .zu-rc-foot button,.zu-rc-tip[data-zusage-light] .zu-rc-rb{color:#315fb9}" +
+    "@media (max-width:479px){" +
+    ".zu-rc-tip .zu-rc-compare{display:block}" +
+    ".zu-rc-tip .zu-rc-compare thead{display:none}" +
+    ".zu-rc-tip .zu-rc-compare tbody{display:grid;gap:6px}" +
+    ".zu-rc-tip .zu-rc-compare tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--color-border,rgba(255,255,255,.14));border-radius:6px;padding:5px}" +
+    ".zu-rc-tip .zu-rc-compare td:first-child{grid-column:1/-1;width:auto}" +
+    ".zu-rc-tip .zu-rc-compare td{display:block;text-align:left;border-bottom:0}" +
+    ".zu-rc-tip .zu-rc-compare td:not(:first-child):before{content:attr(data-label);display:block;font-size:calc(var(--ui-font-size,14px) - 5px);color:var(--color-tooltip-tag-foreground,#8b8b8b)}}";
+
+  /* ---------- 守卫与小工具 ---------- */
+  function zuRcTipMobile() {
+    try { return typeof window !== "undefined" && window.__zusageMobileMode === true; } catch (e) { return false; }
+  }
+  function zuRcTipMasterOn() { return zuRcMasterOn(); }   /* 资源中心总开关 cfg.enabled；与状态条「系统状态」格的开关无关 */
+  function zuRcTipClock(t) {
+    var d = new Date(t), p2 = function (n) { return (n < 10 ? "0" : "") + n; };
+    return p2(d.getHours()) + ":" + p2(d.getMinutes()) + ":" + p2(d.getSeconds());
+  }
+  function zuRcTipAge(sec) {
+    sec = Math.max(0, Math.floor(sec));
+    if (sec >= 3600) return Math.floor(sec / 3600) + "h " + Math.floor(sec % 3600 / 60) + "m";
+    if (sec >= 60) return Math.floor(sec / 60) + "m " + (sec % 60) + "s";
+    return sec + "s";
+  }
+  /* 短原因：总览窄格子行空间有限才压缩（short=true）；详情 Tab kv 行给完整原因 */
+  function zuRcTipShortReason(view, short) {
+    if (!view || !view.reason) return "";
+    if (view.reason === "shared-process") return L("共享进程", "shared process");
+    if (view.reason === "disabled" || view.reason === "observe-off" || view.reason === "observation-off") return view.reasonText || "";
+    var t = view.reasonText || "";
+    if (!short || t.length <= 14) return t;
+    return t.slice(0, 13) + "…";
+  }
+  /* noGate：绕过顶部展示门（cfg.metrics 是顶栏展示开关，Tooltip 是详情面，§D「顶部展示门；详情有需求才采集」）。
+   * 仅 performance 帧视图使用：帧 P95 由本地观测发布（采集门是 cfg.observe，store 仍强制），总觞性能区无条件呈现。 */
+  function zuRcTipView(id, scope, noGate) {
+    try {
+      var cfg = zuRcCfg(), k, c2, m;
+      if (noGate && cfg && cfg.metrics && !cfg.metrics[id]) {
+        c2 = {};
+        for (k in cfg) if (Object.prototype.hasOwnProperty.call(cfg, k)) c2[k] = cfg[k];
+        m = {};
+        for (k in cfg.metrics) if (Object.prototype.hasOwnProperty.call(cfg.metrics, k)) m[k] = cfg.metrics[k];
+        m[id] = true;
+        c2.metrics = m;
+        cfg = c2;
+      }
+      return zuRcStoreView(id, scope, { cfg: cfg, now: Date.now(), projectPath: zuRcTipProject(), density: "full" });
+    } catch (e) {
+      return { id: id, scope: scope, state: "unknown", text: "—", full: "—", sub: null, cls: "dim", sev: "normal",
+        pct: null, est: false, partial: false, stale: false, ageSec: null, reason: null, reasonText: null, title: "" };
+    }
+  }
+  function zuRcTipProject() {
+    try { if (typeof zuRcActiveProjectPath === "function") return zuRcActiveProjectPath() || ""; } catch (e) { }
+    return "";
+  }
+  function zuRcTipScopes() {
+    var cfg = zuRcCfg(), out = [], i;
+    for (i = 0; i < ZU_RC_SCOPES.length; i++) {
+      if (cfg.enabledScopes.indexOf(ZU_RC_SCOPES[i].id) >= 0) out.push(ZU_RC_SCOPES[i]);
+    }
+    return out.length ? out : [ZU_RC_SCOPES[0]];
+  }
+  /* 帧指标取值：帧 P95 属当前宿主窗口，Electron 与系统范围同源，只显示一次（应用优先，系统兜底） */
+  function zuRcTipFrameView() {
+    var sc = zuRcTipScopes(), i;
+    for (i = 0; i < sc.length; i++) if (sc[i].id === "electron") return zuRcTipView("performance", "electron", true);
+    for (i = 0; i < sc.length; i++) if (sc[i].id === "system") return zuRcTipView("performance", "system", true);
+    return null;
+  }
+  function zuRcTipPerfSnap() {
+    try { return typeof zuRcStorePerf === "function" ? zuRcStorePerf() : null; } catch (e) { return null; }
+  }
+  function zuRcTipPatchStatus() {
+    try { return typeof zuPatchStatus === "function" ? zuPatchStatus() || [] : []; } catch (e) { return []; }
+  }
+  function zuRcTipConflict() {
+    try { return typeof zuPatchConflict === "function" ? zuPatchConflict() : null; } catch (e) { return null; }
+  }
+
+  /* ---------- 头部状态：采集中 / 数据过期 / 部分可用 / 冲突暂停 / 观测暂停 / 正常（未知） ---------- */
+  function zuRcTipStatus() {
+    var cfg = zuRcCfg(), conflict = zuRcTipConflict();
+    if (conflict) return { w: L("冲突暂停", "Paused (conflict)"), c: "zu-rc-yellow" };
+    var sc = zuRcTipScopes(), ids = ["cpu", "memory", "storage", "network"], i, j, v;
+    var n = 0, unknown = 0, stale = 0, bad = 0;
+    for (i = 0; i < ids.length; i++) {
+      if (!cfg.metrics[ids[i]]) continue;
+      for (j = 0; j < sc.length; j++) {
+        v = zuRcTipView(ids[i], sc[j].id);
+        if (v.state === "notApplicable" || v.state === "disabled") continue;
+        n++;
+        if (v.state === "unknown" || v.state === "loading") unknown++;
+        else if (v.state === "stale") stale++;
+        else if (v.state === "unavailable" || v.state === "error" || v.partial) bad++;
+      }
+    }
+    if (n && unknown === n) return { w: L("采集中", "Sampling"), c: "zu-rc-dim" };
+    if (n && unknown === 0 && bad === n) return { w: L("未知", "Unknown"), c: "zu-rc-dim" };
+    if (stale) return { w: L("数据过期", "Data stale"), c: "zu-rc-yellow" };
+    if (bad) return { w: L("部分可用", "Partial"), c: "zu-rc-yellow" };
+    if (!cfg.observe) return { w: L("观测暂停", "Observation paused"), c: "zu-rc-dim" };
+    return { w: L("实时", "Live"), c: "zu-rc-green" };
+  }
+  /* 底部质量词：实测 / 部分覆盖 / 含估算 / 数据过期（颜色不替代文本，色随词走） */
+  function zuRcTipQuality() {
+    var sc = zuRcTipScopes(), ids = ["cpu", "memory", "storage", "network", "diskIo", "gpu", "temperature", "battery", "processes", "uptime"], i, j, v;
+    var est = false, partial = false, ok = false;
+    for (i = 0; i < ids.length; i++) {
+      if (!zuRcCfg().metrics[ids[i]]) continue;
+      for (j = 0; j < sc.length; j++) {
+        v = zuRcTipView(ids[i], sc[j].id);
+        if (v.state === "ok") { ok = true; if (v.est) est = true; if (v.partial) partial = true; }
+      }
+    }
+    if (est) return L("含估算值", "has estimates");
+    if (partial) return L("部分覆盖", "partial coverage");
+    if (ok) return L("实测快照", "measured");
+    return L("等待样本", "awaiting samples");
+  }
+  function zuRcTipLastAge() {
+    var g = null, i, j, sc = zuRcTipScopes(), ids = ["cpu", "memory", "storage", "network", "diskIo", "gpu", "temperature", "battery", "processes", "uptime", "performance"], s;
+    for (i = 0; i < ids.length; i++) for (j = 0; j < sc.length; j++) {
+      s = zuRcStoreSample(ids[i], sc[j].id);
+      if (s && typeof s.sampledAt === "number" && (g === null || s.sampledAt > g)) g = s.sampledAt;
+    }
+    var frame = zuRcStoreV1Frame();
+    if (frame && typeof frame.ts === "number" && (g === null || frame.ts > g)) g = frame.ts;
+    return g === null ? null : Math.max(0, Math.round((Date.now() - g) / 1000));
+  }
+
+  /* ---------- HTML 小件 ---------- */
+  function zuRcTipSec(t, extra) { return '<div class="zu-rc-sec">' + t + '<span style="flex:1;min-width:0"></span>' + (extra || "") + "</div>"; }
+  function zuRcTipKv(k, v, cls) { return '<div class="zu-rc-kv"><span>' + k + '</span><b class="' + (cls || "") + '">' + v + "</b></div>"; }
+  function zuRcTipStat(k, val, sub, cls, pct) {
+    return '<div class="zu-rc-stat"><div class="k">' + k + '</div><div class="v ' + (cls || "") + '">' + val + '</div>' +
+      (sub ? '<div class="s">' + sub + "</div>" : "") +
+      (typeof pct === "number" ? '<div class="zu-rc-track ' + (cls || "") + '"><i style="width:' + Math.min(100, Math.max(0, pct)) + '%"></i></div>' : "") +
+      "</div>";
+  }
+  function zuRcTipInfo(s, warn) {
+    return '<div class="zu-rc-info' + (warn ? " warn" : "") + '">' + zuRcIcon(warn ? "warning" : "info") + "<span>" + s + "</span></div>";
+  }
+  /* 表格小件：调用方传原文（headers 未转义），小件内统一转义（单向约定，防双重转义） */
+  function zuRcTipTbl(headers, rows) {
+    return '<table class="zu-rc-tbl"><thead><tr>' + headers.map(function (h) { return "<th>" + zuRcEsc(h) + "</th>"; }).join("") + "</tr></thead><tbody>" +
+      rows.map(function (r) { return "<tr>" + r.map(function (c, i) { return '<td' + (i ? ' data-label="' + zuRcEsc(headers[i]) + '"' : "") + ">" + c + "</td>"; }).join("") + "</tr>"; }).join("") +
+      "</tbody></table>";
+  }
+  function zuRcTipRetry(reasonText) {
+    return ' <button type="button" class="zu-rc-rb" data-zu-rc-retry title="' + zuRcEsc(reasonText || L("重新采样", "Resample")) + '">' +
+      zuRcIcon("refresh", "zu-rc-ico") + L(" 重试", " Retry") + "</button>";
+  }
+  /* 视图值渲染：`—`+原因 / 不适用 / ≈（视图已带）/ partial 标注 / 过期灰显 / 错误短原因+重试 */
+  function zuRcTipVal(view, opts) {
+    opts = opts || {};
+    var main = '<span class="' + (view.cls ? "zu-rc-" + view.cls : "") + '">' + zuRcEsc(view.full || view.text) + "</span>";
+    var subs = [];
+    if (view.sub) subs.push(zuRcEsc(view.sub));
+    if (view.state === "notApplicable") return '<span class="zu-rc-dim">' + zuRcEsc(view.text) + "</span>";
+    if (view.state === "unknown" || view.state === "loading") subs.push(zuRcEsc(view.reasonText || L("采集中…", "sampling…")));
+    if (view.state === "unavailable" || view.state === "error") {
+      subs.push(zuRcEsc(zuRcTipShortReason(view, opts.short) || view.reasonText || ""));
+      if (view.state === "error" && !opts.noRetry) return main + '<span class="zu-rc-sub">' + subs.join(" · ") + zuRcTipRetry(view.reasonText) + "</span>";
+    }
+    if (view.partial && !view.sub && view.state === "ok") subs.push(zuRcEsc(L("部分覆盖", "partial")));
+    if (view.stale && typeof view.ageSec === "number") subs.push(zuRcEsc(L("过期 " + zuRcTipAge(view.ageSec) + " 前", "stale " + zuRcTipAge(view.ageSec))));
+    var html = main;
+    if (subs.length) html += '<span class="zu-rc-sub">' + subs.join(" · ") + "</span>";
+    return html;
+  }
+
+  /* ---------- 趋势图（SVG，zu-rc 前缀；只有同单位同口径才同轴） ---------- */
+  function zuRcTipUnitOf(id, scope) {
+    var def = zuRcMetricDef(id);
+    if (!def) return { u: "", f: function (n) { return String(n); } };
+    var u = def.unit[scope] || "";
+    if (u === "percent") return { u: "%", f: function (n) { return String(Math.round(n)); } };
+    if (u === "celsius") return { u: "°C", f: function (n) { return String(Math.round(n)); } };
+    if (u === "bytes") return { u: "B", f: function (n) { return zuRcFmtBytes(n); } };
+    if (u === "bytes/s") return { u: "B/s", f: function (n) { return zuRcFmtRate(n); } };
+    if (u === "ms") return { u: "ms", f: function (n) { return String(Math.round(n)); } };
+    if (u === "seconds") return { u: "s", f: function (n) { return zuRcFmtSec(n); } };
+    if (u === "count") return { u: "", f: function (n) { return zuRcFmtInt(n); } };
+    return { u: u, f: function (n) { return String(Math.round(n)); } };
+  }
+  function zuRcTipSeriesOf(id, scope, winMs) {
+    var hist = zuRcStoreHistory(id, scope), now = Date.now(), out = [], i;
+    for (i = 0; i < hist.length; i++) if (now - hist[i].t <= winMs) out.push(hist[i]);
+    return out;
+  }
+  /* 断采缺口：相邻样本间隔超过 3×中位间隔（至少 20s）即断线（分段 polyline） */
+  function zuRcTipGapMs(arr) {
+    if (arr.length < 3) return 20000;
+    var ds = [], i;
+    for (i = 1; i < arr.length; i++) ds.push(arr[i].t - arr[i - 1].t);
+    ds.sort(function (a, b) { return a - b; });
+    return Math.max(3 * ds[Math.floor(ds.length / 2)], 20000);
+  }
+  function zuRcTipLine(seriesArr, unit, fmt, maxV, winMs, label) {
+    var W = 430, H = 114, L0 = 29, R = 420, T = 13, B = 96, i, j, n, y;
+    var lines = "", graph = "";
+    for (i = 0; i <= 4; i++) {
+      y = B - (B - T) * i / 4;
+      lines += '<line class="zu-rc-gl" x1="' + L0 + '" y1="' + y + '" x2="' + R + '" y2="' + y + '"/>' +
+        '<text x="' + (L0 - 5) + '" y="' + (y + 3) + '" text-anchor="end">' + (fmt ? fmt(maxV * i / 4) : String(+(maxV * i / 4).toFixed(2))) + "</text>";
+    }
+    for (j = 0; j < seriesArr.length; j++) {
+      var s = seriesArr[j], pts = s.vals;
+      if (!pts.length) continue;
+      /* 断口切段：每段带起始下标 offset，x 按全窗口下标归一（缺口两侧各自连线，不跨口直连） */
+      var segs = [], cur = { off: 0, vals: [pts[0]] }, gap = zuRcTipGapMs(pts);
+      for (i = 1; i < pts.length; i++) {
+        if (pts[i].t - pts[i - 1].t > gap) { segs.push(cur); cur = { off: i, vals: [pts[i]] }; }
+        else cur.vals.push(pts[i]);
+      }
+      segs.push(cur);
+      var poly = "", dots = "";
+      for (i = 0; i < segs.length; i++) {
+        n = segs[i].vals.length;
+        if (n < 1) continue;
+        if (n > 1) {
+          var xy = segs[i].vals.map(function (p, k) {
+            return (L0 + (R - L0) * (segs[i].off + k) / Math.max(1, pts.length - 1)).toFixed(1) + "," +
+              (B - (B - T) * Math.min(1, Math.max(0, p.v / maxV))).toFixed(1);
+          }).join(" ");
+          poly += '<polyline fill="none" stroke="var(--zu-rc-' + s.color + "," + s.hex + ')" stroke-width="1.8" stroke-linejoin="round" points="' + xy + '"/>';
+        }
+        dots += segs[i].vals.map(function (p, k) {
+          var cx = L0 + (R - L0) * (segs[i].off + k) / Math.max(1, pts.length - 1);
+          var cy = B - (B - T) * Math.min(1, Math.max(0, p.v / maxV));
+          return '<circle class="zu-rc-pt" cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="1.8" fill="var(--zu-rc-' + s.color + "," + s.hex + ')"><title>' +
+            zuRcEsc(s.label + " · " + zuRcTipClock(p.t) + " · " + (fmt ? fmt(p.v) : p.v) + " " + unit + (p.q && p.q !== "measured" ? " · " + p.q : "")) + "</title></circle>";
+        }).join("");
+      }
+      graph += poly + dots;
+    }
+    var mins = Math.round(winMs / 60000);
+    return '<svg class="zu-rc-chart" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + zuRcEsc(label || L("历史趋势", "Trend")) + " · " + zuRcEsc(unit) + '">' +
+      lines + graph +
+      '<text x="' + L0 + '" y="109">' + zuRcEsc(mins + L(" 分钟前", "m ago")) + '</text><text x="' + R + '" y="109" text-anchor="end">' + zuRcEsc(L("现在", "now")) + "</text></svg>";
+  }
+  /* 单系列趋势块（系统 / Electron / 聚合）：周期段 + 图例 + SVG + 陈旧注。
+   * 非 聚合块带趋势指标选择器（demo trendBlock 的 #trendMetric；复用总览的 ZU_RC_TIP_TREND 状态与
+   * data-zu-rc-trendmetric change 委托）；聚合（帧 P95 · ms）保持固定指标。 */
+  function zuRcTipTrendBlock(id, scope, aggregate) {
+    var cfg = zuRcCfg();
+    if (!cfg.history) return "";
+    var winMs = ZU_RC_TIP_PERIOD * 60000;
+    var mt = id;
+    if (!aggregate) {
+      mt = ZU_RC_TIP_TREND;
+      if (!zuRcApplicable(mt, scope) || mt === "performance") mt = "cpu";   /* 与总览共用选择；帧 P95 不并入普通轴 */
+    }
+    var unit = zuRcTipUnitOf(mt, scope);
+    var title = aggregate ? L("帧 P95 聚合趋势 · ms", "Frame P95 trend · ms") : L("历史趋势", "History trend");
+    var segs = [1, 5, 15].map(function (n2) {
+      return '<button type="button" data-zu-rc-period="' + n2 + '" aria-pressed="' + (ZU_RC_TIP_PERIOD === n2) + '">' + n2 + L("分钟", "m") + "</button>";
+    }).join("");
+    var sel = "";
+    if (!aggregate) {
+      var opts = "", i, def;
+      for (i = 0; i < ZU_RC_METRICS.length; i++) {
+        def = ZU_RC_METRICS[i];
+        if (def.id === "performance" || !zuRcApplicable(def.id, scope)) continue;
+        opts += '<option value="' + def.id + '"' + (mt === def.id ? " selected" : "") + ">" + zuRcEsc(L(def.zh, def.en)) + "</option>";
+      }
+      sel = '<select class="zu-rc-sel" data-zu-rc-trendmetric aria-label="' + zuRcEsc(L("趋势指标", "Trend metric")) + '">' + opts + "</select>";
+    }
+    var vals = zuRcTipSeriesOf(mt, scope, winMs);
+    var body;
+    if (!vals.length) {
+      body = zuRcTipInfo(L("暂无有效样本 · 数据不足时不绘制虚假趋势", "No valid samples yet; no fake trend is drawn"));
+    } else {
+      var maxV = 1, i;
+      for (i = 0; i < vals.length; i++) if (vals[i].v > maxV) maxV = vals[i].v;
+      maxV = maxV * 1.15;
+      if (unit.u === "%") maxV = 100;
+      /* 字节/速率的格式化自带单位后缀（1.2G / 2.4M/s），点 title 不再拼第二份单位 */
+      var uLabel = unit.u === "B" || unit.u === "B/s" ? "" : unit.u;
+      body = zuRcTipLine([{ vals: vals, color: scope === "electron" ? "blue" : scope === "plugin" ? "purple" : "green",
+        hex: scope === "electron" ? "#82aaff" : scope === "plugin" ? "#c0a2ed" : "#40bd83", label: zuRcScopeDef(scope).zh }],
+        uLabel, unit.f, maxV, winMs);
+    }
+    var live = zuRcTipView(mt, scope, true);
+    var staleNote = live.stale ? '<div class="zu-rc-note zu-rc-yellow">' + zuRcEsc(L("历史样本已过期，不代表当前状态", "History samples are stale; they do not reflect the current state")) + "</div>" : "";
+    return '<div class="zu-rc-trend">' + zuRcTipSec(zuRcEsc(title), '<div class="zu-rc-seg" role="group" aria-label="' + zuRcEsc(L("趋势窗口", "Trend window")) + '">' + segs + "</div>") +
+      (sel ? '<div class="zu-rc-kv" style="padding-top:0">' + sel + '<span class="zu-rc-note" style="margin:0"><span class="zu-rc-' + (scope === "electron" ? "blue" : scope === "plugin" ? "purple" : "green") + '">●</span> ' +
+        zuRcEsc(zuRcScopeDef(scope).zh) + " · " + zuRcEsc(unit.u) + "</span></div>"
+        : '<div class="zu-rc-note"><span class="zu-rc-' + (scope === "electron" ? "blue" : scope === "plugin" ? "purple" : "green") + '">●</span> ' +
+          zuRcEsc(zuRcScopeDef(scope).zh) + " · " + zuRcEsc(unit.u) + "</div>") + body + staleNote + "</div>";
+  }
+  /* 总览趋势：指标选择 + （CPU 时）系统与应用双系列同轴（同为归一化百分比才并列） */
+  function zuRcTipTrendOverview() {
+    var cfg = zuRcCfg();
+    if (!cfg.history) return "";
+    var allowed = ["cpu", "memory", "network", "diskIo", "gpu", "temperature"], sc = zuRcTipScopes();
+    if (ZU_RC_TIP_TREND === "cpu" || allowed.indexOf(ZU_RC_TIP_TREND) < 0) ZU_RC_TIP_TREND = "cpu";
+    var mt = ZU_RC_TIP_TREND, winMs = ZU_RC_TIP_PERIOD * 60000;
+    var opts = "", i, j, def;
+    for (i = 0; i < allowed.length; i++) {
+      def = zuRcMetricDef(allowed[i]);
+      var usable = false;
+      for (j = 0; j < sc.length; j++) if (zuRcApplicable(allowed[i], sc[j].id) && cfg.metrics[allowed[i]]) usable = true;
+      opts += '<option value="' + allowed[i] + '"' + (mt === allowed[i] ? " selected" : "") + (usable ? "" : " disabled") + ">" + zuRcEsc(L(def.zh, def.en)) + "</option>";
+    }
+    var seriesArr = [], unit = null;
+    for (j = 0; j < sc.length; j++) {
+      var sid = sc[j].id;
+      if (!zuRcApplicable(mt, sid)) continue;
+      if (mt === "memory" && sid === "plugin") continue;   /* 系统百分比与应用字节不同口径，不与 % 同轴 */
+      var u2 = zuRcTipUnitOf(mt, sid);
+      if (unit === null) unit = u2;
+      var vals = zuRcTipSeriesOf(mt, sid, winMs);
+      if (!vals.length) continue;
+      seriesArr.push({ vals: vals, color: sid === "electron" ? "blue" : sid === "plugin" ? "purple" : "green",
+        hex: sid === "electron" ? "#82aaff" : sid === "plugin" ? "#c0a2ed" : "#40bd83", label: zuRcScopeDef(sid).zh, scope: sid });
+    }
+    var chart, legend;
+    if (!seriesArr.length) {
+      chart = zuRcTipInfo(L("暂无有效样本 · 数据不足时不绘制虚假趋势", "No valid samples yet; no fake trend is drawn"));
+      legend = '<span class="zu-rc-dim">' + zuRcEsc(L("当前范围不可用", "scope unavailable")) + "</span>";
+    } else {
+      var sameUnit = true, u0 = zuRcTipUnitOf(mt, seriesArr[0].scope), maxV = 1, k, p;
+      for (k = 0; k < seriesArr.length; k++) {
+        if (zuRcTipUnitOf(mt, seriesArr[k].scope).u !== u0.u) sameUnit = false;
+        for (p = 0; p < seriesArr[k].vals.length; p++) if (seriesArr[k].vals[p].v > maxV) maxV = seriesArr[k].vals[p].v;
+      }
+      if (!sameUnit) {   /* 混口径不硬画同轴：只画首系列并注明 */
+        seriesArr = [seriesArr[0]];
+      }
+      maxV = maxV * 1.15;
+      if (u0.u === "%") maxV = 100;
+      chart = zuRcTipLine(seriesArr, u0.u, u0.f, maxV, winMs);
+      if (!sameUnit) {
+        chart += '<div class="zu-rc-note">' + zuRcEsc(L("部分范围单位不同，未并入同轴。", "Scopes with different units are not drawn on the same axis.")) + "</div>";
+      }
+      legend = seriesArr.map(function (s) {
+        return '<span class="zu-rc-' + s.color + '">●</span> ' + zuRcEsc(s.label);
+      }).join(" · ") + " · " + zuRcEsc(u0.u);
+    }
+    var segs = [1, 5, 15].map(function (n2) {
+      return '<button type="button" data-zu-rc-period="' + n2 + '" aria-pressed="' + (ZU_RC_TIP_PERIOD === n2) + '">' + n2 + L("分钟", "m") + "</button>";
+    }).join("");
+    var anyStale = false;
+    for (j = 0; j < sc.length; j++) if (zuRcTipView(mt, sc[j].id).stale) anyStale = true;
+    return '<div class="zu-rc-trend">' + zuRcTipSec(zuRcEsc(L("历史趋势", "History trend")), '<div class="zu-rc-seg" role="group" aria-label="' + zuRcEsc(L("趋势窗口", "Trend window")) + '">' + segs + "</div>") +
+      '<div class="zu-rc-kv" style="padding-top:0"><select class="zu-rc-sel" data-zu-rc-trendmetric aria-label="' + zuRcEsc(L("趋势指标", "Trend metric")) + '">' + opts + "</select>" +
+      '<span class="zu-rc-note" style="margin:0">' + legend + "</span></div>" + chart +
+      (anyStale ? '<div class="zu-rc-note zu-rc-yellow">' + zuRcEsc(L("历史样本已过期，不代表当前状态", "History samples are stale; they do not reflect the current state")) + "</div>" : "") +
+      "</div>";
+  }
+  /* 30 秒真实帧柱状图：逐样本 rect，≥badMs 红 / ≥warnMs 黄 / 否则绿；序列缺席显空状态不伪造 */
+  function zuRcTipFrameBars() {
+    var arr = null;
+    try { if (typeof zuPerfFrameSeries === "function") arr = zuPerfFrameSeries(); } catch (e) { arr = null; }
+    if (!arr || !arr.length) {
+      return zuRcTipInfo(L("暂无逐帧样本 · 数据不足时不绘制虚假趋势", "No per-frame samples yet; no fake chart is drawn"));
+    }
+    var cfg = zuRcCfg(), warn = cfg.thresholds.warnMs, bad = cfg.thresholds.badMs;
+    var L0 = 30, R = 418, B = 96, T = 13, maxV = bad * 2, i;
+    var bars = "";
+    for (i = 0; i < arr.length; i++) {
+      var v = arr[i].ms, w = (R - L0) / arr.length;
+      var h = Math.min(1, Math.max(0.02, v / maxV)) * (B - T);
+      var col = v >= bad ? "#ed6666" : v >= warn ? "#e5b94e" : "#40bd83";
+      bars += '<rect x="' + (L0 + i * w).toFixed(1) + '" y="' + (B - h).toFixed(1) + '" width="' + Math.max(3, w - 3).toFixed(1) + '" height="' + h.toFixed(1) + '" rx="1.4" fill="' + col + '"><title>' +
+        zuRcEsc(L("样本", "sample") + " " + (i + 1) + " · " + zuRcTipClock(arr[i].t) + " · " + Math.round(v) + "ms") + "</title></rect>";
+    }
+    return '<svg class="zu-rc-chart" viewBox="0 0 430 114" role="img" aria-label="' + zuRcEsc(L("最近 30 秒帧间隔", "Frame intervals, last 30s")) + '"><line class="zu-rc-gl" x1="' + L0 + '" y1="' + B + '" x2="' + R + '" y2="' + B + '"/>' + bars +
+      '<text x="' + L0 + '" y="109">' + zuRcEsc(L("30 秒前", "30s ago")) + '</text><text x="' + R + '" y="109" text-anchor="end">' + zuRcEsc(L("现在", "now")) + "</text></svg>";
+  }
+
+  /* ---------- 总览 Tab：10 类资源行 × 启用范围列 + 性能独立分区 + 趋势 ---------- */
+  function zuRcTipOverview() {
+    var cfg = zuRcCfg(), sc = zuRcTipScopes(), i, j;
+    var rows = [], order = cfg.metricOrder;
+    for (i = 0; i < order.length; i++) {
+      var id = order[i];
+      if (id === "performance" || !cfg.metrics[id]) continue;
+      rows.push(zuRcMetricDef(id));
+    }
+    var st = zuRcTipStatus();
+    var head = '<div class="zu-rc-kv" style="padding-top:0"><span>' + zuRcEsc(L("本机资源 · " + sc.length + " 个范围", "Local resources · " + sc.length + " scope(s)")) + '</span><span class="zu-rc-tag ' + st.c + '">' + zuRcEsc(st.w) + "</span></div>";
+    var thead = "<tr><th>" + zuRcEsc(L("资源指标", "Metric")) + "</th>" + sc.map(function (s) { return "<th>" + zuRcEsc(L(s.short, s.shortEn)) + "</th>"; }).join("") + "</tr>";
+    var body = "";
+    for (i = 0; i < rows.length; i++) {
+      var m = rows[i];
+      body += '<tr' + (ZU_RC_TIP_METRIC === m.id ? ' class="zu-rc-hl"' : "") + '><td><span class="zu-rc-rowic">' + zuRcIcon(m.icon) + zuRcEsc(L(m.zh, m.en)) + "</span></td>";
+      for (j = 0; j < sc.length; j++) {
+        var sid = sc[j].id;
+        var v = zuRcApplicable(m.id, sid) ? zuRcTipView(m.id, sid) : null;
+        var cell;
+        if (!v) cell = '<span class="zu-rc-dim">' + zuRcEsc(L("不适用", "N/A")) + "</span>";
+        else {
+          cell = zuRcTipVal(v, { noRetry: true, short: true });   /* 总览窄格：不重试入口、长原因压缩 */
+          if ((m.id === "cpu" || m.id === "memory") && sid === "plugin" && v.state === "unavailable" && v.reason === "shared-process") {
+            cell = '<span class="zu-rc-dim">—</span><span class="zu-rc-sub">' + zuRcEsc(L("共享进程", "shared process")) + "</span>";
+          }
+        }
+        body += '<td data-label="' + zuRcEsc(L(sc[j].short, sc[j].shortEn)) + '">' + cell + "</td>";
+      }
+      body += "</tr>";
+    }
+    var fv = zuRcTipFrameView();
+    var perf = zuRcTipPerfSnap();
+    var ltTxt = "—", ltSub = L("本采集周期", "this period");
+    /* 观测关 / 暂停：长任务与帧卡同门——显「—」+原因，不显示停更前残留计数 */
+    if (!cfg.observe) ltSub = L("观测已暂停", "observation paused");
+    else if (perf && perf.longTask && perf.longTask.supported) { ltTxt = zuRcFmtInt(perf.longTask.count) + L(" 次", ""); }
+    else {
+      var es = zuRcStoreSample("performance", "electron");
+      if (es && es.values && typeof es.values.longTasks === "number") ltTxt = zuRcFmtInt(es.values.longTasks) + L(" 次", "");
+    }
+    var conf = zuRcTipConflict();
+    var modeTxt = conf ? L("冲突暂停", "Paused (conflict)") : cfg.protectionMode === "observe" ? L("仅观测", "Observe only") : cfg.protectionMode === "balanced" ? L("均衡", "Balanced") : L("自定义", "Custom");
+    var perfSec = zuRcTipSec(zuRcEsc(L("性能 · 当前宿主窗口（不按范围重复）", "Performance · host window (not repeated per scope)"))) +
+      '<div class="zu-rc-statgrid">' +
+      zuRcTipStat(zuRcEsc(L("帧间隔 P95", "Frame P95")), zuRcEsc(fv ? fv.full || fv.text : "—"), zuRcEsc(L("30 秒窗口", "30s window")), fv && fv.cls ? "zu-rc-" + fv.cls : "", fv && typeof fv.pct === "number" ? fv.pct : null) +
+      zuRcTipStat(zuRcEsc(L("长任务", "Long tasks")), zuRcEsc(ltTxt), zuRcEsc(ltSub)) +
+      zuRcTipStat(zuRcEsc(L("保护模式", "Protection")), zuRcEsc(modeTxt), zuRcEsc(L("不代表收益", "mode ≠ benefit")), conf ? "zu-rc-yellow" : "") +
+      "</div>";
+    var plugRow = "";
+    for (j = 0; j < sc.length; j++) if (sc[j].id === "plugin") {
+      var pv = zuRcTipView("performance", "plugin", true);
+      if (pv.state !== "disabled") plugRow = zuRcTipKv(zuRcEsc(L("插件任务 P95（墙钟耗时）", "Plugin task P95 (wall clock)")), zuRcEsc(pv.full || pv.text), pv.cls ? "zu-rc-" + pv.cls : "");
+    }
+    return head +
+      '<table class="zu-rc-compare"><thead>' + thead + "</thead><tbody>" + body + "</tbody></table>" +
+      perfSec + plugRow +
+      '<div class="zu-rc-note">' + zuRcEsc(L("系统包含应用资源；应用可能包含插件资源。三者不可直接相加。", "System includes the app; the app may include plugin resources. Never sum the three.")) + "</div>" +
+      zuRcTipTrendOverview();
+  }
+
+  /* ---------- 系统 Tab：三卡 + CPU/内存 + 卷表 + 网络/IO + 设备 + 趋势 ---------- */
+  function zuRcTipSystem() {
+    var cfg = zuRcCfg();
+    var cpu = zuRcTipView("cpu", "system", true), mem = zuRcTipView("memory", "system", true), sto = zuRcTipView("storage", "system", true);
+    var cores = "";
+    var cs = zuRcStoreSample("cpu", "system");
+    if (cs && cs.values && typeof cs.values.cores === "number") cores = cs.values.cores + L(" 逻辑核心", " logical cores");
+    var cards = '<div class="zu-rc-statgrid">' +
+      zuRcTipStat(zuRcEsc(L("CPU 使用率", "CPU")), zuRcEsc(cpu.full || cpu.text), zuRcEsc(cores || (cpu.reasonText || "")), cpu.cls ? "zu-rc-" + cpu.cls : "", cpu.pct) +
+      zuRcTipStat(zuRcEsc(L("内存使用率", "Memory")), zuRcEsc(mem.full || mem.text), zuRcEsc(mem.sub || mem.reasonText || ""), mem.cls ? "zu-rc-" + mem.cls : "", mem.pct) +
+      zuRcTipStat(zuRcEsc(L("项目卷占用", "Project volume")), zuRcEsc(sto.full || sto.text), zuRcEsc(sto.sub || sto.reasonText || ""), sto.cls ? "zu-rc-" + sto.cls : "", sto.pct) +
+      "</div>";
+    /* CPU 与内存 kv：负载与可用/Wired/Swap 取 V1 帧（sysmonProjectFrame 按窗裁剪不影响 cpu/mem 字段） */
+    var frame = zuRcStoreV1Frame();
+    var loadTxt = "—", availTxt = "—";
+    if (frame && frame.cpu && Array.isArray(frame.cpu.load) && frame.cpu.state === "ok") {
+      loadTxt = frame.cpu.load.map(function (n) { return typeof n === "number" && isFinite(n) ? n.toFixed(2) : "—"; }).join(" / ");
+    }
+    if (frame && frame.mem && frame.mem.state === "ok" && typeof frame.mem.total === "number" && typeof frame.mem.used === "number") {
+      var parts = [];
+      parts.push(zuRcFmtBytesFull(frame.mem.total - frame.mem.used));
+      if (typeof frame.mem.wired === "number" && frame.mem.wired > 0) parts.push("Wired " + zuRcFmtBytesFull(frame.mem.wired));
+      if (typeof frame.mem.swap_used === "number" && frame.mem.swap_used >= 0) parts.push("Swap " + zuRcFmtBytesFull(frame.mem.swap_used));
+      availTxt = parts.join(" · ");
+    }
+    var cpuMem = zuRcTipSec(zuRcEsc(L("CPU 与内存", "CPU & memory"))) +
+      zuRcTipKv(zuRcEsc(L("平均负载 1 / 5 / 15m", "Load avg 1 / 5 / 15m")), zuRcEsc(loadTxt)) +
+      zuRcTipKv(zuRcEsc(L("可用内存 · Wired · Swap", "Available · Wired · Swap")), zuRcEsc(availTxt));
+    /* 磁盘容量表：沿用 sysmonProjectFrame 按窗裁剪 + APFS 共享容器去重（同容器首行带值、后续行共享说明） */
+    var volRows = "", vols = null, diskNote = "";
+    if (frame && typeof sysmonProjectFrame === "function") {
+      try {
+        var scoped = sysmonProjectFrame(cfg, frame, zuRcTipProject());
+        if (scoped && scoped.disk) {
+          if (scoped.disk.projectPending) diskNote = zuRcEsc(L("项目卷定位中…", "Locating project volume…"));
+          else if (scoped.disk.projectUnavailable) diskNote = zuRcEsc(L("项目卷不可用", "Project volume unavailable"));
+          else if (Array.isArray(scoped.disk.vols)) vols = scoped.disk.vols;
+        }
+      } catch (e) { vols = null; }
+    } else if (frame && frame.disk && Array.isArray(frame.disk.vols)) vols = frame.disk.vols;
+    if (vols) {
+      var seenC = {}, rows = "";
+      vols.forEach(function (v) {
+        if (!v || typeof v !== "object") return;
+        var role = v.role === "project" ? L("项目卷", "Project") : v.role === "system" ? L("系统卷", "System") : L("卷", "Volume");
+        var name = v.name && v.role !== "system" && v.role !== "project" ? v.name : role + " " + (v.name || "");
+        var follower = v.container && seenC[v.container];
+        if (v.container && !seenC[v.container]) seenC[v.container] = 1;
+        if (follower) {
+          rows += '<tr><td data-label="' + zuRcEsc(L("卷", "Volume")) + '">' + zuRcEsc(name) + '<span class="zu-rc-sub">' + zuRcEsc(L("共享容器空间", "shares container")) + "</span></td>" +
+            '<td data-label="' + zuRcEsc(L("总量", "Total")) + '" class="zu-rc-dim">' + zuRcEsc(L("共享容器", "shared")) + "</td>" +
+            "<td data-label=\"" + zuRcEsc(L("已用", "Used")) + '">—</td><td data-label="' + zuRcEsc(L("可用", "Free")) + '">—</td></tr>';
+        } else {
+          rows += '<tr><td data-label="' + zuRcEsc(L("卷", "Volume")) + '">' + zuRcEsc(name) +
+            (v.container ? '<span class="zu-rc-sub">' + zuRcEsc(L("APFS 共享容器", "APFS shared container")) + "</span>" : "") + "</td>" +
+            "<td data-label=\"" + zuRcEsc(L("总量", "Total")) + '">' + (typeof v.total === "number" ? zuRcFmtBytesFull(v.total) : "—") + "</td>" +
+            "<td data-label=\"" + zuRcEsc(L("已用", "Used")) + '">' + (typeof v.used === "number" ? zuRcFmtBytesFull(v.used) : "—") + "</td>" +
+            "<td data-label=\"" + zuRcEsc(L("可用", "Free")) + '">' + (typeof v.avail === "number" ? zuRcFmtBytesFull(v.avail) : "—") + "</td></tr>";
+        }
+      });
+      volRows = zuRcTipTbl([L("卷", "Volume"), L("总量", "Total"), L("已用", "Used"), L("可用", "Free")], []);
+      volRows = volRows.replace("<tbody></tbody>", "<tbody>" + rows + "</tbody>");
+    } else {
+      volRows = '<div class="zu-rc-note">' + (diskNote || zuRcEsc(L("采集中…", "sampling…"))) + "</div>";
+    }
+    var diskSec = zuRcTipSec(zuRcEsc(L("磁盘容量 · APFS 共享容器", "Disk capacity · APFS shared containers"))) + volRows;
+    /* 网络与磁盘 I/O（含累计） */
+    var net = zuRcTipView("network", "system", true), io = zuRcTipView("diskIo", "system", true);
+    var ns = zuRcStoreSample("network", "system"), ios = zuRcStoreSample("diskIo", "system");
+    var totals = "—";
+    if (ns && ns.values && typeof ns.values.rxTotal === "number" && typeof ns.values.txTotal === "number") {
+      totals = zuRcEsc(zuRcFmtBytesFull(ns.values.rxTotal) + " / " + zuRcFmtBytesFull(ns.values.txTotal));
+    }
+    var netIo = zuRcTipSec(zuRcEsc(L("网络与磁盘 I/O", "Network & disk I/O"))) +
+      zuRcTipKv(zuRcEsc(L("下载 / 上传", "Down / Up")), zuRcTipVal(net)) +
+      zuRcTipKv(zuRcEsc(L("本次累计收 / 发", "Totals rx / tx")), totals) +
+      zuRcTipKv(zuRcEsc(L("磁盘读取 / 写入", "Disk read / write")), zuRcTipVal(io));
+    /* 设备与系统 */
+    var gpu = zuRcTipView("gpu", "system", true), temp = zuRcTipView("temperature", "system", true),
+      batt = zuRcTipView("battery", "system", true), proc = zuRcTipView("processes", "system", true), upt = zuRcTipView("uptime", "system", true);
+    var gs = zuRcStoreSample("gpu", "system");
+    var gpuMem = "";
+    if (gs && gs.values && Array.isArray(gs.values.devices) && gs.values.devices.length) {
+      var d0 = gs.values.devices[0];
+      if (d0 && typeof d0.memUsed === "number" && typeof d0.memTotal === "number" && d0.memTotal > 0) {
+        gpuMem = " · " + zuRcFmtBytesFull(d0.memUsed) + " / " + zuRcFmtBytesFull(d0.memTotal);
+      }
+    }
+    var devSys = zuRcTipSec(zuRcEsc(L("设备与系统", "Devices & system"))) +
+      zuRcTipKv(zuRcEsc(L("GPU / 显存", "GPU / VRAM")), zuRcTipVal(gpu) + zuRcEsc(gpuMem)) +
+      zuRcTipKv(zuRcEsc(L("CPU 温度", "CPU temperature")), zuRcTipVal(temp)) +
+      zuRcTipKv(zuRcEsc(L("电池", "Battery")), zuRcTipVal(batt)) +
+      zuRcTipKv(zuRcEsc(L("进程 / 开机时长", "Processes / uptime")), zuRcTipVal(proc) + " · " + zuRcTipVal(upt));
+    return cards + cpuMem + diskSec + netIo + devSys + zuRcTipTrendBlock("cpu", "system", false);
+  }
+
+  /* ---------- 应用 Tab（键名沿用 electron；范围 = ZCode 进程树，specs/app-scope-process-tree.md）：三蓝卡 + 网络/IO/GPU/运行 + 事件循环 + Heap/DOM + 进程表 + 窗口性能 ---------- */
+  function zuRcTipElectron() {
+    var cpu = zuRcTipView("cpu", "electron", true), mem = zuRcTipView("memory", "electron", true), sto = zuRcTipView("storage", "electron", true);
+    var cards = '<div class="zu-rc-statgrid">' +
+      zuRcTipStat(zuRcEsc(L("归一化 CPU", "Normalized CPU")), zuRcEsc(cpu.full || cpu.text), zuRcEsc(L("整机逻辑核心容量", "of total logical cores")), "zu-rc-blue", cpu.pct) +
+      zuRcTipStat(zuRcEsc(L("ZCode 进程树内存", "Process tree memory")), zuRcEsc(mem.full || mem.text), zuRcEsc(L("Electron 工作集 + 其余进程 RSS，可能重复共享内存", "Electron working sets + other processes' RSS; may double-count shared memory")), "zu-rc-blue") +
+      zuRcTipStat(zuRcEsc(L("应用存储", "App storage")), zuRcEsc(sto.full || sto.text), zuRcEsc(L("白名单目录扫描" + (sto.partial ? " · 部分覆盖" : ""), "whitelisted dir scan" + (sto.partial ? " · partial" : ""))), "zu-rc-blue") +
+      "</div>";
+    var net = zuRcTipView("network", "electron", true), io = zuRcTipView("diskIo", "electron", true),
+      upt = zuRcTipView("uptime", "electron", true), proc = zuRcTipView("processes", "electron", true),
+      gpu = zuRcTipView("gpu", "electron", true);   // GPU 时间占比：进程树 GPU 时间 ÷ 全部进程 × 设备利用率（macOS）
+    /* zuRcTipVal 已渲染 view.sub（↓/↑ 速率），这里只补 partial 标注，避免上行速率重复 */
+    var netSub = net.partial ? " · " + zuRcEsc(L("（部分）", " (partial)")) : "";
+    var es = zuRcStoreSample("cpu", "electron");
+    var evTxt = "—";
+    if (es && es.values && typeof es.values.evP95Ms === "number") evTxt = zuRcFmtMs(es.values.evP95Ms);
+    var perf = zuRcTipPerfSnap();
+    var heap = "—";
+    if (perf && perf.dom && (perf.dom.heapMB != null || perf.dom.count != null)) {
+      heap = (perf.dom.heapMB != null ? zuRcFmtBytesFull(perf.dom.heapMB * 1024 * 1024) : "—") +
+        " · " + (perf.dom.count != null ? zuRcFmtInt(perf.dom.count) + L(" 节点", " nodes") : "—");
+    }
+    var netIo = zuRcTipSec(zuRcEsc(L("网络 / I/O / 运行状态", "Network / I/O / runtime"))) +
+      zuRcTipKv(zuRcEsc(L("下载 / 上传", "Down / Up")), zuRcTipVal(net) + netSub) +
+      zuRcTipKv(zuRcEsc(L("进程 I/O", "Process I/O")), zuRcTipVal(io) + (io.partial ? " · " + zuRcEsc(L("（物理读写）", " (physical)")) : "")) +
+      zuRcTipKv(zuRcEsc(L("GPU 时间占比", "GPU time share")), zuRcTipVal(gpu)) +
+      zuRcTipKv(zuRcEsc(L("运行时长 / 关联进程", "Uptime / processes")), zuRcTipVal(upt) + " · " + zuRcTipVal(proc)) +
+      zuRcTipKv(zuRcEsc(L("主进程事件循环 P95", "Main event loop P95")), zuRcEsc(evTxt)) +
+      zuRcTipKv(zuRcEsc(L("Renderer JS Heap / DOM", "Renderer JS heap / DOM")), zuRcEsc(heap));
+    /* 进程明细表：真实行数（detail ≤40 行）；value 为权威进程总数（接口 A.4），超出明确标注 */
+    var ps = zuRcStoreSample("processes", "electron");
+    var list = ps && ps.detail && Array.isArray(ps.detail.list) ? ps.detail.list : [];
+    var total = ps && typeof ps.value === "number" ? ps.value : list.length;
+    var sorted = list.map(function (p) { return p; }).sort(function (a, b) {
+      if (ZU_RC_TIP_SORT === "memory") return (b.rss || 0) - (a.rss || 0);
+      if (ZU_RC_TIP_SORT === "type") return String(a.type || "").localeCompare(String(b.type || ""));
+      return (b.cpu || 0) - (a.cpu || 0);
+    });
+    var procRows = sorted.map(function (p) {
+      /* 进程树的其余进程（Agent / MCP / 任务进程）直接列可执行名基名（主进程已去路径）；Electron 行仍列类型 */
+      var pname = p.type === "Process" ? String(p.service || "Process") : String(p.type || "?") + (p.service ? L("（服务）", " (service)") : "");
+      return "<tr><td data-label=\"" + zuRcEsc(L("进程", "Process")) + '">' + zuRcEsc(pname) + "</td>" +
+        '<td data-label="PID">' + zuRcEsc(zuRcFmtInt(p.pid)) + "</td>" +
+        '<td data-label="' + zuRcEsc(L("CPU", "CPU")) + '">' + (typeof p.cpu === "number" ? p.cpu.toFixed(1) + "%" : "—") + "</td>" +
+        '<td data-label="' + zuRcEsc(L("工作集", "Working set")) + '">' + (typeof p.rss === "number" ? zuRcFmtBytesFull(p.rss) : "—") + "</td></tr>";
+    }).join("");
+    var procTbl = procRows ? zuRcTipTbl([L("进程", "Process"), "PID", L("CPU", "CPU"), L("工作集", "WS")], [])
+      .replace("<tbody></tbody>", "<tbody>" + procRows + "</tbody>")
+      : '<div class="zu-rc-note">' + zuRcEsc(ps && ps.state === "loading" ? L("采集中…", "sampling…") : L("暂无进程明细", "no process detail yet")) + "</div>";
+    var sortSel = '<select class="zu-rc-sel" data-zu-rc-sort aria-label="' + zuRcEsc(L("排序方式", "Sort by")) + '">' +
+      ["cpu", "memory", "type"].map(function (k) {
+        return '<option value="' + k + '"' + (ZU_RC_TIP_SORT === k ? " selected" : "") + ">" +
+          zuRcEsc(k === "cpu" ? L("按 CPU", "by CPU") : k === "memory" ? L("按内存", "by memory") : L("按类型", "by type")) + "</option>";
+      }).join("") + "</select>";
+    var truncNote = total > list.length
+      ? zuRcEsc(L("显示 " + list.length + " / " + total + " 个进程（超出省略）", "Showing " + list.length + " of " + total + " processes"))
+      : zuRcEsc(L("进程数为真实明细行数", "count equals listed rows"));
+    var procSec = zuRcTipSec(zuRcEsc(L("进程明细", "Processes")), sortSel) + procTbl +
+      '<div class="zu-rc-note">' + truncNote + zuRcEsc(L("。CPU 同系统归一化；工作集之和并非独占物理内存。", ". CPU is normalized like the system scope; working sets are not exclusive physical memory.")) + "</div>";
+    var fv = zuRcTipFrameView();
+    var commit = perf && perf.commit && typeof perf.commit.rate === "number" ? " · " + zuRcFmtInt(perf.commit.rate) + L(" 次/s", "/s") : "";
+    var winPerf = zuRcTipSec(zuRcEsc(L("窗口性能", "Window performance"))) +
+      zuRcTipKv(zuRcEsc(L("帧 P95 / 投影提交", "Frame P95 / commits")), zuRcTipVal(fv) + zuRcEsc(commit)) +
+      zuRcTipInfo(zuRcEsc(L("「应用」= ZCode 整棵进程树（主进程、渲染、GPU、Agent、MCP 与它们拉起的任务进程）。网络按进程的累计收发字节定时差分（默认 10 秒一次）；进程 I/O 是物理磁盘读写（命中缓存的读不计）；GPU 时间占比 = 进程树的 GPU 时间 ÷ 全部进程 × 设备利用率。宿主 Renderer 帧观测不代表浏览器 guest 内部性能。",        "'App' is the whole ZCode process tree (main process, renderers, GPU, Agent, MCP and the task processes they spawn). Network is per-process byte counters sampled at a fixed interval (10 s by default); process I/O is physical disk traffic (cache hits don't count); GPU time share = the tree's GPU time ÷ all processes × device utilization. Host Renderer frame observation says nothing about browser guest internals.")));
+    return cards + netIo + procSec + winPerf + zuRcTipTrendBlock("cpu", "electron", false);
+  }
+
+  /* ---------- 插件 Tab：共享进程头 + 三卡 + 存储明细 + 任务耗时表 + 注记 ---------- */
+  function zuRcTipPlugin() {
+    var sc = zuRcTipScopes(), has = false, i;
+    for (i = 0; i < sc.length; i++) if (sc[i].id === "plugin") has = true;
+    if (!has) return zuRcTipInfo(zuRcEsc(L("插件范围未启用。", "Plugin scope is disabled.")));
+    var cpu = zuRcTipView("cpu", "plugin", true), mem = zuRcTipView("memory", "plugin", true), sto = zuRcTipView("storage", "plugin", true);
+    var shared = cpu.state === "unavailable" && cpu.reason === "shared-process";
+    var head = '<div class="zu-rc-kv" style="padding-top:0"><span class="zu-rc-rowic">' + zuRcIcon("puzzle") +
+      '<span style="font-weight:600;color:var(--color-tooltip-foreground,#fafafa)">Token Usage Statusbar</span></span>' +
+      '<span class="zu-rc-pill">' + zuRcEsc(L("共享进程", "shared process")) + "</span></div>";
+    var cards = '<div class="zu-rc-statgrid">' +
+      zuRcTipStat(zuRcEsc(L("可归属 CPU", "Attributable CPU")), zuRcEsc(shared ? "—" : cpu.full || cpu.text), zuRcEsc(cpu.reasonText || L("可归属独立进程", "own processes only")), shared ? "zu-rc-dim" : cpu.cls ? "zu-rc-" + cpu.cls : "", cpu.pct) +
+      zuRcTipStat(zuRcEsc(L("独立内存", "Own memory")), zuRcEsc(shared ? "—" : mem.full || mem.text), zuRcEsc(mem.reasonText || L("可归属独立进程", "own processes only")), shared ? "zu-rc-dim" : mem.cls ? "zu-rc-" + mem.cls : "") +
+      zuRcTipStat(zuRcEsc(L("插件存储", "Plugin storage")), zuRcEsc(sto.full || sto.text), zuRcEsc(L("自有目录实测口径", "own directories, measured")), "zu-rc-purple", sto.pct) +
+      "</div>";
+    var shareInfo = zuRcTipInfo(zuRcEsc(L("插件与宿主共享 Electron 进程。无法准确拆分的 CPU 和内存显示 —，不将整个宿主资源归为插件。", "The plugin shares Electron processes with the host. CPU/memory that cannot be isolated shows —; host resources are never attributed to the plugin.")));
+    /* 存储明细：dirs 逐行（label 由主进程给出，含 SQLite/WAL/缓存/日志）；请求层网络与服务进程 */
+    var stoRows = "";
+    var ss = zuRcStoreSample("storage", "plugin");
+    if (ss && ss.detail && Array.isArray(ss.detail.dirs) && ss.detail.dirs.length) {
+      stoRows = ss.detail.dirs.map(function (d) {
+        if (!d) return "";
+        return zuRcTipKv(zuRcEsc(String(d.label || d.id || "?")), (d.shared ? "≈" : "") + zuRcEsc(zuRcFmtBytesFull(d.bytes)));
+      }).join("");
+    } else if (sto.state === "ok") {
+      stoRows = zuRcTipKv(zuRcEsc(L("合计", "Total")), zuRcEsc(sto.full || sto.text));
+    } else {
+      stoRows = '<div class="zu-rc-note">' + zuRcEsc(sto.reasonText || L("采集中…", "sampling…")) + "</div>";
+    }
+    var net = zuRcTipView("network", "plugin", true), proc = zuRcTipView("processes", "plugin", true), upt = zuRcTipView("uptime", "plugin", true);
+    var stoSec = zuRcTipSec(zuRcEsc(L("存储明细", "Storage detail"))) + stoRows +
+      zuRcTipKv(zuRcEsc(L("网络下载 / 上传", "Network down / up")), zuRcTipVal(net) + (net.partial ? zuRcEsc(L("（请求层）", " (request layer)")) : "")) +
+      zuRcTipKv(zuRcEsc(L("可识别服务进程 / 运行时长", "Service processes / uptime")), zuRcTipVal(proc) + " · " + zuRcTipVal(upt));
+    /* 任务耗时表：performance:plugin 样本 detail.tasks（插桩名单），按 P95 降序前 8 行 */
+    var tsk = zuRcStoreSample("performance", "plugin");
+    var tasks = tsk && tsk.detail && Array.isArray(tsk.detail.tasks) ? tsk.detail.tasks : null;
+    var taskRows = "";
+    if (tasks && tasks.length) {
+      taskRows = tasks.slice().sort(function (a, b) { return (b.p95 || 0) - (a.p95 || 0); }).slice(0, 8).map(function (t) {
+        function ms(v) { return typeof v === "number" && isFinite(v) ? zuRcFmtMs(v) : "—"; }
+        return '<tr><td data-label="' + zuRcEsc(L("任务", "Task")) + '">' + zuRcEsc(String(t.name || "?")) + "</td>" +
+          '<td data-label="' + zuRcEsc(L("次数", "Count")) + '">' + zuRcEsc(zuRcFmtInt(t.count)) + "</td>" +
+          '<td data-label="' + zuRcEsc(L("均值", "Avg")) + '">' + zuRcEsc(ms(t.avg)) + "</td>" +
+          '<td data-label="P95">' + zuRcEsc(ms(t.p95)) + "</td>" +
+          '<td data-label="' + zuRcEsc(L("最大", "Max")) + '">' + zuRcEsc(ms(t.max)) + "</td></tr>";
+      }).join("");
+    }
+    var taskSec = zuRcTipSec(zuRcEsc(L("插件自身任务耗时 · ms", "Plugin task timings · ms"))) +
+      (taskRows ? zuRcTipTbl([L("任务", "Task"), L("次数", "Count"), L("均值", "Avg"), "P95", L("最大", "Max")], []).replace("<tbody></tbody>", "<tbody>" + taskRows + "</tbody>")
+        : '<div class="zu-rc-note">' + zuRcEsc(tsk ? L("本周期暂无 ≥8ms 的插桩任务", "no instrumented tasks ≥8ms this period") : L("性能观测未发布任务样本", "no task samples published")) + "</div>");
+    var perf = zuRcTipPerfSnap();
+    var ipc = "—";
+    if (perf && perf.notify && typeof perf.notify.count === "number") {
+      ipc = zuRcFmtInt(perf.notify.count) + L(" 次", "") + (perf.notify.lastAgoMs != null ? " · " + L("最近 ", "last ") + zuRcTipAge(Math.round(perf.notify.lastAgoMs / 1000)) + L(" 前", " ago") : "");
+    }
+    var pv = zuRcTipView("performance", "plugin", true);
+    var tail = zuRcTipKv(zuRcEsc(L("IPC 推送 / 任务 P95", "IPC pushes / task P95")), zuRcEsc(ipc) + " · " + zuRcEsc(pv.full || pv.text)) +
+      '<div class="zu-rc-note">' + zuRcEsc(L("插桩是任务墙钟耗时，非 CPU 时间；仅展示可归属数据。", "Instrumented values are task wall-clock times, not CPU time; only attributable data is shown.")) + "</div>";
+    return head + cards + shareInfo + stoSec + taskSec + tail;
+  }
+
+  /* ---------- 性能 Tab：三卡 + 30s 帧柱状图 + 六卡 + 保护状态 + 聚合趋势 ---------- */
+  function zuRcTipPerf() {
+    var cfg = zuRcCfg(), perf = zuRcTipPerfSnap();
+    if (!cfg.observe || !perf || !perf.started) {
+      return zuRcTipInfo(L("性能观测已关闭；无数据。开启 ⚙ → 资源与性能中心 → 性能观测后才有实时帧样本。", "Performance observation is off; no data. Enable it under ⚙ → Resources & performance → Observation."), true);
+    }
+    if (perf.observations && !perf.observations.frame) {
+      return zuRcTipInfo(L("帧采集观测项已关闭；无有效实时帧样本。", "The frame observation item is off; no live frame samples."), true);
+    }
+    var f = perf.frame || {}, lt = perf.longTask || {}, cm = perf.commit || {};
+    var p95 = typeof f.p95 === "number" ? zuRcFmtMs(f.p95) : "—";
+    var p95Cls = typeof f.p95 === "number" ? (f.p95 >= cfg.thresholds.badMs ? "zu-rc-red" : f.p95 >= cfg.thresholds.warnMs ? "zu-rc-yellow" : "zu-rc-green") : "zu-rc-dim";
+    var ltTxt = lt.supported ? zuRcFmtInt(lt.count) + L(" 次", "") : "—";
+    var ltCls = lt.supported && lt.count > 0 ? "zu-rc-yellow" : "";
+    var cmTxt = typeof cm.rate === "number" ? zuRcFmtInt(cm.rate) + L(" 次/s", "/s") : "—";
+    var cards = '<div class="zu-rc-statgrid">' +
+      zuRcTipStat(zuRcEsc(L("帧间隔 P95", "Frame P95")), zuRcEsc(p95), zuRcEsc(L("宿主窗口 · 30 秒", "host window · 30s")), p95Cls) +
+      zuRcTipStat(zuRcEsc(L("长任务", "Long tasks")), zuRcEsc(ltTxt), zuRcEsc("≥" + cfg.thresholds.warnMs + "ms · " + L("本周期", "this period")), ltCls) +
+      zuRcTipStat(zuRcEsc(L("投影提交", "Commits")), zuRcEsc(cmTxt), zuRcEsc(L("负载，不是帧率", "load, not frame rate")), "zu-rc-blue") +
+      "</div>";
+    var bars = zuRcTipSec(zuRcEsc(L("帧间隔趋势 · ms", "Frame interval trend · ms")), '<span class="zu-rc-note" style="margin:0">' + zuRcEsc(L("最近 30 秒", "last 30s")) + "</span>") + zuRcTipFrameBars();
+    function ms(v) { return typeof v === "number" ? zuRcFmtMs(v) : "—"; }
+    var six = '<div class="zu-rc-statgrid" style="margin-top:7px">' +
+      zuRcTipStat(zuRcEsc(L("帧 P50", "Frame P50")), zuRcEsc(ms(f.p50)), zuRcEsc(L("30 秒窗口", "30s window"))) +
+      zuRcTipStat(zuRcEsc(L("最近最长帧", "Longest frame")), zuRcEsc(ms(f.max)), zuRcEsc(L("30 秒窗口", "30s window")), typeof f.max === "number" && f.max >= cfg.thresholds.badMs ? "zu-rc-red" : "") +
+      zuRcTipStat(zuRcEsc(L("滚动帧 P95", "Scroll P95")), zuRcEsc(ms(perf.scroll && perf.scroll.p95)), zuRcEsc(L("滚动后 200ms", "200ms after scroll"))) +
+      zuRcTipStat(zuRcEsc(L("输入响应代理", "Input latency proxy")), zuRcEsc(ms(perf.input && perf.input.p95)), zuRcEsc(L("按键至下一 rAF", "keypress to next rAF"))) +
+      zuRcTipStat(zuRcEsc(L("DOM 节点", "DOM nodes")), zuRcEsc(perf.dom && perf.dom.count != null ? zuRcFmtInt(perf.dom.count) : "—"), zuRcEsc(L("低频采样", "low-frequency"))) +
+      zuRcTipStat(zuRcEsc(L("补页耗时", "Backfill cost")), zuRcEsc(function () {
+        if (!perf.older || !Array.isArray(perf.older.events) || !perf.older.events.length) return "—";
+        var last = perf.older.events[perf.older.events.length - 1];
+        return last && typeof last.ms === "number" ? zuRcFmtMs(last.ms) : "—";
+      }()), zuRcEsc(L("最近一次", "most recent"))) +
+      "</div>";
+    /* 性能保护状态：模式 tag + 预算 / 宿主通知合并 / 当前保护 / 外部冲突 */
+    var conf = zuRcTipConflict();
+    var stList = zuRcTipPatchStatus(), i, applied = 0, thr = null;
+    for (i = 0; i < stList.length; i++) {
+      if (stList[i].patchId === "throttle") thr = stList[i];
+      if (stList[i].appliedState === "applied") applied++;
+    }
+    var modeTxt = conf ? L("冲突暂停", "Paused (conflict)") : cfg.protectionMode === "observe" ? L("仅观测", "Observe only") : cfg.protectionMode === "balanced" ? L("均衡", "Balanced") : L("自定义", "Custom");
+    var thrTxt = conf ? L("冲突暂停", "paused") : thr && thr.appliedState === "applied" ? L("合并生效 · ", "merging · ") + cfg.throttleMs + "ms" : L("未接管", "not intercepting");
+    var curTxt = conf ? L("外部 lagfix 冲突", "external lagfix conflict") : cfg.protectionMode === "observe" ? L("只读观测", "read-only observation") : L("已生效 ", "applied ") + applied + L(" 项", "");
+    /* 单向转义：先拼原文，出口一次性 zuRcEsc（内层不再转义） */
+    var conflictTxt = conf ? zuRcEsc(L("检测到外部 zcode-lagfix 信号（", "external zcode-lagfix signals detected (") +
+      (conf.signals || []).map(function (s) { return String(s && s.id || s || "?"); }).join(", ") + ") · " + zuRcTipClock(conf.since || Date.now()))
+      : zuRcEsc(L("未检测到", "none detected"));
+    var protect = zuRcTipSec(zuRcEsc(L("性能保护状态", "Performance protection")), '<span class="zu-rc-tag ' + (conf ? "zu-rc-yellow" : "") + '">' + zuRcEsc(modeTxt) + "</span>") +
+      zuRcTipKv(zuRcEsc(L("插件自身预算", "Plugin own budget")), zuRcEsc(L("保留既有自适应治理", "existing adaptive governance kept"))) +
+      zuRcTipKv(zuRcEsc(L("宿主通知合并", "Host notify merge")), zuRcEsc(thrTxt)) +
+      zuRcTipKv(zuRcEsc(L("当前保护", "Current protection")), zuRcEsc(curTxt)) +
+      zuRcTipKv(zuRcEsc(L("外部冲突", "External conflict")), conflictTxt, conf ? "zu-rc-yellow" : "") +
+      zuRcTipInfo(zuRcEsc(L("帧间隔属于当前 Renderer；窗口冻结期间无法实时更新，恢复后才可呈现检测到的停顿。", "Frame intervals belong to this Renderer; a frozen window cannot update live, and detected stalls only appear after it recovers.")));
+    var agg = cfg.history ? zuRcTipTrendBlock("performance", "electron", true) : "";
+    return cards + bars + six + protect + agg;
+  }
+
+  /* ---------- 诊断 Tab：事件时间线（筛选/展开 + 资源快照时间差）+ 边界说明 ---------- */
+  var ZU_RC_TIP_EVT_NAMES = {
+    frame: ["帧停顿", "Frame stall", "activity"], longtask: ["长任务", "Long task", "activity"],
+    laf: ["长帧 / 强制布局", "Long frame / forced layout", "activity"], input: ["滚动 / 输入", "Scroll / input", "performance"],
+    pane: ["侧栏开合", "Sidebar toggle", "panel"], switch: ["会话切换", "Session switch", "refresh"],
+    refocus: ["回前台", "Refocus", "monitor"], browser: ["浏览器面板", "Browser panel", "app"],
+    task: ["插件慢任务", "Plugin slow task", "clock"], timer: ["第三方定时器", "Third-party timer", "clock"],
+    older: ["历史补页", "History backfill", "list"], anchor: ["滚动锚点", "Scroll anchor", "search"]
+  };
+  function zuRcTipEvtName(k) {
+    var n = ZU_RC_TIP_EVT_NAMES[k];
+    return n ? L(n[0], n[1]) : k;
+  }
+  function zuRcTipEvtVal(e) {
+    var v = e.v || {};
+    if (e.k === "older" && e.ctx && e.ctx.mode === "wrapped") return L("补页 ", "load older ") + zuRcFmtMs(v.ms) + (v.ok ? "" : L(" · 失败", " · failed"));
+    if (typeof v.ms === "number") {
+      if (e.k === "task" && e.ctx && e.ctx.name) return String(e.ctx.name) + " " + zuRcFmtMs(v.ms);
+      return zuRcFmtMs(v.ms);
+    }
+    if (e.k === "pane") return v.open ? L("打开 " + v.w + "px", "open " + v.w + "px") : L("关闭", "closed");
+    if (e.k === "switch") return L("切换", "switch");
+    if (e.k === "older") return v.prepend ? L("向上补页≈", "prepend ≈") + (typeof v.px === "number" ? v.px : "?") + "px" : L("首行变化", "first row changed");
+    if (e.k === "anchor") return (typeof v.d === "number" ? v.d : "?") + "px";
+    if (e.k === "browser") {
+      var bits = [];
+      if (v.focus != null) bits.push(L("焦点 " + v.focus, "focus " + v.focus));
+      if (v.webview != null) bits.push(v.webview ? L("guest 选中", "guest selected") : L("guest 未选中", "guest not selected"));
+      return bits.join(" · ") || "—";
+    }
+    if (e.k === "timer") return zuRcFmtMs(v.ms) + (v.iv ? L(" · 周期", " · interval") : "");
+    return "—";
+  }
+  function zuRcTipEvtDetail(e) {
+    var v = e.v || {}, bits = [];
+    if (typeof v.ms === "number") bits.push("ms=" + zuRcFmtMs(v.ms));
+    if (typeof v.styleMs === "number" && v.styleMs >= 0) bits.push(L("强制布局 ", "style ") + zuRcFmtMs(v.styleMs));
+    if (e.ctx && typeof e.ctx.src === "string") bits.push("src: " + String(e.ctx.src).slice(0, 40));
+    if (e.ctx && typeof e.ctx.lag === "number" && e.ctx.lag >= 0) bits.push(L("交互到长帧 ", "interaction-to-frame ") + zuRcFmtMs(e.ctx.lag));
+    if (e.k === "older") {
+      if (e.ctx && e.ctx.mode === "wrapped") {
+        bits.push(L("行 ", "rows ") + (v.rowsBefore == null ? "?" : v.rowsBefore) + "→" + (v.rowsAfter == null ? "?" : v.rowsAfter) + " · " +
+          (e.ctx.trigger === "initial" ? L("首调 / 刚挂载", "initial / just mounted") : e.ctx.trigger === "scroll" ? L("滚动触发", "scroll") : L("触发未知", "trigger unknown")) +
+          (v.ok ? L(" · 已返回（行数没变不等于加载成功）", " · returned (unchanged rows is not success)") : L(" · 失败", " · failed")));
+      } else if (v.prepend) bits.push(L("更早的行进入上方、锚行下移 ", "older rows appeared above; anchor row moved down ") + (typeof v.px === "number" ? v.px : "?") + "px" + L("；推断，行数不可得", "; inferred, row count unavailable"));
+      else bits.push(L("只证首行变化，方向与行数不可得", "first-row change only; direction and row count unavailable"));
+    }
+    /* 相关资源快照时间差：仅陈述相关性，不自动归责 */
+    var refs = [["cpu", "system"], ["memory", "system"], ["performance", "electron"]], i, s;
+    for (i = 0; i < refs.length; i++) {
+      s = zuRcStoreSample(refs[i][0], refs[i][1]);
+      if (s && typeof s.sampledAt === "number") {
+        var d = Math.round((e.t - s.sampledAt) / 1000);
+        bits.push((refs[i][0] === "performance" ? "frame" : refs[i][0]) + " " +
+          (d >= 0 ? L("早于事件 " + d + "s", d + "s before event") : L("晚于事件 " + (-d) + "s", (-d) + "s after event")));
+      }
+    }
+    if (bits.length) bits.push(L("（仅时间相关）", "(time correlation only)"));
+    var q = e.q === "estimated" ? L("估算", "estimated") : e.q === "correlation" ? L("相关", "correlation") : L("实测", "measured");
+    return (bits.length ? zuRcEsc(bits.join(" · ")) + "<br>" : "") +
+      '<span class="zu-rc-note" style="margin:0">' + zuRcEsc(L("证据质量：相关性 / ", "Evidence quality: correlation / ")) + zuRcEsc(q) +
+      zuRcEsc(L(" · 不能自动归责", " · cannot attribute blame automatically")) + "</span>";
+  }
+  function zuRcTipDiag() {
+    var events = typeof zuRcStoreEvents === "function" ? zuRcStoreEvents() : [];
+    if (ZU_RC_TIP_FILTER !== "all") events = events.filter(function (e) { return e.k === ZU_RC_TIP_FILTER; });
+    var kinds = [], i;
+    var all = typeof zuRcStoreEvents === "function" ? zuRcStoreEvents() : [];
+    for (i = 0; i < all.length; i++) if (kinds.indexOf(all[i].k) < 0) kinds.push(all[i].k);
+    var opts = '<option value="all"' + (ZU_RC_TIP_FILTER === "all" ? " selected" : "") + ">" + zuRcEsc(L("全部场景", "All scenarios")) + "</option>" +
+      kinds.map(function (k) { return '<option value="' + zuRcEsc(k) + '"' + (ZU_RC_TIP_FILTER === k ? " selected" : "") + ">" + zuRcEsc(zuRcTipEvtName(k)) + "</option>"; }).join("");
+    var rows;
+    if (!events.length) {
+      rows = '<div class="zu-rc-note">' + zuRcEsc(all.length ? L("当前筛选暂无事件", "no events match this filter") : L("暂无性能事件 · 事件随观测自动记录", "no performance events yet · events are recorded automatically while observing")) + "</div>";
+    } else {
+      rows = events.slice().reverse().map(function (e) {
+        var key = e.k + "@" + e.t;
+        var warn = typeof (e.v && e.v.ms) === "number" && e.v.ms >= zuRcCfg().thresholds.warnMs;
+        var open = ZU_RC_TIP_EVTKEY === key;
+        var w = e.w ? String(e.w).slice(0, 6) : "—";
+        return '<button type="button" class="zu-rc-ev" data-zu-rc-event="' + zuRcEsc(key) + '" aria-expanded="' + open + '">' +
+          zuRcIcon((ZU_RC_TIP_EVT_NAMES[e.k] || [])[2] || "activity") +
+          '<span style="flex:1;min-width:0"><span class="zu-rc-evn">' + zuRcEsc(zuRcTipEvtName(e.k)) + '</span><span class="zu-rc-emeta">' +
+          zuRcEsc(zuRcTipClock(e.t)) + " · " + zuRcEsc(L("窗口 ", "win ") + w) + "</span></span>" +
+          '<span class="zu-rc-evv ' + (warn ? "zu-rc-yellow" : "") + '">' + zuRcEsc(zuRcTipEvtVal(e)) + "</span>" +
+          zuRcIcon(open ? "up" : "down") + "</button>" +
+          (open ? '<div class="zu-rc-evd">' + zuRcTipEvtDetail(e) + "</div>" : "");
+      }).join("");
+    }
+    return zuRcTipSec(zuRcEsc(L("性能事件时间线", "Performance event timeline")), '<select class="zu-rc-sel" data-zu-rc-diagfilter aria-label="' + zuRcEsc(L("场景筛选", "Filter scenarios")) + '">' + opts + "</select>") +
+      '<div class="zu-rc-note" style="margin:0 0 6px">' + zuRcEsc(L("本窗口 · 匿名会话 · 本地样本", "this window · anonymized sessions · local samples")) + "</div>" +
+      rows +
+      zuRcTipSec(zuRcEsc(L("诊断边界", "Diagnosis boundary"))) +
+      zuRcTipInfo(zuRcEsc(L("稳定浏览器组排除回前台 3 秒和同窗口切换后 30 秒候选；P95 仍是 30 秒窗口，可能包含更早尖峰。第三方定时器归因默认关闭。展开的时间差仅陈述相关性，不自动归责。", "Stable browser buckets exclude refocus within 3s and same-window switches within 30s; P95 still uses a 30s window and may contain earlier spikes. Third-party timer attribution is off by default. Time deltas describe correlation only, never blame.")));
+  }
+
+  /* ---------- 渲染（签名幂等 + 保留滚动/焦点/交互态） ---------- */
+  function zuRcTipTabs() {
+    var all = [["overview", L("总览", "Overview")], ["system", L("系统", "System")], ["electron", L("应用", "App")],
+      ["plugin", L("插件", "Plugin")], ["performance", L("性能", "Performance")], ["diagnostics", L("诊断", "Diagnostics")]];
+    var sc = zuRcTipScopes(), out = [], i;
+    for (i = 0; i < all.length; i++) {
+      if (["system", "electron", "plugin"].indexOf(all[i][0]) >= 0 && sc.map(function (s) { return s.id; }).indexOf(all[i][0]) < 0) continue;
+      out.push(all[i]);
+    }
+    return out;
+  }
+  /* 默认 Tab：仅 C 皮肤（单范围切换）跟随当前范围；A/B（融合双范围）一律总览（plans/01） */
+  function zuRcTipDefaultTab() {
+    var cfg = zuRcCfg();
+    if (cfg.skin !== "C") return "overview";
+    var ids = zuRcTipTabs().map(function (t) { return t[0]; });
+    if (ids.indexOf(cfg.activeScope) >= 0) return cfg.activeScope;
+    return "overview";
+  }
+  function zuRcTipBodyHtml() {
+    if (typeof zuRcStoreView !== "function" || typeof zuRcMetricDef !== "function") {
+      return zuRcTipInfo(L("资源中心模块未加载（分片缺失）。", "Resource center modules are not loaded."), true);
+    }
+    if (ZU_RC_TIP_TAB === "system") return zuRcTipSystem();
+    if (ZU_RC_TIP_TAB === "electron") return zuRcTipElectron();
+    if (ZU_RC_TIP_TAB === "plugin") return zuRcTipPlugin();
+    if (ZU_RC_TIP_TAB === "performance") return zuRcTipPerf();
+    if (ZU_RC_TIP_TAB === "diagnostics") return zuRcTipDiag();
+    return zuRcTipOverview();
+  }
+  function zuRcTipShellHtml() {
+    var st = zuRcTipStatus(), tabs = zuRcTipTabs(), i;
+    if (!tabs.some(function (t) { return t[0] === ZU_RC_TIP_TAB; })) ZU_RC_TIP_TAB = "overview";
+    var tabsHtml = "";
+    for (i = 0; i < tabs.length; i++) {
+      tabsHtml += '<button type="button" class="zu-rc-tab" role="tab" data-zu-rc-tab="' + tabs[i][0] + '" aria-selected="' + (ZU_RC_TIP_TAB === tabs[i][0]) + '">' + zuRcEsc(tabs[i][1]) + "</button>";
+    }
+    var staleNow = st.w === L("数据过期", "Data stale"), age = staleNow ? zuRcTipLastAge() : null;
+    var foot = age != null
+      ? L("最后样本 ", "last sample ") + zuRcTipAge(age) + L(" 前", " ago")
+      : L("本地", "Local") + " · " + Math.round(zuRcCfg().intervalMs / 1000) + "s / " + Math.round(zuRcCfg().diskIntervalMs / 1000) + "s";
+    return "<style>" + ZU_RC_TIP_STYLE + "</style>" +
+      '<div class="zu-rc-head">' + zuRcIcon("activity") +
+      '<span class="zu-rc-title">' + zuRcEsc(L("资源与性能监控", "Resources & performance")) + "</span>" +
+      '<span class="zu-rc-status ' + st.c + '"><i class="zu-rc-dot"></i>' + zuRcEsc(st.w) + "</span>" +
+      '<button type="button" class="zu-rc-ib" data-zu-rc-pin aria-label="' + zuRcEsc(ZU_RC_TIP_PIN ? L("取消固定", "Unpin") : L("固定查看", "Pin")) + '" title="' + zuRcEsc(ZU_RC_TIP_PIN ? L("取消固定", "Unpin") : L("固定查看", "Pin")) + '"' + (ZU_RC_TIP_PIN ? ' style="color:#82aaff"' : "") + ">" + zuRcIcon("pin") + "</button>" +
+      '<button type="button" class="zu-rc-ib" data-zu-rc-settings aria-label="' + zuRcEsc(L("资源与性能中心设置", "Resource center settings")) + '" title="' + zuRcEsc(L("设置", "Settings")) + '">' + zuRcIcon("settings") + "</button>" +
+      '<button type="button" class="zu-rc-ib" data-zu-rc-close aria-label="' + zuRcEsc(L("关闭", "Close")) + '" title="' + zuRcEsc(L("关闭", "Close")) + '">' + zuRcIcon("x") + "</button>" +
+      "</div>" +
+      '<div class="zu-rc-tabs" role="tablist" aria-label="' + zuRcEsc(L("资源详情", "Resource details")) + '">' + tabsHtml + "</div>" +
+      '<div class="zu-rc-body">' + zuRcTipBodyHtml() + "</div>" +
+      '<div class="zu-rc-foot"><span>' + zuRcEsc(foot) + "</span><span>·</span><span>" + zuRcEsc(zuRcTipQuality()) + '</span><button type="button" data-zu-rc-report>' + zuRcEsc(L("诊断报告", "Diagnostics report")) + " " + zuRcIcon("right") + "</button></div>";
+  }
+  function zuRcTipLight() {
+    var lite = false;
+    try { lite = !!(ZU_RC_TIP && ZU_RC_TIP.ownerDocument && ZU_RC_TIP.ownerDocument.querySelector(".zusage-root.zu-light")); } catch (e) { lite = false; }
+    if (lite && !ZU_RC_TIP.getAttribute("data-zusage-light")) ZU_RC_TIP.setAttribute("data-zusage-light", "1");
+    else if (!lite && ZU_RC_TIP.getAttribute("data-zusage-light")) ZU_RC_TIP.removeAttribute("data-zusage-light");
+  }
+  /* 焦点在 tip 内时哪些重建可以落（规格 resource-center-ui.md「Tooltip 重建与焦点的规则」）：
+   * - 用户动作（点页签 / 图钉 / 时段 / 事件行、改下拉框、API 切页签）一律重建。鼠标点按钮会让按钮拿到焦点，
+   *   连它自己触发的重建也冻住的话页签永远切不过去（2026-11-29 用户真机手点才发现；验收脚本切页签走 API，
+   *   七轮都没测到真实点击）。
+   * - 后台刷新（年龄心跳 / store 通知）只在焦点落在表单控件上时冻结，免得冲掉正开着的下拉框或正在输入的内容
+   *   （失焦后下一次刷新再落）；焦点在按钮这类控件上时照常重建——否则鼠标点过一次页签，数据就再也不刷新。
+   * 重建后把焦点还给同一个控件（按 data-zu-rc-* 键归位），键盘用户不丢焦点。 */
+  var ZU_RC_TIP_FOCUS_KEYS = ["data-zu-rc-tab", "data-zu-rc-pin", "data-zu-rc-period", "data-zu-rc-event", "data-zu-rc-retry",
+    "data-zu-rc-report", "data-zu-rc-settings", "data-zu-rc-close", "data-zu-rc-trendmetric", "data-zu-rc-diagfilter", "data-zu-rc-sort"];
+  function zuRcTipFocusKeyOf(el) {
+    if (!el || typeof el.hasAttribute !== "function") return null;
+    for (var i = 0; i < ZU_RC_TIP_FOCUS_KEYS.length; i++) {
+      if (el.hasAttribute(ZU_RC_TIP_FOCUS_KEYS[i])) return { k: ZU_RC_TIP_FOCUS_KEYS[i], v: el.getAttribute(ZU_RC_TIP_FOCUS_KEYS[i]) };
+    }
+    return null;
+  }
+  function zuRcTipFocusRestore(key) {
+    if (!key || !ZU_RC_TIP) return;
+    /* 键名取自固定白名单，可直接拼选择器；键值逐个比对，不拼进选择器（事件行的键含任意字符） */
+    var all = ZU_RC_TIP.querySelectorAll("[" + key.k + "]"), i;
+    for (i = 0; i < all.length; i++) {
+      if (all[i].getAttribute(key.k) === key.v) { try { all[i].focus(); } catch (e) { } return; }
+    }
+  }
+  function zuRcTipRender(reset, user) {
+    if (!ZU_RC_TIP || !ZU_RC_TIP_OPEN) return;
+    var body = ZU_RC_TIP.querySelector(".zu-rc-body");
+    var scroll = reset ? 0 : (body ? body.scrollTop : 0);
+    var active = null, focusInside = false, focusKey = null, focusField = false;
+    try { active = ZU_RC_TIP.ownerDocument.activeElement; } catch (e) { active = null; }
+    if (active && ZU_RC_TIP.contains && ZU_RC_TIP.contains(active)) {
+      focusInside = true;
+      focusKey = zuRcTipFocusKeyOf(active);
+      var atag = String(active.tagName || "").toUpperCase();
+      focusField = atag === "SELECT" || atag === "INPUT" || atag === "TEXTAREA" || active.isContentEditable === true;
+    }
+    var html = zuRcTipShellHtml();
+    ZU_RC_TIP.__zuTipSig = ZU_RC_TIP.__zuTipSig || "";
+    if (html === ZU_RC_TIP.__zuTipSig) { zuRcTipLight(); return; }   /* 内容签名不变不重建 */
+    if (focusInside && !user && focusField) return;   /* 后台刷新不冲表单控件 */
+    ZU_RC_TIP.innerHTML = html;
+    ZU_RC_TIP.__zuTipSig = html;
+    var nb = ZU_RC_TIP.querySelector(".zu-rc-body");
+    if (nb && scroll) { try { nb.scrollTop = scroll; } catch (e) { } }
+    if (focusKey) zuRcTipFocusRestore(focusKey);
+    zuRcTipLight();
+    zuRcTipPlace();
+  }
+  function zuRcTipPlace() {
+    if (!ZU_RC_TIP || !ZU_RC_TIP_OPEN || !ZU_RC_TIP_ANCHOR) return;
+    try {
+      if (!ZU_RC_TIP_ANCHOR.isConnected) return;
+      var r = ZU_RC_TIP_ANCHOR.getBoundingClientRect();
+      var w = ZU_RC_TIP.offsetWidth, h = ZU_RC_TIP.offsetHeight;
+      var vw = window.innerWidth, vh = window.innerHeight;
+      var x = Math.max(8, Math.min(vw - w - 8, r.right - w));
+      var y = Math.min(vh - 40, r.bottom + 7);   /* 锚点（顶栏）下方 */
+      ZU_RC_TIP.style.left = Math.round(x) + "px";
+      ZU_RC_TIP.style.top = Math.round(y) + "px";
+    } catch (e) { try { FATAL.rcTipErr = String((e && e.message) || e); } catch (e2) { } }
+  }
+
+  /* ---------- 打开 / 关闭 / 保活 ---------- */
+  function zuRcTipEnsure() {
+    if (ZU_RC_TIP && ZU_RC_TIP.isConnected) return ZU_RC_TIP;
+    ZU_RC_TIP = document.createElement("div");
+    ZU_RC_TIP.className = "tip zu-rc-tip";
+    ZU_RC_TIP.setAttribute("role", "dialog");
+    ZU_RC_TIP.setAttribute("aria-label", L("资源与性能监控", "Resources & performance"));
+    document.body.appendChild(ZU_RC_TIP);
+    ZU_RC_TIP.addEventListener("mouseenter", zuRcTipOnEnter);
+    ZU_RC_TIP.addEventListener("mouseleave", zuRcTipOnLeave);
+    ZU_RC_TIP.addEventListener("click", zuRcTipOnTap);
+    ZU_RC_TIP.addEventListener("change", zuRcTipOnChange);
+    return ZU_RC_TIP;
+  }
+  function zuRcTipWire() {
+    if (ZU_RC_TIP_WIRED) return;
+    ZU_RC_TIP_WIRED = true;
+    document.addEventListener("pointerdown", zuRcTipOnDown, true);
+    document.addEventListener("keydown", zuRcTipOnKey, true);
+    if (typeof zuRcStoreSubscribe === "function") {
+      zuRcStoreSubscribe(zuRcTipRefresh);
+      ZU_RC_TIP_SUB = true;
+    }
+  }
+  function zuRcTipUnwire() {
+    if (!ZU_RC_TIP_WIRED) return;
+    ZU_RC_TIP_WIRED = false;
+    document.removeEventListener("pointerdown", zuRcTipOnDown, true);
+    document.removeEventListener("keydown", zuRcTipOnKey, true);
+    if (ZU_RC_TIP_SUB && typeof zuRcStoreUnsubscribe === "function") { try { zuRcStoreUnsubscribe(zuRcTipRefresh); } catch (e) { } }
+    ZU_RC_TIP_SUB = false;
+  }
+  /* 停留期间年龄走动：仅打开期间存在的 1s 心跳驱动重渲染（签名幂等：foot 年龄与过期子行文案不变时不写 DOM）。
+   * 用 setTimeout 自续约而不是 setInterval——不新增 interval（轮播分片的「零新增 interval」源码契约覆盖本区段），
+   * 且每拍结算后句柄即清零，关闭 / dispose / stale 时下一拍不再续约。 */
+  function zuRcTipAgeStart() {
+    if (ZU_RC_TIP_AGE_T || typeof setTimeout !== "function") return;
+    ZU_RC_TIP_AGE_T = setTimeout(function () {
+      ZU_RC_TIP_AGE_T = 0;
+      if (!ZU_RC_TIP_OPEN || stale() || zuRcTipMobile()) return;
+      try { zuRcTipRender(false); } catch (e) { return; }
+      zuRcTipAgeStart();
+    }, 1000);
+    if (ZU_RC_TIP_AGE_T && typeof ZU_RC_TIP_AGE_T.unref === "function") ZU_RC_TIP_AGE_T.unref();
+  }
+  function zuRcTipAgeStop() {
+    if (ZU_RC_TIP_AGE_T) { try { clearTimeout(ZU_RC_TIP_AGE_T); } catch (e) { } ZU_RC_TIP_AGE_T = 0; }
+  }
+  function zuRcTipShow(anchor, tab, metricId, pin) {
+    if (zuRcTipMobile() || !zuRcTipMasterOn()) return;
+    if (typeof window === "undefined" || !document || !document.body) return;
+    if (!anchor || !anchor.isConnected) return;
+    zuRcTipEnsure();
+    zuRcTipWire();
+    ZU_RC_TIP_ANCHOR = anchor;
+    ZU_RC_TIP_PIN = !!pin;
+    ZU_RC_TIP_HOVER = !pin;
+    ZU_RC_TIP_METRIC = metricId || "";
+    ZU_RC_TIP_TAB = tab || zuRcTipDefaultTab();
+    var tabs = zuRcTipTabs();
+    if (!tabs.some(function (t) { return t[0] === ZU_RC_TIP_TAB; })) ZU_RC_TIP_TAB = "overview";
+    clearTimeout(ZU_RC_TIP_CLOSE_T);
+    ZU_RC_TIP_CLOSE_T = 0;
+    ZU_RC_TIP_OPEN = true;
+    /* MAJOR-1：打开即申请放宽采样（details 全指标）——空闲窗口无人搭车也要立即生效；sig 去重幂等 */
+    try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(); } catch (eWr) { }
+    ZU_RC_TIP.__zuTipSig = "";
+    zuRcTipRender(true, true);   /* 打开 / API 切页签：用户动作，不受焦点冻结 */
+    ZU_RC_TIP.style.display = "flex";
+    zuRcTipPlace();
+    zuRcTipAgeStart();
+  }
+  /* 关闭请求：hover 打开（非固定）→ 260ms 宽限（移入浮层即取消）；固定 / Esc / 外点 → 立即 */
+  function zuRcTipHide() {
+    if (!ZU_RC_TIP_OPEN) return;
+    if (ZU_RC_TIP_HOVER && !ZU_RC_TIP_PIN) {
+      if (ZU_RC_TIP_CLOSE_T) return;
+      ZU_RC_TIP_CLOSE_T = setTimeout(function () { ZU_RC_TIP_CLOSE_T = 0; zuRcTipHideNow(); }, 260);
+      return;
+    }
+    zuRcTipHideNow();
+  }
+  function zuRcTipHideNow() {
+    zuRcTipAgeStop();
+    clearTimeout(ZU_RC_TIP_CLOSE_T);
+    ZU_RC_TIP_CLOSE_T = 0;
+    ZU_RC_TIP_OPEN = false;
+    /* MAJOR-1：关闭即收回放宽（details 回落）——GPU/温度/电池/进程等采集器不用等下一个无关重算 */
+    try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(); } catch (eWr2) { }
+    ZU_RC_TIP_PIN = false;
+    ZU_RC_TIP_HOVER = false;
+    ZU_RC_TIP_ANCHOR = null;
+    ZU_RC_TIP_EVTKEY = "";
+    if (ZU_RC_TIP) ZU_RC_TIP.style.display = "none";
+  }
+  function zuRcTipIsOpen() { return !!ZU_RC_TIP_OPEN; }
+  function zuRcTipWants() { return { want: !!ZU_RC_TIP_OPEN, details: !!ZU_RC_TIP_OPEN }; }
+  function zuRcTipDispose() {
+    zuRcTipUnwire();
+    zuRcTipAgeStop();
+    clearTimeout(ZU_RC_TIP_CLOSE_T);
+    ZU_RC_TIP_CLOSE_T = 0;
+    ZU_RC_TIP_OPEN = false;
+    ZU_RC_TIP_PIN = false;
+    ZU_RC_TIP_HOVER = false;
+    ZU_RC_TIP_ANCHOR = null;
+    ZU_RC_TIP_EVTKEY = "";
+    if (ZU_RC_TIP) {
+      ZU_RC_TIP.removeEventListener("mouseenter", zuRcTipOnEnter);
+      ZU_RC_TIP.removeEventListener("mouseleave", zuRcTipOnLeave);
+      ZU_RC_TIP.removeEventListener("click", zuRcTipOnTap);
+      ZU_RC_TIP.removeEventListener("change", zuRcTipOnChange);
+      try { ZU_RC_TIP.remove(); } catch (e) { }
+      ZU_RC_TIP = null;
+    }
+  }
+  function zuRcTipOnEnter() { clearTimeout(ZU_RC_TIP_CLOSE_T); ZU_RC_TIP_CLOSE_T = 0; }   /* 进入浮层保活 */
+  function zuRcTipOnLeave() {
+    if (!ZU_RC_TIP_OPEN || ZU_RC_TIP_PIN) return;
+    clearTimeout(ZU_RC_TIP_CLOSE_T);
+    ZU_RC_TIP_CLOSE_T = setTimeout(function () { ZU_RC_TIP_CLOSE_T = 0; zuRcTipHideNow(); }, 260);
+  }
+  /* 外点关闭（Esc 优先级：设置面板 > 资源中心菜单 > tooltip——有更高层浮层开着时不抢） */
+  function zuRcTipOnDown(e) {
+    if (!ZU_RC_TIP_OPEN || stale()) return;
+    var t = e && e.target;
+    if (ZU_RC_TIP.contains && t && ZU_RC_TIP.contains(t)) return;
+    if (t && t.closest && t.closest(".zu-rc-root,.zu-rc-menu")) return;   /* 顶栏锚点/菜单上的点击由顶栏协议处理 */
+    zuRcTipHideNow();
+  }
+  function zuRcTipOnKey(e) {
+    if (!ZU_RC_TIP_OPEN || stale()) return;
+    if (!e || e.key !== "Escape") return;
+    try {
+      if (document.querySelector(".zusage-panel.open")) return;   /* 设置面板优先 */
+      if (document.querySelector(".zu-rc-menu")) return;          /* 顶栏菜单优先 */
+    } catch (e2) { }
+    zuRcTipHideNow();
+  }
+  function zuRcTipRefresh() {
+    if (!ZU_RC_TIP_OPEN || stale() || zuRcTipMobile()) return;
+    zuRcTipRender(false);
+  }
+
+  /* ---------- 设置入口：复用 09 分片既有开启链（gear.click 打开面板 → 导航项点击=activateSettingsSec），
+   * 子页经 05-resmon-settings 的 zuRcSetOpenSub（幂等：写 Tab 键 + 置子页 + 重渲染分区；不再依赖
+   * querySelector('[data-zu-rc-sub=…]) 的生产端）。子 Tab 键写裸字符串（读取端双编码兼容保留）。 */
+  function zuRcTipOpenSettings(sub) {
+    try {
+      if (sub) { try { lsSet("zusage3.resTab", sub); } catch (eLS) { } }
+      var panel = document.querySelector(".zusage-panel.zu-settings.open");
+      if (!panel) {
+        var gears = document.querySelectorAll(".zu-gear"), i, gear = null;
+        for (i = 0; i < gears.length; i++) if (gears[i].isConnected) { gear = gears[i]; break; }
+        if (gear) gear.click();   /* 既有开启路径：syncPanel / 红点 ack / 定位全在原监听里 */
+        panel = document.querySelector(".zusage-panel.zu-settings.open");
+      }
+      if (!panel) return;
+      var nav = panel.querySelector('.zu-navitem[data-sec="resmon"]');
+      if (nav && !nav.hasAttribute("aria-current")) nav.click();   /* 面板委托 → activateSettingsSec("resmon") */
+      else if (nav) nav.focus();
+      if (sub && typeof zuRcSetOpenSub === "function") zuRcSetOpenSub(sub);
+    } catch (e) { try { FATAL.rcTipSettings = String((e && e.message) || e); } catch (e2) { } }
+  }
+
+  /* ---------- 交互委托：交互响应同步落地（不用 rAF 合并关键路径） ---------- */
+  function zuRcTipOnTap(e) {
+    if (stale() || !ZU_RC_TIP_OPEN) return;
+    var el = e.target && e.target.closest ? e.target.closest("[data-zu-rc-tab],[data-zu-rc-pin],[data-zu-rc-settings],[data-zu-rc-close],[data-zu-rc-report],[data-zu-rc-event],[data-zu-rc-retry],[data-zu-rc-period]") : null;
+    if (!el) return;
+    var d = el.getAttribute("data-zu-rc-tab");
+    if (d) {
+      ZU_RC_TIP_TAB = d;
+      ZU_RC_TIP_METRIC = "";
+      ZU_RC_TIP_EVTKEY = "";
+      zuRcTipRender(true, true);   /* Tab 切换才重置滚动；用户动作（鼠标点页签时按钮已拿到焦点） */
+      return;
+    }
+    if (el.hasAttribute("data-zu-rc-pin")) {
+      ZU_RC_TIP_PIN = !ZU_RC_TIP_PIN;
+      if (ZU_RC_TIP_PIN) ZU_RC_TIP_HOVER = false;
+      zuRcTipRender(false, true);
+      return;
+    }
+    if (el.hasAttribute("data-zu-rc-settings")) { zuRcTipOpenSettings(""); return; }
+    if (el.hasAttribute("data-zu-rc-close")) { zuRcTipHideNow(); return; }
+    if (el.hasAttribute("data-zu-rc-report")) { zuRcTipOpenSettings("maintenance"); return; }
+    if (el.hasAttribute("data-zu-rc-event")) {
+      var key = el.getAttribute("data-zu-rc-event");
+      ZU_RC_TIP_EVTKEY = ZU_RC_TIP_EVTKEY === key ? "" : key;
+      zuRcTipRender(false, true);
+      return;
+    }
+    if (el.hasAttribute("data-zu-rc-retry")) {
+      if (typeof pluginRequest === "function") { try { pluginRequest("sysmon-refresh", {}); } catch (ePR) { } }
+      return;
+    }
+    if (el.hasAttribute("data-zu-rc-period")) {
+      var p = parseInt(el.getAttribute("data-zu-rc-period"), 10);
+      if (p === 1 || p === 5 || p === 15) ZU_RC_TIP_PERIOD = p;
+      zuRcTipRender(false, true);
+    }
+  }
+  function zuRcTipOnChange(e) {
+    if (stale() || !ZU_RC_TIP_OPEN) return;
+    var el = e.target;
+    if (!el || !el.getAttribute) return;
+    if (el.hasAttribute("data-zu-rc-trendmetric")) {
+      var v = el.value;
+      if (zuRcMetricDef(v)) ZU_RC_TIP_TREND = v;
+      zuRcTipRender(false, true);   /* 改下拉框时焦点就在下拉框上 */
+      return;
+    }
+    if (el.hasAttribute("data-zu-rc-diagfilter")) {
+      ZU_RC_TIP_FILTER = el.value || "all";
+      ZU_RC_TIP_EVTKEY = "";
+      zuRcTipRender(false, true);
+      return;
+    }
+    if (el.hasAttribute("data-zu-rc-sort")) {
+      var v2 = el.value;
+      if (["cpu", "memory", "type"].indexOf(v2) >= 0) ZU_RC_TIP_SORT = v2;
+      zuRcTipRender(false, true);
+    }
+  }
+/* src/overlay/05-resmon-topbar.js —— 资源中心顶部组件：宿主顶栏锚点对账挂载、三皮肤渲染、密度/自动折叠、范围菜单与 +N 菜单。
+ * 接口（specs/resource-center-interfaces.md §B.7）：zuRcTopSync / zuRcTopMounted / zuRcTopWants / zuRcTopDispose。
+ * 数据全部来自 zuRcStoreView(id, scope, ctx)；锚点 = header[data-testid="workspace-header"] > div > div:last-child
+ * 首子节点之前（margin-right:8px、自身 no-drag），React 会挤位/清除 → 周期对账（600ms heavy 拍 + 本模块一个
+ * ResizeObserver 与一个 MutationObserver，不新增 window resize/scroll）。宿主顶栏内容盒只有 32px：皮肤 A 高 30px。 */
+var ZU_RC_TOP_CSS =
+  ".zu-rc-root{-webkit-app-region:no-drag;margin-right:8px;flex:0 0 auto;align-self:center;display:flex;max-width:100%;" +
+  "font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);" +
+  "font-size:calc(var(--ui-font-size,14px) - 3px);line-height:1.2;color:var(--color-foreground,#e2e2e2);}" +
+  ".zu-rc-monitor{display:flex;align-items:stretch;gap:0;box-sizing:border-box;border:1px solid var(--color-border,rgba(128,128,128,.3));" +
+  "border-radius:8px;height:28px;padding:2px 4px;background:var(--color-background,#171717);white-space:nowrap;max-width:100%;overflow:hidden;}" +
+  ".zu-rc-skin-A.zu-rc-monitor{height:30px;}" +
+  ".zu-rc-iconly.zu-rc-monitor{height:26px;padding:2px 5px;border-radius:7px;}" +
+  ".zu-rc-root button{-webkit-app-region:no-drag;appearance:none;-webkit-appearance:none;box-sizing:border-box;background:transparent;border:0;" +
+  "color:inherit;font:inherit;line-height:inherit;padding:2px 6px;margin:0;display:flex;align-items:center;gap:4px;border-radius:4px;cursor:pointer;}" +
+  ".zu-rc-root button:focus-visible{outline:1px solid var(--color-border,#888);outline-offset:-1px;}" +
+  ".zu-rc-scope + .zu-rc-metric,.zu-rc-legend + .zu-rc-metric,.zu-rc-metric + .zu-rc-metric{border-left:1px solid var(--color-border,rgba(128,128,128,.3));border-top-left-radius:0;border-bottom-left-radius:0;}" +
+  ".zu-rc-mico{display:inline-flex;flex:0 0 auto;color:var(--color-tooltip-tag-foreground,#a0a0a0);}" +
+  ".zu-rc-mico svg,.zu-rc-legend svg,.zu-rc-ovf svg{width:13px;height:13px;}.zu-rc-scope svg{width:12px;height:12px;}" +
+  ".zu-rc-scope-text{font-size:max(10px,calc(var(--ui-font-size,14px) - 4px));}" +
+  ".zu-rc-legend{flex-direction:column;justify-content:center;gap:0;}" +
+  ".zu-rc-leg-row{display:block;font-size:max(10px,calc(var(--ui-font-size,14px) - 4px));line-height:1.15;text-align:left;}" +
+  ".zu-rc-legend-inline{font-size:max(10px,calc(var(--ui-font-size,14px) - 4px));}" +
+  ".zu-rc-mstack{display:flex;flex-direction:column;gap:1px;line-height:1.2;justify-content:center;min-width:0;}" +
+  ".zu-rc-mpair{display:flex;align-items:baseline;gap:4px;}" +
+  ".zu-rc-lab{font-size:max(10px,calc(var(--ui-font-size,14px) - 4px));color:var(--color-tooltip-tag-foreground,#a0a0a0);}" +
+  ".zu-rc-val,.zu-rc-sep{white-space:nowrap;}" +
+  ".zu-rc-val{font-size:calc(var(--ui-font-size,14px) - 3px);font-weight:600;font-variant-numeric:tabular-nums;}" +
+  ".zu-rc-sep{color:var(--color-tooltip-tag-foreground,#a0a0a0);}" +
+  ".zu-rc-track{position:relative;flex:0 0 auto;height:2px;border-radius:2px;background:var(--color-border,rgba(128,128,128,.25));max-width:90px;overflow:hidden;margin-top:1px;}" +
+  ".zu-rc-track i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:currentColor;display:block;}" +
+  ".zu-rc-ovf{font-size:max(10px,calc(var(--ui-font-size,14px) - 4px));background:var(--color-background-secondary,rgba(127,127,127,.18));border-radius:4px;padding:2px 5px;margin:0 2px;align-self:center;}" +
+  ".zu-rc-muted{color:var(--color-tooltip-tag-foreground,#a0a0a0);}" +
+  ".zu-rc-green{color:#40bd83;}.zu-rc-yellow{color:#e5b94e;}.zu-rc-red{color:#ed6666;}.zu-rc-dim{color:#8b8b8b;}.zu-rc-blue{color:#82aaff;}.zu-rc-purple{color:#c0a2ed;}" +
+  ".zu-light .zu-rc-green{color:#087a4c;}.zu-light .zu-rc-yellow{color:#916400;}.zu-light .zu-rc-red{color:#bd3538;}" +
+  ".zu-light .zu-rc-blue{color:#315fb9;}.zu-light .zu-rc-purple{color:#7c4ab1;}.zu-light .zu-rc-dim{color:#6b6b6b;}" +   // 浅色下弱化文字也要 ≥ 4.5:1（#8b8b8b 在 #fafafa 上只有 3.26:1）
+  ".zu-rc-density-compact .zu-rc-lab,.zu-rc-density-minimal .zu-rc-lab," +
+  ".zu-rc-density-compact .zu-rc-track,.zu-rc-density-minimal .zu-rc-track{display:none;}" +
+  ".zu-rc-density-compact button{padding:2px 4px;}.zu-rc-density-minimal button{padding:2px 3px;}" +
+  ".zu-rc-density-minimal .zu-rc-scope-text{display:none;}" +
+  ".zu-rc-density-minimal .zu-rc-leg-row,.zu-rc-density-minimal .zu-rc-legend-inline{font-size:max(8px,calc(var(--ui-font-size,14px) - 6px));}" +
+  ".zu-rc-menu{position:fixed;z-index:2147483000;-webkit-app-region:no-drag;box-sizing:border-box;min-width:150px;max-width:300px;max-height:60vh;overflow:auto;" +
+  "padding:4px;border:1px solid var(--color-popover-border,var(--color-border,rgba(128,128,128,.3)));border-radius:8px;background:var(--color-background,#202020);" +
+  "box-shadow:0 6px 20px rgba(0,0,0,.25);font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);" +
+  "font-size:calc(var(--ui-font-size,14px) - 3px);line-height:1.3;color:var(--color-foreground,#e2e2e2);}" +
+  ".zu-rc-menu-title{font-size:max(10px,calc(var(--ui-font-size,14px) - 4px));color:var(--color-tooltip-tag-foreground,#a0a0a0);padding:2px 6px 4px;white-space:nowrap;}" +
+  ".zu-rc-menu button{display:flex;align-items:center;gap:6px;width:100%;text-align:left;background:transparent;border:0;color:inherit;font:inherit;" +
+  "padding:4px 6px;border-radius:5px;cursor:pointer;white-space:nowrap;}" +
+  ".zu-rc-menu button:hover{background:var(--color-background-secondary,rgba(127,127,127,.16));}" +
+  ".zu-rc-menu button:focus-visible{outline:1px solid var(--color-border,#888);outline-offset:-1px;}" +
+  ".zu-rc-menu svg{width:13px;height:13px;flex:0 0 auto;color:var(--color-tooltip-tag-foreground,#a0a0a0);}" +
+  ".zu-rc-menu .zu-rc-grow{flex:1 1 auto;min-width:8px;overflow:hidden;text-overflow:ellipsis;}" +
+  ".zu-rc-menu .zu-rc-sel{background:var(--color-background-secondary,rgba(127,127,127,.12));}" +
+  ".zu-rc-menu .zu-rc-menu-val{font-variant-numeric:tabular-nums;font-weight:600;}";
+/* 几何常量：下限沿用 demo 语义；标题最小安全宽 200px 与边距 28px 为宿主实测
+ * （02-host-contract §2：拖拽行 p-2、右组 180px、标题簇 min-w-0 可收缩，挤压优先牺牲标题）。
+ * 可用宽度不封顶（2026-11-29 用户决定：有空间就不折叠）。此前沿用 demo 的 620px 上限：2560px 宽的窗口上组件
+ * 被卡在 620px、折掉 2 项，标题与组件之间却空着 1110px。标题预留与边距照旧，宽窗口上会话标题不会被挤穿。 */
+var ZU_RC_TOP_MIN_AVAIL = 27, ZU_RC_TOP_TITLE_MIN = 200, ZU_RC_TOP_MARGIN = 28;
+var ZU_RC_TOP_TITLE_FLOOR = 48;   // 标题挤压下限：常规档位为标题预留 TITLE_MIN；最后一级图标入口只要求不把标题挤到下限以下（designs/11：360px 仍有图标入口）
+var zuRcTopRoot = null, zuRcTopMon = null, zuRcTopLead = null, zuRcTopOvf = null, zuRcTopOvfTxt = null;
+var zuRcTopItems = [];
+var zuRcTopHidden = [], zuRcTopScopes = [], zuRcTopDensity = "full";
+var zuRcTopIconMode = false, zuRcTopForced = false, zuRcTopVisible = false;
+var zuRcTopAvail = 0, zuRcTopAvailNarrow = 0, zuRcTopDecidedAt = -1, zuRcTopDirty = true, zuRcTopCfgSig = "";
+var zuRcTopGeomDirty = true;   /* 宽度可能变化的信号：初值、重挂插入、ResizeObserver 回调置位，run 消费后清零 */
+var zuRcTopWhy = "pending";   /* 最近一次决策的结论：pending（还没决策过）/ mounted / no-anchor / narrow。总开关、位置、整窗远端、指标全关、配置读不到不靠它——zuRcTopStatus 按当前配置现算，开关刚翻转时读不到过时的原因 */
+var zuRcTopSyncAt = 0, zuRcTopSyncTimer = 0;
+var zuRcTopMenuEl = null, zuRcTopMenuKind = "", zuRcTopMenuAnchor = null, zuRcTopMenuSig = "";
+var zuRcTopRO = null, zuRcTopMO = null, zuRcTopDocOn = false;
+var zuRcTopStoreFn = null, zuRcTopStoreBound = false;
+function zuRcTopAlive() {
+  return !stale() && window.__zusageMobileMode !== true;
+}
+function zuRcTopCfgSafe() {
+  try { if (typeof zuRcCfg === "function") return zuRcCfg() || null; } catch (e) { }
+  return null;
+}
+function zuRcTopIconSvg(name) {
+  try { if (typeof zuRcIcon === "function") return zuRcIcon(name, "") || ""; } catch (e) { }
+  return "";
+}
+function zuRcTopEsc(s) {
+  try { if (typeof zuRcEsc === "function") return zuRcEsc(s); } catch (e) { }
+  return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function zuRcTopName(def) {
+  return state && state.lang === "en" ? (def.en || def.zh) : (def.zh || def.en);
+}
+function zuRcTopShort(def) {
+  return state && state.lang === "en" ? (def.shortEn || def.en || def.zh) : (def.short || def.zh);
+}
+function zuRcTopFull(def) {
+  return state && state.lang === "en" ? (def.en || def.zh) : (def.zh || def.short || def.en);
+}
+function zuRcTopScopeDefOf(id) {
+  try {
+    if (typeof zuRcScopeDef === "function") return zuRcScopeDef(id);
+    if (typeof ZU_RC_SCOPES !== "undefined" && ZU_RC_SCOPES) {
+      for (var i = 0; i < ZU_RC_SCOPES.length; i++) if (ZU_RC_SCOPES[i].id === id) return ZU_RC_SCOPES[i];
+    }
+  } catch (e) { }
+  return { id: id, zh: id, short: id, en: id, shortEn: id, icon: "monitor" };
+}
+function zuRcTopMetricDefOf(id) {
+  try {
+    if (typeof zuRcMetricDef === "function") { var d = zuRcMetricDef(id); if (d) return d; }
+    if (typeof ZU_RC_METRICS !== "undefined" && ZU_RC_METRICS) {
+      for (var i = 0; i < ZU_RC_METRICS.length; i++) if (ZU_RC_METRICS[i].id === id) return ZU_RC_METRICS[i];
+    }
+  } catch (e) { }
+  return { id: id, zh: id, en: id, icon: id };
+}
+/* ---- 入口：幂等对账（内部 250ms 节流，几何判定带 24px 双向迟滞） ---- */
+function zuRcTopSync() {
+  if (window.__zusageMobileMode === true) { zuRcTopTeardown(); return; }   // 移动端不渲染设置分区，状态行不可达
+  if (stale()) return;
+  /* 未启用零开销：总开关关时不进节流、不留定时器（曾挂载过才拆一次）。
+   * 节流定时器只能为「确实要重判几何」而存在——否则功能关闭时每次对账拍都会留一个 250ms 尾随定时器。 */
+  var cfg0 = zuRcTopCfgSafe();
+  if (!cfg0 || !zuRcMasterOn()) {
+    if (zuRcTopRoot) { zuRcTopTeardown(); }
+    return;   // 这条出口不经过 zuRcTopRun，也不写原因码：总开关 / 配置读不到由 zuRcTopStatus 按当前配置现算 */
+  }
+  var now = Date.now();
+  var wait = 250 - (now - zuRcTopSyncAt);
+  if (wait > 0) {
+    if (!zuRcTopSyncTimer) {
+      zuRcTopSyncTimer = setTimeout(function () {
+        zuRcTopSyncTimer = 0;
+        if (zuRcTopAlive()) { zuRcTopSyncAt = Date.now(); zuRcTopRun(); }
+      }, wait + 1);
+    }
+    return;
+  }
+  zuRcTopSyncAt = now;
+  zuRcTopRun();
+}
+function zuRcTopMounted() {
+  return !!(zuRcTopVisible && zuRcTopRoot && zuRcTopRoot.isConnected !== false && zuRcTopRoot.parentNode);
+}
+function zuRcTopStatus() {   /* 设置页用：只读，不触发任何挂载决策、不量几何 */
+  if (zuRcTopMounted()) return { why: "mounted", mounted: true };
+  if (window.__zusageMobileMode === true) return { why: "off", mounted: false };
+  var cfg = zuRcTopCfgSafe();
+  if (!cfg) return { why: "unavailable", mounted: false };
+  if (!zuRcMasterOn()) return { why: "off", mounted: false };
+  if (zuRcTopAllRemote()) return { why: "remote", mounted: false };
+  if (!zuRcTopVisibleList(cfg, zuRcTopScopesFor(cfg)).length) return { why: "empty", mounted: false };
+  /* 走到这里说明按配置应该挂：没挂只可能是上一次决策的几何结论；其余（开关刚翻转、决策还没跑）一律等判定 */
+  return { why: (zuRcTopWhy === "no-anchor" || zuRcTopWhy === "narrow") ? zuRcTopWhy : "pending", mounted: false };
+}
+function zuRcTopWants() {
+  var want = zuRcTopMounted();
+  if (want && !zuRcMasterOn()) want = false;
+  return { want: want, details: false };
+}
+function zuRcTopDispose() {
+  zuRcTopTeardown();
+  if (zuRcTopSyncTimer) { clearTimeout(zuRcTopSyncTimer); zuRcTopSyncTimer = 0; }
+}
+/* ---- 守卫撤除（可重挂）与销毁清理 ---- */
+function zuRcTopTeardown() {
+  zuRcTopCloseMenu();
+  if (zuRcTopRO) { try { zuRcTopRO.disconnect(); } catch (e) { } zuRcTopRO = null; }
+  if (zuRcTopMO) { try { zuRcTopMO.disconnect(); } catch (e) { } zuRcTopMO = null; }
+  if (zuRcTopDocOn) {
+    try { document.removeEventListener("pointerdown", zuRcTopDocDown, true); } catch (e) { }
+    try { document.removeEventListener("keydown", zuRcTopDocKey, true); } catch (e) { }
+    zuRcTopDocOn = false;
+  }
+  if (zuRcTopStoreBound && zuRcTopStoreFn) {
+    try { if (typeof zuRcStoreUnsubscribe === "function") zuRcStoreUnsubscribe(zuRcTopStoreFn); } catch (e) { }
+  }
+  zuRcTopStoreBound = false; zuRcTopStoreFn = null;
+  if (zuRcTopRoot) { try { zuRcTopRoot.remove(); } catch (e) { } }
+  zuRcTopRoot = null; zuRcTopMon = null; zuRcTopLead = null; zuRcTopOvf = null; zuRcTopOvfTxt = null;
+  zuRcTopItems = []; zuRcTopHidden = []; zuRcTopScopes = [];
+  zuRcTopIconMode = false; zuRcTopForced = false; zuRcTopVisible = false;
+  zuRcTopDecidedAt = -1; zuRcTopDirty = true; zuRcTopCfgSig = ""; zuRcTopGeomDirty = true;
+}
+function zuRcTopDocDown(e) {
+  if (stale() || !zuRcTopMenuEl) return;
+  var t = e && e.target;
+  if (t && zuRcTopMenuEl.contains(t)) return;
+  if (t && zuRcTopMenuAnchor && typeof zuRcTopMenuAnchor.contains === "function" && zuRcTopMenuAnchor.contains(t)) return;
+  zuRcTopCloseMenu();
+}
+function zuRcTopDocKey(e) {
+  if (stale() || !zuRcTopMenuEl) return;
+  var k = e && e.key;
+  if (k === "Escape" || k === "Esc") {
+    zuRcTopCloseMenu();
+    if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+  }
+}
+function zuRcTopOnStore() {
+  if (zuRcTopAlive()) zuRcTopSync();
+}
+/* ---- 主流程 ---- */
+/* 整窗皆远端（所有带 sid 的 pane 都带工作区身份）→ 顶栏显示的是本机资源，fail-closed 不挂 */
+function zuRcTopAllRemote() {
+  var list = null;
+  try { list = typeof instances !== "undefined" ? instances : null; } catch (e) { list = null; }
+  if (!list || !list.length) return false;
+  var n = 0, remote = 0;
+  for (var i = 0; i < list.length; i++) {
+    try {
+      var inst = list[i];
+      if (!inst || typeof inst.getScope !== "function") continue;
+      var sc = inst.getScope();
+      if (!sc || !sc.sid) continue;
+      n++;
+      if (sc.identity) remote++;
+    } catch (e) { }
+  }
+  return n > 0 && remote === n;
+}
+function zuRcTopRun() {
+  if (stale()) return;
+  if (window.__zusageMobileMode === true) { zuRcTopTeardown(); return; }
+  if (!zuRcMasterOn()) { zuRcTopTeardown(); return; }
+  var cfg = zuRcTopCfgSafe();
+  if (!cfg) { zuRcTopTeardown(); return; }
+  if (zuRcTopAllRemote()) {
+    zuRcTopTeardown();
+    try { FATAL.rcTopRemote = 1; } catch (e) { }
+    return;
+  }
+  try { if (FATAL.rcTopRemote) FATAL.rcTopRemote = 0; } catch (e) { }
+  /* 先算可见列表：全指标关闭走隐藏入口（保留观察器与订阅），不建根不重挂，防「建根→拆」每拍循环 */
+  var scopes = zuRcTopScopesFor(cfg);
+  var list = zuRcTopVisibleList(cfg, scopes);
+  if (!list.length) {
+    zuRcTopScopes = scopes;
+    zuRcTopCloseMenu();
+    zuRcTopHideEntry("empty");
+    return;
+  }
+  var anc = zuRcTopFindAnchor();
+  if (!anc) {
+    zuRcTopTeardown();
+    zuRcTopWhy = "no-anchor";
+    try { FATAL.rcAnchor = "none"; } catch (e) { }
+    return;
+  }
+  try { if (FATAL.rcAnchor === "none") FATAL.rcAnchor = 0; } catch (e) { }
+  var sig = zuRcTopCfgSigOf(cfg);
+  if (sig !== zuRcTopCfgSig) { zuRcTopCfgSig = sig; zuRcTopDirty = true; }
+  zuRcTopEnsureMounted(anc);
+  /* 宽度变化信号只来自 ResizeObserver / 重挂插入（GeomDirty）；数据帧与 600ms 拍不做几何重测 */
+  var avail = zuRcTopAvail, availMoved = false;
+  if (zuRcTopGeomDirty) {
+    zuRcTopGeomDirty = false;
+    avail = zuRcTopAvailWidth(anc);
+    zuRcTopAvail = avail;
+    zuRcTopAvailNarrow = zuRcTopAvailWidth(anc, ZU_RC_TOP_TITLE_FLOOR);   // 图标入口一级的安全判定：标题不被挤到下限以下即可
+    /* 迟滞按「当前形态实际依据的可用宽度」算：常规形态看 avail；图标形态 / 入口隐藏时看两者较大值
+       （重挂只能经图标一级发生，常规值在钳底区间里恒 27 看不到变化，否则隐藏后永不回升、图标形态下标题被挤穿也不重判） */
+    availMoved = Math.abs(zuRcTopEffAvail(avail) - zuRcTopDecidedAt) >= 24;
+  }
+  var need = zuRcTopDirty || zuRcTopDecidedAt < 0 || availMoved;
+  if (!need) {
+    /* 原地写值；只有刚写过值（内容可能变宽）才复核一次溢出 */
+    if (zuRcTopWriteValues(cfg) && zuRcTopMeasure() > avail + 1) need = true;
+  }
+  if (need) {
+    zuRcTopDecide(cfg, avail, scopes, list);
+    zuRcTopDecidedAt = zuRcTopEffAvail(avail);
+    zuRcTopDirty = false;
+  }
+  if (zuRcTopMenuEl) zuRcTopRefreshMenu(cfg);
+  zuRcTopSyncLite();
+}
+function zuRcTopEffAvail(avail) {
+  return (zuRcTopIconMode || !zuRcTopVisible) ? Math.max(avail, zuRcTopAvailNarrow) : avail;
+}
+function zuRcTopCfgSigOf(cfg) {
+  var m = cfg.metrics || {};
+  return [cfg.skin, cfg.format, cfg.activeScope, cfg.autoCollapse ? 1 : 0, cfg.alertPriority ? 1 : 0,
+    (cfg.enabledScopes || []).join(","), (cfg.compareScopes || []).join(","), (cfg.metricOrder || []).join(","),
+    ["cpu", "memory", "storage", "network", "diskIo", "gpu", "temperature", "battery", "processes", "uptime", "performance"].map(function (k) { return m[k] ? 1 : 0; }).join("")].join("|");
+}
+function zuRcTopFindAnchor() {
+  try {
+    var h = document.querySelector('header[data-testid="workspace-header"]');
+    if (!h || h.isConnected === false) return null;
+    var row = h.firstElementChild;
+    if (!row) return null;
+    var group = row.lastElementChild;
+    if (!group || typeof group.getBoundingClientRect !== "function") return null;
+    if (typeof group.querySelector !== "function" || !group.querySelector("button")) return null;
+    return { header: h, row: row, group: group };
+  } catch (e) { return null; }
+}
+function zuRcTopAvailWidth(anc, titleMin) {
+  var w = 0, natW = 0, lead = 0, r;
+  try { r = anc.row.getBoundingClientRect(); if (r && r.width) w = r.width; } catch (e) { }
+  if (!w) { try { r = anc.header.getBoundingClientRect(); if (r && r.width) w = r.width; } catch (e) { } }
+  try { r = anc.group.getBoundingClientRect(); if (r && r.width) natW = r.width; } catch (e) { }
+  /* 标题簇左缘到行右缘才是「标题 + 原生按钮 + 本组件」的分配空间。宿主标题栏行首有左侧区域（ZCode 4.0.0 真机
+   * 标题簇从 x=237 开始，行从 x=5 开始）：按整个行宽算会多出 232px「可用」，窄窗下顶栏比应占的宽 232px，把会话
+   * 标题挤成 0（2026-11-29 真机验收 1024 / 800 / 360px 三档实测）。标题簇 = 行首格；它被挤到 0 宽时左缘不动。 */
+  try {
+    var tc = anc.row.firstElementChild;
+    if (tc && tc !== anc.group && tc.getBoundingClientRect) {
+      var tr = tc.getBoundingClientRect(), rr = anc.row.getBoundingClientRect();
+      if (rr && tr && rr.right > tr.left) lead = Math.max(0, tr.left - rr.left);
+    }
+  } catch (eLead) { lead = 0; }
+  /* 规格的「原生操作组实测宽」不含本组件自己：根已挂在操作组里时，把它占的宽度（自身 + 外边距 + 与原生项的列间距）
+   * 减回去。不减的话挂载后可用宽度凭空少一截，中等窗口宽度下显隐取决于历史路径（2026-11-29 夹具验收实证：
+   * 375~420px 一侧挂载后即判放不下，360px 按设计应留的图标入口整体消失）。 */
+  if (zuRcTopRoot && zuRcTopRoot.parentNode === anc.group) {
+    var own = 0, mr = 0, gap = 0;
+    try { own = zuRcTopRoot.getBoundingClientRect().width || 0; } catch (eOwn) { }
+    try { mr = parseFloat(getComputedStyle(zuRcTopRoot).marginRight) || 0; } catch (eMr) { }
+    try { gap = parseFloat(getComputedStyle(anc.group).columnGap) || 0; } catch (eGap) { }
+    natW = Math.max(0, natW - own - mr - gap);
+  }
+  return Math.max(ZU_RC_TOP_MIN_AVAIL, w - lead - (titleMin || ZU_RC_TOP_TITLE_MIN) - natW - ZU_RC_TOP_MARGIN);
+}
+function zuRcTopMeasure() {
+  try {
+    var r = zuRcTopMon.getBoundingClientRect();
+    if (r && typeof r.width === "number" && isFinite(r.width)) return r.width;
+  } catch (e) { }
+  return 1e9;
+}
+function zuRcTopEnsureMounted(anc) {
+  if (!zuRcTopRoot) {
+    zuRcTopRoot = document.createElement("div");
+    zuRcTopRoot.className = "zu-rc-root";
+    zuRcTopRoot.setAttribute("data-zusage-rc", "top");
+    var st = document.createElement("style");
+    st.textContent = ZU_RC_TOP_CSS;
+    zuRcTopRoot.appendChild(st);
+    zuRcTopMon = document.createElement("div");
+    zuRcTopRoot.appendChild(zuRcTopMon);
+  }
+  /* 残骸清扫只在重挂对账（根脱管/换锚）时做；已连接的热路径不做全文档查询 */
+  if (!(zuRcTopRoot.parentNode === anc.group && anc.group.firstElementChild === zuRcTopRoot)) {
+    var olds = null;
+    try { olds = document.querySelectorAll(".zu-rc-root,.zu-rc-menu"); } catch (e) { }
+    if (olds) {
+      for (var i = 0; i < olds.length; i++) {
+        var o = olds[i];
+        if (o !== zuRcTopRoot && o !== zuRcTopMenuEl && typeof o.remove === "function") {
+          try { o.remove(); } catch (e) { }
+        }
+      }
+    }
+    try { anc.group.insertBefore(zuRcTopRoot, anc.group.firstChild); zuRcTopDirty = true; zuRcTopGeomDirty = true; } catch (e) { }
+  }
+  if (typeof ResizeObserver === "function" && !zuRcTopRO) {
+    try {
+      zuRcTopRO = new ResizeObserver(function () { if (zuRcTopAlive()) { zuRcTopGeomDirty = true; zuRcTopSync(); } });
+      zuRcTopRO.observe(anc.header);
+    } catch (e) { zuRcTopRO = null; }
+  } else if (zuRcTopRO && zuRcTopRO.__zuTarget !== anc.header) {
+    try { if (zuRcTopRO.__zuTarget && zuRcTopRO.unobserve) zuRcTopRO.unobserve(zuRcTopRO.__zuTarget); } catch (e) { }
+    try { zuRcTopRO.observe(anc.header); } catch (e) { }
+  }
+  if (zuRcTopRO) zuRcTopRO.__zuTarget = anc.header;
+  if (typeof MutationObserver === "function") {
+    if (!zuRcTopMO) {
+      try {
+        zuRcTopMO = new MutationObserver(function () { if (zuRcTopAlive()) zuRcTopSync(); });
+        zuRcTopMO.observe(anc.header, { childList: true, subtree: true });
+        zuRcTopMO.__zuTarget = anc.header;
+      } catch (e) { zuRcTopMO = null; }
+    } else if (zuRcTopMO.__zuTarget !== anc.header) {
+      /* 宿主替换 header 节点后随新锚重挂，不留死节点订阅 */
+      try { zuRcTopMO.disconnect(); } catch (e) { }
+      try { zuRcTopMO.observe(anc.header, { childList: true, subtree: true }); zuRcTopMO.__zuTarget = anc.header; } catch (e) { }
+    }
+  }
+  zuRcTopEnsureDoc();
+  if (!zuRcTopStoreBound && typeof zuRcStoreSubscribe === "function") {
+    zuRcTopStoreFn = zuRcTopOnStore;
+    try { zuRcStoreSubscribe(zuRcTopStoreFn); zuRcTopStoreBound = true; } catch (e) { zuRcTopStoreFn = null; }
+  }
+}
+function zuRcTopEnsureDoc() {
+  if (zuRcTopDocOn || typeof document.addEventListener !== "function") return;
+  zuRcTopDocOn = true;
+  document.addEventListener("pointerdown", zuRcTopDocDown, true);
+  document.addEventListener("keydown", zuRcTopDocKey, true);
+}
+function zuRcTopSyncLite() {
+  var light = false;
+  try { light = !(document.documentElement && document.documentElement.classList && document.documentElement.classList.contains("dark")); } catch (e) { }
+  try { if (zuRcTopRoot) zuRcTopRoot.classList.toggle("zu-light", light); } catch (e) { }
+  try { if (zuRcTopMenuEl) zuRcTopMenuEl.classList.toggle("zu-light", light); } catch (e) { }
+}
+/* ---- 范围与指标清单（配对合法性：去重、过滤到已启用、不足从启用范围按注册表序补齐） ---- */
+function zuRcTopScopesFor(cfg) {
+  var out = [], en = [], all = (typeof ZU_RC_SCOPES !== "undefined" && ZU_RC_SCOPES) ? ZU_RC_SCOPES : [];
+  for (var i = 0; i < all.length; i++) {
+    if ((cfg.enabledScopes || []).indexOf(all[i].id) >= 0) en.push(all[i].id);
+  }
+  if (!en.length) return out;
+  if (cfg.skin === "C") {
+    var a = cfg.activeScope;
+    out.push(en.indexOf(a) >= 0 ? a : en[0]);
+    return out;
+  }
+  var cs = cfg.compareScopes || [];
+  for (var j = 0; j < cs.length; j++) if (en.indexOf(cs[j]) >= 0 && out.indexOf(cs[j]) < 0) out.push(cs[j]);
+  for (var k = 0; k < en.length && out.length < 2; k++) if (out.indexOf(en[k]) < 0) out.push(en[k]);
+  return out.slice(0, 2);
+}
+function zuRcTopVisibleList(cfg, scopes) {
+  var out = [], order = cfg.metricOrder || [];
+  for (var i = 0; i < order.length; i++) {
+    var id = order[i];
+    if (!(cfg.metrics && cfg.metrics[id])) continue;
+    var def = zuRcTopMetricDefOf(id);
+    if (!def) continue;
+    var ok = false;
+    for (var j = 0; j < scopes.length; j++) {
+      try { if (typeof zuRcApplicable !== "function" || zuRcApplicable(id, scopes[j])) { ok = true; break; } } catch (e) { ok = true; break; }
+    }
+    if (ok) out.push(def);
+  }
+  return out;
+}
+/* ---- 显示模式与自动折叠判定（demo renderMonitor 语义：先降档、再逐项折叠、再图标、最后隐藏） ---- */
+function zuRcTopDecide(cfg, avail, scopes, list) {
+  if (!scopes) scopes = zuRcTopScopesFor(cfg);
+  zuRcTopScopes = scopes;
+  if (!list) list = zuRcTopVisibleList(cfg, scopes);
+  if (!list.length) { zuRcTopHideEntry("empty"); return; }
+  var dens = cfg.format === "auto" ? ["full", "compact", "minimal"] : [["full", "compact", "minimal"].indexOf(cfg.format) >= 0 ? cfg.format : "full"];
+  var i, d;
+  for (i = 0; i < dens.length; i++) {
+    d = dens[i];
+    if (zuRcTopTryFit(list, [], d)) { zuRcTopMarkVisible(); return; }
+  }
+  var lastD = dens[dens.length - 1];
+  if (cfg.autoCollapse) {
+    var allIds = zuRcTopIdsOf(list), shownIds = allIds.slice();
+    var drop = zuRcTopDropOrder(list, cfg);
+    for (i = 0; i < drop.length; i++) {
+      shownIds = shownIds.filter(function (x) { return x !== drop[i]; });
+      var hiddenIds = allIds.filter(function (x) { return shownIds.indexOf(x) < 0; });
+      if (shownIds.length && zuRcTopTryFit(zuRcTopDefsOf(list, shownIds), hiddenIds, lastD)) { zuRcTopMarkVisible(); return; }
+    }
+    if (zuRcTopTryIcon(list, cfg, false, zuRcTopAvailNarrow)) { zuRcTopMarkVisible(); return; }
+    zuRcTopHideEntry();
+    return;
+  }
+  /* autoCollapse=false：不逐项折叠；空间不足仍强制安全降级（极简 → 图标入口）并提示 */
+  if (zuRcTopTryIcon(list, cfg, true, zuRcTopAvailNarrow)) { zuRcTopMarkVisible(); return; }
+  zuRcTopHideEntry();
+}
+function zuRcTopIdsOf(list) {
+  return list.map(function (d) { return d.id; });
+}
+function zuRcTopDefsOf(list, ids) {
+  return list.filter(function (d) { return ids.indexOf(d.id) >= 0; });
+}
+function zuRcTopMarkVisible() {
+  zuRcTopVisible = true;
+  zuRcTopWhy = "mounted";
+  try { if (FATAL.rcTopHidden) FATAL.rcTopHidden = 0; } catch (e) { }
+}
+function zuRcTopHideEntry(why) {
+  zuRcTopVisible = false;
+  zuRcTopWhy = why === "empty" ? "pending" : "narrow";   /* 指标全关不是几何结论：原因由 zuRcTopStatus 按配置现算，这里只把结论复位 */
+  if (zuRcTopRoot) { try { zuRcTopRoot.remove(); } catch (e) { } }
+  try { FATAL.rcTopHidden = 1; } catch (e) { }
+}
+function zuRcTopDropOrder(list, cfg) {
+  var order = zuRcTopIdsOf(list);
+  function rank(def) {
+    var p = cfg.metricPriority && cfg.metricPriority[def.id];
+    if (p !== "high" && p !== "normal" && p !== "low") p = def.prio;
+    var base = p === "high" ? 3 : p === "normal" ? 2 : 1;
+    return (cfg.alertPriority && zuRcTopDanger(def.id) ? 10 : 0) + base;
+  }
+  return order.slice().sort(function (a, b) {
+    var ra = rank(zuRcTopMetricDefOf(a)), rb = rank(zuRcTopMetricDefOf(b));
+    return ra - rb || order.indexOf(b) - order.indexOf(a);
+  });
+}
+function zuRcTopDanger(id) {
+  for (var i = 0; i < zuRcTopScopes.length; i++) {
+    var vm = zuRcTopVM(id, zuRcTopScopes[i]);
+    if (vm && vm.cls === "red") return true;
+  }
+  return false;
+}
+/* ---- 渲染 ---- */
+function zuRcTopTryFit(defs, hiddenIds, dens) {
+  zuRcTopDensity = dens;
+  zuRcTopIconMode = false;
+  zuRcTopRender(defs, hiddenIds, dens);
+  return zuRcTopMeasure() <= zuRcTopAvail + 1;
+}
+function zuRcTopTryIcon(list, cfg, forced, avail) {
+  zuRcTopDensity = "minimal";
+  zuRcTopIconMode = true;
+  zuRcTopForced = !!forced;
+  zuRcTopHidden = zuRcTopIdsOf(list);
+  if (!zuRcTopMon) return false;
+  var cfgSkin = (cfg && cfg.skin) || "C";
+  var focusIn = null;
+  try {
+    var ae = document.activeElement;
+    if (ae && zuRcTopMon.contains(ae)) focusIn = "icon";
+  } catch (e) { }
+  zuRcTopSetCls(zuRcTopMon, "zu-rc-monitor zu-rc-skin-" + cfgSkin + " zu-rc-density-minimal zu-rc-iconly");
+  while (zuRcTopMon.firstChild) { try { zuRcTopMon.removeChild(zuRcTopMon.firstChild); } catch (e) { break; } }
+  zuRcTopLead = null; zuRcTopOvf = null; zuRcTopOvfTxt = null; zuRcTopItems = [];
+  var btn = document.createElement("button");
+  btn.className = "zu-rc-scope zu-rc-iconbtn";
+  btn.setAttribute("type", "button");
+  btn.setAttribute("data-rc-icon", "1");
+  btn.setAttribute("aria-label", L("资源与性能监控", "Resources & performance"));
+  btn.setAttribute("title", L("资源与性能监控", "Resources & performance") + (forced ? " · " + L("空间不足，已临时折叠", "Not enough room") : ""));
+  var ico = document.createElement("span");
+  ico.className = "zu-rc-mico";
+  btn.appendChild(ico);
+  zuRcTopMon.appendChild(btn);
+  zuRcTopBindTip(btn, function () { return "overview"; }, null);
+  if (focusIn === "icon" && btn.focus) { try { btn.focus(); } catch (e) { } }
+  zuRcTopWriteValues(cfg);
+  var ok = zuRcTopMeasure() <= (avail || zuRcTopAvail) + 1;
+  if (!ok) { zuRcTopIconMode = false; }
+  return ok;
+}
+function zuRcTopRender(defs, hiddenIds, dens) {
+  var cfg = zuRcTopCfgSafe();
+  if (!cfg || !zuRcTopMon) return;
+  var skin = cfg.skin === "A" || cfg.skin === "B" ? cfg.skin : "C";
+  var focusId = null;
+  try {
+    var ae = document.activeElement;
+    if (ae && ae.getAttribute && zuRcTopMon.contains(ae)) focusId = ae.getAttribute("data-metric");
+  } catch (e) { }
+  zuRcTopSetCls(zuRcTopMon, "zu-rc-monitor zu-rc-skin-" + skin + " zu-rc-density-" + dens);
+  while (zuRcTopMon.firstChild) { try { zuRcTopMon.removeChild(zuRcTopMon.firstChild); } catch (e) { break; } }
+  zuRcTopItems = []; zuRcTopLead = null; zuRcTopOvf = null; zuRcTopOvfTxt = null;
+  var dual = zuRcTopScopes.length > 1;
+  zuRcTopLead = zuRcTopBuildLead(cfg, skin, dual);
+  if (zuRcTopLead) zuRcTopMon.appendChild(zuRcTopLead);
+  for (var i = 0; i < defs.length; i++) {
+    var rec = zuRcTopBuildItem(defs[i], skin, dual);
+    zuRcTopItems.push(rec);
+    zuRcTopMon.appendChild(rec.btn);
+  }
+  if (hiddenIds && hiddenIds.length) {
+    zuRcTopOvf = document.createElement("button");
+    zuRcTopOvf.className = "zu-rc-ovf";
+    zuRcTopOvf.setAttribute("type", "button");
+    var oIco = document.createElement("span");
+    oIco.className = "zu-rc-mico";
+    zuRcTopOvfTxt = document.createElement("span");
+    zuRcTopOvf.appendChild(oIco);
+    zuRcTopOvf.appendChild(zuRcTopOvfTxt);
+    zuRcTopOvf.addEventListener("click", function () {
+      if (stale()) return;
+      zuRcTopOpenMenu("more", zuRcTopOvf);
+    });
+    zuRcTopMon.appendChild(zuRcTopOvf);
+  }
+  if (focusId) {
+    var b = null;
+    try { b = zuRcTopMon.querySelector('[data-metric="' + focusId + '"]'); } catch (e) { }
+    if (b && b.focus) { try { b.focus(); } catch (e) { } }
+  }
+  zuRcTopHidden = (hiddenIds || []).slice();
+  try {
+    var ds = zuRcTopMon.dataset || (zuRcTopMon.dataset = {});
+    ds.visible = zuRcTopIdsOf(defs).join(",");
+    ds.folded = zuRcTopHidden.join(",");
+    ds.density = dens;
+  } catch (e) { }
+  zuRcTopWriteValues(cfg);
+}
+function zuRcTopBuildLead(cfg, skin, dual) {
+  var btn, ico, txt;
+  if (skin === "C" || !dual) {
+    btn = document.createElement("button");
+    btn.className = "zu-rc-scope";
+    btn.setAttribute("type", "button");
+    var sd = zuRcTopScopeDefOf(zuRcTopScopes[0] || "system");
+    ico = document.createElement("span");
+    ico.className = "zu-rc-mico";
+    ico.innerHTML = zuRcTopIconSvg(sd.icon || "monitor");
+    btn.appendChild(ico);
+    txt = document.createElement("span");
+    txt.className = "zu-rc-scope-text";
+    txt.textContent = zuRcTopShort(sd);
+    btn.appendChild(txt);
+    if (skin === "C") {
+      var down = document.createElement("span");
+      down.className = "zu-rc-mico";
+      down.innerHTML = zuRcTopIconSvg("down");
+      btn.appendChild(down);
+      btn.setAttribute("aria-label", L("切换监控范围", "Switch monitoring scope"));
+      btn.setAttribute("aria-haspopup", "menu");
+    }
+    btn.setAttribute("title", zuRcTopFull(sd));
+    btn.addEventListener("click", function () {
+      if (stale()) return;
+      if (zuRcTopMenuEl && zuRcTopMenuKind === "scope") zuRcTopCloseMenu();
+      else zuRcTopOpenMenu("scope", btn);
+    });
+    return btn;
+  }
+  btn = document.createElement("button");
+  btn.className = "zu-rc-legend";
+  btn.setAttribute("type", "button");
+  btn.setAttribute("aria-haspopup", "menu");
+  var s1 = zuRcTopScopeDefOf(zuRcTopScopes[0]), s2 = zuRcTopScopeDefOf(zuRcTopScopes[1]);
+  if (skin === "A") {
+    var r1 = document.createElement("span"), r2 = document.createElement("span");
+    r1.className = "zu-rc-leg-row";
+    r1.textContent = zuRcTopShort(s1);
+    r2.className = "zu-rc-leg-row" + (s2.id === "electron" ? " zu-rc-blue" : s2.id === "plugin" ? " zu-rc-purple" : "");
+    r2.textContent = zuRcTopShort(s2);
+    btn.appendChild(r1);
+    btn.appendChild(r2);
+  } else {
+    var inl = document.createElement("span");
+    inl.className = "zu-rc-legend-inline";
+    inl.textContent = zuRcTopShort(s1) + "/" + zuRcTopShort(s2);
+    btn.appendChild(inl);
+  }
+  btn.setAttribute("title", L("选择对比范围", "Compare scopes"));
+  btn.addEventListener("click", function () {
+    if (stale()) return;
+    if (zuRcTopMenuEl && zuRcTopMenuKind === "scope") zuRcTopCloseMenu();
+    else zuRcTopOpenMenu("scope", btn);
+  });
+  return btn;
+}
+function zuRcTopBuildItem(def, skin, dual) {
+  var btn = document.createElement("button");
+  btn.className = "zu-rc-metric";
+  btn.setAttribute("type", "button");
+  btn.setAttribute("data-metric", def.id);
+  var ico = document.createElement("span");
+  ico.className = "zu-rc-mico";
+  btn.appendChild(ico);
+  var rec = { id: def.id, def: def, btn: btn, ico: ico, lab: null, val: null, val2: null, sep: null, track: null, trackI: null };
+  /* 单值栈形（C、A/B 单范围回退、performance 帧值合一）含进度线槽；B 双值是行内「值/值」无双值栈 */
+  var stackForm = !(skin === "B" && dual) || zuRcTopWindowSingle(def);
+  if (stackForm) {
+    var st = document.createElement("span");
+    st.className = "zu-rc-mstack";
+    var pair = document.createElement("span");
+    pair.className = "zu-rc-mpair";
+    rec.lab = document.createElement("span");
+    rec.lab.className = "zu-rc-lab";
+    rec.val = document.createElement("span");
+    rec.val.className = "zu-rc-val";
+    pair.appendChild(rec.lab);
+    pair.appendChild(rec.val);
+    st.appendChild(pair);
+    if (dual && !zuRcTopWindowSingle(def)) {
+      rec.val2 = document.createElement("span");
+      rec.val2.className = "zu-rc-val";
+      st.appendChild(rec.val2);
+    } else {
+      rec.track = document.createElement("span");
+      rec.track.className = "zu-rc-track";
+      rec.trackI = document.createElement("i");
+      rec.track.appendChild(rec.trackI);
+      rec.track.style.display = "none";
+      st.appendChild(rec.track);
+    }
+    btn.appendChild(st);
+  } else {
+    rec.lab = document.createElement("span");
+    rec.lab.className = "zu-rc-lab";
+    rec.val = document.createElement("span");
+    rec.val.className = "zu-rc-val";
+    rec.sep = document.createElement("span");
+    rec.sep.className = "zu-rc-sep";
+    rec.sep.textContent = "/";
+    rec.val2 = document.createElement("span");
+    rec.val2.className = "zu-rc-val";
+    btn.appendChild(rec.lab);
+    btn.appendChild(rec.val);
+    btn.appendChild(rec.sep);
+    btn.appendChild(rec.val2);
+  }
+  var metricId = def.id;
+  zuRcTopBindTip(btn, function () { return zuRcTopTabFor(metricId); }, metricId);
+  return rec;
+}
+function zuRcTopBindTip(el, tabFn, metricId) {
+  el.addEventListener("mouseenter", function () {
+    if (stale() || typeof zuChipHoverArm !== "function") return;
+    var mT = el;
+    zuChipHoverArm(mT, function () {
+      if (stale() || typeof zuRcTipShow !== "function") return;
+      zuRcTipShow(mT, tabFn(), metricId, false);
+    });
+  });
+  el.addEventListener("mouseleave", function () {
+    if (typeof zuChipHoverDisarm === "function") zuChipHoverDisarm(el);
+  });
+  el.addEventListener("focus", function () {
+    if (stale() || typeof zuRcTipShow !== "function") return;
+    zuRcTipShow(el, tabFn(), metricId, false);
+  });
+  el.addEventListener("click", function () {
+    if (stale() || typeof zuRcTipShow !== "function") return;
+    zuRcTipShow(el, tabFn(), metricId, true);
+  });
+}
+function zuRcTopTabFor(metricId) {
+  if (metricId === "performance") return "performance";
+  var cfg = zuRcTopCfgSafe();
+  if (cfg && cfg.skin === "C" && zuRcTopScopes[0]) return zuRcTopScopes[0];
+  return "overview";
+}
+/* performance 特例：frame 标记（注册表）声明哪些范围的值是同一份窗口帧 P95；两个含宿主帧的范围同时
+ * 显示时只显示一次帧值（值取 frame.sample 对应样本），不伪造双值；单含宿主帧范围退化为单值段。 */
+function zuRcTopWindowSingle(def) {
+  if (!def || !def.frame) return false;
+  var fs = def.frame.scopes || [], n = 0;
+  for (var i = 0; i < zuRcTopScopes.length; i++) if (fs.indexOf(zuRcTopScopes[i]) >= 0) n++;
+  return n >= 2;
+}
+/* 段值取样：窗口帧范围统一取 frame.sample 样本（同一份数据），其余范围取自身 */
+function zuRcTopScopeSampleOf(def, scope) {
+  if (def && def.frame && (def.frame.scopes || []).indexOf(scope) >= 0) return def.frame.sample || scope;
+  return scope;
+}
+function zuRcTopHeadText(h) {
+  if (typeof h === "string") return h;
+  if (h && h.length >= 2) return L(h[0], h[1]);
+  if (h && h.length) return String(h[0]);
+  return "";
+}
+function zuRcTopHeadLabel(def, scope) {
+  var h = null;
+  if (def && def.frame && (def.frame.scopes || []).indexOf(scope) >= 0) h = def.frame.head;
+  if (!h && def && def.head) h = def.head[scope];
+  var t = zuRcTopHeadText(h);
+  return t || zuRcTopName(def);
+}
+function zuRcTopVM(id, scope) {
+  var fallback = { state: "unknown", text: "—", cls: "dim", sev: "normal", pct: null };
+  try {
+    if (typeof zuRcStoreView === "function") {
+      var v = zuRcStoreView(id, scope, {
+        cfg: zuRcTopCfgSafe(), now: Date.now(),
+        projectPath: typeof zuRcActiveProjectPath === "function" ? zuRcActiveProjectPath() : null,
+        density: zuRcTopDensity
+      });
+      if (v) return v;
+    }
+  } catch (e) { }
+  return fallback;
+}
+function zuRcTopValCls(vm) {
+  var c = vm && vm.cls ? String(vm.cls) : "";
+  return c === "green" || c === "yellow" || c === "red" || c === "dim" || c === "blue" || c === "purple" || c === "muted" ? "zu-rc-" + c : "";
+}
+/* ---- 原地写值（对比后再写，避免同值 DOM 写入触发宿主 MutationObserver 回环；返回是否写过任何值） ---- */
+function zuRcTopSetTxt(el, s) { if (el && el.textContent !== s) { el.textContent = s; return true; } return false; }
+function zuRcTopSetCls(el, s) { if (el && el.className !== s) { el.className = s; return true; } return false; }
+function zuRcTopSetHtml(el, s) { if (el && el.innerHTML !== s) { el.innerHTML = s; return true; } return false; }
+function zuRcTopWriteValues(cfg) {
+  if (!zuRcTopMon) return false;
+  var ch = false;
+  if (zuRcTopIconMode) {
+    var btn = zuRcTopMon.querySelector('[data-rc-icon="1"]');
+    if (!btn) return false;
+    var dg = false, i;
+    var list = zuRcTopHidden || [];
+    for (i = 0; i < list.length; i++) if (zuRcTopDanger(list[i])) { dg = true; break; }
+    ch = zuRcTopSetCls(btn, "zu-rc-scope zu-rc-iconbtn" + (dg ? " zu-rc-red" : " zu-rc-muted")) || ch;
+    var icoEl = btn.querySelector(".zu-rc-mico") || btn.firstElementChild;
+    if (icoEl) ch = zuRcTopSetHtml(icoEl, zuRcTopIconSvg(dg ? "warning" : "activity")) || ch;
+    return ch;
+  }
+  var dual = zuRcTopScopes.length > 1;
+  for (var k = 0; k < zuRcTopItems.length; k++) {
+    var rec = zuRcTopItems[k], def = rec.def;
+    var ws = zuRcTopWindowSingle(def);
+    var segA = zuRcTopScopes[0];
+    var segB = rec.val2 ? zuRcTopScopes[1] : null;
+    var sA = zuRcTopScopeSampleOf(def, segA);
+    var sB = segB ? zuRcTopScopeSampleOf(def, segB) : null;
+    var vmA = zuRcTopVM(def.id, sA);
+    var vmB = rec.val2 ? zuRcTopVM(def.id, sB) : null;
+    var labTxt = (ws || !dual) ? zuRcTopHeadLabel(def, segA) : zuRcTopName(def);
+    ch = zuRcTopSetTxt(rec.lab, labTxt) || ch;
+    ch = zuRcTopSetCls(rec.val, zuRcTopJoinCls("zu-rc-val", zuRcTopValCls(vmA))) || ch;
+    ch = zuRcTopSetTxt(rec.val, vmA.text) || ch;
+    if (rec.val2 && vmB) {
+      ch = zuRcTopSetCls(rec.val2, zuRcTopJoinCls("zu-rc-val", zuRcTopValCls(vmB))) || ch;
+      ch = zuRcTopSetTxt(rec.val2, vmB.text) || ch;
+    }
+    var danger = vmA.cls === "red" || !!(vmB && vmB.cls === "red");
+    ch = zuRcTopSetHtml(rec.ico, zuRcTopIconSvg(danger ? "warning" : (def.icon || def.id))) || ch;
+    ch = zuRcTopSetCls(rec.ico, zuRcTopJoinCls("zu-rc-mico", danger ? "zu-rc-red" : "")) || ch;
+    if (rec.track) {
+      var show = zuRcTopDensity === "full" && segA === "system" && vmA.pct != null && isFinite(vmA.pct);
+      var cur = rec.track.style.display || "";
+      var want = show ? "" : "none";
+      if (cur !== want) { rec.track.style.display = want; ch = true; }
+      if (show) {
+        var wi = Math.max(0, Math.min(100, vmA.pct)) + "%";
+        if (rec.trackI.style.width !== wi) { rec.trackI.style.width = wi; ch = true; }
+        ch = zuRcTopSetCls(rec.track, zuRcTopJoinCls("zu-rc-track", zuRcTopValCls(vmA))) || ch;
+      }
+    }
+    var titleParts = [labTxt];
+    titleParts.push(zuRcTopFull(zuRcTopScopeDefOf(segA)) + ": " + vmA.text);
+    if (segB && vmB) titleParts.push(zuRcTopFull(zuRcTopScopeDefOf(segB)) + ": " + vmB.text);
+    var titleStr = titleParts.join(" · ");
+    if (rec.btn.getAttribute("title") !== titleStr) { rec.btn.setAttribute("title", titleStr); ch = true; }
+    var ariaStr = L("查看", "View ") + labTxt + L("详情", " details");
+    if (rec.btn.getAttribute("aria-label") !== ariaStr) { rec.btn.setAttribute("aria-label", ariaStr); ch = true; }
+  }
+  return zuRcTopWriteBadge() || ch;
+}
+function zuRcTopJoinCls(a, b) {
+  return b ? a + " " + b : a;
+}
+function zuRcTopWriteBadge() {
+  if (!zuRcTopOvf) return false;
+  var ch = false;
+  var n = (zuRcTopHidden || []).length;
+  if (!n) {
+    if (zuRcTopOvf.style.display !== "none") { zuRcTopOvf.style.display = "none"; ch = true; }
+    return ch;
+  }
+  var dg = false;
+  for (var i = 0; i < zuRcTopHidden.length; i++) if (zuRcTopDanger(zuRcTopHidden[i])) { dg = true; break; }
+  ch = zuRcTopSetCls(zuRcTopOvf, "zu-rc-ovf" + (dg ? " zu-rc-red" : "")) || ch;
+  var oIco = null;
+  try { oIco = zuRcTopOvf.querySelector(".zu-rc-mico"); } catch (e) { }
+  if (oIco) ch = zuRcTopSetHtml(oIco, zuRcTopIconSvg(dg ? "warning" : "")) || ch;
+  ch = zuRcTopSetTxt(zuRcTopOvfTxt, "+" + n) || ch;
+  var aria = L("更多 " + n + " 个指标", n + " more metrics");
+  if (zuRcTopOvf.getAttribute("aria-label") !== aria) { zuRcTopOvf.setAttribute("aria-label", aria); ch = true; }
+  if (zuRcTopOvf.style.display === "none") { zuRcTopOvf.style.display = ""; ch = true; }
+  return ch;
+}
+/* ---- 菜单（body 级、no-drag、外点/Esc 关、数据更新维持焦点与滚动位置） ---- */
+function zuRcTopOpenMenu(kind, anchorEl) {
+  var cfg = zuRcTopCfgSafe();
+  if (!cfg || !document || !document.body) return;
+  if (!zuRcTopMenuEl) {
+    zuRcTopMenuEl = document.createElement("div");
+    zuRcTopMenuEl.className = "zu-rc-menu";
+    zuRcTopMenuEl.setAttribute("role", "menu");
+    zuRcTopMenuEl.addEventListener("click", zuRcTopMenuClick);
+    zuRcTopMenuEl.addEventListener("keydown", zuRcTopMenuKey);
+    document.body.appendChild(zuRcTopMenuEl);
+  }
+  zuRcTopMenuKind = kind;
+  zuRcTopMenuAnchor = anchorEl || null;
+  zuRcTopMenuEl.innerHTML = zuRcTopMenuHtml(kind, cfg);
+  zuRcTopMenuSig = zuRcTopMenuEl.innerHTML;
+  zuRcTopPlaceMenu(anchorEl);
+  zuRcTopSyncLite();
+}
+function zuRcTopCloseMenu() {
+  if (zuRcTopMenuEl) { try { zuRcTopMenuEl.remove(); } catch (e) { } }
+  zuRcTopMenuEl = null; zuRcTopMenuKind = ""; zuRcTopMenuAnchor = null; zuRcTopMenuSig = "";
+}
+function zuRcTopPlaceMenu(anchorEl) {
+  if (!zuRcTopMenuEl || !anchorEl) return;
+  var r = null;
+  try { r = anchorEl.getBoundingClientRect(); } catch (e) { }
+  if (!r) return;
+  var w = zuRcTopMenuEl.offsetWidth || 0;
+  var vw = window.innerWidth || 0;
+  var left = Math.max(8, Math.min(vw - w - 8, r.right - w));
+  zuRcTopMenuEl.style.left = left + "px";
+  zuRcTopMenuEl.style.top = (r.bottom + 5) + "px";
+}
+function zuRcTopMenuHtml(kind, cfg) {
+  var html = "", en = [], all = (typeof ZU_RC_SCOPES !== "undefined" && ZU_RC_SCOPES) ? ZU_RC_SCOPES : [];
+  for (var i = 0; i < all.length; i++) if ((cfg.enabledScopes || []).indexOf(all[i].id) >= 0) en.push(all[i]);
+  if (kind === "scope" && (cfg.skin === "C" || en.length < 2)) {
+    var cur = zuRcTopScopes[0] || cfg.activeScope;
+    html += '<div class="zu-rc-menu-title">' + zuRcTopEsc(L("监控范围", "Monitoring scope")) + "</div>";
+    for (i = 0; i < en.length; i++) {
+      var sd = en[i], sel = sd.id === cur;
+      html += '<button type="button" role="menuitemradio" class="zu-rc-menu-row' + (sel ? " zu-rc-sel" : "") + '" data-rc-scope="' + zuRcTopEsc(sd.id) + '"' +
+        (sel ? ' aria-checked="true"' : ' aria-checked="false"') + ">" + zuRcTopIconSvg(sd.icon || "monitor") +
+        '<span class="zu-rc-grow">' + zuRcTopEsc(zuRcTopFull(sd)) + "</span>" + (sel ? zuRcTopIconSvg("check") : "") + "</button>";
+    }
+    return html;
+  }
+  if (kind === "scope") {
+    html += '<div class="zu-rc-menu-title">' + zuRcTopEsc(L("对比范围", "Compare scopes")) + "</div>";
+    var curPair = zuRcTopScopes.join(",");
+    for (i = 0; i < en.length; i++) {
+      for (var j = i + 1; j < en.length; j++) {
+        var a = en[i], b = en[j], pair = a.id + "," + b.id, selPair = curPair === pair;
+        html += '<button type="button" role="menuitemradio" class="zu-rc-menu-row' + (selPair ? " zu-rc-sel" : "") + '" data-rc-pair="' + zuRcTopEsc(pair) + '"' +
+          (selPair ? ' aria-checked="true"' : ' aria-checked="false"') + ">" + zuRcTopIconSvg(a.icon || "monitor") +
+          '<span class="zu-rc-grow">' + zuRcTopEsc(zuRcTopShort(a)) + " + " + zuRcTopEsc(zuRcTopShort(b)) + "</span>" +
+          (selPair ? zuRcTopIconSvg("check") : "") + "</button>";
+      }
+    }
+    return html;
+  }
+  /* +N 菜单：已折叠指标（当前范围适用且已启用） */
+  var hidden = (zuRcTopHidden || []).map(function (id) { return zuRcTopMetricDefOf(id); }).filter(function (d) { return d; });
+  html += '<div class="zu-rc-menu-title">' + zuRcTopEsc(L("已折叠指标 · " + hidden.length + " 项", "Collapsed · " + hidden.length)) + "</div>";
+  for (i = 0; i < hidden.length; i++) {
+    var d = hidden[i];
+    var dg = zuRcTopDanger(d.id);
+    var vals = [], cls0 = "";
+    for (var s = 0; s < zuRcTopScopes.length; s++) {
+      var vm = zuRcTopVM(d.id, zuRcTopScopes[s]);
+      if (s === 0) cls0 = zuRcTopValCls(vm);
+      vals.push(zuRcTopEsc(vm.text));
+    }
+    html += '<button type="button" role="menuitem" class="zu-rc-menu-row" data-rc-metric="' + zuRcTopEsc(d.id) + '">' +
+      zuRcTopIconSvg(dg ? "warning" : (d.icon || d.id)) + '<span class="zu-rc-grow">' + zuRcTopEsc(zuRcTopName(d)) + "</span>" +
+      (vals.length ? '<span class="zu-rc-menu-val' + (cls0 ? " " + cls0 : "") + '">' + vals.join(" / ") + "</span>" : "") + "</button>";
+  }
+  html += '<button type="button" role="menuitem" class="zu-rc-menu-row" data-rc-overview="1">' + zuRcTopIconSvg("activity") +
+    '<span class="zu-rc-grow">' + zuRcTopEsc(L("查看全部资源", "View all resources")) + "</span></button>";
+  return html;
+}
+function zuRcTopRefreshMenu(cfg) {
+  if (!zuRcTopMenuEl) return;
+  var html = zuRcTopMenuHtml(zuRcTopMenuKind, cfg);
+  if (html === zuRcTopMenuSig) return;
+  var sc = 0, focusKey = null;
+  try {
+    sc = zuRcTopMenuEl.scrollTop || 0;
+    var ae = document.activeElement;
+    if (ae && ae.getAttribute && zuRcTopMenuEl.contains(ae)) {
+      focusKey = ae.getAttribute("data-rc-metric") || ae.getAttribute("data-rc-scope") || ae.getAttribute("data-rc-pair");
+    }
+  } catch (e) { }
+  zuRcTopMenuEl.innerHTML = html;
+  zuRcTopMenuSig = zuRcTopMenuEl.innerHTML;
+  try { zuRcTopMenuEl.scrollTop = sc; } catch (e) { }
+  if (focusKey) {
+    var nb = null;
+    try {
+      nb = zuRcTopMenuEl.querySelector('[data-rc-metric="' + focusKey + '"]') ||
+        zuRcTopMenuEl.querySelector('[data-rc-scope="' + focusKey + '"]') ||
+        zuRcTopMenuEl.querySelector('[data-rc-pair="' + focusKey + '"]');
+    } catch (e) { }
+    if (nb && nb.focus) { try { nb.focus(); } catch (e) { } }
+  }
+  zuRcTopPlaceMenu(zuRcTopMenuAnchor);
+}
+function zuRcTopMenuClick(e) {
+  if (stale()) return;
+  var btn = null;
+  try { btn = e.target && e.target.closest ? e.target.closest("button") : null; } catch (e2) { }
+  if (!btn || !zuRcTopMenuEl || !zuRcTopMenuEl.contains(btn)) return;
+  var pair = btn.getAttribute("data-rc-pair");
+  if (pair) {
+    var ps = pair.split(",");
+    if (typeof zuRcSetCfg === "function") { try { zuRcSetCfg({ compareScopes: [ps[0], ps[1]] }); } catch (e) { } }
+    zuRcTopCloseMenu();
+    return;
+  }
+  var sc = btn.getAttribute("data-rc-scope");
+  if (sc) {
+    if (typeof zuRcSetCfg === "function") { try { zuRcSetCfg({ activeScope: sc }); } catch (e) { } }
+    zuRcTopCloseMenu();
+    return;
+  }
+  var mid = btn.getAttribute("data-rc-metric");
+  if (mid) {
+    /* 先以仍连接的锚开 Tooltip，再关菜单——行按钮随菜单移除会脱管，被 zuRcTipShow 的 isConnected 守卫拦掉 */
+    var anc = zuRcTopMenuTipAnchor();
+    if (typeof zuRcTipShow === "function") zuRcTipShow(anc, zuRcTopTabFor(mid), mid, true);
+    zuRcTopCloseMenu();
+    return;
+  }
+  if (btn.getAttribute("data-rc-overview")) {
+    var anc2 = zuRcTopMenuTipAnchor();
+    if (typeof zuRcTipShow === "function") zuRcTipShow(anc2, "overview", null, true);
+    zuRcTopCloseMenu();
+  }
+}
+/* Tooltip 锚：优先建菜单时记下的锚（+N 按钮/图例，仍在监控条内），退化到监控根；必须仍连接 */
+function zuRcTopMenuTipAnchor() {
+  var a = zuRcTopMenuAnchor;
+  if (a && a.isConnected !== false) return a;
+  if (zuRcTopOvf && zuRcTopOvf.isConnected !== false) return zuRcTopOvf;
+  if (zuRcTopRoot && zuRcTopRoot.isConnected !== false) return zuRcTopRoot;
+  return null;
+}
+function zuRcTopMenuKey(e) {
+  if (stale() || !zuRcTopMenuEl) return;
+  var k = e && e.key;
+  if (k !== "ArrowDown" && k !== "ArrowUp" && k !== "Down" && k !== "Up") return;
+  var rows = null;
+  try { rows = zuRcTopMenuEl.querySelectorAll('button[role="menuitemradio"],button[role="menuitem"]'); } catch (e1) { }
+  if (!rows || !rows.length) return;
+  var idx = -1, i, ae = null;
+  try { ae = document.activeElement; } catch (e2) { }
+  if (ae) for (i = 0; i < rows.length; i++) if (rows[i] === ae) { idx = i; break; }
+  var nxt = (k === "ArrowDown" || k === "Down") ? (idx + 1) % rows.length : (idx <= 0 ? rows.length - 1 : idx - 1);
+  if (rows[nxt] && rows[nxt].focus) {
+    try { if (e && typeof e.preventDefault === "function") e.preventDefault(); } catch (e3) { }
+    try { rows[nxt].focus(); } catch (e4) { }
+  }
+}
+/* src/overlay/05-resmon-zz-boot.js —— 资源中心门面：既有分片只调用这里（帧入口、对账拍、采样意愿、设置钩子、统一销毁）；文件名的 zz 保证排在其余 05-resmon-* 分片之后 */
+  /* ---------- 资源中心门面（specs/resource-center-interfaces.md §B.2）。
+   * 00/06/07/09/11/12 分片里的钩子一律 typeof 守卫后调用本文件的函数；本文件再分派到各模块，
+   * 每一步自带 try/catch——资源中心任何异常都不得外溢到既有统计链。 */
+  var zuRcBootSig = "";
+  var zuRcBootConflictAt = 0;
+  var zuRcBootConflict = null;
+  var zuRcBootGenSig = null;         // store 换代签名（sid 列表 + pane generation 列表）；null = 未计算
+  var zuRcBootScan = null;           // 主进程静态安装痕迹 { since, signals: [...] }（m-1，resmon-lagfix-scan）
+  var zuRcBootScanPending = false;   // 静态扫描在途标记（8s 超时兜底清除）
+  var zuRcBootScanTimer = null;      // 8s 兜底定时器句柄（dispose 一并清，不留残留句柄）
+  var zuRcBootScanSeq = 0;           // 静态扫描请求序号（迟到旧拍回调按序号丢弃，不覆写最新证据）
+  var zuRcBootPaneSeq = new WeakMap(); // pane 根元素 → 递增序号（节点重建换新实例即换新序号，MINOR 2）
+  var zuRcBootPaneNext = 1;
+  function zuRcNormalizeCfg(raw) { return zuRcRegNormalize(raw); }
+  function zuRcMobile() { try { return window.__zusageMobileMode === true; } catch (e) { return false; } }
+  /* 资源中心总开关 = cfg.enabled（2026-11-29 起与状态条「系统状态」格的开关 state.show.sysmon 分开，两套可并行显示） */
+  function zuRcMasterOn() { try { var c = zuRcCfg(); return !!(c && c.enabled === true); } catch (e) { return false; } }
+  /* 顶栏展示「当前项目卷」用的项目路径：只取当前可见的本地 pane（无远端身份且有工作区路径），
+   * 远端 / 带工作区身份的分栏不提供——绝不以全局 last-session 推断。 */
+  function zuRcActiveProjectPath() {
+    for (var i = 0; i < instances.length; i++) {
+      try {
+        var inst = instances[i];
+        if (!inst || typeof inst.getScope !== "function") continue;
+        var sc = inst.getScope();
+        if (sc && sc.sid && !sc.identity && sc.workspacePath) return sc.workspacePath;
+      } catch (e) { }
+    }
+    return "";
+  }
+  function zuRcWantsSamples() {
+    if (zuRcMobile() || !zuRcMasterOn()) return false;
+    if (typeof zuRcTopWants === "function" && zuRcTopWants().want) return true;
+    return !!(typeof zuRcTipWants === "function" && zuRcTipWants().want);
+  }
+  function zuRcWantsDetails() {
+    var a = typeof zuRcTopWants === "function" ? zuRcTopWants() : null;
+    var b = typeof zuRcTipWants === "function" ? zuRcTipWants() : null;
+    return !!(a && a.details || b && b.details);
+  }
+  /* store 换代签名（R2-B 兜底 + MINOR 2）：遍历 instances 取 sid + 全部 pane 根的
+   * 「节点序号:data-session-generation」拼短串——≤ 实例/pane 数次属性读 + WeakMap 查询、
+   * 无几何读取、无 MutationObserver 依赖。节点序号经 WeakMap 给每个 pane 根元素分配递增
+   * 值：宿主重建 pane 节点（同 sid 同 generation、store 换实例）时签名仍变化，驱动重装。
+   * 任一 store 类补丁在位才计算（全关恒空串，零 DOM 读）。 */
+  function zuRcStoreGenSig() {
+    var parts = [];
+    try {
+      if (typeof instances !== "undefined" && instances && typeof instances.length === "number") {
+        for (var i = 0; i < instances.length; i++) {
+          var inst = instances[i];
+          if (!inst || typeof inst.getScope !== "function") continue;
+          var sc = null;
+          try { sc = inst.getScope(); } catch (eS) { sc = null; }
+          parts.push(String((sc && sc.sid) || ""));
+        }
+      }
+    } catch (eI) { }
+    try {
+      var nodes = typeof document === "object" && document && document.querySelectorAll ? document.querySelectorAll("div[data-session-pane-root]") : null;
+      if (nodes) {
+        for (var j = 0; j < nodes.length; j++) {
+          var g = "", idx = 0;
+          try { g = nodes[j].getAttribute("data-session-generation") || ""; } catch (eG) { }
+          try {
+            idx = zuRcBootPaneSeq.get(nodes[j]) || 0;
+            if (!idx) { idx = zuRcBootPaneNext++; zuRcBootPaneSeq.set(nodes[j], idx); }
+          } catch (eN) { idx = 0; }
+          parts.push(idx ? idx + ":" + g : g);
+        }
+      }
+    } catch (eQ) { }
+    return parts.join("|");
+  }
+  /* 主进程静态安装痕迹（specs/perf-patches.md §E 静态信号；复审 11 m-1）：30 秒检测拍随行发一次
+   * resmon-lagfix-scan（插件登记 zcode-lagfix@、app.asar 注入行、运行目录运行件、.lagfix-optout/
+   * pending/锁；settings.json 镜像在渲染端 localStorage 信号里已覆盖）。单在途；8 秒未回清在途标记
+   * （定时器结算即清 + unref）；整包失败/超时/旧主进程不认识该动作 → 本拍不计静态证据，下一拍重试，
+   * 不虚报冲突；单项读取失败（null）由下方按「存在（未知）」计（fail-closed）。 */
+  function zuRcBootScanRequest() {
+    if (zuRcMobile() || typeof pluginRequest !== "function" || zuRcBootScanPending) return;
+    zuRcBootScanPending = true;
+    var seq = ++zuRcBootScanSeq;   // MINOR 3：回调携带请求序号，仅接受最新一拍
+    var done = false;
+    var finish = function () {
+      if (done) return;
+      done = true;
+      zuRcBootScanPending = false;
+      if (zuRcBootScanTimer) { try { clearTimeout(zuRcBootScanTimer); } catch (e) { } zuRcBootScanTimer = null; }
+    };
+    try {
+      zuRcBootScanTimer = setTimeout(function () { zuRcBootScanTimer = null; finish(); }, 8000);
+      if (zuRcBootScanTimer && typeof zuRcBootScanTimer === "object" && typeof zuRcBootScanTimer.unref === "function") zuRcBootScanTimer.unref();
+    } catch (eT) { zuRcBootScanTimer = null; }
+    try {
+      pluginRequest("resmon-lagfix-scan", {}, function (res) {
+        try {
+          if (seq !== zuRcBootScanSeq) return;   // 迟到的旧拍回调：一律丢弃，不覆写当前证据
+        } catch (eSeq) { return; }
+        finish();
+        try {
+          if (stale()) return;
+          /* MINOR 4：只有 ok:true 才替换 zuRcBootScan——整包失败/unknown action/超时保留上一次
+           * 成功拿到的静态证据（标 stale 语义由消费方按旧 since 呈现），冲突不因失败一拍熄灭。 */
+          if (res && res.ok === true) {
+            var list = [];
+            var items = [["installed", res.installed], ["pending", res.pending], ["optout", res.optout], ["asar-marked", res.asarMarked]];
+            for (var i = 0; i < items.length; i++) {
+              if (items[i][1] === false) continue;
+              list.push({
+                kind: "static-" + items[i][0],
+                detail: items[i][1] === true
+                  ? L("静态安装痕迹命中：", "static install trace hit: ") + items[i][0]
+                  : L("静态项不可读，按存在（未知）计入：", "static item unreadable, counted as present (unknown): ") + items[i][0],
+              });
+            }
+            zuRcBootScan = { since: Date.now(), signals: list };
+          }
+          /* 非 ok:true（整包失败 / unknown action / 无回包形状）不写 zuRcBootScan：保留上一次
+           * 成功拿到的静态证据（stale），冲突不因失败一拍熄灭；在途标记已由 finish() 释放。 */
+        } catch (eP) { }
+      });
+    } catch (eReq) { finish(); }
+  }
+  /* 静态证据只读出口（05-resmon-report 的 zuRcLagfixDetect 并入点；boot 分片缺席时消费方静默跳过） */
+  function zuRcBootScanGet() { return zuRcBootScan; }
+  /* 观测器与补丁随配置同步：签名不变零开销（只剩一次小签名计算）；外部 lagfix 只读检测 30 秒一次，结果变化即重同步补丁。
+   * 检测入口抛错按 probe-error 形状计入（fail-closed，绝不按「确认无外部」清冲突）。
+   * 签名未变但 store 脏标记为真（M3 会话切换换 store）或换代签名变化（R2-B 兜底，不依赖 sid MO）
+   * 时仍强制跑一次 zuPatchSync。
+   * 触发点有两个：帧入口 zuRcOnFrame 与对账拍 zuRcTick。只有帧入口时总开关关不掉观测——关总开关即退订，
+   * 主进程只给 want=true 的窗口推帧，「停用」永远等不到帧（2026-11-29 真机验收后夹具复现：观测器一直跑到
+   * 下一帧才停）。对账拍每 600ms 补调一次：关总开关后至多一拍内停用，配置变更也不再依赖下一帧。
+   * 对账拍在总开关关着时也会走到这里，所以外部 lagfix 的 30 秒检测拍只在总开关开时发：关着时没有补丁能在位，
+   * 用不上冲突态；也不能让从不开资源中心的用户在启动时平白挨一次 resmon-lagfix-scan（主进程读 asar 约 200ms）。 */
+  function zuRcSyncModules() {
+    var cfg = zuRcCfg(), now = Date.now(), sig, signals = null, master = zuRcMasterOn();
+    if (master && now - zuRcBootConflictAt > 30000) {
+      zuRcBootConflictAt = now;
+      try { if (typeof zuRcLagfixDetect === "function") signals = zuRcLagfixDetect(); } catch (e) { signals = { since: Date.now(), signals: [{ kind: "probe-error" }] }; }
+      zuRcBootConflict = signals;
+      if (typeof zuPatchExternal === "function") { try { zuPatchExternal(signals); } catch (e) { } }
+      zuRcBootScanRequest();
+    }
+    try {
+      sig = JSON.stringify([master ? 1 : 0, cfg.observe, cfg.collectSec, cfg.thresholds.warnMs, cfg.thresholds.badMs,
+        cfg.observations, cfg.protectionMode, cfg.patches, cfg.throttleMs, !!zuRcBootConflict]);
+    } catch (e) { sig = ""; }
+    var genSig = "";
+    try {
+      /* 换代签名只在总开关开时算：关着时没有 store 类补丁能在位，对账拍每拍去数 pane 节点是白花 */
+      genSig = (master && typeof zuPatchWants === "function" && (zuPatchWants("throttle") || zuPatchWants("bigSession") || zuPatchWants("pace") || zuPatchWants("backfill") || zuPatchWants("switchGuard"))) ? zuRcStoreGenSig() : "";
+    } catch (eGen) { genSig = ""; }
+    var genChanged = genSig !== zuRcBootGenSig;
+    zuRcBootGenSig = genSig;
+    if (sig === zuRcBootSig) {
+      var storeDirty = false;
+      try { storeDirty = typeof zuPatchTakeStoreDirty === "function" ? !!zuPatchTakeStoreDirty() : false; } catch (eDirty) { storeDirty = false; }
+      if (!storeDirty && !genChanged) return;
+    }
+    zuRcBootSig = sig;
+    if (typeof zuPerfSync === "function") { try { zuPerfSync(); } catch (e) { FATAL.perfSyncErr = String((e && e.message) || e); } }
+    if (typeof zuPatchSync === "function") { try { zuPatchSync(); } catch (e) { FATAL.patchSyncErr = String((e && e.message) || e); } }
+  }
+  /* 帧入口（00 分片 __zusageSysmon 写完 V1 后调用） */
+  function zuRcOnFrame(frame) {
+    if (stale() || zuRcMobile()) return;
+    var ipcT0 = nowMs();
+    try {
+      zuRcExpose();
+      var collectT0 = nowMs();
+      zuRcStoreOnFrame(frame);
+      if (typeof zuPerfMark === "function") zuPerfMark("collect", nowMs() - collectT0);
+      zuRcSyncModules();
+      zuRcTopSync();
+      zuRcSettingsLive(nowMs());
+    } catch (e) { FATAL.rcFrameErr = String((e && e.stack) || e); }
+    if (typeof zuPerfMark === "function") zuPerfMark("ipc", nowMs() - ipcT0);
+  }
+  /* 对账拍（12 分片 heavy() 末尾，600ms）：顶栏内部自带 250ms 节流 + 24px 迟滞。
+   * 模块同步排在顶栏对账之前：关总开关后已经没有帧，观测 / 补丁的停用只能靠这一拍；顶栏那一步出什么错都不该挡住它。 */
+  function zuRcTick() {
+    if (stale() || zuRcMobile()) return;
+    try { zuRcExpose(); zuRcSyncModules(); zuRcTopSync(); zuRcSettingsLive(nowMs()); } catch (e) { FATAL.rcTickErr = String((e && e.stack) || e); }
+  }
+  function nowMs() { return typeof perfMs === "function" ? perfMs() : Date.now(); }
+  /* 插件自身任务插桩（specs/perf-observe.md，plans/03 §1「插件内部任务」）：包一层只计墙钟耗时的壳，
+   * 原函数体一字不改；观测模块缺席时原样返回。墙钟耗时不是 CPU 时间。 */
+  function zuRcMarked(name, fn) {
+    if (typeof fn !== "function" || typeof zuPerfMark !== "function" || typeof perfMs !== "function") return fn;
+    var shell = {};
+    shell[name] = function () {
+      var t0 = perfMs();
+      try { return fn.apply(this, arguments); } finally { zuPerfMark(name, perfMs() - t0); }
+    };
+    return shell[name];
+  }
+  var zuRcBootSetSyncAt = 0;
+  /* ⚙ 面板的「资源与性能中心」分区在可视区内时随拍回填（≤ 1 次/秒；输入焦点与滚动由设置模块自行保持） */
+  function zuRcSettingsLive(now) {
+    if (now - zuRcBootSetSyncAt < 1000 || typeof zuRcSetSync !== "function" || typeof document === "undefined") return;
+    var sec = document.querySelector('.zusage-panel.open .zu-settings-section[data-sec="resmon"]');
+    if (!sec || sec.hidden) return;
+    zuRcBootSetSyncAt = now;
+    zuRcSetSync(sec);
+  }
+  /* 本地诊断 / 验收句柄（QA harness 与排障用，与 window.__zusageDiag 同类；不是遥测、不自动开启任何功能）：
+   * 只读访问 + 与设置面板等价的配置入口；热更新后由新代际替换。 */
+  function zuRcExpose() {
+    try {
+      if (window.__zusageRc && window.__zusageRc.gen === MY_GEN) return;
+      Object.defineProperty(window, "__zusageRc", { configurable: true, enumerable: false, writable: true, value: {
+        gen: MY_GEN,
+        cfg: function () { return zuRcCfg(); },
+        setCfg: function (patch) { return zuRcSetCfg(patch); },
+        master: function (on) {   // 资源中心总开关，与设置面板「启用资源与性能中心」等价；不碰 state.show.sysmon（那是状态条「系统状态」格的开关）
+          try { if (typeof zuRcSetCfg === "function") zuRcSetCfg({ enabled: !!on }); } catch (e) { }
+          return zuRcMasterOn();
+        },
+        store: function () { return zuRcStoreGet(); },
+        sample: function (id, scope) { return zuRcStoreSample(id, scope); },
+        view: function (id, scope, ctx) { return zuRcStoreView(id, scope, ctx || {}); },
+        tip: function (selector, tab, metricId, pin) {
+          var el = document.querySelector(selector);
+          if (!el) return false;
+          zuRcTipShow(el, tab || "overview", metricId || "", pin !== false);
+          return true;
+        },
+        tipHide: function () { zuRcTipHide(); },
+        topSync: function () { zuRcTopSync(); },
+        mounted: function () { return zuRcMounted(); },
+        patches: function () { return typeof zuPatchStatus === "function" ? zuPatchStatus() : null; },
+        conflict: function () { return typeof zuPatchConflict === "function" ? zuPatchConflict() : null; },
+        perf: function () { return zuRcStorePerf(); },
+        report: function () { return typeof zuRcReportText === "function" ? zuRcReportText() : null; },
+        lagfix: function () { return typeof zuRcLagfixDetect === "function" ? zuRcLagfixDetect() : null; }
+      } });
+    } catch (e) { }
+  }
+  function zuRcMounted() {
+    try { return !!(typeof zuRcTopMounted === "function" && zuRcTopMounted()); } catch (e) { return false; }
+  }
+  function zuRcSettingsHtml() {
+    try { return typeof zuRcSetHtml === "function" ? zuRcSetHtml() : ""; } catch (e) { FATAL.rcSetErr = String((e && e.message) || e); return ""; }
+  }
+  function zuRcSettingsChange(el) {
+    try { return typeof zuRcSetChange === "function" ? zuRcSetChange(el) : false; } catch (e) { FATAL.rcSetErr = String((e && e.message) || e); return false; }
+  }
+  function zuRcSettingsClick(el) {
+    try { return typeof zuRcSetClick === "function" ? zuRcSetClick(el) : false; } catch (e) { FATAL.rcSetErr = String((e && e.message) || e); return false; }
+  }
+  function zuRcSettingsSync(panel) {
+    try { if (typeof zuRcSetSync === "function") zuRcSetSync(panel); } catch (e) { FATAL.rcSetErr = String((e && e.message) || e); }
+  }
+  function zuRcDispose() {
+    var fns = ["zuRcTipDispose", "zuRcSetDispose", "zuRcTopDispose", "zuPatchDispose", "zuPerfStop", "zuRcStoreDispose"], i;
+    for (i = 0; i < fns.length; i++) {
+      try {
+        if (fns[i] === "zuRcTipDispose" && typeof zuRcTipDispose === "function") zuRcTipDispose();
+        else if (fns[i] === "zuRcSetDispose" && typeof zuRcSetDispose === "function") zuRcSetDispose();
+        else if (fns[i] === "zuRcTopDispose" && typeof zuRcTopDispose === "function") zuRcTopDispose();
+        else if (fns[i] === "zuPatchDispose" && typeof zuPatchDispose === "function") zuPatchDispose();
+        else if (fns[i] === "zuPerfStop" && typeof zuPerfStop === "function") zuPerfStop();
+        else if (fns[i] === "zuRcStoreDispose" && typeof zuRcStoreDispose === "function") zuRcStoreDispose();
+      } catch (e) { }
+    }
+    zuRcBootSig = "";
+    zuRcBootConflict = null;
+    zuRcBootConflictAt = 0;
+    zuRcBootGenSig = null;
+    zuRcBootPaneSeq = new WeakMap();
+    zuRcBootPaneNext = 1;
+    zuRcBootScan = null;
+    zuRcBootScanPending = false;
+    try { if (zuRcBootScanTimer) clearTimeout(zuRcBootScanTimer); } catch (eScanT) { }
+    zuRcBootScanTimer = null;
+    try { if (window.__zusageRc && window.__zusageRc.gen === MY_GEN) delete window.__zusageRc; } catch (e) { }   // 不把旧代闭包留在 window 上
+  }
+  /* 挂进既有的代际清理链：00 分片在新代注入首行调用 window.__zusageDispose()——先撤本代顶栏 / Tooltip /
+   * 观测器 / 补丁，再走上一环（disposeOverlay）。顶层唯一语句，不读其它模块的顶层变量。
+   * 03 分片的 disposeOverlay 只在「链顶是自己」时删 window 句柄；本包装恒为链顶，所以由这里复刻同款自删（O8）——
+   * 仍有第三方包在本包装之上时不删，与基线语义一致。 */
+  (function () {
+    var prevDispose = window.__zusageDispose;
+    var rcDispose = function () {
+      try { zuRcDispose(); } finally {
+        try { if (prevDispose) prevDispose(); } finally {
+          if (window.__zusageDispose === rcDispose) {
+            try {
+              delete window.__zusageDispose;
+              delete window.__zusageUpdate;
+              delete window.__zusagePluginUpdate;
+              delete window.__zusagePluginResult;
+              delete window.__zusageGitState;
+              delete window.__zusageDeliverTurnText;
+              delete window.__zusageSidWs;
+              delete window.__zusagePaneScopes;
+              window.__zusageOverlay = false;
+            } catch (e) { }
+          }
+        }
+      }
+    };
+    window.__zusageDispose = rcDispose;
+  })();
+  /* 顶层第二句（此时注册表分片的 var 已赋值）：把 00 分片顶层读进来的配置升级到 schema v2。
+   * 00 分片顶层求值时注册表的 var 还没赋值，loadSysmonCfg 只能走 V1 归一化——它返回的是只含 8 个 V1 键的新对象，
+   * V2 键（总开关 enabled / 皮肤 / 范围 / 观测 / 补丁 / 指标排序…）全被剥掉。所以这里必须回 localStorage 重读原文
+   * 再交给 V2 归一化，V2 键才留得下来（2026-11-29 审查发现：此前每次注入 V2 键都回默认——总开关每次热重载 / 重启
+   * 被打回关，「v2 缺 enabled 按开迁移」永不生效）。00 顶层那句与本句之间没有任何对 sysmonCfg 的写入，重读是安全的；
+   * 读不到 LS（切片沙箱）或原文损坏时退回用内存里的 V1 对象升级：旧键旧值原样带走、新增项按默认。
+   * 失败只保留 V1 配置不外溢。 */
+  (function () {
+    try {
+      if (typeof zuRcRegNormalize === "function" && state && state.sysmonCfg && state.sysmonCfg.schemaVersion !== 2) {
+        var rawBoot = state.sysmonCfg;
+        try { if (typeof ls === "function" && typeof LS !== "undefined" && LS && LS.sysmonCfg) rawBoot = JSON.parse(ls(LS.sysmonCfg, "null")); } catch (eLs) { rawBoot = state.sysmonCfg; }
+        state.sysmonCfg = zuRcRegNormalize(rawBoot);
+      }
+    } catch (e) { }
+  })();
   /* ---------- 默认配置与归一化 ---------- */
   function defaultRotatorConfig() {
     return {
@@ -12544,6 +22338,7 @@
       FATAL.coordCost = Math.round(cost);
       coordLvl = cost >= 16 ? Math.min(3, coordLvl + 1) : 0;
     }
+    if (typeof zuRcMarked === "function") tick = zuRcMarked("coordinator", tick);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
     tick();
     /* 实例生命周期协调器与轮播无关（按分栏派生/回收实例、refreshWants、上报额度分栏选择），任何轮播
      * 开关下都保持运行；只经规则 21 的 createVisibleInterval 挂可见性门控，无该函数的切片回退原生定时器。 */
@@ -12560,7 +22355,7 @@
    * slot 0 保留 #zusage-bar/#zusage-tip 兼容 id（泵热更新按它清理），其余实例仅类名。 */
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   // F-01 规则 21：实例内定时器经可见性门控（切片测试无 00 分片工具时回退原生 setInterval）
-    var VERSION = "v499";   //v82 统计行锚点深度查找（新会话结构嵌套在 group/assistant-turn 内容列内）→ v83 万/亿单位开关（默认开、仅中文）+ K/M/B 的 B 档 → v84 主标签页远端路由（工作台分组唯一主绑定上报 + 迟到载荷守卫，issue #30）→ v85 回答末尾统计行跟随万/亿开关 + tok→token → v86 历史轮 tracker 无记录（窗口滑出/换代/热更）或缺输出字段不再翻成"本轮统计不可用"，加 det 诊断 → v87 主叶归属增 last-session 回退（组零证据时唯一远端记录放行，issue #30 复测：单会话主标签页不建组）→ v88 运行态心跳与两处扫描 tick 2s→0.5s（富文本重试 6→24 次等价放大）→ v89 ⚙ 面板更新进度：downloading 阶段文案 + 下载（字节）/安装（校验→安装→同步）双进度条，缺 progress 的旧主进程自动隐藏 → v90 主标签页/分栏归属改按本窗会话节点身份（renderer 桥按版本/资产/锚点写 SessionPane 属性，移除 workbench-groups/last-session 共享回退）+ 心跳 0.5s→0.1s（扫描维持 0.5s）→ v91 设置页/权限面板冒条修复（PR #44：inSettingsView 三处派发排除 + anchorCardOf 面板锚点改判）收编收尾：排除标记并集（settings-page testid + content/panel 双 frame）、track 显隐第四处防御 → v92 ⚙ 更新区固定显示可复制的重装口令（源码安装无法自动更新时引导用户发给 agent）→ v93 原生上下文按钮（chat-context-usage-trigger）增强：环填充/四档色/右侧百分比镜像状态条上下文格（ctxBandOf 同源），cw 缺失还原原生形态 → v94 状态条删除「上下文容量」格（UI+tooltip，该口径由原生按钮增强承载），⚙ 面板同步去掉「上下文」开关，子代理格改始终展示（零值也显示）→ v95 ⚙ 更新区去掉 v92 重装口令提示块（源码清单的仓库来源改由宿主插件管理器直接更新，不再报渠道不一致），更新来源文案增「仓库源码」分支→ v96 套餐额度 chip（默认关）：挂原生上下文按钮左侧（wrapper 内前插，与按钮增强同款双 reapply/还原），数据来自主进程 quota 字段（解密宿主 OAuth 凭据直查 monitor 端点，账号级套餐池口径），会话首个 main_turn 完成前不显示；自绘 tooltip 走 rateTip 独立浮层模式；chip 改多窗分段：每窗一段（中文 5小时/7天，英文 5h/7d）各自按 80/95/100 档位色，分隔符 |；余额类型单段渲染就绪（余额 ¥100.00，阶段 3 数据源接入即用）；去掉环形，容器不着色 → v97 子代理速率（T1+T2）：zusage sub 汇总加 rate_avg/每子代理 tps_avg（已完成段加权平均，口径同 _turn_rate），子代理格 tooltip/明细面板展示；Agent 运行期主 chip 附加「子代理运行中 · 估 X t/s」——turn-stats 透传 subagent 行 childSessionId，overlay 据此用同款 zuTryBindStore 绑子代理会话 store 做字符增量估算（运行中请求未入库，DB 无实时数据；150s 采样实锤零 running 行），思考文本不进 rows 时退回纯状态词；工具动词「正在运行子智能体」压成「子代理运行中」（web 同步文案）；同日多槽位化：turn-stats 暴露 runningSubagents 全集（并行时 rowId 前 8 个），每子代理独立绑定/2s 节流，主 chip 显示合计速率（并行 ≥2 时动词后缀 ×N），chip tooltip 与子代理明细面板逐个实时展示运行中估算（tooltip 随原地改字同步 __tip 重画；面板 800ms tick 原地刷新 .subrate，汇总页运行块含 DB 尚无记录的新子代理） → v98 额度实时选源恢复（v4-model-config 观察 + quota-providers 全窗快照上报 + byProvider 定向刷新、空选择 fail-closed）与 sub2api 额度 UI（今日/本月窗口、窗口行内金额明细、Key 总额度、订阅截止、账户余额标题） → v99（主线并流）tooltip 伪边界 leave 过滤：Chrome 悬停链收缩/重算会补发 DOM 内部的 documentElement/tip mouseleave，tipLeaveAt 贴边判定后取触发时刻最深 :hover 元素甄别，仍悬停在本档具体元素上即伪 leave 一律忽略交回 mousemove 流（主线 v100 滚动豁免=本链 v106 同义，不另列） → v99.1（主线并流）apiKey 模式 BigModel/Z.ai（bigmodel-api[-N]/zai-api[-N]）额度 chip 标题家族判定（issue #68；数据链在 quota-client） → v99.2 思考中计时随语言本地化（中文「1 时 2 分 3 秒」/英文「1 h 2 m 3 s」，空格分隔、零段照旧省略）；回答末尾行采样时刻改完整中文日期时间（⏱ 2026 年 10 月 23 日 11 点 20 分 28 秒，token_rate.py format_turn_line 同步改版） → v100 设置面板分区导航（ZCode 设置侧栏同款：左栏三组分区导航 + 内容区单分区显隐，激活项 aria-current="page"，选择持久化 zusage3.sec；面板窄于 620px 时导航收成 icon rail） → v101 设置面板高度在打开瞬间按内容自然高锁定（切分区不再抖动，resize 只收紧不放大） → v102 额度源预设模板（CC Switch/magpie 同款选模板只填 Key：官方域变体 chip 一键写入 secrets baseUrl，minimax 可信域机制推广到 siliconflow 币种随域；deepseek/openrouter/kimi/anthropic/mimo/volcano 附控制台取 Key 链接，走 openExternal 桥） → v103 额度源列表卡片化布局（每源圆角卡片+间距，凭据框限宽 420px，长说明段落补水平边距；纯 CSS，结构行为不变） → v104 源状态文案补 disabled=已关闭映射 + 主进程对显式关闭源统一报 disabled（修「开关已关却显示待查询」矛盾）；刷新/获取 Key 按钮补 title 提示，关闭源的刷新按钮禁用 → v105 「上下文容量」弹层（hover-card-content）内压缩上下文按钮：命中率行下方全宽胶囊按钮（原生 secondary 配色全走客户端语义变量），弹层关即卸载（Radix 无 forceMount）故 body MutationObserver + heavy 对账双触发、DOM 存在性幂等（多实例安全），插入锚=「剩余额度」border-t 段前（缺则容器尾）+位置兜回；点击弹原生 AlertDialog 视格确认框（遮罩/Esc/外点关闭、Enter 确认），确认后优先走 fiber 上原生残留的 onSendCompressionCommand("/compact")（SessionPane 压缩入口，不动输入框草稿），缺失回落官方 E2E 输入桥 __zcodeLexicalInputE2E.setText + 发送键（Lexical 直写 DOM 不生效，禁用该路径；草稿非空拒绝） → v106 额度 tooltip 滚动豁免：hideTipsOnScroll 不再收 quotaTip（chip 固定 composer 工具行与 gitTip 同理），修思考中流式输出自动滚动致悬停弹出即灭；chip 随宿主重建 detach（无 mouseleave）由 scanRateLines 加 isConnected 健康检查兜底收起 → v107 压缩确认框补行为提示：压缩进行中发送新消息/停止会打断压缩（实测 16:27 新 turn 启动同秒 compact turn TURN_CANCELLED，cancelled_by_user=1；引擎对该次摘要流挂起 134s 无首 token 也不重试 retryable=0），确认框加 hint 行中性告知 → v108 压缩主通道按用户指定改为字面 "/compact" 输入提交（E2E 桥 setText+发送键；流式中 v4-stop 可见/草稿非空/发送键 disabled 三重拒绝），fiber 命令信封降兜底；hint 升级为「通常需 2-4 分钟且无进度反馈」（DB 实证：全库 compact 请求无首 token 但正常完成，72s-9.6min，14:44 同会话同模型 165s 成功先例；16:25/16:43 两次「卡住」实为 2m20s 被新消息 TURN_CANCELLED，非故障） → v109 压缩主通道按用户指定改回直接调会话发送接口（fiber onSendCompressionCommand 命令信封：不碰输入框/发送键、流式中交引擎排队，修字面输入通道在生成中被发送键禁用卡住的问题），字面 "/compact" 输入提交降兜底（三重门控仅作用于兜底） → v110 压缩提交函数改在弹框打开瞬间（弹层必存活、锚点几何可信）解析并缓存，修复确认时弹层已被 Radix 卸载、几何重解析退化为「离视口左上角最近」致多分栏把 /compact 发进错误会话（P1）；兜底字面输入通道的流式/发送键/草稿三重门控全部前置到 setText 之前（拒绝不再残留草稿）；Enter 确认限定焦点在弹框内（无焦点陷阱下防焦点外 Enter 误触发确认） → v111 额度 chip 默认展示：quota_enabled 缺省开（显式 false 才关，真值链在 inject-main）；chip 二级门控 not_configured/unsupported 从静默隐藏改中性灰提示「额度 未配置/暂不支持」（源被 ⚙ 显式关闭仍隐藏），tooltip 补 info 分支引导配置 → v112 Start Plan 免费档池（quota-client 新增 zcode-start 适配器走 zcode.z.ai billing/balance 独立链，与 coding plan 的 monitor 端点分池；选源路由与 quotaFamily 判定补 start-plan 分支修 start-plan pane 误读 GLM Coding Max 池；chip 增「套餐」分段（windows.plan，one_time 发放池聚合已用%），tooltip 套餐池行按 expires 标记切「到期」措辞） → v113 夜间审计加固：quotaBalanceText 内建转义（currency 是远程响应字符串，chip/tooltip 双 innerHTML sink；parts label/amount 单次转义修双重转义；「其他源」行标签转义归位；aria-label 走 plain 纯文本变体不读实体）→quotaTip 补内容签名幂等 __zuTipSig（同 gitTip，悬停期间周期对账不再打断文本选择）→子代理明细面板数据签名幂等（滚动位置/选择不被每 1.5s 推送整面板重建重置；运行中估算仍由面板 800ms tick 原地刷新）→额度 chip 签名重写保留 zu-qbusy（点击刷新动画不被推送截断，同 git chip）→⚙ 源列表 id/label/preset/keyUrl 属性级转义 aEsc（custom:<providerId> 可含用户自定义名）→live 速度 span 的 speedView.text 过 ttEsc（工具名是宿主/MCP 可控字符串）→渲染桥两处订阅回调尾部 updateLive() try 包裹（异常不冒进宿主 store 通知分发，诊断键 subLiveErr/bridgeLiveErr 记录） → v114 积压清单清扫：remoteCache/remoteTodayCache/richTextCache/richTextAttempts 上限淘汰（长会话防无界增长）；dispose 清理补 __zusageDeliverTurnText/__zusageSidWs/__zusagePaneScopes（旧代闭包自卫之外的清理完整性）；诊断 lsVals 只转储 zusage 命名空间的 localStorage 键（宿主其余键值不进 diag 文件） → v115 渲染循环省电（上游 xhwxt PR #26/#28 同源问题）：幽灵子树/遮挡命中/模态判定加 TTL 缓存（120/150ms，命中绑定元素矩形+模式），track 在 document.hidden 时整帧跳过；未采纳其 600ms↔2s 调度降频（heavy 600ms 对账是与 render 并列的 React 重写兜底契约，降频会让增强节点裸奔 2s） → v116 「思考中」卡死修复（源码复核定案）：v87 合成分支条件收紧——仅「空窗口非终态（draft 空窗，v87 本意）或 control.phase=running」才合成思考中，删除「行非空」析取项（宿主 wire 快照 rows.window 恒为全序尾 60 行，末轮超窗的闲置会话整窗无 turnHeader，旧条件使其永久点亮思考中、切回重绑重新计时）；思考计时锚定 turnHeader.startedAt（宿主创建 header 恒写入，重绑不清零，缺字段回退首观测）→ v117 悬停命中区扩到整栏（fork lliangworld b21e3cf0 同源收编）：条目空隙/分隔符按 sep 中线就近归属、尾部空隙归末位条目，⚙ 与空条面维持保持不动；防闪烁改由节流+幂等承担 → v118 无障碍与主题重构（并行会话批次）：条目可聚焦（span tabindex / zu-sub 真按钮 + aria-label）、键盘可达 tooltip（focusin/focusout + Escape 收起）、focus-visible 焦点环、SVG 图标与思考动画改 currentColor 随主题、⚙ 面板请求-回执协议（requestId + __zusagePluginResult，feedbackVersion 1）、quota 源操作错误语义、统计行开关即时重扫 → v119 插件自动检查改为每 1 小时，更新区双语提示更新器变更需完全退出并重开 → v120 Git 手动刷新改请求-回执协议（askGitRefresh 带 path/requestId，主桥 gitTick 完成后经 __zusagePluginResult 回执、在途请求合并等待，按请求 path 校验结果）+ 状态条 aria-live sr-only 播报区（套餐额度查询中/Git 刷新状态）+ ⚙ 面板高度上限 82vh→90vh + 模态判定改按可见 dialog（display/visibility/opacity 过滤） → v121 状态条 .ico 与 ⚙ 齿轮图标盒由 calc(字号+4px) 改为等宿主字号（24 格线性图标墨迹只占盒 75–83%，18px 顶满 1.3 行盒显大，且加法常量令比例随字号漂移 1.33×→1.20×；用户实机定 1.0×，.eb .ico 12px 特例不变） → v122 Git chip 展开测量完整宽度并留 32px 迟滞余量，切断宿主 compact 反馈环（issue #100） → v123 Git chip 锚点按电脑操作→上下文→模式→思考回退，排除隐藏探针并随可见锚点迁移（issue #103） → v124 Git chip 固定左侧操作区，移除右侧上下文/思考回退 → v125 思考计时中文全紧邻「7分16秒」（时段间空格去除，用户要求；英文「7 m 16 s」不动） → v126 思考计时英文数字与单位紧邻「7m 16s」（时段间留空格，用户要求） → v127 tok/s 速度十档色（TPS_BANDS 唯一事实源，原始值分档含下限不含上限：<40 低速红 / 40–70 一般黄 / 70–150 流畅绿沿用原三档类名与实测色，150 起新增蓝紫系 zu-teal/zu-sky/zu-azure/zu-violet/zu-purple/zu-magenta，≥2000 Ultra 静态蓝紫渐变 + ✦ 星点（::before content:"✦"/"" AT 静音、@supports 外纯紫回退，浅色组同名覆盖渐变）；估算态与完成态同表分档（用户规格，原「估算态不分档」废止），无效值（负数/NaN/±∞）一律中性 dim 或回退 DB 绝不判低速，DB 回退分支负数/非有限不再渲染 chip；tooltip 档位行改动态「名称 · lo–hi t/s」消解 toFixed 舍入边界歧义，另加静态「颜色对照」图例（十档数值↔颜色升序一览，档位类与条面同源随主题切换）；额度正常态改额度蓝 #78a9ff/浅 #315fc4（.zu-qseg 专属基色，不碰全局 .ok——上下文与速度前三档仍绿），周期标签拆 zu-qlabel 子节点中性次级色常规字重（textContent/aria/tooltip 不变），quotaSegs 补 isFinite 门防 NaN/±∞ 落正常蓝；正常态再改 CCometixLine 同源柔和低饱和（用户规格）：普通窗灰蓝 #8abbd0/浅 #276f86、7 天窗按 quotaSegs 结构化 key 挂 zu-qweekly 淡紫 #b69ad8/浅 #76509f（不匹配显示文本），周期标签与数值同色成组仅标签降字重，上下文按钮正常绿改 #72c9a2/浅 #187b58（限按钮作用域，速度与全局 .ok 不动）） → v129 模型拉取分区（收编 HHQ-666/zcode-model-puller，MIT）：⚙ 基础组新分区列宿主 provider_config.json 的 API Key 型自定义供应商，经主进程拉取其 /models（候选端点探测、OpenAI data/Ollama models/顶层数组形状解析、Bearer+x-api-key 双头），弹窗勾选（已添加/新模型徽标、搜索过滤、全选/清空/仅选新、选中计数）后经 model-pull-apply 最小写回（personalModelIds+modelOrder 追加、providerModelRules 复制同供应商模板条目、同目录原子替换+滚动备份 .zusage-bak、未知键保留）；key 只在主进程内存、只发该 baseUrl 本域，不回渲染端不进日志；请求回执 20s 兜底超时（旧主进程无 action 时提示完全重启而非永久 loading） → v130 拉取算法吸收 GLQQX/zcode-model-discovery-patch 与 linguo2625469/zcode-patcher：字段别名全集（id/modelId/name/model、context_length/contextWindow/context_window/limit/limits、max_completion_tokens/max_output_tokens/maxOutputTokens/limit/limits/top_provider、payload 增 result 形状）、多模态感知（architecture.input_modalities/input_modalities/modalities.input + vision/supports_vision 布尔 ⇒ 宿主 inputFormat 稀疏能力位，缺位写实 false）、思考档位感知（supported_efforts 去重截 16 ⇒ reasoningLevel.values）、models.dev 公共目录补缺（并行拉取 5s 超时失败静默降级、id 精确→basename 唯一匹配、字段级供应商优先、key 与本机数据绝不发往目录、进程内 1h 缓存）、applyModels 按模型写实 config（contextWindow/inputFormat/optionSpecs；元数据走主进程 fetchCache 闭环、渲染端只回传 id 无法注入字段；模板带 map 表达式的 optionSpecs 整体不覆盖防 values 换名失配；无依据字段保持模板原样、不编造默认值）；弹窗行新增 ctx/out 可见小字与档位 title，分区说明补 models.dev 联网披露；review 修复：勾选表/已添加表/metaById 改 null 原型（模型 id 来自远端，__proto__ 等键静默失败丢勾选态）、实例 dispose 同步摘除模型拉取弹窗与 Esc 监听（原仅整体 dispose 摘除，pane 关闭后弹窗跨代泄漏且确认回调 inactive 早退卡保存中文案）、重开面板停在模型拉取分区时立即刷新列表、请求兜底超时 20s→25s（主进程最坏双端点 20s 防假超时）、主进程响应体 8MB 限长解析与 tmp 文件名带 pid 防双实例竞写 → v131 额度/上下文五档色（用户规格 2026-10-27）：CTX_BANDS/QUOTA_BANDS 唯一事实源（{min,cls} 有序表，bandOf 从高到低首个命中），阈值 30/50/80/90（含下限不含上限）——额度 calm/norm/mid/high/crit=emerald/sky/amber/orange/rose（暗 400/浅 700），上下文 calm/norm/mid/high/crit=slate/indigo/violet/orange/red；data-zusage-band 与 zu-qb-* CSS 双主题成对；pct span 与 SVG 环一律继承按钮 currentColor（.zu-ctxpct.ok 系独立色废止）；tabular-nums 原已覆盖 .zu-quota/.zu-ctxpct；v92 百万窗口提前预警（40/60）与 v127 额度正常态灰蓝/7 天窗淡紫（按窗口类型着色）随「仅按百分比」规格废止；额度 ≥100% 满档保留呼吸闪烁特效（zu-qb-exc，用户规格；90–99 为 crit 纯色）；压缩过程态（exc）优先档保留；余额/Key 额度段挂 calm 档色 → v132 模型拉取挂载点迁移（用户指令）：⚙ 设置分区删除（ZU_SECTIONS/section/ensureMpProviders/syncMpList/startMpFetch/mpFeedback 全撤），改挂官方「模型设置⇒自定义供应商」的「+ 添加模型」按钮左侧（锚 data-testid=model-provider-add-model-button，额度 chip 同款 enhance/restore 契约：render/heavy 双对账+位置兜回+自清选择器 .zu-mp-host）；供应商归属优先读设置页表单 http(s) Base URL 归一化匹配（唯一命中直拉），否则单供应商直用/多供应商弹 zu-mp-pick 选择列表/无供应商弹提示；按钮视觉复刻原生 secondary 视格（同页 Tailwind utility bg-secondary h-7 rounded-lg），⚡ 图标 stroke currentColor；弹窗抽通用壳 openMpShell（勾选弹窗/供应商选择/错误提示共用），apply 成功关弹窗由宿主自动刷新列表；供应商归属改主判定=当前选择的供应商（读宿主源码定案：导航项 testid=model-provider-nav-item-<nodeKey>、custom 项 nodeKey=custom:<providerId>、选中项 data-state=selected），providerId 精确匹配不受编辑草稿影响；Base URL 匹配降兜底（专用 testid model-provider-base-url-input 优先于表单启发式），弹窗对齐 HHQ 形态（⚡统计标题/搜索占位/仅选新模型计数/已选中 n 个模型/蓝实底确认钮）并自带 .zu-light 随宿主主题实时换装；review 二轮修复：上下文按钮浅色档补 data-zusage-armed 特异性（浅色主题 norm~crit 曾被暗色 0,3,0 规则恒胜）、model-puller 非 ok 响应体显式 cancel（undici 连接卫生）、宿主按钮 ml-auto（锚容器 justify-between 三子项均匀分布致按钮居中）、确认钮改固定蓝 #3B82F6/#2563EB（客户端 --color-brand 深色主题是白系，白底白字隐形）、拉取按钮仅在选中的是 custom 供应商时挂载（锚 testid 全局唯一，内置/套餐页同 testid）、拉取中按钮文本「拉取中…」+图标旋转（原透明度脉冲无感知） → v133 Git 计数缩写（用户规格 2026-10-28）：chip/tooltip 的行数·条目·↑↓·冲突计数 <1万原值，≥1万 中文（cnUnits 判定）万/亿、英文 k/M/B（k 门槛刻意抬到 1万，与 token fmt 的 K≥1000 不同，小写 k 至多两位小数去尾零紧邻）；仓库个数与 aria 播报保持原值 → v134 额度与上下文保留既有阈值并统一绿黄红三档视觉；统一字号为宿主基准减 1px，周期标签加粗并微调分隔符 → v136 编辑项目弹窗源文件夹行在名称下方显示完整路径（纯 CSS ::after attr(title)，零 DOM 注入 React 无感；.truncate 限定本地行、排除 fixedFolder break-all 全路径行防重复，多文件夹每行各取各的 title；长路径自动换行不做省略号（宿主 truncate 的 nowrap 继承进伪元素须显式 white-space:normal）；规则挂条样式表、由 <html> data-zusage-pp 门控，⚙ 通用区「项目完整路径」开关 zusage3.projPath 默认开即时生效；顺带清理未提交编辑遗留的 spawnInstance 陈旧重复块 566 行死代码并复原被覆写的 issue #55 注释） → v137 源文件夹行点击即用系统文件管理器打开该目录（用户规格 2026-10-28，mac/Win 双平台）：主通道宿主桥 openInFileManager（Windows shell.openPath / macOS open 带 Finder 与 shell 双回退，raw path 免编码），旧主进程降级 openExternalFile、openExternal(file:)（白名单含 file:）；远程项目编辑器按 virtual-project-existing 标记排除，fixedFolder 行不在选择器内；多 pane 重复委托 500ms 同路径去重，document click 监听随实例 dispose 摘除；行加 cursor:pointer → v138 重置卡倒计时改时分秒全档恒显（并行会话 rstmerge 线并流收编，用户规格 2026-10-28：精确到秒、随 600ms 对账实时逐秒跳动，rstSpanText 中文数字单位紧邻「3时05分30秒」、英文数字单位紧邻+时段间空格「3h 05m 30s」；rst tooltip 补 Escape 收起（v118 键盘可达契约）；⚙ 倒计时阈值语义不变——并流时保留 rstCdh 持久化，对方运行目录构建因旧基线缺失而误删，其 18:42 rstmerge 部署曾覆盖本项目 v136/v137 后经本线合并恢复） → v139 合并 fork/main v1.5.5 线（PR #121 重置卡徽标、#122 倒计时秒级、#123 templateRules 回填、安装修复与 v1.5.5 发版）时收编遗漏的 model-puller 套餐源判定（4e431cc：detectSelectedCustomProviderId 带 anchor，BigModel 付费套餐详情页按 GLM Coding Max 付费卡区分放行、Start Plan 免费卡页不放行；挂载门控 btn 先查 + mpAnchor 诊断）——本项目快照缺该段曾致 overlay-model-pull 挂载契约测试红；overlay 版本线自此与对方 v136 撞号线并流，按合入顺序顺延 → v140 收口审查修复：openProjFolder 对 invoke 通道（openInFileManager/openExternalFile）挂空 catch——旧主进程无 handler 时异步 reject 会刷 unhandled rejection；review-fix-merge 流程产物 → v141 ⚙ 更新区在 API 限流且渠道清单兜底也失败时引导 GitCode 镜像口令（清单兜底本体在 plugin-updater/plugin-release 主进程链） → v142 ⚙ 通用「状态条样式」双主题 opt-in（zusage3.theme 独立持久化，默认关=现状）：药丸形态=所属输入卡下方居中、内容定宽，.zu-pill 经 --zu-pill-* 逐项拷贝所属视觉表面（Highspeed 外壳优先）计算样式，随宿主主题/hover/focus/Highspeed 实时跟随——pillSurface 统一取色/定位/让位锚点，body 子树 MutationObserver + 祖先属性观察捕捉外壳原位增删与搬移（不依赖 600ms 对账），80ms 过渡采样按目标计数、表面搬离自动停止；条面精简：缓存命中率/请求次数/轮数/耗时/首字收进 tooltip（0 命中也显示 0%），窄窗 .zu-main 横向滚动 + focusin 滚入可视区、切回默认复位 scrollLeft，不触发默认态收缩/渐隐；⚙ 面板宽度在药丸下跟随所属卡（不再跨分栏），主题 radio 按实例分组 name 防多面板互斥；数据重建先绑 __tip 再恢复焦点，aria-describedby/tooltip 不丢；modalOpen 豁免 zusage-panel 自有面板（修设置面板被误判宿主模态整条收起） → v143 药丸收口审查（review-fix-merge）：8px 双间距按宿主实测几何收敛——adjustPillBottom 沿所属 pane/dock 实测矩形补足让位并带 floor/不增长护栏，无法让位的绝对定位布局 visibility 安全隐藏（无每帧显隐抖动）；pillMarginTarget 落在 .chat-composer-input-surface，Highspeed 退出后默认卡重解析（composerCardOf 优先原生 data-testid 输入框）、宿主 margin 变更原值+优先级还原；悬停 tooltip 在 pill 下实时刷新隐藏明细并保留选区/滚动，焦点恢复区分 Escape 关闭与悬停接管；modalOpen 纳入 alertdialog；协调器候选补可见性过滤且已绑定输入框豁免 45% 阈值（上下分栏不再反复挂卸）；表面祖先观察改快照重建防泄漏 → v144 ⚙ radio 对齐修复：.zu-settings-langs/.zu-theme-options 的 label 显式声明 flex+align-items:center+gap:6px——原 label 继承 .panel label 的 flex-start 顶对齐（gap 14px），radio 圆钮相对文字中线偏上约 4.5px；新规则 (0,2,1) 特异性覆盖 (0,1,1) 基础规则，实测居中 delta=0 → v145 切回默认主题补还原 bar.style.visibility（pillUnsafe 安全隐藏是 pill 专属态，写入点仅 track 的 pill 分支；此前 pill 隐藏态下切回默认条永久不可见，十路评审 P1） → v146 精简模式（theme 第三档 compact）：条永久隐藏但保留 DOM（<style>/ariaLive 随条存活、heavy 保条对抗 React 清子树）；生成速度改挂工具行 .zu-tsb（重置卡左侧，挂载/位置兜回/签名幂等照重置卡同款），内容=zuBarSpeedView 桥两态或 tpsBand DB 回退、无有效样本不渲染（用户拍板）；tooltip=速度读数+状态条摘要（本轮/会话/工具/今日/子代理，逐格开关继续生效、子代理行点击开明细）+tpsBandLegend+「打开设置」按钮（镜像齿轮开启分支，面板精简下贴输入卡定位）；updateLive 10Hz 心跳原地跟随；非精简主题 syncTpsChip 门控摘除；诊断 mode=compact → v147 精简模式速率 chip 挪前导区（用户规格）：git chip 左侧——git 在时插其前、git 不在时占其锚位（cua-entry 后方/前导区末尾），两侧位置兜回收敛为 [锚][速率][git]（git 兜回容忍速率占相邻位防逐拍拉锯）；前导区发现失败回落尾随区（重置卡/额度组左侧） → v148 精简速率 tooltip「打开设置」按钮右对齐（用户规格）：footer 改 flex 布局，说明文本 tps-note-t 占据剩余宽度、按钮 margin-left:auto 推至最右，长文本换行不断布局 → v149 精简速率 tooltip 摘要行单位 tok→token（用户规格，与回答末尾统计行的 token 措辞对齐） → v150 修复精简模式 git chip 永不挂载（用户报告）：v147 的 git 兜回容忍条款（速率占锚位时不挪）误拦首次挂载——速率 chip 常驻锚位时 enhanceGitChip 每拍判"已就位"跳过插入；改为 chip 未连入 DOM 时无条件首挂（落速率后再由速率兜回收敛 [锚][速率][git]），容忍只用于已挂载的位置保持 → v151 工具状态词改版（用户规格）：Bash 动词「正在执行」→「工作中」，未知工具回退同改（正在执行 X→工作中 X）；工具计时分隔去中点（正在读取 · 4.3s→正在读取 4.3s 一并生效） → v152 工具动词 Read「正在读取」→「读取中」（用户规格） → v153 工具执行状态词定稿（用户规格）：Bash 与未知工具回退「工作中」→「执行中」（无名词回退英文 Working→Executing 对齐） → v154 工具动词全面改「X中」体例（用户规格）：写入中/编辑中/搜索中/获取网页中/更新待办中/读取待办中/运行技能中/读取上下文中/发送消息中/获取任务输出中/停止任务中/编写工作流中（Read 读取中、Bash 执行中、Agent 子代理运行中此前已改；英文标签不变） → v155 审查修复批（review-fix）：①compact 下 positionSubPanel 被隐藏条僵尸 .zu-sub 抢锚（零矩形把明细面板钉左上角）——chip 优先锚；②速率 tooltip 内容含秒表，悬停中 10Hz 整片重建吃掉「打开设置」/子代理行点击——显示中内容变化冻结只跟位置；③track compact 早退补两面板周期跟随；④自清选择器补 .zu-tsb、跨代采纳 chip 统一挂装（__zuWired 防重）修复热更后悬停/键盘失效；⑤closeSettings 焦点归还校验 offsetParent（compact 下不落隐藏 gear）；⑥enhanceGitChip 重复 var slotNode 清理。Web 同批：①③⑤（mousemove chips 归属校验只接本实例）+chip focus/blur 键盘可达对齐桌面 → v156 上下文按钮增强开关（issue #141）：⚙ 通用区新增「上下文按钮增强」checkbox（localStorage zusage3.ctxEnh，缺省开、仅显式 "0" 关），关闭走 enhanceCtxButton 关闭分支还原原生环/百分比且重置卡徽标继续维护（restore 顺带清徽标后立即重挂） → v157 修复精简→默认切换残留空壳细线（用户报告）：compact 期 render 短路会让空壳条面（热更占位/清子树后未填过）因签名相等一直存活、切回默认露出细线数十秒；①离开精简立即恢复 display（compactHid 区分初载 none，初载不提前露条保 pill 定位契约）；②离开精简强制条面重建一次（lastHtml 清空）；③compact 短路加 main.children.length 门——空壳先补一次完整渲染（条隐藏不可见）；④render 公共尾部补 syncTpsChip（短路/直通两路都经）→ v158 并流 fork/main cmdkW 线（PR #140，原线 v146 与主线 v146 精简模式撞号按合入顺序顺延）：宿主命令中心（⌘K 搜索弹框）加宽加高开关（⚙ 通用区，zusage3.cmdkW 缺省开）：条样式表规则 max-width:max(32rem,80vw)!important（原生上限=宿主 quickPickDialogClassName 的 max-w-lg=512px，弹框基础类自带 w-full 窄窗本就满宽，故小窗保持原样）与高度同规格（弹框根 max(90dvh,calc(100dvh-6rem)) 不低于原生上限，cmdk 列表 440px 硬顶放宽为 max(440px,calc(90dvh-15rem)) 小窗保底），<html> data-zusage-cmdk 属性门控（applyCmdkW，与 v136 projPath 同款），:has(>[data-slot=command][cmdk-root]) 只命中 cmdk 弹框——命令中心/任务搜索/快捷指令共用该样式常量一并放宽，设置页等普通 Dialog 不受影响 → v159 重启提醒开关（issue #139）：⚙ 插件更新区新增「更新后提醒重启」复选框（zu-restart-notice），经主桥 restart-notice 动作原子写运行时 config.json 的 restart_notice（缺省开、显式 false 才关、异常值不静默）；session-start hook 的 session_notice 读同一键，关闭后每个新会话不再注入 🔴 重启/安装提醒引用块（/install-overlay 命令行输出与自动安装失败、桥补装的故障提示不受控）——工作流模式多会话不再被逐会话植入提醒  → v160 Skill 运行期状态词显示「技能名·执行中」（用户规格，如「查阅·执行中」+计时）：turn-stats runningTool 透出截 160 字的 inputText，overlay 端 zuSkillName 提取 JSON name 字段（正则兜底、控制字符拒绝、超 24 字省略号截断），取不到回退「运行技能中」→ v161 状态条新增「项目累计」格：会话累计右侧渲染本项目（session.project_id）全部会话聚合（含子代理，口径同 session_usage；远端/不在本地库无字段不渲染），⚙ 状态条显示加「项目累计」开关（show.proj，默认开），精简摘要加同款行 → v162 状态词流光（用户规格）：速率 chip 纯状态词态（思考中…/工具动词/技能名·执行中）复刻宿主 .zcode-loading-label 同款流光——subtle→foreground→subtle 渐变 background-clip:text、1.4s 横向扫光、reduced-motion 停用；类名/关键帧自有命名（zu-shimmer/zu-loading-shimmer）不依赖宿主全局类；带 t/s 数值的估算/真实/DB 回退态不含 → v163 会话累计/项目累计 tooltip 增按模型明细行（top 8 按总量降序 + 「另有 N 个模型」，轻量行无 models 字段不显示）→ v164 tooltip 收口（用户规格）：模型明细全量展示去「另有」折叠、总和行置顶、键列自适应宽不换行、时间范围行 sticky 吸底（rt-pin，五个 tooltip 统一）→ v165 模型明细表格化对齐（rt-models display:table，整块共享最宽键列，token/次数列纵向对齐）→ v166 会话累计/项目累计时间范围精确到秒（fmtStartS，用户规格；其余三格保持到分）→ v167 模型行去 rt-atom（Chromium 表格内在宽度在 inline-block 边界断行致数值折行，真实浏览器实测）+ 带 rt-models 的 tooltip 宽度帽放宽 860px（zu-tip-wide，取最宽一行）→ v168 格面计数改 fmt 万/亿口径（用户规格：≥1万 N.NN万、≥1亿 N.NN亿；本轮次/会话轮次/项目会话次/工具总数四处，tooltip 与精简摘要保持原值）→ v169 同容器双条去重（Windows 用户报告：最小化/还原窗口来回切出现两根状态条）——宿主窗口状态切换可能短暂保留旧视图副本/重建编辑框，协调器瞬态出现两实例两根条落进同一张卡；heavy 对账每拍扫描：同卡可见 .zusage-root >1 或两根 body 兜底条矩形重叠过半时，data-zusage-slot 大者 hideBar 让位（对手消失经 track 自动复显；拆分窗格各卡各条不受影响） → v170 tooltip 计数同口径（用户规格）：各 tooltip 标题/规模/工具/请求行与模型行、精简摘要行的次数/轮数/会话数全部走 fmt；子代理明细面板保持原值 → v171 修 issue #147（社区 @Mc-GrowlR 报告并给出方案，Windows 10 + ZCode 3.17.1）：划词 side chat 面板容器无 data-pane-id，被协调器 auto 兜底键当作独立 pane，同窗出现第二条状态条（Radix presence 常驻挂载，面板收起后幽灵 composer 仍持续命中扫描）；窗口存在真实 pane 键时丢弃 auto 键——老宿主全部候选均为 auto（单键）单实例行为不变、shadow/iframe 空文档兜底不受影响 → v172 待重启/待更新改由 ⚙ 齿轮红点提醒（restartNotice 开关改为控制红点；会话内文字重启提醒取消，plugin-updater 推送 markerAt 作红点代际，点进「插件更新」分区记为已查看）+ ⚙ 更新页「重启 ZCode」按钮（二次确认，主进程 relaunch 动作）+ 移除自动安装开关（hook 未注入一律自动装，auto_enabled/INSTALL_MESSAGE 会话出口删除）   // 悬停 ⚙ 面板可见；版本号随代际递增 → v173 强制 K/M/B 单位开关 → v174 辅助对话独立状态条（宿主 tabId 成键 + 实例配额 4+1、桥 scope 精确绑定、确定性统计行按会话根归属）→ v175 辅助对话回答末尾富文本与主分栏同规则（显式本地 scope + isCurrentTurn 活跃轮限定 + --current 的 promptTs 守卫；修宿主 modelDurationMs 只累计高速供应商致占位行永久「生成时长缺失」；富文本收集后统一发起、同 SID 只追活跃轮且 epoch 粘滞防多轮搅动） → v177 review 修复批（10-agent 全量 review 闭环）：双条去重抑制不再被 track 每帧复显打穿（v169 Windows 双条场景实际失效的根因，复显前查 dupSuppress、heavy 每拍重评估解除）；精简下速率 chip 被摘除后子代理明细面板保持原位（不再回落隐藏条内全零 .zu-sub 抢锚钉视口左上角，web v103 同款）；精简短路块恢复 syncTpsChip 数据点 reapply（2976478 挪公共尾部后短路 return 到不了、与 git chip 不对称）；relaunch 无回执 4s 提示主进程可能是旧版需手动完全退出（旧 pollPluginRequests 白名单外动作静默丢弃）；待办红点指纹改分量级比较（更新装完后 latestVersion 分量退出不再误复亮）且 ack 幂等早退前先收敛本窗口红点；cnNum 切换补富文本 unitEpoch 在途竞态守卫（同 forceKmb）；detRootEl 落在宿主 data-session-id 写入窗口期时 heavy 按拍补算自愈；精简说明文案对齐 v147 挂载位（前导区 Git 左侧）→ v179 自动压缩阈值注入：⚙ 开关+模式+数值+状态行（enginePatch 随插件状态回推，__zusagePluginState 种子+拷贝行同 v172 纪律），主进程 engine-patch.cjs 按引擎 SHA256 白名单对 glm/zcode.cjs 打阈值改道补丁（锚点唯一性+use strict 指令位校验 fail-closed，hook 缺席/返回空双兜回 fail-open），阈值 autocompact.json 由引擎 hook 每轮决策 mtime 缓存读取——数值热生效、补丁冷生效（已运行 agent 子进程下个 spawn 起用）；ctx 按钮 hover 面板加「自动压缩 ~X%」行（acInfoText 按标称窗口口径，21K 预留近似还原）；关闭开关=按当前内容反向还原引擎字节；阈值任何形式钳 1% effective 地板防连环压缩→rapid-refill 熔断→ v180 重启按钮错位守卫（issue #158）：主进程 pushPluginState 携带 relaunchSupported 能力标记（与 relaunch 分支同文件、天然同步），浮层缺标记时隐藏按钮并显示「完全退出后重开」指引（syncUpdate + 点击守卫双处）；主进程 pollPluginRequests 白名单外动作兜底回执 unknown action，重启回执明确区分「主进程是旧版本」 → v183 子代理行内实时速率 chip（v4 Agent 行 testid 后缀即 childSessionId、与 v97 槽位键同源：运行期读槽位估算、完成后读泵快照 sub.list 真实加权速率；TPS 十档色；悬停 tooltip） → v184 ⚙ 新增「子代理行内速率」开关（state.show.subRate，zusage3.show 整包持久、默认开；只门控行内展示） → v185 实机修复批+review 修复批：后台子代理在宿主注册表无现成 store（运行期估算自 v97 起从未真正工作）→桥 v2 acquire 访问器按已验证 scope 解析子会话租约（仅 sess_subagent_ 前缀+本地）；tooltip 构建器改收数据包（buildTip(el.__zuT) 约定）；截断改从尾部取（保最新派发 8 个）；SUBRATE_DIAG 提模块级；诊断按 handle 判绑定；实例 dispose 摘行内 chip→ v186 本会话平均 token/s（PR #157 收编）：状态栏完成态主数字改会话加权平均（zusage avg_tps：Σ有效输出÷Σ生成窗口，main_turn 段、不含子代理），「均」前缀+按均值分档，最近一段/最近一轮退 tooltip；速率行/CLI 加「会话均」，精简 chip 同步；updateLive 会话归属取本 pane 行（lastView.session），缺席回退原行为→ v187 补回 v181 工具组状态词（PR #161 合并时 turn-stats runningGroupOf 块与 overlay 消费分支遗漏入库，仅存于运行目录热修副本）：turn-stats 复刻宿主 exploreGroup/executeGroup 合成规则（≥2 连续同类行成组、半截 JSON defer 透明、startedAt 锚定组首行），运行行落组尾时状态词显「查阅·执行中/终端·执行中」替代逐工具动词，计时从组头起算 → v188 自动压缩阈值注入按验收反馈简化：开关默认开（主进程 auto_compact_patch 缺省开、显式 false 关）；UI 只留百分比数值（留空=跟随引擎默认），模式下拉移除（引擎层 enabled:false/tokens/buffer 协议保留兼容，配置文件手写仍生效）；标题改「自动压缩上下文阈值注入/压缩上下文阈值数值」；状态行补 14px 水平内边距与 label 文本对齐 → v189 hover 面板阈值信息行移到「压缩上下文」按钮上方并追加下划线「调整」链接：点击复用 gear.click 完整路径打开 ⚙、切「通用」分区、scrollIntoView(nearest) 定位阈值数值行并高亮 3 秒（.zu-ac-flash，计时器实例级归属 dispose 清理）；info 结构改首文本节点+常驻链接（整行 textContent 覆盖会抹掉链接） → v190 三处验收微调：hover 阈值行 text-align:left（与卡内其它行对齐）；高亮改琥珀左条+淡底（--color-brand 在宿主主题是白色系，outline 描边观感像输入框焦点）；⚙ 注入开关关闭或主进程未加载时数值行整行 hidden → v191 hover 阈值行 token 数改走 fmt()：万/亿/K·M·B 与状态条、tooltip 同一转换链（跟随中文单位开关与强制 KMB 开关，中文至多两位小数去尾零） → v192 hover 阈值行布局：去掉自加 6px 下边距（间距交给宿主 space-y-3 的 12px 节奏，与「平均缓存命中率」行 pt-3 距分割线一致）；行改 flex 两端对齐，「调整」链接居右 → v193 修 v192 贴按钮：宿主 space-y-3 是 Tailwind v4 :where() 零权重 margin-bottom，行上自写 margin 会按类名权重压掉它（v190 的 6px 显挤、v192 的 margin:0 贴紧同因）——删掉 margin 声明整段回落容器原生 12px 节奏 → v194 阈值百分比改总窗口口径+数值行 30-99 校验：设置 91=原生按钮走到 91% 触发、hover 显示 91%（旧口径按扣除 21K 输出预留后的有效窗口算，设置值与显示差约 2 个点被判为割裂）；引擎 hook 以 eff+21K 近似还原标称窗口并钳在 eff 内，writeConfig 白名单收紧 30-99，已打补丁引擎下次启动按 PROLOGUE_V1 原位换装新 hook；⚙ 数值超范围实时提示并拒绝提交 → v195 hover 卡新增新手说明行：阈值行下方小字（.zu-ac-hint，随行同生命周期）解释口径与后果——「按窗口总量计算（与顶部百分比同口径）；走到该比例时客户端会自动压缩较早的对话内容以腾出空间」；margin-top 收紧 space-y 间距（space-y v4 只写 margin-bottom，top 无冲突） → v196 「调整」失灵诊断面包屑（下版移除）：openAcThresholdSettings 在 enter/after-gear/+150ms/row 各点写 __zusageDiag.acOpen（面板态、gear 可见性、条 display、分区、代际），closeSettings 写 acClose 调用者栈；v197 实证 acOpen 为空=点击未到达处理函数 → v198 修「调整」失灵：链接监听改 pointerdown（宿主疑似 mousedown 即关 hover 卡、click 到来前链接已被摘）+ 行级 click 兜底 + 捕获期点击写 localStorage 并在说明行回显（命中标绿/落空标红，诊断下版移除） → v199 清理 v196-v198 诊断：acOpen/acClose/acClick 面包屑、localStorage 回显、命中/落空着色全摘；保留 v198 修复本体（pointerdown 主监听 + 行级 click 委托兜底），实机验收=电脑操作点击「调整」面板弹出且阈值行琥珀高亮 → v200 上下文按钮增强显示层优先镜像原生 aria-label 已用/总量（宿主 taskUsage，压缩后立即回落；issue #172 曾停在 DB 最近完成请求旧值 16.4%），解析不出回退 lastBand DB 口径（ctxOv/nativeCtxVal 优先级只作用兜底），exc 过程态档位仍优先，还原路径共用同一解析器（英文 UI restore 顺带修对） → v201 合流：v200 撞号顺延（v200 已被并行线 issue #174 压缩按钮开关占用，8e6e1c0 先合入） → v202 预估费用行：四格 tooltip（本轮/会话/项目/今日）按 models.dev 官方牌价估算费用（token_pricing.py 内置表 326 条 + serve 内 12h 同步 models.dev 与 er-api 汇率，pricing-cache.json 落盘），快照加 cost_usd（USD）与 fx，展示层 ×汇率显 ¥（无汇率降级 $），会话/项目模型明细行尾加各模型费用，「价格来源 models.dev」脚注可点（openExternal），费用行尾空心问号图标悬停弹说明小气泡（价格来源/计算公式/汇率来源三行，fxTip 独立浮层 + mouseover/out 委托 + 180ms 悬停桥，主 tip 收起/重建时同步收），汇率源主源失败兜底 exchangerate.fun（自定义 fx.url 不启用），⚙ 通用区开关默认开，本库口径：裸输入=input−cache_read−cache_creation 全价、缓存分价、output 已含思考不另计 → v203 红点仅承载待重启（发现新版未安装、更新成功且已热重载均不亮；分量级已读比较保留以兼容旧 seen 串）+ ⚙ 带待重启红点点击直接落「插件更新」分区（激活即 ack）+ 设置页新增「已更新成功，点击重启 ZCode 即可生效」提示条（旧主进程降级回原文字指引），分区切换提取 activateSettingsSec 单一出口 → v209 额度 chip .zu-quota 与重置卡徽标 .zu-ctxrst 左右内边距 6px→3px + 模型选择触发按钮（chat-model-select-trigger）左内边距减半：文本态 8→4px、图标态 6→3px（!important 压宿主 group 变体）（用户规格 2026-11-02） → v210 时间范围行全部精确到秒（v166 会话/项目累计先行的 fmtStartS 扩展到本轮/今日合计与速率 tooltip 最近一段；fmtStart 仅剩「最后活动」行）（用户规格 2026-11-02） → v211 本轮 tooltip「单次耗时/首字延迟」改「平均耗时/平均延迟」（zusage 快照 last_turn 新增 avg_duration_ms/avg_ttft_ms，对 model_usage 该轮已完成 main_turn 行 >0 样本求均值；turn_usage.ttft_ms 聚合列实测口径不明不可依赖，旧快照缺字段整行不渲染）+ 本轮格面移除时长/首字两段（耗时只在 tooltip），精简摘要「本轮」行时长随同改平均（用户规格 2026-11-02） → v212 Git chip 分隔符 .zu-git-sep 间距收紧：字面「 · 」改纯点+左右 2px 内边距（多仓段与 ?N 未跟踪段两处同源；用户规格 2026-11-02） → v213 状态条格序调整：今日合计提前到会话累计之后（速度→本轮→会话→今日→项目→工具→子代理→⚙），速率 tooltip「状态条摘要」行序随同对齐（用户规格 2026-11-02） → v214 项目累计统计卡改版：tooltip 重构为「标题+统计范围（全部请求·含子代理）、总用量/请求次数/预估费用三 KPI（费用旁统一说明问号）、输入(命中率)/输出(含思考)/缓存写入明细、会话·轮·工具·重试规模行、模型四列表格（默认 6 项可展开全部，排序对副本）、时间范围（em dash）」，作用域 .zu-project-tip + :has 样式（不动共享 .tip/.rt-* 规则），展开态实例级归属键（sid:started）局部更新不重建整卡，触发项 zu-pj-item 标记，卡片内 Escape 关闭并归还焦点，focusout 进卡片不误关，positionTip 钳底边，费用全链复用 v202（0 有效/缺失 —/开关关整格收） → v215 六统计卡统计卡化：本轮/会话累计/今日合计/子代理四格 tooltip 统一 zu-stat-tip 视觉体系（速度统计卡公共构造：scope 标签+双读数 hero 主读数档位色、两行五列网格窄窗重排、速度卡宽帽 760px :has 作用域；明细面板内模型行问号图标弹费用说明气泡，复用 fxTip 单例同款委托）（用户规格 2026-11-02） → v215.1 速度卡去费用行与模型明细（用户规格：速度 tooltip 只留读数与时间范围，费用唯一承接处=各卡明细面板与 fxTip 气泡） → v217 子代理统一浮层：.zu-sub-pop 双栏单组件替代「悬停五段卡 tooltip+点击独立明细面板」两套旧 UI（preview/pinned 状态机：悬停预览、首次点击固定、面板内操作转固定、Escape/关闭/外点统一收且焦点归还+500ms 悬停抑制；选中按 sid 维护、运行中未入库槽位进导航、签名幂等重建保滚动、会话切换即关、入口断连即关；任务页 _sub_item 逐任务模型用量表/预估费用/平均速率档色行/最后活动全格式时间，zusage sub.list 单项同步扩展；精简入口 chip.__zuOpenSub 归一指向同一浮层）（实机验收 2026-11-03） → v218 速度卡三修（实机反馈）：悬停冻结 updateLive tipFor 判定改 contains（旧恒 false 致悬停中 tooltip 不冻结）；右格「最近一段」改读 lastView.last.tps（zuBarSpeedView 无 latest 字段恒缺）；图例 ≥2000 Ultra 改渐变圆点并禁 ✦ 伪元素（星点破形） → v219 ⚙「状态条样式」（默认/药丸/精简单选+精简说明行）从「通用」分区移入「状态条显示」分区卡首，纯分区归属调整，控件与持久化行为不变 → v222 速度卡 tooltip 补「时间范围」行（用户规格，参考四格 tooltip 同款式）：主数字为会话均/桥态取会话累计口径（started→last_at，与会话累计 tooltip 同源），「最近一段」回退态保持段范围；起点缺失整行不渲染（半程范围无意义）；三处 speedCardHTML 调用点（桥态 buildLiveTip/DB 回退/精简 chip）同批生效 → v223 ⚙ 面板关闭按钮命中区外扩（原并行线编号 v220，合入顺延；::after inset:-6px、hover 反馈同步，约 20×24px→32×36px）：按钮四周 head 空白点击原本无反应，用户实测「悬停 × 上点不动、不灵敏」；CDP 真实点击定责为命中区过小（事件链与面板几何均无缺陷），纯命中区修复，不改布局与视觉 → v224 速度卡悬停实时刷新二次修复（实机反馈）：v218 只改了 tipFor 判定，新 tip 串仍写到格内 .zu-live span，而 __tip 宿主与 drawTip 读取都在 .it 格元素上——条件每 tick 命中、重画的仍是整条渲染时的旧串，悬停中「当前读数」冻结在最后一次整条渲染的值（chip 已跳动、tooltip 停在「思考中…2秒」）；改写回格元素（liveEl.closest(".it")），悬停中每 tick 跟手重画，未悬停也保持新鲜 → v225（v224 并行线 PR #198 先合入，本线顺延）⚙ 自动压缩状态行区分「引擎被单独热更」（issue #191）：桌面 build 已登记而引擎 sha 脱钩时明示热更事实与漂移 sha 前 12 位（引擎补丁新增 drifted 字段，主进程传入 appVersion 按点分界前缀匹配登记表），替代误导性的"版本不在支持名单"；lastError 后缀此时与 sha 重复不再拼接；fail-closed 判定不变 → v226 ⚙ 两项（用户需求 2026-11-03；v226 已被并行线自动压缩状态行占用，顺延）：①六格显示开关（本轮/会话累计/项目累计/工具调用/今日合计/子代理）全部关闭时样式自动转精简（边缘触发只在「变得全关」那一拍切档，zusage3.autoCompact 记录来源主题 default|pill，重开任一格恢复、面板手动改档即解除；药丸来源同样触发）②默认样式新增「水平对齐」三选一（zusage3.barJust：均分 space-between 缺省不挂类/居左 flex-start/居右——居右不用字面 flex-end，LTR 下 start 侧溢出不可滚动也不计入 scrollWidth 会废掉收缩检测与 .zu-clip 渐隐，改首格 margin-left:auto 等效右聚拢、溢出方向与兜底不变；设置块仅默认档显示，applyBarTheme 随档显隐并同步条上 zu-just-* 类） → v227 预估费用说明气泡悬停保活（fxTip 是 body 级独立浮层、挂在主 tip 之外：指针从 ? 图标移入气泡被文档 mousemove「条外」分支按 left-bar 强制收主 tip、hideTip 同步收气泡，v202 起悬停说明气泡即灭；子代理浮层路径同被 preview-leave 倒计时收走面板。mousemove 处理器节流前新增分支：fxTip 显示中且目标在气泡内视同仍在 tooltip 上——保住主 tip 与气泡、取消越顶宽限与子代理面板延迟关闭，离开气泡回落原判定） → v228 速度 chip 完成态去「· 近X」尾缀（用户规格；编号顺延避让已合并的 v226(PR #200)与 v227(PR #202 fx-tip-keepalive)）：条面格与精简 chip 同批去掉 dbTps 尾缀，主数字只显会话均（或最近一段）；「最近一段」读数保留在 tooltip 右格不受影响 → v230 压缩轮不再显示「本轮统计不可用」（编号顺延：原 v238 号，v229 已由并行合入的 PR #207 占用、v231 起由并行未合线自占）：上下文压缩（手动/自动同链）是 query_source='compact' 的辅助轮（DB 有完整数字且已计入今日/会话累计，但消息流无正文、header 零输出），旧逻辑按 v74 零输出明示规则误插误导占位——实测压缩轮投影=turnHeader+timelineMarker(marker.type='compact') 而 header.executionKind 恒 'agent'（ek 探针证伪初版假设），turn-stats get() 以 isCompact 识别，overlay 对压缩完成轮不新插/撤下已插行（宿主「上下文已压缩」提示已承载语义）；kinds/tmr 为 det 诊断字段；v74 真实零输出轮行为不变 → v231 统计卡标题拼接名称与垂直居中（用户规格三轮迭代一并入库；编号顺延避让并行已合入的 v229(PR #207, issue #205)——v228 后 overlay 台账实际未占用，按共享代际台账撞号声明让号）：①项目累计卡拼项目名——zusage _project_usage 附 name=启动目录末段（正反斜杠归一，缺目录/旧快照判空不渲染），.zu-pj-pname 字号颜色同规模行 .zu-pj-scale；②会话累计卡拼会话名——快照行 title 三处本就产出，纯渲染端：statHead 加可选第三参仅会话累计卡传、/\s+/g 压空白、缺 title 判空不渲染，.zu-st-name 360px 省略号；③名称与标题垂直居中——标题容器带名称时切 .zu-tt-name（display:flex;align-items:center），行内 baseline/bottom 对齐会被 18px 大字 descent 拖得视觉偏低（实机指认），flex 子项自动块化、省略号仍成立 → v232 速度 tooltip「最近 20 段」柱状图：zusage 快照 session 行新增 speed_segs=最近 ≤20 条已完成 main_turn 有效速度段（_row_gen_ms 窗口与 avg_tps 同款口径、辅助源/子代理/碎段不计，v 保留原始浮点供档位与柱高按原始值判断；speedCardHTML 带 segs 时切「左读数卡+右图表」布局——左卡=当前读数/档位胶囊/加权平均说明，「最近一段」右格由最新柱承载，无 segs 的旧快照/远端旧版保持 v215 原布局），柱顶读数恒一位小数与柱同轴心、最新段加粗，Y 轴 0 起整洁刻度并按「信息卡横向覆盖最右约 1/3 柱」约束迭代刻度保证最高柱读数不被压住，X 轴=分段真实完成时间本地时区 MM-DD HH:mm 稀疏显示、首末恒留，最新段描边高亮+「最新」徽标，柱体颜色沿用 TPS_BANDS 档位类（ultra 渐变深浅主题显式 border-box 覆盖防 clip:text 裁没），段值 ≥1000 t/s（读数 6 字符）或窄窗口（plot min-width+横滚）保读数永不重叠；柱级悬停/键盘焦点弹信息卡——tip 本体委托 + 实例闭包存悬停段下标经 speedTipRebuild 编进串（签名幂等重建不丢状态、离开回落最新段、会话切换重置），render 接管对速度格补 drawTip 使打开中随快照跟手（焦点/选区在 tip 内时跳过），图表横滚位置跨重建保留；精简 chip tooltip 不带图表 → v233 速度卡三删+读数自适应（用户规格）：①删「统计会话全部已完成请求：工具等待不计，不含子代理。」口径行（DB 回退与精简摘要两处，Σ输出÷Σ生成耗时等其余口径保留）；②删柱状图「最新」徽标（最新段描边与加粗读数保留，plot 高 200→184）；③删「每段完成后更新；不足 20 段时显示实际数量。」脚注（live/回退两处）；④左卡「当前读数」估宽分级自适应（超长状态词降字号+允许换行，不再被 156px 左卡裁切；分级实现见同批改动） → v234 柱状图 20 段→14 段、释放空间给左卡（用户规格）：zusage 新常量 _SPEED_SEGS_MAX=14（与 last.tps 回查的 _TPS_LOOKBACK 分离，扫描窗 42 行凑 14 条有效段）+ speedSegsOf 渲染端截 14 + 两处口径行「最近 20 段：…」改 14；左卡 156→300px（内宽 278），主数字删 +12px 覆盖回基础 ui+22 大字，估宽分级阈值重算 ≤7.5/≤11.5、fit2 +6→+10px；plot min-width 600→420（pitch≥30）、wide 780→560、xEvery 估算基数 620→460/最小标签距 44→30（14 柱满宽全显时间标签） → v235 速度 tooltip 多状态结构化重构（用户设计图规格）：zuBarSpeedView 追加结构化字段 kind/statusText/nameText/nameFull/elapsedText/speedValue/speedIsEstimated/speedSource/activeCount/noteText（八类 tool/toolgroup/skill/subagent/thinking/estimate/avg/real，text/cls/phase/band/latest 逐字保留、状态判断不解析文案）；speedCardHTML 新增 o.status 分层左卡模板（zu-sl-status 状态标题+子代理 ×N 徽标 / zu-sl-name 名称两行省略+title 全名 / zu-sl-main 主数值或计时 / zu-sl-unit / zu-sl-note 辅助），数值型走档位色、工具/Skill/思考/子代理保持 dim，o.main 拼装路径为精简 chip 等旧调用方保留；子代理估速前缀 ≈、无效估速显「估算中…」不补 0；buildLiveTip/fallback 传结构化状态，scope 标签按真实状态映射（工具执行中/工具组执行中/Skill 执行中/子代理运行中/思考中/生成中估算/会话平均/本轮真实速度），思考态左卡内嵌脑动效图标；柱状图 14→17 段（_SPEED_SEGS_MAX=17、渲染端截 17、口径行改 17），plot min-width 420→500/wide 560→680/xEvery 基数 460→500/最小标签距 30→29 配平左卡 300→250px → v236 速度 tooltip 三修（用户实机反馈）：①信息卡改为悬停/键盘聚焦柱体时才渲染（默认不再常驻最新段上方，cur 高亮随之仅悬停态、latest 描边保留）；②X 轴时间标签最小距 29→44（17 柱 pitch≈29 必隔列、间距 ×2，修复标签拥挤）；③非 wide 图表删 plot min-width（随容器压缩+稀疏标签兜底），任何窗口宽度不出横向滚动条（wide ≥1000 t/s 保留横滚），速度卡宽帽 860→1040 → v237 修时间标签裁半（用户实机截图）：v236 的 border-box 配平让 X 轴行内容区只剩 20px、两行时间（25px）被 wrap 的 overflow-y:hidden 裁掉半行——X 行 24→29px（4 padding+25 两行）、plot 高 184→189，列配平随之 160+29 → v239 速度 tooltip 100% 复刻设计图（用户拍板以设计图为准，撤销 v233 删口径/v236 悬停才显卡）：信息卡恒在（默认最新段带「（最新）」+虚线引线连柱，悬停切段）、左卡状态图标+「当前读数」标签+档位色状态标题、颜色对照单行横排、统计口径左标题右分段+时间范围同卡、带图表时不渲染脚注 → v240 柱状图 17→10 段（zusage _SPEED_SEGS_MAX=10、渲染端截 10、口径文案同改）、柱宽 max-width 22→15px（-30%）、信息卡恢复仅悬停/聚焦才显示（撤销 v239 常驻）、左卡下半区加「峰值/最低/最新」概览填空、速度卡宽帽 1040→860、plot min-width 500→340 → v241 速度 tooltip 按设计图复刻：柱状图取当前会话最近 10 次（可跨天）、左卡标题行/主读数/说明行文案按设计图对齐（工具组「查阅」、Skill「执行中」、说明行统一「X · 正在执行」）、前缀「估/均」小号灰字、主体区垂直居中填空 → v242 速度 tooltip review 修复批（十 subagent 审查）：focusout/mouseout relatedTarget 守卫修 Tab 跨柱焦点断裂与双重建闪烁、render 接管 pill 主题补焦点守卫、wide 横滚复活（plot 420）、spanFrom 收严最坏一半 + CARD_H 36（实高 35.6 校准）、real 去档位胶囊、skill 标题统一无空格「·执行中」、工具组 statusText 回归完整短语、liveScopeMap real/estimate 用词对齐、「当前读数」标签与有效数值同门（修 subagent 数值误杀回归）、左卡 border-box 250/双规则合并/padding 12、标题档位色与单行省略、浅色 ultra 图例圆点 clip 修正、hero :has 单列、柱 role=img、17 段/常驻卡/帽 1040 等过期注释清理、测试补八态直调/概览三格/前缀/（最新）角标/图例行/几何不重叠断言 → v243 更新日志「发布页」链接 GitCode 渠道改指 /releases 列表页（tag 深链页对本项目 API 创建的 Release 一律「找不到或无权限」，GitCode 平台路由 bug 2026-11-04 实测；GitHub 渠道保持精确 tag 深链；镜像/未核实回退路径同规） → v244 重启按钮反馈与延迟（用户报告「点击没反应、等很久才退出」——大头是宿主 app.quit 优雅退出链要关窗并逐个终止会话/扩展子进程，可达数十秒，插件无法绕过）：确认发送即「正在重启…」+禁用+预期文案替代「发出即恢复」伪装无反应，4s 无回执/失败/90s 仍存活三路还原（ok 后挂 90s 兜底防 quit 被会话/扩展阻止永久卡死；4s 超时已还原则不再挂）；syncUpdate 重绘保持禁用与提示；主进程 relaunch 固定 300ms 延迟改回执送达后 30ms 退出（800ms 渲染端无响应硬兜底）；v245（同批提交）quit 前 hide 全部窗口——退出屏障期窗口不再可见干等，主进程 15s unhide 哨兵在 quit 未发生时恢复可见 → v246 用户手改批：速度图未悬停（hoverIdx<0）不渲染信息卡、span 只按 capOut 留柱顶读数净空，刻度基数补 6/7.5 防跳档空旷；X 轴同日去重（仅首枚显示标签柱与跨日首柱渲染日期行，其余同日只显 HH:mm）；本轮/今日合计首格改「总用量」、今日缓存命中率并入 grid3 输入列副行、本轮平均耗时/延迟/总耗时行改 --sub 弱化段、会话累计 scale 行分隔符改前缀式并删末项请求数、工具表 <50ms 显「<0.1s」弱化、子代理浮层 KPI 副行改命中率/含思考/缓存写入+平均速率并入 KPI、项目卡范围+scope 合并单胶囊+隐藏「按用量排序」+子代理浮层模型表去底色改行线、本轮输出速度单位 tok/s→t/s、图例 ultra 点隐藏与 inline 间距收紧、tbody scrollbar-gutter:stable → v247 悬浮窗口激活方式（issue 用户反馈：滑过误触遮挡）：⚙ 通用新增「点击激活悬浮窗口」开关（zusage3.tipClick 缺省关=停留 1 秒、仅显式 "1" 开=点击）；统计卡/子代理浮层 closed→open 改由独立 1000ms 定时器承接（排程置于 150ms 节流之前防快速滑入静止后永不触发、按命中元素 key 去重续期、到点按当前坐标 elementFromPoint 重命中抗 render 1.5s 重建 + :hover 最深元素复核），已开 tip 切相邻格保持即时，键盘 focusin 即时打开不变，取消统一落 hideTip/各 return 分支，定时器随 dispose 清理；点击模式 bar.click 接管 .it 并用 focusTipAt 避开 focusin→click 首击抵消（复用移出条面/Escape 关闭链，不另起 pin），fxTip/速度信息卡/工具栏 chip 与宿主原生 hover-card 不在本次范围→ v248 预估费用说明气泡「当前模型」随卡携带模型上下文（上一会话已完成、已部署未提交，与已合入的 v249（PR #224）并行开发，随本批补录入库）：四个统计卡与子代理浮层汇总的 KPI 费用问号随卡携带模型上下文（fxqIcon：data-model/data-rates=按用量最多模型+data-mcount+data-mscope），单模型显该模型四价、多模型沿项目卡口径显「计价范围」、无模型明细不显模型行，default 借 last 分支删除 → v249 用户裁定简化：「点击激活悬浮窗口」关闭（缺省）不再做停留 1 秒，恢复即时悬停原语义（v247 的 1000ms 定时器链 HOVER_OPEN_DELAY_MS/hoverSchedule/hoverCheck/hoverCancel 整体移除，mousemove 恢复 v246 逐行为）；开关开启仍为点击激活（bar.click 接管 .it + focusTipAt 防首击抵消、子代理 preview 关闭改 pinned 打开），设置项/文档口径同步为「悬停立即显示 ↔ 点击才打开」两态 → v250 速度柱状图按轮聚合+悬停卡全格式时间与轮明细+柱间距收紧（用户三项规格；编号顺延避让已合入的 v249「点击激活简化」PR #224）：zusage _speed_segments 改按 turn_id 合并一次提问的全部请求（v=Σ有效输出÷Σ生成窗口、逐问同口径），随段携带 m/i/o/n/c 供悬停信息卡渲染 模型/Token 用量（含输入·输出拆分）/请求次数/预估费用（数字格式化经 o.fmtTok/fmtCnt/fmtMoney 回调，费用随 state.cost 门控，旧快照缺字段按行省略，CARD_H 按实际明细行数校准）；悬停卡时间改全格式 yyyy-MM-dd HH:mm:ss；X 轴每个显示标签恒带月日两行（同日去重废止）；柱宽 calc(20%+12px) 使柱白任意宽度恒精确收紧 20%；段→轮措辞（最近 N 轮/第 N 轮） → v251 套餐额度显示口径开关（⚙ 套餐额度分区「显示剩余额度」，zusage3.quotaRemain 缺省关=已用%，纯渲染偏好不进 config.json）：开启后 chip 面分段数字与 aria、tooltip 窗口行/Key 总额度行/其他源摘要行改按剩余%（100−已用 同一窗口池补数，quotaRemainPct 钳 [0,100]）打头，绝对值窗口行内 已用/剩余 明细互换顺序；档位色恒按已用原始值判定（quota.md 契约）不随口径反转；余额/Key 剩余额度单段与团队/未配置/错误形态不受影响 → v252 模型拉取同步提供商侧配置（issue #236）：零兄弟供应商首拉写实最小骨架+有据元数据（contextWindow/inputFormat/档位/输出上限），档位按强度梯排序（宿主默认档=values 末项），Copilot capabilities 别名，api.json 档位目录按需后台补缺（大体量不阻塞，缓存后下次拉取生效），套餐源接目录补缺；弹窗行「未获取配置」中性提示+脚注披露只增不覆盖；档位索引落运行目录缓存（24h stale-while-revalidate 跨重启复用），目录后台补拉时行内「档位补拉中…」状态+脚注说明 → v253 本轮/今日合计 tooltip 模型明细改项目卡式四列表格（zu-pj-mhead+statTable，费用列随 state.cost 门控；本轮 rt-models 行式退役，精简摘要保留）+ 本轮 tooltip 删「速度＝Σ…未参与测速」口径行（unrated_output 字段照旧生产） → v254 生成速度 Tooltip 全面重构（范围/时间双 Tab 共 20 组合 + 按时间/会话/项目维度：zusage 新增真实库有界轮表 speed_history（短键+索引表+2s 缓存，单一 Σ有效输出÷Σ生成窗口口径，旧 speed_segs 契约不动），渲染端纯函数聚合；16 根细柱定宽居中、十档 TPS_BANDS 同源、删除均值虚线/统计口径大段/底部时间行/图表预览；右上角日历时间胶囊（title 全格式）、左卡历史均值与生成中估算分离、柱 hover 五字段自定义卡（时间区间/档位速度/多模型/Token 总量含输入输出/预估费用缺失态）、单行十档图例、空桶显空柱不显 0、远端身份下「全部」清晰降级、旧快照/精简 chip 回退原布局；Tab/dim/柱 hover 全走 tip 本体既有事件委托与签名幂等重建，不新增 IPC/定时器/全局监听） → v255 真实宿主验收三修（X 轴短时分标签+30px 裁切杜绝长时间戳重叠、左卡实时状态降为独立 note 且标题中性化「当前筛选 · 历史统计」避免工具执行中配历史均值语义错位、V2 实时状态变量更名 spdLiveStatus 与 buildLiveTip 旧局部同名隔离） → v256 修复「速度 Tooltip 有时新、有时旧」（用户实机报告）：根因=统一轮表只在 serve 常驻链产出，主进程常驻进程空闲回收/重启/降级时回退 zusage.py json 一次性帧缺 speed_history，spdRebuildOr 返回 null 整卡回退旧版；①zusage snapshot 增显式 include_speed_history 门控，serve 与桌面 json 都产出轮表（远端子进程 ZUSAGE_REMOTE_CHILD=1 排除，CLI/MCP/远端 stdout 契约不变）；②overlay __zusageUpdate 粘性保留最近一份有界轮表，缺字段帧不再闪回旧卡（空轮表不粘性）；③精简模式 tpsChipTipHTML 与 tpsTip 浮层补齐 V2 接线（双 Tab/维度/柱 hover 全走浮层本体委托、状态落 chip 数据包、V2 卡放行签名重建），V2 宽帽规则补 .zusage-tps-tip 宿主；冷文件 inject-main 未改，热重载即生效 → v257 追堵「首帧缺轮表」（用户 11:21 再现旧卡，渲染端 diag 实证已 v256）：v256 粘性只在代际内有效，热重载/重启后的新代际粘性为空，而 `_speed_history_safe` 在完成轮瞬间的 WAL 写窗口偶发抛错返回 None——首帧恰逢失败时无值可粘，仍回退旧卡。①safe 失败先短重试一次（50ms，新常驻进程首查撞写窗口时多半已放行；缓存 TTL 内不重扫），再失败跨 dbkey 回退最近一次成功轮表（`_SPEED_HISTORY_STALE_MS` 10 分钟上限，轮表是历史统计分钟级陈旧可接受，下一帧成功即覆盖）；②`__zusageUpdate` 帧级诊断 `FATAL.spdFrame`（has/sticky/turns，原地更新）——再出现象 diag 直接区分「数据链缺帧」与「粘性未建立」，不再靠截图反推 → v258 spdTip 取证诊断（用户 11:37 在 v257+首帧 has=1 下仍见旧卡，数据/代码/本地模拟三查均无异常，纯推理到头）：buildLiveTip/html(d)/tpsChipTipHTML 三条速度 tooltip 路径在 V2 成功时记 `FATAL.spdTip={t,src:"v2-live|v2-html|v2-chip",turns}`、回退时记 `{src:"fb-live|fb-html|fb-chip",turns,range,period,sid尾8}`，spdRebuildOr null 分支加 `FATAL.spdNull`（typeof FATAL 守卫不破坏 VM 切片）——diag 直接给出真实路径与当时轮表长度，定位后移除 → v259 宿主多视图顶部 48px [app-region:drag] 标题栏拖拽条穿透上层浮层（Electron 拖拽区按几何命中，覆盖层未显式 no-drag 不阻挡）：面板 top:8px 时头部 ✕ 落在条内，真实点击被窗口拖拽吞掉（新建任务页实报「设置关闭无效」，面板内导航点击正常与症状吻合）；.zusage-panel（设置+子代理浮层）/.tip（全部 tooltip 根）/.zu-mp-ov/.zu-compact-dlg/.zu-rot-pk-dlg 显式 -webkit-app-region:no-drag，把自身矩形从拖拽区减掉（宿主自家浮层与全屏屏障同款修法，app.asar 实证） → v260 静态桥缺席兜底（同内容仓库版记 v258，合入时按合入顺序归一；G2 跨版本免重打桥）：readFiberPaneScope 沿 React fiber 回溯 SessionPane 作用域（detOwnerOf/sidePaneKeyOf 的 tabId 同款兜底；限深 24、撞外层会话/分栏根止步、多候选歧义拒绝，校验与静态属性分支同规）；turn-stats.js 运行时合成 BRIDGE_TEMPLATE v2 同契约三访问器（Map.prototype 一次性探针捕获宿主注册表 + installRuntimeBridge 注入口） → v261 spdRender 取证补强（老会话完成态仍见旧卡而 spdTip 恒被 v2-live 每 tick 覆盖，hover 瞬间的整条渲染记录无法存活）：html(d) 整条渲染专记 `FATAL.spdRender={t,src:v2-html|fb-html,pane,sid尾8,turns,hasH,range,period,dim}`（独立字段不被覆盖），spdTip/spdRender 均带 pane 实例标识（多实例共享 diag 分不清写入者），spdRebuildOr null 分支补 spdNull 原因取证（typeof FATAL 守卫）；本版=运行目录 v260 合流超集基线 + 本诊断（v260 已含速度线全部修复与并行线 v259/v260 桥兜底） → v262 根治「空渲染污染共享数据」（spdRender 铁证定案：用户复现时刻整条渲染 hasH:false / spdNull hType:undefined，而前后帧 has=1——`render(d)` 首行无条件 `state.data = d`，实例 spawn 首渲染/桥空窗的 `render(state.data || {session:{},...})` 把空对象写进共享数据、抹掉统一轮表，窗口内 hover 即 fb-html 旧卡；切会话 tab 触发 pane 重建恰好高频制造该窗口，故「老会话旧卡、新会话正常」）：render 改条件写 `if (d && d.session && d.session.sid) state.data = d`——空对象渲染不再抹掉轮表，spawn 实例后续 updateLive 直接用上一真帧渲染（比旧行为更快出 V2）；真帧写入链（__zusageUpdate 外层）不变 → v263 根治「范围/时间 Tab 点击无效」（用户实报 P0）：①根因=生成中 updateLive 每 100ms 重编 V2 整卡（估算/计时走字让 tipSig 每 tick 变化），mousedown 命中的按钮在 mouseup 前被 innerHTML 替换、click 落到共同祖先 closest(".zu-sv-tab") 为 null；Tab 切换提前到 tip pointerdown 委托（重建窗口前同步生效，click 保留键盘/兜底，同值幂等共存），按下即进 600ms 交互冻结保下拉展开；②updateLive 冻结扩 mouseInBar（悬停保活不整卡重绘，数字冻结在进入时刻，typeof 守卫兼容 VM 切片）；③compact tpsTip 面：Tab 同款 pointerdown（tpsTabActivate）+ showTpsTip 撤销 v255 对 V2 卡的冻结放行（悬停中统一冻结，交互路径清 __zuTipSig 天然放行）；④视觉 12 项（视觉审查 Agent 实测截图清单）：Tab 选中态纯白改柔和强调 rgba(87,200,255,.14)+恒字重 600 防跳动、hover 补背景反馈，左卡删「Σ有效输出 ÷ Σ生成耗时」公式行、标题改弱化「历史统计 · 不含进行中请求」（.zu-sl-title 仅本卡作用域覆写，旧八态卡不动）、主数字 +22px，X 轴跨日首柱两行 MM/DD+HH:mm 且跨日柱稀疏化必显、xEvery 8⇒6 收紧标签间隙，图例 Ultra 补 ✦，维度下拉补 ▾ chevron，标题 +6px/时间胶囊 padding 4px 10px，间距归 8/12 节奏，柱组居中+删 --zu-sv-n 死配置 → v264 第二根因收口（实机点击仍关 tooltip 定案）：tip 内控件点击 ⇒ pointerdown 处理器同步重编 innerHTML ⇒ 被点按钮 detach ⇒ 焦点跌落 body ⇒ focusout(relatedTarget=null) 曾无条件 mouseInBar=false + hideTip(true,"focus-leave") 强制关 tooltip——切换生效了用户也看不见（旧版 click-only 同样中招，这是「Tab 点击无效」体感的第二半）。修复：mouseInBar（指针悬停在条面/tooltip 上）时降级 hideTip(false) 交总闸拦截，指针真正移开由 mousemove 判定；纯键盘 mouseInBar 已 false 维持原强制关。行为级回归：切片派发 focusout 断言悬停中 [false,"focus-leave"]/离场 [true,"focus-leave"] → v265 按下即建总闸（实机第 4 次点击实验定案的第三根因）：tooltip 常经 focusin 打开（点击 .it 聚焦），快速移动/合成指针下 mousemove 采样可能全部被 150ms 节流丢弃、mouseInBar 停留 false，随后一次快照推送的 render-orphan 接管失败即关掉正在交互的 tooltip，点击 Tab 落在消息区；pointerdown 委托开头 mouseInBar=true + cancelTipGrace，「指针按在 tip 内」先于一切判定生效，render-orphan 受总闸拦截，下一 mousemove 重新判定 → v266 render-orphan 悬停保留（第三根因彻底收口）：生成中宿主 phase 切换（思考↔工具↔正文）每次走 render 慢路径整条重建条面，条目结构变化时接管失败曾直接 hideTip(false,"render-orphan")——快速移动/合成指针下 mouseInBar 常 false（mousemove 采样被 150ms 节流丢弃，tooltip 经 focusin 打开），悬停中的 tooltip 随每次 phase 切换闪断、点击 Tab 落在消息区（实机第 4/5 次点击实验定案）。修复：mousemove 处理器开头（节流前）记 lastPt；接管失败时指针仍在 tip 覆盖矩形内则保留旧内容原地显示（不重画、不收），指针一动由 mousemove 重新判定；条外维持原收起 → v267 lastPt typeof 守卫（v266 裸引用打破 overlay-fx-tip-keepalive/overlay-tip-activation 的 mousemove 切片沙箱，与 v265 mouseInBar 同款教训：实例作用域新增变量一律 typeof 守卫或同步补切片夹具） → v268 粘性跨代际（用户实报「速度 tooltips 现在变成老版本了」定案）：v255 粘性是模块级变量，热重载/重启后新代际为 null，新代际首帧恰逢 serve 空闲回收/重启窗口（本地实测 serve pid 数分钟内 8576⇒11362 频繁重启；json 链本地实测 1268 轮/197 会话产出正常）即回退旧卡；修复 = 粘性写 window.__zusageSpdSticky（旧实例不清除、新实例继承，跨热重载/重启持久）+ 四处 V2 消费点（buildLiveTip v2h / html(d) spdRebuildOr / tpsTip 数据包）统一 lastSpeedHistory 兜底——帧缺轮表时以最近一份有界轮表顶上（历史统计分钟级陈旧可接受，v257 同取舍），下一帧成功即覆盖 → v269 lastSpeedHistory typeof 守卫（第三次同款教训：v268 三处裸引用打破 overlay-speed-chart 旧图切片沙箱 3 例——实例/模块新增变量被切片引用必须 typeof 守卫已三令五申） → v270 用户实机验收四修：①「项目」范围按用户口径重定义=全部项目对比（原当前项目与「会话」差异过小，用户实报「应该是取 zcode 所有的项目」；默认维度按项目，dims=[project,time]，不再按 panePid 过滤，切到项目时 session 维度归 project）；②维度切换后 Tab 无效——结合①数据差异过小造成「无反应」假象，随①消除；③右上时间胶囊月日前带年（跨年两端各自带年）；④hover 卡时间行同日区间压缩（右侧只补时分秒）+ zu-sv-twrap 允许换行，长区间不再省略号截断 → v271 点击任意位置关闭根治（用户实报）：tip 内按压后 1.2s 硬保活窗——hideTip 对非 win-leave/escape 的 force 一律降级交总闸（left-bar 命中区边缘误判/焦点跌落/宿主重渲染等任何路径）、focusout 在窗内直接不关；pointerdown 记 lastTipDownAt（typeof 守卫兼容切片）；win-leave（真失焦）与 Escape 保留立即收 → v272 维度切换功能移除（用户裁定）：图表恒按时间聚合——删图表头维度下拉（tip+tpsTip 两处 change 委托、dimSel 拼装、四条 CSS）、speedTabActivate/tpsTabActivate 的 dim 归位规则；「项目」范围恢复当前项目语义（恒时间维度下「全部项目」与「全部」完全等价），标题加「当前项目 ·」前缀；speedSel.dim 结构保留恒 time（会话切换重置兼容） → v273 自适应布局+稀疏可视化+筛选栏重设计（用户 8 张截图 Goal）：①plot 自适应——删 inline 定宽，in-flow spacer（max(240, n*30+12)px）撑宽 + min-width:calc(100% - 30px) 拉满容器，柱组 flex 居中，多桶 spacer 触发横滚，网格/Y 轴/hover 共享同一 plot 坐标系（少柱不再左侧堆积大空白）；②hover 卡锚点改中心相对式 left:calc(50% + off)（plot 宽不再可算）；③today 有效桶 ≤3 且全桶 ≥4 默认聚焦有效时段，图表头「显示完整时间轴/仅显示有记录时段」次级按钮切换（speedSel.focus，切筛选重置，不改统计口径），聚焦带「仅显示有记录时段」提示；④数据覆盖提示 zu-sc-cov：今天「有记录 x/M 小时」、近 7 天「仅 x/7 天有记录」、本月「本月 x/N 天有记录」（分母=已发生时段，不含未来）；⑤筛选工具栏两端对齐——范围组左、时间组右（.zu-sv-time margin-left:auto），删分隔符，与统计卡/图表两缘对齐；⑥左卡精简——删「不含进行中请求」，实时状态并入标题行右侧轻量 zu-sl-sub（不再混入指标间），单柱时峰值/最低/最新 zu-sl-solo 弱化；⑦时间胶囊智能格式——同日「MM/DD HH:MM – HH:MM」、跨日不带年、跨月/跨年两端带年（v270 全带年撤销）；会话切换 speedSel.focus 重置 → v274 完整规格补齐（第二轮 Goal）：①spdChartLayout 统一布局参数入口（colPitch/spacerW/xEvery/valEvery 单处决定）；②柱顶数值稀疏化 valShown——n>8 按 ceil(n/8) 抽稀、首末与悬停柱恒显，16 柱不再数值重叠（hover 卡兜底完整值）；③最新柱 latest 弱化描边；④单点/双点 coverage 追加「暂无足够数据观察趋势」；⑤空态追加「尝试选择更长时间范围」弱化引导；⑥bkeys 截尾仅剩 recent（v273 聚焦改造时已自然移除非 recent 截断，超宽由 spacer 横滚承接不丢桶） → v275 点击偶发关闭+快速切换卡死双修（用户实报）：①tip 原生 pointermove 直接保活（mousemove 处理器 150ms 节流采样盲区让 mouseInBar 停留 false，left-bar 等 force 路径就能关掉交互中 tooltip；pointermove 高频纯赋值绕开节流盲区，总闸始终可靠）；②整卡重编 rAF 合并 scheduleSpeedRebuild——快速来回切 Tab 每次指针按下同步 innerHTML 重建形成重建风暴（卡死体感），同帧多次切换只重建一次，切片沙箱无 rAF 自动退回同步（既有 pointerdown 契约测试不变）；③dispose 取消待合并 rAF；④tipStats.hideSeq 最近 8 次收起原因序列（diag 定性偶发关闭） → v276 撤销 v275 的 rAF 合并（用户实报「会话切到项目卡死」定案）：被遮挡窗口的渲染帧暂停让 rAF 永不执行（本机 ZCode 常被 Chrome/飞书遮挡），切 Tab 排程的重编永不落地、tooltip 僵在旧内容；恢复同步重编（单次 1-3ms 可承受，「重建风暴」为伪问题），保留 v275 的 pointermove 保活与 hideSeq 诊断——遮挡环境一切交互路径必须同步落地 → v277 win-leave 降级可取消宽限（用户实报「点击 tab 仍自动关闭」，hideSeq 铁证 win-leave）：点击 Tab 引发的合成 documentElement mouseleave/瞬态 blur 与真离开在触发点无法区分，tipBoundaryHide 立即 force 关把正常交互打死；降级为 400ms 可取消宽限（cancelTipGrace 共用定时器，pointermove/mousemove 落回即取消），真离开半秒后收；取证 cause 带触发源（blur/edge）与 document.hasFocus 焦点态 → v278 更新失败可见性（issue #247）：updater 检查/安装失败落盘 plugin-update.json lastError（成功即清），⚙ 更新区在非 error 相位显示「上次更新失败」行；hook 链按 HOST_TARGETS 判已装版本 × 宿主 build 未登记适配时强制立即升级 + 会话明确提示（去重），marketplace 刷新重试 + 清单新鲜度校验点名宿主 CLI 静默失败 → v279 速度卡 Header 单行重构（第三轮 UI Goal §3/§5/§7）：标题居左、范围/时间双 Tab 组成连续操作区整体靠右，旧独立筛选行与顶部时间胶囊删除，窄窗 flex-wrap 整体降级不裁剪；统计时间迁至图表标题栏右端轻量文字（calendar 图标 + 紧凑区间 + title 完整 YYYY-MM-DD HH:mm:ss 区间），单位 t/s 紧随图表标题；左卡标题层改「平均速度」+ 小号「历史统计」标识（.zu-sl-k 行删除）；旧图共享类仅 .zu-sv-root/.zu-sv-chart 作用域覆写不受影响 → v280 速度卡横滚位置记忆（用户实报 全部×全部 拉到末尾、关闭 tooltip 再开回到开头）：speedCardV2HTML 根节点携带 data-sv-key=范围|时间 选择键；tpsTip 重编分支（showTpsTip 非冻结路径）重建前从旧 DOM 捕获 .zu-sc-wrap scrollLeft 连同键存储、键同才回填（hover/心跳重编不跳回头部、关闭再开含数据刷新后恢复原位、切范围/时间键变自动归零）；全量 tip drawTip 横滚保留从 keepTop-only 扩展到重开路径并加同键守卫（v232 盲恢复改键同回填，V1 旧图无 zu-sv-root 键按空串键行为不变） → v281 速度卡专项双修（第三轮专项 Goal）：P1 图表列宽稳定——V2 注入样式由仅钳 max-width 改 width+max-width 同值 !important（width=min(960px,calc(100vw-24px))、border-box，压过 .tip 的 width:max-content 与 tpsTip 内联 max-width:520），右图表列 flex:1 1 0 + min-width:0、滚动容器定宽 100%，列宽不再随 plot spacer（n×30+12）与图表头文案反向撑缩，Tab 切换整卡宽度恒定（视口足宽恒 960、窄窗恒 vw-24）；P0 hover 信息卡裁剪根治——卡从 .zu-sv-plot（被 .zu-sc-wrap overflow 滚动容器裁剪）移到 body 级 Portal .zu-sv-portal（模块单例、类名挂 .zusage-quota-tip 复用 boot 旧代清理链、pointer-events:none、z-index 同 tooltip 层 2147483646 且 DOM 序在后），内容经 SPD_PORTAL 侧信道（纯字符串、VM 切片安全、消费即清）由 showTpsTip/zuSpeedChartPick/speedRebuildNow 渲染定位，按柱体 getBoundingClientRect 右上⇒左上⇒钳边避让视口（safe 10px），横向滚动 capture 相重定位（柱滚出 wrap 视口即收），切 Tab/hover=-1/收起路径（hideTpsTip/hideTip）立即隐藏不留孤儿 → v282 档位说明浮层与 Tab 低对比选中专项（第四轮 UI Goal）：底部常驻十档图例整体移除（.zu-sv-legend 包装/分割线/占位全删，整卡高度由 Header+统计主体决定），改由图表标题栏「单位：t/s」旁问号按钮承载——hover/focus 即显不点击、Escape 只收浮层、icon→卡保活（延时收+卡内取消）、柱体 Portal 互斥（双方 show 互收防双层浮窗）、按柱体 rect 下方→上方→钳边定位、body 级浮层脱离 overflow 裁剪 + 显示移尾（B1 同款）+ dispose/热更双清理链；十档内容 spdLegendCardHTML 自 TPS_BANDS 升序生成（颜色/星标/边界与柱体、chip 同源唯一事实），当前档位高亮读按钮 data-sv-band（整卡重编自动更新、空数据不高亮）；Tab 选中态对齐 Hover 低对比背景（去 rgba(87,200,255) 蓝块：on=白 .07/浅色黑 .06 + 发丝内描边区分持续选中，on:hover .09/.07 轻微提亮，字重恒 600 维持 v263 防选中加宽纪律） → v283 档位说明浮层微调（用户反馈）：最大宽度 560→800px（仍钳 calc(100vw-24px)）；显示时左缘对齐宿主 conversation-bottom-dock-transition（composer 容器）而非整窗口/图标锚定，dock 缺失回退图标左缘、越出右缘钳边（与 v282 避让策略叠加） → v284 主卡定宽 800+左缘对齐宿主 dock（用户反馈澄清：上轮 800/dock 对齐实为主 tooltip 而非档位浮层）：V2 注入样式定宽 960→800（width+max-width 同值 !important 不变）；tpsTip 链 showTpsTip 在 V2 卡圤位后左缘改对齐 conversation-bottom-dock-transition（缺失回退 chip 锚定，垂直不变）；全量 tip 链 drawTip 渲染 V2 内容时写 tip.__zuDockLeft、positionTip 每帧消费（rAF 跟随不回退回 chip 锚定），非 V2 内容 null 走原锚定 → v285 速度卡左缘对齐锚元素（用户反馈：热重载后仍居中，指定基于 .it 速度格左侧对齐）：废弃 v284 的 conversation-bottom-dock-transition 宿主类名依赖（实测未生效），改为 positionTip 在 V2 卡（tip.__zuAlignLeft，drawTip 按 .zu-sv-root 置位）时 left=锚元素（.it 格）左缘钳边；tpsTip 紧凑链删 v284 dock 覆盖（原本就是 chip 左缘钳边）；档位说明浮层左缘改对齐主 tooltip 容器左缘（与主卡构图一致，替换 v283 dock 对齐） → v286 图表标题栏精修（第五轮 UI Goal）：标题 600/+2（V2 作用域覆写，不过重）；「单位：t/s」收为轻量「t/s」徽章（弱化前景+微亮底+圆角 5px，视觉优先级 标题＞单位＞档位入口）；问号换专用 Speed Bands SVG（细圆环+三级递增速度柱，currentColor 继承按钮色态，18px 视觉/26px 命中），aria-label 改「查看速度档位说明」；十档浮层/互斥/保活/清理链全部沿用 v282 机制不变 → v287 修复批：速度卡远端判定改只认快照 remote 标（本地 scoped 行也带 workspace_identity，旧判定把本地 pane 选「全部」误降级为本会话并显「远端会话仅显示本会话历史」）；精简链 tpsTabActivate 聚焦按钮改 t0.speedHover=-1（原 t.speedHover 在声明前引用必抛 TypeError，0 也会误高亮第 0 柱） → v288 会话累计模型明细费用列随 ⚙ 预估费用开关门控（原 v215 内联四列表漏门控，v253 共享 statModelsTable 收编时漏掉本卡——开关关闭后仍渲染「预估费用」表头与 ¥ 单元格；换 statModelsTable(sess.models) 与本轮/今日同源，关时收三列、空明细整块不渲染） → v289 火山方舟额度修复（issue #260/#261）：tooltip「其他源」行抽公共 helper otherSourcesRow 并在 info（未配置/暂不支持）分支同样渲染——主源不可展示时后台已查询成功的源（如火山 AK/SK）不再被提前 return 吞掉；其他源标签对复合源 id（vendor:providerId）回退裸厂商键查找；剩余口径（quotaRemain）在其他源行保持不变 → v290 速度卡交互与标签（2026-11-08 用户规格）：图表区滚轮横滚（tpsTip 本体 wheel 委托，deltaY→scrollLeft，不可横滚不拦截）；每柱恒显时间标签（8px 下 5 字符可容纳，稀疏化废弃） → v291 速度历史热力图（本月月历/全部历史 GitHub 风格双形态，档位色同源 TPS_BANDS、无记录中性灰、未来弱日期号）+ FATAL.gen 代际号进 diag（重注入取证不依赖计数字段归零）+ 首开/键变滚到最右 → v292 月历定稿第一轮：标题去粒度词改「范围 · 时间 · 平均速度」三段式；整卡定高 315px 四形态同高；跨月占位不越出星期对齐 → v293 月历设计图规格：列头周首日号与格中心对齐、7 行 1fr 铺满、滚动条样式落元素本体（v293.1） → v294 月历格专项：低饱和档位底 22% 混卡片色（v294.1 拍板去左色条靠底色辨档）、文字统一吃前景色、space-between 布局+min-height 治越界、容器查询三档字号 → v295 月历布局铺满（6 列×行 1fr 均分、紧凑态隐数字 hover 兜底）+ 柱状图系列修订八项：顺序时间恢复（v295.7 撤 v290 倒序）、柱距 24px 恒显时间（v295.17）、Y 轴刻度列外移滚动容器（v295.18）、首开滚最右（v295.13）等 → v296 热力图「全部历史」改最近 365 天窗口（周日起对齐补齐、窗外透明占位、无数据卡覆盖统计 v296.1）+ 方格随容器宽自适应横滚 → v297 热力图动态字号（6~14px 纯算术择优、宿主量测 __zusageSpdMonRect 一次回写、今日格加深 v297.1、分段高度诊断 v297.2、⚙ 面板同款 v297.3） → v298 chip 主数字改最后一轮真实速度（去「均」前缀，tooltip 左卡保留会话加权均，两处各自成立；无最后一轮真实值时面留空不显会话均）+ Y 轴刻度锁定柱区基线（v298.1）+ 左卡标题随时间 Tab 五命名（v298.2）+ 档位徽标下模型名（v298.4）+ 量测时机挂 display:block 后（08） → v299 本轮 tooltip 紧凑化（三行 KPI 家族首卡：statKpi 辅助行参数、模型表 headRight/tableOnly、工具/重试迁模型标题行右） → v300 会话累计卡紧凑化（同三行 KPI 形态）+ 会话总耗时跨会话长时长换算 + zusage 会话级平均耗时/平均首字延迟/Σ生成耗时聚合（>0 门控，旧快照降级） → v301 今日合计卡紧凑化 + 三张统计卡共用 KPI SVG 图标（KPI_ICON_PATHS）+ zusage 今日聚合扩平均耗时/首字延迟列 + 缓存命中率入输入格副行 → v302 统计卡行结构定名（请求次数/请求轮数/请求会话层级行、「总耗时」「平均输出速度」统一命名）+ zusage 今日去重会话数与 Σ工具调用（v302.2）+ 会话/今日模型标题行右并入工具统计（v302.3） → v303 项目累计卡紧凑化（根类并入 .zu-stat-tip--project 统计卡家族）+ zusage _project_usage 新聚合（平均耗时/平均首字延迟/总耗时/跨分片合成 avg_tps）+ 刻度列外移联动（v303.3/v303.4） → v304 工具调用卡紧凑化（定宽四列+sticky 表头+行 hover）+ statKpi 标题图标参数 + zusage 子代理单任务耗时/轮数聚合（v304.1）+ 模型名立方体 SVG 胶囊（v304.2） → v305 收口审查修复批（review-fix-merge）：轮播可视化编辑器 when: 键白名单+提示行转义（堵存储型注入面）；手写显式 false 高级条件保存保留、false 不再渲染为勾选态；热力图「共 N 天」覆盖统计 var 提升修复（原恒退兜底文案）且分母对齐可视窗口；今日 tooltip 轮数/会话数旧远端缺字段显 —；今日/项目 avg 耗时与项目 avg_tps 过滤 main_turn（与 avg_tps 同口径）；devKeepTip 持久化+re-click 放行；__zusageSpdMonRect 代际清理；speed_v2 聚焦切换测试随功能移除删除；未编号同批内容——轮播自定义短语可视化编辑器+文本模式、内置词包拆独立分片 04-rotator-builtin-packs.js（16 包）、⚙ 轮播分区「原作者」按钮、速度卡覆盖提示/聚焦按钮移除（2026-11-07 文案批） → v306 精简 tooltip 幽灵行框修复（\x01 结构化 HTML 哨兵只在主链 drawTip 被 tip.firstChild.slice(1) 剥除，精简链 showTpsTip 直塞 innerHTML 不剥——控制字符落成文本节点被 .tip 的 white-space:pre-line 撑出 ~20px 幽灵行框，V2 卡定高 300+overflow:hidden 下整卡下坠、底部被裁，实报上下 padding 不对称；补齐同语义 charCodeAt 剥除）+ 状态轮播主开关默认关闭（2026-11-09 用户规格：新用户/从未写过设置的用户不自动启用，显式开/关过的存量配置经 loadRotatorConfig 布尔覆盖原样保留）+ 速率 chip 右键直开设置（2026-11-09 用户规格：精简下 chip 是唯一常驻入口，contextmenu 镜像 .tps-cfg 路径——先收 tooltip 再开面板，并压掉宿主原生右键菜单） → v307 速度 tooltip 左卡「生成中估 X t/s」note 行删除（2026-11-09 用户规格）：生成中估算只留标题旁「生成中（估算）」徽标，瞬时估算值不再与历史均值同卡并列；完成态会话均被误标「生成中估」的边界（v298 speedValue 保留 avg 语义 × v263 门控只看 speedValue>0）一并消失（.zu-sl-note CSS 保留——旧版 speedCardHTML 回退卡仍用）；未编号同批内容——速度卡模型行原生 title 改纯 CSS data-tip 伪元素气泡（2026-11-09 用户实报：宿主内原生 title 不弹——生成期重建打断驻留 + Electron 宿主对 title 气泡不可靠，同轮播 zu-rot-tipt 先例）+ 悬停模型列表不省略（spdAggregate 增 withNames 仅整体口径产出全量 modelNames，消费点唯一带 fallback）+ 模型行补 aria-label 全名单（伪元素 content:attr 不进可访问树） → v308 切换任务主线程阻塞修复（用户实报「来回切换任务卡很久才反应」）：gitMount 的 live() 幽灵判定从裸 inGhostSubtree 改走 ghostOf 120ms TTL 缓存——裸调用逐祖先 getComputedStyle 强制样式重算，恰在切换的 React 重挂风暴（样式树最脏）里被 render/heavy 高频触发，CDP CPU 采样归因 inGhostSubtree 436ms/9.4s 近乎全部经 gitMount→live（每次切换聚集 ~48ms，与长任务 72-102ms 时刻逐一吻合），缓存路径实测仅 2ms；判定语义与 track 每帧 ghostOf(composer) 同款；未编号同批内容——.zu-sv-bars 由 space-between 改 flex-start + 两侧 5px padding（修少柱如「最近 3 轮」柱顶 nowrap 数值越缘撑出 ~2px 横向滚动）+ 单柱 zu-sl-solo 弱化移除（2026-11-09 用户规格，含 CSS）+ 合入审查撤销同批误入的 hovFreeze 悬停冻结（08 分片 render 接管链：与已合并 v224「悬停中 tooltip 随快照跟手刷新」契约冲突致 pill-theme 4 例红，其原生 title 驻留动机已被 v307 data-tip 气泡消解，净 diff 与 fork/main 逐字节一致） → v309 拉取模型「确认添加并保存」先探测后保存（用户实报 OpenHub-Gemini Base URL 少 /v1：宿主实际请求 {base}/chat/completions 得 405，界面报 "Model request failed."）：勾选 ≤24 个时逐模型 model-pull-probe （主进程按宿主同款 URL 语义发最小对话请求——openai 两型不自动补 /v1、anthropic 归一化补 /v1 拼/messages、套餐源=套餐 baseUrl+messages+Bearer；刻意不走 candidateUrls 兼容改写以复现宿主真实路径），行内状态 chip （检测中/可用+延迟/失败，title=分类原因+实际 URL+脱敏摘录）并发 4 刷新，全过自动写入、有失败自动取消勾选保留弹窗（可重新勾选强制添加，旧主进程 unknown action 降级直接保存；inject-main 白名单加 model-pull-probe，model-puller 增 probeModel/分类/脱敏） → v310 拉取模型探测体验收口（用户实测两报）：①失败原因悬停不显示——v309 在 chip 上挂的原生 title 在 Electron 宿主内不弹（v307 同款实证），改 data-tip 伪元素气泡（从 chip 左侧水平弹出、行内垂直居中，避开 .zu-mp-items 的 overflow:auto 裁剪，双语 aria-label 同步）；②路径错配自动修复而非红字提示——主进程探测 404/405 时对 ±/v1 邻域候选实测，命中即把新 Base URL 读-改-原子写回 provider_config（与 applyModels 共享 applyBusy 写闸、同供应商单飞：全选模型同 URL 全失败只测一轮只写一次），模型按新 base 重试，弹窗绿字披露 「已自动修复 Base URL 并写入供应商配置」（.zu-mp-fix），修复候选也失败时失败原因附「已尝试自动修复」；探测 ask 兜底 25s 改 65s（探测+修复+重试最坏约 45s 不能被错杀）；修复限定 openai 两型（anthropic 型宿主自动补 /v1 无此错配、套餐源 baseUrl 不代改） → v311 辅助档位写实（用户实报：添加后宿主「测试模型」报 reasoning_effort "none" 被上游拒绝——宿主 testModelConnectivity 绑 values[0] 最低档，openai 两型内置 catch-all 把默认最低档 disabled 映射成 wire "none"（zcode-builtin.json modelApiRules[2]/[3] 同款语义），Gemini 严格上游只收 minimal..max；探测链基础连通后追加辅助档位验证：按 catch-all 同款语义发 values[0] 等效 wire 值，被 400 拒绝时从错误文案解析上游接受集（解析失败退化为逐候选实测），验证后写实合法档位表——模型规则已存在直接写规则（values-only 稀疏合法、带 map 自洽结构不动），未落盘模型写 fetchCache 元数据由 applyModels 统一落盘（绝不在探测路径新建规则防双写重复），绿字披露「思考档位写入 minimal/…」；失败新增 reasoning 类文案附上游接受集；错误摘录保留完整脱敏文本供解析 → v312 输入类型/模型能力自动匹配（用户实报：拉取后能力区全空）。宿主侧定案（源码+内置配置审计）：modelRules 的 `.*` catch-all 对所有模型显式设保守默认（text-only、json-schema/联网/中段系统全 false），**无协议级推导**、能力位必须逐模型证据；个人稀疏规则字段级覆盖合法。证据源三路：①目录一致性收割——同名模型多 provider 收录的歧义守卫改为「可加证据字段全命中一致才采纳」（modalities 收 inputFormat 含 PDF；tool_call 只采显式 false；structured_output 只采 true），mergedMeta 第三参最低优先级并入；②确认流能力实测（caps 标志显式携带才跑，仅 chat-completions、仅正证据 2xx 写 true、4xx/网络失败不写保守默认）：图片 content part / response_format json_schema / 对话中 system 消息三项 6s 探测（2026-11-09 真实中转实测三项可判定；PDF 的 OpenAI wire type:"file" 部分中转不认故 PDF 只走目录；视频/音频/联网搜索无廉价如实验证不探测），写目标与 v311 同款双路径（已存在规则合并 properties 叶子且用户显式 false 不覆盖；未落盘写 fetchCache 由 applyModels 落盘）；③弹窗行内徽标（图/PDF/JSON）+ 绿字披露「能力匹配：图片/结构化输出/中段系统消息」；探测兜底 65s 放宽 90s → v313 工具历史回灌探测（用户实报：配置就绪后真实对话 Turn execution failed 400001——实弹二分定位为 OpenHub 中转全部 Gemini 系通道（3.5/3.7/3.8，流式与否）拒收 assistant tool_calls + role:tool 历史形状（C4-C7 全变体 400），与插件写入无关（裸形状同样拒），Anthropic 线同病；工具结果折进 user 消息反而 200（Gemini 原生映射）；同站 qwen3.8-max 正常=通道级缺陷。宿主侧无配置解（supportsToolCall:false 会令宿主对带工具请求直接报错更糟），落为警告性质：确认流第 4 项 6s 探测发最小工具历史形状，4xx 确定性拒绝才警告（超时/网络/5xx 不定不警），琥珀 .zu-mp-warn 披露「代理任务在工具轮次会失败，纯对话可用」，绝不写任何配置位，结论按拉取会话 fetchCache 去重（裸探测无会话不去重） → v314 规格补全（用户实报 maxOutputTokens 89642 超上游 65536 上限 400）：宿主预算链定案——wire 输出预算 baseline=已解析 optionSpecs.maxOutputTokens.max（未写=内置 catch-all 128000），预轮 cap=min(baseline, 窗口−用量−1000) 只下调不设上限（model-token-limits.ts resolveModelStepMaxOutputTokens），超 spec.max 是宿主侧硬拒绝非钳制——所以「不写输出上限规格」会让请求预算完全脱缰。applyModels 是 append-only：先添加的模型在目录证据迟到时永远拿不到写实，v314 在确认流探测路径用拉取会话元数据补「缺失」键（properties.contextWindow / optionSpecs.maxOutputTokens.max，绝不覆盖已写数值、带 map 自洽结构不动、applyBusy 写闸），绿字披露「规格补全：输出上限/上下文窗口」；当日已手修用户配置 max=65536（上游 400 报错自证上限，中转 max_tokens=65536 实测 200）；收口审查补齐：禁止凭据重定向并按实际 key 脱敏、供应商来源与档位 CAS 守卫、缓存身份绑定及已验证路径迁移、自定义 map 不猜测、供应商显式能力优先且 false 保留、修复后补规格、工具限流不误警告、确认单批互斥和逐项强制添加、关键披露停留至再次确认、关窗清理等待与模块 dispose 失效 → v315 「原作者」悬停提示被滚动区顶缘裁剪修复（用户实报截图：气泡向上弹、只露底边一线）——cap 内触发点（原作者/自定义短语模式切换）气泡翻到触发元素下方 `bottom:auto;top:calc(100% + 6px)`，右对齐保留；cap 贴 .zu-settings-body（overflow:auto）顶缘是根因；向下弹常规布局落进分区卡片区域可见，纯 CSS 无视口碰撞翻转、cap 滚动至贴滚动区底缘时对称受限（v310 .zu-mp 左弹先例同款取舍） → v316 「压缩上下文」按钮视格重做（用户规格）：全宽 40px 胶囊、无边框、中性深灰半透明底（暗色=白叠加 6.5%/hover 10%/active 14%，浅色=黑叠加 5%/8%/12%，html.dark 分组自动跟随明暗与 zai 主题）、13px/600 文字（字号走 --ui-font-size 令牌 calc(-1px)，随宿主界面字号缩放）+ 18px 收缩双箭头 SVG（currentColor，flex+gap 8px 图文整体居中、nowrap）、focus-visible 焦点环（宿主无 --color-focus-ring 走 fallback）与 :disabled 半透明；reduced-motion 组整体移到全部受控规则之后（@media 不增特异性，置于按钮 transition/弹框 animation 基础规则之前会被同特异性后置规则压成死代码，review 实锤修复），弹框动画一并恢复实效；注入/判定/确认弹框/提交通道逻辑全不动 → v317 ⚙ 面板上层 body 级弹框内按下不再联动关闭设置面板（用户实报：词包「查看」弹框点遮罩/✕ 连设置一起关）——面板外点 mousedown 判定按 e.target 向上匹配弹框根类名（.zu-rot-pk-dlg/.zu-mp-ov）：遮罩关闭监听与面板判定同在 mousedown、target 阶段先执行并已把 rotPkDlg/mpModal 置 null，变量 contains 守卫对遮罩路径失效（✕ 走 click 判定故 contains 版已好、遮罩仍坏），closest 沿已 detach 的残留子树仍命中；弹框外点击照常关面板、无 closest 的 target 按弹框外处理 → v318 chip 字体切 sans（用户实报 Windows 上 chip 数字与中文大小不一，mac 无此问题，最终方案）：宿主 --font-mono 首选 ui-monospace——Windows 落到 Consolas（内置浏览器实测 13px 数字墨迹约 8px），中文回退 Microsoft YaHei UI（11~12px），条/chip/tooltip 内中文显大 ~40%；原生 UI 无此问题靠 sans 配对（Segoe 数字 10px + 雅黑 11~12px，配比 1.1）。缩放面路线三轮实机回退后整体废弃：ZuCJKFit CJK 面（90/82/76%；82% 真机像素测量实测配比仍 1.2 嫌数字小，76% 后数字锐利但配比失衡）与 ZuNumFit 数字面（ASCII 110%，实报数字边缘发虚——size-adjust 缩放路径光栅化比原生整数尺寸软，canvas 拉普拉斯方差实测低于原生面）全部删除。定稿=条/chip/tooltip 全部 30 处 mono font-family 换 var(--font-sans,…)+ 既有 tabular-nums 保留（含 01 模块 rateTip 内联 cssText 兜底，被 quotaTip/rstTip/tpsTip 整体复制）：Windows Segoe tnum 实测生效（13px 同 7 位任意数字恒 56.12px）数字刷新不抖宽，Segoe 数字 10px + 雅黑 11~12px 配比 1.1 与原生同源，零缩放零模糊零调参；mac SF Pro+苹方天然同构（用户实测无失衡），Linux system-ui tnum 未实机验收；⚙ mono 域（06 设置面板 .zu-src-field、.zu-mp-*、.zu-notes-* 与 05 rotator 编辑器 .zu-rot-*）仍走 mono 令牌 → v319 速度格数字与单位加距 4px（用户实报 "158.9t/s" 贴字，且「修改过程中对的、判定生效又变回去」——两条渲染路径只有一条有空格）：①实时桥路径 zuBarSpeedView text="… t/s" 有空格但切 sans 后 Segoe 空格 7.15px→~3.7px 视觉贴字，.zu-live 加 word-spacing:4px（用户实机逐档对比定稿）；②无桥 DB 回退路径 chipFace（07）数字直拼 '<span class="dim">t/s</span>' 根本无空格字符、word-spacing 对其无效——补空格后与①渲染一致；用户看到的「忽对忽错」=生成中走①、完成/无桥走② → v320 「不在本地库」提示与 ⚙「数据库统计」注记不再写死 ~/.zcode 路径（issue #279：宿主 dataBaseDir 迁移后旧提示误导）：tooltip 改中性描述并指引重装/更新、⚙ 注记改「只读本地用量库（默认 ~/.zcode/...，跟随宿主 dataBaseDir 迁移）」；用量链 DB 路径解析本体在 zusage.py / token_rate.py / inject-main.cjs（非浮层），此为配套文案 → v321 速度格贴字真根因修复：`.zusage-root .it>span:not(.eb)` 的 inline-flex 把速度格也 flex 化，flex 剥离文本 item 尾随空格——数字态（数字+span.dim 两 item）空格 spaceW=0、v319 的 word-spacing 无效（CDP 实测墨迹间隙 0），状态词态单文本 item 不受影响故「动态对、停止贴」；选择器豁免 .zu-live（外部 flex item 布局块化等价、零变化），空格与 word-spacing:4px 恢复生效，间隔与动态态一致 ~7.7px → v322 速度格 word-spacing 4px→2px（用户实机目测：7.7px 偏宽，收窄到 ~5.7px） → v323 速度格 word-spacing 2px→1px（用户实机继续收窄：~4.7px） → v324 完成态数字与 t/s 零间隔：chipFace 去除空格字符（7.7→5.7→4.7px 逐档后用户定稿 0）。动态态（单文本 "… t/s"）仍空格+word-spacing:1px ~4.7px；word-spacing 对完成态无空格文本不再生效（CSS 保留无害） → v325 动态态 word-spacing 1px→4px（用户实机回定；完成态零间隔不受影响——无空格字符可加距） → v326 数字与 t/s 间距改用 inline-flex+gap:5px+baseline：去除 word-spacing（用户实测调值无视觉变化——完成态无空格、动态态单文本）。动态态整条渲染（07 render live 分支）与原地更新（08）统一走 zuLiveFaceHtml 拆「数字+dim」两 item，gap 才有 item 可分；状态词态保持单文本。完成态 v324 曾零间隔，v326 起与动态态统一 5px（用户屏幕验证接受）；函数声明必须实例级（html(d) 分支块内是 Annex B 块级声明，live 分支 TypeError / 08 ReferenceError，实测 44 测试红） → v327 V2 左卡标题行防破版（另一台机器实报截图：--ui-font-size≈20px 浅色主题下「最近18轮平均速度」截断+「思考中」竖排折行）：标题行需求宽随字号线性增长而卡内宽固定 184px（实测 14px 需 151.1 余量 33、ui≥17 必溢出），.zu-sv-root .zu-sl-sub 加 flex:0 0 auto+white-space:nowrap——状态词永不收缩竖排，溢出收缩由标题独享 ellipsis 降级；本机默认字号视觉零变化，CSS 契约断言锁定 → v328 宿主卡顿治理（specs/perf-lag-reduction.md）：流式期间插件在宿主渲染线程的工作量与会话文本量/历史轮数解耦——①turn-stats ingest 字符计数改无分配码点计数+按行缓存（原 Array.from(text).length 整串拆数组，单次 0.35→4.1ms 且跑在宿主 store 通知链内，现 0.02→0.4ms）；②spdUnpack 按 speed_history 引用 WeakMap 缓存（6000 轮单次 ~5ms，占速度卡生成 95%）；③updateLive 快路径未悬停本格不再每拍白建整张 V2 速度卡（只记 view 标失鲜，drawTip 打开瞬间 liveTipRefresh 补建，兜底 1s 保鲜；悬停仍每拍）；④非 live 会话数据帧未变时 500ms 内心跳不重复整条 render（原每 100ms 全量重建 tooltip 串+五个 enhance*）；⑤轮播主开关关闭态 65ms 帧步降为 1s（仅剩遗留 DOM 还原的整文档查询） → v329 修复项目累计 tooltip 点击「查看全部模型」异常收起与同模型大小写重复：①根因=按钮未在 pointerdown/mousedown 阶段阻止默认/冒泡，且 hideTip 1.2s 保活因 mouseInBar=false 被绕过导致 left-bar 误杀 tooltip；在 pointerdown/mousedown 增加对 .zu-pj-more 的委托与阻止默认行为，hideTip/tipLeaveAt/mousemove 硬保活 1.2s 不受 mouseInBar 干扰；②zusage.py 聚合与计费统一对 model_id 大小写归一化（优先保留大写/官方名，合并同模型如 GLM-5.3 与 glm-5.3，费用累加不漏）。 → v330 宿主 3.18.0 loading 行结构适配：①chat-loading 行 label 类由 .zcode-loading-label 换成 .animated-gradient-text、spinner 图标位由 span.grid 换成带 data-chat-loading-icon 属性的 span（.font-mono 耗时格未变），轮播挂载/还原选择器双兼容（chatLoadingLabelOf/chatLoadingPixelGridOf，旧结构优先），label 未命中时不再隐藏宿主耗时格（宿主再改结构时退化为保留原生计时）；②「我方最后写入」基准由模块级单例改挂 label 自身 data-zu-last-text 属性，修多个 loading 行并存（多分栏并发请求）时后处理行的宿主文案快照被词组污染；③「拉取模型」选中套餐源而列表暂不含它（套餐 token 的解密密钥异步到位）时重问一次、仍没有则提示凭据暂不可用，不再落到「只有一个供应商就用它」而改投别的供应商；⚙ 额度披露文案补充钥匙串密钥的读取。 → v331 项目累计 Tooltip 双范围统计（specs/all-projects-usage.md）：zusage 新增 _all_projects_usage 全库聚合（归属单元=会话、parent 链取根环守卫、项目键=(project_id,归一化目录) 承 issue #248、未归属单列桶、totals==Σ projects 对账；桌面快照链顶层 all_projects，serve/桌面 json 带、CLI/MCP/远端子查询不带；_PROJ_CACHE 水位缓存，实测 2.6GB 库 ~210ms/次）；渲染端头部右上「当前项目/全部项目」双 Tab 替代范围胶囊（低对比选中对齐 v282，pointerdown 同步重编+click 幂等吞掉，归属键变化重置），输入格新增「含缓存」副行（cache_read 原值、同「含思考」层级、两模式同规则），全部项目模式新增四列项目明细表（模型明细之前、默认前 5、projTipProjExpanded 独立展开、未归属显本地化文案、名称转义+title 目录、截断 500 提示、空态不渲染表头），缺帧显「全部项目统计暂不可用」不借当前项目冒充。 → v332 工作流支持（specs/workflow-support.md）：zusage 把 sess_dwf-*（宿主动态工作流子代理，query_source='workflow_child'）归入子代理类——sub.list/明细/费用/速率聚合四处 query_source 门扩展、is_sub+sub_kind 字段、任务名从 dwf_actor.name 反查、快照池分桶防挤占主会话 top-6、_sub_item 下发 tps_out/tps_gen 速率分量；渲染端在会话流工作流卡（workflow-card data-workflow-run-id）注入 .zu-wfrun 汇总 chip（token 合计 + Σout÷Σgen 完成态聚合速率 + DOM 实时运行状态，悬停出逐执行者 tooltip，复用 subTip 浮层与委托监听），⚙ 新增「工作流卡汇总」开关；08 分片顺手去除 v176 以来整段重复定义的子代理 chip 块（两份 138 行逐字节相同，行为不变）。 → v333 智能体后台运行的状态同步（specs/agent-background-support.md）：后台智能体（AgentProfile 后台子代理）会话身份与前台子代理同构（sess_subagent_* / query_source='subagent'），DB 统计链天然覆盖零改动；修复实时面缺口——①运行中子代理集合在消费侧并入桥快照 backgroundWorks（kind='subagent' status='running'，事件驱动 state 键、窗口无关）补给，后台智能体把启动行滚出父会话 60 行窗口后槽位估算与「子代理运行中 ×N」计数不再丢失；②宿主状态面板 Agents 分区行（v4-running-subagent-item + data-child-session-id）注入 .zu-substat 速率 chip（槽位估算→「估 X t/s」、tps_avg 回填、无数据显「运行中」，tooltip 复用 subRowTipHTML 与 subTip 委托），render 尾部 + heavy 双对账点，共用 subRate 开关。 → v334 审查修复批（review-fix-merge 四路并行审查）：①zusage latest 候选与 CLI current 排除工作流 actor 会话（run 进行中多个 actor 轮流活跃会把顶层 session/current 顶成 run 视角，此前分桶注释声称已防而 latest/current 实未防）；②renderSubAgentRows 关门收浮层条件收窄到 .zu-subrate——原宽条件在 subRate 关 + wfChip 开时把悬停中的 .zu-wfrun/.zu-substat tooltip 每拍杀掉（闪烁）；③dispose 摘净链与 00 启动自清列表补 .zu-wfrun/.zu-substat（pane 回收后 chip 冻结 + 死实例 tooltip）；④renderWorkflowCards 不满足渲染条件的卡摘旧 chip（run 失败后「运行中」残留）+ tooltip 数据包每拍重写（requests/actor 名不进 sig 的打开瞬间新鲜度）+ 状态行去内层 ttEsc 防双重转义；⑤subRunningList 加快照 sessionId 校验（切会话一拍内不并入上一会话后台清单）；⑥substat「运行中」兜底态独立 run tooltip 口径 + chip 回位守卫 + 用例钉住 3s 新鲜度门与工作流卡防漂移负向夹具；⑦zusage _TASK_CACHE 失效键补 dwf_actor 维度（动态新建 actor 名字有界丢失）；⑧specs 与文档漂移同步（chip 面无状态点、开关持久化形态、CLI stdout 增量字段措辞、补给槽位优先级取舍）。 → v335 第二轮复审修复：①zusage 池分桶回归修复——v334 改 latest 候选时把 normal 桶误改 ranked[:6]（含普通子代理），恢复 normal=主会话独占、子代理/dwf 同入子代理桶（防挤占主会话 top-6 的 v332 语义）；②_TASK_CACHE 失效键改 greatest(time_created,time_updated) 覆盖纯改名；③renderWorkflowCards 的 runIds 收集循环对被宿主剥掉 runId 的卡也摘残留（空 runIds 早退前执行，wfChipStale 定义上移至循环前）；④测试设防：关门收窄行为锁（宽条件即红）、dispose/00 启动表三类 chip 源码契约、_TASK_CACHE astamp 失效用例、正常子代理不占 normal 桶用例；⑤spec §6.1 残留「运行中状态点」措辞清理。 → v337 后台智能体的主格速度关联（specs/agent-background-support.md §3）：后台槽位经 backgroundWorks 补给在跑而主会话自身无实时轮（空闲/上一轮已完成）时，updateLive 合成 runningTool=Agent 态让速度格走既有子代理分支（「子代理运行中 · 估 X t/s」×N；槽位绑定中/思考期降级状态词），后台全部结束（槽位解绑）自动回落会话均——主格不再静态；主会话自己的轮在跑时优先原 stats（v87 合成分支先行）。 → v338 项目累计卡体验批（用户规格四连；v331 迭代）：①分区名并入首列表头（项目明细/模型明细=各自首列 th，独立标题行删除；工具调用·重试与截断注记降级为 .zu-pj-mnote 右对齐 note 行、仅有值时渲染，「按用量排序」占位删除——v331/v332 批已落基线，此处汇总声明）；②高度自下而上——切 Tab/展开明细的高度变化底边固定（projTipPrevBottom 基线 + projTipPositionGrowUp 反推 top，max-height 钳制保证 top≥8；首次弹出无基线回退原锚定，仅项目卡路径）；③表体视口帽——项目卡 .tbody 破共享 60vh 帽，覆写 max-height:calc(100vh-36px)=视口帽扣根纵向可达 chrome（上边框1+上内距10+下边框1），内容不超窗完整展示无内滚、超窗转表体内滚（其它统计卡维持 60vh）；④全部项目模式行四第一列=项目数量格（KPI folder 图标，计数=projects_total 截断前真实数或列表长度；费用可见三格 .zu-turn-kpis--trio 3 列网格、费用关退 --duo 两格）。 → v339 详情卡点击空白/Esc 关闭（issue #297）：document mousedown 捕获外点判定（tipOutsideDown）——target 落在自绘浮层本体/条面/设置面板/各弹框之外即收，主 tip cause="outside" 进 hideTip 硬保活窗白名单（v271/v329 的 1.2s 窗不再吞「点过 Tab 后点空白」；devKeepTip 常驻模式契约不变仍只认 Escape/齿轮/再点同格），额度/速率/重置卡/子代理行内/git chip tooltip 与费用说明/档位说明浮层一并收（柱体 Portal pointer-events:none 无需排除）；document keydown 冒泡全局 Escape 兜底（tipGlobalEsc）——焦点在 body 时既有元素级 Esc 链收不到，此处一次收一个且不 preventDefault/stopPropagation 不吞宿主语义，冒泡挂载保住 tip 内「先收档位说明不关卡」分层。 → v340 心跳不再深拷贝整窗快照（issue #309，长会话卡顿；规格 specs/perf-lag-reduction.md 规则 10–12）：桥 v2 的 getState() 每次都是整窗深拷贝（本机 374 行 ≈1ms，报告者 6868 行 ≈86ms），而 100ms 心跳里 bridgeTick 健康检查与 updateLive→subRunningList 每拍各读一次（无 stats 时「思考中」合成再读一次）、每次 store 通知还有 subscribeStore 与 overlay 回调各读一次，v2 桥下 ≥20 次整窗拷贝/秒。三处修复且与桥代际无关（v2/v3 均有效）：①心跳经 handleSnapshot 读 handle 上的快照记录（通知回调写入，超 SNAP_FRESH_MS=2s 才回源一次并兼作 store 关闭/换代探活，时钟回拨按陈旧）；②turn-stats.js subscribeStore 把本次已读 state 传给 changed(state)，回调不再二读；③通知处理按实测成本自适应合并（上次处理 ≥8ms 时间隔 min(1s, cost×9)，占比 ≤~10%，尾部定时器归订阅持有、退订即清；廉价会话逐字不变）。pane 切会话仍由 handle.sid/sideKey 即时重绑；不改桥模板与 BRIDGE_GEN（冷路径）。 → v341 issue #309 复审补修：子代理槽位通知回调复用 changed(state) 不再二读；通知处理同步分支作废迟到的尾部定时器；全局 setTimeout/clearTimeout 缺席时不抛进宿主通知链（退回同步处理）；订正「窗口恒 60 行」旧注释（reducer 增量不截）。 → v342 ⚙ 面板底栏「反馈问题」左侧新增「联系我」按钮：点击经 openMpShell 复用 .zu-mp-ov 弹窗外壳（收窄 .zu-ct-ov 卡宽）展示维护者微信二维码远程直链（http 直链经实测可用；https 不可达；宿主渲染页 file:// 无混合内容拦截），加载失败隐藏图片换文字兜底；Esc/遮罩/✕ 关闭沿用壳协议，外部点击豁免走既有 .zu-mp-ov 白名单。随批修复既有潜在缺陷：openMpShell 系自有弹层被 modalOpen（v62）误判宿主模态——body 直挂全屏遮罩+内部 role=dialog 完整命中两层判定 ⇒ track 收条连带 closeSettings（用户实报：点「联系我」/关弹框后设置面板被关）；modalOpen 两层扫描与 isOwnOverlay 豁免清单补 .zu-mp-ov/.zu-rot-pk-dlg/.zu-compact-dlg，宿主真模态判定不变。复审补修：.zu-ct-img 补 [hidden] 显式隐藏（作者 display:block 压过 UA [hidden]，同 .zu-update-progress 先例）；mp 壳 Esc 升捕获相+stopPropagation 对齐 rotPkKey 协议（焦点在面板内按 Esc 曾关面板留弹窗）；error 守卫改 isConnected；img 补宽高属性防加载回流；09 面板外点白名单补 .zu-compact-dlg；⚙ 联网边界披露「联系我」图床拉图。 → v343 turn-text 回推诊断计数（issue #321「生成时长缺失，暂不显示速率」每轮常驻且零可观测）：完成态占位行的速率来自数据库富文本回推（token_rate.py --turn --current），此前回推失败全静默——空交付不区分「主进程没回（旧冷文件/通道断）」与「Python spawn 失败、15s 超时、非零退出」及「库没追上」。渲染端新增页面存活期单调计数 rt（sent、ok、empty、miss、stale，空交付原因细分 spawn/timeout/pyerr）随 FATAL.det.rt 落 diag-*.json；miss=请求 20s 无回执（略大于主进程 15s 超时），stale=未匹配在途请求的设计内淘汰回执；主进程空交付带原因标签属 inject-main.cjs 冷文件改动，需完全重启才细分，旧主进程回退落 empty 桶。 → v344 增强提示词按钮（specs/prompt-enhance.md）：模型 chip（chat-model-select-trigger，空配置「管理模型」分支同名）左侧 ✦ 按钮，chip 缺位回退用量圆环左侧；点击读 composer 草稿（__zcodeLexicalInputE2E，Lexical 直写 DOM 不进 EditorState 的唯一官方写通道）经 pluginRequest("prompt-enhance") 主进程按会话模型凭据（v4-model-config 实时选择优先、快照 last 兜底）一次性非流式改写后回填前重读草稿比对防覆盖用户编辑，再以 setText 替换，20 秒内按钮变撤销态恢复原文；增强中忽略再点（主进程 60s 超时 + 渲染端 75s 兜底）；警示态 4s 自愈（空草稿/模型未识别/失败原因/冲突）。实现落 model-puller.cjs enhanceText（三协议非流式 POST、套餐源 planTokenOf 解密、api-key 型自定义供应商、错误摘录脱敏）+ inject-main 白名单三动作（prompt-enhance / prompt-enhance-cancel 取消 / enhance 开关，enhance_enabled 缺省开显式 false 关、推送面 enhanceEnabled）+ ⚙ 面板「回答统计」分区开关行（v405 迁入「提示词增强」分区顶部）。增强中再点按钮=取消在途请求；主进程不认识新动作的旧版本回 unknown action，按钮按失败警示不挂起。 → v345 issue #327 回答末尾统计行逐拍消失/重现加固：scanDeterministicLines 在 owner 令牌取不到的单拍里对已验证归属的行整块 remove 且当拍 continue 不重建，令牌逐拍抖动即呈约 0.5s 一档的亮灭、块高归零下方内容跳动。现对「证据缺席」型空令牌（owner 无归属实例 / sid 实例暂无会话）且行仍属同一 tid（新增 __zuDetTid）宽限：连续 3 拍且跨过 1s 才撤（拍数防回执爆发耗尽、墙钟防后台节流拉长，同一扫描内多 box 命中同一行只计一次，时钟回拨视为到期，恢复一拍清零）；scope 与 sid 不符或侧聊远端（属于别的会话的反证）、归属换成另一个有效令牌（SID/scope 切换）、无 __zuDetOwner/__zuDetTid 的遗留行仍即时撤，fail-closed 对这些情形不松动。带行 box 令牌为空的原因拍数（owner/sid/scope）、宽限放行数 grace、空令牌撤行数 removed、非空令牌换代撤旧数 swap 与本代起算时刻 since 累计进 FATAL.det.nullOwner 随 diag 落盘，供报告者回传定位是哪个写入方在抖动。未证因果：本机复现不了，宽限属加固而非已确认根因的修复。 → v346 手机远控中继（specs/mobile-relay.md、specs/mobile-userscript-build.md）：asar 双段注入（stash 捕获宿主 relayProtocol 合法 send 入口，seq/ack/分片全归宿主协议栈；uplink 钩子包裹 onRawTransportPayload，带 zuUp 标记的手机上行帧在 acceptPayload 严格 seq 校验前被消费）；按宿主报告的 mobileTaskView 精确 target 推送完整快照；触发模型与桌面同源（DB 写入 fs.watch 300ms 去抖事件驱动 + 30s 兜底心跳 + config.activity_min_ms 同一限频），手机上行配置达成消费门控（clientReady）后才查库推送、按 zusage3.show 裁剪 chips；油猴接收端改为编译产物（src/mobile 分片 + 桌面 06/07 锚点提取构建，一次产出正式/调试双版本，锚点缺失构建报错） → v347 状态轮播附加工作时长与悬停提示（specs/status-rotator-work-duration.md；性能预算 specs/perf-lag-reduction.md 规则 17）：①appendWorkDuration 开关（默认 true、显式 false 保留，存 zusage3.rotator2）开启且 labelSource=phrases 时在 loading 行 label 后追加宿主同款「工作中 X 分 X 秒」兄弟 span（.zu-rotator-elapsed，格式逐句对齐宿主 formatConversationWorkDuration：max(1,round(ms/1000)) 拆天/时/分/秒非零入列至多两段、中文值与单位间空格；起点锚 turnHeader.startedAt 与宿主折叠头计时逐秒一致，宿主文案节点在虚拟滚动内无生产 API 故自算）；②悬停纯 CSS tooltip（data-tip + zu-rot-livetip 伪元素，内容同款文案）独立于开关①恒随轮播，零监听零布局读取，气泡静态 pointer-events:none 防偷 hover 抖动；③写入纪律（规则 17）：span 判位 nextElementSibling O(1) 零新增文档级查询、textContent/data-tip/classList 带比较前置判断按整型秒门控（同秒内 tick 零 DOM 写、每行至多 1 写/秒，不在打字机 15Hz 写流上叠加），文案缓存挂 rotatorRuntime 随热重载换代，restore 名单并入既有 querySelectorAll 选择器串；④⚙ 面板「追加工作时长」checkbox（.zu-rot-append-duration，启用行之后）走既有 setCb/change 尾缀统一保存链，底部预览卡不联动；⑤两轮用户实报修复——文字隐形根因=宿主 gradient label 的 -webkit-text-fill-color:transparent 是继承属性压过规则 color 使气泡文字全透明（CDP computed 实证，pointer-events 实测 auto 排除禁点），气泡显式重置 -webkit-text-fill-color:var(--color-tooltip-foreground) 堵继承；红色泛光根因=宿主 label 自带 filter:drop-shadow(rgba(255,0,85,.45) 辉光)（255,0,85=宿主渐变首色，shimmer 固有）不继承但作用整棵子树，气泡作为 label 伪元素子盒被整体泛光——data-tip/类改挂行容器 [data-testid="chat-loading"] 脱离作用域，label 旧代际属性每拍清退防热重载双气泡，还原名单行级摘除；样式对齐宿主原生 TooltipContent 视格（asar 实证 rounded-lg border-border bg-tooltip px-3 py-1.5 text-ui-sm，原生即无阴影——用户点名去阴影）：去 box-shadow、--color-tooltip/--color-tooltip-foreground 反色变量、var(--color-border) 边框、圆角 8px、padding 6px 12px。 → v348 速度与统计浮层适配大字号（specs/speed-tooltip-adaptive-layout.md、specs/stat-tooltip-large-text.md；开发早于 v347、晚于其合入，代际号按合入时间线顺延取 v348）：①速度卡 spdFitTip（02 分片）——固定 760×300 改 CSS 变量驱动（--zu-sv-width/--zu-sv-height/--zu-sv-left-width 注入 tip，未设置时 fallback 精确回落旧值），字号异常增大先按 14px 基准整体 zoom（下限 0.8），只按筛选栏/左卡量尺寸不读图表横滚内容，空间不足再按内容扩高（>300 加 12px 呼吸间距）并经 tip 纵滚到达，视口变化经既有定位周期 reset 重算、字号变化留待下次重建经 previous（__zuSpeedSize，含 font）失效重算，同视口同字号内 previous 防悬停中逐拍重建的尺寸抖动；②统计/模型名 fitModelNames（02 分片）——.zu-model-fit 按实际宽度缩字号至不低于 10px、仍放不下保留省略+title 全名，接入速度卡/统计卡模型表/项目卡/fxTip/子代理浮层（子代理浮层 td 补 max-width 帽让 fit 在表级溢出档生效）；③统计卡「输入」标签 .zu-kpi-label nowrap + .zu-stat-k flex-wrap（07 分片），命中率徽标允许换行不重叠；④多柱（n≥10）柱组 .zu-sv-bars--spread 均匀铺满、柱宽不拉粗（部分恢复 v273⑤ 废止的 space-between，仅多柱档）；⑤图表横滚位置 __zuChartScroll 关闭时捕获/重开同键回填（修隐藏态 scrollLeft 恒 0），root overflow:visible + tip overflow-y:auto、wheel 到边放行默认滚动，键盘 Tab 进滚动明细区（role=region）+Shift+Tab 归还；QA 门 ZU_GEOMETRY_ONLY（tests/speed-tooltip-host）覆盖 14/17/20px 字号与重叠断言。 → v349 宿主定时器慢拍缓释（issue #342，性能预算 specs/perf-lag-reduction.md 规则 18）：报告者（Windows/内置浏览器面板活动期）只读定时器归因记录到 bridgeTick 51–93ms、heavy 55–75ms、coordinator 54–63ms、flush 55–92ms 单拍——规则 10–12 后正常拍已 <5ms，慢拍=正常工作被宿主主线程争用拉长 + 长窗口会话 2s 回源一次的整窗深拷贝（≈86ms/次）。两处自适应缓释，只在实测单拍超预算时介入、廉价环境逐字不变：①handleSnapshot 回源实测 ≥8ms（规则 12 同阈值，perfMs=performance.now 优先缺位回退 Date.now）时本 handle 新鲜窗逐档退避 2s→4s→8s（h.freshMul），<8ms 立即回 1 档，影响面仅静默期思考合成 phase/后台清单与探活的陈旧上限 ≤8s（「已观察 Xs」走字按 bornAt 推进不受影响）；②heavy/coordinator 600ms 对账单拍 ≥16ms（含界）时跳拍（lvl∈{0..3} 每实跑升档后封顶、跳拍窗 600×lvl 右开；lvl=1 稳态不跳拍只吸收「前拍拉长后拍准点」尖峰，稳态有效降频自 1.2s 起、封顶 1.8s），<16ms 立即回 600ms（heavyLvl/heavyRunAt 实例闭包、coordLvl/coordRunAt 协调器闭包，setInterval 拓扑与 dispose 不变），降频期最坏影响 chip 兜回/pane 自藏延迟 ≤1.8s。诊断随 diag-*.json 新增 snapSrcMs/heavyCost/coordCost 三个数值字段供报告者归因。有意不做：bridgeTick 100ms 不降频（规则 1 跟手契约）、flush 已有 ≤10% 占空比上界、visibilityState 门控无增益（隐藏窗 Chromium 本就降到 ≈1Hz，报告者场景宿主窗口可见）。 → v350 增强历史「查看全部」浮层表格版视觉修复（specs/prompt-enhance.md 契约更新）：①高度自适应——面板 height:auto + max-height min(85dvh,760px)（内联与 CSS 双写），去掉固定 height:min(640px,80vh) 与表区 flex:1 1 auto 撑满，数据少时内容自然撑开、多时表区独立滚动，单页/空态不渲染分页页脚；②Header 左右分组——左=图标+标题+总数徽标，右=清空记录（图标文字横排、hover 危险色）+关闭按钮（32×32 命中、EH_ICON.close，Escape 同效）；③筛选行——搜索框带图标弹性填充（flex:1 1 240px、placeholder 完整），四个筛选器统一 34px 高/圆角/边框（来源 112/供应商 150/模型 140/时间 118px）；④表格对齐——表头与行共用 <colgroup> 列宽（chev 32px/来源 56px/操作 64px 固定 + 百分比弹性列，table-layout:fixed），去掉按 td 类的宽度声明；⑤供应商友好名——EH_PLAN_LABELS 内置 6 个套餐 id→显示名映射（与 model-puller PLAN_SOURCES 同源），表格/详情/筛选下拉显示友好名，title 悬浮完整原始 id，非套餐 id 原样不虚构；⑥展开详情——三栏 minmax(0,.85fr)/minmax(0,1.5fr)/minmax(0,1.5fr)（≈22/39/39），增强正文棕色背景改中性卡色+边框，正文 max-height 240px 内滚、详情块不再二次限高，元信息标签 11px/值 12px 行距 7px、长模型名 overflow-wrap:anywhere；⑦响应式——面板 container-type:inline-size，按面板实际宽度渲染时列裁剪（<900px 合并供应商/模型列、<640px 再隐摘要列，colspan 同步 10/9/7），容器查询 <900px 详情转两栏+元信息横排、<640px 详情纵向，resize 期间 150ms debounce 重排版（监听随关闭移除）；⑧行为修复——ehFullCache 补显式 var 声明（原隐式全局）、enhance-history-add 同步失效全量缓存、复制按钮统一按记录 id 定位（详情行经 detail-row 前一行）+check 反馈，删除死代码（重复 delete/copy 分支、无 data-expand 按钮），摘要列 title 悬浮全文（去 JS 60 字截断，CSS ellipsis 承担）。同批追加：⑫筛选下拉自绘箭头（appearance:none + data-URI 背景统一，右距 10px 与文字左距对称，原生箭头贴边且各端不一致）；⑬面板 min-height 60vh（用户口径：数据少时面板不显矮，上限仍 min(85dvh,760px)）；⑭关闭按钮 margin-right:-8px 收紧贴右上（icon 距面板右缘 12px）；⑮排序箭头 svg 显式 display:inline-block（宿主全局 svg 块化样式把 th 裸 svg 挤到第二行，按钮内图标被 inline-flex 吸收无此症）；⑯展开详情来源/Token/时间/耗时四对合并为三栏下方一行元信息（分隔线横排，左栏只留供应商/模型，minmax(0,.85fr) 栏宽放不下四对才上移全宽）；⑰确认类交互统一 zuConfirm 自绘弹框（复用压缩确认 .zu-compact-dlg 全套外壳样式，替换 overlay 全部 6 处 window.confirm：增强历史删除/清空 ×4 + 设置页移除 Key/重载丢弃修改 ×2；Esc/遮罩/Enter 协议同压缩弹框，规则沉淀 overlay-ui.md §4）。⑱增强历史双入口设置按钮（用户 2026-11-15 点名）：悬停面板 footer 与全量面板 header 右上新增「设置」（EH_ICON.gear 齿轮 + .zu-eh-cfg 同清空按钮外形中性 hover），点击经 openEnhanceSettings 复用齿轮官方完整开启路径（gear.click）+ activateSettingsSec("enhance-provider")，与增强按钮右键同款。⑳增强 Provider 分区 footer（状态+重新载入/保存按钮）改 sticky 吸底（用户 2026-11-15：矮屏用户不知道要滚到底部才能保存）——position:sticky bottom:-20px（负值补偿 .zu-settings-body 底 padding 20px 使视觉贴面板底缘）+ 水平负 margin=body padding clamp 值盖满面板宽 + 实色背景 var(--color-card) 防透出 + 上阴影分层；滚到底时回到自然位置，其他分区不受影响（.zu-ep-footer 类名仅该分区使用）。㉑修复重开面板误报「配置未保存」（用户实报）：保存成功回调只更新了 epSavedRevision 未刷新 epSavedFormJson 基准，重开面板 epSyncDirtyStatus 用旧基准比对恒脏——保存成功（含移除 Key）即以当前表单 JSON 为新已保存基准；保存失败/其他窗口 conflict 保留旧基准（脏标记语义不变）。⑲删除「撤销增强，恢复原文」状态（用户拍板去掉该展示）：应用成功（写入确认）后按钮直接回 idle，不再有 20s 撤销窗/撤销点击/自愈守卫（ENHANCE_UNDO_MS、ENH_SVG_UNDO、enhanceEnhanced/State、undo 点击分支与 heavy 对账块全拆），聊天历史采集时机不变（应用成功即记录）；回填前的会话与草稿比对守卫保留。独立 review 三修（2026-11-15）：⑨修复排序列点击不可达（th 非 button，data-sort 判断提到 button 判空前——首版表格即坏未报过）；⑩删除改缓存就地滤除+res.ok 门控+小浮层缓存失效（原 cache 置 null 后 build 清空整表，直到重开才恢复），失败删除不清表；⑪cssText 复制补 bottom:auto（小浮层动态 bottom 残留会把 fixed 面板高度压死，悬停→查看全部主路径必现）+disposeOverlay 摘除面板 keydown/resize 监听+两 handler 热更 stale 自卫+搜索 debounce 改模块级随关闭清理+首开「正在读取历史…」占位防闪白+sticky 表头（长列表滚动表头常驻，box-shadow 补 collapse 边框）。 → v351 状态轮播词库同步上游 01Virex/dsh-status-rotator（PR #179/#181/#184/#186/#188，仅 04-rotator-builtin-packs.js 数据）：community +3（「用户特么的…」thinking、「正在驾驶EVA~~…」「听见你说~…」running；#184 的 4 条已在存量）、internet-memes +4 相（「token来！！token来！！token来！！…」thinking/running/long 三相 + 「正在创作隐晦物品…」running）；star-ask 与上游一致未动；star-route 不随上游（用户拍板取本项目星标者）：GitHub 152 人 + GitCode 镜像 2 人 = 154 人，zh/en 镜像 308 条，替换过期旧快照 134 人，包头注明名单来源（两端 stargazers API）与刷新方式。范围外漂移保留：western-ai GPT-7 文案、coding/slacking/daily 的 weight 对象在本地转纯字符串（本项目不支持权重对象）。无增删包，ZU_ROTATOR_PACK_META 与 enabledPacks 种子不动。 → v352 状态栏项目排序、优先级与自动折叠（specs/statusbar-layout.md）：①数据模型 zusage3.barOrder（数组白名单归一：非法剔除/去重/缺项按 ZU_BAR_KEYS 补尾）+ zusage3.barPriority（high|normal|low 枚举，非法回缺省；缺省按设计稿 速度/本轮=高、会话/今日/项目=普通、工具/子代理=低）；排序决定显示序、优先级决定折叠序，两字段独立、定向写（persistBarOrder/persistBarPriority 不搭全量 persist，防跨窗口互覆），storage 监听对两键归一化回读同步。②条面排序：html() 每格带 data-zu-key（remote/not_local=system 恒置顶），经 zuBarSortItems 按用户序重排，tips 与 .it 下标对应不变。③自动折叠（仅 default 档）：真实布局测量 scrollWidth>clientWidth+1；折叠序=zuBarFoldOrder 纯函数（低先收、同级右先收；system 与 speed 不折叠——speed 是设计稿「固定（始终显示）」语义，有有效数据才渲染，不伪造 0）；宽/字号(含 font-family)/优先级签名+foldDirty 门控重算，每帧另测一次溢出探测流式内容变宽；恢复带 24px 迟滞带防阈值震荡；折叠集变化关菜单并收锚定 tip，折叠格 data-zu-folded display:none，sep 同步隐藏，全折仍超宽 .zu-clip 渐隐兜底；「···」入口带折叠计数，data-zu-visible 门控显隐。④「···」菜单（body 级 .zu-more-panel，实例级闭包）：图标+格名(ZU_BAR_TITLES)+实时值（原地 textContent 同步，不整卡重建不抢焦点），点击=从活格现取 __tip 锚定 ⋯ 按钮弹原有 tooltip、sub 项开子代理浮层（pinned 可再点关闭）；键盘=打开焦点入首项、↑↓/Home/End 循环、Escape（按钮/菜单两处）关闭归还焦点；外点 pointerdown 捕获关闭；hideBar/dispose 摘除，boot 旧代清理串补 .zu-more-panel，no-drag 联合规则挂载。⑤设置页排序卡（.zu-layout-card 嵌套卡，barOrderSettingsHtml 单根输出整卡替换）：拖拽手柄 SVG+格图标(与条面同 path)+两行名称说明+显示开关(speed 行为「固定（始终显示）」徽标替代)+三段优先级 radio(高|普通|低，:has 选中柔和主题底+内描边，speed 锁高禁用)+↑↓ 键盘排序（disabled 边界焦点回退对向按钮，aria-live 播报）+重置；HTML5 DND 仅手柄行可拖、交互控件排除，dragover 高亮 prevRow 记忆；syncPanel 双回填（radio 态+行序漂移整卡重建）。⑥v66 分级收缩机制整体退役（shrink/fadeOn 死变量与三处恒空三目删除），窄宽行为由折叠接管；既有 8 个切片测试的沙箱补 zuBarSortItems/ZU_BAR_KEYS 桩，data-k 契约断言转运行时求值 barOrderSettingsHtml。 → v354 draft 会话增强放行（specs/prompt-enhance.md；让位说明：运行目录 2026-11-16 00:19 已被并行会话先行占用 v356=排序卡布局重做（PR #349 线在途），本代跳号避免同号两义）：宿主新会话未发首条消息时 data-session-id="draft"（SessionPane `sessionId ?? "draft"`），归属链自 v90 起 draft 一律拒绝致增强按钮必报「未识别当前会话」；现 readPaneScope/readFiberPaneScope 加第 4 参 allowDraft（默认关，:112 fiber 兜底透传），仅增强链 enhanceCurrentScope 显式传 true 放行——发起身份键="draft"+workspace scope（scope 属性与 sessionId 无关），回填闸 draft→draft 一致放行、在途晋升（draft→真实 sid）走既有「会话已切换」丢弃；quota 上报/状态条/远端路由/getScope 等其余各处调用不传参行为不变，draft scope 绝不进上报链。主进程 prompt-enhance 链不消费 sid/scope，零改动。 → v355 增强历史悬停面板视口钳位（用户实报截图：多条卡片时面板顶缘越出窗口顶部，「最近增强记录」标题行被裁剪）：showEnhanceTip 原 bottom 锚定只保证底边间距、垂直零钳制，内容高超过按钮上方可用空间即顶部溢出。新增 placeEnhanceTip（ehRender 尾部接线，加载完成/清空/删除等高度变化后重钳）：按实测高三档放置——上方够→bottom 锚定（原行为）；上方不够而下方够（≥min(h,320)）→翻到按钮下方（zu-eh-flip：箭头 order:-1 移顶+border 翻向，v315 cap 翻转先例）；两侧都不够→上方贴边+钳 inline maxHeight 让 .zu-eh-scroll 内滚（flex:1 min-height:0 已就绪）。offsetHeight 桩环境缺席→0 恒走原分支，切片测试与既有行为不变。 → v356 系统状态一等显示格（issue #338，specs/statusbar-system-status.md）：①数据链——主进程新增 sysmon-client.cjs 热模块（CPU os.cpus() tick 差分、内存三平台口径 Linux /proc/meminfo+macOS vm_stat/sysctl+Windows os.totalmem/freemem、磁盘 fs.statfs+卷枚举 Linux /proc/self/mounts 白名单+macOS df -klP+Windows 盘符探测带超时、项目卷 st_dev 精确归卷），订阅制轮询（渲染端 pluginRequest sysmon-sub {want,cfg,projectPath}，want>0 才采样、末订阅停表），帧经 pushOnce 同款信任门推 window.__zusageSysmon；只推订阅窗口。②渲染端——ZU_BAR_KEYS 加 sysmon（第 8 格，缺省序补尾、show 默认关、优先级默认低），配置 zusage3.sysmonCfg 独立可校验模型（metrics/format/interval/disk 目标/阈值 clamp），纯函数 sysmonFaceHtml（full/compact/minimal 三面+阈值含等号判定+连续 2 拍预警确认/危险立即生效/回落 1 拍还原防抖）与 sysmonTipHtml（440px 结构化卡：CPU 整机使用率+Load、内存已用/总量+Wired/Swap、磁盘多卷表格项目卷高亮、动态阈值图例、过期注记；样式随内容内联 <style> zu-sys-* 前缀），条面格仅本地 scope 渲染（!d.remote && !d.not_local）。③自适应——format:"auto" 随窄宽档位映射（zu-tight→紧凑、zu-narrow→极简，档位切换钩子驱动 sysmonApplyFace 原地重绘，无新探针；显式档不自动改写，空间不足走既有折叠链）；折叠与「···」菜单由 ZU_BAR_TITLES 数据驱动自动纳入，菜单点击锚定 ⋯ 弹原格 tooltip。④精简模式——工具行 .zu-sysm chip（git chip 同款模板：防双挂复用/签名幂等/双 reapply/restore），收敛位 [锚][速率][git][sysmon]（git 兜回容忍 sysmon 收尾防拉锯），sysTip body 级浮层（gitTip 同款单例：签名幂等+保滚动+浅色档+Esc/离开/代际清理三链收起），点击=立即刷新（pluginRequest sysmon-refresh）+弹完整卡。⑤⚙ 设置——排序卡自动出现系统状态行（descs/icons 表同步），新增「系统状态」配置卡（显示内容/格式四选/双间隔/磁盘目标/预警开关+六阈值数字输入，双回填+panel 级 change 委托+真实数据预览行），zusage3.sysmonCfg 定向写+storage 跨窗同步（06 监听器新分支），boot 清理串补 .zu-sysm/.zusage-sysmon-tip；旧冷主进程无帧时格显 loading 态（—），无轮询无报错。 → v357 v1.5.19..HEAD 合并 PR 的 Windows 兼容性复审修复批（6 路 subagent 并行 review 收口；原拟 v354 与并行会话同号，rebase 让位顺延）：①折叠↔窄宽探针解耦（specs/statusbar-layout.md）——脱离布局探针克隆剥 data-zu-folded 后量未折叠自然宽，原样克隆让折叠格在探针里 display:none 把 fullWidth 量缩、shrink 档误判「完整宽装得下」随即反复展/折叠约 2Hz 震荡闪现（v352 探针写于折叠机制之前，两线串联时未教它剥折叠态）；②居右对齐 endlead 修正——dataset 驼峰键误写（zuEnd*Lead 大写 L 生成 data-zu-end-lead），与 CSS/清理的 data-zu-endlead 永不匹配，居右+首格折叠时剩余可见格被 space-between 摊满整条不右聚拢，统一为小写连字符拼法；③heavy/coordinator 跳拍门补时钟回拨守卫（负差值视为到期，防 NTP 步进/手动改时后 600×lvl 门恒真、对账冻结到墙钟追回；与 08 快照 age 门、v345 宽限的回拨口径一致）；④子代理浮层 positionSubPop 的 fitModelNames 补 __zuModelFitWidth 宽度门控（浮层打开期间逐帧强制布局读写，Windows 低配/高 DPI 帧预算紧；与 positionTip 同款，buildSubPop 重建归零重跑）；⑤增强回填读回校验换行归一（模型回包含 CRLF、宿主 E2E 桥读回规范化 LF 时逐字比对恒不等→每次误报「写回输入框失败或草稿已变化」且撤销窗不开）；⑥增强历史全量面板搜索 IME 修复（specs/prompt-enhance.md）——200ms debounce 整面板 innerHTML 重建会销毁聚焦搜索框：中文输入停顿即强制取消拼音组合、焦点打回 body、后续按键落进宿主草稿框；现组合期间（isComposing/委托 compositionstart 撤销待触发 debounce）挂起重建、compositionend 后同款 debounce 刷新、关面板复位 hold，重建后恢复焦点与光标位置；⑦Windows 增强供应商/历史落盘平台限制如实化（specs/prompt-enhance.md）——enhanceProviderView 增 platformLimited 字段，EP 分区不可用文案按平台区分（不再误导 Windows 用户「检查权限或重启 ZCode」），enhance-provider-save 主进程分支补 win32 对称早退门（models 分支已有；省一次必败 python 子进程），models/save 错误映射补 unsupported platform，「在本机保存增强历史」说明注明 Windows 仅本次运行内存；⑧速度卡 .zu-turn-models 补 ::-webkit-scrollbar 8px 窄条回退（scrollbar-width 需 Chromium 121+，旧宿主 Windows 经典滚动条约 17px 挤占表格；新 Chromium 忽略 webkit 伪元素双写无冲突）；同批契约顺手项：model-puller 1.2s 重试退避定时器补 unref（超时兜底定时器契约）；tests/test_config_transactions.py 增强供应商事务类按平台拆分跳过（update_enhance_provider 在 Windows 有意 fail-closed 恒 raise，原 4 例在 Windows 必红、CLI 用例拆出保留退出码传播覆盖）；scripts/install_workbuddy_plugin.py CLI 入口 stdout/stderr errors=replace（非 UTF-8 控制台打印登记文件生僻字符不再 UnicodeEncodeError）。矮窗钳高项已由并行 v355（placeEnhanceTip 三档放置）以更完善实现收口，本批不再重复。v353 空号由在途 PR #349（.zu-layout 排序卡重做）预留，按合入顺序后合者改号。 → v359 排序卡布局系统重做（原占 v353，后合两轮让位顺延：v353 空号留给主线批次、v358 被 PR #353 主进程段占用；真实宿主 CDP computed 实证根因=通用 .zu-settings label(0,1,1 后置)/label>span(0,1,2) 以同分或更高特异性压制排序卡单类规则：.zu-layout-ico 被 flex:1 拉成 129-167px 造成图标-名称大空白、prio label 被 padding:12px 14px 撑成 48px 高大格、body gap/align 被污染）：①全部 .zu-layout-* 规则加 .zu-settings 前缀升特异性（沿用 v144 radio/EP 分区/轮播 05:849 先例），对抗属性逐条显式声明不靠继承巧合，无 !important；②行布局改 Grid 五列（手柄 10px|信息组 minmax(0,1fr)|显示开关或固定徽标|优先级|排序钮），全部子项显式 grid 坐标免疫通用 checkbox order:2 重排，min-height:52 只托底不封顶；③名称区 label for/id（zu-show-<slot>-<key>）与开关显式关联（点名称即切换语义保留，speed 行无开关改 div），开关移出 label 独立成列纵向对齐；④「固定（始终显示）」徽标精简为「固定」胶囊（完整语义移 title），图标补显式 11px 尺寸（宿主 svg 块化防护）；⑤三段优先级选中态改 10% 主题 tint 无描边（废止 16%+inset 亮框）、分段 flex 等宽+min-height:24 防大字号垂直裁切（20px 实测裁切修复）、选中交界隐分隔线；⑥↑↓ 换 SVG 带杆箭头（规避 U+2191/93 Windows 字形偏差）26px、disabled .35；⑦容器查询降级：卡片 container-name:zu-layout，≤440px 两行排布（prio 左下/↑↓ 右下），容器宽度不随 nav rail 折叠误判；⑧turn 行说明文案过期修正（首字延迟已随 v211 移除）；⑨重置按钮 title 注明还原范围。配套：09 applyLayoutOrder 置 foldDirty（折叠候选序与排序变更联动，消同窗/跨窗不对称）；测试结构锁+级联锁更新。独立 review 修复批（合入前复审）：级联锁断言重写（原 lookbehind 正则 `\\.` 双重转义恒真、对本 PR 要防的前缀剥除变异全绿——改为穷举规则头回溯选择器段（逗号分段）查 .zu-settings 前缀 + 正反自证桩）；结构锁补 Grid 五列模板与子项坐标 token（此前列数/坐标变异零覆盖）；.zu-layout-card 补 .zu-settings 前缀（唯一裸规则，使「全部前缀化」声明为真）；speed 固定徽标 title 与 00/12 注释及 spec 的「不参与折叠」口径统一改「最后候选折叠」（zuBarFoldOrder rank -1 实为降序末位、极端挤压下照折，与实现及测试注释一致）。 → v360 turn-text 回推「零入队」可观测 + 桥补装 pending 重启标记（issue #321 后续诊断；代际让位：v358 被 PR #353 sysmon 主进程段注释占用、v359 已被 PR #349 排序卡布局重做占用且合入时间线在前，顺延 v360）：报告者 v1.5.19 实证 det.rt 全 0（sent=0）而占位行每轮常驻——v343 的桶全在「入队之后」，收集/flush 门控的静默拒绝不留痕。①richTextDiag 增 noKey/noSid/notCur/noInst 四桶（02 分片 zuRequestTurnText/zuFlushRichTextWants 门控处计数，按轮键 pid|tid 借 richTextBlocked 只计一次防逐拍翻倍，入队即解封、zuResetRichText 换代清空），noKey=富文本身份拒绝（静态桥补装 pending——Windows asar 被运行中客户端占用转待替换链——期间 scope 属性缺席、无桥回退再被远端证据 fail-closed 拒（#40 契约）时的典型落点）；det.rt（03 分片）同步落盘。②bridgeInfo 增 scopeAttrs（12 分片）：沿 wantedEl 上溯会话根查 data-zusage-scope-version=1（与 readPaneScope 同一门），0=静态桥缺席——与 noKey 对读即知「占位常驻且零入队」是否桥 pending 所致。③安装链（plugins/zcode-token-usage-statusbar/overlay_install.py）：ensure_renderer_bridge 的 replace-failed→pending 路径 publish 落定后按主安装同语义 record_restart({state:"pending-install",installation:{asar,entryHash=sha256(entry_bytes_of(stage))}}) 写 .plugin-restart-required——v172 取消会话文字提醒后红点是 pending 唯一用户可见信号，缺它则「桥 pending→scope 属性缺席→富文本 fail-closed」整条链零可诊断（报告者「升级后重启仍未见红点」即此缺口）；swap 时经 publish_install 记 publishedAt、下次启动 loader ack 销账，生命周期与主安装一致（tests/test_bridge_pending.py 全链锁定）。 → v361 重置卡刷新提速+事件触发（借宿主 Coding Plan 提醒链模式）：①主进程 quota-client——RESET_TTL_MS 5min→2min（status 只读查询），bigmodel 个人链列表增强子链独立 RESET_LIST_TTL_MS=10min（尝试即计时，force 仍必打，团队分支 list 即主链不受限），新增 pokeReset()（仅 ok 态、fetchedAt 旧于 RESET_POKE_GAP_MS=30s 的族置 nextAt=0 借 tickReset 守卫拉新，失败退避/auth 冻结/idle 族不唤醒——事件不越过退避与冻结，返回唤醒族数，门控关=0）。②主桥——pluginRequest 新 action quota-poke（冷文件，respond {ok,poked}；门控全在 pokeReset 内，不设 quotaEnabled 条件）。③渲染端——document visibilitychange 变 visible 且 state.resetBadge 时发 quota-poke（11 分片末尾 listenGlobal 随实例 dispose 摘除）；悬停重置卡徽标 showRstTip 入口同发（查看即拉新，对应宿主「订阅者挂载即投影」）；tooltip 图例文案同步新节奏。chip 点击 quota-refresh 强制语义不变；旧渲染端不发 poke、旧主进程回 unknown 均无害。 → v362 系统状态设置页与 Tooltip 深度优化（specs/statusbar-system-status.md UI 批；原拟 v357 与 PR #352 Windows 兼容批同号顺延 v359 后，PR #349 排序卡重做线又占 v359、v360/v361 相继被 turn-text 与重置卡批次占用，再顺延 v362）：①设置卡 Grid 重构——监控指标/显示方式/采样频率/磁盘监控范围分组小节标题（.zu-syscfg-cap），阈值改三列表（.zu-syscfg-ths：指标|预警|危险，%固定后缀 .zu-syscfg-unit），数字输入框显式边框/背景/28px 高（v356 基线 computed 实证 border:0px+透明背景），checkbox 显式 order:0 抵消 .zu-settings input[type=checkbox]{order:2}（v356 基线实证开关被排到文字后面），显示格式 option 短文案（详细说明移帮助行）；真实预览 sysmonPreviewHtml 共享函数（06 buildPanel 与 07 sysmonApplyFace 同一产出）：跟随显示格式（auto 以 full 演示）、全关显空状态、无帧加「采集中」尾注；阈值关系校验（00 分片 sysThresholdIssues：CPU/内存 warn<crit、磁盘 warn>crit）——非法候选不写入不悄悄交换，回填原生效值+行内红字（.zu-syscfg-therr）+输入框红边（.zu-syscfg-bad），合法写入回填 clamp 后实际生效值（HTML min/max 不拦键入）。②Tooltip 紧凑重构——三区改「标签列|主数值|右侧辅助」Grid（.zu-sys-grid），CPU 主数值直读百分比（去「整机使用率」前缀）、Load 恒两位小数，磁盘区去重复挂载点行（主卷角色并入区头右侧「当前：系统卷」），APFS 共享容器卷不重复容量（后端 sysmon-client 仅 / 与 /System/Volumes/Data 同 diskN 前缀时标 container 字段；前端同容器首行带徽记、后续行显「共享容器空间」，两行相同数值曾误导「磁盘翻倍」），当前监控卷高亮改轻背景+左 2px 强调线（.zu-sys-vrowon 替代 .zu-sys-cur 大灰底），阈值图例精简为三色点一行+ⓘ 按钮（data-zu-sys-th 点击切换内联展开区 data-zu-sys-thexp，明细动态读 cfg 且关系非法标红；只挂 click 不进 pointerdown——toggle 非同值幂等会翻回去；tip.__zuSysExp 跨重建保留、hideTip 清零），刷新说明换时钟图标（纯说明非按钮），warnColors 关时点转中性灰+注明「颜色提示已关闭」，Swap 有效 0 值显示（number 判定替代 >0）。③接线——drawTip 重建后恢复 sysmon 展开态、全量 tip click/mousedown 委托加 [data-zu-sys-th] 分支、01 sysTip 同款三链、09 syncPanel 同步阈值提示；chip blur 加 relatedTarget 守卫（焦点入浮层不收卡，ⓘ click 可达）。 → v363 增强历史默认开启落盘（用户 2026-11-16 拍板；specs/prompt-enhance.md 持久化契约同步）：「在本机保存增强历史」缺省视为开启——配置无 saveHistory 键即读盘+落盘 enhance-history.json，仅显式保存过 false 才回退仅内存保留（关闭态重启即清空契约不变）。四处缺省判定同批翻转：enhanceProviderView 归一化由「=== true」改「!== false」、loadEnhanceHistoryDisk 读盘门由「!== true」改「=== false」、persistEnhanceHistory 落盘门由「!saveHistory」改「=== false」、enhance-history-list 回执 saveHistory 字段由「=== true」改「!== false」，渲染端 EP 分区复选框初始化同步（09 分片）；「自动降级模型」开关本就缺省开启（!== false）不变。Windows 平台门恒拒落盘的既有限制不变。review 修复批：读回同走 30 天/100 条裁剪并在裁剪发生时回写磁盘；本分片勾选说明补「默认开启」与「关闭后已落盘文件保留、重新开启后可在历史面板清空」披露；新增 inject-enhance-history 回归测试 6 例。版本号顺延说明：v360/v361/v362 已被并行批次占用，直接取下一空号。 → v364 系统状态 Tooltip 三处修订（用户实测反馈；specs/statusbar-system-status.md 同步）：①去 .zu-sys-tip 内层 padding（原 11px 14px 12px）——宿主通用 .tip 容器自带 10px 13px，双叠加曾致内容离框过远；②当前监控卷高亮去左 2px 强调线（.zu-sys-vrowon 仅保留品牌色 8% 轻背景，用户主题下 inset 线显白被当瑕疵）；③Load 1m/5m/15m 与 Wired / Swap 数值加悬停解释：.zu-sys-hint 点状下划线 + 纯 CSS :hover 向下弹 .zu-sys-hintpop 小气泡（300px 宽、双语 L() 文案）——零事件链，不碰全量 tip click/mousedown 委托与 pointerdown 断言；宿主 .tip 容器 overflow:auto，absolute 气泡向下弹留在内容区内不触发滚动区域；帧重建后 :hover 实时重算气泡不丢。 → v365 系统状态磁盘表三处间距修订（用户实测反馈，接 v364）：①表行 .zu-sys-vr padding 右 6px 归 0（改 3px 0 3px 6px）——数值列右缘贴内容区右缘，与「14 核」「64%」「当前：系统卷」等右侧辅助列对齐；左 6px 保留供卷名缩进与高亮背景不贴左。②表头 .zu-sys-vh 加 margin-bottom:4px——高亮数据行背景曾紧贴表头分割线（无间距），表头与数据行拉开 4px。③.zu-sys-vols 去 scrollbar-gutter:stable——常显滚动条系统（macOS「总是显示」）该属性恒留 15px 槽，是行右侧空隙大头；去掉后 >6 卷滚动时滚动条占位列宽微跳（罕见场景可接受），≤6 卷（绝大多数）完全贴右。 → v366 磁盘表行 padding 左右对称（用户实测反馈，修正 v365①）：.zu-sys-vr 恢复 padding:3px 6px——v365 把右侧归 0 后高亮背景左 6px 右 0px 不对称；用户要求左右一致。v365 的实质（去 scrollbar-gutter:stable 槽与表头间距）保持不变。 → v367 系统状态设置卡内容边距统一（用户实测反馈）：.zu-syscfg.zu-layout-card 卡根加 padding:0 12px 12px，作用域内 .zu-layout-head/.zu-layout-note 自带水平 12px 归零（垂直保留）——此前卡根无内边距、仅通用 head/note 有 12px，预览/分组标题/行/阈值表全部贴卡边框，与标题错位。源顺序在通用 .zu-settings .zu-layout-head 之后、同特异性覆盖成立。 → v368 水平对齐说明左边距修复（用户实测反馈）：.zu-just-block 里的对齐 pnote 曾贴左缘——「仅默认样式生效…」包在 .zu-just-block 容器内，吃不到 .zu-settings-card>.pnote（直接子选择器）的 12px；补 .zu-settings .zu-just-block .pnote{padding:2px 12px 4px} 与卡直接子 pnote、.zu-theme-options 的 12px 对齐。同卡「精简」说明是直接子元素本就有 padding，不受影响。 → v369 系统状态 Tooltip 按《深色系统状态概览面板》设计稿图标化（specs/statusbar-system-status.md 同步）：①三区指标行统一图标区 .zu-sys-lead（grid-row:1/3 跨主数值/sub 两行 align-self:center）= .zu-sys-mico 28px 圆角 7px 中性轻背景（foreground 6% color-mix，非品牌非状态色）容器 + 15px 线性 SVG（SYSMON_ICONS 新增 cpu/mem/db 三个 lucide 同款 path + sysMicoSvg 统一属性模板）+ .zu-sys-k 标签升 13px——经 .zu-sys-tip .zu-sys-k 作用域覆写实现（.zu-sys-k 同时是条面格 seg() 标签共享类，基础规则保持 -2px 并加 white-space:nowrap 不动条面；review M1）+ 阈值表数值列宽 52px→56px（review N2 补记）；图标是采集范围标识不随预警变色。②主数值列/sub 行左缘加 1px 竖分隔线（border-left+padding-left:12px，grid 改 auto minmax(0,1fr) auto、row-gap 归 0 由 sub padding-top:3px 承接间距，分隔线连续）；.zu-sys-dhead 对齐 baseline→center（inline-flex lead 的基线落在图标底缘，baseline 对齐曾把「当前：」顶高）。③磁盘表套低对比外框（.zu-sys-vols 1px 边框+8px 圆角+3px 内衬，表头底线框内、高亮行内嵌）。④阈值展开表按行分容器：.zu-sys-tht-h 表头行带底线 / .zu-sys-tht-r 数据行（role=row/rowheader/cell 语义补全），右对齐选择器改 .zu-sys-tht-r>span:not(:first-child) 行内作用域——旧扁平 grid 的 :not(:first-child) 把数据行指标名也右对齐（对齐 bug）。⑤磁盘 other 角色卷名不拼「卷」前缀（「卷 Data」→「Data」，设计稿裸名；project/system 角色前缀保留）；「当前：」中文冒号后空格移除（空格只留英文串 current:）。⑥顺手修复 v367 遗留的 v359 级联锁违例（overlay-statusbar-layout bareLayoutRules 抓到 .zu-syscfg.zu-layout-card/.zu-layout-head/.zu-layout-note 三条裸规则头）——补 .zu-settings 前缀，特异性 (0,3,0) 高于通用 head/note，覆盖不再依赖源顺序，计算样式不变；该失败在 v367 会话即存在（未跑全套件），非本批引入。 → v370 会话累计卡标题行超长会话名布局修复（用户实测截图：大字标题被挤成「会话累/计」两行、名称溢出紧凑卡；specs/stat-tooltip-large-text.md 同步）：根因=.zu-tt-name 容器作为 .zu-stat-head 的 flex 子项 min-width:auto 解析为 min-content（标题文字+8px+名称 min-content），450px 紧凑卡内标题列被压到 min-content 以下，「会话累计」四字逐字折行、名称 360px 帽仍超剩余宽。修复四处（均 06 基础规则，项目卡 .zu-pj-title 同名容器一并受益）：.zu-stat-title 加 white-space:nowrap+min-width:0（标题文字恒单行——nowrap 继承给匿名 flex item 保其不缩；标题列保持缺省 flex:0 1 auto 可收缩，收缩额度全让给名称。初版曾加 flex:0 0 auto 锁死标题列，实机量测发现名称 360px 帽仍把范围胶囊顶出卡外，改回可收缩）、.zu-stat-scope 加 flex:0 0 auto（范围胶囊不压缩）、.zu-tt-name 加 min-width:0（解除 auto 最小尺寸）、.zu-st-name 加 flex:0 1 auto+min-width:0（名称在剩余宽度内收缩进既有 ellipsis，360px 仍为上限）；正常长度名称不触发收缩、排版不变。 → v371 其它浮层长动态文本防护批（v370 同根因全面排查，两路审计+逐项核实；specs/stat-tooltip-large-text.md 同步）：①增强历史小浮层 .zu-eh-phase 补 min-width:0+overflow:hidden+ellipsis——相位可含上游错误原文（长 URL/服务端消息），nowrap 无裁切曾撑破头部（与 v370 同型）。②精简摘要 .tip .rt-models .rt-row b 补 max-width:300px——table-cell 上 zu-model-fit 的 ellipsis 与 fitModelNames 缩字号兜底在无宽度帽的 auto 布局 cell 上双双失效，超长模型名曾把摘要卡撑出横滚；口径同项目表首列帽。③子代理任务页 .zu-spsub 由 flex:0 0 auto 改 flex:0 1 auto+min-width:0+max-width:45%+ellipsis，渲染端补 title 全名——长 agent 名曾把任务名 h3 挤到逐字折行。④额度浮层 .qt-h 补 overflow-wrap:anywhere（远端可控套餐/供应商名，同浮层数据行/qt-note 本就有、唯标题漏配）。⑤四处 data-tip 伪元素气泡补 overflow-wrap:anywhere（.zu-mp-tst 探测状态含 URL/错误原文必现溢出；.zu-sl-model 单个超长模型 id；.zu-rot-tipt/.zu-rot-livetip 防护性补齐）。⑥词包弹窗 .zu-rot-pk-title 补 min-width:0+ellipsis+nowrap、JS 补 title 全名（packId 回退长名）。⑦速度 V1 估宽分级 fit2/fit3 作用域扩 .zu-speed-hero——legacy hero（精简 chip 旧快照回退卡）o.main 可含 MCP 长工具动词，此前分级类只挂 .zu-speed-left 永不命中，36px nowrap 大字溢出 KPI 卡；短读数不带 fit 类排版不变。⑧工作流 run chip tooltip 作用域前缀 .zusage-wfrun-tip 改 .zusage-subrate-tip——浮层宿主类名恒为后者（showSubTip 从不挂前者），旧前缀整段 CSS 是死代码，wf-name 单行省略/数值右对齐从未生效（靠继承 anywhere 折行侥幸不破）；wf-* 类仅该构建器产出，改前缀无串扰。已充分防护无需动：Git tooltip（break-all）、sysmon 卷表（minmax(0,1fr)+ellipsis）、项目卡 pname（v303 compact 已齐）、fxTip 模型行（inline-block+帽）、V2 左卡标题/模型/时间胶囊、增强历史全量表格（fixed+ellipsis）。 → v372 统计卡/项目卡标题行外层垂直居中（用户实机指认）：.zu-stat-head 与 .zu-pj-head 的 align-items 由 baseline 改 center——baseline 把范围胶囊/Tab 中心拖低 ~2.5px（CDP 量测 cy 490.3 vs 标题 487.8）；只改外层 head 行对齐，六统计卡与项目卡同样生效，无名称的卡（本轮/今日/工具）居中无副作用。标题容器内部（.zu-tt-name）本就 center；项目卡内部 .zu-pj-title 的 baseline!important 遗留由 v373 单独修。 → v373 修复收尾两处审查 MINOR（review-fix-merge 第一轮）：①项目卡内部标题+项目名垂直居中——07 分片 statCompactStyle("project") 的 .zu-stat-tip--project .zu-pj-title 由 align-items:baseline!important 改 center!important（v290–v304 遗留，CDP 量测项目名中心比大标题低 ~1.7px，同 v372 根因；ellipsis/收缩链不变）；②工作流 run tooltip 补 .zusage-subrate-tip .sub-agent 灰色小字徽标样式（两个构建器共用 subTip DOM、各注入自己的 style，旧仅 subRowTipHTML 携带，wf 的 runShort 命中不到——既存问题，v371 改作用域后同段收尾）。 → v374 会话名省略号补 title 全名（PR 最终自审 F1）：截断项契约对齐项目名/词包标题/agent 名—— .zu-st-name 渲染时 title=压缩后的全名（escAttr 属性转义），发版条目「鼠标悬停可看全名」落地。 → v375 统计 tooltip 模型明细表新增「平均速度」列（specs/model-detail-avg-tps.md）：本轮/会话 累计/今日/项目累计/子代理统一浮层五列表（模型/Token用量/请求/平均速度/预估费用，费用关收四列）， 精简摘要行式明细同步追加 X.X t/s；值=zusage 快照逐模型 avg_tps（Σ有效输出÷Σ有效窗口，同 KPI）， 非 number/≤0 显 —；后端 _turn_rate 顺带按模型累加、会话/今日缓存改携带结构零新增扫描。 → v376 回答末尾统计行（specs/turn-text-cost-and-format.md）：生成耗时分级中文（<60s 保持一位 小数、≥60s 「分/秒」、≥1h 「时/分/秒」）；本轮模型 id 去重前置到 token/s(本轮) 之前； 累计后拼本轮预估费用（¥/$，受 state.cost 经 turn-text 请求 --no-cost 门控）；费用开关切换 bump richTextUnitEpoch 刷代谢行；⏱ 采样时刻/上轮行格式不变。 → v377 手机远控中继统一桌面 overlay（specs/mobile-unified-overlay.md；移动端原 v363/v364 与主线撞号，按合入顺序顺延 v377）：目标数值投影与匿名 binding 隔离；移动接收端内嵌唯一桌面 overlay，本地/WSL/SSH 共用相同状态条、设置和 tooltip。 → v378 清理手机中继无消费者分片与冗余移动分支（specs/mobile-relay.md；原 v350/v364 与主线撞号，按合入顺序顺延 v378）：删除 13-mobile-chips（桌面 DOM chips 采集已无消费者，主进程目标发现改读宿主 preload 状态）、移动端不启动 10Hz 桥心跳、去掉 speed_history 与移动缓存清空的空转守卫、删除 06/07 旧手机提取锚点（zm-cell-css/zm-band-css/zm-band-css-light/zm-show-rows/zm-ico；当前构建直接内嵌完整 overlay）；桌面渲染与既有移动快照语义不变。 → v379 ⚙ 设置面板底栏新增「重启 ZCode」按钮（用户规格；本地曾占 v377，因主线 v377/v378 已被手机中继批占用按合入顺序顺延）：置于滚动提示左侧，与「插件更新」分区内同名按钮共用 data-update=relaunch 点击状态机（二次确认/正在重启/回执三路还原），两枚按钮 armed/sent/禁用/待重启高亮同步；旧主进程缺 relaunchSupported 时同款降级隐藏。review 加固：5s 确认定时器发送/dispose 两路清理；ok 守卫读当前 DOM sent（非闭包旧节点）+ relaunchSeq 代际丢弃过期回执，防面板重建后迟到 ok 重挂 90s alive 误清新一轮重启。 → v380 命中层视觉透明豁免（用户实报：主窗口开模型选择器，右侧辅助对话状态条消失、弹层关闭即恢复）：宿主模型菜单 Radix DropdownMenu modal 开启时另挂「fixed 全屏 + 无底色 + 仅 pointer-events:auto」透明层拦 webview 插件外侧点击，body 同时被设 pointer-events:none 令应用树被命中测试跳过——z 序低于该层的 composer（辅助对话 pane 无主 Composer 的 z-20 抬升）中心命中该层，v65 部分遮挡豁免因整体罩住不成立，迟滞 400ms 后整条收起。hitSelf 在 v65 豁免后补「无底色、无背景图、无 backdrop-filter 的命中层不算视觉遮挡」，与 modalOpen「遮罩必带底色」同哲学；带底色/模糊的真模态遮罩行为不变，coverOK/cardHitOK 无 v65 豁免链路不动（on 判定为 reallyVisible||coverOK 的 OR，第二腿 false 无碍）。 → v381 撤销 v87/v116 的「draft 空窗合成思考中」（用户实报：什么都没干的辅助对话永久假「思考中…4分30秒」走字）：宿主 product-projection.ts onTurnStarted 复核——userInput/turnHeader 行与 phase:"running" 在同一 reducer 批次原子生效，draft 且窗口为空 ⇔ 会话从未有过任何输入，不是「已发送待 header」的瞬态；辅助对话（createSelectionSideSession）新建后宿主即建好 store（draft+空窗），pane 一开桥就绑上，v87/v116 合成立即触发并按绑定时长（bornAt）走字。合成条件收窄为仅 phase==="running"；发送动作到 TurnStarted 事件的亚秒级窗口速度格退回 DB 静态数字，可接受。场景⑤断言随语义翻转，①-④/⑥ 守卫保留。 → v382 套餐额度 chip 工具栏四级响应式（specs/quota-chip-responsive.md）：按 trailing 行真实可用宽度在 L0 完整→L1 紧凑→L2 摘要（主窗口+N）→L3 图标+值→L3I 纯图标→hidden 极限隐藏间选级，展开迟滞 20px/收缩即时/hidden 回展同门控；可用宽度按「锚点间距+当前宽」不变式测量（trailing 行右对齐贴内容，禁用容器宽−内容式相减，曾致 chip 摘除后永久隐藏黑洞）；lead 右缘锚 [data-composer-leading-content] 回退 Git chip，双缺失 fail-safe 保持 L0。窗口标签全档统一短标签（用户拍板终态=今日/5时/7天/月/套餐，tooltip 窗口行保留全称）；测量探针镜像各档盒模型（L1 gap、+N 字号）；档位色/口径/tooltip 数据全沿旧链。收口 review：quotaLeadingRight/HYST 入测试缝、L3/L3I 补 ⚠、缝随实例 dispose 清理、quotaRemainPct 单一实现。 → v383 Git 状态 chip 工具栏四级响应式（specs/git-chip-responsive.md）：按前导区真实可用宽度在 L0 完整→L1 紧凑（既有 zu-compact）→L2 摘要（风险短标+工作段+⋯）→L3 最小（图标+状态点+风险短标）→L3I 纯图标（点色承载风险）→hidden 极限摘除间选级，复用额度 chip 泛型选级（展开迟滞 20/收缩即时/hidden 回展同门控）；可用宽度=「leadA 宽 −（leadC 宽 − chipW）」反自指不变式（leadA 为 flex-1 窗口驱动，实机恒等式取证），未标定结构 fail-safe 保留旧两态（gitChipCompactLegacy：宿主 compact 强制 + 32px 迟滞，绝不隐藏——pill 夹具实证伸缩行会把行内求和压成伪 0）；风险（冲突/操作中/过期）各级保留，aria 恒全量，绝不拼接 ins/del 假汇总；候选宽按「等级|候选串|语言|字号」缓存，零宽不缓存。 → v384 生成速度 Tooltip V3（specs/speed-tooltip-v3.md）：模型级真实速度（zusage msl 四元组 [mIdx,out,ms,n] + mkeys 身份表 + 顶层 speed_days 全历史按日×模型桶，550 日上限+truncated 探针，门控同 speed_history）；渲染端新增 04-speed-v3-{core,charts,heat,view,wire}.js 五分片：spd3Unpack/spd3Analyze 20 组合管线（Σ有效输出÷Σ有效生成窗口单一口径，绝不算术平均）、SPD3_PALETTE 纯哈希模型配色（跨视图稳定）、spd3Filter 筛选状态机（auto/sel/显式空态，chips+搜索弹出层，Esc 分层收起）、单/多模型双布局左卡（分布=按请求数，恰 100%）、五视图（最近混合轮中性柱色/今天小时柱与多模型折线/近7天折线+虚线总体/本月·全部热力图+模型色点），920×480 外壳；V2 双 Tab 卡整体退役（spdAnalyze/spdChartHTML/speedCardV2HTML/spdRebuildOr 等删除，V1 卡与旧快照回退逐字保留）；speed_days 粘性（__zusageSpdDaysSticky）与轮表粘性同链。 → v385 OpenCode Go 模型口径换算（issue #382；本分支曾占 v382，与主线额度 chip 响应式撞号按合入顺序顺延）：官方按模型给月度额度（opencode.ai/go "allowances vary by model"）而 /console/api/go/status 的 meters 是账户基线池（Go 档 $60/月实测），DeepSeek V4.1 Flash（$100/月）会少显示 40%。渲染端 11 分片新增 quotaOpencodeModelView：源 id 为 opencode（含复合源）+ 模型命中 opencode.ai/go 快照表（2026-11-17，28 款）+ 月窗 total 恰等于 Go 档基线 60（档位锚定；Plus 基线未验证不换算）时，5h/周/月窗口总额=模型月度额度×活接口窗占比（不硬编码 20%/50%）、used 是账户实际花费保留原值、percent 重算钳 [0,100]、remaining 重算，原对象不变异；锚不上（未知模型/表过期/兜底链无金额锚点）一律显示活接口基线绝不伪造；chip 面分段与 chip.__zuQ.q 同吃换算视图，tooltip 页脚换模型口径披露；数据链/协议/重查零改动（「模型不入键」取舍不变）。规格 specs/opencode-model-allowance.md。 → v386 生成速度 Tooltip V3 合入主线（内容同上方 v384 条目，specs/speed-tooltip-v3.md；v384 号已被本分支占用、v385 已被主线 OpenCode Go 换算占用，按合入顺序顺延 v386）：分片与行为即 v384 批次终态，叠加主线 v385 换算（11 分片两特性并存互不干涉）。 → v387 速度 Tooltip 实机 UI/UX 深审修复批（spec §11，根因真机 CDP 实测）：宽度链释放规则 box-sizing:border-box+952/根 min(920px,100vw-60)——border-box 内容区 892<根 920 曾致 Tab 组越出 tip 外缘 14px 被裁；柱图槽位满幅（密度三档 18/14/10px、峰值/最低/最新/悬停恒显+估宽让位）；折线 SVG width=100% 百分比 x 坐标（幻影溢出 636>606 根治）；多模型左卡主数字恒在+计数三语义「已选 X/Y · 本期有效 N」；空态接管（emptyReason 分类+清除筛选/查看全部时间按钮 data-sv3-act）；进行日桶 b 钳 now（hover「截至 HH:mm」不显未来区间）；live 徽标「实时估算中」；同名异供应商副标；标题 SVG 化；month 行高自适应+hist 列宽帽 64px+>26 周按日历月聚合（月卡不伪造每模型分量）；移除较低/较高双色图例。 → v395 生成速度 Tooltip V6「全部」Tab 自适应（spec §18）：统一布局选择 spd3SelectHistoryLayout 按未筛选 axis 自然日跨度 spanDays 分四档（≤7 日卡 / 8–21 紧凑日历 / 22–63 完整日历 / >63 贡献热力，activeDays 只做密度披露不裁轴）；两档日历共用 spd3CalHTML 靠 zu3-cal-dense 区隔；空日不再逐格重复「无记录」文字（只留日号+低对比底，aria 保留）；固定高 450 与 v394 分布表恒展开裁定不变。 → v396 单模型左卡同构分布块（spec §19，用户裁定）：单模型不再早返回 .zu-sv3-model 单行胶囊，落入多模型同构分布块（本期有效计数 + 分布标题 + dbar + dwrap 明细表），1 模型=1 段 100% + 表头 1 行；「请求轮次」由 count 行承载不再单列，保留「有效输出」kv（fmtTok 在场）；spd3DotAndName/.zu-sv3-model 死代码删除。 → v397 分布表滚动条外移与表格增宽（spec §20，用户裁定）：.zu-sv3-dwrap margin-right:-8px 右扩（滚动条右移、表格净宽+8px，距边框仍余4px）+滚动条细化（scrollbar-width:thin/scrollbar-color + webkit 6px 回退，旧 Windows 17px 经典条挤占表格）；内滚 max-height:150px/overflow-y:auto 契约不变。 → v398 无滚动条时恒定保留右侧边界间距（spec §21，用户裁定）：.zu-sv3-dwrap 加 scrollbar-gutter:stable——滚动条槽位恒定预留，无滚动条（模型少不滚）时仍留 6px 空白，表格右缘距卡片边框恒 4+6=10px，不随有无滚动条贴边/跳动；数据/固定高/其它布局不变。 → v399 柱状图常规柱数值显示（spec §22，用户截图裁定）：spd3BarCols 估宽 fits 留白 +8→+2（字符数×6 已含 tabular 字体余量，旧 +8 双重留白致 18 柱常规位整片让位、只剩峰/低/新 2 读数）；18 柱常规值全显，24 柱/窄窗仍让位避免重叠；n>24 抽样步长 maxLbl+8 与速度口径不变。 → v400 筛选条 chips 动态预算（spec §23，用户截图裁定）：spd3FilterBarHTML 常驻预算 v387 硬编码 3 改视口感知——可用宽逐枚估宽（visW：CJK≈11px/ASCII≈6px，chip 名帽 137）装多少显多少、下限仍 3、+N 预留 36 保证入口可见；VM/无 window 回退 3 既有断言不变；恒单行/chips 池序/弹出层/fcount 语义零改动。 → v401 千问 Token Plan 额度源（issue #399，specs/qianwen-plan-quota.md）：⚙ 额度源面板新增 qianwen 行（登录按钮 .zu-src-signin 走官方设备码授权 + 2s 轮询状态 + 手填 token 字段），凭据披露句补 qianwenai 三域与授权说明；额度链与桥动作在 quota-client.cjs / inject-main.cjs。 → v402 左卡计数行并入标题行（spec §24，用户裁定）：.zu-sv3-count（cube+N 模型·M 轮）从主数字下独立行移入 .zu-sv3-title-row（ltitle 后、live 徽标前），文案去「本期有效」前缀（en 去 active）；CSS 去 margin-top、span nowrap；miss 提示仍随 count 块换行；筛选条 fcount「本期有效」不动。 → v403 计数行去图标与量词（spec §24.3，用户裁定）：删 cube 图标（SPD3_SVG_CUBE 常量与 .zu-sv3-count svg CSS 一并退役，唯一消费者）、「N 个模型·M 轮」→「N 模型·M 轮」（en 不变）。 → v404 计数行前缀分隔符（spec §24.4，用户裁定）：count span 前加「 · 」引导——「 · N 模型·M 轮」（en 同），与标题间视觉分隔。 → v405 「增强提示词按钮」开关迁入「提示词增强」分区顶部（表单前）；按 enhanceEnabled 推送同步各窗口勾选态，关闭时禁用新测试；说明区分默认会话模型与已保存的自定义供应商，移除已退役的撤销窗文案。 → v406 药丸条面隐藏滚动条（用户反馈）：.zu-pill .zu-main 去 scrollbar-width:thin 覆盖（回落基础 .zu-main 的 scrollbar-width:none），webkit 回退选择器去 :not(.zu-pill) 限定；窄时横向滚动行为不变（zu-clip 渐隐、聚焦滚入照旧），只是不再画出滚动条。 → v407 worktree 会话 Git chip 路径修正（specs/worktree-branch.md）：快照顶层 worktrees（zusage 桌面链新增 include_worktree）按 sid 给出受管 worktree 真实 cwd，publishGitPaths/gitChipView/点击刷新用其覆写查询与显示路径（宿主分栏 workspacePath 对 worktree 会话是项目主目录，原实现读的是主 checkout 的分支）；tooltip 单仓路径加「受管 Worktree」（bucket·根目录）与「起点」（创建记录 ref/sha 短/当前 HEAD）两行，全部过 gitEsc；非受管/缺帧/远端行为不变。 → v408 问询/权限确认面板下默认样式保持 in-card 平铺（issue #408，用户实报）：宿主 elicitation 弹层打开时 chat-composer-region display:none、面板内回答输入框成为 pane 候选，composerCardOf→panelCardOf 锚定 [data-elicitation-dialog-card]，但该卡无 group/toolbar，mountInCard 失败回落 below-card 悬浮胶囊（默认样式下出现药丸外观）。mountInCard 新增 panelRowOf：面板卡（data-elicitation-dialog-card）无工具行时改挂 [data-elicitation-dialog-footer] 之后的内容列末行，沿用 .zu-in 扁平外观；cardHost 记录实际宿主（帧级补挂/同卡去重按它判定）；普通卡片与药丸/精简主题行为不变。 → v409 worktree chip 令牌与 tooltip 全量信息（用户规格）：chip/aria/响应式候选在 worktree 游离检出时分支令牌由 HEAD 改显 WorkTree（gitChipAria 第三参 wt，三处同令牌）；tooltip worktree 区块重组为「受管 Worktree」（bucket·名称短标识）、「Worktree 根目录」（仅 monorepo cwd≠root 时单列，不与目录行重复）、「主仓库」（.git 链接文件上溯源仓库，fail-soft）、「起点」、「创建于」（创建记录 time.start）；分支行游离时注 worktree 检出未建分支；快照 worktrees 字段新增 created/sourceRoot（_worktree_origin 返回三元组 + _worktree_source_root）。 → v410 worktree 令牌改小写（用户规格）：gitBranchToken 与 aria 的 WorkTree→worktree（游离检出令牌、aria「worktree（游离检出）」），文档同步。 → v411 git tooltip 逐文件变更清单（用户规格）：单仓查询 parseGitPorcelain 增可选收文件明细（collectFiles 仅 gitSingleStatus 开启，多仓聚合不收；帽 60 条，ft=changed+untracked 真实总数），每条 {p, s}（s=conflict/untracked/deleted/renamed/added/modified 展示标签）；tooltip worktree 区块后、「更新于」行前插「变更文件」滚动小节（复用 .zu-git-rows 容器 + 新 .zu-gf 标签列，冲突红其余黄，浅色变体；超出帽尾行「另有 N 项未列出」），chip 本体与 aria 不含逐文件；inject-main.cjs 冷文件需完全重启生效。 → v412 统计 Tooltip 响应式布局（specs/stat-tooltip-responsive.md；本批原立账 v388，与主线 v388–v411 各批撞号，按合入顺序顺延 v412）：四卡理想宽度逐卡分化（本轮 540/会话 600/今日 600/项目 760，实际宽恒 min(理想宽, calc(100vw-16px))；tools 卡保持 450 不入响应式范围）；布局模式 data-zu-mode（full/compact/narrow/tiny）由 positionTip 按卡根实测宽写入（零新增监听），共享响应式核心 :is 四卡作用域——narrow 行一改「总用量整行+输入输出双列」、模型表速度/费用列收起改首列副行（.zu-md-sub 常驻 HTML）、tiny 表格卡片化（thead 收起、td[data-l] 字段名、行分隔线）、页脚区间整行换行、项目名 narrow 起换行独占第二行；statModelsTable 改直出表格（th/td 列类+data-l，tools 卡 statTable 不动）；statKpi 值节点补 title 完整值兜底；.tbody 滚动条从隐藏改可见细条；@media(max-width:375px) 兜底打开中窗口骤缩的模式陈旧（卡宽=min(理想宽,vw-16)，视口断点与卡宽断点一一对应）。 → v413 齿轮悬停更新日志卡（用户规格，样式对标宿主 UpdateReleaseNotesTooltip）：待重启红点亮起（updDotOn，v208 语义不变——发现新版未安装仍不亮、不触发）时悬停/聚焦 ⚙ 弹 384px 文档级浮卡（.zusage-upd-note-tip，01 分片单例+220ms 移入保活+三档钳位、右缘对齐齿轮），展示 markerVersion（退 pendingRelease）的 Release 日志：标题+日期+「已安装待重启」说明+notesHtml 全量正文（64KB 钳制/升级注意节高亮），mirror 与 verified:false 如实注记；syncUpdate 红点亮起即后台预取（updNotePrefetch，主进程 1h 缓存兜底），悬停未就绪显加载态回包原地填充，失败/回执丢失 120s 转可读错误（复用设置页超时常量，unknown action 显旧主进程文案）+指引不加重试；数据独立于设置页 notesResult（面板粘性选择互不干扰），悬停不 ack 红点（已读仍以点进「插件更新」分区为准），齿轮点击开面板即收卡互斥，show 路径取消在途收起防重入闪烁。 → v414 更新日志卡预取时序防御（3.19.1 实机 coordErr）：syncUpdate 至 updNotePrefetch 首拍早于 updNoteState 模块级赋值（issue #55 同款「var 只提升声明，读到 undefined 拖垮实例创建」），红点亮起才走得到该分支——spawn 半途夭折、主条整条不挂（.zusage-root 缺席、insts 退化 auto= 兜底）。修复：updNoteEnsure 懒初始化兜底 + 预取调用点 try 包裹记 __zusageDiag.updNoteErr（与 acPanelErr/quotaSrcErr/notesErr 同款），预取异常不参与实例存亡；红点不亮路径零行为变化。 → v415 速度 Tooltip V3 左卡 live 徽标移除（用户裁定）：标题行不再展示「实时估算中」及思考/工具等 statusText 临时态（.zu-sv3-sub 徽标结构与样式删除），速度含义恒为统计口径；wire memo 键随之去 live.statusText（实时态走字不再触发整卡重拼），spd3RebuildOr 第 5 参与 spd3LeftHTML 第 2 参保留签名兼容不消费；状态条 pill 本身的思考/生成状态词不变。 → v416 审查收口批（近两日改动 10 路复盘复审）：week 单模型柱状槽位卡 slotDay 修正为 true（v392 自 today 单模型移植时误带 false，日桶悬停卡区间恢复「全天/截至」口径、大字标签恢复综合日均）；统计卡响应式 full 档容差 24px 提到 32px（卡根外层 .tip 自带 28px padding+border，原容差使 full 档在真实 DOM 恒不可达）；v414 补充防御——updNoteState 模块级赋值改保留 buildPanel 期懒初始化对象，首拍预取结果不再被覆盖弃收后重发；台账 v414 行裸箭头改文字衔接（pre-publish 台账解析按「箭头+空格」切段，裸箭头会被切成无版本段打断发布门）。 → v417 增强失败诚实分类（issue #429，外部实测报告）：纯 Start Plan 账号增强恒报「HTTP 429」实为上游 1113「余额不足或无可用资源包」——model-puller planKeyOf 取宿主 v2 coding-plan 条目明文 key 不查条目 enabled，条目 disabled 且 key 无资源包时发必败请求。修复：①enhanceText 对 bigmodel start-plan（PLAN_SOURCES 新增 enhanceRequiresV2Key）在无可用 v2 条目 key（缺失、disabled、enc: 密文、空）时零网络 fail-fast 回 kind "plan_auth"（spec「未实现前诚实报 auth」落地；OAuth 兜底直连 messages 被网关 500 拒，v344 实测），resolveEnhanceHost 同门不提供必败 host；②上游错误体含 1113 或「余额不足/无可用资源包」文案归 kind "balance"（error 置空、detail 保留脱敏正文），不再与真实并发限流共用「HTTP 429」文案诱导重试；③渲染端 kindMap 补 balance、plan_auth 文案且 reason 解析改 kind 优先（i18n 层，error 兜底承载短语；旧渲染端读新 kind 落 error 原文，热重载后本地化），设置页 EP 测试内部映射补 plan_auth 短语；zai 两条 start-plan 端点未实测维持诚实尝试不加门。 → v418 增强历史「设置」入口修复（CDP 活体实报，并行线收编重排）：悬停面板 footer 与全量面板 header 的设置按钮自 v350 起在真实页面静默失效——openEnhanceSettings 在 01 分片文档级壳层直接引用 spawnInstance 闭包私有的 panel、gear、activateSettingsSec，ReferenceError 被事件分发吞掉，而 VM 切片 ctx 桩注入了同名绑定致用例全绿。修复：实例侧新增 openEnhSettings（增强按钮右键菜单同路径收编复用），经入口按钮 __zuOpenEnhSettings 钩子分发（chip.__zuOpenSub 先例，复用旧节点每拍刷新钩子并以 inactive() 自卫）；壳层先取入口再收 tip，全量面板打开时记录入口供面板内按钮兜底。 → v419 更新日志 Markdown 渲染升级（GFM 子集，对齐宿主 streamdown 形态；宿主解析器为打包内部模块不可复用，行为对齐自实现）：09 分片 notesInline 加删除线（~~双波浪）与加粗内嵌斜体（**内允许单 *）；notesBlocks 加嵌套列表（相对首项缩进每 2 空格一级、缩进上限天然钳 3 层、跳级就地上移不丢条目）、任务清单（[ ]/[x] 渲染禁用 checkbox 不再显字面）、GFM 管道表格（表头+分隔行才成表、\| 转义、对齐 :--/:--:/--:、单元格补齐截断到表头列数、行钳 200、收到空行或无管道行）；两作用域（.zu-settings .zu-notes-body 与 .zusage-upd-note-tip .zu-un-body）补 del/嵌套列表/checkbox/表格样式；安全基线不变（HTML 转义、图片禁用、https 链接双验、64KB 钳制、ReDoS 防线），_下划线强调有意不支持。 → v420 自动压缩阈值 Token 数模式入 ⚙（引擎 thresholdTokens 协议 v179 起既有，此前仅手改 autocompact.json 生效）：09 分片新增 parseAcValue 双域解析（模式并入数值：30-99 裸数字=percent、≥100000 且 k/K/M 后缀如 300k=tokens、100-999 与非法后缀=null、留空=default）+ formatAcValue 回显规整（整除千位显示 k），syncAutoCompactInputs tokens 模式回显（修复手写配置被面板空值保存抹成 default 的不一致）、sendAutoCompactConfig 按解析模式提交；06 分片数值行文案双模式化；engine-patch.cjs tokens 地板 1000→100000（hook 钳制+writeConfig 拒绝同限）并滚动 legacy——PROLOGUE_V1 推导补 tokens 段替换对（历史值 1000 保真）、新增 PROLOGUE_V2（v194 装机面 percent 新段+tokens 1000）入 ensure 原位换装与 restore 识别，已装机补丁下轮 ensure 静默换装（引擎子进程下个 spawn 起用）。 → v421 Git chip 与宿主原生胶囊对齐（刷新时机 + 点击弹层，specs/git-chip-host-sync.md）：①inject-main 弃 10s 轮询改为 fs.watch + 60s 尾随防抖（宿主 useGitAutoRefresh 同值同型：工作区非 Linux 递归 + rev-parse --absolute-git-dir/--git-common-dir 解析的 .git 元数据目录恒递归；事件重置计时器、静默满 60s 全路径一轮；watcher 随路径并集增删，创建失败仅记日志不回退轮询），渲染端 publishGitPaths 只在路径集变化时立即首查、取消快照驱动的 5s 节流重查（askGitRefresh 签名与点击回退链保留）；②chip 点击优先在 pane 节点内查可见的宿主原生胶囊（[data-status-capsule="git"]），命中即派发 pointerdown→mousedown→pointerup→mouseup→click 合成序列唤起原生 Radix 弹层（不刷新不 busy），未命中（干净仓库宿主隐藏胶囊/旧宿主无结构/胶囊不可见）回退原立即刷新链；tooltip 尾注与多仓「更新于」口径文案同步改写。inject-main 为冷文件需完全重启。 → v422 Git chip 弹层定位迁移（v421 CDP 真机验收后用户要求）：chip 唤起的原生胶囊弹层默认锚在胶囊上（Radix popper wrapper 内联 transform 定位，强改会被其定位引擎覆盖回），开层后对 wrapper 设独立 translate 属性——与 transform 叠乘、Radix 不写该属性、无覆盖拉锯——把弹层迁到 chip 正上方（水平居中于 chip、底缘距 chip 顶 8px、视口四缘钳 8px）；0–800ms 五档重试等 Radix 异步挂载、令牌去重防连点竞争；胶囊自身点击（非 chip 路径）不迁移保持原生定位；已知外观差异=视觉箭头仍指向胶囊位置。 → v423 gitTip 纳入 devKeepTip 契约（用户要求，与增强历史/更新日志 tooltip 同款「不自动收，仅 Escape 手动关」）：hideGitTipSoon（mouseleave 200ms 宽限入口）、chip blur、外点清扫 tipOutsideDown 的 gitTip 分支三处自动收路径加 state.devKeepTip 门；Escape（chip 级窗口捕获 + 全局 tipGlobalEsc）、点击 chip 唤起原生弹层的显式收起、实例销毁/还原生命周期清理不受门；悬停中数据刷新链照旧（enhanceGitChip 内 gitTipFor 命中即 showGitTip 跟随）。 → v424 gitTip devKeepTip 漏网补门（v423 真机复测用户报告「鼠标移动后仍关闭」）：v423 只堵了 chip 侧三处，本批补齐剩余自动收路径——①弹层本体 mouseleave（移出 tooltip 即收，正是用户命中路径）；②enhanceGitChip 的 chip 断连重建分支（React 重渲染工具行时旧 chip 离场即收，常驻下弹层滞留待重悬停刷新）；③响应式 hidden 摘除分支。restoreGitChip/cleanupGitTip 生命周期链保持无条件收（作用域失效/开关关闭/热更清理必须收）；Escape 契约不变。 → v425 逐文件行对齐宿主弹层形态（用户规格：宿主每行带类型图标与 ±N 行数）：①inject-main 单仓管线 diff HEAD 从 --shortstat 换 --numstat（总量求和口径等价、零新增子进程），parseNumstat 产出每文件 {ins,del} 映射（rename 按 numstat「old => new」/porcelain「old -> new」后段对齐；二进制 -\t- 计 0；无提交仓库回退两段 numstat 逐路径合并），parseGitPorcelain 第三参命中即给文件条目附 add/del（未跟踪天然无数值）；numstat 与 status 都带 core.quotepath=false（中文路径才对得上）；②渲染端「变更文件」行改三段式：列首状态文字（改/新/删…）让位按扩展名的文件类型图标（自带单色 SVG 文件页+扩展名小字，不用宿主 material-icons 资产防注入环境裂图；冲突整标转红、title 保留状态词），行尾追加 ±N（颜色镜像 chip ins/del 双主题）；多仓聚合不收明细不受影响。 → v426 压缩阈值模式下拉（用户规格：双域隐式约定改显式选择器）：数值行左侧加 .zu-ac-mode 下拉（百分比（%）/Token 数 两项，order:2 在 .zu-ac-value 改 order:3 之前）；09 分片 parseAcValue 加 mode 参数（percent→30-99、tokens→≥100k 且保留 k/M 后缀，值域判定由下拉驱动不再两域猜测）、syncAutoCompactInputs 按 acModeOf 反推回显 select+输入框、sendAutoCompactConfig 读 select 模式提交、状态行校验与提示文案分模式；select change 只重校验不提交（切模式时旧值非法即提示，input change 才写 autocompact.json）。 → v427 压缩分隔线标注改换行版式（用户规格：行尾平拼丑）：11 分片 compSuffixHtml 由单行「· 」串改三行 <br> 版式（日期／变化与减少／缓存四项，缺样本整行省略）；宿主中央 pill 是 inline-flex 行向（icon+label 一行），平拼第三个 flex 项被 min-w-0 收缩把 label 和数字任意折断——只给 pill 补内联 flex-wrap:wrap（React 无 style 属性不回收），标注 span flex:0 0 100% 独占一行换到 label 下方居中、整块 nowrap 防窄窗折断句中；摘除时还原 pill flex-wrap。（补记：压缩标注基础批——zusage `_session_compactions` compactions 快照链、⚙ `zusage3.cmpAnn` 开关与 `syncCompactionRows` 对账数据点——与版式批同树上库，此前无独立条目） → v428 文件类型图标重制（v425 线条文件页+5.2px 小字在真实 14px 行高下糊成一片，用户实拍反馈「看不清」）：参照宿主 JS 徽标形态改实心圆角方块+粗体扩展名大写小字——实底填充保证小尺寸可读，文字色按填充亮度（Rec.601 加权，阈值 162）自动取深(#24292f)/白，冲突专用深红底 #d9534f 白字压过类型色；扩展名截 3 字符（2 字符 7px/3 字符 5.6px），无扩展名纯灰块；仍不引用宿主 material-icons 资产。 → v430 压缩阈值模式下拉与输入框垂直居中（用户截图实报；v429 的 .zu-ac-mode align-self:center 已部署即被 harness 实测推翻——label 行高由长说明文字撑起，center 对齐的是整行中心而非输入框，select 跑进说明区）：控件包内层行 .zu-ac-pair{order:2;display:flex;align-items:center;gap:6px}，.zu-ac-mode/.zu-ac-value 去外层 order 与 align-self 改由 pair 承担，两控件固有高度差异在 pair 内相互居中，不依赖硬编码行高（大字号适配安全）。 → v431 压缩标注扩列 ①②③④⑥（用户点名）：zusage._session_compactions 增 out/dur/alt（compact 行 output_tokens=摘要长度、completed−started=耗时、执行模型≠压缩后首请求模型才带 alt）；11 分片 compSuffixHtml 改四行——L1 日期+第 N 次+距上次（序数=数组序，间隔走宿主同款两段时长格式，05 分片 formatWorkDuration 同算法本地化 cmpDur）、L2 水位%前缀（用户规格 69%(187,409)→37%(100,122)，窗口复用 ctxOv>nativeCtxVal>快照 context_window 优先级、未知退纯数字）、L4 摘要/耗时/由 X 执行逐项省略。 → v432 阈值模式下拉样式对齐项目先例（用户规格「参考项目中的」；v431 被并行压缩标注扩列批占用顺延）：复刻增强历史筛选 .zu-eh-filter 配方——主题令牌边框 var(--color-border)/底 var(--color-input)/圆角 6px/自绘 chevron 箭头（同款 data-URI SVG right 10px center）/appearance:none 去原生外观/字号 calc(ui-font-size - 1px)/focus 边框 brand 色；padding 4px 26px 4px 10px 高度与同行输入框协调（箭头区右 26px）。 → v434 压缩标注 L4 措辞（用户规格「摘要」→「压缩消耗」；v433 被并行 11 分片 esc 转义批注占用顺延）：out 是压缩请求自身的消耗产出，旧词易误读为摘要正文长度；en 同步 Summary→Compaction cost，耗时/执行模型不动。 → v435 收口审查修复批（四路并行 review 后集中修复；渲染端随本批 overlay 热重载，inject-main 为冷文件需完全重启）：①inject-main git 链 status/numstat 双双 -z 化——非 -z 的 porcelain 引号路径与 numstat rename 箭头/花括号串会让含空格文件名整类丢每文件 ±N 且可撞键污染映射（实证修复，解析改 NUL 分段：porcelain rename=新名段+旧名段、numstat rename=空路径段信号+旧名+新名）；②防抖 tick 撞在途 tick 由静默丢弃改置 gitRefreshPending 补跑（轮询已删，丢弃成本是下次事件+60s）；③watcher 运行期错误把路径摘出登记表待下轮 tick 重建（原死 watcher 永久占位冻结该路径自动刷新）；④在途解析引入 gitWantPaths 校验防孤儿 watcher；⑤before-quit 补 gitWatchTimer/gitWatchers 归属清理；⑥11 分片 compSuffixHtml 的 r.alt（DB model_id）过 esc 转义；⑦onGitClick 头部重复 preventDefault/stopPropagation 去重；⑧zusage after 子查询 completed_at 缺失随 done_at 用 started_at 兜底（防窗口塌陷取错压缩后首条）；⑨测试：inject-git-status/-multi fixtures 全面转 -z、补跨 pane capsule 守卫用例、compactions 非 main_turn 竞争用例与 test_session_compactions 包路径导入、compaction-rows 补 alt 恶意样本断言；⑩文档：rules §6 命令清单、user-guide 图标±N/压缩标注/常驻说明、README 三语 Token 阈值、spec 无自愈与 stale-offset 边界句。 → v436 压缩阈值行两处易用性（用户规格）：①数值控件组贴行右缘——.zu-ac-pair 是 span 被 label>span{flex:1} 拉伸占满整行使控件停在中部，改 flex:0 0 auto+margin-left:auto 缩为内容宽并推到行末（输入框居最右）；②模式下拉切换数值自动换算（percent↔tokens 双向）——acConvertOnModeSwitch 按当前会话上下文窗口（lastBand.cw，acWarningText 同源，取不到按 1,000,000 兜底）换算：percent×cw→tokens（65%→650k）、tokens÷cw→percent（300k→30%），仅本侧合法值才换算（空/非法保持原样交状态行提示），结果钳对侧合法域（tokens≥100k、percent 30-99），只改显示不提交（input change 落盘，v426 语义不变）；说明行补换算依据句；09 分片换算调用 try 包裹记 acPanelErr（同 ：210 先例）。**换算时序契约（真机实报回归）：委托分支必须先 syncAutoCompactInputs 再 acConvertOnModeSwitch——sync 会把输入框回写为已保存配置的回显，先换算会被抹回原值（65→切 Token 数仍显 65）；集成序列回归锁在 tests/overlay-autocompact.test.cjs v436 用例尾段**。 → v437 压缩标注缓存行去除（爸爸点名）：L3「未缓存输入/缓存读取/缓存创建/缓存命中率」整行不渲染，四行版式回三行（v428 形态减一行）；zusage 侧 cr/cw 字段保留（未来费用/首答估算仍需未缓存口径），仅前端不渲染。 → v438 Token 数低于下限失焦自动钳 100k（用户规格）：sendAutoCompactConfig 非法分支分叉——tokens 模式输入纯数字/kM 后缀（如 65、65k、0.05m）低于 100k 时回显规整 100k 并按 thresholdTokens=100000 提交（替代红字提示），非数字（abc 等）与 percent 模式非法仍提示不提交；钳制值与主进程 writeConfig/引擎 hook 下限同源。收口审查批：用例桩去同步回执（回执回调 syncAutoCompactInputs 回写真值会掩盖钳制即时回显，回显断言原未锁到新行为）、状态行 tokens 提示与 README 三语/user-guide 补钳制说明。 → v439 增强链 OAuth-only 死路修复（issue #440，外部详报；路径1 网关 500 与路径5 kindMap 缺 server/auth/timeout 已随 v1.5.22 的 GLr 批落地，本批收余下三路）：①model-puller 规则路径同型放行宿主「Coding Plan API-Key」登录的 access.type=zhipu-coding-plan-api-key（宿主 schema 与 api-key 同枚举、合并同分支处理；zhipu-account 运行时换发型仍拒）；②规则查不到或已禁用时按 v2/config.json provider.<id> 自定义供应商条目兜底（宿主设置页供应商只落该文件不进 provider_config 规则；kind→api.type 镜像宿主 j8c 映射：anthropic→anthropic-messages、openai→openai-responses、openai-compatible/未知/缺省→openai-chat-completions；fail-closed：enabled:false/enc: 密文/缺 baseURL/builtin: 与 account: 命名空间不可用；同 id 规则可用时规则优先、禁用则条目兜底，enhanceText/resolveEnhanceHost/listEnhanceHosts 三口同门）；③增强按钮点击入口 custom 模式 win32 平台锁文案如实化（原「请完全重启 ZCode」方向误导——v357 平台门不因重启解除，按 platformLimited 提示「当前平台暂不支持自定义增强供应商」，与设置页 EP 分区同口径）。 → v440 悬停门槛（issue #445，用户评论拍板；本提交整批收敛为单一代际）：条面统计格与子代理 preview、工具行 Git/速率（精简 .zu-tsb）/重置卡/套餐额度/增强记录/系统状态六枚 chip、流内子代理速率·工作流卡·状态面板行委托（subTipDocOver）统一悬停门槛——停留 zusage3.tipHoverMs（默认 500ms；⚙ 通用「悬停显示延迟」下拉 100/500/1000/1500/2000，0=恢复划过即显仅手改 LS）才弹出，快速划过不再误触发。条面链（08 分片 tipHoverSchedule/Fire/Cancel）：mousemove 命中换格排程，到点按 lastPt 坐标 elementFromPoint 重命中复核（150ms 节流间隙防「已扫过仍弹」，fail-closed），漂移改靶重排；取消路径含 panel/left-bar、真边界跃迁（tipLeaveAt 的 v99 伪边界 :hover 过滤前置后撤销——排程在途时 tipFor 尚 null，伪 leave 不撤否则流式重排永久打断 dwell、tipBoundaryHide blur/edge 撤先于 1.2s 硬保活窗）、focusin（键盘优先）、改档（含 chip 单槽）、dispose。chip 链（01 分片模块级单槽 zuChipHoverArm/Disarm）：key=chip 元素本体，同 chip 续期不重置等待、换 chip 自动作废、槽身份自校验防过期回调、isConnected 守卫防销毁后重挂；focus/blur 键盘路径保持即时；fxTip/档位说明（tooltip 内 ？ 小目标）与齿轮更新日志卡（红点门控）有意不进门；回答末尾统计行无悬停浮层。收口审查（两轮 6 路并行 review + 私有克隆变异）：修复「待开门窗口内真离开文档不撤排程→指针离窗照弹且无路径收起」MAJOR（tipLeaveAt 重排+tipBoundaryHide/focusin 补撤）与 fire px<0、流内委托撤排程两个变异存活缺口（补行为级断言），全源 harness 种子 tipHoverMs=0 直通既有 chip 测试零感知；与 v247 已移除的 1000ms 停留链无代码关联（tipHover 加星号与 zuChipHover 加星号两族符号不同，v247 符号反锁仍生效）。 → v443 轮播实时速度段（用户规格，specs/status-rotator-work-duration.md）：loading 行可追加「X t/s」实时速度（⚙ appendLiveSpeed 默认开）——逐窗格绑定（行祖先 [data-session-id] expando 缓存），子代理行取 subRate 槽位实时估算（3s 新鲜度，12 分片新增 subRateSlots() 只读引用导出），主会话行取字符流估算；无会话均值回退（静态 avg 曾让全部行恒显同值，用户实报「一直是 76」已撤），测不到实时速率整段缺席；档位色与速度格同源（tpsBand 内层挂类，全局规则零新增 CSS，浅色 .zu-light 加深组，Ultra 连带 ✦）；写纪律每行至多 1 写/秒 row expando 记账、零新增定时器/监听/文档查询；词包补 12 条 {tps} 短语（long 相为主，math-physics/slacking/coding 三包中英双语 weight 3）。 → v444 卡片内嵌形态 track 空闲门（issue #452，specs/perf-lag-reduction.md 规则 19；本批原立账 v441，与 v441/v442/v443 各批撞号，按合入顺序顺延 v444；报告者 Windows 11 打字与滚动「不跟手」，剥离注入后消失）：本机 CDP 取证定因——track 逐帧读几何，宿主每帧改 DOM 时把本帧的样式重算与布局强制进回调（1.3ms/帧、占主线程 7.8%，其中 87% 是嵌套的强制样式重算与布局；页内 A/B 暂停循环后整页样式重算总时间约减半、主线程任务时间约减 9%），是渲染端主因；100ms 心跳、两个 500ms 扫描（answer_rate_line 关闭时跳过重选择器全文档扫描）与每帧推送量级很小。修复：补挂对账仍每帧（纯 DOM 引用读取）；几何段在 cardMode 下按门执行——脏标（render 重建条面、applyBarTheme 切档、dedupBars 解除让位抑制）、cardMode 翻转、视口变化立即读，设置面板/子代理浮层/⋯ 菜单打开或视口保持期（400ms）内逐帧，否则 100ms 兜底对账（时钟回拨的负差视为到期）；条面 main 横向滚动只置脏标（渐隐提示下一帧跟随）；药丸与 below-card 悬浮形态不设门；mount 诊断追加 trackFrames/trackPasses；时钟回拨视为到期并作废保持期截止时刻。只动热文件。验证边界：取证与 A/B 都在本机默认主题上做（A/B 是暂停循环的近似，修复后未在真实宿主复测），报告者环境的绝对占比未测；报告者若用药丸或悬浮形态，本版预期无改善，需其确认主题并提供火焰图。 → v445 近 5 天提交复盘收口（两轮共 13 路并行审查 + 私有克隆变异复核；inject-main.cjs 为冷文件需完全退出重启，其余随热重载/热换生效）：①压缩标注执行模型名裸引不存在的 esc 抛 ReferenceError 被吞（自带 alt 的记录从该段起整块缺失），改走外层 gitEsc，并去掉测试里掩盖它的同名桩；②速度 Tooltip 降级帧（旧二元组 msl）：today/week 日行不再出假空态；叠加模型筛选时左卡如实显示整轮值主数字与真实轮数（不出空态、不伪造 0 轮）；请求数未知时占比列与筛选弹层计数显「—」、分布条不画（不再以 0 宽段配「<0.1%」）；③待替换包转存半程失败回滚：_publish_pending 任何异常（含硬中断）按盘面状态撤回新包并还原旧 journal（此前残留 journal 让手机补丁链永久 deferred 且提示「会自动完成」；rename 后已有旧 pending 的保留 journal，下次发布认领重发），SIGKILL 留下的无包空壳超龄回收；④千问额度链：授权地址只收 https 的 *.qianwenai.com、交出解析归一后的 href（拒 userinfo），slow_down 加长后沿用并封顶 30s（此前只翻一拍，服务端要求高于上限时会一直 slow_down 到超时），终态一律清地址，http_error 沿用当前间隔；手改或清空 token 一并作废设备登录留下的到期与账号，关额度即取消在途登录（state/cancel 仍应答），设置页登录轮询改代际号不再绑按钮节点、取消后提示「登录已取消」；取消后迟到回包不落盘、kill 定时器必清、负值窗口与 errorMsg 不进错误链是既有行为，本批补测锁定；⑤StepFun 选首个 remaining 可解析的桶、毫秒值须 ≥1e11、到期只认毫秒，Ollama until 同款；⑥拉模型与探测补 enc: 密文闸（不外发）与 redirect:error，zcode.z.ai 路由拉模型补 X-Device-Mid（缺头恒 400；设备号只发官方路由主机），带凭据的 fetch 结构锁钉死重定向策略；增强宿主公告、设置页手填 key 的拉模型与额度链读 provider_config 三处同闸（先裁空白再判密文）；⑦热更换代把旧代的「取消在途增强」带回新队列（不再被整表重置丢弃）；⑧git numstat 的路径计数表与 porcelain 的路径集合改无原型对象（__proto__、constructor 这类文件名是普通键，不再丢计数或拿到幻影计数）；⑨受管 worktree 根此前只认 ZCODE_DATA_BASE_DIR env（否则 HOME）：按 setting.json dataBaseDir 迁移数据目录后新建的 worktree 全不认，改为数据根在前、HOME 根兜底的候选表（迁移前后建的和没迁的都认）；⑩更新日志标题行的正则三次方回溯（4000 空格约 10 秒、65532 空格按外推约 70 分钟）改线性解析；⑪全部项目「项目明细」行补费用副行（narrow/tiny 收起费用列时数据不再消失）；⑫系统状态订阅 api.sysmonInterested 裸调 getScope 必抛被吞、项目路径恒空，改 api.getScope；⑬齿轮更新日志卡补进自有浮层豁免（窄分栏不再收条与复显循环）；⑭重启标记读失败不再当空标记删除、publishedAt 非法数值不销账，标记读不到时写入侧抛错不改写（按空合并会覆盖盘上旧通知）；⑮引擎补丁插入体改函数式替换（$ 序列不再被当替换模式展开）；⑯自动压缩切模式后状态行即时重查；补测：增强链主进程守卫（草稿上限、设置文件 0600 门、换目标不复用 Key、宿主来源地址校验）、桥短锁指纹重验与歧义守卫、engine patched_inconsistent 两道守卫、更新日志 6 个转义出口、悬停面板守卫夹具纠偏，两条真机桥用例加「宿主版本不等于登记最新版则跳过」。 → v446 速度格稳定占位（用户 /goal 规格，specs/speed-chip-stable-slot.md）：条面速度格四档宽 12.6/10.9/7.2/2.75em 复用既有窄宽类与折叠段属性（零新增测量），外宽只随布局档位变、不随状态文字变；药丸两档 zu-speed-mid/tight 由 track 按卡片可用宽度升降；精简 chip 三档（12.4/9.7/6.6em）由 zuTsbTierSync 按宿主工具行真实空位选档（挂载当拍到位、宿主压缩让一档一次一档、降档后 2s 静默期防拉锯）；折叠富余判据改读 zuBarContentWidth()（旧 scrollWidth 判据从未成立）；全称两来源（aria-label 展示视图、data-zu-full 真实视图）；新增 overlay-speed-slot 43 例/探针判定 15 例/真实浏览器数据链用例，变异合计 62。 → v447 OpenCode Go 额度撤回按模型换算（issue #453，撤回 v385）：官方文档（opencode.ai/docs/go「Usage limits」）明示 Go 的付费模型共用一个额度、各模型「月度额度」只是整月单用该模型时的标价用量覆盖、请求按模型折算计入同一池，/console/api/go/status 的 meters（Go 档 12/30/60 美元）即该池本身而非「基线」。v385（issue #382）把模型月度额度当成独立池放大窗口总额并重算 percent，实报 Go 档总额被显示成 20/50/100（当前模型 deepseek-v4.1-flash），月窗真实已用 24.20/60=40.33% 被显示成 24.2%，月度额度 15 美元的模型窗口总额缩到 1/4、已用比例放大 4 倍（已用约 30% 钳成 100%）。本批：删除 11 分片 quotaOpencodeModelView 与 28 款模型快照表，quotaChipMode 与 chip.__zuQ 回到源数据原值（窗口 total、used、remaining、percent 不换算）；01 分片 tooltip 页脚去掉 modelBasis 模型口径分支、恢复「套餐池为账号级」固定页脚；额度链、协议、调度器零改动（模型不入键、不触发重查不变）。回归 tests/overlay-quota-opencode-model.test.cjs 重写为「原样展示」契约；参考实现 magpie planquota 同样只读官方 usage 端点的窗口百分比。 → v448 压缩标注变化行去前缀（用户规格「去除上下文变化：这个开头」）：11 分片 compSuffixHtml 的 L2 去「上下文变化：」/en「Context: 」开头——宿主压缩分隔线本身已表达压缩语义，数值行直接以水位变化起句，「减少/压缩消耗/耗时/由 X 执行」措辞不变；compaction-rows 用例断言同步。 → v450 设置行非 checkbox 控件右对齐（用户截图实报「悬停显示延迟」下拉停在标题左侧；v448/v449 已被并行批次占用，按合入顺序顺延）：设置行是 flex 布局，全局 order:2 只覆盖 checkbox——.zu-tip-hover-ms 下拉与 .zu-rst-cdh 倒计时阈值输入框没有 order 规则，停在 DOM 原位（标题文字左侧）；补各自 order:2 靠右（对齐 .zu-ctxov 与 v436 .zu-ac-pair 先例），下拉样式对齐 .zu-ac-mode（appearance:none + 自绘箭头 + 同款边框圆角字号），不依赖宿主原生 select 外观，两处下拉观感一致；overlay-settings 结构锁两条防规则再被删。 → v451 速度格图标与文字贴近 + 完成态紧凑占位 + 窄档按真实空位（用户两次实报截图：一「图标和文字应该贴近的，现在分开了」，二「还是很大的间隔，其次 t/s 也没了，看起来也不是紧张档」；specs/speed-chip-stable-slot.md「稳定占位」修订）：①v446 把标签设成吃掉全部剩余空间、数值恒靠右，任何档位都是图标贴最左、数字贴最右（宿主实测宽裕档图标到数字空 56~124px）——改标签 flex:0 1 auto、空标签 display:none、删窄档/药丸紧张档/精简紧张档三处 justify-content:flex-end，图标/标签/数值/单位成组靠左（精简 chip .zu-tsb 同规则）；②完成态没有状态词，此前在紧凑/宽裕档占 131/176px（面宽只有约 76px），把用户状态条挤过临界掉进窄档又丢了单位——改任何档位都用 7.2em 下限的紧凑占位并保留单位（:has 判空标签，零 JS；内容比下限宽时按内容、不裁切）；③窄档下带状态词的面按真实空位定形态：空位 = 容器宽 − 其它格内容宽（不含速度格自身），空位 = 容器宽 − 其它格未折叠时的窄面宽（整条档位探针顺带量的第三档，与折叠状态和速度格自身宽度都无关），装得下中等占位 + FOLD_HYS 时条上加 zu-sp-roomy、显示状态词与单位，不够立即收成图标+数值（12 分片既有 250ms 窄宽检查内判定，无新增测量，切主题摘除）；④整条选档探针给完成态的空标签填占位文字，恒按有状态词的档位占位量自然宽（否则一轮对话里整条跟着升降档）。占位改按面类别恒定：走字、换工具名、位数变化不改宽度，只有状态词出现或消失时变（紧张档两类同宽）；外宽分档常量、折叠优先级与协调器零改动；位数变化时数值向右伸展、不再右对齐。 → v452 速度格面去「历史」标签与「≈」估算前缀（用户指示；specs/speed-chip-stable-slot.md 面表修订）：数据库回退与完成态同面（无状态词，紧凑占位带单位），不冒充实时的区分仍在（无流光、aria/菜单全称写明「最近一段」、tooltip 回退卡）；子代理/生成中估算的数值去掉 ≈ 前缀，估算态靠「代理/生成」标签与流光区分；tooltip 与 aria 全称的措辞不变。 → v453 完成态紧凑占位下限 7.2em 收至 6.6em（用户实报「右侧空白的区域太多了」附三张截图；specs/speed-chip-stable-slot.md 完成/紧张两表行同步）：v449 的 7.2em 按最坏情况「23:59:59」标定，对常见 70~150 t/s（四~五位数值）常驻 13~21px 右空白；改按「250.0 t/s」+约 4px 余量标定（12px 字号 79.2px、14px 92.4px），999.9 以内全部装在下限里、9999.9 与更宽字族按内容伸展不裁切；窄档带状态词面仍 7.2em，两类在窄档差约 7px（面类别差，与宽裕/中等档一致）。 → v454 生成中估算去「生成」标签（用户指示，接 v452 的去「历史」与「≈」；specs/speed-chip-stable-slot.md 面表修订）：估算面与完成态/数据库回退完全同款（无状态词、紧凑占位带单位），生成中靠流光动画区分，子代理仍带「代理×N」标签；aria/tooltip 全称（「生成中… 估 X t/s」）与数据口径零改动。 → v455 速度格占位从固定档位改为内容自适应（用户第四轮实报「空隙还是有点大」附六张截图；specs/speed-chip-stable-slot.md「稳定占位」契约改写）：宽度=内容，下限 6.6em、档位只留上限（宽裕 12.6em、紧凑/窄/药丸中等与紧张 10.9em、极窄 2.75em 仅图标），超长技能名在上限处省略、任何情况不推邻格；固定档位按最坏情况预留的 40~85px 内部空白归零（实测常见面 0~10px）。面类别宽差、zu-sp-roomy 宽度覆盖、完成态专用规则随之删除（roomy 保留窄档标签/单位的显示职责）；协调器、折叠、精简 chip 三档零改动。代价：状态词/数值/计时变化时占位随内容伸缩（用户接受），同格面内恒定。 → v456 速度格上限统一到速度态宽（用户定稿「最大不能超过速度态时的宽度」附三张截图：⚡130.6 t/s / 思考·2:43 / 执行·0.0s）：完成态内容自然宽 ≈95px（格 padding 7px×2+图标 14px 不随字号缩放），上限=calc(38px + 4.8em)（固定像素 38=padding 14+图标 14+gap 10 不随字号缩放，文本 4.8em 随格字号、留大字号/宽字体度量余量）——14px 格字号 ≈105px、12px ≈96px、11px ≈92px，任何界面字号都贴住速度态内容；数值本体各字号恒完整（unit「t/s」在 9999.9/子代理长数值下最多裁尾几像素）；带状态词面标签收缩省略（思…）；v455 按档位上限（12.6/10.9em）废除，zu-tight 与药丸中等/紧张改挂同款 calc → v457 速度 Tooltip V3 热力图 token 行与数值贴右（用户截图规格，specs/speed-tooltip-v3.md §25；本批原立账 v451，v451 至 v456 已被并行线本地占用，按合入顺序顺延）：本月日历/全部日历/周列/月列/日卡五形态的速度下方新增当日（月列为整月）Token 总消耗行（输入+输出，经 fmtTok 跟随万/亿开关）；数据链=zusage _speed_turns 可选键 tk（每模型 token，与 msl 对齐，仅多模型或含未入列 token 的轮携带）与 _speed_days 日桶第 7 位 tk=[当日输入,当日输出,每模型 token]（空日仍 6 个 0、msl 步长恒 5；每模型段只给多模型日的最近 90 天，最坏满帧 99.8KiB、贴近上限值域的库仍会略超 100KiB，见 spec §8），渲染端解包出 row.tok/model.tt、只选部分模型时按所选模型 tt 重算（任一未知即 null）、spd3Aggregate 同口径聚合；tok 未知（旧帧、筛选后无法精确归属、合计段非法）不出行、绝不估数；速度与 token 数值贴格右缘（日号仍左上、模型点右上，左卡表格不动）；格高与格宽按 CSS 容器查询分档缩字（只把 .zu3-hm-grid/.zu3-hh-grid 的格设为尺寸容器，日卡不设），过矮或过窄整行隐藏、速度永远保留；周列/月列窄格用紧凑写法（1234.57万作 1234万）；日卡/月卡加「Token 总消耗」行（输入·输出拆分仅未筛选时带），格 aria 补「消耗 X token」。 → v458 子代理窗格统计行（用户规格，specs/subagent-turn-stats-line.md；本批原立账 v447，按合入顺序顺延）：sess_subagent_* 只读分栏的回答末尾也追加与主会话同款确定性统计行——03 分片伪 owner 观察器（sid 键：detRoot/getScope/statsFor/isCurrentTurn）接入 detOwnerOf 无归属回退，扫描/占位/富文本/诊断整套既有机制复用；身份取窗格自身的桥 scope 属性（远端或带工作区身份的窗格不认领，不借同窗本地实例的身份），store 按本地键精确直绑或走桥 v2 acquire 租约，生命周期搭 sharedTick/detOwnerOf 便车（零新增定时器/文档查询），主开关关闭与换代清理都释放租约；02 分片 noInst/isCurrentTurn/stale 三门对在册观察器放行（typeof 守卫，主会话实例走原门），存量轮（tracker 无记录）只给窗格最后一轮发请求且不插占位；取数带页面轮号（即用量行 parent_user_message_id，与 turn_id 不是同一套 id）：主桥走 token_rate --turn-ref，只认该会话内该轮号对应的唯一一轮、且 turn_usage 已有该轮终态行（完成、取消或出错）才出数，进行中/库未追上的轮空输出，不回退到最新一轮（没有轮号的子代理 sid 维持 --current）；latest_turn_id 对无 main_turn 行的会话在不带提问时刻的查询上补回退（排除压缩行，探测失败保持过滤，--current 路径不变；token_rate 根与插件副本同源）；inject-main 冷文件需完全重启生效 → v459 速度格全部格面固定宽 + 去右内边距 + 右侧间隙 +10px（用户第六轮实报四张截图「上述状态变化时，宽度不一致，还是有抖动」，并指示「去除右侧的 padding」「右侧空隙再增加 10px」）：v455/v456 的内容自适应区间 [6.6em, calc(38px+4.8em)] 留下抖动，宿主实测 14px 格字号 60.5 t/s=92.4、101.4 t/s=94.95、执行 0.0s=105.2，状态每切一次其余格跳约 13px；改 width:6.6em（速度态宽，任何格面同宽），右内边距 0（带状态词面挤进固定宽的前提，标签收缩省略 思…/执…），其后分隔线加 10px 透明左内边距（写进盒宽而非 margin：折叠判据 zuBarContentWidth 不计外边距），仅图标档取消间隙；药丸把右内边距改成右外边距保持条内间距；speedNeed 同源改 6.6×格字号+10；精简 chip 不动 → v460 速度格状态词与数值之间去掉「 · 」间隔点（用户第七轮三选一裁定「宽度不变，去掉间隔点」；备选是放宽 12~15px 保留间隔点）：v446 起宽裕档的「 · 」连内边距占 16px，固定宽 6.6em 里带数值的两字状态词一律省略成「思…」「执…」（v456 上限 105px 下标签盒只有约 37px、小于自然宽 44px，同样省略）；去掉后「执行 0.0s」余 3.2px、「思考 4:28」余 1.7px、「执行 59s」余 7.7px 全部完整，更长的（12:34、1:05:00、代理 28.8 t/s、英文 Think）才省略；无计时时不再有悬空的间隔点；删基础 ::after 规则与窄档/药丸中等的两条去分隔符规则，全部档位与精简 chip 一致 → v461 子代理面改为「子·X」（用户规格「代理 28.8 t/s 改为 子·X」）：固定宽里「代理 28.8 t/s」被整个省略成「…」；改为单字「子」+ 贴紧的间隔点 + 速率，不带单位（英文 Ag·X）；六字符数值（1286.5）带点放不下，退成不带点的「子1286.5」。数量不再上面——「子×N·1286.5」放不下会被省略成「子…」，全称（aria/菜单/tooltip）仍有 ×N。实现：zuSpeedFace 子代理分支标签按数值长度取「子·」或「子」、单位置空、面对象带 glue；zuSpeedFaceHtml 据 glue 给标签加 zu-sp-glue，06 分片用 -5px 外边距抵消 .zu-live 的 gap 让点与数值贴紧（实机截图对比过贴紧与留 5px 两种排法） → v462 速度格左内边距也去掉（用户指示「左侧的 padding 也去掉」，贴的是默认条速度格 DOM）：默认条 .it.zu-speed:not([data-zu-speed-min='1']) 加 padding-left:0，图标贴格左缘（即状态条左缘，.zu-in 无横向内边距），.zu-live 可用宽 66.4px 变 73.4px（14px 格字号）；宽度仍是 6.6em、右侧间隙 10px，邻格不动。选择器用 :not(.zu-pill) 排除药丸——药丸有底色与 12px 圆角，图标靠这 7px/4px 左内边距离边缘；也没有做成「左内边距改左外边距」：药丸中等/紧张档自带 4px 左内边距，外边距抵消不了、会多推 7px。仅图标档保留两侧内边距 → v463 无计时面换四字说法（用户实报截图「执行」右侧空一大块，指示「优化为 正在执行」）：宿主 inputStreaming 行不写 startedAt，工具开跑前数值位为空、两字状态词只占 28px；带计时的四种面（thinking/toolgroup/skill 兜底/tool）在无计时那一刻把已登记的短状态词换成四字（执行=正在执行、读取=正在读取、思考=正在思考…，英文动名词 Running/Reading…），一出计时换回短状态词 + 数字。实现：07 分片 zuSpeedFace 前加 ZU_SPEED_NAKED 表（行 = 短 zh/短 en/无计时 zh/无计时 en，按当前语言的短标签查），zuSpeedFace 末尾在数值为空时替换。只改格面，aria-label 与菜单全称仍是 text；技能名、MCP 服务名、未登记工具名不换。实机量过四字 56px 在默认条与药丸各档都放得下，英文取药丸宽裕档也放得下的短动名词 → v464 长计时面不出文字标签（用户实报截图「思... 1:22:02」，问「为什么展示 思...」）：计时满 1 小时起紧凑时间写法从 59:59 变成 1:22:02 或 N天N时，数值自然宽由 39.7 涨到 45.7~52.8px（14px 格字号）；固定宽 6.6em 里扣掉图标与间隙后标签加数值只有 68.4px，两字状态词要 28px，数值不裁、状态词被省略成「思...」。带计时的四种面（thinking/toolgroup/skill/tool）在 elapsedMs 不小于 3600000 时标签置空（复用 .zu-sp-label:empty 的 display:none），只留图标加时间；格宽不变，aria-label 与全称不变。实现：07 分片 zuSpeedFace 末尾在无计时分支之后加一条 else-if，zuSpeedFace 与 zuSpeedFaceHtml 多一个 autoWidth 入参，精简 chip（11 分片）调用时传 true——chip 按内容定宽、中等档本就按 Think 23:59:59 标定，状态词放得下，不让位。换写法（1h22m 47.2px、N天N时 45.7px）同样放不下，所以不走换写法；英文较长状态词配五位计时的既有裁切不在本条范围 → v465 热力日历格宽裕放大档（用户截图：本月格数字四周大块留白，指示「有多余的间隙时适当调整速度和消耗数字的大小」）：zu3hc 容器（本月/全部日历格，spec §26）加只有 min- 下限的放大档 (min-width:56px) and (min-height:39px)，速度 .zu3-v 与全部日历 .zu3-cv 统一 9/12 到 14px、token .zu3-tk 两形态选择器重述 8/9 到 10px——两形态高特异性基础规则都要重述才放大得动；放大档与缩字档（带上界）和隐藏线（<N）范围不交、排在全部缩字档之前，39px 下界取最高缩字带 26.5~39px 的上界衔接；4/5 行月历（内容高 59.7/45.4px）与 5 行全部日历（40.4px）命中，6 行月历（35.8px）留在缩字带不放大，宽下界折算视口约 858px 以下不放大；自然宽真机 CDP 实测 14px 速度最长 46.7px、10px token「9999.99万」52.3px，距 56px 各余 9.3/3.7px；周列/月列（zu3hw）与日卡（.zu3-dcv 18px）不参与 → v467 回答末尾统计行补捞最新完成轮（用户实证：任务完成时不在会话，切回后回答尾末没有统计行）：主会话实例每次换绑（切会话/新标签）都新建 tracker（08 分片 createTracker），切回时从快照窗口补捞的完成轮恒非亲历（observedLive=false），且窗口头部行只有最近完成轮带真实 outputTokens、更早的恒 0——v86「非亲历+无有效输出静默不插」让这类轮永远无行（真机 diag 实证缺失轮清一色 line:none/live:0/out:0，亲历轮正常出行）。修法=该类轮在仍是实例活跃轮（isCurrentTurn，无更新轮顶替，--current 语义正确定位这一轮）且非压缩轮时，按既有 --current 通道发富文本查询（最小替身只带 sessionId），到达后下一拍经缓存穿越插入、不插占位——空回执不写缓存即永不插行（v458 存量轮同契约），用户新提问后 promptTs 前移、旧轮回执为空自然放弃；被顶替的轮仍由 flush notCur 门静默丢弃。只救「最新完成轮」，更早的缺失轮维持 v86 既有限制（turnRef 泛化属 inject-main 冷文件方案，用户裁定不做）；diag 行状态新增 backwait。规则「重启后历史轮」条同步改写，spec det-backfill-line.md 新建 → v468 增强记录面板失焦不与面板内点击抢跑（issue #476：点提示词增强出感叹号后，「最近增强记录」面板里的「设置」点不动）：增强按钮的 blur 原先直接 hideEnhanceTip——点过按钮后焦点留在按钮上，再按面板内任意按钮时 mousedown 先移走焦点，blur 抢在 click 之前把面板收成 display:none，click 落到下方页面，Footer「设置／查看全部历史／清空记录」整排失效，失败与警示相位同现（精简/默认/药丸同现，与样式无关；无头 Chrome 真实指针三样式实证）。修法同 issue #474 的速度 chip 齿轮：指针仍停在面板上（enhanceTip.matches(":hover")）时失焦不收，移开由面板 mouseleave 延迟收起接管；指针不在面板上（键盘 Tab 离开）照旧即收，无 matches 的降级环境不变。规格 specs/prompt-enhance.md 增强历史记录条与验收 11 → v469 精简样式设置入口补回（issue #474：精简下速率图标悬停卡是速度整卡，「打开设置」只在无轮表的回退卡里，正常用过一轮后设置面板打不开）：精简速率 chip 调 spd3RebuildOr 时传 cfgBtn，整卡标题「生成速度」后出一枚齿轮图标按钮 .tps-cfg（图标同状态条 ⚙，用户裁定「改为设置图标，和底部状态栏的一样」；点击走 tpsTip 既有委托开面板，同 chip 右键）；默认/药丸条面的速度卡不传不出；面板说明与用户指南改述。chip 的 blur 收卡加「指针仍在卡上不收」门（用户实报：先点 chip 再点齿轮，mousedown 移走焦点，blur 抢在 click 前收卡，面板打不开；实机追踪证实）。同代（用户截图「现在的太宽了」）：精简 chip 三档宽度由固定宽改为上限 max-width——按内容定宽、不超过当前档位（12.4/9.7/6.6em），完成态不再给状态词留空位；档位判定与窄窗让位不变 → v472 增强提示词读取失败分流 + 本卡内选框（issue #477：输入框里有可见文字，点增强却提示「先输入内容再增强」，报告者反馈重启后恢复；本批原立账 v469，v466 至 v469 已被并行线占用，v470 与 v471 也已被并行线立账，按合入顺序顺延）：旧实现只取卡内第一个 v4-composer-input，且找不到节点、桥未就绪、getText 抛错、桥读空、真空草稿五种状态并成同一句提示。改为只在本卡内选取（实例绑定的输入框可见即用，否则卡内首个可见节点，再回到被折叠的绑定输入框，最后卡内首个隐藏节点），不外扩到页面，按几何就近取页面内输入框会选中相邻分栏的那一个，把别栏草稿发给模型再写回去（首轮审查夹具实证）；五种状态各给真实提示：找不到节点提示未找到当前输入框，桥未就绪提示输入框暂不可读并给出重试与完全重启指引，读取抛错提示读取草稿失败，桥读回为空而节点自身 DOM 文本非空提示未能读取输入框里的草稿并给出重试与完全重启指引（宿主 E2ELexicalInputBridgePlugin 在编辑器根节点缺失时回退绑到页面第一个同 testid 节点并覆盖已有桥；报告者主张这是成因，触发条件无现场证据），真空草稿仍提示先输入内容再增强；回包时输入框不可读或读取抛错改提示本次结果未应用；DOM 比对只判空，不解析、不外发 → v473 团队套餐增强失败文案带环节（issue #481：团队套餐点增强恒报「当前套餐暂不支持增强」；本批原立账 v469，v469 已被 issue #474 占用、v470 与 v471 已被并行线立账、v472 属 issue #477，按合入顺序顺延）：根因在主进程 model-puller 的团队 PAT 三步换发——第②步在 api_keys 列表里要求条目带 apiKeyId 字段，线上条目没有这个字段（issue #481 报告者抓包，维护者未用真实团队账号复核；密钥 ID 在 apiKey，宿主 ProjectAccessTokenClient 同款读 apiKey），团队密钥恒找不到、换发在本地就断掉，而所有失败分支静默回 plan_auth，渲染端一律显示「套餐不支持」；连带 expiresAt 是秒级时间戳却直接与毫秒时钟比较，PAT 记忆永不命中，每次增强重跑三步。修法：主进程侧（model-puller 与额度链 ensureTeamPat 同批）两链统一把条目 apiKey 当密钥 ID 查找与拼 URL，expiresAt 小于 1e12 视为秒换成毫秒（离谱值按缺失处理，密钥 ID 为路径段保留写法时拒发），每个失败分支回固定环节码（selection、token，customer、keys、pat 三步各分 http、mismatch 或 missing、shape，另有 network），HTTP 类另带状态码——只含环节与性质、不含任何凭据；增强回执新增 kind team_auth 加 reason 与 status，并落一行只含环节码的日志。渲染端（本代）：工具栏增强与设置页测试区共用 enhanceTeamAuthText，把环节码本地化成「团队凭据换发失败（第 N 步…，HTTP 状态码）」，表外码工具栏回落 error 短语、设置页测试区回落通用失败文案；plan_auth 文案与非团队源不变。夹具改成线上同形（12 字段、无 apiKeyId、秒级 expiresAt）。规格 specs/plan-glr-credential.md 团队条目与 specs/prompt-enhance.md → v474 生成速度估算只计真实生成（issue #483：生成中切换窗口或会话后速度格一瞬间虚高数倍、约 2 秒回落，维护者本机在来回切换会话时复现；本批原立账 v473，v473 已被并行线立账，按时间线顺延）：切换会话必重挂，主会话实例新建 tracker，校准比例回到默认 2。真机实证（macOS、ZCode 4.0.0）：冷会话新建 tracker 的首个快照是尾 60 行，窗口随后一步从 60 行回填到 288 行，被压住的增量帧 71ms 内涌入 43 个 seq；单纯隐藏窗口与主线程卡顿 3 秒不产生这类增长。四条加固：不是这段时间生成的字符不计入速率分子（此前没见过的旧行按出现时的长度不计，出窗后回来的行按它回来时或出窗时的长度取更保守的那个），校准分子仍计入；tracker 建立 300ms 内每一帧字符增长的入库都改作新基线（逐条与合并入库一视同仁，不按帧间隔判，首个读数因此晚到约半秒），昂贵会话的第一个合并入库可能落在这段之后，放宽到建立 1.2 秒内、只做一次，换会话、换纪元与 clear() 后重新起算；字符数比上一条快照少就沿用它下降前的速率一个采样窗（2 秒），保持窗随每次下降重新计时，窗结束后 400ms 内与新基线不满 200ms 期间继续沿用，再回到正常计算，窗结束 400ms 之后才等来下一条快照的保持作废、不回显旧速率，输出已停 500ms 以上才来的下降不沿用，窗内再次下降续期时不看停了多久；校准比例按会话 sid 记在模块级，重挂时沿用。采样窗、最短 200ms、停更 2 秒判陈旧、迟到投递按窗口平均等既有口径不变。报告者的两条根因主张经核对都不成立，没有按它们去改宿主侧成因：他推测的「切回后行文本短暂缩水」在本机 5233 条通知里零出现，没有证实，字符数下降只做了上面这条防御性的保持窗（假时钟模拟约 1500 个缩水场景，读数稳定在真实值）；「校准被尾窗截断」不可达，tracker 要求 turnHeader 在窗口里，header 在则整轮的行都在。规格 specs/live-rate-estimate-robustness.md → v475 精简速率 chip 紧张档不空白（用户实报截图「精简模式下，如果空间不够了，可以折叠 git chip、而不是把速度 chip 给隐藏了」；原立账 v470，按合入顺序顺延；排查证实速度 chip 没有被摘除，窄窗下它落在紧张档，而紧张档无条件去掉状态词与单位：只有状态词、没有数值的面——后台智能体在跑时合成的「正在派发」、工具已启动未开始计时的「正在执行」等——只剩左右内边距，成了约 12px 宽的空壳；截图像素量得「电脑操作」到 Git 图标的空隙 34~37px，等于空壳 chip 的 33px、不等于无 chip 的 17px）：06 分片紧张档拆成两条规则——单位照旧隐藏，状态词只在数值非空时隐藏（.zu-live:has(>.zu-sp-val:not(:empty))），数值为空保留状态词；四字说法整枚 chip 约 69px，在 6.6em 上限内，不多占空间，Git chip 等级与档位判定不变；长标签顶到上限照旧省略。速度 chip 不新增「空间不够就摘除」的路径 → v476 精简速率 chip 会话均兜底面（用户裁定，承接 v475 排查时发现的相邻行为；原立账 v471，按合入顺序顺延）：有会话均而没有最近一段速度、也没有实时视图时，chip 面按 v298 裁定留空——chip 没有图标，留空就是任何档位都只有内边距的空壳（节点仍挂着，它是精简模式右键设置入口）。改为显示「均 X t/s」：11 分片回退态在最近一段速度为 0 且会话均大于 0 时给伪视图传 avgFace 并取会话均作数值，07 分片 zuSpeedFace 据 avgFace 出标签「均」（英文 Avg）、面对象带 avg、zuSpeedFaceHtml 给标签挂 zu-sp-avg 类；档位色按会话均，aria-label 写「生成速度 会话均 X t/s」。有最近一段速度时仍是 v298 的面（最后一轮真实速度、不带「均」）；tooltip 不变。紧张档去标签规则对 zu-sp-avg 不生效，窄窗显示「均X」，会话均不冒充最后一轮速度。状态条速度格同一状态仍是有图标无数值的格面，不动 → v477 速度格空数值位不占位（Windows 兼容审查实测；原立账 v477）：无计时面只有标签，空数值 span 却仍吃 .zu-live 的一个 5px gap。zh-CN Windows 上 system-ui 解析为微软雅黑 UI（拉丁字母与数字也走雅黑，不是 Segoe），英文动名词自然宽超过 v463 标定的 ≤ 约 55px@14px（Running 59.5px、Reading/Sending 57.5px、Loading/Starting 56.6px），11px 界面字号 + 药丸宽裕档标签可用 44.59px，「Running」「Sending」「Reading」被省略成「Runni…」，真实浏览器契约「untimed four-character labels are never clipped」在 Windows 上恒红（此前被 Chrome 夹具在 Windows 上起不来掩盖）。固定宽速度格里 .zu-sp-val:empty 与 .zu-sp-label:empty 同款 display:none，标签可用 49.59px；精简 chip（.zu-tsb）按内容定宽不动，带数值面没有空数值位，间距、格宽 6.6em、字体与档位判定都不变。带数值面的标签在雅黑下仍按 v459「放不下时收缩省略」（11px 界面字号下「思考 4:28」差约 0.9px），Windows 余量记入规格。规格 specs/speed-chip-stable-slot.md → v478 窄档与药丸紧张档只在数值非空时去标签（v475 精简 chip 同款语义搬到条面，用户实报截图「速度格只剩扳手图标，其余全空」）：默认条窄档（.zu-narrow）与药丸紧张档（.zu-pill.zu-speed-tight）原规则无条件 display:none 标签与单位、只留数值——只有状态词、没有数值的面（后台子代理派发中的「正在派发」、工具未开跑的「正在执行」，正是 v475 在精简 chip 上修过的同一批面）数值为空，格面只剩图标+全空，分隔线紧贴图标。修复=两条去标签选择器加 :has(>.zu-sp-val:not(:empty)) 条件，无数值面保留标签（四字说法 v463 在最紧档放得下），有值面与计时面窄档行为不变；与 v477 的 .zu-sp-val:empty{display:none} 互补（:has 按 DOM 内容匹配、不看 display），空数值位不再悬 5px。活页面离屏夹具实证窄档/药丸紧张档「正在派发」显示、计时面与数值面不变 → v479 本月视图月份导航（用户规格，specs/speed-tooltip-v3.md §28）：时间「本月」图表头右端的统计区间 chip 换成月份胶囊 .zu-sv3-mnav（前后切月；点月份文字唤起月历弹层 .zu-sv3-mpop 直接选月；皮肤参照宿主 EndDatePicker），可回看历史月份的日均生成速度。core：sel.mon 所选月；月窗右端收在月末 min(下月 1 日 0 点减 1 毫秒, now)——整体均值与模型分布从时间窗过滤后的整池算，历史月右端不收会把之后的月份一并算进去；an.mon 给出有效月份与导航下界 lo（全部范围取 speed_days 首个非空日行与轮表最早一轮的较早者——不是固定 550 天窗口起点，否则会让人翻到一串必空的月份；其余范围取范围过滤后池最早一轮；sel.mon 越界钳到最近可看月）；全部范围用混合数据源（用户裁定）：轮表完整覆盖所选月时只用轮表，覆盖不住（已截断且最早一轮不早于月首）才改用 speed_days 日行池，约 550 天可回看。view：胶囊只在月视图出现、原区间全文降为 title；空月不走空态接管（保留日历与导航，原因由通知行承载——否则胶囊随图表头被替换，用户困在空月上）；时间 Tab 与左卡标题带月份（跨年才带年份）、图表标题带年月。wire：四类动作的状态机 spd3MonthAct 单点实现（06 主卡链 spd3Activate 与 01 精简链 tpsSpd3Activate 共用，不各写一份），SPD3_MON 侧信道带出当前卡的有效月份，弹层锚定走 spd3MonthAnchor；焦点归位走 spd3MonthFocus 且只在键盘路径做（指针按下触发的重建后卡内焦点留不住，实机探针实证）；月历弹层与筛选弹层互斥（双向），点弹层与胶囊之外即收（被点控件照常处理，spd3MonthOutside），Esc 同层收起并把焦点归还月份文字；切 Tab 收弹层、所选月保留，整卡隐藏时弹层态复位，会话切换复位。顺带修复（实机取证）：「模型筛选」标签入口在两链委托白名单里按无人使用的类名匹配、自 v390 起点不开，没有「+N」时筛选弹层完全打不开——白名单改认 [data-sv3-fopen]。Python、快照协议、inject-main.cjs 零改动。 → v480 输入桥记忆与归属凭证（issue #501，specs/prompt-enhance.md「输入桥记忆与找回」）：v1.5.24 上输入框有可见文字、点增强仍提示「输入框暂不可读」，即节点在、桥没了。宿主 4.0.0 渲染包静态核实（字节与报告者所读一致）：Lexical registerRootListener 注销时以 (null, 当前根) 回调一次，E2ELexicalInputBridgePlugin 的监听回调先 detachBridge(前根)，再 attachBridge(resolveInput(null))——后者退回 document.querySelector 取页面首个同 testid 节点并覆盖其上已有的桥，effect 收尾的 detachBridge(attachedInput) 再把桥对象与 data-e2e-lexical-bridge 一并删除；卸载任一编辑器都会误伤幸存的输入框（编辑器仍以它为根、草稿仍在），宿主补挂轮询找到节点即停、不再重挂，此前只有编辑器重新挂载或重启才恢复（与 #477 报告的「重启后恢复」吻合）。宿主没有重挂入口，插件按归属凭证找回：见过「就绪且确属本节点编辑器」的桥记进页面级 WeakMap window.__zusageEnhanceBridges（按节点索引，热更换代与多实例共享；按钮对账点每拍顺手记实例绑定的输入框，点击与回包解析时记当前选中节点），桥丢了再按同一凭证核对后取回。凭证：沿输入节点的 React fiber 上溯（限深 24）找 LexicalComposer 的 context Provider（memoizedProps.value=[editor, config]，真机 4.0.0 实测距输入节点 5 层），editor.getRootElement() 就是该节点，且桥的 getEditorState() 与 editor.getEditorState() 是同一对象（桥只闭包自己的编辑器）。三种判定：凭证成立则照用并记住；判明是别栏的桥则不用它，改取记住的本节点的桥，没有则提示与桥未就绪相同（不把别栏草稿发给模型或写回别栏，v472 残留「桥非空而读到别的编辑器草稿不判」随之收窄为「无从判定时不判」）；无从判定（无 fiber、找不到 Provider、编辑器根不是该节点、桥没有 getEditorState）则沿用 v472 口径照用，不记住、不找回。取回时重新核对（节点被别的编辑器复用即不成立）；从不改写宿主节点上的桥属性。报告现场是否由该链触发无实测（本仓库只在夹具里确定性复现宿主清理，未在真机制造故障现场）。Python、快照协议、inject-main.cjs 零改动。 → v481 子代理面板左列运行中标识与计数同源（用户实报「顶部 2 个子代理运行中、左列看不出哪个在跑」，specs/subagent-detail-panel.md）：左列此前只对库中无记录的纯新会话（rec===null）渲染 zu-spnav-live 估速行，已有完成请求、正在跑下一请求的任务（快照 list 项 active=true，zusage 30 秒窗口）在左列与已完成任务同貌——明细页 meta 早在消费 active，左列没接，且估速行本身在槽位未绑时是空串、思考期是「估算中…」，纯新会话也可能整行不可见。新增 subPopIsRunning（rec===null || rec.active；旧快照无 active 字段按不运行降级）作唯一判定：左列运行中任务名前加 6px 绿点 .zu-spnav-dot（同顶部 zu-spstate.run 与底部 chip 的绿点语言，暗 #3ecf8e、亮 #0c8a63），估速行渲染条件从 rec===null 扩到该判定，明细页 meta 的 r.active||rec===null 同步收敛到它；顶部「N 个子代理运行中」与 sig 里的 runN 从「3 秒内有估算速率的槽位数」改为左列同源的运行中任务数（subPopRunningCount 改收 items，槽位信息经 subPopItems 的 rec===null 项流入）——思考期无字符流不再少报或显示「暂无运行中的子代理」，底部 chip 的合计速率链（subRate.sum）不受影响、仍按速率新鲜度走；subRateTickPanel 的 .subrate 选择器扩到 .zu-spnav-live，左列估速文案（估 X t/s／估算中…）随 800ms 逐拍刷新（此前只在面板重建时写一次）。快照协议、Python、inject-main.cjs 零改动。 → v482 模型选择器峰谷倍率徽标（BigModel/GLM Coding Plan 套餐，specs/model-peak-factor-badge.md）：宿主模型选择器弹层每个模型行右缘显示当前时段额度消耗倍率（GLM-5.4 非高峰 0.67×/高峰 2×、GLM-5.3 1×/3×、GLM-5.3-Flash 0.4×/1.2×），按快照生成时刻 Python 判定的时段显示单值、title 带双档全貌（「高峰 X× · 非高峰 Y×（额度消耗倍率，高峰：周一至五 14:00–18:00）」）；系数未收录模型不显示（Highspeed 等；FlashX 初版未收录，后补体验版系数=flash×2.5，口径见 specs/peak-valley-time.md）、start-plan 排除、弹层打开中跨 18:00 不实时变（均维护者拍板）。口径单一来源=快照新顶层 peak.glm_plan 段（token_pricing.peak_snapshot_segment 纯函数现算 is_peak/next_change_at/factors，与 speed_history 同门控：serve 非 lean 与桌面 json 带，CLI 报表/MCP 不走 snapshot() 零影响，中继 lean/远端子查询/远端投影不带），overlay 侧零时段规则、JS 不重写系数表。行级门控三段回退：最近祖先 data-model-provider-key（值 registry-provider:<providerId>，编码套餐账号 providerId 即 quota 链 account: id，ZCode 4.0.0 app.asar 静态取证）剥前缀按 account:+bigmodel/zai+-coding-plan 判定，缺失时回退行 testid value 首个 / 前段，再回退本 pane effectiveQuotaProvider；模型名取 testid value 首 / 后段（registry 模型 name=modelId），缺失时回退首 span title、再回退整行文本，小写化后与 factors 键精确等值匹配（不用子串——防 GLM-5.3-FlashX 误命中 GLM-5.3-Flash，未收录必须不显示）。非对称多实例语义：门控不过的行整体 no-op 绝不摘除（多分栏多实例并发扫描同一弹层，防非 GLM 实例扯掉 GLM 实例刚挂的徽标），摘除与原位更新（React 复用行 title 整套换，防内容漂移）只由门控通过者驱动。接线复用 12 分片 hcObserver rAF 即时 + heavy 600ms 兜底，不新增监听器；徽标 data-zusage-peak 标记幂等，随弹层关闭随宿主 DOM 销毁，dispose 零新增。UI 按维护者参考图：行右缘、margin-left:auto 文档流内追加在行内徽标容器末尾（✓ 为 absolute right-2 在 pr-8 padding 区，零重叠）、calc(var(--ui-font-size,14px)-2px) 弱化小字。引擎改版锚点失配则静默失效（锚点清单在 spec）。 → v484 倍率徽标数值排版（真机首版反馈「丑陋」，对照维护者参考图）：首版按尾零裁剪（2×/3×/1.2×）各行宽窄不一、左缘参差，且 -2px 缩小字号在行文本旁显得瘦弱、离选中 ✓ 太近。改为恒两位小数（2.00×/0.67×/1.00×）+ tabular-nums 等宽数字成列右对齐、字号随行文本（去掉 font-size/line-height 覆写）保持弱化灰、padding-right 2px 改 6px 与 ✓ 留出呼吸空隙（✓ 仍在 pr-8 padding 区 absolute right-2，零重叠不变）。规则/门控/数据链零改动（specs/model-peak-factor-badge.md 同步 UI 节）。 → v485 子代理面放得下就带单位（用户规格「需要展示 子·138.9t/s，展示得下的时候不要隐藏 t/s」；本批原立账 v480，v480/v481 随并行批次先行合入，v482/v484 属峰谷徽标批次 PR#507 先行合入，按合入顺序顺延 v485）：v461 的子代理面恒不带单位，但实机 CDP 量宽（14px 格字号、.zu-live 73.4px，克隆换面量矩形）显示多数常见值装得下。07 分片 zuSpeedFace 子代理分支改为：≤4 字符数值保留点 + 单位「子·28.8t/s」（实机余 8.1px）；5 字符数值（138.9/101.4/12.9k 这类）带点会把标签压成省略号（「子·138.9t/s」标签 -9px，正是 v461 修掉的病），点让位给单位出「子138.9t/s」（余 3.5px，12.9k 约 4.8px）；≥6 字符维持 v461「子1286.5」不带单位。单位与数值贴紧：面对象带 unitGlue，zuSpeedFaceHtml 给单位挂 zu-sp-unit-glue，06 分片 margin-left:-5px 抵消 .zu-live 的 gap（与 zu-sp-glue 同款、镜像成对）；药丸左内边距吃掉余量（宽裕 7px 下五字符面裁尾 3.5px），药丸按该类隐藏单位、维持 v461 面。精简 chip（autoWidth）按内容定宽：面模型恒带单位、点仍按数值长度取点。数值为空的守卫分支（无新鲜速率）维持「子·」不带单位；aria-label / data-zu-full 全称本就含 t/s，不变。窄档/药丸紧张档既有去单位规则自然兼容（display:none 后负外边距无副作用）。overlay-speed-slot 面断言与 glue 镜像锁（含全文唯一与原文双锁）、overlay-pill-theme G() 夹具与 glueVis 行为断言、speed-slot-live-probe(.py/.js) 面清单同步；specs/speed-chip-stable-slot.md 补 v485 节与量宽数据 → v486 项目菜单「在 Finder 中打开」（用户规格初设「打开文件夹」，后按用户提示完全参照宿主任务菜单原生同名项改纯渲染端，specs/project-open-folder-menu.md）：宿主项目侧栏两类菜单各注入一枚「在 Finder 中打开」（文案随 navigator.userAgent 平台分支跟随宿主 appHeader.openInFinder/openInFileExplorer/openInFileManager 三平台措辞）——右键菜单逐个跟随 virtual-project-context-files-N（textContent 首个「 · 」后即根路径，多根一一对应；克隆同菜单项只借外观、剥宿主身份属性），「…」下拉经 content 的 aria-labelledby 找触发按钮、closest 项目行、React fiber 上溯（≤48 层，真机实测行元素 36 层）取 memoizedProps.project.roots[].rootPath 首根（SOt 层 paths 备选；与宿主行内「查看文件」按钮 M[0]?.run() 同取首根语义），任一环节取不到 fail-closed 不注入；本地/远程甄别=项目行外层 section 的 data-project-host === "local"（真机本地恒 "local"，属性缺席视为不注入），右键菜单来源行靠 document 捕获阶段 contextmenu 监听在菜单打开前记录（ContextMenuContent 不回指触发行，记录有效期 8 秒）；点击直调宿主 preload 桥 window.zcode.openInFileManager(path)（与宿主任务菜单原生项同一 IPC zcode:open-in-file-manager，真机 4.0.0 实证桥函数在场），随后向菜单派发 Escape 关闭（非 Radix collection 成员，宿主不会因选中收菜单）；桥缺失整链不注入（渲染端自证，无能力标记协议）。新分片 05-project-open-folder.js（外层闭包，菜单是文档级对象不进 spawnInstance）：MutationObserver 只挂 body 直属子节点（Radix portal 容器层，聊天流式变更不触发）rAF 去抖扫描，重注入后立即补扫一次；disposeOverlay 增 zuOpfDispose typeof 守卫调用（disconnect + 取消在途 rAF + 摘除 contextmenu 监听）；弹层关闭注入项随宿主 DOM 销毁零摘除路径；回执失败 FATAL.openPathErr 计数不弹 UI；悬停高亮自补（Radix 只给 collection 成员发 data-highlighted——mouseenter 自挂同款属性并清同菜单宿主项的残留高亮、mouseleave 还原，复用克隆来的 data-[highlighted]:bg-menu-hover 样式）。inject-main.cjs、快照协议、Python 零改动。 → v487 上下文容量弹层分项构成增强（用户拍板「建议 1 加具体 token 数 + 建议 3 悬停大白话说明」，格式「24.28万 · 74.7%」（数值经实例 fmt() 输出），⚙ 通用独立开关；specs/context-breakdown-enhance.md）：①Token 数补充——从就近上下文触发器 aria-label 解析已用总量 used，按各构成行右侧百分比折算 round(used*pct/100) 并经实例 fmt() 格式化（自动跟随万/亿与强制 K/M/B），在百分比 span 前幂等插入 .zu-ctx-bkd-tok（弱化灰+tabular-nums，「24.28万 · 」）并由其接管 margin-left:auto；百分比按数值解析（兼容小数逗号的 locale，如「74,7 %」），展示串照抄宿主原文；②悬停大白话说明——按宿主 7 类构成标签（消息/其他/系统工具/MCP 工具/技能/系统提示词/工具提示词，中英双语）标记 data-zusage-bkd 并在 body 容器委托 mouseover/mouseout，悬停即在行上方/下方弹出文档级单例 .zusage-ctx-bkd-tip 说明该项真实构成与减负建议；③开关 zusage3.ctxBkd（⚙ 通用「上下文构成明细增强」.zu-ctx-bkd，缺省开，仅显式 "0" 关），关闭即摘除已注入节点与属性并收起气泡。气泡是纯说明、指针穿透（pointer-events:none，不挂指针/键盘监听）：它挂在 body、不在宿主 hover-card 的 DOM 子树里，拦截鼠标会让宿主在指针进入气泡时关闭弹层（真机实证，往上挪一行撞进气泡同样会关）；气泡里的路径（指令规则、技能目录、记忆索引 <home>/.zcode/cli/memories/projects、内置引擎）只展示、不可点击；技能目录取自技能工具输出，只有落在 home 或工作区之下才展示；「近期已用技能」取自会话快照尾部窗口，不等于整个会话；弹层 body 上的委托标记带代际，热重载后新代重挂。 → v488 上下文构成说明气泡侧边停靠与悬停保活桥接：气泡改为紧贴 [data-slot="hover-card-content"] 左右两侧（右优先 4px 重叠无缝隙、放不下放左侧），不再遮挡上方分项行；移除 pointer-events:none，恢复 .cb-path 点击调用 openProjFolder 打开对应目录；showCtxBkdTip 对同一行锁定坐标（防宿主关闭动画抖动甩出鼠标），捕获阶段拦截 pointerout/mouseout 向宿主隐藏「移入气泡」的离开事件（气泡 mouseleave 且离开主浮层时再补发离开事件），移入气泡时气泡与宿主上下文浮层均保持打开。 → v489 筛选弹层「点外即收」补实现（用户实报：点搜索模型浮层之外不关闭；spec §14.1 初稿「外点关闭（既有）」失真——v390 只落地 Esc 与 toggle，外点从未实现，规格一并改准）：wire 新增 spd3PopOutside（与 spd3MonthOutside 同构——筛选弹层开着且按下点在 .zu-sv3-fpop 与两枚 [data-sv3-fopen] 入口之外即置 open=false、清搜索词并返回 true，只改状态由调用链重绘），06 主卡链与 01 精简链 tip pointerdown 委托在月历外点判定之后接入并各自重绘，被点控件照常由各自分支处理；fopen 入口豁免（否则外点收起后 toggle 分支再翻转回打开）；整卡隐藏复位补齐（08 hideTip 与 01 hideTpsTip 在 mpop 复位旁同步复位 pop，重开不残留；搜索词仅在 Esc/外点/toggle 三个主动关闭路径清空，随卡隐藏保留）。 → v490 模型选择器高峰期显著提示与时段/来源气泡（specs/model-peak-factor-badge.md）：当 is_peak 为真且弹层内有门控通过的 GLM 编码计划模型行时，在 [data-composer-model-list] 正上方（无该列表时回退首行前）挂载 .zu-peak-banner（「⚡ 当前为高峰期 · 高峰倍率生效中」），行右缘倍率同步高亮为 --color-warning + 500 字重（非高峰恢复弱化灰与 400 字重并摘除横条，门控不过实例保持 no-op）；悬停/聚焦横条弹出纯 CSS 显隐的内部气泡 .zu-peak-pop（带 ::before 悬停桥接，零新增监听器/零 body 浮层），标明高峰时段（周一至周五 14:00–18:00 北京时间）并附可点击来源链接「来源：BigModel 官方套餐用量说明 ↗」（走 window.zcode.openExternal 优先、window.open 兜底，阻止冒泡防关弹层）。 → v491 药丸悬浮区滚动内容裁剪（issue #517）：ZCode 4.0 起消息滚动列表（[data-testid="v4-timeline"]，composer 以 sticky 悬浮其内）内容延伸到视口底、从悬浮条背后穿过（v143 让位只顶卡不裁内容）——悬浮形态（药丸+兜底）在 track 定位拍按裁线 min(条上缘, 卡下缘) 给所属 pane（composer 最近 v4-pane-shell-* 祖先，miss 回退全文档单列）的 v4-timeline 写 clip-path inset(0 0 Xpx 0)（每帧幂等，X=容器底缘−裁线；找不到滚动容器自然降级不裁；clip-path 只裁绘制、不改 fixed/absolute 后代定位基准，4.0.0 实测 timeline 内无 fixed 后代），条隐藏（hideBar）与让位归还（releasePads，切档/换卡/销毁共用）同步解除裁剪。 → v492 上下文洞察扩展的两个入口（specs/context-insights-extension.md §2.2）：「上下文容量」弹层在压缩按钮左侧并排挂「上下文明细」按钮（.zu-ext-ctx-btn，各占一半宽，经主桥 open-ext-view 动作唤起扩展视图，宿主无该入口时不注入）；⚙ 设置面板顶部挂两颗快捷按钮（.zu-ext-quick：当前会话明细 / 全部会话洞察），点击走同一动作 → v493 子代理窗格亲历完成轮不再显示「本轮统计不可用」（用户实报）：宿主投影只给主会话轮（query_source='main_turn'）的轮头累计 outputTokens，子代理会话的轮头从不带该字段（tracker 读数 outputTokens=null），开着窗格看子代理跑完的那一轮此前被 v74 当成「真实零输出」——插「本轮统计不可用」且不查库，而库里该轮数据齐全。03 分片新增 zuSubDetHeaderNoOutput（观察器 owner + tracker 已完成 + 亲历 + outputTokens 为 null），这类轮按纯富文本轮处理：缓存命中直接插富文本，未命中且非压缩轮即发带页面轮号的请求（不限窗格最后一轮），不插占位、不插「不可用」；已插行在缓存条目淘汰后走 v86 keep 分支原文保留。outputTokens 为 0 的轮、非亲历轮与主会话实例行为不变（specs/subagent-turn-stats-line.md 规则 13） → v494 ⚙ 设置面板撤掉上下文洞察扩展的两颗快捷按钮（用户决定，设置面板不放功能入口）：v492 在设置面板顶部挂的「当前会话明细」「全部会话洞察」（.zu-ext-quick）按用户要求移除；这两个功能的入口保留左侧主导航、右侧边栏新标签页、容量弹层「上下文明细」按钮与 /context 命令。06 分片的按钮与样式、09 分片面板点击委托里的 fiber 直开与 open-ext-view 回退分支一并删除，容量弹层按钮的同一链路不变 → v495 近三天提交的 Windows 兼容性审查修复：①项目菜单「在文件资源管理器中打开」的来源行改为按下即记录（pointerdown：鼠标右键、触控与笔）、contextmenu 记录后补排一次扫描（幂等）、落在已开菜单里的 contextmenu 不清记录——contextmenu 在 Windows 上松开时才派发，当前宿主（4.0.0 引擎包实证）的鼠标右键菜单在 contextmenu 里才开所以未断链，宿主若换成按下即开的实现就会「菜单先挂载、扫描先跑、记录后到」；触控与笔的长按菜单由定时器打开、不保证派发 contextmenu，此前取不到来源行；路径形态补认 Windows 原生 UNC 与 \\?\ 长路径前缀（网络共享做根的本地项目此前不出项）。②上下文明细气泡的「内置引擎路径」在 Windows 渲染页地址（file:///D:/…）上归一成反斜杠路径，不再与同气泡内其它路径正反混排。③.zusage-ctx-bkd-tip 登记进 isOwnOverlay（v487 漏了四处登记的第 ③ 处，窄分栏里盖住输入框中心会收条→复显闪烁） → v496 远控页面保留旧格式帧的升级提示（specs/mobile-unified-overlay.md）：00 分片移动上下文对「无目标」（taskId 为空串）的旧格式 upgrade 帧不再一律改判为等待态——页面已选中会话时同样显示「请更新桌面插件」的全局升级提示（该提示不带任何统计，不跨会话带出数据；带目标且与当前分栏不符的帧仍为等待态）。09 分片同步只读提示文案：远控页面的推送开关只读且不显示桌面当前值，指引到桌面用量状态栏 ⚙ 的「移动端远程控制」分区查看或修改 → v497 系统状态逐指标过期与多窗合并订阅（specs/statusbar-system-status.md 新 9 条契约）：采样器每项指标携带 sampledAt，渲染端按 max(3×周期, 20 秒) 逐指标过期标灰且不参与综合预警，同时间戳重复渲染幂等短路、阈值签名变化重置防抖、disk 按项目路径分键；主进程按窗合并指标需求（OR）与间隔（min）单例采样，项目路径集合按窗申报合并（单窗/合并 32 条上限、入口校验绝对路径 ≤4096 无控制字符、退订先于校验摘账），磁盘采样返回路径→挂载点映射，各分栏只认自己路径的项目卷（未定位显示「定位中」、首帧未起采同样定位中，失败回退系统卷或不可用，绝不冒用其他项目的卷与预警），stat 探测与 statfs 同款在途复用+超时黑名单，win32 前缀匹配大小写/分隔符归一 → v498 F-01 性能止血与包体瘦身、额度分级熔断、Zero-Patch 纯原生降级（issue #518；specs/perf-lag-reduction.md 规则 21–30、specs/quota-tier-circuit-breaker.md、specs/zero-patch-mode.md）：①渲染端可见性门控 createVisibleInterval/onVisibilityResume（隐藏期任务回调为 0，切回按 0/50/150/300ms 错峰恢复）接入 heavy、实例协调器、回退扫描、subRate、药丸过渡与轮播定时器，track rAF 隐藏即停；②消息流观察器（off/fallback/observer 三态）取代 500ms 全文档扫描，hcObserver 收窄为 body 直属子节点，非药丸不挂 pillObserver，诊断仅在 config.diag 开启时同步；③桥心跳自适应（变化期 100ms、静止 1000ms、隐藏暂停）；④推送去重 speed_history_rev/all_projects_rev 配合 {_ref:"unchanged"} 缓存复用、缺缓存回发 need-full-snapshot；主进程轮询聚焦 1s/失焦 5s/隐藏暂停，热换与心跳隐藏暂停，DB 监听按 300/800/1500ms 退避；中继关态零定时器，系统状态隐藏采样不小于 30s、macOS swap 60s 缓存；⑤额度适配器 tier 分级（verified/experimental；minimax/kimi/commandcode/qianwen/ollama 默认关，不覆盖显式开关）与单源熔断（连续 3 次 network_error/parse_error 按 15 分/1 时/6 时退避，成功、手动刷新、更换凭据即闭合）；设置页额度列表四档排序（勾选且活动、仅活动、勾选未活动、其余）与展示期间冻结行序、实验性徽标、熔断提示与立即重试；⑥Zero-Patch：无法注入时扩展、CLI、MCP、doctor 独立可用，扩展开页请求轮询 10s，按插件版本一次提示，doctor 输出运行模式；⑦轮播仅留默认双语包 coding（其余 15 包导出 docs/rotator-packs/extra-packs.json），关闭态零挂载（实例协调器保留）；⑧设置页油猴脚本链接改指 Release 资产；熔断态的「立即重试」不受开关状态禁用（规格对源码核对时修正） → v499 含引用草稿可增强：占位符通道与结构化回写（specs/prompt-enhance.md「含引用草稿」条）：快照里的 prompt-mention 引用按文档序换成 ⟦n:显示文字⟧ 发给模型（路径、URI、插件身份不外发），回包校验（编号 1..N 不丢不改号、无游离括号、句首斜杠命令引用仍在句首；重复出现的引用降为纯文字）不过即不写回并提示「引用未被完整保留」；通过则原序列化引用对象逐字节回填重建状态，经宿主 setEditorStateJson 写回（不再走会降级 chip 的 setText），读回按换回 markdown 比对后才记历史；未登记节点形态、自带括号的草稿与缺序列化能力的桥维持原拒绝；系统提示词第 8 条约束占位符保留，命令类占位符用 markdown 形式
+    var VERSION = "v500";   //v82 统计行锚点深度查找（新会话结构嵌套在 group/assistant-turn 内容列内）→ v83 万/亿单位开关（默认开、仅中文）+ K/M/B 的 B 档 → v84 主标签页远端路由（工作台分组唯一主绑定上报 + 迟到载荷守卫，issue #30）→ v85 回答末尾统计行跟随万/亿开关 + tok→token → v86 历史轮 tracker 无记录（窗口滑出/换代/热更）或缺输出字段不再翻成"本轮统计不可用"，加 det 诊断 → v87 主叶归属增 last-session 回退（组零证据时唯一远端记录放行，issue #30 复测：单会话主标签页不建组）→ v88 运行态心跳与两处扫描 tick 2s→0.5s（富文本重试 6→24 次等价放大）→ v89 ⚙ 面板更新进度：downloading 阶段文案 + 下载（字节）/安装（校验→安装→同步）双进度条，缺 progress 的旧主进程自动隐藏 → v90 主标签页/分栏归属改按本窗会话节点身份（renderer 桥按版本/资产/锚点写 SessionPane 属性，移除 workbench-groups/last-session 共享回退）+ 心跳 0.5s→0.1s（扫描维持 0.5s）→ v91 设置页/权限面板冒条修复（PR #44：inSettingsView 三处派发排除 + anchorCardOf 面板锚点改判）收编收尾：排除标记并集（settings-page testid + content/panel 双 frame）、track 显隐第四处防御 → v92 ⚙ 更新区固定显示可复制的重装口令（源码安装无法自动更新时引导用户发给 agent）→ v93 原生上下文按钮（chat-context-usage-trigger）增强：环填充/四档色/右侧百分比镜像状态条上下文格（ctxBandOf 同源），cw 缺失还原原生形态 → v94 状态条删除「上下文容量」格（UI+tooltip，该口径由原生按钮增强承载），⚙ 面板同步去掉「上下文」开关，子代理格改始终展示（零值也显示）→ v95 ⚙ 更新区去掉 v92 重装口令提示块（源码清单的仓库来源改由宿主插件管理器直接更新，不再报渠道不一致），更新来源文案增「仓库源码」分支→ v96 套餐额度 chip（默认关）：挂原生上下文按钮左侧（wrapper 内前插，与按钮增强同款双 reapply/还原），数据来自主进程 quota 字段（解密宿主 OAuth 凭据直查 monitor 端点，账号级套餐池口径），会话首个 main_turn 完成前不显示；自绘 tooltip 走 rateTip 独立浮层模式；chip 改多窗分段：每窗一段（中文 5小时/7天，英文 5h/7d）各自按 80/95/100 档位色，分隔符 |；余额类型单段渲染就绪（余额 ¥100.00，阶段 3 数据源接入即用）；去掉环形，容器不着色 → v97 子代理速率（T1+T2）：zusage sub 汇总加 rate_avg/每子代理 tps_avg（已完成段加权平均，口径同 _turn_rate），子代理格 tooltip/明细面板展示；Agent 运行期主 chip 附加「子代理运行中 · 估 X t/s」——turn-stats 透传 subagent 行 childSessionId，overlay 据此用同款 zuTryBindStore 绑子代理会话 store 做字符增量估算（运行中请求未入库，DB 无实时数据；150s 采样实锤零 running 行），思考文本不进 rows 时退回纯状态词；工具动词「正在运行子智能体」压成「子代理运行中」（web 同步文案）；同日多槽位化：turn-stats 暴露 runningSubagents 全集（并行时 rowId 前 8 个），每子代理独立绑定/2s 节流，主 chip 显示合计速率（并行 ≥2 时动词后缀 ×N），chip tooltip 与子代理明细面板逐个实时展示运行中估算（tooltip 随原地改字同步 __tip 重画；面板 800ms tick 原地刷新 .subrate，汇总页运行块含 DB 尚无记录的新子代理） → v98 额度实时选源恢复（v4-model-config 观察 + quota-providers 全窗快照上报 + byProvider 定向刷新、空选择 fail-closed）与 sub2api 额度 UI（今日/本月窗口、窗口行内金额明细、Key 总额度、订阅截止、账户余额标题） → v99（主线并流）tooltip 伪边界 leave 过滤：Chrome 悬停链收缩/重算会补发 DOM 内部的 documentElement/tip mouseleave，tipLeaveAt 贴边判定后取触发时刻最深 :hover 元素甄别，仍悬停在本档具体元素上即伪 leave 一律忽略交回 mousemove 流（主线 v100 滚动豁免=本链 v106 同义，不另列） → v99.1（主线并流）apiKey 模式 BigModel/Z.ai（bigmodel-api[-N]/zai-api[-N]）额度 chip 标题家族判定（issue #68；数据链在 quota-client） → v99.2 思考中计时随语言本地化（中文「1 时 2 分 3 秒」/英文「1 h 2 m 3 s」，空格分隔、零段照旧省略）；回答末尾行采样时刻改完整中文日期时间（⏱ 2026 年 10 月 23 日 11 点 20 分 28 秒，token_rate.py format_turn_line 同步改版） → v100 设置面板分区导航（ZCode 设置侧栏同款：左栏三组分区导航 + 内容区单分区显隐，激活项 aria-current="page"，选择持久化 zusage3.sec；面板窄于 620px 时导航收成 icon rail） → v101 设置面板高度在打开瞬间按内容自然高锁定（切分区不再抖动，resize 只收紧不放大） → v102 额度源预设模板（CC Switch/magpie 同款选模板只填 Key：官方域变体 chip 一键写入 secrets baseUrl，minimax 可信域机制推广到 siliconflow 币种随域；deepseek/openrouter/kimi/anthropic/mimo/volcano 附控制台取 Key 链接，走 openExternal 桥） → v103 额度源列表卡片化布局（每源圆角卡片+间距，凭据框限宽 420px，长说明段落补水平边距；纯 CSS，结构行为不变） → v104 源状态文案补 disabled=已关闭映射 + 主进程对显式关闭源统一报 disabled（修「开关已关却显示待查询」矛盾）；刷新/获取 Key 按钮补 title 提示，关闭源的刷新按钮禁用 → v105 「上下文容量」弹层（hover-card-content）内压缩上下文按钮：命中率行下方全宽胶囊按钮（原生 secondary 配色全走客户端语义变量），弹层关即卸载（Radix 无 forceMount）故 body MutationObserver + heavy 对账双触发、DOM 存在性幂等（多实例安全），插入锚=「剩余额度」border-t 段前（缺则容器尾）+位置兜回；点击弹原生 AlertDialog 视格确认框（遮罩/Esc/外点关闭、Enter 确认），确认后优先走 fiber 上原生残留的 onSendCompressionCommand("/compact")（SessionPane 压缩入口，不动输入框草稿），缺失回落官方 E2E 输入桥 __zcodeLexicalInputE2E.setText + 发送键（Lexical 直写 DOM 不生效，禁用该路径；草稿非空拒绝） → v106 额度 tooltip 滚动豁免：hideTipsOnScroll 不再收 quotaTip（chip 固定 composer 工具行与 gitTip 同理），修思考中流式输出自动滚动致悬停弹出即灭；chip 随宿主重建 detach（无 mouseleave）由 scanRateLines 加 isConnected 健康检查兜底收起 → v107 压缩确认框补行为提示：压缩进行中发送新消息/停止会打断压缩（实测 16:27 新 turn 启动同秒 compact turn TURN_CANCELLED，cancelled_by_user=1；引擎对该次摘要流挂起 134s 无首 token 也不重试 retryable=0），确认框加 hint 行中性告知 → v108 压缩主通道按用户指定改为字面 "/compact" 输入提交（E2E 桥 setText+发送键；流式中 v4-stop 可见/草稿非空/发送键 disabled 三重拒绝），fiber 命令信封降兜底；hint 升级为「通常需 2-4 分钟且无进度反馈」（DB 实证：全库 compact 请求无首 token 但正常完成，72s-9.6min，14:44 同会话同模型 165s 成功先例；16:25/16:43 两次「卡住」实为 2m20s 被新消息 TURN_CANCELLED，非故障） → v109 压缩主通道按用户指定改回直接调会话发送接口（fiber onSendCompressionCommand 命令信封：不碰输入框/发送键、流式中交引擎排队，修字面输入通道在生成中被发送键禁用卡住的问题），字面 "/compact" 输入提交降兜底（三重门控仅作用于兜底） → v110 压缩提交函数改在弹框打开瞬间（弹层必存活、锚点几何可信）解析并缓存，修复确认时弹层已被 Radix 卸载、几何重解析退化为「离视口左上角最近」致多分栏把 /compact 发进错误会话（P1）；兜底字面输入通道的流式/发送键/草稿三重门控全部前置到 setText 之前（拒绝不再残留草稿）；Enter 确认限定焦点在弹框内（无焦点陷阱下防焦点外 Enter 误触发确认） → v111 额度 chip 默认展示：quota_enabled 缺省开（显式 false 才关，真值链在 inject-main）；chip 二级门控 not_configured/unsupported 从静默隐藏改中性灰提示「额度 未配置/暂不支持」（源被 ⚙ 显式关闭仍隐藏），tooltip 补 info 分支引导配置 → v112 Start Plan 免费档池（quota-client 新增 zcode-start 适配器走 zcode.z.ai billing/balance 独立链，与 coding plan 的 monitor 端点分池；选源路由与 quotaFamily 判定补 start-plan 分支修 start-plan pane 误读 GLM Coding Max 池；chip 增「套餐」分段（windows.plan，one_time 发放池聚合已用%），tooltip 套餐池行按 expires 标记切「到期」措辞） → v113 夜间审计加固：quotaBalanceText 内建转义（currency 是远程响应字符串，chip/tooltip 双 innerHTML sink；parts label/amount 单次转义修双重转义；「其他源」行标签转义归位；aria-label 走 plain 纯文本变体不读实体）→quotaTip 补内容签名幂等 __zuTipSig（同 gitTip，悬停期间周期对账不再打断文本选择）→子代理明细面板数据签名幂等（滚动位置/选择不被每 1.5s 推送整面板重建重置；运行中估算仍由面板 800ms tick 原地刷新）→额度 chip 签名重写保留 zu-qbusy（点击刷新动画不被推送截断，同 git chip）→⚙ 源列表 id/label/preset/keyUrl 属性级转义 aEsc（custom:<providerId> 可含用户自定义名）→live 速度 span 的 speedView.text 过 ttEsc（工具名是宿主/MCP 可控字符串）→渲染桥两处订阅回调尾部 updateLive() try 包裹（异常不冒进宿主 store 通知分发，诊断键 subLiveErr/bridgeLiveErr 记录） → v114 积压清单清扫：remoteCache/remoteTodayCache/richTextCache/richTextAttempts 上限淘汰（长会话防无界增长）；dispose 清理补 __zusageDeliverTurnText/__zusageSidWs/__zusagePaneScopes（旧代闭包自卫之外的清理完整性）；诊断 lsVals 只转储 zusage 命名空间的 localStorage 键（宿主其余键值不进 diag 文件） → v115 渲染循环省电（上游 xhwxt PR #26/#28 同源问题）：幽灵子树/遮挡命中/模态判定加 TTL 缓存（120/150ms，命中绑定元素矩形+模式），track 在 document.hidden 时整帧跳过；未采纳其 600ms↔2s 调度降频（heavy 600ms 对账是与 render 并列的 React 重写兜底契约，降频会让增强节点裸奔 2s） → v116 「思考中」卡死修复（源码复核定案）：v87 合成分支条件收紧——仅「空窗口非终态（draft 空窗，v87 本意）或 control.phase=running」才合成思考中，删除「行非空」析取项（宿主 wire 快照 rows.window 恒为全序尾 60 行，末轮超窗的闲置会话整窗无 turnHeader，旧条件使其永久点亮思考中、切回重绑重新计时）；思考计时锚定 turnHeader.startedAt（宿主创建 header 恒写入，重绑不清零，缺字段回退首观测）→ v117 悬停命中区扩到整栏（fork lliangworld b21e3cf0 同源收编）：条目空隙/分隔符按 sep 中线就近归属、尾部空隙归末位条目，⚙ 与空条面维持保持不动；防闪烁改由节流+幂等承担 → v118 无障碍与主题重构（并行会话批次）：条目可聚焦（span tabindex / zu-sub 真按钮 + aria-label）、键盘可达 tooltip（focusin/focusout + Escape 收起）、focus-visible 焦点环、SVG 图标与思考动画改 currentColor 随主题、⚙ 面板请求-回执协议（requestId + __zusagePluginResult，feedbackVersion 1）、quota 源操作错误语义、统计行开关即时重扫 → v119 插件自动检查改为每 1 小时，更新区双语提示更新器变更需完全退出并重开 → v120 Git 手动刷新改请求-回执协议（askGitRefresh 带 path/requestId，主桥 gitTick 完成后经 __zusagePluginResult 回执、在途请求合并等待，按请求 path 校验结果）+ 状态条 aria-live sr-only 播报区（套餐额度查询中/Git 刷新状态）+ ⚙ 面板高度上限 82vh→90vh + 模态判定改按可见 dialog（display/visibility/opacity 过滤） → v121 状态条 .ico 与 ⚙ 齿轮图标盒由 calc(字号+4px) 改为等宿主字号（24 格线性图标墨迹只占盒 75–83%，18px 顶满 1.3 行盒显大，且加法常量令比例随字号漂移 1.33×→1.20×；用户实机定 1.0×，.eb .ico 12px 特例不变） → v122 Git chip 展开测量完整宽度并留 32px 迟滞余量，切断宿主 compact 反馈环（issue #100） → v123 Git chip 锚点按电脑操作→上下文→模式→思考回退，排除隐藏探针并随可见锚点迁移（issue #103） → v124 Git chip 固定左侧操作区，移除右侧上下文/思考回退 → v125 思考计时中文全紧邻「7分16秒」（时段间空格去除，用户要求；英文「7 m 16 s」不动） → v126 思考计时英文数字与单位紧邻「7m 16s」（时段间留空格，用户要求） → v127 tok/s 速度十档色（TPS_BANDS 唯一事实源，原始值分档含下限不含上限：<40 低速红 / 40–70 一般黄 / 70–150 流畅绿沿用原三档类名与实测色，150 起新增蓝紫系 zu-teal/zu-sky/zu-azure/zu-violet/zu-purple/zu-magenta，≥2000 Ultra 静态蓝紫渐变 + ✦ 星点（::before content:"✦"/"" AT 静音、@supports 外纯紫回退，浅色组同名覆盖渐变）；估算态与完成态同表分档（用户规格，原「估算态不分档」废止），无效值（负数/NaN/±∞）一律中性 dim 或回退 DB 绝不判低速，DB 回退分支负数/非有限不再渲染 chip；tooltip 档位行改动态「名称 · lo–hi t/s」消解 toFixed 舍入边界歧义，另加静态「颜色对照」图例（十档数值↔颜色升序一览，档位类与条面同源随主题切换）；额度正常态改额度蓝 #78a9ff/浅 #315fc4（.zu-qseg 专属基色，不碰全局 .ok——上下文与速度前三档仍绿），周期标签拆 zu-qlabel 子节点中性次级色常规字重（textContent/aria/tooltip 不变），quotaSegs 补 isFinite 门防 NaN/±∞ 落正常蓝；正常态再改 CCometixLine 同源柔和低饱和（用户规格）：普通窗灰蓝 #8abbd0/浅 #276f86、7 天窗按 quotaSegs 结构化 key 挂 zu-qweekly 淡紫 #b69ad8/浅 #76509f（不匹配显示文本），周期标签与数值同色成组仅标签降字重，上下文按钮正常绿改 #72c9a2/浅 #187b58（限按钮作用域，速度与全局 .ok 不动）） → v129 模型拉取分区（收编 HHQ-666/zcode-model-puller，MIT）：⚙ 基础组新分区列宿主 provider_config.json 的 API Key 型自定义供应商，经主进程拉取其 /models（候选端点探测、OpenAI data/Ollama models/顶层数组形状解析、Bearer+x-api-key 双头），弹窗勾选（已添加/新模型徽标、搜索过滤、全选/清空/仅选新、选中计数）后经 model-pull-apply 最小写回（personalModelIds+modelOrder 追加、providerModelRules 复制同供应商模板条目、同目录原子替换+滚动备份 .zusage-bak、未知键保留）；key 只在主进程内存、只发该 baseUrl 本域，不回渲染端不进日志；请求回执 20s 兜底超时（旧主进程无 action 时提示完全重启而非永久 loading） → v130 拉取算法吸收 GLQQX/zcode-model-discovery-patch 与 linguo2625469/zcode-patcher：字段别名全集（id/modelId/name/model、context_length/contextWindow/context_window/limit/limits、max_completion_tokens/max_output_tokens/maxOutputTokens/limit/limits/top_provider、payload 增 result 形状）、多模态感知（architecture.input_modalities/input_modalities/modalities.input + vision/supports_vision 布尔 ⇒ 宿主 inputFormat 稀疏能力位，缺位写实 false）、思考档位感知（supported_efforts 去重截 16 ⇒ reasoningLevel.values）、models.dev 公共目录补缺（并行拉取 5s 超时失败静默降级、id 精确→basename 唯一匹配、字段级供应商优先、key 与本机数据绝不发往目录、进程内 1h 缓存）、applyModels 按模型写实 config（contextWindow/inputFormat/optionSpecs；元数据走主进程 fetchCache 闭环、渲染端只回传 id 无法注入字段；模板带 map 表达式的 optionSpecs 整体不覆盖防 values 换名失配；无依据字段保持模板原样、不编造默认值）；弹窗行新增 ctx/out 可见小字与档位 title，分区说明补 models.dev 联网披露；review 修复：勾选表/已添加表/metaById 改 null 原型（模型 id 来自远端，__proto__ 等键静默失败丢勾选态）、实例 dispose 同步摘除模型拉取弹窗与 Esc 监听（原仅整体 dispose 摘除，pane 关闭后弹窗跨代泄漏且确认回调 inactive 早退卡保存中文案）、重开面板停在模型拉取分区时立即刷新列表、请求兜底超时 20s→25s（主进程最坏双端点 20s 防假超时）、主进程响应体 8MB 限长解析与 tmp 文件名带 pid 防双实例竞写 → v131 额度/上下文五档色（用户规格 2026-10-27）：CTX_BANDS/QUOTA_BANDS 唯一事实源（{min,cls} 有序表，bandOf 从高到低首个命中），阈值 30/50/80/90（含下限不含上限）——额度 calm/norm/mid/high/crit=emerald/sky/amber/orange/rose（暗 400/浅 700），上下文 calm/norm/mid/high/crit=slate/indigo/violet/orange/red；data-zusage-band 与 zu-qb-* CSS 双主题成对；pct span 与 SVG 环一律继承按钮 currentColor（.zu-ctxpct.ok 系独立色废止）；tabular-nums 原已覆盖 .zu-quota/.zu-ctxpct；v92 百万窗口提前预警（40/60）与 v127 额度正常态灰蓝/7 天窗淡紫（按窗口类型着色）随「仅按百分比」规格废止；额度 ≥100% 满档保留呼吸闪烁特效（zu-qb-exc，用户规格；90–99 为 crit 纯色）；压缩过程态（exc）优先档保留；余额/Key 额度段挂 calm 档色 → v132 模型拉取挂载点迁移（用户指令）：⚙ 设置分区删除（ZU_SECTIONS/section/ensureMpProviders/syncMpList/startMpFetch/mpFeedback 全撤），改挂官方「模型设置⇒自定义供应商」的「+ 添加模型」按钮左侧（锚 data-testid=model-provider-add-model-button，额度 chip 同款 enhance/restore 契约：render/heavy 双对账+位置兜回+自清选择器 .zu-mp-host）；供应商归属优先读设置页表单 http(s) Base URL 归一化匹配（唯一命中直拉），否则单供应商直用/多供应商弹 zu-mp-pick 选择列表/无供应商弹提示；按钮视觉复刻原生 secondary 视格（同页 Tailwind utility bg-secondary h-7 rounded-lg），⚡ 图标 stroke currentColor；弹窗抽通用壳 openMpShell（勾选弹窗/供应商选择/错误提示共用），apply 成功关弹窗由宿主自动刷新列表；供应商归属改主判定=当前选择的供应商（读宿主源码定案：导航项 testid=model-provider-nav-item-<nodeKey>、custom 项 nodeKey=custom:<providerId>、选中项 data-state=selected），providerId 精确匹配不受编辑草稿影响；Base URL 匹配降兜底（专用 testid model-provider-base-url-input 优先于表单启发式），弹窗对齐 HHQ 形态（⚡统计标题/搜索占位/仅选新模型计数/已选中 n 个模型/蓝实底确认钮）并自带 .zu-light 随宿主主题实时换装；review 二轮修复：上下文按钮浅色档补 data-zusage-armed 特异性（浅色主题 norm~crit 曾被暗色 0,3,0 规则恒胜）、model-puller 非 ok 响应体显式 cancel（undici 连接卫生）、宿主按钮 ml-auto（锚容器 justify-between 三子项均匀分布致按钮居中）、确认钮改固定蓝 #3B82F6/#2563EB（客户端 --color-brand 深色主题是白系，白底白字隐形）、拉取按钮仅在选中的是 custom 供应商时挂载（锚 testid 全局唯一，内置/套餐页同 testid）、拉取中按钮文本「拉取中…」+图标旋转（原透明度脉冲无感知） → v133 Git 计数缩写（用户规格 2026-10-28）：chip/tooltip 的行数·条目·↑↓·冲突计数 <1万原值，≥1万 中文（cnUnits 判定）万/亿、英文 k/M/B（k 门槛刻意抬到 1万，与 token fmt 的 K≥1000 不同，小写 k 至多两位小数去尾零紧邻）；仓库个数与 aria 播报保持原值 → v134 额度与上下文保留既有阈值并统一绿黄红三档视觉；统一字号为宿主基准减 1px，周期标签加粗并微调分隔符 → v136 编辑项目弹窗源文件夹行在名称下方显示完整路径（纯 CSS ::after attr(title)，零 DOM 注入 React 无感；.truncate 限定本地行、排除 fixedFolder break-all 全路径行防重复，多文件夹每行各取各的 title；长路径自动换行不做省略号（宿主 truncate 的 nowrap 继承进伪元素须显式 white-space:normal）；规则挂条样式表、由 <html> data-zusage-pp 门控，⚙ 通用区「项目完整路径」开关 zusage3.projPath 默认开即时生效；顺带清理未提交编辑遗留的 spawnInstance 陈旧重复块 566 行死代码并复原被覆写的 issue #55 注释） → v137 源文件夹行点击即用系统文件管理器打开该目录（用户规格 2026-10-28，mac/Win 双平台）：主通道宿主桥 openInFileManager（Windows shell.openPath / macOS open 带 Finder 与 shell 双回退，raw path 免编码），旧主进程降级 openExternalFile、openExternal(file:)（白名单含 file:）；远程项目编辑器按 virtual-project-existing 标记排除，fixedFolder 行不在选择器内；多 pane 重复委托 500ms 同路径去重，document click 监听随实例 dispose 摘除；行加 cursor:pointer → v138 重置卡倒计时改时分秒全档恒显（并行会话 rstmerge 线并流收编，用户规格 2026-10-28：精确到秒、随 600ms 对账实时逐秒跳动，rstSpanText 中文数字单位紧邻「3时05分30秒」、英文数字单位紧邻+时段间空格「3h 05m 30s」；rst tooltip 补 Escape 收起（v118 键盘可达契约）；⚙ 倒计时阈值语义不变——并流时保留 rstCdh 持久化，对方运行目录构建因旧基线缺失而误删，其 18:42 rstmerge 部署曾覆盖本项目 v136/v137 后经本线合并恢复） → v139 合并 fork/main v1.5.5 线（PR #121 重置卡徽标、#122 倒计时秒级、#123 templateRules 回填、安装修复与 v1.5.5 发版）时收编遗漏的 model-puller 套餐源判定（4e431cc：detectSelectedCustomProviderId 带 anchor，BigModel 付费套餐详情页按 GLM Coding Max 付费卡区分放行、Start Plan 免费卡页不放行；挂载门控 btn 先查 + mpAnchor 诊断）——本项目快照缺该段曾致 overlay-model-pull 挂载契约测试红；overlay 版本线自此与对方 v136 撞号线并流，按合入顺序顺延 → v140 收口审查修复：openProjFolder 对 invoke 通道（openInFileManager/openExternalFile）挂空 catch——旧主进程无 handler 时异步 reject 会刷 unhandled rejection；review-fix-merge 流程产物 → v141 ⚙ 更新区在 API 限流且渠道清单兜底也失败时引导 GitCode 镜像口令（清单兜底本体在 plugin-updater/plugin-release 主进程链） → v142 ⚙ 通用「状态条样式」双主题 opt-in（zusage3.theme 独立持久化，默认关=现状）：药丸形态=所属输入卡下方居中、内容定宽，.zu-pill 经 --zu-pill-* 逐项拷贝所属视觉表面（Highspeed 外壳优先）计算样式，随宿主主题/hover/focus/Highspeed 实时跟随——pillSurface 统一取色/定位/让位锚点，body 子树 MutationObserver + 祖先属性观察捕捉外壳原位增删与搬移（不依赖 600ms 对账），80ms 过渡采样按目标计数、表面搬离自动停止；条面精简：缓存命中率/请求次数/轮数/耗时/首字收进 tooltip（0 命中也显示 0%），窄窗 .zu-main 横向滚动 + focusin 滚入可视区、切回默认复位 scrollLeft，不触发默认态收缩/渐隐；⚙ 面板宽度在药丸下跟随所属卡（不再跨分栏），主题 radio 按实例分组 name 防多面板互斥；数据重建先绑 __tip 再恢复焦点，aria-describedby/tooltip 不丢；modalOpen 豁免 zusage-panel 自有面板（修设置面板被误判宿主模态整条收起） → v143 药丸收口审查（review-fix-merge）：8px 双间距按宿主实测几何收敛——adjustPillBottom 沿所属 pane/dock 实测矩形补足让位并带 floor/不增长护栏，无法让位的绝对定位布局 visibility 安全隐藏（无每帧显隐抖动）；pillMarginTarget 落在 .chat-composer-input-surface，Highspeed 退出后默认卡重解析（composerCardOf 优先原生 data-testid 输入框）、宿主 margin 变更原值+优先级还原；悬停 tooltip 在 pill 下实时刷新隐藏明细并保留选区/滚动，焦点恢复区分 Escape 关闭与悬停接管；modalOpen 纳入 alertdialog；协调器候选补可见性过滤且已绑定输入框豁免 45% 阈值（上下分栏不再反复挂卸）；表面祖先观察改快照重建防泄漏 → v144 ⚙ radio 对齐修复：.zu-settings-langs/.zu-theme-options 的 label 显式声明 flex+align-items:center+gap:6px——原 label 继承 .panel label 的 flex-start 顶对齐（gap 14px），radio 圆钮相对文字中线偏上约 4.5px；新规则 (0,2,1) 特异性覆盖 (0,1,1) 基础规则，实测居中 delta=0 → v145 切回默认主题补还原 bar.style.visibility（pillUnsafe 安全隐藏是 pill 专属态，写入点仅 track 的 pill 分支；此前 pill 隐藏态下切回默认条永久不可见，十路评审 P1） → v146 精简模式（theme 第三档 compact）：条永久隐藏但保留 DOM（<style>/ariaLive 随条存活、heavy 保条对抗 React 清子树）；生成速度改挂工具行 .zu-tsb（重置卡左侧，挂载/位置兜回/签名幂等照重置卡同款），内容=zuBarSpeedView 桥两态或 tpsBand DB 回退、无有效样本不渲染（用户拍板）；tooltip=速度读数+状态条摘要（本轮/会话/工具/今日/子代理，逐格开关继续生效、子代理行点击开明细）+tpsBandLegend+「打开设置」按钮（镜像齿轮开启分支，面板精简下贴输入卡定位）；updateLive 10Hz 心跳原地跟随；非精简主题 syncTpsChip 门控摘除；诊断 mode=compact → v147 精简模式速率 chip 挪前导区（用户规格）：git chip 左侧——git 在时插其前、git 不在时占其锚位（cua-entry 后方/前导区末尾），两侧位置兜回收敛为 [锚][速率][git]（git 兜回容忍速率占相邻位防逐拍拉锯）；前导区发现失败回落尾随区（重置卡/额度组左侧） → v148 精简速率 tooltip「打开设置」按钮右对齐（用户规格）：footer 改 flex 布局，说明文本 tps-note-t 占据剩余宽度、按钮 margin-left:auto 推至最右，长文本换行不断布局 → v149 精简速率 tooltip 摘要行单位 tok→token（用户规格，与回答末尾统计行的 token 措辞对齐） → v150 修复精简模式 git chip 永不挂载（用户报告）：v147 的 git 兜回容忍条款（速率占锚位时不挪）误拦首次挂载——速率 chip 常驻锚位时 enhanceGitChip 每拍判"已就位"跳过插入；改为 chip 未连入 DOM 时无条件首挂（落速率后再由速率兜回收敛 [锚][速率][git]），容忍只用于已挂载的位置保持 → v151 工具状态词改版（用户规格）：Bash 动词「正在执行」→「工作中」，未知工具回退同改（正在执行 X→工作中 X）；工具计时分隔去中点（正在读取 · 4.3s→正在读取 4.3s 一并生效） → v152 工具动词 Read「正在读取」→「读取中」（用户规格） → v153 工具执行状态词定稿（用户规格）：Bash 与未知工具回退「工作中」→「执行中」（无名词回退英文 Working→Executing 对齐） → v154 工具动词全面改「X中」体例（用户规格）：写入中/编辑中/搜索中/获取网页中/更新待办中/读取待办中/运行技能中/读取上下文中/发送消息中/获取任务输出中/停止任务中/编写工作流中（Read 读取中、Bash 执行中、Agent 子代理运行中此前已改；英文标签不变） → v155 审查修复批（review-fix）：①compact 下 positionSubPanel 被隐藏条僵尸 .zu-sub 抢锚（零矩形把明细面板钉左上角）——chip 优先锚；②速率 tooltip 内容含秒表，悬停中 10Hz 整片重建吃掉「打开设置」/子代理行点击——显示中内容变化冻结只跟位置；③track compact 早退补两面板周期跟随；④自清选择器补 .zu-tsb、跨代采纳 chip 统一挂装（__zuWired 防重）修复热更后悬停/键盘失效；⑤closeSettings 焦点归还校验 offsetParent（compact 下不落隐藏 gear）；⑥enhanceGitChip 重复 var slotNode 清理。Web 同批：①③⑤（mousemove chips 归属校验只接本实例）+chip focus/blur 键盘可达对齐桌面 → v156 上下文按钮增强开关（issue #141）：⚙ 通用区新增「上下文按钮增强」checkbox（localStorage zusage3.ctxEnh，缺省开、仅显式 "0" 关），关闭走 enhanceCtxButton 关闭分支还原原生环/百分比且重置卡徽标继续维护（restore 顺带清徽标后立即重挂） → v157 修复精简→默认切换残留空壳细线（用户报告）：compact 期 render 短路会让空壳条面（热更占位/清子树后未填过）因签名相等一直存活、切回默认露出细线数十秒；①离开精简立即恢复 display（compactHid 区分初载 none，初载不提前露条保 pill 定位契约）；②离开精简强制条面重建一次（lastHtml 清空）；③compact 短路加 main.children.length 门——空壳先补一次完整渲染（条隐藏不可见）；④render 公共尾部补 syncTpsChip（短路/直通两路都经）→ v158 并流 fork/main cmdkW 线（PR #140，原线 v146 与主线 v146 精简模式撞号按合入顺序顺延）：宿主命令中心（⌘K 搜索弹框）加宽加高开关（⚙ 通用区，zusage3.cmdkW 缺省开）：条样式表规则 max-width:max(32rem,80vw)!important（原生上限=宿主 quickPickDialogClassName 的 max-w-lg=512px，弹框基础类自带 w-full 窄窗本就满宽，故小窗保持原样）与高度同规格（弹框根 max(90dvh,calc(100dvh-6rem)) 不低于原生上限，cmdk 列表 440px 硬顶放宽为 max(440px,calc(90dvh-15rem)) 小窗保底），<html> data-zusage-cmdk 属性门控（applyCmdkW，与 v136 projPath 同款），:has(>[data-slot=command][cmdk-root]) 只命中 cmdk 弹框——命令中心/任务搜索/快捷指令共用该样式常量一并放宽，设置页等普通 Dialog 不受影响 → v159 重启提醒开关（issue #139）：⚙ 插件更新区新增「更新后提醒重启」复选框（zu-restart-notice），经主桥 restart-notice 动作原子写运行时 config.json 的 restart_notice（缺省开、显式 false 才关、异常值不静默）；session-start hook 的 session_notice 读同一键，关闭后每个新会话不再注入 🔴 重启/安装提醒引用块（/install-overlay 命令行输出与自动安装失败、桥补装的故障提示不受控）——工作流模式多会话不再被逐会话植入提醒  → v160 Skill 运行期状态词显示「技能名·执行中」（用户规格，如「查阅·执行中」+计时）：turn-stats runningTool 透出截 160 字的 inputText，overlay 端 zuSkillName 提取 JSON name 字段（正则兜底、控制字符拒绝、超 24 字省略号截断），取不到回退「运行技能中」→ v161 状态条新增「项目累计」格：会话累计右侧渲染本项目（session.project_id）全部会话聚合（含子代理，口径同 session_usage；远端/不在本地库无字段不渲染），⚙ 状态条显示加「项目累计」开关（show.proj，默认开），精简摘要加同款行 → v162 状态词流光（用户规格）：速率 chip 纯状态词态（思考中…/工具动词/技能名·执行中）复刻宿主 .zcode-loading-label 同款流光——subtle→foreground→subtle 渐变 background-clip:text、1.4s 横向扫光、reduced-motion 停用；类名/关键帧自有命名（zu-shimmer/zu-loading-shimmer）不依赖宿主全局类；带 t/s 数值的估算/真实/DB 回退态不含 → v163 会话累计/项目累计 tooltip 增按模型明细行（top 8 按总量降序 + 「另有 N 个模型」，轻量行无 models 字段不显示）→ v164 tooltip 收口（用户规格）：模型明细全量展示去「另有」折叠、总和行置顶、键列自适应宽不换行、时间范围行 sticky 吸底（rt-pin，五个 tooltip 统一）→ v165 模型明细表格化对齐（rt-models display:table，整块共享最宽键列，token/次数列纵向对齐）→ v166 会话累计/项目累计时间范围精确到秒（fmtStartS，用户规格；其余三格保持到分）→ v167 模型行去 rt-atom（Chromium 表格内在宽度在 inline-block 边界断行致数值折行，真实浏览器实测）+ 带 rt-models 的 tooltip 宽度帽放宽 860px（zu-tip-wide，取最宽一行）→ v168 格面计数改 fmt 万/亿口径（用户规格：≥1万 N.NN万、≥1亿 N.NN亿；本轮次/会话轮次/项目会话次/工具总数四处，tooltip 与精简摘要保持原值）→ v169 同容器双条去重（Windows 用户报告：最小化/还原窗口来回切出现两根状态条）——宿主窗口状态切换可能短暂保留旧视图副本/重建编辑框，协调器瞬态出现两实例两根条落进同一张卡；heavy 对账每拍扫描：同卡可见 .zusage-root >1 或两根 body 兜底条矩形重叠过半时，data-zusage-slot 大者 hideBar 让位（对手消失经 track 自动复显；拆分窗格各卡各条不受影响） → v170 tooltip 计数同口径（用户规格）：各 tooltip 标题/规模/工具/请求行与模型行、精简摘要行的次数/轮数/会话数全部走 fmt；子代理明细面板保持原值 → v171 修 issue #147（社区 @Mc-GrowlR 报告并给出方案，Windows 10 + ZCode 3.17.1）：划词 side chat 面板容器无 data-pane-id，被协调器 auto 兜底键当作独立 pane，同窗出现第二条状态条（Radix presence 常驻挂载，面板收起后幽灵 composer 仍持续命中扫描）；窗口存在真实 pane 键时丢弃 auto 键——老宿主全部候选均为 auto（单键）单实例行为不变、shadow/iframe 空文档兜底不受影响 → v172 待重启/待更新改由 ⚙ 齿轮红点提醒（restartNotice 开关改为控制红点；会话内文字重启提醒取消，plugin-updater 推送 markerAt 作红点代际，点进「插件更新」分区记为已查看）+ ⚙ 更新页「重启 ZCode」按钮（二次确认，主进程 relaunch 动作）+ 移除自动安装开关（hook 未注入一律自动装，auto_enabled/INSTALL_MESSAGE 会话出口删除）   // 悬停 ⚙ 面板可见；版本号随代际递增 → v173 强制 K/M/B 单位开关 → v174 辅助对话独立状态条（宿主 tabId 成键 + 实例配额 4+1、桥 scope 精确绑定、确定性统计行按会话根归属）→ v175 辅助对话回答末尾富文本与主分栏同规则（显式本地 scope + isCurrentTurn 活跃轮限定 + --current 的 promptTs 守卫；修宿主 modelDurationMs 只累计高速供应商致占位行永久「生成时长缺失」；富文本收集后统一发起、同 SID 只追活跃轮且 epoch 粘滞防多轮搅动） → v177 review 修复批（10-agent 全量 review 闭环）：双条去重抑制不再被 track 每帧复显打穿（v169 Windows 双条场景实际失效的根因，复显前查 dupSuppress、heavy 每拍重评估解除）；精简下速率 chip 被摘除后子代理明细面板保持原位（不再回落隐藏条内全零 .zu-sub 抢锚钉视口左上角，web v103 同款）；精简短路块恢复 syncTpsChip 数据点 reapply（2976478 挪公共尾部后短路 return 到不了、与 git chip 不对称）；relaunch 无回执 4s 提示主进程可能是旧版需手动完全退出（旧 pollPluginRequests 白名单外动作静默丢弃）；待办红点指纹改分量级比较（更新装完后 latestVersion 分量退出不再误复亮）且 ack 幂等早退前先收敛本窗口红点；cnNum 切换补富文本 unitEpoch 在途竞态守卫（同 forceKmb）；detRootEl 落在宿主 data-session-id 写入窗口期时 heavy 按拍补算自愈；精简说明文案对齐 v147 挂载位（前导区 Git 左侧）→ v179 自动压缩阈值注入：⚙ 开关+模式+数值+状态行（enginePatch 随插件状态回推，__zusagePluginState 种子+拷贝行同 v172 纪律），主进程 engine-patch.cjs 按引擎 SHA256 白名单对 glm/zcode.cjs 打阈值改道补丁（锚点唯一性+use strict 指令位校验 fail-closed，hook 缺席/返回空双兜回 fail-open），阈值 autocompact.json 由引擎 hook 每轮决策 mtime 缓存读取——数值热生效、补丁冷生效（已运行 agent 子进程下个 spawn 起用）；ctx 按钮 hover 面板加「自动压缩 ~X%」行（acInfoText 按标称窗口口径，21K 预留近似还原）；关闭开关=按当前内容反向还原引擎字节；阈值任何形式钳 1% effective 地板防连环压缩→rapid-refill 熔断→ v180 重启按钮错位守卫（issue #158）：主进程 pushPluginState 携带 relaunchSupported 能力标记（与 relaunch 分支同文件、天然同步），浮层缺标记时隐藏按钮并显示「完全退出后重开」指引（syncUpdate + 点击守卫双处）；主进程 pollPluginRequests 白名单外动作兜底回执 unknown action，重启回执明确区分「主进程是旧版本」 → v183 子代理行内实时速率 chip（v4 Agent 行 testid 后缀即 childSessionId、与 v97 槽位键同源：运行期读槽位估算、完成后读泵快照 sub.list 真实加权速率；TPS 十档色；悬停 tooltip） → v184 ⚙ 新增「子代理行内速率」开关（state.show.subRate，zusage3.show 整包持久、默认开；只门控行内展示） → v185 实机修复批+review 修复批：后台子代理在宿主注册表无现成 store（运行期估算自 v97 起从未真正工作）→桥 v2 acquire 访问器按已验证 scope 解析子会话租约（仅 sess_subagent_ 前缀+本地）；tooltip 构建器改收数据包（buildTip(el.__zuT) 约定）；截断改从尾部取（保最新派发 8 个）；SUBRATE_DIAG 提模块级；诊断按 handle 判绑定；实例 dispose 摘行内 chip→ v186 本会话平均 token/s（PR #157 收编）：状态栏完成态主数字改会话加权平均（zusage avg_tps：Σ有效输出÷Σ生成窗口，main_turn 段、不含子代理），「均」前缀+按均值分档，最近一段/最近一轮退 tooltip；速率行/CLI 加「会话均」，精简 chip 同步；updateLive 会话归属取本 pane 行（lastView.session），缺席回退原行为→ v187 补回 v181 工具组状态词（PR #161 合并时 turn-stats runningGroupOf 块与 overlay 消费分支遗漏入库，仅存于运行目录热修副本）：turn-stats 复刻宿主 exploreGroup/executeGroup 合成规则（≥2 连续同类行成组、半截 JSON defer 透明、startedAt 锚定组首行），运行行落组尾时状态词显「查阅·执行中/终端·执行中」替代逐工具动词，计时从组头起算 → v188 自动压缩阈值注入按验收反馈简化：开关默认开（主进程 auto_compact_patch 缺省开、显式 false 关）；UI 只留百分比数值（留空=跟随引擎默认），模式下拉移除（引擎层 enabled:false/tokens/buffer 协议保留兼容，配置文件手写仍生效）；标题改「自动压缩上下文阈值注入/压缩上下文阈值数值」；状态行补 14px 水平内边距与 label 文本对齐 → v189 hover 面板阈值信息行移到「压缩上下文」按钮上方并追加下划线「调整」链接：点击复用 gear.click 完整路径打开 ⚙、切「通用」分区、scrollIntoView(nearest) 定位阈值数值行并高亮 3 秒（.zu-ac-flash，计时器实例级归属 dispose 清理）；info 结构改首文本节点+常驻链接（整行 textContent 覆盖会抹掉链接） → v190 三处验收微调：hover 阈值行 text-align:left（与卡内其它行对齐）；高亮改琥珀左条+淡底（--color-brand 在宿主主题是白色系，outline 描边观感像输入框焦点）；⚙ 注入开关关闭或主进程未加载时数值行整行 hidden → v191 hover 阈值行 token 数改走 fmt()：万/亿/K·M·B 与状态条、tooltip 同一转换链（跟随中文单位开关与强制 KMB 开关，中文至多两位小数去尾零） → v192 hover 阈值行布局：去掉自加 6px 下边距（间距交给宿主 space-y-3 的 12px 节奏，与「平均缓存命中率」行 pt-3 距分割线一致）；行改 flex 两端对齐，「调整」链接居右 → v193 修 v192 贴按钮：宿主 space-y-3 是 Tailwind v4 :where() 零权重 margin-bottom，行上自写 margin 会按类名权重压掉它（v190 的 6px 显挤、v192 的 margin:0 贴紧同因）——删掉 margin 声明整段回落容器原生 12px 节奏 → v194 阈值百分比改总窗口口径+数值行 30-99 校验：设置 91=原生按钮走到 91% 触发、hover 显示 91%（旧口径按扣除 21K 输出预留后的有效窗口算，设置值与显示差约 2 个点被判为割裂）；引擎 hook 以 eff+21K 近似还原标称窗口并钳在 eff 内，writeConfig 白名单收紧 30-99，已打补丁引擎下次启动按 PROLOGUE_V1 原位换装新 hook；⚙ 数值超范围实时提示并拒绝提交 → v195 hover 卡新增新手说明行：阈值行下方小字（.zu-ac-hint，随行同生命周期）解释口径与后果——「按窗口总量计算（与顶部百分比同口径）；走到该比例时客户端会自动压缩较早的对话内容以腾出空间」；margin-top 收紧 space-y 间距（space-y v4 只写 margin-bottom，top 无冲突） → v196 「调整」失灵诊断面包屑（下版移除）：openAcThresholdSettings 在 enter/after-gear/+150ms/row 各点写 __zusageDiag.acOpen（面板态、gear 可见性、条 display、分区、代际），closeSettings 写 acClose 调用者栈；v197 实证 acOpen 为空=点击未到达处理函数 → v198 修「调整」失灵：链接监听改 pointerdown（宿主疑似 mousedown 即关 hover 卡、click 到来前链接已被摘）+ 行级 click 兜底 + 捕获期点击写 localStorage 并在说明行回显（命中标绿/落空标红，诊断下版移除） → v199 清理 v196-v198 诊断：acOpen/acClose/acClick 面包屑、localStorage 回显、命中/落空着色全摘；保留 v198 修复本体（pointerdown 主监听 + 行级 click 委托兜底），实机验收=电脑操作点击「调整」面板弹出且阈值行琥珀高亮 → v200 上下文按钮增强显示层优先镜像原生 aria-label 已用/总量（宿主 taskUsage，压缩后立即回落；issue #172 曾停在 DB 最近完成请求旧值 16.4%），解析不出回退 lastBand DB 口径（ctxOv/nativeCtxVal 优先级只作用兜底），exc 过程态档位仍优先，还原路径共用同一解析器（英文 UI restore 顺带修对） → v201 合流：v200 撞号顺延（v200 已被并行线 issue #174 压缩按钮开关占用，8e6e1c0 先合入） → v202 预估费用行：四格 tooltip（本轮/会话/项目/今日）按 models.dev 官方牌价估算费用（token_pricing.py 内置表 326 条 + serve 内 12h 同步 models.dev 与 er-api 汇率，pricing-cache.json 落盘），快照加 cost_usd（USD）与 fx，展示层 ×汇率显 ¥（无汇率降级 $），会话/项目模型明细行尾加各模型费用，「价格来源 models.dev」脚注可点（openExternal），费用行尾空心问号图标悬停弹说明小气泡（价格来源/计算公式/汇率来源三行，fxTip 独立浮层 + mouseover/out 委托 + 180ms 悬停桥，主 tip 收起/重建时同步收），汇率源主源失败兜底 exchangerate.fun（自定义 fx.url 不启用），⚙ 通用区开关默认开，本库口径：裸输入=input−cache_read−cache_creation 全价、缓存分价、output 已含思考不另计 → v203 红点仅承载待重启（发现新版未安装、更新成功且已热重载均不亮；分量级已读比较保留以兼容旧 seen 串）+ ⚙ 带待重启红点点击直接落「插件更新」分区（激活即 ack）+ 设置页新增「已更新成功，点击重启 ZCode 即可生效」提示条（旧主进程降级回原文字指引），分区切换提取 activateSettingsSec 单一出口 → v209 额度 chip .zu-quota 与重置卡徽标 .zu-ctxrst 左右内边距 6px→3px + 模型选择触发按钮（chat-model-select-trigger）左内边距减半：文本态 8→4px、图标态 6→3px（!important 压宿主 group 变体）（用户规格 2026-11-02） → v210 时间范围行全部精确到秒（v166 会话/项目累计先行的 fmtStartS 扩展到本轮/今日合计与速率 tooltip 最近一段；fmtStart 仅剩「最后活动」行）（用户规格 2026-11-02） → v211 本轮 tooltip「单次耗时/首字延迟」改「平均耗时/平均延迟」（zusage 快照 last_turn 新增 avg_duration_ms/avg_ttft_ms，对 model_usage 该轮已完成 main_turn 行 >0 样本求均值；turn_usage.ttft_ms 聚合列实测口径不明不可依赖，旧快照缺字段整行不渲染）+ 本轮格面移除时长/首字两段（耗时只在 tooltip），精简摘要「本轮」行时长随同改平均（用户规格 2026-11-02） → v212 Git chip 分隔符 .zu-git-sep 间距收紧：字面「 · 」改纯点+左右 2px 内边距（多仓段与 ?N 未跟踪段两处同源；用户规格 2026-11-02） → v213 状态条格序调整：今日合计提前到会话累计之后（速度→本轮→会话→今日→项目→工具→子代理→⚙），速率 tooltip「状态条摘要」行序随同对齐（用户规格 2026-11-02） → v214 项目累计统计卡改版：tooltip 重构为「标题+统计范围（全部请求·含子代理）、总用量/请求次数/预估费用三 KPI（费用旁统一说明问号）、输入(命中率)/输出(含思考)/缓存写入明细、会话·轮·工具·重试规模行、模型四列表格（默认 6 项可展开全部，排序对副本）、时间范围（em dash）」，作用域 .zu-project-tip + :has 样式（不动共享 .tip/.rt-* 规则），展开态实例级归属键（sid:started）局部更新不重建整卡，触发项 zu-pj-item 标记，卡片内 Escape 关闭并归还焦点，focusout 进卡片不误关，positionTip 钳底边，费用全链复用 v202（0 有效/缺失 —/开关关整格收） → v215 六统计卡统计卡化：本轮/会话累计/今日合计/子代理四格 tooltip 统一 zu-stat-tip 视觉体系（速度统计卡公共构造：scope 标签+双读数 hero 主读数档位色、两行五列网格窄窗重排、速度卡宽帽 760px :has 作用域；明细面板内模型行问号图标弹费用说明气泡，复用 fxTip 单例同款委托）（用户规格 2026-11-02） → v215.1 速度卡去费用行与模型明细（用户规格：速度 tooltip 只留读数与时间范围，费用唯一承接处=各卡明细面板与 fxTip 气泡） → v217 子代理统一浮层：.zu-sub-pop 双栏单组件替代「悬停五段卡 tooltip+点击独立明细面板」两套旧 UI（preview/pinned 状态机：悬停预览、首次点击固定、面板内操作转固定、Escape/关闭/外点统一收且焦点归还+500ms 悬停抑制；选中按 sid 维护、运行中未入库槽位进导航、签名幂等重建保滚动、会话切换即关、入口断连即关；任务页 _sub_item 逐任务模型用量表/预估费用/平均速率档色行/最后活动全格式时间，zusage sub.list 单项同步扩展；精简入口 chip.__zuOpenSub 归一指向同一浮层）（实机验收 2026-11-03） → v218 速度卡三修（实机反馈）：悬停冻结 updateLive tipFor 判定改 contains（旧恒 false 致悬停中 tooltip 不冻结）；右格「最近一段」改读 lastView.last.tps（zuBarSpeedView 无 latest 字段恒缺）；图例 ≥2000 Ultra 改渐变圆点并禁 ✦ 伪元素（星点破形） → v219 ⚙「状态条样式」（默认/药丸/精简单选+精简说明行）从「通用」分区移入「状态条显示」分区卡首，纯分区归属调整，控件与持久化行为不变 → v222 速度卡 tooltip 补「时间范围」行（用户规格，参考四格 tooltip 同款式）：主数字为会话均/桥态取会话累计口径（started→last_at，与会话累计 tooltip 同源），「最近一段」回退态保持段范围；起点缺失整行不渲染（半程范围无意义）；三处 speedCardHTML 调用点（桥态 buildLiveTip/DB 回退/精简 chip）同批生效 → v223 ⚙ 面板关闭按钮命中区外扩（原并行线编号 v220，合入顺延；::after inset:-6px、hover 反馈同步，约 20×24px→32×36px）：按钮四周 head 空白点击原本无反应，用户实测「悬停 × 上点不动、不灵敏」；CDP 真实点击定责为命中区过小（事件链与面板几何均无缺陷），纯命中区修复，不改布局与视觉 → v224 速度卡悬停实时刷新二次修复（实机反馈）：v218 只改了 tipFor 判定，新 tip 串仍写到格内 .zu-live span，而 __tip 宿主与 drawTip 读取都在 .it 格元素上——条件每 tick 命中、重画的仍是整条渲染时的旧串，悬停中「当前读数」冻结在最后一次整条渲染的值（chip 已跳动、tooltip 停在「思考中…2秒」）；改写回格元素（liveEl.closest(".it")），悬停中每 tick 跟手重画，未悬停也保持新鲜 → v225（v224 并行线 PR #198 先合入，本线顺延）⚙ 自动压缩状态行区分「引擎被单独热更」（issue #191）：桌面 build 已登记而引擎 sha 脱钩时明示热更事实与漂移 sha 前 12 位（引擎补丁新增 drifted 字段，主进程传入 appVersion 按点分界前缀匹配登记表），替代误导性的"版本不在支持名单"；lastError 后缀此时与 sha 重复不再拼接；fail-closed 判定不变 → v226 ⚙ 两项（用户需求 2026-11-03；v226 已被并行线自动压缩状态行占用，顺延）：①六格显示开关（本轮/会话累计/项目累计/工具调用/今日合计/子代理）全部关闭时样式自动转精简（边缘触发只在「变得全关」那一拍切档，zusage3.autoCompact 记录来源主题 default|pill，重开任一格恢复、面板手动改档即解除；药丸来源同样触发）②默认样式新增「水平对齐」三选一（zusage3.barJust：均分 space-between 缺省不挂类/居左 flex-start/居右——居右不用字面 flex-end，LTR 下 start 侧溢出不可滚动也不计入 scrollWidth 会废掉收缩检测与 .zu-clip 渐隐，改首格 margin-left:auto 等效右聚拢、溢出方向与兜底不变；设置块仅默认档显示，applyBarTheme 随档显隐并同步条上 zu-just-* 类） → v227 预估费用说明气泡悬停保活（fxTip 是 body 级独立浮层、挂在主 tip 之外：指针从 ? 图标移入气泡被文档 mousemove「条外」分支按 left-bar 强制收主 tip、hideTip 同步收气泡，v202 起悬停说明气泡即灭；子代理浮层路径同被 preview-leave 倒计时收走面板。mousemove 处理器节流前新增分支：fxTip 显示中且目标在气泡内视同仍在 tooltip 上——保住主 tip 与气泡、取消越顶宽限与子代理面板延迟关闭，离开气泡回落原判定） → v228 速度 chip 完成态去「· 近X」尾缀（用户规格；编号顺延避让已合并的 v226(PR #200)与 v227(PR #202 fx-tip-keepalive)）：条面格与精简 chip 同批去掉 dbTps 尾缀，主数字只显会话均（或最近一段）；「最近一段」读数保留在 tooltip 右格不受影响 → v230 压缩轮不再显示「本轮统计不可用」（编号顺延：原 v238 号，v229 已由并行合入的 PR #207 占用、v231 起由并行未合线自占）：上下文压缩（手动/自动同链）是 query_source='compact' 的辅助轮（DB 有完整数字且已计入今日/会话累计，但消息流无正文、header 零输出），旧逻辑按 v74 零输出明示规则误插误导占位——实测压缩轮投影=turnHeader+timelineMarker(marker.type='compact') 而 header.executionKind 恒 'agent'（ek 探针证伪初版假设），turn-stats get() 以 isCompact 识别，overlay 对压缩完成轮不新插/撤下已插行（宿主「上下文已压缩」提示已承载语义）；kinds/tmr 为 det 诊断字段；v74 真实零输出轮行为不变 → v231 统计卡标题拼接名称与垂直居中（用户规格三轮迭代一并入库；编号顺延避让并行已合入的 v229(PR #207, issue #205)——v228 后 overlay 台账实际未占用，按共享代际台账撞号声明让号）：①项目累计卡拼项目名——zusage _project_usage 附 name=启动目录末段（正反斜杠归一，缺目录/旧快照判空不渲染），.zu-pj-pname 字号颜色同规模行 .zu-pj-scale；②会话累计卡拼会话名——快照行 title 三处本就产出，纯渲染端：statHead 加可选第三参仅会话累计卡传、/\s+/g 压空白、缺 title 判空不渲染，.zu-st-name 360px 省略号；③名称与标题垂直居中——标题容器带名称时切 .zu-tt-name（display:flex;align-items:center），行内 baseline/bottom 对齐会被 18px 大字 descent 拖得视觉偏低（实机指认），flex 子项自动块化、省略号仍成立 → v232 速度 tooltip「最近 20 段」柱状图：zusage 快照 session 行新增 speed_segs=最近 ≤20 条已完成 main_turn 有效速度段（_row_gen_ms 窗口与 avg_tps 同款口径、辅助源/子代理/碎段不计，v 保留原始浮点供档位与柱高按原始值判断；speedCardHTML 带 segs 时切「左读数卡+右图表」布局——左卡=当前读数/档位胶囊/加权平均说明，「最近一段」右格由最新柱承载，无 segs 的旧快照/远端旧版保持 v215 原布局），柱顶读数恒一位小数与柱同轴心、最新段加粗，Y 轴 0 起整洁刻度并按「信息卡横向覆盖最右约 1/3 柱」约束迭代刻度保证最高柱读数不被压住，X 轴=分段真实完成时间本地时区 MM-DD HH:mm 稀疏显示、首末恒留，最新段描边高亮+「最新」徽标，柱体颜色沿用 TPS_BANDS 档位类（ultra 渐变深浅主题显式 border-box 覆盖防 clip:text 裁没），段值 ≥1000 t/s（读数 6 字符）或窄窗口（plot min-width+横滚）保读数永不重叠；柱级悬停/键盘焦点弹信息卡——tip 本体委托 + 实例闭包存悬停段下标经 speedTipRebuild 编进串（签名幂等重建不丢状态、离开回落最新段、会话切换重置），render 接管对速度格补 drawTip 使打开中随快照跟手（焦点/选区在 tip 内时跳过），图表横滚位置跨重建保留；精简 chip tooltip 不带图表 → v233 速度卡三删+读数自适应（用户规格）：①删「统计会话全部已完成请求：工具等待不计，不含子代理。」口径行（DB 回退与精简摘要两处，Σ输出÷Σ生成耗时等其余口径保留）；②删柱状图「最新」徽标（最新段描边与加粗读数保留，plot 高 200→184）；③删「每段完成后更新；不足 20 段时显示实际数量。」脚注（live/回退两处）；④左卡「当前读数」估宽分级自适应（超长状态词降字号+允许换行，不再被 156px 左卡裁切；分级实现见同批改动） → v234 柱状图 20 段→14 段、释放空间给左卡（用户规格）：zusage 新常量 _SPEED_SEGS_MAX=14（与 last.tps 回查的 _TPS_LOOKBACK 分离，扫描窗 42 行凑 14 条有效段）+ speedSegsOf 渲染端截 14 + 两处口径行「最近 20 段：…」改 14；左卡 156→300px（内宽 278），主数字删 +12px 覆盖回基础 ui+22 大字，估宽分级阈值重算 ≤7.5/≤11.5、fit2 +6→+10px；plot min-width 600→420（pitch≥30）、wide 780→560、xEvery 估算基数 620→460/最小标签距 44→30（14 柱满宽全显时间标签） → v235 速度 tooltip 多状态结构化重构（用户设计图规格）：zuBarSpeedView 追加结构化字段 kind/statusText/nameText/nameFull/elapsedText/speedValue/speedIsEstimated/speedSource/activeCount/noteText（八类 tool/toolgroup/skill/subagent/thinking/estimate/avg/real，text/cls/phase/band/latest 逐字保留、状态判断不解析文案）；speedCardHTML 新增 o.status 分层左卡模板（zu-sl-status 状态标题+子代理 ×N 徽标 / zu-sl-name 名称两行省略+title 全名 / zu-sl-main 主数值或计时 / zu-sl-unit / zu-sl-note 辅助），数值型走档位色、工具/Skill/思考/子代理保持 dim，o.main 拼装路径为精简 chip 等旧调用方保留；子代理估速前缀 ≈、无效估速显「估算中…」不补 0；buildLiveTip/fallback 传结构化状态，scope 标签按真实状态映射（工具执行中/工具组执行中/Skill 执行中/子代理运行中/思考中/生成中估算/会话平均/本轮真实速度），思考态左卡内嵌脑动效图标；柱状图 14→17 段（_SPEED_SEGS_MAX=17、渲染端截 17、口径行改 17），plot min-width 420→500/wide 560→680/xEvery 基数 460→500/最小标签距 30→29 配平左卡 300→250px → v236 速度 tooltip 三修（用户实机反馈）：①信息卡改为悬停/键盘聚焦柱体时才渲染（默认不再常驻最新段上方，cur 高亮随之仅悬停态、latest 描边保留）；②X 轴时间标签最小距 29→44（17 柱 pitch≈29 必隔列、间距 ×2，修复标签拥挤）；③非 wide 图表删 plot min-width（随容器压缩+稀疏标签兜底），任何窗口宽度不出横向滚动条（wide ≥1000 t/s 保留横滚），速度卡宽帽 860→1040 → v237 修时间标签裁半（用户实机截图）：v236 的 border-box 配平让 X 轴行内容区只剩 20px、两行时间（25px）被 wrap 的 overflow-y:hidden 裁掉半行——X 行 24→29px（4 padding+25 两行）、plot 高 184→189，列配平随之 160+29 → v239 速度 tooltip 100% 复刻设计图（用户拍板以设计图为准，撤销 v233 删口径/v236 悬停才显卡）：信息卡恒在（默认最新段带「（最新）」+虚线引线连柱，悬停切段）、左卡状态图标+「当前读数」标签+档位色状态标题、颜色对照单行横排、统计口径左标题右分段+时间范围同卡、带图表时不渲染脚注 → v240 柱状图 17→10 段（zusage _SPEED_SEGS_MAX=10、渲染端截 10、口径文案同改）、柱宽 max-width 22→15px（-30%）、信息卡恢复仅悬停/聚焦才显示（撤销 v239 常驻）、左卡下半区加「峰值/最低/最新」概览填空、速度卡宽帽 1040→860、plot min-width 500→340 → v241 速度 tooltip 按设计图复刻：柱状图取当前会话最近 10 次（可跨天）、左卡标题行/主读数/说明行文案按设计图对齐（工具组「查阅」、Skill「执行中」、说明行统一「X · 正在执行」）、前缀「估/均」小号灰字、主体区垂直居中填空 → v242 速度 tooltip review 修复批（十 subagent 审查）：focusout/mouseout relatedTarget 守卫修 Tab 跨柱焦点断裂与双重建闪烁、render 接管 pill 主题补焦点守卫、wide 横滚复活（plot 420）、spanFrom 收严最坏一半 + CARD_H 36（实高 35.6 校准）、real 去档位胶囊、skill 标题统一无空格「·执行中」、工具组 statusText 回归完整短语、liveScopeMap real/estimate 用词对齐、「当前读数」标签与有效数值同门（修 subagent 数值误杀回归）、左卡 border-box 250/双规则合并/padding 12、标题档位色与单行省略、浅色 ultra 图例圆点 clip 修正、hero :has 单列、柱 role=img、17 段/常驻卡/帽 1040 等过期注释清理、测试补八态直调/概览三格/前缀/（最新）角标/图例行/几何不重叠断言 → v243 更新日志「发布页」链接 GitCode 渠道改指 /releases 列表页（tag 深链页对本项目 API 创建的 Release 一律「找不到或无权限」，GitCode 平台路由 bug 2026-11-04 实测；GitHub 渠道保持精确 tag 深链；镜像/未核实回退路径同规） → v244 重启按钮反馈与延迟（用户报告「点击没反应、等很久才退出」——大头是宿主 app.quit 优雅退出链要关窗并逐个终止会话/扩展子进程，可达数十秒，插件无法绕过）：确认发送即「正在重启…」+禁用+预期文案替代「发出即恢复」伪装无反应，4s 无回执/失败/90s 仍存活三路还原（ok 后挂 90s 兜底防 quit 被会话/扩展阻止永久卡死；4s 超时已还原则不再挂）；syncUpdate 重绘保持禁用与提示；主进程 relaunch 固定 300ms 延迟改回执送达后 30ms 退出（800ms 渲染端无响应硬兜底）；v245（同批提交）quit 前 hide 全部窗口——退出屏障期窗口不再可见干等，主进程 15s unhide 哨兵在 quit 未发生时恢复可见 → v246 用户手改批：速度图未悬停（hoverIdx<0）不渲染信息卡、span 只按 capOut 留柱顶读数净空，刻度基数补 6/7.5 防跳档空旷；X 轴同日去重（仅首枚显示标签柱与跨日首柱渲染日期行，其余同日只显 HH:mm）；本轮/今日合计首格改「总用量」、今日缓存命中率并入 grid3 输入列副行、本轮平均耗时/延迟/总耗时行改 --sub 弱化段、会话累计 scale 行分隔符改前缀式并删末项请求数、工具表 <50ms 显「<0.1s」弱化、子代理浮层 KPI 副行改命中率/含思考/缓存写入+平均速率并入 KPI、项目卡范围+scope 合并单胶囊+隐藏「按用量排序」+子代理浮层模型表去底色改行线、本轮输出速度单位 tok/s→t/s、图例 ultra 点隐藏与 inline 间距收紧、tbody scrollbar-gutter:stable → v247 悬浮窗口激活方式（issue 用户反馈：滑过误触遮挡）：⚙ 通用新增「点击激活悬浮窗口」开关（zusage3.tipClick 缺省关=停留 1 秒、仅显式 "1" 开=点击）；统计卡/子代理浮层 closed→open 改由独立 1000ms 定时器承接（排程置于 150ms 节流之前防快速滑入静止后永不触发、按命中元素 key 去重续期、到点按当前坐标 elementFromPoint 重命中抗 render 1.5s 重建 + :hover 最深元素复核），已开 tip 切相邻格保持即时，键盘 focusin 即时打开不变，取消统一落 hideTip/各 return 分支，定时器随 dispose 清理；点击模式 bar.click 接管 .it 并用 focusTipAt 避开 focusin→click 首击抵消（复用移出条面/Escape 关闭链，不另起 pin），fxTip/速度信息卡/工具栏 chip 与宿主原生 hover-card 不在本次范围→ v248 预估费用说明气泡「当前模型」随卡携带模型上下文（上一会话已完成、已部署未提交，与已合入的 v249（PR #224）并行开发，随本批补录入库）：四个统计卡与子代理浮层汇总的 KPI 费用问号随卡携带模型上下文（fxqIcon：data-model/data-rates=按用量最多模型+data-mcount+data-mscope），单模型显该模型四价、多模型沿项目卡口径显「计价范围」、无模型明细不显模型行，default 借 last 分支删除 → v249 用户裁定简化：「点击激活悬浮窗口」关闭（缺省）不再做停留 1 秒，恢复即时悬停原语义（v247 的 1000ms 定时器链 HOVER_OPEN_DELAY_MS/hoverSchedule/hoverCheck/hoverCancel 整体移除，mousemove 恢复 v246 逐行为）；开关开启仍为点击激活（bar.click 接管 .it + focusTipAt 防首击抵消、子代理 preview 关闭改 pinned 打开），设置项/文档口径同步为「悬停立即显示 ↔ 点击才打开」两态 → v250 速度柱状图按轮聚合+悬停卡全格式时间与轮明细+柱间距收紧（用户三项规格；编号顺延避让已合入的 v249「点击激活简化」PR #224）：zusage _speed_segments 改按 turn_id 合并一次提问的全部请求（v=Σ有效输出÷Σ生成窗口、逐问同口径），随段携带 m/i/o/n/c 供悬停信息卡渲染 模型/Token 用量（含输入·输出拆分）/请求次数/预估费用（数字格式化经 o.fmtTok/fmtCnt/fmtMoney 回调，费用随 state.cost 门控，旧快照缺字段按行省略，CARD_H 按实际明细行数校准）；悬停卡时间改全格式 yyyy-MM-dd HH:mm:ss；X 轴每个显示标签恒带月日两行（同日去重废止）；柱宽 calc(20%+12px) 使柱白任意宽度恒精确收紧 20%；段→轮措辞（最近 N 轮/第 N 轮） → v251 套餐额度显示口径开关（⚙ 套餐额度分区「显示剩余额度」，zusage3.quotaRemain 缺省关=已用%，纯渲染偏好不进 config.json）：开启后 chip 面分段数字与 aria、tooltip 窗口行/Key 总额度行/其他源摘要行改按剩余%（100−已用 同一窗口池补数，quotaRemainPct 钳 [0,100]）打头，绝对值窗口行内 已用/剩余 明细互换顺序；档位色恒按已用原始值判定（quota.md 契约）不随口径反转；余额/Key 剩余额度单段与团队/未配置/错误形态不受影响 → v252 模型拉取同步提供商侧配置（issue #236）：零兄弟供应商首拉写实最小骨架+有据元数据（contextWindow/inputFormat/档位/输出上限），档位按强度梯排序（宿主默认档=values 末项），Copilot capabilities 别名，api.json 档位目录按需后台补缺（大体量不阻塞，缓存后下次拉取生效），套餐源接目录补缺；弹窗行「未获取配置」中性提示+脚注披露只增不覆盖；档位索引落运行目录缓存（24h stale-while-revalidate 跨重启复用），目录后台补拉时行内「档位补拉中…」状态+脚注说明 → v253 本轮/今日合计 tooltip 模型明细改项目卡式四列表格（zu-pj-mhead+statTable，费用列随 state.cost 门控；本轮 rt-models 行式退役，精简摘要保留）+ 本轮 tooltip 删「速度＝Σ…未参与测速」口径行（unrated_output 字段照旧生产） → v254 生成速度 Tooltip 全面重构（范围/时间双 Tab 共 20 组合 + 按时间/会话/项目维度：zusage 新增真实库有界轮表 speed_history（短键+索引表+2s 缓存，单一 Σ有效输出÷Σ生成窗口口径，旧 speed_segs 契约不动），渲染端纯函数聚合；16 根细柱定宽居中、十档 TPS_BANDS 同源、删除均值虚线/统计口径大段/底部时间行/图表预览；右上角日历时间胶囊（title 全格式）、左卡历史均值与生成中估算分离、柱 hover 五字段自定义卡（时间区间/档位速度/多模型/Token 总量含输入输出/预估费用缺失态）、单行十档图例、空桶显空柱不显 0、远端身份下「全部」清晰降级、旧快照/精简 chip 回退原布局；Tab/dim/柱 hover 全走 tip 本体既有事件委托与签名幂等重建，不新增 IPC/定时器/全局监听） → v255 真实宿主验收三修（X 轴短时分标签+30px 裁切杜绝长时间戳重叠、左卡实时状态降为独立 note 且标题中性化「当前筛选 · 历史统计」避免工具执行中配历史均值语义错位、V2 实时状态变量更名 spdLiveStatus 与 buildLiveTip 旧局部同名隔离） → v256 修复「速度 Tooltip 有时新、有时旧」（用户实机报告）：根因=统一轮表只在 serve 常驻链产出，主进程常驻进程空闲回收/重启/降级时回退 zusage.py json 一次性帧缺 speed_history，spdRebuildOr 返回 null 整卡回退旧版；①zusage snapshot 增显式 include_speed_history 门控，serve 与桌面 json 都产出轮表（远端子进程 ZUSAGE_REMOTE_CHILD=1 排除，CLI/MCP/远端 stdout 契约不变）；②overlay __zusageUpdate 粘性保留最近一份有界轮表，缺字段帧不再闪回旧卡（空轮表不粘性）；③精简模式 tpsChipTipHTML 与 tpsTip 浮层补齐 V2 接线（双 Tab/维度/柱 hover 全走浮层本体委托、状态落 chip 数据包、V2 卡放行签名重建），V2 宽帽规则补 .zusage-tps-tip 宿主；冷文件 inject-main 未改，热重载即生效 → v257 追堵「首帧缺轮表」（用户 11:21 再现旧卡，渲染端 diag 实证已 v256）：v256 粘性只在代际内有效，热重载/重启后的新代际粘性为空，而 `_speed_history_safe` 在完成轮瞬间的 WAL 写窗口偶发抛错返回 None——首帧恰逢失败时无值可粘，仍回退旧卡。①safe 失败先短重试一次（50ms，新常驻进程首查撞写窗口时多半已放行；缓存 TTL 内不重扫），再失败跨 dbkey 回退最近一次成功轮表（`_SPEED_HISTORY_STALE_MS` 10 分钟上限，轮表是历史统计分钟级陈旧可接受，下一帧成功即覆盖）；②`__zusageUpdate` 帧级诊断 `FATAL.spdFrame`（has/sticky/turns，原地更新）——再出现象 diag 直接区分「数据链缺帧」与「粘性未建立」，不再靠截图反推 → v258 spdTip 取证诊断（用户 11:37 在 v257+首帧 has=1 下仍见旧卡，数据/代码/本地模拟三查均无异常，纯推理到头）：buildLiveTip/html(d)/tpsChipTipHTML 三条速度 tooltip 路径在 V2 成功时记 `FATAL.spdTip={t,src:"v2-live|v2-html|v2-chip",turns}`、回退时记 `{src:"fb-live|fb-html|fb-chip",turns,range,period,sid尾8}`，spdRebuildOr null 分支加 `FATAL.spdNull`（typeof FATAL 守卫不破坏 VM 切片）——diag 直接给出真实路径与当时轮表长度，定位后移除 → v259 宿主多视图顶部 48px [app-region:drag] 标题栏拖拽条穿透上层浮层（Electron 拖拽区按几何命中，覆盖层未显式 no-drag 不阻挡）：面板 top:8px 时头部 ✕ 落在条内，真实点击被窗口拖拽吞掉（新建任务页实报「设置关闭无效」，面板内导航点击正常与症状吻合）；.zusage-panel（设置+子代理浮层）/.tip（全部 tooltip 根）/.zu-mp-ov/.zu-compact-dlg/.zu-rot-pk-dlg 显式 -webkit-app-region:no-drag，把自身矩形从拖拽区减掉（宿主自家浮层与全屏屏障同款修法，app.asar 实证） → v260 静态桥缺席兜底（同内容仓库版记 v258，合入时按合入顺序归一；G2 跨版本免重打桥）：readFiberPaneScope 沿 React fiber 回溯 SessionPane 作用域（detOwnerOf/sidePaneKeyOf 的 tabId 同款兜底；限深 24、撞外层会话/分栏根止步、多候选歧义拒绝，校验与静态属性分支同规）；turn-stats.js 运行时合成 BRIDGE_TEMPLATE v2 同契约三访问器（Map.prototype 一次性探针捕获宿主注册表 + installRuntimeBridge 注入口） → v261 spdRender 取证补强（老会话完成态仍见旧卡而 spdTip 恒被 v2-live 每 tick 覆盖，hover 瞬间的整条渲染记录无法存活）：html(d) 整条渲染专记 `FATAL.spdRender={t,src:v2-html|fb-html,pane,sid尾8,turns,hasH,range,period,dim}`（独立字段不被覆盖），spdTip/spdRender 均带 pane 实例标识（多实例共享 diag 分不清写入者），spdRebuildOr null 分支补 spdNull 原因取证（typeof FATAL 守卫）；本版=运行目录 v260 合流超集基线 + 本诊断（v260 已含速度线全部修复与并行线 v259/v260 桥兜底） → v262 根治「空渲染污染共享数据」（spdRender 铁证定案：用户复现时刻整条渲染 hasH:false / spdNull hType:undefined，而前后帧 has=1——`render(d)` 首行无条件 `state.data = d`，实例 spawn 首渲染/桥空窗的 `render(state.data || {session:{},...})` 把空对象写进共享数据、抹掉统一轮表，窗口内 hover 即 fb-html 旧卡；切会话 tab 触发 pane 重建恰好高频制造该窗口，故「老会话旧卡、新会话正常」）：render 改条件写 `if (d && d.session && d.session.sid) state.data = d`——空对象渲染不再抹掉轮表，spawn 实例后续 updateLive 直接用上一真帧渲染（比旧行为更快出 V2）；真帧写入链（__zusageUpdate 外层）不变 → v263 根治「范围/时间 Tab 点击无效」（用户实报 P0）：①根因=生成中 updateLive 每 100ms 重编 V2 整卡（估算/计时走字让 tipSig 每 tick 变化），mousedown 命中的按钮在 mouseup 前被 innerHTML 替换、click 落到共同祖先 closest(".zu-sv-tab") 为 null；Tab 切换提前到 tip pointerdown 委托（重建窗口前同步生效，click 保留键盘/兜底，同值幂等共存），按下即进 600ms 交互冻结保下拉展开；②updateLive 冻结扩 mouseInBar（悬停保活不整卡重绘，数字冻结在进入时刻，typeof 守卫兼容 VM 切片）；③compact tpsTip 面：Tab 同款 pointerdown（tpsTabActivate）+ showTpsTip 撤销 v255 对 V2 卡的冻结放行（悬停中统一冻结，交互路径清 __zuTipSig 天然放行）；④视觉 12 项（视觉审查 Agent 实测截图清单）：Tab 选中态纯白改柔和强调 rgba(87,200,255,.14)+恒字重 600 防跳动、hover 补背景反馈，左卡删「Σ有效输出 ÷ Σ生成耗时」公式行、标题改弱化「历史统计 · 不含进行中请求」（.zu-sl-title 仅本卡作用域覆写，旧八态卡不动）、主数字 +22px，X 轴跨日首柱两行 MM/DD+HH:mm 且跨日柱稀疏化必显、xEvery 8⇒6 收紧标签间隙，图例 Ultra 补 ✦，维度下拉补 ▾ chevron，标题 +6px/时间胶囊 padding 4px 10px，间距归 8/12 节奏，柱组居中+删 --zu-sv-n 死配置 → v264 第二根因收口（实机点击仍关 tooltip 定案）：tip 内控件点击 ⇒ pointerdown 处理器同步重编 innerHTML ⇒ 被点按钮 detach ⇒ 焦点跌落 body ⇒ focusout(relatedTarget=null) 曾无条件 mouseInBar=false + hideTip(true,"focus-leave") 强制关 tooltip——切换生效了用户也看不见（旧版 click-only 同样中招，这是「Tab 点击无效」体感的第二半）。修复：mouseInBar（指针悬停在条面/tooltip 上）时降级 hideTip(false) 交总闸拦截，指针真正移开由 mousemove 判定；纯键盘 mouseInBar 已 false 维持原强制关。行为级回归：切片派发 focusout 断言悬停中 [false,"focus-leave"]/离场 [true,"focus-leave"] → v265 按下即建总闸（实机第 4 次点击实验定案的第三根因）：tooltip 常经 focusin 打开（点击 .it 聚焦），快速移动/合成指针下 mousemove 采样可能全部被 150ms 节流丢弃、mouseInBar 停留 false，随后一次快照推送的 render-orphan 接管失败即关掉正在交互的 tooltip，点击 Tab 落在消息区；pointerdown 委托开头 mouseInBar=true + cancelTipGrace，「指针按在 tip 内」先于一切判定生效，render-orphan 受总闸拦截，下一 mousemove 重新判定 → v266 render-orphan 悬停保留（第三根因彻底收口）：生成中宿主 phase 切换（思考↔工具↔正文）每次走 render 慢路径整条重建条面，条目结构变化时接管失败曾直接 hideTip(false,"render-orphan")——快速移动/合成指针下 mouseInBar 常 false（mousemove 采样被 150ms 节流丢弃，tooltip 经 focusin 打开），悬停中的 tooltip 随每次 phase 切换闪断、点击 Tab 落在消息区（实机第 4/5 次点击实验定案）。修复：mousemove 处理器开头（节流前）记 lastPt；接管失败时指针仍在 tip 覆盖矩形内则保留旧内容原地显示（不重画、不收），指针一动由 mousemove 重新判定；条外维持原收起 → v267 lastPt typeof 守卫（v266 裸引用打破 overlay-fx-tip-keepalive/overlay-tip-activation 的 mousemove 切片沙箱，与 v265 mouseInBar 同款教训：实例作用域新增变量一律 typeof 守卫或同步补切片夹具） → v268 粘性跨代际（用户实报「速度 tooltips 现在变成老版本了」定案）：v255 粘性是模块级变量，热重载/重启后新代际为 null，新代际首帧恰逢 serve 空闲回收/重启窗口（本地实测 serve pid 数分钟内 8576⇒11362 频繁重启；json 链本地实测 1268 轮/197 会话产出正常）即回退旧卡；修复 = 粘性写 window.__zusageSpdSticky（旧实例不清除、新实例继承，跨热重载/重启持久）+ 四处 V2 消费点（buildLiveTip v2h / html(d) spdRebuildOr / tpsTip 数据包）统一 lastSpeedHistory 兜底——帧缺轮表时以最近一份有界轮表顶上（历史统计分钟级陈旧可接受，v257 同取舍），下一帧成功即覆盖 → v269 lastSpeedHistory typeof 守卫（第三次同款教训：v268 三处裸引用打破 overlay-speed-chart 旧图切片沙箱 3 例——实例/模块新增变量被切片引用必须 typeof 守卫已三令五申） → v270 用户实机验收四修：①「项目」范围按用户口径重定义=全部项目对比（原当前项目与「会话」差异过小，用户实报「应该是取 zcode 所有的项目」；默认维度按项目，dims=[project,time]，不再按 panePid 过滤，切到项目时 session 维度归 project）；②维度切换后 Tab 无效——结合①数据差异过小造成「无反应」假象，随①消除；③右上时间胶囊月日前带年（跨年两端各自带年）；④hover 卡时间行同日区间压缩（右侧只补时分秒）+ zu-sv-twrap 允许换行，长区间不再省略号截断 → v271 点击任意位置关闭根治（用户实报）：tip 内按压后 1.2s 硬保活窗——hideTip 对非 win-leave/escape 的 force 一律降级交总闸（left-bar 命中区边缘误判/焦点跌落/宿主重渲染等任何路径）、focusout 在窗内直接不关；pointerdown 记 lastTipDownAt（typeof 守卫兼容切片）；win-leave（真失焦）与 Escape 保留立即收 → v272 维度切换功能移除（用户裁定）：图表恒按时间聚合——删图表头维度下拉（tip+tpsTip 两处 change 委托、dimSel 拼装、四条 CSS）、speedTabActivate/tpsTabActivate 的 dim 归位规则；「项目」范围恢复当前项目语义（恒时间维度下「全部项目」与「全部」完全等价），标题加「当前项目 ·」前缀；speedSel.dim 结构保留恒 time（会话切换重置兼容） → v273 自适应布局+稀疏可视化+筛选栏重设计（用户 8 张截图 Goal）：①plot 自适应——删 inline 定宽，in-flow spacer（max(240, n*30+12)px）撑宽 + min-width:calc(100% - 30px) 拉满容器，柱组 flex 居中，多桶 spacer 触发横滚，网格/Y 轴/hover 共享同一 plot 坐标系（少柱不再左侧堆积大空白）；②hover 卡锚点改中心相对式 left:calc(50% + off)（plot 宽不再可算）；③today 有效桶 ≤3 且全桶 ≥4 默认聚焦有效时段，图表头「显示完整时间轴/仅显示有记录时段」次级按钮切换（speedSel.focus，切筛选重置，不改统计口径），聚焦带「仅显示有记录时段」提示；④数据覆盖提示 zu-sc-cov：今天「有记录 x/M 小时」、近 7 天「仅 x/7 天有记录」、本月「本月 x/N 天有记录」（分母=已发生时段，不含未来）；⑤筛选工具栏两端对齐——范围组左、时间组右（.zu-sv-time margin-left:auto），删分隔符，与统计卡/图表两缘对齐；⑥左卡精简——删「不含进行中请求」，实时状态并入标题行右侧轻量 zu-sl-sub（不再混入指标间），单柱时峰值/最低/最新 zu-sl-solo 弱化；⑦时间胶囊智能格式——同日「MM/DD HH:MM – HH:MM」、跨日不带年、跨月/跨年两端带年（v270 全带年撤销）；会话切换 speedSel.focus 重置 → v274 完整规格补齐（第二轮 Goal）：①spdChartLayout 统一布局参数入口（colPitch/spacerW/xEvery/valEvery 单处决定）；②柱顶数值稀疏化 valShown——n>8 按 ceil(n/8) 抽稀、首末与悬停柱恒显，16 柱不再数值重叠（hover 卡兜底完整值）；③最新柱 latest 弱化描边；④单点/双点 coverage 追加「暂无足够数据观察趋势」；⑤空态追加「尝试选择更长时间范围」弱化引导；⑥bkeys 截尾仅剩 recent（v273 聚焦改造时已自然移除非 recent 截断，超宽由 spacer 横滚承接不丢桶） → v275 点击偶发关闭+快速切换卡死双修（用户实报）：①tip 原生 pointermove 直接保活（mousemove 处理器 150ms 节流采样盲区让 mouseInBar 停留 false，left-bar 等 force 路径就能关掉交互中 tooltip；pointermove 高频纯赋值绕开节流盲区，总闸始终可靠）；②整卡重编 rAF 合并 scheduleSpeedRebuild——快速来回切 Tab 每次指针按下同步 innerHTML 重建形成重建风暴（卡死体感），同帧多次切换只重建一次，切片沙箱无 rAF 自动退回同步（既有 pointerdown 契约测试不变）；③dispose 取消待合并 rAF；④tipStats.hideSeq 最近 8 次收起原因序列（diag 定性偶发关闭） → v276 撤销 v275 的 rAF 合并（用户实报「会话切到项目卡死」定案）：被遮挡窗口的渲染帧暂停让 rAF 永不执行（本机 ZCode 常被 Chrome/飞书遮挡），切 Tab 排程的重编永不落地、tooltip 僵在旧内容；恢复同步重编（单次 1-3ms 可承受，「重建风暴」为伪问题），保留 v275 的 pointermove 保活与 hideSeq 诊断——遮挡环境一切交互路径必须同步落地 → v277 win-leave 降级可取消宽限（用户实报「点击 tab 仍自动关闭」，hideSeq 铁证 win-leave）：点击 Tab 引发的合成 documentElement mouseleave/瞬态 blur 与真离开在触发点无法区分，tipBoundaryHide 立即 force 关把正常交互打死；降级为 400ms 可取消宽限（cancelTipGrace 共用定时器，pointermove/mousemove 落回即取消），真离开半秒后收；取证 cause 带触发源（blur/edge）与 document.hasFocus 焦点态 → v278 更新失败可见性（issue #247）：updater 检查/安装失败落盘 plugin-update.json lastError（成功即清），⚙ 更新区在非 error 相位显示「上次更新失败」行；hook 链按 HOST_TARGETS 判已装版本 × 宿主 build 未登记适配时强制立即升级 + 会话明确提示（去重），marketplace 刷新重试 + 清单新鲜度校验点名宿主 CLI 静默失败 → v279 速度卡 Header 单行重构（第三轮 UI Goal §3/§5/§7）：标题居左、范围/时间双 Tab 组成连续操作区整体靠右，旧独立筛选行与顶部时间胶囊删除，窄窗 flex-wrap 整体降级不裁剪；统计时间迁至图表标题栏右端轻量文字（calendar 图标 + 紧凑区间 + title 完整 YYYY-MM-DD HH:mm:ss 区间），单位 t/s 紧随图表标题；左卡标题层改「平均速度」+ 小号「历史统计」标识（.zu-sl-k 行删除）；旧图共享类仅 .zu-sv-root/.zu-sv-chart 作用域覆写不受影响 → v280 速度卡横滚位置记忆（用户实报 全部×全部 拉到末尾、关闭 tooltip 再开回到开头）：speedCardV2HTML 根节点携带 data-sv-key=范围|时间 选择键；tpsTip 重编分支（showTpsTip 非冻结路径）重建前从旧 DOM 捕获 .zu-sc-wrap scrollLeft 连同键存储、键同才回填（hover/心跳重编不跳回头部、关闭再开含数据刷新后恢复原位、切范围/时间键变自动归零）；全量 tip drawTip 横滚保留从 keepTop-only 扩展到重开路径并加同键守卫（v232 盲恢复改键同回填，V1 旧图无 zu-sv-root 键按空串键行为不变） → v281 速度卡专项双修（第三轮专项 Goal）：P1 图表列宽稳定——V2 注入样式由仅钳 max-width 改 width+max-width 同值 !important（width=min(960px,calc(100vw-24px))、border-box，压过 .tip 的 width:max-content 与 tpsTip 内联 max-width:520），右图表列 flex:1 1 0 + min-width:0、滚动容器定宽 100%，列宽不再随 plot spacer（n×30+12）与图表头文案反向撑缩，Tab 切换整卡宽度恒定（视口足宽恒 960、窄窗恒 vw-24）；P0 hover 信息卡裁剪根治——卡从 .zu-sv-plot（被 .zu-sc-wrap overflow 滚动容器裁剪）移到 body 级 Portal .zu-sv-portal（模块单例、类名挂 .zusage-quota-tip 复用 boot 旧代清理链、pointer-events:none、z-index 同 tooltip 层 2147483646 且 DOM 序在后），内容经 SPD_PORTAL 侧信道（纯字符串、VM 切片安全、消费即清）由 showTpsTip/zuSpeedChartPick/speedRebuildNow 渲染定位，按柱体 getBoundingClientRect 右上⇒左上⇒钳边避让视口（safe 10px），横向滚动 capture 相重定位（柱滚出 wrap 视口即收），切 Tab/hover=-1/收起路径（hideTpsTip/hideTip）立即隐藏不留孤儿 → v282 档位说明浮层与 Tab 低对比选中专项（第四轮 UI Goal）：底部常驻十档图例整体移除（.zu-sv-legend 包装/分割线/占位全删，整卡高度由 Header+统计主体决定），改由图表标题栏「单位：t/s」旁问号按钮承载——hover/focus 即显不点击、Escape 只收浮层、icon→卡保活（延时收+卡内取消）、柱体 Portal 互斥（双方 show 互收防双层浮窗）、按柱体 rect 下方→上方→钳边定位、body 级浮层脱离 overflow 裁剪 + 显示移尾（B1 同款）+ dispose/热更双清理链；十档内容 spdLegendCardHTML 自 TPS_BANDS 升序生成（颜色/星标/边界与柱体、chip 同源唯一事实），当前档位高亮读按钮 data-sv-band（整卡重编自动更新、空数据不高亮）；Tab 选中态对齐 Hover 低对比背景（去 rgba(87,200,255) 蓝块：on=白 .07/浅色黑 .06 + 发丝内描边区分持续选中，on:hover .09/.07 轻微提亮，字重恒 600 维持 v263 防选中加宽纪律） → v283 档位说明浮层微调（用户反馈）：最大宽度 560→800px（仍钳 calc(100vw-24px)）；显示时左缘对齐宿主 conversation-bottom-dock-transition（composer 容器）而非整窗口/图标锚定，dock 缺失回退图标左缘、越出右缘钳边（与 v282 避让策略叠加） → v284 主卡定宽 800+左缘对齐宿主 dock（用户反馈澄清：上轮 800/dock 对齐实为主 tooltip 而非档位浮层）：V2 注入样式定宽 960→800（width+max-width 同值 !important 不变）；tpsTip 链 showTpsTip 在 V2 卡圤位后左缘改对齐 conversation-bottom-dock-transition（缺失回退 chip 锚定，垂直不变）；全量 tip 链 drawTip 渲染 V2 内容时写 tip.__zuDockLeft、positionTip 每帧消费（rAF 跟随不回退回 chip 锚定），非 V2 内容 null 走原锚定 → v285 速度卡左缘对齐锚元素（用户反馈：热重载后仍居中，指定基于 .it 速度格左侧对齐）：废弃 v284 的 conversation-bottom-dock-transition 宿主类名依赖（实测未生效），改为 positionTip 在 V2 卡（tip.__zuAlignLeft，drawTip 按 .zu-sv-root 置位）时 left=锚元素（.it 格）左缘钳边；tpsTip 紧凑链删 v284 dock 覆盖（原本就是 chip 左缘钳边）；档位说明浮层左缘改对齐主 tooltip 容器左缘（与主卡构图一致，替换 v283 dock 对齐） → v286 图表标题栏精修（第五轮 UI Goal）：标题 600/+2（V2 作用域覆写，不过重）；「单位：t/s」收为轻量「t/s」徽章（弱化前景+微亮底+圆角 5px，视觉优先级 标题＞单位＞档位入口）；问号换专用 Speed Bands SVG（细圆环+三级递增速度柱，currentColor 继承按钮色态，18px 视觉/26px 命中），aria-label 改「查看速度档位说明」；十档浮层/互斥/保活/清理链全部沿用 v282 机制不变 → v287 修复批：速度卡远端判定改只认快照 remote 标（本地 scoped 行也带 workspace_identity，旧判定把本地 pane 选「全部」误降级为本会话并显「远端会话仅显示本会话历史」）；精简链 tpsTabActivate 聚焦按钮改 t0.speedHover=-1（原 t.speedHover 在声明前引用必抛 TypeError，0 也会误高亮第 0 柱） → v288 会话累计模型明细费用列随 ⚙ 预估费用开关门控（原 v215 内联四列表漏门控，v253 共享 statModelsTable 收编时漏掉本卡——开关关闭后仍渲染「预估费用」表头与 ¥ 单元格；换 statModelsTable(sess.models) 与本轮/今日同源，关时收三列、空明细整块不渲染） → v289 火山方舟额度修复（issue #260/#261）：tooltip「其他源」行抽公共 helper otherSourcesRow 并在 info（未配置/暂不支持）分支同样渲染——主源不可展示时后台已查询成功的源（如火山 AK/SK）不再被提前 return 吞掉；其他源标签对复合源 id（vendor:providerId）回退裸厂商键查找；剩余口径（quotaRemain）在其他源行保持不变 → v290 速度卡交互与标签（2026-11-08 用户规格）：图表区滚轮横滚（tpsTip 本体 wheel 委托，deltaY→scrollLeft，不可横滚不拦截）；每柱恒显时间标签（8px 下 5 字符可容纳，稀疏化废弃） → v291 速度历史热力图（本月月历/全部历史 GitHub 风格双形态，档位色同源 TPS_BANDS、无记录中性灰、未来弱日期号）+ FATAL.gen 代际号进 diag（重注入取证不依赖计数字段归零）+ 首开/键变滚到最右 → v292 月历定稿第一轮：标题去粒度词改「范围 · 时间 · 平均速度」三段式；整卡定高 315px 四形态同高；跨月占位不越出星期对齐 → v293 月历设计图规格：列头周首日号与格中心对齐、7 行 1fr 铺满、滚动条样式落元素本体（v293.1） → v294 月历格专项：低饱和档位底 22% 混卡片色（v294.1 拍板去左色条靠底色辨档）、文字统一吃前景色、space-between 布局+min-height 治越界、容器查询三档字号 → v295 月历布局铺满（6 列×行 1fr 均分、紧凑态隐数字 hover 兜底）+ 柱状图系列修订八项：顺序时间恢复（v295.7 撤 v290 倒序）、柱距 24px 恒显时间（v295.17）、Y 轴刻度列外移滚动容器（v295.18）、首开滚最右（v295.13）等 → v296 热力图「全部历史」改最近 365 天窗口（周日起对齐补齐、窗外透明占位、无数据卡覆盖统计 v296.1）+ 方格随容器宽自适应横滚 → v297 热力图动态字号（6~14px 纯算术择优、宿主量测 __zusageSpdMonRect 一次回写、今日格加深 v297.1、分段高度诊断 v297.2、⚙ 面板同款 v297.3） → v298 chip 主数字改最后一轮真实速度（去「均」前缀，tooltip 左卡保留会话加权均，两处各自成立；无最后一轮真实值时面留空不显会话均）+ Y 轴刻度锁定柱区基线（v298.1）+ 左卡标题随时间 Tab 五命名（v298.2）+ 档位徽标下模型名（v298.4）+ 量测时机挂 display:block 后（08） → v299 本轮 tooltip 紧凑化（三行 KPI 家族首卡：statKpi 辅助行参数、模型表 headRight/tableOnly、工具/重试迁模型标题行右） → v300 会话累计卡紧凑化（同三行 KPI 形态）+ 会话总耗时跨会话长时长换算 + zusage 会话级平均耗时/平均首字延迟/Σ生成耗时聚合（>0 门控，旧快照降级） → v301 今日合计卡紧凑化 + 三张统计卡共用 KPI SVG 图标（KPI_ICON_PATHS）+ zusage 今日聚合扩平均耗时/首字延迟列 + 缓存命中率入输入格副行 → v302 统计卡行结构定名（请求次数/请求轮数/请求会话层级行、「总耗时」「平均输出速度」统一命名）+ zusage 今日去重会话数与 Σ工具调用（v302.2）+ 会话/今日模型标题行右并入工具统计（v302.3） → v303 项目累计卡紧凑化（根类并入 .zu-stat-tip--project 统计卡家族）+ zusage _project_usage 新聚合（平均耗时/平均首字延迟/总耗时/跨分片合成 avg_tps）+ 刻度列外移联动（v303.3/v303.4） → v304 工具调用卡紧凑化（定宽四列+sticky 表头+行 hover）+ statKpi 标题图标参数 + zusage 子代理单任务耗时/轮数聚合（v304.1）+ 模型名立方体 SVG 胶囊（v304.2） → v305 收口审查修复批（review-fix-merge）：轮播可视化编辑器 when: 键白名单+提示行转义（堵存储型注入面）；手写显式 false 高级条件保存保留、false 不再渲染为勾选态；热力图「共 N 天」覆盖统计 var 提升修复（原恒退兜底文案）且分母对齐可视窗口；今日 tooltip 轮数/会话数旧远端缺字段显 —；今日/项目 avg 耗时与项目 avg_tps 过滤 main_turn（与 avg_tps 同口径）；devKeepTip 持久化+re-click 放行；__zusageSpdMonRect 代际清理；speed_v2 聚焦切换测试随功能移除删除；未编号同批内容——轮播自定义短语可视化编辑器+文本模式、内置词包拆独立分片 04-rotator-builtin-packs.js（16 包）、⚙ 轮播分区「原作者」按钮、速度卡覆盖提示/聚焦按钮移除（2026-11-07 文案批） → v306 精简 tooltip 幽灵行框修复（\x01 结构化 HTML 哨兵只在主链 drawTip 被 tip.firstChild.slice(1) 剥除，精简链 showTpsTip 直塞 innerHTML 不剥——控制字符落成文本节点被 .tip 的 white-space:pre-line 撑出 ~20px 幽灵行框，V2 卡定高 300+overflow:hidden 下整卡下坠、底部被裁，实报上下 padding 不对称；补齐同语义 charCodeAt 剥除）+ 状态轮播主开关默认关闭（2026-11-09 用户规格：新用户/从未写过设置的用户不自动启用，显式开/关过的存量配置经 loadRotatorConfig 布尔覆盖原样保留）+ 速率 chip 右键直开设置（2026-11-09 用户规格：精简下 chip 是唯一常驻入口，contextmenu 镜像 .tps-cfg 路径——先收 tooltip 再开面板，并压掉宿主原生右键菜单） → v307 速度 tooltip 左卡「生成中估 X t/s」note 行删除（2026-11-09 用户规格）：生成中估算只留标题旁「生成中（估算）」徽标，瞬时估算值不再与历史均值同卡并列；完成态会话均被误标「生成中估」的边界（v298 speedValue 保留 avg 语义 × v263 门控只看 speedValue>0）一并消失（.zu-sl-note CSS 保留——旧版 speedCardHTML 回退卡仍用）；未编号同批内容——速度卡模型行原生 title 改纯 CSS data-tip 伪元素气泡（2026-11-09 用户实报：宿主内原生 title 不弹——生成期重建打断驻留 + Electron 宿主对 title 气泡不可靠，同轮播 zu-rot-tipt 先例）+ 悬停模型列表不省略（spdAggregate 增 withNames 仅整体口径产出全量 modelNames，消费点唯一带 fallback）+ 模型行补 aria-label 全名单（伪元素 content:attr 不进可访问树） → v308 切换任务主线程阻塞修复（用户实报「来回切换任务卡很久才反应」）：gitMount 的 live() 幽灵判定从裸 inGhostSubtree 改走 ghostOf 120ms TTL 缓存——裸调用逐祖先 getComputedStyle 强制样式重算，恰在切换的 React 重挂风暴（样式树最脏）里被 render/heavy 高频触发，CDP CPU 采样归因 inGhostSubtree 436ms/9.4s 近乎全部经 gitMount→live（每次切换聚集 ~48ms，与长任务 72-102ms 时刻逐一吻合），缓存路径实测仅 2ms；判定语义与 track 每帧 ghostOf(composer) 同款；未编号同批内容——.zu-sv-bars 由 space-between 改 flex-start + 两侧 5px padding（修少柱如「最近 3 轮」柱顶 nowrap 数值越缘撑出 ~2px 横向滚动）+ 单柱 zu-sl-solo 弱化移除（2026-11-09 用户规格，含 CSS）+ 合入审查撤销同批误入的 hovFreeze 悬停冻结（08 分片 render 接管链：与已合并 v224「悬停中 tooltip 随快照跟手刷新」契约冲突致 pill-theme 4 例红，其原生 title 驻留动机已被 v307 data-tip 气泡消解，净 diff 与 fork/main 逐字节一致） → v309 拉取模型「确认添加并保存」先探测后保存（用户实报 OpenHub-Gemini Base URL 少 /v1：宿主实际请求 {base}/chat/completions 得 405，界面报 "Model request failed."）：勾选 ≤24 个时逐模型 model-pull-probe （主进程按宿主同款 URL 语义发最小对话请求——openai 两型不自动补 /v1、anthropic 归一化补 /v1 拼/messages、套餐源=套餐 baseUrl+messages+Bearer；刻意不走 candidateUrls 兼容改写以复现宿主真实路径），行内状态 chip （检测中/可用+延迟/失败，title=分类原因+实际 URL+脱敏摘录）并发 4 刷新，全过自动写入、有失败自动取消勾选保留弹窗（可重新勾选强制添加，旧主进程 unknown action 降级直接保存；inject-main 白名单加 model-pull-probe，model-puller 增 probeModel/分类/脱敏） → v310 拉取模型探测体验收口（用户实测两报）：①失败原因悬停不显示——v309 在 chip 上挂的原生 title 在 Electron 宿主内不弹（v307 同款实证），改 data-tip 伪元素气泡（从 chip 左侧水平弹出、行内垂直居中，避开 .zu-mp-items 的 overflow:auto 裁剪，双语 aria-label 同步）；②路径错配自动修复而非红字提示——主进程探测 404/405 时对 ±/v1 邻域候选实测，命中即把新 Base URL 读-改-原子写回 provider_config（与 applyModels 共享 applyBusy 写闸、同供应商单飞：全选模型同 URL 全失败只测一轮只写一次），模型按新 base 重试，弹窗绿字披露 「已自动修复 Base URL 并写入供应商配置」（.zu-mp-fix），修复候选也失败时失败原因附「已尝试自动修复」；探测 ask 兜底 25s 改 65s（探测+修复+重试最坏约 45s 不能被错杀）；修复限定 openai 两型（anthropic 型宿主自动补 /v1 无此错配、套餐源 baseUrl 不代改） → v311 辅助档位写实（用户实报：添加后宿主「测试模型」报 reasoning_effort "none" 被上游拒绝——宿主 testModelConnectivity 绑 values[0] 最低档，openai 两型内置 catch-all 把默认最低档 disabled 映射成 wire "none"（zcode-builtin.json modelApiRules[2]/[3] 同款语义），Gemini 严格上游只收 minimal..max；探测链基础连通后追加辅助档位验证：按 catch-all 同款语义发 values[0] 等效 wire 值，被 400 拒绝时从错误文案解析上游接受集（解析失败退化为逐候选实测），验证后写实合法档位表——模型规则已存在直接写规则（values-only 稀疏合法、带 map 自洽结构不动），未落盘模型写 fetchCache 元数据由 applyModels 统一落盘（绝不在探测路径新建规则防双写重复），绿字披露「思考档位写入 minimal/…」；失败新增 reasoning 类文案附上游接受集；错误摘录保留完整脱敏文本供解析 → v312 输入类型/模型能力自动匹配（用户实报：拉取后能力区全空）。宿主侧定案（源码+内置配置审计）：modelRules 的 `.*` catch-all 对所有模型显式设保守默认（text-only、json-schema/联网/中段系统全 false），**无协议级推导**、能力位必须逐模型证据；个人稀疏规则字段级覆盖合法。证据源三路：①目录一致性收割——同名模型多 provider 收录的歧义守卫改为「可加证据字段全命中一致才采纳」（modalities 收 inputFormat 含 PDF；tool_call 只采显式 false；structured_output 只采 true），mergedMeta 第三参最低优先级并入；②确认流能力实测（caps 标志显式携带才跑，仅 chat-completions、仅正证据 2xx 写 true、4xx/网络失败不写保守默认）：图片 content part / response_format json_schema / 对话中 system 消息三项 6s 探测（2026-11-09 真实中转实测三项可判定；PDF 的 OpenAI wire type:"file" 部分中转不认故 PDF 只走目录；视频/音频/联网搜索无廉价如实验证不探测），写目标与 v311 同款双路径（已存在规则合并 properties 叶子且用户显式 false 不覆盖；未落盘写 fetchCache 由 applyModels 落盘）；③弹窗行内徽标（图/PDF/JSON）+ 绿字披露「能力匹配：图片/结构化输出/中段系统消息」；探测兜底 65s 放宽 90s → v313 工具历史回灌探测（用户实报：配置就绪后真实对话 Turn execution failed 400001——实弹二分定位为 OpenHub 中转全部 Gemini 系通道（3.5/3.7/3.8，流式与否）拒收 assistant tool_calls + role:tool 历史形状（C4-C7 全变体 400），与插件写入无关（裸形状同样拒），Anthropic 线同病；工具结果折进 user 消息反而 200（Gemini 原生映射）；同站 qwen3.8-max 正常=通道级缺陷。宿主侧无配置解（supportsToolCall:false 会令宿主对带工具请求直接报错更糟），落为警告性质：确认流第 4 项 6s 探测发最小工具历史形状，4xx 确定性拒绝才警告（超时/网络/5xx 不定不警），琥珀 .zu-mp-warn 披露「代理任务在工具轮次会失败，纯对话可用」，绝不写任何配置位，结论按拉取会话 fetchCache 去重（裸探测无会话不去重） → v314 规格补全（用户实报 maxOutputTokens 89642 超上游 65536 上限 400）：宿主预算链定案——wire 输出预算 baseline=已解析 optionSpecs.maxOutputTokens.max（未写=内置 catch-all 128000），预轮 cap=min(baseline, 窗口−用量−1000) 只下调不设上限（model-token-limits.ts resolveModelStepMaxOutputTokens），超 spec.max 是宿主侧硬拒绝非钳制——所以「不写输出上限规格」会让请求预算完全脱缰。applyModels 是 append-only：先添加的模型在目录证据迟到时永远拿不到写实，v314 在确认流探测路径用拉取会话元数据补「缺失」键（properties.contextWindow / optionSpecs.maxOutputTokens.max，绝不覆盖已写数值、带 map 自洽结构不动、applyBusy 写闸），绿字披露「规格补全：输出上限/上下文窗口」；当日已手修用户配置 max=65536（上游 400 报错自证上限，中转 max_tokens=65536 实测 200）；收口审查补齐：禁止凭据重定向并按实际 key 脱敏、供应商来源与档位 CAS 守卫、缓存身份绑定及已验证路径迁移、自定义 map 不猜测、供应商显式能力优先且 false 保留、修复后补规格、工具限流不误警告、确认单批互斥和逐项强制添加、关键披露停留至再次确认、关窗清理等待与模块 dispose 失效 → v315 「原作者」悬停提示被滚动区顶缘裁剪修复（用户实报截图：气泡向上弹、只露底边一线）——cap 内触发点（原作者/自定义短语模式切换）气泡翻到触发元素下方 `bottom:auto;top:calc(100% + 6px)`，右对齐保留；cap 贴 .zu-settings-body（overflow:auto）顶缘是根因；向下弹常规布局落进分区卡片区域可见，纯 CSS 无视口碰撞翻转、cap 滚动至贴滚动区底缘时对称受限（v310 .zu-mp 左弹先例同款取舍） → v316 「压缩上下文」按钮视格重做（用户规格）：全宽 40px 胶囊、无边框、中性深灰半透明底（暗色=白叠加 6.5%/hover 10%/active 14%，浅色=黑叠加 5%/8%/12%，html.dark 分组自动跟随明暗与 zai 主题）、13px/600 文字（字号走 --ui-font-size 令牌 calc(-1px)，随宿主界面字号缩放）+ 18px 收缩双箭头 SVG（currentColor，flex+gap 8px 图文整体居中、nowrap）、focus-visible 焦点环（宿主无 --color-focus-ring 走 fallback）与 :disabled 半透明；reduced-motion 组整体移到全部受控规则之后（@media 不增特异性，置于按钮 transition/弹框 animation 基础规则之前会被同特异性后置规则压成死代码，review 实锤修复），弹框动画一并恢复实效；注入/判定/确认弹框/提交通道逻辑全不动 → v317 ⚙ 面板上层 body 级弹框内按下不再联动关闭设置面板（用户实报：词包「查看」弹框点遮罩/✕ 连设置一起关）——面板外点 mousedown 判定按 e.target 向上匹配弹框根类名（.zu-rot-pk-dlg/.zu-mp-ov）：遮罩关闭监听与面板判定同在 mousedown、target 阶段先执行并已把 rotPkDlg/mpModal 置 null，变量 contains 守卫对遮罩路径失效（✕ 走 click 判定故 contains 版已好、遮罩仍坏），closest 沿已 detach 的残留子树仍命中；弹框外点击照常关面板、无 closest 的 target 按弹框外处理 → v318 chip 字体切 sans（用户实报 Windows 上 chip 数字与中文大小不一，mac 无此问题，最终方案）：宿主 --font-mono 首选 ui-monospace——Windows 落到 Consolas（内置浏览器实测 13px 数字墨迹约 8px），中文回退 Microsoft YaHei UI（11~12px），条/chip/tooltip 内中文显大 ~40%；原生 UI 无此问题靠 sans 配对（Segoe 数字 10px + 雅黑 11~12px，配比 1.1）。缩放面路线三轮实机回退后整体废弃：ZuCJKFit CJK 面（90/82/76%；82% 真机像素测量实测配比仍 1.2 嫌数字小，76% 后数字锐利但配比失衡）与 ZuNumFit 数字面（ASCII 110%，实报数字边缘发虚——size-adjust 缩放路径光栅化比原生整数尺寸软，canvas 拉普拉斯方差实测低于原生面）全部删除。定稿=条/chip/tooltip 全部 30 处 mono font-family 换 var(--font-sans,…)+ 既有 tabular-nums 保留（含 01 模块 rateTip 内联 cssText 兜底，被 quotaTip/rstTip/tpsTip 整体复制）：Windows Segoe tnum 实测生效（13px 同 7 位任意数字恒 56.12px）数字刷新不抖宽，Segoe 数字 10px + 雅黑 11~12px 配比 1.1 与原生同源，零缩放零模糊零调参；mac SF Pro+苹方天然同构（用户实测无失衡），Linux system-ui tnum 未实机验收；⚙ mono 域（06 设置面板 .zu-src-field、.zu-mp-*、.zu-notes-* 与 05 rotator 编辑器 .zu-rot-*）仍走 mono 令牌 → v319 速度格数字与单位加距 4px（用户实报 "158.9t/s" 贴字，且「修改过程中对的、判定生效又变回去」——两条渲染路径只有一条有空格）：①实时桥路径 zuBarSpeedView text="… t/s" 有空格但切 sans 后 Segoe 空格 7.15px→~3.7px 视觉贴字，.zu-live 加 word-spacing:4px（用户实机逐档对比定稿）；②无桥 DB 回退路径 chipFace（07）数字直拼 '<span class="dim">t/s</span>' 根本无空格字符、word-spacing 对其无效——补空格后与①渲染一致；用户看到的「忽对忽错」=生成中走①、完成/无桥走② → v320 「不在本地库」提示与 ⚙「数据库统计」注记不再写死 ~/.zcode 路径（issue #279：宿主 dataBaseDir 迁移后旧提示误导）：tooltip 改中性描述并指引重装/更新、⚙ 注记改「只读本地用量库（默认 ~/.zcode/...，跟随宿主 dataBaseDir 迁移）」；用量链 DB 路径解析本体在 zusage.py / token_rate.py / inject-main.cjs（非浮层），此为配套文案 → v321 速度格贴字真根因修复：`.zusage-root .it>span:not(.eb)` 的 inline-flex 把速度格也 flex 化，flex 剥离文本 item 尾随空格——数字态（数字+span.dim 两 item）空格 spaceW=0、v319 的 word-spacing 无效（CDP 实测墨迹间隙 0），状态词态单文本 item 不受影响故「动态对、停止贴」；选择器豁免 .zu-live（外部 flex item 布局块化等价、零变化），空格与 word-spacing:4px 恢复生效，间隔与动态态一致 ~7.7px → v322 速度格 word-spacing 4px→2px（用户实机目测：7.7px 偏宽，收窄到 ~5.7px） → v323 速度格 word-spacing 2px→1px（用户实机继续收窄：~4.7px） → v324 完成态数字与 t/s 零间隔：chipFace 去除空格字符（7.7→5.7→4.7px 逐档后用户定稿 0）。动态态（单文本 "… t/s"）仍空格+word-spacing:1px ~4.7px；word-spacing 对完成态无空格文本不再生效（CSS 保留无害） → v325 动态态 word-spacing 1px→4px（用户实机回定；完成态零间隔不受影响——无空格字符可加距） → v326 数字与 t/s 间距改用 inline-flex+gap:5px+baseline：去除 word-spacing（用户实测调值无视觉变化——完成态无空格、动态态单文本）。动态态整条渲染（07 render live 分支）与原地更新（08）统一走 zuLiveFaceHtml 拆「数字+dim」两 item，gap 才有 item 可分；状态词态保持单文本。完成态 v324 曾零间隔，v326 起与动态态统一 5px（用户屏幕验证接受）；函数声明必须实例级（html(d) 分支块内是 Annex B 块级声明，live 分支 TypeError / 08 ReferenceError，实测 44 测试红） → v327 V2 左卡标题行防破版（另一台机器实报截图：--ui-font-size≈20px 浅色主题下「最近18轮平均速度」截断+「思考中」竖排折行）：标题行需求宽随字号线性增长而卡内宽固定 184px（实测 14px 需 151.1 余量 33、ui≥17 必溢出），.zu-sv-root .zu-sl-sub 加 flex:0 0 auto+white-space:nowrap——状态词永不收缩竖排，溢出收缩由标题独享 ellipsis 降级；本机默认字号视觉零变化，CSS 契约断言锁定 → v328 宿主卡顿治理（specs/perf-lag-reduction.md）：流式期间插件在宿主渲染线程的工作量与会话文本量/历史轮数解耦——①turn-stats ingest 字符计数改无分配码点计数+按行缓存（原 Array.from(text).length 整串拆数组，单次 0.35→4.1ms 且跑在宿主 store 通知链内，现 0.02→0.4ms）；②spdUnpack 按 speed_history 引用 WeakMap 缓存（6000 轮单次 ~5ms，占速度卡生成 95%）；③updateLive 快路径未悬停本格不再每拍白建整张 V2 速度卡（只记 view 标失鲜，drawTip 打开瞬间 liveTipRefresh 补建，兜底 1s 保鲜；悬停仍每拍）；④非 live 会话数据帧未变时 500ms 内心跳不重复整条 render（原每 100ms 全量重建 tooltip 串+五个 enhance*）；⑤轮播主开关关闭态 65ms 帧步降为 1s（仅剩遗留 DOM 还原的整文档查询） → v329 修复项目累计 tooltip 点击「查看全部模型」异常收起与同模型大小写重复：①根因=按钮未在 pointerdown/mousedown 阶段阻止默认/冒泡，且 hideTip 1.2s 保活因 mouseInBar=false 被绕过导致 left-bar 误杀 tooltip；在 pointerdown/mousedown 增加对 .zu-pj-more 的委托与阻止默认行为，hideTip/tipLeaveAt/mousemove 硬保活 1.2s 不受 mouseInBar 干扰；②zusage.py 聚合与计费统一对 model_id 大小写归一化（优先保留大写/官方名，合并同模型如 GLM-5.3 与 glm-5.3，费用累加不漏）。 → v330 宿主 3.18.0 loading 行结构适配：①chat-loading 行 label 类由 .zcode-loading-label 换成 .animated-gradient-text、spinner 图标位由 span.grid 换成带 data-chat-loading-icon 属性的 span（.font-mono 耗时格未变），轮播挂载/还原选择器双兼容（chatLoadingLabelOf/chatLoadingPixelGridOf，旧结构优先），label 未命中时不再隐藏宿主耗时格（宿主再改结构时退化为保留原生计时）；②「我方最后写入」基准由模块级单例改挂 label 自身 data-zu-last-text 属性，修多个 loading 行并存（多分栏并发请求）时后处理行的宿主文案快照被词组污染；③「拉取模型」选中套餐源而列表暂不含它（套餐 token 的解密密钥异步到位）时重问一次、仍没有则提示凭据暂不可用，不再落到「只有一个供应商就用它」而改投别的供应商；⚙ 额度披露文案补充钥匙串密钥的读取。 → v331 项目累计 Tooltip 双范围统计（specs/all-projects-usage.md）：zusage 新增 _all_projects_usage 全库聚合（归属单元=会话、parent 链取根环守卫、项目键=(project_id,归一化目录) 承 issue #248、未归属单列桶、totals==Σ projects 对账；桌面快照链顶层 all_projects，serve/桌面 json 带、CLI/MCP/远端子查询不带；_PROJ_CACHE 水位缓存，实测 2.6GB 库 ~210ms/次）；渲染端头部右上「当前项目/全部项目」双 Tab 替代范围胶囊（低对比选中对齐 v282，pointerdown 同步重编+click 幂等吞掉，归属键变化重置），输入格新增「含缓存」副行（cache_read 原值、同「含思考」层级、两模式同规则），全部项目模式新增四列项目明细表（模型明细之前、默认前 5、projTipProjExpanded 独立展开、未归属显本地化文案、名称转义+title 目录、截断 500 提示、空态不渲染表头），缺帧显「全部项目统计暂不可用」不借当前项目冒充。 → v332 工作流支持（specs/workflow-support.md）：zusage 把 sess_dwf-*（宿主动态工作流子代理，query_source='workflow_child'）归入子代理类——sub.list/明细/费用/速率聚合四处 query_source 门扩展、is_sub+sub_kind 字段、任务名从 dwf_actor.name 反查、快照池分桶防挤占主会话 top-6、_sub_item 下发 tps_out/tps_gen 速率分量；渲染端在会话流工作流卡（workflow-card data-workflow-run-id）注入 .zu-wfrun 汇总 chip（token 合计 + Σout÷Σgen 完成态聚合速率 + DOM 实时运行状态，悬停出逐执行者 tooltip，复用 subTip 浮层与委托监听），⚙ 新增「工作流卡汇总」开关；08 分片顺手去除 v176 以来整段重复定义的子代理 chip 块（两份 138 行逐字节相同，行为不变）。 → v333 智能体后台运行的状态同步（specs/agent-background-support.md）：后台智能体（AgentProfile 后台子代理）会话身份与前台子代理同构（sess_subagent_* / query_source='subagent'），DB 统计链天然覆盖零改动；修复实时面缺口——①运行中子代理集合在消费侧并入桥快照 backgroundWorks（kind='subagent' status='running'，事件驱动 state 键、窗口无关）补给，后台智能体把启动行滚出父会话 60 行窗口后槽位估算与「子代理运行中 ×N」计数不再丢失；②宿主状态面板 Agents 分区行（v4-running-subagent-item + data-child-session-id）注入 .zu-substat 速率 chip（槽位估算→「估 X t/s」、tps_avg 回填、无数据显「运行中」，tooltip 复用 subRowTipHTML 与 subTip 委托），render 尾部 + heavy 双对账点，共用 subRate 开关。 → v334 审查修复批（review-fix-merge 四路并行审查）：①zusage latest 候选与 CLI current 排除工作流 actor 会话（run 进行中多个 actor 轮流活跃会把顶层 session/current 顶成 run 视角，此前分桶注释声称已防而 latest/current 实未防）；②renderSubAgentRows 关门收浮层条件收窄到 .zu-subrate——原宽条件在 subRate 关 + wfChip 开时把悬停中的 .zu-wfrun/.zu-substat tooltip 每拍杀掉（闪烁）；③dispose 摘净链与 00 启动自清列表补 .zu-wfrun/.zu-substat（pane 回收后 chip 冻结 + 死实例 tooltip）；④renderWorkflowCards 不满足渲染条件的卡摘旧 chip（run 失败后「运行中」残留）+ tooltip 数据包每拍重写（requests/actor 名不进 sig 的打开瞬间新鲜度）+ 状态行去内层 ttEsc 防双重转义；⑤subRunningList 加快照 sessionId 校验（切会话一拍内不并入上一会话后台清单）；⑥substat「运行中」兜底态独立 run tooltip 口径 + chip 回位守卫 + 用例钉住 3s 新鲜度门与工作流卡防漂移负向夹具；⑦zusage _TASK_CACHE 失效键补 dwf_actor 维度（动态新建 actor 名字有界丢失）；⑧specs 与文档漂移同步（chip 面无状态点、开关持久化形态、CLI stdout 增量字段措辞、补给槽位优先级取舍）。 → v335 第二轮复审修复：①zusage 池分桶回归修复——v334 改 latest 候选时把 normal 桶误改 ranked[:6]（含普通子代理），恢复 normal=主会话独占、子代理/dwf 同入子代理桶（防挤占主会话 top-6 的 v332 语义）；②_TASK_CACHE 失效键改 greatest(time_created,time_updated) 覆盖纯改名；③renderWorkflowCards 的 runIds 收集循环对被宿主剥掉 runId 的卡也摘残留（空 runIds 早退前执行，wfChipStale 定义上移至循环前）；④测试设防：关门收窄行为锁（宽条件即红）、dispose/00 启动表三类 chip 源码契约、_TASK_CACHE astamp 失效用例、正常子代理不占 normal 桶用例；⑤spec §6.1 残留「运行中状态点」措辞清理。 → v337 后台智能体的主格速度关联（specs/agent-background-support.md §3）：后台槽位经 backgroundWorks 补给在跑而主会话自身无实时轮（空闲/上一轮已完成）时，updateLive 合成 runningTool=Agent 态让速度格走既有子代理分支（「子代理运行中 · 估 X t/s」×N；槽位绑定中/思考期降级状态词），后台全部结束（槽位解绑）自动回落会话均——主格不再静态；主会话自己的轮在跑时优先原 stats（v87 合成分支先行）。 → v338 项目累计卡体验批（用户规格四连；v331 迭代）：①分区名并入首列表头（项目明细/模型明细=各自首列 th，独立标题行删除；工具调用·重试与截断注记降级为 .zu-pj-mnote 右对齐 note 行、仅有值时渲染，「按用量排序」占位删除——v331/v332 批已落基线，此处汇总声明）；②高度自下而上——切 Tab/展开明细的高度变化底边固定（projTipPrevBottom 基线 + projTipPositionGrowUp 反推 top，max-height 钳制保证 top≥8；首次弹出无基线回退原锚定，仅项目卡路径）；③表体视口帽——项目卡 .tbody 破共享 60vh 帽，覆写 max-height:calc(100vh-36px)=视口帽扣根纵向可达 chrome（上边框1+上内距10+下边框1），内容不超窗完整展示无内滚、超窗转表体内滚（其它统计卡维持 60vh）；④全部项目模式行四第一列=项目数量格（KPI folder 图标，计数=projects_total 截断前真实数或列表长度；费用可见三格 .zu-turn-kpis--trio 3 列网格、费用关退 --duo 两格）。 → v339 详情卡点击空白/Esc 关闭（issue #297）：document mousedown 捕获外点判定（tipOutsideDown）——target 落在自绘浮层本体/条面/设置面板/各弹框之外即收，主 tip cause="outside" 进 hideTip 硬保活窗白名单（v271/v329 的 1.2s 窗不再吞「点过 Tab 后点空白」；devKeepTip 常驻模式契约不变仍只认 Escape/齿轮/再点同格），额度/速率/重置卡/子代理行内/git chip tooltip 与费用说明/档位说明浮层一并收（柱体 Portal pointer-events:none 无需排除）；document keydown 冒泡全局 Escape 兜底（tipGlobalEsc）——焦点在 body 时既有元素级 Esc 链收不到，此处一次收一个且不 preventDefault/stopPropagation 不吞宿主语义，冒泡挂载保住 tip 内「先收档位说明不关卡」分层。 → v340 心跳不再深拷贝整窗快照（issue #309，长会话卡顿；规格 specs/perf-lag-reduction.md 规则 10–12）：桥 v2 的 getState() 每次都是整窗深拷贝（本机 374 行 ≈1ms，报告者 6868 行 ≈86ms），而 100ms 心跳里 bridgeTick 健康检查与 updateLive→subRunningList 每拍各读一次（无 stats 时「思考中」合成再读一次）、每次 store 通知还有 subscribeStore 与 overlay 回调各读一次，v2 桥下 ≥20 次整窗拷贝/秒。三处修复且与桥代际无关（v2/v3 均有效）：①心跳经 handleSnapshot 读 handle 上的快照记录（通知回调写入，超 SNAP_FRESH_MS=2s 才回源一次并兼作 store 关闭/换代探活，时钟回拨按陈旧）；②turn-stats.js subscribeStore 把本次已读 state 传给 changed(state)，回调不再二读；③通知处理按实测成本自适应合并（上次处理 ≥8ms 时间隔 min(1s, cost×9)，占比 ≤~10%，尾部定时器归订阅持有、退订即清；廉价会话逐字不变）。pane 切会话仍由 handle.sid/sideKey 即时重绑；不改桥模板与 BRIDGE_GEN（冷路径）。 → v341 issue #309 复审补修：子代理槽位通知回调复用 changed(state) 不再二读；通知处理同步分支作废迟到的尾部定时器；全局 setTimeout/clearTimeout 缺席时不抛进宿主通知链（退回同步处理）；订正「窗口恒 60 行」旧注释（reducer 增量不截）。 → v342 ⚙ 面板底栏「反馈问题」左侧新增「联系我」按钮：点击经 openMpShell 复用 .zu-mp-ov 弹窗外壳（收窄 .zu-ct-ov 卡宽）展示维护者微信二维码远程直链（http 直链经实测可用；https 不可达；宿主渲染页 file:// 无混合内容拦截），加载失败隐藏图片换文字兜底；Esc/遮罩/✕ 关闭沿用壳协议，外部点击豁免走既有 .zu-mp-ov 白名单。随批修复既有潜在缺陷：openMpShell 系自有弹层被 modalOpen（v62）误判宿主模态——body 直挂全屏遮罩+内部 role=dialog 完整命中两层判定 ⇒ track 收条连带 closeSettings（用户实报：点「联系我」/关弹框后设置面板被关）；modalOpen 两层扫描与 isOwnOverlay 豁免清单补 .zu-mp-ov/.zu-rot-pk-dlg/.zu-compact-dlg，宿主真模态判定不变。复审补修：.zu-ct-img 补 [hidden] 显式隐藏（作者 display:block 压过 UA [hidden]，同 .zu-update-progress 先例）；mp 壳 Esc 升捕获相+stopPropagation 对齐 rotPkKey 协议（焦点在面板内按 Esc 曾关面板留弹窗）；error 守卫改 isConnected；img 补宽高属性防加载回流；09 面板外点白名单补 .zu-compact-dlg；⚙ 联网边界披露「联系我」图床拉图。 → v343 turn-text 回推诊断计数（issue #321「生成时长缺失，暂不显示速率」每轮常驻且零可观测）：完成态占位行的速率来自数据库富文本回推（token_rate.py --turn --current），此前回推失败全静默——空交付不区分「主进程没回（旧冷文件/通道断）」与「Python spawn 失败、15s 超时、非零退出」及「库没追上」。渲染端新增页面存活期单调计数 rt（sent、ok、empty、miss、stale，空交付原因细分 spawn/timeout/pyerr）随 FATAL.det.rt 落 diag-*.json；miss=请求 20s 无回执（略大于主进程 15s 超时），stale=未匹配在途请求的设计内淘汰回执；主进程空交付带原因标签属 inject-main.cjs 冷文件改动，需完全重启才细分，旧主进程回退落 empty 桶。 → v344 增强提示词按钮（specs/prompt-enhance.md）：模型 chip（chat-model-select-trigger，空配置「管理模型」分支同名）左侧 ✦ 按钮，chip 缺位回退用量圆环左侧；点击读 composer 草稿（__zcodeLexicalInputE2E，Lexical 直写 DOM 不进 EditorState 的唯一官方写通道）经 pluginRequest("prompt-enhance") 主进程按会话模型凭据（v4-model-config 实时选择优先、快照 last 兜底）一次性非流式改写后回填前重读草稿比对防覆盖用户编辑，再以 setText 替换，20 秒内按钮变撤销态恢复原文；增强中忽略再点（主进程 60s 超时 + 渲染端 75s 兜底）；警示态 4s 自愈（空草稿/模型未识别/失败原因/冲突）。实现落 model-puller.cjs enhanceText（三协议非流式 POST、套餐源 planTokenOf 解密、api-key 型自定义供应商、错误摘录脱敏）+ inject-main 白名单三动作（prompt-enhance / prompt-enhance-cancel 取消 / enhance 开关，enhance_enabled 缺省开显式 false 关、推送面 enhanceEnabled）+ ⚙ 面板「回答统计」分区开关行（v405 迁入「提示词增强」分区顶部）。增强中再点按钮=取消在途请求；主进程不认识新动作的旧版本回 unknown action，按钮按失败警示不挂起。 → v345 issue #327 回答末尾统计行逐拍消失/重现加固：scanDeterministicLines 在 owner 令牌取不到的单拍里对已验证归属的行整块 remove 且当拍 continue 不重建，令牌逐拍抖动即呈约 0.5s 一档的亮灭、块高归零下方内容跳动。现对「证据缺席」型空令牌（owner 无归属实例 / sid 实例暂无会话）且行仍属同一 tid（新增 __zuDetTid）宽限：连续 3 拍且跨过 1s 才撤（拍数防回执爆发耗尽、墙钟防后台节流拉长，同一扫描内多 box 命中同一行只计一次，时钟回拨视为到期，恢复一拍清零）；scope 与 sid 不符或侧聊远端（属于别的会话的反证）、归属换成另一个有效令牌（SID/scope 切换）、无 __zuDetOwner/__zuDetTid 的遗留行仍即时撤，fail-closed 对这些情形不松动。带行 box 令牌为空的原因拍数（owner/sid/scope）、宽限放行数 grace、空令牌撤行数 removed、非空令牌换代撤旧数 swap 与本代起算时刻 since 累计进 FATAL.det.nullOwner 随 diag 落盘，供报告者回传定位是哪个写入方在抖动。未证因果：本机复现不了，宽限属加固而非已确认根因的修复。 → v346 手机远控中继（specs/mobile-relay.md、specs/mobile-userscript-build.md）：asar 双段注入（stash 捕获宿主 relayProtocol 合法 send 入口，seq/ack/分片全归宿主协议栈；uplink 钩子包裹 onRawTransportPayload，带 zuUp 标记的手机上行帧在 acceptPayload 严格 seq 校验前被消费）；按宿主报告的 mobileTaskView 精确 target 推送完整快照；触发模型与桌面同源（DB 写入 fs.watch 300ms 去抖事件驱动 + 30s 兜底心跳 + config.activity_min_ms 同一限频），手机上行配置达成消费门控（clientReady）后才查库推送、按 zusage3.show 裁剪 chips；油猴接收端改为编译产物（src/mobile 分片 + 桌面 06/07 锚点提取构建，一次产出正式/调试双版本，锚点缺失构建报错） → v347 状态轮播附加工作时长与悬停提示（specs/status-rotator-work-duration.md；性能预算 specs/perf-lag-reduction.md 规则 17）：①appendWorkDuration 开关（默认 true、显式 false 保留，存 zusage3.rotator2）开启且 labelSource=phrases 时在 loading 行 label 后追加宿主同款「工作中 X 分 X 秒」兄弟 span（.zu-rotator-elapsed，格式逐句对齐宿主 formatConversationWorkDuration：max(1,round(ms/1000)) 拆天/时/分/秒非零入列至多两段、中文值与单位间空格；起点锚 turnHeader.startedAt 与宿主折叠头计时逐秒一致，宿主文案节点在虚拟滚动内无生产 API 故自算）；②悬停纯 CSS tooltip（data-tip + zu-rot-livetip 伪元素，内容同款文案）独立于开关①恒随轮播，零监听零布局读取，气泡静态 pointer-events:none 防偷 hover 抖动；③写入纪律（规则 17）：span 判位 nextElementSibling O(1) 零新增文档级查询、textContent/data-tip/classList 带比较前置判断按整型秒门控（同秒内 tick 零 DOM 写、每行至多 1 写/秒，不在打字机 15Hz 写流上叠加），文案缓存挂 rotatorRuntime 随热重载换代，restore 名单并入既有 querySelectorAll 选择器串；④⚙ 面板「追加工作时长」checkbox（.zu-rot-append-duration，启用行之后）走既有 setCb/change 尾缀统一保存链，底部预览卡不联动；⑤两轮用户实报修复——文字隐形根因=宿主 gradient label 的 -webkit-text-fill-color:transparent 是继承属性压过规则 color 使气泡文字全透明（CDP computed 实证，pointer-events 实测 auto 排除禁点），气泡显式重置 -webkit-text-fill-color:var(--color-tooltip-foreground) 堵继承；红色泛光根因=宿主 label 自带 filter:drop-shadow(rgba(255,0,85,.45) 辉光)（255,0,85=宿主渐变首色，shimmer 固有）不继承但作用整棵子树，气泡作为 label 伪元素子盒被整体泛光——data-tip/类改挂行容器 [data-testid="chat-loading"] 脱离作用域，label 旧代际属性每拍清退防热重载双气泡，还原名单行级摘除；样式对齐宿主原生 TooltipContent 视格（asar 实证 rounded-lg border-border bg-tooltip px-3 py-1.5 text-ui-sm，原生即无阴影——用户点名去阴影）：去 box-shadow、--color-tooltip/--color-tooltip-foreground 反色变量、var(--color-border) 边框、圆角 8px、padding 6px 12px。 → v348 速度与统计浮层适配大字号（specs/speed-tooltip-adaptive-layout.md、specs/stat-tooltip-large-text.md；开发早于 v347、晚于其合入，代际号按合入时间线顺延取 v348）：①速度卡 spdFitTip（02 分片）——固定 760×300 改 CSS 变量驱动（--zu-sv-width/--zu-sv-height/--zu-sv-left-width 注入 tip，未设置时 fallback 精确回落旧值），字号异常增大先按 14px 基准整体 zoom（下限 0.8），只按筛选栏/左卡量尺寸不读图表横滚内容，空间不足再按内容扩高（>300 加 12px 呼吸间距）并经 tip 纵滚到达，视口变化经既有定位周期 reset 重算、字号变化留待下次重建经 previous（__zuSpeedSize，含 font）失效重算，同视口同字号内 previous 防悬停中逐拍重建的尺寸抖动；②统计/模型名 fitModelNames（02 分片）——.zu-model-fit 按实际宽度缩字号至不低于 10px、仍放不下保留省略+title 全名，接入速度卡/统计卡模型表/项目卡/fxTip/子代理浮层（子代理浮层 td 补 max-width 帽让 fit 在表级溢出档生效）；③统计卡「输入」标签 .zu-kpi-label nowrap + .zu-stat-k flex-wrap（07 分片），命中率徽标允许换行不重叠；④多柱（n≥10）柱组 .zu-sv-bars--spread 均匀铺满、柱宽不拉粗（部分恢复 v273⑤ 废止的 space-between，仅多柱档）；⑤图表横滚位置 __zuChartScroll 关闭时捕获/重开同键回填（修隐藏态 scrollLeft 恒 0），root overflow:visible + tip overflow-y:auto、wheel 到边放行默认滚动，键盘 Tab 进滚动明细区（role=region）+Shift+Tab 归还；QA 门 ZU_GEOMETRY_ONLY（tests/speed-tooltip-host）覆盖 14/17/20px 字号与重叠断言。 → v349 宿主定时器慢拍缓释（issue #342，性能预算 specs/perf-lag-reduction.md 规则 18）：报告者（Windows/内置浏览器面板活动期）只读定时器归因记录到 bridgeTick 51–93ms、heavy 55–75ms、coordinator 54–63ms、flush 55–92ms 单拍——规则 10–12 后正常拍已 <5ms，慢拍=正常工作被宿主主线程争用拉长 + 长窗口会话 2s 回源一次的整窗深拷贝（≈86ms/次）。两处自适应缓释，只在实测单拍超预算时介入、廉价环境逐字不变：①handleSnapshot 回源实测 ≥8ms（规则 12 同阈值，perfMs=performance.now 优先缺位回退 Date.now）时本 handle 新鲜窗逐档退避 2s→4s→8s（h.freshMul），<8ms 立即回 1 档，影响面仅静默期思考合成 phase/后台清单与探活的陈旧上限 ≤8s（「已观察 Xs」走字按 bornAt 推进不受影响）；②heavy/coordinator 600ms 对账单拍 ≥16ms（含界）时跳拍（lvl∈{0..3} 每实跑升档后封顶、跳拍窗 600×lvl 右开；lvl=1 稳态不跳拍只吸收「前拍拉长后拍准点」尖峰，稳态有效降频自 1.2s 起、封顶 1.8s），<16ms 立即回 600ms（heavyLvl/heavyRunAt 实例闭包、coordLvl/coordRunAt 协调器闭包，setInterval 拓扑与 dispose 不变），降频期最坏影响 chip 兜回/pane 自藏延迟 ≤1.8s。诊断随 diag-*.json 新增 snapSrcMs/heavyCost/coordCost 三个数值字段供报告者归因。有意不做：bridgeTick 100ms 不降频（规则 1 跟手契约）、flush 已有 ≤10% 占空比上界、visibilityState 门控无增益（隐藏窗 Chromium 本就降到 ≈1Hz，报告者场景宿主窗口可见）。 → v350 增强历史「查看全部」浮层表格版视觉修复（specs/prompt-enhance.md 契约更新）：①高度自适应——面板 height:auto + max-height min(85dvh,760px)（内联与 CSS 双写），去掉固定 height:min(640px,80vh) 与表区 flex:1 1 auto 撑满，数据少时内容自然撑开、多时表区独立滚动，单页/空态不渲染分页页脚；②Header 左右分组——左=图标+标题+总数徽标，右=清空记录（图标文字横排、hover 危险色）+关闭按钮（32×32 命中、EH_ICON.close，Escape 同效）；③筛选行——搜索框带图标弹性填充（flex:1 1 240px、placeholder 完整），四个筛选器统一 34px 高/圆角/边框（来源 112/供应商 150/模型 140/时间 118px）；④表格对齐——表头与行共用 <colgroup> 列宽（chev 32px/来源 56px/操作 64px 固定 + 百分比弹性列，table-layout:fixed），去掉按 td 类的宽度声明；⑤供应商友好名——EH_PLAN_LABELS 内置 6 个套餐 id→显示名映射（与 model-puller PLAN_SOURCES 同源），表格/详情/筛选下拉显示友好名，title 悬浮完整原始 id，非套餐 id 原样不虚构；⑥展开详情——三栏 minmax(0,.85fr)/minmax(0,1.5fr)/minmax(0,1.5fr)（≈22/39/39），增强正文棕色背景改中性卡色+边框，正文 max-height 240px 内滚、详情块不再二次限高，元信息标签 11px/值 12px 行距 7px、长模型名 overflow-wrap:anywhere；⑦响应式——面板 container-type:inline-size，按面板实际宽度渲染时列裁剪（<900px 合并供应商/模型列、<640px 再隐摘要列，colspan 同步 10/9/7），容器查询 <900px 详情转两栏+元信息横排、<640px 详情纵向，resize 期间 150ms debounce 重排版（监听随关闭移除）；⑧行为修复——ehFullCache 补显式 var 声明（原隐式全局）、enhance-history-add 同步失效全量缓存、复制按钮统一按记录 id 定位（详情行经 detail-row 前一行）+check 反馈，删除死代码（重复 delete/copy 分支、无 data-expand 按钮），摘要列 title 悬浮全文（去 JS 60 字截断，CSS ellipsis 承担）。同批追加：⑫筛选下拉自绘箭头（appearance:none + data-URI 背景统一，右距 10px 与文字左距对称，原生箭头贴边且各端不一致）；⑬面板 min-height 60vh（用户口径：数据少时面板不显矮，上限仍 min(85dvh,760px)）；⑭关闭按钮 margin-right:-8px 收紧贴右上（icon 距面板右缘 12px）；⑮排序箭头 svg 显式 display:inline-block（宿主全局 svg 块化样式把 th 裸 svg 挤到第二行，按钮内图标被 inline-flex 吸收无此症）；⑯展开详情来源/Token/时间/耗时四对合并为三栏下方一行元信息（分隔线横排，左栏只留供应商/模型，minmax(0,.85fr) 栏宽放不下四对才上移全宽）；⑰确认类交互统一 zuConfirm 自绘弹框（复用压缩确认 .zu-compact-dlg 全套外壳样式，替换 overlay 全部 6 处 window.confirm：增强历史删除/清空 ×4 + 设置页移除 Key/重载丢弃修改 ×2；Esc/遮罩/Enter 协议同压缩弹框，规则沉淀 overlay-ui.md §4）。⑱增强历史双入口设置按钮（用户 2026-11-15 点名）：悬停面板 footer 与全量面板 header 右上新增「设置」（EH_ICON.gear 齿轮 + .zu-eh-cfg 同清空按钮外形中性 hover），点击经 openEnhanceSettings 复用齿轮官方完整开启路径（gear.click）+ activateSettingsSec("enhance-provider")，与增强按钮右键同款。⑳增强 Provider 分区 footer（状态+重新载入/保存按钮）改 sticky 吸底（用户 2026-11-15：矮屏用户不知道要滚到底部才能保存）——position:sticky bottom:-20px（负值补偿 .zu-settings-body 底 padding 20px 使视觉贴面板底缘）+ 水平负 margin=body padding clamp 值盖满面板宽 + 实色背景 var(--color-card) 防透出 + 上阴影分层；滚到底时回到自然位置，其他分区不受影响（.zu-ep-footer 类名仅该分区使用）。㉑修复重开面板误报「配置未保存」（用户实报）：保存成功回调只更新了 epSavedRevision 未刷新 epSavedFormJson 基准，重开面板 epSyncDirtyStatus 用旧基准比对恒脏——保存成功（含移除 Key）即以当前表单 JSON 为新已保存基准；保存失败/其他窗口 conflict 保留旧基准（脏标记语义不变）。⑲删除「撤销增强，恢复原文」状态（用户拍板去掉该展示）：应用成功（写入确认）后按钮直接回 idle，不再有 20s 撤销窗/撤销点击/自愈守卫（ENHANCE_UNDO_MS、ENH_SVG_UNDO、enhanceEnhanced/State、undo 点击分支与 heavy 对账块全拆），聊天历史采集时机不变（应用成功即记录）；回填前的会话与草稿比对守卫保留。独立 review 三修（2026-11-15）：⑨修复排序列点击不可达（th 非 button，data-sort 判断提到 button 判空前——首版表格即坏未报过）；⑩删除改缓存就地滤除+res.ok 门控+小浮层缓存失效（原 cache 置 null 后 build 清空整表，直到重开才恢复），失败删除不清表；⑪cssText 复制补 bottom:auto（小浮层动态 bottom 残留会把 fixed 面板高度压死，悬停→查看全部主路径必现）+disposeOverlay 摘除面板 keydown/resize 监听+两 handler 热更 stale 自卫+搜索 debounce 改模块级随关闭清理+首开「正在读取历史…」占位防闪白+sticky 表头（长列表滚动表头常驻，box-shadow 补 collapse 边框）。 → v351 状态轮播词库同步上游 01Virex/dsh-status-rotator（PR #179/#181/#184/#186/#188，仅 04-rotator-builtin-packs.js 数据）：community +3（「用户特么的…」thinking、「正在驾驶EVA~~…」「听见你说~…」running；#184 的 4 条已在存量）、internet-memes +4 相（「token来！！token来！！token来！！…」thinking/running/long 三相 + 「正在创作隐晦物品…」running）；star-ask 与上游一致未动；star-route 不随上游（用户拍板取本项目星标者）：GitHub 152 人 + GitCode 镜像 2 人 = 154 人，zh/en 镜像 308 条，替换过期旧快照 134 人，包头注明名单来源（两端 stargazers API）与刷新方式。范围外漂移保留：western-ai GPT-7 文案、coding/slacking/daily 的 weight 对象在本地转纯字符串（本项目不支持权重对象）。无增删包，ZU_ROTATOR_PACK_META 与 enabledPacks 种子不动。 → v352 状态栏项目排序、优先级与自动折叠（specs/statusbar-layout.md）：①数据模型 zusage3.barOrder（数组白名单归一：非法剔除/去重/缺项按 ZU_BAR_KEYS 补尾）+ zusage3.barPriority（high|normal|low 枚举，非法回缺省；缺省按设计稿 速度/本轮=高、会话/今日/项目=普通、工具/子代理=低）；排序决定显示序、优先级决定折叠序，两字段独立、定向写（persistBarOrder/persistBarPriority 不搭全量 persist，防跨窗口互覆），storage 监听对两键归一化回读同步。②条面排序：html() 每格带 data-zu-key（remote/not_local=system 恒置顶），经 zuBarSortItems 按用户序重排，tips 与 .it 下标对应不变。③自动折叠（仅 default 档）：真实布局测量 scrollWidth>clientWidth+1；折叠序=zuBarFoldOrder 纯函数（低先收、同级右先收；system 与 speed 不折叠——speed 是设计稿「固定（始终显示）」语义，有有效数据才渲染，不伪造 0）；宽/字号(含 font-family)/优先级签名+foldDirty 门控重算，每帧另测一次溢出探测流式内容变宽；恢复带 24px 迟滞带防阈值震荡；折叠集变化关菜单并收锚定 tip，折叠格 data-zu-folded display:none，sep 同步隐藏，全折仍超宽 .zu-clip 渐隐兜底；「···」入口带折叠计数，data-zu-visible 门控显隐。④「···」菜单（body 级 .zu-more-panel，实例级闭包）：图标+格名(ZU_BAR_TITLES)+实时值（原地 textContent 同步，不整卡重建不抢焦点），点击=从活格现取 __tip 锚定 ⋯ 按钮弹原有 tooltip、sub 项开子代理浮层（pinned 可再点关闭）；键盘=打开焦点入首项、↑↓/Home/End 循环、Escape（按钮/菜单两处）关闭归还焦点；外点 pointerdown 捕获关闭；hideBar/dispose 摘除，boot 旧代清理串补 .zu-more-panel，no-drag 联合规则挂载。⑤设置页排序卡（.zu-layout-card 嵌套卡，barOrderSettingsHtml 单根输出整卡替换）：拖拽手柄 SVG+格图标(与条面同 path)+两行名称说明+显示开关(speed 行为「固定（始终显示）」徽标替代)+三段优先级 radio(高|普通|低，:has 选中柔和主题底+内描边，speed 锁高禁用)+↑↓ 键盘排序（disabled 边界焦点回退对向按钮，aria-live 播报）+重置；HTML5 DND 仅手柄行可拖、交互控件排除，dragover 高亮 prevRow 记忆；syncPanel 双回填（radio 态+行序漂移整卡重建）。⑥v66 分级收缩机制整体退役（shrink/fadeOn 死变量与三处恒空三目删除），窄宽行为由折叠接管；既有 8 个切片测试的沙箱补 zuBarSortItems/ZU_BAR_KEYS 桩，data-k 契约断言转运行时求值 barOrderSettingsHtml。 → v354 draft 会话增强放行（specs/prompt-enhance.md；让位说明：运行目录 2026-11-16 00:19 已被并行会话先行占用 v356=排序卡布局重做（PR #349 线在途），本代跳号避免同号两义）：宿主新会话未发首条消息时 data-session-id="draft"（SessionPane `sessionId ?? "draft"`），归属链自 v90 起 draft 一律拒绝致增强按钮必报「未识别当前会话」；现 readPaneScope/readFiberPaneScope 加第 4 参 allowDraft（默认关，:112 fiber 兜底透传），仅增强链 enhanceCurrentScope 显式传 true 放行——发起身份键="draft"+workspace scope（scope 属性与 sessionId 无关），回填闸 draft→draft 一致放行、在途晋升（draft→真实 sid）走既有「会话已切换」丢弃；quota 上报/状态条/远端路由/getScope 等其余各处调用不传参行为不变，draft scope 绝不进上报链。主进程 prompt-enhance 链不消费 sid/scope，零改动。 → v355 增强历史悬停面板视口钳位（用户实报截图：多条卡片时面板顶缘越出窗口顶部，「最近增强记录」标题行被裁剪）：showEnhanceTip 原 bottom 锚定只保证底边间距、垂直零钳制，内容高超过按钮上方可用空间即顶部溢出。新增 placeEnhanceTip（ehRender 尾部接线，加载完成/清空/删除等高度变化后重钳）：按实测高三档放置——上方够→bottom 锚定（原行为）；上方不够而下方够（≥min(h,320)）→翻到按钮下方（zu-eh-flip：箭头 order:-1 移顶+border 翻向，v315 cap 翻转先例）；两侧都不够→上方贴边+钳 inline maxHeight 让 .zu-eh-scroll 内滚（flex:1 min-height:0 已就绪）。offsetHeight 桩环境缺席→0 恒走原分支，切片测试与既有行为不变。 → v356 系统状态一等显示格（issue #338，specs/statusbar-system-status.md）：①数据链——主进程新增 sysmon-client.cjs 热模块（CPU os.cpus() tick 差分、内存三平台口径 Linux /proc/meminfo+macOS vm_stat/sysctl+Windows os.totalmem/freemem、磁盘 fs.statfs+卷枚举 Linux /proc/self/mounts 白名单+macOS df -klP+Windows 盘符探测带超时、项目卷 st_dev 精确归卷），订阅制轮询（渲染端 pluginRequest sysmon-sub {want,cfg,projectPath}，want>0 才采样、末订阅停表），帧经 pushOnce 同款信任门推 window.__zusageSysmon；只推订阅窗口。②渲染端——ZU_BAR_KEYS 加 sysmon（第 8 格，缺省序补尾、show 默认关、优先级默认低），配置 zusage3.sysmonCfg 独立可校验模型（metrics/format/interval/disk 目标/阈值 clamp），纯函数 sysmonFaceHtml（full/compact/minimal 三面+阈值含等号判定+连续 2 拍预警确认/危险立即生效/回落 1 拍还原防抖）与 sysmonTipHtml（440px 结构化卡：CPU 整机使用率+Load、内存已用/总量+Wired/Swap、磁盘多卷表格项目卷高亮、动态阈值图例、过期注记；样式随内容内联 <style> zu-sys-* 前缀），条面格仅本地 scope 渲染（!d.remote && !d.not_local）。③自适应——format:"auto" 随窄宽档位映射（zu-tight→紧凑、zu-narrow→极简，档位切换钩子驱动 sysmonApplyFace 原地重绘，无新探针；显式档不自动改写，空间不足走既有折叠链）；折叠与「···」菜单由 ZU_BAR_TITLES 数据驱动自动纳入，菜单点击锚定 ⋯ 弹原格 tooltip。④精简模式——工具行 .zu-sysm chip（git chip 同款模板：防双挂复用/签名幂等/双 reapply/restore），收敛位 [锚][速率][git][sysmon]（git 兜回容忍 sysmon 收尾防拉锯），sysTip body 级浮层（gitTip 同款单例：签名幂等+保滚动+浅色档+Esc/离开/代际清理三链收起），点击=立即刷新（pluginRequest sysmon-refresh）+弹完整卡。⑤⚙ 设置——排序卡自动出现系统状态行（descs/icons 表同步），新增「系统状态」配置卡（显示内容/格式四选/双间隔/磁盘目标/预警开关+六阈值数字输入，双回填+panel 级 change 委托+真实数据预览行），zusage3.sysmonCfg 定向写+storage 跨窗同步（06 监听器新分支），boot 清理串补 .zu-sysm/.zusage-sysmon-tip；旧冷主进程无帧时格显 loading 态（—），无轮询无报错。 → v357 v1.5.19..HEAD 合并 PR 的 Windows 兼容性复审修复批（6 路 subagent 并行 review 收口；原拟 v354 与并行会话同号，rebase 让位顺延）：①折叠↔窄宽探针解耦（specs/statusbar-layout.md）——脱离布局探针克隆剥 data-zu-folded 后量未折叠自然宽，原样克隆让折叠格在探针里 display:none 把 fullWidth 量缩、shrink 档误判「完整宽装得下」随即反复展/折叠约 2Hz 震荡闪现（v352 探针写于折叠机制之前，两线串联时未教它剥折叠态）；②居右对齐 endlead 修正——dataset 驼峰键误写（zuEnd*Lead 大写 L 生成 data-zu-end-lead），与 CSS/清理的 data-zu-endlead 永不匹配，居右+首格折叠时剩余可见格被 space-between 摊满整条不右聚拢，统一为小写连字符拼法；③heavy/coordinator 跳拍门补时钟回拨守卫（负差值视为到期，防 NTP 步进/手动改时后 600×lvl 门恒真、对账冻结到墙钟追回；与 08 快照 age 门、v345 宽限的回拨口径一致）；④子代理浮层 positionSubPop 的 fitModelNames 补 __zuModelFitWidth 宽度门控（浮层打开期间逐帧强制布局读写，Windows 低配/高 DPI 帧预算紧；与 positionTip 同款，buildSubPop 重建归零重跑）；⑤增强回填读回校验换行归一（模型回包含 CRLF、宿主 E2E 桥读回规范化 LF 时逐字比对恒不等→每次误报「写回输入框失败或草稿已变化」且撤销窗不开）；⑥增强历史全量面板搜索 IME 修复（specs/prompt-enhance.md）——200ms debounce 整面板 innerHTML 重建会销毁聚焦搜索框：中文输入停顿即强制取消拼音组合、焦点打回 body、后续按键落进宿主草稿框；现组合期间（isComposing/委托 compositionstart 撤销待触发 debounce）挂起重建、compositionend 后同款 debounce 刷新、关面板复位 hold，重建后恢复焦点与光标位置；⑦Windows 增强供应商/历史落盘平台限制如实化（specs/prompt-enhance.md）——enhanceProviderView 增 platformLimited 字段，EP 分区不可用文案按平台区分（不再误导 Windows 用户「检查权限或重启 ZCode」），enhance-provider-save 主进程分支补 win32 对称早退门（models 分支已有；省一次必败 python 子进程），models/save 错误映射补 unsupported platform，「在本机保存增强历史」说明注明 Windows 仅本次运行内存；⑧速度卡 .zu-turn-models 补 ::-webkit-scrollbar 8px 窄条回退（scrollbar-width 需 Chromium 121+，旧宿主 Windows 经典滚动条约 17px 挤占表格；新 Chromium 忽略 webkit 伪元素双写无冲突）；同批契约顺手项：model-puller 1.2s 重试退避定时器补 unref（超时兜底定时器契约）；tests/test_config_transactions.py 增强供应商事务类按平台拆分跳过（update_enhance_provider 在 Windows 有意 fail-closed 恒 raise，原 4 例在 Windows 必红、CLI 用例拆出保留退出码传播覆盖）；scripts/install_workbuddy_plugin.py CLI 入口 stdout/stderr errors=replace（非 UTF-8 控制台打印登记文件生僻字符不再 UnicodeEncodeError）。矮窗钳高项已由并行 v355（placeEnhanceTip 三档放置）以更完善实现收口，本批不再重复。v353 空号由在途 PR #349（.zu-layout 排序卡重做）预留，按合入顺序后合者改号。 → v359 排序卡布局系统重做（原占 v353，后合两轮让位顺延：v353 空号留给主线批次、v358 被 PR #353 主进程段占用；真实宿主 CDP computed 实证根因=通用 .zu-settings label(0,1,1 后置)/label>span(0,1,2) 以同分或更高特异性压制排序卡单类规则：.zu-layout-ico 被 flex:1 拉成 129-167px 造成图标-名称大空白、prio label 被 padding:12px 14px 撑成 48px 高大格、body gap/align 被污染）：①全部 .zu-layout-* 规则加 .zu-settings 前缀升特异性（沿用 v144 radio/EP 分区/轮播 05:849 先例），对抗属性逐条显式声明不靠继承巧合，无 !important；②行布局改 Grid 五列（手柄 10px|信息组 minmax(0,1fr)|显示开关或固定徽标|优先级|排序钮），全部子项显式 grid 坐标免疫通用 checkbox order:2 重排，min-height:52 只托底不封顶；③名称区 label for/id（zu-show-<slot>-<key>）与开关显式关联（点名称即切换语义保留，speed 行无开关改 div），开关移出 label 独立成列纵向对齐；④「固定（始终显示）」徽标精简为「固定」胶囊（完整语义移 title），图标补显式 11px 尺寸（宿主 svg 块化防护）；⑤三段优先级选中态改 10% 主题 tint 无描边（废止 16%+inset 亮框）、分段 flex 等宽+min-height:24 防大字号垂直裁切（20px 实测裁切修复）、选中交界隐分隔线；⑥↑↓ 换 SVG 带杆箭头（规避 U+2191/93 Windows 字形偏差）26px、disabled .35；⑦容器查询降级：卡片 container-name:zu-layout，≤440px 两行排布（prio 左下/↑↓ 右下），容器宽度不随 nav rail 折叠误判；⑧turn 行说明文案过期修正（首字延迟已随 v211 移除）；⑨重置按钮 title 注明还原范围。配套：09 applyLayoutOrder 置 foldDirty（折叠候选序与排序变更联动，消同窗/跨窗不对称）；测试结构锁+级联锁更新。独立 review 修复批（合入前复审）：级联锁断言重写（原 lookbehind 正则 `\\.` 双重转义恒真、对本 PR 要防的前缀剥除变异全绿——改为穷举规则头回溯选择器段（逗号分段）查 .zu-settings 前缀 + 正反自证桩）；结构锁补 Grid 五列模板与子项坐标 token（此前列数/坐标变异零覆盖）；.zu-layout-card 补 .zu-settings 前缀（唯一裸规则，使「全部前缀化」声明为真）；speed 固定徽标 title 与 00/12 注释及 spec 的「不参与折叠」口径统一改「最后候选折叠」（zuBarFoldOrder rank -1 实为降序末位、极端挤压下照折，与实现及测试注释一致）。 → v360 turn-text 回推「零入队」可观测 + 桥补装 pending 重启标记（issue #321 后续诊断；代际让位：v358 被 PR #353 sysmon 主进程段注释占用、v359 已被 PR #349 排序卡布局重做占用且合入时间线在前，顺延 v360）：报告者 v1.5.19 实证 det.rt 全 0（sent=0）而占位行每轮常驻——v343 的桶全在「入队之后」，收集/flush 门控的静默拒绝不留痕。①richTextDiag 增 noKey/noSid/notCur/noInst 四桶（02 分片 zuRequestTurnText/zuFlushRichTextWants 门控处计数，按轮键 pid|tid 借 richTextBlocked 只计一次防逐拍翻倍，入队即解封、zuResetRichText 换代清空），noKey=富文本身份拒绝（静态桥补装 pending——Windows asar 被运行中客户端占用转待替换链——期间 scope 属性缺席、无桥回退再被远端证据 fail-closed 拒（#40 契约）时的典型落点）；det.rt（03 分片）同步落盘。②bridgeInfo 增 scopeAttrs（12 分片）：沿 wantedEl 上溯会话根查 data-zusage-scope-version=1（与 readPaneScope 同一门），0=静态桥缺席——与 noKey 对读即知「占位常驻且零入队」是否桥 pending 所致。③安装链（plugins/zcode-token-usage-statusbar/overlay_install.py）：ensure_renderer_bridge 的 replace-failed→pending 路径 publish 落定后按主安装同语义 record_restart({state:"pending-install",installation:{asar,entryHash=sha256(entry_bytes_of(stage))}}) 写 .plugin-restart-required——v172 取消会话文字提醒后红点是 pending 唯一用户可见信号，缺它则「桥 pending→scope 属性缺席→富文本 fail-closed」整条链零可诊断（报告者「升级后重启仍未见红点」即此缺口）；swap 时经 publish_install 记 publishedAt、下次启动 loader ack 销账，生命周期与主安装一致（tests/test_bridge_pending.py 全链锁定）。 → v361 重置卡刷新提速+事件触发（借宿主 Coding Plan 提醒链模式）：①主进程 quota-client——RESET_TTL_MS 5min→2min（status 只读查询），bigmodel 个人链列表增强子链独立 RESET_LIST_TTL_MS=10min（尝试即计时，force 仍必打，团队分支 list 即主链不受限），新增 pokeReset()（仅 ok 态、fetchedAt 旧于 RESET_POKE_GAP_MS=30s 的族置 nextAt=0 借 tickReset 守卫拉新，失败退避/auth 冻结/idle 族不唤醒——事件不越过退避与冻结，返回唤醒族数，门控关=0）。②主桥——pluginRequest 新 action quota-poke（冷文件，respond {ok,poked}；门控全在 pokeReset 内，不设 quotaEnabled 条件）。③渲染端——document visibilitychange 变 visible 且 state.resetBadge 时发 quota-poke（11 分片末尾 listenGlobal 随实例 dispose 摘除）；悬停重置卡徽标 showRstTip 入口同发（查看即拉新，对应宿主「订阅者挂载即投影」）；tooltip 图例文案同步新节奏。chip 点击 quota-refresh 强制语义不变；旧渲染端不发 poke、旧主进程回 unknown 均无害。 → v362 系统状态设置页与 Tooltip 深度优化（specs/statusbar-system-status.md UI 批；原拟 v357 与 PR #352 Windows 兼容批同号顺延 v359 后，PR #349 排序卡重做线又占 v359、v360/v361 相继被 turn-text 与重置卡批次占用，再顺延 v362）：①设置卡 Grid 重构——监控指标/显示方式/采样频率/磁盘监控范围分组小节标题（.zu-syscfg-cap），阈值改三列表（.zu-syscfg-ths：指标|预警|危险，%固定后缀 .zu-syscfg-unit），数字输入框显式边框/背景/28px 高（v356 基线 computed 实证 border:0px+透明背景），checkbox 显式 order:0 抵消 .zu-settings input[type=checkbox]{order:2}（v356 基线实证开关被排到文字后面），显示格式 option 短文案（详细说明移帮助行）；真实预览 sysmonPreviewHtml 共享函数（06 buildPanel 与 07 sysmonApplyFace 同一产出）：跟随显示格式（auto 以 full 演示）、全关显空状态、无帧加「采集中」尾注；阈值关系校验（00 分片 sysThresholdIssues：CPU/内存 warn<crit、磁盘 warn>crit）——非法候选不写入不悄悄交换，回填原生效值+行内红字（.zu-syscfg-therr）+输入框红边（.zu-syscfg-bad），合法写入回填 clamp 后实际生效值（HTML min/max 不拦键入）。②Tooltip 紧凑重构——三区改「标签列|主数值|右侧辅助」Grid（.zu-sys-grid），CPU 主数值直读百分比（去「整机使用率」前缀）、Load 恒两位小数，磁盘区去重复挂载点行（主卷角色并入区头右侧「当前：系统卷」），APFS 共享容器卷不重复容量（后端 sysmon-client 仅 / 与 /System/Volumes/Data 同 diskN 前缀时标 container 字段；前端同容器首行带徽记、后续行显「共享容器空间」，两行相同数值曾误导「磁盘翻倍」），当前监控卷高亮改轻背景+左 2px 强调线（.zu-sys-vrowon 替代 .zu-sys-cur 大灰底），阈值图例精简为三色点一行+ⓘ 按钮（data-zu-sys-th 点击切换内联展开区 data-zu-sys-thexp，明细动态读 cfg 且关系非法标红；只挂 click 不进 pointerdown——toggle 非同值幂等会翻回去；tip.__zuSysExp 跨重建保留、hideTip 清零），刷新说明换时钟图标（纯说明非按钮），warnColors 关时点转中性灰+注明「颜色提示已关闭」，Swap 有效 0 值显示（number 判定替代 >0）。③接线——drawTip 重建后恢复 sysmon 展开态、全量 tip click/mousedown 委托加 [data-zu-sys-th] 分支、01 sysTip 同款三链、09 syncPanel 同步阈值提示；chip blur 加 relatedTarget 守卫（焦点入浮层不收卡，ⓘ click 可达）。 → v363 增强历史默认开启落盘（用户 2026-11-16 拍板；specs/prompt-enhance.md 持久化契约同步）：「在本机保存增强历史」缺省视为开启——配置无 saveHistory 键即读盘+落盘 enhance-history.json，仅显式保存过 false 才回退仅内存保留（关闭态重启即清空契约不变）。四处缺省判定同批翻转：enhanceProviderView 归一化由「=== true」改「!== false」、loadEnhanceHistoryDisk 读盘门由「!== true」改「=== false」、persistEnhanceHistory 落盘门由「!saveHistory」改「=== false」、enhance-history-list 回执 saveHistory 字段由「=== true」改「!== false」，渲染端 EP 分区复选框初始化同步（09 分片）；「自动降级模型」开关本就缺省开启（!== false）不变。Windows 平台门恒拒落盘的既有限制不变。review 修复批：读回同走 30 天/100 条裁剪并在裁剪发生时回写磁盘；本分片勾选说明补「默认开启」与「关闭后已落盘文件保留、重新开启后可在历史面板清空」披露；新增 inject-enhance-history 回归测试 6 例。版本号顺延说明：v360/v361/v362 已被并行批次占用，直接取下一空号。 → v364 系统状态 Tooltip 三处修订（用户实测反馈；specs/statusbar-system-status.md 同步）：①去 .zu-sys-tip 内层 padding（原 11px 14px 12px）——宿主通用 .tip 容器自带 10px 13px，双叠加曾致内容离框过远；②当前监控卷高亮去左 2px 强调线（.zu-sys-vrowon 仅保留品牌色 8% 轻背景，用户主题下 inset 线显白被当瑕疵）；③Load 1m/5m/15m 与 Wired / Swap 数值加悬停解释：.zu-sys-hint 点状下划线 + 纯 CSS :hover 向下弹 .zu-sys-hintpop 小气泡（300px 宽、双语 L() 文案）——零事件链，不碰全量 tip click/mousedown 委托与 pointerdown 断言；宿主 .tip 容器 overflow:auto，absolute 气泡向下弹留在内容区内不触发滚动区域；帧重建后 :hover 实时重算气泡不丢。 → v365 系统状态磁盘表三处间距修订（用户实测反馈，接 v364）：①表行 .zu-sys-vr padding 右 6px 归 0（改 3px 0 3px 6px）——数值列右缘贴内容区右缘，与「14 核」「64%」「当前：系统卷」等右侧辅助列对齐；左 6px 保留供卷名缩进与高亮背景不贴左。②表头 .zu-sys-vh 加 margin-bottom:4px——高亮数据行背景曾紧贴表头分割线（无间距），表头与数据行拉开 4px。③.zu-sys-vols 去 scrollbar-gutter:stable——常显滚动条系统（macOS「总是显示」）该属性恒留 15px 槽，是行右侧空隙大头；去掉后 >6 卷滚动时滚动条占位列宽微跳（罕见场景可接受），≤6 卷（绝大多数）完全贴右。 → v366 磁盘表行 padding 左右对称（用户实测反馈，修正 v365①）：.zu-sys-vr 恢复 padding:3px 6px——v365 把右侧归 0 后高亮背景左 6px 右 0px 不对称；用户要求左右一致。v365 的实质（去 scrollbar-gutter:stable 槽与表头间距）保持不变。 → v367 系统状态设置卡内容边距统一（用户实测反馈）：.zu-syscfg.zu-layout-card 卡根加 padding:0 12px 12px，作用域内 .zu-layout-head/.zu-layout-note 自带水平 12px 归零（垂直保留）——此前卡根无内边距、仅通用 head/note 有 12px，预览/分组标题/行/阈值表全部贴卡边框，与标题错位。源顺序在通用 .zu-settings .zu-layout-head 之后、同特异性覆盖成立。 → v368 水平对齐说明左边距修复（用户实测反馈）：.zu-just-block 里的对齐 pnote 曾贴左缘——「仅默认样式生效…」包在 .zu-just-block 容器内，吃不到 .zu-settings-card>.pnote（直接子选择器）的 12px；补 .zu-settings .zu-just-block .pnote{padding:2px 12px 4px} 与卡直接子 pnote、.zu-theme-options 的 12px 对齐。同卡「精简」说明是直接子元素本就有 padding，不受影响。 → v369 系统状态 Tooltip 按《深色系统状态概览面板》设计稿图标化（specs/statusbar-system-status.md 同步）：①三区指标行统一图标区 .zu-sys-lead（grid-row:1/3 跨主数值/sub 两行 align-self:center）= .zu-sys-mico 28px 圆角 7px 中性轻背景（foreground 6% color-mix，非品牌非状态色）容器 + 15px 线性 SVG（SYSMON_ICONS 新增 cpu/mem/db 三个 lucide 同款 path + sysMicoSvg 统一属性模板）+ .zu-sys-k 标签升 13px——经 .zu-sys-tip .zu-sys-k 作用域覆写实现（.zu-sys-k 同时是条面格 seg() 标签共享类，基础规则保持 -2px 并加 white-space:nowrap 不动条面；review M1）+ 阈值表数值列宽 52px→56px（review N2 补记）；图标是采集范围标识不随预警变色。②主数值列/sub 行左缘加 1px 竖分隔线（border-left+padding-left:12px，grid 改 auto minmax(0,1fr) auto、row-gap 归 0 由 sub padding-top:3px 承接间距，分隔线连续）；.zu-sys-dhead 对齐 baseline→center（inline-flex lead 的基线落在图标底缘，baseline 对齐曾把「当前：」顶高）。③磁盘表套低对比外框（.zu-sys-vols 1px 边框+8px 圆角+3px 内衬，表头底线框内、高亮行内嵌）。④阈值展开表按行分容器：.zu-sys-tht-h 表头行带底线 / .zu-sys-tht-r 数据行（role=row/rowheader/cell 语义补全），右对齐选择器改 .zu-sys-tht-r>span:not(:first-child) 行内作用域——旧扁平 grid 的 :not(:first-child) 把数据行指标名也右对齐（对齐 bug）。⑤磁盘 other 角色卷名不拼「卷」前缀（「卷 Data」→「Data」，设计稿裸名；project/system 角色前缀保留）；「当前：」中文冒号后空格移除（空格只留英文串 current:）。⑥顺手修复 v367 遗留的 v359 级联锁违例（overlay-statusbar-layout bareLayoutRules 抓到 .zu-syscfg.zu-layout-card/.zu-layout-head/.zu-layout-note 三条裸规则头）——补 .zu-settings 前缀，特异性 (0,3,0) 高于通用 head/note，覆盖不再依赖源顺序，计算样式不变；该失败在 v367 会话即存在（未跑全套件），非本批引入。 → v370 会话累计卡标题行超长会话名布局修复（用户实测截图：大字标题被挤成「会话累/计」两行、名称溢出紧凑卡；specs/stat-tooltip-large-text.md 同步）：根因=.zu-tt-name 容器作为 .zu-stat-head 的 flex 子项 min-width:auto 解析为 min-content（标题文字+8px+名称 min-content），450px 紧凑卡内标题列被压到 min-content 以下，「会话累计」四字逐字折行、名称 360px 帽仍超剩余宽。修复四处（均 06 基础规则，项目卡 .zu-pj-title 同名容器一并受益）：.zu-stat-title 加 white-space:nowrap+min-width:0（标题文字恒单行——nowrap 继承给匿名 flex item 保其不缩；标题列保持缺省 flex:0 1 auto 可收缩，收缩额度全让给名称。初版曾加 flex:0 0 auto 锁死标题列，实机量测发现名称 360px 帽仍把范围胶囊顶出卡外，改回可收缩）、.zu-stat-scope 加 flex:0 0 auto（范围胶囊不压缩）、.zu-tt-name 加 min-width:0（解除 auto 最小尺寸）、.zu-st-name 加 flex:0 1 auto+min-width:0（名称在剩余宽度内收缩进既有 ellipsis，360px 仍为上限）；正常长度名称不触发收缩、排版不变。 → v371 其它浮层长动态文本防护批（v370 同根因全面排查，两路审计+逐项核实；specs/stat-tooltip-large-text.md 同步）：①增强历史小浮层 .zu-eh-phase 补 min-width:0+overflow:hidden+ellipsis——相位可含上游错误原文（长 URL/服务端消息），nowrap 无裁切曾撑破头部（与 v370 同型）。②精简摘要 .tip .rt-models .rt-row b 补 max-width:300px——table-cell 上 zu-model-fit 的 ellipsis 与 fitModelNames 缩字号兜底在无宽度帽的 auto 布局 cell 上双双失效，超长模型名曾把摘要卡撑出横滚；口径同项目表首列帽。③子代理任务页 .zu-spsub 由 flex:0 0 auto 改 flex:0 1 auto+min-width:0+max-width:45%+ellipsis，渲染端补 title 全名——长 agent 名曾把任务名 h3 挤到逐字折行。④额度浮层 .qt-h 补 overflow-wrap:anywhere（远端可控套餐/供应商名，同浮层数据行/qt-note 本就有、唯标题漏配）。⑤四处 data-tip 伪元素气泡补 overflow-wrap:anywhere（.zu-mp-tst 探测状态含 URL/错误原文必现溢出；.zu-sl-model 单个超长模型 id；.zu-rot-tipt/.zu-rot-livetip 防护性补齐）。⑥词包弹窗 .zu-rot-pk-title 补 min-width:0+ellipsis+nowrap、JS 补 title 全名（packId 回退长名）。⑦速度 V1 估宽分级 fit2/fit3 作用域扩 .zu-speed-hero——legacy hero（精简 chip 旧快照回退卡）o.main 可含 MCP 长工具动词，此前分级类只挂 .zu-speed-left 永不命中，36px nowrap 大字溢出 KPI 卡；短读数不带 fit 类排版不变。⑧工作流 run chip tooltip 作用域前缀 .zusage-wfrun-tip 改 .zusage-subrate-tip——浮层宿主类名恒为后者（showSubTip 从不挂前者），旧前缀整段 CSS 是死代码，wf-name 单行省略/数值右对齐从未生效（靠继承 anywhere 折行侥幸不破）；wf-* 类仅该构建器产出，改前缀无串扰。已充分防护无需动：Git tooltip（break-all）、sysmon 卷表（minmax(0,1fr)+ellipsis）、项目卡 pname（v303 compact 已齐）、fxTip 模型行（inline-block+帽）、V2 左卡标题/模型/时间胶囊、增强历史全量表格（fixed+ellipsis）。 → v372 统计卡/项目卡标题行外层垂直居中（用户实机指认）：.zu-stat-head 与 .zu-pj-head 的 align-items 由 baseline 改 center——baseline 把范围胶囊/Tab 中心拖低 ~2.5px（CDP 量测 cy 490.3 vs 标题 487.8）；只改外层 head 行对齐，六统计卡与项目卡同样生效，无名称的卡（本轮/今日/工具）居中无副作用。标题容器内部（.zu-tt-name）本就 center；项目卡内部 .zu-pj-title 的 baseline!important 遗留由 v373 单独修。 → v373 修复收尾两处审查 MINOR（review-fix-merge 第一轮）：①项目卡内部标题+项目名垂直居中——07 分片 statCompactStyle("project") 的 .zu-stat-tip--project .zu-pj-title 由 align-items:baseline!important 改 center!important（v290–v304 遗留，CDP 量测项目名中心比大标题低 ~1.7px，同 v372 根因；ellipsis/收缩链不变）；②工作流 run tooltip 补 .zusage-subrate-tip .sub-agent 灰色小字徽标样式（两个构建器共用 subTip DOM、各注入自己的 style，旧仅 subRowTipHTML 携带，wf 的 runShort 命中不到——既存问题，v371 改作用域后同段收尾）。 → v374 会话名省略号补 title 全名（PR 最终自审 F1）：截断项契约对齐项目名/词包标题/agent 名—— .zu-st-name 渲染时 title=压缩后的全名（escAttr 属性转义），发版条目「鼠标悬停可看全名」落地。 → v375 统计 tooltip 模型明细表新增「平均速度」列（specs/model-detail-avg-tps.md）：本轮/会话 累计/今日/项目累计/子代理统一浮层五列表（模型/Token用量/请求/平均速度/预估费用，费用关收四列）， 精简摘要行式明细同步追加 X.X t/s；值=zusage 快照逐模型 avg_tps（Σ有效输出÷Σ有效窗口，同 KPI）， 非 number/≤0 显 —；后端 _turn_rate 顺带按模型累加、会话/今日缓存改携带结构零新增扫描。 → v376 回答末尾统计行（specs/turn-text-cost-and-format.md）：生成耗时分级中文（<60s 保持一位 小数、≥60s 「分/秒」、≥1h 「时/分/秒」）；本轮模型 id 去重前置到 token/s(本轮) 之前； 累计后拼本轮预估费用（¥/$，受 state.cost 经 turn-text 请求 --no-cost 门控）；费用开关切换 bump richTextUnitEpoch 刷代谢行；⏱ 采样时刻/上轮行格式不变。 → v377 手机远控中继统一桌面 overlay（specs/mobile-unified-overlay.md；移动端原 v363/v364 与主线撞号，按合入顺序顺延 v377）：目标数值投影与匿名 binding 隔离；移动接收端内嵌唯一桌面 overlay，本地/WSL/SSH 共用相同状态条、设置和 tooltip。 → v378 清理手机中继无消费者分片与冗余移动分支（specs/mobile-relay.md；原 v350/v364 与主线撞号，按合入顺序顺延 v378）：删除 13-mobile-chips（桌面 DOM chips 采集已无消费者，主进程目标发现改读宿主 preload 状态）、移动端不启动 10Hz 桥心跳、去掉 speed_history 与移动缓存清空的空转守卫、删除 06/07 旧手机提取锚点（zm-cell-css/zm-band-css/zm-band-css-light/zm-show-rows/zm-ico；当前构建直接内嵌完整 overlay）；桌面渲染与既有移动快照语义不变。 → v379 ⚙ 设置面板底栏新增「重启 ZCode」按钮（用户规格；本地曾占 v377，因主线 v377/v378 已被手机中继批占用按合入顺序顺延）：置于滚动提示左侧，与「插件更新」分区内同名按钮共用 data-update=relaunch 点击状态机（二次确认/正在重启/回执三路还原），两枚按钮 armed/sent/禁用/待重启高亮同步；旧主进程缺 relaunchSupported 时同款降级隐藏。review 加固：5s 确认定时器发送/dispose 两路清理；ok 守卫读当前 DOM sent（非闭包旧节点）+ relaunchSeq 代际丢弃过期回执，防面板重建后迟到 ok 重挂 90s alive 误清新一轮重启。 → v380 命中层视觉透明豁免（用户实报：主窗口开模型选择器，右侧辅助对话状态条消失、弹层关闭即恢复）：宿主模型菜单 Radix DropdownMenu modal 开启时另挂「fixed 全屏 + 无底色 + 仅 pointer-events:auto」透明层拦 webview 插件外侧点击，body 同时被设 pointer-events:none 令应用树被命中测试跳过——z 序低于该层的 composer（辅助对话 pane 无主 Composer 的 z-20 抬升）中心命中该层，v65 部分遮挡豁免因整体罩住不成立，迟滞 400ms 后整条收起。hitSelf 在 v65 豁免后补「无底色、无背景图、无 backdrop-filter 的命中层不算视觉遮挡」，与 modalOpen「遮罩必带底色」同哲学；带底色/模糊的真模态遮罩行为不变，coverOK/cardHitOK 无 v65 豁免链路不动（on 判定为 reallyVisible||coverOK 的 OR，第二腿 false 无碍）。 → v381 撤销 v87/v116 的「draft 空窗合成思考中」（用户实报：什么都没干的辅助对话永久假「思考中…4分30秒」走字）：宿主 product-projection.ts onTurnStarted 复核——userInput/turnHeader 行与 phase:"running" 在同一 reducer 批次原子生效，draft 且窗口为空 ⇔ 会话从未有过任何输入，不是「已发送待 header」的瞬态；辅助对话（createSelectionSideSession）新建后宿主即建好 store（draft+空窗），pane 一开桥就绑上，v87/v116 合成立即触发并按绑定时长（bornAt）走字。合成条件收窄为仅 phase==="running"；发送动作到 TurnStarted 事件的亚秒级窗口速度格退回 DB 静态数字，可接受。场景⑤断言随语义翻转，①-④/⑥ 守卫保留。 → v382 套餐额度 chip 工具栏四级响应式（specs/quota-chip-responsive.md）：按 trailing 行真实可用宽度在 L0 完整→L1 紧凑→L2 摘要（主窗口+N）→L3 图标+值→L3I 纯图标→hidden 极限隐藏间选级，展开迟滞 20px/收缩即时/hidden 回展同门控；可用宽度按「锚点间距+当前宽」不变式测量（trailing 行右对齐贴内容，禁用容器宽−内容式相减，曾致 chip 摘除后永久隐藏黑洞）；lead 右缘锚 [data-composer-leading-content] 回退 Git chip，双缺失 fail-safe 保持 L0。窗口标签全档统一短标签（用户拍板终态=今日/5时/7天/月/套餐，tooltip 窗口行保留全称）；测量探针镜像各档盒模型（L1 gap、+N 字号）；档位色/口径/tooltip 数据全沿旧链。收口 review：quotaLeadingRight/HYST 入测试缝、L3/L3I 补 ⚠、缝随实例 dispose 清理、quotaRemainPct 单一实现。 → v383 Git 状态 chip 工具栏四级响应式（specs/git-chip-responsive.md）：按前导区真实可用宽度在 L0 完整→L1 紧凑（既有 zu-compact）→L2 摘要（风险短标+工作段+⋯）→L3 最小（图标+状态点+风险短标）→L3I 纯图标（点色承载风险）→hidden 极限摘除间选级，复用额度 chip 泛型选级（展开迟滞 20/收缩即时/hidden 回展同门控）；可用宽度=「leadA 宽 −（leadC 宽 − chipW）」反自指不变式（leadA 为 flex-1 窗口驱动，实机恒等式取证），未标定结构 fail-safe 保留旧两态（gitChipCompactLegacy：宿主 compact 强制 + 32px 迟滞，绝不隐藏——pill 夹具实证伸缩行会把行内求和压成伪 0）；风险（冲突/操作中/过期）各级保留，aria 恒全量，绝不拼接 ins/del 假汇总；候选宽按「等级|候选串|语言|字号」缓存，零宽不缓存。 → v384 生成速度 Tooltip V3（specs/speed-tooltip-v3.md）：模型级真实速度（zusage msl 四元组 [mIdx,out,ms,n] + mkeys 身份表 + 顶层 speed_days 全历史按日×模型桶，550 日上限+truncated 探针，门控同 speed_history）；渲染端新增 04-speed-v3-{core,charts,heat,view,wire}.js 五分片：spd3Unpack/spd3Analyze 20 组合管线（Σ有效输出÷Σ有效生成窗口单一口径，绝不算术平均）、SPD3_PALETTE 纯哈希模型配色（跨视图稳定）、spd3Filter 筛选状态机（auto/sel/显式空态，chips+搜索弹出层，Esc 分层收起）、单/多模型双布局左卡（分布=按请求数，恰 100%）、五视图（最近混合轮中性柱色/今天小时柱与多模型折线/近7天折线+虚线总体/本月·全部热力图+模型色点），920×480 外壳；V2 双 Tab 卡整体退役（spdAnalyze/spdChartHTML/speedCardV2HTML/spdRebuildOr 等删除，V1 卡与旧快照回退逐字保留）；speed_days 粘性（__zusageSpdDaysSticky）与轮表粘性同链。 → v385 OpenCode Go 模型口径换算（issue #382；本分支曾占 v382，与主线额度 chip 响应式撞号按合入顺序顺延）：官方按模型给月度额度（opencode.ai/go "allowances vary by model"）而 /console/api/go/status 的 meters 是账户基线池（Go 档 $60/月实测），DeepSeek V4.1 Flash（$100/月）会少显示 40%。渲染端 11 分片新增 quotaOpencodeModelView：源 id 为 opencode（含复合源）+ 模型命中 opencode.ai/go 快照表（2026-11-17，28 款）+ 月窗 total 恰等于 Go 档基线 60（档位锚定；Plus 基线未验证不换算）时，5h/周/月窗口总额=模型月度额度×活接口窗占比（不硬编码 20%/50%）、used 是账户实际花费保留原值、percent 重算钳 [0,100]、remaining 重算，原对象不变异；锚不上（未知模型/表过期/兜底链无金额锚点）一律显示活接口基线绝不伪造；chip 面分段与 chip.__zuQ.q 同吃换算视图，tooltip 页脚换模型口径披露；数据链/协议/重查零改动（「模型不入键」取舍不变）。规格 specs/opencode-model-allowance.md。 → v386 生成速度 Tooltip V3 合入主线（内容同上方 v384 条目，specs/speed-tooltip-v3.md；v384 号已被本分支占用、v385 已被主线 OpenCode Go 换算占用，按合入顺序顺延 v386）：分片与行为即 v384 批次终态，叠加主线 v385 换算（11 分片两特性并存互不干涉）。 → v387 速度 Tooltip 实机 UI/UX 深审修复批（spec §11，根因真机 CDP 实测）：宽度链释放规则 box-sizing:border-box+952/根 min(920px,100vw-60)——border-box 内容区 892<根 920 曾致 Tab 组越出 tip 外缘 14px 被裁；柱图槽位满幅（密度三档 18/14/10px、峰值/最低/最新/悬停恒显+估宽让位）；折线 SVG width=100% 百分比 x 坐标（幻影溢出 636>606 根治）；多模型左卡主数字恒在+计数三语义「已选 X/Y · 本期有效 N」；空态接管（emptyReason 分类+清除筛选/查看全部时间按钮 data-sv3-act）；进行日桶 b 钳 now（hover「截至 HH:mm」不显未来区间）；live 徽标「实时估算中」；同名异供应商副标；标题 SVG 化；month 行高自适应+hist 列宽帽 64px+>26 周按日历月聚合（月卡不伪造每模型分量）；移除较低/较高双色图例。 → v395 生成速度 Tooltip V6「全部」Tab 自适应（spec §18）：统一布局选择 spd3SelectHistoryLayout 按未筛选 axis 自然日跨度 spanDays 分四档（≤7 日卡 / 8–21 紧凑日历 / 22–63 完整日历 / >63 贡献热力，activeDays 只做密度披露不裁轴）；两档日历共用 spd3CalHTML 靠 zu3-cal-dense 区隔；空日不再逐格重复「无记录」文字（只留日号+低对比底，aria 保留）；固定高 450 与 v394 分布表恒展开裁定不变。 → v396 单模型左卡同构分布块（spec §19，用户裁定）：单模型不再早返回 .zu-sv3-model 单行胶囊，落入多模型同构分布块（本期有效计数 + 分布标题 + dbar + dwrap 明细表），1 模型=1 段 100% + 表头 1 行；「请求轮次」由 count 行承载不再单列，保留「有效输出」kv（fmtTok 在场）；spd3DotAndName/.zu-sv3-model 死代码删除。 → v397 分布表滚动条外移与表格增宽（spec §20，用户裁定）：.zu-sv3-dwrap margin-right:-8px 右扩（滚动条右移、表格净宽+8px，距边框仍余4px）+滚动条细化（scrollbar-width:thin/scrollbar-color + webkit 6px 回退，旧 Windows 17px 经典条挤占表格）；内滚 max-height:150px/overflow-y:auto 契约不变。 → v398 无滚动条时恒定保留右侧边界间距（spec §21，用户裁定）：.zu-sv3-dwrap 加 scrollbar-gutter:stable——滚动条槽位恒定预留，无滚动条（模型少不滚）时仍留 6px 空白，表格右缘距卡片边框恒 4+6=10px，不随有无滚动条贴边/跳动；数据/固定高/其它布局不变。 → v399 柱状图常规柱数值显示（spec §22，用户截图裁定）：spd3BarCols 估宽 fits 留白 +8→+2（字符数×6 已含 tabular 字体余量，旧 +8 双重留白致 18 柱常规位整片让位、只剩峰/低/新 2 读数）；18 柱常规值全显，24 柱/窄窗仍让位避免重叠；n>24 抽样步长 maxLbl+8 与速度口径不变。 → v400 筛选条 chips 动态预算（spec §23，用户截图裁定）：spd3FilterBarHTML 常驻预算 v387 硬编码 3 改视口感知——可用宽逐枚估宽（visW：CJK≈11px/ASCII≈6px，chip 名帽 137）装多少显多少、下限仍 3、+N 预留 36 保证入口可见；VM/无 window 回退 3 既有断言不变；恒单行/chips 池序/弹出层/fcount 语义零改动。 → v401 千问 Token Plan 额度源（issue #399，specs/qianwen-plan-quota.md）：⚙ 额度源面板新增 qianwen 行（登录按钮 .zu-src-signin 走官方设备码授权 + 2s 轮询状态 + 手填 token 字段），凭据披露句补 qianwenai 三域与授权说明；额度链与桥动作在 quota-client.cjs / inject-main.cjs。 → v402 左卡计数行并入标题行（spec §24，用户裁定）：.zu-sv3-count（cube+N 模型·M 轮）从主数字下独立行移入 .zu-sv3-title-row（ltitle 后、live 徽标前），文案去「本期有效」前缀（en 去 active）；CSS 去 margin-top、span nowrap；miss 提示仍随 count 块换行；筛选条 fcount「本期有效」不动。 → v403 计数行去图标与量词（spec §24.3，用户裁定）：删 cube 图标（SPD3_SVG_CUBE 常量与 .zu-sv3-count svg CSS 一并退役，唯一消费者）、「N 个模型·M 轮」→「N 模型·M 轮」（en 不变）。 → v404 计数行前缀分隔符（spec §24.4，用户裁定）：count span 前加「 · 」引导——「 · N 模型·M 轮」（en 同），与标题间视觉分隔。 → v405 「增强提示词按钮」开关迁入「提示词增强」分区顶部（表单前）；按 enhanceEnabled 推送同步各窗口勾选态，关闭时禁用新测试；说明区分默认会话模型与已保存的自定义供应商，移除已退役的撤销窗文案。 → v406 药丸条面隐藏滚动条（用户反馈）：.zu-pill .zu-main 去 scrollbar-width:thin 覆盖（回落基础 .zu-main 的 scrollbar-width:none），webkit 回退选择器去 :not(.zu-pill) 限定；窄时横向滚动行为不变（zu-clip 渐隐、聚焦滚入照旧），只是不再画出滚动条。 → v407 worktree 会话 Git chip 路径修正（specs/worktree-branch.md）：快照顶层 worktrees（zusage 桌面链新增 include_worktree）按 sid 给出受管 worktree 真实 cwd，publishGitPaths/gitChipView/点击刷新用其覆写查询与显示路径（宿主分栏 workspacePath 对 worktree 会话是项目主目录，原实现读的是主 checkout 的分支）；tooltip 单仓路径加「受管 Worktree」（bucket·根目录）与「起点」（创建记录 ref/sha 短/当前 HEAD）两行，全部过 gitEsc；非受管/缺帧/远端行为不变。 → v408 问询/权限确认面板下默认样式保持 in-card 平铺（issue #408，用户实报）：宿主 elicitation 弹层打开时 chat-composer-region display:none、面板内回答输入框成为 pane 候选，composerCardOf→panelCardOf 锚定 [data-elicitation-dialog-card]，但该卡无 group/toolbar，mountInCard 失败回落 below-card 悬浮胶囊（默认样式下出现药丸外观）。mountInCard 新增 panelRowOf：面板卡（data-elicitation-dialog-card）无工具行时改挂 [data-elicitation-dialog-footer] 之后的内容列末行，沿用 .zu-in 扁平外观；cardHost 记录实际宿主（帧级补挂/同卡去重按它判定）；普通卡片与药丸/精简主题行为不变。 → v409 worktree chip 令牌与 tooltip 全量信息（用户规格）：chip/aria/响应式候选在 worktree 游离检出时分支令牌由 HEAD 改显 WorkTree（gitChipAria 第三参 wt，三处同令牌）；tooltip worktree 区块重组为「受管 Worktree」（bucket·名称短标识）、「Worktree 根目录」（仅 monorepo cwd≠root 时单列，不与目录行重复）、「主仓库」（.git 链接文件上溯源仓库，fail-soft）、「起点」、「创建于」（创建记录 time.start）；分支行游离时注 worktree 检出未建分支；快照 worktrees 字段新增 created/sourceRoot（_worktree_origin 返回三元组 + _worktree_source_root）。 → v410 worktree 令牌改小写（用户规格）：gitBranchToken 与 aria 的 WorkTree→worktree（游离检出令牌、aria「worktree（游离检出）」），文档同步。 → v411 git tooltip 逐文件变更清单（用户规格）：单仓查询 parseGitPorcelain 增可选收文件明细（collectFiles 仅 gitSingleStatus 开启，多仓聚合不收；帽 60 条，ft=changed+untracked 真实总数），每条 {p, s}（s=conflict/untracked/deleted/renamed/added/modified 展示标签）；tooltip worktree 区块后、「更新于」行前插「变更文件」滚动小节（复用 .zu-git-rows 容器 + 新 .zu-gf 标签列，冲突红其余黄，浅色变体；超出帽尾行「另有 N 项未列出」），chip 本体与 aria 不含逐文件；inject-main.cjs 冷文件需完全重启生效。 → v412 统计 Tooltip 响应式布局（specs/stat-tooltip-responsive.md；本批原立账 v388，与主线 v388–v411 各批撞号，按合入顺序顺延 v412）：四卡理想宽度逐卡分化（本轮 540/会话 600/今日 600/项目 760，实际宽恒 min(理想宽, calc(100vw-16px))；tools 卡保持 450 不入响应式范围）；布局模式 data-zu-mode（full/compact/narrow/tiny）由 positionTip 按卡根实测宽写入（零新增监听），共享响应式核心 :is 四卡作用域——narrow 行一改「总用量整行+输入输出双列」、模型表速度/费用列收起改首列副行（.zu-md-sub 常驻 HTML）、tiny 表格卡片化（thead 收起、td[data-l] 字段名、行分隔线）、页脚区间整行换行、项目名 narrow 起换行独占第二行；statModelsTable 改直出表格（th/td 列类+data-l，tools 卡 statTable 不动）；statKpi 值节点补 title 完整值兜底；.tbody 滚动条从隐藏改可见细条；@media(max-width:375px) 兜底打开中窗口骤缩的模式陈旧（卡宽=min(理想宽,vw-16)，视口断点与卡宽断点一一对应）。 → v413 齿轮悬停更新日志卡（用户规格，样式对标宿主 UpdateReleaseNotesTooltip）：待重启红点亮起（updDotOn，v208 语义不变——发现新版未安装仍不亮、不触发）时悬停/聚焦 ⚙ 弹 384px 文档级浮卡（.zusage-upd-note-tip，01 分片单例+220ms 移入保活+三档钳位、右缘对齐齿轮），展示 markerVersion（退 pendingRelease）的 Release 日志：标题+日期+「已安装待重启」说明+notesHtml 全量正文（64KB 钳制/升级注意节高亮），mirror 与 verified:false 如实注记；syncUpdate 红点亮起即后台预取（updNotePrefetch，主进程 1h 缓存兜底），悬停未就绪显加载态回包原地填充，失败/回执丢失 120s 转可读错误（复用设置页超时常量，unknown action 显旧主进程文案）+指引不加重试；数据独立于设置页 notesResult（面板粘性选择互不干扰），悬停不 ack 红点（已读仍以点进「插件更新」分区为准），齿轮点击开面板即收卡互斥，show 路径取消在途收起防重入闪烁。 → v414 更新日志卡预取时序防御（3.19.1 实机 coordErr）：syncUpdate 至 updNotePrefetch 首拍早于 updNoteState 模块级赋值（issue #55 同款「var 只提升声明，读到 undefined 拖垮实例创建」），红点亮起才走得到该分支——spawn 半途夭折、主条整条不挂（.zusage-root 缺席、insts 退化 auto= 兜底）。修复：updNoteEnsure 懒初始化兜底 + 预取调用点 try 包裹记 __zusageDiag.updNoteErr（与 acPanelErr/quotaSrcErr/notesErr 同款），预取异常不参与实例存亡；红点不亮路径零行为变化。 → v415 速度 Tooltip V3 左卡 live 徽标移除（用户裁定）：标题行不再展示「实时估算中」及思考/工具等 statusText 临时态（.zu-sv3-sub 徽标结构与样式删除），速度含义恒为统计口径；wire memo 键随之去 live.statusText（实时态走字不再触发整卡重拼），spd3RebuildOr 第 5 参与 spd3LeftHTML 第 2 参保留签名兼容不消费；状态条 pill 本身的思考/生成状态词不变。 → v416 审查收口批（近两日改动 10 路复盘复审）：week 单模型柱状槽位卡 slotDay 修正为 true（v392 自 today 单模型移植时误带 false，日桶悬停卡区间恢复「全天/截至」口径、大字标签恢复综合日均）；统计卡响应式 full 档容差 24px 提到 32px（卡根外层 .tip 自带 28px padding+border，原容差使 full 档在真实 DOM 恒不可达）；v414 补充防御——updNoteState 模块级赋值改保留 buildPanel 期懒初始化对象，首拍预取结果不再被覆盖弃收后重发；台账 v414 行裸箭头改文字衔接（pre-publish 台账解析按「箭头+空格」切段，裸箭头会被切成无版本段打断发布门）。 → v417 增强失败诚实分类（issue #429，外部实测报告）：纯 Start Plan 账号增强恒报「HTTP 429」实为上游 1113「余额不足或无可用资源包」——model-puller planKeyOf 取宿主 v2 coding-plan 条目明文 key 不查条目 enabled，条目 disabled 且 key 无资源包时发必败请求。修复：①enhanceText 对 bigmodel start-plan（PLAN_SOURCES 新增 enhanceRequiresV2Key）在无可用 v2 条目 key（缺失、disabled、enc: 密文、空）时零网络 fail-fast 回 kind "plan_auth"（spec「未实现前诚实报 auth」落地；OAuth 兜底直连 messages 被网关 500 拒，v344 实测），resolveEnhanceHost 同门不提供必败 host；②上游错误体含 1113 或「余额不足/无可用资源包」文案归 kind "balance"（error 置空、detail 保留脱敏正文），不再与真实并发限流共用「HTTP 429」文案诱导重试；③渲染端 kindMap 补 balance、plan_auth 文案且 reason 解析改 kind 优先（i18n 层，error 兜底承载短语；旧渲染端读新 kind 落 error 原文，热重载后本地化），设置页 EP 测试内部映射补 plan_auth 短语；zai 两条 start-plan 端点未实测维持诚实尝试不加门。 → v418 增强历史「设置」入口修复（CDP 活体实报，并行线收编重排）：悬停面板 footer 与全量面板 header 的设置按钮自 v350 起在真实页面静默失效——openEnhanceSettings 在 01 分片文档级壳层直接引用 spawnInstance 闭包私有的 panel、gear、activateSettingsSec，ReferenceError 被事件分发吞掉，而 VM 切片 ctx 桩注入了同名绑定致用例全绿。修复：实例侧新增 openEnhSettings（增强按钮右键菜单同路径收编复用），经入口按钮 __zuOpenEnhSettings 钩子分发（chip.__zuOpenSub 先例，复用旧节点每拍刷新钩子并以 inactive() 自卫）；壳层先取入口再收 tip，全量面板打开时记录入口供面板内按钮兜底。 → v419 更新日志 Markdown 渲染升级（GFM 子集，对齐宿主 streamdown 形态；宿主解析器为打包内部模块不可复用，行为对齐自实现）：09 分片 notesInline 加删除线（~~双波浪）与加粗内嵌斜体（**内允许单 *）；notesBlocks 加嵌套列表（相对首项缩进每 2 空格一级、缩进上限天然钳 3 层、跳级就地上移不丢条目）、任务清单（[ ]/[x] 渲染禁用 checkbox 不再显字面）、GFM 管道表格（表头+分隔行才成表、\| 转义、对齐 :--/:--:/--:、单元格补齐截断到表头列数、行钳 200、收到空行或无管道行）；两作用域（.zu-settings .zu-notes-body 与 .zusage-upd-note-tip .zu-un-body）补 del/嵌套列表/checkbox/表格样式；安全基线不变（HTML 转义、图片禁用、https 链接双验、64KB 钳制、ReDoS 防线），_下划线强调有意不支持。 → v420 自动压缩阈值 Token 数模式入 ⚙（引擎 thresholdTokens 协议 v179 起既有，此前仅手改 autocompact.json 生效）：09 分片新增 parseAcValue 双域解析（模式并入数值：30-99 裸数字=percent、≥100000 且 k/K/M 后缀如 300k=tokens、100-999 与非法后缀=null、留空=default）+ formatAcValue 回显规整（整除千位显示 k），syncAutoCompactInputs tokens 模式回显（修复手写配置被面板空值保存抹成 default 的不一致）、sendAutoCompactConfig 按解析模式提交；06 分片数值行文案双模式化；engine-patch.cjs tokens 地板 1000→100000（hook 钳制+writeConfig 拒绝同限）并滚动 legacy——PROLOGUE_V1 推导补 tokens 段替换对（历史值 1000 保真）、新增 PROLOGUE_V2（v194 装机面 percent 新段+tokens 1000）入 ensure 原位换装与 restore 识别，已装机补丁下轮 ensure 静默换装（引擎子进程下个 spawn 起用）。 → v421 Git chip 与宿主原生胶囊对齐（刷新时机 + 点击弹层，specs/git-chip-host-sync.md）：①inject-main 弃 10s 轮询改为 fs.watch + 60s 尾随防抖（宿主 useGitAutoRefresh 同值同型：工作区非 Linux 递归 + rev-parse --absolute-git-dir/--git-common-dir 解析的 .git 元数据目录恒递归；事件重置计时器、静默满 60s 全路径一轮；watcher 随路径并集增删，创建失败仅记日志不回退轮询），渲染端 publishGitPaths 只在路径集变化时立即首查、取消快照驱动的 5s 节流重查（askGitRefresh 签名与点击回退链保留）；②chip 点击优先在 pane 节点内查可见的宿主原生胶囊（[data-status-capsule="git"]），命中即派发 pointerdown→mousedown→pointerup→mouseup→click 合成序列唤起原生 Radix 弹层（不刷新不 busy），未命中（干净仓库宿主隐藏胶囊/旧宿主无结构/胶囊不可见）回退原立即刷新链；tooltip 尾注与多仓「更新于」口径文案同步改写。inject-main 为冷文件需完全重启。 → v422 Git chip 弹层定位迁移（v421 CDP 真机验收后用户要求）：chip 唤起的原生胶囊弹层默认锚在胶囊上（Radix popper wrapper 内联 transform 定位，强改会被其定位引擎覆盖回），开层后对 wrapper 设独立 translate 属性——与 transform 叠乘、Radix 不写该属性、无覆盖拉锯——把弹层迁到 chip 正上方（水平居中于 chip、底缘距 chip 顶 8px、视口四缘钳 8px）；0–800ms 五档重试等 Radix 异步挂载、令牌去重防连点竞争；胶囊自身点击（非 chip 路径）不迁移保持原生定位；已知外观差异=视觉箭头仍指向胶囊位置。 → v423 gitTip 纳入 devKeepTip 契约（用户要求，与增强历史/更新日志 tooltip 同款「不自动收，仅 Escape 手动关」）：hideGitTipSoon（mouseleave 200ms 宽限入口）、chip blur、外点清扫 tipOutsideDown 的 gitTip 分支三处自动收路径加 state.devKeepTip 门；Escape（chip 级窗口捕获 + 全局 tipGlobalEsc）、点击 chip 唤起原生弹层的显式收起、实例销毁/还原生命周期清理不受门；悬停中数据刷新链照旧（enhanceGitChip 内 gitTipFor 命中即 showGitTip 跟随）。 → v424 gitTip devKeepTip 漏网补门（v423 真机复测用户报告「鼠标移动后仍关闭」）：v423 只堵了 chip 侧三处，本批补齐剩余自动收路径——①弹层本体 mouseleave（移出 tooltip 即收，正是用户命中路径）；②enhanceGitChip 的 chip 断连重建分支（React 重渲染工具行时旧 chip 离场即收，常驻下弹层滞留待重悬停刷新）；③响应式 hidden 摘除分支。restoreGitChip/cleanupGitTip 生命周期链保持无条件收（作用域失效/开关关闭/热更清理必须收）；Escape 契约不变。 → v425 逐文件行对齐宿主弹层形态（用户规格：宿主每行带类型图标与 ±N 行数）：①inject-main 单仓管线 diff HEAD 从 --shortstat 换 --numstat（总量求和口径等价、零新增子进程），parseNumstat 产出每文件 {ins,del} 映射（rename 按 numstat「old => new」/porcelain「old -> new」后段对齐；二进制 -\t- 计 0；无提交仓库回退两段 numstat 逐路径合并），parseGitPorcelain 第三参命中即给文件条目附 add/del（未跟踪天然无数值）；numstat 与 status 都带 core.quotepath=false（中文路径才对得上）；②渲染端「变更文件」行改三段式：列首状态文字（改/新/删…）让位按扩展名的文件类型图标（自带单色 SVG 文件页+扩展名小字，不用宿主 material-icons 资产防注入环境裂图；冲突整标转红、title 保留状态词），行尾追加 ±N（颜色镜像 chip ins/del 双主题）；多仓聚合不收明细不受影响。 → v426 压缩阈值模式下拉（用户规格：双域隐式约定改显式选择器）：数值行左侧加 .zu-ac-mode 下拉（百分比（%）/Token 数 两项，order:2 在 .zu-ac-value 改 order:3 之前）；09 分片 parseAcValue 加 mode 参数（percent→30-99、tokens→≥100k 且保留 k/M 后缀，值域判定由下拉驱动不再两域猜测）、syncAutoCompactInputs 按 acModeOf 反推回显 select+输入框、sendAutoCompactConfig 读 select 模式提交、状态行校验与提示文案分模式；select change 只重校验不提交（切模式时旧值非法即提示，input change 才写 autocompact.json）。 → v427 压缩分隔线标注改换行版式（用户规格：行尾平拼丑）：11 分片 compSuffixHtml 由单行「· 」串改三行 <br> 版式（日期／变化与减少／缓存四项，缺样本整行省略）；宿主中央 pill 是 inline-flex 行向（icon+label 一行），平拼第三个 flex 项被 min-w-0 收缩把 label 和数字任意折断——只给 pill 补内联 flex-wrap:wrap（React 无 style 属性不回收），标注 span flex:0 0 100% 独占一行换到 label 下方居中、整块 nowrap 防窄窗折断句中；摘除时还原 pill flex-wrap。（补记：压缩标注基础批——zusage `_session_compactions` compactions 快照链、⚙ `zusage3.cmpAnn` 开关与 `syncCompactionRows` 对账数据点——与版式批同树上库，此前无独立条目） → v428 文件类型图标重制（v425 线条文件页+5.2px 小字在真实 14px 行高下糊成一片，用户实拍反馈「看不清」）：参照宿主 JS 徽标形态改实心圆角方块+粗体扩展名大写小字——实底填充保证小尺寸可读，文字色按填充亮度（Rec.601 加权，阈值 162）自动取深(#24292f)/白，冲突专用深红底 #d9534f 白字压过类型色；扩展名截 3 字符（2 字符 7px/3 字符 5.6px），无扩展名纯灰块；仍不引用宿主 material-icons 资产。 → v430 压缩阈值模式下拉与输入框垂直居中（用户截图实报；v429 的 .zu-ac-mode align-self:center 已部署即被 harness 实测推翻——label 行高由长说明文字撑起，center 对齐的是整行中心而非输入框，select 跑进说明区）：控件包内层行 .zu-ac-pair{order:2;display:flex;align-items:center;gap:6px}，.zu-ac-mode/.zu-ac-value 去外层 order 与 align-self 改由 pair 承担，两控件固有高度差异在 pair 内相互居中，不依赖硬编码行高（大字号适配安全）。 → v431 压缩标注扩列 ①②③④⑥（用户点名）：zusage._session_compactions 增 out/dur/alt（compact 行 output_tokens=摘要长度、completed−started=耗时、执行模型≠压缩后首请求模型才带 alt）；11 分片 compSuffixHtml 改四行——L1 日期+第 N 次+距上次（序数=数组序，间隔走宿主同款两段时长格式，05 分片 formatWorkDuration 同算法本地化 cmpDur）、L2 水位%前缀（用户规格 69%(187,409)→37%(100,122)，窗口复用 ctxOv>nativeCtxVal>快照 context_window 优先级、未知退纯数字）、L4 摘要/耗时/由 X 执行逐项省略。 → v432 阈值模式下拉样式对齐项目先例（用户规格「参考项目中的」；v431 被并行压缩标注扩列批占用顺延）：复刻增强历史筛选 .zu-eh-filter 配方——主题令牌边框 var(--color-border)/底 var(--color-input)/圆角 6px/自绘 chevron 箭头（同款 data-URI SVG right 10px center）/appearance:none 去原生外观/字号 calc(ui-font-size - 1px)/focus 边框 brand 色；padding 4px 26px 4px 10px 高度与同行输入框协调（箭头区右 26px）。 → v434 压缩标注 L4 措辞（用户规格「摘要」→「压缩消耗」；v433 被并行 11 分片 esc 转义批注占用顺延）：out 是压缩请求自身的消耗产出，旧词易误读为摘要正文长度；en 同步 Summary→Compaction cost，耗时/执行模型不动。 → v435 收口审查修复批（四路并行 review 后集中修复；渲染端随本批 overlay 热重载，inject-main 为冷文件需完全重启）：①inject-main git 链 status/numstat 双双 -z 化——非 -z 的 porcelain 引号路径与 numstat rename 箭头/花括号串会让含空格文件名整类丢每文件 ±N 且可撞键污染映射（实证修复，解析改 NUL 分段：porcelain rename=新名段+旧名段、numstat rename=空路径段信号+旧名+新名）；②防抖 tick 撞在途 tick 由静默丢弃改置 gitRefreshPending 补跑（轮询已删，丢弃成本是下次事件+60s）；③watcher 运行期错误把路径摘出登记表待下轮 tick 重建（原死 watcher 永久占位冻结该路径自动刷新）；④在途解析引入 gitWantPaths 校验防孤儿 watcher；⑤before-quit 补 gitWatchTimer/gitWatchers 归属清理；⑥11 分片 compSuffixHtml 的 r.alt（DB model_id）过 esc 转义；⑦onGitClick 头部重复 preventDefault/stopPropagation 去重；⑧zusage after 子查询 completed_at 缺失随 done_at 用 started_at 兜底（防窗口塌陷取错压缩后首条）；⑨测试：inject-git-status/-multi fixtures 全面转 -z、补跨 pane capsule 守卫用例、compactions 非 main_turn 竞争用例与 test_session_compactions 包路径导入、compaction-rows 补 alt 恶意样本断言；⑩文档：rules §6 命令清单、user-guide 图标±N/压缩标注/常驻说明、README 三语 Token 阈值、spec 无自愈与 stale-offset 边界句。 → v436 压缩阈值行两处易用性（用户规格）：①数值控件组贴行右缘——.zu-ac-pair 是 span 被 label>span{flex:1} 拉伸占满整行使控件停在中部，改 flex:0 0 auto+margin-left:auto 缩为内容宽并推到行末（输入框居最右）；②模式下拉切换数值自动换算（percent↔tokens 双向）——acConvertOnModeSwitch 按当前会话上下文窗口（lastBand.cw，acWarningText 同源，取不到按 1,000,000 兜底）换算：percent×cw→tokens（65%→650k）、tokens÷cw→percent（300k→30%），仅本侧合法值才换算（空/非法保持原样交状态行提示），结果钳对侧合法域（tokens≥100k、percent 30-99），只改显示不提交（input change 落盘，v426 语义不变）；说明行补换算依据句；09 分片换算调用 try 包裹记 acPanelErr（同 ：210 先例）。**换算时序契约（真机实报回归）：委托分支必须先 syncAutoCompactInputs 再 acConvertOnModeSwitch——sync 会把输入框回写为已保存配置的回显，先换算会被抹回原值（65→切 Token 数仍显 65）；集成序列回归锁在 tests/overlay-autocompact.test.cjs v436 用例尾段**。 → v437 压缩标注缓存行去除（爸爸点名）：L3「未缓存输入/缓存读取/缓存创建/缓存命中率」整行不渲染，四行版式回三行（v428 形态减一行）；zusage 侧 cr/cw 字段保留（未来费用/首答估算仍需未缓存口径），仅前端不渲染。 → v438 Token 数低于下限失焦自动钳 100k（用户规格）：sendAutoCompactConfig 非法分支分叉——tokens 模式输入纯数字/kM 后缀（如 65、65k、0.05m）低于 100k 时回显规整 100k 并按 thresholdTokens=100000 提交（替代红字提示），非数字（abc 等）与 percent 模式非法仍提示不提交；钳制值与主进程 writeConfig/引擎 hook 下限同源。收口审查批：用例桩去同步回执（回执回调 syncAutoCompactInputs 回写真值会掩盖钳制即时回显，回显断言原未锁到新行为）、状态行 tokens 提示与 README 三语/user-guide 补钳制说明。 → v439 增强链 OAuth-only 死路修复（issue #440，外部详报；路径1 网关 500 与路径5 kindMap 缺 server/auth/timeout 已随 v1.5.22 的 GLr 批落地，本批收余下三路）：①model-puller 规则路径同型放行宿主「Coding Plan API-Key」登录的 access.type=zhipu-coding-plan-api-key（宿主 schema 与 api-key 同枚举、合并同分支处理；zhipu-account 运行时换发型仍拒）；②规则查不到或已禁用时按 v2/config.json provider.<id> 自定义供应商条目兜底（宿主设置页供应商只落该文件不进 provider_config 规则；kind→api.type 镜像宿主 j8c 映射：anthropic→anthropic-messages、openai→openai-responses、openai-compatible/未知/缺省→openai-chat-completions；fail-closed：enabled:false/enc: 密文/缺 baseURL/builtin: 与 account: 命名空间不可用；同 id 规则可用时规则优先、禁用则条目兜底，enhanceText/resolveEnhanceHost/listEnhanceHosts 三口同门）；③增强按钮点击入口 custom 模式 win32 平台锁文案如实化（原「请完全重启 ZCode」方向误导——v357 平台门不因重启解除，按 platformLimited 提示「当前平台暂不支持自定义增强供应商」，与设置页 EP 分区同口径）。 → v440 悬停门槛（issue #445，用户评论拍板；本提交整批收敛为单一代际）：条面统计格与子代理 preview、工具行 Git/速率（精简 .zu-tsb）/重置卡/套餐额度/增强记录/系统状态六枚 chip、流内子代理速率·工作流卡·状态面板行委托（subTipDocOver）统一悬停门槛——停留 zusage3.tipHoverMs（默认 500ms；⚙ 通用「悬停显示延迟」下拉 100/500/1000/1500/2000，0=恢复划过即显仅手改 LS）才弹出，快速划过不再误触发。条面链（08 分片 tipHoverSchedule/Fire/Cancel）：mousemove 命中换格排程，到点按 lastPt 坐标 elementFromPoint 重命中复核（150ms 节流间隙防「已扫过仍弹」，fail-closed），漂移改靶重排；取消路径含 panel/left-bar、真边界跃迁（tipLeaveAt 的 v99 伪边界 :hover 过滤前置后撤销——排程在途时 tipFor 尚 null，伪 leave 不撤否则流式重排永久打断 dwell、tipBoundaryHide blur/edge 撤先于 1.2s 硬保活窗）、focusin（键盘优先）、改档（含 chip 单槽）、dispose。chip 链（01 分片模块级单槽 zuChipHoverArm/Disarm）：key=chip 元素本体，同 chip 续期不重置等待、换 chip 自动作废、槽身份自校验防过期回调、isConnected 守卫防销毁后重挂；focus/blur 键盘路径保持即时；fxTip/档位说明（tooltip 内 ？ 小目标）与齿轮更新日志卡（红点门控）有意不进门；回答末尾统计行无悬停浮层。收口审查（两轮 6 路并行 review + 私有克隆变异）：修复「待开门窗口内真离开文档不撤排程→指针离窗照弹且无路径收起」MAJOR（tipLeaveAt 重排+tipBoundaryHide/focusin 补撤）与 fire px<0、流内委托撤排程两个变异存活缺口（补行为级断言），全源 harness 种子 tipHoverMs=0 直通既有 chip 测试零感知；与 v247 已移除的 1000ms 停留链无代码关联（tipHover 加星号与 zuChipHover 加星号两族符号不同，v247 符号反锁仍生效）。 → v443 轮播实时速度段（用户规格，specs/status-rotator-work-duration.md）：loading 行可追加「X t/s」实时速度（⚙ appendLiveSpeed 默认开）——逐窗格绑定（行祖先 [data-session-id] expando 缓存），子代理行取 subRate 槽位实时估算（3s 新鲜度，12 分片新增 subRateSlots() 只读引用导出），主会话行取字符流估算；无会话均值回退（静态 avg 曾让全部行恒显同值，用户实报「一直是 76」已撤），测不到实时速率整段缺席；档位色与速度格同源（tpsBand 内层挂类，全局规则零新增 CSS，浅色 .zu-light 加深组，Ultra 连带 ✦）；写纪律每行至多 1 写/秒 row expando 记账、零新增定时器/监听/文档查询；词包补 12 条 {tps} 短语（long 相为主，math-physics/slacking/coding 三包中英双语 weight 3）。 → v444 卡片内嵌形态 track 空闲门（issue #452，specs/perf-lag-reduction.md 规则 19；本批原立账 v441，与 v441/v442/v443 各批撞号，按合入顺序顺延 v444；报告者 Windows 11 打字与滚动「不跟手」，剥离注入后消失）：本机 CDP 取证定因——track 逐帧读几何，宿主每帧改 DOM 时把本帧的样式重算与布局强制进回调（1.3ms/帧、占主线程 7.8%，其中 87% 是嵌套的强制样式重算与布局；页内 A/B 暂停循环后整页样式重算总时间约减半、主线程任务时间约减 9%），是渲染端主因；100ms 心跳、两个 500ms 扫描（answer_rate_line 关闭时跳过重选择器全文档扫描）与每帧推送量级很小。修复：补挂对账仍每帧（纯 DOM 引用读取）；几何段在 cardMode 下按门执行——脏标（render 重建条面、applyBarTheme 切档、dedupBars 解除让位抑制）、cardMode 翻转、视口变化立即读，设置面板/子代理浮层/⋯ 菜单打开或视口保持期（400ms）内逐帧，否则 100ms 兜底对账（时钟回拨的负差视为到期）；条面 main 横向滚动只置脏标（渐隐提示下一帧跟随）；药丸与 below-card 悬浮形态不设门；mount 诊断追加 trackFrames/trackPasses；时钟回拨视为到期并作废保持期截止时刻。只动热文件。验证边界：取证与 A/B 都在本机默认主题上做（A/B 是暂停循环的近似，修复后未在真实宿主复测），报告者环境的绝对占比未测；报告者若用药丸或悬浮形态，本版预期无改善，需其确认主题并提供火焰图。 → v445 近 5 天提交复盘收口（两轮共 13 路并行审查 + 私有克隆变异复核；inject-main.cjs 为冷文件需完全退出重启，其余随热重载/热换生效）：①压缩标注执行模型名裸引不存在的 esc 抛 ReferenceError 被吞（自带 alt 的记录从该段起整块缺失），改走外层 gitEsc，并去掉测试里掩盖它的同名桩；②速度 Tooltip 降级帧（旧二元组 msl）：today/week 日行不再出假空态；叠加模型筛选时左卡如实显示整轮值主数字与真实轮数（不出空态、不伪造 0 轮）；请求数未知时占比列与筛选弹层计数显「—」、分布条不画（不再以 0 宽段配「<0.1%」）；③待替换包转存半程失败回滚：_publish_pending 任何异常（含硬中断）按盘面状态撤回新包并还原旧 journal（此前残留 journal 让手机补丁链永久 deferred 且提示「会自动完成」；rename 后已有旧 pending 的保留 journal，下次发布认领重发），SIGKILL 留下的无包空壳超龄回收；④千问额度链：授权地址只收 https 的 *.qianwenai.com、交出解析归一后的 href（拒 userinfo），slow_down 加长后沿用并封顶 30s（此前只翻一拍，服务端要求高于上限时会一直 slow_down 到超时），终态一律清地址，http_error 沿用当前间隔；手改或清空 token 一并作废设备登录留下的到期与账号，关额度即取消在途登录（state/cancel 仍应答），设置页登录轮询改代际号不再绑按钮节点、取消后提示「登录已取消」；取消后迟到回包不落盘、kill 定时器必清、负值窗口与 errorMsg 不进错误链是既有行为，本批补测锁定；⑤StepFun 选首个 remaining 可解析的桶、毫秒值须 ≥1e11、到期只认毫秒，Ollama until 同款；⑥拉模型与探测补 enc: 密文闸（不外发）与 redirect:error，zcode.z.ai 路由拉模型补 X-Device-Mid（缺头恒 400；设备号只发官方路由主机），带凭据的 fetch 结构锁钉死重定向策略；增强宿主公告、设置页手填 key 的拉模型与额度链读 provider_config 三处同闸（先裁空白再判密文）；⑦热更换代把旧代的「取消在途增强」带回新队列（不再被整表重置丢弃）；⑧git numstat 的路径计数表与 porcelain 的路径集合改无原型对象（__proto__、constructor 这类文件名是普通键，不再丢计数或拿到幻影计数）；⑨受管 worktree 根此前只认 ZCODE_DATA_BASE_DIR env（否则 HOME）：按 setting.json dataBaseDir 迁移数据目录后新建的 worktree 全不认，改为数据根在前、HOME 根兜底的候选表（迁移前后建的和没迁的都认）；⑩更新日志标题行的正则三次方回溯（4000 空格约 10 秒、65532 空格按外推约 70 分钟）改线性解析；⑪全部项目「项目明细」行补费用副行（narrow/tiny 收起费用列时数据不再消失）；⑫系统状态订阅 api.sysmonInterested 裸调 getScope 必抛被吞、项目路径恒空，改 api.getScope；⑬齿轮更新日志卡补进自有浮层豁免（窄分栏不再收条与复显循环）；⑭重启标记读失败不再当空标记删除、publishedAt 非法数值不销账，标记读不到时写入侧抛错不改写（按空合并会覆盖盘上旧通知）；⑮引擎补丁插入体改函数式替换（$ 序列不再被当替换模式展开）；⑯自动压缩切模式后状态行即时重查；补测：增强链主进程守卫（草稿上限、设置文件 0600 门、换目标不复用 Key、宿主来源地址校验）、桥短锁指纹重验与歧义守卫、engine patched_inconsistent 两道守卫、更新日志 6 个转义出口、悬停面板守卫夹具纠偏，两条真机桥用例加「宿主版本不等于登记最新版则跳过」。 → v446 速度格稳定占位（用户 /goal 规格，specs/speed-chip-stable-slot.md）：条面速度格四档宽 12.6/10.9/7.2/2.75em 复用既有窄宽类与折叠段属性（零新增测量），外宽只随布局档位变、不随状态文字变；药丸两档 zu-speed-mid/tight 由 track 按卡片可用宽度升降；精简 chip 三档（12.4/9.7/6.6em）由 zuTsbTierSync 按宿主工具行真实空位选档（挂载当拍到位、宿主压缩让一档一次一档、降档后 2s 静默期防拉锯）；折叠富余判据改读 zuBarContentWidth()（旧 scrollWidth 判据从未成立）；全称两来源（aria-label 展示视图、data-zu-full 真实视图）；新增 overlay-speed-slot 43 例/探针判定 15 例/真实浏览器数据链用例，变异合计 62。 → v447 OpenCode Go 额度撤回按模型换算（issue #453，撤回 v385）：官方文档（opencode.ai/docs/go「Usage limits」）明示 Go 的付费模型共用一个额度、各模型「月度额度」只是整月单用该模型时的标价用量覆盖、请求按模型折算计入同一池，/console/api/go/status 的 meters（Go 档 12/30/60 美元）即该池本身而非「基线」。v385（issue #382）把模型月度额度当成独立池放大窗口总额并重算 percent，实报 Go 档总额被显示成 20/50/100（当前模型 deepseek-v4.1-flash），月窗真实已用 24.20/60=40.33% 被显示成 24.2%，月度额度 15 美元的模型窗口总额缩到 1/4、已用比例放大 4 倍（已用约 30% 钳成 100%）。本批：删除 11 分片 quotaOpencodeModelView 与 28 款模型快照表，quotaChipMode 与 chip.__zuQ 回到源数据原值（窗口 total、used、remaining、percent 不换算）；01 分片 tooltip 页脚去掉 modelBasis 模型口径分支、恢复「套餐池为账号级」固定页脚；额度链、协议、调度器零改动（模型不入键、不触发重查不变）。回归 tests/overlay-quota-opencode-model.test.cjs 重写为「原样展示」契约；参考实现 magpie planquota 同样只读官方 usage 端点的窗口百分比。 → v448 压缩标注变化行去前缀（用户规格「去除上下文变化：这个开头」）：11 分片 compSuffixHtml 的 L2 去「上下文变化：」/en「Context: 」开头——宿主压缩分隔线本身已表达压缩语义，数值行直接以水位变化起句，「减少/压缩消耗/耗时/由 X 执行」措辞不变；compaction-rows 用例断言同步。 → v450 设置行非 checkbox 控件右对齐（用户截图实报「悬停显示延迟」下拉停在标题左侧；v448/v449 已被并行批次占用，按合入顺序顺延）：设置行是 flex 布局，全局 order:2 只覆盖 checkbox——.zu-tip-hover-ms 下拉与 .zu-rst-cdh 倒计时阈值输入框没有 order 规则，停在 DOM 原位（标题文字左侧）；补各自 order:2 靠右（对齐 .zu-ctxov 与 v436 .zu-ac-pair 先例），下拉样式对齐 .zu-ac-mode（appearance:none + 自绘箭头 + 同款边框圆角字号），不依赖宿主原生 select 外观，两处下拉观感一致；overlay-settings 结构锁两条防规则再被删。 → v451 速度格图标与文字贴近 + 完成态紧凑占位 + 窄档按真实空位（用户两次实报截图：一「图标和文字应该贴近的，现在分开了」，二「还是很大的间隔，其次 t/s 也没了，看起来也不是紧张档」；specs/speed-chip-stable-slot.md「稳定占位」修订）：①v446 把标签设成吃掉全部剩余空间、数值恒靠右，任何档位都是图标贴最左、数字贴最右（宿主实测宽裕档图标到数字空 56~124px）——改标签 flex:0 1 auto、空标签 display:none、删窄档/药丸紧张档/精简紧张档三处 justify-content:flex-end，图标/标签/数值/单位成组靠左（精简 chip .zu-tsb 同规则）；②完成态没有状态词，此前在紧凑/宽裕档占 131/176px（面宽只有约 76px），把用户状态条挤过临界掉进窄档又丢了单位——改任何档位都用 7.2em 下限的紧凑占位并保留单位（:has 判空标签，零 JS；内容比下限宽时按内容、不裁切）；③窄档下带状态词的面按真实空位定形态：空位 = 容器宽 − 其它格内容宽（不含速度格自身），空位 = 容器宽 − 其它格未折叠时的窄面宽（整条档位探针顺带量的第三档，与折叠状态和速度格自身宽度都无关），装得下中等占位 + FOLD_HYS 时条上加 zu-sp-roomy、显示状态词与单位，不够立即收成图标+数值（12 分片既有 250ms 窄宽检查内判定，无新增测量，切主题摘除）；④整条选档探针给完成态的空标签填占位文字，恒按有状态词的档位占位量自然宽（否则一轮对话里整条跟着升降档）。占位改按面类别恒定：走字、换工具名、位数变化不改宽度，只有状态词出现或消失时变（紧张档两类同宽）；外宽分档常量、折叠优先级与协调器零改动；位数变化时数值向右伸展、不再右对齐。 → v452 速度格面去「历史」标签与「≈」估算前缀（用户指示；specs/speed-chip-stable-slot.md 面表修订）：数据库回退与完成态同面（无状态词，紧凑占位带单位），不冒充实时的区分仍在（无流光、aria/菜单全称写明「最近一段」、tooltip 回退卡）；子代理/生成中估算的数值去掉 ≈ 前缀，估算态靠「代理/生成」标签与流光区分；tooltip 与 aria 全称的措辞不变。 → v453 完成态紧凑占位下限 7.2em 收至 6.6em（用户实报「右侧空白的区域太多了」附三张截图；specs/speed-chip-stable-slot.md 完成/紧张两表行同步）：v449 的 7.2em 按最坏情况「23:59:59」标定，对常见 70~150 t/s（四~五位数值）常驻 13~21px 右空白；改按「250.0 t/s」+约 4px 余量标定（12px 字号 79.2px、14px 92.4px），999.9 以内全部装在下限里、9999.9 与更宽字族按内容伸展不裁切；窄档带状态词面仍 7.2em，两类在窄档差约 7px（面类别差，与宽裕/中等档一致）。 → v454 生成中估算去「生成」标签（用户指示，接 v452 的去「历史」与「≈」；specs/speed-chip-stable-slot.md 面表修订）：估算面与完成态/数据库回退完全同款（无状态词、紧凑占位带单位），生成中靠流光动画区分，子代理仍带「代理×N」标签；aria/tooltip 全称（「生成中… 估 X t/s」）与数据口径零改动。 → v455 速度格占位从固定档位改为内容自适应（用户第四轮实报「空隙还是有点大」附六张截图；specs/speed-chip-stable-slot.md「稳定占位」契约改写）：宽度=内容，下限 6.6em、档位只留上限（宽裕 12.6em、紧凑/窄/药丸中等与紧张 10.9em、极窄 2.75em 仅图标），超长技能名在上限处省略、任何情况不推邻格；固定档位按最坏情况预留的 40~85px 内部空白归零（实测常见面 0~10px）。面类别宽差、zu-sp-roomy 宽度覆盖、完成态专用规则随之删除（roomy 保留窄档标签/单位的显示职责）；协调器、折叠、精简 chip 三档零改动。代价：状态词/数值/计时变化时占位随内容伸缩（用户接受），同格面内恒定。 → v456 速度格上限统一到速度态宽（用户定稿「最大不能超过速度态时的宽度」附三张截图：⚡130.6 t/s / 思考·2:43 / 执行·0.0s）：完成态内容自然宽 ≈95px（格 padding 7px×2+图标 14px 不随字号缩放），上限=calc(38px + 4.8em)（固定像素 38=padding 14+图标 14+gap 10 不随字号缩放，文本 4.8em 随格字号、留大字号/宽字体度量余量）——14px 格字号 ≈105px、12px ≈96px、11px ≈92px，任何界面字号都贴住速度态内容；数值本体各字号恒完整（unit「t/s」在 9999.9/子代理长数值下最多裁尾几像素）；带状态词面标签收缩省略（思…）；v455 按档位上限（12.6/10.9em）废除，zu-tight 与药丸中等/紧张改挂同款 calc → v457 速度 Tooltip V3 热力图 token 行与数值贴右（用户截图规格，specs/speed-tooltip-v3.md §25；本批原立账 v451，v451 至 v456 已被并行线本地占用，按合入顺序顺延）：本月日历/全部日历/周列/月列/日卡五形态的速度下方新增当日（月列为整月）Token 总消耗行（输入+输出，经 fmtTok 跟随万/亿开关）；数据链=zusage _speed_turns 可选键 tk（每模型 token，与 msl 对齐，仅多模型或含未入列 token 的轮携带）与 _speed_days 日桶第 7 位 tk=[当日输入,当日输出,每模型 token]（空日仍 6 个 0、msl 步长恒 5；每模型段只给多模型日的最近 90 天，最坏满帧 99.8KiB、贴近上限值域的库仍会略超 100KiB，见 spec §8），渲染端解包出 row.tok/model.tt、只选部分模型时按所选模型 tt 重算（任一未知即 null）、spd3Aggregate 同口径聚合；tok 未知（旧帧、筛选后无法精确归属、合计段非法）不出行、绝不估数；速度与 token 数值贴格右缘（日号仍左上、模型点右上，左卡表格不动）；格高与格宽按 CSS 容器查询分档缩字（只把 .zu3-hm-grid/.zu3-hh-grid 的格设为尺寸容器，日卡不设），过矮或过窄整行隐藏、速度永远保留；周列/月列窄格用紧凑写法（1234.57万作 1234万）；日卡/月卡加「Token 总消耗」行（输入·输出拆分仅未筛选时带），格 aria 补「消耗 X token」。 → v458 子代理窗格统计行（用户规格，specs/subagent-turn-stats-line.md；本批原立账 v447，按合入顺序顺延）：sess_subagent_* 只读分栏的回答末尾也追加与主会话同款确定性统计行——03 分片伪 owner 观察器（sid 键：detRoot/getScope/statsFor/isCurrentTurn）接入 detOwnerOf 无归属回退，扫描/占位/富文本/诊断整套既有机制复用；身份取窗格自身的桥 scope 属性（远端或带工作区身份的窗格不认领，不借同窗本地实例的身份），store 按本地键精确直绑或走桥 v2 acquire 租约，生命周期搭 sharedTick/detOwnerOf 便车（零新增定时器/文档查询），主开关关闭与换代清理都释放租约；02 分片 noInst/isCurrentTurn/stale 三门对在册观察器放行（typeof 守卫，主会话实例走原门），存量轮（tracker 无记录）只给窗格最后一轮发请求且不插占位；取数带页面轮号（即用量行 parent_user_message_id，与 turn_id 不是同一套 id）：主桥走 token_rate --turn-ref，只认该会话内该轮号对应的唯一一轮、且 turn_usage 已有该轮终态行（完成、取消或出错）才出数，进行中/库未追上的轮空输出，不回退到最新一轮（没有轮号的子代理 sid 维持 --current）；latest_turn_id 对无 main_turn 行的会话在不带提问时刻的查询上补回退（排除压缩行，探测失败保持过滤，--current 路径不变；token_rate 根与插件副本同源）；inject-main 冷文件需完全重启生效 → v459 速度格全部格面固定宽 + 去右内边距 + 右侧间隙 +10px（用户第六轮实报四张截图「上述状态变化时，宽度不一致，还是有抖动」，并指示「去除右侧的 padding」「右侧空隙再增加 10px」）：v455/v456 的内容自适应区间 [6.6em, calc(38px+4.8em)] 留下抖动，宿主实测 14px 格字号 60.5 t/s=92.4、101.4 t/s=94.95、执行 0.0s=105.2，状态每切一次其余格跳约 13px；改 width:6.6em（速度态宽，任何格面同宽），右内边距 0（带状态词面挤进固定宽的前提，标签收缩省略 思…/执…），其后分隔线加 10px 透明左内边距（写进盒宽而非 margin：折叠判据 zuBarContentWidth 不计外边距），仅图标档取消间隙；药丸把右内边距改成右外边距保持条内间距；speedNeed 同源改 6.6×格字号+10；精简 chip 不动 → v460 速度格状态词与数值之间去掉「 · 」间隔点（用户第七轮三选一裁定「宽度不变，去掉间隔点」；备选是放宽 12~15px 保留间隔点）：v446 起宽裕档的「 · 」连内边距占 16px，固定宽 6.6em 里带数值的两字状态词一律省略成「思…」「执…」（v456 上限 105px 下标签盒只有约 37px、小于自然宽 44px，同样省略）；去掉后「执行 0.0s」余 3.2px、「思考 4:28」余 1.7px、「执行 59s」余 7.7px 全部完整，更长的（12:34、1:05:00、代理 28.8 t/s、英文 Think）才省略；无计时时不再有悬空的间隔点；删基础 ::after 规则与窄档/药丸中等的两条去分隔符规则，全部档位与精简 chip 一致 → v461 子代理面改为「子·X」（用户规格「代理 28.8 t/s 改为 子·X」）：固定宽里「代理 28.8 t/s」被整个省略成「…」；改为单字「子」+ 贴紧的间隔点 + 速率，不带单位（英文 Ag·X）；六字符数值（1286.5）带点放不下，退成不带点的「子1286.5」。数量不再上面——「子×N·1286.5」放不下会被省略成「子…」，全称（aria/菜单/tooltip）仍有 ×N。实现：zuSpeedFace 子代理分支标签按数值长度取「子·」或「子」、单位置空、面对象带 glue；zuSpeedFaceHtml 据 glue 给标签加 zu-sp-glue，06 分片用 -5px 外边距抵消 .zu-live 的 gap 让点与数值贴紧（实机截图对比过贴紧与留 5px 两种排法） → v462 速度格左内边距也去掉（用户指示「左侧的 padding 也去掉」，贴的是默认条速度格 DOM）：默认条 .it.zu-speed:not([data-zu-speed-min='1']) 加 padding-left:0，图标贴格左缘（即状态条左缘，.zu-in 无横向内边距），.zu-live 可用宽 66.4px 变 73.4px（14px 格字号）；宽度仍是 6.6em、右侧间隙 10px，邻格不动。选择器用 :not(.zu-pill) 排除药丸——药丸有底色与 12px 圆角，图标靠这 7px/4px 左内边距离边缘；也没有做成「左内边距改左外边距」：药丸中等/紧张档自带 4px 左内边距，外边距抵消不了、会多推 7px。仅图标档保留两侧内边距 → v463 无计时面换四字说法（用户实报截图「执行」右侧空一大块，指示「优化为 正在执行」）：宿主 inputStreaming 行不写 startedAt，工具开跑前数值位为空、两字状态词只占 28px；带计时的四种面（thinking/toolgroup/skill 兜底/tool）在无计时那一刻把已登记的短状态词换成四字（执行=正在执行、读取=正在读取、思考=正在思考…，英文动名词 Running/Reading…），一出计时换回短状态词 + 数字。实现：07 分片 zuSpeedFace 前加 ZU_SPEED_NAKED 表（行 = 短 zh/短 en/无计时 zh/无计时 en，按当前语言的短标签查），zuSpeedFace 末尾在数值为空时替换。只改格面，aria-label 与菜单全称仍是 text；技能名、MCP 服务名、未登记工具名不换。实机量过四字 56px 在默认条与药丸各档都放得下，英文取药丸宽裕档也放得下的短动名词 → v464 长计时面不出文字标签（用户实报截图「思... 1:22:02」，问「为什么展示 思...」）：计时满 1 小时起紧凑时间写法从 59:59 变成 1:22:02 或 N天N时，数值自然宽由 39.7 涨到 45.7~52.8px（14px 格字号）；固定宽 6.6em 里扣掉图标与间隙后标签加数值只有 68.4px，两字状态词要 28px，数值不裁、状态词被省略成「思...」。带计时的四种面（thinking/toolgroup/skill/tool）在 elapsedMs 不小于 3600000 时标签置空（复用 .zu-sp-label:empty 的 display:none），只留图标加时间；格宽不变，aria-label 与全称不变。实现：07 分片 zuSpeedFace 末尾在无计时分支之后加一条 else-if，zuSpeedFace 与 zuSpeedFaceHtml 多一个 autoWidth 入参，精简 chip（11 分片）调用时传 true——chip 按内容定宽、中等档本就按 Think 23:59:59 标定，状态词放得下，不让位。换写法（1h22m 47.2px、N天N时 45.7px）同样放不下，所以不走换写法；英文较长状态词配五位计时的既有裁切不在本条范围 → v465 热力日历格宽裕放大档（用户截图：本月格数字四周大块留白，指示「有多余的间隙时适当调整速度和消耗数字的大小」）：zu3hc 容器（本月/全部日历格，spec §26）加只有 min- 下限的放大档 (min-width:56px) and (min-height:39px)，速度 .zu3-v 与全部日历 .zu3-cv 统一 9/12 到 14px、token .zu3-tk 两形态选择器重述 8/9 到 10px——两形态高特异性基础规则都要重述才放大得动；放大档与缩字档（带上界）和隐藏线（<N）范围不交、排在全部缩字档之前，39px 下界取最高缩字带 26.5~39px 的上界衔接；4/5 行月历（内容高 59.7/45.4px）与 5 行全部日历（40.4px）命中，6 行月历（35.8px）留在缩字带不放大，宽下界折算视口约 858px 以下不放大；自然宽真机 CDP 实测 14px 速度最长 46.7px、10px token「9999.99万」52.3px，距 56px 各余 9.3/3.7px；周列/月列（zu3hw）与日卡（.zu3-dcv 18px）不参与 → v467 回答末尾统计行补捞最新完成轮（用户实证：任务完成时不在会话，切回后回答尾末没有统计行）：主会话实例每次换绑（切会话/新标签）都新建 tracker（08 分片 createTracker），切回时从快照窗口补捞的完成轮恒非亲历（observedLive=false），且窗口头部行只有最近完成轮带真实 outputTokens、更早的恒 0——v86「非亲历+无有效输出静默不插」让这类轮永远无行（真机 diag 实证缺失轮清一色 line:none/live:0/out:0，亲历轮正常出行）。修法=该类轮在仍是实例活跃轮（isCurrentTurn，无更新轮顶替，--current 语义正确定位这一轮）且非压缩轮时，按既有 --current 通道发富文本查询（最小替身只带 sessionId），到达后下一拍经缓存穿越插入、不插占位——空回执不写缓存即永不插行（v458 存量轮同契约），用户新提问后 promptTs 前移、旧轮回执为空自然放弃；被顶替的轮仍由 flush notCur 门静默丢弃。只救「最新完成轮」，更早的缺失轮维持 v86 既有限制（turnRef 泛化属 inject-main 冷文件方案，用户裁定不做）；diag 行状态新增 backwait。规则「重启后历史轮」条同步改写，spec det-backfill-line.md 新建 → v468 增强记录面板失焦不与面板内点击抢跑（issue #476：点提示词增强出感叹号后，「最近增强记录」面板里的「设置」点不动）：增强按钮的 blur 原先直接 hideEnhanceTip——点过按钮后焦点留在按钮上，再按面板内任意按钮时 mousedown 先移走焦点，blur 抢在 click 之前把面板收成 display:none，click 落到下方页面，Footer「设置／查看全部历史／清空记录」整排失效，失败与警示相位同现（精简/默认/药丸同现，与样式无关；无头 Chrome 真实指针三样式实证）。修法同 issue #474 的速度 chip 齿轮：指针仍停在面板上（enhanceTip.matches(":hover")）时失焦不收，移开由面板 mouseleave 延迟收起接管；指针不在面板上（键盘 Tab 离开）照旧即收，无 matches 的降级环境不变。规格 specs/prompt-enhance.md 增强历史记录条与验收 11 → v469 精简样式设置入口补回（issue #474：精简下速率图标悬停卡是速度整卡，「打开设置」只在无轮表的回退卡里，正常用过一轮后设置面板打不开）：精简速率 chip 调 spd3RebuildOr 时传 cfgBtn，整卡标题「生成速度」后出一枚齿轮图标按钮 .tps-cfg（图标同状态条 ⚙，用户裁定「改为设置图标，和底部状态栏的一样」；点击走 tpsTip 既有委托开面板，同 chip 右键）；默认/药丸条面的速度卡不传不出；面板说明与用户指南改述。chip 的 blur 收卡加「指针仍在卡上不收」门（用户实报：先点 chip 再点齿轮，mousedown 移走焦点，blur 抢在 click 前收卡，面板打不开；实机追踪证实）。同代（用户截图「现在的太宽了」）：精简 chip 三档宽度由固定宽改为上限 max-width——按内容定宽、不超过当前档位（12.4/9.7/6.6em），完成态不再给状态词留空位；档位判定与窄窗让位不变 → v472 增强提示词读取失败分流 + 本卡内选框（issue #477：输入框里有可见文字，点增强却提示「先输入内容再增强」，报告者反馈重启后恢复；本批原立账 v469，v466 至 v469 已被并行线占用，v470 与 v471 也已被并行线立账，按合入顺序顺延）：旧实现只取卡内第一个 v4-composer-input，且找不到节点、桥未就绪、getText 抛错、桥读空、真空草稿五种状态并成同一句提示。改为只在本卡内选取（实例绑定的输入框可见即用，否则卡内首个可见节点，再回到被折叠的绑定输入框，最后卡内首个隐藏节点），不外扩到页面，按几何就近取页面内输入框会选中相邻分栏的那一个，把别栏草稿发给模型再写回去（首轮审查夹具实证）；五种状态各给真实提示：找不到节点提示未找到当前输入框，桥未就绪提示输入框暂不可读并给出重试与完全重启指引，读取抛错提示读取草稿失败，桥读回为空而节点自身 DOM 文本非空提示未能读取输入框里的草稿并给出重试与完全重启指引（宿主 E2ELexicalInputBridgePlugin 在编辑器根节点缺失时回退绑到页面第一个同 testid 节点并覆盖已有桥；报告者主张这是成因，触发条件无现场证据），真空草稿仍提示先输入内容再增强；回包时输入框不可读或读取抛错改提示本次结果未应用；DOM 比对只判空，不解析、不外发 → v473 团队套餐增强失败文案带环节（issue #481：团队套餐点增强恒报「当前套餐暂不支持增强」；本批原立账 v469，v469 已被 issue #474 占用、v470 与 v471 已被并行线立账、v472 属 issue #477，按合入顺序顺延）：根因在主进程 model-puller 的团队 PAT 三步换发——第②步在 api_keys 列表里要求条目带 apiKeyId 字段，线上条目没有这个字段（issue #481 报告者抓包，维护者未用真实团队账号复核；密钥 ID 在 apiKey，宿主 ProjectAccessTokenClient 同款读 apiKey），团队密钥恒找不到、换发在本地就断掉，而所有失败分支静默回 plan_auth，渲染端一律显示「套餐不支持」；连带 expiresAt 是秒级时间戳却直接与毫秒时钟比较，PAT 记忆永不命中，每次增强重跑三步。修法：主进程侧（model-puller 与额度链 ensureTeamPat 同批）两链统一把条目 apiKey 当密钥 ID 查找与拼 URL，expiresAt 小于 1e12 视为秒换成毫秒（离谱值按缺失处理，密钥 ID 为路径段保留写法时拒发），每个失败分支回固定环节码（selection、token，customer、keys、pat 三步各分 http、mismatch 或 missing、shape，另有 network），HTTP 类另带状态码——只含环节与性质、不含任何凭据；增强回执新增 kind team_auth 加 reason 与 status，并落一行只含环节码的日志。渲染端（本代）：工具栏增强与设置页测试区共用 enhanceTeamAuthText，把环节码本地化成「团队凭据换发失败（第 N 步…，HTTP 状态码）」，表外码工具栏回落 error 短语、设置页测试区回落通用失败文案；plan_auth 文案与非团队源不变。夹具改成线上同形（12 字段、无 apiKeyId、秒级 expiresAt）。规格 specs/plan-glr-credential.md 团队条目与 specs/prompt-enhance.md → v474 生成速度估算只计真实生成（issue #483：生成中切换窗口或会话后速度格一瞬间虚高数倍、约 2 秒回落，维护者本机在来回切换会话时复现；本批原立账 v473，v473 已被并行线立账，按时间线顺延）：切换会话必重挂，主会话实例新建 tracker，校准比例回到默认 2。真机实证（macOS、ZCode 4.0.0）：冷会话新建 tracker 的首个快照是尾 60 行，窗口随后一步从 60 行回填到 288 行，被压住的增量帧 71ms 内涌入 43 个 seq；单纯隐藏窗口与主线程卡顿 3 秒不产生这类增长。四条加固：不是这段时间生成的字符不计入速率分子（此前没见过的旧行按出现时的长度不计，出窗后回来的行按它回来时或出窗时的长度取更保守的那个），校准分子仍计入；tracker 建立 300ms 内每一帧字符增长的入库都改作新基线（逐条与合并入库一视同仁，不按帧间隔判，首个读数因此晚到约半秒），昂贵会话的第一个合并入库可能落在这段之后，放宽到建立 1.2 秒内、只做一次，换会话、换纪元与 clear() 后重新起算；字符数比上一条快照少就沿用它下降前的速率一个采样窗（2 秒），保持窗随每次下降重新计时，窗结束后 400ms 内与新基线不满 200ms 期间继续沿用，再回到正常计算，窗结束 400ms 之后才等来下一条快照的保持作废、不回显旧速率，输出已停 500ms 以上才来的下降不沿用，窗内再次下降续期时不看停了多久；校准比例按会话 sid 记在模块级，重挂时沿用。采样窗、最短 200ms、停更 2 秒判陈旧、迟到投递按窗口平均等既有口径不变。报告者的两条根因主张经核对都不成立，没有按它们去改宿主侧成因：他推测的「切回后行文本短暂缩水」在本机 5233 条通知里零出现，没有证实，字符数下降只做了上面这条防御性的保持窗（假时钟模拟约 1500 个缩水场景，读数稳定在真实值）；「校准被尾窗截断」不可达，tracker 要求 turnHeader 在窗口里，header 在则整轮的行都在。规格 specs/live-rate-estimate-robustness.md → v475 精简速率 chip 紧张档不空白（用户实报截图「精简模式下，如果空间不够了，可以折叠 git chip、而不是把速度 chip 给隐藏了」；原立账 v470，按合入顺序顺延；排查证实速度 chip 没有被摘除，窄窗下它落在紧张档，而紧张档无条件去掉状态词与单位：只有状态词、没有数值的面——后台智能体在跑时合成的「正在派发」、工具已启动未开始计时的「正在执行」等——只剩左右内边距，成了约 12px 宽的空壳；截图像素量得「电脑操作」到 Git 图标的空隙 34~37px，等于空壳 chip 的 33px、不等于无 chip 的 17px）：06 分片紧张档拆成两条规则——单位照旧隐藏，状态词只在数值非空时隐藏（.zu-live:has(>.zu-sp-val:not(:empty))），数值为空保留状态词；四字说法整枚 chip 约 69px，在 6.6em 上限内，不多占空间，Git chip 等级与档位判定不变；长标签顶到上限照旧省略。速度 chip 不新增「空间不够就摘除」的路径 → v476 精简速率 chip 会话均兜底面（用户裁定，承接 v475 排查时发现的相邻行为；原立账 v471，按合入顺序顺延）：有会话均而没有最近一段速度、也没有实时视图时，chip 面按 v298 裁定留空——chip 没有图标，留空就是任何档位都只有内边距的空壳（节点仍挂着，它是精简模式右键设置入口）。改为显示「均 X t/s」：11 分片回退态在最近一段速度为 0 且会话均大于 0 时给伪视图传 avgFace 并取会话均作数值，07 分片 zuSpeedFace 据 avgFace 出标签「均」（英文 Avg）、面对象带 avg、zuSpeedFaceHtml 给标签挂 zu-sp-avg 类；档位色按会话均，aria-label 写「生成速度 会话均 X t/s」。有最近一段速度时仍是 v298 的面（最后一轮真实速度、不带「均」）；tooltip 不变。紧张档去标签规则对 zu-sp-avg 不生效，窄窗显示「均X」，会话均不冒充最后一轮速度。状态条速度格同一状态仍是有图标无数值的格面，不动 → v477 速度格空数值位不占位（Windows 兼容审查实测；原立账 v477）：无计时面只有标签，空数值 span 却仍吃 .zu-live 的一个 5px gap。zh-CN Windows 上 system-ui 解析为微软雅黑 UI（拉丁字母与数字也走雅黑，不是 Segoe），英文动名词自然宽超过 v463 标定的 ≤ 约 55px@14px（Running 59.5px、Reading/Sending 57.5px、Loading/Starting 56.6px），11px 界面字号 + 药丸宽裕档标签可用 44.59px，「Running」「Sending」「Reading」被省略成「Runni…」，真实浏览器契约「untimed four-character labels are never clipped」在 Windows 上恒红（此前被 Chrome 夹具在 Windows 上起不来掩盖）。固定宽速度格里 .zu-sp-val:empty 与 .zu-sp-label:empty 同款 display:none，标签可用 49.59px；精简 chip（.zu-tsb）按内容定宽不动，带数值面没有空数值位，间距、格宽 6.6em、字体与档位判定都不变。带数值面的标签在雅黑下仍按 v459「放不下时收缩省略」（11px 界面字号下「思考 4:28」差约 0.9px），Windows 余量记入规格。规格 specs/speed-chip-stable-slot.md → v478 窄档与药丸紧张档只在数值非空时去标签（v475 精简 chip 同款语义搬到条面，用户实报截图「速度格只剩扳手图标，其余全空」）：默认条窄档（.zu-narrow）与药丸紧张档（.zu-pill.zu-speed-tight）原规则无条件 display:none 标签与单位、只留数值——只有状态词、没有数值的面（后台子代理派发中的「正在派发」、工具未开跑的「正在执行」，正是 v475 在精简 chip 上修过的同一批面）数值为空，格面只剩图标+全空，分隔线紧贴图标。修复=两条去标签选择器加 :has(>.zu-sp-val:not(:empty)) 条件，无数值面保留标签（四字说法 v463 在最紧档放得下），有值面与计时面窄档行为不变；与 v477 的 .zu-sp-val:empty{display:none} 互补（:has 按 DOM 内容匹配、不看 display），空数值位不再悬 5px。活页面离屏夹具实证窄档/药丸紧张档「正在派发」显示、计时面与数值面不变 → v479 本月视图月份导航（用户规格，specs/speed-tooltip-v3.md §28）：时间「本月」图表头右端的统计区间 chip 换成月份胶囊 .zu-sv3-mnav（前后切月；点月份文字唤起月历弹层 .zu-sv3-mpop 直接选月；皮肤参照宿主 EndDatePicker），可回看历史月份的日均生成速度。core：sel.mon 所选月；月窗右端收在月末 min(下月 1 日 0 点减 1 毫秒, now)——整体均值与模型分布从时间窗过滤后的整池算，历史月右端不收会把之后的月份一并算进去；an.mon 给出有效月份与导航下界 lo（全部范围取 speed_days 首个非空日行与轮表最早一轮的较早者——不是固定 550 天窗口起点，否则会让人翻到一串必空的月份；其余范围取范围过滤后池最早一轮；sel.mon 越界钳到最近可看月）；全部范围用混合数据源（用户裁定）：轮表完整覆盖所选月时只用轮表，覆盖不住（已截断且最早一轮不早于月首）才改用 speed_days 日行池，约 550 天可回看。view：胶囊只在月视图出现、原区间全文降为 title；空月不走空态接管（保留日历与导航，原因由通知行承载——否则胶囊随图表头被替换，用户困在空月上）；时间 Tab 与左卡标题带月份（跨年才带年份）、图表标题带年月。wire：四类动作的状态机 spd3MonthAct 单点实现（06 主卡链 spd3Activate 与 01 精简链 tpsSpd3Activate 共用，不各写一份），SPD3_MON 侧信道带出当前卡的有效月份，弹层锚定走 spd3MonthAnchor；焦点归位走 spd3MonthFocus 且只在键盘路径做（指针按下触发的重建后卡内焦点留不住，实机探针实证）；月历弹层与筛选弹层互斥（双向），点弹层与胶囊之外即收（被点控件照常处理，spd3MonthOutside），Esc 同层收起并把焦点归还月份文字；切 Tab 收弹层、所选月保留，整卡隐藏时弹层态复位，会话切换复位。顺带修复（实机取证）：「模型筛选」标签入口在两链委托白名单里按无人使用的类名匹配、自 v390 起点不开，没有「+N」时筛选弹层完全打不开——白名单改认 [data-sv3-fopen]。Python、快照协议、inject-main.cjs 零改动。 → v480 输入桥记忆与归属凭证（issue #501，specs/prompt-enhance.md「输入桥记忆与找回」）：v1.5.24 上输入框有可见文字、点增强仍提示「输入框暂不可读」，即节点在、桥没了。宿主 4.0.0 渲染包静态核实（字节与报告者所读一致）：Lexical registerRootListener 注销时以 (null, 当前根) 回调一次，E2ELexicalInputBridgePlugin 的监听回调先 detachBridge(前根)，再 attachBridge(resolveInput(null))——后者退回 document.querySelector 取页面首个同 testid 节点并覆盖其上已有的桥，effect 收尾的 detachBridge(attachedInput) 再把桥对象与 data-e2e-lexical-bridge 一并删除；卸载任一编辑器都会误伤幸存的输入框（编辑器仍以它为根、草稿仍在），宿主补挂轮询找到节点即停、不再重挂，此前只有编辑器重新挂载或重启才恢复（与 #477 报告的「重启后恢复」吻合）。宿主没有重挂入口，插件按归属凭证找回：见过「就绪且确属本节点编辑器」的桥记进页面级 WeakMap window.__zusageEnhanceBridges（按节点索引，热更换代与多实例共享；按钮对账点每拍顺手记实例绑定的输入框，点击与回包解析时记当前选中节点），桥丢了再按同一凭证核对后取回。凭证：沿输入节点的 React fiber 上溯（限深 24）找 LexicalComposer 的 context Provider（memoizedProps.value=[editor, config]，真机 4.0.0 实测距输入节点 5 层），editor.getRootElement() 就是该节点，且桥的 getEditorState() 与 editor.getEditorState() 是同一对象（桥只闭包自己的编辑器）。三种判定：凭证成立则照用并记住；判明是别栏的桥则不用它，改取记住的本节点的桥，没有则提示与桥未就绪相同（不把别栏草稿发给模型或写回别栏，v472 残留「桥非空而读到别的编辑器草稿不判」随之收窄为「无从判定时不判」）；无从判定（无 fiber、找不到 Provider、编辑器根不是该节点、桥没有 getEditorState）则沿用 v472 口径照用，不记住、不找回。取回时重新核对（节点被别的编辑器复用即不成立）；从不改写宿主节点上的桥属性。报告现场是否由该链触发无实测（本仓库只在夹具里确定性复现宿主清理，未在真机制造故障现场）。Python、快照协议、inject-main.cjs 零改动。 → v481 子代理面板左列运行中标识与计数同源（用户实报「顶部 2 个子代理运行中、左列看不出哪个在跑」，specs/subagent-detail-panel.md）：左列此前只对库中无记录的纯新会话（rec===null）渲染 zu-spnav-live 估速行，已有完成请求、正在跑下一请求的任务（快照 list 项 active=true，zusage 30 秒窗口）在左列与已完成任务同貌——明细页 meta 早在消费 active，左列没接，且估速行本身在槽位未绑时是空串、思考期是「估算中…」，纯新会话也可能整行不可见。新增 subPopIsRunning（rec===null || rec.active；旧快照无 active 字段按不运行降级）作唯一判定：左列运行中任务名前加 6px 绿点 .zu-spnav-dot（同顶部 zu-spstate.run 与底部 chip 的绿点语言，暗 #3ecf8e、亮 #0c8a63），估速行渲染条件从 rec===null 扩到该判定，明细页 meta 的 r.active||rec===null 同步收敛到它；顶部「N 个子代理运行中」与 sig 里的 runN 从「3 秒内有估算速率的槽位数」改为左列同源的运行中任务数（subPopRunningCount 改收 items，槽位信息经 subPopItems 的 rec===null 项流入）——思考期无字符流不再少报或显示「暂无运行中的子代理」，底部 chip 的合计速率链（subRate.sum）不受影响、仍按速率新鲜度走；subRateTickPanel 的 .subrate 选择器扩到 .zu-spnav-live，左列估速文案（估 X t/s／估算中…）随 800ms 逐拍刷新（此前只在面板重建时写一次）。快照协议、Python、inject-main.cjs 零改动。 → v482 模型选择器峰谷倍率徽标（BigModel/GLM Coding Plan 套餐，specs/model-peak-factor-badge.md）：宿主模型选择器弹层每个模型行右缘显示当前时段额度消耗倍率（GLM-5.4 非高峰 0.67×/高峰 2×、GLM-5.3 1×/3×、GLM-5.3-Flash 0.4×/1.2×），按快照生成时刻 Python 判定的时段显示单值、title 带双档全貌（「高峰 X× · 非高峰 Y×（额度消耗倍率，高峰：周一至五 14:00–18:00）」）；系数未收录模型不显示（Highspeed 等；FlashX 初版未收录，后补体验版系数=flash×2.5，口径见 specs/peak-valley-time.md）、start-plan 排除、弹层打开中跨 18:00 不实时变（均维护者拍板）。口径单一来源=快照新顶层 peak.glm_plan 段（token_pricing.peak_snapshot_segment 纯函数现算 is_peak/next_change_at/factors，与 speed_history 同门控：serve 非 lean 与桌面 json 带，CLI 报表/MCP 不走 snapshot() 零影响，中继 lean/远端子查询/远端投影不带），overlay 侧零时段规则、JS 不重写系数表。行级门控三段回退：最近祖先 data-model-provider-key（值 registry-provider:<providerId>，编码套餐账号 providerId 即 quota 链 account: id，ZCode 4.0.0 app.asar 静态取证）剥前缀按 account:+bigmodel/zai+-coding-plan 判定，缺失时回退行 testid value 首个 / 前段，再回退本 pane effectiveQuotaProvider；模型名取 testid value 首 / 后段（registry 模型 name=modelId），缺失时回退首 span title、再回退整行文本，小写化后与 factors 键精确等值匹配（不用子串——防 GLM-5.3-FlashX 误命中 GLM-5.3-Flash，未收录必须不显示）。非对称多实例语义：门控不过的行整体 no-op 绝不摘除（多分栏多实例并发扫描同一弹层，防非 GLM 实例扯掉 GLM 实例刚挂的徽标），摘除与原位更新（React 复用行 title 整套换，防内容漂移）只由门控通过者驱动。接线复用 12 分片 hcObserver rAF 即时 + heavy 600ms 兜底，不新增监听器；徽标 data-zusage-peak 标记幂等，随弹层关闭随宿主 DOM 销毁，dispose 零新增。UI 按维护者参考图：行右缘、margin-left:auto 文档流内追加在行内徽标容器末尾（✓ 为 absolute right-2 在 pr-8 padding 区，零重叠）、calc(var(--ui-font-size,14px)-2px) 弱化小字。引擎改版锚点失配则静默失效（锚点清单在 spec）。 → v484 倍率徽标数值排版（真机首版反馈「丑陋」，对照维护者参考图）：首版按尾零裁剪（2×/3×/1.2×）各行宽窄不一、左缘参差，且 -2px 缩小字号在行文本旁显得瘦弱、离选中 ✓ 太近。改为恒两位小数（2.00×/0.67×/1.00×）+ tabular-nums 等宽数字成列右对齐、字号随行文本（去掉 font-size/line-height 覆写）保持弱化灰、padding-right 2px 改 6px 与 ✓ 留出呼吸空隙（✓ 仍在 pr-8 padding 区 absolute right-2，零重叠不变）。规则/门控/数据链零改动（specs/model-peak-factor-badge.md 同步 UI 节）。 → v485 子代理面放得下就带单位（用户规格「需要展示 子·138.9t/s，展示得下的时候不要隐藏 t/s」；本批原立账 v480，v480/v481 随并行批次先行合入，v482/v484 属峰谷徽标批次 PR#507 先行合入，按合入顺序顺延 v485）：v461 的子代理面恒不带单位，但实机 CDP 量宽（14px 格字号、.zu-live 73.4px，克隆换面量矩形）显示多数常见值装得下。07 分片 zuSpeedFace 子代理分支改为：≤4 字符数值保留点 + 单位「子·28.8t/s」（实机余 8.1px）；5 字符数值（138.9/101.4/12.9k 这类）带点会把标签压成省略号（「子·138.9t/s」标签 -9px，正是 v461 修掉的病），点让位给单位出「子138.9t/s」（余 3.5px，12.9k 约 4.8px）；≥6 字符维持 v461「子1286.5」不带单位。单位与数值贴紧：面对象带 unitGlue，zuSpeedFaceHtml 给单位挂 zu-sp-unit-glue，06 分片 margin-left:-5px 抵消 .zu-live 的 gap（与 zu-sp-glue 同款、镜像成对）；药丸左内边距吃掉余量（宽裕 7px 下五字符面裁尾 3.5px），药丸按该类隐藏单位、维持 v461 面。精简 chip（autoWidth）按内容定宽：面模型恒带单位、点仍按数值长度取点。数值为空的守卫分支（无新鲜速率）维持「子·」不带单位；aria-label / data-zu-full 全称本就含 t/s，不变。窄档/药丸紧张档既有去单位规则自然兼容（display:none 后负外边距无副作用）。overlay-speed-slot 面断言与 glue 镜像锁（含全文唯一与原文双锁）、overlay-pill-theme G() 夹具与 glueVis 行为断言、speed-slot-live-probe(.py/.js) 面清单同步；specs/speed-chip-stable-slot.md 补 v485 节与量宽数据 → v486 项目菜单「在 Finder 中打开」（用户规格初设「打开文件夹」，后按用户提示完全参照宿主任务菜单原生同名项改纯渲染端，specs/project-open-folder-menu.md）：宿主项目侧栏两类菜单各注入一枚「在 Finder 中打开」（文案随 navigator.userAgent 平台分支跟随宿主 appHeader.openInFinder/openInFileExplorer/openInFileManager 三平台措辞）——右键菜单逐个跟随 virtual-project-context-files-N（textContent 首个「 · 」后即根路径，多根一一对应；克隆同菜单项只借外观、剥宿主身份属性），「…」下拉经 content 的 aria-labelledby 找触发按钮、closest 项目行、React fiber 上溯（≤48 层，真机实测行元素 36 层）取 memoizedProps.project.roots[].rootPath 首根（SOt 层 paths 备选；与宿主行内「查看文件」按钮 M[0]?.run() 同取首根语义），任一环节取不到 fail-closed 不注入；本地/远程甄别=项目行外层 section 的 data-project-host === "local"（真机本地恒 "local"，属性缺席视为不注入），右键菜单来源行靠 document 捕获阶段 contextmenu 监听在菜单打开前记录（ContextMenuContent 不回指触发行，记录有效期 8 秒）；点击直调宿主 preload 桥 window.zcode.openInFileManager(path)（与宿主任务菜单原生项同一 IPC zcode:open-in-file-manager，真机 4.0.0 实证桥函数在场），随后向菜单派发 Escape 关闭（非 Radix collection 成员，宿主不会因选中收菜单）；桥缺失整链不注入（渲染端自证，无能力标记协议）。新分片 05-project-open-folder.js（外层闭包，菜单是文档级对象不进 spawnInstance）：MutationObserver 只挂 body 直属子节点（Radix portal 容器层，聊天流式变更不触发）rAF 去抖扫描，重注入后立即补扫一次；disposeOverlay 增 zuOpfDispose typeof 守卫调用（disconnect + 取消在途 rAF + 摘除 contextmenu 监听）；弹层关闭注入项随宿主 DOM 销毁零摘除路径；回执失败 FATAL.openPathErr 计数不弹 UI；悬停高亮自补（Radix 只给 collection 成员发 data-highlighted——mouseenter 自挂同款属性并清同菜单宿主项的残留高亮、mouseleave 还原，复用克隆来的 data-[highlighted]:bg-menu-hover 样式）。inject-main.cjs、快照协议、Python 零改动。 → v487 上下文容量弹层分项构成增强（用户拍板「建议 1 加具体 token 数 + 建议 3 悬停大白话说明」，格式「24.28万 · 74.7%」（数值经实例 fmt() 输出），⚙ 通用独立开关；specs/context-breakdown-enhance.md）：①Token 数补充——从就近上下文触发器 aria-label 解析已用总量 used，按各构成行右侧百分比折算 round(used*pct/100) 并经实例 fmt() 格式化（自动跟随万/亿与强制 K/M/B），在百分比 span 前幂等插入 .zu-ctx-bkd-tok（弱化灰+tabular-nums，「24.28万 · 」）并由其接管 margin-left:auto；百分比按数值解析（兼容小数逗号的 locale，如「74,7 %」），展示串照抄宿主原文；②悬停大白话说明——按宿主 7 类构成标签（消息/其他/系统工具/MCP 工具/技能/系统提示词/工具提示词，中英双语）标记 data-zusage-bkd 并在 body 容器委托 mouseover/mouseout，悬停即在行上方/下方弹出文档级单例 .zusage-ctx-bkd-tip 说明该项真实构成与减负建议；③开关 zusage3.ctxBkd（⚙ 通用「上下文构成明细增强」.zu-ctx-bkd，缺省开，仅显式 "0" 关），关闭即摘除已注入节点与属性并收起气泡。气泡是纯说明、指针穿透（pointer-events:none，不挂指针/键盘监听）：它挂在 body、不在宿主 hover-card 的 DOM 子树里，拦截鼠标会让宿主在指针进入气泡时关闭弹层（真机实证，往上挪一行撞进气泡同样会关）；气泡里的路径（指令规则、技能目录、记忆索引 <home>/.zcode/cli/memories/projects、内置引擎）只展示、不可点击；技能目录取自技能工具输出，只有落在 home 或工作区之下才展示；「近期已用技能」取自会话快照尾部窗口，不等于整个会话；弹层 body 上的委托标记带代际，热重载后新代重挂。 → v488 上下文构成说明气泡侧边停靠与悬停保活桥接：气泡改为紧贴 [data-slot="hover-card-content"] 左右两侧（右优先 4px 重叠无缝隙、放不下放左侧），不再遮挡上方分项行；移除 pointer-events:none，恢复 .cb-path 点击调用 openProjFolder 打开对应目录；showCtxBkdTip 对同一行锁定坐标（防宿主关闭动画抖动甩出鼠标），捕获阶段拦截 pointerout/mouseout 向宿主隐藏「移入气泡」的离开事件（气泡 mouseleave 且离开主浮层时再补发离开事件），移入气泡时气泡与宿主上下文浮层均保持打开。 → v489 筛选弹层「点外即收」补实现（用户实报：点搜索模型浮层之外不关闭；spec §14.1 初稿「外点关闭（既有）」失真——v390 只落地 Esc 与 toggle，外点从未实现，规格一并改准）：wire 新增 spd3PopOutside（与 spd3MonthOutside 同构——筛选弹层开着且按下点在 .zu-sv3-fpop 与两枚 [data-sv3-fopen] 入口之外即置 open=false、清搜索词并返回 true，只改状态由调用链重绘），06 主卡链与 01 精简链 tip pointerdown 委托在月历外点判定之后接入并各自重绘，被点控件照常由各自分支处理；fopen 入口豁免（否则外点收起后 toggle 分支再翻转回打开）；整卡隐藏复位补齐（08 hideTip 与 01 hideTpsTip 在 mpop 复位旁同步复位 pop，重开不残留；搜索词仅在 Esc/外点/toggle 三个主动关闭路径清空，随卡隐藏保留）。 → v490 模型选择器高峰期显著提示与时段/来源气泡（specs/model-peak-factor-badge.md）：当 is_peak 为真且弹层内有门控通过的 GLM 编码计划模型行时，在 [data-composer-model-list] 正上方（无该列表时回退首行前）挂载 .zu-peak-banner（「⚡ 当前为高峰期 · 高峰倍率生效中」），行右缘倍率同步高亮为 --color-warning + 500 字重（非高峰恢复弱化灰与 400 字重并摘除横条，门控不过实例保持 no-op）；悬停/聚焦横条弹出纯 CSS 显隐的内部气泡 .zu-peak-pop（带 ::before 悬停桥接，零新增监听器/零 body 浮层），标明高峰时段（周一至周五 14:00–18:00 北京时间）并附可点击来源链接「来源：BigModel 官方套餐用量说明 ↗」（走 window.zcode.openExternal 优先、window.open 兜底，阻止冒泡防关弹层）。 → v491 药丸悬浮区滚动内容裁剪（issue #517）：ZCode 4.0 起消息滚动列表（[data-testid="v4-timeline"]，composer 以 sticky 悬浮其内）内容延伸到视口底、从悬浮条背后穿过（v143 让位只顶卡不裁内容）——悬浮形态（药丸+兜底）在 track 定位拍按裁线 min(条上缘, 卡下缘) 给所属 pane（composer 最近 v4-pane-shell-* 祖先，miss 回退全文档单列）的 v4-timeline 写 clip-path inset(0 0 Xpx 0)（每帧幂等，X=容器底缘−裁线；找不到滚动容器自然降级不裁；clip-path 只裁绘制、不改 fixed/absolute 后代定位基准，4.0.0 实测 timeline 内无 fixed 后代），条隐藏（hideBar）与让位归还（releasePads，切档/换卡/销毁共用）同步解除裁剪。 → v492 上下文洞察扩展的两个入口（specs/context-insights-extension.md §2.2）：「上下文容量」弹层在压缩按钮左侧并排挂「上下文明细」按钮（.zu-ext-ctx-btn，各占一半宽，经主桥 open-ext-view 动作唤起扩展视图，宿主无该入口时不注入）；⚙ 设置面板顶部挂两颗快捷按钮（.zu-ext-quick：当前会话明细 / 全部会话洞察），点击走同一动作 → v493 子代理窗格亲历完成轮不再显示「本轮统计不可用」（用户实报）：宿主投影只给主会话轮（query_source='main_turn'）的轮头累计 outputTokens，子代理会话的轮头从不带该字段（tracker 读数 outputTokens=null），开着窗格看子代理跑完的那一轮此前被 v74 当成「真实零输出」——插「本轮统计不可用」且不查库，而库里该轮数据齐全。03 分片新增 zuSubDetHeaderNoOutput（观察器 owner + tracker 已完成 + 亲历 + outputTokens 为 null），这类轮按纯富文本轮处理：缓存命中直接插富文本，未命中且非压缩轮即发带页面轮号的请求（不限窗格最后一轮），不插占位、不插「不可用」；已插行在缓存条目淘汰后走 v86 keep 分支原文保留。outputTokens 为 0 的轮、非亲历轮与主会话实例行为不变（specs/subagent-turn-stats-line.md 规则 13） → v494 ⚙ 设置面板撤掉上下文洞察扩展的两颗快捷按钮（用户决定，设置面板不放功能入口）：v492 在设置面板顶部挂的「当前会话明细」「全部会话洞察」（.zu-ext-quick）按用户要求移除；这两个功能的入口保留左侧主导航、右侧边栏新标签页、容量弹层「上下文明细」按钮与 /context 命令。06 分片的按钮与样式、09 分片面板点击委托里的 fiber 直开与 open-ext-view 回退分支一并删除，容量弹层按钮的同一链路不变 → v495 近三天提交的 Windows 兼容性审查修复：①项目菜单「在文件资源管理器中打开」的来源行改为按下即记录（pointerdown：鼠标右键、触控与笔）、contextmenu 记录后补排一次扫描（幂等）、落在已开菜单里的 contextmenu 不清记录——contextmenu 在 Windows 上松开时才派发，当前宿主（4.0.0 引擎包实证）的鼠标右键菜单在 contextmenu 里才开所以未断链，宿主若换成按下即开的实现就会「菜单先挂载、扫描先跑、记录后到」；触控与笔的长按菜单由定时器打开、不保证派发 contextmenu，此前取不到来源行；路径形态补认 Windows 原生 UNC 与 \\?\ 长路径前缀（网络共享做根的本地项目此前不出项）。②上下文明细气泡的「内置引擎路径」在 Windows 渲染页地址（file:///D:/…）上归一成反斜杠路径，不再与同气泡内其它路径正反混排。③.zusage-ctx-bkd-tip 登记进 isOwnOverlay（v487 漏了四处登记的第 ③ 处，窄分栏里盖住输入框中心会收条→复显闪烁） → v496 远控页面保留旧格式帧的升级提示（specs/mobile-unified-overlay.md）：00 分片移动上下文对「无目标」（taskId 为空串）的旧格式 upgrade 帧不再一律改判为等待态——页面已选中会话时同样显示「请更新桌面插件」的全局升级提示（该提示不带任何统计，不跨会话带出数据；带目标且与当前分栏不符的帧仍为等待态）。09 分片同步只读提示文案：远控页面的推送开关只读且不显示桌面当前值，指引到桌面用量状态栏 ⚙ 的「移动端远程控制」分区查看或修改 → v497 系统状态逐指标过期与多窗合并订阅（specs/statusbar-system-status.md 新 9 条契约）：采样器每项指标携带 sampledAt，渲染端按 max(3×周期, 20 秒) 逐指标过期标灰且不参与综合预警，同时间戳重复渲染幂等短路、阈值签名变化重置防抖、disk 按项目路径分键；主进程按窗合并指标需求（OR）与间隔（min）单例采样，项目路径集合按窗申报合并（单窗/合并 32 条上限、入口校验绝对路径 ≤4096 无控制字符、退订先于校验摘账），磁盘采样返回路径→挂载点映射，各分栏只认自己路径的项目卷（未定位显示「定位中」、首帧未起采同样定位中，失败回退系统卷或不可用，绝不冒用其他项目的卷与预警），stat 探测与 statfs 同款在途复用+超时黑名单，win32 前缀匹配大小写/分隔符归一 → v498 F-01 性能止血与包体瘦身、额度分级熔断、Zero-Patch 纯原生降级（issue #518；specs/perf-lag-reduction.md 规则 21–30、specs/quota-tier-circuit-breaker.md、specs/zero-patch-mode.md）：①渲染端可见性门控 createVisibleInterval/onVisibilityResume（隐藏期任务回调为 0，切回按 0/50/150/300ms 错峰恢复）接入 heavy、实例协调器、回退扫描、subRate、药丸过渡与轮播定时器，track rAF 隐藏即停；②消息流观察器（off/fallback/observer 三态）取代 500ms 全文档扫描，hcObserver 收窄为 body 直属子节点，非药丸不挂 pillObserver，诊断仅在 config.diag 开启时同步；③桥心跳自适应（变化期 100ms、静止 1000ms、隐藏暂停）；④推送去重 speed_history_rev/all_projects_rev 配合 {_ref:"unchanged"} 缓存复用、缺缓存回发 need-full-snapshot；主进程轮询聚焦 1s/失焦 5s/隐藏暂停，热换与心跳隐藏暂停，DB 监听按 300/800/1500ms 退避；中继关态零定时器，系统状态隐藏采样不小于 30s、macOS swap 60s 缓存；⑤额度适配器 tier 分级（verified/experimental；minimax/kimi/commandcode/qianwen/ollama 默认关，不覆盖显式开关）与单源熔断（连续 3 次 network_error/parse_error 按 15 分/1 时/6 时退避，成功、手动刷新、更换凭据即闭合）；设置页额度列表四档排序（勾选且活动、仅活动、勾选未活动、其余）与展示期间冻结行序、实验性徽标、熔断提示与立即重试；⑥Zero-Patch：无法注入时扩展、CLI、MCP、doctor 独立可用，扩展开页请求轮询 10s，按插件版本一次提示，doctor 输出运行模式；⑦轮播仅留默认双语包 coding（其余 15 包导出 docs/rotator-packs/extra-packs.json），关闭态零挂载（实例协调器保留）；⑧设置页油猴脚本链接改指 Release 资产；熔断态的「立即重试」不受开关状态禁用（规格对源码核对时修正） → v499 含引用草稿可增强：占位符通道与结构化回写（specs/prompt-enhance.md「含引用草稿」条）：快照里的 prompt-mention 引用按文档序换成 ⟦n:显示文字⟧ 发给模型（路径、URI、插件身份不外发），回包校验（编号 1..N 不丢不改号、无游离括号、句首斜杠命令引用仍在句首；重复出现的引用降为纯文字）不过即不写回并提示「引用未被完整保留」；通过则原序列化引用对象逐字节回填重建状态，经宿主 setEditorStateJson 写回（不再走会降级 chip 的 setText），读回按换回 markdown 比对后才记历史；未登记节点形态、自带括号的草稿与缺序列化能力的桥维持原拒绝；系统提示词第 8 条约束占位符保留，命令类占位符用 markdown 形式 → v500 资源监控与性能优化中心（specs/resource-performance-center.md）：系统 / Electron / 插件三范围 11 项指标、顶部 A/B/C 三皮肤组件、六 Tab Tooltip、五分类设置；主进程 sysmon-client.cjs 改由 src/sysmon/ 分片拼接并升级 V2 分组调度（V1 信封不变、v2 成员按窗协商下发），渲染端新增 05-perf-* 与 05-resmon-* 进程级分片；默认仅观测、宿主补丁与实验默认关、持久日志默认关、资源中心总开关（cfg.enabled）默认开（2026-11-30 用户决定）且与状态条「系统状态」格的开关分开、两套可并行显示（没有「展示位置」，顶栏只挂标题栏）；只读观测器与 Patch Registry 移植自 ck-ys/zcode-lagfix（MIT，见 THIRD_PARTY_NOTICES.md），插件自有订阅对通知合并直通、与既有成本预算合成统一下限；Windows 外部探针可手动取消（resmon-probe-cancel）、顶部入口的隐藏原因在设置可见、补页观测按「更小的行 id 进入渲染区且视口锚行下移」判定并记录包装调用、观测与补丁的模块同步多一个 600ms 对账拍触发点（关总开关后没有帧也停用）；Tooltip 用户动作触发的重建不受焦点约束（鼠标点页签会让按钮拿焦点，原先连自己触发的重建也被拦住）；启动链回 localStorage 重读原文再升级 V2（此前每次注入 V2 键都回默认、总开关被打回关），状态条「系统状态」设置卡的写路径改走 V2 归一化（改阈值不再把总开关写丢、拆顶栏），面板重建的通用复选框回填不再碰资源中心分区；顶栏可用宽度去掉 demo 的 620px 上限（有空间就不折叠，标题预留 200 与边距 28 照旧）；「ZCode 应用」范围改为整棵进程树（CPU / 内存 / 进程表逐 pid 差分，新进程不计当拍、进程集合变化不整拍重置基线），macOS 新增按进程的网络（nettop，独立组 pnet 10 秒）/ 磁盘 I/O（内嵌 Python ctypes 调 proc_pid_rusage，物理读写）/ GPU（ioreg 每进程累计 GPU 时间，按全部进程摊设备利用率），配置键 procNetIntervalMs、rc 块 intervals.pnet；「恢复默认设置」只重置资源中心自己的 V2 配置，总开关与状态条「系统状态」格共用的旧键（格式、双间隔、卷开关、警告色、六个资源阈值、CPU / 内存 / 存储显示开关）沿用当前值（2026-11-30，此前整份默认对象直接写入会把总开关关掉并把状态条那一格一并打回默认）
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -14484,6 +24279,8 @@
         icon: '<path d="M4 4v16h16M8 16v-4m5 4V7m5 9v-6"/>' },
       { id: "quota", group: "data", zh: "套餐额度", en: "Plan quota",
         icon: '<path d="M4.2 18a9 9 0 1 1 15.6 0M12 13l4-4M6 18h12"/><circle cx="12" cy="13" r="1"/>' },
+      { id: "resmon", group: "data", zh: "资源与性能中心", en: "Resources & performance",
+        icon: '<path d="M2 12h5l3-7 4 14 3-7h5"/>' },
       { id: "update", group: "maint", zh: "插件更新", en: "Plugin updates",
         icon: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 21H3v-5"/>' },
       { id: "mobile", group: "maint", zh: "移动端远程控制", en: "Mobile remote control",
@@ -14794,6 +24591,9 @@
         "When on, credentials are read in memory to query plan/balance endpoints and never reach disk, logs or diagnostics (since ZCode 3.18.0 the key that decrypts the sign-in credentials is read from the OS keychain or the host's managed secret, inside the ZCode process): built-in plans go to bigmodel.cn / api.z.ai, the Start Plan free tier to zcode.z.ai; custom-provider lookups use that provider's own key and go only to its official domain (api.deepseek.com, openrouter.ai, api.siliconflow.cn, api.minimaxi.com, api.kimi.com, api.commandcode.ai, api.cline.bot, api.anthropic.com, platform.xiaomimimo.com, open.volcengineapi.com, opencode.ai, cli.qianwenai.com, cs-data.qianwenai.com, ...) or the relay base URL you configured — never anywhere else. Multiple Token Plan / balance vendors are supported (see the source list below); team plans are not. Enabling the Anthropic source additionally reads the local Claude Code credential (~/.claude/.credentials.json) for its official usage endpoint, in memory only. The Qianwen Token Plan uses the official device-code flow: clicking Sign in opens the t.qianwenai.com approval page; the session is stored only in the local quota-secrets.json and usage is read from Qianwen's own domains.") + '</div>' +
       '<div class="zu-src-list"></div>' +
       '<div class="pnote">' + L("每个数据源独立启用、独立刷新；凭据只保存在本机 quota-secrets.json（0600），不进日志与诊断。标 * 的厂商为源码转写适配，未经真实账号实测。", "Each source has its own toggle and refresh; credentials stay in the local quota-secrets.json (0600), never in logs or diagnostics. Vendors marked * are ported from reference projects without live verification.") + '</div></div></section>' +
+      '<section class="zu-settings-section" data-sec="resmon"' + secOpen("resmon") + '><div class="cap">' + L("资源与性能中心", "Resources & performance") + '</div>' +
+      (typeof zuRcSettingsHtml === "function" ? zuRcSettingsHtml() : "") +   // v500：资源中心五分类设置（05-resmon-settings 分片；切片沙箱无该分片时为空）
+      '</section>' +
       '<section class="zu-settings-section" data-sec="update"' + secOpen("update") + '><div class="cap">' + L("插件更新", "Plugin updates") + '</div><div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-auto-update">', L("自动更新", "Automatic updates"), L("每 1 小时检查并安装新版，默认开启", "Check and install every hour; on by default")) +
       settingRow('<input type="checkbox" class="zu-restart-notice">', L("更新后在状态条显示红点提醒", "Show a status bar badge after updates"), L("插件的更新包含需重启 ZCode 的文件时，状态条 ⚙ 与左侧「插件更新」项显示红点，点进「插件更新」分区后消失；关闭后不再显示。更新成功且无需重启（已自动热重载）不显示红点。", "When an update includes files that need a ZCode restart, the status bar gear and the Plugin updates entry show a red dot until you open that section; turn off to hide. No dot when an update finished without a restart (hot-reloaded automatically).")) +
@@ -14834,6 +24634,9 @@
       /* 重建后回填全部控件状态（语言切换路径不走 syncPanel）：checkbox 按 state.show、
          上下文窗口输入框按 state.ctxOv——否则切语言后勾选态清空、首次点击语义反转 */
       panel.querySelectorAll("input[type=checkbox][data-k]").forEach(function (cb) {
+        /* 资源中心分区（.zu-rc）的复选框不按 state.show 回填：它们的勾选态由分片按自己的配置渲染、zuRcSetSync 回填；
+           这里按 data-k 对不上号地写一遍，切语言后会闪出错的勾选态（2026-11-29 审查发现） */
+        if (cb.closest && cb.closest(".zu-rc")) return;
         cb.checked = !!state.show[cb.dataset.k];
       });
       var ovInput = panel.querySelector(".zu-ctxov");
@@ -15546,7 +25349,7 @@
       }
       if (e && e.key === LS.sysmonCfg) {   // v356：系统状态配置跨窗同步（他窗改阈值/格式即跟）
         var scN;
-        try { scN = normalizeSysmonCfg(JSON.parse(ls(LS.sysmonCfg, "null"))); } catch (eS) { return; }
+        try { scN = (typeof zuRcRegReady === "function" && zuRcRegReady() ? zuRcNormalizeCfg : normalizeSysmonCfg)(JSON.parse(ls(LS.sysmonCfg, "null"))); } catch (eS) { return; }   // v500：跨窗同步保留 V2 键
         if (JSON.stringify(scN) !== JSON.stringify(state.sysmonCfg)) {
           state.sysmonCfg = scN;
           renderAll(false);
@@ -16591,6 +26394,7 @@
       return speedTipRebuild(speedChartHover, v2selL);
       function escHtml(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
     }
+    if (typeof zuRcMarked === "function") buildLiveTip = zuRcMarked("tip", buildLiveTip);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
     /* 行内 SVG 线性图标（v54）：stroke 走 currentColor，颜色由 .ico 控制统一换色 */
     function ico(paths) {
       return '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + "</svg>";
@@ -17708,6 +27512,7 @@
       }
       return list;
     }
+    if (typeof zuRcMarked === "function") subRunningList = zuRcMarked("subRunningList", subRunningList);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
     /* ---------- 状态面板 Agents 行速率 chip（v333，specs/agent-background-support.md）：
      * 宿主状态面板 Agents 分区行（v4-running-subagent-item + data-child-session-id，
      * e2e 锁定）是后台智能体的主要运行态 UI，宿主只有 elapsed 计时无用量。行内注入
@@ -17984,6 +27789,7 @@
       bridge.rebinds = (bridge.rebinds || 0) + 1;   // 诊断：本 pane 实例绑定/重绑次数
       updateLive();   // subscribeStore 首次同步回调已 ingest 初始快照，这里补挂实时段
     }
+    if (typeof zuRcMarked === "function") bridgeTick = zuRcMarked("bridgeTick", bridgeTick);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
     function updateLive() {
       /* v73：合并「生成速度」chip 后，桥数据持续存在（生成中→完成，同一套
        * ico+'<span class="zu-live CLS">'+TEXT 结构）时只原地改 textContent/className，
@@ -18136,6 +27942,7 @@
       idleRenderAt = Date.now();
       render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 });
     }
+    if (typeof zuRcMarked === "function") updateLive = zuRcMarked("updateLive", updateLive);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
     /* ---------- 展示协调器（specs/speed-chip-stable-slot.md）：真实视图 → 展示视图 ----------
      * 无定时器：每次 updateLive / html() 到达时按时间戳裁决，实例闭包状态随实例销毁，按
      * 「会话 sid + 轮 id」隔离。硬边界立即上屏（身份变化、数据源切换、最终态 avg/real 进出）；
@@ -21203,6 +31010,8 @@
         r.checked = state.barJust === r.value;
       });
       panel.querySelectorAll("input[type=checkbox][data-k]").forEach(function (cb) {
+        /* 资源中心分区（.zu-rc）的复选框不按 state.show 回填（勾选态归 zuRcSetSync，见 06 分片同款说明） */
+        if (cb.closest && cb.closest(".zu-rc")) return;
         cb.checked = !!state.show[cb.dataset.k];
       });
       /* v352 排序卡回填（v249 双回填契约）：radio 选中态按 state.barPriority；
@@ -21280,6 +31089,7 @@
       if (typeof epReconcile === "function") epReconcile(state.pluginUpdate && state.pluginUpdate.enhanceProvider);
       if (typeof epSyncDirtyStatus === "function") epSyncDirtyStatus();
       if (typeof zuRotatorSyncPanel === "function") zuRotatorSyncPanel(panel);
+      if (typeof zuRcSettingsSync === "function") zuRcSettingsSync(panel);   // v500：资源中心分区回填（跨窗同步 / 预设切换后即时生效）
       syncUpdate();
     }
     var relaunchAckTimer = 0;   /* v177：relaunch 回执超时（v244 起主进程回执随投递即返，含 1s 轮询约 1s 量级；超时≈旧主进程） */
@@ -21393,6 +31203,7 @@
       panel.querySelectorAll(".zu-drag-over").forEach(function (el) { el.classList.remove("zu-drag-over"); });
     });
     panel.addEventListener("click", function (e) {
+      if (typeof zuRcSettingsClick === "function" && e.target && e.target.closest && e.target.closest(".zu-rc") && zuRcSettingsClick(e.target)) return;   // v500：资源中心设置分区
       var testButton = e.target.closest && e.target.closest(".zu-ep-test-run,.zu-ep-test-cancel");
       if (testButton) {
         if (testButton.classList.contains("zu-ep-test-run")) epTestStart();
@@ -21757,6 +31568,7 @@
       }
     });
     panel.addEventListener("change", function (e) {
+      if (typeof zuRcSettingsChange === "function" && e.target && e.target.closest && e.target.closest(".zu-rc") && zuRcSettingsChange(e.target)) return;   // v500：资源中心设置分区
       var t2 = e.target;
       if (t2.classList && t2.classList.contains("zu-ep-test-draft")) return;
       if (t2.closest && t2.closest(".zu-ep")) {
@@ -21814,11 +31626,17 @@
        * （review M3：输入 0/-5/999999 会绕过 clamp 造成恒危险或永不过期）。 */
       if (t2.classList && (t2.classList.contains("zu-syscfg-m") || t2.classList.contains("zu-syscfg-vol") || t2.classList.contains("zu-syscfg-warn"))) {
         var sysKey = t2.getAttribute("data-sysm");
-        var sc2 = normalizeSysmonCfg(Object.assign({}, state.sysmonCfg));
-        if (t2.classList.contains("zu-syscfg-m") && sysKey && sc2.metrics[sysKey] !== undefined) sc2.metrics[sysKey] = t2.checked ? 1 : 0;
+        /* 运行期归一化（V2）：保留资源中心的 V2 键——此前这里调 V1 归一化，改一下开关就把总开关 enabled 写丢、顶栏被拆 */
+        var sc2 = normalizeSysmonCfgRuntime(Object.assign({}, state.sysmonCfg));
+        if (t2.classList.contains("zu-syscfg-m") && sysKey && sc2.metrics[sysKey] !== undefined) {
+          sc2.metrics[sysKey] = t2.checked ? 1 : 0;
+          /* V2 归一化以规范键优先（memory / storage），旧键只是别名：改旧键时同步规范键，否则这次勾选不生效 */
+          if (sysKey === "mem") sc2.metrics.memory = sc2.metrics.mem;
+          else if (sysKey === "disk") sc2.metrics.storage = sc2.metrics.disk;
+        }
         else if (t2.classList.contains("zu-syscfg-vol") && (sysKey === "projectVol" || sysKey === "systemVol")) sc2[sysKey] = t2.checked;
         else if (t2.classList.contains("zu-syscfg-warn")) sc2.warnColors = t2.checked ? 1 : 0;
-        state.sysmonCfg = normalizeSysmonCfg(sc2);
+        state.sysmonCfg = normalizeSysmonCfgRuntime(sc2);
         persistSysmonCfg();
         sysmonWantRecalc(true);
         renderAll(false);
@@ -21826,9 +31644,9 @@
         return;
       }
       if (t2.classList && t2.classList.contains("zu-syscfg-fmt")) {
-        var sc3 = normalizeSysmonCfg(Object.assign({}, state.sysmonCfg));
+        var sc3 = normalizeSysmonCfgRuntime(Object.assign({}, state.sysmonCfg));   // 运行期归一化（V2）：保留资源中心的 V2 键
         sc3.format = ["auto", "full", "compact", "minimal"].indexOf(t2.value) >= 0 ? t2.value : "auto";
-        state.sysmonCfg = normalizeSysmonCfg(sc3);
+        state.sysmonCfg = normalizeSysmonCfgRuntime(sc3);
         persistSysmonCfg();
         sysmonWantRecalc(true);
         renderAll(false);
@@ -21838,7 +31656,7 @@
       if (t2.classList && (t2.classList.contains("zu-syscfg-int") || t2.classList.contains("zu-syscfg-dint") || t2.classList.contains("zu-syscfg-th"))) {
         var nSys = Math.floor(Number(t2.value));
         if (t2.value === "" || !isFinite(nSys)) return;   // 清空/乱码：不写不回填（Number("") 是 0，必须单独拦——review A2）
-        var sc4 = normalizeSysmonCfg(Object.assign({}, state.sysmonCfg));
+        var sc4 = normalizeSysmonCfgRuntime(Object.assign({}, state.sysmonCfg));   // 运行期归一化（V2）：保留资源中心的 V2 键
         if (t2.classList.contains("zu-syscfg-int")) sc4.intervalMs = nSys * 1000;
         else if (t2.classList.contains("zu-syscfg-dint")) sc4.diskIntervalMs = nSys * 1000;
         else {
@@ -21846,7 +31664,7 @@
           if (!thKey || sc4.thresholds[thKey] === undefined) return;
           sc4.thresholds[thKey] = nSys;
         }
-        var sc5 = normalizeSysmonCfg(sc4);   // clamp 是唯一事实源（范围越界在此生效）
+        var sc5 = normalizeSysmonCfgRuntime(sc4);   // clamp 是唯一事实源（范围越界在此生效）；运行期归一化（V2）
         /* 关系校验（v362）：CPU/内存 warn<crit、磁盘 warn>crit。非法不写入（不悄悄交换、
          * 不静默落错误配置），回填原生效值 + 行内红字 + 输入框红边；合法则写入并回填
          * clamp 后的实际生效值（HTML min/max 不拦键入，回填让用户看到真实生效数字）。 */
@@ -26685,6 +36503,7 @@
       enhanceGitChip();     // v96：同点对账（React 重建工具行后重挂/位置兜回/紧凑态切换）
       enhancePromptBtn();   // v344：增强按钮 DOM 对账点（React 重建工具行/位置挤走后兜回）
       syncTpsChip();        // v146：速率 chip DOM 对账点（React 重建工具行/位置挤走后兜回；非精简主题内部门控摘除）
+      if (typeof zuRcTick === "function") zuRcTick();     // v500：资源中心顶栏对账拍（内部 250ms 节流 + 24px 迟滞；typeof 守卫兼容切片沙箱）
       if (typeof syncSysmonChip === "function") syncSysmonChip();     // v356：系统状态 chip DOM 对账点（typeof 守卫兼容切片沙箱；非精简主题内部门控摘除）
       renderWorkflowCards();   // v332：工作流 run 卡 chip DOM 对账点（React 重建卡片后兜回；数据点在 render 尾部）
       renderRunningSubagentItems();   // v333：状态面板 Agents 行 chip DOM 对账点（React 高频重写 elapsed 后兜回）
@@ -26706,6 +36525,7 @@
       FATAL.heavyCost = Math.round(heavyCost);
       heavyLvl = heavyCost >= 16 ? Math.min(3, heavyLvl + 1) : 0;
     }
+    if (typeof zuRcMarked === "function") heavy = zuRcMarked("heavy", heavy);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
     /* v169 同容器双条去重（Windows 最小化/还原双条，用户报告）：窗口状态切换时宿主可能
      * 短暂保留旧视图副本/重建编辑框，协调器按 pane 键派发可能短暂出现两个实例、两根条
      * 落进同一张卡（或同为 body 兜底且矩形重叠）。规则：同一容器内可见 .zusage-root >1、
@@ -27215,6 +37035,7 @@
     }
     function track() {
       if (inactive()) return;   // 旧实例罢工，把舞台让给新实例
+      var trackMarkT0 = null;   // v500 观测插桩改体内打点：只计实跑帧，空闲门早退帧不计（specs/perf-observe.md §F）
       try {
         /* v115：窗口不可见（最小化/被遮挡）时整帧跳过——渲染无意义；rAF 在多数后台形态
          * 已停发，这里兜住仍派帧的平台/形态。F-01 规则 21：这一帧早退后不再自调度（尾部的
@@ -27276,6 +37097,7 @@
           if (trackSince >= 0 && trackSince < TRACK_IDLE_MS) return;   // 负差=系统时钟回拨，视为到期（与 heavy 降频门同口径）
         }
         trackCard = cardMode; trackDirty = false; trackAt = trackNow; trackPasses++;
+        if (typeof perfMs === "function") trackMarkT0 = perfMs();   // 实跑帧起点（空闲门早退的帧不置位，finally 不打点）
         var r = composer.getBoundingClientRect();
         var on = r.width > 60 && r.height > 14 && r.bottom > 0 && r.top < innerHeight &&
           !ghostOf(composer) &&          // 设置页等幽灵壳（opacity-0/inert）：视觉已隐藏（v61，v115 TTL 缓存）
@@ -27502,6 +37324,7 @@
           FATAL.trackErr = String((e && e.stack) || e);
         }
       } finally {
+        if (trackMarkT0 != null && typeof zuPerfMark === "function" && typeof perfMs === "function") zuPerfMark("track", perfMs() - trackMarkT0);
         trackArmed = false;
         trackKick();   // 自调度循环：异常绝不能杀死循环（setInterval 无此问题，rAF 有）；隐藏帧不再自调度（F-01 规则 21：trackKick 见隐藏/失活即拒）
       }
@@ -27710,12 +37533,27 @@
         try {
           if (state.show.sysmon && state.theme !== "compact" && curDisplay !== "none" &&
             main.querySelector('.it[data-zu-key="sysmon"]')) r.want = true;
+          /* v500：资源中心开着（cfg.enabled，2026-11-29 起与状态条「系统状态」格的开关分开、两套并行）时本分栏也算需要采样——
+           * 它的项目路径必须随订阅上报（否则主进程拿不到项目路径、帧里的项目卷列表为空，顶栏「存储」恒显 —）；
+           * 状态条那一格开没开由上式单独决定，两者互不抑制。远端分栏（带工作区身份）不在这里单独触发采样：
+           * 顶栏显示的是本机资源，整窗远端时它不挂、也没有别的显示面，白采没有意义（2026-11-29 审查发现）。 */
+          var scRc = null;
+          try { scRc = api.getScope(); } catch (eScRc) { scRc = null; }
+          if (typeof zuRcMasterOn === "function" && zuRcMasterOn() && curDisplay !== "none" && !(scRc && scRc.identity)) r.want = true;
           if (tipFor && tipFor.dataset && tipFor.dataset.zuKey === "sysmon" && tip.style.display === "block") { r.want = true; r.details = true; }
           if (panel.classList.contains("open")) {
             var sysCard = panel.querySelector(".zu-syscfg"), sysBody = panel.querySelector(".zu-settings-body");
             if (sysCard && sysBody && !sysCard.closest("[hidden]")) {
               var cardRect = sysCard.getBoundingClientRect(), bodyRect = sysBody.getBoundingClientRect();
               if (cardRect.bottom > bodyRect.top && cardRect.top < bodyRect.bottom) r.want = true;
+            }
+          }
+          /* v500：资源中心设置分区在面板可视区内 → 需要采样与明细（与上方系统状态配置卡同款几何判位） */
+          if (typeof zuRcSettingsHtml === "function") {
+            var rcSec = panel.querySelector('.zu-settings-section[data-sec="resmon"]'), rcBody = panel.querySelector(".zu-settings-body");
+            if (rcSec && rcBody && !rcSec.hidden) {
+              var rcRect = rcSec.getBoundingClientRect(), rcBodyRect = rcBody.getBoundingClientRect();
+              if (rcRect.bottom > rcBodyRect.top && rcRect.top < rcBodyRect.bottom) { r.want = true; r.details = true; }
             }
           }
           if (typeof sysmonChipMounted === "function" && sysmonChipMounted()) r.want = true;

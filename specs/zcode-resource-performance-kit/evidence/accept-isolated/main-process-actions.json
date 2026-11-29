@@ -1,0 +1,246 @@
+[
+  {
+    "name": "caps",
+    "ms": 451,
+    "reply": {
+      "id": "rc-live-mx1fxdqq-ta49",
+      "ok": true,
+      "caps": {},
+      "log": {
+        "enabled": false,
+        "bytes": 0,
+        "files": 0,
+        "dropped": 0,
+        "budgetMB": 50,
+        "retentionDays": 14
+      }
+    }
+  },
+  {
+    "name": "log-status-0",
+    "ms": 906,
+    "reply": {
+      "id": "rc-live-mx1fxe5i-4b8j",
+      "ok": true,
+      "enabled": false,
+      "bytes": 0,
+      "files": 0,
+      "dropped": 0,
+      "budgetMB": 50,
+      "retentionDays": 14
+    }
+  },
+  {
+    "name": "log-config-on",
+    "ms": 906,
+    "reply": {
+      "id": "rc-live-mx1fxeww-eg2x",
+      "ok": true,
+      "log": {
+        "enabled": true,
+        "bytes": 0,
+        "files": 0,
+        "dropped": 0,
+        "budgetMB": 50,
+        "retentionDays": 14
+      }
+    }
+  },
+  {
+    "name": "log-append",
+    "ms": 1056,
+    "reply": {
+      "id": "rc-live-mx1fxfoi-s1nm",
+      "ok": true,
+      "written": 1,
+      "dropped": 1
+    }
+  },
+  {
+    "name": "log-status-1",
+    "ms": 905,
+    "reply": {
+      "id": "rc-live-mx1fxgju-j2bk",
+      "ok": true,
+      "enabled": true,
+      "bytes": 36,
+      "files": 1,
+      "dropped": 1,
+      "budgetMB": 50,
+      "retentionDays": 14
+    }
+  },
+  {
+    "name": "log-append-bad",
+    "ms": 905,
+    "reply": {
+      "id": "rc-live-mx1fxhb9-hvs9",
+      "ok": false,
+      "error": "invalid log lines"
+    }
+  },
+  {
+    "name": "log-config-bad",
+    "ms": 907,
+    "reply": {
+      "id": "rc-live-mx1fxi2q-vhqf",
+      "ok": false,
+      "error": "invalid resmon log config"
+    }
+  },
+  {
+    "name": "log-config-off",
+    "ms": 906,
+    "reply": {
+      "id": "rc-live-mx1fxiu2-atl8",
+      "ok": true,
+      "log": {
+        "enabled": false,
+        "bytes": 36,
+        "files": 1,
+        "dropped": 1,
+        "budgetMB": 50,
+        "retentionDays": 14
+      }
+    }
+  },
+  {
+    "name": "log-status-2",
+    "ms": 907,
+    "reply": {
+      "id": "rc-live-mx1fxjli-yg84",
+      "ok": true,
+      "enabled": false,
+      "bytes": 36,
+      "files": 1,
+      "dropped": 1,
+      "budgetMB": 50,
+      "retentionDays": 14
+    }
+  },
+  {
+    "name": "report-save",
+    "ms": 913,
+    "reply": {
+      "id": "rc-live-mx1fxkcq-phi7",
+      "ok": true,
+      "path": "/private/tmp/rc-abc/.zcode/zcode-token-usage-statusbar/resmon-reports/resource-report-20261129-141054.txt"
+    }
+  },
+  {
+    "name": "report-save-bad",
+    "ms": 905,
+    "reply": {
+      "id": "rc-live-mx1fxl4b-szfs",
+      "ok": false,
+      "error": "invalid report text"
+    }
+  },
+  {
+    "name": "lagfix-scan",
+    "ms": 908,
+    "reply": {
+      "id": "rc-live-mx1fxlw0-3ajk",
+      "ok": true,
+      "installed": false,
+      "pending": false,
+      "optout": false,
+      "asarMarked": null
+    }
+  },
+  {
+    "name": "migrate-read",
+    "ms": 904,
+    "reply": {
+      "id": "rc-live-mx1fxmnk-uy2q",
+      "ok": false,
+      "error": "settings unreadable or too large"
+    }
+  },
+  {
+    "name": "migrate-read-bad",
+    "ms": 905,
+    "reply": {
+      "id": "rc-live-mx1fxneu-ptkv",
+      "ok": false,
+      "error": "invalid source"
+    }
+  },
+  {
+    "name": "probe",
+    "ms": 1057,
+    "reply": {
+      "id": "rc-live-mx1fxo60-luis",
+      "ok": false,
+      "error": "windows-only"
+    }
+  },
+  {
+    "name": "unknown",
+    "ms": 906,
+    "reply": {
+      "id": "rc-live-mx1fxp1l-kq3d",
+      "ok": false,
+      "error": "unknown resmon action"
+    }
+  },
+  {
+    "name": "caps-bad",
+    "ms": 912,
+    "reply": {
+      "id": "rc-live-mx1fxpsp-h7oh",
+      "ok": true,
+      "caps": {},
+      "log": {
+        "enabled": false,
+        "bytes": 36,
+        "files": 1,
+        "dropped": 1,
+        "budgetMB": 50,
+        "retentionDays": 14
+      }
+    }
+  },
+  {
+    "name": "lagfix-scan-after-fix",
+    "note": "冷文件改为经 original-fs 读归档本体、重启隔离实例后复测两次（452ms / 906ms）",
+    "ms": 452,
+    "reply": {
+      "ok": true,
+      "installed": false,
+      "pending": false,
+      "optout": false,
+      "asarMarked": false
+    }
+  },
+  {
+    "name": "caps-after-master-on",
+    "note": "打开资源中心总开关、采样器跑过一轮后",
+    "ms": 761,
+    "reply": {
+      "ok": true,
+      "caps": {
+        "cpu:electron": "available",
+        "cpu:plugin": "partial",
+        "cpu:system": "available",
+        "memory:electron": "available",
+        "memory:plugin": "partial",
+        "memory:system": "available",
+        "network:electron": "unavailable",
+        "network:plugin": "partial",
+        "network:system": "available",
+        "storage:electron": "partial",
+        "storage:plugin": "available",
+        "storage:system": "available"
+      },
+      "log": {
+        "enabled": false,
+        "bytes": 36,
+        "files": 1,
+        "dropped": 1,
+        "budgetMB": 50,
+        "retentionDays": 14
+      }
+    }
+  }
+]

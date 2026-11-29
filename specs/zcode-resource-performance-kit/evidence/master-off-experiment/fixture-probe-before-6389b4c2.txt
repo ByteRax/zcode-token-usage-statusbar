@@ -1,0 +1,36 @@
+初始: {"t":1795957561700,"started":false,"seq":2,"patch":"off"} build: n/a
+观测器: {"t":1795957565732,"started":true,"seq":3,"patch":"off"}
+一帧刚到: {"t":1795957570679,"started":true,"seq":4,"patch":"off"}
+关总开关后逐拍（200ms）:
+   {"ms":202,"started":true,"seq":4}
+   {"ms":403,"started":true,"seq":4}
+   {"ms":605,"started":true,"seq":4}
+   {"ms":807,"started":true,"seq":4}
+   {"ms":1008,"started":true,"seq":4}
+   {"ms":1210,"started":true,"seq":4}
+   {"ms":1412,"started":true,"seq":4}
+   {"ms":1613,"started":true,"seq":4}
+   {"ms":1814,"started":true,"seq":4}
+   {"ms":2016,"started":true,"seq":4}
+   {"ms":2217,"started":true,"seq":4}
+   {"ms":2419,"started":true,"seq":4}
+   {"ms":2620,"started":true,"seq":4}
+   {"ms":2822,"started":true,"seq":4}
+   {"ms":3024,"started":true,"seq":4}
+   {"ms":3226,"started":true,"seq":4}
+   {"ms":3427,"started":true,"seq":4}
+   {"ms":3628,"started":true,"seq":4}
+   {"ms":3830,"started":true,"seq":4}
+   {"ms":4032,"started":true,"seq":4}
+   {"ms":4233,"started":true,"seq":4}
+   {"ms":4435,"started":true,"seq":4}
+   {"ms":4637,"started":true,"seq":4}
+   {"ms":4838,"started":true,"seq":4}
+   {"ms":5040,"started":false,"seq":5}
+   {"ms":5241,"started":false,"seq":5}
+   {"ms":5443,"started":false,"seq":5}
+   {"ms":5645,"started":false,"seq":5}
+   {"ms":5846,"started":false,"seq":5}
+   {"ms":6048,"started":false,"seq":5}
+   {"ms":6249,"started":false,"seq":5}
+恢复后: {"t":1795957578431,"started":false,"seq":5,"patch":"off"}

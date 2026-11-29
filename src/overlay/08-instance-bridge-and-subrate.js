@@ -448,6 +448,7 @@
       }
       return list;
     }
+    if (typeof zuRcMarked === "function") subRunningList = zuRcMarked("subRunningList", subRunningList);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
     /* ---------- 状态面板 Agents 行速率 chip（v333，specs/agent-background-support.md）：
      * 宿主状态面板 Agents 分区行（v4-running-subagent-item + data-child-session-id，
      * e2e 锁定）是后台智能体的主要运行态 UI，宿主只有 elapsed 计时无用量。行内注入
@@ -724,6 +725,7 @@
       bridge.rebinds = (bridge.rebinds || 0) + 1;   // 诊断：本 pane 实例绑定/重绑次数
       updateLive();   // subscribeStore 首次同步回调已 ingest 初始快照，这里补挂实时段
     }
+    if (typeof zuRcMarked === "function") bridgeTick = zuRcMarked("bridgeTick", bridgeTick);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
     function updateLive() {
       /* v73：合并「生成速度」chip 后，桥数据持续存在（生成中→完成，同一套
        * ico+'<span class="zu-live CLS">'+TEXT 结构）时只原地改 textContent/className，
@@ -876,6 +878,7 @@
       idleRenderAt = Date.now();
       render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 });
     }
+    if (typeof zuRcMarked === "function") updateLive = zuRcMarked("updateLive", updateLive);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
     /* ---------- 展示协调器（specs/speed-chip-stable-slot.md）：真实视图 → 展示视图 ----------
      * 无定时器：每次 updateLive / html() 到达时按时间戳裁决，实例闭包状态随实例销毁，按
      * 「会话 sid + 轮 id」隔离。硬边界立即上屏（身份变化、数据源切换、最终态 avg/real 进出）；

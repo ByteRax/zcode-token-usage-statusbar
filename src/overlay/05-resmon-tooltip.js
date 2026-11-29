@@ -1,0 +1,1255 @@
+/* src/overlay/05-resmon-tooltip.js —— 资源中心六 Tab Tooltip：壳与定位、Tab 状态机、六 Tab 渲染、趋势图与交互保活（specs/resource-center-interfaces.md §B.7） */
+  /* ---------- 资源中心 Tooltip（进程级窗口单例）。
+   * 悬停打开由顶栏模块负责（它调 zuRcTipShow）；本模块负责：进入浮层保活、离开约 260ms 关
+   * （pin 时不关）、点击外部/Esc/销毁关闭、键盘可达、数据刷新保留 Tab / 趋势选择 / 筛选 /
+   * 排序 / 展开 / 焦点与滚动（签名幂等：内容签名不变不重建；焦点在 tip 内冻结重建）。
+   * 顶层只声明 var 与 function；跨模块调用一律发生在函数体内并带 typeof 守卫（并行分片可能缺席）。 */
+  var ZU_RC_TIP = null;            /* body 级单例壳（惰性创建；移动远控页永不创建） */
+  var ZU_RC_TIP_OPEN = false;
+  var ZU_RC_TIP_PIN = false;       /* 固定查看：hover 离开不关、外点仍关 */
+  var ZU_RC_TIP_HOVER = false;     /* 本次打开来自悬停（非固定）：zuRcTipHide 走 260ms 宽限 */
+  var ZU_RC_TIP_ANCHOR = null;
+  var ZU_RC_TIP_TAB = "overview";
+  var ZU_RC_TIP_METRIC = "";       /* 焦点指标（总览行高亮） */
+  var ZU_RC_TIP_PERIOD = 5;        /* 趋势窗口：1 / 5 / 15 分钟 */
+  var ZU_RC_TIP_TREND = "cpu";     /* 趋势指标选择 */
+  var ZU_RC_TIP_FILTER = "all";    /* 诊断场景筛选 */
+  var ZU_RC_TIP_EVTKEY = "";       /* 展开的事件（k@t 稳定键，刷新不丢） */
+  var ZU_RC_TIP_SORT = "cpu";      /* 进程明细排序：cpu / memory / type */
+  var ZU_RC_TIP_CLOSE_T = 0;       /* 关闭排程句柄 */
+  var ZU_RC_TIP_WIRED = false;     /* document 级监听与 store 订阅是否已挂 */
+  var ZU_RC_TIP_SUB = false;       /* store 订阅在挂（与 ZU_RC_TIP_WIRED 配对，防跨代际重复订阅） */
+  var ZU_RC_TIP_AGE_T = 0;         /* 停留期间年龄走动的 1s 心跳（仅打开期间存在；dispose/关闭即清） */
+  var ZU_RC_TIP_STYLE = ".zu-rc-tip{display:none;flex-direction:column;box-sizing:border-box;width:450px;max-width:calc(100vw - 16px);max-height:calc(100vh - 54px);padding:0;overflow:hidden;white-space:normal;line-height:1.5;-webkit-app-region:no-drag}" +
+    ".zu-rc-tip .zu-rc-head{display:flex;align-items:center;gap:7px;padding:12px 13px 9px;border-bottom:1px solid var(--color-popover-border,var(--color-border,rgba(255,255,255,.14)));flex:none}" +
+    ".zu-rc-tip .zu-rc-head .zu-rc-ico{width:15px;height:15px;flex:none}" +
+    ".zu-rc-title{font-weight:600;font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--color-tooltip-foreground,#fafafa);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".zu-rc-status{display:inline-flex;align-items:center;gap:4px;font-size:calc(var(--ui-font-size,14px) - 4px);flex:none}" +
+    ".zu-rc-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}" +
+    ".zu-rc-ib{display:inline-grid;place-items:center;width:26px;height:26px;border:0;background:transparent;border-radius:5px;color:var(--color-tooltip-tag-foreground,#a6a6a6);cursor:pointer;flex:none;padding:0}" +
+    ".zu-rc-ib:hover{background:var(--color-surface-hover,rgba(255,255,255,.08));color:var(--color-tooltip-foreground,#fafafa)}" +
+    ".zu-rc-ib .zu-rc-ico{width:14px;height:14px}" +
+    ".zu-rc-tabs{display:flex;align-items:center;gap:2px;padding:8px 10px 0;flex:none;flex-wrap:wrap}" +
+    ".zu-rc-tab{flex:1;min-width:0;white-space:nowrap;border:0;background:transparent;border-radius:5px;padding:5px 7px;color:var(--color-tooltip-tag-foreground,#a6a6a6);font-size:calc(var(--ui-font-size,14px) - 3px);cursor:pointer;font-family:inherit}" +
+    ".zu-rc-tab:hover{background:var(--color-surface-hover,rgba(255,255,255,.08))}" +
+    ".zu-rc-tab[aria-selected=\"true\"]{background:var(--color-surface-hover,rgba(255,255,255,.1));color:var(--color-tooltip-foreground,#fafafa);font-weight:600}" +
+    ".zu-rc-body{padding:12px 13px;overflow-y:auto;overflow-x:hidden;min-height:0;scrollbar-width:thin;scrollbar-color:var(--color-border,rgba(255,255,255,.14)) transparent;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--color-tooltip-foreground,#fafafa)}" +
+    ".zu-rc-foot{border-top:1px solid var(--color-popover-border,var(--color-border,rgba(255,255,255,.14)));padding:8px 13px;display:flex;align-items:center;gap:6px;flex:none;color:var(--color-tooltip-tag-foreground,#a6a6a6);font-size:calc(var(--ui-font-size,14px) - 4px)}" +
+    ".zu-rc-foot button{margin-left:auto;border:0;background:transparent;color:#82aaff;font-size:calc(var(--ui-font-size,14px) - 3px);cursor:pointer;display:inline-flex;align-items:center;gap:3px;padding:2px 4px;font-family:inherit}" +
+    ".zu-rc-foot button .zu-rc-ico{width:11px;height:11px}" +
+    ".zu-rc-sec{font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:600;margin:13px 0 7px;display:flex;gap:6px;align-items:center;color:var(--color-tooltip-foreground,#fafafa)}" +
+    ".zu-rc-body>.zu-rc-sec:first-child{margin-top:0}" +
+    ".zu-rc-sec .zu-rc-seg{margin-left:auto}" +
+    ".zu-rc-statgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}" +
+    ".zu-rc-stat{border:1px solid var(--color-border,rgba(255,255,255,.14));background:var(--color-card,#222);border-radius:7px;padding:9px;min-width:0}" +
+    ".zu-rc-stat .k{color:var(--color-tooltip-tag-foreground,#a6a6a6);font-size:calc(var(--ui-font-size,14px) - 4px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".zu-rc-stat .v{font-size:calc(var(--ui-font-size,14px) + 6px);font-weight:600;line-height:1.3;margin-top:3px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".zu-rc-stat .s{color:var(--color-tooltip-tag-foreground,#8b8b8b);font-size:calc(var(--ui-font-size,14px) - 4px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".zu-rc-track{height:2px;background:var(--color-border,rgba(255,255,255,.14));border-radius:2px;overflow:hidden;margin-top:6px;max-width:none}" +
+    ".zu-rc-track i{display:block;height:100%;border-radius:2px;background:currentColor}" +
+    ".zu-rc-kv{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0;color:var(--color-tooltip-tag-foreground,#a6a6a6);font-size:calc(var(--ui-font-size,14px) - 2px)}" +
+    ".zu-rc-kv>b{color:var(--color-tooltip-foreground,#fafafa);text-align:right;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".zu-rc-tbl{border-collapse:collapse;width:100%;font-size:calc(var(--ui-font-size,14px) - 3px);table-layout:fixed}" +
+    ".zu-rc-tbl th{color:var(--color-tooltip-tag-foreground,#8b8b8b);font-weight:400;text-align:left;background:var(--color-card,#222);padding:6px 7px;font-size:calc(var(--ui-font-size,14px) - 4px)}" +
+    ".zu-rc-tbl td{padding:7px;border-bottom:1px solid var(--color-border,rgba(255,255,255,.14));overflow-wrap:anywhere;font-variant-numeric:tabular-nums}" +
+    ".zu-rc-tbl th:not(:first-child),.zu-rc-tbl td:not(:first-child){text-align:right}" +
+    ".zu-rc-tbl tr:last-child td{border-bottom:0}" +
+    ".zu-rc-compare{border-collapse:collapse;width:100%;table-layout:fixed;font-size:calc(var(--ui-font-size,14px) - 3px)}" +
+    ".zu-rc-compare th{font-weight:400;color:var(--color-tooltip-tag-foreground,#8b8b8b);font-size:calc(var(--ui-font-size,14px) - 4px);text-align:right;padding:5px 3px 7px;border-bottom:1px solid var(--color-border,rgba(255,255,255,.14))}" +
+    ".zu-rc-compare th:first-child,.zu-rc-compare td:first-child{text-align:left;width:27%}" +
+    ".zu-rc-compare td{padding:7px 3px;text-align:right;border-bottom:1px solid var(--color-popover-border,var(--color-border,rgba(255,255,255,.08)));vertical-align:middle;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}" +
+    ".zu-rc-compare tr:last-child td{border-bottom:0}" +
+    ".zu-rc-compare .zu-rc-rowic{display:flex;align-items:center;gap:5px;min-width:0}" +
+    ".zu-rc-compare .zu-rc-rowic .zu-rc-ico{width:12px;height:12px;color:var(--color-tooltip-tag-foreground,#a6a6a6);flex:none}" +
+    ".zu-rc-sub{display:block;color:var(--color-tooltip-tag-foreground,#8b8b8b);font-size:calc(var(--ui-font-size,14px) - 5px);line-height:1.3;font-weight:400}" +
+    ".zu-rc-note{font-size:calc(var(--ui-font-size,14px) - 4px);color:var(--color-tooltip-tag-foreground,#8b8b8b);margin-top:6px;line-height:1.5}" +
+    ".zu-rc-info{background:var(--color-card,#222);border:1px solid var(--color-border,rgba(255,255,255,.14));padding:8px 10px;border-radius:6px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-tooltip-tag-foreground,#a6a6a6);display:flex;align-items:flex-start;gap:7px;line-height:1.55}" +
+    ".zu-rc-info .zu-rc-ico{width:13px;height:13px;margin-top:2px;flex:none}" +
+    ".zu-rc-info.warn{border-color:rgba(229,185,78,.4);color:#e5b94e}" +
+    ".zu-rc-trend{border-top:1px solid var(--color-popover-border,var(--color-border,rgba(255,255,255,.08)));padding-top:10px;margin-top:10px}" +
+    ".zu-rc-chart{width:100%;height:auto;display:block;overflow:visible}" +
+    ".zu-rc-chart text{fill:var(--color-tooltip-tag-foreground,#8b8b8b);font-size:9px;font-family:inherit}" +
+    ".zu-rc-chart .zu-rc-gl{stroke:var(--color-border,rgba(255,255,255,.14));stroke-dasharray:3 4}" +
+    ".zu-rc-chart .zu-rc-pt:hover{r:4}" +
+    ".zu-rc-seg{display:inline-flex;align-items:center;border:1px solid var(--color-border,rgba(255,255,255,.14));padding:2px;border-radius:6px;gap:2px;max-width:100%}" +
+    ".zu-rc-seg button{padding:4px 6px;border-radius:4px;border:0;background:transparent;color:var(--color-tooltip-tag-foreground,#a6a6a6);font-size:calc(var(--ui-font-size,14px) - 4px);white-space:nowrap;cursor:pointer;font-family:inherit}" +
+    ".zu-rc-seg button:hover{background:var(--color-surface-hover,rgba(255,255,255,.08))}" +
+    ".zu-rc-seg button[aria-pressed=\"true\"]{background:var(--color-surface-hover,rgba(255,255,255,.1));color:var(--color-tooltip-foreground,#fafafa)}" +
+    ".zu-rc-sel{background:var(--color-card,#222);border:1px solid var(--color-border,rgba(255,255,255,.14));border-radius:5px;padding:4px 7px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-tooltip-foreground,#fafafa);min-width:0;max-width:100%;font-family:inherit}" +
+    ".zu-rc-tag{font-size:calc(var(--ui-font-size,14px) - 4px);padding:2px 5px;border-radius:4px;background:var(--color-card,#222);color:var(--color-tooltip-tag-foreground,#a6a6a6);white-space:nowrap;flex:none}" +
+    ".zu-rc-pill{border:1px solid var(--color-border,rgba(255,255,255,.14));border-radius:5px;padding:2px 6px;font-size:calc(var(--ui-font-size,14px) - 4px);color:var(--color-tooltip-tag-foreground,#a6a6a6);white-space:nowrap;flex:none}" +
+    ".zu-rc-hl{background:var(--color-surface-hover,rgba(255,255,255,.07))}" +
+    ".zu-rc-ev{width:100%;display:flex;align-items:center;gap:8px;padding:8px 5px;border:0;border-bottom:1px solid var(--color-popover-border,var(--color-border,rgba(255,255,255,.08)));background:transparent;color:inherit;text-align:left;cursor:pointer;font-size:inherit;font-family:inherit}" +
+    ".zu-rc-ev:hover{background:var(--color-surface-hover,rgba(255,255,255,.06))}" +
+    ".zu-rc-ev .zu-rc-ico{width:13px;height:13px;color:var(--color-tooltip-tag-foreground,#a6a6a6);flex:none}" +
+    ".zu-rc-ev .zu-rc-evn{font-size:calc(var(--ui-font-size,14px) - 2px)}" +
+    ".zu-rc-ev .zu-rc-emeta{display:block;font-size:calc(var(--ui-font-size,14px) - 4px);color:var(--color-tooltip-tag-foreground,#8b8b8b)}" +
+    ".zu-rc-ev .zu-rc-evv{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:calc(var(--ui-font-size,14px) - 3px)}" +
+    ".zu-rc-evd{padding:8px;border:1px solid var(--color-border,rgba(255,255,255,.14));border-radius:6px;margin:4px 0 8px;background:var(--color-card,#222);font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-tooltip-tag-foreground,#a6a6a6);line-height:1.55}" +
+    ".zu-rc-rb{border:1px solid var(--color-border,rgba(255,255,255,.14));background:transparent;border-radius:5px;padding:2px 7px;color:#82aaff;font-size:calc(var(--ui-font-size,14px) - 4px);cursor:pointer;font-family:inherit}" +
+    ".zu-rc-green{color:#40bd83}.zu-rc-yellow{color:#e5b94e}.zu-rc-red{color:#ed6666}" +
+    ".zu-rc-blue{color:#82aaff}.zu-rc-purple{color:#c0a2ed}.zu-rc-dim{color:#8b8b8b}.zu-rc-muted{color:var(--color-tooltip-foreground,#e2e2e2)}" +
+    ".zu-rc-tip[data-zusage-light] .zu-rc-green{color:#087a4c}.zu-rc-tip[data-zusage-light] .zu-rc-yellow{color:#916400}" +
+    ".zu-rc-tip[data-zusage-light] .zu-rc-red{color:#bd3538}.zu-rc-tip[data-zusage-light] .zu-rc-blue{color:#315fb9}" +
+    ".zu-rc-tip[data-zusage-light] .zu-rc-purple{color:#7c4ab1}" +
+    ".zu-rc-tip[data-zusage-light] .zu-rc-info.warn{border-color:rgba(145,100,0,.4);color:#916400}" +
+    ".zu-rc-tip[data-zusage-light] .zu-rc-foot button,.zu-rc-tip[data-zusage-light] .zu-rc-rb{color:#315fb9}" +
+    "@media (max-width:479px){" +
+    ".zu-rc-tip .zu-rc-compare{display:block}" +
+    ".zu-rc-tip .zu-rc-compare thead{display:none}" +
+    ".zu-rc-tip .zu-rc-compare tbody{display:grid;gap:6px}" +
+    ".zu-rc-tip .zu-rc-compare tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--color-border,rgba(255,255,255,.14));border-radius:6px;padding:5px}" +
+    ".zu-rc-tip .zu-rc-compare td:first-child{grid-column:1/-1;width:auto}" +
+    ".zu-rc-tip .zu-rc-compare td{display:block;text-align:left;border-bottom:0}" +
+    ".zu-rc-tip .zu-rc-compare td:not(:first-child):before{content:attr(data-label);display:block;font-size:calc(var(--ui-font-size,14px) - 5px);color:var(--color-tooltip-tag-foreground,#8b8b8b)}}";
+
+  /* ---------- 守卫与小工具 ---------- */
+  function zuRcTipMobile() {
+    try { return typeof window !== "undefined" && window.__zusageMobileMode === true; } catch (e) { return false; }
+  }
+  function zuRcTipMasterOn() { return zuRcMasterOn(); }   /* 资源中心总开关 cfg.enabled；与状态条「系统状态」格的开关无关 */
+  function zuRcTipClock(t) {
+    var d = new Date(t), p2 = function (n) { return (n < 10 ? "0" : "") + n; };
+    return p2(d.getHours()) + ":" + p2(d.getMinutes()) + ":" + p2(d.getSeconds());
+  }
+  function zuRcTipAge(sec) {
+    sec = Math.max(0, Math.floor(sec));
+    if (sec >= 3600) return Math.floor(sec / 3600) + "h " + Math.floor(sec % 3600 / 60) + "m";
+    if (sec >= 60) return Math.floor(sec / 60) + "m " + (sec % 60) + "s";
+    return sec + "s";
+  }
+  /* 短原因：总览窄格子行空间有限才压缩（short=true）；详情 Tab kv 行给完整原因 */
+  function zuRcTipShortReason(view, short) {
+    if (!view || !view.reason) return "";
+    if (view.reason === "shared-process") return L("共享进程", "shared process");
+    if (view.reason === "disabled" || view.reason === "observe-off" || view.reason === "observation-off") return view.reasonText || "";
+    var t = view.reasonText || "";
+    if (!short || t.length <= 14) return t;
+    return t.slice(0, 13) + "…";
+  }
+  /* noGate：绕过顶部展示门（cfg.metrics 是顶栏展示开关，Tooltip 是详情面，§D「顶部展示门；详情有需求才采集」）。
+   * 仅 performance 帧视图使用：帧 P95 由本地观测发布（采集门是 cfg.observe，store 仍强制），总觞性能区无条件呈现。 */
+  function zuRcTipView(id, scope, noGate) {
+    try {
+      var cfg = zuRcCfg(), k, c2, m;
+      if (noGate && cfg && cfg.metrics && !cfg.metrics[id]) {
+        c2 = {};
+        for (k in cfg) if (Object.prototype.hasOwnProperty.call(cfg, k)) c2[k] = cfg[k];
+        m = {};
+        for (k in cfg.metrics) if (Object.prototype.hasOwnProperty.call(cfg.metrics, k)) m[k] = cfg.metrics[k];
+        m[id] = true;
+        c2.metrics = m;
+        cfg = c2;
+      }
+      return zuRcStoreView(id, scope, { cfg: cfg, now: Date.now(), projectPath: zuRcTipProject(), density: "full" });
+    } catch (e) {
+      return { id: id, scope: scope, state: "unknown", text: "—", full: "—", sub: null, cls: "dim", sev: "normal",
+        pct: null, est: false, partial: false, stale: false, ageSec: null, reason: null, reasonText: null, title: "" };
+    }
+  }
+  function zuRcTipProject() {
+    try { if (typeof zuRcActiveProjectPath === "function") return zuRcActiveProjectPath() || ""; } catch (e) { }
+    return "";
+  }
+  function zuRcTipScopes() {
+    var cfg = zuRcCfg(), out = [], i;
+    for (i = 0; i < ZU_RC_SCOPES.length; i++) {
+      if (cfg.enabledScopes.indexOf(ZU_RC_SCOPES[i].id) >= 0) out.push(ZU_RC_SCOPES[i]);
+    }
+    return out.length ? out : [ZU_RC_SCOPES[0]];
+  }
+  /* 帧指标取值：帧 P95 属当前宿主窗口，Electron 与系统范围同源，只显示一次（应用优先，系统兜底） */
+  function zuRcTipFrameView() {
+    var sc = zuRcTipScopes(), i;
+    for (i = 0; i < sc.length; i++) if (sc[i].id === "electron") return zuRcTipView("performance", "electron", true);
+    for (i = 0; i < sc.length; i++) if (sc[i].id === "system") return zuRcTipView("performance", "system", true);
+    return null;
+  }
+  function zuRcTipPerfSnap() {
+    try { return typeof zuRcStorePerf === "function" ? zuRcStorePerf() : null; } catch (e) { return null; }
+  }
+  function zuRcTipPatchStatus() {
+    try { return typeof zuPatchStatus === "function" ? zuPatchStatus() || [] : []; } catch (e) { return []; }
+  }
+  function zuRcTipConflict() {
+    try { return typeof zuPatchConflict === "function" ? zuPatchConflict() : null; } catch (e) { return null; }
+  }
+
+  /* ---------- 头部状态：采集中 / 数据过期 / 部分可用 / 冲突暂停 / 观测暂停 / 正常（未知） ---------- */
+  function zuRcTipStatus() {
+    var cfg = zuRcCfg(), conflict = zuRcTipConflict();
+    if (conflict) return { w: L("冲突暂停", "Paused (conflict)"), c: "zu-rc-yellow" };
+    var sc = zuRcTipScopes(), ids = ["cpu", "memory", "storage", "network"], i, j, v;
+    var n = 0, unknown = 0, stale = 0, bad = 0;
+    for (i = 0; i < ids.length; i++) {
+      if (!cfg.metrics[ids[i]]) continue;
+      for (j = 0; j < sc.length; j++) {
+        v = zuRcTipView(ids[i], sc[j].id);
+        if (v.state === "notApplicable" || v.state === "disabled") continue;
+        n++;
+        if (v.state === "unknown" || v.state === "loading") unknown++;
+        else if (v.state === "stale") stale++;
+        else if (v.state === "unavailable" || v.state === "error" || v.partial) bad++;
+      }
+    }
+    if (n && unknown === n) return { w: L("采集中", "Sampling"), c: "zu-rc-dim" };
+    if (n && unknown === 0 && bad === n) return { w: L("未知", "Unknown"), c: "zu-rc-dim" };
+    if (stale) return { w: L("数据过期", "Data stale"), c: "zu-rc-yellow" };
+    if (bad) return { w: L("部分可用", "Partial"), c: "zu-rc-yellow" };
+    if (!cfg.observe) return { w: L("观测暂停", "Observation paused"), c: "zu-rc-dim" };
+    return { w: L("实时", "Live"), c: "zu-rc-green" };
+  }
+  /* 底部质量词：实测 / 部分覆盖 / 含估算 / 数据过期（颜色不替代文本，色随词走） */
+  function zuRcTipQuality() {
+    var sc = zuRcTipScopes(), ids = ["cpu", "memory", "storage", "network", "diskIo", "gpu", "temperature", "battery", "processes", "uptime"], i, j, v;
+    var est = false, partial = false, ok = false;
+    for (i = 0; i < ids.length; i++) {
+      if (!zuRcCfg().metrics[ids[i]]) continue;
+      for (j = 0; j < sc.length; j++) {
+        v = zuRcTipView(ids[i], sc[j].id);
+        if (v.state === "ok") { ok = true; if (v.est) est = true; if (v.partial) partial = true; }
+      }
+    }
+    if (est) return L("含估算值", "has estimates");
+    if (partial) return L("部分覆盖", "partial coverage");
+    if (ok) return L("实测快照", "measured");
+    return L("等待样本", "awaiting samples");
+  }
+  function zuRcTipLastAge() {
+    var g = null, i, j, sc = zuRcTipScopes(), ids = ["cpu", "memory", "storage", "network", "diskIo", "gpu", "temperature", "battery", "processes", "uptime", "performance"], s;
+    for (i = 0; i < ids.length; i++) for (j = 0; j < sc.length; j++) {
+      s = zuRcStoreSample(ids[i], sc[j].id);
+      if (s && typeof s.sampledAt === "number" && (g === null || s.sampledAt > g)) g = s.sampledAt;
+    }
+    var frame = zuRcStoreV1Frame();
+    if (frame && typeof frame.ts === "number" && (g === null || frame.ts > g)) g = frame.ts;
+    return g === null ? null : Math.max(0, Math.round((Date.now() - g) / 1000));
+  }
+
+  /* ---------- HTML 小件 ---------- */
+  function zuRcTipSec(t, extra) { return '<div class="zu-rc-sec">' + t + '<span style="flex:1;min-width:0"></span>' + (extra || "") + "</div>"; }
+  function zuRcTipKv(k, v, cls) { return '<div class="zu-rc-kv"><span>' + k + '</span><b class="' + (cls || "") + '">' + v + "</b></div>"; }
+  function zuRcTipStat(k, val, sub, cls, pct) {
+    return '<div class="zu-rc-stat"><div class="k">' + k + '</div><div class="v ' + (cls || "") + '">' + val + '</div>' +
+      (sub ? '<div class="s">' + sub + "</div>" : "") +
+      (typeof pct === "number" ? '<div class="zu-rc-track ' + (cls || "") + '"><i style="width:' + Math.min(100, Math.max(0, pct)) + '%"></i></div>' : "") +
+      "</div>";
+  }
+  function zuRcTipInfo(s, warn) {
+    return '<div class="zu-rc-info' + (warn ? " warn" : "") + '">' + zuRcIcon(warn ? "warning" : "info") + "<span>" + s + "</span></div>";
+  }
+  /* 表格小件：调用方传原文（headers 未转义），小件内统一转义（单向约定，防双重转义） */
+  function zuRcTipTbl(headers, rows) {
+    return '<table class="zu-rc-tbl"><thead><tr>' + headers.map(function (h) { return "<th>" + zuRcEsc(h) + "</th>"; }).join("") + "</tr></thead><tbody>" +
+      rows.map(function (r) { return "<tr>" + r.map(function (c, i) { return '<td' + (i ? ' data-label="' + zuRcEsc(headers[i]) + '"' : "") + ">" + c + "</td>"; }).join("") + "</tr>"; }).join("") +
+      "</tbody></table>";
+  }
+  function zuRcTipRetry(reasonText) {
+    return ' <button type="button" class="zu-rc-rb" data-zu-rc-retry title="' + zuRcEsc(reasonText || L("重新采样", "Resample")) + '">' +
+      zuRcIcon("refresh", "zu-rc-ico") + L(" 重试", " Retry") + "</button>";
+  }
+  /* 视图值渲染：`—`+原因 / 不适用 / ≈（视图已带）/ partial 标注 / 过期灰显 / 错误短原因+重试 */
+  function zuRcTipVal(view, opts) {
+    opts = opts || {};
+    var main = '<span class="' + (view.cls ? "zu-rc-" + view.cls : "") + '">' + zuRcEsc(view.full || view.text) + "</span>";
+    var subs = [];
+    if (view.sub) subs.push(zuRcEsc(view.sub));
+    if (view.state === "notApplicable") return '<span class="zu-rc-dim">' + zuRcEsc(view.text) + "</span>";
+    if (view.state === "unknown" || view.state === "loading") subs.push(zuRcEsc(view.reasonText || L("采集中…", "sampling…")));
+    if (view.state === "unavailable" || view.state === "error") {
+      subs.push(zuRcEsc(zuRcTipShortReason(view, opts.short) || view.reasonText || ""));
+      if (view.state === "error" && !opts.noRetry) return main + '<span class="zu-rc-sub">' + subs.join(" · ") + zuRcTipRetry(view.reasonText) + "</span>";
+    }
+    if (view.partial && !view.sub && view.state === "ok") subs.push(zuRcEsc(L("部分覆盖", "partial")));
+    if (view.stale && typeof view.ageSec === "number") subs.push(zuRcEsc(L("过期 " + zuRcTipAge(view.ageSec) + " 前", "stale " + zuRcTipAge(view.ageSec))));
+    var html = main;
+    if (subs.length) html += '<span class="zu-rc-sub">' + subs.join(" · ") + "</span>";
+    return html;
+  }
+
+  /* ---------- 趋势图（SVG，zu-rc 前缀；只有同单位同口径才同轴） ---------- */
+  function zuRcTipUnitOf(id, scope) {
+    var def = zuRcMetricDef(id);
+    if (!def) return { u: "", f: function (n) { return String(n); } };
+    var u = def.unit[scope] || "";
+    if (u === "percent") return { u: "%", f: function (n) { return String(Math.round(n)); } };
+    if (u === "celsius") return { u: "°C", f: function (n) { return String(Math.round(n)); } };
+    if (u === "bytes") return { u: "B", f: function (n) { return zuRcFmtBytes(n); } };
+    if (u === "bytes/s") return { u: "B/s", f: function (n) { return zuRcFmtRate(n); } };
+    if (u === "ms") return { u: "ms", f: function (n) { return String(Math.round(n)); } };
+    if (u === "seconds") return { u: "s", f: function (n) { return zuRcFmtSec(n); } };
+    if (u === "count") return { u: "", f: function (n) { return zuRcFmtInt(n); } };
+    return { u: u, f: function (n) { return String(Math.round(n)); } };
+  }
+  function zuRcTipSeriesOf(id, scope, winMs) {
+    var hist = zuRcStoreHistory(id, scope), now = Date.now(), out = [], i;
+    for (i = 0; i < hist.length; i++) if (now - hist[i].t <= winMs) out.push(hist[i]);
+    return out;
+  }
+  /* 断采缺口：相邻样本间隔超过 3×中位间隔（至少 20s）即断线（分段 polyline） */
+  function zuRcTipGapMs(arr) {
+    if (arr.length < 3) return 20000;
+    var ds = [], i;
+    for (i = 1; i < arr.length; i++) ds.push(arr[i].t - arr[i - 1].t);
+    ds.sort(function (a, b) { return a - b; });
+    return Math.max(3 * ds[Math.floor(ds.length / 2)], 20000);
+  }
+  function zuRcTipLine(seriesArr, unit, fmt, maxV, winMs, label) {
+    var W = 430, H = 114, L0 = 29, R = 420, T = 13, B = 96, i, j, n, y;
+    var lines = "", graph = "";
+    for (i = 0; i <= 4; i++) {
+      y = B - (B - T) * i / 4;
+      lines += '<line class="zu-rc-gl" x1="' + L0 + '" y1="' + y + '" x2="' + R + '" y2="' + y + '"/>' +
+        '<text x="' + (L0 - 5) + '" y="' + (y + 3) + '" text-anchor="end">' + (fmt ? fmt(maxV * i / 4) : String(+(maxV * i / 4).toFixed(2))) + "</text>";
+    }
+    for (j = 0; j < seriesArr.length; j++) {
+      var s = seriesArr[j], pts = s.vals;
+      if (!pts.length) continue;
+      /* 断口切段：每段带起始下标 offset，x 按全窗口下标归一（缺口两侧各自连线，不跨口直连） */
+      var segs = [], cur = { off: 0, vals: [pts[0]] }, gap = zuRcTipGapMs(pts);
+      for (i = 1; i < pts.length; i++) {
+        if (pts[i].t - pts[i - 1].t > gap) { segs.push(cur); cur = { off: i, vals: [pts[i]] }; }
+        else cur.vals.push(pts[i]);
+      }
+      segs.push(cur);
+      var poly = "", dots = "";
+      for (i = 0; i < segs.length; i++) {
+        n = segs[i].vals.length;
+        if (n < 1) continue;
+        if (n > 1) {
+          var xy = segs[i].vals.map(function (p, k) {
+            return (L0 + (R - L0) * (segs[i].off + k) / Math.max(1, pts.length - 1)).toFixed(1) + "," +
+              (B - (B - T) * Math.min(1, Math.max(0, p.v / maxV))).toFixed(1);
+          }).join(" ");
+          poly += '<polyline fill="none" stroke="var(--zu-rc-' + s.color + "," + s.hex + ')" stroke-width="1.8" stroke-linejoin="round" points="' + xy + '"/>';
+        }
+        dots += segs[i].vals.map(function (p, k) {
+          var cx = L0 + (R - L0) * (segs[i].off + k) / Math.max(1, pts.length - 1);
+          var cy = B - (B - T) * Math.min(1, Math.max(0, p.v / maxV));
+          return '<circle class="zu-rc-pt" cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="1.8" fill="var(--zu-rc-' + s.color + "," + s.hex + ')"><title>' +
+            zuRcEsc(s.label + " · " + zuRcTipClock(p.t) + " · " + (fmt ? fmt(p.v) : p.v) + " " + unit + (p.q && p.q !== "measured" ? " · " + p.q : "")) + "</title></circle>";
+        }).join("");
+      }
+      graph += poly + dots;
+    }
+    var mins = Math.round(winMs / 60000);
+    return '<svg class="zu-rc-chart" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + zuRcEsc(label || L("历史趋势", "Trend")) + " · " + zuRcEsc(unit) + '">' +
+      lines + graph +
+      '<text x="' + L0 + '" y="109">' + zuRcEsc(mins + L(" 分钟前", "m ago")) + '</text><text x="' + R + '" y="109" text-anchor="end">' + zuRcEsc(L("现在", "now")) + "</text></svg>";
+  }
+  /* 单系列趋势块（系统 / Electron / 聚合）：周期段 + 图例 + SVG + 陈旧注。
+   * 非 聚合块带趋势指标选择器（demo trendBlock 的 #trendMetric；复用总览的 ZU_RC_TIP_TREND 状态与
+   * data-zu-rc-trendmetric change 委托）；聚合（帧 P95 · ms）保持固定指标。 */
+  function zuRcTipTrendBlock(id, scope, aggregate) {
+    var cfg = zuRcCfg();
+    if (!cfg.history) return "";
+    var winMs = ZU_RC_TIP_PERIOD * 60000;
+    var mt = id;
+    if (!aggregate) {
+      mt = ZU_RC_TIP_TREND;
+      if (!zuRcApplicable(mt, scope) || mt === "performance") mt = "cpu";   /* 与总览共用选择；帧 P95 不并入普通轴 */
+    }
+    var unit = zuRcTipUnitOf(mt, scope);
+    var title = aggregate ? L("帧 P95 聚合趋势 · ms", "Frame P95 trend · ms") : L("历史趋势", "History trend");
+    var segs = [1, 5, 15].map(function (n2) {
+      return '<button type="button" data-zu-rc-period="' + n2 + '" aria-pressed="' + (ZU_RC_TIP_PERIOD === n2) + '">' + n2 + L("分钟", "m") + "</button>";
+    }).join("");
+    var sel = "";
+    if (!aggregate) {
+      var opts = "", i, def;
+      for (i = 0; i < ZU_RC_METRICS.length; i++) {
+        def = ZU_RC_METRICS[i];
+        if (def.id === "performance" || !zuRcApplicable(def.id, scope)) continue;
+        opts += '<option value="' + def.id + '"' + (mt === def.id ? " selected" : "") + ">" + zuRcEsc(L(def.zh, def.en)) + "</option>";
+      }
+      sel = '<select class="zu-rc-sel" data-zu-rc-trendmetric aria-label="' + zuRcEsc(L("趋势指标", "Trend metric")) + '">' + opts + "</select>";
+    }
+    var vals = zuRcTipSeriesOf(mt, scope, winMs);
+    var body;
+    if (!vals.length) {
+      body = zuRcTipInfo(L("暂无有效样本 · 数据不足时不绘制虚假趋势", "No valid samples yet; no fake trend is drawn"));
+    } else {
+      var maxV = 1, i;
+      for (i = 0; i < vals.length; i++) if (vals[i].v > maxV) maxV = vals[i].v;
+      maxV = maxV * 1.15;
+      if (unit.u === "%") maxV = 100;
+      /* 字节/速率的格式化自带单位后缀（1.2G / 2.4M/s），点 title 不再拼第二份单位 */
+      var uLabel = unit.u === "B" || unit.u === "B/s" ? "" : unit.u;
+      body = zuRcTipLine([{ vals: vals, color: scope === "electron" ? "blue" : scope === "plugin" ? "purple" : "green",
+        hex: scope === "electron" ? "#82aaff" : scope === "plugin" ? "#c0a2ed" : "#40bd83", label: zuRcScopeDef(scope).zh }],
+        uLabel, unit.f, maxV, winMs);
+    }
+    var live = zuRcTipView(mt, scope, true);
+    var staleNote = live.stale ? '<div class="zu-rc-note zu-rc-yellow">' + zuRcEsc(L("历史样本已过期，不代表当前状态", "History samples are stale; they do not reflect the current state")) + "</div>" : "";
+    return '<div class="zu-rc-trend">' + zuRcTipSec(zuRcEsc(title), '<div class="zu-rc-seg" role="group" aria-label="' + zuRcEsc(L("趋势窗口", "Trend window")) + '">' + segs + "</div>") +
+      (sel ? '<div class="zu-rc-kv" style="padding-top:0">' + sel + '<span class="zu-rc-note" style="margin:0"><span class="zu-rc-' + (scope === "electron" ? "blue" : scope === "plugin" ? "purple" : "green") + '">●</span> ' +
+        zuRcEsc(zuRcScopeDef(scope).zh) + " · " + zuRcEsc(unit.u) + "</span></div>"
+        : '<div class="zu-rc-note"><span class="zu-rc-' + (scope === "electron" ? "blue" : scope === "plugin" ? "purple" : "green") + '">●</span> ' +
+          zuRcEsc(zuRcScopeDef(scope).zh) + " · " + zuRcEsc(unit.u) + "</div>") + body + staleNote + "</div>";
+  }
+  /* 总览趋势：指标选择 + （CPU 时）系统与应用双系列同轴（同为归一化百分比才并列） */
+  function zuRcTipTrendOverview() {
+    var cfg = zuRcCfg();
+    if (!cfg.history) return "";
+    var allowed = ["cpu", "memory", "network", "diskIo", "gpu", "temperature"], sc = zuRcTipScopes();
+    if (ZU_RC_TIP_TREND === "cpu" || allowed.indexOf(ZU_RC_TIP_TREND) < 0) ZU_RC_TIP_TREND = "cpu";
+    var mt = ZU_RC_TIP_TREND, winMs = ZU_RC_TIP_PERIOD * 60000;
+    var opts = "", i, j, def;
+    for (i = 0; i < allowed.length; i++) {
+      def = zuRcMetricDef(allowed[i]);
+      var usable = false;
+      for (j = 0; j < sc.length; j++) if (zuRcApplicable(allowed[i], sc[j].id) && cfg.metrics[allowed[i]]) usable = true;
+      opts += '<option value="' + allowed[i] + '"' + (mt === allowed[i] ? " selected" : "") + (usable ? "" : " disabled") + ">" + zuRcEsc(L(def.zh, def.en)) + "</option>";
+    }
+    var seriesArr = [], unit = null;
+    for (j = 0; j < sc.length; j++) {
+      var sid = sc[j].id;
+      if (!zuRcApplicable(mt, sid)) continue;
+      if (mt === "memory" && sid === "plugin") continue;   /* 系统百分比与应用字节不同口径，不与 % 同轴 */
+      var u2 = zuRcTipUnitOf(mt, sid);
+      if (unit === null) unit = u2;
+      var vals = zuRcTipSeriesOf(mt, sid, winMs);
+      if (!vals.length) continue;
+      seriesArr.push({ vals: vals, color: sid === "electron" ? "blue" : sid === "plugin" ? "purple" : "green",
+        hex: sid === "electron" ? "#82aaff" : sid === "plugin" ? "#c0a2ed" : "#40bd83", label: zuRcScopeDef(sid).zh, scope: sid });
+    }
+    var chart, legend;
+    if (!seriesArr.length) {
+      chart = zuRcTipInfo(L("暂无有效样本 · 数据不足时不绘制虚假趋势", "No valid samples yet; no fake trend is drawn"));
+      legend = '<span class="zu-rc-dim">' + zuRcEsc(L("当前范围不可用", "scope unavailable")) + "</span>";
+    } else {
+      var sameUnit = true, u0 = zuRcTipUnitOf(mt, seriesArr[0].scope), maxV = 1, k, p;
+      for (k = 0; k < seriesArr.length; k++) {
+        if (zuRcTipUnitOf(mt, seriesArr[k].scope).u !== u0.u) sameUnit = false;
+        for (p = 0; p < seriesArr[k].vals.length; p++) if (seriesArr[k].vals[p].v > maxV) maxV = seriesArr[k].vals[p].v;
+      }
+      if (!sameUnit) {   /* 混口径不硬画同轴：只画首系列并注明 */
+        seriesArr = [seriesArr[0]];
+      }
+      maxV = maxV * 1.15;
+      if (u0.u === "%") maxV = 100;
+      chart = zuRcTipLine(seriesArr, u0.u, u0.f, maxV, winMs);
+      if (!sameUnit) {
+        chart += '<div class="zu-rc-note">' + zuRcEsc(L("部分范围单位不同，未并入同轴。", "Scopes with different units are not drawn on the same axis.")) + "</div>";
+      }
+      legend = seriesArr.map(function (s) {
+        return '<span class="zu-rc-' + s.color + '">●</span> ' + zuRcEsc(s.label);
+      }).join(" · ") + " · " + zuRcEsc(u0.u);
+    }
+    var segs = [1, 5, 15].map(function (n2) {
+      return '<button type="button" data-zu-rc-period="' + n2 + '" aria-pressed="' + (ZU_RC_TIP_PERIOD === n2) + '">' + n2 + L("分钟", "m") + "</button>";
+    }).join("");
+    var anyStale = false;
+    for (j = 0; j < sc.length; j++) if (zuRcTipView(mt, sc[j].id).stale) anyStale = true;
+    return '<div class="zu-rc-trend">' + zuRcTipSec(zuRcEsc(L("历史趋势", "History trend")), '<div class="zu-rc-seg" role="group" aria-label="' + zuRcEsc(L("趋势窗口", "Trend window")) + '">' + segs + "</div>") +
+      '<div class="zu-rc-kv" style="padding-top:0"><select class="zu-rc-sel" data-zu-rc-trendmetric aria-label="' + zuRcEsc(L("趋势指标", "Trend metric")) + '">' + opts + "</select>" +
+      '<span class="zu-rc-note" style="margin:0">' + legend + "</span></div>" + chart +
+      (anyStale ? '<div class="zu-rc-note zu-rc-yellow">' + zuRcEsc(L("历史样本已过期，不代表当前状态", "History samples are stale; they do not reflect the current state")) + "</div>" : "") +
+      "</div>";
+  }
+  /* 30 秒真实帧柱状图：逐样本 rect，≥badMs 红 / ≥warnMs 黄 / 否则绿；序列缺席显空状态不伪造 */
+  function zuRcTipFrameBars() {
+    var arr = null;
+    try { if (typeof zuPerfFrameSeries === "function") arr = zuPerfFrameSeries(); } catch (e) { arr = null; }
+    if (!arr || !arr.length) {
+      return zuRcTipInfo(L("暂无逐帧样本 · 数据不足时不绘制虚假趋势", "No per-frame samples yet; no fake chart is drawn"));
+    }
+    var cfg = zuRcCfg(), warn = cfg.thresholds.warnMs, bad = cfg.thresholds.badMs;
+    var L0 = 30, R = 418, B = 96, T = 13, maxV = bad * 2, i;
+    var bars = "";
+    for (i = 0; i < arr.length; i++) {
+      var v = arr[i].ms, w = (R - L0) / arr.length;
+      var h = Math.min(1, Math.max(0.02, v / maxV)) * (B - T);
+      var col = v >= bad ? "#ed6666" : v >= warn ? "#e5b94e" : "#40bd83";
+      bars += '<rect x="' + (L0 + i * w).toFixed(1) + '" y="' + (B - h).toFixed(1) + '" width="' + Math.max(3, w - 3).toFixed(1) + '" height="' + h.toFixed(1) + '" rx="1.4" fill="' + col + '"><title>' +
+        zuRcEsc(L("样本", "sample") + " " + (i + 1) + " · " + zuRcTipClock(arr[i].t) + " · " + Math.round(v) + "ms") + "</title></rect>";
+    }
+    return '<svg class="zu-rc-chart" viewBox="0 0 430 114" role="img" aria-label="' + zuRcEsc(L("最近 30 秒帧间隔", "Frame intervals, last 30s")) + '"><line class="zu-rc-gl" x1="' + L0 + '" y1="' + B + '" x2="' + R + '" y2="' + B + '"/>' + bars +
+      '<text x="' + L0 + '" y="109">' + zuRcEsc(L("30 秒前", "30s ago")) + '</text><text x="' + R + '" y="109" text-anchor="end">' + zuRcEsc(L("现在", "now")) + "</text></svg>";
+  }
+
+  /* ---------- 总览 Tab：10 类资源行 × 启用范围列 + 性能独立分区 + 趋势 ---------- */
+  function zuRcTipOverview() {
+    var cfg = zuRcCfg(), sc = zuRcTipScopes(), i, j;
+    var rows = [], order = cfg.metricOrder;
+    for (i = 0; i < order.length; i++) {
+      var id = order[i];
+      if (id === "performance" || !cfg.metrics[id]) continue;
+      rows.push(zuRcMetricDef(id));
+    }
+    var st = zuRcTipStatus();
+    var head = '<div class="zu-rc-kv" style="padding-top:0"><span>' + zuRcEsc(L("本机资源 · " + sc.length + " 个范围", "Local resources · " + sc.length + " scope(s)")) + '</span><span class="zu-rc-tag ' + st.c + '">' + zuRcEsc(st.w) + "</span></div>";
+    var thead = "<tr><th>" + zuRcEsc(L("资源指标", "Metric")) + "</th>" + sc.map(function (s) { return "<th>" + zuRcEsc(L(s.short, s.shortEn)) + "</th>"; }).join("") + "</tr>";
+    var body = "";
+    for (i = 0; i < rows.length; i++) {
+      var m = rows[i];
+      body += '<tr' + (ZU_RC_TIP_METRIC === m.id ? ' class="zu-rc-hl"' : "") + '><td><span class="zu-rc-rowic">' + zuRcIcon(m.icon) + zuRcEsc(L(m.zh, m.en)) + "</span></td>";
+      for (j = 0; j < sc.length; j++) {
+        var sid = sc[j].id;
+        var v = zuRcApplicable(m.id, sid) ? zuRcTipView(m.id, sid) : null;
+        var cell;
+        if (!v) cell = '<span class="zu-rc-dim">' + zuRcEsc(L("不适用", "N/A")) + "</span>";
+        else {
+          cell = zuRcTipVal(v, { noRetry: true, short: true });   /* 总览窄格：不重试入口、长原因压缩 */
+          if ((m.id === "cpu" || m.id === "memory") && sid === "plugin" && v.state === "unavailable" && v.reason === "shared-process") {
+            cell = '<span class="zu-rc-dim">—</span><span class="zu-rc-sub">' + zuRcEsc(L("共享进程", "shared process")) + "</span>";
+          }
+        }
+        body += '<td data-label="' + zuRcEsc(L(sc[j].short, sc[j].shortEn)) + '">' + cell + "</td>";
+      }
+      body += "</tr>";
+    }
+    var fv = zuRcTipFrameView();
+    var perf = zuRcTipPerfSnap();
+    var ltTxt = "—", ltSub = L("本采集周期", "this period");
+    /* 观测关 / 暂停：长任务与帧卡同门——显「—」+原因，不显示停更前残留计数 */
+    if (!cfg.observe) ltSub = L("观测已暂停", "observation paused");
+    else if (perf && perf.longTask && perf.longTask.supported) { ltTxt = zuRcFmtInt(perf.longTask.count) + L(" 次", ""); }
+    else {
+      var es = zuRcStoreSample("performance", "electron");
+      if (es && es.values && typeof es.values.longTasks === "number") ltTxt = zuRcFmtInt(es.values.longTasks) + L(" 次", "");
+    }
+    var conf = zuRcTipConflict();
+    var modeTxt = conf ? L("冲突暂停", "Paused (conflict)") : cfg.protectionMode === "observe" ? L("仅观测", "Observe only") : cfg.protectionMode === "balanced" ? L("均衡", "Balanced") : L("自定义", "Custom");
+    var perfSec = zuRcTipSec(zuRcEsc(L("性能 · 当前宿主窗口（不按范围重复）", "Performance · host window (not repeated per scope)"))) +
+      '<div class="zu-rc-statgrid">' +
+      zuRcTipStat(zuRcEsc(L("帧间隔 P95", "Frame P95")), zuRcEsc(fv ? fv.full || fv.text : "—"), zuRcEsc(L("30 秒窗口", "30s window")), fv && fv.cls ? "zu-rc-" + fv.cls : "", fv && typeof fv.pct === "number" ? fv.pct : null) +
+      zuRcTipStat(zuRcEsc(L("长任务", "Long tasks")), zuRcEsc(ltTxt), zuRcEsc(ltSub)) +
+      zuRcTipStat(zuRcEsc(L("保护模式", "Protection")), zuRcEsc(modeTxt), zuRcEsc(L("不代表收益", "mode ≠ benefit")), conf ? "zu-rc-yellow" : "") +
+      "</div>";
+    var plugRow = "";
+    for (j = 0; j < sc.length; j++) if (sc[j].id === "plugin") {
+      var pv = zuRcTipView("performance", "plugin", true);
+      if (pv.state !== "disabled") plugRow = zuRcTipKv(zuRcEsc(L("插件任务 P95（墙钟耗时）", "Plugin task P95 (wall clock)")), zuRcEsc(pv.full || pv.text), pv.cls ? "zu-rc-" + pv.cls : "");
+    }
+    return head +
+      '<table class="zu-rc-compare"><thead>' + thead + "</thead><tbody>" + body + "</tbody></table>" +
+      perfSec + plugRow +
+      '<div class="zu-rc-note">' + zuRcEsc(L("系统包含应用资源；应用可能包含插件资源。三者不可直接相加。", "System includes the app; the app may include plugin resources. Never sum the three.")) + "</div>" +
+      zuRcTipTrendOverview();
+  }
+
+  /* ---------- 系统 Tab：三卡 + CPU/内存 + 卷表 + 网络/IO + 设备 + 趋势 ---------- */
+  function zuRcTipSystem() {
+    var cfg = zuRcCfg();
+    var cpu = zuRcTipView("cpu", "system", true), mem = zuRcTipView("memory", "system", true), sto = zuRcTipView("storage", "system", true);
+    var cores = "";
+    var cs = zuRcStoreSample("cpu", "system");
+    if (cs && cs.values && typeof cs.values.cores === "number") cores = cs.values.cores + L(" 逻辑核心", " logical cores");
+    var cards = '<div class="zu-rc-statgrid">' +
+      zuRcTipStat(zuRcEsc(L("CPU 使用率", "CPU")), zuRcEsc(cpu.full || cpu.text), zuRcEsc(cores || (cpu.reasonText || "")), cpu.cls ? "zu-rc-" + cpu.cls : "", cpu.pct) +
+      zuRcTipStat(zuRcEsc(L("内存使用率", "Memory")), zuRcEsc(mem.full || mem.text), zuRcEsc(mem.sub || mem.reasonText || ""), mem.cls ? "zu-rc-" + mem.cls : "", mem.pct) +
+      zuRcTipStat(zuRcEsc(L("项目卷占用", "Project volume")), zuRcEsc(sto.full || sto.text), zuRcEsc(sto.sub || sto.reasonText || ""), sto.cls ? "zu-rc-" + sto.cls : "", sto.pct) +
+      "</div>";
+    /* CPU 与内存 kv：负载与可用/Wired/Swap 取 V1 帧（sysmonProjectFrame 按窗裁剪不影响 cpu/mem 字段） */
+    var frame = zuRcStoreV1Frame();
+    var loadTxt = "—", availTxt = "—";
+    if (frame && frame.cpu && Array.isArray(frame.cpu.load) && frame.cpu.state === "ok") {
+      loadTxt = frame.cpu.load.map(function (n) { return typeof n === "number" && isFinite(n) ? n.toFixed(2) : "—"; }).join(" / ");
+    }
+    if (frame && frame.mem && frame.mem.state === "ok" && typeof frame.mem.total === "number" && typeof frame.mem.used === "number") {
+      var parts = [];
+      parts.push(zuRcFmtBytesFull(frame.mem.total - frame.mem.used));
+      if (typeof frame.mem.wired === "number" && frame.mem.wired > 0) parts.push("Wired " + zuRcFmtBytesFull(frame.mem.wired));
+      if (typeof frame.mem.swap_used === "number" && frame.mem.swap_used >= 0) parts.push("Swap " + zuRcFmtBytesFull(frame.mem.swap_used));
+      availTxt = parts.join(" · ");
+    }
+    var cpuMem = zuRcTipSec(zuRcEsc(L("CPU 与内存", "CPU & memory"))) +
+      zuRcTipKv(zuRcEsc(L("平均负载 1 / 5 / 15m", "Load avg 1 / 5 / 15m")), zuRcEsc(loadTxt)) +
+      zuRcTipKv(zuRcEsc(L("可用内存 · Wired · Swap", "Available · Wired · Swap")), zuRcEsc(availTxt));
+    /* 磁盘容量表：沿用 sysmonProjectFrame 按窗裁剪 + APFS 共享容器去重（同容器首行带值、后续行共享说明） */
+    var volRows = "", vols = null, diskNote = "";
+    if (frame && typeof sysmonProjectFrame === "function") {
+      try {
+        var scoped = sysmonProjectFrame(cfg, frame, zuRcTipProject());
+        if (scoped && scoped.disk) {
+          if (scoped.disk.projectPending) diskNote = zuRcEsc(L("项目卷定位中…", "Locating project volume…"));
+          else if (scoped.disk.projectUnavailable) diskNote = zuRcEsc(L("项目卷不可用", "Project volume unavailable"));
+          else if (Array.isArray(scoped.disk.vols)) vols = scoped.disk.vols;
+        }
+      } catch (e) { vols = null; }
+    } else if (frame && frame.disk && Array.isArray(frame.disk.vols)) vols = frame.disk.vols;
+    if (vols) {
+      var seenC = {}, rows = "";
+      vols.forEach(function (v) {
+        if (!v || typeof v !== "object") return;
+        var role = v.role === "project" ? L("项目卷", "Project") : v.role === "system" ? L("系统卷", "System") : L("卷", "Volume");
+        var name = v.name && v.role !== "system" && v.role !== "project" ? v.name : role + " " + (v.name || "");
+        var follower = v.container && seenC[v.container];
+        if (v.container && !seenC[v.container]) seenC[v.container] = 1;
+        if (follower) {
+          rows += '<tr><td data-label="' + zuRcEsc(L("卷", "Volume")) + '">' + zuRcEsc(name) + '<span class="zu-rc-sub">' + zuRcEsc(L("共享容器空间", "shares container")) + "</span></td>" +
+            '<td data-label="' + zuRcEsc(L("总量", "Total")) + '" class="zu-rc-dim">' + zuRcEsc(L("共享容器", "shared")) + "</td>" +
+            "<td data-label=\"" + zuRcEsc(L("已用", "Used")) + '">—</td><td data-label="' + zuRcEsc(L("可用", "Free")) + '">—</td></tr>';
+        } else {
+          rows += '<tr><td data-label="' + zuRcEsc(L("卷", "Volume")) + '">' + zuRcEsc(name) +
+            (v.container ? '<span class="zu-rc-sub">' + zuRcEsc(L("APFS 共享容器", "APFS shared container")) + "</span>" : "") + "</td>" +
+            "<td data-label=\"" + zuRcEsc(L("总量", "Total")) + '">' + (typeof v.total === "number" ? zuRcFmtBytesFull(v.total) : "—") + "</td>" +
+            "<td data-label=\"" + zuRcEsc(L("已用", "Used")) + '">' + (typeof v.used === "number" ? zuRcFmtBytesFull(v.used) : "—") + "</td>" +
+            "<td data-label=\"" + zuRcEsc(L("可用", "Free")) + '">' + (typeof v.avail === "number" ? zuRcFmtBytesFull(v.avail) : "—") + "</td></tr>";
+        }
+      });
+      volRows = zuRcTipTbl([L("卷", "Volume"), L("总量", "Total"), L("已用", "Used"), L("可用", "Free")], []);
+      volRows = volRows.replace("<tbody></tbody>", "<tbody>" + rows + "</tbody>");
+    } else {
+      volRows = '<div class="zu-rc-note">' + (diskNote || zuRcEsc(L("采集中…", "sampling…"))) + "</div>";
+    }
+    var diskSec = zuRcTipSec(zuRcEsc(L("磁盘容量 · APFS 共享容器", "Disk capacity · APFS shared containers"))) + volRows;
+    /* 网络与磁盘 I/O（含累计） */
+    var net = zuRcTipView("network", "system", true), io = zuRcTipView("diskIo", "system", true);
+    var ns = zuRcStoreSample("network", "system"), ios = zuRcStoreSample("diskIo", "system");
+    var totals = "—";
+    if (ns && ns.values && typeof ns.values.rxTotal === "number" && typeof ns.values.txTotal === "number") {
+      totals = zuRcEsc(zuRcFmtBytesFull(ns.values.rxTotal) + " / " + zuRcFmtBytesFull(ns.values.txTotal));
+    }
+    var netIo = zuRcTipSec(zuRcEsc(L("网络与磁盘 I/O", "Network & disk I/O"))) +
+      zuRcTipKv(zuRcEsc(L("下载 / 上传", "Down / Up")), zuRcTipVal(net)) +
+      zuRcTipKv(zuRcEsc(L("本次累计收 / 发", "Totals rx / tx")), totals) +
+      zuRcTipKv(zuRcEsc(L("磁盘读取 / 写入", "Disk read / write")), zuRcTipVal(io));
+    /* 设备与系统 */
+    var gpu = zuRcTipView("gpu", "system", true), temp = zuRcTipView("temperature", "system", true),
+      batt = zuRcTipView("battery", "system", true), proc = zuRcTipView("processes", "system", true), upt = zuRcTipView("uptime", "system", true);
+    var gs = zuRcStoreSample("gpu", "system");
+    var gpuMem = "";
+    if (gs && gs.values && Array.isArray(gs.values.devices) && gs.values.devices.length) {
+      var d0 = gs.values.devices[0];
+      if (d0 && typeof d0.memUsed === "number" && typeof d0.memTotal === "number" && d0.memTotal > 0) {
+        gpuMem = " · " + zuRcFmtBytesFull(d0.memUsed) + " / " + zuRcFmtBytesFull(d0.memTotal);
+      }
+    }
+    var devSys = zuRcTipSec(zuRcEsc(L("设备与系统", "Devices & system"))) +
+      zuRcTipKv(zuRcEsc(L("GPU / 显存", "GPU / VRAM")), zuRcTipVal(gpu) + zuRcEsc(gpuMem)) +
+      zuRcTipKv(zuRcEsc(L("CPU 温度", "CPU temperature")), zuRcTipVal(temp)) +
+      zuRcTipKv(zuRcEsc(L("电池", "Battery")), zuRcTipVal(batt)) +
+      zuRcTipKv(zuRcEsc(L("进程 / 开机时长", "Processes / uptime")), zuRcTipVal(proc) + " · " + zuRcTipVal(upt));
+    return cards + cpuMem + diskSec + netIo + devSys + zuRcTipTrendBlock("cpu", "system", false);
+  }
+
+  /* ---------- 应用 Tab（键名沿用 electron；范围 = ZCode 进程树，specs/app-scope-process-tree.md）：三蓝卡 + 网络/IO/GPU/运行 + 事件循环 + Heap/DOM + 进程表 + 窗口性能 ---------- */
+  function zuRcTipElectron() {
+    var cpu = zuRcTipView("cpu", "electron", true), mem = zuRcTipView("memory", "electron", true), sto = zuRcTipView("storage", "electron", true);
+    var cards = '<div class="zu-rc-statgrid">' +
+      zuRcTipStat(zuRcEsc(L("归一化 CPU", "Normalized CPU")), zuRcEsc(cpu.full || cpu.text), zuRcEsc(L("整机逻辑核心容量", "of total logical cores")), "zu-rc-blue", cpu.pct) +
+      zuRcTipStat(zuRcEsc(L("ZCode 进程树内存", "Process tree memory")), zuRcEsc(mem.full || mem.text), zuRcEsc(L("Electron 工作集 + 其余进程 RSS，可能重复共享内存", "Electron working sets + other processes' RSS; may double-count shared memory")), "zu-rc-blue") +
+      zuRcTipStat(zuRcEsc(L("应用存储", "App storage")), zuRcEsc(sto.full || sto.text), zuRcEsc(L("白名单目录扫描" + (sto.partial ? " · 部分覆盖" : ""), "whitelisted dir scan" + (sto.partial ? " · partial" : ""))), "zu-rc-blue") +
+      "</div>";
+    var net = zuRcTipView("network", "electron", true), io = zuRcTipView("diskIo", "electron", true),
+      upt = zuRcTipView("uptime", "electron", true), proc = zuRcTipView("processes", "electron", true),
+      gpu = zuRcTipView("gpu", "electron", true);   // GPU 时间占比：进程树 GPU 时间 ÷ 全部进程 × 设备利用率（macOS）
+    /* zuRcTipVal 已渲染 view.sub（↓/↑ 速率），这里只补 partial 标注，避免上行速率重复 */
+    var netSub = net.partial ? " · " + zuRcEsc(L("（部分）", " (partial)")) : "";
+    var es = zuRcStoreSample("cpu", "electron");
+    var evTxt = "—";
+    if (es && es.values && typeof es.values.evP95Ms === "number") evTxt = zuRcFmtMs(es.values.evP95Ms);
+    var perf = zuRcTipPerfSnap();
+    var heap = "—";
+    if (perf && perf.dom && (perf.dom.heapMB != null || perf.dom.count != null)) {
+      heap = (perf.dom.heapMB != null ? zuRcFmtBytesFull(perf.dom.heapMB * 1024 * 1024) : "—") +
+        " · " + (perf.dom.count != null ? zuRcFmtInt(perf.dom.count) + L(" 节点", " nodes") : "—");
+    }
+    var netIo = zuRcTipSec(zuRcEsc(L("网络 / I/O / 运行状态", "Network / I/O / runtime"))) +
+      zuRcTipKv(zuRcEsc(L("下载 / 上传", "Down / Up")), zuRcTipVal(net) + netSub) +
+      zuRcTipKv(zuRcEsc(L("进程 I/O", "Process I/O")), zuRcTipVal(io) + (io.partial ? " · " + zuRcEsc(L("（物理读写）", " (physical)")) : "")) +
+      zuRcTipKv(zuRcEsc(L("GPU 时间占比", "GPU time share")), zuRcTipVal(gpu)) +
+      zuRcTipKv(zuRcEsc(L("运行时长 / 关联进程", "Uptime / processes")), zuRcTipVal(upt) + " · " + zuRcTipVal(proc)) +
+      zuRcTipKv(zuRcEsc(L("主进程事件循环 P95", "Main event loop P95")), zuRcEsc(evTxt)) +
+      zuRcTipKv(zuRcEsc(L("Renderer JS Heap / DOM", "Renderer JS heap / DOM")), zuRcEsc(heap));
+    /* 进程明细表：真实行数（detail ≤40 行）；value 为权威进程总数（接口 A.4），超出明确标注 */
+    var ps = zuRcStoreSample("processes", "electron");
+    var list = ps && ps.detail && Array.isArray(ps.detail.list) ? ps.detail.list : [];
+    var total = ps && typeof ps.value === "number" ? ps.value : list.length;
+    var sorted = list.map(function (p) { return p; }).sort(function (a, b) {
+      if (ZU_RC_TIP_SORT === "memory") return (b.rss || 0) - (a.rss || 0);
+      if (ZU_RC_TIP_SORT === "type") return String(a.type || "").localeCompare(String(b.type || ""));
+      return (b.cpu || 0) - (a.cpu || 0);
+    });
+    var procRows = sorted.map(function (p) {
+      /* 进程树的其余进程（Agent / MCP / 任务进程）直接列可执行名基名（主进程已去路径）；Electron 行仍列类型 */
+      var pname = p.type === "Process" ? String(p.service || "Process") : String(p.type || "?") + (p.service ? L("（服务）", " (service)") : "");
+      return "<tr><td data-label=\"" + zuRcEsc(L("进程", "Process")) + '">' + zuRcEsc(pname) + "</td>" +
+        '<td data-label="PID">' + zuRcEsc(zuRcFmtInt(p.pid)) + "</td>" +
+        '<td data-label="' + zuRcEsc(L("CPU", "CPU")) + '">' + (typeof p.cpu === "number" ? p.cpu.toFixed(1) + "%" : "—") + "</td>" +
+        '<td data-label="' + zuRcEsc(L("工作集", "Working set")) + '">' + (typeof p.rss === "number" ? zuRcFmtBytesFull(p.rss) : "—") + "</td></tr>";
+    }).join("");
+    var procTbl = procRows ? zuRcTipTbl([L("进程", "Process"), "PID", L("CPU", "CPU"), L("工作集", "WS")], [])
+      .replace("<tbody></tbody>", "<tbody>" + procRows + "</tbody>")
+      : '<div class="zu-rc-note">' + zuRcEsc(ps && ps.state === "loading" ? L("采集中…", "sampling…") : L("暂无进程明细", "no process detail yet")) + "</div>";
+    var sortSel = '<select class="zu-rc-sel" data-zu-rc-sort aria-label="' + zuRcEsc(L("排序方式", "Sort by")) + '">' +
+      ["cpu", "memory", "type"].map(function (k) {
+        return '<option value="' + k + '"' + (ZU_RC_TIP_SORT === k ? " selected" : "") + ">" +
+          zuRcEsc(k === "cpu" ? L("按 CPU", "by CPU") : k === "memory" ? L("按内存", "by memory") : L("按类型", "by type")) + "</option>";
+      }).join("") + "</select>";
+    var truncNote = total > list.length
+      ? zuRcEsc(L("显示 " + list.length + " / " + total + " 个进程（超出省略）", "Showing " + list.length + " of " + total + " processes"))
+      : zuRcEsc(L("进程数为真实明细行数", "count equals listed rows"));
+    var procSec = zuRcTipSec(zuRcEsc(L("进程明细", "Processes")), sortSel) + procTbl +
+      '<div class="zu-rc-note">' + truncNote + zuRcEsc(L("。CPU 同系统归一化；工作集之和并非独占物理内存。", ". CPU is normalized like the system scope; working sets are not exclusive physical memory.")) + "</div>";
+    var fv = zuRcTipFrameView();
+    var commit = perf && perf.commit && typeof perf.commit.rate === "number" ? " · " + zuRcFmtInt(perf.commit.rate) + L(" 次/s", "/s") : "";
+    var winPerf = zuRcTipSec(zuRcEsc(L("窗口性能", "Window performance"))) +
+      zuRcTipKv(zuRcEsc(L("帧 P95 / 投影提交", "Frame P95 / commits")), zuRcTipVal(fv) + zuRcEsc(commit)) +
+      zuRcTipInfo(zuRcEsc(L("「应用」= ZCode 整棵进程树（主进程、渲染、GPU、Agent、MCP 与它们拉起的任务进程）。网络按进程的累计收发字节定时差分（默认 10 秒一次）；进程 I/O 是物理磁盘读写（命中缓存的读不计）；GPU 时间占比 = 进程树的 GPU 时间 ÷ 全部进程 × 设备利用率。宿主 Renderer 帧观测不代表浏览器 guest 内部性能。",        "'App' is the whole ZCode process tree (main process, renderers, GPU, Agent, MCP and the task processes they spawn). Network is per-process byte counters sampled at a fixed interval (10 s by default); process I/O is physical disk traffic (cache hits don't count); GPU time share = the tree's GPU time ÷ all processes × device utilization. Host Renderer frame observation says nothing about browser guest internals.")));
+    return cards + netIo + procSec + winPerf + zuRcTipTrendBlock("cpu", "electron", false);
+  }
+
+  /* ---------- 插件 Tab：共享进程头 + 三卡 + 存储明细 + 任务耗时表 + 注记 ---------- */
+  function zuRcTipPlugin() {
+    var sc = zuRcTipScopes(), has = false, i;
+    for (i = 0; i < sc.length; i++) if (sc[i].id === "plugin") has = true;
+    if (!has) return zuRcTipInfo(zuRcEsc(L("插件范围未启用。", "Plugin scope is disabled.")));
+    var cpu = zuRcTipView("cpu", "plugin", true), mem = zuRcTipView("memory", "plugin", true), sto = zuRcTipView("storage", "plugin", true);
+    var shared = cpu.state === "unavailable" && cpu.reason === "shared-process";
+    var head = '<div class="zu-rc-kv" style="padding-top:0"><span class="zu-rc-rowic">' + zuRcIcon("puzzle") +
+      '<span style="font-weight:600;color:var(--color-tooltip-foreground,#fafafa)">Token Usage Statusbar</span></span>' +
+      '<span class="zu-rc-pill">' + zuRcEsc(L("共享进程", "shared process")) + "</span></div>";
+    var cards = '<div class="zu-rc-statgrid">' +
+      zuRcTipStat(zuRcEsc(L("可归属 CPU", "Attributable CPU")), zuRcEsc(shared ? "—" : cpu.full || cpu.text), zuRcEsc(cpu.reasonText || L("可归属独立进程", "own processes only")), shared ? "zu-rc-dim" : cpu.cls ? "zu-rc-" + cpu.cls : "", cpu.pct) +
+      zuRcTipStat(zuRcEsc(L("独立内存", "Own memory")), zuRcEsc(shared ? "—" : mem.full || mem.text), zuRcEsc(mem.reasonText || L("可归属独立进程", "own processes only")), shared ? "zu-rc-dim" : mem.cls ? "zu-rc-" + mem.cls : "") +
+      zuRcTipStat(zuRcEsc(L("插件存储", "Plugin storage")), zuRcEsc(sto.full || sto.text), zuRcEsc(L("自有目录实测口径", "own directories, measured")), "zu-rc-purple", sto.pct) +
+      "</div>";
+    var shareInfo = zuRcTipInfo(zuRcEsc(L("插件与宿主共享 Electron 进程。无法准确拆分的 CPU 和内存显示 —，不将整个宿主资源归为插件。", "The plugin shares Electron processes with the host. CPU/memory that cannot be isolated shows —; host resources are never attributed to the plugin.")));
+    /* 存储明细：dirs 逐行（label 由主进程给出，含 SQLite/WAL/缓存/日志）；请求层网络与服务进程 */
+    var stoRows = "";
+    var ss = zuRcStoreSample("storage", "plugin");
+    if (ss && ss.detail && Array.isArray(ss.detail.dirs) && ss.detail.dirs.length) {
+      stoRows = ss.detail.dirs.map(function (d) {
+        if (!d) return "";
+        return zuRcTipKv(zuRcEsc(String(d.label || d.id || "?")), (d.shared ? "≈" : "") + zuRcEsc(zuRcFmtBytesFull(d.bytes)));
+      }).join("");
+    } else if (sto.state === "ok") {
+      stoRows = zuRcTipKv(zuRcEsc(L("合计", "Total")), zuRcEsc(sto.full || sto.text));
+    } else {
+      stoRows = '<div class="zu-rc-note">' + zuRcEsc(sto.reasonText || L("采集中…", "sampling…")) + "</div>";
+    }
+    var net = zuRcTipView("network", "plugin", true), proc = zuRcTipView("processes", "plugin", true), upt = zuRcTipView("uptime", "plugin", true);
+    var stoSec = zuRcTipSec(zuRcEsc(L("存储明细", "Storage detail"))) + stoRows +
+      zuRcTipKv(zuRcEsc(L("网络下载 / 上传", "Network down / up")), zuRcTipVal(net) + (net.partial ? zuRcEsc(L("（请求层）", " (request layer)")) : "")) +
+      zuRcTipKv(zuRcEsc(L("可识别服务进程 / 运行时长", "Service processes / uptime")), zuRcTipVal(proc) + " · " + zuRcTipVal(upt));
+    /* 任务耗时表：performance:plugin 样本 detail.tasks（插桩名单），按 P95 降序前 8 行 */
+    var tsk = zuRcStoreSample("performance", "plugin");
+    var tasks = tsk && tsk.detail && Array.isArray(tsk.detail.tasks) ? tsk.detail.tasks : null;
+    var taskRows = "";
+    if (tasks && tasks.length) {
+      taskRows = tasks.slice().sort(function (a, b) { return (b.p95 || 0) - (a.p95 || 0); }).slice(0, 8).map(function (t) {
+        function ms(v) { return typeof v === "number" && isFinite(v) ? zuRcFmtMs(v) : "—"; }
+        return '<tr><td data-label="' + zuRcEsc(L("任务", "Task")) + '">' + zuRcEsc(String(t.name || "?")) + "</td>" +
+          '<td data-label="' + zuRcEsc(L("次数", "Count")) + '">' + zuRcEsc(zuRcFmtInt(t.count)) + "</td>" +
+          '<td data-label="' + zuRcEsc(L("均值", "Avg")) + '">' + zuRcEsc(ms(t.avg)) + "</td>" +
+          '<td data-label="P95">' + zuRcEsc(ms(t.p95)) + "</td>" +
+          '<td data-label="' + zuRcEsc(L("最大", "Max")) + '">' + zuRcEsc(ms(t.max)) + "</td></tr>";
+      }).join("");
+    }
+    var taskSec = zuRcTipSec(zuRcEsc(L("插件自身任务耗时 · ms", "Plugin task timings · ms"))) +
+      (taskRows ? zuRcTipTbl([L("任务", "Task"), L("次数", "Count"), L("均值", "Avg"), "P95", L("最大", "Max")], []).replace("<tbody></tbody>", "<tbody>" + taskRows + "</tbody>")
+        : '<div class="zu-rc-note">' + zuRcEsc(tsk ? L("本周期暂无 ≥8ms 的插桩任务", "no instrumented tasks ≥8ms this period") : L("性能观测未发布任务样本", "no task samples published")) + "</div>");
+    var perf = zuRcTipPerfSnap();
+    var ipc = "—";
+    if (perf && perf.notify && typeof perf.notify.count === "number") {
+      ipc = zuRcFmtInt(perf.notify.count) + L(" 次", "") + (perf.notify.lastAgoMs != null ? " · " + L("最近 ", "last ") + zuRcTipAge(Math.round(perf.notify.lastAgoMs / 1000)) + L(" 前", " ago") : "");
+    }
+    var pv = zuRcTipView("performance", "plugin", true);
+    var tail = zuRcTipKv(zuRcEsc(L("IPC 推送 / 任务 P95", "IPC pushes / task P95")), zuRcEsc(ipc) + " · " + zuRcEsc(pv.full || pv.text)) +
+      '<div class="zu-rc-note">' + zuRcEsc(L("插桩是任务墙钟耗时，非 CPU 时间；仅展示可归属数据。", "Instrumented values are task wall-clock times, not CPU time; only attributable data is shown.")) + "</div>";
+    return head + cards + shareInfo + stoSec + taskSec + tail;
+  }
+
+  /* ---------- 性能 Tab：三卡 + 30s 帧柱状图 + 六卡 + 保护状态 + 聚合趋势 ---------- */
+  function zuRcTipPerf() {
+    var cfg = zuRcCfg(), perf = zuRcTipPerfSnap();
+    if (!cfg.observe || !perf || !perf.started) {
+      return zuRcTipInfo(L("性能观测已关闭；无数据。开启 ⚙ → 资源与性能中心 → 性能观测后才有实时帧样本。", "Performance observation is off; no data. Enable it under ⚙ → Resources & performance → Observation."), true);
+    }
+    if (perf.observations && !perf.observations.frame) {
+      return zuRcTipInfo(L("帧采集观测项已关闭；无有效实时帧样本。", "The frame observation item is off; no live frame samples."), true);
+    }
+    var f = perf.frame || {}, lt = perf.longTask || {}, cm = perf.commit || {};
+    var p95 = typeof f.p95 === "number" ? zuRcFmtMs(f.p95) : "—";
+    var p95Cls = typeof f.p95 === "number" ? (f.p95 >= cfg.thresholds.badMs ? "zu-rc-red" : f.p95 >= cfg.thresholds.warnMs ? "zu-rc-yellow" : "zu-rc-green") : "zu-rc-dim";
+    var ltTxt = lt.supported ? zuRcFmtInt(lt.count) + L(" 次", "") : "—";
+    var ltCls = lt.supported && lt.count > 0 ? "zu-rc-yellow" : "";
+    var cmTxt = typeof cm.rate === "number" ? zuRcFmtInt(cm.rate) + L(" 次/s", "/s") : "—";
+    var cards = '<div class="zu-rc-statgrid">' +
+      zuRcTipStat(zuRcEsc(L("帧间隔 P95", "Frame P95")), zuRcEsc(p95), zuRcEsc(L("宿主窗口 · 30 秒", "host window · 30s")), p95Cls) +
+      zuRcTipStat(zuRcEsc(L("长任务", "Long tasks")), zuRcEsc(ltTxt), zuRcEsc("≥" + cfg.thresholds.warnMs + "ms · " + L("本周期", "this period")), ltCls) +
+      zuRcTipStat(zuRcEsc(L("投影提交", "Commits")), zuRcEsc(cmTxt), zuRcEsc(L("负载，不是帧率", "load, not frame rate")), "zu-rc-blue") +
+      "</div>";
+    var bars = zuRcTipSec(zuRcEsc(L("帧间隔趋势 · ms", "Frame interval trend · ms")), '<span class="zu-rc-note" style="margin:0">' + zuRcEsc(L("最近 30 秒", "last 30s")) + "</span>") + zuRcTipFrameBars();
+    function ms(v) { return typeof v === "number" ? zuRcFmtMs(v) : "—"; }
+    var six = '<div class="zu-rc-statgrid" style="margin-top:7px">' +
+      zuRcTipStat(zuRcEsc(L("帧 P50", "Frame P50")), zuRcEsc(ms(f.p50)), zuRcEsc(L("30 秒窗口", "30s window"))) +
+      zuRcTipStat(zuRcEsc(L("最近最长帧", "Longest frame")), zuRcEsc(ms(f.max)), zuRcEsc(L("30 秒窗口", "30s window")), typeof f.max === "number" && f.max >= cfg.thresholds.badMs ? "zu-rc-red" : "") +
+      zuRcTipStat(zuRcEsc(L("滚动帧 P95", "Scroll P95")), zuRcEsc(ms(perf.scroll && perf.scroll.p95)), zuRcEsc(L("滚动后 200ms", "200ms after scroll"))) +
+      zuRcTipStat(zuRcEsc(L("输入响应代理", "Input latency proxy")), zuRcEsc(ms(perf.input && perf.input.p95)), zuRcEsc(L("按键至下一 rAF", "keypress to next rAF"))) +
+      zuRcTipStat(zuRcEsc(L("DOM 节点", "DOM nodes")), zuRcEsc(perf.dom && perf.dom.count != null ? zuRcFmtInt(perf.dom.count) : "—"), zuRcEsc(L("低频采样", "low-frequency"))) +
+      zuRcTipStat(zuRcEsc(L("补页耗时", "Backfill cost")), zuRcEsc(function () {
+        if (!perf.older || !Array.isArray(perf.older.events) || !perf.older.events.length) return "—";
+        var last = perf.older.events[perf.older.events.length - 1];
+        return last && typeof last.ms === "number" ? zuRcFmtMs(last.ms) : "—";
+      }()), zuRcEsc(L("最近一次", "most recent"))) +
+      "</div>";
+    /* 性能保护状态：模式 tag + 预算 / 宿主通知合并 / 当前保护 / 外部冲突 */
+    var conf = zuRcTipConflict();
+    var stList = zuRcTipPatchStatus(), i, applied = 0, thr = null;
+    for (i = 0; i < stList.length; i++) {
+      if (stList[i].patchId === "throttle") thr = stList[i];
+      if (stList[i].appliedState === "applied") applied++;
+    }
+    var modeTxt = conf ? L("冲突暂停", "Paused (conflict)") : cfg.protectionMode === "observe" ? L("仅观测", "Observe only") : cfg.protectionMode === "balanced" ? L("均衡", "Balanced") : L("自定义", "Custom");
+    var thrTxt = conf ? L("冲突暂停", "paused") : thr && thr.appliedState === "applied" ? L("合并生效 · ", "merging · ") + cfg.throttleMs + "ms" : L("未接管", "not intercepting");
+    var curTxt = conf ? L("外部 lagfix 冲突", "external lagfix conflict") : cfg.protectionMode === "observe" ? L("只读观测", "read-only observation") : L("已生效 ", "applied ") + applied + L(" 项", "");
+    /* 单向转义：先拼原文，出口一次性 zuRcEsc（内层不再转义） */
+    var conflictTxt = conf ? zuRcEsc(L("检测到外部 zcode-lagfix 信号（", "external zcode-lagfix signals detected (") +
+      (conf.signals || []).map(function (s) { return String(s && s.id || s || "?"); }).join(", ") + ") · " + zuRcTipClock(conf.since || Date.now()))
+      : zuRcEsc(L("未检测到", "none detected"));
+    var protect = zuRcTipSec(zuRcEsc(L("性能保护状态", "Performance protection")), '<span class="zu-rc-tag ' + (conf ? "zu-rc-yellow" : "") + '">' + zuRcEsc(modeTxt) + "</span>") +
+      zuRcTipKv(zuRcEsc(L("插件自身预算", "Plugin own budget")), zuRcEsc(L("保留既有自适应治理", "existing adaptive governance kept"))) +
+      zuRcTipKv(zuRcEsc(L("宿主通知合并", "Host notify merge")), zuRcEsc(thrTxt)) +
+      zuRcTipKv(zuRcEsc(L("当前保护", "Current protection")), zuRcEsc(curTxt)) +
+      zuRcTipKv(zuRcEsc(L("外部冲突", "External conflict")), conflictTxt, conf ? "zu-rc-yellow" : "") +
+      zuRcTipInfo(zuRcEsc(L("帧间隔属于当前 Renderer；窗口冻结期间无法实时更新，恢复后才可呈现检测到的停顿。", "Frame intervals belong to this Renderer; a frozen window cannot update live, and detected stalls only appear after it recovers.")));
+    var agg = cfg.history ? zuRcTipTrendBlock("performance", "electron", true) : "";
+    return cards + bars + six + protect + agg;
+  }
+
+  /* ---------- 诊断 Tab：事件时间线（筛选/展开 + 资源快照时间差）+ 边界说明 ---------- */
+  var ZU_RC_TIP_EVT_NAMES = {
+    frame: ["帧停顿", "Frame stall", "activity"], longtask: ["长任务", "Long task", "activity"],
+    laf: ["长帧 / 强制布局", "Long frame / forced layout", "activity"], input: ["滚动 / 输入", "Scroll / input", "performance"],
+    pane: ["侧栏开合", "Sidebar toggle", "panel"], switch: ["会话切换", "Session switch", "refresh"],
+    refocus: ["回前台", "Refocus", "monitor"], browser: ["浏览器面板", "Browser panel", "app"],
+    task: ["插件慢任务", "Plugin slow task", "clock"], timer: ["第三方定时器", "Third-party timer", "clock"],
+    older: ["历史补页", "History backfill", "list"], anchor: ["滚动锚点", "Scroll anchor", "search"]
+  };
+  function zuRcTipEvtName(k) {
+    var n = ZU_RC_TIP_EVT_NAMES[k];
+    return n ? L(n[0], n[1]) : k;
+  }
+  function zuRcTipEvtVal(e) {
+    var v = e.v || {};
+    if (e.k === "older" && e.ctx && e.ctx.mode === "wrapped") return L("补页 ", "load older ") + zuRcFmtMs(v.ms) + (v.ok ? "" : L(" · 失败", " · failed"));
+    if (typeof v.ms === "number") {
+      if (e.k === "task" && e.ctx && e.ctx.name) return String(e.ctx.name) + " " + zuRcFmtMs(v.ms);
+      return zuRcFmtMs(v.ms);
+    }
+    if (e.k === "pane") return v.open ? L("打开 " + v.w + "px", "open " + v.w + "px") : L("关闭", "closed");
+    if (e.k === "switch") return L("切换", "switch");
+    if (e.k === "older") return v.prepend ? L("向上补页≈", "prepend ≈") + (typeof v.px === "number" ? v.px : "?") + "px" : L("首行变化", "first row changed");
+    if (e.k === "anchor") return (typeof v.d === "number" ? v.d : "?") + "px";
+    if (e.k === "browser") {
+      var bits = [];
+      if (v.focus != null) bits.push(L("焦点 " + v.focus, "focus " + v.focus));
+      if (v.webview != null) bits.push(v.webview ? L("guest 选中", "guest selected") : L("guest 未选中", "guest not selected"));
+      return bits.join(" · ") || "—";
+    }
+    if (e.k === "timer") return zuRcFmtMs(v.ms) + (v.iv ? L(" · 周期", " · interval") : "");
+    return "—";
+  }
+  function zuRcTipEvtDetail(e) {
+    var v = e.v || {}, bits = [];
+    if (typeof v.ms === "number") bits.push("ms=" + zuRcFmtMs(v.ms));
+    if (typeof v.styleMs === "number" && v.styleMs >= 0) bits.push(L("强制布局 ", "style ") + zuRcFmtMs(v.styleMs));
+    if (e.ctx && typeof e.ctx.src === "string") bits.push("src: " + String(e.ctx.src).slice(0, 40));
+    if (e.ctx && typeof e.ctx.lag === "number" && e.ctx.lag >= 0) bits.push(L("交互到长帧 ", "interaction-to-frame ") + zuRcFmtMs(e.ctx.lag));
+    if (e.k === "older") {
+      if (e.ctx && e.ctx.mode === "wrapped") {
+        bits.push(L("行 ", "rows ") + (v.rowsBefore == null ? "?" : v.rowsBefore) + "→" + (v.rowsAfter == null ? "?" : v.rowsAfter) + " · " +
+          (e.ctx.trigger === "initial" ? L("首调 / 刚挂载", "initial / just mounted") : e.ctx.trigger === "scroll" ? L("滚动触发", "scroll") : L("触发未知", "trigger unknown")) +
+          (v.ok ? L(" · 已返回（行数没变不等于加载成功）", " · returned (unchanged rows is not success)") : L(" · 失败", " · failed")));
+      } else if (v.prepend) bits.push(L("更早的行进入上方、锚行下移 ", "older rows appeared above; anchor row moved down ") + (typeof v.px === "number" ? v.px : "?") + "px" + L("；推断，行数不可得", "; inferred, row count unavailable"));
+      else bits.push(L("只证首行变化，方向与行数不可得", "first-row change only; direction and row count unavailable"));
+    }
+    /* 相关资源快照时间差：仅陈述相关性，不自动归责 */
+    var refs = [["cpu", "system"], ["memory", "system"], ["performance", "electron"]], i, s;
+    for (i = 0; i < refs.length; i++) {
+      s = zuRcStoreSample(refs[i][0], refs[i][1]);
+      if (s && typeof s.sampledAt === "number") {
+        var d = Math.round((e.t - s.sampledAt) / 1000);
+        bits.push((refs[i][0] === "performance" ? "frame" : refs[i][0]) + " " +
+          (d >= 0 ? L("早于事件 " + d + "s", d + "s before event") : L("晚于事件 " + (-d) + "s", (-d) + "s after event")));
+      }
+    }
+    if (bits.length) bits.push(L("（仅时间相关）", "(time correlation only)"));
+    var q = e.q === "estimated" ? L("估算", "estimated") : e.q === "correlation" ? L("相关", "correlation") : L("实测", "measured");
+    return (bits.length ? zuRcEsc(bits.join(" · ")) + "<br>" : "") +
+      '<span class="zu-rc-note" style="margin:0">' + zuRcEsc(L("证据质量：相关性 / ", "Evidence quality: correlation / ")) + zuRcEsc(q) +
+      zuRcEsc(L(" · 不能自动归责", " · cannot attribute blame automatically")) + "</span>";
+  }
+  function zuRcTipDiag() {
+    var events = typeof zuRcStoreEvents === "function" ? zuRcStoreEvents() : [];
+    if (ZU_RC_TIP_FILTER !== "all") events = events.filter(function (e) { return e.k === ZU_RC_TIP_FILTER; });
+    var kinds = [], i;
+    var all = typeof zuRcStoreEvents === "function" ? zuRcStoreEvents() : [];
+    for (i = 0; i < all.length; i++) if (kinds.indexOf(all[i].k) < 0) kinds.push(all[i].k);
+    var opts = '<option value="all"' + (ZU_RC_TIP_FILTER === "all" ? " selected" : "") + ">" + zuRcEsc(L("全部场景", "All scenarios")) + "</option>" +
+      kinds.map(function (k) { return '<option value="' + zuRcEsc(k) + '"' + (ZU_RC_TIP_FILTER === k ? " selected" : "") + ">" + zuRcEsc(zuRcTipEvtName(k)) + "</option>"; }).join("");
+    var rows;
+    if (!events.length) {
+      rows = '<div class="zu-rc-note">' + zuRcEsc(all.length ? L("当前筛选暂无事件", "no events match this filter") : L("暂无性能事件 · 事件随观测自动记录", "no performance events yet · events are recorded automatically while observing")) + "</div>";
+    } else {
+      rows = events.slice().reverse().map(function (e) {
+        var key = e.k + "@" + e.t;
+        var warn = typeof (e.v && e.v.ms) === "number" && e.v.ms >= zuRcCfg().thresholds.warnMs;
+        var open = ZU_RC_TIP_EVTKEY === key;
+        var w = e.w ? String(e.w).slice(0, 6) : "—";
+        return '<button type="button" class="zu-rc-ev" data-zu-rc-event="' + zuRcEsc(key) + '" aria-expanded="' + open + '">' +
+          zuRcIcon((ZU_RC_TIP_EVT_NAMES[e.k] || [])[2] || "activity") +
+          '<span style="flex:1;min-width:0"><span class="zu-rc-evn">' + zuRcEsc(zuRcTipEvtName(e.k)) + '</span><span class="zu-rc-emeta">' +
+          zuRcEsc(zuRcTipClock(e.t)) + " · " + zuRcEsc(L("窗口 ", "win ") + w) + "</span></span>" +
+          '<span class="zu-rc-evv ' + (warn ? "zu-rc-yellow" : "") + '">' + zuRcEsc(zuRcTipEvtVal(e)) + "</span>" +
+          zuRcIcon(open ? "up" : "down") + "</button>" +
+          (open ? '<div class="zu-rc-evd">' + zuRcTipEvtDetail(e) + "</div>" : "");
+      }).join("");
+    }
+    return zuRcTipSec(zuRcEsc(L("性能事件时间线", "Performance event timeline")), '<select class="zu-rc-sel" data-zu-rc-diagfilter aria-label="' + zuRcEsc(L("场景筛选", "Filter scenarios")) + '">' + opts + "</select>") +
+      '<div class="zu-rc-note" style="margin:0 0 6px">' + zuRcEsc(L("本窗口 · 匿名会话 · 本地样本", "this window · anonymized sessions · local samples")) + "</div>" +
+      rows +
+      zuRcTipSec(zuRcEsc(L("诊断边界", "Diagnosis boundary"))) +
+      zuRcTipInfo(zuRcEsc(L("稳定浏览器组排除回前台 3 秒和同窗口切换后 30 秒候选；P95 仍是 30 秒窗口，可能包含更早尖峰。第三方定时器归因默认关闭。展开的时间差仅陈述相关性，不自动归责。", "Stable browser buckets exclude refocus within 3s and same-window switches within 30s; P95 still uses a 30s window and may contain earlier spikes. Third-party timer attribution is off by default. Time deltas describe correlation only, never blame.")));
+  }
+
+  /* ---------- 渲染（签名幂等 + 保留滚动/焦点/交互态） ---------- */
+  function zuRcTipTabs() {
+    var all = [["overview", L("总览", "Overview")], ["system", L("系统", "System")], ["electron", L("应用", "App")],
+      ["plugin", L("插件", "Plugin")], ["performance", L("性能", "Performance")], ["diagnostics", L("诊断", "Diagnostics")]];
+    var sc = zuRcTipScopes(), out = [], i;
+    for (i = 0; i < all.length; i++) {
+      if (["system", "electron", "plugin"].indexOf(all[i][0]) >= 0 && sc.map(function (s) { return s.id; }).indexOf(all[i][0]) < 0) continue;
+      out.push(all[i]);
+    }
+    return out;
+  }
+  /* 默认 Tab：仅 C 皮肤（单范围切换）跟随当前范围；A/B（融合双范围）一律总览（plans/01） */
+  function zuRcTipDefaultTab() {
+    var cfg = zuRcCfg();
+    if (cfg.skin !== "C") return "overview";
+    var ids = zuRcTipTabs().map(function (t) { return t[0]; });
+    if (ids.indexOf(cfg.activeScope) >= 0) return cfg.activeScope;
+    return "overview";
+  }
+  function zuRcTipBodyHtml() {
+    if (typeof zuRcStoreView !== "function" || typeof zuRcMetricDef !== "function") {
+      return zuRcTipInfo(L("资源中心模块未加载（分片缺失）。", "Resource center modules are not loaded."), true);
+    }
+    if (ZU_RC_TIP_TAB === "system") return zuRcTipSystem();
+    if (ZU_RC_TIP_TAB === "electron") return zuRcTipElectron();
+    if (ZU_RC_TIP_TAB === "plugin") return zuRcTipPlugin();
+    if (ZU_RC_TIP_TAB === "performance") return zuRcTipPerf();
+    if (ZU_RC_TIP_TAB === "diagnostics") return zuRcTipDiag();
+    return zuRcTipOverview();
+  }
+  function zuRcTipShellHtml() {
+    var st = zuRcTipStatus(), tabs = zuRcTipTabs(), i;
+    if (!tabs.some(function (t) { return t[0] === ZU_RC_TIP_TAB; })) ZU_RC_TIP_TAB = "overview";
+    var tabsHtml = "";
+    for (i = 0; i < tabs.length; i++) {
+      tabsHtml += '<button type="button" class="zu-rc-tab" role="tab" data-zu-rc-tab="' + tabs[i][0] + '" aria-selected="' + (ZU_RC_TIP_TAB === tabs[i][0]) + '">' + zuRcEsc(tabs[i][1]) + "</button>";
+    }
+    var staleNow = st.w === L("数据过期", "Data stale"), age = staleNow ? zuRcTipLastAge() : null;
+    var foot = age != null
+      ? L("最后样本 ", "last sample ") + zuRcTipAge(age) + L(" 前", " ago")
+      : L("本地", "Local") + " · " + Math.round(zuRcCfg().intervalMs / 1000) + "s / " + Math.round(zuRcCfg().diskIntervalMs / 1000) + "s";
+    return "<style>" + ZU_RC_TIP_STYLE + "</style>" +
+      '<div class="zu-rc-head">' + zuRcIcon("activity") +
+      '<span class="zu-rc-title">' + zuRcEsc(L("资源与性能监控", "Resources & performance")) + "</span>" +
+      '<span class="zu-rc-status ' + st.c + '"><i class="zu-rc-dot"></i>' + zuRcEsc(st.w) + "</span>" +
+      '<button type="button" class="zu-rc-ib" data-zu-rc-pin aria-label="' + zuRcEsc(ZU_RC_TIP_PIN ? L("取消固定", "Unpin") : L("固定查看", "Pin")) + '" title="' + zuRcEsc(ZU_RC_TIP_PIN ? L("取消固定", "Unpin") : L("固定查看", "Pin")) + '"' + (ZU_RC_TIP_PIN ? ' style="color:#82aaff"' : "") + ">" + zuRcIcon("pin") + "</button>" +
+      '<button type="button" class="zu-rc-ib" data-zu-rc-settings aria-label="' + zuRcEsc(L("资源与性能中心设置", "Resource center settings")) + '" title="' + zuRcEsc(L("设置", "Settings")) + '">' + zuRcIcon("settings") + "</button>" +
+      '<button type="button" class="zu-rc-ib" data-zu-rc-close aria-label="' + zuRcEsc(L("关闭", "Close")) + '" title="' + zuRcEsc(L("关闭", "Close")) + '">' + zuRcIcon("x") + "</button>" +
+      "</div>" +
+      '<div class="zu-rc-tabs" role="tablist" aria-label="' + zuRcEsc(L("资源详情", "Resource details")) + '">' + tabsHtml + "</div>" +
+      '<div class="zu-rc-body">' + zuRcTipBodyHtml() + "</div>" +
+      '<div class="zu-rc-foot"><span>' + zuRcEsc(foot) + "</span><span>·</span><span>" + zuRcEsc(zuRcTipQuality()) + '</span><button type="button" data-zu-rc-report>' + zuRcEsc(L("诊断报告", "Diagnostics report")) + " " + zuRcIcon("right") + "</button></div>";
+  }
+  function zuRcTipLight() {
+    var lite = false;
+    try { lite = !!(ZU_RC_TIP && ZU_RC_TIP.ownerDocument && ZU_RC_TIP.ownerDocument.querySelector(".zusage-root.zu-light")); } catch (e) { lite = false; }
+    if (lite && !ZU_RC_TIP.getAttribute("data-zusage-light")) ZU_RC_TIP.setAttribute("data-zusage-light", "1");
+    else if (!lite && ZU_RC_TIP.getAttribute("data-zusage-light")) ZU_RC_TIP.removeAttribute("data-zusage-light");
+  }
+  /* 焦点在 tip 内时哪些重建可以落（规格 resource-center-ui.md「Tooltip 重建与焦点的规则」）：
+   * - 用户动作（点页签 / 图钉 / 时段 / 事件行、改下拉框、API 切页签）一律重建。鼠标点按钮会让按钮拿到焦点，
+   *   连它自己触发的重建也冻住的话页签永远切不过去（2026-11-29 用户真机手点才发现；验收脚本切页签走 API，
+   *   七轮都没测到真实点击）。
+   * - 后台刷新（年龄心跳 / store 通知）只在焦点落在表单控件上时冻结，免得冲掉正开着的下拉框或正在输入的内容
+   *   （失焦后下一次刷新再落）；焦点在按钮这类控件上时照常重建——否则鼠标点过一次页签，数据就再也不刷新。
+   * 重建后把焦点还给同一个控件（按 data-zu-rc-* 键归位），键盘用户不丢焦点。 */
+  var ZU_RC_TIP_FOCUS_KEYS = ["data-zu-rc-tab", "data-zu-rc-pin", "data-zu-rc-period", "data-zu-rc-event", "data-zu-rc-retry",
+    "data-zu-rc-report", "data-zu-rc-settings", "data-zu-rc-close", "data-zu-rc-trendmetric", "data-zu-rc-diagfilter", "data-zu-rc-sort"];
+  function zuRcTipFocusKeyOf(el) {
+    if (!el || typeof el.hasAttribute !== "function") return null;
+    for (var i = 0; i < ZU_RC_TIP_FOCUS_KEYS.length; i++) {
+      if (el.hasAttribute(ZU_RC_TIP_FOCUS_KEYS[i])) return { k: ZU_RC_TIP_FOCUS_KEYS[i], v: el.getAttribute(ZU_RC_TIP_FOCUS_KEYS[i]) };
+    }
+    return null;
+  }
+  function zuRcTipFocusRestore(key) {
+    if (!key || !ZU_RC_TIP) return;
+    /* 键名取自固定白名单，可直接拼选择器；键值逐个比对，不拼进选择器（事件行的键含任意字符） */
+    var all = ZU_RC_TIP.querySelectorAll("[" + key.k + "]"), i;
+    for (i = 0; i < all.length; i++) {
+      if (all[i].getAttribute(key.k) === key.v) { try { all[i].focus(); } catch (e) { } return; }
+    }
+  }
+  function zuRcTipRender(reset, user) {
+    if (!ZU_RC_TIP || !ZU_RC_TIP_OPEN) return;
+    var body = ZU_RC_TIP.querySelector(".zu-rc-body");
+    var scroll = reset ? 0 : (body ? body.scrollTop : 0);
+    var active = null, focusInside = false, focusKey = null, focusField = false;
+    try { active = ZU_RC_TIP.ownerDocument.activeElement; } catch (e) { active = null; }
+    if (active && ZU_RC_TIP.contains && ZU_RC_TIP.contains(active)) {
+      focusInside = true;
+      focusKey = zuRcTipFocusKeyOf(active);
+      var atag = String(active.tagName || "").toUpperCase();
+      focusField = atag === "SELECT" || atag === "INPUT" || atag === "TEXTAREA" || active.isContentEditable === true;
+    }
+    var html = zuRcTipShellHtml();
+    ZU_RC_TIP.__zuTipSig = ZU_RC_TIP.__zuTipSig || "";
+    if (html === ZU_RC_TIP.__zuTipSig) { zuRcTipLight(); return; }   /* 内容签名不变不重建 */
+    if (focusInside && !user && focusField) return;   /* 后台刷新不冲表单控件 */
+    ZU_RC_TIP.innerHTML = html;
+    ZU_RC_TIP.__zuTipSig = html;
+    var nb = ZU_RC_TIP.querySelector(".zu-rc-body");
+    if (nb && scroll) { try { nb.scrollTop = scroll; } catch (e) { } }
+    if (focusKey) zuRcTipFocusRestore(focusKey);
+    zuRcTipLight();
+    zuRcTipPlace();
+  }
+  function zuRcTipPlace() {
+    if (!ZU_RC_TIP || !ZU_RC_TIP_OPEN || !ZU_RC_TIP_ANCHOR) return;
+    try {
+      if (!ZU_RC_TIP_ANCHOR.isConnected) return;
+      var r = ZU_RC_TIP_ANCHOR.getBoundingClientRect();
+      var w = ZU_RC_TIP.offsetWidth, h = ZU_RC_TIP.offsetHeight;
+      var vw = window.innerWidth, vh = window.innerHeight;
+      var x = Math.max(8, Math.min(vw - w - 8, r.right - w));
+      var y = Math.min(vh - 40, r.bottom + 7);   /* 锚点（顶栏）下方 */
+      ZU_RC_TIP.style.left = Math.round(x) + "px";
+      ZU_RC_TIP.style.top = Math.round(y) + "px";
+    } catch (e) { try { FATAL.rcTipErr = String((e && e.message) || e); } catch (e2) { } }
+  }
+
+  /* ---------- 打开 / 关闭 / 保活 ---------- */
+  function zuRcTipEnsure() {
+    if (ZU_RC_TIP && ZU_RC_TIP.isConnected) return ZU_RC_TIP;
+    ZU_RC_TIP = document.createElement("div");
+    ZU_RC_TIP.className = "tip zu-rc-tip";
+    ZU_RC_TIP.setAttribute("role", "dialog");
+    ZU_RC_TIP.setAttribute("aria-label", L("资源与性能监控", "Resources & performance"));
+    document.body.appendChild(ZU_RC_TIP);
+    ZU_RC_TIP.addEventListener("mouseenter", zuRcTipOnEnter);
+    ZU_RC_TIP.addEventListener("mouseleave", zuRcTipOnLeave);
+    ZU_RC_TIP.addEventListener("click", zuRcTipOnTap);
+    ZU_RC_TIP.addEventListener("change", zuRcTipOnChange);
+    return ZU_RC_TIP;
+  }
+  function zuRcTipWire() {
+    if (ZU_RC_TIP_WIRED) return;
+    ZU_RC_TIP_WIRED = true;
+    document.addEventListener("pointerdown", zuRcTipOnDown, true);
+    document.addEventListener("keydown", zuRcTipOnKey, true);
+    if (typeof zuRcStoreSubscribe === "function") {
+      zuRcStoreSubscribe(zuRcTipRefresh);
+      ZU_RC_TIP_SUB = true;
+    }
+  }
+  function zuRcTipUnwire() {
+    if (!ZU_RC_TIP_WIRED) return;
+    ZU_RC_TIP_WIRED = false;
+    document.removeEventListener("pointerdown", zuRcTipOnDown, true);
+    document.removeEventListener("keydown", zuRcTipOnKey, true);
+    if (ZU_RC_TIP_SUB && typeof zuRcStoreUnsubscribe === "function") { try { zuRcStoreUnsubscribe(zuRcTipRefresh); } catch (e) { } }
+    ZU_RC_TIP_SUB = false;
+  }
+  /* 停留期间年龄走动：仅打开期间存在的 1s 心跳驱动重渲染（签名幂等：foot 年龄与过期子行文案不变时不写 DOM）。
+   * 用 setTimeout 自续约而不是 setInterval——不新增 interval（轮播分片的「零新增 interval」源码契约覆盖本区段），
+   * 且每拍结算后句柄即清零，关闭 / dispose / stale 时下一拍不再续约。 */
+  function zuRcTipAgeStart() {
+    if (ZU_RC_TIP_AGE_T || typeof setTimeout !== "function") return;
+    ZU_RC_TIP_AGE_T = setTimeout(function () {
+      ZU_RC_TIP_AGE_T = 0;
+      if (!ZU_RC_TIP_OPEN || stale() || zuRcTipMobile()) return;
+      try { zuRcTipRender(false); } catch (e) { return; }
+      zuRcTipAgeStart();
+    }, 1000);
+    if (ZU_RC_TIP_AGE_T && typeof ZU_RC_TIP_AGE_T.unref === "function") ZU_RC_TIP_AGE_T.unref();
+  }
+  function zuRcTipAgeStop() {
+    if (ZU_RC_TIP_AGE_T) { try { clearTimeout(ZU_RC_TIP_AGE_T); } catch (e) { } ZU_RC_TIP_AGE_T = 0; }
+  }
+  function zuRcTipShow(anchor, tab, metricId, pin) {
+    if (zuRcTipMobile() || !zuRcTipMasterOn()) return;
+    if (typeof window === "undefined" || !document || !document.body) return;
+    if (!anchor || !anchor.isConnected) return;
+    zuRcTipEnsure();
+    zuRcTipWire();
+    ZU_RC_TIP_ANCHOR = anchor;
+    ZU_RC_TIP_PIN = !!pin;
+    ZU_RC_TIP_HOVER = !pin;
+    ZU_RC_TIP_METRIC = metricId || "";
+    ZU_RC_TIP_TAB = tab || zuRcTipDefaultTab();
+    var tabs = zuRcTipTabs();
+    if (!tabs.some(function (t) { return t[0] === ZU_RC_TIP_TAB; })) ZU_RC_TIP_TAB = "overview";
+    clearTimeout(ZU_RC_TIP_CLOSE_T);
+    ZU_RC_TIP_CLOSE_T = 0;
+    ZU_RC_TIP_OPEN = true;
+    /* MAJOR-1：打开即申请放宽采样（details 全指标）——空闲窗口无人搭车也要立即生效；sig 去重幂等 */
+    try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(); } catch (eWr) { }
+    ZU_RC_TIP.__zuTipSig = "";
+    zuRcTipRender(true, true);   /* 打开 / API 切页签：用户动作，不受焦点冻结 */
+    ZU_RC_TIP.style.display = "flex";
+    zuRcTipPlace();
+    zuRcTipAgeStart();
+  }
+  /* 关闭请求：hover 打开（非固定）→ 260ms 宽限（移入浮层即取消）；固定 / Esc / 外点 → 立即 */
+  function zuRcTipHide() {
+    if (!ZU_RC_TIP_OPEN) return;
+    if (ZU_RC_TIP_HOVER && !ZU_RC_TIP_PIN) {
+      if (ZU_RC_TIP_CLOSE_T) return;
+      ZU_RC_TIP_CLOSE_T = setTimeout(function () { ZU_RC_TIP_CLOSE_T = 0; zuRcTipHideNow(); }, 260);
+      return;
+    }
+    zuRcTipHideNow();
+  }
+  function zuRcTipHideNow() {
+    zuRcTipAgeStop();
+    clearTimeout(ZU_RC_TIP_CLOSE_T);
+    ZU_RC_TIP_CLOSE_T = 0;
+    ZU_RC_TIP_OPEN = false;
+    /* MAJOR-1：关闭即收回放宽（details 回落）——GPU/温度/电池/进程等采集器不用等下一个无关重算 */
+    try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(); } catch (eWr2) { }
+    ZU_RC_TIP_PIN = false;
+    ZU_RC_TIP_HOVER = false;
+    ZU_RC_TIP_ANCHOR = null;
+    ZU_RC_TIP_EVTKEY = "";
+    if (ZU_RC_TIP) ZU_RC_TIP.style.display = "none";
+  }
+  function zuRcTipIsOpen() { return !!ZU_RC_TIP_OPEN; }
+  function zuRcTipWants() { return { want: !!ZU_RC_TIP_OPEN, details: !!ZU_RC_TIP_OPEN }; }
+  function zuRcTipDispose() {
+    zuRcTipUnwire();
+    zuRcTipAgeStop();
+    clearTimeout(ZU_RC_TIP_CLOSE_T);
+    ZU_RC_TIP_CLOSE_T = 0;
+    ZU_RC_TIP_OPEN = false;
+    ZU_RC_TIP_PIN = false;
+    ZU_RC_TIP_HOVER = false;
+    ZU_RC_TIP_ANCHOR = null;
+    ZU_RC_TIP_EVTKEY = "";
+    if (ZU_RC_TIP) {
+      ZU_RC_TIP.removeEventListener("mouseenter", zuRcTipOnEnter);
+      ZU_RC_TIP.removeEventListener("mouseleave", zuRcTipOnLeave);
+      ZU_RC_TIP.removeEventListener("click", zuRcTipOnTap);
+      ZU_RC_TIP.removeEventListener("change", zuRcTipOnChange);
+      try { ZU_RC_TIP.remove(); } catch (e) { }
+      ZU_RC_TIP = null;
+    }
+  }
+  function zuRcTipOnEnter() { clearTimeout(ZU_RC_TIP_CLOSE_T); ZU_RC_TIP_CLOSE_T = 0; }   /* 进入浮层保活 */
+  function zuRcTipOnLeave() {
+    if (!ZU_RC_TIP_OPEN || ZU_RC_TIP_PIN) return;
+    clearTimeout(ZU_RC_TIP_CLOSE_T);
+    ZU_RC_TIP_CLOSE_T = setTimeout(function () { ZU_RC_TIP_CLOSE_T = 0; zuRcTipHideNow(); }, 260);
+  }
+  /* 外点关闭（Esc 优先级：设置面板 > 资源中心菜单 > tooltip——有更高层浮层开着时不抢） */
+  function zuRcTipOnDown(e) {
+    if (!ZU_RC_TIP_OPEN || stale()) return;
+    var t = e && e.target;
+    if (ZU_RC_TIP.contains && t && ZU_RC_TIP.contains(t)) return;
+    if (t && t.closest && t.closest(".zu-rc-root,.zu-rc-menu")) return;   /* 顶栏锚点/菜单上的点击由顶栏协议处理 */
+    zuRcTipHideNow();
+  }
+  function zuRcTipOnKey(e) {
+    if (!ZU_RC_TIP_OPEN || stale()) return;
+    if (!e || e.key !== "Escape") return;
+    try {
+      if (document.querySelector(".zusage-panel.open")) return;   /* 设置面板优先 */
+      if (document.querySelector(".zu-rc-menu")) return;          /* 顶栏菜单优先 */
+    } catch (e2) { }
+    zuRcTipHideNow();
+  }
+  function zuRcTipRefresh() {
+    if (!ZU_RC_TIP_OPEN || stale() || zuRcTipMobile()) return;
+    zuRcTipRender(false);
+  }
+
+  /* ---------- 设置入口：复用 09 分片既有开启链（gear.click 打开面板 → 导航项点击=activateSettingsSec），
+   * 子页经 05-resmon-settings 的 zuRcSetOpenSub（幂等：写 Tab 键 + 置子页 + 重渲染分区；不再依赖
+   * querySelector('[data-zu-rc-sub=…]) 的生产端）。子 Tab 键写裸字符串（读取端双编码兼容保留）。 */
+  function zuRcTipOpenSettings(sub) {
+    try {
+      if (sub) { try { lsSet("zusage3.resTab", sub); } catch (eLS) { } }
+      var panel = document.querySelector(".zusage-panel.zu-settings.open");
+      if (!panel) {
+        var gears = document.querySelectorAll(".zu-gear"), i, gear = null;
+        for (i = 0; i < gears.length; i++) if (gears[i].isConnected) { gear = gears[i]; break; }
+        if (gear) gear.click();   /* 既有开启路径：syncPanel / 红点 ack / 定位全在原监听里 */
+        panel = document.querySelector(".zusage-panel.zu-settings.open");
+      }
+      if (!panel) return;
+      var nav = panel.querySelector('.zu-navitem[data-sec="resmon"]');
+      if (nav && !nav.hasAttribute("aria-current")) nav.click();   /* 面板委托 → activateSettingsSec("resmon") */
+      else if (nav) nav.focus();
+      if (sub && typeof zuRcSetOpenSub === "function") zuRcSetOpenSub(sub);
+    } catch (e) { try { FATAL.rcTipSettings = String((e && e.message) || e); } catch (e2) { } }
+  }
+
+  /* ---------- 交互委托：交互响应同步落地（不用 rAF 合并关键路径） ---------- */
+  function zuRcTipOnTap(e) {
+    if (stale() || !ZU_RC_TIP_OPEN) return;
+    var el = e.target && e.target.closest ? e.target.closest("[data-zu-rc-tab],[data-zu-rc-pin],[data-zu-rc-settings],[data-zu-rc-close],[data-zu-rc-report],[data-zu-rc-event],[data-zu-rc-retry],[data-zu-rc-period]") : null;
+    if (!el) return;
+    var d = el.getAttribute("data-zu-rc-tab");
+    if (d) {
+      ZU_RC_TIP_TAB = d;
+      ZU_RC_TIP_METRIC = "";
+      ZU_RC_TIP_EVTKEY = "";
+      zuRcTipRender(true, true);   /* Tab 切换才重置滚动；用户动作（鼠标点页签时按钮已拿到焦点） */
+      return;
+    }
+    if (el.hasAttribute("data-zu-rc-pin")) {
+      ZU_RC_TIP_PIN = !ZU_RC_TIP_PIN;
+      if (ZU_RC_TIP_PIN) ZU_RC_TIP_HOVER = false;
+      zuRcTipRender(false, true);
+      return;
+    }
+    if (el.hasAttribute("data-zu-rc-settings")) { zuRcTipOpenSettings(""); return; }
+    if (el.hasAttribute("data-zu-rc-close")) { zuRcTipHideNow(); return; }
+    if (el.hasAttribute("data-zu-rc-report")) { zuRcTipOpenSettings("maintenance"); return; }
+    if (el.hasAttribute("data-zu-rc-event")) {
+      var key = el.getAttribute("data-zu-rc-event");
+      ZU_RC_TIP_EVTKEY = ZU_RC_TIP_EVTKEY === key ? "" : key;
+      zuRcTipRender(false, true);
+      return;
+    }
+    if (el.hasAttribute("data-zu-rc-retry")) {
+      if (typeof pluginRequest === "function") { try { pluginRequest("sysmon-refresh", {}); } catch (ePR) { } }
+      return;
+    }
+    if (el.hasAttribute("data-zu-rc-period")) {
+      var p = parseInt(el.getAttribute("data-zu-rc-period"), 10);
+      if (p === 1 || p === 5 || p === 15) ZU_RC_TIP_PERIOD = p;
+      zuRcTipRender(false, true);
+    }
+  }
+  function zuRcTipOnChange(e) {
+    if (stale() || !ZU_RC_TIP_OPEN) return;
+    var el = e.target;
+    if (!el || !el.getAttribute) return;
+    if (el.hasAttribute("data-zu-rc-trendmetric")) {
+      var v = el.value;
+      if (zuRcMetricDef(v)) ZU_RC_TIP_TREND = v;
+      zuRcTipRender(false, true);   /* 改下拉框时焦点就在下拉框上 */
+      return;
+    }
+    if (el.hasAttribute("data-zu-rc-diagfilter")) {
+      ZU_RC_TIP_FILTER = el.value || "all";
+      ZU_RC_TIP_EVTKEY = "";
+      zuRcTipRender(false, true);
+      return;
+    }
+    if (el.hasAttribute("data-zu-rc-sort")) {
+      var v2 = el.value;
+      if (["cpu", "memory", "type"].indexOf(v2) >= 0) ZU_RC_TIP_SORT = v2;
+      zuRcTipRender(false, true);
+    }
+  }

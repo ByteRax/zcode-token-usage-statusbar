@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "quota-client.cjs", "model-puller.cjs")
+SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs")
 USERSCRIPTS = ("zusage-mobile.user.js", "zusage-mobile.debug.user.js")
 USERSCRIPT_SCRIPT = "scripts/build_mobile_userscript.py"
 USERSCRIPT_DIR = "userscripts"   # 工作目录下的构建子目录，快检查结束即删
@@ -82,6 +82,7 @@ def consistency_commands():
     return [("一致性", "build_overlay.py --check", [py, "-B", "scripts/build_overlay.py", "--check"], "build_overlay"),
             ("一致性", "build_quota.py --check", [py, "-B", "scripts/build_quota.py", "--check"], "build_quota"),
             ("一致性", "build_puller.py --check", [py, "-B", "scripts/build_puller.py", "--check"], "build_puller"),
+            ("一致性", "build_sysmon.py --check", [py, "-B", "scripts/build_sysmon.py", "--check"], "build_sysmon"),
             ("一致性", "sync_plugin.py --check", [py, "-B", "sync_plugin.py", "--check"], "sync_plugin")]
 
 

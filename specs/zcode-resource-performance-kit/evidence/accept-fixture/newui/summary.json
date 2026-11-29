@@ -1,0 +1,184 @@
+{
+  "at": "2026-11-29T08:53:09.530Z",
+  "fixture": true,
+  "port": 9334,
+  "overlayVersion": "v498",
+  "counts": {
+    "PASS": 18
+  },
+  "results": [
+    {
+      "id": "topnote-mounted",
+      "status": "PASS",
+      "detail": {
+        "why": "mounted",
+        "text": "顶部入口：已挂载",
+        "cls": "zu-rc-note",
+        "ff": "12px",
+        "color": "oklab(0.869938 0.0000396967 0.0000174046 / 0.6)"
+      }
+    },
+    {
+      "id": "topnote-narrow",
+      "status": "PASS",
+      "detail": {
+        "why": "narrow",
+        "text": "顶部入口：窗口太窄，暂时隐藏；拉宽窗口后自动恢复",
+        "cls": "zu-rc-note",
+        "ff": "12px",
+        "color": "oklab(0.869938 0.0000396967 0.0000174046 / 0.6)"
+      }
+    },
+    {
+      "id": "topnote-live-refresh",
+      "status": "PASS",
+      "detail": {
+        "why": "mounted",
+        "text": "顶部入口：已挂载",
+        "cls": "zu-rc-note",
+        "ff": "12px",
+        "color": "oklab(0.869938 0.0000396967 0.0000174046 / 0.6)"
+      }
+    },
+    {
+      "id": "topnote-remount",
+      "status": "PASS",
+      "detail": {
+        "why": "mounted",
+        "text": "顶部入口：已挂载",
+        "cls": "zu-rc-note",
+        "ff": "12px",
+        "color": "oklab(0.869938 0.0000396967 0.0000174046 / 0.6)"
+      }
+    },
+    {
+      "id": "topnote-empty",
+      "status": "PASS",
+      "detail": {
+        "why": "empty",
+        "text": "顶部入口：全部指标已关闭，入口隐藏",
+        "cls": "zu-rc-note",
+        "ff": "12px",
+        "color": "oklab(0.869938 0.0000396967 0.0000174046 / 0.6)"
+      }
+    },
+    {
+      "id": "topnote-legacy",
+      "status": "PASS",
+      "detail": {
+        "why": "legacy",
+        "text": "顶部入口：未使用（位置选的是原状态栏）",
+        "cls": "zu-rc-note",
+        "ff": "12px",
+        "color": "oklab(0.869938 0.0000396967 0.0000174046 / 0.6)"
+      }
+    },
+    {
+      "id": "topnote-back-to-header",
+      "status": "PASS",
+      "detail": {
+        "why": "mounted",
+        "text": "顶部入口：已挂载",
+        "cls": "zu-rc-note",
+        "ff": "12px",
+        "color": "oklab(0.869938 0.0000396967 0.0000174046 / 0.6)"
+      }
+    },
+    {
+      "id": "topnote-off",
+      "status": "PASS",
+      "detail": {
+        "why": "off",
+        "text": "顶部入口：总开关已关闭",
+        "cls": "zu-rc-note",
+        "ff": "12px",
+        "color": "oklab(0.869938 0.0000396967 0.0000174046 / 0.6)"
+      }
+    },
+    {
+      "id": "probe-idle",
+      "status": "PASS",
+      "detail": {
+        "text": "仅 Windows 可用",
+        "runDisabled": false,
+        "cancelVisible": false,
+        "runVisible": true
+      }
+    },
+    {
+      "id": "probe-busy",
+      "status": "PASS",
+      "detail": {
+        "text": "探测中…",
+        "runDisabled": true,
+        "cancelVisible": true,
+        "runVisible": true
+      }
+    },
+    {
+      "id": "probe-busy-no-duplicate",
+      "status": "PASS",
+      "detail": {
+        "probeReqs": 1
+      }
+    },
+    {
+      "id": "probe-busy-survives-rerender",
+      "status": "PASS",
+      "detail": {
+        "text": "探测中…",
+        "runDisabled": true,
+        "cancelVisible": true,
+        "runVisible": true
+      }
+    },
+    {
+      "id": "probe-cancel",
+      "status": "PASS",
+      "detail": {
+        "text": "已取消",
+        "runDisabled": false,
+        "cancelVisible": false,
+        "runVisible": true
+      }
+    },
+    {
+      "id": "probe-late-result-dropped",
+      "status": "PASS",
+      "detail": {
+        "text": "已取消"
+      }
+    },
+    {
+      "id": "probe-cancel-by-probe-reply",
+      "status": "PASS",
+      "detail": {
+        "text": "已取消",
+        "runDisabled": false,
+        "cancelVisible": false,
+        "runVisible": true
+      }
+    },
+    {
+      "id": "probe-normal-result",
+      "status": "PASS",
+      "detail": {
+        "text": "16:53 · P50 12ms · 最大 180ms · 样本 3 · 疑似停顿"
+      }
+    },
+    {
+      "id": "probe-main-timeout",
+      "status": "PASS",
+      "detail": {
+        "text": "探测超时"
+      }
+    },
+    {
+      "id": "probe-cancel-no-inflight",
+      "status": "PASS",
+      "detail": {
+        "text": "已取消"
+      }
+    }
+  ]
+}

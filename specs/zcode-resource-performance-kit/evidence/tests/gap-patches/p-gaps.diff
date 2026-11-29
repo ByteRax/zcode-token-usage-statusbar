@@ -1,0 +1,233 @@
+--- a/tests/overlay-perf-observe.test.cjs
++++ b/tests/overlay-perf-observe.test.cjs
+@@ -867,4 +867,138 @@
+   assert.equal(env.timers.length, 0, 'stop 之后不得重挂 collect 孤儿定时器');
+   assert.equal(env.rafPending(), 0);
+   assert.ok(env.activePo().length === 0 && env.activeMo().length === 0);
++});
++
++/* ---------- 缺口补强：补页差分分类（P06）、稳定组 3s/30s 与 LoAF 不归 guest（P08）---------- */
++test('补页差分分类（P06）：首调只建基线不记事件、resolve 行数无变化不记、首行变化才记 estimated 事件', () => {
++  const env = makeEnv();
++  const tl = makeEl({ attrs: { 'data-testid': 'v4-timeline' }, scrollTop: 10 });
++  tl.rowId = 'row-100';
++  tl.querySelector = function (sel) {
++    if (sel === '[data-row-id]' && this.rowId != null) return makeEl({ attrs: { 'data-row-id': this.rowId } });
++    return null;
++  };
++  env.doc.q1['[data-testid="v4-timeline"]'] = tl;
++  boot(env);
++  /* 首调：只建基线，不记事件（差分口径的「首次」语义：无前值不可判方向） */
++  env.tick();
++  assert.equal(env.events.filter((e) => e.k === 'older').length, 0, '首次建基线不记 older 事件');
++  assert.equal(env.snap().older.detected, 1);
++  assert.equal(env.snap().older.events.length, 0);
++  /* resolve 回来行数无变化（首行 id 不变）→ 不记事件；reject（无 DOM 变化）同路 → 不记事件 */
++  env.tick();
++  assert.equal(env.events.filter((e) => e.k === 'older').length, 0, 'resolve 无变化 / reject 不产生 older 事件');
++  /* 补页到达：首行 id 变小 → 唯一可观测证据，q=estimated（方向与行数不可得） */
++  tl.rowId = 'row-99';
++  env.tick();
++  const evs = env.events.filter((e) => e.k === 'older');
++  assert.equal(evs.length, 1, '首行变化恰记一条');
++  assert.equal(evs[0].v.firstChanged, 1);
++  assert.equal(evs[0].q, 'estimated');
++  const s = env.snap();
++  assert.equal(s.older.events.length, 1);
++  assert.equal(s.older.events[0].changed, 1, '明细项带 changed 标记');
++  assert.ok(typeof s.older.events[0].mt === 'number', '明细项带单调时间');
++  /* version key：同一明细不再重发 */
++  assert.equal(env.snap().older.events.length, 0, '指纹未变发 []');
++  /* 时间线缺失 → detected=0（不检测不归因，不伪造） */
++  env.doc.q1['[data-testid="v4-timeline"]'] = null;
++  env.tick();
++  assert.equal(env.snap().older.detected, 0, '无时间线 → 不检测');
++});
++
++test('稳定组排除窗（P08）：回前台 3s 翻转 refocusRecent；真实切换 30s 翻转 switchRecent；hidden 样本 null', () => {
++  const env = makeEnv();
++  const root = paneRoot(env, 'sess-1', '1');
++  env.doc.qa['div[data-session-pane-root][data-session-id]'] = [root];
++  boot(env);
++  /* 无切换：sinceSwitchMs null、switchRecent 0（无样本不视为「已出窗」，也不冒充排除） */
++  let s = env.snap();
++  assert.equal(s.browser.sinceSwitchMs, null);
++  assert.equal(s.browser.switchRecent, 0);
++  /* 真实切换：switchRecent 立即置 1（30s 同窗排除起点） */
++  root.attrs['data-projection-seq'] = '2';
++  root.attrs['data-session-id'] = 'sess-2';
++  env.advance(200);
++  env.pump(0);
++  fireSeq(env, root);
++  s = env.snap();
++  assert.equal(s.browser.sinceSwitchMs, 0);
++  assert.equal(s.browser.switchRecent, 1, '切换即进 30s 排除窗');
++  env.pump(29000);
++  s = env.snap();
++  assert.equal(s.browser.sinceSwitchMs, 29000);
++  assert.equal(s.browser.switchRecent, 1, '29s 仍在 30s 窗内');
++  env.pump(2000);
++  s = env.snap();
++  assert.equal(s.browser.sinceSwitchMs, 31000);
++  assert.equal(s.browser.switchRecent, 0, '31s 出窗（同窗切换不再排除）');
++  /* 回前台：2.9s / 3.0s（<=3000 含边界）在排除窗、3.1s 翻出 */
++  env.doc.hidden = true;
++  env.dispatchDoc('visibilitychange', {});
++  env.pump(5000);
++  env.doc.hidden = false;
++  env.dispatchDoc('visibilitychange', {});
++  env.pump(2900);
++  s = env.snap();
++  assert.equal(s.browser.sinceVisibleMs, 2900);
++  assert.equal(s.browser.refocusRecent, 1, '2.9s 仍在 3s 排除窗');
++  env.pump(100);
++  assert.equal(env.snap().browser.sinceVisibleMs, 3000);
++  assert.equal(env.snap().browser.refocusRecent, 1, '边界 3.0s 仍排除（<=3000）');
++  env.pump(100);
++  s = env.snap();
++  assert.equal(s.browser.sinceVisibleMs, 3100);
++  assert.equal(s.browser.refocusRecent, 0, '3.1s 出窗（稳定组恢复计入）');
++  /* hidden 期：sinceVisibleMs null → refocusRecent 0（未知样本丢弃，不视为 false 也不视为排除） */
++  env.doc.hidden = true;
++  env.dispatchDoc('visibilitychange', {});
++  s = env.snap();
++  assert.equal(s.browser.sinceVisibleMs, null);
++  assert.equal(s.browser.refocusRecent, 0, 'hidden 样本 null 不冒充排除判定');
++  assert.equal(typeof s.browser.sinceSwitchMs, 'number', '切换时间戳不受 hidden 影响');
+ });
++
++test('LoAF 不归 guest（P08）：选中 guest 在场不读 src/标题/partition，laf 明细与事件无 guest 归因字段', () => {
++  const env = makeEnv();
++  boot(env);
++  /* guest 结构在场（选中 tab 内 webview）；结构存在性之外的读取全部计违例 */
++  const reads = [];
++  const guest = makeEl({ clientRects: [{}] });
++  ['src', 'partition', 'title'].forEach((k) => {
++    Object.defineProperty(guest.attrs, k, {
++      get() { reads.push(k); return 'webview-content-must-not-be-read'; },
++      configurable: true,
++    });
++  });
++  env.doc.q1['[data-browser-use-tab-id]'] = makeEl({});
++  env.doc.q1['[data-browser-use-tab-id]:not([aria-hidden="true"]) webview'] = guest;
++  env.tick();
++  assert.equal(env.snap().browser.webview, 1, '选中 guest 结构存在 → 1');
++  /* 喂宿主 renderer 的 LoAF：明细只留 basename，事件 ctx 只有归因信号与 lag */
++  env.laf({
++    entryType: 'long-animation-frame', startTime: env.nowFn() - 150, duration: 150,
++    scripts: [{ name: 'https://cdn.example.com/renderer/app.bundle.js?v=9', duration: 120, invoker: 'app.bundle.js:12:34', forcedStyleAndLayoutDuration: 10 }],
++  });
++  const ev = env.events.filter((e) => e.k === 'laf').pop();
++  assert.ok(ev, 'LoAF 已入时间线');
++  assert.deepEqual(Object.keys(ev.ctx).sort(), ['lag', 'src'], 'laf 事件 ctx 无 guest/webview/URL 字段');
++  const s = env.snap();
++  assert.equal(s.laf.detail.length, 1);
++  const item = s.laf.detail[0];
++  assert.deepEqual(
++    Object.keys(item).sort(),
++    ['lag', 'ms', 'scripts', 'sinceCommit', 'sinceFlush', 'sinceNotify', 'sinceScroll', 'src', 'styleMs', 't'],
++    '明细 schema 固定：无 guest/webview 归因字段'
++  );
++  assert.equal(item.scripts.length, 1, '脚本只留 basename+时长+invoker，URL 不入明细');
++  assert.equal(item.scripts[0].n, 'app.bundle.js');
++  assert.equal(item.scripts[0].ms, 120);
++  assert.equal(item.scripts[0].inv, 'app.bundle.js:12:34');
++  assert.equal(item.styleMs, 10);
++  /* guest 在场不改变 laf 归因域：再喂一条长帧，ctx 字段仍同 schema */
++  env.laf({ entryType: 'long-animation-frame', startTime: env.nowFn() - 120, duration: 120, scripts: [] });
++  const ev2 = env.events.filter((e) => e.k === 'laf').pop();
++  assert.deepEqual(Object.keys(ev2.ctx).sort(), ['lag', 'src']);
++  assert.deepEqual(reads.sort(), [], '全程未读 guest 的 src/partition/title');
++});
+--- a/tests/overlay-perf-patches.test.cjs
++++ b/tests/overlay-perf-patches.test.cjs
+@@ -1618,4 +1618,89 @@
+   boot.syncModules();
+   assert.equal(env.f.conflict(), null, '干净证据到达 → 冲突解除');
+   assert.equal(statusOf(env, 'throttle').appliedState, 'applied');
++});
++
++/* ---------- P06 缺口补强：loadOlder 共享包装保留 this/Promise/异常/参数与触发质量标记 ---------- */
++function makeTracedStore(opts = {}) {
++  const store = makeStore(opts);
++  const trace = { thises: [], args: [], throwSync: null, ret: Promise.resolve({ status: 'hydrated' }) };
++  store.trace = trace;
++  store.loadOlder = function (...args) {
++    trace.thises.push(this);
++    trace.args.push(args);
++    if (trace.throwSync) throw trace.throwSync;
++    return trace.ret;
++  };
++  return store;
++}
++
++test('loadOlder 包装（P06）：以 store 为 this、原 Promise 引用原样返回、同步异常原样抛出、参数透传', () => {
++  const rows = Array.from({ length: 2000 }, (_, i) => ({ rowId: i }));
++  const store = makeTracedStore({ rows, total: 2000 });
++  const origLo = store.loadOlder;
++  const env = makeEnv({ store, pane: makePane(store) });
++  env.cfg.patches.pace = true;   // 层持有者：pace 开启即装共享 loadOlder 包装
++  env.f.sync();
++  assert.equal(statusOf(env, 'pace').appliedState, 'applied');
++  assert.ok(store.loadOlder !== origLo, '包装已装上');
++  const ret1 = store.loadOlder(60);
++  assert.ok(ret1 === store.trace.ret, '原 Promise 引用原样返回（不重建不拆包）');
++  assert.ok(store.trace.thises[0] === store, '以 store 为 this 调用原方法');
++  assert.deepEqual(store.trace.args[0], [60], '参数透传');
++  const err = new Error('orig-sync-boom');
++  store.trace.throwSync = err;
++  let caught = null;
++  try { store.loadOlder(60); } catch (e) { caught = e; }
++  assert.ok(caught === err, '同步异常原样抛出（同一错误对象）');
++  store.trace.throwSync = null;
++  const ret2 = store.loadOlder();
++  assert.ok(ret2 === store.trace.ret, '无参调用同样保留 Promise');
++  assert.deepEqual(store.trace.args[2], [], '无参形状不补参数');
++  store.loadOlder(undefined);
++  assert.equal(store.trace.args[3].length, 1, '显式 undefined 不折叠为无参');
++  assert.ok(store.trace.thises.every((t) => t === store), '每次放行都以 store 为 this');
+ });
++
++test('loadOlder 行数边界与触发质量（P06）：≤3000 行注入 120、>3000 直通；pace skip 返回独立已结算 promise 且不碰原方法', async () => {
++  const rows = Array.from({ length: 4000 }, (_, i) => ({ rowId: i }));
++  const store = makeTracedStore({ rows, total: 4000 });
++  const env = makeEnv({ store, pane: makePane(store) });
++  env.cfg.patches.pace = true;
++  env.cfg.patches.backfill = true;
++  env.f.sync();
++  assert.equal(statusOf(env, 'pace').appliedState, 'applied');
++  // 真实切换 → backfill 30s 窗入口
++  const sidMO = env.MO.all.find((m) => m.obs.length && m.obs[0].o.attributeFilter && m.obs[0].o.attributeFilter.indexOf('data-session-id') >= 0);
++  assert.ok(sidMO, 'sid 探针已挂');
++  env.pane.setAttribute('data-session-id', 'sess_p6');
++  sidMO.emit([{ target: env.pane, attributeName: 'data-session-id', oldValue: 'sess_p0' }]);
++  // 无参 + 4000 行（>3000）：backfill 直通，不注入页
++  await store.loadOlder();
++  assert.deepEqual(store.trace.args[0], [], '>3000 行不注入页大小');
++  // 行数边界：恰好 3000 行（<=3000）→ 注入 120；3001 行 → 直通
++  store.state.snapshot.rows.window = rows.slice(0, 3000);
++  store.state.snapshot.rows.totalCount = 3000;
++  await store.loadOlder();
++  assert.deepEqual(store.trace.args[1], [120], '边界 3000 行（含）仍注入 120');
++  store.state.snapshot.rows.window = rows.slice(0, 3001);
++  store.state.snapshot.rows.totalCount = 3001;
++  await store.loadOlder();
++  assert.deepEqual(store.trace.args[2], [], '3001 行不注入');
++  // pace：陈化出挂载 5s 豁免窗后，滚动触发 + 大窗口先放行一次（设定 600ms 间隔）
++  env.agePerf(6000);
++  store.state.snapshot.rows.window = rows.slice(0, 4000);
++  store.state.snapshot.rows.totalCount = 4000;
++  const scroll = env.docOn('scroll')[0];
++  assert.ok(scroll, '滚动捕获监听已挂');
++  scroll({ target: { matches: () => true } });
++  await store.loadOlder();
++  assert.equal(store.trace.args.length, 4, '滚动首次触发放行');
++  assert.deepEqual(store.trace.args[3], [], '>3000 行 backfill 仍直通');
++  // 间隔内滚动再触发 → skip：返回新的已结算 promise、不碰原方法
++  scroll({ target: { matches: () => true } });
++  const ret = store.loadOlder();
++  assert.ok(ret && typeof ret.then === 'function' && ret !== store.trace.ret, 'skip 返回独立已结算 promise（非原方法的 Promise）');
++  await ret;
++  assert.equal(store.trace.args.length, 4, 'skip 不碰原方法');
++  assert.ok(store.trace.thises.every((t) => t === store), '每次放行都以 store 为 this');
++});

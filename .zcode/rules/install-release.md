@@ -6,7 +6,7 @@
 
 ## 1. 分发文件登记（新增/改名文件必查）
 
-一个文件进入分发链要同步**全部**登记处，漏任一处都会在不同阶段报错或断升级（`python3 sync_plugin.py --verify-manifests` 及 `python3 sync_plugin.py --check` 会交叉校验以下 6 处登记；普通同步只构建桌面 overlay、额度与模型拉取产物。油猴脚本产物不入库、不进插件包白名单，随正式 Release 作为资产分发；仅在发版或显式预览时用 `scripts/build_mobile_userscript.py` 构建到 `dist/` 并校验）：
+一个文件进入分发链要同步**全部**登记处，漏任一处都会在不同阶段报错或断升级（`python3 sync_plugin.py --verify-manifests` 及 `python3 sync_plugin.py --check` 会交叉校验以下 6 处登记；普通同步只构建桌面 overlay、额度、模型拉取与系统状态采样产物。油猴脚本产物不入库、不进插件包白名单，随正式 Release 作为资产分发；仅在发版或显式预览时用 `scripts/build_mobile_userscript.py` 构建到 `dist/` 并校验）：
 - `sync_plugin.py` 的 `FILES`（根→插件副本同步）与 `release_tool.py` 的同步清单；
 - `release_unpack.py` 的 `PLUGIN_FILES`（安全解包文件集）；
 - 两份运行清单的 `RUNTIME_FILES`（`overlay_install.py` 插件链与 `install.py` 独立链各一份，都拷到稳定运行目录：注入行指向运行目录，`inject-main.cjs` 相对 require 的每个本地模块及 `zusage.py`/`token_rate.py` 共用的 `usage_stats.py` 都必须在列，否则模块静默缺失只在加载时报错；`test_plugin_package` 对两份清单按此不变量守护）与 `overlay_install.py` 的 `cold_files`（决定哪些变更要求完全重启）；
@@ -14,7 +14,7 @@
 - 两份 manifest（`.zcode-plugin/plugin.json`、`.claude-plugin/plugin.json`）的 `packageLayout.files`——在野旧版解包器要求文件集精确声明，漏声明会让旧版无法升级到新版（曾两次事故），`release_tool.py build` 的 `require_layout` 与 `sync_plugin.py --verify-manifests` 会拦；
 - 相关契约测试（`tests/test_plugin_package.py`、`test_plugin_runtime.py`、`test_release*.py`）。
 
-反向也要成立（仅指插件链）：`usage_mcp.py`、`overlay_install.py`、`plugin_auto_update.py`、`restart_notice.py` 与 `hooks/` 下的入口在插件链都从插件目录（缓存）运行，import 的兄弟文件同样来自插件目录，**不属于** `overlay_install.py` 的 `RUNTIME_FILES`，不要为「看起来同步」把它们加进运行时目录；`install.py` 独立链是例外——它的 `RUNTIME_FILES` 必须含 `usage_mcp.py`（独立链的 MCP 从运行目录运行）。
+反向也要成立（仅指插件链）：`usage_mcp.py`、`overlay_install.py`、`plugin_auto_update.py`、`restart_notice.py` 与 `hooks/` 下的入口在插件链都从插件目录（缓存）运行，import 的兄弟文件同样来自插件目录，**不属于** `overlay_install.py` 的 `RUNTIME_FILES`，不要为「看起来同步」把它们加进运行时目录；`install.py` 独立链是例外——它的 `RUNTIME_FILES` 必须含 `usage_mcp.py`（独立链的 MCP 从运行目录运行）。`resmon_tool.py` 的先例：它被 `commands/resource-monitor.md` 以 `<插件根目录>/resmon_tool.py` 的相对路径约定引用（命令文件里不出现 `${ZCODE_PLUGIN_ROOT}` 这类字面量）、同时进两份运行清单，但**不进** `restart_notice.py` 的 hashes 白名单——该白名单只收冷文件与禁用热重载时的热文件（重启提醒由 `cold_files` 驱动），每次调用都是新进程的 Python 工具加了反而失真。
 
 ## 2. 注入与运行目录
 

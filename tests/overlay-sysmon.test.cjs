@@ -442,10 +442,10 @@ test('09 阈值校验 change 分支（v362）：非法不写入+回填+红边、
   const b = source.indexOf('if (t2.classList.contains("zu-theme-choice")) {', a);
   assert.ok(a >= 0 && b > a, '阈值校验切片锚点');
   /* 切片是「if (…) { … }」语句块：包成宿主可调函数执行 */
-  const wrapped = 'globalThis.branch = function (t2, panel, state, L, normalizeSysmonCfg, persistSysmonCfg, sysmonWantRecalc, renderAll, sysmonApplyFace) {\n' +
+  const wrapped = 'globalThis.branch = function (t2, panel, state, L, normalizeSysmonCfg, normalizeSysmonCfgRuntime, persistSysmonCfg, sysmonWantRecalc, renderAll, sysmonApplyFace) {\n' +
     source.slice(a, b) + '\n};';
   function branch(t2, ctx) {
-    ctx.branch(t2, ctx.panel, ctx.state, ctx.L, ctx.normalizeSysmonCfg, ctx.persistSysmonCfg, ctx.sysmonWantRecalc, ctx.renderAll, ctx.sysmonApplyFace);
+    ctx.branch(t2, ctx.panel, ctx.state, ctx.L, ctx.normalizeSysmonCfg, ctx.normalizeSysmonCfg, ctx.persistSysmonCfg, ctx.sysmonWantRecalc, ctx.renderAll, ctx.sysmonApplyFace);   // 运行期归一化在切片沙箱里用同一个替身（V2 键的保留由 lifecycle 整链用例锁）
   }
   function makeEnv(value, thKey, cfgOver) {
     const cfg = JSON.parse(JSON.stringify(CFG));
@@ -595,7 +595,8 @@ test('源码契约：条面格门控/远程排除/原地刷新/窄宽钩子/订�
   assert.match(source, /else mis = slotNode !== chip && !\(tpsChipCache && slotNode === tpsChipCache\);/, 'chip 判位与插入方向一致（review M1：防逐拍空转）');
   assert.match(source, /chip\.__zuWired = true;/, 'chip 采纳遗留节点统一重接线（review：__zuWired 守卫）');
   assert.match(source, /onSysChipKeyup/, 'Space keyup 激活对齐 git chip（review）');
-  assert.match(source, /state\.sysmonCfg = normalizeSysmonCfg\(sc/, '设置输入裸赋值后再 clamp（review M3）');
+  assert.match(source, /state\.sysmonCfg = normalizeSysmonCfgRuntime\(sc/, '设置输入裸赋值后再 clamp（review M3）；2026-11-29 起走运行期归一化');
+  assert.doesNotMatch(source, /state\.sysmonCfg = normalizeSysmonCfg\(/, '运行期不得再用 V1 归一化落配置：它返回只含 V1 键的新对象，会把资源中心总开关 enabled 写丢、顶栏被拆（2026-11-29 审查发现）');
   assert.match(source, /sysSevSnapshot = sysSeveritySmoothed\(state\.sysmonCfg, frame\);/, '防抖按采样拍推进（review M2：帧入口单点推进）');
   assert.match(source, /restoreSysmonChip\(\);   \/\/ v356/, 'dispose 摘除系统状态 chip');
   /* v362 接线契约：ⓘ 切换/重建恢复/关闭清零/mousedown 名单/后端容器标注 */

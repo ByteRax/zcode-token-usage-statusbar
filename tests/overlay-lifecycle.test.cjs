@@ -1051,3 +1051,205 @@ test('issue #452: mount diag reports track frame and pass counters', () => {
   assertTrackClean(h);
   h.window.__zusageDispose();
 });
+
+/* 产物级 perf-observe dispose 覆盖（审查 MUT1-artifact：删 perfObs.disconnect 的产物变异此前在此幸存——
+ * 产物级生命周期夹具完全不触碰 perf-observe）。观测已启动（PO / rAF / collect 定时器在手）后触发
+ * __zusageDispose：observer disconnect、rAF 链断、collect 定时器清、再启动不产生双链。 */
+test('perf-observe dispose: observation handles torn down by __zusageDispose, restart stays single-chain', () => {
+  const h = harness(), cards = h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const frameIn = () => h.window.__zusageSysmon({ cpu: {}, mem: {}, disk: {} });
+  frameIn();   // 帧入口先暴露 __zusageRc 门面（此时资源中心总开关关，观测未启）
+  assert.ok(h.window.__zusageRc, 'zuRcExpose facade registered');
+  const poAll = [];
+  h.sandbox.PerformanceObserver = class {
+    constructor(cb) { this.cb = cb; this.types = []; this.disconnected = false; poAll.push(this); }
+    observe(o) { this.types.push(o.type); }
+    disconnect() { this.disconnected = true; }
+  };
+  h.window.__zusageRc.master(1);   // 资源中心总开关（cfg.enabled；2026-11-29 前借用 state.show.sysmon）
+  frameIn();                       // zuRcSyncModules → zuPerfSync → zuPerfStart（首拍同步执行）
+  assert.ok(h.frames.size >= 1, 'rAF chain armed');
+  assert.ok(h.timers.size >= 1, 'collect timer armed');
+  for (const [n, t] of [...h.timers]) if (!t.interval && t.ms === 0) { h.timers.delete(n); t.fn(); }   // 延迟首挂 PO
+  assert.equal(poAll.length, 1, 'PerformanceObserver armed');
+  assert.equal(poAll[0].disconnected, false);
+  /* 同代内关→开：重启后仍单链（旧代 rAF 已断，不叠加） */
+  const chainsWhenOn = h.frames.size;
+  h.window.__zusageRc.master(0);
+  frameIn();
+  assert.equal(h.frames.size, chainsWhenOn - 1, 'master off tears the observation rAF chain');
+  h.window.__zusageRc.master(1);
+  frameIn();
+  assert.equal(h.frames.size, chainsWhenOn, 'restart: single chain, no double chain');
+  for (const [n, t] of [...h.timers]) if (!t.interval && t.ms === 0) { h.timers.delete(n); t.fn(); }
+  assert.equal(poAll.length, 2, 'restart re-arms PerformanceObserver');
+  assert.equal(poAll[1].disconnected, false);
+  /* dispose 撤观测（stale 生效后帧入口按设计失效，dispose 是本代唯一收口） */
+  h.window.__zusageDispose();
+  assert.equal(poAll[0].disconnected, true, 'observer disconnected by dispose');
+  assert.equal(poAll[1].disconnected, true, 're-armed observer disconnected too');
+  assert.equal(h.frames.size, 0, 'rAF chain broken');
+  assert.equal(h.timers.size, 0, 'collect/observer timers cleared');
+  h.runFrame();
+  assert.equal(h.frames.size, 0, 'no self-rescheduling chain left');
+});
+
+/* 总开关关闭后没有帧也要停观测（2026-11-29 真机验收后的夹具实验）。模块同步原先只有帧入口一个触发点；
+ * 而关总开关即退订，主进程只给 want=true 的窗口推帧——此后不再有帧，「停用」永远等不到触发，观测器一直跑到
+ * 下一帧。上面那条用例是 master(0) 之后立刻 frameIn() 才停的，正好盖住了这一点。现在对账拍（heavy() 末尾的
+ * zuRcTick）也调 zuRcSyncModules：关总开关后不发任何帧、只走一拍 600ms，观测句柄全撤；重开同理立即启动。 */
+test('perf-observe master off without a frame: the 600ms reconciliation tick alone stops the observation', () => {
+  const h = harness(), cards = h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const now = fakeClock(h, 1000000);
+  const frameIn = () => h.window.__zusageSysmon({ cpu: {}, mem: {}, disk: {} });
+  frameIn();
+  h.window.__zusageRc.master(1);
+  frameIn();                                    // 观测已启（rAF 链 + collect 定时器在手）
+  for (const [n, t] of [...h.timers]) if (!t.interval && t.ms === 0) { h.timers.delete(n); t.fn(); }   // 延迟首挂 PO
+  assert.equal(h.window.__zusageRc.perf().started, true, 'observation running');
+  const rafOn = h.frames.size, timersOn = h.timers.size;
+  now.v += 600;
+  h.window.__zusageRc.master(0);                 // 退订：此后不再 frameIn()
+  h.tick();                                     // 只走对账拍
+  /* 门面 perf() 的快照有 1 秒缓存（冻结时钟下不推进就一直是旧值）：读它之前先把钟拨过缓存期 */
+  now.v += 1100;
+  assert.equal(h.window.__zusageRc.perf().started, false, 'tick alone stops the observation — no frame needed');
+  assert.ok(h.frames.size < rafOn, 'observation rAF chain torn down');
+  assert.ok(h.timers.size < timersOn, 'collect timer cleared');
+  const rafOff = h.frames.size;
+  now.v += 600; h.tick();                       // 再走几拍：不反复启停
+  now.v += 600; h.tick();
+  now.v += 1100;
+  assert.equal(h.window.__zusageRc.perf().started, false, 'stays stopped');
+  assert.equal(h.frames.size, rafOff, 'no chain re-armed while master is off');
+  now.v += 600;
+  h.window.__zusageRc.master(1);                 // 重开：同样不等帧
+  h.tick();
+  now.v += 1100;
+  assert.equal(h.window.__zusageRc.perf().started, true, 'master back on: tick restarts the observation without a frame');
+  assert.equal(h.frames.size, rafOn, 'single chain again, no double chain');
+  h.window.__zusageDispose();
+  assert.equal(h.frames.size, 0, 'dispose breaks the chain');
+});
+
+/* ---------- 配置持久化（2026-11-29 审查发现，三路审查各自复现） ----------
+ * 00 分片顶层首载时注册表的 var 还没赋值，loadSysmonCfg 只能走 V1 归一化——返回只含 8 个 V1 键的新对象，
+ * V2 键（总开关 enabled / 皮肤 / 范围 / 指标…）全被剥掉；zz-boot 顶层的升级块若拿这个对象去升级，V2 键就全回默认：
+ * 每次热重注入 / 重启后总开关被打回关。本夹具整份求值 overlay.js，与热重注入是同一条启动链。 */
+function seededLs(seed) {
+  const store = new Map(Object.entries(seed));
+  return { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); }, removeItem: (k) => { store.delete(k); },
+    dump: () => Object.fromEntries(store) };
+}
+const V2_SAVED = { schemaVersion: 2, location: 'header', skin: 'A', activeScope: 'plugin', metrics: { cpu: true, memory: true, storage: true, network: false, gpu: true } };
+function findSettingsPanel(root) {   // 设置面板：挂了 change 监听、类名含 zusage-panel 的那个节点
+  const all = [];
+  (function walk(e) { if (!e) return; all.push(e); (e.children || []).forEach(walk); })(root);
+  const withChange = all.filter((e) => e.listeners && (e.listeners.get('change') || []).length);
+  return withChange.find((e) => /zusage-panel/.test(e.className || '') || (e.classes && e.classes.has('zusage-panel'))) || null;
+}
+
+test('config survives injection: a v2 config saved before the switch existed migrates to on and keeps every V2 key', () => {
+  const ls = seededLs({ 'zusage3.sysmonCfg': JSON.stringify(V2_SAVED) });
+  const h = harness(ls); h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const cfg = h.window.__zusageRc.cfg();
+  assert.equal(cfg.schemaVersion, 2);
+  assert.equal(cfg.enabled, true, 'v2 config without the enabled key migrates to on');
+  assert.equal(cfg.skin, 'A', 'skin survives the boot chain');
+  assert.equal(cfg.activeScope, 'plugin');
+  assert.equal(cfg.metrics.gpu, true, 'metrics beyond the V1 three survive');
+  assert.equal(cfg.metrics.network, false);
+  assert.equal('location' in cfg, false, 'the removed location key is dropped');
+  h.window.__zusageDispose();
+});
+
+test('config survives injection: an explicit enabled stays exactly as saved (true and false)', () => {
+  for (const enabled of [true, false]) {
+    const ls = seededLs({ 'zusage3.sysmonCfg': JSON.stringify(Object.assign({}, V2_SAVED, { enabled: enabled })) });
+    const h = harness(ls); h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+    assert.equal(h.window.__zusageRc.cfg().enabled, enabled, 'explicit ' + enabled + ' is kept through the boot chain');
+    assert.equal(h.window.__zusageRc.cfg().skin, 'A');
+    h.window.__zusageDispose();
+  }
+});
+
+test('a brand-new profile starts with the resource center on (default since 2026-11-30); the facade master() reports what it actually set', () => {
+  const h = harness(); h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  assert.equal(h.window.__zusageRc.cfg().enabled, true, 'no saved config: on by default');
+  assert.equal(h.window.__zusageRc.master(0), false, 'master(0) returns the resulting state');
+  assert.equal(h.window.__zusageRc.cfg().enabled, false);
+  assert.equal(h.window.__zusageRc.master(1), true, 'master(1) returns the resulting state');
+  assert.equal(h.window.__zusageRc.cfg().enabled, true);
+  h.window.__zusageDispose();
+});
+
+/* 两套各自独立：在状态条「系统状态」设置卡里改阈值 / 改指标，资源中心的 V2 键（总开关、皮肤）不能被写丢。
+ * 此前这三处写路径直接调 V1 归一化（只回 8 个 V1 键的新对象）——改一下阈值总开关就被打回关、顶栏被拆（审查 R2 M2）。 */
+test('editing the status-bar System status card keeps the resource center V2 keys (the two switches stay independent)', () => {
+  const ls = seededLs({ 'zusage3.sysmonCfg': JSON.stringify(Object.assign({}, V2_SAVED, { enabled: true, thresholds: { cpuWarn: 80, cpuCrit: 90 } })) });
+  const h = harness(ls); h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const panel = findSettingsPanel(h.document.body) || findSettingsPanel(h.document.documentElement);
+  assert.ok(panel, 'settings panel with its change listener is mounted');
+  const change = panel.listeners.get('change')[0];
+  const target = (cls, extra) => Object.assign({ type: 'text', classList: { contains: (c) => c === cls, add() {}, remove() {} }, closest: () => null }, extra);
+  change({ target: target('zu-syscfg-th', { value: '85', getAttribute: (k) => (k === 'data-th' ? 'cpuWarn' : null) }) });
+  let cfg = h.window.__zusageRc.cfg();
+  assert.equal(cfg.thresholds.cpuWarn, 85, 'the threshold edit landed');
+  assert.equal(cfg.enabled, true, 'master switch still on after the edit');
+  assert.equal(cfg.skin, 'A', 'skin still the saved one');
+  assert.equal(cfg.schemaVersion, 2, 'config stays schema v2 (the sysmon-sub request keeps its V2 block)');
+  assert.equal(JSON.parse(ls.dump()['zusage3.sysmonCfg']).enabled, true, 'what got persisted keeps the switch too');
+  change({ target: target('zu-syscfg-m', { type: 'checkbox', checked: false, getAttribute: (k) => (k === 'data-sysm' ? 'mem' : null) }) });
+  cfg = h.window.__zusageRc.cfg();
+  assert.equal(cfg.metrics.memory, false, 'unchecking Memory via its legacy key turns the canonical key off too');
+  assert.equal(cfg.metrics.mem, false, 'legacy alias follows');
+  assert.equal(cfg.enabled, true, 'master switch still on after the metric edit');
+  assert.equal(cfg.metrics.gpu, true, 'other V2 metrics untouched');
+  h.window.__zusageDispose();
+});
+
+/* MINOR 3（specs/perf-observe.md §F）：track 插桩只计实跑帧——空闲门早退帧不进样本。
+ * 观测开启后：1 个实跑帧（越过空闲门）+ 8 个空闲帧（时钟不动、门内早退）→ plugin 样本
+ * 里 track.count === 1；旧的「整函数外壳包装」会把 9 帧全记进来（变异在此变红）。 */
+test('perf-observe track mark counts only real-run frames, idle-gated frames are not sampled', () => {
+  const h = harness(), cards = h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const now = fakeClock(h, 1000000);
+  const frameIn = () => h.window.__zusageSysmon({ cpu: {}, mem: {}, disk: {} });
+  frameIn();
+  assert.ok(h.window.__zusageRc, 'facade registered');
+  h.window.__zusageRc.master(1);
+  frameIn();   // zuRcSyncModules → zuPerfStart（internal 观测默认开）
+  for (const [n, t] of [...h.timers]) if (!t.interval && t.ms === 0) { h.timers.delete(n); t.fn(); }
+  const fireCollect = () => { for (const [n, t] of [...h.timers]) if (!t.interval && t.ms === 5000) { h.timers.delete(n); t.fn(); } };
+  now.v += 5000;
+  h.runFrame();   // 实跑帧：越过空闲门，几何段执行并打点
+  for (let i = 0; i < 8; i++) h.runFrame();   // 时钟不动：每帧都在空闲门早退
+  fireCollect();
+  const plug = h.window.__zusageRc.sample('performance', 'plugin');
+  assert.ok(plug && plug.values && Array.isArray(plug.values.tasks), 'plugin sample published');
+  const track = plug.values.tasks.filter((x) => x.name === 'track')[0];
+  assert.ok(track, 'track task recorded by the real-run frame');
+  assert.equal(track.count, 1, 'idle-gated frames must not enter the sample (whole-function wrap mutation reads 9)');
+});
+
+/* v500：资源中心的 dispose 包装恒为链顶，03 分片「链顶是自己才删句柄」的 O8 自删因此失效——由包装复刻
+ * 同款自删；__zusageRc 诊断句柄随代际摘除，不把旧代闭包留在 window 上。 */
+test('v500 dispose removes the eight window handles again and drops __zusageRc', () => {
+  const h = harness(); h.setPanes(['a']); h.inject(); h.boot();
+  h.window.__zusageSysmon({ cpu: {}, mem: {}, disk: {} });
+  assert.ok(h.window.__zusageRc, 'facade registered before dispose');
+  assert.equal(typeof h.window.__zusageDispose, 'function');
+  h.window.__zusageDispose();
+  for (const k of ['__zusageDispose', '__zusageUpdate', '__zusagePluginUpdate', '__zusagePluginResult', '__zusageGitState',
+    '__zusageDeliverTurnText', '__zusageSidWs', '__zusagePaneScopes']) {
+    assert.equal(h.window[k], undefined, k + ' removed');
+  }
+  assert.equal(h.window.__zusageOverlay, false);
+  assert.equal(h.window.__zusageRc, undefined, 'facade removed with its generation');
+  /* 第三方仍包在本包装之上时不删句柄——与基线「链顶是自己才删」语义一致 */
+  const h2 = harness(); h2.setPanes(['a']); h2.inject(); h2.boot();
+  const inner = h2.window.__zusageDispose;
+  h2.window.__zusageDispose = function () { inner(); };
+  h2.window.__zusageDispose();
+  assert.equal(typeof h2.window.__zusageUpdate, 'function', 'handles kept when another wrapper owns the chain top');
+});

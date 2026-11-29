@@ -424,6 +424,7 @@
       enhanceGitChip();     // v96：同点对账（React 重建工具行后重挂/位置兜回/紧凑态切换）
       enhancePromptBtn();   // v344：增强按钮 DOM 对账点（React 重建工具行/位置挤走后兜回）
       syncTpsChip();        // v146：速率 chip DOM 对账点（React 重建工具行/位置挤走后兜回；非精简主题内部门控摘除）
+      if (typeof zuRcTick === "function") zuRcTick();     // v500：资源中心顶栏对账拍（内部 250ms 节流 + 24px 迟滞；typeof 守卫兼容切片沙箱）
       if (typeof syncSysmonChip === "function") syncSysmonChip();     // v356：系统状态 chip DOM 对账点（typeof 守卫兼容切片沙箱；非精简主题内部门控摘除）
       renderWorkflowCards();   // v332：工作流 run 卡 chip DOM 对账点（React 重建卡片后兜回；数据点在 render 尾部）
       renderRunningSubagentItems();   // v333：状态面板 Agents 行 chip DOM 对账点（React 高频重写 elapsed 后兜回）
@@ -445,6 +446,7 @@
       FATAL.heavyCost = Math.round(heavyCost);
       heavyLvl = heavyCost >= 16 ? Math.min(3, heavyLvl + 1) : 0;
     }
+    if (typeof zuRcMarked === "function") heavy = zuRcMarked("heavy", heavy);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
     /* v169 同容器双条去重（Windows 最小化/还原双条，用户报告）：窗口状态切换时宿主可能
      * 短暂保留旧视图副本/重建编辑框，协调器按 pane 键派发可能短暂出现两个实例、两根条
      * 落进同一张卡（或同为 body 兜底且矩形重叠）。规则：同一容器内可见 .zusage-root >1、
@@ -954,6 +956,7 @@
     }
     function track() {
       if (inactive()) return;   // 旧实例罢工，把舞台让给新实例
+      var trackMarkT0 = null;   // v500 观测插桩改体内打点：只计实跑帧，空闲门早退帧不计（specs/perf-observe.md §F）
       try {
         /* v115：窗口不可见（最小化/被遮挡）时整帧跳过——渲染无意义；rAF 在多数后台形态
          * 已停发，这里兜住仍派帧的平台/形态。F-01 规则 21：这一帧早退后不再自调度（尾部的
@@ -1015,6 +1018,7 @@
           if (trackSince >= 0 && trackSince < TRACK_IDLE_MS) return;   // 负差=系统时钟回拨，视为到期（与 heavy 降频门同口径）
         }
         trackCard = cardMode; trackDirty = false; trackAt = trackNow; trackPasses++;
+        if (typeof perfMs === "function") trackMarkT0 = perfMs();   // 实跑帧起点（空闲门早退的帧不置位，finally 不打点）
         var r = composer.getBoundingClientRect();
         var on = r.width > 60 && r.height > 14 && r.bottom > 0 && r.top < innerHeight &&
           !ghostOf(composer) &&          // 设置页等幽灵壳（opacity-0/inert）：视觉已隐藏（v61，v115 TTL 缓存）
@@ -1241,6 +1245,7 @@
           FATAL.trackErr = String((e && e.stack) || e);
         }
       } finally {
+        if (trackMarkT0 != null && typeof zuPerfMark === "function" && typeof perfMs === "function") zuPerfMark("track", perfMs() - trackMarkT0);
         trackArmed = false;
         trackKick();   // 自调度循环：异常绝不能杀死循环（setInterval 无此问题，rAF 有）；隐藏帧不再自调度（F-01 规则 21：trackKick 见隐藏/失活即拒）
       }
@@ -1449,12 +1454,27 @@
         try {
           if (state.show.sysmon && state.theme !== "compact" && curDisplay !== "none" &&
             main.querySelector('.it[data-zu-key="sysmon"]')) r.want = true;
+          /* v500：资源中心开着（cfg.enabled，2026-11-29 起与状态条「系统状态」格的开关分开、两套并行）时本分栏也算需要采样——
+           * 它的项目路径必须随订阅上报（否则主进程拿不到项目路径、帧里的项目卷列表为空，顶栏「存储」恒显 —）；
+           * 状态条那一格开没开由上式单独决定，两者互不抑制。远端分栏（带工作区身份）不在这里单独触发采样：
+           * 顶栏显示的是本机资源，整窗远端时它不挂、也没有别的显示面，白采没有意义（2026-11-29 审查发现）。 */
+          var scRc = null;
+          try { scRc = api.getScope(); } catch (eScRc) { scRc = null; }
+          if (typeof zuRcMasterOn === "function" && zuRcMasterOn() && curDisplay !== "none" && !(scRc && scRc.identity)) r.want = true;
           if (tipFor && tipFor.dataset && tipFor.dataset.zuKey === "sysmon" && tip.style.display === "block") { r.want = true; r.details = true; }
           if (panel.classList.contains("open")) {
             var sysCard = panel.querySelector(".zu-syscfg"), sysBody = panel.querySelector(".zu-settings-body");
             if (sysCard && sysBody && !sysCard.closest("[hidden]")) {
               var cardRect = sysCard.getBoundingClientRect(), bodyRect = sysBody.getBoundingClientRect();
               if (cardRect.bottom > bodyRect.top && cardRect.top < bodyRect.bottom) r.want = true;
+            }
+          }
+          /* v500：资源中心设置分区在面板可视区内 → 需要采样与明细（与上方系统状态配置卡同款几何判位） */
+          if (typeof zuRcSettingsHtml === "function") {
+            var rcSec = panel.querySelector('.zu-settings-section[data-sec="resmon"]'), rcBody = panel.querySelector(".zu-settings-body");
+            if (rcSec && rcBody && !rcSec.hidden) {
+              var rcRect = rcSec.getBoundingClientRect(), rcBodyRect = rcBody.getBoundingClientRect();
+              if (rcRect.bottom > rcBodyRect.top && rcRect.top < rcBodyRect.bottom) { r.want = true; r.details = true; }
             }
           }
           if (typeof sysmonChipMounted === "function" && sysmonChipMounted()) r.want = true;
