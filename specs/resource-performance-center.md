@@ -1,6 +1,6 @@
 # 资源监控与性能优化中心（Resource & Performance Center）
 
-设计实施包：[specs/zcode-resource-performance-kit/](zcode-resource-performance-kit/README.md)（plans/01–06 为强制需求，`demo/index.html` 与 `designs/*.png` 为交互与视觉契约）。本文件是冻结后的**总规格**：不变量、架构与文件所有权、数据协议、指标注册表、兼容矩阵与验收索引。分域细则见：
+本文件是冻结后的**总规格**（设计实施包 `specs/zcode-resource-performance-kit/` 已于 2026-11-30 按维护者决定移除：规格族、源码与测试注释里的 `plans/NN`、`phase0/NN`、`case-matrix-*` 均指该包内的文档，原文不再随仓库维护，实现以本规格族为准）：不变量、架构与文件所有权、数据协议、指标注册表、兼容矩阵与验收索引。分域细则见：
 
 - 指标口径、平台能力矩阵与采集器：[resource-metrics.md](resource-metrics.md)
 - 只读性能观测（rAF / Long Task / LoAF / 滚动 / 输入 / 多会话 / 补页 / 侧栏 / 回前台 / 浏览器 guest / 插件任务插桩）：[perf-observe.md](perf-observe.md)
@@ -189,4 +189,4 @@ V1 信封逐字保留（[statusbar-system-status.md](statusbar-system-status.md)
 
 ## 12. 验收索引
 
-用例、门禁与记录模板以设计实施包 [plans/05-test-acceptance.md](zcode-resource-performance-kit/plans/05-test-acceptance.md) 为准（D01–D13 数据与协议、P01–P17 观测 / 补丁 / 兼容、U01–U09 UI、真实性能 A/B 协议、安全与隐私）。无环境的用例标 `NOT_RUN`，不伪造通过。构建门禁：`python3 scripts/build_overlay.py --check`、`python3 scripts/build_sysmon.py --check`、`python3 sync_plugin.py --check`、`node --check overlay.js inject-main.cjs sysmon-client.cjs` 与两套全量测试。
+用例、门禁与记录模板原以设计实施包 plans/05-test-acceptance.md 为准（D01–D13 数据与协议、P01–P17 观测 / 补丁 / 兼容、U01–U09 UI、真实性能 A/B 协议、安全与隐私）；该包已移除，各分域规格的验收场景小节与自动化回归是现存依据。无环境的用例标 `NOT_RUN`，不伪造通过。构建门禁：`python3 scripts/build_overlay.py --check`、`python3 scripts/build_sysmon.py --check`、`python3 sync_plugin.py --check`、`node --check overlay.js inject-main.cjs sysmon-client.cjs` 与两套全量测试。

@@ -2,7 +2,7 @@
 /* resmon_live_accept.cjs —— 资源中心真机验收脚本（QA 用，非分发清单成员）。
  *
  * 经真实 ZCode Electron 的 CDP 端口（默认 127.0.0.1:9229）操作用户正在使用的窗口：
- * 覆盖 specs/zcode-resource-performance-kit/designs/index.json 的 01–42 全部设计场景 +
+ * 覆盖 01–42 全部设计场景（原设计实施包 designs/index.json，已随包移除） +
  * P（只读观测 / 报告 / 补丁安装链）。每个场景：截图 + 对照分片源码的可机器判定断言；
  * 无法机器判定的（配色观感、真实 guest 归因等）标 manual:true 只截图不判。
  * 跑完（正常结束 / 单场景异常或超时 / Ctrl-C / 中途崩溃）一律走 restore() 恢复用户原配置。
@@ -52,7 +52,7 @@ function arg(name, dflt) {
 const PORT = Number(arg("port", "9229"));
 const now0 = new Date(), p2 = (n) => (n < 10 ? "0" : "") + n;
 const STAMP = "" + now0.getFullYear() + p2(now0.getMonth() + 1) + p2(now0.getDate()) + "-" + p2(now0.getHours()) + p2(now0.getMinutes()) + p2(now0.getSeconds());   // 本地时间，无尾随字符
-const OUT = path.resolve(arg("out", path.join("specs", "zcode-resource-performance-kit", "evidence", "accept", STAMP)));
+const OUT = path.resolve(arg("out", path.join("dist", "resmon-accept", "live", STAMP)));
 const ONLY = arg("only", "").split(",").filter(Boolean);
 const SKIP = arg("skip", "").split(",").filter(Boolean);
 const MAX_MS = Number(arg("max-ms", "600000"));

@@ -8,8 +8,7 @@ const realSysmon = require("../sysmon-client.cjs");
 const { sliceInject } = require("./helpers/overlay-extract.cjs");
 const nodeFs = require("node:fs");
 
-/* 资源中心主进程冷文件接线单测（specs/resource-performance-center.md §4.2/§7/§11、
- * specs/zcode-resource-performance-kit/phase0/10-compat-security-ledger.md §4/§7）：
+/* 资源中心主进程冷文件接线单测（specs/resource-performance-center.md §4.2/§7/§11）：
  *  - V2 多窗需求合并（unionRc 并集覆盖「最后加入窗口」残留）与按窗协商下发（proto!==2 剥 v2）；
  *  - resmon-* pluginRequest 动作：入参逐字段校验（非法零副作用）、诊断日志（脱敏/轮转/预算与保留
  *    清理六条纪律）、报告落盘固定文件名、外部 lagfix 只读检测（未知项 null）、lagfix settings 只读迁移；

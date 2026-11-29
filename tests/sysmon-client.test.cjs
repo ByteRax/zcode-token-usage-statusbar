@@ -770,7 +770,7 @@ test("rule 29：macOS swap 读数 60s 内不重复派生子进程；按需刷新
   }
 });
 
-/* ---------- review 01（specs/zcode-resource-performance-kit/review/01-main-collectors.md）修复回归 ---------- */
+/* ---------- review 01（主进程采集器审查）修复回归 ---------- */
 
 const RC_RELAY = globalThis.__zusageResmon;
 const RC_EL_SEAM = RC_RELAY && RC_RELAY.electron;
@@ -1023,7 +1023,7 @@ test("review G4：cfg.rc 缺席时帧不带 v2 键（旧渲染端兼容前提）
 
 /* ---------- rcDelta 双时钟差分门（D02/D09）：伪 clock 序列纯函数注入，不碰真实系统时钟。
  * 返回值即速率分母（单调毫秒）；任何异常一律 null，调用方重建基线记 loading——不填 0、
- * 不出负数、不产假尖峰（specs/zcode-resource-performance-kit/phase0/03 §9）。 ---------- */
+ * 不出负数、不产假尖峰（规格见 specs/resource-metrics.md）。 ---------- */
 test("rcDelta 双时钟差分门：正常差分、缺基线、零窗、单调倒退与 NaN 时钟", () => {
   const clk = (mono, wall) => ({ monoMs: mono, wallMs: wall });
   /* 正常：两钟同步前进 → 返回单调差分本身 */

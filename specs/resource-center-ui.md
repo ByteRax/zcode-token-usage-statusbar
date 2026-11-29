@@ -1,6 +1,6 @@
 # 资源中心 UI：顶部组件、Tooltip 与设置
 
-UI 分域规格。总规格见 [resource-performance-center.md](resource-performance-center.md)，冻结接口见 [resource-center-interfaces.md](resource-center-interfaces.md)（§B.3 配置键表、§B.7 组件函数名以它为准）；交互与视觉契约＝`demo/index.html`（交互参考）＋`designs/index.html`（42 张图索引）；分域验收以 [plans/05](zcode-resource-performance-kit/plans/05-test-acceptance.md) 为准。设计图不是实现效果，必须在真实 Electron 复现验收。
+UI 分域规格。总规格见 [resource-performance-center.md](resource-performance-center.md)，冻结接口见 [resource-center-interfaces.md](resource-center-interfaces.md)（§B.3 配置键表、§B.7 组件函数名以它为准）；交互与视觉契约原以设计实施包的 `demo/index.html`（交互参考）＋`designs/index.html`（42 张图索引）为准，该包已于 2026-11-30 移除；分域验收以本文 §H 与自动化回归为准。设计图不是实现效果，必须在真实 Electron 复现验收。
 
 ## §A 顶部组件（`05-resmon-topbar.js`，窗口单例；入口 `zuRcTopSync / zuRcTopMounted / zuRcTopWants / zuRcTopDispose`）
 
@@ -128,7 +128,7 @@ UI 分域规格。总规格见 [resource-performance-center.md](resource-perform
 
 ## §H 视觉验收清单
 
-designs 01–42 逐张对照 `designs/index.json` 触发并断言；每张在真实 Electron 复现（截图＋几何断言），深浅色与窄屏另测。
+下表 01–42 逐张触发并断言（设计原图与 `designs/index.json` 已随设计实施包移除；真机脚本 `scripts/resmon_live_accept.cjs` 内置同一套场景清单）；每张在真实 Electron 复现（截图＋几何断言），深浅色与窄屏另测。
 
 | 图 | 触发条件 | 关键断言 |
 |---|---|---|

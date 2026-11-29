@@ -71,7 +71,7 @@ def build_frame(samples, seq):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--samples", required=True, help="真机 store 的一次只读导出（key → sample）")
-    ap.add_argument("--out", default=str(ROOT / "specs" / "zcode-resource-performance-kit" / "evidence" / "accept-fixture"))
+    ap.add_argument("--out", default=str(ROOT / "dist" / "resmon-accept" / "fixture"))
     ap.add_argument("--only", default="")
     args = ap.parse_args()
     raw = json.loads(pathlib.Path(args.samples).read_text(encoding="utf-8"))

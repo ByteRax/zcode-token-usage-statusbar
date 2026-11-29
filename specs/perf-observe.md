@@ -1,6 +1,6 @@
 # 只读性能观测（perf-observe）
 
-渲染端只读观测分域规格。总规格见 [resource-performance-center.md](resource-performance-center.md)，冻结接口见 [resource-center-interfaces.md](resource-center-interfaces.md)（§B.5 的函数名与接线以它为准）；分域验收以 [plans/05](zcode-resource-performance-kit/plans/05-test-acceptance.md) 为准。观测全部发生在渲染进程，**不进 IPC、不发遥测、不新增 CDP**；数据经 `zuRcStorePublish`（样本）与 `zuRcStoreEventPush`（事件时间线）入渲染端共享 store；状态/实验标签等 HTML 类名前缀 `zu-perf-`。
+渲染端只读观测分域规格。总规格见 [resource-performance-center.md](resource-performance-center.md)，冻结接口见 [resource-center-interfaces.md](resource-center-interfaces.md)（§B.5 的函数名与接线以它为准）；分域验收以本文 §H 与自动化回归为准。观测全部发生在渲染进程，**不进 IPC、不发遥测、不新增 CDP**；数据经 `zuRcStorePublish`（样本）与 `zuRcStoreEventPush`（事件时间线）入渲染端共享 store；状态/实验标签等 HTML 类名前缀 `zu-perf-`。
 
 ## §A 总开关与观测键
 

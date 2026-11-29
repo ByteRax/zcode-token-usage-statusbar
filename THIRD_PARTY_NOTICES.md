@@ -11,7 +11,7 @@
 - 持久诊断日志的保留策略设计（预算轮转、白名单清理、活动文件保护）；
 - 诊断报告的结构（环境 / 能力 / 指标质量 / 事件分类 / 修复开关状态）。
 
-上述内容在本项目中的实现均为独立编写的代码，不是上游源码的拷贝；功能边界、配置模型、数据协议与宿主适配均按本插件规格重新设计（见 `specs/resource-performance-center.md` 与 `specs/zcode-resource-performance-kit/phase0/01-lagfix-map.md` 的迁移映射）。
+上述内容在本项目中的实现均为独立编写的代码，不是上游源码的拷贝；功能边界、配置模型、数据协议与宿主适配均按本插件规格重新设计（见 `specs/resource-performance-center.md`；迁移映射原记录于设计实施包 `phase0/01-lagfix-map.md`，该包已于 2026-11-30 移除）。
 
 上游许可文本（MIT）：
 

@@ -1,5 +1,5 @@
 /* src/overlay/05-perf-patches.js —— 13 项宿主性能保护补丁 + T1 定时器观测的包装工厂与同步装卸。
- * 常量与算法按 specs/zcode-resource-performance-kit/phase0/06-patch-port-design.md §1/§2/§6 移植
+ * 常量与算法的分域规格见 specs/perf-patches.md
  * （上游参考 ck-ys/zcode-lagfix @ 520b224，MIT，© 2026 ck-ys；仅移植纪律与算法，不复制实现）。
  * 关键不变量：
  *   ① 合成统一下限：通知合并类补丁（throttle/adaptive/switchGuard/hidden/paneHold/quiet/refocus）

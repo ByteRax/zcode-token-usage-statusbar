@@ -1,6 +1,5 @@
 /* src/sysmon/04-sysmon-electron.cjs —— 应用（ZCode 进程树）/ 插件范围采集器：进程树探针、进程 CPU·内存·明细、进程级网络 / 磁盘 I/O / GPU、事件循环延迟、自有请求字节、受控目录扫描、自有子进程归属（由 scripts/build_sysmon.py 拼接进根 sysmon-client.cjs） */
-/* ---------- 资源中心：Electron 与插件范围（specs/resource-center-interfaces.md §A、
- * specs/zcode-resource-performance-kit/phase0/04-electron-plugin-capabilities.md）。
+/* ---------- 资源中心：Electron 与插件范围（specs/resource-center-interfaces.md §A）。
  * Electron 语义（v44.7.0 文档）：CPUUsage.cumulativeCPUUsage 单位「秒」（进程启动以来累计，
  * 推荐差分原语）、percentCPUUsage 每次调用重开测量窗；MemoryInfo 单位 KB、privateBytes 仅
  * Windows；ProcessMetric.creationTime 毫秒 epoch，与 pid 组成官方 PID 复用防护键；type 含 Tab。

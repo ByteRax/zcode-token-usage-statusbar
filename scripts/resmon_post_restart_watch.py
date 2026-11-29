@@ -31,7 +31,7 @@ def _vals_after(flag):
         out.append(ARG[i]); i += 1
     return out
 FORCE_BASELINE = [int(x) for x in _vals_after("--baseline-pid")] if "--baseline-pid" in ARG else None
-OUT = pathlib.Path(ARG[ARG.index("--out") + 1]).resolve() if "--out" in ARG else WT / "specs" / "zcode-resource-performance-kit" / "evidence" / "accept-main-process"
+OUT = pathlib.Path(ARG[ARG.index("--out") + 1]).resolve() if "--out" in ARG else WT / "dist" / "resmon-accept" / "main-process"
 MARKER = pathlib.Path.home() / ".zcode" / "zcode-token-usage-statusbar" / ".plugin-restart-required"
 STATUS = OUT / "status.json"
 LOG = OUT / "watch.log"

@@ -1,9 +1,9 @@
 /* src/sysmon/03-sysmon-system.cjs —— 系统范围采集器：网络 / 磁盘 I/O / GPU / 温度 / 电池 / 进程数 / 运行时长（由 scripts/build_sysmon.py 拼接进根 sysmon-client.cjs） */
-/* macOS 分支按 specs/zcode-resource-performance-kit/phase0/03-system-capabilities.md 真机实测口径：
+/* macOS 分支按真机实测口径（规格见 specs/resource-metrics.md）：
  * netstat -ibn 只取 <Link#N> 行且仅 ^en\d+$（lo/utun/awdl/llw/bridge/ap/anpi/nan 不进主值）、
  * ioreg IOBlockStorageDriver 排除磁盘镜像实例、IOAccelerator 逐设备分列不相加、AppleSmartBattery 的
- * 65535 是「未知/不适用」哨兵、ps -axo pid= 只计数。Linux / Windows 分支按同文档 §10–§11 设计口径
- * 实现，未实机验证。命令一律 execFile 参数数组（复用 runCmd：超时 + 1MB maxBuffer）；差分过 rcDelta
+ * 65535 是「未知/不适用」哨兵、ps -axo pid= 只计数。Linux / Windows 分支为设计口径，
+ * 未实机验证。命令一律 execFile 参数数组（复用 runCmd：超时 + 1MB maxBuffer）；差分过 rcDelta
  * 三道门、计数器回退按源粒度重置；不输出完整路径 / URL / 用户内容，系统进程只计数不列明细。 */
 /* 命令与文件访问统一经 rcSysIo()：生产走 RC_SYS_CMD（runCmd / fs.promises）；单测以
  * mod._internals.rcSysCmd = { run, readText, listDir, platform? } 运行时覆盖（platform 字段仅供
