@@ -19,6 +19,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -494,6 +495,20 @@ def _epoch_ms(dt):
     return int(dt.timestamp() * 1000)
 
 
+def _speed_day_bounds(start_date, n_days):
+    """速度日历的本地自然日边界表：[start_date 00:00 … start_date+n_days 00:00] 共
+    n_days+1 个 epoch ms，升序。逐行 `datetime.fromtimestamp(ct/1000).date()` 的等价
+    替换：按 ct 二分定位日序号（bisect_right(bounds, ct) - 1），省掉每行一次本地时区
+    datetime 构造。边界必须经本地日历推导（_epoch_ms＝本地墙钟反向），禁止固定
+    86400000 整除推日——DST/月末/跨年 correctness 由标准库保证（_speed_days 同一口径）。"""
+    day = datetime(start_date.year, start_date.month, start_date.day)
+    bounds = []
+    for _ in range(n_days + 1):
+        bounds.append(_epoch_ms(day))
+        day += timedelta(days=1)
+    return bounds
+
+
 def _load_lang():
     """CLI/MCP 输出语言：config.json 的 "lang"（zh/en，缺省 zh）——与安装器/监控窗口同源。
     查找顺序：脚本目录（--dev/仓库直跑）→ 标准数据目录（标准安装的 config 不在脚本目录）。"""
@@ -757,6 +772,7 @@ class _IncrState:
         "ap_rate_out", "ap_rate_ms", "ap_per_model",
         "sh_turns", "sh_truncated",
         "sd_days", "sd_truncated", "sd_start_ms", "sd_start_date", "sd_today_date",
+        "sd_bounds",
     )
 
     def __init__(self, dbkey, now_ms, last_rowid, last_rowid_id, row_count,
@@ -792,15 +808,29 @@ class _IncrState:
         self.sd_start_ms = 0
         self.sd_start_date = None
         self.sd_today_date = None
+        self.sd_bounds = None
 
-    def _probe(self, con):
-        mr = con.execute("select max(rowid), count(*) from model_usage").fetchone()
-        max_rid = (mr[0] or 0) if mr else 0
-        cnt = (mr[1] or 0) if mr else 0
-        rid_id = None
-        if max_rid > 0:
-            r2 = con.execute("select id from model_usage where rowid=?", (max_rid,)).fetchone()
-            rid_id = r2[0] if r2 else None
+    def _probe(self, con, anchor_rowid=None):
+        """一致性探针：max(rowid) / count(*) / 锚点 id 三标量子查询合并为一条语句
+        （一次读快照、一次往返；单语句内共享同一快照，一致性不弱于旧的多语句序列）。
+        anchor_rowid 缺省取建态锚点（max(rowid) 自身）；sync 路径传 last_rowid——旧实现
+        先在 max(rowid) 处查锚点又在 sync 里重查 last_rowid 锚点，两次往返白花。删除检测
+        依赖 count(*)（覆盖索引全扫，必要成本保留）。"""
+        if anchor_rowid is None:
+            row = con.execute(
+                """select (select max(rowid) from model_usage),
+                          (select count(*) from model_usage),
+                          (select id from model_usage
+                             where rowid = (select max(rowid) from model_usage))""").fetchone()
+        else:
+            row = con.execute(
+                """select (select max(rowid) from model_usage),
+                          (select count(*) from model_usage),
+                          (select id from model_usage where rowid = ?)""",
+                (anchor_rowid,)).fetchone()
+        max_rid = (row[0] or 0) if row else 0
+        cnt = (row[1] or 0) if row else 0
+        rid_id = row[2] if row else None
         return max_rid, cnt, rid_id
 
     def sync(self, con):
@@ -816,23 +846,19 @@ class _IncrState:
                 or covers != self.covers):
             return False
 
-        max_rid, cnt, _ = self._probe(con)
+        max_rid, cnt, anchor_id = self._probe(con, self.last_rowid)
         if max_rid < self.last_rowid:
             return False
         if max_rid == self.last_rowid:
             if cnt != self.row_count:
                 return False
-            if self.last_rowid > 0:
-                r_chk = con.execute("select id from model_usage where rowid=?", (self.last_rowid,)).fetchone()
-                if not r_chk or r_chk[0] != self.last_rowid_id:
-                    return False
+            if self.last_rowid > 0 and (anchor_id is None or anchor_id != self.last_rowid_id):
+                return False
             return True
 
         # max_rid > self.last_rowid: 校验旧水位锚点并拉取增量行
-        if self.last_rowid > 0:
-            r_chk = con.execute("select id from model_usage where rowid=?", (self.last_rowid,)).fetchone()
-            if not r_chk or r_chk[0] != self.last_rowid_id:
-                return False
+        if self.last_rowid > 0 and (anchor_id is None or anchor_id != self.last_rowid_id):
+            return False
         delta = con.execute(
             f"select {_INCR_DELTA_COLS} from model_usage where rowid > ? and rowid <= ? order by rowid asc",
             (self.last_rowid, max_rid),
@@ -1502,6 +1528,7 @@ class _IncrState:
         self.sd_start_ms = _epoch_ms(start0)
         self.sd_start_date = start0.date()
         self.sd_today_date = today0.date()
+        self.sd_bounds = _speed_day_bounds(self.sd_start_date, _SPEED_DAYS_MAX_DAYS)
         probe = con.execute(
             """select min(completed_at) from model_usage
                where rowid <= ? and status='completed'
@@ -1511,22 +1538,24 @@ class _IncrState:
         ).fetchone()
         self.sd_truncated = 1 if probe and probe[0] is not None and probe[0] < self.sd_start_ms else 0
         self.sd_days = {}
-        rows = con.execute(
+        # 流式消费：游标直接进 _apply_speed_days，不 fetchall 整表（10 万行 21 列
+        # 一次性入内存峰值 ~94MB；游标逐行消费后峰值与行数无关）
+        self._apply_speed_days(con.execute(
             f"""select {_INCR_DELTA_COLS} from model_usage
                 where rowid <= ? and status='completed'
                   and (query_source is null or query_source='main_turn')
                   and completed_at is not null""",
             (self.last_rowid,),
-        ).fetchall()
-        self._apply_speed_days(rows)
+        ))
         self.ready.add("speed_days")
 
     def _apply_speed_days(self, delta):
         days = self.sd_days
-        start_ms = self.sd_start_ms
-        start_date = self.sd_start_date
-        today_date = self.sd_today_date
+        bounds = self.sd_bounds
+        if bounds is None:   # 防御：ensure 之外的调用（测试直调）现算边界表
+            bounds = self.sd_bounds = _speed_day_bounds(self.sd_start_date, _SPEED_DAYS_MAX_DAYS)
         covers = self.covers
+        n_days = _SPEED_DAYS_MAX_DAYS
         for r in delta:
             if r[6] != "completed":
                 continue
@@ -1536,15 +1565,17 @@ class _IncrState:
             ct = r[20]
             if ct is None:
                 continue
-            if ct < start_ms:
+            # 日归属：边界表二分（idx = 本地日序号，0=窗口首日，n_days-1=今天），
+            # 与逐行 fromtimestamp().date() 同义（bounds 恰为各日本地零点）
+            idx = bisect_right(bounds, ct) - 1
+            if idx < 0:
                 self.sd_truncated = 1
                 continue
-            day = datetime.fromtimestamp(ct / 1000).date()
-            if day > today_date or day < start_date:
-                continue
-            b = days.get(day)
+            if idx >= n_days:
+                continue   # 未来时间戳（时钟偏移）不伪造日桶
+            b = days.get(idx)
             if b is None:
-                b = days[day] = [0, 0, 0, set(), {}, 0, 0]
+                b = days[idx] = [0, 0, 0, set(), {}, 0, 0]
             tk = (r[2], r[3]) if r[3] is not None else (None, r[0])
             b[3].add(tk)
             mk = (r[4] or "", r[5] or "")
@@ -1572,11 +1603,10 @@ class _IncrState:
     def get_speed_days(self, con):
         self._ensure_speed_days(con)
         days = self.sd_days
-        start_date = self.sd_start_date
         mname_idx, mnames, mkeys = {}, [], []
         buckets = []
         for i in range(_SPEED_DAYS_MAX_DAYS):
-            b = days.get(start_date + timedelta(days=i))
+            b = days.get(i)
             if b is None:
                 buckets.append([0, 0, 0, 0, 0, 0])
                 continue
@@ -1611,6 +1641,19 @@ _INCR_REQ_COLS = frozenset({
 })
 
 
+def _probe_state(con):
+    """建态探针（_incr_get 用）：max(rowid) / count(*) / 顶端行 id 一条三标量子查询语句，
+    与 _IncrState._probe 同款合并（旧实现是 max(rowid),count(*) 与锚点两次往返）。"""
+    row = con.execute(
+        """select (select max(rowid) from model_usage),
+                  (select count(*) from model_usage),
+                  (select id from model_usage
+                     where rowid = (select max(rowid) from model_usage))""").fetchone()
+    max_rid = (row[0] or 0) if row else 0
+    cnt = (row[1] or 0) if row else 0
+    return max_rid, cnt, (row[2] if row else None)
+
+
 def _incr_get(con):
     """获取并同步当前数据库对应的进程内增量状态；内存库/桩连接/列漂移返回 None 退回原全量路径。"""
     if con is None:
@@ -1627,13 +1670,7 @@ def _incr_get(con):
             return None
         day = _day_start()
         now_ms = int(time.time() * 1000)
-        mr = con.execute("select max(rowid), count(*) from model_usage").fetchone()
-        max_rid = (mr[0] or 0) if mr else 0
-        cnt = (mr[1] or 0) if mr else 0
-        rid_id = None
-        if max_rid > 0:
-            r2 = con.execute("select id from model_usage where rowid=?", (max_rid,)).fetchone()
-            rid_id = r2[0] if r2 else None
+        max_rid, cnt, rid_id = _probe_state(con)
         st = _IncrState(
             dbkey, now_ms, max_rid, rid_id, cnt,
             _epoch_ms(day), _epoch_ms(day + timedelta(days=1)), day.date(),
@@ -1844,7 +1881,8 @@ def _project_usage(con, sid, with_models=False):
             gen_acc += tr["gen_ms"]
             # v202：模型分组查询从 with_models 分支提为恒跑（费用与模型明细同源一条 SQL），
             # 聚合到 (model_id, provider_id)——同模型不同 provider 牌价不同，费用分组计；
-            # models_acc 仍只在 with_models 时累积（轻量行项目聚合不带 models，v163 契约不变）
+            # v502 起 models_acc 恒累积（缓存键不再分轻/重行，轻量行在出口剥掉 models，
+            # v163 契约不变），同帧同项目的轻/重两行只做一次基础聚合
             for mm in con.execute(
                 f"""select m.model_id, m.provider_id, count(*),
                            coalesce(sum(m.computed_total_tokens),0),
@@ -1856,10 +1894,9 @@ def _project_usage(con, sid, with_models=False):
                 raw_m = mm[0] or ""
                 m_key = raw_m.lower()
                 model_names[m_key] = _canon_model_name(model_names.get(m_key), raw_m)
-                if with_models:
-                    acc = models_acc.setdefault(m_key, [0, 0])
-                    acc[0] += mm[2]
-                    acc[1] += mm[3]
+                acc = models_acc.setdefault(m_key, [0, 0])
+                acc[0] += mm[2]
+                acc[1] += mm[3]
                 raw_groups.append((raw_m, mm[1] or "", mm[4], mm[5], mm[6], mm[7]))
         models = [{"model": model_names[k], "requests": v[0], "total": v[1]}
                   for k, v in models_acc.items()]
@@ -1899,9 +1936,21 @@ def _project_usage(con, sid, with_models=False):
 
     dbkey = _db_cache_key(con)
     if dbkey is None:   # 内存库（database_list 的 file 列为空的连接）：不缓存，就地聚合
-        return run()
-    # 缓存键带 pkey：同 project_id 的碰撞项目（issue #248）各自目录结果不同，不得互串
-    return _cached_project(dbkey, (prow[0], pkey, bool(with_models)), run, con)
+        val = run()
+        return val if with_models else _project_light(val)
+    # 缓存键带 pkey：同 project_id 的碰撞项目（issue #248）各自目录结果不同，不得互串。
+    # v502：键不再含 with_models 位——轻量行与详细行复用同一次基础计算（同帧「最新会话
+    # 详细行 + 池内同项目轻量行」原先按两个键各做一次全量聚合），轻量行在出口剥掉 models。
+    val = _cached_project(dbkey, (prow[0], pkey), run, con)
+    return val if with_models else _project_light(val)
+
+
+def _project_light(val):
+    """项目轻量行（with_models=False）：完整聚合的浅拷贝、models 恒 []（v163 契约——轻量行
+    项目格不带模型明细）。浅拷贝使调用方拿到独立字典，不共享缓存值的 models 键引用。"""
+    light = dict(val)
+    light["models"] = []
+    return light
 
 
 _ALLPROJ_CACHE_KEY = ("__all_projects__",)   # _PROJ_CACHE 内的全局聚合专属键（project_id 均为宿主 slug，不撞）
@@ -2710,11 +2759,13 @@ _TASK_AT = {}                  # sid → 上次实际扫描时刻（规则 15 �
 _TASK_RESCAN_MS = 3000         # 快照热路径最小重扫间隔：任务名最长陈旧 3s
 
 
-def _sub_item(con, r, sub_tasks, sub_gen, sub_timing=None, sid_model_gen=None):
+def _sub_item(con, r, sub_tasks, sub_gen, sub_timing=None, sid_model_gen=None, cost_rows=None):
     """sub.list 单项（v217 统一浮层任务页）：基础聚合 + 可选每任务模型明细/费用。
     模型明细按子会话 id 分组查询（与 _session_models_cost 同构口径）；价表缺失
     或分组为空时字段省略，消费端按缺省处理不造零值。
-    sid_model_gen（(子会话 sid, 小写模型) → [rated_output, gen_ms]）可选：挂 avg_tps 供模型明细平均速度列。"""
+    sid_model_gen（(子会话 sid, 小写模型) → [rated_output, gen_ms]）可选：挂 avg_tps 供模型明细平均速度列。
+    cost_rows（WP5.2）可选：_sub_models_cost_rows 已批取的本会话分组行，后处理走
+    _models_cost_from_rows 免去单会话查询；缺省 None 保持逐任务查询路径不变。"""
     t = sub_timing.get(r[0]) or [0, 0, 0, 0, 0, set()]
     item = {"sid": r[0], "agent": r[1], "title": r[2], "task": sub_tasks.get(r[0], ""),
             "requests": r[3], "total": r[4],
@@ -2734,12 +2785,56 @@ def _sub_item(con, r, sub_tasks, sub_gen, sub_timing=None, sid_model_gen=None):
             "active": bool(r[10] and int(time.time() * 1000) - r[10] < 30000)}
     item_model_gen = ({k[1]: v for k, v in sid_model_gen.items() if k[0] == r[0]}
                       if sid_model_gen else None)
-    m1, c1 = _scope_models_cost(con, "session_id=?", (r[0],), item_model_gen)
+    if cost_rows is None:
+        m1, c1 = _scope_models_cost(con, "session_id=?", (r[0],), item_model_gen)
+    else:
+        # WP5.2：行已由 _sub_models_cost_rows 批取，免单会话查询；后处理异常再回退
+        # 逐任务路径，字段省略语义（价表缺失/分组为空/计价失败）逐字保持
+        try:
+            m1, c1 = _models_cost_from_rows(cost_rows, item_model_gen)
+        except Exception:
+            m1, c1 = _scope_models_cost(con, "session_id=?", (r[0],), item_model_gen)
     if c1 is not None:
         item["cost_usd"] = c1
     if m1:
         item["models"] = m1
     return item
+
+
+# WP5.2：sub.list 逐任务费用批取的分片上限。SQLite 绑定变量默认上限 999
+# （SQLITE_MAX_VARIABLE_NUMBER，3.32 起默认更高），500/片留足余量且片数可预期：
+# 1,440 任务=3 片（500/500/440），单语句有界。
+_SUB_COST_BATCH = 500
+
+
+def _sub_models_cost_rows(con, sids):
+    """sub.list 逐任务模型/费用的批取（WP5.2，specs/perf-token-rate-aggregation.md）：
+    N 条单会话 GROUP BY 合并为 ⌈N/_SUB_COST_BATCH⌉ 条 IN 查询。过滤条件与原单任务
+    路径逐字一致（status='completed' and session_id in (…)，不过滤 query_source——
+    与父级汇总的 query_source in ('subagent','workflow_child') 条件差异属既有口径，
+    本批不统一、不改任何数字，留待维护者决策）。行序等价性：GROUP BY 键以 session_id
+    打头，SQLite 按分组键升序输出（EXPLAIN QUERY PLAN 走临时 B 树排序；命中索引时也按
+    索引序），片内每会话的行序=按 (model_id, provider_id) 升序，与原单会话查询
+    （group by model_id, provider_id）一致——_models_cost_from_rows 的插入序、稳定排序
+    平局与计价求和顺序逐字不变。返回 (会话id→分组行列表, 失败会话集合)：某片查询抛错
+    只记该片 id，调用方对失败会话回退逐任务 _scope_models_cost 路径，单任务隔离语义保持。"""
+    out = {}
+    failed = set()
+    for i in range(0, len(sids), _SUB_COST_BATCH):
+        chunk = sids[i:i + _SUB_COST_BATCH]
+        try:
+            for r in con.execute(
+                f"""select session_id, model_id, provider_id, count(*), coalesce(sum(computed_total_tokens),0),
+                           coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
+                           coalesce(sum(cache_read_input_tokens),0), coalesce(sum(cache_creation_input_tokens),0)
+                    from model_usage where status='completed' and session_id in ({','.join('?' * len(chunk))})
+                    group by session_id, model_id, provider_id""",
+                chunk,
+            ):
+                out.setdefault(r[0], []).append(r[1:])
+        except Exception:
+            failed.update(chunk)
+    return out, failed
 
 
 def _sub_agent_tasks(con, sid):
@@ -2980,22 +3075,12 @@ def _model_rates(model_id, provider_id):
         return {}
 
 
-def _scope_models_cost(con, where, args, per_model=None):
-    """按范围（本轮/今日/子代理）产出 (models 明细, 费用总额)，结构与 _session_models_cost 一致。
-    v202：本轮/今日/子代理 tooltip 的模型明细块与费用行共用这一条分组查询。
-    per_model（小写模型键 → [rated_output, gen_ms]）可选：挂 avg_tps 供模型明细平均速度列。"""
-    if _pricing is None:
-        return None, None
-    try:
-        rows = con.execute(
-            f"""select model_id, provider_id, count(*), coalesce(sum(computed_total_tokens),0),
-                       coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
-                       coalesce(sum(cache_read_input_tokens),0), coalesce(sum(cache_creation_input_tokens),0)
-                from model_usage where status='completed' and {where} group by model_id, provider_id""",
-            args,
-        ).fetchall()
-    except Exception:
-        return None, None
+def _models_cost_from_rows(rows, per_model=None):
+    """_scope_models_cost 的纯后处理半（WP5.2 拆分，specs/perf-token-rate-aggregation.md）：
+    输入已取回的分组行 (model_id, provider_id, count, Σtotal, Σin, Σout, Σcache_read,
+    Σcache_creation)，产出 (models 明细, 费用总额)。行序即模型明细插入序（models.sort
+    稳定，同 total 平局保持行序）——批查询按分组键升序给行，与原单会话 GROUP BY 的
+    行序一致，见 _sub_models_cost_rows。计价失败返回 (None, None)，与拆分前逐字一致。"""
     models_acc = {}
     model_names = {}
     raw_groups = []
@@ -3022,6 +3107,26 @@ def _scope_models_cost(con, where, args, per_model=None):
     _attach_model_tps(models, per_model)
     models.sort(key=lambda m: -m["total"])
     return models, total
+
+
+def _scope_models_cost(con, where, args, per_model=None):
+    """按范围（本轮/今日/子代理）产出 (models 明细, 费用总额)，结构与 _session_models_cost 一致。
+    v202：本轮/今日/子代理 tooltip 的模型明细块与费用行共用这一条分组查询。
+    per_model（小写模型键 → [rated_output, gen_ms]）可选：挂 avg_tps 供模型明细平均速度列。
+    WP5.2：拆出纯后处理 _models_cost_from_rows 供 sub.list 批查询复用，本函数行为不变。"""
+    if _pricing is None:
+        return None, None
+    try:
+        rows = con.execute(
+            f"""select model_id, provider_id, count(*), coalesce(sum(computed_total_tokens),0),
+                       coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
+                       coalesce(sum(cache_read_input_tokens),0), coalesce(sum(cache_creation_input_tokens),0)
+                from model_usage where status='completed' and {where} group by model_id, provider_id""",
+            args,
+        ).fetchall()
+    except Exception:
+        return None, None
+    return _models_cost_from_rows(rows, per_model)
 
 
 def _scope_cost(con, where, args):
@@ -3547,13 +3652,15 @@ def _speed_days(con):
     today0 = _day_start()
     start0 = today0 - timedelta(days=_SPEED_DAYS_MAX_DAYS - 1)
     start_ms = _epoch_ms(start0)
-    start_date, today_date = start0.date(), today0.date()
+    start_date = start0.date()
+    bounds = _speed_day_bounds(start_date, _SPEED_DAYS_MAX_DAYS)
+    n_days = _SPEED_DAYS_MAX_DAYS
     probe = con.execute(
         """select min(completed_at) from model_usage where status='completed'
              and (query_source is null or query_source='main_turn')
              and completed_at is not null""").fetchone()
     truncated = 1 if probe and probe[0] is not None and probe[0] < start_ms else 0
-    days = {}   # 本地 date → [out, ms, n, 轮键集合, 模型字典, 输入合计, 输出合计]；空日不建桶
+    days = {}   # 窗口内日序号 → [out, ms, n, 轮键集合, 模型字典, 输入合计, 输出合计]；空日不建桶
     mname_idx, mnames, mkeys = {}, [], []
     for row in con.execute(
             """select rowid, output_tokens, input_tokens, completed_at, turn_id, session_id,
@@ -3564,12 +3671,15 @@ def _speed_days(con):
         ct = row["completed_at"]
         if ct < start_ms:
             continue
-        day = datetime.fromtimestamp(ct / 1000).date()
-        if day > today_date or day < start_date:
-            continue   # 未来时间戳（时钟偏移）不伪造日桶；起点判定冗余防御
-        b = days.get(day)
+        # 日归属：边界表二分（与逐行 fromtimestamp().date() 同义，bounds 恰为各日本地零点）
+        idx = bisect_right(bounds, ct) - 1
+        if idx < 0:
+            continue   # 起点判定冗余防御（ct >= start_ms 恒 idx>=0）
+        if idx >= n_days:
+            continue   # 未来时间戳（时钟偏移）不伪造日桶
+        b = days.get(idx)
         if b is None:
-            b = days[day] = [0, 0, 0, set(), {}, 0, 0]
+            b = days[idx] = [0, 0, 0, set(), {}, 0, 0]
         # 轮身份：非空 turn_id 用 (sid, turn_id)；NULL 旧行每行一个独立计次（rowid 唯一）
         tk = (row["session_id"], row["turn_id"]) if row["turn_id"] is not None else (None, row["rowid"])
         b[3].add(tk)
@@ -3598,7 +3708,7 @@ def _speed_days(con):
             macc[1] += gen_ms
     buckets = []
     for i in range(_SPEED_DAYS_MAX_DAYS):
-        b = days.get(start_date + timedelta(days=i))
+        b = days.get(i)
         if b is None:
             buckets.append([0, 0, 0, 0, 0, 0])   # 空日：msl 槽位恒 0（无记录）；不带 tk
             continue
@@ -3961,6 +4071,11 @@ def _session_snapshot(con, sid, cfg):
     sub_models, sub_cost = _scope_models_cost(
         con, "query_source in ('subagent','workflow_child') and session_id in (select id from session where parent_id=?)", (sid,),
         sub_model_gen)
+    # WP5.2：逐任务模型/费用批取（原循环每任务一条 GROUP BY，改为按片 IN 查询）
+    if sub_rows:
+        sub_cost_rows, sub_cost_failed = _sub_models_cost_rows(con, [r[0] for r in sub_rows])
+    else:
+        sub_cost_rows, sub_cost_failed = {}, set()
     sub = {
         "requests": sum(r[3] for r in sub_rows),
         "total": sum(r[4] for r in sub_rows),
@@ -3980,8 +4095,14 @@ def _session_snapshot(con, sid, cfg):
         # v202 子代理群的预估费用与模型明细（可选增强字段，缺失省略）
         **({"cost_usd": sub_cost} if sub_cost is not None else {}),
         **({"models": sub_models} if sub_models else {}),
+        # WP5.2：逐任务模型/费用批取——N 条单会话 GROUP BY 合并为 ≤⌈N/500⌉ 条 IN 查询
+        # （行序与逐任务查询一致，见 _sub_models_cost_rows），条目输出逐字段不变；
+        # 某片失败仅该片回退逐任务路径，单任务隔离语义保持。防御：批里没有该会话的
+        # 分组行时传空行列表走同一后处理（sub_rows 只含已有完成行的任务，正常不会走到）。
         "list": [
-            _sub_item(con, r, sub_tasks, sub_gen, sub_timing, sub_sid_model_gen)
+            _sub_item(con, r, sub_tasks, sub_gen, sub_timing, sub_sid_model_gen,
+                      cost_rows=None if r[0] in sub_cost_failed
+                      else sub_cost_rows.get(r[0], []))
             for r in sub_rows
         ],
     }
@@ -5064,7 +5185,10 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
             **(_with_rev("speed_history", _speed_history_safe(con, latest_sid)) if include_speed_history else {}),
             # v384 全历史按日聚合（specs/speed-tooltip-v3.md §1.2）：与 speed_history 同款
             # 门控/降级（None=失败，渲染端判空）；CLI / MCP / 远端子查询 stdout 不夹带
-            **({"speed_days": _speed_days_safe(con)} if include_speed_days else {}),
+            # 规则 27（WP6 扩展）：同时带 speed_days_rev（与 speed_history_rev 同款，值对象
+            # 身份绑定；_DAYS_CACHE 命中/水位续用返回同一对象即同一 rev，重算即换代；
+            # 降级省略时 rev 一并省略，主进程按字段缺失作废记录，安全方向）
+            **(_with_rev("speed_days", _speed_days_safe(con)) if include_speed_days else {}),
             # v480 模型选择器峰谷倍率（specs/model-peak-factor-badge.md）：与 speed_history
             # 同门控；价表模块缺失/异常省略（None），渲染端判空静默。CLI/MCP 不走本函数，
             # 手机中继 lean 链与远端子查询不带，纯函数现算无缓存
