@@ -1688,12 +1688,12 @@ test('v499: mention draft is enhanced through placeholders and written back with
 test('v499: reply that drops, duplicates, forges, leaks or displaces a reference token is never written back', () => {
   const cases = [
     ['dropped', doc(para([txt('看下 '), FILE_REF])), '请分析这段代码。'],
-    ['duplicated', doc(para([txt('看下 '), FILE_REF])), '请比较 ⟦1:a.ts⟧ 与 ⟦1:a.ts⟧ 的差异。'],
     ['forged id', doc(para([txt('看下 '), FILE_REF])), '请分析 ⟦2:a.ts⟧。'],
+    ['forged extra id beside the real one', doc(para([txt('看下 '), FILE_REF])), '请分析 ⟦1:a.ts⟧ 与 ⟦2:b.ts⟧ 的差异。'],   // 真引用都在、另多出一个不存在的编号：只让「编号范围」这一条不成立
     ['stray open bracket', doc(para([txt('看下 '), FILE_REF])), '请分析 ⟦1:a.ts⟧ 与 ⟦ 的差异。'],
     ['stray close bracket', doc(para([txt('看下 '), FILE_REF])), '请分析 ⟦1:a.ts⟧⟧。'],
     ['broken token', doc(para([txt('看下 '), FILE_REF])), '请分析 ⟦1:a.ts 与 ⟦2⟧ 的差异。'],
-    ['leading reference displaced', doc(para([CMD_REF, txt(' 的改动')])), '请审查 ⟦1:review⟧ 的改动，按严重程度列出问题。'],
+    ['leading slash-command reference displaced', doc(para([CMD_REF, txt(' 的改动')])), '请审查 ⟦1:/review⟧ 的改动，按严重程度列出问题。'],
   ];
   for (const [name, state, reply] of cases) {
     const { h, ui, btn, rec } = mentionHarness(state);
@@ -1709,6 +1709,20 @@ test('v499: reply that drops, duplicates, forges, leaks or displaces a reference
     assert.match(btn.getAttribute('aria-label'), /引用未被完整保留/, name);
   }
 });
+test('v499: a reference the reply mentions again keeps a single chip; later mentions become plain display text', () => {
+  /* 真机保真度探针实证：英文多引用草稿里模型会在正文再次提到同一文件。重复不丢引用，不该拒——首个仍是引用节点，
+   * 其后降为原显示文字的纯文本（不复制 chip、不带路径）；模型改了重复处的显示文字也以原文字为准 */
+  const { h, ui, btn, rec } = mentionHarness(doc(para([txt('看下 '), FILE_REF])));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  h.respond(req.requestId, { ok: true, text: '解释 ⟦1:a.ts⟧ 的作用，再说明 ⟦1:a.ts 改名⟧ 里的测试为何失败。' });
+  assert.equal(rec.writes.length, 1);
+  const kids = rec.writes[0].root.children[0].children;
+  assert.deepEqual(kids.map(n => n.type), ['text', 'prompt-mention', 'text']);
+  assert.deepEqual(kids[1], FILE_REF);
+  assert.equal(kids[2].text, ' 的作用，再说明 a.ts 里的测试为何失败。');
+  assert.equal(ui.editor.__zuDraft, '解释 [a.ts](./src/a.ts) 的作用，再说明 a.ts 里的测试为何失败。');
+  assert.equal((ui.editor.__zuDraft.match(/\[a\.ts\]\(\.\/src\/a\.ts\)/g) || []).length, 1, 'the canonical link appears exactly once');
+});
 test('v499: a reply that only alters the display part of a token still writes back the original reference', () => {
   const { h, ui, btn, rec } = mentionHarness(doc(para([txt('看下 '), FILE_REF])));
   btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
@@ -1717,14 +1731,24 @@ test('v499: a reply that only alters the display part of a token still writes ba
   assert.deepEqual(rec.writes[0].root.children[0].children[1], FILE_REF, 'display part is not trusted; the original node is restored');
   assert.equal(ui.editor.__zuDraft, '请分析 [a.ts](./src/a.ts) 中 handleX 报错的原因。');
 });
-test('v499: a reference that starts the draft may stay first (slash command chip keeps its text prefix)', () => {
+test('v499: a slash command that starts the draft must stay first; its token shows the command form', () => {
   const { h, ui, btn, rec } = mentionHarness(doc(para([CMD_REF, txt(' 的改动')])));
   btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
-  assert.equal(req.text, '⟦1:review⟧ 的改动');
-  h.respond(req.requestId, { ok: true, text: '⟦1:review⟧ 请检查这段改动是否有问题，按严重程度列出。' });
+  assert.equal(req.text, '⟦1:/review⟧ 的改动', 'commands use their markdown in the token so the model recognises a slash command');
+  h.respond(req.requestId, { ok: true, text: '⟦1:/review⟧ 请检查这段改动是否有问题，按严重程度列出。' });
   assert.equal(rec.writes.length, 1);
   assert.deepEqual(rec.writes[0].root.children[0].children.map(n => n.type), ['prompt-mention', 'text']);
   assert.equal(ui.editor.__zuDraft, '/review 请检查这段改动是否有问题，按严重程度列出。');
+});
+test('v499: a non-command reference that starts the draft may be moved by the reply', () => {
+  /* 真机保真度探针实证：模型会在句首的文件引用前加词；位置对非命令引用没有功能语义，锁死只会造成无谓拒绝 */
+  const { h, ui, btn, rec } = mentionHarness(doc(para([FILE_REF, txt(' 里 handleX 为什么报错')])));
+  btn.listeners.get('click')[0](); const req = h.takeRequests().find(r => r.action === 'prompt-enhance');
+  assert.equal(req.text, '⟦1:a.ts⟧ 里 handleX 为什么报错');
+  h.respond(req.requestId, { ok: true, text: '请分析 ⟦1:a.ts⟧ 中 handleX 报错的原因。' });
+  assert.equal(rec.writes.length, 1);
+  assert.deepEqual(rec.writes[0].root.children[0].children.map(n => n.type), ['text', 'prompt-mention', 'text']);
+  assert.equal(ui.editor.__zuDraft, '请分析 [a.ts](./src/a.ts) 中 handleX 报错的原因。');
 });
 test('v499: mention draft edited while in flight is not overwritten', () => {
   const { h, ui, btn, rec } = mentionHarness(doc(para([txt('看下 '), FILE_REF])));

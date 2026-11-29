@@ -1062,10 +1062,10 @@
     var ENH_REF_TOKEN = /\u27e6(\d+)(?::[^\u27e6\u27e7\n]*)?\u27e7/g;   // 占位符整体；只用于 match/replace/split（带 g，勿用 test）
     var ENH_REF_STRAY = /[\u27e6\u27e7]/;                            // 游离括号（无 g，test 无状态）
     var ENH_REF_ID = /^\u27e6(\d+)/;
-    /* 快照 JSON → { text, mentions, leadingId, state, blocks }；无引用或形态不受支持回 null。text 与宿主
-     * $getPromptMarkdown 同构（文本原样、linebreak=\n、tab=\t、块间 \n\n），只是引用换成占位符。 */
+    /* 快照 JSON → { text, mentions, labels, leadingId, state, blocks }；无引用或形态不受支持回 null。text 与
+     * 宿主 $getPromptMarkdown 同构（文本原样、linebreak=\n、tab=\t、块间 \n\n），只是引用换成占位符。 */
     function enhanceMentionPlan(stateJson) {
-      var state, blocks, out = [], mentions = [], leadingId = 0, b, kids, i, node, text, label, isRef;
+      var state, blocks, out = [], mentions = [], labels = [], leadingId = 0, b, kids, i, node, text, label, isRef, isCmd;
       try { state = JSON.parse(stateJson); } catch (e) { return null; }
       blocks = state && state.root && state.root.children;
       if (!Array.isArray(blocks) || !blocks.length) return null;
@@ -1073,54 +1073,72 @@
         kids = blocks[b] && blocks[b].children;
         if (!blocks[b] || blocks[b].type !== "paragraph" || !Array.isArray(kids)) return null;
         for (i = 0; i < kids.length; i++) {
-          node = kids[i], isRef = false;
+          node = kids[i], isRef = false, isCmd = false;
           if (!node || typeof node !== "object") return null;
           if (node.type === "text") text = typeof node.text === "string" ? node.text : "";
           else if (node.type === "linebreak") text = "\n";
           else if (node.type === "tab") text = "\t";
           else if (node.type === "prompt-mention") {
             isRef = true;
-            label = String(node.text == null ? "" : node.text);
+            /* /命令类引用的位置有功能语义（宿主按文本前缀识别斜杠命令）：占位符用其 markdown（形如 /review）
+             * 让模型认得出是命令，并要求结果仍以它开头；其它类别只锁「不丢」，允许模型调整语序
+             * （真机保真度探针实证：模型会在句首的文件引用前加词，一律锁句首会造成无谓拒绝）。 */
+            isCmd = node.category === "commands" && typeof node.markdown === "string" && !ENH_REF_STRAY.test(node.markdown) && node.markdown.indexOf("\n") < 0;
+            label = String(isCmd ? node.markdown : node.text == null ? "" : node.text);
             if (typeof node.markdown !== "string" || ENH_REF_STRAY.test(label) || label.indexOf("\n") >= 0) return null;   // 显示文字自带括号/换行：占位符无法无歧义识别
             mentions.push(node);
+            labels.push(label);
             text = ENH_REF_OPEN + mentions.length + ":" + label + ENH_REF_CLOSE;
           } else return null;
           if (!isRef && ENH_REF_STRAY.test(text)) return null;   // 正文自带括号：同上（占位符自身的括号不算）
-          if (leadingId === 0 && text.trim()) leadingId = isRef ? mentions.length : -1;   // 第一个非空白内容：>0=引用（其编号），-1=普通文本
+          if (leadingId === 0 && text.trim()) leadingId = isCmd ? mentions.length : -1;   // 第一个非空白内容是 /命令引用→记其编号（>0），否则 -1
           out.push(text);
         }
         if (b < blocks.length - 1) out.push("\n\n");
       }
-      return mentions.length ? { text: out.join(""), mentions: mentions, leadingId: leadingId > 0 ? leadingId : 0, state: state, blocks: blocks } : null;
+      return mentions.length ? { text: out.join(""), mentions: mentions, labels: labels, leadingId: leadingId > 0 ? leadingId : 0, state: state, blocks: blocks } : null;
     }
     /* 回包 → { json, markdown }；校验不过回 ""（调用方提示「引用未被完整保留」）。markdown=回包文本里的占位符
-     * 换回各自 markdown，供读回比对与历史记录。 */
+     * 换回各自 markdown（重复出现的降为显示文字），供读回比对与历史记录。 */
     function enhanceMentionBuild(plan, reply) {
-      var text = String(reply || "").replace(/\r\n/g, "\n"), tokens = text.match(ENH_REF_TOKEN) || [], used = {}, i, k, lines, parts, kids, para, tmpl;
-      if (tokens.length !== plan.mentions.length || ENH_REF_STRAY.test(text.replace(ENH_REF_TOKEN, ""))) return "";
-      for (i = 0; i < tokens.length; i++) {   // 编号多重集恰为 1..N：不丢、不重、不改号
+      var text = String(reply || "").replace(/\r\n/g, "\n"), tokens = text.match(ENH_REF_TOKEN) || [], seen = {}, used = {}, mdUsed = {}, i, k, id, lines, parts, kids, para, tmpl, buf;
+      if (ENH_REF_STRAY.test(text.replace(ENH_REF_TOKEN, ""))) return "";
+      for (i = 0; i < tokens.length; i++) {   // 编号只认 1..N：不改号、不编造
         k = ENH_REF_ID.exec(tokens[i]);
         k = k ? parseInt(k[1], 10) : NaN;
-        if (!(k >= 1 && k <= plan.mentions.length) || used[k]) return "";
-        used[k] = true;
+        if (!(k >= 1 && k <= plan.mentions.length)) return "";
+        seen[k] = true;
       }
-      if (plan.leadingId) {   // 句首引用仍在句首（/命令、预填引用靠宿主对文本前缀的判定生效）
+      for (k = 1; k <= plan.mentions.length; k++) if (!seen[k]) return "";   // 不丢：每个引用至少出现一次
+      if (plan.leadingId) {   // 句首的 /命令引用仍在句首（宿主按文本前缀识别斜杠命令，位置有功能语义）
         k = /^\s*\u27e6(\d+)/.exec(text);
         if (!k || parseInt(k[1], 10) !== plan.leadingId) return "";
       }
       lines = text.split("\n\n");
       for (i = 0; i < lines.length; i++) {
-        parts = lines[i].split(ENH_REF_TOKEN), kids = [], tmpl = plan.blocks[Math.min(i, plan.blocks.length - 1)];
+        parts = lines[i].split(ENH_REF_TOKEN), kids = [], buf = "", tmpl = plan.blocks[Math.min(i, plan.blocks.length - 1)];
         for (k = 0; k < parts.length; k++) {
-          if (k % 2) kids.push(plan.mentions[parseInt(parts[k], 10) - 1]);   // 原序列化引用对象逐字节复用
-          else if (parts[k]) kids.push({ detail: 0, format: 0, mode: "normal", style: "", text: parts[k], type: "text", version: 1 });
+          if (!(k % 2)) buf += parts[k];   // 偶数位=文本；相邻文本并入同一节点
+          else {
+            id = parseInt(parts[k], 10);
+            /* 同一引用重复出现（真机保真度探针实证：模型会在正文里再次提到同一文件）：文档序首个仍是引用节点，
+             * 其后降为显示文字的纯文本——不复制 chip、不带路径。 */
+            if (used[id]) buf += plan.labels[id - 1];
+            else {
+              used[id] = true;
+              if (buf) kids.push({ detail: 0, format: 0, mode: "normal", style: "", text: buf, type: "text", version: 1 });
+              buf = "";
+              kids.push(plan.mentions[id - 1]);   // 原序列化引用对象逐字节复用
+            }
+          }
         }
+        if (buf) kids.push({ detail: 0, format: 0, mode: "normal", style: "", text: buf, type: "text", version: 1 });
         para = i < plan.blocks.length ? tmpl : JSON.parse(JSON.stringify(tmpl));   // 原段落对象就地复用（字段逐字节保留）；多出的段落克隆末段
         para.children = kids;
         lines[i] = para;
       }
       plan.state.root.children = lines;   // 快照是本请求 JSON.parse 所得、独有，就地改写（不用 for…in 拷贝：会丢 __proto__ 同名自有键）
-      return { json: JSON.stringify(plan.state), markdown: text.replace(ENH_REF_TOKEN, function (m, id) { return String(plan.mentions[parseInt(id, 10) - 1].markdown); }) };
+      return { json: JSON.stringify(plan.state), markdown: text.replace(ENH_REF_TOKEN, function (m, id) { var n = parseInt(id, 10); if (mdUsed[n]) return plan.labels[n - 1]; mdUsed[n] = true; return String(plan.mentions[n - 1].markdown); }) };
     }
     function onEnhanceClick() {
       if (inactive()) return;
