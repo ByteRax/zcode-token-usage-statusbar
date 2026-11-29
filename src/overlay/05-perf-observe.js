@@ -353,6 +353,15 @@ function zuPerfDisposeChain() {
   }
 }
 
+/* 规则 21（specs/perf-lag-reduction.md）的隐藏判定：整源里走 00 分片的 zuDocHidden，切片沙箱里缺席时就地判；
+ * 无 document 或读取抛错按可见处理——与 createVisibleInterval 同语义。 */
+function zuPerfDocHidden() {
+  try {
+    if (typeof zuDocHidden === "function") return zuDocHidden() === true;
+    return typeof document !== "undefined" && !!document && document.hidden === true;
+  } catch (e) { return false; }
+}
+
 /* ---------- 事件监听（scroll / keydown / visibility / focus）---------- */
 function zuPerfOnScroll(ev) {
   var s = zuPerfS;
@@ -415,6 +424,9 @@ function zuPerfOnVisibility() {
   var hiddenMs = null;
   if (s.hiddenAt != null) { hiddenMs = Math.round(t - s.hiddenAt); s.hiddenAt = null; s.refocus.hiddenMs = hiddenMs; }
   zuPerfRefocusHit(t, hiddenMs);
+  /* 规则 21：隐藏期间 rAF 链已熄火（隐藏帧不自调度），切回可见在这里重启——模块级单链，全部实例 / 分栏共享，
+   * 不占 00 分片的补拍登记表（那里恒为四个模块级单槽）。本监听随 start 挂、stop / dispose 摘，是本模块自己的 */
+  if (!zuPerfRafHandle && !zuPerfDocHidden()) zuPerfRafSchedule();
 }
 function zuPerfOnBlur() {
   var s = zuPerfS;
@@ -445,20 +457,30 @@ function zuPerfOnPagehide() {
 
 /* ---------- rAF 链（单链独占，rafGen 防双链；帧窗 = 真实 30s）---------- */
 function zuPerfRafSchedule() {
+  if (zuPerfRafHandle) return;   /* 单链独占：已挂帧不叠第二条。排帧点现有四处（start 收尾、帧尾、切回可见、采集拍兜底），
+                                 * start 的首拍是同步跑的——兜底与收尾曾在此各排一帧排成双链（2026-11-30），在此合流 */
   var gen = zuPerfRafGen;
   try {
-    zuPerfRafHandle = requestAnimationFrame(function () {
-      zuPerfRafHandle = 0;
+    var id = requestAnimationFrame(function () {
+      if (zuPerfRafHandle === id) zuPerfRafHandle = 0;   /* 只清自己的句柄：被 stop 取消的旧回调迟到时，新链的句柄已在位 */
       if (gen !== zuPerfRafGen || !zuPerfS) return;  /* 旧代回调自灭 */
-      try { zuPerfRafTick(); } catch (e) { zuPerfBumpErr(e); }
+      try { zuPerfRafTick(); } catch (e) {
+        zuPerfBumpErr(e);
+        /* 异常后续帧（AGENTS.md §4）：tick 半途抛错时尾部的 zuPerfRafSchedule 没执行，这里补排——
+         * 否则帧 / 输入滞后 / 滚动持有整条采样链静默死亡，而快照仍报 started:true。熔断或 stop 后 zuPerfS 为空，自然不续 */
+        if (gen === zuPerfRafGen && zuPerfS) zuPerfRafSchedule();
+      }
     });
+    zuPerfRafHandle = id;
   } catch (e) { zuPerfBumpErr(e); }
 }
 function zuPerfRafTick() {
   var s = zuPerfS;
   if (!s) return;
   if (typeof stale === "function" && stale()) return;  /* 代际过期：链自灭 */
-  if (document.hidden) { s.hidden = true; s.rafLast = 0; zuPerfRafSchedule(); return; }
+  /* 隐藏帧：早退且不再自调度（规则 21，与 track 同款——后台不排帧）；切回可见由 zuPerfOnVisibility 重启，
+   * visibilitychange 丢失时由采集拍兜底自愈 */
+  if (zuPerfDocHidden()) { s.hidden = true; s.rafLast = 0; return; }
   var t = perfMs();
   if (s.rafLast > 0) {
     var ms = t - s.rafLast;
@@ -1075,10 +1097,29 @@ function zuPerfReadWebview() {  /* 1/0/null 三态：有 browser-use 标记但�
 }
 
 /* ---------- 采集拍（每 collectSec：发布样本 + 周期清零 + 探测对账）---------- */
+/* 采集拍：单拍抛错不杀采集链——记错后照常排下一拍（AGENTS.md §4）；拍内 stop（错误熔断 / 代际失效）后不排，不留孤儿定时器 */
 function zuPerfCollectTick() {
   var s = zuPerfS;
   if (!s) return;
   s.collectTimer = 0;
+  /* 规则 21（与 createVisibleInterval 同语义）：文档隐藏时不跑采集体（宿主契约探测 + DOM 探测 + 会话桶对账），
+   * 只续链——定时器拓扑不变（周期仍是 collectSec，dispose 语义照旧），隐藏期任务回调为 0 */
+  if (!zuPerfDocHidden()) {
+    try { zuPerfCollectTickBody(); } catch (e) { zuPerfBumpErr(e); }
+    /* 兜底自愈（同 heavy 之于 track）：visibilitychange 丢失时 rAF 链不会自己醒来——文档可见且未挂帧，
+     * 每个采集周期至多补排一次；拍内 stop（错误熔断 / 代际失效）后 zuPerfS 已换，不排 */
+    if (zuPerfS === s && !zuPerfRafHandle && !zuPerfDocHidden()) {
+      /* 链熄着而文档可见：visibilitychange 丢失（只翻 hidden 没派事件）后由这里接管可见转变——快照里的 hidden / visibleAt
+       * 一并复位（否则帧已在采样，快照还停在「已暂停」），并按切回可见的口径记一次回前台 */
+      if (s.hidden) zuPerfOnVisibility(); else zuPerfRafSchedule();
+    }
+  }
+  if (zuPerfS !== s || s.collectTimer) return;
+  s.collectTimer = setTimeout(zuPerfCollectTick, s.opts.collectSec * 1000);
+}
+function zuPerfCollectTickBody() {
+  var s = zuPerfS;
+  if (!s) return;
   if (typeof stale === "function" && stale()) { zuPerfStop(); return; }
   var t = perfMs(), now = Date.now();
   zuPerfProbeHost();
@@ -1150,8 +1191,7 @@ function zuPerfCollectTick() {
   s.scroll.events = 0; s.scroll.anyEvents = 0;
   s.commitCount = 0;
   s.timer.count = 0; s.timer.max = 0; s.timer.epoch++;
-  if (zuPerfS !== s) return;  /* 拍内发生同步 stop（错误熔断等）：不在 stop 之后重挂孤儿定时器 */
-  s.collectTimer = setTimeout(zuPerfCollectTick, s.opts.collectSec * 1000);
+  /* 下一拍由 zuPerfCollectTick 包装层统一排：这里不再重挂（拍内同步 stop 的判断也在那里） */
 }
 
 /* ---------- 快照（纯数据；明细环未变化发 []，version key 同上游）---------- */

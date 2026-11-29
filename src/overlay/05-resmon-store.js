@@ -204,8 +204,8 @@
     var out = { id: id, scope: scope, state: "unknown", text: "—", full: "—", sub: null, cls: "dim", sev: "normal",
       pct: null, est: false, partial: false, stale: false, ageSec: null, reason: null, reasonText: null, title: "" };
     function finish() {
-      var name = def ? def.zh : id;
-      out.title = name + " · " + sd.zh + ": " + (out.full || out.text) + (out.sub ? " / " + out.sub : "") +
+      var name = def ? t(def.zh, def.en) : id;   /* 指标名跟随界面语言（此前恒取中文；2026-11-30 审查） */
+      out.title = name + " · " + t(sd.zh, sd.en || sd.zh) + ": " + (out.full || out.text) + (out.sub ? " / " + out.sub : "") +
         (out.partial ? " · " + t("部分覆盖", "partial coverage") : "") +
         (id === "gpu" && scope !== "system" && out.state === "ok" ? " · " + t("GPU 时间占比", "GPU time share") : "") +   // 进程树的 GPU 时间 ÷ 全部进程 × 设备利用率
         (out.state !== "ok" && out.reasonText ? "（" + out.reasonText + "）" : "");

@@ -410,3 +410,15 @@ test('磁盘 I/O 助手对不上系统接口时：unavailable helper-mismatch，
   assert.equal(v.text, '—');
   assert.ok(v.title.indexOf('磁盘 I/O · ZCode 应用: —（磁盘 I/O 助手与系统接口对不上，已停用）') >= 0, v.title);
 });
+
+test('视图标题：指标名与范围名都跟随界面语言', () => {
+  const { api, ctx } = load();
+  ctx.state.sysmonCfg = allOn(api);
+  const def = ctx.zuRcMetricDef('diskIo'), sd = ctx.zuRcScopeDef('electron');
+  assert.ok(def.en && def.en !== def.zh && sd.en && sd.en !== sd.zh, 'harness sanity：注册表带英文文案');
+  let v = api.zuRcStoreView('diskIo', 'electron', { now: NOW });
+  assert.ok(v.title.indexOf(def.zh + ' · ' + sd.zh + ': ') === 0, '中文：' + v.title);
+  ctx.state.lang = 'en';
+  v = api.zuRcStoreView('diskIo', 'electron', { now: NOW });
+  assert.ok(v.title.indexOf(def.en + ' · ' + sd.en + ': ') === 0, '英文：' + v.title);
+});

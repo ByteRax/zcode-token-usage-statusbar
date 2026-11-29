@@ -407,3 +407,24 @@ test('总开关经 zuRcSetCfg 写入：持久化 + 重发订阅 + 通知 store�
   assert.equal(ctx.state.show.sysmon, 1);
   assert.equal(api.zuRcNormalizeCfg(api.zuRcCfg(), true).enabled, false, '严格归一化保留显式布尔');
 });
+
+/* ---------- 首轮审查漏网变异补强：warnMs 上限、指标开关规范键优先于旧键别名 ---------- */
+test('阈值 warnMs 上限 4999；指标开关规范键优先于旧键别名，旧键别名只认 mem / disk', () => {
+  const { api } = load();
+  let c = api.zuRcNormalizeCfg({ thresholds: { warnMs: 99999, badMs: 100000 } });
+  assert.equal(c.thresholds.warnMs, 4999, 'warnMs 封顶 4999');
+  assert.equal(c.thresholds.badMs, 10000, 'badMs 封顶 10000');
+  c = api.zuRcNormalizeCfg({ metrics: { mem: false, memory: true } });
+  assert.equal(c.metrics.memory, true, '规范键 memory 与旧键 mem 并存：规范键优先');
+  assert.equal(c.metrics.mem, true, '双键同值写回');
+  c = api.zuRcNormalizeCfg({ metrics: { mem: true, memory: false } });
+  assert.equal(c.metrics.memory, false);
+  assert.equal(c.metrics.mem, false);
+  c = api.zuRcNormalizeCfg({ metrics: { mem: false, disk: true } });
+  assert.equal(c.metrics.memory, false, '只有旧键时读旧键');
+  assert.equal(c.metrics.storage, true);
+  assert.equal(c.metrics.disk, true);
+  c = api.zuRcNormalizeCfg({ metrics: { memory: 'yes', storage: 0 } });
+  assert.equal(c.metrics.memory, true, '非布尔非法值回落默认');
+  assert.equal(c.metrics.storage, false);
+});

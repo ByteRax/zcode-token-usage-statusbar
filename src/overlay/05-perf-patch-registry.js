@@ -477,6 +477,7 @@ function zuPatchBoot() {
       /* R3-A 残余路径的显式出口（§F 第 4 步「复检」）：实现定义在补丁分片（快照与脏标记在那里），
        * 注册表单独装载时守卫跳过；设置页「冲突暂停」子页也可直接 typeof 守卫调用闭包函数。 */
       rebaseline: function () { try { return typeof zuPatchRebaseline === "function" ? zuPatchRebaseline() : false; } catch (eRb) { return false; } },
+      bgFlusherCount: function () { try { return ZU_PATCH_BGFLUSHERS && typeof ZU_PATCH_BGFLUSHERS.length === "number" ? ZU_PATCH_BGFLUSHERS.length : 0; } catch (eC) { return 0; } },   /* 只读：合并订阅登记的回前台刷新项个数（泄漏观测） */
       budgetFloor: function (ms) { try { return zuPatchBudgetFloor(ms); } catch (e) { return 0; } },
       findRawStore: function (n) { try { return zuPatchFindRawStore(n); } catch (e) { return null; } },
       gen: function () { return ZU_PATCH_GEN; },

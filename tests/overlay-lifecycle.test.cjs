@@ -1299,3 +1299,16 @@ test('v500 dispose removes the eight window handles again and drops __zusageRc (
   assert.equal(typeof h2.window.__zusageUpdate, 'function', 'handles kept when another wrapper owns the chain top');
 });
 
+test('v500 句柄自删清单契约：03 分片 disposeOverlay、资源中心 rcDispose、观测器 zuPerfDisposeChain 三处删同一组 window 句柄', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const want = ['__zusageDispose', '__zusageUpdate', '__zusagePluginUpdate', '__zusagePluginResult', '__zusageGitState', '__zusageDeliverTurnText', '__zusageSidWs', '__zusagePaneScopes'];
+  for (const part of ['03-deterministic-turns-and-verbs.js', '05-resmon-zz-boot.js', '05-perf-observe.js']) {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay', part), 'utf8');
+    const m = /delete window\.__zusageDispose;[\s\S]*?delete window\.__zusagePaneScopes;/.exec(src);
+    assert.ok(m, part + '：自删块缺失');
+    const names = (m[0].match(/delete window\.__zusage[A-Za-z]+/g) || []).map((s) => s.replace('delete window.', ''));
+    assert.deepEqual(names, want, part + '：八个句柄逐一删除、顺序一致');
+    assert.ok(/window\.__zusageOverlay = false;/.test(src.slice(m.index, m.index + m[0].length + 400)), part + '：同时把 __zusageOverlay 复位');
+  }
+});

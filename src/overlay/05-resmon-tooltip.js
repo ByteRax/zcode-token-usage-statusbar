@@ -1063,12 +1063,21 @@
   /* 停留期间年龄走动：仅打开期间存在的 1s 心跳驱动重渲染（签名幂等：foot 年龄与过期子行文案不变时不写 DOM）。
    * 用 setTimeout 自续约而不是 setInterval——不新增 interval（轮播分片的「零新增 interval」源码契约覆盖本区段），
    * 且每拍结算后句柄即清零，关闭 / dispose / stale 时下一拍不再续约。 */
+  /* 规则 21 的隐藏判定：整源里走 00 分片的 zuDocHidden，切片沙箱里缺席时就地判（与 05-perf-observe 同款） */
+  function zuRcTipDocHidden() {
+    try {
+      if (typeof zuDocHidden === "function") return zuDocHidden() === true;
+      return typeof document !== "undefined" && !!document && document.hidden === true;
+    } catch (e) { return false; }
+  }
   function zuRcTipAgeStart() {
     if (ZU_RC_TIP_AGE_T || typeof setTimeout !== "function") return;
     ZU_RC_TIP_AGE_T = setTimeout(function () {
       ZU_RC_TIP_AGE_T = 0;
       if (!ZU_RC_TIP_OPEN || stale() || zuRcTipMobile()) return;
-      try { zuRcTipRender(false); } catch (e) { return; }
+      /* 规则 21（specs/perf-lag-reduction.md）：文档隐藏时不重渲染——「最后样本 Ns 前」每秒都变，签名幂等挡不住，
+       * 固定打开的详情卡在窗口隐藏后会一直写 DOM；隐藏期只续约（定时器拓扑不变），切回可见后下一拍照常渲染 */
+      if (!zuRcTipDocHidden()) { try { zuRcTipRender(false); } catch (e) { return; } }
       zuRcTipAgeStart();
     }, 1000);
     if (ZU_RC_TIP_AGE_T && typeof ZU_RC_TIP_AGE_T.unref === "function") ZU_RC_TIP_AGE_T.unref();

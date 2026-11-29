@@ -1326,3 +1326,42 @@ test('应用 Tab = ZCode 进程树：GPU 时间占比行、进程 I/O 物理读�
   assert.ok(h.indexOf("is the whole ZCode process tree") >= 0 && h.indexOf("cache hits don") >= 0, 'en 口径说明（撇号经 zuRcEsc 转义成实体，只断言实体两侧的原文）');
   ctx.zuRcTipDispose();
 });
+
+test('转义：视图主值（text / full）含 HTML 时同样转义', () => {
+  const ctx = load((c) => { feed(c); });
+  const orig = ctx.zuRcStoreView;
+  ctx.zuRcStoreView = (id, scope, c) => {
+    const v = orig(id, scope, c);
+    return id === 'cpu' ? Object.assign({}, v, { state: 'ok', text: '<img src=x onerror=alert(1)>', full: '<img src=x onerror=alert(1)>%', cls: 'v' }) : v;
+  };
+  open(ctx, 'overview');
+  const h = body(ctx).innerHTML;
+  assert.equal(h.indexOf('<img src=x'), -1, '主值不出现原始 HTML');
+  assert.ok(h.indexOf('&lt;img src=x onerror=alert(1)&gt;') >= 0, '主值按 HTML 转义');
+});
+/* ---------- 规则 21（specs/perf-lag-reduction.md）：年龄心跳隐藏门控（2026-11-30 最终审查） ---------- */
+test('年龄心跳按规则 21 门控：文档隐藏时只续约不重渲染，切回可见后下一拍照常渲染', () => {
+  let now = NOW + 60000;   // 样本已过期：脚注显示「最后样本 Ns 前」，随假时钟每拍走 1 秒
+  const ctx = load((c) => { feed(c); });
+  ctx.Date = class extends Date { static now() { return now; } };
+  const anchor = ctx.document.createElement('div');
+  ctx.document.body.appendChild(anchor);
+  ctx.zuRcTipShow(anchor, 'overview', '', true);
+  const beat = () => [...ctx.timers.values()].filter((t) => t.ms === 1000);
+  assert.equal(beat().length, 1, 'harness sanity：心跳在队');
+  const h0 = body(ctx).innerHTML;
+  now += 1000; ctx.flush(1000);
+  const h1 = body(ctx).innerHTML;
+  assert.notEqual(h1, h0, 'harness sanity：可见时每拍都重渲染（最后样本年龄走动）');
+  assert.equal(beat().length, 1, '续约');
+  ctx.document.hidden = true;
+  now += 1000; ctx.flush(1000);
+  assert.equal(body(ctx).innerHTML, h1, '隐藏期不重渲染（固定打开的详情卡不再每秒写 DOM）');
+  assert.equal(beat().length, 1, '隐藏期只续约：定时器拓扑不变');
+  now += 1000; ctx.flush(1000);
+  assert.equal(body(ctx).innerHTML, h1, '连续隐藏拍都不渲染');
+  ctx.document.hidden = false;
+  now += 1000; ctx.flush(1000);
+  assert.notEqual(body(ctx).innerHTML, h1, '切回可见后下一拍照常渲染');
+  ctx.zuRcTipDispose();
+});

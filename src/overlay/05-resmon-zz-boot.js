@@ -214,8 +214,9 @@
         gen: MY_GEN,
         cfg: function () { return zuRcCfg(); },
         setCfg: function (patch) { return zuRcSetCfg(patch); },
-        master: function (on) {   // 资源中心总开关，与设置面板「启用资源与性能中心」等价；不碰 state.show.sysmon（那是状态条「系统状态」格的开关）
-          try { if (typeof zuRcSetCfg === "function") zuRcSetCfg({ enabled: !!on }); } catch (e) { }
+        master: function (on) {   // 资源中心总开关，与设置面板「启用资源与性能中心」等价；不碰 state.show.sysmon（那是状态条「系统状态」格的开关）。
+          // 不传参数只读：此前 !!on 把缺省参数当 false 写回，只想读状态的 QA 调用会把总开关关掉（2026-11-30）
+          try { if (on !== undefined && typeof zuRcSetCfg === "function") zuRcSetCfg({ enabled: !!on }); } catch (e) { }
           return zuRcMasterOn();
         },
         store: function () { return zuRcStoreGet(); },

@@ -1957,3 +1957,31 @@ test('应用网络间隔：读不到配置时的兜底默认值也是 10 秒（�
   assert.ok(/value="10"/.test(m[0]) && /min="10"/.test(m[0]) && /max="60"/.test(m[0]), '兜底默认 10 秒 → ' + m[0]);
 });
 
+/* ---------- 首轮审查漏网变异补强：诊断日志下发的预算白名单、保留上限；转发行上限 ---------- */
+test('诊断日志下发：预算白名单外回落 50、保留天数钳到 1–30（配置里被改坏的值不原样下发给主进程）', () => {
+  const pr = [];
+  const send = (action, payload, cb) => { pr.push({ action, payload }); if (cb) cb({ ok: true, log: { enabled: !!(payload && payload.enabled) } }); };
+  const cfg = defaultCfg();
+  cfg.diagnostics = { log: true, logBudgetMB: 37, retentionDays: 99 };
+  const a = mkctx({ cfg, pluginRequest: send });
+  a.ctx.zuRcSetChange(elStub({ cls: 'zu-rc-dlog', checked: false, attrs: { 'data-zu-rc-key': 'diaglog' } }));
+  let p = pr.filter((x) => x.action === 'resmon-log-config').pop().payload;
+  assert.equal(p.budgetMB, 50, '预算不在 20/50/100/200 白名单 → 回落 50');
+  assert.equal(p.retentionDays, 30, '保留天数上限 30');
+  const cfg2 = defaultCfg();
+  cfg2.diagnostics = { log: true, logBudgetMB: 50, retentionDays: 0 };
+  const b = mkctx({ cfg: cfg2, pluginRequest: send });
+  b.ctx.zuRcSetChange(elStub({ cls: 'zu-rc-dlog', checked: false, attrs: { 'data-zu-rc-key': 'diaglog' } }));
+  assert.equal(pr.filter((x) => x.action === 'resmon-log-config').pop().payload.retentionDays, 14, '0 / 取不到数值 → 默认 14');
+  const c = mkctx({ pluginRequest: (action, payload, cb) => { if (cb) cb({ ok: true }); } });
+  c.ctx.zuRcSetChange(elStub({ cls: 'zu-rc-budget', value: '37' }));
+  assert.deepEqual(j(c.calls.setCfg.pop()), { diagnostics: { logBudgetMB: 50 } }, '预算下拉被改成白名单外的值：写回配置的是 50');
+});
+
+test('诊断日志转发行：只留可打印 ASCII、截 200（落在主进程 512 行上限之内）', () => {
+  const { ctx } = mkctx({});
+  assert.equal(ctx.zuRcSetLogLine('a'.repeat(500)).length, 200, '超长行截 200');
+  assert.equal(ctx.zuRcSetLogLine('x\u0000y\u007f\u4e2d\u00e9 z'), 'x y    z', '控制字符与非 ASCII 一律换成空格');
+  assert.equal(ctx.zuRcSetLogLine('  padded  '), 'padded', '两端修剪');
+  assert.equal(ctx.zuRcSetLogLine(null), '');
+});

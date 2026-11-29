@@ -839,8 +839,8 @@ function zuPatchMakeThrottleSubscribe(origSubscribe) {
       fire();
       return true;
     };
+    var un = origSubscribe.call(self, wrapped);   /* 订阅成功才登记：宿主 store 的 subscribe 抛错时（flushNow 还没进清单）不留下永远退订不掉的清理项 */
     ZU_PATCH_BGFLUSHERS.push(flushNow);
-    var un = origSubscribe.call(self, wrapped);
     return function () {
       var i = ZU_PATCH_BGFLUSHERS.indexOf(flushNow);
       if (i >= 0) ZU_PATCH_BGFLUSHERS.splice(i, 1);
@@ -1278,7 +1278,8 @@ function zuPatchSelfFault(id) {
 
 /* ---- 监听/探针总装卸 ---- */
 function zuPatchAllListeners(on) {
-  var vis = on && (zuPatchWants("refocus") || zuPatchWants("hidden"));
+  /* 可见性监听只跟随过了宿主验证门的 refocus / hidden（门在各分支里判；这里按同一判定提前挂，未过门的按「关闭」同款不挂） */
+  var vis = on && ((zuPatchWants("refocus") && zuPatchHostVerified("refocus")) || (zuPatchWants("hidden") && zuPatchHostVerified("hidden")));
   zuPatchVisListeners(vis);
   zuPatchFocusListeners(on && zuPatchWants("refocus"));
   var scroll = on && (zuPatchWants("mask") || zuPatchWants("pace"));
@@ -1348,7 +1349,10 @@ function zuPatchSync() {
   var master = zuRcMasterOn();   /* 资源中心总开关 cfg.enabled */
   if (!master) { zuPatchTeardownAll("master-off"); return; }
   if (ZU_PATCH_EXTERNAL) {
-    // 冲突已由 zuPatchExternal 还原全部已装补丁；这里只保持 deferred 标注，观测照常独立
+    // 外部 lagfix 冲突：这里撤干净**全部**已装补丁再统一标 deferred——zuPatchExternal 只还原包装类，
+    // mask / paneSwitch / cv 的样式与根属性、滚动 / 分享 / 可见性 / 焦点监听、sid 与 pane 两个观察器
+    // 会一直挂到 master-off / stale / dispose 才撤（2026-11-30 审查）。teardown 幂等，观测照常独立
+    zuPatchTeardownAll("external-conflict");
     zuPatchStampAll("deferred", "external-conflict");
     return;
   }
@@ -1378,9 +1382,13 @@ function zuPatchSync() {
     zuPatchStatusState("throttle", "off", "");
   }
 
-  /* adaptive：帧自适应下限（依赖 throttle + 帧观测；观测关闭或样本过期 → deferred） */
+  /* adaptive：帧自适应下限（依赖 throttle + 帧观测；观测关闭或样本过期 → deferred）。
+   * 状态型补丁（adaptive / switchGuard / hidden / quiet）与直接改 DOM 的五个分支一样要过宿主验证门（冻结接口 §B.6）：
+   * 生效点在 throttle 包装的分支里、只认 applied 状态，不过门就不能是 applied——2026-11-29 的补门只覆盖了
+   * refocus / paneHold / mask / paneSwitch / cv，这四个漏了（2026-11-30 审查：部分登记的宿主上会直接生效）。 */
   if (zuPatchWants("adaptive")) {
-    if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("adaptive", "deferred", "needs-throttle");
+    if (!zuPatchDirectGate("adaptive")) { /* unverified：生效点只认 applied，状态即运行态 */ }
+    else if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("adaptive", "deferred", "needs-throttle");
     else if (!zuPatchFrameFresh()) zuPatchStatusState("adaptive", "deferred", "frame-obs-unavailable");
     else zuPatchStatusState("adaptive", "applied", "");
   } else {
@@ -1391,11 +1399,13 @@ function zuPatchSync() {
    * 即挂载——sid 一变 store 就可能换代，脏标记/换代签名驱动重装；全部关闭才释放。
    * switchGuard 的状态行只反映它自己的期望与依赖（needs-throttle 不再释放探针，探针同时服务
    * 其它 store 类补丁）。 */
-  var sidWanted = zuPatchWants("throttle") || zuPatchWants("bigSession") || zuPatchWants("pace") || zuPatchWants("backfill") || zuPatchWants("switchGuard");
+  var sidWanted = zuPatchWants("throttle") || zuPatchWants("bigSession") || zuPatchWants("pace") || zuPatchWants("backfill")
+    || (zuPatchWants("switchGuard") && zuPatchHostVerified("switchGuard"));   /* switchGuard 未过验证门：不因它挂探针（门在下面判） */
   var sidPaneEl = sidWanted ? zuPatchPaneRootEl() : null;
   var sidProbeOk = sidPaneEl ? zuPatchSidProbeEnsure(sidPaneEl) : false;
   if (zuPatchWants("switchGuard")) {
-    if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("switchGuard", "deferred", "needs-throttle");
+    if (!zuPatchDirectGate("switchGuard")) { /* unverified：不挂探针、不进包装的换代保护分支 */ }
+    else if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("switchGuard", "deferred", "needs-throttle");
     else if (!sidProbeOk) zuPatchStatusState("switchGuard", "deferred", "pane-not-found");
     else zuPatchStatusState("switchGuard", "applied", "");
   } else {
@@ -1406,7 +1416,8 @@ function zuPatchSync() {
   /* hidden：后台降频（实际生效点在 throttle wrapper 的 hidden 分支，MINOR 4）——throttle 未
    * 实际生效时按依赖缺失标 deferred needs-throttle，不虚标 applied。 */
   if (zuPatchWants("hidden")) {
-    if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("hidden", "deferred", "needs-throttle");
+    if (!zuPatchDirectGate("hidden")) { /* unverified：包装的 hidden 分支只认 applied */ }
+    else if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("hidden", "deferred", "needs-throttle");
     else zuPatchStatusState("hidden", "applied", "");
   } else {
     zuPatchStatusState("hidden", "off", "");
@@ -1449,7 +1460,8 @@ function zuPatchSync() {
 
   /* quiet：面板期进一步合并（依赖 throttle + paneHold） */
   if (zuPatchWants("quiet")) {
-    if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("quiet", "deferred", "needs-throttle");
+    if (!zuPatchDirectGate("quiet")) { /* unverified：包装的 quiet 分支只认 applied */ }
+    else if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("quiet", "deferred", "needs-throttle");
     else if (zuPatchAppliedState("paneHold") !== "applied") zuPatchStatusState("quiet", "deferred", "needs-paneHold");
     else zuPatchStatusState("quiet", "applied", "");
   } else {

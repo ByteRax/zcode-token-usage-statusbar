@@ -127,8 +127,6 @@ function makeEnv(cfgOver) {
     L: (zh) => zh,
     state: { show: { sysmon: 1 }, lang: 'zh' },
     __rcMaster: true,   // 资源中心总开关（cfg.enabled）的替身：与状态条「系统状态」格的开关 state.show.sysmon 无关
-    __rcMaster: true,   // 资源中心总开关（cfg.enabled）的替身：与状态条「系统状态」格的开关 state.show.sysmon 无关
-    __rcMaster: true,   // 资源中心总开关（cfg.enabled）的替身：与状态条「系统状态」格的开关 state.show.sysmon 无关
     FATAL: {},
     document: doc,
     MutationObserver: MoEnv,
@@ -249,6 +247,29 @@ test('rAF 单链守卫：重复 start 不产生双链，stop 后无自续链（P
   assert.equal(env.rafPending(), 1);
   env.sandbox.zuPerfStop();
   assert.equal(env.rafPending(), 0, 'stop 后无自续链');
+});
+
+test('rAF 句柄只清自己的：被 stop 取消的旧回调迟到时不动新链的句柄（否则切回可见 / 采集拍兜底会叠出双链）', () => {
+  const env = makeEnv();
+  const cbs = [];
+  const origRaf = env.sandbox.requestAnimationFrame;
+  env.sandbox.requestAnimationFrame = (fn) => { cbs.push(fn); return origRaf(fn); };
+  boot(env);                             // 首帧已执行（建基线）并排了下一帧 cbs[1]
+  const stale = cbs[1];
+  env.sandbox.zuPerfStop();              // cancel 掉 cbs[1]：队列清空
+  assert.equal(env.rafPending(), 0);
+  env.sandbox.zuPerfStart();             // 新链：另一帧在队（句柄已是新链的）
+  assert.equal(env.rafPending(), 1);
+  stale();                               // 已出队的旧回调此刻才执行：不得把新链的句柄清成 0
+  env.doc.hidden = true; env.dispatchDoc('visibilitychange', {});   // 切回可见：句柄在位 → 不叠帧
+  env.doc.hidden = false; env.dispatchDoc('visibilitychange', {});
+  assert.equal(env.rafPending(), 1, '切回可见不叠出第二条链');
+  env.tick();                            // 采集拍兜底同样看句柄
+  assert.equal(env.rafPending(), 1, '采集拍兜底不叠出第二条链');
+  env.pump(16);
+  assert.equal(env.rafPending(), 1, '链自续仍是单链');
+  env.sandbox.zuPerfStop();
+  assert.equal(env.rafPending(), 0);
 });
 
 /* ---------- LoAF / LongTask（P03）---------- */
@@ -1385,4 +1406,74 @@ test('跨 pane / 多窗不串计数（P02/P05）：双 pane 交叉 fireSeq 按�
   assert.equal(s2.switch.items[0].from, 'sess-ccc');
   assert.equal(s2.switch.items[0].to, 'sess-c2');
   assert.ok(s2.switch.items.every((x) => x.to !== 'sess-a2' && x.to !== 'sess-b2'), '窗 2 不串窗 1 的切换');
+});
+
+/* ---------- 2026-11-30 审查：单拍抛错不杀链（AGENTS.md §4：自调度链异常后续拍） ----------
+ * 注错方式：把沙箱里的 perfMs 换成抛错函数——帧回调与采集体第一行就取时钟，必在中途抛；
+ * zuPerfSnapshot 自己也读时钟，所以断言快照前先把时钟换回来。 */
+test('帧回调抛错后链不断：记错后照常续帧，恢复后帧样本照常入环', () => {
+  const env = makeEnv();
+  boot(env);
+  const before = env.snap().frame.n;
+  const good = env.sandbox.perfMs;
+  env.sandbox.perfMs = () => { throw new Error('clock boom'); };
+  for (let i = 0; i < 3; i++) {
+    env.pump(16);
+    assert.equal(env.rafPending(), 1, '抛错的那一帧执行完仍排了下一帧（否则整条采样链静默死亡，快照还报 started:true）');
+  }
+  env.sandbox.perfMs = good;
+  assert.equal(env.sandbox.FATAL.perf.err, 3, '每帧记一次错');
+  assert.equal(env.snap().frame.n, before, '抛错的帧不入环');
+  for (let i = 0; i < 6; i++) env.pump(16);
+  assert.ok(env.snap().frame.n > before, '恢复后帧间隔重新入环');
+  assert.equal(env.rafPending(), 1);
+  assert.equal(env.snap().started, true, '未到熔断上限不停');
+});
+
+test('采集拍抛错后链不断：记错并照常排下一拍，恢复后照常出样本', () => {
+  const env = makeEnv();
+  boot(env);
+  const published0 = env.published.length;
+  const good = env.sandbox.perfMs;
+  env.sandbox.perfMs = () => { throw new Error('clock boom'); };
+  env.tick();
+  env.sandbox.perfMs = good;
+  assert.equal(env.sandbox.FATAL.perf.err, 1, '单拍抛错记一次错');
+  assert.equal(env.sandbox.zuPerfSnapshot().started, true, '单拍抛错不停用');
+  assert.equal(env.timers.filter((x) => x.at - env.nowFn() === 5000).length, 1, '抛错的一拍照常排下一拍（不留空档也不叠拍）');
+  assert.equal(env.published.length, published0, '抛错的那拍没有发布样本');
+  env.tick();
+  assert.ok(env.published.length > published0, '恢复后照常发布');
+  assert.equal(env.sandbox.FATAL.perf.err, 1, '恢复后不再记错');
+});
+
+/* ---------- 规则 21（specs/perf-lag-reduction.md）：整源夹具的对应用例在 overlay-visibility-throttle.test.cjs ---------- */
+test('规则 21：文档隐藏时帧链不自调度、采集体不跑只续链；切回可见重启一帧；事件丢失由采集拍兜底', () => {
+  const env = makeEnv();
+  boot(env);
+  assert.equal(env.rafPending(), 1);
+  env.doc.hidden = true;
+  env.dispatchDoc('visibilitychange', {});
+  env.pump(16);
+  assert.equal(env.rafPending(), 0, '隐藏帧早退且不再排帧');
+  env.pump(16); env.pump(16);
+  assert.equal(env.rafPending(), 0);
+  const pub0 = env.published.length;
+  env.tick();
+  assert.equal(env.published.length, pub0, '隐藏期采集拍不发布（采集体不跑）');
+  assert.equal(env.timers.filter((x) => x.at - env.nowFn() === 5000).length, 1, '采集拍只续链：定时器拓扑不变');
+  env.doc.hidden = false;
+  env.dispatchDoc('visibilitychange', {});
+  assert.equal(env.rafPending(), 1, '切回可见重启恰一帧');
+  env.pump(16);
+  assert.equal(env.rafPending(), 1);
+  env.doc.hidden = true; env.pump(16);   // 不派事件
+  env.doc.hidden = false;
+  assert.equal(env.rafPending(), 0, 'visibilitychange 丢失：链不会自己醒来');
+  env.tick();
+  assert.equal(env.rafPending(), 1, '采集拍兜底：文档可见且未挂帧 → 补排一帧');
+  assert.equal(env.snap().frame.paused, 0, '兜底接管可见转变：帧已在采样，快照不再停在「已暂停」');
+  env.tick();
+  assert.equal(env.rafPending(), 1, '已挂帧不叠第二条链');
+  assert.ok(env.published.length > pub0, '可见后采集体恢复发布');
 });
