@@ -613,17 +613,41 @@ test('spd3AnalyzeCached: 同帧同签名复用同对象、sel 原地变化/新 s
   vm.runInContext('spd3FilterToggle(__s2.filt, ' + JSON.stringify(KEYS.b) + ')', ctx);
   const c2 = vm.runInContext('spd3AnalyzeCached(__h, __sd, __s2)', ctx);
   assert.notEqual(c2, c1, 'filt 原地变化即重算');
-  // sd 换新帧（同内容新对象）→ sdId 变 → 重算。每帧多槽 memo（S10/B1）：sdA 被 sdB
-  // 写入后 sdA 槽位仍在——wire 筛选激活时同帧连续算 sel/auto 两签名，单槽会逐拍互踢
+  // v502 内容归一（spd3SdCanon）：sd 换新帧但内容未变 → 归一到同一引用，memo 命中
+  // 同一结果对象（等效按内容缓存，规则 27 链每帧 JSON.parse 的重复帧不再逐帧重算）。
+  // 内容变化（日桶推进/换库/切数据源）→ 归一失效 → 立即重算。
   ctx.__s3 = { range: 'all', period: 'all', sid: '' };
   ctx.__sdA = daysFixture();
   ctx.__sdB = daysFixture();
   const d1 = vm.runInContext('spd3AnalyzeCached(__h, __sdA, __s3)', ctx);
   const d2 = vm.runInContext('spd3AnalyzeCached(__h, __sdB, __s3)', ctx);
-  assert.notEqual(d1, d2, '新 sd 帧不命中旧缓存（sdId 进签名）');
-  const d1again = vm.runInContext('spd3AnalyzeCached(__h, __sdA, __s3)', ctx);
-  assert.equal(d1again, d1, '多槽：sdB 写入不挤掉 sdA，同签名命中同对象');
-  assert.equal(vm.runInContext('spd3AnalyzeCached(__h, __sdB, __s3)', ctx), d2, 'sdB 槽位同样保留');
+  assert.equal(d2, d1, '同内容新 sd 帧归一命中（内容等价即同一 memo 键）');
+  ctx.__sdC = daysFixture();
+  vm.runInContext('__sdC.days[2][0] = 1200', ctx);   // 日桶内容变化
+  const d3 = vm.runInContext('spd3AnalyzeCached(__h, __sdC, __s3)', ctx);
+  assert.notEqual(d3, d1, '内容变化立即重算（失效语义与对象身份一致）');
+  // 与纯函数逐字段一致：归一命中结果 === 用原对象纯算的结果
+  ctx.__d2 = d2;
+  const pureSd = vm.runInContext('JSON.stringify(spd3Analyze(__h, __sdB, __s3)) === JSON.stringify(__d2)', ctx);
+  assert.ok(pureSd, '归一命中结果与纯函数逐字段一致');
+  // 归一后仍受多槽 memo 约束：同帧对象 + 互异签名各占一槽、互不挤掉（S10/B1）
+  const e1 = vm.runInContext('spd3AnalyzeCached(__h, __sdA, { range: "all", period: "month", sid: "", mon: { y: 2026, m: 9 } })', ctx);
+  const e2 = vm.runInContext('spd3AnalyzeCached(__h, __sdA, { range: "all", period: "all", sid: "" })', ctx);
+  assert.notEqual(e1, e2, '同帧不同签名各占一槽');
+  assert.equal(vm.runInContext('spd3AnalyzeCached(__h, __sdB, { range: "all", period: "all", sid: "" })', ctx), e2,
+    'sdB 归一到 sdA 引用后，同签名命中同槽');
+  // 深比较完整性：mnames/mkeys/truncated/start 任一变化都失效（键集计数防新增字段漏比）
+  const fields = [['mnames', ['GLM-A', 'Claude-C']], ['mkeys', ['k1', 'k2']], ['truncated', 1]];
+  for (const [f, val] of fields) {
+    ctx.__sdX = daysFixture();
+    ctx.__sdX[f] = val;
+    const dx = vm.runInContext('spd3AnalyzeCached(__h, __sdX, __s3)', ctx);
+    assert.notEqual(dx, d1, `字段 ${f} 变化即失效`);
+  }
+  ctx.__sdX = daysFixture();
+  ctx.__sdX.start += 86400000;   // 首日平移一天：日行 t0 全变
+  const dstart = vm.runInContext('spd3AnalyzeCached(__h, __sdX, __s3)', ctx);
+  assert.notEqual(dstart, d1, '字段 start 变化即失效');
   // 槽容量 ≤8（SPD3_MEMO_CAP）：第 9 个签名整清后只剩当前——同帧 8 个互异签名全部
   // 命中，第 9 个写入后首个签名丢失、重算出新对象（结果仍逐字段一致）。
   // 用全新帧对象：memo 按帧引用分桶，避免与本用例前段的槽位混桶。
@@ -648,6 +672,36 @@ test('spd3AnalyzeCached: 同帧同签名复用同对象、sel 原地变化/新 s
   vm.runInContext('__sf = { range: "all", period: "all", sid: "", focus: "f9" }', ctx);
   assert.equal(vm.runInContext('spd3AnalyzeCached(__h2, null, __sf)', ctx), ninth,
     '整清后仅当前签名（f9）在槽');
+});
+
+// ---------- ⑭b 内容归一（spd3SdCanon，v502 WP6） ----------
+test('spd3SdCanon: 同内容新对象归一到同一引用、内容/键集变化换代、非对象原样透传', () => {
+  const ctx = makeCtx();
+  ctx.__a = daysFixture();
+  ctx.__b = daysFixture();   // 同内容新对象（每帧 JSON.parse 的形态）
+  assert.equal(vm.runInContext('spd3SdCanon(__a)', ctx), ctx.__a, '首见对象原样登记');
+  assert.equal(vm.runInContext('spd3SdCanon(__b)', ctx), ctx.__a, '同内容新对象归一到首见引用');
+  assert.equal(vm.runInContext('spd3SdCanon(__a)', ctx), ctx.__a, '同引用快速路径恒定');
+  // 内容变化：日桶值 / 嵌套 msl / 键集增删 都换代
+  ctx.__c = daysFixture();
+  vm.runInContext('__c.days[2][5][2] = 3001', ctx);   // 嵌套 msl 分量（ms）
+  assert.notEqual(vm.runInContext('spd3SdCanon(__c)', ctx), ctx.__a, '嵌套数组分量变化即换代');
+  ctx.__d = daysFixture();
+  vm.runInContext('__d.tkx = [1, 2]', ctx);           // 多出的键
+  assert.notEqual(vm.runInContext('spd3SdCanon(__d)', ctx), ctx.__a, '键集不对称即换代');
+  ctx.__e = daysFixture();
+  vm.runInContext('delete __e.mkeys', ctx);           // 缺少的键
+  assert.notEqual(vm.runInContext('spd3SdCanon(__e)', ctx), ctx.__a, '键缺失即换代');
+  // 非对象输入原样透传（analyze 的 sd=null 路径不受影响）
+  assert.equal(vm.runInContext('spd3SdCanon(null)', ctx), null);
+  // 与 analyze 缓存的交互：归一换代后旧签名仍可由旧引用命中（多槽不互踢）
+  ctx.__s = { range: 'all', period: 'all', sid: '' };
+  ctx.__h = fixture();
+  ctx.__fa = daysFixture();
+  ctx.__fb = daysFixture();
+  const r1 = vm.runInContext('spd3AnalyzeCached(__h, __fa, __s)', ctx);
+  const r2 = vm.runInContext('spd3AnalyzeCached(__h, __fb, __s)', ctx);
+  assert.equal(r2, r1, '连续两个同内容新帧：第二帧命中第一帧结果');
 });
 
 // ---------- DST 回归（B）：主进程改 TZ 不可靠，用 TZ 子进程验日历日界三件事 ----------

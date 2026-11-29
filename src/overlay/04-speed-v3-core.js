@@ -646,13 +646,102 @@
    * 整清再存当前（纪律同 _AGG_CACHE 溢出整清）。命中另带 h.turns.length 守卫
    * （同 spd3Unpack：防同一帧对象被原地追加后命中陈旧结果）。签名含分钟粒度时间片
    * spd3NowBucket——today/week/month 时间窗与 month 日历都依赖 Date.now()，每分钟
-   * 失效一次（V2 每次悬停都全量重算，这里是纯增益）。speed_days 帧经 SPD3_SD_IDS
-   * 分配稳定序号进签名（WeakMap 键做不了字符串签名的一部分）。结果为共享只读对象：
+ * 失效一次（V2 每次悬停都全量重算，这里是纯增益）。speed_days 帧经 SPD3_SD_IDS
+ * 分配稳定序号进签名（WeakMap 键做不了字符串签名的一部分；v502 起先经 spd3SdCanon
+ * 内容归一，未变帧共享同一对象与序号，见下方归一注释）。结果为共享只读对象：
    * 调用方不得原地改 an（纪律同 spd3Unpack 行只读）。 */
   var SPD3_MEMO = new WeakMap(), SPD3_SD_IDS = new WeakMap(), SPD3_SD_NEXT = 1;
   var SPD3_MEMO_CAP = 8;
+  /* v502（WP6，规则 27 链）speed_days 内容归一：主进程每帧 JSON.parse 出新 sd 对象，
+   * SPD3_SD_IDS 按 WeakMap 对象身份分配签名序号——内容未变的重复帧也拿新序号，
+   * SPD3_MEMO 每帧失配，悬停中每帧全量重算（10 万行满帧实测 ~4.0ms/帧，P95 5.5ms），
+   * SPD3_DAYS_MEMO 解包同样每帧重走（~1.4ms）。归一先于一切缓存键：与最近一帧深比较
+   * （JSON 帧只含平对象/数组/原始值，=== 逐元素即严格相等，键集计数防新增字段漏比），
+   * 内容相同 → 复用上一帧对象作 memo 键与 sdId 来源，等效按内容缓存；内容不同（日桶
+   * 推进/换库/切数据源/远端目标切换）比较必 false、立即换代——失效语义与对象身份
+   * 逐字段一致。只持最近一帧的强引用（满帧 ~100KiB，纪律同粘性链 lastSpeedDays），
+   * 历史归一对象随 SPD3_SD_IDS/SPD3_DAYS_MEMO 的 WeakMap 自然回收。成本 O(帧元素数)
+   * 微秒级（10 万行满帧 ~0.05ms），远低于一次重算；未变帧持续命中，首帧与内容变化帧
+   * 仍各全量算一次。spd3Analyze 纯函数不归一（语义只按入参对象），与纯函数逐字段
+   * 一致性由 spd3AnalyzeCached 既有对账测试锁定。 */
+  var SPD3_SD_LAST = null;
+  /* days 专比（紧循环，无递归调用开销）：条目=数字数组，msl/tk 段再嵌一层数字数组
+   * （旧嵌套 msl 再深一层，一并覆盖）。**从尾向前比**：生产端日桶旧→新排列，内容变化
+   * 几乎总落在末尾的今天桶（新增/追加），先比尾部让变化帧快失败出；内容相同的去重帧
+   * （旧主进程无 _ref 的常见路径）仍需整走，但纯 === 比对远低于一次重解包。 */
+  function spd3DaysEq(a, b) {
+    if (a === b) return true;
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (var i = a.length - 1; i >= 0; i--) {
+      var ea = a[i], eb = b[i];
+      if (ea === eb) continue;
+      if (!Array.isArray(ea) || !Array.isArray(eb) || ea.length !== eb.length) return false;
+      for (var j = ea.length - 1; j >= 0; j--) {
+        var xa = ea[j], xb = eb[j];
+        if (xa === xb) continue;
+        if (Array.isArray(xa)) {   /* msl 打平段 / tk 段（旧嵌套形态再深一层，最末必为数字） */
+          if (!Array.isArray(xb) || xa.length !== xb.length) return false;
+          for (var k = xa.length - 1; k >= 0; k--) {
+            var ya = xa[k], yb = xb[k];
+            if (ya === yb) continue;
+            if (Array.isArray(ya)) {
+              if (!Array.isArray(yb) || ya.length !== yb.length) return false;
+              for (var m = ya.length - 1; m >= 0; m--) if (ya[m] !== yb[m]) return false;
+            } else if (Array.isArray(yb) || ya !== yb) return false;
+          }
+        } else if (Array.isArray(xb) || xa !== xb) return false;
+      }
+    }
+    return true;
+  }
+  /* 顶层杂项字段（mnames/mkeys 及未来新增字段）通用深比较：JSON 帧只含平对象/数组/
+   * 原始值，=== 逐元素即严格相等；键集计数防一边多键/缺键漏比。days 已由 spd3DaysEq
+   * 专比，这里只兜其余自有键。 */
+  function spd3ValEq(a, b) {
+    if (a === b) return true;
+    if (typeof a !== typeof b || a === null || b === null) return false;
+    if (Array.isArray(a)) {
+      if (!Array.isArray(b) || a.length !== b.length) return false;
+      for (var i = 0; i < a.length; i++) if (!spd3ValEq(a[i], b[i])) return false;
+      return true;
+    }
+    if (typeof a === "object") {
+      var bal = 0, k;
+      for (k in a) if (Object.prototype.hasOwnProperty.call(a, k)) bal++;
+      for (k in b) if (Object.prototype.hasOwnProperty.call(b, k)) bal--;
+      if (bal) return false;
+      for (k in a) if (Object.prototype.hasOwnProperty.call(a, k) && !spd3ValEq(a[k], b[k])) return false;
+      return true;
+    }
+    return false;   /* 原始值类型同而引用不同（NaN 不出现在 JSON 帧）→ 不等 */
+  }
+  /* speed_days 帧级比较：days 走专比（不二次重走），其余自有键走通用深比较。 */
+  function spd3SdEq(a, b) {
+    var bal = 0, k;
+    for (k in a) if (Object.prototype.hasOwnProperty.call(a, k)) bal++;
+    for (k in b) if (Object.prototype.hasOwnProperty.call(b, k)) bal--;
+    if (bal) return false;
+    for (k in a) {
+      if (!Object.prototype.hasOwnProperty.call(a, k)) continue;
+      var va = a[k], vb = b[k];
+      if (va === vb) continue;
+      if (k === "days") { if (!spd3DaysEq(va, vb)) return false; }
+      else if (!spd3ValEq(va, vb)) return false;
+    }
+    return true;
+  }
+  function spd3SdCanon(sd) {
+    if (!sd || typeof sd !== "object") return sd;
+    if (SPD3_SD_LAST) {
+      if (SPD3_SD_LAST.raw === sd) return SPD3_SD_LAST.canon;
+      if (spd3SdEq(SPD3_SD_LAST.raw, sd)) return SPD3_SD_LAST.canon;
+    }
+    SPD3_SD_LAST = { raw: sd, canon: sd };
+    return sd;
+  }
   function spd3NowBucket() { return Math.floor(Date.now() / 60000); }
   function spd3AnalyzeCached(h, sd, sel) {
+    sd = spd3SdCanon(sd);   /* v502：内容未变的重复帧归一到同一引用，memo/解包随之命中 */
     var keyObj = h || sd;
     if (!keyObj) return spd3Analyze(h, sd, sel);
     sel = sel || {};
