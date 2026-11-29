@@ -10,7 +10,7 @@
 - 宿主拉起的 zcode CLI、node、git 等进程**按父子关系**归入 electron 范围（与 Resource Manager 的「ZCode 总量」同口径），不按进程名、不按「最近已知祖先」猜：父进程已退出的孤儿被系统过继后不再是树成员。与树没有父子关系的其它进程不属于任何范围。
 - **范围不可相加**：系统包含应用、应用可能包含插件；Tooltip、顶栏与报告必须带包含关系注记，任何 UI 不得对三范围求和或互推。
 - **共享进程不可拆分**：插件与宿主共享 Electron 进程，Electron 无按模块拆分进程资源的 API；归属不了的插件 CPU／内存恒 `unavailable`（reason `shared-process`），绝不把宿主整体记为插件。
-- **进程身份＝PID＋创建时间**：PID 复用必须重建差分基线。Electron 进程用官方 `creationTime` 作复用防护键；自有子进程 spawn 即记 `{pid, born}`，首次轮询用 OS 权威创建时间补齐 `(pid, creationTime)`（macOS `ps -o lstart=`、Linux `/proc/<pid>/stat` starttime、Windows 进程 CreationDate）。进程树里的其余进程键 = `pid + 可执行名基名`（Linux 另带 starttime），累计 CPU 时间倒退视为新进程；差分按进程各自进行，新进程本拍只建基线，进程集合变化不整拍重置。
+- **进程身份＝PID＋创建时间**：PID 复用必须重建差分基线。Electron 进程用官方 `creationTime` 作复用防护键；自有子进程 spawn 即记 `{pid, born}`，首次轮询用 OS 权威创建时间补齐 `(pid, creationTime)`（macOS `ps -o lstart=`、Linux `/proc/<pid>/stat` starttime、Windows 进程 CreationDate）。进程树里的其余进程键 = `pid + 创建时刻`（macOS 取 `ps` 的 `lstart`：以其中的时刻字段为锚切分，格式随宿主语言变、字段数不固定；Linux 取 `/proc/<pid>/stat` 的 starttime；取不到时回落可执行名基名——2026-11-30 审查前 macOS 只有可执行名，同名进程复用同一 pid 会沿用旧基线），累计 CPU 时间倒退视为新进程；差分按进程各自进行，新进程本拍只建基线，进程集合变化不整拍重置。
 - **容量与速率分开**：存储容量（bytes）与磁盘 I/O 速率（bytes/s）是两个指标；目录扫描的逻辑字节不与 `statfs` 使用量加和；数据体字节（自有请求层）与物理网络字节分开，各自带 `coverage`。
 - **帧值只归属窗口**：`performance` 在 system／electron 范围的值都是「当前宿主窗口帧 P95」，只显示一次并标注「帧 P95」；plugin 范围标注「任务」（墙钟耗时，不是 CPU 时间）。帧 P95 与系统 CPU 高低不等价，不得互推。
 - **不伪造数据**：取不到的字段显式 `unavailable`／`notApplicable`／`error` 带原因码，绝不显示假 0；`value:null` 表示未知，与有效 0 严格区分；单一指标失败不拖垮整帧。

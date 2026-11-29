@@ -68,6 +68,7 @@
     - `onVisibilityResume(fn, staggerMs)`：登记「由隐藏切回可见」后的补拍。登记表自持 `document` 上的一个 `visibilitychange` 监听（capture，惰性挂载；`listenGlobal` 是实例级工具，模块级登记表用不了），只认 hidden→visible 转变，对每个登记项 `setTimeout(fn, staggerMs)`，执行前 `stale()` 与「再次隐藏」双自卫；同一函数重复登记幂等。每个实例另有 v361 重置卡补拉的 `visibilitychange` 监听（事件驱动、无定时器，随实例 dispose 摘除）——「只挂一个」只针对补拍登记表。
     - 接入 8 处：`rateScanTimer`、`detTimer`、`rotatorTimer`、`coordinatorTimer`、`bridge.timer`、`subRateTimer`、`pillTransitionTimer`、`heavyTimer`（规则 25 把 `bridge.timer` 改成 `setTimeout` 链后同样受门控）。另有 ⚙ 轮播分区实时预览的 65ms 定时器（`rotPreview.timer`，只在预览期间存在）同样经 `createVisibleInterval`，不计入这 8 处。隐藏期间这些定时器的**任务回调**执行次数为 0；定时器拓扑（数量、归属、dispose 语义）不变，既有 `timers` 清零类用例继续成立。
     - `track()`（rAF 自调度）：`document.hidden === true` 的那一帧早退后不再自调度，由 `onVisibilityResume(…, 0)` 重启；`heavy` 拍兜底自愈（文档可见且循环未武装时重新武装）——`visibilitychange` 丢失也不会把条冻死。
+    - 资源与性能中心的观测器（`05-perf-observe`，v500；总开关默认开，所以是默认路径）：rAF 链在隐藏的那一帧早退后不再自调度，切回可见由观测器自己的 `visibilitychange` 监听重启（不占补拍登记表，登记表恒为四个模块级单槽），`visibilitychange` 丢失时由 5 秒采集拍兜底；采集拍在隐藏期只续链、不跑采集体（定时器拓扑不变）。`zuRcTick`（600ms 对账拍）挂在 `heavy` 尾部，随 `heavy` 的门控一起暂停。整源夹具的帧计数因此多一帧：数「一实例一条 track 循环」的用例用 `RC_OFF` 把资源中心关掉，它自己的门控另有默认开下的用例。`visibilitychange` 丢失（只翻 `hidden` 没派事件）时由采集拍接管可见转变：复位快照里的 `hidden` / `visibleAt`，不停在「已暂停」。Tooltip 的 1 秒年龄心跳（固定打开期间才有）隐藏期只续约不重渲染。
 22. **切回可见错峰恢复**：每次 hidden→visible 只触发一轮补拍，四个时隙各至多一次（多实例/多分栏共享模块级单槽，防惊群）：
     - `0ms`：`track` rAF 重启。
     - `50ms`：桥心跳立即执行一拍（不等下一个周期）。

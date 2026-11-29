@@ -58,7 +58,7 @@ rcRegisterCollectors([
 | `processes:system` | `count` | 进程数 | — | — | measured |
 | `uptime:system` | `seconds` | 开机秒数 | `{ bootWallMs }` | — | measured |
 | `cpu:electron` | `percent` | 归一化 CPU（ZCode 进程树） | `{ procs, electronProcs, treeProcs, evP95Ms, evMaxMs }` | — | measured；`coverage: process-tree`，进程表不可用时 `electron-processes-only`；无 Electron → `unavailable` `no-electron` |
-| `memory:electron` | `bytes` | ZCode 进程树常驻内存之和 | `{ workingSet, privateBytes, procs, electronProcs, treeProcs }` | — | measured / 标注可能重复共享内存；`privateBytes` 仅 Windows，其余平台为 null；PSS 不提供（见表后说明） |
+| `memory:electron` | `bytes` | ZCode 进程树常驻内存之和 | `{ workingSet, privateBytes, procs, electronProcs, treeProcs }` | — | partial——Electron 工作集与进程表 RSS 混合求和，可能重复共享内存（2026-11-30 审查前误标 measured）；`privateBytes` 仅 Windows，其余平台为 null；PSS 不提供（见表后说明） |
 | `network:electron` | `bytes/s` | — | `{ rx, tx, rxTotal, txTotal, procs }` | — | macOS partial / `process-tree-nettop`（组 `pnet`）；其余平台 `unavailable` `no-process-traffic` |
 | `diskIo:electron` | `bytes/s` | — | `{ read, write, procs }` | — | macOS / Linux partial / `process-tree`；Python 助手不可用 `unavailable` `no-helper`，助手与系统接口对不上 `unavailable` `helper-mismatch`；Windows `unavailable` `no-process-io` |
 | `gpu:electron` | `percent` | GPU 时间占比 | `{ treeGpuMs, allGpuMs, deviceUtil, procs }` | — | macOS partial / `gpu-time-share`；其余平台 `unavailable` `no-attribution` |
@@ -69,7 +69,7 @@ rcRegisterCollectors([
 | `memory:plugin` | `bytes` | 可归属独立进程 RSS 合计 | `{ procs }` | — | partial / `attributable-processes` |
 | `processes:plugin` | `count` | 可归属独立进程数 | — | — | partial |
 | `uptime:plugin` | `seconds` | 插件首次加载至今 | `{ startedAt }` | — | measured |
-| `storage:plugin` | `bytes` | 插件自有目录合计 | `{ scanned, partial }` | `{ dirs: [{ id, label, bytes, quality, shared? }] }` | measured / `shared:true` 的行是宿主共享（用量库）只 stat 不扫 |
+| `storage:plugin` | `bytes` | 插件自有目录合计 | `{ scanned, partial }` | `{ dirs: [{ id, label, bytes, quality, shared? }] }` | measured / `shared:true` 的行是宿主共享（用量库）只 stat 不扫；用量库路径由主进程加载器经 `createSysmonClient({ hostDbFile })` 传入统计链的 `dbFile()`（`hosts.zcode.db_path` 覆盖优先，否则四层宿主会话库镜像），采样器独立运行（单测 / 其它嵌入方）才回落内置的 env → HOME 镜像 |
 | `network:plugin` | `bytes/s` | — | `{ rx, tx, rxTotal, txTotal }` | — | partial / `owned-request-layer` |
 | `diskIo:plugin` | `bytes/s` | — | `{ read, write }` | — | Linux partial；其余 `unavailable` `no-process-io` |
 
@@ -109,7 +109,7 @@ rcRegisterCollectors([
 | `zuRcSettingsSync(panel)` | 09 `syncPanel` | 回填 |
 | `zuRcDispose()` | `__zusageDispose` | 撤顶栏 / Tooltip / 观测器 / 补丁 / 监听 |
 | `zuRcActiveProjectPath()` | 顶栏 / Tooltip 的 `ctx.projectPath` | 当前可见的本地 pane 的工作区路径（远端 / 带工作区身份的分栏不提供；无则 `""`） |
-| `window.__zusageRc` | QA harness / 排障 | 本地诊断句柄（与 `window.__zusageDiag` 同类，非遥测）：`cfg / setCfg / master(on) / store / sample / view / tip(selector, tab, metricId, pin) / tipHide / topSync / mounted / patches / conflict / perf / report / lagfix`；`master(on)` 等价设置面板「启用资源与性能中心」：经 `zuRcSetCfg({ enabled })` 写总开关（持久化 + 重发订阅），返回当前开关值；不碰 `state.show.sysmon` |
+| `window.__zusageRc` | QA harness / 排障 | 本地诊断句柄（与 `window.__zusageDiag` 同类，非遥测）：`cfg / setCfg / master([on]) / store / sample / view / tip(selector, tab, metricId, pin) / tipHide / topSync / mounted / patches / conflict / perf / report / lagfix`；`master(on)` 等价设置面板「启用资源与性能中心」：经 `zuRcSetCfg({ enabled })` 写总开关（持久化 + 重发订阅），返回当前开关值；**不传参数只读**（返回当前开关值，不改配置——2026-11-30 前缺省参数会被当成 `false` 写回，只想读状态的 QA 调用会把总开关关掉）；不碰 `state.show.sysmon` |
 
 **启动链**（2026-11-29 审查修复）：00 分片顶层求值 `state.sysmonCfg = loadSysmonCfg()` 时注册表的 `var` 还没赋值，只能走 V1 归一化——它返回只含 8 个 V1 键的新对象。门面分片顶层的「升级句」因此**回 localStorage 重读原文**再 `zuRcRegNormalize(raw)`，V2 键（总开关 `enabled`、皮肤、范围、观测、补丁、指标排序…）才留得下来；读不到 LS（切片沙箱）或原文损坏时退回用内存里的 V1 对象升级（旧键旧值带走、新增项按默认）。两句之间没有任何对 `sysmonCfg` 的写入，重读是安全的。此前升级句拿的是被 V1 剥过的对象：每次注入（热重注入、重启、刷新）V2 键都回默认、总开关被打回关，「v2 缺 `enabled` 按开迁移」永不生效。回归：`tests/overlay-lifecycle.test.cjs`「config survives injection」三例与「editing the status-bar System status card keeps the resource center V2 keys」。
 
@@ -271,7 +271,7 @@ function zuPatchTakeStoreDirty() // 读并清「store 可能已换代」脏标�
 
 **外部包装的 fail-closed**：安装链每次包装目标前自检——目标对象或当前函数值上带 `__lagfix*` 自有属性（上游 lagfix 的包装标记）、或 `window.setTimeout/setInterval` 非原生且不是本插件 T1 的包装 → 该补丁 `conflict`、不叠加，并把信号喂 `zuPatchExternal`。本插件自己创建的每个包装都记入 `ZU_PATCH_OWN_WRAPS`（WeakSet）：快照漂移判定只对「快照与当前值都不是本插件包装且不相等」报 `wrap-replaced`，本插件正常退场（restore）只刷新快照、不报信号，冲突态随信号消失自愈。
 
-**宿主验证门**：模块级 `ZU_PATCH_VERIFIED_HOSTS`（宿主版本 → 已验证补丁 id 列表）登记通过真机验收的组合；未登记的补丁即使配置开启也只到 `unverified`、不安装。`protectionMode === "balanced"` 的集合 = `zuPatchBalancedSet()`；仅当 `window.__zuPatchDevBypass === true`（开发验收专用，不出现在任何 UI）时放行未验证补丁的安装。`window.__zuPatchRegistry.hostsVerify` 是同一道门的登记入口，同样只在 `__zuPatchDevBypass === true` 时生效——页面脚本不能借它绕过验证。自有订阅（`turn-stats.js` 的 listener 带 `__zuOwnListener` 标记）对通知合并直通。
+**宿主验证门**：模块级 `ZU_PATCH_VERIFIED_HOSTS`（宿主版本 → 已验证补丁 id 列表）登记通过真机验收的组合；未登记的补丁即使配置开启也只到 `unverified`、不安装。门按补丁逐项登记，对包装类（`zuPatchInstall` 第 ⑤ 步）、直接改 DOM 的五个分支（refocus / paneHold / mask / paneSwitch / cv）与四个状态型补丁（adaptive / switchGuard / hidden / quiet——生效点在 throttle 包装的分支里、只认 `applied`）同样生效；2026-11-30 审查前状态型四项漏门，只登记了包装类的宿主上它们会跟着直接生效。`protectionMode === "balanced"` 的集合 = `zuPatchBalancedSet()`；仅当 `window.__zuPatchDevBypass === true`（开发验收专用，不出现在任何 UI）时放行未验证补丁的安装。`window.__zuPatchRegistry.hostsVerify` 是同一道门的登记入口，同样只在 `__zuPatchDevBypass === true` 时生效——页面脚本不能借它绕过验证。自有订阅（`turn-stats.js` 的 listener 带 `__zuOwnListener` 标记）对通知合并直通。
 
 ### B.7 顶部组件 / Tooltip / 设置 / 报告
 
@@ -324,9 +324,9 @@ function zuRcConflictHtml(signals)
 | action | 入参 | 结果 | 约束 |
 |---|---|---|---|
 | `resmon-log-config` | `{ enabled, budgetMB, retentionDays }`（预算取离散档位，天数 1–30） | `{ ok, log }` | 诊断日志启停；默认关 |
-| `resmon-log-append` | `{ lines }`（条数与单行长度有上限） | `{ ok, written, dropped }` | 未启用拒写；URL / 凭据 / 控制字符整行丢弃，绝对路径（含带空格的路径）替换 `<path>`；按日轮转、预算与保留清理只碰白名单文件名，根目录是符号链接时整体跳过 |
+| `resmon-log-append` | `{ lines }`（条数与单行长度有上限） | `{ ok, written, dropped }` | 未启用拒写；URL / 凭据 / 控制字符整行丢弃，任意绝对路径（位于起始边界的 `/…`、`~/…`、盘符、UNC，含带空格的路径）替换 `<path>`——起始边界含常见全角标点，路径本体遇到全角标点即止；散文里的 and/or、读/写、12/5 不动；按日轮转、预算与保留清理只碰白名单文件名，根目录是符号链接时整体跳过 |
 | `resmon-log-status` | `{}` | `{ ok, enabled, bytes, files, dropped, budgetMB, retentionDays }` | |
-| `resmon-report-save` | `{ text }`（1B–256KB） | `{ ok, path }` | 运行目录 `resmon-reports/`，`wx` 临时文件 + 原子替换、同秒防覆盖；保留最近 20 份；根目录是符号链接时拒写 |
+| `resmon-report-save` | `{ text }`（1B–256KB） | `{ ok, path }` | 运行目录 `resmon-reports/`，`wx` 临时文件 + 原子替换、同秒防覆盖；保留最近 20 份；保存中断留下的 `.tmp-` 半成品过龄 10 分钟后随例行清理删掉；根目录是符号链接时拒写 |
 | `resmon-lagfix-scan` | `{}` | `{ ok, installed, pending, optout, asarMarked, asarCached }`（四项各 `true/false/null`，null = 读不到、未知；`asarCached` = 本次归档结论是复用缓存） | 只读；渲染端并入冲突门（`static-*` 信号，未知按存在）。`asarMarked` 经 `original-fs` 读归档本体（Electron 的 `fs` 把 `*.asar` 当目录），并按归档身份（路径 + 大小 + mtime）缓存：身份不变不再重读，请求只剩一次 stat |
 | `resmon-migrate-read` | `{ source: "lagfix-settings" }` | 只读镜像或 `{ ok:false, error }` | 迁移预览的回退来源；永不写入外部键 |
 | `resmon-probe` | `{ timeoutMs }`（50–2000） | `{ ok, p50Ms, maxMs, samples }` 或 `{ ok:false, error }`：非 Windows `windows-only`；同窗已有探针在途 `probe already running`；被取消 `cancelled`；子进程超时 `probe timed out` | 按来源窗 1 秒频控（**被拒的尝试不盖频控戳**：取消或结算后立刻重跑不必再等 1 秒）；**同窗同时只跑一个探针**（并发两个会互相拖慢消息泵、结果不可用）；总预算 `min(60s, 12 × timeoutMs + 20s)`；win32 未实机 |
