@@ -1829,8 +1829,10 @@ const RESMON_LINE_DIRTY = /[\x00-\x1f\x7f]|http:\/\/|https:\/\/|token|Bearer |ap
  * 斜杠须在起始边界（行首 / 空白 / 引号 / = ( [ : |，以及常见全角标点（）：【】「」『』、；，。）且后面至少一个路径字符
  * ——散文里的 and/or、I/O、读/写、12/5、
  * 「A / B」的斜杠前面是文字或后面是空白，不匹配；边界字符保留，只替换路径本体；路径本体遇到全角标点即止
- * （「存储（/Volumes/x/db.sqlite）完成」只替换到右括号前，2026-11-30 最终审查）。前四个分支不变（仍认词中位置）。 */
-const RESMON_PATH_RE = /(\/(?:Users|home|private)\/[^\s"']*|~\/[^\s"']*|[A-Za-z]:[\\/][^\s"']*|\\\\[^\s\\]+\\[^\s"']*|(^|[\s"'=(\[:|（）：【】「」『』、；，。])\/[^\s"'<>|*?\[\]{}(),;:（）：【】「」『』、；，。]+)/g;
+ * （「存储（/Volumes/x/db.sqlite）完成」只替换到右括号前，2026-11-30 最终审查）。前四个分支不变（仍认词中位置）；
+ * ~\/ 扩为 ~[\\/]（Windows 波浪线反斜杠形态 2026-11-30 审查实测漏过）；盘符分支加 \b 左边界
+ * （file:///C:/ 的尾字母 e 曾被当盘符吞成 fil<path>——多删方向无害但损坏兜底日志文本）。 */
+const RESMON_PATH_RE = /(\/(?:Users|home|private)\/[^\s"']*|~[\\/][^\s"']*|\b[A-Za-z]:[\\/][^\s"']*|\\\\[^\s\\]+\\[^\s"']*|(^|[\s"'=(\[:|（）：【】「」『』、；，。])\/[^\s"'<>|*?\[\]{}(),;:（）：【】「」『』、；，。]+)/g;
 function resmonScrubPaths(line) {
   let out = "", last = 0, m;
   RESMON_PATH_RE.lastIndex = 0;
@@ -2011,13 +2013,16 @@ function resmonReportSweep(dir) {
 function resmonReportSave(text) {
   const dir = path.join(HERE, "resmon-reports");
   if (Buffer.byteLength(text, "utf8") > RESMON_REPORT_MAX_BYTES) throw new Error("report too large");
+  /* 与日志链同强度的兜底脱敏（2026-11-30 审查）：渲染端 zuRcScrub 是单层且弱于主进程版（缺 UNC/正斜杠
+   * 盘符/含空格续并），落盘前统一再过一遍主进程 resmonScrubPaths；已脱敏文本幂等无害。 */
+  const clean = resmonScrubPaths(String(text));
   fs.mkdirSync(dir, { recursive: true });
   if (!resmonReportRootOk(dir)) throw new Error("report dir is not a plain directory");   // 被符号链接占据：不往别处写
   const stamp = resmonTsString(Date.now());
   let fp = path.join(dir, "resource-report-" + stamp + ".txt");
   for (let n = 2; n < 100 && resmonLstat(fp); n++) fp = path.join(dir, "resource-report-" + stamp + "-" + n + ".txt");
   const tmp = path.join(dir, ".tmp-" + process.pid + "-" + Date.now() + "-" + path.basename(fp));
-  fs.writeFileSync(tmp, text, { encoding: "utf8", flag: "wx" });   // O_EXCL 临时文件 + 原子替换（bounded_mkstemp 精神，不用裸 mkdtemp）
+  fs.writeFileSync(tmp, clean, { encoding: "utf8", flag: "wx" });   // O_EXCL 临时文件 + 原子替换（bounded_mkstemp 精神，不用裸 mkdtemp）
   try { fs.renameSync(tmp, fp); }
   catch (e) { try { fs.unlinkSync(tmp); } catch (e2) { } throw e; }
   resmonReportSweep(dir);
@@ -2111,13 +2116,21 @@ function resmonMigrateRead() {
 }
 /* Windows 消息泵探针（非 win32 恒 windows-only）：PowerShell P/Invoke SendMessageTimeout 对本应用
  * 主窗口句柄发 WM_NULL（SMTO_ABORTIFHUNG），只测消息泵响应时延——不注入脚本、不读窗口内容。
- * 句柄取 BrowserWindow 首窗 getNativeWindowHandle() 前 4 字节小端。超时由 execFile timeout 兜底；
+ * 句柄优先取发起探针的窗口自身（多窗时各窗一个 renderer 消息泵，测 wins[0] 会测错目标，
+ * 2026-11-30 审查），取不到回退首窗。int32 读数即符号扩展语义：微软 IPC 文档约定 USER 句柄的
+ * 64 位形式是符号扩展的 32 位值，readUInt32LE 的零扩展在 bit31=1 的句柄上会拼出错误指针，
+ * SendMessageTimeout 立即失败而探针仍以 ok:true 上报假 0ms 样本。超时由 execFile timeout 兜底；
  * 同一来源窗同时只跑一个探针，在途的可以经 resmon-probe-cancel 手动取消（按窗隔离）。 */
-function resmonMainHwnd() {
+function resmonMainHwnd(wc) {
   try {
-    const wins = BrowserWindow.getAllWindows();
-    const buf = wins.length && typeof wins[0].getNativeWindowHandle === "function" ? wins[0].getNativeWindowHandle() : null;
-    return buf && buf.length >= 4 ? buf.readUInt32LE(0) : 0;
+    let win = null;
+    try { win = wc && typeof BrowserWindow.fromWebContents === "function" ? BrowserWindow.fromWebContents(wc) : null; } catch (e) { win = null; }
+    if (!win) {
+      const wins = BrowserWindow.getAllWindows();
+      win = wins.length ? wins[0] : null;
+    }
+    const buf = win && typeof win.getNativeWindowHandle === "function" ? win.getNativeWindowHandle() : null;
+    return buf && buf.length >= 4 ? buf.readInt32LE(0) : 0;
   } catch (e) { return 0; }
 }
 function resmonProbePercentile(values, p) {
@@ -2127,11 +2140,11 @@ function resmonProbePercentile(values, p) {
 }
 const resmonProbeLastAt = new Map();   // 来源窗 id → 上次探测起始时刻（进程内频控；条目数随窗数有界）
 const resmonProbeInflight = new Map();   // 来源窗 id → { child, finish }：在途探针，每窗至多一项。主防线是 finish 里的「结算即删」；取消里的前置删除与身份校验是冗余防线
-function resmonProbeRun(timeoutMs, srcKey) {
+function resmonProbeRun(timeoutMs, srcKey, wc) {
   if (process.platform !== "win32") return Promise.resolve({ ok: false, error: "windows-only" });
   if (!(typeof timeoutMs === "number" && isFinite(timeoutMs) && timeoutMs >= 50 && timeoutMs <= 2000)) return Promise.resolve({ ok: false, error: "invalid timeoutMs" });
-  const hwnd = resmonMainHwnd();
-  if (!(hwnd > 0)) return Promise.resolve({ ok: false, error: "no window handle" });
+  const hwnd = resmonMainHwnd(wc);
+  if (!hwnd) return Promise.resolve({ ok: false, error: "no window handle" });
   const now = Date.now();
   if (now - (resmonProbeLastAt.get(srcKey) || 0) < RESMON_PROBE_MIN_INTERVAL_MS) return Promise.resolve({ ok: false, error: "probe rate limited: min " + RESMON_PROBE_MIN_INTERVAL_MS + "ms between probes" });
   const perCall = Math.round(timeoutMs);
@@ -2229,7 +2242,7 @@ async function handleResmonRequest(req, wc) {
     reply(resmonMigrateRead());
     return;
   }
-  if (a === "resmon-probe") { reply(await resmonProbeRun(req.timeoutMs, wc && wc.id != null ? wc.id : 0)); return; }
+  if (a === "resmon-probe") { reply(await resmonProbeRun(req.timeoutMs, wc && wc.id != null ? wc.id : 0, wc)); return; }
   if (a === "resmon-probe-cancel") { reply(resmonProbeCancel(wc && wc.id != null ? wc.id : 0)); return; }   // 只取消本窗自己的在途探针；入参一律不看
   if (a === "resmon-caps") {
     if (!sysmonClient || typeof sysmonClient.capabilities !== "function") { reply({ ok: false, error: "sysmon unavailable; fully restart ZCode to load it" }); return; }

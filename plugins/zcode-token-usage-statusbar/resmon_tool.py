@@ -150,9 +150,14 @@ def run_sampling(target):
         return None, "unavailable(node-not-found)"
     env = dict(os.environ)
     env["ZU_RC_SYSMON_PATH"] = str(target)
+    # Windows：GUI 进程（/resource-monitor 命令链）无控制台时，console 子进程会被分配新控制台
+    # 闪黑框；CREATE_NO_WINDOW 抑制（3.7+ 仅 Windows 存在，其它平台不传）。
+    popen_kwargs = {}
+    if sys.platform == "win32" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:
         proc = subprocess.run([node, "-e", NODE_SCRIPT], capture_output=True,
-                              timeout=NODE_TIMEOUT_S, env=env)
+                              timeout=NODE_TIMEOUT_S, env=env, **popen_kwargs)
     except subprocess.TimeoutExpired:
         return None, "unavailable(sampling-timeout)"
     except OSError as exc:

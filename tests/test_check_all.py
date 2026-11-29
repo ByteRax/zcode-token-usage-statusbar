@@ -672,6 +672,7 @@ class CheckAllWatchdogTests(_HandlerLeakGuard, unittest.TestCase):
             self.assertIsNone(check_all.ps_table())
         run.assert_not_called()
 
+    @unittest.skipIf(os.name == "nt", "ps_table 是 POSIX 专用（Windows 恒返回 None，不走 ps 解析）")
     def test_process_table_keeps_the_first_row_per_pid(self):
         # 命令文本里带换行时 ps 把它拆到下一行，续行若恰好长得像进程行就与原 pid 重复：同一 pid 只认第一次出现的
         text = (f"{RUNNER} 1 50 node a.test.cjs\n"

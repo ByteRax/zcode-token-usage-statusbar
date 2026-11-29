@@ -185,6 +185,35 @@ class Py38CompatTests(unittest.TestCase):
         self.assertIn("不读取 quota-secrets.json", resmon.__doc__)
 
 
+class WindowsSpawnTests(unittest.TestCase):
+    def test_run_sampling_passes_create_no_window_on_win32(self):
+        """Windows：GUI 语境（/resource-monitor 命令链）下 node 子进程必须带 CREATE_NO_WINDOW，
+        否则无控制台父进程会为其分配新控制台闪黑框；非 Windows 平台不传 creationflags。"""
+        source = (ROOT / "resmon_tool.py").read_text(encoding="utf-8")
+        self.assertIn("CREATE_NO_WINDOW", source)
+        self.assertIn("creationflags", source)
+        self.assertIn('sys.platform == "win32"', source)
+        # 行为验证：Windows 上替身捕获的 kwargs 必须带该标志；其它平台必须不带
+        calls = {}
+
+        def fake_run(argv, **kwargs):
+            calls.update(kwargs)
+            return mock.Mock(stdout=b'{"caps":{},"samples":{}}', stderr=b"", returncode=0)
+
+        if sys.platform == "win32" and hasattr(sys.modules["subprocess"], "CREATE_NO_WINDOW"):
+            expect = sys.modules["subprocess"].CREATE_NO_WINDOW
+        else:
+            expect = None
+        with mock.patch.object(resmon.shutil, "which", return_value="node-placeholder"), \
+                mock.patch.object(resmon.subprocess, "run", side_effect=fake_run):
+            resmon.run_sampling(ROOT / "sysmon-client.cjs")
+        flags = calls.get("creationflags")
+        if sys.platform == "win32" and expect is not None:
+            self.assertEqual(flags, expect, "win32 采样子进程必须带 CREATE_NO_WINDOW")
+        else:
+            self.assertNotIn("creationflags", calls, "非 win32 不传 creationflags")
+
+
 @unittest.skipUnless(shutil.which("node") and (ROOT / "sysmon-client.cjs").is_file(),
                      "需要 node 可执行文件与 sysmon-client.cjs 产物")
 class RealSamplingSmokeTests(unittest.TestCase):

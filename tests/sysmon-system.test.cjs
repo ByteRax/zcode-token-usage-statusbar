@@ -141,7 +141,7 @@ const CIM_NET_1 = "Intel(R) Ethernet Connection I219|126543265679|106646258746\n
 const CIM_NET_2 = CIM_NET_1.replace("|126543265679|", "|126543365679|");   // Intel 口 +100000
 const CIM_DISK_1 = "0 C: D:|321768143872|3608045521408\n1 E:|10240000|4096000\n_Total|321778383872|3608049617408\n";
 const CIM_DISK_2 = CIM_DISK_1.replace("0 C: D:|321768143872", "0 C: D:|321768145872");   // +2000
-const CIM_GPU = "engtype_3D_pid_1234_Window_0_0|512\nengtype_Copy|900\nengtype_3D_pid_5678_Window_1_0|128\nengtype_VideoDecode|77\n";
+const CIM_GPU = "pid_1234_luid_0x0_phys_0_eng_0_engtype_3D|51\nengtype_Copy|9\npid_5678_luid_0x0_phys_0_eng_1_engtype_3D|12\nengtype_VideoDecode|7\n";   // Formatted 类：0–100 当拍百分比
 const CIM_BATT_AC = "76|2|4294967295\n";   // status 2 = AC，EstimatedRunTime 0xFFFFFFFF = 未知
 const CIM_BATT_CHARGE = "45|6|90\n";       // status 6 = Charging，剩余 90 分钟
 const CIM_OS = "1016\n";
@@ -185,6 +185,7 @@ function linuxIo(calls) {
 }
 function darwinRun(calls) {
   return {
+    platform: "darwin",   // 显式钉住：省略时模块按 process.platform 走，非 macOS 机器会误入 win32 CIM 分支
     run: async (cmd, args) => {
       const key = cmd + " " + args.join(" ");
       if (key === "netstat -ibn") return { error: null, stdout: [NETSTAT_1, NETSTAT_2, NETSTAT_3][calls.net++] ?? NETSTAT_3, stderr: "" };
@@ -203,6 +204,16 @@ function winRun(calls) {
       assert.strictEqual(cmd, "powershell");
       assert.deepStrictEqual(args.slice(0, 5), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]);
       const q = args[5] || "";
+      /* 2026-11-30 实测锁定：字段名必须是 CIM 真实属性——错误字段名在真机上经 Number("") 变假 0，
+       * 桩只回行数据根本拦不住，必须在查询串上断言；输出编码首句同理（中文 Windows cp936 乱码）。 */
+      assert.ok(q.indexOf("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; ") === 0, "CIM 查询必须先钉 UTF-8 输出编码");
+      if (q.indexOf("Tcpip_NetworkInterface") >= 0) {
+        assert.ok(q.indexOf("$_.BytesReceivedPersec") >= 0 && q.indexOf("$_.BytesSentPersec") >= 0, "网络字段名必须是 BytesReceivedPersec/BytesSentPersec（BytesReceived 不存在，真机假 0）");
+      } else if (q.indexOf("PerfDisk_PhysicalDisk") >= 0) {
+        assert.ok(q.indexOf("$_.DiskReadBytesPersec") >= 0 && q.indexOf("$_.DiskWriteBytesPersec") >= 0, "磁盘字段名必须是 DiskReadBytesPersec/DiskWriteBytesPersec");
+      } else if (q.indexOf("GPUEngine") >= 0) {
+        assert.ok(q.indexOf("Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine") >= 0, "GPU 必须用 Formatted 类（Raw 类 UtilizationPercentage 是原始累计）");
+      }
       if (calls.cimFail) return { error: new Error("exit 1"), stdout: "", stderr: "Get-CimInstance : The class 'X' not found in the specified namespace." };
       if (q.indexOf("Tcpip_NetworkInterface") >= 0) return { error: null, stdout: calls.net++ === 0 ? CIM_NET_1 : CIM_NET_2, stderr: "" };
       if (q.indexOf("PerfDisk_PhysicalDisk") >= 0) return { error: null, stdout: calls.disk++ === 0 ? CIM_DISK_1 : CIM_DISK_2, stderr: "" };
@@ -239,8 +250,9 @@ test("network:system darwin——首拍 loading、次拍速率与累计、只统
     assert.strictEqual(s.quality, undefined);   // measured 是缺省，mkSample 不落 quality 字段（仅 estimated/partial 落）
     assert.strictEqual(s.values.rxTotal, 126543505679 + 141406);
     assert.strictEqual(s.values.txTotal, 106646318746 + 210521);
-    assert.ok(s.values.rx >= 240000 / 0.25 && s.values.rx <= 240000 / 0.04, "rx 速率有界");
-    assert.ok(s.values.tx >= 60000 / 0.25 && s.values.tx <= 60000 / 0.04, "tx 速率有界");
+    /* 速率下界容忍满载慢拍：差分 dt 取真实单调钟（mock 只挂 setTimeout），全量并行时拍间可达秒级 */
+    assert.ok(s.values.rx >= 240000 / 5 && s.values.rx <= 240000 / 0.04, "rx 速率有界");
+    assert.ok(s.values.tx >= 60000 / 5 && s.values.tx <= 60000 / 0.04, "tx 速率有界");
     let en0 = s.detail.ifaces.find((x) => x.id === "en0");
     assert.strictEqual(en0.rxTotal, 126543505679);
     assert.ok(en0.rx > 0);
@@ -265,7 +277,7 @@ test("network:system darwin——首拍 loading、次拍速率与累计、只统
 });
 
 test("network:system darwin——命令失败 error 短码、退避窗口内不重试", async (t) => {
-  useIo(t, { run: async () => ({ error: new Error("boom"), stdout: "", stderr: "" }) });
+  useIo(t, { platform: "darwin", run: async () => ({ error: new Error("boom"), stdout: "", stderr: "" }) });
   const frames = [];
   const client = await startClient(t, frames, ["network"]);
   try {
@@ -301,7 +313,7 @@ test("network:system linux——/proc/net/dev 排除 lo/veth*/docker0，速率�
     s = client.samples()["network:system"];
     assert.strictEqual(s.state, "ok");
     assert.strictEqual(s.values.rxTotal, 126543365679 + 5242880);
-    assert.ok(s.values.rx >= 100000 / 0.25 && s.values.rx <= 100000 / 0.04);
+    assert.ok(s.values.rx >= 100000 / 5 && s.values.rx <= 100000 / 0.04);
     assert.strictEqual(s.values.tx, 0);
   } finally {
     client.dispose();
@@ -324,7 +336,7 @@ test("network:system win32——CIM 排除 Loopback/isatap/TAP/vEthernet；类�
     await settle();
     s = client.samples()["network:system"];
     assert.strictEqual(s.state, "ok");
-    assert.ok(s.values.rx >= 100000 / 0.25 && s.values.rx <= 100000 / 0.04);
+    assert.ok(s.values.rx >= 100000 / 5 && s.values.rx <= 100000 / 0.04);
     assert.strictEqual(s.values.rxTotal, 126543365679 + 5242880);
   } finally {
     client.dispose();
@@ -366,8 +378,8 @@ test("diskIo:system darwin——磁盘镜像实例不入主值，ioreg 差分速
     assert.strictEqual(s.state, "ok");
     assert.strictEqual(s.values.readTotal, 13191109922816);
     assert.strictEqual(s.values.writeTotal, 3608046182400);
-    assert.ok(s.values.read >= 114688 / 0.25 && s.values.read <= 114688 / 0.04);
-    assert.ok(s.values.write >= 675840 / 0.25 && s.values.write <= 675840 / 0.04);
+    assert.ok(s.values.read >= 114688 / 5 && s.values.read <= 114688 / 0.04);
+    assert.ok(s.values.write >= 675840 / 5 && s.values.write <= 675840 / 0.04);
   } finally {
     client.dispose();
     t.mock.timers.reset();
@@ -395,7 +407,7 @@ test("diskIo:system linux——/proc/diskstats 只聚合顶层设备（跳过分
     s = client.samples()["diskIo:system"];
     assert.strictEqual(s.state, "ok");
     assert.strictEqual(s.values.readTotal, (628455406 + 20000) * 512);
-    assert.ok(s.values.read >= 2000 * 512 / 0.25 && s.values.read <= 2000 * 512 / 0.04);
+    assert.ok(s.values.read >= 2000 * 512 / 5 && s.values.read <= 2000 * 512 / 0.04);
   } finally {
     client.dispose();
     t.mock.timers.reset();
@@ -418,7 +430,7 @@ test("diskIo:system win32——_Total 实例不参与求和", async (t) => {
     s = client.samples()["diskIo:system"];
     assert.strictEqual(s.state, "ok");
     assert.strictEqual(s.values.readTotal, 321768145872 + 10240000);
-    assert.ok(s.values.read >= 2000 / 0.25 && s.values.read <= 2000 / 0.04);
+    assert.ok(s.values.read >= 2000 / 5 && s.values.read <= 2000 / 0.04);
   } finally {
     client.dispose();
     t.mock.timers.reset();
@@ -479,7 +491,7 @@ test("gpu:system win32——只取 engtype_3D 实例且取最大不双计", asyn
     assert.strictEqual(s.state, "ok");
     assert.strictEqual(s.quality, "partial");
     assert.strictEqual(s.source, "cim-gpu-engine");
-    assert.strictEqual(s.value, 512);   // engtype_Copy=900 不参与
+    assert.strictEqual(s.value, 51);   // engtype_Copy=9 不参与
     assert.strictEqual(s.values.devices.length, 1);
     assert.strictEqual(s.values.devices[0].id, "engtype_3D");
   } finally {
@@ -563,7 +575,7 @@ test("battery:system darwin——65535 哨兵→null、嵌套同名键不盖顶�
     client.dispose();
     t.mock.timers.reset();
   }
-  useIo(t, { run: async () => ({ error: null, stdout: "", stderr: "" }) });   // 无 AppleSmartBattery 节点
+  useIo(t, { platform: "darwin", run: async () => ({ error: null, stdout: "", stderr: "" }) });   // 无 AppleSmartBattery 节点
   client = await startClient(t, frames, ["battery"]);
   try {
     const s = client.samples()["battery:system"];
@@ -629,6 +641,15 @@ test("battery:system win32——BatteryStatus 枚举、EstimatedRunTime 0xFFFFFF
     const s = client.samples()["battery:system"];
     assert.strictEqual(s.values.charging, true);   // status 6 = Charging
     assert.strictEqual(s.values.timeRemainingMin, 90);
+  } finally {
+    client.dispose();
+    t.mock.timers.reset();
+  }
+  useIo(t, { platform: "win32", run: async () => ({ error: null, stdout: "76|2|71582788\n", stderr: "" }) });   // 2026-11-30 实测驱动哨兵
+  client = await startClient(t, frames, ["battery"]);
+  try {
+    const s = client.samples()["battery:system"];
+    assert.strictEqual(s.values.timeRemainingMin, null, "71582788（2^32/60）也是未知哨兵，放行会显示「剩余 136 年」");
   } finally {
     client.dispose();
     t.mock.timers.reset();

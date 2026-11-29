@@ -41,26 +41,30 @@ function makeMemFs() {
   const dirs = new Set();
   const links = new Map();   // 绝对路径 → 目标
   const mutations = [];
+  /* 键统一正斜杠归一（Windows 上 path.resolve 返回反斜杠，键/前缀必须同形才能 startsWith 匹配；
+   * POSIX 上 split(sep) 是无害恒等变换） */
+  const P = (p) => pathModule.resolve(p).split(pathModule.sep).join("/");
   const resolveTarget = (p) => { let cur = p, hops = 0; while (links.has(cur) && hops++ < 8) cur = links.get(cur); return cur; };
   const api = {};
   api.files = files; api.dirs = dirs; api.links = links; api.mutations = mutations;
-  api.addDir = (p) => { dirs.add(pathModule.resolve(p)); };
+  api.P = P;   // 测试用例取 files/mutations 键时必须走同一归一（Windows 反斜杠）
+  api.addDir = (p) => { dirs.add(P(p)); };
   api.addFile = (p, opts = {}) => {
-    const fp = pathModule.resolve(p);
+    const fp = P(p);
     const data = opts.data != null ? Buffer.from(opts.data) : null;
     files.set(fp, { size: opts.size != null ? opts.size : (data ? data.length : 0), mtimeMs: opts.mtimeMs != null ? opts.mtimeMs : Date.now(), data });
   };
-  api.addLink = (p, target) => { links.set(pathModule.resolve(p), target); };
+  api.addLink = (p, target) => { links.set(P(p), target); };
   api.lstatSync = (p) => {
-    const fp = pathModule.resolve(p);
+    const fp = P(p);
     if (links.has(fp)) return { isFile: () => false, isDirectory: () => false, isSymbolicLink: () => true, size: 0, mtimeMs: 0 };
     if (files.has(fp)) { const f = files.get(fp); return { isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false, size: f.size, mtimeMs: f.mtimeMs }; }
     if (dirs.has(fp)) return { isFile: () => false, isDirectory: () => true, isSymbolicLink: () => false, size: 0, mtimeMs: 0 };
     const e = new Error("ENOENT"); e.code = "ENOENT"; throw e;
   };
-  api.existsSync = (p) => { const fp = pathModule.resolve(p); return files.has(fp) || dirs.has(fp) || links.has(fp); };
+  api.existsSync = (p) => { const fp = P(p); return files.has(fp) || dirs.has(fp) || links.has(fp); };
   api.readdirSync = (p) => {
-    const fp = resolveTarget(pathModule.resolve(p));
+    const fp = resolveTarget(P(p));
     if (!dirs.has(fp)) { const e = new Error("ENOENT"); e.code = "ENOENT"; throw e; }
     const prefix = fp === "/" ? "/" : fp + "/";
     const out = [];
@@ -70,20 +74,20 @@ function makeMemFs() {
     return out;
   };
   api.mkdirSync = (p, opts) => {
-    const fp = pathModule.resolve(p);
+    const fp = P(p);
     mutations.push(["mkdir", fp]);
-    if (opts && opts.recursive) { let cur = ""; for (const part of fp.split("/").filter(Boolean)) { cur += "/" + part; dirs.add(cur); } return; }
+    if (opts && opts.recursive) { let cur = ""; for (const part of fp.split("/").filter(Boolean)) { cur = cur ? cur + "/" + part : (/^[a-z]:$/i.test(part) ? part : "/" + part); dirs.add(cur); } return; }
     dirs.add(fp);
   };
   api.writeFileSync = (p, data, opts) => {
-    const fp = pathModule.resolve(p);
+    const fp = P(p);
     mutations.push(["write", fp]);
     if ((files.has(fp) || links.has(fp)) && opts && opts.flag === "wx") { const e = new Error("EEXIST"); e.code = "EEXIST"; throw e; }
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), (opts && opts.encoding) || "utf8");
     files.set(fp, { size: buf.length, mtimeMs: Date.now(), data: buf });
   };
   api.appendFileSync = (p, data, enc) => {
-    const fp = pathModule.resolve(p);
+    const fp = P(p);
     mutations.push(["append", fp]);
     const add = Buffer.isBuffer(data) ? data : Buffer.from(String(data), enc || "utf8");
     const cur = files.get(fp);
@@ -91,26 +95,26 @@ function makeMemFs() {
     else files.set(fp, { size: add.length, mtimeMs: Date.now(), data: add });
   };
   api.renameSync = (a, b) => {
-    const fa = pathModule.resolve(a), fb = pathModule.resolve(b);
+    const fa = P(a), fb = P(b);
     mutations.push(["rename", fa, fb]);
     if (!files.has(fa)) { const e = new Error("ENOENT"); e.code = "ENOENT"; throw e; }
     files.set(fb, files.get(fa)); files.delete(fa);
   };
   api.unlinkSync = (p) => {
-    const fp = pathModule.resolve(p);
+    const fp = P(p);
     mutations.push(["unlink", fp]);
     if (!files.has(fp)) { const e = new Error("ENOENT"); e.code = "ENOENT"; throw e; }
     files.delete(fp);
   };
   api.readFileSync = (p, enc) => {
-    const fp = resolveTarget(pathModule.resolve(p));
+    const fp = resolveTarget(P(p));
     const f = files.get(fp);
     if (!f) { const e = new Error("ENOENT"); e.code = "ENOENT"; throw e; }
     return enc === "utf8" || enc === "utf-8" ? f.data.toString("utf8") : f.data;
   };
   api.promises = {
     open: async (p) => {
-      const fp = resolveTarget(pathModule.resolve(p));
+      const fp = resolveTarget(P(p));
       const f = files.get(fp);
       if (!f) { const e = new Error("ENOENT"); e.code = "ENOENT"; throw e; }
       return {
@@ -361,8 +365,10 @@ test("resmon-log-append redacts every absolute path form to the placeholder (m-4
     "sys /private/var/log/x",
     "win C:\\Users\\bob\\x",
     "win2 C:/Users/bob/x",
+    "furl file:///C:/Users/d/e.txt end",
     "unc \\\\srv\\share\\file.txt",
     "home ~/.zcode/cli/db.sqlite",
+    "tilde2 ~\\work\\foo\\bar.db end",
     "gen /relative/only",
     "tmp /tmp/zusage-x/report.txt",
     "vol /Volumes/Data/Users/carol/proj/a.ts:12",
@@ -381,16 +387,18 @@ test("resmon-log-append redacts every absolute path form to the placeholder (m-4
     "win C:\\Users\\a b\\App Data\\x.log end",
     "prose /Users/alice then the app crashed",
   ] }, makeWc(1));
-  assert.deepEqual(deliveries.at(-1).result, { ok: true, written: 24, dropped: 0 });
+  assert.deepEqual(deliveries.at(-1).result, { ok: true, written: 26, dropped: 0 });
   const rows = fs.readFileSync("/rt/resmon-log/resmon-" + localDay(sb) + ".jsonl", "utf8").split("\n");
-  assert.deepEqual(rows.slice(0, 24), [
+  assert.deepEqual(rows.slice(0, 26), [
     "cfg <path> end",
     "see <path>",
     "sys <path>",
     "win <path>",
     "win2 <path>",
+    "furl file:<path>:<path> end",   // 盘符 \b 后 file: 词尾不再被吞；file:// 链接本就由渲染层先行替换，主进程兜底按多删方向双段替换
     "unc <path>",
     "home <path>",
+    "tilde2 <path> end",
     "gen <path>",
     "tmp <path>",
     "vol <path>:12",
@@ -408,7 +416,7 @@ test("resmon-log-append redacts every absolute path form to the placeholder (m-4
     "sp <path> end",
     "win <path> end",
     "prose <path> then the app crashed",
-  ], "六种绝对路径形态逐一替换；任意绝对路径（/tmp、/Volumes、/opt、/var）同样替换且边界字符保留；含空格路径整体替换；散文里的斜杠保留");
+  ], "绝对路径形态逐一替换（含 ~\\ 反斜杠形态与 file:/// 盘符不误吞词尾）；任意绝对路径（/tmp、/Volumes、/opt、/var）同样替换且边界字符保留；含空格路径整体替换；散文里的斜杠保留");
 });
 
 /* review/12 r2：报告目录根守卫与日志清理同款——根是符号链接时不跟随（不写、不删） */
@@ -505,7 +513,7 @@ test("active log file survives even when oldest and over budget", async () => {
   await enableLog(sb, { budgetMB: 20 });
   await sb.handleResmonRequest({ action: "resmon-log-append", lines: ["into seeded base"] }, makeWc(1));
   // 追加后人为把活动文件撑大（模拟统计竞窗）：它是最旧且总超额，但活动文件守卫必须保护它
-  const base = fs.files.get(pathModule.resolve("/rt/resmon-log/resmon-" + day + ".jsonl"));
+  const base = fs.files.get(fs.P("/rt/resmon-log/resmon-" + day + ".jsonl"));
   base.size = 25 * 1024 * 1024;
   fs.addFile("/rt/resmon-log/resmon-" + day + ".jsonl.1", { size: 25 * 1024 * 1024, mtimeMs: Date.now() - 2 * 60 * 60 * 1000 });
   sb.resmonLogSweep(Date.now() + RESMON_LOG_SWEEP_MS + 1000);   // append 触发过一次清理，须越过 60s 节流
@@ -533,6 +541,15 @@ test("resmon-report-save writes a fixed-name file and rejects invalid text", asy
   assert.equal(fs.existsSync(String(first.path)), true);
   assert.equal(fs.existsSync(String(second.path)), true);
   assert.equal(fs.readdirSync("/rt/resmon-reports").filter((n) => n.startsWith(".tmp-")).length, 0, "不留临时文件");
+});
+
+test("resmon-report-save 落盘前过主进程脱敏（渲染端单层兜底补强，2026-11-30 审查）", async () => {
+  const { sb, deliveries, fs } = makeSandbox();
+  await sb.handleResmonRequest({ action: "resmon-report-save", text: "sec C:\\Users\\bob\\x and tilde ~\\work\\a.txt and unc \\\\srv\\s\\f.txt end" }, makeWc(1));
+  const r = deliveries.at(-1).result;
+  assert.equal(r.ok, true);
+  const saved = fs.readFileSync(String(r.path), "utf8");
+  assert.equal(saved, "sec <path> and tilde <path> and unc <path> end", "Windows 绝对路径 / ~\\ 反斜杠 / UNC 形态落盘前替换为占位符");
 });
 
 /* ---------- 外部 lagfix 只读检测（未知项 null，绝不当 false） ---------- */
@@ -681,7 +698,7 @@ test("resmon-migrate-read: validates source, reads once, never writes", async ()
   assert.equal(r.ok, true);
   assert.equal(r.settings.logMaxMB, 50);
   assert.equal(fs.readFileSync(settingsPath, "utf8"), JSON.stringify({ v: "lagfix.settings.v1", logMaxMB: 50 }), "文件内容不变");
-  assert.equal(fs.mutations.filter((m) => m[0] !== "mkdir" && m[1] === pathModule.resolve(settingsPath)).length, 0, "对 settings.json 零写操作");
+  assert.equal(fs.mutations.filter((m) => m[0] !== "mkdir" && m[1] === fs.P(settingsPath)).length, 0, "对 settings.json 零写操作");
   const sbMissing = makeSandbox();
   await sbMissing.sb.handleResmonRequest({ action: "resmon-migrate-read", source: "lagfix-settings" }, makeWc(1));
   assert.equal(sbMissing.deliveries.at(-1).result.ok, false, "settings 缺失 → ok:false");
@@ -748,6 +765,50 @@ test("resmon-probe runs the WM_NULL probe against the main window handle on win3
   assert.equal(execCalls[0].file, "powershell.exe");
   assert.match(execCalls[0].args.join(" "), /305419896/, "命令里带主窗口句柄（十进制）");
   assert.ok(optionsHaveTimeout(execCalls[0].options), "有总超时兜底");
+});
+
+test("resmon-probe bit31 句柄按符号扩展传递（int32 语义），4 字节句柄 Buffer 也可用", async () => {
+  /* USER 句柄的 64 位形式是符号扩展的 32 位值（微软 IPC 文档）：bit31=1 的句柄若按 readUInt32LE
+   * 零扩展拼成 0x0000000080001234，SendMessageTimeout 立即失败且探针仍 ok:true 上报假 0ms 样本。 */
+  const handle = Buffer.alloc(8);
+  handle.writeInt32LE(-2147478988, 0);   // 0x80001234 的符号扩展形
+  const { sb, deliveries, execCalls } = makeSandbox({
+    process: { platform: "win32" },
+    browserWindow: { getAllWindows: () => [{ getNativeWindowHandle: () => handle }] },
+    execFile: (file, args, options, cb) => { setTimeout(() => cb(null, "9\n"), 0); },
+  });
+  await sb.handleResmonRequest({ action: "resmon-probe", timeoutMs: 100 }, makeWc(1));
+  assert.equal(deliveries.at(-1).result.ok, true);
+  assert.equal(execCalls.length, 1);
+  assert.ok(execCalls[0].args.join(" ").indexOf("-2147478988") >= 0, "bit31 句柄必须是符号扩展十进制（负数），不是零扩展的 2147488308");
+  assert.ok(execCalls[0].args.join(" ").indexOf("2147488308") < 0, "零扩展形不得出现");
+  const handle4 = Buffer.alloc(4);
+  handle4.writeUInt32LE(0x12345678, 0);
+  const sb4 = makeSandbox({
+    process: { platform: "win32" },
+    browserWindow: { getAllWindows: () => [{ getNativeWindowHandle: () => handle4 }] },
+    execFile: (file, args, options, cb) => { setTimeout(() => cb(null, "9\n"), 0); },
+  });
+  await sb4.sb.handleResmonRequest({ action: "resmon-probe", timeoutMs: 100 }, makeWc(1));
+  assert.equal(sb4.deliveries.at(-1).result.ok, true, "4 字节句柄 Buffer（32 位进程形态）同样可用");
+});
+
+test("resmon-probe 探针测的是发起窗自己的泵（fromWebContents 命中时不回退首窗）", async () => {
+  const handleA = Buffer.alloc(8), handleB = Buffer.alloc(8);
+  handleA.writeUInt32LE(0x11111111, 0);
+  handleB.writeUInt32LE(0x22222222, 0);
+  const winA = { getNativeWindowHandle: () => handleA };
+  const winB = { getNativeWindowHandle: () => handleB };
+  const sb2 = makeSandbox({
+    process: { platform: "win32" },
+    browserWindow: { getAllWindows: () => [winA, winB], fromWebContents: (wc) => (wc && wc.id === 1 ? winB : winA) },
+    execFile: (file, args, options, cb) => { setTimeout(() => cb(null, "9\n"), 0); },
+  });
+  await sb2.sb.handleResmonRequest({ action: "resmon-probe", timeoutMs: 100 }, makeWc(1));
+  assert.equal(sb2.deliveries.at(-1).result.ok, true);
+  const script = sb2.execCalls[0].args.join(" ");
+  assert.ok(script.indexOf("572662306") >= 0, "句柄取发起窗（wc.id=1 → winB 0x22222222）");
+  assert.ok(script.indexOf("286331153") < 0, "不得回退到首窗 winA 0x11111111");
 });
 
 test("resmon-probe percentile helper is nearest-rank and safe on empty input", () => {

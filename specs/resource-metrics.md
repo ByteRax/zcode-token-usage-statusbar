@@ -83,25 +83,25 @@
 
 ## §4 平台能力矩阵
 
-判定均为 scope=system；「macOS 实测」来自 phase0/03 真机验证（只读命令、不提权、不装第三方工具），Linux/Windows 两列为**设计，未实机验证**（首跑按 §7 逐条记录，不得宣称已验收）。
+判定均为 scope=system；「macOS 实测」来自 phase0/03 真机验证（只读命令、不提权、不装第三方工具），Linux 列为**设计，未实机验证**。Windows 列 2026-11-30 起为实测（Windows 11 企业版 Build 26300、zh-CN cp936、Electron 内置 Node 24、台式机含 UPS 电池实例）：CIM 字段名、GPU 类选择、电池哨兵、编码钉 UTF-8 与 PowerShell 慢车道耗时逐项核验（详见下表与 §5 注）。
 
-| 指标 | macOS（实测） | Linux（设计未实机） | Windows（设计未实机） |
+| 指标 | macOS（实测） | Linux（设计未实机） | Windows（2026-11-30 实测） |
 |---|---|---|---|
-| cpu | measured · `os.cpus` 差分＋loadavg | measured · 同左＋`/proc/stat`（USER_HZ=100） | measured · `os.cpus` 差分（loadavg 恒 null 不伪造） |
-| memory | measured · `vm_stat`＋`swapusage`（`os.freemem` 失真弃用；页大小从输出读） | measured · `/proc/meminfo`（kB 实为 KiB；旧内核回退链已有） | partial · totalmem/freemem（wired/swap null；CIM 可补全） |
-| storage | measured · `df -klP` 白名单＋statfs（dmg 小卷降权） | measured · `/proc/self/mounts`＋statfs（btrfs 同 st_dev 去重） | measured · 盘符 statfs（断连网络盘带超时；CIM 补卷名） |
-| network | measured · `netstat -ibn`（`-ibd` 单次 ~5s 弃；只取 `<Link#N>` 行去重；只统计 `^en\d+$` 等物理口） | measured · `/proc/net/dev`（单文件原子；排除 lo/veth/docker0/br-*/tun*/wg* 等；bond 只计主口） | partial · CIM Raw NetworkInterface 差分（禁用 Get-Counter——计数器路径随系统语言变化） |
-| diskIo | measured · `ioreg IOBlockStorageDriver`（排除 Disk Image 实例；APFS 合成卷天然不双计） | measured · `/proc/diskstats`（只聚合顶层设备，扇区×512） | partial · CIM Raw PhysicalDisk（与 LogicalDisk 严格分用，物理≠卷） |
-| gpu | partial · `ioreg IOAccelerator`（利用率在、负载下正确性与统一内存显存语义待验证） | partial · AMD sysfs；Intel/NVIDIA 无标准 sysfs → unavailable | partial · CIM GPUEngine（实例求和会双计，标 experimental） |
-| temperature | unavailable · 不提权不装 SMC 工具不可得 | partial · `/sys/class/hwmon`（云主机缺失 → partial） | unavailable · 多数机器不支持或需 admin |
-| battery | measured · `ioreg AppleSmartBattery`（TimeRemaining=65535 → null） | measured · `/sys/class/power_supply/BAT*`（power_now 优先 current_now） | partial · `Win32_Battery`（EstimatedRunTime 0xFFFFFFFF→null） |
-| processes | measured · `ps -axo pid=`（~17ms，占空比 ≈0.34% 单核） | measured · readdir `/proc` 数值目录（免 spawn） | partial · CIM NumberOfProcesses（随慢车道） |
-| uptime | measured · `os.uptime`＋`kern.boottime` | measured · `/proc/uptime`（boottime 语义含睡眠） | measured · `os.uptime`＋CIM LastBootUpTime |
-| performance | measured · loadavg（并入 cpu 帧） | measured · `/proc/loadavg` | partial · cpu 差分替代 |
+| cpu | measured · `os.cpus` 差分＋loadavg | measured · 同左＋`/proc/stat`（USER_HZ=100） | measured · `os.cpus` 差分（loadavg 恒 null 不伪造；实测 8 核、loadavg [0,0,0]） |
+| memory | measured · `vm_stat`＋`swapusage`（`os.freemem` 失真弃用；页大小从输出读） | measured · `/proc/meminfo`（kB 实为 KiB；旧内核回退链已有） | measured · totalmem−freemem（wired/swap null 不伪造；实测与系统任务管理器同量级） |
+| storage | measured · `df -klP` 白名单＋statfs（dmg 小卷降权） | measured · `/proc/self/mounts`＋statfs（btrfs 同 st_dev 去重） | measured · 盘符 statfs（实测 C:/D: 即时返回；断连网络盘带 900ms 超时＋黑名单） |
+| network | measured · `netstat -ibn`（`-ibd` 单次 ~5s 弃；只取 `<Link#N>` 行去重；只统计 `^en\d+$` 等物理口） | measured · `/proc/net/dev`（单文件原子；排除 lo/veth/docker0/br-*/tun*/wg* 等；bond 只计主口） | measured · CIM Raw NetworkInterface 差分（字段名只有 `BytesReceivedPersec`/`BytesSentPersec`——实测 `BytesReceived` 不存在且经 `Number("")` 变假 0；管道首句钉 UTF-8 输出防 cp936 乱码；禁用 Get-Counter——计数器路径随系统语言变化） |
+| diskIo | measured · `ioreg IOBlockStorageDriver`（排除 Disk Image 实例；APFS 合成卷天然不双计） | measured · `/proc/diskstats`（只聚合顶层设备，扇区×512） | measured · CIM Raw PhysicalDisk 差分（字段名只有 `DiskReadBytesPersec`/`DiskWriteBytesPersec`，实测同上；排除 `_Total`；与 LogicalDisk 严格分用，物理≠卷） |
+| gpu | partial · `ioreg IOAccelerator`（利用率在、负载下正确性与统一内存显存语义待验证） | partial · AMD sysfs；Intel/NVIDIA 无标准 sysfs → unavailable | measured（quality partial）· CIM **Formatted** GPUEngine（Raw 类 `UtilizationPercentage` 是原始累计、实测 2.7e9 ≫ 100，不可作百分比；Formatted 当拍 0–100；engtype_3D 取最大不双计；无计数器类 → `unavailable cim-unavailable`） |
+| temperature | unavailable · 不提权不装 SMC 工具不可得 | partial · `/sys/class/hwmon`（云主机缺失 → partial） | unavailable · 实测 `no-sensor`（MSAcpi_ThermalZoneTemperature 不查询，按规格恒 unavailable） |
+| battery | measured · `ioreg AppleSmartBattery`（TimeRemaining=65535 → null） | measured · `/sys/class/power_supply/BAT*`（power_now 优先 current_now） | measured · `Win32_Battery`（`EstimatedRunTime` 0xFFFFFFFF 与 **71582788**（2^32/60，驱动侧未知哨兵，实测台式机 UPS 实例返回该值）→ null，否则显示「剩余 136 年」） |
+| processes | measured · `ps -axo pid=`（~17ms，占空比 ≈0.34% 单核） | measured · readdir `/proc` 数值目录（免 spawn） | measured · CIM `NumberOfProcesses`（实测 154/156；随慢车道） |
+| uptime | measured · `os.uptime`＋`kern.boottime` | measured · `/proc/uptime`（boottime 语义含睡眠） | measured · `os.uptime`（实测 42323.6s，bootWallMs 反推正常） |
+| performance | measured · loadavg（并入 cpu 帧） | measured · `/proc/loadavg` | unavailable · 实测 `platform-unsupported`（win32 无 loadavg） |
 
 - ZCode 应用范围（进程树，[app-scope-process-tree.md](app-scope-process-tree.md) §5）平台差异：进程树 macOS `ps -axo`、Linux `/proc` 可得，Windows 没有轻量进程表接口 → 退回仅 Electron 自身进程（`coverage: electron-processes-only`）；进程级网络仅 macOS（`nettop`）；磁盘 I/O macOS（`proc_pid_rusage`，需 Python `ctypes` 与系统 libproc）与 Linux（`/proc/<pid>/io`）；GPU 时间占比仅 macOS（`ioreg` 的每进程累计 GPU 时间是 Apple GPU 驱动的键）。以下 macOS 数字来自 phase0/11 的只读实验。
 - 插件范围平台差异：插件 CPU／内存归属 macOS 为衰减滑动均值（`ps pcpu`）、Linux 精确窗口差分（utime+stime tick）、Windows 100ns 计数差分，一律 partial；一次性短命进程大概率测不到，如实标注不补值；`diskIo:plugin` 仅 Linux 可得。
-- Windows PowerShell 慢车道：一次 spawn 串联多 CIM 查询合并成帧、低频（10–15s）、超时 5s、失败进黑名单（2 次失败 5 分钟）、能力探测一次缓存；只走 CIM 英文类名。
+- Windows PowerShell 慢车道（2026-11-30 实测修订，以实现为准）：各 CIM 查询独立 spawn（`-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`，首句 `[Console]::OutputEncoding=UTF8` 钉输出编码），按各自采集组节流（net 2s / io·sys·gpu 5s / batt 30s），单次超时 5s；实测热态单查询 9–80ms（冷首跳 240ms），2s 网络节拍占空比 <1% 单核，不合并单次 spawn（合并省不了可感开销，反而加帧内时延抖动）；stderr 含 not found/InvalidClass → `unavailable cim-unavailable`（如无 GPU 计数器类、无电池实例），其余失败 `error cim-failed`；只走 CIM 英文类名。
 - spawn 延迟与周期匹配：macOS diskIo 复读抖动 12–33ms 建议 5s 而非 2s；network `netstat` 4–6ms 稳定可保 2s；`ps` 17ms 挂在订阅启停之下（want→0 停采）。
 - 命令纪律：全部外部命令 `execFile` 数组参数、禁 shell 拼接、有界输出与超时、abort/kill 清理、不阻塞主线程；不提权、不装驱动/依赖；输出形状用固定 fixture 契约测试锁定（命令缺失/输出变形 → `error` 不崩溃）。
 

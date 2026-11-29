@@ -215,9 +215,10 @@ def _fattest(table, root_pid):
     return max(ps_family(table, root_pid), key=lambda member: member[1], default=None)
 
 
+_KILL_SIGNAL = getattr(signal, "SIGKILL", signal.SIGTERM)   # Windows 无 SIGKILL：os.kill 其它信号值一律 TerminateProcess 硬终止，语义等同
 def _kill(pid):
     try:
-        os.kill(pid, signal.SIGKILL)
+        os.kill(pid, _KILL_SIGNAL)
     except OSError:
         pass   # 已经退出，或者不是当前用户的进程
 
