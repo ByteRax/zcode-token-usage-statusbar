@@ -661,7 +661,8 @@ def _db_cache_key(con):
 
 
 def _cached_project(dbkey, key, fn, con=None):
-    """v177：_project_usage 专用缓存，键挂库文件身份 + (project_id, 目录键, with_models)——常驻泵
+    """v177：_project_usage 专用缓存，键挂库文件身份 + (project_id, 目录键)——v502 起键不再带 with_models 位
+    （轻量行与详细行共用一次基础聚合，轻量行在出口剥掉 models）——常驻泵
     跨请求复用连接时吃到 2s TTL 的跨帧免重扫（实测无缓存大库单项目聚合 ~40ms，池内多行
     一帧可达数百 ms）。独立于 _AGG_CACHE：项目键随使用增长，混进共享缓存会把它顶过上限
     触发整体 clear、连带丢掉 scan/today 热条目。"""
@@ -2818,6 +2819,8 @@ def _sub_models_cost_rows(con, sids):
     （group by model_id, provider_id）一致——_models_cost_from_rows 的插入序、稳定排序
     平局与计价求和顺序逐字不变。返回 (会话id→分组行列表, 失败会话集合)：某片查询抛错
     只记该片 id，调用方对失败会话回退逐任务 _scope_models_cost 路径，单任务隔离语义保持。"""
+    if _pricing is None:   # 价表模块缺失（旧运行目录 / 精简包）：字段整体省略，不跑聚合查询（与 _scope_models_cost 的早退同款）
+        return {}, set()
     out = {}
     failed = set()
     for i in range(0, len(sids), _SUB_COST_BATCH):

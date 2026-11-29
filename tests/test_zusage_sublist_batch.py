@@ -199,6 +199,20 @@ class SubListBatchTests(unittest.TestCase):
                          json_round(self.zs._scope_models_cost(
                              self.con, "session_id=?", (SUB_A,), None)))
 
+    def test_no_pricing_module_skips_batch_query(self):
+        # 价表模块缺失（旧运行目录 / 精简包）：字段整体省略，批取不发任何 SQL（与 _scope_models_cost 的早退同款）
+        prev = self.zs._pricing
+        stmts = []
+        self.con.set_trace_callback(stmts.append)
+        try:
+            self.zs._pricing = None
+            rows, failed = self.zs._sub_models_cost_rows(self.con, [SUB_A, SUB_B])
+        finally:
+            self.zs._pricing = prev
+            self.con.set_trace_callback(None)
+        self.assertEqual((rows, failed), ({}, set()))
+        self.assertEqual(stmts, [])
+
     def test_empty_cost_rows_skip_query_and_match_per_task_path(self):
         # 空行列表（批里没有该会话的分组行）走同一后处理、不发 SQL；输出与逐任务路径逐字段相同
         sid = "sess_subagent_wp52d"   # 没有任何已完成行
