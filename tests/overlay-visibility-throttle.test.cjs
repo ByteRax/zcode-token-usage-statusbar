@@ -674,3 +674,42 @@ test('rule 27: unchanged-ref frames reuse the cached object reference; a missing
   assert.equal('all_projects' in data(), false, '未知 _ref 变体按字段缺失处理');
   h.window.__zusageDispose();
 });
+
+/* ---------- 规则 27（WP6 扩展）：speed_days 的 _ref 指纹帧消费 ---------- */
+test('rule 27 (WP6): speed_days _ref frames reuse lastSpeedDays by reference; a missing cache sends need-full-snapshot once and fakes nothing', () => {
+  const h = harness(); h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const data = () => h.window.visTest.state().data;
+  const ref = rev => ({ _ref: 'unchanged', rev });
+  // 缓存缺失：字段删除、同代回发一次，按缺失降级（不粘、不伪造）
+  h.window.__zusageUpdate({ session: {}, last_turn: {}, today: {}, context_window: 0, speed_days: ref('r1') });
+  assert.equal('speed_days' in data(), false, '缓存缺失的 _ref 帧不带 speed_days');
+  assert.equal(needs(h).filter(r => r.field === 'speed_days').length, 1, 'speed_days 回发一次');
+  h.window.__zusageUpdate({ session: {}, last_turn: {}, today: {}, context_window: 0, speed_days: ref('r1') });
+  assert.equal(needs(h).filter(r => r.field === 'speed_days').length, 1, '同一代同一字段至多回发一次');
+  // 全量到达：捕获进 window 级粘性；_ref 命中复用同一对象引用（spd3SdCanon 同引用快速路径）
+  const sd = { v: 1, source: 'local', start: new Date(2026, 10, 1).getTime(),
+    days: [[0, 0, 0, 0, 0, 0], [1000, 10000, 3, 2, 0, [0, 600, 7000, 2, 1]]],
+    mnames: ['glm'], mkeys: ['p\u001fglm'], truncated: 0 };
+  h.window.__zusageUpdate({ session: {}, last_turn: {}, today: {}, context_window: 0, speed_days: sd });
+  assert.equal(data().speed_days, sd);
+  assert.equal(h.window.__zusageSpdDaysSticky, sd, 'speed_days 与轮表同款 window 级粘性');
+  h.window.__zusageUpdate({ session: {}, last_turn: {}, today: {}, context_window: 0, speed_days: ref('r2') });
+  assert.equal(data().speed_days, sd, 'speed_days 沿用 lastSpeedDays（同一引用）');
+  assert.equal(needs(h).filter(r => r.field === 'speed_days').length, 1, '命中不发 need-full-snapshot');
+  h.window.__zusageUpdate({ session: {}, last_turn: {}, today: {}, context_window: 0, speed_days: { _ref: 'future', rev: 'x' } });
+  assert.equal(data().speed_days, sd, '未知 _ref 变体按字段缺失处理：粘性链回填上一份真实帧');
+  h.window.__zusageDispose();
+});
+
+test('rule 27 (WP6): mobile frames never reuse speed_days via _ref and never send need-full-snapshot for it', () => {
+  const h = harness(); h.window.__zusageMobileMode = true;
+  h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const ref = rev => ({ _ref: 'unchanged', rev });
+  const sd = { v: 1, source: 'local', start: new Date(2026, 10, 1).getTime(),
+    days: [[1000, 10000, 3, 2, 0, [0, 600, 7000, 2, 1]]], mnames: ['glm'], truncated: 0 };
+  h.window.__zusageUpdate({ session: {}, last_turn: {}, today: {}, context_window: 0, speed_days: sd });
+  h.window.__zusageUpdate({ session: {}, last_turn: {}, today: {}, context_window: 0, speed_days: ref('r1') });
+  assert.equal(h.window.__zusageSpdDaysSticky, undefined, '移动模式不建 speed_days 粘性（全量帧也不捕获）');
+  assert.equal(needs(h).filter(r => r.field === 'speed_days').length, 0, '移动模式不发 need-full-snapshot');
+  h.window.__zusageDispose();
+});

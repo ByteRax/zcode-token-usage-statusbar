@@ -185,7 +185,7 @@ class ProjectUsageAggTests(FixtureBase):
         self.usage(con, "r1", "m1", total=100)
         p1 = zusage._project_usage(con, "m1")
         self.assertEqual(p1["total"], 100)
-        full = (zusage._db_cache_key(con), ("proj_repo", "/repo", False))   # 键含目录（issue #248）
+        full = (zusage._db_cache_key(con), ("proj_repo", "/repo"))   # 键含目录（issue #248）；v502 起不再带 with_models 位（轻/重行共用一条）
         self.assertIn(full, zusage._PROJ_CACHE)
         self.usage(con, "r2", "m1", turn="t2", total=200)
         self.assertEqual(zusage._project_usage(con, "m1")["total"], 100, "TTL 内命中旧值")

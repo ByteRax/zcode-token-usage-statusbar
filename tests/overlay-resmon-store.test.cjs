@@ -422,3 +422,49 @@ test('视图标题：指标名与范围名都跟随界面语言', () => {
   v = api.zuRcStoreView('diskIo', 'electron', { now: NOW });
   assert.ok(v.title.indexOf(def.en + ' · ' + sd.en + ': ') === 0, '英文：' + v.title);
 });
+
+test('帧门：正常帧零 JSON.stringify（结构估算放行）；估算超软上限才精确复核（2026-11-30 空载治理）', () => {
+  let stringifyCalls = 0;
+  const countedJSON = Object.create(JSON);
+  countedJSON.stringify = function (v) { stringifyCalls++; return JSON.stringify(v); };
+  const { api, ctx } = load({ JSON: countedJSON });
+  ctx.state.sysmonCfg = allOn(api);
+  for (let i = 1; i <= 5; i++) {
+    api.zuRcStoreOnFrame(frame(1, i, {
+      'cpu:system': smp('ok', 20 + i),
+      'network:system': smp('ok', null, { rx: 100, tx: 200 }),
+    }));
+  }
+  assert.equal(stringifyCalls, 0, '正常帧（几 KB）不再逐帧付序列化税');
+  assert.equal(api.zuRcStoreSample('cpu', 'system').value, 25, '入库判定不受影响');
+  /* detail 大样本：估算超软上限（128KB）→ 一次精确复核，未超限仍接受 */
+  api.zuRcStoreOnFrame(frame(1, 6, { 'cpu:system': smp('ok', 30, { note: 'x'.repeat(30000) }) }));
+  assert.ok(stringifyCalls >= 1, '估算超软上限后做精确 JSON 复核');
+  assert.equal(api.zuRcStoreSample('cpu', 'system').value, 30, '复核未超限照常入库');
+});
+
+test('帧门补洞（2026-11-30 复审）：深层大帧、BigInt 帧、转义键撑大的超限帧都丢弃', () => {
+  const { api, ctx } = load();
+  ctx.state.sysmonCfg = allOn(api);
+  api.zuRcStoreOnFrame(frame(1, 1, { 'cpu:system': smp('ok', 21) }));
+  /* 深层嵌套（>6 层）的大内容：深度上限处不能凭不完整的估算放行 */
+  const big = {};
+  let node = big;
+  for (let d = 0; d < 10; d++) { node.next = {}; node = node.next; }
+  node.blob = 'D'.repeat(400000);
+  api.zuRcStoreOnFrame(frame(1, 2, { 'cpu:system': smp('ok', 1, { deep: big }) }));
+  assert.equal(ctx.FATAL.rcV2.big, 1, '深层大帧转精确复核并按超限丢弃');
+  assert.equal(api.zuRcStoreSample('cpu', 'system').value, 21);
+  /* bigint 让 JSON.stringify 抛错：与循环引用同判 */
+  api.zuRcStoreOnFrame(frame(1, 3, { 'cpu:system': smp('ok', 1, { tag: 10n }) }));
+  assert.equal(ctx.FATAL.rcV2.big, 2, 'bigint 帧按「序列化失败」丢弃，不放行');
+  assert.equal(api.zuRcStoreSample('cpu', 'system').value, 21);
+  /* 键按 6×长度计转义上界：控制字符键把估算顶过软上限 → 精确复核 → 超 256KB 丢弃 */
+  const esc = {};
+  for (let i = 0; i < 64; i++) esc['\u0001'.repeat(700) + i] = smp('ok', 1);
+  const escFrame = frame(1, 4, esc);
+  assert.ok(JSON.stringify(escFrame.v2).length > 262144, '夹具本身超限');
+  api.zuRcStoreOnFrame(escFrame);
+  assert.equal(ctx.FATAL.rcV2.big, 3, '转义键超限帧丢弃（键 1× 长度计会漏放行）');
+  assert.equal(api.zuRcStoreSample('cpu', 'system').value, 21);
+});

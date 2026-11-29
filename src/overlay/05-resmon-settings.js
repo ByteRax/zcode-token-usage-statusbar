@@ -129,7 +129,7 @@ function zuRcSetCfgSafe() {
   base.metricOrder = (typeof ZU_RC_METRICS !== "undefined" && ZU_RC_METRICS) ? ZU_RC_METRICS.map(function (m) { return m.id; }) : [];
   base.metricPriority = {}; base.metrics = { cpu: true, memory: true, storage: true, network: true };
   base.autoCollapse = true; base.alertPriority = true; base.history = true;
-  base.netIntervalMs = 2000; base.ioIntervalMs = 5000; base.dirScanIntervalMs = 120000; base.gpuIntervalMs = 5000; base.tempIntervalMs = 10000; base.batteryIntervalMs = 30000; base.procNetIntervalMs = 10000;
+  base.netIntervalMs = 5000; base.ioIntervalMs = 5000; base.dirScanIntervalMs = 120000; base.gpuIntervalMs = 5000; base.tempIntervalMs = 10000; base.batteryIntervalMs = 30000; base.procNetIntervalMs = 10000;
   base.observe = true; base.collectSec = 5; base.observations = {}; base.protectionMode = "observe"; base.patches = {}; base.customPatchSnapshot = {};
   base.throttleMs = 120; base.diagnostics = { log: false, logBudgetMB: 50, retentionDays: 14 };
   return base;
@@ -1877,6 +1877,18 @@ function zuRcSetRefreshPreviews() {
     if (pv && sk) { try { pv.innerHTML = zuRcSetSkinPreview(sk, c); } catch (eP) { } }
   }
 }
+/* 设置页是 V2 样本的消费者（三皮肤卡实值预览 + 「当前能力」读全部启用范围，总规格 §4.2）：
+ * 分区可见期间申请全范围采样，离开即收回（翻转沿才发订阅重算；标志本身只是布尔，读路径零成本）。 */
+var ZU_RC_SET_PANEL_ON = false;
+function zuRcSetPanelOpen() { return ZU_RC_SET_PANEL_ON === true; }
+function zuRcSetPanelOnSet(on) {
+  on = on === true;
+  if (ZU_RC_SET_PANEL_ON === on) return;
+  ZU_RC_SET_PANEL_ON = on;
+  /* 打开即扩、关闭即收。必须 force：00 分片的发送签名只含 want / cfg / 项目路径、不含 rc 块——顶栏消费中
+   * （want=true、details=false、cfg 未变）非 force 的重发会被签名去重吞掉，扩与收都到不了主进程 */
+  try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(true); } catch (e) { }
+}
 function zuRcSetStoreBind() {
   if (zuRcSetStoreFn || typeof zuRcStoreSubscribe !== "function") return;
   zuRcSetStoreFn = function () {
@@ -1886,6 +1898,7 @@ function zuRcSetStoreBind() {
   try { zuRcStoreSubscribe(zuRcSetStoreFn); } catch (eS) { zuRcSetStoreFn = null; }
 }
 function zuRcSetDispose() {
+  zuRcSetPanelOnSet(false);   /* 代际销毁 / stale 收尾：全范围申请一并收回 */
   zuRcSetEscUnbind();
   zuRcSetDndUnbind();
   zuRcSetLogStop();   /* 诊断日志转发链随代际撤净 */

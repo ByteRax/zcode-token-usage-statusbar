@@ -75,7 +75,7 @@ const RC_STATES = ["loading", "ok", "error", "unavailable", "notApplicable"];
  * 其余为 V2 新增采集组。 */
 const RC_GROUPS = {
   cpu: [CPU_MIN_MS, CPU_MAX_MS, CPU_DEFAULT_MS], disk: [DISK_MIN_MS, DISK_MAX_MS, DISK_DEFAULT_MS],
-  dirs: [DISK_MIN_MS, DISK_MAX_MS, 120000], net: [2000, CPU_MAX_MS, 2000], io: [2000, CPU_MAX_MS, 5000],
+  dirs: [DISK_MIN_MS, DISK_MAX_MS, 120000], net: [2000, CPU_MAX_MS, 5000], io: [2000, CPU_MAX_MS, 5000],   // net 默认 2026-11-30 起 5s（对齐 cpu 拍），下限 2000 保留
   sys: [2000, CPU_MAX_MS, 5000], gpu: [3000, CPU_MAX_MS, 5000], temp: [5000, 120000, 10000], batt: [10000, DISK_MAX_MS, 30000],
   pnet: [10000, 60000, 10000],   // 应用范围的进程级网络（specs/app-scope-process-tree.md）：nettop 单次固定约 5 秒出结果，下限 10 秒
 };

@@ -193,6 +193,44 @@ test("rule 27: unchanged revs collapse both fields to {_ref}; a changed rev is s
   assert.deepEqual(JSON.parse(JSON.stringify(h.api.perfState().sent(wc.id))), { speed_history: "sh-2", all_projects: "ap-1" });
 });
 
+/* ---------- 规则 27（WP6 扩展）：speed_days 指纹去重 ----------
+ * 待主控合入 inject-main.cjs 补丁（REV_FIELDS 扩展 + 空 days 不去重）后转绿；补丁前
+ * 标有「（补丁后）」的断言会红——这是预期中的暂红，其余既有用例不受影响。 */
+test("rule 27 (WP6): speed_days collapses to {_ref} like speed_history; empty days and missing rev never collapse", async () => {
+  const h = harness({ windows: 2 }); await flush(); await h.settle(200);
+  const [wc, wc2] = h.windows; wc.pushes.length = 0; wc2.pushes.length = 0;
+  const days = [];
+  for (let i = 0; i < 550; i++) days.push([1234, 5678, 3, 2, 0, [0, 1234, 5678, 2, 1], [100, 200, 300]]);
+  const sd = { v: 1, source: "local", start: 1795968000000, days, mnames: ["glm"], mkeys: ["p\u001fglm"], truncated: 1 };
+  const frame = { recent: [], session: { sid: "sA" }, today: { requests: 3 },
+    speed_days: sd, speed_days_rev: "sd-1" };
+  h.api.handlePayload(frame); h.api.handlePayload(frame);
+  assert.equal(pushesOf(wc)[0].speed_days.days.length, 550, "首帧全量（补丁后）");
+  assert.deepEqual(pushesOf(wc)[1].speed_days, { _ref: "unchanged", rev: "sd-1" }, "rev 未变折叠为 _ref（补丁后）");
+  assert.ok(!wc.pushes[1].includes('"days"'), "第 2 帧不含日桶实体（补丁后）");
+  assert.equal(frame.speed_days, sd, "共用原载荷对象未被改写");
+  assert.equal(pushesOf(wc2)[0].speed_days.days.length, 550, "第二窗口首推全量（记录按窗口隔离，补丁后）");
+  assert.deepEqual(pushesOf(wc2)[1].speed_days, { _ref: "unchanged", rev: "sd-1" }, "第二窗口第二帧同样折叠（补丁后）");
+  /* rev 变化 → 该字段重新全量并更新记录 */
+  h.api.handlePayload(Object.assign({}, frame, { speed_days_rev: "sd-2" }));
+  assert.equal(pushesOf(wc)[2].speed_days.days.length, 550, "rev 变化重新全量（补丁后）");
+  /* 缺 rev：原样发送并作废记录，之后同 rev 回来也全量（安全方向） */
+  h.api.handlePayload({ recent: [], session: { sid: "sA" }, today: { requests: 3 }, speed_days: sd });
+  assert.deepEqual(pushesOf(wc)[3].speed_days, sd, "缺 rev 原样发送（实体在推送里，未被折叠）");
+  h.api.handlePayload(frame);
+  assert.equal(pushesOf(wc)[4].speed_days.days.length, 550, "记录已作废：同 rev 再全量（补丁后）");
+  /* 空 days：不去重不记录（渲染端粘性链对空帧不建缓存，折叠只会换来一次往返） */
+  const empty = { recent: [], session: { sid: "sA" }, today: { requests: 3 },
+    speed_days: { v: 1, days: [], start: 1 }, speed_days_rev: "sd-e" };
+  h.api.handlePayload(empty); h.api.handlePayload(empty);
+  assert.equal(pushesOf(wc)[5].speed_days.days.length, 0);
+  assert.equal(pushesOf(wc)[6].speed_days.days.length, 0, "空 days 原样发送，不折叠（补丁后）");
+  /* 空 days 之后的非空同 rev 帧：全量并登记 */
+  h.api.handlePayload(frame); h.api.handlePayload(frame);
+  assert.equal(pushesOf(wc)[7].speed_days.days.length, 550, "空帧之后非空同 rev 全量（补丁后）");
+  assert.deepEqual(pushesOf(wc)[8].speed_days, { _ref: "unchanged", rev: "sd-1" }, "登记后照常折叠（补丁后）");
+});
+
 test("rule 27: an empty speed_history table is never collapsed to {_ref} and leaves no record behind", async () => {
   /* 渲染端的轮表粘性链对空表不建缓存：若这里把空表折叠成 _ref，渲染端只会回发 need-full-snapshot 换来
    * 又一次全量、再登记，新库用户每帧多一次往返（review 1 发现）。空表原样发送，另一字段照常去重。 */

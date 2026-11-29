@@ -21,7 +21,8 @@
 
 - **帧间隔**（`frame`）：
   - 单条 rAF 自续链；`document.hidden` 时不采样并清 `rafLast`（后台/睡眠不算长帧，恢复重建基线）。
-  - 真实 30s 时间窗（`now−t ≤ 30000`）过滤，ring 上限 7200 样本（30s×240Hz，覆盖 plans/05 P01 的 240Hz；滚动 / 输入 / 提交环 3600、桶环 512）；不用固定帧数伪装 30s。
+  - **空载退避**（2026-11-30 空载治理）：帧链没有消费者且最近 `ZU_PERF_RAF_IDLE_MS`（5s）无任何交互时不排帧——退避条件 = 观测到的交互信号全静默（滚动 `lastScrollAt`、投影提交 `lastCommitAt`、会话切换 `lastSwitchAt` 均超过 5s，无输入待结算 `input.pendingAt`、无面板/回前台/切换帧窗在途）**且** `zuPerfFramesWanted()` 为假（顶栏未启用 `performance` 指标、Tooltip 未打开（`zuRcTipIsOpen`）、⚙ 设置面板未打开（`.zusage-panel.zu-settings.open` 在场）、`cfg.patches` 全关；配置读不到 `metrics` 键的切片沙箱按「有人消费」处理）。交互（scroll / keydown / MO 的 seq 或 sid 变化）、切回可见、Tooltip 开合（帧到达的 store 通知最快下一帧；门面 600ms 对账拍盯 `zuRcTipIsOpen` 翻转沿，打开后 ≤600ms 恢复帧链）或采集拍兜底都会重查退避条件并在不成立时立即恢复；恢复首帧只重建基线（`rafLast=0`），退避时长绝不冒充长帧。退避期无人消费帧统计，`performance:electron` 样本按采集拍如实发布 `loading`；快照判定沿用「无帧 + 无提交 = 空闲」。rAF 回调因此从常驻 60/120Hz 降到空载趋近 0（每个采集周期至多一次兜底唤醒）。
+  - 真实 30s 时间窗（`now−t ≤ 30000`）过滤，帧环为**双 `Float64Array` 定长环形**（`frameT`/`frameMs`，2026-11-30 起零每帧对象分配），上限 7200 样本（30s×240Hz，覆盖 plans/05 P01 的 240Hz；滚动 / 输入 / 提交环 3600、桶环 512 仍为对象环）；不用固定帧数伪装 30s。
   - 输出 P50/P95/mean/max/n 与「attach/切会话以来最长帧」单列；停顿 >500ms 单列判定（§C）。
 - **投影提交**（并入 `frame` 口径呈现）：
   - 主信号是 store 通知——`turn-stats.js` 的 `subscribeStore` 的 `update()` 顶部调用 `window.__zuPerfNotify`（集成者添加，冻结接口 §B.5；设计包曾提 `options.onNotify` 注入缝，未采）。
@@ -47,6 +48,7 @@
   - 有界 `SESSION_BUCKET_MAX=5`，LRU 按 `lastActive`（真实提交/滚动才更新，发现不算）；淘汰并列按 `firstSeenAt` 再按 sid 字典序；发现路径满 5 不建桶不淘汰（防抖动）；`draft`/空 sid 是占位不占名额。
   - 可见性=`checkVisibility`＋矩形非零；每桶 `{sid, visible, lastActive, frames, commitRate, mountedTurns, dom, scrollP95}`；分屏共享同一 renderer，帧值不能独占归属某 pane。
 - **补页观测**（`older`）：
+  - **空闲跳拍**（2026-11-30 空载治理）：距最近时间线滚动（`lastScrollAt`）与最近投影提交（`lastCommitAt`）都超过一个采集周期，且两者都已发生过（信号在场的差分观测才谈得上空闲——`frame` 观测关闭时 `lastCommitAt` 恒空，不跳）时，本拍跳过差分扫描（每拍一次全行 `querySelectorAll` + 逐行几何读取是采集拍最大的 DOM 成本）。基线（最小行 id / 锚行 / scrollTop）原样保留，恢复活动后的下一拍照常判差——时间线元素或所属会话在空闲期被换掉的情形由既有「基线作废」分支兜住，不误记。
   - 只读。项目桥包装层不转发 `loadOlder/loadAllOlder`（宿主契约），差分模式下观测侧拿不到 store 内部（`rows.window` / `state.loadingOlder`），只能看时间线 DOM。宿主时间线是视口虚拟列表（`@tanstack/react-virtual`，只渲染视口附近加缓冲的行；2026-11-29 真机：`scrollTop` 44511 时渲染出的首行在 34804px 处），**DOM 首行跟着视口走，不是已加载窗口的第一行**——「首行 `data-row-id` 变化 / 变小」本身证明不了补页，向上滚动同样会让首行 id 变小。
   - 差分口径一次补页要三件事同时成立，缺一不记：① 渲染出的行里出现了比上一拍更小的行 id；② 上一拍的「视口锚行」（视口顶下第一行）还在渲染；③ 锚行在滚动内容里的绝对位置下移了至少 16px（`ZU_PERF_OLDER_MIN_SHIFT_PX`）——用户滚动不改变这个位置，只有上方插入内容才会。切会话（时间线所属 pane 的 `data-session-id` 变了）、观测的时间线元素换了、行 id 不是数字串：基线作废、不记。宁可漏记：补页与滚动落在同一采集间隔内、补页太高把锚行挤出渲染区时不记。这是推断（q=`estimated`），事件带推断的插入高度 `px`，行数不可得。
   - 若 perf-patches §G 的包装可用，包装器每次真正调用原方法后上报 `zuPerfOlderWrapped({ t, mt, ms, ok, rowsBefore, rowsAfter, trigger })`，记最近 10 次——resolve 记 ok=true（行数无变化由 rows 前后体现，**resolve ≠ 加载成功**）、reject/同步异常记 ok=false 且原样重抛；pace 跳过（没碰原方法）的调用不上报。`rowsBefore` / `rowsAfter` 取 store 快照的已加载行数（`zuPatchReadLoadedRows`），读不到为 null。上报不改返回值：原 Promise 引用、this、异常对象原样。观测键 `older` 关着时包装器不做任何上报准备（`zuPerfOlderWanted`）。
@@ -63,6 +65,7 @@
   - switchRing ≤10；指纹未变发 `[]`；重挂/draft 不误算成切换；按窗口归因。
 - **浏览器 guest**（`browser`）：
   - 只检测**选中的** browser-use 或人类浏览器 tab 的 guest 结构存在性（webview 元素 computed display 非 none）；1/0/null 三态：无 webview→0、检测异常→null（不回退 0）、未选中 tab 不计、其他 webview 不计。
+  - **面板确认关闭时短路**（2026-11-30 空载治理）：本拍 `pane.panelOpen === 0`（terminal / side-pane toggle 的 data-state 都读到 closed，且 pane 采样排在 browser 探测之前）时跳过逐 webview 的可见性布局读取，按标记存在性回 0/null——面板关闭下不可能有可见 guest；与原口径的唯一差异是「面板关但 DOM 里仍挂着隐藏的 active webview」这一本就不可见形态从 1 收敛为 0（不可见即 0 本就语义正确）。`panelOpen` 为 null（开关缺失）不短路。消费面探测（本条与空载退避共用 `zuPerfFramesWanted`，含一次设置面板 DOM 查询）带 250ms 结果缓存，同一拍内多次 kick 只付一次探测。
   - 面板关闭时 guest 缺席是常态；未检测 guest 不说明无卡顿。**不读 src/URL/标题/页面内容/历史**。
   - 归因分组在报告侧：稳定组＝webview==1 且面板开且文档有焦点且距回前台 >3s 且距本窗真实切换 >30s；回前台组＝0≤sinceVisibleMs≤3s 不限浏览器；旧样本无字段明示不可判，不视为 false；LoAF 不能归 guest 内部 JS。
 - **插件任务插桩**（`internal`）：`zuPerfMark(name, ms)` 落点为插件自身周期任务（bridgeTick、heavy、coordinator、track 实跑帧、flush 合并批尾部、Tooltip 构建、采集/IPC 回调），输出墙钟 `{count, mean, p95, max, ring(最近30s)}`；墙钟≠CPU；自有插桩走原调度并带 `__zuOwnTask` 标记，与 T1 互不重复归因。
@@ -146,7 +149,7 @@
 
 | ID | 通过条件 | 级别 |
 |---|---|---|
-| P01 | 30s 真实时间窗在 60/120/144/240Hz 下正确；ring 有界 7200（30s×240Hz）；hidden/睡眠暂停不计长帧、恢复重建基线；stop 后无自续链（双 rAF 检出） | VM＋真 |
+| P01 | 30s 真实时间窗在 60/120/144/240Hz 下正确；ring 有界 7200（30s×240Hz）；hidden/睡眠暂停不计长帧、恢复重建基线；stop 后无自续链（双 rAF 检出）；空载退避：无消费者且 5s 无交互时 rAF 停排、交互/面板打开/采集拍兜底立即恢复且恢复首帧不记伪长帧 | VM＋真 |
 | P02 | 提交序号同值不计、跨 pane 身份隔离、draft 占位不占桶、多窗不串计数 | VM |
 | P03 | longtask≥50 与 LoAF≥100 真实 EntryType 归因；未知 type → supported=0 显「未支持」，缺失显未知不显 0 | VM＋真 |
 | P04 | 滚动 200ms 窗、插件自身 UI 排除、选择器失配单列；输入 IME 只计时间不读字符、非输入面不计、不干扰交互 | VM＋真 |

@@ -193,6 +193,31 @@ class WatermarkCacheTests(unittest.TestCase):
         self.expire(zusage._PROJ_CACHE, full, 1)
         self.assertEqual(zusage._project_usage(self.con, "s1")["requests"], 2, "水位变：重算")
 
+    def test_project_light_and_detail_share_one_computation(self):
+        """v502：缓存键不再含 with_models 位——同帧同项目的轻量行与详细行复用同一次基础聚合；
+        轻量行输出形状一字不变（models 恒 []，v163 契约），详细行在轻量行之后命中同一条缓存，
+        不得重跑项目聚合 SQL（变异：把 with_models 位加回缓存键，键形状断言变红）。"""
+        p1 = zusage._project_usage(self.con, "s1", with_models=False)
+        self.assertEqual(p1["models"], [], "轻量行 models 恒空（v163 契约不变）")
+        dbkey = zusage._db_cache_key(self.con)
+        proj_keys = [k[1] for k in zusage._PROJ_CACHE if k[0] == dbkey]
+        self.assertEqual(proj_keys, [("proj", "/w/p")], "缓存键 = (project_id, 目录键)，无 with_models 位")
+        full = (dbkey, ("proj", "/w/p"))
+        self.expire(zusage._PROJ_CACHE, full, zusage._AGG_TTL_MS + 1)
+        stmts = []
+        self.con.set_trace_callback(stmts.append)
+        try:
+            p2 = zusage._project_usage(self.con, "s1", with_models=True)
+        finally:
+            self.con.set_trace_callback(None)
+        self.assertFalse(any("session_id in" in s for s in stmts),
+                         "详细行必须命中轻量行已建的同一条缓存，不重跑项目聚合")
+        self.assertEqual(p2["requests"], 1)
+        self.assertEqual([m["model"] for m in p2["models"]], ["GLM-5.3"])
+        expected = dict(p2)
+        expected["models"] = []
+        self.assertEqual(p1, expected, "轻量行 = 完整聚合去掉 models，其余字段逐字段一致")
+
     # ---- _cached_session（规则 13：长会话每帧全量重算止损）----
     def test_session_cache_reuses_until_watermark_changes(self):
         dbkey = zusage._db_cache_key(self.con)

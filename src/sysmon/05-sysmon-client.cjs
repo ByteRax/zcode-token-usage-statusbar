@@ -179,8 +179,10 @@ function createSysmonClient(opts) {
   const packV2 = (ts, noSeq) => {
     const s = {}, caps = {};
     for (const key of Object.keys(samples)) {
-      if (!rcNeeds(rc, key)) continue;
       const sample = samples[key];
+      const cap = sample.state === "ok" ? (sample.quality === "partial" ? "partial" : "available") : CAP_OF[sample.state];
+      if (cap) caps[key] = cap;   // caps 是能力探测沉淀（specs §4.2），不随订阅收窄——设置页「当前能力」要全范围读
+      if (!rcNeeds(rc, key)) continue;   // 收窄范围：样本不下发（陈旧样本不入帧），能力照带
       const out = { state: sample.state, sampledAt: sample.sampledAt };
       if (sample.sampleIntervalMs !== undefined) out.sampleIntervalMs = sample.sampleIntervalMs;
       if (sample.unit) out.unit = sample.unit;
@@ -192,13 +194,14 @@ function createSysmonClient(opts) {
       if (sample.source) out.source = sample.source;
       if (rc.details && sample.detail) out.detail = sample.detail;
       s[key] = out;
-      const cap = sample.state === "ok" ? (sample.quality === "partial" ? "partial" : "available") : CAP_OF[sample.state];
-      if (cap) caps[key] = cap;
     }
     for (const key of Object.keys(RC_STATIC)) {
-      if (!rcNeeds(rc, key) || s[key]) continue;
+      /* 静态声明恒进 caps（能力沉淀，不依赖订阅范围），但只补缺：同一键已有采样沉淀的能力（如
+       * network:electron 真跑到 partial）以采样为准——静态「unavailable」不得覆盖（sysmon-electron
+       * 契约锁：caps 是能力探测沉淀，先到先得、实测优先）。 */
+      if (caps[key] === undefined) caps[key] = CAP_OF[RC_STATIC[key][0]];
+      if (s[key] || !rcNeeds(rc, key)) continue;
       s[key] = { state: RC_STATIC[key][0], sampledAt: ts, reason: RC_STATIC[key][1] };
-      caps[key] = CAP_OF[RC_STATIC[key][0]];
     }
     const v2 = { v: 2, gen: v2Gen, seq: noSeq ? v2Seq : ++v2Seq, ts, caps, s };
     if (rc.details && JSON.stringify(v2).length > RC_FRAME_SOFT) {
@@ -210,7 +213,12 @@ function createSysmonClient(opts) {
   const collectorsOf = (group) => collectors.filter((c) => c && c.group === group && neededKey(c.key));
   const groupSig = (group) => collectorsOf(group).map((c) => c.key).join(",") + "@" + rcInterval(rc, group);
   const stopGroup = (group) => { if (extraTimers[group]) { clearTimeout(extraTimers[group]); delete extraTimers[group]; } };
-  const stopExtras = () => { for (const group of RC_EXTRA_GROUPS) stopGroup(group); };
+  /* 退订 / dispose / 无订阅对账统一走到这里（P17 零残留）：顺手收回常驻磁盘 I/O 助手
+   * （04 分片的 rcRusageRelease，关 stdin + SIGTERM；分片缺席的切片夹具 typeof 守卫）。 */
+  const stopExtras = () => {
+    for (const group of RC_EXTRA_GROUPS) stopGroup(group);
+    if (typeof rcRusageRelease === "function") { try { rcRusageRelease(); } catch (e) { } }
+  };
   const storeSample = (key, sample) => {
     const prev = samples[key];
     if (prev && typeof prev.sampledAt === "number" && sample.sampledAt < prev.sampledAt) return;   // 乱序丢弃
@@ -433,7 +441,8 @@ module.exports = {
     RC_METRICS, RC_SCOPES, RC_GROUPS, RC_EXTRA_GROUPS,
     /* ZCode 进程树（specs/app-scope-process-tree.md）：解析器与纯函数 */
     rcParsePsCpuSec, rcBaseName, rcTreeFromRows, rcParsePsTree, rcParseProcStatRow, rcTreeCpuBase, rcTreeCpuDelta,
-    rcParseNettop, rcParseRusage, rcParseGpuUsage, rcPidCountersDiff, RC_PY_RUSAGE,
+    rcParseNettop, rcParseRusage, rcParseGpuUsage, rcPidCountersDiff, RC_PY_RUSAGE, RC_PY_RUSAGE_WORKER,
+    rcPythonCmd, rcRusageRead, rcRusageRelease, rcRusageWorkerAlive,
     LIMITS: { CPU_DEFAULT_MS, DISK_DEFAULT_MS, CPU_MIN_MS, CPU_MAX_MS, DISK_MIN_MS, DISK_MAX_MS, MAX_VOLS, HIDDEN_MIN_MS, SWAP_CACHE_MS },
   },
 };

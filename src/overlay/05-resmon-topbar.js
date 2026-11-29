@@ -157,6 +157,11 @@ function zuRcTopWants() {
 }
 function zuRcTopDispose() {
   zuRcTopTeardown();
+  if (zuRcTopOvfCheck) {   /* 下一帧溢出复核：dispose 即撤销，不留孤儿回调 */
+    try { if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(zuRcTopOvfCheck); } catch (e) { }
+    try { if (typeof clearTimeout === "function") clearTimeout(zuRcTopOvfCheck); } catch (e) { }
+    zuRcTopOvfCheck = 0;
+  }
   if (zuRcTopSyncTimer) { clearTimeout(zuRcTopSyncTimer); zuRcTopSyncTimer = 0; }
 }
 /* ---- 守卫撤除（可重挂）与销毁清理 ---- */
@@ -261,8 +266,9 @@ function zuRcTopRun() {
   }
   var need = zuRcTopDirty || zuRcTopDecidedAt < 0 || availMoved;
   if (!need) {
-    /* 原地写值；只有刚写过值（内容可能变宽）才复核一次溢出 */
-    if (zuRcTopWriteValues(cfg) && zuRcTopMeasure() > avail + 1) need = true;
+    /* 原地写值；刚写过值（内容可能变宽）才复核溢出——复核延到下一帧（specs/resource-center-interfaces.md §B.7）：
+     * 写后同步 getBoundingClientRect 是强制回流；tabular-nums 数值等宽，正常复核为空转，仍超宽才置脏重判 */
+    if (zuRcTopWriteValues(cfg)) zuRcTopArmOverflowCheck();
   }
   if (need) {
     zuRcTopDecide(cfg, avail, scopes, list);
@@ -274,6 +280,20 @@ function zuRcTopRun() {
 }
 function zuRcTopEffAvail(avail) {
   return (zuRcTopIconMode || !zuRcTopVisible) ? Math.max(avail, zuRcTopAvailNarrow) : avail;
+}
+/* 溢出复核的在途句柄（rAF 优先，切片沙箱退 16ms 定时器）；teardown 撤销 */
+var zuRcTopOvfCheck = 0;
+function zuRcTopArmOverflowCheck() {
+  if (zuRcTopOvfCheck) return;
+  var run = function () {
+    zuRcTopOvfCheck = 0;
+    if (!zuRcTopAlive() || !zuRcTopMounted()) return;
+    if (zuRcTopMeasure() > zuRcTopAvail + 1) { zuRcTopDirty = true; zuRcTopRun(); }
+  };
+  try {
+    if (typeof requestAnimationFrame === "function") zuRcTopOvfCheck = requestAnimationFrame(run);
+    else if (typeof setTimeout === "function") zuRcTopOvfCheck = setTimeout(run, 16);
+  } catch (e) { zuRcTopOvfCheck = 0; }
 }
 function zuRcTopCfgSigOf(cfg) {
   var m = cfg.metrics || {};
@@ -365,7 +385,19 @@ function zuRcTopEnsureMounted(anc) {
   if (typeof MutationObserver === "function") {
     if (!zuRcTopMO) {
       try {
-        zuRcTopMO = new MutationObserver(function () { if (zuRcTopAlive()) zuRcTopSync(); });
+        /* 自身写值 / 写 title / 写样式的批次（target 全在组件内）不回环进对账（specs/resource-center-interfaces.md §B.7）；
+         * 宿主 React 重写、锚点换节点、根被摘除等外部变更 target 在组件外，照旧触发 */
+        zuRcTopMO = new MutationObserver(function (muts) {
+          if (!zuRcTopAlive()) return;
+          if (muts && muts.length) {
+            for (var mi = 0; mi < muts.length; mi++) {
+              var mt = muts[mi] && muts[mi].target;
+              if (!(zuRcTopRoot && zuRcTopRoot.contains(mt))) { zuRcTopSync(); return; }
+            }
+            return;
+          }
+          zuRcTopSync();
+        });
         zuRcTopMO.observe(anc.header, { childList: true, subtree: true });
         zuRcTopMO.__zuTarget = anc.header;
       } catch (e) { zuRcTopMO = null; }

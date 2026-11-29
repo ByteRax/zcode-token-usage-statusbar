@@ -198,8 +198,8 @@ function isMainWindowState(wc) {
   try { return wc.getType() === "window"; } catch (e) { return false; }
 }
 
-/* 规则 27（specs/perf-lag-reduction.md）：speed_history / all_projects 推送指纹去重。
- * zusage.py 给这两个字段各带一个不透明 rev（同一常驻进程内值被重算才变）；sentRevByWc 记每个
+/* 规则 27（specs/perf-lag-reduction.md）：speed_history / all_projects / speed_days 推送指纹去重。
+ * zusage.py 给这些字段各带一个不透明 rev（同一常驻进程内值被重算才变）；sentRevByWc 记每个
  * 窗口「上一次实际发出的」rev（webContents.id → {字段: rev}）。本次载荷的 rev 与之相同 → 把该
  * 字段换成 {_ref:"unchanged", rev}，渲染端复用本代缓存的对象引用；rev 不同或缺失（旧 zusage.py /
  * 降级省略）→ 原样发送。全部推送路径都经 pushOnce，无一例外。
@@ -207,7 +207,7 @@ function isMainWindowState(wc) {
  * 代际清空，删记录保证下一帧必为全量；渲染端发现缓存缺失也会回发 need-full-snapshot。
  * 只读载荷、只写 pushOnce 的浅拷贝：同一份 payload 推给多个窗口时不得改写共用对象。
  * 随主进程生灭，不落盘。 */
-const REV_FIELDS = ["speed_history", "all_projects"];
+const REV_FIELDS = ["speed_history", "all_projects", "speed_days"];
 const sentRevByWc = new Map();
 function applyRevDedup(wcId, obj) {
   const sent = sentRevByWc.get(wcId);
@@ -221,10 +221,12 @@ function applyRevDedup(wcId, obj) {
     /* 空轮表不去重、不记录：渲染端的轮表粘性链对空表不建缓存（不把「无数据」冒充历史），_ref 到了
      * 只会换来一次 need-full-snapshot 再推全量、再登记，新库用户每帧多一次往返。空表本来就小。 */
     if (field === "speed_history" && !(Array.isArray(val.turns) && val.turns.length)) continue;
+    /* speed_days 空日桶帧（days 非数组或空）同款不去重：渲染端粘性链对空帧不建缓存 */
+    if (field === "speed_days" && !(Array.isArray(val.days) && val.days.length)) continue;
     if (sent && sent[field] === rev) obj[field] = { _ref: "unchanged", rev };
     next[field] = rev;
   }
-  if (next.speed_history !== undefined || next.all_projects !== undefined) sentRevByWc.set(wcId, next);
+  if (next.speed_history !== undefined || next.all_projects !== undefined || next.speed_days !== undefined) sentRevByWc.set(wcId, next);
   else sentRevByWc.delete(wcId);
 }
 
@@ -2025,18 +2027,21 @@ function resmonReportSave(text) {
 }
 /* 外部 lagfix 只读检测（ledger §7）：三项信号全部只读核对，读不到/解析失败的项返回 null=未知，绝不当 false。
  * installed=宿主插件登记命中或运行目录 lagfix-main.cjs 在场；pending=待收尾包或锁在场；
- * optout=.lagfix-optout；asarMarked=app.asar 含 lagfix-main.cjs 字节串（有界流式读，上限 512MB）。 */
-function resmonExistsFlag(p) {
-  try { fs.lstatSync(p); return true; }
+ * optout=.lagfix-optout；asarMarked=app.asar 含 lagfix-main.cjs 字节串（有界流式读，上限 512MB）。
+ * 2026-11-30 零同步 FS：存在性核对与登记文件读取走 fs.promises（渲染端每 30 秒随冲突检测拍请求一次，
+ * 同步 lstat/read 在慢盘/杀软扫描下会整段阻塞主进程事件循环）；三条语义逐字不变——ENOENT → false、
+ * 其它错误 → null（未知）、登记文件「非常规文件 / 符号链接 / >1MB」→ null，调用方拿到的结果形状不变。 */
+async function resmonExistsFlag(p) {
+  try { await fs.promises.lstat(p); return true; }
   catch (e) { return e && e.code === "ENOENT" ? false : null; }
 }
-function resmonLagfixRegistryHit(home) {
+async function resmonLagfixRegistryHit(home) {
   const p = path.join(home, ".zcode", "cli", "plugins", "installed_plugins.json");
   let text;
   try {
-    const st = fs.lstatSync(p);
+    const st = await fs.promises.lstat(p);
     if (!st.isFile() || st.isSymbolicLink() || st.size > 1024 * 1024) return null;   // 异常形态/超大登记文件按未知，不全量读入
-    text = fs.readFileSync(p, "utf8");
+    text = await fs.promises.readFile(p, "utf8");
   } catch (e) { return e && e.code === "ENOENT" ? false : null; }
   let data;
   try { data = JSON.parse(text); } catch (e) { return null; }
@@ -2210,11 +2215,14 @@ async function handleResmonRequest(req, wc) {
     const home = resmonHomeDir();
     if (!home) { reply({ ok: false, error: "home unavailable" }); return; }
     const runtimeDir = path.join(home, ".zcode", "zcode-lagfix");
-    const registry = resmonLagfixRegistryHit(home);
-    const mainFile = resmonExistsFlag(path.join(runtimeDir, "lagfix-main.cjs"));
-    const pendingTmp = resmonExistsFlag(path.join(runtimeDir, "app.asar.lagfix.tmp"));
-    const pendingLock = resmonExistsFlag(path.join(runtimeDir, "app.asar.lagfix.lock"));
-    const optout = resmonExistsFlag(path.join(runtimeDir, ".lagfix-optout"));
+    /* 2026-11-30 零同步 FS：五项存在性/内容核对并发发出、一次 await 收齐（结果形状与逐项一致） */
+    const [registry, mainFile, pendingTmp, pendingLock, optout] = await Promise.all([
+      resmonLagfixRegistryHit(home),
+      resmonExistsFlag(path.join(runtimeDir, "lagfix-main.cjs")),
+      resmonExistsFlag(path.join(runtimeDir, "app.asar.lagfix.tmp")),
+      resmonExistsFlag(path.join(runtimeDir, "app.asar.lagfix.lock")),
+      resmonExistsFlag(path.join(runtimeDir, ".lagfix-optout")),
+    ]);
     const asar = await resmonScanAsarMarked();
     const installed = registry === true || mainFile === true ? true
       : registry === null || mainFile === null ? null : false;

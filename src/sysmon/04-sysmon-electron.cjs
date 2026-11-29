@@ -41,6 +41,10 @@ var RC_EL = {
   rootPid: null,         // 覆盖进程树的根 pid（缺省 process.pid = 运行本采样器的 Electron 主进程）
   python: null,          // 覆盖磁盘 I/O 助手的 Python 解释器命令
   pythonCmd: null,       // 解析结果缓存（config.json 的 python_path → 平台默认）
+  pythonCmdPending: null, // 解析在途去重（rcPythonCmd 异步化后防并发双读）
+  rusageWorker: null,    // 常驻磁盘 I/O 助手（rcRusageWorkerState 惰性建；随 RC_EL 换代）
+  rusageWorkerLastErr: null, // 上一次 spawn 失败的原始 code（error 事件早于首次 ask 时还原用）——实际挂在 rusageWorker.lastErrCode
+  rusageSpawn: null,     // 覆盖常驻助手的 spawn（单测注入假 child 验生命周期；空 = 生产真实 spawn）
   scanTimeoutMs: null,   // 覆盖扫描时限（单测收紧以验证超时 partial）
   collectors: null,      // 顶层登记后的 RC_COLLECTORS 引用（单测按键过滤，不触 03 分片采集器）
   hostDbFile: null,      // 宿主用量库路径来源：() => string（inject-main 经 createSysmonClient 传入与统计链同源的解析结果）；null = 独立运行，走内置镜像
@@ -265,6 +269,224 @@ const RC_PY_RUSAGE = [
   "        out.append('%d %d %d' % (pid, ri.ri_diskio_bytesread, ri.ri_diskio_byteswritten))",
   "sys.stdout.write('\\n'.join(out) + ('\\n' if out else ''))",
 ].join("\n");
+/* 常驻助手（2026-11-30 空载治理，specs/app-scope-process-tree.md §3 磁盘 I/O 行）：diskIo:electron 被订阅
+ * 期间只按需起**一个**长驻 stdin/stdout Python 子进程，循环读一行逗号分隔 pid、输出同款「pid 读 写」行 +
+ * 哨兵行 END——省掉每拍 ~10-80ms 的解释器冷启动。声明头（flavor/字段/哨兵）与单次版逐字共享：三道锁
+ * （静态契约、多 pid 真跑、越界哨兵替身）对两个形态同样成立。stdin EOF（父进程关流 / 退出 / 崩溃）即
+ * 优雅退出；no-libproc / bad-layout 仍在启动期以 3 / 4 退出。 */
+const RC_PY_RUSAGE_WORKER = [
+  "import ctypes, sys",
+  "F = ['ri_uuid', 'ri_user_time', 'ri_system_time', 'ri_pkg_idle_wkups', 'ri_interrupt_wkups', 'ri_pageins', 'ri_wired_size', 'ri_resident_size', 'ri_phys_footprint', 'ri_proc_start_abstime', 'ri_proc_exit_abstime', 'ri_child_user_time', 'ri_child_system_time', 'ri_child_pkg_idle_wkups', 'ri_child_interrupt_wkups', 'ri_child_pageins', 'ri_child_elapsed_abstime', 'ri_diskio_bytesread', 'ri_diskio_byteswritten']",
+  "FLAVOR = 2",
+  "class R(ctypes.Structure):",
+  "    _fields_ = [('ri_uuid', ctypes.c_uint8 * 16)] + [(n, ctypes.c_uint64) for n in F[1:]]",
+  "SIZE = ctypes.sizeof(R)",
+  "if SIZE != 16 + 18 * 8:",
+  "    sys.stdout.write('bad-layout\\n')",
+  "    sys.exit(4)",
+  "try:",
+  "    lib = ctypes.CDLL('/usr/lib/libproc.dylib')",
+  "    fn = lib.proc_pid_rusage",
+  "except Exception:",
+  "    sys.stdout.write('no-libproc\\n')",
+  "    sys.exit(3)",
+  "fn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]",
+  "fn.restype = ctypes.c_int",
+  "TAIL = b'\\xa5' * 64",
+  "w = sys.stdout",
+  "while True:",
+  "    line = sys.stdin.readline()",
+  "    if not line:",
+  "        break",
+  "    out = []",
+  "    for a in line.strip().split(','):",
+  "        if not a:",
+  "            continue",
+  "        try:",
+  "            pid = int(a)",
+  "        except Exception:",
+  "            continue",
+  "        buf = ctypes.create_string_buffer(SIZE + len(TAIL))",
+  "        ctypes.memmove(ctypes.addressof(buf) + SIZE, TAIL, len(TAIL))",
+  "        ri = R.from_buffer(buf)",
+  "        if fn(pid, FLAVOR, ctypes.byref(ri)) == 0:",
+  "            if ctypes.string_at(ctypes.addressof(buf) + SIZE, len(TAIL)) != TAIL:",
+  "                w.write('overflow\\n')",
+  "                w.flush()",
+  "                sys.exit(4)",
+  "            out.append('%d %d %d' % (pid, ri.ri_diskio_bytesread, ri.ri_diskio_byteswritten))",
+  "    w.write('\\n'.join(out) + ('\\n' if out else '') + 'END\\n')",
+  "    w.flush()",
+].join("\n");
+/* 常驻助手的父进程侧状态（挂 RC_EL 随热换换新一代；下一代顶层会把上一代的在册实例关掉）。
+ * 异常退出回退单次模式并指数退避（30s×2^n，封顶 300s——封顶值与调度器退避同族），正常应答清零；
+ * 空闲 120s 自关（io 组最长间隔 60s（clamp 上限）×2 拍留裕量，退订/停采由 stopExtras 立即收）。
+ * 单请求应答窗 3s（远小于采集器 6s 超时）。 */
+const RC_RUSAGE_WORKER_IDLE_MS = 120000;
+const RC_RUSAGE_WORKER_ASK_MS = 3000;
+function rcRusageWorkerState() {
+  if (!RC_EL.rusageWorker) {
+    RC_EL.rusageWorker = { child: null, buf: "", wait: null, failures: 0, nextSpawnAt: 0, lastUsedAt: 0, idleTimer: null, closed: false };
+  }
+  return RC_EL.rusageWorker;
+}
+function rcRusageWorkerAlive() {
+  const w = RC_EL.rusageWorker;
+  return !!(w && w.child && w.child.exitCode === null && !w.closed && typeof w.child.kill === "function");
+}
+function rcRusageWorkerIdleArm(w) {
+  if (w.idleTimer || typeof setTimeout !== "function") return;
+  w.idleTimer = setTimeout(() => {
+    w.idleTimer = null;
+    if (Date.now() - w.lastUsedAt >= RC_RUSAGE_WORKER_IDLE_MS) rcRusageRelease();
+    else rcRusageWorkerIdleArm(w);
+  }, RC_RUSAGE_WORKER_IDLE_MS);
+  if (w.idleTimer && typeof w.idleTimer.unref === "function") w.idleTimer.unref();
+}
+/* 关 stdin + SIGTERM；等进程自然退出（stdin EOF 或 SIGTERM），不补 SIGKILL——Python 循环对两种路径都会退，
+ * 残留兜底是进程退出时的 EOF。句柄随即摘除，退出事件只清状态不再复发。 */
+function rcRusageWorkerKill(w) {
+  const child = w.child;
+  w.child = null;
+  w.buf = "";
+  w.closed = true;
+  /* 在途请求立即按助手故障结算（wait 契约是 (ev, payload)：kill 的迟到 exit 由 spawn 的 wasLive 门挡住） */
+  if (w.wait) { const r = w.wait; w.wait = null; r("exit", { code: "helper-failed" }); }
+  if (!child) return;
+  try { if (child.stdin && typeof child.stdin.end === "function") child.stdin.end(); } catch (e) { }
+  try { if (typeof child.kill === "function") child.kill(); } catch (e) { }
+}
+function rcRusageRelease() {
+  const w = rcRusageWorkerState();
+  if (w.idleTimer) { try { if (typeof clearTimeout === "function") clearTimeout(w.idleTimer); } catch (e) { } w.idleTimer = null; }
+  if (w.child) rcRusageWorkerKill(w);
+}
+function rcRusageBackoffMs(failures) {
+  return Math.min(30000 * Math.pow(2, Math.max(0, failures)), 300000);   // 30s、60s、120s…封顶 300s
+}
+function rcRusageWorkerSpawn(cmd) {
+  return new Promise((resolve) => {
+    let child = null;
+    try {
+      const spawnFn = RC_EL.rusageSpawn || require("child_process").spawn;   // 单测注入缝：假 child（生命周期用例）不触真实进程
+      child = spawnFn(cmd, ["-B", "-I", "-c", RC_PY_RUSAGE_WORKER], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    } catch (e) { resolve({ spawnErr: e }); return; }
+    if (!child || !child.stdout || typeof child.on !== "function") { resolve({ spawnErr: new Error("no child") }); return; }
+    const w = rcRusageWorkerState();
+    w.child = child;
+    w.buf = "";
+    w.closed = false;
+    /* stderr 只排空不读（traceback 写满 64KB 管道会卡死 worker；主进程 stderr 本就看不到，不进日志）。
+     * stdout 数据 / exit / error 三个事件都以「w.child === child」为门：被 kill 或已被换代的旧 child
+     * 迟到事件不得污染新一代的缓冲与在途请求（kill 已把该代的等待结算过）。 */
+    /* 流上的异步 error 与 spawn 同类（EPIPE 等，try/catch 接不到）：stdin 写进已死进程的窄窗口里落在
+     * Writable 上——吞掉并把在途请求按助手故障结算；stdout/stderr 各挂空 error 兜底。 */
+    if (child.stdin && typeof child.stdin.on === "function") {
+      child.stdin.on("error", () => {
+        if (w.child === child && w.wait) { const r = w.wait; w.wait = null; r("exit", { code: "helper-failed" }); }
+      });
+    }
+    if (child.stdout && typeof child.stdout.on === "function") child.stdout.on("error", () => { });
+    if (child.stderr && typeof child.stderr.on === "function") { child.stderr.on("data", () => { }); child.stderr.on("error", () => { }); }
+    child.stdout.on("data", (chunk) => {
+      if (w.child !== child) return;
+      w.buf += String(chunk);
+      if (w.wait) { const r = w.wait; w.wait = null; r("data"); }
+    });
+    child.on("exit", (code) => {
+      const wasLive = w.child === child;
+      if (wasLive) { w.child = null; w.closed = true; }
+      if (wasLive && w.wait) { const r = w.wait; w.wait = null; r("exit", { code }); }
+    });
+    /* spawn 失败（ENOENT 等）走异步 error 事件，try/catch 接不到：不带监听就是主进程未捕获异常。
+     * 在途请求带原始 code 结算（调用方照旧 ENOENT → no-helper 分类）；失败/退避统一由 rcRusageRead
+     * 记账（wait 在场时这里不双计），无在途请求的迟到失败就地记账，防止退避窗内连续重 spawn。 */
+    child.on("error", (e) => {
+      if (w.child !== child) return;
+      w.child = null;
+      w.closed = true;
+      w.lastErrCode = (e && e.code) || "helper-failed";   // spawn 与首次 ask 之间就失败时，read 用它还原原始 code
+      if (w.wait) { const r = w.wait; w.wait = null; r("exit", { code: e && e.code }); }
+      else { w.failures++; w.nextSpawnAt = Date.now() + rcRusageBackoffMs(w.failures); }
+    });
+    resolve({ child });
+  });
+}
+/* 单次应答：写一行 pid，等 stdout 出现 END 哨兵；期间进程退出（含启动期 no-libproc=3 / bad-layout=4）立即带
+ * 退出码结算，超时按助手故障结算并杀进程。错误形状与单次模式一致：{code:3|4|"ENOENT"…} 由调用方分类。
+ * 失败计数与退避一律归 rcRusageRead 记账，ask 自身只结算不计数。 */
+function rcRusageWorkerAsk(w, pidLine) {
+  return new Promise((resolve) => {
+    let timer = null, settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      if (timer && typeof clearTimeout === "function") clearTimeout(timer);
+      w.wait = null;
+      resolve(res);
+    };
+    w.wait = (ev, payload) => {
+      if (ev === "exit") { finish({ stdout: "", error: { code: payload && payload.code } }); return; }
+      const end = w.buf.indexOf("END\n");
+      if (end < 0) return;   // 还没到哨兵：继续等下一块 stdout
+      const out = w.buf.slice(0, end);
+      w.buf = w.buf.slice(end + 4);
+      finish({ stdout: out, error: null });
+    };
+    timer = setTimeout(() => {
+      rcRusageWorkerKill(w);
+      finish({ stdout: "", error: { code: "helper-failed" } });
+    }, RC_RUSAGE_WORKER_ASK_MS);
+    if (timer && typeof timer.unref === "function") timer.unref();
+    try { w.child.stdin.write(pidLine + "\n"); } catch (e) { finish({ stdout: "", error: { code: "helper-failed" } }); return; }
+    w.wait("data");   // 已有半截缓冲（理论上不该有）先试一次
+  });
+}
+/* diskIo:electron 的助手读出口（单次模式与常驻模式的共同门面，2026-11-30 起常驻优先）：
+ * 注入缝（单测）走单次模式——RC_EL.ps 是既有替身夹具的命令出口、RC_EL.rusageSpawn 覆盖 worker 的
+ * spawn（生命周期单测用）；生产（两者皆空）才起真实常驻进程。在册 worker 活着 → 走单次应答；没有且
+ * 不在退避窗 → 先解析解释器（异步缓存）再按需起一个（起失败按原 error 返回，调用方分类 no-helper）；
+ * 异常退出后的退避窗内回退单次模式（现拍数据不断流）。永不 reject。 */
+async function rcRusageRead(pidLine) {
+  if (RC_EL.ps) {   // 单测替身（既有 ps 夹具）：单次模式同一出口；生产为空才起真实常驻进程
+    return rcElRun(await rcPythonCmd(), ["-B", "-I", "-c", RC_PY_RUSAGE, pidLine], 4000);
+  }
+  const w = rcRusageWorkerState();
+  if (rcRusageWorkerAlive()) {
+    const r = await rcRusageWorkerAsk(w, pidLine);
+    if (r.error) {
+      w.failures++;
+      w.nextSpawnAt = Date.now() + rcRusageBackoffMs(w.failures);
+    } else {
+      w.failures = 0;
+      w.lastUsedAt = Date.now();
+      rcRusageWorkerIdleArm(w);
+    }
+    return r;
+  }
+  if (Date.now() >= w.nextSpawnAt) {
+    const cmd = await rcPythonCmd();
+    const { child, spawnErr } = await rcRusageWorkerSpawn(cmd);
+    if (child) {
+      if (!rcRusageWorkerAlive()) {   // spawn 的异步 error 在首次 ask 前就到（ENOENT 等）：带原始 code 返回
+        return { stdout: "", error: { code: w.lastErrCode || "helper-failed" } };
+      }
+      const r = await rcRusageWorkerAsk(w, pidLine);
+      if (r.error) {
+        w.failures++;
+        w.nextSpawnAt = Date.now() + rcRusageBackoffMs(w.failures);
+      } else {
+        w.failures = 0;
+        w.lastUsedAt = Date.now();
+        rcRusageWorkerIdleArm(w);
+      }
+      return r;
+    }
+    if (spawnErr) return { stdout: "", error: spawnErr };   // 起不来（ENOENT 等）：调用方按原分类落 no-helper
+  }
+  /* 退避窗内：回退单次模式（每拍冷启动由调度器退避限频） */
+  return rcElRun(await rcPythonCmd(), ["-B", "-I", "-c", RC_PY_RUSAGE, pidLine], 4000);
+}
 /* 命令出口：单测优先走 RC_EL.ps 替身（与插件探针同一签名），生产走 03 分片的 rcSysIo（可被 _internals.rcSysCmd 覆盖） */
 async function rcElRun(cmd, args, timeoutMs) {
   if (RC_EL.ps) return RC_EL.ps(cmd, args, timeoutMs);
@@ -476,19 +698,26 @@ function rcTreeSource(snap) {
   if (!snap.ok) return "getAppMetrics";
   return snap.source === "procfs" ? "getAppMetrics+procfs" : "getAppMetrics+ps";
 }
-/* 磁盘 I/O 助手的解释器：注入缝 → config.json 的 python_path（与主桥 readCfg 同一条缺省规则：win32=python，其它=python3） */
-function rcPythonCmd() {
+/* 磁盘 I/O 助手的解释器：注入缝 → config.json 的 python_path（与主桥 readCfg 同一条缺省规则：win32=python，其它=python3）。
+ * 读配置走 fs.promises（2026-11-30 零同步 FS）：解析结果仍缓存在 RC_EL.pythonCmd，只在首次（或上次未缓存出
+ * 默认值）读一次，在途去重防并发双读；config.json 不存在/损坏时按平台默认值缓存，语义与同步版逐字一致。 */
+async function rcPythonCmd() {
   if (typeof RC_EL.python === "string" && RC_EL.python) return RC_EL.python;
   if (typeof RC_EL.pythonCmd === "string" && RC_EL.pythonCmd) return RC_EL.pythonCmd;
-  let cmd = "";
-  try {
-    const here = typeof RC_EL.here === "string" && RC_EL.here ? RC_EL.here : __dirname;
-    const cfg = JSON.parse(require("fs").readFileSync(require("path").join(here, "config.json"), "utf8"));
-    if (cfg && typeof cfg.python_path === "string" && cfg.python_path.trim()) cmd = cfg.python_path.trim();
-  } catch (e) { cmd = ""; }
-  if (!cmd) cmd = (RC_EL.platform || process.platform) === "win32" ? "python" : "python3";
-  RC_EL.pythonCmd = cmd;
-  return cmd;
+  if (RC_EL.pythonCmdPending) return RC_EL.pythonCmdPending;
+  RC_EL.pythonCmdPending = (async () => {
+    let cmd = "";
+    try {
+      const here = typeof RC_EL.here === "string" && RC_EL.here ? RC_EL.here : __dirname;
+      const cfg = JSON.parse(await fsp.readFile(require("path").join(here, "config.json"), "utf8"));
+      if (cfg && typeof cfg.python_path === "string" && cfg.python_path.trim()) cmd = cfg.python_path.trim();
+    } catch (e) { cmd = ""; }
+    if (!cmd) cmd = (RC_EL.platform || process.platform) === "win32" ? "python" : "python3";
+    RC_EL.pythonCmd = cmd;
+    RC_EL.pythonCmdPending = null;
+    return cmd;
+  })();
+  return RC_EL.pythonCmdPending;
 }
 /* nettop -P -L 1 -x -J bytes_in,bytes_out：表头 `,bytes_in,bytes_out,`，每行 `名.pid,收,发,`（累计值）；没有表头回 null */
 function rcParseNettop(out) {
@@ -1006,7 +1235,9 @@ async function rcSampleDiskIoElectron(ctx) {
   let source = "procfs-io";
   if (platform === "darwin") {
     source = "proc_pid_rusage";
-    const res = await rcElRun(rcPythonCmd(), ["-B", "-I", "-c", RC_PY_RUSAGE, Array.from(snap.tree).join(",")], 4000);
+    /* 2026-11-30 起常驻助手优先（specs/app-scope-process-tree.md §3）：rcRusageRead 内部在 worker 缺席的
+     * 退避窗回退本拍单次冷启动（下一行注释保留单次模式的错误分类契约）。 */
+    const res = await rcRusageRead(Array.from(snap.tree).join(","));
     if (res.error) {
       const code = res.error && res.error.code;
       if (code === "ENOENT" || code === 3 || code === "3") return { state: "unavailable", unit: "bytes/s", reason: "no-helper", retryMs: RC_RETRY_HELPER };   // 起不来解释器 / 没有 libproc：不是瞬时错误
@@ -1093,11 +1324,15 @@ rcRegisterCollectors([
   { key: "gpu:electron", group: "gpu", timeoutMs: 5000, run: rcSampleGpuElectron },
 ]);
 /* 顶层唯一副作用：插件启动时刻（热换存活，模块重载不重置）与采集器/注入缝挂到跨热换中继上
- * （00 分片的 rcRelay 不感知本分片；单测经 globalThis.__zusageResmon.electron 注入替身）。 */
+ * （00 分片的 rcRelay 不感知本分片；单测经 globalThis.__zusageResmon.electron 注入替身）。
+ * 热换时先把上一代 RC_EL 的常驻磁盘 I/O 助手关掉（关 stdin + SIGTERM），再换新代——旧模块的
+ * 定时器/子进程不得越过代际存活（规则 21）。 */
 (function () {
   const relay = rcRelay();
+  try { if (relay.electron && typeof relay.electron.rusageRelease === "function") relay.electron.rusageRelease(); } catch (e) { }
   if (typeof relay.startedAt !== "number" || !(relay.startedAt > 0)) relay.startedAt = Date.now();
   RC_EL.collectors = RC_COLLECTORS;
   RC_EL.ev = RC_EV;   // 直方图状态供测试观测（启停由 05 分片调度器驱动，review M-1）
+  RC_EL.rusageRelease = rcRusageRelease;   // 下一代热换 / 主控巡检用它收回本代助手
   relay.electron = RC_EL;
 })();

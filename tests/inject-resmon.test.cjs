@@ -125,6 +125,24 @@ function makeMemFs() {
       };
     },
   };
+  /* resmon-lagfix-scan 2026-11-30 走 fs.promises（主进程零同步 FS）：lstat/readFile 与同步版同款形状；
+   * 实现取同一底座但不经同步入口委托——零同步断言计数只反映产品真实走的同步口。键归一跟随 files/dirs/links
+   * 的既有口径（未归一的 pathModule.resolve，或引入 P() 之后的正斜杠归一），两种形态下都能查到键 */
+  const normKey = (p) => (typeof P === "function" ? P(p) : pathModule.resolve(p));
+  const lstatShape = (p) => {
+    const fp = normKey(p);
+    if (links.has(fp)) return { isFile: () => false, isDirectory: () => false, isSymbolicLink: () => true, size: 0, mtimeMs: 0 };
+    if (files.has(fp)) { const f = files.get(fp); return { isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false, size: f.size, mtimeMs: f.mtimeMs }; }
+    if (dirs.has(fp)) return { isFile: () => false, isDirectory: () => true, isSymbolicLink: () => false, size: 0, mtimeMs: 0 };
+    const e = new Error("ENOENT"); e.code = "ENOENT"; throw e;
+  };
+  api.promises.lstat = async (p) => lstatShape(p);
+  api.promises.readFile = async (p, enc) => {
+    const fp = resolveTarget(normKey(p));
+    const f = files.get(fp);
+    if (!f) { const e = new Error("ENOENT"); e.code = "ENOENT"; throw e; }
+    return enc === "utf8" || enc === "utf-8" ? f.data.toString("utf8") : f.data;
+  };
   return api;
 }
 
@@ -707,7 +725,7 @@ test("resmon-caps reports sampler capabilities and log status; unavailable sampl
   await sb2.sb.handleResmonRequest({ action: "resmon-caps" }, makeWc(1));
   const r = sb2.deliveries.at(-1).result;
   assert.equal(r.ok, true);
-  assert.deepEqual(r.caps, { "cpu:system": "available" });
+  assert.deepEqual(r.caps, { "cpu:system": "available" }, "本用例的采样器是夹具替身；真实 caps 不随订阅收窄由 sysmon-client.test.cjs 锁");
   assert.equal(r.log.enabled, false);
 });
 
@@ -1090,4 +1108,27 @@ test("symlinked log root: the budget/retention sweep skips entirely", async () =
   assert.equal(listings, 0, "根目录是符号链接 → 清理在列目录之前就整体跳过");
   assert.equal(fs.existsSync(old), true);
   assert.equal(fs.mutations.filter((m) => m[0] === "unlink").length, 0, "零删除");
+});
+
+/* ---------- 2026-11-30 主进程零同步 FS（specs/perf-patches.md §E）：resmon-lagfix-scan 的存在性核对与
+ * 登记文件读取走 fs.promises——渲染端每 30 秒随冲突检测拍请求一次，慢盘 / 杀软扫描下不得阻塞主进程
+ * 事件循环。四信号（installed/pending/optout/asarMarked）取值与同步版逐项一致。 */
+test("resmon-lagfix-scan：全程零同步 fs 调用，检测结果与同步版逐字段一致", async () => {
+  const fx = makeMemFs();
+  fx.addFile("/home-test/.zcode/cli/plugins/installed_plugins.json", { data: JSON.stringify({ plugins: [{ id: "zcode-lagfix@1.0" }] }) });
+  fx.addFile("/home-test/.zcode/zcode-lagfix/lagfix-main.cjs", { data: "x" });
+  fx.addFile("/home-test/.zcode/zcode-lagfix/.lagfix-optout", { data: "" });
+  fx.addFile("/fake/Resources/app.asar", { data: Buffer.concat([Buffer.alloc(1024 * 1024, 0x41), Buffer.from("lagfix-main.cjs"), Buffer.alloc(17, 0x42)]) });
+  const syncCalls = [];
+  for (const k of Object.keys(fx)) {
+    if (!(String(k).endsWith("Sync") && typeof fx[k] === "function")) continue;
+    const orig = fx[k];
+    fx[k] = (...a) => { syncCalls.push(k); return orig(...a); };
+  }
+  const { sb, deliveries } = makeSandbox({ fs: fx });
+  await sb.handleResmonRequest({ action: "resmon-lagfix-scan" }, makeWc(1));
+  const r = deliveries.at(-1).result;
+  assert.deepEqual([r.ok, r.installed, r.pending, r.optout, r.asarMarked], [true, true, false, true, true],
+    "四信号取值：registry 命中 / 运行件在场 / optout 在场 / asar 标记命中");
+  assert.deepEqual(syncCalls, [], "零同步 fs：lstat/read 一律走 promises");
 });
