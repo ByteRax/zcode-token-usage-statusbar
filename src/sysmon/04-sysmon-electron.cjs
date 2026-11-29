@@ -44,6 +44,7 @@ var RC_EL = {
   pythonCmd: null,       // 解析结果缓存（config.json 的 python_path → 平台默认）
   scanTimeoutMs: null,   // 覆盖扫描时限（单测收紧以验证超时 partial）
   collectors: null,      // 顶层登记后的 RC_COLLECTORS 引用（单测按键过滤，不触 03 分片采集器）
+  hostDbFile: null,      // 宿主用量库路径来源：() => string（inject-main 经 createSysmonClient 传入与统计链同源的解析结果）；null = 独立运行，走内置镜像
 };
 var RC_EV = { h: null, enabled: false };   // 事件循环延迟直方图（懒创建；启停由 05 分片调度器按订阅状态驱动）
 function rcFs() { return RC_EL.scanFs || fsp; }
@@ -220,7 +221,7 @@ function rcPlugRows(probe, perPid) {
  * 当拍退回「仅 Electron 自身进程」并在 coverage 标明，不整拍作废。
  * 与 getAppMetrics 同拍共享（RC_EL_WINDOW_MS 窗内只探一次）；非 sys 组的采集器只读缓存，绝不在别的组拍点
  * 触发 getAppMetrics。只取 pid / ppid / rss / 累计 CPU / 可执行名基名——不读命令行参数、环境变量与任何文件内容。 */
-const RC_PS_TREE_ARGS = ["-axo", "pid=,ppid=,rss=,cputime=,comm="];
+const RC_PS_TREE_ARGS = ["-axo", "pid=,ppid=,rss=,cputime=,lstart=,comm="];
 const RC_NETTOP_ARGS = ["-P", "-L", "1", "-x", "-J", "bytes_in,bytes_out"];
 const RC_TREE_MAX = 2048;          // 进程树节点上限（异常进程表 / 环不空转）
 const RC_RETRY_HELPER = 60000;     // Python 助手暂不可用时的重探间隔
@@ -300,7 +301,32 @@ function rcTreeFromRows(rows, rootPid) {
   }
   return tree;
 }
-/* `ps -axo pid=,ppid=,rss=,cputime=,comm=`：可执行名含空格（ZCode Helper (Renderer)），取前 4 列后其余整体为 comm */
+/* `ps -axo pid=,ppid=,rss=,cputime=,lstart=,comm=`：可执行名含空格（ZCode Helper (Renderer)），取前 4 列数字之后是
+ * lstart，其余整体为 comm。lstart 用区域相关的 %c 格式、字段数与字段顺序随宿主语言变（英文「Sat Nov 28 23:46:43 2026」、
+ * 中文「六 11月/28 23:46:43 2026」、12 小时制多一个 AM/PM），所以不按字段数、也不按英文月名切：以其中的「时刻」字段
+ * （时:分:秒）为锚，时刻之后紧挨的年字段（可隔一个 AM/PM）一并并入；年写在日期里的布局到时刻为止。
+ * 认不出时刻（横线 / 突变格式 / 不带 lstart 的旧格式行）→ ident 留空、整段当 comm。
+ * lstart 是进程创建时刻——存活期间不变，作 PID 复用防护键（与 /proc 的 starttime、Electron 的 creationTime 同义）：
+ * 同名进程在两次采样之间复用了同一 pid 时键不同，不拿旧进程的累计 CPU 当基线。 */
+const RC_PS_TOKEN = /(\S+)(\s+|$)/g;                       // 逐字段推进（连同其后的空白）
+const RC_PS_TIME = /^\d{1,2}:\d{2}:\d{2}$/;               // lstart 的时刻字段
+const RC_PS_YEAR = /^(?:\D*(?:19|20)\d{2}\D*)$/;          // 独立四位年或带分隔符的年：2026 / 28/11/2026
+const RC_PS_AMPM = /^[AP]\.?M\.?$/i;
+function rcSplitPsLstart(rest) {
+  const toks = [], ends = [];
+  RC_PS_TOKEN.lastIndex = 0;
+  let m;
+  while (toks.length < 8 && (m = RC_PS_TOKEN.exec(rest)) !== null && m[0].length) { toks.push(m[1]); ends.push(RC_PS_TOKEN.lastIndex); }
+  for (let k = 1; k < toks.length && k <= 4; k++) {
+    if (!RC_PS_TIME.test(toks[k])) continue;
+    let end = k;
+    if (k + 1 < toks.length && RC_PS_YEAR.test(toks[k + 1])) end = k + 1;
+    else if (k + 2 < toks.length && RC_PS_AMPM.test(toks[k + 1]) && RC_PS_YEAR.test(toks[k + 2])) end = k + 2;
+    if (ends[end] < rest.length) return { ident: rest.slice(0, ends[end]).trim(), comm: rest.slice(ends[end]) };   // lstart 之后必须还有 comm
+    break;
+  }
+  return { ident: "", comm: /^-(?:\s+|$)/.test(rest) ? rest.replace(/^-(?:\s+|$)/, "") : rest };   // 取不到创建时刻（横线）时横线不混进可执行名
+}
 function rcParsePsTree(out, rootPid) {
   const rows = new Map();
   for (const line of String(out || "").split("\n")) {
@@ -309,7 +335,8 @@ function rcParsePsTree(out, rootPid) {
     if (!m) continue;
     const pid = Number(m[1]), ppid = Number(m[2]), rssKB = Number(m[3]);
     if (!(pid > 0) || !isFinite(ppid) || !isFinite(rssKB)) continue;
-    rows.set(pid, { pid, ppid, rssKB: Math.max(0, rssKB), cpuSec: rcParsePsCpuSec(m[4]), name: rcBaseName(m[5]), ident: "" });
+    const split = rcSplitPsLstart(m[5]);
+    rows.set(pid, { pid, ppid, rssKB: Math.max(0, rssKB), cpuSec: rcParsePsCpuSec(m[4]), name: rcBaseName(split.comm), ident: split.ident });
   }
   return { rows, tree: rcTreeFromRows(rows, rootPid) };
 }
@@ -577,7 +604,8 @@ async function rcSampleMemoryElectron(ctx) {
     if (!snap.tree.has(pid) || snap.electron.has(pid)) continue;
     if (typeof row.rssKB === "number" && isFinite(row.rssKB) && row.rssKB > 0) { workingSet += row.rssKB * 1024; procs++; treeProcs++; }
   }
-  return { state: "ok", unit: "bytes", value: workingSet, values: { workingSet, privateBytes, procs, electronProcs: snap.electron.size, treeProcs },
+  /* quality partial：工作集（Electron）与 RSS（进程表）混合求和，共享内存可能重复计数（与其它进程树样本同一口径） */
+  return { state: "ok", quality: "partial", unit: "bytes", value: workingSet, values: { workingSet, privateBytes, procs, electronProcs: snap.electron.size, treeProcs },
     coverage: rcTreeCoverage(snap) === "process-tree" ? "process-tree" : "electron-processes-only", source: rcTreeSource(snap) };
 }
 async function rcSampleProcessesElectron(ctx) {
@@ -828,14 +856,30 @@ function rcPluginCacheDir() {
   } catch (e) { return ""; }
   return base ? rcPathJoin(base, "cli", "plugins") : "";
 }
-/* 宿主用量库路径：与 zusage.resolve_db_path 同序的 env 别名 → HOME 默认库（不 import zusage） */
+/* 宿主用量库路径：宿主（inject-main）经 opts.hostDbFile 给出与统计链同源的解析结果（resolveHostDbDir 的四层
+ * 宿主会话库镜像，tests/inject-db-dir.test.cjs 锁定）时直接用——这里不 import zusage，也不再抄第四份解析。
+ * 独立运行（单测 / 其它嵌入方）没有这一来源，才走内置的 env → HOME 两级镜像，语义与 zusage.resolve_db_path
+ * 第 1 级一致（2026-11-30 审查：此前「按键序取先」且不认 ~/ 与相对路径）：双别名按 env 键序取后，后到的是空值
+ * 就弃用整个 env 来源；只采纳 ~ 展开（~/）与绝对路径，相对路径回落 HOME 默认库。取不到返回空串（该行不列） */
 function rcHostDbPath() {
-  const env = process.env || {};
-  for (const k of ["ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"]) {
-    const v = env[k];
-    if (typeof v === "string" && v.trim()) return v;   // 双别名按键序取先，空值弃用该来源
+  const injected = RC_EL.hostDbFile;
+  if (typeof injected === "function") {
+    try { const v = injected(); if (typeof v === "string" && v) return v; } catch (e) { }
   }
-  try { return rcPathJoin(os.homedir(), ".zcode", "cli", "db", "db.sqlite"); } catch (e) { return ""; }
+  const env = process.env || {};
+  let picked = "";
+  for (const k of Object.keys(env)) {
+    if (k === "ZCODE_SESSION_DB_PATH" || k === "ZCODE_SESSION_DB") picked = String(env[k] == null ? "" : env[k]).trim();
+  }
+  let home = "";
+  try { home = os.homedir(); } catch (e) { home = ""; }
+  if (picked) {
+    let cand = "";
+    if (picked.startsWith("~/")) cand = home ? rcPathJoin(home, picked.slice(2)) : "";
+    else if (picked.startsWith("/") || /^[a-z]:[\\/]/i.test(picked) || picked.startsWith("\\\\")) cand = picked;
+    if (cand) return cand;
+  }
+  return home ? rcPathJoin(home, ".zcode", "cli", "db", "db.sqlite") : "";
 }
 async function rcSampleStoragePlugin(ctx) {
   const here = typeof RC_EL.here === "string" && RC_EL.here ? RC_EL.here : __dirname;

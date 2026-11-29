@@ -74,6 +74,14 @@ function parseVmStat(out) {
     compressor: page("Pages occupied by compressor"),
   };
 }
+/* macOS 内存口径（纯函数，便于单测）：已用对齐活动监视器主口径 = active + wired + compressor（页 × 页大小），
+ * 钳到物理总量（vm_stat 的页数在采样瞬间可能比 totalmem 多算：压缩 / 交接中的页），可用 = 总量 − 已用
+ * （spec 的 avail=free+inactive+speculative 为另一等价面，展示层不混用）。 */
+function memFromVmStat(v, swap) {
+  const total = os.totalmem();
+  const used = Math.min(total, (v.active + v.wired + v.compressor) * v.pageSize);
+  return { state: "ok", total, used, avail: Math.max(0, total - used), pct: r1(used / total * 100), wired: v.wired * v.pageSize, swap_total: swap ? swap.total : null, swap_used: swap ? swap.used : null };
+}
 let swapCacheAt = 0, swapCacheValue;   // undefined = 尚无缓存（与「缓存了 null」区分）
 /* 规则 29：swap 读数走 60s 缓存；force（tooltip 打开时的按需刷新）绕过缓存至多刷新一次。
  * 子进程失败不缓存——下一拍照常重试，不会把一次抖动放大成一分钟的空值。 */
@@ -101,11 +109,7 @@ async function sampleMem(opts) {
        * 成功形状假象（输出格式变体），一并降 error 不产假零（review m4）。 */
       if (!v.pageSize) return { state: "error", err: "vm_stat page size unparsed" };
       if (!(v.active + v.wired + v.compressor > 0)) return { state: "error", err: "vm_stat pages empty" };
-      /* 已用对齐活动监视器主口径：active + wired + compressor；可用=总量−已用（与已用/百分比
-       * 口径互补自洽；spec 的 avail=free+inactive+speculative 为另一等价面，展示层不混用）。 */
-      const total = os.totalmem();
-      const used = Math.min(total, (v.active + v.wired + v.compressor) * v.pageSize);
-      return { state: "ok", total, used, avail: Math.max(0, total - used), pct: r1(used / total * 100), wired: v.wired * v.pageSize, swap_total: swap ? swap.total : null, swap_used: swap ? swap.used : null };
+      return memFromVmStat(v, swap);
     }
     if (process.platform === "win32") {
       const total = os.totalmem(), avail = os.freemem();   // GlobalMemoryStatusEx：dwAvailPhys 即可用物理内存

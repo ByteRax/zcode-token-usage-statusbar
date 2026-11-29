@@ -37,7 +37,8 @@ function makeSandbox({ modError = { error: null }, clientFactory = null, webCont
     isLocalHostPage: () => true,
     deliverPluginRequest: (wc, requestId, result) => deliveries.push({ requestId, result: { ...result } }),
     gitPathOk,
-    path: { isAbsolute: value => gitPathOk(value) && (/^\//.test(value) || /^[A-Za-z]:[\\/]/.test(value)) },
+    path: { isAbsolute: value => gitPathOk(value) && (/^\//.test(value) || /^[A-Za-z]:[\\/]/.test(value)), join: (...parts) => parts.join("/") },
+    dbFile: () => "/home/u/custom/my.sqlite",   // 切片外的统计链库文件解析（db_path 覆盖优先，否则宿主会话库镜像）
     LOG: (...a) => log.push(a.join(" ")),
     JSON, Date, Map, Array, Object, Promise, setTimeout, clearTimeout,
     require: (id) => {
@@ -62,6 +63,13 @@ function makeSandbox({ modError = { error: null }, clientFactory = null, webCont
 }
 
 const subOf = (sb, id) => sb.sysmonSubs.get(id);
+
+test("the sampler receives the stats chain's own DB file (dbFile: db_path override first, no fourth path mirror)", () => {
+  const { sb } = makeSandbox();
+  const client = sb.createSysmonClientInstance();
+  assert.equal(typeof client.opts.hostDbFile, "function");
+  assert.equal(client.opts.hostDbFile(), "/home/u/custom/my.sqlite", "原样用统计链解析出的库文件：含 db_path 覆盖与自定义文件名，不是宿主会话库镜像");
+});
 
 test("multiple windows keep the union of requested metrics", () => {
   const { sb } = makeSandbox();

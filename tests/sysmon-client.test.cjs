@@ -1069,3 +1069,63 @@ test("mkSample / rcClean：NaN 与 Infinity 清洗为 null 不入帧", () => {
   assert.strictEqual(s.values.c, 3);
   assert.strictEqual(s.detail.d, null);
 });
+
+/* ---------- 首轮审查漏网变异补强 ---------- */
+test("normalizeRc：每个采集组的间隔上下限都钳制（不只进程网络一组）", () => {
+  for (const g of Object.keys(I.RC_GROUPS)) {
+    const lo = I.RC_GROUPS[g][0], hi = I.RC_GROUPS[g][1], dflt = I.RC_GROUPS[g][2];
+    const norm = (v) => mod.normalizeRc({ proto: 2, metrics: ["cpu"], scopes: ["system"], intervals: { [g]: v } }).intervals[g];
+    assert.equal(norm(1), lo, g + " 下限");
+    assert.equal(norm(1e12), hi, g + " 上限");
+    assert.equal(norm(dflt + 1), dflt + 1, g + " 窗内原样");
+    assert.equal(norm(0), undefined, g + " 非正数不采纳");
+  }
+});
+
+test("mkSample：retryMs 封顶 1 小时；数组每层至多 64 项、字符串截 128、深度 ≤ 4", () => {
+  const s = I.mkSample("cpu", "system", { state: "unavailable", reason: "x", retryMs: 1e12,
+    values: { a: Array.from({ length: 100 }, (_, i) => i), s: "q".repeat(300), nested: { b: Array.from({ length: 70 }, () => 1) } },
+    detail: { d: Array.from({ length: 70 }, () => 1) } });
+  assert.equal(s.retryMs, 3600000, "retryMs 封顶 3600000");
+  assert.equal(s.values.a.length, 64);
+  assert.equal(s.values.nested.b.length, 64, "嵌套层同样封顶");
+  assert.equal(s.values.s.length, 128);
+  assert.equal(s.detail.d.length, 64);
+  assert.deepEqual(I.rcClean([[[[[1]]]]], 0), [[[[null]]]], "第 4 层以下不再下钻");
+  assert.equal(I.mkSample("cpu", "system", { state: "ok", retryMs: 60000 }).retryMs, 60000, "窗内原样");
+});
+
+test("statfsWithTimeout：同一挂载连续 2 次超时进 5 分钟黑名单，期内不再发底层调用", async () => {
+  const fsp = require("fs").promises;
+  const real = fsp.statfs;
+  let calls = 0;
+  fsp.statfs = () => { calls++; return new Promise(() => { }); };   // 永不结算（断连网络盘）
+  const mount = "/stuck-statfs-" + process.pid;
+  try {
+    assert.equal(await I.statfsWithTimeout(mount, 5), null);
+    assert.equal(await I.statfsWithTimeout(mount, 5), null);
+    assert.equal(calls, 2);
+    assert.equal(await I.statfsWithTimeout(mount, 50), null);
+    assert.equal(calls, 2, "黑名单内短路返回 null：不再排 uv 工作项");
+    const other = "/stuck-statfs-other-" + process.pid;
+    assert.equal(await I.statfsWithTimeout(other, 5), null);
+    assert.equal(calls, 3, "黑名单按挂载点隔离，不连累别的卷");
+  } finally { fsp.statfs = real; }
+});
+
+test("macOS 内存口径：active+wired+compressor 超过物理总量时已用钳到总量（不报 >100%）", () => {
+  const total = require("os").totalmem(), page = 16384;
+  const half = Math.ceil(total / page);   // 两倍于物理内存的页数
+  const swap = { total: 4 * 1024 * 1024 * 1024, used: 1024 * 1024 * 1024 };
+  const over = I.memFromVmStat({ pageSize: page, active: half, wired: 100, compressor: 0 }, swap);
+  assert.equal(over.state, "ok");
+  assert.equal(over.used, total, "钳到物理总量");
+  assert.equal(over.avail, 0);
+  assert.equal(over.pct, 100);
+  assert.equal(over.wired, 100 * page);
+  assert.equal(over.swap_total, swap.total);
+  const normal = I.memFromVmStat({ pageSize: page, active: 1000, wired: 100, compressor: 50 }, null);
+  assert.equal(normal.used, 1150 * page, "窗内原样：active + wired + compressor");
+  assert.equal(normal.avail, total - 1150 * page);
+  assert.equal(normal.swap_total, null, "无 swap 读数 → null，不是 0");
+});

@@ -1719,6 +1719,10 @@ function createSysmonClientInstance() {
     const { createSysmonClient } = require("./sysmon-client.cjs");
     sysmonClient = createSysmonClient({
       log: (...a) => LOG("[sysmon]", ...a),
+      /* 宿主用量库：与统计链 dbFile() 同一个解析（config.json 的 hosts.zcode.db_path 覆盖优先，否则四层宿主会话库
+       * 镜像 resolveHostDbDir——inject-db-dir 与 token_rate 覆盖用例锁定），采样器不另抄一份。只走镜像会绕过用户配置的
+       * db_path：那一行 stat 的是默认库，报出的大小是错的（2026-11-30 最终审查） */
+      hostDbFile: () => dbFile(),
       onFrame: (frame) => {
         if (!sysmonClient) return;   // dispose 在途竞窗：旧实例回调不再外发
         let v2Stripped;   // 帧只 build 一次：首个 proto!==2 窗口才构造剥 v2 的浅拷贝（V1 信封不变）
@@ -1820,12 +1824,18 @@ const RESMON_LINE_DIRTY = /[\x00-\x1f\x7f]|http:\/\/|https:\/\/|token|Bearer |ap
 /* 绝对路径起点（类 Unix / ~/ / 盘符 / UNC）：匹配到的起点连同其后的含空格段整体替换成占位符。
  * 含空格路径：起点之后的「空格 + 段名」只要该段或紧随的下一段带分隔符就继续并入
  * （"/Users/a b/App Support/ZCode/logs/x.log" 整体替换；紧随分隔符结尾的单个末段也并入），
- * 后面没有分隔符的散文词保留（宁可多删，方向是脱敏）。 */
-const RESMON_PATH_RE = /(\/(?:Users|home|private)\/[^\s"']*|~\/[^\s"']*|[A-Za-z]:[\\/][^\s"']*|\\\\[^\s\\]+\\[^\s"']*)/g;
+ * 后面没有分隔符的散文词保留（宁可多删，方向是脱敏）。
+ * 末尾分支是任意绝对路径（2026-11-30 审查：只认 /Users、/home、/private 时 /tmp、/Volumes、/opt、/var 下的路径原样落盘）：
+ * 斜杠须在起始边界（行首 / 空白 / 引号 / = ( [ : |，以及常见全角标点（）：【】「」『』、；，。）且后面至少一个路径字符
+ * ——散文里的 and/or、I/O、读/写、12/5、
+ * 「A / B」的斜杠前面是文字或后面是空白，不匹配；边界字符保留，只替换路径本体；路径本体遇到全角标点即止
+ * （「存储（/Volumes/x/db.sqlite）完成」只替换到右括号前，2026-11-30 最终审查）。前四个分支不变（仍认词中位置）。 */
+const RESMON_PATH_RE = /(\/(?:Users|home|private)\/[^\s"']*|~\/[^\s"']*|[A-Za-z]:[\\/][^\s"']*|\\\\[^\s\\]+\\[^\s"']*|(^|[\s"'=(\[:|（）：【】「」『』、；，。])\/[^\s"'<>|*?\[\]{}(),;:（）：【】「」『』、；，。]+)/g;
 function resmonScrubPaths(line) {
   let out = "", last = 0, m;
   RESMON_PATH_RE.lastIndex = 0;
   while ((m = RESMON_PATH_RE.exec(line)) !== null) {
+    const lead = m[2] || "";   // 任意绝对路径分支把起始边界字符吃进了匹配：边界保留
     let end = m.index + m[0].length;
     const sep = m[0].indexOf("\\") >= 0 && m[0].indexOf("/") < 0 ? /\\/ : /\//;
     let prevEndsWithSep = sep.test(m[0].slice(-1));
@@ -1840,7 +1850,7 @@ function resmonScrubPaths(line) {
       end += t[0].length;
       prevEndsWithSep = sep.test(t[1].slice(-1));
     }
-    out += line.slice(last, m.index) + RESMON_PATH_PLACEHOLDER;
+    out += line.slice(last, m.index + lead.length) + RESMON_PATH_PLACEHOLDER;
     last = end;
     RESMON_PATH_RE.lastIndex = end;
   }
@@ -1852,6 +1862,8 @@ const RESMON_PROBE_MIN_INTERVAL_MS = 1000;         // 同一来源窗最小探�
 const RESMON_REPORT_MAX_BYTES = 2 * 1024 * 1024;   // 单份报告上限：超限拒写
 const RESMON_REPORT_KEEP = 20;                     // resmon-reports/ 最多保留最近 N 份
 const RESMON_REPORT_NAME = /^resource-report-\d{8}-\d{6}(-\d+)?\.txt$/;   // 报告清理白名单：只碰本插件命名规则内的文件
+const RESMON_REPORT_TMP = /^\.tmp-\d+-\d+-resource-report-\d{8}-\d{6}(-\d+)?\.txt$/;   // 保存中断（临时文件写完、替换前退出）留下的半成品
+const RESMON_REPORT_TMP_MIN_AGE_MS = 10 * 60 * 1000;      // 10 分钟内的不碰：可能是另一个实例正在写
 let resmonLogState = { enabled: false, budgetMB: 50, retentionDays: 14, day: "", seq: 0, activePath: "", lastSweepAt: 0, dropped: 0, warned: {} };
 function resmonWarnOnce(key, e) {
   if (resmonLogState.warned[key]) return;
@@ -1981,9 +1993,15 @@ function resmonReportSweep(dir) {
     const items = [];
     for (const name of fs.readdirSync(dir)) {
       if (name === "." || name === ".." || name.indexOf("/") >= 0 || name.indexOf("\\") >= 0) continue;
-      if (!RESMON_REPORT_NAME.test(name)) continue;
+      const stale = RESMON_REPORT_TMP.test(name);
+      if (!stale && !RESMON_REPORT_NAME.test(name)) continue;
       const st = resmonLstat(path.join(dir, name));
-      if (!st || !st.isFile() || st.isSymbolicLink() || typeof st.size !== "number") continue;
+      if (!st || !st.isFile() || st.isSymbolicLink()) continue;
+      if (stale) {   // 中断留下的临时文件：过龄才删（正在写的临时文件 mtime 就是现在）
+        if (typeof st.mtimeMs === "number" && Date.now() - st.mtimeMs > RESMON_REPORT_TMP_MIN_AGE_MS) { try { fs.unlinkSync(path.join(dir, name)); } catch (e) { } }
+        continue;
+      }
+      if (typeof st.size !== "number") continue;
       items.push({ path: path.join(dir, name), mtimeMs: st.mtimeMs });
     }
     items.sort((a, b) => b.mtimeMs - a.mtimeMs);   // 新→旧

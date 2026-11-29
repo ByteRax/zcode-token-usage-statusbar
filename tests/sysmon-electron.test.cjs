@@ -21,7 +21,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const NO_TREE = async () => null;
 const EL_DEFAULT = {
   app: undefined, metrics: null, metricsGen: 0, probe: null, probeGen: 0,
-  scanFs: null, ps: null, platform: null, here: null, pluginCache: null, scanTimeoutMs: null,
+  scanFs: null, ps: null, platform: null, here: null, pluginCache: null, scanTimeoutMs: null, hostDbFile: null,
   tree: null, treePending: null, treeErr: null, treeGen: 0, treeProbe: NO_TREE, rootPid: null, python: null, pythonCmd: null,
 };
 function elReset() { Object.assign(EL, EL_DEFAULT); relay.children.clear(); }
@@ -134,6 +134,7 @@ test("cpu:electron 首拍 loading、次拍归一化 CPU 不重复除核数；四
     assert.ok(s2.values.evMaxMs === null || (typeof s2.values.evMaxMs === "number" && isFinite(s2.values.evMaxMs)), "evMaxMs 有限数或 null");
     const mem = client.samples()["memory:electron"];
     assert.equal(mem.value, (1000 + 2000 + 500) * 1024, "workingSetSize KB→字节");
+    assert.equal(mem.quality, "partial", "工作集与 RSS 混合求和、共享内存可能重复计数 → partial（与其它进程树样本同口径）");
     assert.equal(mem.values.privateBytes, null, "非 Windows 无 privateBytes → null");
     const procs = client.samples()["processes:electron"];
     assert.equal(procs.value, 3, "行数=真实进程数");
@@ -294,6 +295,56 @@ test("storage:electron 单轮超时 → partial（不阻塞主线程）", async 
     assert.equal(s.state, "ok");
     assert.equal(s.values.partial, true, "超时限 → partial（不冒充完整结果）");
   } finally { client.dispose(); elReset(); }
+});
+
+test("宿主用量库路径：宿主给了同源解析就用它；独立运行时双别名按 env 键序取后（后到的空值弃用整个 env 来源），只认 ~ 展开与绝对路径", async () => {
+  const homeDb = path.join(os.homedir(), ".zcode", "cli", "db", "db.sqlite");
+  const statted = [];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rc-hostdb-"));
+  let extra = null;
+    const run = async (viaOpts) => { extra = viaOpts || null;
+    statted.length = 0;
+    EL.scanFs = {   // 真实 fs 的只读替身：只 stat（记下路径）/ lstat / readdir，一律不读内容
+      lstat: (...a) => fs.promises.lstat(...a),
+      stat: async (p) => { statted.push(String(p)); return fs.promises.stat(p); },
+      readdir: (...a) => fs.promises.readdir(...a),
+      readFile: async () => { throw new Error("scan must not read file contents"); },
+    };
+    const client = await runKeys(["storage:plugin"], Object.assign({ details: true }, extra));
+    try { await waitSample(client, "storage:plugin"); } finally { client.dispose(); }
+    return statted.filter((p) => p.endsWith("db.sqlite"));
+  };
+  const setEnv = (pairs) => { delete process.env.ZCODE_SESSION_DB_PATH; delete process.env.ZCODE_SESSION_DB; for (const [k, v] of pairs) process.env[k] = v; };
+  try {
+    EL.here = dir; EL.pluginCache = path.join(dir, "missing-cache");
+    // 1) 宿主来源优先：env 里另有一个值也不看
+    setEnv([["ZCODE_SESSION_DB_PATH", "/env/should-not-win/db.sqlite"]]);
+    // inject-main 经 createSysmonClient 的 opts 传入（05 分片接进 04 分片的缝），不是直接改缝
+    assert.deepEqual(await run({ hostDbFile: () => "/host/resolved/db.sqlite" }), ["/host/resolved/db.sqlite"], "宿主给的路径只用它（-wal/-shm 不存在时只 stat 主文件）");
+    EL.hostDbFile = () => "/stale/previous-instance/db.sqlite";
+    assert.deepEqual(await run({ hostDbFile: () => "/host/resolved/db.sqlite" }), ["/host/resolved/db.sqlite"], "新建实例的来源覆盖缝上的旧值");
+    assert.deepEqual(await run({ hostDbFile: () => "" }), ["/env/should-not-win/db.sqlite"], "宿主解析不出（空串）→ 回落内置镜像");
+    // 2) 独立运行：键序在后的别名胜出
+    setEnv([["ZCODE_SESSION_DB_PATH", "/first/db.sqlite"], ["ZCODE_SESSION_DB", "/second/db.sqlite"]]);
+    assert.deepEqual(await run(), ["/second/db.sqlite"], "不传来源 → 内置镜像；后到的别名胜出（与 zusage.resolve_db_path / resolveHostDbDir 同序）");
+    setEnv([["ZCODE_SESSION_DB", "/second/db.sqlite"], ["ZCODE_SESSION_DB_PATH", "/first/db.sqlite"]]);
+    assert.deepEqual(await run(), ["/first/db.sqlite"]);
+    // 3) 后到的是空值 → 弃用整个 env 来源，回落 HOME 默认库
+    setEnv([["ZCODE_SESSION_DB_PATH", "/first/db.sqlite"], ["ZCODE_SESSION_DB", ""]]);
+    assert.deepEqual(await run(), [homeDb], "空值弃用整个 env 来源（不是「取前一个非空的」）");
+    setEnv([["ZCODE_SESSION_DB_PATH", "/first/db.sqlite"], ["ZCODE_SESSION_DB", "   "]]);
+    assert.deepEqual(await run(), [homeDb], "纯空白等同空");
+    // 4) 只认 ~ 展开与绝对路径
+    setEnv([["ZCODE_SESSION_DB_PATH", "~/custom/db.sqlite"]]);
+    assert.deepEqual(await run(), [path.join(os.homedir(), "custom", "db.sqlite")]);
+    setEnv([["ZCODE_SESSION_DB_PATH", "relative/db.sqlite"]]);
+    assert.deepEqual(await run(), [homeDb], "相对路径无法镜像 → 回落");
+    setEnv([["ZCODE_SESSION_DB_PATH", "~/db.sqlite"], ["ZCODE_SESSION_DB", "relative/x.sqlite"]]);
+    assert.deepEqual(await run(), [homeDb], "后到的相对路径同样弃用整个 env 来源");
+  } finally {
+    setEnv([]); elReset();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("storage:plugin：用量库只 stat 不读、shared:true；.pre-/.tmp- 归 backups；真实临时目录", async () => {
@@ -619,13 +670,14 @@ test("review m-6：采集超时把 AbortController abort 到在途工作（ctx.s
 const I = mod._internals;
 function elTree(platform) { elReset(); EL.treeProbe = null; EL.platform = platform || "darwin"; }   // treeProbe 置 null = 走真实进程树实现
 /* e = 无关进程 900 的累计 CPU：T2 里让它变（+30 秒）——差分若不按树过滤，CPU 总量会被它带偏，数值断言直接变红 */
+const LSTART = "Sat Nov 28 23:46:43 2026";   // ps lstart 列：进程创建时刻（PID 复用防护键）
 const PS_HEAD = (a, b, c, d, e) => [
-  "    1     0     100   0:10.00 launchd",
-  "  100     1   50000   " + a + " ZCode",
-  "  101   100   20000   " + b + " /Applications/ZCode.app/Contents/Frameworks/ZCode Helper.app/Contents/MacOS/ZCode Helper",
-  "  102   101   30000   " + c + " zcode-cli",
-  "  200   100   10000   " + d + " task-node",
-  "  900     1   10000   " + (e || "0:50.00") + " unrelated",
+  "    1     0     100   0:10.00 " + LSTART + " launchd",
+  "  100     1   50000   " + a + " " + LSTART + " ZCode",
+  "  101   100   20000   " + b + " " + LSTART + " /Applications/ZCode.app/Contents/Frameworks/ZCode Helper.app/Contents/MacOS/ZCode Helper",
+  "  102   101   30000   " + c + " " + LSTART + " zcode-cli",
+  "  200   100   10000   " + d + " " + LSTART + " task-node",
+  "  900     1   10000   " + (e || "0:50.00") + " " + LSTART + " unrelated",
 ].join("\n") + "\n";
 const PS_T1 = PS_HEAD("1:00.00", "0:30.00", "0:12.50", "0:05.00");
 const PS_T2 = PS_HEAD("1:01.00", "0:31.00", "0:14.50", "0:06.00", "1:20.00");
@@ -670,6 +722,63 @@ test("进程树：ps 累计 CPU 时间格式、可执行名取基名、按父进
   assert.equal(parsed.rows.get(100).ppid, 1);
   assert.equal(parsed.rows.get(102).rssKB, 30000);
   assert.equal(I.rcParsePsTree("", 100).rows.size, 0);
+  assert.equal(parsed.rows.get(101).ident, LSTART, "lstart 列作 PID 复用防护键");
+  assert.equal(parsed.rows.get(100).ident, LSTART);
+});
+
+test("进程树：ps lstart 列按年字段切分（英文 5 字段 / 中文区域 4 字段 / 个位数日 / 12 小时制 / 横线 / 旧格式行），comm 含空格不受影响", () => {
+  const L = "Mon Nov 30 01:23:45 2026";
+  const p1 = I.rcParsePsTree("  4242   100   1234   0:01.50 " + L + " /Applications/ZCode.app/Contents/Frameworks/ZCode Helper (Renderer).app/Contents/MacOS/ZCode Helper (Renderer)\n", 100);
+  assert.equal(p1.rows.get(4242).ident, L);
+  assert.equal(p1.rows.get(4242).name, "ZCode Helper (Renderer)", "lstart 之后的 comm 整体保留（含空格）再取基名");
+  const zh = "六 11月/28 23:46:43 2026";   // 中文区域下 ps 的 lstart：同样是 5 个空白分隔字段
+  const p2 = I.rcParsePsTree("  4242   100   1234   0:01.50 " + zh + " /usr/bin/python3.12\n", 100);
+  assert.equal(p2.rows.get(4242).ident, zh, "中文区域只有 4 个字段：按年字段切，不按字段数、不按英文月名");
+  assert.equal(p2.rows.get(4242).name, "python3.12");
+  const p3 = I.rcParsePsTree("    7     1     100   0:00.01 Sun Nov  1 00:00:00 2026 /sbin/launchd\n", 1);   // 个位数日：Nov 与 1 之间两个空格
+  assert.equal(p3.rows.get(7).ident, "Sun Nov  1 00:00:00 2026");
+  assert.equal(p3.rows.get(7).name, "launchd");
+  const p4 = I.rcParsePsTree("    8     1     100   0:00.01 - /usr/libexec/kextd\n", 1);   // 取不到创建时刻（横线）
+  assert.equal(p4.rows.get(8).ident, "");
+  assert.equal(p4.rows.get(8).name, "kextd");
+  const p4b = I.rcParsePsTree("    9     1     100   0:00.01 - kextd\n", 1);
+  assert.equal(p4b.rows.get(9).ident, "");
+  assert.equal(p4b.rows.get(9).name, "kextd", "横线不混进可执行名");
+  const pAm = I.rcParsePsTree("    9     1     100   0:00.01 Mon Nov 30 11:23:45 PM 2026 /Applications/X.app/Contents/MacOS/X\n", 1);   // 12 小时制：多一个字段
+  assert.equal(pAm.rows.get(9).ident, "Mon Nov 30 11:23:45 PM 2026");
+  assert.equal(pAm.rows.get(9).name, "X");
+  const pYmd = I.rcParsePsTree("   10     1     100   0:00.01 一 28/11/2026 23:46:43 /sbin/launchd\n", 1);   // 年在月日里：仍认得出
+  assert.equal(pYmd.rows.get(10).ident, "一 28/11/2026 23:46:43");
+  assert.equal(pYmd.rows.get(10).name, "launchd");
+  const p5 = I.rcParsePsTree("  300   200   1234   0:01.00 new-kid\n", 100);   // 不带 lstart 的旧格式行
+  assert.equal(p5.rows.get(300).ident, "");
+  assert.equal(p5.rows.get(300).name, "new-kid");
+});
+
+test("进程树：同名进程复用同一 pid（创建时刻不同）不拿旧进程的累计当基线——即使计数没有倒退", async () => {
+  elTree("darwin");
+  const t0 = Date.now() - 3600 * 1000;
+  EL.rootPid = 100;
+  EL.app = fakeApp([[proc(100, "Browser", t0, 10, 0, 1000)]]);
+  const T1 = PS_HEAD("1:00.00", "0:30.00", "0:12.50", "0:05.00");
+  const OLD_ROW = "  200   100   10000   0:09.00 " + LSTART + " task-node";
+  const NEW_ROW = "  200   100   10000   0:09.00 Sun Nov 29 10:00:00 2026 task-node";   // 同 pid 同名、另一个创建时刻，累计比旧进程还多
+  const T2 = PS_HEAD("1:00.04", "0:30.00", "0:12.50", "0:09.00").replace(OLD_ROW, NEW_ROW);
+  assert.notEqual(T2, PS_HEAD("1:00.04", "0:30.00", "0:12.50", "0:09.00"), "harness sanity: 替换命中");
+  const T3 = T2.replace("0:09.00 Sun Nov 29", "0:10.00 Sun Nov 29");
+  EL.ps = psQueue([T1, T2, T3]);
+  const client = await runKeys(["cpu:electron"]);
+  try {
+    const s1 = await waitSample(client, "cpu:electron");
+    assert.equal(s1.state, "loading");
+    const s2 = await nextTick(client, "cpu:electron", s1);
+    assert.equal(s2.state, "ok");
+    assert.equal(s2.values.procs, 4);
+    assert.equal(s2.values.counted, 3, "200 是换了创建时刻的新进程：本拍只建基线（只按 pid+可执行名当键会把 +4 秒算进来）");
+    const s3 = await nextTick(client, "cpu:electron", s2);
+    assert.equal(s3.state, "ok");
+    assert.equal(s3.values.counted, 4, "下一拍从新基线起计");
+  } finally { client.dispose(); elReset(); }
 });
 
 test("进程树：/proc/<pid>/stat 行解析（comm 含空格括号；ppid、tick、starttime）", () => {

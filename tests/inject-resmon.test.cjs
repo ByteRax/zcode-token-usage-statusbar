@@ -364,15 +364,27 @@ test("resmon-log-append redacts every absolute path form to the placeholder (m-4
     "win2 C:/Users/bob/x",
     "unc \\\\srv\\share\\file.txt",
     "home ~/.zcode/cli/db.sqlite",
-    "keep /relative/only",
+    "gen /relative/only",
+    "tmp /tmp/zusage-x/report.txt",
+    "vol /Volumes/Data/Users/carol/proj/a.ts:12",
+    "存储（/Volumes/Data/Users/carol/db.sqlite）完成",
+    "之后：/opt/homebrew/bin/node",
+    "收尾，/tmp/zusage-x/y.log",
+    "opt=/opt/homebrew/bin/node",
+    "json {\"db\":\"/var/folders/ab/_/T/x/y.sqlite\"}",
     "plain text",
+    "and/or",
+    "I/O",
+    "读/写",
+    "ratio 12/5",
+    "A / B",
     "sp /Users/a b/App Support/ZCode/logs/x.log end",
     "win C:\\Users\\a b\\App Data\\x.log end",
     "prose /Users/alice then the app crashed",
   ] }, makeWc(1));
-  assert.deepEqual(deliveries.at(-1).result, { ok: true, written: 12, dropped: 0 });
+  assert.deepEqual(deliveries.at(-1).result, { ok: true, written: 24, dropped: 0 });
   const rows = fs.readFileSync("/rt/resmon-log/resmon-" + localDay(sb) + ".jsonl", "utf8").split("\n");
-  assert.deepEqual(rows.slice(0, 12), [
+  assert.deepEqual(rows.slice(0, 24), [
     "cfg <path> end",
     "see <path>",
     "sys <path>",
@@ -380,12 +392,24 @@ test("resmon-log-append redacts every absolute path form to the placeholder (m-4
     "win2 <path>",
     "unc <path>",
     "home <path>",
-    "keep /relative/only",
+    "gen <path>",
+    "tmp <path>",
+    "vol <path>:12",
+    "存储（<path>）完成",
+    "之后：<path>",
+    "收尾，<path>",
+    "opt=<path>",
+    "json {\"db\":\"<path>\"}",
     "plain text",
+    "and/or",
+    "I/O",
+    "读/写",
+    "ratio 12/5",
+    "A / B",
     "sp <path> end",
     "win <path> end",
     "prose <path> then the app crashed",
-  ], "六种绝对路径形态逐一替换；含空格路径整体替换；相对路径、没有分隔符的散文词保留");
+  ], "六种绝对路径形态逐一替换；任意绝对路径（/tmp、/Volumes、/opt、/var）同样替换且边界字符保留；含空格路径整体替换；散文里的斜杠保留");
 });
 
 /* review/12 r2：报告目录根守卫与日志清理同款——根是符号链接时不跟随（不写、不删） */
@@ -399,6 +423,29 @@ test("symlinked report root: save refuses and sweep skips entirely", async () =>
   sb.resmonReportSweep("/rt/resmon-reports");
   assert.equal(fs.existsSync(old), true, "根目录是符号链接 → 清理整体跳过");
   assert.equal(fs.readdirSync("/elsewhere/reports").some((n) => n.indexOf(".tmp-") === 0), false, "不留临时文件");
+});
+
+/* review/12 r2：保存中断（临时文件写完、替换前退出）留下的半成品过龄后随例行清理删掉；新鲜的与不认识的文件不碰 */
+test("report sweep removes stale interrupted-save temp files only after they age out", () => {
+  const { sb, fs } = makeSandbox();
+  fs.addDir("/rt/resmon-reports");
+  const stale = "/rt/resmon-reports/.tmp-4242-1700000000000-resource-report-20200101-000000.txt";
+  const fresh = "/rt/resmon-reports/.tmp-4242-1700000000001-resource-report-20200101-000000.txt";
+  const foreign = "/rt/resmon-reports/.tmp-someone-else.txt";
+  const odd = "/rt/resmon-reports/.tmp-4242-1700000000002-notes.txt";
+  fs.addFile(stale, { size: 5, mtimeMs: Date.now() - 11 * 60 * 1000 });
+  fs.addFile(fresh, { size: 5, mtimeMs: Date.now() - 60 * 1000 });
+  fs.addFile(foreign, { size: 5, mtimeMs: Date.now() - 30 * DAY });
+  fs.addFile(odd, { size: 5, mtimeMs: Date.now() - 30 * DAY });
+  sb.resmonReportSweep("/rt/resmon-reports");
+  assert.equal(fs.existsSync(stale), false, "过龄的半成品删掉");
+  assert.equal(fs.existsSync(fresh), true, "10 分钟内的不碰（可能另一个实例正在写）");
+  assert.equal(fs.existsSync(foreign), true, "不在本插件命名规则内的 .tmp- 文件绝不删");
+  assert.equal(fs.existsSync(odd), true, "前缀像但不是报告名的 .tmp- 文件不删");
+  // 正常保存不留临时文件，且保存自身触发的清理不误删刚写的报告
+  const saved = sb.resmonReportSave("report body");
+  assert.equal(fs.readdirSync("/rt/resmon-reports").some((n) => n.indexOf(".tmp-") === 0), true, "只剩那个新鲜临时文件");
+  assert.equal(fs.existsSync(saved), true);
 });
 
 test("resmon-log-append rotates at 5MB per file", async () => {
@@ -676,7 +723,11 @@ test("resmon-probe validates timeoutMs on win32 before spawning anything", async
   const { sb, deliveries, execCalls } = makeSandbox({ process: { platform: "win32" } });
   await sb.handleResmonRequest({ action: "resmon-probe", timeoutMs: "fast" }, makeWc(1));
   await sb.handleResmonRequest({ action: "resmon-probe", timeoutMs: 99999 }, makeWc(1));
-  assert.equal(deliveries.filter((d) => d.result.ok === false).length, 2);
+  for (const ms of [10, 49.9]) {   // 下限 50ms：太短的探针测不出消息泵时延
+    await sb.handleResmonRequest({ action: "resmon-probe", timeoutMs: ms }, makeWc(1));
+    assert.equal(deliveries.at(-1).result.error, "invalid timeoutMs", ms + "ms：拒绝原因是参数非法（不是后面的 no window handle）");
+  }
+  assert.equal(deliveries.filter((d) => d.result.ok === false).length, 4);
   assert.equal(execCalls.length, 0, "非法入参零副作用");
 });
 
@@ -1023,4 +1074,21 @@ test("serve track/untrack throwing relay keeps resident lifecycle intact (m-1)",
   proc.handlers.close();
   assert.equal(sb.pyRes, null, "untrack 抛错不阻断收尾");
   assert.deepEqual(done, [null], "等待方照常放行");
+});
+
+/* 首轮审查漏网变异补强：日志目录根是符号链接 → 清理整体跳过（与报告目录同款） */
+test("symlinked log root: the budget/retention sweep skips entirely", async () => {
+  const { sb, fs } = makeSandbox();
+  fs.addDir("/elsewhere/log");
+  const old = "/elsewhere/log/resmon-20200101.jsonl";
+  fs.addFile(old, { size: 5 * 1024 * 1024, mtimeMs: Date.now() - 30 * DAY });
+  fs.addLink("/rt/resmon-log", "/elsewhere/log");
+  await enableLog(sb, { budgetMB: 20, retentionDays: 14 });
+  let listings = 0;
+  const realReaddir = fs.readdirSync;
+  fs.readdirSync = (p) => { listings++; return realReaddir(p); };
+  try { sb.resmonLogSweep(Date.now() + 60000); } finally { fs.readdirSync = realReaddir; }   // 直接调清理
+  assert.equal(listings, 0, "根目录是符号链接 → 清理在列目录之前就整体跳过");
+  assert.equal(fs.existsSync(old), true);
+  assert.equal(fs.mutations.filter((m) => m[0] === "unlink").length, 0, "零删除");
 });

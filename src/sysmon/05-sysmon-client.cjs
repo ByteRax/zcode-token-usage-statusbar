@@ -8,6 +8,9 @@ function createSysmonClient(opts) {
   const diskFn = (opts && typeof opts.diskFn === "function") ? opts.diskFn : sampleDisk;
   /* V2 采集器注入缝：缺省取 03/04 分片登记的 RC_COLLECTORS（单测传替身，不触真实系统命令） */
   const collectors = (opts && Array.isArray(opts.collectors)) ? opts.collectors : RC_COLLECTORS;
+  /* 宿主用量库路径来源：inject-main 传入的是与统计链同源的解析结果（resolveHostDbDir 四层宿主会话库镜像）；
+   * 独立运行不传，04 分片回落内置的 env → HOME 镜像（2026-11-30 审查：不再让采样器自己抄第四份解析） */
+  RC_EL.hostDbFile = opts && typeof opts.hostDbFile === "function" ? opts.hostDbFile : null;   // 每次建实例都定死：不沿用同模块里上一个实例的来源
   let cfg = normalizeSysmonConfig(null);
   let rc = null;   // V2 采集需求：订阅者协商 proto:2 才有；为 null 时整个服务按 V1 行为运行
   let projectPath = "";
@@ -422,7 +425,7 @@ module.exports = {
   /* 纯函数导出（单测注入文本/计数，不碰真实系统）： */
   _internals: {
     cpuUsageFromTicks, cpuSnapshot, loadavgOr,
-    parseMemInfo, parseSwapusage, parseVmStat, readSwap,
+    parseMemInfo, parseSwapusage, parseVmStat, readSwap, memFromVmStat,
     parseProcMounts, parseDfLocal, longestMountPrefix, pickProjectMount, volNameOf, pathDriveMount, statfsWithTimeout,
     sampleMem, sampleDisk, pickVolumes, resolveProjectMount, statWithTimeout, darwinVolAllowed, apfsContainerOf, markDarwinContainer,
     /* 资源中心 V2（specs/resource-performance-center.md） */
