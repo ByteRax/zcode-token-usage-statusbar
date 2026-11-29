@@ -316,6 +316,9 @@ test("宿主用量库路径：宿主给了同源解析就用它；独立运行�
     return statted.filter((p) => p.endsWith("db.sqlite"));
   };
   const setEnv = (pairs) => { delete process.env.ZCODE_SESSION_DB_PATH; delete process.env.ZCODE_SESSION_DB; for (const [k, v] of pairs) process.env[k] = v; };
+  /* 内置镜像经 rcPathJoin（恒 "/" 连接）拼 HOME：Windows 上是混合分隔符，对 fs 调用等价——
+   * 语义断言按 normalize 对齐，不锁分隔符 cosmetics。 */
+  const normAll = (rows) => rows.map((p) => path.normalize(p));
   try {
     EL.here = dir; EL.pluginCache = path.join(dir, "missing-cache");
     // 1) 宿主来源优先：env 里另有一个值也不看
@@ -325,23 +328,29 @@ test("宿主用量库路径：宿主给了同源解析就用它；独立运行�
     EL.hostDbFile = () => "/stale/previous-instance/db.sqlite";
     assert.deepEqual(await run({ hostDbFile: () => "/host/resolved/db.sqlite" }), ["/host/resolved/db.sqlite"], "新建实例的来源覆盖缝上的旧值");
     assert.deepEqual(await run({ hostDbFile: () => "" }), ["/env/should-not-win/db.sqlite"], "宿主解析不出（空串）→ 回落内置镜像");
-    // 2) 独立运行：键序在后的别名胜出
-    setEnv([["ZCODE_SESSION_DB_PATH", "/first/db.sqlite"], ["ZCODE_SESSION_DB", "/second/db.sqlite"]]);
-    assert.deepEqual(await run(), ["/second/db.sqlite"], "不传来源 → 内置镜像；后到的别名胜出（与 zusage.resolve_db_path / resolveHostDbDir 同序）");
-    setEnv([["ZCODE_SESSION_DB", "/second/db.sqlite"], ["ZCODE_SESSION_DB_PATH", "/first/db.sqlite"]]);
-    assert.deepEqual(await run(), ["/first/db.sqlite"]);
+    // 2) 独立运行：键序在后的别名胜出。期望按运行时实际枚举序推导：Windows 的 process.env 按环境块
+    //    序（OS 排序）枚举，POSIX 按插入序枚举——断言不能写死具体别名，只能锁定「枚举序靠后者胜出」。
+    const lastAlias = () => Object.keys(process.env).filter((k) => k === "ZCODE_SESSION_DB_PATH" || k === "ZCODE_SESSION_DB").pop();
+    const LAST = lastAlias();
+    const OTHER = LAST === "ZCODE_SESSION_DB" ? "ZCODE_SESSION_DB_PATH" : "ZCODE_SESSION_DB";
+    setEnv([[OTHER, "/first/db.sqlite"], [LAST, "/second/db.sqlite"]]);
+    assert.deepEqual(await run(), [process.env[lastAlias()]], "不传来源 → 内置镜像；枚举序靠后的别名胜出（与 zusage.resolve_db_path / resolveHostDbDir 同序）");
+    setEnv([[LAST, "/second/db.sqlite"], [OTHER, "/first/db.sqlite"]]);
+    assert.deepEqual(await run(), [process.env[lastAlias()]], "胜者始终是设置后的枚举序靠后者（POSIX=插入序、Windows=环境块排序序）");
     // 3) 后到的是空值 → 弃用整个 env 来源，回落 HOME 默认库
-    setEnv([["ZCODE_SESSION_DB_PATH", "/first/db.sqlite"], ["ZCODE_SESSION_DB", ""]]);
-    assert.deepEqual(await run(), [homeDb], "空值弃用整个 env 来源（不是「取前一个非空的」）");
-    setEnv([["ZCODE_SESSION_DB_PATH", "/first/db.sqlite"], ["ZCODE_SESSION_DB", "   "]]);
-    assert.deepEqual(await run(), [homeDb], "纯空白等同空");
+    setEnv([[OTHER, "/first/db.sqlite"], [LAST, ""]]);
+    assert.deepEqual(normAll(await run()), [homeDb], "靠后别名是空值 → 弃用整个 env 来源（不是「取前一个非空的」）");
+    setEnv([[OTHER, "/first/db.sqlite"], [LAST, "   "]]);
+    assert.deepEqual(normAll(await run()), [homeDb], "纯空白等同空");
     // 4) 只认 ~ 展开与绝对路径
     setEnv([["ZCODE_SESSION_DB_PATH", "~/custom/db.sqlite"]]);
-    assert.deepEqual(await run(), [path.join(os.homedir(), "custom", "db.sqlite")]);
+    assert.deepEqual(normAll(await run()), [path.join(os.homedir(), "custom", "db.sqlite")]);
     setEnv([["ZCODE_SESSION_DB_PATH", "relative/db.sqlite"]]);
-    assert.deepEqual(await run(), [homeDb], "相对路径无法镜像 → 回落");
+    assert.deepEqual(normAll(await run()), [homeDb], "相对路径无法镜像 → 回落");
     setEnv([["ZCODE_SESSION_DB_PATH", "~/db.sqlite"], ["ZCODE_SESSION_DB", "relative/x.sqlite"]]);
-    assert.deepEqual(await run(), [homeDb], "后到的相对路径同样弃用整个 env 来源");
+    assert.deepEqual(normAll(await run()), LAST === "ZCODE_SESSION_DB_PATH"
+      ? [path.join(os.homedir(), "db.sqlite")]
+      : [homeDb], "靠后别名是 ~ 则展开生效；是相对路径则弃用整个 env 来源回落 HOME");
   } finally {
     setEnv([]); elReset();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -403,6 +412,7 @@ test("storage:plugin：用量库只 stat 不读、shared:true；.pre-/.tmp- 归 
 });
 
 test("插件子进程（macOS ps 口径）：pcpu/rss/行内容、消失即摘除、无子进程有效 0", async () => {
+  EL.platform = "darwin";   // 钉住 ps 分支：省略时按 process.platform 走，Windows 上 probe 无 darwin/win32 实现会恒 unavailable
   EL.ps = async () => ({ error: null, stdout: process.pid + "  12.5  20480  00:01:00\n" });
   relay.children.set(999999998, { born: Date.now() - 5000 });              // 已退出的 pid（ESRCH）
   relay.children.set(process.pid, { born: Date.now() - 61000, id: "serve" });
@@ -425,6 +435,7 @@ test("插件子进程（macOS ps 口径）：pcpu/rss/行内容、消失即摘�
     assert.equal(relay.children.has(999999998), false, "查不到的子进程从 relay 摘除");
     assert.equal(relay.children.has(process.pid), true);
   } finally { client.dispose(); elReset(); }
+  EL.platform = "darwin";   // 第二半段同样钉住 ps 分支（win32 下 cpu/processes:plugin 按规格 unavailable）
   const client2 = await runKeys(["cpu:plugin", "processes:plugin"]);
   try {
     const cpu2 = await waitSample(client2, "cpu:plugin");
@@ -1223,7 +1234,7 @@ test("GPU 设备利用率同拍共享：gpu:system 与 gpu:electron 一拍只读
    * 谁先调用共享读数都不会碰真实 ioreg */
   const hadCmd = "rcSysCmd" in I, prevCmd = I.rcSysCmd;
   const fsp = require("fs").promises;
-  I.rcSysCmd = { run: (cmd, args) => EL.ps(cmd, args, 0), readText: (q) => fsp.readFile(q, "utf8"), listDir: (q) => fsp.readdir(q) };
+  I.rcSysCmd = { platform: "darwin", run: (cmd, args) => EL.ps(cmd, args, 0), readText: (q) => fsp.readFile(q, "utf8"), listDir: (q) => fsp.readdir(q) };   // platform 钉住：03 分片 gpu:system 否则按 process.platform 走 CIM 分支
   const client = await runKeys(["gpu:system", "gpu:electron"]);
   try {
     const s1 = await waitSample(client, "gpu:electron");

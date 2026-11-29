@@ -610,8 +610,10 @@ function pathDriveMount(p) {
 /* macOS 分支按真机实测口径（规格见 specs/resource-metrics.md）：
  * netstat -ibn 只取 <Link#N> 行且仅 ^en\d+$（lo/utun/awdl/llw/bridge/ap/anpi/nan 不进主值）、
  * ioreg IOBlockStorageDriver 排除磁盘镜像实例、IOAccelerator 逐设备分列不相加、AppleSmartBattery 的
- * 65535 是「未知/不适用」哨兵、ps -axo pid= 只计数。Linux / Windows 分支为设计口径，
- * 未实机验证。命令一律 execFile 参数数组（复用 runCmd：超时 + 1MB maxBuffer）；差分过 rcDelta
+ * 65535 是「未知/不适用」哨兵、ps -axo pid= 只计数。Windows 分支 2026-11-30 于 Windows 11 实机核验：
+ * CIM 网络字节计数只有 *Persec 字段名（详见 RC_WIN_CIM 注释）、GPU 用 Formatted 类、电池 71582788 是
+ * 实测未知哨兵、管道输出须首句钉 UTF-8（中文 Windows cp936 否则乱码）；Linux 分支为设计口径。
+ * 命令一律 execFile 参数数组（复用 runCmd：超时 + 1MB maxBuffer）；差分过 rcDelta
  * 三道门、计数器回退按源粒度重置；不输出完整路径 / URL / 用户内容，系统进程只计数不列明细。 */
 /* 命令与文件访问统一经 rcSysIo()：生产走 RC_SYS_CMD（runCmd / fs.promises）；单测以
  * mod._internals.rcSysCmd = { run, readText, listDir, platform? } 运行时覆盖（platform 字段仅供
@@ -633,14 +635,20 @@ const RC_SYS_RETRY_MS = 600000;   // 稳定结论（无传感器 / 无电池 / C
  * 语言变化，禁用）。类不存在（CIM 报 not found / InvalidClass）→ unavailable + retryMs；其余失败 →
  * error（调度器按连续失败指数退避）。 */
 const RC_WIN_CIM = {
-  network: "Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface | Where-Object { $_.Name -notmatch '^Loopback|^isatap|^TAP|^vEthernet' } | ForEach-Object { \"{0}|{1}|{2}\" -f $_.Name, $_.BytesReceived, $_.BytesSent }",
-  diskIo: "Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk | Where-Object { $_.Name -ne '_Total' } | ForEach-Object { \"{0}|{1}|{2}\" -f $_.Name, $_.DiskBytesRead, $_.DiskBytesWrite }",
-  gpu: "Get-CimInstance Win32_PerfRawData_GPUPerformanceCounters_GPUEngine | Where-Object { $_.Name -match 'engtype_3D' } | ForEach-Object { \"{0}|{1}\" -f $_.Name, $_.UtilizationPercentage }",
+  /* 字段名以真实 CIM 类为准（2026-11-30 Windows 11 实测）：Tcpip_NetworkInterface 只有 *Persec 后缀的
+   * 原始累计字节计数（BytesReceived/BytesSent 不存在，取到 $null 会经 Number("") 变假 0）；
+   * PerfDisk_PhysicalDisk 同理是 DiskReadBytesPersec/DiskWriteBytesPersec。GPU 用 Formatted 类：
+   * Raw 类的 UtilizationPercentage 是原始累计（实测 2.7e9 ≫ 100），Formatted 才是 0–100 的当拍百分比。 */
+  network: "Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface | Where-Object { $_.Name -notmatch '^Loopback|^isatap|^TAP|^vEthernet' } | ForEach-Object { \"{0}|{1}|{2}\" -f $_.Name, $_.BytesReceivedPersec, $_.BytesSentPersec }",
+  diskIo: "Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk | Where-Object { $_.Name -ne '_Total' } | ForEach-Object { \"{0}|{1}|{2}\" -f $_.Name, $_.DiskReadBytesPersec, $_.DiskWriteBytesPersec }",
+  gpu: "Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine | Where-Object { $_.Name -match 'engtype_3D' } | ForEach-Object { \"{0}|{1}\" -f $_.Name, $_.UtilizationPercentage }",
   battery: "Get-CimInstance Win32_Battery | ForEach-Object { \"{0}|{1}|{2}\" -f $_.EstimatedChargeRemaining, $_.BatteryStatus, $_.EstimatedRunTime }",
   os: "Get-CimInstance Win32_OperatingSystem | ForEach-Object { \"{0}\" -f $_.NumberOfProcesses }",
 };
 function rcRunCimWin(io, query) {
-  return io.run("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", query], 5000);
+  /* 首句钉 UTF-8 输出：中文 Windows（cp936）管道默认按 OEM 代码页编码，网卡名等非 ASCII 文本
+   * 到 Node 侧按 UTF-8 解码即乱码（实测 "以太网" → 替换符）；数字字段不受影响，但明细名可读。 */
+  return io.run("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + query], 5000);
 }
 function rcCimFailure(res) {
   if (res && !res.error && !String(res.stderr || "").trim()) return null;   // 成功（含空结果 = 无实例，如无电池）
@@ -852,8 +860,8 @@ async function rcSampleDiskIoSystem(ctx) {
 /* ---------- gpu:system（组 gpu）。macOS ioreg IOAccelerator（-d 1 只取实例自身）：PerformanceStatistics
  * 里 "Device Utilization %"（键名含括号需转义）与 "In use system memory (driver)"（统一内存下空闲为
  * 0，无独立 VRAM）。逐设备分列不相加；质量 partial（空闲机未在负载下验证数值正确性）。
- * Windows GPUEngine 的 UtilizationPercentage 是原始累计、多引擎求和会双计 → 取 engtype_3D 实例最大
- * 原始值（未差分换算，语义未实机验证，partial 兜底）。 */
+ * Windows GPUEngine 用 Formatted 类的当拍 UtilizationPercentage（Raw 类是原始累计，实测 2.7e9 ≫ 100，
+ * 2026-11-30 实机核验）；多引擎/多进程求和会双计 → 取 engtype_3D 实例最大值，partial 兜底。 */
 function rcParseIoregIoaccelerator(txt) {
   const text = String(txt || "");
   const re = /^[\s|+]*\+-o (\S+)\s+<class \S+/gm;
@@ -927,7 +935,7 @@ async function rcSampleGpuSystem(ctx) {
     const res = await rcRunCimWin(io, RC_WIN_CIM.gpu);
     const fail = rcCimFailure(res);
     if (fail) return fail;
-    let util = null;   // 多引擎/多进程求和会双计 → 取 engtype_3D 原始值最大者（未实机验证）
+    let util = null;   // 多引擎/多进程求和会双计 → 取 engtype_3D 实例当拍百分比最大者（Formatted 类 0–100，2026-11-30 实机核验）
     for (const row of rcParseCimRows(res.stdout, 2)) {
       if (row[0].indexOf("engtype_3D") < 0) continue;   // 仅 3D 引擎实例（查询与解析双保险）
       const v = Number(row[1]);
@@ -992,8 +1000,9 @@ async function rcSampleTemperatureSystem(ctx) {
  * 同名键（ChargerData.IsCharging=0）盖掉顶层值；TimeRemaining=65535 是「未知/不适用」哨兵 → null；
  * 功率 W = |Voltage(mV) × InstantAmperage(mA)| / 1e6。无节点或缺 CurrentCapacity → notApplicable
  * （比按机型名猜测稳）。Linux /sys/class/power_supply/BAT*，power_now(µW) 优先于 voltage_now(µV) ×
- * current_now(µA)。Windows Win32_Battery：BatteryStatus 6–9 = Charging*（文档枚举，未实机验证），
- * EstimatedRunTime 0xFFFFFFFF = 未知 → null。 */
+ * current_now(µA)。Windows Win32_Battery：BatteryStatus 6–9 = Charging*（文档枚举；2026-11-30 实机
+ * UPS 实例 status=2/AC、外接供电判定与枚举一致），EstimatedRunTime 0xFFFFFFFF 与 71582788（2^32/60，
+ * 驱动侧实测未知哨兵）→ null。 */
 function rcIoregTopKeys(txt) {
   const keys = {};
   for (const line of String(txt || "").split("\n")) {
@@ -1078,7 +1087,9 @@ async function rcSampleBatterySystem(ctx) {
     if (!rows.length) return { state: "notApplicable", reason: "no-battery", unit: "percent", retryMs: RC_SYS_RETRY_MS };
     const level = Number(rows[0][0]), status = Number(rows[0][1]);
     let tr = Number(rows[0][2]);
-    if (!isFinite(tr) || tr === 4294967295 || tr < 0) tr = null;   // 0xFFFFFFFF = 未知
+    /* 0xFFFFFFFF 是文档未知哨兵；71582788 = 2^32/60 向下取整，是驱动侧「未知/满电」的实测哨兵
+     * （2026-11-30 台式机 UPS 实例返回该值，若放行会显示「剩余 136 年」） */
+    if (!isFinite(tr) || tr === 4294967295 || tr === 71582788 || tr < 0) tr = null;
     info = {
       level: isFinite(level) ? Math.min(100, Math.max(0, level)) : null,
       charging: isFinite(status) ? status >= 6 && status <= 9 : null,

@@ -14542,7 +14542,7 @@ function zuRcScrub(text) {
   /* Unix 根路径（含 /Volumes /private/var /tmp 等）整体替换；含空格段仅在「空格 + 段名 + /」
    * 时并入同一路径（如 App Support/x、My Disk/d.bin），纯散文词后无 / 不吞，防误吃普通句子。 */
   s = s.replace(/\/(?:Users|home|Volumes|private|var|tmp|etc|opt|usr)\/[^\s"'<>）)】。，；]+(?: [^\s"'<>）)】。，；]+\/[^\s"'<>）)】。，；]*)*/g, ZU_RC_REP_PATH_PH);
-  s = s.replace(/~\/[^\s"'<>）)】。，；]+/g, ZU_RC_REP_PATH_PH);
+  s = s.replace(/~[\\/][^\s"'<>）)】。，；]+/g, ZU_RC_REP_PATH_PH);   // ~[\\/]：Windows 波浪线反斜杠形态（2026-11-30 审查）
   s = s.replace(/\b((?:[A-Za-z0-9_-]+_)?(?:key|token|secret|password|authorization|apikey|api_key))[=:]\S+/gi, "$1=" + ZU_RC_REP_KEY_PH);
   s = s.replace(/Bearer\s+\S+/gi, "Bearer " + ZU_RC_REP_KEY_PH);
   return s;

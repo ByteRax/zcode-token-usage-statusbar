@@ -299,7 +299,8 @@ class CacheAndListingTests(unittest.TestCase):
             self.assertEqual(c["paths"], ["victim.jsonl"])
             self.assertEqual(agg["sessions"], 2)                  # keep 未被重读但仍在
             new_body = json.dumps(self.session_rows(req="r4")[1]) + "\n"
-            keep.write_text(new_body, encoding="utf-8")
+            with keep.open("w", encoding="utf-8", newline="") as f:   # newline=""：Windows 文本模式 \n→\r\n 会虚增字节数
+                f.write(new_body)
             self.assertEqual(len(new_body), keep.stat().st_size)  # 同 size，内容不同
             bump_mtime(keep)
             with count_opens() as c:

@@ -501,6 +501,15 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(out.count("    - case "), check_all.MAX_FAILURE_NAMES)
         self.assertIn(f"…另有 5 个", out)
 
+    def test_kill_uses_a_portable_signal(self):
+        """_kill 直呼路径的信号必须全平台存在：被改回裸 signal.SIGKILL 时，Windows 上
+        signal 属性查找先于 os.kill 抛 AttributeError（不在 except OSError 内）——本用例直
+        接调 _kill（os.kill 打桩）把它钉死。"""
+        killed = []
+        with mock.patch.object(check_all.os, "kill", side_effect=lambda pid, sig: killed.append((pid, sig))):
+            check_all._kill(4321)
+        self.assertEqual(killed, [(4321, check_all._KILL_SIGNAL)])
+
     def test_one_fat_grandchild_terminates_the_whole_suite_tree(self):
         # 2026-11-28：node --test 的测试子进程失控，只盯运行器看不到它，只杀运行器它还会被过继给 launchd 继续跑
         killed, recorder = _kill_recorder()
@@ -672,6 +681,7 @@ class CheckAllWatchdogTests(_HandlerLeakGuard, unittest.TestCase):
             self.assertIsNone(check_all.ps_table())
         run.assert_not_called()
 
+    @unittest.skipIf(os.name == "nt", "ps_table 是 POSIX 专用（Windows 恒返回 None，不走 ps 解析）")
     def test_process_table_keeps_the_first_row_per_pid(self):
         # 命令文本里带换行时 ps 把它拆到下一行，续行若恰好长得像进程行就与原 pid 重复：同一 pid 只认第一次出现的
         text = (f"{RUNNER} 1 50 node a.test.cjs\n"

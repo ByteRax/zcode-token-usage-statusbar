@@ -326,12 +326,12 @@ function zuRcConflictHtml(signals)
 | action | 入参 | 结果 | 约束 |
 |---|---|---|---|
 | `resmon-log-config` | `{ enabled, budgetMB, retentionDays }`（预算取离散档位，天数 1–30） | `{ ok, log }` | 诊断日志启停；默认关 |
-| `resmon-log-append` | `{ lines }`（条数与单行长度有上限） | `{ ok, written, dropped }` | 未启用拒写；URL / 凭据 / 控制字符整行丢弃，任意绝对路径（位于起始边界的 `/…`、`~/…`、盘符、UNC，含带空格的路径）替换 `<path>`——起始边界含常见全角标点，路径本体遇到全角标点即止；散文里的 and/or、读/写、12/5 不动；按日轮转、预算与保留清理只碰白名单文件名，根目录是符号链接时整体跳过 |
+| `resmon-log-append` | `{ lines }`（条数与单行长度有上限） | `{ ok, written, dropped }` | 未启用拒写；URL / 凭据 / 控制字符整行丢弃，任意绝对路径（位于起始边界的 `/…`、`~…`（正/反斜杠）、盘符（`\b` 左边界，`file:` 词尾不误吞）、UNC，含带空格的路径）替换 `<path>`——起始边界含常见全角标点，路径本体遇到全角标点即止；散文里的 and/or、读/写、12/5 不动；按日轮转、预算与保留清理只碰白名单文件名，根目录是符号链接时整体跳过 |
 | `resmon-log-status` | `{}` | `{ ok, enabled, bytes, files, dropped, budgetMB, retentionDays }` | |
-| `resmon-report-save` | `{ text }`（1B–256KB） | `{ ok, path }` | 运行目录 `resmon-reports/`，`wx` 临时文件 + 原子替换、同秒防覆盖；保留最近 20 份；保存中断留下的 `.tmp-` 半成品过龄 10 分钟后随例行清理删掉；根目录是符号链接时拒写 |
+| `resmon-report-save` | `{ text }`（1B–256KB） | `{ ok, path }` | 运行目录 `resmon-reports/`，`wx` 临时文件 + 原子替换、同秒防覆盖；保留最近 20 份；保存中断留下的 `.tmp-` 半成品过龄 10 分钟后随例行清理删掉；根目录是符号链接时拒写；落盘前过一遍主进程路径脱敏（与日志链同强度兜底，2026-11-30 审查：渲染端 `zuRcScrub` 为单层且弱于主进程版） |
 | `resmon-lagfix-scan` | `{}` | `{ ok, installed, pending, optout, asarMarked, asarCached }`（四项各 `true/false/null`，null = 读不到、未知；`asarCached` = 本次归档结论是复用缓存） | 只读；渲染端并入冲突门（`static-*` 信号，未知按存在）。`asarMarked` 经 `original-fs` 读归档本体（Electron 的 `fs` 把 `*.asar` 当目录），并按归档身份（路径 + 大小 + mtime）缓存：身份不变不再重读，请求只剩一次 stat |
 | `resmon-migrate-read` | `{ source: "lagfix-settings" }` | 只读镜像或 `{ ok:false, error }` | 迁移预览的回退来源；永不写入外部键 |
-| `resmon-probe` | `{ timeoutMs }`（50–2000） | `{ ok, p50Ms, maxMs, samples }` 或 `{ ok:false, error }`：非 Windows `windows-only`；同窗已有探针在途 `probe already running`；被取消 `cancelled`；子进程超时 `probe timed out` | 按来源窗 1 秒频控（**被拒的尝试不盖频控戳**：取消或结算后立刻重跑不必再等 1 秒）；**同窗同时只跑一个探针**（并发两个会互相拖慢消息泵、结果不可用）；总预算 `min(60s, 12 × timeoutMs + 20s)`；win32 未实机 |
+| `resmon-probe` | `{ timeoutMs }`（50–2000） | `{ ok, p50Ms, maxMs, samples }` 或 `{ ok:false, error }`：非 Windows `windows-only`；同窗已有探针在途 `probe already running`；被取消 `cancelled`；子进程超时 `probe timed out` | 按来源窗 1 秒频控（**被拒的尝试不盖频控戳**：取消或结算后立刻重跑不必再等 1 秒）；**同窗同时只跑一个探针**（并发两个会互相拖慢消息泵、结果不可用）；总预算 `min(60s, 12 × timeoutMs + 20s)`。句柄取**发起窗自己**（`BrowserWindow.fromWebContents`，取不到回退首窗——多窗时各窗一个 renderer 消息泵，测首窗会测错目标）；句柄按 int32 符号扩展语义传递（USER 句柄 64 位形式为符号扩展的 32 位值，零扩展在 bit31=1 句柄上静默假 0ms，2026-11-30 审查修复） |
 | `resmon-probe-cancel` | `{}`（其它字段一律忽略） | `{ ok, cancelled:true }` 或 `{ ok:false, error:"no probe in flight" }` | 手动取消（`plans/03`「有超时/取消」）。只作用于**发起请求的来源窗自己**的在途探针（按窗口 id 隔离，取消不到别的窗）：杀子进程，并让在途的 `resmon-probe` 立即回 `cancelled`；之后才到的子进程回调丢弃。在途表每窗至多一项、结算即删。杀失败不回滚取消结论：子进程最晚在总预算内自行结束 |
 | `resmon-caps` | `{}` | `{ ok, caps, log }`；采样器未加载时 `{ ok:false, error }` | 渲染端如实提示需完全重启 |
 
