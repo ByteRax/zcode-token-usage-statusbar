@@ -155,10 +155,14 @@ def projects_root(home=None):
 
 
 def _dir_sentinel(root):
-    """root 下各项目目录的 (ino, dev, mtime_ns, size)。
+    """root 下各项目目录的 (ino, dev, mtime_ns, size, jsonl_n)。
 
-    文件增删/改名必然改动所在目录的 mtime（POSIX/NTFS 语义），所以「子目录集合 +
-    各自 stat」不变 ⇒ 清单里的 .jsonl 集合没变；子目录自身被改写也会让 size/ino 漂移。"""
+    「文件增删/改名必然改动所在目录的 mtime」只在 POSIX 成立：2026-11-30 Windows 11
+    实测 NTFS 的目录 mtime 懒更新——新建/删除文件后 stat 观察不到变化，仅靠目录
+    mtime 的哨兵会把新增 .jsonl 掩盖到 5s 兜底。故在元组尾数另计各目录内的 .jsonl
+    条目数（同帧 scandir 直读 dirent，不逐文件 stat）：增删/改名 .jsonl 必然改变
+    计数；原地覆写不变，由解析键的逐文件 stat 兜住。子目录读不动就跳过该键：下次
+    比较必失配 → 重建，自愈收敛。"""
     out = {}
     try:
         with os.scandir(root) as it:
@@ -166,7 +170,16 @@ def _dir_sentinel(root):
                 try:
                     if entry.is_dir():
                         st = entry.stat()
-                        out[entry.name] = (st.st_ino, st.st_dev, st.st_mtime_ns, st.st_size)
+                        n = -1
+                        try:
+                            with os.scandir(entry.path) as sit:
+                                n = 0
+                                for se in sit:
+                                    if se.name.endswith(".jsonl") and se.is_file():
+                                        n += 1
+                        except OSError:
+                            pass   # 读不动保留 -1：与上一帧比较必失配，触发重建
+                        out[entry.name] = (st.st_ino, st.st_dev, st.st_mtime_ns, st.st_size, n)
                 except OSError:
                     continue   # 单个目录探测失败不拖垮整帧，交给 glob 重建兜底
     except OSError:
