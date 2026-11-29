@@ -1365,3 +1365,25 @@ test('年龄心跳按规则 21 门控：文档隐藏时只续约不重渲染，�
   assert.notEqual(body(ctx).innerHTML, h1, '切回可见后下一拍照常渲染');
   ctx.zuRcTipDispose();
 });
+
+/* ---------- v501 图标尺寸兜底：.zu-rc-tip 作用域内 .zu-rc-ico / .zu-rc-rowic 必须有基础规则 ---------- */
+test('tip 样式兜底图标尺寸：插件页头部与重试按钮里的 SVG 不再因漏配上下文规则被撑满整行（v501）', () => {
+  const src = readOverlayPart('05-resmon-tooltip.js');
+  const a = src.indexOf('var ZU_RC_TIP_STYLE');
+  const b = src.indexOf('function zuRcTipMobile');
+  assert.ok(a > 0 && b > a, '样式块定位失败');
+  const style = src.slice(a, b);
+  const baseIco = style.indexOf('.zu-rc-tip .zu-rc-ico{width:14px;height:14px;flex:none}');
+  const baseRowic = style.indexOf('.zu-rc-tip .zu-rc-rowic{display:flex;align-items:center;gap:5px;min-width:0}');
+  assert.ok(baseIco > 0, '缺 .zu-rc-tip .zu-rc-ico 基础尺寸——zuRcIcon 的 SVG 只有 viewBox 没有宽高，漏配上下文规则就撑满整行（v501 插件页实报）');
+  assert.ok(baseRowic > 0, '缺 .zu-rc-tip .zu-rc-rowic 基础布局');
+  // 基础规则必须排在上下文覆盖之前：.zu-rc-ib / .zu-rc-info 等与基础规则同为两级选择器，特异性打平靠源序取胜
+  for (const later of ['.zu-rc-ib .zu-rc-ico', '.zu-rc-info .zu-rc-ico', '.zu-rc-ev .zu-rc-ico', '.zu-rc-compare .zu-rc-rowic']) {
+    const at = style.indexOf(later);
+    assert.ok(at > baseIco && at > baseRowic, '基础规则须先于 ' + later + ' 出现（后者靠源序覆盖基础值）');
+  }
+  // 插件页头部的真实落点：拼图图标走 .zu-rc-rowic，名称行带省略号（窄宽不挤压右侧徽标）
+  const head = src.indexOf('zuRcIcon("puzzle")');
+  assert.ok(head > 0 && src.slice(Math.max(0, head - 200), head).includes('zu-rc-rowic'), '插件页头部图标未走 .zu-rc-rowic');
+  assert.ok(src.includes('ellipsis;white-space:nowrap">Token Usage Statusbar'), '插件页名称行缺省略号兜底');
+});
