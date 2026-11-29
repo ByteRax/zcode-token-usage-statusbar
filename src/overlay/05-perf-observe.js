@@ -1,4 +1,4 @@
-/* src/overlay/05-perf-observe.js —— 资源中心只读性能观测：帧/长任务/LoAF/滚动/输入/多会话/切换/侧栏/回前台/浏览器/T1/锚点，样本与事件入渲染端共享 store（移植自 specs/zcode-resource-performance-kit/phase0/05-observe-port-design.md） */
+/* src/overlay/05-perf-observe.js —— 资源中心只读性能观测：帧/长任务/LoAF/滚动/输入/多会话/切换/侧栏/回前台/浏览器/T1/锚点，样本与事件入渲染端共享 store（规格见 specs/perf-observe.md） */
 
 /* ---------- 常量（阈值与窗口取 phase0/05 §1 原文；环容量按 240Hz 设计）---------- */
 var ZU_PERF_WINDOW_MS = 30000;          /* 帧统计真实 30s 时间窗（按时间裁剪，不是固定帧数） */

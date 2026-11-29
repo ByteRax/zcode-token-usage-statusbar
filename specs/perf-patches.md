@@ -1,6 +1,6 @@
 # 宿主性能保护补丁（perf-patches）
 
-补丁分域规格。总规格见 [resource-performance-center.md](resource-performance-center.md)，冻结接口见 [resource-center-interfaces.md](resource-center-interfaces.md)（§B.6 的函数名、`appliedState` 枚举以它为准）；分域验收以 [plans/05](zcode-resource-performance-kit/plans/05-test-acceptance.md) 为准。**9 常规＋4 实验＋T1 一律默认关闭（仅观测）**；期望（配置 `requestedEnabled`）与实际（Registry `appliedState`）分离，两者不等时状态行显示 reason。上游默认值只进迁移表，导入不自动开启任何补丁。
+补丁分域规格。总规格见 [resource-performance-center.md](resource-performance-center.md)，冻结接口见 [resource-center-interfaces.md](resource-center-interfaces.md)（§B.6 的函数名、`appliedState` 枚举以它为准）；分域验收以本文 §H 与自动化回归为准。**9 常规＋4 实验＋T1 一律默认关闭（仅观测）**；期望（配置 `requestedEnabled`）与实际（Registry `appliedState`）分离，两者不等时状态行显示 reason。上游默认值只进迁移表，导入不自动开启任何补丁。
 
 ## §A Patch Registry 契约
 

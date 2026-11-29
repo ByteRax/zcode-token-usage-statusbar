@@ -1,6 +1,6 @@
 # 资源指标：口径、平台能力矩阵与采集调度
 
-资源中心数据层分域规格。总规格见 [resource-performance-center.md](resource-performance-center.md)；冻结接口见 [resource-center-interfaces.md](resource-center-interfaces.md)——函数名、字段名、取值以它为准，本文与其冲突时以它为准并在文中注明；分域验收以 [plans/05](zcode-resource-performance-kit/plans/05-test-acceptance.md) 为准。既有 V1 帧语义见 [statusbar-system-status.md](statusbar-system-status.md)，本文不改写 V1 口径。全部开销数字（整机 CPU 增量 < 0.5 个百分点、普通 UI 更新 P95 < 4ms、缓存数 MB 量级、30 分钟无持续泄漏）均为**目标，待实测**，不作为成绩；度量先核对 `document.visibilityState`，隐藏窗口的数据单列。
+资源中心数据层分域规格。总规格见 [resource-performance-center.md](resource-performance-center.md)；冻结接口见 [resource-center-interfaces.md](resource-center-interfaces.md)——函数名、字段名、取值以它为准，本文与其冲突时以它为准并在文中注明；分域验收以本文 §7 与自动化回归为准。既有 V1 帧语义见 [statusbar-system-status.md](statusbar-system-status.md)，本文不改写 V1 口径。全部开销数字（整机 CPU 增量 < 0.5 个百分点、普通 UI 更新 P95 < 4ms、缓存数 MB 量级、30 分钟无持续泄漏）均为**目标，待实测**，不作为成绩；度量先核对 `document.visibilityState`，隐藏窗口的数据单列。
 
 ## §1 三范围定义与统计契约
 

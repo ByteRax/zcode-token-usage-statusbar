@@ -8,7 +8,7 @@
  * 用法：
  *   node scripts/resmon_live_probe.cjs [--port 9229] [--window 30000] [--runs 3] [--gap 3000] [--label A] [--out results.jsonl]
  *
- * 输出：每次一行 JSON（stdout），并可选追加到 --out。口径见 specs/zcode-resource-performance-kit/plans/05-test-acceptance.md
+ * 输出：每次一行 JSON（stdout），并可选追加到 --out。口径（原设计实施包 plans/05，已移除）
  * 「真实性能 A/B 协议」：隐藏窗数据单列（visibility !== "visible" 的运行在输出里标 hidden:true，不计入前台收益）。
  * 帧统计在页面内用真实 performance.now 计算——fake performance.now 不可用于耗时验收。 */
 "use strict";

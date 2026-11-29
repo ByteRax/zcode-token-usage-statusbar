@@ -1,6 +1,6 @@
 /* src/overlay/05-perf-patch-registry.js —— 宿主补丁注册表：身份校验、单层保证、写回复核与只还原自有引用的还原纪律。
- * 冻结接口 specs/resource-center-interfaces.md §B.6；安装/还原/共存骨架按
- * specs/zcode-resource-performance-kit/phase0/06-patch-port-design.md §3–§5 移植
+ * 冻结接口 specs/resource-center-interfaces.md §B.6；安装/还原/共存骨架按分域规格
+ * specs/perf-patches.md
  * （上游参考 ck-ys/zcode-lagfix @ 520b224，MIT，© 2026 ck-ys；仅移植纪律与算法，不复制实现）。
  * 核心不变量：
  *   ① 身份校验不过 → unverified，绝不写目标；写回后读回复核，失败即回滚（绝不半包装）。

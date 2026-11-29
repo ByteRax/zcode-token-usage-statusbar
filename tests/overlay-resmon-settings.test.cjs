@@ -1,6 +1,5 @@
 'use strict';
-/* v500 资源与性能中心 · 五分类设置（specs/resource-performance-center.md §B.7、
- * specs/zcode-resource-performance-kit/phase0/08-settings-ui-design.md）：
+/* v500 资源与性能中心 · 五分类设置（specs/resource-performance-center.md §B.7、specs/resource-center-ui.md）：
  * 05-resmon-settings 分片 VM 行为锁 —— 五子 Tab 控件齐全性、禁用依赖与原因、
  * 阈值非法回填与红字、zuRcSetCfg 调用参数（秒→毫秒）、预设切换与 customPatchSnapshot、
  * 一键还原经 zuConfirm、皮肤预览真实数据与采集中 —、能力矩阵与需重启提示、

@@ -192,7 +192,7 @@ function rcClock() {
   try { mono = Number(process.hrtime.bigint() / 1000000n); } catch (e) { }
   return { monoMs: mono, wallMs: Date.now() };
 }
-/* 差分门（specs/zcode-resource-performance-kit/phase0/03 §9）：时钟回拨 / 睡眠唤醒 → 返回 null，
+/* 差分门（规格见 specs/resource-metrics.md）：时钟回拨 / 睡眠唤醒 → 返回 null，
  * 调用方重置基线并记 loading（不填 0、不出负数、不产假尖峰）。计数器回退由各采集器按源粒度自查。 */
 function rcDelta(prev, cur, intervalMs) {
   if (!prev || !cur) return null;

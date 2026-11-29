@@ -4,7 +4,7 @@
 
 ## 1. 背景与依据
 
-用户问「应用范围的网络 / 磁盘 I/O / GPU 怎么才能读到，ZCode 有个 Resource Manager，可以读源码分析」。结论（源码镜像 v3.18.2 与 4.0.0 安装包核对一致，记录见 [资源管理器调查](zcode-resource-performance-kit/phase0/11-host-resource-manager-and-process-metrics.md)）：
+用户问「应用范围的网络 / 磁盘 I/O / GPU 怎么才能读到，ZCode 有个 Resource Manager，可以读源码分析」。结论（源码镜像 v3.18.2 与 4.0.0 安装包核对一致；调查记录原在设计实施包 phase0/11，已随包移除）：
 
 - ZCode Resource Manager 的 CPU / 内存 = `app.getAppMetrics()`（Electron 自身进程）+ Host 进程读系统进程表（macOS `ps`、Linux `/proc`、Windows CIM），按父子关系把 Agent、MCP、任务进程都算进「ZCode 总量」。
 - 它的「网络」页只是应用自己埋的**请求日志**（时间 / 进程 / 方法 / URL），不记字节数；「存储」是目录占用；没有 GPU。宿主自己也不读这三项，没有现成接口可复用。

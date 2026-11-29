@@ -24,7 +24,7 @@ const path = require("path");
 if (typeof WebSocket !== "function") { console.error("需要 Node ≥ 21（全局 WebSocket）"); process.exit(1); }
 function arg(name, dflt) { const i = process.argv.indexOf("--" + name); return i >= 0 && process.argv[i + 1] !== undefined && !process.argv[i + 1].startsWith("--") ? process.argv[i + 1] : dflt; }
 const PORT = Number(arg("port", "9229"));
-const OUT = path.resolve(arg("out", path.join("specs", "zcode-resource-performance-kit", "evidence", "accept-main-process")));
+const OUT = path.resolve(arg("out", path.join("dist", "resmon-accept", "main-process")));
 const ALLOW_WRITES = process.argv.indexOf("--allow-writes") >= 0;
 const WAIT_READY = Number(arg("wait-ready-ms", "0"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

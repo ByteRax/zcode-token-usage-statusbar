@@ -192,7 +192,7 @@ function rcClock() {
   try { mono = Number(process.hrtime.bigint() / 1000000n); } catch (e) { }
   return { monoMs: mono, wallMs: Date.now() };
 }
-/* 差分门（specs/zcode-resource-performance-kit/phase0/03 §9）：时钟回拨 / 睡眠唤醒 → 返回 null，
+/* 差分门（规格见 specs/resource-metrics.md）：时钟回拨 / 睡眠唤醒 → 返回 null，
  * 调用方重置基线并记 loading（不填 0、不出负数、不产假尖峰）。计数器回退由各采集器按源粒度自查。 */
 function rcDelta(prev, cur, intervalMs) {
   if (!prev || !cur) return null;
@@ -606,11 +606,11 @@ function pathDriveMount(p) {
 }
 
 /* src/sysmon/03-sysmon-system.cjs —— 系统范围采集器：网络 / 磁盘 I/O / GPU / 温度 / 电池 / 进程数 / 运行时长（由 scripts/build_sysmon.py 拼接进根 sysmon-client.cjs） */
-/* macOS 分支按 specs/zcode-resource-performance-kit/phase0/03-system-capabilities.md 真机实测口径：
+/* macOS 分支按真机实测口径（规格见 specs/resource-metrics.md）：
  * netstat -ibn 只取 <Link#N> 行且仅 ^en\d+$（lo/utun/awdl/llw/bridge/ap/anpi/nan 不进主值）、
  * ioreg IOBlockStorageDriver 排除磁盘镜像实例、IOAccelerator 逐设备分列不相加、AppleSmartBattery 的
- * 65535 是「未知/不适用」哨兵、ps -axo pid= 只计数。Linux / Windows 分支按同文档 §10–§11 设计口径
- * 实现，未实机验证。命令一律 execFile 参数数组（复用 runCmd：超时 + 1MB maxBuffer）；差分过 rcDelta
+ * 65535 是「未知/不适用」哨兵、ps -axo pid= 只计数。Linux / Windows 分支为设计口径，
+ * 未实机验证。命令一律 execFile 参数数组（复用 runCmd：超时 + 1MB maxBuffer）；差分过 rcDelta
  * 三道门、计数器回退按源粒度重置；不输出完整路径 / URL / 用户内容，系统进程只计数不列明细。 */
 /* 命令与文件访问统一经 rcSysIo()：生产走 RC_SYS_CMD（runCmd / fs.promises）；单测以
  * mod._internals.rcSysCmd = { run, readText, listDir, platform? } 运行时覆盖（platform 字段仅供
@@ -1142,8 +1142,7 @@ rcRegisterCollectors([
   { key: "uptime:system", group: "sys", timeoutMs: 4000, run: rcSampleUptimeSystem },
 ]);
 /* src/sysmon/04-sysmon-electron.cjs —— 应用（ZCode 进程树）/ 插件范围采集器：进程树探针、进程 CPU·内存·明细、进程级网络 / 磁盘 I/O / GPU、事件循环延迟、自有请求字节、受控目录扫描、自有子进程归属（由 scripts/build_sysmon.py 拼接进根 sysmon-client.cjs） */
-/* ---------- 资源中心：Electron 与插件范围（specs/resource-center-interfaces.md §A、
- * specs/zcode-resource-performance-kit/phase0/04-electron-plugin-capabilities.md）。
+/* ---------- 资源中心：Electron 与插件范围（specs/resource-center-interfaces.md §A）。
  * Electron 语义（v44.7.0 文档）：CPUUsage.cumulativeCPUUsage 单位「秒」（进程启动以来累计，
  * 推荐差分原语）、percentCPUUsage 每次调用重开测量窗；MemoryInfo 单位 KB、privateBytes 仅
  * Windows；ProcessMetric.creationTime 毫秒 epoch，与 pid 组成官方 PID 复用防护键；type 含 Tab。

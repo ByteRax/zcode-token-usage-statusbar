@@ -544,7 +544,7 @@ test("Windows 平台：插件 CPU/内存 unavailable platform-unsupported；disk
   } finally { client.dispose(); elReset(); }
 });
 
-/* ---------- review 01（specs/zcode-resource-performance-kit/review/01-main-collectors.md）修复回归 ---------- */
+/* ---------- review 01（主进程采集器审查）修复回归 ---------- */
 
 test("review m-4：evP95Ms 首拍无直方图样本回 null，不出假 0", async () => {
   const ev = EL.ev;

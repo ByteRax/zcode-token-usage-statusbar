@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* 只读性能观测分片（specs/zcode-resource-performance-kit/phase0/05-observe-port-design.md）：
+/* 只读性能观测分片（specs/perf-observe.md）：
  * 帧统计 30s 裁剪/hidden 暂停、LoAF 分类与明细、滚动 200ms 窗与 mismatch、输入代理、
  * 多会话 5 桶 LRU、会话切换 2s/30s、浏览器三态、T1 记录、zuPerfMark、启停幂等与 dispose
  * 无残留、stale 守卫、移动模式不启动、样本形状。全部用注入的假 PerformanceObserver /
