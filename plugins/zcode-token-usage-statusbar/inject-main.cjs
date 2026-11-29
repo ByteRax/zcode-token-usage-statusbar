@@ -361,6 +361,10 @@ const windowQuotaSelections = new Map();   // webContents.id → {paneId: {sid, 
 const sysmonSubs = new Map();   // v356 系统状态订阅：webContents.id → true（want）；声明前置——maybeSpawn 启动首拉（:866 附近）早于模块尾部声明会踩 TDZ
 const sysmonConfigs = new Map();
 const sysmonPaths = new Map();
+/* 资源中心 V2（specs/resource-performance-center.md §4.2）按窗协商记录：webContents.id → 1|2。
+ * proto!==2 的窗口只收剥掉 v2 成员的 V1 信封；退订与窗口销毁同步清理（sweep/destroy 钩子处的
+ * typeof 守卫仅为兼容只含 sysmon 段的切片单测沙箱，生产恒已声明）。本文件是冷文件：需完全重启生效。 */
+const sysmonRcProto = new Map();
 let sysmonAdmittedPaths = [];
 let sysmonClient = null;        // v356 系统状态采样器实例（onFrame 闭包读它做存活判断）
 let sysmonSubMeta = null;       // v358 最近一次 want 请求的 {cfg, hasProjectPath, projectPath}：采样器缺席（热模块未部署）时也保留，实例建好/热换重建时回放，格自愈不丢配置与项目卷标注。单例「最后写者胜」——与 v356 既有 applyConfig 每次覆盖实例配置的语义一致，跨热换延续同一限制
@@ -785,9 +789,14 @@ function startResident() {
   const state = { proc, buf: "", waiters: [], born: Date.now(), finished: false, intentional: false, restart: false };
   pyRes = state;
   LOG("resident python starting");
+  /* 资源中心（specs/resource-center-interfaces.md §A.3）：登记自有常驻子进程——只记 pid 与出生
+   * 时刻，不记命令行；中继由 sysmon-client.cjs 提供，采样器未部署时 undefined 零开销直通。 */
+  const resmonRelay = globalThis.__zusageResmon;
+  if (resmonRelay && typeof resmonRelay.track === "function") { try { resmonRelay.track(proc, { id: "serve" }); } catch (e) { } }
   state.finish = () => {
     if (state.finished) return;
     state.finished = true;
+    if (resmonRelay && typeof resmonRelay.untrack === "function" && proc.pid > 0) { try { resmonRelay.untrack(proc.pid); } catch (e) { } }
     if (pyRes === state) pyRes = null;
     clearTimeout(residentIdleTimer);
     const pending = state.waiters;
@@ -977,7 +986,7 @@ function maybeSpawn() {
   for (const id of scopeBindings.keys()) if (!liveIds.has(id)) scopeBindings.delete(id);
   for (const id of windowQuotaSelections.keys()) if (!liveIds.has(id)) windowQuotaSelections.delete(id);
   let sysmonPruned = false;   // v356：兜底清订阅（destroyed 常规路径之外）；删过要补一次同步，否则渲染端请求在队列中时窗口销毁会留下泄漏订阅
-  for (const id of sysmonSubs.keys()) if (!liveIds.has(id)) { sysmonSubs.delete(id); sysmonConfigs.delete(id); sysmonPaths.delete(id); sysmonPruned = true; }
+  for (const id of sysmonSubs.keys()) if (!liveIds.has(id)) { sysmonSubs.delete(id); sysmonConfigs.delete(id); sysmonPaths.delete(id); if (typeof sysmonRcProto === "object" && sysmonRcProto) sysmonRcProto.delete(id); sysmonPruned = true; }
   if (sysmonPruned) sysmonSyncSubscribed();
   /* 规则 27/28：已销毁窗口的 rev 记录与 wants 缓存一并修剪（destroyed 回调漏注册时兜底），防长进程内无界累积 */
   for (const id of sentRevByWc.keys()) if (!liveIds.has(id)) sentRevByWc.delete(id);
@@ -1686,6 +1695,13 @@ function sysmonSyncSubscribed() {
         const values = configs.map((cfg) => Number(cfg[key])).filter((value) => Number.isFinite(value) && value > 0);
         if (values.length) merged[key] = Math.min(...values);
       }
+      /* 资源中心 V2：多窗 rc 并集必须覆盖 Object.assign({}, last) 带进来的「最后加入窗口」残留——
+       * 无人协商时显式置 null，避免旧窗口残留需求被当成全局需求。unionRc 取自热模块
+       * （sysmon-client.cjs 可能缺席或为旧版：无导出则保持原合并结果不改，行为与 V1 一致）。 */
+      try {
+        const mod = require("./sysmon-client.cjs");
+        if (mod && typeof mod.unionRc === "function") merged.rc = mod.unionRc(configs.map((cfg) => cfg && cfg.rc));
+      } catch (e) { /* 热模块缺席：保留原合并结果 */ }
       /* 兼容窗成本（review 2026-11-28）：旧版采样器无 setProjectPaths，applyConfig 每次都
        * 全量重采——热换完成前每次 sync 会重复起采，速率受渲染端签名守卫约束，属可容忍
        * 过渡面；新模块按归一化未变不重采。 */
@@ -1703,14 +1719,29 @@ function createSysmonClientInstance() {
     const { createSysmonClient } = require("./sysmon-client.cjs");
     sysmonClient = createSysmonClient({
       log: (...a) => LOG("[sysmon]", ...a),
+      /* 宿主用量库：与统计链 dbFile() 同一个解析（config.json 的 hosts.zcode.db_path 覆盖优先，否则四层宿主会话库
+       * 镜像 resolveHostDbDir——inject-db-dir 与 token_rate 覆盖用例锁定），采样器不另抄一份。只走镜像会绕过用户配置的
+       * db_path：那一行 stat 的是默认库，报出的大小是错的（2026-11-30 最终审查） */
+      hostDbFile: () => dbFile(),
       onFrame: (frame) => {
         if (!sysmonClient) return;   // dispose 在途竞窗：旧实例回调不再外发
+        let v2Stripped;   // 帧只 build 一次：首个 proto!==2 窗口才构造剥 v2 的浅拷贝（V1 信封不变）
         for (const wc of webContents.getAllWebContents()) {
           if (sysmonSubs.get(wc.id) !== true) continue;
+          const proto = (typeof sysmonRcProto === "object" && sysmonRcProto) ? sysmonRcProto.get(wc.id) : undefined;
+          let out = frame;
+          if (proto !== 2) {
+            if (v2Stripped === undefined) {
+              v2Stripped = frame && typeof frame === "object" && Object.prototype.hasOwnProperty.call(frame, "v2")
+                ? Object.assign({}, frame) : frame;
+              if (v2Stripped !== frame) delete v2Stripped.v2;
+            }
+            out = v2Stripped;
+          }
           const paths = sysmonPaths.get(wc.id) || [];
-          const scopedFrame = frame && frame.disk && Array.isArray(frame.disk.projects)
-            ? Object.assign({}, frame, { disk: Object.assign({}, frame.disk, { projects: frame.disk.projects.filter((project) => project && paths.includes(project.path)).concat(paths.filter((project) => !sysmonAdmittedPaths.includes(project)).map((project) => ({ path: project, mount: null }))) }) })
-            : frame;
+          const scopedFrame = out && out.disk && Array.isArray(out.disk.projects)
+            ? Object.assign({}, out, { disk: Object.assign({}, out.disk, { projects: out.disk.projects.filter((project) => project && paths.includes(project.path)).concat(paths.filter((project) => !sysmonAdmittedPaths.includes(project)).map((project) => ({ path: project, mount: null }))) }) })
+            : out;
           pushSysmonTo(wc, scopedFrame);
         }
       },
@@ -1733,6 +1764,7 @@ function handleSysmonRequest(req, wc) {
   if (!want) {   // 退订先于字段校验：取消订阅不该被无关的路径字段否决（review 2026-11-28）
     sysmonConfigs.delete(wc.id);
     sysmonPaths.delete(wc.id);
+    if (typeof sysmonRcProto === "object" && sysmonRcProto) sysmonRcProto.delete(wc.id);   // 资源中心 V2：协商记录随退订清理
     sysmonSubs.set(wc.id, false);
     sysmonSyncSubscribed();
     deliverPluginRequest(wc, req.requestId, { ok: true });
@@ -1749,6 +1781,10 @@ function handleSysmonRequest(req, wc) {
   }
   {
     sysmonConfigs.set(wc.id, req.cfg && typeof req.cfg === "object" && !Array.isArray(req.cfg) ? req.cfg : {});
+    if (typeof sysmonRcProto === "object" && sysmonRcProto) {
+      const rc = sysmonConfigs.get(wc.id) && sysmonConfigs.get(wc.id).rc;
+      sysmonRcProto.set(wc.id, rc && typeof rc === "object" && rc.proto === 2 ? 2 : 1);   // 按窗协商：只把完整帧（含 v2）发给声明 proto:2 的窗口
+    }
     if (Array.isArray(req.projectPaths)) sysmonPaths.set(wc.id, Array.from(new Set(req.projectPaths)));
     else if (typeof req.projectPath === "string") sysmonPaths.set(wc.id, req.projectPath ? [req.projectPath] : []);
     /* v358 先留档再建实例：sysmon-client.cjs 是热模块，运行目录尚未部署（或热换前）时
@@ -1771,6 +1807,438 @@ function handleSysmonRequest(req, wc) {
   sysmonSubs.set(wc.id, true);
   sysmonSyncSubscribed();
   deliverPluginRequest(wc, req.requestId, { ok: true });
+}
+
+/* ---------- 资源中心诊断日志 / 报告 / 外部 lagfix 只读检测（冷文件接线；specs/resource-performance-center.md §11、
+ * phase0/10-compat-security-ledger.md §4 日志安全六条纪律与 §7 授权边界）。
+ * 只经 pollPluginRequests 可信入口（isMainWindowState + 宿主本地 file: 页 + resourcesPath 内）进入，
+ * 入参逐字段校验，非法即 ok:false 且不落任何副作用；目录与文件名全部固定，绝不接受页面提供的路径。
+ * 持久诊断日志默认关；开启后只写 HERE/resmon-log/ 白名单文件名，预算/保留清理绝不碰宿主 DB、
+ * 项目文件或其它插件文件。本段是冷代码：需完全重启生效。 */
+const RESMON_LOG_BUDGETS = [20, 50, 100, 200];
+const RESMON_LOG_ROTATE_BYTES = 5 * 1024 * 1024;   // 每文件 5MB 轮转
+const RESMON_LOG_MAX_LINES = 50, RESMON_LOG_MAX_LINE_CHARS = 512;
+const RESMON_LOG_MIN_AGE_MS = 10 * 60 * 1000;      // mtime 距今 < 10 分钟不删
+const RESMON_LOG_SWEEP_MS = 60 * 1000;             // 每 60s 至多一次预算/保留清理
+const RESMON_LINE_DIRTY = /[\x00-\x1f\x7f]|http:\/\/|https:\/\/|token|Bearer |api_key|secret/i;   // 整行丢弃兜底：控制字符/URL/凭据痕迹
+/* 绝对路径起点（类 Unix / ~/ / 盘符 / UNC）：匹配到的起点连同其后的含空格段整体替换成占位符。
+ * 含空格路径：起点之后的「空格 + 段名」只要该段或紧随的下一段带分隔符就继续并入
+ * （"/Users/a b/App Support/ZCode/logs/x.log" 整体替换；紧随分隔符结尾的单个末段也并入），
+ * 后面没有分隔符的散文词保留（宁可多删，方向是脱敏）。
+ * 末尾分支是任意绝对路径（2026-11-30 审查：只认 /Users、/home、/private 时 /tmp、/Volumes、/opt、/var 下的路径原样落盘）：
+ * 斜杠须在起始边界（行首 / 空白 / 引号 / = ( [ : |，以及常见全角标点（）：【】「」『』、；，。）且后面至少一个路径字符
+ * ——散文里的 and/or、I/O、读/写、12/5、
+ * 「A / B」的斜杠前面是文字或后面是空白，不匹配；边界字符保留，只替换路径本体；路径本体遇到全角标点即止
+ * （「存储（/Volumes/x/db.sqlite）完成」只替换到右括号前，2026-11-30 最终审查）。前四个分支不变（仍认词中位置）。 */
+const RESMON_PATH_RE = /(\/(?:Users|home|private)\/[^\s"']*|~\/[^\s"']*|[A-Za-z]:[\\/][^\s"']*|\\\\[^\s\\]+\\[^\s"']*|(^|[\s"'=(\[:|（）：【】「」『』、；，。])\/[^\s"'<>|*?\[\]{}(),;:（）：【】「」『』、；，。]+)/g;
+function resmonScrubPaths(line) {
+  let out = "", last = 0, m;
+  RESMON_PATH_RE.lastIndex = 0;
+  while ((m = RESMON_PATH_RE.exec(line)) !== null) {
+    const lead = m[2] || "";   // 任意绝对路径分支把起始边界字符吃进了匹配：边界保留
+    let end = m.index + m[0].length;
+    const sep = m[0].indexOf("\\") >= 0 && m[0].indexOf("/") < 0 ? /\\/ : /\//;
+    let prevEndsWithSep = sep.test(m[0].slice(-1));
+    for (;;) {
+      const rest = line.slice(end);
+      const t = /^ ([^\s"']+)/.exec(rest);
+      if (!t) break;
+      const tokHas = sep.test(t[1]);
+      const next = /^ [^\s"']+ ([^\s"']+)/.exec(rest);
+      const nextHas = !!(next && sep.test(next[1]));
+      if (!(tokHas || nextHas || (prevEndsWithSep && !tokHas && !nextHas))) break;
+      end += t[0].length;
+      prevEndsWithSep = sep.test(t[1].slice(-1));
+    }
+    out += line.slice(last, m.index + lead.length) + RESMON_PATH_PLACEHOLDER;
+    last = end;
+    RESMON_PATH_RE.lastIndex = end;
+  }
+  return out + line.slice(last);
+}
+const RESMON_PATH_PLACEHOLDER = "<path>";
+const RESMON_PROBE_SAMPLES = 12;
+const RESMON_PROBE_MIN_INTERVAL_MS = 1000;         // 同一来源窗最小探测间隔（超频明确拒绝，不再起进程）
+const RESMON_REPORT_MAX_BYTES = 2 * 1024 * 1024;   // 单份报告上限：超限拒写
+const RESMON_REPORT_KEEP = 20;                     // resmon-reports/ 最多保留最近 N 份
+const RESMON_REPORT_NAME = /^resource-report-\d{8}-\d{6}(-\d+)?\.txt$/;   // 报告清理白名单：只碰本插件命名规则内的文件
+const RESMON_REPORT_TMP = /^\.tmp-\d+-\d+-resource-report-\d{8}-\d{6}(-\d+)?\.txt$/;   // 保存中断（临时文件写完、替换前退出）留下的半成品
+const RESMON_REPORT_TMP_MIN_AGE_MS = 10 * 60 * 1000;      // 10 分钟内的不碰：可能是另一个实例正在写
+let resmonLogState = { enabled: false, budgetMB: 50, retentionDays: 14, day: "", seq: 0, activePath: "", lastSweepAt: 0, dropped: 0, warned: {} };
+function resmonWarnOnce(key, e) {
+  if (resmonLogState.warned[key]) return;
+  resmonLogState.warned[key] = true;
+  LOG("[resmon]", key, (e && e.message) || e);
+}
+function resmonLstat(p) { try { return fs.lstatSync(p); } catch (e) { return null; } }
+function resmonHomeDir() { try { return app.getPath("home"); } catch (e) { return ""; } }
+function resmonLogDir() { return path.join(HERE, "resmon-log"); }
+function resmonDayString(ms) {
+  const d = new Date(ms), p = (n) => (n < 10 ? "0" + n : "" + n);
+  return "" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate());
+}
+function resmonTsString(ms) {
+  const d = new Date(ms), p = (n) => (n < 10 ? "0" + n : "" + n);
+  return "" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "-" + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+}
+/* 白名单文件名：resmon-YYYYMMDD.jsonl[.N]，日期必须真实（年 2020–2100、合法月日含闰年）→ { dayMs }；否则 null */
+function resmonLogNameParse(name) {
+  const m = /^resmon-(\d{8})\.jsonl(\.\d+)?$/.exec(name);
+  if (!m) return null;
+  const y = Number(m[1].slice(0, 4)), mo = Number(m[1].slice(4, 6)), da = Number(m[1].slice(6, 8));
+  if (y < 2020 || y > 2100 || mo < 1 || mo > 12 || da < 1) return null;
+  const dayMs = Date.UTC(y, mo - 1, da);
+  const d = new Date(dayMs);
+  if (d.getUTCMonth() !== mo - 1 || d.getUTCDate() !== da) return null;
+  return { dayMs };
+}
+/* 脱敏兜底（ledger §5）：日志行绝不出现 URL/用户路径/凭据痕迹——渲染端已脱敏，这里兜底：
+ * 控制字符/URL/凭据痕迹整行丢弃，绝对路径（类 Unix/盘符/UNC/~/）替换为占位符 */
+function resmonLogTarget(dir, day, pendingBytes) {
+  const s = resmonLogState;
+  let seq = s.day === day ? s.seq : 0;
+  for (let i = 0; i < 100; i++) {
+    const name = "resmon-" + day + ".jsonl" + (seq > 0 ? "." + seq : "");
+    const fp = path.join(dir, name);
+    const st = resmonLstat(fp);
+    if (st && !(st.isFile() && !st.isSymbolicLink() && typeof st.size === "number")) { seq++; continue; }   // 目标位被符号链接/目录占据：跳过该序号，绝不跟随
+    const size = st ? st.size : 0;
+    if (!st || size + pendingBytes <= RESMON_LOG_ROTATE_BYTES) { s.day = day; s.seq = seq; s.activePath = fp; return fp; }
+    seq++;
+  }
+  return null;
+}
+function resmonLogAppend(lines) {
+  const s = resmonLogState;
+  if (!s.enabled) return null;
+  const dir = resmonLogDir();
+  try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { resmonWarnOnce("log-dir", e); return null; }
+  const clean = [];
+  let dropped = 0;
+  for (const line of lines) {
+    if (RESMON_LINE_DIRTY.test(line)) { dropped++; continue; }
+    clean.push(resmonScrubPaths(line));   // 绝对路径替换占位符（渲染端已脱敏，此处兜底）
+  }
+  let written = 0;
+  if (clean.length) {
+    const batch = clean.join("\n") + "\n";
+    const fp = resmonLogTarget(dir, resmonDayString(Date.now()), Buffer.byteLength(batch, "utf8"));
+    if (!fp) { resmonWarnOnce("log-rotate", new Error("rotation exhausted")); s.dropped += clean.length; return { written: 0, dropped: dropped + clean.length }; }
+    try { fs.appendFileSync(fp, batch, "utf8"); written = clean.length; }
+    catch (e) { resmonWarnOnce("log-write", e); return null; }
+  }
+  s.dropped += dropped;
+  return { written, dropped };
+}
+/* 预算/保留清理（每 60s ≤1 次）：只删 resmon-log/ 下白名单直接子项；根 lstat 为符号链接/非目录
+ * 整体跳过；mtime 升序；活动文件与 10 分钟内写入不删；删前二次 lstat 复核身份与大小；
+ * 失败跳过、每文件每进程告警一次；宁可超额。绝不递归、不调用外部 rm。 */
+function resmonLogSweep(now) {
+  const s = resmonLogState;
+  if (!s.enabled || !(now - s.lastSweepAt >= RESMON_LOG_SWEEP_MS)) return;
+  s.lastSweepAt = now;
+  try {
+    const dir = resmonLogDir();
+    const root = resmonLstat(dir);
+    if (!root || !root.isDirectory() || root.isSymbolicLink()) { resmonWarnOnce("log-root", new Error("log dir missing or not a plain directory; sweep skipped")); return; }
+    const keepMs = now - RESMON_LOG_MIN_AGE_MS;
+    const retentionMs = s.retentionDays * 86400000;
+    const items = [];
+    for (const name of fs.readdirSync(dir)) {
+      if (name === "." || name === ".." || name.indexOf("/") >= 0 || name.indexOf("\\") >= 0) continue;
+      const parsed = resmonLogNameParse(name);
+      if (!parsed) continue;   // 白名单外一律不碰（宿主 DB、其它插件日志、锁文件等）
+      const fp = path.join(dir, name);
+      const st = resmonLstat(fp);
+      if (!st || !st.isFile() || st.isSymbolicLink() || typeof st.size !== "number") continue;
+      items.push({ name, path: fp, size: st.size, mtimeMs: st.mtimeMs, ageMs: Math.max(0, now - parsed.dayMs) });
+    }
+    let total = 0;
+    for (const it of items) if (it.path !== s.activePath) total += it.size;   // 预算口径只统计白名单内非活动文件
+    const candidates = items.slice().sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const it of candidates) {
+      if (total <= s.budgetMB * 1024 * 1024 && it.ageMs <= retentionMs) break;
+      if (it.path === s.activePath) continue;      // 活动日志永不删
+      if (it.mtimeMs > keepMs) continue;           // 10 分钟内写入不删
+      const re = resmonLstat(it.path);             // 删前二次 lstat 复核身份与大小（TOCTOU）
+      if (!re || !re.isFile() || re.isSymbolicLink() || re.size !== it.size) continue;
+      try { fs.unlinkSync(it.path); total -= it.size; }
+      catch (e) { resmonWarnOnce("del:" + it.name, e); }   // 失败跳过、宁可超额
+    }
+  } catch (e) { resmonWarnOnce("log-sweep", e); }
+}
+function resmonLogStatus() {
+  const s = resmonLogState;
+  let bytes = 0, files = 0;
+  try {
+    const dir = resmonLogDir();
+    for (const name of fs.readdirSync(dir)) {
+      if (!resmonLogNameParse(name)) continue;
+      const st = resmonLstat(path.join(dir, name));
+      if (st && st.isFile() && !st.isSymbolicLink() && typeof st.size === "number") { bytes += st.size; files++; }
+    }
+  } catch (e) { /* 目录未建：0 字节 0 文件 */ }
+  return { enabled: s.enabled, bytes, files, dropped: s.dropped, budgetMB: s.budgetMB, retentionDays: s.retentionDays };
+}
+/* 报告目录保留策略：只清 resource-report-YYYYMMDD-HHMMSS[-N].txt 白名单直接子项，保留最近 N 份；
+ * 命名规则外的文件（宿主/其它插件文件、临时文件）、符号链接与目录一律不碰；失败静默跳过。
+ * 根目录与日志清理同款守卫：不是普通目录或本身是符号链接 → 整体跳过，不跟随链接去删别处的文件。 */
+function resmonReportRootOk(dir) {
+  const root = resmonLstat(dir);
+  return !!(root && root.isDirectory() && !root.isSymbolicLink());
+}
+function resmonReportSweep(dir) {
+  try {
+    if (!resmonReportRootOk(dir)) return;
+    const items = [];
+    for (const name of fs.readdirSync(dir)) {
+      if (name === "." || name === ".." || name.indexOf("/") >= 0 || name.indexOf("\\") >= 0) continue;
+      const stale = RESMON_REPORT_TMP.test(name);
+      if (!stale && !RESMON_REPORT_NAME.test(name)) continue;
+      const st = resmonLstat(path.join(dir, name));
+      if (!st || !st.isFile() || st.isSymbolicLink()) continue;
+      if (stale) {   // 中断留下的临时文件：过龄才删（正在写的临时文件 mtime 就是现在）
+        if (typeof st.mtimeMs === "number" && Date.now() - st.mtimeMs > RESMON_REPORT_TMP_MIN_AGE_MS) { try { fs.unlinkSync(path.join(dir, name)); } catch (e) { } }
+        continue;
+      }
+      if (typeof st.size !== "number") continue;
+      items.push({ path: path.join(dir, name), mtimeMs: st.mtimeMs });
+    }
+    items.sort((a, b) => b.mtimeMs - a.mtimeMs);   // 新→旧
+    for (let i = RESMON_REPORT_KEEP; i < items.length; i++) { try { fs.unlinkSync(items[i].path); } catch (e) { } }
+  } catch (e) { /* 目录读不到：跳过清理，不影响本次保存 */ }
+}
+function resmonReportSave(text) {
+  const dir = path.join(HERE, "resmon-reports");
+  if (Buffer.byteLength(text, "utf8") > RESMON_REPORT_MAX_BYTES) throw new Error("report too large");
+  fs.mkdirSync(dir, { recursive: true });
+  if (!resmonReportRootOk(dir)) throw new Error("report dir is not a plain directory");   // 被符号链接占据：不往别处写
+  const stamp = resmonTsString(Date.now());
+  let fp = path.join(dir, "resource-report-" + stamp + ".txt");
+  for (let n = 2; n < 100 && resmonLstat(fp); n++) fp = path.join(dir, "resource-report-" + stamp + "-" + n + ".txt");
+  const tmp = path.join(dir, ".tmp-" + process.pid + "-" + Date.now() + "-" + path.basename(fp));
+  fs.writeFileSync(tmp, text, { encoding: "utf8", flag: "wx" });   // O_EXCL 临时文件 + 原子替换（bounded_mkstemp 精神，不用裸 mkdtemp）
+  try { fs.renameSync(tmp, fp); }
+  catch (e) { try { fs.unlinkSync(tmp); } catch (e2) { } throw e; }
+  resmonReportSweep(dir);
+  return fp;
+}
+/* 外部 lagfix 只读检测（ledger §7）：三项信号全部只读核对，读不到/解析失败的项返回 null=未知，绝不当 false。
+ * installed=宿主插件登记命中或运行目录 lagfix-main.cjs 在场；pending=待收尾包或锁在场；
+ * optout=.lagfix-optout；asarMarked=app.asar 含 lagfix-main.cjs 字节串（有界流式读，上限 512MB）。 */
+function resmonExistsFlag(p) {
+  try { fs.lstatSync(p); return true; }
+  catch (e) { return e && e.code === "ENOENT" ? false : null; }
+}
+function resmonLagfixRegistryHit(home) {
+  const p = path.join(home, ".zcode", "cli", "plugins", "installed_plugins.json");
+  let text;
+  try {
+    const st = fs.lstatSync(p);
+    if (!st.isFile() || st.isSymbolicLink() || st.size > 1024 * 1024) return null;   // 异常形态/超大登记文件按未知，不全量读入
+    text = fs.readFileSync(p, "utf8");
+  } catch (e) { return e && e.code === "ENOENT" ? false : null; }
+  let data;
+  try { data = JSON.parse(text); } catch (e) { return null; }
+  let hit = false, nodes = 0;
+  const walk = (v, depth) => {
+    if (hit || nodes > 512 || depth > 4 || !v || typeof v !== "object") return;
+    nodes++;
+    if (Array.isArray(v)) { for (const x of v) walk(x, depth + 1); return; }
+    if (typeof v.id === "string" && v.id.indexOf("zcode-lagfix@") === 0) { hit = true; return; }
+    for (const k of Object.keys(v)) walk(v[k], depth + 1);
+  };
+  walk(data, 0);
+  return hit;
+}
+function resmonAsarPath() {
+  if (typeof process.resourcesPath === "string" && process.resourcesPath) return path.join(process.resourcesPath, "app.asar");
+  return "/Applications/ZCode.app/Contents/Resources/app.asar";
+}
+/* 读归档本身必须绕开 Electron 的归档感知 fs：Electron 主进程里 fs 把 *.asar 当目录——stat 报 isDirectory /
+ * size 0，open 报 EISDIR（2026-11-29 在真实 Electron 45.2.3 与 ZCode 4.0.0 隔离实例上实测），用它扫描 app.asar
+ * 恒得 null，渲染端会把「未知」按存在计入冲突门、宿主补丁永远冲突暂停。original-fs 是未打补丁的原生 fs；
+ * 普通 Node（单测 / 独立脚本）没有该模块，退回 fs。 */
+const RESMON_RAW_FS = (function () { try { return require("original-fs"); } catch (e) { return null; } })();   // 普通 Node 没有该模块 = null
+function resmonRawFs() {
+  try { return (typeof RESMON_RAW_FS !== "undefined" && RESMON_RAW_FS && RESMON_RAW_FS.promises) ? RESMON_RAW_FS : fs; } catch (e) { return fs; }
+}
+/* 归档身份缓存：扫一遍要把整个 asar 读完（ZCode 4.0.0 是 384MB，实测约 200ms 主进程时间），而渲染端每 30 秒
+   随冲突检测拍请求一次——系统状态格开着就有帧、有帧就会请求。归档只在宿主更新或外部工具改写时才变（大小 /
+   mtime 随之变），身份（路径 + 大小 + mtime）不变就复用上次结论，请求只剩一次 stat。归档打不开 / 不是文件时不留缓存。 */
+let RESMON_ASAR_CACHE = null;
+async function resmonScanAsarBytes(fh, size) {
+  const needle = Buffer.from("lagfix-main.cjs", "utf8");
+  const cap = Math.min(size, 512 * 1024 * 1024);
+  const room = needle.length - 1, chunkSize = 1024 * 1024;
+  const buf = Buffer.allocUnsafe(room + chunkSize);
+  let held = 0, pos = 0;
+  while (pos < cap) {
+    const want = Math.min(chunkSize, cap - pos);
+    const { bytesRead } = await fh.read(buf, held, want, pos);
+    if (!(bytesRead > 0)) break;
+    if (buf.subarray(0, held + bytesRead).indexOf(needle) >= 0) return true;
+    const keep = Math.min(room, bytesRead);   // 保留跨块边界的 needle-1 字节
+    buf.copy(buf, 0, held + bytesRead - keep, held + bytesRead);
+    held = keep;
+    pos += bytesRead;
+  }
+  return false;
+}
+async function resmonScanAsarMarked() {
+  const raw = resmonRawFs(), asarPath = resmonAsarPath();
+  let fh;
+  try { fh = await raw.promises.open(asarPath, "r"); } catch (e) { return null; }   // 无 asar（未装/异构布局）= 未知
+  try {
+    const st = await fh.stat();
+    if (!st.isFile() || !(st.size > 0)) { RESMON_ASAR_CACHE = null; return null; }
+    const key = asarPath + "|" + st.size + "|" + st.mtimeMs;
+    if (RESMON_ASAR_CACHE && RESMON_ASAR_CACHE.key === key) return { marked: RESMON_ASAR_CACHE.marked, cached: true };
+    const marked = await resmonScanAsarBytes(fh, st.size);   // 只有 true / false；读不出结论的路径都在上面提前返回了
+    RESMON_ASAR_CACHE = { key: key, marked: marked };
+    return { marked: marked, cached: false };
+  } catch (e) { return null; } finally { try { await fh.close(); } catch (e) { } }
+}
+function resmonMigrateRead() {
+  const home = resmonHomeDir();
+  const p = home ? path.join(home, ".zcode", "zcode-lagfix", "settings.json") : "";
+  try {
+    const st = resmonLstat(p);
+    if (!st || !st.isFile() || st.isSymbolicLink() || st.size > 64 * 1024) return { ok: false, error: "settings unreadable or too large" };
+    const settings = JSON.parse(fs.readFileSync(p, "utf8"));   // 只读：绝不写该文件
+    return { ok: true, settings };
+  } catch (e) { return { ok: false, error: "settings not found or invalid" }; }
+}
+/* Windows 消息泵探针（非 win32 恒 windows-only）：PowerShell P/Invoke SendMessageTimeout 对本应用
+ * 主窗口句柄发 WM_NULL（SMTO_ABORTIFHUNG），只测消息泵响应时延——不注入脚本、不读窗口内容。
+ * 句柄取 BrowserWindow 首窗 getNativeWindowHandle() 前 4 字节小端。超时由 execFile timeout 兜底；
+ * 同一来源窗同时只跑一个探针，在途的可以经 resmon-probe-cancel 手动取消（按窗隔离）。 */
+function resmonMainHwnd() {
+  try {
+    const wins = BrowserWindow.getAllWindows();
+    const buf = wins.length && typeof wins[0].getNativeWindowHandle === "function" ? wins[0].getNativeWindowHandle() : null;
+    return buf && buf.length >= 4 ? buf.readUInt32LE(0) : 0;
+  } catch (e) { return 0; }
+}
+function resmonProbePercentile(values, p) {
+  const s = values.slice().sort((a, b) => a - b);
+  if (!s.length) return 0;
+  return s[Math.min(s.length - 1, Math.max(0, Math.ceil((p / 100) * s.length) - 1))];
+}
+const resmonProbeLastAt = new Map();   // 来源窗 id → 上次探测起始时刻（进程内频控；条目数随窗数有界）
+const resmonProbeInflight = new Map();   // 来源窗 id → { child, finish }：在途探针，每窗至多一项。主防线是 finish 里的「结算即删」；取消里的前置删除与身份校验是冗余防线
+function resmonProbeRun(timeoutMs, srcKey) {
+  if (process.platform !== "win32") return Promise.resolve({ ok: false, error: "windows-only" });
+  if (!(typeof timeoutMs === "number" && isFinite(timeoutMs) && timeoutMs >= 50 && timeoutMs <= 2000)) return Promise.resolve({ ok: false, error: "invalid timeoutMs" });
+  const hwnd = resmonMainHwnd();
+  if (!(hwnd > 0)) return Promise.resolve({ ok: false, error: "no window handle" });
+  const now = Date.now();
+  if (now - (resmonProbeLastAt.get(srcKey) || 0) < RESMON_PROBE_MIN_INTERVAL_MS) return Promise.resolve({ ok: false, error: "probe rate limited: min " + RESMON_PROBE_MIN_INTERVAL_MS + "ms between probes" });
+  const perCall = Math.round(timeoutMs);
+  const script = [
+    "$sig='[DllImport(\"user32.dll\")] public static extern IntPtr SendMessageTimeout(IntPtr h,uint m,UIntPtr w,IntPtr l,uint f,uint t,out IntPtr r);'",
+    "$t=Add-Type -MemberDefinition $sig -Name ResmonProbe -Namespace Win32 -PassThru",
+    "$out=@()",
+    "for($i=0;$i -lt " + RESMON_PROBE_SAMPLES + ";$i++){ $r=[IntPtr]::Zero; $sw=[Diagnostics.Stopwatch]::StartNew(); $null=$t::SendMessageTimeout([IntPtr]" + hwnd + ",0,[UIntPtr]::Zero,[IntPtr]::Zero,2," + perCall + ",[ref]$r); $sw.Stop(); $out+=$sw.ElapsedMilliseconds }",
+    "$out -join ','",
+  ].join("; ");
+  const budget = Math.min(60000, RESMON_PROBE_SAMPLES * perCall + 20000);
+  if (resmonProbeInflight.has(srcKey)) return Promise.resolve({ ok: false, error: "probe already running" });   // 被拒的尝试不盖频控戳：取消 / 结算后立刻重跑不必再多等 1 秒
+  resmonProbeLastAt.set(srcKey, now);
+  return new Promise((resolve) => {
+    let child = null, done = false;
+    const finish = (result) => {
+      if (done) return;
+      done = true;   // 取消后迟到的子进程回调、超时与正常退出只认第一次结算
+      const cur = resmonProbeInflight.get(srcKey);
+      if (cur && cur.finish === finish) resmonProbeInflight.delete(srcKey);   // 只删自己那一项：同窗至多一项的前提下不会误删别人的
+      resolve(result);
+    };
+    try {
+      child = execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script],
+        { timeout: budget, windowsHide: true }, (error, stdout) => {
+          if (error) { finish({ ok: false, error: error.killed ? "probe timed out" : "probe failed: " + String((error && error.message) || error).slice(0, 80) }); return; }
+          const values = String(stdout || "").trim().split(",").map((v) => Number(v)).filter((v) => Number.isFinite(v) && v >= 0);
+          if (!values.length) { finish({ ok: false, error: "probe returned no samples" }); return; }
+          finish({ ok: true, p50Ms: resmonProbePercentile(values, 50), maxMs: resmonProbePercentile(values, 100), samples: values });
+        });
+      if (!done) resmonProbeInflight.set(srcKey, { child: child, finish: finish });   // 回调同步就结算了的（替身）不留残项
+    } catch (e) { finish({ ok: false, error: "probe failed: " + String((e && e.message) || e).slice(0, 80) }); }
+  });
+}
+function resmonProbeCancel(srcKey) {
+  const cur = resmonProbeInflight.get(srcKey);
+  if (!cur) return { ok: false, error: "no probe in flight" };
+  resmonProbeInflight.delete(srcKey);   // 冗余防线：下一行 finish 里的结算也会删；留着是防 finish 实现变动时在途表卡死
+  try { if (cur.child && typeof cur.child.kill === "function") cur.child.kill(); } catch (e) { }   // 杀失败不回滚取消结论：子进程最晚在总预算内自行结束，迟到回调被丢弃
+  cur.finish({ ok: false, error: "cancelled" });   // 立即结算，不等子进程退出回调
+  return { ok: true, cancelled: true };
+}
+async function handleResmonRequest(req, wc) {
+  const reply = (result) => deliverPluginRequest(wc, req.requestId, result);
+  if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return;   // 与订阅链同款可信来源门
+  const a = req.action;
+  if (a === "resmon-log-config") {
+    if (typeof req.enabled !== "boolean" || RESMON_LOG_BUDGETS.indexOf(req.budgetMB) < 0 ||
+        !Number.isSafeInteger(req.retentionDays) || req.retentionDays < 1 || req.retentionDays > 30) { reply({ ok: false, error: "invalid resmon log config" }); return; }
+    resmonLogState.enabled = req.enabled;
+    resmonLogState.budgetMB = req.budgetMB;
+    resmonLogState.retentionDays = req.retentionDays;
+    if (!req.enabled) resmonLogState.activePath = "";   // 关闭：不再有活动文件，下次开启续写新段
+    reply({ ok: true, log: resmonLogStatus() });
+    return;
+  }
+  if (a === "resmon-log-append") {
+    if (!Array.isArray(req.lines) || req.lines.length < 1 || req.lines.length > RESMON_LOG_MAX_LINES ||
+        req.lines.some((line) => typeof line !== "string" || line.length < 1 || line.length > RESMON_LOG_MAX_LINE_CHARS)) { reply({ ok: false, error: "invalid log lines" }); return; }
+    if (!resmonLogState.enabled) { reply({ ok: false, error: "resmon log disabled" }); return; }   // 未启用拒写（零副作用）
+    let r = null;
+    try { r = resmonLogAppend(req.lines); } catch (e) { resmonWarnOnce("log-append", e); }
+    if (!r) { reply({ ok: false, error: "resmon log write failed" }); return; }
+    resmonLogSweep(Date.now());
+    reply({ ok: true, written: r.written, dropped: r.dropped });
+    return;
+  }
+  if (a === "resmon-log-status") { reply(Object.assign({ ok: true }, resmonLogStatus())); return; }
+  if (a === "resmon-report-save") {
+    if (typeof req.text !== "string" || req.text.length < 1 || Buffer.byteLength(req.text, "utf8") > 256 * 1024) { reply({ ok: false, error: "invalid report text" }); return; }
+    try { reply({ ok: true, path: resmonReportSave(req.text) }); }
+    catch (e) { resmonWarnOnce("report-save", e); reply({ ok: false, error: "report save failed" }); }
+    return;
+  }
+  if (a === "resmon-lagfix-scan") {
+    const home = resmonHomeDir();
+    if (!home) { reply({ ok: false, error: "home unavailable" }); return; }
+    const runtimeDir = path.join(home, ".zcode", "zcode-lagfix");
+    const registry = resmonLagfixRegistryHit(home);
+    const mainFile = resmonExistsFlag(path.join(runtimeDir, "lagfix-main.cjs"));
+    const pendingTmp = resmonExistsFlag(path.join(runtimeDir, "app.asar.lagfix.tmp"));
+    const pendingLock = resmonExistsFlag(path.join(runtimeDir, "app.asar.lagfix.lock"));
+    const optout = resmonExistsFlag(path.join(runtimeDir, ".lagfix-optout"));
+    const asar = await resmonScanAsarMarked();
+    const installed = registry === true || mainFile === true ? true
+      : registry === null || mainFile === null ? null : false;
+    const pending = pendingTmp === true || pendingLock === true ? true
+      : pendingTmp === null || pendingLock === null ? null : false;
+    /* asarCached：本次是复用了归档身份缓存的结论（true）还是真的扫了一遍（false） */
+    reply({ ok: true, installed, pending, optout, asarMarked: asar ? asar.marked : null, asarCached: !!(asar && asar.cached) });
+    return;
+  }
+  if (a === "resmon-migrate-read") {
+    if (req.source !== "lagfix-settings") { reply({ ok: false, error: "invalid source" }); return; }
+    reply(resmonMigrateRead());
+    return;
+  }
+  if (a === "resmon-probe") { reply(await resmonProbeRun(req.timeoutMs, wc && wc.id != null ? wc.id : 0)); return; }
+  if (a === "resmon-probe-cancel") { reply(resmonProbeCancel(wc && wc.id != null ? wc.id : 0)); return; }   // 只取消本窗自己的在途探针；入参一律不看
+  if (a === "resmon-caps") {
+    if (!sysmonClient || typeof sysmonClient.capabilities !== "function") { reply({ ok: false, error: "sysmon unavailable; fully restart ZCode to load it" }); return; }
+    let caps = {};
+    try { caps = sysmonClient.capabilities() || {}; } catch (e) { }
+    reply({ ok: true, caps, log: resmonLogStatus() });
+    return;
+  }
+  reply({ ok: false, error: "unknown resmon action" });
 }
 
 /* ---------- v202 更新日志：⚙ 更新页按需拉取当前 Release 渠道的发布说明。独立 try：
@@ -3082,6 +3550,8 @@ async function pollPluginRequests() {
           sentRevByWc.delete(wc.id);
           const pushed = pushLastGoodFull(wc);
           deliverPluginRequest(wc, req.requestId, pushed ? { ok: true } : { ok: false, error: "no snapshot" });
+        } else if (req && typeof req.action === "string" && req.action.indexOf("resmon-") === 0) {   // 资源中心（冷文件接线）：固定白名单动作在 handleResmonRequest 内逐个校验，未知动作 ok:false
+          handleResmonRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "resmon action failed" }));
         } else if (req && req.action === "open-ext-view") {   // Phase 1：弹层/设置快捷按钮唤起扩展视图
           const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : "";
           if (!viewId) {
@@ -3244,6 +3714,7 @@ const hook = (wc) => {
     windowQuotaSelections.delete(wc.id);
     sysmonConfigs.delete(wc.id);
     sysmonPaths.delete(wc.id);
+    if (typeof sysmonRcProto === "object" && sysmonRcProto) sysmonRcProto.delete(wc.id);   // 资源中心 V2：协商记录随窗清理
     if (sysmonSubs.delete(wc.id)) sysmonSyncSubscribed();   // v356：窗口销毁摘订阅，末窗关闭即停采样
     invalidateMobileTarget(wc.id);
     syncQuotaProviders();

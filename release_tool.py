@@ -34,13 +34,13 @@ USCRIPT_SOURCES = (USCRIPT_BUILDER, "scripts/build_overlay.py", "src/mobile", "s
 SYNC_FILES = ("usage_mcp.py", "zusage.py", "patch_install.py", "install_monitor.py",
               "inject-main.cjs", "plugin-updater.cjs", "runtime_lock.py", "usage_stats.py", "turn-stats.js", "overlay.js",
               "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "release_unpack.py", "token_rate.py", "renderer_bridge.py", "token_pricing.py",
-              "pending_zip_patch.py")
+              "pending_zip_patch.py", "resmon_tool.py")
 # Enumerated source paths, never a recursive glob that could collect local usage data.
 SOURCES = (*SYNC_FILES, "overlay_install.py", "plugin_auto_update.py",
            "restart_notice.py", ".mcp.json", "README.md", ".zcode-plugin/plugin.json",
            ".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/session-start.py",
            "hooks/prompt-submit.py", "commands/context.md", "commands/usage.md", "commands/install-overlay.md",
-           "commands/uninstall-overlay.md", "commands/zusage-doctor.md",
+           "commands/uninstall-overlay.md", "commands/zusage-doctor.md", "commands/resource-monitor.md",
            "extension-main.cjs", "extension-view-context.js", "extension-view-insights.js",
            "skills/zcode-token-usage/SKILL.md")
 NAMES = tuple(sorted(("LICENSE", "marketplace.json", *(PREFIX + p for p in SOURCES))))

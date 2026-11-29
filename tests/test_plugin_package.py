@@ -113,7 +113,10 @@ class PluginPackageTests(unittest.TestCase):
         build_mod = importlib.util.module_from_spec(build_spec)
         build_spec.loader.exec_module(build_mod)
         assembled, parts = build_mod.assemble_bytes(ROOT / "src" / "overlay")
-        self.assertEqual(len(parts), 21)   # v384 增至 19；徽标线增至 20（11-model-peak-factor-badge）；v486 增 05-project-open-folder 至 21
+        # v384 增至 19；徽标线增至 20（11-model-peak-factor-badge）；v486 增 05-project-open-folder 至 21；
+        # 资源中心批增至 31（05-perf-observe/patch-registry/patches + 05-resmon-registry/report/settings/
+        # store/tooltip/topbar/zz-boot 共 10 个进程级分片，specs/resource-performance-center.md §3）
+        self.assertEqual(len(parts), 31)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
@@ -136,6 +139,18 @@ class PluginPackageTests(unittest.TestCase):
         self.assertEqual(len(parts), 4)
         self.assertEqual(assembled, (ROOT / "model-puller.cjs").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "model-puller.cjs").read_bytes())
+        self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
+
+    def test_modular_sysmon_sources_assemble_byte_identically(self):
+        # 资源中心：sysmon-client.cjs 分片化（src/sysmon/ → scripts/build_sysmon.py），
+        # 分发文件名与热模块登记不变；拼接产物与根文件、插件副本逐字节一致。
+        build_spec = importlib.util.spec_from_file_location("build_sysmon_test", ROOT / "scripts" / "build_sysmon.py")
+        build_mod = importlib.util.module_from_spec(build_spec)
+        build_spec.loader.exec_module(build_mod)
+        assembled, parts = build_mod.assemble_bytes(ROOT / "src" / "sysmon")
+        self.assertEqual(len(parts), 6)   # 00-core / 01-cpu-mem / 02-disk / 03-system / 04-electron / 05-client
+        self.assertEqual(assembled, (ROOT / "sysmon-client.cjs").read_bytes())
+        self.assertEqual(assembled, (PLUGIN / "sysmon-client.cjs").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
 
     def test_release_skill_requires_post_release_pr_merge_and_verification(self):
@@ -378,6 +393,7 @@ class AntiReworkContractTests(unittest.TestCase):
                 ("build_overlay.py", ["--check"]),
                 ("build_quota.py", ["--check"]),
                 ("build_puller.py", ["--check"]),
+                ("build_sysmon.py", ["--check"]),
             ],
         )
 

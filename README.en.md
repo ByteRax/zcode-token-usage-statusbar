@@ -108,6 +108,20 @@ Click a preview to open it full size. Live captures show the Chinese UI. Preview
 
 Click the **⚙ gear icon** on the bar to switch [Default / Pill / Compact styles](docs/user-guide.md#状态条样式) (Chinese), reorder or hide cells, switch English/Chinese, set token units (10k/100M or K/M/B), and choose hover or click to open tooltips.
 
+## Resource & performance center
+
+An optional extension of the existing system-status cell (CPU / memory / disk): expands local monitoring into three scopes — system / ZCode app / plugin — across 11 metrics (CPU, memory, storage, network, disk I/O, GPU, temperature, battery, processes, uptime, performance), with a top quick-glance component, a six-tab hover card, per-item settings, an A/B measurement template and local diagnostic reports. Three entry points: the **⚙ → Resource & Performance Center** settings section, a top component embedded in the window's session header bar (controlled by that section's own "Enable Resource & Performance Center" switch; independent of the status bar's System status cell, so both can show at once), and the read-only `/resource-monitor status|report|benchmark|restore` command in chat.
+
+Defaults and boundaries:
+
+- The master switch is the center's own "Enable Resource & Performance Center" switch (on by default — turn it off in that section if you don't need it; independent of the status bar's System status cell). When enabled the center is **observe-only by default**: read-only sampling and display; all 9 regular + 4 experimental host-protection patches are off by default, the persistent diagnostic log is off by default, and no telemetry is added or uploaded.
+- The system scope contains the app and the app may contain the plugin; scopes are **never summed**. Plugin and host share processes — CPU / memory that cannot be attributed is shown as "unavailable", and missing values are never faked as 0.
+- The ZCode app scope covers the whole process tree (main process, renderers, GPU, Agent, MCP and the task processes they spawn). On macOS it also shows the app's own network traffic, physical disk reads/writes and GPU time share; Linux has process-tree disk I/O only, and Windows falls back to the Electron processes alone.
+- Platform capability matrix: verified on macOS; Linux / Windows degrade per platform capability and are **not individually verified on real machines**.
+- The feature makes no out-of-the-box performance claims; whether to enable protection patches and what they gain should be measured on your own device following the A/B protocol printed by `/resource-monitor benchmark`.
+
+See the [user guide](docs/user-guide.md#资源与性能中心) (Chinese) for details.
+
 ## Where these numbers come from
 
 - **Usage & cost**: Read locally from ZCode's SQLite database (read-only); updates when each request finishes, not character by character.
@@ -185,6 +199,10 @@ If ZCodeBox is useful to you, consider [starring the repository](https://github.
 This project is released under the [MIT License](LICENSE).
 
 Some interface icons are adapted from [Lucide](https://lucide.dev) (ISC License).
+
+### Acknowledgements and third-party licenses
+
+The performance observation and selected host-protection strategies of the Resource & Performance Center reference the design of [ck-ys/zcode-lagfix](https://github.com/ck-ys/zcode-lagfix) (MIT, Copyright (c) 2026 ck-ys); with thanks. The implementation here is this project's own independent code. The full upstream license text and the migration inventory are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) at the repository root.
 
 ### Disclaimer
 

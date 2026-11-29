@@ -1,0 +1,1367 @@
+'use strict';
+/* 资源中心六 Tab Tooltip（specs/resource-center-interfaces.md §B.7）：壳与定位、Tab 显隐、
+ * 六 Tab 区块、状态呈现（— / 不适用 / 过期 / partial / 估算 / 重试）、签名幂等与滚动/焦点保留、
+ * pin 与 Esc/外点关闭、趋势缺口、事件筛选与展开、dispose 无残留、动态文本转义。
+ * 联动用例加载真实 registry + store 分片（冻结接口 §B.3/§B.4）；其余并行分片按接口签名写桩。 */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const { getNamedSlice, readOverlayPart, sliceOverlay } = require('./helpers/overlay-extract.cjs');
+
+const K = 1024, M = K * K, G = M * K;
+
+/* ---------- 迷你 DOM：类名/属性/后代选择器/监听器/innerHTML 解析，仅覆盖本分片的用法 ---------- */
+function compoundMatch(el, part) {
+  const m = part.match(/^([a-zA-Z][\w-]*)?((?:[.#][\w-]+|\[[^\]]+\])*)$/);
+  if (!m) return false;
+  if (m[1] && el.tagName !== m[1].toUpperCase()) return false;
+  const tokens = (m[2] || '').match(/(\.[\w-]+|\[[^\]]+\])/g) || [];
+  for (const tk of tokens) {
+    if (tk[0] === '.') { if (!el._cls.has(tk.slice(1))) return false; }
+    else {
+      const inner = tk.slice(1, -1);
+      const eq = inner.indexOf('=');
+      if (eq < 0) { if (!(inner in el.attrs)) return false; }
+      else {
+        const k = inner.slice(0, eq), v = inner.slice(eq + 1).replace(/^"|"$/g, '');
+        if (el.attrs[k] !== v) return false;
+      }
+    }
+  }
+  return true;
+}
+function matchSel(el, sel) {
+  if (el._text !== undefined) return false;
+  const parts = sel.trim().split(/\s+/);
+  if (!compoundMatch(el, parts[parts.length - 1])) return false;
+  let idx = parts.length - 2, node = el.parent;
+  while (idx >= 0 && node) { if (compoundMatch(node, parts[idx])) idx--; node = node.parent; }
+  return idx < 0;
+}
+/* 逗号并列选择器（本分片的事件委托用 closest("[data-a],[data-b],…"，与真实 DOM 一致） */
+function matchAny(el, sel) {
+  return String(sel).split(',').some((s) => { s = s.trim(); return s && matchSel(el, s); });
+}
+const VOID_TAGS = new Set(['br', 'img', 'input', 'line', 'rect', 'circle', 'polyline', 'path', 'hr']);
+class El {
+  constructor(tag) {
+    this.tagName = String(tag || 'div').toUpperCase();
+    /* 回链字段不可枚举：失败的 assert.equal(actual, expected, msg) 会对两侧做全深度 util.inspect 再跑 Myers 差分——
+     * 带自定义消息也照样算，并且无视 [util.inspect.custom]。带 parent / ownerDocument 回链的节点会被沿链反复展开、
+     * 输出指数膨胀，差分以 GB/秒吃内存（2026-11-28 实测 120 万行，把 48 GB 的机器吃到 panic）。
+     * 不可枚举后 inspect 只看得到标量字段，一眼到底。 */
+    for (const key of ['children', 'parent', 'ownerDocument']) {
+      Object.defineProperty(this, key, { value: key === 'children' ? [] : null, writable: true, configurable: true });
+    }
+    this.attrs = {}; this._cls = new Set();
+    this.listeners = new Map(); this.style = {}; this.isConnected = true;
+    this.scrollTop = 0; this.textContent = ''; this.value = '';
+    this._rect = { top: 40, bottom: 70, left: 300, right: 750, width: 450, height: 30 };
+  }
+  get classList() {
+    const s = this._cls;
+    return {
+      contains: (k) => s.has(k),
+      add: (k) => String(k).split(/\s+/).filter(Boolean).forEach((x) => s.add(x)),
+      remove: (k) => String(k).split(/\s+/).filter(Boolean).forEach((x) => s.delete(k)),
+      toggle: (k, on) => { if (on === undefined) { if (s.has(k)) s.delete(k); else s.add(k); } else if (on) s.add(k); else s.delete(k); }
+    };
+  }
+  get className() { return [...this._cls].join(' '); }
+  set className(v) { this._cls = new Set(String(v).split(/\s+/).filter(Boolean)); }
+  get innerHTML() {
+    if (this._html !== undefined) return this._html;
+    /* 解析得到的子树按结构序列化（断言用），与真实 DOM 的 innerHTML 语义对齐 */
+    const VOID = new Set(['br', 'img', 'input', 'line', 'rect', 'circle', 'polyline', 'path', 'hr']);
+    const ser = (el) => {
+      if (el._text !== undefined) return el._text;
+      const attrs = Object.keys(el.attrs).map((k) => ' ' + k + '="' + String(el.attrs[k]).replace(/"/g, '&quot;') + '"').join('');
+      const tag = el.tagName.toLowerCase();
+      if (VOID.has(tag)) return '<' + tag + attrs + '>';
+      return '<' + tag + attrs + '>' + el.children.map(ser).join('') + '</' + tag + '>';
+    };
+    return this.children.map(ser).join('');
+  }
+  set innerHTML(v) {
+    this._html = String(v);
+    this.children = [];
+    if (this._html.indexOf('<') >= 0) {
+      const frag = parseHTML(this._html, this.ownerDocument);
+      frag.children.forEach((c) => { c.parent = this; });
+      this.children = frag.children;
+    }
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+  hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); }
+  removeAttribute(k) { delete this.attrs[k]; }
+  appendChild(c) { c.parent = this; this.children.push(c); c.isConnected = true; return c; }
+  remove() {
+    if (this.parent) { const i = this.parent.children.indexOf(this); if (i >= 0) this.parent.children.splice(i, 1); this.parent = null; }
+    this.isConnected = false;
+  }
+  addEventListener(t, fn) { if (!this.listeners.has(t)) this.listeners.set(t, []); this.listeners.get(t).push(fn); }
+  removeEventListener(t, fn) { const a = this.listeners.get(t) || []; const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); }
+  fire(t, ev) { (this.listeners.get(t) || []).slice().forEach((fn) => fn.call(this, ev || { target: this })); }
+  getBoundingClientRect() { return this._rect; }
+  get offsetWidth() { return 450; }
+  get offsetHeight() { return 300; }
+  contains(el) { for (let x = el; x; x = x.parent) { if (x === this) return true; } return false; }
+  click() { this.fire('click', { target: this }); }
+  focus() { if (this.ownerDocument) this.ownerDocument.activeElement = this; }   /* 与浏览器一致：focus() 更新 activeElement */
+  closest(sel) { for (let x = this; x; x = x.parent) { if (matchAny(x, sel)) return x; } return null; }
+  querySelector(sel) { const all = this.querySelectorAll(sel); return all.length ? all[0] : null; }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (c) => c.children.forEach((ch) => { if (matchAny(ch, sel)) out.push(ch); walk(ch); });
+    walk(this);
+    return out;
+  }
+}
+function parseAttr(line, el) {
+  const re = /([a-zA-Z_][\w:-]*)\s*(?:=\s*("([^"]*)"|'([^']*)'|[^\s"'<>]+))?/g;
+  let m;
+  while ((m = re.exec(line))) {
+    if (m[0] === '/') continue;
+    el.attrs[m[1]] = m[2] === undefined ? '' : (m[3] !== undefined ? m[3] : m[4] !== undefined ? m[4] : m[2]);
+  }
+}
+function parseHTML(html, doc) {
+  const root = new El('#fragment');
+  root.ownerDocument = doc;
+  const stack = [root];
+  const re = /<\/([a-zA-Z][\w-]*)>|<([a-zA-Z][\w-]*)((?:"[^"]*"|'[^']*'|[^"'>])*)\/?\s*>|([^<]+)/g;
+  let m;
+  while ((m = re.exec(html))) {
+    if (m[4]) {
+      const t = new El('#text');
+      t._text = m[4];
+      stack[stack.length - 1].appendChild(t);
+      continue;
+    }
+    if (m[1]) {
+      for (let i = stack.length - 1; i > 0; i--) {
+        if (stack[i].tagName === m[1].toUpperCase()) { stack.length = i; break; }
+      }
+      continue;
+    }
+    const el = new El(m[2]);
+    el.ownerDocument = doc;
+    if (m[3]) parseAttr(m[3], el);
+    const cls = el.attrs['class'];
+    if (cls) el.className = cls;
+    stack[stack.length - 1].appendChild(el);
+    const selfClose = /\/\s*>$/.test(m[0]) || VOID_TAGS.has(m[2].toLowerCase());
+    if (!selfClose) stack.push(el);
+  }
+  return root;
+}
+function makeDoc() {
+  const doc = new El('#document');
+  doc.ownerDocument = doc;
+  doc.body = new El('body');
+  doc.body.ownerDocument = doc;
+  doc.appendChild(doc.body);
+  doc.activeElement = null;
+  doc.createElement = (t) => { const e = new El(t); e.ownerDocument = doc; return e; };
+  return doc;
+}
+
+/* ---------- 装载：00 助手切片 + 真实 registry/store + 本分片；并行分片按接口签名写桩 ---------- */
+function load(extra) {
+  const win = { innerWidth: 1000, innerHeight: 800, __zusageGen: 1, __zusageMobileMode: false };
+  const doc = makeDoc();
+  doc.ownerDocument = doc;
+  const timers = new Map();
+  const ivs = new Map();
+  let tid = 0, ivId = 0;
+  const lsStore = new Map();
+  const master = { on: true };   // 资源中心总开关（cfg.enabled）的替身：与状态条「系统状态」格的开关 state.show.sysmon 无关
+  const ctx = vm.createContext({
+    window: win, document: doc, console,
+    localStorage: {
+      getItem: (k) => (lsStore.has(k) ? lsStore.get(k) : null),
+      setItem: (k, v) => { lsStore.set(k, String(v)); },
+      removeItem: (k) => { lsStore.delete(k); }
+    },
+    setTimeout: (fn, ms) => { timers.set(++tid, { fn, ms }); return tid; },
+    clearTimeout: (id) => { timers.delete(id); },
+    setInterval: (fn, ms) => { ivs.set(++ivId, { fn, ms }); return ivId; },
+    clearInterval: (id) => { ivs.delete(id); },
+    L: (zh, en) => (ctx.state.lang === 'en' ? en : zh),
+    state: { lang: 'zh', show: { sysmon: 1 }, sysmonCfg: null },
+    zuRcMasterOn: () => master.on,
+    stale: () => ctx.__stale === true,
+    FATAL: {},
+    instances: [],
+    ls: (k, d) => (lsStore.has(k) ? lsStore.get(k) : d),
+    lsSet: (k, v) => { lsStore.set(k, String(v)); },
+    LS: {},
+    sAttr: (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+    pluginRequest: (action, extra2) => { ctx.requests.push([action, extra2]); return 'r1'; },
+    __stale: false,
+    requests: [],
+    timers,
+    __ivs: ivs,
+    flushIv: () => { for (const [id, t] of [...ivs]) { ivs.delete(id); t.fn(); } }
+  });
+  vm.runInContext(getNamedSlice('barOrderHelpers'), ctx);
+  vm.runInContext(readOverlayPart('05-resmon-registry.js'), ctx);
+  vm.runInContext(readOverlayPart('05-resmon-store.js'), ctx);
+  vm.runInContext(readOverlayPart('05-resmon-tooltip.js'), ctx);
+  /* 切片自带真实 persistSysmonCfg / sysmonWantRecalc / sysmonProjectFrame：按用例覆写 */
+  ctx.persistSysmonCfg = () => { };
+  ctx.sysmonWantRecalc = () => { };
+  ctx.sysmonProjectFrame = (cfg, frame) => frame;
+  ctx.flush = (ms) => {
+    for (const [id, t] of [...timers]) { if (ms === undefined || t.ms === ms) { timers.delete(id); t.fn(); } }
+  };
+  if (extra) extra(ctx);
+  ctx.state.sysmonCfg = ctx.zuRcDefaultCfg();
+  ctx.master = master;
+  return ctx;
+}
+
+/* ---------- 夹具：V2 采样帧 + V1 系统帧（值取 demo/designs 演示值量级；NOW 取真实当前时刻，避免夹具整体落进过期态） ---------- */
+const NOW = Date.now();
+function smpl(over) {
+  return Object.assign({ state: 'ok', quality: 'measured', sampledAt: NOW, sampleIntervalMs: 5000 }, over);
+}
+function v2Samples() {
+  const s = {};
+  s['cpu:system'] = smpl({ unit: 'percent', value: 23.4, values: { cores: 8 } });
+  s['memory:system'] = smpl({ unit: 'percent', value: null, values: { pct: 54, used: 8.6 * G, total: 16 * G } });
+  s['storage:system'] = smpl({ unit: 'percent', value: null, values: {} });
+  s['network:system'] = smpl({ unit: 'bytes/s', values: { rx: 2.4 * M, tx: 460 * K, rxTotal: 286 * M, txTotal: 42 * M } });
+  s['diskIo:system'] = smpl({ unit: 'bytes/s', values: { read: 4.2 * M, write: 1.6 * M } });
+  s['gpu:system'] = smpl({ state: 'unavailable', reason: 'no-sensor', unit: 'percent' });
+  s['temperature:system'] = smpl({ unit: 'celsius', value: 52 });
+  s['battery:system'] = smpl({ state: 'notApplicable', reason: 'no-battery', unit: 'percent' });
+  s['processes:system'] = smpl({ unit: 'count', value: 268 });
+  s['uptime:system'] = smpl({ unit: 'seconds', value: 2 * 86400 + 5 * 3600 });
+  s['cpu:electron'] = smpl({ unit: 'percent', value: 3.2, values: { procs: 7, evP95Ms: 6.8 } });
+  s['memory:electron'] = smpl({ unit: 'bytes', value: 1.2 * G, values: { procs: 7 } });
+  s['processes:electron'] = smpl({
+    unit: 'count', value: 7,
+    detail: { list: [
+      { type: 'Main', pid: 1001, cpu: 0.4, rss: 185 * M },
+      { type: 'Renderer', pid: 1007, cpu: 2.1, rss: 680 * M },
+      { type: 'GPU Process', pid: 1009, cpu: 0.5, rss: 235 * M },
+      { type: 'Utility', pid: 1012, cpu: 0.2, rss: 100 * M }
+    ] }
+  });
+  s['uptime:electron'] = smpl({ unit: 'seconds', value: 3 * 3600 + 21 * 60 });
+  s['storage:electron'] = smpl({
+    quality: 'partial', unit: 'bytes', value: 820 * M,
+    detail: { dirs: [{ id: 'userData', label: '应用数据', bytes: 820 * M, quality: 'measured' }] }
+  });
+  s['network:electron'] = smpl({ quality: 'partial', unit: 'bytes/s', values: { rx: 180 * K, tx: 28 * K } });
+  s['diskIo:electron'] = smpl({ state: 'unavailable', reason: 'no-process-io', unit: 'bytes/s' });
+  s['cpu:plugin'] = smpl({ state: 'unavailable', reason: 'shared-process', unit: 'percent' });
+  s['memory:plugin'] = smpl({ state: 'unavailable', reason: 'shared-process', unit: 'bytes' });
+  s['storage:plugin'] = smpl({
+    unit: 'bytes', value: 36 * M,
+    detail: { dirs: [
+      { id: 'db', label: 'SQLite 数据库', bytes: 28.4 * M, quality: 'measured' },
+      { id: 'cache', label: '缓存与日志', bytes: 7.6 * M, quality: 'measured' }
+    ] }
+  });
+  s['network:plugin'] = smpl({ quality: 'partial', unit: 'bytes/s', values: { rx: 12 * K, tx: 2 * K } });
+  s['processes:plugin'] = smpl({ quality: 'partial', unit: 'count', value: 1 });
+  s['uptime:plugin'] = smpl({ unit: 'seconds', value: 1 * 3600 + 8 * 60 });
+  s['performance:electron'] = smpl({ unit: 'ms', value: 18.4, values: { p50: 16, max: 72, n: 612, longTasks: 2, commitRate: 8.3 } });
+  s['performance:plugin'] = smpl({
+    unit: 'ms', value: 2.1,
+    detail: { tasks: [
+      { name: 'bridgeTick', count: 120, avg: 0.3, p95: 1.2, max: 4.8 },
+      { name: 'track', count: 240, avg: 0.5, p95: 2.1, max: 8.3 }
+    ] }
+  });
+  return s;
+}
+function v1Frame() {
+  return {
+    ts: NOW,
+    cpu: { state: 'ok', pct: 23.4, cores: 8, load: [1.28, 1.11, 0.98], sampledAt: NOW },
+    mem: { state: 'ok', used: 8.6 * G, total: 16 * G, pct: 54, wired: 2.1 * G, swap_used: 0.6 * G, swap_total: 2 * G, sampledAt: NOW },
+    disk: {
+      state: 'ok', sampledAt: NOW,
+      projects: [{ path: '/proj', mount: '/Volumes/Data' }],
+      vols: [
+        { name: 'Data', mount: '/Volumes/Data', role: 'project', container: 'c1', total: 512 * G, used: 312 * G, avail: 200 * G, free_pct: 39 },
+        { name: 'Macintosh HD', mount: '/', role: 'system', container: 'c1', total: 512 * G, used: 312 * G, avail: 200 * G, free_pct: 39 }
+      ]
+    }
+  };
+}
+function feed(ctx) {
+  ctx.sysFrame = v1Frame();
+  ctx.zuRcStoreOnFrame({ ts: NOW, v2: { v: 2, gen: 1, seq: 1, s: v2Samples(), caps: { 'plugin.cpu': 'shared-process' } } });
+}
+const body = (ctx) => ctx.document.querySelector('.zu-rc-tip').querySelector('.zu-rc-body');
+function open(ctx, tab, metric, pin) {
+  const anchor = ctx.document.createElement('div');
+  anchor.className = 'zu-rc-root';
+  ctx.document.body.appendChild(anchor);
+  ctx.zuRcTipShow(anchor, tab || 'overview', metric || '', !!pin);
+  return anchor;
+}
+
+/* ---------- 用例 ---------- */
+
+test('壳与骨架：body 级单例、标题/状态/固定/设置/关闭、tablist 语义、foot 报告入口与样式契约', () => {
+  const ctx = load((c) => { feed(c); });
+  const anchor = open(ctx, 'overview');
+  assert.equal(ctx.zuRcTipIsOpen(), true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  assert.ok(tip, '壳已挂到 body');
+  assert.equal(tip.classList.contains('tip'), true, '复用 tip 基类（no-drag 联合规则与样式基座）');
+  assert.equal(ctx.document.querySelectorAll('.zu-rc-tip').length, 1, '单例');
+  const html = tip.innerHTML;
+  assert.ok(html.indexOf('-webkit-app-region:no-drag') >= 0, '样式显式声明 no-drag');
+  assert.ok(html.indexOf('width:450px') >= 0 && html.indexOf('max-width:calc(100vw - 16px)') >= 0);
+  assert.ok(html.indexOf('box-sizing:border-box') >= 0, '盒模型 border-box：450px 是含 .tip 基类 1px 边框的外宽口径（删掉后真实外宽 452，右对齐与视口钳制口径全错）');
+  assert.ok(html.indexOf('max-height:calc(100vh - 54px)') >= 0);
+  assert.ok(html.indexOf('overflow-x:hidden') >= 0, '禁止横向滚动');
+  assert.ok(html.indexOf('@media (max-width:479px)') >= 0, '窄视口分组卡媒体查询');
+  assert.ok(html.indexOf('content:attr(data-label)') >= 0, '分组卡列标签');
+  assert.ok(html.indexOf('资源与性能监控') >= 0);
+  assert.ok(tip.querySelector('[data-zu-rc-pin]') && tip.querySelector('[data-zu-rc-settings]') && tip.querySelector('[data-zu-rc-close]'));
+  const tablist = tip.querySelector('[role="tablist"]');
+  assert.ok(tablist, 'role=tablist');
+  const tabs = tip.querySelectorAll('[role="tab"]');
+  assert.equal(tabs.length, 6, '三范围全开 → 六个 Tab');
+  assert.equal(tabs[0].getAttribute('aria-selected'), 'true');
+  assert.ok(tip.getAttribute('aria-label').indexOf('资源与性能监控') >= 0);
+  assert.ok(tip.querySelector('[data-zu-rc-report]'), 'foot 诊断报告入口');
+  assert.ok(html.indexOf('本地 · 5s / 60s') >= 0, '采样节奏');
+  assert.ok(html.indexOf('部分覆盖') >= 0, '质量标记（夹具 storage:electron 为 partial，foot 质量词取最弱项）');
+  /* 定位：右缘对齐锚右缘（750-450=300，未触发视口钳制）、锚点下方 +7 */
+  assert.equal(tip.style.left, '300px');
+  assert.equal(tip.style.top, '77px');     // 70+7
+  ctx.zuRcTipHideNow();
+  assert.equal(tip.style.display, 'none');
+});
+
+test('六 Tab 区块齐全（对照 demo 六个 Tab 函数与 plans/01 六子节）', () => {
+  const ctx = load((c) => {
+    c.zuPerfSnapshot = () => ({
+      started: true, at: NOW, collectSec: 5,
+      observations: { frame: 1 },
+      frame: { p50: 16, p95: 18.4, mean: 18, max: 72, n: 612, paused: 0 },
+      commit: { rate: 8.3, n: 10 }, longTask: { supported: 1, count: 2, max: 84 },
+      scroll: { p95: 24, max: 60 }, input: { p95: 16, max: 40 }, dom: { count: 3248, heapMB: 286 },
+      older: { events: [{ ms: 318 }] },
+      notify: { count: 42, lastAgoMs: 1200 }
+    });
+    c.zuPatchStatus = () => [
+      { patchId: 'throttle', requestedEnabled: true, appliedState: 'applied' },
+      { patchId: 'mask', requestedEnabled: false, appliedState: 'off' }
+    ];
+    c.zuPatchConflict = () => null;
+    c.zuPerfFrameSeries = () => [16, 20, 18, 120, 30].map((ms, i) => ({ t: NOW - (30 - i) * 1000, ms }));
+  });
+  /* 设计图 17 的「10 行」场景 = 全部指标启用（demo overview() 按 cfg.metrics 过滤行；extra 里 cfg 尚未赋值） */
+  ['cpu', 'memory', 'storage', 'network', 'diskIo', 'gpu', 'temperature', 'battery', 'processes', 'uptime']
+    .forEach((k) => { ctx.state.sysmonCfg.metrics[k] = true; });
+  feed(ctx);
+  /* 总览 */
+  open(ctx, 'overview');
+  let h = body(ctx).innerHTML;
+  assert.ok(h.indexOf('本机资源 · 3 个范围') >= 0);
+  assert.ok(h.indexOf('zu-rc-compare') >= 0, 'compare 表');
+  ['CPU', '内存', '存储', '网络', '磁盘 I/O', 'GPU', '温度', '电池', '进程', '运行时间'].forEach((n) => assert.ok(h.indexOf(n) >= 0, '总览行 ' + n));
+  assert.ok(h.indexOf('性能 · 当前宿主窗口（不按范围重复）') >= 0);
+  ['帧间隔 P95', '长任务', '保护模式', '插件任务 P95'].forEach((n) => assert.ok(h.indexOf(n) >= 0, '性能区 ' + n));
+  assert.ok(h.indexOf('三者不可直接相加') >= 0, '包含关系注记');
+  assert.ok(h.indexOf('历史趋势') >= 0, '趋势块');
+  /* 系统 */
+  ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'system', '', true);
+  h = body(ctx).innerHTML;
+  ['CPU 使用率', '内存使用率', '项目卷占用', '8 逻辑核心', '平均负载 1 / 5 / 15m', '1.28 / 1.11 / 0.98',
+    '可用内存 · Wired · Swap', 'Wired', 'Swap', '磁盘容量 · APFS 共享容器', '共享容器', '项目卷',
+    '网络与磁盘 I/O', '本次累计收 / 发', '286 MB / 42 MB', '设备与系统', 'GPU / 显存', 'CPU 温度', '电池',
+    '进程 / 开机时长', '2d 5h'].forEach((n) => assert.ok(h.indexOf(n) >= 0, '系统 Tab ' + n));
+  /* Electron */
+  ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'electron', '', true);
+  h = body(ctx).innerHTML;
+  ['归一化 CPU', 'ZCode 进程树内存', '可能重复共享内存', '应用存储', '网络 / I/O / 运行状态', '（部分）', 'GPU 时间占比',
+    '进程 I/O', '运行时长 / 关联进程', '主进程事件循环 P95', '6.8ms', 'Renderer JS Heap / DOM', '286 MB',
+    '进程明细', '按 CPU', 'Main', 'Renderer', '显示 4 / 7 个进程', '窗口性能', '帧 P95 / 投影提交',
+    'guest 内部性能'].forEach((n) => assert.ok(h.indexOf(n) >= 0, 'Electron Tab ' + n));
+  /* 插件 */
+  ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'plugin', '', true);
+  h = body(ctx).innerHTML;
+  ['Token Usage Statusbar', '共享进程', '可归属 CPU', '独立内存', '插件存储', '插件与宿主共享 Electron 进程',
+    '存储明细', 'SQLite 数据库', '28.4 MB', '缓存与日志', '（请求层）', '可识别服务进程 / 运行时长',
+    '插件自身任务耗时', 'bridgeTick', 'track', '插桩是任务墙钟耗时，非 CPU 时间'].forEach((n) => assert.ok(h.indexOf(n) >= 0, '插件 Tab ' + n));
+  /* 性能 */
+  ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'performance', '', true);
+  h = body(ctx).innerHTML;
+  ['帧间隔 P95', '长任务', '投影提交', '负载，不是帧率', '帧间隔趋势', '<rect', '帧 P50', '最近最长帧',
+    '滚动帧 P95', '输入响应代理', 'DOM 节点', '补页耗时', '性能保护状态', '仅观测', '插件自身预算',
+    '宿主通知合并', '合并生效 · 120ms', '当前保护', '外部冲突', '未检测到', '窗口冻结期间无法实时更新',
+    '帧 P95 聚合趋势'].forEach((n) => assert.ok(h.indexOf(n) >= 0, '性能 Tab ' + n));
+  assert.equal(ctx.document.querySelector('.zu-rc-tip').querySelectorAll('rect[title], rect').length >= 5, true, '30s 柱状图逐样本 rect');
+  /* 诊断 */
+  ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'diagnostics', '', true);
+  h = body(ctx).innerHTML;
+  ['性能事件时间线', '全部场景', '诊断边界', '本窗口 · 匿名会话 · 本地样本'].forEach((n) => assert.ok(h.indexOf(n) >= 0, '诊断 Tab ' + n));
+  assert.ok(h.indexOf('暂无性能事件') >= 0, '空时间线空状态');
+});
+
+test('禁用范围的 Tab 隐藏；无效 tab 参数回退总览', () => {
+  const ctx = load();
+  ctx.state.sysmonCfg.enabledScopes = ['system'];
+  ctx.state.sysmonCfg.activeScope = 'system';
+  feed(ctx);
+  open(ctx, 'plugin');
+  const tabs = ctx.document.querySelector('.zu-rc-tip').querySelectorAll('[role="tab"]');
+  assert.deepEqual(tabs.map((t) => t.getAttribute('data-zu-rc-tab')), ['overview', 'system', 'performance', 'diagnostics']);
+  assert.equal(body(ctx).innerHTML.indexOf('zu-rc-compare') >= 0, true, '回退总览');
+});
+
+test('总览帧值只出现一次（performance 不入 10 行，帧 P95 不按范围重复）', () => {
+  const ctx = load();
+  feed(ctx);
+  open(ctx, 'overview');
+  const h = body(ctx).innerHTML;
+  assert.equal(h.split('18.4ms').length - 1, 1, '帧 P95 只渲染一次');
+  assert.equal(h.indexOf('>性能<'), -1, '10 行不含性能');
+  assert.equal(h.split('>CPU</span>').length - 1, 1, '行首指标名只出现一次（趋势指标下拉的 option 不计）');
+});
+
+test('状态呈现：— / 不适用 / 共享进程 / 过期灰显 / ≈估算 / partial / 错误重试', () => {
+  const ctx = load();
+  ['cpu', 'memory', 'storage', 'network', 'diskIo', 'gpu', 'temperature', 'battery', 'processes', 'uptime']
+    .forEach((k) => { ctx.state.sysmonCfg.metrics[k] = true; });   /* 温度/电池行在场，非系统列才显「不适用」 */
+  ctx.sysFrame = v1Frame();
+  const s = v2Samples();
+  s['battery:system'] = smpl({ state: 'notApplicable', reason: 'no-battery', unit: 'percent' });
+  s['gpu:electron'] = smpl({ state: 'unavailable', reason: 'no-electron', unit: 'percent' });
+  s['cpu:plugin'] = smpl({ state: 'unavailable', reason: 'shared-process', unit: 'percent' });
+  s['memory:system'] = smpl({ quality: 'estimated', unit: 'percent', value: null, values: { pct: 54, used: 8.6 * G, total: 16 * G } });
+  s['storage:electron'] = smpl({ quality: 'partial', unit: 'bytes', value: 820 * M });
+  s['uptime:system'] = smpl({ sampledAt: NOW - 120000, sampleIntervalMs: 5000, unit: 'seconds', value: 2 * 86400 + 5 * 3600 });
+  s['temperature:system'] = smpl({ state: 'error', reason: 'cmd-failed', unit: 'celsius' });
+  ctx.zuRcStoreOnFrame({ ts: NOW, v2: { v: 2, gen: 1, seq: 1, s, caps: {} } });
+  open(ctx, 'overview');
+  let h = body(ctx).innerHTML;
+  assert.ok(h.indexOf('不适用') >= 1, '温度/电池非系统列 = 不适用');
+  assert.ok(h.indexOf('共享进程') >= 1, '插件 CPU = — + 共享进程');
+  assert.ok(h.indexOf('≈54%') >= 0, '估算前缀 ≈（视图 text/full 已带）');
+  assert.ok(h.indexOf('2d 5h') >= 0 && h.indexOf('zu-rc-dim') >= 0, '过期样本保留最后有效值');
+  assert.ok(h.indexOf('过期 2m 0s 前') >= 0, '过期子行带时长');
+  /* 系统 Tab：错误短原因 + 重试入口（pluginRequest sysmon-refresh） */
+  ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'system', '', true);
+  h = body(ctx).innerHTML;
+  assert.ok(h.indexOf('采集失败') >= 0 && h.indexOf('data-zu-rc-retry') >= 0, '错误短原因 + 重试入口');
+  const rb = body(ctx).querySelector('[data-zu-rc-retry]');
+  ctx.document.querySelector('.zu-rc-tip').fire('click', { target: rb });   /* 点击委托在壳根 */
+  assert.equal(ctx.requests.length, 1, '重试恰发出一次');
+  assert.equal(ctx.requests[0][0], 'sysmon-refresh', '重试走既有 pluginRequest');
+  assert.equal(Object.keys(ctx.requests[0][1]).length, 0, '空 extra（跨 realm 对象逐字段比较，§7b）');
+  /* Electron Tab：网络 partial 标注、进程 I/O 不可用显原因 */
+  ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'electron', '', true);
+  h = body(ctx).innerHTML;
+  assert.ok(h.indexOf('（部分）') >= 0, '网络 partial 标注');
+  assert.ok(h.indexOf('本平台没有按进程读磁盘 I/O 的接口') >= 0, '不可用显原因');
+  assert.ok(h.indexOf('部分覆盖') >= 0, 'partial 子行标注');
+});
+
+test('单位与格式化：内存 used/total、速率上下行、时长、字节累计', () => {
+  const ctx = load();
+  feed(ctx);
+  open(ctx, 'system');
+  const h = body(ctx).innerHTML;
+  assert.ok(h.indexOf('8.6G / 16G') >= 0, '内存视图次行（视图 sub）');
+  assert.ok(h.indexOf('↓2.4 MB/s') >= 0 && h.indexOf('↑460 KB/s') >= 0, '网络全单位');
+  assert.ok(h.indexOf('2d 5h') >= 0, '开机时长 2d 5h+');
+  assert.ok(h.indexOf('52°C') >= 0);
+});
+
+test('窄视口分组卡：td 带 data-label，媒体查询把 compare 表转分组卡', () => {
+  const ctx = load();
+  feed(ctx);
+  open(ctx, 'overview');
+  const tds = body(ctx).querySelectorAll('td[data-label]');
+  assert.ok(tds.length >= 10, '范围列都带 data-label');
+  assert.equal(tds[0].getAttribute('data-label'), '系统');
+  const style = ctx.document.querySelector('.zu-rc-tip').innerHTML;
+  assert.ok(style.indexOf('.zu-rc-tip .zu-rc-compare tr{display:grid') >= 0);
+  assert.ok(style.indexOf('td:not(:first-child):before{content:attr(data-label)') >= 0);
+});
+
+test('签名幂等：同数据不重建；数据变化重建保滚动；焦点在表单控件上时冻结后台刷新', () => {
+  const ctx = load((c) => { feed(c); });
+  open(ctx, 'system');
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const b1 = tip.querySelector('.zu-rc-body');
+  b1.scrollTop = 100;
+  /* 同数据 store 通知：body 元素不换 */
+  ctx.zuRcStoreNotify('frame');
+  assert.equal(tip.querySelector('.zu-rc-body'), b1, '签名不变不重建');
+  assert.equal(b1.scrollTop, 100);
+  /* 数据变化：重建，滚动保留 */
+  const s = v2Samples();
+  s['cpu:system'] = smpl({ unit: 'percent', value: 41, values: { cores: 8 } });
+  ctx.zuRcStoreOnFrame({ ts: NOW, v2: { v: 2, gen: 1, seq: 2, s, caps: {} } });
+  const b2 = tip.querySelector('.zu-rc-body');
+  assert.notEqual(b2, b1, '内容真变才重建');
+  assert.equal(b2.scrollTop, 100, '重建保留 scrollTop');
+  assert.ok(b2.innerHTML.indexOf('41%') >= 0, '新值已渲染');
+  /* 焦点在表单控件（下拉框）上：后台刷新冻结重建——免得冲掉正开着的下拉；失焦后下一次刷新再落 */
+  open(ctx, 'overview');   /* 趋势指标下拉框（data-zu-rc-trendmetric）在总览趋势块 */
+  const sel = tip.querySelector('[data-zu-rc-trendmetric]');
+  sel.focus();
+  assert.equal(ctx.document.activeElement, sel);
+  const b3 = tip.querySelector('.zu-rc-body');   /* 先记下：帧进来时同步通知，重建就发生在这一步 */
+  const s2 = v2Samples();
+  s2['cpu:system'] = smpl({ unit: 'percent', value: 66, values: { cores: 8 } });
+  ctx.zuRcStoreOnFrame({ ts: NOW, v2: { v: 2, gen: 1, seq: 3, s: s2, caps: {} } });
+  ctx.zuRcStoreNotify('frame');
+  assert.equal(tip.querySelector('.zu-rc-body'), b3, '焦点在下拉框上：后台刷新不重建');
+  ctx.zuRcTipRefresh();
+  assert.equal(tip.querySelector('.zu-rc-body'), b3, 'store 通知同样不重建');
+  ctx.document.activeElement = null;   /* 失焦 */
+  ctx.zuRcTipRefresh();
+  assert.notEqual(tip.querySelector('.zu-rc-body'), b3, '失焦后恢复重建');
+});
+
+/* 真实点击页签：鼠标按下时按钮先拿到焦点，click 触发的重建不能被「焦点在 tip 内」冻住
+ * （2026-11-29 用户真机手点页签没反应；验收脚本切页签走 API，七轮都没测到这条路径）。
+ * 说明：按钮类控件上后台刷新本来也重建，所以页签 / 图钉 / 时段这些调用点的 user 标记对它们是冗余防线；
+ * user 标记真正起作用的是表单控件路径（改下拉框、焦点在下拉框上时 API 切页签），由下面两条用例锁住。 */
+test('页签真实点击：按钮拿到焦点后照样切过去，焦点落回新页签；之后后台刷新照常重建并保留焦点', () => {
+  const ctx = load((c) => { feed(c); });
+  open(ctx, 'overview', '', true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const sel = (id) => tip.querySelector('.zu-rc-tab[data-zu-rc-tab="' + id + '"]');
+  const tab = sel('system');
+  tab.focus();                                  /* mousedown 的默认行为：按钮拿到焦点 */
+  assert.equal(ctx.document.activeElement, tab);
+  tip.fire('click', { target: tab });           /* 点击委托在壳根 */
+  assert.equal(sel('system').getAttribute('aria-selected'), 'true', '页签切过去了');
+  assert.equal(sel('overview').getAttribute('aria-selected'), 'false');
+  const active = ctx.document.activeElement;
+  assert.ok(active && active.getAttribute('data-zu-rc-tab') === 'system', '焦点还给同一个页签');
+  assert.notEqual(active, tab, '还给的是重建后的新按钮');
+  /* 焦点停在页签按钮上：后台刷新（store 通知）照常重建，数据继续更新，焦点不丢 */
+  const b1 = body(ctx);
+  const s = v2Samples();
+  s['cpu:system'] = smpl({ unit: 'percent', value: 41, values: { cores: 8 } });
+  ctx.zuRcStoreOnFrame({ ts: NOW, v2: { v: 2, gen: 1, seq: 2, s, caps: {} } });
+  assert.notEqual(body(ctx), b1, '焦点在按钮上不冻结后台刷新');
+  assert.ok(body(ctx).innerHTML.indexOf('41%') >= 0, '新值已渲染');
+  assert.ok(ctx.document.activeElement && ctx.document.activeElement.getAttribute('data-zu-rc-tab') === 'system', '刷新后焦点仍在该页签');
+  /* 连着再点两个页签：每次都切得动 */
+  for (const t of ['performance', 'diagnostics']) {
+    const b = sel(t);
+    b.focus();
+    tip.fire('click', { target: b });
+    assert.equal(sel(t).getAttribute('aria-selected'), 'true', t + ' 切过去');
+    assert.equal(ctx.document.activeElement.getAttribute('data-zu-rc-tab'), t, '焦点跟随');
+  }
+  /* API 切页签时焦点也在 tip 内：同样照常重建 */
+  sel('diagnostics').focus();
+  ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'overview', '', true);
+  assert.equal(sel('overview').getAttribute('aria-selected'), 'true', 'API 切页签不被焦点冻住');
+});
+
+test('图钉 / 时段 / 下拉框：焦点在控件上时用户动作照常重建并把焦点还给同一控件', () => {
+  const ctx = load((c) => { feed(c); });
+  open(ctx, 'overview', '', false);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  /* 图钉：hover 打开 → 点固定 → 离开不排程关闭 */
+  const pin = tip.querySelector('[data-zu-rc-pin]');
+  pin.focus();
+  tip.fire('click', { target: pin });
+  tip.fire('mouseleave');
+  ctx.flush(260);
+  assert.equal(ctx.zuRcTipIsOpen(), true, '固定生效：离开不关');
+  assert.ok(ctx.document.activeElement && ctx.document.activeElement.hasAttribute('data-zu-rc-pin'), '焦点还给图钉按钮');
+  /* 时段 */
+  const p1 = tip.querySelector('[data-zu-rc-period="1"]');
+  p1.focus();
+  tip.fire('click', { target: p1 });
+  assert.ok(body(ctx).innerHTML.indexOf('aria-pressed="true"') >= 0, '时段切换生效');
+  assert.equal(ctx.document.activeElement.getAttribute('data-zu-rc-period'), '1', '焦点还给时段按钮');
+  /* 下拉框：改趋势指标（焦点就在下拉框上） */
+  ctx.state.sysmonCfg.metrics.gpu = true;
+  const sel = tip.querySelector('[data-zu-rc-trendmetric]');
+  sel.focus();
+  sel.value = 'gpu';
+  tip.fire('change', { target: sel });
+  assert.ok(body(ctx).innerHTML.indexOf('暂无有效样本') >= 0, '换指标后已重建');
+  const sel2 = tip.querySelector('[data-zu-rc-trendmetric]');
+  assert.notEqual(sel2, sel, '下拉框已重建');
+  assert.equal(ctx.document.activeElement, sel2, '焦点还给新的下拉框');
+});
+
+test('焦点在下拉框上时：后台刷新冻结，但 API 切页签（用户动作）照常重建', () => {
+  const ctx = load((c) => { feed(c); });
+  open(ctx, 'overview', '', true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const sel = tip.querySelector('[data-zu-rc-trendmetric]');
+  sel.focus();
+  const b1 = body(ctx);
+  const s = v2Samples();
+  s['cpu:system'] = smpl({ unit: 'percent', value: 77, values: { cores: 8 } });
+  ctx.zuRcStoreOnFrame({ ts: NOW, v2: { v: 2, gen: 1, seq: 2, s, caps: {} } });
+  assert.equal(body(ctx), b1, '焦点在下拉框上：帧到了也不重建');
+  ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'system', '', true);
+  assert.notEqual(body(ctx), b1, 'API 切页签：重建');
+  assert.equal(tip.querySelector('.zu-rc-tab[data-zu-rc-tab="system"]').getAttribute('aria-selected'), 'true');
+  assert.ok(body(ctx).innerHTML.indexOf('77%') >= 0, '攒下的那次刷新一并落下');
+});
+
+test('pin 与非 pin 的关闭语义：hover 260ms 宽限、pin 立即、mouseleave/mouseenter 保活', () => {
+  const ctx = load((c) => { feed(c); });
+  const anchor = open(ctx, 'overview', '', false);   /* hover 打开（非固定） */
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  ctx.zuRcTipHide();   /* 顶栏在鼠标离开锚点时调用：260ms 宽限 */
+  assert.equal(ctx.zuRcTipIsOpen(), true, '宽限期内仍开');
+  ctx.flush(260);
+  assert.equal(ctx.zuRcTipIsOpen(), false, '宽限到点关');
+  /* 移入浮层保活：排程被取消 */
+  open(ctx, 'overview', '', false);
+  tip.fire('mouseleave');
+  assert.equal(ctx.zuRcTipIsOpen(), true);
+  tip.fire('mouseenter');
+  ctx.flush(260);
+  assert.equal(ctx.zuRcTipIsOpen(), true, '进入浮层保活');
+  ctx.zuRcTipHideNow();
+  /* pin 打开：zuRcTipHide 立即关 */
+  open(ctx, 'overview', '', true);
+  ctx.zuRcTipHide();
+  assert.equal(ctx.zuRcTipIsOpen(), false, 'pin 时 hide 立即生效');
+  /* hover 打开后点固定按钮切为固定：再 mouseleave 不排程关闭 */
+  open(ctx, 'overview', '', false);
+  const pinBtn = tip.querySelector('[data-zu-rc-pin]');
+  tip.fire('click', { target: pinBtn });   /* 点击委托在壳根，经 tip.fire 送达 */
+  tip.fire('mouseleave');
+  ctx.flush(260);
+  assert.equal(ctx.zuRcTipIsOpen(), true, '切固定后离开不排程关闭');
+});
+
+test('Esc / 点击外部关闭；设置面板打开时 Esc 让位', () => {
+  const ctx = load((c) => { feed(c); });
+  const anchor = open(ctx, 'overview', '', true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const outside = ctx.document.createElement('div');
+  ctx.document.body.appendChild(outside);
+  ctx.document.fire('pointerdown', { target: outside });
+  assert.equal(ctx.zuRcTipIsOpen(), false, '外点关闭');
+  open(ctx, 'overview', '', true);
+  ctx.document.fire('pointerdown', { target: tip.querySelector('.zu-rc-body') });
+  assert.equal(ctx.zuRcTipIsOpen(), true, '浮层内点击保留');
+  ctx.document.fire('keydown', { key: 'Escape' });
+  assert.equal(ctx.zuRcTipIsOpen(), false, 'Esc 关闭');
+  /* 设置面板开着：Esc 优先关闭面板，tooltip 不动 */
+  open(ctx, 'overview', '', true);
+  const panel = ctx.document.createElement('div');
+  panel.className = 'zusage-panel zu-settings open';
+  ctx.document.body.appendChild(panel);
+  ctx.document.fire('keydown', { key: 'Escape' });
+  assert.equal(ctx.zuRcTipIsOpen(), true, 'Esc 优先级：设置 > tooltip');
+});
+
+test('趋势：断采缺口断线、无数据空状态、周期切换与点 title', () => {
+  const ctx = load();
+  /* 只喂数据不喂完整帧；publish 须在 cfg 赋值后（历史 ring 只在 cfg.history 开时写）。
+   * 5 个 5s 间隔样本 + 25s 缺口后 2 个样本（断口两侧各有 ≥2 点才各成一段折线） */
+  for (let k = 0; k < 5; k++) {
+    ctx.zuRcStorePublish('cpu:system', smpl({ unit: 'percent', value: 20 + k, sampledAt: NOW - 100000 + k * 5000, sampleIntervalMs: 5000 }));
+  }
+  ctx.zuRcStorePublish('cpu:system', smpl({ unit: 'percent', value: 40, sampledAt: NOW - 55000, sampleIntervalMs: 5000 }));
+  ctx.zuRcStorePublish('cpu:system', smpl({ unit: 'percent', value: 41, sampledAt: NOW - 50000, sampleIntervalMs: 5000 }));
+  open(ctx, 'overview');   /* 趋势指标选择器（data-zu-rc-trendmetric）在总览趋势块 */
+  let svg = body(ctx).innerHTML;
+  const polylines = svg.split('<polyline').length - 1;
+  assert.equal(polylines, 2, '25s 断口 > 20s 阈值 → 两段折线');
+  assert.ok(svg.indexOf('zu-rc-pt') >= 0 && svg.indexOf('<title>') >= 0, '数据点带 title');
+  assert.ok(svg.split('<circle').length - 1 >= 6, '六个历史点');
+  /* 周期切换到 1 分钟：60s 前样本出窗，只剩缺口后两点 */
+  const btn = ctx.document.querySelector('.zu-rc-tip').querySelector('[data-zu-rc-period="1"]');
+  ctx.document.querySelector('.zu-rc-tip').fire('click', { target: btn });   /* 点击委托在壳根 */
+  svg = body(ctx).innerHTML;
+  assert.ok(svg.indexOf('aria-pressed="true"') >= 0);
+  const dots1m = body(ctx).innerHTML.split('<circle').length - 1;
+  assert.ok(dots1m < 6, '1 分钟窗口点数变少');
+  /* 无数据空状态：换没有历史的指标 */
+  ctx.state.sysmonCfg.metrics.gpu = true;
+  const sel = ctx.document.querySelector('.zu-rc-tip').querySelector('[data-zu-rc-trendmetric]');
+  sel.value = 'gpu';
+  ctx.document.querySelector('.zu-rc-tip').fire('change', { target: sel });   /* change 委托在壳根 */
+  assert.ok(body(ctx).innerHTML.indexOf('暂无有效样本') >= 0, '无数据不绘制虚假趋势');
+});
+
+test('趋势同轴守卫：单位一致才并列、混单位只画首系列并注明、缺样本范围不虚画（D12）', () => {
+  /* 趋势块窗口：图例断言只看趋势块自身，避免与对比表同文名互相污染 */
+  const trendWin = (h) => h.slice(h.indexOf('data-zu-rc-trendmetric'), h.indexOf('data-zu-rc-trendmetric') + 4000);
+  /* 点数只数趋势图 SVG 内的 circle：指标图标（注册表内联 SVG）也带 circle，不能按全文数 */
+  const chartCircles = (h) => {
+    const tw = trendWin(h);
+    const s = tw.indexOf('zu-rc-chart');
+    return tw.slice(s, tw.indexOf('</svg>', s)).split('<circle').length - 1;
+  };
+  /* cpu 三范围同为 percent：系统 + 应用双系列同轴（插件共享进程无历史，不虚画） */
+  const ctx = load();
+  for (let k = 0; k < 4; k++) {
+    ctx.zuRcStorePublish('cpu:system', smpl({ unit: 'percent', value: 20 + k, sampledAt: NOW - 100000 + k * 5000, sampleIntervalMs: 5000 }));
+    ctx.zuRcStorePublish('cpu:electron', smpl({ unit: 'percent', value: 3 + k, sampledAt: NOW - 100000 + k * 5000, sampleIntervalMs: 5000 }));
+  }
+  open(ctx, 'overview');
+  let h = body(ctx).innerHTML;
+  assert.equal(h.split('<polyline').length - 1, 2, '同单位双系列同轴：两段折线');
+  assert.equal(chartCircles(h), 8, '两系列各 4 点全部入轴');
+  assert.equal(h.indexOf('部分范围单位不同'), -1, '同单位无混轴注');
+  let tw = trendWin(h);
+  assert.ok(tw.indexOf('●</span> 整机系统') >= 0 && tw.indexOf('●</span> ZCode 应用') >= 0, '同轴图例列两范围');
+
+  /* memory: system=%、electron/plugin=B 混口径 → 只画首系列（系统 %）并注明，字节点绝不并入同轴 */
+  for (let k = 0; k < 4; k++) {
+    const t = NOW - 100000 + k * 5000;
+    ctx.zuRcStorePublish('memory:system', smpl({ unit: 'percent', value: null, values: { pct: 54 + k }, sampledAt: t, sampleIntervalMs: 5000 }));
+    ctx.zuRcStorePublish('memory:electron', smpl({ unit: 'bytes', value: 1.2 * G + k * M, sampledAt: t, sampleIntervalMs: 5000 }));
+    ctx.zuRcStorePublish('memory:plugin', smpl({ unit: 'bytes', value: 36 * M + k * M, sampledAt: t, sampleIntervalMs: 5000 }));
+  }
+  const sel = ctx.document.querySelector('.zu-rc-tip').querySelector('[data-zu-rc-trendmetric]');
+  sel.value = 'memory';
+  ctx.document.querySelector('.zu-rc-tip').fire('change', { target: sel });   /* change 委托在壳根 */
+  h = body(ctx).innerHTML;
+  assert.equal(h.split('<polyline').length - 1, 1, '混口径只画首系列（系统 %）');
+  assert.equal(chartCircles(h), 4, '应用/插件字节序列不入 % 轴（含 memory:plugin 排除）');
+  assert.ok(h.indexOf('部分范围单位不同，未并入同轴。') >= 0, '混口径注在场');
+  tw = trendWin(h);
+  assert.ok(tw.indexOf('●</span> 整机系统') >= 0, '图例保留首系列');
+  assert.equal(tw.indexOf('●</span> ZCode 应用'), -1, '图例不再列被剔除系列');
+
+  /* 缺样本范围不虚画：应用有最新帧样本但无历史 → 趋势只画有历史的系统系列，单系列不触混轴守卫 */
+  const ctx2 = load((c) => { feed(c); });   /* feed 在 cfg 赋值前：帧样本在场、不写历史 */
+  for (let k = 0; k < 4; k++) {
+    ctx2.zuRcStorePublish('cpu:system', smpl({ unit: 'percent', value: 20 + k, sampledAt: NOW - 100000 + k * 5000, sampleIntervalMs: 5000 }));
+  }
+  open(ctx2, 'overview');
+  h = body(ctx2).innerHTML;
+  assert.equal(h.split('<polyline').length - 1, 1, '无历史范围不产系列');
+  assert.equal(h.indexOf('部分范围单位不同'), -1, '缺样本范围不触混轴注');
+});
+
+test('诊断时间线：筛选、展开详情（证据质量 + 仅时间相关）、告警值黄色', () => {
+  const ctx = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 30000, k: 'laf', w: 'win123', v: { ms: 186, styleMs: 42 }, q: 'measured', ctx: { src: '<script>x</script>' } });
+    c.zuRcStoreEventPush({ t: NOW - 20000, k: 'older', w: 'win123', v: { firstChanged: 1 }, q: 'estimated' });
+  });
+  open(ctx, 'diagnostics');
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  let h = body(ctx).innerHTML;
+  assert.ok(h.indexOf('长帧 / 强制布局') >= 0 && h.indexOf('历史补页') >= 0, '事件行');
+  assert.ok(h.indexOf('186ms') >= 0, '事件值');
+  assert.ok(h.indexOf('zu-rc-yellow') >= 0, '≥预警阈值黄色');
+  const opts = tip.querySelector('[data-zu-rc-diagfilter]').querySelectorAll('option');
+  assert.equal(opts.length, 3, '全部场景 + 两类');
+  /* 展开 laf 事件：详情（含上下文转义）只在展开态渲染（设计图 22）；点击委托在壳根，经 tip.fire 送达 */
+  const lafKey = '[data-zu-rc-event="laf@' + (NOW - 30000) + '"]';
+  tip.fire('click', { target: body(ctx).querySelector(lafKey) });
+  h = body(ctx).innerHTML;
+  assert.ok(h.indexOf('&lt;script&gt;x&lt;/script&gt;') >= 0, '事件上下文转义');
+  assert.ok(h.indexOf('证据质量：相关性 /') >= 0 && h.indexOf('不能自动归责') >= 0, '展开详情证据质量');
+  assert.ok(h.indexOf('（仅时间相关）') >= 0, '资源快照时间差 + 仅时间相关声明');
+  tip.fire('click', { target: body(ctx).querySelector(lafKey) });
+  assert.equal(body(ctx).innerHTML.indexOf('&lt;script&gt;'), -1, '再点收起');
+  /* 筛选到 older */
+  const sel = tip.querySelector('[data-zu-rc-diagfilter]');
+  sel.value = 'older';
+  tip.fire('change', { target: sel });
+  h = body(ctx).innerHTML;
+  /* 场景下拉的 option 恒含全部事件名，断言事件行标记而非标题文本 */
+  assert.equal(h.indexOf('data-zu-rc-event="laf@'), -1, '筛选生效：laf 事件行消失');
+  assert.ok(h.indexOf('data-zu-rc-event="older@') >= 0, 'older 事件行在场');
+  /* 展开 older：证据质量 + 资源快照时间差声明（older 事件晚于资源采样） */
+  const ev = body(ctx).querySelector('[data-zu-rc-event]');
+  tip.fire('click', { target: ev });
+  h = body(ctx).innerHTML;
+  assert.ok(h.indexOf('证据质量：相关性 /') >= 0 && h.indexOf('不能自动归责') >= 0, '展开详情证据质量');
+  assert.ok(h.indexOf('（仅时间相关）') >= 0, '资源快照时间差 + 仅时间相关声明');
+  assert.ok(h.indexOf('晚于事件') >= 0, '时间差数值');
+  tip.fire('click', { target: body(ctx).querySelector('[data-zu-rc-event]') });
+  assert.equal(body(ctx).innerHTML.indexOf('不能自动归责'), -1, '再点收起');
+});
+
+test('诊断时间线的补页事件：差分显示「向上补页≈Npx」与推断说明（旧形状退回「首行变化」）；包装模式显示时延、成败、前后行数与触发分类', () => {
+  const ctx = load((c) => {
+    feed(c);
+    c.zuRcStoreEventPush({ t: NOW - 44000, k: 'older', w: 'win123', v: { prepend: 1, px: 240 }, q: 'estimated' });
+    c.zuRcStoreEventPush({ t: NOW - 33000, k: 'older', w: 'win123', v: { firstChanged: 1 }, q: 'estimated' });   /* 旧形状：方向未知 */
+    c.zuRcStoreEventPush({ t: NOW - 22000, k: 'older', w: 'win123', v: { ms: 12, ok: true, rowsBefore: 100, rowsAfter: 220 }, q: 'measured', ctx: { trigger: 'scroll', mode: 'wrapped' } });
+    c.zuRcStoreEventPush({ t: NOW - 11000, k: 'older', w: 'win123', v: { ms: 30, ok: false, rowsBefore: 100, rowsAfter: null }, q: 'measured', ctx: { trigger: 'unknown', mode: 'wrapped' } });
+  });
+  open(ctx, 'diagnostics');
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const sel = tip.querySelector('[data-zu-rc-diagfilter]');
+  sel.value = 'older';
+  tip.fire('change', { target: sel });
+  let h = body(ctx).innerHTML;
+  assert.ok(h.indexOf('向上补页≈240px') >= 0, '差分推断：向上补页与插入高度');
+  assert.ok(h.indexOf('首行变化') >= 0, '旧形状 → 首行变化');
+  assert.ok(h.indexOf('补页 12ms') >= 0 && h.indexOf('补页 30ms · 失败') >= 0, '包装模式值：时延 + 成败');
+  /* 逐条展开看详情 */
+  const expand = (ts) => { tip.fire('click', { target: body(ctx).querySelector('[data-zu-rc-event="older@' + (NOW - ts) + '"]') }); return body(ctx).innerHTML; };
+  let d = expand(44000);
+  assert.ok(d.indexOf('更早的行进入上方、锚行下移 240px') >= 0 && d.indexOf('推断，行数不可得') >= 0, '差分的口径说明：推断，不冒充因果');
+  tip.fire('click', { target: body(ctx).querySelector('[data-zu-rc-event="older@' + (NOW - 44000) + '"]') });
+  d = expand(33000);
+  assert.ok(d.indexOf('只证首行变化，方向与行数不可得') >= 0, '方向未知的口径说明');
+  tip.fire('click', { target: body(ctx).querySelector('[data-zu-rc-event="older@' + (NOW - 33000) + '"]') });
+  d = expand(22000);
+  assert.ok(d.indexOf('行 100→220') >= 0 && d.indexOf('滚动触发') >= 0 && d.indexOf('已返回（行数没变不等于加载成功）') >= 0, '包装成功：行数前后、触发分类、resolve ≠ 加载成功');
+  assert.ok(d.indexOf('ms=12ms') >= 0, '时延');
+  tip.fire('click', { target: body(ctx).querySelector('[data-zu-rc-event="older@' + (NOW - 22000) + '"]') });
+  d = expand(11000);
+  assert.ok(d.indexOf('行 100→?') >= 0 && d.indexOf('触发未知') >= 0 && d.indexOf(' · 失败') >= 0, '包装失败：缺行数显 ?、触发未知、失败');
+});
+
+test('dispose 无残留：摘壳、清监听与订阅、清定时器；可重建', () => {
+  const ctx = load((c) => { feed(c); });
+  open(ctx, 'overview', '', true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  ctx.zuRcTipDispose();
+  assert.equal(ctx.document.querySelectorAll('.zu-rc-tip').length, 0, '壳已摘除');
+  assert.equal(ctx.zuRcTipIsOpen(), false);
+  const dw = ctx.zuRcTipWants();   /* 跨 realm 对象逐字段比较（§7b） */
+  assert.equal(dw.want, false, 'dispose 后无采样意愿');
+  assert.equal(dw.details, false, 'dispose 后无明细意愿');
+  /* dispose 后文档级事件与 store 通知都不再触碰已摘节点 */
+  ctx.document.fire('keydown', { key: 'Escape' });
+  ctx.document.fire('pointerdown', { target: ctx.document.createElement('div') });
+  ctx.zuRcStoreNotify('frame');
+  assert.equal(ctx.document.querySelectorAll('.zu-rc-tip').length, 0);
+  /* 再 show 可重建 */
+  const anchor = ctx.document.createElement('div');
+  ctx.document.body.appendChild(anchor);
+  ctx.zuRcTipShow(anchor, 'overview', '', false);
+  assert.equal(ctx.zuRcTipIsOpen(), true);
+  ctx.zuRcTipDispose();
+});
+
+test('转义：进程类型 / 存储 label / 窗口号等动态文本', () => {
+  const ctx = load((c) => {
+    const s = v2Samples();
+    s['processes:electron'] = smpl({
+      unit: 'count', value: 1,
+      detail: { list: [{ type: '<img src=x onerror=alert(1)>', pid: 7, cpu: 1, rss: 10 * M }] }
+    });
+    s['storage:plugin'] = smpl({
+      unit: 'bytes', value: 36 * M,
+      detail: { dirs: [{ id: 'x', label: '"><script>', bytes: 1, quality: 'measured' }] }
+    });
+    c.sysFrame = v1Frame();
+    c.zuRcStoreOnFrame({ ts: NOW, v2: { v: 2, gen: 1, seq: 1, s, caps: {} } });
+  });
+  open(ctx, 'electron');
+  let h = body(ctx).innerHTML;
+  assert.equal(h.indexOf('<img src=x'), -1, '进程类型不出现原始 HTML');
+  assert.ok(h.indexOf('&lt;img src=x onerror=alert(1)&gt;') >= 0);
+  ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'plugin', '', true);
+  h = body(ctx).innerHTML;
+  assert.equal(h.indexOf('"><script>'), -1);
+  assert.ok(h.indexOf('&quot;&gt;&lt;script&gt;') >= 0, '存储 label 转义');
+});
+
+test('守卫：移动远控页不挂载、总开关关闭不打开、stale 后刷新不动', () => {
+  const ctx = load();
+  ctx.window.__zusageMobileMode = true;
+  feed(ctx);
+  const anchor = ctx.document.createElement('div');
+  ctx.document.body.appendChild(anchor);
+  ctx.zuRcTipShow(anchor, 'overview', '', true);
+  assert.equal(ctx.zuRcTipIsOpen(), false, '移动模式不挂载');
+  assert.equal(ctx.document.querySelectorAll('.zu-rc-tip').length, 0);
+  ctx.window.__zusageMobileMode = false;
+  ctx.master.on = false;
+  ctx.zuRcTipShow(anchor, 'overview', '', true);
+  assert.equal(ctx.zuRcTipIsOpen(), false, '资源中心总开关关闭不打开');
+  ctx.master.on = true;
+  ctx.zuRcTipShow(anchor, 'overview', '', true);
+  assert.equal(ctx.zuRcTipIsOpen(), true);
+  const b1 = ctx.document.querySelector('.zu-rc-tip').querySelector('.zu-rc-body');
+  ctx.__stale = true;
+  ctx.zuRcStoreNotify('frame');
+  assert.equal(ctx.document.querySelector('.zu-rc-tip').querySelector('.zu-rc-body'), b1, '旧代际刷新被 stale 守卫');
+  ctx.__stale = false;
+  ctx.zuRcTipDispose();
+});
+
+test('设置入口（真实设置分片集成）：⚙ 复用开启链；诊断报告 → 维护子 Tab 高亮与内容一致（M-A）；resTab 裸串', () => {
+  const ctx = load((c) => {
+    feed(c);
+    vm.runInContext(readOverlayPart('05-resmon-settings.js'), c);   /* 真实设置分片：不再伪造 data-zu-rc-sub 生产端 */
+  });
+  open(ctx, 'overview', '', true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  /* 模拟 09 分片现场：gear（点击开面板）、panel、resmon 分区（真实 zuRcSetHtml 内容） */
+  const gear = ctx.document.createElement('button');
+  gear.className = 'zu-gear';
+  ctx.document.body.appendChild(gear);
+  const panel = ctx.document.createElement('div');
+  panel.className = 'zusage-panel zu-settings';
+  ctx.document.body.appendChild(panel);
+  const nav = ctx.document.createElement('button');
+  nav.className = 'zu-navitem';
+  nav.setAttribute('data-sec', 'resmon');
+  panel.appendChild(nav);
+  const section = ctx.document.createElement('section');
+  section.className = 'zu-settings-section';
+  section.setAttribute('data-sec', 'resmon');
+  panel.appendChild(section);
+  section.innerHTML = ctx.zuRcSetHtml();   /* 分区初始构建于 display Tab（高亮/内容一致基线） */
+  let gearClicks = 0, navClicks = 0;
+  gear.addEventListener('click', () => { gearClicks++; panel.classList.add('open'); });
+  nav.addEventListener('click', () => { navClicks++; nav.setAttribute('aria-current', 'page'); });
+  const fireBtn = (sel) => tip.fire('click', { target: tip.querySelector(sel) });   /* 点击委托在壳根 */
+  /* 五个子 Tab 按钮带 data-zu-rc-sub（review 11 M-A：生产端在场） */
+  assert.equal(section.querySelectorAll('[data-zu-rc-sub]').length, 5, '五个子 Tab 均带 data-zu-rc-sub');
+  /* ⚙：面板未开 → gear.click 打开 → 导航项点击激活 resmon 分区；不带子页 */
+  fireBtn('[data-zu-rc-settings]');
+  assert.equal(gearClicks, 1, 'gear.click 复用既有开启路径');
+  assert.equal(navClicks, 1, '导航项激活 resmon 分区（activateSettingsSec 的委托入口）');
+  assert.ok(section.querySelector('.zu-rc-body').innerHTML.indexOf('zu-rc-master') >= 0, '⚙ 落在 display Tab');
+  /* 再点：面板已开不再点 gear；resmon 已激活不再点导航 */
+  fireBtn('[data-zu-rc-settings]');
+  assert.equal(gearClicks, 1);
+  assert.equal(navClicks, 1);
+  /* 诊断报告：resTab 写裸字符串（m-3），分区重渲染为维护诊断内容（高亮与内容一致，不再「点了没反应」） */
+  fireBtn('[data-zu-rc-report]');
+  assert.equal(ctx.localStorage.getItem('zusage3.resTab'), 'maintenance', 'resTab 裸字符串写入（不再 JSON.stringify）');
+  const onTab = section.querySelector('.zu-rc-tab.zu-rc-on');
+  assert.ok(onTab && onTab.getAttribute('data-zu-rc-tab') === 'maintenance', '子 Tab 高亮 = 维护诊断');
+  assert.ok(section.querySelector('.zu-rc-body').innerHTML.indexOf('当前模式') >= 0, '分区内容同步为维护诊断（M-A：高亮变内容动）');
+  assert.equal(section.querySelector('[data-zu-rc-page]'), null, '「诊断报告」落维护子 Tab，不直接开报告子页');
+  /* 幂等：重复触发不重建、不抛错 */
+  const bodyEl = section.querySelector('.zu-rc-body');
+  fireBtn('[data-zu-rc-report]');
+  assert.ok(section.querySelector('.zu-rc-body') === bodyEl, '状态一致时不重写分区 DOM');
+  /* zuRcSetOpenSub 直达报告子页（与手点子 Tab + 子页按钮等价） */
+  assert.equal(ctx.zuRcSetOpenSub('report'), true);
+  assert.ok(section.querySelector('[data-zu-rc-page="report"]'), '报告子页打开');
+  assert.ok(section.querySelector('.zu-rc-body').innerHTML.indexOf('本地诊断报告') >= 0);
+  /* 关闭按钮 */
+  fireBtn('[data-zu-rc-close]');
+  assert.equal(ctx.zuRcTipIsOpen(), false);
+});
+
+test('zuRcTipWants：关闭时零采样意愿；打开时 want+details', () => {
+  const ctx = load((c) => { feed(c); });
+  let w = ctx.zuRcTipWants();   /* 跨 realm 对象逐字段比较（§7b） */
+  assert.equal(w.want, false, '关闭时无采样意愿');
+  assert.equal(w.details, false, '关闭时无明细意愿');
+  open(ctx, 'electron');
+  w = ctx.zuRcTipWants();
+  assert.equal(w.want, true, '打开时需要采样');
+  assert.equal(w.details, true, '打开时需要明细');
+  ctx.zuRcTipDispose();
+});
+
+test('观测关闭：性能 Tab 明确「无数据」整页替代；总览卡片不冒 0', () => {
+  const ctx = load((c) => { feed(c); });   /* extra 先于 cfg 赋值执行，observe 在 load 后改 */
+  ctx.state.sysmonCfg.observe = false;
+  open(ctx, 'performance');
+  const h = body(ctx).innerHTML;
+  assert.ok(h.indexOf('性能观测已关闭') >= 0 && h.indexOf('无数据') >= 0, '整页 warn info');
+  assert.equal(h.indexOf('帧间隔 P95'), -1, '关闭时不渲染指标卡');
+  open(ctx, 'overview');
+  assert.ok(body(ctx).innerHTML.indexOf('>—<') >= 0, '帧卡显 — 不冒 0');
+});
+
+test('真实联动：store 视图模型直接喂 Tooltip（禁用指标列缺行、disable Tab 隐藏同源）', () => {
+  const ctx = load((c) => { feed(c); });
+  /* demo overview() 按 cfg.metrics 过滤行：启用除网络外全部指标 → 10 行 - 网络 = 9 行 */
+  ['cpu', 'memory', 'storage', 'diskIo', 'gpu', 'temperature', 'battery', 'processes', 'uptime']
+    .forEach((k) => { ctx.state.sysmonCfg.metrics[k] = true; });
+  ctx.state.sysmonCfg.metrics.network = false;
+  ctx.zuRcStoreNotify('cfg');
+  open(ctx, 'overview');
+  const h = body(ctx).innerHTML;
+  assert.ok(h.indexOf('磁盘 I/O') >= 0, '打开的指标出现');
+  const rows = h.split('zu-rc-rowic').length - 1;
+  assert.equal(rows, 9, '10 行 - 网络 = 9 指标行（行首图标每行一个）');
+  assert.equal(h.indexOf('↓2.4 MB/s'), -1, '关网络的指标不渲染');
+});
+
+/* ---------- 第三轮修复（09-tooltip MINOR 1-8 + 测试缺口 M2/M3/M4/M6） ---------- */
+
+test('默认 Tab（不传 tab）：C 皮肤落当前范围；A/B 一律总览；范围未启用回总览（MINOR-5/M4）', () => {
+  const ctx = load((c) => { feed(c); });
+  ctx.state.sysmonCfg.skin = 'A';
+  ctx.state.sysmonCfg.activeScope = 'system';
+  assert.equal(ctx.zuRcTipDefaultTab(), 'overview', 'A 皮肤一律总览');
+  const anchor = ctx.document.createElement('div');
+  ctx.document.body.appendChild(anchor);
+  ctx.zuRcTipShow(anchor);   /* 不传 tab：走默认 Tab 规则 */
+  assert.equal(ctx.ZU_RC_TIP_TAB, 'overview', 'A 皮肤 + activeScope 残留 system 不落系统 Tab');
+  ctx.zuRcTipHideNow();
+  ctx.state.sysmonCfg.skin = 'B';
+  ctx.zuRcTipShow(anchor);
+  assert.equal(ctx.ZU_RC_TIP_TAB, 'overview', 'B 皮肤一律总览');
+  ctx.zuRcTipHideNow();
+  ctx.state.sysmonCfg.skin = 'C';
+  ctx.zuRcTipShow(anchor);
+  assert.equal(ctx.ZU_RC_TIP_TAB, 'system', 'C 皮肤落当前范围');
+  ctx.zuRcTipHideNow();
+  ctx.state.sysmonCfg.enabledScopes = ['system'];
+  ctx.state.sysmonCfg.activeScope = 'electron';
+  ctx.zuRcTipShow(anchor);
+  assert.equal(ctx.ZU_RC_TIP_TAB, 'overview', '当前范围未启用（Tab 不在场）回总览');
+  ctx.zuRcTipDispose();
+});
+
+test('锚点脱管守卫（M6）：append 后 remove() 再 show 不开', () => {
+  const ctx = load((c) => { feed(c); });
+  const anchor = ctx.document.createElement('div');
+  ctx.document.body.appendChild(anchor);
+  anchor.remove();
+  ctx.zuRcTipShow(anchor, 'overview', '', true);
+  assert.equal(ctx.zuRcTipIsOpen(), false, '脱管锚不开');
+  assert.equal(ctx.document.querySelectorAll('.zu-rc-tip').length, 0);
+});
+
+test('dispose 断言 document 监听表清空（M3）；年龄心跳定时器一并撤（MINOR-8）', () => {
+  const ctx = load((c) => { feed(c); });
+  const anchor = ctx.document.createElement('div');
+  ctx.document.body.appendChild(anchor);
+  ctx.zuRcTipShow(anchor, 'overview', '', true);
+  assert.equal((ctx.document.listeners.get('pointerdown') || []).length, 1, '外点监听在挂');
+  assert.equal((ctx.document.listeners.get('keydown') || []).length, 1, 'Esc 监听在挂');
+  /* 年龄心跳是 1s 自续约的 setTimeout（不是 setInterval：轮播分片的「零新增 interval」源码契约覆盖本区段） */
+  const heart = () => [...ctx.timers.entries()].filter(([, t]) => t.ms === 1000);
+  assert.equal(heart().length, 1, '年龄心跳仅打开期间存在，且只有一拍在队');
+  assert.equal(ctx.__ivs.size, 0, '不使用 setInterval');
+  const [beatId, beat] = heart()[0];
+  ctx.zuRcTipDispose();
+  assert.equal((ctx.document.listeners.get('pointerdown') || []).length, 0, 'dispose 清 pointerdown');
+  assert.equal((ctx.document.listeners.get('keydown') || []).length, 0, 'dispose 清 keydown');
+  assert.equal(heart().length, 0, 'dispose 清年龄心跳');
+  ctx.timers.delete(beatId); beat.fn();   /* 浏览器语义：已出队的残留回调执行——不再触碰已摘节点，也不续约 */
+  assert.equal(ctx.document.querySelectorAll('.zu-rc-tip').length, 0);
+  assert.equal(heart().length, 0, 'dispose 后残留心跳不续约');
+  /* 关闭路径同样清心跳 */
+  ctx.zuRcTipShow(anchor, 'overview', '', true);
+  assert.equal(heart().length, 1);
+  ctx.zuRcTipHideNow();
+  assert.equal(heart().length, 0, '关闭即停心跳');
+  ctx.zuRcTipDispose();
+});
+
+test('年龄心跳驱动重渲染（MINOR-8）：数据停更后新样本仍可达；文案不变不写 DOM', () => {
+  const ctx = load((c) => { feed(c); });
+  const anchor = ctx.document.createElement('div');
+  ctx.document.body.appendChild(anchor);
+  ctx.zuRcTipShow(anchor, 'system', '', true);
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const b1 = tip.querySelector('.zu-rc-body');
+  const beat = () => {   /* 浏览器语义：出队后执行；回调末尾续约下一拍 */
+    const pending = [...ctx.timers.entries()].filter(([, t]) => t.ms === 1000);
+    assert.equal(pending.length, 1, '每拍只有一拍在队');
+    ctx.timers.delete(pending[0][0]); pending[0][1].fn();
+  };
+  beat();   /* 同数据：签名不变不重建 */
+  assert.ok(tip.querySelector('.zu-rc-body') === b1, '文案没变不写 DOM（签名幂等）');
+  ctx.zuRcStorePublish('cpu:system', smpl({ unit: 'percent', value: 77, sampledAt: NOW, sampleIntervalMs: 5000 }));
+  beat();   /* 心跳拍把新值带上（不依赖 store 通知） */
+  assert.ok(tip.querySelector('.zu-rc-body').innerHTML.indexOf('77%') >= 0, '心跳驱动重渲染');
+  ctx.zuRcTipDispose();
+  assert.equal([...ctx.timers.values()].filter((t) => t.ms === 1000).length, 0, 'dispose 后心跳不再续约');
+});
+
+test('观测关（MINOR-7/M2）：总览长任务卡显 —+原因不显残留计数；性能 Tab 有 started 快照仍整页 warn', () => {
+  const ctx = load((c) => {
+    feed(c);
+    c.zuPerfSnapshot = () => ({ started: true, at: NOW, observations: { frame: 1 }, longTask: { supported: 1, count: 7, max: 84 }, frame: { p95: 18.4 } });
+  });
+  ctx.state.sysmonCfg.observe = false;
+  const s = v2Samples();
+  s['performance:electron'] = smpl({ unit: 'ms', value: 18.4, values: { longTasks: 7 } });
+  ctx.zuRcStoreOnFrame({ ts: NOW, v2: { v: 2, gen: 1, seq: 2, s, caps: {} } });
+  open(ctx, 'overview');
+  let h = body(ctx).innerHTML;
+  assert.ok(h.indexOf('观测已暂停') >= 0, '长任务卡带原因');
+  assert.equal(h.indexOf('>7 次<'), -1, '不显示停更前残留计数');
+  ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'performance', '', true);
+  h = body(ctx).innerHTML;
+  assert.ok(h.indexOf('性能观测已关闭') >= 0 && h.indexOf('无数据') >= 0, '快照 started 但观测关：仍整页 warn（M2）');
+  assert.equal(h.indexOf('帧间隔 P95'), -1, '不渲染指标卡');
+  ctx.zuRcTipDispose();
+});
+
+test('Electron Tab 上行速率只渲染一次（MINOR-1）；任务耗时三列经格式化转义（MINOR-2）', () => {
+  const ctx = load((c) => {
+    const s = v2Samples();
+    s['performance:plugin'] = smpl({
+      unit: 'ms', value: 2.1,
+      detail: { tasks: [{ name: 'bridgeTick', count: 120, avg: 0.3, p95: 1.2, max: 4.8 }] }
+    });
+    c.sysFrame = v1Frame();
+    c.zuRcStoreOnFrame({ ts: NOW, v2: { v: 2, gen: 1, seq: 1, s, caps: {} } });
+  });
+  open(ctx, 'electron');
+  let h = body(ctx).innerHTML;
+  assert.equal(h.split('↑28 KB/s').length - 1, 1, '上行速率不重复（netSub 只保留（部分）标注）');
+  assert.ok(h.indexOf('（部分）') >= 0, 'partial 标注保留');
+  ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'plugin', '', true);
+  h = body(ctx).innerHTML;
+  assert.ok(h.indexOf('0.3ms') >= 0 && h.indexOf('1.2ms') >= 0 && h.indexOf('4.8ms') >= 0, 'avg/P95/max 经 zuRcFmtMs');
+  ctx.zuRcTipDispose();
+});
+
+test('详情 Tab 趋势块带趋势指标选择器（MINOR-6，复用总览选择状态）', () => {
+  const ctx = load((c) => { feed(c); });
+  ctx.state.sysmonCfg.metrics.diskIo = true;
+  ctx.state.sysmonCfg.metrics.gpu = true;
+  open(ctx, 'system');
+  const sel = body(ctx).querySelector('[data-zu-rc-trendmetric]');
+  assert.ok(sel, '系统 Tab 趋势块有指标选择器');
+  assert.ok(sel.querySelectorAll('option').some((o) => o.getAttribute('value') === 'diskIo'), '选项覆盖适用指标');
+  ctx.ZU_RC_TIP_TREND = 'memory';
+  ctx.zuRcTipRender(true);
+  const sel2 = body(ctx).querySelector('[data-zu-rc-trendmetric]');
+  assert.ok(sel2.querySelectorAll('option').some((o) => o.getAttribute('value') === 'memory' && o.getAttribute('selected') !== null), '选择状态与总览共用');
+  ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'electron', '', true);
+  assert.ok(body(ctx).querySelector('[data-zu-rc-trendmetric]'), 'Electron Tab 同样有选择器');
+  ctx.zuRcTipDispose();
+});
+
+/* ---------- 采样门接缝（review 14 MAJOR-1）：真实 Tooltip 分片 × 真实 00 订阅重算切片。
+ * 默认 header 布局 + 顶栏挂载时 want 恒真、订阅常驻，rc 块的 details/放宽只随 Tooltip 开关走：
+ * 打开即重发 sysmon-sub（空闲窗口无人搭车也要生效），关闭即收回；sig 去重使同状态重复 show 幂等。 */
+const wantSlice = sliceOverlay('function sysmonWantRecalc(force) {', '\n  var state = {');
+function loadSeam(extra) {
+  const ctx = load(extra);
+  /* 真实 00 切片替换 load() 的空桩：函数声明覆盖 context 上的同名全局属性 */
+  ctx.sysFrame = null;
+  ctx.sysLevelState = {};
+  ctx.sysmonSubSent = '';
+  ctx.sysmonScheduleExpiry = () => { };
+  ctx.persistSysmonCfg = () => { };
+  ctx.zuRcWantsSamples = () => true;                        /* 顶栏挂载：订阅常驻（want 不随 Tooltip 变） */
+  ctx.zuRcWantsDetails = () => ctx.zuRcTipWants().details;  /* details 只随 Tooltip 开关（门面同款接线） */
+  vm.runInContext(wantSlice, ctx);
+  return ctx;
+}
+test('采样门接缝：Tooltip 打开 → 重发 sysmon-sub（details 全 11 项）；关闭 → 收回；同状态重复 show 不多发', () => {
+  const ctx = loadSeam((c) => { feed(c); });
+  const subs = () => ctx.requests.filter((r) => r[0] === 'sysmon-sub');
+  const anchor = ctx.document.createElement('div');
+  anchor.className = 'zu-rc-root';
+  ctx.document.body.appendChild(anchor);
+  ctx.zuRcTipShow(anchor, 'overview', '', true);
+  let s = subs();
+  assert.equal(s.length, 1, '打开即恰好重发一次 sysmon-sub（不再靠无关渲染搭车）');
+  assert.equal(s[0][1].want, true, '顶栏挂载：订阅保持');
+  assert.equal(s[0][1].cfg.rc.details, true, '放宽：details=true');
+  assert.equal(s[0][1].cfg.rc.metrics.join(), 'cpu,memory,storage,network,diskIo,gpu,temperature,battery,processes,uptime,performance',
+    '放宽：采样覆盖全部 11 项注册指标');
+  ctx.zuRcTipShow(anchor, 'overview', '', true);
+  assert.equal(subs().length, 1, '同状态重复 show 不多发（sig 去重幂等）');
+  ctx.zuRcTipHideNow();
+  s = subs();
+  assert.equal(s.length, 2, '关闭即收回（再发一次）');
+  assert.equal(s[1][1].want, true, '顶栏挂载：订阅仍在');
+  assert.equal(s[1][1].cfg.rc.details, false, '收回：details=false');
+  assert.equal(s[1][1].cfg.rc.metrics.join(), 'cpu,memory,storage,network', '收回：metrics 回到已启用集合');
+  assert.equal(ctx.zuRcTipIsOpen(), false);
+  ctx.zuRcTipDispose();
+});
+
+/* U04（case-matrix-U 缺口 2）：进程明细与任务耗时表的排序行为锁——此前无任何排序用例。 */
+test('明细排序：进程表按 CPU/内存/类型三键重排；任务耗时表 P95 降序前 8 行', () => {
+  const ctx = load((c) => {
+    const s = v2Samples();
+    /* CPU 序与内存序刻意相反、类型乱序，三键都能区分 */
+    s['processes:electron'] = smpl({
+      unit: 'count', value: 4,
+      detail: { list: [
+        { type: 'Renderer', pid: 33, cpu: 0.5, rss: 700 * M },
+        { type: 'GPU Process', pid: 11, cpu: 2.5, rss: 120 * M },
+        { type: 'Main', pid: 22, cpu: 1.0, rss: 300 * M },
+        { type: 'Utility', pid: 44, cpu: 0.1, rss: 900 * M }
+      ] }
+    });
+    s['performance:plugin'] = smpl({
+      unit: 'ms', value: 2.1,
+      detail: { tasks: Array.from({ length: 10 }, (_, i) => ({ name: 'task' + i, count: 3, avg: 1, p95: (i + 1) * 2, max: (i + 1) * 3 })) }
+    });
+    c.sysFrame = v1Frame();
+    c.zuRcStoreOnFrame({ ts: NOW, v2: { v: 2, gen: 1, seq: 1, s, caps: {} } });
+  });
+  open(ctx, 'electron');
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const pidOrder = () => [...body(ctx).innerHTML.matchAll(/<td data-label="PID">([^<]+)<\/td>/g)].map((m) => m[1]);
+  assert.deepEqual(pidOrder(), ['11', '22', '33', '44'], '默认按 CPU 降序');
+  const sel = body(ctx).querySelector('[data-zu-rc-sort]');
+  assert.ok(sel, '进程表带排序选择器');
+  sel.value = 'memory';
+  tip.fire('change', { target: sel });   /* change 委托在壳根 */
+  assert.deepEqual(pidOrder(), ['44', '33', '22', '11'], '按内存（工作集）降序');
+  sel.value = 'type';
+  tip.fire('change', { target: sel });
+  assert.deepEqual(pidOrder(), ['11', '22', '33', '44'], '按类型字典序');
+  /* 任务耗时表在插件 Tab：P95 降序取前 8（task9..task2），task1/task0 被截掉 */
+  ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'plugin', '', true);
+  const taskNames = [...body(ctx).innerHTML.matchAll(/<td data-label="任务">([^<]+)<\/td>/g)].map((m) => m[1]);
+  assert.equal(taskNames.length, 8, '任务表最多 8 行');
+  assert.deepEqual(taskNames, ['task9', 'task8', 'task7', 'task6', 'task5', 'task4', 'task3', 'task2'], 'P95 降序前 8');
+  ctx.zuRcTipDispose();
+});
+/* ---------- 用例矩阵 U 弱断言补强（case-matrix-U §5 缺口 6/8） ---------- */
+
+/* WCAG 相对亮度与对比度：色值一律取自分片样式串（宿主变量取 fallback；
+ * 浮层底色 fallback 取自 06 分片的 .tip 基类——本分片自身不声明背景）。 */
+function tipRelLum(hex) {
+  let h = String(hex).replace('#', '');
+  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+  const f = (i) => {
+    const v = parseInt(h.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * f(0) + 0.7152 * f(2) + 0.0722 * f(4);
+}
+function tipContrast(fg, bg) {
+  const a = tipRelLum(fg), b = tipRelLum(bg);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+function tipAssertContrast(css, ruleRe, bg, label) {
+  const m = css.match(ruleRe);
+  assert.ok(m, label + '：样式串含色值');
+  const ratio = tipContrast(m[1], bg);
+  assert.ok(ratio >= 4.5, label + ' ' + m[1] + ' 对 ' + bg + ' 对比度 ' + ratio.toFixed(2) + ' ≥ 4.5:1（色值改动导致不足会红）');
+}
+
+test('U06 深色对比度（Tooltip）：关键前景/背景色对 WCAG ≥ 4.5:1（色值取自样式串，宿主变量取 fallback）（缺口 6）', () => {
+  const ctx = load((c) => { feed(c); });
+  open(ctx, 'overview');
+  const css = ctx.document.querySelector('.zu-rc-tip').innerHTML;
+  /* 浮层底色 fallback 来自 06 分片 .tip 基类（真机同一张样式表生效） */
+  const base = readOverlayPart('06-instance-dom-and-styles.js');
+  const bgM = base.match(/\.tip\{[^}]*background:var\(--color-tooltip,(#[0-9a-f]{6})\)/);
+  assert.ok(bgM, '06 分片 .tip 基类含浮层背景 fallback');
+  const tipBg = bgM[1];
+  assert.equal(tipBg, '#171717');
+  /* 标题/正文前景、kv 标签前景 × 浮层底色 */
+  tipAssertContrast(css, /\.zu-rc-title\{[^}]*var\(--color-tooltip-foreground,(#[0-9a-f]{6})\)/, tipBg, 'Tooltip 标题');
+  tipAssertContrast(css, /\.zu-rc-kv\{[^}]*var\(--color-tooltip-tag-foreground,(#[0-9a-f]{6})\)/, tipBg, 'Tooltip kv 标签');
+  /* 警示 info：字面 #e5b94e × info 卡背景 fallback（--color-card,#222） */
+  const cardBg = css.match(/\.zu-rc-info\{background:var\(--color-card,(#[0-9a-f]{3,6})\)/);
+  assert.ok(cardBg, '样式串含 info 卡背景 fallback');
+  tipAssertContrast(css, /\.zu-rc-info\.warn\{[^}]*color:(#[0-9a-f]{6})\}/, cardBg[1], 'Tooltip 警示 info');
+  /* foot 诊断报告按钮：字面 #82aaff × 浮层底色 */
+  tipAssertContrast(css, /\.zu-rc-foot button\{[^}]*color:(#[0-9a-f]{6})/, tipBg, 'Tooltip 报告按钮');
+  ctx.zuRcTipDispose();
+});
+
+test('U06 英文文案（Tooltip）：标题/六 Tab/页脚/按钮 en 快照（缺口 8）', () => {
+  const ctx = load((c) => { c.state.lang = 'en'; feed(c); });
+  open(ctx, 'overview');
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  assert.equal(tip.getAttribute('aria-label'), 'Resources & performance', '壳 aria en（en 文案改动 → 本断言变红）');
+  /* zuRcEsc 转义 &：innerHTML 里断言转义实体，锁文案 + 转义两件事 */
+  assert.equal(tip.querySelector('.zu-rc-title').innerHTML, 'Resources &amp; performance', '标题 en + 转义');
+  const tabs = tip.querySelectorAll('[role="tab"]');
+  assert.deepEqual(tabs.map((t) => t.innerHTML), ['Overview', 'System', 'App', 'Plugin', 'Performance', 'Diagnostics'], '六 Tab en');
+  assert.equal(tip.querySelector('[data-zu-rc-settings]').getAttribute('aria-label'), 'Resource center settings');
+  assert.equal(tip.querySelector('[data-zu-rc-settings]').getAttribute('title'), 'Settings');
+  assert.equal(tip.querySelector('[data-zu-rc-close]').getAttribute('title'), 'Close');
+  assert.equal(tip.querySelector('[data-zu-rc-pin]').getAttribute('title'), 'Pin');
+  assert.ok(tip.querySelector('.zu-rc-foot').innerHTML.indexOf('Local · 5s / 60s') >= 0, 'foot 采样节奏 en');
+  assert.ok(tip.querySelector('[data-zu-rc-report]').innerHTML.indexOf('Diagnostics report') >= 0, '报告入口 en');
+  const h = body(ctx).innerHTML;
+  assert.ok(h.indexOf('Local resources · 3 scope(s)') >= 0, '总览标题 en');
+  assert.ok(h.indexOf('Performance · host window (not repeated per scope)') >= 0, '性能区标题 en');
+  ctx.zuRcTipDispose();
+});
+
+test('应用 Tab = ZCode 进程树：GPU 时间占比行、进程 I/O 物理读写标注、进程表首列「进程」与其余进程的可执行名（specs/app-scope-process-tree.md）', () => {
+  const mk = (lang) => load((c) => {
+    if (lang) c.state.lang = lang;
+    const s = v2Samples();
+    s['gpu:electron'] = smpl({ quality: 'partial', unit: 'percent', value: 28.6, coverage: 'gpu-time-share', values: { treeGpuMs: 40, allGpuMs: 100, deviceUtil: 71, procs: 1 } });
+    s['diskIo:electron'] = smpl({ quality: 'partial', unit: 'bytes/s', coverage: 'process-tree', values: { read: 244 * M, write: 1.2 * M } });
+    s['processes:electron'] = smpl({
+      unit: 'count', value: 3, coverage: 'process-tree',
+      detail: { list: [
+        { type: 'Tab', service: 'ZCode Helper (Renderer)', pid: 2001, cpu: 2.1, rss: 680 * M },
+        { type: 'Process', service: 'zcode-cli', pid: 2100, cpu: 1.4, rss: 300 * M, ageSec: null },
+        { type: 'Process', service: 'python3.13', pid: 2101, cpu: null, rss: null, ageSec: null }
+      ] }
+    });
+    c.sysFrame = v1Frame();
+    c.zuRcStoreOnFrame({ ts: NOW, v2: { v: 2, gen: 1, seq: 1, s, caps: {} } });
+  });
+  let ctx = mk('');
+  open(ctx, 'electron');
+  let h = body(ctx).innerHTML;
+  const row = (a, b) => h.slice(h.indexOf(a), h.indexOf(b));
+  const gRow = row('GPU 时间占比', '运行时长 / 关联进程');
+  assert.ok(gRow.indexOf('29%') >= 0 && gRow.indexOf('部分覆盖') >= 0, 'GPU 时间占比主数字 + partial 子行：' + gRow.slice(0, 200));
+  assert.equal(gRow.indexOf('（部分）'), -1, '不重复标「（部分）」');
+  const ioRow = row('进程 I/O', 'GPU 时间占比');
+  assert.ok(ioRow.indexOf('读 244 MB/s') >= 0 && ioRow.indexOf('写 1.2 MB/s') >= 0 && ioRow.indexOf('（物理读写）') >= 0, '进程 I/O 读写 + 物理读写标注：' + ioRow.slice(0, 200));
+  const tbl = row('进程明细', '窗口性能');
+  assert.ok(/<th[^>]*>进程<\/th>/.test(tbl), '进程表首列表头是「进程」（列里既有 Electron 类型也有可执行名）');
+  assert.ok(tbl.indexOf('zcode-cli') >= 0 && tbl.indexOf('python3.13') >= 0, '其余进程直接列可执行名基名');
+  assert.equal(tbl.indexOf('Process'), -1, '不出现内部类型名 Process');
+  assert.ok(tbl.indexOf('Tab（服务）') >= 0, 'Electron 行仍是类型（服务）');
+  assert.ok(h.indexOf('「应用」= ZCode 整棵进程树') >= 0 && h.indexOf('GPU 时间占比 = 进程树的 GPU 时间 ÷ 全部进程 × 设备利用率') >= 0, '口径说明');
+  assert.equal(h.indexOf('应用网络为可覆盖的应用层流量'), -1, '旧注记（应用层流量）退场');
+  ctx.zuRcTipDispose();
+
+  /* en */
+  ctx = mk('en');
+  open(ctx, 'electron');
+  h = body(ctx).innerHTML;
+  const tabs = [...ctx.document.querySelector('.zu-rc-tip').querySelectorAll('[role="tab"]')].map((t) => t.innerHTML);
+  assert.ok(tabs.indexOf('App') >= 0 && tabs.indexOf('Electron') === -1, '页签 en = App：' + tabs.join('|'));
+  assert.ok(h.indexOf('GPU time share') >= 0 && h.indexOf('Process tree memory') >= 0, 'en 新文案');
+  assert.ok(h.indexOf("is the whole ZCode process tree") >= 0 && h.indexOf("cache hits don") >= 0, 'en 口径说明（撇号经 zuRcEsc 转义成实体，只断言实体两侧的原文）');
+  ctx.zuRcTipDispose();
+});
+
+test('转义：视图主值（text / full）含 HTML 时同样转义', () => {
+  const ctx = load((c) => { feed(c); });
+  const orig = ctx.zuRcStoreView;
+  ctx.zuRcStoreView = (id, scope, c) => {
+    const v = orig(id, scope, c);
+    return id === 'cpu' ? Object.assign({}, v, { state: 'ok', text: '<img src=x onerror=alert(1)>', full: '<img src=x onerror=alert(1)>%', cls: 'v' }) : v;
+  };
+  open(ctx, 'overview');
+  const h = body(ctx).innerHTML;
+  assert.equal(h.indexOf('<img src=x'), -1, '主值不出现原始 HTML');
+  assert.ok(h.indexOf('&lt;img src=x onerror=alert(1)&gt;') >= 0, '主值按 HTML 转义');
+});
+/* ---------- 规则 21（specs/perf-lag-reduction.md）：年龄心跳隐藏门控（2026-11-30 最终审查） ---------- */
+test('年龄心跳按规则 21 门控：文档隐藏时只续约不重渲染，切回可见后下一拍照常渲染', () => {
+  let now = NOW + 60000;   // 样本已过期：脚注显示「最后样本 Ns 前」，随假时钟每拍走 1 秒
+  const ctx = load((c) => { feed(c); });
+  ctx.Date = class extends Date { static now() { return now; } };
+  const anchor = ctx.document.createElement('div');
+  ctx.document.body.appendChild(anchor);
+  ctx.zuRcTipShow(anchor, 'overview', '', true);
+  const beat = () => [...ctx.timers.values()].filter((t) => t.ms === 1000);
+  assert.equal(beat().length, 1, 'harness sanity：心跳在队');
+  const h0 = body(ctx).innerHTML;
+  now += 1000; ctx.flush(1000);
+  const h1 = body(ctx).innerHTML;
+  assert.notEqual(h1, h0, 'harness sanity：可见时每拍都重渲染（最后样本年龄走动）');
+  assert.equal(beat().length, 1, '续约');
+  ctx.document.hidden = true;
+  now += 1000; ctx.flush(1000);
+  assert.equal(body(ctx).innerHTML, h1, '隐藏期不重渲染（固定打开的详情卡不再每秒写 DOM）');
+  assert.equal(beat().length, 1, '隐藏期只续约：定时器拓扑不变');
+  now += 1000; ctx.flush(1000);
+  assert.equal(body(ctx).innerHTML, h1, '连续隐藏拍都不渲染');
+  ctx.document.hidden = false;
+  now += 1000; ctx.flush(1000);
+  assert.notEqual(body(ctx).innerHTML, h1, '切回可见后下一拍照常渲染');
+  ctx.zuRcTipDispose();
+});

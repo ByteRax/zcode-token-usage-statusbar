@@ -2203,6 +2203,7 @@
       FATAL.coordCost = Math.round(cost);
       coordLvl = cost >= 16 ? Math.min(3, coordLvl + 1) : 0;
     }
+    if (typeof zuRcMarked === "function") tick = zuRcMarked("coordinator", tick);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
     tick();
     /* 实例生命周期协调器与轮播无关（按分栏派生/回收实例、refreshWants、上报额度分栏选择），任何轮播
      * 开关下都保持运行；只经规则 21 的 createVisibleInterval 挂可见性门控，无该函数的切片回退原生定时器。 */

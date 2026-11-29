@@ -16,7 +16,10 @@ const { sliceOverlay } = require('./helpers/overlay-extract.cjs');
  *
  * 「rule 21: while hidden」覆盖 heavy / subRate / 药丸过渡 / track / 协调器 / 回退态 rate 与 det 扫描
  * （本夹具不加载 turn-stats.js、也没有消息流容器：桥心跳链不建立，由 overlay-message-observer 的规则 25
- * 用例以真实实现覆盖；轮播定时器只在显式开启后建立，见「rule 21/30」用例）。 */
+ * 用例以真实实现覆盖；轮播定时器只在显式开启后建立，见「rule 21/30」用例）。
+ *
+ * 资源与性能中心自 v500 起总开关默认开：观测器自带一条模块级 rAF 链与 5 秒采集拍，整源夹具的帧计数因此恒多一帧。
+ * 数「一实例一条 track 循环」的用例用 RC_OFF 把它关掉；它自己的门控见「rule 21/22 + resource center」用例（RC_ON）。 */
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
 const COMP_SEL = '[data-row-kind="timelineMarker"][data-marker-type="compact"][data-status="success"]';
@@ -56,7 +59,10 @@ class Element {
   getBoundingClientRect() { return { top: 600, bottom: 650, left: 20, right: 520, width: 500, height: 50 }; }
 }
 
-function harness(ls = { getItem: () => null, setItem() {} }) {
+/* RC_OFF：资源中心总开关显式关（其余键缺省）；RC_ON：全新配置，资源中心按默认开 */
+const RC_OFF = key => key === 'zusage3.sysmonCfg' ? JSON.stringify({ schemaVersion: 2, enabled: false }) : null;
+const RC_ON = () => null;
+function harness(ls = { getItem: RC_OFF, setItem() {} }) {
   const window = new Element(), body = new Element('body'), root = new Element('html');
   Object.assign(window, { innerWidth: 1000, innerHeight: 800 });
   let panes = [], compRows = [], compQueries = 0, scanQueries = 0;
@@ -88,7 +94,8 @@ function harness(ls = { getItem: () => null, setItem() {} }) {
   });
   const executable = source.replace(/\}\)\(\);\s*$/, 'window.visTest = { state: function () { return state; }, setBarTheme: function (t) { setBarTheme(t); },'
     + ' cleanup: function () { zuVisibilityCleanup(); }, resume: function (fn, ms) { onVisibilityResume(fn, ms); },'
-    + ' registrySize: function () { return visResume.length; }, slots: function () { return visResume.map(function (e) { return e.ms; }); }, listener: function () { return visListener; }, instances: function () { return instances; }, visInterval: function (fn, ms) { return createVisibleInterval(fn, ms); } };})();');
+    + ' registrySize: function () { return visResume.length; }, slots: function () { return visResume.map(function (e) { return e.ms; }); }, listener: function () { return visListener; }, instances: function () { return instances; }, visInterval: function (fn, ms) { return createVisibleInterval(fn, ms); },'
+    + ' perf: function () { return zuPerfS; }, perfRaf: function () { return zuPerfRafHandle; } };})();');
   function inject() { window.__zusageOverlay = false; vm.runInContext(executable, sandbox); }
   const intervals = ms => [...timers.values()].filter(t => t.interval && t.ms === ms);
   const timeouts = ms => [...timers.values()].filter(t => !t.interval && t.ms === ms);
@@ -104,6 +111,11 @@ function harness(ls = { getItem: () => null, setItem() {} }) {
     return due.length;
   }
   function runFrame() { const queued = [...frames]; frames.clear(); for (const [, fn] of queued) fn(); return queued.length; }
+  function runOtherTimeouts(exceptMs) {   // 执行全部一次性定时器（到点出队），但不碰指定周期的——返回执行个数
+    const due = [...timers].filter(([, t]) => !t.interval && t.ms !== exceptMs);
+    for (const [n, t] of due) { timers.delete(n); t.fn(); }
+    return due.length;
+  }
   function boot() { runTimeouts(0); }
   const vis = () => document.listeners.get('visibilitychange') || [];
   function setHidden(on) { document.hidden = on; for (const fn of [...vis()]) fn(); }
@@ -125,7 +137,7 @@ function harness(ls = { getItem: () => null, setItem() {} }) {
     return hits;
   }
   return { window, document, root, body, timers, frames, observers, createdMs, sandbox, inject, intervals, timeouts, runIntervals, runTimeouts,
-    runFrame, boot, vis, setHidden, setPanes, mutate, gated, gatedIntervals, runGatedIntervals,
+    runFrame, boot, vis, setHidden, setPanes, mutate, gated, gatedIntervals, runGatedIntervals, runOtherTimeouts,
     get panes() { return panes; }, get compQueries() { return compQueries; }, get scanQueries() { return scanQueries; }, set compRows(v) { compRows = v; } };
 }
 function fakeClock(h, start) {
@@ -272,11 +284,11 @@ test('rule 21: while document.hidden the heavy, coordinator, fallback-scan, subR
 /* ---------- 规则 21 + 30：轮播定时器只在显式开启后建立，且同样经可见性门控 ---------- */
 test('rule 21/30: the rotator timer exists only once the rotator is enabled and is visibility-gated', () => {
   const rotatorLs = key => key === 'zusage3.rotator2' ? JSON.stringify({ enabled: true }) : null;
-  const off = harness({ getItem: () => null, setItem() {} }); off.setPanes(['a']); off.inject(); off.boot();
+  const off = harness({ getItem: RC_OFF, setItem() {} }); off.setPanes(['a']); off.inject(); off.boot();
   assert.equal(off.intervals(65).length, 0, '关闭态（缺省）不建 rotatorTimer');
   assert.equal(off.gatedIntervals(600).length, 2, '协调器与 heavy 照常运行并经门控');
   off.window.__zusageDispose();
-  const h = harness({ getItem: rotatorLs, setItem() {} }); h.setPanes(['a']); h.inject(); h.boot();
+  const h = harness({ getItem: key => rotatorLs(key) ?? RC_OFF(key), setItem() {} }); h.setPanes(['a']); h.inject(); h.boot();
   assert.equal(h.gatedIntervals(65).length, 1, '开启后 rotatorTimer 建立且经 createVisibleInterval');
   h.setHidden(true);
   const q0 = h.scanQueries;
@@ -421,7 +433,58 @@ test('rule 21: track stops arming after a hidden frame, resumes on the 0ms slot,
   assert.equal(h.frames.size, 0);
 });
 
-/* ---------- 规则 24：hcObserver 只观察 body 直属子节点 ---------- */
+/* ---------- 规则 21、22 + 资源与性能中心（总开关默认开）：观测链与采集拍隐藏期任务回调为 0 ---------- */
+test('rule 21/22 + resource center (on by default): the observation rAF chain and the 5s collect tick do no work while hidden, and resume as one module-level chain', () => {
+  const h = harness({ getItem: RC_ON, setItem() {} }); h.setPanes(['a', 'b'], { toolbar: true }); h.inject(); h.boot();
+  assert.equal(h.window.__zusageRc.master(), true, 'harness sanity: 全新配置下资源中心默认开；master() 不传参数只读，不会把开关改掉');
+  assert.equal(h.frames.size, 3, 'harness sanity: 两条 track 循环 + 观测链恰一帧（模块级单链，不随实例数增长）');
+  assert.equal(h.timeouts(5000).length, 1, 'harness sanity: 5s 采集拍链已建立');
+  const regListener = h.window.visTest.listener();
+  assert.equal(h.window.visTest.registrySize(), 4, '观测链不占补拍登记表（仍只有四个模块级单槽）');
+  assert.deepEqual([...h.window.visTest.slots()].sort((a, b) => a - b), [0, 50, 150, 300]);
+  assert.equal(h.vis().length, 4, '补拍登记表 1 + 每实例 v361 重置卡 2 + 观测器自己的 visibilitychange 监听 1');
+  h.runFrame();   // 排空隐藏前已排队的帧
+  const epoch0 = h.window.visTest.perf().timer.epoch;   // 采集体每实跑一拍 +1（周期口径清零），即任务回调执行次数
+  h.setHidden(true);
+  assert.equal(h.runFrame(), 3, '已排队的帧（track ×2 + 观测链）照常各执行一次并早退');
+  assert.equal(h.frames.size, 0, 'track 循环与观测链都不再武装');
+  for (let i = 0; i < 100; i++) {   // 假时钟 60 秒：600ms 拍 100 次、采集拍链 12 次
+    h.runIntervals(600, 1);
+    if (i % 8 === 7) h.runTimeouts(5000);
+  }
+  assert.equal(h.window.visTest.perf().timer.epoch, epoch0, '隐藏期采集体任务回调执行次数（宿主契约探测 / DOM 探测 / 会话桶对账全不做）');
+  assert.equal(h.timeouts(5000).length, 1, '采集拍链只续链：定时器拓扑不变（周期仍是 5s），dispose 语义照旧');
+  assert.equal(h.frames.size, 0, '隐藏期 heavy 拍与采集拍兜底都不武装任何帧');
+  // 切回可见：观测链经自己的监听立即重启（模块级一帧）；track 仍走登记表的 0ms 槽
+  h.setHidden(false);
+  assert.equal(h.frames.size, 1, '切回可见：观测链恰重启一帧（不是每实例一条）');
+  assert.equal(h.timeouts(0).length, 1, '登记表的 0ms 槽照常排一个定时器');
+  h.runTimeouts(0);
+  assert.equal(h.frames.size, 3, '0ms 槽：两条 track 循环重启，观测链不叠出第二条');
+  h.runFrame();
+  assert.equal(h.frames.size, 3, '重启后循环自续：仍是一实例一条 + 观测链一帧');
+  h.runTimeouts(5000);
+  assert.equal(h.window.visTest.perf().timer.epoch, epoch0 + 1, '可见后采集拍恢复执行');
+  // visibilitychange 丢失（只翻 hidden 不派事件）：观测链不会自己醒来，heavy 只救 track，采集拍兜底补排一帧
+  h.document.hidden = true; h.runFrame();
+  h.document.hidden = false;
+  assert.equal(h.frames.size, 0, '事件丢失时观测链不会自己醒来');
+  h.runIntervals(600, 1);
+  assert.equal(h.frames.size, 2, 'heavy 拍只救 track（两条循环）');
+  h.runTimeouts(5000);
+  assert.equal(h.frames.size, 3, '采集拍兜底：文档可见且未挂帧 → 补排一帧');
+  h.runTimeouts(5000);
+  assert.equal(h.frames.size, 3, '已挂帧时不叠第二条链');
+  assert.equal(h.window.__zusageDiag.trackErr, undefined, 'track 循环无异常');
+  assert.equal(h.window.__zusageDiag.rcTickErr, undefined, '对账拍无异常');
+  h.window.__zusageDispose();   // dispose 链：观测器先停（摘自己的监听、清采集拍、取消帧），再走旧链
+  assert.equal(h.vis().length, 0, 'dispose 后无残留 visibilitychange 监听（含观测器自己的）');
+  assert.equal(h.timers.size, 0, 'dispose 后无残留定时器（含 5s 采集拍链）');
+  assert.equal(h.frames.size, 0);
+  assert.equal(h.window.visTest.perf(), null, '观测器已停');
+});
+
+/* ---------- 规则 24：hcObserver 只观察 body 直系子节点 ---------- */
 test('rule 24: hcObserver watches only the direct children of document.body; 200 nodes in the chat area never trigger it', () => {
   const h = harness(), [card] = h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
   const hcList = h.observers.filter(o => o.connected && o.watched.some(([t, opts]) => t === h.document.body && opts.childList === true && opts.subtree === false));

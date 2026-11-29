@@ -451,8 +451,11 @@ function mergedMeta(providerMeta, catalogModel, agreed) {
 }
 
 /* 响应体限长读取：异常网关的巨 JSON 不全量进内存（undici 流式读，超限中止）；
- * 无流（测试 stub / 旧运行时）回退整读。 */
+ * 无流（测试 stub / 旧运行时）回退整读。资源中心自有请求字节计量（rcRelay）在 reader
+ * 循环内逐段上报：globalThis.__zusageResmon 未部署（采样器缺席）时守卫直通零开销。 */
 async function readJsonBounded(res, maxBytes) {
+  const resmon = globalThis.__zusageResmon;
+  const resmonRx = resmon && typeof resmon.rx === "function" ? (n) => { try { resmon.rx(n); } catch (e) { } } : null;   // 钩子自吞异常：拉取链路不依赖 relay 恒不抛
   const reader = res && res.body && typeof res.body.getReader === "function" ? res.body.getReader() : null;
   if (!reader) return res.json();
   const chunks = [];
@@ -461,6 +464,7 @@ async function readJsonBounded(res, maxBytes) {
     const chunk = await reader.read();
     if (chunk.done) break;
     total += chunk.value.length;
+    if (resmonRx) resmonRx(chunk.value.length);
     if (total > maxBytes) {
       try { reader.cancel(); } catch (e) { }
       throw new Error("payload too large");

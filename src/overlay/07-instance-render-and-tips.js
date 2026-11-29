@@ -1029,6 +1029,7 @@
       return speedTipRebuild(speedChartHover, v2selL);
       function escHtml(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
     }
+    if (typeof zuRcMarked === "function") buildLiveTip = zuRcMarked("tip", buildLiveTip);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
     /* 行内 SVG 线性图标（v54）：stroke 走 currentColor，颜色由 .ico 控制统一换色 */
     function ico(paths) {
       return '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + "</svg>";

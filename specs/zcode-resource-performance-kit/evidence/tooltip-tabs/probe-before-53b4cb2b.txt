@@ -1,0 +1,3 @@
+打开后： {"disp":"flex","hasFocus":true,"active":"BODY.[]","tabs":"overview=true system=false electron=false plugin=false performance=false diagnostics=false"}
+真实点击「系统」后： {"disp":"flex","hasFocus":true,"active":"BUTTON.zu-rc-tab[system]","tabs":"overview=true system=false electron=false plugin=false performance=false diagnostics=false"}
+合成 .click()「性能」后： {"disp":"flex","hasFocus":true,"active":"BUTTON.zu-rc-tab[system]","tabs":"overview=true system=false electron=false plugin=false performance=false diagnostics=false"}

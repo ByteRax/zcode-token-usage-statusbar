@@ -402,6 +402,22 @@ test("fetch reports cumulative byte progress per chunk only for the final 200 re
   assert.equal((await fetchBytes(url, 10)).toString(), "zip");   // 不传回调仍可用
 });
 
+test("resmon byte metering is optional and never breaks the download when the relay throws", async (t) => {
+  const routes = [], calls = mockHttps(t, routes), url = "https://github.com/owner/repo/asset.zip";
+  assert.equal(globalThis.__zusageResmon, undefined, "夹具前置：采样器未部署");
+  routes.push({ headers: { "content-length": "6" }, chunks: [Buffer.from("zi"), Buffer.from("p-ok")] });
+  assert.equal((await fetchBytes(url, 10)).toString(), "zip-ok");   // 未部署：守卫直通
+  const rx = [];
+  globalThis.__zusageResmon = { rx: (n) => rx.push(n) };
+  t.after(() => { delete globalThis.__zusageResmon; });
+  routes.push({ headers: { "content-length": "6" }, chunks: [Buffer.from("zi"), Buffer.from("p-ok")] });
+  assert.equal((await fetchBytes(url, 10)).toString(), "zip-ok");
+  assert.deepEqual(rx, [2, 4]);   // 只记字节数，不记 URL / 头 / 内容
+  globalThis.__zusageResmon = { rx: () => { throw new Error("relay down"); } };
+  routes.push({ headers: { "content-length": "3" }, chunks: [Buffer.from("zip")] });
+  assert.equal((await fetchBytes(url, 10)).toString(), "zip");   // 钩子抛错不外溢到更新器链路
+});
+
 test("download publishes download start, byte progress and verify stage before unpacking", async () => {
   const f = packageFixture();
   const fetch = async (url, limit, onProgress) => {

@@ -1,0 +1,70 @@
+{
+ "base": {
+  "sysmon-client.cjs": "9790900a84cc6ebe",
+  "src/overlay/05-resmon-settings.js": "0e81041b24f7b879"
+ },
+ "restored": true,
+ "results": [
+  {
+   "id": "T36",
+   "file": "sysmon-client.cjs",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "sysmon-electron.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "进程树：/proc/<pid>/stat 行解析（comm 含空格括号；ppid、tick、starttime）"
+   ],
+   "verdict": "killed",
+   "sec": 1.8
+  },
+  {
+   "id": "T10",
+   "file": "sysmon-client.cjs",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "sysmon-electron.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "进程树：进程表取不到时当拍退回「仅 Electron 自身进程」并标 coverage，不整拍作废"
+   ],
+   "verdict": "killed",
+   "sec": 1.7
+  },
+  {
+   "id": "T33",
+   "file": "sysmon-client.cjs",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "sysmon-electron.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "进程树：nettop / 助手 / ioreg 输出解析与逐 pid 计数差分",
+    "network:electron：非 macOS unavailable no-process-traffic；nettop 失败 / 输出变形是 error 不是 0"
+   ],
+   "verdict": "killed",
+   "sec": 1.8
+  },
+  {
+   "id": "R07",
+   "file": "src/overlay/05-resmon-settings.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-settings.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "应用网络间隔：读不到配置时的兜底默认值也是 10 秒（与注册表默认一致；变异 R07）"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  }
+ ]
+}

@@ -2643,6 +2643,16 @@ function createQuotaClient(opts) {
     return qErr("network_error", "HTTP " + status, { httpStatus: status });
   }
   async function rawFetch(url, headers, ctl, method, body) {
+    /* 资源中心自有请求字节计量（specs/resource-center-interfaces.md §A.3 rcRelay）：采样器未部署时
+     * globalThis.__zusageResmon 为 undefined，守卫直通零开销；只记方向与字节数，不记 URL/头/内容。
+     * 钩子自吞异常：额度链路不依赖 relay 实现恒不抛。 */
+    const resmon = globalThis.__zusageResmon;
+    const resmonTx = resmon && typeof resmon.tx === "function" ? (n) => { try { resmon.tx(n); } catch (e) { } } : null;
+    const resmonRx = resmon && typeof resmon.rx === "function" ? (n) => { try { resmon.rx(n); } catch (e) { } } : null;
+    if (resmonTx && body != null) {
+      /* body 契约为字符串；非字符串（异常调用方）按 JSON 长度近似字节数 */
+      resmonTx(typeof body === "string" ? Buffer.byteLength(body, "utf8") : JSON.stringify(body).length);
+    }
     const res = await fetchImpl(url, {
       method: method || "GET",
       headers: Object.assign({ accept: "application/json", "accept-encoding": "identity" }, headers),
@@ -2657,6 +2667,7 @@ function createQuotaClient(opts) {
         const step = await reader.read();
         if (step.done) break;
         chunks.push(step.value); size += step.value.length;
+        if (resmonRx) resmonRx(step.value.length);
         if (size > BODY_LIMIT) { try { ctl.abort(); } catch (e) { } throw qErr("parse_error", "response too large"); }
       }
       const buf = Buffer.alloc(size); let off = 0;
@@ -2664,6 +2675,7 @@ function createQuotaClient(opts) {
       text = buf.toString("utf8");
     } else {
       text = await res.text();
+      if (resmonRx) resmonRx(Buffer.byteLength(text, "utf8"));
       if (text.length > BODY_LIMIT) throw qErr("parse_error", "response too large");
     }
     return { status: res.status, headers: res.headers, text };

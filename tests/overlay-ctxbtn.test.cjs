@@ -502,7 +502,9 @@ test('v361: hovering the badge pokes the reset chain (quota-poke)', () => {
 });
 
 test('v361: window becoming visible pokes once; hidden and gate-off and dispose do not', () => {
-  const h = harness(), ui = resetComposer(h);
+  /* 资源中心总开关 2026-11-30 起默认开：只读观测在进程级另挂一条 document visibilitychange（随观测停止 / 代际清理撤除，
+   * 不随单实例 dispose）——本例末尾断言「实例 dispose 后 document 上不再有 visibilitychange」，显式关掉总开关 */
+  const h = harness({ ls: { 'zusage3.sysmonCfg': JSON.stringify({ schemaVersion: 2, enabled: false }) } }), ui = resetComposer(h);
   h.inject(); h.boot(); h.tick();
   h.window.__zusageUpdate(payloadWithResets(h.payload, { bigmodel: rstEntry(2 * 3600e3, 1) }));
   const pokes = () => h.window.__zusagePluginRequests.filter((r) => r.action === 'quota-poke');

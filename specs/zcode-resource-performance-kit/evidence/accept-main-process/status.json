@@ -1,0 +1,23 @@
+{
+  "phase": "done",
+  "startedAt": "2026-11-29 16:59:04",
+  "baselinePids": [
+    3183
+  ],
+  "waitHours": 48.0,
+  "identifyBy": "listener-on-port-9229",
+  "note": "等待 ZCode 主客户端换新（= 用户完全重启）；重启后自动在主窗口验证 resmon-* 动作",
+  "restartDetectedAt": "2026-11-29 19:58:03",
+  "newPid": 73846,
+  "updatedAt": "2026-11-29 19:58:39",
+  "lastRun": {
+    "at": "2026-11-29 19:58:19",
+    "exitCode": 0,
+    "output": "{\"ready\":true,\"counts\":{\"PASS\":16},\"out\":\"specs/zcode-resource-performance-kit/evidence/accept-main-process/latest\"}"
+  },
+  "restartVerifiedAt": "2026-11-29 19:58:39",
+  "counts": {
+    "PASS": 16
+  },
+  "restartMarkerStillPresent": false
+}

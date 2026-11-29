@@ -769,3 +769,363 @@ test("rule 29：macOS swap 读数 60s 内不重复派生子进程；按需刷新
     if (saved) require.cache[modPath] = saved;
   }
 });
+
+/* ---------- review 01（specs/zcode-resource-performance-kit/review/01-main-collectors.md）修复回归 ---------- */
+
+const RC_RELAY = globalThis.__zusageResmon;
+const RC_EL_SEAM = RC_RELAY && RC_RELAY.electron;
+const rcSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function evStub() {
+  return {
+    count: 0, percentile: () => 5000000, max: 8000000, enables: 0, disables: 0,
+    enable() { this.enables++; }, disable() { this.disables++; }, reset() { this.count = 0; },
+  };
+}
+function evSeize(stub) {
+  const ev = RC_EL_SEAM && RC_EL_SEAM.ev;
+  assert.ok(ev, "RC_EV 未挂到 __zusageResmon.electron.ev 注入缝");
+  const prev = { h: ev.h, enabled: ev.enabled };
+  ev.h = stub; ev.enabled = false;
+  return () => { ev.h = prev.h; ev.enabled = prev.enabled; };
+}
+function rcClient(collectors, onFrame, extra) {
+  return mod.createSysmonClient(Object.assign({
+    onFrame, log: () => { },
+    memFn: async () => ({ state: "ok", total: 16, used: 8, avail: 8, pct: 50 }),
+    diskFn: async () => ({ state: "ok", vols: [] }),
+    collectors,
+  }, extra || {}));
+}
+const RC_CFG_MIN = { metrics: { cpu: false, mem: false, disk: false } };
+function rcRc(metrics, scopes, intervals, details) {
+  return { proto: 2, metrics, scopes, intervals: intervals || {}, details: details === true };
+}
+/* mock 定时器与 runOne 的微任务链不共享事件循环节拍：先排空微任务让采集落样并重排组定时器，
+ * 再按组间隔步进 tick——同步大步 sweep 会在采集器微任务解析前触发其超时定时器（假 timeout）。 */
+async function rcDrain(n) {
+  for (let i = 0; i < (n || 32); i++) await new Promise((r) => setImmediate(r));
+}
+async function rcAdvance(t, totalMs, stepMs) {
+  const step = stepMs || 2000;
+  for (let gone = 0; gone < totalMs; gone += step) {
+    t.mock.timers.tick(step);
+    await rcDrain(8);
+  }
+}
+
+test("review M-1：直方图随订阅闸启停——订阅 enable、重复订阅不重复 enable、退订 disable、采集拍只读", async () => {
+  const stub = evStub();
+  const restore = evSeize(stub);
+  let runs = 0;
+  const collectors = [{ key: "cpu:electron", group: "sys", timeoutMs: 1000, run: async () => { runs++; return { state: "ok", unit: "percent", value: 1 }; } }];
+  const client = rcClient(collectors, () => { });
+  try {
+    client.applyConfig(Object.assign({}, RC_CFG_MIN, { rc: rcRc(["cpu"], ["electron"]) }));
+    client.setSubscribed(true);
+    assert.equal(RC_EL_SEAM.ev.enabled, true, "订阅且需要 cpu:electron → enable");
+    assert.equal(stub.enables, 1, "只 enable 一次");
+    client.setSubscribed(true);   // 重复订阅 no-op
+    assert.equal(stub.enables, 1, "重复订阅不重复 enable");
+    for (let i = 0; i < 16; i++) await new Promise((r) => setImmediate(r));
+    assert.ok(runs >= 1, "采集拍正常运行");
+    assert.equal(stub.enables, 1, "采集拍只读，不重复 enable");
+    client.setSubscribed(false);
+    assert.equal(RC_EL_SEAM.ev.enabled, false, "退订必须 disable（不能靠采集拍惰性停用）");
+    assert.equal(stub.disables, 1, "disable 恰好一次");
+  } finally { client.dispose(); restore(); }
+});
+
+test("review M-1：dispose 即停直方图、热换旧实例不残留 enabled 直方图", () => {
+  const stub = evStub();
+  const restore = evSeize(stub);
+  const mk = () => rcClient([{ key: "cpu:electron", group: "sys", timeoutMs: 1000, run: async () => ({ state: "ok", unit: "percent", value: 1 }) }], () => { });
+  try {
+    const a = mk();
+    a.applyConfig(Object.assign({}, RC_CFG_MIN, { rc: rcRc(["cpu"], ["electron"]) }));
+    a.setSubscribed(true);
+    assert.equal(RC_EL_SEAM.ev.enabled, true, "旧实例订阅期间 enable");
+    a.dispose();   // 热换等价面：旧实例销毁
+    assert.equal(RC_EL_SEAM.ev.enabled, false, "dispose 后不残留 enabled 直方图（uv 句柄须释放）");
+    assert.equal(stub.disables, 1);
+    const b = mk();
+    b.applyConfig(Object.assign({}, RC_CFG_MIN, { rc: rcRc(["cpu"], ["electron"]) }));
+    b.setSubscribed(true);
+    assert.equal(RC_EL_SEAM.ev.enabled, true, "新实例按需重新 enable");
+    assert.equal(stub.enables, 2, "跨实例恰好两次 enable");
+    b.dispose();
+    assert.equal(RC_EL_SEAM.ev.enabled, false);
+  } finally { restore(); }
+});
+
+test("review m-2：memory:system source 按实际采集路径标注（平台分支）", async () => {
+  const prevPlatform = RC_EL_SEAM.platform;
+  try {
+    for (const [plat, want] of [["linux", "procfs"], ["win32", "os.totalmem"], ["darwin", "vm_stat"]]) {
+      RC_EL_SEAM.platform = plat;
+      const client = rcClient([], () => { });
+      try {
+        client.applyConfig({ metrics: { cpu: false, mem: true, disk: false }, rc: rcRc(["memory"], ["system"]) });
+        client.setSubscribed(true);
+        for (let i = 0; i < 16; i++) await new Promise((r) => setImmediate(r));
+        const s = client.samples()["memory:system"];
+        assert.ok(s && s.state === "ok", plat + ": 样本应存在");
+        assert.equal(s.source, want, plat + ": source 如实标注采集路径");
+      } finally { client.dispose(); }
+    }
+    RC_EL_SEAM.platform = "sunos";
+    const client = rcClient([], () => { });
+    try {
+      client.applyConfig({ metrics: { cpu: false, mem: true, disk: false }, rc: rcRc(["memory"], ["system"]) });
+      client.setSubscribed(true);
+      for (let i = 0; i < 16; i++) await new Promise((r) => setImmediate(r));
+      const s = client.samples()["memory:system"];
+      assert.equal(s.source, undefined, "未知平台不写来源（不冒充）");
+    } finally { client.dispose(); }
+  } finally { RC_EL_SEAM.platform = prevPlatform; }
+});
+
+test("review m-3：capabilities() 不消耗帧 seq", async () => {
+  const frames = [];
+  const collectors = [{ key: "network:plugin", group: "net", timeoutMs: 1000, run: async () => ({ state: "ok", quality: "partial", unit: "bytes/s", value: 1 }) }];
+  const client = rcClient(collectors, (f) => frames.push(f));
+  try {
+    client.applyConfig(Object.assign({}, RC_CFG_MIN, { rc: rcRc(["network"], ["plugin"]) }));
+    client.setSubscribed(true);
+    for (let i = 0; i < 16; i++) await new Promise((r) => setImmediate(r));
+    const seq1 = frames.at(-1).v2.seq;
+    assert.ok(seq1 >= 1, "正式帧推进 seq");
+    const caps = client.capabilities();
+    assert.ok(caps && caps["network:plugin"], "能力表返回");
+    client.capabilities();
+    client.refreshNow();
+    let seq2 = seq1;
+    for (let i = 0; i < 200 && seq2 <= seq1; i++) {   // 合并冲刷窗口（≤500ms）内等下一正式帧
+      await rcSleep(5);
+      seq2 = frames.at(-1).v2.seq;
+    }
+    assert.equal(seq2, seq1 + 1, "两次诊断读取后下一帧 seq 只前进 1（诊断不得消耗 seq）");
+  } finally { client.dispose(); }
+});
+
+test("review G1：退订后 V2 采集组停采、不再发帧；重订阅同步起采", async () => {
+  let calls = 0;
+  const frames = [];
+  const collectors = [{ key: "network:plugin", group: "net", timeoutMs: 1000, run: async () => { calls++; return { state: "ok", quality: "partial", unit: "bytes/s", value: 1 }; } }];
+  const client = rcClient(collectors, (f) => frames.push(f));
+  try {
+    client.applyConfig(Object.assign({}, RC_CFG_MIN, { rc: rcRc(["network"], ["plugin"], { net: 2000 }) }));
+    client.setSubscribed(true);
+    for (let i = 0; i < 16; i++) await new Promise((r) => setImmediate(r));
+    assert.ok(calls >= 1, "订阅即起采");
+    const baseCalls = calls, baseFrames = frames.length;
+    client.setSubscribed(false);
+    client.setSubscribed(true);   // 立即重订阅：不得因残留组定时器推迟首采
+    for (let i = 0; i < 16; i++) await new Promise((r) => setImmediate(r));
+    assert.ok(calls >= baseCalls + 1, "重订阅立即恢复首采（残留定时器会让 syncExtras 误判组仍在跑）");
+    client.setSubscribed(false);
+    const quietCalls = calls, quietFrames = frames.length;
+    await rcSleep(2400);   // 跨一个组周期
+    assert.equal(calls, quietCalls, "退订后跨组周期不再调用采集器");
+    assert.equal(frames.length, quietFrames, "退订后不再发帧");
+  } finally { client.dispose(); }
+});
+
+test("review G2：unavailable 的 retryMs 延长重探按给定间隔排定；error 走退避重试", async (t) => {
+  let callsA = 0, callsB = 0;
+  const collectors = [
+    { key: "network:plugin", group: "net", timeoutMs: 36000000, run: async () => { callsA++; return { state: "unavailable", reason: "gone", retryMs: 600000 }; } },
+    { key: "diskIo:plugin", group: "net", timeoutMs: 36000000, run: async () => { callsB++; return { state: "error", reason: "boom" }; } },
+  ];
+  const client = rcClient(collectors, () => { });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  try {
+    client.applyConfig(Object.assign({}, RC_CFG_MIN, { rc: rcRc(["network", "diskIo"], ["plugin"], { net: 2000 }) }));
+    client.setSubscribed(true);
+    await rcDrain();   // 首拍落样并重排组定时器（不 sweep：不触发在途超时定时器）
+    assert.equal(callsA, 1, "首拍各采一次");
+    assert.equal(callsB, 1, "首拍各采一次");
+    await rcAdvance(t, 6000);
+    assert.equal(callsA, 1, "retryMs=600s：600s 内跳过重探（删 nextAt 赋值会每拍重跑）");
+    assert.equal(callsB, 2, "error 无 retryMs：4s 退避后恰好重试一次");
+    await rcAdvance(t, 600000);
+    assert.equal(callsA, 2, "retryMs 到期恢复重探");
+  } finally { client.dispose(); }
+});
+
+test("review G3：连续失败退避封顶 300000ms（小间隔组指数封 128s、大间隔组被 cap 压到 5 分钟）", async (t) => {
+  let netCalls = 0, battCalls = 0;
+  const collectors = [
+    { key: "network:plugin", group: "net", timeoutMs: 36000000, run: async () => { netCalls++; return { state: "error", reason: "boom" }; } },
+    { key: "battery:system", group: "batt", timeoutMs: 36000000, run: async () => { battCalls++; return { state: "error", reason: "boom" }; } },
+  ];
+  const client = rcClient(collectors, () => { });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  try {
+    client.applyConfig(Object.assign({}, RC_CFG_MIN, { rc: rcRc(["network", "battery"], ["plugin", "system"], { net: 2000, batt: 600000 }) }));
+    client.setSubscribed(true);
+    await rcDrain();   // 首拍落样（timeoutMs 特大：同步 sweep 不会抢先触发超时定时器）
+    await rcAdvance(t, 3600000);
+    assert.ok(netCalls >= 20 && netCalls <= 60, "net 组退避指数封 128s：1h 内 " + netCalls + " 次（cap 缩到 3s 会 ~1200 次）");
+    assert.ok(battCalls >= 6 && battCalls <= 12, "batt 组 600s 间隔被 300s cap 压制：1h 内 " + battCalls + " 次（去 cap 只有 ~3 次）");
+  } finally { client.dispose(); }
+});
+
+test("pnet 组（specs/app-scope-process-tree.md）：应用范围的进程级网络独立成组，10 秒一拍，不拖慢 net 组；多窗并集取最小", async (t) => {
+  let net = 0, pnet = 0;
+  const collectors = [
+    { key: "network:system", group: "net", timeoutMs: 1000, run: async () => { net++; return { state: "ok", unit: "bytes/s", values: { rx: 1, tx: 1 } }; } },
+    { key: "network:electron", group: "pnet", timeoutMs: 9000, run: async () => { pnet++; return { state: "ok", quality: "partial", unit: "bytes/s", values: { rx: 1, tx: 1 } }; } },
+  ];
+  assert.deepEqual(I.RC_GROUPS.pnet, [10000, 60000, 10000]);
+  assert.ok(I.RC_EXTRA_GROUPS.includes("pnet"), "独立组：nettop 单次约 5 秒，放进 net 组会把 2 秒一拍的系统网络拖成 7 秒");
+  assert.equal(mod.normalizeRc({ proto: 2, metrics: ["network"], scopes: ["electron"], intervals: { pnet: 1000 } }).intervals.pnet, 10000, "下限 10 秒");
+  assert.equal(mod.normalizeRc({ proto: 2, metrics: ["network"], scopes: ["electron"], intervals: { pnet: 999999 } }).intervals.pnet, 60000, "上限 60 秒");
+  assert.deepEqual(mod.unionRc([
+    { proto: 2, metrics: ["network"], scopes: ["electron"], intervals: { pnet: 20000 } },
+    { proto: 2, metrics: ["network"], scopes: ["electron"], intervals: { pnet: 10000 } },
+  ]).intervals, { pnet: 10000 }, "多窗取最小");
+  const client = rcClient(collectors, () => { });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  try {
+    client.applyConfig(Object.assign({}, RC_CFG_MIN, { rc: rcRc(["network"], ["system", "electron"], { net: 2000 }) }));
+    client.setSubscribed(true);
+    await rcDrain();
+    assert.equal(net, 1, "首拍各采一次");
+    assert.equal(pnet, 1, "首拍各采一次");
+    assert.equal(client.samples()["network:electron"].sampleIntervalMs, 10000, "样本如实标注自己的周期");
+    assert.equal(client.samples()["network:system"].sampleIntervalMs, 2000);
+    await rcAdvance(t, 20000);
+    assert.equal(net, 11, "net 组照常 2 秒一拍（首拍 + 20 秒内 10 拍），不受 pnet 组影响");
+    assert.ok(pnet >= 2 && pnet <= 3, "pnet 组约 10 秒一拍：" + pnet + "（并进 net 组会是 11）");
+    client.setSubscribed(false);
+    const quietNet = net, quietPnet = pnet;
+    await rcAdvance(t, 20000);
+    assert.equal(net, quietNet, "退订后两组都停");
+    assert.equal(pnet, quietPnet, "退订后两组都停");
+  } finally { client.dispose(); }
+});
+
+test("review G4：cfg.rc 缺席时帧不带 v2 键（旧渲染端兼容前提）", async () => {
+  const frames = [];
+  const client = rcClient([], (f) => frames.push(f));
+  try {
+    client.applyConfig({ metrics: { cpu: false, mem: true, disk: false } });   // 无 rc 块 → 纯 V1
+    client.setSubscribed(true);
+    for (let i = 0; i < 16; i++) await new Promise((r) => setImmediate(r));
+    assert.ok(frames.length >= 1, "V1 链照常出帧");
+    for (const f of frames) {
+      assert.ok(!("v2" in f), "rc 缺席帧不得带 v2");
+      assert.deepEqual(Object.keys(f).sort(), ["cpu", "disk", "mem", "ts", "v"], "V1 信封形状不变");
+    }
+  } finally { client.dispose(); }
+});
+
+/* ---------- rcDelta 双时钟差分门（D02/D09）：伪 clock 序列纯函数注入，不碰真实系统时钟。
+ * 返回值即速率分母（单调毫秒）；任何异常一律 null，调用方重建基线记 loading——不填 0、
+ * 不出负数、不产假尖峰（specs/zcode-resource-performance-kit/phase0/03 §9）。 ---------- */
+test("rcDelta 双时钟差分门：正常差分、缺基线、零窗、单调倒退与 NaN 时钟", () => {
+  const clk = (mono, wall) => ({ monoMs: mono, wallMs: wall });
+  /* 正常：两钟同步前进 → 返回单调差分本身 */
+  assert.strictEqual(I.rcDelta(clk(1000, 1000), clk(6000, 6000), 5000), 5000);
+  /* 墙钟小幅漂移（0.5 倍容差内）不拦截，仍按单调差分结算 */
+  assert.strictEqual(I.rcDelta(clk(0, 0), clk(5000, 4800), 5000), 5000);
+  /* 缺 prev / 缺 cur → null（首拍由调用方建基线） */
+  assert.strictEqual(I.rcDelta(null, clk(6000, 6000), 5000), null);
+  assert.strictEqual(I.rcDelta(clk(1000, 1000), null, 5000), null);
+  /* 同拍（单调差 0）与单调钟倒退 → null：零窗不冒充 0 速率 */
+  assert.strictEqual(I.rcDelta(clk(1000, 1000), clk(1000, 1000), 5000), null);
+  assert.strictEqual(I.rcDelta(clk(6000, 6000), clk(1000, 1000), 5000), null);
+  /* 时钟字段 NaN → 差分 NaN，!(NaN>0) → null */
+  assert.strictEqual(I.rcDelta(clk(NaN, 1000), clk(6000, 6000), 5000), null);
+});
+
+test("rcDelta 双时钟差分门：墙钟回拨、墙钟停走、睡眠唤醒与 intervalMs 兜底", () => {
+  const clk = (mono, wall) => ({ monoMs: mono, wallMs: wall });
+  /* 墙钟回拨（wall 差为负）→ null */
+  assert.strictEqual(I.rcDelta(clk(1000, 10000), clk(6000, 5000), 5000), null);
+  /* 墙钟停走（wall 前进 < 0.5×mono，如墙钟冻结）→ null：两钟不一致不冒充正常窗口 */
+  assert.strictEqual(I.rcDelta(clk(0, 0), clk(10000, 1000), 5000), null);
+  /* 睡眠唤醒：墙钟大幅前进而单调钟几乎没走（wall > 3×interval 且 wall > 2×mono+1000）→ null，
+   * 调用方重建基线——睡眠期计数器没涨，按墙钟差分会算出假尖峰 */
+  assert.strictEqual(I.rcDelta(clk(0, 0), clk(2000, 30 * 60000), 5000), null);
+  /* 声明更大 interval（wall 恰为 3×interval，不大于）→ 不判睡眠，按真实单调窗结算 */
+  assert.strictEqual(I.rcDelta(clk(0, 0), clk(2000, 3 * 60000), 60000), 2000);
+  /* intervalMs 为 0 / 负数 / NaN → 兜底 5000，与缺省同判 */
+  assert.strictEqual(I.rcDelta(clk(0, 0), clk(2000, 30 * 60000), 0), null);
+  assert.strictEqual(I.rcDelta(clk(0, 0), clk(2000, 30 * 60000), -1), null);
+  assert.strictEqual(I.rcDelta(clk(0, 0), clk(2000, 30 * 60000), NaN), null);
+  /* 边界：wall 恰为 3×interval（不大于）不判睡眠；真实长停顿（两钟同步走满）返回真实单调差分，
+   * 速率按真实窗口摊薄，不产尖峰假值 */
+  assert.strictEqual(I.rcDelta(clk(0, 0), clk(15000, 15000), 5000), 15000);
+  assert.strictEqual(I.rcDelta(clk(0, 0), clk(8000, 8200), 5000), 8000);
+});
+
+test("mkSample / rcClean：NaN 与 Infinity 清洗为 null 不入帧", () => {
+  const s = I.mkSample("cpu", "system", { state: "ok", value: NaN, values: { a: NaN, b: Infinity, c: 3 }, detail: { d: -Infinity } });
+  assert.strictEqual(s.value, null);
+  assert.strictEqual(s.values.a, null);
+  assert.strictEqual(s.values.b, null);
+  assert.strictEqual(s.values.c, 3);
+  assert.strictEqual(s.detail.d, null);
+});
+
+/* ---------- 首轮审查漏网变异补强 ---------- */
+test("normalizeRc：每个采集组的间隔上下限都钳制（不只进程网络一组）", () => {
+  for (const g of Object.keys(I.RC_GROUPS)) {
+    const lo = I.RC_GROUPS[g][0], hi = I.RC_GROUPS[g][1], dflt = I.RC_GROUPS[g][2];
+    const norm = (v) => mod.normalizeRc({ proto: 2, metrics: ["cpu"], scopes: ["system"], intervals: { [g]: v } }).intervals[g];
+    assert.equal(norm(1), lo, g + " 下限");
+    assert.equal(norm(1e12), hi, g + " 上限");
+    assert.equal(norm(dflt + 1), dflt + 1, g + " 窗内原样");
+    assert.equal(norm(0), undefined, g + " 非正数不采纳");
+  }
+});
+
+test("mkSample：retryMs 封顶 1 小时；数组每层至多 64 项、字符串截 128、深度 ≤ 4", () => {
+  const s = I.mkSample("cpu", "system", { state: "unavailable", reason: "x", retryMs: 1e12,
+    values: { a: Array.from({ length: 100 }, (_, i) => i), s: "q".repeat(300), nested: { b: Array.from({ length: 70 }, () => 1) } },
+    detail: { d: Array.from({ length: 70 }, () => 1) } });
+  assert.equal(s.retryMs, 3600000, "retryMs 封顶 3600000");
+  assert.equal(s.values.a.length, 64);
+  assert.equal(s.values.nested.b.length, 64, "嵌套层同样封顶");
+  assert.equal(s.values.s.length, 128);
+  assert.equal(s.detail.d.length, 64);
+  assert.deepEqual(I.rcClean([[[[[1]]]]], 0), [[[[null]]]], "第 4 层以下不再下钻");
+  assert.equal(I.mkSample("cpu", "system", { state: "ok", retryMs: 60000 }).retryMs, 60000, "窗内原样");
+});
+
+test("statfsWithTimeout：同一挂载连续 2 次超时进 5 分钟黑名单，期内不再发底层调用", async () => {
+  const fsp = require("fs").promises;
+  const real = fsp.statfs;
+  let calls = 0;
+  fsp.statfs = () => { calls++; return new Promise(() => { }); };   // 永不结算（断连网络盘）
+  const mount = "/stuck-statfs-" + process.pid;
+  try {
+    assert.equal(await I.statfsWithTimeout(mount, 5), null);
+    assert.equal(await I.statfsWithTimeout(mount, 5), null);
+    assert.equal(calls, 2);
+    assert.equal(await I.statfsWithTimeout(mount, 50), null);
+    assert.equal(calls, 2, "黑名单内短路返回 null：不再排 uv 工作项");
+    const other = "/stuck-statfs-other-" + process.pid;
+    assert.equal(await I.statfsWithTimeout(other, 5), null);
+    assert.equal(calls, 3, "黑名单按挂载点隔离，不连累别的卷");
+  } finally { fsp.statfs = real; }
+});
+
+test("macOS 内存口径：active+wired+compressor 超过物理总量时已用钳到总量（不报 >100%）", () => {
+  const total = require("os").totalmem(), page = 16384;
+  const half = Math.ceil(total / page);   // 两倍于物理内存的页数
+  const swap = { total: 4 * 1024 * 1024 * 1024, used: 1024 * 1024 * 1024 };
+  const over = I.memFromVmStat({ pageSize: page, active: half, wired: 100, compressor: 0 }, swap);
+  assert.equal(over.state, "ok");
+  assert.equal(over.used, total, "钳到物理总量");
+  assert.equal(over.avail, 0);
+  assert.equal(over.pct, 100);
+  assert.equal(over.wired, 100 * page);
+  assert.equal(over.swap_total, swap.total);
+  const normal = I.memFromVmStat({ pageSize: page, active: 1000, wired: 100, compressor: 50 }, null);
+  assert.equal(normal.used, 1150 * page, "窗内原样：active + wired + compressor");
+  assert.equal(normal.avail, total - 1150 * page);
+  assert.equal(normal.swap_total, null, "无 swap 读数 → null，不是 0");
+});

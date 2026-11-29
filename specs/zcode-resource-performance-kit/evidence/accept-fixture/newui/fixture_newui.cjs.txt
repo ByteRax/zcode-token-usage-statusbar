@@ -1,0 +1,249 @@
+#!/usr/bin/env node
+/* fixture_newui.cjs —— 在无头夹具页（QA composer 复刻 + 工作树 overlay.js）的**真实 DOM** 里验证本轮两处界面：
+ *   ① 设置「显示」页的「顶部入口」状态行：mounted / narrow / empty / legacy / off 随决策变化
+ *   ② 维护诊断「外部响应探针」：忙态（运行禁用、取消可见）、再点不重复发、取消后不回写结果、迟到回执被丢弃
+ * 鼠标用 CDP Input 真实点击；主进程由本脚本扮演（消费 window.__zusagePluginRequests，经 __zusagePluginResult 应答）。
+ * **这是夹具证据（无头 Chrome），不是真机证据。**
+ * 用法：node fixture_newui.cjs <out目录> [port=9334]   退出码 0 = 全部通过 */
+"use strict";
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const OUT = path.resolve(process.argv[2] || "/tmp/rc-guard/newui");
+const PORT = Number(process.argv[3] || 9334);
+fs.mkdirSync(OUT, { recursive: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function listPages() {
+  return new Promise((resolve, reject) => {
+    http.get("http://127.0.0.1:" + PORT + "/json/list", (res) => { let b = ""; res.on("data", (c) => { b += c; }); res.on("end", () => { try { resolve(JSON.parse(b).filter((t) => t.type === "page")); } catch (e) { reject(new Error("BAD_ENDPOINT")); } }); }).on("error", (e) => reject(new Error("CDP_DOWN " + e.code)));
+  });
+}
+class Cdp {
+  constructor(url) {
+    this.ws = new WebSocket(url); this.seq = 0; this.pending = new Map(); this.dead = false;
+    this.ready = new Promise((ok, no) => { this.ws.addEventListener("open", () => ok()); this.ws.addEventListener("error", () => no(new Error("WS_ERROR"))); });
+    this.ws.addEventListener("close", () => { this.dead = true; for (const p of this.pending.values()) p.reject(new Error("CDP_CLOSED")); this.pending.clear(); });
+    this.ws.addEventListener("message", (ev) => { let d; try { d = JSON.parse(ev.data); } catch (e) { return; } const p = this.pending.get(d.id); if (!p) return; this.pending.delete(d.id); if (d.error) p.reject(new Error(d.error.message)); else p.resolve(d.result); });
+  }
+  send(method, params, ms) {
+    if (this.dead) return Promise.reject(new Error("CDP_DEAD"));
+    const id = ++this.seq;
+    return new Promise((resolve, reject) => {
+      let timer = null;
+      const settle = (fn) => { if (timer) { clearTimeout(timer); timer = null; } fn(); };
+      timer = setTimeout(() => { this.pending.delete(id); settle(() => reject(new Error("CDP_TIMEOUT " + method))); }, ms || 10000);
+      if (timer.unref) timer.unref();
+      this.pending.set(id, { resolve: (v) => settle(() => resolve(v)), reject: (e) => settle(() => reject(e)) });
+      try { this.ws.send(JSON.stringify({ id, method, params: params || {} })); } catch (e) { this.pending.delete(id); settle(() => reject(e)); }
+    });
+  }
+  close() { try { this.ws.close(); } catch (e) { } }
+}
+
+(async () => {
+  const results = [];
+  const rec = (id, ok, detail) => { results.push({ id, status: ok ? "PASS" : "FAIL", detail: detail || {} }); console.log((ok ? "PASS " : "FAIL ") + id + (detail ? "  " + JSON.stringify(detail).slice(0, 220) : "")); };
+  const pages = await listPages();
+  const page = pages.find((p) => /host\.html/.test(p.url || "")) || pages[0];
+  if (!page) { console.error("NO_PAGE"); process.exit(2); }
+  const cdp = new Cdp(page.webSocketDebuggerUrl);
+  await cdp.ready;
+  const ev = async (expr, awaitPromise) => {
+    const r = await cdp.send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: !!awaitPromise }, 15000);
+    if (r.exceptionDetails) throw new Error("eval: " + ((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text));
+    return r.result.value;
+  };
+  const waitFor = async (expr, ms, step) => { const t0 = Date.now(); for (;;) { if (await ev(expr)) return true; if (Date.now() - t0 > ms) return false; await sleep(step || 100); } };
+  const rect = async (sel) => ev("(function(){var e=document.querySelector(" + JSON.stringify(sel) + ");if(!e)return null;var r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};})()");
+  const mouse = (type, x, y) => cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  const clickSel = async (sel) => {
+    await ev("(function(){var e=document.querySelector(" + JSON.stringify(sel) + ");if(e&&e.scrollIntoView)e.scrollIntoView({block:'center'});return true;})()");
+    await sleep(150);
+    const r = await rect(sel);
+    if (!r || !r.w) throw new Error("no visible element " + sel);
+    const x = r.x + r.w / 2, y = r.y + r.h / 2;
+    await mouse("mouseMoved", x, y); await sleep(60); await mouse("mousePressed", x, y); await sleep(40); await mouse("mouseReleased", x, y); await sleep(300);
+  };
+  const shot = async (name) => { const r = await cdp.send("Page.captureScreenshot", { format: "png" }, 15000); fs.writeFileSync(path.join(OUT, name + ".png"), Buffer.from(r.data, "base64")); };
+  const SEC = '.zu-settings-section[data-sec="resmon"]';
+  const neutral = async () => { const w = await ev("innerWidth"), h = await ev("innerHeight"); await mouse("mouseMoved", w - 6, Math.round(h * 0.2)); await sleep(80); };
+  const openResmon = async () => {
+    await neutral();
+    if (!(await ev("!!document.querySelector('.zusage-panel.open')"))) {
+      await clickSel(".zu-gear");
+      if (!(await waitFor("!!document.querySelector('.zusage-panel.open')", 4000, 150))) throw new Error("设置面板未打开");
+    }
+    await clickSel('.zusage-panel .zu-navitem[data-sec="resmon"]');
+    if (!(await waitFor("!document.querySelector('" + SEC + "').hidden", 3000, 100))) throw new Error("resmon 分区未显示");
+    await sleep(300);
+  };
+  const rcTab = async (tab) => { await clickSel(SEC + ' .zu-rc-tab[data-zu-rc-tab="' + tab + '"]'); await sleep(450); };
+  const note = () => ev("(function(){var n=document.querySelector('" + SEC + " [data-zu-rc-topnote]');return n?{why:n.getAttribute('data-zu-rc-topnote'),text:n.textContent,cls:n.className,ff:getComputedStyle(n).fontSize,color:getComputedStyle(n).color}:null;})()");
+  const setCfg = async (patch) => { await ev("(function(p){var r=window.__zusageRc.setCfg(p);if(!r||!r.ok)throw new Error('setCfg rejected '+JSON.stringify(r&&r.errors));return true;})(" + JSON.stringify(patch) + ")"); await sleep(700); };
+  const ALL = ["cpu", "memory", "storage", "network", "diskIo", "gpu", "temperature", "battery", "processes", "uptime", "performance"];
+
+  const summary0 = { overlayVersion: null };
+  try {
+    await cdp.send("Page.enable", {});
+    await cdp.send("Page.reload", { ignoreCache: true });
+    await sleep(1500);
+    for (let i = 0; i < 40 && !(await ev("!!(window.__zusageRc && window.__zusagePluginRequests)")); i++) await sleep(250);
+    await sleep(1500);
+    /* ---------- 扮演主进程：消费请求队列并应答；探针请求先扣住不答（模拟在途） ---------- */
+    await ev(`(function () {
+      if (window.__rcPlayer && window.__rcPlayer.timer) { clearInterval(window.__rcPlayer.timer); }
+      var P = window.__rcPlayer = { log: [], held: {} };
+      P.timer = setInterval(function () {
+        var q = window.__zusagePluginRequests; if (!Array.isArray(q)) return;
+        while (q.length) {
+          var req = q.shift(); P.log.push({ action: req.action, id: req.requestId });
+          if (req.action === 'resmon-probe') { P.held[req.requestId] = req; continue; }
+          var r = { id: req.requestId };
+          if (req.action === 'resmon-probe-cancel') Object.assign(r, { ok: true, cancelled: true });
+          else if (req.action === 'resmon-caps') Object.assign(r, { ok: true, caps: {}, log: { enabled: false, bytes: 0, files: 0, dropped: 0, budgetMB: 50, retentionDays: 14 } });
+          else if (req.action === 'resmon-log-status') Object.assign(r, { ok: true, enabled: false, bytes: 0, files: 0, dropped: 0, budgetMB: 50, retentionDays: 14 });
+          else if (req.action === 'resmon-lagfix-scan') Object.assign(r, { ok: true, installed: false, pending: false, optout: false, asarMarked: false, asarCached: false });
+          else Object.assign(r, { ok: false, error: 'fixture: unsupported ' + req.action });
+          window.__zusagePluginResult(r);
+        }
+      }, 30);
+      return true;
+    })()`);
+    const heldIds = () => ev("Object.keys(window.__rcPlayer.held)");
+    const reply = (id, res) => ev("window.__zusagePluginResult(Object.assign({ id: " + JSON.stringify(id) + " }, " + JSON.stringify(res) + ")); true");
+    const probeReqs = () => ev("window.__rcPlayer.log.filter(function (x) { return x.action === 'resmon-probe'; }).length");
+    const cancelReqs = () => ev("window.__rcPlayer.log.filter(function (x) { return x.action === 'resmon-probe-cancel'; }).length");
+    const pstat = () => ev("(function(){var b=document.querySelector('" + SEC + " [data-zu-rc-probestat]');return b?b.textContent:null;})()");
+    const btnState = () => ev("(function(){var run=document.querySelector('" + SEC + " [data-zu-rc-act=\"runprobe\"]'),cx=document.querySelector('" + SEC + " [data-zu-rc-act=\"cancelprobe\"]');function vis(e){if(!e)return null;var r=e.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(e).visibility!=='hidden';}return {runDisabled:run?run.disabled:null,cancelVisible:vis(cx),runVisible:vis(run)};})()");
+
+    /* ---------- ① 顶部入口状态行 ---------- */
+    const ver = await ev("(window.__zusageDiag && window.__zusageDiag.mount && window.__zusageDiag.mount.version) || null");
+    await ev("window.__zusageRc.master(true)");
+    if (!(await waitFor("!!document.querySelector('.zu-rc-root')", 8000, 150))) throw new Error("顶栏未挂载");
+    await openResmon(); await rcTab("display");
+    let n = await note();
+    rec("topnote-mounted", !!n && n.why === "mounted" && /已挂载/.test(n.text), n);
+    if (n) { await ev("(function(){var e=document.querySelector('" + SEC + " [data-zu-rc-topnote]');if(e.scrollIntoView)e.scrollIntoView({block:'center'});return true;})()"); await sleep(200); await shot("01-display-topnote-mounted"); }
+    /* 这个夹具变体的标题栏没有建模 ZCode 4.0.0 行首 232px 的左侧区域：窄窗前临时补上，还原时撤掉 */
+    const lead = (px) => ev("(function(){var d=document.querySelector('[data-testid=\"workspace-header\"] > div');if(d)d.style.paddingLeft=" + JSON.stringify(px) + ";return !!d;})()");
+    await lead("232px");
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 360, height: 800, deviceScaleFactor: 0, mobile: false });
+    await sleep(1500);
+    await rcTab("resources"); await rcTab("display");   // 状态行在渲染时取值：切走再切回让它重算
+    n = await note();
+    rec("topnote-narrow", !!n && n.why === "narrow" && /窗口太窄/.test(n.text) && !(await ev("!!document.querySelector('.zu-rc-root')")), n);
+    /* 面板开着不动：窗口拉宽后由周期同步原地刷新，不必切页签 */
+    await cdp.send("Emulation.clearDeviceMetricsOverride", {});
+    await sleep(2600);
+    n = await note();
+    rec("topnote-live-refresh", !!n && n.why === "mounted" && /已挂载/.test(n.text) && (await ev("!!document.querySelector('.zu-rc-root')")), n);
+    await lead("");
+    await rcTab("resources"); await rcTab("display");
+    n = await note();
+    rec("topnote-remount", !!n && n.why === "mounted", n);
+    const allOff = {}; ALL.forEach((k) => { allOff[k] = false; });
+    await setCfg({ metrics: allOff });
+    await rcTab("resources"); await rcTab("display");
+    n = await note();
+    rec("topnote-empty", !!n && n.why === "empty" && /全部指标已关闭/.test(n.text), n);
+    const allOn = {}; ALL.forEach((k) => { allOn[k] = true; });
+    await setCfg({ metrics: allOn });
+    await setCfg({ location: "legacy" });
+    await rcTab("resources"); await rcTab("display");
+    n = await note();
+    rec("topnote-legacy", !!n && n.why === "legacy" && /原状态栏/.test(n.text), n);
+    await setCfg({ location: "header" });
+    await rcTab("resources"); await rcTab("display");
+    n = await note();
+    rec("topnote-back-to-header", !!n && n.why === "mounted", n);
+    await ev("window.__zusageRc.master(false)");
+    await sleep(900);
+    await rcTab("resources"); await rcTab("display");
+    n = await note();
+    rec("topnote-off", !!n && /总开关已关闭/.test(n.text) && !(await ev("!!document.querySelector('.zu-rc-root')")), n);
+    await ev("window.__zusageRc.master(true)");
+    await sleep(900);
+
+    /* ---------- ② 探针：忙态与取消（真实点击；每次运行后等扮演者把新请求挪进「扣住」表） ---------- */
+    await openResmon(); await rcTab("maintenance");
+    await clickSel(SEC + ' [data-zu-rc-act="probe"]');
+    if (!(await waitFor("!!document.querySelector('" + SEC + " [data-zu-rc-probestat]')", 3000, 100))) throw new Error("探针子页未显示");
+    await sleep(300);
+    let st = await btnState();
+    rec("probe-idle", st.runDisabled === false && st.cancelVisible === false && (await pstat()) === "仅 Windows 可用", Object.assign({ text: await pstat() }, st));
+    const newest = async () => { await sleep(180); const ids = await heldIds(); return ids[ids.length - 1]; };
+    const runProbe = async (label) => {
+      await sleep(1100);   // 1 秒频控
+      await clickSel(SEC + ' [data-zu-rc-act="runprobe"]');
+      await sleep(120);
+      const t = await pstat();
+      if (t !== "探测中…") throw new Error(label + "：点击运行后状态是「" + t + "」而不是「探测中…」");
+      return newest();
+    };
+    const r0 = await probeReqs(), c0 = await cancelReqs();
+    const id1 = await runProbe("第一轮");
+    st = await btnState();
+    rec("probe-busy", st.runDisabled === true && st.cancelVisible === true && (await probeReqs()) === r0 + 1, Object.assign({ text: await pstat() }, st));
+    await ev("(function(){var e=document.querySelector('" + SEC + " [data-zu-rc-act=\"runprobe\"]');if(e.scrollIntoView)e.scrollIntoView({block:'center'});return true;})()"); await sleep(200);
+    await shot("02-probe-busy");
+    /* 禁用的按钮点不动：真实点击不应再发请求 */
+    const rr = await rect(SEC + ' [data-zu-rc-act="runprobe"]');
+    if (rr && rr.w) { await mouse("mouseMoved", rr.x + rr.w / 2, rr.y + rr.h / 2); await sleep(60); await mouse("mousePressed", rr.x + rr.w / 2, rr.y + rr.h / 2); await sleep(40); await mouse("mouseReleased", rr.x + rr.w / 2, rr.y + rr.h / 2); await sleep(300); }
+    rec("probe-busy-no-duplicate", (await probeReqs()) === r0 + 1 && (await pstat()) === "探测中…", { probeReqs: await probeReqs() });
+    /* 面板重渲染（切走再切回）保留忙态与状态文案 */
+    await rcTab("display"); await rcTab("maintenance");
+    await clickSel(SEC + ' [data-zu-rc-act="probe"]');
+    await sleep(300);
+    st = await btnState();
+    rec("probe-busy-survives-rerender", st.runDisabled === true && st.cancelVisible === true && (await pstat()) === "探测中…", Object.assign({ text: await pstat() }, st));
+    /* 第一轮取消：扣住的探针请求稍后回一个成功结果，必须被丢弃 */
+    await clickSel(SEC + ' [data-zu-rc-act="cancelprobe"]');
+    await waitFor("(function(){var b=document.querySelector('" + SEC + " [data-zu-rc-probestat]');return b&&b.textContent==='已取消';})()", 3000, 60);
+    st = await btnState();
+    rec("probe-cancel", (await pstat()) === "已取消" && st.runDisabled === false && st.cancelVisible === false && (await cancelReqs()) === c0 + 1, Object.assign({ text: await pstat() }, st));
+    await reply(id1, { ok: true, p50Ms: 1, maxMs: 2, samples: [1, 2] });
+    await sleep(250);
+    rec("probe-late-result-dropped", (await pstat()) === "已取消", { text: await pstat() });
+    /* 第二轮：探针自己回 cancelled */
+    const id2 = await runProbe("第二轮");
+    await reply(id2, { ok: false, error: "cancelled" });
+    await sleep(250);
+    st = await btnState();
+    rec("probe-cancel-by-probe-reply", (await pstat()) === "已取消" && st.runDisabled === false && st.cancelVisible === false, Object.assign({ text: await pstat() }, st));
+    /* 第三轮：不取消，等正常结果（带本地时刻前缀） */
+    const id3 = await runProbe("第三轮");
+    await reply(id3, { ok: true, p50Ms: 12, maxMs: 180, samples: [12, 180, 30] });
+    await sleep(250);
+    st = await btnState();
+    rec("probe-normal-result", /^\d{2}:\d{2} · P50 12ms/.test(await pstat()) && st.runDisabled === false && st.cancelVisible === false, { text: await pstat() });
+    /* 第四轮：主进程总预算先到期 */
+    const id4 = await runProbe("第四轮");
+    await reply(id4, { ok: false, error: "probe timed out" });
+    await sleep(250);
+    rec("probe-main-timeout", (await pstat()) === "探测超时" && (await btnState()).runDisabled === false, { text: await pstat() });
+    /* 第五轮：取消，但主进程答「没有在途探针」（探针已自行结束、结果在途）——不回写结果 */
+    const id5 = await runProbe("第五轮");
+    await ev("window.__rcPlayer.cancelReply = { ok: false, error: 'no probe in flight' }; true");
+    await clickSel(SEC + ' [data-zu-rc-act="cancelprobe"]');
+    await waitFor("(function(){var b=document.querySelector('" + SEC + " [data-zu-rc-probestat]');return b&&b.textContent==='已取消';})()", 3000, 60);
+    await reply(id5, { ok: true, p50Ms: 99, maxMs: 99, samples: [99] });
+    await sleep(250);
+    st = await btnState();
+    rec("probe-cancel-no-inflight", (await pstat()) === "已取消" && st.runDisabled === false, { text: await pstat() });
+    await ev("(function(){var e=document.querySelector('" + SEC + " [data-zu-rc-probestat]');if(e.scrollIntoView)e.scrollIntoView({block:'center'});return true;})()"); await sleep(200);
+    await shot("03-probe-after-cancel");
+    summary0.overlayVersion = ver;
+  } catch (e) {
+    rec("exception", false, { error: String(e && e.message || e) });
+  } finally {
+    try { await cdp.send("Emulation.clearDeviceMetricsOverride", {}); } catch (e) { }
+    cdp.close();
+  }
+  const counts = results.reduce((m, r) => { m[r.status] = (m[r.status] || 0) + 1; return m; }, {});
+  const summary = { at: new Date().toISOString(), fixture: true, port: PORT, overlayVersion: summary0.overlayVersion, counts, results };
+  fs.writeFileSync(path.join(OUT, "summary.json"), JSON.stringify(summary, null, 2));
+  fs.writeFileSync(path.join(OUT, "results.md"), "# 新界面夹具验证（" + summary.at + "）\n\n| 状态 | ID | 实测 |\n|---|---|---|\n" + results.map((r) => "| " + r.status + " | " + r.id + " | " + JSON.stringify(r.detail).replace(/\|/g, "／").slice(0, 260) + " |").join("\n") + "\n");
+  console.log(JSON.stringify({ counts, out: OUT }));
+  process.exit(counts.FAIL ? 1 : 0);
+})().catch((e) => { console.error("NEWUI_FAIL", e.message); process.exit(2); });

@@ -1227,3 +1227,24 @@ test('default timer helpers tolerate hosts without setTimeout/clearTimeout (AGEN
     assert.doesNotThrow(() => f.close(), 'closing without clearTimeout must not throw');
   } finally { global.setTimeout = saved.st; global.clearTimeout = saved.ct; }
 });
+
+test('资源中心预算窗在同步（廉价）路径归零（MINOR 1）：昂贵排定的预算间隔不再持续抬高', () => {
+  const floors = [];
+  const prevWindow = global.window;
+  global.window = { __zuPatchRegistry: { budgetFloor: (ms) => floors.push(ms) } };
+  try {
+    let costly = true;
+    const f = budgetFixture(() => (costly ? 10 : 0));
+    f.notify();   // 昂贵：排定尾部定时器并上报预算窗
+    assert.ok(floors.length >= 2, '初始同步 + 昂贵路径两次上报');
+    assert.ok(floors[floors.length - 1] > 0, '昂贵路径上报预算间隔');
+    costly = false;
+    f.clock.t += 10000;
+    f.notify();   // 间隔已过 → 同步处理：应把预算窗归零
+    assert.equal(floors[floors.length - 1], 0, '同步路径 budgetFloor(0) 归零');
+    f.notify();   // 之后廉价会话保持零预算
+    assert.equal(floors[floors.length - 1], 0, '廉价会话不再残留旧预算');
+  } finally {
+    if (prevWindow === undefined) delete global.window; else global.window = prevWindow;
+  }
+});

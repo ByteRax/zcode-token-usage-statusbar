@@ -68,6 +68,7 @@
     - `onVisibilityResume(fn, staggerMs)`：登记「由隐藏切回可见」后的补拍。登记表自持 `document` 上的一个 `visibilitychange` 监听（capture，惰性挂载；`listenGlobal` 是实例级工具，模块级登记表用不了），只认 hidden→visible 转变，对每个登记项 `setTimeout(fn, staggerMs)`，执行前 `stale()` 与「再次隐藏」双自卫；同一函数重复登记幂等。每个实例另有 v361 重置卡补拉的 `visibilitychange` 监听（事件驱动、无定时器，随实例 dispose 摘除）——「只挂一个」只针对补拍登记表。
     - 接入 8 处：`rateScanTimer`、`detTimer`、`rotatorTimer`、`coordinatorTimer`、`bridge.timer`、`subRateTimer`、`pillTransitionTimer`、`heavyTimer`（规则 25 把 `bridge.timer` 改成 `setTimeout` 链后同样受门控）。另有 ⚙ 轮播分区实时预览的 65ms 定时器（`rotPreview.timer`，只在预览期间存在）同样经 `createVisibleInterval`，不计入这 8 处。隐藏期间这些定时器的**任务回调**执行次数为 0；定时器拓扑（数量、归属、dispose 语义）不变，既有 `timers` 清零类用例继续成立。
     - `track()`（rAF 自调度）：`document.hidden === true` 的那一帧早退后不再自调度，由 `onVisibilityResume(…, 0)` 重启；`heavy` 拍兜底自愈（文档可见且循环未武装时重新武装）——`visibilitychange` 丢失也不会把条冻死。
+    - 资源与性能中心的观测器（`05-perf-observe`，v500；总开关默认开，所以是默认路径）：rAF 链在隐藏的那一帧早退后不再自调度，切回可见由观测器自己的 `visibilitychange` 监听重启（不占补拍登记表，登记表恒为四个模块级单槽），`visibilitychange` 丢失时由 5 秒采集拍兜底；采集拍在隐藏期只续链、不跑采集体（定时器拓扑不变）。`zuRcTick`（600ms 对账拍）挂在 `heavy` 尾部，随 `heavy` 的门控一起暂停。整源夹具的帧计数因此多一帧：数「一实例一条 track 循环」的用例用 `RC_OFF` 把资源中心关掉，它自己的门控另有默认开下的用例。`visibilitychange` 丢失（只翻 `hidden` 没派事件）时由采集拍接管可见转变：复位快照里的 `hidden` / `visibleAt`，不停在「已暂停」。Tooltip 的 1 秒年龄心跳（固定打开期间才有）隐藏期只续约不重渲染。
 22. **切回可见错峰恢复**：每次 hidden→visible 只触发一轮补拍，四个时隙各至多一次（多实例/多分栏共享模块级单槽，防惊群）：
     - `0ms`：`track` rAF 重启。
     - `50ms`：桥心跳立即执行一拍（不等下一个周期）。
@@ -116,6 +117,8 @@
     - 内置词包只留 1 个默认双语包 `coding`（中英各 13 条，覆盖 `running` / `thinking` / `long`），`04-rotator-builtin-packs.js` 压到 120 行以内；短语逐条取自原 16 包（大部分来自原 `coding` 包），其中 `running` / `thinking` 相各语言的 `{tps}` 条目借自原「摸鱼」包——保住 v443 的全库性质：**默认词池每一相、每一语言都至少有一条带 `{tps}` 的短语**（[status-rotator-work-duration.md](status-rotator-work-duration.md) 的实时速度段），对应测试锁保持原名原断言。其余词包原样导出到 `docs/rotator-packs/extra-packs.json`（文档资料，不进 `sync_plugin.py` 清单、不进插件 ZIP、不进运行目录，运行时也不读取）；瘦身前的 `coding` 包（170 条，保留版 26 条里 22 条逐字取自它）以 `coding-full` 原样归档在同一文件，被裁掉的短语不丢，前 15 个退役包的逐字锁不变。`ZU_WHALE_TAIL_DATA` 不变，`ZU_ROTATOR_PACK_META` 同步只列保留的包。
     - 旧偏好兼容：`enabledPacks` 里引用已移除词包的 id 一律丢弃；**确实丢弃了 id 且清洗后为空**（或全是未知脏值）才回退 `["coding"]`——用户显式保存的空数组保持为空（面板只剩一个勾选框，取消勾选就是显式空列表，按字面回退会让「只用自定义短语」的用户每次重载都被悄悄打开 `coding`）。回退只发生在内存，不落盘；`zusage3.rotator2` 的其它字段不覆盖、不迁移。没有 `knownPackIds` 的旧配置，其已见包种子为 `["coding"]`。
     - 场景预设不再携带词包集合（五个预设原有的词包数组里绝大部分是已移除 id，其中 `default` 与 `work-focus` 两个还含保留下来的 `coding`）：应用预设不再覆盖用户的词包选择；预设 id、标签、主题、鲸鱼设置与排程引用不变。⚙ 轮播分区的词包列表只列保留的包，标题不再写死包数。
+
+31. **资源中心的宿主通知合并类补丁不替代既有治理（资源中心批）**：资源监控与性能优化中心（specs/resource-performance-center.md）新增的宿主通知合并类补丁（throttle/adaptive/hidden/refocus 等，源自 ck-ys/zcode-lagfix 的迁移映射）**不替代**规则 5/10/11/12——通知合并不叠加第二层固定节流，而是与规则 12 的成本预算**合成统一下限**：`有效间隔 = max(成本预算间隔, 场景下限)`，同一路径只保留一个尾部定时器、尾随必达（届满处理最新状态），插件自有订阅（`__zuOwnListener` 标记）对合并直通；全部宿主补丁默认关闭，关闭后规则 5/10/11/12 的既有治理行为逐字保留。身份/sid 重绑（规则 10 的即时重绑）与悬停跟手（规则 1）不受任何下限延迟。
 
 ## 状态所有者与接口
 

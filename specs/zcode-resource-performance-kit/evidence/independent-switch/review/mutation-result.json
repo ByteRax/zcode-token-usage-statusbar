@@ -1,0 +1,934 @@
+{
+ "base": {
+  "overlay.js": "489ab01d49148185",
+  "src/overlay/05-resmon-registry.js": "3bf9eacbabcd7cac",
+  "src/overlay/05-resmon-settings.js": "8d2f1eeb64a8ac8d",
+  "src/overlay/05-resmon-topbar.js": "63fdc88c4be766f4",
+  "src/overlay/05-resmon-tooltip.js": "8ae56aa7f171f473",
+  "src/overlay/05-perf-observe.js": "933b495c64885a57",
+  "src/overlay/05-perf-patches.js": "96c8d1056c5ae581",
+  "src/overlay/05-resmon-zz-boot.js": "300b1d005c6fb27e"
+ },
+ "restored": true,
+ "results": [
+  {
+   "id": "M01",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-lifecycle.test.cjs",
+    "overlay-perf-patches.test.cjs",
+    "overlay-resmon-hooks.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "coordinator quota counts only live panes and handles more than four sequential IDs",
+    "reinjection and repeated cleanup leave one live generation",
+    "side visibility switching admits only one and disposes old instance idempotently",
+    "perf-observe dispose: observation handles torn down by __zusageDispose, restart stays single-chain",
+    "perf-observe master off without a frame: the 600ms reconciliation tick alone stops the observation",
+    "a brand-new profile starts with the resource center off; the facade master() reports what it actually set"
+   ],
+   "verdict": "killed",
+   "sec": 0.4
+  },
+  {
+   "id": "M02",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-lifecycle.test.cjs",
+    "overlay-perf-patches.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "perf-observe dispose: observation handles torn down by __zusageDispose, restart stays single-chain",
+    "perf-observe master off without a frame: the 600ms reconciliation tick alone stops the observation",
+    "a brand-new profile starts with the resource center off; the facade master() reports what it actually set",
+    "perf-observe track mark counts only real-run frames, idle-gated frames are not sampled"
+   ],
+   "verdict": "killed",
+   "sec": 0.4
+  },
+  {
+   "id": "M03",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-lifecycle.test.cjs",
+    "overlay-perf-patches.test.cjs",
+    "overlay-resmon-hooks.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "perf-observe dispose: observation handles torn down by __zusageDispose, restart stays single-chain",
+    "perf-observe master off without a frame: the 600ms reconciliation tick alone stops the observation",
+    "a brand-new profile starts with the resource center off; the facade master() reports what it actually set",
+    "perf-observe track mark counts only real-run frames, idle-gated frames are not sampled",
+    "zuRcWantsSamples（真实实现）：总开关关着时顶栏 / Tooltip 的意愿都不算数；开着时任一意愿成立即要采样"
+   ],
+   "verdict": "killed",
+   "sec": 0.4
+  },
+  {
+   "id": "M04",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-registry.test.cjs",
+    "overlay-lifecycle.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "perf-observe dispose: observation handles torn down by __zusageDispose, restart stays single-chain",
+    "perf-observe master off without a frame: the 600ms reconciliation tick alone stops the observation",
+    "config survives injection: a v2 config saved before the switch existed migrates to on and keeps every V2 key",
+    "config survives injection: an explicit enabled stays exactly as saved (true and false)",
+    "a brand-new profile starts with the resource center off; the facade master() reports what it actually set",
+    "editing the status-bar System status card keeps the resource center V2 keys (the two switches stay independent"
+   ],
+   "verdict": "killed",
+   "sec": 0.3
+  },
+  {
+   "id": "M05",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-registry.test.cjs",
+    "overlay-lifecycle.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "coordinator quota counts only live panes and handles more than four sequential IDs",
+    "reinjection and repeated cleanup leave one live generation",
+    "side visibility switching admits only one and disposes old instance idempotently",
+    "perf-observe dispose: observation handles torn down by __zusageDispose, restart stays single-chain",
+    "perf-observe master off without a frame: the 600ms reconciliation tick alone stops the observation",
+    "config survives injection: an explicit enabled stays exactly as saved (true and false)"
+   ],
+   "verdict": "killed",
+   "sec": 0.3
+  },
+  {
+   "id": "M07",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-registry.test.cjs",
+    "overlay-lifecycle.test.cjs"
+   ],
+   "exit": 0,
+   "failed": [],
+   "verdict": "survived",
+   "sec": 0.3
+  },
+  {
+   "id": "M08",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-registry.test.cjs"
+   ],
+   "exit": 0,
+   "failed": [],
+   "verdict": "survived",
+   "sec": 0.1
+  },
+  {
+   "id": "M09",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-settings.test.cjs"
+   ],
+   "exit": 0,
+   "failed": [],
+   "verdict": "survived",
+   "sec": 0.2
+  },
+  {
+   "id": "M10",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-settings.test.cjs"
+   ],
+   "exit": 0,
+   "failed": [],
+   "verdict": "survived",
+   "sec": 0.2
+  },
+  {
+   "id": "M11",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-settings.test.cjs"
+   ],
+   "exit": 0,
+   "failed": [],
+   "verdict": "survived",
+   "sec": 0.2
+  },
+  {
+   "id": "M12",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-settings.test.cjs"
+   ],
+   "exit": 0,
+   "failed": [],
+   "verdict": "survived",
+   "sec": 0.2
+  },
+  {
+   "id": "M13",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-settings.test.cjs"
+   ],
+   "exit": 0,
+   "failed": [],
+   "verdict": "survived",
+   "sec": 0.2
+  },
+  {
+   "id": "M14",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-lifecycle.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "perf-observe dispose: observation handles torn down by __zusageDispose, restart stays single-chain",
+    "perf-observe master off without a frame: the 600ms reconciliation tick alone stops the observation",
+    "a brand-new profile starts with the resource center off; the facade master() reports what it actually set",
+    "perf-observe track mark counts only real-run frames, idle-gated frames are not sampled"
+   ],
+   "verdict": "killed",
+   "sec": 0.3
+  },
+  {
+   "id": "M15",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-lifecycle.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "a brand-new profile starts with the resource center off; the facade master() reports what it actually set"
+   ],
+   "verdict": "killed",
+   "sec": 0.3
+  },
+  {
+   "id": "M16",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-hooks.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "sysmonFaceHtml：顶栏挂不挂载都不再抑制状态条的「系统状态」格（两套并行）；门面缺席时保持 V1 行为"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "M17",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-hooks.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "syncSysmonChip：顶栏挂不挂载都走同一条路；关掉状态条的「系统状态」→ 还原"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "M18",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-hooks.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "sysmonInterested：资源中心开着的分栏要采样并上报项目路径；状态条那一格的开关单独起作用（两套互不相干）"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "M19",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-hooks.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "zuRcWantsSamples（真实实现）：总开关关着时顶栏 / Tooltip 的意愿都不算数；开着时任一意愿成立即要采样"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "M20",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-hooks.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "zuRcWantsSamples（真实实现）：总开关关着时顶栏 / Tooltip 的意愿都不算数；开着时任一意愿成立即要采样"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "M21",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-topbar.test.cjs"
+   ],
+   "exit": 0,
+   "failed": [],
+   "verdict": "survived",
+   "sec": 0.2
+  },
+  {
+   "id": "M22",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-topbar.test.cjs"
+   ],
+   "exit": 0,
+   "failed": [],
+   "verdict": "survived",
+   "sec": 0.2
+  },
+  {
+   "id": "M23",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-topbar.test.cjs"
+   ],
+   "exit": 0,
+   "failed": [],
+   "verdict": "survived",
+   "sec": 0.1
+  },
+  {
+   "id": "M24",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-topbar.test.cjs"
+   ],
+   "exit": 0,
+   "failed": [],
+   "verdict": "survived",
+   "sec": 0.2
+  },
+  {
+   "id": "M25",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-tooltip.test.cjs"
+   ],
+   "exit": 0,
+   "failed": [],
+   "verdict": "survived",
+   "sec": 0.2
+  },
+  {
+   "id": "M26",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-perf-observe.test.cjs"
+   ],
+   "exit": 0,
+   "failed": [],
+   "verdict": "survived",
+   "sec": 0.1
+  },
+  {
+   "id": "M27",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-perf-patches.test.cjs"
+   ],
+   "exit": 0,
+   "failed": [],
+   "verdict": "survived",
+   "sec": 0.4
+  },
+  {
+   "id": "M28",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-hooks.test.cjs"
+   ],
+   "exit": 0,
+   "failed": [],
+   "verdict": "survived",
+   "sec": 0.1
+  },
+  {
+   "id": "M29",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-settings.test.cjs"
+   ],
+   "exit": 0,
+   "failed": [],
+   "verdict": "survived",
+   "sec": 0.2
+  },
+  {
+   "id": "N01-boot-reread",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-lifecycle.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "config survives injection: a v2 config saved before the switch existed migrates to on and keeps every V2 key",
+    "config survives injection: an explicit enabled stays exactly as saved (true and false)",
+    "editing the status-bar System status card keeps the resource center V2 keys (the two switches stay independent"
+   ],
+   "verdict": "killed",
+   "sec": 0.3
+  },
+  {
+   "id": "N02a-card-metrics",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-sysmon.test.cjs",
+    "overlay-lifecycle.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "editing the status-bar System status card keeps the resource center V2 keys (the two switches stay independent",
+    "源码契约：条面格门控/远程排除/原地刷新/窄宽钩子/订阅链"
+   ],
+   "verdict": "killed",
+   "sec": 0.4
+  },
+  {
+   "id": "N02b-card-format",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-sysmon.test.cjs",
+    "overlay-lifecycle.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "源码契约：条面格门控/远程排除/原地刷新/窄宽钩子/订阅链"
+   ],
+   "verdict": "killed",
+   "sec": 0.4
+  },
+  {
+   "id": "N02c-card-th",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-sysmon.test.cjs",
+    "overlay-lifecycle.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "editing the status-bar System status card keeps the resource center V2 keys (the two switches stay independent"
+   ],
+   "verdict": "killed",
+   "sec": 0.3
+  },
+  {
+   "id": "N02d-card-base",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-sysmon.test.cjs",
+    "overlay-lifecycle.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "editing the status-bar System status card keeps the resource center V2 keys (the two switches stay independent"
+   ],
+   "verdict": "killed",
+   "sec": 0.3
+  },
+  {
+   "id": "N03-remote-guard",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-hooks.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "sysmonInterested：资源中心开着的分栏要采样并上报项目路径；状态条那一格的开关单独起作用（两套互不相干）"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "N04a-backfill-build",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-hooks.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "面板重建的通用复选框回填：跳过资源中心分区（.zu-rc），其余复选框照旧按 state.show 回填"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "N04b-backfill-sync",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-hooks.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "面板重建的通用复选框回填：跳过资源中心分区（.zu-rc），其余复选框照旧按 state.show 回填"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "N05-metric-alias",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-lifecycle.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "editing the status-bar System status card keeps the resource center V2 keys (the two switches stay independent"
+   ],
+   "verdict": "killed",
+   "sec": 0.3
+  },
+  {
+   "id": "N06-runtime-v1",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-sysmon.test.cjs",
+    "overlay-lifecycle.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "editing the status-bar System status card keeps the resource center V2 keys (the two switches stay independent"
+   ],
+   "verdict": "killed",
+   "sec": 0.3
+  },
+  {
+   "id": "N07-boot-wrong-key",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-lifecycle.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "config survives injection: a v2 config saved before the switch existed migrates to on and keeps every V2 key",
+    "config survives injection: an explicit enabled stays exactly as saved (true and false)",
+    "editing the status-bar System status card keeps the resource center V2 keys (the two switches stay independent"
+   ],
+   "verdict": "killed",
+   "sec": 0.3
+  },
+  {
+   "id": "S-M04",
+   "file": "src/overlay/05-resmon-registry.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-registry.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "总开关 enabled：显式布尔照用；v2 配置缺键按开迁移；v1 / 无配置为关；没有 location 键",
+    "总开关经 zuRcSetCfg 写入：持久化 + 重发订阅 + 通知 store；不动 state.show.sysmon"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "S-M05",
+   "file": "src/overlay/05-resmon-registry.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-registry.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "总开关 enabled：显式布尔照用；v2 配置缺键按开迁移；v1 / 无配置为关；没有 location 键",
+    "总开关经 zuRcSetCfg 写入：持久化 + 重发订阅 + 通知 store；不动 state.show.sysmon"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "S-M06",
+   "file": "src/overlay/05-resmon-registry.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-registry.test.cjs",
+    "overlay-lifecycle.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "config survives injection: a v2 config saved before the switch existed migrates to on and keeps every V2 key",
+    "config survives injection: an explicit enabled stays exactly as saved (true and false)",
+    "editing the status-bar System status card keeps the resource center V2 keys (the two switches stay independent",
+    "总开关 enabled：显式布尔照用；v2 配置缺键按开迁移；v1 / 无配置为关；没有 location 键"
+   ],
+   "verdict": "killed",
+   "sec": 0.3
+  },
+  {
+   "id": "S-M07",
+   "file": "src/overlay/05-resmon-registry.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-registry.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "默认配置：仅观测、补丁与实验默认关、日志默认关、首次启用 CPU/内存/存储/网络"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "S-M08",
+   "file": "src/overlay/05-resmon-registry.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-registry.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "归一化：范围 / 配对 / 排序 / 优先级 / 枚举 / 数值钳制",
+    "总开关 enabled：显式布尔照用；v2 配置缺键按开迁移；v1 / 无配置为关；没有 location 键"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "S-M09",
+   "file": "src/overlay/05-resmon-settings.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-settings.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "注册表分片缺场兜底：不抛错并给出占位说明"
+   ],
+   "verdict": "killed",
+   "sec": 0.2
+  },
+  {
+   "id": "S-M10",
+   "file": "src/overlay/05-resmon-settings.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-settings.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "总开关：经 zuRcSetCfg 写 cfg.enabled + sysmonWantRecalc；不碰状态条「系统状态」格的开关",
+    "总开关写入被拒时：开关回退、不半关"
+   ],
+   "verdict": "killed",
+   "sec": 0.2
+  },
+  {
+   "id": "S-M11",
+   "file": "src/overlay/05-resmon-settings.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-settings.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "总开关：经 zuRcSetCfg 写 cfg.enabled + sysmonWantRecalc；不碰状态条「系统状态」格的开关",
+    "总开关写入被拒时：开关回退、不半关"
+   ],
+   "verdict": "killed",
+   "sec": 0.2
+  },
+  {
+   "id": "S-M12",
+   "file": "src/overlay/05-resmon-settings.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-settings.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "总开关写入被拒时：开关回退、不半关"
+   ],
+   "verdict": "killed",
+   "sec": 0.2
+  },
+  {
+   "id": "S-M13",
+   "file": "src/overlay/05-resmon-settings.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-settings.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "禁用依赖：主开关关→控件禁用；observe 关→依赖项禁用；throttle 关→adaptive/switchGuard/hidden/quiet",
+    "总开关：经 zuRcSetCfg 写 cfg.enabled + sysmonWantRecalc；不碰状态条「系统状态」格的开关",
+    "注册表分片缺场兜底：不抛错并给出占位说明",
+    "m-A 门控：总开关关闭 / stale 时不补发（日志关也不发 disabled 配置）",
+    "显示页：顶部入口状态行按 zuRcTopStatus 给出原因；总开关关闭优先；缺访问器不渲染"
+   ],
+   "verdict": "killed",
+   "sec": 0.2
+  },
+  {
+   "id": "S-M21",
+   "file": "src/overlay/05-resmon-topbar.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-topbar.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "总开关只看 cfg.enabled：状态条「系统状态」格的开关怎么变都不影响顶栏（两套互不相干）"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "S-M22",
+   "file": "src/overlay/05-resmon-topbar.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-topbar.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "顶部入口原因 zuRcTopWhy：七种状态随决策转换，zuRcTopStatus 只读（设置页「可见原因」的数据源）",
+    "总开关只看 cfg.enabled：状态条「系统状态」格的开关怎么变都不影响顶栏（两套互不相干）"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "S-M23",
+   "file": "src/overlay/05-resmon-topbar.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-topbar.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "总开关只看 cfg.enabled：状态条「系统状态」格的开关怎么变都不影响顶栏（两套互不相干）"
+   ],
+   "verdict": "killed",
+   "sec": 0.2
+  },
+  {
+   "id": "S-M24",
+   "file": "src/overlay/05-resmon-topbar.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-topbar.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "挂载后关总开关、尚未对账：wants() 立即答不要采样（守卫单独生效）"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "S-M25",
+   "file": "src/overlay/05-resmon-tooltip.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-tooltip.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "守卫：移动远控页不挂载、总开关关闭不打开、stale 后刷新不动"
+   ],
+   "verdict": "killed",
+   "sec": 0.2
+  },
+  {
+   "id": "S-M26",
+   "file": "src/overlay/05-perf-observe.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-perf-observe.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "zuPerfSync：主开关/observe/全观测关/配置缺位 → stop；开关齐全 → 启动并应用最新 opts"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "S-M27",
+   "file": "src/overlay/05-perf-patches.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-perf-patches.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "主开关关 / 移动模式：请求了补丁也全撤",
+    "M2 总开关关闭：teardown 先还原再补偿，被拦 store 被补拉（补偿不被自己的包装吞掉）",
+    "对账拍：总开关关闭后不来帧，一拍之内补丁全撤（不依赖帧入口）",
+    "对账拍：总开关关着时不算 store 换代签名（不去数 pane 节点）"
+   ],
+   "verdict": "killed",
+   "sec": 0.4
+  },
+  {
+   "id": "S-M28",
+   "file": "src/overlay/05-resmon-zz-boot.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-hooks.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "挂载态对账已删除：产物里没有 zuRcMountSync / 挂载脉冲，既有分片不再按顶栏挂载态让位"
+   ],
+   "verdict": "killed",
+   "sec": 0.1
+  },
+  {
+   "id": "S-M29",
+   "file": "src/overlay/05-resmon-settings.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-settings.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "change 简单开关与 select：projectVol/observe/collect/active/pair/预算保留天数（没有「展示位置」）"
+   ],
+   "verdict": "killed",
+   "sec": 0.2
+  },
+  {
+   "id": "M06",
+   "file": "overlay.js",
+   "expect": "kill",
+   "hits": 1,
+   "tests": [
+    "overlay-resmon-registry.test.cjs",
+    "overlay-lifecycle.test.cjs"
+   ],
+   "exit": 1,
+   "failed": [
+    "coordinator quota counts only live panes and handles more than four sequential IDs",
+    "reinjection and repeated cleanup leave one live generation",
+    "side visibility switching admits only one and disposes old instance idempotently",
+    "perf-observe dispose: observation handles torn down by __zusageDispose, restart stays single-chain",
+    "a brand-new profile starts with the resource center off; the facade master() reports what it actually set",
+    "v498 dispose removes the eight window handles again and drops __zusageRc"
+   ],
+   "verdict": "killed",
+   "sec": 0.3
+  }
+ ]
+}

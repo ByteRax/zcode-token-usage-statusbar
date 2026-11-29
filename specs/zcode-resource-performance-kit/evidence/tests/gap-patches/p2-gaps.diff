@@ -1,0 +1,263 @@
+--- <home>/Workspace/AI/Python/zcode-token-usage-statusbar/.worktrees/resource-center/tests/overlay-perf-observe.test.cjs	2026-11-29 16:24:55
++++ b/tests/overlay-perf-observe.test.cjs
+@@ -1141,4 +1141,82 @@
+   const ev2 = env.events.filter((e) => e.k === 'laf').pop();
+   assert.deepEqual(Object.keys(ev2.ctx).sort(), ['lag', 'src']);
+   assert.deepEqual(reads.sort(), [], '全程未读 guest 的 src/partition/title');
++});
++
++/* ---------- P 组测试缺口补强（case-matrix-P「测试缺口」7/10 条） ---------- */
++
++test('帧间隔四档参数化（P01）：16/8.3/6.9/4.2ms 的 P50 与 30s 窗裁剪一致、逐帧序列不混档', () => {
++  for (const tier of [16, 8.3, 6.9, 4.2]) {   // 60/120/144/240Hz
++    const env = makeEnv();
++    boot(env);
++    const K = 90;
++    for (let i = 0; i < K; i++) env.pump(tier);
++    let s = env.snap();
++    assert.equal(s.frame.n, K, tier + 'ms：全部样本入窗');
++    assert.ok(Math.abs(s.frame.p50 - tier) < 0.01, tier + 'ms：P50 等于档位');
++    assert.ok(Math.abs(s.frame.max - tier) < 0.01, tier + 'ms：max 等于档位（无混入长帧）');
++    assert.ok(Math.abs(s.frame.mean - tier) < 0.05, tier + 'ms：mean 等于档位');
++    const arr = env.sandbox.zuPerfFrameSeries();
++    assert.ok(arr && arr.length >= 2, tier + 'ms：序列在');
++    assert.ok(arr.every((x) => Math.abs(x.ms - tier) < 0.01), tier + 'ms：逐帧序列不混档');
++    /* 30s 真实时间窗裁剪在各档一致 */
++    env.advance(31000);
++    s = env.snap();
++    assert.equal(s.frame.n, 0, tier + 'ms：>30s 样本全部出窗');
++    assert.equal(s.frame.p50, null, tier + 'ms：无帧不伪造 0');
++    env.sandbox.zuPerfStop();
++  }
++});
++
++test('跨 pane / 多窗不串计数（P02/P05）：双 pane 交叉 fireSeq 按会话隔离提交与桶，双窗事件 w 隔离', () => {
++  const env = makeEnv();
++  const rootA = paneRoot(env, 'sess-aaaa-1111', '1', 'pane-a');
++  const rootB = paneRoot(env, 'sess-bbbb-2222', '1', 'pane-b');
++  env.doc.qa['div[data-session-pane-root][data-session-id]'] = [rootA, rootB];
++  env.doc.qa['[data-session-id][data-projection-seq]'] = [rootA, rootB];
++  boot(env);
++  env.tick();                       /* 发现路径：两桶建立（发现不算活跃） */
++  let s = env.snap();
++  assert.equal(s.sessions.length, 2);
++  /* 交叉触发：A/B 交替变更，各 pane 自身前后两拍间隔不对称（A 1100ms、B 300ms） */
++  rootA.attrs['data-projection-seq'] = '2'; env.advance(300); fireSeq(env, rootA);
++  rootB.attrs['data-projection-seq'] = '2'; env.advance(100); fireSeq(env, rootB);
++  rootA.attrs['data-projection-seq'] = '3'; env.advance(1000); fireSeq(env, rootA);
++  rootB.attrs['data-projection-seq'] = '3'; env.advance(200); fireSeq(env, rootB);
++  s = env.snap();
++  assert.equal(s.commit.n, 2, '跨 pane 交叉触发不互相配对：各 pane 首变只 prime，共 2 个间隔');
++  const ivs = JSON.parse(JSON.stringify(env.sandbox.zuPerfS.commitRing.a.map((e) => e.ms).sort((a, b) => a - b)));
++  assert.deepEqual(ivs, [1100, 1200], '间隔只来自各 pane 自身前后两拍（A 1100 / B 1200），交叉拍间值 100/1000/200 不入环');
++  const bySid = {};
++  s.sessions.forEach((x) => { bySid[x.sid] = x; });
++  assert.equal(bySid['sess-aaa'].frames, 2, 'A 桶只记 A pane 的提交');
++  assert.equal(bySid['sess-bbb'].frames, 2, 'B 桶只记 B pane 的提交');
++  /* 多窗：第二个 env = 独立 renderer 实例；两窗各自切会话，事件按 winId 隔离 */
++  const env2 = makeEnv();
++  const rootC = paneRoot(env2, 'sess-cccc-3333', '1', 'pane-c');
++  env2.doc.qa['div[data-session-pane-root][data-session-id]'] = [rootC];
++  boot(env2);
++  rootA.attrs['data-session-id'] = 'sess-a2'; rootA.attrs['data-projection-seq'] = '9';
++  env.advance(200); env.pump(0); fireSeq(env, rootA);
++  rootB.attrs['data-session-id'] = 'sess-b2'; rootB.attrs['data-projection-seq'] = '9';
++  env.advance(200); env.pump(0); fireSeq(env, rootB);
++  rootC.attrs['data-session-id'] = 'sess-c2'; rootC.attrs['data-projection-seq'] = '9';
++  env2.advance(200); env2.pump(0); fireSeq(env2, rootC);
++  const sw1 = env.events.filter((e) => e.k === 'switch');
++  const sw2 = env2.events.filter((e) => e.k === 'switch');
++  assert.equal(sw1.length, 2, '窗 1 只记自己的两次切换');
++  assert.equal(sw2.length, 1, '窗 2 只记自己的一次切换');
++  assert.notEqual(sw1[0].w, sw2[0].w, '两窗事件 winId 不同（多窗不串）');
++  assert.ok(sw1.every((e) => e.w === sw1[0].w), '窗 1 的事件 w 一致');
++  assert.notEqual(sw1[0].p, sw1[1].p, '同窗双 pane 的 pane 标识 p 不同（跨 pane 归因分离）');
++  assert.notEqual(sw1[0].s, sw1[1].s, '同窗双 pane 的会话标识 s 不同');
++  s = env.snap();
++  assert.equal(s.switch.items.length, 2);
++  assert.equal(s.switch.items[0].from, 'sess-aaa', '窗 1 切换记录一');
++  assert.equal(s.switch.items[1].from, 'sess-bbb', '窗 1 切换记录二');
++  const s2 = env2.snap();
++  assert.equal(s2.switch.items.length, 1, '窗 2 切换记录独立');
++  assert.equal(s2.switch.items[0].from, 'sess-ccc');
++  assert.equal(s2.switch.items[0].to, 'sess-c2');
++  assert.ok(s2.switch.items.every((x) => x.to !== 'sess-a2' && x.to !== 'sess-b2'), '窗 2 不串窗 1 的切换');
+ });
+--- <home>/Workspace/AI/Python/zcode-token-usage-statusbar/.worktrees/resource-center/tests/overlay-perf-patches.test.cjs	2026-11-29 16:23:13
++++ b/tests/overlay-perf-patches.test.cjs
+@@ -7,7 +7,7 @@
+ const test = require('node:test');
+ const assert = require('node:assert/strict');
+ const vm = require('node:vm');
+-const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
++const { readOverlayPart, sliceOverlay } = require('./helpers/overlay-extract.cjs');
+ 
+ /* ---------- 假时钟：setTimeout/setInterval 可编排；advance 按到期序触发 ---------- */
+ function makeClock() {
+@@ -1798,4 +1798,166 @@
+   assert.deepEqual(store.trace.args[0], [60]);
+   assert.ok(store.trace.thises[0] === store);
+   assert.equal(readCalls, 0);
++});
++
++/* ---------- P 组测试缺口补强（case-matrix-P「测试缺口」2/3/4/8/9 条） ---------- */
++
++/* 从分片源码按函数名提取完整函数体（花括号配平；供 P15/P16 用真实实现跑行为断言） */
++function extractFn(src, name) {
++  const a = src.indexOf('function ' + name + '(');
++  assert.ok(a >= 0, '未找到函数 ' + name);
++  let depth = 0, started = false, end = -1;
++  for (let i = src.indexOf('{', a); i < src.length; i++) {
++    const c = src[i];
++    if (c === '{') { depth++; started = true; }
++    else if (c === '}') { depth--; if (started && depth === 0) { end = i; break; } }
++  }
++  assert.ok(end > 0, '函数 ' + name + ' 花括号配平失败');
++  return src.slice(a, end + 1);
++}
++
++test('场景下限：quiet 单独把面板期下限从 300 抬到 400，关闭当拍回落（P13）', () => {
++  const store = makeStore({ rows: [] });
++  const env = makeEnv({ store, pane: makePane(store) });
++  paneOn(env);
++  env.cfg.patches.throttle = true;
++  env.cfg.patches.paneHold = true;   // quiet 依赖 paneHold；先只开 paneHold 定基线 300
++  env.f.sync();
++  assert.equal(statusOf(env, 'paneHold').appliedState, 'applied');
++  assert.equal(statusOf(env, 'quiet').appliedState, 'off', 'quiet 未启用');
++  env.cfg.patches.quiet = true;
++  env.f.sync();
++  assert.equal(statusOf(env, 'quiet').appliedState, 'applied', 'quiet 在 paneHold 在场时 applied');
++  const seen = [];
++  store.subscribe(() => seen.push(1));
++  notify(store);                       // 首通知立即
++  assert.equal(seen.length, 1);
++  notify(store);                       // 面板期下限 400：300（paneHold）不够放行
++  env.clock.advance(300);
++  assert.equal(seen.length, 1, '400 > 300：paneHold 的 300ms 届满不放行（quiet 在抬）');
++  env.clock.advance(100);
++  assert.equal(seen.length, 2, '400ms 届满放行（单独抬 400 落到合成下限）');
++  // 关闭 quiet：当拍回落 300（面板仍开，paneHold 继续管）
++  env.cfg.patches.quiet = false;
++  env.f.sync();
++  assert.equal(statusOf(env, 'quiet').appliedState, 'off');
++  notify(store);
++  env.clock.advance(300);
++  assert.equal(seen.length, 3, '关闭后回落 300ms（若仍 400 则此拍不放行）');
++});
++
++test('React 重订阅：退订后再订阅窗口不清零（P11）', () => {
++  const store = makeStore({ rows: [] });
++  const env = makeEnv({ store, pane: makePane(store) });
++  env.cfg.patches.throttle = true;
++  env.f.sync();
++  const seen = [];
++  const off1 = store.subscribe(() => seen.push(1));
++  notify(store);
++  assert.equal(seen.length, 1, '首通知立即放行');
++  off1();
++  // React 每 commit 重订阅：同 store 实例 → 窗口按实例存（WeakMap），重订阅不得归零
++  const off2 = store.subscribe(() => seen.push(2));
++  notify(store);
++  assert.deepEqual(seen, [1], '窗口内通知合并：重订阅不把窗口清成「首通知立即」');
++  assert.equal(env.clock.pending(), 1, '唯一尾随定时器在位');
++  env.clock.advance(130);
++  assert.deepEqual(seen, [1, 2], '尾随必达：最迟一个基础窗口内交付');
++  off2();
++  // 窗口届满后的重订阅：首通知照常立即（滚动窗口语义，不是订阅生命周期重置）
++  env.agePerf(300);   // 窗口走 performance.now 墙钟；尾随定时器走夹具假时钟
++  const off3 = store.subscribe(() => seen.push(3));
++  notify(store);
++  assert.deepEqual(seen, [1, 2, 3], '出窗后的通知立即放行');
++  off3();
++  assert.equal(env.clock.pending(), 0);
++});
++
++test('外部 lagfix 检测/冲突/迁移全程不调用外部入口、不写外部配置（P15）', () => {
++  const store = makeStore({ rows: [] });
++  const env = makeEnv({ store, pane: makePane(store) });
++  // 真实检测与迁移实现（report 分片切片；zusage 沙箱只需 zuRcEsc/zuRcSetCfg/常量桩）
++  const REPORT_SRC = readOverlayPart('05-resmon-report.js');
++  const migBlock = sliceOverlay('var ZU_RC_MIG_RULES = [', '/* ---------------------------------------------------------------- 外部 lagfix 检测', { file: 'src/overlay/05-resmon-report.js' });
++  const sinceLine = sliceOverlay('var ZU_RC_LAGFIX_SINCE = 0;', '/* 首次检测到外部信号的时刻（进程级记忆，重载即重置） */', { file: 'src/overlay/05-resmon-report.js', includeEnd: true });
++  const fns = sinceLine + '\n' + extractFn(REPORT_SRC, 'zuRcRepIsN') + '\n' + extractFn(REPORT_SRC, 'zuRcLagfixDetect');
++  // 外部入口计数桩（实现识别的全部 window 全局名）：全部以真值在场，调用即计
++  const stubNames = ['__lagfixObs', '__lagfixOff', '__lagfixSettings', '__lagfixCollect', '__lagfixDiag', '__lagfixTest', '__lagfixDataDir', '__lagfixLogStats', '__lagfixUpdate'];
++  const fnCalls = {};
++  stubNames.forEach((n) => { fnCalls[n] = 0; env.sb[n] = function () { fnCalls[n]++; return n; }; });
++  env.sb.ZU_RC_REP_URL_PH = '[url]'; env.sb.ZU_RC_REP_PATH_PH = '[path]'; env.sb.ZU_RC_REP_KEY_PH = '[key]';
++  env.sb.zuRcEsc = (s) => String(s == null ? '' : s);
++  const cfgWrites = [];
++  env.sb.zuRcSetCfg = (patch) => { cfgWrites.push(JSON.parse(JSON.stringify(patch))); return { ok: true, cfg: {} }; };
++  env.sb.localStorage = {
++    _s: { 'lagfix.settings.v1': '{"throttleOn":true,"throttleMs":250,"observe":false,"warnMs":30,"badgeVisible":true}' },
++    _writes: [],
++    getItem(k) { return Object.prototype.hasOwnProperty.call(this._s, k) ? this._s[k] : null; },
++    setItem(k, v) { this._writes.push([k, v]); },
++  };
++  const baseQs = env.doc._qs;
++  env.doc._qs = (sel) => (sel.indexOf('data-lagfix-') >= 0 ? { tag: 'lagfix-node' } : baseQs(sel));
++  env.doc._attrs['data-lagfix-scroll'] = '1';
++  env.doc._attrs['data-lagfix-cv'] = '1';
++  new vm.Script(fns + '\n' + migBlock + '\n', { filename: 'report-slice.js' }).runInContext(env.sb);
++  // 检测：真信号齐（observer/console/prelude/dom 节点/dom 属性/localStorage），旧设置只读带出
++  const det = env.sb.zuRcLagfixDetect();
++  const kinds = det.signals.map((x) => x.kind);
++  for (const k of ['observer-flag', 'console-flag', 'prelude-flag', 'dom-node', 'dom-attr', 'localstorage']) {
++    assert.ok(kinds.indexOf(k) >= 0, '检测信号 ' + k + ' 在场');
++  }
++  assert.equal(typeof det.settings, 'object', 'lagfix.settings.v1 只读带出');
++  // 冲突：真实信号喂注册表 → 补丁 deferred（全程只是读标志，不调用）
++  env.cfg.patches.throttle = true;
++  env.f.sync();
++  assert.equal(statusOf(env, 'throttle').appliedState, 'applied');
++  env.f.external(det);
++  assert.ok(env.f.conflict(), '冲突点亮');
++  assert.equal(statusOf(env, 'throttle').appliedState, 'deferred', '补丁冲突暂停');
++  // 迁移：真实迁移块应用只读带出的旧设置（授权确认由 UI 层管，此处只验行为）
++  const mig = env.sb.zuRcMigrateApply(det.settings);
++  assert.equal(mig.ok, true, '迁移 apply 正常返回');
++  assert.equal(cfgWrites.length, 1, '迁移只写本插件配置一次');
++  assert.equal(cfgWrites[0].patches.throttle, false, '补丁一律导入为关');
++  // 全程零调用 + 零写入（不擅自卸载、不调外部 off、不改外部配置）
++  for (const n of stubNames) assert.equal(fnCalls[n], 0, 'window.' + n + ' 全程未被调用');
++  assert.equal(env.sb.localStorage._writes.length, 0, '不写 lagfix.settings.v1');
++  assert.ok(env.sb.localStorage.getItem('lagfix.settings.v1').indexOf('throttleOn') >= 0, '外部设置原样保留');
+ });
++
++test('P16 切预设只写模式与补丁：载荷键不含预算键，切后 thresholds 等原样保留', () => {
++  const env = makeEnv({});
++  const SETTINGS = 'src/overlay/05-resmon-settings.js';
++  const settingsSrc = readOverlayPart('05-resmon-settings.js');
++  const blocks = [
++    sliceOverlay('var ZU_RC_PATCHES = [', '/* 15 项观测', { file: SETTINGS }),
++    sliceOverlay('function zuRcSetFail(where) {', 'function zuRcSetMaster() {', { file: SETTINGS }),
++    sliceOverlay('function zuRcSetApply(patch) {', 'function zuRcSetErrBox(el) {', { file: SETTINGS }),
++    extractFn(settingsSrc, 'zuRcSetModeApply'),
++  ].join('\n');
++  const writes = [];
++  env.sb.zuRcSetCfg = (patch) => { writes.push(JSON.parse(JSON.stringify(patch))); return { ok: true, cfg: {} }; };
++  new vm.Script(blocks, { filename: 'settings-slice.js' }).runInContext(env.sb);
++  const budgetKeys = () => JSON.parse(JSON.stringify({
++    thresholds: env.cfg.thresholds, collectSec: env.cfg.collectSec,
++    observations: env.cfg.observations, throttleMs: env.cfg.throttleMs,
++    diagnostics: env.cfg.diagnostics,
++  }));
++  env.cfg.patches.throttle = true;
++  const before = budgetKeys();
++  env.sb.zuRcSetModeApply('observe');
++  assert.equal(writes.length, 1, 'observe 预设写一次');
++  assert.deepEqual(Object.keys(writes[0]).sort(), ['customPatchSnapshot', 'patches', 'protectionMode'],
++    'observe 载荷键 ⊆ {protectionMode, patches, customPatchSnapshot}，无 thresholds/collectSec 等');
++  assert.equal(Object.values(writes[0].patches).every((v) => v === false), true, 'observe 强制补丁全关');
++  assert.deepEqual(budgetKeys(), before, '切预设后 thresholds/collectSec/observations/throttleMs/diagnostics 原样');
++  writes.length = 0;
++  env.sb.zuRcSetModeApply('custom');
++  assert.equal(writes.length, 1, 'custom 预设写一次');
++  assert.deepEqual(Object.keys(writes[0]).sort(), ['patches', 'protectionMode'],
++    'custom 载荷键 ⊆ {protectionMode, patches}');
++  assert.deepEqual(budgetKeys(), before, 'custom 切换同样不动预算键');
++  writes.length = 0;
++  env.sb.zuRcSetModeApply('balanced');
++  assert.equal(writes.length, 0, 'balanced 验收前不可选：到达即忽略，不写配置');
++});

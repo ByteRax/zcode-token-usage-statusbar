@@ -371,8 +371,9 @@
      * → v497 系统状态逐指标过期与多窗合并订阅（specs/statusbar-system-status.md 新 9 条契约）：采样器每项指标携带 sampledAt，渲染端按 max(3×周期, 20 秒) 逐指标过期标灰且不参与综合预警，同时间戳重复渲染幂等短路、阈值签名变化重置防抖、disk 按项目路径分键；主进程按窗合并指标需求（OR）与间隔（min）单例采样，项目路径集合按窗申报合并（单窗/合并 32 条上限、入口校验绝对路径 ≤4096 无控制字符、退订先于校验摘账），磁盘采样返回路径→挂载点映射，各分栏只认自己路径的项目卷（未定位显示「定位中」、首帧未起采同样定位中，失败回退系统卷或不可用，绝不冒用其他项目的卷与预警），stat 探测与 statfs 同款在途复用+超时黑名单，win32 前缀匹配大小写/分隔符归一
      * → v498 F-01 性能止血与包体瘦身、额度分级熔断、Zero-Patch 纯原生降级（issue #518；specs/perf-lag-reduction.md 规则 21–30、specs/quota-tier-circuit-breaker.md、specs/zero-patch-mode.md）：①渲染端可见性门控 createVisibleInterval/onVisibilityResume（隐藏期任务回调为 0，切回按 0/50/150/300ms 错峰恢复）接入 heavy、实例协调器、回退扫描、subRate、药丸过渡与轮播定时器，track rAF 隐藏即停；②消息流观察器（off/fallback/observer 三态）取代 500ms 全文档扫描，hcObserver 收窄为 body 直属子节点，非药丸不挂 pillObserver，诊断仅在 config.diag 开启时同步；③桥心跳自适应（变化期 100ms、静止 1000ms、隐藏暂停）；④推送去重 speed_history_rev/all_projects_rev 配合 {_ref:"unchanged"} 缓存复用、缺缓存回发 need-full-snapshot；主进程轮询聚焦 1s/失焦 5s/隐藏暂停，热换与心跳隐藏暂停，DB 监听按 300/800/1500ms 退避；中继关态零定时器，系统状态隐藏采样不小于 30s、macOS swap 60s 缓存；⑤额度适配器 tier 分级（verified/experimental；minimax/kimi/commandcode/qianwen/ollama 默认关，不覆盖显式开关）与单源熔断（连续 3 次 network_error/parse_error 按 15 分/1 时/6 时退避，成功、手动刷新、更换凭据即闭合）；设置页额度列表四档排序（勾选且活动、仅活动、勾选未活动、其余）与展示期间冻结行序、实验性徽标、熔断提示与立即重试；⑥Zero-Patch：无法注入时扩展、CLI、MCP、doctor 独立可用，扩展开页请求轮询 10s，按插件版本一次提示，doctor 输出运行模式；⑦轮播仅留默认双语包 coding（其余 15 包导出 docs/rotator-packs/extra-packs.json），关闭态零挂载（实例协调器保留）；⑧设置页油猴脚本链接改指 Release 资产；熔断态的「立即重试」不受开关状态禁用（规格对源码核对时修正）
      * → v499 含引用草稿可增强：占位符通道与结构化回写（specs/prompt-enhance.md「含引用草稿」条）：快照里的 prompt-mention 引用按文档序换成 ⟦n:显示文字⟧ 发给模型（路径、URI、插件身份不外发），回包校验（编号 1..N 不丢不改号、无游离括号、句首斜杠命令引用仍在句首；重复出现的引用降为纯文字）不过即不写回并提示「引用未被完整保留」；通过则原序列化引用对象逐字节回填重建状态，经宿主 setEditorStateJson 写回（不再走会降级 chip 的 setText），读回按换回 markdown 比对后才记历史；未登记节点形态、自带括号的草稿与缺序列化能力的桥维持原拒绝；系统提示词第 8 条约束占位符保留，命令类占位符用 markdown 形式
+     * → v500 资源监控与性能优化中心（specs/resource-performance-center.md）：系统 / Electron / 插件三范围 11 项指标、顶部 A/B/C 三皮肤组件、六 Tab Tooltip、五分类设置；主进程 sysmon-client.cjs 改由 src/sysmon/ 分片拼接并升级 V2 分组调度（V1 信封不变、v2 成员按窗协商下发），渲染端新增 05-perf-* 与 05-resmon-* 进程级分片；默认仅观测、宿主补丁与实验默认关、持久日志默认关、资源中心总开关（cfg.enabled）默认开（2026-11-30 用户决定）且与状态条「系统状态」格的开关分开、两套可并行显示（没有「展示位置」，顶栏只挂标题栏）；只读观测器与 Patch Registry 移植自 ck-ys/zcode-lagfix（MIT，见 THIRD_PARTY_NOTICES.md），插件自有订阅对通知合并直通、与既有成本预算合成统一下限；Windows 外部探针可手动取消（resmon-probe-cancel）、顶部入口的隐藏原因在设置可见、补页观测按「更小的行 id 进入渲染区且视口锚行下移」判定并记录包装调用、观测与补丁的模块同步多一个 600ms 对账拍触发点（关总开关后没有帧也停用）；Tooltip 用户动作触发的重建不受焦点约束（鼠标点页签会让按钮拿焦点，原先连自己触发的重建也被拦住）；启动链回 localStorage 重读原文再升级 V2（此前每次注入 V2 键都回默认、总开关被打回关），状态条「系统状态」设置卡的写路径改走 V2 归一化（改阈值不再把总开关写丢、拆顶栏），面板重建的通用复选框回填不再碰资源中心分区；顶栏可用宽度去掉 demo 的 620px 上限（有空间就不折叠，标题预留 200 与边距 28 照旧）；「ZCode 应用」范围改为整棵进程树（CPU / 内存 / 进程表逐 pid 差分，新进程不计当拍、进程集合变化不整拍重置基线），macOS 新增按进程的网络（nettop，独立组 pnet 10 秒）/ 磁盘 I/O（内嵌 Python ctypes 调 proc_pid_rusage，物理读写）/ GPU（ioreg 每进程累计 GPU 时间，按全部进程摊设备利用率），配置键 procNetIntervalMs、rc 块 intervals.pnet；「恢复默认设置」只重置资源中心自己的 V2 配置，总开关与状态条「系统状态」格共用的旧键（格式、双间隔、卷开关、警告色、六个资源阈值、CPU / 内存 / 存储显示开关）沿用当前值（2026-11-30，此前整份默认对象直接写入会把总开关关掉并把状态条那一格一并打回默认；补丁快照随还原清空——离开自定义时调用方显式带了快照就以它为准，「一键还原」与「恢复默认」的全关快照此前被「离开即存快照」盖掉；审查收口：观测链与 5 秒采集拍按规则 21 做隐藏门控、rAF 排帧收口成单链、外观句柄 master() 不传参只读、宿主用量库路径改由主桥的同源解析传入）
      */
-    var VERSION = "v499";
+    var VERSION = "v500";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -2296,6 +2297,8 @@
         icon: '<path d="M4 4v16h16M8 16v-4m5 4V7m5 9v-6"/>' },
       { id: "quota", group: "data", zh: "套餐额度", en: "Plan quota",
         icon: '<path d="M4.2 18a9 9 0 1 1 15.6 0M12 13l4-4M6 18h12"/><circle cx="12" cy="13" r="1"/>' },
+      { id: "resmon", group: "data", zh: "资源与性能中心", en: "Resources & performance",
+        icon: '<path d="M2 12h5l3-7 4 14 3-7h5"/>' },
       { id: "update", group: "maint", zh: "插件更新", en: "Plugin updates",
         icon: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 21H3v-5"/>' },
       { id: "mobile", group: "maint", zh: "移动端远程控制", en: "Mobile remote control",
@@ -2606,6 +2609,9 @@
         "When on, credentials are read in memory to query plan/balance endpoints and never reach disk, logs or diagnostics (since ZCode 3.18.0 the key that decrypts the sign-in credentials is read from the OS keychain or the host's managed secret, inside the ZCode process): built-in plans go to bigmodel.cn / api.z.ai, the Start Plan free tier to zcode.z.ai; custom-provider lookups use that provider's own key and go only to its official domain (api.deepseek.com, openrouter.ai, api.siliconflow.cn, api.minimaxi.com, api.kimi.com, api.commandcode.ai, api.cline.bot, api.anthropic.com, platform.xiaomimimo.com, open.volcengineapi.com, opencode.ai, cli.qianwenai.com, cs-data.qianwenai.com, ...) or the relay base URL you configured — never anywhere else. Multiple Token Plan / balance vendors are supported (see the source list below); team plans are not. Enabling the Anthropic source additionally reads the local Claude Code credential (~/.claude/.credentials.json) for its official usage endpoint, in memory only. The Qianwen Token Plan uses the official device-code flow: clicking Sign in opens the t.qianwenai.com approval page; the session is stored only in the local quota-secrets.json and usage is read from Qianwen's own domains.") + '</div>' +
       '<div class="zu-src-list"></div>' +
       '<div class="pnote">' + L("每个数据源独立启用、独立刷新；凭据只保存在本机 quota-secrets.json（0600），不进日志与诊断。标 * 的厂商为源码转写适配，未经真实账号实测。", "Each source has its own toggle and refresh; credentials stay in the local quota-secrets.json (0600), never in logs or diagnostics. Vendors marked * are ported from reference projects without live verification.") + '</div></div></section>' +
+      '<section class="zu-settings-section" data-sec="resmon"' + secOpen("resmon") + '><div class="cap">' + L("资源与性能中心", "Resources & performance") + '</div>' +
+      (typeof zuRcSettingsHtml === "function" ? zuRcSettingsHtml() : "") +   // v500：资源中心五分类设置（05-resmon-settings 分片；切片沙箱无该分片时为空）
+      '</section>' +
       '<section class="zu-settings-section" data-sec="update"' + secOpen("update") + '><div class="cap">' + L("插件更新", "Plugin updates") + '</div><div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-auto-update">', L("自动更新", "Automatic updates"), L("每 1 小时检查并安装新版，默认开启", "Check and install every hour; on by default")) +
       settingRow('<input type="checkbox" class="zu-restart-notice">', L("更新后在状态条显示红点提醒", "Show a status bar badge after updates"), L("插件的更新包含需重启 ZCode 的文件时，状态条 ⚙ 与左侧「插件更新」项显示红点，点进「插件更新」分区后消失；关闭后不再显示。更新成功且无需重启（已自动热重载）不显示红点。", "When an update includes files that need a ZCode restart, the status bar gear and the Plugin updates entry show a red dot until you open that section; turn off to hide. No dot when an update finished without a restart (hot-reloaded automatically).")) +
@@ -2646,6 +2652,9 @@
       /* 重建后回填全部控件状态（语言切换路径不走 syncPanel）：checkbox 按 state.show、
          上下文窗口输入框按 state.ctxOv——否则切语言后勾选态清空、首次点击语义反转 */
       panel.querySelectorAll("input[type=checkbox][data-k]").forEach(function (cb) {
+        /* 资源中心分区（.zu-rc）的复选框不按 state.show 回填：它们的勾选态由分片按自己的配置渲染、zuRcSetSync 回填；
+           这里按 data-k 对不上号地写一遍，切语言后会闪出错的勾选态（2026-11-29 审查发现） */
+        if (cb.closest && cb.closest(".zu-rc")) return;
         cb.checked = !!state.show[cb.dataset.k];
       });
       var ovInput = panel.querySelector(".zu-ctxov");
@@ -3358,7 +3367,7 @@
       }
       if (e && e.key === LS.sysmonCfg) {   // v356：系统状态配置跨窗同步（他窗改阈值/格式即跟）
         var scN;
-        try { scN = normalizeSysmonCfg(JSON.parse(ls(LS.sysmonCfg, "null"))); } catch (eS) { return; }
+        try { scN = (typeof zuRcRegReady === "function" && zuRcRegReady() ? zuRcNormalizeCfg : normalizeSysmonCfg)(JSON.parse(ls(LS.sysmonCfg, "null"))); } catch (eS) { return; }   // v500：跨窗同步保留 V2 键
         if (JSON.stringify(scN) !== JSON.stringify(state.sysmonCfg)) {
           state.sysmonCfg = scN;
           renderAll(false);

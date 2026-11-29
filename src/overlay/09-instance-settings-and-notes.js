@@ -2065,6 +2065,8 @@
         r.checked = state.barJust === r.value;
       });
       panel.querySelectorAll("input[type=checkbox][data-k]").forEach(function (cb) {
+        /* 资源中心分区（.zu-rc）的复选框不按 state.show 回填（勾选态归 zuRcSetSync，见 06 分片同款说明） */
+        if (cb.closest && cb.closest(".zu-rc")) return;
         cb.checked = !!state.show[cb.dataset.k];
       });
       /* v352 排序卡回填（v249 双回填契约）：radio 选中态按 state.barPriority；
@@ -2142,6 +2144,7 @@
       if (typeof epReconcile === "function") epReconcile(state.pluginUpdate && state.pluginUpdate.enhanceProvider);
       if (typeof epSyncDirtyStatus === "function") epSyncDirtyStatus();
       if (typeof zuRotatorSyncPanel === "function") zuRotatorSyncPanel(panel);
+      if (typeof zuRcSettingsSync === "function") zuRcSettingsSync(panel);   // v500：资源中心分区回填（跨窗同步 / 预设切换后即时生效）
       syncUpdate();
     }
     var relaunchAckTimer = 0;   /* v177：relaunch 回执超时（v244 起主进程回执随投递即返，含 1s 轮询约 1s 量级；超时≈旧主进程） */
@@ -2255,6 +2258,7 @@
       panel.querySelectorAll(".zu-drag-over").forEach(function (el) { el.classList.remove("zu-drag-over"); });
     });
     panel.addEventListener("click", function (e) {
+      if (typeof zuRcSettingsClick === "function" && e.target && e.target.closest && e.target.closest(".zu-rc") && zuRcSettingsClick(e.target)) return;   // v500：资源中心设置分区
       var testButton = e.target.closest && e.target.closest(".zu-ep-test-run,.zu-ep-test-cancel");
       if (testButton) {
         if (testButton.classList.contains("zu-ep-test-run")) epTestStart();
@@ -2619,6 +2623,7 @@
       }
     });
     panel.addEventListener("change", function (e) {
+      if (typeof zuRcSettingsChange === "function" && e.target && e.target.closest && e.target.closest(".zu-rc") && zuRcSettingsChange(e.target)) return;   // v500：资源中心设置分区
       var t2 = e.target;
       if (t2.classList && t2.classList.contains("zu-ep-test-draft")) return;
       if (t2.closest && t2.closest(".zu-ep")) {
@@ -2676,11 +2681,17 @@
        * （review M3：输入 0/-5/999999 会绕过 clamp 造成恒危险或永不过期）。 */
       if (t2.classList && (t2.classList.contains("zu-syscfg-m") || t2.classList.contains("zu-syscfg-vol") || t2.classList.contains("zu-syscfg-warn"))) {
         var sysKey = t2.getAttribute("data-sysm");
-        var sc2 = normalizeSysmonCfg(Object.assign({}, state.sysmonCfg));
-        if (t2.classList.contains("zu-syscfg-m") && sysKey && sc2.metrics[sysKey] !== undefined) sc2.metrics[sysKey] = t2.checked ? 1 : 0;
+        /* 运行期归一化（V2）：保留资源中心的 V2 键——此前这里调 V1 归一化，改一下开关就把总开关 enabled 写丢、顶栏被拆 */
+        var sc2 = normalizeSysmonCfgRuntime(Object.assign({}, state.sysmonCfg));
+        if (t2.classList.contains("zu-syscfg-m") && sysKey && sc2.metrics[sysKey] !== undefined) {
+          sc2.metrics[sysKey] = t2.checked ? 1 : 0;
+          /* V2 归一化以规范键优先（memory / storage），旧键只是别名：改旧键时同步规范键，否则这次勾选不生效 */
+          if (sysKey === "mem") sc2.metrics.memory = sc2.metrics.mem;
+          else if (sysKey === "disk") sc2.metrics.storage = sc2.metrics.disk;
+        }
         else if (t2.classList.contains("zu-syscfg-vol") && (sysKey === "projectVol" || sysKey === "systemVol")) sc2[sysKey] = t2.checked;
         else if (t2.classList.contains("zu-syscfg-warn")) sc2.warnColors = t2.checked ? 1 : 0;
-        state.sysmonCfg = normalizeSysmonCfg(sc2);
+        state.sysmonCfg = normalizeSysmonCfgRuntime(sc2);
         persistSysmonCfg();
         sysmonWantRecalc(true);
         renderAll(false);
@@ -2688,9 +2699,9 @@
         return;
       }
       if (t2.classList && t2.classList.contains("zu-syscfg-fmt")) {
-        var sc3 = normalizeSysmonCfg(Object.assign({}, state.sysmonCfg));
+        var sc3 = normalizeSysmonCfgRuntime(Object.assign({}, state.sysmonCfg));   // 运行期归一化（V2）：保留资源中心的 V2 键
         sc3.format = ["auto", "full", "compact", "minimal"].indexOf(t2.value) >= 0 ? t2.value : "auto";
-        state.sysmonCfg = normalizeSysmonCfg(sc3);
+        state.sysmonCfg = normalizeSysmonCfgRuntime(sc3);
         persistSysmonCfg();
         sysmonWantRecalc(true);
         renderAll(false);
@@ -2700,7 +2711,7 @@
       if (t2.classList && (t2.classList.contains("zu-syscfg-int") || t2.classList.contains("zu-syscfg-dint") || t2.classList.contains("zu-syscfg-th"))) {
         var nSys = Math.floor(Number(t2.value));
         if (t2.value === "" || !isFinite(nSys)) return;   // 清空/乱码：不写不回填（Number("") 是 0，必须单独拦——review A2）
-        var sc4 = normalizeSysmonCfg(Object.assign({}, state.sysmonCfg));
+        var sc4 = normalizeSysmonCfgRuntime(Object.assign({}, state.sysmonCfg));   // 运行期归一化（V2）：保留资源中心的 V2 键
         if (t2.classList.contains("zu-syscfg-int")) sc4.intervalMs = nSys * 1000;
         else if (t2.classList.contains("zu-syscfg-dint")) sc4.diskIntervalMs = nSys * 1000;
         else {
@@ -2708,7 +2719,7 @@
           if (!thKey || sc4.thresholds[thKey] === undefined) return;
           sc4.thresholds[thKey] = nSys;
         }
-        var sc5 = normalizeSysmonCfg(sc4);   // clamp 是唯一事实源（范围越界在此生效）
+        var sc5 = normalizeSysmonCfgRuntime(sc4);   // clamp 是唯一事实源（范围越界在此生效）；运行期归一化（V2）
         /* 关系校验（v362）：CPU/内存 warn<crit、磁盘 warn>crit。非法不写入（不悄悄交换、
          * 不静默落错误配置），回填原生效值 + 行内红字 + 输入框红边；合法则写入并回填
          * clamp 后的实际生效值（HTML min/max 不拦键入，回填让用户看到真实生效数字）。 */

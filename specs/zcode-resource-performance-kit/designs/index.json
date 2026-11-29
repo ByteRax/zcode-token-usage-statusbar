@@ -1,0 +1,380 @@
+[
+  {
+    "file": "01-C-default.png",
+    "title": "C · 默认系统范围",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "window"
+  },
+  {
+    "file": "02-A-dual.png",
+    "title": "A · 双层融合",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "window"
+  },
+  {
+    "file": "03-B-inline.png",
+    "title": "B · 单行双数值",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "window"
+  },
+  {
+    "file": "04-C-electron.png",
+    "title": "C · Electron 范围",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "window"
+  },
+  {
+    "file": "05-C-plugin.png",
+    "title": "C · 插件范围",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "window"
+  },
+  {
+    "file": "06-scope-menu.png",
+    "title": "范围切换菜单",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "window"
+  },
+  {
+    "file": "07-all-metrics.png",
+    "title": "全部 11 项 · 自动折叠",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "window"
+  },
+  {
+    "file": "08-overflow.png",
+    "title": "更多指标 +N 菜单",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "window"
+  },
+  {
+    "file": "09-1024.png",
+    "title": "1024px 窄屏 · 自动折叠",
+    "viewport": {
+      "width": 1024,
+      "height": 800
+    },
+    "target": "window"
+  },
+  {
+    "file": "10-800.png",
+    "title": "800px 窄屏",
+    "viewport": {
+      "width": 800,
+      "height": 740
+    },
+    "target": "window"
+  },
+  {
+    "file": "11-icon-only.png",
+    "title": "360px 极窄 · 图标入口",
+    "viewport": {
+      "width": 360,
+      "height": 720
+    },
+    "target": "window"
+  },
+  {
+    "file": "12-critical.png",
+    "title": "严重负载与帧卡顿",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "window"
+  },
+  {
+    "file": "13-loading.png",
+    "title": "首次采集中",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "#popup"
+  },
+  {
+    "file": "14-stale.png",
+    "title": "数据过期",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "#popup"
+  },
+  {
+    "file": "15-unavailable.png",
+    "title": "平台受限 / 共享资源不可用",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "#popup"
+  },
+  {
+    "file": "16-overview-context.png",
+    "title": "总览 · 宿主完整上下文",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "window"
+  },
+  {
+    "file": "17-overview.png",
+    "title": "总览 · 11 项资源对照",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "#popup"
+  },
+  {
+    "file": "18-system.png",
+    "title": "系统 Tooltip",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "#popup"
+  },
+  {
+    "file": "19-electron.png",
+    "title": "Electron Tooltip",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "#popup"
+  },
+  {
+    "file": "20-plugin.png",
+    "title": "插件 Tooltip",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "#popup"
+  },
+  {
+    "file": "21-performance.png",
+    "title": "性能 Tooltip",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "#popup"
+  },
+  {
+    "file": "22-diagnostics.png",
+    "title": "诊断 Tooltip",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "#popup"
+  },
+  {
+    "file": "23-browser-attribution.png",
+    "title": "浏览器 guest 归因边界",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "#popup"
+  },
+  {
+    "file": "24-light.png",
+    "title": "浅色主题 · 顶栏与总览",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "window"
+  },
+  {
+    "file": "25-narrow-tooltip.png",
+    "title": "极窄 Tooltip · 指标分组",
+    "viewport": {
+      "width": 390,
+      "height": 800
+    },
+    "target": "window"
+  },
+  {
+    "file": "26-settings-display.png",
+    "title": "设置 · 显示与皮肤",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": ".dialog"
+  },
+  {
+    "file": "27-settings-order.png",
+    "title": "设置 · 11项指标拖拽 / 优先级",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": ".dialog"
+  },
+  {
+    "file": "28-resources.png",
+    "title": "设置 · 采集与阈值",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": ".dialog"
+  },
+  {
+    "file": "29-observe.png",
+    "title": "设置 · 性能观测",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": ".dialog"
+  },
+  {
+    "file": "30-optimize.png",
+    "title": "设置 · 性能优化",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": ".dialog"
+  },
+  {
+    "file": "31-experimental.png",
+    "title": "设置 · 四项实验性优化及恢复",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": ".dialog"
+  },
+  {
+    "file": "32-maintenance.png",
+    "title": "设置 · 维护诊断",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": ".dialog"
+  },
+  {
+    "file": "33-conflict.png",
+    "title": "独立 lagfix 冲突暂停",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": ".dialog"
+  },
+  {
+    "file": "34-report.png",
+    "title": "本地诊断报告",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": ".dialog"
+  },
+  {
+    "file": "35-benchmark.png",
+    "title": "A/B 验收模板",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": ".dialog"
+  },
+  {
+    "file": "36-migrate.png",
+    "title": "旧 lagfix 配置迁移预览",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": ".dialog"
+  },
+  {
+    "file": "37-probe.png",
+    "title": "Windows 外部响应探针入口",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": ".dialog"
+  },
+  {
+    "file": "38-narrow-settings.png",
+    "title": "窄屏设置适配",
+    "viewport": {
+      "width": 650,
+      "height": 760
+    },
+    "target": ".dialog"
+  },
+  {
+    "file": "39-light-settings.png",
+    "title": "浅色设置",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": ".dialog"
+  },
+  {
+    "file": "40-remote.png",
+    "title": "远端会话 · 本机指标不冒充远端",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "window"
+  },
+  {
+    "file": "41-disabled.png",
+    "title": "关闭资源监控 · 原状态栏保留",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "window"
+  },
+  {
+    "file": "42-legacy.png",
+    "title": "旧状态栏兼容位置",
+    "viewport": {
+      "width": 1480,
+      "height": 1000
+    },
+    "target": "window"
+  }
+]
