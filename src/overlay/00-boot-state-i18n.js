@@ -1009,8 +1009,8 @@
         }
         /* WP6：speed_days 全量在此同款捕获（粘性链只捕获 days 非空帧；主进程对空 days
          * 帧不去重不记录，_ref 只会跟在 days 非空的全量帧之后，两处口径拼起来封闭） */
-        if (field === "speed_days" && !isMobile) {
-          lastSpeedDays = v;
+        if (field === "speed_days" && !isMobile && Array.isArray(v.days) && v.days.length) {
+          lastSpeedDays = v;   /* 与粘性链同口径：只捕获 days 非空帧；主进程对空 days 不去重不记录，_ref 永远跟在非空全量帧之后 */
           try { window.__zusageSpdDaysSticky = v; } catch (_) { }
         }
       }

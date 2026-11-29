@@ -51,15 +51,14 @@
 | 文件数 > `_CACHE_MAX`（压到 4 条、20 文件 3 cwd 实测） | 第二帧 `aggregate_cwd` 正文打开 **0**（摘要直通；无摘要层时顺序扫描必重读） |
 | 读失败（open 抛 OSError） | 记 `""` 摘要，同一身份不逐帧重试；文件变更换键后照常重读 |
 
-## 5. 验收基准（复现命令）
+## 5. 验收基准
 
-```bash
-python3 -I -B /tmp/zusage_perf_bench/wp4/bench_wb_cache.py \
-  --tree <仓库根> --out <out.json> --snap-out <snaps.json>
-# 夹具：/tmp/zusage_perf_bench/fixtures/F4_wb（600 个 JSONL）及 4 个场景目录
-```
+基准脚本与合成夹具生成器是 2026-11-30 空载治理批的开发侧临时资产，**未入库**（不进分发清单）。复测按下述口径自备脚本：
 
-| 指标（F4 600 文件） | 改前 | 要求 |
+- 夹具：`projects/<cwd-slug>/<sessionId>.jsonl` 布局的 600 个合成会话文件（含坏 JSONL 行、重复 `request/step`、跨日时间戳），另备同源场景目录——追加 1 个文件、删除 1 个、截断 1 个（字节截半）、同路径替换（同 size 且 `mtime_ns` 变化、同 size 同 `mtime_ns` 但 `ino` 变化各一）。
+- 量法：隔离 HOME、夹具只读打开、离线价表（`token_pricing.configure({"pricing":{"fetch":False}})`）；包装 `open` 计「正文打开」次数；`zusage.wb_snapshot()` 连续三帧，再逐场景刷新；快照 JSON 对改前 / 改后两棵树递归逐字段对比。
+
+| 指标（F4 600 文件；改前为 2026-11-30 实测） | 改前 | 要求 |
 |---|---|---|
 | 连续 3 帧正文打开 | 1,201 / 1,201 / 1,201 | 冷帧 ≤601（每文件一次），未变热帧 **0** |
 | 追加 1 个文件后的刷新 | 1,204（全量） | **1**（只读新增文件） |
@@ -69,7 +68,7 @@ python3 -I -B /tmp/zusage_perf_bench/wp4/bench_wb_cache.py \
 | 缓存条目数 / 峰值内存（tracemalloc，3 帧） | 条目反复震荡 12~405，峰值 6.7 MB | 条目稳定 ≤ 上限，峰值同量级（参考实测 604 条 / 7.6 MB，含 tracemalloc 自身开销） |
 
 等价性：对 F4 全场景（追加/删除/截断/标准替换）的今日/项目/最近会话快照逐字段全等
-（基准脚本 `--snap-out` 两树对比）。同 size 同 mtime 换 inode 场景是**有意的行为修复**：
+（两树快照对比）。同 size 同 mtime 换 inode 场景是**有意的行为修复**：
 旧实现返回陈旧解析，新实现读到新内容，两树快照允许且应当不同。
 
 ## 6. wb-overlay.cjs 每拍注入契约

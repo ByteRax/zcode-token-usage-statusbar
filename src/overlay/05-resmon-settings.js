@@ -129,7 +129,7 @@ function zuRcSetCfgSafe() {
   base.metricOrder = (typeof ZU_RC_METRICS !== "undefined" && ZU_RC_METRICS) ? ZU_RC_METRICS.map(function (m) { return m.id; }) : [];
   base.metricPriority = {}; base.metrics = { cpu: true, memory: true, storage: true, network: true };
   base.autoCollapse = true; base.alertPriority = true; base.history = true;
-  base.netIntervalMs = 2000; base.ioIntervalMs = 5000; base.dirScanIntervalMs = 120000; base.gpuIntervalMs = 5000; base.tempIntervalMs = 10000; base.batteryIntervalMs = 30000; base.procNetIntervalMs = 10000;
+  base.netIntervalMs = 5000; base.ioIntervalMs = 5000; base.dirScanIntervalMs = 120000; base.gpuIntervalMs = 5000; base.tempIntervalMs = 10000; base.batteryIntervalMs = 30000; base.procNetIntervalMs = 10000;
   base.observe = true; base.collectSec = 5; base.observations = {}; base.protectionMode = "observe"; base.patches = {}; base.customPatchSnapshot = {};
   base.throttleMs = 120; base.diagnostics = { log: false, logBudgetMB: 50, retentionDays: 14 };
   return base;
@@ -1885,7 +1885,9 @@ function zuRcSetPanelOnSet(on) {
   on = on === true;
   if (ZU_RC_SET_PANEL_ON === on) return;
   ZU_RC_SET_PANEL_ON = on;
-  try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(); } catch (e) { }   // 打开即扩、关闭即收
+  /* 打开即扩、关闭即收。必须 force：00 分片的发送签名只含 want / cfg / 项目路径、不含 rc 块——顶栏消费中
+   * （want=true、details=false、cfg 未变）非 force 的重发会被签名去重吞掉，扩与收都到不了主进程 */
+  try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(true); } catch (e) { }
 }
 function zuRcSetStoreBind() {
   if (zuRcSetStoreFn || typeof zuRcStoreSubscribe !== "function") return;

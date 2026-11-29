@@ -125,7 +125,7 @@ function mkctx(over = {}) {
     zuRcAbTemplateHtml: () => (over.abHtml || '<table data-ab="1"></table>'),
     zuRcConflictHtml: (signals) => '<div data-conflict="' + (signals ? '1' : '0') + '"></div>',
     zuConfirm: (title, desc, okText, onOk) => { calls.confirm.push({ title, desc, okText, onOk }); },
-    sysmonWantRecalc: (force) => { calls.wantRecalc = (calls.wantRecalc || 0) + 1; },
+    sysmonWantRecalc: (force) => { calls.wantRecalc = (calls.wantRecalc || 0) + 1; if (force) calls.wantRecalcForce = (calls.wantRecalcForce || 0) + 1; },
     pluginRequest: over.pluginRequest || undefined,   /* 主进程白名单动作桥（MINOR-6；缺省=桥不可用走 Blob 回退） */
     setTimeout: (fn, ms) => { ctx.__timers.push({ fn, ms, cleared: false }); return ctx.__timers.length; },
     clearTimeout: (id) => { if (ctx.__timers[id - 1]) ctx.__timers[id - 1].cleared = true; },
@@ -1992,6 +1992,7 @@ test('设置页消费者标志：面板开 → 重发订阅扩范围；同值幂
   c.ctx.zuRcSetPanelOnSet(true);
   assert.equal(c.ctx.zuRcSetPanelOpen(), true);
   assert.equal(c.calls.wantRecalc, 1, '打开立即 sysmonWantRecalc（扩到 enabledScopes 全量）');
+  assert.equal(c.calls.wantRecalcForce, 1, '必须是 force：发送签名不含 rc 块，非 force 会被去重吞掉（真实联动见 overlay-resmon-hooks）');
   c.ctx.zuRcSetPanelOnSet(true);
   assert.equal(c.calls.wantRecalc, 1, '同值幂等，不重复重发');
   c.ctx.zuRcSetPanelOnSet(false);
@@ -2001,4 +2002,5 @@ test('设置页消费者标志：面板开 → 重发订阅扩范围；同值幂
   c.ctx.zuRcSetDispose();
   assert.equal(c.ctx.zuRcSetPanelOpen(), false, '代际销毁 / stale 收尾一并收回');
   assert.equal(c.calls.wantRecalc, 4);
+  assert.equal(c.calls.wantRecalcForce, 4, '四次翻转沿全部 force');
 });

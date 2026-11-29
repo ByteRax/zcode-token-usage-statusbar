@@ -157,6 +157,43 @@ test('sysmonWantRecalc × 真实注册表：Tooltip 打开 → rc.metrics 全 11
   assert.equal(rcClosed.metrics.join(), 'cpu,memory,storage,network', '关闭：回到默认已启用集合');
 });
 
+/* 真实联动（2026-11-30 空载治理复审 M-1）：真实注册表 × 真实 00 订阅重算切片 × 真实设置页消费者标志。
+ * 00 分片的发送签名只含 want | cfg | projectPaths、不含 rc 块：顶栏消费中（want=true、details=false、cfg 未变）时，
+ * 分区可见性翻转若走非 force 重发会被签名去重吞掉——主进程一直只采顶栏展示范围（设置页预览恒「采集中」），
+ * 反向也收不回。spy 计数验证不到这层去重，这里跑真实的 sysmonWantRecalc 并记录 sysmon-sub 载荷。 */
+const panelFlagSlice = sliceOverlay('var ZU_RC_SET_PANEL_ON = false;', 'function zuRcSetStoreBind() {');
+test('sysmonWantRecalc × 设置页消费者：分区可见性翻转必须穿过发送签名去重（扩到全部启用范围 / 收回）', () => {
+  const reqs = [];
+  const ctx = {
+    instances: [], state: { sysmonCfg: null }, sysLevelState: {}, sysFrame: null, sysmonSubSent: '',
+    stale: () => false, sysmonScheduleExpiry: () => {},
+    zuRcWantsSamples: () => true,
+    zuRcWantsDetails: () => false,          // 顶栏消费中、Tooltip 未开
+    zuRcTopScopesFor: () => ['system'],     // 顶栏只展示 system（范围矩阵见 overlay-resmon-registry）
+    zuRcTipActiveTab: () => 'overview',
+    pluginRequest: (name, payload) => reqs.push({ name, payload }),
+  };
+  vm.runInNewContext(helpers + '\n' + registryPart + '\n' + panelFlagSlice + '\n' + wantSlice
+    + '\nglobalThis.recalc = sysmonWantRecalc;', ctx);
+  vm.runInContext('state.sysmonCfg = zuRcRegNormalize(null);', ctx);
+  const scopes = () => reqs[reqs.length - 1].payload.cfg.rc.scopes.join();
+  ctx.recalc(true);                          // 首发强制：顶栏收窄口径
+  assert.equal(reqs.length, 1);
+  assert.equal(scopes(), 'system');
+  ctx.recalc();                              // 门面对账拍的非 force 重算：签名未变，去重
+  assert.equal(reqs.length, 1, '无变化的对账拍不重发');
+  ctx.zuRcSetPanelOnSet(true);               // 资源分区可见
+  assert.equal(reqs.length, 2, '分区打开必须穿过发送签名去重到达主进程');
+  assert.equal(scopes(), 'system,electron,plugin', '设置页在场：全部启用范围');
+  ctx.zuRcSetPanelOnSet(true);               // 同值幂等
+  assert.equal(reqs.length, 2);
+  ctx.recalc();                              // 分区在场期间的常规对账拍：签名已变过一次后才去重
+  assert.equal(reqs.length, 2);
+  ctx.zuRcSetPanelOnSet(false);              // 离开分区
+  assert.equal(reqs.length, 3, '分区关闭必须收回订阅（否则 nettop / ps 进程树 / 目录扫描在无人消费时继续跑）');
+  assert.equal(scopes(), 'system');
+});
+
 /* 门面的挂载态对账已删除（2026-11-29）：顶栏与状态条「系统状态」格各自独立开关、并行显示，
    不再有「恒恰好一个在显示」的对账。产物里不许残留：残留半截会比没有更糟（会让某一侧莫名消失）。 */
 test('挂载态对账已删除：产物里没有 zuRcMountSync / 挂载脉冲，既有分片不再按顶栏挂载态让位', () => {
