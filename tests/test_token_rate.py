@@ -69,6 +69,24 @@ def row(rid, sid, turn, source, started, ft, ttft, completed, inp, out, rea, pro
             started, ft, completed, ttft, inp, out, rea, 0, provider)
 
 
+def _load_root_usage_stats():
+    """根源码直载用（插件副本由同步步骤统一更新，验证根实现不依赖同步）：若先前用例
+    已把插件副本缓存成 sys.modules["usage_stats"]（plugin token_rate 的 import 先发生时
+    即如此），这里换装 REPO 根实现，保证 root token_rate 的 `from usage_stats import …`
+    与断言拿到同一份。"""
+    import importlib.util
+    root_file = REPO / "usage_stats.py"
+    cached = sys.modules.get("usage_stats")
+    if cached is not None and getattr(cached, "__file__", None) \
+            and Path(cached.__file__).resolve() == root_file.resolve():
+        return cached
+    spec = importlib.util.spec_from_file_location("usage_stats", root_file)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["usage_stats"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 class RateTestBase(unittest.TestCase):
     """fixture：提问时刻 T0；上轮 turn_a 两段（T0 前），本问 turn_b 两段（T0 后）。
 
@@ -761,6 +779,8 @@ class TestCnUnitsFormat(unittest.TestCase):
 
     def test_root_force_kmb_half_boundaries(self):
         # 同步前直接验证根源码；插件副本由集成步骤统一同步。
+        # 根 token_rate 依赖根 usage_stats（scope_totals 等）：先把根实现装进 sys.modules
+        _load_root_usage_stats()
         import importlib.util
         spec = importlib.util.spec_from_file_location("root_token_rate", REPO / "token_rate.py")
         root_rate = importlib.util.module_from_spec(spec)
@@ -1477,6 +1497,195 @@ class SubagentTurnRefTests(_RateCliMixin, unittest.TestCase):
         data = json.loads(self.run_rate(*args, "--json").stdout)
         self.assertIsNone(data["turnId"])
         self.assertIsNone(data["turn"])
+
+
+class ScopeTotalsSinglePassTests(unittest.TestCase):
+    """WP5 单趟累计（specs/perf-token-rate-aggregation.md）：长会话会话级聚合不再
+    「SUM 查询 + 逐行 to_item 物化」两趟走，公式仍单源 usage_stats。
+    - scope_totals 与「SQL SUM + request_stats→aggregate_requests」参考组合逐字段一致，
+      覆盖全部评分分支（正常/思考前置/首块落章/Claude 隐藏思考/缺首字/窗口越界/
+      零输出/完成不晚于首字/思考行缺 started_at/非 main_turn 与跨会话行不进 scope）；
+    - session_aggregate 全程恰好一条 SQL（总量与可评分分量同趟）；
+    - query_turn 全程恰好一次 model_usage 列探测（scope_for 与 _turn_cost 共享 pragma，
+      逐问一次性进程少 2 条探测语句）；
+    - 旧库缺 provider_id 列：scope_totals 与 request_stats 走同一缺键容错，
+      不崩、按默认窗口评分。"""
+
+    @classmethod
+    def setUpClass(cls):
+        # 根目录 token_rate（本文件顶部 CLI 用例加载的是插件副本，此处必须显式加载根实现；
+        # 先把根 usage_stats 装进 sys.modules，root token_rate 的 import 才解析到同一份）
+        sys.path.insert(0, str(REPO))
+        import importlib.util
+        cls.us = _load_root_usage_stats()
+        spec = importlib.util.spec_from_file_location(
+            "token_rate_root_wp5", REPO / "token_rate.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        cls.tr = mod
+
+    # 行列序与下方建表一致：(id, session_id, turn_id, query_source, model_id, status,
+    #   started_at, first_token_at, completed_at, ttft, in, out, rea, cache_read, provider)
+    @staticmethod
+    def _rows(t):
+        return [
+            ("r1", SID, "t1", "main_turn", "glm-x", "completed", t, t + 1000, t + 5000, 800, 100, 600, 0, 10, "p1"),
+            ("r2", SID, "t1", "main_turn", "glm-x", "completed", t + 6000, t + 9000, t + 15000, 900, 110, 600, 300, 20, "p1"),
+            ("r3", SID, "t1", "main_turn", "glm-x", "completed", t + 20000, t + 23000, t + 30000, 950, 120, 700, 300, 30, "pcov"),
+            ("r4", SID, "t1", "main_turn", "claude-x", "completed", t + 31000, t + 32000, t + 39000, 1000, 130, 800, 0, 40, "p1"),
+            ("r5", SID, "t1", "main_turn", "glm-x", "completed", t + 40000, None, t + 45000, 1100, 140, 500, 0, 50, "p1"),
+            ("r6", SID, "t1", "main_turn", "glm-x", "completed", t + 51000, t + 51100, t + 51200, 1200, 150, 400, 0, 60, "p1"),
+            ("r7", SID, "t1", "main_turn", "glm-x", "completed", t + 52000, t + 52000, t + 52000 + 3_600_000, 1300, 160, 400, 0, 70, "p1"),
+            ("r8", SID, "t1", "main_turn", "glm-x", "completed", t + 54000, t + 55000, t + 59000, 1400, 170, 0, 0, 80, "p1"),
+            ("r9", SID, "t1", "main_turn", "glm-x", "completed", t + 60000, t + 60000, t + 60000, 1500, 180, 300, 0, 90, "p1"),
+            ("r10", SID, "t1", "main_turn", "glm-x", "completed", None, t + 61000, t + 66000, 1600, 190, 250, 100, 100, "p1"),
+            # 非 main_turn 与跨会话行：不进 scope（总量也不计）
+            ("rx", SID, "t1", "session_title", "glm-x", "completed", t, t + 1000, t + 2000, 0, 999, 99999, 0, 0, "p1"),
+            ("ry", "sess_other", "t1", "main_turn", "glm-x", "completed", t, t + 1000, t + 2000, 0, 888, 88888, 0, 0, "p1"),
+        ]
+
+    def _memory_db(self, rows, with_provider=True):
+        cols = ("id text, session_id text, turn_id text, query_source text,"
+                " model_id text, status text, started_at integer, first_token_at integer,"
+                " completed_at integer, time_to_first_token_ms integer, input_tokens integer,"
+                " output_tokens integer, reasoning_tokens integer,"
+                " cache_read_input_tokens integer")
+        if with_provider:
+            cols += ", provider_id text"
+        con = sqlite3.connect(":memory:")
+        con.row_factory = sqlite3.Row
+        self.addCleanup(con.close)
+        con.execute("create table model_usage (%s)" % cols)
+        con.executemany("insert into model_usage values (%s)"
+                        % ",".join("?" * (15 if with_provider else 14)), rows)
+        con.commit()
+        return con
+
+    def _scope_rows(self, con):
+        return con.execute(
+            "select * from model_usage where session_id=? and status='completed'"
+            " and query_source='main_turn' order by id", (SID,)).fetchall()
+
+    def test_scope_totals_matches_reference_composition(self):
+        con = self._memory_db(self._rows(1_000_000))
+        covers = frozenset({"pcov"})   # 首块落章 provider 显式给定（样本数不足以自判）
+        rows = self._scope_rows(con)
+        t = self.us.scope_totals(rows, covers)
+        # 参考一：SQL 聚合引擎独立算五组总量（旧实现第一趟）
+        tot = con.execute(
+            "select count(*), coalesce(sum(output_tokens),0), coalesce(sum(reasoning_tokens),0),"
+            " coalesce(sum(input_tokens),0), coalesce(sum(cache_read_input_tokens),0)"
+            " from model_usage where session_id=? and status='completed'"
+            " and query_source='main_turn'", (SID,)).fetchone()
+        self.assertEqual(t["requests"], tot[0])
+        self.assertEqual(t["totalOutput"], tot[1])
+        self.assertEqual(t["totalReasoning"], tot[2])
+        self.assertEqual(t["totalInput"], tot[3])
+        self.assertEqual(t["totalCacheRead"], tot[4])
+        # 参考二：评分公式所有者 request_stats 逐行累积（旧实现第二趟）
+        items = [self.us.request_stats(r, covers) for r in rows]
+        rated = [i for i in items if i["tokPerSec"] is not None]
+        self.assertEqual(len(rated), 4)   # r1..r4 可评分；r5..r10 各因一因不可评分
+        self.assertEqual(t["ratedOutput"], sum(i["ratedOutput"] for i in rated))
+        self.assertEqual(t["ratedGenMs"], sum(i["genMs"] for i in rated))
+        self.assertEqual(t["totalOutput"], sum(i["outputTokens"] for i in items))
+
+    def test_session_aggregate_single_statement_and_equal_to_reference(self):
+        con = self._memory_db(self._rows(2_000_000))
+        covers = frozenset({"pcov"})
+        scope_sql, args = self.tr.scope_for(con, SID)
+        stmts = []
+        con.set_trace_callback(stmts.append)
+        got = self.tr.session_aggregate(con, scope_sql, args, [], covers)
+        con.set_trace_callback(None)
+        # 恰好一条 SQL：原实现是「SUM 子查询 + 全量行物化」两趟
+        self.assertEqual(len(stmts), 1, stmts)
+        # 与旧两趟组合逐字段全等（sessionAvg 同为 round1(Σout/Σgen*1000)）
+        row = con.execute(
+            f"select count(*), coalesce(sum(output_tokens),0), coalesce(sum(reasoning_tokens),0),"
+            f" coalesce(sum(input_tokens),0), coalesce(sum(cache_read_input_tokens),0)"
+            f" from ({scope_sql})", args).fetchone()
+        whole = self.us.aggregate_requests(
+            self.tr.to_item(r, covers) for r in con.execute(scope_sql, args))
+        self.assertEqual(got["requests"], row[0])
+        self.assertEqual(got["totalOutput"], row[1])
+        self.assertEqual(got["totalReasoning"], row[2])
+        self.assertEqual(got["totalInput"], row[3])
+        self.assertEqual(got["totalCacheRead"], row[4])
+        self.assertEqual(got["sessionAvg"], whole["tokPerSec"])
+        self.assertIsNotNone(got["sessionAvg"])
+
+    def test_scope_totals_old_schema_without_provider_column(self):
+        # 旧库缺 provider_id：行无该键，_uses_started_window 的缺键容错与 request_stats
+        # 同路径——含思考行按 started_at 默认窗口，不崩、可评分分量一致
+        rows = [r[:14] for r in self._rows(3_000_000)]   # 去掉 provider 字段
+        con = self._memory_db(rows, with_provider=False)
+        rows = self._scope_rows(con)
+        t = self.us.scope_totals(rows, frozenset())
+        items = [self.us.request_stats(r) for r in rows]
+        rated = [i for i in items if i["tokPerSec"] is not None]
+        self.assertEqual(len(rated), 4)   # covers 为空：r3 落回 started_at 窗口仍可评分
+        self.assertEqual(t["ratedOutput"], sum(i["ratedOutput"] for i in rated))
+        self.assertEqual(t["ratedGenMs"], sum(i["genMs"] for i in rated))
+
+    def test_query_turn_probes_model_usage_columns_once(self):
+        # 逐问一次性进程里 scope_for 与 _turn_cost 共享同一次列探测：全程恰好一条 pragma
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db_path = str(Path(tmp.name) / "db.sqlite")
+        con = sqlite3.connect(db_path)
+        con.executescript(
+            "create table model_usage (id text, session_id text, turn_id text,"
+            " query_source text, model_id text, status text, started_at integer,"
+            " first_token_at integer, completed_at integer, time_to_first_token_ms integer,"
+            " input_tokens integer, output_tokens integer, reasoning_tokens integer,"
+            " cache_read_input_tokens integer, provider_id text,"
+            " cache_creation_input_tokens integer);"
+            "create table turn_usage (session_id text, turn_id text, status text);")
+        t = 1_000_000
+        con.execute("insert into model_usage values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    ("c1", "sess_wp5", "turn_x", "main_turn", "glm-x", "completed",
+                     t, t + 1000, t + 5000, 800, 100, 600, 0, 10, "p1", 0))
+        con.execute("insert into turn_usage values ('sess_wp5', 'turn_x', 'completed')")
+        con.commit()
+        con.close()
+        self.tr.DB_PATH = db_path
+        self.tr.STATE_FILE = str(Path(tmp.name) / "absent-state.json")
+        stmts = []
+
+        class _Pricing:
+            @staticmethod
+            def merge_model_costs(groups):
+                return (1.23,)
+
+        orig_open_db = self.tr.open_db
+
+        def traced_open_db():
+            opened = orig_open_db()
+            opened.set_trace_callback(stmts.append)
+            return opened
+
+        try:
+            with mock.patch.multiple(self.tr, open_db=traced_open_db,
+                                     _pricing_configure_for_cost=lambda: None,
+                                     _pricing=_Pricing()):
+                r = self.tr.query_turn("sess_wp5", turn_id="turn_x")
+        finally:
+            self.tr._pricing = None   # 不向其它用例泄漏价表替身
+        pragmas = [s for s in stmts if s.lower().startswith("pragma")]
+        self.assertEqual(r["turn"]["cost_usd"], 1.23)   # 走到 _turn_cost 才算完整路径
+        self.assertEqual(len(pragmas), 1, pragmas)
+
+    def test_aggregate_requests_generator_input_matches_list(self):
+        # 迭代器输入一次遍历即完成：结果与列表版逐字段一致（含 peak 取首遇最大值）
+        rows = self._scope_rows(self._memory_db(self._rows(4_000_000)))
+        covers = frozenset({"pcov"})
+        items = [self.tr.to_item(r, covers) for r in rows]
+        from_list = self.us.aggregate_requests(list(items))
+        self.assertEqual(from_list, self.us.aggregate_requests(iter(items)))
+        self.assertEqual(from_list["peak"],
+                         max(i["tokPerSec"] for i in items if i["tokPerSec"] is not None))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
