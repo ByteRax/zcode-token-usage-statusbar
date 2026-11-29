@@ -428,3 +428,80 @@ test('阈值 warnMs 上限 4999；指标开关规范键优先于旧键别名，�
   assert.equal(c.metrics.memory, true, '非布尔非法值回落默认');
   assert.equal(c.metrics.storage, false);
 });
+
+test('zuRcRcBlock：details=false 只订阅顶栏展示范围（2026-11-30 空载治理，总规格 §4.2）', () => {
+  /* 顶栏分片在沙箱里以桩注入：生产拼接里 zuRcRcBlock 调的就是 05-resmon-topbar 的 zuRcTopScopesFor */
+  const top = load({ zuRcTopScopesFor: (cfg) => (cfg.skin === 'C' ? [cfg.activeScope] : cfg.compareScopes.slice()) });
+  const def = top.api.zuRcNormalizeCfg({});
+  assert.equal(def.skin, 'C');
+  const rc = top.api.zuRcRcBlock(def, false);
+  assert.deepEqual([...rc.scopes], ['system'], '默认 skin C 未开详情：只报 activeScope，不为未展示范围后台跑 nettop/ps/目录扫描');
+  assert.deepEqual([...rc.metrics], ['cpu', 'memory', 'storage', 'network']);
+  const sw = top.api.zuRcRcBlock(top.api.zuRcNormalizeCfg({ activeScope: 'electron' }), false);
+  assert.deepEqual([...sw.scopes], ['electron'], '切范围即改变 rc 签名 → 主进程 syncExtras 立即补采');
+  const pair = top.api.zuRcRcBlock(top.api.zuRcNormalizeCfg({ skin: 'B' }), false);
+  assert.deepEqual([...pair.scopes], ['system', 'electron'], '双范围皮肤按 compareScopes 配对');
+  const det = top.api.zuRcRcBlock(top.api.zuRcNormalizeCfg({}), true);
+  assert.deepEqual([...det.scopes], ['system', 'electron', 'plugin'], '开 Tooltip 恢复全部启用范围');
+  /* 顶栏分片缺席（切片沙箱 / 旧拼接）：退回 enabledScopes 旧行为 */
+  const solo = load();
+  assert.deepEqual([...solo.api.zuRcRcBlock(solo.api.zuRcNormalizeCfg({}), false).scopes], ['system', 'electron', 'plugin']);
+  /* 显式空范围展示（enabledScopes 只有 system 时 C 皮肤兜 en[0]）不产生空 scopes */
+  const one = top.api.zuRcRcBlock(top.api.zuRcNormalizeCfg({ enabledScopes: ['plugin'] }), false);
+  assert.deepEqual([...one.scopes], ['plugin']);
+});
+
+test('netIntervalMs 默认 5000（对齐 cpu 拍）；显式 2000 保留、下限 2000（2026-11-30）', () => {
+  const { api } = load();
+  assert.equal(api.zuRcDefaultCfg().netIntervalMs, 5000);
+  assert.equal(api.zuRcNormalizeCfg({}).netIntervalMs, 5000);
+  assert.equal(api.zuRcNormalizeCfg({ netIntervalMs: 2000 }).netIntervalMs, 2000, '老配置显式存过的 2000 不重置');
+  assert.equal(api.zuRcNormalizeCfg({ netIntervalMs: 1500 }).netIntervalMs, 2000, '下限 2000 保留');
+  assert.equal(api.zuRcNormalizeCfg({ netIntervalMs: 999999 }).netIntervalMs, 60000);
+});
+
+test('zuRcRcBlock：⚙ 设置页打开（V2 消费者）时 scopes 恢复全部启用范围；关闭回到顶栏展示范围', () => {
+  const open = load({ zuRcTopScopesFor: (cfg) => [cfg.activeScope], zuRcSetPanelOpen: () => true });
+  assert.deepEqual([...open.api.zuRcRcBlock(open.api.zuRcNormalizeCfg({}), false).scopes], ['system', 'electron', 'plugin'],
+    '设置页三皮肤卡实值预览与「当前能力」要读全部启用范围，分区可见期间订阅必须全量');
+  assert.deepEqual([...open.api.zuRcRcBlock(open.api.zuRcNormalizeCfg({}), true).scopes], ['system', 'electron', 'plugin'],
+    'details 与设置页开态是并集关系，任一为真即全量');
+  const closed = load({ zuRcTopScopesFor: (cfg) => [cfg.activeScope], zuRcSetPanelOpen: () => false });
+  assert.deepEqual([...closed.api.zuRcRcBlock(closed.api.zuRcNormalizeCfg({}), false).scopes], ['system'],
+    '面板关闭收回：回到顶栏展示范围');
+  const absent = load({ zuRcTopScopesFor: (cfg) => [cfg.activeScope] });
+  assert.deepEqual([...absent.api.zuRcRcBlock(absent.api.zuRcNormalizeCfg({}), false).scopes], ['system'],
+    '设置页分片缺席（切片沙箱）不误扩');
+});
+
+/* ---------- 2026-11-30 详情面按 Tab 懒订阅（总规格 §4.2）：详情 Tab 只报该 Tab 范围叠加顶栏展示所需；
+ * 性能 / 诊断 Tab 只保已启用指标 × 顶栏展示所需（不额外要求主进程采集）；设置页在场仍全量；
+ * Tooltip 分片缺席按总览（旧行为）。已知取舍：默认悬停打开的是总览 Tab，「悬停瞬间」的派生量不因此减少。 */
+test('zuRcRcBlock：details=true 按 Tab 收窄——详情 Tab = Tab ∪ 顶栏；性能/诊断只保顶栏所需', () => {
+  const electron = load({ zuRcTopScopesFor: (cfg) => [cfg.activeScope], zuRcTipActiveTab: () => 'electron' });
+  const rc = electron.api.zuRcRcBlock(electron.api.zuRcNormalizeCfg({ enabledScopes: ['system', 'electron'] }), true);
+  assert.deepEqual([...rc.scopes], ['system', 'electron'], 'electron 详情 Tab：该 Tab 范围 + 顶栏展示范围（skin C 顶栏只显 system）');
+  assert.equal(rc.metrics.length, 11, '详情 Tab 指标仍全注册（详情 Tab 全指标渲染，收窄只在范围维）');
+  const system = load({ zuRcTopScopesFor: (cfg) => [cfg.activeScope], zuRcTipActiveTab: () => 'system' });
+  assert.deepEqual([...system.api.zuRcRcBlock(system.api.zuRcNormalizeCfg({}), true).scopes], ['system'], 'Tab 范围与顶栏相同不重复');
+  const perf = load({ zuRcTopScopesFor: (cfg) => [cfg.activeScope], zuRcTipActiveTab: () => 'performance' });
+  const prc = perf.api.zuRcRcBlock(perf.api.zuRcNormalizeCfg({ metrics: { gpu: true } }), true);
+  assert.deepEqual([...prc.scopes], ['system'], '性能 Tab 全部本地数据：只保顶栏展示所需范围');
+  assert.deepEqual([...prc.metrics], ['cpu', 'memory', 'storage', 'network', 'gpu'], '性能/诊断 Tab 不额外要求主进程采集：只报已启用指标');
+  const diag = load({ zuRcTopScopesFor: (cfg) => [cfg.activeScope], zuRcTipActiveTab: () => 'diagnostics' });
+  assert.deepEqual([...diag.api.zuRcRcBlock(diag.api.zuRcNormalizeCfg({}), true).scopes], ['system'], '诊断 Tab 同性能 Tab');
+  const overview = load({ zuRcTopScopesFor: (cfg) => [cfg.activeScope], zuRcTipActiveTab: () => 'overview' });
+  assert.deepEqual([...overview.api.zuRcRcBlock(overview.api.zuRcNormalizeCfg({}), true).scopes], ['system', 'electron', 'plugin'], '总览全显示：恢复全部启用范围');
+  assert.equal(overview.api.zuRcRcBlock(overview.api.zuRcNormalizeCfg({}), true).metrics.length, 11, '总览指标恒全注册（趋势选择器可访未启用项）');
+});
+
+test('zuRcRcBlock：设置页在场收窄让位全量；Tooltip 分片缺席按总览（旧行为）', () => {
+  const panel = load({ zuRcTopScopesFor: (cfg) => [cfg.activeScope], zuRcSetPanelOpen: () => true, zuRcTipActiveTab: () => 'performance' });
+  const rc = panel.api.zuRcRcBlock(panel.api.zuRcNormalizeCfg({}), true);
+  assert.deepEqual([...rc.scopes], ['system', 'electron', 'plugin'], '⚙ 设置页是全范围消费者，优先于 Tab 收窄');
+  assert.deepEqual([...rc.metrics], ['cpu', 'memory', 'storage', 'network'], '设置页不改指标口径：metrics 仍随 Tab（性能 Tab 只报已启用）');
+  const absent = load({ zuRcTopScopesFor: (cfg) => [cfg.activeScope] });
+  const arc = absent.api.zuRcRcBlock(absent.api.zuRcNormalizeCfg({}), true);
+  assert.deepEqual([...arc.scopes], ['system', 'electron', 'plugin'], 'Tooltip 分片缺席（切片沙箱）按总览：全部启用范围');
+  assert.equal(arc.metrics.length, 11, '缺席按总览：全部注册指标（旧行为）');
+});

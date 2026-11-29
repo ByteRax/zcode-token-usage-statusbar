@@ -174,16 +174,16 @@ test("Windows 挂载路径大小写不影响归卷", () => {
   assert.equal(I.longestMountPrefix([{ mount: 'D:\\Other' }], 'd:/work/project', 'win32'), null, "不误配其它盘");
 });
 
-test("pickProjectMount st_dev 精确归卷（macOS firmlink：/Users 实落 Data 卷）", { skip: process.platform !== "darwin" }, () => {
+test("pickProjectMount st_dev 精确归卷（macOS firmlink：/Users 实落 Data 卷）", { skip: process.platform !== "darwin" }, async () => {
   const fs = require("node:fs");
   const mounts = [{ device: "d3", mount: "/", roles: [] }, { device: "d3", mount: "/System/Volumes/Data", roles: [] }];
-  const hit = I.pickProjectMount(mounts, "/Users");
+  const hit = await I.pickProjectMount(mounts, "/Users");   // 2026-11-30 起 async（stat 走 statWithTimeout，主进程零同步 FS）
   assert.ok(hit, "应能归卷");
   const wantDev = fs.statSync("/Users").dev;
   const hitDev = fs.statSync(hit.mount).dev;
   assert.strictEqual(hitDev, wantDev, "命中卷设备号必须与项目路径一致");
   // stat 失败的路径回退最长前缀
-  assert.strictEqual(I.pickProjectMount(mounts, "/definitely/not/exist"), mounts[0]);   // stat 失败回退最长路径前缀（归根卷）
+  assert.strictEqual(await I.pickProjectMount(mounts, "/definitely/not/exist"), mounts[0]);   // stat 失败回退最长路径前缀（归根卷）
 });
 
 test("volNameOf 与 pathDriveMount 平台语义", () => {
@@ -235,23 +235,23 @@ test("darwinVolAllowed：系统内部卷剔除、用户卷保留", () => {
   assert.ok(!I.darwinVolAllowed("/Volumes/Recovery"));   // 误伤面接受：Recovery 512KB 噪声
 });
 
-test("pickVolumes 角色集合：同卷 system+project 关其一不消失、全关才剔除", () => {
+test("pickVolumes 角色集合：同卷 system+project 关其一不消失、全关才剔除", async () => {
   const cands = [vol("/")];
-  const picked = I.pickVolumes(cands, "linux", "/home/u/proj", { systemVol: true, projectVol: false });
+  const picked = await I.pickVolumes(cands, "linux", "/home/u/proj", { systemVol: true, projectVol: false });
   assert.strictEqual(picked.length, 1, "单卷系统关项目卷：系统盘保留（review M1）");
-  const off = I.pickVolumes([vol("/")], "linux", "", { systemVol: false, projectVol: false });
+  const off = await I.pickVolumes([vol("/")], "linux", "", { systemVol: false, projectVol: false });
   assert.strictEqual(off.length, 0, "系统卷开关关闭即剔除");
-  const bothOff = I.pickVolumes([vol("/")], "linux", "/home/x", { systemVol: false, projectVol: false });
+  const bothOff = await I.pickVolumes([vol("/")], "linux", "/home/x", { systemVol: false, projectVol: false });
   assert.strictEqual(bothOff.length, 0, "同卷双角色全关才剔除");
 });
 
-test("pickVolumes 去重/排序/裁剪", () => {
+test("pickVolumes 去重/排序/裁剪", async () => {
   // Windows 盘符大小写变体去重（review m5）
-  const win = I.pickVolumes([vol("C:\\", ["system"]), vol("c:\\", ["project"])], "win32", "C:\\work", { systemVol: true, projectVol: true });
+  const win = await I.pickVolumes([vol("C:\\", ["system"]), vol("c:\\", ["project"])], "win32", "C:\\work", { systemVol: true, projectVol: true });
   assert.strictEqual(win.length, 1, "大小写不敏感去重（review m5）");
   // 排序：系统→项目→其余；MAX_VOLS 裁剪保系统+项目
   const many = [vol("/x1"), vol("/"), vol("/x2"), vol("/x3"), vol("/x4"), vol("/x5"), vol("/x6"), vol("/x7"), vol("/x8"), vol("/x9")];
-  const picked = I.pickVolumes(many, "linux", "/x2", { systemVol: true, projectVol: true });
+  const picked = await I.pickVolumes(many, "linux", "/x2", { systemVol: true, projectVol: true });
   assert.strictEqual(picked[0].mount, "/");
   assert.strictEqual(picked[1].mount, "/x2");
   assert.strictEqual(picked.length, I.LIMITS.MAX_VOLS, "裁到上限");
@@ -520,11 +520,11 @@ test("已完成帧存在时经 setProjectPaths 切换：中间帧不得再带旧
   } finally { client.dispose(); }
 });
 
-test("pickVolumes 上限随项目数扩容（多项目单例帧装下全部映射卷）", () => {
+test("pickVolumes 上限随项目数扩容（多项目单例帧装下全部映射卷）", async () => {
   const many = Array.from({ length: 20 }, (_, i) => vol("/v" + String(i).padStart(2, "0")));
-  const expanded = I.pickVolumes(many, "linux", "", { systemVol: true, projectVol: false }, null, 15);
+  const expanded = await I.pickVolumes(many, "linux", "", { systemVol: true, projectVol: false }, null, 15);
   assert.strictEqual(expanded.length, 15, "maxVolumes 参数生效（变异 S10）");
-  const capped = I.pickVolumes(many, "linux", "", { systemVol: true, projectVol: false });
+  const capped = await I.pickVolumes(many, "linux", "", { systemVol: true, projectVol: false });
   assert.strictEqual(capped.length, I.LIMITS.MAX_VOLS, "缺省仍钳 MAX_VOLS");
 });
 
@@ -1128,4 +1128,30 @@ test("macOS 内存口径：active+wired+compressor 超过物理总量时已用�
   assert.equal(normal.used, 1150 * page, "窗内原样：active + wired + compressor");
   assert.equal(normal.avail, total - 1150 * page);
   assert.equal(normal.swap_total, null, "无 swap 读数 → null，不是 0");
+});
+
+test("caps 不随订阅收窄（2026-11-30 复审，specs §4.2）：收窄范围后静态声明与已采样本的能力恒全量进帧", async () => {
+  const collected = [];
+  const collectors = [
+    { key: "cpu:system", group: "sys", timeoutMs: 1000, run: async () => ({ state: "ok", quality: "partial", unit: "percent", value: 12 }) },
+  ];
+  const client = rcClient(collectors, (f) => collected.push(f));
+  try {
+    // 先三范围全量采一拍；再收窄到 system，caps 不得丢键
+    client.applyConfig(Object.assign({}, RC_CFG_MIN, { rc: rcRc(["cpu"], ["system", "electron", "plugin"]) }));
+    client.setSubscribed(true);
+    await rcDrain(16);
+    client.applyConfig(Object.assign({}, RC_CFG_MIN, { rc: rcRc(["cpu"], ["system"]) }));
+    await rcDrain(16);
+    const frame = collected.at(-1);
+    assert.ok(frame && frame.v2, "V2 帧在场");
+    assert.deepEqual(Object.keys(frame.v2.s).filter((k) => k.indexOf(":electron") >= 0 || k.indexOf(":plugin") >= 0), [],
+      "收窄范围：陈旧样本不下发");
+    assert.equal(frame.v2.caps["cpu:system"], "partial", "已采样本能力照带（quality partial → partial）");
+    assert.equal(frame.v2.caps["gpu:electron"], "unavailable", "静态声明（gpu:electron）恒在场");
+    assert.equal(frame.v2.caps["temperature:plugin"], "notApplicable", "静态声明（temperature:plugin）恒在场");
+    assert.equal(frame.v2.caps["battery:electron"], "notApplicable", "静态声明（battery:electron）恒在场");
+  } finally {
+    client.dispose();
+  }
 });

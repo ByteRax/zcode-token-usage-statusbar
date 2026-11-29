@@ -96,7 +96,7 @@
 ## §E 外部 lagfix 共存
 
 - **检测信号分类**（只读，`zuRcLagfixDetect()` 渲染端可见信号经 `zuPatchExternal(signals)` 输入）：
-  - 静态安装痕迹：宿主插件登记 `zcode-lagfix@` 前缀、app.asar 内 `lagfix-main.cjs` 注入行/标记（只读检索）、运行目录 `~/.zcode/zcode-lagfix` 运行件、`.lagfix-optout`/pending/锁文件、`settings.json` 镜像。
+  - 静态安装痕迹：宿主插件登记 `zcode-lagfix@` 前缀、app.asar 内 `lagfix-main.cjs` 注入行/标记（只读检索）、运行目录 `~/.zcode/zcode-lagfix` 运行件、`.lagfix-optout`/pending/锁文件、`settings.json` 镜像。主进程 `resmon-lagfix-scan`（每 30 秒随冲突检测拍，2026-11-30）零同步 FS：存在性核对与登记文件读取走 `fs.promises`（ENOENT → false、其它错误 → null、登记文件「非常规文件 / 符号链接 / >1MB」→ null 三条语义逐字不变，`app.asar` 本体仍经 `original-fs` 有界流式读 + 归档身份缓存），慢盘 / 杀软扫描下不再阻塞主进程事件循环。
   - 渲染端占用：`window.__lagfixObs` 及 `__lagfix*` 控制台全局。
   - 方法包装指纹：store `subscribe/loadAllOlder/loadOlder`、`window.setTimeout/setInterval` 已被非本插件包装。
 - **行为**：任一信号为真且不可归属本插件 → 置冲突态，Registry 将全部未安装补丁置 `deferred`（新增宿主补丁暂停）；已由外部包装的目标，安装尝试在 §A 流程第 2 步判 `conflict`，不叠加；观测类能力照常独立运行，不重复高开销观察器与定时器包装。

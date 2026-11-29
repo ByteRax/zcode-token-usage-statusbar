@@ -101,7 +101,12 @@
 
 - ZCode 应用范围（进程树，[app-scope-process-tree.md](app-scope-process-tree.md) §5）平台差异：进程树 macOS `ps -axo`、Linux `/proc` 可得，Windows 没有轻量进程表接口 → 退回仅 Electron 自身进程（`coverage: electron-processes-only`）；进程级网络仅 macOS（`nettop`）；磁盘 I/O macOS（`proc_pid_rusage`，需 Python `ctypes` 与系统 libproc）与 Linux（`/proc/<pid>/io`）；GPU 时间占比仅 macOS（`ioreg` 的每进程累计 GPU 时间是 Apple GPU 驱动的键）。以下 macOS 数字来自 phase0/11 的只读实验。
 - 插件范围平台差异：插件 CPU／内存归属 macOS 为衰减滑动均值（`ps pcpu`）、Linux 精确窗口差分（utime+stime tick）、Windows 100ns 计数差分，一律 partial；一次性短命进程大概率测不到，如实标注不补值；`diskIo:plugin` 仅 Linux 可得。
-- Windows PowerShell 慢车道：一次 spawn 串联多 CIM 查询合并成帧、低频（10–15s）、超时 5s、失败进黑名单（2 次失败 5 分钟）、能力探测一次缓存；只走 CIM 英文类名。
+- Windows PowerShell 慢车道：一次 spawn 串联多 CIM 查询合并成帧、低频（10–15s）、超时 5s、失败进黑名单（2 次失败 5 分钟）、能力探测一次缓存；只走 CIM 英文类名。**同拍合批（2026-11-30 二轮定稿）**：
+  - **单键批逐字直跑**：`RC_WIN_CIM[key]` 原查询串、无标记无包装——Windows 默认配置每拍恰一条 CIM（`network:system`），默认路径的 argv 与合批前逐字节相同（测试锁定）。
+  - **多键批**才合并：首查建批后用 **10ms 真实定时器**收批（依据：PowerShell 单次 300–1500ms，10ms 可忽略；Node 11+ 每个定时器回调后排空微任务，`queueMicrotask` 收批跨不过「各组各自的定时器回调」，已被真实定时器探针证伪）。脚本内顺序执行各查询，流内 `==ZU:<key>` 分节、`!!ZUERR:` 行承载该项错误；Node 侧拆分后每项仍是 `{stdout, stderr, error}` 形状，`rcCimFailure` 分类与调度器退避语义逐字不变。流内 `!!ZUERR` 是脚本正常工作的隔离路径（某项报错只落该项），不触发回退。
+  - **失败回退与粘滞停用**：多键批拆分后任一键缺节 / 输出无任何标记 / 顶层失败（脚本形态在该 PowerShell 上不成立的迹象）→ 本轮对失败键各跑一次原查询串（每批至多回退一轮）并置进程级 `rcCimBatchDisabled`，此后不再合批——异常 PowerShell 最多多付一轮。批超时 = 5s 基数 + 每多一项 +2.5s；采集器自身 `timeoutMs` 兜底不变。
+  - **稳态合批面（如实）**：只有周期相同且相位对齐的组会合批（如 net/io 相位重合时 2 合 1）；不同周期的组只在重合拍合并；订阅首拍 / 可见恢复补采是各组同步连发，全部入批。真实定时器探针（12.6s、win32 替身、注入 200ms 延迟）：BASE 21 次派生（全单键）→ 合批后 **12 次**（1×5 键 + 5×2 键 + 6×单键）；「mock 时钟全对齐 60s 68 → 12」是各组相位完全对齐时的理论上界，不是稳态均值。
+  - Windows 实机未验证（NOT_RUN）：合批脚本在 PowerShell 5.1 的行为（分节标记直出、`2>&1` ErrorRecord 形态）待首跑核对；解析失败自动回退保证最坏情况回到合批前的逐条形态。
 - spawn 延迟与周期匹配：macOS diskIo 复读抖动 12–33ms 建议 5s 而非 2s；network `netstat` 4–6ms 稳定可保 2s；`ps` 17ms 挂在订阅启停之下（want→0 停采）。
 - 命令纪律：全部外部命令 `execFile` 数组参数、禁 shell 拼接、有界输出与超时、abort/kill 清理、不阻塞主线程；不提权、不装驱动/依赖；输出形状用固定 fixture 契约测试锁定（命令缺失/输出变形 → `error` 不崩溃）。
 

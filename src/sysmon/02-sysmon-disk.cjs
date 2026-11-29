@@ -44,18 +44,18 @@ function volNameOf(mount) {
   return base || "";   // Windows 盘符挂载 "C:\" → "C:"（盘符即卷名，平台语义如此）
 }
 /* 项目卷解析：路径前缀粗定位后，POSIX 用 st_dev 精确归卷——macOS firmlink 下 /Users 实际
- * 落在 /System/Volumes/Data（Data 卷），纯路径前缀会错判到系统快照卷。 */
-function pickProjectMount(cands, projectPath) {
+ * 落在 /System/Volumes/Data（Data 卷），纯路径前缀会错判到系统快照卷。2026-11-30 起改走
+ * statWithTimeout（异步、带三层防御）：主进程事件循环零同步 stat；取不到（stat 失败/超时/黑名单）
+ * 逐项跳过、整体回退最长路径前缀，降级语义与同步版逐字一致。 */
+async function pickProjectMount(cands, projectPath) {
   const prefix = longestMountPrefix(cands, projectPath);
   if (process.platform === "win32") return prefix;
-  let pdev = null;
-  try { pdev = fs.statSync(projectPath).dev; } catch (e) { }
-  if (pdev === null || pdev === undefined) return prefix;
+  const pst = await statWithTimeout(projectPath, 1000);
+  if (!pst) return prefix;
   let best = null;
   for (const c of cands) {
-    let dev;
-    try { dev = fs.statSync(c.mount).dev; } catch (e) { continue; }
-    if (dev === pdev && (!best || c.mount.length > best.mount.length)) best = c;
+    const st = await statWithTimeout(c.mount, 1000);
+    if (st && st.dev === pst.dev && (!best || c.mount.length > best.mount.length)) best = c;
   }
   return best || prefix;
 }
@@ -80,10 +80,11 @@ function darwinVolAllowed(mount) {
   return m === "/" || m === "/System/Volumes/Data" ||
     (m.startsWith("/Volumes/") && m !== "/Volumes/Recovery");   // Recovery 为系统噪声卷（若被挂载）
 }
-/* 编排核心（纯函数，供单测注入候选；sampleDisk 枚举后调用）：系统/项目角色标注 → 目标过滤
+/* 编排核心（纯函数，供单测注入候选；sampleDisk 枚举后调用；2026-11-30 起 async——内部补解析走
+ * 异步 pickProjectMount，事件循环零同步 stat）：系统/项目角色标注 → 目标过滤
  * （other 恒过；带角色的卷任一角色开关开着即保留——同卷双角色只关其一时不消失，review M1）
  * → 同挂载去重（Windows 盘符大小写不敏感，review m5）→ 系统卷→项目卷→其余排序 → 上限裁剪。 */
-function pickVolumes(cands, platform, projectPath, cfg, resolvedProject, maxVolumes) {
+async function pickVolumes(cands, platform, projectPath, cfg, resolvedProject, maxVolumes) {
   const useSystem = cfg.systemVol !== false, useProject = cfg.projectVol !== false;
   if (platform !== "win32") {
     const root = cands.find((c) => c.mount === "/");
@@ -91,7 +92,7 @@ function pickVolumes(cands, platform, projectPath, cfg, resolvedProject, maxVolu
   }
   let projectMount = null;
   if (projectPath && typeof projectPath === "string") {
-    const hit = resolvedProject === undefined ? pickProjectMount(cands, projectPath) : resolvedProject;
+    const hit = resolvedProject === undefined ? await pickProjectMount(cands, projectPath) : resolvedProject;
     if (hit) projectMount = hit;
   }
   if (projectMount && projectMount.roles.indexOf("project") < 0) projectMount.roles.push("project");
@@ -249,7 +250,7 @@ async function sampleDisk(projectPath, cfg, projectPaths) {
       if (mount && !mount.roles.includes("project")) mount.roles.push("project");
       projects.push({ path: project, mount: mount ? mount.mount : null });
     }
-    const picked = pickVolumes(cands, process.platform, "", cfg, null, Math.max(MAX_VOLS, Math.min(33, projects.length + 1)));
+    const picked = await pickVolumes(cands, process.platform, "", cfg, null, Math.max(MAX_VOLS, Math.min(33, projects.length + 1)));
     const vols = [];
     for (const c of picked) {
       const st = await statfsWithTimeout(c.mount, STATFS_TIMEOUT_MS);

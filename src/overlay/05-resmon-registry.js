@@ -115,7 +115,8 @@
       metricOrder: order, metricPriority: prio,
       metrics: m, autoCollapse: true, alertPriority: true,
       intervalMs: 5000, diskIntervalMs: 60000, warnColors: true, projectVol: true, systemVol: true,
-      netIntervalMs: 2000, ioIntervalMs: 5000, dirScanIntervalMs: 120000, gpuIntervalMs: 5000, tempIntervalMs: 10000, batteryIntervalMs: 30000,
+      netIntervalMs: 5000,   // 2026-11-30 起 5s（对齐 cpu 拍合并推帧）；下限 2000 保留，老配置显式存过的 2000 不重置
+      ioIntervalMs: 5000, dirScanIntervalMs: 120000, gpuIntervalMs: 5000, tempIntervalMs: 10000, batteryIntervalMs: 30000,
       procNetIntervalMs: 10000,
       history: true,
       thresholds: { cpuWarn: 80, cpuCrit: 90, memWarn: 85, memCrit: 90, diskFreeWarn: 15, diskFreeCrit: 10, warnMs: 50, badMs: 100, batteryLow: 20 },
@@ -221,17 +222,39 @@
     return out;
   }
   function zuRcCfg() { return state.sysmonCfg; }
-  /* 采集需求块：metrics 是顶部展示门，不参与采样（§D「详情有需求才采集」）——details=true
-   * （Tooltip 打开）时上报全部注册指标（11 个规范 id，mem/disk 别名不进列表），否则只报已启用。 */
+  /* 采集需求块：metrics 是顶部展示门，不参与采样（§D「详情有需求才采集」）——details=false
+   * 只报已启用；details=true（Tooltip 打开）时总览与三范围详情 Tab 上报全部注册指标（11 个规范 id，
+   * mem/disk 别名不进列表；详情面旁路顶部展示门：趋势选择器可访未启用项、详情 Tab 全指标渲染），
+   * 性能 / 诊断 Tab 全部本地数据、只报已启用（不额外要求主进程采集）。
+   * scopes（2026-11-30 空载治理）：details=false 且设置页不在场时只报顶栏实际展示的范围（zuRcTopScopesFor），
+   * 主进程不再为未展示范围后台跑 nettop / ps 进程树 / 目录扫描；details=true 按 Tab 懒订阅（总规格 §4.2）：
+   * 总览本来就全显示、恢复全部启用范围；system/electron/plugin 详情 Tab 只报该 Tab 范围叠加顶栏展示所需；
+   * 性能 / 诊断 Tab 只保顶栏展示所需；⚙ 设置页打开（zuRcSetPanelOpen，三皮肤卡实值预览与「当前能力」
+   * 要读全部启用范围）恒恢复全部启用范围。已知取舍：默认悬停打开的是总览 Tab，「悬停瞬间」的派生量
+   * 不因此减少；从详情 Tab 离开再进别的范围要等 ≤ 一个采集周期出数。切范围 / 切 Tab 走
+   * sysmonWantRecalc 重发 → syncExtras 立即补采首拍。 */
   function zuRcRcBlock(cfg, details) {
     var ids = [], i;
-    if (details) {
-      for (i = 0; i < ZU_RC_METRICS.length; i++) ids.push(ZU_RC_METRICS[i].id);
-    } else {
-      for (i = 0; i < ZU_RC_METRICS.length; i++) if (cfg.metrics[ZU_RC_METRICS[i].id]) ids.push(ZU_RC_METRICS[i].id);
+    var tab = details && typeof zuRcTipActiveTab === "function" ? String(zuRcTipActiveTab() || "overview") : "overview";   // Tooltip 分片缺席（切片沙箱）按总览处理（旧行为）
+    var enabledOnly = !details || tab === "performance" || tab === "diagnostics";
+    for (i = 0; i < ZU_RC_METRICS.length; i++) {
+      if (enabledOnly && !cfg.metrics[ZU_RC_METRICS[i].id]) continue;
+      ids.push(ZU_RC_METRICS[i].id);
     }
+    var scopes = null;
+    var panelOpen = typeof zuRcSetPanelOpen === "function" && zuRcSetPanelOpen();   // ⚙ 设置页是 V2 全范围消费者（总规格 §4.2）
+    var top = typeof zuRcTopScopesFor === "function" ? zuRcTopScopesFor(cfg) : null;
+    if (!top || !top.length) top = null;
+    if (details || panelOpen) {
+      if (panelOpen || !top || tab === "overview") scopes = cfg.enabledScopes.slice();   // 设置页 / 总览：全部启用范围
+      else if (tab === "system" || tab === "electron" || tab === "plugin") {
+        scopes = top.slice();   // 详情 Tab：该 Tab 范围 + 顶栏展示所需（顶栏可能与 Tab 不同范围）
+        if (cfg.enabledScopes.indexOf(tab) >= 0 && scopes.indexOf(tab) < 0) scopes.push(tab);
+      } else scopes = top.slice();   // performance / diagnostics：全部本地数据，只保顶栏展示所需
+    } else if (top) scopes = top;
+    if (!scopes || !scopes.length) scopes = cfg.enabledScopes.slice();   // 顶栏分片缺席（切片沙箱）时退回旧行为
     return {
-      proto: 2, metrics: ids, scopes: cfg.enabledScopes.slice(),
+      proto: 2, metrics: ids, scopes: scopes,
       intervals: {
         cpu: cfg.intervalMs, disk: cfg.diskIntervalMs, dirs: cfg.dirScanIntervalMs, net: cfg.netIntervalMs,
         io: cfg.ioIntervalMs, gpu: cfg.gpuIntervalMs, temp: cfg.tempIntervalMs, batt: cfg.batteryIntervalMs, pnet: cfg.procNetIntervalMs

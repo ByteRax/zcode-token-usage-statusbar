@@ -39,7 +39,16 @@ async function startClient(t, frames, metrics, details) {
   client.applyConfig({ rc: { proto: 2, metrics, scopes: ["system"], intervals: INTERVALS, details: details === true } }, "");
   client.setSubscribed(true);
   await settle();
+  await tickWin(t, 0);   // CIM 合批收批窗（生产为 10ms 真实定时器；mock 夹具推进一步）
   return client;
+}
+
+/* CIM 收批窗（生产 10ms 真实定时器）的夹具推进：组拍 tick 后再推进一步让批起跑（测试适配，非生产行为） */
+async function tickWin(t, ms) {
+  if (ms > 0) t.mock.timers.tick(ms);
+  await settle();
+  t.mock.timers.tick(10);   // CIM 收批窗（生产 10ms 真实定时器）：组拍后推进一步让批起跑（测试适配，非生产行为）
+  await settle();
 }
 
 /* ---------- fixtures（macOS 部分裁剪自真机输出） ---------- */
@@ -232,7 +241,7 @@ test("network:system darwin——首拍 loading、次拍速率与累计、只统
     assert.deepStrictEqual(s.detail.ifaces.map((x) => x.id).sort(), ["en0", "en1", "en7"]);   // lo0/anpi/bridge/awdl/utun 不进主值
 
     sleepReal(100);
-    t.mock.timers.tick(2000);
+    await tickWin(t, 2000);
     await settle();
     s = client.samples()["network:system"];
     assert.strictEqual(s.state, "ok");
@@ -248,7 +257,7 @@ test("network:system darwin——首拍 loading、次拍速率与累计、只统
     assert.strictEqual(en7.rx, 0);   // 计数未变：有效 0
 
     sleepReal(50);   // 拍间给真实单调钟留间隔：同毫秒内差分门会按 loading 重置
-    t.mock.timers.tick(2000);
+    await tickWin(t, 2000);
     await settle();
     s = client.samples()["network:system"];
     assert.strictEqual(s.state, "ok");
@@ -273,7 +282,7 @@ test("network:system darwin——命令失败 error 短码、退避窗口内不�
     assert.strictEqual(s.state, "error");
     assert.strictEqual(s.reason, "netstat-failed");
     const at = s.sampledAt;
-    t.mock.timers.tick(2000);
+    await tickWin(t, 2000);
     await settle();
     assert.strictEqual(client.samples()["network:system"].sampledAt, at);   // 调度器退避：本拍跳过
     assert.strictEqual(client.samples()["network:system"].state, "error");
@@ -296,7 +305,7 @@ test("network:system linux——/proc/net/dev 排除 lo/veth*/docker0，速率�
     assert.strictEqual(s.values.rxTotal, 126543265679 + 5242880);
 
     sleepReal(100);
-    t.mock.timers.tick(2000);
+    await tickWin(t, 2000);
     await settle();
     s = client.samples()["network:system"];
     assert.strictEqual(s.state, "ok");
@@ -320,7 +329,7 @@ test("network:system win32——CIM 排除 Loopback/isatap/TAP/vEthernet；类�
     assert.strictEqual(s.source, "cim-network");
     assert.deepStrictEqual(s.detail.ifaces.map((x) => x.id).sort(), ["Intel(R) Ethernet Connection I219", "Wi-Fi 2"]);
     sleepReal(100);
-    t.mock.timers.tick(2000);
+    await tickWin(t, 2000);
     await settle();
     s = client.samples()["network:system"];
     assert.strictEqual(s.state, "ok");
@@ -360,7 +369,7 @@ test("diskIo:system darwin——磁盘镜像实例不入主值，ioreg 差分速
     assert.deepStrictEqual(s.detail.devices, [{ id: "APPLE SSD AP1024Z Media", readTotal: 13191109808128, writeTotal: 3608045506560 }]);
 
     sleepReal(100);
-    t.mock.timers.tick(5000);
+    await tickWin(t, 5000);
     await settle();
     s = client.samples()["diskIo:system"];
     assert.strictEqual(s.state, "ok");
@@ -390,7 +399,7 @@ test("diskIo:system linux——/proc/diskstats 只聚合顶层设备（跳过分
       { id: "nvme0n1", readTotal: 20000 * 512, writeTotal: 8000 * 512 },
     ]);
     sleepReal(100);
-    t.mock.timers.tick(5000);
+    await tickWin(t, 5000);
     await settle();
     s = client.samples()["diskIo:system"];
     assert.strictEqual(s.state, "ok");
@@ -413,7 +422,7 @@ test("diskIo:system win32——_Total 实例不参与求和", async (t) => {
     assert.strictEqual(s.source, "cim-physicaldisk");
     assert.strictEqual(s.values.readTotal, 321768143872 + 10240000);   // _Total 行被排除
     sleepReal(100);
-    t.mock.timers.tick(5000);
+    await tickWin(t, 5000);
     await settle();
     s = client.samples()["diskIo:system"];
     assert.strictEqual(s.state, "ok");
@@ -699,7 +708,7 @@ test("uptime:system——os.uptime 秒与 bootWallMs 反推", async (t) => {
     assert.strictEqual(s.source, "os.uptime");
     const boot = s.values.bootWallMs;
     assert.ok(Math.abs(boot - (Date.now() - s.value * 1000)) < 1000);
-    t.mock.timers.tick(600);   // 冲刷合并窗：sys 组的 markDirty 在 500ms 窗口内合并成一帧
+    await tickWin(t, 600);   // 冲刷合并窗：sys 组的 markDirty 在 500ms 窗口内合并成一帧
     await settle();
     assert.ok(frames.some((f) => f.v2 && f.v2.s["uptime:system"]));
   } finally {
@@ -716,7 +725,7 @@ test("ctx.details=false 时样本与帧都不带 detail", async (t) => {
   const client = await startClient(t, frames, ["network", "gpu"], false);
   try {
     sleepReal(50);   // 拍间给真实单调钟留间隔：同毫秒内差分门会按 loading 重置
-    t.mock.timers.tick(2000);
+    await tickWin(t, 2000);
     await settle();
     const net = client.samples()["network:system"];
     assert.strictEqual(net.state, "ok");
@@ -762,7 +771,7 @@ test("全采集器样本经 mkSample 归一：state 枚举、无假 0、loading 
     assert.ok(samples["battery:system"].values.powerW > 0);
     assert.strictEqual(samples["processes:system"].state, "ok");
     assert.strictEqual(samples["uptime:system"].state, "ok");
-    t.mock.timers.tick(600);   // 冲刷合并窗：窗口内的各组脏样本合并到同一帧再断言 caps
+    await tickWin(t, 600);   // 冲刷合并窗：窗口内的各组脏样本合并到同一帧再断言 caps
     await settle();
     const f = frames.map((x) => x.v2).filter(Boolean).pop();
     assert.ok(f.seq >= 1);
@@ -780,13 +789,201 @@ test("真机冒烟：七采集器真实采样（ZUSAGE_SYSMON_REAL=1 才跑）",
   const client = await startClient(t, frames, V2_ALL, true);
   try {
     sleepReal(100);
-    t.mock.timers.tick(5000);
+    await tickWin(t, 5000);
     await settle();
     const samples = client.samples();
     for (const key of V2_ALL.map((m) => m + ":system")) {
       assert.ok(samples[key], key + " 无样本");
       assert.ok(["loading", "ok", "error", "unavailable", "notApplicable"].indexOf(samples[key].state) >= 0, key + ": " + samples[key].state);
     }
+  } finally {
+    client.dispose();
+    t.mock.timers.reset();
+  }
+});
+
+/* ---------- Windows CIM 同拍合批（2026-11-30 空载治理；specs/resource-metrics.md §4 慢车道）----------
+ * 「同一拍」= 同一宏任务：net/io/gpu/batt/sys 各组的 CIM 采集器在同一拍并发启动时合并为一次
+ * PowerShell 调用；拆分后每项仍是 {stdout, stderr, error} 形状，rcCimFailure 分类与退避语义不变。 */
+function winBatchRun(calls) {
+  return {
+    platform: "win32",
+    run: async (cmd, args) => {
+      assert.strictEqual(cmd, "powershell");
+      assert.deepStrictEqual(args.slice(0, 5), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]);
+      const q = args[5] || "";
+      calls.scripts.push(q);
+      if (calls.topErr) return { error: calls.topErr, stdout: "", stderr: calls.topErrText || "boom" };
+      const want = [
+        ["network", "Tcpip_NetworkInterface", "en0|1000|2000"],
+        ["diskIo", "PerfDisk_PhysicalDisk", "0 C:|100|200"],
+        ["gpu", "GPUPerformanceCounters_GPUEngine", "engtype_3D|5"],
+        ["battery", "Win32_Battery", "80|2|120"],
+        ["os", "Win32_OperatingSystem", "512"],
+      ].filter((x) => q.indexOf(x[1]) >= 0);
+      if (!want.length) throw new Error("unexpected script: " + q.slice(0, 80));
+      const out = want.map(([k, , rows]) => {
+        const fail = (calls.fails || {})[k];
+        if (fail === "notfound") return "==ZU:" + k + "\n!!ZUERR:Get-CimInstance : The class 'X' not found in the specified namespace.";
+        if (fail === "err") return "==ZU:" + k + "\n!!ZUERR:disk write fault";
+        return "==ZU:" + k + "\n" + rows;
+      }).join("\n") + "\n";
+      return { error: null, stdout: out, stderr: "" };
+    },
+  };
+}
+const CIM_BATCH_METRICS = ["network", "diskIo", "gpu", "battery", "processes"];
+
+test("CIM 同拍合批：五组采集器一拍只起一次 PowerShell，脚本含全部分节标记，各项解析结果不变", async (t) => {
+  const calls = { scripts: [] };
+  useIo(t, winBatchRun(calls));
+  const frames = [];
+  const client = await startClient(t, frames, CIM_BATCH_METRICS, true);
+  try {
+    await settle();
+    assert.strictEqual(calls.scripts.length, 1, "同一拍的五个 CIM 查询合并为一次 PowerShell 派生");
+    for (const k of ["network", "diskIo", "gpu", "battery", "os"]) {
+      assert.ok(calls.scripts[0].indexOf("==ZU:" + k) >= 0, "脚本含分节标记 " + k);
+    }
+    const s = client.samples();
+    assert.strictEqual(s["network:system"].state, "loading");   // 差分基线拍
+    assert.strictEqual(s["diskIo:system"].state, "loading");
+    assert.strictEqual(s["gpu:system"].state, "ok");
+    assert.strictEqual(s["gpu:system"].value, 5);
+    assert.strictEqual(s["battery:system"].state, "ok");
+    assert.strictEqual(s["battery:system"].value, 80);
+    assert.strictEqual(s["processes:system"].state, "ok");
+    assert.strictEqual(s["processes:system"].value, 512);
+    assert.strictEqual(s["network:system"].source, "cim-network");
+    assert.strictEqual(s["diskIo:system"].source, "cim-physicaldisk");
+  } finally {
+    client.dispose();
+    t.mock.timers.reset();
+  }
+});
+
+test("CIM 合批失败隔离：单项 not found → 该项 unavailable+retryMs，其余项照常 ok；顶层失败全批 error", async (t) => {
+  const calls = { scripts: [], fails: { diskIo: "notfound", gpu: "err" } };
+  useIo(t, winBatchRun(calls));
+  const frames = [];
+  const client = await startClient(t, frames, CIM_BATCH_METRICS, true);
+  try {
+    await settle();
+    assert.strictEqual(calls.scripts.length, 1, "仍是一次派生");
+    const s = client.samples();
+    assert.strictEqual(s["network:system"].state, "loading");
+    assert.strictEqual(s["diskIo:system"].state, "unavailable", "not found 只拖垮 diskIo 自己");
+    assert.strictEqual(s["diskIo:system"].reason, "cim-unavailable");
+    assert.strictEqual(s["diskIo:system"].retryMs, 600000);
+    assert.strictEqual(s["gpu:system"].state, "error", "其余失败仍按 error 走调度器退避");
+    assert.strictEqual(s["gpu:system"].reason, "cim-failed");
+    assert.strictEqual(s["battery:system"].state, "ok");
+    assert.strictEqual(s["processes:system"].state, "ok");
+  } finally {
+    client.dispose();
+    t.mock.timers.reset();
+  }
+  const top = { scripts: [], topErr: new Error("exit 1"), topErrText: "Get-CimInstance : The class 'X' not found in the specified namespace." };
+  useIo(t, winBatchRun(top));
+  const frames2 = [];
+  const client2 = await startClient(t, frames2, CIM_BATCH_METRICS, true);
+  try {
+    await settle();
+    const s2 = client2.samples();
+    assert.strictEqual(s2["network:system"].state, "unavailable", "顶层失败带 stderr 文本全批透传（分类语义逐字不变）");
+    assert.strictEqual(s2["network:system"].reason, "cim-unavailable");
+    assert.strictEqual(s2["battery:system"].state, "unavailable");
+  } finally {
+    client2.dispose();
+    t.mock.timers.reset();
+  }
+});
+
+test("CIM 合批 fail-closed：多键输出缺分节标记 → 缺的键按 error，不猜归属；单键无标记整段直通", async (t) => {
+  const split = mod._internals.rcSplitCimBatch
+    || (() => { throw new Error("rcSplitCimBatch 未导出"); });
+  const keys = ["network", "diskIo", "gpu"];
+  const missing = split("==ZU:network\nen0|1|2\n", "", null, keys);
+  assert.strictEqual(missing.network.error, null);
+  assert.strictEqual(missing.diskIo.error.message, "cim-batch-section-missing", "缺节 = error（fail-closed）");
+  assert.strictEqual(missing.gpu.error.message, "cim-batch-section-missing");
+  /* 单键批 2026-11-30 二轮起走原查询串直跑（rcCimBatchStart 单键分支），不再进拆分器——
+   * 「无标记整段直通」的契约由「CIM 单键批逐字节原形态」用例在 argv 层锁定 */
+  const single = split("en0|1|2\n", "", null, ["network"]);
+  assert.strictEqual(single.network.error.message, "cim-batch-section-missing", "拆分器对无标记输出一律 fail-closed（单键批不经此路径）");
+  const top = split("", "boom", new Error("exit 1"), ["network", "diskIo"]);
+  assert.strictEqual(top.network.error.message, "exit 1", "顶层失败原 error 透传全批");
+  assert.strictEqual(top.diskIo.stderr, "boom");
+});
+
+/* ---------- 主控审查二轮（2026-11-30）：真实定时器收批窗、单键批逐字节原形态、多键批失败回退与粘滞停用 ---------- */
+test("CIM 单键批逐字节原形态：默认配置路径的 argv 与合批前完全相同（无标记无包装）", async (t) => {
+  mod._internals.rcCimBatchReset();   // 前序用例可能已置粘滞；本用例断言的是单键路径本身
+  const calls = { scripts: [] };
+  useIo(t, winBatchRun(calls));
+  const frames = [];
+  const client = await startClient(t, frames, ["network"], true);   // 默认指标里只有 network 是 CIM
+  try {
+    await settle();
+    assert.strictEqual(calls.scripts.length, 1);
+    assert.strictEqual(calls.scripts[0], mod._internals.RC_WIN_CIM.network,
+      "单键批 = 原查询串逐字（rcCimBatchScript 的标记/包装不得碰默认路径）");
+    const s = client.samples()["network:system"];
+    assert.strictEqual(s.state, "loading");
+    assert.strictEqual(s.source, "cim-network");
+  } finally {
+    client.dispose();
+    t.mock.timers.reset();
+  }
+});
+test("CIM 多键批回退与粘滞停用：无标记输出 → 本轮失败键逐条原样重跑（argv=原查询串），此后不再合批", async (t) => {
+  mod._internals.rcCimBatchReset();   // 粘滞是进程级单向：先复位（前序用例的顶层失败段可能已置位）
+  const calls = { scripts: [] };
+  useIo(t, {
+    platform: "win32",
+    run: async (cmd, args) => {
+      assert.strictEqual(cmd, "powershell");
+      const q = args[5] || "";
+      calls.scripts.push(q);
+      if (q.indexOf("==ZU:") >= 0) return { error: null, stdout: "en0|1000|2000\n", stderr: "" };   // 多键批给无标记输出（脚本形态不成立）
+      const want = [
+        ["network", "Tcpip_NetworkInterface", "en0|1000|2000"],
+        ["diskIo", "PerfDisk_PhysicalDisk", "0 C:|100|200"],
+        ["gpu", "GPUPerformanceCounters_GPUEngine", "engtype_3D|5"],
+        ["battery", "Win32_Battery", "80|2|120"],
+        ["os", "Win32_OperatingSystem", "512"],
+      ].find((x) => q.indexOf(x[1]) >= 0);
+      if (!want) throw new Error("unexpected raw query: " + q.slice(0, 60));
+      return { error: null, stdout: want[2] + "\n", stderr: "" };
+    },
+  });
+  const frames = [];
+  const client = await startClient(t, frames, CIM_BATCH_METRICS, true);
+  try {
+    await settle();
+    assert.ok(calls.scripts[0].indexOf("==ZU:") >= 0, "首拍是多键脚本（含分节标记）");
+    const raws = calls.scripts.slice(1).filter((q) => q.indexOf("==ZU:") < 0);
+    assert.strictEqual(raws.length, CIM_BATCH_METRICS.length, "五个键本轮各跑一次原查询串（每批至多回退一轮）");
+    for (const key of CIM_BATCH_METRICS) {
+      const metric = key === "processes" ? "os" : key;
+      assert.ok(raws.indexOf(mod._internals.RC_WIN_CIM[metric]) >= 0, "回退 argv = 原查询串逐字：" + metric);
+    }
+    const s = client.samples();
+    assert.strictEqual(s["network:system"].state, "loading");   // 回退结果照常解析入库
+    assert.strictEqual(s["battery:system"].state, "ok");
+    assert.strictEqual(s["processes:system"].state, "ok");
+    const at = calls.scripts.length;
+    sleepReal(50);
+    await tickWin(t, 30100);   // 跨过各组的首个重拍（batt 30s 拍也在内）：mock tick 同步触发，重排在 tick 后落地，故每 tickWin 每组恰一拍
+    await settle();
+    const next = calls.scripts.slice(at);
+    const RCX = mod._internals.RC_WIN_CIM;
+    const present = ["network", "diskIo", "gpu", "battery", "processes"].map(function (m) {
+      const q = RCX[m === "processes" ? "os" : m];
+      return m + ":" + next.filter(function (x) { return x.indexOf(q) >= 0; }).length;
+    }).join(",");
+    assert.ok(next.length >= CIM_BATCH_METRICS.length, "下一拍照常采集 next=" + next.length + " [" + present + "]");
+    assert.ok(next.every((q) => q.indexOf("==ZU:") < 0), "粘滞停用：后续拍全部原查询串，不再合批");
   } finally {
     client.dispose();
     t.mock.timers.reset();
