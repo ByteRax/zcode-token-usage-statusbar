@@ -2014,10 +2014,10 @@ function resmonReportSweep(dir) {
 }
 function resmonReportSave(text) {
   const dir = path.join(HERE, "resmon-reports");
-  if (Buffer.byteLength(text, "utf8") > RESMON_REPORT_MAX_BYTES) throw new Error("report too large");
   /* 与日志链同强度的兜底脱敏（2026-11-30 审查）：渲染端 zuRcScrub 是单层且弱于主进程版（缺 UNC/正斜杠
    * 盘符/含空格续并），落盘前统一再过一遍主进程 resmonScrubPaths；已脱敏文本幂等无害。 */
   const clean = resmonScrubPaths(String(text));
+  if (Buffer.byteLength(clean, "utf8") > RESMON_REPORT_MAX_BYTES) throw new Error("report too large");   // 门落在实际写盘的字节上（占位符可能比被替换段长；入参原文门已在 handleResmonRequest 拦过）
   fs.mkdirSync(dir, { recursive: true });
   if (!resmonReportRootOk(dir)) throw new Error("report dir is not a plain directory");   // 被符号链接占据：不往别处写
   const stamp = resmonTsString(Date.now());
