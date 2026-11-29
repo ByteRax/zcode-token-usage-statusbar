@@ -1,15 +1,22 @@
 # -*- coding: utf-8 -*-
-"""scripts/check_all.py 的行为测试：输出解析、通配展开、退出码汇总，全部用替身，不起真实测试进程。
+"""scripts/check_all.py 的行为测试：输出解析、通配展开、退出码汇总、看门狗。除一条真实失控进程外全部用替身。
 
 契约见 specs/dev-loop-speed.md：任一步失败即非零退出；--list 不起子进程；子进程起不来算那一条失败；
-子进程输出按字节读、UTF-8 解不开再按区域代码页解；Node 子进程自带 ELECTRON_RUN_AS_NODE=1。
+子进程输出按字节读、UTF-8 解不开再按区域代码页解；Node 子进程自带 ELECTRON_RUN_AS_NODE=1；
+看门狗按父子关系盯整棵进程树，任一进程超限即整树终止；--guard 透传退出码、被终止为 3。
 """
 import contextlib
 import io
+import itertools
 import os
+import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -68,16 +75,82 @@ def _proc(code, out="", err=""):
 
 
 class _FakeProc:
-    def __init__(self, code):
-        self.code = code
+    """立刻以 code 退出的测试进程。alive 是它被看到退出之前扛住的 poll 次数（让看门狗来得及采样）；
+    pid 默认取真实进程表里不会有的数，看门狗即使真的取到进程表也找不到它的后代。"""
 
-    def wait(self):
+    def __init__(self, code, pid=999_001, alive=0):
+        self.code, self.pid, self.polls = code, pid, alive
+        self.returncode = None
+
+    def poll(self):
+        if self.polls > 0:
+            self.polls -= 1
+            return None
+        self.returncode = self.code
         return self.code
 
+    def wait(self, timeout=None):
+        return self.poll()
 
-def _fake_popen(outputs, raw=None):
+    def kill(self):
+        self.returncode = -9
+
+
+class _LiveProc:
+    """一直活着、直到被 kill() 才以 SIGKILL 的退出码收场的测试进程：失控测试的替身。"""
+
+    def __init__(self, pid):
+        self.pid, self.returncode, self.killed = pid, None, False
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        return self.poll()
+
+    def kill(self):
+        self.killed = True
+        self.returncode = -9
+
+
+class _InterruptedProc(_LiveProc):
+    """第 raise_at 次 poll 抛 KeyboardInterrupt：等测试时用户按了 Ctrl-C。"""
+
+    def __init__(self, pid, raise_at):
+        super().__init__(pid)
+        self.raise_at = raise_at
+
+    def poll(self):
+        self.raise_at -= 1
+        if self.raise_at == 0:
+            raise KeyboardInterrupt
+        return super().poll()
+
+
+class _StuckProc(_LiveProc):
+    """杀不动的进程：kill() 之后 poll() 仍是 None、wait() 超时——卡在内核里的进程在真正死透之前就是这样。"""
+
+    def kill(self):
+        pass
+
+    def wait(self, timeout=None):
+        raise subprocess.TimeoutExpired("stuck", timeout or 0)
+
+
+def _sleep_guard(limit=50):
+    """替下 time.sleep：看门狗循环采样超过 limit 次还没收敛就让用例红掉，而不是挂住整个测试进程。"""
+    calls = []
+
+    def sleep(seconds):
+        calls.append(seconds)
+        assert len(calls) <= limit, f"看门狗循环采样 {limit} 次后仍在转：终止没有落地，或者进程一直没退出"
+    return sleep
+
+
+def _fake_popen(outputs, raw=None, procs=None):
     """outputs：{"node-test": (退出码, 文本), "python-test": (退出码, 文本)}，记录被启动的套件；
-    raw：{"python-test": 字节} 时改按原始字节写（模拟按 GBK 写管道的子进程）。"""
+    raw：{"python-test": 字节} 时改按原始字节写（模拟按 GBK 写管道的子进程）；
+    procs：{"node-test": 进程替身} 时该套件改用指定的替身。"""
     started, envs = [], []
 
     def popen(cmd, cwd, stdout, stderr, env, creationflags):
@@ -90,8 +163,43 @@ def _fake_popen(outputs, raw=None):
             stdout.write(outputs[key][1])
             stdout.flush()
         started.append(key)
-        return _FakeProc(outputs[key][0])
+        return (procs or {}).get(key) or _FakeProc(outputs[key][0])
     return popen, started, envs
+
+
+def _wait_for_child(ppid, suffix, timeout=10.0):
+    """在真实进程表里等 ppid 的、命令以 suffix 结尾的直接子进程出现，返回它的 pid；超时返回 None。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for pid, parent, _, command in check_all.ps_table() or []:
+            if parent == ppid and command.endswith(suffix):
+                return pid
+        time.sleep(0.05)
+    return None
+
+
+def _kill_recorder():
+    """替下 os.kill：返回 (被 SIGKILL 的 pid 列表, 补丁)。"""
+    killed = []
+    return killed, mock.patch.object(check_all, "_kill", side_effect=killed.append)
+
+
+GREEN = {"node-test": (0, "# tests 1\n# pass 1\n# fail 0\n# skipped 0\n"),
+         "python-test": (0, "Ran 1 test in 0.001s\n\nOK\n")}
+RUNNER, CHILD, GRANDCHILD, STRANGER, ORPHAN = 700001, 700002, 700003, 700004, 700005
+PY_ROOT, PY_CHILD = 800001, 800002
+# node --test 运行器的进程树：每个测试文件一个子进程。另有两个大进程不属于这棵树——命令一样的那个，
+# 和根已死、被过继给 launchd 的旧子进程——看门狗都认不出来，也不该去杀
+WATCH_TABLE = [
+    (RUNNER, 1, 50_000, "node --test a.test.cjs b.test.cjs"),
+    (CHILD, RUNNER, 300_000, "node a.test.cjs"),
+    (GRANDCHILD, CHILD, 2_600_000, "node --test-name-pattern=x b.test.cjs"),
+    (STRANGER, 1, 9_000_000, "node b.test.cjs"),
+    (ORPHAN, 1, 9_000_000, "node old-child.test.cjs"),
+]
+PY_TABLE = WATCH_TABLE + [(PY_ROOT, 1, 120_000, "python -m unittest"), (PY_CHILD, PY_ROOT, 1_000, "python child")]
+# 同样两棵树，但都在上限以内
+LEAN_TABLE = [WATCH_TABLE[0], WATCH_TABLE[1], PY_TABLE[-2], PY_TABLE[-1]]
 
 
 class CheckAllParseTests(unittest.TestCase):
@@ -173,16 +281,40 @@ class CheckAllParseTests(unittest.TestCase):
         self.assertEqual(py[2][:5], [check_all.sys.executable, "-B", "-m", "unittest", "discover"])
 
 
-class CheckAllMainTests(unittest.TestCase):
+_TERMINATE_SIGNALS = tuple(getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name))
+
+
+class _HandlerLeakGuard:
+    """直调 check_all.main() 的用例类共用。main() 第一行就给本进程装 SIGTERM / SIGHUP 处理器：测试跑在 unittest
+    进程里，哪一处漏打 _install_terminate_handlers 的空桩，处理器就泄漏给同一进程里后面的全部用例
+    （discover 把所有模块跑在同一个进程里，运行器收到 SIGTERM 会从「被信号终止」变成一段 traceback）。"""
+
+    def setUp(self):
+        before = [signal.getsignal(sig) for sig in _TERMINATE_SIGNALS]
+        super().setUp()
+        self.addCleanup(self._restoreHandlers, before)
+
+    def _restoreHandlers(self, before):
+        leaked = []
+        for sig, handler in zip(_TERMINATE_SIGNALS, before):
+            if signal.getsignal(sig) is not handler:
+                leaked.append(sig)
+                signal.signal(sig, handler)
+        self.assertEqual(leaked, [], "本用例给测试进程装上了 SIGTERM / SIGHUP 处理器：直调 check_all.main() 要打 _install_terminate_handlers 的空桩")
+
+
+class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         patcher = mock.patch.object(check_all.tempfile, "mkdtemp", return_value=self._tmp.name)
         patcher.start()
         self.addCleanup(patcher.stop)
+        super().setUp()
 
-    def _run(self, argv, quick_outputs=(), test_outputs=None, raw=None):
-        """quick_outputs：快检查各命令的 (退出码, 输出)，按调用顺序取；缺省全过。"""
+    def _run(self, argv, quick_outputs=(), test_outputs=None, raw=None, table=False, procs=None):
+        """quick_outputs：快检查各命令的 (退出码, 输出)，按调用顺序取；缺省全过。
+        table：喂给看门狗的进程表；False 表示不碰 ps_table（既有用例的进程替身 pid 取不到，等于没看门狗）。"""
         out = io.StringIO()
         queue = list(quick_outputs)
         calls = []
@@ -192,8 +324,14 @@ class CheckAllMainTests(unittest.TestCase):
             code, text = queue.pop(0) if queue else (0, "")
             return _proc(code, text, "")
 
-        popen, started, envs = _fake_popen(test_outputs or {}, raw)
-        with contextlib.redirect_stdout(out):
+        popen, started, envs = _fake_popen(test_outputs or {}, raw, procs)
+        patches = [mock.patch.object(check_all, "_sleep", _sleep_guard()),
+                   mock.patch.object(check_all, "_install_terminate_handlers")]   # 单测跑在测试进程里：不真给它装信号处理器
+        if table is not False:
+            patches.append(mock.patch.object(check_all, "ps_table", return_value=table))
+        with contextlib.redirect_stdout(out), contextlib.ExitStack() as stack:
+            for patcher in patches:
+                stack.enter_context(patcher)
             code = check_all.main(list(argv), run=run, popen=popen)
         return code, out.getvalue(), calls, started, envs
 
@@ -285,7 +423,7 @@ class CheckAllMainTests(unittest.TestCase):
         def missing(cmd, cwd, capture_output, env, creationflags):
             raise FileNotFoundError(2, "系统找不到指定的文件。", "node")
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        with mock.patch.object(check_all, "_install_terminate_handlers"), contextlib.redirect_stdout(out):   # 单测跑在测试进程里：不真给它装信号处理器
             code = check_all.main(["--quick"], run=missing, popen=None)
         self.assertEqual(code, 1)
         self.assertIn("[失败] node --check overlay.js", out.getvalue())
@@ -362,6 +500,314 @@ class CheckAllMainTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(out.count("    - case "), check_all.MAX_FAILURE_NAMES)
         self.assertIn(f"…另有 5 个", out)
+
+    def test_one_fat_grandchild_terminates_the_whole_suite_tree(self):
+        # 2026-11-28：node --test 的测试子进程失控，只盯运行器看不到它，只杀运行器它还会被过继给 launchd 继续跑
+        killed, recorder = _kill_recorder()
+        with recorder:
+            code, out, _, started, _ = self._run([], test_outputs=GREEN, table=WATCH_TABLE,
+                                                 procs={"node-test": _LiveProc(RUNNER)})
+        self.assertEqual((code, started), (1, ["node-test", "python-test"]))
+        self.assertIn("[失败] node --test：pid 700003 常驻内存 2539 MB 超过上限 2048 MB（…node --test-name-pattern=x "
+                      "b.test.cjs），已整树终止——疑似失控测试，本次没跑完，下面的计数不可信", out)
+        self.assertIn("[失败] node --test：共 1，失败 0，跳过 0，退出码 -9，用时 0 秒，内存峰值 2539 MB", out)
+        self.assertEqual({CHILD, GRANDCHILD} - set(killed), set(), "子进程与孙进程都要杀")
+        self.assertTrue({STRANGER, ORPHAN}.isdisjoint(killed), "不属于这棵树的进程不碰")
+        self.assertIn("有失败", out)
+
+    def test_tree_is_cleared_before_the_root_is_killed(self):
+        # 根先死，后代就被过继给 launchd、再也认不出来：后代（按进程表杀的）必须排在根（proc.kill）之前
+        killed, recorder = _kill_recorder()
+        root = _LiveProc(RUNNER)
+        real_kill = root.kill
+        root.kill = lambda: (killed.append(RUNNER), real_kill())
+        with recorder:
+            code, out, _, _, _ = self._run([], test_outputs=GREEN, table=WATCH_TABLE, procs={"node-test": root})
+        self.assertEqual(code, 1)
+        self.assertIn("已整树终止", out)
+        self.assertEqual(killed[-1], RUNNER, "根排最后：它之前的都应是后代")
+        self.assertEqual((killed.count(RUNNER), set(killed[:-1])), (1, {CHILD, GRANDCHILD}))
+
+    def test_mem_mb_option_reaches_the_suite_watchdog(self):
+        # --mem-mb 要一路传到两套测试的看门狗：否则用户调小上限只对 --guard 生效，全量仍按 2048 MB
+        killed, recorder = _kill_recorder()
+        procs = {"node-test": _LiveProc(RUNNER), "python-test": _FakeProc(0, pid=PY_ROOT, alive=3)}
+        with recorder:
+            code, out, _, started, _ = self._run(["--mem-mb", "200"], test_outputs=GREEN, table=LEAN_TABLE, procs=procs)
+        self.assertEqual((code, started), (1, ["node-test", "python-test"]))
+        self.assertIn("[失败] node --test：pid 700002 常驻内存 292 MB 超过上限 200 MB（…node a.test.cjs），已整树终止", out)
+        self.assertIn("[通过] python -m unittest：共 1，失败 0，跳过 0，退出码 0，用时 0 秒，内存峰值 117 MB", out)
+
+    def test_a_second_interrupt_during_cleanup_does_not_abort_the_sweep(self):
+        # 收拾到一半又吃了一次 Ctrl-C：第一棵树没收成也要接着收第二棵，最初的中断照抛
+        killed, recorder = _kill_recorder()
+        procs = {"node-test": _InterruptedProc(RUNNER, raise_at=2), "python-test": _LiveProc(PY_ROOT)}
+        real_kill_tree = check_all.kill_tree
+        swept = []
+
+        def kill_tree(proc, table):
+            swept.append(proc.pid)
+            if len(swept) == 1:
+                raise KeyboardInterrupt
+            real_kill_tree(proc, table)
+
+        with recorder, mock.patch.object(check_all, "kill_tree", side_effect=kill_tree), self.assertRaises(KeyboardInterrupt):
+            self._run([], test_outputs=GREEN, table=PY_TABLE, procs=procs)
+        self.assertEqual(swept, [RUNNER, PY_ROOT], "第一棵收拾失败也要接着收第二棵")
+        self.assertTrue(procs["python-test"].killed)
+
+    def test_a_suite_that_fails_to_start_still_gets_the_started_one_cleaned_up(self):
+        # 第二个套件起不来（资源型失败）时，已经起来的那一个不能留着没人看：整树收干净再把异常抛出去
+        killed, recorder = _kill_recorder()
+        first = _LiveProc(RUNNER)
+        started = []
+
+        def popen(cmd, cwd, stdout, stderr, env, creationflags):
+            started.append(cmd)
+            if "--test" in cmd:
+                return first
+            raise OSError(24, "Too many open files")
+
+        with recorder, mock.patch.object(check_all, "_sleep", _sleep_guard()), \
+                mock.patch.object(check_all, "ps_table", return_value=WATCH_TABLE), \
+                mock.patch.object(check_all, "_install_terminate_handlers"), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(OSError):
+            check_all.main([], run=lambda *args, **kwargs: _proc(0, ""), popen=popen)
+        self.assertEqual(len(started), 2)
+        self.assertEqual({CHILD, GRANDCHILD} - set(killed), set(), "已启动的那一套要整树收干净")
+        self.assertTrue(first.killed)
+
+    def test_a_process_that_refuses_to_die_is_still_reported_as_stopped(self):
+        # SIGKILL 杀不动（卡在内核里）时不能围着它空转：等到头就按「已终止」收尾，如实报出没有退出码
+        procs = {"node-test": _StuckProc(RUNNER)}
+        code, out, _, _, _ = self._run([], test_outputs=GREEN, table=WATCH_TABLE, procs=procs)
+        self.assertEqual(code, 1)
+        self.assertIn("pid 700003 常驻内存 2539 MB 超过上限 2048 MB", out)
+        self.assertIn("[失败] node --test：共 1，失败 0，跳过 0，退出码 None", out)
+
+    def test_suites_under_the_cap_finish_and_report_their_peak(self):
+        killed, recorder = _kill_recorder()
+        procs = {"node-test": _FakeProc(0, pid=RUNNER, alive=2), "python-test": _FakeProc(0, pid=PY_ROOT, alive=2)}
+        with recorder:
+            code, out, _, started, _ = self._run([], test_outputs=GREEN, table=LEAN_TABLE, procs=procs)
+        self.assertEqual((code, started), (0, ["node-test", "python-test"]))
+        self.assertEqual(killed, [])
+        self.assertIn("[通过] node --test：共 1，失败 0，跳过 0，退出码 0，用时 0 秒，内存峰值 292 MB", out)
+        self.assertIn("[通过] python -m unittest：共 1，失败 0，跳过 0，退出码 0，用时 0 秒，内存峰值 117 MB", out)
+
+    def test_without_a_process_table_the_watchdog_stays_out_of_the_way(self):
+        # Windows 或 ps 起不来：测试照常跑（进程还活着的那次采样也不能炸），汇总里不冒出来历不明的「内存峰值」
+        killed, recorder = _kill_recorder()
+        with recorder:
+            code, out, _, _, _ = self._run([], test_outputs=GREEN, table=None,
+                                           procs={"node-test": _FakeProc(0, pid=RUNNER, alive=3)})
+        self.assertEqual((code, killed), (0, []))
+        self.assertNotIn("内存峰值", out)
+
+    def test_interrupt_while_waiting_terminates_every_tree_before_raising(self):
+        killed, recorder = _kill_recorder()
+        procs = {"node-test": _InterruptedProc(RUNNER, raise_at=2), "python-test": _LiveProc(PY_ROOT)}
+        with recorder, self.assertRaises(KeyboardInterrupt):
+            self._run([], test_outputs=GREEN, table=PY_TABLE, procs=procs)
+        self.assertEqual({CHILD, GRANDCHILD, PY_CHILD} - set(killed), set(), "两套测试的进程树都要收干净")
+        self.assertTrue(procs["node-test"].killed and procs["python-test"].killed)
+
+
+class CheckAllWatchdogTests(_HandlerLeakGuard, unittest.TestCase):
+    """看门狗的纯函数与 --guard：单条命令放进看门狗里跑，排查挂死 / 失控的测试文件。"""
+
+    def _guard(self, argv, proc=None, table=False, clock=None):
+        """table=False 表示不碰 ps_table 与 _sleep（跑真实进程的用例）。返回 (退出码, stdout, stderr, [(命令, cwd)])。"""
+        out, err, cmds = io.StringIO(), io.StringIO(), []
+
+        def popen(cmd, cwd, env, creationflags):
+            cmds.append((cmd, cwd))
+            return proc
+        patches = [mock.patch.object(check_all, "_install_terminate_handlers")]   # 同上
+        if table is not False:
+            patches += [mock.patch.object(check_all, "ps_table", return_value=table),
+                        mock.patch.object(check_all, "_sleep", _sleep_guard())]
+        if clock is not None:
+            patches.append(mock.patch.object(check_all.time, "time", side_effect=clock))
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            for patcher in patches:
+                stack.enter_context(patcher)
+            code = check_all.main(argv, **({"popen": popen} if proc is not None else {}))
+        return code, out.getvalue(), err.getvalue(), cmds
+
+    def test_family_follows_parent_links_and_ignores_strangers(self):
+        self.assertEqual([pid for pid, _, _ in check_all.ps_family(WATCH_TABLE, RUNNER)], [RUNNER, CHILD, GRANDCHILD])
+        self.assertEqual(check_all._fattest(WATCH_TABLE, RUNNER)[0], GRANDCHILD)
+        self.assertIsNone(check_all._fattest(WATCH_TABLE, 42), "树里一个进程都没有")
+        self.assertEqual(check_all.ps_family([], RUNNER), [])
+
+    def test_descendants_exclude_the_root_by_pid_not_by_position(self):
+        # 根在采样之后自己退了：表里没有它，第一项就是真后代，不能被当成根漏掉
+        self.assertEqual(check_all.ps_descendants(WATCH_TABLE, RUNNER),
+                         [(CHILD, 300_000, "node a.test.cjs"), (GRANDCHILD, 2_600_000, "node --test-name-pattern=x b.test.cjs")])
+        gone = WATCH_TABLE[1:]
+        self.assertEqual([pid for pid, _, _ in check_all.ps_descendants(gone, RUNNER)], [CHILD, GRANDCHILD])
+
+    def test_family_returns_on_a_pid_reuse_cycle(self):
+        # pid 复用可能让一张快照里出现环：根的父是 X、X 的父是孙、孙的父是子、子的父又是根。见过的 pid 不再入栈。
+        # 放进线程里跑并限时：写坏了是死循环，用例要红而不是把整个测试进程挂死
+        cycle = [(RUNNER, 900, 10, "runner"), (CHILD, RUNNER, 300_000, "child"),
+                 (GRANDCHILD, CHILD, 2_600_000, "grandchild"), (900, GRANDCHILD, 5, "reused")]
+        done = []
+
+        def run():
+            done.append([pid for pid, _, _ in check_all.ps_family(cycle, RUNNER)])
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive(), "ps_family 在有环的进程表上没有返回")
+        self.assertEqual(done, [[RUNNER, CHILD, GRANDCHILD, 900]])
+
+    def test_windows_has_no_process_table_so_the_watchdog_stays_out(self):
+        # 文档写「只在 macOS / Linux 生效」：Windows 上根本不去起 ps，而不是起了再失败
+        with mock.patch.object(check_all.os, "name", "nt"), mock.patch.object(check_all.subprocess, "run") as run:
+            self.assertIsNone(check_all.ps_table())
+        run.assert_not_called()
+
+    def test_process_table_keeps_the_first_row_per_pid(self):
+        # 命令文本里带换行时 ps 把它拆到下一行，续行若恰好长得像进程行就与原 pid 重复：同一 pid 只认第一次出现的
+        text = (f"{RUNNER} 1 50 node a.test.cjs\n"
+                f"{CHILD} {RUNNER} 300000 node 'two\n"
+                f"{CHILD} {RUNNER} 999999 lines' test.cjs\n")
+        proc = types.SimpleNamespace(returncode=0, stdout=text.encode("utf-8"), stderr=b"")
+        with mock.patch.object(check_all.subprocess, "run", return_value=proc):
+            rows = check_all.ps_table()
+        self.assertEqual([(row[0], row[2]) for row in rows], [(RUNNER, 50), (CHILD, 300000)])
+
+    def test_guard_rejects_a_non_positive_memory_cap_and_a_negative_timeout(self):
+        # --mem-mb 0 或负数会让看门狗见谁都杀，--timeout 负数立即超时：都是误用，按用法错误拒绝，不起任何子进程
+        def forbidden(*_args, **_kwargs):
+            raise AssertionError("参数非法时不应启动被守护的命令")
+        cases = [(["--mem-mb", "0", "--guard", "--", "node", "--test", "tests/x.test.cjs"], "必须是正整数"),
+                 (["--mem-mb", "-5", "--guard", "--", "node", "--test", "tests/x.test.cjs"], "必须是正整数"),
+                 (["--mem-mb", "abc", "--guard", "--", "node", "--test", "tests/x.test.cjs"], "必须是正整数"),
+                 (["--timeout", "-5", "--guard", "--", "node", "--test", "tests/x.test.cjs"], "非负的有限秒数"),
+                 (["--timeout", "nan", "--guard", "--", "node", "--test", "tests/x.test.cjs"], "非负的有限秒数"),
+                 (["--timeout", "inf", "--guard", "--", "node", "--test", "tests/x.test.cjs"], "非负的有限秒数")]
+        for argv, message in cases:
+            with self.subTest(argv=argv), mock.patch.object(check_all, "_install_terminate_handlers"), \
+                    contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as raised:   # 同上：不真装信号处理器
+                check_all.main(argv, popen=forbidden)
+            self.assertEqual((raised.exception.code, "usage:" in err.getvalue(), message in err.getvalue()), (2, True, True))
+        # 边界值照常接受：--timeout 0 表示不限
+        code, _, _, _ = self._guard(["--timeout", "0", "--guard", "--", "node", "--test", "tests/x.test.cjs"], _FakeProc(7))
+        self.assertEqual(code, 7)
+
+    @unittest.skipIf(os.name == "nt", "看门狗只在 POSIX 生效")
+    def test_real_process_table_finds_this_process(self):
+        row = next(row for row in check_all.ps_table() if row[0] == os.getpid())
+        self.assertEqual(row[1], os.getppid())
+        self.assertGreater(row[2], 0)
+
+    def test_guard_passes_through_the_command_and_its_exit_code(self):
+        code, out, err, cmds = self._guard(["--guard", "--", "node", "--test", "tests/x.test.cjs"], _FakeProc(7))
+        self.assertEqual(code, 7)
+        self.assertEqual(cmds, [(["node", "--test", "tests/x.test.cjs"], str(ROOT))])
+        self.assertEqual((out, err), ("", ""))
+
+    def test_guard_reports_a_runaway_descendant_and_exits_3(self):
+        killed, recorder = _kill_recorder()
+        proc = _LiveProc(RUNNER)
+        with recorder:
+            code, _, err, _ = self._guard(["--mem-mb", "512", "--guard", "--", "node", "--test", "b.test.cjs"],
+                                          proc, table=WATCH_TABLE)
+        self.assertEqual(code, 3, "文档写明的退出码是 3（不能拿常量和它自己比）")
+        self.assertIn("[看门狗] pid 700003 常驻内存 2539 MB 超过上限 512 MB", err)
+        self.assertEqual({CHILD, GRANDCHILD} - set(killed), set())
+        self.assertTrue(proc.killed)
+
+    def test_guard_stops_a_command_that_outlives_the_timeout(self):
+        killed, recorder = _kill_recorder()
+        proc = _LiveProc(RUNNER)
+        with recorder:   # 时钟每次读前进 10 秒：--timeout 1 在第一次看门时就到期
+            code, _, err, _ = self._guard(["--timeout", "1", "--guard", "--", "node", "--test", "b.test.cjs"],
+                                          proc, table=WATCH_TABLE, clock=itertools.count(1000.0, 10.0).__next__)
+        self.assertEqual((code, proc.killed), (3, True))
+        self.assertIn("超过时限", err)
+        self.assertEqual({CHILD, GRANDCHILD} - set(killed), set())
+
+    @unittest.skipIf(os.name == "nt", "看门狗只在 POSIX 生效")
+    def test_sigterm_sweeps_the_guarded_command_tree(self):
+        # CI 取消、超时包装、kill 默认发 SIGTERM：它不进 Python 的异常机制，不处理的话被守护的命令整树成为孤儿
+        proc = subprocess.Popen([sys.executable, "-B", str(ROOT / "scripts" / "check_all.py"), "--guard", "--", "sleep", "30"],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        child = None
+        try:
+            child = _wait_for_child(proc.pid, "sleep 30")
+            self.assertIsNotNone(child, "被守护的命令没有起来")
+            os.kill(proc.pid, signal.SIGTERM)
+            self.assertNotEqual(proc.wait(timeout=10), 0, "被中断的 --guard 不能报成功")
+            deadline = time.monotonic() + 5   # 父进程退出后由 launchd 收尸：僵尸消失前 os.kill(pid, 0) 仍会成功
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(child, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(child, 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            if child is not None:   # 断言失败走到这里时 check_all 已被杀、来不及收拾：别把 sleep 30 留成孤儿
+                try:
+                    os.kill(child, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+    def test_guard_interrupt_terminates_the_command_tree_before_raising(self):
+        # 只送到本进程的 Ctrl-C 到不了被守护的命令：先把它整树收干净再把 KeyboardInterrupt 抛出去。
+        # --guard 排查的本来就是疑似失控的测试，排查的人按 Ctrl-C 正是不想让它接着跑
+        killed, recorder = _kill_recorder()
+        proc = _InterruptedProc(RUNNER, raise_at=2)
+        with recorder, self.assertRaises(KeyboardInterrupt):
+            self._guard(["--guard", "--", "node", "--test", "a.test.cjs b.test.cjs"], proc, table=WATCH_TABLE)
+        self.assertEqual({CHILD, GRANDCHILD} - set(killed), set(), "后代先收干净")
+        self.assertTrue(proc.killed, "根也要杀")
+
+    def test_kill_tree_rechecks_until_the_tree_is_empty_or_rounds_run_out(self):
+        # 清完后代要重新采样复核：第一轮没杀干净的、两次采样之间新起的子进程，都靠复核抓；最多 5 轮，之后照样杀根
+        killed, recorder = _kill_recorder()
+        root = _LiveProc(RUNNER)
+        with recorder, mock.patch.object(check_all, "ps_table", return_value=WATCH_TABLE), \
+                mock.patch.object(check_all, "_sleep", _sleep_guard()):
+            check_all.kill_tree(root, WATCH_TABLE)
+        self.assertEqual(killed, [CHILD, GRANDCHILD] * 5, "复核一直见到后代就一轮一轮再清，5 轮为止")
+        self.assertTrue(root.killed, "轮数用完也要把根杀掉")
+        # 复核时后代已经不在了：清一轮就收工，不白转
+        killed2, recorder2 = _kill_recorder()
+        root2 = _LiveProc(RUNNER)
+        with recorder2, mock.patch.object(check_all, "ps_table", return_value=[WATCH_TABLE[0]]), \
+                mock.patch.object(check_all, "_sleep", _sleep_guard()):
+            check_all.kill_tree(root2, WATCH_TABLE)
+        self.assertEqual((killed2, root2.killed), ([CHILD, GRANDCHILD], True))
+
+    def test_guard_without_a_command_is_a_usage_error(self):
+        code, _, err, cmds = self._guard(["--guard", "--"], None)
+        self.assertEqual((code, cmds), (2, []))
+        self.assertIn("--guard -- <命令…>", err)
+
+    @unittest.skipIf(os.name == "nt" or not shutil.which("node"), "需要 POSIX 的 ps 与 PATH 里的 node")
+    def test_guard_stops_a_real_runaway_node_process_and_leaves_no_orphan(self):
+        # 2026-11-28：一个失控的 node 测试子进程 1 秒吃掉 15 GB，最终把 48 GB 的机器吃到 panic。
+        # 脚本自己封顶 1.5 GB：看门狗失灵时它自行退出、用例变红，不拿跑测试的机器冒险
+        script = ("const a = []; for (let n = 1; n <= 1536; n++) { a.push(new Uint8Array(1 << 20).fill(1)); "
+                  "if (n % 16 === 0) { const until = Date.now() + 15; while (Date.now() < until) {} } }")
+        code, _, err, _ = self._guard(["--mem-mb", "150", "--guard", "--", "node", "-e", script])
+        self.assertEqual(code, check_all.GUARD_EXIT, err)
+        match = re.search(r"pid (\d+) 常驻内存", err)
+        self.assertIsNotNone(match, err)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(match.group(1)), 0)
 
 
 if __name__ == "__main__":

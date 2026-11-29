@@ -14,13 +14,17 @@
   python3 -B scripts/check_all.py --quick             # 只跑语法检查与一致性检查
   python3 -B scripts/check_all.py --list              # 只列出要跑的命令
   python3 -B scripts/check_all.py --node <可执行文件>  # Windows 开发机用宿主自带的 Node
+  python3 -B scripts/check_all.py --guard -- node --test tests/x.test.cjs
+                                                      # 单条命令放进看门狗里跑（排查挂死 / 失控的测试文件）
 """
 import argparse
 import glob
 import locale
+import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -33,6 +37,9 @@ USERSCRIPTS = ("zusage-mobile.user.js", "zusage-mobile.debug.user.js")
 USERSCRIPT_SCRIPT = "scripts/build_mobile_userscript.py"
 USERSCRIPT_DIR = "userscripts"   # 工作目录下的构建子目录，快检查结束即删
 MAX_FAILURE_NAMES = 20
+WATCH_INTERVAL = 0.25        # 看门狗采样间隔（秒）
+WATCH_DEFAULT_MB = 2048      # 单个进程常驻内存上限：单个测试进程正常在几百 MB 以内，失控的测试以 GB/秒计地涨
+GUARD_EXIT = 3               # --guard 下被看门狗终止的退出码
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW：父进程没有控制台时子进程不闪黑框
 _TAP_COUNT = re.compile(r"^# (tests|pass|fail|skipped) (\d+)", re.M)
 _TAP_RESULT = re.compile(r"^( *)(not )?ok \d+ - (.*)$", re.M)
@@ -40,6 +47,8 @@ _UT_RAN = re.compile(r"^Ran (\d+) tests? in", re.M)
 _UT_BAD = re.compile(r"^(FAIL|ERROR): (\S+) \((\S+)\)", re.M)
 _UT_END = re.compile(r"^(OK|FAILED)( \(.*\))?\s*$", re.M)
 _UT_SKIPPED = re.compile(r"skipped=(\d+)")
+_PS_ROW = re.compile(r"^\s*(\d+)\s+(\d+)\s+(\d+)\s*(.*?)\s*$")
+_sleep = time.sleep
 
 
 def child_env():
@@ -154,21 +163,209 @@ def _run_quick(steps, run):
     return None
 
 
-def _run_tests(steps, popen, log_dir):
-    """两套测试并行跑，输出落日志文件。返回 [(名字, 退出码, 日志路径, 用时秒)]，顺序与 steps 相同。"""
+def ps_table():
+    """进程表快照 [(pid, ppid, rss_kb, 命令)]，POSIX 专用；Windows 或 ps 起不来返回 None，看门狗随之不生效。"""
+    if os.name == "nt":
+        return None
+    try:
+        proc = subprocess.run(["ps", "-ww", "-axo", "pid=,ppid=,rss=,command="], stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=10, creationflags=_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    rows, seen = [], set()
+    for line in decode_output(proc.stdout or b"").splitlines():
+        match = _PS_ROW.match(line)
+        if not match:
+            continue
+        pid = int(match.group(1))
+        if pid in seen:   # 命令文本里带换行时这一行是它的续行，凑巧长得像进程行：同一 pid 只认第一次出现的
+            continue
+        seen.add(pid)
+        rows.append((pid, int(match.group(2)), int(match.group(3)), match.group(4)))
+    return rows
+
+
+def ps_family(table, root_pid):
+    """root_pid 及其全部后代 [(pid, rss_kb, 命令)]：node --test 为每个测试文件另起一个子进程，失控的往往是它们。
+    见过的 pid 不再入栈：pid 复用可能让一张快照里出现环（A 的父是 B、B 的父是 A），不设防就会死循环。"""
+    children = {}
+    for pid, ppid, rss, command in table:
+        children.setdefault(ppid, []).append((pid, rss, command))
+    family = [(pid, rss, command) for pid, ppid, rss, command in table if pid == root_pid]
+    stack = [root_pid]
+    seen = {root_pid}
+    while stack:
+        for member in children.get(stack.pop(), ()):
+            if member[0] in seen:
+                continue
+            seen.add(member[0])
+            family.append(member)
+            stack.append(member[0])
+    return family
+
+
+def ps_descendants(table, root_pid):
+    """只取后代。按 pid 排除根而不是切掉第一项：根在采样之后自己退了的话，表里没有它、第一项就是真后代。"""
+    return [member for member in ps_family(table, root_pid) if member[0] != root_pid]
+
+
+def _fattest(table, root_pid):
+    """进程树里常驻内存最大的那个进程；树里一个进程都没有返回 None。"""
+    return max(ps_family(table, root_pid), key=lambda member: member[1], default=None)
+
+
+def _kill(pid):
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass   # 已经退出，或者不是当前用户的进程
+
+
+def kill_tree(proc, table):
+    """整树终止。先清后代再杀根：根还在，两次采样之间新起的子进程仍是它的后代，下一轮复核抓得到；
+    根先死它们就被过继给 launchd、再也认不出来。取不到进程表时至少杀掉根。"""
+    for _ in range(5):
+        if table is not None:
+            for pid, _, _ in ps_descendants(table, proc.pid):
+                _kill(pid)
+            _sleep(0.05)
+            table = ps_table()
+            if table is not None and ps_descendants(table, proc.pid):
+                continue
+        break
+    if proc.poll() is None:
+        proc.kill()
+
+
+def _sweep(entries):
+    """异常路径上的统一收拾：整树终止并关掉日志句柄。收拾途中再吃到一次中断（双击 Ctrl-C）不能半途而废——
+    每一棵单独兜底，最初的异常由调用方抛出去。entries：[(名字, proc, 句柄, 日志)]。"""
+    for _, proc, handle, _ in entries:
+        try:
+            kill_tree(proc, ps_table())
+        except BaseException:
+            pass
+        finally:
+            handle.close()
+
+
+def _install_terminate_handlers():
+    """SIGTERM / SIGHUP 也按中断处理：只送到本进程的终止信号（CI 取消、kill、超时包装）不会进 Python 的异常机制，
+    等不到 KeyboardInterrupt，已启动的进程树就成了没人看的孤儿。处理器里抛 KeyboardInterrupt，复用等待循环里的
+    整树收拾；装不上（非主线程等）就维持默认行为。"""
+    def raise_interrupt(signum, _frame):
+        raise KeyboardInterrupt(f"收到信号 {signum}")
+
+    for name in ("SIGTERM", "SIGHUP"):
+        signum = getattr(signal, name, None)
+        if signum is None:
+            continue
+        try:
+            signal.signal(signum, raise_interrupt)
+        except (OSError, ValueError):
+            pass
+
+
+def watch_once(procs, mem_mb, deadline=0):
+    """睡一个采样间隔后看一次门。返回 ({proc: 终止原因}, {proc: 树内最大常驻内存 MB})，没出事的进程不在键里。"""
+    fattest = {}
+    if not procs:
+        return {}, fattest
+    _sleep(WATCH_INTERVAL)
+    table = ps_table()
+    stopped = {}
+    for proc in procs:
+        if proc.poll() is not None:
+            continue
+        if deadline and time.time() > deadline:
+            kill_tree(proc, table)
+            stopped[proc] = "超过时限"
+            continue
+        if table is None:   # 取不到进程表：内存这一项看不到了，测试照常跑
+            continue
+        top = _fattest(table, proc.pid)
+        if top is None:
+            continue
+        fattest[proc] = top[1] // 1024
+        if top[1] > mem_mb * 1024:
+            kill_tree(proc, table)
+            stopped[proc] = f"pid {top[0]} 常驻内存 {top[1] // 1024} MB 超过上限 {mem_mb} MB（…{top[2][-120:]}）"
+    return stopped, fattest
+
+
+def run_guarded(cmd, mem_mb, timeout, popen=subprocess.Popen):
+    """--guard：一条命令放进看门狗里跑，输出透传。返回退出码；被看门狗终止时先在 stderr 点名原因。"""
+    try:
+        proc = popen(cmd, cwd=str(ROOT), env=child_env(), creationflags=_NO_WINDOW)
+    except OSError as exc:
+        print(f"命令没能启动：{exc}", file=sys.stderr)
+        return 1
+    deadline = time.time() + timeout if timeout else 0
+    try:
+        while proc.poll() is None:
+            stopped, _ = watch_once([proc], mem_mb, deadline)
+            if stopped:   # 已终止：立即返回，不再绕回循环（刚被杀的进程要几毫秒才从 poll 里消失）
+                for reason in stopped.values():
+                    print(f"[看门狗] {reason}，已整树终止", file=sys.stderr)
+                try:
+                    proc.wait(timeout=5)   # 收尸：不然退出前它是个僵尸，调用方按 pid 探测会误以为还活着
+                except subprocess.TimeoutExpired:
+                    pass
+                return GUARD_EXIT
+    except BaseException:
+        # 只送到本进程的中断到不了被守护的命令（与 _run_tests 同款）：先把它的整棵进程树收干净再把异常抛出去。
+        # --guard 排查的本来就是疑似失控的测试，留下它就成了没人看的孤儿。
+        try:
+            kill_tree(proc, ps_table())
+        except BaseException:
+            pass   # 收拾途中又吃了一次中断：能杀多少杀多少，原始异常照抛
+        raise
+    return proc.returncode
+
+
+def _run_tests(steps, popen, log_dir, mem_mb=WATCH_DEFAULT_MB):
+    """两套测试并行跑，输出落日志文件，看门狗盯着进程树。返回按 steps 顺序的
+    [(名字, 退出码, 日志路径, 用时秒, 终止原因或 None, 树内最大常驻内存 MB 或 None)]。"""
     began = time.time()
     running = []
-    for _, name, cmd, log_stem in steps:
-        log = Path(log_dir) / (log_stem + ".log")
-        handle = open(log, "w", encoding="utf-8", errors="replace")
-        running.append((name, popen(cmd, cwd=str(ROOT), stdout=handle, stderr=subprocess.STDOUT,
-                                    env=child_env(), creationflags=_NO_WINDOW), handle, log))
-    results = []
-    for name, proc, handle, log in running:
-        code = proc.wait()
-        handle.close()
-        results.append((name, code, log, time.time() - began))
-    return results
+    done, peak, stopped_all = {}, {}, {}
+    try:
+        for _, name, cmd, log_stem in steps:
+            log = Path(log_dir) / (log_stem + ".log")
+            handle = open(log, "w", encoding="utf-8", errors="replace")
+            try:
+                proc = popen(cmd, cwd=str(ROOT), stdout=handle, stderr=subprocess.STDOUT,
+                             env=child_env(), creationflags=_NO_WINDOW)
+            except BaseException:
+                handle.close()   # 这一个没起来；已经起来的由外层统一收拾
+                raise
+            running.append((name, proc, handle, log))
+        while running:
+            alive = []
+            for entry in running:
+                name, proc, handle, log = entry
+                if proc not in stopped_all and proc.poll() is None:
+                    alive.append(entry)
+                    continue
+                handle.close()
+                done[name] = (name, proc.returncode, log, time.time() - began,
+                              stopped_all.get(proc), peak.get(proc))
+            running = alive
+            if not running:
+                break
+            stopped, fattest = watch_once([proc for _, proc, _, _ in running], mem_mb)
+            stopped_all.update(stopped)
+            for proc, mega in fattest.items():
+                peak[proc] = max(peak.get(proc, 0), mega)
+            for proc in stopped:   # 等它落定再收尾；五秒还没死（杀不动）也照样记为已终止，不让循环空转
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+    except BaseException:
+        _sweep(running)   # Ctrl-C 之外的中断到不了子进程：整树收干净再把异常抛出去
+        raise
+    return [done[step[1]] for step in steps]
 
 
 def _minutes(seconds):
@@ -176,12 +373,52 @@ def _minutes(seconds):
     return f"{whole // 60} 分 {whole % 60} 秒" if whole >= 60 else f"{whole} 秒"
 
 
-def main(argv=None, run=subprocess.run, popen=subprocess.Popen):
+def _positive_int(text):
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("必须是正整数") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError("必须是正整数")
+    return value
+
+
+def _non_negative_float(text):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("必须是非负的有限秒数（0 表示不限）") from None
+    if not math.isfinite(value) or value < 0:   # nan 会让「超过时限」恒为假，等于静默不限
+        raise argparse.ArgumentTypeError("必须是非负的有限秒数（0 表示不限）")
+    return value
+
+
+def _parse(argv):
     parser = argparse.ArgumentParser(description="一键跑完 AGENTS.md §6 的基础检查")
     parser.add_argument("--quick", action="store_true", help="只跑语法检查与一致性检查")
     parser.add_argument("--list", action="store_true", help="只列出要跑的命令")
     parser.add_argument("--node", default="node", help="Node 可执行文件，默认 node")
-    args = parser.parse_args(argv)
+    parser.add_argument("--mem-mb", type=_positive_int, default=WATCH_DEFAULT_MB,
+                        help="看门狗：单个进程常驻内存上限（MB，正整数），默认 2048；超过即整树终止")
+    parser.add_argument("--timeout", type=_non_negative_float, default=0,
+                        help="只配合 --guard：命令超过这么多秒即整树终止（0 表示不限），默认不限")
+    return parser.parse_args(argv)
+
+
+def main(argv=None, run=subprocess.run, popen=subprocess.Popen):
+    _install_terminate_handlers()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--guard" in argv:   # --guard 之后的都归命令，所以看门狗选项要写在它前面
+        at = argv.index("--guard")
+        args = _parse(argv[:at])
+        cmd = argv[at + 1:]
+        if cmd[:1] == ["--"]:
+            cmd = cmd[1:]
+        if not cmd:
+            print("用法：python3 -B scripts/check_all.py [--mem-mb N] [--timeout S] --guard -- <命令…>", file=sys.stderr)
+            return 2
+        return run_guarded(cmd, args.mem_mb, args.timeout, popen)
+    args = _parse(argv)
     try:
         syntax = syntax_commands(args.node)
         consistency = consistency_commands()
@@ -217,12 +454,14 @@ def main(argv=None, run=subprocess.run, popen=subprocess.Popen):
         keep = True
         print(f"两套测试并行运行中，日志目录：{work_dir}")
         clean = True
-        for name, code, log, seconds in _run_tests(tests, popen, work_dir):
+        for name, code, log, seconds, reason, peak in _run_tests(tests, popen, work_dir, args.mem_mb):
             text = decode_output(log.read_bytes())
             total, bad, skipped, names = parse_tap(text) if log.name == "node-test.log" else parse_unittest(text)
             clean = clean and code == 0 and bad == 0
+            if reason:
+                print(f"[失败] {name}：{reason}，已整树终止——疑似失控测试，本次没跑完，下面的计数不可信")
             print(f"[{'通过' if code == 0 and bad == 0 else '失败'}] {name}：共 {total}，失败 {bad}，跳过 {skipped}，"
-                  f"退出码 {code}，用时 {_minutes(seconds)}")
+                  f"退出码 {code}，用时 {_minutes(seconds)}" + (f"，内存峰值 {peak} MB" if peak is not None else ""))
             for item in names[:MAX_FAILURE_NAMES]:
                 print(f"    - {item}")
             if len(names) > MAX_FAILURE_NAMES:
@@ -236,6 +475,7 @@ def main(argv=None, run=subprocess.run, popen=subprocess.Popen):
         shutil.rmtree(work_dir / USERSCRIPT_DIR, ignore_errors=True)
         if not keep:
             shutil.rmtree(work_dir, ignore_errors=True)
+
 
 
 if __name__ == "__main__":

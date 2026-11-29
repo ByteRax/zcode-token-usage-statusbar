@@ -216,7 +216,7 @@ python3 scripts/build_overlay.py --check
 python3 scripts/build_quota.py --check
 python3 scripts/build_puller.py --check
 python3 sync_plugin.py --check
-python3 -B scripts/check_all.py   # 上面全部的一键跑法：两套测试并行，汇总失败用例名
+python3 -B scripts/check_all.py   # 上面全部的一键跑法：两套测试并行，汇总失败用例名，带进程树内存看门狗
 ```
 
 - 油猴脚本产物不在仓库根：`scripts/check_all.py` 每次在临时目录按当前源码构建并做语法与 `--check` 校验；发版前或显式预览时用 `python3 scripts/build_mobile_userscript.py` 构建到 `dist/`，再加 `--check` 核对该目录产物与当前源码逐字节一致。
@@ -224,7 +224,7 @@ python3 -B scripts/check_all.py   # 上面全部的一键跑法：两套测试�
 - `ZCODE_USAGE_DB` 只隔离插件逐问脚本，不能当根 `zusage.py` 的通用数据库隔离开关；新测试沿用夹具替换数据库入口，默认不执行真实查询。
 - 首两条是自动化回归，`--check` 是语法/分片拼接一致性/副本同步与 6 处分发清单漂移检查，不等于行为验证；无需因仅修改文档而跑安装/发布。
 - Node 测试通配符命令适用于会展开 glob 的 shell；Windows PowerShell 请显式列出匹配文件，不能假设 Unix shell 展开行为。部分进程/平台测试会按环境跳过，必须报告。
-- 定向 Python 示例：`python3 -B -m unittest discover -s tests -p 'test_token_rate.py'`；Node 示例：`node --test tests/overlay-rate.test.cjs`。迭代期间只跑受影响的文件，提交或收口前再跑一遍全套。`python3 -B scripts/check_all.py` 是全套的一键跑法：自己展开通配（Windows PowerShell 也可用），先语法与一致性、再并行跑两套测试，汇总失败用例名；`--quick` 只跑前两段，`--list` 只列命令。
+- 定向 Python 示例：`python3 -B -m unittest discover -s tests -p 'test_token_rate.py'`；Node 示例：`node --test tests/overlay-rate.test.cjs`。迭代期间只跑受影响的文件，提交或收口前再跑一遍全套。`python3 -B scripts/check_all.py` 是全套的一键跑法：自己展开通配（Windows PowerShell 也可用），先语法与一致性、再并行跑两套测试，汇总失败用例名；`--quick` 只跑前两段，`--list` 只列命令。两套测试带进程树内存看门狗：任一进程常驻内存超过 2048 MB 即整树 SIGKILL 并记失败（`--mem-mb` 调整，只在 macOS / Linux 生效）。排查疑似挂死或失控的单个测试文件用 `python3 -B scripts/check_all.py --guard -- node --test tests/x.test.cjs`（`--timeout` 可选）：`node --test` 运行器被单独杀掉时，它为各测试文件起的子进程会被过继给 launchd 继续跑，不要用 `spawnSync` 超时、`spawn().kill()` 或 `timeout` 命令只包运行器（先例与失败断言的差分炸弹见 [tests.md](.zcode/rules/tests.md) §1、§2）。
 
 | 改动范围 | 验证选择（文件位于 `tests/`） |
 |---|---|
