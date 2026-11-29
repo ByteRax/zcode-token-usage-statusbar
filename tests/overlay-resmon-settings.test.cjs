@@ -692,7 +692,7 @@ test('恢复默认设置：V2 配置回默认，总开关与状态条「系统�
     assert.equal(after.history, true);
     assert.equal(after.observe, true);
     assert.equal(after.collectSec, 5);
-    assert.equal(after.netIntervalMs, 2000);
+    assert.equal(after.netIntervalMs, 5000, '2026-11-30 起 net 默认 5s（对齐 cpu 拍，下限 2000 保留）');
     assert.equal(after.protectionMode, 'observe');
     assert.equal(after.metrics.gpu, false, 'GPU 是资源中心自己的指标开关，回默认关');
     for (const id of PATCH_IDS) assert.equal(after.patches[id], false, id);
@@ -1983,4 +1983,22 @@ test('诊断日志转发行：只留可打印 ASCII、截 200（落在主进程 
   assert.equal(ctx.zuRcSetLogLine('x\u0000y\u007f\u4e2d\u00e9 z'), 'x y    z', '控制字符与非 ASCII 一律换成空格');
   assert.equal(ctx.zuRcSetLogLine('  padded  '), 'padded', '两端修剪');
   assert.equal(ctx.zuRcSetLogLine(null), '');
+});
+
+/* ---------- 设置页消费者标志（2026-11-30 复审：⚙ 设置页是 V2 全范围样本消费者，总规格 §4.2）---------- */
+test('设置页消费者标志：面板开 → 重发订阅扩范围；同值幂等；关闭/销毁收回', () => {
+  const c = mkctx({});
+  assert.equal(c.ctx.zuRcSetPanelOpen(), false, '缺省关：订阅保持顶栏收窄口径');
+  c.ctx.zuRcSetPanelOnSet(true);
+  assert.equal(c.ctx.zuRcSetPanelOpen(), true);
+  assert.equal(c.calls.wantRecalc, 1, '打开立即 sysmonWantRecalc（扩到 enabledScopes 全量）');
+  c.ctx.zuRcSetPanelOnSet(true);
+  assert.equal(c.calls.wantRecalc, 1, '同值幂等，不重复重发');
+  c.ctx.zuRcSetPanelOnSet(false);
+  assert.equal(c.ctx.zuRcSetPanelOpen(), false);
+  assert.equal(c.calls.wantRecalc, 2, '关闭立即收回（回到顶栏展示范围）');
+  c.ctx.zuRcSetPanelOnSet(true);
+  c.ctx.zuRcSetDispose();
+  assert.equal(c.ctx.zuRcSetPanelOpen(), false, '代际销毁 / stale 收尾一并收回');
+  assert.equal(c.calls.wantRecalc, 4);
 });

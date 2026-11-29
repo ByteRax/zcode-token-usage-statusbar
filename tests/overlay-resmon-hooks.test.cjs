@@ -241,3 +241,27 @@ test('面板重建的通用复选框回填：跳过资源中心分区（.zu-rc�
   assert.equal(bare.checked, false, '没有 closest 的复选框照旧回填（守卫不抛错）');
   assert.equal(backfillSites.length, 2, '面板里两处通用复选框回填（重建 / syncPanel）都先跳过资源中心分区');
 });
+
+/* ---------- 空载退避的 ≤600ms 恢复出口（2026-11-30 复审；变异打 overlay.js 产物）---------- */
+test('门面 zuRcTick：Tooltip 开态翻转沿调用 zuPerfRafKick（打开后 ≤600ms 恢复帧链；同态不重复）', () => {
+  let tipOpen = false, kicks = 0;
+  const ctx = {
+    stale: () => false, zuRcMobile: () => false, FATAL: {},
+    zuRcExpose() { }, zuRcSyncModules() { }, zuRcTopSync() { }, zuRcSettingsLive() { },
+    zuRcTipIsOpen: () => tipOpen,
+    zuPerfRafKick() { kicks++; },
+    nowMs: () => 0,
+  };
+  const src = sliceOverlay('var zuRcBootTipOn = false;', 'var zuRcBootSetSyncAt = 0;');
+  vm.runInNewContext(src + '\nglobalThis.tick = zuRcTick;', ctx);
+  ctx.tick();
+  assert.equal(kicks, 0, '初态（未开）不 kick');
+  tipOpen = true; ctx.tick();
+  assert.equal(kicks, 1, '打开翻转沿立即 kick（对账拍 600ms 内恢复帧链）');
+  ctx.tick(); ctx.tick();
+  assert.equal(kicks, 1, '同态不重复 kick');
+  tipOpen = false; ctx.tick();
+  assert.equal(kicks, 2, '关闭翻转沿重查（退避条件不成立则不再排帧）');
+  ctx.tick();
+  assert.equal(kicks, 2);
+});

@@ -504,6 +504,9 @@ test('会话切换：2s 帧切片、30s LoAF 归并、A→B→A 合并、early �
 test('浏览器：三段选择器 1/0/null 三态，绝不回退 0、不读 src（P08）', () => {
   const env = makeEnv();
   boot(env);
+  /* 2026-11-30 空载治理：面板确认关闭时 guest 探测短路（另行用例）。本用例验三态本身，面板置开。 */
+  env.btnTerm.attrs['data-state'] = 'open';
+  env.btnPane.attrs['data-state'] = 'open';
   /* 有 browser-use 标记但都未选中 → 0 */
   env.doc.q1['[data-browser-use-tab-id]'] = makeEl({});
   env.tick();
@@ -925,6 +928,7 @@ test('collect 拍内同步 stop 不重挂孤儿定时器（MINOR 4）', () => {
 function vlist(env, opts = {}) {
   const OVER = 1000, H = 40;
   const tl = {
+    nodeType: 1,   // onScroll 的元素/文档过滤要读 nodeType（真实元素恒 1）
     scrollTop: 0, clientHeight: 600, paneSid: opts.sid || null, attrs: { 'data-testid': 'v4-timeline' },
     addEventListener() { }, removeEventListener() { },
     getAttribute(n) { return this.attrs[n] != null ? this.attrs[n] : null; },
@@ -1289,6 +1293,8 @@ test('稳定组排除窗（P08）：回前台 3s 翻转 refocusRecent；真实�
 test('LoAF 不归 guest（P08）：选中 guest 在场不读 src/标题/partition，laf 明细与事件无 guest 归因字段', () => {
   const env = makeEnv();
   boot(env);
+  env.btnTerm.attrs['data-state'] = 'open';   // 面板开：关闭态的短路由专用用例覆盖
+  env.btnPane.attrs['data-state'] = 'open';
   /* guest 结构在场（选中 tab 内 webview）；结构存在性之外的读取全部计违例 */
   const reads = [];
   const guest = makeEl({ clientRects: [{}] });
@@ -1476,4 +1482,138 @@ test('规则 21：文档隐藏时帧链不自调度、采集体不跑只续链�
   env.tick();
   assert.equal(env.rafPending(), 1, '已挂帧不叠第二条链');
   assert.ok(env.published.length > pub0, '可见后采集体恢复发布');
+});
+
+/* ---------- 空载退避与消费面门（specs/perf-observe.md §B，2026-11-30 空载治理）---------- */
+test('空载退避：无消费者且 5s 无交互时 rAF 停排；交互立即恢复、恢复首帧不记伪长帧', () => {
+  const env = makeEnv({ metrics: { cpu: true, memory: true, storage: true, network: true } });
+  boot(env);
+  assert.equal(env.rafPending(), 0, '默认消费面（performance 关）空载不排帧');
+  env.advance(30000);
+  assert.equal(env.rafPending(), 0, '静置 30s 链不自续');
+  const idle = env.published.filter((p) => p.key === 'performance:electron');
+  assert.ok(idle.length > 0, '采集拍照常发布');
+  assert.equal(idle[idle.length - 1].sample.state, 'loading', '退避期帧样本如实 loading，不伪造');
+  env.dispatchDoc('scroll', { target: env.tl });
+  assert.equal(env.rafPending(), 1, '交互立即恢复帧链');
+  env.pump(16); env.pump(16);
+  assert.ok(env.snap().frame.n >= 1, '恢复后帧照常入环');
+  env.advance(6000); env.pump(16);
+  assert.equal(env.rafPending(), 0, '交互过期（>5s）后停排');
+  env.dispatchDoc('scroll', { target: env.tl });
+  env.pump(2000);   /* 若退避时未清 rafLast，这里会记出 2000ms 伪长帧 */
+  const f = env.snap().frame;
+  assert.ok(f.max == null || f.max <= 200, '恢复首帧只重建基线，退避时长不冒充长帧');
+  assert.equal(env.rafPending(), 1);
+});
+
+test('消费面门：performance 指标开启或 Tooltip 打开时常驻帧链；关闭后下一拍停', () => {
+  const env = makeEnv({ metrics: { cpu: true, memory: true, storage: true, network: true, performance: true } });
+  boot(env);
+  assert.equal(env.rafPending(), 1, '指标开启 = 有消费者，空载也不退避');
+  env.advance(20000); env.pump(16);
+  assert.equal(env.rafPending(), 1, '消费面在场持续自续');
+
+  const env2 = makeEnv({ metrics: { cpu: true } });
+  env2.sandbox.zuRcTipIsOpen = () => true;
+  boot(env2);
+  assert.equal(env2.rafPending(), 1, 'Tooltip 打开（详情消费）常驻帧链');
+  env2.sandbox.zuRcTipIsOpen = () => false;
+  env2.advance(env2.sandbox.zuRcCfg().collectSec * 1000); env2.pump(16);
+  assert.equal(env2.rafPending(), 0, 'Tooltip 关闭后由采集拍刷新消费面并停排');
+});
+
+test('消费面门：store 通知（Tooltip 打开 → 主进程补帧）立即恢复帧链；stop 解绑', () => {
+  const env = makeEnv({ metrics: { cpu: true, memory: true, storage: true, network: true } });
+  const subs = [];
+  env.sandbox.zuRcStoreSubscribe = (fn) => subs.push(fn);
+  env.sandbox.zuRcStoreUnsubscribe = (fn) => { const i = subs.indexOf(fn); if (i >= 0) subs.splice(i, 1); };
+  boot(env);
+  assert.equal(env.rafPending(), 0);
+  assert.equal(subs.length, 1, 'start 时订阅 store 通知');
+  env.sandbox.zuRcTipIsOpen = () => true;   // Tooltip 打开（消费面在场）
+  env.advance(300);                          // 越过消费面探测的 250ms 结果缓存
+  subs[0]();                                 // 模拟帧到达通知
+  assert.equal(env.rafPending(), 1, 'store 通知立即重查消费面并恢复');
+  env.sandbox.zuRcTipIsOpen = () => false;
+  env.sandbox.zuPerfStop();
+  assert.equal(subs.length, 0, 'stop 解绑 store 订阅');
+});
+
+test('帧环：Float64Array 双数组定长环形，30s 窗统计与降采样序列语义不变', () => {
+  const env = makeEnv({ metrics: { performance: true } });
+  boot(env);
+  const s = env.sandbox;
+  for (let i = 0; i < 30; i++) env.pump(16);
+  const st = s.zuPerfSnapshot().frame;
+  assert.equal(st.n, 30, 'boot 基线帧之后 30 帧全部入环（首帧记基线不计）');
+  assert.equal(st.p50, 16);
+  let arr = s.zuPerfFrameSeries();
+  assert.ok(arr.length >= 1 && arr.every((x) => typeof x.t === 'number' && typeof x.ms === 'number'));
+  assert.equal(arr[arr.length - 1].ms, 16, '恒含最新样本');
+  /* 越过容量（7200）后的读序：环形从最旧存活样本起、恒以最新收尾（读序起点错会在此变红） */
+  for (let i = 0; i < 7301; i++) env.pump(4);
+  arr = s.zuPerfFrameSeries();
+  assert.ok(arr.length >= 2);
+  for (let i = 1; i < arr.length; i++) assert.ok(arr[i].t >= arr[i - 1].t, '序列旧→新不回序');
+  assert.equal(arr[arr.length - 1].ms, 4, '越容后最新样本仍在队尾');
+});
+
+/* ---------- 空闲跳拍与 guest 短路（specs/perf-observe.md §B，2026-11-30 空载治理）---------- */
+test('补页观测空闲跳拍：滚动/提交信号静默超一个周期后不扫行；基线跨拍保留、恢复活动照常判差', () => {
+  const env = makeEnv();
+  const v = vlist(env);
+  v.seed(1000, 200);
+  v.tl.scrollTop = 300;
+  /* closest 按选择器区分：自身 UI 判定要 null，pane 归属要返回会话根（否则滚动被当插件自身 UI 滚动排除） */
+  v.tl.closest = (sel) => (sel === '[data-session-pane-root]' ? { getAttribute: () => 's-abc' } : null);
+  boot(env);
+  env.tick();   // 首拍建基线
+  v.scroll(10);
+  env.dispatchDoc('scroll', { target: v.tl });   // 活动信号：lastScrollAt
+  const t0 = env.nowFn();
+  env.sandbox.zuPerfCommitHit('s-abc', '7', t0);  // 首变只 primed
+  env.sandbox.zuPerfCommitHit('s-abc', '8', t0);  // 第二次起记 lastCommitAt
+  env.tick();   // 活动拍：距信号 0 周期，照常扫描并重建基线
+  let scans = 0;
+  const origQsa = v.tl.querySelectorAll;
+  v.tl.querySelectorAll = function () { scans++; return origQsa.apply(this, arguments); };
+  env.tick(); env.tick(); env.tick();   // 静置三拍（距滚动/提交 > 1 个采集周期）
+  assert.equal(scans, 0, '空闲拍不做时间线行扫描（每拍一次全行查询 + 逐行几何读取省掉）');
+  const px = v.prepend(5);
+  v.tl.scrollTop += px;
+  env.dispatchDoc('scroll', { target: v.tl });
+  env.tick();
+  assert.equal(olderEvts(env).length, 1, '空闲期基线保留，恢复活动后照常判出补页');
+  assert.equal(olderEvts(env)[0].v.px, px);
+});
+
+test('浏览器 guest：面板确认关闭时短路——按标记存在性回 0/null，不做逐 webview 布局读取', () => {
+  const env = makeEnv();
+  boot(env);   // 夹具 toggle 恒 closed → panelOpen 0
+  assert.equal(env.snap().pane.panelOpen, 0);
+  let rects = 0;
+  const wv = makeEl({ clientRects: [{}] });
+  const origRects = wv.getClientRects;
+  wv.getClientRects = function () { rects++; return origRects.apply(this, arguments); };
+  env.doc.q1['webview[data-testid="browser-webview"], webview[partition="persist:zcode-embedded-browser"]'] = wv;
+  env.doc.qa['webview[data-testid="browser-webview"], webview[partition="persist:zcode-embedded-browser"]'] = [wv];
+  env.tick();
+  assert.equal(env.snap().browser.webview, 0, '面板关 + 无标记 + webview 在 DOM → 0');
+  assert.equal(rects, 0, '不做 getClientRects 布局读取');
+  env.doc.q1['[data-browser-use-tab-id]'] = makeEl({});
+  env.tick();
+  assert.equal(env.snap().browser.webview, 0, '面板关 + 标记在场 → 0（关闭下不可能有可见 guest）');
+  assert.equal(rects, 0);
+  env.doc.q1['[data-browser-use-tab-id]'] = null;
+  env.doc.q1['webview[data-testid="browser-webview"], webview[partition="persist:zcode-embedded-browser"]'] = null;
+  env.doc.qa['webview[data-testid="browser-webview"], webview[partition="persist:zcode-embedded-browser"]'] = [];
+  env.tick();
+  assert.equal(env.snap().browser.webview, null, '面板关 + 无任何 webview → null（三态语义不变）');
+  /* 面板开：恢复既有布局判定路径 */
+  env.btnTerm.attrs['data-state'] = 'open';
+  env.doc.qa['webview[data-testid="browser-webview"], webview[partition="persist:zcode-embedded-browser"]'] = [wv];
+  env.tick();
+  assert.equal(env.snap().browser.webview, 1, '面板开时照常按可见性判 1');
+  assert.ok(rects >= 1, '面板开时恢复布局读取');
 });

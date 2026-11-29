@@ -82,11 +82,12 @@ V1 信封逐字保留（[statusbar-system-status.md](statusbar-system-status.md)
 
 ```json
 "rc": {"proto": 2, "metrics": ["cpu", "memory", "storage", "network"], "scopes": ["system", "electron", "plugin"],
-       "intervals": {"cpu": 5000, "disk": 60000, "sys": 5000, "dirs": 120000, "net": 2000, "io": 5000, "gpu": 5000, "temp": 10000, "batt": 30000, "pnet": 10000},
+       "intervals": {"cpu": 5000, "disk": 60000, "sys": 5000, "dirs": 120000, "net": 5000, "io": 5000, "gpu": 5000, "temp": 10000, "batt": 30000, "pnet": 10000},
        "details": false}
 ```
 
-- 采集意愿 = `metrics ∩ scopes`：某键被采集当且仅当其指标与范围都被至少一个订阅者需要。顶部展示用哪个范围（`activeScope` / `compareScopes`）是纯展示配置，不影响采集。
+- 采集意愿 = `metrics ∩ scopes`：某键被采集当且仅当其指标与范围都被至少一个订阅者需要。**范围订阅随顶栏展示收窄（2026-11-30 空载治理）**：`details === false`（Tooltip 未打开）时渲染端上报的 `rc.scopes` 只含顶栏当前实际展示的范围（复用顶部组件的 `zuRcTopScopesFor`：skin C = 单个 `activeScope`、skin A/B = `compareScopes` 配对；顶栏因几何折叠隐藏时仍按配置的展示范围上报——订阅是配置驱动的口径，不随几何抖动），`metrics` 仍为已启用指标（顶部展示门）；此时主进程不为未展示范围后台跑 `nettop`（应用进程级网络，单次约 5 秒）、`ps -axo` 进程树扫描与受控目录扫描。⚙ 设置页是 V2 样本的消费者（三皮肤卡实值预览与「当前能力」读全部启用范围）：资源中心分区可见期间 `scopes` 恢复全部 `enabledScopes`，离开分区即收回（翻转沿经 `sysmonWantRecalc` 立即重发，门面 600ms 对账拍驱动，不逐帧查 DOM）。用户切范围 / 切皮肤 / 打开 Tooltip / 开关设置页都改变 `rc` 签名 → 主进程 `syncExtras()` 立即补采首拍，切换后首拍数据 ≤ 一个采集周期内出现；此前未采集范围打开后的短暂「采集中…」是本权衡的已知代价。多窗并集语义不变：每个窗口各自收窄，`unionRc` 对 `metrics` / `scopes` 取并集。**`caps` 不随订阅收窄**：能力探测沉淀与静态声明（`RC_STATIC`）恒按注册键全量进帧，陈旧样本（收窄前采的）只留能力不带货值——设置页「当前能力」不因收窄丢失**已沉淀**的能力；从未被订阅过的范围在本进程里还没有样本，其运行期能力（如「应用」范围的 CPU / 内存 / 存储）要等首个样本到达才进 `caps`——设置页分区可见即恢复全部启用范围，能力行在一个采集周期内补齐，这段「未知」是收窄的已知代价（静态声明的能力不受影响）。
+- **详情面按 Tab 懒订阅（2026-11-30 空载治理第二刀）**：`details === true`（Tooltip 打开）时 `rc` 不再一律「全指标 × 全范围」，而按当前激活 Tab 组装——总览 Tab 恢复全部启用范围、指标恒报全部注册项（总览本来就全显示；趋势选择器可访未启用指标，详情面旁路顶部展示门的口径不变）；`system` / `electron` / `plugin` 详情 Tab 的 `scopes` 只报「该 Tab 的范围 ∪ 顶栏展示所需」（指标仍全注册——详情 Tab 全指标渲染，收窄只发生在范围维）；`performance` / `diagnostics` Tab 全部是渲染端本地数据，`metrics` 只报已启用项、`scopes` 只保顶栏展示所需，不额外要求主进程采集；⚙ 设置页在场时 `scopes` 恒为全部 `enabledScopes`（上一条消费者规则优先）。Tooltip 分片缺席（切片沙箱）一律按总览处理（旧行为）。切 Tab 走 `sysmonWantRecalc(force)` 立即重发（00 分片的发送签名不含 rc 块，非 force 会被去重挡掉；主进程 `rcRcSig` 未变时 `syncExtras` 是空操作，重复发送只付一条消息）；已固定打开的 Tooltip 换锚点落到不同 Tab 同样 force 重发。**已知取舍（如实记录）**：默认悬停打开的是总览 Tab，「悬停瞬间」本身的派生量不因按 Tab 收窄而减少——收益出现在用户停留在详情 / 性能 / 诊断 Tab 的时段（不再为没在看的范围跑 nettop / ps / 目录扫描与未启用指标采集），以及非默认范围 Tab 上的未展示范围要等 ≤ 一个采集周期才出数。
 - **新 loader**（本次 `inject-main.cjs`）：按窗口保存 cfg，`rc` 取并集（`metrics` / `scopes` 并、`intervals` 每组取最小、`details` 或），并把 `v2` 只发给声明了 `proto:2` 的窗口。
 - **旧 loader**（未重启）：合并器保留「最后加入窗口」的顶层键，`rc` 整块随之（单窗口正确，多窗口退化为最后加入窗口的需求），`metrics` 只并集 `cpu/mem/disk` 三个旧键。此退化已知并接受——完全重启后即得多窗合并；渲染端在检测到 `caps` 缺失或旧帧时如实显示不可用，不假装已合并。
 - 主进程入口校验：`rc` 必须是对象，`metrics` / `scopes` 为 ≤ 16 / ≤ 4 项的白名单枚举，`intervals` 各组 clamp 到 §7 的范围，`details` 必须是布尔；非法 `rc` 整块忽略（退回 V1 采集），不影响 `want` 与路径校验。**不接受任意路径 / 命令作为请求**。
@@ -97,7 +98,7 @@ V1 信封逐字保留（[statusbar-system-status.md](statusbar-system-status.md)
 
 ### 4.4 校验
 
-渲染端入库前校验：`v2.v === 2`；`gen` / `seq` 必须是有限数（缺失或非数值按坏帧丢弃）；同代际内 `seq` 严格递增（乱序、重复帧丢弃）；**`gen` 回退视为采样器重启**——`sysmon-client.cjs` 是热换模块，每次重载后代际从头计数，所以 gen 变化（含变小）的帧整帧接受并以它为新的 seq 基线，不按「不小于已收到代际」丢弃（否则热换后渲染端永远收不到新数据）；样本键必须是注册表内的 `metricId:scope`；`value` / `values` 的数值字段必须是有限数或 `null`（NaN / Infinity / 负计数丢弃该样本）；帧体积超过 256KB 丢弃（渲染端按一次 JSON 序列化长度计量，序列化失败同样丢弃）。主进程不发畸形帧，渲染端仍按不可信输入防御。丢弃与坏帧计数进 `__zusageDiag.rcV2`（`drop` / `bad` / `big`）。
+渲染端入库前校验：`v2.v === 2`；`gen` / `seq` 必须是有限数（缺失或非数值按坏帧丢弃）；同代际内 `seq` 严格递增（乱序、重复帧丢弃）；**`gen` 回退视为采样器重启**——`sysmon-client.cjs` 是热换模块，每次重载后代际从头计数，所以 gen 变化（含变小）的帧整帧接受并以它为新的 seq 基线，不按「不小于已收到代际」丢弃（否则热换后渲染端永远收不到新数据）；样本键必须是注册表内的 `metricId:scope`；`value` / `values` 的数值字段必须是有限数或 `null`（NaN / Infinity / 负计数丢弃该样本）；帧体积上限 256KB 的计量（2026-11-30 空载治理）：正常帧几 KB，逐帧一次 `JSON.stringify` 是纯税——改为**轻量结构估算先行**（递归统计键与字符串/数值长度上界：字符串与键均按 6×长度计转义上界、字符串 +3、键 +8、数值 26、每层容器 +2——每项都是该成员序列化长度的保守上界），估算未超软上限（256KB 的一半 128KB）**且未走到深度上限**直接放行；估算超软上限、走到深度上限（深层内容未计入估算，不凭不完整的上界放行）、或估算途中结构畸形（循环引用、`bigint` 等让 `JSON.stringify` 抛错的成员，与「序列化失败」同判丢弃）才做一次精确 `JSON.stringify` 复核，超限或序列化失败一律丢弃。接受 / 丢弃判定与「一次 JSON 序列化长度」口径逐帧等价，只是正常帧不再付序列化成本。主进程不发畸形帧，渲染端仍按不可信输入防御。丢弃与坏帧计数进 `__zusageDiag.rcV2`（`drop` / `bad` / `big`）。
 
 ## 5. 指标注册表
 
@@ -108,8 +109,8 @@ V1 信封逐字保留（[statusbar-system-status.md](statusbar-system-status.md)
 | `cpu` | CPU | `percent`（整机；附核数、1/5/15m 负载） | `percent`（归一化：ΣΔ累计 CPU ÷ (实际间隔 × 逻辑核数) × 100；范围 = ZCode 进程树，逐进程差分） | `unavailable`（`shared-process`） | system / electron / plugin | 是 | high | `cpu`（5s） |
 | `memory` | 内存 | `percent` + 字节（已用 / 总量 / 可用 / Wired / Swap） | `bytes`（ZCode 进程树的常驻内存之和；标注可能重复共享内存） | `unavailable`（`shared-process`） | system / electron / plugin | 是 | high | `cpu`（5s） |
 | `storage` | 存储 | `bytes`（卷表；APFS 共享容器去重） | `bytes`（安装 / 用户数据 / 缓存 / 日志目录） | `bytes`（库 / WAL / SHM、配置、缓存、日志、运行文件） | system / electron / plugin | 是 | normal | 系统 `disk`（60s）；目录 `dirs`（120s） |
-| `network` | 网络 | `bytes/s`（`rx` / `tx` 差分；附接口表与累计） | `partial`：ZCode 进程树每进程收发字节差分（macOS `nettop`；`coverage: process-tree-nettop`；其余平台 `unavailable` `no-process-traffic`） | `partial`：自有请求层字节 | system / electron / plugin | 是 | normal | 系统 `net`（2s）；应用 `pnet`（10s） |
-| `diskIo` | 磁盘 I/O | `bytes/s`（`read` / `write` 设备累计差分） | `partial`：ZCode 进程树每进程物理磁盘读写差分（macOS `proc_pid_rusage`、Linux `/proc/<pid>/io`；`coverage: process-tree`；Windows `unavailable` `no-process-io`） | `unavailable`（无可靠归属） | system / electron / plugin | 否 | low | `net`（2–5s） |
+| `network` | 网络 | `bytes/s`（`rx` / `tx` 差分；附接口表与累计） | `partial`：ZCode 进程树每进程收发字节差分（macOS `nettop`；`coverage: process-tree-nettop`；其余平台 `unavailable` `no-process-traffic`） | `partial`：自有请求层字节 | system / electron / plugin | 是 | normal | 系统 `net`（5s，下限 2s；2026-11-30 默认对齐 `cpu` 拍）；应用 `pnet`（10s） |
+| `diskIo` | 磁盘 I/O | `bytes/s`（`read` / `write` 设备累计差分） | `partial`：ZCode 进程树每进程物理磁盘读写差分（macOS `proc_pid_rusage`、Linux `/proc/<pid>/io`；`coverage: process-tree`；Windows `unavailable` `no-process-io`） | `unavailable`（无可靠归属） | system / electron / plugin | 否 | low | `net`（5s，下限 2s） |
 | `gpu` | GPU | `percent`（逐设备；附显存，不相加） | `partial`：GPU 时间占比——进程树 GPU 时间 ÷ 全部进程 GPU 时间 × 设备利用率（macOS；`coverage: gpu-time-share`；其余平台 `unavailable` `no-attribution`） | `unavailable`（`no-attribution`） | system / electron / plugin | 否 | normal | `gpu`（5s） |
 | `temperature` | 温度 | `°C`（逐传感器，名称可见） | `notApplicable` | `notApplicable` | system | 否 | low | `temp`（10s） |
 | `battery` | 电池 | `percent`（供电 / 充放电；剩余时间可选；无电池 → `notApplicable`） | `notApplicable` | `notApplicable` | system | 否 | low | `batt`（30s） |
@@ -132,7 +133,7 @@ V1 信封逐字保留（[statusbar-system-status.md](statusbar-system-status.md)
 ## 7. 采集调度与生命周期（主进程）
 
 - **单例 Resource Monitor Service**：主进程唯一采样器，系统 / Electron 全局采样跨窗口共享；项目卷角色按各窗申报路径派生（沿用 v497 的 `setProjectPaths` 合并与按窗裁剪），禁止「最后一次订阅覆盖其他窗」。
-- **分组调度**：V1 的 `cpu`（CPU + 内存）与 `disk`（系统卷）两条定时器逻辑逐字保留（含 v497 的代际、需求变更、退订失效语义）；新增采集组各一条定时器：`sys`（5s）、`dirs`（120s）、`net`（2s）、`io`（5s）、`gpu`（5s）、`temp`（10s）、`batt`（30s）、`pnet`（10s，应用范围的进程级网络——`nettop` 单次固定约 5 秒出结果，放进独立组是为了不拖慢 `net` 组；[app-scope-process-tree.md](app-scope-process-tree.md)）。每组：无订阅不排、首订阅起采、末订阅停采；不重入；单采集器超时（默认 4s，目录扫描 20s）；连续失败按组周期指数退避（封顶 5 分钟），`unavailable` / `notApplicable` 可带 `retryMs` 延长重探即按 `error` 落样本并清理在途；配置 / 路径变化使该组代际 +1，旧代结果丢弃；睡眠恢复后计数器差分重建基线（间隔超过 3 × 周期或时钟回拨 → 该次记 `loading`，不产假尖峰）。
+- **分组调度**：V1 的 `cpu`（CPU + 内存）与 `disk`（系统卷）两条定时器逻辑逐字保留（含 v497 的代际、需求变更、退订失效语义）；新增采集组各一条定时器：`sys`（5s）、`dirs`（120s）、`net`（5s，下限 2s；2026-11-30 默认对齐 `cpu` 拍）、`io`（5s）、`gpu`（5s）、`temp`（10s）、`batt`（30s）、`pnet`（10s，应用范围的进程级网络——`nettop` 单次固定约 5 秒出结果，放进独立组是为了不拖慢 `net` 组；[app-scope-process-tree.md](app-scope-process-tree.md)）。每组：无订阅不排、首订阅起采、末订阅停采；不重入；单采集器超时（默认 4s，目录扫描 20s）；连续失败按组周期指数退避（封顶 5 分钟），`unavailable` / `notApplicable` 可带 `retryMs` 延长重探即按 `error` 落样本并清理在途；配置 / 路径变化使该组代际 +1，旧代结果丢弃；睡眠恢复后计数器差分重建基线（间隔超过 3 × 周期或时钟回拨 → 该次记 `loading`，不产假尖峰）。
 - **差分口径**：CPU / 网络 / I/O 一律「计数器差分 ÷ 实际单调间隔」。首帧只有基线 → `loading`；时间回拨、睡眠、计数器重置不填 0。应用范围按进程树**逐进程**差分（PID + 创建时间 / 可执行名标识）：新出现的进程本拍不计、只建基线，消失的进程出表，进程集合变化不整拍重置基线。
 - **`app.getAppMetrics()` 单例调用**：`cpuPercentCPUUsage` 依赖两次调用间隔，只能由调度器在 `cpu` 组拍点调用一次，各窗各调会互相污染统计窗口。
 - **自有请求字节计量**：主进程级计量器由 `sysmon-client.cjs` 提供，额度 / 模型拉取 / 提示增强 / 升级等自有请求入口各加一行上报收发字节。只记字节：缺 `Content-Length` 不记 0、流式逐段累计、注明压缩前后与缓存 / WebSocket 覆盖边界。**禁止**包装宿主 `session.webRequest` 或全局 `fetch`。

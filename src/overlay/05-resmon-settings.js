@@ -1877,6 +1877,16 @@ function zuRcSetRefreshPreviews() {
     if (pv && sk) { try { pv.innerHTML = zuRcSetSkinPreview(sk, c); } catch (eP) { } }
   }
 }
+/* 设置页是 V2 样本的消费者（三皮肤卡实值预览 + 「当前能力」读全部启用范围，总规格 §4.2）：
+ * 分区可见期间申请全范围采样，离开即收回（翻转沿才发订阅重算；标志本身只是布尔，读路径零成本）。 */
+var ZU_RC_SET_PANEL_ON = false;
+function zuRcSetPanelOpen() { return ZU_RC_SET_PANEL_ON === true; }
+function zuRcSetPanelOnSet(on) {
+  on = on === true;
+  if (ZU_RC_SET_PANEL_ON === on) return;
+  ZU_RC_SET_PANEL_ON = on;
+  try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(); } catch (e) { }   // 打开即扩、关闭即收
+}
 function zuRcSetStoreBind() {
   if (zuRcSetStoreFn || typeof zuRcStoreSubscribe !== "function") return;
   zuRcSetStoreFn = function () {
@@ -1886,6 +1896,7 @@ function zuRcSetStoreBind() {
   try { zuRcStoreSubscribe(zuRcSetStoreFn); } catch (eS) { zuRcSetStoreFn = null; }
 }
 function zuRcSetDispose() {
+  zuRcSetPanelOnSet(false);   /* 代际销毁 / stale 收尾：全范围申请一并收回 */
   zuRcSetEscUnbind();
   zuRcSetDndUnbind();
   zuRcSetLogStop();   /* 诊断日志转发链随代际撤净 */

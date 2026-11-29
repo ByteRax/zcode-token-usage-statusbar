@@ -180,9 +180,16 @@
   }
   /* 对账拍（12 分片 heavy() 末尾，600ms）：顶栏内部自带 250ms 节流 + 24px 迟滞。
    * 模块同步排在顶栏对账之前：关总开关后已经没有帧，观测 / 补丁的停用只能靠这一拍；顶栏那一步出什么错都不该挡住它。 */
+  var zuRcBootTipOn = false;   /* Tooltip 开态缓存：翻转沿才付一次 kick（空载退避的 ≤600ms 恢复出口，specs/perf-observe.md §B） */
   function zuRcTick() {
     if (stale() || zuRcMobile()) return;
-    try { zuRcExpose(); zuRcSyncModules(); zuRcTopSync(); zuRcSettingsLive(nowMs()); } catch (e) { FATAL.rcTickErr = String((e && e.stack) || e); }
+    try {
+      zuRcExpose(); zuRcSyncModules(); zuRcTopSync(); zuRcSettingsLive(nowMs());
+      if (typeof zuRcTipIsOpen === "function") {
+        var tipOn = zuRcTipIsOpen() === true;
+        if (tipOn !== zuRcBootTipOn) { zuRcBootTipOn = tipOn; if (typeof zuPerfRafKick === "function") zuPerfRafKick(); }
+      }
+    } catch (e) { FATAL.rcTickErr = String((e && e.stack) || e); }
   }
   function nowMs() { return typeof perfMs === "function" ? perfMs() : Date.now(); }
   /* 插件自身任务插桩（specs/perf-observe.md，plans/03 §1「插件内部任务」）：包一层只计墙钟耗时的壳，
@@ -199,9 +206,12 @@
   var zuRcBootSetSyncAt = 0;
   /* ⚙ 面板的「资源与性能中心」分区在可视区内时随拍回填（≤ 1 次/秒；输入焦点与滚动由设置模块自行保持） */
   function zuRcSettingsLive(now) {
-    if (now - zuRcBootSetSyncAt < 1000 || typeof zuRcSetSync !== "function" || typeof document === "undefined") return;
-    var sec = document.querySelector('.zusage-panel.open .zu-settings-section[data-sec="resmon"]');
-    if (!sec || sec.hidden) return;
+    if (typeof zuRcSetSync !== "function" || typeof document === "undefined") return;
+    var sec = null;
+    try { sec = document.querySelector('.zusage-panel.open .zu-settings-section[data-sec="resmon"]'); } catch (eQ) { sec = null; }
+    var visible = !!(sec && !sec.hidden);
+    if (typeof zuRcSetPanelOnSet === "function") zuRcSetPanelOnSet(visible);   /* 设置页 = 消费者：可见即申请全范围采样，离开即收回 */
+    if (now - zuRcBootSetSyncAt < 1000 || !visible) return;
     zuRcBootSetSyncAt = now;
     zuRcSetSync(sec);
   }

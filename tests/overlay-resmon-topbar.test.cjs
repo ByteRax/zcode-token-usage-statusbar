@@ -1306,7 +1306,10 @@ test('溢出复核：数据帧把值写宽后无 RO 信号也重判降档（缺�
   H.vmMap['memory:system'] = vmOf('8.6G/16.0G', 'green', 54);
   H.fire();
   assert.equal(monOf(H).querySelector('[data-metric="memory"]').querySelector('.zu-rc-val').textContent, '8.6G/16.0G', '值已原地写入');
-  assert.equal(monOf(H).dataset.density, 'minimal', '写入后复核发现溢出 → 立即重判降 minimal（复核失效 → 停留 compact，本断言变红）');
+  /* 2026-11-30 空载治理：溢出复核延到下一帧（写值同拍不做 Write→Read 强制回流），复核发现溢出 → 重判降 minimal
+   * （复核失效 → 停留 compact，本断言变红；夹具无 rAF 走 16ms 定时器回退，pump(400) 即消费下一帧） */
+  H.pump(400);
+  assert.equal(monOf(H).dataset.density, 'minimal', '下一帧复核发现溢出 → 重判降 minimal');
 });
 /* ---------- 用例矩阵 U 弱断言补强（case-matrix-U §5 缺口 4/5/6/7/8/10） ---------- */
 
@@ -1541,4 +1544,42 @@ test('U05 浅色主题 × A/B 皮肤：.zu-light 挂根、皮肤类与双范围�
       assert.deepEqual(itemsOf(H)[0].children.slice(1).map((k) => k.textContent), ['CPU', '23%', '/', '3.2%'], 'B 浅色：行内双值结构仍在');
     }
   }
+});
+
+/* ---------- 空载治理（2026-11-30，specs/resource-center-interfaces.md §B.7）---------- */
+test('MO 自身写入批次不回环进对账；外部（宿主）变更照旧触发', () => {
+  const H = harness();
+  H.sync();
+  assert.equal(H.api.mounted(), true);
+  const mo = H.observers.filter((o) => o.cb && o.target && !o.targets).pop();   // 锚点 MO（RO 带 targets）
+  assert.ok(mo, '锚点 MutationObserver 在场');
+  let syncEntries = 0;
+  const origSync = H.sandbox.zuRcTopSync;
+  H.sandbox.zuRcTopSync = function () { syncEntries++; return origSync.apply(this, arguments); };
+  H.pump(400);   // 消费掉挂载对账的节流尾随，起点归零
+  syncEntries = 0;
+  /* 组件自身写值 / 写 title / 写样式的批次：target 全在 zu-rc-root 内 */
+  const inside = [];
+  (function walk(el) { inside.push({ target: el, type: 'childList' }); (el.children || []).forEach(walk); })(H.root());
+  assert.ok(inside.length > 1, '夹具本身收集到组件内部节点');
+  mo.cb(inside);
+  H.pump(400);
+  assert.equal(syncEntries, 0, '全内部批次零对账（写值 → MO 回环被过滤）');
+  /* 任一 target 在组件外：照旧进对账 */
+  mo.cb([{ target: H.els.title, type: 'childList' }]);
+  H.pump(400);
+  assert.equal(syncEntries, 1, '宿主侧变更仍触发对账');
+});
+
+test('溢出复核延帧：写值同拍零强制回流，下一帧才量宽复核', () => {
+  const H = harness();
+  H.sync();
+  let syncPhase = 0, framePhase = 0, inFire = true;
+  const origMeasure = H.sandbox.zuRcTopMeasure;
+  H.sandbox.zuRcTopMeasure = function () { if (inFire) syncPhase++; else framePhase++; return origMeasure.apply(this, arguments); };
+  H.vmMap['memory:system'] = vmOf('8.6G/16.0G', 'green', 54);
+  H.fire();
+  inFire = false;
+  assert.equal(syncPhase, 0, '写值同拍不调 zuRcTopMeasure（Write→Read 强制回流消除）');
+  assert.ok(monOf(H), '写值后组件仍在（延帧复核不改变挂载态）');
 });
