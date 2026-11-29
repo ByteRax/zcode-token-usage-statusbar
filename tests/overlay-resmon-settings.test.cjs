@@ -1386,10 +1386,10 @@ test('F1 诊断日志转发：批内容脱敏有界；游标推进不重发；di
   let replyAppend = true;
   const { ctx } = mkctx({
     events: [
-      { t: Date.now() + 10, k: 'laf', w: 'win123', v: { ms: 186, styleMs: 42 }, q: 'measured' },
-      { t: Date.now() + 15, k: 'laf', w: 'win123', v: { ms: 12 }, q: 'measured', ctx: { src: '/Users/x/y.js', invoker: 'a/b.js:1:2' } },
-      { t: Date.now() + 18, k: 'timer', w: 'win123', v: { ms: 5 }, q: 'measured', ctx: { src: 'https://example.invalid/x.js', invoker: '/Users/x/z.js:3:4' } },
-      { t: Date.now() + 20, k: 'pane', w: 'win123', v: { open: true, w: 260 }, q: 'measured' }
+      { t: Date.now() + 60000, k: 'laf', w: 'win123', v: { ms: 186, styleMs: 42 }, q: 'measured' },
+      { t: Date.now() + 60005, k: 'laf', w: 'win123', v: { ms: 12 }, q: 'measured', ctx: { src: '/Users/x/y.js', invoker: 'a/b.js:1:2' } },
+      { t: Date.now() + 60008, k: 'timer', w: 'win123', v: { ms: 5 }, q: 'measured', ctx: { src: 'https://example.invalid/x.js', invoker: '/Users/x/z.js:3:4' } },
+      { t: Date.now() + 60010, k: 'pane', w: 'win123', v: { open: true, w: 260 }, q: 'measured' }
     ],
     patchStatus: [{ patchId: 'throttle', appliedState: 'applied' }],
     pluginRequest: (action, payload, cb) => {
@@ -1426,7 +1426,7 @@ test('F1 诊断日志转发：批内容脱敏有界；游标推进不重发；di
 test('F1 8s 未回：本批作废不重试，链路下一拍继续', () => {
   const appends = [];
   const { ctx } = mkctx({
-    events: [{ t: Date.now() + 10, k: 'laf', w: 'w1', v: { ms: 90 }, q: 'measured' }],
+    events: [{ t: Date.now() + 60000, k: 'laf', w: 'w1', v: { ms: 90 }, q: 'measured' }],
     pluginRequest: (action, payload, cb) => { if (action === 'resmon-log-append') appends.push(payload); }   /* 永不回 */
   });
   const fireMs = (t, ms) => { t.filter((x) => !x.cleared && x.ms === ms).forEach((x) => { x.cleared = true; x.fn(); }); };
@@ -1480,8 +1480,8 @@ test('m-B 拒答重试：ok:false → 下一拍重发同一批；成功后无重
   let reply = false;
   const { ctx } = mkctx({
     events: [
-      { t: Date.now() + 10, k: 'laf', w: 'w1', v: { ms: 90 }, q: 'measured' },
-      { t: Date.now() + 20, k: 'timer', w: 'w1', v: { ms: 30 }, q: 'measured' }
+      { t: Date.now() + 60000, k: 'laf', w: 'w1', v: { ms: 90 }, q: 'measured' },
+      { t: Date.now() + 60010, k: 'timer', w: 'w1', v: { ms: 30 }, q: 'measured' }
     ],
     pluginRequest: (action, payload, cb) => {
       if (action !== 'resmon-log-append') return;
@@ -1512,7 +1512,7 @@ test('m-B 连续 3 次拒答：丢弃并计入本地计数；状态行体现「�
   const appends = [];
   const box = { textContent: '' };
   const { ctx } = mkctx({
-    events: [{ t: Date.now() + 10, k: 'laf', w: 'w1', v: { ms: 90 }, q: 'measured' }],
+    events: [{ t: Date.now() + 60000, k: 'laf', w: 'w1', v: { ms: 90 }, q: 'measured' }],
     pluginRequest: (action, payload, cb) => {
       if (action === 'resmon-log-append') { appends.push(payload); if (cb) cb({ ok: false, error: 'write failed' }); }
       else if (action === 'resmon-log-status' && cb) cb({ ok: true, enabled: true, bytes: 2048, files: 1, dropped: 0, retentionDays: 14 });
@@ -1537,7 +1537,7 @@ test('m-B 连续 3 次拒答：丢弃并计入本地计数；状态行体现「�
 test('m-B 8s 超时：本批作废计入本地丢弃（维持不重试），日志已关则不计', () => {
   const appends = [];
   const { ctx } = mkctx({
-    events: [{ t: Date.now() + 10, k: 'laf', w: 'w1', v: { ms: 90 }, q: 'measured' }],
+    events: [{ t: Date.now() + 60000, k: 'laf', w: 'w1', v: { ms: 90 }, q: 'measured' }],
     pluginRequest: (action, payload, cb) => { if (action === 'resmon-log-append') appends.push(payload); }   /* 永不回 */
   });
   const fireMs = (t, ms) => { t.filter((x) => !x.cleared && x.ms === ms).forEach((x) => { x.cleared = true; x.fn(); }); };
@@ -1551,7 +1551,7 @@ test('m-B 8s 超时：本批作废计入本地丢弃（维持不重试），日�
   ctx.zuRcSetDispose();
   /* 日志已关（want=false）后迟到的拒答：弃置不计入（无消费方，配置已撤） */
   const { ctx: c2 } = mkctx({
-    events: [{ t: Date.now() + 10, k: 'laf', w: 'w1', v: { ms: 90 }, q: 'measured' }],
+    events: [{ t: Date.now() + 60000, k: 'laf', w: 'w1', v: { ms: 90 }, q: 'measured' }],
     pluginRequest: (action, payload, cb) => { if (action === 'resmon-log-append') c2.__appendCb = cb; else if (cb) cb({ ok: true }); }
   });
   c2.zuRcSetChange(elStub({ cls: 'zu-rc-dlog', checked: true, attrs: { 'data-zu-rc-key': 'diaglog' } }));
