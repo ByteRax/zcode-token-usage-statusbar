@@ -21,6 +21,8 @@
   var ZU_RC_TIP_SUB = false;       /* store 订阅在挂（与 ZU_RC_TIP_WIRED 配对，防跨代际重复订阅） */
   var ZU_RC_TIP_AGE_T = 0;         /* 停留期间年龄走动的 1s 心跳（仅打开期间存在；dispose/关闭即清） */
   var ZU_RC_TIP_STYLE = ".zu-rc-tip{display:none;flex-direction:column;box-sizing:border-box;width:450px;max-width:calc(100vw - 16px);max-height:calc(100vh - 54px);padding:0;overflow:hidden;white-space:normal;line-height:1.5;-webkit-app-region:no-drag}" +
+    ".zu-rc-tip .zu-rc-ico{width:14px;height:14px;flex:none}" +   /* 基础尺寸兜底：SVG 只有 viewBox 没有宽高，漏配上下文规则的图标会被撑满整行（v501 插件页实报） */
+    ".zu-rc-tip .zu-rc-rowic{display:flex;align-items:center;gap:5px;min-width:0}" +
     ".zu-rc-tip .zu-rc-head{display:flex;align-items:center;gap:7px;padding:12px 13px 9px;border-bottom:1px solid var(--color-popover-border,var(--color-border,rgba(255,255,255,.14)));flex:none}" +
     ".zu-rc-tip .zu-rc-head .zu-rc-ico{width:15px;height:15px;flex:none}" +
     ".zu-rc-title{font-weight:600;font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--color-tooltip-foreground,#fafafa);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
@@ -700,7 +702,7 @@
     var cpu = zuRcTipView("cpu", "plugin", true), mem = zuRcTipView("memory", "plugin", true), sto = zuRcTipView("storage", "plugin", true);
     var shared = cpu.state === "unavailable" && cpu.reason === "shared-process";
     var head = '<div class="zu-rc-kv" style="padding-top:0"><span class="zu-rc-rowic">' + zuRcIcon("puzzle") +
-      '<span style="font-weight:600;color:var(--color-tooltip-foreground,#fafafa)">Token Usage Statusbar</span></span>' +
+      '<span style="font-weight:600;color:var(--color-tooltip-foreground,#fafafa);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Token Usage Statusbar</span></span>' +
       '<span class="zu-rc-pill">' + zuRcEsc(L("共享进程", "shared process")) + "</span></div>";
     var cards = '<div class="zu-rc-statgrid">' +
       zuRcTipStat(zuRcEsc(L("可归属 CPU", "Attributable CPU")), zuRcEsc(shared ? "—" : cpu.full || cpu.text), zuRcEsc(cpu.reasonText || L("可归属独立进程", "own processes only")), shared ? "zu-rc-dim" : cpu.cls ? "zu-rc-" + cpu.cls : "", cpu.pct) +
