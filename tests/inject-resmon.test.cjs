@@ -570,6 +570,16 @@ test("resmon-report-save 落盘前过主进程脱敏（渲染端单层兜底补�
   assert.equal(saved, "sec <path> and tilde <path> and unc <path> end", "Windows 绝对路径 / ~\\ 反斜杠 / UNC 形态落盘前替换为占位符");
 });
 
+test("resmonReportSave 字节门落在脱敏后的字节上（跨限文本，2026-11-30 审查 m-3）", () => {
+  const { sb, fs } = makeSandbox();
+  const LIMIT = 2 * 1024 * 1024;   // RESMON_REPORT_MAX_BYTES（内部门；handleResmonRequest 另有 256KB 原文入参门在先）
+  /* 原文 LIMIT-2 过门；末尾 " /a"（3B，任意绝对路径分支最短形）脱敏成 "<path>"（6B）后
+   * LIMIT+2 超限——门必须落在实际写盘的 clean 字节上，挪回原文则本用例必红。 */
+  const text = "z".repeat(LIMIT - 5) + " /a";
+  assert.throws(() => sb.resmonReportSave(text), /report too large/);
+  assert.equal(fs.existsSync("/rt/resmon-reports"), false, "脱敏后超限：不建目录不落盘");
+});
+
 /* ---------- 外部 lagfix 只读检测（未知项 null，绝不当 false） ---------- */
 test("resmon-lagfix-scan: clean machine → all false except missing asar = null", async () => {
   const { sb, deliveries } = makeSandbox();
