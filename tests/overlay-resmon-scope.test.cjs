@@ -20,7 +20,7 @@ const ALL_SHARDS = fs.readdirSync(SRC).filter((f) => /^\d\d-.*\.js$/.test(f)).so
 const NEW_SHARDS = ALL_SHARDS.filter((f) => /^05-(perf|resmon)-/.test(f));
 
 const BUILTIN = new Set(('Object Array JSON Math String Number Boolean Date RegExp Error TypeError RangeError Promise Map Set WeakMap WeakSet ' +
-  'Symbol Proxy Reflect isFinite isNaN parseInt parseFloat encodeURIComponent decodeURIComponent encodeURI decodeURI ' +
+  'Symbol Proxy Reflect Float64Array isFinite isNaN parseInt parseFloat encodeURIComponent decodeURIComponent encodeURI decodeURI ' +
   'setTimeout clearTimeout setInterval clearInterval requestAnimationFrame cancelAnimationFrame requestIdleCallback ' +
   'cancelIdleCallback queueMicrotask structuredClone atob btoa TextEncoder TextDecoder AbortController URL URLSearchParams ' +
   'Blob File FileReader getComputedStyle matchMedia fetch alert confirm').split(/\s+/));
