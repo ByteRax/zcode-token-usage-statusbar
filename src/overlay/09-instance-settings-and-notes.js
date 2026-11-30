@@ -149,7 +149,9 @@
       for (var ri = 0; ri < relaunchBtns.length; ri++) {
         var rBtn = relaunchBtns[ri];
         rBtn.hidden = relaunchDead;   // 降级为下方提示文案：浮层热更/主进程冷加载错位窗口里按钮「点了没反应」
-        rBtn.disabled = relaunchSent || !!(u && u.busy) || relaunchDead;   // 重启不依赖更新器：仅更新进行中禁用（u 为 null 时仍可点）
+        /* 重启不依赖更新器：仅更新进行中禁用（u 为 null 时仍可点）。issue #548：更新恢复阶段 busy 已清零，
+         * 但上一个更新器实例留下的安装进程仍存活（installActive，更新器读取时现探）时同样禁用。 */
+        rBtn.disabled = relaunchSent || !!(u && (u.busy || u.installActive)) || relaunchDead;
         rBtn.classList.toggle("zu-rr-armed", !!(u && u.restartRequired));
       }
       /* v172 待办红点 → v208 仅待重启：需重启且未查看时亮 ⚙ 与「插件更新」导航点；其他窗口经各自 syncUpdate 收敛 */

@@ -298,6 +298,59 @@ test("relaunch is rejected with ok:false while an update is in progress (v177 co
   assert.deepEqual([calls.relaunch, calls.quit], [0, 0]);
 });
 
+test("issue #548 relaunch is rejected while a recovered install process is still alive (busy cleared, installActive set)", async () => {
+  // 更新恢复阶段：recoverPending 发现上一个更新器实例留下的安装进程仍存活，只置 phase=updating，
+  // check() 收尾照样清 busy——只看 busy 会放行，quit 就打断还在写库存/运行目录的安装进程。
+  const { calls, settle } = runPoll([{ action: "relaunch", requestId: "zusage-relaunch-install" }], HOST_URL, true, {
+    status: () => ({ busy: false, installActive: true }),
+  });
+  await settle();
+  assert.deepEqual(calls.deliveries, [{ requestId: "zusage-relaunch-install", result: { ok: false, error: "update in progress" } }]);
+  assert.deepEqual([calls.relaunch, calls.quit, calls.hides], [0, 0, 0]);
+});
+
+test("issue #548 quitNow re-verifies: an update that starts after acceptance aborts the restart", async () => {
+  // 受理回执到真正退出之间（30ms）定时 tick 可能刚开一轮更新、或刚发现仍存活的安装进程：此刻退出同样打断它。
+  // 有合法待收尾 asar 也不得写交接请求（写了 monitor 会在收尾后拉起，等于换一种方式提前重启）。
+  for (const field of ["busy", "installActive"]) {
+    let reads = 0; const written = [];
+    const { calls, settle } = runPoll([{ action: "relaunch", requestId: "zusage-relaunch-race-" + field }], HOST_URL, true, {
+      status: () => ({ busy: false, installActive: false, [field]: ++reads > 1 }),   // 受理时未阻塞，退出前变阻塞
+    }, { pendingAsarPath: () => "C:\\client\\resources\\app.asar", writeRelaunchRequest: () => { written.push(1); return 77; } });
+    await settle();
+    assert.deepEqual(calls.deliveries, [{ requestId: "zusage-relaunch-race-" + field, result: { ok: true } }], field + "：受理时未阻塞，已回执");
+    assert.deepEqual([calls.relaunch, calls.quit, calls.hides], [0, 0, 0], field + "：退出前核验到更新进行中则不退出、不隐藏窗口");
+    assert.deepEqual(written, [], field + "：中止的退出不写交接请求");
+  }
+});
+
+test("issue #548 the 800ms hard fallback re-verifies too when the renderer never settles the receipt", async () => {
+  // 渲染端卡死时回执快路径不触发，800ms 硬兜底独立走 quitNow：退出前核验同样生效。
+  const calls = { relaunch: 0, quit: 0, hides: 0 }; let reads = 0;
+  const app = { relaunch: () => { calls.relaunch++; }, quit: () => { calls.quit++; } };
+  const win = { visible: true, isVisible() { return this.visible; }, hide() { this.visible = false; calls.hides++; } };
+  const wc = {
+    isDestroyed: () => false, getURL: () => HOST_URL,
+    executeJavaScript: (js) => {
+      if (String(js).startsWith("(function(){var q=window.__zusagePluginRequests")) {
+        return Promise.resolve([{ action: "relaunch", requestId: "zusage-stall-race" }]);
+      }
+      return new Promise(() => { });
+    },
+  };
+  vm.runInNewContext(slice + "\n" + getInjectSlice("deliverPluginRequest") + "\npollPluginRequests();", {
+    path, console: { log: () => { } },
+    process: { platform: process.platform, resourcesPath: RESOURCES },
+    fileURLToPath: require("url").fileURLToPath,
+    webContents: { getAllWebContents: () => [wc] }, isMainWindowState: () => true, isLocalHostPage: () => true,
+    app, LOG: () => { }, pluginRequestBusy: false, pluginUpdater: { status: () => ({ installActive: ++reads > 1 }) },
+    BrowserWindow: { getAllWindows: () => [win] }, pendingAsarPath: () => "", writeRelaunchRequest: () => 1,
+    clearRelaunchRequest: () => {}, setTimeout, clearTimeout,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 850));
+  assert.deepEqual([calls.relaunch, calls.quit, calls.hides], [0, 0, 0], "硬兜底路径退出前核验失败同样不退出");
+});
+
 test("unknown action gets an ok:false fallback receipt instead of silence (v180, issue #158)", async () => {
   // 浮层/主进程版本错位窗口：白名单外动作 splice 后必须回执，浮层才能给出「主进程是旧版」指引
   const { calls, settle } = runPoll([

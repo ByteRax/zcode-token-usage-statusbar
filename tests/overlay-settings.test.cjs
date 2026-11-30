@@ -393,11 +393,17 @@ test('update badge dots follow fingerprints, the seen marker and the notice swit
   assert.equal(navs[1]['aria-current'], 'page');
   assert.equal(sections[0].hidden, true);
   assert.equal(sections[1].hidden, false);
-  // 更新忙时重启按钮禁用；插件状态缺失时仍可点（重启不依赖更新器）
+  // 更新忙时重启按钮禁用；插件状态缺失时仍可点（重启不依赖更新器）。
+  // relaunchSupported 必须为 true：否则按钮是被「主进程不支持重启」的降级规则禁用的，两条断言都是假绿。
   state.restartNotice = true;
-  state.pluginUpdate = { supported: true, busy: true, phase: 'updating', restartRequired: false };
+  state.pluginUpdate = { supported: true, busy: true, phase: 'updating', restartRequired: false, relaunchSupported: true };
   vm.runInNewContext('syncUpdate();', context);
   assert.equal(relaunch.disabled, true);
+  // issue #548：更新恢复阶段 busy 已清零、但上一个更新器实例留下的安装进程仍存活（installActive）时同样禁用
+  relaunch.disabled = false;
+  state.pluginUpdate = { supported: true, busy: false, installActive: true, phase: 'updating', restartRequired: false, relaunchSupported: true };
+  vm.runInNewContext('syncUpdate();', context);
+  assert.equal(relaunch.disabled, true, '安装进程仍存活时重启按钮必须禁用');
   state.pluginUpdate = null;
   vm.runInNewContext('syncUpdate();', context);
   assert.equal(relaunch.disabled, false);

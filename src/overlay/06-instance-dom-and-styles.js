@@ -377,8 +377,9 @@
      * → v503 剩余性能项收口（specs/perf-lag-reduction.md 规则 32、specs/perf-patches.md T1 采样）：①额度选择观察器精确预过滤：观察范围不变，回调只对可能改变读数的变更读选择（属性只认 pane 自身与标记节点，增删只认「元素是标记本体或其子树含标记」，元素增删未命中时再确认输入框仍归属本 pane，空记录列表保守读），命中后仍同步对账，变更判定由两次 JSON.stringify 改为三字段比较；合成基准 500 条流式记录的整棵子树扫描由 500 次降到 0 次，无头 Chrome 6 万元素子树 500 次回调由 125.1ms 降到 0.5ms，真机 27 分钟 7882 次回调里相关的不足 236 次（主窗格 859 元素，读取合计约 29ms，体感在噪声内、收益随会话子树放大）；②T1 定时器探针的调度栈按回调函数采样：短定时同一 handler 首次必抓、之后每 10 次复采一次，其余复用已抓的结构化栈（自任务判定与调用点归因不丢），1000 次同 handler 短定时的抓栈由 1000 次降到 100 次、包装开销由 1.22µs 降到 0.22µs，长定时与 WeakMap 不可用的沙箱行为不变；③其余候选（签名整数版本号、热轮询异步化与周期放宽、请求轮询退避、Linux procfs 异步读、overlay.js 剥注释瘦身）实测在噪声内或违反测试锚点准绳，不做，证据记在规格「未做」。只动热文件 overlay.js，无需重启客户端。
      * → v504 ⚙「通用」新增「显示上下文洞察入口」开关（issue #541 后续，specs/context-insights-extension.md §12）：真值在 config.json 的 insights_entry_enabled，经主桥 insights-entry 动作写入并随插件状态推送 insightsEntryEnabled；扩展进程监听配置变化即时重打左侧导航条目的可见性，无需重启；旧主进程未推该字段时勾选框置灰并提示重启，远控页面不渲染此行
      * → v505 资源中心「均衡」预设按 ZCode 版本的验收记录放开（specs/perf-patches.md §D）：主进程 pushPluginState 随插件状态下发宿主版本 hostVersion，宿主补丁验收表的键只认 ZCode 版本（不再回退插件运行版本，旧主进程缺键按未登记处理）；zuPatchBalancedSet 每次现读宿主版本，不再依赖验收门刷新的缓存；新增 zuPatchBalancedAvailable，设置页「均衡」卡片在当前 ZCode 版本有已验收常规项时可选、否则禁用并在卡面写明「当前 ZCode 版本未验收」，ZCode 升级到未登记版本自动回到禁用；已在位的包装类补丁每次同步同样过验收门（此前复用分支先于验收门返回，经开发旁路装上的补丁在旁路撤除后仍是已生效、包装不卸）；ZCode 4.0.0 登记 throttle、adaptive、switchGuard、hidden、paneSwitch、paneHold、refocus（mask 在该版本的时间线上没有可关的遮罩，空操作，不纳入）
+     * → v507 「重启 ZCode」在安装进程仍存活时不再放行（issue #548，specs/relaunch-after-pending-asar.md）：更新器状态新增 installActive（读取时现探待同步意图里记录的安装进程是否存活，意图自安装尝试开始起满 15 分钟即不再采信——pid 被无关进程复用或孤儿安装挂死时不得让按钮永久禁用）；此前更新恢复阶段（上一个更新器实例留下的安装进程仍存活）面板显示「正在安装」而 busy 已被 check() 收尾清零，浮层按钮与主进程两道门都只看 busy；现在两道门同时看 installActive，主进程在真正退出前再核验一次（受理后定时 tick 刚开新一轮更新时中止退出，渲染端由 90s 仍存活兜底还原按钮）；主进程部分是冷文件，需完全退出 ZCode 后重启生效
      */
-    var VERSION = "v505";
+    var VERSION = "v507";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

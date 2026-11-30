@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const cp = require("child_process");
 const { cliExecutable, createUpdater, compareVersions, INTERVAL_MS, PLUGIN_ID, listOverview, runAutoCommand } = require("../plugin-updater.cjs");
 // 夹具解释器跟随环境（同 tests/mobile-userscript.test.cjs 先例）：本机可能只有 python、没有 python3 别名
 const PYTHON = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
@@ -405,6 +406,111 @@ test("failed runtime sync can be retried after restart without reinstalling plug
   const restored = createUpdater(options); await restored.request({ action: "check" });
   assert.equal(restored.status().phase, "updated"); assert.equal(restored.status().pendingSync, false);
   assert.equal(f.calls.filter((c) => c[0] === "update").length, 1);
+});
+// issue #548：上一个更新器实例留下的安装进程仍存活——recoverPending 只置 phase=updating，check() 收尾照样
+// 清 busy。「安装是否仍在进行」必须是独立于 busy、读取时现探的信号（specs/relaunch-after-pending-asar.md）。
+function writePendingInstall(f, pid, ageMs = 0) {
+  const at = f.options.now() - ageMs;
+  fs.writeFileSync(path.join(f.runtime, "plugin-update.json"), JSON.stringify({
+    checkedAt: at, lastAttempt: at, pendingSync: true, pendingVersion: "1.1.0", pendingPid: pid }));
+}
+// 时效按规格写死 15 分钟：这里故意写字面量、不导入实现常量——跟着常量走的用例在常量被改成 150 分钟时照样绿。
+const FRESH_FOR = 15 * 60 * 1000;
+test("issue #548: a live install process left by another updater instance reports installActive after busy is released", async (t) => {
+  const f = fixture(t);
+  writePendingInstall(f, process.pid);   // 本测试进程自身：必定存活
+  const u = createUpdater(f.options);
+  await u.tick();
+  assert.equal(u.status().phase, "updating"); assert.equal(u.status().progress.stage, "install");
+  assert.equal(u.status().busy, false, "check() 收尾照常清 busy");
+  assert.equal(u.status().installActive, true, "busy 已清零但安装进程仍存活");
+  assert.ok(f.states.some((s) => s.busy === false && s.installActive === true), "推送帧带 installActive 供重启门读取");
+  assert.equal(f.calls.length, 0, "安装进程存活时不另起检查");
+});
+test("issue #548: installActive is probed at read time and clears as soon as the install process exits", async (t) => {
+  const f = fixture(t);
+  const child = cp.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  t.after(() => { try { child.kill("SIGKILL"); } catch (e) { } });
+  await new Promise((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
+  writePendingInstall(f, child.pid);
+  const u = createUpdater(f.options);
+  await u.tick();
+  assert.equal(u.status().installActive, true);
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  child.kill("SIGKILL"); await exited;
+  assert.equal(u.status().installActive, false, "安装进程已退出：下一次读取即放行，不等下一拍 tick");
+});
+test("issue #548: a stale intent stops counting a live pid so pid reuse or a hung orphan cannot lock restart forever", async (t) => {
+  const TEN_MINUTES = 10 * 60 * 1000;
+  const f = fixture(t);
+  writePendingInstall(f, process.pid, TEN_MINUTES);
+  const u = createUpdater(f.options);
+  await u.tick();
+  assert.equal(u.status().installActive, true);
+  f.advance(FRESH_FOR - TEN_MINUTES - 1);
+  assert.equal(u.status().installActive, true, "时效内最后一毫秒仍按安装中");
+  f.advance(1);
+  assert.equal(u.status().installActive, false, "到点放行：意图不再可信");
+  // recoverPending 的等待语义不随时效改变：进程仍存活就继续等，不清意图也不同步运行目录。
+  await u.tick();
+  assert.equal(u.status().phase, "updating"); assert.equal(u.status().pendingSync, true);
+  assert.equal(u.status().installActive, false); assert.equal(f.syncs.length, 0);
+});
+test("issue #548: a pid that cannot be signalled (EPERM) counts as alive, matching recoverPending", async (t) => {
+  const f = fixture(t); const realKill = process.kill; const foreign = 987654321;
+  t.after(() => { process.kill = realKill; });
+  process.kill = (pid, signal) => {
+    if (pid === foreign) throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    return realKill(pid, signal);
+  };
+  writePendingInstall(f, foreign);
+  const u = createUpdater(f.options);
+  await u.tick();
+  assert.equal(u.status().phase, "updating");
+  assert.equal(u.status().installActive, true, "ESRCH 以外的结果按存活处理");
+});
+test("issue #548: the freshness window counts from the later of checkedAt and lastAttempt", async (t) => {
+  const DOWNLOAD = 10 * 60 * 1000;
+  const f = fixture(t); const now = f.options.now();
+  // lastAttempt 是检查开始（先于下载），checkedAt 是安装尝试开始：这次下载花了 10 分钟
+  fs.writeFileSync(path.join(f.runtime, "plugin-update.json"), JSON.stringify({
+    checkedAt: now, lastAttempt: now - DOWNLOAD, pendingSync: true, pendingVersion: "1.1.0", pendingPid: process.pid }));
+  const u = createUpdater(f.options);
+  assert.equal(u.status().installActive, true);
+  f.advance(FRESH_FOR - 1);
+  assert.equal(u.status().installActive, true, "自安装尝试开始还差 1ms 到时效：下载耗时不吃掉这段窗口");
+  f.advance(1);
+  assert.equal(u.status().installActive, false);
+});
+test("issue #548: a missing or future checkedAt falls back to lastAttempt as the freshness basis", async (t) => {
+  // 旧状态文件没有 checkedAt；checkedAt 晚于当前时间（时钟回拨）时 readState 把它置 0。两种情况都改从检查开始算。
+  const missing = fixture(t); const started = missing.options.now();
+  fs.writeFileSync(path.join(missing.runtime, "plugin-update.json"), JSON.stringify({
+    lastAttempt: started, pendingSync: true, pendingVersion: "1.1.0", pendingPid: process.pid }));
+  const u = createUpdater(missing.options);
+  assert.equal(u.status().installActive, true, "没有 checkedAt 时按 lastAttempt 计时效");
+  missing.advance(FRESH_FOR - 1);
+  assert.equal(u.status().installActive, true, "时效内最后一毫秒仍按安装中");
+  missing.advance(1);
+  assert.equal(u.status().installActive, false, "到点放行");
+  const skewed = fixture(t); const at = skewed.options.now();
+  fs.writeFileSync(path.join(skewed.runtime, "plugin-update.json"), JSON.stringify({
+    checkedAt: at + 60000, lastAttempt: at, pendingSync: true, pendingVersion: "1.1.0", pendingPid: process.pid }));
+  assert.equal(createUpdater(skewed.options).status().installActive, true, "checkedAt 晚于当前时间（被置 0）时同样按 lastAttempt 计时效");
+});
+test("issue #548: installActive stays false for ordinary checks, installs and incomplete intents", async (t) => {
+  const f = fixture(t); const u = createUpdater(f.options);
+  assert.equal(u.status().installActive, false);
+  await u.tick();
+  assert.equal(u.status().phase, "updated"); assert.equal(u.status().installActive, false);
+  assert.ok(f.states.every((s) => s.installActive === false), "普通流程的推送帧恒为 false");
+  const stateFile = path.join(f.runtime, "plugin-update.json"); const now = f.options.now();
+  // 只有待同步意图、没有安装进程记录：读入内存的那一刻就不能报安装中（pid 为 0 时不得拿 0 去探测）
+  fs.writeFileSync(stateFile, JSON.stringify({ checkedAt: now, lastAttempt: now, pendingSync: true }));
+  assert.equal(createUpdater(f.options).status().installActive, false, "有待同步意图但没有安装进程记录");
+  // 只有安装进程记录、没有待同步意图：不算安装中
+  fs.writeFileSync(stateFile, JSON.stringify({ checkedAt: now, lastAttempt: now, pendingPid: process.pid }));
+  assert.equal(createUpdater(f.options).status().installActive, false, "有安装进程记录但没有待同步意图");
 });
 test("pending runtime synchronization recovers offline without waiting an hour", async (t) => {
   const f = fixture(t, { plugin_auto_update: true });
