@@ -130,6 +130,32 @@ test('zuPicoSearch: zh/en/keyword/value, case-insensitive, empty = all', () => {
   assert.equal(sb.zuPicoSearch('lucide', 'zzzznotfound').length, 0);
 });
 
+test('registry completeness: every registered lucide key renders a glyph and validates', () => {
+  const created = [];
+  function makeNode(ns, tag) {
+    const node = { ns: ns || null, tag, attrs: {}, children: [], textContent: '' };
+    created.push(node);
+    node.setAttribute = (k, v) => { node.attrs[k] = String(v); };
+    node.appendChild = (c) => node.children.push(c);
+    return node;
+  }
+  const sb = evalRegistry({
+    document: {
+      createElement: () => makeNode(null, 'span'),
+      createElementNS: (ns, tag) => makeNode(ns, tag),
+    },
+  });
+  const { lucide } = dataOf();
+  let rendered = 0;
+  for (const it of lucide) {
+    const g = sb.zuPicoGlyphEl('lucide:' + it.k);
+    assert.ok(g, `登记库图标必须可渲染: ${it.k}（属性白名单或数据被改坏时在此暴露）`);
+    rendered++;
+  }
+  assert.equal(rendered, lucide.length);
+  assert.equal(sb.zuPicoValidateValue('lucide:' + lucide[0].k), true);
+});
+
 test('zuPicoGlyphEl: emoji textContent, lucide createElementNS safe attrs, invalid null', () => {
   const created = [];
   function makeNode(ns, tag) {
