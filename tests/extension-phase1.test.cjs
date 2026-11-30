@@ -711,23 +711,25 @@ test("insights entry: config changes apply live via the poll and the watcher; un
 
 test("insights entry: a rejected visible patch leaves the local state unchanged, so the next change retries", async () => {
   const { activate } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
-  let rejections = 1;   // 第一次 visible 补丁被宿主拒收（如条目未声明）
-  const h = insightsLiveSetup(() => { if (rejections > 0) { rejections -= 1; throw new Error("not-declared"); } });
+  let reject = true;   // visible 补丁先被宿主拒收（如条目未声明），测试中途放开
+  const h = insightsLiveSetup(() => { if (reject) throw new Error("not-declared"); });
   let handle = null;
   try {
     h.writeCfg(JSON.stringify({ insights_entry_enabled: false }));
     handle = await activate(h.ctx);
-    assert.deepEqual(h.attempts, [false], "激活时尝试隐藏一次");
     assert.deepEqual(h.visible(), [], "被拒收：没有生效的补丁");
+    assert.ok(h.attempts.length >= 1, "激活时尝试过隐藏");
+    await sleep(150);   // 激活时轮询还会补拍一次：同样被拒收
+    assert.deepEqual(h.visible(), [], "补拍同样被拒收，仍无生效补丁");
     h.writeCfg(JSON.stringify({ insights_entry_enabled: true }));
     h.watchers.at(-1).cb("rename", "config.json");
     await sleep(150);
-    assert.deepEqual(h.attempts, [false], "本地状态仍是「显示」：改成 true 不发补丁");
+    assert.equal(h.attempts.includes(null), false, "本地状态仍是「显示」：改成 true 不发「恢复显示」补丁");
+    reject = false;
     h.writeCfg(JSON.stringify({ insights_entry_enabled: false }));
     h.watchers.at(-1).cb("rename", "config.json");
     await sleep(150);
-    assert.deepEqual(h.attempts, [false, false], "再次隐藏时重试");
-    assert.deepEqual(h.visible(), [false], "这次被接受");
+    assert.deepEqual(h.visible(), [false], "拒收解除后，再次隐藏时重试并被接受");
   } finally {
     if (handle) handle.dispose();
     h.restore();
@@ -767,6 +769,24 @@ test("insights entry: dispose cancels a pending debounce, and a second event rep
     handle = null;
     await sleep(150);
     assert.deepEqual(h.visible(), [], "停用后不再发补丁：挂起的防抖定时器都已被清掉");
+  } finally {
+    if (handle) handle.dispose();
+    h.restore();
+  }
+});
+
+test("insights entry: the poll tick applies immediately and is not held back by a pending debounce", async () => {
+  const { activate } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
+  const h = insightsLiveSetup();
+  let handle = null;
+  try {
+    h.writeCfg("{}");
+    handle = await activate(h.ctx);
+    await sleep(150);   // 激活期排下的防抖先落定
+    h.writeCfg(JSON.stringify({ insights_entry_enabled: false }));
+    h.watchers.at(-1).cb("rename", "config.json");   // 挂起一个 30ms 的防抖
+    h.poll();                                          // 轮询这一拍不等防抖
+    assert.deepEqual(h.visible(), [false], "轮询当拍即生效，不被挂起的防抖推迟");
   } finally {
     if (handle) handle.dispose();
     h.restore();
