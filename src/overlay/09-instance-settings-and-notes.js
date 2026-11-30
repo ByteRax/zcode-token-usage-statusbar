@@ -219,7 +219,12 @@
       var ieStatus = panel.querySelector(".zu-insights-entry-status");
       if (ieStatus) ieStatus.textContent = !state.insightsEntrySupported
         ? L("需要新版桌面插件主进程支持；请完全退出并重启 ZCode，仍不可用时请升级桌面插件。", "Requires a newer desktop plugin main process; quit ZCode completely and restart it, or upgrade the desktop plugin if still unavailable.") : "";
-      if (panel.querySelector(".zu-pico-enable") && typeof zuPicoUiSyncSettings === "function") zuPicoUiSyncSettings();   // issue #549：项目图标开关读文档级 store 真值（勾选/置灰/提示一体同步）
+      if (panel.querySelector(".zu-pico-enable")) {
+        /* issue #549：打开设置页即强制重探一次（单飞+缓存内的 force 通道）——瞬时读失败
+           曾把 supported 永久打成 false 且无自愈入口（R1 审查 A-MIN5）。 */
+        if (typeof zuPicoStore === "object" && zuPicoStore) { try { zuPicoStore.probe(true); } catch (ePico) { } }
+        if (typeof zuPicoUiSyncSettings === "function") zuPicoUiSyncSettings();   // 勾选/置灰/提示一体同步
+      }
       var ac = panel.querySelector(".zu-ac-enable");   // v179：勾选态由主进程推送的 enginePatch.enabled 决定
       if (ac) ac.checked = !!(state.enginePatch && state.enginePatch.enabled);
       try { syncAutoCompactInputs(); } catch (eAc) { try { window.__zusageDiag.acPanelErr = String((eAc && eAc.stack) || eAc); } catch (_) { } }   // 防御：阈值面板渲染失败不得拖垮 syncPanel（同 syncQuotaSources 先例）

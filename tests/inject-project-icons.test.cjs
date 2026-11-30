@@ -249,3 +249,72 @@ test('validation: host/id/icon strict, payload shape strict via handler receipts
     assert.ok(pushes.filter((p) => p.indexOf('__zusageProjectIcons') >= 0).length >= 1, '成功提交必须广播');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test('storage: disabled gate — set/reset rejected with "disabled"; enable path unaffected', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zupico-'));
+  try {
+    const { api } = loadModule(tmp);
+    const file = path.join(tmp, 'project-icons.json');
+    await api.zupicoEnqueue({ kind: 'enable', enabled: false, expectedRevision: 0 });
+    let r = await api.zupicoEnqueue({ kind: 'set', host: LOCAL, id: 'p1', icon: ICON_A, expectedRev: null });
+    assert.equal(r.error, 'disabled', '禁用态 set 拒绝（R1 B-MAJOR1）');
+    r = await api.zupicoEnqueue({ kind: 'reset', host: LOCAL, id: 'p1', expectedRev: null });
+    assert.equal(r.error, 'disabled', '禁用态 reset 拒绝');
+    const st = api.zupicoReadState();
+    assert.equal(st.entries.length, 0, '禁用期无条目写入');
+    r = await api.zupicoEnqueue({ kind: 'enable', enabled: true, expectedRevision: 1 });
+    assert.equal(r.error, undefined, 'enable 不受禁用门控');
+    r = await api.zupicoEnqueue({ kind: 'set', host: LOCAL, id: 'p1', icon: ICON_A, expectedRev: null });
+    assert.equal(r.error, undefined, '重开后恢复写入');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('storage: non-ENOENT read failure = fail-closed, original file preserved (R1 B-MAJOR2)', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zupico-'));
+  const origRead = fs.readFileSync;
+  try {
+    const { api } = loadModule(tmp);
+    const file = path.join(tmp, 'project-icons.json');
+    await api.zupicoEnqueue({ kind: 'set', host: LOCAL, id: 'p1', icon: ICON_A, expectedRev: null });
+    const before = fs.readFileSync(file, 'utf8');
+    fs.readFileSync = function (p, opts) {
+      if (String(p).indexOf('project-icons.json') >= 0 && String(p).indexOf('.lock') < 0 && String(p).indexOf('.tmp') < 0) {
+        const e = new Error('EBUSY simulated'); e.code = 'EBUSY'; throw e;
+      }
+      return origRead.call(fs, p, opts);
+    };
+    try {
+      const st = api.zupicoReadState();
+      assert.equal(st.state, 'corrupt', '读失败按 corrupt（不得当空配置）');
+      const r = await api.zupicoEnqueue({ kind: 'set', host: LOCAL, id: 'p2', icon: 'lucide:bot', expectedRev: null });
+      assert.equal(r.error, 'corrupt', '读失败时写动作拒绝');
+      assert.equal(origRead.call(fs, file, 'utf8'), before, '原文件字节保留');
+    } finally { fs.readFileSync = origRead; }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('storage: takeover verification — competitor stealing the dead lock blocks the write (R1 B-MAJOR3)', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zupico-'));
+  const origRename = fs.renameSync;
+  try {
+    const { api } = loadModule(tmp);
+    const lockPath = path.join(tmp, 'project-icons.json.lock');
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 999999, ts: Date.now() }), 'utf8');   // 死主锁
+    // 竞争者替身：每次接管 rename 落盘后立即把锁内容改写成自己的标记（模拟双等待者后写胜出）
+    fs.renameSync = function (a, b) {
+      const r = origRename.call(fs, a, b);
+      if (String(b) === lockPath) fs.writeFileSync(lockPath, JSON.stringify({ pid: 888888, ts: Date.now() }), 'utf8');
+      return r;
+    };
+    const r = await api.zupicoEnqueue({ kind: 'set', host: LOCAL, id: 'p1', icon: ICON_A, expectedRev: null });
+    assert.equal(r.error, 'busy', '锁被竞争者抢走：获取后核验失败 → 有界重试后 busy');
+    const st = api.zupicoReadState();
+    assert.equal(st.entries.length, 0, '竞争窗口内不得落盘');
+    fs.renameSync = origRename;
+    const r2 = await api.zupicoEnqueue({ kind: 'set', host: LOCAL, id: 'p1', icon: ICON_A, expectedRev: null });
+    assert.equal(r2.error, undefined, '竞争解除后正常写入');
+  } finally {
+    fs.renameSync = origRename;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

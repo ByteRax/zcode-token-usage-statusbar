@@ -2841,7 +2841,16 @@ function zupicoValidIcon(v) {
 function zupicoReadState() {
   const bad = (state) => ({ state, enabled: false, revision: 0, entries: [] });
   let text = null;
-  try { text = fs.readFileSync(path.join(HERE, ZUPICO_FILE), "utf8"); } catch (e) { }
+  try {
+    text = fs.readFileSync(path.join(HERE, ZUPICO_FILE), "utf8");
+  } catch (e) {
+    /* 仅 ENOENT=「文件不存在」按空配置；其余读失败（Windows EBUSY/杀软占用、EACCES…）
+     * 一律 fail-closed 按 corrupt——若当空配置继续，锁内写会用 rename 覆盖真实文件清掉
+     * 全部既有条目（R1 审查 B-MAJOR2）。 */
+    if (e && e.code === "ENOENT") return { state: "ok", enabled: true, revision: 0, entries: [] };
+    LOG("project icons read failed:", e && e.message);
+    return bad("corrupt");
+  }
   if (text == null) return { state: "ok", enabled: true, revision: 0, entries: [] };
   if (text.length > ZUPICO_LIMIT.bytes) return bad("corrupt");
   let raw;
@@ -2927,7 +2936,10 @@ async function zupicoApply(op) {
           const tmp = lockPath + ".tmp." + process.pid;
           fs.writeFileSync(tmp, marker);
           fs.renameSync(tmp, lockPath);
-          locked = true;
+          /* 获取后核验（R1 审查 B-MAJOR3）：两个竞争等待者可先后 rename 同一把死锁，
+           * 后写者覆盖前者的标记——锁内容不是自己的标记说明已被他人接管，回退继续重试，
+           * 不进临界区（否则双持锁并发读改写，最后落盘者胜，丢对方的更新）。 */
+          if (fs.readFileSync(lockPath, "utf8") === marker) locked = true;
         } catch (e3) { /* 覆盖失败再走普通重试 */ }
       }
     }
@@ -2937,6 +2949,10 @@ async function zupicoApply(op) {
   try {
     const st = zupicoReadState();
     if (st.state !== "ok") return { error: st.state === "unsupported-schema" ? "unsupported-schema" : "corrupt" };
+    /* 禁用态写门（R1 审查 A-MIN3/B-MAJOR1，规格 §3.2）：set/reset 一律 disabled 拒绝，
+     * 只有 enable 动作自身不受门控（否则关不掉也开不了）。锁内读取的 enabled 是提交
+     * 时刻真值，防「渲染端拿到旧快照、关闭窗口里残留的写」竞态。 */
+    if (op.kind !== "enable" && !st.enabled) return { error: "disabled" };
     if (op.kind === "enable") {
       if (op.expectedRevision !== st.revision) return { error: "conflict" };
       if (op.enabled === st.enabled) return { ok: true, revision: st.revision, noop: true };
@@ -2974,11 +2990,25 @@ function zupicoBroadcast() {
     wc.executeJavaScript(js, true).catch(() => { });
   }
 }
+const ZUPICO_REQ_KEYS = {
+  "project-icons-read": new Set(["action", "requestId"]),
+  "project-icon-set": new Set(["action", "requestId", "host", "id", "icon", "expectedRev"]),
+  "project-icon-reset": new Set(["action", "requestId", "host", "id", "expectedRev"]),
+  "project-icons-enable": new Set(["action", "requestId", "enabled", "expectedRevision"]),
+};
 async function handleProjectIconsRequest(req, wc) {
   const requestId = typeof req.requestId === "string" ? req.requestId : "";
   const respond = (result) => deliverPluginRequest(wc, requestId, result);
   const fail = (error) => respond({ ok: false, error });
   try {
+    /* 载荷键集严格白名单（规格 §4「无多余键」；action/requestId 是泵传输层字段）：未知键
+     * 按 invalid 拒绝，防未来字段静默漂移与拼凑载荷。 */
+    const allowed = ZUPICO_REQ_KEYS[req.action];
+    if (!allowed) { fail("invalid"); return; }
+    const rk = Object.keys(req);
+    for (let i = 0; i < rk.length; i++) {
+      if (!allowed.has(rk[i])) { fail("invalid"); return; }
+    }
     if (req.action === "project-icons-read") {
       const st = zupicoReadState();
       respond({ ok: true, protocol: 1, enabled: st.enabled, revision: st.revision, entries: st.entries, state: st.state });

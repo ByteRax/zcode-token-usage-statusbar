@@ -43,11 +43,11 @@ P2+：导入导出、图片上传、标签分组、自动推荐、WorkBuddy、�
 ### 3.2 读写语义
 
 - 读：文件缺失=空配置（不强制创建）；JSON 解析失败/截断/schemaVersion>1/根非对象 → **fail-closed**：保留原文件字节，状态标 `corrupt`（或 `unsupported-schema`），一切写动作返回 `corrupt` 错误，渲染端按「原生回退+设置页提示」降级；绝不按空配置覆盖。部分条目非法：整文件按 corrupt 处理（P0 不做条目级容错——避免静默丢条目语义）。
-- 写（`set`/`reset`/`enable`）：单一进程内队列串行 + **锁文件互斥协议**（等价机制，D009）：
-  1. `O_EXCL` 创建 `<file>.lock`，写入 `{pid,ts}`；被占则有界重试（20 次 × 25ms）；锁 mtime 超过 5s 视为陈旧，**先读内容核对 pid/ts 后**接管（重写为自己的）；永不删除他人新鲜锁。
-  2. 锁内重读最新文件并校验（与内存无关）；执行条件写：set/reset 按 `(host,id)` 匹配既有条目比对 `expectedRev`（期望存在而实际不存在/或 rev 不等 → `conflict`）；成功则更新该条目（或删除）并 `revision = max(revision, 受影响条目旧 rev) + 1`。
-  3. 稳定序列化（2 空格缩进、LF、UTF-8、键序固定 schemaVersion→revision→enabled→entries）→ 同目录临时文件（`bounded` 式命名，`.tmp` 后缀带 pid+随机，写后 `rename` 原子替换；临时文件残留由下次写入清理）。
-  4. 释放锁：读取锁内容核对本进程 pid+ts 一致才 `unlink`（所有权校验删除；进程崩溃残留的锁由 5s 陈旧接管恢复）。
+- 写（`set`/`reset`/`enable`）：单一进程内队列串行 + **锁文件互斥协议**（等价机制，D009；R1 审查后定稿参数）：
+  1. `O_EXCL` 创建 `<file>.lock`，写入 `{pid,ts}`；被占则有界重试（40 次 × 100ms ≈ 4s，仍拿不到按 `busy` 返回）。接管判据=**锁主 pid 存活检查为主判据**（`kill(pid,0)` ESRCH 即死主，立即接管）+ 锁龄 30s 天花板兜底（只有年龄判据会把活写者的锁在等待里「等老」误接管——3s 阈值实测复现）。rename 接管后**重读锁内容核对本进程标记**，不是自己的标记（竞争者抢先）则回退重试，防双持锁。永不删除他人新鲜锁；释放时锁内容核对本进程标记才 `unlink`。
+  2. 锁内重读最新文件并校验（与内存无关）；执行条件写：set/reset 按 `(host,id)` 匹配既有条目比对 `expectedRev`（期望存在而实际不存在/或 rev 不等 → `conflict`）；成功则更新该条目（或删除）并 `revision = max(revision, 受影响条目旧 rev) + 1`。**禁用态写门**：`enabled=false` 时 set/reset 一律 `disabled` 拒绝（enable 动作自身不受门控）。
+  3. 稳定序列化（2 空格缩进、LF、UTF-8、键序固定 schemaVersion→revision→enabled→entries）→ 同目录临时文件（`.tmp.<pid>` 命名，写前清理本文件前缀的崩溃残留 tmp，写后 `rename` 原子替换）。
+  4. 读侧：仅 `ENOENT` 视为「文件不存在=空配置」；其余读失败（EBUSY/EACCES 等）一律 fail-closed 按 `corrupt`，绝不当空配置继续（否则锁内写会覆盖真实文件清掉全部条目，R1 审查 B-MAJOR2）。
 - 写失败（磁盘满/权限/IO）：保留旧文件与内存不变，返回 `io_error`，绝不假装成功。enable 为 false 时：写动作（set/reset/enable 之外的）一律 `disabled` 拒绝；`enable` 动作自身不受 enabled 门控。
 - 主进程不注册 fs.watch（P0；外部手改文件在下一次读动作经 mtime 变化感知）；渲染端不直接读写该文件，无 localStorage 第二真值。
 
@@ -63,11 +63,11 @@ P2+：导入导出、图片上传、标签分组、自动推荐、WorkBuddy、�
 | action | 请求载荷 | 成功回执 | 失败回执 |
 |---|---|---|---|
 | `project-icons-read` | `{}` | `{ok:true, protocol:1, enabled, revision, entries:[{host,id,icon,rev}], state:"ok"\|"corrupt"\|"unsupported-schema"}` | `{ok:false, error}` |
-| `project-icon-set` | `{host,id,icon,expectedRev}` | `{ok:true, revision, entry:{host,id,icon,rev}}` | `{ok:false, error:"invalid"\|"conflict"\|"disabled"\|"corrupt"\|"unsupported-schema"\|"busy"\|"io_error"}` |
+| `project-icon-set` | `{host,id,icon,expectedRev}` | `{ok:true, revision, entry:{host,id,icon,rev}}` | `{ok:false, error:"invalid"\|"conflict"\|"disabled"\|"corrupt"\|"unsupported-schema"\|"busy"\|"limit"\|"io_error"}` |
 | `project-icon-reset` | `{host,id,expectedRev}` | `{ok:true, revision}` | 同上 |
 | `project-icons-enable` | `{enabled:boolean, expectedRevision}` | `{ok:true, revision, enabled}` | 同上 |
 
-- 校验（主进程）：发送者过 trustedSender；载荷为 plain object、无多余键、类型严格（host/id 非空 string ≤256 无控制字符、icon 命中登记库校验集、expectedRev 为非负整数或 null、enabled 严格 boolean）；污染键（`__proto__` 等）按 invalid 拒绝。内部错误脱敏，不回显路径/载荷。
+- 校验（主进程）：发送者过 trustedSender；载荷键集严格白名单（action/requestId 之外的未知键按 invalid 拒绝，R1 落地）、类型严格（host/id 非空 string ≤256 无控制字符、icon 命中登记库校验集、expectedRev 为非负整数或 null、enabled 严格 boolean）；污染键（`__proto__` 等）按 invalid 拒绝。内部错误脱敏，不回显路径/载荷。
 - **登记库校验集同源**（D008）：主进程持有紧凑校验集（lucide key 全集 + emoji 原串全集，无 path/无标签），渲染端分片持有完整登记库（含 path/标签/关键词）；一致性测试断言两处集合逐键相等（漂移即红）。
 - 推送：写成功后主进程向全部可信窗口 executeJavaScript `window.__zusageProjectIcons({gen:revision, enabled, revision, entries})`（独立推送名，仿 `__zusageGitState` 先例）；渲染端按 gen 去重，旧 gen 丢弃。payload 封顶（entries ≤4096 条、无 P1 字段）。
 - **版本握手**：旧主进程对未知 action 统一回 `ok:false`（`inject-main.cjs:3713` 实证）→ 渲染端判 `error:"unknown-action"`（主进程回执无 protocol 字段时同判）→ 进入「主进程不支持」降级：入口隐藏/置灰、设置页显示「需要更新/重启 ZCode 才能使用」，无重复请求风暴（探测结果缓存于 store）。
@@ -104,6 +104,8 @@ P2+：导入导出、图片上传、标签分组、自动推荐、WorkBuddy、�
 - 菜单关闭与 picker 打开顺序：点击菜单项先派发 Escape 收菜单（既有先例），下一拍再开 picker，避免两层浮层同收/点击穿透。
 
 ### 5.4 编辑弹窗入口与提交语义（F06，Mode B / D005）
+
+> 宿主 DOM 事实（R1 审查+官方 v4.0.0 源码定谳）：侧栏行菜单项（`virtual-project-edit` 等）**只有 data-testid、不带任何身份属性**（ProjectNodeContent.tsx `ProjectMenuItems` 渲染）；composer 菜单项**同时带 `data-project-id` 与 `data-project-host`**（ProjectComposerMenu.tsx:416-417）。因此编辑弹窗的身份绑定链=「行内点击实时记录（closest data-project-id）→ 菜单扫描期记录的归属身份（zuPicoMenuIdent，8s 窗口）」，两源都失败即不出按钮。
 
 - 注入：编辑弹窗（body portal 含 `[data-testid="virtual-project-name"]`）内，名称输入行同排末尾小图标按钮（16px，当前图标预览或中性图标；键盘可达、aria-label「更改项目图标/Change project icon」）。
 - 身份绑定：触发链记录——侧栏行菜单「编辑」、右键菜单、管理行菜单、composer 菜单的编辑入口点击时记录来源行身份（8s 窗口，同 v486 手法）；弹窗出现时绑定最近记录身份。**绑定失败（无记录/超时/歧义）→ 按钮不出现**（fail-closed，不猜）。

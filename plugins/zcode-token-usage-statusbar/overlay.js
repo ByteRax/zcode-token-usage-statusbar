@@ -14229,6 +14229,10 @@ function zuPatchTeardownDispose() {
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/></svg>';
   var ZU_PICO_STYLE_ID = "zu-pico-style";
   var zuPicoCtx = null, zuPicoCtxAt = 0, zuPicoClick = null, zuPicoClickAt = 0;
+  /* 菜单归属身份：UiScan 解析每个项目菜单的行身份时记录（官方 ProjectMenuItems 渲染的
+   * 菜单项只有 data-testid、不带 data-project-id/host——R1 审查实证）。「菜单→原生编辑
+   * 项目」路径的编辑弹窗绑定靠这份记录；点击行/菜单项的实时记录优先于它。 */
+  var zuPicoMenuIdent = null, zuPicoMenuIdentAt = 0;
   function zuPicoIdentOfRow(row) {
     try {
       var host = zuPicoHostOf(row), id = zuPicoIdOf(row);
@@ -14239,7 +14243,8 @@ function zuPatchTeardownDispose() {
     return !!(rec && (Date.now() - at) < ZU_PICO_UI_WINDOW_MS && zuPicoIdentOfRow(rec));
   }
   /* 来源行记录：右键（菜单路径）与任意点击（编辑弹窗绑定路径）。仅记录本地项目行；
-   * 菜单里的点击经 closest 行回溯（行菜单项都带行身份属性）。 */
+   * 行/管理行/composer 项点击经 closest [data-project-id] 回溯；宿主菜单项不带身份属性
+   * （官方 ProjectMenuItems 实证），这类点击清掉旧记录，绑定回落 zuPicoMenuIdent。 */
   function zuPicoOnDown(e) {
     try {
       if (e && (e.button === 2 || e.pointerType === "touch" || e.pointerType === "pen")) {
@@ -14583,12 +14588,17 @@ function zuPatchTeardownDispose() {
           /* 显式确认后的单项目复位（禁止误删全部；走同一存储动作） */
           var entry = zuPicoStore.entryOf(id2.host, id2.id);
           if (!entry) return;
-          if (typeof zuConfirm === "function") {
-            zuConfirm(L("恢复默认图标", "Reset project icon"), L("将移除该项目已设置的自定义图标，其余项目不受影响。", "Removes this project's custom icon; other projects are unaffected."), L("恢复默认", "Reset"), function () {
-              zuPicoStore.reset(id2.host, id2.id, entry.rev, function () { });
+          var doReset = function () {
+            zuPicoStore.reset(id2.host, id2.id, entry.rev, function (res) {
+              if (res && res.ok === true) return;   // 成功由广播统一驱动各窗对账
+              if (res && res.error === "conflict") zuPicoStore.probe(true);   // 快照过期：重读真值，下次菜单按新状态渲染
+              try { var f = FATAL.picoErr || (FATAL.picoErr = { n: 0 }); f.n++; } catch (e) { }
             });
+          };
+          if (typeof zuConfirm === "function") {
+            zuConfirm(L("恢复默认图标", "Reset project icon"), L("将移除该项目已设置的自定义图标，其余项目不受影响。", "Removes this project's custom icon; other projects are unaffected."), L("恢复默认", "Reset"), doReset);
           } else {
-            zuPicoStore.reset(id2.host, id2.id, entry.rev, function () { });
+            doReset();
           }
           return;
         }
@@ -14611,9 +14621,10 @@ function zuPatchTeardownDispose() {
       var input = portal.querySelector('[data-testid="virtual-project-name"]');
       if (!input) return;
       if (portal.querySelector("[data-zusage-pico-editbtn]")) return;   // 幂等
-      if (!zuPicoFreshRec(zuPicoClick, zuPicoClickAt)) return;   // 身份绑定失败：不出现按钮（fail-closed）
-      var ident = zuPicoIdentOfRow(zuPicoClick);
-      if (!ident || !zuPicoStore.ready()) return;
+      var ident = null;
+      if (zuPicoFreshRec(zuPicoClick, zuPicoClickAt)) ident = zuPicoIdentOfRow(zuPicoClick);   // 行内点击实时记录优先
+      if (!ident && zuPicoFreshRec(zuPicoMenuIdent ? zuPicoMenuIdent : null, zuPicoMenuIdentAt)) ident = zuPicoMenuIdent;   // 菜单→编辑路径回落
+      if (!ident || !zuPicoStore.ready()) return;   // 身份绑定失败：不出现按钮（fail-closed）
       var parent = input.parentElement;
       if (!parent) return;
       var btn = document.createElement("button");
@@ -14659,6 +14670,7 @@ function zuPatchTeardownDispose() {
           ident = zuPicoIdentOfRow(trig);
         }
         if (!ident) continue;
+        zuPicoMenuIdent = ident; zuPicoMenuIdentAt = Date.now();   // 记录菜单归属（编辑弹窗绑定回退源）
         var setIcon = zuPicoStore.iconOf(ident.host, ident.id);
         var existing = menu.querySelector("[" + ZU_PICO_MENU_ATTR + "]");
         var existingReset = menu.querySelector("[" + ZU_PICO_RESET_ATTR + "]");
@@ -14738,6 +14750,7 @@ function zuPatchTeardownDispose() {
     } catch (e) { }
     zuPicoPkClose();
     zuPicoCtx = null; zuPicoCtxAt = 0; zuPicoClick = null; zuPicoClickAt = 0;
+    zuPicoMenuIdent = null; zuPicoMenuIdentAt = 0;
   }
   /* —— 启动副作用（本分片是 05-project-icons-* 字典序最后一片，此前各片只留声明：
    *     glyph（g）先于 registry/store（r/s）加载，顶层执行会读到 var 提升后的 undefined，
@@ -30630,7 +30643,12 @@ function zuRcTopMenuKey(e) {
       var ieStatus = panel.querySelector(".zu-insights-entry-status");
       if (ieStatus) ieStatus.textContent = !state.insightsEntrySupported
         ? L("需要新版桌面插件主进程支持；请完全退出并重启 ZCode，仍不可用时请升级桌面插件。", "Requires a newer desktop plugin main process; quit ZCode completely and restart it, or upgrade the desktop plugin if still unavailable.") : "";
-      if (panel.querySelector(".zu-pico-enable") && typeof zuPicoUiSyncSettings === "function") zuPicoUiSyncSettings();   // issue #549：项目图标开关读文档级 store 真值（勾选/置灰/提示一体同步）
+      if (panel.querySelector(".zu-pico-enable")) {
+        /* issue #549：打开设置页即强制重探一次（单飞+缓存内的 force 通道）——瞬时读失败
+           曾把 supported 永久打成 false 且无自愈入口（R1 审查 A-MIN5）。 */
+        if (typeof zuPicoStore === "object" && zuPicoStore) { try { zuPicoStore.probe(true); } catch (ePico) { } }
+        if (typeof zuPicoUiSyncSettings === "function") zuPicoUiSyncSettings();   // 勾选/置灰/提示一体同步
+      }
       var ac = panel.querySelector(".zu-ac-enable");   // v179：勾选态由主进程推送的 enginePatch.enabled 决定
       if (ac) ac.checked = !!(state.enginePatch && state.enginePatch.enabled);
       try { syncAutoCompactInputs(); } catch (eAc) { try { window.__zusageDiag.acPanelErr = String((eAc && eAc.stack) || eAc); } catch (_) { } }   // 防御：阈值面板渲染失败不得拖垮 syncPanel（同 syncQuotaSources 先例）
