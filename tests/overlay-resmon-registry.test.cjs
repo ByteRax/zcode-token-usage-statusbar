@@ -18,7 +18,7 @@ function load(extra) {
     sysmonWantRecalc() { ctx.recalc++; },
     zuRcStoreNotify(kind) { ctx.notified.push(kind); },
   }, extra || {});
-  vm.runInNewContext(getNamedSlice('barOrderHelpers') + '\n' + readOverlayPart('05-resmon-registry.js') + '\n' +
+  vm.runInNewContext(getNamedSlice('barOrderHelpers') + '\n' + readOverlayPart('00-ui-a-tokens-and-icons.js') + '\n' + readOverlayPart('05-resmon-registry.js') + '\n' +
     'globalThis.api = { zuRcDefaultCfg, zuRcNormalizeCfg: zuRcRegNormalize, zuRcMetricDef, zuRcScopeDef, zuRcIcon, zuRcApplicable, zuRcCfg,' +
     ' zuRcSetCfg, zuRcRcBlock, zuRcReasonText, zuRcEsc, zuRcFmtBytes, zuRcFmtBytesFull, zuRcFmtRate, zuRcFmtSec, zuRcFmtMs,' +
     ' zuRcFmtInt, zuRcSevOf, zuRcSevSmoothed, ZU_RC_METRICS, ZU_RC_SCOPES, ZU_RC_ICONS };', ctx);

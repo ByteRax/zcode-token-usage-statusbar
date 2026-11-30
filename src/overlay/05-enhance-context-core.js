@@ -1,4 +1,4 @@
-  /* ---------- 提示词增强 · 会话上下文纯逻辑（v509，specs/prompt-enhance.md「会话上下文」） ----------
+  /* ---------- 提示词增强 · 会话上下文纯逻辑（v510，specs/prompt-enhance.md「会话上下文」） ----------
    * 职责（issue #553 / 冻结合同 §2 + §11 修订）：把宿主会话快照 rows.window 归一化为可外发的
    * user/assistant 交替消息——轮次分组（productTurnId||turnId，rowId 去重）、白名单正文
    * （只读 userInput(realUser/!guided) 与 assistantText(complete) 两类行）、引用 chip 与

@@ -1335,7 +1335,7 @@
     search: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>',
     gear: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
     empty: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 3v5h5"/><path d="M8 12h8"/></svg>',
-    layers: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg>'
+    layers: typeof zuIcon === "function" ? zuIcon("list", 14) : ""   /* v510 上下文标签图标走设计系统图标工厂（specs/ui-design-system.md §5）；旧代/切片环境缺工厂时不渲染图标 */
   };
   /* 查看全部历史：套餐源 id → 显示名（与 model-puller.cjs PLAN_SOURCES 同源，避免表格里
    * 出现 account:bigmodel-start-plan 这类内部 id；非套餐 id 原样显示，不虚构名称） */
@@ -1351,7 +1351,7 @@
     name = String(name || "");
     return EH_PLAN_LABELS[name] || name;
   }
-  /* ---------- v509 上下文元数据标签（specs/prompt-enhance.md「会话上下文」）。
+  /* ---------- v510 上下文元数据标签（specs/prompt-enhance.md「会话上下文」）。
    * 记录可选 context 字段由 A05 主进程白名单清洗后落盘；本层只读白名单七字段
    * （mode/state/requestedTurns/actualTurns/messageCount/contextChars/truncated），
    * 多余键（如 raw/messages）即使被塞入也不读、不渲染、不透传。旧记录没有该字段；
@@ -1401,7 +1401,7 @@
       pair(L("是否裁剪", "Trimmed"), ehEsc(c.truncated ? L("是", "Yes") : L("否", "No")));
   }
   function enhanceHistoryAdd(record) {
-    /* v509：record 由调用方（09/11 分片）构造，context 形状清洗在主进程 addEnhanceHistory
+    /* v510：record 由调用方（09/11 分片）构造，context 形状清洗在主进程 addEnhanceHistory
      * 白名单；本函数原样透传、不新增任何正文字段，渲染面只经 ehCtxOf 读白名单七字段。 */
     pluginRequest("enhance-history-add", { record: record });
     ehCacheAt = 0;   // 失效：下次悬停拉取含新记录
