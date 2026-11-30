@@ -12195,6 +12195,7 @@ var ZU_BACKFILL_WINDOW_MS = 30000;       // 真实切换后 30s 内
 var ZU_BACKFILL_PAGE_LIMIT = 120;        // 协议默认 60、上限 200，120 留一倍余量
 var ZU_BACKFILL_MAX_ROWS = 3000;
 var ZU_PATCH_TIMER_MIN_MS = 50;          // T1 只记同步执行 ≥50ms
+var ZU_PATCH_TIMER_SAMPLE = 10;          // v503：短定时的调度栈复采间隔（同一 handler 首次必抓，之后每 N 次抓 1 次）
 var ZU_PATCH_RESUME_MAX_TRIES = 6;
 var ZU_PATCH_RESUME_BACKOFF_MS = 600;    // stale/retryable-failure 退避 600ms×(attempt+1)
 var ZU_PATCH_SELF_FAULT_LIMIT = 8;       // 运行态自禁用阈（不改持久配置）
@@ -13235,6 +13236,28 @@ function zuPatchTimerRecord(probe, startPerf, startedAt, delayMs, kind, handler,
   } catch (e) { zuPatchFault("timerRecord"); }
 }
 
+/* v503（specs/perf-patches.md T1 采样）：调度栈抓取占本包装开销的九成以上（Node 实测 1.22µs/次里约 1.13µs），
+ * 探针开启时等于放大它要观测的卡顿。短定时（delay < ZU_PATCH_TIMER_MIN_MS）按回调函数采样：同一个 handler
+ * 首次调度必抓（自任务判定与调用点归因都靠它），之后每 ZU_PATCH_TIMER_SAMPLE 次复采一次；其余调度复用该
+ * handler 最近一次抓到的结构化栈（解析仍推迟到回调确认 ≥ 阈值）。长定时不采样。WeakMap 不可用的极简沙箱
+ * 退回每次都抓。 */
+function zuPatchTimerCallerErr(probe, handler, delay, ctor) {
+  var cache = probe.callers, known = false;
+  var short = !(typeof delay === "number" && isFinite(delay) && delay >= ZU_PATCH_TIMER_MIN_MS);
+  if (cache && short) {
+    try { known = cache.has(handler); } catch (eH) { known = false; }
+    if (known && ++probe.n % ZU_PATCH_TIMER_SAMPLE !== 0) return cache.get(handler);
+  }
+  var err = null;
+  try {
+    err = {};
+    if (typeof Error.captureStackTrace === "function") Error.captureStackTrace(err, ctor);
+    else err = new Error();
+  } catch (e) { err = null; }
+  if (cache && err) { try { cache.set(handler, err); } catch (eS) { } }
+  return err;
+}
+
 /* 装卸 T1 包装。fail-closed：window 方法不可写/装一半失败 → 整体回滚（返回 false → unverified）；
  * 已有 probe 且宿主换了引用 → 先还原仍指向旧包装的一侧并标 lost，绝不覆盖宿主新实现。 */
 function zuPatchTimerProbeSet(on) {
@@ -13307,16 +13330,12 @@ function zuPatchTimerProbeSet(on) {
   var hadOwnTimeout = false, hadOwnInterval = false;
   try { hadOwnTimeout = Object.prototype.hasOwnProperty.call(window, "setTimeout"); } catch (eH) { hadOwnTimeout = true; }
   try { hadOwnInterval = Object.prototype.hasOwnProperty.call(window, "setInterval"); } catch (eH2) { hadOwnInterval = true; }
-  var probe = { active: true, timeout: origTimeout, interval: origInterval, wrappedTimeout: null, wrappedInterval: null, hadOwnTimeout: hadOwnTimeout, hadOwnInterval: hadOwnInterval };
+  var probe = { active: true, timeout: origTimeout, interval: origInterval, wrappedTimeout: null, wrappedInterval: null, hadOwnTimeout: hadOwnTimeout, hadOwnInterval: hadOwnInterval, n: 0, callers: null };
+  try { probe.callers = typeof WeakMap === "function" ? new WeakMap() : null; } catch (eWm) { probe.callers = null; }
   var zuPatchWrappedTimeout = function (handler, delay) {
     if (!probe.active || ZU_PATCH_TIMER_PROBE !== probe || !zuPatchTimerProbeLive(probe)) return origTimeout.apply(window, arguments);
     if (typeof handler !== "function") return origTimeout.apply(window, arguments);   // 字符串等原样直通
-    var callerErr = null;
-    try {
-      callerErr = {};
-      if (typeof Error.captureStackTrace === "function") Error.captureStackTrace(callerErr, zuPatchWrappedTimeout);
-      else callerErr = new Error();
-    } catch (e) { callerErr = null; }
+    var callerErr = zuPatchTimerCallerErr(probe, handler, delay, zuPatchWrappedTimeout);
     var args = Array.prototype.slice.call(arguments, 2);
     var fn = function () {
       if (!probe.active || ZU_PATCH_TIMER_PROBE !== probe || !zuPatchTimerProbeLive(probe)) return handler.apply(this, args);
@@ -13333,12 +13352,7 @@ function zuPatchTimerProbeSet(on) {
   var zuPatchWrappedInterval = function (handler, delay) {
     if (!probe.active || ZU_PATCH_TIMER_PROBE !== probe || !zuPatchTimerProbeLive(probe)) return origInterval.apply(window, arguments);
     if (typeof handler !== "function") return origInterval.apply(window, arguments);
-    var callerErr = null;
-    try {
-      callerErr = {};
-      if (typeof Error.captureStackTrace === "function") Error.captureStackTrace(callerErr, zuPatchWrappedInterval);
-      else callerErr = new Error();
-    } catch (e) { callerErr = null; }
+    var callerErr = zuPatchTimerCallerErr(probe, handler, delay, zuPatchWrappedInterval);
     var args = Array.prototype.slice.call(arguments, 2);
     var fn = function () {
       if (!probe.active || ZU_PATCH_TIMER_PROBE !== probe || !zuPatchTimerProbeLive(probe)) return handler.apply(this, args);
