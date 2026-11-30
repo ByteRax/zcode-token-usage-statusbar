@@ -1,6 +1,6 @@
 'use strict';
 /* Phase 3 全量 Token 包装的规则锁（specs/ui-design-system.md §9 Phase 3）。
- * 桌面分片里的宿主颜色引用一律经语义 Token 取值：`var(--zu-ui-c-<T>, var(--color-<host>, …原回退…))`——
+ * 桌面分片里的宿主颜色引用一律经语义 Token 取值：`var(--zu-ui-c-<T>,var(--color-<host>,…原回退…))`——
  * 宿主变量存在时取值与迁移前逐字节相同，Token 层只提供「换语义不翻全仓」的改写位。
  * 本文件锁包装的形态与完整性（host 一致、无双重包装、回退位内不包装、可映射候选清零、内层写法集合），
  * 不锁取值：取值不变由既有断言经 unwrapTokens 规范化后继续成立、以及实机验收保证。 */
@@ -22,7 +22,7 @@ vm.runInContext(fs.readFileSync(path.join(SRC_DIR, REGISTRY), 'utf8'), registryS
 const ZU_TOKENS = registrySandbox.ZU_TOKENS;
 const colorTokens = Object.keys(ZU_TOKENS.color);
 /* 宿主变量名 → Token 名 */
-const tokenHosts = new Map(colorTokens.map((k) => [ZU_TOKENS.color[k].host.slice(2), '--zu-ui-' + k]));
+const tokenHosts = new Map(colorTokens.map((k) => [ZU_TOKENS.color[k].host, '--zu-ui-c-' + k]));   // 键是完整宿主变量名（带 --）
 const hostOf = new Map(colorTokens.map((k) => ['--zu-ui-' + k, ZU_TOKENS.color[k].host]));
 
 const scan = shards.map((n) => ({ name: n, src: readOverlayPart(n) }));
@@ -40,7 +40,7 @@ test('注册表：颜色 Token 名合法、宿主变量以 --color- 开头且不
 });
 
 test('颜色 Token 只透传宿主变量、不带注册表回退：读不到宿主变量的文档里包装回落到各处原回退，取值才与迁移前相同', () => {
-  /* v515：带注册表回退时，一个 Token 的单一回退会盖掉全仓一百多种各处原有回退写法（移动远控页 1040 处无一相同）。 */
+  /* v516：带注册表回退时，一个 Token 的单一回退会盖掉全仓一百多种各处原有回退写法（移动远控页 1040 处无一相同）。 */
   for (const e of registrySandbox.zuUiDecl().split(';')) {
     const k = e.slice(0, e.indexOf(':'));
     if (!k.startsWith('--zu-ui-c-')) continue;
@@ -93,7 +93,7 @@ test('非注册表分片里 --zu-ui-c- 只以「带宿主回退的包装」出�
   }
 });
 
-/* ↓ 自动生成（v515 批量包装后的形态快照）：颜色 Token → 内层原文写法集合（不含计数）。
+/* ↓ 自动生成（v516 批量包装后的形态快照）：颜色 Token → 内层原文写法集合（不含计数）。
  * 同一 Token 的多种回退字面量是迁移前既有写法的原样保留（浅色主题覆盖行、不同面板各自的兜底色），
  * 统一回退是 specs/ui-design-system.md §11.3 登记的后续债务；新增写法须在此登记并说明取舍。 */
 const GOLD_FORMS = {
@@ -300,6 +300,20 @@ const GOLD_FORMS = {
     'var(--color-warning,#e5b94e)',
   ],
 };
+
+test('助手 scanColorRefs：不可映射宿主变量的回退位里有包装时登记并正常返回；跨行拼接记为 bad；注释行尾代码照扫、双斜杠行不扫', { timeout: 5000 }, () => {
+  /* 审查发现：这条路径此前写成每轮重置 lastIndex 的循环，真有违规时不是变红而是死循环吃内存（独立审查 MAJOR-1）。 */
+  const r1 = scanColorRefs('x{border:1px solid var(--color-popover-border,var(--zu-ui-c-border,rgba(255,255,255,.1)))}', tokenHosts);
+  assert.deepEqual(r1.inHostFallback.map((x) => x.host + '←' + x.token), ['--color-popover-border←--zu-ui-c-border']);
+  assert.equal(r1.wrapped.length, 0);
+  const r2 = scanColorRefs('x{color:var(--zu-ui-c-surface-alt,var(--color-popover,var(--color-popover-border,#fff)))}', tokenHosts);
+  assert.deepEqual(r2.inHostFallback, [], '已包装表达式内部的宿主链不算回退位违规');
+  assert.equal(r2.wrapped.length, 1);
+  assert.deepEqual(scanColorRefs('a{color:var(" +\n"--color-foreground,#fff)}', tokenHosts).bad.map((b) => b.why), ['cross-line-var']);
+  assert.deepEqual(scanColorRefs('a{color:var(\n  --color-foreground,#fff)}', tokenHosts).bad.map((b) => b.why), ['cross-line-var']);
+  const r5 = scanColorRefs(' * 说明文字 */      ".x{color:var(--color-foreground,#fff)}" +\n // var(--color-foreground,#111)\nvar(--color-foreground,#222)', tokenHosts);
+  assert.deepEqual(r5.bare.map((b) => b.line), [1, 3], '注释行尾的代码与普通行都扫，双斜杠注释行不扫');
+});
 
 test('内层写法集合：每个颜色 Token 用到的 var(--color-…) 原文写法与快照逐项相同（只许有意增删）', () => {
   const got = new Map();

@@ -118,8 +118,8 @@ function zuUiDecl() {
       if (!Object.prototype.hasOwnProperty.call(fam, k)) continue;
       v = fam[k];
       /* 颜色 Token 只做宿主变量的透传、不带注册表回退：宿主变量读不到（移动远控页等无宿主变量的文档）时该 Token
-       * 在计算值阶段无效，消费处 `var(--zu-ui-c-<T>, var(--color-<host>, 原回退))` 回落到原回退——取值与迁移前逐处相同。
-       * 若带注册表回退，一个 Token 的单一回退会盖掉全仓 157 种各处原有回退写法（v515 实测 1040 处无一相同）。 */
+       * 在计算值阶段无效，消费处 `var(--zu-ui-c-<T>,var(--color-<host>,原回退))` 回落到原回退——取值与迁移前逐处相同。
+       * 若带注册表回退，一个 Token 的单一回退会盖掉全仓 157 种各处原有回退写法（实测 1040 处无一相同）。 */
       if (fams[i] === "color") val = v.host ? "var(" + v.host + ")" : String(v.fallback);
       else val = String(v);
       out += (out ? ";" : "") + "--zu-ui-" + k + ":" + val;

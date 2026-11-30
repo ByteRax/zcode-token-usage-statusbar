@@ -139,7 +139,7 @@ function getInjectSlice(name, opts = {}) {
   return sliceInject(pair[0], pair[1], { ...(pair[2] || {}), ...opts });
 }
 
-/* 设计 Token 包装规范化（specs/ui-design-system.md）：把 `var(--zu-ui-<name>, X)` 还原成 X（只剥最外层、括号配对）。
+/* 设计 Token 包装规范化（specs/ui-design-system.md）：把 `var(--zu-ui-<name>,X)` 还原成 X（只剥最外层、括号配对）。
  * 供既有源码串断言继续按「迁移前的原文」匹配：Phase 3 起桌面分片里的宿主颜色引用统一包了一层语义 Token，
  * 取值不变；包装本身的正确性（host 一致、内层原文不变、候选清零）由 tests/overlay-ui-token-wraps.test.cjs 接管。 */
 function unwrapTokens(src) {
@@ -165,10 +165,10 @@ function unwrapTokens(src) {
  * 逐行、同行括号配对，配对完成前遇到引号即记 bad（工具识别不了的写法，不猜）。
  * 注释文本不扫：以星号开头的行扫到行内首个块注释结束符为止（其后若还有代码照扫），双斜杠开头的行整行跳过。
  * tokenHosts：宿主变量名（--color-X）→ Token 名（--zu-ui-c-…）。返回：
- *   wrapped          [{ line, token, inner, outer }] 每个 `var(--zu-ui-c-<name>, <inner>)`；outer 是包着它的非 Token 变量名（插件自有自定义属性的取值位，如 --zu-pill-bg），没有则 undefined
+ *   wrapped          [{ line, token, inner, outer }] 每个 `var(--zu-ui-c-<name>,<inner>)`；outer 是包着它的非 Token 变量名（插件自有自定义属性的取值位，如 --zu-pill-bg），没有则 undefined
  *   bare             [{ line, host, expr }]        未包装、宿主变量名能映射到 Token 的 var(--color-X…)
  *   inHostFallback   [{ line, host, token }]       落在不可映射宿主 var(--color-…) 回退位里的 Token 包装
- *   bad              [{ line, why, text }]         括号配对失败的 Token 包装或裸 var(--color-… */
+ *   bad              [{ line, why, text }]         括号配对失败、或行尾跨行拼接（var( / var(" +）的引用 */
 function scanColorRefs(src, tokenHosts) {
   const out = { wrapped: [], bare: [], inHostFallback: [], bad: [] };
   const OCC = /var\(--zu-ui-c-([a-z0-9-]+),|var\(\s*(--color-[A-Za-z0-9-]+)/g;
@@ -193,6 +193,8 @@ function scanColorRefs(src, tokenHosts) {
       if (k < 0) continue;
       i = k + 2;
     } else if (st.startsWith('//')) continue;
+    /* 行尾是 var( / var(" + / var(` + 这类跨行拼接：本行看不到完整表达式，直接记 bad（更隐蔽的跨行写法扫描器不识别，见规格 §9.1） */
+    if (/var\(\s*["'`]?\s*\+?\s*$/.test(i ? line.slice(i) : line)) out.bad.push({ line: li + 1, why: 'cross-line-var', text: line.slice(-40) });
     for (let m; (OCC.lastIndex = i), (m = OCC.exec(line)); ) {
       const end = matchParen(line, m.index + 3);
       if (m[1] !== undefined) {
@@ -208,7 +210,7 @@ function scanColorRefs(src, tokenHosts) {
       if (tokenHosts.has(host)) { out.bare.push({ line: li + 1, host, expr: line.slice(m.index, end + 1) }); i = m.index + m[0].length; continue; }
       // 不可映射的宿主变量：整段跳过，只登记其回退位里的 Token 包装
       const inner = line.slice(m.index + m[0].length, end);
-      for (let t; (TOKEN_IN.lastIndex = 0), (t = TOKEN_IN.exec(inner)); ) out.inHostFallback.push({ line: li + 1, host, token: '--zu-ui-c-' + t[1] });
+      for (const t of inner.matchAll(TOKEN_IN)) out.inHostFallback.push({ line: li + 1, host, token: '--zu-ui-c-' + t[1] });
       i = end + 1;
     }
   }
