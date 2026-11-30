@@ -379,8 +379,9 @@
      * → v505 资源中心「均衡」预设按 ZCode 版本的验收记录放开（specs/perf-patches.md §D）：主进程 pushPluginState 随插件状态下发宿主版本 hostVersion，宿主补丁验收表的键只认 ZCode 版本（不再回退插件运行版本，旧主进程缺键按未登记处理）；zuPatchBalancedSet 每次现读宿主版本，不再依赖验收门刷新的缓存；新增 zuPatchBalancedAvailable，设置页「均衡」卡片在当前 ZCode 版本有已验收常规项时可选、否则禁用并在卡面写明「当前 ZCode 版本未验收」，ZCode 升级到未登记版本自动回到禁用；已在位的包装类补丁每次同步同样过验收门（此前复用分支先于验收门返回，经开发旁路装上的补丁在旁路撤除后仍是已生效、包装不卸）；ZCode 4.0.0 登记 throttle、adaptive、switchGuard、hidden、paneSwitch、paneHold、refocus（mask 在该版本的时间线上没有可关的遮罩，空操作，不纳入）
      * → v507 「重启 ZCode」在安装进程仍存活时不再放行（issue #548，specs/relaunch-after-pending-asar.md）：更新器状态新增 installActive（读取时现探待同步意图里记录的安装进程是否存活，意图自安装尝试开始起满 15 分钟即不再采信——pid 被无关进程复用或孤儿安装挂死时不得让按钮永久禁用）；此前更新恢复阶段（上一个更新器实例留下的安装进程仍存活）面板显示「正在安装」而 busy 已被 check() 收尾清零，浮层按钮与主进程两道门都只看 busy；现在两道门同时看 installActive，主进程在真正退出前再核验一次（受理后定时 tick 刚开新一轮更新时中止退出，渲染端由 90s 仍存活兜底还原按钮）；主进程部分是冷文件，需完全退出 ZCode 后重启生效
      * → v508 套餐额度可切换右上浮窗、拖动位置、选择剩余进度样式与指定额度来源（specs/quota-floating.md）。
+     * → v509 提示词增强可携带当前会话近期上下文（issue #553，specs/prompt-enhance.md「会话上下文」）：显式开启且按实际增强目的地授权后才读取本分栏当前会话最近 N 轮已完成的用户/助手正式正文，经三协议同一 builder 发给增强模型；桥零改动（v3 只读访问器加点击时一次有界读取），主进程按固定码校验载荷并在每条网络腿前复核授权，失败回执不带上游正文，设置页测试恒仅草稿。
      */
-    var VERSION = "v508";
+    var VERSION = "v509";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
