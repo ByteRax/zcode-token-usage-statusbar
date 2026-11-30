@@ -46,3 +46,38 @@ issue #372 有完整时间线；主进程退出快路径也仍可能输给「旧
 - `inject-main.cjs` 是唯一冷文件：本修复经插件更新到达用户后，**运行中进程内存里仍是旧 relaunch 实现**，合入后第一次应用内重启仍复现 issue #372 症状一次；任意一次完全退出后新 loader 生效，之后的「重启 ZCode」才走 quit-only 收敛。已知边界：用户点重启又取消退出后，15 分钟内手动完全退出且收尾成功时，会被残留请求拉起（视为补兑现的重启请求）。
 - 只覆盖 install 收尾：待收尾包为 remove（`/uninstall-overlay` 落下的 remove 包）时，`pendingAsarPath()` 判空回退 `app.relaunch()`，remove 包仍要等一次完全退出才收尾（同类既有问题，本修复未扩）。
 - 宿主 `before-quit` 确认弹窗、真实 Windows 退出窗口与 Job 回收只能在实机验收；仓库测试用临时夹具与 mock，不代表 Windows 实机通过。
+
+## issue #548：安装进程仍存活时的重启资格
+
+### 背景
+
+`plugin-updater.cjs` 的 `busy` 只表示**本更新器实例**有操作在途。`check()` 取到更新锁后调用 `recoverPending()`：上一个实例（崩溃或重启前的 ZCode 主进程、被杀的后台更新进程）留下的安装进程 `pendingPid` 仍存活时，只把 `phase` 置为 `updating`、`progress.stage` 置为 `install` 并返回，`check()` 的 `finally` 照样清 `busy`。于是出现「面板显示正在安装、`busy=false`」的组合：浮层重启按钮与主进程 `relaunch` 分支都只看 `busy`，重启请求被放行，`quitNow()` 在安装进程还在写库存与运行目录时退出 ZCode。
+
+### 产品规则
+
+1. **重启资格 = 本实例没有在途更新（`busy`）且没有可信的存活安装进程（`installActive`）。** 浮层按钮与主进程 `relaunch` 分支用同一判定；`busy` 的语义不变（主进程热替换顺延、检查与更新按钮的禁用仍只看它）。
+2. **`installActive` 是读取时现探的跨实例信号，不落盘。** 待同步意图存在（`pendingSync`）、意图里记录了安装进程 pid、该 pid 此刻存活、且意图足够新鲜四者同时成立才为 `true`。新鲜 = 自 `checkedAt` 与 `lastAttempt` 中较晚的时间起不到 `INSTALL_ACTIVE_MAX_AGE_MS`（15 分钟）：`checkedAt` 在下载与安装之前写入，最贴近安装进程启动，通常就是较晚的那个；`lastAttempt` 是检查开始，在 `checkedAt` 缺失或晚于当前时间（`readState` 置 0）时自然成为时间基准。探测与 `recoverPending()` 同口径：`ESRCH` 之外的结果（含 `EPERM`）按存活处理。
+3. **时效是有意的放行边界。** 机器重启后同一个 pid 可能被无关进程复用，孤儿安装也可能挂死；无条件采信会让「重启 ZCode」永久禁用。意图超过时效后 `installActive` 为 `false`（即修复前的行为）；`recoverPending()` 的等待语义不变。
+4. **待收尾 asar 的交接不受影响。** asar 替换本来就要退出才能完成，`installActive` 只看安装进程，不看 TMP 与 sidecar。
+5. **真正退出前再核验一次。** 受理回执到 `quitNow()` 之间（约 30ms，渲染端无响应时 800ms），定时 `tick` 可能刚开一轮检查或安装，或刚发现仍存活的安装进程；此时中止退出：不隐藏窗口、不写交接请求、不 `app.relaunch()`。
+
+### 状态所有者与接口
+
+- `plugin-updater.cjs`：常量 `INSTALL_ACTIVE_MAX_AGE_MS`（模块内常量，不导出；测试按规格写死 15 分钟的字面量时长）；`installActive()`；`publish()` 与 `status()` 的载荷多一个布尔字段 `installActive`，随 `notify` 经 `pushPluginState` 的展开进入渲染端 `state.pluginUpdate`。旧更新器没有该字段时消费方按 `false` 处理，行为同修复前。
+- `src/overlay/09-instance-settings-and-notes.js` 的 `syncUpdate`：`rBtn.disabled = relaunchSent || !!(u && (u.busy || u.installActive)) || relaunchDead`。
+- `inject-main.cjs` 的 `pollPluginRequests` `relaunch` 分支：受理前与 `quitNow()` 开头各调一次 `restartBlocked()`，两次都读 `status().busy || status().installActive`。
+
+### 验收场景
+
+1. **恢复态**：意图带存活 `pendingPid`，`tick()` 后 `phase=updating`、`busy=false`、`status().installActive=true`，推送帧同样带 `installActive=true`；安装进程退出后下一次读取即为 `false`。
+2. **时效与降级**：意图开始起 15 分钟内（差 1ms）为 `true`，到点（`>=`）为 `false`；下载耗时（`lastAttempt` 早于 `checkedAt`）不吃掉这段窗口；`pendingSync=false`、`pendingPid=0`、pid 已退出（`ESRCH`）均为 `false`；`EPERM` 为 `true`。
+3. **浮层**：`pluginUpdate={busy:false, installActive:true}` 时重启按钮禁用。
+4. **主进程受理门**：`status()` 返回 `{busy:false, installActive:true}` 时重启请求回执 `{ok:false, error:"update in progress"}`，不 relaunch 不 quit。
+5. **主进程退出前核验**：受理时未阻塞、`quitNow()` 时 `busy` 或 `installActive` 变为 `true`，则已回执 `ok:true` 但不 quit、不 relaunch、不隐藏窗口；有合法待收尾 asar 时不写交接请求。
+
+### 限制
+
+- 中止退出没有回传通道（回执回调一次性，送达即删）：渲染端停在「正在重启…」，由既有的 90s 仍存活兜底还原按钮，之后可再次点击。
+- 发现滞后：别的进程新写入的意图要等本实例下一次 `load()`（`tick()`，每 60 秒）才进入内存；此前本实例不知道该安装进程，两道门仍放行。
+- 交接失败回退普通重启（上文规则 2）未改：`writeRelaunchRequest` 失败、TMP 的 sidecar 缺失或未通过校验、remove 包，都仍走 `app.relaunch()`。这是 issue #372 的既有取舍（请求写失败回退原路径有用例锁定），改动它属于产品决定，不在本修复内。
+- `inject-main.cjs` 是冷文件：主进程两处核验需完全退出 ZCode 后重启才生效；`plugin-updater.cjs` 与 `overlay.js` 可热换。

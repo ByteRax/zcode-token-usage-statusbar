@@ -3619,7 +3619,14 @@ async function pollPluginRequests() {
             }
           }
         } else if (req && req.action === "relaunch") {   // v172：⚙ 更新页「重启 ZCode」按钮（浮层已二次确认）
-          if (pluginUpdater && pluginUpdater.status().busy) {   // 更新进行中拒绝重启：quit 会打断下载/安装
+          /* 更新进行中拒绝重启：quit 会打断下载/安装。issue #548：busy 只表示本更新器实例有操作在途，
+           * 恢复阶段里上一个实例留下的安装进程仍存活时 busy 已清零——installActive 是更新器读取时
+           * 现探的跨实例信号，受理前与真正退出前（quitNow）各核验一次。 */
+          const restartBlocked = () => {
+            const status = pluginUpdater ? pluginUpdater.status() : null;
+            return !!(status && (status.busy || status.installActive));
+          };
+          if (restartBlocked()) {
             deliverPluginRequest(wc, req.requestId, { ok: false, error: "update in progress" });
           } else {
             // v244：回执送达（executeJavaScript 已在渲染端执行回调）后 30ms 即退出，替代固定 300ms——
@@ -3640,6 +3647,10 @@ async function pollPluginRequests() {
             const quitNow = () => {
               if (quitArmed) return;
               quitArmed = true;
+              /* issue #548：受理回执到这里只隔 30ms（渲染端无响应时 800ms），定时 tick 可能刚开一轮
+               * 检查或安装、或刚发现仍存活的安装进程——此刻退出同样打断它。中止退出：窗口尚未隐藏、
+               * 交接请求尚未写，无物可回滚；回执回调一次性、无法回传，渲染端由 90s 仍存活兜底还原按钮。 */
+              if (restartBlocked()) { LOG("relaunch aborted: update in progress"); return; }
               /* issue #372：有合法待收尾 asar 时不能 app.relaunch()——Windows 的
                * relauncher 助手本身也是 ZCode.exe，monitor 的「全部进程退出」判据在
                * 应用内重启期间永不成立，TMP 永远不 rename、marker 永不销账。
