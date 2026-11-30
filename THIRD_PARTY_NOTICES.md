@@ -37,6 +37,36 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Lucide Icons（图标数据，ISC）
+
+「项目自定义图标」功能（`src/overlay/05-project-icons-registry.js`，issue #549）的 Lucide 图标几何数据提取自官方 [lucide-static](https://github.com/lucide-icons/lucide) 包（版本 1.84.0）的 SVG 子元素（path/circle 等原始数据，逐字节未改动），共 193 个精选图标。渲染端以 `createElementNS` 静态构建，不含任何脚本/事件/外链。上游许可文本（ISC）：
+
+```
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
+```
+
+## hss-ai/ZCode-icon-fork（语义参考，Apache-2.0）
+
+同一功能的身份/存储/渲染退化语义参考了贡献者公开的 [ZCode-icon-fork](https://github.com/hss-ai/ZCode-icon-fork)（基线 ZCode 4.0.0，单提交）的 README 与 CONTRACT.md 声明（Host+projectId 复合身份、本地 folder 四态、非法值退化不抛错、软删除恢复保留图标）。本项目未复制其 TypeScript/React 代码；存储走插件自有运行目录 JSON 而非宿主数据库列，实现为独立编写的代码。其仓库沿上游 Apache-2.0 许可，本项目未分发其任何源码，仅作设计语义引用。
+
+## Emoji 精选数据
+
+`05-project-icons-registry.js` 内的 emoji 白名单（254 项）为本项目手工策展（值=Unicode 码点序列本身，中文/英文标签与搜索关键词为独立编写），未复制第三方数据文件。
+
 ## zcode-token-usage-statusbar
 
 Copyright (c) 2026 xhwx —— 本项目自身的 MIT 许可文本见仓库根 [LICENSE](LICENSE)，保持不变。

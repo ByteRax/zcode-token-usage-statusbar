@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v510 增强会话上下文采集（specs/prompt-enhance.md「会话上下文」，issue #553）：
+/* v511 增强会话上下文采集（specs/prompt-enhance.md「会话上下文」，issue #553）：
  * 05-enhance-context-collect.js 分片的归属证明链、一次有界读取与 finally 释放。
  * 本工作树不含 A04 的 05-enhance-context-core.js，zaEcBuild 以同名桩注入 ctx，
  * 记录收到的 snapshot/opts，从而独立验证采集层；桥 API 用 window 桩并计数。

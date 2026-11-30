@@ -1219,7 +1219,7 @@ watchDb();
 maybeSpawn();   // 启动先拉一次
 
 let modelPuller = null;
-let modelPullerModule = null;   // v510 issue #553：puller 模块级导出（enhanceContextCheck/enhanceContextFixedTokens），随实例重建
+let modelPullerModule = null;   // v511 issue #553：puller 模块级导出（enhanceContextCheck/enhanceContextFixedTokens），随实例重建
 let pluginUpdater = null;
 let enginePatcher = null;   // v179：声明前置——updater createUpdater 同步 notify→pushPluginState 会读它（TDZ）
 let pluginRequestBusy = false;
@@ -1234,7 +1234,7 @@ function pushPluginState(wc, state) {
   /* rateLine / quotaEnabled / restartNotice / enginePatch 随插件状态一起推送：⚙ 面板开关的真值都来自 config.json */
   const payload = { ...state, rateLine: readCfgCached().answer_rate_line !== false, quotaEnabled: quotaEnabled(),
     resetBadgeEnabled: resetBadgeEnabled(), insightsEntryEnabled: insightsEntryEnabled(), restartNotice: readCfgCached().restart_notice !== false,
-    enhanceEnabled: enhanceEnabled(), enhanceProvider: enhanceProviderView(), enhanceContext: enhanceContextView(),   // v510 issue #553：上下文策略/能力视图随状态广播
+    enhanceEnabled: enhanceEnabled(), enhanceProvider: enhanceProviderView(), enhanceContext: enhanceContextView(),   // v511 issue #553：上下文策略/能力视图随状态广播
     mobileRelayEnabled: mobileEnabled(), mobileRelaySupported: true,
     quotaSources: quotaClient ? quotaClient.sourcesConfig() : [], enginePatch: enginePatcher ? enginePatcher.status() : null, feedbackVersion: 1,
     /* 规则 26：诊断真值随插件状态下发——渲染端「每 5 秒同步 mount 诊断」只在显式 true 时执行；旧主进程缺键按 false。 */
@@ -1582,7 +1582,7 @@ function initModelPuller() {
     const { createModelPuller } = pullerModule;
     const { decryptValue, deriveCipherKey } = require("./quota-client.cjs");
     const pullPaths = resolveHostQuotaPaths();
-    modelPullerModule = pullerModule;   // v510：模块级上下文助手随实例登记（热换后同步更换）
+    modelPullerModule = pullerModule;   // v511：模块级上下文助手随实例登记（热换后同步更换）
     modelPuller = createModelPuller({
       customCfgPath: pullPaths.customCfgPath,
       builtinCfgPath: pullPaths.builtinCfgPath,   // 模板供应商（如 opencode-go-chat）的 baseUrl/protocol 在打包 templateRules
@@ -2504,7 +2504,7 @@ async function confirmEnhanceTarget(wc, provider, withContext) {
   if (!dialog || typeof dialog.showMessageBox !== "function") return false;
   const owner = BrowserWindow.fromWebContents(wc);
   if (!owner) return false;
-  /* v510 issue #553：带会话上下文时披露范围扩为「近期对话」——风险目标的原生确认框是 HTTP/内网目的地发历史前的最后一道明示 */
+  /* v511 issue #553：带会话上下文时披露范围扩为「近期对话」——风险目标的原生确认框是 HTTP/内网目的地发历史前的最后一道明示 */
   const result = await dialog.showMessageBox(owner, { type: "warning", buttons: ["Cancel", "Continue"], defaultId: 0, cancelId: 0, noLink: true, message: "Send data to this HTTP or local network service?", detail: provider.baseUrl + "\nThe service may receive your API key or draft" + (withContext ? " and recent conversation history" : "") + ". Continue only if you trust it." });
   return result.response === 1;
 }
@@ -2531,7 +2531,7 @@ function resolveEnhanceProvider(d) {
   return result && validEnhanceUrl(result.baseUrl) && result.apiKey && ["openai-chat-completions", "openai-responses", "anthropic-messages"].includes(result.protocol) ? result : null;
 }
 
-/* ---------- v510 会话上下文增强（issue #553）----------
+/* ---------- v511 会话上下文增强（issue #553）----------
  * 策略正本 = config.json 顶层 enhance_context 对象（经既有 updateConfig 的 merge 参数整键替换，
  * 先例 mobile_relay）；读取经 readCfgCached() 归一：缺失/非法逐字段取默认，任何非法值 →
  * readable:false 且 enabled 强制 false（状态可见，绝不自动开启）。
@@ -2743,7 +2743,7 @@ async function handlePromptEnhanceRequest(req, wc) {
   if (!modelPuller || typeof modelPuller.enhanceText !== "function") { respond({ ok: false, kind: "unavailable", error: "model puller unavailable; fully restart ZCode to load it" }); return; }   // 含热换错位窗
   const settings = readEnhanceProvider();
   if (settings.unreadable) { respond({ ok: false, kind: "unavailable", error: "enhance settings unreadable" }); return; }
-  /* v510 issue #553（C12 结构性拒绝先行）：带 context 而非 chat 来源、或带 form/formApiKey（设置页测试）的请求一律
+  /* v511 issue #553（C12 结构性拒绝先行）：带 context 而非 chat 来源、或带 form/formApiKey（设置页测试）的请求一律
    * context_invalid、零网络——放在表单供应商解析之前，无效表单夹带 context 也回固定码而不是 provider（真机验收偏差观察 B）。
    * 不信自报 source：这里只放行形状，来源/能力/策略/授权的完整白名单仍在下方 context 块。 */
   if (req.context !== undefined && (req.source !== "chat" || req.form !== undefined || req.formApiKey !== undefined)) { respond({ ok: false, kind: "context_invalid", error: "context rejected" }); return; }
@@ -2759,7 +2759,7 @@ async function handlePromptEnhanceRequest(req, wc) {
   const model = custom ? (draftForm ? draftForm.model : settings.model) : (typeof req.modelId === "string" && req.modelId.length <= 200 && !/[\x00-\x1f\x7f]/.test(req.modelId) ? req.modelId : "");
   if (!enhanceRequestTextOk(req.text)) { respond({ ok: false, kind: "invalid_input", error: "draft length out of range" }); return; }
   if (typeof req.requestId !== "string" || !req.requestId) { respond({ ok: false, kind: "invalid_input", error: "invalid requestId" }); return; }   // 与 cancel 分支口径一致
-  /* v510 issue #553：context 字段存在（≠ undefined）即默认拒绝，白名单全过才接受——
+  /* v511 issue #553：context 字段存在（≠ undefined）即默认拒绝，白名单全过才接受——
    * source==="chat" ∧ 无 form/formApiKey ∧ contextCapability===1 ∧ 策略可读且启用 ∧
    * contextRevision 相符 ∧ 路由可解析 ∧ primary 已授权 ∧ reason 规则与 enhanceContextCheck 通过。
    * 固定错误码顺序，全部零网络、无 detail。 */
@@ -2786,7 +2786,7 @@ async function handlePromptEnhanceRequest(req, wc) {
   if (!entries) { entries = new Map(); enhanceInFlight.set(wc, entries); }
   const controller = new AbortController();
   entry = { controller: controller, wc: wc, onDestroyed: null, hasContext: !!contextPlan };
-  if (contextPlan) {   // v510：守卫证据随 entry 冻结（策略 revision + 预解析 routes 的 url→routeId 精确映射）
+  if (contextPlan) {   // v511：守卫证据随 entry 冻结（策略 revision + 预解析 routes 的 url→routeId 精确映射）
     entry.contextRevision = contextPlan.policy.revision;
     entry.contextRouteUrls = contextPlan.resolved.routeUrls;
   }
@@ -2811,7 +2811,7 @@ async function handlePromptEnhanceRequest(req, wc) {
   modelPuller.enhanceText(custom ? "enhance-custom" : req.providerId, model, req.text, {
     signal: controller.signal,
     ...(custom ? { enhanceProvider: provider } : {}),
-    ...(contextPlan ? {   // v510 issue #553：上下文载荷原样透传 + 逐腿授权守卫 + 容量
+    ...(contextPlan ? {   // v511 issue #553：上下文载荷原样透传 + 逐腿授权守卫 + 容量
       context: req.context,
       capacityTokens: contextPlan.resolved.capacityTokens,
       contextGuard: async (leg) => {
@@ -2826,16 +2826,16 @@ async function handlePromptEnhanceRequest(req, wc) {
     .then((result) => {
       const current = readEnhanceProvider();
       if (!current || current.revision !== settings.revision || current.mode !== settings.mode) { respond({ ok: false, kind: "cancelled" }); return; }
-      if (entry.hasContext) {   // v510：结算前复读策略 revision，变了按取消收口
+      if (entry.hasContext) {   // v511：结算前复读策略 revision，变了按取消收口
         const policy = enhanceContextPolicy();
         if (!policy.readable || !policy.enabled || policy.revision !== entry.contextRevision) { respond({ ok: false, kind: "cancelled" }); return; }
       }
       if (result.ok && current.allowDowngrade === false && typeof result.serverModel === "string" && result.serverModel && result.serverModel !== model) { respond({ ok: false, kind: "downgraded", error: "model downgraded", detail: result.serverModel }); return; }
-      if (entry.hasContext && !result.ok) delete result.detail;   // v510：上下文请求失败回执一律不带 detail（上游正文只在 puller 内存分类）
+      if (entry.hasContext && !result.ok) delete result.detail;   // v511：上下文请求失败回执一律不带 detail（上游正文只在 puller 内存分类）
       respond(result);
     })
     .catch((e) => {
-      if (entry.hasContext) { LOG("prompt enhance failed (context)"); respond({ ok: false, kind: "network", error: "enhance failed" }); }   // v510：固定串，不带 e.message/stack
+      if (entry.hasContext) { LOG("prompt enhance failed (context)"); respond({ ok: false, kind: "network", error: "enhance failed" }); }   // v511：固定串，不带 e.message/stack
       else { LOG("prompt enhance failed:", e.message); respond({ ok: false, kind: "network", error: "enhance failed", detail: String((e && e.message) || "").slice(0, 500) }); }
     });
 }
@@ -2871,7 +2871,7 @@ function persistEnhanceHistory() {
     fs.renameSync(tmp, file);
   } catch (e) { LOG("enhance history persist failed:", e.message); }
 }
-/* v510 issue #553 历史上下文 meta 白名单：仅受限计数元数据落盘；任何不符 → 省略该字段
+/* v511 issue #553 历史上下文 meta 白名单：仅受限计数元数据落盘；任何不符 → 省略该字段
  * （不拒整条记录）。绝不持久化历史原文/请求体/scope/路径/token。 */
 function enhanceContextMetaOf(record) {
   const c = record && typeof record === "object" && !Array.isArray(record) ? record.context : undefined;
@@ -2904,7 +2904,7 @@ function addEnhanceHistory(record) {
     createdAt: typeof record.createdAt === "string" ? record.createdAt : new Date().toISOString(),
     durationMs: Number.isFinite(record.durationMs) ? record.durationMs : null
   };
-  if (clean.source === "chat") {   // v510：chat 来源接受受限上下文 meta（不符即省略）；test 恒省略
+  if (clean.source === "chat") {   // v511：chat 来源接受受限上下文 meta（不符即省略）；test 恒省略
     const ctxMeta = enhanceContextMetaOf(record);
     if (ctxMeta) clean.context = ctxMeta;
   }
@@ -3096,6 +3096,237 @@ async function setRestartNotice(enabled, wc, requestId) {
   } catch (e) {
     LOG("restart_notice toggle failed:", e.message);
     deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
+  }
+}
+/* 项目自定义图标（issue #549）：运行目录 project-icons.json 的权威存储与受限动作。
+ * 渲染端只经本段 4 个 action 读写；文件损坏/未来 schema 一律 fail-closed（保留原文件字节，
+ * 写动作报 corrupt/unsupported-schema），绝不按空配置覆盖。身份=(host,id) 复合键（host 取
+ * 宿主 data-project-host 原值，本地恒 "local"）；revision 全局单调递增，条件写按 entry.rev
+ * 校验期望（防删除再创建 ABA：条目 rev 恒等于最近一次触碰时的全局 revision）。
+ * 写路径：单进程队列串行 + 锁文件互斥（O_EXCL；锁 mtime 超时视为崩溃残留，核对后接管；
+ * 只释放内容核对本进程的锁，绝不误删他人新鲜锁）。校验集是渲染分片登记库的紧凑副本
+ * （lucide key 全集 + emoji 原串全集，无 path/文案），两处集合由登记库一致性测试逐键锁定。 */
+const ZUPICO_FILE = "project-icons.json";
+const ZUPICO_LIMIT = { entries: 4096, field: 256, bytes: 1024 * 1024, lockWaitMs: 4000, lockStaleMs: 30000 };
+const ZUPICO_ICON_KEYS = new Set(["activity", "alarm-clock", "app-window", "apple", "archive", "at-sign", "atom", "bell", "bike", "binary", "blend", "blocks", "book", "bookmark", "bot", "box", "braces", "brain", "brain-circuit", "brain-cog", "briefcase", "brush", "bug", "bus", "cable", "calculator", "calendar-clock", "calendar-days", "camera", "car", "chart-bar", "chart-column", "chart-line", "chart-network", "chart-pie", "chart-scatter", "chart-spline", "check", "check-circle", "circle-help", "circuit-board", "clipboard-check", "clock", "cloud", "cloud-lightning", "cloud-rain", "code", "coffee", "compass", "contrast", "copy", "cpu", "crop", "crown", "database", "database-backup", "dna", "download", "eraser", "external-link", "file-code", "file-text", "film", "flag", "flame", "flask-conical", "flower-2", "folder", "folder-git", "folder-open", "folders", "frame", "gamepad-2", "gauge", "git-branch", "git-commit", "git-compare", "git-fork", "git-merge", "git-pull-request", "grid-2x2", "hammer", "hard-drive", "hash", "headphones", "heart", "highlighter", "history", "hourglass", "house", "image", "images", "inbox", "info", "key-round", "keyboard", "layers", "layout-grid", "leaf", "library", "lightbulb", "list-checks", "list-todo", "list-tree", "locate-fixed", "lock", "mail", "map", "megaphone", "message-square", "messages-square", "mic", "microscope", "monitor", "moon", "music", "notepad-text", "orbit", "package", "paint-bucket", "paintbrush", "palette", "panel-right", "paperclip", "pen", "pen-tool", "pencil", "percent", "pin", "pipette", "pizza", "plane", "plug", "plus", "power", "puzzle", "rabbit", "radar", "refresh-cw", "rocket", "ruler", "save", "scan", "scissors", "search", "send", "server", "settings", "shapes", "shield-alert", "shield-check", "ship", "sigma", "sliders-horizontal", "smartphone", "snowflake", "sparkle", "sparkles", "square-code", "square-function", "square-terminal", "stamp", "star", "sticky-note", "store", "sun", "swatch-book", "table", "target", "telescope", "terminal", "thumbs-up", "tree-pine", "trees", "trending-down", "trending-up", "triangle-alert", "type", "umbrella", "upload", "upload-cloud", "usb", "user-round", "utensils", "video", "wand-sparkles", "webhook", "wind", "workflow", "wrench", "x", "x-circle", "zap"]); /* ZUPICO-KEYS-GENERATED —— 登记库紧凑校验集（整行由生成脚本替换，勿手改） */
+const ZUPICO_EMOJI_VALUES = new Set(["#️⃣", "*️⃣", "0️⃣", "1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "‼️", "⌨️", "⏰", "⏱️", "⏸️", "▶️", "☎️", "☑️", "♟️", "♾️", "⚖️", "⚙️", "⚛️", "⚠️", "⚽", "⛏️", "⛔", "⛰️", "⛵", "⛺", "✂️", "✅", "✈️", "✉️", "✏️", "✔️", "✨", "❌", "❓", "❗", "❤️", "❤️‍🔥", "❤️‍🩹", "➕", "⭐", "⭕", "🀄", "🆕", "🆗", "🇦🇺", "🇧🇷", "🇨🇦", "🇨🇳", "🇩🇪", "🇫🇷", "🇬🇧", "🇮🇳", "🇯🇵", "🇰🇷", "🇲🇽", "🇷🇺", "🇸🇬", "🇺🇸", "🌃", "🌅", "🌋", "🎁", "🎉", "🎙️", "🎚️", "🎛️", "🎞️", "🎤", "🎥", "🎧", "🎨", "🎬", "🎲", "🎵", "🎶", "🎼", "🏀", "🏃", "🏆", "🏍️", "🏎️", "🏔️", "🏕️", "🏖️", "🏗️", "🏝️", "🏠", "🏡", "🏢", "🏭", "🏰", "🏷️", "👁️", "👍", "👍🏻", "👍🏼", "👍🏽", "👍🏾", "👍🏿", "👨‍👩‍👧‍👦", "👩‍💻", "👮‍♀️", "👾", "💎", "💔", "💖", "💙", "💚", "💡", "💯", "💰", "💱", "💳", "💴", "💵", "💶", "💷", "💹", "💻", "💼", "💾", "📁", "📂", "📄", "📅", "📈", "📉", "📊", "📋", "📍", "📎", "📏", "📐", "📑", "📒", "📓", "📕", "📖", "📗", "📘", "📙", "📚", "📝", "📞", "📟", "📡", "📤", "📥", "📦", "📧", "📨", "📩", "📭", "📮", "📱", "📷", "📸", "📹", "📻", "📼", "🔁", "🔋", "🔌", "🔐", "🔑", "🔒", "🔔", "🔖", "🔗", "🔢", "🔧", "🔨", "🔩", "🔬", "🔭", "🔮", "🕵️‍♂️", "🕹️", "🖇️", "🖊️", "🖋️", "🖌️", "🖥️", "🖨️", "🖱️", "🖼️", "🗂️", "🗃️", "🗄️", "🗑️", "🗒️", "🗜️", "🗣️", "🗺️", "🗻", "🚀", "🚁", "🚂", "🚆", "🚇", "🚌", "🚑", "🚒", "🚕", "🚗", "🚚", "🚜", "🚢", "🚨", "🚫", "🚲", "🛠️", "🛡️", "🛫", "🛬", "🛰️", "🛵", "🛸", "🤖", "🥇", "🦾", "🧑‍⚕️", "🧑‍⚖️", "🧑‍🎨", "🧑‍🏫", "🧑‍💻", "🧑‍🔬", "🧑‍🚀", "🧑‍🤝‍🧑", "🧘", "🧠", "🧪", "🧬", "🧭", "🧮", "🧰", "🧲", "🧵", "🧶", "🧷", "🧾", "🪄", "🪙", "🪛", "🪞", "🪟", "🪡"]); /* ZUPICO-EMOJI-GENERATED —— 同上 */
+function zupicoValidHostId(s) {
+  return typeof s === "string" && s.length > 0 && s.length <= ZUPICO_LIMIT.field && !/[\u0000-\u001f\u007f]/.test(s);
+}
+function zupicoValidIcon(v) {
+  if (typeof v !== "string" || v.length === 0 || v.length > ZUPICO_LIMIT.field) return false;
+  if (ZUPICO_EMOJI_VALUES.has(v)) return true;
+  return /^lucide:[a-z0-9]+(?:-[a-z0-9]+)*$/.test(v) && ZUPICO_ICON_KEYS.has(v.slice(7));
+}
+/* 读 + 结构校验。缺文件=空配置（enabled=true、零条目，不强制创建）；条目形状非法=corrupt；
+ * schemaVersion≠1 或根出现未知键=unsupported-schema（可能来自更新版本，保留原件不降级覆写）。
+ * 重复 (host,id) 条目取最后一条；条目键必须恰为白名单四键（防污染键/未来键混入）。 */
+function zupicoReadState() {
+  const bad = (state) => ({ state, enabled: false, revision: 0, entries: [] });
+  let text = null;
+  try {
+    text = fs.readFileSync(path.join(HERE, ZUPICO_FILE), "utf8");
+  } catch (e) {
+    /* 仅 ENOENT=「文件不存在」按空配置；其余读失败（Windows EBUSY/杀软占用、EACCES…）
+     * 一律 fail-closed 按 corrupt——若当空配置继续，锁内写会用 rename 覆盖真实文件清掉
+     * 全部既有条目（R1 审查 B-MAJOR2）。 */
+    if (e && e.code === "ENOENT") return { state: "ok", enabled: true, revision: 0, entries: [] };
+    LOG("project icons read failed:", e && e.message);
+    return bad("corrupt");
+  }
+  if (text == null) return { state: "ok", enabled: true, revision: 0, entries: [] };
+  if (text.length > ZUPICO_LIMIT.bytes) return bad("corrupt");
+  let raw;
+  try { raw = JSON.parse(text); } catch (e) { return bad("corrupt"); }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return bad("corrupt");
+  if (raw.schemaVersion !== 1) return bad("unsupported-schema");
+  const rootKeys = Object.keys(raw);
+  if (rootKeys.length !== 4 || !rootKeys.includes("schemaVersion") || !rootKeys.includes("revision")
+    || !rootKeys.includes("enabled") || !rootKeys.includes("entries")) return bad("unsupported-schema");
+  if (typeof raw.enabled !== "boolean" || !Number.isInteger(raw.revision) || raw.revision < 0
+    || !Array.isArray(raw.entries)) return bad("corrupt");
+  const seen = new Map();
+  for (const e of raw.entries) {
+    if (!e || typeof e !== "object" || Array.isArray(e)) return bad("corrupt");
+    const ks = Object.keys(e);
+    if (ks.length !== 4 || !ks.includes("host") || !ks.includes("id") || !ks.includes("icon") || !ks.includes("rev")) return bad("corrupt");
+    if (!zupicoValidHostId(e.host) || !zupicoValidHostId(e.id) || !zupicoValidIcon(e.icon)
+      || !Number.isInteger(e.rev) || e.rev < 0 || e.rev > raw.revision) return bad("corrupt");
+    seen.set(JSON.stringify([e.host, e.id]), { host: e.host, id: e.id, icon: e.icon, rev: e.rev });
+  }
+  return { state: "ok", enabled: raw.enabled, revision: raw.revision, entries: Array.from(seen.values()) };
+}
+function zupicoView() {
+  const st = zupicoReadState();
+  return { gen: st.revision, state: st.state, enabled: st.enabled, revision: st.revision, entries: st.entries };
+}
+function zupicoSerialize(enabled, revision, entries) {
+  return JSON.stringify({ schemaVersion: 1, revision, enabled, entries: entries.map((e) => ({ host: e.host, id: e.id, icon: e.icon, rev: e.rev })) }, null, 2) + "\n";
+}
+function zupicoWriteFile(enabled, revision, entries) {
+  const file = path.join(HERE, ZUPICO_FILE);
+  const text = zupicoSerialize(enabled, revision, entries);
+  if (Buffer.byteLength(text, "utf8") > ZUPICO_LIMIT.bytes) return false;
+  try {   // 清理崩溃残留的临时文件（仅限本文件前缀，best effort）
+    for (const name of fs.readdirSync(HERE)) {
+      if (name.indexOf(ZUPICO_FILE + ".tmp.") === 0) { try { fs.unlinkSync(path.join(HERE, name)); } catch (e) { } }
+    }
+  } catch (e) { }
+  const tmp = file + ".tmp." + process.pid;
+  try {
+    fs.writeFileSync(tmp, text, "utf8");
+    fs.renameSync(tmp, file);
+    return true;
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (_) { }
+    return false;
+  }
+}
+const zupicoSleep = (ms) => new Promise((resolve) => { const t = setTimeout(resolve, ms); if (t && typeof t.unref === "function") t.unref(); });
+/* 条件写：单进程队列串行 + 锁内重读最新文件再判定（不信任锁外读到的状态）。 */
+let zupicoQueue = Promise.resolve();
+function zupicoEnqueue(op) {
+  const run = zupicoQueue.then(() => zupicoApply(op));
+  zupicoQueue = run.then(() => { }, () => { });
+  return run;
+}
+async function zupicoApply(op) {
+  const lockPath = path.join(HERE, ZUPICO_FILE + ".lock");
+  const marker = JSON.stringify({ pid: process.pid, ts: Date.now() });
+  let locked = false;
+  for (let i = 0; i < 40 && !locked; i++) {   // 有界等待 ≈4s；仍拿不到按 busy 返回，由调用方提示重试
+    try {
+      const fd = fs.openSync(lockPath, "wx");
+      try { fs.writeFileSync(fd, marker); } finally { fs.closeSync(fd); }
+      locked = true;
+    } catch (e) {
+      if (e.code !== "EEXIST") { LOG("project icons lock failed:", e.message); return { error: "io_error" }; }
+      /* 接管判据=锁主人已死（kill(pid,0) ESRCH）或锁龄超 30s 天花板。只有年龄判据会把
+       * 活写者的锁在有界等待里「等老」误接管（等待 4s > 阈值 3s 实测复现），pid 存活
+       * 检查是主判据、年龄只兜进程清单不可得的场景。 */
+      let stale = false;
+      try {
+        const owner = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+        const age = Date.now() - fs.statSync(lockPath).mtimeMs;
+        let alive = true;
+        if (typeof process.kill === "function" && Number.isFinite(owner.pid)) {
+          try { process.kill(owner.pid, 0); alive = true; } catch (e4) { alive = e4 && e4.code === "EPERM"; }
+        }
+        stale = !alive || age > ZUPICO_LIMIT.lockStaleMs;
+      } catch (e2) { }
+      if (stale) {   // 崩溃残留接管：rename 原子覆盖死主锁；活主锁与 30s 内锁绝不覆盖
+        try {
+          const tmp = lockPath + ".tmp." + process.pid;
+          fs.writeFileSync(tmp, marker);
+          fs.renameSync(tmp, lockPath);
+          /* 获取后核验（R1 审查 B-MAJOR3）：两个竞争等待者可先后 rename 同一把死锁，
+           * 后写者覆盖前者的标记——锁内容不是自己的标记说明已被他人接管，回退继续重试，
+           * 不进临界区（否则双持锁并发读改写，最后落盘者胜，丢对方的更新）。 */
+          if (fs.readFileSync(lockPath, "utf8") === marker) locked = true;
+        } catch (e3) { /* 覆盖失败再走普通重试 */ }
+      }
+    }
+    if (!locked) await zupicoSleep(100);
+  }
+  if (!locked) return { error: "busy" };
+  try {
+    const st = zupicoReadState();
+    if (st.state !== "ok") return { error: st.state === "unsupported-schema" ? "unsupported-schema" : "corrupt" };
+    /* 禁用态写门（R1 审查 A-MIN3/B-MAJOR1，规格 §3.2）：set/reset 一律 disabled 拒绝，
+     * 只有 enable 动作自身不受门控（否则关不掉也开不了）。锁内读取的 enabled 是提交
+     * 时刻真值，防「渲染端拿到旧快照、关闭窗口里残留的写」竞态。 */
+    if (op.kind !== "enable" && !st.enabled) return { error: "disabled" };
+    if (op.kind === "enable") {
+      if (op.expectedRevision !== st.revision) return { error: "conflict" };
+      if (op.enabled === st.enabled) return { ok: true, revision: st.revision, noop: true };
+      if (!zupicoWriteFile(op.enabled, st.revision + 1, st.entries)) return { error: "io_error" };
+      return { ok: true, revision: st.revision + 1 };
+    }
+    const key = JSON.stringify([op.host, op.id]);
+    const idx = st.entries.findIndex((e) => JSON.stringify([e.host, e.id]) === key);
+    if (op.kind === "reset" && idx < 0) {
+      if (op.expectedRev !== null) return { error: "conflict" };
+      return { ok: true, revision: st.revision, noop: true };   // 复位不存在的映射=no-op，不因此落盘
+    }
+    if (op.kind === "set" && idx < 0 && op.expectedRev !== null) return { error: "conflict" };
+    if (idx >= 0 && st.entries[idx].rev !== op.expectedRev) return { error: "conflict" };
+    const entries = st.entries.slice();
+    let entryOut = null;
+    if (op.kind === "reset") entries.splice(idx, 1);
+    else {
+      if (idx < 0 && entries.length >= ZUPICO_LIMIT.entries) return { error: "limit" };
+      entryOut = { host: op.host, id: op.id, icon: op.icon, rev: st.revision + 1 };
+      if (idx >= 0) entries[idx] = entryOut; else entries.push(entryOut);
+    }
+    if (!zupicoWriteFile(st.enabled, st.revision + 1, entries)) return { error: "io_error" };
+    return { ok: true, revision: st.revision + 1, entry: entryOut };
+  } finally {
+    try {   // 所有权核对后释放：锁内容是本进程标记才 unlink；崩溃残留留给下次接管
+      if (fs.readFileSync(lockPath, "utf8") === marker) fs.unlinkSync(lockPath);
+    } catch (e) { }
+  }
+}
+function zupicoBroadcast() {
+  const js = "window.__zusageProjectIcons && window.__zusageProjectIcons(" + JSON.stringify(zupicoView()) + ")";
+  for (const wc of webContents.getAllWebContents()) {
+    if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) continue;
+    wc.executeJavaScript(js, true).catch(() => { });
+  }
+}
+const ZUPICO_REQ_KEYS = {
+  "project-icons-read": new Set(["action", "requestId"]),
+  "project-icon-set": new Set(["action", "requestId", "host", "id", "icon", "expectedRev"]),
+  "project-icon-reset": new Set(["action", "requestId", "host", "id", "expectedRev"]),
+  "project-icons-enable": new Set(["action", "requestId", "enabled", "expectedRevision"]),
+};
+async function handleProjectIconsRequest(req, wc) {
+  const requestId = typeof req.requestId === "string" ? req.requestId : "";
+  const respond = (result) => deliverPluginRequest(wc, requestId, result);
+  const fail = (error) => respond({ ok: false, error });
+  try {
+    /* 载荷键集严格白名单（规格 §4「无多余键」；action/requestId 是泵传输层字段）：未知键
+     * 按 invalid 拒绝，防未来字段静默漂移与拼凑载荷。 */
+    const allowed = ZUPICO_REQ_KEYS[req.action];
+    if (!allowed) { fail("invalid"); return; }
+    const rk = Object.keys(req);
+    for (let i = 0; i < rk.length; i++) {
+      if (!allowed.has(rk[i])) { fail("invalid"); return; }
+    }
+    if (req.action === "project-icons-read") {
+      const st = zupicoReadState();
+      respond({ ok: true, protocol: 1, enabled: st.enabled, revision: st.revision, entries: st.entries, state: st.state });
+      return;
+    }
+    if (req.action === "project-icons-enable") {
+      if (typeof req.enabled !== "boolean" || !Number.isInteger(req.expectedRevision) || req.expectedRevision < 0) { fail("invalid"); return; }
+      const r = await zupicoEnqueue({ kind: "enable", enabled: req.enabled, expectedRevision: req.expectedRevision });
+      if (r.error) { fail(r.error); return; }
+      zupicoBroadcast();
+      respond({ ok: true, revision: r.revision, enabled: req.enabled });
+      return;
+    }
+    if (!zupicoValidHostId(req.host) || !zupicoValidHostId(req.id)) { fail("invalid"); return; }
+    const expectedRev = req.expectedRev == null ? null : req.expectedRev;   // 仅 null/undefined 视为「期望无条目」
+    if (expectedRev !== null && (!Number.isInteger(expectedRev) || expectedRev < 0)) { fail("invalid"); return; }
+    if (req.action === "project-icon-set") {
+      if (!zupicoValidIcon(req.icon)) { fail("invalid"); return; }
+      const r = await zupicoEnqueue({ kind: "set", host: req.host, id: req.id, icon: req.icon, expectedRev });
+      if (r.error) { fail(r.error); return; }
+      zupicoBroadcast();
+      respond({ ok: true, revision: r.revision, entry: r.entry || null });
+      return;
+    }
+    if (req.action === "project-icon-reset") {
+      const r = await zupicoEnqueue({ kind: "reset", host: req.host, id: req.id, expectedRev });
+      if (r.error) { fail(r.error); return; }
+      zupicoBroadcast();
+      respond({ ok: true, revision: r.revision });
+      return;
+    }
+    fail("invalid");
+  } catch (e) {
+    LOG("project icons request failed:", e && e.message);
+    fail("io_error");
   }
 }
 /* 阶段 3 源配置：quota-secrets.json（运行目录 0600，凭据只进此文件，不进 config.json/日志/诊断）。
@@ -3849,7 +4080,7 @@ async function pollPluginRequests() {
           handleEnhanceHistoryAction(req, wc);
         } else if (req && ["enhance-provider-list", "enhance-provider-models", "enhance-provider-save"].includes(req.action)) {
           handleEnhanceProviderAction(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "provider operation failed" }));
-        } else if (req && ["enhance-context-save", "enhance-context-targets", "enhance-context-grant"].includes(req.action)) {   // v510 issue #553：上下文策略/目标/授权
+        } else if (req && ["enhance-context-save", "enhance-context-targets", "enhance-context-grant"].includes(req.action)) {   // v511 issue #553：上下文策略/目标/授权
           handleEnhanceContextAction(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "context operation failed" }));
         } else if (req && req.action === "prompt-enhance-cancel" && typeof req.requestId === "string") {   // v344.1：增强中再点=取消在途请求
           handlePromptEnhanceCancel(req, wc);
@@ -3903,6 +4134,8 @@ async function pollPluginRequests() {
               deliverPluginRequest(wc, req.requestId, { ok: false, error: (e && e.message) || "write failed" });
             }
           }
+        } else if (req && (req.action === "project-icons-read" || req.action === "project-icon-set" || req.action === "project-icon-reset" || req.action === "project-icons-enable")) {   // issue #549 项目自定义图标：载荷校验与 fail-closed 语义在 handleProjectIconsRequest 内
+          handleProjectIconsRequest(req, wc);
         } else if (req && req.action === "relaunch") {   // v172：⚙ 更新页「重启 ZCode」按钮（浮层已二次确认）
           /* 更新进行中拒绝重启：quit 会打断下载/安装。issue #548：busy 只表示本更新器实例有操作在途，
            * 恢复阶段里上一个实例留下的安装进程仍存活时 busy 已清零——installActive 是更新器读取时

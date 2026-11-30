@@ -115,9 +115,11 @@ class PluginPackageTests(unittest.TestCase):
         assembled, parts = build_mod.assemble_bytes(ROOT / "src" / "overlay")
         # v384 增至 19；徽标线增至 20（11-model-peak-factor-badge）；v486 增 05-project-open-folder 至 21；
         # 资源中心批增至 31（05-perf-observe/patch-registry/patches + 05-resmon-registry/report/settings/
-        # store/tooltip/topbar/zz-boot 共 10 个进程级分片，specs/resource-performance-center.md §3）
-        # issue #553 增 05-enhance-context-{collect,core} 与 00-ui-a-tokens-and-icons 至 34（specs/prompt-enhance.md「会话上下文」）
-        self.assertEqual(len(parts), 34)
+        # store/tooltip/topbar/zz-boot 共 10 个进程级分片，specs/resource-performance-center.md §3）；
+        # v509 设计系统底座增至 32（00-design-tokens 图标工厂分片）；v510 项目图标批增至 36
+        # （05-project-icons-{glyph,registry,store,ui}，specs/project-custom-icons.md §5.1）；
+        # v511 会话上下文批增至 38（05-enhance-context-{collect,core}，specs/prompt-enhance.md「会话上下文」）
+        self.assertEqual(len(parts), 38)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
 
-/* v510 会话上下文（issue #553，specs/prompt-enhance.md「会话上下文」）：整 IIFE 行为夹具
+/* v511 会话上下文（issue #553，specs/prompt-enhance.md「会话上下文」）：整 IIFE 行为夹具
  * （overlay-prompt-enhance 同款）+ zuEcCollect/zuEcBridgePresent VM 桩（05 分片归 A03/A04，
  * 本文件只锁渲染端编排）。另含 09 分片切片夹具：会话上下文设置卡（E02）与测试区 source:"test"（C12）。 */
 

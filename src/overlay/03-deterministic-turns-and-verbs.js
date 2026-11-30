@@ -984,6 +984,7 @@
     cleanupDeterministic();
     if (typeof zuRotatorDisposeAll === "function") zuRotatorDisposeAll();
     if (typeof zuOpfDispose === "function") zuOpfDispose();   // v486：项目菜单「打开文件夹」观察器随代际摘除
+    if (typeof zuPicoDispose === "function") zuPicoDispose();   // issue 549：项目图标观察器/入口/picker 随代际摘除（注释不写 #N——UI 棘轮把 #xyz 计为色字面量）
     window.__zusageWantSids = [];
     window.__zusageWantSid = "";
     window.__zusageGitPaths = [];   // v96：主进程下轮 tick 读到空集即停查
