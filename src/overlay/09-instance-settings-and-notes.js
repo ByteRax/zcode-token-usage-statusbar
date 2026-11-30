@@ -220,6 +220,12 @@
       var ieStatus = panel.querySelector(".zu-insights-entry-status");
       if (ieStatus) ieStatus.textContent = !state.insightsEntrySupported
         ? L("需要新版桌面插件主进程支持；请完全退出并重启 ZCode，仍不可用时请升级桌面插件。", "Requires a newer desktop plugin main process; quit ZCode completely and restart it, or upgrade the desktop plugin if still unavailable.") : "";
+      if (panel.querySelector(".zu-pico-enable")) {
+        /* issue #549：打开设置页即强制重探一次（单飞+缓存内的 force 通道）——瞬时读失败
+           曾把 supported 永久打成 false 且无自愈入口（R1 审查 A-MIN5）。 */
+        if (typeof zuPicoStore === "object" && zuPicoStore) { try { zuPicoStore.probe(true); } catch (ePico) { } }
+        if (typeof zuPicoUiSyncSettings === "function") zuPicoUiSyncSettings();   // 勾选/置灰/提示一体同步
+      }
       var ac = panel.querySelector(".zu-ac-enable");   // v179：勾选态由主进程推送的 enginePatch.enabled 决定
       if (ac) ac.checked = !!(state.enginePatch && state.enginePatch.enabled);
       try { syncAutoCompactInputs(); } catch (eAc) { try { window.__zusageDiag.acPanelErr = String((eAc && eAc.stack) || eAc); } catch (_) { } }   // 防御：阈值面板渲染失败不得拖垮 syncPanel（同 syncQuotaSources 先例）
@@ -2956,6 +2962,25 @@
           if (result.ok) { showSettingsFeedback(false, false); return; }
           state.insightsEntryEnabled = previousIe;
           syncUpdate();   // 回显逻辑在 syncUpdate（勾选态随 state.insightsEntryEnabled），与广播路径同一条
+          showSettingsFeedback(true);
+        });
+        return;
+      }
+      if (t2.classList.contains("zu-pico-enable")) {
+        /* issue #549：乐观关闭/开启自定义项目图标；真值以主进程写 project-icons.json 后的
+           __zusageProjectIcons 广播为准（渲染端 store 订阅即刷勾选态）。旧主进程（未重启）
+           时勾选框已置灰，这里兜底不发并回显真值。冲突（他窗并发改动）→ 强制重探再回显。 */
+        if (typeof zuPicoStore !== "object" || !zuPicoStore || zuPicoStore.get().supported !== true) {
+          if (typeof zuPicoUiSyncSettings === "function") zuPicoUiSyncSettings();
+          return;
+        }
+        var requestedPico = t2.checked;
+        showSettingsFeedback(false, true);
+        zuPicoStore.setEnabled(requestedPico, zuPicoStore.get().revision, function (result) {
+          if (inactive()) return;
+          if (result && result.ok) { showSettingsFeedback(false, false); return; }   // 广播统一换代
+          if (result && result.error === "conflict") zuPicoStore.probe(true);
+          if (typeof zuPicoUiSyncSettings === "function") zuPicoUiSyncSettings();
           showSettingsFeedback(true);
         });
         return;
