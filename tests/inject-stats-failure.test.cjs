@@ -1,0 +1,152 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { EventEmitter } = require('node:events');
+/* 统计查询失败通告与额度隔离（specs/stats-query-failure-visibility.md，issue #547 加固）：
+ * 整份装载 inject-main.cjs，常驻子进程用替身回帧。 */
+const source = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
+const FIXTURE = process.platform === 'win32' ? path.resolve(path.sep, 'fixture') : '/fixture';
+const PAGE_URL = (process.platform === 'win32' ? 'file:///C:/fixture/index.html' : 'file:///fixture/index.html');
+const PUSH_HEAD = 'window.__zusageUpdate && window.__zusageUpdate(';
+function goodFrame(today) { return JSON.stringify({ recent: [{ sid: 'sid_a', requests: 3 }], session: { sid: 'sid_a' }, today: { requests: today } }) + '\n'; }
+function harness() {
+  const timers = new Map(), intervals = [], procs = [], injected = [], logs = [];
+  const app = new EventEmitter(); app.getPath = () => FIXTURE;
+  const quota = { viewThrows: false,
+    noteSnapshotExtras() {}, setProviders() {}, credentialsChanged() {}, dispose() {}, sourcesConfig: () => [],
+    tick() { return 0; },
+    view() { if (this.viewThrows) throw new Error('quota view exploded'); return { active: false, byProvider: {}, sources: [] }; } };
+  const wc = new EventEmitter(); Object.assign(wc, { id: 1, getType: () => 'window', isDestroyed: () => false,
+    getURL: () => PAGE_URL, isLoading: () => false,
+    executeJavaScript: async s => {
+      injected.push(s);
+      if (s.includes('__zusagePluginRequests')) return [];
+      if (s.includes('window.__zusageDiag')) return 'null';
+      return s.includes('WantSids') ? '[]' : null;
+    } });
+  const spawn = () => {
+    const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.stdin = new EventEmitter();
+    p.stdin.writable = true; p.stdin.write = (s, cb) => { p.request = s; if (cb) cb(); };
+    p.kill = () => { };
+    procs.push(p); return p;
+  };
+  const sandbox = vm.createContext({ __dirname: FIXTURE, Buffer, URL,
+    console: { error: (...a) => logs.push(a.join(' ')), log: (...a) => logs.push(a.join(' ')), warn() {} },
+    process: { uptime: () => 1, platform: process.platform, resourcesPath: FIXTURE, execPath: process.execPath },
+    setTimeout: (fn, ms) => { timers.set(++id, { fn, ms }); return id; }, clearTimeout: n => timers.delete(n),
+    setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; }, clearInterval() {},
+    require(name) {
+      if (name === 'fs') return {
+        readFileSync: p => p.endsWith('config.json') ? '{}' : p.endsWith('overlay.js') ? 'window.revision=1;' : '',
+        statSync: () => ({ mtimeMs: 1 }), existsSync: () => false,
+        watch: () => ({ on() {}, close() {} }), writeFileSync() {},
+      };
+      if (name === 'child_process') return { spawn, execFile() {} };
+      if (name === 'electron') return { app, webContents: { getAllWebContents: () => [wc] }, ipcMain: new EventEmitter() };
+      if (name === './plugin-updater.cjs') return { createUpdater: () => ({ status: () => ({}), tick: async () => {}, request: async () => {} }) };
+      /* 额度模块替身：路径解析给空对象（不监听任何目录），客户端本体可控抛错 */
+      if (name === './quota-client.cjs') return { resolveQuotaPaths: () => ({}), createQuotaClient: () => quota };
+      return require(name);
+    },
+  });
+  let id = 0;
+  vm.runInContext(source, sandbox);
+  const evalCode = s => vm.runInContext(s, sandbox);
+  const pushes = () => injected.filter(s => s.startsWith(PUSH_HEAD)).map(s => JSON.parse(s.slice(PUSH_HEAD.length, s.lastIndexOf(')'))));
+  return { timers, procs, wc, quota, logs, pushes, evalCode };
+}
+async function flush() { for (let i = 0; i < 16; i++) await Promise.resolve(); }
+
+test('stats error frame is announced once on top of the last good snapshot', async () => {
+  const h = harness(); await flush();
+  h.procs[0].stdout.emit('data', goodFrame(5));
+  assert.equal(h.pushes().length, 1);
+  assert.equal(h.pushes()[0].stats_error, undefined);
+  h.evalCode('runQuery({ sids: ["sid_a"], scopes: [] })');
+  h.procs[0].stdout.emit('data', '{"error":"boom"}\n');
+  const frames = h.pushes();
+  assert.equal(frames.length, 2);
+  assert.equal(frames[1].stats_error.message, 'boom');
+  assert.equal(typeof frames[1].stats_error.at, 'number');
+  assert.equal(frames[1].today.requests, 5);   // 数据部分仍是上一次成功快照
+  assert.equal(frames[1].error, undefined);     // 不带 error：渲染端对带 error 的帧整帧丢弃
+  assert.equal(h.evalCode('statsError.message'), 'boom');
+});
+
+test('no response is announced as "no response" on an empty shell', async () => {
+  const h = harness(); await flush();
+  h.procs[0].emit('close', 1);   // 常驻进程退出：在途请求以 null 结算
+  const frames = h.pushes();
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].stats_error.message, 'no response');
+  assert.deepEqual(frames[0].recent, []);
+  assert.deepEqual(frames[0].session, {});
+  assert.equal(h.evalCode('pyFail'), 1);
+});
+
+test('the same failure message is not re-announced; a new message is', async () => {
+  const h = harness(); await flush();
+  h.procs[0].stdout.emit('data', '{"error":"boom"}\n');
+  assert.equal(h.pushes().length, 1);
+  h.evalCode('runQuery({ sids: ["sid_a"], scopes: [] })');
+  h.procs[0].stdout.emit('data', '{"error":"boom"}\n');
+  assert.equal(h.pushes().length, 1);
+  h.evalCode('runQuery({ sids: ["sid_a"], scopes: [] })');
+  h.procs[0].stdout.emit('data', '{"error":"other"}\n');
+  assert.equal(h.pushes().length, 2);
+  assert.equal(h.pushes()[1].stats_error.message, 'other');
+});
+
+test('a later success clears the failure record and the re-push baseline', async () => {
+  const h = harness(); await flush();
+  h.procs[0].stdout.emit('data', '{"error":"boom"}\n');
+  h.evalCode('runQuery({ sids: ["sid_a"], scopes: [] })');
+  h.procs[0].stdout.emit('data', goodFrame(9));
+  const frames = h.pushes();
+  assert.equal(frames.length, 2);
+  assert.equal(frames[1].stats_error, undefined);
+  assert.equal(frames[1].today.requests, 9);
+  assert.equal(h.evalCode('statsError'), null);
+  assert.equal(h.evalCode('lastGoodPayload.stats_error'), undefined);
+});
+
+test('re-pushes built on the last payload keep the failure until a success arrives', async () => {
+  const h = harness(); await flush();
+  h.procs[0].stdout.emit('data', '{"error":"boom"}\n');
+  assert.equal(h.evalCode('pushLastGoodFull(webContents.getAllWebContents()[0])'), true);
+  const again = h.pushes()[1];
+  assert.equal(again.stats_error.message, 'boom');
+  assert.deepEqual(again.recent, []);
+});
+
+test('quota throwing inside handlePayload does not block the stats push', async () => {
+  const h = harness(); await flush();
+  h.quota.viewThrows = true;
+  h.procs[0].stdout.emit('data', goodFrame(7));
+  const frames = h.pushes();
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].today.requests, 7);
+  assert.equal(frames[0].quota, undefined);
+  assert.ok(h.logs.some(line => line.includes('quota update failed; pushing stats without quota: quota view exploded')));
+  h.quota.viewThrows = false;
+  h.evalCode('runQuery({ sids: ["sid_a"], scopes: [] })');
+  h.procs[0].stdout.emit('data', goodFrame(8));
+  assert.equal(h.pushes()[1].quota.active, false);   // 额度恢复后照常合并
+});
+
+test('the remote retry chain after a failed frame is unchanged', async () => {
+  const h = harness(); await flush();
+  h.procs[0].stdout.emit('data', '{"error":"boom"}\n');   // 启动首帧：请求集为空
+  assert.equal(h.evalCode('busy'), false);
+  assert.equal(h.evalCode('lastHadRemote'), false);            // 没有可登记的 key，与改动前一致
+  assert.equal([...h.timers.values()].filter(t => t.ms === 3000).length, 0);
+  assert.equal(h.pushes()[0].stats_error.message, 'boom');    // 通告不依赖重试链
+  h.evalCode('runQuery({ sids: ["sid_a"], scopes: [] })');
+  h.procs[0].stdout.emit('data', '{"error":"boom"}\n');
+  assert.equal(h.evalCode('pendingSids.has(\'["sid_a",""]\')'), true);
+  assert.equal(h.evalCode('lastHadRemote'), true);
+  assert.equal([...h.timers.values()].filter(t => t.ms === 3000).length, 1);
+  assert.equal(h.pushes().length, 1);                         // 同一条失败不重推
+});

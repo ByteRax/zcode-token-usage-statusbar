@@ -1130,6 +1130,18 @@
             : L("若这是 SSH/WSL 远程会话：客户端连过的远端工作区会自动被发现并查询（零配置）；没查到时核对远端已部署 zusage.py（WSL 需发行版内有 python3），或在 config.json 配置 remote 段（README「远程会话」；ssh 也可写成 argv 数组，docker exec / wsl --exec / kubectl exec 等通道都能借道）",
                 "If this is a remote SSH/WSL session: remote workspaces the client connected to are discovered and queried automatically (zero config); if it's still missing, make sure zusage.py is deployed on the remote machine (WSL needs python3 inside the distro), or add the remote section to config.json (see README; ssh may also be an argv array, so docker exec / wsl --exec / kubectl exec all work)")));
       }
+      /* 统计查询失败徽标（specs/stats-query-failure-visibility.md §3）：主进程查询失败时帧带 stats_error
+       * （数据部分是上一次成功快照，没有则是空壳）。格面上的 0 不是真实用量——与「不在本地库」
+       * 同款，置顶徽标解释原因、格面数值不动；成功帧不带该字段，徽标自然消失。tooltip 是纯文本
+       * （无 \x01 前缀，经 textContent 写入），原因原文不进 HTML。 */
+      if (!isMobile && d.stats_error && typeof d.stats_error === "object") {
+        it(ico('<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/>') +
+          '<span class="dim">' + L("用量查询失败", "usage query failed") + "</span>",
+          L("用量统计查询失败：下面的 0 不是真实用量。", "The usage query failed; the zeros below are not real usage.") + "\n" +
+          L("原因：", "Reason: ") + String(d.stats_error.message || "no response") + "\n" +
+          L("会自动重试，恢复后数字自动更新。一直不恢复时，在对话里运行 /zusage-doctor 体检。",
+            "Retrying automatically; numbers refresh once it recovers. If it persists, run /zusage-doctor in the chat."));
+      }
       /* v73：生成速度——桥命中（本 pane 会话有 renderer 投影）时用它的估算/真实 tok/s，
        * 否则退回原 DB 最近一段值（与 state.rateLine 开关无关：桥不可用或开关关闭时
        * liveStatsCur 恒为空，自动走 db 分支，不影响这个本就独立于逐问速率行的指标）。

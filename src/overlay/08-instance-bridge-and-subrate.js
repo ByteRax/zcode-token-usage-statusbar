@@ -1139,6 +1139,7 @@
         /* v62（issue #14 / #10）：该会话不在本地库且没命中远端 → 条面给一次配置指引，
          * 把"各项全 0 = 插件坏了"的误判转成可执行的下一步；远端命中的会话由 ☁ 徽标那套说明。 */
         not_local: (d.not_local || []).indexOf(p.sid) >= 0 && !p.remote,
+        stats_error: d.stats_error && typeof d.stats_error === "object" ? d.stats_error : null,   // 统计查询失败通告（specs/stats-query-failure-visibility.md §3）
         remote_enabled: !!d.remote_enabled,
         remote_stale: !!p.remote_stale,
         remote_empty: !!(p.remote && !p.requests && !p.remote_missing),

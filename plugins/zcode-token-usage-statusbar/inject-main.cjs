@@ -682,9 +682,13 @@ function handlePayload(payload) {
   if (!payload || typeof payload !== "object" || payload.error) return;
   lastGoodPayload = payload;
   if (quotaClient && quotaDataEnabled()) {
-    if (payload.scnet_estimate !== undefined) quotaClient.noteSnapshotExtras({ scnet: payload.scnet_estimate });
-    syncQuotaProviders();
-    payload = Object.assign({}, payload, { quota: quotaClient.view() });
+    /* 额度三步与统计推送隔离（specs/stats-query-failure-visibility.md §2）：任一步抛错只记日志，本帧按
+     * 不含 quota 的原快照继续推送——额度模块异常不得让状态条停在零值。 */
+    try {
+      if (payload.scnet_estimate !== undefined) quotaClient.noteSnapshotExtras({ scnet: payload.scnet_estimate });
+      syncQuotaProviders();
+      payload = Object.assign({}, payload, { quota: quotaClient.view() });
+    } catch (e) { LOG("quota update failed; pushing stats without quota:", e && e.message); }
   }
   const now = Date.now();
   const marks = new Set();
@@ -876,12 +880,17 @@ function runQuery(request) {
     if (spent >= 0) { lastQueryMs = Math.min(15000, spent); lastDoneAt = nowDone; }
     const keys = requestKeys(request);
     if (payload && !payload.error) {
+      statsError = null;
       if (!shuttingDown && hasWindows()) handlePayload(payload);
-    } else if (remoteDisabled()) {
-      clearRemoteRecovery();
     } else {
-      for (const key of keys) pendingSids.set(key, Date.now() + remotePollMs());
-      lastHadRemote = keys.length > 0;
+      /* 统计查询失败通告（specs/stats-query-failure-visibility.md §1）：只负责可见性，下面的远端重试链照旧 */
+      noteStatsError(payload);
+      if (remoteDisabled()) {
+        clearRemoteRecovery();
+      } else {
+        for (const key of keys) pendingSids.set(key, Date.now() + remotePollMs());
+        lastHadRemote = keys.length > 0;
+      }
     }
     if (!shuttingDown && lastHadRemote && hasWindows()) scheduleRetry(remotePollMs());
     armResidentIdle();
@@ -1216,6 +1225,20 @@ let pluginUpdater = null;
 let enginePatcher = null;   // v179：声明前置——updater createUpdater 同步 notify→pushPluginState 会读它（TDZ）
 let pluginRequestBusy = false;
 let lastGoodPayload = null;   // 额度结算后无需重查库即可向各窗口补推（payload 已含 quota）
+/* 统计查询失败记录（specs/stats-query-failure-visibility.md §1）：{ message, at }，成功帧清空、不落盘。
+ * 通告载荷并入 lastGoodPayload（数据部分仍是上一次成功快照），额度重推 / 补推 / 重注入暖推自然带上。 */
+let statsError = null;
+function noteStatsError(payload) {
+  if (shuttingDown || !hasWindows()) return;
+  const message = String((payload && payload.error) || "no response").slice(0, 160);
+  if (statsError && statsError.message === message) return;   // 同一条失败不重推（远端重试链约 3 秒一次）
+  statsError = { message, at: Date.now() };
+  const base = lastGoodPayload || { recent: [], session: {}, last_turn: {}, today: {} };
+  const notice = Object.assign({}, base, { stats_error: statsError });
+  lastGoodPayload = notice;
+  LOG("stats query failed:", message);
+  for (const wc of webContents.getAllWebContents()) pushOnce(wc, notice);
+}
 let quotaClient = null;
 function pushPluginState(wc, state) {
   if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) return;
