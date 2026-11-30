@@ -12,6 +12,30 @@
       return { ok: false, kind: "invalid_input", error: "draft length out of range" };
     }
     if (!fetchImpl) return { ok: false, kind: "network", error: "no network stack" };
+    /* 会话上下文增强（v509，合同 §4）：context 存在（≠undefined/null）先过 enhanceContextCheck
+     * ——fail-closed、零网络，不过回 {ok:false, kind:"context_invalid", reason:<固定码>}。校验
+     * 放在 provider 解析之前，与主进程「载荷校验先于路由解析」同序。 */
+    const hasContext = o.context !== undefined && o.context !== null;
+    if (hasContext) {
+      const ctxCheck = enhanceContextCheck(o.context, text, o.capacityTokens);
+      if (!ctxCheck.ok) return { ok: false, kind: "context_invalid", reason: ctxCheck.error };
+    }
+    /* 通过校验才动提示词：system 追加上下文规则、user content 换结构化 JSON 包装——
+     * 仍是单条 user（chat: messages[system,user]、responses: input[system,user]、
+     * anthropic: system+单 user），max_tokens/max_output_tokens 保持 2048，不附 tools。
+     * 无 context 时两值与 v344 路径逐字节等价。 */
+    const systemPrompt = hasContext ? ENHANCE_SYSTEM_PROMPT + "\n" + ENHANCE_CONTEXT_RULES : ENHANCE_SYSTEM_PROMPT;
+    const userContent = hasContext ? enhanceContextUserContent(text, o.context.messages) : enhanceUserContent(text);
+    /* contextMeta 基础字段来自实际序列化进 body 的同一 messages 数组（校验已锁长度
+     * ===2*actualTurns），route 由 runAttempts 按腿补——used/partial 必须基于最终 body。 */
+    const ctxMetaBase = hasContext ? {
+      state: o.context.state,
+      requestedTurns: o.context.requestedTurns,
+      actualTurns: o.context.actualTurns,
+      messageCount: o.context.messages.length,
+      contextChars: o.context.messages.reduce((n, m) => n + m.content.length, 0),
+      truncated: o.context.truncated === true,
+    } : null;
     const data = readProviderCfg();
     const rule = data ? findRule(data, providerId) : null;
     const direct = o.enhanceProvider && typeof o.enhanceProvider === "object" ? o.enhanceProvider : null;
@@ -99,7 +123,6 @@
     }
     if (!baseUrl) return { ok: false, kind: "provider", error: "no base url" };
     if (!apiKey) return { ok: false, kind: "auth", error: planSrc ? "plan token unavailable" : "no api key" };
-    const userContent = enhanceUserContent(text);
     const buildRequest = (base, key, deviceMid) => {
       const headers = { "Content-Type": "application/json", "User-Agent": "ZCode" };   // fetchModels 同款 UA：网关拒绝无 UA 请求（实测缺 UA 时 anthropic 端点 500 code 1234）
       if (deviceMid) headers["X-Device-Mid"] = deviceMid;   // zcode.z.ai 必带头（缺头 400 code 3001，额度链同款）
@@ -108,17 +131,17 @@
       if (apiType === "openai-chat-completions") {
         req.url = base + "/chat/completions";
         headers["Authorization"] = "Bearer " + key;
-        req.body = { model: mid, messages: [{ role: "system", content: ENHANCE_SYSTEM_PROMPT }, { role: "user", content: userContent }], max_tokens: ENHANCE_MAX_TOKENS, stream: false };
+        req.body = { model: mid, messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userContent }], max_tokens: ENHANCE_MAX_TOKENS, stream: false };
       } else if (apiType === "openai-responses") {
         req.url = base + "/responses";
         headers["Authorization"] = "Bearer " + key;
-        req.body = { model: mid, input: [{ role: "system", content: ENHANCE_SYSTEM_PROMPT }, { role: "user", content: userContent }], max_output_tokens: ENHANCE_MAX_TOKENS, stream: false };
+        req.body = { model: mid, input: [{ role: "system", content: systemPrompt }, { role: "user", content: userContent }], max_output_tokens: ENHANCE_MAX_TOKENS, stream: false };
       } else {
         req.url = anthropicBaseWithV1(base) + "/messages";
         headers["x-api-key"] = key;
         headers["anthropic-version"] = "2023-06-01";
         headers["Authorization"] = "Bearer " + key;
-        req.body = { model: mid, max_tokens: ENHANCE_MAX_TOKENS, system: ENHANCE_SYSTEM_PROMPT, messages: [{ role: "user", content: userContent }], stream: true };
+        req.body = { model: mid, max_tokens: ENHANCE_MAX_TOKENS, system: systemPrompt, messages: [{ role: "user", content: userContent }], stream: true };
       }
       return req;
     };
@@ -148,6 +171,15 @@
         if (external) external.addEventListener("abort", onExternalAbort, { once: true });
         try {
           if (external && external.aborted) return { ok: false, kind: "cancelled", error: "cancelled" };
+          /* 逐腿授权 guard（v509，合同 §4）：每次 fetchImpl 前执行（含重试与 open.bigmodel.cn
+           * 降级腿）；非 true 或抛错 → {ok:false, kind:"context_unauthorized", route:<腿>} 零
+           * fetch；guard 后再次复验取消（guard await 期间可能已 abort，D13）。 */
+          if (hasContext) {
+            let granted = false;
+            try { granted = (await o.contextGuard({ route: legTag, url: req.url, protocol: apiType })) === true; } catch (e) { granted = false; }
+            if (!granted) return { ok: false, kind: "context_unauthorized", route: legTag };
+            if (external && external.aborted) return { ok: false, kind: "cancelled", error: "cancelled" };
+          }
           const res = await fetchImpl(req.url, { headers: req.headers, body: JSON.stringify(req.body), method: "POST", redirect: "error", signal: ctl.signal });
           if (res && res.ok) {
             let value, serverModel, usage;
@@ -171,6 +203,7 @@
             if (timedOut) throw Object.assign(new Error("timeout"), { name: "AbortError" });
             const enhanced = stripEnhanceFences(value, text);
             if (!enhanced) return { ok: false, kind: "empty", error: "empty completion" };
+            if (ctxMetaBase) return { ok: true, text: enhanced, model: mid, serverModel: serverModel || mid, usage: usage || undefined, contextMeta: Object.assign({}, ctxMetaBase, { route: legTag }) };
             return { ok: true, text: enhanced, model: mid, serverModel: serverModel || mid, usage: usage || undefined };
           }
           if (!res.ok) {
@@ -189,7 +222,10 @@
               lastFail.kind = "balance";
               delete lastFail.error;
             }
-            if (errorDetail) lastFail.detail = errorDetail;
+            /* 上下文请求的失败回执一律不带 detail（合同 §4）：上游正文可能 echo 请求里的全部
+             * 历史，maskSecrets 不打正文、不能作为唯一防线——正文只在内存里做完 balance
+             * 分类即丢弃；log 只记固定串与数字（C15/C16）。 */
+            if (!hasContext && errorDetail) lastFail.detail = errorDetail;
             log("enhance http " + lastFail.status + " leg=" + (legTag || "primary") + " (" + attempt + ")");
             if (lastFail.kind !== "server") return lastFail;
           }
@@ -218,7 +254,7 @@
           if (glr) {
             log("enhance dual-route fallback engaged (primary " + result.status + ")");
             const r2 = await runAttempts(buildRequest(altBase, glr, null), glr, 1, "fallback");   // 降级腿：单次 + 本腿凭据脱敏
-            if (r2 && (r2.ok || r2.kind === "balance")) return r2;   // 降级成功或给出更可行动的 balance 文案
+            if (r2 && (r2.ok || r2.kind === "balance" || r2.kind === "context_unauthorized")) return r2;   // 降级成功、可行动 balance 或降级腿授权拒绝（授权拒绝必须透传，不能被主腿 401 诊断掩盖——C06）
             return result;   // 双败：主路由的 path/401 更具诊断性
           }
         }
@@ -227,6 +263,81 @@
     return result;
   }
 
+  /* 增强 legs 解析（v509，合同 §4）：enhanceText 与 enhanceContextRoutes 共用的主/备 base
+   * 解析，迁移语义与 enhanceText 行内逻辑同源——zcode.z.ai 路由无会话凭据时主腿迁表值
+   * （entry key/GLr 都属 open.bigmodel.cn 端点）；备腿=主腿仍为 zcode.z.ai 且表值 base 不同
+   * 时的 open.bigmodel.cn 降级腿（双路由仅 bigmodel 家族存在）。零网络：只读本地配置与
+   * 凭据文件，不做任何换发。 */
+  function resolveEnhanceLegBases(providerId, direct) {
+    if (direct && typeof direct === "object") {
+      return { primary: String(direct.baseUrl || "").trim().replace(/\/+$/, ""), fallback: "" };
+    }
+    const id = String(providerId || "");
+    const planSrc = PLAN_SOURCES[id];
+    if (planSrc) {
+      const table = String(planSrc.baseUrl || "").trim().replace(/\/+$/, "");
+      let primary = String(planBaseUrl(id) || "").trim().replace(/\/+$/, "");
+      const isZcode = /(^|\.)zcode\.z\.ai$/.test((() => { try { return new URL(primary).hostname.toLowerCase(); } catch (e) { return ""; } })());
+      if (isZcode && planSrc.fam === "bigmodel" && !planSrc.teamPat && !readZcodeSessionCred() && table) primary = table;
+      const fallback = planSrc.fam === "bigmodel" && isZcode && table && table !== primary ? table : "";
+      return { primary, fallback };
+    }
+    /* 与 enhanceText 同一取法（规则禁用让位 v2 条目，规则在但禁用且无 v2 时仍用规则配置）。 */
+    const data = readProviderCfg();
+    const rule = data ? findRule(data, id) : null;
+    const v2Cfg = !rule || !modelPullerRuleAllowed(rule) ? v2ProviderCfgOf(id) : null;
+    const cfg = v2Cfg ? v2Cfg.cfg : rule ? effectiveRuleConfig(rule) : null;
+    return { primary: String((cfg && cfg.api && cfg.api.baseUrl) || "").trim().replace(/\/+$/, ""), fallback: "" };
+  }
+  /* 上下文路由解析（v509，合同 §4）：纯函数零网络，供主进程 enhance-context-targets/grant
+   * 生成 routeId（JSON.stringify([account, protocol, base])）与授权目标展示；发送时主进程
+   * guard 按 leg.url 匹配。url 与 buildRequest 的最终请求 URL 逐字节同源（anthropic 经
+   * anthropicBaseWithV1）；base 是去 userinfo/query/hash、hostname 小写的安全展示串。
+   * capacityTokens：目录已知 contextWindow（catalogCache 已在内存才取，现成取法
+   * catalogAgreedValue+extractModelMeta，不新增目录读取）→ 入参范围值 → 0；两个来源都只在
+   * 8192..1e6 整数才采信，与 enhanceContextCheck 的容量判定同门。 */
+  function enhanceContextRoutes(providerId, opts) {
+    const o2 = opts || {};
+    const id = planAliasId(providerId);
+    const direct = o2.enhanceProvider && typeof o2.enhanceProvider === "object" ? o2.enhanceProvider : null;
+    const planSrc = direct ? null : PLAN_SOURCES[id];
+    let apiType = "", legs = null, account = "";
+    if (direct) {
+      account = "manual";
+      apiType = String(direct.protocol || "");
+      legs = resolveEnhanceLegBases(id, direct);
+    } else if (planSrc) {
+      account = "plan:" + id;
+      apiType = "anthropic-messages";
+      legs = resolveEnhanceLegBases(id, null);
+    } else {
+      const data = readProviderCfg();
+      const rule = data ? findRule(data, id) : null;
+      const v2Cfg = !rule || !modelPullerRuleAllowed(rule) ? v2ProviderCfgOf(id) : null;
+      if (!rule && !v2Cfg) return { ok: false, error: "provider not found" };
+      account = "host:" + id;
+      apiType = String(((v2Cfg ? v2Cfg.cfg : rule ? effectiveRuleConfig(rule) : null).api || {}).type || "");
+      legs = resolveEnhanceLegBases(id, null);
+    }
+    if (apiType !== "openai-chat-completions" && apiType !== "openai-responses" && apiType !== "anthropic-messages") return { ok: false, error: "unsupported api type: " + (apiType || "(empty)") };
+    if (!legs.primary) return { ok: false, error: "no base url" };
+    const urlOf = (base) => apiType === "anthropic-messages" ? anthropicBaseWithV1(base) + "/messages" : base + (apiType === "openai-responses" ? "/responses" : "/chat/completions");
+    const displayBase = (base) => {
+      try { const u = new URL(base); return u.origin + u.pathname.replace(/\/+$/, ""); } catch (e) { return base; }
+    };
+    const routes = [{ route: "primary", base: displayBase(legs.primary), url: urlOf(legs.primary) }];
+    if (legs.fallback) routes.push({ route: "fallback", base: displayBase(legs.fallback), url: urlOf(legs.fallback) });
+    const inCapRange = (v) => Number.isInteger(v) && v >= ENHANCE_CONTEXT_UNKNOWN_CAPACITY && v <= ENHANCE_CONTEXT_CAPACITY_MAX;
+    let capacity = 0;
+    if (o2.modelId && catalogCache) {
+      const cw = Number(catalogAgreedValue(catalogCache.entries, String(o2.modelId), (m) => { const n = Number(extractModelMeta(m).contextWindow); return n > 0 ? n : undefined; }));
+      if (inCapRange(cw)) capacity = cw;
+    }
+    if (!capacity && inCapRange(Number(o2.capacityTokens))) capacity = Number(o2.capacityTokens);
+    const out = { ok: true, account, protocol: apiType, routes, capacityTokens: capacity };
+    if (planSrc) out.label = planSrc.name;   // 套餐源取名同源；host 取 providerId、manual 由渲染端本地化（合同 §5）
+    return out;
+  }
   function resolveEnhanceHost(providerId) {
     const planSrc = PLAN_SOURCES[String(providerId || "")];
     if (planSrc) {   // 套餐源（BigModel/Start Plan 等）：凭据主进程内解析，协议恒 anthropic。
@@ -325,7 +436,7 @@
     } catch (e) { return { ok: false, error: "model list unavailable" }; }
     finally { clearTimeout(timer); if (signal) signal.removeEventListener("abort", abort); }
   }
-  return { enhanceProviderVersion: 1, listProviders: listProviders, fetchModels: fetchModels, applyModels: applyModels, probeModel: probeModel, enhanceText: enhanceText, listEnhanceModels: listEnhanceModels, listEnhanceHosts: listEnhanceHosts, resolveEnhanceHost: resolveEnhanceHost, dispose: () => { disposed = true; fetchCache.clear(); } };
+  return { enhanceProviderVersion: 1, contextCapability: 1, listProviders: listProviders, fetchModels: fetchModels, applyModels: applyModels, probeModel: probeModel, enhanceText: enhanceText, listEnhanceModels: listEnhanceModels, listEnhanceHosts: listEnhanceHosts, resolveEnhanceHost: resolveEnhanceHost, enhanceContextRoutes: enhanceContextRoutes, dispose: () => { disposed = true; fetchCache.clear(); } };
 }
 
 /* 兼容导出：响应形状解析（OpenAI data / Ollama models / result / 顶层数组），供测试与
@@ -359,4 +470,8 @@ module.exports = {
   auxWireValue, reasoningWireField, acceptedEffortsFromSnippet,
   catalogHitsFor, catalogAgreedValue, agreedCapabilities,
   enhanceUnwrapText, stripEnhanceFences, enhanceUserContent,
+  ENHANCE_CONTEXT_RULES, ENHANCE_CONTEXT_VERSION, ENHANCE_CONTEXT_TURNS, ENHANCE_CONTEXT_CHARS,
+  ENHANCE_CONTEXT_MAX_BYTES, ENHANCE_CONTEXT_MAX_MESSAGES, ENHANCE_CONTEXT_OUTPUT_RESERVE,
+  ENHANCE_CONTEXT_UNKNOWN_CAPACITY, ENHANCE_CONTEXT_CAPACITY_MAX, ENHANCE_CONTEXT_MIN_TAIL_CHARS,
+  enhanceContextUserContent, enhanceContextFixedTokens, enhanceContextCheck,
 };
