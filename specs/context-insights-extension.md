@@ -228,13 +228,13 @@
 
 ---
 
-## 12. 侧边栏「上下文洞察」入口开关（2026-11-30 增补，issue #541；v503 补 ⚙ 面板开关）
+## 12. 侧边栏「上下文洞察」入口开关（2026-11-30 增补，issue #541；v504 补 ⚙ 面板开关）
 
 「上下文洞察」常驻左侧主导航，不用这个面板的用户此前无法收起。新增一个开关，只藏这一个条目，不砍功能。
 
 - **开关与真值**：运行目录 `config.json` 的 `insights_entry_enabled`，默认开。只有布尔 `false` 隐藏；缺字段、`true`、非布尔值（`"false"` 字符串、`0`、`null`）以及缺失、损坏或非对象的配置文件一律保持显示，与其它开关同款（显式 `false` 才关）。
 - **两个改法**：
-  - 状态条 ⚙ →「通用」→「显示『上下文洞察』入口」勾选框（v503）。点击走主桥白名单动作 `insights-entry`（入参 `{ enabled: boolean }`）：主进程原子写 `config.json` 的这一键、清配置缓存、广播插件状态后回 `{ ok: true }`；写失败回 `{ ok: false, error }`，面板撤回乐观更新并报错。真值随插件状态推送（字段 `insightsEntryEnabled`），勾选态以它为准。
+  - 状态条 ⚙ →「通用」→「显示『上下文洞察』入口」勾选框（v504）。点击走主桥白名单动作 `insights-entry`（入参 `{ enabled: boolean }`）：主进程原子写 `config.json` 的这一键、清配置缓存、广播插件状态后回 `{ ok: true }`；写失败回 `{ ok: false, error }`，面板撤回乐观更新并报错。真值随插件状态推送（字段 `insightsEntryEnabled`），勾选态以它为准。
   - 直接改 `config.json`。Zero-Patch 纯原生模式没有状态条与 ⚙ 面板，只能用这一种。
 - **实现**：扩展进程经 `ctx.slots.update("insights", …, "app")` 控制条目可见性，隐藏打 `{ visible: false }`、恢复打 `{ visible: null }`（清除覆盖），抛错（条目未声明等）时吞掉并回退本地记录。宿主的插槽动态值归扩展进程所有、只在内存里（停用与进程重启即清空），所以每次激活都按当时的配置重打，不落盘。主进程不参与隐藏，只负责写配置与推送真值。
 - **只藏条目**：`sidePane.launcher` 的「上下文组成」、`/context` 命令、容量弹层的「上下文明细」按钮、`open-insights` / `open-context` 命令与 `ctx.views.open("insights")`（含 `ext-open-request.json` 的 `viewId: "insights"`）都不受影响。弹层按钮找导航项只是兜底起点与插件 id 线索（§10.6），条目不渲染时它从圆环触发器起步，找不到宿主的 `onOpenTab` 就回退 `open-ext-view` 文件链。蓝点逻辑照常运行，条目不可见时没有副作用。

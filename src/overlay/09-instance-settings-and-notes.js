@@ -212,7 +212,7 @@
       if (qe) qe.checked = state.quotaEnabled;
       var re = panel.querySelector(".zu-rst-enable");   // v135：勾选态由主进程推送的 resetBadgeEnabled 决定
       if (re) re.checked = state.resetBadge;
-      var ie = panel.querySelector(".zu-insights-entry");   // v503：勾选态由主进程推送的 insightsEntryEnabled 决定
+      var ie = panel.querySelector(".zu-insights-entry");   // v504：勾选态由主进程推送的 insightsEntryEnabled 决定
       if (ie) { ie.checked = state.insightsEntryEnabled !== false; ie.disabled = !state.insightsEntrySupported; }   // 旧主进程不推该字段（冷文件未重启）：置灰
       var ieStatus = panel.querySelector(".zu-insights-entry-status");
       if (ieStatus) ieStatus.textContent = !state.insightsEntrySupported
@@ -2890,7 +2890,7 @@
         return;
       }
       if (t2.classList.contains("zu-insights-entry")) {
-        /* v503：乐观更新，真值以主进程写 config.json 的 insights_entry_enabled 后回推为准；扩展进程监听
+        /* v504：乐观更新，真值以主进程写 config.json 的 insights_entry_enabled 后回推为准；扩展进程监听
            配置文件，写入后自行重打左侧导航条目的可见性，这里不需要重绘 */
         if (!state.insightsEntrySupported) { syncUpdate(); return; }   // 旧主进程不认识这个动作：勾选框已置灰，这里兜底不发并回显真值
         var requestedIe = t2.checked;

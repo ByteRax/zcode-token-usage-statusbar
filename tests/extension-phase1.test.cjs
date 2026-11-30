@@ -612,7 +612,7 @@ test("insights_entry_enabled: only an explicit boolean false hides the nav entry
   }
 });
 
-/* v503（issue #541）入口开关即时生效的夹具（specs/context-insights-extension.md §12）：替换身 slots.update
+/* v504（issue #541）入口开关即时生效的夹具（specs/context-insights-extension.md §12）：替换身 slots.update
    （可按需让 visible 补丁抛错）、替换身 setInterval 与 fs.watch（watcher 替身保留回调，测试手动派发事件）。 */
 function insightsLiveSetup(onVisible) {
   const slotUpdates = [], attempts = [], intervals = [], watchers = [];

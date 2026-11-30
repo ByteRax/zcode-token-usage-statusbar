@@ -2872,7 +2872,7 @@ test('面板上层 body 级弹框内按下不联动关面板（词包查看遮�
   assert.deepEqual(closed, [false, false]);
 });
 
-/* v503（issue #541）：⚙「通用」→「显示『上下文洞察』入口」开关。真值在 config.json 的 insights_entry_enabled，
+/* v504（issue #541）：⚙「通用」→「显示『上下文洞察』入口」开关。真值在 config.json 的 insights_entry_enabled，
    主进程随插件状态推送 insightsEntryEnabled；旧主进程（冷文件未重启）不推该字段 → 置灰 + 提示重启（同移动端推送开关）。 */
 function insightsToggle(p, checked) {
   const box = p.get('.zu-insights-entry'); box.checked = checked;

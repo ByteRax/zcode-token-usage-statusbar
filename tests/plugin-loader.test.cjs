@@ -451,7 +451,7 @@ test('live quota selections use trusted full-window snapshots and revoke on navi
 });
 
 test('insights-entry action writes insights_entry_enabled, pushes the truth in the plugin state (missing key defaults to on) and rejects non-boolean input', async () => {
-  // v503（issue #541）：⚙「显示上下文洞察入口」开关的主桥一侧，写法同上面的额度开关用例
+  // v504（issue #541）：⚙「显示上下文洞察入口」开关的主桥一侧，写法同上面的额度开关用例
   const intervals = [], windows = [], scripts = [], queue = [], patches = [];
   const cfgState = { json: JSON.stringify({ python_path: '/fixture/py' }) };   // 不带 insights_entry_enabled：锁「缺字段默认开」
   const path = require("path");
