@@ -144,11 +144,16 @@
           : "";
       }
       var gs = panel.querySelector(".zu-ec-grant-state");
-      if (gs && enabledNow && usable) {   // 授权状态行（30s 节流查询，纯 IPC；enhanceCtx* 在 11 分片，跨切片 typeof 守卫）
+      if (gs && enabledNow && usable) {   // 授权状态行（enhanceCtx* 在 11 分片，跨切片 typeof 守卫）
         if (pending) gs.textContent = L("保存结果待确认…", "Awaiting save confirmation…");
         else if (typeof enhanceCtxAuthInfo === "function") {
-          var auth = enhanceCtxAuthInfo();
-          gs.textContent = auth ? (auth.authorized ? L("已授权 · ", "Authorized · ") + (auth.label || L("当前增强目标", "current target")) : L("未授权", "Not authorized")) : L("授权状态确认中…", "Checking consent…");
+          /* 设置面板 DOM 开机即整份构建（分区只是 hidden 切换），不能靠元素存在判断「可见」：只有面板打开且
+           * 停在「提示词增强」分区时才允许按 30s 节流发 enhance-context-targets（纯 IPC）——面板关着时的
+           * syncUpdate 只读缓存，不产生空闲轮询（矩阵 E04；先例：update 分区的 visible 判定） */
+          var shown = false;
+          try { shown = !!(panel.classList && panel.classList.contains("open")) && (typeof activeSettingsSec !== "function" || activeSettingsSec() === "enhance-provider"); } catch (eEcShown) { shown = false; }
+          var auth = enhanceCtxAuthInfo(shown);
+          gs.textContent = auth ? (auth.authorized ? L("已授权 · ", "Authorized · ") + (auth.label || L("当前增强目标", "current target")) : L("未授权", "Not authorized")) : (shown ? L("授权状态确认中…", "Checking consent…") : "");
         }
       }
     }

@@ -30173,11 +30173,16 @@ function zuRcTopMenuKey(e) {
           : "";
       }
       var gs = panel.querySelector(".zu-ec-grant-state");
-      if (gs && enabledNow && usable) {   // 授权状态行（30s 节流查询，纯 IPC；enhanceCtx* 在 11 分片，跨切片 typeof 守卫）
+      if (gs && enabledNow && usable) {   // 授权状态行（enhanceCtx* 在 11 分片，跨切片 typeof 守卫）
         if (pending) gs.textContent = L("保存结果待确认…", "Awaiting save confirmation…");
         else if (typeof enhanceCtxAuthInfo === "function") {
-          var auth = enhanceCtxAuthInfo();
-          gs.textContent = auth ? (auth.authorized ? L("已授权 · ", "Authorized · ") + (auth.label || L("当前增强目标", "current target")) : L("未授权", "Not authorized")) : L("授权状态确认中…", "Checking consent…");
+          /* 设置面板 DOM 开机即整份构建（分区只是 hidden 切换），不能靠元素存在判断「可见」：只有面板打开且
+           * 停在「提示词增强」分区时才允许按 30s 节流发 enhance-context-targets（纯 IPC）——面板关着时的
+           * syncUpdate 只读缓存，不产生空闲轮询（矩阵 E04；先例：update 分区的 visible 判定） */
+          var shown = false;
+          try { shown = !!(panel.classList && panel.classList.contains("open")) && (typeof activeSettingsSec !== "function" || activeSettingsSec() === "enhance-provider"); } catch (eEcShown) { shown = false; }
+          var auth = enhanceCtxAuthInfo(shown);
+          gs.textContent = auth ? (auth.authorized ? L("已授权 · ", "Authorized · ") + (auth.label || L("当前增强目标", "current target")) : L("未授权", "Not authorized")) : (shown ? L("授权状态确认中…", "Checking consent…") : "");
         }
       }
     }
@@ -35507,12 +35512,12 @@ function zuRcTopMenuKey(e) {
       return !!(ctx && ctx.capability === 1 && ctx.readable);
     }
     function enhanceCtxOn() { var ctx = enhanceCtxView(); return !!(enhanceCtxReady() && ctx.enabled === true); }
-    function enhanceIdleLabel() {   // 点击前 tooltip/aria 文案：旧主进程无视图完全现状；有视图只 off/configured(+pending)/unsupported 三态
+    function enhanceIdleLabel(hovering) {   // 点击前 tooltip/aria 文案：旧主进程无视图完全现状；有视图只 off/configured(+pending)/unsupported 三态
       var ctx = enhanceCtxView();
       if (!ctx) return L("增强提示词", "Enhance prompt");
       if (ctx.capability !== 1) return L("上下文增强需更新或重启后可用", "Context enhancement requires an update or restart");
       if (!ctx.readable || ctx.enabled !== true) return L("仅当前草稿", "Draft only");
-      var auth = enhanceCtxAuthInfo();
+      var auth = enhanceCtxAuthInfo(hovering === true);   // 空闲对账只读缓存；悬停中才按节流发查询（E04：无新增 idle 轮询）
       if (auth && auth.authorized === false) return L("历史发送待授权", "History sharing requires consent");
       return L("上下文感知 · 最近 ", "Context-aware · last ") + ((ctx.turns > 0 && ctx.turns) || 3) + L(" 轮", " turns");
     }
@@ -35553,20 +35558,30 @@ function zuRcTopMenuKey(e) {
       }
       enhanceSetPhase(enhancePhase);
     }
-    function enhanceCtxTargetsKey() {   // 授权状态缓存键：label 跟随增强目标（默认模式=当前会话供应商/模型，custom=已保存配置）
+    function enhanceCtxTargetsKey() {   // 授权状态缓存键：label 跟随增强目标（默认模式=当前会话供应商/模型，custom=已保存配置）与策略代际（授权/策略变更即失效）
       var ep = state.pluginUpdate && state.pluginUpdate.enhanceProvider;
-      if (ep && ep.mode === "custom") return "custom";
+      var ctx = enhanceCtxView();
+      var base = ep && ep.mode === "custom" ? "custom" : "";
+      if (base) return base + "|" + (ctx && ctx.revision || "");
       var providerId = (quotaSelection && quotaSelection.providerId) ? quotaSelection.providerId : (quotaProvider || "");
       var modelId = (quotaSelection && quotaSelection.modelId) ? quotaSelection.modelId : (quotaModel || "");
-      return providerId + "|" + modelId;
+      return providerId + "|" + modelId + "|" + (ctx && ctx.revision || "");
     }
-    function enhanceCtxAuthInfo() {   // 主目标授权状态（悬停/设置卡文案用）；null=未知（查询中或不可用）。30s 节流，过期即重发查询
+    /* 主目标授权状态（悬停/设置卡文案用）；null=未知（查询中或不可用）。allowQuery 为真（悬停中、设置卡可见）
+     * 且缓存超过 30s 才发 enhance-context-targets（纯 IPC）；其它调用只读有效缓存——空闲对账（100ms/600ms 拍）
+     * 不产生任何轮询/请求（矩阵 E04）。点击路径自带带回调的全新查询，是授权判定的唯一权威，这里的缓存只管文案。 */
+    function enhanceCtxAuthInfo(allowQuery) {
       var ctx = enhanceCtxView();
       if (!ctx || ctx.enabled !== true) return null;
       var key = enhanceCtxTargetsKey();
-      if (enhanceCtxTargetsCache && enhanceCtxTargetsCache.key === key && Date.now() - enhanceCtxTargetsAt <= 30000) return enhanceCtxTargetsCache.primary;
+      var cached = enhanceCtxTargetsCache && enhanceCtxTargetsCache.key === key ? enhanceCtxTargetsCache.primary : null;
+      if (Date.now() - enhanceCtxTargetsAt <= 30000) return cached;
+      if (allowQuery !== true) return null;   // 过期缓存不冒充现状：文案退回「上下文感知」
       enhanceCtxTargetsQuery(null);
-      return enhanceCtxTargetsCache && enhanceCtxTargetsCache.key === key ? enhanceCtxTargetsCache.primary : null;
+      return null;
+    }
+    function enhanceCtxHoverAuth() {   // 悬停/聚焦入口：上下文开启时刷新授权文案（节流 30s），回包经 enhanceSetPhase 刷新 tooltip
+      if (enhanceCtxOn()) enhanceCtxAuthInfo(true);
     }
     function enhanceCtxTargetsReq(pid, mid) {   // 纯 IPC 查询入参：默认模式带当前会话供应商/模型与原生上下文容量，custom 由主进程按已保存配置解析。
       // pid/mid（可缺省）= 点击时将写进增强请求的供应商/模型：目标解析必须与实际请求同一对取值（含快照回退值），悬停查询缺省取实时选择
@@ -36316,9 +36331,9 @@ function zuRcTopMenuKey(e) {
             openEnhSettings();
           });
           /* v344 悬停 tooltip（rstTip 同款）：Esc 键盘可达契约 + focus/blur 对齐 */
-          b.addEventListener("mouseenter", function () { var bT = this; zuChipHoverArm(bT, function () { showEnhanceTip(bT); }); });   // v440：悬停门槛（路过不弹）
+          b.addEventListener("mouseenter", function () { var bT = this; zuChipHoverArm(bT, function () { enhanceCtxHoverAuth(); showEnhanceTip(bT); }); });   // v440：悬停门槛（路过不弹）；v509：悬停时才查授权文案
           b.addEventListener("mouseleave", function () { zuChipHoverDisarm(b); scheduleEnhHide(); });   // 延迟收起：给移入历史面板留时间
-          b.addEventListener("focus", function () { showEnhanceTip(this); });
+          b.addEventListener("focus", function () { enhanceCtxHoverAuth(); showEnhanceTip(this); });
           /* v468（issue #476）：失焦收面板只服务键盘路径。点过按钮后焦点留在按钮上，再去点面板里的「设置」等
            * 按钮——mousedown 把焦点移走，blur 抢在 click 之前把面板收走，click 落到下方页面（issue #474 速度 chip 齿轮同款）。
            * 指针还停在面板上时失焦不收（移开由面板 mouseleave 延迟收起接管）。 */
@@ -36352,7 +36367,7 @@ function zuRcTopMenuKey(e) {
       var label = phase === "warn" ? enhanceWarnText
         : phase === "note" ? enhanceNoteText
         : phase === "enhancing" ? enhanceCtxStepLabel()
-        : enhanceIdleLabel();
+        : enhanceIdleLabel(enhanceTipFor === b);
       var phaseSig = phase + "\u0001" + label;
       if (b.__zuPhase !== phaseSig) {   // 签名幂等：相位与文案都没变不重写，busy 旋转/悬停不被打断
         b.__zuPhase = phaseSig;

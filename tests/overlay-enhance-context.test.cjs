@@ -287,6 +287,31 @@ test('A01: context off collects nothing and the request carries no context field
   assert.deepEqual(JSON.parse(JSON.stringify(hist[0].record.context)), { mode: 'draft', state: 'disabled', requestedTurns: 0, actualTurns: 0, messageCount: 0, contextChars: 0, truncated: false });
 });
 
+/* E04（集成修正）：空闲对账不得产生任何 enhance-context-targets 轮询——授权文案的查询只在悬停/聚焦入口
+ * 与设置卡可见时按 30s 节流发出。旧实现对账拍每 30s 自动重发一次 IPC（每个 pane 实例一路）。 */
+test('E04: idle reconcile ticks never poll enhance-context-targets; focus triggers one throttled query', () => {
+  const h = harness();
+  const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '继续' });
+  h.inject(CTX_VIEW()); h.boot(); h.coordAttach(ui.editor, 'sid_main');
+  h.window.__zusageUpdate(h.payload()); h.tick();
+  const enh = h.enhOf(ui.wrap);
+  assert.ok(enh, 'enhance button mounted');
+  for (let i = 0; i < 60; i++) h.tick();   // 60 拍重对账（约 36 秒的 600ms 心跳）
+  assert.equal(h.ofAction(h.takeRequests(), 'enhance-context-targets').length, 0, 'idle ticks must not query targets');
+  assert.equal(enh.getAttribute('aria-label'), '上下文感知 · 最近 3 轮');   // 无有效缓存时不冒充「待授权」
+  try { (enh.listeners.get('focus') || [])[0](); } catch (e) { /* 悬停卡外壳不在本夹具范围：只验查询 */ }
+  const first = h.ofAction(h.takeRequests(), 'enhance-context-targets');
+  assert.equal(first.length, 1, 'focus entry issues exactly one targets query');
+  h.respond(first[0].requestId, TARGETS_OK(false));   // 未授权 → 文案转「历史发送待授权」
+  for (let i = 0; i < 60; i++) h.tick();
+  assert.equal(h.ofAction(h.takeRequests(), 'enhance-context-targets').length, 0, '30s 节流窗内重对账不重发');
+  assert.equal(enh.getAttribute('aria-label'), '历史发送待授权');
+  h.window.enhanceTest.state().pluginUpdate.enhanceContext = CTX_VIEW({ revision: 'rev2', grantCount: 1 });   // 策略代际变化（他窗授权）
+  h.tick();
+  assert.equal(enh.getAttribute('aria-label'), '上下文感知 · 最近 3 轮', '策略代际变化后旧授权缓存立即失效');
+  assert.equal(h.ofAction(h.takeRequests(), 'enhance-context-targets').length, 0, '代际失效也不自动重查（下次悬停/聚焦才查）');
+});
+
 test('A01b: old main without the enhanceContext view keeps the legacy label and draft-only path', () => {
   const h = harness();
   const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '旧主进程草稿' });

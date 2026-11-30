@@ -2881,6 +2881,7 @@ function enhanceContextMetaOf(record) {
   if (!Number.isInteger(chars) || chars < 0 || chars > 20000) return null;
   if (typeof truncated !== "boolean") return null;
   if (mode === "context" && (state !== "used" && state !== "partial" || actual < 1)) return null;   // context 模式要求 used/partial 且实际轮数 ≥1
+  if (mode === "draft" && (state === "used" || state === "partial")) return null;   // draft 模式不冒充带历史（used/partial 只属于 context 模式）
   return { mode: mode, state: state, requestedTurns: turns, actualTurns: actual, messageCount: count, contextChars: chars, truncated: truncated };
 }
 function addEnhanceHistory(record) {
