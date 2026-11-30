@@ -1890,6 +1890,7 @@
         var primary = null;
         for (var i = 0; i < res.targets.length; i++) if (res.targets[i] && res.targets[i].route === "primary") { primary = res.targets[i]; break; }
         if (primary && primary.authorized !== true) {
+          enhanceStep = "consent"; enhanceSetPhase("enhancing");   // 对话框期间按钮文案走 consent 档（「历史发送待授权」），结算路径各自改回 sending/idle
           enhanceCtxConsentOpen(res.targets, function (act) {   // 对话框期间改草稿/切会话：发送前复验兜住（D11）
             if (enhanceCtxGen !== myGen || enhanceSettled || inactive()) return;
             if (act === "cancel") { settleIdle(""); return; }   // 取消 → 回 idle 不发送
