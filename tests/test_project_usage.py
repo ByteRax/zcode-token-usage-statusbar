@@ -151,6 +151,17 @@ class ProjectUsageAggTests(FixtureBase):
         self.assertIsNone(zusage._project_usage(con, "nope"))
         self.assertIsNone(zusage._project_usage(con, "m1"))
 
+    def test_orphan_subagent_only_project_returns_none(self):
+        # issue #547：项目下没有主会话（父会话不在该项目/已删/尚未落库）时 run() 无聚合对象。
+        # 出口必须返回 None 交给渲染端降级，不能在 _project_light(None) 抛 TypeError——
+        # 该异常会逃出快照的项目注入降级，整帧变成 {"error": …}，状态条除实时速度外全 0。
+        con = self.fixture()
+        self.sess(con, "sess_subagent_orphan", project="proj_orphan",
+                  directory="/orphan", parent="gone")
+        self.usage(con, "r1", "sess_subagent_orphan", total=100)
+        self.assertIsNone(zusage._project_usage(con, "sess_subagent_orphan"))
+        self.assertIsNone(zusage._project_usage(con, "sess_subagent_orphan", with_models=True))
+
     def test_large_project_in_clause_chunked(self):
         # v177：老 SQLite（<3.32）IN 变量上限 999——大项目会话数可超，聚合按 500/批分片；
         # 分片按 session_id 切，distinct 计数/求和跨片直接累加不重不漏。
@@ -199,6 +210,21 @@ class ProjectUsageAggTests(FixtureBase):
         self.assertIsNone(zusage._db_cache_key(mem))
         self.assertEqual(zusage._project_usage(mem, "m1")["total"], 42)
         self.assertNotIn(zusage._db_cache_key(mem), zusage._PROJ_CACHE)
+
+    def test_file_db_orphan_project_returns_none(self):
+        # 同 #547 的缓存路径：真实运行库是文件库，_cached_project 会缓存 None 并原样返回；
+        # 出口仍须 None 而非在 _project_light 上崩掉。
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)   # LIFO：先关连接再删目录（Windows 文件占用）
+        con = sqlite3.connect(str(Path(td.name) / "db.sqlite"))
+        self.addCleanup(con.close)
+        con.row_factory = sqlite3.Row
+        con.executescript(SCHEMA)
+        self.sess(con, "sess_subagent_orphan", project="proj_orphan",
+                  directory="/orphan", parent="gone")
+        self.usage(con, "r1", "sess_subagent_orphan", total=100)
+        self.assertIsNone(zusage._project_usage(con, "sess_subagent_orphan"))
+        self.assertIsNone(zusage._project_usage(con, "sess_subagent_orphan"))
 
     def test_models_full_list_desc_no_cap(self):
         con = self.fixture()
@@ -368,6 +394,46 @@ class ProjectSnapshotInjectTests(FixtureBase):
             " values ('r1', 's', 't1', 'completed', 1000, 2000)")
         self.scan_rows = [("s", 2000)]
         snap = self.snapshot_with(con, "s")
+        self.assertNotIn("project", snap["session"])
+        for row in snap["recent"]:
+            self.assertNotIn("project", row)
+
+    def test_snapshot_survives_orphan_subagent_project(self):
+        # issue #547 端到端：孤儿行必须是**轻量行**（无 models 键）才会走
+        # `_project_light(None)` 的崩溃路径；池内放 4 个主会话把孤儿行推到
+        # full_n=len(force_sids)+3=4 之后，锁住真实生产形态。
+        con = self.fixture()
+        for i in range(1, 5):
+            self.sess(con, f"m{i}")
+            self.usage(con, f"r{i}", f"m{i}", total=100)
+        self.sess(con, "sess_subagent_orphan", project="proj_orphan",
+                  directory="/orphan", parent="gone")
+        self.usage(con, "r5", "sess_subagent_orphan", total=500)
+        self.scan_rows = [("m1", 5000), ("m2", 4000), ("m3", 3000), ("m4", 2000),
+                          ("sess_subagent_orphan", 1000)]
+        snap = self.snapshot_with(con, "m1")
+        by_sid = {r["sid"]: r for r in snap["recent"]}
+        self.assertNotIn("models", by_sid["sess_subagent_orphan"])   # 轻量行前提
+        self.assertNotIn("project", by_sid["sess_subagent_orphan"])
+        self.assertEqual(by_sid["m1"]["project"]["total"], 400)
+        self.assertEqual(snap["session"]["project"]["total"], 400)
+
+    def test_snapshot_project_injection_failure_degrades_one_row(self):
+        # 项目注入的可选字段降级：聚合自身抛非 sqlite3 异常时，只丢该行 project，
+        # 整帧照常返回（修复前 except 只捕 sqlite3.Error，TypeError 会让 snapshot 失败）。
+        con = self.fixture()
+        self.sess(con, "m1")
+        self.usage(con, "r1", "m1", total=100)
+        self.scan_rows = [("m1", 2000)]
+        proxy = mock.Mock(wraps=con)
+        proxy.close = mock.Mock()
+        with mock.patch.object(zusage, "connect", return_value=proxy), \
+             mock.patch.object(zusage, "load_config", return_value={"context_window": 200000}), \
+             mock.patch.object(zusage, "_AGG_CACHE", {}), \
+             mock.patch.object(zusage, "_scan_session_ids", return_value=self.scan_rows), \
+             mock.patch.object(zusage, "_remote_setup", return_value=None), \
+             mock.patch.object(zusage, "_project_usage", side_effect=TypeError("boom")):
+            snap = zusage.snapshot(force_sid="m1")
         self.assertNotIn("project", snap["session"])
         for row in snap["recent"]:
             self.assertNotIn("project", row)

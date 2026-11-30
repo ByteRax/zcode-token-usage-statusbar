@@ -1787,7 +1787,8 @@ def _project_usage(con, sid, with_models=False):
     同目录（worktree 等不同目录 project_id 不同），正常项目数值不变；当前会话 directory
     缺失（锚点为空）时不过滤，保持原全量口径。
     sessions/turns 取实际参与消耗的会话与轮（session_id+turn_id 组合去重）；会话不在
-    本地库或无 project_id 时返回 None（渲染端判空不渲染该格）。
+    本地库或无 project_id 时返回 None（渲染端判空不渲染该格）；项目下没有可参与聚合的
+    主会话（孤儿项目，或目录锚点过滤后为空）时同样返回 None，不得抛异常（issue #547）。
     with_models（v163）：附按模型明细（v164 起全量降序），轻量行不取。
     name（v229）：启动目录末段作项目名（正反斜杠归一；缺失/根目录为空串，渲染端判空不渲染）。
     v177：按库文件身份 + (project_id, 目录键, with_models) 挂 2s TTL 缓存（同帧同项目
@@ -1938,11 +1939,16 @@ def _project_usage(con, sid, with_models=False):
     dbkey = _db_cache_key(con)
     if dbkey is None:   # 内存库（database_list 的 file 列为空的连接）：不缓存，就地聚合
         val = run()
-        return val if with_models else _project_light(val)
-    # 缓存键带 pkey：同 project_id 的碰撞项目（issue #248）各自目录结果不同，不得互串。
-    # v502：键不再含 with_models 位——轻量行与详细行复用同一次基础计算（同帧「最新会话
-    # 详细行 + 池内同项目轻量行」原先按两个键各做一次全量聚合），轻量行在出口剥掉 models。
-    val = _cached_project(dbkey, (prow[0], pkey), run, con)
+    else:
+        # 缓存键带 pkey：同 project_id 的碰撞项目（issue #248）各自目录结果不同，不得互串。
+        # v502：键不再含 with_models 位——轻量行与详细行复用同一次基础计算（同帧「最新会话
+        # 详细行 + 池内同项目轻量行」原先按两个键各做一次全量聚合），轻量行在出口剥掉 models。
+        val = _cached_project(dbkey, (prow[0], pkey), run, con)
+    if val is None:
+        # issue #547：项目下没有可参与聚合的主会话（只剩子代理，或目录锚点过滤后为空）时
+        # run() 无聚合对象，返回 None 由渲染端按缺字段降级。此前直接进 _project_light(None)
+        # 抛 TypeError，整帧快照变成 {"error": …}，状态条除实时速度外全部为 0。
+        return None
     return val if with_models else _project_light(val)
 
 
@@ -5106,7 +5112,11 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                     try:
                         # 模型明细跟随行粒度：轻量行不带（与 _light_snapshot 无 models 键同款）
                         proj_cache[psid] = _project_usage(con, psid, with_models="models" in row)
-                    except sqlite3.Error:
+                    except (sqlite3.Error, TypeError, ValueError, KeyError, IndexError,
+                            OverflowError, AttributeError):
+                        # 可选增强字段统一降级口径（同 _all_projects_usage_safe）：任何失败只丢
+                        # 本行 project，不拖垮整帧快照。issue #547 的整行全 0 正是 TypeError 逃出
+                        # 本 except 导致 snapshot 整体失败。
                         proj_cache[psid] = None
                 if proj_cache[psid]:
                     row["project"] = proj_cache[psid]
