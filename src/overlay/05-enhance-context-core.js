@@ -24,8 +24,8 @@
   /* 最新轮截断标记：追加在保留文本末尾，连同换行共 7 个 UTF-16 码元 */
   var ZU_EC_TRUNCATE_MARK = "\n…[已截断]";
   var ZU_EC_CTRL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
-  /* markdown 链接：label 允许 \x 转义；目标可为裸串或 <...> 形态（mentionMarkdown 同模型） */
-  var ZU_EC_MD_LINK_RE = /\[((?:\\.|[^\]])*)\]\(([^()]*)\)/g;
+  /* 裸会话引用标记（宿主 buildSessionMentionMarkdown 无标签形态）：会话 id 是内部标识，只留类别词 */
+  var ZU_EC_BARE_SESSION_RE = /(^|\s)#(?:sess|session)_[A-Za-z0-9._-]+(?=$|\s)/g;
   var ZU_EC_FENCE_RE = /^[ \t]*```/gm;
 
   /* UTF-8 字节数（不抛：非字符串回 0；代理对按 4 字节，孤立代理按替换符上界 3 字节保守计） */
@@ -50,13 +50,54 @@
   /* label 按 \x 反转义（CommonMark 转义同款） */
   function zuEcUnescapeMdLabel(label) { return label.replace(/\\(.)/g, "$1"); }
 
-  /* 非 http(s) 目标的 markdown 链接 → 只留 label；http(s) 是用户手写正文，原样保留 */
+  /* pos 处的 "[" 是否被反斜杠转义（奇数个前置反斜杠）：转义的括号是正文，不是链接起点 */
+  function zuEcBracketEscaped(text, pos) {
+    var n = 0;
+    while (pos - n - 1 >= 0 && text.charAt(pos - n - 1) === "\\") n++;
+    return n % 2 === 1;
+  }
+
+  /* 非 http(s) 目标的 markdown 链接 → 只留 label；http(s) 是用户手写正文，原样保留。
+   * 手写扫描而非单行正则（宿主 mentionMarkdown 的 LINK_MENTION_MARKDOWN_PATTERN 在目标含 "(" 时
+   * 只吃到第一个 ")"，余下的路径会当正文外发）：目标按 CommonMark 允许成对括号与 \x 转义，<...>
+   * 形态可含空白；成不了完整链接的 "[" 原样保留，不吞正文。 */
   function zuEcStripLinks(text) {
-    return text.replace(ZU_EC_MD_LINK_RE, function (whole, label, dest) {
-      var d = dest.charAt(0) === "<" && dest.charAt(dest.length - 1) === ">" ? dest.slice(1, -1) : dest;
-      if (/^https?:\/\//i.test(d)) return whole;
-      return zuEcUnescapeMdLabel(label);
-    });
+    var out = "", i = 0, n = text.length, open, j, depth, close, k, dest, ok, d, buf, c;
+    while (i < n) {
+      open = text.indexOf("[", i);
+      if (open < 0) return out + text.slice(i);
+      if (zuEcBracketEscaped(text, open)) { out += text.slice(i, open + 1); i = open + 1; continue; }
+      /* 1) 找与 open 配对的 "]"（label 内允许 \x 转义与成对的 []） */
+      for (j = open + 1, depth = 1, close = -1; j < n; j++) {
+        c = text.charAt(j);
+        if (c === "\\") { j++; continue; }
+        if (c === "[") depth++;
+        else if (c === "]" && --depth === 0) { close = j; break; }
+      }
+      ok = false; dest = "";
+      if (close > 0 && text.charAt(close + 1) === "(") {
+        if (text.charAt(close + 2) === "<") {
+          /* 2a) <目标> 形态：到首个 ">"，其后必须是 ")" */
+          k = text.indexOf(">", close + 3);
+          if (k > 0 && text.charAt(k + 1) === ")") { dest = text.slice(close + 3, k); k += 2; ok = true; }
+        } else {
+          /* 2b) 裸目标：成对括号按深度计数，未转义的空白或换行即不成链接 */
+          for (k = close + 2, d = 0, buf = ""; k < n; k++) {
+            c = text.charAt(k);
+            if (c === "\\") { buf += c + (k + 1 < n ? text.charAt(k + 1) : ""); k++; continue; }
+            if (c === "(") { d++; buf += c; continue; }
+            if (c === ")") { if (d === 0) { dest = buf; k++; ok = true; break; } d--; buf += c; continue; }
+            if (c === " " || c === "\n" || c === "\t") break;
+            buf += c;
+          }
+        }
+      }
+      if (!ok) { out += text.slice(i, open + 1); i = open + 1; continue; }   /* 不是完整链接：这个 "[" 按正文保留 */
+      if (/^https?:\/\//i.test(zuEcUnescapeMdLabel(dest))) out += text.slice(i, k);
+      else out += text.slice(i, open) + zuEcUnescapeMdLabel(text.slice(open + 1, close));
+      i = k;
+    }
+    return out;
   }
 
   function zuEcNeutralizeRef(s) {
@@ -72,7 +113,7 @@
         epilogueStart <= t.length && Math.floor(epilogueStart) === epilogueStart) {
       t = t.slice(0, epilogueStart);
     }
-    return zuEcNeutralizeRef(zuEcStripLinks(t)).replace(ZU_EC_CTRL_RE, "");
+    return zuEcNeutralizeRef(zuEcStripLinks(t).replace(ZU_EC_BARE_SESSION_RE, "$1#session")).replace(ZU_EC_CTRL_RE, "");
   }
 
   /* 助手正文：不做链接剥离（路径属正式答复），其余同用户正文 */
@@ -84,7 +125,7 @@
   /* 按 productTurnId||turnId 分组：组按首行 rowId 升序，header=组内 turnHeader 或 null；
    * rowId 去重（同 id 重复行只留首次），不同行的相同文本不受影响 */
   function zuEcGroupTurns(rows) {
-    var groups = [], byKey = {}, seenRow = {}, i, r, key, g;
+    var groups = [], byKey = Object.create(null), seenRow = Object.create(null), i, r, key, g;   /* 无原型键表：轮键为 "__proto__" 等串时不撞 Object.prototype */
     if (!Array.isArray(rows)) return groups;
     for (i = 0; i < rows.length; i++) {
       r = rows[i];
@@ -204,8 +245,8 @@
           /* 尾部轮无 header：无法证明完成态 → unavailable/tail_unknown */
           return zuEcEmptyResult("unavailable", requested, "tail_unknown", winRows.length);
         }
-        scanExhausted = false;              /* 窗口截断的残轮：停止向旧遍历 */
-        break;
+        if (i > 0) { scanExhausted = false; break; }   /* 窗口中段的未知组：停止向旧遍历，不算耗尽 */
+        break;                                        /* 窗口首组是被截断的残轮（轮头在更早的行里）：窗口已耗尽，hasOlderRows 时按合同 §11 判 partial */
       }
       if (ZU_EC_INTERNAL_ORIGIN[h.origin] || h.executionKind === "controlOnly") continue;
       if (!ZU_EC_USER_ORIGIN[h.origin]) { scanExhausted = false; break; }

@@ -299,12 +299,54 @@ test('A17：结构化字段不外发；非 http(s) 链接只留 label；用户�
   const res = build(rows, { requestedTurns: 1 });
   const user = res.messages[0].content;
   const dumped = JSON.stringify(res);
-  for (const deny of ['SYNTH_ATTACH_DENY', 'SYNTH_QUOTE_DENY', 'src/button.tsx', 'skills/deploy', 'plugin://', 'zcode-element://', 'sess_x1']) {
+  for (const deny of ['SYNTH_ATTACH_DENY', 'SYNTH_QUOTE_DENY', 'src/button.tsx', 'skills/deploy', 'plugin://', 'zcode-element://', 'sess_x1', 'sess_z']) {
     assert.ok(!dumped.includes(deny), deny);
   }
-  for (const keep of ['源码', '$部署', '@机器人', '#会话', '@名', '[链接](https://example.com/x)', '[本地](http://10.0.0.1:8/y)', '$skill /cmd @agent #sess_z']) {
+  // 裸会话引用 #sess_z（宿主无标签形态，id 即显示文字）是内部标识：中性化为类别词 #session（集成审查修正）
+  for (const keep of ['源码', '$部署', '@机器人', '#会话', '@名', '[链接](https://example.com/x)', '[本地](http://10.0.0.1:8/y)', '$skill /cmd @agent #session']) {
     assert.ok(user.includes(keep), keep);
   }
+});
+
+test('集成修正：引用链接目标含括号/<...> 形态也只留 label；裸会话 id 中性化；轮键为 __proto__ 不崩', () => {
+  // 目标带括号：宿主 LINK_MENTION_MARKDOWN_PATTERN 允许裸目标含 "("，旧正则不匹配会把路径原样外发
+  const paren = ctx.zuEcSanitizeUserText('看 [按钮](./src/a(b).tsx) 与 [带括号](../x)/y) 尾', undefined);
+  assert.equal(paren, '看 按钮 与 带括号/y) 尾');
+  const angled = ctx.zuEcSanitizeUserText('[文](<skills/a b/SKILL.md>) [网](<https://e.example/x>) [反斜杠](dir\\(1\\).ts)', undefined);
+  assert.equal(angled, '文 [网](<https://e.example/x>) 反斜杠');
+  // 裸会话 id：行首与空白后两种位置都中性化（token 字符集与宿主 INLINE_MENTION_TOKEN_PATTERN 相同，含 "."）；
+  // 相近写法（#session 后无下划线）不动
+  const sess = ctx.zuEcSanitizeUserText('#sess_abc 继续 参考 #session_xyz. 之后 #sessions_no', undefined);
+  assert.equal(sess, '#session 继续 参考 #session 之后 #sessions_no');
+  // 轮键撞 Object.prototype 键名：无原型键表，不抛、不串组
+  const odd = [...turn('constructor', '问A', '答A'), ...turn('__proto__', '问B', '答B')];
+  const oddRes = build(odd, { requestedTurns: 3 });
+  assert.equal(oddRes.state, 'used');
+  assert.deepEqual(oddRes.messages.map((m) => m.content), ['问A', '答A', '问B', '答B']);
+});
+
+test('集成修正：窗口首组是被截断的残轮（轮头在更早行）= 窗口已耗尽 → hasOlderRows 时 partial', () => {
+  // 尾窗从某轮中间截起：首组只有该轮的残行、没有 turnHeader（宿主 rows.window 截尾 60 行的常态）
+  const rows = [urow('t0', 'SYNTH_CUT_DENY'), arow('t0', 'SYNTH_CUT_DENY'), ...turn('t1', '问1', '答1'), ...turn('t2', '问2', '答2')];
+  const partial = build(rows, { requestedTurns: 5 }, snap(rows, { firstRowId: 1 })); // 全序首行是 rowId 1，窗口首行 rowId 不是它
+  assert.equal(partial.state, 'partial');
+  assert.equal(partial.reason, 'window_truncated');
+  assert.equal(partial.actualTurns, 2);
+  assert.equal(partial.truncated, false);
+  assert.ok(!JSON.stringify(partial).includes('SYNTH_CUT_DENY'));
+  // 窗口已覆盖全序（无更旧行）：首组残轮只是会话首部的无轮头行，不判 partial
+  const whole = build(rows, { requestedTurns: 5 });
+  assert.equal(whole.state, 'used');
+  assert.equal(whole.reason, undefined);
+  assert.equal(whole.actualTurns, 2);
+  // 取满 N 之前没走到残组：used（requestedTurns 只认 1/3/5/10）
+  const enough = build(rows, { requestedTurns: 1 }, snap(rows, { firstRowId: 1 }));
+  assert.equal(enough.state, 'used');
+  assert.equal(enough.actualTurns, 1);
+  // 成不了完整链接的保持原样（目标含未转义空白、缺右括号）；"\[" 是转义括号按正文保留；
+  // a[0](x) 按 markdown 语义本就是链接（与宿主 parseMentionMarkdown 的文件引用判定同模型），只留 label
+  assert.equal(ctx.zuEcSanitizeUserText('数组 a[0](x) 与 \\[转义](y) 和 [空 格](a b) 与 [缺](c', undefined), '数组 a0 与 \\[转义](y) 和 [空 格](a b) 与 [缺](c');
+  assert.equal(ctx.zuEcSanitizeUserText('[嵌 [套] label](p/q) 与 [a\\]b](z)', undefined), '嵌 [套] label 与 a]b');
 });
 
 function budgetTurn(tid) {
