@@ -274,7 +274,8 @@
         next[k] = Object.assign({}, next[k] || {}, patch[k]);
       } else next[k] = patch[k];
     }
-    /* 预设语义：离开 custom 前存快照；切到 custom 恢复快照；切到均衡取「当前宿主已验证常规项」；仅观测恒全关。
+    /* 预设语义：离开 custom 前存快照；切到 custom 恢复快照；切到均衡、或已在均衡再选一次都取「当前 ZCode 版本已验收常规项」
+     * （v505：此前只在模式变化时取，宿主升级后残留的均衡配置再点均衡不会刷新到当前版本的集合）；仅观测恒全关。
      * 离开 custom 时调用方显式带了快照对象就以它为准（「一键还原」「恢复默认」要清空快照，切「仅观测」要保留），
      * 没带才自动存当前的补丁选择——此前无条件存，两个还原入口显式带来的全关快照被盖掉，切回自定义会把已清掉的补丁恢复出来。 */
     var toMode = patch.protectionMode;
@@ -282,12 +283,12 @@
     if (toMode && toMode !== cur.protectionMode) {
       if (cur.protectionMode === "custom" && !snapGiven) next.customPatchSnapshot = Object.assign({}, cur.patches);
       if (toMode === "custom") next.patches = Object.assign({}, next.customPatchSnapshot);
-      if (toMode === "balanced") {
-        var set = typeof zuPatchBalancedSet === "function" ? zuPatchBalancedSet() : {};
-        var bp = {};
-        for (var bi = 0; bi < ZU_RC_PATCH_KEYS.length; bi++) bp[ZU_RC_PATCH_KEYS[bi]] = ZU_RC_PATCH_REGULAR.indexOf(ZU_RC_PATCH_KEYS[bi]) >= 0 && ZU_RC_PATCH_KEYS[bi] !== "bigSession" && set[ZU_RC_PATCH_KEYS[bi]] === true;
-        next.patches = bp;
-      }
+    }
+    if (toMode === "balanced") {
+      var set = typeof zuPatchBalancedSet === "function" ? zuPatchBalancedSet() : {};
+      var bp = {};
+      for (var bi = 0; bi < ZU_RC_PATCH_KEYS.length; bi++) bp[ZU_RC_PATCH_KEYS[bi]] = ZU_RC_PATCH_REGULAR.indexOf(ZU_RC_PATCH_KEYS[bi]) >= 0 && ZU_RC_PATCH_KEYS[bi] !== "bigSession" && set[ZU_RC_PATCH_KEYS[bi]] === true;
+      next.patches = bp;
     }
     if (patch.patches && toMode === undefined && next.protectionMode !== "custom") next.protectionMode = "custom";   // 逐项改动即进入自定义
     if (next.protectionMode === "custom") next.customPatchSnapshot = Object.assign({}, next.patches);

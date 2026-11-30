@@ -331,6 +331,31 @@ test("pushPluginState pushes the relaunchSupported capability flag (v180, issue 
   const payload = JSON.parse(pushed[0].slice(pushed[0].indexOf("(") + 1, -1));
   assert.equal(payload.relaunchSupported, true, "pushPluginState 必须携带 relaunchSupported 能力标记（issue #158 契约）");
   assert.equal(payload.restartRequired, true, "推送不得丢弃更新器状态字段");
+  assert.equal(payload.hostVersion, "", "读不到宿主版本（沙箱无 app）给空串，键恒在：渲染端按未登记处理");
+});
+
+test("pushPluginState 随插件状态下发宿主版本 hostVersion（v505，资源中心宿主补丁验收表的键）", () => {
+  // 行为级：真实执行 pushPluginState；app.getVersion 抛错也必须给空串而不是让整次状态推送失败
+  const psSlice = getInjectSlice("pushPluginState");
+  const run = (app) => {
+    const pushed = [];
+    const wc = { isDestroyed: () => false, executeJavaScript: (js) => { pushed.push(js); return Promise.resolve(); } };
+    vm.runInNewContext(psSlice + "\npushPluginState(wc, { supported: true });", {
+      wc, app,
+      isMainWindowState: () => true, isLocalHostPage: () => true,
+      readCfgCached: () => ({ answer_rate_line: true, restart_notice: true }),
+      quotaEnabled: () => true, resetBadgeEnabled: () => true, insightsEntryEnabled: () => true, enhanceEnabled: () => true,
+      enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: "default", keyConfigured: false }),
+      mobileEnabled: () => false,
+      quotaClient: null, enginePatcher: null,
+    });
+    assert.equal(pushed.length, 1);
+    return JSON.parse(pushed[0].slice(pushed[0].indexOf("(") + 1, -1));
+  };
+  assert.equal(run({ getVersion: () => "4.0.0" }).hostVersion, "4.0.0", "宿主版本原样下发");
+  assert.equal(run({ getVersion: () => 4 }).hostVersion, "4", "非字符串转成字符串（渲染端只认字符串）");
+  assert.equal(run({ getVersion: () => { throw new Error("no app"); } }).hostVersion, "", "读版本抛错给空串，推送照常发出");
+  assert.equal(run({}).hostVersion, "", "没有 getVersion 给空串");
 });
 
 // v244/v245 时序契约：假定时器沙箱——逐 ms 断言 30ms 正式退出/800ms 硬兜底/15s 哨兵，

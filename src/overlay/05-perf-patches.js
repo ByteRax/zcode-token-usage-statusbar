@@ -997,8 +997,9 @@ function zuPatchResumeStore(st, tries) {
 function zuPatchResumeFullHistory(force) {
   var st = ZU_PATCH_BLOCKED_STORE;
   ZU_PATCH_BLOCKED_STORE = null;
-  /* force=true（总关/移动/dispose 的 teardown）：配置项 bigSession 仍为 true（总开关 ≠ 补丁配置），
-   * 但补丁即将拆下、保护不再继续——必须照样补偿，否则被拦会话目录永久停在半截（M2）。 */
+  /* force=true（总关 / 移动模式 / dispose 的 teardown，以及层被验收门卸下、自禁用后的 zuPatchBigRetireResume）：
+   * 配置项 bigSession 仍为 true（总开关 ≠ 补丁配置），但补丁已拆下、保护不再继续——必须照样补偿，
+   * 否则被拦会话目录永久停在半截（M2）。 */
   if (!st || st.closed) return;
   if (!force && zuPatchWants("bigSession")) return;
   if (Date.now() < ZU_PATCH_LOADALL_INFLIGHT_AT) {
@@ -1014,6 +1015,16 @@ function zuPatchResumeFullHistory(force) {
     return;
   }
   zuPatchResumeStore(st, 0);
+}
+
+/* 保护不再继续的两种「拆层」退场——层被验收门卸下、或判定连续出错后自禁用（zuPatchSelfFault 已拆层）——
+ * 都按 teardown 同口径补偿被拦的 store（M2）。先还原仍挂在旧 store 上的层（目标换代时新目标被拒、旧层还在位），
+ * 否则补偿那一下 loadAllOlder 会被它自己拦成空操作。此前这两条路径只拆层不补偿，同步末句又把 WAS_APPLIED
+ * 刷成 false，被拦目录永久停在半截。 */
+function zuPatchBigRetireResume() {
+  ZU_PATCH_BIG_WAS_APPLIED = false;
+  if (ZU_PATCH_REG["bigSession"]) { try { zuPatchRestore("bigSession"); } catch (eR) { zuPatchFault("big:retire-restore"); } }
+  try { zuPatchResumeFullHistory(true); } catch (e) { zuPatchFault("big:retire-resume"); }
 }
 
 /* 热重载接管路径的一次性补偿（MINOR 2，注册表 boot 经旧代门面 resumeBlocked 调用）：
@@ -1331,10 +1342,12 @@ function zuPatchTeardownAll(reason) {
   ZU_PATCH_REFOCUS_UNTIL = 0;
   ZU_PATCH_LAST_BLUR_AT = -1;
   ZU_PATCH_EFF_CACHE = { at: -1e9, msAdaptive: 0, msOther: 0 };
-  // bigSession 曾拦过：总关/移动模式（同代内）执行恢复补偿（force：保护不再继续，配置不改）。
+  // bigSession 曾拦过且还没补：总关/移动模式（同代内）执行恢复补偿（force：保护不再继续，配置不改）。
+  // 只看「被拦的 store 还没补」——层被验收门卸下 / 自禁用时 WAS_APPLIED 已被置 false，补偿可能还排在 2s 防抖
+  // 定时器里（上面刚被清掉）；此时再要求 WAS_APPLIED 会让这次补偿永久丢失。
   // stale（代际失效）路径里补偿实际是 no-op——zuPatchResumeStore 首行 stale() 直接放弃，旧代
   // 不再碰宿主；热重载接管路径的旧代补偿由注册表 boot 经门面 resumeBlocked 入口补跑（MINOR 2）。
-  if (ZU_PATCH_BIG_WAS_APPLIED && ZU_PATCH_BLOCKED_STORE) {
+  if (ZU_PATCH_BLOCKED_STORE) {
     ZU_PATCH_BIG_WAS_APPLIED = false;
     try { zuPatchResumeFullHistory(true); } catch (e) { }
   }
@@ -1539,12 +1552,21 @@ function zuPatchSync() {
   if (zuPatchWants("bigSession")) {
     if (ZU_PATCH_SELF_DISABLED["bigSession"]) {
       zuPatchStatusState("bigSession", "selfDisabled", "self-fault");
+      /* v505：自禁用拆层后同样补偿被拦的 store。还原会把状态行写成 off，调完把自禁用态写回。 */
+      if (ZU_PATCH_BIG_WAS_APPLIED) { zuPatchBigRetireResume(); zuPatchStatusState("bigSession", "selfDisabled", "self-fault"); }
     } else if (raw) {
-      zuPatchInstall({
+      var stBig = zuPatchInstall({
         patchId: "bigSession", owner: "perf-patches", target: raw, method: "loadAllOlder", kind: "storeMethod",
         identityCheck: function (t) { return typeof t.loadAllOlder === "function"; },
         wrapperFactory: zuPatchMakeLoadAllGuard,
       });
+      /* v505：已在位的层被验收门卸下（旁路撤除 / ZCode 升到未登记版本）= 保护不再继续，补偿被拦的 store。
+         只认验收门这一种拒绝：identity 失败发生在「新目标」上，旧层仍挂在旧 store 上、保护还在，不在此处补偿
+         （关闭补丁时关闭分支会还原并补偿）。还原会把状态行写成 off，调完把拒绝原因写回。 */
+      if (ZU_PATCH_BIG_WAS_APPLIED && stBig.appliedState === "unverified" && stBig.reason === "host-unverified") {
+        zuPatchBigRetireResume();
+        zuPatchStatusState("bigSession", "unverified", "host-unverified");
+      }
       zuPatchShareListener(zuPatchAppliedState("bigSession") === "applied");
     } else {
       zuPatchStatusState("bigSession", "unverified", "store-not-found");
@@ -1589,6 +1611,7 @@ function zuPatchSync() {
     if (ZU_PATCH_SELF_DISABLED[ZU_PATCH_TIMER_ID]) {
       zuPatchStatusState(ZU_PATCH_TIMER_ID, "selfDisabled", "self-fault");
     } else if (!zuPatchHostVerified(ZU_PATCH_TIMER_ID)) {
+      zuPatchTimerProbeSet(false);   // v505：已在位的 T1 包装同样随门卸下（旁路撤除后不留层，与 zuPatchInstall 复用分支同口径）
       zuPatchStatusState(ZU_PATCH_TIMER_ID, "unverified", "host-unverified");
     } else {
       var okT = zuPatchTimerProbeSet(true);

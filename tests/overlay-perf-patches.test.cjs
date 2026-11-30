@@ -630,6 +630,146 @@ test('bigSession 关闭：还原引用 + 2s 防抖补偿只补被拦的 store；
   assert.equal(st2.loadAllCalls.length, n1 + 1, 'stale 后 600ms 退避重试');
 });
 
+test('v505 bigSession 已在位的层被验收门卸下：按关闭同口径补偿被拦的 store，旁路撤除后不留半截目录', async () => {
+  /* 审查发现（2026-11-30 第一轮 MAJOR）：复用分支的门只还原包装，不走关闭补偿；同步末句又把 WAS_APPLIED 刷成 false，
+     此后关闭补丁时「登记记录 || 曾生效」两个条件皆空——真被拦过的 store 再也不补拉。 */
+  const big = Array.from({ length: 50 }, (_, i) => ({ rowId: i }));
+  const store = makeStore({ rows: big, total: 900 });
+  const origLao = store.loadAllOlder;
+  const env = makeEnv({ store, pane: makePane(store) });
+  env.sb.__zusagePluginState = { hostVersion: '0.0.0-gate-test' };
+  env.cfg.patches.bigSession = true;
+  env.f.sync();                                   // 旁路开着（夹具默认）：装上
+  assert.equal(statusOf(env, 'bigSession').appliedState, 'applied', 'harness sanity：已装');
+  await store.loadAllOlder();                     // 真拦一次
+  assert.equal(store.loadAllCalls.length, 0, 'harness sanity：被拦，原方法没被调');
+  env.sb.__zuPatchDevBypass = false;              // 验收脚本收尾撤掉旁路，宿主没有登记
+  env.f.sync();
+  assert.equal(statusOf(env, 'bigSession').appliedState, 'unverified');
+  assert.equal(statusOf(env, 'bigSession').reason, 'host-unverified');
+  assert.equal(store.loadAllOlder, origLao, '包装撤回原引用');
+  assert.equal(store.__zuPatch_bigSession, undefined, 'marker 清掉');
+  // 被拦 store 的补拉：拦时记了 2s 在途窗，防抖到期后补拉
+  env.clock.advance(2100);
+  await Promise.resolve();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(store.loadAllCalls.length >= 1, true, '门卸下后补偿补拉被拦的 store（此前为 0）');
+  // 一次性补偿：之后关闭补丁不再重复补拉
+  const n = store.loadAllCalls.length;
+  env.cfg.patches.bigSession = false;
+  env.f.sync();
+  env.clock.advance(5000);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(store.loadAllCalls.length, n, '补偿只做一次');
+});
+
+test('v505 bigSession 目标换代且新目标 identity 失败：旧层仍挂在旧 store 上、保护还在，不在此时补偿；关闭补丁时关闭分支还原并补偿', async () => {
+  /* 第二轮审查的负向锁定：补偿只认「验收门卸下」这一种拒绝。identity 失败发生在新目标上，
+     旧层还在旧 store 上生效——这时补偿会被它自己拦掉，方向应当是「不补，等关闭」。 */
+  const big = Array.from({ length: 50 }, (_, i) => ({ rowId: i }));
+  const store1 = makeStore({ rows: big, total: 900 });
+  const origLao = store1.loadAllOlder;
+  const env = makeEnv({ store: store1, pane: makePane(store1) });
+  env.cfg.patches.bigSession = true;
+  env.f.sync();
+  await store1.loadAllOlder();                    // 真拦一次
+  assert.equal(store1.loadAllCalls.length, 0, 'harness sanity：被拦');
+  assert.notEqual(store1.loadAllOlder, origLao, 'harness sanity：已装');
+  const store2 = makeStore({ rows: big, total: 900 });
+  store2.loadAllOlder = undefined;                 // 新目标过不了 identityCheck
+  env.pane = makePane(store2);
+  env.f.sync();
+  assert.equal(statusOf(env, 'bigSession').appliedState, 'unverified');
+  assert.equal(statusOf(env, 'bigSession').reason, 'identity');
+  assert.notEqual(store1.loadAllOlder, origLao, '旧层仍挂在旧 store 上（保护还在）');
+  env.clock.advance(2100);
+  await Promise.resolve();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(store1.loadAllCalls.length, 0, '保护还在：不补偿');
+  env.cfg.patches.bigSession = false;
+  env.f.sync();
+  assert.equal(store1.loadAllOlder, origLao, '关闭分支把旧层还原');
+  env.clock.advance(2100);
+  await Promise.resolve();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(store1.loadAllCalls.length >= 1, true, '关闭分支补偿被拦的 store');
+});
+
+test('v505 bigSession 换代目标与验收门卸下同拍：先把还挂在旧 store 上的层还原再补偿（否则补偿会被它自己拦掉）', async () => {
+  /* 第二轮审查 MINOR：新目标被验收门拒绝时旧层还在旧 store 上。直接补偿的话，那一下 loadAllOlder 会穿过仍在位的
+     守卫再被拦一次，补偿成了空操作。必须先还原旧层。 */
+  const big = Array.from({ length: 50 }, (_, i) => ({ rowId: i }));
+  const store1 = makeStore({ rows: big, total: 900 });
+  const origLao = store1.loadAllOlder;
+  const env = makeEnv({ store: store1, pane: makePane(store1) });
+  env.sb.__zusagePluginState = { hostVersion: '0.0.0-gate-test' };
+  env.cfg.patches.bigSession = true;
+  env.f.sync();                                   // 旁路开着（夹具默认）：装上
+  await store1.loadAllOlder();                    // 真拦一次
+  assert.equal(store1.loadAllCalls.length, 0, 'harness sanity：被拦');
+  env.pane = makePane(makeStore({ rows: big, total: 900 }));   // 同拍换代：新目标
+  env.sb.__zuPatchDevBypass = false;              // 同拍撤旁路，宿主未登记
+  env.f.sync();
+  assert.equal(statusOf(env, 'bigSession').appliedState, 'unverified');
+  assert.equal(statusOf(env, 'bigSession').reason, 'host-unverified');
+  assert.equal(store1.loadAllOlder, origLao, '旧 store 上的层先还原');
+  env.clock.advance(2100);
+  await Promise.resolve();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(store1.loadAllCalls.length >= 1, true, '补偿真的调到了原方法');
+});
+
+test('v505 bigSession 门卸下的补偿还排在 2s 防抖里时关总开关：teardown 不丢这次补偿', async () => {
+  /* 增量审查 MINOR：层被门卸下时拦期在途窗（2s）还没过，补偿走延迟分支排成定时器、WAS_APPLIED 已置 false；
+     紧接着的 teardown 会清掉该定时器——它的补偿守卫若仍要求 WAS_APPLIED，这次补偿就永久丢了。 */
+  const big = Array.from({ length: 50 }, (_, i) => ({ rowId: i }));
+  const store = makeStore({ rows: big, total: 900 });
+  const env = makeEnv({ store, pane: makePane(store) });
+  env.sb.__zusagePluginState = { hostVersion: '0.0.0-gate-test' };
+  env.cfg.patches.bigSession = true;
+  env.f.sync();
+  await store.loadAllOlder();                     // 真拦一次（拦期在途窗从现在起 2 秒）
+  assert.equal(store.loadAllCalls.length, 0, 'harness sanity：被拦');
+  env.sb.__zuPatchDevBypass = false;              // 撤旁路：门卸下 → 补偿落在 2s 防抖定时器里
+  env.f.sync();
+  assert.equal(statusOf(env, 'bigSession').appliedState, 'unverified');
+  assert.equal(store.loadAllCalls.length, 0, '防抖期内还没补');
+  env.cfg.enabled = false;                        // 同一代内关总开关
+  env.f.sync();
+  env.clock.advance(2100);
+  await Promise.resolve();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(store.loadAllCalls.length >= 1, true, '关总开关没有丢掉这次补偿');
+});
+
+test('v505 bigSession 判定连续出错自禁用：拆层后同样补偿被拦的 store（此前只拆层不补）', async () => {
+  const big = Array.from({ length: 50 }, (_, i) => ({ rowId: i }));
+  const store = makeStore({ rows: big, total: 900 });
+  const origLao = store.loadAllOlder;
+  const env = makeEnv({ store, pane: makePane(store) });
+  env.cfg.patches.bigSession = true;
+  env.f.sync();
+  await store.loadAllOlder();                     // 真拦一次
+  assert.equal(store.loadAllCalls.length, 0, 'harness sanity：被拦');
+  Object.defineProperty(store, 'state', { get() { throw new Error('state getter boom'); }, configurable: true });
+  for (let i = 0; i < 8; i++) await store.loadAllOlder();   // 守卫判定异常 → 计一次错并放行原方法；第 8 次达阈值自禁用并拆层
+  assert.equal(store.loadAllCalls.length, 8, '判定异常期间原方法被放行 8 次');
+  assert.equal(store.loadAllOlder, origLao, '自禁用已把层拆掉');
+  const n = store.loadAllCalls.length;
+  env.f.sync();                                   // 同步看到自禁用态：补偿被拦的 store
+  assert.equal(statusOf(env, 'bigSession').appliedState, 'selfDisabled');
+  env.clock.advance(2100);
+  await Promise.resolve();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(store.loadAllCalls.length >= n + 1, true, '自禁用拆层后补偿被拦的 store');
+  const n2 = store.loadAllCalls.length;
+  env.cfg.patches.bigSession = false;
+  env.f.sync();
+  env.clock.advance(5000);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(store.loadAllCalls.length, n2, '补偿只做一次');
+});
+
 test('pace：首调豁免、滚动触发 + >3000 行 + 600ms 间隔才 skip；skip 不碰原方法', () => {
   const rows = Array.from({ length: 4000 }, (_, i) => ({ rowId: i }));
   const store = makeStore({ rows, total: 4000 });
@@ -1019,6 +1159,47 @@ test('状态型补丁过宿主验证门：宿主只登记了 throttle 时 adapti
   assert.equal(seen2.length, 1, '1s 尾随放行');
   env.clock.advance(0);
   assert.equal(env.clock.pending(), 0, '无残留定时器');
+});
+
+test('v505 旁路撤除后已在位的层随门卸下：throttle（复用路径）与 T1 定时器包装都还原并标 unverified，重新登记后可再装', () => {
+  /* 2026-11-30 真机验收实证：验收脚本异常收尾先撤了旁路，throttle 的包装留在了位、状态还是 applied——
+     zuPatchInstall 的复用分支先于验收门返回；T1 的门不过分支也只改状态、不卸包装。 */
+  const store = makeStore({ rows: [] });
+  const env = makeEnv({ store, pane: makePane(store) });
+  const VER = '0.0.0-gate-test';
+  env.sb.__zusagePluginState = { hostVersion: VER };
+  env.cfg.patches.throttle = true;
+  env.cfg.observations.timer = true;
+  const origSubscribe = store.subscribe, rawTimeout = env.sb.setTimeout;
+  env.f.sync();                                   // 旁路开着（夹具默认）：装上
+  assert.equal(statusOf(env, 'throttle').appliedState, 'applied');
+  assert.equal(statusOf(env, 'timer').appliedState, 'applied', 'harness sanity：T1 已装');
+  assert.notEqual(store.subscribe, origSubscribe);
+  assert.notEqual(env.sb.setTimeout, rawTimeout);
+  env.sb.__zuPatchDevBypass = false;              // 验收脚本收尾撤掉旁路，宿主没有登记
+  env.f.sync();
+  assert.equal(statusOf(env, 'throttle').appliedState, 'unverified');
+  assert.equal(statusOf(env, 'throttle').reason, 'host-unverified');
+  assert.equal(statusOf(env, 'timer').appliedState, 'unverified');
+  assert.equal(statusOf(env, 'timer').reason, 'host-unverified');
+  assert.equal(store.subscribe, origSubscribe, 'throttle 包装撤回原引用');
+  assert.equal(store.__zuPatch_throttle, undefined, 'marker 清掉');
+  assert.equal(env.sb.setTimeout, rawTimeout, 'T1 包装撤回原定时器');
+  assert.equal(env.f.timerProbeState().installed, false);
+  // 重新登记：同一环境再 sync 即装回
+  env.sb.__zuPatchDevBypass = true;
+  assert.equal(env.f.hostsVerify(VER, ['throttle', 'timer']), true);
+  env.sb.__zuPatchDevBypass = false;
+  env.f.sync();
+  assert.equal(statusOf(env, 'throttle').appliedState, 'applied');
+  assert.equal(statusOf(env, 'timer').appliedState, 'applied');
+  assert.notEqual(store.subscribe, origSubscribe);
+  assert.notEqual(env.sb.setTimeout, rawTimeout);
+  env.cfg.patches.throttle = false;
+  env.cfg.observations.timer = false;
+  env.f.sync();
+  assert.equal(store.subscribe, origSubscribe, '收尾：store 回原引用');
+  assert.equal(env.sb.setTimeout, rawTimeout, '收尾：定时器回原引用');
 });
 
 test('switchGuard 未过宿主验证门：不因它挂 sid 探针；登记后依赖缺失仍保留探针', () => {
@@ -2106,7 +2287,16 @@ test('P16 切预设只写模式与补丁：载荷键不含预算键，切后 thr
   assert.deepEqual(budgetKeys(), before, 'custom 切换同样不动预算键');
   writes.length = 0;
   env.sb.zuRcSetModeApply('balanced');
-  assert.equal(writes.length, 0, 'balanced 验收前不可选：到达即忽略，不写配置');
+  assert.equal(writes.length, 0, '当前 ZCode 版本没有验收记录（注册表分片缺席同按未验收）：到达即忽略，不写配置');
+  env.sb.zuPatchBalancedAvailable = () => true;   // v505：当前 ZCode 版本有已验收常规项
+  env.sb.zuRcSetModeApply('balanced');
+  assert.equal(writes.length, 1, '已验收宿主上 balanced 预设写一次');
+  assert.deepEqual(writes[0], { protectionMode: 'balanced' }, '只写模式：补丁取值由配置注册表切 balanced 时按验收表决定');
+  assert.deepEqual(budgetKeys(), before, 'balanced 切换同样不动预算键');
+  writes.length = 0;
+  env.sb.zuPatchBalancedAvailable = () => { throw new Error('boom'); };
+  env.sb.zuRcSetModeApply('balanced');
+  assert.equal(writes.length, 0, '读验收表出错按不可选处理，不写配置');
 });
 
 /* ---- 模块同步的第二个触发点：对账拍（2026-11-29 真机验收后的夹具实验） ----

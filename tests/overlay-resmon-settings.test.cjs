@@ -116,6 +116,8 @@ function mkctx(over = {}) {
     zuPatchStatus: () => (over.patchStatus || []),
     zuPatchConflict: () => (over.conflict || null),
     zuPatchRebaseline: over.rebaseline,   /* §F 第 4 步出口（补丁注册表分片提供；缺省=缺席） */
+    zuPatchBalancedAvailable: over.balancedAvailable === undefined ? undefined
+      : (typeof over.balancedAvailable === "function" ? over.balancedAvailable : () => !!over.balancedAvailable),   /* v505：均衡预设在当前 ZCode 版本是否可选（缺省=分片缺席，按不可选） */
     zuPatchRestoreAll: (reason) => { calls.restoreAll.push(reason); },
     zuRcLagfixDetect: () => (over.lagfix !== undefined ? over.lagfix : null),
     zuRcMigratePreviewHtml: (raw) => (over.migratePreview || (raw ? '<table data-migrate="1">映射表</table>' : '')),
@@ -264,13 +266,16 @@ test('observe 子 Tab 控件齐全：只读总开关/周期 1-30/帧阈值/15 �
   assert.ok(html.includes('不读会话正文') || html.includes('只读'));
 });
 
-test('optimize 子 Tab 控件齐全：三预设(balanced 禁用)/通知窗口/13 补丁/冲突横幅条件/一键还原', () => {
+test('optimize 子 Tab 控件齐全：三预设(未验收宿主下 balanced 禁用并写明原因)/通知窗口/13 补丁/冲突横幅条件/一键还原', () => {
   const { ctx } = mkctx();
   setTabLS(ctx, 'optimize');
   const html = ctx.zuRcSetHtml();
   assert.ok((html.match(/zu-rc-preset/g) || []).length >= 3);
   for (const m of ['observe', 'balanced', 'custom']) assert.ok(html.includes('data-zu-rc-mode="' + m + '"'));
-  assert.ok(/data-zu-rc-mode="balanced"[^>]*disabled/.test(html));
+  assert.ok(/data-zu-rc-mode="balanced"[^>]*disabled/.test(html), '当前 ZCode 版本没有验收记录：均衡禁用');
+  assert.ok(/data-zu-rc-mode="balanced"[^>]*data-zu-rc-balanced="unverified"/.test(html), '卡面标记=未验收');
+  assert.ok(html.slice(html.indexOf('data-zu-rc-mode="balanced"')).split('</button>')[0].includes('当前 ZCode 版本未验收'), '原因直接写在卡面上');
+  assert.ok(!/data-zu-rc-mode="(observe|custom)"[^>]*disabled/.test(html), '总开关开着时另外两张卡可选');
   assert.ok(html.includes('data-zu-rc-num="throttleMs"'));
   for (const id of PATCH_IDS) assert.ok(html.includes('data-zu-rc-patch="' + id + '"'), 'patch ' + id);
   assert.ok(html.includes('data-zu-rc-act="restore"'));
@@ -564,10 +569,54 @@ test('click 预设：observe 强制全关；custom 恢复快照', () => {
   assert.equal(p.protectionMode, 'custom');
   assert.equal(p.patches.throttle, true);
   assert.equal(p.patches.adaptive, true);
-  // balanced 禁用：click 无写入
+  // 当前 ZCode 版本没有验收记录（注册表分片缺席）：均衡卡片禁用，click 无写入
   const n = calls.setCfg.length;
   ctx.zuRcSetClick(preset('balanced'));
   assert.equal(calls.setCfg.length, n);
+});
+
+test('v505 均衡预设随 ZCode 版本验收记录放开：已验收时可选、点击只写模式；总开关关闭时仍禁用；中英文案与卡面标记', () => {
+  // 已验收：卡片可选、标记 ready、卡面说明只开已验收的优化
+  const ready = mkctx({ balancedAvailable: true });
+  setTabLS(ready.ctx, 'optimize');
+  let html = ready.ctx.zuRcSetHtml();
+  const balCard = () => { const i = html.indexOf('data-zu-rc-mode="balanced"'); return html.slice(html.lastIndexOf('<button', i)).split('</button>')[0]; };   // 整张均衡卡片（从它的 <button 起到 </button>）
+  assert.ok(!/data-zu-rc-mode="balanced"[^>]*disabled/.test(html), '已验收宿主上均衡可选');
+  assert.ok(/data-zu-rc-mode="balanced"[^>]*data-zu-rc-balanced="ready"/.test(html));
+  assert.ok(balCard().includes('只开当前 ZCode 已验收的优化'), '卡面写明只开已验收的优化');
+  assert.ok(/title="一键开启在当前 ZCode 版本上通过真机验收的常规优化/.test(balCard()), 'title 给完整说明');
+  // 点击：只写 protectionMode（补丁取值由配置注册表按验收表决定）
+  const preset = (mode) => elStub({ attrs: { 'data-zu-rc-mode': mode }, closestFn: (sel) => (sel === '.zu-rc-preset' ? elStub({ attrs: { 'data-zu-rc-mode': mode } }) : null) });
+  ready.ctx.zuRcSetClick(preset('balanced'));
+  assert.deepEqual(j(ready.calls.setCfg.at(-1)), { protectionMode: 'balanced' });
+  // 英文界面
+  const en = mkctx({ balancedAvailable: true, state: { lang: 'en' } });
+  setTabLS(en.ctx, 'optimize');
+  html = en.ctx.zuRcSetHtml();
+  assert.ok(/title="Turn on the regular optimizations that passed real-host acceptance on this ZCode build/.test(balCard()));
+  assert.ok(balCard().includes('Only items verified on this ZCode build'));
+  // 未验收：禁用并写明原因，中英各一
+  const zh = mkctx({ balancedAvailable: false });
+  setTabLS(zh.ctx, 'optimize');
+  html = zh.ctx.zuRcSetHtml();
+  assert.ok(/data-zu-rc-mode="balanced"[^>]*disabled/.test(html));
+  assert.ok(balCard().includes('当前 ZCode 版本未验收'));
+  assert.ok(/title="均衡只提供在当前 ZCode 版本上通过真机验收的常规优化/.test(balCard()));
+  zh.ctx.zuRcSetClick(preset('balanced'));
+  assert.equal(zh.calls.setCfg.length, 0, '未验收宿主上即使事件绕过 disabled 到达也不写配置');
+  const en2 = mkctx({ balancedAvailable: false, state: { lang: 'en' } });
+  setTabLS(en2.ctx, 'optimize');
+  html = en2.ctx.zuRcSetHtml();
+  assert.ok(balCard().includes('Not verified on this ZCode build yet'));
+  // 总开关关闭：已验收宿主上三张卡也全部禁用
+  const off = mkctx({ balancedAvailable: true, cfg: Object.assign(defaultCfg(), { enabled: false }) });
+  setTabLS(off.ctx, 'optimize');
+  html = off.ctx.zuRcSetHtml();
+  for (const m of ['observe', 'balanced', 'custom']) assert.ok(new RegExp('data-zu-rc-mode="' + m + '"[^>]*disabled').test(html), m + ' 总开关关闭时禁用');
+  // 验收表读取出错：按不可选
+  const boom = mkctx({ balancedAvailable: () => { throw new Error('boom'); } });
+  setTabLS(boom.ctx, 'optimize');
+  assert.ok(/data-zu-rc-mode="balanced"[^>]*disabled/.test(boom.ctx.zuRcSetHtml()));
 });
 
 test('click 上下移与键盘辅助：首/尾不动，移动后 movesel 保持当前项；act moveup 读 movesel', () => {

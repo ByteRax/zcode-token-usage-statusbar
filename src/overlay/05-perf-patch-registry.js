@@ -10,11 +10,18 @@
  *   ⑤ 期望（配置 requestedEnabled）与实际（appliedState）分离；外部 lagfix 冲突 fail-closed。
  * 进程级单例锚 window.__zuPatchRegistry：热重载重注入时探测旧代并 restoreAll 后接管，避免新旧两层并存。 */
 
-/* 宿主/插件版本 → 已通过真机验收的补丁 id 列表。初始为空：任何宿主版本上的补丁默认
- * unverified 不安装；集成者完成 phase0/06 §5 的验收后，把通过的常规项 id 填进对应版本
- * （或运行期经 zuPatchHostsVerify 登记，两条路等效）。bigSession 永不进均衡，但可登记为
- * 「已验证」供自定义模式放行；四项实验与 T1 只走逐项显式开启 + 本表放行。 */
-var ZU_PATCH_VERIFIED_HOSTS = {};
+/* 宿主（ZCode）版本 → 已通过真机验收的补丁 id 列表。键只有宿主版本一种（由主进程随插件状态
+ * 下发，见 zuPatchHostVersion）：不在表内的宿主版本上补丁默认 unverified 不安装；宿主升级后
+ * 新版本不在表内即自动回到 unverified。把验收通过的 id 填进对应版本（或验收期经
+ * zuPatchHostsVerify 登记，两条路等效）。bigSession 永不进均衡，但可登记为「已验证」供
+ * 自定义模式放行；四项实验与 T1 只走逐项显式开启 + 本表放行。各版本登记了什么、依据哪次
+ * 验收，见 specs/perf-patches.md §D。 */
+var ZU_PATCH_VERIFIED_HOSTS = {
+  /* 2026-11-30 真机验收通过（ZCode 4.0.0 / Electron 44.7.0，macOS，Apple Silicon）。七项常规优化在主窗口
+   * 真实会话上逐项验过：装得上、行为与规格一致、关得净、热重载单层接管；开与关的帧指标持平。
+   * mask 不登记：这个版本的时间线没有 mask-image，补丁是空操作。 */
+  "4.0.0": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
+};
 
 var ZU_PATCH_MARKER_KEY = "__zuPatch_";          // 目标上的标记前缀：__zuPatch_<patchId>
 var ZU_PATCH_REGULAR_IDS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus"];
@@ -25,7 +32,6 @@ var ZU_PATCH_STATUS = {};           // patchId → {patchId, requestedEnabled, a
 var ZU_PATCH_REG = {};              // patchId → 安装记录 {patchId, owner, target, method, kind, orig, wrapped, hadOwn, gen, dependencies, appliedAt}
 var ZU_PATCH_EXTERNAL = null;       // null | { since, signals: [] }——外部 lagfix 冲突态
 var ZU_PATCH_GEN = 1;               // 安装代际：还原/换代 +1，旧闭包入口按 gen 直通
-var ZU_PATCH_HOST_VER = "";         // 当前宿主版本缓存（由验证门解析；zuPatchBalancedSet 只读缓存、不做宿主访问）
 var ZU_PATCH_FACADE = null;         // window.__zuPatchRegistry 锚（惰性创建）
 var ZU_PATCH_BOOTED = false;
 
@@ -60,26 +66,22 @@ function zuPatchFault(where) {
 }
 
 /* ---- 宿主版本与验证门 ----------------------------------------------------
- * 宿主版本读 window.__zusagePluginState（主桥随插件状态推送；宿主版本字段缺席时退回
- * 插件运行版本 currentVersion，它唯一确定被验收的渲染链组合）。拿不到 → ""（未登记）。 */
+ * 宿主版本读 window.__zusagePluginState.hostVersion（主进程 inject-main 的 pushPluginState 随
+ * 插件状态推送 app.getVersion()）。拿不到 → ""（未登记）：不再回退到插件运行版本——验收表的
+ * 键只有宿主版本一种，旧主进程（不推送该字段）上按未登记处理，补丁一律 unverified。 */
 function zuPatchHostVersion() {
   try {
     var st = window.__zusagePluginState;
-    if (st && typeof st === "object") {
-      if (typeof st.hostVersion === "string" && st.hostVersion) return st.hostVersion;
-      if (typeof st.currentVersion === "string" && st.currentVersion) return st.currentVersion;
-    }
+    if (st && typeof st === "object" && typeof st.hostVersion === "string" && st.hostVersion) return st.hostVersion;
   } catch (e) { }
   return "";
 }
 
-/* 验证门：当前宿主版本不在已验证表内的补丁拒绝安装（unverified），除非开发验收专用旁路
- * window.__zuPatchDevBypass === true（仅供真机验证安装链，不出现在任何 UI）。副作用仅限
- * 刷新宿主版本缓存。 */
+/* 验证门：当前宿主版本不在已验收表内的补丁拒绝安装（unverified），除非开发验收专用旁路
+ * window.__zuPatchDevBypass === true（仅供真机验证安装链，不出现在任何 UI）。 */
 function zuPatchHostVerified(patchId) {
-  ZU_PATCH_HOST_VER = zuPatchHostVersion();
   try { if (window.__zuPatchDevBypass === true) return true; } catch (e) { }
-  var list = ZU_PATCH_VERIFIED_HOSTS[ZU_PATCH_HOST_VER];
+  var list = ZU_PATCH_VERIFIED_HOSTS[zuPatchHostVersion()];
   return !!list && list.indexOf(patchId) >= 0;
 }
 
@@ -99,14 +101,15 @@ function zuPatchHostsVerify(version, patchIds) {
 }
 
 /* 均衡预设集合（冻结补充接口）：返回 { patchId: bool }，只含 9 个常规 id，表示「当前宿主
- * 已通过真机验证的常规项」。只读缓存版本键（ZU_PATCH_HOST_VER，由验证门/同步解析），本函数
- * 无副作用、无任何宿主访问。未验证宿主 → 全 false；bigSession 永不为 true（改变目录语义，
- * plans/03 §2「需显式选择」）。配置注册表（zuRcSetCfg）在 protectionMode 切 balanced 时用它
- * 决定 patches.* 的取值，本模块不回写配置。 */
+ * 已通过真机验收的常规项」。每次调用现读宿主版本（只读 window.__zusagePluginState，不做
+ * 宿主访问、无副作用）——不经过任何缓存，主进程推送到达前后、页面刚注入时读到的都是当下
+ * 真值（此前依赖验证门刷新的版本缓存，没有补丁走过验证门时缓存为空，均衡集合恒为空集）。
+ * 未验收宿主 → 全 false；bigSession 永不为 true（改变目录语义，须显式选择）。配置注册表
+ * （zuRcSetCfg）在 protectionMode 切 balanced 时用它决定 patches.* 的取值，本模块不回写配置。 */
 function zuPatchBalancedSet() {
   var out = {};
   for (var i = 0; i < ZU_PATCH_REGULAR_IDS.length; i++) out[ZU_PATCH_REGULAR_IDS[i]] = false;
-  var list = ZU_PATCH_VERIFIED_HOSTS[ZU_PATCH_HOST_VER];
+  var list = ZU_PATCH_VERIFIED_HOSTS[zuPatchHostVersion()];
   if (list && typeof list.length === "number") {
     for (var j = 0; j < list.length; j++) {
       var id = list[j];
@@ -115,6 +118,14 @@ function zuPatchBalancedSet() {
     }
   }
   return out;
+}
+
+/* 均衡预设在当前宿主是否可选：至少一项常规项（bigSession 除外）在当前宿主版本登记为已验收。
+ * 设置页据此决定「均衡」卡片可用还是禁用并说明原因；ZCode 升级到未登记版本时自动回到禁用。 */
+function zuPatchBalancedAvailable() {
+  var set = zuPatchBalancedSet();
+  for (var id in set) if (Object.prototype.hasOwnProperty.call(set, id) && set[id] === true) return true;
+  return false;
 }
 
 /* ---- 状态表：期望（requestedEnabled，配置侧写入）与实际（appliedState，本注册表写入）分离 ---- */
@@ -225,9 +236,17 @@ function zuPatchInstall(spec) {
     if (mkRaw && mkRaw.method === method && mkRaw.target === target) marker = mkRaw;
   } catch (e) { marker = null; }
 
-  /* ① 复用：目标方法仍指向本注册表的 wrapped 且 marker 一致（同 LO 复用三条件）。 */
+  /* ① 复用：目标方法仍指向本注册表的 wrapped 且 marker 一致（同 LO 复用三条件）。
+     v505：已在位的层每次同步同样过宿主验收门——此前复用分支先于第 ⑤ 步返回，经开发旁路装上的
+     补丁在旁路撤除后仍是 applied、包装不卸（2026-11-30 真机验收实证：验收脚本异常收尾后
+     throttle 留在位）。门不过即还原自己的包装并标 unverified，与首装拒绝同一口径。 */
   if (prev && prev.wrapped && prev.target === target && prev.method === method && target[method] === prev.wrapped
     && marker && marker.wrapped === prev.wrapped) {
+    if (!zuPatchHostVerified(id)) {
+      zuPatchRestore(id);
+      zuPatchStatusState(id, "unverified", "host-unverified");
+      return zuPatchStatusSnapshot(id);
+    }
     prev.owner = spec.owner || prev.owner;
     if (spec.dependencies) prev.dependencies = spec.dependencies;
     zuPatchStatusState(id, "applied", "");
@@ -465,7 +484,7 @@ function zuPatchBoot() {
       install: zuPatchInstall, restore: zuPatchRestore, restoreAll: zuPatchRestoreAll,
       status: zuPatchStatus, sync: function () { try { return zuPatchSync(); } catch (e) { zuPatchFault("facade:sync"); return null; } },
       external: zuPatchExternal, conflict: zuPatchConflict, dispose: zuPatchDispose,
-      balancedSet: zuPatchBalancedSet,
+      balancedSet: zuPatchBalancedSet, balancedAvailable: zuPatchBalancedAvailable, hostVersion: zuPatchHostVersion,
       wrapSignals: function () { try { return zuPatchWrapSignals(); } catch (e) { return [{ kind: "probe-error" }]; } },
       timerProbeState: function () { try { return zuPatchTimerProbeState(); } catch (e) { return { installed: false, lost: true }; } },
       hostsVerify: zuPatchHostsVerify, hostVerified: zuPatchHostVerified,

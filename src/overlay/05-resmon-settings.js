@@ -135,6 +135,11 @@ function zuRcSetCfgSafe() {
   return base;
 }
 function zuRcSetOn(v) { return v === 1 || v === true; }
+/* 均衡预设在当前 ZCode 版本是否可选：注册表分片的 zuPatchBalancedAvailable（当前宿主版本至少一项
+ * 常规项登记为已验收）。分片缺席（切片沙箱）或读取出错一律按不可选——宁可不放开。 */
+function zuRcSetBalancedAvailable() {
+  try { return typeof zuPatchBalancedAvailable === "function" ? zuPatchBalancedAvailable() === true : false; } catch (e) { return false; }
+}
 function zuRcSetMaster() {
   var c = zuRcSetCfgSafe();   // 总开关 = cfg.enabled；与状态条「系统状态」格的开关（state.show.sysmon）无关
   return !!(c && c.enabled === true);
@@ -640,15 +645,24 @@ function zuRcSetOptimizeHtml(c) {
       zuRcSetBtn("", 'data-zu-rc-act="conflict"', L("查看", "Details"), false, "conflictdetail") + "</div>";
   }
   h += '<div class="zu-rc-presets">';
+  /* 均衡卡片随当前 ZCode 版本的验收记录放开或禁用（v505）：原因直接写在卡面上，title 给完整说明 */
+  var balOk = zuRcSetBalancedAvailable();
   var presets = [
-    ["observe", "仅观测", "Observe-only", "默认 · 不接管宿主", "Default · never takes over the host"],
-    ["balanced", "均衡", "Balanced", "验收通过前不可选", "Unavailable until acceptance passes"],
-    ["custom", "自定义", "Custom", "逐项启用", "Enable per item"]
+    ["observe", "仅观测", "Observe-only", "默认 · 不接管宿主", "Default · never takes over the host", ""],
+    ["balanced", "均衡", "Balanced",
+      balOk ? "只开当前 ZCode 已验收的优化" : "当前 ZCode 版本未验收",
+      balOk ? "Only items verified on this ZCode build" : "Not verified on this ZCode build yet",
+      balOk ? L("一键开启在当前 ZCode 版本上通过真机验收的常规优化；实验项与大历史拦截仍需逐项手动开启。ZCode 升级后要重新验收才可再选。",
+                "Turn on the regular optimizations that passed real-host acceptance on this ZCode build; experimental items and the large-history guard still need enabling one by one. A new ZCode build needs re-acceptance first.")
+            : L("均衡只提供在当前 ZCode 版本上通过真机验收的常规优化；当前版本还没有验收记录，暂不可选。",
+                "Balanced only offers regular optimizations that passed real-host acceptance on this ZCode build; this build has no acceptance record yet.")],
+    ["custom", "自定义", "Custom", "逐项启用", "Enable per item", ""]
   ];
   for (var i = 0; i < presets.length; i++) {
-    var p = presets[i], on = mode === p[0], dis = !master || p[0] === "balanced";
+    var p = presets[i], on = mode === p[0], dis = !master || (p[0] === "balanced" && !balOk);
     h += '<button type="button" class="zu-rc-preset' + (on ? " zu-rc-on" : "") + '" data-zu-rc-mode="' + p[0] + '" data-zu-rc-fid="mode:' + p[0] + '"' +
-      (dis ? " disabled" : "") + ' aria-pressed="' + (on ? "true" : "false") + '"' + (p[0] === "balanced" ? ' title="' + zuRcSetEsc(L("均衡预需在真实宿主通过安全与收益验收；验收前保持禁用。", "Balanced requires safety/benefit acceptance on the real host; it stays disabled until then.")) + '"' : "") + ">" +
+      (p[0] === "balanced" ? ' data-zu-rc-balanced="' + (balOk ? "ready" : "unverified") + '"' : "") +
+      (dis ? " disabled" : "") + ' aria-pressed="' + (on ? "true" : "false") + '"' + (p[5] ? ' title="' + zuRcSetEsc(p[5]) + '"' : "") + ">" +
       '<span class="zu-rc-preset-head"><b>' + L(p[1], p[2]) + "</b>" + (on ? '<span class="zu-rc-blue">✓</span>' : "") + "</span>" +
       '<span class="zu-rc-preset-desc">' + L(p[3], p[4]) + "</span></button>";
   }
@@ -1180,8 +1194,12 @@ function zuRcSetModeApply(mode) {
   } else if (mode === "custom") {
     var snap = (c.customPatchSnapshot && typeof c.customPatchSnapshot === "object") ? c.customPatchSnapshot : {};
     zuRcSetApply({ protectionMode: "custom", patches: zuRcSetShallowCopy(snap) });
+  } else if (mode === "balanced") {
+    /* v505：当前 ZCode 版本有已验收常规项才可选；配置注册表切 balanced 时取 zuPatchBalancedSet()。
+       到达这里但当前宿主未验收（卡片已禁用；或宿主升级后旧页面残留的点击）→ 忽略，不写配置 */
+    if (!zuRcSetBalancedAvailable()) return;
+    zuRcSetApply({ protectionMode: "balanced" });
   }
-  /* balanced 验收前不可选（08 §9.2），UI 已禁用；到达此处即忽略 */
 }
 function zuRcSetMove(id, delta, el) {
   var c = zuRcSetCfgSafe();
