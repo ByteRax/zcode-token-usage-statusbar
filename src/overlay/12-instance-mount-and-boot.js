@@ -1496,6 +1496,8 @@
     instances.push(api);
     /* v509：设计 Token 样式表每 document 每代一份（specs/ui-design-system.md §3）；00-ui-a 分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuUiEnsureStyle === "function") zuUiEnsureStyle(document); } catch (e) { }
+    /* v512：任务侧栏「后台运行中」标识是进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/task-background-running-badge.md）；分片缺席的切片沙箱直接跳过 */
+    try { if (typeof zuTbrBoot === "function") zuTbrBoot(); } catch (e) { }
     applyBarTheme();
     refreshWants();
     return api;

@@ -117,8 +117,9 @@ class PluginPackageTests(unittest.TestCase):
         # 资源中心批增至 31（05-perf-observe/patch-registry/patches + 05-resmon-registry/report/settings/
         # store/tooltip/topbar/zz-boot 共 10 个进程级分片，specs/resource-performance-center.md §3）；
         # v509 设计系统底座增至 32（00-design-tokens 图标工厂分片）；v510 项目图标批增至 36
-        # （05-project-icons-{glyph,registry,store,ui}，specs/project-custom-icons.md §5.1）
-        self.assertEqual(len(parts), 36)
+        # （05-project-icons-{glyph,registry,store,ui}，specs/project-custom-icons.md §5.1）；
+        # v512 任务侧栏「后台运行中」标识增至 37（05-task-background-running，specs/task-background-running-badge.md）
+        self.assertEqual(len(parts), 37)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
