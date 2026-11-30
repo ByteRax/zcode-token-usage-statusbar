@@ -13,6 +13,13 @@ const { pathToFileURL } = require("url");
 const { getInjectSlice, sliceInject } = require("./helpers/overlay-extract.cjs");
 const SOURCE = fs.readFileSync(path.join(__dirname, "..", "inject-main.cjs"), "utf8");
 
+/* 宿主页夹具：窗口 URL 与 resourcesPath 必须同盘、带盘符（同 tests/inject-git-status.test.cjs 的 FX 写法）——
+ * 页门按 path.relative(resourcesPath, fileURLToPath(url)) 判内外，win32 下无盘符的 file:///client/… 解析成 UNC 路径。 */
+const FX = process.platform === "win32" ? path.resolve(path.sep, "client") : "/client";
+const HOST_PAGE = pathToFileURL(path.join(FX, "resources", "app", "out", "renderer", "index.html")).href;
+/* 同盘、同样是 file: 页面，但落在 resourcesPath 之外：页门按 path.relative 判「越出」，必须不读请求 */
+const OUTSIDE_PAGE = pathToFileURL(path.join(FX, "elsewhere", "index.html")).href;
+
 const HANDLERS = sliceInject("const QUOTA_DETAIL_LOCAL_KEYS", "\n/* 移动端推送开关");
 const PREFS_FN = sliceInject("function quotaDetailPrefs() {", "\nfunction clearRemoteRecovery()");
 const plain = (x) => JSON.parse(JSON.stringify(x));   // 沙箱 realm 对象转宿主 realm 再 deepEqual
@@ -49,7 +56,7 @@ function runHandlers({ quotaClient, cfg, spawnImpl, updateConfig, wc, manualTime
     },
     setImmediate, console,
   };
-  const target = wc || { isDestroyed: () => false, getURL: () => "file:///client/resources/app/out/renderer/index.html", id: 7 };
+  const target = wc || { isDestroyed: () => false, getURL: () => HOST_PAGE, id: 7 };
   vm.createContext(sandbox);
   vm.runInContext(PREFS_FN + "\n" + HANDLERS, sandbox);
   const call = (req) => sandbox.handleQuotaDetailRequest(req, target);
@@ -207,14 +214,15 @@ test("pollPluginRequests routes the quota-detail- prefix only with a requestId a
   const slice = getInjectSlice("pollPluginRequests");
   assert.ok(slice.indexOf('req.action.indexOf("quota-detail-") === 0') > 0, "前缀分支必须在切片内");
   for (const [req, url, expected] of [
-    [{ action: "quota-detail-caps", requestId: "qd-1" }, "file:///client/resources/app/out/renderer/index.html", "routed"],
-    [{ action: "quota-detail-caps" }, "file:///client/resources/app/out/renderer/index.html", "silent"],          // 无 requestId 无处投递
+    [{ action: "quota-detail-caps", requestId: "qd-1" }, HOST_PAGE, "routed"],
+    [{ action: "quota-detail-caps" }, HOST_PAGE, "silent"],          // 无 requestId 无处投递
     [{ action: "quota-detail-x", requestId: "qd-3" }, "https://evil.example/", "skipped"],                        // 外部网页不读请求
+    [{ action: "quota-detail-x", requestId: "qd-4" }, OUTSIDE_PAGE, "skipped"],                                   // file: 但越出 resourcesPath
   ]) {
     const routed = [], deliveries = [];
     const wc = { isDestroyed: () => false, getURL: () => url, executeJavaScript: async () => [req] };
     vm.runInNewContext(slice + "\npollPluginRequests();", {
-      path, console: { log: () => {} }, process: { platform: process.platform, resourcesPath: "/client/resources" },
+      path, console: { log: () => {} }, process: { platform: process.platform, resourcesPath: path.join(FX, "resources") },
       fileURLToPath: require("url").fileURLToPath, webContents: { getAllWebContents: () => [wc] },
       isMainWindowState: () => true,
       handleQuotaDetailRequest: (r) => { routed.push(r); return Promise.resolve(); },
@@ -227,9 +235,9 @@ test("pollPluginRequests routes the quota-detail- prefix only with a requestId a
   }
   /* 白名单外动作兜底不变 */
   const deliveries = [];
-  const wc = { isDestroyed: () => false, getURL: () => "file:///client/resources/app/out/renderer/index.html", executeJavaScript: async () => [{ action: "time-travel", requestId: "u" }] };
+  const wc = { isDestroyed: () => false, getURL: () => HOST_PAGE, executeJavaScript: async () => [{ action: "time-travel", requestId: "u" }] };
   vm.runInNewContext(slice + "\npollPluginRequests();", {
-    path, console: { log: () => {} }, process: { platform: process.platform, resourcesPath: "/client/resources" },
+    path, console: { log: () => {} }, process: { platform: process.platform, resourcesPath: path.join(FX, "resources") },
     fileURLToPath: require("url").fileURLToPath, webContents: { getAllWebContents: () => [wc] }, isMainWindowState: () => true,
     handleQuotaDetailRequest: () => Promise.resolve(),
     deliverPluginRequest: (w, id, result) => { deliveries.push({ id, result }); },
@@ -288,7 +296,7 @@ test("local action: a superseded query replies nothing even if its process close
   assert.deepEqual(env.deliveries.map((d) => d.requestId), ["new"], "只有新查询回包");
   assert.equal(inflight(env), 0, "在途表清空");
   // 窗口在查询在途时销毁：之后的 close 不回包，在途项不残留
-  const wc = { isDestroyed: () => false, getURL: () => "file:///client/resources/app/out/renderer/index.html", id: 9 };
+  const wc = { isDestroyed: () => false, getURL: () => HOST_PAGE, id: 9 };
   const env2 = runHandlers({ wc });
   void env2.call({ action: "quota-detail-local", requestId: "gone", kind: "tool", view: "summary" });
   assert.equal(env2.spawned.length, 1);

@@ -544,21 +544,23 @@ function zuRcRepLimits(out) {
 
 /* ---------------------------------------------------------------- HTML 视图 */
 
+/* v517：文字色走语义 Token——此前写的 --color-fg / --color-fg-subtle 在宿主 4.0.0 里并不存在，深色回退值在浅色主题下
+ * 原样生效（近白字压浅底，Windows 巡检 2026-12-01 真机核对宿主变量表）。Token 样式表缺席时回落宿主变量，再回落原值。 */
 function zuRcRepViewCss() {
   return '<style>' +
-    '.zu-rc-repv{font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.6;color:var(--color-fg,#e2e2e2);font-family:var(--font-sans,-apple-system,"Segoe UI","Noto Sans CJK SC",sans-serif)}' +
+    '.zu-rc-repv{font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.6;color:var(--zu-ui-c-text,var(--color-foreground,#e2e2e2));font-family:var(--font-sans,-apple-system,"Segoe UI","Noto Sans CJK SC",sans-serif)}' +
     '.zu-rc-repv pre{white-space:pre-wrap;font:11px/1.6 ui-monospace,Menlo,Consolas,"Noto Sans Mono CJK SC",monospace;background:var(--color-bg-subtle,rgba(127,127,127,.08));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(127,127,127,.35)));border-radius:7px;padding:12px;max-height:420px;overflow:auto;margin:8px 0}' +
     '.zu-rc-repv table{border-collapse:collapse;width:100%;margin:8px 0;font-variant-numeric:tabular-nums}' +
     '.zu-rc-repv th,.zu-rc-repv td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(127,127,127,.25)));vertical-align:top;overflow-wrap:anywhere;font-weight:inherit}' +
-    '.zu-rc-repv th{color:var(--color-fg-subtle,#a0a0a0);font-weight:400;font-size:10px;background:var(--color-bg-subtle,rgba(127,127,127,.07))}' +
+    '.zu-rc-repv th{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a0a0a0));font-weight:400;font-size:10px;background:var(--color-bg-subtle,rgba(127,127,127,.07))}' +
     '.zu-rc-repv .zu-rc-flag{display:flex;gap:7px;align-items:flex-start;border:1px solid var(--zu-ui-c-warning,var(--color-warning,#e5b94e));color:var(--zu-ui-c-warning,var(--color-warning,#e5b94e));border-radius:6px;padding:8px 10px;margin:8px 0}' +
-    '.zu-rc-repv .zu-rc-note{color:var(--color-fg-subtle,#a0a0a0);font-size:11px;margin:6px 0}' +
+    '.zu-rc-repv .zu-rc-note{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a0a0a0));font-size:11px;margin:6px 0}' +
     '.zu-rc-repv h4{font-size:13px;margin:14px 0 6px;font-weight:600}' +
     '.zu-rc-repv ul{margin:6px 0;padding-left:18px}' +
     '.zu-rc-repv li{margin:4px 0}' +
     '.zu-rc-repv .zu-rc-ok{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}' +
     '.zu-rc-repv .zu-rc-warn{color:var(--zu-ui-c-warning,var(--color-warning,#e5b94e))}' +
-    '.zu-rc-repv .zu-rc-dim{color:var(--color-fg-subtle,#a0a0a0)}' +
+    '.zu-rc-repv .zu-rc-dim{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a0a0a0))}' +
     '</style>';
 }
 

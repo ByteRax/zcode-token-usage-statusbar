@@ -263,6 +263,7 @@ const GOLD_FORMS = {
     'var(--color-foreground-subtle,#8d95a5)',
     'var(--color-foreground-subtle,#999)',
     'var(--color-foreground-subtle,#9ca3af)',
+    'var(--color-foreground-subtle,#a0a0a0)',
     'var(--color-foreground-subtle,#a1a1a1)',
     'var(--color-foreground-subtle,#a8aaae)',
     'var(--color-foreground-subtle,#aaa)',

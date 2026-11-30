@@ -26,6 +26,7 @@
 - 原生控件：按钮族高 28px、字号 14px、圆角 8px（`--radius-lg`）、1px 透明边框、无阴影；composer 输入 14/20。
 - 宿主层级：`z-10`、`z-20`（composer 外壳）、`9999`（toast）、`2147483647`（验证码容器）；100–9998 之间为空。
 - 各端主题来源不同：桌面浮层与宿主同文档，变量可达；扩展两页在沙箱里读不到宿主变量（`window.zcode.hostContext.theme` + `html[data-theme]` 分支 + 硬编码回退）；WorkBuddy 无主题检测、写死深色；移动远控页无宿主变量、无深浅切换。
+- 引用宿主未定义的变量等于写死回退值：深色主题下看不出来，浅色主题下不会翻转。浮层曾引用而宿主没有定义的变量名与存量见 §11.3。
 
 宿主升级后以上事实须重新核验（见「维护」）。
 
@@ -249,7 +250,7 @@ Phase 3（v516）追加：
 
 - **结构性统一未做**：设置分区的标题行外壳、弹框（模型拉取、词包编辑、额度明细、`zuConfirm`）的标题 / 关闭 / 滚动区外壳、Tab 与分段控件、Chip 外壳。各组件的尺寸、断点、迟滞与状态机仍以各自规格为准。
 - **宿主变量名对不上 Token 的引用 135 处、19 个变量，未包装**。其中 11 个宿主里确实存在、只是注册表还没有对应 Token：`--color-popover-border` 64、`--color-surface-hover` 19、`--color-surface` 9、`--color-accent` 5、`--color-popover-foreground` 4、`--color-secondary` 3、`--color-selected` 2、`--color-card-border` 2、`--color-remote-foreground-muted` 2、`--color-tooltip-tag` 1、`--color-menu` 1。补 Token 时回退值取宿主深色权威值，并按 §2.2 核对语义。
-- **宿主里不存在的变量名 8 个、23 处**，现在恒取各自的回退字面量：`--color-muted-foreground` 5、`--color-error` 5、`--color-fg-subtle` 3、`--color-background-secondary` 3、`--color-bg-subtle` 2、`--color-secondary-hover` 2、`--color-focus-ring` 2、`--color-fg` 1。语义明确的（`error` → danger、`focus-ring` → focus、`fg` / `fg-subtle` / `muted-foreground` → 次要文字）可以在逐处核对桌面对比度后迁到对应 Token；`background-secondary` / `bg-subtle` / `secondary-hover` 语义有歧义，先定口径。
+- **宿主里不存在的变量名**：v516 时 8 个变量 23 处，恒取各自的回退字面量。v517 把语义明确的三种共 9 处迁到了 Token：`--color-fg` 1、`--color-fg-subtle` 3、`--color-muted-foreground` 5（资源中心报告类视图 `.zu-rc-repv` 与项目图标 picker 的文字色，改经 `c-text` / `c-text-subtle`；浅色主题下此前沿用深色回退值，Windows 巡检真机实测）。**仍恒取回退字面量的 14 处、5 个变量**：`--color-error` 5、`--color-background-secondary` 3、`--color-bg-subtle` 2、`--color-secondary-hover` 2、`--color-focus-ring` 2。`error` → danger、`focus-ring` → focus 可在逐处核对桌面对比度后迁到对应 Token；`background-secondary` / `bg-subtle` / `secondary-hover` 语义有歧义，先定口径。
 - **同一个 Token 的内层回退写法不统一**：157 对里 `--zu-ui-c-border` 一个 Token 就有 21 种回退字面量、`--zu-ui-c-text-subtle` 16 种。这是迁移前各面板各自兜底、浅色主题覆盖行各写一套的原样保留；统一回退会改桌面取值，需按面板逐个验收。规则测试的形态快照是这份债务的完整清单。
 
 ## 12. 数字格式化契约（Phase 2）

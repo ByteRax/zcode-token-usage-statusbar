@@ -1261,6 +1261,8 @@ test('记录表列宽：内容 em + 16px 内边距、显式 border-box、无定�
   assert.ok(!/\.zu-qd-rtable th:nth-child\(\d\)\{width:\d+px\}/.test(DIALOG), '记录表没有定宽像素列');
   assert.ok(!/\.zu-qd-rtable th:nth-child\(\d\)\{width:[\d.]+em\}/.test(DIALOG), '记录表没有裸 em 列（裸 em 不含内边距，同样会截断）');
   assert.ok(DIALOG.includes('@container (max-width:35.5em){.zu-qd-rtable thead{display:none}'), '列表化阈值用 em，随界面字号缩放');
+  /* v517：Tab 行横向滚动的窄容器档要带 scrollbar-width:thin——Windows 经典滚动条会在 Tab 行下多出约 17px 横条（macOS 覆盖式不可见） */
+  assert.ok(DIALOG.includes('.zu-qd-tabs{overflow-x:auto;flex-wrap:nowrap;scrollbar-width:thin}'), 'Tab 行窄容器档声明细滚动条');
   assert.ok(!/\.zu-qd-table th:nth-child/.test(DIALOG), '基础表类不挂列宽（否则串到对照表）');
 });
 

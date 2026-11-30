@@ -163,6 +163,7 @@
       el.setAttribute("aria-label", L("额度重置卡 ", "Quota reset cards ") + txt);
       var cls = "zu-ctxrst " + v.band + (v.countdown ? " zu-rst-cd" : "");
       if (el.className !== cls) el.className = cls;
+      syncCtxLite(el, bar.classList.contains("zu-light"));   // v517：徽标自带浅色标记（迁出按钮后祖先标记够不着，浅色规则另认自带标记）
       el.__zuR = v;
       if (rstTipFor === el) showRstTip(el);   // 悬停时随数据及到期状态刷新；内容签名不变不重建
     }
