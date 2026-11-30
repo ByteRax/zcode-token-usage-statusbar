@@ -240,14 +240,14 @@
       ".zu-sv3-root .zu-hm-cell.zu-hm-fut{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));opacity:.7;background:rgba(255,255,255,.02)}" +
       ".zu-light .zu-sv3-root .zu-hm-cell.zu-hm-fut{background:rgba(0,0,0,.02)}" +
       /* 有记录日：档位色 22% 混卡片底（V2 v294 对比度结论沿用）；今天=1.5px 内描边 */
-      ".zu-sv3-root .zu-hm-cell.zu-hm-data{background:color-mix(in srgb,currentColor 22%,var(--color-popover,#1c212b))}" +
+      ".zu-sv3-root .zu-hm-cell.zu-hm-data{background:color-mix(in srgb,currentColor 22%,var(--zu-ui-c-surface-alt,var(--color-popover,#1c212b)))}" +
       ".zu-sv3-root .zu-hm-cell.zu-hm-today{box-shadow:inset 0 0 0 1.5px var(--color-popover-border,rgba(255,255,255,.4))}" +
       ".zu-sv3-root .zu-hm-cell:hover{filter:brightness(1.07)}" +
-      ".zu-sv3-root .zu-hm-cell:focus-visible{outline:2px solid var(--color-brand,#a3cfff);outline-offset:1px}" +
+      ".zu-sv3-root .zu-hm-cell:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
       ".zu-sv3-root .zu3-hd{display:flex;align-items:flex-start;justify-content:space-between;gap:2px;min-height:0}" +
-      ".zu-sv3-root .zu3-d{flex:0 0 auto;font-size:8px;line-height:1;font-weight:500;color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+      ".zu-sv3-root .zu3-d{flex:0 0 auto;font-size:8px;line-height:1;font-weight:500;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
       ".zu-sv3-root .zu3-v{flex:0 0 auto;font-size:9px;line-height:1.1;font-weight:600;font-variant-numeric:tabular-nums;" +
-        "color:var(--color-tooltip-foreground,#fff);white-space:nowrap;overflow:hidden}" +
+        "color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fff));white-space:nowrap;overflow:hidden}" +
       /* ---------- hist（.zu3-hh）：行=星期 7 行、列=周（column-major），横滚 ----------
        * v387 §11.6 列宽帽：minmax(34px,64px) 取代无限 1fr——短跨度（≤26 周）列数少
        * 时不再把少数周列拉成超宽格。v388 §12.6 列数分档对齐：≤14 列（短历史）根挂
@@ -306,8 +306,8 @@
         "border-radius:9px;padding:8px 10px;gap:2px}" +
       ".zu-sv3-root .zu3-dchd{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0}" +
       ".zu-sv3-root .zu3-dcd{font-size:15px;line-height:1.1;font-weight:600;font-variant-numeric:tabular-nums;" +
-        "color:var(--color-tooltip-foreground,#fff)}" +
-      ".zu-sv3-root .zu3-dcw{font-size:9px;line-height:1.2;color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+        "color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fff))}" +
+      ".zu-sv3-root .zu3-dcw{font-size:9px;line-height:1.2;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
       ".zu-sv3-root .zu3-dcv{font-size:18px;line-height:1.1;font-weight:600;font-variant-numeric:tabular-nums;" +
         "white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
       /* v395 §18.2：.zu3-dcnone「无记录」轻字退役——空日只留日期/星期+低对比底 */
@@ -334,7 +334,7 @@
       /* ---------- 共用：模型色点 / 空态（图例行样式已随 v388 §12.6 删除） ---------- */
       ".zu-sv3-root .zu3-mdots,.zu-sv-portal .zu3-mdots{display:inline-flex;align-items:center;gap:2px;flex:0 0 auto}" +
       ".zu-sv3-root .zu3-mdot,.zu-sv-portal .zu3-mdot{width:6px;height:6px;border-radius:50%;display:inline-block;flex:0 0 auto}" +
-      ".zu-sv3-root .zu3-mmore,.zu-sv-portal .zu3-mmore{font-size:7px;line-height:1;color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+      ".zu-sv3-root .zu3-mmore,.zu-sv-portal .zu3-mmore{font-size:7px;line-height:1;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
       ".zu-sv3-root .zu3-empty{flex:1;display:flex;align-items:center;justify-content:center;" +
         "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:11px}" +
       /* ---------- 日悬停卡（body 级 Portal 内，.zu-sv3-card 全自持样式） ---------- */
@@ -365,7 +365,7 @@
       ".zu-sv3-root .zu3-hm-grid .zu3-vwrap,.zu-sv3-root .zu3-hh-mo .zu3-hh-grid .zu3-vwrap{margin:auto 0}" +
       ".zu-sv3-root .zu3-tk{flex:0 0 auto;max-width:100%;font-size:8px;line-height:1.15;font-weight:500;" +
         "font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" +
-        "color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
       ".zu-sv3-root .zu3-cal .zu3-tk{font-size:9px}" +
       ".zu-sv3-root .zu3-hh-grid .zu3-tk{font-size:7px}" +
       /* 分档：日历格（.zu3-hm-grid，本月/全部日历共用，名 zu3hc）与周/月列格

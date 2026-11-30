@@ -62,11 +62,12 @@ test('zuUiDecl 与 zuUiTokensCss 确定性；声明的键集合等于注册表�
   for (const f of FAMILIES) for (const k of Object.keys(S.ZU_TOKENS[f])) regNames.push('--zu-ui-' + k);
   assert.equal(declNames.length, regNames.length);
   assert.deepEqual([...declNames].sort(), [...regNames].sort());
-  /* 颜色族按注册表枚举序排最前：逐项核对 var(host,fallback) / null 时取 fallback */
+  /* 颜色族按注册表枚举序排最前：逐项核对——有宿主变量的只透传 var(host)、不带注册表回退（v515：无宿主变量的文档里
+   * Token 失效，由消费处包装内层的原回退接手，取值才与迁移前逐处相同）；host 为 null 时才取 fallback */
   const colorKeys = Object.keys(S.ZU_TOKENS.color);
   for (let i = 0; i < colorKeys.length; i++) {
     const def = S.ZU_TOKENS.color[colorKeys[i]];
-    const want = def.host ? 'var(' + def.host + ',' + def.fallback + ')' : String(def.fallback);
+    const want = def.host ? 'var(' + def.host + ')' : String(def.fallback);
     assert.equal(entries[i].slice(entries[i].indexOf(':') + 1), want, colorKeys[i]);
   }
   /* 非 color 族抽样：值即注册表原值 */
@@ -205,7 +206,7 @@ test('迁移锁定：topbar 七处、rotator 气泡五处改为带内层回退�
 
 /* ---------- 主控补锁（Phase 1 独立审查：颜色回退值无黄金、启动链接线无断言、.zu-mp-host 遗漏） ---------- */
 
-test('颜色注册表黄金：29 项的宿主变量名与深色回退值逐项锁定（宿主 ZCode 4.0.0 theme-zai-dark 权威值；回退值即移动端与无宿主变量环境的真实渲染色）', () => {
+test('颜色注册表黄金：29 项的宿主变量名与深色回退值逐项锁定（宿主 ZCode 4.0.0 theme-zai-dark 权威值；v515 起回退值只作跨端参考，桌面样式表不下发）', () => {
   const golden = {
     'c-bg': ['--color-background', '#161616'], 'c-surface': ['--color-card', '#2b2b2b'],
     'c-surface-alt': ['--color-popover', '#2b2b2b'], 'c-surface-hover': ['--color-hover', '#ffffff0d'],

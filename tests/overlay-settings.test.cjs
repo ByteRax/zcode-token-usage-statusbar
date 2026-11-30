@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const { SRC_DIR, readOverlayPart, sliceOverlay, getNamedSlice } = require('./helpers/overlay-extract.cjs');
+const { SRC_DIR, readOverlayPart, sliceOverlay, getNamedSlice, unwrapTokens } = require('./helpers/overlay-extract.cjs');
 // 直接验证分片，避免并行开发时生成 overlay.js 覆盖其它操作；所有切片仍走公共助手。
 const parts = fs.readdirSync(SRC_DIR).filter(name => /^\d\d-.*\.js$/.test(name)).sort();
 const source = parts.map(readOverlayPart).join('');
@@ -853,7 +853,7 @@ test('experimental sources carry a neutral localized badge next to the name; ver
   assert.ok(badge, 'experimental 源带徽标');
   assert.equal((rows[0].match(/zu-src-tier/g) || []).length, 1);
   assert.match(rows[0], /<\/label><span class="zu-src-tier"[\s\S]*?>实验性<\/span>/, '徽标紧跟名称');
-  assert.match(badge[1], /color:var\(--color-foreground-subtle,#a1a1a1\)/, '中性色');
+  assert.match(unwrapTokens(badge[1]), /color:var\(--color-foreground-subtle,#a1a1a1\)/, '中性色');   // Token 包装规范化
   assert.doesNotMatch(badge[1], /#f5b944|#ff6b57|#d8482f|warning|error|danger/i, '徽标不着警示色');
   assert.doesNotMatch(rows[0], /zu-feedback-error/, '徽标不复用错误反馈样式');
   assert.match(rows[0], /MINIMAX\*/, '既有 unverified 星号保留');
@@ -1788,10 +1788,10 @@ test('the full-path rule is stylesheet-gated by data-zusage-pp and reads the row
   assert.match(source, /'\[data-zusage-pp="1"\] \[data-testid=virtual-project-root-name\]\.truncate::after\{content:attr\(title\);' \+/);
   // 用户规格：长路径自动换行不做省略号——宿主 truncate 的 nowrap 会继承进伪元素，必须显式恢复
   assert.ok(source.includes('"display:block;white-space:normal;word-break:break-all;" +'));
-  const ruleText = source.match(/'\[data-zusage-pp="1"\][^]*?#8791a3\)\}" \+/)[0];
+  const ruleText = unwrapTokens(source).match(/'\[data-zusage-pp="1"\][^]*?#8791a3\)\}" \+/)[0];   // Token 包装规范化
   assert.ok(!ruleText.includes('text-overflow'), 'rule must wrap, not ellipsize');
   assert.ok(source.includes('"font-size:var(--text-ui-sm,calc(var(--ui-font-size,14px) - 2px));line-height:1.45;" +'));
-  assert.ok(source.includes('"color:var(--color-foreground-subtle,#8791a3)}" +'));
+  assert.ok(unwrapTokens(source).includes('"color:var(--color-foreground-subtle,#8791a3)}" +'));   // Token 包装规范化
   // testid 出现处 = 样式表字符串 2 处（v136 路径行 + v137 cursor 规则）+ v137 点击委托 closest 选择器 1 处，无 DOM 创建/观察器
   assert.equal(source.split('virtual-project-root-name').length - 1, 3);
 });

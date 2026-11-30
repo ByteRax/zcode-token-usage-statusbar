@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { readOverlayPart, sliceOverlay, SRC_DIR } = require('./helpers/overlay-extract.cjs');
+const { readOverlayPart, sliceOverlay, SRC_DIR, unwrapTokens } = require('./helpers/overlay-extract.cjs');
 
 const PRIM_SHARD = '00-ui-b-primitives.js';
 const S01 = 'src/overlay/01-git-and-doc-tooltips.js';
@@ -88,15 +88,17 @@ test('zuRtRow：收已转义 HTML——输入带 < 与 " 时原样输出、不�
 });
 
 test('zuRtCss：dense=true（额度/子代理变体）与迁移前两处内联 CSS 逐字节一致', () => {
-  assert.equal(P.zuRtCss('.zusage-quota-tip', true), GOLD_DENSE_QUOTA);
-  assert.equal(P.zuRtCss('.zusage-subrate-tip', true), GOLD_DENSE_SUB);
+  /* v515 起原语的宿主颜色引用包了一层语义 Token（specs/ui-design-system.md）：剥掉包装后与迁移前黄金比较 */
+  assert.equal(unwrapTokens(P.zuRtCss('.zusage-quota-tip', true)), GOLD_DENSE_QUOTA);
+  assert.equal(unwrapTokens(P.zuRtCss('.zusage-subrate-tip', true)), GOLD_DENSE_SUB);
 });
 
 test('zuRtCss：dense=false（rate 变体）与 01 rateTipHTML 现有 CSS 文本逐字节一致（rate 本期不迁）', () => {
-  assert.equal(P.zuRtCss('.zusage-rate-tip', false), GOLD_RATE);
+  /* v515 起原语与调用点的宿主颜色引用都包了一层语义 Token（specs/ui-design-system.md）：两侧都剥掉包装后与迁移前黄金比较 */
+  assert.equal(unwrapTokens(P.zuRtCss('.zusage-rate-tip', false)), GOLD_RATE);
   const slice = sliceOverlay('function rateTipHTML() {', 'function showRateTip', { file: S01 });
   const html = vm.runInNewContext('(function(){function L(zh, en){return zh;}\n' + slice + '\nreturn rateTipHTML();})()');
-  assert.ok(html.indexOf(GOLD_RATE) >= 0, 'rateTipHTML 输出包含 rate 变体 CSS 原文');
+  assert.ok(unwrapTokens(html).indexOf(GOLD_RATE) >= 0, 'rateTipHTML 输出包含 rate 变体 CSS 原文');
 });
 
 test('zuQuotaSegHtml：与迁移前 segHtml 对 9 组输入逐字节一致（含 0/0.5/100/>100/特殊字符/空 bandCls）', () => {

@@ -158,16 +158,17 @@ test('迁移多重集锁定：源码里每处包装的（分片, Token 名, 内�
       total++;
     }
   }
-  assert.equal(total, MIGRATIONS.length, '包装总数应等于清单条数');
-  const keys = Array.from(new Set(Array.from(want.keys()).concat(Array.from(got.keys())))).sort();
-  for (const k of keys) assert.equal(got.get(k) || 0, want.get(k) || 0, '包装多重集不符：' + k);
+  /* v515 起这四个分片有了更多合法包装（Phase 3 全量 Token 包装）：本清单的 54 条必须全部仍在（不少于），
+   * 多出来的包装由 tests/overlay-ui-token-wraps.test.cjs 的全量规则校验（host 一致、内层原文、候选清零）。 */
+  assert.ok(total >= MIGRATIONS.length, '包装总数不应少于清单条数：' + total);
+  for (const k of want.keys()) assert.ok((got.get(k) || 0) >= want.get(k), '清单里的包装少了：' + k);
 });
 
 test('迁移处数棘轮：每个分片的 --zu-ui-c- 包装数恰好等于本清单', () => {
   const expect = { '04-speed-v3-charts.js': 3, '04-speed-v3-heat.js': 13, '04-speed-v3-view.js': 4, '05-resmon-tooltip.js': 34 };
   for (const f of FILES) {
     const n = (src[f].match(/--zu-ui-c-/g) || []).length;
-    assert.equal(n, expect[f], f + ' 的 --zu-ui-c- 出现次数应为 ' + expect[f]);
+    assert.ok(n >= expect[f], f + ' 的 --zu-ui-c- 出现次数不应少于 ' + expect[f] + '（实际 ' + n + '）');   // v515 起只增不减
   }
   assert.equal(MIGRATIONS.filter((m) => m[0] === '04-speed-v3-charts.js').length, 3);
   assert.equal(MIGRATIONS.filter((m) => m[0] === '04-speed-v3-heat.js').length, 13);

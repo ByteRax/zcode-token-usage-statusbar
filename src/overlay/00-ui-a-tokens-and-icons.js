@@ -9,7 +9,8 @@
  * 图标为 24×24 viewBox 线性片段：currentColor、线宽 1.7；缺失名回退 dot；不注入任意 SVG。 */
 var ZU_TOKENS = {
   /* 颜色族：键 = 去掉 --zu-ui- 前缀后的后缀；host = 宿主变量名或 null；fallback = 宿主深色主题权威值
-   * （host-asar-theme-vars.json 的 theme-zai-dark；宿主值为嵌套 var 引用的项取解析值，见 specs/ui-design-system.md §2.2）。
+   * （host-asar-theme-vars.json 的 theme-zai-dark；宿主值为嵌套 var 引用的项取解析值，见 specs/ui-design-system.md §2.2），
+   * 只作跨端适配与文档的参考值——桌面 Token 样式表**不**把它写进声明（见 zuUiDecl）。
    * 宿主只有 usage-chart-1..6（asar 与 monorepo styles.css 双源核实，7..11 不存在），故注册到 chart-6 为止。 */
   color: {
     "c-bg": { host: "--color-background", fallback: "#161616" },
@@ -116,7 +117,10 @@ function zuUiDecl() {
     for (k in fam) {
       if (!Object.prototype.hasOwnProperty.call(fam, k)) continue;
       v = fam[k];
-      if (fams[i] === "color") val = v.host ? "var(" + v.host + "," + v.fallback + ")" : String(v.fallback);
+      /* 颜色 Token 只做宿主变量的透传、不带注册表回退：宿主变量读不到（移动远控页等无宿主变量的文档）时该 Token
+       * 在计算值阶段无效，消费处 `var(--zu-ui-c-<T>, var(--color-<host>, 原回退))` 回落到原回退——取值与迁移前逐处相同。
+       * 若带注册表回退，一个 Token 的单一回退会盖掉全仓 157 种各处原有回退写法（v515 实测 1040 处无一相同）。 */
+      if (fams[i] === "color") val = v.host ? "var(" + v.host + ")" : String(v.fallback);
       else val = String(v);
       out += (out ? ";" : "") + "--zu-ui-" + k + ":" + val;
     }

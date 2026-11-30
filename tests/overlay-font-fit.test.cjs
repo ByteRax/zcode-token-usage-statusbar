@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { readOverlaySource } = require('./helpers/overlay-extract.cjs');
-const source = readOverlaySource();
+const { readOverlaySource, unwrapTokens } = require('./helpers/overlay-extract.cjs');
+const source = unwrapTokens(readOverlaySource());   // Token 包装规范化：串断言仍按迁移前原文匹配
 
 /* v315 定稿：Windows 上宿主 --font-mono 首选 ui-monospace（Consolas，13px 数字墨迹约 8px）
  * 配雅黑回退（11~12px）混排中文显大 ~40%。size-adjust 缩放面路线三轮实机回退后整体废弃
