@@ -462,6 +462,9 @@ test('C12: form/formApiKey/source:test/无 source 夹带 context → 拒绝、en
     ['source:test', Object.assign({}, base, { source: 'test' })],
     ['无 source', Object.assign({}, base, { source: undefined })],
     ['source:chat 之外', Object.assign({}, base, { source: 'chatx' })],
+    // 结构性拒绝先于表单供应商解析：解析不出供应商的表单夹带 context 也回 context_invalid（此前回 provider；真机验收偏差观察 B）
+    ['form（供应商不可解析）', Object.assign({}, base, { action: 'prompt-enhance-v2', revision: 0, form: { source: 'host', providerId: 'nope' }, formApiKey: undefined })],
+    ['form 空对象', Object.assign({}, base, { action: 'prompt-enhance-v2', revision: 0, form: {} })],
   ];
   for (const [name, req] of cases) {
     await rt.api.handlePromptEnhanceRequest(req, rt.wcA);
