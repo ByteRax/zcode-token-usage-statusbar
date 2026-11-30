@@ -145,7 +145,13 @@ function harness() {
       disconnect() { this.connected = false; }
     },
   });
-  const executable = source.replace(/\}\)\(\);\s*$/, 'window.enhanceTest = { instances: function() { return instances; }, state: function() { return state; } };})();');
+  /* 集成后 05 分片已在产物里：IIFE 内 zuEcCollect/zuEcBridgePresent 的真声明会遮蔽沙箱桩。本夹具只锁
+   * 渲染端编排，故把真声明改名（调用点按名解析落到沙箱桩）；真采集链路由 overlay-enhance-context-collect/
+   * -core 与整链端到端用例（overlay-enhance-context-e2e）覆盖。 */
+  const executable = source
+    .replace(/function zuEcCollect\(/g, 'function zuEcCollect__real(')
+    .replace(/function zuEcBridgePresent\(/g, 'function zuEcBridgePresent__real(')
+    .replace(/\}\)\(\);\s*$/, 'window.enhanceTest = { instances: function() { return instances; }, state: function() { return state; } };})();');
   function inject(ctxView) { window.__zusageOverlay = false; vm.runInContext(executable, sandbox); window.enhanceTest.state().pluginUpdate = { enhanceEnabled: true, enhanceProvider: { capability: 1, available: true, mode: 'default', revision: 0 } }; if (ctxView !== null) window.enhanceTest.state().pluginUpdate.enhanceContext = CTX_VIEW(ctxView === true ? {} : ctxView); }
   function boot() { for (const [n, t] of [...timers]) if (!t.interval && t.ms === 0) { timers.delete(n); t.fn(); } }
   function tick() { for (const t of [...timers.values()]) if (t.interval && (t.ms === 600 || t.ms === 500)) t.fn(); }

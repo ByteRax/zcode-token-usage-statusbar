@@ -2499,12 +2499,13 @@ function enhanceTargetRisk(value) {
     return u.protocol === "http:" || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || !h.includes(".") || h === "::1" || /^(fc|fd|fe[89ab])/i.test(h) || (parts.length === 4 && parts.every(n => Number.isInteger(n) && n >= 0 && n <= 255) && (parts[0] === 10 || parts[0] === 127 || parts[0] === 192 && parts[1] === 168 || parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31 || parts[0] === 169 && parts[1] === 254));
   } catch (_) { return false; }
 }
-async function confirmEnhanceTarget(wc, provider) {
+async function confirmEnhanceTarget(wc, provider, withContext) {
   if (!enhanceTargetRisk(provider.baseUrl)) return true;
   if (!dialog || typeof dialog.showMessageBox !== "function") return false;
   const owner = BrowserWindow.fromWebContents(wc);
   if (!owner) return false;
-  const result = await dialog.showMessageBox(owner, { type: "warning", buttons: ["Cancel", "Continue"], defaultId: 0, cancelId: 0, noLink: true, message: "Send data to this HTTP or local network service?", detail: provider.baseUrl + "\nThe service may receive your API key or draft. Continue only if you trust it." });
+  /* v509 issue #553：带会话上下文时披露范围扩为「近期对话」——风险目标的原生确认框是 HTTP/内网目的地发历史前的最后一道明示 */
+  const result = await dialog.showMessageBox(owner, { type: "warning", buttons: ["Cancel", "Continue"], defaultId: 0, cancelId: 0, noLink: true, message: "Send data to this HTTP or local network service?", detail: provider.baseUrl + "\nThe service may receive your API key or draft" + (withContext ? " and recent conversation history" : "") + ". Continue only if you trust it." });
   return result.response === 1;
 }
 function resolveEnhanceDraftProvider(settings, draft, formApiKey) {
@@ -2605,20 +2606,22 @@ function resolveEnhanceContextTargets(req) {
   const settings = readEnhanceProvider();
   if (!settings || settings.unreadable) return { ok: false, error: "enhance settings unreadable" };
   let routes = null;
+  /* modelId（默认模式取请求、custom 取已保存模型）一并交给 puller：目录里已知 contextWindow 时作容量依据（合同 §4）；无目录数据时回传入容量或 0 */
   if (settings.mode === "custom") {
     const provider = resolveEnhanceProvider(settings);
     if (!provider) return { ok: false, error: "enhance provider unavailable" };
-    routes = modelPuller.enhanceContextRoutes("enhance-custom", { enhanceProvider: provider });
+    routes = modelPuller.enhanceContextRoutes("enhance-custom", { enhanceProvider: provider, ...(typeof settings.model === "string" && settings.model && settings.model.length <= 200 && !/[\x00-\x1f\x7f]/.test(settings.model) ? { modelId: settings.model } : {}) });
   } else {
     if (!modelPullerProviderOk(req.providerId)) return { ok: false, error: "invalid provider" };
     const cap = Number.isSafeInteger(req.capacityTokens) && req.capacityTokens >= 8192 && req.capacityTokens <= 1000000 ? req.capacityTokens : 0;
-    routes = modelPuller.enhanceContextRoutes(req.providerId, cap ? { capacityTokens: cap } : {});
+    routes = modelPuller.enhanceContextRoutes(req.providerId, { ...(cap ? { capacityTokens: cap } : {}), ...(typeof req.modelId === "string" && req.modelId && req.modelId.length <= 200 && !/[\x00-\x1f\x7f]/.test(req.modelId) ? { modelId: req.modelId } : {}) });
   }
   if (!routes || routes.ok !== true || !Array.isArray(routes.routes) || !routes.routes.length) return { ok: false, error: "enhance provider unavailable" };
   const policy = enhanceContextPolicy();
   const account = typeof routes.account === "string" ? routes.account : "";
   const protocol = typeof routes.protocol === "string" ? routes.protocol : "";
   const kind = account === "manual" ? "manual" : account.slice(0, 5) === "plan:" ? "plan" : "host";
+  const planLabel = typeof routes.label === "string" ? routes.label : "";   // puller 在 routes 顶层带套餐名（与 PLAN_SOURCES 同源）
   const routeUrls = new Map();
   const targets = [];
   for (const r of routes.routes) {
@@ -2628,9 +2631,10 @@ function resolveEnhanceContextTargets(req) {
     if (!base || !url) continue;
     const id = enhanceContextRouteId(account, protocol, base);
     if (!routeUrls.has(url)) routeUrls.set(url, id);
-    /* label：套餐名（puller routes 带 label 时同源取名）＞ host 来源 providerId ＞ plan 归一 id；
+    /* label：套餐名（puller routes 顶层 label）＞ host 来源的 providerId（custom 取已保存值）＞ plan 归一 id；
      * manual 主进程只回 kind，由渲染端本地化「自定义/Custom」。 */
-    const label = typeof r.label === "string" && r.label ? r.label : kind === "host" ? String(req.providerId || "") : kind === "plan" ? account.slice(5) : "";
+    const hostId = settings.mode === "custom" ? String(settings.providerId || "") : String(req.providerId || "");
+    const label = planLabel || (kind === "host" ? hostId : kind === "plan" ? account.slice(5) : "");
     targets.push({ id: id, route: r.route === "fallback" ? "fallback" : "primary", account: account, protocol: protocol, base: base, url: url, label: label, kind: kind, authorized: Object.prototype.hasOwnProperty.call(policy.grants, id) });
   }
   if (!targets.length) return { ok: false, error: "enhance provider unavailable" };
@@ -2794,7 +2798,7 @@ async function handlePromptEnhanceRequest(req, wc) {
   if (wc && typeof wc.once === "function") wc.once("destroyed", entry.onDestroyed);
   if (custom && enhanceTargetRisk(provider.baseUrl)) {
     let confirmed = false;
-    try { confirmed = await confirmEnhanceTarget(wc, provider); } catch (_) { }
+    try { confirmed = await confirmEnhanceTarget(wc, provider, !!contextPlan); } catch (_) { }
     if (controller.signal.aborted || enhanceInFlight.get(wc)?.get(req.requestId) !== entry) return;
     if (!confirmed) { respond({ ok: false, kind: "cancelled" }); return; }
     const current = readEnhanceProvider(), latest = draftForm ? resolveEnhanceDraftProvider(current, draftForm, typeof req.formApiKey === "string" ? req.formApiKey : "") : resolveEnhanceProvider(current);

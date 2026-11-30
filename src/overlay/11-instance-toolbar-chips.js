@@ -1428,18 +1428,20 @@
       enhanceCtxTargetsQuery(null);
       return enhanceCtxTargetsCache && enhanceCtxTargetsCache.key === key ? enhanceCtxTargetsCache.primary : null;
     }
-    function enhanceCtxTargetsReq() {   // 纯 IPC 查询入参：默认模式带当前会话供应商/模型与原生上下文容量，custom 由主进程按已保存配置解析
+    function enhanceCtxTargetsReq(pid, mid) {   // 纯 IPC 查询入参：默认模式带当前会话供应商/模型与原生上下文容量，custom 由主进程按已保存配置解析。
+      // pid/mid（可缺省）= 点击时将写进增强请求的供应商/模型：目标解析必须与实际请求同一对取值（含快照回退值），悬停查询缺省取实时选择
       var req = {};
       var ep = state.pluginUpdate && state.pluginUpdate.enhanceProvider;
       if (!(ep && ep.mode === "custom")) {
-        if (quotaSelection && quotaSelection.providerId) req.providerId = quotaSelection.providerId;
-        if (quotaSelection && quotaSelection.modelId) req.modelId = quotaSelection.modelId;
+        var p = pid || (quotaSelection && quotaSelection.providerId) || "", m = mid || (quotaSelection && quotaSelection.modelId) || "";
+        if (p) req.providerId = p;
+        if (m) req.modelId = m;
         if (nativeCtxVal > 0) req.capacityTokens = nativeCtxVal;
       }
       return req;
     }
-    function enhanceCtxTargetsQuery(done) {   // done 可空（悬停文案的节流查询）；回执统一刷新缓存并触发按钮文案重算（签名幂等）
-      pluginRequest("enhance-context-targets", enhanceCtxTargetsReq(), function (res) {
+    function enhanceCtxTargetsQuery(done, pid, mid) {   // done 可空（悬停文案的节流查询）；回执统一刷新缓存并触发按钮文案重算（签名幂等）
+      pluginRequest("enhance-context-targets", enhanceCtxTargetsReq(pid, mid), function (res) {
         if (inactive()) return;
         var ok = !!(res && res.ok && Array.isArray(res.targets) && res.targets.length), primary = null, i;
         for (i = 0; ok && i < res.targets.length; i++) if (res.targets[i] && res.targets[i].route === "primary") { primary = res.targets[i]; break; }
@@ -1724,7 +1726,7 @@
         if (!useCustom && targetsRes.capacityTokens > 0) payload.capacityTokens = targetsRes.capacityTokens;
         if (snap && (snap.state === "used" || snap.state === "partial")) {
           var ctxPayload = { version: 1, requestedTurns: snap.requestedTurns, state: snap.state, actualTurns: snap.actualTurns, truncated: !!snap.truncated, messages: (snap.messages || []).map(function (m) { return { role: m.role, content: m.content }; }) };
-          if (snap.state === "partial" && snap.reason) ctxPayload.reason = snap.reason;   // puller 校验只认 window_truncated
+          if (snap.reason) ctxPayload.reason = snap.reason;   // used+预算裁剪=budget、partial=window_truncated（合同 §11：主进程/puller 校验要求 used 且 truncated 时必须带 budget）
           payload.context = ctxPayload;
           enhanceCtx.sent = { state: snap.state, requestedTurns: snap.requestedTurns, actualTurns: snap.actualTurns, messageCount: ctxPayload.messages.length, contextChars: snap.contextChars || 0, truncated: !!snap.truncated };
           send(payload, "");
@@ -1882,7 +1884,7 @@
             if (enhanceCtxGen !== myGen || enhanceSettled || inactive()) return;
             if (act === "cancel") { settleIdle(""); return; }   // 取消 → 回 idle 不发送
             if (act === "once") { sendDraft("fallback", res); return; }   // 仅本次仅草稿 → 旧形状
-            pluginRequest("enhance-context-grant", grantReqOf(), function (g) {
+            pluginRequest("enhance-context-grant", grantReqOf(providerId, modelId), function (g) {
               if (enhanceCtxGen !== myGen || enhanceSettled || inactive()) return;
               if (!g || !g.ok || !g.context || !state.pluginUpdate) { settleIdle("unavailable"); return; }
               state.pluginUpdate.enhanceContext = g.context;   // 广播前的本地即时同步（幂等，广播到达即被去重）
@@ -1893,12 +1895,13 @@
         }
         sendContext(res);
       });
-      function grantReqOf() {   // 授权动作不接受任何 URL：默认模式带当前会话供应商/模型入参，custom 由主进程按已保存配置解析
+      function grantReqOf(pid, mid) {   // 授权动作不接受任何 URL：默认模式带点击时将写进增强请求的供应商/模型，custom 由主进程按已保存配置解析
         var req = { revoke: false };
         var epv = state.pluginUpdate && state.pluginUpdate.enhanceProvider;
         if (!(epv && epv.mode === "custom")) {
-          if (quotaSelection && quotaSelection.providerId) req.providerId = quotaSelection.providerId;
-          if (quotaSelection && quotaSelection.modelId) req.modelId = quotaSelection.modelId;
+          var p = pid || (quotaSelection && quotaSelection.providerId) || "", m = mid || (quotaSelection && quotaSelection.modelId) || "";
+          if (p) req.providerId = p;
+          if (m) req.modelId = m;
           if (nativeCtxVal > 0) req.capacityTokens = nativeCtxVal;
         }
         return req;
