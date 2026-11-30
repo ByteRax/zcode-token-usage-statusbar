@@ -149,7 +149,7 @@
 4. **当前构成透传**：打开 `context` 视图后，草稿态与正式会话均能通过 `context_snapshot` 展示当前会话 ID、模型与 `ctx.context.get()` 返回的 11 类构成占位列表；切换焦点会话时视图自动跟随更新。
 5. **容量弹层联动**：悬停底部上下文圆环出现「上下文明细」按钮；点击后通过 `inject-main.cjs` → `ext-open-request.json` → `ctx.views.open("context", { sessionId })` 成功打开并聚焦右侧 `context` 标签页；`⚙` 设置面板顶部不出现扩展快捷按钮。
 6. **回归零破坏**：原有状态条、`overlay.js` 分项增强、压缩按钮、逐问速率行、MCP 与 Hooks 行为无退化。
-7. **侧边栏入口开关（§12）**：`config.json` 设 `"insights_entry_enabled": false` 并完全重启 ZCode 后，左侧主导航不出现「上下文洞察」；右侧边栏 `+` 的「上下文组成」、`/context` 与弹层「上下文明细」照常可用。缺字段或 `true` 时条目照常显示。
+7. **侧边栏入口开关（§12）**：在状态条 ⚙ →「通用」关掉「显示『上下文洞察』入口」后数秒内左侧主导航的该条目消失，重新勾选后恢复，不用重启；直接改 `config.json` 的 `"insights_entry_enabled": false` 同样生效。右侧边栏 `+` 的「上下文组成」、`/context` 与弹层「上下文明细」照常可用。缺字段或 `true` 时条目照常显示；主进程未重启（不推该字段）时勾选框置灰并提示重启。
 
 ---
 
@@ -228,16 +228,24 @@
 
 ---
 
-## 12. 侧边栏「上下文洞察」入口开关（2026-11-30 增补，issue #541）
+## 12. 侧边栏「上下文洞察」入口开关（2026-11-30 增补，issue #541；v504 补 ⚙ 面板开关）
 
-「上下文洞察」常驻左侧主导航，不用这个面板的用户此前无法收起。新增一个配置开关，只藏这一个条目，不砍功能。
+「上下文洞察」常驻左侧主导航，不用这个面板的用户此前无法收起。新增一个开关，只藏这一个条目，不砍功能。
 
-- **开关**：运行目录 `config.json` 的 `insights_entry_enabled`，默认开。只有布尔 `false` 隐藏；缺字段、`true`、非布尔值（`"false"` 字符串、`0`、`null`）以及缺失、损坏或非对象的配置文件一律保持显示，与其它开关同款（显式 `false` 才关）。
-- **实现**：扩展进程在 `activate()` 里读一次该配置，为 `false` 时调用 `ctx.slots.update("insights", { visible: false }, "app")`；调用抛错（条目未声明等）时吞掉，条目保持显示。宿主的插槽动态值归扩展进程所有、只在内存里（停用与进程重启即清空），所以每次激活都按当时的配置重打，不落盘。
+- **开关与真值**：运行目录 `config.json` 的 `insights_entry_enabled`，默认开。只有布尔 `false` 隐藏；缺字段、`true`、非布尔值（`"false"` 字符串、`0`、`null`）以及缺失、损坏或非对象的配置文件一律保持显示，与其它开关同款（显式 `false` 才关）。
+- **两个改法**：
+  - 状态条 ⚙ →「通用」→「显示『上下文洞察』入口」勾选框（v504）。点击走主桥白名单动作 `insights-entry`（入参 `{ enabled: boolean }`）：主进程原子写 `config.json` 的这一键、清配置缓存、广播插件状态后回 `{ ok: true }`；写失败回 `{ ok: false, error }`，面板撤回乐观更新并报错。真值随插件状态推送（字段 `insightsEntryEnabled`），勾选态以它为准。
+  - 直接改 `config.json`。Zero-Patch 纯原生模式没有状态条与 ⚙ 面板，只能用这一种。
+- **实现**：扩展进程经 `ctx.slots.update("insights", …, "app")` 控制条目可见性，隐藏打 `{ visible: false }`、恢复打 `{ visible: null }`（清除覆盖），抛错（条目未声明等）时吞掉并回退本地记录。宿主的插槽动态值归扩展进程所有、只在内存里（停用与进程重启即清空），所以每次激活都按当时的配置重打，不落盘。主进程不参与隐藏，只负责写配置与推送真值。
 - **只藏条目**：`sidePane.launcher` 的「上下文组成」、`/context` 命令、容量弹层的「上下文明细」按钮、`open-insights` / `open-context` 命令与 `ctx.views.open("insights")`（含 `ext-open-request.json` 的 `viewId: "insights"`）都不受影响。弹层按钮找导航项只是兜底起点与插件 id 线索（§10.6），条目不渲染时它从圆环触发器起步，找不到宿主的 `onOpenTab` 就回退 `open-ext-view` 文件链。蓝点逻辑照常运行，条目不可见时没有副作用。
-- **生效时机**：扩展进程只在激活时读一次配置，不监听 `config.json`。改开关后要完全退出并重启 ZCode；扩展重新激活（含扩展进程重启）时按新配置重打。
+- **生效时机（即时，不用重启）**：扩展进程监听运行目录。既有 `fs.watch` 在 `ext-open-request.json` 之外也认 `config.json`（`filename` 为空的平台两个文件都查）；既有 10 秒轮询每拍也直接重读一次配置。watcher 事件经 30ms 防抖；轮询不走防抖，免得密集事件把兜底也往后推。值没变不发补丁。轮询不比对 mtime：时钟粒度粗的文件系统上同一粒度内的连续两次写入 mtime 相同，比对会漏掉第二次。⚙ 面板切换后通常立即生效；watcher 漏事件或报错后由 10 秒轮询兜底。
+- **读不出配置时保持现状**：激活时读不出（缺失、损坏）按显示处理；运行中某一次读不出（例如写到一半）不改变当前可见性，不因一次读失败把入口闪回去。
 - **宿主依据**（ZCode 4.0.0 源码核对）：补丁 schema `slotItemPatchSchema.visible`（`boolean | null`，`null` 清除覆盖）自扩展宿主首发的 v3.18.0 即有，不存在旧宿主拒收该字段的问题。渲染端 `packages/ui/src/extension-slots/domain/slotSelectors.ts` 的 `selectSlotEntries` 对合并后 `visible === false` 的条目直接不返回，`selectNavPrimaryItems` 取自它，所以条目是不渲染，不是 `display: none`。
+- **新旧主进程混载**：浮层可能先于冷文件 `inject-main.cjs` 热更。旧主进程不推 `insightsEntryEnabled`，面板把勾选框置灰并提示「需要新版桌面插件主进程支持；请完全退出并重启 ZCode」（与移动端推送开关同款处理），不向旧主进程发它不认识的动作。远控页面的浮层不渲染这一行。
 - **已知边界**：
   - 动态值随扩展进程消失：按宿主设计（`docs/plugins/extension-host.md` §16.4，已停止的 `view` 条目照常显示并带「已停止」标签），扩展进程停止期间该条目会重新出现，扩展恢复激活后再次隐藏；这一条未实机验证。
   - 隐藏后没有另加打开洞察页的新入口：`/context` 提示词仍以「点击左侧主导航」作指引，只注明「用户表示已隐藏该入口或不用这个面板时不必再提示这一步」。条件只能来自用户的话：执行命令的模型看不到配置文件，不能按配置值写条件。
-- **验收**：`tests/extension-phase1.test.cjs` 锁定——显式 `false` 时激活后 `slots.update` 收到 `{ itemId: "insights", patch: { visible: false }, scope: "app" }`；缺字段、`true`、`"false"`、`0`、`null`、无配置文件、损坏配置与非对象配置都不发 `visible` 补丁；带 BOM 的 `config.json` 同样生效（Windows 编辑器与 PowerShell 会写出 BOM）；`slots.update` 抛错不打断激活，蓝点与视图注册照常进行。
+- **验收**：
+  - 扩展进程（`tests/extension-phase1.test.cjs`）：显式 `false` 时激活后 `slots.update` 收到 `{ itemId: "insights", patch: { visible: false }, scope: "app" }`；缺字段、`true`、`"false"`、`0`、`null`、无配置文件、损坏配置与非对象配置都不发 `visible` 补丁；带 BOM 的 `config.json` 同样生效；`slots.update` 抛错不打断激活，蓝点与视图注册照常进行；运行中改配置经 watcher 与轮询两条路径重打（隐藏、恢复各一次，值没变不重打），读到损坏配置时保持现状；mtime 不变但内容变了轮询照样生效；宿主拒收补丁时本地状态不翻转、下一次变化重试；`filename` 为空的 watcher 事件也生效；停用后挂起的防抖定时器不再发补丁；轮询当拍即生效、不被挂起的防抖推迟。
+  - 主桥（`tests/plugin-loader.test.cjs`）：`insights-entry` 动作写 `insights_entry_enabled` 并广播带 `insightsEntryEnabled` 的插件状态；缺字段默认开；非布尔入参落到通用的未知动作回执；写失败如实回执且不广播。
+  - 面板（`tests/overlay-settings.test.cjs`）：「通用」分区有这一行且勾选态跟随主进程真值；点击发 `insights-entry` 动作，失败时撤回；主进程未推该字段时置灰并提示；远控页面不渲染这一行。

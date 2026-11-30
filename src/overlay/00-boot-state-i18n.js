@@ -822,6 +822,11 @@
     /* 套餐额度开关：真值在 config.json 的 quota_enabled（主进程据此决定是否解密凭据
        联网查询，并随插件状态推送 quotaEnabled）；缺省开启，仅显式 false 关闭（v111） */
     quotaEnabled: !(window.__zusagePluginState && window.__zusagePluginState.quotaEnabled === false),
+    /* v504 侧边栏「上下文洞察」入口开关（issue #541）：真值在 config.json 的 insights_entry_enabled（主进程
+       随插件状态推送 insightsEntryEnabled）；缺省开启，仅显式 false 关闭。旧主进程（冷文件未重启）不推这个
+       字段——insightsEntrySupported 为假，⚙ 面板把勾选框置灰并提示重启（同移动端推送开关的新旧混载处理） */
+    insightsEntryEnabled: !(window.__zusagePluginState && window.__zusagePluginState.insightsEntryEnabled === false),
+    insightsEntrySupported: !!(window.__zusagePluginState && typeof window.__zusagePluginState.insightsEntryEnabled === "boolean"),
     /* v344 增强提示词按钮开关：真值在 config.json 的 enhance_enabled（主进程动作入口
        fail-closed 校验，并随插件状态推送 enhanceEnabled）；缺省开启，仅显式 false 关闭 */
     enhanceEnabled: !(window.__zusagePluginState && window.__zusagePluginState.enhanceEnabled === false),

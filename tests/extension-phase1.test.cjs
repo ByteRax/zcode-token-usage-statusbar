@@ -611,3 +611,184 @@ test("insights_entry_enabled: only an explicit boolean false hides the nav entry
     fs.rmSync(ctx.extension.dataPath, { recursive: true, force: true });
   }
 });
+
+/* v504（issue #541）入口开关即时生效的夹具（specs/context-insights-extension.md §12）：替换身 slots.update
+   （可按需让 visible 补丁抛错）、替换身 setInterval 与 fs.watch（watcher 替身保留回调，测试手动派发事件）。 */
+function insightsLiveSetup(onVisible) {
+  const slotUpdates = [], attempts = [], intervals = [], watchers = [];
+  const ctx = minimalCtx([]);
+  ctx.slots = {
+    update(itemId, patch, scope) {
+      if ("visible" in patch) { attempts.push(patch.visible); if (onVisible) onVisible(); }
+      slotUpdates.push({ itemId, patch, scope });
+    },
+  };
+  const real = { setInterval: global.setInterval, clearInterval: global.clearInterval, watch: fs.watch };
+  global.setInterval = (fn, ms) => { const id = { fn, ms, cleared: false }; intervals.push(id); return id; };
+  global.clearInterval = (id) => { if (id && typeof id === "object") id.cleared = true; };
+  fs.watch = (dir, cb) => { const w = new EventEmitter(); w.cb = cb; w.closed = 0; w.close = () => { w.closed++; }; watchers.push(w); return w; };
+  const cfgPath = path.join(RUNTIME_TMP, "config.json");
+  const writeCfg = (raw) => fs.writeFileSync(cfgPath, raw);
+  return {
+    ctx, slotUpdates, attempts, intervals, watchers, cfgPath, writeCfg,
+    visible: () => slotUpdates.filter((u) => "visible" in u.patch).map((u) => u.patch.visible),
+    poll: () => intervals.find((i) => i.ms === 10000).fn(),
+    restore() {
+      global.setInterval = real.setInterval; global.clearInterval = real.clearInterval; fs.watch = real.watch;
+      fs.rmSync(cfgPath, { force: true }); fs.rmSync(ctx.extension.dataPath, { recursive: true, force: true });
+    },
+  };
+}
+
+test("insights entry: config changes apply live via the poll and the watcher; unreadable config keeps the current state", async () => {
+  const { activate } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
+  const h = insightsLiveSetup();
+  let handle = null;
+  try {
+    h.writeCfg("{}");
+    handle = await activate(h.ctx);
+    assert.equal(h.intervals.length, 1, "没有新增周期定时器：入口开关复用请求文件的 10 秒轮询");
+    h.poll();
+    await sleep(150);
+    assert.deepEqual(h.visible(), [], "显示状态：激活后的第一次轮询值没变，不发补丁");
+    // 轮询路径：改成 false → 隐藏
+    h.writeCfg(JSON.stringify({ insights_entry_enabled: false }));
+    h.poll();
+    await sleep(150);
+    assert.deepEqual(h.visible(), [false], "轮询看到配置变化后隐藏");
+    assert.deepEqual(h.slotUpdates.filter((u) => "visible" in u.patch).at(-1), { itemId: "insights", patch: { visible: false }, scope: "app" });
+    // watcher 路径：改回 true → 恢复显示（清除覆盖）
+    h.writeCfg(JSON.stringify({ insights_entry_enabled: true }));
+    h.watchers.at(-1).cb("rename", "config.json");
+    await sleep(150);
+    assert.deepEqual(h.visible(), [false, null], "watcher 看到配置变化后恢复显示");
+    // 别的文件的事件不触发；值没变不重打
+    h.watchers.at(-1).cb("change", "other.json");
+    h.poll();
+    await sleep(150);
+    assert.deepEqual(h.visible(), [false, null], "值没变不重打");
+    // 隐藏期间读到损坏配置：保持隐藏，不闪回
+    h.writeCfg(JSON.stringify({ insights_entry_enabled: false }));
+    h.watchers.at(-1).cb("rename", "config.json");
+    await sleep(150);
+    h.writeCfg("{broken");
+    h.poll();
+    await sleep(150);
+    assert.deepEqual(h.visible(), [false, null, false], "损坏配置不改变当前可见性");
+    // 非布尔 "false"：按显示
+    h.writeCfg(JSON.stringify({ insights_entry_enabled: "false" }));
+    h.watchers.at(-1).cb("change", "config.json");
+    await sleep(150);
+    assert.deepEqual(h.visible(), [false, null, false, null]);
+    // 轮询不比对 mtime：mtime 与上一拍完全相同、内容变了也要生效（时钟粒度粗的文件系统上连续两次写入会这样）
+    const stamp = new Date(1700000000000);   // 整毫秒：写回后 stat 读到的 mtimeMs 与它逐位相等
+    h.writeCfg(JSON.stringify({ insights_entry_enabled: false }));
+    fs.utimesSync(h.cfgPath, stamp, stamp);
+    h.poll();
+    await sleep(150);
+    assert.deepEqual(h.visible(), [false, null, false, null, false], "先按这枚 mtime 隐藏一次");
+    h.writeCfg("{}");
+    fs.utimesSync(h.cfgPath, stamp, stamp);
+    h.poll();
+    await sleep(150);
+    assert.deepEqual(h.visible(), [false, null, false, null, false, null], "mtime 没变但内容变了：轮询照样生效");
+    // watcher 报 error 被关掉后：轮询兜底
+    h.writeCfg(JSON.stringify({ insights_entry_enabled: false }));
+    const broken = h.watchers.at(-1);
+    broken.emit("error", new Error("EPERM"));
+    assert.equal(broken.closed, 1, "报 error 的 watcher 被关掉");
+    h.poll();
+    await sleep(150);
+    assert.deepEqual(h.visible(), [false, null, false, null, false, null, false], "watcher 不在场时由轮询兜底");
+    handle.dispose();
+    assert.equal(h.intervals[0].cleared, true, "dispose 清掉轮询");
+    assert.equal(h.watchers.at(-1).closed, 1, "dispose 关掉在场的 watcher");
+  } finally {
+    if (handle) handle.dispose();
+    h.restore();
+  }
+});
+
+test("insights entry: a rejected visible patch leaves the local state unchanged, so the next change retries", async () => {
+  const { activate } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
+  let reject = true;   // visible 补丁先被宿主拒收（如条目未声明），测试中途放开
+  const h = insightsLiveSetup(() => { if (reject) throw new Error("not-declared"); });
+  let handle = null;
+  try {
+    h.writeCfg(JSON.stringify({ insights_entry_enabled: false }));
+    handle = await activate(h.ctx);
+    assert.deepEqual(h.visible(), [], "被拒收：没有生效的补丁");
+    assert.ok(h.attempts.length >= 1, "激活时尝试过隐藏");
+    await sleep(150);   // 激活时轮询还会补拍一次：同样被拒收
+    assert.deepEqual(h.visible(), [], "补拍同样被拒收，仍无生效补丁");
+    h.writeCfg(JSON.stringify({ insights_entry_enabled: true }));
+    h.watchers.at(-1).cb("rename", "config.json");
+    await sleep(150);
+    assert.equal(h.attempts.includes(null), false, "本地状态仍是「显示」：改成 true 不发「恢复显示」补丁");
+    reject = false;
+    h.writeCfg(JSON.stringify({ insights_entry_enabled: false }));
+    h.watchers.at(-1).cb("rename", "config.json");
+    await sleep(150);
+    assert.deepEqual(h.visible(), [false], "拒收解除后，再次隐藏时重试并被接受");
+  } finally {
+    if (handle) handle.dispose();
+    h.restore();
+  }
+});
+
+test("insights entry: a watcher event without a filename (platforms that pass null) is treated as a config change", async () => {
+  const { activate } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
+  const h = insightsLiveSetup();
+  let handle = null;
+  try {
+    h.writeCfg(JSON.stringify({ insights_entry_enabled: false }));
+    handle = await activate(h.ctx);
+    assert.deepEqual(h.visible(), [false]);
+    await sleep(150);   // 激活时排下的防抖定时器先落定：否则它会在配置改完后重读，替被测的 watcher 路径补刀、掩盖变异
+    h.writeCfg(JSON.stringify({ insights_entry_enabled: true }));
+    h.watchers.at(-1).cb("rename", null);
+    await sleep(150);
+    assert.deepEqual(h.visible(), [false, null], "filename 为 null：两个文件都查，配置变化生效");
+  } finally {
+    if (handle) handle.dispose();
+    h.restore();
+  }
+});
+
+test("insights entry: dispose cancels a pending debounce, and a second event replaces the first timer", async () => {
+  const { activate } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
+  const h = insightsLiveSetup();
+  let handle = null;
+  try {
+    h.writeCfg("{}");
+    handle = await activate(h.ctx);
+    h.writeCfg(JSON.stringify({ insights_entry_enabled: false }));
+    h.watchers.at(-1).cb("rename", "config.json");
+    h.watchers.at(-1).cb("change", "config.json");   // 第二个事件应顶掉第一个定时器，而不是两个并存
+    handle.dispose();
+    handle = null;
+    await sleep(150);
+    assert.deepEqual(h.visible(), [], "停用后不再发补丁：挂起的防抖定时器都已被清掉");
+  } finally {
+    if (handle) handle.dispose();
+    h.restore();
+  }
+});
+
+test("insights entry: the poll tick applies immediately and is not held back by a pending debounce", async () => {
+  const { activate } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
+  const h = insightsLiveSetup();
+  let handle = null;
+  try {
+    h.writeCfg("{}");
+    handle = await activate(h.ctx);
+    await sleep(150);   // 激活期排下的防抖先落定
+    h.writeCfg(JSON.stringify({ insights_entry_enabled: false }));
+    h.watchers.at(-1).cb("rename", "config.json");   // 挂起一个 30ms 的防抖
+    h.poll();                                          // 轮询这一拍不等防抖
+    assert.deepEqual(h.visible(), [false], "轮询当拍即生效，不被挂起的防抖推迟");
+  } finally {
+    if (handle) handle.dispose();
+    h.restore();
+  }
+});

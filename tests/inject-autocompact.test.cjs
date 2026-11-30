@@ -63,7 +63,7 @@ test("pushPluginState carries enginePatch status for the settings panel", () => 
     wc,
     isMainWindowState: () => true, isLocalHostPage: () => true,
     readCfgCached: () => ({ answer_rate_line: false, restart_notice: true }),
-quotaEnabled: () => false, resetBadgeEnabled: () => true, enhanceEnabled: () => true, enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: 'default', keyConfigured: false }), quotaClient: null, mobileEnabled: () => false, quotaClient: null,
+quotaEnabled: () => false, resetBadgeEnabled: () => true, insightsEntryEnabled: () => false, enhanceEnabled: () => true, enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: 'default', keyConfigured: false }), quotaClient: null, mobileEnabled: () => false, quotaClient: null,
     enginePatcher: { status: () => ({ enabled: true, state: "applied", build: "3.17.1" }) },
     JSON, webContentsDummy: 0,
   });
@@ -73,6 +73,7 @@ quotaEnabled: () => false, resetBadgeEnabled: () => true, enhanceEnabled: () => 
   assert.equal(payload.enginePatch.build, "3.17.1");
   assert.equal(payload.rateLine, false);
   assert.equal(payload.restartNotice, true);
+  assert.equal(payload.insightsEntryEnabled, false, "insights_entry_enabled truth rides the plugin state (issue #541 panel toggle)");
 });
 
 test("pushPluginState survives a missing engine patcher (null field)", () => {
@@ -82,7 +83,7 @@ test("pushPluginState survives a missing engine patcher (null field)", () => {
     wc,
     isMainWindowState: () => true, isLocalHostPage: () => true,
     readCfgCached: () => ({}),
-quotaEnabled: () => false, resetBadgeEnabled: () => false, enhanceEnabled: () => true, enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: 'default', keyConfigured: false }), quotaClient: null, mobileEnabled: () => false, quotaClient: null,
+quotaEnabled: () => false, resetBadgeEnabled: () => false, insightsEntryEnabled: () => true, enhanceEnabled: () => true, enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: 'default', keyConfigured: false }), quotaClient: null, mobileEnabled: () => false, quotaClient: null,
     enginePatcher: null,
     JSON,
   });

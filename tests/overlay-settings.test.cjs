@@ -2871,3 +2871,73 @@ test('面板上层 body 级弹框内按下不联动关面板（词包查看遮�
   handler({ target: {} });                // 无 closest 的极端 target：按弹框外处理
   assert.deepEqual(closed, [false, false]);
 });
+
+/* v504（issue #541）：⚙「通用」→「显示『上下文洞察』入口」开关。真值在 config.json 的 insights_entry_enabled，
+   主进程随插件状态推送 insightsEntryEnabled；旧主进程（冷文件未重启）不推该字段 → 置灰 + 提示重启（同移动端推送开关）。 */
+function insightsToggle(p, checked) {
+  const box = p.get('.zu-insights-entry'); box.checked = checked;
+  box.classList.contains = name => name === 'zu-insights-entry';
+  p.api.change({ target: box });
+}
+
+test('insights entry toggle consumes booleans only: a legacy main process (no boolean field) disables it and never queues a save', () => {
+  for (const value of [undefined, null, 'false', 0, [], {}]) {
+    const h = relaySettingsHarness({ insightsEntryEnabled: value }), p = h.panel();
+    assert.equal(h.context.state.insightsEntryEnabled, true, '非布尔按显示：' + JSON.stringify(value));
+    assert.equal(h.context.state.insightsEntrySupported, false, '非布尔视为旧主进程：' + JSON.stringify(value));
+    assert.equal(p.get('.zu-insights-entry').checked, true);
+    assert.equal(p.get('.zu-insights-entry').disabled, true);
+  }
+  for (const lang of ['zh', 'en']) {
+    const h = relaySettingsHarness({}, lang), p = h.panel();
+    assert.match(p.get('.zu-insights-entry-status').textContent, lang === 'zh' ? /完全退出并重启.*升级/ : /quit ZCode completely.*upgrade/);
+    insightsToggle(p, false);
+    assert.equal(h.context.window.__zusagePluginRequests.length, 0, '旧主进程不认识这个动作：置灰期间点击不入队');
+    assert.equal(h.context.state.insightsEntryEnabled, true, '乐观更新也不发生');
+  }
+  // 广播里没有布尔字段时保持置灰；带上之后立刻可用，勾选态跟随真值
+  const h = relaySettingsHarness({}), p = h.panel();
+  h.broadcast({ rateLine: true });
+  assert.equal(p.get('.zu-insights-entry').disabled, true);
+  h.broadcast({ rateLine: true, insightsEntryEnabled: false });
+  assert.equal(h.context.state.insightsEntrySupported, true);
+  assert.equal(p.get('.zu-insights-entry').disabled, false);
+  assert.equal(p.get('.zu-insights-entry').checked, false);
+  assert.equal(p.get('.zu-insights-entry-status').textContent, '');
+});
+
+test('insights entry toggle saves through insights-entry with an optimistic update, rolls back on failure and follows later broadcasts', () => {
+  const h = relaySettingsHarness({ insightsEntryEnabled: true }), p = h.panel();
+  const general = p.el.innerHTML.match(/<section[^>]*data-sec="general"[^>]*>([\s\S]*?)<\/section>/)[1];
+  assert.ok(general.includes('class="zu-insights-entry"'), '行渲染在「通用」分区');
+  assert.equal(p.get('.zu-insights-entry').disabled, false);
+  assert.equal(p.get('.zu-insights-entry').checked, true);
+  insightsToggle(p, false);
+  const req = h.context.window.__zusagePluginRequests.at(-1);
+  assert.deepEqual([req.action, req.enabled], ['insights-entry', false]);
+  assert.equal(h.context.state.insightsEntryEnabled, false, '乐观更新');
+  h.receipt(false);
+  assert.equal(h.context.state.insightsEntryEnabled, true, '写失败回退到点击前的真值');
+  assert.equal(p.get('.zu-insights-entry').checked, true, '回退后勾选框回显真值');
+  insightsToggle(p, false);
+  h.receipt(true);
+  assert.equal(h.context.state.insightsEntryEnabled, false, '成功保持乐观值');
+  // 与上一帧不同的广播（主进程写完回推的全量状态）覆盖本地状态
+  h.broadcast({ insightsEntryEnabled: true, rateLine: true });
+  assert.equal(h.context.state.insightsEntryEnabled, true, '广播覆盖本地状态');
+  assert.equal(p.get('.zu-insights-entry').checked, true);
+  // 远控页面（mobileMode）没有桌面主进程：不渲染这一行
+  const mobile = relaySettingsHarness({ insightsEntryEnabled: true }, 'zh', { mobileMode: true }).panel();
+  assert.doesNotMatch(mobile.el.innerHTML, /zu-insights-entry/);
+});
+
+test('insights entry wiring stays three-way bound and the main-process contract holds', () => {
+  assert.ok(source.includes('class="zu-insights-entry"'));             // 渲染
+  assert.ok(source.includes('querySelector(".zu-insights-entry")'));   // 回显
+  assert.ok(source.includes('contains("zu-insights-entry")'));         // change 委托
+  const im = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
+  assert.match(im, /function insightsEntryEnabled\(\) \{ return readCfgCached\(\)\.insights_entry_enabled !== false; \}/);   // 真值方向（缺省开）
+  assert.match(im, /resetBadgeEnabled: resetBadgeEnabled\(\), insightsEntryEnabled: insightsEntryEnabled\(\),/);            // 随插件状态推送
+  assert.ok(im.includes('req.action === "insights-entry" && typeof req.enabled === "boolean"'));   // 分发含布尔守卫
+  assert.ok(im.includes('updateConfig(HERE, { insights_entry_enabled: enabled }'));                // 写入键名与扩展进程读取的一致
+});
