@@ -30,7 +30,7 @@
 
 | 入口 | 载体 | 目标视图 | 交互规则 |
 |---|---|---|---|
-| **左侧主导航「上下文洞察」** | 原生 `slots["nav.primary"]` | `insights` | App 级常驻。首次安装/启用时通过 `slots.update(..., { badge: "dot" })` 亮起未读小蓝点；用户打开一次 `insights` 视图后在 `ctx.extension.dataPath` 落盘标记并清除 `badge: null`。 |
+| **左侧主导航「上下文洞察」** | 原生 `slots["nav.primary"]` | `insights` | App 级常驻。首次安装/启用时通过 `slots.update(..., { badge: "dot" })` 亮起未读小蓝点；用户打开一次 `insights` 视图后在 `ctx.extension.dataPath` 落盘标记并清除 `badge: null`。运行目录 `config.json` 的 `insights_entry_enabled` 显式为 `false` 时该条目不显示（§12）。 |
 | **「上下文容量」弹层按钮** | `overlay.js` 注入（`[data-slot="hover-card-content"]`） | `context`（当前窗格 `sessionId`） | 位于现有「压缩上下文」按钮旁，文案「上下文明细」/「Context details」。点击后经 `inject-main.cjs` 触发扩展进程调用 `ctx.views.open("context", { sessionId })`。 |
 | **右侧边栏 `+` 新标签页** | 原生 `slots["sidePane.launcher"]` | `context` | 位于右侧面板启动页「扩展」分区，供原生习惯用户随时打开。 |
 | **`/context` 斜杠命令** | `commands/context.md` | `context`（提示 + 引导） | 与现有 `/usage` 并列，输出当前上下文摘要并提示可在右侧面板查看完整视图。 |
@@ -149,6 +149,7 @@
 4. **当前构成透传**：打开 `context` 视图后，草稿态与正式会话均能通过 `context_snapshot` 展示当前会话 ID、模型与 `ctx.context.get()` 返回的 11 类构成占位列表；切换焦点会话时视图自动跟随更新。
 5. **容量弹层联动**：悬停底部上下文圆环出现「上下文明细」按钮；点击后通过 `inject-main.cjs` → `ext-open-request.json` → `ctx.views.open("context", { sessionId })` 成功打开并聚焦右侧 `context` 标签页；`⚙` 设置面板顶部不出现扩展快捷按钮。
 6. **回归零破坏**：原有状态条、`overlay.js` 分项增强、压缩按钮、逐问速率行、MCP 与 Hooks 行为无退化。
+7. **侧边栏入口开关（§12）**：`config.json` 设 `"insights_entry_enabled": false` 并完全重启 ZCode 后，左侧主导航不出现「上下文洞察」；右侧边栏 `+` 的「上下文组成」、`/context` 与弹层「上下文明细」照常可用。缺字段或 `true` 时条目照常显示。
 
 ---
 
@@ -224,3 +225,19 @@
 - **页脚标注**：两张扩展视图（`extension-view-insights.js`、`extension-view-context.js`）在 `#content` 之后、页面末尾显示一行出处页脚：`界面移植自开源项目 dsh-context (Apache-2.0)`，英文为 `Ported from the open-source project dsh-context (Apache-2.0)`；`dsh-context` 是指向上述仓库的 `<a>` 链接。文案跟随快照 `locale`（与标题同一处切换）；页脚在 `#content` 之外，内容重绘不影响它。
 - **链接打开方式**：页面不自写点击逻辑。宿主在扩展视图里拦截 `<a>` 的点击并经 `window.zcode.openExternal({ href })` 走 `ui/open-link`（ZCode 4.0.0 渲染层实证，与官方 UI 插件文档一致：只放行 http/https，先弹确认）。链接同时带 `target="_blank" rel="noopener noreferrer"` 作兜底。
 - **验收**：`tests/extension-views.test.cjs` 锁定两视图页脚的链接地址、项目名与许可证文案、所在位置与中英文跟随。
+
+---
+
+## 12. 侧边栏「上下文洞察」入口开关（2026-11-30 增补，issue #541）
+
+「上下文洞察」常驻左侧主导航，不用这个面板的用户此前无法收起。新增一个配置开关，只藏这一个条目，不砍功能。
+
+- **开关**：运行目录 `config.json` 的 `insights_entry_enabled`，默认开。只有布尔 `false` 隐藏；缺字段、`true`、非布尔值（`"false"` 字符串、`0`、`null`）以及缺失、损坏或非对象的配置文件一律保持显示，与其它开关同款（显式 `false` 才关）。
+- **实现**：扩展进程在 `activate()` 里读一次该配置，为 `false` 时调用 `ctx.slots.update("insights", { visible: false }, "app")`；调用抛错（条目未声明等）时吞掉，条目保持显示。宿主的插槽动态值归扩展进程所有、只在内存里（停用与进程重启即清空），所以每次激活都按当时的配置重打，不落盘。
+- **只藏条目**：`sidePane.launcher` 的「上下文组成」、`/context` 命令、容量弹层的「上下文明细」按钮、`open-insights` / `open-context` 命令与 `ctx.views.open("insights")`（含 `ext-open-request.json` 的 `viewId: "insights"`）都不受影响。弹层按钮找导航项只是兜底起点与插件 id 线索（§10.6），条目不渲染时它从圆环触发器起步，找不到宿主的 `onOpenTab` 就回退 `open-ext-view` 文件链。蓝点逻辑照常运行，条目不可见时没有副作用。
+- **生效时机**：扩展进程只在激活时读一次配置，不监听 `config.json`。改开关后要完全退出并重启 ZCode；扩展重新激活（含扩展进程重启）时按新配置重打。
+- **宿主依据**（ZCode 4.0.0 源码核对）：补丁 schema `slotItemPatchSchema.visible`（`boolean | null`，`null` 清除覆盖）自扩展宿主首发的 v3.18.0 即有，不存在旧宿主拒收该字段的问题。渲染端 `packages/ui/src/extension-slots/domain/slotSelectors.ts` 的 `selectSlotEntries` 对合并后 `visible === false` 的条目直接不返回，`selectNavPrimaryItems` 取自它，所以条目是不渲染，不是 `display: none`。
+- **已知边界**：
+  - 动态值随扩展进程消失：按宿主设计（`docs/plugins/extension-host.md` §16.4，已停止的 `view` 条目照常显示并带「已停止」标签），扩展进程停止期间该条目会重新出现，扩展恢复激活后再次隐藏；这一条未实机验证。
+  - 隐藏后没有另加打开洞察页的新入口：`/context` 提示词仍以「点击左侧主导航」作指引，只在该入口被隐藏时注明不必提示这一步。
+- **验收**：`tests/extension-phase1.test.cjs` 锁定——显式 `false` 时激活后 `slots.update` 收到 `{ itemId: "insights", patch: { visible: false }, scope: "app" }`；缺字段、`true`、`"false"`、`0`、`null`、无配置文件、损坏配置与非对象配置都不发 `visible` 补丁。

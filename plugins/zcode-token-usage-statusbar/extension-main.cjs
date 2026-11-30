@@ -15,6 +15,7 @@ const RUNTIME_DIR = process.env.ZUSAGE_PLUGIN_RUNTIME || path.join(os.homedir(),
 const OPEN_REQ_DIR = RUNTIME_DIR;
 const OPEN_REQ_FILE = "ext-open-request.json";
 const CAPTURE_FILE = "req-capture.json";
+const CONFIG_FILE = "config.json";
 const INSIGHTS_STATE_URI = "ui://zcode-token-usage-statusbar/insights/state";
 const CONTEXT_STATE_URI = "ui://zcode-token-usage-statusbar/context/state";
 const STALE_OPEN_REQ_MS = 15000;
@@ -86,6 +87,13 @@ function readCaptureConfig(configPath) {
 function writeCaptureConfig(configPath, enabled) {
   writeJsonAtomic(configPath, { enabled: enabled === true });   // 与 readCaptureConfig 同样严格：只有布尔 true 才写开启
   return readCaptureConfig(configPath);
+}
+
+/* 侧边栏「上下文洞察」入口开关（specs/context-insights-extension.md §12）：运行目录 config.json 的
+ * insights_entry_enabled 只有布尔 false 才隐藏左侧主导航的条目；缺字段与其它值（"false" 字符串、0、null）、
+ * 缺失或损坏的配置一律显示。 */
+function insightsEntryHidden(cfg) {
+  return Boolean(cfg && typeof cfg === "object" && cfg.insights_entry_enabled === false);
 }
 
 /* context_browser 入参 → zusage.py session-browser 的选项（单个 JSON 位置参数）：
@@ -525,6 +533,14 @@ async function activate(ctx) {
     const list = await ctx.workbench.visibleSessions();
     if (Array.isArray(list)) currentSessions = list;
   } catch { /* host-unavailable */ }
+
+  /* 宿主的插槽动态值只在内存里（停用与进程重启即清空），所以每次激活都按当前配置重打；只在激活时读一次，
+   * 改开关后要重启 ZCode 才生效。只藏这一个条目：视图、命令与唤起链都照常注册。 */
+  if (insightsEntryHidden(readJsonSafe(path.join(OPEN_REQ_DIR, CONFIG_FILE)))) {
+    try {
+      ctx.slots.update("insights", { visible: false }, "app");
+    } catch { /* ignore */ }
+  }
 
   if (!uiState.insightsSeen) {
     try {

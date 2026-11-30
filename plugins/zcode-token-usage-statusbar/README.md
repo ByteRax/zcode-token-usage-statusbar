@@ -57,6 +57,7 @@ Remote sessions (SSH/WSL) need a matching `zusage.py` deployed manually on each 
 - `"enhance_enabled": false` — turn off **Prompt enhance button** under **⚙ → Prompt enhancement** to hide the composer button and prevent new tests.
 - `"restart_notice": false` — stop the update/pending-restart red badge on the status-bar gear and the "Plugin updates" entry (command-line output and failure guidance are unaffected).
 - `"quota_enabled": false` — stop quota queries and hide the plan-quota chip (credentials are then never read).
+- `"insights_entry_enabled": false` — hide the **Context Insights** entry in the left navigation (ZCode 4.0+ extension views). The Context tab, `/context` and the "Context details" button stay available; fully quit and reopen ZCode after changing it.
 - `"auto_compact_patch": false` — turn off the auto-compact context threshold injection (on by default since v188; the ⚙ switch is preferred). Patches the client engine (allow-listed per build) so the auto-compact trigger becomes a configurable percentage; turning it off restores the engine bytes. Desktop client only; the terminal CLI is unaffected.
 - `"plugin_auto_update": false` — disable update checks.
 - `"mobile_relay": {"enabled": false}` — stop the plugin's mobile handshake announcements, statistics queries and snapshot pushes; off by default. Ordinary host remote-control messages are unaffected; mobile display-preference capability is not immediately revoked, but the desktop ignores those preferences while off.
