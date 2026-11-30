@@ -27325,14 +27325,59 @@ function zuRcTopMenuKey(e) {
      * 泵把它传给 zusage.py 强制纳入快照——刚开的新会话/超出 6+6 池的会话也能显示自己的数据。
      * 注意：会话标题不在可扫描的 DOM 文本节点里（顶栏标题扫描方案实测永远失败，勿回退）。 */
     var pickedSid = "", wsPrev = null, lastHtml = "";
+    /* v503（specs/perf-lag-reduction.md 规则 32）：额度选择观察器的精确预过滤。观察范围不变，但回调只对
+     * 「可能改变 readQuotaSelection() 读数」的变更读选择——此前 pane 子树（含流式输出的聊天区）任何节点
+     * 插入都同步扫一遍整棵会话子树再比两次 JSON.stringify，流式期每拍一次全子树扫描。预过滤与读数的输入
+     * 一一对应：属性只认 pane 自身与标记节点；增删只认「元素是标记本体或其子树含标记」；有元素增删而未命中时，
+     * 再确认输入框仍连在文档且仍归属本 pane（被搬走或卸载时 pane 要换或清空）。空记录列表无从判定，按相关
+     * 处理（测试夹具的手动触发走这里）。命中后仍同步对账：MutationObserver 本就按任务合批，再加 rAF /
+     * 定时器只会改变既有同步时序，并新增要随 dispose 清理的句柄。 */
+    var quotaMarkerSel = '[data-testid="v4-model-config"]', quotaMarkerTid = "v4-model-config";
+    function quotaPaneOf(el) {
+      for (var parent = el; parent && parent !== document.body; parent = parent.parentElement) {
+        var tid = parent.getAttribute && parent.getAttribute("data-testid");
+        if (tid && tid.indexOf("v4-session-pane-") === 0) return parent;
+      }
+      return null;
+    }
+    function quotaObsRelevant(muts, pane) {
+      if (!muts.length) return true;
+      var el = wantedEl || composer, touched = false, i, j, nodes, n, tid;
+      for (i = 0; i < muts.length; i++) {
+        var m = muts[i];
+        if (m.type === "attributes") {
+          if (m.target === pane) return true;
+          tid = m.target.getAttribute && m.target.getAttribute("data-testid");
+          if (tid === quotaMarkerTid) return true;
+          continue;
+        }
+        nodes = m.addedNodes;
+        for (j = 0; j < nodes.length; j++) {
+          n = nodes[j];
+          if (n.nodeType !== 1) continue;
+          if (n.getAttribute("data-testid") === quotaMarkerTid || n.querySelector(quotaMarkerSel)) return true;
+          touched = true;
+        }
+        nodes = m.removedNodes;
+        for (j = 0; j < nodes.length; j++) {
+          n = nodes[j];
+          if (n.nodeType !== 1) continue;
+          if (n.getAttribute("data-testid") === quotaMarkerTid || n.querySelector(quotaMarkerSel)) return true;
+          touched = true;
+        }
+      }
+      /* 元素增删而未涉及标记：只有输入框不再连在文档、或最近的 pane 祖先换了，读数才可能变 */
+      return touched && !(el && el.isConnected && quotaPaneOf(el) === pane);
+    }
     function watchQuotaSelection(pane) {
       if (pane === quotaPaneRoot) return;
       if (quotaSelectionObserver) quotaSelectionObserver.disconnect();
       quotaSelectionObserver = null;
       quotaPaneRoot = pane;
       if (!pane) return;
-      quotaSelectionObserver = new MutationObserver(function () {
+      quotaSelectionObserver = new MutationObserver(function (muts) {
         if (inactive()) return;
+        if (!quotaObsRelevant(muts, pane)) return;
         if (readQuotaSelection() && state.data) render(state.data);
       });
       quotaSelectionObserver.observe(pane, { subtree: true, childList: true, attributes: true,
@@ -27341,19 +27386,14 @@ function zuRcTopMenuKey(e) {
     function readQuotaSelection() {
       var el = wantedEl || composer, pane = null, selection = null;
       var sid = instSid || pickedSid || "";
-      if (el && el.isConnected) {
-        for (var parent = el; parent && parent !== document.body; parent = parent.parentElement) {
-          var tid = parent.getAttribute && parent.getAttribute("data-testid");
-          if (tid && tid.indexOf("v4-session-pane-") === 0) { pane = parent; break; }
-        }
-      }
+      if (el && el.isConnected) pane = quotaPaneOf(el);
       watchQuotaSelection(pane);
       if (pane) {
         selection = { sid: sid, providerId: "", modelId: "" };
         var paneSid = pane.getAttribute("data-session-id");
         var paneId = pane.getAttribute("data-testid").slice("v4-session-pane-".length);
         if (paneSid === sid && (pid === "auto" || paneId === pid)) {
-          var nodes = pane.querySelectorAll('[data-testid="v4-model-config"]');
+          var nodes = pane.querySelectorAll(quotaMarkerSel);
           var own = [];
           for (var i = 0; i < nodes.length; i++) {
             var owner = nodes[i].parentElement;
@@ -27379,7 +27419,10 @@ function zuRcTopMenuKey(e) {
       } else if (quotaSelection) {
         selection = { sid: sid, providerId: "", modelId: "" };
       }
-      if (JSON.stringify(selection) === JSON.stringify(quotaSelection)) return false;
+      /* v503：三字段比较取代两次 JSON.stringify——quotaSelection 只在本函数赋值，三个字段恒为字符串 */
+      var prev = quotaSelection;
+      if (!!selection === !!prev && (!selection || (selection.sid === prev.sid &&
+          selection.providerId === prev.providerId && selection.modelId === prev.modelId))) return false;
       quotaSelection = selection;
       if (instances.length) reportQuotaSelections();
       return true;
