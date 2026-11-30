@@ -1,0 +1,176 @@
+# -*- coding: utf-8 -*-
+"""tests/*.test.cjs 夹具的跨平台可移植性静态棘轮：Windows 上恒红、macOS 上恒绿的两类夹具写法不许再新增。
+
+两类写法在 macOS 上都是绿的，只有 Windows 上跑才红（rules/tests.md §1 的陷阱 ② 与「整文件 vm 加载
+inject-main.cjs 的夹具」）。本棘轮按文本特征拦，三条规则各有自测用例锁住识别器的形状；只认「窗口 URL
+位置」的写法，渲染端夹具的 location.href、URL 编码样本与注释行不受限。
+
+已知盲区（有意不做，避免启发式越拦越宽）：模板字符串里的 URL、名字不含 url 的变量承接的 URL 字面量、
+经变量转递后的路径比较、switch-case / assert.equal 形式的路径比较、跨行的按平台三元表达式。
+"""
+import re
+import unittest
+from pathlib import Path
+
+TESTS = Path(__file__).resolve().parent
+
+# 装载 inject-main.cjs 的夹具：正文出现文件名，或经 overlay-extract 助手切片装载
+LOADS_INJECT_MAIN = re.compile(r"inject-main\.cjs|\bsliceInject\b|\bgetInjectSlice\b")
+# 无盘符的 file:/// 字面量（file:///C:/… 带盘符的不算）
+DRIVE_LESS_URL = re.compile(r"""["']file:///((?![A-Za-z]:/)[^"'\s]*)["']""")
+HARDCODED_DRIVE_URL = re.compile(r"""["']file:///[A-Za-z]:/[^"'\s]*["']""")
+# 夹具根跟着当前盘走：仓库在哪个盘，它就在哪个盘（按盘符根解析，或从 cwd 解析出盘符根）
+CURRENT_DRIVE_ROOT = re.compile(r"path\.(?:resolve|join|win32\.resolve|win32\.join)\(\s*path\.sep\b|path\.(?:parse|win32\.parse)\(.+?\)\.root")
+PLATFORM_BRANCH = re.compile(r"platform|posix|darwin", re.I)
+# 字面量落在窗口 URL 上：webContents 替身的 getURL，或赋给名字带 URL 的变量 / 键
+WINDOW_URL_LINE = re.compile(r"getURL|\b\w*(?:URL|Url|url)\w*\s*[:=]")
+# 用例表里的「应判外部页」反例（数组元素形态 / 标了 skipped），不是夹具自己的窗口 URL
+NEGATIVE_CASE = re.compile(r"""\[\s*["']file:///|\["']skipped["']|越出""")
+COMMENT_LINE = re.compile(r"^(//|\*|/\*)")
+# resolveQuotaPaths 会过 path.resolve 的三个路径键；settingPath / secretsPath 原样透传，不在其内
+RESOLVED_PATH_ARG = re.compile(r"""(credsPath|customCfgPath|builtinCfgPath):\s*["'](/[^"'\s]+)["']""")
+POSIX_PATH_IMPL = re.compile(r"pathImpl:\s*[\w$.]*posix\b")
+
+
+def _lines(text):
+    """非注释行 → [(行号, 行文本)]。"""
+    return [(no, line.strip()) for no, line in enumerate(text.splitlines(), 1) if not COMMENT_LINE.match(line.strip())]
+
+
+def hand_written_window_urls(text):
+    """装载 inject-main.cjs 的夹具里，不在平台分支行上、写在窗口 URL 位置的无盘符 file:/// 字面量 → [(行号, 行文本)]。"""
+    if not LOADS_INJECT_MAIN.search(text):
+        return []
+    return [(no, line) for no, line in _lines(text)
+            if DRIVE_LESS_URL.search(line) and WINDOW_URL_LINE.search(line) and not PLATFORM_BRANCH.search(line)]
+
+
+def mixed_drive_lines(text):
+    """夹具根跟着当前盘走的文件里，写在窗口 URL 位置、写死盘符的 file:///X:/ 字面量 → [(行号, 行文本)]（同盘才判得出内外页）。"""
+    if not CURRENT_DRIVE_ROOT.search(text):
+        return []
+    return [(no, line) for no, line in _lines(text)
+            if HARDCODED_DRIVE_URL.search(line) and WINDOW_URL_LINE.search(line) and not NEGATIVE_CASE.search(line)]
+
+
+def creds_literal_compares(text):
+    """既作 credsPath / customCfgPath / builtinCfgPath 传入、又被 == / != 按字面量比较的路径字面量 → [(行号, 字面量)]（按行去重）。
+    注入 pathImpl: <任意别名>.posix 的文件按 POSIX 形状写期望值（rules/tests.md §1 ② 的既定做法），不拦。"""
+    if POSIX_PATH_IMPL.search(text):
+        return []
+    hits = []
+    for arg in RESOLVED_PATH_ARG.finditer(text):
+        lit = re.escape(arg.group(2))
+        cmp = re.compile(r"""[!=]==?\s*["']""" + lit + r"""["']|["']""" + lit + r"""["']\s*[!=]==?""")
+        for no, line in _lines(text):
+            if cmp.search(line) and (no, arg.group(2)) not in hits:
+                hits.append((no, arg.group(2)))
+    return hits
+
+
+def read_test(path):
+    """逐文件读；解不出的文件带着文件名报出来，不让三个用例一起因 UnicodeDecodeError 失败。"""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise AssertionError("%s 不是 UTF-8（%s）" % (path.relative_to(TESTS).as_posix(), exc)) from None
+
+
+def cjs_files():
+    """tests/*.test.cjs 与 tests/helpers/*.cjs（夹具助手同样会被整份装载）。"""
+    return sorted(TESTS.glob("*.test.cjs")) + sorted((TESTS / "helpers").glob("*.cjs"))
+
+
+def offenders(detect):
+    """全目录扫描 → {相对路径: 命中}。"""
+    found = {}
+    for path in cjs_files():
+        lines = detect(read_test(path))
+        if lines:
+            found[path.relative_to(TESTS).as_posix()] = lines
+    return found
+
+
+class DetectorShapeTests(unittest.TestCase):
+    """识别器自身的行为锁：三条规则各给命中与不命中的样本。"""
+
+    def test_hand_written_window_url(self):
+        head = "const S = fs.readFileSync('inject-main.cjs');\n"
+        sliced = "const { sliceInject } = require('./helpers/overlay-extract.cjs');\n"
+        self.assertEqual([no for no, _ in hand_written_window_urls(head + 'getURL: () => "file:///client/resources/app/out/renderer/index.html"\n')], [2])
+        self.assertEqual([no for no, _ in hand_written_window_urls(head + "const PAGE_URL = 'file:///fixture/index.html';\n")], [2])
+        # 经助手切片装载 inject-main 的夹具同样受管
+        self.assertEqual([no for no, _ in hand_written_window_urls(sliced + 'const wc = { getURL: () => "file:///x/index.html" };\n')], [2])
+        # 不装载 inject-main.cjs 的渲染端夹具：location.href 是浏览器地址，不过主进程页门
+        self.assertEqual(hand_written_window_urls("const sandbox = { location: { href: 'file:///fixture' } };\n"), [])
+        # 装载了 inject-main.cjs 的文件里，location.href、URL 编码样本与注释行同样不是窗口 URL
+        self.assertEqual(hand_written_window_urls(head + "location: { href: 'file:///fixture' },\n"), [])
+        self.assertEqual(hand_written_window_urls(head + "assert.deepEqual(calls.got, ['ext', 'file:///a%20b/c']);\n"), [])
+        self.assertEqual(hand_written_window_urls(head + "// PAGE_URL = 'file:///fixture/index.html' 已废弃\n"), [], "注释行不当代码")
+        # 按平台分支写全两形态的行由 mixed_drive_lines 另行核对
+        branch = head + "getURL: () => (process.platform === 'win32' ? 'file:///C:/fixture/index.html' : 'file:///fixture/index.html')\n"
+        self.assertEqual(hand_written_window_urls(branch), [])
+        self.assertEqual(DRIVE_LESS_URL.search('"https://evil.example/"'), None)
+        self.assertEqual(DRIVE_LESS_URL.search('"file:///C:/fixture/index.html"'), None, "带盘符的不算无盘符")
+
+    def test_mixed_drive(self):
+        bad = ("const FX = process.platform === 'win32' ? path.resolve(path.sep, 'fixture') : '/fixture';\n"
+               "const PAGE_URL = (process.platform === 'win32' ? 'file:///C:/fixture/index.html' : 'file:///fixture/index.html');\n")
+        self.assertEqual([no for no, _ in mixed_drive_lines(bad)], [2])
+        consistent = ("const FX = process.platform === 'win32' ? 'C:\\\\fixture' : '/fixture';\n"
+                      "const PAGE_URL = (process.platform === 'win32' ? 'file:///C:/fixture/index.html' : 'file:///fixture/index.html');\n")
+        self.assertEqual(mixed_drive_lines(consistent), [], "根与 URL 都写死 C: 时同盘，不算")
+        derived = ("const FX = process.platform === 'win32' ? path.resolve(path.sep, 'fixture') : '/fixture';\n"
+                   "const PAGE_URL = require('node:url').pathToFileURL(path.join(FX, 'index.html')).href;\n")
+        self.assertEqual(mixed_drive_lines(derived), [], "URL 由夹具根推导")
+        other_root = ("const FX = process.platform === 'win32' ? path.win32.resolve(path.sep, 'fixture') : '/fixture';\n"
+                      "const URL0 = process.platform === 'win32' ? 'file:///C:/fixture/index.html' : 'file:///fixture/index.html';\n")
+        self.assertEqual([no for no, _ in mixed_drive_lines(other_root)], [2], "win32.resolve(path.sep, …) 同样跟着当前盘走")
+        cwd_root = ("const FX = process.platform === 'win32' ? path.parse(process.cwd()).root + 'fixture' : '/fixture';\n"
+                    "const HOST_URL = process.platform === 'win32' ? 'file:///C:/fixture/index.html' : 'file:///fixture/index.html';\n")
+        self.assertEqual([no for no, _ in mixed_drive_lines(cwd_root)], [2], "path.parse(cwd).root 同样跟着当前盘走")
+        negative = ("const FX = process.platform === 'win32' ? path.resolve(path.sep, 'fixture') : '/fixture';\n"
+                    "  [{ action: 'x' }, 'file:///D:/elsewhere/index.html', 'skipped'],   // 越出 resourcesPath 的反例\n")
+        self.assertEqual(mixed_drive_lines(negative), [], "用例表里标了 skipped 的外部页反例不算")
+        comment_only = ("const FX = process.platform === 'win32' ? path.parse(process.cwd()).root + 'fixture' : '/fixture';\n"
+                        "// 旧写法 'file:///C:/fixture/index.html' 已废弃\n")
+        self.assertEqual(mixed_drive_lines(comment_only), [], "注释里的带盘符 URL 不算")
+
+    def test_creds_literal_compare(self):
+        bad = ('Q.createQuotaClient({ credsPath: "/virtual/credentials.json", customCfgPath: "/virtual/provider_config.json",\n'
+               '  readFile: (p) => { if (p === "/virtual/credentials.json") return CREDS; } })\n'
+               'if (p === "/virtual/quota-secrets.json") return {};\n')
+        self.assertEqual(creds_literal_compares(bad), [(2, "/virtual/credentials.json")])
+        self.assertEqual(creds_literal_compares('credsPath: "/a/credentials.json", readFile: (p) => p !== "/a/credentials.json"'),
+                         [(1, "/a/credentials.json")], "!== 同样按字面量比较")
+        self.assertEqual(creds_literal_compares('customCfgPath: "/virtual/provider_config.json", readFile: (p) => p === "/virtual/provider_config.json"'),
+                         [(1, "/virtual/provider_config.json")], "customCfgPath 同样过 path.resolve")
+        good = ('credsPath: "/virtual/credentials.json",\n'
+                '  readFile: (p) => p.endsWith("credentials.json") ? CREDS : null,\n'
+                '  readFile2: (p) => { if (p === CREDS_PATH) return CREDS; }\n')
+        self.assertEqual(creds_literal_compares(good), [], "归一化后比较 / endsWith 不算")
+        posix_shape = ('Q.createQuotaClient({ pathImpl: P.posix, credsPath: "/virtual/credentials.json",\n'
+                       '  readFile: (p) => { if (p === "/virtual/credentials.json") return CREDS; } })\n')
+        self.assertEqual(creds_literal_compares(posix_shape), [], "注入 path.posix（任意别名）的用例按 POSIX 形状写期望值")
+
+
+class FixturePortabilityTests(unittest.TestCase):
+    maxDiff = None
+
+    def test_inject_main_fixtures_do_not_hand_write_window_urls(self):
+        self.assertIn(TESTS / "inject-git-status.test.cjs", cjs_files(), "测试目录没找到用例文件")
+        self.assertEqual(offenders(hand_written_window_urls), {},
+                         "窗口 URL 由带盘符的夹具根推导（pathToFileURL(path.join(FX, …))），不手写无盘符的 file:///…；"
+                         "应判外部页的反例用 https:// 地址")
+
+    def test_current_drive_fixture_root_is_not_paired_with_a_hardcoded_drive_url(self):
+        self.assertEqual(offenders(mixed_drive_lines), {},
+                         "夹具根跟着当前盘走时，窗口 URL 也必须由它推导：写死 C: 在仓库不在 C: 盘的机器上整窗被判外部页")
+
+    def test_resolved_quota_paths_are_never_compared_as_a_literal(self):
+        self.assertEqual(offenders(creds_literal_compares), {},
+                         "readFile 替身按字面量比较 credsPath / customCfgPath / builtinCfgPath 在 win32 恒不等：先 path.resolve 再比，或 endsWith 文件名")
+
+
+if __name__ == "__main__":
+    unittest.main()

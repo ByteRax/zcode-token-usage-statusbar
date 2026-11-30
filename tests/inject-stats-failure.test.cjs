@@ -8,7 +8,9 @@ const { EventEmitter } = require('node:events');
  * 整份装载 inject-main.cjs，常驻子进程用替身回帧。 */
 const source = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
 const FIXTURE = process.platform === 'win32' ? path.resolve(path.sep, 'fixture') : '/fixture';
-const PAGE_URL = (process.platform === 'win32' ? 'file:///C:/fixture/index.html' : 'file:///fixture/index.html');
+/* 页面 URL 必须与 resourcesPath（FIXTURE）同盘：宿主页门按 path.relative 判内外。win32 下 FIXTURE 取的是当前盘
+ * （仓库不在 C: 盘时不是 C:\fixture），页面 URL 不能写死盘符，由 FIXTURE 推导（同 inject-git-status.test.cjs）。 */
+const PAGE_URL = require('node:url').pathToFileURL(path.join(FIXTURE, 'index.html')).href;
 const PUSH_HEAD = 'window.__zusageUpdate && window.__zusageUpdate(';
 function goodFrame(today) { return JSON.stringify({ recent: [{ sid: 'sid_a', requests: 3 }], session: { sid: 'sid_a' }, today: { requests: today } }) + '\n'; }
 function harness() {

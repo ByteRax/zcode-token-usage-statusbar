@@ -23,6 +23,9 @@ const MaaS = "h." + b64({ customer_id: "c-9", exp: 4102444800 }) + ".s";     // 
 const ZJWT = "zh." + b64({ sub: "z-1", exp: 4102444800 }) + ".s";
 const OPAQUE = "opaque-access-token-without-claims";
 const CREDS = { "oauth:bigmodel:access_token": encryptValue(MaaS), zcodejwttoken: encryptValue(ZJWT) };
+/* readFile 替身收到的是 resolveQuotaPaths 归一化（path.resolve）后的凭据路径：win32 上 /virtual/… 会变成 <盘符>:\virtual\…，
+ * 按字面量比较恒不等 → 凭据读成 null → 一个请求都不发。比较前同样归一化（POSIX 上是恒等），见 rules/tests.md §1 ②。 */
+const CREDS_PATH = path.resolve("/virtual/credentials.json");
 
 const T0 = Date.parse("2026-11-30T03:06:12Z");            // 本机 11:06（UTC+8）
 const MCP_URL = "https://zcode.z.ai/api/v1/mcp/usage";
@@ -64,7 +67,7 @@ function makeEnv(opts = {}) {
     env: Object.assign({}, ENV, opts.env || {}), now: () => clock.t, credsPath: "/virtual/credentials.json", runtimeDir: dir,
     quotaEnabled: () => quotaRef.on,
     quotaDetailPrefs: () => prefRef.value,
-    readFile: (p) => { if (p === "/virtual/credentials.json" && credsRef.value) return credsRef.value; throw new Error("ENOENT"); },
+    readFile: (p) => { if (p === CREDS_PATH && credsRef.value) return credsRef.value; throw new Error("ENOENT"); },
     fetchImpl: (url, init) => {
       const rec = { url: String(url), headers: init.headers, redirect: init.redirect, kind: kindOf(String(url)), signal: init.signal };
       const h = routes[rec.kind];
@@ -551,7 +554,7 @@ test("snapshots carry a validation version: rows written now expose vv=1; rows w
   env.client.dispose();
   const reread = Q.createQuotaClient({ env: Object.assign({}, ENV), now: () => T0, credsPath: "/virtual/credentials.json", runtimeDir: env.dir, quotaEnabled: () => true,
     quotaDetailPrefs: () => ({ snapshot: true, retentionDays: 90 }),
-    readFile: (p) => { if (p === "/virtual/credentials.json") return CREDS; throw new Error("ENOENT"); },
+    readFile: (p) => { if (p === CREDS_PATH) return CREDS; throw new Error("ENOENT"); },
     fetchImpl: () => new Promise(() => { }) });                   // 同一运行目录、全新控制器：只读盘，不联网
   reread.noteProvider("account:bigmodel-individual-coding-plan");
   const list = (await reread.detailRequest({ action: "quota-detail-snapshots", op: "list" })).days;
@@ -598,7 +601,7 @@ test("snapshots keep bounded intra-day observations per period: ordered, capped 
     [prefix + "|day:2026-11-21"]: { used: 4, limit: 1000, fetchedAtMs: T0 + 1000, samples: 1, vv: 1, obs: [[T0, 1], ["x", 2], [T0 + 5, "9"], [T0 + 10, 4]] } } }));
   const reread = Q.createQuotaClient({ env: Object.assign({}, ENV), now: () => T0 + 3600 * 1000, credsPath: "/virtual/credentials.json", runtimeDir: oldDir, quotaEnabled: () => true,
     quotaDetailPrefs: () => ({ snapshot: true, retentionDays: 90 }),
-    readFile: (p) => { if (p === "/virtual/credentials.json") return CREDS; throw new Error("ENOENT"); }, fetchImpl: () => new Promise(() => { }) });
+    readFile: (p) => { if (p === CREDS_PATH) return CREDS; throw new Error("ENOENT"); }, fetchImpl: () => new Promise(() => { }) });
   reread.noteProvider("account:bigmodel-individual-coding-plan");
   const d = (await reread.detailRequest({ action: "quota-detail-snapshots", op: "list" })).days;
   reread.dispose(); fs.rmSync(oldDir, { recursive: true, force: true });
