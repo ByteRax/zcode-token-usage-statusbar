@@ -255,6 +255,12 @@ function runPending(timers, ms) {
   for (const [n, t] of [...timers]) if (!t.interval && t.ms === ms) { timers.delete(n); t.fn(); }
 }
 const clickButton = enh => enh.listeners.get('click')[0]();
+/* 真实广播入口：主进程 pushPluginState 推整帧插件状态 → window.__zusagePluginUpdate → 各实例 syncUpdate（→ enhanceCtxTick）。
+ * 直接改 state 再对账并不会驱动 enhanceCtxTick（第三轮变异审查 M16/M20 存活的盲区），广播类用例一律走这里。 */
+function broadcastContext(h, view, extra) {
+  const cur = h.window.enhanceTest.state().pluginUpdate || {};
+  h.window.__zusagePluginUpdate(Object.assign({}, cur, extra || {}, { enhanceContext: view }));
+}
 /* targets 查询应答：悬停节流查询与点击查询共用队列，全部应答（代际门丢弃无关回调） */
 function respondTargets(h, targets) {
   const all = h.takeRequests();
@@ -526,8 +532,8 @@ test('C01c: authorize-and-enhance grants first, then sends the context request',
   // 真实时序（第二轮审查 MAJOR）：授权写入必然推高策略 revision（哈希含 grants），主进程先广播新视图再回执。
   // 旧实现拿点击时的 rev1 比对，「授权并增强」恒判「会话或草稿已变化」零发送；旧用例用固定 rev1 的存根掩盖了它。
   const pushed = CTX_VIEW({ revision: 'rev2', grantCount: 1 });
-  h.window.enhanceTest.state().pluginUpdate.enhanceContext = pushed;   // 广播先到
-  h.tick();                                                             // 对账 → enhanceCtxTick：本次授权在途，不得自取消
+  broadcastContext(h, pushed);                                           // 广播先到：本次授权在途，enhanceCtxTick 不得自取消
+  h.tick();
   assert.equal(h.takeRequests().filter(r => r.action === 'prompt-enhance').length, 0, 'still waits for the grant receipt');
   assert.doesNotMatch(h.enhOf(ui.wrap).getAttribute('aria-label'), /已变化|已撤销/, 'own grant broadcast must not cancel the flow');
   h.respond(grantReq.requestId, { ok: true, context: pushed, targets: TARGETS_OK(true).targets });
@@ -536,6 +542,7 @@ test('C01c: authorize-and-enhance grants first, then sends the context request',
   assert.equal(req.contextRevision, 'rev2', 'payload carries the post-grant policy revision (main rejects stale revisions)');
   h.respond(req.requestId, { ok: true, text: '授权增强结果', contextMeta: { state: 'used', requestedTurns: 3, actualTurns: 1, messageCount: 2, contextChars: 24, truncated: false } });
   assert.equal(ui.editor.__zuDraft, '授权增强结果');
+  assert.equal(h.window.__zusageDiag && h.window.__zusageDiag.pluginResultErr, undefined, 'no swallowed handler error on the happy path');
 });
 
 test('consent: a foreign policy change during the grant wait cancels with changed and sends nothing', () => {
@@ -549,9 +556,10 @@ test('consent: a foreign policy change during the grant wait cancels with change
   const dlg = h.body.children.find(e => e.classList.contains('zu-compact-dlg'));
   dlg.children[0].children[3].children[2].listeners.get('click')[0]();
   const grantReq = h.ofAction(h.takeRequests(), 'enhance-context-grant')[0];
-  // 等待期间另一窗口又改了策略：当前视图（rev9）已不是本次授权的结果（rev2）
-  h.window.enhanceTest.state().pluginUpdate.enhanceContext = CTX_VIEW({ revision: 'rev9', grantCount: 1, turns: 5 });
+  // 等待期间另一窗口又改了策略：当前视图（rev9）已不是本次授权的结果（rev2）；授权在途时 tick 只延后、不自取消，由回执门判定
+  broadcastContext(h, CTX_VIEW({ revision: 'rev9', grantCount: 1, turns: 5 }));
   h.tick();
+  assert.doesNotMatch(h.enhOf(ui.wrap).getAttribute('aria-label'), /已变化|已撤销/, 'deferred until the grant receipt');
   h.respond(grantReq.requestId, { ok: true, context: CTX_VIEW({ revision: 'rev2', grantCount: 1 }), targets: TARGETS_OK(true).targets });
   assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 0, 'foreign change: zero enhance requests');
   assert.match(h.enhOf(ui.wrap).getAttribute('aria-label'), /会话或草稿已变化/);
@@ -566,11 +574,63 @@ test('consent: a foreign policy change during the grant wait cancels with change
   h2.body.children.find(e => e.classList.contains('zu-compact-dlg')).children[0].children[3].children[2].listeners.get('click')[0]();
   const grantReq2 = h2.ofAction(h2.takeRequests(), 'enhance-context-grant')[0];
   const offView = CTX_VIEW({ revision: 'rev7', enabled: false, grantCount: 1 });
-  h2.window.enhanceTest.state().pluginUpdate.enhanceContext = offView;
+  broadcastContext(h2, offView);
   h2.tick();
-  h2.respond(grantReq2.requestId, { ok: true, context: offView, targets: TARGETS_OK(true).targets });
+  h2.respond(grantReq2.requestId, { ok: true, context: CTX_VIEW({ revision: 'rev2', grantCount: 1 }), targets: TARGETS_OK(true).targets });   // 回执与当前视图代际不同且策略已关 → revoked（先于代际比对）
   assert.equal(h2.ofAction(h2.takeRequests(), 'prompt-enhance').length, 0, 'disabled during grant: zero enhance requests');
   assert.match(h2.enhOf(ui2.wrap).getAttribute('aria-label'), /上下文授权已撤销/);
+});
+
+/* 回执先于广播（推送被去重/窗口节流而晚到）：当前视图仍是本次流程起点的代际 → 以回执为准；迟到的同一视图广播不取消在途、不重发 */
+test('consent: a grant receipt arriving before the broadcast still proceeds and the late broadcast is a no-op', () => {
+  const h = harness();
+  const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '回执先到' });
+  h.inject(true); h.boot(); h.coordAttach(ui.editor, 'sid_main');
+  h.window.__zusageUpdate(h.payload()); h.tick();
+  h.collect.ret = SNAP_USED();
+  clickButton(h.enhOf(ui.wrap));
+  respondTargets(h, TARGETS_OK(false));
+  h.body.children.find(e => e.classList.contains('zu-compact-dlg')).children[0].children[3].children[2].listeners.get('click')[0]();
+  const grantReq = h.ofAction(h.takeRequests(), 'enhance-context-grant')[0];
+  const receipt = CTX_VIEW({ revision: 'rev2', grantCount: 1 });
+  h.respond(grantReq.requestId, { ok: true, context: receipt, targets: TARGETS_OK(true).targets });   // 广播还没到
+  const req = h.ofAction(h.takeRequests(), 'prompt-enhance')[0];
+  assert.ok(req && req.context && req.context.state === 'used', 'receipt alone is sufficient');
+  assert.equal(req.contextRevision, 'rev2', 'payload carries the post-grant revision');
+  broadcastContext(h, receipt);   // 迟到的广播
+  const after = h.takeRequests();
+  assert.equal(after.filter(r => r.action === 'prompt-enhance-cancel').length, 0, 'late broadcast of the same view must not cancel');
+  assert.equal(after.filter(r => r.action === 'prompt-enhance').length, 0, 'and must not resend');
+  assert.equal(h.enhOf(ui.wrap).getAttribute('aria-busy'), 'true', 'request still in flight');
+  h.respond(req.requestId, { ok: true, text: '回执先到结果', contextMeta: { state: 'used', requestedTurns: 3, actualTurns: 1, messageCount: 2, contextChars: 24, truncated: false } });
+  assert.equal(ui.editor.__zuDraft, '回执先到结果');
+});
+
+/* 第三轮审查 MINOR：75s 兜底必须结算——超时后才到的授权回执不得再触发发送 */
+test('consent: the 75s fallback settles the flow, so a late grant receipt sends nothing', () => {
+  const h = harness();
+  const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '超时后迟到' });
+  h.inject(true); h.boot(); h.coordAttach(ui.editor, 'sid_main');
+  h.window.__zusageUpdate(h.payload()); h.tick();
+  h.collect.ret = SNAP_USED();
+  clickButton(h.enhOf(ui.wrap));
+  respondTargets(h, TARGETS_OK(false));
+  h.body.children.find(e => e.classList.contains('zu-compact-dlg')).children[0].children[3].children[2].listeners.get('click')[0]();
+  const grantReq = h.ofAction(h.takeRequests(), 'enhance-context-grant')[0];
+  runPending(h.timers, 75000);
+  assert.match(h.enhOf(ui.wrap).getAttribute('aria-label'), /增强超时/);
+  assert.equal(h.body.children.filter(e => e.classList.contains('zu-compact-dlg')).length, 0, 'dialog closed by the timeout');
+  const receipt = CTX_VIEW({ revision: 'rev2', grantCount: 1 });
+  broadcastContext(h, receipt);
+  h.respond(grantReq.requestId, { ok: true, context: receipt, targets: TARGETS_OK(true).targets });
+  assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 0, 'late grant receipt after the timeout sends nothing');
+  assert.equal(h.collect.calls.length, 0, 'no collection after the timeout');
+  // 结果分发器会吞掉回调异常（FATAL.pluginResultErr）：必须是被 settled 门拦下，而不是回调里撞到已清空的在途状态崩掉
+  assert.equal(h.window.__zusageDiag && h.window.__zusageDiag.pluginResultErr, undefined, 'late receipt is dropped by the gate, not a crashed handler');
+  assert.doesNotMatch(h.enhOf(ui.wrap).getAttribute('aria-label'), /已变化|已撤销/);
+  runPending(h.timers, 4000);   // 警示 4s 自愈
+  assert.equal(h.enhOf(ui.wrap).getAttribute('aria-label'), '上下文感知 · 最近 3 轮', 'back to idle, never stuck busy');
+  assert.equal(h.enhOf(ui.wrap).getAttribute('aria-busy'), 'false');
 });
 
 /* 第二轮变异审查 M15：revalidated() 的编辑器快照比对（发送前门）——文本不变但编辑器结构变了，零发送 */

@@ -36023,6 +36023,7 @@ function zuRcTopMenuKey(e) {
       enhanceWaitTimer = setTimeout(function () {   // 75s 兜底：采集/授权/发送整体窗口（旧路径同量级）
         enhanceWaitTimer = 0;
         if (enhanceCtxGen !== myGen) return;   // 已被取消/新点击接管：不动现状
+        enhanceSettled = true;   // 超时即结算：迟到的目标/授权回执被各回调门的 settled 位拦下，不得再开对话框或发送（第三轮审查 MINOR）
         enhanceCtxConsentClose();
         if (enhanceInFlightId) pluginRequest("prompt-enhance-cancel", { requestId: enhanceInFlightId });
         forgetPluginRequest(enhanceInFlightId);
@@ -36248,18 +36249,23 @@ function zuRcTopMenuKey(e) {
             if (act === "cancel") { settleIdle(""); return; }   // 取消 → 回 idle 不发送
             if (act === "once") { sendDraft("fallback", res); return; }   // 仅本次仅草稿 → 旧形状
             /* 「授权并增强」：授权写入必然改变策略 revision（revision 哈希含 grants），主进程先广播新视图再回执。
-             * 回执到达时以当前视图为新基线（载荷的 contextRevision、目标代际与后续 tick 比较都用它）；当前视图
-             * 若已不是本次授权的结果（等待期间又有别的变更/被关闭）→ changed/revoked 零发送。第二轮审查 MAJOR：
-             * 旧实现拿点击时的旧 revision 比对，「授权并增强」恒判「会话或草稿已变化」。 */
+             * 回执到达时以新视图为基线（载荷的 contextRevision、目标代际与后续 tick 比较都用它）。广播可能被
+             * 推送去重/窗口节流而晚于回执：当前视图仍是本次流程起点（点击时）的代际时以回执为准（广播到达后
+             * 按 JSON 等值去重）；当前视图既不是起点代际、也不是本次授权的结果（等待期间另有变更/被关闭）→
+             * changed/revoked 零发送。第二轮审查 MAJOR：旧实现拿点击时的旧 revision 比对，「授权并增强」恒判
+             * 「会话或草稿已变化」。 */
             enhanceCtx.granting = true;
             pluginRequest("enhance-context-grant", grantReqOf(providerId, modelId), function (g) {
               if (enhanceCtxGen !== myGen || enhanceSettled || inactive()) return;
               enhanceCtx.granting = false;
               var nowView = enhanceCtxView();
               if (!g || !g.ok || !g.context || !nowView || !state.pluginUpdate) { settleIdle("unavailable"); return; }
-              if (g.context.revision !== nowView.revision) { settleIdle("changed"); return; }
-              if (nowView.enabled !== true || nowView.readable !== true) { settleIdle("revoked"); return; }
-              state.pluginUpdate.enhanceContext = g.context;   // 广播前的本地即时同步（幂等，广播到达即被去重）
+              if (nowView.enabled !== true || nowView.readable !== true) { settleIdle("revoked"); return; }   // 等待期间策略被关闭/不可读：先于代际比对
+              if (g.context.revision !== nowView.revision) {
+                if (nowView.revision !== enhanceCtx.rev) { settleIdle("changed"); return; }   // 已不是起点代际：等待期间另有变更
+                nowView = g.context;   // 广播尚未到达：以回执视图为准
+              }
+              state.pluginUpdate.enhanceContext = nowView;   // 本地即时同步（幂等，迟到的广播按 JSON 等值去重）
               ctxAtClick = nowView;
               enhanceCtx.rev = nowView.revision;
               res.revision = nowView.revision;   // 目标查询回执属旧代际：只沿用其目标/容量数据，代际以新视图为准
