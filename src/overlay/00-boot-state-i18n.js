@@ -147,7 +147,8 @@
   } catch (e) { }
 
   /* ---------- 共享状态（多实例一致）：显示项/语言/上下文覆盖/最近一次数据 ---------- */
-  var LS = { show: "zusage3.show", devKeepTip: "zusage3.devKeepTip", ctxOv: "zusage3.ctxOv", lang: "zusage3.lang", cnNum: "zusage3.cnNum", sec: "zusage3.sec", rstCdh: "zusage3.rstCdh", projPath: "zusage3.projPath", theme: "zusage3.theme", ctxEnh: "zusage3.ctxEnh", ctxBkd: "zusage3.ctxBkd", cmdkW: "zusage3.cmdkW", cmpAnn: "zusage3.cmpAnn", updSeen: "zusage3.updSeen", forceKmb: "zusage3.forceKmb", ctxCpt: "zusage3.ctxCpt", cost: "zusage3.cost", barJust: "zusage3.barJust", barOrder: "zusage3.barOrder", barPriority: "zusage3.barPriority", autoCompact: "zusage3.autoCompact", tipClick: "zusage3.tipClick", tipHoverMs: "zusage3.tipHoverMs", quotaRemain: "zusage3.quotaRemain", sysmonCfg: "zusage3.sysmonCfg" };
+  var LS = { show: "zusage3.show", devKeepTip: "zusage3.devKeepTip", ctxOv: "zusage3.ctxOv", lang: "zusage3.lang", cnNum: "zusage3.cnNum", sec: "zusage3.sec", rstCdh: "zusage3.rstCdh", projPath: "zusage3.projPath", theme: "zusage3.theme", ctxEnh: "zusage3.ctxEnh", ctxBkd: "zusage3.ctxBkd", cmdkW: "zusage3.cmdkW", cmpAnn: "zusage3.cmpAnn", updSeen: "zusage3.updSeen", forceKmb: "zusage3.forceKmb", ctxCpt: "zusage3.ctxCpt", cost: "zusage3.cost", barJust: "zusage3.barJust", barOrder: "zusage3.barOrder", barPriority: "zusage3.barPriority", autoCompact: "zusage3.autoCompact", tipClick: "zusage3.tipClick", tipHoverMs: "zusage3.tipHoverMs", quotaRemain: "zusage3.quotaRemain", sysmonCfg: "zusage3.sysmonCfg",
+    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset" };
   /* 状态条排序与优先级只作用于条面八个项目，不改变工具行 Git/额度等宿主按钮。 */
   var ZU_BAR_KEYS = ["speed", "turn", "win", "today", "proj", "tools", "sub", "sysmon"];
   /* 缺省优先级按「状态栏显示升级」设计稿：速度/本轮=高、会话/今日/项目=普通、工具/子代理=低。
@@ -814,6 +815,10 @@
        （剩余%=100−已用%，同一窗口池补数）；chip 面与 tooltip 窗口行/Key 总额度行/其他源
        摘要行跟随，档位色恒按已用原始值判定（quota.md 契约）；纯渲染端展示偏好存 localStorage */
     quotaRemain: 0,
+    quotaDisplay: "inline",
+    quotaFloatStyle: "battery",
+    quotaFloatSource: "",
+    quotaFloatOffset: null,
     /* v99 设置面板当前分区（非法值在 buildPanel 回退首分区，不在这里校验） */
     settingsSec: "display",
     /* 逐问速率行开关：真值在运行时 config.json 的 answer_rate_line（主进程随插件状态推送
@@ -856,6 +861,26 @@
   function cnUnits() { return state.lang !== "en" && !!state.cnNum; }
   function ls(k, d) { try { return localStorage.getItem(k) ?? d; } catch (e) { return d; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { } }
+  function readQuotaFloatPrefs() {
+    state.quotaDisplay = ls(LS.quotaDisplay, "") === "floating" ? "floating" : "inline";
+    var style = ls(LS.quotaFloatStyle, "");
+    state.quotaFloatStyle = style === "bar" || style === "segments" ? style : "battery";
+    var source = ls(LS.quotaFloatSource, "");
+    state.quotaFloatSource = source.length <= 256 && !/[\x00-\x1f\x7f]/.test(source) && /^[a-z0-9-]+(?::[\s\S]{1,160})?$/.test(source) ? source : "";
+    state.quotaFloatOffset = null;
+    try {
+      var offset = JSON.parse(ls(LS.quotaFloatOffset, "null"));
+      if (offset && Number.isFinite(offset.x) && Number.isFinite(offset.y)) state.quotaFloatOffset = { x: offset.x, y: offset.y };
+    } catch (e) { }
+  }
+  function persistQuotaFloatOffset() { lsSet(LS.quotaFloatOffset, JSON.stringify(state.quotaFloatOffset)); }
+  function quotaFloatSourceLabel(id, entry) {
+    var colon = id.indexOf(":");
+    var family = colon < 0 ? id : id.slice(0, colon);
+    var adapter = state.quotaSources.find(function (source) { return source.id === family; });
+    var label = (entry && entry.label) || (adapter && adapter.label) || (colon < 0 ? id : id.slice(colon + 1));
+    return colon >= 0 && label !== id.slice(colon + 1) ? label + " · " + id.slice(colon + 1) : label;
+  }
   /* v136 项目完整路径开关（纯展示）：CSS 规则在条样式表内，由 <html> 的 data-zusage-pp
    * 门控——属性一写全文档即时生效/摘除，多实例共享同一属性天然一致；开关关闭或插件整体
    * 移除后属性没有样式引用即无作用，不需要 dispose 清理。 */
@@ -944,6 +969,7 @@
     var s1 = ls(LS.sec, "");
     if (s1) state.settingsSec = s1;
   } catch (e) { }
+  readQuotaFloatPrefs();
   var theme0 = ls(LS.theme, "");
   if (theme0 === "pill" || theme0 === "compact") state.theme = theme0;   // v146：精简为第三档（隐藏条、信息上工具行）
   var just0 = ls(LS.barJust, "");

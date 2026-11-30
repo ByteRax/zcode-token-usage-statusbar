@@ -359,7 +359,7 @@ const activeSid = new Map();   // webContents.id → 会话 id 或 ""
 const windowWorkspaces = new Map();
 const windowTasks = new Map();
 const scopeBindings = new Map();
-const windowQuotaSelections = new Map();   // webContents.id → {paneId: {sid, providerId, modelId}}
+const windowQuotaSelections = new Map();   // webContents.id → {panes, fixedSourceId}
 const sysmonSubs = new Map();   // v356 系统状态订阅：webContents.id → true（want）；声明前置——maybeSpawn 启动首拉（:866 附近）早于模块尾部声明会踩 TDZ
 const sysmonConfigs = new Map();
 const sysmonPaths = new Map();
@@ -636,14 +636,19 @@ function clearRemoteRecovery() {
 function syncQuotaProviders() {
   if (shuttingDown || !quotaClient || !quotaDataEnabled()) return;
   const providers = new Set();
+  const fixedSources = new Set();
+  const allowFixedSources = quotaEnabled();
   let hasSelections = false, hasWindow = false;
   for (const wc of webContents.getAllWebContents()) {
     if (!isMainWindowState(wc) || wc.isDestroyed()) continue;
     hasWindow = true;
-    if (windowQuotaSelections.has(wc.id)) hasSelections = true;
-    for (const sel of Object.values(windowQuotaSelections.get(wc.id) || {})) {
+    const selection = windowQuotaSelections.get(wc.id);
+    if (!selection) continue;
+    hasSelections = true;
+    for (const sel of Object.values(selection.panes)) {
       if (sel.providerId) providers.add(sel.providerId);
     }
+    if (allowFixedSources && selection.fixedSourceId) fixedSources.add(selection.fixedSourceId);
   }
   if (hasWindow && !hasSelections && lastGoodPayload) {   // 旧渲染器未上报时，按各会话最近完成请求兼容
     for (const row of [lastGoodPayload.session, ...(lastGoodPayload.recent || [])]) {
@@ -651,7 +656,7 @@ function syncQuotaProviders() {
       if (id) providers.add(id);
     }
   }
-  quotaClient.setProviders(Array.from(providers));
+  quotaClient.setProviders(Array.from(providers), Array.from(fixedSources));
   if (hasWindow) quotaClient.tick();
 }
 function handleQuotaProviders(wc, req) {
@@ -661,13 +666,15 @@ function handleQuotaProviders(wc, req) {
   if (entries.length > 4) return;
   const panes = Object.create(null);
   const valid = (v, max) => typeof v === "string" && v.length <= max && !/[\x00-\x1f\x7f]/.test(v);
+  const fixedSourceId = req.fixedSourceId === undefined ? "" : req.fixedSourceId;
+  if (!valid(fixedSourceId, 256) || (fixedSourceId && !/^[a-z0-9-]+(?::[\s\S]{1,160})?$/.test(fixedSourceId))) return;
   for (const [pid, sel] of entries) {
     if (!/^[A-Za-z0-9_-]{1,96}$/.test(pid) || !sel || typeof sel !== "object" ||
         !valid(sel.sid, 80) || !valid(sel.providerId, 160) || !valid(sel.modelId, 160) ||
         (sel.sid && !/^[A-Za-z0-9_-]+$/.test(sel.sid))) return;
     panes[pid] = { sid: sel.sid, providerId: sel.providerId, modelId: sel.modelId };
   }
-  windowQuotaSelections.set(wc.id, panes);   // 全量替换：关 pane/导航后旧选择不会残留
+  windowQuotaSelections.set(wc.id, { panes, fixedSourceId });   // 全量替换：关 pane/导航后旧选择不会残留
   syncQuotaProviders();
   webContents.getAllWebContents().forEach((target) => pushPluginState(target, pluginUpdater ? pluginUpdater.status() : {}));
   if (lastGoodPayload && quotaClient && quotaDataEnabled()) {
@@ -3805,7 +3812,7 @@ async function pollPluginRequests() {
           handleReleaseNotesRequest(req, wc);
         } else if (req && req.action === "quota-refresh") {   // ⚙/chip 手动刷新：绕过 TTL 与软冻结
           const started = quotaClient && quotaEnabled() && (typeof req.sourceId === "string" && req.sourceId.length <= 256
-            ? quotaClient.refreshSource(req.sourceId) : quotaClient.refresh());
+            ? quotaClient.refreshSource(req.sourceId, req.exact === true) : quotaClient.refresh());
           deliverPluginRequest(wc, req.requestId, started ? { ok: true, pending: true } : { ok: false, error: "quota query already running or unavailable" });
         } else if (req && req.action === "quota-poke") {   // v361 重置卡软强刷（窗口恢复可见/悬停徽标）：30s 防抖，门控与退避语义在 pokeReset 内
           const poked = quotaClient ? quotaClient.pokeReset() : 0;
@@ -4022,7 +4029,7 @@ const hook = (wc) => {
     /* 规则 27/28：主文档即将换新（渲染端全局缓存随之清空）——rev 记录与 wants 缓存先行作废 */
     sentRevByWc.delete(wc.id);
     invalidateWants(wc.id);
-    windowQuotaSelections.set(wc.id, {});
+    windowQuotaSelections.set(wc.id, { panes: {} });
     syncQuotaProviders();
   });
   /* 规则 27/28：主文档导航完成（整页重载 / 跳转；SPA 的 pushState 属 did-navigate-in-page，不触发）。

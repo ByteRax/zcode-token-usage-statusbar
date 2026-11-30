@@ -2591,6 +2591,11 @@ const SOURCE_PRESETS = {
  * 不拖慢、不阻塞其它源；限流、鉴权、无订阅与成功都清零计数。状态只在内存，随主进程生灭，不落盘。 */
 const CIRCUIT_THRESHOLD = 3;
 const CIRCUIT_MS = [15 * 60 * 1000, 60 * 60 * 1000, 6 * 60 * 60 * 1000];
+const FIXED_PLAN_PROVIDERS = new Map([
+  ["bigmodel", "account:bigmodel-individual-coding-plan"], ["zai", "account:zai-individual-coding-plan"],
+  ["bigmodel-team", "account:bigmodel-team-coding-plan"], ["zai-team", "account:zai-team-coding-plan"],
+  ["zcode-start", "account:bigmodel-start-plan"],
+]);
 function createQuotaClient(opts) {
   const o = opts || {};
   const env = o.env || process.env;
@@ -2728,6 +2733,7 @@ function createQuotaClient(opts) {
   const states = new Map();
   const byProvider = {};   // providerId → 源 id（同厂商不同 provider 也隔离）
   let wantedProviders = null;   // null 为旧渲染端单源模式；数组来自全部存活 pane 的实时选择
+  let fixedSourceIds = new Set(), fixedSourceSig = "", fixedContextIds = new Set();
 
   function adapterOf(id) { return ADAPTER_BY_ID.get(String(id).split(":")[0]); }
   let primaryId = "";        // 本 pane 会话模型归属的源（chip 主显）
@@ -2932,8 +2938,9 @@ function createQuotaClient(opts) {
     j.secrets = readSecrets();
     const set = new Map();
     const wanted = wantedProviders === null ? [primaryProvider] : wantedProviders;
-    for (const providerId of wanted) {
-      const id = byProvider[providerId] || "";
+    const wantedIds = new Set(wanted.map((providerId) => byProvider[providerId] || ""));
+    for (const id of fixedContextIds) wantedIds.add(id);
+    for (const id of wantedIds) {
       if (id === "team") {
         const st = stateOf(id);
         if (st.status !== "unsupported") setState(st, { status: "unsupported", reason: "team" });
@@ -2953,7 +2960,7 @@ function createQuotaClient(opts) {
        * 会重复请求同一端点（secrets 键被两者共用），账户源已覆盖该厂商。 */
       let vendorCovered = false;
       for (const k of set.keys()) if (k.indexOf(a.id + ":") === 0) { vendorCovered = true; break; }
-      if (vendorCovered) continue;
+      if (vendorCovered && !fixedSourceIds.has(a.id)) continue;
       const secCfg = (j.secrets.sources || {})[a.id] || {};
       const enabledCfg = secCfg.enabled === true;
       const hasEnv = a.envKeys.some((key) => !!j.env[key]);
@@ -3018,12 +3025,42 @@ function createQuotaClient(opts) {
     return started;
   }
 
-  function rememberProvider(providerId) {
+  function resolvedProviderSource(providerId) {
     const r = resolvePrimary(providerId);
     if (r.id && providerId.indexOf("account:") !== 0 && r.id.indexOf(":") < 0) {
       r.id += ":" + providerId;
     }
-    byProvider[providerId] = r.id || "";
+    return r;
+  }
+
+  function rememberProvider(providerId) {
+    const source = resolvedProviderSource(providerId);
+    byProvider[providerId] = source.id || "";
+    return rememberSource(source);
+  }
+
+  function rememberFixedSources() {
+    fixedContextIds = new Set();
+    for (const id of fixedSourceIds) {
+      const colon = id.indexOf(":");
+      const provider = colon < 0 ? FIXED_PLAN_PROVIDERS.get(id) : id.slice(colon + 1);
+      if (!provider) continue;   // 裸配置源仍由 activeSet 的启用与凭据规则决定
+      const source = resolvedProviderSource(provider);
+      if (source.id === id && source.ctx) {
+        rememberSource(source);
+        fixedContextIds.add(id);
+        continue;
+      }
+      const previous = states.get(id);
+      if (previous) {
+        deactivateSource(previous, "unsupported");
+        previous.ctx = null;
+        previous.contextStamp = "";
+      }
+    }
+  }
+
+  function rememberSource(r) {
     if (!r.id || r.id === "team") return r;
     const st = stateOf(r.id);
     const contextStamp = sha16(JSON.stringify(r.ctx || null));
@@ -3289,12 +3326,12 @@ function createQuotaClient(opts) {
     qianwenSignInStart: () => Promise.resolve({ ok: false, error: "sign-in unavailable" }),
     qianwenSignInState: () => ({ ok: false, error: "sign-in unavailable" }),
     qianwenSignInCancel: () => { },
-    refreshSource(id) {   // 厂商按钮刷新该厂商各账户；chip 的完整源 id 只刷新本账户
+    refreshSource(id, exact) {   // 厂商按钮刷新各账户；浮窗与复合源只刷新所选账户
       const a = adapterOf(id);
       if (!a) return false;
       v2KeyRetryNow();
       let started = false;
-      if (String(id).indexOf(":") >= 0) {
+      if (exact === true || String(id).indexOf(":") >= 0) {
         const st = states.get(id);
         if (st) started = isolateTick(a, st, true);
       } else {
@@ -3312,9 +3349,18 @@ function createQuotaClient(opts) {
       primaryId = r.id;
       primaryCtx = r.ctx || null;
     },
-    setProviders(providerIds) {
+    setProviders(providerIds, pinnedSourceIds) {
       const next = Array.from(new Set((Array.isArray(providerIds) ? providerIds : [])
         .filter((p) => typeof p === "string" && p.length > 0 && p.length <= 160 && !/[\x00-\x1f\x7f]/.test(p))));
+      const fixed = new Set((Array.isArray(pinnedSourceIds) ? pinnedSourceIds : [])
+        .filter((id) => typeof id === "string" && id.length <= 256 && !/[\x00-\x1f\x7f]/.test(id) &&
+          /^[a-z0-9-]+(?::[\s\S]{1,160})?$/.test(id) && adapterOf(id)));
+      const fixedSig = JSON.stringify(Array.from(fixed).sort());
+      if (fixedSourceSig !== fixedSig) {
+        fixedSourceSig = fixedSig;
+        fixedSourceIds = fixed;
+        rememberFixedSources();
+      }
       const ids = new Set();
       for (const p of next) ids.add(rememberProvider(p).id);
       for (const p of Object.keys(byProvider)) if (!next.includes(p)) delete byProvider[p];
@@ -3323,7 +3369,7 @@ function createQuotaClient(opts) {
       primaryCtx = primaryId ? stateOf(primaryId).ctx : null;
       wantedProviders = next;
       for (const [id, st] of states) {
-        if (id.indexOf(":") < 0 || ids.has(id) || !st.inFlight) continue;
+        if (id.indexOf(":") < 0 || ids.has(id) || fixedContextIds.has(id) || !st.inFlight) continue;
         st.epoch += 1;
         if (st.ctl) st.ctl.abort();
         st.inFlight = null;
@@ -3339,6 +3385,7 @@ function createQuotaClient(opts) {
        * 由它统一处理——直接用 resolvePrimary 裸写 byProvider 会把厂商内复合源坍缩成
        * 裸家族源，丢账户隔离（多账户中转串显，实测）。 */
       for (const provider of registered) rememberProvider(provider);
+      rememberFixedSources();
       if (primaryProvider) {
         primaryId = byProvider[primaryProvider] || "";
         const st = primaryId ? states.get(primaryId) : null;
