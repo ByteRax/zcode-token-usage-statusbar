@@ -791,8 +791,13 @@ function stopResident(restart = false) {
   if (!state) return;
   state.intentional = true;
   state.restart = restart;
-  try { state.proc.kill(); } catch (e) { }
-  state.finish();
+  /* 有意停掉常驻进程（热更重启 / 升级 / 配置 / 退出）时，在途请求在同一调用栈里被作废结算：
+   * statsStopIntentional 只在这段同步窗口内为真，runQuery 据此不作失败通告（specs/stats-query-failure-visibility.md §1）。 */
+  statsStopIntentional = true;
+  try {
+    try { state.proc.kill(); } catch (e) { }
+    state.finish();
+  } finally { statsStopIntentional = false; }
 }
 function armResidentIdle() {
   clearTimeout(residentIdleTimer);
@@ -874,7 +879,7 @@ function runQuery(request) {
   busy = true;
   const startedAt = Date.now();
   let settled = false;
-  const done = (payload) => {
+  const done = (payload, cancelled) => {
     if (settled) return;
     settled = true;
     busy = false;
@@ -888,10 +893,14 @@ function runQuery(request) {
     const keys = requestKeys(request);
     if (payload && !payload.error) {
       statsError = null;
+      /* 成功帧无条件成为补推基线（没有窗口时不推送）：否则上一份带 stats_error 的通告帧会在
+       * 重开窗口后被补推 / 暖推重放成假徽标，直到下一次成功查询。 */
+      lastGoodPayload = payload;
       if (!shuttingDown && hasWindows()) handlePayload(payload);
     } else {
-      /* 统计查询失败通告（specs/stats-query-failure-visibility.md §1）：只负责可见性，下面的远端重试链照旧 */
-      noteStatsError(payload);
+      /* 统计查询失败通告（specs/stats-query-failure-visibility.md §1）：只负责可见性，下面的远端重试链照旧。
+       * cancelled：在途请求被有意停掉常驻进程作废（热更重启 / 升级 / 退出），不是查询失败，不通告。 */
+      if (!cancelled) noteStatsError(payload);
       if (remoteDisabled()) {
         clearRemoteRecovery();
       } else {
@@ -909,11 +918,13 @@ function runQuery(request) {
     if (pyRes && pyRes.proc.stdin.writable) {
       clearTimeout(residentIdleTimer);
       const state = pyRes;
-      const waiter = (payload) => { clearTimeout(timer); done(payload); };
+      let timedOut = false;   // 超时哨兵杀进程属于查询失败（与有意重启区分），结算时仍要通告
+      const waiter = (payload) => { clearTimeout(timer); done(payload, !payload && !timedOut && statsStopIntentional); };
       /* 规则 16：慢帧场景下 15s 硬超时会杀掉仍在正常计算（但更慢）的常驻进程，
        * 连带丢掉全部内存缓存、下一帧从冷启动重来（8,237 条消息的会话可达此量级）。
        * 放宽到 max(15s, 2×上帧耗时)；lastQueryMs 封顶 15s，故上限实为 30s；快帧时仍是原 15000ms。 */
       const timer = setTimeout(() => {
+        timedOut = true;
         LOG("resident query timeout, restarting it");
         stopResident(true);
       }, Math.max(15000, lastQueryMs * 2));
@@ -1235,6 +1246,8 @@ let lastGoodPayload = null;   // 额度结算后无需重查库即可向各窗�
 /* 统计查询失败记录（specs/stats-query-failure-visibility.md §1）：{ message, at }，成功帧清空、不落盘。
  * 通告载荷并入 lastGoodPayload（数据部分仍是上一次成功快照），额度重推 / 补推 / 重注入暖推自然带上。 */
 let statsError = null;
+/* stopResident 的同步调用栈内为真：在途请求被有意作废（热更重启 / 升级 / 配置 / 退出），不算查询失败。 */
+let statsStopIntentional = false;
 function noteStatsError(payload) {
   if (shuttingDown || !hasWindows()) return;
   const message = String((payload && payload.error) || "no response").slice(0, 160);

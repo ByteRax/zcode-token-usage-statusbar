@@ -26,6 +26,7 @@ function harness() {
       if (s.includes('window.__zusageDiag')) return 'null';
       return s.includes('WantSids') ? '[]' : null;
     } });
+  const windows = [wc];
   const spawn = () => {
     const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.stdin = new EventEmitter();
     p.stdin.writable = true; p.stdin.write = (s, cb) => { p.request = s; if (cb) cb(); };
@@ -44,7 +45,7 @@ function harness() {
         watch: () => ({ on() {}, close() {} }), writeFileSync() {},
       };
       if (name === 'child_process') return { spawn, execFile() {} };
-      if (name === 'electron') return { app, webContents: { getAllWebContents: () => [wc] }, ipcMain: new EventEmitter() };
+      if (name === 'electron') return { app, webContents: { getAllWebContents: () => windows }, ipcMain: new EventEmitter() };
       if (name === './plugin-updater.cjs') return { createUpdater: () => ({ status: () => ({}), tick: async () => {}, request: async () => {} }) };
       /* 额度模块替身：路径解析给空对象（不监听任何目录），客户端本体可控抛错 */
       if (name === './quota-client.cjs') return { resolveQuotaPaths: () => ({}), createQuotaClient: () => quota };
@@ -55,7 +56,9 @@ function harness() {
   vm.runInContext(source, sandbox);
   const evalCode = s => vm.runInContext(s, sandbox);
   const pushes = () => injected.filter(s => s.startsWith(PUSH_HEAD)).map(s => JSON.parse(s.slice(PUSH_HEAD.length, s.lastIndexOf(')'))));
-  return { timers, procs, wc, quota, logs, pushes, evalCode };
+  /* 跑掉最新的那一个 ms 毫秒超时哨兵（常驻查询的 15s 超时守护） */
+  const runLastTimer = (ms) => { const entry = [...timers].filter(([, t]) => t.ms === ms).pop(); assert.ok(entry, 'timer ' + ms); timers.delete(entry[0]); entry[1].fn(); };
+  return { timers, procs, wc, windows, quota, logs, pushes, evalCode, runLastTimer };
 }
 async function flush() { for (let i = 0; i < 16; i++) await Promise.resolve(); }
 
@@ -149,4 +152,42 @@ test('the remote retry chain after a failed frame is unchanged', async () => {
   assert.equal(h.evalCode('lastHadRemote'), true);
   assert.equal([...h.timers.values()].filter(t => t.ms === 3000).length, 1);
   assert.equal(h.pushes().length, 1);                         // 同一条失败不重推
+});
+
+test('an intentional resident stop (hot reload / upgrade / shutdown) does not announce the cancelled request', async () => {
+  const h = harness(); await flush();
+  h.evalCode('stopResident(true)');   // zusage.py 热更 / 插件升级：在途请求在同一调用栈里被有意作废
+  assert.equal(h.pushes().length, 0);
+  assert.equal(h.evalCode('statsError'), null);
+  assert.equal(h.evalCode('lastGoodPayload'), null);
+  assert.equal(h.evalCode('busy'), false);
+  h.evalCode('killResidentForUpgrade()');   // 没有常驻进程时无副作用
+  assert.equal(h.pushes().length, 0);
+});
+
+test('a query timeout still announces "no response" although it also stops the resident', async () => {
+  const h = harness(); await flush();
+  h.runLastTimer(15000);
+  const frames = h.pushes();
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].stats_error.message, 'no response');
+  assert.equal(h.evalCode('pyRes'), null);   // 超时哨兵确实杀掉了常驻进程
+});
+
+test('a success frame arriving with no window open still replaces the stale notice baseline', async () => {
+  const h = harness(); await flush();
+  h.procs[0].stdout.emit('data', '{"error":"boom"}\n');
+  assert.equal(h.pushes().length, 1);
+  h.windows.length = 0;                       // 窗口全关期间查询恢复：无常驻进程，走一次性进程
+  h.evalCode('runQuery({ sids: ["sid_a"], scopes: [] })');
+  const py = h.procs.at(-1);
+  py.stdout.emit('data', goodFrame(3));
+  py.emit('close', 0);
+  assert.equal(h.pushes().length, 1);         // 没有窗口：不推送
+  assert.equal(h.evalCode('lastGoodPayload.stats_error'), undefined);
+  assert.equal(h.evalCode('lastGoodPayload.today.requests'), 3);
+  h.windows.push(h.wc);                       // 重开窗口后的补推 / 暖推不带旧失败通告
+  assert.equal(h.evalCode('pushLastGoodFull(webContents.getAllWebContents()[0])'), true);
+  assert.equal(h.pushes()[1].stats_error, undefined);
+  assert.equal(h.pushes()[1].today.requests, 3);
 });
