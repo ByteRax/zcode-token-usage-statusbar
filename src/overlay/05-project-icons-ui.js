@@ -10,8 +10,40 @@
   var ZU_PICO_UI_WINDOW_MS = 8000;
   var ZU_PICO_MENU_ATTR = "data-zusage-pico-menu";
   var ZU_PICO_RESET_ATTR = "data-zusage-pico-reset";
-  var ZU_PICO_ICON =
-    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/></svg>';
+  /* 调色板图标（lucide palette 几何）：createElementNS 逐属性构建——UI 棘轮 inline-svg
+   * 规则禁止模板 <svg 字面量，几何常量与登记库同源白名单（属名 t + 安全属性名）。 */
+  var ZU_PICO_ICON_GEO = [
+    { t: "path", d: "M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z" },
+    { t: "circle", cx: "13.5", cy: "6.5", r: ".5", fill: "currentColor" },
+    { t: "circle", cx: "17.5", cy: "10.5", r: ".5", fill: "currentColor" },
+    { t: "circle", cx: "6.5", cy: "12.5", r: ".5", fill: "currentColor" },
+    { t: "circle", cx: "8.5", cy: "7.5", r: ".5", fill: "currentColor" }
+  ];
+  var ZU_PICO_ICON_ATTR = /^(d|cx|cy|r|fill)$/;
+  function zuPicoPaletteIcon() {
+    try {
+      var svg = document.createElementNS(ZU_PICO_SVG_NS, "svg");
+      svg.setAttribute("xmlns", ZU_PICO_SVG_NS);
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "1.5");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      svg.setAttribute("aria-hidden", "true");
+      for (var i = 0; i < ZU_PICO_ICON_GEO.length; i++) {
+        var it = ZU_PICO_ICON_GEO[i];
+        var node = document.createElementNS(ZU_PICO_SVG_NS, it.t);
+        for (var ak in it) {
+          if (ak === "t" || !Object.prototype.hasOwnProperty.call(it, ak)) continue;
+          if (!ZU_PICO_ICON_ATTR.test(ak)) return null;
+          node.setAttribute(ak, it[ak]);
+        }
+        svg.appendChild(node);
+      }
+      return svg;
+    } catch (e) { return null; }
+  }
   var ZU_PICO_STYLE_ID = "zu-pico-style";
   var zuPicoCtx = null, zuPicoCtxAt = 0, zuPicoClick = null, zuPicoClickAt = 0;
   /* 菜单归属身份：UiScan 解析每个项目菜单的行身份时记录（官方 ProjectMenuItems 渲染的
@@ -65,9 +97,9 @@
       var st = document.createElement("style");
       st.id = ZU_PICO_STYLE_ID;
       st.textContent =
-        ".zu-pico-emoji{display:inline-flex;align-items:center;justify-content:center;font-size:14px;line-height:1;}" +
+        ".zu-pico-emoji{display:inline-flex;align-items:center;justify-content:center;font-size:var(--text-ui-base, var(--ui-font-size, 14px));line-height:1;}" +
         ".zu-pico-svg{width:16px;height:16px;display:block;}" +
-        ".zu-pico-ov{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:2147483647;display:flex;align-items:center;justify-content:center;-webkit-app-region:no-drag;}" +
+        ".zu-pico-ov{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:var(--zu-ui-z-modal, 2147483647);display:flex;align-items:center;justify-content:center;-webkit-app-region:no-drag;}" +
         ".zu-pico-card{box-sizing:border-box;width:min(360px,calc(100vw - 24px));max-height:min(460px,calc(100vh - 32px));display:flex;flex-direction:column;background:var(--color-card,#1d1d1d);color:var(--color-foreground,#fff);border:1px solid var(--color-border,rgba(255,255,255,.14));border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.35);font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:var(--ui-font-size,14px);-webkit-app-region:no-drag;padding:12px;}" +
         ".zu-pico-head{display:flex;align-items:center;gap:8px;margin-bottom:8px;}" +
         ".zu-pico-title{font-weight:600;}" +
@@ -85,7 +117,7 @@
         ".zu-pico-cell[aria-pressed=true]{border-color:var(--color-primary,#3b82f6);background:var(--color-accent,rgba(255,255,255,.08));}" +
         ".zu-pico-cell:focus-visible{outline:2px solid var(--color-primary,#3b82f6);outline-offset:1px;}" +
         ".zu-pico-empty{grid-column:1/-1;text-align:center;color:var(--color-muted-foreground,#9ca3af);padding:18px 0;}" +
-        ".zu-pico-status{min-height:16px;color:var(--color-destructive,#f87171);font-size:12px;margin-bottom:4px;}" +
+        ".zu-pico-status{min-height:16px;color:var(--color-destructive,#f87171);font-size:var(--text-ui-sm, calc(var(--ui-font-size, 14px) - 2px));margin-bottom:4px;}" +
         ".zu-pico-foot{display:flex;gap:8px;justify-content:flex-end;align-items:center;}" +
         ".zu-pico-btn{padding:6px 12px;border-radius:8px;border:1px solid var(--color-border,rgba(255,255,255,.14));background:none;color:inherit;cursor:pointer;font:inherit;}" +
         ".zu-pico-btn:hover{background:var(--color-accent,rgba(255,255,255,.08));}" +
@@ -361,9 +393,8 @@
       item.setAttribute(isReset ? ZU_PICO_RESET_ATTR : ZU_PICO_MENU_ATTR, "1");
       item.setAttribute("tabindex", "-1");
       while (item.firstChild) item.removeChild(item.firstChild);
-      var span = document.createElement("span");
-      span.innerHTML = ZU_PICO_ICON;   // 固定常量串，无用户输入
-      if (span.firstChild) item.appendChild(span.firstChild);
+      var mico = zuPicoPaletteIcon();
+      if (mico) { mico.setAttribute("class", "zu-pico-menu-ico"); item.appendChild(mico); }
       item.appendChild(document.createTextNode(isReset ? L("恢复默认图标", "Reset project icon") : L("更改项目图标", "Change project icon")));
     } catch (e) { return null; }
     try {
@@ -431,9 +462,8 @@
         ico.style.maxHeight = "16px";
         btn.appendChild(ico);
       } else {
-        var sp = document.createElement("span");
-        sp.innerHTML = ZU_PICO_ICON;   // 固定常量串
-        if (sp.firstChild) btn.appendChild(sp.firstChild);
+        var spico = zuPicoPaletteIcon();
+        if (spico) { spico.style.width = "16px"; spico.style.height = "16px"; btn.appendChild(spico); }
       }
       btn.addEventListener("click", function () {
         try { zuPicoPickerOpen(ident, btn); } catch (e) { }
