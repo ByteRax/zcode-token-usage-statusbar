@@ -1334,7 +1334,8 @@
     close: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>',
     search: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>',
     gear: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
-    empty: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 3v5h5"/><path d="M8 12h8"/></svg>'
+    empty: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 3v5h5"/><path d="M8 12h8"/></svg>',
+    layers: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg>'
   };
   /* 查看全部历史：套餐源 id → 显示名（与 model-puller.cjs PLAN_SOURCES 同源，避免表格里
    * 出现 account:bigmodel-start-plan 这类内部 id；非套餐 id 原样显示，不虚构名称） */
@@ -1350,7 +1351,58 @@
     name = String(name || "");
     return EH_PLAN_LABELS[name] || name;
   }
+  /* ---------- v509 上下文元数据标签（specs/prompt-enhance.md「会话上下文」）。
+   * 记录可选 context 字段由 A05 主进程白名单清洗后落盘；本层只读白名单七字段
+   * （mode/state/requestedTurns/actualTurns/messageCount/contextChars/truncated），
+   * 多余键（如 raw/messages）即使被塞入也不读、不渲染、不透传。旧记录没有该字段；
+   * 形状不合法（mode/state 不在枚举、数字非有限）按「未知」降级，不抛错。 */
+  function ehCtxOf(r) {
+    var c = r && typeof r.context === "object" && r.context !== null && !Array.isArray(r.context) ? r.context : null;
+    if (!c) return null;
+    var mode = c.mode, st = c.state;
+    if (mode !== "context" && mode !== "draft") return null;
+    if (mode === "context" ? (st !== "used" && st !== "partial") : (st !== "empty" && st !== "budget_exhausted" && st !== "disabled" && st !== "fallback")) return null;
+    var req = Number(c.requestedTurns), act = Number(c.actualTurns), msg = Number(c.messageCount), chs = Number(c.contextChars);
+    if (!Number.isFinite(req) || !Number.isFinite(act) || !Number.isFinite(msg) || !Number.isFinite(chs)) return null;
+    return { mode: mode, state: st, requestedTurns: req, actualTurns: act, messageCount: msg, contextChars: chs, truncated: c.truncated === true };
+  }
+  function ehCtxTag(r) {
+    var c = ehCtxOf(r);
+    if (!c) return r && r.source === "test" ? L("草稿", "Draft only") : L("未知", "Unknown");
+    if (c.mode === "draft") return c.state === "disabled" ? L("关闭", "Off") : L("草稿", "Draft only");
+    var n = Math.round(c.actualTurns);
+    if (c.state === "partial") return L("部分 " + n + " 轮", "Partial " + n + " turns");
+    return c.truncated ? L("使用 " + n + " 轮 · 已裁剪", "Used " + n + " turns · trimmed")
+      : L("使用 " + n + " 轮", "Used " + n + " turns");
+  }
+  /* 次级标签：放进既有元信息行（卡片统计行 / 全量表展开行），不加列、随流式换行 */
+  function ehCtxStatHTML(r) {
+    return '<span class="zu-eh-stat">' + EH_ICON.layers + '<span class="zu-eh-lab-k">' + L("上下文：", "Context: ") + '</span>' + ehEsc(ehCtxTag(r)) + '</span>';
+  }
+  /* 全量历史展开详情：上下文次级标签恒在（旧记录「未知」/测试「草稿」）；
+   * context 模式给计数五元组；draft 模式只补一行状态说明，不渲染无意义的 0 计数。 */
+  function ehCtxDetailHTML(r) {
+    var c = ehCtxOf(r);
+    var pair = function (k, v) { return '<div class="zu-eh-d-pair"><div class="zu-eh-d-k">' + k + '</div><div>' + v + '</div></div>'; };
+    var html = pair(L("上下文", "Context"), ehEsc(ehCtxTag(r)));
+    if (!c) return html;
+    if (c.mode === "draft") {
+      var desc = c.state === "disabled" ? L("上下文已关闭，仅增强草稿", "Context off; draft only")
+        : c.state === "empty" ? L("无可用会话历史，仅增强草稿", "No eligible history; draft only")
+        : c.state === "budget_exhausted" ? L("历史超出预算，仅增强草稿", "History over budget; draft only")
+        : L("近期上下文不可用已降级，仅增强草稿", "History unavailable; draft only");
+      return html + pair(L("状态", "Status"), ehEsc(desc));
+    }
+    return html +
+      pair(L("请求轮数", "Request"), String(Math.round(c.requestedTurns))) +
+      pair(L("实际轮数", "Actual"), String(Math.round(c.actualTurns))) +
+      pair(L("消息数", "Messages"), String(Math.round(c.messageCount))) +
+      pair(L("历史字符数", "Context chars"), Math.round(c.contextChars).toLocaleString()) +
+      pair(L("是否裁剪", "Trimmed"), ehEsc(c.truncated ? L("是", "Yes") : L("否", "No")));
+  }
   function enhanceHistoryAdd(record) {
+    /* v509：record 由调用方（09/11 分片）构造，context 形状清洗在主进程 addEnhanceHistory
+     * 白名单；本函数原样透传、不新增任何正文字段，渲染面只经 ehCtxOf 读白名单七字段。 */
     pluginRequest("enhance-history-add", { record: record });
     ehCacheAt = 0;   // 失效：下次悬停拉取含新记录
     ehFullCache = null;   // 全量面板缓存同样失效（打开中下次交互重建）
@@ -1401,7 +1453,8 @@
       '<div class="zu-eh-stats">' +
       '<span class="zu-eh-stat">' + EH_ICON.db + '<span class="zu-eh-lab-k">' + L("消耗：", "Tokens: ") + '</span>' + ehEsc(tok) + '</span>' +
       '<span class="zu-eh-stat">' + EH_ICON.cal + '<span class="zu-eh-lab-k">' + L("时间：", "Time: ") + '</span>' + ehEsc(when) + '</span>' +
-      '<span class="zu-eh-stat">' + EH_ICON.timer + '<span class="zu-eh-lab-k">' + L("耗时：", "Duration: ") + '</span>' + ehEsc(ehFmtDur(r.durationMs)) + '</span></div></div>';
+      '<span class="zu-eh-stat">' + EH_ICON.timer + '<span class="zu-eh-lab-k">' + L("耗时：", "Duration: ") + '</span>' + ehEsc(ehFmtDur(r.durationMs)) + '</span>' +
+      ehCtxStatHTML(r) + '</div></div>';
   }
   function ehRender() {
     var el = enhanceTipFor;
@@ -1806,7 +1859,7 @@
             '<div class="zu-eh-d-meta"><div class="zu-eh-d-pair"><div class="zu-eh-d-k">' + L("供应商", "Provider") + '</div><div class="zu-eh-d-wrap" title="' + ehEsc(provId) + '">' + ehEsc(provTxt) + '</div></div><div class="zu-eh-d-pair"><div class="zu-eh-d-k">' + L("模型", "Model") + '</div><div class="zu-eh-d-wrap">' + ehEsc(modelTxt) + '</div></div></div>' +
             '<div class="zu-eh-d-text"><div class="zu-eh-d-h">' + EH_ICON.doc + L("原始提示词", "Original prompt") + '<button type="button" class="zu-eh-row-copy" data-copy-orig aria-label="' + L("复制原文", "Copy original") + '">' + EH_ICON.copy + '</button></div><div class="zu-eh-d-body">' + ehEsc(r.originalText || "") + '</div></div>' +
             '<div class="zu-eh-d-text zu-eh-d-enh"><div class="zu-eh-d-h">' + EH_ICON.spark + L("增强后的提示词", "Enhanced prompt") + '<button type="button" class="zu-eh-row-copy" data-copy-enh2 aria-label="' + L("复制增强结果", "Copy enhanced") + '">' + EH_ICON.copy + '</button></div><div class="zu-eh-d-body">' + ehEsc(r.enhancedText || "") + '</div></div>' +
-            '<div class="zu-eh-d-inline"><div class="zu-eh-d-pair"><div class="zu-eh-d-k">' + L("来源", "Source") + '</div><div>' + ehEsc(src) + '</div></div><div class="zu-eh-d-pair"><div class="zu-eh-d-k">Token</div><div>' + tok + '</div></div><div class="zu-eh-d-pair"><div class="zu-eh-d-k">' + L("时间", "Time") + '</div><div>' + (ehEsc(ehFmtFull(r.createdAt)) || "—") + '</div></div><div class="zu-eh-d-pair"><div class="zu-eh-d-k">' + L("耗时", "Duration") + '</div><div>' + dur + '</div></div></div>' +
+            '<div class="zu-eh-d-inline"><div class="zu-eh-d-pair"><div class="zu-eh-d-k">' + L("来源", "Source") + '</div><div>' + ehEsc(src) + '</div></div><div class="zu-eh-d-pair"><div class="zu-eh-d-k">Token</div><div>' + tok + '</div></div><div class="zu-eh-d-pair"><div class="zu-eh-d-k">' + L("时间", "Time") + '</div><div>' + (ehEsc(ehFmtFull(r.createdAt)) || "—") + '</div></div><div class="zu-eh-d-pair"><div class="zu-eh-d-k">' + L("耗时", "Duration") + '</div><div>' + dur + '</div></div>' + ehCtxDetailHTML(r) + '</div>' +
             '</div></td></tr>';
         }
       }
