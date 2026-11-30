@@ -1219,6 +1219,10 @@ let lastGoodPayload = null;   // 额度结算后无需重查库即可向各窗�
 let quotaClient = null;
 function pushPluginState(wc, state) {
   if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) return;
+  /* v505：宿主（ZCode）版本随插件状态下发——资源中心宿主补丁的验收表按它查（键只有宿主版本一种）。
+     读不到给空串，渲染端按「未登记」处理：旧版渲染端缺此键时补丁一律 unverified、均衡不可选。 */
+  let hostVersion = "";
+  try { hostVersion = String(app.getVersion() || ""); } catch (e) { hostVersion = ""; }
   /* rateLine / quotaEnabled / restartNotice / enginePatch 随插件状态一起推送：⚙ 面板开关的真值都来自 config.json */
   const payload = { ...state, rateLine: readCfgCached().answer_rate_line !== false, quotaEnabled: quotaEnabled(),
     resetBadgeEnabled: resetBadgeEnabled(), insightsEntryEnabled: insightsEntryEnabled(), restartNotice: readCfgCached().restart_notice !== false,
@@ -1226,6 +1230,7 @@ function pushPluginState(wc, state) {
     quotaSources: quotaClient ? quotaClient.sourcesConfig() : [], enginePatch: enginePatcher ? enginePatcher.status() : null, feedbackVersion: 1,
     /* 规则 26：诊断真值随插件状态下发——渲染端「每 5 秒同步 mount 诊断」只在显式 true 时执行；旧主进程缺键按 false。 */
     diag: readCfgCached().diag === true,
+    hostVersion,
     relaunchSupported: true };   // v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main），缺标记=旧主进程必然没有该动作分支
   wc.executeJavaScript(`window.__zusagePluginUpdate && window.__zusagePluginUpdate(${JSON.stringify(payload)})`, true).catch(() => { });
 }

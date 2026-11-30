@@ -31,8 +31,9 @@
  *   node scripts/resmon_live_accept.cjs [--port 9229] [--out <目录>] [--only id1,id2] [--skip id1,id2] [--max-ms 600000] [--allow-esc] [--focus-emulation]
  * --allow-esc：只在无头夹具里用——让「关浮层」走真实 Escape 键。真实 ZCode 窗口上不要加：宿主把会话生成中的
  *   Escape 当作停止当前运行，会把正在跑脚本的那一轮对话掐断（默认不发任何按键，关浮层走插件 API 与外点）。
- * --allow-patches：允许 P-patches 场景经开发旁路把 13 个宿主补丁逐个装上再卸下。未验证的补丁不要装进用户正在用的
- *   会话——这个开关只给隔离第二实例 / 无头夹具用。
+ * --allow-patches：允许 P-patches 场景经开发旁路把 13 个宿主补丁逐个装上再卸下。未验收的补丁不要装进用户正在用的
+ *   会话——这个开关只给隔离第二实例 / 无头夹具用；要在用户正在用的主窗口上跑，须维护者当场授权，且收尾顺序是
+ *   先关补丁、等同步拍把包装卸下，再撤旁路。
  *
  * 输出：<out>/shots/*.png、<out>/summary.json、<out>/results.md。
  * 截图：只截插件自己的区域（--header / --panel / --tip / --menu / --bar，一场景多张），不整窗截，
@@ -943,11 +944,15 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
   S["S30-optimize"] = async () => {
     const sel = await rcTab("optimize");
     const s = await shot("30-optimize");
-    const j = JSON.parse(await ev("(function(){var sec=document.querySelector('" + SEC + "');return JSON.stringify({presets:sec.querySelectorAll('.zu-rc-preset').length,patches:sec.querySelectorAll('[data-zu-rc-patch]').length,balancedDisabled:(function(){var b=sec.querySelector('[data-zu-rc-mode=\"balanced\"]');return b?b.disabled:null;})()});})()"));
-    /* 行为：真实点击一个常规补丁开关 → 配置进入 custom 且该键为真；关回 → 恢复。宿主未验证时补丁只会
-       显示「未验证」、不会真的安装（验证门），所以这一步在用户真实窗口上是安全的 */
+    const j = JSON.parse(await ev("(function(){var sec=document.querySelector('" + SEC + "');var b=sec.querySelector('[data-zu-rc-mode=\"balanced\"]');var r=window.__zuPatchRegistry;return JSON.stringify({presets:sec.querySelectorAll('.zu-rc-preset').length,patches:sec.querySelectorAll('[data-zu-rc-patch]').length,balancedDisabled:b?b.disabled:null,balancedMark:b?b.getAttribute('data-zu-rc-balanced'):null,balancedAvailable:!!(r&&typeof r.balancedAvailable==='function'&&r.balancedAvailable()===true)});})()"));
+    /* v505：均衡卡片随当前 ZCode 版本的验收记录放开或禁用——禁用状态必须与注册表的「当前宿主是否已验收」一致，
+       卡面标记同向（旧浮层没有 balancedAvailable 门面时按未验收，卡片应禁用） */
+    const balOk = j.balancedDisabled === !j.balancedAvailable && (j.balancedMark === null || j.balancedMark === (j.balancedAvailable ? "ready" : "unverified"));
+    /* 行为：真实点击一个常规补丁开关 → 配置进入 custom 且该键为真；关回 → 恢复。宿主未验收时补丁只会
+       显示「未验证」、不会真的安装（验收门），所以这一步在用户真实窗口上是安全的；已验收宿主上请保持点的是
+       未登记项（mask：ZCode 4.0.0 的消息层没有遮罩，未纳入验收表） */
     const pw = await flipPatch("mask");
-    rec("S30-optimize", "30 设置 · 性能优化", sel === "true" && j.presets === 3 && j.patches === 13 && j.balancedDisabled === true && pw.ok ? "PASS" : "FAIL", { shot: s, reason: "预设 " + j.presets + "/3 补丁开关 " + j.patches + "/13 均衡预设禁用=" + j.balancedDisabled + "；" + pw.note });
+    rec("S30-optimize", "30 设置 · 性能优化", sel === "true" && j.presets === 3 && j.patches === 13 && balOk && pw.ok ? "PASS" : "FAIL", { shot: s, reason: "预设 " + j.presets + "/3 补丁开关 " + j.patches + "/13 均衡预设禁用=" + j.balancedDisabled + "（当前宿主已验收=" + j.balancedAvailable + "，卡面标记=" + j.balancedMark + "）；" + pw.note });
   };
   S["S31-experimental"] = async () => {
     const on = await ev("(function(){var b=document.querySelector('.zusage-panel .zu-settings-body');if(b)b.scrollTop=b.scrollHeight*0.9;return true;})()");
@@ -1114,7 +1119,7 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
   /* ---- P-patches · 宿主补丁逐项安装链（必须最后；只做安装 + 读状态 + 卸载） ---- */
   const ALLOW_PATCHES = process.argv.indexOf("--allow-patches") >= 0;
   S["P-patches"] = async () => {
-    if (!ALLOW_PATCHES) { rec("P-patches", "宿主补丁逐项安装与还原（开发旁路，当前宿主未登记验证）", "NOT_RUN", { reason: "未加 --allow-patches：13 个补丁在本宿主未经真机验证，不装进用户正在用的会话；只在隔离第二实例 / 无头夹具里跑" }); return; }
+    if (!ALLOW_PATCHES) { rec("P-patches", "宿主补丁逐项安装与还原（开发旁路，当前宿主未登记验收）", "NOT_RUN", { reason: "未加 --allow-patches：未验收的补丁不装进用户正在用的会话；只在隔离第二实例 / 无头夹具里跑，或经用户当场授权在主窗口上跑" }); return; }
     await ev("window.__zuPatchDevBypass = true; true");   // 验证门旁路（真机验证安装链专用，非 UI 通道）
     /* 单项开关 = 传全量 patches + customPatchSnapshot（与 zuRcSetPatchToggle 同形，规避
      * protectionMode 切换时快照回灌覆盖单项的语义） */
@@ -1128,7 +1133,11 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
       map[id] = on;
       await ev("(function (p) { var r = window.__zusageRc.setCfg(p); if (!r || !r.ok) throw new Error('setCfg ' + JSON.stringify(r && r.errors)); return true; })({ protectionMode: 'custom', patches: " + JSON.stringify(map) + ", customPatchSnapshot: " + JSON.stringify(map) + " })");
     };
+    const NONE_ACTIVE = "!/\"appliedState\":\"(applied|deferred|conflict|unverified|hostReplaced|selfDisabled)\"/.test(JSON.stringify(window.__zusageRc.patches()))";
     await patchOne(PATCH_KEYS[0], false);   // 先落 custom 模式（全关基线）
+    /* 基线必须先稳定到全 off 再逐项开：跑前用户的配置里补丁可能已配置开启（状态停在 unverified），
+       不等这一拍就去读「离开 off」会立刻读到遗留值（2026-11-30 主窗口上 throttle 被误记成 unverified） */
+    const baseSettled = await waitFor(NONE_ACTIVE, 8000, 150);
     const out = [];
     const stateOf = async (id) => { let st = null; try { st = JSON.parse(await ev("JSON.stringify(window.__zusageRc.patches())")); } catch (e) { st = null; } const mine = Array.isArray(st) ? st.filter((p) => p && p.patchId === id)[0] : null; return mine ? mine.appliedState + (mine.reason ? "(" + mine.reason + ")" : "(无原因)") : "缺条目"; };
     for (const id of PATCH_KEYS) {
@@ -1140,15 +1149,18 @@ const PICK = (pages) => pages.find((p) => /app\.asar\/out\/renderer\/index\.html
       await patchOne(id, false);
       await waitFor("(function(){var a=window.__zusageRc.patches();for(var i=0;i<a.length;i++){if(a[i].patchId===" + JSON.stringify(id) + "&&a[i].appliedState!==\"off\")return false;}return true;})()", 5000, 150);
     }
-    /* 测完把补丁配置全部恢复为关 + 回仅观测（restore() 还会整体回写用户原 cfg，双保险） */
+    /* 测完把补丁配置全部恢复为关 + 回仅观测，并等同步拍把包装真的卸下，然后才撤旁路
+       （restore() 还会整体回写用户原 cfg，双保险）。先撤旁路再等的话，中途异常会留下「旁路已撤、包装还在」 */
     await ev("(function () { var off = {}; var K = " + JSON.stringify(PATCH_KEYS) + "; for (var i = 0; i < K.length; i++) off[K[i]] = false; window.__zusageRc.setCfg({ protectionMode: 'observe', patches: off, customPatchSnapshot: off }); return true; })()");
+    const allOff = await waitFor(NONE_ACTIVE, 8000, 150);
     await ev("delete window.__zuPatchDevBypass; true");
-    /* 全部关闭后同样等同步拍：没有任何一项还停在 applied 再判（固定等待会读到上一拍） */
-    await waitFor("!/\"appliedState\":\"applied\"/.test(JSON.stringify(window.__zusageRc.patches()))", 6000, 150);
+    await waitFor(NONE_ACTIVE, 6000, 150);
     const restored = await ev("JSON.stringify(window.__zusageRc.patches())");
     const anyApplied = /"appliedState":"applied"/.test(restored);
     const allSeen = out.every((s) => s.indexOf("=缺条目") < 0);
-    rec("P-patches", "宿主补丁逐项安装与还原（开发旁路，当前宿主未登记验证）", allSeen && !anyApplied ? "PASS" : "FAIL", { injected: true, reason: out.join(" ") + "；全部关闭后 " + (anyApplied ? "仍有 applied（异常）" : "无残留 applied") });
+    /* 每一项开启后都必须读到非 off 的状态：读到 off 说明总开关是关的或没等到同步拍，不能算通过 */
+    const anyOff = out.some((s) => /=off\b/.test(s));
+    rec("P-patches", "宿主补丁逐项安装与还原（开发旁路，当前宿主未登记验收）", allSeen && !anyApplied && baseSettled && allOff && !anyOff ? "PASS" : "FAIL", { injected: true, reason: out.join(" ") + "；基线全off=" + baseSettled + " 全部关闭后 " + (anyApplied ? "仍有 applied（异常）" : "无残留 applied") + "（等同步拍全off=" + allOff + "）" });
   };
 
   const ORDER = [

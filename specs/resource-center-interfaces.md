@@ -139,6 +139,7 @@ function zuRcCfg()                  // → state.sysmonCfg
 function zuRcSetCfg(patch)          // 深合并已知键 → 归一化 → persistSysmonCfg() → sysmonWantRecalc(true)
                                     //   → zuRcStoreNotify("cfg")；返回 { ok:true, cfg } 或 { ok:false, errors:[{key,msg}] }
                                     //   离开 custom 时调用方显式带了 customPatchSnapshot 对象就以它为准（一键还原 / 恢复默认清空快照），没带才自动存当前补丁选择
+                                    //   传 protectionMode:"balanced" 时补丁取值按当前 ZCode 版本的验收表现取（已在均衡再传一次同样重取；不动自定义快照）
 function zuRcRcBlock(cfg)           // → sysmon-sub 的 cfg.rc 块
 function zuRcReasonText(reason)     // 原因码 → 本地化短文案
 function zuRcEsc(s)
@@ -184,7 +185,7 @@ function zuRcSevSmoothed(id, scope, sample, cfg, now)  // 预警连续 2 个不�
 | `observe` | bool | true | 只读观测总开关 |
 | `collectSec` | 1 \| 3 \| 5 \| 10 \| 30 | 5 | 观测聚合周期 |
 | `observations` | 15 个 bool | `frame longtask laf lafCtx dom scroll input session older switch pane browser internal` 开；`timer` `anchor` 关 | |
-| `protectionMode` | `observe` \| `balanced` \| `custom` | `observe` | `observe` 时强制 `patches` 全 false |
+| `protectionMode` | `observe` \| `balanced` \| `custom` | `observe` | `observe` 时强制 `patches` 全 false；每次传 `balanced` 都按 `zuPatchBalancedSet()` 重取 `patches` |
 | `patches` | `{ throttle adaptive switchGuard hidden bigSession mask paneSwitch paneHold refocus pace cv quiet backfill }` | 全 false | 9 常规 + 4 实验 |
 | `customPatchSnapshot` | 同 `patches` | 全 false | 离开 custom 前存快照（调用方显式带了快照对象时以它为准） |
 | `throttleMs` | 30–1000 | 120 | |
@@ -262,7 +263,9 @@ function zuPatchStatus()           // [{ patchId, requestedEnabled, appliedState
 function zuPatchSync()             // 读 zuRcCfg() 与冲突态，逐项安装 / 还原
 function zuPatchExternal(signals)  // 外部 lagfix 检测结果 → 冲突态（fail-closed）
 function zuPatchConflict()         // → null | { since, signals:[…] }
-function zuPatchBalancedSet()     // → { patchId: bool }：当前宿主已通过真机验证的常规项（bigSession 与实验恒 false）
+function zuPatchBalancedSet()     // → { patchId: bool }：当前 ZCode 版本已登记为已验收的常规项（bigSession 与实验恒 false）；每次现读宿主版本，不经缓存
+function zuPatchBalancedAvailable() // → bool：当前 ZCode 版本至少一项常规项（bigSession 除外）已登记；设置页据此放开或禁用「均衡」
+function zuPatchHostVersion()    // → string：window.__zusagePluginState.hostVersion（主进程 pushPluginState 下发 app.getVersion()）；拿不到为 ""（未登记）
 function zuPatchDispose()
 function zuPatchWrapSignals()    // → [{ kind, detail }]：方法包装指纹（wrap-store / wrap-replaced / wrap-timer / probe-error），只读、永不抛
 function zuPatchTimerProbeState() // → { installed, lost }：T1 包装当前是否在位 / 是否曾被宿主替换，只读
@@ -273,7 +276,7 @@ function zuPatchTakeStoreDirty() // 读并清「store 可能已换代」脏标�
 
 **外部包装的 fail-closed**：安装链每次包装目标前自检——目标对象或当前函数值上带 `__lagfix*` 自有属性（上游 lagfix 的包装标记）、或 `window.setTimeout/setInterval` 非原生且不是本插件 T1 的包装 → 该补丁 `conflict`、不叠加，并把信号喂 `zuPatchExternal`。本插件自己创建的每个包装都记入 `ZU_PATCH_OWN_WRAPS`（WeakSet）：快照漂移判定只对「快照与当前值都不是本插件包装且不相等」报 `wrap-replaced`，本插件正常退场（restore）只刷新快照、不报信号，冲突态随信号消失自愈。
 
-**宿主验证门**：模块级 `ZU_PATCH_VERIFIED_HOSTS`（宿主版本 → 已验证补丁 id 列表）登记通过真机验收的组合；未登记的补丁即使配置开启也只到 `unverified`、不安装。门按补丁逐项登记，对包装类（`zuPatchInstall` 第 ⑤ 步）、直接改 DOM 的五个分支（refocus / paneHold / mask / paneSwitch / cv）与四个状态型补丁（adaptive / switchGuard / hidden / quiet——生效点在 throttle 包装的分支里、只认 `applied`）同样生效；2026-11-30 审查前状态型四项漏门，只登记了包装类的宿主上它们会跟着直接生效。`protectionMode === "balanced"` 的集合 = `zuPatchBalancedSet()`；仅当 `window.__zuPatchDevBypass === true`（开发验收专用，不出现在任何 UI）时放行未验证补丁的安装。`window.__zuPatchRegistry.hostsVerify` 是同一道门的登记入口，同样只在 `__zuPatchDevBypass === true` 时生效——页面脚本不能借它绕过验证。自有订阅（`turn-stats.js` 的 listener 带 `__zuOwnListener` 标记）对通知合并直通。
+**宿主验收门**：模块级 `ZU_PATCH_VERIFIED_HOSTS`（ZCode 版本 → 已验收补丁 id 列表）登记通过真机验收的组合；未登记的补丁即使配置开启也只到 `unverified`、不安装。键只有 ZCode 版本一种：版本号由主进程 `inject-main.cjs` 的 `pushPluginState` 随插件状态推送（`hostVersion`），拿不到按未登记处理（不回退插件运行版本）；ZCode 升级到未登记版本，补丁与均衡预设自动回到未验收态。已在位的包装层每次同步同样过门（`zuPatchInstall` 复用分支先过门再复用，不过即还原并标 `unverified`）。门按补丁逐项登记，对包装类（`zuPatchInstall` 第 ⑤ 步）、直接改 DOM 的五个分支（refocus / paneHold / mask / paneSwitch / cv）与四个状态型补丁（adaptive / switchGuard / hidden / quiet——生效点在 throttle 包装的分支里、只认 `applied`）同样生效；2026-11-30 审查前状态型四项漏门，只登记了包装类的宿主上它们会跟着直接生效。`protectionMode === "balanced"` 的集合 = `zuPatchBalancedSet()`；仅当 `window.__zuPatchDevBypass === true`（开发验收专用，不出现在任何 UI）时放行未验证补丁的安装。`window.__zuPatchRegistry.hostsVerify` 是同一道门的登记入口，同样只在 `__zuPatchDevBypass === true` 时生效——页面脚本不能借它绕过验证。自有订阅（`turn-stats.js` 的 listener 带 `__zuOwnListener` 标记）对通知合并直通。
 
 ### B.7 顶部组件 / Tooltip / 设置 / 报告
 

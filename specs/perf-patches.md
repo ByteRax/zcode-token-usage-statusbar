@@ -83,16 +83,33 @@
 - 关闭某项当拍恢复；`hidden` 1000ms、refocus 700/400ms 均为有界上界。
 - 已知边界：外部 lagfix 已先包装宿主 subscribe 时，插件自有订阅也被外部窗口延迟——约束内不可旁路，UI 如实提示；统计正确性不受影响（ingest 以 seq 单调，丢帧无副作用）。
 
-## §D 宿主验证门与均衡预设
+## §D 宿主验收门与均衡预设
 
-- **`ZU_PATCH_VERIFIED_HOSTS`**：宿主版本白名单（按宿主版本指纹登记）。
+- **`ZU_PATCH_VERIFIED_HOSTS`**：宿主（ZCode）版本 → 已通过真机验收的补丁 id 列表。**键只有 ZCode 版本一种**：版本号由主进程 `inject-main.cjs` 的 `pushPluginState` 随插件状态推送（`hostVersion` = `app.getVersion()`），渲染端 `zuPatchHostVersion()` 只读 `window.__zusagePluginState.hostVersion`；拿不到（主进程还没重启到推送该字段的版本）按未登记处理，不回退到插件运行版本。
   - 未登记宿主上 `identityCheck` 不过 → `appliedState=unverified`，不包装任何宿主方法。
   - §B 宿主契约相关项与 §G 身份校验须在当前宿主实测通过并登记后才算 verified；上游 lagfix 的「已验证」结论不得复用。
-  - 宿主升级后白名单未含新版本即自动回到 unverified。
-- **`zuPatchBalancedSet()`**：返回均衡预设纳入的补丁集合。初始为**空集**（验收前 balanced 不可选，设置页禁用＋说明）。
-  - 真机安全性与收益验收通过后的建议纳入顺序：`paneHold`、`refocus`（有界窗口、不动 store 与布局）→ `mask`（纯 CSS 撤除即恢复）→ `paneSwitch` → `throttle`＋`adaptive`（触及通知链，须 P10/P11/P14 全绿＋直通标记无回归后最后纳入）→ `hidden`（依赖 hidden 语义实机验证）。
-  - `bigSession` 永不进均衡（改变目录语义，须显式选择）；四实验与 T1 永远逐项显式开启。
+  - 宿主升级后表里没有新版本即自动回到 unverified，均衡预设同步回到禁用。
+  - **已在位的层每次同步同样过门**：`zuPatchInstall` 的复用分支先过门再复用，门不过即还原自己的包装并标 `unverified`（此前复用分支先于门返回，经开发旁路装上的补丁在旁路撤除后仍是 applied、包装不卸）。门不过的退场与关闭同口径：T1 定时器包装一并卸下；`bigSession` 被卸下时同样补偿真被拦过的 store（`zuPatchBigRetireResume()`），不让被拦目录停在半截——补偿前先还原仍挂在旧 store 上的层（目标换代时新目标被拒、旧层还在位，直接补偿会被它自己拦成空操作）；只认验收门这一种拒绝，新目标 `identityCheck` 失败时旧层仍在位、保护还在，留到关闭补丁时由关闭分支补偿。`bigSession` 因判定连续出错自禁用（拆层）后同样补偿。
+- **`zuPatchBalancedSet()`**：返回均衡预设纳入的补丁集合 = 当前 ZCode 版本登记的常规项去掉 `bigSession`。每次调用现读宿主版本、不经缓存。
+- **`zuPatchBalancedAvailable()`**：当前 ZCode 版本至少一项常规项（`bigSession` 除外）已登记。设置页据此放开或禁用「均衡」卡片；禁用时卡面写「当前 ZCode 版本未验收」。
+- **验收口径**（维护者 2026-11-30 决定）：安全 + 不变慢。安全 = 装得上、开着时宿主行为正确、关得掉不留残留、热重载不出错；不变慢 = 开补丁后帧与长任务不比不开差。收益数字如实记录，不作宣传。
+- **已登记版本**（验收方法：主窗口真实会话上经开发旁路逐项装上，用内容不变的状态通知驱动宿主真实通知路径，外部观察合并后的回调时序、documentElement 属性与 store 上的包装引用；跑前备份配置、结束逐字节恢复）：
+  - `4.0.0`（Electron 44.7.0 / Chromium 152.0.7977.130，macOS 27，Apple Silicon，2026-11-30）：`throttle`、`adaptive`、`switchGuard`、`hidden`、`paneSwitch`、`paneHold`、`refocus`。
+    - 安装链：无头夹具、隔离实例、主窗口三层逐项装上再卸下，无残留。
+    - `throttle`：40 次密集通知合并成 7–8 次回调、相邻间隔不小于 120ms、通知停止后尾随一条必达；带选择器的两参订阅原样透传；宿主自己的订阅经重订阅后走同一层。
+    - `switchGuard`：切换信号后下限 250ms（实测 250–256ms），10 秒到期回落到 120ms。
+    - `paneSwitch`：点开、点关侧栏各触发一次保护窗，417–445ms 后撤除。
+    - `paneHold`：面板打开期间下限 300ms（实测 301ms），关闭后回落到 120ms。
+    - `refocus`：回前台 120ms 合并补发积压通知，700ms 内下限 400ms，到期回落。
+    - `hidden`：窗口隐藏时下限 1000ms（实测约 2 秒，叠加浏览器对隐藏页的定时器节流），末条到达后有界时间内补发。
+    - `adaptive`：帧 P95 样本抬到 80ms 以上时下限升到 200ms（实测 200ms），样本回落到健康值后回到 120ms；没有新鲜帧样本（窗口隐藏）时按 `deferred(frame-obs-unavailable)` 暂停。
+    - 还原：每项关闭后 `store.subscribe` 回到原引用、无 `data-zu-patch-*` 属性残留、宿主监听器数不变；补丁开着时浮层热重载，新代接管为单层且仍生效。
+    - 不变慢：补丁全关与七项全开交替各 3 轮、每轮 20 秒，空闲与每 50ms 一次通知两种负载下帧 P95 均为 17.6ms、长任务均为 0、慢帧率中位持平；开启组每 20 秒多 1–3 帧 33ms 级的掉帧。**没有测出收益，按持平记录。**
+  - **未纳入**：`mask`——4.0.0 的时间线滚动容器与消息层在顶部、中部、底部都没有 `mask-image`，补丁是空操作（机制本身正常：滚动时置位、停滚后约 180ms 撤除）；`bigSession` 永不进均衡且未验收；四项实验与 T1 未验收。
+  - 登记只按 ZCode 版本号，不区分平台：同版本号的 Windows / Linux 共用登记，未在那些平台实机验收。
+- `bigSession` 永不进均衡（改变目录语义，须显式选择）；四实验与 T1 永远逐项显式开启。
 - `protectionMode=observe` 时强制 `patches` 全 false；观测关闭则 adaptive 暂停；原插件自身性能预算不因关闭新增补丁而失效。
+- 验收脚本收尾先关补丁、等同步拍把包装卸下，再撤开发旁路；`scripts/resmon_live_accept.cjs` 的 `P-patches` 场景先等基线全 off 再逐项开，开启后读到 off 记失败。
 
 ## §E 外部 lagfix 共存
 

@@ -274,32 +274,96 @@ test('外部冲突：signals 非空 → 还原已装补丁 + deferred；空/null
   assert.equal(f.external({ signals: [] }).paused, false, '空信号列表 = 确认无外部');
 });
 
-test('zuPatchBalancedSet：默认 9 键全 false；登记后只反映已验证常规项，bigSession 恒 false', () => {
+test('文件内登记表：ZCode 4.0.0 登记七项常规优化（真机验收结论），均衡集合恰为这七项；mask、bigSession、实验与 T1 不在内，其它版本一律未登记', () => {
+  /* 验收成果的锁定：这份登记就是「均衡」在 4.0.0 上放开的内容。改它必须重新走真机验收（specs/perf-patches.md §D）。 */
+  const { sb, f } = loadRegistry();
+  sb.window.__zusagePluginState = { hostVersion: '4.0.0' };
+  const on = Object.keys(f.balancedSet()).filter((k) => f.balancedSet()[k] === true).sort();
+  assert.deepEqual(on, ['adaptive', 'hidden', 'paneHold', 'paneSwitch', 'refocus', 'switchGuard', 'throttle'], '4.0.0 的均衡集合');
+  assert.equal(f.balancedAvailable(), true, '4.0.0 上均衡可选');
+  for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'paneSwitch', 'paneHold', 'refocus']) assert.equal(f.hostVerified(id), true, id + ' 过验收门');
+  for (const id of ['bigSession', 'mask', 'pace', 'cv', 'quiet', 'backfill', 'timer']) assert.equal(f.hostVerified(id), false, id + ' 未登记：自定义里打开也只到 unverified');
+  // 除 4.0.0 外没有别的版本被登记（其它 ZCode 版本一律按未验收处理）
+  for (const v of ['4.0.1', '3.19.0', '4.0', '4.0.0-beta', '']) {
+    sb.window.__zusagePluginState = { hostVersion: v };
+    assert.equal(f.balancedAvailable(), false, JSON.stringify(v) + ' 未登记');
+    assert.equal(f.hostVerified('throttle'), false, JSON.stringify(v) + ' 未登记');
+  }
+});
+
+test('宿主版本键与均衡集合：只认 hostVersion、每次现读不靠缓存；登记后 balancedAvailable 为真，换宿主版本自动回禁用', () => {
   const { sb, f } = loadRegistry();
   let bs = f.balancedSet();
   assert.deepEqual(Object.keys(bs).sort(), ['adaptive', 'bigSession', 'hidden', 'mask', 'paneHold', 'paneSwitch', 'refocus', 'switchGuard', 'throttle']);
-  for (const k of Object.keys(bs)) assert.equal(bs[k], false, '未验证宿主全 false');
+  for (const k of Object.keys(bs)) assert.equal(bs[k], false, '未验收宿主全 false');
   assert.equal(f.hostVerified('throttle'), false);
+  assert.equal(f.balancedAvailable(), false, '没有任何已验收常规项时均衡不可选');
+  assert.equal(f.hostVersion(), '', '主进程还没推送宿主版本');
   sb.window.__zuPatchDevBypass = true;   // MINOR 4：hostsVerify 只在 dev bypass 下生效
-  f.hostsVerify('1.2.3', ['throttle', 'bigSession', 'paneHold', 'pace']);
-  sb.window.__zuPatchDevBypass = false;  // 验证门断言需在无旁路下进行
-  sb.window.__zusagePluginState = { currentVersion: '1.2.3' };
-  assert.equal(f.hostVerified('throttle'), true, '登记的补丁过验证门');
-  assert.equal(f.hostVerified('pace'), true, '验证门只查表；实验项显式开启走同一张表');
+  f.hostsVerify('4.0.0', ['throttle', 'bigSession', 'paneHold', 'pace']);
+  sb.window.__zuPatchDevBypass = false;  // 验收门断言需在无旁路下进行
+  // v505：键只有宿主版本一种——插件运行版本不再是键（旧写法靠 currentVersion 回退，会把「哪版插件验的」当成「哪版宿主验的」）
+  sb.window.__zusagePluginState = { currentVersion: '4.0.0' };
+  assert.equal(f.hostVersion(), '');
+  assert.equal(f.hostVerified('throttle'), false, '只有插件版本号时按未登记处理');
+  assert.equal(f.balancedAvailable(), false);
+  assert.deepEqual(f.balancedSet(), bs, '拿不到宿主版本时集合仍全 false');
+  sb.window.__zusagePluginState = { hostVersion: '4.0.0', currentVersion: '1.5.27' };
+  assert.equal(f.hostVersion(), '4.0.0');
+  // 不先调 hostVerified（验证门）直接取集合：v505 起集合自己现读宿主版本，不依赖验证门刷新的缓存
   bs = f.balancedSet();
   assert.equal(bs.throttle, true);
   assert.equal(bs.paneHold, true);
   assert.equal(bs.bigSession, false, 'bigSession 永不进均衡');
   assert.equal(bs.mask, false);
-  // 换宿主版本：另一版本的验证不串
-  sb.window.__zusagePluginState = { hostVersion: '4.0.1', currentVersion: '1.2.3' };
+  assert.equal('pace' in bs, false, '实验项不在均衡集合里');
+  assert.equal(f.balancedAvailable(), true);
+  assert.equal(f.hostVerified('throttle'), true, '登记的补丁过验收门');
+  assert.equal(f.hostVerified('pace'), true, '验收门只查表；实验项显式开启走同一张表');
+  assert.equal(f.hostVerified('mask'), false, '没登记的补丁不过门');
+  // 换宿主版本：另一版本的登记不串，均衡自动回到不可选
+  sb.window.__zusagePluginState = { hostVersion: '4.0.1', currentVersion: '1.5.27' };
+  assert.equal(f.balancedAvailable(), false, 'ZCode 升级到未登记版本：均衡禁用');
+  assert.equal(f.hostVerified('throttle'), false, '未登记宿主上补丁回到 unverified');
   sb.window.__zuPatchDevBypass = true;
   f.hostsVerify('4.0.1', ['refocus']);
   sb.window.__zuPatchDevBypass = false;
-  f.hostVerified('refocus');
   bs = f.balancedSet();
   assert.equal(bs.refocus, true);
-  assert.equal(bs.throttle, false, '1.2.3 的登记不影响 4.0.1');
+  assert.equal(bs.throttle, false, '4.0.0 的登记不影响 4.0.1');
+  assert.equal(f.balancedAvailable(), true);
+});
+
+test('已在位的包装层每次同步同样过验收门：旁路撤除后再 install 即卸下包装并标 unverified，不套层也不留层', () => {
+  const { sb, f } = loadRegistry();
+  const store = mkStore();
+  const orig = store.subscribe;
+  const factoryCalls = [];
+  sb.window.__zuPatchDevBypass = true;   // 验收脚本经旁路装上
+  assert.equal(f.install(mkSpec('throttle', store, 'subscribe', factoryCalls)).appliedState, 'applied');
+  const wrapped = store.subscribe;
+  assert.notEqual(wrapped, orig);
+  assert.equal(f.status().find((p) => p.patchId === 'throttle').appliedState, 'applied');
+  // 旁路撤除（验收脚本收尾 delete window.__zuPatchDevBypass），宿主未登记：下一次同步必须卸下
+  // （用未登记的版本号：文件里的登记表已含真实验收过的 ZCode 版本，不能拿它当「未登记」）
+  sb.window.__zuPatchDevBypass = false;
+  sb.window.__zusagePluginState = { hostVersion: '0.0.0-unregistered' };
+  const again = f.install(mkSpec('throttle', store, 'subscribe', factoryCalls));
+  assert.equal(again.appliedState, 'unverified');
+  assert.equal(again.reason, 'host-unverified');
+  assert.equal(store.subscribe, orig, '包装撤回原引用（原型方法恢复原型查找）');
+  assert.equal(store.__zuPatch_throttle, undefined, 'marker 一并清掉');
+  assert.equal(factoryCalls.length, 1, '拒绝路径不生成新包装');
+  assert.equal(f.status().find((p) => p.patchId === 'throttle').appliedState, 'unverified');
+  // 登记之后同一层可以重新装上；此后每次同步（复用路径）仍过门
+  sb.window.__zuPatchDevBypass = true;
+  f.hostsVerify('0.0.0-unregistered', ['throttle']);
+  sb.window.__zuPatchDevBypass = false;
+  const re = f.install(mkSpec('throttle', store, 'subscribe', factoryCalls));
+  assert.equal(re.appliedState, 'applied');
+  assert.notEqual(store.subscribe, orig);
+  assert.equal(f.install(mkSpec('throttle', store, 'subscribe', factoryCalls)).appliedState, 'applied', '已登记宿主上复用路径照常通过');
+  assert.equal(factoryCalls.length, 2, '复用不套层');
 });
 
 test('dispose：还原全部 + 清状态 + 撤锚，之后可重新 boot', () => {

@@ -209,7 +209,15 @@ test('zuRcSetCfg：预设语义（自定义快照、均衡取已验证常规项�
   assert.equal(ctx.state.sysmonCfg.patches.adaptive, true, '回到自定义恢复快照');
   ctx.zuPatchBalancedSet = () => ({});
   api.zuRcSetCfg({ protectionMode: 'balanced' });
-  assert.equal(Object.keys(ctx.state.sysmonCfg.patches).filter((k) => ctx.state.sysmonCfg.patches[k]).length, 0, '当前宿主无已验证项时均衡为空集');
+  assert.equal(Object.keys(ctx.state.sysmonCfg.patches).filter((k) => ctx.state.sysmonCfg.patches[k]).length, 0, '当前宿主无已验收项时均衡为空集');
+  // v505：已在均衡再选一次均衡 → 按当前 ZCode 版本的验收表重取（此前只在模式变化时取，宿主升级残留的均衡配置刷新不了）
+  ctx.zuPatchBalancedSet = () => ({ refocus: true, pace: true });
+  r = api.zuRcSetCfg({ protectionMode: 'balanced' });
+  assert.equal(r.ok, true);
+  assert.equal(ctx.state.sysmonCfg.protectionMode, 'balanced');
+  assert.equal(ctx.state.sysmonCfg.patches.refocus, true, '已在均衡再选均衡：按当前验收表重取');
+  assert.equal(ctx.state.sysmonCfg.patches.pace, false, '实验仍不进均衡');
+  assert.equal(ctx.state.sysmonCfg.customPatchSnapshot.adaptive, true, '再选均衡不动自定义快照');
 });
 
 /* 离开自定义时的快照（2026-11-30）：「一键还原」「恢复默认」显式带着全关快照，此前被「离开 custom 前自动存当前补丁选择」盖掉，
