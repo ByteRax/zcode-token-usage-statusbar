@@ -450,10 +450,10 @@ test('live quota selections use trusted full-window snapshots and revoke on navi
   assert.equal(queues[3].length, 1, 'untrusted pages cannot submit provider lookup requests');
 });
 
-test('insights-entry action writes insights_entry_enabled, pushes the truth in the plugin state and rejects non-boolean input', async () => {
+test('insights-entry action writes insights_entry_enabled, pushes the truth in the plugin state (missing key defaults to on) and rejects non-boolean input', async () => {
   // v503（issue #541）：⚙「显示上下文洞察入口」开关的主桥一侧，写法同上面的额度开关用例
   const intervals = [], windows = [], scripts = [], queue = [], patches = [];
-  const cfgState = { json: JSON.stringify({ insights_entry_enabled: true, python_path: '/fixture/py' }) };
+  const cfgState = { json: JSON.stringify({ python_path: '/fixture/py' }) };   // 不带 insights_entry_enabled：锁「缺字段默认开」
   const path = require("path");
   const { pathToFileURL } = require("url");
   const resources = "/fixture/resources";
@@ -511,6 +511,7 @@ test('insights-entry action writes insights_entry_enabled, pushes the truth in t
   const broadcasts = () => scripts.filter((x) => x.includes("__zusagePluginUpdate("));
   const pushed = () => JSON.parse(broadcasts().at(-1).slice(broadcasts().at(-1).indexOf("__zusagePluginUpdate(") + "__zusagePluginUpdate(".length, broadcasts().at(-1).lastIndexOf(")"))).insightsEntryEnabled;
   const baseBroadcasts = broadcasts().length;   // 模块加载后的首推次数（与本用例无关），后面只比增量
+  assert.equal(pushed(), true, "缺字段默认开：加载后的首推就带 insightsEntryEnabled: true");
 
   queue.push({ action: "insights-entry", enabled: false, requestId: "i1" });
   await settle();

@@ -912,18 +912,9 @@ async function activate(ctx) {
       void processOpenRequestFile();
     }, 30);
   }
-  /* 入口开关：config.json 的 mtime 变了（⚙ 面板切换或手改）就重打条目可见性。激活时的第一次 stat 只种 mtime，
-   * 读出来值没变时 applyInsightsEntry 不发补丁。 */
-  let insightsCfgMtime = -1;
-  function pollInsightsEntry() {
-    fs.stat(path.join(OPEN_REQ_DIR, CONFIG_FILE), (cfgErr, cfgSt) => {
-      if (disposed) return;
-      const mtime = cfgErr || !cfgSt ? -1 : cfgSt.mtimeMs;
-      if (mtime === insightsCfgMtime) return;
-      insightsCfgMtime = mtime;
-      scheduleInsightsEntry();
-    });
-  }
+  /* 入口开关的防抖：watcher 事件与轮询每拍都走这里，30ms 内合并；读一次配置，值没变时 applyInsightsEntry
+   * 不发补丁。轮询不比对 config.json 的 mtime——时钟粒度粗的文件系统上同一粒度内的连续两次写入 mtime 相同，
+   * 比对会漏掉第二次；每拍直接重读（配置很小，10 秒一次）。 */
   function scheduleInsightsEntry() {
     if (insightsTimer) clearTimeout(insightsTimer);
     insightsTimer = setTimeout(() => {
@@ -937,7 +928,7 @@ async function activate(ctx) {
    * processOpenRequestFile 只拒绝 15 秒前的请求，lastHandledReqId 只在内存里）：轮询这条路上它的
    * mtime 只作种子；真正的门是 seedOpenRequest 记下的 id，watcher 路径同样被它去重。 */
   function pollOpenRequest() {
-    pollInsightsEntry();
+    scheduleInsightsEntry();   // 入口开关每拍重读一次配置（防抖合并）
     fs.stat(path.join(OPEN_REQ_DIR, OPEN_REQ_FILE), (err, st) => {
       if (disposed) return;
       if (!watcher) startOpenRequestWatcher(false);
