@@ -742,6 +742,7 @@ test("insights entry: a watcher event without a filename (platforms that pass nu
     h.writeCfg(JSON.stringify({ insights_entry_enabled: false }));
     handle = await activate(h.ctx);
     assert.deepEqual(h.visible(), [false]);
+    await sleep(150);   // 激活时排下的防抖定时器先落定：否则它会在配置改完后重读，替被测的 watcher 路径补刀、掩盖变异
     h.writeCfg(JSON.stringify({ insights_entry_enabled: true }));
     h.watchers.at(-1).cb("rename", null);
     await sleep(150);
