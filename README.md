@@ -93,7 +93,7 @@ ZCode 每次官方升级后，状态条可能会暂时消失。保持插件启�
 | **重置卡徽标**             | 显示登录账号可用的额度重置卡张数和到期倒计时；悬停可看每张卡到期时间、近 7 天过期记录和上次重置时间（纯 API Key 与团队套餐不可用）             | <a href="docs/promo/features/live/reset-card.webp"><img src="docs/promo/features/live/reset-card.webp" width="224" alt="重置卡徽标"></a> |
 | **模型选择器峰谷倍率徽标** | 在 GLM Coding Plan 模型列表右侧直接标出当前时段消耗倍率（如 `0.67×` / `2.00×`），悬停可看高峰（工作日 14:00–18:00）与非高峰双档倍率           | <a href="docs/promo/features/peak-factor.webp"><img src="docs/promo/features/peak-factor.webp" width="224" alt="模型选择器峰谷倍率徽标"></a><br><sub>演示</sub> |
 | **拉取模型列表与探测**     | 在自定义供应商和套餐源里一键拉取模型列表；支持自动测试连通性与思考档位，顺手补齐上下文窗口和输出上限（测试会发最小请求，可能消耗少量额度）     | <a href="docs/promo/features/model-pull.webp"><img src="docs/promo/features/model-pull.webp" width="224" alt="拉取模型列表与探测"></a><br><sub>演示</sub> |
-| **增强提示词与历史记录**   | 模型按钮左边的 ✦ 按钮：点一下把草稿润色改写，悬停可查看最近增强历史（含原始/增强文本对照、耗时与 Token 消耗），也可指定专门的润色模型          | <a href="docs/promo/features/live/prompt-enhance.webp"><img src="docs/promo/features/live/prompt-enhance.webp" width="224" alt="增强提示词与历史记录"></a> |
+| **增强提示词与历史记录**   | 模型按钮左边的 ✦ 按钮：点一下把草稿润色改写，悬停可查看最近增强历史（含原始/增强文本对照、耗时与 Token 消耗），也可指定专门的润色模型；可选开启「会话上下文」：显式开启并按目的地授权后，点击时随请求携带当前会话最近几轮已完成的用户/助手正式正文，让模型理解「按刚才说的」这类指代（见[用户指南](docs/user-guide.md#提示词增强会话上下文)）          | <a href="docs/promo/features/live/prompt-enhance.webp"><img src="docs/promo/features/live/prompt-enhance.webp" width="224" alt="增强提示词与历史记录"></a> |
 | **预估费用**               | 鼠标悬停本轮、会话、项目、今日或子代理用量，按公开官方价格估算花了多少钱，支持美元（`$`）和人民币（`¥`）切换；仅供参考，不是真实账单           | <a href="docs/promo/features/estimated-cost.webp"><img src="docs/promo/features/estimated-cost.webp" width="224" alt="预估费用"></a><br><sub>演示</sub> |
 | **上下文洞察与上下文组成** | ZCode 4.0+：左侧查看跨会话 Token、预估费用、模型和错误趋势；右侧查看当前会话的上下文构成、逐轮消息与压缩记录，也可用 `/context` 查询。移植自 [dsh-context](https://github.com/bowenliang123/dsh-context) | <a href="docs/promo/features/live/context-insights.webp"><img src="docs/promo/features/live/context-insights.webp" width="224" alt="上下文洞察面板"></a> |
 | **上下文按钮增强**         | 给原生上下文按钮加上进度圆环、变色预警和百分比；不占状态条格子                                                                                | <a href="docs/promo/features/live/context-ring.webp"><img src="docs/promo/features/live/context-ring.webp" width="80" alt="上下文按钮增强"></a> |
@@ -146,7 +146,8 @@ python zusage.py --host workbuddy now # 临时查一次 WorkBuddy 用量
 
 - **非官方插件**：本工具通过修改 ZCode 程序文件（`app.asar`）显示界面增强，卸载时只清理自己添加的部分。
 - **只想用查询功能**：运行 `/uninstall-overlay` 后不再修改程序文件，插件进入 Zero-Patch 纯原生模式——上下文洞察扩展、`/usage`、MCP 工具与 `/zusage-doctor` 照常可用，进入后的第一个会话会收到一次性的运行模式说明。
-- **哪些操作会联网**：本地用量查询完全在本地完成，不上传任何数据；只有查询套餐额度/重置卡、每 12 小时同步一次公开价表与汇率、检查插件更新、使用提示词增强/模型探测，以及你手动开启的远程会话或远控页面用量推送才会联网。各功能开关独立，可随时关闭。
+- **哪些操作会联网**：本地用量查询完全在本地完成，不上传任何数据；只有查询套餐额度/重置卡、每 12 小时同步一次公开价表与汇率、检查插件更新、使用提示词增强/模型探测（显式开启「会话上下文」并授权后，增强请求还会携带当前会话最近几轮已完成对话正文，发送对象是实际增强供应商），以及你手动开启的远程会话或远控页面用量推送才会联网。各功能开关独立，可随时关闭。
+- **提示词增强发送什么**：默认只发送输入框里的草稿。显式开启「会话上下文」并按目的地授权后，增强请求才额外携带当前会话最近几轮已完成的用户/助手正式正文（不读工具日志/项目文件/记忆/附件正文；远端会话与子代理窗格暂不支持；设置页测试恒只发草稿）。开关与按目的地的授权记录存在运行目录 `config.json` 的 `enhance_context` 字段（不含密钥）；增强历史只存元数据与增强前后文本。历史会发给实际增强供应商（可能与聊天供应商不同），会增加用量与等待；更新插件后需完全退出并重开 ZCode 才生效。
 - **远控页面用量推送**：只有显式开启 `mobile_relay.enabled` 后，才会经 ZCode 官方中继向远控页面推送状态栏数据；该通道无端到端加密，中继服务端可读取载荷。下行包括当前远控会话标识及数值统计、所属主机的今日和项目聚合。聚合可能包含其他会话的贡献。载荷不含对话正文、工作区路径或凭据，远控页面上行仅含显示偏好与代际计数。关闭开关不影响宿主自带的远程控制消息。
 - **本地调试端口**：为方便排查问题和自动测试，插件默认尝试开启本地调试端口 `9229`（仅限本机，请勿转发到公网）。如不需要，启动前设置环境变量 `ZCODE_DISABLE_FIXED_REMOTE_DEBUGGING_PORT=1` 并完全重启即可关闭。
 - **凭据与密钥**：你在 ⚙ 填写的额度密钥仅保存在本地运行目录的 `quota-secrets.json`（0600 权限），不会写入日志；内置账号凭据只在内存解密使用，SSH 密码和私钥口令不会被插件读取。
