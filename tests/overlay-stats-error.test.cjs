@@ -203,3 +203,23 @@ test('a malformed stats_error is ignored', () => {
   assert.equal(badge(h), null);
   assert.doesNotMatch(h.window.__zuBarHtml || '', /用量查询失败/);
 });
+
+test('mobile mode never renders the failure badge, even on a ready mobile frame', () => {
+  const h = harness(); h.window.__zusageMobileMode = true; setup(h);
+  const row = { sid: 'sid_main', requests: 3, total: 1200 };
+  h.window.__zusageUpdate({ remote_evidence: false, mine: 'sid_main', session: { sid: 'sid_main', requests: 3 }, recent: [row],
+    mobile: { taskId: 'sid_main', binding: 'b1', scopeKind: 'local', state: 'ready' },
+    stats_error: { message: 'boom', at: 1 } });
+  assert.ok(h.window.__zuBarHtml.indexOf('等待当前会话数据') < 0, 'mobile frame must be past the waiting early-return');   // 确实走到了徽标分支之后
+  assert.equal(badge(h), null);
+  assert.doesNotMatch(h.window.__zuBarHtml, /用量查询失败/);
+});
+
+test('a stats_error object without a message falls back to a fixed reason, never "undefined"', () => {
+  const h = harness(); setup(h);
+  h.window.__zusageUpdate(Object.assign({}, goodFrame(), { stats_error: { at: 1 } }));
+  const b = badge(h);
+  assert.ok(b);
+  assert.match(b.tip, /原因：no response/);
+  assert.doesNotMatch(b.tip, /undefined/);
+});

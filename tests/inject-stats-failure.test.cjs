@@ -18,14 +18,19 @@ function harness() {
     noteSnapshotExtras() {}, setProviders() {}, credentialsChanged() {}, dispose() {}, sourcesConfig: () => [],
     tick() { return 0; },
     view() { if (this.viewThrows) throw new Error('quota view exploded'); return { active: false, byProvider: {}, sources: [] }; } };
-  const wc = new EventEmitter(); Object.assign(wc, { id: 1, getType: () => 'window', isDestroyed: () => false,
-    getURL: () => PAGE_URL, isLoading: () => false,
-    executeJavaScript: async s => {
-      injected.push(s);
-      if (s.includes('__zusagePluginRequests')) return [];
-      if (s.includes('window.__zusageDiag')) return 'null';
-      return s.includes('WantSids') ? '[]' : null;
-    } });
+  /* 每个窗口各记一份注入串（多窗口断言用），injected 是全部窗口的汇总 */
+  function makeWc(id) {
+    const w = new EventEmitter(); w.injected = [];
+    Object.assign(w, { id, getType: () => 'window', isDestroyed: () => false, getURL: () => PAGE_URL, isLoading: () => false,
+      executeJavaScript: async s => {
+        w.injected.push(s); injected.push(s);
+        if (s.includes('__zusagePluginRequests')) return [];
+        if (s.includes('window.__zusageDiag')) return 'null';
+        return s.includes('WantSids') ? '[]' : null;
+      } });
+    return w;
+  }
+  const wc = makeWc(1), wc2 = makeWc(2);
   const windows = [wc];
   const spawn = () => {
     const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.stdin = new EventEmitter();
@@ -58,7 +63,8 @@ function harness() {
   const pushes = () => injected.filter(s => s.startsWith(PUSH_HEAD)).map(s => JSON.parse(s.slice(PUSH_HEAD.length, s.lastIndexOf(')'))));
   /* 跑掉最新的那一个 ms 毫秒超时哨兵（常驻查询的 15s 超时守护） */
   const runLastTimer = (ms) => { const entry = [...timers].filter(([, t]) => t.ms === ms).pop(); assert.ok(entry, 'timer ' + ms); timers.delete(entry[0]); entry[1].fn(); };
-  return { timers, procs, wc, windows, quota, logs, pushes, evalCode, runLastTimer };
+  const pushesOf = (w) => w.injected.filter(s => s.startsWith(PUSH_HEAD)).map(s => JSON.parse(s.slice(PUSH_HEAD.length, s.lastIndexOf(')'))));
+  return { timers, procs, wc, wc2, windows, app, quota, logs, pushes, pushesOf, evalCode, runLastTimer };
 }
 async function flush() { for (let i = 0; i < 16; i++) await Promise.resolve(); }
 
@@ -190,4 +196,52 @@ test('a success frame arriving with no window open still replaces the stale noti
   assert.equal(h.evalCode('pushLastGoodFull(webContents.getAllWebContents()[0])'), true);
   assert.equal(h.pushes()[1].stats_error, undefined);
   assert.equal(h.pushes()[1].today.requests, 3);
+});
+
+test('every window receives the failure notice, not only the first one', async () => {
+  const h = harness(); h.windows.push(h.wc2); await flush();
+  h.procs[0].stdout.emit('data', '{"error":"boom"}\n');
+  assert.equal(h.pushesOf(h.wc).length, 1);
+  assert.equal(h.pushesOf(h.wc2).length, 1);
+  assert.equal(h.pushesOf(h.wc2)[0].stats_error.message, 'boom');
+});
+
+test('an intentionally cancelled request still goes through the remote retry chain', async () => {
+  const h = harness(); await flush();
+  h.evalCode('runQuery({ sids: ["sid_a"], scopes: [] })');
+  h.evalCode('stopResident(true)');
+  assert.equal(h.pushes().length, 0);                                   // 不通告
+  assert.equal(h.evalCode('lastHadRemote'), true);                      // 其余与真失败相同
+  assert.equal(h.evalCode('pendingSids.has(\'["sid_a",""]\')'), true);
+  assert.equal([...h.timers.values()].filter(t => t.ms === 3000).length, 1);
+});
+
+test('the failure reason is truncated to 160 characters and carries a real timestamp', async () => {
+  const h = harness(); await flush();
+  h.procs[0].stdout.emit('data', JSON.stringify({ error: 'x'.repeat(200) }) + '\n');
+  const se = h.pushes()[0].stats_error;
+  assert.equal(se.message.length, 160);
+  assert.ok(Number.isFinite(se.at) && se.at > 0);
+});
+
+test('after an intentional restart, a later accidental exit of the resident is still announced', async () => {
+  const h = harness(); await flush();
+  h.evalCode('stopResident(true)');                     // 有意停掉：标志只在这段同步窗口内有效
+  assert.equal(h.pushes().length, 0);
+  h.evalCode('runQuery({ sids: ["sid_a"], scopes: [] })');
+  const py = h.procs.at(-1);
+  py.emit('close', 1);                                  // 新常驻进程意外退出：必须通告
+  assert.equal(h.pushes().length, 1);
+  assert.equal(h.pushes()[0].stats_error.message, 'no response');
+});
+
+test('no failure notice is pushed while the app is quitting', async () => {
+  const h = harness(); await flush();
+  h.app.emit('before-quit');
+  h.evalCode('runQuery({ sids: ["sid_a"], scopes: [] })');   // 退出中无常驻进程，走一次性进程
+  const py = h.procs.at(-1);
+  py.stdout.emit('data', '{"error":"boom"}\n');
+  py.emit('close', 0);
+  assert.equal(h.pushes().length, 0);
+  assert.equal(h.evalCode('statsError'), null);
 });
