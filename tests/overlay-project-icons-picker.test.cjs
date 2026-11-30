@@ -24,6 +24,7 @@ class FakeEl {
     this.listeners = {}; this.style = {}; this.tabIndex = 0; this.value = ''; this.focused = false;
   }
   get parentElement() { return this.parentNode; }
+  get tagName() { return String(this.tag || '').toUpperCase(); }
   get firstChild() { return this.children[0] || null; }
   get nextElementSibling() {
     const p = this.parentNode;

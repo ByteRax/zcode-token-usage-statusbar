@@ -36,10 +36,6 @@
     return null;
   }
   function zuPicoValidateValue(v) { return !!zuPicoParseValue(v); }
-  function zuPicoIconOf(host, id) {
-    if (typeof zuPicoStoreIconOf !== "function") return "";
-    return zuPicoStoreIconOf(host, id);
-  }
   /* 搜索：大小写不敏感、去首尾空白；命中中文标签/英文标签/关键词/原值。空查询=全部。 */
   function zuPicoSearch(kind, q) {
     var query = String(q == null ? "" : q).toLowerCase().replace(/^\s+|\s+$/g, "");

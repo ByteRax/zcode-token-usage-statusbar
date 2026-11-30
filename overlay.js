@@ -13936,13 +13936,18 @@ function zuPatchTeardownDispose() {
   }
   /* 轻对账拍（2500ms，可见门控）：捕获容器级 React 重渲染与新行（body 直属观察器看不到深层）。
    * 仅在「支持+开启+有配置」时运行；关闭/未配置/不支持即停，零周期任务。 */
+  /* 补拍回调必须是模块级稳定引用——onVisibilityResume 按 fn 身份去重，每次传新闭包会在
+   * 同代 visResume 里无界累积（R1 Reviewer C-MAJOR3，开关 10 次循环硬门禁）。 */
+  function zuPicoVisibleReconcile() {
+    if (!stale() && zuPicoStore.surfacesActive()) zuPicoReconcileAll();
+  }
   function zuPicoTickStart() {
     if (zuPicoTickId || typeof createVisibleInterval !== "function") return;
     zuPicoTickId = createVisibleInterval(function () {
       if (stale() || !zuPicoStore.surfacesActive()) { zuPicoTickStop(); return; }
       zuPicoReconcileAll();
     }, 2500);
-    onVisibilityResume(function () { if (!stale() && zuPicoStore.surfacesActive()) zuPicoReconcileAll(); }, 150);
+    onVisibilityResume(zuPicoVisibleReconcile, 150);
   }
   function zuPicoTickStop() {
     if (zuPicoTickId) { try { clearInterval(zuPicoTickId); } catch (e) { } zuPicoTickId = 0; }
@@ -13996,10 +14001,6 @@ function zuPatchTeardownDispose() {
     return null;
   }
   function zuPicoValidateValue(v) { return !!zuPicoParseValue(v); }
-  function zuPicoIconOf(host, id) {
-    if (typeof zuPicoStoreIconOf !== "function") return "";
-    return zuPicoStoreIconOf(host, id);
-  }
   /* 搜索：大小写不敏感、去首尾空白；命中中文标签/英文标签/关键词/原值。空查询=全部。 */
   function zuPicoSearch(kind, q) {
     var query = String(q == null ? "" : q).toLowerCase().replace(/^\s+|\s+$/g, "");
@@ -14338,6 +14339,10 @@ function zuPatchTeardownDispose() {
     if (!pk) return;
     try {
       if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); zuPicoPkClose(); return; }
+      /* 搜索框等输入控件的按键原样放行（光标移动/行首尾/IME），只保留 Escape 与 Tab 圈
+       * （R1 Reviewer C-MAJOR2：曾全局 preventDefault 劫持输入框方向键）。 */
+      var t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
       if (e.key === "Tab" && pk.card) {
         var focusables = pk.card.querySelectorAll("button:not([disabled]),input");
         if (!focusables.length) return;
@@ -14623,7 +14628,9 @@ function zuPatchTeardownDispose() {
       if (portal.querySelector("[data-zusage-pico-editbtn]")) return;   // 幂等
       var ident = null;
       if (zuPicoFreshRec(zuPicoClick, zuPicoClickAt)) ident = zuPicoIdentOfRow(zuPicoClick);   // 行内点击实时记录优先
-      if (!ident && zuPicoFreshRec(zuPicoMenuIdent ? zuPicoMenuIdent : null, zuPicoMenuIdentAt)) ident = zuPicoMenuIdent;   // 菜单→编辑路径回落
+      /* zuPicoMenuIdent 是纯 {host,id} 对象（非元素），不能过 zuPicoFreshRec 的元素校验——
+       * 只查时效（R1 Reviewer C-MAJOR1：曾误走元素路径致回落链恒 false）。 */
+      if (!ident && zuPicoMenuIdent && (Date.now() - zuPicoMenuIdentAt) < ZU_PICO_UI_WINDOW_MS) ident = zuPicoMenuIdent;
       if (!ident || !zuPicoStore.ready()) return;   // 身份绑定失败：不出现按钮（fail-closed）
       var parent = input.parentElement;
       if (!parent) return;
@@ -14754,10 +14761,15 @@ function zuPatchTeardownDispose() {
   }
   /* —— 启动副作用（本分片是 05-project-icons-* 字典序最后一片，此前各片只留声明：
    *     glyph（g）先于 registry/store（r/s）加载，顶层执行会读到 var 提升后的 undefined，
-   *     issue #55 同款陷阱，曾致整份 overlay 求值即崩——全源夹具实测抓到） —— */
-  try {
-    if (document.body) {
-      zuPicoPortalObs = new MutationObserver(function () {
+   *     issue #55 同款陷阱，曾致整份 overlay 求值即崩——全源夹具实测抓到） ——
+   * 移动端远控页（__zusageMobileMode）没有桌面主进程请求通道：探测请求永无回执且会把
+   * probing 单飞永久卡住——整功能休眠（resmon 各分片同款早退惯例，R1 Reviewer C）。
+   * 包 IIFE：分片被单独切片求值时顶层 return 非法，闭包内 return 处处合法。 */
+  (function () {
+    if (typeof window !== "undefined" && window.__zusageMobileMode === true) return;
+    try {
+      if (document.body) {
+        zuPicoPortalObs = new MutationObserver(function () {
         if (stale()) return;
         if (zuPicoRaf) return;
         if (typeof requestAnimationFrame !== "function") { zuPicoPortalScan(); return; }
@@ -14766,15 +14778,19 @@ function zuPatchTeardownDispose() {
       zuPicoPortalObs.observe(document.body, { childList: true });   // 仅直属：portal/根级挂载才触发，不进聊天热路径
     }
   } catch (e) { zuPicoPortalObs = null; }
-  zuPicoUnsub = zuPicoStore.subscribe(function () {
-    if (stale()) return;
-    if (zuPicoStore.surfacesActive()) { zuPicoTickStart(); zuPicoReconcileSoon(); }
-    else { zuPicoTickStop(); zuPicoRestoreAll(); }
-    try { if (typeof zuPicoUiSyncSettings === "function") zuPicoUiSyncSettings(); } catch (e) { }
-  });
-  /* typeof 守卫：切片沙箱（overlay-status-rotator 等夹具）不含 pluginRequest 桩——
-   * 缺它时功能静默休眠（等价旧主进程降级），绝不因探测打断所在切片求值。 */
-  if (typeof pluginRequest === "function") zuPicoStore.probe(false);
+    zuPicoUnsub = zuPicoStore.subscribe(function () {
+      if (stale()) return;
+      if (zuPicoStore.surfacesActive()) { zuPicoTickStart(); zuPicoReconcileSoon(); }
+      else { zuPicoTickStop(); zuPicoRestoreAll(); }
+      try { if (typeof zuPicoUiSyncSettings === "function") zuPicoUiSyncSettings(); } catch (e) { }
+    });
+    /* typeof 守卫：切片沙箱（overlay-status-rotator 等夹具）不含 pluginRequest 桩——
+     * 缺它时功能静默休眠（等价旧主进程降级），绝不因探测打断所在切片求值。 */
+    /* typeof 守卫：切片沙箱（overlay-status-rotator 等夹具）不含 pluginRequest 桩——
+     * 缺它时功能静默休眠（等价旧主进程降级），绝不因探测打断所在切片求值。
+     * 变异验证：删除守卫 → rotator 套件 53 例红（ReferenceError，M9 击杀）。 */
+    if (typeof pluginRequest === "function") zuPicoStore.probe(false);
+  })();
   /* ---------- v486 项目菜单「在 Finder 中打开」（specs/project-open-folder-menu.md） ----------
    * 宿主项目侧栏两类 Radix 菜单（项目行右键 contextmenu、行内「…」dropdown）弹出时注入一枚
    * 「在 Finder 中打开」（文案跟随宿主 appHeader.openInFinder / openInFileExplorer /

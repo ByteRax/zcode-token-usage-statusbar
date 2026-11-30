@@ -122,13 +122,18 @@
   }
   /* 轻对账拍（2500ms，可见门控）：捕获容器级 React 重渲染与新行（body 直属观察器看不到深层）。
    * 仅在「支持+开启+有配置」时运行；关闭/未配置/不支持即停，零周期任务。 */
+  /* 补拍回调必须是模块级稳定引用——onVisibilityResume 按 fn 身份去重，每次传新闭包会在
+   * 同代 visResume 里无界累积（R1 Reviewer C-MAJOR3，开关 10 次循环硬门禁）。 */
+  function zuPicoVisibleReconcile() {
+    if (!stale() && zuPicoStore.surfacesActive()) zuPicoReconcileAll();
+  }
   function zuPicoTickStart() {
     if (zuPicoTickId || typeof createVisibleInterval !== "function") return;
     zuPicoTickId = createVisibleInterval(function () {
       if (stale() || !zuPicoStore.surfacesActive()) { zuPicoTickStop(); return; }
       zuPicoReconcileAll();
     }, 2500);
-    onVisibilityResume(function () { if (!stale() && zuPicoStore.surfacesActive()) zuPicoReconcileAll(); }, 150);
+    onVisibilityResume(zuPicoVisibleReconcile, 150);
   }
   function zuPicoTickStop() {
     if (zuPicoTickId) { try { clearInterval(zuPicoTickId); } catch (e) { } zuPicoTickId = 0; }

@@ -34,6 +34,7 @@ class FakeEl {
     this.disposed = false;
   }
   get parentElement() { return this.parentNode; }
+  get tagName() { return String(this.tag || '').toUpperCase(); }
   get firstChild() { return this.children[0] || null; }
   get nextElementSibling() {
     const p = this.parentNode;
@@ -185,9 +186,10 @@ DOC.documentElement.appendChild(DOC.head);
 DOC.documentElement.appendChild(DOC.body);
 
 function evalShards(storeState) {
+  storeState.visResume = storeState.visResume || [];
   const sandbox = {
     document: DOC,
-    window: { __zusagePluginRequests: [] },
+    window: { __zusagePluginRequests: [], __zusageMobileMode: storeState.mobile === true },
     L: (zh) => zh,
     stale: () => false,
     MY_GEN: 1,
@@ -205,7 +207,7 @@ function evalShards(storeState) {
     setInterval: () => 0,
     clearInterval: () => { },
     createVisibleInterval: () => 0,
-    onVisibilityResume: () => { },
+    onVisibilityResume: (fn) => { if (!storeState.visResume.includes(fn)) storeState.visResume.push(fn); },   // 与 00 分片同契约：按 fn 身份去重
     KeyboardEvent: class { constructor(type, opts) { this.type = type; this.key = opts && opts.key; } },
     zuConfirm: (title, desc, okText, onOk) => { storeState.confirms.push({ title, desc, okText }); if (storeState.confirmOk) onOk(); },
     JSON, Object, Array, Number, String, Boolean, Date, Math, Set, Map, RegExp, Error, Promise,
@@ -427,4 +429,78 @@ test('lifecycle: dispose restores rows, removes menu items and editor buttons an
   assert.notEqual(row.iconWrap.style.display, 'none');
   assert.ok(!menu.querySelector('[data-zusage-pico-menu]'), 'dispose 摘除菜单项');
   assert.ok(!DOC.getElementByIdDirect('zu-pico-style'), 'dispose 摘除样式');
+});
+
+test('editor binding falls back to scan-time menu ident (C-MAJOR1 regression lock)', async () => {
+  const st = { reply: (a) => ({ ok: true, protocol: 1, enabled: true, revision: 1, state: 'ok', entries: [] }), confirms: [] };
+  const sb = evalShards(st);
+  await new Promise((r) => setTimeout(r, 8));
+  const row = sidebarRow('local', 'pMenu');
+  const trig = new FakeEl('button');
+  trig.setAttribute('id', 'trig-menu-edit');
+  row.content.appendChild(trig);
+  const menu = new FakeEl('div');
+  menu.setAttribute('data-radix-menu-content', '');
+  menu.setAttribute('role', 'menu');
+  const tmplItem = new FakeEl('div');
+  tmplItem.setAttribute('role', 'menuitem');
+  menu.appendChild(tmplItem);
+  const editItem = new FakeEl('div');
+  editItem.setAttribute('data-testid', 'virtual-project-edit');
+  menu.appendChild(editItem);
+  menu.setAttribute('aria-labelledby', 'trig-menu-edit');
+  DOC.body.appendChild(menu);
+  sb.zuPicoUiScan();   // 扫描记录 zuPicoMenuIdent（宿主菜单项不带身份属性）
+  assert.ok(menu.querySelector('[data-zusage-pico-menu]'), '归属解析正常');
+  // 菜单项点击会清掉行内点击记录（portal 无 data-project-id 祖先）——编辑绑定必须走菜单归属回退
+  sb.zuPicoOnClick({ target: menu.querySelector('[data-zusage-pico-menu]') });
+  const portal = new FakeEl('div');
+  const input = new FakeEl('input');
+  input.setAttribute('data-testid', 'virtual-project-name');
+  portal.appendChild(input);
+  DOC.body.appendChild(portal);
+  sb.zuPicoEditorButtonInject(portal);
+  const btn = portal.querySelector('[data-zusage-pico-editbtn]');
+  assert.ok(btn, '菜单→编辑路径的按钮经 zuPicoMenuIdent 回退出现（曾为死代码）');
+});
+
+test('picker search input keeps arrow/Home/End keys (C-MAJOR2 regression lock)', async () => {
+  const st = { reply: (a) => ({ ok: true, protocol: 1, enabled: true, revision: 1, state: 'ok', entries: [] }), confirms: [] };
+  const sb = evalShards(st);
+  await new Promise((r) => setTimeout(r, 8));
+  sb.zuPicoEnsureStyle();
+  sb.zuPicoPickerOpen({ host: 'local', id: 'p1' }, null);
+  const pk = sb.zuPicoPk;
+  const search = pk.card.querySelector('.zu-pico-search');
+  const ev = { key: 'ArrowLeft', target: search, stopPropagation() { }, preventDefault() { ev.prevented = true; } };
+  for (const fn of DOC.listeners.keydown.slice()) fn(ev);
+  assert.ok(!ev.prevented, 'INPUT 内方向键不得被 picker 劫持');
+  const evHome = { key: 'Home', target: search, stopPropagation() { }, preventDefault() { evHome.prevented = true; } };
+  for (const fn of DOC.listeners.keydown.slice()) fn(evHome);
+  assert.ok(!evHome.prevented, 'INPUT 内 Home 不得被劫持');
+  const grid = pk.card.querySelector('.zu-pico-grid');
+  assert.ok(grid, '网格在位');
+  const evGrid = { key: 'ArrowLeft', target: grid, stopPropagation() { }, preventDefault() { evGrid.prevented = true; } };
+  for (const fn of DOC.listeners.keydown.slice()) fn(evGrid);
+  assert.ok(evGrid.prevented, '网格方向键照常接管');
+  sb.zuPicoPkClose();
+});
+
+test('visibility-resume registration stays single across 10 start/stop cycles (C-MAJOR3 regression lock)', async () => {
+  const st = { reply: (a) => ({ ok: true, protocol: 1, enabled: true, revision: 1, state: 'ok', entries: [{ host: 'local', id: 'p1', icon: '🚀', rev: 1 }] }), confirms: [] };
+  const sb = evalShards(st);
+  await new Promise((r) => setTimeout(r, 8));
+  for (let i = 0; i < 10; i++) {
+    sb.zuPicoTickStart();
+    sb.zuPicoTickStop();
+  }
+  assert.equal(st.visResume.length, 1, '补拍登记必须按稳定引用去重（曾每次传新闭包无界累积）');
+});
+
+test('mobile relay page sleeps the whole feature (C-MINOR1 regression lock)', async () => {
+  const st = { reply: () => { throw new Error('mobile page must not probe'); }, confirms: [], mobile: true };
+  const sb = evalShards(st);
+  await new Promise((r) => setTimeout(r, 8));
+  assert.equal(sb.window.__zusagePluginRequests.filter((r) => String(r.action).indexOf('project-icon') === 0).length, 0, '移动端零探测请求');
+  assert.equal(sb.zuPicoStore.get().supported, null, '不置位能力标记');
 });
