@@ -449,3 +449,94 @@ test('live quota selections use trusted full-window snapshots and revoke on navi
   assert.equal(queues[2].length, 1);
   assert.equal(queues[3].length, 1, 'untrusted pages cannot submit provider lookup requests');
 });
+
+test('insights-entry action writes insights_entry_enabled, pushes the truth in the plugin state and rejects non-boolean input', async () => {
+  // v503（issue #541）：⚙「显示上下文洞察入口」开关的主桥一侧，写法同上面的额度开关用例
+  const intervals = [], windows = [], scripts = [], queue = [], patches = [];
+  const cfgState = { json: JSON.stringify({ insights_entry_enabled: true, python_path: '/fixture/py' }) };
+  const path = require("path");
+  const { pathToFileURL } = require("url");
+  const resources = "/fixture/resources";
+  windows.push({
+    getURL: () => pathToFileURL(path.join(resources, "app.asar", "out", "renderer", "index.html")).href,
+    isDestroyed: () => false, getType: () => "window", isLoading: () => false, on: () => {},
+    executeJavaScript: async (script) => { scripts.push(script); return script.includes("q.splice") ? queue.splice(0, 8) : "null"; },
+  });
+  const mockFs = {
+    readFileSync: (file) => {
+      if (String(file).endsWith("config.json")) return cfgState.json;
+      if (String(file).endsWith("quota-secrets.json")) throw new Error("ENOENT");
+      return "{}";
+    },
+    statSync: () => ({ mtimeMs: 1, size: 1 }), existsSync: () => true, watch: () => ({ on: () => {}, close: () => {} }),
+    writeFileSync: () => {}, renameSync: () => {}, chmodSync: () => {}, unlinkSync: () => {},
+  };
+  const quotaPaths = { credsPath: '/fixture/home/credentials.json', credsDir: '/fixture/home', customCfgPath: '/fixture/home/provider.json', customCfgDir: '/fixture/home', builtinCfgPath: '/fixture/home/builtin.json', builtinCfgDir: '/fixture/home' };
+  const quotaClient = {
+    tick: () => {}, view: () => ({ sources: {}, byProvider: {} }), refresh: () => {}, refreshSource: () => true,
+    noteProvider: () => {}, credentialsChanged: () => {}, noteSnapshotExtras: () => {}, sourcesConfig: () => [], dispose: () => {},
+  };
+  let failures = 0;
+  const sandbox = {
+    __dirname: "/fixture/runtime", console: { error: () => {} },
+    process: { resourcesPath: resources, execPath: process.execPath, uptime: () => 1 },
+    setInterval: (fn, delay) => { intervals.push({ fn, delay }); },
+    setTimeout: () => 1, clearTimeout: () => {},
+    require: (id) => {
+      if (id === "path") return path;
+      if (id === "fs") return mockFs;
+      if (id === "url") return require("url");
+      if (id === "crypto") return require("crypto");
+      if (id === "child_process") return { spawn: () => { throw new Error("no spawn"); }, execFile: (c, a, o, cb) => { cb(null); } };
+      if (id === "./plugin-updater.cjs") return { createUpdater: () => ({ status: () => ({}), tick: async () => {}, request: async () => {} }),
+        updateConfig: async (_here, patch) => {   // 真实的 updateConfig 在锁内重读、合并、原子替换：这里只合并这一键
+          if (failures > 0) { failures -= 1; throw new Error("config transaction failed"); }
+          patches.push(patch);
+          cfgState.json = JSON.stringify({ ...JSON.parse(cfgState.json), ...patch });
+        } };
+      if (id === "./quota-client.cjs") return { resolveQuotaPaths: () => quotaPaths, createQuotaClient: () => quotaClient };
+      if (id === "electron") return { app: { getPath: () => "/fixture/home", on: () => {} }, webContents: { getAllWebContents: () => windows }, ipcMain: { on: () => {} } };
+      throw new Error(id);
+    },
+  };
+  const vm = require("vm");
+  const fs = require("fs");
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "inject-main.cjs"), "utf8"), sandbox);
+  await new Promise((r) => setImmediate(r));
+  const poll = () => intervals.find((i) => i.delay === 1000).fn();
+  const settle = async () => { await poll(); await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); };
+  const results = () => scripts.filter((s) => s.includes("__zusagePluginResult")).map((s) => JSON.parse(s.slice(s.indexOf("(", s.indexOf("&&")) + 1, s.lastIndexOf(")"))));
+  const last = () => results().at(-1) || null;
+  // 广播脚本形如 window.__zusagePluginUpdate && window.__zusagePluginUpdate({...})：取最近一次广播里的真值与广播次数
+  const broadcasts = () => scripts.filter((x) => x.includes("__zusagePluginUpdate("));
+  const pushed = () => JSON.parse(broadcasts().at(-1).slice(broadcasts().at(-1).indexOf("__zusagePluginUpdate(") + "__zusagePluginUpdate(".length, broadcasts().at(-1).lastIndexOf(")"))).insightsEntryEnabled;
+  const baseBroadcasts = broadcasts().length;   // 模块加载后的首推次数（与本用例无关），后面只比增量
+
+  queue.push({ action: "insights-entry", enabled: false, requestId: "i1" });
+  await settle();
+  // patches 里的对象诞生在沙箱 realm，assert.deepStrictEqual 的原型比较过不去：按 JSON 比较
+  assert.equal(JSON.stringify(patches), JSON.stringify([{ insights_entry_enabled: false }]), "只写这一键");
+  assert.deepEqual(last(), { id: "i1", ok: true });
+  assert.equal(JSON.parse(cfgState.json).insights_entry_enabled, false);
+  assert.equal(JSON.parse(cfgState.json).python_path, "/fixture/py", "其余配置保留");
+  assert.equal(pushed(), false, "写后广播的插件状态带新真值");
+
+  queue.push({ action: "insights-entry", enabled: "false", requestId: "i2" });
+  await settle();
+  assert.equal(patches.length, 1, "非布尔入参不写配置");
+  assert.equal(last().id, "i2", "非布尔入参落到通用的未知动作回执");
+  assert.equal(last().ok, false);
+
+  failures = 1;
+  queue.push({ action: "insights-entry", enabled: true, requestId: "i3" });
+  await settle();
+  assert.deepEqual(last(), { id: "i3", ok: false, error: "config transaction failed" }, "写失败如实回执");
+  assert.equal(JSON.parse(cfgState.json).insights_entry_enabled, false, "写失败不改配置");
+  assert.equal(broadcasts().length, baseBroadcasts + 1, "写失败那次不广播");
+
+  queue.push({ action: "insights-entry", enabled: true, requestId: "i4" });
+  await settle();
+  assert.deepEqual(last(), { id: "i4", ok: true });
+  assert.equal(pushed(), true, "开启后广播的真值随之翻转");
+  assert.equal(broadcasts().length, baseBroadcasts + 2, "成功两次各广播一次");
+});

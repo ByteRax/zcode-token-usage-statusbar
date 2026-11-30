@@ -611,3 +611,83 @@ test("insights_entry_enabled: only an explicit boolean false hides the nav entry
     fs.rmSync(ctx.extension.dataPath, { recursive: true, force: true });
   }
 });
+
+test("insights entry: config changes apply live via the poll and the watcher; unreadable config keeps the current state", async () => {
+  // v503：⚙ 面板切换写 config.json 后扩展进程自行重打（specs/context-insights-extension.md §12），不用重启
+  const { activate, runtimeDir } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
+  const cfgPath = path.join(runtimeDir, "config.json");
+  const slotUpdates = [];
+  const ctx = minimalCtx([]);
+  ctx.slots = { update(itemId, patch, scope) { slotUpdates.push({ itemId, patch, scope }); } };
+  const intervals = [];
+  const realSetInterval = global.setInterval, realClearInterval = global.clearInterval, realWatch = fs.watch;
+  global.setInterval = (fn, ms) => { const id = { fn, ms, cleared: false }; intervals.push(id); return id; };
+  global.clearInterval = (id) => { if (id && typeof id === "object") id.cleared = true; };
+  const watchers = [];
+  fs.watch = (dir, cb) => { const w = new EventEmitter(); w.cb = cb; w.closed = 0; w.close = () => { w.closed++; }; watchers.push(w); return w; };
+  const visible = () => slotUpdates.filter((u) => "visible" in u.patch).map((u) => u.patch.visible);
+  // 每次写入把 mtime 显式拨后且逐次递增：时钟粒度粗的文件系统上连续两次写入可能同 mtime
+  let seq = 0;
+  const writeCfg = (raw) => {
+    const later = new Date(Date.now() + 5000 + 1000 * (++seq));
+    fs.writeFileSync(cfgPath, raw);
+    fs.utimesSync(cfgPath, later, later);
+  };
+  let handle = null;
+  try {
+    writeCfg("{}");
+    handle = await activate(ctx);
+    assert.equal(intervals.length, 1, "没有新增周期定时器：入口开关复用请求文件的 10 秒轮询");
+    const poll = intervals.find((i) => i.ms === 10000).fn;
+    poll();
+    await sleep(150);
+    assert.deepEqual(visible(), [], "显示状态：激活后的第一次轮询只种 mtime，不发补丁");
+    // 轮询路径：改成 false → 隐藏
+    writeCfg(JSON.stringify({ insights_entry_enabled: false }));
+    poll();
+    await sleep(150);
+    assert.deepEqual(visible(), [false], "轮询看到配置变化后隐藏");
+    assert.deepEqual(slotUpdates.filter((u) => "visible" in u.patch).at(-1), { itemId: "insights", patch: { visible: false }, scope: "app" });
+    // watcher 路径：改回 true → 恢复显示（清除覆盖）
+    writeCfg(JSON.stringify({ insights_entry_enabled: true }));
+    watchers.at(-1).cb("rename", "config.json");
+    await sleep(150);
+    assert.deepEqual(visible(), [false, null], "watcher 看到配置变化后恢复显示");
+    // 别的文件的事件不触发
+    watchers.at(-1).cb("change", "other.json");
+    poll();
+    await sleep(150);
+    assert.deepEqual(visible(), [false, null], "值没变不重打");
+    // 隐藏期间读到损坏配置：保持隐藏，不闪回
+    writeCfg(JSON.stringify({ insights_entry_enabled: false }));
+    watchers.at(-1).cb("rename", "config.json");
+    await sleep(150);
+    writeCfg("{broken");
+    poll();
+    await sleep(150);
+    assert.deepEqual(visible(), [false, null, false], "损坏配置不改变当前可见性");
+    // 非布尔 "false"：按显示
+    writeCfg(JSON.stringify({ insights_entry_enabled: "false" }));
+    watchers.at(-1).cb("change", "config.json");
+    await sleep(150);
+    assert.deepEqual(visible(), [false, null, false, null]);
+    // watcher 报 error 被关掉后：轮询兜底
+    writeCfg(JSON.stringify({ insights_entry_enabled: false }));
+    const broken = watchers.at(-1);
+    broken.emit("error", new Error("EPERM"));
+    assert.equal(broken.closed, 1, "报 error 的 watcher 被关掉");
+    poll();
+    await sleep(150);
+    assert.deepEqual(visible(), [false, null, false, null, false], "watcher 不在场时由轮询兜底");
+    handle.dispose();
+    assert.equal(intervals[0].cleared, true, "dispose 清掉轮询");
+    assert.equal(watchers.at(-1).closed, 1, "dispose 关掉在场的 watcher");
+  } finally {
+    if (handle) handle.dispose();
+    global.setInterval = realSetInterval;
+    global.clearInterval = realClearInterval;
+    fs.watch = realWatch;
+    fs.rmSync(cfgPath, { force: true });
+    fs.rmSync(ctx.extension.dataPath, { recursive: true, force: true });
+  }
+});

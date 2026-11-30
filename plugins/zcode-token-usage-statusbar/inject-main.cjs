@@ -617,6 +617,10 @@ function quotaEnabled() { return readCfgCached().quota_enabled !== false; }
  * 独立于 quota_enabled——额度 chip 关闭时本开关仍允许主进程解密凭据、仅查询
  * reset/status 只读端点维护徽标（联网语义已在 ⚙ 面板披露）。 */
 function resetBadgeEnabled() { return readCfgCached().reset_badge_enabled !== false; }
+/* 侧边栏「上下文洞察」入口开关（⚙ 面板，issue #541）：config.json 的 insights_entry_enabled（缺省开，显式
+ * false 才关）。本进程只读写这一份真值——条目的隐藏由扩展进程按同一份配置执行，见
+ * specs/context-insights-extension.md §12。 */
+function insightsEntryEnabled() { return readCfgCached().insights_entry_enabled !== false; }
 /* v344 增强提示词开关：config.json 的 enhance_enabled（缺省开，显式 false 才关）。
  * 关闭即停按钮渲染与 prompt-enhance 动作入口（动作入口 fail-closed 双保险）；
  * 调用仍按用户主动点击发起，不加任何后台周期行为。 */
@@ -1217,7 +1221,7 @@ function pushPluginState(wc, state) {
   if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) return;
   /* rateLine / quotaEnabled / restartNotice / enginePatch 随插件状态一起推送：⚙ 面板开关的真值都来自 config.json */
   const payload = { ...state, rateLine: readCfgCached().answer_rate_line !== false, quotaEnabled: quotaEnabled(),
-    resetBadgeEnabled: resetBadgeEnabled(), restartNotice: readCfgCached().restart_notice !== false,
+    resetBadgeEnabled: resetBadgeEnabled(), insightsEntryEnabled: insightsEntryEnabled(), restartNotice: readCfgCached().restart_notice !== false,
     enhanceEnabled: enhanceEnabled(), enhanceProvider: enhanceProviderView(), mobileRelayEnabled: mobileEnabled(), mobileRelaySupported: true,
     quotaSources: quotaClient ? quotaClient.sourcesConfig() : [], enginePatch: enginePatcher ? enginePatcher.status() : null, feedbackVersion: 1,
     /* 规则 26：诊断真值随插件状态下发——渲染端「每 5 秒同步 mount 诊断」只在显式 true 时执行；旧主进程缺键按 false。 */
@@ -2944,6 +2948,20 @@ async function setResetBadgeEnabled(enabled, wc, requestId) {
     deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
   }
 }
+/* 侧边栏「上下文洞察」入口开关（⚙ 面板）：原子写 config.json 的 insights_entry_enabled（缺省开）。
+ * 扩展进程监听运行目录的 config.json，写入后自行重打 nav.primary 条目的可见性，这里不用通知它。 */
+async function setInsightsEntryEnabled(enabled, wc, requestId) {
+  try {
+    const { updateConfig } = require("./plugin-updater.cjs");
+    await updateConfig(HERE, { insights_entry_enabled: enabled }, readCfgCached().python_path || (process.platform === "win32" ? "python" : "python3"));
+    cfgCache = null;
+    broadcastPluginState();
+    deliverPluginRequest(wc, requestId, { ok: true });
+  } catch (e) {
+    LOG("insights_entry_enabled toggle failed:", e.message);
+    deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
+  }
+}
 /* 移动端推送开关：锁内只合并 enabled；关闭时撤销代际、回收中继查询，不干预宿主远控。 */
 async function setMobileRelayEnabled(enabled, wc, requestId) {
   try {
@@ -3522,6 +3540,8 @@ async function pollPluginRequests() {
           setQuotaEnabled(req.enabled, wc, req.requestId);
         } else if (req && req.action === "quota-reset" && typeof req.enabled === "boolean") {
           setResetBadgeEnabled(req.enabled, wc, req.requestId);
+        } else if (req && req.action === "insights-entry" && typeof req.enabled === "boolean") {
+          setInsightsEntryEnabled(req.enabled, wc, req.requestId);
         } else if (req && req.action === "mobile-relay") {
           if (typeof req.enabled === "boolean") await setMobileRelayEnabled(req.enabled, wc, req.requestId);
           else deliverPluginRequest(wc, req.requestId, { ok: false, error: "invalid enabled" });

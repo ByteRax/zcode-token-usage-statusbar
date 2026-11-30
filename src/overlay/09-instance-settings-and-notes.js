@@ -212,6 +212,11 @@
       if (qe) qe.checked = state.quotaEnabled;
       var re = panel.querySelector(".zu-rst-enable");   // v135：勾选态由主进程推送的 resetBadgeEnabled 决定
       if (re) re.checked = state.resetBadge;
+      var ie = panel.querySelector(".zu-insights-entry");   // v503：勾选态由主进程推送的 insightsEntryEnabled 决定
+      if (ie) { ie.checked = state.insightsEntryEnabled !== false; ie.disabled = !state.insightsEntrySupported; }   // 旧主进程不推该字段（冷文件未重启）：置灰
+      var ieStatus = panel.querySelector(".zu-insights-entry-status");
+      if (ieStatus) ieStatus.textContent = !state.insightsEntrySupported
+        ? L("需要新版桌面插件主进程支持；请完全退出并重启 ZCode，仍不可用时请升级桌面插件。", "Requires a newer desktop plugin main process; quit ZCode completely and restart it, or upgrade the desktop plugin if still unavailable.") : "";
       var ac = panel.querySelector(".zu-ac-enable");   // v179：勾选态由主进程推送的 enginePatch.enabled 决定
       if (ac) ac.checked = !!(state.enginePatch && state.enginePatch.enabled);
       try { syncAutoCompactInputs(); } catch (eAc) { try { window.__zusageDiag.acPanelErr = String((eAc && eAc.stack) || eAc); } catch (_) { } }   // 防御：阈值面板渲染失败不得拖垮 syncPanel（同 syncQuotaSources 先例）
@@ -2882,6 +2887,23 @@
           showSettingsFeedback(true);
         });
         renderAll(false);
+        return;
+      }
+      if (t2.classList.contains("zu-insights-entry")) {
+        /* v503：乐观更新，真值以主进程写 config.json 的 insights_entry_enabled 后回推为准；扩展进程监听
+           配置文件，写入后自行重打左侧导航条目的可见性，这里不需要重绘 */
+        if (!state.insightsEntrySupported) { syncUpdate(); return; }   // 旧主进程不认识这个动作：勾选框已置灰，这里兜底不发并回显真值
+        var requestedIe = t2.checked;
+        var previousIe = state.insightsEntryEnabled;
+        state.insightsEntryEnabled = requestedIe;
+        showSettingsFeedback(false, true);
+        pluginRequest("insights-entry", requestedIe, function (result) {
+          if (inactive()) return;
+          if (result.ok) { showSettingsFeedback(false, false); return; }
+          state.insightsEntryEnabled = previousIe;
+          syncUpdate();   // 回显逻辑在 syncUpdate（勾选态随 state.insightsEntryEnabled），与广播路径同一条
+          showSettingsFeedback(true);
+        });
         return;
       }
       if (t2.classList.contains("zu-ac-enable")) {

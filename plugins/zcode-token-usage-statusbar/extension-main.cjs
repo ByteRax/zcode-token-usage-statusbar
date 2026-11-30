@@ -515,6 +515,7 @@ async function activate(ctx) {
   let currentSessions = [];
   let watcher = null;
   let watchTimer = null;
+  let insightsTimer = null;   // 入口开关的防抖定时器：停用时清掉
   let pollTimer = null;
   let disposed = false;
   const pollMs = OPEN_REQ_POLL_MS;   // 轮询周期：激活时读一次
@@ -534,13 +535,22 @@ async function activate(ctx) {
     if (Array.isArray(list)) currentSessions = list;
   } catch { /* host-unavailable */ }
 
-  /* 宿主的插槽动态值只在内存里（停用与进程重启即清空），所以每次激活都按当前配置重打；只在激活时读一次，
-   * 改开关后要重启 ZCode 才生效。只藏这一个条目：视图、命令与唤起链都照常注册。 */
-  if (insightsEntryHidden(readJsonSafe(path.join(OPEN_REQ_DIR, CONFIG_FILE)))) {
+  /* 侧边栏「上下文洞察」入口的可见性（specs/context-insights-extension.md §12）。宿主的插槽动态值只在内存里
+   * （停用与进程重启即清空），所以每次激活都按当前配置重打；运行中由 watcher 与轮询盯 config.json（见
+   * scheduleInsightsEntry），改了就再打，不用重启 ZCode。只藏这一个条目：视图、命令与唤起链都照常注册。
+   * 激活时读不出配置（缺失、损坏）按显示处理；之后某一次读不出则保持现状——配置正写到一半时，不因一次
+   * 读失败把入口闪回去。恢复显示打 visible:null（清除覆盖），值没变不发补丁；宿主拒收时同样保持原状。 */
+  let insightsEntryHiddenNow = false;
+  function applyInsightsEntry() {
+    const cfg = readJsonSafe(path.join(OPEN_REQ_DIR, CONFIG_FILE));
+    const hidden = cfg === null ? insightsEntryHiddenNow : insightsEntryHidden(cfg);
+    if (hidden === insightsEntryHiddenNow) return;
     try {
-      ctx.slots.update("insights", { visible: false }, "app");
+      ctx.slots.update("insights", { visible: hidden ? false : null }, "app");
+      insightsEntryHiddenNow = hidden;
     } catch { /* ignore */ }
   }
+  applyInsightsEntry();
 
   if (!uiState.insightsSeen) {
     try {
@@ -902,12 +912,32 @@ async function activate(ctx) {
       void processOpenRequestFile();
     }, 30);
   }
+  /* 入口开关：config.json 的 mtime 变了（⚙ 面板切换或手改）就重打条目可见性。激活时的第一次 stat 只种 mtime，
+   * 读出来值没变时 applyInsightsEntry 不发补丁。 */
+  let insightsCfgMtime = -1;
+  function pollInsightsEntry() {
+    fs.stat(path.join(OPEN_REQ_DIR, CONFIG_FILE), (cfgErr, cfgSt) => {
+      if (disposed) return;
+      const mtime = cfgErr || !cfgSt ? -1 : cfgSt.mtimeMs;
+      if (mtime === insightsCfgMtime) return;
+      insightsCfgMtime = mtime;
+      scheduleInsightsEntry();
+    });
+  }
+  function scheduleInsightsEntry() {
+    if (insightsTimer) clearTimeout(insightsTimer);
+    insightsTimer = setTimeout(() => {
+      insightsTimer = null;
+      applyInsightsEntry();
+    }, 30);
+  }
   /* 轮询兜底：Windows 上 fs.watch 可能漏事件，报过 error 之后更是不再派发——每 10 秒（OPEN_REQ_POLL_MS）
    * 比对一次请求文件的 mtime（异步 stat，不阻塞扩展进程的事件循环），watcher 不在场时顺带重建。
    * 激活时已在的请求文件不当成新请求（否则扩展进程在一次点击后 15 秒内重启会把那次打开重放一遍：
    * processOpenRequestFile 只拒绝 15 秒前的请求，lastHandledReqId 只在内存里）：轮询这条路上它的
    * mtime 只作种子；真正的门是 seedOpenRequest 记下的 id，watcher 路径同样被它去重。 */
   function pollOpenRequest() {
+    pollInsightsEntry();
     fs.stat(path.join(OPEN_REQ_DIR, OPEN_REQ_FILE), (err, st) => {
       if (disposed) return;
       if (!watcher) startOpenRequestWatcher(false);
@@ -923,8 +953,9 @@ async function activate(ctx) {
     try {
       if (ensureDir) fs.mkdirSync(OPEN_REQ_DIR, { recursive: true });
       const w = fs.watch(OPEN_REQ_DIR, (_eventType, filename) => {
-        if (filename && filename !== OPEN_REQ_FILE) return;
-        scheduleOpenRequest();
+        // 有的平台 filename 给 null：两个文件都查一遍
+        if (!filename || filename === CONFIG_FILE) scheduleInsightsEntry();
+        if (!filename || filename === OPEN_REQ_FILE) scheduleOpenRequest();
       });
       watcher = w;
       w.on("error", () => {
@@ -963,6 +994,10 @@ async function activate(ctx) {
       if (watchTimer) {
         clearTimeout(watchTimer);
         watchTimer = null;
+      }
+      if (insightsTimer) {
+        clearTimeout(insightsTimer);
+        insightsTimer = null;
       }
       if (pollTimer) {
         clearInterval(pollTimer);
