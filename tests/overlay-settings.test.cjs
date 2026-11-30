@@ -1231,7 +1231,7 @@ test('强制 K/M/B defaults off, honours only an explicit "1" and persists via i
 });
 
 test('fmt renders 万/亿 by default in Chinese and K/M/B when disabled or in English', () => {
-  const fmtSource = extract('  function cnUnits() {', '  function ls(') + extract('    function fmt(n', '    function sec(ms) {');
+  const fmtSource = extract('  function cnUnits() {', '  function ls(') + readOverlayPart('00-ui-c-formatters.js') + extract('    function fmt(n', '    function sec(ms) {');
   const context = { state: { lang: 'zh', cnNum: 1 } };
   const fmt = vm.runInNewContext(fmtSource + '\nfmt;', context);
   const samples = [undefined, 0, 950, 9500, 582500, 1420000, 1e8, 123456789, 999000000, 1e9, 1.5e9];
@@ -1251,7 +1251,7 @@ test('fmt renders 万/亿 by default in Chinese and K/M/B when disabled or in En
 });
 
 test('force KMB rounds token half boundaries up without changing count or default modes', () => {
-  const fmtSource = extract('  function cnUnits() {', '  function ls(') + extract('    function fmt(n', '    function sec(ms) {');
+  const fmtSource = extract('  function cnUnits() {', '  function ls(') + readOverlayPart('00-ui-c-formatters.js') + extract('    function fmt(n', '    function sec(ms) {');
   const context = { state: { lang: 'zh', cnNum: 1, forceKmb: 1 } };
   const fmt = vm.runInNewContext(fmtSource + '\nfmt;', context);
   const values = [1249, 1250, 1251, 1124999, 1125000, 1125001, 1124999999, 1125000000, 1125000001];
@@ -1354,7 +1354,7 @@ test('force-units change persists its own key and reloads without changing other
 });
 
 test('force-units affects tokens but not countFmt in either language', () => {
-  const fmtSource = extract('  function cnUnits() {', '  function ls(') + extract('    function fmt(n', '    function sec(ms) {');
+  const fmtSource = extract('  function cnUnits() {', '  function ls(') + readOverlayPart('00-ui-c-formatters.js') + extract('    function fmt(n', '    function sec(ms) {');
   const context = { state: { lang: 'zh', cnNum: 1, forceKmb: 0 } };
   const { fmt, countFmt } = vm.runInNewContext(fmtSource + '\n({ fmt, countFmt });', context);
   for (const lang of ['zh', 'en']) {

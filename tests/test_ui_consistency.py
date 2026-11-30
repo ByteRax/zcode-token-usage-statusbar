@@ -266,7 +266,7 @@ class UiConsistencyCheckerTests(unittest.TestCase):
         self.write_baseline(root)
         bl_path = root / "bl.json"
         bl = json.loads(bl_path.read_text(encoding="utf-8"))
-        bl["rules_version"] = 2
+        bl["rules_version"] = bl["rules_version"] + 1   # 相对于当前规则版本制造不匹配，不写死数字
         bl_path.write_text(json.dumps(bl, ensure_ascii=False, indent=2) + "\n",
                            encoding="utf-8")
         code, out, err = self.check(root)
@@ -359,6 +359,65 @@ class UiConsistencyCheckerTests(unittest.TestCase):
         code, out, err = self.check(root)
         self.assertEqual(code, 0, out + err)
         self.assertEqual(self.report(root)["unscanned_files_in_exclusive_dirs"], [])
+
+    def test_token_decl_values_are_exempt_but_same_text_elsewhere_counts(self):
+        """v2 例外 3：--zu-ui-* 声明值里的颜色 / 字号不计；同文本出现在声明之外照常计数。"""
+        registry = {"src/overlay/00-ui-a-tokens-and-icons.js":
+                    'var ZU_TOKENS = {\n  color: { "c-text": { host: "--color-foreground", fallback: "#f5f5f5" },\n'
+                    '    "c-surface": { host: "--color-card", fallback: "#2b2b2b" } },\n'
+                    '  fs: { "fs-base": "var(--text-ui-base,14px)" }\n};\n'}
+        files = dict(registry)
+        files["wb-overlay.cjs"] = (
+            "    + '--zu-ui-c-text:rgba(255,255,255,.94);'\n"        # 已注册：不计
+            "    + '--zu-ui-c-surface:#1c1c20;'\n"                  # 已注册：不计
+            "    + '--zu-ui-fs-base:12px;'\n"                       # 已注册：不计
+            "    + '--zu-ui-c-not-registered:#fff;'\n"              # 未注册：计
+            "    + 'color:rgba(255,255,255,.94)}'\n"                # 声明之外：计
+            "    + 'color:var(--zu-ui-c-text,#fff)}'\n")            # 消费写法的回退位：不计
+        root = self.make_tree(files)
+        rep = self.report(root)
+        rules = rep["surfaces"]["workbuddy"]["files"]["wb-overlay.cjs"]
+        self.assertEqual(rules["raw-color"]["count"], 2, rules)
+        self.assertEqual(sorted(h["line"] for h in rules["raw-color"]["hits"]), [4, 5])   # 第 4 行未注册、第 5 行声明之外
+        self.assertEqual(("font-size-raw" in rules), False, rules)
+        # 读不到注册表时不豁免任何声明
+        (root / "src/overlay/00-ui-a-tokens-and-icons.js").unlink()
+        rules = self.report(root)["surfaces"]["workbuddy"]["files"]["wb-overlay.cjs"]
+        self.assertEqual(rules["raw-color"]["count"], 4, rules)
+        # font-size-raw / font-family-hardcoded 只匹配属性名 font-size: / font-family:，自定义属性声明
+        # `--zu-ui-fs-base:12px` 本身不会被这两条规则命中——豁免对它们形同虚设但也无害
+        self.assertEqual(("font-size-raw" in rules), False, rules)
+
+    def test_exempt_hit_in_baseline_does_not_raise_rename(self):
+        """被 exceptions 豁免的命中不进基线 files；旧基线若已含，另一文件出现同指纹也不得被误判成疑似重命名。"""
+        files = {"src/overlay/10-alpha.js": 'var css = ".a{<svg width=\"1\"></svg>}";\n',
+                 "plugins/zcode-token-usage-statusbar/extension-view-context.js":
+                     '<!doctype html><svg width="1"></svg>\n'}
+        root = self.make_tree(files)
+        bl_path = root / "bl.json"
+        code, out, err = run_tool("--write-baseline", "--from-root", str(root), "--base-sha", BASE_SHA,
+                                  "--baseline", str(bl_path))
+        self.assertEqual(code, 0, out + err)
+        # 登记例外：alpha.js 里的 <svg
+        fp = fp_of("inline-svg", "<svg")
+        bl = json.loads(bl_path.read_text(encoding="utf-8"))
+        bl["exceptions"].append({"path": "src/overlay/10-alpha.js", "rule": "inline-svg",
+                                 "fingerprint": fp, "reason": "fixture", "owner": "test"})
+        bl_path.write_text(json.dumps(bl, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        code, out, err = run_tool("--write-baseline", "--from-root", str(root), "--base-sha", BASE_SHA,
+                                  "--baseline", str(bl_path))
+        self.assertEqual(code, 0, out + err)
+        bl = json.loads(bl_path.read_text(encoding="utf-8"))
+        self.assertEqual(("src/overlay/10-alpha.js" in bl["files"]), False, bl["files"].keys())
+        code, out, err = self.check(root, baseline=str(bl_path))
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("疑似重命名", out)
+        # 旧式基线（files 里仍记着被豁免的命中）同样不得误判
+        bl["files"]["src/overlay/10-alpha.js"] = {"inline-svg": {fp: 1}}
+        bl_path.write_text(json.dumps(bl, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        code, out, err = self.check(root, baseline=str(bl_path))
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("疑似重命名", out)
 
     def test_missing_baseline_is_usage_error(self):
         root = self.make_tree(BASE_TREE)

@@ -32,6 +32,28 @@
       --muted: var(--color-foreground-subtle, #9ca3af);
       --border: var(--color-border, rgba(255, 255, 255, 0.14));
     }
+    /* ZU 设计 Token 别名（specs/ui-design-system.md §2/§6）：映射页面既有变量，值随主题自动变；
+       不映射 --accent（宿主主操作语义冲突，审计 §4.1）。 */
+    :root {
+      --zu-ui-c-bg: var(--bg);
+      --zu-ui-c-surface: var(--card);
+      --zu-ui-c-text: var(--fg);
+      --zu-ui-c-text-subtle: var(--muted);
+      --zu-ui-c-border: var(--border);
+      --zu-ui-c-success: var(--ok);
+      --zu-ui-c-warning: var(--warn);
+      --zu-ui-c-danger: var(--err);
+    }
+    html[data-theme="dark"] {
+      --zu-ui-c-bg: var(--bg);
+      --zu-ui-c-surface: var(--card);
+      --zu-ui-c-text: var(--fg);
+      --zu-ui-c-text-subtle: var(--muted);
+      --zu-ui-c-border: var(--border);
+      --zu-ui-c-success: var(--ok);
+      --zu-ui-c-warning: var(--warn);
+      --zu-ui-c-danger: var(--err);
+    }
     * { box-sizing: border-box; }
     body {
       margin: 0; padding: 12px 14px 24px; background: var(--bg); color: var(--fg);

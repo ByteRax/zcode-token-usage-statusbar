@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const test = require('node:test');
-const { readOverlaySource, sliceOverlay, getNamedSlice } = require('./helpers/overlay-extract.cjs');
+const { readOverlaySource, sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
 // v232 速度 tooltip 柱状图（v240 现役 10 段）：切片夹具沿 overlay-tooltip-span 同款
 // （bandHelpers 含 TPS_BANDS/tpsBand/speedCardHTML/speedChartHTML/speedSegsOf，
@@ -9,7 +9,7 @@ const { readOverlaySource, sliceOverlay, getNamedSlice } = require('./helpers/ov
 const source = readOverlaySource();
 // v350：html() 引用 00 分片模块级助手（zuBarSortItems/ZU_BAR_KEYS/ZU_BAR_TITLES），
 // VM 切片须前置拼入定义区，否则 ReferenceError（62 例回归根因的统一修法）
-const helpers = getNamedSlice('barOrderHelpers') +
+const helpers = readOverlayPart('00-ui-c-formatters.js') + getNamedSlice('barOrderHelpers') +
   sliceOverlay('    function fmtStart(', '    function ioc(') +
   sliceOverlay('    function ttEsc(', '    function stubFor(');
 const bandHelpers = getNamedSlice('tpsBandsTable');

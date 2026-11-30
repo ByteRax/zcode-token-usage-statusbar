@@ -611,8 +611,7 @@
       var shownPct = function (pct) { return Math.round(remain ? quotaRemainPct(pct) : pct); };
       var segHtml = function (seg, short) {
         var label = short ? quotaShortLabel(seg, lang) : seg.label;
-        return '<span class="zu-qseg ' + bandOfFn(bands, seg.pct) + '"><span class="zu-qlabel">' +
-          esc(label) + "</span> " + shownPct(seg.pct) + "%</span>";
+        return zuQuotaSegHtml(esc(label), shownPct(seg.pct), bandOfFn(bands, seg.pct));
       };
       var fullSegs = function (short, sep) {
         return full.map(function (s) { return segHtml(s, short); }).join('<span class="zu-qsep">' + sep + "</span>");

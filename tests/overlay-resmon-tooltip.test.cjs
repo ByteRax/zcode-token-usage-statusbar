@@ -1253,7 +1253,8 @@ test('U06 深色对比度（Tooltip）：关键前景/背景色对 WCAG ≥ 4.5:
   tipAssertContrast(css, /\.zu-rc-title\{[^}]*var\(--color-tooltip-foreground,(#[0-9a-f]{6})\)/, tipBg, 'Tooltip 标题');
   tipAssertContrast(css, /\.zu-rc-kv\{[^}]*var\(--color-tooltip-tag-foreground,(#[0-9a-f]{6})\)/, tipBg, 'Tooltip kv 标签');
   /* 警示 info：字面 #e5b94e × info 卡背景 fallback（--color-card,#222） */
-  const cardBg = css.match(/\.zu-rc-info\{background:var\(--color-card,(#[0-9a-f]{3,6})\)/);
+  /* W2 Token 迁移（uigoal-20261130-a7f3）：允许一层可选 --zu-ui-c-* 包装，内层宿主变量与回退不变 */
+  const cardBg = css.match(/\.zu-rc-info\{background:var\((?:--zu-ui-[a-z0-9-]+,)?var\(--color-card,(#[0-9a-f]{3,6})\)/);
   assert.ok(cardBg, '样式串含 info 卡背景 fallback');
   tipAssertContrast(css, /\.zu-rc-info\.warn\{[^}]*color:(#[0-9a-f]{6})\}/, cardBg[1], 'Tooltip 警示 info');
   /* foot 诊断报告按钮：字面 #82aaff × 浮层底色 */

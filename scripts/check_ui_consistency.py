@@ -33,7 +33,7 @@
   mobile     src/mobile/*.js
 生成物 overlay.js 与其插件副本不做扫描、不计数；两者字节不一致时输出漂移提示（不影响退出码）。
 
-规则（RULES_VERSION = 1，规则名稳定）：
+规则（RULES_VERSION = 2，规则名稳定；v2 新增例外 3「Token 声明值」，对既有基线计数无影响）：
   raw-color              值位置的颜色字面量：#rgb / #rgba(4 位) / #rrggbb / #rrggbbaa、
                          rgb() / rgba() / hsl() / hsla()。位于 var(--x, 回退值) 回退位置
                          （含嵌套 var）的字面量不计（按行内括号配对判定）。
@@ -52,6 +52,12 @@
   2) 基线 exceptions 清单：每项必须带非空 path / rule / fingerprint / reason / owner 五字段；
      命中 (path, rule, fingerprint) 与清单匹配时整条豁免（不计数、不参与判定）。字段缺失
      即非法基线（退出码 2）。
+  3) Token 声明值（v2）：位于 --zu-ui-<name>: <值> 声明值区间内的颜色 / 字号 / 字族字面量不计——
+     Token 的值是受控常量，不是散落写死（例如 WorkBuddy 没有宿主变量，其 Token 适配块直接写
+     字面量）。<name> 必须是 00-ui-a 分片 ZU_TOKENS 注册表里登记过的名字，随手起的 --zu-ui-foo
+     不豁免；读不到注册表时不豁免任何声明。只豁免值所在区间；同一文本出现在声明之外照常计数；
+     z-index / inline-svg / root-selector 不受此例外影响。var(--zu-ui-x, …) 是「消费」不是「声明」
+     （后面是逗号），不会命中本例外。
 
 指纹：sha1(规则名 + "|" + 归一化命中文本)（whitespace 折叠），不含路径与行号。规格文字原写
 「含相对路径」，但同一规格又要求重命名后可把基线路径键人工迁移、且迁移不得失配——含路径的
@@ -98,7 +104,7 @@ import re
 import sys
 from pathlib import Path
 
-RULES_VERSION = 1
+RULES_VERSION = 2
 SCHEMA_VERSION = 1
 TOOL_NAME = "scripts/check_ui_consistency.py"
 BASELINE_NAME = "ui_consistency_baseline.json"
@@ -137,6 +143,9 @@ FONT_FAMILY_EXEMPT = ("var(--font-sans", "var(--font-mono", "var(--zu-ui-ff-")
 ZINDEX_RE = re.compile(r"(?<![-\w])(?:z-index\s*:|zIndex\s*[=:])\s*[\"']?(-?\d+)")
 SVG_RE = re.compile(r"<svg\b")
 ROOT_SEL_RE = re.compile(r"(?<![\w.$#-])(?::root|html|body)(?![\w-])(?=\s*[,{])")
+# Token 声明：--zu-ui-<name>: <值>（值到分号或 JS 字符串引号为止）。Token 的值本身就是受控常量，
+# 其中的颜色 / 字号 / 字族字面量是「Token 定义」而不是散落写死——精确豁免，且只豁免值所在区间。
+TOKEN_DECL_RE = re.compile(r"(--zu-ui-[a-z0-9-]+)\s*:\s*[^;'\"']*")   # 捕获组 1 = Token 名
 
 
 def fail(code, msg):
@@ -258,13 +267,18 @@ def _balanced_paren_end(line, open_idx, maxlen=160):
     return limit
 
 
-def _scan_line(line, surface):
-    """返回 [(rule, 列偏移, 归一化命中文本)]。"""
+def _scan_line(line, surface, token_names=None):
+    """返回 [(rule, 列偏移, 归一化命中文本)]。token_names：已注册的 Token 名集合（None = 不豁免任何声明）。"""
     found = []
     fb = _fallback_spans(line)
+    td = [(m.start(), m.end()) for m in TOKEN_DECL_RE.finditer(line)
+          if token_names and m.group(1) in token_names]
 
     def exempt(pos):
         for s, e in fb:
+            if s <= pos < e:
+                return True
+        for s, e in td:
             if s <= pos < e:
                 return True
         return False
@@ -301,7 +315,7 @@ def _scan_line(line, surface):
     return [(rule, pos, _norm(text)) for rule, pos, text in found]
 
 
-def scan_file(root, relpath, source_kind, surface):
+def scan_file(root, relpath, source_kind, surface, token_names=None):
     path = root / relpath
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -312,7 +326,7 @@ def scan_file(root, relpath, source_kind, surface):
     hits = []
     offset = 0
     for line_no, line in enumerate(stripped.split("\n"), 1):
-        for rule, pos, ntext in _scan_line(line, surface):
+        for rule, pos, ntext in _scan_line(line, surface, token_names):
             if interval and interval[0] <= offset + pos < interval[1]:
                 continue
             fp = hashlib.sha1((rule + "|" + ntext).encode("utf-8")).hexdigest()
@@ -337,6 +351,22 @@ def surface_files(root):
     return result
 
 
+def registered_token_names(root):
+    """从 00-ui-a 分片的 ZU_TOKENS 注册表提取合法 Token 名（--zu-ui-<key>）。
+    Token 声明值豁免只认这些名字——随手起一个 --zu-ui-foo 不能逃过计数。读不到注册表时返回 None。"""
+    path = root / TOKENS_ANCHOR_RELPATH
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    stripped = _strip_comments(text, "js")
+    interval = _tokens_interval(TOKENS_ANCHOR_RELPATH, stripped)
+    if not interval:
+        return None
+    body = stripped[interval[0]:interval[1]]
+    return set("--zu-ui-" + k for k in re.findall(r'"([a-z0-9-]+)"\s*:', body))
+
+
 def stray_files(root):
     """排他目录里未被扫描的常规文件（递归，含子目录；以 "." 开头的隐藏文件不算）。非空即按新违规处理。"""
     out = []
@@ -358,10 +388,11 @@ def stray_files(root):
 def scan_root(root):
     scanned = {}
     files_scanned = 0
+    token_names = registered_token_names(root)
     for sname, srckind, rels in surface_files(root):
         fdict = {}
         for relp in rels:
-            fdict[relp] = scan_file(root, relp, srckind, sname)
+            fdict[relp] = scan_file(root, relp, srckind, sname, token_names)
             files_scanned += 1
         scanned[sname] = fdict
     return scanned, files_scanned
@@ -473,12 +504,17 @@ def check_rules_version(baseline, where):
                 "--from-root 重新生成基线" % (rv, RULES_VERSION, where))
 
 
+def exception_tuples(excs):
+    return set((e.get("path"), e.get("rule"), e.get("fingerprint")) for e in excs)
+
+
 def exception_set(baseline):
     return set((e["path"], e["rule"], e["fingerprint"]) for e in baseline.get("exceptions", []))
 
 
-def compare_with_baseline(baseline, counts, hits_index):
+def compare_with_baseline(baseline, counts, hits_index, exc_set=None):
     base_files = baseline.get("files", {})
+    exc_set = exc_set or set()
     new_viol = []
     converged = []
     renames = []
@@ -505,6 +541,8 @@ def compare_with_baseline(baseline, counts, hits_index):
             for rule in sorted(base_f):
                 cand_rule = counts[path].get(rule, {})
                 for fp in sorted(base_f[rule]):
+                    if (path, rule, fp) in exc_set:
+                        continue
                     if fp not in cand_rule:
                         converged.append({"path": path, "rule": rule, "fingerprint": fp,
                                           "baseline": base_f[rule][fp], "candidate": 0})
@@ -513,7 +551,9 @@ def compare_with_baseline(baseline, counts, hits_index):
             continue
         base_fps = set()
         for rule, m in base_files[path].items():
-            base_fps.update(m.keys())
+            base_fps.update(fp for fp in m.keys() if (path, rule, fp) not in exc_set)
+        if not base_fps:
+            continue
         target = None
         for q in cand_paths:
             q_fps = set()
@@ -632,7 +672,7 @@ def run_check(args, root, baseline_path, ts):
     scanned, _files_scanned = scan_root(root)
     counts, hits_index, total_hits, files_with_hits, exc_applied = analyze(
         scanned, exception_set(baseline))
-    verdict = compare_with_baseline(baseline, counts, hits_index)
+    verdict = compare_with_baseline(baseline, counts, hits_index, exception_set(baseline))
     verdict["strays"] = stray_files(root)
     verdict["ok"] = verdict["ok"] and not verdict["strays"]
     drift = drift_hints(root)
@@ -681,7 +721,6 @@ def run_write_baseline(args, root, baseline_path, ts):
                          % (len(strays), "\n".join("  " + x for x in strays[:50])))
         raise SystemExit(1)
     scanned, _files_scanned = scan_root(from_root)
-    counts, _hits_index, total_hits, _fwh, _exc = analyze(scanned, set())
     excs = []
     if baseline_path.is_file():
         try:
@@ -694,6 +733,8 @@ def run_write_baseline(args, root, baseline_path, ts):
         except (OSError, ValueError) as exc:
             sys.stderr.write("提示：既有基线不可解析（%s），exceptions 清单不继承\n" % exc)
             excs = []
+    # 被例外豁免的命中不写进 files：否则 --check 时候选侧已剔除、基线侧还在，会被误判成孤儿或疑似重命名
+    counts, _hits_index, total_hits, _fwh, _exc = analyze(scanned, exception_tuples(excs))
     baseline = {
         "schema": SCHEMA_VERSION,
         "rules_version": RULES_VERSION,
