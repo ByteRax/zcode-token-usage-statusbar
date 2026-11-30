@@ -1139,7 +1139,7 @@
     var enhanceSid = "";         // v344.3：发起时的会话身份（instSid/pickedSid）——回填前校验，防止结果写进切走后的新会话
     var enhanceCurSid = function () { return instSid || pickedSid || ""; };
     var enhanceScopeKey = "", enhanceOriginalState = "";
-    /* v512 会话上下文（specs/prompt-enhance.md「会话上下文」，issue #553）：能力视图 ready 且开启时，
+    /* v513 会话上下文（specs/prompt-enhance.md「会话上下文」，issue #553）：能力视图 ready 且开启时，
      * 点击先异步查目标（授权/容量），必要时弹授权确认，再同步采集近期会话并立即发送（中间零 await）。
      * enhanceStep 是 enhancing 的子态（collecting|consent|sending）；enhanceNoteText 是结算后的中性提示
      * （4s 自愈，星形图标，aria-label 跟随）；enhanceCtxGen 是上下文流程代际——取消/新点击/代际变化
@@ -1157,7 +1157,7 @@
     }
     function enhanceCurrentScope() {
       var sid = enhanceCurSid(), scope = readPaneScope(wantedEl, sid, pid, true);   // v354：增强链显式放行 draft（新会话未发首条消息）；其余消费面不传该参维持拒绝
-      enhanceScopeObj = scope;   // v512：顺手留下采集用对象（与返回键同拍同源；epTestSignature 等旁路调用不消费）
+      enhanceScopeObj = scope;   // v513：顺手留下采集用对象（与返回键同拍同源；epTestSignature 等旁路调用不消费）
       return scope ? JSON.stringify([scope.sid, scope.identity, scope.workspacePath, scope.remoteSessionId]) : "";
     }
     var ENHANCE_ANCHOR_SEL = '[data-testid="chat-model-select-trigger"]';
@@ -1360,7 +1360,7 @@
       plan.state.root.children = lines;   // 快照是本请求 JSON.parse 所得、独有，就地改写（不用 for…in 拷贝：会丢 __proto__ 同名自有键）
       return { json: JSON.stringify(plan.state), markdown: text.replace(ENH_REF_TOKEN, function (m, id) { var n = parseInt(id, 10); if (mdUsed[n]) return plan.labels[n - 1]; mdUsed[n] = true; return String(plan.mentions[n - 1].markdown); }) };
     }
-    /* ---------- v512 会话上下文：能力判定、文案与目标查询（specs/prompt-enhance.md「会话上下文」） ---------- */
+    /* ---------- v513 会话上下文：能力判定、文案与目标查询（specs/prompt-enhance.md「会话上下文」） ---------- */
     function enhanceCtxView() { var u = state.pluginUpdate; return u && u.enhanceContext; }
     function enhanceCtxReady() {   // 桥缺失不算「不支持」：zuEcBridgePresent 为 false 按点击时 unavailable 处理（合同 §6）
       var ctx = enhanceCtxView();
@@ -1637,7 +1637,7 @@
       enhanceNoteShow(enhanceCtxNote(noteKey));
       enhanceSetPhase("idle");
     }
-    /* v512 上下文开启时的点击流程（合同 §6 第 1–9 条）。现有同步校验与快照已在上游完成；
+    /* v513 上下文开启时的点击流程（合同 §6 第 1–9 条）。现有同步校验与快照已在上游完成；
      * 目标查询与授权是异步的，发送前同步复验（身份/草稿/快照/代际），采集与发送之间零 await。
      * 回包处理链与旧路径同构（守卫全保留），带上下文的请求额外做 contextMeta 全等校验，
      * 历史记录追加 context 字段，成功后出中性提示。 */
@@ -1831,7 +1831,7 @@
                   enhanceSetPhase("idle");
                   return;
                 }
-                /* v350.1 撤销相位已删除：应用成功即记录历史并回初始态。v512：记录带 context 字段
+                /* v350.1 撤销相位已删除：应用成功即记录历史并回初始态。v513：记录带 context 字段
                  * （used/partial 取发送值；草稿路径按 empty/budget_exhausted/fallback；上下文关闭为 disabled），
                  * 成功后出中性提示（used 且截断未取满 → budget 档，partial → limited）。 */
                 enhanceSetPhase("idle");
@@ -1867,7 +1867,7 @@
               disabled: L("增强功能已关闭", "Prompt enhance is off"),
               invalid_input: L("草稿长度超出范围", "Draft length out of range"),
               invalid_model: L("当前模型不可用", "Current model unavailable"),
-              /* v512 上下文白名单拒绝（零网络，无 detail） */
+              /* v513 上下文白名单拒绝（零网络，无 detail） */
               context_unsupported: L("上下文增强需更新或重启后可用", "Context enhancement requires an update or restart"),
               context_changed: L("上下文配置已变化，请重试", "Context settings changed; try again"),
               context_invalid: L("上下文载荷被拒绝，本次未发送历史", "Context payload rejected; no history sent"),
@@ -1948,7 +1948,7 @@
         /* v344.1 增强中再点 = 取消：置 settled 丢弃迟到回包（不再应用结果），通知主进程
          * abort 在途请求（prompt-enhance-cancel，fire-and-forget），静默恢复初始可点击态。 */
         enhanceSettled = true;
-        enhanceCtxGen++;   // v512：失效采集/授权在途回调（迟到的 targets 授权回包不触发请求）
+        enhanceCtxGen++;   // v513：失效采集/授权在途回调（迟到的 targets 授权回包不触发请求）
         enhanceCtxConsentClose();
         enhanceCtx = null; enhanceStep = "";
         if (enhanceNoteTimer) { clearTimeout(enhanceNoteTimer); enhanceNoteTimer = 0; }
@@ -2022,7 +2022,7 @@
         enhanceWarn(L("草稿含引用，暂不能安全增强", "Cannot safely enhance a draft with mentions")); return;
       }
       enhanceOriginal = draft;
-      /* v512：能力 ready 且开启 → 上下文流程（异步查目标→授权→同步采集→发送）；否则旧路径
+      /* v513：能力 ready 且开启 → 上下文流程（异步查目标→授权→同步采集→发送）；否则旧路径
        * 逐字节等价，仅请求多 source:"chat"/contextRevision/capacityTokens 三个字段（见下方载荷）。 */
       if (enhanceCtxOn()) { enhanceCtxRun(api, draft, plan, useCustom, providerId, modelId, ep, enhanceCtxView()); return; }
       if (enhanceTimer) { clearTimeout(enhanceTimer); enhanceTimer = 0; }
@@ -2054,7 +2054,7 @@
       }, ENHANCE_WAIT_MS);
       enhanceStartedAt = Date.now();   // 历史记录 durationMs 起点（含网络等待与重试）
       enhanceInFlightId = "";
-      /* v512：聊天增强恒带来源标记与策略代际（主进程上下文白名单的必要条件；旧主进程忽略未知字段），
+      /* v513：聊天增强恒带来源标记与策略代际（主进程上下文白名单的必要条件；旧主进程忽略未知字段），
        * 默认模式另带原生上下文容量（自定义模式不传 capacityTokens）。 */
       var enhancePayload = useCustom ? { revision: ep.revision, text: plan ? plan.text : draft } : { providerId: providerId, modelId: modelId, text: plan ? plan.text : draft };
       enhancePayload.source = "chat";
@@ -2124,7 +2124,7 @@
                   return;
                 }
                 /* v350.1 撤销相位已删除：应用成功即记录历史并回初始态（不再展示 20s 撤销窗）。
-                 * v512：聊天记录恒带 context 字段（上下文关闭/无视图 = disabled 草稿档；
+                 * v513：聊天记录恒带 context 字段（上下文关闭/无视图 = disabled 草稿档；
                  * 主进程按 source==="chat" 接受并校验，不符自动省略）。 */
                 enhanceSetPhase("idle");
                 if (typeof enhanceHistoryAdd === "function") enhanceHistoryAdd({ requestId: myId, source: "chat", providerName: useCustom ? (ep.providerId || "custom") : providerId, modelId: useCustom ? ep.model : modelId, originalText: enhanceOriginal, enhancedText: built ? built.markdown : res.text, usage: res.usage || null, createdAt: new Date().toISOString(), durationMs: Date.now() - (enhanceStartedAt || Date.now()), context: { mode: "draft", state: "disabled", requestedTurns: 0, actualTurns: 0, messageCount: 0, contextChars: 0, truncated: false } });
@@ -2210,7 +2210,7 @@
             openEnhSettings();
           });
           /* v344 悬停 tooltip（rstTip 同款）：Esc 键盘可达契约 + focus/blur 对齐 */
-          b.addEventListener("mouseenter", function () { var bT = this; zuChipHoverArm(bT, function () { enhanceCtxHoverAuth(); showEnhanceTip(bT); }); });   // v440：悬停门槛（路过不弹）；v512：悬停时才查授权文案
+          b.addEventListener("mouseenter", function () { var bT = this; zuChipHoverArm(bT, function () { enhanceCtxHoverAuth(); showEnhanceTip(bT); }); });   // v440：悬停门槛（路过不弹）；v513：悬停时才查授权文案
           b.addEventListener("mouseleave", function () { zuChipHoverDisarm(b); scheduleEnhHide(); });   // 延迟收起：给移入历史面板留时间
           b.addEventListener("focus", function () { enhanceCtxHoverAuth(); showEnhanceTip(this); });
           /* v468（issue #476）：失焦收面板只服务键盘路径。点过按钮后焦点留在按钮上，再去点面板里的「设置」等
@@ -2241,7 +2241,7 @@
       }
       if (b.nextElementSibling !== ref) wrap.insertBefore(b, ref);
       if (enhanceTipFor && !enhanceTipFor.isConnected) hideEnhanceTip();   // 按钮被宿主重建 detach 的兜底收起（v135 徽标同款）
-      /* v512：警示 > 中性提示 > 相位；签名含文案（授权态回包只改文案不改相位，也要同步） */
+      /* v513：警示 > 中性提示 > 相位；签名含文案（授权态回包只改文案不改相位，也要同步） */
       var phase = enhanceWarnText ? "warn" : enhanceNoteText ? "note" : enhancePhase;
       var label = phase === "warn" ? enhanceWarnText
         : phase === "note" ? enhanceNoteText
@@ -2271,7 +2271,7 @@
         if (enhanceWaitTimer) { clearTimeout(enhanceWaitTimer); enhanceWaitTimer = 0; }
         if (enhanceWarnTimer) { clearTimeout(enhanceWarnTimer); enhanceWarnTimer = 0; }
         if (enhanceNoteTimer) { clearTimeout(enhanceNoteTimer); enhanceNoteTimer = 0; }
-        enhanceCtxGen++;   // v512：失效采集/授权在途回调
+        enhanceCtxGen++;   // v513：失效采集/授权在途回调
         enhanceCtxConsentClose();
         enhanceCtx = null; enhanceStep = ""; enhanceNoteText = "";
         enhancePhase = "idle"; enhanceWarnText = "";

@@ -640,7 +640,7 @@ async function readEnhanceBody(res) {
 function enhanceUserContent(draft) {
   return "User draft (JSON string):\n" + JSON.stringify(String(draft)) + "\n\nEnhance the draft into a clearer, more specific prompt.";
 }
-/* ---------- 会话上下文增强（v512，issue #553，合同 §4）：puller 侧契约 ----------
+/* ---------- 会话上下文增强（v513，issue #553，合同 §4）：puller 侧契约 ----------
  * 常量与 overlay 侧 ZU_EC_*（src/overlay/05-enhance-context-core.js，A04）同值，跨域一致由
  * tests/model-puller-enhance-context.test.cjs 读两份源码断言。ENHANCE_CONTEXT_RULES 只在
  * 非空历史（state used/partial 且过 enhanceContextCheck）时追加到 ENHANCE_SYSTEM_PROMPT；
@@ -2415,7 +2415,7 @@ function createModelPuller(opts) {
       return { ok: false, kind: "invalid_input", error: "draft length out of range" };
     }
     if (!fetchImpl) return { ok: false, kind: "network", error: "no network stack" };
-    /* 会话上下文增强（v512，合同 §4）：context 存在（≠undefined/null）先过 enhanceContextCheck
+    /* 会话上下文增强（v513，合同 §4）：context 存在（≠undefined/null）先过 enhanceContextCheck
      * ——fail-closed、零网络，不过回 {ok:false, kind:"context_invalid", reason:<固定码>}。校验
      * 放在 provider 解析之前，与主进程「载荷校验先于路由解析」同序。 */
     const hasContext = o.context !== undefined && o.context !== null;
@@ -2574,7 +2574,7 @@ function createModelPuller(opts) {
         if (external) external.addEventListener("abort", onExternalAbort, { once: true });
         try {
           if (external && external.aborted) return { ok: false, kind: "cancelled", error: "cancelled" };
-          /* 逐腿授权 guard（v512，合同 §4）：每次 fetchImpl 前执行（含重试与 open.bigmodel.cn
+          /* 逐腿授权 guard（v513，合同 §4）：每次 fetchImpl 前执行（含重试与 open.bigmodel.cn
            * 降级腿）；非 true 或抛错 → {ok:false, kind:"context_unauthorized", route:<腿>} 零
            * fetch；guard 后再次复验取消（guard await 期间可能已 abort，D13）。 */
           if (hasContext) {
@@ -2666,7 +2666,7 @@ function createModelPuller(opts) {
     return result;
   }
 
-  /* 增强 legs 解析（v512，合同 §4）：enhanceText 与 enhanceContextRoutes 共用的主/备 base
+  /* 增强 legs 解析（v513，合同 §4）：enhanceText 与 enhanceContextRoutes 共用的主/备 base
    * 解析，迁移语义与 enhanceText 行内逻辑同源——zcode.z.ai 路由无会话凭据时主腿迁表值
    * （entry key/GLr 都属 open.bigmodel.cn 端点）；备腿=主腿仍为 zcode.z.ai 且表值 base 不同
    * 时的 open.bigmodel.cn 降级腿（双路由仅 bigmodel 家族存在）。零网络：只读本地配置与
@@ -2692,7 +2692,7 @@ function createModelPuller(opts) {
     const cfg = v2Cfg ? v2Cfg.cfg : rule ? effectiveRuleConfig(rule) : null;
     return { primary: String((cfg && cfg.api && cfg.api.baseUrl) || "").trim().replace(/\/+$/, ""), fallback: "" };
   }
-  /* 上下文路由解析（v512，合同 §4）：纯函数零网络，供主进程 enhance-context-targets/grant
+  /* 上下文路由解析（v513，合同 §4）：纯函数零网络，供主进程 enhance-context-targets/grant
    * 生成 routeId（JSON.stringify([account, protocol, base])）与授权目标展示；发送时主进程
    * guard 按 leg.url 匹配。url 与 buildRequest 的最终请求 URL 逐字节同源（anthropic 经
    * anthropicBaseWithV1）；base 是去 userinfo/query/hash、hostname 小写的安全展示串。

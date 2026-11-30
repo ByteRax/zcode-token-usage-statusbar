@@ -387,9 +387,11 @@ test('reinjection and repeated cleanup leave one live generation', () => {
   h.inject(); h.boot(); cleanup();
   assert.equal(h.frames.size, 1); assert.equal(h.observers.filter(e => e.connected).length, 4);   // v105：theme + 弹层压缩按钮 body 观察器；v486：文档级「在 Finder 中打开」body 观察器；v508：项目图标 portal 发现 body 观察器（旧代的已随 cleanup 断开）
   // 四个桌面 interval：coordinator/heavy(600ms)、rate/deterministic 回退扫描(500ms)，全部经可见性门控；
-  // 桥心跳是 setTimeout 链（perf-lag-reduction 规则 25），轮播关闭态零挂载（规则 30）。
+  // 桥心跳是 setTimeout 链（perf-lag-reduction 规则 25），轮播关闭态零挂载（规则 30）；
+  // v512 任务侧栏「后台运行中」标识加一条进程级 setTimeout 自续约对账拍（1200ms，隐藏窗口只续约不干活，
+  // specs/task-background-running-badge.md）——不加 interval，上面的区间定时器清单不变。
   assert.deepEqual([...h.timers.values()].filter(t => t.interval).map(t => t.ms).sort(), [500, 500, 600, 600]);
-  assert.equal(h.timers.size, 5);
+  assert.equal(h.timers.size, 6);
   h.window.__zusageDispose(); cleanup();
   assert.equal(h.timers.size, 0); assert.equal(h.frames.size, 0);
   assert.deepEqual(Array.from(h.window.__zusageWantSids), []); assert.equal(h.window.__zusageWantSid, '');

@@ -6,7 +6,7 @@ const path = require("path");
 
 const M = require(path.join(__dirname, "..", "model-puller.cjs"));
 
-/* v512 会话上下文增强（issue #553，合同 §4 + §11 reason 规则）：model-puller.cjs enhanceText
+/* v513 会话上下文增强（issue #553，合同 §4 + §11 reason 规则）：model-puller.cjs enhanceText
  * 的 context/contextGuard/contextMeta 行为、enhanceContextRoutes 路由形状与实际请求一致性、
  * enhanceContextCheck 固定错误码、错误回显隔离（C15/C16）与逐腿授权（C06-C08、D13）。
  * 夹具沿用 tests/model-puller-enhance.test.cjs 的注入缝（fetchImpl 替身 + calls 记录器 +
