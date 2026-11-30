@@ -47,42 +47,21 @@
   var ZU_RC_COLLECT_SEC = [1, 3, 5, 10, 30];
   var ZU_RC_LOG_MB = [20, 50, 100, 200];
   /* 24×24 线性图标（stroke 1.7 currentColor），统一 viewBox，无 Emoji 无联网字体。 */
-  var ZU_RC_ICONS = {
-    cpu: '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>',
-    memory: '<rect x="3" y="6" width="18" height="10" rx="2"/><path d="M7 10v2m5-2v2m5-2v2M6 16v3m4-3v3m4-3v3m4-3v3"/>',
-    storage: '<rect x="4" y="3" width="16" height="18" rx="3"/><circle cx="12" cy="10" r="3"/><path d="m14 12-3 4m-3 2h.01m4 0h.01"/>',
-    network: '<path d="M7 3v18m-4-4 4 4 4-4m6 4V3m-4 4 4-4 4 4"/>',
-    diskIo: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 2 4 3 8 3s8-1 8-3V5M4 12v7c0 2 4 3 8 3s8-1 8-3v-7"/>',
-    gpu: '<rect x="3" y="5" width="18" height="13" rx="2"/><circle cx="9" cy="11.5" r="3"/><circle cx="16" cy="11.5" r="3"/><path d="M7 18v3m4-3v3m4-3v3"/>',
-    temperature: '<path d="M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0zM12 8v9"/><circle cx="12" cy="18" r="1"/>',
-    battery: '<rect x="3" y="6" width="16" height="12" rx="2"/><path d="M21 10v4M6 9h9v6H6z"/>',
-    processes: '<path d="m12 3 9 5-9 5-9-5 9-5zm-9 9 9 5 9-5m-18 4 9 5 9-5"/>',
-    uptime: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-    performance: '<path d="M2 12h5l3-7 4 14 3-7h5"/>',
-    activity: '<path d="M2 12h5l3-7 4 14 3-7h5"/>',
-    monitor: '<rect x="3" y="3" width="18" height="13" rx="2"/><path d="M12 16v4m-5 1h10"/>',
-    app: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 8h18M7 5.5h.01m3 0h.01"/>',
-    puzzle: '<path d="M3 9V4h6a3 3 0 1 1 6 0h6v6a3 3 0 1 0 0 6v5h-6a3 3 0 1 0-6 0H3v-6a3 3 0 1 0 0-6z"/>',
-    settings: '<circle cx="12" cy="12" r="3"/><path d="M10 2h4l1 3 3 1 3 3-2 3 1 3-3 3-3-1-2 4-4-1-1-3-3-1-2-3 2-3-1-3 3-3 3 1z"/>',
-    down: '<path d="m6 9 6 6 6-6"/>', up: '<path d="m6 15 6-6 6 6"/>',
-    left: '<path d="m15 6-6 6 6 6"/>', right: '<path d="m9 6 6 6-6 6"/>',
-    warning: '<path d="M12 3 2 21h20L12 3zm0 6v5m0 3h.01"/>',
-    pin: '<path d="M9 3h6l-1 7 4 4v2H6v-2l4-4-1-7zm3 13v6"/>',
-    download: '<path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/>',
-    copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/>',
-    refresh: '<path d="M20 8a8 8 0 1 0 0 8M20 3v5h-5"/>',
-    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
-    x: '<path d="m6 6 12 12M6 18 18 6"/>', check: '<path d="m5 12 4 4L19 6"/>',
-    grip: '<path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01" stroke-width="3"/>',
-    layout: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18m-9 0v12"/>',
-    wrench: '<path d="M14 6a6 6 0 0 0-8 8L2 18l4 4 4-4a6 6 0 0 0 8-8l-4 4-4-4z"/>',
-    zap: '<path d="m13 2-9 12h7l-1 8 10-12h-7z"/>',
-    list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
-    eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
-    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
-    panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
-    search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>'
-  };
+  /* 图标本体已迁入 00 分片 ZU_ICONS（specs/ui-design-system.md §5）：本表是其别名视图，逐键转发读取；
+   * 键集合与迁移前的图标字典完全一致（不含兜底 dot），zuRcIcon 的拼接逻辑与渲染产物逐字节不变。 */
+  var ZU_RC_ICONS = (function () {
+    var keys = ["cpu", "memory", "storage", "network", "diskIo", "gpu", "temperature", "battery", "processes", "uptime",
+      "performance", "activity", "monitor", "app", "puzzle", "settings", "down", "up", "left", "right",
+      "warning", "pin", "download", "copy", "refresh", "info", "x", "check", "grip", "layout",
+      "wrench", "zap", "list", "eye", "clock", "panel", "search"];
+    var view = {}, i;
+    for (i = 0; i < keys.length; i++) {
+      (function (k) {
+        Object.defineProperty(view, k, { enumerable: true, configurable: true, get: function () { return ZU_ICONS[k]; } });
+      })(keys[i]);
+    }
+    return view;
+  })();
   function zuRcMetricDef(id) {
     for (var i = 0; i < ZU_RC_METRICS.length; i++) if (ZU_RC_METRICS[i].id === id) return ZU_RC_METRICS[i];
     return null;

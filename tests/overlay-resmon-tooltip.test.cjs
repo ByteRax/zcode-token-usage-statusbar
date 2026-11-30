@@ -206,6 +206,7 @@ function load(extra) {
     flushIv: () => { for (const [id, t] of [...ivs]) { ivs.delete(id); t.fn(); } }
   });
   vm.runInContext(getNamedSlice('barOrderHelpers'), ctx);
+  vm.runInContext(readOverlayPart('00-ui-a-tokens-and-icons.js'), ctx);
   vm.runInContext(readOverlayPart('05-resmon-registry.js'), ctx);
   vm.runInContext(readOverlayPart('05-resmon-store.js'), ctx);
   vm.runInContext(readOverlayPart('05-resmon-tooltip.js'), ctx);
