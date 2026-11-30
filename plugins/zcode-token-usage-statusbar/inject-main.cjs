@@ -2743,6 +2743,10 @@ async function handlePromptEnhanceRequest(req, wc) {
   if (!modelPuller || typeof modelPuller.enhanceText !== "function") { respond({ ok: false, kind: "unavailable", error: "model puller unavailable; fully restart ZCode to load it" }); return; }   // 含热换错位窗
   const settings = readEnhanceProvider();
   if (settings.unreadable) { respond({ ok: false, kind: "unavailable", error: "enhance settings unreadable" }); return; }
+  /* v510 issue #553（C12 结构性拒绝先行）：带 context 而非 chat 来源、或带 form/formApiKey（设置页测试）的请求一律
+   * context_invalid、零网络——放在表单供应商解析之前，无效表单夹带 context 也回固定码而不是 provider（真机验收偏差观察 B）。
+   * 不信自报 source：这里只放行形状，来源/能力/策略/授权的完整白名单仍在下方 context 块。 */
+  if (req.context !== undefined && (req.source !== "chat" || req.form !== undefined || req.formApiKey !== undefined)) { respond({ ok: false, kind: "context_invalid", error: "context rejected" }); return; }
   const custom = req.action === "prompt-enhance-v2";
   if (req.action === "prompt-enhance-v2" && (!modelPuller || modelPuller.enhanceProviderVersion !== 1)) { respond({ ok: false, kind: "unavailable", error: "restart required" }); return; }
   if (req.action === "prompt-enhance-v2" && req.revision !== settings.revision) { respond({ ok: false, kind: "unavailable", error: "enhance provider settings changed" }); return; }

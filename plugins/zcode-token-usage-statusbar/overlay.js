@@ -10632,7 +10632,8 @@ function zuZ(level) {
   var ZU_EC_TRUNCATE_MARK = "\n…[已截断]";
   var ZU_EC_CTRL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
   /* 裸会话引用标记（宿主 buildSessionMentionMarkdown 无标签形态）：会话 id 是内部标识，只留类别词 */
-  var ZU_EC_BARE_SESSION_RE = /(^|\s)#(?:sess|session)_[A-Za-z0-9._-]+(?=$|\s)/g;
+  /* 前缀取任意非 id 字符、后随标点也算结束：`切到#sess_abc,再` / `#sess_x1.` 都要中性化；句末的 `.` 不吞（点只在后跟 id 字符时属于 id） */
+  var ZU_EC_BARE_SESSION_RE = /(^|[^A-Za-z0-9_-])#(?:sess|session)_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/g;
   var ZU_EC_FENCE_RE = /^[ \t]*```/gm;
 
   /* UTF-8 字节数（不抛：非字符串回 0；代理对按 4 字节，孤立代理按替换符上界 3 字节保守计） */
@@ -35967,6 +35968,7 @@ function zuRcTopMenuKey(e) {
      * 或 changed（其余变化，如轮数/授权记录变动）。由 09 分片 syncUpdate 调用（跨分片 typeof 守卫先例）。 */
     function enhanceCtxTick() {
       if (!enhanceCtx || enhanceSettled) return;
+      if (enhanceCtx.granting) return;   // 本次「授权并增强」的授权写入在途：它自己就会推高 revision，且广播先于回执到达——不能据此自取消，等回执到达再核
       var ctx = enhanceCtxView();
       if (ctx && ctx.revision === enhanceCtx.rev) return;
       if (enhanceInFlightId) pluginRequest("prompt-enhance-cancel", { requestId: enhanceInFlightId });
@@ -35988,7 +35990,7 @@ function zuRcTopMenuKey(e) {
      * 历史记录追加 context 字段，成功后出中性提示。 */
     function enhanceCtxRun(api, draft, plan, useCustom, providerId, modelId, ep, ctxAtClick) {
       var myGen = ++enhanceCtxGen;
-      enhanceCtx = { rev: ctxAtClick && ctxAtClick.revision, sent: null, draftNote: "" };
+      enhanceCtx = { rev: ctxAtClick && ctxAtClick.revision, sent: null, draftNote: "", granting: false };   // granting=本次流程的授权写入在途（tick 不据此自取消）
       enhanceStep = "collecting";
       if (enhanceTimer) { clearTimeout(enhanceTimer); enhanceTimer = 0; }
       if (enhanceWarnTimer) { clearTimeout(enhanceWarnTimer); enhanceWarnTimer = 0; }
@@ -36011,6 +36013,10 @@ function zuRcTopMenuKey(e) {
         enhanceSettled = true;
         if (enhanceWaitTimer) { clearTimeout(enhanceWaitTimer); enhanceWaitTimer = 0; }
         enhanceCtx = null; enhanceStep = "";
+        /* 相位必须一并回 idle：提示（note）只是 idle 上的叠加文案，4s 自愈后会按 enhancePhase 重绘——
+         * 残留 "enhancing" 会让按钮重新进入忙态、且点击被上方的 settled 门忽略，只能刷新恢复
+         * （隔离实例真机验收缺陷 #2：unavailable/changed 提示过后卡在「增强中…」） */
+        enhancePhase = "idle";
         if (noteKey) enhanceNoteShow(enhanceCtxNote(noteKey));
         else enhanceSetPhase("idle");
       };
@@ -36241,10 +36247,22 @@ function zuRcTopMenuKey(e) {
             if (enhanceCtxGen !== myGen || enhanceSettled || inactive()) return;
             if (act === "cancel") { settleIdle(""); return; }   // 取消 → 回 idle 不发送
             if (act === "once") { sendDraft("fallback", res); return; }   // 仅本次仅草稿 → 旧形状
+            /* 「授权并增强」：授权写入必然改变策略 revision（revision 哈希含 grants），主进程先广播新视图再回执。
+             * 回执到达时以当前视图为新基线（载荷的 contextRevision、目标代际与后续 tick 比较都用它）；当前视图
+             * 若已不是本次授权的结果（等待期间又有别的变更/被关闭）→ changed/revoked 零发送。第二轮审查 MAJOR：
+             * 旧实现拿点击时的旧 revision 比对，「授权并增强」恒判「会话或草稿已变化」。 */
+            enhanceCtx.granting = true;
             pluginRequest("enhance-context-grant", grantReqOf(providerId, modelId), function (g) {
               if (enhanceCtxGen !== myGen || enhanceSettled || inactive()) return;
-              if (!g || !g.ok || !g.context || !state.pluginUpdate) { settleIdle("unavailable"); return; }
+              enhanceCtx.granting = false;
+              var nowView = enhanceCtxView();
+              if (!g || !g.ok || !g.context || !nowView || !state.pluginUpdate) { settleIdle("unavailable"); return; }
+              if (g.context.revision !== nowView.revision) { settleIdle("changed"); return; }
+              if (nowView.enabled !== true || nowView.readable !== true) { settleIdle("revoked"); return; }
               state.pluginUpdate.enhanceContext = g.context;   // 广播前的本地即时同步（幂等，广播到达即被去重）
+              ctxAtClick = nowView;
+              enhanceCtx.rev = nowView.revision;
+              res.revision = nowView.revision;   // 目标查询回执属旧代际：只沿用其目标/容量数据，代际以新视图为准
               sendContext(res);
             });
           });

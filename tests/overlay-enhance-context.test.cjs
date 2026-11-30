@@ -411,6 +411,16 @@ test('A04: unavailable collection sends nothing by default and shows the honest 
   assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 0, 'no enhance request without fallback allowance');
   assert.match(h.enhOf(ui.wrap).getAttribute('aria-label'), /无法确认近期上下文，本次未发送历史/);
   assert.equal(h.ofAction(h.takeRequests(), 'enhance-history-add').length, 0);
+  // 提示 4s 自愈后必须回到 idle：隔离实例真机验收缺陷 #2——settleIdle 未重置相位，提示消失后按钮按残留的
+  // "enhancing" 重新进入忙态「增强中…」，且点击被 settled 门忽略，只能刷新恢复。假时钟推进到提示过期再断言。
+  runPending(h.timers, 4000);
+  assert.equal(h.enhOf(ui.wrap).getAttribute('aria-label'), '上下文感知 · 最近 3 轮', 'note expiry returns to the idle label, never back to busy');
+  assert.equal(h.enhOf(ui.wrap).getAttribute('aria-busy'), 'false');
+  h.collect.ret = SNAP_USED();   // 下一次点击必须能重新发起（旧实现被 settled 门吞掉）
+  clickButton(h.enhOf(ui.wrap));
+  respondTargets(h, TARGETS_OK(true));
+  assert.equal(h.collect.calls.length, 2, 'a later click starts a fresh flow after the note');
+  assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 1);
 });
 
 test('A15: allowFallback sends the legacy draft shape and never leaks history canaries', () => {
@@ -513,11 +523,70 @@ test('C01c: authorize-and-enhance grants first, then sends the context request',
   assert.equal(grantReq.providerId, 'account:bigmodel-individual-coding-plan');
   assert.equal(grantReq.url, undefined, 'grant actions never carry URLs');
   assert.equal(h.takeRequests().filter(r => r.action === 'prompt-enhance').length, 0, 'enhance waits for the grant receipt');
-  h.respond(grantReq.requestId, { ok: true, context: CTX_VIEW({ revision: 'rev1', grantCount: 1 }), targets: TARGETS_OK(true).targets });
+  // 真实时序（第二轮审查 MAJOR）：授权写入必然推高策略 revision（哈希含 grants），主进程先广播新视图再回执。
+  // 旧实现拿点击时的 rev1 比对，「授权并增强」恒判「会话或草稿已变化」零发送；旧用例用固定 rev1 的存根掩盖了它。
+  const pushed = CTX_VIEW({ revision: 'rev2', grantCount: 1 });
+  h.window.enhanceTest.state().pluginUpdate.enhanceContext = pushed;   // 广播先到
+  h.tick();                                                             // 对账 → enhanceCtxTick：本次授权在途，不得自取消
+  assert.equal(h.takeRequests().filter(r => r.action === 'prompt-enhance').length, 0, 'still waits for the grant receipt');
+  assert.doesNotMatch(h.enhOf(ui.wrap).getAttribute('aria-label'), /已变化|已撤销/, 'own grant broadcast must not cancel the flow');
+  h.respond(grantReq.requestId, { ok: true, context: pushed, targets: TARGETS_OK(true).targets });
   const req = h.ofAction(h.takeRequests(), 'prompt-enhance')[0];
   assert.ok(req.context && req.context.state === 'used');
+  assert.equal(req.contextRevision, 'rev2', 'payload carries the post-grant policy revision (main rejects stale revisions)');
   h.respond(req.requestId, { ok: true, text: '授权增强结果', contextMeta: { state: 'used', requestedTurns: 3, actualTurns: 1, messageCount: 2, contextChars: 24, truncated: false } });
   assert.equal(ui.editor.__zuDraft, '授权增强结果');
+});
+
+test('consent: a foreign policy change during the grant wait cancels with changed and sends nothing', () => {
+  const h = harness();
+  const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '授权期间被改' });
+  h.inject(true); h.boot(); h.coordAttach(ui.editor, 'sid_main');
+  h.window.__zusageUpdate(h.payload()); h.tick();
+  h.collect.ret = SNAP_USED();
+  clickButton(h.enhOf(ui.wrap));
+  respondTargets(h, TARGETS_OK(false));
+  const dlg = h.body.children.find(e => e.classList.contains('zu-compact-dlg'));
+  dlg.children[0].children[3].children[2].listeners.get('click')[0]();
+  const grantReq = h.ofAction(h.takeRequests(), 'enhance-context-grant')[0];
+  // 等待期间另一窗口又改了策略：当前视图（rev9）已不是本次授权的结果（rev2）
+  h.window.enhanceTest.state().pluginUpdate.enhanceContext = CTX_VIEW({ revision: 'rev9', grantCount: 1, turns: 5 });
+  h.tick();
+  h.respond(grantReq.requestId, { ok: true, context: CTX_VIEW({ revision: 'rev2', grantCount: 1 }), targets: TARGETS_OK(true).targets });
+  assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 0, 'foreign change: zero enhance requests');
+  assert.match(h.enhOf(ui.wrap).getAttribute('aria-label'), /会话或草稿已变化/);
+  // 等待期间策略被关闭 → revoked
+  const h2 = harness();
+  const ui2 = h2.buildComposer('workspace-main', 'sid_main', { draft: '授权期间被关' });
+  h2.inject(true); h2.boot(); h2.coordAttach(ui2.editor, 'sid_main');
+  h2.window.__zusageUpdate(h2.payload()); h2.tick();
+  h2.collect.ret = SNAP_USED();
+  clickButton(h2.enhOf(ui2.wrap));
+  respondTargets(h2, TARGETS_OK(false));
+  h2.body.children.find(e => e.classList.contains('zu-compact-dlg')).children[0].children[3].children[2].listeners.get('click')[0]();
+  const grantReq2 = h2.ofAction(h2.takeRequests(), 'enhance-context-grant')[0];
+  const offView = CTX_VIEW({ revision: 'rev7', enabled: false, grantCount: 1 });
+  h2.window.enhanceTest.state().pluginUpdate.enhanceContext = offView;
+  h2.tick();
+  h2.respond(grantReq2.requestId, { ok: true, context: offView, targets: TARGETS_OK(true).targets });
+  assert.equal(h2.ofAction(h2.takeRequests(), 'prompt-enhance').length, 0, 'disabled during grant: zero enhance requests');
+  assert.match(h2.enhOf(ui2.wrap).getAttribute('aria-label'), /上下文授权已撤销/);
+});
+
+/* 第二轮变异审查 M15：revalidated() 的编辑器快照比对（发送前门）——文本不变但编辑器结构变了，零发送 */
+test('consent: editor structure changed (same text) during the dialog sends nothing', () => {
+  const h = harness();
+  const ui = h.buildComposer('workspace-main', 'sid_main', { draft: '结构变了' });
+  h.inject(true); h.boot(); h.coordAttach(ui.editor, 'sid_main');
+  h.window.__zusageUpdate(h.payload()); h.tick();
+  h.collect.ret = SNAP_USED();
+  clickButton(h.enhOf(ui.wrap));
+  respondTargets(h, TARGETS_OK(false));
+  const dlg = h.body.children.find(e => e.classList.contains('zu-compact-dlg'));
+  ui.editor.__zuState = { root: { children: [{ type: 'paragraph', children: [{ type: 'text', text: '结构变了' }, { type: 'prompt-mention', markdown: '@x', text: 'x' }] }] } };   // getText 仍等于草稿，结构不同
+  dlg.children[0].children[3].children[1].listeners.get('click')[0]();   // 仅本次仅草稿
+  assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 0, 'structure change during await: zero enhance requests');
+  assert.match(h.enhOf(ui.wrap).getAttribute('aria-label'), /会话或草稿已变化/);
 });
 
 /* ---------- D08：回执缺/不等 meta → 不写回、不记历史、note meta_missing ---------- */

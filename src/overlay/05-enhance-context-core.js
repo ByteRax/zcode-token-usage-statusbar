@@ -25,7 +25,8 @@
   var ZU_EC_TRUNCATE_MARK = "\n…[已截断]";
   var ZU_EC_CTRL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
   /* 裸会话引用标记（宿主 buildSessionMentionMarkdown 无标签形态）：会话 id 是内部标识，只留类别词 */
-  var ZU_EC_BARE_SESSION_RE = /(^|\s)#(?:sess|session)_[A-Za-z0-9._-]+(?=$|\s)/g;
+  /* 前缀取任意非 id 字符、后随标点也算结束：`切到#sess_abc,再` / `#sess_x1.` 都要中性化；句末的 `.` 不吞（点只在后跟 id 字符时属于 id） */
+  var ZU_EC_BARE_SESSION_RE = /(^|[^A-Za-z0-9_-])#(?:sess|session)_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/g;
   var ZU_EC_FENCE_RE = /^[ \t]*```/gm;
 
   /* UTF-8 字节数（不抛：非字符串回 0；代理对按 4 字节，孤立代理按替换符上界 3 字节保守计） */

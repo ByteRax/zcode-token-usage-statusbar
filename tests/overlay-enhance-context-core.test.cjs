@@ -328,10 +328,11 @@ test('集成修正：引用链接目标含括号/<...> 形态也只留 label；�
   assert.equal(paren, '看 按钮 与 带括号/y) 尾');
   const angled = ctx.zuEcSanitizeUserText('[文](<skills/a b/SKILL.md>) [网](<https://e.example/x>) [反斜杠](dir\\(1\\).ts)', undefined);
   assert.equal(angled, '文 [网](<https://e.example/x>) 反斜杠');
-  // 裸会话 id：行首与空白后两种位置都中性化（token 字符集与宿主 INLINE_MENTION_TOKEN_PATTERN 相同，含 "."）；
-  // 相近写法（#session 后无下划线）不动
-  const sess = ctx.zuEcSanitizeUserText('#sess_abc 继续 参考 #session_xyz. 之后 #sessions_no', undefined);
-  assert.equal(sess, '#session 继续 参考 #session 之后 #sessions_no');
+  // 裸会话 id：行首、空白后、以及紧邻标点（`切到#sess_abc,再`）都中性化；句末的 "." 不吞（只在后跟 id 字符时属于 id）；
+  // 相近写法（#session 后无下划线）不动。第二轮审查 MINOR：旧正则要求后随空白/串尾，紧邻标点的 id 会原样外发
+  const sess = ctx.zuEcSanitizeUserText('#sess_abc 继续 参考 #session_xyz. 之后 #sessions_no 切到#sess_q9,再（#session_z.）尾#sess_end', undefined);
+  assert.equal(sess, '#session 继续 参考 #session. 之后 #sessions_no 切到#session,再（#session.）尾#session');
+  assert.equal(ctx.zuEcSanitizeUserText('(#sess_x) #session_y.c a#sess_z', undefined), '(#session) #session a#sess_z');   // 括号包裹、id 内部的 ".c" 属于 id；前紧贴字母/数字的不是引用标记（与宿主 INLINE_MENTION_TOKEN_PATTERN 同模型）
   // 轮键撞 Object.prototype 键名：无原型键表，不抛、不串组
   const odd = [...turn('constructor', '问A', '答A'), ...turn('__proto__', '问B', '答B')];
   const oddRes = build(odd, { requestedTurns: 3 });

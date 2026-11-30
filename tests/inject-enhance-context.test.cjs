@@ -568,6 +568,8 @@ test('C17: 历史 meta 白名单——合法保留、非法省略、test 恒省�
     { mode: 'draft', state: 'empty', requestedTurns: 3, actualTurns: 0, messageCount: 21, contextChars: 1, truncated: false },   // 条数越界
     { mode: 'draft', state: 'empty', requestedTurns: 3, actualTurns: 0, messageCount: 2, contextChars: 20001, truncated: false },   // 字符越界
     { mode: 'draft', state: 'empty', requestedTurns: 3, actualTurns: 0, messageCount: 2, contextChars: 1, truncated: 'no' },   // 非布尔
+    { mode: 'draft', state: 'used', requestedTurns: 3, actualTurns: 2, messageCount: 4, contextChars: 100, truncated: false },   // draft 模式不冒充带历史（第二轮变异审查 M7：used 只属于 context 模式）
+    { mode: 'draft', state: 'partial', requestedTurns: 3, actualTurns: 1, messageCount: 2, contextChars: 100, truncated: false },   // 同上 partial
     'raw string',   // 整体非对象
   ];
   for (const [i, bad] of bads.entries()) {
