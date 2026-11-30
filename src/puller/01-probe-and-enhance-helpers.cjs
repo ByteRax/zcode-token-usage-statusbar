@@ -239,7 +239,9 @@ function enhanceContextCheck(context, draftText, capacityTokens, maxChars) {
     if (context.state === "used" && context.reason === "window_truncated") return { ok: false, error: "reason" };
     if (context.state === "used" && context.truncated === true && context.reason !== "budget") return { ok: false, error: "reason" };
     const messages = context.messages;
-    if (!Array.isArray(messages) || messages.length !== context.actualTurns * 2 || messages.length < 2 || messages.length > ENHANCE_CONTEXT_MAX_MESSAGES) return { ok: false, error: "messages" };
+    if (!Array.isArray(messages)) return { ok: false, error: "messages" };
+    /* 条数与 actualTurns 不配对、越出 2..20：属轮次配对失配，回 count（与渲染端跨域夹具 enhance-context-cases.json 的期望一致） */
+    if (messages.length !== context.actualTurns * 2 || messages.length < 2 || messages.length > ENHANCE_CONTEXT_MAX_MESSAGES) return { ok: false, error: "count" };
     let chars = 0;
     for (let i = 0; i < messages.length; i++) {
       const m = messages[i];

@@ -552,11 +552,11 @@ test("C13: every reachable enhanceContextCheck error code fires; prototype attac
   assert.equal(checkErr(makeContext({ actualTurns: 0 }), "草稿"), "count");
   assert.equal(checkErr(makeContext({ actualTurns: 3 }), "草稿"), "count");
   assert.equal(checkErr(makeContext({ actualTurns: 1.5 }), "草稿"), "count");
-  assert.equal(checkErr(makeContext({ messages: [] }), "草稿"), "messages");
+  assert.equal(checkErr(makeContext({ messages: [] }), "草稿"), "count");   // 条数与 actualTurns 不配对 → count（跨域夹具口径）
   assert.equal(checkErr(makeContext({ messages: "nope" }), "草稿"), "messages");
   assert.equal(checkErr(makeContext({ messages: [{ role: "user", content: "x", extra: 1 }, { role: "assistant", content: "y" }] }), "草稿"), "messages");
   assert.equal(checkErr(makeContext({ messages: [["user", "x"], ["assistant", "y"]] }), "草稿"), "messages");
-  assert.equal(checkErr(makeContext({ messages: [{ role: "user", content: "x" }] }), "草稿"), "messages", "odd message count");
+  assert.equal(checkErr(makeContext({ messages: [{ role: "user", content: "x" }] }), "草稿"), "count", "odd message count");
   assert.equal(checkErr(makeContext({ messages: [{ role: "assistant", content: "x" }, { role: "user", content: "y" }] }), "草稿"), "role");
   assert.equal(checkErr(makeContext({ messages: [{ role: "system", content: "x" }, { role: "assistant", content: "y" }] }), "草稿"), "role");
   assert.equal(checkErr(makeContext({ messages: [{ role: "user", content: "x" }, { role: "tool", content: "y" }] }), "草稿"), "role");
