@@ -387,8 +387,9 @@
      * → v514 套餐额度消耗明细（specs/quota-usage-details.md）：原生「上下文容量」浮层「剩余额度」两格进度条下方加一行「工具调用明细 / MCP 明细」入口（真机每格仅 88 至 93 像素，放不进标签行；两格识别作挂载闸：MCP 格认宿主 data-context-mcp-usage、工具调用格认五语言标签加结构，认不出即不挂），打开共用弹框（文档级单例 .zu-qd-dlg，父浮层关闭不影响）：工具调用=额度概览 / 调用记录 / 会话分析 / 数据对照，ZCode MCP=额度概览 / 调用记录 / 会话分析 / 额度历史。三个账本互相独立、数字不相加：工具额度只认 quota/limit 的 TIME_LIMIT(unit 5, number 1) 且已用加剩余等于总量时才认总量；官方 MCP 日额度取 zcode.z.ai /api/v1/mcp/usage 的 total_usage（按需 5 分钟 TTL，身份头与宿主同构、两把令牌走既有解密入口；芯片立即刷新顺带一次，开快照记录后随套餐源结算采集，不新建轮询）；本机记录由 zusage.py tool-usage 子命令只读查询 tool_usage（mode=ro 加 query_only，分类注册表精确名单，父子会话合并守恒，running 不进终态合计），主桥冷文件 quota-detail- 前缀转发并在该处起一次性 Python（额度客户端受结构锁不得带子进程）；服务端历史走 credit-usage/usage-detail（缺失保留 null、不补 0）；数据对照只并排不算差值；快照只写运行目录 quota-mcp-snapshots.json 且按账号隔离；账号代际 epoch 丢弃迟到结果。⚙ 新增「套餐额度详情」分区（入口 / 本机统计 / 对照 / 快照记录 / 保留天数 / 默认范围）。冷文件改动需完全重启 ZCode 后入口才出现；图标经统一图标工厂 zuIcon（注册表新增 blocks），弹框层级与阴影引用设计 Token，分类色与遮罩按静态棘轮 exceptions 精确豁免（specs/ui-design-system.md）
      * → v515 任务侧栏「后台运行中」标识改挂行首状态槽（用户实看后规格：位置要与默认 loading 保持一致）：标识挂进行首图标位容器里宿主的 span[aria-hidden] 末尾并绝对定位铺满（16px，同宿主 size-4），位置、尺寸、显隐与宿主运行中转圈同源（槽的 hidden / invisible 随宿主走，React 对其条件子元素的增删不碰手动节点）；行首显示错误点或未读点时不叠加；取不到行首槽（如分组拖拽行）不显示；标题前不再插任何节点
      * → v516 UI 设计系统 Phase 3（specs/ui-design-system.md §9.1、§11.3）：桌面分片的宿主颜色引用全量经语义 Token——脚本批量包装 973 处（连同此前 67 处共 1040 处、20 个分片），形态 var(--zu-ui-c-<T>,var(--color-<host>,原回退))，内层原文逐字节保留、取值不变；注释与台账示例、宿主变量名对不上 Token 的引用（135 处 19 个变量）不包装。颜色 Token 声明改为只透传宿主变量（var(host)、不带注册表回退）：读不到宿主变量的文档里 Token 失效、包装回落到各处原回退，移动远控页渲染与迁移前逐像素相同（带注册表回退时 1040 处内层回退无一相同，会把强调色由蓝变白、inherit 变固定色、透明输入框变深色填充）。新增规则锁 tests/overlay-ui-token-wraps.test.cjs（Token 与宿主变量一一对应、每处包装内层 host 一致、无双重包装、可映射候选清零、不可映射宿主变量回退位内不包装、包装可机械识别、无裸读、157 对内层写法快照、Token 只透传）；既有按源码原文断言的用例经 unwrapTokens 规范化后按原文匹配。设置 / 弹框 / Tab 外壳的结构性统一列剩余债务。纯渲染端改动，热重载即生效。
+     * → v517 浅色主题与 Windows 巡检修复（Windows 每日巡检 2026-12-01 真机实测，三处渲染端）：① 重置卡徽标——徽标 2026-10-28 迁出上下文按钮、挂到工具行后，浅色规则 [data-zusage-light] .zu-ctxrst.* 只认祖先标记，在真机上永不命中，浅色主题下徽标一直是深色三色（#3ecf8e 对浅色表面 2.0:1，其余 chip 同档为 3.47:1）；syncResetBadge 随 bar 主题给徽标自带 data-zusage-light（同额度 / Git / 系统状态 chip 的 syncCtxLite），浅色规则并认徽标自带标记，深色取值与挂载位置不变，既有用例只按源码串断言浅色规则存在，补行为用例（标记随主题打上 / 摘掉）。② 资源中心报告类视图 .zu-rc-repv 与项目图标 picker 的次要文字——写的 --color-fg / --color-fg-subtle / --color-muted-foreground 在宿主 4.0.0 里并不存在，深色回退值在浅色主题下原样生效（近白字压浅底 / 灰字约 2.5:1）；9 处改经语义 Token var(--zu-ui-c-text|c-text-subtle,var(--color-foreground[-subtle],原回退))，随宿主主题翻转，Token 样式表缺席时回落原值，specs/ui-design-system.md §11.3 的存量同步核减。③ 额度明细弹框容器 ≤519px 时 Tab 行横向滚动的 .zu-qd-tabs 补 scrollbar-width:thin（Windows 经典滚动条会在 Tab 行下多出约 17px 横条，macOS 覆盖式滚动条不可见）。热重载即生效。
      */
-    var VERSION = "v516";
+    var VERSION = "v517";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -755,7 +756,9 @@
       "[data-zusage-light] .zu-ctxpct.exc{text-shadow:none}" +
       /* v135 重置卡徽标（.zu-ctxrst，pct 右侧）：字体与 .zu-ctxpct 同链（14px 加粗，v315 起 sans
        * tabular-nums）；三档色沿用额度三色（用户规格 2026-10-28），crit 加 zupulse 呼吸
-       * （与 .zu-quota.zu-qbusy 同动画）；浅色档由按钮 data-zusage-light 后代选择器换装 */
+       * （与 .zu-quota.zu-qbusy 同动画）；浅色档两条路并认——徽标自带 data-zusage-light（v517：
+       * syncResetBadge 随 bar 主题打标记，同额度 / Git / 系统状态 chip），或祖先带标记（按钮内挂载的
+       * 旧位）。徽标 2026-10-28 迁出按钮后只有祖先一条路，真机上永不命中、浅色下一直是深色三色。 */
       ".zu-ctxrst{display:inline-flex;align-items:center;flex:0 0 auto;white-space:nowrap;" +
       "height:1.75rem;padding:0 3px;border-radius:.5rem;cursor:default;" +   /* 左右 3px（用户规格 2026-11-02，原 6px） */
       "font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:calc(var(--text-ui-base,var(--ui-font-size,14px)) - 1px);font-weight:700;font-variant-numeric:tabular-nums}" +
@@ -764,9 +767,9 @@
       ".zu-ctxrst.zu-rst-calm{color:#3ecf8e}" +
       ".zu-ctxrst.zu-rst-mid{color:#f5b944}" +
       ".zu-ctxrst.zu-rst-crit{color:#ff6b57;animation:zupulse 1s ease-in-out infinite}" +
-      "[data-zusage-light] .zu-ctxrst.zu-rst-calm{color:#0f9d6c}" +
-      "[data-zusage-light] .zu-ctxrst.zu-rst-mid{color:#b6791a}" +
-      "[data-zusage-light] .zu-ctxrst.zu-rst-crit{color:#d8482f}" +
+      "[data-zusage-light] .zu-ctxrst.zu-rst-calm,.zu-ctxrst[data-zusage-light].zu-rst-calm{color:#0f9d6c}" +
+      "[data-zusage-light] .zu-ctxrst.zu-rst-mid,.zu-ctxrst[data-zusage-light].zu-rst-mid{color:#b6791a}" +
+      "[data-zusage-light] .zu-ctxrst.zu-rst-crit,.zu-ctxrst[data-zusage-light].zu-rst-crit{color:#d8482f}" +
       /* v209 模型选择触发按钮（chat-model-select-trigger）左内边距减半（用户规格 2026-11-02）：
        * 文本态 pl-2 8px→4px；图标态（composer-model-icon）px-1.5 6px→3px。宿主 group 变体
        * 选择子特异性可达 (0,3,0)，用 !important 压制；图标态由第二条（同为 important、特异性

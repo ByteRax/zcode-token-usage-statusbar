@@ -189,7 +189,7 @@
     ".zu-qd-src summary{cursor:pointer;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#9ca3af))}" +
     ".zu-qd-src .zu-qd-kv{margin-top:8px}" +
     "@container (max-width:759px){.zu-qd-grid2{grid-template-columns:minmax(0,1fr)}.zu-qd-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}.zu-qd-hide-m{display:none}.zu-qd-rank{grid-template-columns:22px minmax(0,1fr) 90px auto}}" +
-    "@container (max-width:519px){.zu-qd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.zu-qd-tabs{overflow-x:auto;flex-wrap:nowrap}.zu-qd-hide-s{display:none}.zu-qd-rrow-s,.zu-qd-rrow-d{display:block}.zu-qd-drawer{width:100%;border-left:none}.zu-qd-heat-w{gap:2px}.zu-qd-hc{min-height:38px;padding:2px 3px}}" +
+    "@container (max-width:519px){.zu-qd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.zu-qd-tabs{overflow-x:auto;flex-wrap:nowrap;scrollbar-width:thin}.zu-qd-hide-s{display:none}.zu-qd-rrow-s,.zu-qd-rrow-d{display:block}.zu-qd-drawer{width:100%;border-left:none}.zu-qd-heat-w{gap:2px}.zu-qd-hc{min-height:38px;padding:2px 3px}}" +
     /* 记录表的列表化阈值同样用 em（容器查询的 em 按查询容器字号解析，真机实测成立）：正文区放不下会话列就转列表 */
     "@container (max-width:35.5em){.zu-qd-rtable thead{display:none}.zu-qd-rtable tbody{display:block}" +
     ".zu-qd-rtable tr{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:'time act' 'tool act' 'sess sess';column-gap:10px;row-gap:3px;padding:9px 0;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.07)))}" +
