@@ -121,6 +121,17 @@
     - 场景预设不再携带词包集合（五个预设原有的词包数组里绝大部分是已移除 id，其中 `default` 与 `work-focus` 两个还含保留下来的 `coding`）：应用预设不再覆盖用户的词包选择；预设 id、标签、主题、鲸鱼设置与排程引用不变。⚙ 轮播分区的词包列表只列保留的包，标题不再写死包数。
 
 31. **资源中心的宿主通知合并类补丁不替代既有治理（资源中心批）**：资源监控与性能优化中心（specs/resource-performance-center.md）新增的宿主通知合并类补丁（throttle/adaptive/hidden/refocus 等，源自 ck-ys/zcode-lagfix 的迁移映射）**不替代**规则 5/10/11/12——通知合并不叠加第二层固定节流，而是与规则 12 的成本预算**合成统一下限**：`有效间隔 = max(成本预算间隔, 场景下限)`，同一路径只保留一个尾部定时器、尾随必达（届满处理最新状态），插件自有订阅（`__zuOwnListener` 标记）对合并直通；全部宿主补丁默认关闭，关闭后规则 5/10/11/12 的既有治理行为逐字保留。身份/sid 重绑（规则 10 的即时重绑）与悬停跟手（规则 1）不受任何下限延迟。
+32. **额度选择观察器精确预过滤与零序列化（v503）**：`quotaSelectionObserver`（07 分片）观察范围不变（pane 子树、childList + `data-provider` / `data-model` / `data-session-id` 三个属性），回调先预过滤，只有**可能改变 `readQuotaSelection()` 读数**的变更才读选择：
+    - 属性记录只认两类目标：pane 自身（`data-session-id` 决定是否读标记）与标记节点（`data-testid="v4-model-config"`）的 `data-provider` / `data-model`；其它元素上的同名属性不参与读数，直接丢弃。
+    - childList 记录只认「增删的节点是元素，且它是标记本体或其子树含标记」——标记集合与归属（最近的 `v4-session-pane-*` 祖先是否为本 pane）的任何变化都对应这类记录；文本节点增删（流式输出的主体）直接丢弃。
+    - 回调里有元素被移除而未命中时，再确认输入框（`wantedEl || composer`）仍连在文档、且其最近的 pane 祖先仍是本 pane，否则按相关处理（输入框随祖先被搬走或卸载时 pane 归属要换或清空）；确认成本是一次祖先链爬升，不扫子树。
+    - 空记录列表无从判定，按相关处理（既有夹具 `mutate(pane)` 的手动触发走这里，同步时序不变）。
+    - 命中后仍是**同步**对账，不引入 rAF / 定时器：MutationObserver 本就按任务合批，切模型、切会话这类相关变更在宿主里一次提交内完成；延迟对账只会改变既有同步时序，并新增要随 `dispose` 清理的句柄。
+    - `readQuotaSelection()` 的变更判定由两次 `JSON.stringify` 改为 `sid` / `providerId` / `modelId` 三字段直接比较（`quotaSelection` 只由本函数赋值、三个字段恒为字符串，判定与 JSON 比较逐值等价）。
+
+    预过滤只丢弃读数不可能变的记录；即使漏判，兜底是 08 分片 `render` 头部的同一次读取（每次渲染都重读），漏掉的变更会在下一次渲染时补上。
+
+    **实测（2026-11-30，真机 CDP + 无头 Chrome）**：真机 27 分钟里同配置观察器在主窗格回调 7882 次（12013 条记录：文本增删 11071、不含标记的元素增删约 14100、pane 会话属性 20、标记 provider / model 属性 64、子树含标记的增删 152），可能改变读数的不足 236 次；主窗格 859 个元素时单次整棵扫描 3.7µs，观察器读取合计约 29ms——真实体感在噪声内，成本随会话子树线性放大（无头 Chrome、与宿主同构的 DOM、真实 MutationObserver：500 次流式回调，2.5 千 / 2 万 / 6 万元素子树改前 6.7 / 44.7 / 125.1ms，改后 0.3 / 0.4 / 0.5ms）。同一时段标记扫描的另一来源是 08 分片 `render` 头部的每帧重读（约 476 次），不在本规则范围。注意基准的 DOM 每个节点都要带 `data-testid`：树里没有任何同名属性时 Blink 对属性选择器查询是 O(1) 短路，裸树量不出差异。
 
 ## 状态所有者与接口
 
@@ -135,6 +146,7 @@
 
 - **F-01 状态（规则 21–30）**：可见性补拍登记表与监听归 `00` 分片模块级（`disposeOverlay()` 统一清理）；`createVisibleInterval` 不持有状态，返回的原生 id 仍归各调用点的实例/模块闭包。扫描形态 `zuScanModeCur`（off / fallback / observer）与消息流观察项归 `03` 分片模块级，回退定时器 `detTimer` 归 `03` 分片、`rateScanTimer` 归 `01` 分片（两者都由 `03` 分片的 `zuScanModeSync()` 在形态切换时统一重建）；浮层 detach 健康检查的自武装链归 `01` 分片；`hcObserver`、`pillObserver` 归实例闭包（随实例 dispose 断开）。桥心跳的自适应 `setTimeout` 归桥 handle 的实例闭包。`stats-wake` / `need-full-snapshot` 只走既有插件请求通道（渲染端 `window.__zusagePluginRequests` → 主进程 `pollPluginRequests`），不新增 IPC。主进程侧 `sentRevByWc`（`Map<wcId, {speed_history, all_projects}>`）随主进程生灭；`pollPluginRequests` / 热更 / 心跳的可见性与焦点判定只读宿主窗口状态，不落盘；`dbWatcher` 的退避档与 `wants` 缓存是主进程内存。Python 侧 rev 是进程内计数加进程启动随机量，不落盘、不进 CLI/MCP 输出。`config.diag` 是既有键，语义由「缺省开」改为「缺省关」，不改键名。全部不进 `localStorage`、不改展示口径。
 - **F-01 文件生效类型**：`overlay.js`（热重载）、`zusage.py`（常驻进程重启）、`mobile-relay.cjs` / `sysmon-client.cjs`（主进程子模块热换）；`inject-main.cjs`（规则 26 主进程侧、27、28）是冷文件，需完全重启才生效——未重启前旧主进程不发 `_ref`、不认 `stats-wake` / `need-full-snapshot`，新渲染端按字段缺失降级，行为与此前一致。
+- **规则 32 状态**：预过滤不持有跨回调状态（无标志、无定时器、无 rAF 句柄）；`quotaPaneRoot` / `quotaSelection` / `quotaMarkerSeen` 仍归实例闭包（06 分片声明、12 分片 `dispose` 清空）。只动热文件 `overlay.js`（`src/overlay/07-*.js` 分片），不涉及冷文件。
 
 ## 验收场景
 
@@ -171,6 +183,7 @@
     - **探针合并**：未变 sync 的语句数 ≤2（`pragma database_list` + 一条同时含 `max(rowid)` 与 `count(*)` 的三标量子查询；拆回两条的变异变红）；删除检测（`count(*)` 不符）与锚点检测（尾行原地改 id）各自触发全量重建（删任一检测对应用例变红）；尾行删除（max(rowid) 回缩）重建。
     - **速度日历**：2,700+ 行边界夹具（每个本地零点边界的 −1ms/恰零点/+1ms/正午/次边界前 1ms + 散点 + NULL turn_id + 同轮重复行 + 窗口外旧行 + 未来行）上，增量首建、全量回退两条路径的日桶 (n, turns, tin, tout) 与 truncated 和逐行 `fromtimestamp` 参考实现逐桶全等（恰零点归前日的 off-by-one 变异变红）；增量态追加窗口外旧行必须置 truncated 且不进任何日桶（丢标志变异变红）。
     - **项目轻重复用**：`_PROJ_CACHE` 键恰为 `(project_id, 目录键)`；轻量行 `models` 恒 `[]`、其余字段与完整聚合逐字段一致；TTL 过期后详细行命中同一条缓存、不执行任何 `session_id in` 聚合 SQL（把 `with_models` 位加回键的变异变红）。
+25. **额度选择观察器预过滤（规则 32；`tests/overlay-quota-selection-observer.test.cjs`）**：连续投递 500 条流式记录（文本节点与不含标记的元素增删）→ 标记扫描 0 次；同一批里夹一条相关记录 → 恰好 1 次；标记 `data-provider` / `data-model` 变更、标记重建、标记移除、pane `data-session-id` 变更、嵌套 `v4-session-pane-*` 包住标记、输入框随祖先被移除或搬去别的 pane → 各恰好 1 次读取，选择与「改前全量读法」的参考实现逐值一致；非标记元素上的同名属性变更、不含标记的元素移除（输入框未动）→ 0 次；空记录列表 → 1 次；`dispose` 后迟到的相关记录 → 0 次；选择未变时不重复上报 `quota-providers`。
 
 ## 未做（已评估，留作后续）
 
@@ -178,7 +191,14 @@
 - `tracker.ingest` 自身对窗口 O(window)（6867 行约 6–8ms）：由规则 12 的预算封顶，未改算法。
 - 通知频率的实测：本机无流式中的已注册会话，没能直接量宿主 store 的通知速率；规则 12 的 ≤10% 上界不依赖该速率。
 - 主进程冷文件 `inject-main.cjs`：`speed_history` 按指纹去重推送已由规则 27 落地（F-01）；`gitTick` 窗口失焦门控 + 结果不变退避 + 子仓库枚举改异步（本机 17k 文件仓库每 10s 仅 0.15~0.3s，Windows 上更重）；同窗最多 3 次重复注入 1.5MB 脚本前加探针。后两项均需完全重启才生效。
-- 渲染端：`track()` 几何读取在卡片内嵌形态已按规则 19 门控（v444）；药丸与 below-card 悬浮形态仍逐帧（条不随卡片排版，需逐帧跟随），再降须先给悬浮形态找到不读几何的跟随手段。`hcObserver` 的观察范围已由规则 24 收窄（F-01）；quota observer 缩小观察范围与 `heavy` / 协调器 tick 的双倍频率（本机 1.1–1.2ms/拍）前台实测前不动。
+- 渲染端：`track()` 几何读取在卡片内嵌形态已按规则 19 门控（v444）；药丸与 below-card 悬浮形态仍逐帧（条不随卡片排版，需逐帧跟随），再降须先给悬浮形态找到不读几何的跟随手段。`hcObserver` 的观察范围已由规则 24 收窄（F-01）；quota observer 的前台实测已做——观察范围不变、回调改为精确预过滤（规则 32），真机 27 分钟 7882 次回调里相关的不足 236 次，主窗格 859 个元素时读取合计约 29ms；`render` 头部每帧重读标记（同一时段约 476 次）与 `heavy` / 协调器 tick 的双倍频率（本机 1.1–1.2ms/拍）仍不动。
 - Python 命中帧基线 ~200ms：子代理 `_scope_models_cost` N+1（48 次 ≈ 56ms）、5 个完整会话快照（`_provider_fallback` 无缓存与 `_sub_agent_tasks` 全量重扫已由规则 14/15 处理）。
 - **大库 miss 帧根治（后续独立立项，需先改规则 8 的陈旧界语义）**：帧成本随**全库总行数**线性增长（合成基准：5.6 万行 miss 帧 0.84s → 36.8 万行 6.6s），热点是 `_speed_turns`（全表 GROUP BY×2，约 31%）、`_project_usage`×N + `_all_projects_usage`（约 42%）；规则 13–16 只能把占空比封顶到 ~50%、改善命中帧，**不降低 miss 帧本身**。方向：宿主「只 INSERT 不 UPDATE」（规则 8 前提）使按 `rowid` 水位增量聚合可行——仅扫 `rowid > 上次水位` 的新增行并并入既有聚合，低频全量对账兜底。代价：`in-place UPDATE`/非尾行删除的可见延迟从 ≤20s 变为对账周期；须配套对账用例与「增量结果 ≡ 全量重算」的等价性测试。
 - hooks：`SessionStart` 每次对 373MB `app.asar` 全量 SHA256（~135ms，仅发布前才需要，可改廉价 stat 戳）；`UserPromptSubmit` 为 `detect_agent` 整体 `import zusage`（~37ms）。hook 读插件缓存副本，需发版后生效。
+- **2026-11-30 剩余项评估（实测后不做，留证据防重复立项）**：
+  - 渲染端签名计算（`zuRcSyncModules` 对账拍、`sysmonWantRecalc`、`reportQuotaSelections`、`publishGitPaths`、`__zusagePluginUpdate` 的小对象 `JSON.stringify`）：Node 实测 0.10–0.79µs/次，按各自调用频率合计每秒个位数微秒。不改为整数版本号或浅比较——`state.sysmonCfg` 在 5 个分片有 7 处赋值点，版本号漏一处就是「配置改了不生效」。
+  - 主进程热轮询（`hotTickBody`）：一拍 12 次 `fs.statSync` 实测合计 8.9µs（APFS），缺省 5 秒一拍平均每秒 1.8µs。不改异步、不放宽缺省周期：省不到每秒 2µs，放宽只会拖慢热更生效；全隐藏暂停已由规则 28 覆盖。
+  - `pollPluginRequests` 聚焦态每秒一次 `executeJavaScript`：插件请求只走这条轮询，没有免补丁的渲染端→主进程主动通知通道，空队退避会让点击后的首拍延迟到 2–3 秒；多窗口按聚焦分档已是规则 28 现状。
+  - Linux 采样器两处同步读（`/proc/meminfo`、`/proc/self/mounts`）：procfs 读取是三个系统调用的个位数微秒量级、采样周期 ≥2 秒（本机无 Linux，量级估计未实测）；不改异步——零收益，且 V1 帧契约与同步替身夹具要求管线保持同步形态。
+  - Windows CIM 同拍合批：做过并撤回，见 [tests.md](../.zcode/rules/tests.md) §2（mock 时钟下 60 秒派生 68→12，真实定时器 12.6 秒仅 21→12 且稳态几乎不合批）。
+  - `overlay.js` 剥注释 / 去缩进瘦身：整行注释占 20.7%（632KB）、行首缩进占 7.1%，但 `tests/helpers/overlay-extract.cjs` 的 40 组具名切片里 22 个锚点是注释文本、39 个带精确缩进，另有 35 个测试文件自带注释形态锚点、18 个 Python 测试直接读产物（含发版前的代际台账检查）——不删改既有断言就做不了。收益侧：V8 编译整份 3.05MB 实测 12.2ms/次注入，注入只发生在页面加载与热重载，砍 20% 只省约 2.5ms。

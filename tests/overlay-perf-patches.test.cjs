@@ -810,6 +810,72 @@ test('T1：包装语义不变（参数/返回 id/异常传播/clear）、≥50ms
   assert.equal(env.sb.window.setInterval, origInterval, 'setInterval 还原为原引用');
 });
 
+/* v503（specs/perf-patches.md T1 采样）：短定时的调度栈按回调函数采样。沙箱与测试同属一个 Error 构造器
+ * （makeEnv 直接透传），包住 captureStackTrace 计数即抓栈次数。 */
+test('T1 v503：同一 handler 的高频短定时按 1/10 复采调度栈，长定时每次都抓', () => {
+  const env = makeEnv({});
+  env.cfg.observations.timer = true;
+  env.f.sync();
+  assert.equal(statusOf(env, 'timer').appliedState, 'applied');
+  const realCapture = Error.captureStackTrace;
+  let captures = 0;
+  Error.captureStackTrace = function (err, ctor) { captures++; return realCapture.call(this, err, ctor); };
+  try {
+    const hot = function hotShort() {};
+    for (let i = 0; i < 1000; i++) env.sb.window.setTimeout(hot, 0);
+    // 首次必抓 1 次；之后 999 次每 10 次抓 1 次（采样计数 10、20、…、990）= 99 次
+    assert.equal(captures, 100, '1000 次同 handler 短定时只抓 100 次栈（改前 1000 次）');
+    const other = function anotherShort() {};
+    env.sb.window.setTimeout(other);
+    assert.equal(captures, 101, '新 handler 首次必抓（delay 缺省也算短定时）');
+    const long = function longTimer() {};
+    for (let i = 0; i < 5; i++) env.sb.window.setTimeout(long, 50);
+    assert.equal(captures, 106, '长定时（delay ≥ 50）不采样');
+    const longInterval = function longTick() {};
+    env.sb.window.setInterval(longInterval, 200);
+    env.sb.clearInterval(env.sb.window.setInterval(longInterval, 200));
+    assert.equal(captures, 108, 'setInterval 同款');
+    env.sb.window.setTimeout('console.log(1)', 0);
+    assert.equal(captures, 108, '字符串 handler 不抓');
+    env.clock.advance(500);   // 清空待执行回调
+  } finally { Error.captureStackTrace = realCapture; }
+});
+
+test('T1 v503：未复采的短定时回调超阈值时，仍按该 handler 已抓的栈归因', async () => {
+  const env = makeEnv({});
+  env.cfg.observations.timer = true;
+  env.f.sync();
+  const handler = function sampledBusy() { busyMs(55); };
+  env.sb.window.setTimeout(handler, 0);   // 首次：抓栈
+  env.sb.window.setTimeout(handler, 0);   // 第二次：未复采，复用上一次的栈
+  env.clock.advance(5);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(env.timerRecords.length, 2, '两次慢回调都记录');
+  for (const rec of env.timerRecords) {
+    assert.equal(rec.name, 'sampledBusy');
+    assert.equal(rec.interval, 0);
+    assert.match(rec.loc, /^overlay-perf-patches\.test\.cjs:\d+:\d+$/, '调用点 = 本文件里调度它的位置');
+  }
+  assert.equal(env.timerRecords[1].loc, env.timerRecords[0].loc, '未复采的那次沿用同一调用点');
+});
+
+test('T1 v503：WeakMap 不可用的极简沙箱退回每次都抓', () => {
+  const env = makeEnv({});
+  env.sb.WeakMap = undefined;
+  env.cfg.observations.timer = true;
+  env.f.sync();
+  assert.equal(statusOf(env, 'timer').appliedState, 'applied');
+  const realCapture = Error.captureStackTrace;
+  let captures = 0;
+  Error.captureStackTrace = function (err, ctor) { captures++; return realCapture.call(this, err, ctor); };
+  try {
+    const hot = function hotShort() {};
+    for (let i = 0; i < 20; i++) env.sb.window.setTimeout(hot, 0);
+    assert.equal(captures, 20, '没有缓存就每次都抓（行为同改前）');
+    env.clock.advance(5);
+  } finally { Error.captureStackTrace = realCapture; }
+});
+
 test('T1：window 定时器被冻结 → unverified timer-frozen，引用不变', () => {
   const env = makeEnv({});
   const origTimeout = env.sb.window.setTimeout;
