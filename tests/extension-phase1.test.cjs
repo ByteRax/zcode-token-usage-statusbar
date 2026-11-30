@@ -551,3 +551,63 @@ test("open-request bridge: a watcher that reports an error is closed and rebuilt
     try { fs.rmSync(path.join(RUNTIME_TMP, "ext-open-request.json"), { force: true }); } catch { /* ignore */ }
   }
 });
+
+test("insights_entry_enabled: only an explicit boolean false hides the nav entry, via slots.update on the insights item at app scope", async () => {
+  // 侧边栏「上下文洞察」入口开关（specs/context-insights-extension.md §12）：扩展进程激活时读运行目录 config.json
+  const { activate, runtimeDir } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
+  const cfgPath = path.join(runtimeDir, "config.json");
+  const slotUpdates = [];
+  const ctx = minimalCtx([]);
+  ctx.slots = { update(itemId, patch, scope) { slotUpdates.push({ itemId, patch, scope }); } };
+  const visiblePatches = () => slotUpdates.filter((u) => "visible" in u.patch);
+  const run = async (raw) => {
+    slotUpdates.length = 0;
+    if (raw === null) fs.rmSync(cfgPath, { force: true }); else fs.writeFileSync(cfgPath, raw);
+    (await activate(ctx)).dispose();
+    return visiblePatches();
+  };
+  try {
+    // 显式 false：激活即隐藏左侧主导航的「上下文洞察」条目（App 作用域）
+    const hidden = [{ itemId: "insights", patch: { visible: false }, scope: "app" }];
+    assert.deepEqual(await run(JSON.stringify({ insights_entry_enabled: false })), hidden);
+    assert.deepEqual(await run('{"insights_entry_enabled": false, "python_path": "python3"}'), hidden, "与其它键共存时同样生效");
+    // 缺字段 / true / 非布尔：保持显示，不发 visible 补丁
+    for (const raw of ["{}", '{"insights_entry_enabled": true}', '{"insights_entry_enabled": "false"}',
+                       '{"insights_entry_enabled": 0}', '{"insights_entry_enabled": null}']) {
+      assert.deepEqual(await run(raw), [], "不该隐藏：" + raw);
+    }
+    // 没有配置文件、损坏、非对象：同样保持显示
+    for (const raw of [null, "{broken", "[false]", "null", '"false"']) {
+      assert.deepEqual(await run(raw), [], "不该隐藏：" + String(raw));
+    }
+    // 带 BOM 的 config.json（部分 Windows 编辑器与 PowerShell 会写出）：readJsonSafe 先去掉 U+FEFF，同样生效
+    assert.deepEqual(await run("\uFEFF" + JSON.stringify({ insights_entry_enabled: false })), hidden, "带 BOM 的配置同样隐藏");
+    // 对照：缺字段时激活只发蓝点这一条更新，隐藏开关不影响蓝点逻辑
+    assert.deepEqual(await run("{}"), []);
+    assert.deepEqual(slotUpdates, [{ itemId: "insights", patch: { badge: "dot" }, scope: "app" }], "缺字段时激活只发蓝点");
+    // 宿主的 slots.update 抛错（如条目未声明）不能打断激活：吞掉异常，蓝点与视图注册照常进行
+    const acceptingSlots = ctx.slots;
+    const registeredViews = [];
+    ctx.views.register = (id) => { registeredViews.push(id); return { dispose() {} }; };
+    ctx.slots = {
+      update(itemId, patch, scope) {
+        if ("visible" in patch) throw new Error("not-declared");
+        slotUpdates.push({ itemId, patch, scope });
+      },
+    };
+    slotUpdates.length = 0;
+    fs.writeFileSync(cfgPath, JSON.stringify({ insights_entry_enabled: false }));
+    let handle = null;
+    try {
+      handle = await activate(ctx);
+      assert.deepEqual(slotUpdates, [{ itemId: "insights", patch: { badge: "dot" }, scope: "app" }], "插槽抛错后激活继续走到蓝点");
+      assert.deepEqual(registeredViews, ["insights", "context"], "插槽抛错后视图照常注册");
+    } finally {
+      if (handle) handle.dispose();
+      ctx.slots = acceptingSlots;
+    }
+  } finally {
+    fs.rmSync(cfgPath, { force: true });
+    fs.rmSync(ctx.extension.dataPath, { recursive: true, force: true });
+  }
+});

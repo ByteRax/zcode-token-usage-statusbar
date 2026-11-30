@@ -8,6 +8,7 @@
   "quota_enabled": true,
   "reset_badge_enabled": true,
   "enhance_enabled": true,
+  "insights_entry_enabled": true,
   "auto_compact_patch": true,
   "plugin_auto_update": true,
   "mobile_relay": {
