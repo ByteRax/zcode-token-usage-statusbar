@@ -133,6 +133,8 @@
   } catch (e) { }
   /* v500：资源中心旧代顶栏 / Tooltip / 菜单 / 补丁样式自清（另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-rc-root,.zu-rc-tip,.zu-rc-menu,.zu-patch-style,.zu-perf-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
+  /* v509：设计 Token 样式表旧代自清（specs/ui-design-system.md §3；另起新语句，不改写上方既有清理行） */
+  try { document.querySelectorAll(".zu-ui-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
 
   try {
     document.querySelectorAll("[data-zu-pad],[data-zu-old-pad]").forEach(function (el) {

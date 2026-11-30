@@ -400,6 +400,7 @@ function harness(opts = {}) {
   });
   if (opts.realRegistry) {
     vm.runInContext(REG_STUBS_RT, sandbox);
+    vm.runInContext(readOverlayPart('00-ui-a-tokens-and-icons.js'), sandbox);
     vm.runInContext(readOverlayPart('05-resmon-registry.js'), sandbox);
     vm.runInContext('state.sysmonCfg = zuRcDefaultCfg(); state.sysmonCfg.enabled = true;', sandbox);   // 默认配置的总开关是关，夹具里默认开
   } else {
@@ -1455,7 +1456,7 @@ test('U06 深浅色对比度：顶栏关键前景/背景色对 WCAG ≥ 4.5:1（
   const H = harness();
   H.sync();
   const css = H.root().children[0].textContent;
-  const bgM = css.match(/\.zu-rc-monitor\{[^}]*background:var\(--color-background,(#[0-9a-f]{6})\)/);
+  const bgM = css.match(/\.zu-rc-monitor\{[^}]*background:var\((?:--zu-ui-[a-z0-9-]+,)?var\(--color-background,(#[0-9a-f]{6})\)(?:\))?/);
   assert.ok(bgM, '样式串含容器背景 fallback');
   const darkBg = bgM[1];
   assert.equal(darkBg, '#171717', '深色背景 fallback 与 plans/01 深色背景一致');
@@ -1465,7 +1466,7 @@ test('U06 深浅色对比度：顶栏关键前景/背景色对 WCAG ≥ 4.5:1（
   }
   /* 标签/次要文字与主前景：tooltip-tag-foreground / foreground 的 fallback */
   assertContrast(css, /\.zu-rc-lab\{[^}]*var\(--color-tooltip-tag-foreground,(#[0-9a-f]{6})\)/, darkBg, '深色 .zu-rc-lab');
-  assertContrast(css, /\.zu-rc-root\{[^}]*var\(--color-foreground,(#[0-9a-f]{6})\)/, darkBg, '深色根前景');
+  assertContrast(css, /\.zu-rc-root\{[^}]*var\((?:--zu-ui-[a-z0-9-]+,)?var\(--color-foreground,(#[0-9a-f]{6})\)(?:\))?/, darkBg, '深色根前景');
   /* 浅色：.zu-light 状态色覆盖 × 规格浅色背景 #fafafa（分片 CSS 无浅色背景字面值，见 README 条目） */
   const lightBg = '#fafafa';
   for (const cls of ['green', 'yellow', 'red', 'blue', 'purple', 'dim']) {   // dim 原先没有浅色覆盖：#8b8b8b 在 #fafafa 上只有 3.26:1
