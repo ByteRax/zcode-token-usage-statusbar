@@ -165,7 +165,7 @@ async function readEnhanceBody(res) {
 function enhanceUserContent(draft) {
   return "User draft (JSON string):\n" + JSON.stringify(String(draft)) + "\n\nEnhance the draft into a clearer, more specific prompt.";
 }
-/* ---------- 会话上下文增强（v511，issue #553，合同 §4）：puller 侧契约 ----------
+/* ---------- 会话上下文增强（v512，issue #553，合同 §4）：puller 侧契约 ----------
  * 常量与 overlay 侧 ZU_EC_*（src/overlay/05-enhance-context-core.js，A04）同值，跨域一致由
  * tests/model-puller-enhance-context.test.cjs 读两份源码断言。ENHANCE_CONTEXT_RULES 只在
  * 非空历史（state used/partial 且过 enhanceContextCheck）时追加到 ENHANCE_SYSTEM_PROMPT；

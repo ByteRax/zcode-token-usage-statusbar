@@ -381,9 +381,10 @@
      * → v508 套餐额度可切换右上浮窗、拖动位置、选择剩余进度样式与指定额度来源（specs/quota-floating.md）。
      * → v509 UI 设计系统底座（specs/ui-design-system.md）：新增 00-ui-a-tokens-and-icons 分片——语义 Token 注册表 ZU_TOKENS（--zu-ui-* 七族，颜色 29 项映射宿主 --color-* 并带深色回退）、插件自有根清单 ZU_UI_ROOTS、每 document 每代一份的 Token 样式表 zuUiEnsureStyle（00 启动自清清旧代，实例创建时幂等重建）、图标工厂 ZU_ICONS / zuIcon（资源中心 ZU_RC_ICONS 收敛为别名视图，渲染逐字节不变）与七级层级 Token（只命名不调值）；代表消费者迁移：资源顶栏 7 处与 rotator 悬停气泡 5 处颜色声明改读 Token（外层 Token、内层保留原宿主变量与回退，Token 缺席期行为不变）；静态棘轮 scripts/check_ui_consistency.py 与基线 scripts/ui_consistency_baseline.json 接入 check_all
      * → v510 issue #549 项目自定义图标（specs/project-custom-icons.md）：本地项目可选 Emoji 或内置 Lucide（静态登记库，picker 双 Tab+搜索+恢复默认），侧栏行、编辑项目弹窗按钮、Composer 项目菜单与原生项目管理行共用运行目录 project-icons.json 单一真值；身份=(data-project-host, data-project-id) 复合键且仅 host==="local"；主进程新增 project-icons-read/-set/-reset/-enable 受限动作（entry.rev 条件写防 ABA、锁文件互斥、损坏/未来 schema fail-closed、成功后 __zusageProjectIcons 广播）；旧主进程未知动作回 unknown action，渲染端据此整功能降级并提示重启；未配置/关闭零周期任务（renderer 轻对账拍仅「支持+开启+有配置」时运行）；主进程部分是冷文件，需完全退出 ZCode 后重启生效
-     * → v511 提示词增强可携带当前会话近期上下文（issue #553，specs/prompt-enhance.md「会话上下文」）：显式开启且按实际增强目的地授权后才读取本分栏当前会话最近 N 轮已完成的用户/助手正式正文，经三协议同一 builder 发给增强模型；桥零改动（v3 只读访问器加点击时一次有界读取），主进程按固定码校验载荷并在每条网络腿前复核授权，失败回执不带上游正文，设置页测试恒仅草稿。
+     * → v511 统计查询失败可见与额度隔离（issue #547，specs/stats-query-failure-visibility.md）：主进程查询失败（常驻进程回 error 或无响应）时向各窗口推一帧带 stats_error 的通告，数据部分沿用上一次成功快照（没有则是空壳），同一条失败不重推、成功快照到达即覆盖；此前查询失败完全静默，状态条停在初始全 0、与「正常但还没有数据」无法区分；handlePayload 里额度三步包进隔离，额度模块抛错只丢本帧 quota 字段，不再连带阻断统计推送；浮层在置顶系统徽标位渲染「用量查询失败」徽标（纯文本悬停说明带失败原因，帧不带该字段即消失；精简主题与移动模式不显示），格面数值不动；有意停掉常驻进程（热更重启 / 升级 / 退出）时在途请求的作废结算不通告、查询超时仍通告；成功帧无条件成为补推基线，重开窗口不重放旧失败通告；主进程部分是冷文件，需完全退出 ZCode 后重启生效
+     * → v512 提示词增强可携带当前会话近期上下文（issue #553，specs/prompt-enhance.md「会话上下文」）：显式开启且按实际增强目的地授权后才读取本分栏当前会话最近 N 轮已完成的用户/助手正式正文，经三协议同一 builder 发给增强模型；桥零改动（v3 只读访问器加点击时一次有界读取），主进程按固定码校验载荷并在每条网络腿前复核授权，失败回执不带上游正文，设置页测试恒仅草稿。
      */
-    var VERSION = "v511";
+    var VERSION = "v512";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1311,7 +1312,7 @@
       ".zu-settings .zu-ep button:hover:not(:disabled){filter:brightness(1.08)}.zu-settings .zu-ep button:disabled{opacity:.5;cursor:default}.zu-settings .zu-ep-host-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:8px;max-height:260px;overflow:auto}.zu-settings .zu-ep-host-grid button{text-align:left;min-width:0;border:1px solid var(--color-border,#666);background:transparent;color:inherit;white-space:normal;overflow-wrap:anywhere;padding:10px 12px;display:grid;gap:4px}.zu-settings .zu-ep-host-grid button[aria-pressed=true]{border-color:var(--color-input-border-focused,var(--color-border,#888));background:var(--color-secondary,var(--color-card,transparent))}" +
       ".zu-settings .zu-ep-model-row{display:flex;align-items:stretch;gap:8px;min-width:0}.zu-settings .zu-ep-model-row input{flex:1;min-width:0}.zu-settings .zu-ep-model-row button{flex:0 0 auto}.zu-settings .zu-ep-host-status:empty,.zu-settings .zu-ep-model-status:empty{display:none}.zu-settings .zu-ep-model-status{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--color-foreground-subtle,#999);overflow-wrap:anywhere}.zu-settings .zu-ep-test-status.zu-ep-test-err{color:var(--color-error,#e5534b)}" +
       ".zu-settings .zu-ep-allow{display:flex;align-items:flex-start;gap:10px;padding:0;margin:0}.zu-settings .zu-ep-allow>input{order:0;flex:0 0 28px;margin:2px 0 0}.zu-settings .zu-ep-allow span{flex:1;min-width:0;display:grid;gap:4px}.zu-settings .zu-ep-allow em{font-style:normal;font-weight:400;max-width:none;width:100%;color:var(--color-foreground-subtle,#999);line-height:1.5;font-size:calc(var(--ui-font-size,14px) - 2px)}.zu-settings .zu-ep-warning{padding:8px 10px;border:1px solid var(--color-warning,#b99445);border-radius:6px;color:var(--color-warning,#d3a84c);font-size:calc(var(--ui-font-size,14px) - 2px)}.zu-settings .zu-ep-remove{border:0;background:transparent;color:inherit}.zu-settings .zu-ep-hosts{min-height:32px;padding:4px 10px}.zu-settings .zu-ep select:focus-visible{outline:2px solid var(--color-input-border-focused,var(--color-brand,#888));outline-offset:2px}" +
-      /* v511 会话上下文卡与授权对话框（specs/prompt-enhance.md「会话上下文」）：子控件网格随流换行，
+      /* v512 会话上下文卡与授权对话框（specs/prompt-enhance.md「会话上下文」）：子控件网格随流换行，
        * 长供应商名/协议/域名 overflow-wrap 不横向溢出；对话框直挂 body，类不落 .zu-settings 作用域。 */
       ".zu-settings .zu-ec-body{display:grid;gap:14px;min-width:0;margin-top:2px}.zu-settings .zu-ec-grant{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}.zu-settings .zu-ec-grant-state{min-width:0;overflow-wrap:anywhere}" +
       ".zu-ec-dlg-list{display:grid;gap:6px;margin:2px 0 10px;min-width:0}.zu-ec-dlg-row{display:flex;align-items:baseline;gap:10px;justify-content:space-between;min-width:0}.zu-ec-dlg-name{min-width:0;overflow-wrap:anywhere}.zu-ec-dlg-auth{flex:0 0 auto;font-size:var(--zu-ui-fs-sm);color:var(--color-warning,#b99445)}.zu-ec-dlg-auth.zu-ec-dlg-ok{color:var(--color-foreground-subtle,#999)}.zu-ec-dlg-status{min-height:18px;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--color-foreground-subtle,#999)}.zu-ec-dlg-act{min-height:28px;padding:2px 10px}.zu-enhance.zu-enote{color:var(--color-foreground-subtle,rgba(255,255,255,.55))}" +
@@ -2633,7 +2634,7 @@
         ? L("请在桌面端修改此开关并测试增强。", "Change this switch and test enhancement on the desktop.")
         : L("默认开启。关闭后隐藏输入框工具栏的增强按钮，并禁用新测试。", "On by default. Turning it off hides the composer button and prevents new tests.")) +
       '</div>' +
-      /* v511 会话上下文卡（issue #553；specs/prompt-enhance.md「会话上下文」）：总开关卡之后、配置来源之前。
+      /* v512 会话上下文卡（issue #553；specs/prompt-enhance.md「会话上下文」）：总开关卡之后、配置来源之前。
        * 开启后才显示子控件；控件变更即时保存（enhance-context-save，pending → 确认/回滚，主开关同款）；
        * 授权状态行与「管理或撤销授权」由 09/11 分片驱动（授权状态为 30s 节流的纯 IPC 查询）。 */
       '<div class="zu-settings-card zu-ec-card">' +

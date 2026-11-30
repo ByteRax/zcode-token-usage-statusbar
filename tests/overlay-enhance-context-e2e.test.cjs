@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
 
-/* v511 会话上下文 —— A09 独立整链端到端（T11）：整份 overlay.js IIFE 夹具，**不打桩
+/* v512 会话上下文 —— A09 独立整链端到端（T11）：整份 overlay.js IIFE 夹具，**不打桩
  * zuEcCollect/zuEcBridgePresent**（区别于 overlay-enhance-context.test.cjs 的编排测试），
  * 在沙箱 window 上提供假桥 __zusageConversationDiagnostics / __zusageGetExistingConversationStore
  * （宿主真实 schema 的合成 store，形状依据 goal-run 的 a02-fixture.json），主进程回执经

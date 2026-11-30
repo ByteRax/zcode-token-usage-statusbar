@@ -118,7 +118,7 @@ class PluginPackageTests(unittest.TestCase):
         # store/tooltip/topbar/zz-boot 共 10 个进程级分片，specs/resource-performance-center.md §3）；
         # v509 设计系统底座增至 32（00-design-tokens 图标工厂分片）；v510 项目图标批增至 36
         # （05-project-icons-{glyph,registry,store,ui}，specs/project-custom-icons.md §5.1）；
-        # v511 会话上下文批增至 38（05-enhance-context-{collect,core}，specs/prompt-enhance.md「会话上下文」）
+        # v512 会话上下文批增至 38（05-enhance-context-{collect,core}，specs/prompt-enhance.md「会话上下文」）
         self.assertEqual(len(parts), 38)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
