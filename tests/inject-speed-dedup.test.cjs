@@ -453,6 +453,7 @@ test("rule 27: need-full-snapshot clears the window record and immediately re-pu
   /* 没有最近成功快照时如实回执，不推空帧 */
   const fresh = harness(); await flush();
   const w2 = fresh.windows[0];
+  w2.pushes.length = 0;     // 启动暖推不计：没有成功快照时注入也会推一帧只带额度的空壳（specs/quota-independent-of-stats.md）
   w2.queue.push({ action: "need-full-snapshot", requestId: "nf-2" });
   await fresh.api.pollPluginRequests(); await flush();
   assert.ok(w2.results[0].includes('"ok":false') && w2.results[0].includes("no snapshot"), w2.results[0]);
