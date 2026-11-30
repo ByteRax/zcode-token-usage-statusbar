@@ -1701,7 +1701,7 @@ test('v347 source contracts: zero queries/listeners/timers in the surface sync, 
   assert.ok(/row\.setAttribute\("data-tip"/.test(fnSrc[0]) && /row\.getAttribute\("data-tip"\) !== text/.test(fnSrc[0]), 'tooltip lives on the row, attr compare-gated');
   assert.ok(/contains\("zu-rot-livetip"\)\) row\.classList\.add/.test(fnSrc[0]) && /contains\("zu-rot-livetip"\)\) row\.classList\.remove/.test(fnSrc[0]), 'tooltip class ops are contains-gated (no unconditional class writes)');
   assert.equal((rotatorSlice.match(/setInterval\(/g) || []).length, 2, 'no new intervals (rotator tick + preview tick only; both behind the createVisibleInterval fallback)');
-  assert.equal((rotatorSlice.match(/createVisibleInterval\(/g) || []).length, 2, 'rule 21: both intervals in the rotator shard go through createVisibleInterval');
+  assert.equal((rotatorSlice.match(/createVisibleInterval\(/g) || []).length, 3, 'rule 21: rotator-region intervals all go through createVisibleInterval（v508 起含项目图标轻对账拍；本分片区间新增周期面时顺延）');
   assert.ok(!/setInterval\([^)]*,\s*1000\)/.test(rotatorSlice), 'rule 30: the retired 1s closed-state throttle interval is gone');
 
   const css = vm.runInContext('rotatorStyleEl.textContent', ctx);

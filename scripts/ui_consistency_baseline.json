@@ -7,6 +7,20 @@
       "path": "src/overlay/00-ui-a-tokens-and-icons.js",
       "reason": "zuIcon 公共图标工厂的输出模板，是全部线性图标的唯一 <svg 出口（specs/ui-design-system.md §5）；本文件自身不含其它内联 SVG",
       "rule": "inline-svg"
+    },
+    {
+      "fingerprint": "3aa1bc3cb45dfee32be72791fce4e5a324689b11",
+      "owner": "issue-549 (run issue-549-20261130-r1)",
+      "path": "src/overlay/05-project-icons-ui.js",
+      "reason": "picker 全屏遮罩底色（.zu-pico-ov 模态背景，.zu-mp-ov 同款视觉家族）；宿主无 scrim/overlay 语义 Token，Phase 1 ZU_TOKENS.color 未含遮罩色，登记豁免待遮罩 Token 落地后收敛",
+      "rule": "raw-color"
+    },
+    {
+      "fingerprint": "d42a0f1945e57e3a5afe7c439e424d4e09ea0e75",
+      "owner": "issue-549 (run issue-549-20261130-r1)",
+      "path": "src/overlay/05-project-icons-ui.js",
+      "reason": "picker 卡片阴影（box-shadow rgba(0,0,0,.35)，与 06 分片 .zu-mp-modal 既有阴影同族）；ZU_TOKENS 未含阴影 Token，登记豁免待阴影 Token 落地后收敛",
+      "rule": "raw-color"
     }
   ],
   "files": {
