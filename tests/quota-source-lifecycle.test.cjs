@@ -170,14 +170,17 @@ test('writeQuotaSecrets pushes revoked quota immediately, but never fetches with
   const start = source.indexOf('function writeQuotaSecrets(mutate) {');
   const end = source.indexOf('\nfunction handleQuotaSourceRequest', start);
   for (const enabled of [false, true]) {
-    const events = [], pushes = [];
+    const events = [], pushes = [], lastGood = { fixture: true };
     const sandbox = {
       readQuotaSecrets: () => ({ sources: {} }), HERE: '/virtual/runtime',
       path: require('node:path'), fs: { writeFileSync() {}, renameSync() {}, chmodSync() {} },
       LOG() {}, quotaEnabled: () => enabled, quotaDataEnabled: () => enabled,   // v135：writeQuotaSecrets 的补推门控改为 quota||reset 双开关
       quotaClient: { credentialsChanged: () => events.push('changed'), tick: () => events.push('tick'),
         view: () => ({ sources: { openrouter: { status: 'disabled' } } }) },
-      lastGoodPayload: { fixture: true }, webContents: { getAllWebContents: () => ['window'] },
+      lastGoodPayload: lastGood, webContents: { getAllWebContents: () => ['window'] },
+      /* 补推基帧由 quotaPushBase 统一取（specs/quota-independent-of-stats.md）；本切片只验「已有快照」这一侧，
+       * 无快照时改用空壳的行为见 tests/inject-quota-without-stats.test.cjs */
+      quotaPushBase: () => lastGood,
       pushOnce: (wc, payload) => pushes.push(payload), broadcastPluginState: () => events.push('settings'),
     };
     vm.runInNewContext(source.slice(start, end) + '\nwriteQuotaSecrets(sec => { sec.openrouter = {enabled:false}; });', sandbox);

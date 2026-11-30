@@ -677,8 +677,8 @@ function handleQuotaProviders(wc, req) {
   windowQuotaSelections.set(wc.id, { panes, fixedSourceId });   // 全量替换：关 pane/导航后旧选择不会残留
   syncQuotaProviders();
   webContents.getAllWebContents().forEach((target) => pushPluginState(target, pluginUpdater ? pluginUpdater.status() : {}));
-  if (lastGoodPayload && quotaClient && quotaDataEnabled()) {
-    const payload = Object.assign({}, lastGoodPayload, { quota: quotaClient.view() });
+  if (quotaClient && quotaDataEnabled()) {
+    const payload = Object.assign({}, quotaPushBase(), { quota: quotaClient.view() });
     for (const target of webContents.getAllWebContents()) pushOnce(target, payload);
   }
 }
@@ -1243,9 +1243,17 @@ let modelPuller = null;
 let pluginUpdater = null;
 let enginePatcher = null;   // v179：声明前置——updater createUpdater 同步 notify→pushPluginState 会读它（TDZ）
 let pluginRequestBusy = false;
-let lastGoodPayload = null;   // 额度结算后无需重查库即可向各窗口补推（payload 已含 quota）
+let lastGoodPayload = null;   // 补推基帧：最近一次成功的统计快照（原始载荷，不含 quota），补推时再合并当时的额度视图
+/* 补推基帧（specs/quota-independent-of-stats.md）：优先最近一次成功快照；统计链一帧都没成功过时用空壳。
+ * 额度由主进程独立查询，不随统计查询失败一起消失——此前各补推入口都以 lastGoodPayload 非空为前提，统计持续失败时
+ * 已查成功的额度永远到不了界面（chip 被摘除，⚙ 面板却显示「查询成功」）。空壳只含四个空统计字段：不带 error
+ * （渲染端对带 error 的帧整帧丢弃）、不带 rev 字段（触发不了 need-full-snapshot）。四处额度补推入口与统计失败
+ * 通告一律经此取基帧。 */
+function quotaPushBase() {
+  return lastGoodPayload || { recent: [], session: {}, last_turn: {}, today: {} };
+}
 /* 统计查询失败记录（specs/stats-query-failure-visibility.md §1）：{ message, at }，成功帧清空、不落盘。
- * 通告载荷并入 lastGoodPayload（数据部分仍是上一次成功快照），额度重推 / 补推 / 重注入暖推自然带上。 */
+ * 通告载荷并入 lastGoodPayload（数据部分是 quotaPushBase()：上一次成功快照或空壳），额度重推 / 补推 / 重注入暖推自然带上。 */
 let statsError = null;
 /* stopResident 的同步调用栈内为真：在途请求被有意作废（热更重启 / 升级 / 配置 / 退出），不算查询失败。 */
 let statsStopIntentional = false;
@@ -1254,8 +1262,14 @@ function noteStatsError(payload) {
   const message = String((payload && payload.error) || "no response").slice(0, 160);
   if (statsError && statsError.message === message) return;   // 同一条失败不重推（远端重试链约 3 秒一次）
   statsError = { message, at: Date.now() };
-  const base = lastGoodPayload || { recent: [], session: {}, last_turn: {}, today: {} };
-  const notice = Object.assign({}, base, { stats_error: statsError });
+  /* 通告帧同时带上额度（specs/quota-independent-of-stats.md）：统计一帧未成功时，界面上的额度 chip 只靠额度补推帧
+   * 维持，通告若不带 quota，渲染端会按「帧无 quota 即隐藏」把 chip 摘掉，直到下一次额度结算。开关口径与 handlePayload
+   * 相同；额度视图取不到只记日志、通告照发（同 handlePayload 的额度隔离）。 */
+  const extra = {};
+  if (quotaClient && quotaDataEnabled()) {
+    try { extra.quota = quotaClient.view(); } catch (e) { LOG("quota view failed; announcing stats error without quota:", e && e.message); }
+  }
+  const notice = Object.assign({}, quotaPushBase(), extra, { stats_error: statsError });
   lastGoodPayload = notice;
   LOG("stats query failed:", message);
   for (const wc of webContents.getAllWebContents()) pushOnce(wc, notice);
@@ -1538,8 +1552,8 @@ function createQuotaClientInstance() {
       log: (...a) => LOG("[quota]", ...a),
       onUpdate: () => {   // 刷新开始/结算及解冻时同步源状态与最近成功快照
         broadcastPluginState();
-        if (!lastGoodPayload || !quotaClient) return;   // dispose 在途 settle 竞窗：旧实例回调到已置空引用
-        const withQuota = Object.assign({}, lastGoodPayload, { quota: quotaClient.view() });
+        if (!quotaClient) return;   // dispose 在途 settle 竞窗：旧实例回调到已置空引用
+        const withQuota = Object.assign({}, quotaPushBase(), { quota: quotaClient.view() });
         for (const wc of webContents.getAllWebContents()) pushOnce(wc, withQuota);
       },
     });
@@ -3118,10 +3132,8 @@ function writeQuotaSecrets(mutate) {
     quotaClient.credentialsChanged();
     if (quotaDataEnabled()) {
       quotaClient.tick();   // 总开关关闭时不触发联网（与手动刷新同口径）
-      if (lastGoodPayload) {
-        const withQuota = Object.assign({}, lastGoodPayload, { quota: quotaClient.view() });
-        for (const wc of webContents.getAllWebContents()) pushOnce(wc, withQuota);
-      }
+      const withQuota = Object.assign({}, quotaPushBase(), { quota: quotaClient.view() });
+      for (const wc of webContents.getAllWebContents()) pushOnce(wc, withQuota);
     }
   }
   broadcastPluginState();   // 面板状态无论开关都要刷新（写入结果回显）
@@ -4013,10 +4025,11 @@ function injectOverlay(wc, reload = false) {
     pushPluginState(wc, pluginUpdater ? pluginUpdater.status() : {});
     /* 注入即补推最近一次成功快照（v13）：maybeSpawn 的去重在 wants/db mtime 均未变化时
      * 直接短路，新窗口/整页重载后若无新写入就没有下一次推送，条只能停在零值。overlay
-     * 装好立刻喂上一帧，数据随后由正常查询链刷新；quota 合并与 onUpdate 补推同款。 */
-    if (lastGoodPayload) {
+     * 装好立刻喂上一帧，数据随后由正常查询链刷新；quota 合并与 onUpdate 补推同款。无统计快照时只要额度开着也推
+     * （空壳 + quota），否则统计持续失败期间新注入的页面永远等不到额度。 */
+    if (lastGoodPayload || (quotaClient && quotaEnabled())) {
       const warm = (quotaClient && quotaEnabled())
-        ? Object.assign({}, lastGoodPayload, { quota: quotaClient.view() }) : lastGoodPayload;
+        ? Object.assign({}, quotaPushBase(), { quota: quotaClient.view() }) : lastGoodPayload;
       pushOnce(wc, warm);
     }
     /* 规则 26：首份 diag 还没落盘（首帧早于注入）时，渲染端既已就绪就立即补探一次 */
