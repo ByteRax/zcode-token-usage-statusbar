@@ -318,13 +318,11 @@
   }
     function quotaTipHTML(d) {
       var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
-      var row = function (label, text) { return '<div class="rt-row"><b>' + label + "</b><span>" + text + "</span></div>"; };
+      var row = function (label, text) { return zuRtRow(label, text); };
       /* v371：标题（套餐名/供应商名，远端可控）补 anywhere 断行——无空格长串曾撑破 520px 帽，
        * 同浮层数据行/qt-note 本就有 anywhere，唯标题漏配 */
       var css = '<style>.zusage-quota-tip .qt-h{font-weight:600;color:var(--color-tooltip-foreground,#fafafa);margin:0 0 7px;overflow-wrap:anywhere}' +
-        ".zusage-quota-tip .rt-row{display:flex;gap:12px;margin:4px 0;align-items:flex-start}" +
-        ".zusage-quota-tip .rt-row b{flex:0 0 86px;min-width:0;color:var(--color-tooltip-tag-foreground,#a6a6a6);font-weight:500}" +
-        ".zusage-quota-tip .rt-row span{min-width:0;color:var(--color-tooltip-foreground,#fafafa);overflow-wrap:anywhere}" +
+        zuRtCss(".zusage-quota-tip", true) +
         ".zusage-quota-tip .qt-cur{color:var(--color-tooltip-foreground,#fafafa);font-weight:600}" +
         ".zusage-quota-tip .qt-warn{color:#f5b944}" +
         '.zusage-quota-tip .qt-note{margin-top:8px;padding-top:7px;border-top:1px solid var(--color-popover-border,var(--color-border,transparent));color:var(--color-tooltip-tag-foreground,#a6a6a6);overflow-wrap:anywhere}</style>';
@@ -1996,7 +1994,9 @@
     var rate = (fx && typeof fx.rate === "number" && isFinite(fx.rate) && fx.rate > 0) ? fx.rate : 0;
     /* 牌价随汇率折 ¥ 显示（用户口径：气泡内货币一律人民币）；无有效汇率诚实降级 USD 原值 */
     function money(n) {
-      return rate > 0 ? "¥" + (n * rate).toFixed(2) : "$" + (Math.round(n * 10000) / 10000);
+      /* 牌价卡口径（rawUsdDollars，差异 7）：无 <¥0.01/<$0.01 门，$ 分支取 4 位舍入原值、
+       * 无 toFixed（"$0.001"、"$1"、"$123.456" 保留牌价精度）；无空值守卫（差异 6）原样保留。 */
+      return zuMoney(n, rate, { dp: 2, guard: "none", rawUsdDollars: true });
     }
     var unitTag = rate > 0
       ? L("（¥/百万 token，按实时汇率折算）", " (¥ per million tokens, converted at the live rate)")
@@ -2675,7 +2675,7 @@
   /* v133 Git 计数缩写（用户规格 2026-10-28）：<1万原值；≥1万 中文（cnUnits 判定）万/亿、
    * 英文 k/M/B——k 门槛刻意抬到 1万（9999 内原值），与 token fmt() 的 K≥1000 不同；小写 k、
    * 至多两位小数去尾零、数字与单位紧邻。仓库个数与 aria 播报（gitChipAria）不缩写。 */
-  function unit2(x) { return x.toFixed(2).replace(/\.?0+$/, ""); }   // 与实例内 cnUnit 同规则：fmt..sec 源码切片被测试整段求值，不能跨作用域共用
+  function unit2(x) { return zuNumTrim2(x); }   // 与实例内 cnUnit 共用 00-ui-c 分片的 zuNumTrim2（原先因 fmt..sec 源码切片被测试整段求值而复制；切片测试须预拼该分片）
   function gitNum(n) {
     n = n | 0;
     if (n < 1e4) return String(n);

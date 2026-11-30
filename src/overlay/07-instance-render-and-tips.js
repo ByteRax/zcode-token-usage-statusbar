@@ -20,7 +20,7 @@
       return String(n);
     }
     function countFmt(n) { return fmt(n, true); }
-    function cnUnit(x) { return x.toFixed(2).replace(/\.?0+$/, ""); }   // 至多两位小数并去尾零：58.25万、142万、1亿（数字与单位不留空格：等宽字体下空格占满一格）
+    function cnUnit(x) { return zuNumTrim2(x); }   // 至多两位小数并去尾零：58.25万、142万、1亿（数字与单位不留空格：等宽字体下空格占满一格；实现委托 00-ui-c 分片 zuNumTrim2，切片测试须预拼该分片）
     function sec(ms) { return ms ? (ms / 1000).toFixed(1) + "s" : "–"; }
     /* v300：长时长换算（会话累计「会话总耗时」专用）——跨会话总生成时长可达小时级，
      * 裸秒数（12301.2s）既难读又会撑爆 1/3 列宽；<1min 显秒、<1h 显分钟、其余显小时 */
@@ -97,10 +97,9 @@
     }
     function fmtStartS(ms) {   // 时间范围行精确到秒：v166 会话累计/项目累计先行，v210 用户规格扩展到本轮/今日合计与速率 tooltip 最近一段（全部时间范围行统一到秒）
       if (!ms) return "?";
-      var d = new Date(ms);
-      function two(v) { return (v < 10 ? "0" : "") + v; }
-      return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()) +
-        " " + two(d.getHours()) + ":" + two(d.getMinutes()) + ":" + two(d.getSeconds());
+      /* 空值 "?" 与无效日期的 NaN 串呈现原样（差异 9）：Invalid Date 的逐位 getter 恒为 NaN，
+       * 迁移前输出恒为字面量 "NaN-NaN-NaN NaN:NaN:NaN"，这里显式落同一串。 */
+      return zuStampValid(ms) || "NaN-NaN-NaN NaN:NaN:NaN";
     }
     /* v222：速度卡「时间范围」行取值——主数字为会话均/桥态时取会话累计口径
      * （started→last_at，与会话累计 tooltip 同源同款）；「最近一段」回退态取段范围
@@ -293,12 +292,9 @@
       return (fx && typeof fx.rate === "number" && isFinite(fx.rate) && fx.rate > 0) ? fx.rate : 0;
     }
     function fmtMoney(usd) {
-      var rate = fxRate();
-      if (rate > 0) {
-        var v = usd * rate;
-        return (v > 0 && v < 0.01) ? "<¥0.01" : "¥" + v.toFixed(2);
-      }
-      return (usd > 0 && usd < 0.01) ? "<$0.01" : "$" + usd.toFixed(2);
+      /* 无空值守卫原样保留（差异 6）：调用方 costTipRow/costSuffix 先验 number+isFinite，
+       * 直喂 null/字符串仍走 zuMoney 算式、TypeError 面不变；<¥0.01/<$0.01 门在 zuMoney。 */
+      return zuMoney(usd, fxRate(), { dp: 2, guard: "none" });
     }
     /* 费用行：开关关/字段缺失（旧快照、远端旧版）都不渲染，不显假 0。
      * 手拼不走 ttRow——值区要嵌问号 icon（ttEsc 会转义标签）；v202.1 icon 悬停

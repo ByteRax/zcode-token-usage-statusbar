@@ -94,7 +94,7 @@
 
 ## 3. 作用域、注入与代际
 
-- Token 样式表由 `zuUiTokensCss()` 生成，选择器是**插件自有根节点清单** `ZU_UI_ROOTS`（类名数组，纯数据），每个根上定义全部 `--zu-ui-*` 变量；根的后代自动继承。条根、设置面板、各 tooltip 根、弹框根、挂在宿主 DOM 里的 chip 与增强元素都必须在清单里。
+- Token 样式表由 `zuUiTokensCss()` 生成，选择器是**插件自有根节点清单** `ZU_UI_ROOTS`（类名数组，纯数据；新增 body 级浮层根时与 no-drag 联合规则、00 启动自清、`isOwnOverlay` / `OWN_LAYER_SEL` 同步登记），每个根上定义全部 `--zu-ui-*` 变量；根的后代自动继承。条根、设置面板、各 tooltip 根、弹框根、挂在宿主 DOM 里的 chip 与增强元素都必须在清单里。
 - 清单与两条既有登记处保持同步：`06` 分片的 `-webkit-app-region:no-drag` 联合规则（body 级浮层根）、`00` 分片的启动自清选择器。新增 body 级浮层根时三处一起登记（`tests/overlay-settings.test.cjs` 的 no-drag 双断言、`AntiReworkContractTests` 的四处对称校验同样适用）。
 - 每个 document 每代一份：`<style class="zu-ui-style">`，已存在则不重复注入。注入点由既有启动链显式调用（不在分片顶层产生副作用）；`00` 分片的启动自清**另起新语句**清理 `.zu-ui-style`，不改写既有清理行。
 - 不写 `:root` / `body` / 宿主类；不修改任何宿主节点的 style。
@@ -125,12 +125,13 @@
 
 ## 6. 跨端适配
 
-Phase 1 只落地桌面与契约；跨端在 Phase 2 完成，方式二选一（审计后定，不并行）：
+Phase 1 留了两种候选方式；Phase 2 审计后**定为方式二**。理由：扩展页的发布是逐文件白名单、文件是以 `.js` 命名的 HTML；WorkBuddy 的界面是一段 `PAGE_SCRIPT` 字符串，改动必须升 `PAGE_VERSION` 且走独立同步链——生成器要挂两条同步链并新增登记，而实际消费面只有扩展页的几个语义变量与 WorkBuddy 的一套深色常量。
 
-1. **开发期注册表 + 生成器**：从 `ZU_TOKENS` 生成各端兼容的嵌入片段（扩展页的 `html[data-theme]` 双套、WorkBuddy 的深色单套、移动端随桌面产物），纳入 `sync_* --check` 与生成物测试；
-2. **各端小适配器 + 静态契约对比**：各端手写同名 Token，测试比对名称集合、语义与格式化黄金样本。
-
-两种方式都不得引入外部运行时依赖、跨宿主网络读取或让发布包缺文件。WorkBuddy 的主题检测属于新功能，不在本设计系统范围内擅自新增。
+- **扩展两页**：在既有 `:root` 与 `html[data-theme="dark"]` 块之后新增 `--zu-ui-c-*` 别名，映射到页面既有语义变量（`--bg`、`--card`、`--fg`、`--muted`、`--border`；context 页另含 `--ok`、`--warn`、`--err`）。`--accent` 不映射：页面假定它是蓝色，而语义层的 `--zu-ui-c-primary` 在深色下是宿主的主操作色（白）。别名只新增声明，不改任何既有声明。
+- **WorkBuddy**：在其根选择器上定义一套深色 `--zu-ui-c-*` 常量，值取它现有的字面量；不新增主题检测（那是新功能）。
+- **移动远控页**：复用桌面产物，随桌面走，不另做。
+- **契约测试**：各端定义的 Token 名必须是 `ZU_TOKENS.color` 键集合的子集；各端格式化函数对共享样本的输出等于各自既有输出（§12）。任何一端改了名字或值，测试变红。
+- 各端的既有行为差异是契约的一部分，不借「统一」之名改掉。
 
 ## 7. 静态棘轮
 
@@ -169,7 +170,7 @@ Phase 1 只落地桌面与契约；跨端在 Phase 2 完成，方式二选一（
 | 期 | 内容 | 状态 |
 |---|---|---|
 | Phase 1 | 本规格；`00-ui-a-tokens-and-icons.js`（注册表、Token 样式表、`ZU_ICONS` / `zuIcon`、层级 Token）；静态棘轮 checker 与基线；代表消费者（资源中心图标字典、资源顶栏轨道、rotator 气泡）迁移 | 实施中，以 PR 为准 |
-| Phase 2 | `00-ui-b-primitives.js` 公共原语、格式化兼容层、浮层 owner 契约、图表非业务样式、跨端适配与格式 golden | 未开始 |
+| Phase 2 | `00-ui-b-primitives.js` 公共原语（行式行、行式 CSS、额度分段）与 4 个调用点；`00-ui-c-formatters.js` 格式化纯函数层与黄金样本；桌面低风险 wrapper；跨端 Token 小适配器与契约测试；图表非业务样式读 Token；浮层归属与状态契约、数字格式化契约入规格（§11、§12） | 以 PR 为准 |
 | Phase 3 | Chip / 设置 / 现有记录弹框的公共视觉语义 | 未开始 |
 | Phase 4 | 同源 UI Lab、视觉回归、规则固化 | 未开始 |
 
@@ -181,3 +182,75 @@ Phase 1 只落地桌面与契约；跨端在 Phase 2 完成，方式二选一（
 - 宿主升级后重新核验 §1（主题类、变量清单、控件度量、层级），差异更新注册表的 `host` 映射与回退值。
 - 新增 body 级浮层根：`ZU_UI_ROOTS`、no-drag 联合规则、启动自清三处同步。
 - 新增规则或调整基线：先在基线 SHA 与候选树双跑，独立 review 后由维护者显式更新。
+
+## 11. 浮层归属与状态契约（Phase 2 登记的现状，不是新管理器）
+
+设计系统不新建抢占式的全局浮层管理器；浮层的触发、保活、关闭与销毁仍归各自的既有规格。本节把现状登记成契约，新增浮层时照此复用共享资源。
+
+桌面浮层共 27 个（行内 chip 没有独立浮层的不计）：
+
+| 归属 | 数量 | 成员 | 生命周期 |
+|---|---|---|---|
+| 文档级单例 | 15 | `01` 分片的 14 个 tooltip（rateTip、quotaTip、rstTip、tpsTip、spdLegendTip、spdHoverPortal、subTip、enhanceTip、updNoteTip、ehFull、fxTip、ctxBkdTip、gitTip、sysTip）与峰谷横幅 | 每代创建一份挂 `body`；`00` 启动自清清旧代；document 级监听先过 `stale()` |
+| 实例级闭包 | 8 | 主统计 tip、子代理抽屉、设置面板、「···」面板、det 错误横幅、压缩确认框、模型拉取弹框、额度浮窗 | 随 `spawnInstance` 创建，`dispose` 整链解绑 |
+| 进程级单例 | 3 | 资源中心 tooltip、资源中心菜单、词包弹框 | `06` 之前的分片模块变量 |
+| 瞬态 | 1 | `zuConfirm` | 每次调用新建，用完即删 |
+
+共享资源（新增浮层复用它们，不另起炉灶）：
+
+- **唯一的 window 级 scroll 监听** `hideTipsOnScroll`（只收 rateTip；额度与 Git chip 滚动豁免）。元素级 scroll 另有三处：tpsTip 本体、主 tip、设置面板。
+- **`zuChipHoverArm` / `zuChipHoverDisarm`**：chip 家族悬停门槛的模块级单槽。
+- **`tipHoverSchedule` / `tipHoverFire` / `tipHoverCancel`**、`tipLeaveAt`（伪 mouseleave 甄别）、`focusTipAt`（首击防抵消）。
+- **`positionTip`**：居中锚定、8px 钳制、keepTop、底边钳、左对齐标记、`data-zu-mode` 写入。
+- **`modalOpen` / `isOwnOverlay` / `OWN_LAYER_SEL`**：面板外点与遮挡判定里的自有浮层豁免。
+- **`__zuTipSig` / `__zuSig`**：内容签名幂等。凡「周期对账 + innerHTML 重写」的浮层必须走签名。
+- **`devKeepTip`**：开发者常驻开关。
+
+新增或改写浮层时的硬约束：
+
+1. 原语若被 `updateLive`（100ms）、`track`（每帧）或 store 通知回调调用，必须是纯字符串拼接——零 DOM 查询、零布局读、无定时器与监听器。
+2. 新增 body 级浮层根四处同步登记（§3）。
+3. document 级监听一律先过 `stale()`；不新增 window 级 scroll / resize 监听。
+4. 各浮层的触发方式、保活与关闭路径（外点、ESC 分层、伪 mouseleave、滚动豁免、blur 门、pinned）属于既有规格，不在「统一」范围内改写。
+5. 被 VM 切片测试整段求值的源码行（如 `__tip = h.tips[i]`、`overlay-subagent-row` 的切片边界、`statKpi` 直调行）不得改写；在附近加逻辑另起语句。
+
+### 11.1 公共原语（`00-ui-b-primitives.js`）
+
+- `zuRtRow(label, valueHtml, cls)`：行式 tooltip 行。收**已转义**的 HTML，转义与 i18n 留在调用方。
+- `zuRtCss(rootCls, dense)`：行式行的 CSS 文本；`dense=false` 是 rate 变体，`true` 是额度 / 子代理变体。
+- `zuQuotaSegHtml(label, pct, bandCls)`：额度分段轨道的分段。
+
+首批调用点：`quotaTipHTML`、`subRowTipHTML` 的 CSS、`quotaCandidates.segHtml`。验收标准是调用点输出串逐字节不变。
+
+### 11.2 登记为事实原语（原位保留，不搬迁）
+
+`statHead`、`statKpi`、`statModelsTable` 在 `07` 的实例助手区，五张统计卡共用，被 VM 切片测试直接调用；搬到模块级会让布局回归整体断链。它们是统计卡的既有事实原语。
+
+### 11.3 剩余债务（Phase 2 未做）
+
+统计卡标题行与项目卡头的统一、Tab 与分段控件六套、资源中心轨道与热力格、空态 / 错态 / 加载态、`statModelsTable` 参数化、rate 变体的行式外壳。每一项都因为「迁移后做不到逐字节相同」或「测试锁定太深」而搁置，不是遗漏。
+
+## 12. 数字格式化契约（Phase 2）
+
+各端的格式化函数不同名也不同义：桌面约 20 个、WorkBuddy 8 个、扩展两页 14 个。统一的是「同一语义在公共层只有一份实现，各端的既有输出被黄金样本锁住」，不是把各端输出改成一样。
+
+**公共纯函数层** `00-ui-c-formatters.js`（不读 state / document，开关显式入参）：`zuNumTrim2`、`zuNumScale(n, "cn" | "kmb" | "kmbRounded")`、`zuNumScaleRounded(n, zh)`、`zuMoney(usd, rate, { dp, guard, rawUsdDollars })`、`zuEsc(s, { quote, gt })`、`zuStampValid(ms)`、`zuPctOf(a, b)`。桌面的 `cnUnit`、`unit2`、`fmtMoney`、汇率气泡的 `money`、`fmtStartS` 是它们的薄 wrapper。
+
+**必须保留的既有差异**（改任何一条都是行为变更，需单独裁决）：
+
+1. 小于 1 万的小数呈现：桌面原样（`999.5`），WorkBuddy 与扩展页取整（`1000`）。
+2. 桌面强制 K/M/B 先取整再除，与普通 K/M/B 直除并存于同一函数。
+3. 扩展页的英文没有 B 档；桌面与 WorkBuddy 有。
+4. 中文单位尾零：桌面去尾零（`1万`），WorkBuddy 与扩展页固定两位（`1.00万`）。
+5. 费用精度：insights 页两位小数，context 页四位。
+6. 金额空值三种呈现：WorkBuddy「—」、扩展页「-」、桌面由调用方守卫。
+7. 汇率气泡的美元口径不截断小数。
+8. 时长格式有 8 种方言，空值符有四种，没有可合并的对。
+9. 无效时间戳三种呈现：「?」「--:--」「—」。
+10. Git 计数的 `k` 小写去尾零是用户规格，与 token 的 `K` 大写一位小数并存。
+11. 转义三种实体集，对应各端不同的信任边界。
+12. 依赖 locale、时区、当前时钟的函数只能锁形状与固定环境值（测试钉 `TZ`）。
+13. 请求计数格式绕过强制 K/M/B。
+14. 速度格有独立量表，不与统计缩写共用。
+
+**黄金样本**：`tests/overlay-formatters-golden.test.cjs`（桌面公共层与 wrapper）、`tests/extension-ui-tokens.test.cjs`、`tests/wb-ui-tokens.test.cjs`（各端）。样本值以 2026-11-30 的实测为准（审计记录约 1100 个输入输出）。

@@ -104,7 +104,7 @@
     ".zu-sv3-bars .zu-sc-val.zu-sv3-vpin-l{align-self:flex-start}" +
     ".zu-sv3-bars .zu-sc-val.zu-sv3-vpin-r{align-self:flex-end}" +
     /* 槽 hover 十字参考线（纯 CSS 显现，零 JS 监听；随槽位水平居中，高=值区） */
-    ".zu-sv3-bars .zu-sv3-xline{position:absolute;left:50%;top:0;width:0;height:calc(100% - " + SPD3_X_H + "px);border-left:1px dashed var(--color-border,rgba(255,255,255,.3));opacity:0;pointer-events:none}" +
+    ".zu-sv3-bars .zu-sv3-xline{position:absolute;left:50%;top:0;width:0;height:calc(100% - " + SPD3_X_H + "px);border-left:1px dashed var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.3)));opacity:0;pointer-events:none}" +
     ".zu-sv3-bars .zu-sc-col:hover>.zu-sv3-xline,.zu-sv3-bars .zu-sc-col:focus-within>.zu-sv3-xline{opacity:1}" +
     ".zu-sv3-bars .zu-sc-col.empty .zu-sc-bar{background:transparent;box-shadow:none}" +
     ".zu-sv3-bars .zu-sc-col.cur .zu-sc-val{font-weight:700}" +
@@ -138,14 +138,14 @@
     ".zu-sv3-lineg:hover{stroke-width:2.6}" +
     ".zu-sv3-lineg:hover .zu-sv3-pt{filter:brightness(1.3)}" +
     ".zu-sv3-lines:hover .zu-sv3-lineg:not(:hover){opacity:.45}" +
-    ".zu-sv3-xtxt{fill:var(--color-tooltip-tag-foreground,#a6a6a6);font-size:8px;text-anchor:middle;font-variant-numeric:tabular-nums;pointer-events:none}" +
+    ".zu-sv3-xtxt{fill:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:8px;text-anchor:middle;font-variant-numeric:tabular-nums;pointer-events:none}" +
     ".zu-sv3-elabel{font-size:9.5px;font-weight:600;font-variant-numeric:tabular-nums;text-anchor:end;fill:var(--color-foreground,#e9edf4);pointer-events:none}" +
     ".zu-sv3-elabel.zu-sv3-olabel{fill:var(--color-tooltip-tag-foreground,#a6a6a6);font-weight:400}" +
     /* 悬停命中列与十字参考线（hover/focus 纯 CSS 显现，零 JS 监听；高=值区 100%；
      * 折线 g 在其上层，线体命中让位线级高亮） */
     ".zu-sv3-hit{fill:#000;fill-opacity:0;pointer-events:all;outline:none}" +
     ".zu-sv3-hit:focus-visible{stroke:var(--color-brand,#a3cfff);stroke-width:1.5}" +
-    ".zu-sv3-xline{stroke:var(--color-border,rgba(255,255,255,.3));stroke-dasharray:3 3;opacity:0;pointer-events:none}" +
+    ".zu-sv3-xline{stroke:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.3)));stroke-dasharray:3 3;opacity:0;pointer-events:none}" +
     ".zu-sv3-hg:hover .zu-sv3-xline,.zu-sv3-hg:focus-within .zu-sv3-xline{opacity:1}" +
     /* 悬停卡（模型组成行 + v389 §13.2 槽位卡；卡根 .zu-sv-card 基础样式由 06 分片提供） */
     ".zu-sv3-msub>b{overflow:hidden}" +

@@ -5,7 +5,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
-const { readOverlaySource, sliceOverlay, getNamedSlice } = require("./helpers/overlay-extract.cjs");
+const { readOverlaySource, sliceOverlay, getNamedSlice, readOverlayPart } = require("./helpers/overlay-extract.cjs");
 
 const source = readOverlaySource();
 /* 面板助手块（acModeOf/syncAutoCompactInputs/acTargetTokens/acWarningText/sendAutoCompactConfig）
@@ -150,7 +150,7 @@ function runInfoText({ state, label } = {}) {
     nearestByRect: () => (label == null ? null : { getAttribute: () => label }),
   };
   /* acInfoText 依赖 acModeOf/acTargetTokens（同实例闭包）：helpers 块一并入沙箱 */
-  vm.runInNewContext(unitSrc + "\n" + fmtSrc + "\n" + cnUnitSrc + "\n" + helpers + "\n" + infoText + "\nacInfoText", sandbox);
+  vm.runInNewContext(readOverlayPart("00-ui-c-formatters.js") + "\n" + unitSrc + "\n" + fmtSrc + "\n" + cnUnitSrc + "\n" + helpers + "\n" + infoText + "\nacInfoText", sandbox);
   return sandbox.acInfoText;
 }
 

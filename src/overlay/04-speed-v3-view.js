@@ -536,9 +536,9 @@
       ".zu-sv3-root{position:relative;display:flex;flex-direction:column;box-sizing:border-box;" +
         "width:min(920px,calc(100vw - 60px));max-width:100%;" +
         "font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);" +
-        "color:var(--color-foreground,#e9edf4)}" +
+        "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
       ".zu-sv3-root,.zu-sv3-root *{box-sizing:border-box}" +
-      ".zu-light .zu-sv3-root{color:var(--color-foreground,#1c212b)}" +
+      ".zu-light .zu-sv3-root{color:var(--zu-ui-c-text,var(--color-foreground,#1c212b))}" +
       /* ---- 头部：标题居左，范围/时间双 Tab 组整体靠右（V2 .zu-sv-head 视觉契约） ---- */
       ".zu-sv3-root .zu-sv-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;margin-bottom:10px}" +
       ".zu-sv3-root .zu-sv-title{display:inline-flex;align-items:center;gap:6px;font-weight:700;" +
@@ -632,11 +632,11 @@
         "font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--color-tooltip-tag-foreground,#a6a6a6);flex:0 0 auto}" +
       ".zu-light .zu-sv3-chart .zu-sc-unit{background:rgba(0,0,0,.05)}" +
       ".zu-sv3-chart .zu-sv-legend-btn{appearance:none;border:0;background:transparent;" +
-        "color:var(--color-tooltip-tag-foreground,#a6a6a6);width:26px;height:26px;padding:0;margin-left:4px;border-radius:7px;" +
+        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));width:26px;height:26px;padding:0;margin-left:4px;border-radius:7px;" +
         "display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:0 0 auto;align-self:center}" +
       ".zu-sv3-chart .zu-sv-legend-btn svg{width:18px;height:18px}" +
       ".zu-sv3-chart .zu-sv-legend-btn:hover,.zu-sv3-chart .zu-sv-legend-btn:focus-visible{" +
-        "color:var(--color-foreground,#e9edf4);background:rgba(255,255,255,.06)}" +
+        "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:rgba(255,255,255,.06)}" +
       ".zu-light .zu-sv3-chart .zu-sv-legend-btn:hover,.zu-light .zu-sv3-chart .zu-sv-legend-btn:focus-visible{" +
         "background:rgba(0,0,0,.05)}" +
       ".zu-sv3-chart .zu-sv-legend-btn:focus-visible{outline:2px solid var(--color-brand,#a3cfff);outline-offset:1px}" +
