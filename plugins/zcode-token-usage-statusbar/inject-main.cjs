@@ -626,6 +626,18 @@ function insightsEntryEnabled() { return readCfgCached().insights_entry_enabled 
  * 调用仍按用户主动点击发起，不加任何后台周期行为。 */
 function enhanceEnabled() { return readCfgCached().enhance_enabled !== false; }
 function quotaDataEnabled() { return quotaEnabled() || resetBadgeEnabled(); }
+/* 套餐额度消耗明细（specs/quota-usage-details.md）：config.json 的五个偏好键 + 保留天数 + 缓存时长。
+   入口 / 本机统计 / 对照三个布尔键缺省开（显式 false 才关）；quota_detail_snapshot 缺省关——
+   记录官方 MCP 额度快照属于新增联网采集，由用户显式开启；quota_detail_retention_days 只认
+   30 / 90 / 180，其余回落 90。主进程与渲染端都读本函数的下发值，渲染端不自判缺省。 */
+function quotaDetailPrefs() {
+  const c = readCfgCached();
+  const days = c.quota_detail_retention_days;
+  const cacheMin = c.quota_detail_cache_min;   // 只认 5 / 30，其余（含缺省）按 10 = 现状
+  return { tool: c.quota_detail_tool !== false, mcp: c.quota_detail_mcp !== false, local: c.quota_detail_local !== false,
+    compare: c.quota_detail_compare !== false, snapshot: c.quota_detail_snapshot === true,
+    retentionDays: days === 30 || days === 180 ? days : 90, cacheMinutes: cacheMin === 5 || cacheMin === 30 ? cacheMin : 10 };
+}
 function clearRemoteRecovery() {
   remoteSids.clear();
   pendingSids.clear();
@@ -1289,7 +1301,9 @@ function pushPluginState(wc, state) {
     /* 规则 26：诊断真值随插件状态下发——渲染端「每 5 秒同步 mount 诊断」只在显式 true 时执行；旧主进程缺键按 false。 */
     diag: readCfgCached().diag === true,
     hostVersion,
-    relaunchSupported: true };   // v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main），缺标记=旧主进程必然没有该动作分支
+    relaunchSupported: true,
+    /* 套餐额度消耗明细：能力标记 + 偏好真值随插件状态下发；缺标记 = 旧主进程没有 quota-detail-* 分支 */
+    quotaDetail: (typeof quotaDetailPrefs === "function" ? Object.assign({ v: 1, supported: true }, quotaDetailPrefs()) : undefined) };   // v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main），缺标记=旧主进程必然没有该动作分支
   wc.executeJavaScript(`window.__zusagePluginUpdate && window.__zusagePluginUpdate(${JSON.stringify(payload)})`, true).catch(() => { });
 }
 /* 最近一次成功快照的原样补推（含额度合并；quota 开关语义与 handlePayload / injectOverlay 的暖推同款）。
@@ -1547,6 +1561,7 @@ function createQuotaClientInstance() {
       quotaEnabled,
       resetEnabled: resetBadgeEnabled,
       resetList: true,   // v135：bigmodel 族并行查网页控制台列表端点（近 7 天过期卡 + 上次重置）
+      quotaDetailPrefs: (typeof quotaDetailPrefs === "function" ? quotaDetailPrefs : undefined), runtimeDir: HERE,   // 套餐额度消耗明细：偏好真值与快照文件目录（typeof 守卫：切片沙箱无该函数）
       saveSecrets: (mutate) => writeQuotaSecrets(mutate),   // issue #399 千问登录完成持久化（内部自带 credentialsChanged+tick+补推）
 
       log: (...a) => LOG("[quota]", ...a),
@@ -3254,6 +3269,108 @@ async function setInsightsEntryEnabled(enabled, wc, requestId) {
     deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
   }
 }
+/* 套餐额度消耗明细（specs/quota-usage-details.md）：quota-detail-* 前缀动作的唯一冷接线。
+   - prefs：配置事务写 config.json（只合并传入的键）；
+   - local：本机调用记录——这里直接起一次性只读 Python（zusage.py tool-usage），额度客户端受
+     结构锁约束不得自带子进程 / 网络模块；请求体只挑白名单键、单个 JSON 位置参数（无 shell）、
+     上限 4KB，枚举与范围由 Python 严格校验；同窗新查询到来即终止上一条在途查询；
+   - 其余：转交可热换额度客户端的 detailRequest（旧热模块没有该方法时如实回 restart_required）。
+   本机统计开关关闭时不查库；结果只回请求所属窗口，不进全局快照 / 日志 / 中继。 */
+const QUOTA_DETAIL_LOCAL_KEYS = ["kind", "view", "fromMs", "toMs", "q", "category", "status", "agent", "session", "project", "official", "limit", "cursor", "dim", "merge", "offset", "rankLimit"];
+const quotaDetailLocalInflight = new Map();   // wc.id → 在途子进程
+async function handleQuotaDetailRequest(req, wc) {
+  const sub = String(req.action).slice("quota-detail-".length);
+  if (sub === "prefs") return setQuotaDetailPrefs(req, wc, req.requestId);
+  if (sub === "local") return quotaDetailLocal(req, wc);
+  /* quota_enabled 的门控在控制器内按动作判定（caps / 快照列表不联网，额度总开关关时照常） */
+  if (!quotaClient || typeof quotaClient.detailRequest !== "function") {
+    return deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "restart_required" });
+  }
+  let result;
+  try { result = await quotaClient.detailRequest(req); } catch (e) { result = { ok: false, status: "unavailable", reason: "internal" }; }
+  return deliverPluginRequest(wc, req.requestId, result);
+}
+async function setQuotaDetailPrefs(req, wc, requestId) {
+  const patch = {};
+  for (const key of ["tool", "mcp", "local", "compare", "snapshot"]) {
+    if (req[key] === undefined) continue;
+    if (typeof req[key] !== "boolean") return deliverPluginRequest(wc, requestId, { ok: false, error: "invalid " + key });
+    patch["quota_detail_" + key] = req[key];
+  }
+  if (req.retentionDays !== undefined) {
+    const days = req.retentionDays;
+    if (days !== 30 && days !== 90 && days !== 180) return deliverPluginRequest(wc, requestId, { ok: false, error: "invalid retentionDays" });
+    patch.quota_detail_retention_days = days;
+  }
+  if (req.cacheMinutes !== undefined) {
+    const mins = req.cacheMinutes;
+    if (mins !== 5 && mins !== 10 && mins !== 30) return deliverPluginRequest(wc, requestId, { ok: false, error: "invalid cacheMinutes" });
+    patch.quota_detail_cache_min = mins;
+  }
+  if (!Object.keys(patch).length) return deliverPluginRequest(wc, requestId, { ok: true, prefs: quotaDetailPrefs() });   // 没有可写键：不碰 config.json
+  try {
+    const { updateConfig } = require("./plugin-updater.cjs");
+    await updateConfig(HERE, patch, readCfgCached().python_path);
+    cfgCache = null;
+    broadcastPluginState();
+    deliverPluginRequest(wc, requestId, { ok: true, prefs: quotaDetailPrefs() });
+  } catch (e) {
+    LOG("quota detail prefs failed:", e.message);
+    deliverPluginRequest(wc, requestId, { ok: false, error: "config write failed" });
+  }
+}
+async function quotaDetailLocal(req, wc) {
+  const payload = { v: 1 };
+  for (const key of QUOTA_DETAIL_LOCAL_KEYS) if (req[key] !== undefined) payload[key] = req[key];
+  let arg = "";
+  try { arg = JSON.stringify(payload); } catch (e) { arg = ""; }
+  if (!arg || arg.length > 4096) return deliverPluginRequest(wc, req.requestId, { ok: false, status: "bad_request", reason: "bad_request" });
+  if (!quotaDetailPrefs().local) return deliverPluginRequest(wc, req.requestId, { ok: true, status: "disabled", reason: "local_disabled" });
+  const prev = quotaDetailLocalInflight.get(wc.id);
+  if (prev) { prev.__zuQdSuperseded = true; try { prev.kill(); } catch (e) { } }   // 被顶掉的那条只收尾、不再回包
+  let py;
+  try { py = spawn(readCfgCached().python_path, ["-B", ZUSAGE, "tool-usage", arg], { windowsHide: true }); }
+  catch (e) { return deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "spawn_failed" }); }
+  quotaDetailLocalInflight.set(wc.id, py);
+  let finished = false;
+  const chunks = []; let size = 0;
+  const finish = (result) => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(killTimer);
+    if (quotaDetailLocalInflight.get(wc.id) === py) quotaDetailLocalInflight.delete(wc.id);
+    deliverPluginRequest(wc, req.requestId, result);
+  };
+  const abandon = () => {   // 只收尾不回包：窗口已销毁，或已被同窗的新查询顶掉（新查询会替它回结果）
+    if (finished) return;
+    finished = true;
+    clearTimeout(killTimer);
+    if (quotaDetailLocalInflight.get(wc.id) === py) quotaDetailLocalInflight.delete(wc.id);
+  };
+  const killTimer = setTimeout(() => { try { py.kill(); } catch (e) { } finish({ ok: false, status: "unavailable", reason: "timeout" }); }, 20000);
+  if (killTimer && typeof killTimer.unref === "function") killTimer.unref();
+  py.stdout.on("data", (d) => { size += d.length; if (size <= 4 * 1024 * 1024) chunks.push(d); });
+  py.stderr.on("data", () => { });   // 只排空：诊断信息不进回包
+  py.on("error", () => finish({ ok: false, status: "unavailable", reason: "spawn_failed" }));
+  py.on("close", (code) => {
+    if (py.__zuQdSuperseded || (typeof wc.isDestroyed === "function" && wc.isDestroyed())) return abandon();
+    if (size > 4 * 1024 * 1024) return finish({ ok: false, status: "unavailable", reason: "too_large" });
+    let parsed = null;
+    try {
+      const text = Buffer.concat(chunks).toString("utf8");
+      const nl = text.indexOf("\n");
+      parsed = JSON.parse(nl >= 0 ? text.slice(0, nl) : text);
+    } catch (e) { parsed = null; }
+    if (code !== 0 || !parsed || typeof parsed !== "object" || parsed.v !== 1 || typeof parsed.ok !== "boolean") {
+      return finish({ ok: false, status: "unavailable", reason: "bad_output" });
+    }
+    /* 本机数据是设备口径，不随账号走；仍盖当前账号代际，渲染端对整份弹框用同一套「旧代际回包丢弃」规则。
+     * 方向性：子进程运行期间额度客户端若热换，这里取到的是新实例的代际——只会让渲染端多重取一次，不会留下别的账号的数据 */
+    let ep;
+    try { ep = quotaClient && typeof quotaClient.detailEpoch === "function" ? quotaClient.detailEpoch() : undefined; } catch (e) { ep = undefined; }
+    finish(typeof ep === "number" ? Object.assign({}, parsed, { epoch: ep }) : parsed);
+  });
+}
 /* 移动端推送开关：锁内只合并 enabled；关闭时撤销代际、回收中继查询，不干预宿主远控。 */
 async function setMobileRelayEnabled(enabled, wc, requestId) {
   try {
@@ -3885,6 +4002,8 @@ async function pollPluginRequests() {
           deliverPluginRequest(wc, req.requestId, pushed ? { ok: true } : { ok: false, error: "no snapshot" });
         } else if (req && typeof req.action === "string" && req.action.indexOf("resmon-") === 0) {   // 资源中心（冷文件接线）：固定白名单动作在 handleResmonRequest 内逐个校验，未知动作 ok:false
           handleResmonRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "resmon action failed" }));
+        } else if (req && typeof req.action === "string" && req.action.indexOf("quota-detail-") === 0 && typeof req.requestId === "string") {   // 套餐额度消耗明细（冷接线）：固定前缀，子动作在 handleQuotaDetailRequest 内逐个校验
+          handleQuotaDetailRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "internal" }));
         } else if (req && req.action === "open-ext-view") {   // Phase 1：弹层/设置快捷按钮唤起扩展视图
           const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : "";
           if (!viewId) {
@@ -4059,6 +4178,10 @@ const hook = (wc) => {
     scopeBindings.delete(wc.id);
     remoteEvidence.delete(wc.id);
     windowQuotaSelections.delete(wc.id);
+    if (typeof quotaDetailLocalInflight !== "undefined") {   // 套餐额度明细：本窗在途的只读查询随窗终止，不留到超时
+      const qdLocal = quotaDetailLocalInflight.get(wc.id);
+      if (qdLocal) { qdLocal.__zuQdSuperseded = true; try { qdLocal.kill(); } catch (e) { } quotaDetailLocalInflight.delete(wc.id); }
+    }
     sysmonConfigs.delete(wc.id);
     sysmonPaths.delete(wc.id);
     if (typeof sysmonRcProto === "object" && sysmonRcProto) sysmonRcProto.delete(wc.id);   // 资源中心 V2：协商记录随窗清理

@@ -35,7 +35,7 @@ var ZU_PERF_DOM_RING_MAX = 8;
 var ZU_PERF_TASK_RING_MAX = 1440;
 var ZU_PERF_ERR_LIMIT = 50;             /* 错误熔断：计满自停（上游 ERR_LIMIT 同款） */
 var ZU_PERF_ANCHOR_JUMP_PX = 96;        /* 锚点异常位移阈值（默认关） */
-var ZU_PERF_OWN_UI_SEL = ".zusage-root,.zusage-tip-root,.zusage-panel,.zu-mp-host,.zu-mp-ov,.zu-more-panel,.zu-rot-pk-dlg,[class*=\"zu-rc-\"]";
+var ZU_PERF_OWN_UI_SEL = ".zusage-root,.zusage-tip-root,.zusage-panel,.zu-mp-host,.zu-mp-ov,.zu-more-panel,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-qd-entries,[class*=\"zu-rc-\"]";
 var ZU_PERF_OBS_KEYS = ["frame", "longtask", "laf", "lafCtx", "dom", "scroll", "input", "session", "older", "switch", "pane", "browser", "internal", "timer", "anchor"];
 var ZU_PERF_OBS_DEFAULT = { frame: 1, longtask: 1, laf: 1, lafCtx: 1, dom: 1, scroll: 1, input: 1, session: 1, older: 1, switch: 1, pane: 1, browser: 1, internal: 1, timer: 0, anchor: 0 };
 /* FRAME_TIERS 六档文案（phase0/05 §1.2 原文阈值；档位只定文案，染色走 warnMs/badMs 统一阈值） */

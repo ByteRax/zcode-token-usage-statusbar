@@ -175,6 +175,7 @@ var ZU_ICONS = {
   puzzle: '<path d="M3 9V4h6a3 3 0 1 1 6 0h6v6a3 3 0 1 0 0 6v5h-6a3 3 0 1 0-6 0H3v-6a3 3 0 1 0 0-6z"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M10 2h4l1 3 3 1 3 3-2 3 1 3-3 3-3-1-2 4-4-1-1-3-3-1-2-3 2-3-1-3 3-3 3 1z"/>',
   down: '<path d="m6 9 6 6 6-6"/>', up: '<path d="m6 15 6-6 6 6"/>',
+  blocks: '<rect width="7" height="7" x="14" y="3" rx="1"/><path d="M10 21V8a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5a1 1 0 0 0-1-1H3"/>',
   left: '<path d="m15 6-6 6 6 6"/>', right: '<path d="m9 6 6 6-6 6"/>',
   warning: '<path d="M12 3 2 21h20L12 3zm0 6v5m0 3h.01"/>',
   pin: '<path d="M9 3h6l-1 7 4 4v2H6v-2l4-4-1-7zm3 13v6"/>',

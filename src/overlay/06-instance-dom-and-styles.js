@@ -384,8 +384,9 @@
      * → v511 统计查询失败可见与额度隔离（issue #547，specs/stats-query-failure-visibility.md）：主进程查询失败（常驻进程回 error 或无响应）时向各窗口推一帧带 stats_error 的通告，数据部分沿用上一次成功快照（没有则是空壳），同一条失败不重推、成功快照到达即覆盖；此前查询失败完全静默，状态条停在初始全 0、与「正常但还没有数据」无法区分；handlePayload 里额度三步包进隔离，额度模块抛错只丢本帧 quota 字段，不再连带阻断统计推送；浮层在置顶系统徽标位渲染「用量查询失败」徽标（纯文本悬停说明带失败原因，帧不带该字段即消失；精简主题与移动模式不显示），格面数值不动；有意停掉常驻进程（热更重启 / 升级 / 退出）时在途请求的作废结算不通告、查询超时仍通告；成功帧无条件成为补推基线，重开窗口不重放旧失败通告；主进程部分是冷文件，需完全退出 ZCode 后重启生效
      * → v512 任务侧栏「后台运行中」动态标识（specs/task-background-running-badge.md）：任务本体已停（会话阶段不是 running / prewarming，行首不转圈）但后台仍有工作在跑（后台 Bash / 子代理 / 工作流）时，在任务标题文字左侧挂一枚绿色旋转环；判定直接读宿主任务对象上的 __zcodeSessionActivity.hasBackgroundWork（引擎侧 = backgroundWorks 里任一条 status 为 running），与宿主「活跃中」分组同一口径、覆盖侧栏全部会话；新增 05-task-background-running 分片（顶层零副作用、随首个实例创建幂等启动；fiber 上溯取任务对象、按标题归属记录插入、挤位挪回与孤儿摘除、标识与样式表按代际归属、自续约 1200ms 对账（隐藏窗口只续约不干活，不占补拍登记表、不与心跳慢档同值）），图标注册表加 loaderCircle，.zu-tbr 登记进 Token 根清单；本体运行中不叠加，取不到任务对象 fail-closed 不显示，移动远控模式不启动；纯渲染端热文件，无需重启客户端
      * → v513 UI 设计系统 Phase 2（specs/ui-design-system.md §6、§11、§12）：新增 00-ui-b-primitives 分片（行式 tooltip 行 zuRtRow、行式 CSS zuRtCss、额度分段 zuQuotaSegHtml；迁移 quotaTipHTML 与 subRowTipHTML 的行式外壳及 quotaCandidates.segHtml，输出逐字节不变）与 00-ui-c-formatters 分片（格式化纯函数层 zuNumTrim2、zuNumScale、zuNumScaleRounded、zuMoney、zuEsc、zuStampValid、zuPctOf；桌面 cnUnit、unit2、fmtMoney、汇率气泡 money、fmtStartS 改为薄 wrapper）；速度 V3 图表与资源中心 tooltip 的轴线、网格、标签、图例等非业务样式改读 Token；跨端 Token 小适配器（扩展两页别名映射、WorkBuddy 深色常量并升 PAGE_VERSION）与契约测试、各端格式化黄金样本；静态棘轮规则升 v2（Token 声明值精确豁免，被豁免命中不再误判为重命名）；规格新增浮层归属与状态契约、数字格式化契约
+     * → v514 套餐额度消耗明细（specs/quota-usage-details.md）：原生「上下文容量」浮层「剩余额度」两格进度条下方加一行「工具调用明细 / MCP 明细」入口（真机每格仅 88 至 93 像素，放不进标签行；两格识别作挂载闸：MCP 格认宿主 data-context-mcp-usage、工具调用格认五语言标签加结构，认不出即不挂），打开共用弹框（文档级单例 .zu-qd-dlg，父浮层关闭不影响）：工具调用=额度概览 / 调用记录 / 会话分析 / 数据对照，ZCode MCP=额度概览 / 调用记录 / 会话分析 / 额度历史。三个账本互相独立、数字不相加：工具额度只认 quota/limit 的 TIME_LIMIT(unit 5, number 1) 且已用加剩余等于总量时才认总量；官方 MCP 日额度取 zcode.z.ai /api/v1/mcp/usage 的 total_usage（按需 5 分钟 TTL，身份头与宿主同构、两把令牌走既有解密入口；芯片立即刷新顺带一次，开快照记录后随套餐源结算采集，不新建轮询）；本机记录由 zusage.py tool-usage 子命令只读查询 tool_usage（mode=ro 加 query_only，分类注册表精确名单，父子会话合并守恒，running 不进终态合计），主桥冷文件 quota-detail- 前缀转发并在该处起一次性 Python（额度客户端受结构锁不得带子进程）；服务端历史走 credit-usage/usage-detail（缺失保留 null、不补 0）；数据对照只并排不算差值；快照只写运行目录 quota-mcp-snapshots.json 且按账号隔离；账号代际 epoch 丢弃迟到结果。⚙ 新增「套餐额度详情」分区（入口 / 本机统计 / 对照 / 快照记录 / 保留天数 / 默认范围）。冷文件改动需完全重启 ZCode 后入口才出现；图标经统一图标工厂 zuIcon（注册表新增 blocks），弹框层级与阴影引用设计 Token，分类色与遮罩按静态棘轮 exceptions 精确豁免（specs/ui-design-system.md）
      */
-    var VERSION = "v513";
+    var VERSION = "v514";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1000,7 +1001,7 @@
       ".zu-syscfg-num.zu-syscfg-bad{border-color:#f85149}" +
       ".zu-syscfg-thc{display:inline-flex;align-items:center;gap:4px}" +
       ".zu-syscfg-unit{color:var(--color-foreground-subtle,#a1a1a1);font-size:calc(var(--ui-font-size,14px) - 2px)}" +
-      ".zu-syscfg-fmt{max-width:100%;height:28px;box-sizing:border-box;border:1px solid var(--color-input-border,rgba(255,255,255,.16));border-radius:6px;background:var(--color-background,rgba(0,0,0,.2));color:var(--color-foreground,#fff);padding:0 6px}" +
+      ".zu-syscfg-fmt,.zu-qd-selcfg{max-width:100%;height:28px;box-sizing:border-box;border:1px solid var(--color-input-border,rgba(255,255,255,.16));border-radius:6px;background:var(--color-background,rgba(0,0,0,.2));color:var(--color-foreground,#fff);padding:0 6px}" +
       ".zu-syscfg-lbl{color:var(--color-foreground-subtle,#a1a1a1);font-size:calc(var(--ui-font-size,14px) - 2px);white-space:nowrap}" +
       ".zu-syscfg-note{flex-basis:100%;color:var(--color-foreground-subtle,#a1a1a1);font-size:calc(var(--ui-font-size,14px) - 2px);padding:2px 0}" +
       ".zu-syscfg-prev{margin:8px 0 2px;padding:8px 10px;border:1px solid var(--color-border,rgba(255,255,255,.08));border-radius:8px;background:var(--color-background,rgba(0,0,0,.15));display:flex;align-items:center;gap:6px;font-size:calc(var(--ui-font-size,14px) - 1px);flex-wrap:wrap;font-variant-numeric:tabular-nums}" +
@@ -1149,7 +1150,7 @@
        * Electron 拖拽区按几何命中、穿透上层未显式标注 no-drag 的元素——面板 top:8px 时头部（✕ 关闭钮）
        * 正落在条内，真实点击被窗口拖拽吞掉（「点击关闭无效」）。与宿主自家浮层同款修法：
        * 浮层根显式 no-drag 把自身矩形从拖拽区减掉（面板/子代理浮层、tooltip、mp 与压缩全屏遮罩）。 */
-      ".zusage-panel,.zu-more-panel,.tip,.zu-mp-ov,.zu-compact-dlg,.zu-rot-pk-dlg,.zu-pico-ov{-webkit-app-region:no-drag}" +
+      ".zusage-panel,.zu-more-panel,.tip,.zu-mp-ov,.zu-compact-dlg,.zu-rot-pk-dlg,.zu-pico-ov,.zu-qd-dlg{-webkit-app-region:no-drag}" +
       ".zu-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}" +
       ".panel::-webkit-scrollbar{width:8px}" +
       ".panel::-webkit-scrollbar-thumb{background:var(--color-border,rgba(255,255,255,.14));border-radius:999px}" +
@@ -2339,6 +2340,8 @@
         icon: '<path d="M4 4v16h16M8 16v-4m5 4V7m5 9v-6"/>' },
       { id: "quota", group: "data", zh: "套餐额度", en: "Plan quota",
         icon: '<path d="M4.2 18a9 9 0 1 1 15.6 0M12 13l4-4M6 18h12"/><circle cx="12" cy="13" r="1"/>' },
+      { id: "quotaDetail", group: "data", zh: "套餐额度详情", en: "Quota details",
+        icon: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>' },
       { id: "resmon", group: "data", zh: "资源与性能中心", en: "Resources & performance",
         icon: '<path d="M2 12h5l3-7 4 14 3-7h5"/>' },
       { id: "update", group: "maint", zh: "插件更新", en: "Plugin updates",
@@ -2677,6 +2680,18 @@
       '<div class="pnote">' + L("仅更新此插件。GitHub/GitCode 来源会联网，本地目录来源只检查本地文件，不上传用量数据。", "Only this plugin is updated. GitHub/GitCode sources use the network; directory sources check local files. Usage data is never uploaded.") + '</div></div>' +
       /* v202 更新日志卡片：骨架静态，内容由 syncNotes 按状态填充（幂等签名，不抢滚动/焦点） */
       notesCardHtml() + '</section>' +
+      /* 套餐额度消耗明细（specs/quota-usage-details.md）：入口 / 本机统计 / 对照 / 快照记录的偏好；真值由主进程随插件状态下发（syncPanel 回填） */
+      '<section class="zu-settings-section" data-sec="quotaDetail"' + secOpen("quotaDetail") + '><div class="cap">' + L("套餐额度详情", "Quota details") + '</div><div class="zu-settings-card">' +
+      settingRow('<input type="checkbox" class="zu-qd-pref" data-pref="tool">', L("工具调用详情入口", "Tool call details entry"), L("在「上下文容量」面板「剩余额度」下方显示「工具调用明细」入口。", "Shows the Tool call details entry under Usage remaining in the context panel.")) +
+      settingRow('<input type="checkbox" class="zu-qd-pref" data-pref="mcp">', L("ZCode MCP 详情入口", "ZCode MCP details entry"), L("在「上下文容量」面板「剩余额度」下方显示「MCP 明细」入口。", "Shows the MCP details entry under Usage remaining in the context panel.")) +
+      settingRow('<input type="checkbox" class="zu-qd-pref" data-pref="local">', L("本机调用统计", "Local call records"), L("只读查询本机用量库里的逐次工具调用。关闭后不再查询，也不导出明细；账号额度不受影响。", "Reads per-call tool records from the local usage database. When off, nothing is queried or exported; account quota is unaffected.")) +
+      settingRow('<input type="checkbox" class="zu-qd-pref" data-pref="compare">', L("账号与本机数据对照", "Account vs. local comparison"), L("「工具调用消耗明细」里显示「数据对照」页：只并排展示，不计算差值。", "Shows the Comparison tab in Tool call details: side-by-side only, no difference is calculated.")) +
+      settingRow('<input type="checkbox" class="zu-qd-pref" data-pref="snapshot">', L("记录 ZCode MCP 额度快照", "Record ZCode MCP quota snapshots"), L("默认关闭。开启后随套餐额度的例行刷新一并读取每日额度，并把已用 / 总量 / 剩余记到本机（不含凭据），用于「额度历史」。", "Off by default. When on, each routine quota refresh also reads the daily MCP quota and stores used / limit / remaining locally (no credentials) for the Quota history tab.")) +
+      '<label><span>' + L("快照保留", "Keep snapshots for") + '</span><select class="zu-qd-selcfg zu-qd-retention" aria-label="' + L("快照保留天数", "Snapshot retention") + '"><option value="30">' + L("30 天", "30 days") + '</option><option value="90">' + L("90 天", "90 days") + '</option><option value="180">' + L("180 天", "180 days") + '</option></select></label>' +
+      '<label><span>' + L("默认历史范围", "Default history range") + '</span><select class="zu-qd-selcfg zu-qd-range" aria-label="' + L("默认历史范围", "Default history range") + '"><option value="today">' + L("今日", "Today") + '</option><option value="7d">' + L("近 7 天", "Last 7 days") + '</option><option value="30d">' + L("近 30 天", "Last 30 days") + '</option></select></label>' +
+      '<label><span>' + L("数据缓存时长", "Data cache duration") + '</span><select class="zu-qd-selcfg zu-qd-cache" aria-label="' + L("数据缓存时长", "Data cache duration") + '"><option value="5">' + L("5 分钟（更及时）", "5 min (fresher)") + '</option><option value="10">' + L("10 分钟（默认）", "10 min (default)") + '</option><option value="30">' + L("30 分钟（更省请求）", "30 min (fewer requests)") + '</option></select></label>' +
+      '<div class="pnote zu-qd-pref-status" role="status" aria-live="polite"></div>' +
+      '<div class="pnote">' + L("本机调用记录只说明这台电脑调用过哪些工具，不等于已扣额度；账号额度、ZCode MCP 额度与本机记录三个账本的数字不相加。「详情」入口需要完全退出并重启 ZCode 后才出现。", "Local call records show which tools this machine called; they are not deducted quota. Account quota, ZCode MCP quota and local records are three separate ledgers and are never added together. The Details entries appear after ZCode is fully restarted.") + '</div></div></section>' +
       /* 移动端推送独立分区：脚本链接仅供选择复制，配置真值由主进程回填；远控页面保留该分区，开关只读。 */
       '<section class="zu-settings-section" data-sec="mobile"' + secOpen("mobile") + '><div class="cap">' + L("移动端远程控制", "Mobile remote control") + '</div><div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-mobile-relay">', L("推送状态栏数据到远控页", "Push status bar data to Remote Control"), L("默认关闭。仅控制插件统计推送，不影响宿主远控；安装下方脚本后仍需在此开启。", "Off by default. Controls only the plugin's statistics push; the host's remote control is unaffected. Installing the script below does not enable this switch.")) +
