@@ -239,5 +239,5 @@
 - **宿主依据**（ZCode 4.0.0 源码核对）：补丁 schema `slotItemPatchSchema.visible`（`boolean | null`，`null` 清除覆盖）自扩展宿主首发的 v3.18.0 即有，不存在旧宿主拒收该字段的问题。渲染端 `packages/ui/src/extension-slots/domain/slotSelectors.ts` 的 `selectSlotEntries` 对合并后 `visible === false` 的条目直接不返回，`selectNavPrimaryItems` 取自它，所以条目是不渲染，不是 `display: none`。
 - **已知边界**：
   - 动态值随扩展进程消失：按宿主设计（`docs/plugins/extension-host.md` §16.4，已停止的 `view` 条目照常显示并带「已停止」标签），扩展进程停止期间该条目会重新出现，扩展恢复激活后再次隐藏；这一条未实机验证。
-  - 隐藏后没有另加打开洞察页的新入口：`/context` 提示词仍以「点击左侧主导航」作指引，只在该入口被隐藏时注明不必提示这一步。
-- **验收**：`tests/extension-phase1.test.cjs` 锁定——显式 `false` 时激活后 `slots.update` 收到 `{ itemId: "insights", patch: { visible: false }, scope: "app" }`；缺字段、`true`、`"false"`、`0`、`null`、无配置文件、损坏配置与非对象配置都不发 `visible` 补丁。
+  - 隐藏后没有另加打开洞察页的新入口：`/context` 提示词仍以「点击左侧主导航」作指引，只注明「用户表示已隐藏该入口或不用这个面板时不必再提示这一步」。条件只能来自用户的话：执行命令的模型看不到配置文件，不能按配置值写条件。
+- **验收**：`tests/extension-phase1.test.cjs` 锁定——显式 `false` 时激活后 `slots.update` 收到 `{ itemId: "insights", patch: { visible: false }, scope: "app" }`；缺字段、`true`、`"false"`、`0`、`null`、无配置文件、损坏配置与非对象配置都不发 `visible` 补丁；带 BOM 的 `config.json` 同样生效（Windows 编辑器与 PowerShell 会写出 BOM）；`slots.update` 抛错不打断激活，蓝点与视图注册照常进行。

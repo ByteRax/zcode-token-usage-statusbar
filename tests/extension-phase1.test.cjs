@@ -580,9 +580,32 @@ test("insights_entry_enabled: only an explicit boolean false hides the nav entry
     for (const raw of [null, "{broken", "[false]", "null", '"false"']) {
       assert.deepEqual(await run(raw), [], "不该隐藏：" + String(raw));
     }
+    // 带 BOM 的 config.json（部分 Windows 编辑器与 PowerShell 会写出）：readJsonSafe 先去掉 U+FEFF，同样生效
+    assert.deepEqual(await run("\uFEFF" + JSON.stringify({ insights_entry_enabled: false })), hidden, "带 BOM 的配置同样隐藏");
     // 对照：缺字段时激活只发蓝点这一条更新，隐藏开关不影响蓝点逻辑
     assert.deepEqual(await run("{}"), []);
     assert.deepEqual(slotUpdates, [{ itemId: "insights", patch: { badge: "dot" }, scope: "app" }], "缺字段时激活只发蓝点");
+    // 宿主的 slots.update 抛错（如条目未声明）不能打断激活：吞掉异常，蓝点与视图注册照常进行
+    const acceptingSlots = ctx.slots;
+    const registeredViews = [];
+    ctx.views.register = (id) => { registeredViews.push(id); return { dispose() {} }; };
+    ctx.slots = {
+      update(itemId, patch, scope) {
+        if ("visible" in patch) throw new Error("not-declared");
+        slotUpdates.push({ itemId, patch, scope });
+      },
+    };
+    slotUpdates.length = 0;
+    fs.writeFileSync(cfgPath, JSON.stringify({ insights_entry_enabled: false }));
+    let handle = null;
+    try {
+      handle = await activate(ctx);
+      assert.deepEqual(slotUpdates, [{ itemId: "insights", patch: { badge: "dot" }, scope: "app" }], "插槽抛错后激活继续走到蓝点");
+      assert.deepEqual(registeredViews, ["insights", "context"], "插槽抛错后视图照常注册");
+    } finally {
+      if (handle) handle.dispose();
+      ctx.slots = acceptingSlots;
+    }
   } finally {
     fs.rmSync(cfgPath, { force: true });
     fs.rmSync(ctx.extension.dataPath, { recursive: true, force: true });
