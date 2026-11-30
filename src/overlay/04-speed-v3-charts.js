@@ -111,7 +111,7 @@
     ".zu-sv3-bars .zu-sc-col.latest .zu-sc-bar{box-shadow:0 0 0 1.5px var(--color-popover-border,rgba(255,255,255,.28))}" +
     ".zu-light .zu-sv3-bars .zu-sc-col.latest .zu-sc-bar{box-shadow:0 0 0 1.5px rgba(15,23,42,.22)}" +
     /* 混合轮中性灰（spec §5：不得用主导模型色填满混合轮） */
-    ".zu-sv3-chart .zu-sc-bar.zu-sv3-mix{background:var(--color-tooltip-tag-foreground,#8a8f98)}" +
+    ".zu-sv3-chart .zu-sc-bar.zu-sv3-mix{background:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#8a8f98))}" +
     /* SVG 折线（今天多模型 / 近 7 天）：width/height 均 100% 满幅（v389 §13.1 弹性高：
      * 高=值区=plot−16px X 带，CSS calc 覆盖 height 属性），x/y 全百分比（y% 公式：
      * yPct(v)=2+(1−v/yMax)×98，顶部余量 2%），线宽/圆点半径恒 px 不失真；X 标签在
@@ -124,11 +124,11 @@
      * 纯填充无描边，拉伸不失真；不接指针（命中列/折线在其上层） */
     ".zu-sv3-asvg{display:block;pointer-events:none}" +
     ".zu-sv3-line{fill:none;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}" +
-    ".zu-sv3-nline{stroke:var(--color-tooltip-tag-foreground,#8a8f98)}" +
+    ".zu-sv3-nline{stroke:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#8a8f98))}" +
     ".zu-sv3-area{stroke:none;fill-opacity:.12}" +
-    ".zu-sv3-oline{fill:none;stroke:var(--color-tooltip-tag-foreground,#8a8f98);stroke-width:1.4;stroke-dasharray:4 3}" +
+    ".zu-sv3-oline{fill:none;stroke:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#8a8f98));stroke-width:1.4;stroke-dasharray:4 3}" +
     ".zu-sv3-pt{stroke:none}" +
-    ".zu-sv3-npt{fill:var(--color-tooltip-tag-foreground,#8a8f98)}" +
+    ".zu-sv3-npt{fill:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#8a8f98))}" +
     /* 折线两级 hover（v389 §13.2，纯 CSS，零 JS 监听；06/01 列级委托不改）：列级卡=
      * hit 列 mouseover 经既有委托重编出卡；线级视觉=.zu-sv3-lineg（线+点同组，
      * data-m=模型键）画在命中列上层、pointer-events:stroke 只吃线体——hover 自身
@@ -139,12 +139,12 @@
     ".zu-sv3-lineg:hover .zu-sv3-pt{filter:brightness(1.3)}" +
     ".zu-sv3-lines:hover .zu-sv3-lineg:not(:hover){opacity:.45}" +
     ".zu-sv3-xtxt{fill:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-size:8px;text-anchor:middle;font-variant-numeric:tabular-nums;pointer-events:none}" +
-    ".zu-sv3-elabel{font-size:9.5px;font-weight:600;font-variant-numeric:tabular-nums;text-anchor:end;fill:var(--color-foreground,#e9edf4);pointer-events:none}" +
-    ".zu-sv3-elabel.zu-sv3-olabel{fill:var(--color-tooltip-tag-foreground,#a6a6a6);font-weight:400}" +
+    ".zu-sv3-elabel{font-size:9.5px;font-weight:600;font-variant-numeric:tabular-nums;text-anchor:end;fill:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));pointer-events:none}" +
+    ".zu-sv3-elabel.zu-sv3-olabel{fill:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-weight:400}" +
     /* 悬停命中列与十字参考线（hover/focus 纯 CSS 显现，零 JS 监听；高=值区 100%；
      * 折线 g 在其上层，线体命中让位线级高亮） */
     ".zu-sv3-hit{fill:#000;fill-opacity:0;pointer-events:all;outline:none}" +
-    ".zu-sv3-hit:focus-visible{stroke:var(--color-brand,#a3cfff);stroke-width:1.5}" +
+    ".zu-sv3-hit:focus-visible{stroke:var(--zu-ui-c-accent,var(--color-brand,#a3cfff));stroke-width:1.5}" +
     ".zu-sv3-xline{stroke:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.3)));stroke-dasharray:3 3;opacity:0;pointer-events:none}" +
     ".zu-sv3-hg:hover .zu-sv3-xline,.zu-sv3-hg:focus-within .zu-sv3-xline{opacity:1}" +
     /* 悬停卡（模型组成行 + v389 §13.2 槽位卡；卡根 .zu-sv-card 基础样式由 06 分片提供） */

@@ -260,7 +260,8 @@ test('DOM behavior: quota fn seam dispose — owner removes, foreign token survi
 
 const fs = require('node:fs');
 const path = require('node:path');
-const src = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
+const { unwrapTokens } = require('./helpers/overlay-extract.cjs');   // Token 包装规范化
+const src = unwrapTokens(fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8'));   // Token 包装规范化：串断言仍按迁移前原文匹配
 test('CSS: quota icon has band color incl. exc in both themes', () => {
   assert.match(src, /\.zu-quota \.zu-qico\.zu-qb-exc\{color:var\(--color-destructive/);
   assert.match(src, /data-zusage-light\] \.zu-qico\.zu-qb-exc/);

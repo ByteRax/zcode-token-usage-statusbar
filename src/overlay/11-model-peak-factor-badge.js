@@ -273,10 +273,10 @@
           /* 弱化小字贴行右缘；不加 pointer-events-none——title 悬停要生效 */
           badge.style.cssText = "margin-left:auto;flex:0 0 auto;padding-right:6px;" +
             "font-variant-numeric:tabular-nums;" +   /* 同字号随行（不再 -2px 缩小）、等宽数字成列，弱化灰 */
-            "color:var(--color-foreground-subtle,#8791a3);white-space:nowrap;";
+            "color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));white-space:nowrap;";
           try { cont.appendChild(badge); } catch (e) { continue; }
         }
-        var peakColor = seg.is_peak ? "var(--color-warning,#d97706)" : "var(--color-foreground-subtle,#8791a3)";
+        var peakColor = seg.is_peak ? "var(--zu-ui-c-warning,var(--color-warning,#d97706))" : "var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))";
         var peakWeight = seg.is_peak ? "500" : "400";
         if (badge.style.color !== peakColor) badge.style.color = peakColor;
         if (badge.style.fontWeight !== peakWeight) badge.style.fontWeight = peakWeight;

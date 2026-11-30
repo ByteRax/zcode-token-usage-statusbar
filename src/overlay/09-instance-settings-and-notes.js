@@ -1714,7 +1714,7 @@
          * 熔断态下按钮不受开关状态禁用：熔断态也会出现在开关关着但在用的行上（靠宿主登录态的内置 BigModel 行），
          * 只在 busy 时禁用；非熔断态沿用既有规则（开关未勾选或 busy 禁用）。
          * 徽标用中性色（不着警示色），样式内联：06 分片的样式表不在本次改动范围。 */
-        var tierBadge = sv.tier === "experimental" ? '<span class="zu-src-tier" style="flex:0 0 auto;font-weight:400;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.3;padding:1px 7px;border:1px solid var(--color-border,rgba(255,255,255,.14));border-radius:999px;color:var(--color-foreground-subtle,#a1a1a1);white-space:nowrap" title="' + L("实验性：未经真实账号实测，解析与展示可能不准", "Experimental: not verified against a real account; parsing and display may be inaccurate") + '">' + L("实验性", "Experimental") + '</span>' : "";
+        var tierBadge = sv.tier === "experimental" ? '<span class="zu-src-tier" style="flex:0 0 auto;font-weight:400;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.3;padding:1px 7px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:999px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));white-space:nowrap" title="' + L("实验性：未经真实账号实测，解析与展示可能不准", "Experimental: not verified against a real account; parsing and display may be inaccurate") + '">' + L("实验性", "Experimental") + '</span>' : "";
         var circuitRetry = sv.circuitOpen === true;
         var refreshLabel = circuitRetry ? L("立即重试", "Retry now") : L("立即刷新", "Refresh now");
         var refreshTitle = circuitRetry ? L("跳过熔断等待，立即重新查询该源", "Re-query this source now, skipping the circuit-breaker wait") : L("跳过缓存，立即重新查询该源", "Re-query this source now, skipping the cache");

@@ -6,7 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const { getNamedSlice, readOverlayPart, sliceOverlay } = require('./helpers/overlay-extract.cjs');
+const { getNamedSlice, readOverlayPart, sliceOverlay, unwrapTokens } = require('./helpers/overlay-extract.cjs');
 
 const K = 1024, M = K * K, G = M * K;
 
@@ -1245,7 +1245,7 @@ test('U06 深色对比度（Tooltip）：关键前景/背景色对 WCAG ≥ 4.5:
   const css = ctx.document.querySelector('.zu-rc-tip').innerHTML;
   /* 浮层底色 fallback 来自 06 分片 .tip 基类（真机同一张样式表生效） */
   const base = readOverlayPart('06-instance-dom-and-styles.js');
-  const bgM = base.match(/\.tip\{[^}]*background:var\(--color-tooltip,(#[0-9a-f]{6})\)/);
+  const bgM = unwrapTokens(base).match(/\.tip\{[^}]*background:var\(--color-tooltip,(#[0-9a-f]{6})\)/);   // Token 包装规范化
   assert.ok(bgM, '06 分片 .tip 基类含浮层背景 fallback');
   const tipBg = bgM[1];
   assert.equal(tipBg, '#171717');
