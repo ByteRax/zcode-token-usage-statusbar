@@ -119,6 +119,9 @@ function harness({ lang = null } = {}) {
 }
 function setup(h) { h.buildComposer('workspace-main', 'sid_main'); h.inject(); h.boot(); h.tick(); }
 const REASON = 'boom <img src=x onerror=1> & "quoted"';
+/* 注册表 warning 图标的 path（00-ui-a 分片）：测试侧按源码读出，锁住「徽标用注册表图标」 */
+const ZU_ICONS_WARNING = (fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay', '00-ui-a-tokens-and-icons.js'), 'utf8').match(/warning: '([^']*)',\n/) || [])[1];
+assert.ok(ZU_ICONS_WARNING && ZU_ICONS_WARNING.includes('<path'), 'ZU_ICONS.warning not found in the registry shard');
 function goodFrame() {
   const NOW = Date.now();
   const row = { sid: 'sid_main', workspace_identity: '', requests: 3, total: 1200, turns: 1, started: NOW - 60000, last_at: NOW - 1000,
@@ -147,6 +150,9 @@ test('a failed frame shows the system badge with a plain-text explanation carryi
   assert.ok(b.tip.includes('原因：' + REASON));                   // 原因原样、不转义成 HTML
   assert.match(b.tip, /\/zusage-doctor/);
   assert.match(b.html, /^<span tabindex="0" class="it" data-zu-key="system"><svg[^]*?<\/svg><span class="dim">用量查询失败<\/span><\/span>/);   // 置顶系统徽标
+  // 图标 body 取自公共图标注册表（specs/ui-design-system.md §5），不新增内联图标字面量
+  assert.ok(b.html.indexOf('<svg class="ico" viewBox="0 0 24 24"') === '<span tabindex="0" class="it" data-zu-key="system">'.length
+    && b.html.includes('>' + ZU_ICONS_WARNING + '</svg>'), 'badge icon must come from the ZU_ICONS.warning registry entry');
 });
 
 test('the empty-shell failure frame renders the badge and the zeros are explained, not hidden', () => {

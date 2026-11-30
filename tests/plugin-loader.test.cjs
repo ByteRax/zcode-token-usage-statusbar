@@ -380,6 +380,7 @@ test('live quota selections use trusted full-window snapshots and revoke on navi
   const source = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
   const intervals = [], providerSets = [], windows = [];
   const queues = [[], [], [], []];
+  const pinnedSets = [];
   const resources = path.resolve('/fixture/resources');
   const makeWindow = (id, url, queue) => ({
     id, dead: false, listeners: new Map(), scripts: [],
@@ -412,7 +413,8 @@ test('live quota selections use trusted full-window snapshots and revoke on navi
       if (id === 'child_process') return { spawn() { throw Error('isolated'); }, execFile(c, a, o, cb) { cb(null); } };
       if (id === './plugin-updater.cjs') return { createUpdater: () => ({ status: () => ({}), tick: async () => {} }) };
       if (id === './quota-client.cjs') return { resolveQuotaPaths: () => ({ credsPath: '/fixture/home/credentials.json', credsDir: '/fixture/home', customCfgPath: '/fixture/home/provider.json', customCfgDir: '/fixture/home', builtinCfgPath: '/fixture/home/builtin.json', builtinCfgDir: '/fixture/home' }), createQuotaClient: () => ({
-        setProviders(ids) { providerSets.push(Array.from(ids).sort()); }, tick() {}, view: () => ({ sources: {}, byProvider: {} }),
+        setProviders(ids, pins) { providerSets.push(Array.from(ids).sort()); pinnedSets.push(Array.from(pins || []).sort()); },
+        tick() {}, view: () => ({ sources: {}, byProvider: {} }),
         sourcesConfig: () => [], noteSnapshotExtras() {}, dispose() {},
       }) };
       if (id === 'electron') return { app: { getPath: () => '/fixture/home', on() {} },
@@ -423,20 +425,27 @@ test('live quota selections use trusted full-window snapshots and revoke on navi
   vm.runInNewContext(source, sandbox);
   await new Promise(resolve => setImmediate(resolve));
   const poll = intervals.find(t => t.delay === 1000).fn;
-  queues[0].push(request('account:bigmodel-individual-coding-plan'));
-  queues[1].push(request('relay-b'));
-  queues[2].push(request('outside-web'));
+  queues[0].push({ ...request('account:bigmodel-individual-coding-plan'), fixedSourceId: 'custom:pinned-a' });
+  queues[1].push({ ...request('relay-b'), fixedSourceId: 'zcode-start' });
+  queues[2].push({ ...request('outside-web'), fixedSourceId: 'custom:outside-web' });
   queues[3].push(request('outside-file'));
   await poll();
   assert.deepEqual(providerSets.at(-1), ['account:bigmodel-individual-coding-plan', 'relay-b']);
+  assert.deepEqual(pinnedSets.at(-1), ['custom:pinned-a', 'zcode-start']);
   const api = sandbox.module.exports.__zusageTest;
   api.handlePayload({ session: { last: { provider_id: 'old-global-provider' } }, recent: [] });
   assert.deepEqual(providerSets.at(-1), ['account:bigmodel-individual-coding-plan', 'relay-b'], 'DB global provider cannot override current pane selections');
   queues[0].push({ action: 'quota-providers', panes: {} });
   await poll();
   assert.deepEqual(providerSets.at(-1), ['relay-b'], 'empty map revokes the departed window selection');
+  assert.deepEqual(pinnedSets.at(-1), ['zcode-start']);
+  queues[1].push({ ...request('bad-pin'), fixedSourceId: 'custom:bad\nsource' });
+  await poll();
+  assert.deepEqual(providerSets.at(-1), ['relay-b'], 'malformed pin cannot overwrite the latest valid report');
+  assert.deepEqual(pinnedSets.at(-1), ['zcode-start']);
   windows[1].listeners.get('did-start-navigation')({}, 'file:///next', false, true);
   assert.deepEqual(providerSets.at(-1), [], 'navigating the last selected window does not revive global history');
+  assert.deepEqual(pinnedSets.at(-1), [], 'navigation clears the last pinned source');
   queues[0].push(request('relay-a'));
   queues[1].push(request('relay-b'));
   await poll();

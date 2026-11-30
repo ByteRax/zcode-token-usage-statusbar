@@ -328,6 +328,7 @@
       return null;
     }
     function setComposer(el) {
+      if (typeof quotaFloatCache !== "undefined" && quotaFloatCache) restoreQuotaFloat();
       cancelGitRefresh();
       clearPillSurface();
       releasePads();   // 旧卡片的让位边距先还原（in-card 形态不需要让位带；兜底形态由 heavy 补回）
@@ -494,6 +495,7 @@
     }
     function hideBar() {
       if (curDisplay !== "none") { bar.style.display = "none"; curDisplay = "none"; }
+      if (typeof quotaFloatCache !== "undefined" && quotaFloatCache) hideQuotaFloat();
       clearPillClip();   // 条整体隐藏时内容裁剪一并解除（复显由 track 下一拍重写）
       /* v80：面板挂 body 不再随条隐藏，条隐时必须主动收起（否则面板悬空在已消失的条上方） */
       if (panel.classList.contains("open")) closeSettings(false);
@@ -973,6 +975,7 @@
           /* v146 精简模式：条已 display:none，几何/显隐/收缩全部停用（超限气泡由
            * syncExcBubble 的 curDisplay 门自兜隐藏）；面板周期跟随与诊断保留，帧循环自续。 */
           everMounted = true;
+          if (typeof quotaFloatCache !== "undefined" && quotaFloatCache) trackCompactQuotaFloat();
           positionSettingsPanel();   // v155：compact 早退前补两面板的逐帧跟随（内部 open 门，关闭零开销）
           positionSubPop();
           if (slot === 0 && mountDiagDue("compact")) {
@@ -1051,6 +1054,10 @@
          * 水平仍与卡片左缘对齐 */
         var anchor = (state.theme === "pill" && (pillLayoutAnchor || pillSurface)) || cardCache || composer;
         var ar = anchor.getBoundingClientRect();
+        if (typeof quotaFloatCache !== "undefined" && quotaFloatCache && !dupSuppress) {
+          var quotaAnchor = quotaFloatAnchorElement();
+          positionQuotaFloat(quotaAnchor === anchor ? ar : quotaAnchor.getBoundingClientRect());
+        }
         if (!cardMode) {
           /* 悬浮在输入框视觉卡片正下方（v58 定位回归）：v55-v57 改贴窗口底，新对话 hero 页
            * 输入框垂直居中时条与输入框彻底脱钩（用户点名回退）。让位带 24px 比条高+顶缝
@@ -1487,6 +1494,8 @@
       },
     };
     instances.push(api);
+    /* v509：设计 Token 样式表每 document 每代一份（specs/ui-design-system.md §3）；00-ui-a 分片缺席的切片沙箱直接跳过 */
+    try { if (typeof zuUiEnsureStyle === "function") zuUiEnsureStyle(document); } catch (e) { }
     applyBarTheme();
     refreshWants();
     return api;

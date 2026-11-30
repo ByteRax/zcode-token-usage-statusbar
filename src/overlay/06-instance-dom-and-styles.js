@@ -378,9 +378,11 @@
      * → v504 ⚙「通用」新增「显示上下文洞察入口」开关（issue #541 后续，specs/context-insights-extension.md §12）：真值在 config.json 的 insights_entry_enabled，经主桥 insights-entry 动作写入并随插件状态推送 insightsEntryEnabled；扩展进程监听配置变化即时重打左侧导航条目的可见性，无需重启；旧主进程未推该字段时勾选框置灰并提示重启，远控页面不渲染此行
      * → v505 资源中心「均衡」预设按 ZCode 版本的验收记录放开（specs/perf-patches.md §D）：主进程 pushPluginState 随插件状态下发宿主版本 hostVersion，宿主补丁验收表的键只认 ZCode 版本（不再回退插件运行版本，旧主进程缺键按未登记处理）；zuPatchBalancedSet 每次现读宿主版本，不再依赖验收门刷新的缓存；新增 zuPatchBalancedAvailable，设置页「均衡」卡片在当前 ZCode 版本有已验收常规项时可选、否则禁用并在卡面写明「当前 ZCode 版本未验收」，ZCode 升级到未登记版本自动回到禁用；已在位的包装类补丁每次同步同样过验收门（此前复用分支先于验收门返回，经开发旁路装上的补丁在旁路撤除后仍是已生效、包装不卸）；ZCode 4.0.0 登记 throttle、adaptive、switchGuard、hidden、paneSwitch、paneHold、refocus（mask 在该版本的时间线上没有可关的遮罩，空操作，不纳入）
      * → v507 「重启 ZCode」在安装进程仍存活时不再放行（issue #548，specs/relaunch-after-pending-asar.md）：更新器状态新增 installActive（读取时现探待同步意图里记录的安装进程是否存活，意图自安装尝试开始起满 15 分钟即不再采信——pid 被无关进程复用或孤儿安装挂死时不得让按钮永久禁用）；此前更新恢复阶段（上一个更新器实例留下的安装进程仍存活）面板显示「正在安装」而 busy 已被 check() 收尾清零，浮层按钮与主进程两道门都只看 busy；现在两道门同时看 installActive，主进程在真正退出前再核验一次（受理后定时 tick 刚开新一轮更新时中止退出，渲染端由 90s 仍存活兜底还原按钮）；主进程部分是冷文件，需完全退出 ZCode 后重启生效
-     * → v508 统计查询失败可见与额度隔离（issue #547，specs/stats-query-failure-visibility.md）：主进程查询失败（常驻进程回 error 或无响应）时向各窗口推一帧带 stats_error 的通告，数据部分沿用上一次成功快照（没有则是空壳），同一条失败不重推、成功快照到达即覆盖；此前查询失败完全静默，状态条停在初始全 0、与「正常但还没有数据」无法区分；handlePayload 里额度三步包进隔离，额度模块抛错只丢本帧 quota 字段，不再连带阻断统计推送；浮层在置顶系统徽标位渲染「用量查询失败」徽标（纯文本悬停说明带失败原因，帧不带该字段即消失；精简主题与移动模式不显示），格面数值不动；主进程部分是冷文件，需完全退出 ZCode 后重启生效
+     * → v508 套餐额度可切换右上浮窗、拖动位置、选择剩余进度样式与指定额度来源（specs/quota-floating.md）。
+     * → v509 UI 设计系统底座（specs/ui-design-system.md）：新增 00-ui-a-tokens-and-icons 分片——语义 Token 注册表 ZU_TOKENS（--zu-ui-* 七族，颜色 29 项映射宿主 --color-* 并带深色回退）、插件自有根清单 ZU_UI_ROOTS、每 document 每代一份的 Token 样式表 zuUiEnsureStyle（00 启动自清清旧代，实例创建时幂等重建）、图标工厂 ZU_ICONS / zuIcon（资源中心 ZU_RC_ICONS 收敛为别名视图，渲染逐字节不变）与七级层级 Token（只命名不调值）；代表消费者迁移：资源顶栏 7 处与 rotator 悬停气泡 5 处颜色声明改读 Token（外层 Token、内层保留原宿主变量与回退，Token 缺席期行为不变）；静态棘轮 scripts/check_ui_consistency.py 与基线 scripts/ui_consistency_baseline.json 接入 check_all
+     * → v510 统计查询失败可见与额度隔离（issue #547，specs/stats-query-failure-visibility.md）：主进程查询失败（常驻进程回 error 或无响应）时向各窗口推一帧带 stats_error 的通告，数据部分沿用上一次成功快照（没有则是空壳），同一条失败不重推、成功快照到达即覆盖；此前查询失败完全静默，状态条停在初始全 0、与「正常但还没有数据」无法区分；handlePayload 里额度三步包进隔离，额度模块抛错只丢本帧 quota 字段，不再连带阻断统计推送；浮层在置顶系统徽标位渲染「用量查询失败」徽标（纯文本悬停说明带失败原因，帧不带该字段即消失；精简主题与移动模式不显示），格面数值不动；主进程部分是冷文件，需完全退出 ZCode 后重启生效
      */
-    var VERSION = "v508";
+    var VERSION = "v510";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -852,6 +854,32 @@
       ".zu-quota{display:inline-flex;align-items:center;gap:5px;height:1.75rem;padding:0 3px;border-radius:.5rem;cursor:pointer;user-select:none;flex:0 0 auto;" +   /* 左右 3px（用户规格 2026-11-02，原 6px；.zu-tsb 不随动） */
       "font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:calc(var(--text-ui-base,var(--ui-font-size,14px)) - 1px);font-weight:700;font-variant-numeric:tabular-nums}" +
       ".zu-quota:hover,.zu-quota:focus-visible{background:var(--color-hover,rgba(255,255,255,.08));outline:none}" +
+      ".zu-quota.zu-quota-float{position:fixed;z-index:2147483000;-webkit-app-region:no-drag;display:flex;flex-direction:column;align-items:stretch;" +
+      "box-sizing:border-box;gap:5px;width:min(204px,calc(100vw - 16px));height:auto;max-height:calc(100vh - 16px);overflow:auto;" +
+      "padding:7px 10px 8px;border:1px solid var(--color-border,rgba(255,255,255,.16));border-radius:10px;" +
+      "background:var(--color-popover,var(--color-tooltip,#29282b));color:var(--color-popover-foreground,var(--color-foreground,#f4f4f5));" +
+      "box-shadow:0 4px 16px rgba(0,0,0,.22);font-size:12px;line-height:1.25;cursor:default}" +
+      ".zu-quota-float .zu-qfloat-head{display:flex;align-items:center;gap:6px;cursor:grab;touch-action:none}" +
+      ".zu-quota-float .zu-qfloat-head.dragging{cursor:grabbing}" +
+      ".zu-quota-float .zu-qfloat-head:before{content:'';width:7px;height:10px;flex:none;opacity:.45;" +
+      "background:radial-gradient(circle,currentColor .65px,transparent 1.25px) left top/3.5px 3.3px}" +
+      ".zu-quota-float .zu-qfloat-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}" +
+      ".zu-quota-float .zu-qfloat-refresh{flex:none;width:20px;height:20px;margin:-2px -3px -2px 0;padding:0;border:0;border-radius:4px;" +
+      "background:none;color:inherit;font:inherit;font-size:16px;line-height:1;cursor:pointer}" +
+      ".zu-quota-float .zu-qfloat-refresh:hover:enabled,.zu-quota-float .zu-qfloat-refresh:focus-visible{background:var(--color-hover,rgba(128,128,128,.2))}" +
+      ".zu-quota-float .zu-qfloat-refresh:disabled{opacity:.4;cursor:default}.zu-quota-float .zu-qfloat-content{display:grid;gap:4px}" +
+      ".zu-quota-float .zu-qfloat-content>.zu-qseg{white-space:normal;overflow-wrap:anywhere}" +
+      ".zu-quota-float .zu-qfloat-row{display:grid;grid-template-columns:30px minmax(0,1fr) 45px;align-items:center;gap:7px;font-weight:600}" +
+      ".zu-quota-float .zu-qfloat-pct{text-align:right}.zu-quota-float .zu-qfloat-meter{display:block;position:relative;min-width:0}" +
+      ".zu-quota-float .zu-qfloat-track{display:block;height:7px;border-radius:3px;background:rgba(128,128,128,.24);overflow:hidden}" +
+      ".zu-quota-float .zu-qfloat-fill{display:block;height:100%;background:currentColor}" +
+      ".zu-quota-float[data-zusage-qstyle=battery] .zu-qfloat-meter{margin-right:3px;padding:2px;border:1px solid currentColor;border-radius:3px}" +
+      ".zu-quota-float[data-zusage-qstyle=battery] .zu-qfloat-meter:after{content:'';position:absolute;width:2px;height:5px;right:-4px;top:50%;" +
+      "transform:translateY(-50%);border-radius:0 1px 1px 0;background:currentColor}" +
+      ".zu-quota-float[data-zusage-qstyle=battery] .zu-qfloat-track{height:6px;border-radius:1px}" +
+      ".zu-quota-float[data-zusage-qstyle=segments] .zu-qfloat-track{height:9px;border-radius:0;" +
+      "mask:repeating-linear-gradient(90deg,#000 0 calc(20% - 2px),transparent calc(20% - 2px) 20%)}" +
+      "@media(prefers-reduced-motion:reduce){.zu-quota-float .zu-qseg{animation:none}}" +
       /* v382 离屏测量探针：盒模型与 .zu-quota 同款（padding/gap/height/字体），不复用类名以避全局选择器污染 */
       ".zu-qmeasure{display:inline-flex;align-items:center;gap:5px;height:1.75rem;padding:0 3px;border-radius:.5rem;white-space:nowrap;box-sizing:border-box;" +
       "font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:calc(var(--text-ui-base,var(--ui-font-size,14px)) - 1px);font-weight:700;font-variant-numeric:tabular-nums}" +
@@ -1385,6 +1413,10 @@
          下拉样式对齐 .zu-ac-mode（appearance:none + 自绘箭头），不依赖宿主原生 select 外观 */
       ".zu-settings .zu-tip-hover-ms{order:2;flex:0 0 auto;margin-top:4px;box-sizing:border-box;padding:4px 26px 4px 10px;background:var(--color-input,transparent) url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239aa3b2' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\") no-repeat right 10px center;border:1px solid var(--color-border,#666);border-radius:6px;color:var(--color-foreground,inherit);font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);cursor:pointer;appearance:none;-webkit-appearance:none}.zu-settings .zu-tip-hover-ms:focus{outline:none;border-color:var(--color-primary,var(--color-brand,#888))}" +
       ".zu-settings .zu-rst-cdh{order:2;box-sizing:border-box;width:120px;min-width:0;padding:5px 7px}" +
+      ".zu-settings .zu-quota-select{order:2;flex:0 1 auto;max-width:55%;min-width:0;box-sizing:border-box;margin-top:4px;padding:4px 6px;" +
+      "border:1px solid var(--color-border,#666);border-radius:6px;background:var(--color-popover,var(--color-input,transparent));" +
+      "color:var(--color-foreground,inherit);font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);text-overflow:ellipsis}" +
+      ".zu-settings .zu-quota-select:disabled{opacity:.55}.zu-settings .zu-quota-select:focus-visible{outline:1px solid var(--color-primary,var(--color-brand,#888))}" +
       /* v436：pair 贴行右缘——对抗 label>span{flex:1}（pair 是 span 会被拉伸占满整行，控件组停在中部） */
       ".zu-settings .zu-ac-pair{order:2;display:flex;align-items:center;gap:6px;min-width:0;flex:0 0 auto;margin-left:auto}" +
       ".zu-settings .zu-ac-mode{box-sizing:border-box;flex:0 0 auto;padding:4px 26px 4px 10px;background:var(--color-input,transparent) url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239aa3b2' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\") no-repeat right 10px center;border:1px solid var(--color-border,#666);border-radius:6px;color:var(--color-foreground,inherit);font:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);cursor:pointer;appearance:none;-webkit-appearance:none}.zu-settings .zu-ac-mode:focus{outline:none;border-color:var(--color-primary,var(--color-brand,#888))}" +
@@ -2613,8 +2645,11 @@
       settingRow('<input type="checkbox" class="zu-cmp-ann">', L("压缩分隔线统计", "Compaction divider stats"), L("切换后立即生效：关闭会摘除时间线「上下文已压缩」分隔线上的统计标注，开启会按本地记录补回。下一次提问沿用该设置；历史分隔线与本地库不重算。", "Takes effect immediately: off removes the stats appended to the timeline's compaction dividers; on restores them from local records. Applies to the next prompt; historical dividers and the local database are not recalculated.")) +
       '</div></section>' +
       '<section class="zu-settings-section" data-sec="quota"' + secOpen("quota") + '><div class="cap">' + L("套餐额度", "Plan quota") + '</div><div class="zu-settings-card">' +
-      settingRow('<input type="checkbox" class="zu-quota-enable">', L("显示套餐额度", "Show plan quota"), L("在输入框上下文按钮左侧显示当前登录账号编码套餐的已用比例与重置时间（含 Start Plan 免费档池的已用比例与到期时间；账号级套餐池，不是单个模型独享）。默认开启，关闭即停查询。点击 chip 立即刷新。", "Shows the signed-in account's coding-plan usage and reset time left of the context button (plus the Start Plan free tier's usage and expiry; account-level pool, not per model). On by default; turning it off stops the queries. Click the chip to refresh.")) +
-      settingRow('<input type="checkbox" class="zu-quota-remain">', L("显示剩余额度", "Show remaining quota"), L("把额度 chip 与悬停明细改为按剩余比例展示（剩余% = 100 − 已用%，同一额度窗口的补数）；段位颜色仍按已用量判定：剩得越少越红。账户余额与 Key 剩余额度本身就是剩余口径，不受影响。默认关闭（显示已用）。", "Switches the quota chip and its hover details to remaining percentages (remaining% = 100 − used%, the complement of the same window); segment colors still follow the used amount — the less left, the redder. Account balance and remaining key quota are already remaining-based and unaffected. Off by default (shows used).")) +
+      settingRow('<input type="checkbox" class="zu-quota-enable">', L("显示套餐额度", "Show plan quota"), L("显示账号级套餐用量与重置时间。默认开启，关闭即停止查询。点击额度可立即刷新。", "Show account-level plan usage and reset times. On by default. Turning it off stops quota queries. Click the quota display to refresh.")) +
+      settingRow('<select class="zu-quota-select zu-quota-display"><option value="inline">' + L("输入框工具栏", "Composer toolbar") + '</option><option value="floating">' + L("浮窗", "Floating panel") + '</option></select>', L("显示位置", "Placement"), L("浮窗默认在输入框右上方，可拖动。", "The floating panel starts above the top-right corner of the composer and can be dragged.")) +
+      settingRow('<select class="zu-quota-select zu-quota-float-style"><option value="battery">' + L("电池", "Battery") + '</option><option value="bar">' + L("横向进度条", "Progress bar") + '</option><option value="segments">' + L("分段进度条", "Segmented bar") + '</option></select>', L("浮窗样式", "Floating style"), L("进度条显示各额度周期的剩余比例。", "Bars show the percentage remaining in each quota window.")) +
+      settingRow('<select class="zu-quota-select zu-quota-float-source"><option value="">' + L("跟随当前套餐", "Follow current plan") + '</option></select>', L("浮窗额度来源", "Floating quota source"), L("跟随输入框的当前套餐，或固定显示可用或已配置的额度源。", "Follow the composer’s current plan or select an available or configured quota source.")) +
+      settingRow('<input type="checkbox" class="zu-quota-remain">', L("工具栏显示剩余额度", "Show remaining quota in the toolbar"), L("工具栏默认显示已用比例，开启后显示剩余比例。浮窗始终显示剩余比例。", "The toolbar shows the used percentage by default. Turn this on to show what remains. The floating panel always shows the remaining percentage.")) +
       settingRow('<input type="checkbox" class="zu-rst-enable">', L("重置卡徽标", "Reset card badge"), L("在额度 chip 左侧显示账号可用的额度重置卡（次数、到期倒计时，悬停看每张卡明细）。默认开启。独立于额度开关：关闭「显示套餐额度」后，本开关开启时仍查询重置卡（仅官方 reset/status 只读接口，发往 zcode.z.ai）。需要 ZCode 登录态；仅 API Key 用户与团队套餐无重置卡。", "Shows available quota reset cards left of the quota chip (count, countdown; hover for per-card details). On by default. Independent of the quota toggle: when the quota chip is off, this keeps polling the official read-only reset/status endpoint (zcode.z.ai). Requires the ZCode sign-in; API-key-only users and team plans have no reset cards.")) +
       settingRow('<input type="text" class="zu-rst-cdh" inputmode="numeric" aria-label="' + L("重置倒计时阈值（小时）", "Reset countdown threshold (hours)") + '">', L("倒计时阈值（小时）", "Countdown threshold (hours)"), L("重置卡剩余时间短于该值时在徽标上显示倒计时，默认 24（1–168）。", "Show a countdown on the badge when a card has less time left than this, in hours; default 24 (1–168).")) +
       '<div class="pnote">' + L("开启后主进程读取本机 ZCode 登录凭据（~/.zcode/v2/credentials.json；ZCode 3.18.0 起解密它所需的密钥取自系统钥匙串或宿主 managed secret，在 ZCode 进程内读取）查询官方套餐接口：凭据仅在内存使用、不落盘、不进日志与诊断：内置套餐发往 bigmodel.cn / api.z.ai 官方域，Start Plan 免费档发往 zcode.z.ai；自定义供应商余额用其自己的 key，只发其官方域（api.deepseek.com、openrouter.ai、api.siliconflow.cn、api.minimaxi.com、api.kimi.com、api.commandcode.ai、api.cline.bot、api.anthropic.com、platform.xiaomimimo.com、open.volcengineapi.com、opencode.ai、cli.qianwenai.com、cs-data.qianwenai.com 等）或你配置的中转站本域。套餐支持 BigModel / Z.ai 个人档与多家 Token Plan/余额（见下方数据源列表）；团队套餐暂不支持，识别不了余额形状的中转不显示。启用 Anthropic 源时会读取本机 Claude Code 的登录凭据（~/.claude/.credentials.json）查询其官方用量接口，同样仅在内存使用。千问 Token Plan 走官方设备码授权：点「登录」打开 t.qianwenai.com 授权页确认后，登录态仅存本机 quota-secrets.json，用量只查千问官方域。",

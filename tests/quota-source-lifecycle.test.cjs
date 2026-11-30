@@ -7,6 +7,7 @@ const Q = require('../quota-client.cjs');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function fixture(t, { primary = false, enabled } = {}) {
   let time = 1700000000000, updates = 0;
+  let providerUrl = 'https://openrouter.ai/api/v1';
   const secrets = { sources: { openrouter: { apiKey: 'fixture-management-key' } } };
   if (enabled !== undefined) secrets.sources.openrouter.enabled = enabled;
   const calls = [];
@@ -19,7 +20,7 @@ function fixture(t, { primary = false, enabled } = {}) {
     readFile(p) {
       if (p.endsWith('secrets.json')) return JSON.parse(JSON.stringify(secrets));
       return { config: { providerConfigRules: { providerRules: [{ providerId: 'or',
-        config: { api: { baseUrl: 'https://openrouter.ai/api/v1' },
+        config: { api: { baseUrl: providerUrl },
           access: { apiKey: 'fixture-inference-key' } } }] } } };
     },
     fetchImpl(url, options) {
@@ -33,11 +34,59 @@ function fixture(t, { primary = false, enabled } = {}) {
   if (primary) client.noteProvider('or');   // 统一调度器：该 provider 持独立复合源 openrouter:or
   t.after(() => client.dispose());
   return { client, secrets, calls, updates: () => updates,
+    setProviderUrl: url => { providerUrl = url; },
     advance: () => { time += 16 * 60 * 1000; } };
 }
 function answer(call, status = 200) {
   call.resolve({ status, text: async () => JSON.stringify({ data: { total_credits: 20, total_usage: 5 } }) });
 }
+
+test('a fixed compound source polls without a pane and invalidates its cached value on remap', async t => {
+  const x = fixture(t);
+  const currentProvider = 'account:bigmodel-individual-coding-plan';
+  x.client.setProviders([currentProvider], ['openrouter:or', 'deepseek:or']);
+  assert.equal(x.client.tick(), 1);
+  answer(x.calls[0]);
+  await flush();
+  let view = x.client.view();
+  assert.equal(view.active, 'bigmodel');
+  assert.deepEqual(view.byProvider, { [currentProvider]: 'bigmodel' });
+  assert.equal(view.sources['openrouter:or'].balance.amount, 15);
+  assert.equal(view.sources['deepseek:or'], undefined);
+
+  x.advance();
+  assert.equal(x.client.tick(), 1);
+  x.client.setProviders([currentProvider], ['openrouter:or']);
+  assert.equal(x.calls[1].options.signal.aborted, false);
+  x.setProviderUrl('https://api.deepseek.com/v1');
+  x.client.credentialsChanged();
+  view = x.client.view();
+  assert.equal(view.sources['openrouter:or'].status, 'unsupported');
+  assert.equal(view.sources['openrouter:or'].balance, undefined);
+  assert.equal(x.calls[1].options.signal.aborted, true);
+  assert.equal(x.client.refreshSource('openrouter:or', true), false);
+  answer(x.calls[1]);
+  await flush();
+  assert.equal(x.client.view().sources['openrouter:or'].balance, undefined);
+});
+
+test('the floating refresh can request only the bare source while vendor refresh covers every account', async t => {
+  const x = fixture(t);
+  x.client.setProviders(['or'], ['openrouter']);
+  assert.equal(x.client.tick(), 2);
+  x.calls.forEach(call => answer(call));
+  await flush();
+
+  assert.equal(x.client.refreshSource('openrouter', true), true);
+  assert.equal(x.calls.length, 3);
+  answer(x.calls[2]);
+  await flush();
+
+  assert.equal(x.client.refreshSource('openrouter'), true);
+  assert.equal(x.calls.length, 5);
+  x.calls.slice(3).forEach(call => answer(call));
+  await flush();
+});
 
 for (const primary of [false, true]) {
   test(`explicit disable clears value and rejects late result (primary=${primary})`, async t => {

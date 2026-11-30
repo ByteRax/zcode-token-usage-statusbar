@@ -795,10 +795,13 @@
       if (prov.indexOf("account:") === 0 && prov.indexOf("team") >= 0) {
         return { kind: "team", html: '<span class="zu-qwarn">⊘</span>', aria: L("团队套餐额度暂不支持", "Team plan quota not supported yet") };   // 静态提示不依赖数据
       }
-      if (!lastQuota) return null;
       /* 按 provider 选源：内置 account:* → family 源；自定义 → byProvider 映射（主进程
        * noteProvider 时记录），未映射的自定义退 custom 源。多窗异 provider 各取各的源。 */
-      var q = lastQuota, st = q.status;
+      return quotaModeForEntry(lastQuota);
+    }
+    function quotaModeForEntry(q) {
+      if (!q) return null;
+      var st = q.status;
       if (st === "disabled") return null;   // 源被 ⚙ 显式关闭：尊重显式关闭，不展示
       if (st === "not_configured" || st === "unsupported") {   // v111 不再静默隐藏：中性灰提示引导去 ⚙ 配置
         var dimTxt = st === "not_configured" ? L("额度 未配置", "Quota unset") : L("额度 暂不支持", "Quota unsupported");
@@ -841,6 +844,12 @@
     }
     function enhanceQuotaChip() {
       if (inactive()) { restoreQuotaChip(); return; }
+      if (state.quotaDisplay === "floating") {
+        restoreInlineQuotaChip();
+        syncQuotaFloat();
+        return;
+      }
+      if (quotaFloatCache) restoreQuotaFloat();
       var mode = quotaChipMode();
       if (!mode) { restoreQuotaChip(); return; }
       var btn = null;
@@ -903,12 +912,209 @@
       if (quotaTipFor === chip) showQuotaTip(chip);   // 悬停中数据刷新：内容跟随
     }
     function restoreQuotaChip() {
+      restoreInlineQuotaChip();
+      if (quotaFloatCache) restoreQuotaFloat();
+    }
+    function restoreInlineQuotaChip() {
       if (!quotaChipCache) return;
       if (quotaTipFor === quotaChipCache) hideQuotaTip();
       try { quotaChipCache.remove(); } catch (e) { }
       quotaChipCache = null;
       ariaLiveState.__zuQuotaLive = "";
       ariaLiveState.textContent = ariaLiveState.__zuGitLive || "";
+    }
+
+    var quotaFloatCache = null, quotaFloatDrag = null;
+    function quotaFloatAnchorElement() {
+      return cardCache && cardCache.isConnected ? cardCache : composer;
+    }
+    function quotaFloatAnchor(rect, width, height, vh) {
+      var x = rect.right - width;
+      var y = rect.top - height - 8;
+      if (y < 8 && rect.bottom + height + 16 <= vh) y = rect.bottom + 8;
+      return { x: x, y: y };
+    }
+    function clampQuotaFloat(x, y, width, height, vw, vh) {
+      return {
+        x: Math.round(Math.max(8, Math.min(vw - width - 8, x))),
+        y: Math.round(Math.max(8, Math.min(vh - height - 8, y)))
+      };
+    }
+    function setQuotaFloatPosition(el, pos) {
+      var x = pos.x + "px", y = pos.y + "px";
+      if (el.style.left !== x) el.style.left = x;
+      if (el.style.top !== y) el.style.top = y;
+    }
+    function positionQuotaFloat(rect) {
+      var el = quotaFloatCache;
+      if (!el || quotaFloatDrag) return;
+      var width = el.offsetWidth, height = el.offsetHeight;
+      var base = quotaFloatAnchor(rect, width, height, innerHeight);
+      var offset = state.quotaFloatOffset || { x: 0, y: 0 };
+      setQuotaFloatPosition(el, clampQuotaFloat(base.x + offset.x, base.y + offset.y, width, height, innerWidth, innerHeight));
+      if (el.style.visibility !== "visible") el.style.visibility = "visible";
+    }
+    var compactQuotaFloatAt = 0;
+    function trackCompactQuotaFloat() {
+      var now = Date.now();
+      if (!trackDirty && now >= compactQuotaFloatAt && now - compactQuotaFloatAt < TRACK_IDLE_MS) return;
+      compactQuotaFloatAt = now;
+      trackDirty = false;
+      var rect = quotaFloatAnchorElement().getBoundingClientRect();
+      if (rect.width < 60 || rect.height < 14 || rect.bottom <= 0 || rect.top >= innerHeight ||
+          ghostOf(composer) || inSettingsView(composer) || modalOpenCached() ||
+          !(reallyVisible(composer, true) || coverOK(composer))) hideQuotaFloat();
+      else positionQuotaFloat(rect);
+    }
+    function hideQuotaFloat() {
+      var el = quotaFloatCache;
+      if (!el) return;
+      if (el.style.visibility !== "hidden") el.style.visibility = "hidden";
+      if (quotaTipFor === el) hideQuotaTip();
+    }
+    function restoreQuotaFloat() {
+      hideQuotaFloat();
+      zuChipHoverDisarm(quotaFloatCache);
+      quotaFloatCache.remove();
+      quotaFloatCache = null;
+      quotaFloatDrag = null;
+    }
+    function quotaFloatMarkup(mode) {
+      if (mode.kind !== "value") {
+        return mode.kind === "balance" || mode.kind === "quota" ? mode.html : '<span class="zu-qseg dim">' + escAttr(mode.aria) + "</span>";
+      }
+      return mode.segs.map(function (seg) {
+        var remaining = Math.round(quotaRemainPct(seg.pct) * 10) / 10;
+        return '<div class="zu-qfloat-row zu-qseg ' + quotaBandOf(seg.pct) + '"><span>' + seg.label + '</span>' +
+          '<span class="zu-qfloat-meter" role="meter" aria-label="' + seg.label + ' ' + L("剩余", "remaining") +
+          '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + remaining + '"><span class="zu-qfloat-track">' +
+          '<span class="zu-qfloat-fill" style="width:' + remaining + '%"></span></span></span>' +
+          '<span class="zu-qfloat-pct" aria-hidden="true">' + remaining + '%</span></div>';
+      }).join("") + (mode.warn || "");
+    }
+    function createQuotaFloat() {
+      var el = document.createElement("div");
+      el.className = "zu-quota zu-quota-float";
+      el.style.visibility = "hidden";
+      var head = document.createElement("div");
+      head.className = "zu-qfloat-head";
+      var title = document.createElement("span");
+      title.className = "zu-qfloat-title";
+      head.appendChild(title);
+      var refresh = document.createElement("button");
+      refresh.className = "zu-qfloat-refresh";
+      refresh.type = "button";
+      refresh.textContent = "↻";
+      head.appendChild(refresh);
+      var contents = document.createElement("div");
+      contents.className = "zu-qfloat-content";
+      el.appendChild(head);
+      el.appendChild(contents);
+      el.__zuFloat = { title: title, refresh: refresh, contents: contents };
+      el.addEventListener("mouseenter", function () {
+        zuChipHoverArm(el, function () { if (!quotaFloatDrag) showQuotaTip(el); });
+      });
+      el.addEventListener("mouseleave", function () { zuChipHoverDisarm(el); if (quotaTipFor === el) hideQuotaTip(); });
+      refresh.addEventListener("focus", function () { showQuotaTip(el); });
+      refresh.addEventListener("blur", function () { if (quotaTipFor === el) hideQuotaTip(); });
+      refresh.addEventListener("click", function () {
+        var sourceId = el.__zuQ.sourceId;
+        pluginRequest("quota-refresh", sourceId ? { sourceId: sourceId, exact: true } : undefined);
+      });
+      head.addEventListener("pointerdown", function (e) {
+        if (e.button !== 0 || e.target === refresh || quotaFloatDrag) return;
+        e.preventDefault();
+        var anchor = quotaFloatAnchorElement();
+        if (!anchor || !anchor.isConnected) return;
+        var rect = el.getBoundingClientRect();
+        var anchorRect = anchor.getBoundingClientRect();
+        quotaFloatDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, left: rect.left, top: rect.top,
+          width: rect.width, height: rect.height, anchor: anchorRect };
+        head.setPointerCapture(e.pointerId);
+        zuChipHoverDisarm(el);
+        if (quotaTipFor === el) hideQuotaTip();
+        head.classList.add("dragging");
+      });
+      head.addEventListener("pointermove", function (e) {
+        var d = quotaFloatDrag;
+        if (!d || d.id !== e.pointerId) return;
+        var dx = e.clientX - d.x, dy = e.clientY - d.y;
+        if (!d.pos && Math.abs(dx) + Math.abs(dy) < 3) return;
+        var base = quotaFloatAnchor(d.anchor, d.width, d.height, innerHeight);
+        d.pos = clampQuotaFloat(d.left + dx, d.top + dy, d.width, d.height, innerWidth, innerHeight);
+        d.offset = { x: d.pos.x - base.x, y: d.pos.y - base.y };
+        setQuotaFloatPosition(el, d.pos);
+      });
+      function finishDrag(e) {
+        var d = quotaFloatDrag;
+        if (!d || d.id !== e.pointerId) return;
+        quotaFloatDrag = null;
+        head.classList.remove("dragging");
+        if (e.type === "pointerup" && d.offset) {
+          state.quotaFloatOffset = d.offset;
+          persistQuotaFloatOffset();
+        }
+        trackDirty = true;
+      }
+      head.addEventListener("pointerup", finishDrag);
+      head.addEventListener("pointercancel", finishDrag);
+      head.addEventListener("lostpointercapture", finishDrag);
+      document.body.appendChild(el);
+      return el;
+    }
+    function syncQuotaFloat() {
+      if (!state.quotaEnabled || !composer || !composer.isConnected) {
+        if (quotaFloatCache) restoreQuotaFloat();
+        return;
+      }
+      var fixed = state.quotaFloatSource;
+      var provider = effectiveQuotaProvider();
+      var team = !fixed && /^account:(bigmodel|zai)-team-coding-plan$/.exec(provider);
+      var exactSourceId = fixed || (team ? team[1] + "-team" : "");
+      var sources = lastQuotaAll && lastQuotaAll.sources;
+      var q = exactSourceId ? (sources && Object.prototype.hasOwnProperty.call(sources, exactSourceId) ? sources[exactSourceId] : null) : lastQuota;
+      var family = exactSourceId ? exactSourceId.split(":")[0] : "";
+      if (family && (state.quotaSources || []).some(function (s) { return s.id === family && s.status === "disabled"; })) {
+        q = { status: "disabled" };
+      }
+      var sourceId = exactSourceId || quotaSourceId;
+      var mode = exactSourceId ? quotaModeForEntry(q) : quotaChipMode();
+      if (!mode) {
+        var status = q && q.status === "disabled" ? L("额度源已停用", "Quota source disabled")
+          : fixed && !q ? L("所选额度源暂不可用", "Selected source unavailable")
+          : q && (q.busy || q.status === "idle") ? L("正在查询额度…", "Checking quota…") : L("暂无额度数据", "No quota data yet");
+        mode = { kind: "unavailable", aria: status };
+      }
+      var el = quotaFloatCache;
+      if (!el || !el.isConnected) {
+        if (el) restoreQuotaFloat();
+        el = quotaFloatCache = createQuotaFloat();
+        trackDirty = true;
+      }
+      var ui = el.__zuFloat;
+      var title = fixed ? quotaFloatSourceLabel(fixed, q)
+        : (q && ((q.plan && q.plan.productName) || q.label)) || (team ? L("团队套餐", "Team plan") : L("当前套餐", "Current plan"));
+      if (ui.title.textContent !== title) { ui.title.textContent = title; ui.title.title = title; }
+      var refreshLabel = L("查看额度详情，点击刷新", "View quota details, click to refresh");
+      ui.refresh.setAttribute("aria-label", refreshLabel);
+      ui.refresh.title = refreshLabel;
+      ui.refresh.disabled = !q || q.status === "disabled" || (!fixed && !provider);
+      el.setAttribute("aria-busy", String(!!(q && q.busy)));
+      el.classList.toggle("zu-qstale", !!mode.stale);
+      syncCtxLite(el, bar.classList.contains("zu-light"));
+      el.setAttribute("data-zusage-qstyle", state.quotaFloatStyle);
+      var markup = quotaFloatMarkup(mode);
+      if (ui.contents.__zuSig !== markup) {
+        ui.contents.__zuSig = markup;
+        ui.contents.innerHTML = markup;
+        trackDirty = true;
+      }
+      var labels = Object.create(null);
+      (state.quotaSources || []).forEach(function (src) { labels[src.id] = src.label; });
+      var all = sources ? Object.assign({}, lastQuotaAll, { active: sourceId }) : lastQuotaAll;
+      el.__zuQ = { q: q, all: all, srcLabels: labels, provider: fixed ? "" : quotaProvider,
+        model: fixed ? "" : quotaModel, mode: mode, sourceId: sourceId, floating: true, title: title };
+      if (quotaTipFor === el) showQuotaTip(el);
     }
 
     /* ---------- v344 增强提示词按钮：模型 chip 左侧 ----------

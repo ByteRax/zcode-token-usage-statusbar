@@ -1,0 +1,206 @@
+/* src/overlay/00-ui-a-tokens-and-icons.js —— 设计 Token 注册表（ZU_TOKENS）、插件自有根节点清单（ZU_UI_ROOTS）、
+ * Token 样式表生成（zuUiDecl、zuUiTokensCss、zuUiEnsureStyle、zuUiRemoveStyle）、公共线性图标注册表（ZU_ICONS）
+ * 与工厂（zuIcon、zuIconBody）、层级 Token 取值（zuZ）。契约见 specs/ui-design-system.md（Phase 1）。
+ * 加载位置：文件名字典序排在 00-boot-state-i18n.js 之后、01-git-and-doc-tooltips.js 之前，位于外层 IIFE 内部。
+ * 顶层零副作用：本分片顶层只有 var 与 function 声明，不读 document 与 window、不起任何定时器、不注册监听；
+ * Token 样式表的注入由既有启动链显式调用 zuUiEnsureStyle 完成（12 分片 spawnInstance 末尾，每实例调用一次、函数幂等），
+ * 旧代清理由 00 分片启动自清语句按 .zu-ui-style 类移除（specs/ui-design-system.md §3）。ZU_UI_ROOTS 与 06 分片的
+ * no-drag 联合规则、00 分片的启动自清选择器三处同步维护。
+ * 图标为 24×24 viewBox 线性片段：currentColor、线宽 1.7；缺失名回退 dot；不注入任意 SVG。 */
+var ZU_TOKENS = {
+  /* 颜色族：键 = 去掉 --zu-ui- 前缀后的后缀；host = 宿主变量名或 null；fallback = 宿主深色主题权威值
+   * （host-asar-theme-vars.json 的 theme-zai-dark；宿主值为嵌套 var 引用的项取解析值，见 specs/ui-design-system.md §2.2）。
+   * 宿主只有 usage-chart-1..6（asar 与 monorepo styles.css 双源核实，7..11 不存在），故注册到 chart-6 为止。 */
+  color: {
+    "c-bg": { host: "--color-background", fallback: "#161616" },
+    "c-surface": { host: "--color-card", fallback: "#2b2b2b" },
+    "c-surface-alt": { host: "--color-popover", fallback: "#2b2b2b" },
+    "c-surface-hover": { host: "--color-hover", fallback: "#ffffff0d" },
+    "c-surface-active": { host: "--color-menu-hover", fallback: "#363636" },
+    "c-text": { host: "--color-foreground", fallback: "#f5f5f5" },
+    "c-text-subtle": { host: "--color-foreground-subtle", fallback: "#d4d4d499" },
+    "c-text-faint": { host: "--color-foreground-subtlest", fallback: "#d4d4d44d" },
+    "c-text-inverse": { host: "--color-foreground-inverse", fallback: "#000" },
+    "c-border": { host: "--color-border", fallback: "#ffffff1a" },
+    "c-border-hover": { host: "--color-border-hover", fallback: "#ffffff26" },
+    "c-input": { host: "--color-input", fallback: "#2b2b2b" },
+    "c-input-border": { host: "--color-input-border", fallback: "#ffffff1a" },
+    "c-focus": { host: "--color-input-border-focused", fallback: "#ffffff26" },
+    "c-primary": { host: "--color-primary", fallback: "#fff" },
+    "c-on-primary": { host: "--color-primary-foreground", fallback: "#000" },
+    "c-success": { host: "--color-success", fallback: "#46bf72" },
+    "c-warning": { host: "--color-warning", fallback: "#ff8a30" },
+    "c-danger": { host: "--color-destructive", fallback: "#ff5c5c" },
+    "c-accent": { host: "--color-brand", fallback: "#fff" },
+    "c-tooltip-bg": { host: "--color-tooltip", fallback: "#2b2b2b" },
+    "c-tooltip-text": { host: "--color-tooltip-foreground", fallback: "#f8f8f8" },
+    "c-tooltip-tag-text": { host: "--color-tooltip-tag-foreground", fallback: "#adadad" },
+    "c-chart-1": { host: "--color-usage-chart-1", fallback: "#4099ff" },
+    "c-chart-2": { host: "--color-usage-chart-2", fallback: "#46bf72" },
+    "c-chart-3": { host: "--color-usage-chart-3", fallback: "#7b5ce5" },
+    "c-chart-4": { host: "--color-usage-chart-4", fallback: "#ff5c5c" },
+    "c-chart-5": { host: "--color-usage-chart-5", fallback: "#ff8a30" },
+    "c-chart-6": { host: "--color-usage-chart-6", fallback: "#42c8c8" }
+  },
+  /* 字号族：只引用宿主 --text-ui-*，回退按 --ui-font-size 基准 ±Npx（spec §2.3：2xs−5、xs−4、sm−2、caption−1、base 0、lg+2、xl+4）。 */
+  fs: {
+    "fs-2xs": "var(--text-ui-2xs,calc(var(--ui-font-size,14px) - 5px))",
+    "fs-xs": "var(--text-ui-xs,calc(var(--ui-font-size,14px) - 4px))",
+    "fs-sm": "var(--text-ui-sm,calc(var(--ui-font-size,14px) - 2px))",
+    "fs-caption": "var(--text-ui-caption,calc(var(--ui-font-size,14px) - 1px))",
+    "fs-base": "var(--text-ui-base,calc(var(--ui-font-size,14px) + 0px))",
+    "fs-lg": "var(--text-ui-lg,calc(var(--ui-font-size,14px) + 2px))",
+    "fs-xl": "var(--text-ui-xl,calc(var(--ui-font-size,14px) + 4px))"
+  },
+  /* 间距族：宿主无 spacing 变量，本系统定义的 px 常量；只供新写的公共原语使用。 */
+  sp: {
+    "sp-1": "4px",
+    "sp-2": "6px",
+    "sp-3": "8px",
+    "sp-4": "10px",
+    "sp-5": "12px",
+    "sp-6": "16px",
+    "sp-7": "20px",
+    "sp-8": "24px"
+  },
+  /* 圆角族：映射宿主 --radius-*（tooltip 10px、面板 12px 等既有特例圆角保持原值，不进本表）。 */
+  r: {
+    "r-sm": "var(--radius-sm,0.25rem)",
+    "r-md": "var(--radius-md,0.375rem)",
+    "r-lg": "var(--radius-lg,0.5rem)",
+    "r-xl": "var(--radius-xl,0.75rem)"
+  },
+  /* 阴影族：取插件现行浮层阴影值（.tip 浮层族 06 分片共享规则；设置面板 inset+双层）。 */
+  sh: {
+    "sh-popover": "0 10px 28px rgba(0,0,0,.5),0 2px 6px rgba(0,0,0,.3)",
+    "sh-panel": "inset 0 1px 0 rgba(255,255,255,.05),0 4px 14px rgba(0,0,0,.38),0 1px 3px rgba(0,0,0,.28)"
+  },
+  /* 动效族：时长与缓动；prefers-reduced-motion 的降级沿用各组件既有规则。 */
+  dur: {
+    "dur-fast": "120ms",
+    "dur-base": "180ms",
+    "dur-slow": "240ms",
+    "ease": "cubic-bezier(.2,0,0,1)"
+  },
+  /* 层级族：七级语义现值（specs/ui-design-system.md §4），只命名不调值。 */
+  z: {
+    "z-base": "1",
+    "z-sticky": "20",
+    "z-bar": "50",
+    "z-dropdown": "2147483000",
+    "z-popover": "2147483646",
+    "z-modal": "2147483647",
+    "z-tooltip": "2147483646"
+  }
+};
+/* 插件自有根节点清单（纯数据）：Token 只定义在这些根上，后代继承；不写 :root、html、body 与宿主类。
+ * 覆盖：状态条根；设置面板与 body 级浮层（与 06 分片 no-drag 联合规则同集合）；全部 tooltip 根
+ * （01 分片的 tip 家族、06 分片的 zusage-tip-root、01 分片的 zu-sv-portal、05-resmon-tooltip 的 zu-rc-tip）；
+ * 资源中心根；挂在宿主 DOM 里的 chip、气泡与增强元素。新增 body 级浮层根时与 no-drag 规则、启动自清三处同步。 */
+var ZU_UI_ROOTS = [
+  ".zusage-root",
+  ".zusage-panel", ".zu-settings", ".zu-more-panel", ".zu-mp-ov", ".zu-mp-host", ".zu-compact-dlg", ".zu-rot-pk-dlg", ".zu-qd-dlg", ".zusage-exc",
+  ".tip", ".zusage-tip-root", ".zu-sv-portal", ".zu-rc-tip",
+  ".zu-rc-root", ".zu-rc-menu",
+  ".zu-quota", ".zu-git", ".zu-tsb", ".zu-ctxrst", ".zu-enhance", ".zu-ctxpct", ".zu-sysm",
+  ".zu-rot-livetip", ".zu-peak-banner",
+  "[data-zusage-deterministic]", "[data-zusage-open-folder]",
+  ".zu-subrate", ".zu-wfrun", ".zu-substat"
+];
+function zuUiDecl() {
+  var fams = ["color", "fs", "sp", "r", "sh", "dur", "z"];
+  var out = "", i, k, fam, v, val;
+  for (i = 0; i < fams.length; i++) {
+    fam = ZU_TOKENS[fams[i]];
+    for (k in fam) {
+      if (!Object.prototype.hasOwnProperty.call(fam, k)) continue;
+      v = fam[k];
+      if (fams[i] === "color") val = v.host ? "var(" + v.host + "," + v.fallback + ")" : String(v.fallback);
+      else val = String(v);
+      out += (out ? ";" : "") + "--zu-ui-" + k + ":" + val;
+    }
+  }
+  return out;
+}
+function zuUiTokensCss() {
+  return ZU_UI_ROOTS.join(",") + "{" + zuUiDecl() + "}";
+}
+function zuUiStyleClass() {
+  return "zu-ui-style";
+}
+function zuUiEnsureStyle(doc) {
+  if (!doc || typeof doc.createElement !== "function") return null;
+  var existing = null;
+  try { existing = doc.querySelector("style." + zuUiStyleClass()); } catch (e) { existing = null; }
+  if (existing) return existing;
+  var parent = doc.head || doc.documentElement || doc.body || null;
+  if (!parent || typeof parent.appendChild !== "function") return null;
+  var el = doc.createElement("style");
+  el.className = zuUiStyleClass();
+  el.textContent = zuUiTokensCss();
+  parent.appendChild(el);
+  return el;
+}
+function zuUiRemoveStyle(doc) {
+  if (!doc || typeof doc.querySelectorAll !== "function") return;
+  var els = null;
+  try { els = doc.querySelectorAll("style." + zuUiStyleClass()); } catch (e) { return; }
+  for (var i = 0; els && i < els.length; i++) {
+    var el = els[i];
+    try {
+      if (el.parentNode && typeof el.parentNode.removeChild === "function") el.parentNode.removeChild(el);
+      else if (typeof el.remove === "function") el.remove();
+    } catch (e) { }
+  }
+}
+/* 公共图标注册表：名字 → 24×24 viewBox 内部片段（线性、currentColor、线宽 1.7 由 zuIcon 统一给出；
+ * grip 自带 stroke-width 覆盖属既有特例，逐字保留）。初始内容为 05-resmon-registry 迁入的全部图标，另加 dot 兜底。 */
+var ZU_ICONS = {
+  dot: '<circle cx="12" cy="12" r="4"/>',
+  cpu: '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>',
+  memory: '<rect x="3" y="6" width="18" height="10" rx="2"/><path d="M7 10v2m5-2v2m5-2v2M6 16v3m4-3v3m4-3v3m4-3v3"/>',
+  storage: '<rect x="4" y="3" width="16" height="18" rx="3"/><circle cx="12" cy="10" r="3"/><path d="m14 12-3 4m-3 2h.01m4 0h.01"/>',
+  network: '<path d="M7 3v18m-4-4 4 4 4-4m6 4V3m-4 4 4-4 4 4"/>',
+  diskIo: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 2 4 3 8 3s8-1 8-3V5M4 12v7c0 2 4 3 8 3s8-1 8-3v-7"/>',
+  gpu: '<rect x="3" y="5" width="18" height="13" rx="2"/><circle cx="9" cy="11.5" r="3"/><circle cx="16" cy="11.5" r="3"/><path d="M7 18v3m4-3v3m4-3v3"/>',
+  temperature: '<path d="M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0zM12 8v9"/><circle cx="12" cy="18" r="1"/>',
+  battery: '<rect x="3" y="6" width="16" height="12" rx="2"/><path d="M21 10v4M6 9h9v6H6z"/>',
+  processes: '<path d="m12 3 9 5-9 5-9-5 9-5zm-9 9 9 5 9-5m-18 4 9 5 9-5"/>',
+  uptime: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  performance: '<path d="M2 12h5l3-7 4 14 3-7h5"/>',
+  activity: '<path d="M2 12h5l3-7 4 14 3-7h5"/>',
+  monitor: '<rect x="3" y="3" width="18" height="13" rx="2"/><path d="M12 16v4m-5 1h10"/>',
+  app: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 8h18M7 5.5h.01m3 0h.01"/>',
+  puzzle: '<path d="M3 9V4h6a3 3 0 1 1 6 0h6v6a3 3 0 1 0 0 6v5h-6a3 3 0 1 0-6 0H3v-6a3 3 0 1 0 0-6z"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M10 2h4l1 3 3 1 3 3-2 3 1 3-3 3-3-1-2 4-4-1-1-3-3-1-2-3 2-3-1-3 3-3 3 1z"/>',
+  down: '<path d="m6 9 6 6 6-6"/>', up: '<path d="m6 15 6-6 6 6"/>',
+  left: '<path d="m15 6-6 6 6 6"/>', right: '<path d="m9 6 6 6-6 6"/>',
+  warning: '<path d="M12 3 2 21h20L12 3zm0 6v5m0 3h.01"/>',
+  pin: '<path d="M9 3h6l-1 7 4 4v2H6v-2l4-4-1-7zm3 13v6"/>',
+  download: '<path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/>',
+  refresh: '<path d="M20 8a8 8 0 1 0 0 8M20 3v5h-5"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
+  x: '<path d="m6 6 12 12M6 18 18 6"/>', check: '<path d="m5 12 4 4L19 6"/>',
+  grip: '<path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01" stroke-width="3"/>',
+  layout: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18m-9 0v12"/>',
+  wrench: '<path d="M14 6a6 6 0 0 0-8 8L2 18l4 4 4-4a6 6 0 0 0 8-8l-4 4-4-4z"/>',
+  zap: '<path d="m13 2-9 12h7l-1 8 10-12h-7z"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
+  panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
+  search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>'
+};
+function zuIconBody(name) {
+  return ZU_ICONS[name] || ZU_ICONS.dot;
+}
+function zuIcon(name, size, cls) {
+  var s = typeof size === "number" && isFinite(size) && size > 0 ? size : 14;
+  var c = cls ? String(cls).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;") : "";
+  return '<svg class="zu-ico' + (c ? " " + c : "") + '" width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + zuIconBody(name) + "</svg>";
+}
+function zuZ(level) {
+  var v = ZU_TOKENS.z["z-" + level];
+  return v == null ? "" : "var(--zu-ui-z-" + level + "," + v + ")";
+}

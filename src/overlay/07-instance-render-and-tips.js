@@ -1135,7 +1135,11 @@
        * 同款，置顶徽标解释原因、格面数值不动；成功帧不带该字段，徽标自然消失。tooltip 是纯文本
        * （无 \x01 前缀，经 textContent 写入），原因原文不进 HTML。 */
       if (!isMobile && d.stats_error && typeof d.stats_error === "object") {
-        it(ico('<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/>') +
+        /* 图标 body 取公共图标注册表的 warning（specs/ui-design-system.md §5：不再新增内联图标字面量）；
+           svg 外壳沿用本分片的 ico()，与相邻「远端」「不在本地库」徽标同款（线宽、尺寸 hook 一致）。
+           切片沙箱里没有 00-ui-a 注册表时回退到既有 info 图标。 */
+        it(ico(typeof ZU_ICONS !== "undefined" && ZU_ICONS && ZU_ICONS.warning ? ZU_ICONS.warning
+                : '<circle cx="12" cy="12" r="9"/><path d="M12 16h.01"/><path d="M12 8h.01"/>') +
           '<span class="dim">' + L("用量查询失败", "usage query failed") + "</span>",
           L("用量统计查询失败：下面的 0 不是真实用量。", "The usage query failed; the zeros below are not real usage.") + "\n" +
           L("原因：", "Reason: ") + String(d.stats_error.message || "no response") + "\n" +

@@ -116,7 +116,7 @@ class PluginPackageTests(unittest.TestCase):
         # v384 增至 19；徽标线增至 20（11-model-peak-factor-badge）；v486 增 05-project-open-folder 至 21；
         # 资源中心批增至 31（05-perf-observe/patch-registry/patches + 05-resmon-registry/report/settings/
         # store/tooltip/topbar/zz-boot 共 10 个进程级分片，specs/resource-performance-center.md §3）
-        self.assertEqual(len(parts), 31)
+        self.assertEqual(len(parts), 32)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

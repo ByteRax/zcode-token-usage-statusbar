@@ -1120,6 +1120,8 @@
         var fp = effectiveQuotaProvider();
         lastQuota = (fp.indexOf("account:") === 0 && fp.indexOf("team") < 0) ? lastQuotaAll : null;
       } else lastQuota = null;
+      if (state.quotaDisplay === "floating" && typeof syncQuotaFloatSettings === "function" &&
+          panel.classList.contains("open") && activeSettingsSec() === "quota") syncQuotaFloatSettings();
       /* v12 多服务器：remote_today/remote_errors 按目标键分组，取本会话所属主机的分片；
        * 旧格式（单目标，顶层对象即 today）兜底兼容。 */
       var myTarget = p.remote_target || "";

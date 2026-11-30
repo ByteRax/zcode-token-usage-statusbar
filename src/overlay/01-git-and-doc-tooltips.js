@@ -153,13 +153,15 @@
       var selection = instances[i].getQuotaSelection && instances[i].getQuotaSelection();
       if (selection) panes[instances[i].pid] = selection;
     }
-    var sig = JSON.stringify(panes);
+    var fixedSourceId = instances.length && state.quotaEnabled && state.quotaDisplay === "floating" ? state.quotaFloatSource : "";
+    var req = { panes: panes, fixedSourceId: fixedSourceId };
+    var sig = JSON.stringify(req);
     if (sig === quotaSelectionsSig) return;
     quotaSelectionsSig = sig;
     FATAL.quotaSelections = { time: new Date().toISOString(), panes: panes };
     var queue = window.__zusagePluginRequests || [];
     for (var j = queue.length - 1; j >= 0; j--) if (queue[j].action === "quota-providers") queue.splice(j, 1);
-    pluginRequest("quota-providers", { panes: panes });
+    pluginRequest("quota-providers", req);
   }
   function refreshWants() {
     try {
@@ -326,7 +328,10 @@
         ".zusage-quota-tip .qt-cur{color:var(--color-tooltip-foreground,#fafafa);font-weight:600}" +
         ".zusage-quota-tip .qt-warn{color:#f5b944}" +
         '.zusage-quota-tip .qt-note{margin-top:8px;padding-top:7px;border-top:1px solid var(--color-popover-border,var(--color-border,transparent));color:var(--color-tooltip-tag-foreground,#a6a6a6);overflow-wrap:anywhere}</style>';
-    var rem = state.quotaRemain === 1;   // v251 显示口径跟随 ⚙「显示剩余额度」：剩余% 打头（与 chip 面同口径）
+    var rem = d.floating || state.quotaRemain === 1;
+    if (d.mode.kind === "unavailable") {
+      return css + '<div class="qt-h">' + esc(d.title) + '</div><div class="qt-note">' + esc(d.mode.aria) + "</div>";
+    }
     /* 其余启用源的摘要：主源分支与 info 分支共用——主源不可展示（未配置/不支持）时，
      * 后台源（如火山方舟 AK/SK）可能已查询成功，不应被 info 提前 return 吞掉（issue #261）。 */
     var otherSourcesRow = function () {
@@ -426,8 +431,9 @@
     if (err) foot += (foot ? " · " : "") + '<span class="qt-warn">⚠ ' + err + "</span>";
     out += '<div class="qt-note">' + (foot ? foot + "<br>" : "") +
       (isBalance
-        ? L("余额属于当前供应商账号或 API Key，不是单模型独享。点击 chip 立即刷新。", "Balance belongs to the provider account or API key, not one model. Click the chip to refresh.")
-        : L("套餐池为账号级：同账号所有模型共用，不是单个模型独享。点击 chip 立即刷新。", "The pool is account-level: shared by every model on this account, not per model. Click the chip to refresh.")) + "</div>";
+        ? L("余额属于当前供应商账号或 API Key，不是单模型独享。", "Balance belongs to the provider account or API key, not one model.")
+        : L("套餐池为账号级：同账号所有模型共用，不是单个模型独享。", "The pool is account-level: shared by every model on this account, not per model.")) +
+      (d.floating ? L(" 点击 ↻ 立即刷新。", " Click ↻ to refresh.") : L("点击 chip 立即刷新。", " Click the chip to refresh.")) + "</div>";
     return out;
   }
   function showQuotaTip(el) {
