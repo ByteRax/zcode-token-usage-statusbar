@@ -85,6 +85,7 @@
        * 推送会被去重——不在这里重绘，切走再切回会停在旧的冻结序，直到下一次额度状态变化才纠正。 */
       if (state.settingsSec === "quota" && typeof syncQuotaSources === "function") {
         try { syncQuotaSources(); } catch (eSecSrc) { try { window.__zusageDiag.quotaSrcErr = String((eSecSrc && eSecSrc.stack) || eSecSrc); } catch (_) { } }
+        if (typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
       }
     }
     function canStartEnhanceTest() {
@@ -1599,6 +1600,55 @@
      * typeof 守卫调用（本函数区会被测试单独切片进隔离 VM）。 */
     var srcOrder = null;
     function srcOrderReset() { srcOrder = null; }
+    function syncQuotaFloatSettings() {
+      var display = panel.querySelector(".zu-quota-display");
+      var style = panel.querySelector(".zu-quota-float-style");
+      var source = panel.querySelector(".zu-quota-float-source");
+      if (!display || !style || !source) return;
+      var floating = state.quotaDisplay === "floating";
+      display.value = state.quotaDisplay;
+      style.value = state.quotaFloatStyle;
+      style.disabled = source.disabled = !floating;
+      var remain = panel.querySelector(".zu-quota-remain");
+      if (remain) remain.disabled = floating;
+      if (!floating) return;
+
+      var entries = lastQuotaAll && lastQuotaAll.sources || {};
+      var configured = new Map((state.quotaSources || []).map(function (meta) { return [meta.id, meta]; }));
+      var knownPlans = ["bigmodel", "zai", "bigmodel-team", "zai-team", "zcode-start"];
+      var configuredBare = new Set();
+      configured.forEach(function (meta, id) {
+        if (meta.status !== "disabled" && meta.enabled === true &&
+            ((meta.keyConfigured === true && meta.keySource !== "provider_config") || knownPlans.indexOf(id) >= 0)) configuredBare.add(id);
+      });
+      var ids = new Set(Object.keys(entries));
+      configuredBare.forEach(function (id) { ids.add(id); });
+      var hasSelected = !state.quotaFloatSource;
+      var options = '<option value="">' + L("跟随当前套餐", "Follow current plan") + '</option>';
+      Array.from(ids).sort().forEach(function (id) {
+        var entry = entries[id];
+        var meta = configured.get(id.split(":")[0]);
+        if ((meta && meta.status === "disabled") || (entry && entry.status === "disabled")) return;
+        var usable = entry && entry.status !== "not_configured" && entry.status !== "unsupported" &&
+          (entry.busy || (entry.balance && Number.isFinite(entry.balance.amount)) ||
+            (entry.quotaSummary && Number.isFinite(entry.quotaSummary.remaining)) || quotaSegs(entry).length);
+        if (!usable && !configuredBare.has(id)) return;
+        if (id === state.quotaFloatSource) hasSelected = true;
+        options += '<option value="' + mEsc(id) + '">' + mEsc(quotaFloatSourceLabel(id, entry)) + '</option>';
+      });
+      if (!hasSelected) {
+        var fixed = state.quotaFloatSource;
+        var fixedMeta = configured.get(fixed.split(":")[0]);
+        var pending = (!fixedMeta || fixedMeta.status !== "disabled") && entries[fixed] && entries[fixed].status === "idle";
+        options += '<option disabled value="' + mEsc(fixed) + '">' + mEsc(quotaFloatSourceLabel(fixed, entries[fixed])) +
+          ' · ' + (pending ? L("查询中", "Checking") : L("暂不可用", "Unavailable")) + '</option>';
+      }
+      if (source.__zuQuotaOptions !== options) {
+        source.__zuQuotaOptions = options;
+        source.innerHTML = options;
+      }
+      if (source.value !== state.quotaFloatSource) source.value = state.quotaFloatSource;
+    }
     /* 源列表按推送状态增量重建（JSON 签名没变不重绘，避免打断正在输入的凭据框） */
     function syncQuotaSources() {
       var box = panel.querySelector(".zu-src-list");
@@ -1613,6 +1663,7 @@
        * typeof 守卫：本函数与 activeSettingsSec 会被单独切片进隔离 VM。 */
       var shown = false;
       try { shown = !!(panel.classList && panel.classList.contains("open")) && (typeof activeSettingsSec !== "function" || activeSettingsSec() === "quota"); } catch (eShown) { shown = false; }
+      if (shown && state.quotaDisplay === "floating" && typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
       var frozen = shown && typeof srcOrder !== "undefined" ? srcOrder : null;
       var ids = list.map(function (sv) { return String(sv.id); });
       if (frozen && frozen.length === ids.length && ids.every(function (id) { return frozen.indexOf(id) !== -1; })) {
@@ -2148,6 +2199,7 @@
       if (devKeepTipBox) devKeepTipBox.checked = !!state.devKeepTip;
       var qrBox = panel.querySelector(".zu-quota-remain");
       if (qrBox) qrBox.checked = !!state.quotaRemain;
+      if (typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
       if (typeof epReconcile === "function") epReconcile(state.pluginUpdate && state.pluginUpdate.enhanceProvider);
       if (typeof epSyncDirtyStatus === "function") epSyncDirtyStatus();
       if (typeof zuRotatorSyncPanel === "function") zuRotatorSyncPanel(panel);
@@ -3020,6 +3072,24 @@
         }
         state.cost = nextCost;
         persist();
+        renderAll(false);
+        return;
+      }
+      if (t2.classList.contains("zu-quota-select")) {
+        if (t2.classList.contains("zu-quota-display")) {
+          state.quotaDisplay = t2.value === "floating" ? "floating" : "inline";
+          lsSet(LS.quotaDisplay, state.quotaDisplay);
+        } else if (t2.classList.contains("zu-quota-float-style")) {
+          state.quotaFloatStyle = t2.value === "bar" || t2.value === "segments" ? t2.value : "battery";
+          lsSet(LS.quotaFloatStyle, state.quotaFloatStyle);
+        } else if (t2.classList.contains("zu-quota-float-source")) {
+          var choice = t2.options[t2.selectedIndex];
+          if (!choice || choice.disabled) return;
+          state.quotaFloatSource = choice.value;
+          lsSet(LS.quotaFloatSource, state.quotaFloatSource);
+        }
+        syncQuotaFloatSettings();
+        if (typeof reportQuotaSelections === "function") reportQuotaSelections();
         renderAll(false);
         return;
       }
