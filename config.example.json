@@ -8,6 +8,13 @@
   "quota_enabled": true,
   "reset_badge_enabled": true,
   "enhance_enabled": true,
+  "enhance_context": {
+    "enabled": false,
+    "turns": 3,
+    "maxChars": 12000,
+    "allowFallback": false,
+    "grants": {}
+  },
   "insights_entry_enabled": true,
   "auto_compact_patch": true,
   "plugin_auto_update": true,
