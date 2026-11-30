@@ -14339,8 +14339,8 @@ function zuPatchTeardownDispose() {
     if (!pk) return;
     try {
       if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); zuPicoPkClose(); return; }
-      /* 搜索框等输入控件的按键原样放行（光标移动/行首尾/IME），只保留 Escape 与 Tab 圈
-       * （R1 Reviewer C-MAJOR2：曾全局 preventDefault 劫持输入框方向键）。 */
+      /* 搜索框等输入控件的按键原样放行（光标移动/行首尾/IME/Tab 出走），仅 Escape 已在
+       * 上方拦截（R1 Reviewer C-MAJOR2：曾全局 preventDefault 劫持输入框方向键）。 */
       var t = e.target;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
       if (e.key === "Tab" && pk.card) {
@@ -14784,8 +14784,6 @@ function zuPatchTeardownDispose() {
       else { zuPicoTickStop(); zuPicoRestoreAll(); }
       try { if (typeof zuPicoUiSyncSettings === "function") zuPicoUiSyncSettings(); } catch (e) { }
     });
-    /* typeof 守卫：切片沙箱（overlay-status-rotator 等夹具）不含 pluginRequest 桩——
-     * 缺它时功能静默休眠（等价旧主进程降级），绝不因探测打断所在切片求值。 */
     /* typeof 守卫：切片沙箱（overlay-status-rotator 等夹具）不含 pluginRequest 桩——
      * 缺它时功能静默休眠（等价旧主进程降级），绝不因探测打断所在切片求值。
      * 变异验证：删除守卫 → rotator 套件 53 例红（ReferenceError，M9 击杀）。 */
