@@ -1709,10 +1709,12 @@ test('v347 source contracts: zero queries/listeners/timers in the surface sync, 
   assert.ok(css.indexOf('.zu-rot-livetip:hover::after{content:attr(data-tip)') >= 0, 'CSS-only tooltip rule present');
   assert.ok(/\.zu-rot-livetip:hover::after\{[^}]*pointer-events:none/.test(css), 'pseudo-element never traps the pointer');
   assert.ok(!/\.zu-rot-livetip[^{]*\{[^}]*animation/.test(css), 'no animation on the bubble (rule 17 ⑤)');
-  /* v348 用户实报两连：文字隐形=text-fill-color 透明继承；样式=宿主原生 TooltipContent 视格（无阴影） */
-  assert.ok(/\.zu-rot-livetip:hover::after\{[^}]*-webkit-text-fill-color:var\(--color-tooltip-foreground/.test(css), 'text-fill-color reset defeats the gradient-label transparent inheritance');
-  assert.ok(/\.zu-rot-livetip:hover::after\{[^}]*background:var\(--color-tooltip,/.test(css), 'system tooltip background (bg-tooltip)');
-  assert.ok(/\.zu-rot-livetip:hover::after\{[^}]*border:1px solid var\(--color-border,/.test(css), 'system tooltip border (border-border)');
+  /* v348 用户实报两连：文字隐形=text-fill-color 透明继承；样式=宿主原生 TooltipContent 规格与宿主变量绑定不变；
+   * v509 起三条颜色声明外层包了设计 Token（var(--zu-ui-…, …)），内层宿主变量仍是断言对象——允许一层可选 Token 包装 */
+  const TOK = 'var\\((?:--zu-ui-[a-z0-9-]+,)?var\\(';
+  assert.ok(new RegExp('\\.zu-rot-livetip:hover::after\\{[^}]*-webkit-text-fill-color:' + TOK + '--color-tooltip-foreground').test(css), 'text-fill-color reset defeats the gradient-label transparent inheritance');
+  assert.ok(new RegExp('\\.zu-rot-livetip:hover::after\\{[^}]*background:' + TOK + '--color-tooltip,').test(css), 'system tooltip background (bg-tooltip)');
+  assert.ok(new RegExp('\\.zu-rot-livetip:hover::after\\{[^}]*border:1px solid ' + TOK + '--color-border,').test(css), 'system tooltip border (border-border)');
   assert.ok(!/\.zu-rot-livetip:hover::after\{[^}]*box-shadow/.test(css), 'no shadow on the bubble (native TooltipContent has none)');
 });
 

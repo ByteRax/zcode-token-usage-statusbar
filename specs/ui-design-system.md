@@ -1,0 +1,183 @@
+# UI 设计系统（ZCodeBox Design System 1.0）
+
+状态：Phase 1 起逐步落地；本文件是**已实现**契约的事实源，未实现部分在「分期与迁移状态」里明示，不提前写成现状。
+适用范围：桌面浮层（`src/overlay/*.js` → `overlay.js`）、原生扩展两页（`extension-view-*.js`）、WorkBuddy（`wb-overlay.cjs`）、移动远控复用 UI（`src/mobile/`）与宿主集成节点（chip、原生按钮增强、资源顶栏、项目菜单项）。
+与既有规格的关系：本文件只定义**公共语义层与公共原语**；各组件的尺寸、断点、迟滞、状态机、颜色阈值仍以各自规格为准（`stat-tooltip-responsive.md`、`speed-chip-stable-slot.md`、`quota-chip-responsive.md`、`speed-tooltip-v3.md`、`resource-performance-center.md`、`mobile-unified-overlay.md` 等）。冲突时以组件规格为准并在此登记为已知例外。
+
+## 目标与不变量
+
+目标：把分散在各分片的颜色、字号、圆角、阴影、图标、层级字面量收敛为**同一套语义名**，让桌面、扩展页、WorkBuddy、移动端在相同语义下呈现一致观感，并用静态棘轮阻止新增散落字面量。
+
+不变量（任何一期都不得破坏）：
+
+- **统一的是语义，不是像素**。不强求所有组件同高同宽同边框；统计卡 540/600/600/760、工具 450、子代理 680、速度格 6.6em、额度 L0–L3I、Git 展开测量、资源顶栏折叠等既有尺寸与算法逐项保留。
+- **三套颜色语义互相独立**：状态阈值色、速率十档色（`TPS_BANDS`）、模型/项目稳定分类色不并入语义 Token，不改阈值与类名。
+- **宿主优先**：桌面端 Token 一律映射宿主 `--color-*` / `--text-ui-*` / `--font-*` / `--radius-*` / `--shadow-*`；宿主没有的（间距、focus ring、muted）才由本系统定义。不发明宿主不存在的变量名。
+- **无全局污染**：Token 只定义在插件自有根节点上，不写 `:root` / `body` / 宿主类；每个 document、每个注入代际只有一份 Token 样式表，旧代清理时只删自己拥有的节点。
+- **回退值即移动端的真实值**：移动远控页与扩展沙箱页读不到宿主变量，渲染的就是回退值；回退值必须在这些环境单独核对。
+- **零新增运行时依赖**，不新增常驻定时器 / scroll / resize / ResizeObserver；热路径不做额外工作。
+- 数字格式、统计口径、协议、配置键、默认值一律不变。
+
+## 1. 宿主事实（ZCode 4.0.0，2026-11-30 实测）
+
+- 主题：渲染端切 `html` 的类，深色 `dark` + `theme-zai-dark`，浅色 `theme-zai-light`（`packages/ui/src/useTheme.ts` 的 `applyTheme`）。
+- 运行时自定义属性 487 个：`--color-*` 345、`--text-*` 26、`--radius-*` 7、`--shadow-*` 5、`--font-*` 6、`--font-weight-*` 4、`--ui-font-size` 1；**没有 spacing 变量，没有 `--color-ring`，没有 `--color-muted`**。
+- `--ui-font-size` 由宿主设置页写在 `html` 内联样式，范围 12–20px，默认 14px；`--text-ui-*` 全部随之联动（2xs −5、xs −4、sm −2、caption −1、base 0、lg +2、xl +4）。
+- 原生控件：按钮族高 28px、字号 14px、圆角 8px（`--radius-lg`）、1px 透明边框、无阴影；composer 输入 14/20。
+- 宿主层级：`z-10`、`z-20`（composer 外壳）、`9999`（toast）、`2147483647`（验证码容器）；100–9998 之间为空。
+- 各端主题来源不同：桌面浮层与宿主同文档，变量可达；扩展两页在沙箱里读不到宿主变量（`window.zcode.hostContext.theme` + `html[data-theme]` 分支 + 硬编码回退）；WorkBuddy 无主题检测、写死深色；移动远控页无宿主变量、无深浅切换。
+
+宿主升级后以上事实须重新核验（见「维护」）。
+
+## 2. 语义 Token
+
+### 2.1 命名
+
+统一前缀 `--zu-ui-`，避开既有实例级几何变量（`--zu-pill-*`、`--zu-hm-*`、`--zu-sv-left-width`、`--zu-settings-height`、`--zu-rc-*`、`--zu3-cols`）。
+
+| 族 | 前缀 | 取值来源 |
+|---|---|---|
+| 颜色 | `--zu-ui-c-*` | `var(--color-*, 深色回退值)` |
+| 字号 | `--zu-ui-fs-*` | `var(--text-ui-*, calc(var(--ui-font-size,14px) ± Npx))` |
+| 字族 / 字重 / 行高 | 不设中间 Token | 直接引用宿主 `--font-sans` / `--font-mono` / `--font-weight-*`（宿主变量名已是语义名，中间层只增加一层间接） |
+| 间距 | `--zu-ui-sp-*` | 宿主无对应变量，本系统定义的 px 常量 |
+| 圆角 | `--zu-ui-r-*` | `var(--radius-*, 回退值)` |
+| 阴影 | `--zu-ui-sh-*` | 插件既有浮层阴影值 |
+| 动效 | `--zu-ui-dur-*`、`--zu-ui-ease` | 本系统定义；`prefers-reduced-motion` 仍由既有规则处理 |
+| 层级 | `--zu-ui-z-*` | §4 的七级语义值 |
+
+### 2.2 颜色语义
+
+注册表 `ZU_TOKENS.color` 是唯一事实源；每一项是 `{host: "宿主变量名或 null", fallback: "深色回退值"}`。
+
+| Token | 宿主变量 | 语义 |
+|---|---|---|
+| `--zu-ui-c-bg` | `--color-background` | 页面底 |
+| `--zu-ui-c-surface` | `--color-card` | 卡片 / 弹层底 |
+| `--zu-ui-c-surface-alt` | `--color-popover` | 浮层 / 下拉底 |
+| `--zu-ui-c-surface-hover` | `--color-hover` | 悬停底 |
+| `--zu-ui-c-surface-active` | `--color-menu-hover` | 菜单项 / 选中悬停底 |
+| `--zu-ui-c-text` | `--color-foreground` | 主文字 |
+| `--zu-ui-c-text-subtle` | `--color-foreground-subtle` | 次要文字 |
+| `--zu-ui-c-text-faint` | `--color-foreground-subtlest` | 最弱文字 / 占位 |
+| `--zu-ui-c-text-inverse` | `--color-foreground-inverse` | 反色文字 |
+| `--zu-ui-c-border` | `--color-border` | 边框 |
+| `--zu-ui-c-border-hover` | `--color-border-hover` | 边框悬停 |
+| `--zu-ui-c-input` | `--color-input` | 输入底 |
+| `--zu-ui-c-input-border` | `--color-input-border` | 输入边框 |
+| `--zu-ui-c-focus` | `--color-input-border-focused` | 焦点边（宿主无 ring，用它） |
+| `--zu-ui-c-primary` | `--color-primary` | 主操作底 |
+| `--zu-ui-c-on-primary` | `--color-primary-foreground` | 主操作上的文字 |
+| `--zu-ui-c-success` | `--color-success` | 成功状态 |
+| `--zu-ui-c-warning` | `--color-warning` | 警示状态 |
+| `--zu-ui-c-danger` | `--color-destructive` | 危险 / 错误状态 |
+| `--zu-ui-c-accent` | `--color-brand` | 强调色 |
+| `--zu-ui-c-tooltip-bg` | `--color-tooltip` | tooltip 底 |
+| `--zu-ui-c-tooltip-text` | `--color-tooltip-foreground` | tooltip 文字 |
+| `--zu-ui-c-tooltip-tag-text` | `--color-tooltip-tag-foreground` | tooltip 内标签文字 |
+| `--zu-ui-c-chart-1 … -chart-6` | `--color-usage-chart-1 … -6` | 图表序列色（非业务分类色）；宿主 ZCode 4.0.0 只定义了 6 个 |
+
+约定：
+
+- 回退值取**宿主深色主题的权威值**（不是历史源码里五花八门的旧回退值）；具体值写在注册表里，本表不重复。
+- 宿主不存在的变量不得出现：源码里既有的 `var(--color-error, …)` 一律按 `--zu-ui-c-danger` 理解，迁移时改掉。
+- 状态色只用于**状态语义**（成功 / 警示 / 危险），不代替速率档位色、上下文档位色等业务色。
+
+### 2.3 字体、间距、圆角、阴影、动效
+
+- 字号只引用宿主：`--zu-ui-fs-2xs/xs/sm/caption/base/lg/xl` ← `--text-ui-*`，回退 `calc(var(--ui-font-size,14px) ± Npx)`。禁止用统一缩小字号解决溢出。
+- 字族、字重、行高不设中间 Token：字族直接写 `var(--font-sans, <既有回退栈>)` / `var(--font-mono, <既有回退栈>)`，保留既有回退栈与 `tabular-nums` 约定（见 `.zcode/rules/overlay-ui.md`）；字重直接引用 `--font-weight-*`。
+- 间距：`--zu-ui-sp-1 … -8` = 4 / 6 / 8 / 10 / 12 / 16 / 20 / 24px。只供**新写的公共原语**使用；既有组件的间距不机械替换。
+- 圆角：`--zu-ui-r-sm/md/lg/xl` ← `--radius-sm/md/lg/xl`。既有组件特例圆角（tooltip 10px、面板 12px 等）保持原值并登记为例外。
+- 阴影：`--zu-ui-sh-popover`、`--zu-ui-sh-panel` 取插件现行浮层阴影值。
+- 动效：`--zu-ui-dur-fast/base/slow` = 120 / 180 / 240ms，`--zu-ui-ease`；`prefers-reduced-motion` 下的降级沿用各组件既有规则，不新增常驻动效。
+
+## 3. 作用域、注入与代际
+
+- Token 样式表由 `zuUiTokensCss()` 生成，选择器是**插件自有根节点清单** `ZU_UI_ROOTS`（类名数组，纯数据），每个根上定义全部 `--zu-ui-*` 变量；根的后代自动继承。条根、设置面板、各 tooltip 根、弹框根、挂在宿主 DOM 里的 chip 与增强元素都必须在清单里。
+- 清单与两条既有登记处保持同步：`06` 分片的 `-webkit-app-region:no-drag` 联合规则（body 级浮层根）、`00` 分片的启动自清选择器。新增 body 级浮层根时三处一起登记（`tests/overlay-settings.test.cjs` 的 no-drag 双断言、`AntiReworkContractTests` 的四处对称校验同样适用）。
+- 每个 document 每代一份：`<style class="zu-ui-style">`，已存在则不重复注入。注入点由既有启动链显式调用（不在分片顶层产生副作用）；`00` 分片的启动自清**另起新语句**清理 `.zu-ui-style`，不改写既有清理行。
+- 不写 `:root` / `body` / 宿主类；不修改任何宿主节点的 style。
+- 主题、字号切换由宿主变量驱动，无需监听；移动端与扩展页通过各端嵌入片段得到同名 Token（§6）。
+
+## 4. z-index 语义阶梯
+
+七级语义，值以**现行已验收契约**为准，本设计系统只命名、不调值：
+
+| 级 | Token | 现值 | 现有归属 |
+|---|---|---|---|
+| base | `--zu-ui-z-base` | 1 | sticky 表头、pin 标记 |
+| sticky | `--zu-ui-z-sticky` | 20 | 与宿主 composer 外壳同级 |
+| bar | `--zu-ui-z-bar` | 50 | body 级 fixed 兜底状态条 |
+| dropdown | `--zu-ui-z-dropdown` | 2147483000 | 资源中心菜单、WorkBuddy 兜底条 |
+| popover | `--zu-ui-z-popover` | 2147483646 | 插件 tooltip 家族、`···` 面板、rotator 气泡 |
+| modal | `--zu-ui-z-modal` | 2147483647 | 模态弹框、设置面板、det 错误横幅、fxTip / ctxBkdTip |
+| tooltip | `--zu-ui-z-tooltip` | 2147483646 | 同 popover 级；须恒不高于同代 modal |
+
+规则：新增或改写的层级声明必须引用 Token（带同值回退）；既有裸字面量进入静态棘轮基线，逐期收敛。宿主原生菜单 / hover-card / 模态的真实层级未在 Phase 0 打开实测（禁输入事件），列为待测项，实测前**不**调整任何现值。
+
+## 5. 图标
+
+- 注册表 `ZU_ICONS`：名字 → 24×24 viewBox 内部片段（线性、`currentColor`、线宽 1.7）。只接受注册名；缺失名回退固定的 `dot` 图标并可被测试断言。
+- 工厂 `zuIcon(name, size, cls)`：输出 `<svg class="zu-ico …" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">`；`cls` 经转义；尺寸阶梯 12 / 14 / 16 / 20。不注入任意 SVG 或属性。
+- 图标按钮必须有独立可访问名称（`aria-label` 或可见文字）；装饰图标 `aria-hidden`。
+- 例外（保持原样并登记）：品牌 / 特殊填充图标、业务动画、用户皮肤图标、克隆宿主 lucide 的菜单项（`05-project-open-folder.js`）。资源中心 `ZU_RC_ICONS` 收敛为 `ZU_ICONS` 的别名视图，**渲染结果逐字节不变**。
+
+## 6. 跨端适配
+
+Phase 1 只落地桌面与契约；跨端在 Phase 2 完成，方式二选一（审计后定，不并行）：
+
+1. **开发期注册表 + 生成器**：从 `ZU_TOKENS` 生成各端兼容的嵌入片段（扩展页的 `html[data-theme]` 双套、WorkBuddy 的深色单套、移动端随桌面产物），纳入 `sync_* --check` 与生成物测试；
+2. **各端小适配器 + 静态契约对比**：各端手写同名 Token，测试比对名称集合、语义与格式化黄金样本。
+
+两种方式都不得引入外部运行时依赖、跨宿主网络读取或让发布包缺文件。WorkBuddy 的主题检测属于新功能，不在本设计系统范围内擅自新增。
+
+## 7. 静态棘轮
+
+`scripts/check_ui_consistency.py`（Python 标准库，3.8+）扫描生产源里的 CSS 字符串、HTML/SVG 模板与动态样式写入；生成物只做漂移检测、不重复计数。
+
+扫描面：`src/overlay/*.js`、`plugins/zcode-token-usage-statusbar/extension-view-*.js`（内容是 HTML）、`wb-overlay.cjs`、`src/mobile/*.js` 的自有 UI。
+
+规则（只实现能准确识别的类别，并在 checker 文档里写明盲区）：
+
+| 规则 | 含义 | 合法例外 |
+|---|---|---|
+| `raw-color` | CSS 声明值里的 hex / `rgb()` / `hsl()` 字面量 | 位于 `var(--x, 回退值)` 回退位置；Token 注册表本身；业务色字典 |
+| `font-size-raw` | `font-size:` 值未引用 `--ui-font-size` / `--text-ui-*` / `--zu-ui-fs-*` | 受控媒体断点、SVG 坐标等非文字用途 |
+| `font-family-hardcoded` | `font-family:` 值未引用 `--font-sans` / `--font-mono` | Token 注册表本身 |
+| `z-index-raw-high` | `z-index:` 值 ≥ 1000 的裸字面量 | Token 定义行 |
+| `inline-svg` | 模板里直接出现 `<svg` | §5 登记的例外 |
+| `root-selector` | 插件写入的 CSS 以 `:root` / `html` / `body` 为直接选择器 | 自有 HTML 文档（扩展页）的 `:root` |
+
+逃逸防护：`src/overlay/` 与 `src/mobile/` 是**排他目录**（只应含被扫的分片）；目录里出现任何未被扫描的常规文件（如 `notes.txt`、`*.bak`、子目录里的文件）时，`--check`、`--update-baseline`、`--write-baseline` 一律失败——把违规挪进未扫文件不算收敛。extension 面所在目录还装着其它插件文件，不作排他目录。
+
+棘轮语义：基线 `scripts/ui_consistency_baseline.json` 记录 schema、基线 SHA、规则版本、每端 / 文件 / 规则的计数与**逐条稳定指纹**（不含行号）。`--check` 默认只读：任何不在基线里的新指纹即失败；不允许「别处减少抵消新增」、不允许移到未扫文件来逃避、不允许整文件白名单；删除 / 重命名路径须迁移指纹且不得因此获得新额度。`--update-baseline` 默认只能收敛；规则升级导致计数变化时须在旧基线 SHA 与候选树上双跑并报告差值，经独立 review 后才能重置。基线与 checker 的每次变更都需独立 reviewer。
+
+## 8. 验收
+
+每个消费 Token 的表面在真实 Electron（隔离第二实例，加载被测 SHA）上验证：
+
+- 深 / 浅主题切换、`--ui-font-size` 14 与 16：无闪白、无残留旧代样式表、宿主 DOM 的 computed style 不变。
+- Token 样式表每 document 恰一份；热重载后旧代节点被清、新代重建；`document.querySelectorAll(".zu-ui-style").length === 1`。
+- 迁移到 Token 的元素 computed 值等于对应宿主变量值（深色下）；夹具（无宿主变量）下等于注册表回退值。
+- 图标：渲染结果与迁移前逐字节一致；缺失名回退可断言。
+- 速率十档、状态阈值、模型分类色的既有测试逐项不变。
+- 静态棘轮反绕过单测：增长 / 抵消 / 重命名 / 移端 / 注释误报 / 白名单扩大 / 规则升级 / 输出稳定。
+
+## 9. 分期与迁移状态
+
+| 期 | 内容 | 状态 |
+|---|---|---|
+| Phase 1 | 本规格；`00-ui-a-tokens-and-icons.js`（注册表、Token 样式表、`ZU_ICONS` / `zuIcon`、层级 Token）；静态棘轮 checker 与基线；代表消费者（资源中心图标字典、资源顶栏轨道、rotator 气泡）迁移 | 实施中，以 PR 为准 |
+| Phase 2 | `00-ui-b-primitives.js` 公共原语、格式化兼容层、浮层 owner 契约、图表非业务样式、跨端适配与格式 golden | 未开始 |
+| Phase 3 | Chip / 设置 / 现有记录弹框的公共视觉语义 | 未开始 |
+| Phase 4 | 同源 UI Lab、视觉回归、规则固化 | 未开始 |
+
+迁移率按 UI 库存的适用条目计（排除 N/A），不以文件数或样式命中数冒充。未迁移的可接受业务差异在此登记理由。
+
+## 10. 维护
+
+- 改 UI 前先查本规格与 `ZU_TOKENS` / `ZU_ICONS`；新增颜色 / 字号 / 层级先加 Token 再消费。
+- 宿主升级后重新核验 §1（主题类、变量清单、控件度量、层级），差异更新注册表的 `host` 映射与回退值。
+- 新增 body 级浮层根：`ZU_UI_ROOTS`、no-drag 联合规则、启动自清三处同步。
+- 新增规则或调整基线：先在基线 SHA 与候选树双跑，独立 review 后由维护者显式更新。

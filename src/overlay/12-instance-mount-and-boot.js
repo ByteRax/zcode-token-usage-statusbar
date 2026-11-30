@@ -1494,6 +1494,8 @@
       },
     };
     instances.push(api);
+    /* v509：设计 Token 样式表每 document 每代一份（specs/ui-design-system.md §3）；00-ui-a 分片缺席的切片沙箱直接跳过 */
+    try { if (typeof zuUiEnsureStyle === "function") zuUiEnsureStyle(document); } catch (e) { }
     applyBarTheme();
     refreshWants();
     return api;
