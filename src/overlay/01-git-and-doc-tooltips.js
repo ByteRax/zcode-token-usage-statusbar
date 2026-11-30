@@ -61,6 +61,9 @@
     if (s && typeof s.restartNotice === "boolean") state.restartNotice = s.restartNotice;   // v159（issue #139）
     if (s && s.enginePatch && typeof s.enginePatch === "object") state.enginePatch = s.enginePatch;   // v179：⚙ 状态行与 hover 阈值行的数据源
     if (s && Array.isArray(s.quotaSources)) state.quotaSources = s.quotaSources;   // v95：chip 门控随主进程真值（heavy 对账点内生效）
+    /* 套餐额度消耗明细：能力标记 + 偏好真值随插件状态下发；缺标记 = 旧主进程没有 quota-detail-* 分支 */
+    state.quotaDetail = s && s.quotaDetail && typeof s.quotaDetail === "object" && s.quotaDetail.supported === true
+      ? s.quotaDetail : { supported: false };
     scanRateLines();
     instances.forEach(function (inst) { inst.syncUpdate(); });
   };

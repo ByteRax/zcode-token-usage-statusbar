@@ -2785,6 +2785,104 @@
         showCtxBkdTip(ctxBkdTipFor);
       }
     }
+    /* ---------- 套餐额度消耗明细（specs/quota-usage-details.md）：实例 → 弹框的桥接对象 ----------
+     * 惰性建一次（入口对账与设置共用）。身份闸与逐问富文本同源（zuRichIdentity）：只认已验证的本地
+     * scope，远端 / 带工作区身份 / 侧聊无 scope / 移动端一律不挂入口、不出本机明细。 */
+    var zuQdIoObj = null;
+    function zuQdCanUse() {
+      try {
+        if (inactive()) return false;
+        if (typeof mobileMode !== "undefined" && mobileMode) return false;
+        return !!(typeof zuRichIdentity === "function" && api && zuRichIdentity(api));
+      } catch (e) { return false; }
+    }
+    function zuQdDownload(name, text, mime) {
+      try {
+        if (typeof Blob === "undefined" || typeof URL === "undefined" || !URL.createObjectURL) return false;
+        var url = URL.createObjectURL(new Blob([text], { type: mime || "text/plain;charset=utf-8" }));
+        var a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        (document.body || document.documentElement).appendChild(a);
+        a.click();
+        if (a.parentElement && a.parentElement.removeChild) a.parentElement.removeChild(a);
+        var t = setTimeout(function () { try { URL.revokeObjectURL(url); } catch (eR) { } clearTimeout(t); }, 4000);
+        if (t && typeof t.unref === "function") t.unref();
+        return true;
+      } catch (e) { return false; }
+    }
+    function zuQdIo() {
+      if (zuQdIoObj) return zuQdIoObj;
+      zuQdIoObj = {
+        canUse: zuQdCanUse,
+        prefs: function () {
+          var p = state.quotaDetail;
+          return p && typeof p === "object" && p.supported === true ? p : { supported: false };
+        },
+        request: function (action, extra) {
+          return new Promise(function (resolve, reject) {
+            if (typeof pluginRequest !== "function") { reject(new Error("bridge unavailable")); return; }
+            try {
+              pluginRequest(action, extra || {}, function (r) {
+                if (r && r.ok === false && typeof r.error === "string") reject(new Error(r.error));   // 旧主进程：unknown action
+                else resolve(r || {});
+              });
+            } catch (e) { reject(e); }
+          });
+        },
+        quota: function () { return lastQuota || null; },
+        confirm: function (title, desc, okText) {   // zuConfirm 只在确认时回调：取消靠观察弹框节点被移除
+          return new Promise(function (resolve) {
+            var settled = false, mo = null;
+            function done(v) { if (settled) return; settled = true; if (mo) { try { mo.disconnect(); } catch (e) { } } resolve(v); }
+            try {
+              if (typeof MutationObserver === "function" && document && document.body) {
+                mo = new MutationObserver(function () {
+                  var open = null;
+                  try { open = document.querySelectorAll(".zu-compact-dlg"); } catch (e) { open = null; }
+                  if (open && open.length === 0) done(false);
+                });
+                mo.observe(document.body, { childList: true });
+              }
+            } catch (e) { }
+            if (typeof zuConfirm !== "function") { done(false); return; }
+            zuConfirm(title, desc, okText, function () { done(true); });
+          });
+        },
+        copy: function (text) {
+          return new Promise(function (resolve) {
+            var nav = typeof navigator !== "undefined" ? navigator : null;
+            if (nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
+              try { nav.clipboard.writeText(String(text)).then(function () { resolve(true); }, function () { resolve(false); }); return; } catch (e) { }
+            }
+            resolve(false);
+          });
+        },
+        saveText: function (name, text, mime) { return Promise.resolve(zuQdDownload(name, text, mime)); },
+        openSettings: function () {
+          if (instanceDisposed) return;
+          try {
+            if (!panel.classList.contains("open")) gear.click();
+            if (activeSettingsSec() !== "quotaDetail") {
+              state.settingsSec = "quotaDetail";
+              persist();
+              panel.querySelectorAll(".zu-settings-section[data-sec]").forEach(function (s) { s.hidden = s.getAttribute("data-sec") !== "quotaDetail"; });
+              panel.querySelectorAll(".zu-navitem").forEach(function (b) {
+                if (b.getAttribute("data-sec") === "quotaDetail") b.setAttribute("aria-current", "page");
+                else b.removeAttribute("aria-current");
+              });
+              try { syncPanel(); } catch (e) { }
+            }
+          } catch (e) { }
+        },
+        rangeDefault: function () {
+          var v = "30d";
+          try { v = localStorage.getItem("zusage3.qdRange") || "30d"; } catch (e) { }
+          return v === "today" || v === "7d" ? v : "30d";
+        },
+      };
+      return zuQdIoObj;
+    }
     function syncCompactBtn() {
       if (inactive()) return;
       var hcs = [];
@@ -2807,6 +2905,8 @@
             if (cls2 && cls2.contains("border-t") && cls2.contains("pt-2")) { anchor = body.children[j]; break; }
           }
         } catch (e) { }
+        /* 套餐额度消耗明细：「剩余额度」段内两格的「详情」入口（幂等；两格识别不出或能力不足就不挂） */
+        try { if (anchor && typeof ZuQuotaDetail !== "undefined" && ZuQuotaDetail) ZuQuotaDetail.syncEntries(anchor, zuQdIo()); } catch (eQd) { }
         var exist = null, extBtn = null, acInfo = null, acHint = null;
         for (var k = 0; k < body.children.length; k++) {
           var cls3 = body.children[k].classList;

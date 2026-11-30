@@ -52,6 +52,7 @@ function normalizeQuotaBody(body) {
   }
   const windows = { fiveHour: null, weekly: null };
   let tools = null;
+  const toolLimits = [];   // 套餐额度消耗明细：TIME_LIMIT 原始条目（specs/quota-usage-details.md §3.1）
   const unknownUnits = [];
   const unclassified = [];
   const models = [];
@@ -60,6 +61,8 @@ function normalizeQuotaBody(body) {
     if (!limit || typeof limit !== "object") continue;
     const type = String(limit.type || "").toUpperCase();
     if (type === "TIME_LIMIT") {
+      toolLimits.push({ type: "TIME_LIMIT", unit: num(limit.unit), number: num(limit.number), usage: num(limit.usage), currentValue: num(limit.currentValue),
+        remaining: num(limit.remaining), percentage: num(limit.percentage), nextResetTime: resetOf(limit.nextResetTime), details: usageDetailsOf(limit) });
       if (!tools) {
         tools = {
           used: typeof limit.currentValue === "number" ? limit.currentValue : null,
@@ -90,7 +93,8 @@ function normalizeQuotaBody(body) {
     if (!windows.fiveHour) windows.fiveHour = entry;
     else if (!windows.weekly) windows.weekly = entry;
   }
-  return { level: typeof data.level === "string" ? data.level : "", windows, tools, models, unknownUnits };
+  const normalized = { level: typeof data.level === "string" ? data.level : "", windows, tools, models, unknownUnits };
+  return toolLimits.length ? Object.assign(normalized, { toolLimits }) : normalized;
 }
 /* Start Plan（ZCode 免费档，如 1024 Dev Day）归一化：zcode.z.ai billing/balance 的
  * plans[]（权益/订阅）+ balances[]（按模型分桶的 one_time 发放池）。过期判定与宿主

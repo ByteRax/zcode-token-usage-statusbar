@@ -1,0 +1,303 @@
+"use strict";
+// 套餐额度消耗明细（specs/quota-usage-details.md §6）：主桥冷接线回归。
+// pollPluginRequests 的前缀转发 + handleQuotaDetailRequest / quotaDetailLocal / setQuotaDetailPrefs
+// / quotaDetailPrefs 四个真实函数切片直跑：信封校验、白名单键、只读 Python 起停、偏好事务、能力标记。
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+const { EventEmitter } = require("events");
+const { pathToFileURL } = require("url");
+
+const { getInjectSlice, sliceInject } = require("./helpers/overlay-extract.cjs");
+const SOURCE = fs.readFileSync(path.join(__dirname, "..", "inject-main.cjs"), "utf8");
+
+const HANDLERS = sliceInject("const QUOTA_DETAIL_LOCAL_KEYS", "\n/* 移动端推送开关");
+const PREFS_FN = sliceInject("function quotaDetailPrefs() {", "\nfunction clearRemoteRecovery()");
+const plain = (x) => JSON.parse(JSON.stringify(x));   // 沙箱 realm 对象转宿主 realm 再 deepEqual
+const LOCAL_KEYS = ["kind", "view", "fromMs", "toMs", "q", "category", "status", "agent", "session", "project", "official", "limit", "cursor", "dim", "merge", "offset", "rankLimit"];
+
+function fakeChild() {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.killed = 0;
+  child.kill = () => { child.killed += 1; };
+  return child;
+}
+
+function runHandlers({ quotaClient, cfg, spawnImpl, updateConfig, wc, manualTimers } = {}) {
+  const deliveries = [], spawns = [], patches = [], timers = [];
+  let broadcasts = 0;
+  const spawned = [];
+  const sandbox = {
+    Buffer, Map, JSON, Object, String, Math, Promise,
+    setTimeout: manualTimers ? (fn, ms) => { timers.push({ fn, ms }); return timers.length; } : setTimeout,
+    clearTimeout: () => {},
+    LOG: () => {},
+    deliverPluginRequest: (w, requestId, result) => { deliveries.push({ requestId, result: { ...result } }); return Promise.resolve(true); },
+    broadcastPluginState: () => { broadcasts += 1; },
+    quotaClient: quotaClient === undefined ? { detailRequest: async (req) => ({ ok: true, echoed: req.action, epoch: 7 }) } : quotaClient,
+    spawn: (py, args, opts) => { const c = fakeChild(); spawns.push({ py, args, opts, child: c }); spawned.push(c); return c; },
+    readCfgCached: () => Object.assign({ python_path: "py-fixture" }, cfg || {}),
+    cfgCache: {},
+    HERE: "/fixture-runtime", ZUSAGE: "/fixture-runtime/zusage.py",
+    require: (name) => {
+      assert.equal(name, "./plugin-updater.cjs");
+      return { updateConfig: async (dir, patch) => { patches.push({ dir, patch: { ...patch } }); if (updateConfig) await updateConfig(); } };
+    },
+    setImmediate, console,
+  };
+  const target = wc || { isDestroyed: () => false, getURL: () => "file:///client/resources/app/out/renderer/index.html", id: 7 };
+  vm.createContext(sandbox);
+  vm.runInContext(PREFS_FN + "\n" + HANDLERS, sandbox);
+  const call = (req) => sandbox.handleQuotaDetailRequest(req, target);
+  const settle = () => new Promise((r) => setTimeout(r, 30));
+  return { sandbox, call, settle, deliveries, spawns, patches, spawned, timers, broadcasts: () => broadcasts, target };
+}
+
+test("quotaDetailPrefs: defaults (entries on, snapshot off, 90 days, cache 10) and explicit values (U09)", () => {
+  const a = runHandlers({});
+  assert.deepEqual(JSON.parse(JSON.stringify(a.sandbox.quotaDetailPrefs())),
+    { tool: true, mcp: true, local: true, compare: true, snapshot: false, retentionDays: 90, cacheMinutes: 10 });
+  const b = runHandlers({ cfg: { quota_detail_tool: false, quota_detail_local: false, quota_detail_snapshot: true, quota_detail_retention_days: 180, quota_detail_cache_min: 30 } });
+  assert.deepEqual(JSON.parse(JSON.stringify(b.sandbox.quotaDetailPrefs())),
+    { tool: false, mcp: true, local: false, compare: true, snapshot: true, retentionDays: 180, cacheMinutes: 30 });
+  const c = runHandlers({ cfg: { quota_detail_snapshot: "yes", quota_detail_retention_days: 7, quota_detail_cache_min: 7 } });
+  assert.equal(c.sandbox.quotaDetailPrefs().snapshot, false, "非布尔真值不当开");
+  assert.equal(c.sandbox.quotaDetailPrefs().retentionDays, 90, "非法保留期回落 90");
+  assert.equal(c.sandbox.quotaDetailPrefs().cacheMinutes, 10, "非法缓存时长回落 10（= 现状）");
+  assert.equal(runHandlers({ cfg: { quota_detail_cache_min: 5 } }).sandbox.quotaDetailPrefs().cacheMinutes, 5);
+});
+
+test("prefs action merges only supplied keys through the config transaction and replies with truth (U09)", async () => {
+  const env = runHandlers({});
+  await env.call({ action: "quota-detail-prefs", requestId: "r1", local: false, retentionDays: 30, cacheMinutes: 30 });
+  assert.deepEqual(env.patches, [{ dir: "/fixture-runtime", patch: { quota_detail_local: false, quota_detail_retention_days: 30, quota_detail_cache_min: 30 } }]);
+  assert.deepEqual(env.deliveries.map(plain), [{ requestId: "r1", result: { ok: true, prefs: { tool: true, mcp: true, local: true, compare: true, snapshot: false, retentionDays: 90, cacheMinutes: 10 } } }]);
+  assert.equal(env.broadcasts(), 1, "写后即时广播，渲染端开关回填不等下一次会话");
+  const bad = runHandlers({});
+  await bad.call({ action: "quota-detail-prefs", requestId: "r2", tool: "no" });
+  await bad.call({ action: "quota-detail-prefs", requestId: "r3", retentionDays: 45 });
+  await bad.call({ action: "quota-detail-prefs", requestId: "r3b", cacheMinutes: 1 });
+  await bad.call({ action: "quota-detail-prefs", requestId: "r4", url: "http://evil" });
+  assert.equal(bad.patches.length, 0, "非法输入不落盘；未知键被忽略");
+  assert.deepEqual(bad.deliveries.map((d) => d.result.ok), [false, false, false, true]);
+  const fail = runHandlers({ updateConfig: () => { throw new Error("boom secret"); } });
+  await fail.call({ action: "quota-detail-prefs", requestId: "r5", mcp: false });
+  assert.equal(fail.deliveries[0].result.error, "config write failed", "异常原文不回渲染端");
+});
+
+test("server actions delegate to the hot quota client; old hot module gets restart_required (S01/U08)", async () => {
+  const seen = [];
+  const env = runHandlers({ quotaClient: { detailRequest: async (req) => { seen.push(req); return { ok: true, status: "ready", epoch: 3 }; } } });
+  await env.call({ action: "quota-detail-summary", requestId: "a", kind: "tool" });
+  await env.call({ action: "quota-detail-history", requestId: "b", range: "30d", force: true });
+  await env.call({ action: "quota-detail-caps", requestId: "c" });
+  assert.deepEqual(seen.map((r) => r.action), ["quota-detail-summary", "quota-detail-history", "quota-detail-caps"]);
+  assert.deepEqual(env.deliveries.map((d) => plain(d.result)), [{ ok: true, status: "ready", epoch: 3 }, { ok: true, status: "ready", epoch: 3 }, { ok: true, status: "ready", epoch: 3 }]);
+  assert.equal(env.spawns.length, 0, "服务端类动作不起 Python");
+  const old = runHandlers({ quotaClient: {} });
+  await old.call({ action: "quota-detail-caps", requestId: "d" });
+  assert.deepEqual(old.deliveries, [{ requestId: "d", result: { ok: false, status: "unavailable", reason: "restart_required" } }]);
+  const thrown = runHandlers({ quotaClient: { detailRequest: async () => { throw new Error("token leak"); } } });
+  await thrown.call({ action: "quota-detail-summary", requestId: "e", kind: "mcp" });
+  assert.deepEqual(thrown.deliveries, [{ requestId: "e", result: { ok: false, status: "unavailable", reason: "internal" } }]);
+});
+
+test("local reply carries the account epoch from the hot quota client (renderer drops replies of an old epoch)", async () => {
+  const env = runHandlers({ quotaClient: { detailRequest: async () => ({ ok: true }), detailEpoch: () => 42 } });
+  await env.call({ action: "quota-detail-local", requestId: "L9", kind: "tool", view: "capabilities" });
+  env.spawned[0].stdout.emit("data", Buffer.from('{"v":1,"ok":true,"status":"ready","data":{}}'));
+  env.spawned[0].emit("close", 0);
+  await env.settle();
+  assert.deepEqual(env.deliveries.map(plain), [{ requestId: "L9", result: { v: 1, ok: true, status: "ready", data: {}, epoch: 42 } }]);
+  const noClient = runHandlers({ quotaClient: {} });   // 旧热模块：没有 detailEpoch 就不盖章（渲染端按无代际处理）
+  await noClient.call({ action: "quota-detail-local", requestId: "L10", kind: "tool", view: "capabilities" });
+  noClient.spawned[0].stdout.emit("data", Buffer.from('{"v":1,"ok":true,"status":"ready","data":{}}'));
+  noClient.spawned[0].emit("close", 0);
+  await noClient.settle();
+  assert.equal(Object.prototype.hasOwnProperty.call(noClient.deliveries[0].result, "epoch"), false);
+});
+
+test("local action: whitelisted keys only, single JSON argv, read-only python, envelope relayed (D06/S01)", async () => {
+  const env = runHandlers({});
+  const p = env.call({ action: "quota-detail-local", requestId: "L1", kind: "tool", view: "records", fromMs: 1, toMs: 2, limit: 50,
+    url: "http://evil", sql: "drop table tool_usage", dbPath: "/etc/passwd", headers: { authorization: "x" } });
+  assert.equal(env.spawns.length, 1);
+  const s = env.spawns[0];
+  assert.equal(s.py, "py-fixture");
+  assert.equal(s.opts.windowsHide, true);
+  assert.deepEqual(Array.from(s.args).slice(0, 3), ["-B", "/fixture-runtime/zusage.py", "tool-usage"]);
+  const arg = JSON.parse(s.args[3]);
+  assert.deepEqual(Array.from(Object.keys(arg)).sort(), ["fromMs", "kind", "limit", "toMs", "v", "view"], "URL / SQL / 路径 / 请求头进不了参数");
+  assert.equal(s.args.length, 4, "单个 JSON 位置参数，无 shell");
+  assert.equal(arg.v, 1);
+  assert.deepEqual(LOCAL_KEYS.slice().sort(), ["agent", "category", "cursor", "dim", "fromMs", "kind", "limit", "merge", "official", "offset", "project", "q", "rankLimit", "session", "status", "toMs", "view"]);
+  s.child.stdout.emit("data", Buffer.from('{"v":1,"ok":true,"status":"ready","data":{"rows":[]}}\n'));
+  s.child.emit("close", 0);
+  await env.settle();
+  assert.deepEqual(env.deliveries.map(plain), [{ requestId: "L1", result: { v: 1, ok: true, status: "ready", data: { rows: [] } } }]);
+});
+
+test("local action: pref off → disabled without spawning; oversized / unserializable → bad_request (U09/S01)", async () => {
+  const off = runHandlers({ cfg: { quota_detail_local: false } });
+  await off.call({ action: "quota-detail-local", requestId: "L2", kind: "tool", view: "summary" });
+  assert.equal(off.spawns.length, 0, "本机统计关闭时不查库");
+  assert.equal(off.deliveries[0].result.status, "disabled");
+  const big = runHandlers({});
+  await big.call({ action: "quota-detail-local", requestId: "L3", kind: "tool", view: "summary", q: "x".repeat(5000) });
+  assert.equal(big.spawns.length, 0);
+  assert.deepEqual(plain(big.deliveries[0].result), { ok: false, status: "bad_request", reason: "bad_request" });
+  const cyc = {}; cyc.self = cyc;
+  const bad = runHandlers({});
+  await bad.call({ action: "quota-detail-local", requestId: "L4", cursor: cyc });
+  assert.equal(bad.spawns.length, 0, "无法序列化的请求不发");
+  assert.equal(bad.deliveries[0].result.ok, false);
+});
+
+test("local action: bad output / non-zero exit / spawn error / timeout / too large are enumerated, stderr never relayed (D06/S02)", async () => {
+  const cases = [
+    { emit: (c) => { c.stderr.emit("data", Buffer.from("Traceback: token=abc")); c.stdout.emit("data", Buffer.from("not json")); c.emit("close", 0); }, reason: "bad_output" },
+    { emit: (c) => { c.stdout.emit("data", Buffer.from('{"v":1,"ok":false,"status":"unavailable","reason":"db_locked"}')); c.emit("close", 2); }, reason: "bad_output" },
+    { emit: (c) => { c.emit("error", new Error("ENOENT secret path")); }, reason: "spawn_failed" },
+    { emit: (c) => { c.stdout.emit("data", Buffer.alloc(4 * 1024 * 1024 + 1)); c.emit("close", 0); }, reason: "too_large" },
+  ];
+  for (const c of cases) {
+    const env = runHandlers({});
+    void env.call({ action: "quota-detail-local", requestId: "x", kind: "tool", view: "summary" });
+    c.emit(env.spawned[0]);
+    await env.settle();
+    assert.equal(env.deliveries.length, 1);
+    assert.equal(env.deliveries[0].result.reason, c.reason);
+    assert.equal(JSON.stringify(env.deliveries[0]).indexOf("secret") < 0, true, "异常 / stderr 原文不进回包");
+  }
+});
+
+test("local action: 20s timeout kills the read-only python and replies timeout (D06)", async () => {
+  const slow = runHandlers({ manualTimers: true });
+  void slow.call({ action: "quota-detail-local", requestId: "t", kind: "tool", view: "summary" });
+  assert.equal(slow.timers.length, 1);
+  assert.equal(slow.timers[0].ms, 20000);
+  assert.equal(slow.spawned[0].killed, 0);
+  slow.timers[0].fn();
+  await slow.settle();
+  assert.equal(slow.spawned[0].killed, 1, "超时即终止子进程");
+  assert.deepEqual(slow.deliveries, [{ requestId: "t", result: { ok: false, status: "unavailable", reason: "timeout" } }]);
+  slow.spawned[0].stdout.emit("data", Buffer.from('{"v":1,"ok":true}'));
+  slow.spawned[0].emit("close", 0);
+  await slow.settle();
+  assert.equal(slow.deliveries.length, 1, "超时后迟到的输出不再投递");
+});
+
+test("local action: a new query from the same window terminates the previous in-flight one (U08)", async () => {
+  const env = runHandlers({});
+  void env.call({ action: "quota-detail-local", requestId: "n1", kind: "tool", view: "summary" });
+  void env.call({ action: "quota-detail-local", requestId: "n2", kind: "tool", view: "summary" });
+  assert.equal(env.spawned.length, 2);
+  assert.equal(env.spawned[0].killed, 1, "上一条在途查询被终止");
+  env.spawned[1].stdout.emit("data", Buffer.from('{"v":1,"ok":true,"status":"empty","data":{}}'));
+  env.spawned[1].emit("close", 0);
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["n2"]);
+});
+
+test("pollPluginRequests routes the quota-detail- prefix only with a requestId and only on local host pages (S01)", async () => {
+  const slice = getInjectSlice("pollPluginRequests");
+  assert.ok(slice.indexOf('req.action.indexOf("quota-detail-") === 0') > 0, "前缀分支必须在切片内");
+  for (const [req, url, expected] of [
+    [{ action: "quota-detail-caps", requestId: "qd-1" }, "file:///client/resources/app/out/renderer/index.html", "routed"],
+    [{ action: "quota-detail-caps" }, "file:///client/resources/app/out/renderer/index.html", "silent"],          // 无 requestId 无处投递
+    [{ action: "quota-detail-x", requestId: "qd-3" }, "https://evil.example/", "skipped"],                        // 外部网页不读请求
+  ]) {
+    const routed = [], deliveries = [];
+    const wc = { isDestroyed: () => false, getURL: () => url, executeJavaScript: async () => [req] };
+    vm.runInNewContext(slice + "\npollPluginRequests();", {
+      path, console: { log: () => {} }, process: { platform: process.platform, resourcesPath: "/client/resources" },
+      fileURLToPath: require("url").fileURLToPath, webContents: { getAllWebContents: () => [wc] },
+      isMainWindowState: () => true,
+      handleQuotaDetailRequest: (r) => { routed.push(r); return Promise.resolve(); },
+      deliverPluginRequest: (w, id, result) => { deliveries.push({ id, result }); },
+      LOG: () => {}, pluginRequestBusy: false, pluginUpdater: null, setTimeout, clearTimeout, Promise, Array, String, JSON,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    if (expected === "routed") { assert.equal(routed.length, 1); assert.equal(routed[0].requestId, "qd-1"); }
+    else { assert.equal(routed.length, 0); assert.equal(deliveries.length, 0, expected); }
+  }
+  /* 白名单外动作兜底不变 */
+  const deliveries = [];
+  const wc = { isDestroyed: () => false, getURL: () => "file:///client/resources/app/out/renderer/index.html", executeJavaScript: async () => [{ action: "time-travel", requestId: "u" }] };
+  vm.runInNewContext(slice + "\npollPluginRequests();", {
+    path, console: { log: () => {} }, process: { platform: process.platform, resourcesPath: "/client/resources" },
+    fileURLToPath: require("url").fileURLToPath, webContents: { getAllWebContents: () => [wc] }, isMainWindowState: () => true,
+    handleQuotaDetailRequest: () => Promise.resolve(),
+    deliverPluginRequest: (w, id, result) => { deliveries.push({ id, result }); },
+    LOG: () => {}, pluginRequestBusy: false, pluginUpdater: null, setTimeout, clearTimeout, Promise, Array, String, JSON,
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(deliveries.map(plain), [{ id: "u", result: { ok: false, error: "unknown action: time-travel" } }]);
+});
+
+test("pushPluginState carries the quotaDetail capability flag + prefs (renderer gates the entries on it) (U01/U08)", () => {
+  const psSlice = getInjectSlice("pushPluginState");
+  const pushed = [];
+  vm.runInNewContext(psSlice + "\npushPluginState(wc, { supported: true });", {
+    wc: { isDestroyed: () => false, executeJavaScript: (js) => { pushed.push(js); return Promise.resolve(); } },
+    isMainWindowState: () => true, isLocalHostPage: () => true,
+    readCfgCached: () => ({}), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
+    insightsEntryEnabled: () => true,   // 上游 PR #545 起该推送还读这个开关；沙箱要补桩（同 inject-relaunch.test.cjs）
+    enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: "default", keyConfigured: false }),
+    mobileEnabled: () => false, quotaClient: null, enginePatcher: null,
+    quotaDetailPrefs: () => ({ tool: true, mcp: false, local: true, compare: true, snapshot: false, retentionDays: 90 }),
+  });
+  const payload = JSON.parse(pushed[0].slice(pushed[0].indexOf("(") + 1, -1));
+  assert.deepEqual(plain(payload.quotaDetail), { v: 1, supported: true, tool: true, mcp: false, local: true, compare: true, snapshot: false, retentionDays: 90 });
+  /* 沙箱里没有 quotaDetailPrefs（旧切片）：不抛、不带该键 = 渲染端按「旧主进程」处理 */
+  const pushed2 = [];
+  vm.runInNewContext(psSlice + "\npushPluginState(wc, {});", {
+    wc: { isDestroyed: () => false, executeJavaScript: (js) => { pushed2.push(js); return Promise.resolve(); } },
+    isMainWindowState: () => true, isLocalHostPage: () => true,
+    readCfgCached: () => ({}), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
+    insightsEntryEnabled: () => true,   // 上游 PR #545 起该推送还读这个开关；沙箱要补桩（同 inject-relaunch.test.cjs）
+    enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: "default", keyConfigured: false }),
+    mobileEnabled: () => false, quotaClient: null, enginePatcher: null,
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(JSON.parse(pushed2[0].slice(pushed2[0].indexOf("(") + 1, -1)), "quotaDetail"), false);
+});
+
+test("structural lock: the quota detail cold wiring never logs or relays credentials, and the bundled quota client still has no process/network modules (S02)", () => {
+  assert.equal(/LOG\([^)]*(token|authorization|secret|headers)/i.test(HANDLERS), false, "日志不得带凭据字段");
+  const required = new Set([...SOURCE.slice(SOURCE.indexOf("async function handleQuotaDetailRequest"), SOURCE.indexOf("async function setMobileRelayEnabled")).matchAll(/require\("([^"]+)"\)/g)].map((m) => m[1]));
+  assert.deepEqual([...required], ["./plugin-updater.cjs"], "冷接线只依赖既有配置事务模块");
+  const qdSrc = fs.readFileSync(path.join(__dirname, "..", "quota-client.cjs"), "utf8");
+  for (const m of qdSrc.matchAll(/require\("([^"]+)"\)/g)) assert.ok(["crypto", "fs", "os", "path"].includes(m[1]), "额度客户端模块依赖: " + m[1]);
+});
+
+test("local action: a superseded query replies nothing even if its process closes later; a destroyed window neither gets a reply nor keeps the in-flight entry (review)", { timeout: 10000 }, async () => {
+  const env = runHandlers({});
+  const inflight = (e) => vm.runInContext("quotaDetailLocalInflight.size", e.sandbox);
+  void env.call({ action: "quota-detail-local", requestId: "old", kind: "tool", view: "summary" });
+  void env.call({ action: "quota-detail-local", requestId: "new", kind: "tool", view: "summary" });
+  assert.equal(inflight(env), 1, "在途表只留最新一条");
+  env.spawned[0].stdout.emit("data", Buffer.from('{"v":1,"ok":true,"status":"empty","data":{}}'));
+  env.spawned[0].emit("close", 0);                            // 被顶掉的那条之后才结束：只收尾，不向旧 requestId 回包（更不是 bad_output）
+  env.spawned[1].stdout.emit("data", Buffer.from('{"v":1,"ok":true,"status":"empty","data":{}}'));
+  env.spawned[1].emit("close", 0);
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["new"], "只有新查询回包");
+  assert.equal(inflight(env), 0, "在途表清空");
+  // 窗口在查询在途时销毁：之后的 close 不回包，在途项不残留
+  const wc = { isDestroyed: () => false, getURL: () => "file:///client/resources/app/out/renderer/index.html", id: 9 };
+  const env2 = runHandlers({ wc });
+  void env2.call({ action: "quota-detail-local", requestId: "gone", kind: "tool", view: "summary" });
+  assert.equal(env2.spawned.length, 1);
+  wc.isDestroyed = () => true;
+  env2.spawned[0].emit("close", 0);
+  await env2.settle();
+  assert.deepEqual(env2.deliveries, [], "窗口已销毁：不回包");
+  assert.equal(inflight(env2), 0, "在途表清空");
+  // 窗口销毁钩子本身（不在本切片里）：随窗终止在途的只读查询，不留到 20s 超时
+  const hook = SOURCE.slice(SOURCE.indexOf('wc.on("destroyed", () => {'), SOURCE.indexOf('wc.on("did-start-navigation"'));
+  assert.ok(hook.indexOf("quotaDetailLocalInflight.get(wc.id)") >= 0 && hook.indexOf("qdLocal.kill()") >= 0 && hook.indexOf("quotaDetailLocalInflight.delete(wc.id)") >= 0, "销毁钩子终止并摘除本窗在途查询");
+});

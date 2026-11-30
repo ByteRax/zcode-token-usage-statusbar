@@ -119,6 +119,8 @@
       /* 重启提醒开关真值不依赖更新器可用性（主进程无条件推送 restartNotice，缺省开；change 时代乐观更新） */
       var rn = panel.querySelector(".zu-restart-notice");
       if (rn) rn.checked = state.restartNotice !== false;
+      /* 套餐额度消耗明细：六个偏好随主进程真值回填（旧主进程缺能力标记时全部禁用并提示重启） */
+      syncQuotaDetailPrefs(panel);
       var mobileReadOnly = typeof mobileMode !== "undefined" && mobileMode;
       var mobileBox = panel.querySelector(".zu-mobile-relay");
       if (mobileBox) {
@@ -2121,6 +2123,45 @@
         status.textContent = !result.providers.length ? L("没有可用供应商：请检查启用状态、协议和凭据，或使用手动配置。", "No compatible providers. Check their status, protocol and credentials, or use manual configuration.") : old && panel.querySelector(".zu-ep-host").value !== old ? L("已保存的供应商不可用，请重新选择。", "The saved provider is unavailable; select another.") : "";
       });
     }
+    function qdQdStatus(panel, text) {
+      try {
+        var st = panel && panel.querySelector ? panel.querySelector(".zu-qd-pref-status") : null;
+        if (st) st.textContent = text || "";
+      } catch (e) { }
+    }
+    /* VM 切片纪律：面板桩可能没有 querySelectorAll / getAttribute，全部 typeof 守卫，缺件静默跳过 */
+    function syncQuotaDetailPrefs(panel) {
+      try {
+        var qd = state.quotaDetail && state.quotaDetail.supported === true ? state.quotaDetail : null;
+        var boxes = panel && typeof panel.querySelectorAll === "function" ? panel.querySelectorAll(".zu-qd-pref") : null;
+        if (boxes && typeof boxes.forEach === "function") boxes.forEach(function (box) {
+          if (!box || typeof box.getAttribute !== "function") return;
+          var key = String(box.getAttribute("data-pref") || "");
+          box.checked = !!(qd && qd[key] === true);
+          box.disabled = !qd;
+        });
+        var keep = panel && typeof panel.querySelector === "function" ? panel.querySelector(".zu-qd-retention") : null;
+        if (keep) {
+          keep.value = qd && (qd.retentionDays === 30 || qd.retentionDays === 180) ? String(qd.retentionDays) : "90";
+          keep.disabled = !qd;
+        }
+        var range = panel && typeof panel.querySelector === "function" ? panel.querySelector(".zu-qd-range") : null;
+        if (range) {
+          var pref = "30d";
+          try { pref = localStorage.getItem("zusage3.qdRange") || "30d"; } catch (e) { }
+          range.value = pref === "today" || pref === "7d" ? pref : "30d";
+        }
+        var cache = panel && typeof panel.querySelector === "function" ? panel.querySelector(".zu-qd-cache") : null;
+        if (cache) {
+          var cm = qd && qd.cacheMinutes;
+          cache.value = cm === 5 || cm === 30 ? String(cm) : "10";
+          cache.disabled = !qd;
+        }
+        if (typeof mobileMode !== "undefined" && mobileMode) qdQdStatus(panel, L("这些开关在远控页面只读，请在桌面状态条 ⚙ 里修改。", "These switches are read-only on the Remote Control page; change them from ⚙ on the desktop status bar."));
+        else if (!qd && range) qdQdStatus(panel, L("需要新版插件主进程：完全退出并重启 ZCode 后可用。", "Requires the newer plugin main process: quit ZCode completely and restart."));
+        else if (range) qdQdStatus(panel, "");
+      } catch (e) { }
+    }
     function syncPanel() {
       panel.querySelectorAll('.zu-theme-choice').forEach(function (r) {
         r.checked = state.theme === r.value;
@@ -2835,6 +2876,44 @@
         pluginRequest("auto", t2.checked);
         return;
       }
+      if (t2.classList.contains("zu-qd-pref")) {
+        var qdKey = String(t2.getAttribute("data-pref") || "");
+        if (["tool", "mcp", "local", "compare", "snapshot"].indexOf(qdKey) < 0 || !(state.quotaDetail && state.quotaDetail.supported === true)) return;
+        var qdPatch = {}; qdPatch[qdKey] = t2.checked === true;
+        var qdBox = t2; qdBox.disabled = true;
+        pluginRequest("quota-detail-prefs", qdPatch, function (rQd) {
+          if (stale()) return;
+          qdBox.disabled = false;
+          if (!(rQd && rQd.ok === true)) qdQdStatus(panel, L("保存失败：主进程未确认。", "Save failed: the main process did not confirm."));
+          syncQuotaDetailPrefs(panel);
+        });
+        return;
+      }
+      if (t2.classList.contains("zu-qd-cache")) {
+        var qdMin = t2.value === "5" ? 5 : t2.value === "30" ? 30 : 10;
+        if (!(state.quotaDetail && state.quotaDetail.supported === true)) return;
+        pluginRequest("quota-detail-prefs", { cacheMinutes: qdMin }, function (rQd3) {
+          if (stale()) return;
+          if (!(rQd3 && rQd3.ok === true)) qdQdStatus(panel, L("保存失败：主进程未确认。", "Save failed: the main process did not confirm."));
+          syncQuotaDetailPrefs(panel);
+        });
+        return;
+      }
+      if (t2.classList.contains("zu-qd-retention") || t2.classList.contains("zu-qd-range")) {
+        if (t2.classList.contains("zu-qd-range")) {
+          var qdRange = t2.value === "today" || t2.value === "7d" ? t2.value : "30d";
+          try { localStorage.setItem("zusage3.qdRange", qdRange); } catch (e) { }
+          return;   // 纯渲染端偏好：不写 config.json
+        }
+        var qdDays = t2.value === "30" ? 30 : t2.value === "180" ? 180 : 90;
+        if (!(state.quotaDetail && state.quotaDetail.supported === true)) return;
+        pluginRequest("quota-detail-prefs", { retentionDays: qdDays }, function (rQd2) {
+          if (stale()) return;
+          if (!(rQd2 && rQd2.ok === true)) qdQdStatus(panel, L("保存失败：主进程未确认。", "Save failed: the main process did not confirm."));
+          syncQuotaDetailPrefs(panel);
+        });
+        return;
+      }
       if (t2.classList.contains("zu-mobile-relay")) {
         /* pending 跨 pane 共享；只改变待确认勾选，采集仍以已确认配置为准。
          * 来源 pane 被摘除后回执仍须释放共享 pending，旧代际回执由 stale 拒收。 */
@@ -3217,7 +3296,7 @@
        * target 阶段先执行并已把 rotPkDlg/mpModal 置 null——按 target 向上匹配弹框根类名，
        * 弹框已 detach 时 closest 仍沿残留子树命中（用户复报：点弹框外仍连关设置） */
       var t = e.target;
-      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg"));   // v342 补压缩弹框，与 OWN_LAYER_SEL 对齐
+      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg"));   // v342 补压缩弹框，与 OWN_LAYER_SEL 对齐
       if (panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {
         closeSettings(false);
         previousPanelFocus = null;

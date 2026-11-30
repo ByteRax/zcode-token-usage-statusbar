@@ -127,7 +127,7 @@ See the [user guide](docs/user-guide.md#资源与性能中心) (Chinese) for det
 
 - **Usage & cost**: Read locally from ZCode's SQLite database (read-only); updates when each request finishes, not character by character.
 - **Generation speed**: Estimated from text changes while generating, then replaced with measured speed after completion. See [data semantics](docs/user-guide.md#数据如何计算) (Chinese).
-- **Context & quota**: Context prefers ZCode's native button; plan quotas are queried directly from providers rather than guessed from local tokens.
+- **Context & quota**: Context prefers ZCode's native button; plan quotas are queried directly from providers rather than guessed from local tokens. Hovering the context ring also adds "Tool call details" and "MCP details" entries under Usage remaining for quota, local call records and per-session breakdowns ([user guide](docs/user-guide.md#套餐额度消耗明细) (Chinese)); local records show what this machine called and are not deducted quota.
 
 ## WorkBuddy support (optional)
 
@@ -144,7 +144,7 @@ See the [host adapter docs](docs/hosts.md#7-在-workbuddy-客户端里安装可�
 
 - **Unofficial plugin**: Modifies ZCode's `app.asar` to load UI enhancements; uninstalling removes only what the plugin added.
 - **Query features only**: after `/uninstall-overlay` nothing in the program files is modified and the plugin runs in Zero-Patch mode — the context-insights extension, `/usage`, the MCP tool and `/zusage-doctor` keep working, and the first session gets a one-time mode notice.
-- **Network usage**: Local SQLite queries stay offline. Network requests happen only for plan quota/reset cards, 12-hour price/FX table sync, plugin updates, prompt enhance/probing, or opt-in remote sessions and usage pushes to the remote control page. Each feature can be turned off independently.
+- **Network usage**: Local SQLite queries stay offline. Network requests happen only for plan quota/reset cards (including opening the quota details, and the opt-in MCP quota snapshot recording), 12-hour price/FX table sync, plugin updates, prompt enhance/probing, or opt-in remote sessions and usage pushes to the remote control page. Each feature can be turned off independently.
 - **Usage pushes to the remote control page**: Only an explicit `mobile_relay.enabled: true` enables status-bar data pushes through ZCode's official relay. The channel has no end-to-end encryption, so the relay server can read the payload. Downstream data includes the current remote session ID and numeric statistics, plus today’s and project aggregates from that session’s host. These aggregates may include contributions from other sessions. Payloads exclude conversation text, workspace paths and credentials. Upstream data contains only display preferences and generation counters. This switch does not affect the host's built-in remote-control messages.
 - **Debug port**: Opens local Chromium debug port `9229` by default for debugging and QA (never expose to public networks). Set `ZCODE_DISABLE_FIXED_REMOTE_DEBUGGING_PORT=1` before launch and restart completely to disable.
 - **Credentials**: Keys saved in ⚙ are stored locally in `quota-secrets.json` (0600 permissions) and never logged; ZCode sign-in tokens are decrypted in memory only; SSH passwords and key passphrases are never read.
