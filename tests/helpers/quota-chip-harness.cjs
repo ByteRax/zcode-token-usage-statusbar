@@ -17,7 +17,10 @@ class Element {
     this.classList = { contains: k => this.classes.has(k), add: k => this.classes.add(k), remove: k => this.classes.delete(k),
       toggle: (k, on) => { if (on) this.classes.add(k); else this.classes.delete(k); } };
     this.textContent = ''; this.innerHTML = ''; this._className = ''; this.isConnected = true;
+    this.offsetWidth = 0; this.offsetHeight = 0; this.capturedPointer = null;
   }
+  setPointerCapture(id) { this.capturedPointer = id; }
+  releasePointerCapture() { this.capturedPointer = null; }
   set className(v) { this._className = String(v); this.classes.clear(); this._className.split(/\s+/).filter(Boolean).forEach(c => this.classes.add(c)); }
   get className() { return this._className; }
   get nextElementSibling() {
@@ -151,6 +154,10 @@ function harness({ quotaOn = true, prefs = {} } = {}) {
   function mutate(pane) {
     for (const o of [...observers]) if (o.connected && o.target === pane) o.fn([]);
   }
-  return { window, body, inject, tick, boot, pumpTimers, buildComposer, payload, chipOf, liveOf, tipEl, mutate, observers, lsStore };
+  function frame() {
+    for (const [id, fn] of [...frames]) { frames.delete(id); fn(); }
+  }
+  return { window, body, inject, tick, boot, pumpTimers, buildComposer, payload, chipOf, liveOf, tipEl, mutate, observers, lsStore, frame,
+    setViewport(w, h) { sandbox.innerWidth = w; sandbox.innerHeight = h; window.innerWidth = w; window.innerHeight = h; } };
 }
 module.exports = { harness, Element, source };
