@@ -894,8 +894,9 @@ function runQuery(request) {
     if (payload && !payload.error) {
       statsError = null;
       /* 成功帧无条件成为补推基线（没有窗口时不推送）：否则上一份带 stats_error 的通告帧会在
-       * 重开窗口后被补推 / 暖推重放成假徽标，直到下一次成功查询。 */
-      lastGoodPayload = payload;
+       * 重开窗口后被补推 / 暖推重放成假徽标，直到下一次成功查询。判空口径与 handlePayload 的
+       * 入口一致（只收对象）：真值标量行进不了基线。 */
+      if (payload && typeof payload === "object") lastGoodPayload = payload;
       if (!shuttingDown && hasWindows()) handlePayload(payload);
     } else {
       /* 统计查询失败通告（specs/stats-query-failure-visibility.md §1）：只负责可见性，下面的远端重试链照旧。

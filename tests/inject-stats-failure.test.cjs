@@ -245,3 +245,12 @@ test('no failure notice is pushed while the app is quitting', async () => {
   assert.equal(h.pushes().length, 0);
   assert.equal(h.evalCode('statsError'), null);
 });
+
+test('a truthy non-object payload never becomes the re-push baseline', async () => {
+  const h = harness(); await flush();
+  h.evalCode('lastGoodPayload = { marker: "previous" }');
+  h.procs[0].stdout.emit('data', '"ok"\n');                 // 真值标量行：不是快照
+  assert.equal(h.pushes().length, 0);                      // handlePayload 入口判空，不推送
+  assert.equal(h.evalCode('lastGoodPayload.marker'), 'previous');   // 基线保持上一份
+  assert.equal(h.evalCode('statsError'), null);            // 也不算失败
+});

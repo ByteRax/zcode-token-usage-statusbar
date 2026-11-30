@@ -14,7 +14,7 @@
 
 - 判定：`runQuery` 结算时 `payload` 为空（无响应：超时、常驻进程意外退出、一次性进程失败、输出解析失败）或带 `error`（Python 查询异常）即为一次统计查询失败。成功帧照旧走 `handlePayload`，并清空失败记录。
 - **有意停掉常驻进程不算失败**：`stopResident`（`zusage.py` 等热文件 mtime 变化的重启、插件升级、配置变更、退出）会在它的同步调用栈里把在途请求作废结算，`runQuery` 据此跳过通告——否则每次热更新或升级期间只要有查询在途，用户就会看到几秒假的失败徽标。超时哨兵杀进程走的是同一个 `stopResident`，但属于查询失败，结算时照常通告「无响应」。
-- 成功帧无条件成为补推基线：没有窗口或正在退出、`handlePayload` 被跳过时，仍用成功快照替换 `lastGoodPayload`（只换基线、不推送），否则上一份带 `stats_error` 的通告会在重开窗口后被补推 / 暖推重放成假徽标，直到下一次成功查询。
+- 成功帧无条件成为补推基线：没有窗口或正在退出、`handlePayload` 被跳过时，仍用成功快照替换 `lastGoodPayload`（只换基线、不推送），否则上一份带 `stats_error` 的通告会在重开窗口后被补推 / 暖推重放成假徽标，直到下一次成功查询。换基线的判空口径与 `handlePayload` 的入口一致：只收对象，真值标量行进不了基线。
 - 记录：进程内 `statsError = { message, at }`。`message` 取 `payload.error`，截 160 字符；`payload` 为空或 `error` 为空时用固定串 `no response`。不落盘、不进日志以外的任何持久化。
 - 推送节流：失败消息与当前记录相同则不重推（远端重试链约 3 秒一次，同一条失败不能每拍刷屏）；消息变化才重新推送。
 - 通告载荷：上一次成功的快照（没有则 `{ recent: [], session: {}, last_turn: {}, today: {} }`）加 `stats_error`，经 `pushOnce` 推给全部窗口（`mine` / `scope_bindings` / `remote_evidence` 注入与 rev 去重照常）。载荷**不带** `error` 字段——渲染端对带 `error` 的帧整帧丢弃。
