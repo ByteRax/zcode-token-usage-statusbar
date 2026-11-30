@@ -161,14 +161,28 @@ test('A10：editRerun 轮算用户轮；被替代/旧分支行不在 window 时�
   assert.equal(res.scannedRows, rows.length);
 });
 
-test('A11：running/failed/completedInterrupted 轮停止；纯内部轮可跳过', () => {
+test('A11：尾部的 running/failed/completedInterrupted 轮跳过（还不算历史）；历史中段的同类轮停止；纯内部轮可跳过', () => {
   for (const state of ['running', 'failed', 'completedInterrupted']) {
     const rows = [...turn('t1', '问旧', '答旧'), ...turn('t2', '问新 SYNTH_PENDING_DENY', '答新', { headerExtra: { state } })];
     const res = build(rows, { requestedTurns: 3 });
-    assert.equal(res.state, 'empty', state);
-    assert.equal(res.reason, 'no_history', state);
+    // 尾部未完成轮只是「还不算历史」：其行一律不外发，但更早的完成轮照常纳入（用户在生成中打下一条草稿是常态；
+    // A09 整链审查实证：把流式尾轮当缺口会让带运行中轮的会话恒 0 历史）
+    assert.equal(res.state, 'used', state);
+    assert.equal(res.reason, undefined, state);
+    assert.equal(res.actualTurns, 1, state);
+    assert.deepEqual(res.messages.map((m) => m.content), ['问旧', '答旧'], state);
     assert.ok(!JSON.stringify(res).includes('SYNTH_PENDING_DENY'), state);
+    // 只有尾部未完成轮、没有更早的完成轮：空
+    const only = build([...turn('t2', '问新 SYNTH_PENDING_DENY', '答新', { headerExtra: { state } })], { requestedTurns: 3 });
+    assert.equal(only.state, 'empty', state);
+    assert.equal(only.reason, 'no_history', state);
+    assert.ok(!JSON.stringify(only).includes('SYNTH_PENDING_DENY'), state);
   }
+  // 尾部完成但无助手正文（如只跑了工具）的轮同样跳过，不阻断更早的完成轮
+  const noText = build([...turn('t1', '问旧', '答旧'), hdr('t9', { state: 'completedSuccess' }), urow('t9', 'SYNTH_NOTEXT_DENY')], { requestedTurns: 3 });
+  assert.equal(noText.state, 'used');
+  assert.deepEqual(noText.messages.map((m) => m.content), ['问旧', '答旧']);
+  assert.ok(!JSON.stringify(noText).includes('SYNTH_NOTEXT_DENY'));
   // 缺口在中间：只纳入缺口之后（更新）的轮，且不判 partial（§11 修订第 2 条）
   const gapRows = [
     ...turn('t1', 'SYNTH_OLDER_DENY 问', 'SYNTH_OLDER_DENY 答'),

@@ -262,7 +262,9 @@ test('成功路径：getState 恰 1 次、off 恰 1 次、build 收到的就是 
   assert.equal(ctx.__calls.get, 1);
   assert.equal(ctx.__buildCalls.length, 1);
   assert.strictEqual(ctx.__buildCalls[0].snap, snap);       // 同一对象，无二次拷贝
-  assert.deepEqual(ctx.__buildCalls[0].opts, OPTS);          // opts 原样透传
+  // 预算参数原样透传，另注入 zuEcBuild 必填的 sid（入参 sid 即会话身份：调用方不自报；A09 整链审查 B-01）
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.__buildCalls[0].opts)), Object.assign({}, OPTS, { sid: SID }));   // 跨 realm：按 JSON 序列化比较
+  assert.deepEqual(OPTS, { requestedTurns: 3, maxChars: 12000, capacityTokens: 8192, fixedTokens: 100, draftText: 'SYNTH_DRAFT' });   // 入参对象未被就地改写
   assert.equal(store.getStateCalls, 1);
   assert.equal(store.offCalls, 1);
   assert.equal(r.state, 'used');                             // 桩结果原样带回

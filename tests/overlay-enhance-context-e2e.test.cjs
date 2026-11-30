@@ -11,13 +11,12 @@ const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8')
  * （宿主真实 schema 的合成 store，形状依据 goal-run 的 a02-fixture.json），主进程回执经
  * __zusagePluginResult 注入。断言对象是排进 window.__zusagePluginRequests 的实际载荷。
  *
- * 已知 BLOCKER（finding ledger，A09-review）：
+ * 审查记录（finding ledger，A09-review）——两项 BLOCKER 已由主 agent 修复：
  *   B-01 渲染端 sendContext 调 zuEcCollect 不传 opts.sid，而 zuEcBuild 要求 sid(必填)
- *        → 真实链恒 unavailable/bad_snapshot。受影响正路径用例标注 [B-01]。
- *   B-02 zuEcGroupTurns 按 productTurnId||turnId 分组，而 a02-fixture 验证过的宿主
- *        4.0.0 schema 中正文行（userInput/assistantText）不带 productTurnId、只有
- *        turnHeader 带 → 轮被拆成「header 组 + 正文组」，尾组无 header → 恒 tail_unknown。
- *        带 sid 直调 zuEcBuild 的断言标注 [B-02]。修复后全部用例应转绿。 */
+ *        → 真实链恒 unavailable/bad_snapshot。修复：zuEcCollect 把入参 sid 注入 zuEcBuild 的 opts。
+ *   B-02 夹具按 a02-fixture 写成「turnHeader 的 productTurnId 与正文行 turnId 不同」，
+ *        zuEcGroupTurns（productTurnId||turnId）把一轮拆成两组。宿主生产方 rowBase 实证：
+ *        每行 turnId === productTurnId，生产实现无误；夹具已改正（见下方 row()）。 */
 
 const INPUT_SEL = '[data-testid="v4-composer-input"]';
 
@@ -94,24 +93,31 @@ const TARGETS_OK = (authorized = true, over = {}) => Object.assign({ ok: true, m
   targets: [{ id: 'account:bigmodel-start-plan', route: 'primary', account: 'plan:account:bigmodel-start-plan', protocol: 'anthropic-messages', base: 'https://open.bigmodel.cn', url: 'https://open.bigmodel.cn/api/anthropic', label: 'BigModel Start Plan', authorized }],
   capacityTokens: 200000, fixedTokens: 900, revision: 'rev1', maxChars: 12000 }, over);
 
-/* ---------- 宿主真实 schema 的合成 store（a02-fixture.json 同构） ---------- */
+/* ---------- 宿主真实 schema 的合成 store ----------
+ * 行身份按宿主生产方实证（apps/zcode-cli …/zcode-protocol-v4/product-projection.ts 的 rowBase）：
+ * 经 rowBase 构造的每一行都同时带 turnId 与 productTurnId 且二者相等（都取 product turn id），
+ * userInput 行与 turnHeader 同源（4586/4720 行）。a02-fixture.json 里「仅 turnHeader 带
+ * productTurnId 且与正文行 turnId 不同」的写法与生产方不符，本夹具不采用。 */
 const ENC = new TextEncoder();
-function row(o) { return Object.assign({ createdAt: '2026-11-30T01:00:00Z', createdAtSeq: 100 }, o); }
+function row(o) {
+  if (o.turnId !== undefined && o.productTurnId === undefined) o = Object.assign({ productTurnId: o.turnId }, o);
+  return Object.assign({ createdAt: '2026-11-30T01:00:00Z', createdAtSeq: 100 }, o);
+}
 function turn(pt, { origin = 'userInput', state = 'completedSuccess', user, assistant, extra = [], guided } = {}) {
-  const rows = [row({ rowId: pt.rid, turnId: pt.turn, productTurnId: pt.turn === 'pt-1' ? 'pt1' : undefined, kind: 'turnHeader', origin, executionKind: 'agent', state })];
+  const rows = [row({ rowId: pt.rid, turnId: pt.turn, kind: 'turnHeader', origin, executionKind: 'agent', state })];
   if (user !== undefined) rows.push(row({ rowId: pt.rid + 1, turnId: pt.turn, kind: 'userInput', origin: 'realUser', guided, text: user }));
   rows.push(...extra);
-  if (assistant !== undefined) rows.push(row({ rowId: pt.rid + 2, turnId: pt.turn, kind: 'assistantText', text: assistant, state: 'complete' }));
+  if (assistant !== undefined) rows.push(row({ rowId: pt.rid + 2 + extra.length, turnId: pt.turn, kind: 'assistantText', text: assistant, state: 'complete' }));   // 行号排在 extra 之后：此前与 extra 行撞 rowId 被去重丢掉
   return rows;
 }
-/* storeStateA（a02 同构）：2 个完成轮 + running 尾轮 + reasoning/toolCall/timelineMarker */
+/* storeStateA：2 个完成轮（其一含 reasoning/toolCall 行）+ running 尾轮 + 顶部 timelineMarker（无轮头组） */
 function snapshotA(sid, over = {}) {
   return Object.assign({
     sessionId: sid, logEpoch: 'epoch-synth-1', seq: 108, revision: 3,
     meta: { title: 'SYNTH_TITLE_A', titleSource: 'default' },
     control: { phase: 'idle' },
     rows: {
-      totalCount: 47, firstRowId: 20,
+      totalCount: 12, firstRowId: 40,   // 全序首行 = 窗口首行：整段会话都在窗口里（used 而非 partial）
       window: [
         row({ rowId: 40, turnId: 'turn-0', kind: 'timelineMarker', lane: 'assistantWork', marker: { type: 'compact', origin: 'auto', status: 'success', tokensBefore: 90000, tokensAfter: 12000, summaryRef: 'SYNTH_SUMMARY_REF_DENY' } }),
         ...turn({ rid: 41, turn: 'turn-1' }, { user: 'SYNTH_A_VISIBLE 请把主按钮改成蓝色，布局不变。', assistant: '已确认仅改主按钮颜色为蓝色。',
@@ -194,6 +200,7 @@ function harness() {
   function boot() { for (const [n, t] of [...timers]) if (!t.interval && t.ms === 0) { timers.delete(n); t.fn(); } }
   function tick() { for (const t of [...timers.values()]) if (t.interval && (t.ms === 600 || t.ms === 500)) t.fn(); }
   function buildComposer(pid, sid, { provider = 'account:bigmodel-individual-coding-plan', model = 'GLM-5.3-FlashX', draft = '', ws = '/fixture', remote = '' } = {}) {
+    const identity = remote ? 'remote:ssh:' + remote : '';   // readPaneScope：远端会话必须带合法 workspaceIdentity
     const pane = body.appendChild(new Element());
     pane.setAttribute('data-testid', 'v4-session-pane-' + pid);
     pane.setAttribute('data-pane-id', pid);
@@ -201,7 +208,7 @@ function harness() {
     pane.setAttribute('data-zusage-scope-version', '1');
     pane.setAttribute('data-zusage-pane-id', pid);
     pane.setAttribute('data-zusage-workspace-path', ws);
-    pane.setAttribute('data-zusage-workspace-identity', '');
+    pane.setAttribute('data-zusage-workspace-identity', identity);
     pane.setAttribute('data-zusage-remote-session-id', remote);
     pane.sid = sid;
     const card = pane.appendChild(new Element());
@@ -223,7 +230,7 @@ function harness() {
     editor.setAttribute('data-e2e-lexical-bridge', 'ready');
     editor.setAttribute('data-zusage-scope-version', '1');
     editor.setAttribute('data-zusage-workspace-path', ws);
-    editor.setAttribute('data-zusage-workspace-identity', '');
+    editor.setAttribute('data-zusage-workspace-identity', identity);
     editor.setAttribute('data-zusage-remote-session-id', remote);
     editor.closest = selector => selector === '.chat-composer-input-surface' || selector === '[data-composer-layout]' ? card : null;
     editor.pid = pid; editor.setAttribute('data-session-id', sid);
@@ -285,7 +292,7 @@ function harness() {
 const clickButton = enh => enh.listeners.get('click')[0]();
 
 /* ---------- A05：两 pane 不同 SID + 唯一 canary，各自只含自己、回填各写各的 composer ---------- */
-test('A05e2e: two panes with distinct sids each send only their own canary and write back their own composer [B-01][B-02]', () => {
+test('A05e2e: two panes with distinct sids each send only their own canary and write back their own composer', () => {
   const h = harness();
   const uiA = h.buildComposer('workspace-main', 'sess_synth_a', { draft: '甲的草稿', ws: '/synth/ws-a' });
   const uiB = h.buildComposer('workspace-right', 'sess_synth_b', { draft: '乙的草稿', ws: '/synth/ws-b' });
@@ -319,17 +326,36 @@ test('A05e2e: two panes with distinct sids each send only their own canary and w
 });
 
 /* ---------- A06：同 SID 不同 workspace（owner_ambiguous）与远端 scope ---------- */
-test('A06e2e: same sid in two workspaces is owner-ambiguous and sends nothing', () => {
+test('A06e2e: same sid in two workspaces reads only the exact-identity store; an unregistered workspace reads nothing', () => {
+  // 归属按完整可信身份匹配：registry key = "__base__ <本 pane 工作区>" + topic 精确且恰 1 个。另一工作区的同 sid 会话
+  // 是不同 scope：既不阻断本 pane，也绝不被读取（合同 §3 第 6 步；矩阵 A06「只匹配完整可信身份」）。
   const h = harness();
   const ui = h.buildComposer('workspace-main', 'sess_synth_a', { draft: '歧义草稿', ws: '/synth/ws-a' });
-  h.addStore('sess_synth_a', '/synth/ws-a', snapshotA('sess_synth_a'));
-  h.addStore('sess_synth_a', '/synth/ws-other', snapshotA('sess_synth_a'));   // 同 sid 第二 workspace
+  const own = h.addStore('sess_synth_a', '/synth/ws-a', snapshotA('sess_synth_a'));
+  const other = h.addStore('sess_synth_a', '/synth/ws-other', snapshotB('sess_synth_a'));
   h.inject(true); h.boot(); h.coordAttach(ui.editor, 'sess_synth_a', 0);
   h.window.__zusageUpdate(h.payload()); h.tick();
   clickButton(h.enhOf(ui.wrap));
   h.respondTargets(h, TARGETS_OK(true));
-  assert.equal(h.ofAction(h.takeRequests(), 'prompt-enhance').length, 0, 'ambiguous ownership: zero enhance requests');
-  assert.equal(h.bridge.acquireCalls, 0);
+  const req = h.ofAction(h.takeRequests(), 'prompt-enhance')[0];
+  assert.ok(req && req.context && req.context.state === 'used', 'own-identity store is used');
+  assert.equal(own.getStateCalls, 1, 'own store read exactly once');
+  assert.equal(other.getStateCalls, 0, 'other-workspace store never read');
+  const body = JSON.stringify(req);
+  assert.ok(body.includes('SYNTH_A_VISIBLE') && !body.includes('SYNTH_B_VISIBLE'), 'never the other workspace conversation');
+  // 本 pane 工作区在 registry 没有精确登记（0 个匹配）→ owner_ambiguous：默认零请求、零读取
+  const h2 = harness();
+  const ui2 = h2.buildComposer('workspace-main', 'sess_synth_a', { draft: '未登记工作区', ws: '/synth/ws-missing' });
+  const a1 = h2.addStore('sess_synth_a', '/synth/ws-a', snapshotA('sess_synth_a'));
+  const a2 = h2.addStore('sess_synth_a', '/synth/ws-other', snapshotB('sess_synth_a'));
+  h2.inject(true); h2.boot(); h2.coordAttach(ui2.editor, 'sess_synth_a', 0);
+  h2.window.__zusageUpdate(h2.payload()); h2.tick();
+  clickButton(h2.enhOf(ui2.wrap));
+  h2.respondTargets(h2, TARGETS_OK(true));
+  assert.equal(h2.ofAction(h2.takeRequests(), 'prompt-enhance').length, 0, 'no exact identity match: zero enhance requests');
+  assert.equal(h2.bridge.getReqs.length, 0, 'store never read');
+  assert.equal(a1.getStateCalls + a2.getStateCalls, 0);
+  assert.equal(h.bridge.acquireCalls + h2.bridge.acquireCalls, 0);
 });
 
 test('A06be2e: remote scope pane never reads the store and sends nothing', () => {
@@ -358,7 +384,7 @@ test('A08e2e: subagent pane is unavailable and never acquires a store', () => {
 });
 
 /* ---------- A10/A11/A16：被替代/流式/失败/reasoning/tool 的 DENY 不在载荷 ---------- */
-test('A10/A11/A16e2e: denied rows never reach the payload; only completed visible turns do [B-01][B-02]', () => {
+test('A10/A11/A16e2e: denied rows never reach the payload; only completed visible turns do', () => {
   const h = harness();
   const ui = h.buildComposer('workspace-main', 'sess_synth_a', { draft: '按刚才说的改一下', ws: '/synth/ws-a' });
   const store = h.addStore('sess_synth_a', '/synth/ws-a', snapshotA('sess_synth_a'));
@@ -381,7 +407,7 @@ test('A10/A11/A16e2e: denied rows never reach the payload; only completed visibl
 });
 
 /* ---------- A15：缓存无关——两次点击两次真实读取，快照更新即时生效 ---------- */
-test('A15e2e: two clicks re-read the store; no statistics-cache staleness [B-01][B-02]', () => {
+test('A15e2e: two clicks re-read the store; no statistics-cache staleness', () => {
   const h = harness();
   const ui = h.buildComposer('workspace-main', 'sess_synth_b', { draft: '第一次', ws: '/synth/ws-b' });
   const store = h.addStore('sess_synth_b', '/synth/ws-b', snapshotB('sess_synth_b'));
@@ -409,7 +435,7 @@ test('A15e2e: two clicks re-read the store; no statistics-cache staleness [B-01]
 });
 
 /* ---------- A17：attachments/conversationQuotes/内部引用不外发；非 http 链接只留 label ---------- */
-test('A17e2e: attachments, conversation quotes and non-http link targets never reach the payload [B-01][B-02]', () => {
+test('A17e2e: attachments, conversation quotes and non-http link targets never reach the payload', () => {
   const h = harness();
   const ui = h.buildComposer('workspace-main', 'sess_quote', { draft: '继续这个', ws: '/synth/ws-q' });
   const snap = {
@@ -439,7 +465,7 @@ test('A17e2e: attachments, conversation quotes and non-http link targets never r
 });
 
 /* ---------- B01：预算从旧舍弃整轮；B06：预算不足零历史 ---------- */
-test('B01e2e: budget drops whole oldest turns first and marks truncated/budget [B-01][B-02]', () => {
+test('B01e2e: budget drops whole oldest turns first and marks truncated/budget', () => {
   const h = harness();
   const ui = h.buildComposer('workspace-main', 'sess_budget', { draft: '预算改写', ws: '/synth/ws-budget' });
   const rows = [];
@@ -451,21 +477,26 @@ test('B01e2e: budget drops whole oldest turns first and marks truncated/budget [
   h.respondTargets(h, TARGETS_OK(true, { maxChars: 4000 }));
   const req = h.ofAction(h.takeRequests(), 'prompt-enhance')[0];
   assert.ok(req && req.context, 'request carries reduced context');
-  assert.equal(req.context.messages.length, 8, 'exactly 4 whole turns kept (chars budget)');
-  assert.equal(req.context.actualTurns, 4);
+  // 每轮 1124 字符（用户 562 + 助手 562）：最新 3 轮 3372 ≤ 4000，第 4 轮 4496 > 4000 → 整轮纳入止于 3 轮，不向更旧找替代
+  assert.equal(req.context.messages.length, 6, 'exactly 3 whole turns kept (chars budget)');
+  assert.equal(req.context.actualTurns, 3);
+  assert.equal(req.context.state, 'used');
   assert.equal(req.context.truncated, true, 'budget truncation flagged');
   assert.equal(req.context.reason, 'budget', 'used+truncated requires reason budget');
-  assert.ok(!JSON.stringify(req).includes('U0x'), 'oldest turn dropped first');
-  assert.ok(JSON.stringify(req).includes('U4x'), 'newest turn kept');
-  h.respond(req.requestId, { ok: true, text: '预算结果', contextMeta: { state: 'used', requestedTurns: 5, actualTurns: 4, messageCount: 8, contextChars: req.context.messages.reduce((n, m) => n + m.content.length, 0), truncated: true } });
+  assert.ok(!JSON.stringify(req).includes('U0x') && !JSON.stringify(req).includes('U1x'), 'oldest turns dropped first');
+  assert.ok(JSON.stringify(req).includes('U4x') && JSON.stringify(req).includes('U2x'), 'newest turns kept');
+  h.respond(req.requestId, { ok: true, text: '预算结果', contextMeta: { state: 'used', requestedTurns: 5, actualTurns: 3, messageCount: 6, contextChars: req.context.messages.reduce((n, m) => n + m.content.length, 0), truncated: true } });
+  assert.equal(ui.editor.__zuDraft, '预算结果');
+  assert.match(h.enhOf(ui.wrap).getAttribute('aria-label'), /上下文超出预算，已减少历史/);   // used + 截断未取满 → budget 档
 });
 
-test('B06e2e: an oversized newest turn sends the draft shape with zero history [B-01][B-02]', () => {
+test('B06e2e: an oversized newest turn sends the draft shape with zero history', () => {
   const h = harness();
   const ui = h.buildComposer('workspace-main', 'sess_big', { draft: '超大轮', ws: '/synth/ws-big' });
-  const big = 'B'.repeat(3000);
+  // 最新轮自身超预算且保不住双方有意义内容：用户正文 3000 > floor(4000×0.6)=2400 → budget_exhausted、0 历史（合同 §2 第 6 条）
+  const big = 'B'.repeat(3000), bigA = 'A'.repeat(3000);
   h.addStore('sess_big', '/synth/ws-big', { sessionId: 'sess_big', logEpoch: 'e', seq: 1, meta: {}, control: { phase: 'idle' },
-    rows: { totalCount: 3, firstRowId: 1, window: turn({ rid: 1, turn: 'turn-big' }, { user: big, assistant: 'ok' }) } });
+    rows: { totalCount: 3, firstRowId: 1, window: turn({ rid: 1, turn: 'turn-big' }, { user: big, assistant: bigA }) } });
   h.inject(CTX_VIEW({ maxChars: 4000 })); h.boot(); h.coordAttach(ui.editor, 'sess_big', 0);
   h.window.__zusageUpdate(h.payload()); h.tick();
   clickButton(h.enhOf(ui.wrap));
@@ -473,13 +504,13 @@ test('B06e2e: an oversized newest turn sends the draft shape with zero history [
   const req = h.ofAction(h.takeRequests(), 'prompt-enhance')[0];
   assert.ok(req, 'draft-shaped request still sent');
   assert.equal(req.context, undefined, 'budget_exhausted sends zero history');
-  assert.ok(!JSON.stringify(req).includes(big), 'oversized history never leaks');
+  assert.ok(!JSON.stringify(req).includes(big) && !JSON.stringify(req).includes(bigA), 'oversized history never leaks');
   h.respond(req.requestId, { ok: true, text: '草稿结果' });
   assert.match(h.enhOf(ui.wrap).getAttribute('aria-label'), /上下文超出预算，本次仅增强草稿/);
 });
 
 /* ---------- B08：历史 ⟦1:old.ts⟧ 中性化（并入 A17 之外单锁一轮） ---------- */
-test('B08e2e: historical placeholder brackets are neutralized to fullwidth brackets [B-01][B-02]', () => {
+test('B08e2e: historical placeholder brackets are neutralized to fullwidth brackets', () => {
   const h = harness();
   const ui = h.buildComposer('workspace-main', 'sess_ph', { draft: '处理 ⟦1:new.ts⟧', ws: '/synth/ws-ph' });
   h.addStore('sess_ph', '/synth/ws-ph', { sessionId: 'sess_ph', logEpoch: 'e', seq: 1, meta: {}, control: { phase: 'idle' },
@@ -517,7 +548,7 @@ test('D05e2e: without the enhanceContext view the legacy path never touches the 
 });
 
 /* ---------- D08：contextMeta 缺/不等 → 不写回不记历史（真实采集链） ---------- */
-test('D08e2e: mismatched contextMeta blocks write-back and history [B-01][B-02]', () => {
+test('D08e2e: mismatched contextMeta blocks write-back and history', () => {
   const h = harness();
   const ui = h.buildComposer('workspace-main', 'sess_synth_b', { draft: 'meta 草稿', ws: '/synth/ws-b' });
   h.addStore('sess_synth_b', '/synth/ws-b', snapshotB('sess_synth_b'));

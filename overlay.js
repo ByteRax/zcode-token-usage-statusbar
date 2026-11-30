@@ -10373,9 +10373,14 @@
       var win = rows && Array.isArray(rows.window) ? rows.window : [];
       /* 窗口顶不是全序首行 ⇒ 桥外还有更早行（rowsRange 通道不暴露给插件）→ zuEcBuild 里据此判 partial */
       var hasOlder = !!(rows && rows.firstRowId && win.length && win[0].rowId !== rows.firstRowId);
-      var built = zuEcBuild(snap, opts);
+      /* zuEcBuild 要求 opts.sid（会话身份复验，缺即 bad_snapshot）：sid 是本函数入参，在这里注入——
+       * 调用方只给预算参数，不自报身份（A09 整链审查 B-01：此前原样透传导致真实链恒 unavailable） */
+      var buildOpts = {}, k;
+      for (k in opts) if (Object.prototype.hasOwnProperty.call(opts, k)) buildOpts[k] = opts[k];
+      buildOpts.sid = sid;
+      var built = zuEcBuild(snap, buildOpts);
       var out = {};
-      for (var k in built) {
+      for (k in built) {
         if (Object.prototype.hasOwnProperty.call(built, k)) out[k] = built[k];
       }
       out.proof = Object.freeze({
@@ -10644,9 +10649,18 @@
       }
       if (ZU_EC_INTERNAL_ORIGIN[h.origin] || h.executionKind === "controlOnly") continue;
       if (!ZU_EC_USER_ORIGIN[h.origin]) { scanExhausted = false; break; }
-      if (h.state !== "completedSuccess") { scanExhausted = false; break; }
+      /* 尾部尚未纳入任何完成轮之前，最新几轮的 running/失败/被打断/缺正文只是「还不算历史」（用户正在这一轮里
+       * 打下一条草稿是常态）：跳过它们，更早的完成轮仍是有效历史；一旦已纳入完成轮，再往旧遇到这种轮就是
+       * 不可证明的历史缺口，停止不跨越（A09 整链审查实证：此前把流式尾轮当缺口会让带运行中轮的会话恒 0 历史） */
+      if (h.state !== "completedSuccess") {
+        if (!qualified.length) continue;
+        scanExhausted = false; break;
+      }
       texts = zuEcTurnTexts(g);
-      if (!texts.user || !texts.assistant) { scanExhausted = false; break; }
+      if (!texts.user || !texts.assistant) {
+        if (!qualified.length) continue;
+        scanExhausted = false; break;
+      }
       qualified.push(texts);
     }
     /* partial 仅当遍历耗尽窗口全部组仍未取满 N，且确有更旧行取不到（§11 修订第 2 条） */

@@ -250,9 +250,18 @@
       }
       if (ZU_EC_INTERNAL_ORIGIN[h.origin] || h.executionKind === "controlOnly") continue;
       if (!ZU_EC_USER_ORIGIN[h.origin]) { scanExhausted = false; break; }
-      if (h.state !== "completedSuccess") { scanExhausted = false; break; }
+      /* 尾部尚未纳入任何完成轮之前，最新几轮的 running/失败/被打断/缺正文只是「还不算历史」（用户正在这一轮里
+       * 打下一条草稿是常态）：跳过它们，更早的完成轮仍是有效历史；一旦已纳入完成轮，再往旧遇到这种轮就是
+       * 不可证明的历史缺口，停止不跨越（A09 整链审查实证：此前把流式尾轮当缺口会让带运行中轮的会话恒 0 历史） */
+      if (h.state !== "completedSuccess") {
+        if (!qualified.length) continue;
+        scanExhausted = false; break;
+      }
       texts = zuEcTurnTexts(g);
-      if (!texts.user || !texts.assistant) { scanExhausted = false; break; }
+      if (!texts.user || !texts.assistant) {
+        if (!qualified.length) continue;
+        scanExhausted = false; break;
+      }
       qualified.push(texts);
     }
     /* partial 仅当遍历耗尽窗口全部组仍未取满 N，且确有更旧行取不到（§11 修订第 2 条） */

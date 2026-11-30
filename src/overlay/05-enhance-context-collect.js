@@ -80,9 +80,14 @@
       var win = rows && Array.isArray(rows.window) ? rows.window : [];
       /* 窗口顶不是全序首行 ⇒ 桥外还有更早行（rowsRange 通道不暴露给插件）→ zuEcBuild 里据此判 partial */
       var hasOlder = !!(rows && rows.firstRowId && win.length && win[0].rowId !== rows.firstRowId);
-      var built = zuEcBuild(snap, opts);
+      /* zuEcBuild 要求 opts.sid（会话身份复验，缺即 bad_snapshot）：sid 是本函数入参，在这里注入——
+       * 调用方只给预算参数，不自报身份（A09 整链审查 B-01：此前原样透传导致真实链恒 unavailable） */
+      var buildOpts = {}, k;
+      for (k in opts) if (Object.prototype.hasOwnProperty.call(opts, k)) buildOpts[k] = opts[k];
+      buildOpts.sid = sid;
+      var built = zuEcBuild(snap, buildOpts);
       var out = {};
-      for (var k in built) {
+      for (k in built) {
         if (Object.prototype.hasOwnProperty.call(built, k)) out[k] = built[k];
       }
       out.proof = Object.freeze({
