@@ -132,7 +132,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   /* 重置卡张数：英文区分单复数（「周卡 1 张」不能渲染成 weekly card 1 cards） */
   function ahCards(n) { return n === 1 ? L("1 张", "1 card") : n + L(" 张", " cards"); }
   function ahIsCur(a, cur) { return !!(cur && a.accountKey && a.accountKey === cur.accountKey); }
-  function ahAccName(a) { return a ? (a.label || a.email || a.name || (L("账号 ", "Account ") + (a.shortId || a.id || ""))) : ""; }
+  function ahAccName(a) { return a ? (a.label || a.name || a.email || (L("账号 ", "Account ") + (a.shortId || a.id || ""))) : ""; }
   /* 🔑 查询凭据状态：黄=手填长效 key、绿=自动令牌有效、红=不可用、灰=未获取（账号管家同款语义）；按钮，点开凭据页 */
   function ahKeyBadge(a, extraCls) {
     var t = a.autoToken, cls, tip;
@@ -345,7 +345,12 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
       body += L("<div class=\"zu-ah-dkv\"><span class=\"k\">有效期</span><span class=\"v\">", "<div class=\"zu-ah-dkv\"><span class=\"k\">Valid</span><span class=\"v\">") + ahEsc(ahDate(sub.validStart)) + " ~ " + ahEsc(ahDate(sub.validEnd)) + "</span>";
       if (sub.nextRenewTime) body += '<span class="k">' + (sub.autoRenew ? L("下次续费", "Next renewal") : L("到期", "Expiry")) + '</span><span class="v">' + ahEsc(sub.nextRenewTime) + "</span>";
       if (sub.billingCycle) body += L("<span class=\"k\">计费周期</span><span class=\"v\">", "<span class=\"k\">Billing cycle</span><span class=\"v\">") + ahEsc(({ weekly: L("每周", "Weekly"), monthly: L("每月", "Monthly"), annually: L("每年", "Yearly"), yearly: L("每年", "Yearly") })[sub.billingCycle] || sub.billingCycle) + "</span>";
-      if (sub.initialPrice != null) body += L("<span class=\"k\">购买价</span><span class=\"v\">", "<span class=\"k\">Purchase price</span><span class=\"v\">") + money + (sub.initialPrice / 100).toFixed(2) + "</span>";
+      // 订阅接口的价格单位是元（不要 /100：那会把元当成分，年付 Max 会显示成 ¥56.28）。actualPrice=本次实付（可能是促销价），
+      // initialPrice=列表价，renewPrice=续费价；各占一行，缺项或非数值不显示
+      var priceOf = (v) => (typeof v === "number" && isFinite(v)) ? v : null;
+      var payPrice = priceOf(sub.actualPrice) != null ? priceOf(sub.actualPrice) : priceOf(sub.initialPrice);
+      if (payPrice != null) body += L("<span class=\"k\">购买价</span><span class=\"v\">", "<span class=\"k\">Purchase price</span><span class=\"v\">") + money + payPrice.toFixed(2) + "</span>";
+      if (priceOf(sub.renewPrice) != null) body += L("<span class=\"k\">续费价</span><span class=\"v\">", "<span class=\"k\">Renewal price</span><span class=\"v\">") + money + priceOf(sub.renewPrice).toFixed(2) + "</span>";
       body += "</div>";
     }
     h += dCard(L("账号与订阅", "Account & subscription"), c && c.userType ? ahEsc(c.userType) : "", body);
@@ -794,14 +799,14 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   function ahUseFocused(id) { return document.activeElement === ahUseButton(id); }
 
   /* 渲染 helper 注册到 window：设置页分区（实例闭包）的账号卡列表复用同一实现（单一事实源） */
-  window.__zuAhHelpers = { esc: ahEsc, planText: ahPlanText, planTitle: ahPlanTitle, keyBadge: ahKeyBadge, metaBadges: ahMetaBadges, listBars: ahListBarsHtml };
+  window.__zuAhHelpers = { esc: ahEsc, accName: ahAccName, planText: ahPlanText, planTitle: ahPlanTitle, keyBadge: ahKeyBadge, metaBadges: ahMetaBadges, listBars: ahListBarsHtml };
   window.__zuAhDetail = { render: ahDetailRender, listBars: ahListBarsHtml };
 
   function renderChip() {
     var f = frame();
     if (!f || f.enabled === false) return;
     var cur = f.current, q = f.currentQuota;
-    chip.querySelector(".zu-ah-name").textContent = cur ? (cur.label || cur.email || L("账号", "Account")) : L("未登录", "Not signed in");
+    chip.querySelector(".zu-ah-name").textContent = cur ? (cur.label || cur.name || cur.email || L("账号", "Account")) : L("未登录", "Not signed in");
     chip.querySelector(".zu-ah-tier").textContent = ahLevelText(q);
     chip.querySelector(".zu-ah-dot").className = "zu-ah-dot " + ahQuotaColor(q);
     var bars = chip.querySelector(".zu-ah-bars");
@@ -967,7 +972,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     var name = v === "detail" ? (a ? ahAccName(a) : pnl.detailId) : v === "key" ? (a ? ahAccName(a) : pnl.keyId) : "";
     el.title.textContent = v === "list" ? L("账号管家", "Account hub") : v === "detail" ? name + L(" · 详情", " · details") : name + L(" · 查询凭据", " · query credentials");
     var cur = f && f.current;
-    el.sub.textContent = v === "list" ? (cur ? L("当前: ", "Current: ") + (cur.label || cur.email || L("账号", "Account")) + (cur.channelLabel ? " · " + cur.channelLabel : "") : L("未识别当前账号", "Current account not recognized")) : "";
+    el.sub.textContent = v === "list" ? (cur ? L("当前: ", "Current: ") + (cur.label || cur.name || cur.email || L("账号", "Account")) + (cur.channelLabel ? " · " + cur.channelLabel : "") : L("未识别当前账号", "Current account not recognized")) : "";
     el.sub.classList.toggle("zu-ah-hide", v !== "list");
     el.back.classList.toggle("zu-ah-hide", v === "list");
     el.drefresh.classList.toggle("zu-ah-hide", v !== "detail");

@@ -44,7 +44,7 @@
 
 ## 6. 额度归一化（与 quota-client 同口径）
 
-- 订阅复用 `normalizeSubscriptionPlan`：只采信唯一的 `VALID && inCurrentPeriod === true`；`nextRenewTime` 非自动续费 = 当前权益结束日、自动续费 = 下次扣费日；绝不按 `billingCycle` 回退推算区间。明细列表里非当前期的条目原样展示 `valid`。
+- 订阅复用 `normalizeSubscriptionPlan`：只采信唯一的 `VALID && inCurrentPeriod === true`；`nextRenewTime` 非自动续费 = 当前权益结束日、自动续费 = 下次扣费日；绝不按 `billingCycle` 回退推算区间。明细列表里非当前期的条目原样展示 `valid`。订阅明细的价格单位是元：`actualPrice`（本次实付，可能是促销价）、`initialPrice`（列表价）、`renewPrice`（续费价）只在接口给的是数值时透传，详情视图里实付价（缺省回落到列表价）与续费价各占一行，不做 `/100`。
 - 重置卡复用 `normalizeResetStatus`（秒 / 毫秒自适应），列表只展示未过期的卡。Start Plan 按 `server_time` 时钟判过期，只聚合 `meter = model_usage` 且未到期的桶。所有时间戳经 `secToMs` 归一，缺失为 `null`。
 - 主口径以 `isBizOk` 且 `data` 为对象为准；`limits` 为空且无 `level` 视为无额度，走 MCP 今日额度与 Start Plan 兜底。
 - 刷新失败保留同一凭据来源的上次成功摘要并标 `stale` 与 `error`，渲染端照常展示旧值并提示陈旧；来源变化后才清掉。自动刷新按所选间隔查询（越过缓存 TTL），禁止多轮重叠，兜底查询不重复请求同一端点。
@@ -52,6 +52,7 @@
 ## 7. 渲染端
 
 - 来自主进程与上游接口的字符串（账号备注、标签、邮箱、套餐名、额度类型、周期、错误串）一律转义后进 `innerHTML`。
+- 账号显示名：备注 > 昵称 > 登录邮箱。没填备注的快照里 `meta.label` 存的是指纹 label，而旧快照的指纹 label 按邮箱优先（手机号登录是 `xxx@phone.local`）——带 `@` 的旧值在有昵称时让位给昵称；备注本身含 `@` 时同样会被昵称顶替。
 - 文案全部走双语字典：外层胶囊用启动层语言，设置分区用实例级 `L`。主进程生成的结果与错误文案暂为中文。
 - 外层单例按代际拥有界面与监听：热重载只交接状态帧；请求回调表按代际，不把上一代的 `account-hub-*` 请求带入新代重发。胶囊与设置页的请求和回执使用独立的请求 ID，迟到或乱序的回执按序号丢弃；后台帧不重置正在编辑的内容；列表重绘后焦点回到对应按钮。
 - 挂载对账拍走 `createVisibleInterval`。节点登记 `ZU_UI_ROOTS` 与启动自清。面板宽度 `min(380px, calc(100vw - 16px))`。

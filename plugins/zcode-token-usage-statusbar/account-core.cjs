@@ -360,7 +360,7 @@ function extractFingerprint(source) {
   const name = user.displayName || user.name || user.username || null;
   const shortId = accountKey.slice(4, 12);
   return { accountKey, planKey: planKeyOf(ch), shortId, userId: ch.userId, provider: ch.provider, family: ch.family,
-    channelLabel: ch.label, email, name, label: email || name || ("账号-" + shortId) };
+    channelLabel: ch.label, email, name, label: name || email || ("账号-" + shortId) };   // 昵称优先：phone 登录的 email 是 xxx@phone.local，不当显示名
 }
 
 /* ---------------- 快照读 / 写 / 备份 / 恢复 ---------------- */
@@ -582,6 +582,15 @@ function ensureStore() {
   ensurePrivateDir(STORE_DIR);
 }
 
+/** 展示名：备注 > 昵称 > 指纹 label。没填备注的快照 meta.label 存的是指纹 label，而旧快照的指纹 label 按邮箱优先
+ *  （手机号登录是 xxx@phone.local）——带 @ 的旧值在有昵称时让位给昵称。meta.label 不区分备注与指纹 label：
+ *  备注本身含 @ 时同样会被昵称顶替。 */
+function displayLabel(meta, fp, id) {
+  const raw = meta?.label || fp?.label || id;
+  const nick = fp?.name || meta?.name;
+  return nick && typeof raw === "string" && raw.includes("@") ? nick : raw;
+}
+
 function listAccounts() {
   ensureStore();
   const result = [];
@@ -595,7 +604,9 @@ function listAccounts() {
       result.push({
         id, accountKey: fp?.accountKey || null, shortId: fp?.shortId || meta?.shortId,
         provider: fp?.provider || null, family: fp?.family || null,
-        channelLabel: fp?.channelLabel || null, label: meta?.label || fp?.label || id, email: fp?.email || meta?.email,
+        channelLabel: fp?.channelLabel || null,
+        label: displayLabel(meta, fp, id),
+        email: fp?.email || meta?.email,
         name: fp?.name || meta?.name, note: meta?.note, capturedAt: meta?.capturedAt,
         autoToken: tokenSummary(fp?.planKey), hasApiKey: !!meta?.apiKey, complete: !!(meta && fp),
       });

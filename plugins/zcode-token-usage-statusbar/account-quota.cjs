@@ -901,7 +901,7 @@ function maskPhone(s) {
   return s.length >= 7 ? s.slice(0, 3) + "****" + s.slice(-4) : "***";
 }
 
-/** 订阅明细（detail 版：比列表摘要多 validStart/End、initialPrice、nextRenewTime）。
+/** 订阅明细（detail 版：比列表摘要多 validStart/End、价格（initialPrice / actualPrice / renewPrice，单位元）、nextRenewTime）。
  *  当前期条目的有效期与续费边界沿用 normalizeSubscriptionPlan 的判定；其余条目原样取 valid 的首尾日期，不按 billingCycle 推算。 */
 async function fetchSubscriptionsDetail(host, auth) {
   const payload = await httpJson("GET", `${host}/api/biz/subscription/list`, { authorization: auth });
@@ -924,6 +924,9 @@ async function fetchSubscriptionsDetail(host, auth) {
       renewAt: range.renewAt,
       nextRenewTime: s.nextRenewTime || null,
       initialPrice: typeof s.initialPrice === "number" ? s.initialPrice : null,
+      // 实付价与续费价（单位：元）：只在接口给的是数值时透传，渲染端各占一行
+      actualPrice: typeof s.actualPrice === "number" ? s.actualPrice : null,
+      renewPrice: typeof s.renewPrice === "number" ? s.renewPrice : null,
     });
   });
 }

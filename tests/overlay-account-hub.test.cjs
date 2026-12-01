@@ -351,3 +351,32 @@ test("card counts use the English singular for one card", () => {
   const two = en.win.__zuAhHelpers.metaBadges({ channelLabel: "BigModel", family: "bigmodel", quota: { resetCards: { fiveHour: [at, at + 60000], week: [at] } } });
   assert.ok(two.includes("5H card 2 cards") && two.includes("weekly card 1 card"), two);
 });
+
+/* ---------- 贡献者追加提交（d4541ae6）并入后的契约 ---------- */
+
+test("subscription prices are shown in yuan as paid, never divided by 100", () => {
+  const h = boot({ document: makeDoc(), lang: "zh" });
+  const base = { fetchedAt: Date.now(), family: "bigmodel",
+    channel: { label: "BigModel", provider: "bigmodel", family: "bigmodel", host: "https://bigmodel.cn" } };
+  const sub = { productName: "GLM Coding Max", version: "v2", validStart: "2026-01-01", validEnd: "2027-01-01", autoRenew: true, nextRenewTime: "2027-01-01", billingCycle: "annually" };
+  const full = h.win.__zuAhDetail.render({ ...base, subscription: [{ ...sub, initialPrice: 5628, actualPrice: 4999, renewPrice: 5628 }] });
+  assert.ok(full.includes("¥4999.00"), full.slice(Math.max(0, full.indexOf("购买价") - 40), full.indexOf("购买价") + 160));   // 实付价优先
+  assert.ok(full.includes("续费价") && full.includes("¥5628.00"));
+  assert.equal(full.includes("56.28"), false);   // 旧版把元当成分
+  const list = h.win.__zuAhDetail.render({ ...base, subscription: [{ ...sub, initialPrice: 5628 }] });
+  assert.ok(list.includes("¥5628.00") && !list.includes("续费价"));   // 没有实付价时回落到列表价；没有续费价就不出这一行
+  const bad = h.win.__zuAhDetail.render({ ...base, subscription: [{ ...sub, initialPrice: "5628", actualPrice: NaN, renewPrice: "7" }] });
+  assert.equal(bad.includes("5628") || bad.includes("NaN"), false);   // 非数值不显示
+  const en = boot({ document: makeDoc(), lang: "en" });
+  const enHtml = en.win.__zuAhDetail.render({ ...base, family: "zai", subscription: [{ ...sub, initialPrice: 5628, actualPrice: 4999, renewPrice: 5628 }] });
+  assert.ok(enHtml.includes("Purchase price") && enHtml.includes("Renewal price") && enHtml.includes("$4999.00"), "bilingual labels");
+  assert.equal(CJK.test(enHtml), false);
+});
+
+test("account names fall back from label to nickname before the email", () => {
+  const h = boot({ document: makeDoc() });
+  const H = h.win.__zuAhHelpers;
+  assert.equal(H.accName({ label: "备注", name: "nick", email: "a@b.c" }), "备注");
+  assert.equal(H.accName({ name: "nick", email: "a@b.c" }), "nick");
+  assert.equal(H.accName({ email: "a@b.c" }), "a@b.c");
+});

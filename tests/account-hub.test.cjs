@@ -1379,3 +1379,35 @@ test("every fallback and polling timer of the account hub is unreferenced", asyn
   assert.equal(h.eval("ahPendingSwitch.armed"), true);
   assert.equal(h.unrefCount(), 5);
 });
+
+/* ---------- 贡献者追加提交（d4541ae6）并入后的契约 ---------- */
+
+test("the account display name prefers a nickname over an email-style label", (t) => {
+  const { core } = fixture(t);
+  const withUser = (extra) => identity("zai", "second", { "oauth:zai:user_info": JSON.stringify({ user_id: "second", displayName: "阿刻", ...extra }) });
+  // 新快照：指纹 label 昵称优先（手机号登录的邮箱是 xxx@phone.local，不当显示名）
+  fs.writeFileSync(core.CREDENTIALS_FILE, withUser({ email: "13800000000@phone.local" }));
+  const { id } = core.captureSnapshot();
+  assert.equal(core.listAccounts()[0].label, "阿刻");
+  // 旧快照：label 当年按邮箱存——含 s 的域名也是邮箱，有昵称就用昵称
+  for (const old of ["13800000000@phone.local", "abc@sina.com", "someone@sample.org"]) {
+    const meta = JSON.parse(fs.readFileSync(core.metaPath(id), "utf8"));
+    fs.writeFileSync(core.metaPath(id), JSON.stringify({ ...meta, label: old }));
+    assert.equal(core.listAccounts()[0].label, "阿刻", old);
+  }
+  // 手填备注照常优先（备注经改名接口写入；重新保存快照不动已有备注）
+  core.renameAccount(id, "工作号");
+  assert.equal(core.listAccounts().find((a) => a.id === id).label, "工作号");
+});
+
+test("subscription detail passes the paid and renewal price through as numbers only", async (t) => {
+  const { quota } = fixture(t);
+  const day = (offset) => { const d = new Date(); d.setDate(d.getDate() + offset); return d.toISOString().slice(0, 10); };
+  t.mock.method(globalThis, "fetch", async () => ({ ok: true, text: async () => JSON.stringify({ code: 0, data: [
+    { productName: "GLM Coding Max", version: "v2", status: "VALID", inCurrentPeriod: true, billingCycle: "annually", autoRenew: 1,
+      valid: `${day(-10)} 10:00:00-${day(355)} 10:00:00`, initialPrice: 5628, actualPrice: 4999, renewPrice: "5628" },
+  ] }) }));
+  const [entry] = await quota.fetchSubscriptionsDetail("https://bigmodel.cn", "key");
+  // 单位是元，原样透传；非数值不透传
+  assert.deepEqual([entry.initialPrice, entry.actualPrice, entry.renewPrice], [5628, 4999, null]);
+});
