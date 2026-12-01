@@ -1292,6 +1292,137 @@ class ReviewFixTests(UsageDetailBase):
         self.assertEqual((env["status"], env["reason"]),
                          ("unavailable", "bad_request"))
 
+    def test_cursor_tampered_turn_id_is_cursor_stale(self):
+        """R4-A：生效 turnId 进游标指纹；篡改 turnId（改另一轮或改 None）→ cursor_stale。"""
+        con = fresh_con()
+        add_session(con, "s1")
+        for i in range(5):
+            add_row(con, "old_%02d" % i, "s1", turn="t_old", model="m_secret_old",
+                    completed=NOW - 60000 - i * 100)
+        for i in range(22):
+            add_row(con, "new_%02d" % i, "s1", turn="t_latest", model="m_new",
+                    completed=NOW - (i + 1) * 100)
+        con.commit()
+        p1 = run_query(con, {"view": "requests",
+                             "scope": {"kind": "turn", "sessionId": "s1"}, "limit": 20})
+        self.assertEqual(p1["meta"]["turnId"], "t_latest")
+        cur = json.loads(p1["nextCursor"])
+        self.assertEqual(cur["turnId"], "t_latest")
+        # 篡改为另一轮（保持原 f）→ cursor_stale，绝不泄出旧轮数据
+        for evil_tid in ("t_old", None):
+            tampered = dict(cur, turnId=evil_tid)
+            p2 = run_query(con, {"view": "requests",
+                                 "scope": {"kind": "turn", "sessionId": "s1"},
+                                 "limit": 20, "cursor": json.dumps(tampered)})
+            self.assertEqual((p2["ok"], p2["status"], p2["reason"]),
+                             (False, "unavailable", "cursor_stale"), evil_tid)
+            self.assertEqual(p2["items"], [])
+        # 未篡改游标续页照常成功
+        ok_p2 = run_query(con, {"view": "requests",
+                                "scope": {"kind": "turn", "sessionId": "s1"},
+                                "limit": 20, "cursor": p1["nextCursor"]})
+        self.assertTrue(ok_p2["ok"])
+        self.assertEqual(len(ok_p2["items"]), 2)
+        self.assertEqual({it["turnId"] for it in ok_p2["items"]}, {"t_latest"})
+        # 指纹函数本身区分 turn_id（保留 2 参调用兼容）
+        base = {"view": "requests", "kind": "turn", "sessionId": "s1", "anchor": "",
+                "projectId": "", "turnEndedMs": None, "q": "", "model": "",
+                "sort": "time_desc", "limit": 20}
+        win = (0, NOW)
+        self.assertNotEqual(zusage._ud_fingerprint(base, win, "t_latest"),
+                            zusage._ud_fingerprint(base, win, "t_old"))
+        self.assertNotEqual(zusage._ud_fingerprint(base, win, "t_latest"),
+                            zusage._ud_fingerprint(base, win, None))
+
+    def test_falsy_wrong_types_rejected_as_bad_request(self):
+        """R4-B：非 None 的错类型（含 []/False/0/"" 等假值）一律 bad_request，不靠 or 短路放行。"""
+        con = self._fixture()
+        bad_bodies = [
+            {"view": "requests", "scope": {"kind": "today"}, "filters": []},
+            {"view": "requests", "scope": {"kind": "today"}, "filters": ""},
+            {"view": "requests", "scope": {"kind": "today"}, "filters": 0},
+            {"view": "requests", "scope": {"kind": "today"}, "filters": False},
+            {"view": "requests", "scope": {"kind": "today"}, "filters": {"q": False}},
+            {"view": "requests", "scope": {"kind": "today"}, "filters": {"q": 0}},
+            {"view": "requests", "scope": {"kind": "today"}, "filters": {"q": []}},
+            {"view": "requests", "scope": {"kind": "today"}, "filters": {"model": 0}},
+            {"view": "requests", "scope": {"kind": "today"}, "filters": {"model": False}},
+            {"view": "requests", "scope": {"kind": "today"}, "filters": {"sort": False}},
+            {"view": "requests", "scope": {"kind": "today"}, "filters": {"sort": 0}},
+            {"view": "requests", "scope": {"kind": "today", "sessionId": False}},
+            {"view": "requests", "scope": {"kind": "today", "sessionId": 0}},
+            {"view": "requests", "scope": {"kind": "today", "directory": False}},
+            {"view": "requests", "scope": {"kind": "today", "projectId": 0}},
+            {"view": "requests", "scope": {"kind": "project", "directory": "/proj", "projectId": False}},
+            {"view": "requests", "scope": {"kind": "today"}, "cursor": False},
+            {"view": "requests", "scope": {"kind": "today"}, "cursor": 0},
+        ]
+        for body in bad_bodies:
+            env = run_query(con, body)
+            self.assertEqual((env["ok"], env["status"], env["reason"]),
+                             (False, "unavailable", "bad_request"), body)
+        # 合法 None / 缺键仍等于缺省
+        ok_env = run_query(con, {"view": "requests",
+                                 "scope": {"kind": "today", "sessionId": None,
+                                           "directory": None, "projectId": None},
+                                 "filters": {"q": None, "model": None, "sort": None},
+                                 "limit": None, "cursor": None})
+        self.assertTrue(ok_env["ok"], ok_env)
+
+    def test_ms_fields_reject_unsafe_upper_bound(self):
+        """R4-C：fromMs/toMs/turnEndedMs/cursor.endMs 超安全上界（>= 9e15）回 bad_request，不落 internal。"""
+        con = self._fixture()
+        env = run_query(con, {"view": "requests",
+                              "scope": {"kind": "session", "sessionId": "s1"}, "limit": 20})
+        base_cur = json.loads(env["nextCursor"])
+        for huge in (9 * 10**15, 10**20):
+            for body in (
+                {"view": "requests", "scope": {"kind": "today"}, "filters": {"fromMs": huge}},
+                {"view": "requests", "scope": {"kind": "today"}, "filters": {"toMs": huge}},
+                {"view": "requests", "scope": {"kind": "today"},
+                 "filters": {"fromMs": huge, "toMs": huge + 1000}},
+                {"view": "requests",
+                 "scope": {"kind": "turn", "sessionId": "s1", "turnEndedMs": huge}},
+                {"view": "requests",
+                 "scope": {"kind": "session", "sessionId": "s1"}, "limit": 20,
+                 "cursor": json.dumps(dict(base_cur, endMs=huge))},
+            ):
+                res = run_query(con, body)
+                self.assertEqual((res["ok"], res["status"], res["reason"]),
+                                 (False, "unavailable", "bad_request"), (huge, body))
+        # 合法毫秒值（约 1.7e12）正常放行
+        ok_res = run_query(con, {"view": "requests",
+                                 "scope": {"kind": "turn", "sessionId": "s1", "turnEndedMs": NOW}})
+        self.assertTrue(ok_res["ok"], ok_res)
+
+    def test_overview_turn_costs_short_circuits_above_cap(self):
+        """R4-F：overview 前序 turns > _UD_COST_GROUP_CAP 时短路跳过轮级 GROUP BY SQL，仍标 groups_truncated。"""
+        con = fresh_con()
+        add_session(con, "s_many")
+        rows = []
+        for i in range(zusage._UD_COST_GROUP_CAP + 1):
+            ts = NOW - (i + 1) * 1000
+            rows.append(("tc%03d" % i, "s_many", "T%03d" % i, "main_turn", "zhipu", "glm-5.3",
+                         "completed", ts - 500, ts - 400, ts, 300, 100, 10, 5, 0, 0, 0, 15))
+        con.executemany(
+            """INSERT INTO model_usage (id, session_id, turn_id, query_source, provider_id,
+               model_id, status, started_at, first_token_at, completed_at, duration_ms,
+               time_to_first_token_ms, input_tokens, output_tokens, reasoning_tokens,
+               cache_creation_input_tokens, cache_read_input_tokens, computed_total_tokens)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
+        con.commit()
+        cc = CountingCon(con)
+        env = run_query(cc, {"view": "overview",
+                             "scope": {"kind": "session", "sessionId": "s_many"}})
+        self.assertTrue(env["ok"])
+        self.assertEqual(env["status"], "partial")
+        self.assertIn("groups_truncated", env["warnings"])
+        self.assertNotIn("perTurnAvgCostUsd", env["meta"])
+        self.assertEqual(env["items"][0]["turns"], zusage._UD_COST_GROUP_CAP + 1)
+        self.assertEqual(env["items"][0]["requests"], zusage._UD_COST_GROUP_CAP + 1)
+        turn_cost_sqls = [s for s in cc.sqls if "coalesce(m.turn_id,''), m.model_id" in s]
+        self.assertEqual(turn_cost_sqls, [], "轮数超帽时不得执行轮级费用 GROUP BY SQL")
+
 
 if __name__ == "__main__":
     unittest.main()
