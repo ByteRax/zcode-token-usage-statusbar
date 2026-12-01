@@ -293,6 +293,7 @@ const GOLD_FORMS = {
     'var(--color-tooltip,#f7f7f7)',
   ],
   'c-tooltip-tag-text': [
+    'var(--color-tooltip-tag-foreground,#adadad)',   // 统计详情弹框（05-usage-detail-dialog，Issue #574 F-4）：次级文字改用宿主 tooltip 标签色（深 #adadad / 浅 #5c5c5c，对比度 ≥5.6），替换 60% alpha 的 foreground-subtle
     'var(--color-tooltip-tag-foreground,#8a8f98)',
     'var(--color-tooltip-tag-foreground,#8b8b8b)',
     'var(--color-tooltip-tag-foreground,#a0a0a0)',

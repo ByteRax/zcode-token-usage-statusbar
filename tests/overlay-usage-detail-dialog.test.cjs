@@ -19,11 +19,12 @@ const ROOT = path.join(__dirname, '..');
 const SRC = path.join(ROOT, 'src', 'overlay');
 const DIALOG = readOverlayPart('05-usage-detail-dialog.js');
 const FORMATTERS = readOverlayPart('00-ui-c-formatters.js');
-const REAL_CORE = fs.readFileSync(path.join(SRC, '05-usage-detail-core.js'), 'utf8');   // IPC 路 09a453a3 交付的纯逻辑层（按字节取入本树，集成测试用）
+const REAL_CORE = fs.readFileSync(path.join(SRC, '05-usage-detail-core.js'), 'utf8');
+const EXPORT = readOverlayPart('05-usage-detail-export.js');   // 导出纯逻辑分片（弹框页脚入口调它的列定义/序列化/下载）   // IPC 路 09a453a3 交付的纯逻辑层（按字节取入本树，集成测试用）
 
 /* ---------- fake core（按固定契约逐名实现；core 正本由并行 lane 交付，此处只测门面） ---------- */
 const FAKE_CORE = `
-var ZU_UD_VIEWS = ['overview', 'requests', 'models', 'sessions', 'projects', 'cost', 'turns'];
+var ZU_UD_VIEWS = ['overview', 'requests', 'models', 'sessions', 'projects', 'cost', 'turns', 'trend', 'percentiles'];
 var ZU_UD_SCOPES = ['turn', 'session', 'today', 'project', 'all_projects'];
 var ZU_UD_STATUSES = ['ready', 'partial', 'empty', 'unavailable', 'error'];
 function zuUdCapability(f) { return !!(f && f.usageDetail === true); }
@@ -71,7 +72,9 @@ var ZU_UD_REASONS = {
   db_missing: ['本地用量库缺失', 'Local usage database is missing'],
   scope_mismatch: ['会话已切换，请关闭后重新打开', 'Session switched; close and reopen'],
   remote_scope: ['远程会话不支持本地统计详情', 'Remote sessions do not support local usage details'],
-  restart_required: ['统计详情需完全重启 ZCode 后可用', 'Usage details require a full restart of ZCode']
+  restart_required: ['统计详情需完全重启 ZCode 后可用', 'Usage details require a full restart of ZCode'],
+  scope_unsupported: ['该视图不支持此数据范围', "This view doesn't support the selected scope"],
+  sample_capped: ['数据量超出采样上限，请缩小时间范围', 'Dataset exceeds the sampling cap; narrow the time range']
 };
 function zuUdReasonText(r, L) { var e = ZU_UD_REASONS[r]; return e ? L(e[0], e[1]) : ''; }
 var ZU_UD_WARNINGS = {
@@ -204,6 +207,7 @@ class Element {
   remove() { if (this.parentElement) this.parentElement.removeChild(this); }
   contains(el) { for (let p = el; p; p = p.parentElement) if (p === this) return true; return false; }
   focus() { this.__focused = true; if (this.__doc) this.__doc.activeElement = this; }
+  click() { this.__clicked = true; }
   addEventListener(t, fn) { const a = this.listeners.get(t) || []; a.push(fn); this.listeners.set(t, a); }
   removeEventListener(t, fn) { this.listeners.set(t, (this.listeners.get(t) || []).filter((x) => x !== fn)); }
   dispatch(t, ev = {}) {
@@ -301,7 +305,7 @@ function load(extra = {}, opts = {}) {
     zuIcon: (name, size) => '<svg class="zu-ic" data-name="' + name + '" data-size="' + size + '"></svg>'
   }, extra);
   const core = opts.realCore ? REAL_CORE : FAKE_CORE;
-  vm.runInNewContext(FORMATTERS + '\n' + core + '\n' + DIALOG, ctx, { filename: '05-usage-detail-dialog.test.js' });
+  vm.runInNewContext(FORMATTERS + '\n' + core + '\n' + EXPORT + '\n' + DIALOG, ctx, { filename: '05-usage-detail-dialog.test.js' });
   return { ctx, doc, body, head, req };
 }
 
@@ -456,6 +460,7 @@ test('Esc 分层：先收 turns 展开，再关弹框；焦点还原入口存活
   assert.equal(req.sent[req.sent.length - 1].action, 'usage-detail-turns', 'turns 查询发出（v2）');
   assert.equal(req.sent[req.sent.length - 1].extra.scope.kind, 'session', 'turns scope 仅 session');
   assert.equal(req.sent[req.sent.length - 1].extra.scope.sessionId, 'sess_a', 'turns scope 带行会话 id');
+  assert.ok(!('sort' in req.sent[req.sent.length - 1].extra.filters), 'turns 请求不带 sort（Python 枚举为空）');
   req.deliver(req.sent.length - 1, { ok: true, v: 1, status: 'ready', view: 'turns', scopeKey: 'local:session:sess_a', items: [{ turnIndex: 1, completedAt: 1700000000000, total: 60, requests: 1 }, { turnIndex: 2, completedAt: 1700000000001, total: 40, requests: 1 }], nextCursor: 'c2' });
   await tick();
   assert.ok(findBody(body).textContent.includes('最近轮次'), 'turns 展开区渲染');
@@ -635,7 +640,7 @@ test('roving tabindex 与 aria：tablist/tab/aria-selected/aria-controls；方�
   assert.equal(root.getAttribute('role'), 'dialog');
   assert.equal(root.getAttribute('aria-modal'), 'true');
   const tabs = body.querySelectorAll('[role="tab"]');
-  assert.equal(tabs.length, 6, '六页签');
+  assert.equal(tabs.length, 7, '七页签（P4 增趋势）');
   const list = body.querySelector('[role="tablist"]');
   assert.ok(list, 'tablist 在场');
   assert.equal(tabs[0].getAttribute('aria-selected'), 'true');
@@ -790,12 +795,12 @@ test('真实 core 集成：busy 短回执直取 §7 枚举；纯函数形状（o
   await tick();
   const b = findBody(body);
   assert.equal(b.getAttribute('data-state'), 'error');
-  assert.ok(b.textContent.includes('旧查询'), 'busy 文案来自 core 枚举表（不再泛化为查询失败）');
+  assert.ok(b.textContent.includes('已放弃较早的查询'), 'busy 文案来自 core 枚举表（修订 v2：无取消通道）');
   ctx.window.__zusageUsageDetail.close();
 
   /* 纯函数直测（真实 core 契约形状） */
   assert.equal(ctx.zuUdBuildRequest(1, 1, 'overview', { kind: 'today' }, { fromMs: 1, toMs: 2, sort: 'time_desc' }, 50, null), null, 'overview 白名单空：带 sort 拒');
-  assert.ok(ctx.zuUdBuildRequest(1, 1, 'turns', { kind: 'session', sessionId: 'sess_a' }, { sort: 'time_desc' }, 50, null), 'turns 仅 time_desc：通过');
+  assert.ok(ctx.zuUdBuildRequest(1, 1, 'turns', { kind: 'session', sessionId: 'sess_a' }, { sort: '' }, 50, null), 'turns 不带 sort：通过（Python 侧 turns sort 枚举为空，弹框不发 sort）');
   assert.equal(ctx.zuUdBuildRequest(1, 1, 'turns', { kind: 'session', sessionId: 'sess_a' }, { sort: 'token_desc' }, 50, null), null, 'turns 其它排序拒');
   assert.equal(ctx.zuUdNormFilters({}), '', '空筛选规范串为空串（非 null，缓存键可用）');
   const cache = ctx.zuUdCreatePageCache(2);
@@ -912,4 +917,254 @@ test('F5 远端 pane：scope.remote=true 打开显 remote_scope 文案、零请�
   await tick();
   assert.ok(!ctx.window.__zusageUsageDetail.isOpen(), 'Esc 关闭远端壳');
   assert.equal(doc.docListenerCount('keydown'), 0, '关闭摘 keydown');
+});
+
+/* ---------- 修复轮 2：A08 几何红灯（F-1 / F-2 / F-3 / 对比度） ---------- */
+test('F-1 真实 core 下 session/turn 主路径载荷带 sessionId（不再被 fake 掩盖）', async () => {
+  const { ctx, doc, body, req } = loadReal();
+  openDlg(ctx, doc, { kind: 'session', scope: { sessionId: 'sess_x' } });
+  await tick();
+  assert.equal(req.sent[0].extra.scope.kind, 'session');
+  assert.equal(req.sent[0].extra.scope.sessionId, 'sess_x', 'F-1：session 载荷带 sessionId');
+  ctx.window.__zusageUsageDetail.close();
+  const l2 = loadReal();
+  openDlg(l2.ctx, l2.doc, { kind: 'turn', scope: { sessionId: 'sess_y', turnEndedMs: 1700000000000 } });
+  await tick();
+  assert.equal(l2.req.sent[0].extra.scope.kind, 'turn');
+  assert.equal(l2.req.sent[0].extra.scope.sessionId, 'sess_y', 'F-1：turn 载荷带 sessionId');
+  assert.equal(l2.req.sent[0].extra.scope.turnEndedMs, 1700000000000);
+  l2.ctx.window.__zusageUsageDetail.close();
+});
+
+test('F-2 通知壳可见：正常 / 需重启 / 远端三种打开根都带内联 display:flex', async () => {
+  const { ctx, doc, body } = load({ window: { __zusagePluginState: {} } });
+  openDlg(ctx, doc, { kind: 'today', pluginState: {} });
+  await tick();
+  assert.equal(findRoot(body).style.display, 'flex', 'F-2：restart 壳内联 flex');
+  ctx.window.__zusageUsageDetail.close();
+  const l2 = load();
+  openDlg(l2.ctx, l2.doc, { kind: 'session', scope: { sessionId: 's', remote: true } });
+  await tick();
+  assert.equal(findRoot(l2.body).style.display, 'flex', 'F-2：remote 壳内联 flex');
+  l2.ctx.window.__zusageUsageDetail.close();
+  const l3 = load();
+  openDlg(l3.ctx, l3.doc, { kind: 'today' });
+  await tick();
+  assert.equal(findRoot(l3.body).style.display, 'flex', 'F-2：正常打开内联 flex');
+  l3.ctx.window.__zusageUsageDetail.close();
+});
+
+test('F-3 loading 态骨架行 + aria-busy，ready 后复位', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  const b = findBody(body);
+  assert.equal(b.getAttribute('data-state'), 'loading');
+  assert.equal(b.getAttribute('aria-busy'), 'true', 'F-3：loading aria-busy');
+  assert.ok(b.querySelectorAll('.zu-ud-skel').length >= 4, 'F-3：骨架占位行在场');
+  req.deliver(0, { ok: true, v: 1, status: 'ready', view: 'overview', scopeKey: 'local:today:', asOfMs: 1700000000000, items: [{ total: 3 }] });
+  await tick();
+  assert.equal(findBody(body).getAttribute('aria-busy'), 'false', 'F-3：ready 后 aria-busy 复位');
+  ctx.window.__zusageUsageDetail.close();
+});
+
+test('对比度：次级文字用 tooltip-tag-foreground（宿主实值深 #adadad / 浅 #5c5c5c），不再有 alpha 合成的 foreground-subtle、未登记宿主变量与紫色回退', () => {
+  const css = DIALOG;
+  assert.ok(!css.includes('--color-foreground-subtle'), '次级文字不再用 foreground-subtle（60% alpha 对比度不足）');
+  assert.ok(!css.includes('--color-surface-hover,'), 'surface-hover 内层改用登记的 --color-hover');
+  assert.ok(!css.includes('--color-focus,'), 'focus 内层改用登记的 --color-input-border-focused');
+  assert.ok(!css.includes('#8964e7'), 'DR-01：不复制紫色品牌回退');
+  assert.ok(css.includes('var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#adadad))'), '次级文字 = tooltip-tag-foreground（深 #adadad，对比度 ≥5.6）');
+  assert.ok(css.includes('var(--zu-ui-c-danger,var(--color-destructive,#ef4444))'), 'errline 独立 danger 规则');
+});
+
+/* ---------- P4 趋势（specs/usage-detail-history.md §1） ---------- */
+test('P4 趋势：turn 无入口；today 按需发一次查询（sort=time_desc、无 cursor）；桶行/细条/昨日对比/missing 不画 0；重访缓存零查询', async () => {
+  const { ctx, doc, body } = load();
+  openDlg(ctx, doc, { kind: 'turn', scope: { sessionId: 'sess_t' } });
+  await tick();
+  assert.ok(!body.querySelectorAll('[role="tab"]').some((t) => t.textContent === '趋势'), 'P4：turn 无趋势入口（scope_unsupported）');
+  ctx.window.__zusageUsageDetail.close();
+  const l2 = load();
+  openDlg(l2.ctx, l2.doc, { kind: 'today' });
+  await tick();
+  const tabs = () => l2.body.querySelectorAll('[role="tab"]');
+  assert.ok(tabs().some((t) => t.textContent === '趋势'), 'today 有趋势入口');
+  const n0 = l2.req.sent.length;
+  tabs().find((t) => t.textContent === '趋势').dispatch('click');
+  await tick();
+  assert.equal(l2.req.sent.length, n0 + 1, '按需：切到趋势才发查询');
+  const tr = l2.req.sent[l2.req.sent.length - 1];
+  assert.equal(tr.action, 'usage-detail-trend');
+  assert.equal(tr.extra.filters.sort, 'time_desc', 'trend sort 仅 time_desc');
+  assert.equal(tr.extra.cursor, null, 'trend 无游标（桶集一次返回）');
+  l2.req.deliver(l2.req.sent.length - 1, okEnv(l2.req, l2.req.sent.length - 1, {
+    view: 'trend', scopeKey: 'local:today:', meta: { bucket: 'hour', tzName: 'Asia/Shanghai' },
+    items: [
+      { startMs: 1, endMs: 2, label: '11-14 10:00', state: 'observed', requests: 3, total: 30, compareTotal: 25, compareState: 'observed' },
+      { startMs: 3, endMs: 4, label: '11-14 11:00', state: 'missing', total: 0 },
+      { startMs: 5, endMs: 6, label: '11-14 12:00', state: 'partial', requests: 1, total: 5 }
+    ]
+  }));
+  await tick();
+  const b = findBody(l2.body);
+  assert.equal(b.getAttribute('data-state'), 'ready');
+  assert.ok(b.textContent.includes('11-14 10:00'), '桶行渲染');
+  assert.ok(b.textContent.includes('小时桶') && b.textContent.includes('Asia/Shanghai'), '粒度 / tzName 注记');
+  assert.ok(b.textContent.includes('+20%'), '昨日同期对比 +20%（渲染端计算）');
+  assert.ok(b.textContent.includes('进行中'), 'partial 徽标');
+  assert.ok(b.textContent.includes('未观测'), 'missing 徽标（不画 0，Token 显 —）');
+  assert.ok(!b.querySelector('svg'), '纯文本 + 细条：无 SVG 图表');
+  const bars = [];
+  (function walk(n2) { for (const c of n2.children) { if (c.style && c.style.width && String(c.style.width).indexOf('%') >= 0) bars.push(c.style.width); walk(c); } })(b);
+  assert.deepEqual(bars, ['100%', '17%'], '细条按相对最大桶（5/30≈17%）');
+  tabs()[0].dispatch('click'); await tick();
+  const n1 = l2.req.sent.length;
+  tabs().find((t) => t.textContent === '趋势').dispatch('click'); await tick();
+  assert.equal(l2.req.sent.length, n1, 'P4：趋势重访页缓存零新查询');
+  assert.ok(findBody(l2.body).textContent.includes('11-14 10:00'), '缓存数据落 DOM');
+  l2.ctx.window.__zusageUsageDetail.close();
+});
+
+test('P4 趋势：sample_capped → unavailable 文案 + 候选行提示', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  body.querySelectorAll('[role="tab"]').find((t) => t.textContent === '趋势').dispatch('click');
+  await tick();
+  req.deliver(req.sent.length - 1, { ok: true, v: 1, status: 'unavailable', view: 'trend', scopeKey: 'local:today:', reason: 'sample_capped', asOfMs: 1700000000000, meta: { candidateRows: 20001 }, items: [] });
+  await tick();
+  const b = findBody(body);
+  assert.equal(b.getAttribute('data-state'), 'unavailable');
+  assert.ok(b.textContent.includes('数据量超出采样上限'), 'core 枚举文案');
+  assert.ok(b.textContent.includes('缩小时间范围'), 'meta.candidateRows 提示');
+  ctx.window.__zusageUsageDetail.close();
+});
+
+/* ---------- P4 百分位（specs/usage-detail-history.md §2，规格裁决②按需触发） ---------- */
+test('P4 百分位：按钮按需触发、P50/P95 渲染、样本不足显「样本不足」、unavailable 显原因与候选行、再次点击发新查询', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  req.deliver(0, okEnv(req, 0, { view: 'overview', scopeKey: 'local:today:', items: [{ total: 3 }] }));
+  await tick();
+  const btn = () => findBody(body).querySelectorAll('button').find((x) => x.textContent === '计算分布');
+  assert.ok(btn(), '总览有「计算分布」按钮');
+  btn().dispatch('click');
+  await tick();
+  const i = req.sent.length - 1;
+  console.error('DBG-PCT btn=', !!btn(), 'sent=', req.sent.map((s) => s.action).join(','));
+  assert.equal(req.sent[i].action, 'usage-detail-percentiles', 'P4：按需触发');
+  assert.ok(!('sort' in req.sent[i].extra.filters), 'percentiles 不发 sort（白名单空）');
+  req.deliver(i, okEnv(req, i, {
+    view: 'percentiles', scopeKey: 'local:today:', meta: { rateCoverage: 0.75, coversApplied: true },
+    items: [
+      { metric: 'tps', sampleCount: 30, candidateCount: 40, p50Tps: 12.3, p95Tps: 45.6 },
+      { metric: 'ttft', sampleCount: 3, candidateCount: 40 }
+    ]
+  }));
+  await tick();
+  const b = findBody(body);
+  assert.ok(b.textContent.includes('12.3 t/s') && b.textContent.includes('45.6 t/s'), 'P50/P95 渲染');
+  assert.ok(b.textContent.includes('样本不足'), '门控 5/20 未过：键省略显「样本不足」（不显 0）');
+  assert.ok(b.textContent.includes('75.0%'), '速度覆盖率（rateCoverage）');
+  assert.ok(b.textContent.includes('以总览为准'), '加权均速口径行（不替换主值）');
+  btn().dispatch('click');
+  await tick();
+  assert.equal(req.sent.length, i + 2, 'P4：再次点击发新查询');
+  const j = req.sent.length - 1;
+  req.deliver(j, { ok: true, v: 1, status: 'unavailable', view: 'percentiles', scopeKey: 'local:today:', reason: 'sample_capped', asOfMs: 1700000000000, meta: { candidateRows: 30000 }, items: [] });
+  await tick();
+  const b2 = findBody(body);
+  assert.equal(b2.getAttribute('data-state'), 'ready', 'percentiles 是总览内的区，总览自身仍 ready');
+  assert.ok(b2.textContent.includes('数据量超出采样上限'), 'unavailable 原因文案');
+  assert.ok(b2.textContent.includes('30000'), 'meta.candidateRows 提示');
+  ctx.window.__zusageUsageDetail.close();
+});
+
+/* ---------- P4 费用覆盖与每轮平均费（§3） ---------- */
+test('P4 费用覆盖条（cost 顶部三段 + defaultGroups 注记）与 perTurnAvgCostUsd（overview KPI，有值才显示）', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  req.deliver(0, okEnv(req, 0, { view: 'overview', scopeKey: 'local:today:', meta: { perTurnAvgCostUsd: 0.123 }, items: [{ total: 7 }] }));
+  await tick();
+  assert.ok(findBody(body).textContent.includes('每轮平均费'), 'P4：每轮平均费 KPI 在场');
+  body.querySelectorAll('[role="tab"]').find((t) => t.textContent === '费用').dispatch('click');
+  await tick();
+  req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { view: 'cost', scopeKey: 'local:today:', meta: { pricingCoverage: { exactTokens: 80, fuzzyTokens: 10, defaultTokens: 10, totalTokens: 100, defaultGroups: 2 } }, items: [{ modelId: 'm', providerId: 'p', total: 100, costEstUsd: 1 }] }));
+  await tick();
+  const b = findBody(body);
+  assert.ok(b.textContent.includes('精确牌价') && b.textContent.includes('80.0%'), '覆盖条：精确 80%');
+  assert.ok(b.textContent.includes('近似牌价') && b.textContent.includes('10.0%'), '覆盖条：近似 10%');
+  assert.ok(b.textContent.includes('默认牌价'), '覆盖条：默认档');
+  assert.ok(b.textContent.includes('2 组未匹配牌价'), 'defaultGroups 注记');
+  ctx.window.__zusageUsageDetail.close();
+  const l2 = load();
+  openDlg(l2.ctx, l2.doc, { kind: 'today' });
+  await tick();
+  l2.req.deliver(0, okEnv(l2.req, 0, { view: 'overview', scopeKey: 'local:today:', items: [{ total: 7 }] }));
+  await tick();
+  assert.ok(!findBody(l2.body).textContent.includes('每轮平均费'), 'meta 缺键：KPI 不渲染（缺失≠0）');
+  l2.ctx.window.__zusageUsageDetail.close();
+});
+
+/* ---------- P4 导出（usage-detail-export-density.md §1：overview/turns 无导出） ---------- */
+test('P4 导出：CSV/JSON 触发下载（列含统计字段、费用关剥费用列）；overview 无入口', async () => {
+  const created = [];
+  const l = load({
+    Blob: function (parts, opts) { this.text = Array.isArray(parts) ? String(parts[0]) : ''; this.mime = opts && opts.type; },
+    URL: { createObjectURL: function (b) { l.__blob = b; return 'blob:u'; }, revokeObjectURL: function () { } }
+  });
+  const origCreate = l.doc.createElement;
+  l.doc.createElement = (t) => { const el = origCreate(t); if (String(t).toLowerCase() === 'a') created.push(el); return el; };
+  openDlg(l.ctx, l.doc, { kind: 'today' });
+  await tick();
+  l.body.querySelectorAll('[role="tab"]')[1].dispatch('click');
+  await tick();
+  l.req.deliver(l.req.sent.length - 1, okEnv(l.req, l.req.sent.length - 1, { view: 'requests', scopeKey: 'local:today:', asOfMs: 1700000000000, items: [{ modelId: 'm1', costEstUsd: 0.5, input: 3, output: 4, completedAt: 1700000000000 }] }));
+  await tick();
+  const fbtns = () => l.body.querySelector('.zu-ud-foot').querySelectorAll('button');
+  const csvBtn = fbtns().find((b) => b.textContent === '导出 CSV');
+  const jsonBtn = fbtns().find((b) => b.textContent === '导出 JSON');
+  assert.ok(csvBtn && jsonBtn, '页脚导出入口');
+  csvBtn.dispatch('click');
+  await tick();
+  assert.equal(created.length, 1, '触发 <a download>');
+  assert.equal(created[0].__clicked, true, 'a.click 已触发');
+  assert.ok(created[0].download.indexOf('zusage-usage-requests-') === 0 && /\.csv$/.test(created[0].download), '文件名 zusage-usage-requests-*.csv');
+  assert.ok(l.__blob.text.indexOf('cost_est_usd') >= 0, '费用开：CSV 含费用列');
+  assert.ok(l.__blob.text.indexOf('m1') >= 0, '已加载行进 CSV');
+  jsonBtn.dispatch('click');
+  await tick();
+  assert.equal(created.length, 2);
+  assert.ok(/\.json$/.test(created[1].download), 'JSON 文件名');
+  const parsed = JSON.parse(l.__blob.text);
+  assert.equal(parsed.view, 'requests', 'JSON 顶层 view');
+  assert.equal(parsed.schemaVersion, '1', 'JSON schemaVersion');
+  l.ctx.window.__zusageUsageDetail.close();
+  /* overview 无入口（先喂 ready 数据排除「无行隐藏」的干扰） */
+  const l2 = load();
+  openDlg(l2.ctx, l2.doc, { kind: 'today' });
+  await tick();
+  l2.req.deliver(0, okEnv(l2.req, 0, { view: 'overview', scopeKey: 'local:today:', items: [{ total: 7 }] }));
+  await tick();
+  assert.equal(l2.body.querySelector('.zu-ud-foot').querySelectorAll('button').find((b) => String(b.textContent).indexOf('导出') === 0), undefined, 'overview 页签无导出入口');
+  l2.ctx.window.__zusageUsageDetail.close();
+  /* 费用关：CSV 剥费用列 */
+  const l3 = load({ state: { cost: 0, cnNum: 1, fxRate: 7.2 }, Blob: function (parts, opts) { this.text = Array.isArray(parts) ? String(parts[0]) : ''; this.mime = opts && opts.type; }, URL: { createObjectURL: function (b) { l3.__blob = b; return 'blob:u'; }, revokeObjectURL: function () { } } });
+  openDlg(l3.ctx, l3.doc, { kind: 'today' });
+  await tick();
+  l3.body.querySelectorAll('[role="tab"]')[1].dispatch('click');
+  await tick();
+  l3.req.deliver(l3.req.sent.length - 1, okEnv(l3.req, l3.req.sent.length - 1, { view: 'requests', scopeKey: 'local:today:', asOfMs: 1700000000000, items: [{ modelId: 'm2', costEstUsd: 0.5, input: 1, output: 1, completedAt: 1700000000000 }] }));
+  await tick();
+  const c3 = [];
+  const oc3 = l3.doc.createElement;
+  l3.doc.createElement = (t) => { const el = oc3(t); if (String(t).toLowerCase() === 'a') c3.push(el); return el; };
+  l3.body.querySelector('.zu-ud-foot').querySelectorAll('button').find((b) => b.textContent === '导出 CSV').dispatch('click');
+  await tick();
+  assert.equal(c3.length, 1);
+  assert.ok(l3.__blob.text.indexOf('cost_est_usd') < 0, '费用关：CSV 无费用列（列函数剥离）');
+  l3.ctx.window.__zusageUsageDetail.close();
 });
