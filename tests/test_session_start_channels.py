@@ -244,6 +244,30 @@ class SessionStartChannelTests(unittest.TestCase):
         self.assertIn("自动安装未完成", context)
         self.assertIn("未登记适配 ZCode 3.17.2", context)
 
+    def test_pending_nudge_drops_compat_note_when_unregistered_host_is_derivable(self):
+        # issue #592：宿主版本不在指纹表 ≠ 未适配——4.x 起按设计不登记、由安装链 derive。
+        # 未注入分支的兼容性尾注与强制更新只在只读预判确认「装上也带不动」时成立：
+        # 可推导的宿主只剩正常的「已排定」提示（完全退出即装回），不再让人空等插件新版。
+        bridge = mock.Mock(spec=["bridge_applicable"])
+        self.install.side_effect = lambda before_publish, extra_modify: False
+        for applicable in (True, False, None):
+            with self.subTest(applicable=applicable), \
+                    mock.patch.dict(sys.modules, {"renderer_bridge": bridge}), \
+                    mock.patch.object(self.installer, "_host_build", return_value="4.1.2"), \
+                    mock.patch.object(self.installer, "_host_registered", return_value=False), \
+                    mock.patch.object(self.pi, "pending_tmp", return_value={"operation": "install"}), \
+                    mock.patch.object(self.pi, "client_running", return_value=True):
+                bridge.bridge_applicable.return_value = applicable
+                self.updater.start_auto_update.reset_mock()
+                output, _ = self.invoke()
+            unsupported = applicable is not True   # 预判失败同样按未适配处理（issue #247 的 fail-safe）
+            context = self.context(output)
+            self.assertIn("已排定", context)
+            self.assertIn("完全退出 ZCode", context)
+            self.assertEqual("未登记适配" in context, unsupported)
+            self.updater.start_auto_update.assert_called_once_with(self.runtime, self.pi, force=unsupported)
+            self.assertEqual(bridge.bridge_applicable.call_args.args, (self.asar,))
+
     def test_session_record_carries_host_diagnostic(self):
         # issue #247：plugin-session-start.json 带 host 诊断，排障不再只有「补丁已排定」；
         # 夹具 asar 无 package.json，hostBuild 如实为 None（探测失败不猜），bridge 字段

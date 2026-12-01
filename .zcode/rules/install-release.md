@@ -50,6 +50,7 @@
 - **回退链只认退出码，低版本解释器靠脚本入口自证让位（issue #454）**：`hooks.json` 是静态命令串，没有「先读 config 再选解释器」的执行点（`python_path` 不参与发现）。两个 hook 脚本入口必须在读 stdin 与任何 3.8+ 语法/API 之前内联版本门——低于 3.8 即 stderr 一行 ASCII 诊断并以固定退出码 9 退出，让 `||` 链落到下一候选；不得为 0（链在此终止，旧版症状=异常被兜底吞成「自检失败」后正常退出）或 2（宿主语义=阻断），守卫段保持 3.7 可解析、不新增共享模块（hooks 文件逐文件登记）。链尾仍是 9 时宿主按单 hook 失败 fail-open。规格见 [specs/hook-interpreter-guard.md](../../specs/hook-interpreter-guard.md)，守护在 `tests/test_hook_interpreter_guard.py`。
 - SessionStart `matcher` 必须 `startup|resume`（引擎只派发这两种；桌面重启=恢复原会话 `source=resume`）。`timeoutMs=60000` 不得收紧：asar 重打包是磁盘密集操作，中断可经 pending 标记恢复。
 - SessionStart 输出：`systemMessage`/`suppressOutput` 引擎无消费者，用户可见提示必须走 `additionalContext`（`_nudge`/自检失败分支双键同写是有意设计；v172 起正常安装/待重启路径不再输出，仅剩故障提示）。hook 在远端会话（SSH/WSL 时在远端主机执行、无 asar）必须静默 no-op；拿不到交互 sudo 只能报告不硬试。
+- **「未登记」不等于「未适配」**：`HOST_TARGETS` 只钉表内版本指纹，表外版本由安装链 derive（4.x 起按设计不再登记）。未注入分支的强制更新与兼容性尾注、`/zusage-doctor` 的「客户端版本适配」行统一走 `_host_adapted`（已登记，或 `renderer_bridge.bridge_applicable` 只读预判；预判失败按未适配处理），不得退回只查 `HOST_TARGETS`——否则每个 4.x 用户在客户端更新冲掉注入行后都会被引导去等一个不存在的「新版」。预判与打桥共用 `_inspect_deploy`，改其判定分支时两处同步；规格见 [specs/host-compat-notice.md](../../specs/host-compat-notice.md)。
 - 自然触发证据：`__pycache__/*.pyc` 是安装期编译产物不算执行证据；可靠证据=运行目录被创建/更新 + `plugin-session-start.json` 的 source/pluginRoot/result。手动执行 hook 不等于自然事件验收。
 - 引擎已核实事实：命令名=文件名、无 `/插件名:` 前缀；`allowed-tools`/`model` 字段只解析展示无运行时效果；`${user_config.*}` 仅注入 MCP 声明；MCP 工具全名 `mcp__plugin_<插件名>_<服务键>__<工具名>`；插件体系无 Uninstall hook（注入孤儿靠 `/uninstall-overlay` 兜底）。Python→Node 全量迁移已评估并否决（hooks 无 env 字段、锁无 Node 等价物、远端链必须留 Python），勿重启整轮调研。
 

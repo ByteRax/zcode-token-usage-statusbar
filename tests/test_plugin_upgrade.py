@@ -782,12 +782,34 @@ print(json.dumps(operations))
     def test_hook_forces_update_when_host_build_is_unregistered(self):
         # issue #247：未注入且已装版本未登记适配当前宿主 build——只重装旧版修不好，
         # 自动更新必须绕过 1h 限频立即尝试（force=True）；安装成功且桥正常时保持既有静默。
+        # 夹具包不是 @zcode/desktop，只读预判无法判定（None），同样按未适配处理。
         self.write_config({"asar_path": str(self.asar)})
         self.write_asar(self.asar, version="9.9.9")
         with mock.patch.object(self.installer, "_host_registered", return_value=False):
             result, _ = self.hook()
         self.assertEqual(result, {"suppressOutput": True})
         self.updater.start_auto_update.assert_called_once_with(self.runtime, self.pi, force=True)
+
+    def test_hook_forces_update_when_unregistered_host_refuses_derivation(self):
+        # issue #592：真正需要强制更新的是「表外版本且结构推导也被拒」——走真实的只读预判：
+        # 宿主包身份合法、版本未登记、归档里没有可推导的渲染资产。
+        self.write_config({"asar_path": str(self.asar)})
+        self.write_asar(self.asar, name="@zcode/desktop", version="9.9.9")
+        with mock.patch.object(self.installer, "_host_registered", return_value=False):
+            self.hook()
+        self.updater.start_auto_update.assert_called_once_with(self.runtime, self.pi, force=True)
+
+    def test_hook_does_not_force_update_when_unregistered_host_is_derivable(self):
+        # issue #592：表外版本由安装链 derive 适配（ZCode 4.x 即如此）时，「未登记」不再
+        # 触发强制更新——已是最新版的用户只会原地绕圈。
+        self.write_config({"asar_path": str(self.asar)})
+        self.write_asar(self.asar, version="9.9.9")
+        bridge = importlib.import_module("renderer_bridge")   # 安装器按同名解析到的同一个模块对象
+        with mock.patch.object(bridge, "bridge_applicable", return_value=True), \
+                mock.patch.object(self.installer, "_host_registered", return_value=False):
+            result, _ = self.hook()
+        self.assertEqual(result, {"suppressOutput": True})
+        self.updater.start_auto_update.assert_called_once_with(self.runtime, self.pi, force=False)
 
     def test_compat_notice_fires_once_per_host_build_and_plugin_version(self):
         # issue #247：已注入但渲染桥按未知版本跳过（skipped-unknown）→ 去重提示 +
