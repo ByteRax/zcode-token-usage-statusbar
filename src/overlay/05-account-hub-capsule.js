@@ -117,7 +117,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     return "套餐" + (sub && sub.productName ? "：" + sub.productName : "") + (ver ? " · 代际 " + ver : "");
   }
   function ahIsCur(a, cur) { return !!(cur && a.accountKey && a.accountKey === cur.accountKey); }
-  function ahAccName(a) { return a ? (a.label || a.email || a.name || ("账号 " + (a.shortId || a.id || ""))) : ""; }
+  function ahAccName(a) { return a ? (a.label || a.name || a.email || ("账号 " + (a.shortId || a.id || ""))) : ""; }
   /* 🔑 查询凭据状态：黄=手填长效 key、绿=自动令牌有效、红=不可用、灰=未获取（账号管家同款语义）；按钮，点开凭据页 */
   function ahKeyBadge(a, extraCls) {
     var t = a.autoToken, cls, tip;
@@ -327,7 +327,9 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
       body += '<div class="zu-ah-dkv"><span class="k">有效期</span><span class="v">' + ahDate(sub.validStart) + " ~ " + ahDate(sub.validEnd) + "</span>";
       if (sub.nextRenewTime) body += '<span class="k">' + (sub.autoRenew ? "下次续费" : "到期") + '</span><span class="v">' + ahEsc(sub.nextRenewTime) + "</span>";
       if (sub.billingCycle) body += '<span class="k">计费周期</span><span class="v">' + ahEsc(({ weekly: "每周", monthly: "每月", annually: "每年", yearly: "每年" })[sub.billingCycle] || sub.billingCycle) + "</span>";
-      if (sub.initialPrice != null) body += '<span class="k">购买价</span><span class="v">' + money + (sub.initialPrice / 100).toFixed(2) + "</span>";
+      // 订阅接口价格单位是元：actualPrice=本次实际支付（可能为促销价），initialPrice=列表价，renewPrice=续费价。旧版 /100 是把元当成分，年付 Max 会显示成 ¥56.28（2026-12-01 用户实测）
+      const payPrice = sub.actualPrice != null ? sub.actualPrice : sub.initialPrice;
+      if (payPrice != null) body += '<span class="k">购买价</span><span class="v">' + money + Number(payPrice).toFixed(2) + (sub.renewPrice != null ? '</span><span class="v">续费 ' + money + Number(sub.renewPrice).toFixed(2) : "") + "</span>";
       body += "</div>";
     }
     h += dCard("账号与订阅", c && c.userType ? ahEsc(c.userType) : "", body);
@@ -675,7 +677,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     var f = frame();
     if (!f || f.enabled === false) return;
     var cur = f.current, q = f.currentQuota;
-    chip.querySelector(".zu-ah-name").textContent = cur ? (cur.label || cur.email || "账号") : "未登录";
+    chip.querySelector(".zu-ah-name").textContent = cur ? (cur.label || cur.name || cur.email || "账号") : "未登录";
     chip.querySelector(".zu-ah-tier").textContent = ahLevelText(q);
     chip.querySelector(".zu-ah-dot").className = "zu-ah-dot " + ahQuotaColor(q);
     var bars = chip.querySelector(".zu-ah-bars");
@@ -837,7 +839,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     var name = v === "detail" ? (a ? ahAccName(a) : pnl.detailId) : v === "key" ? (a ? ahAccName(a) : pnl.keyId) : "";
     el.title.textContent = v === "list" ? "账号管家" : v === "detail" ? name + " · 详情" : name + " · 查询凭据";
     var cur = f && f.current;
-    el.sub.textContent = v === "list" ? (cur ? "当前: " + (cur.label || cur.email || "账号") + (cur.channelLabel ? " · " + cur.channelLabel : "") : "未识别当前账号") : "";
+    el.sub.textContent = v === "list" ? (cur ? "当前: " + (cur.label || cur.name || cur.email || "账号") + (cur.channelLabel ? " · " + cur.channelLabel : "") : "未识别当前账号") : "";
     el.sub.classList.toggle("zu-ah-hide", v !== "list");
     el.back.classList.toggle("zu-ah-hide", v === "list");
     el.drefresh.classList.toggle("zu-ah-hide", v !== "detail");

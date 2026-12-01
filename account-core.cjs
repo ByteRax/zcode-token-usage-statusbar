@@ -348,7 +348,7 @@ function extractFingerprint(source) {
   const name = user.displayName || user.name || user.username || null;
   const shortId = accountKey.slice(4, 12);
   return { accountKey, planKey: planKeyOf(ch), shortId, userId: ch.userId, provider: ch.provider, family: ch.family,
-    channelLabel: ch.label, email, name, label: email || name || ("账号-" + shortId) };
+    channelLabel: ch.label, email, name, label: name || email || ("账号-" + shortId) };   // 昵称优先：phone 登录的 email 是 xxx@phone.local，不当显示名
 }
 
 /* ---------------- 快照读 / 写 / 备份 / 恢复 ---------------- */
@@ -515,7 +515,10 @@ function listAccounts() {
       result.push({
         id, accountKey: fp?.accountKey || null, shortId: fp?.shortId || meta?.shortId,
         provider: fp?.provider || null, family: fp?.family || null,
-        channelLabel: fp?.channelLabel || null, label: meta?.label || fp?.label || id, email: fp?.email || meta?.email,
+        channelLabel: fp?.channelLabel || null,
+        // 展示名：手改 label > 昵称 > label；旧快照 label 若是当年按 email 存的（含 @）且昵称在，用昵称
+        label: (function () { const raw = meta?.label || fp?.label || id; const nick = fp?.name || meta?.name; return (nick && /[^s@]+@[^s@]+.[^s@]+/.test(raw)) ? nick : raw; })(),
+        email: fp?.email || meta?.email,
         name: fp?.name || meta?.name, note: meta?.note, capturedAt: meta?.capturedAt,
         autoToken: tokenSummary(fp?.planKey), hasApiKey: !!meta?.apiKey, complete: !!(meta && fp),
       });
