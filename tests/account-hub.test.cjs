@@ -251,6 +251,10 @@ function mainFixture(t) {
     wakePending: false, pendingZipDebounce: 0, pendingZipWatcher: null, pendingZipTimer: null, dbWatcher: null,
     gitWatchTimer: 0, gitWatchers: new Map(),
     stopResident: () => { order.push("stop-resident"); }, disposeQuotaSubsystem() {},
+    /* 配置写入走 plugin-updater.updateConfig：这里只记录补丁内容，参数校验用例据此判断被拒的值有没有落盘 */
+    require: (id) => (id === "./plugin-updater.cjs"
+      ? { updateConfig: (_here, patch) => { order.push("config:" + JSON.stringify(patch)); return Promise.resolve(); } }
+      : require(id)),
   });
   // 业务段 + 文件尾部的真实监听（before-quit / quit → disposePluginOnQuit / ahApplyPendingSwitch）：
   // 落盘时机、先停监听再写盘、未 armed 不写，都由这两段真实接线决定，夹具不手工挂 quit。
@@ -762,6 +766,20 @@ test("monitor success needs a business-ok envelope and an empty monitor falls th
   const empty = await quota.quotaForSource({ credentials: direct, apiKey: key });
   assert.equal(empty.source, "monitor");
   assert.equal(empty.isEmpty, true);
+  // 监控口径为空、Start Plan 查不到，但 ZCode 后端凭据齐全：落到 MCP 今日额度兜底，且 mcp/usage 只请求一次
+  mock.mock.restore();
+  const withJwt = JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login", zcodejwttoken: "s" }));
+  let mcpCalls = 0;
+  mock = t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.endsWith("/usage/quota/limit")) return { ok: true, text: async () => JSON.stringify({ code: 0, data: { limits: [] } }) };
+    if (url.endsWith("/mcp/usage")) { mcpCalls++; return { ok: true, text: async () => JSON.stringify({ code: 0, data: { total_usage: { used: 1, limit: 10, remaining: 9 } } }) }; }
+    throw new Error("fixture: offline");
+  });
+  const viaMcp = await quota.quotaForSource({ credentials: withJwt, apiKey: key });
+  assert.equal(viaMcp.source, "mcp-usage");
+  assert.equal(viaMcp.fallback, true);
+  assert.equal(mcpCalls, 1);
+  assert.deepEqual([viaMcp.mcpDaily.used, viaMcp.mcpDaily.limit, viaMcp.mcpDaily.remaining, viaMcp.mcpDaily.nextResetAt], [1, 10, 9, null]);
 });
 
 test("each login family only ever talks to its own hosts", async (t) => {
@@ -955,8 +973,9 @@ test("quota refresh is single-flight, and stays off once a switch is pending", a
   h.app.quit = () => {};
   await requestUse(h, h.targetId);
   assert.equal(h.eval("ahWork"), null);
-  assert.equal(await h.eval("ahRefresh()"), false);
-  assert.equal(queries.mock.calls.length, 1);
+  const during = h.eval("ahRefresh()");
+  assert.equal(queries.mock.calls.length, 1);   // 待切换期间不得再起查询
+  assert.equal(await during, false);
 });
 
 test("account-hub requests validate their parameters before touching storage", async (t) => {
@@ -979,6 +998,12 @@ test("account-hub requests validate their parameters before touching storage", a
   await h.eval('handleAccountHubRequest({action:"account-hub-rename",requestId:"e",id:"nope",label:5}, {})');
   assert.equal(last().ok, false);
   assert.match(last().error, /必须是文本/);
+  assert.deepEqual(h.order, []);   // 被拒的参数一个都没落盘
+  await h.eval('handleAccountHubRequest({action:"account-hub-set",requestId:"ok1",key:"enabled",value:false}, {})');
+  assert.equal(last().ok, true);
+  await h.eval('handleAccountHubRequest({action:"account-hub-set",requestId:"ok2",key:"refreshMinutes",value:7}, {})');
+  assert.equal(last().ok, true);
+  assert.deepEqual(h.order, ['config:{"account_hub_enabled":false}', 'config:{"account_hub_refresh_minutes":7}']);
 });
 
 test("an unarmed switch is dropped by a plain quit: the first before-quit stage never writes", async (t) => {

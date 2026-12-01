@@ -241,6 +241,11 @@ test("detail and list rendering escape every upstream string", () => {
   assert.equal(meta.includes("<img"), false);
   assert.equal(H.planTitle({ quota: { subscription: { productName: XSS } } }).includes("<img"), true);   // 标题是纯文本，由调用方转义
   assert.equal(H.esc("<b>&\"'"), "&lt;b&gt;&amp;&quot;&#39;");
+  // 体验套餐未开通时的「可领取」分支：套餐名、权益名与周期都来自上游
+  const claimable = h.win.__zuAhDetail.render({ family: "bigmodel", startPlan: { status: "none", plan: null, planVersion: null, buckets: [],
+    claimable: { plans: [{ name: XSS, entitlements: [{ showName: XSS, grantUnits: 5, period: XSS }] }] } } });
+  assert.equal(claimable.includes("<img"), false);
+  assert.ok(claimable.includes(XSS_ESC));
 });
 
 /* ---------- 双语 ---------- */
