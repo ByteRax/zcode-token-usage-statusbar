@@ -16224,11 +16224,19 @@ function zuPatchTeardownDispose() {
       return;
     }
     zuMascotStopPreview();
+    var styleWasMounted = !!(zuMascotStyleEl && zuMascotStyleEl.parentNode);
     zuMascotEnsureStyle();
     var p = { stage: stageEl, actors: [], habWrap: null, habitat: null, habitatCtx: null, habitatCleanup: null, modeKey: "", pose: pose || "idle", isPreview: true };
-    zuMascotPopulatePreview(p);
-    zuMascotPreviewRec = p;
-    zuMascotRenderPreview();
+    try {
+      zuMascotPopulatePreview(p);
+      zuMascotPreviewRec = p;
+      zuMascotRenderPreview();
+    } catch (e) {
+      /* 样式表挂在 Rec 赋值之前：建舞台 / 首帧抛错时没有预览记录，StopPreview 的早退永远还不回它。
+       * 只归还这一次借来的（进入前样式表不在）；活着的舞台自己挂过样式时不碰，调用方的错误处理不变 */
+      if (!styleWasMounted) zuMascotRemoveStyle();
+      throw e;
+    }
     zuMascotArm();
   }
 

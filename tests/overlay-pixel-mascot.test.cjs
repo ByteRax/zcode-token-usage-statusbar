@@ -375,6 +375,42 @@ test('turning the mascot off from its settings section leaves no style sheet beh
   assert.ok(!h.head.querySelector('style.zu-mascot-style'), 'style sheet must be returned once the preview stops with the feature off');
 });
 
+test('a preview that fails to populate does not leave the borrowed style sheet behind (exception still propagates)', () => {
+  // zuMascotMountPreview inserts the style sheet BEFORE populating the stage; if populating throws, no
+  // preview record exists yet, so zuMascotStopPreview's early return can never return the sheet. The
+  // exception must still reach the caller (the settings panel's own error handling is unchanged).
+  const h = createHarness();
+  const previewStage = makeEl('DIV', { className: 'zu-mascot-preview-stage', clientWidth: 320 });
+  h.head.appendChild(previewStage);
+  const realCreate = h.ctx.document.createElement;
+  let created = 0;
+  h.ctx.document.createElement = (tag) => { if (++created > 1) throw new Error('actor creation exploded'); return realCreate(tag); };   // 1st = style is already mounted; the first actor element throws
+  assert.throws(() => h.ctx.zuMascotMountPreview(previewStage, 'idle'), /actor creation exploded/, 'the failure is not swallowed');
+  assert.equal(h.ctx.zuMascotPreviewRec, null, 'no preview record was published');
+  assert.ok(!h.head.querySelector('style.zu-mascot-style'), 'the borrowed style sheet is returned on failure');
+  // and a later successful mount still works (nothing is left half-initialised)
+  h.ctx.document.createElement = realCreate;
+  h.ctx.zuMascotMountPreview(previewStage, 'idle');
+  assert.ok(h.ctx.zuMascotPreviewRec, 'preview mounts again after a failed attempt');
+  assert.ok(h.head.querySelector('style.zu-mascot-style'), 'style sheet is mounted for the live preview');
+
+  // The other side of the contract: a live stage owns the style sheet, so a preview failing afterwards must
+  // NOT strip it (only the sheet borrowed by this very call is returned).
+  const h2 = createHarness();
+  h2.ctx.zuMascotBoot();
+  h2.ctx.zuMascotNotify(h2.composer, false, false);
+  assert.ok(h2.surface.querySelector('.zu-mascot-stage'), 'live stage mounted');
+  assert.ok(h2.head.querySelector('style.zu-mascot-style'), 'style sheet mounted for the live stage');
+  const stage2 = makeEl('DIV', { className: 'zu-mascot-preview-stage', clientWidth: 320 });
+  h2.head.appendChild(stage2);
+  const realCreate2 = h2.ctx.document.createElement;
+  let created2 = 0;
+  h2.ctx.document.createElement = (tag) => { if (tag === 'div' && ++created2 === 1) throw new Error('preview actor creation exploded'); return realCreate2(tag); };   // first 'div' = first actor element (the harness passes lowercase tags through)
+  assert.throws(() => h2.ctx.zuMascotMountPreview(stage2, 'idle'), /preview actor creation exploded/);
+  assert.ok(h2.head.querySelector('style.zu-mascot-style'), 'the live stage keeps its style sheet');
+  assert.ok(h2.surface.querySelector('.zu-mascot-stage'), 'the live stage itself is untouched');
+});
+
 test('wires mascot settings, state and lifecycle across overlay', () => {
   const boot = readOverlayPart('00-boot-state-i18n.js');
   assert.match(boot, /mascotEnabled:\s*"zusage3\.mascotEnabled"/);
