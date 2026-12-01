@@ -60,7 +60,8 @@ test("managed entries derive from runtime dir anchor and require coherent shim t
     const target = path.join(root, "preinstalled-tools", release, "overlay", EXE);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     if (withTarget) fs.writeFileSync(target, "");
-    fs.writeFileSync(path.join(bin, exeName + ".shim"), JSON.stringify({ schemaVersion: 1, target, args: [], env: [] }));
+    // 真实 bin 布局：zcode-python.exe 与 zcode-python.shim 同名去后缀（非 .exe.shim）
+    fs.writeFileSync(path.join(bin, exeName.replace(/\.exe$/, "") + ".shim"), JSON.stringify({ schemaVersion: 1, target, args: [], env: [] }));
   };
   mkEntry("production", true);
   mkEntry("preview", false);   // target 缺失 → 不合格
@@ -161,7 +162,7 @@ test("resolve prefers working config candidate and reports stale skip in attempt
   fs.writeFileSync(managedExe, "");
   const target = path.join(bin, "target-" + EXE);
   fs.writeFileSync(target, "");
-  fs.writeFileSync(path.join(bin, exeName + ".shim"), JSON.stringify({ target }));
+  fs.writeFileSync(path.join(bin, exeName.replace(/\.exe$/, "") + ".shim"), JSON.stringify({ target }));
   const stub = (exe, args, opts) => {
     spawns += 1;
     return fakeStreamStub([

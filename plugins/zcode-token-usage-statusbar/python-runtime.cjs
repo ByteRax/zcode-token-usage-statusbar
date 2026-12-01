@@ -70,7 +70,8 @@ function managedEntryCandidates(runtimeDir, platform) {
   const exeName = platform === "win32" ? "zcode-python.exe" : "zcode-python";
   for (const release of MANAGED_RELEASES) {
     const entry = path.join(path.dirname(path.resolve(runtimeDir)), "preinstalled-tools", release, "bin", exeName);
-    const shim = entry + ".shim";
+    // shim 描述文件与 exe 同名去后缀：bin 里是 zcode-python.exe + zcode-python.shim（不能拼成 .exe.shim）
+    const shim = path.join(path.dirname(entry), exeName.replace(/\.exe$/, "") + ".shim");
     let ok = false;
     try {
       if (fs.statSync(entry).isFile()) {
