@@ -142,6 +142,7 @@
 
 - 回包带请求发起时的 `epoch`（账号 / 凭据指纹变化即递增）与 `requestId`；关闭弹框、切换 Tab 或筛选、账号切换后到达的旧回包一律丢弃。
 - `quota-detail-local` 由冷文件 `inject-main.cjs` 起一次性只读 Python（20 秒超时、输出 4MB 上限、参数 4KB 上限）。同一窗口允许多条并发在途（上限 6）：概览页同时发汇总与趋势、会话分析页同时发汇总与排行。到上限时终止最早的一条并回 `{ok:false,status:"unavailable",reason:"busy"}`（界面写「查询太多，请稍后重试」）；窗口销毁时本窗全部在途查询随窗终止、不回包。
+- 渲染端开机从 `window.__zusagePluginState` 缓存恢复 `quotaDetail` 能力标记：浮层热重载后主进程不会立刻再推插件状态，而逐字节相同的推送会被短路，不恢复的话入口与 ⚙ 分区会消失到下一次推送（额度刷新、改设置）。
 - 主进程不接收 URL、SQL、路径、页头或任意 scope；`kind/view/range/limit` 是枚举。
 - `quota_enabled=false` → 服务端类动作全部 `disabled`；`quota_detail_local=false` → 不查库、不导出。
 - 旧主进程对未知动作回 `unknown action`，渲染端据此显示「需完全重启 ZCode 后可用」，入口按钮不挂。

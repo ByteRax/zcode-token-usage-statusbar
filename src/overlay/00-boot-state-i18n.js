@@ -842,6 +842,10 @@
     mobileRelayEnabled: !!(window.__zusagePluginState && window.__zusagePluginState.mobileRelayEnabled === true),
     mobileRelaySupported: !!(window.__zusagePluginState && window.__zusagePluginState.mobileRelaySupported === true),
     mobileRelayPending: null,
+    /* v519 套餐额度消耗明细：能力标记随插件状态推送 quotaDetail。浮层热重载后主进程不会立刻再推，而
+       __zusagePluginUpdate 对逐字节相同的推送直接短路——开机先认 01 分片落在 window 上的缓存，入口与
+       ⚙ 分区才不会在热重载后消失到下一次推送（与上面几个开关同一做法；缺标记 = 旧主进程） */
+    quotaDetail: (window.__zusagePluginState && window.__zusagePluginState.quotaDetail && typeof window.__zusagePluginState.quotaDetail === "object" && window.__zusagePluginState.quotaDetail.supported === true) ? window.__zusagePluginState.quotaDetail : { supported: false },
     /* v135 重置卡徽标开关：真值在 config.json 的 reset_badge_enabled（主进程推送
        resetBadgeEnabled）；独立于 quota_enabled（额度关时仍查询 reset/status）。缺省开启 */
     resetBadge: !(window.__zusagePluginState && window.__zusagePluginState.resetBadgeEnabled === false),
