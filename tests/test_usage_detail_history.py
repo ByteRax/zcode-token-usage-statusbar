@@ -289,9 +289,10 @@ class DSTTests(HistoryBase):
         add_row(con, "y1", "s1", completed=midnight - 19 * HOUR, started=midnight - 19 * HOUR - 500,
                 first=midnight - 19 * HOUR - 200)
         add_row(con, "t1", "s1", completed=NOW - 1000, started=NOW - 1500, first=NOW - 1200)
+        next_mid = zusage._ud_local_midnight_ms(midnight + DAY + HOUR)
         env = run_query(con, {"view": "trend", "scope": {"kind": "all_projects"},
-                              "filters": {"fromMs": midnight, "toMs": NOW + HOUR}})
-        self.assertEqual(env["meta"].get("compare"), "yesterday_hourly")
+                              "filters": {"fromMs": midnight, "toMs": next_mid}})
+        self.assertEqual(env["meta"].get("compare"), "yesterday_hourly")   # 窗端=明日零点
         compare_rows = [it for it in env["items"] if "compareTotal" in it]
         self.assertTrue(compare_rows)
         zero_cmp = [it for it in compare_rows if it["compareTotal"] == 0]
@@ -307,6 +308,7 @@ class DSTTests(HistoryBase):
             if getattr(tz, "skip", True):
                 self.skipTest("无 tzset")
             m9 = self._midnight(2026, 3, 9)   # 钉「今日」=3/9（24h），昨日=3/8 春跳日（23h）
+            m10 = self._midnight(2026, 3, 10)   # 窗端=明日零点（compare 触发条件）
             fixed_now = m9 + 6 * HOUR
             orig_now = zusage._ud_trend_now
             zusage._ud_trend_now = lambda: fixed_now
@@ -318,7 +320,7 @@ class DSTTests(HistoryBase):
                 add_row(con, "t", "s1", completed=m9 + 5 * HOUR, started=m9 + 5 * HOUR - 400,
                         first=m9 + 5 * HOUR - 100)
                 env = run_query(con, {"view": "trend", "scope": {"kind": "all_projects"},
-                                      "filters": {"fromMs": m9, "toMs": m9 + 12 * HOUR}})
+                                      "filters": {"fromMs": m9, "toMs": m10}})
                 self.assertEqual(env["meta"].get("compare"), "yesterday_hourly")
                 self.assertEqual(env["warnings"].count("dst_misaligned"), 1)   # 一次
                 paired = [it for it in env["items"] if "compareTotal" in it]
@@ -329,6 +331,81 @@ class DSTTests(HistoryBase):
                                                     "partial") for it in env["items"]))
             finally:
                 zusage._ud_trend_now = orig_now
+
+
+class P4ReviewFixTests(HistoryBase):
+    """P4-A05-review 修复回归：MAJOR-1（昨日状态机用昨日自身覆盖窗）、MINOR-5
+    （NULL/空模型名组入 coverage）、compare 触发窗端、空态三键省略。"""
+
+    def test_compare_states_use_yesterday_own_coverage(self):
+        """MAJOR-1：昨日同时钟有数据 → compareState=observed 且 compareTotal 数值
+        正确；昨日同时钟之前无数据 → missing；之后无数据 → explicit-zero。"""
+        con = fresh_con()
+        add_session(con, "s1")
+        midnight = zusage._ud_local_midnight_ms(NOW)
+        elapsed = NOW - midnight
+        ts_t = midnight + max(1000, elapsed // 2)   # 今日半程的桶：恒在今日窗内
+        ts_y = ts_t - DAY                            # 昨日同一钟点（DST 日跳过运行属已知边界）
+        add_row(con, "y", "s1", completed=ts_y, started=ts_y - 500, first=ts_y - 200,
+                inp=30, out=7, reas=0, cw=0, cr=0, total=37)
+        add_row(con, "t", "s1", completed=ts_t, started=ts_t - 500, first=ts_t - 200,
+                inp=10, out=2, reas=0, cw=0, cr=0, total=12)
+        env = run_query(con, {"view": "trend", "scope": {"kind": "today"}})
+        self.assertEqual(env["meta"].get("compare"), "yesterday_hourly")
+        clock_t = zusage._ud_hour_clock(ts_t)
+        clock_y = zusage._ud_hour_clock(ts_y)
+        paired = {(zusage._ud_hour_clock(it["startMs"])): it
+                  for it in env["items"] if "compareTotal" in it}
+        self.assertIn(clock_t, paired)   # 昨日同时钟桶已配对
+        hit = paired[clock_t]
+        self.assertEqual(hit["compareState"], "observed")   # 修复前恒 missing
+        self.assertEqual(hit["compareTotal"], 37)           # 变化率分子正确
+        for clock, it in paired.items():
+            if clock < clock_y:
+                self.assertEqual(it["compareState"], "missing")        # 昨日覆盖窗史前
+            elif clock > clock_y:
+                self.assertEqual(it["compareState"], "explicit-zero")  # 覆盖窗内无行
+
+    def test_pricing_coverage_includes_null_model_group(self):
+        """MINOR-5：NULL / 空模型名组计入 default 档 → Σ三档 = totalTokens 恒成立，
+        并触发 empty_model_group。"""
+        con = fresh_con()
+        add_session(con, "s1")
+        add_row(con, "k1", "s1", model="glm-5.3", provider="zhipu", completed=NOW - 2000,
+                inp=100, out=10, reas=0, cw=0, cr=0, total=110)
+        add_row(con, "k2", "s1", model=None, provider="zhipu", completed=NOW - 1000,
+                inp=30, out=3, reas=0, cw=0, cr=0, total=33)
+        env = run_query(con, {"view": "cost", "scope": {"kind": "all_projects"}})
+        cov = env["meta"]["pricingCoverage"]
+        self.assertEqual(cov["exactTokens"] + cov["fuzzyTokens"] + cov["defaultTokens"],
+                         cov["totalTokens"])
+        self.assertEqual(cov["totalTokens"], 143)
+        self.assertEqual(cov["defaultTokens"], 33)
+        self.assertIn("empty_model_group", env["warnings"])
+
+    def test_compare_requires_exact_today_window(self):
+        """compare 触发：非 today scope 须 [今日零点, 明日零点) 恰窗；半窗不触发。"""
+        con = fresh_con()
+        add_session(con, "s1")
+        midnight = zusage._ud_local_midnight_ms(NOW)
+        next_mid = zusage._ud_local_midnight_ms(midnight + DAY + HOUR)
+        add_row(con, "t", "s1", completed=NOW - 1000, started=NOW - 1500, first=NOW - 1200)
+        env = run_query(con, {"view": "trend", "scope": {"kind": "all_projects"},
+                              "filters": {"fromMs": midnight, "toMs": NOW}})   # 半窗
+        self.assertIsNone(env["meta"].get("compare"))
+        env2 = run_query(con, {"view": "trend", "scope": {"kind": "all_projects"},
+                               "filters": {"fromMs": midnight, "toMs": next_mid}})
+        self.assertEqual(env2["meta"].get("compare"), "yesterday_hourly")
+
+    def test_empty_trend_omits_range_keys(self):
+        """空态（零数据 trend 仍返回桶点数组）不发 dataTimeRange{0,0}/coverage。"""
+        con = fresh_con()
+        env = run_query(con, {"view": "trend", "scope": {"kind": "all_projects"},
+                              "filters": {"fromMs": NOW - DAY, "toMs": NOW}})
+        self.assertEqual(env["status"], "empty")
+        self.assertNotIn("dataTimeRange", env)
+        self.assertNotIn("coverage", env)
+        self.assertNotIn("nextCursor", env)
 
 
 class SampleCapTests(HistoryBase):
@@ -352,20 +429,31 @@ class SampleCapTests(HistoryBase):
         return con
 
     def test_trend_cap_boundary(self):
-        con = self._bulk(20000)
-        env = run_query(con, {"view": "trend", "scope": {"kind": "all_projects"},
-                              "filters": {"fromMs": NOW - 5 * DAY, "toMs": NOW - 2 * HOUR}})
-        self.assertEqual(env["status"], "ready")   # 窗口端在过去：无 partial 桶
-        con2 = self._bulk(20001)
-        cc = CountingCon(con2)
-        env2 = run_query(cc, {"view": "trend", "scope": {"kind": "all_projects"},
-                              "filters": {"fromMs": NOW - 5 * DAY, "toMs": NOW}})
-        self.assertEqual((env2["ok"], env2["status"], env2["reason"]),
-                         (False, "unavailable", "sample_capped"))
-        self.assertEqual(env2["meta"]["candidateRows"], 20001)
-        data_sqls = [s for s in cc.sqls if "FROM model_usage" in s]
-        self.assertEqual(len(data_sqls), 1, data_sqls)   # 预检即止，零行级取回
-        self.assertIn("count(*)", data_sqls[0])
+        # 时序无关构造：窗口端固定在 NOW−2h（`_ud_window` 对显式 toMs 的钳制无副作用），
+        # 状态机的「当前时刻」经 `_ud_trend_now` 钉到 NOW+30h——恒大于全部桶端
+        # （最后日桶端 ≤ NOW−2h+24h = NOW+22h），partial 分支永不可达 → ready 断言
+        # 与真实运行时刻/时区无关（review：本地 00:00–02:00 运行时 NOW−2h 跨零点，
+        # 今日日桶含真实 now 曾误判 partial）。
+        orig_now = zusage._ud_trend_now
+        zusage._ud_trend_now = lambda: NOW + 30 * HOUR
+        try:
+            con = self._bulk(20000)
+            env = run_query(con, {"view": "trend", "scope": {"kind": "all_projects"},
+                                  "filters": {"fromMs": NOW - 5 * DAY, "toMs": NOW - 2 * HOUR}})
+            self.assertEqual(env["status"], "ready")   # 无 partial 桶（钉住的 now 在全部桶端之后）
+            con2 = self._bulk(20001)
+            cc = CountingCon(con2)
+            # 帽判定在桶状态机之前，窗口端 NOW（含全部 20001 行）也不受真实时刻影响
+            env2 = run_query(cc, {"view": "trend", "scope": {"kind": "all_projects"},
+                                  "filters": {"fromMs": NOW - 5 * DAY, "toMs": NOW}})
+            self.assertEqual((env2["ok"], env2["status"], env2["reason"]),
+                             (False, "unavailable", "sample_capped"))
+            self.assertEqual(env2["meta"]["candidateRows"], 20001)
+            data_sqls = [s for s in cc.sqls if "FROM model_usage" in s]
+            self.assertEqual(len(data_sqls), 1, data_sqls)   # 预检即止，零行级取回
+            self.assertIn("count(*)", data_sqls[0])
+        finally:
+            zusage._ud_trend_now = orig_now
 
     def test_percentiles_cap_boundary(self):
         con = self._bulk(20001)

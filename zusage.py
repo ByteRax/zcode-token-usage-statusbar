@@ -8934,7 +8934,9 @@ def _ud_envelope(norm, view, status="unavailable", reason=None, items=None,
         "totalCount": total_count,
         "warnings": warnings or [],
     }
-    if items:
+    if items and status != "empty":
+        # 空态不发 dataTimeRange/coverage/nextCursor（P4 review 顺手项：trend 空数据
+        # 仍返回桶点数组，status=empty 时不得带 dataTimeRange{0,0}）。
         env["dataTimeRange"] = {"fromMs": (data_range or (0, 0))[0],
                                 "toMs": (data_range or (0, 0))[1]}
         env["coverage"] = coverage
@@ -10157,8 +10159,14 @@ def _ud_view_trend(con, norm, ctx, win, cur, warnings):
             hi = ts
     now_ms = _ud_trend_now()
     states = _ud_trend_states(axis, totals, pre[1] if pre else None, now_ms)
-    # 昨日当地同期对比（P4 §1.4）：仅当范围覆盖「今日当地自然日」时提供，按本地钟点标签对齐
-    compare = bucket == "hour" and win[0] == _ud_local_midnight_ms(now_ms)
+    # 昨日当地同期对比（P4 §1.4）：仅当范围覆盖「今日当地自然日」时提供，按本地钟点标签
+    # 对齐；非 today scope 须窗端恰为明日零点（P4 review 顺手项，规格口径）。
+    today_mid = _ud_local_midnight_ms(now_ms)
+    next_mid = _ud_local_midnight_ms(today_mid + 86400000 + 3600000)
+    # 窗端恒被钳到取数时刻（查询规格 §4.1 end 缺省语义），「恰好覆盖今日自然日」
+    # 按请求的 toMs 是否 ≥ 明日零点判定（effective end 到不了明日零点属预期）。
+    compare = (bucket == "hour" and win[0] == today_mid
+               and (norm["kind"] == "today" or (norm["toMs"] or 0) >= next_mid))
     ymap = {}
     y_dst_day = False
     if compare:
@@ -10170,10 +10178,16 @@ def _ud_view_trend(con, norm, ctx, win, cur, warnings):
             [y_mid, win[0]] + sp).fetchall()
         yaxis = _ud_hour_axis(y_mid, win[0])
         ytotals = [0] * len(yaxis)
+        y_first = None
         for (ts, tok) in yrows:
-            i = max(0, min((ts or 0) // 3600000 - y_mid // 3600000, len(yaxis) - 1))
+            ts = ts or 0
+            i = max(0, min(ts // 3600000 - y_mid // 3600000, len(yaxis) - 1))
             ytotals[i] += tok or 0
-        ystates = _ud_trend_states(yaxis, ytotals, pre[1] if pre else None, now_ms)
+            if ts and (y_first is None or ts < y_first):
+                y_first = ts
+        # MAJOR-1（P4-A05-review）：昨日桶的史前/覆盖窗判定必须用昨日自身数据的
+        # 首行——复用今日窗 pre[1] 会让昨日桶 compareState 恒 missing，对比失效。
+        ystates = _ud_trend_states(yaxis, ytotals, y_first, now_ms)
         for (s, _e), tot, st in zip(yaxis, ytotals, ystates):
             ymap.setdefault(_ud_hour_clock(s), (0, "missing"))
             prev = ymap[_ud_hour_clock(s)]
@@ -10282,8 +10296,9 @@ def _ud_cost_pricing_coverage(groups, warnings):
     empty_model = False
     for g in groups:
         raw = g.get("model_id")
-        if raw == "":
-            empty_model = True
+        if raw is None or raw == "":
+            empty_model = True   # NULL / 空模型名组：按兜底价计且入 default 档（MINOR-5，
+                                 # Σ三档恒=totalTokens），行级照常计价不伪造 0
         try:
             _rates, _key, tier = _pricing.lookup_full(g.get("modelId") or "",
                                                       g.get("provider_id") or "")
