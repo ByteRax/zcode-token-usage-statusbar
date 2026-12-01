@@ -2,7 +2,7 @@
 
 ## 范围与状态
 
-- 当前结论：实现可进入 Draft PR 评审；完整验收状态为 BLOCKED，真实 ZCode 多 Goal 实测与本候选完整回归尚未完成，不满足合并门槛。
+- 当前结论：候选源码、自动化回归与 Draft PR 已就绪；完整验收状态为 BLOCKED，真实 ZCode 多 Goal 实测尚未完成，不满足合并门槛。
 - 性能对照基准 overlay：`68357e85afc2806dddc44de777ee1b728760e782`（2026-12-02，PR #603 合入后的 `fork/main`）；PR #604 只改测试、规则及文档，核对后 `overlay.js` 与基准字节一致。任务最初工作树起点：`89b349911788adb3993e67bc2cf2953411b6ae2a`。
 - 运行环境：Windows 11 Enterprise build 26300、Node 24；宿主为 ZCode 4.1.2.11125。机器上存在承载其它 Goal 的 ZCode 实例，因此本任务未停止、重启、注入输入或改动其插件运行目录。
 - 本阶段确认并修复的对象是 renderer 子代理速率桥：一个 pane 中每个子代理 store 通知在同步 ingest 后都会调用完整 `updateLive()`，重复重算槽位合计并刷新 pane 展示。它是已确认的重复工作放大因素；尚无证据证明它是用户卡顿的唯一或主要根因。
@@ -59,15 +59,16 @@
 - pane dispose 取消自身排程并释放自身订阅，不影响其它 pane 的待处理刷新；手工调用已取消的帧回调无效。
 - rAF 缺席时同步回退。
 - Windows 定向回归（5 个相关 overlay 文件）188 项通过、0 失败、0 跳过；候选 1/2/4/8 renderer 矩阵连续 3 轮全过，基线对应 4 项全过。Release VERSION 台账 2/2 通过，`check_all.py --quick --node <ZCode.exe>`、`sync_plugin.py --check`、`ui_lab_build.py --check` 与 UI 一致性静态棘轮通过。
-- 最新主线的完整 Windows 回归由 PR #603/#604 的隔离验收记录：Node 4,567 项中 4,534 通过、33 跳过、0 失败；Python 2,049 项中 1,944 通过、105 跳过、0 失败。PR #604 的代码改动只修复 Windows 测试夹具；本候选重放该主线并通过上面的定向 overlay 回归。本候选完整 `check_all.py` 曾启动，但发现同一主机上的另一工作树已在运行全量 Node 回归后，便停止本轮以免相互污染；候选全量 Node/Python 回归结果因此未取得。
+- 本候选完整 Windows 检查（`python -B scripts/check_all.py --node <ZCode.exe>`）：Node 4,574 项通过、33 跳过、0 失败；Python 2,049 项通过、69 跳过、0 失败；语法、构建与副本一致性检查通过。第一次 Python 尝试受到宿主注入的不完整 `GIT_CONFIG_*` 环境影响，临时 `git init` 报 `missing config value GIT_CONFIG_VALUE_0`；按仓库测试规则清理该进程环境后完整重跑通过。
+- 最新主线完整 Windows 回归的隔离记录（PR #603/#604）：Node 4,567 项中 4,534 通过、33 跳过、0 失败；Python 2,049 项中 1,944 通过、105 跳过、0 失败。PR #604 的代码改动只修复 Windows 测试夹具；本候选重放该主线并通过定向 overlay 回归和自己的完整检查。不同轮次 Python 环境跳过数不同，按各自实际记录报告。
 - 定向变异负测把通知回调的合并入口替换回直接 `updateLive()`，多 pane 行为测试按预期失败（投影次数断言）。
-- 三路独立对抗审查均已完成，没有 BLOCKER 或 MAJOR。审查发现的一项 MINOR（普通同步刷新后，已经出队的旧 rAF 回调可能多做一次投影）已由回调失效保护和手动投递已取消回调的回归断言覆盖。候选应以独立 Draft PR 提交，并在创建后核对 head SHA、CI 与 Review 状态。
+- 三路独立对抗审查均已完成，没有 BLOCKER 或 MAJOR。审查发现的一项 MINOR（普通同步刷新后，已经出队的旧 rAF 回调可能多做一次投影）已由回调失效保护和手动投递已取消回调的回归断言覆盖。Draft PR #605 已创建，head 为 `790a7200567902912ad17c72c703891808898f50`，GitHub 状态 CLEAN、当前没有 check runs；旧 PR #602 已注明由 #605 替代并关闭。
 
 ## 未测量与阻断项
 
 下列完整任务指标仍未测量：空闲/单 Goal/4 Goal/8 Goal 的宿主及主进程 CPU；真实 ZCode renderer 帧耗时、掉帧、Long Task、LoAF、强制布局、输入与滚动延迟；IPC 频率/体积；Python/SQLite 查询耗时、锁等待及 WAL 增量；长时内存趋势、定时器、Observer、进程与句柄增长；原生 ZCode 对照与真实多 Goal /多 Worktree /工具并发压力矩阵；低配 Windows 设备；Windows 10、macOS、Linux 实测。
 
-本机真实宿主窗口有其他 Goal 活动，不能作为受控 A/B 场景，也不安全部署本补丁做热重载验收。隔离环境中没有完整登录态、任务 UI 与独立的干净 ZCode profile；本次未擅自复制或启动宿主。因此 Windows 真实 ZCode 实机收益尚未验证。该缺口与候选完整回归缺失一起阻止本专项以“完整解决 Windows 多 Goal 卡顿”为结论及自动合并；PR 应保持 Draft，直到完成隔离实机矩阵、候选全量回归及必要 CI/Review。
+本机真实宿主窗口有其他 Goal 活动，不能作为受控 A/B 场景，也不安全部署本补丁做热重载验收。隔离环境中没有完整登录态、任务 UI 与独立的干净 ZCode profile；本次未擅自复制或启动宿主。因此 Windows 真实 ZCode 实机收益尚未验证。该缺口阻止本专项以“完整解决 Windows 多 Goal 卡顿”为结论及自动合并；PR #605 应保持 Draft，直到完成隔离实机矩阵并满足必要 CI/Review 门槛。
 
 ## 回滚
 
