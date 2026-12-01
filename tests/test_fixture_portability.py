@@ -9,8 +9,10 @@ inject-main.cjs 的夹具」，以及 vm 沙箱写死平台的权限位陷阱）
 
 已知盲区（有意不做，避免启发式越拦越宽）：模板字符串里的 URL、名字不含 url 的变量承接的 URL 字面量、
 经变量转递后的路径比较、switch-case / assert.equal 形式的路径比较、跨行的按平台三元表达式；沙箱平台经参数
-或变量转递（`platform: p || 'darwin'`）、真实 `fs` 写在 `platform` 行之前或隔了两行以上、真实 `fs` 以别名注入的写法；
-rAF / interval 桩经变量或参数转递进沙箱的全 IIFE 夹具（第五条认不出）。
+或变量转递（`platform: p || 'darwin'`）、真实 `fs` 写在 `platform` 行之前或隔了两行以上、真实 `fs` 以别名注入的写法。
+第五条的盲区：rAF / interval 桩经变量或参数转递进沙箱、写成方法简写（`requestAnimationFrame(fn) {…}`）或在沙箱建好后
+经赋值补桩的全 IIFE 夹具认不出；豁免按文件计——同文件别处的 `performance: {`（如 perf-observe 的数据夹具）也会让未冻结
+的沙箱免检。
 """
 import re
 import unittest
