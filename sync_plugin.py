@@ -153,6 +153,13 @@ def check_manifests(root=ROOT):
     if set(rn_files) != set(RESTART_HASH_FILES) or len(rn_files) != len(RESTART_HASH_FILES):
         errors.append("restart_notice.RESTART_HASH_FILES 与 sync_plugin.RESTART_HASH_FILES 不一致")
 
+    # (5b) plugin-updater.cjs: 旧 loader 兜底记录重启用的清单（唯一手抄在 JS 里的一份）= 常冷 + hot_reload:false 时追加的三项
+    pu_src = (root / "plugin-updater.cjs").read_text(encoding="utf-8")
+    cold_expr = re.search(r"const cold = changed\.filter\((.*?)\);", pu_src, re.S)
+    legacy_cold = re.findall(r'f === "([^"]+)"', cold_expr.group(1)) if cold_expr else []
+    if set(legacy_cold) != set(RESTART_HASH_FILES) or len(legacy_cold) != len(RESTART_HASH_FILES):
+        errors.append("plugin-updater.cjs 旧 loader 兜底清单与 sync_plugin.RESTART_HASH_FILES 不一致")
+
     # (6) .zcode-plugin/plugin.json & .claude-plugin/plugin.json: packageLayout.files
     for rel in (".zcode-plugin/plugin.json", ".claude-plugin/plugin.json"):
         mpath = plugin_dir / rel

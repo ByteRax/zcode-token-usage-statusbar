@@ -47,7 +47,7 @@ function zuAccountHubSectionHtml(open) {
     '<div class="zu-ah-cap">' + L("额度自动刷新", "Automatic quota refresh") + "</div>" +
     settingRow('<select class="zu-ah-select zu-ah-mins" aria-label="' + L("刷新间隔", "Refresh interval") + '"><option value="1">' + L("1 分钟", "1 min") + '</option><option value="3">' + L("3 分钟（默认）", "3 min (default)") + '</option><option value="5">' + L("5 分钟", "5 min") + '</option><option value="10">' + L("10 分钟", "10 min") + "</option></select>",
       L("刷新间隔", "Refresh interval"), L("后台按该间隔查询所有已保存账号与当前账号的套餐额度（联网，逐个查询）。结果本机缓存 10 分钟；「刷新全部额度」可立即重查。", "Queries plan quota for all saved accounts and the current sign-in at this interval (online, one by one). Results are cached locally for 10 minutes; use Refresh all quotas to force a re-query.")) +
-    '<div class="zu-ah-note">' + L("账号快照与额度缓存只存本机 ~/.zcode/zusage-accounts/（凭据仅在查询时内存使用，不进日志与诊断，不上传）。额度按每个账号自己的登录通道（BigModel / Z.ai 国内 / Z.ai 国际）查官方接口，绝不拿别的账号的凭据去查。切换账号会关闭并重启 ZCode（登录态在退出前落盘）。", "Snapshots and quota caches stay in ~/.zcode/zusage-accounts/ (credentials are used in memory only, never logged or uploaded). Each account is queried on its own sign-in channel (BigModel / Z.ai China / Z.ai global) against official endpoints — never with another account's credentials. Switching quits and restarts ZCode (the sign-in files are swapped just before exit).") + "</div>" +
+    '<div class="zu-ah-note">' + L("账号快照与额度缓存只存本机 ~/.zcode/zusage-accounts/（凭据仅在查询时内存使用，不进日志与诊断，不上传）。额度按每个账号自己的登录通道（BigModel / Z.ai 国内 / Z.ai 国际）查官方接口，绝不拿别的账号的凭据去查。切换账号会关闭并重启 ZCode（确认退出后才落盘登录态，取消退出不做改动）。", "Snapshots and quota caches stay in ~/.zcode/zusage-accounts/ (credentials are used in memory only, never logged or uploaded). Each account is queried on its own sign-in channel (BigModel / Z.ai China / Z.ai global) against official endpoints — never with another account's credentials. Switching quits and restarts ZCode (the sign-in files are swapped at the final quit stage; a cancelled quit changes nothing).") + "</div>" +
     "</div></div></section>";
 }
 
@@ -68,7 +68,10 @@ function zuAhFrame() {
   return (typeof window !== "undefined" && window.__zuAhStore && window.__zuAhStore.frame) || null;
 }
 function zuAhApplyFrame(frame) {
-  if (typeof window === "undefined" || !window.__zuAhStore) return;
+  if (typeof window === "undefined") return;
+  /* 回执里的帧统一经 window.__zuAhFrame 入库：胶囊与设置页看到同一帧（订阅回调会触发本页重绘），乱序的旧帧由它按 at 丢弃 */
+  if (frame && typeof window.__zuAhFrame === "function") { window.__zuAhFrame(frame); return; }
+  if (!window.__zuAhStore) return;
   window.__zuAhStore.frame = frame || null;
   if (zuAh.sec) { try { zuAhRender(true); } catch (e) { } }
 }
@@ -156,11 +159,11 @@ function zuAhRender(preserveInputs) {
     '<button type="button" class="zu-ah-btn zu-ah-accent zu-ah-refresh">↻ ' + L("刷新全部额度", "Refresh all quotas") + "</button>" +
     (f && f.hasLast ? '<button type="button" class="zu-ah-btn zu-ah-rollback' + (rollConfirm ? " zu-ah-danger" : "") + '">' + (rollConfirm ? L("确认回滚?（会重启 ZCode）", "Confirm rollback? (restarts ZCode)") : L("回滚上次切换", "Roll back last switch")) + "</button>" : "") +
     '<span class="zu-ah-sp"></span>' +
-    '<button type="button" class="zu-ah-btn zu-ah-addtoggle">' + (zuAh.addOpen ? "× " : "＋ ") + L("添加账号", "Add account") + "</button></div>";
+    '<button type="button" class="zu-ah-btn zu-ah-addtoggle">' + (zuAh.addOpen ? "× " : "+ ") + L("添加账号", "Add account") + "</button></div>";
   if (zuAh.addOpen) {
     listHtml += '<div class="zu-ah-add">' +
-      '<div class="zu-ah-step"><b>' + L("第 1 步", "Step 1") + "：</b>" + L("在 ZCode 里登录要添加的账号（支持 BigModel / Z.ai 国内 / Z.ai 国际三种登录类型，额度端点自动适配）。", "Sign in to the account you want to add (BigModel / Z.ai China / Z.ai global are all supported; quota endpoints adapt automatically).") + "</div>" +
-      '<div class="zu-ah-step"><b>' + L("第 2 步", "Step 2") + "：</b>" + L("保存当前登录。已有快照会更新登录态并保留备注和查询 Key。", "Save the current sign-in. An existing snapshot keeps its label and query key.") + "</div>" +
+      '<div class="zu-ah-step"><b>' + L("第 1 步", "Step 1") + L("：</b>", ":</b>") + L("在 ZCode 里登录要添加的账号（支持 BigModel / Z.ai 国内 / Z.ai 国际三种登录类型，额度端点自动适配）。", "Sign in to the account you want to add (BigModel / Z.ai China / Z.ai global are all supported; quota endpoints adapt automatically).") + "</div>" +
+      '<div class="zu-ah-step"><b>' + L("第 2 步", "Step 2") + L("：</b>", ":</b>") + L("保存当前登录。已有快照会更新登录态并保留备注和查询 Key。", "Save the current sign-in. An existing snapshot keeps its label and query key.") + "</div>" +
       '<div class="zu-ah-addrow"><input class="zu-ah-addname" type="text" maxlength="24" placeholder="' + L("账号备注名（如：小号A）", "Account label (e.g. Alt A)") + '">' +
       '<button type="button" class="zu-ah-btn zu-ah-accent zu-ah-addsave">' + L("保存当前登录为快照", "Save current sign-in as snapshot") + "</button></div></div>";
   }
@@ -193,7 +196,7 @@ function zuAhRender(preserveInputs) {
         "</div>";
       }
       var btn = isCur
-        ? '<button type="button" class="info" disabled>当前</button>'
+        ? '<button type="button" class="info" disabled>' + L("当前", "Current") + "</button>"
         : '<button type="button" class="zu-ah-use' + (useConfirm ? " zu-ah-confirm" : "") + '" data-id="' + H.esc(a.id) + '">' + (useConfirm ? L("确认重启?", "Restart?") : L("切换", "Switch")) + "</button>";
       return '<div class="zu-ah-acc' + (isCur ? " cur" : "") + '">' +
         '<div class="zu-ah-atop"><span class="zu-ah-aname" title="' + H.esc(a.label || a.email || a.id) + '">' + H.esc(a.label || a.email || a.id) + "</span>" +
@@ -204,7 +207,7 @@ function zuAhRender(preserveInputs) {
         '<div class="zu-ah-abars">' + H.listBars(a.quota) + "</div>" + ext + "</div>";
     }).join("");
   } else {
-    listHtml += '<div class="zu-ah-note">账号助手未就绪（胶囊未挂载），重开面板重试。</div>';
+    listHtml += '<div class="zu-ah-note">' + L("账号管家未就绪（顶栏胶囊未加载），重开设置面板重试。", "Account hub is not ready (title-bar capsule not loaded). Reopen the settings panel to retry.") + "</div>";
   }
 
   if (zuAh.notice && Date.now() - zuAh.noticeAt < 8000) {
@@ -351,13 +354,10 @@ function zuAccountHubClick(e) {
     var keyInput = panel.querySelector(".zu-ah-key-input");
     var keyVal = keyInput ? String(keyInput.value || "").trim() : "";
     if (!keyVal) { zuAhNotice(L("请先粘贴 apiKey", "Paste the apiKey first"), false); return true; }
+    if (keyInput) keyInput.value = "";   // 读到即清空：验证失败时明文不留在输入框里（与胶囊面板同款）
     btn.disabled = true;
     pluginRequest("account-hub-apikey", { id: keyId, key: keyVal }, function (result) {
       btn.disabled = false;
-      if (result && result.ok) {
-        var currentInput = panel.querySelector(".zu-ah-key-input");
-        if (currentInput && currentInput.getAttribute("data-account") === keyId && currentInput.value.trim() === keyVal) currentInput.value = "";
-      }
       zuAhNotice(result && result.ok ? (result.message || L("apiKey 已保存", "apiKey saved")) : ((result && result.error) || L("保存失败", "Save failed")), !!(result && result.ok));
       if (result && result.frame) zuAhApplyFrame(result.frame);
       if (zuAh.sec) { try { zuAhRender(true); } catch (eK) { } }

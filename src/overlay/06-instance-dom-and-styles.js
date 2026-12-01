@@ -403,7 +403,7 @@
      * → v530 像素伙伴默认阵容改「全员休息」（并行会话重构收口）：00 缺省 mascotEnabled 1→0、mascotMode "duo"→"off"、mascotRoster 缺省全关，恢复分支种子逻辑与设置卡首帧（五张花名册卡与四个预设按钮全「休息中」）同步；已存储过阵容/模式的用户存储值优先不受影响，v527 的双宠经典缺省被本代替换；昼夜摆件缺省仍开
      * → v531 Windows 每日巡检 R3：像素伙伙「全员休息」后关面板残留样式表（zuMascotStopPreview 归还）、隐藏时停拍（zuMascotArm 不续约 + onVisibilityResume 补拍）、建议下一条提示词在运行态 / Enter 发送后不再吞 Escape（宿主停止键）、幽灵文本行高 inherit；inject-main：移动中继开关的 updateConfig 改走 pythonArgv()。
      * → v532 像素伙伙预览建舞台失败时清理已建 actor（window 指针监听与节点）；规格验收 4 与台账补记「预览失败只归还本次借来的样式表、异常原样上抛」（R3 独立补审收口）。
-     * → v533 账号管家账号隔离、退出后切换、回滚、凭据验证与界面修正（specs/account-hub.md）。
+     * → v533 账号管家首入（默认关闭，specs/account-hub.md）：顶栏账号胶囊 + 轻面板三视图（列表 / 详情 / 查询凭据）与 ⚙ 设置面板数据与统计分组下的「账号管家」分区——把每个登录过的 ZCode 账号存成本地快照、确认退出后一键切换并重启、各账号套餐额度一屏对比；主进程新增 account-core / account-quota 两个冷模块（快照事务带待决记录与启动期对账、Windows 数据目录只设一次可继承 ACL、加载期零文件读取），额度归一化与 quota-client 同口径；渲染端文案全部双语、上游字段转义，默认关闭零节点、零定时器、零请求。
      */
     var VERSION = "v533";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升

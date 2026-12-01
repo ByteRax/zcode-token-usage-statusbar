@@ -3670,14 +3670,21 @@ function isLocalWin(wc) {
 function ahBroadcastFrame() {
   ahBroadcastCall("__zuAhFrame", ahFrame());
 }
-/** 向全部本地窗口广播一次渲染端调用。顶栏胶囊面板跑在渲染端外层 IIFE（没有 pluginRequest 回调表），
- *  主进程的回包只能走广播：__zuAhFrame 状态帧 / __zuAhDetailFrame 详情 / __zuAhKeyDone 查询凭据操作结果。 */
+/** 向本地窗口调用渲染端函数（可信窗口门控同 pushSysmonTo）：__zuAhFrame 状态帧按窗口送达。
+ *  回执类（详情 / 凭据操作结果）走 deliverPluginRequest，不在这里。 */
+function ahCallJs(fnName, payload) {
+  return "window." + fnName + " && window." + fnName + "(" + JSON.stringify(payload).replace(/[\u2028\u2029]/g, (c) => (c === "\u2028" ? "\\u2028" : "\\u2029")) + ")";
+}
+function ahSendTo(wc, fnName, payload) {
+  if (!isLocalWin(wc)) return;
+  try { wc.executeJavaScript(ahCallJs(fnName, payload), true).catch(() => { }); } catch (e) { }
+}
 function ahBroadcastCall(fnName, payload) {
-  const js = "window." + fnName + " && window." + fnName + "(" + JSON.stringify(payload).replace(/[\u2028\u2029]/g, (c) => (c === "\u2028" ? "\\u2028" : "\\u2029")) + ")";
-  for (const wc of webContents.getAllWebContents()) {
-    if (!isLocalWin(wc)) continue;
-    try { wc.executeJavaScript(js, true).catch(() => { }); } catch (e) { }
-  }
+  for (const wc of webContents.getAllWebContents()) ahSendTo(wc, fnName, payload);
+}
+/** 浮层注入 / 重注入后给该窗口补推首帧：胶囊不自己发启动请求（默认关闭零请求），启用态由主进程递过去 */
+function ahPushFrame(wc) {
+  if (ahEnabled()) ahSendTo(wc, "__zuAhFrame", ahFrame());
 }
 function ahClock(ts) {
   try {
@@ -3686,9 +3693,10 @@ function ahClock(ts) {
   } catch (e) { return "-"; }
 }
 function ahFrame() {
-  if (!ahEnabled()) return { enabled: false };
+  if (!ahEnabled()) return { enabled: false, at: Date.now() };   // at：渲染端按它丢弃乱序到达的旧帧
   const state = {
     enabled: true,
+    at: Date.now(),
     settings: { refreshMinutes: ahRefreshMinutes() },
     refreshing: ahRefreshing,
     switching: !!ahPendingSwitch,
@@ -3727,7 +3735,7 @@ function ahSavedAccount(id) {
 /** 自动刷新与普通手动刷新共用单飞。凭据改动期间可预约下一轮。 */
 async function ahRefresh({ retry = false, auto = false } = {}) {
   const generation = ahRefreshGeneration;
-  if (!ahEnabled() || ahRefreshing) return false;
+  if (!ahEnabled() || ahRefreshing || ahPendingSwitch) return false;   // 切换待退出期间不起刷新
   const signal = ahSignal();
   const active = () => !signal.aborted && ahEnabled() && generation === ahRefreshGeneration;
   ahRefreshing = true;
@@ -3762,6 +3770,12 @@ function ahRefreshAfterChange() {
   else ahRefresh({ auto: true, retry: true }).catch(() => { });
 }
 
+/* 主进程侧的兜底 / 轮询定时器：不阻止进程退出（unref）；沙箱里的数字句柄按原样返回 */
+function ahUnref(timer) {
+  if (timer && typeof timer === "object" && typeof timer.unref === "function") timer.unref();
+  return timer;
+}
+function ahTimer(fn, ms) { return ahUnref(setTimeout(fn, ms)); }
 function ahApplyAutoRefresh() {
   const generation = ++ahRefreshGeneration;
   if (ahRefreshTimer !== null) { clearTimeout(ahRefreshTimer); ahRefreshTimer = null; }
@@ -3772,15 +3786,22 @@ function ahApplyAutoRefresh() {
     if (started || generation !== ahRefreshGeneration || !ahEnabled()) return;
     started = true;
     clearTimeout(ahRefreshTimer);
+    ahRefreshTimer = null;
+    // 上次切换停在写盘中途（待决记录没收尾）：先按已落盘的登录态补齐套餐家族，再开始刷新
+    try {
+      const healed = accountCore.reconcileLastSwitch();
+      if (healed && healed.repaired) ahMessage = "上次切换被中断，已按当前登录态补齐套餐家族";
+      else if (healed && healed.failed) ahMessage = "上次切换被中断，对账未完成，请检查账号与套餐家族设置";
+    } catch (e) { }
     ahRefreshAfterChange();
     const tick = () => {
       if (generation !== ahRefreshGeneration || !ahEnabled()) { ahRefreshTimer = null; return; }
       ahRefresh({ auto: true }).catch(() => { });
-      ahRefreshTimer = setTimeout(tick, ahRefreshMinutes() * 60 * 1000);
+      ahRefreshTimer = ahTimer(tick, ahRefreshMinutes() * 60 * 1000);
     };
-    ahRefreshTimer = setTimeout(tick, ahRefreshMinutes() * 60 * 1000);
+    ahRefreshTimer = ahTimer(tick, ahRefreshMinutes() * 60 * 1000);
   };
-  ahRefreshTimer = setTimeout(start, 10000);
+  ahRefreshTimer = ahTimer(start, 10000);
   try { Promise.resolve(accountCore.ensureV2KeyWarm()).then(start, start); }
   catch (e) { start(); }
 }
@@ -3794,6 +3815,8 @@ function ahCancelSwitch(pending, message) {
   if (ahPendingSwitch !== pending) return;
   ahPendingSwitch = null;
   clearTimeout(pending.expiry);
+  for (const timer of pending.timers || []) clearTimeout(timer);   // 回执后的 30ms / 800ms 兜底一并清掉
+  if (pending.timers) pending.timers.length = 0;
   for (const stop of pending.unwatch) { try { stop(); } catch (e) { } }
   if (message) {
     ahMessage = message;
@@ -3810,6 +3833,7 @@ function ahQuitForSwitch(pending) {
   // 这是同步的宿主确认框。宿主也可能因异步会话清理拦截第一拍 before-quit，
   // 只看 defaultPrevented 会把正常的两阶段退出误判为取消。
   const hostPrompt = dialog?.showMessageBoxSync;
+  const hostPromptAsync = dialog?.showMessageBox;
   let declined = false;
   function captureQuitAnswer(...args) {
     const answer = hostPrompt.apply(this, args);
@@ -3817,8 +3841,19 @@ function ahQuitForSwitch(pending) {
     if (opts?.type === "question" && opts.cancelId === answer) declined = true;
     return answer;
   }
+  // 宿主用异步确认框拦截退出时：选了取消项同样立即取消切换，不让待切换状态挂到 30s 超时
+  // （期间用户主动退出会触发它）。包装在 app.quit() 返回后即还原，已发出的 Promise 由闭包继续接。
+  function captureQuitAnswerAsync(...args) {
+    const answer = hostPromptAsync.apply(this, args);
+    const opts = args[args.length - 1];
+    Promise.resolve(answer).then((r) => {
+      if (r && opts?.type === "question" && r.response === opts.cancelId) ahCancelSwitch(pending, "账号切换已取消");
+    }, () => { });
+    return answer;
+  }
   try {
     if (typeof hostPrompt === "function") dialog.showMessageBoxSync = captureQuitAnswer;
+    if (typeof hostPromptAsync === "function") dialog.showMessageBox = captureQuitAnswerAsync;
     for (const win of BrowserWindow.getAllWindows()) {
       const wc = win.webContents;
       const onUnload = (event) => queueMicrotask(() => {
@@ -3842,10 +3877,11 @@ function ahQuitForSwitch(pending) {
     ahCancelSwitch(pending, "无法退出 ZCode，账号切换已取消");
   } finally {
     if (dialog?.showMessageBoxSync === captureQuitAnswer) dialog.showMessageBoxSync = hostPrompt;
+    if (dialog?.showMessageBox === captureQuitAnswerAsync) dialog.showMessageBox = hostPromptAsync;
   }
   if (declined) ahCancelSwitch(pending, "账号切换已取消");
   else if (ahPendingSwitch === pending) {
-    pending.expiry = setTimeout(() => ahCancelSwitch(pending, "账号切换超时，请重试"), 30000);
+    pending.expiry = ahTimer(() => ahCancelSwitch(pending, "账号切换超时，请重试"), 30000);
   }
 }
 
@@ -3862,14 +3898,16 @@ function ahStartSwitch(mode, wc, requestId, id) {
     respond({ ok: false, error: e.message });
     return;
   }
-  const pending = { mode, id, label, snap, armed: false, expiry: null, unwatch: [] };
+  ahStopWork();   // 切换受理即中止在途额度查询：待退出期间不再有写缓存的链路在跑
+  const pending = { mode, id, label, snap, armed: false, expiry: null, unwatch: [], timers: [] };
   ahPendingSwitch = pending;
+  const track = (timer) => { pending.timers.push(timer); return ahUnref(timer); };
   // 渲染端可能已关闭或无法回执。仍需有界地完成已确认的退出请求。
   const finish = () => { clearTimeout(fallback); if (!pending.armed) ahQuitForSwitch(pending); };
-  const fallback = setTimeout(finish, 800);
+  const fallback = track(setTimeout(finish, 800));
   ahBroadcastFrame();
   Promise.resolve(respond({ ok: true, switching: true, mode })).then(() => {
-    if (!pending.armed) setTimeout(finish, 30);
+    if (!pending.armed) track(setTimeout(finish, 30));
   }, finish);
 }
 
@@ -3878,18 +3916,16 @@ function ahApplyPendingSwitch(exitCode) {
   if (!pending?.armed) return;
   ahCancelSwitch(pending);
   if (exitCode !== 0 || !ahEnabled() || ahSwitchBlocked()) return;
-  const result = { mode: pending.mode, id: pending.id, label: pending.label };
   let requestedRestart = false;
   try {
-    accountCore.switchSnapshot(pending.snap, () => { requestedRestart = true; return app.relaunch(); });
-    accountCore.writeLastSwitch({ ...result, ok: true });
+    // 待决记录 → 备份 → 凭据 → 套餐家族 → 终态记录都在 switchSnapshot 内（写盘中断由下次启动的 reconcileLastSwitch 收尾）
+    accountCore.switchSnapshot(pending.snap, () => { requestedRestart = true; return app.relaunch(); },
+      { mode: pending.mode, id: pending.id, label: pending.label });
   } catch (e) {
     if (!requestedRestart) { try { app.relaunch(); } catch (restartError) { } }
     LOG("account switch failed");
-    accountCore.writeLastSwitch({ ...result, ok: false, error: e.message });
   }
 }
-
 try { ahApplyAutoRefresh(); } catch (e) { }
 
 /* 只读/操作白名单处理（account-hub- 前缀分发）。设置写走 config.json（扁平键），改完即广播新帧。 */
@@ -3901,12 +3937,15 @@ async function handleAccountHubRequest(req, wc) {
   }
   // 开关自身不受 disabled 门拦截——它是唯一解锁入口（否则开了立即被门弹回，死循环）
   if (req.action === "account-hub-set" && req.key === "enabled" && accountCore && accountQuota) {
-    await setAccountHubConfig({ account_hub_enabled: req.value === true }, wc, req.requestId);
+    if (typeof req.value !== "boolean") { respond({ ok: false, error: "启用开关须为布尔值" }); return; }
+    await setAccountHubConfig({ account_hub_enabled: req.value }, wc, req.requestId);
     return;
   }
   if (!ahEnabled()) { respond({ ok: false, error: "disabled", frame: ahFrame() }); return; }
   if (req.action === "account-hub-capture") {
+    if (req.name != null && typeof req.name !== "string") { respond({ ok: false, error: "账号备注名必须是文本" }); return; }
     const name = String(req.name || "").trim();
+    if (name.length > accountCore.LABEL_MAX) { respond({ ok: false, error: "账号备注名不能超过 24 个字符" }); return; }
     try {
       const r = accountCore.captureSnapshot({ label: name || undefined });
       accountQuota.invalidateDetail(r.id);
@@ -3935,8 +3974,7 @@ async function handleAccountHubRequest(req, wc) {
   }
   if (req.action === "account-hub-detail") {
     // 详情：快照账号按 id；各数据源独立容错（fetchDetailCached 3 分钟内存缓存，单段失败记 errors 不拖垮整页）。
-    // 回执除 pluginRequest 外再广播 __zuAhDetailFrame——顶栏胶囊面板（外层 IIFE，无 pluginRequest 回调表）靠它收详情；
-    // 失败同样广播（否则胶囊的「正在拉取详情…」会一直挂着）。
+    // 成功与失败都经 deliverPluginRequest 回执发起方（胶囊面板与设置页都带 requestId）；失败不回执会让「正在拉取详情…」一直挂着。
     const id = String(req.id || "");
     try {
       const { snapshot, apiKey } = ahSavedAccount(id);
@@ -3956,8 +3994,9 @@ async function handleAccountHubRequest(req, wc) {
     return;
   }
   if (req.action === "account-hub-set" && req.key === "refreshMinutes") {
-    const n = Math.min(60, Math.max(1, Number(req.value) || 3));
-    await setAccountHubConfig({ account_hub_refresh_minutes: n }, wc, req.requestId);
+    const n = Number(req.value);
+    if (!Number.isFinite(n) || n < 1 || n > 60) { respond({ ok: false, error: "刷新间隔须为 1 到 60 分钟" }); return; }
+    await setAccountHubConfig({ account_hub_refresh_minutes: Math.round(n) }, wc, req.requestId);
     return;
   }
   if (req.action === "account-hub-delete") {
@@ -3970,7 +4009,10 @@ async function handleAccountHubRequest(req, wc) {
   }
   if (req.action === "account-hub-rename") {
     try {
-      accountCore.renameAccount(String(req.id || ""), String(req.label || "").trim() || undefined);
+      if (req.label != null && typeof req.label !== "string") throw new Error("账号备注名必须是文本");
+      const label = String(req.label == null ? "" : req.label).trim();
+      if (label.length > accountCore.LABEL_MAX) throw new Error("账号备注名不能超过 24 个字符");
+      accountCore.renameAccount(String(req.id || ""), label || undefined);
       respond({ ok: true, frame: ahFrame() });
       ahBroadcastFrame();
     } catch (e) { respond({ ok: false, error: String((e && e.message) || e).slice(0, 200) }); }
@@ -5096,6 +5138,7 @@ function injectOverlay(wc, reload = false) {
   wc.executeJavaScript((reload ? cleanup : "") + turnStatsSrc + "\n" + overlaySrc, true).then(() => {
     /* 无条件推送：updater 不可用时也要让面板拿到 rateLine 真值（缺省开） */
     pushPluginState(wc, pluginUpdater ? pluginUpdater.status() : {});
+    ahPushFrame(wc);   // 账号管家启用时补推首帧（未启用零开销）
     /* 注入即补推最近一次成功快照（v13）：maybeSpawn 的去重在 wants/db mtime 均未变化时
      * 直接短路，新窗口/整页重载后若无新写入就没有下一次推送，条只能停在零值。overlay
      * 装好立刻喂上一帧，数据随后由正常查询链刷新；quota 合并与 onUpdate 补推同款。无统计快照时只要额度开着也推
@@ -5207,7 +5250,9 @@ LOG("injected v15 (dom-ready inject + snapshot warm-push after injection, auto r
 function disposePluginOnQuit() {
   if (shuttingDown) return;
   if (ahRefreshTimer !== null) clearTimeout(ahRefreshTimer);
+  ahRefreshTimer = null;
   ahStopWork();
+  if (ahPendingSwitch && !ahPendingSwitch.armed) ahCancelSwitch(ahPendingSwitch);   // 还没走到退出确认的待切换随普通退出作废
   shuttingDown = true;
   mobileDiscovery++;
   mobileTarget = null;
@@ -5231,6 +5276,7 @@ app.on("before-quit", () => {
   if (!ahPendingSwitch?.armed) disposePluginOnQuit();
 });
 app.on("quit", (_event, exitCode) => {
-  ahApplyPendingSwitch(exitCode);
+  // 先停常驻进程、监听与定时器再落盘：写盘期间没有别的链路在动账号与宿主文件
   disposePluginOnQuit();
+  ahApplyPendingSwitch(exitCode);
 });

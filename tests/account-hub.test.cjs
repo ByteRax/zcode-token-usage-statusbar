@@ -228,9 +228,11 @@ function mainFixture(t) {
   const loader = fs.readFileSync(path.join(__dirname, "..", "inject-main.cjs"), "utf8");
   const start = loader.indexOf("let ahPendingSwitch =");
   const end = loader.indexOf("/* 套餐额度开关", start);
-  assert.ok(start >= 0 && end > start);
+  const tailAt = loader.indexOf("function disposePluginOnQuit() {");
+  assert.ok(start >= 0 && end > start && tailAt > end);
   const messages = [];
   const timers = new Map();
+  const order = [];
   let timerSeq = 0;
   let settings = { account_hub_enabled: false, account_hub_refresh_minutes: 1 };
   const app = new EventEmitter();
@@ -240,13 +242,20 @@ function mainFixture(t) {
     accountCore: core, accountQuota: quota, app, dialog, pluginUpdater: null, LOG() {}, queueMicrotask, AbortController,
     webContents: { getAllWebContents: () => [] }, BrowserWindow: { getAllWindows: () => [] },
     readCfgCached: () => settings, pendingAsarPath: () => null,
+    isMainWindowState: () => true, isLocalHostPage: () => true,
     deliverPluginRequest: (_wc, requestId, result) => { messages.push({ requestId, ...result }); return Promise.resolve(true); },
     setTimeout: (fn, ms) => { timers.set(++timerSeq, { fn, ms }); return timerSeq; },
     clearTimeout: (id) => timers.delete(id),
+    /* 文件尾部的真实退出接线会碰到的 loader 级状态：最小替身，只记录先后顺序 */
+    shuttingDown: false, mobileDiscovery: 0, mobileTarget: null, mobileRelay: null, retryTimer: 0, debounceTimer: 0,
+    wakePending: false, pendingZipDebounce: 0, pendingZipWatcher: null, pendingZipTimer: null, dbWatcher: null,
+    gitWatchTimer: 0, gitWatchers: new Map(),
+    stopResident: () => { order.push("stop-resident"); }, disposeQuotaSubsystem() {},
   });
-  vm.runInContext(loader.slice(start, end) +
-    '\napp.on("quit", (_event, exitCode) => ahApplyPendingSwitch(exitCode));', ctx);
-  return { ...paths, app, dialog, messages, timers, eval: (script) => vm.runInContext(script, ctx),
+  // 业务段 + 文件尾部的真实监听（before-quit / quit → disposePluginOnQuit / ahApplyPendingSwitch）：
+  // 落盘时机、先停监听再写盘、未 armed 不写，都由这两段真实接线决定，夹具不手工挂 quit。
+  vm.runInContext(loader.slice(start, end) + "\n" + loader.slice(tailAt), ctx);
+  return { ...paths, app, dialog, messages, timers, order, ctx, eval: (script) => vm.runInContext(script, ctx),
     setEnabled: (enabled) => { settings = { ...settings, account_hub_enabled: enabled }; },
     fire: (ms) => { const [id, timer] = [...timers].find(([, timer]) => timer.ms === ms); timers.delete(id); timer.fn(); },
   };
@@ -391,7 +400,7 @@ test("an unlinked China login can query Start Plan and picks up a device identit
     assert.equal(request.headers.authorization, "Bearer fixture-zcode-session");
     return { ok: true, text: async () => JSON.stringify({ code: 0, data: {
       plans: [{ plan_id: "start", name: "Start Plan", status: "active" }],
-      balances: [{ plan_id: "start", total_units: 100, used_units: 40, remaining_units: 60 }],
+      balances: [{ plan_id: "start", meter: "model_usage", total_units: 100, used_units: 40, remaining_units: 60 }],
     } }) };
   });
   const result = await quota.quotaForSource({ credentials });
@@ -420,4 +429,622 @@ test("disable aborts an in-flight monitor query and prevents subsequent requests
   assert.equal(mock.mock.calls.length, 1);
   assert.equal(fs.existsSync(core.QUOTA_CACHE_FILE), false);
   assert.equal(core.cachedToken(core.planKeyOf(channel)).token, "cached");
+});
+
+/* ---------- 补测：第 1 轮变异审查的存活项，以及 specs/account-hub.md 里本轮收紧的规则 ---------- */
+
+/* 切换类用例的公共前置：当前登录 first（bigmodel），已保存 second（zai）的快照 */
+function switchFixture(t) {
+  const h = mainFixture(t);
+  h.setEnabled(true);
+  fs.writeFileSync(h.core.CREDENTIALS_FILE, identity("zai", "second"));
+  const { id } = h.core.captureSnapshot();
+  fs.writeFileSync(h.core.CREDENTIALS_FILE, identity("bigmodel", "first"));
+  return Object.assign(h, { targetId: id });
+}
+async function requestUse(h, id) {
+  await h.eval(`handleAccountHubRequest({action:"account-hub-use",requestId:"use",id:${JSON.stringify(id)}}, {})`);
+}
+
+test("account ids reject path traversal and deletion validates its targets before unlinking", (t) => {
+  const { core } = fixture(t);
+  for (const bad of ["../x", "a/b", "a\\b", "", "x".repeat(81), "a.b", null, 7]) {
+    assert.throws(() => core.metaPath(bad), /账号 ID 无效/, String(bad));
+    assert.throws(() => core.snapPath(bad), /账号 ID 无效/, String(bad));
+  }
+  assert.throws(() => core.removeSnapshot("../" + "x".repeat(30)), /账号 ID 无效/);
+  fs.writeFileSync(core.CREDENTIALS_FILE, identity("bigmodel", "first"));
+  const { id } = core.captureSnapshot();
+  // 被硬链接过的快照文件不是单链接普通文件：删除被拒，两个文件都还在
+  const linked = path.join(core.STORE_DIR, "linked.snap.json");
+  fs.linkSync(core.snapPath(id), linked);
+  assert.throws(() => core.removeSnapshot(id), /账号数据文件无效/);
+  assert.equal(fs.existsSync(core.snapPath(id)), true);
+  assert.equal(fs.existsSync(core.metaPath(id)), true);
+  fs.unlinkSync(linked);
+  assert.equal(core.removeSnapshot(id), true);
+  assert.equal(core.listAccounts().length, 0);
+});
+
+test("loading the engine modules reads no file: the host credential path resolves on first use", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-account-load-"));
+  const home = path.join(root, "home");
+  const env = { ZCODE_DESKTOP_HOME_DIR: home, ZUSAGE_ACCOUNTS_DIR: path.join(root, "accounts") };
+  const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const modules = ["../account-core.cjs", "../account-quota.cjs"];
+  for (const m of modules) delete require.cache[require.resolve(m)];
+  t.after(() => {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    for (const m of modules) delete require.cache[require.resolve(m)];
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const reads = [];
+  const real = fs.readFileSync;
+  const spy = t.mock.method(fs, "readFileSync", (file, ...rest) => { reads.push(String(file)); return real(file, ...rest); });
+  const core = require(modules[0]);
+  require(modules[1]);
+  assert.deepEqual(reads.filter((file) => file.startsWith(home)), [], "加载期读了 HOME 下的文件");
+  // 首次使用才读 setting.json 并解析凭据路径
+  assert.equal(core.CREDENTIALS_FILE, path.join(home, ".zcode", "v2", "credentials.json"));
+  assert.ok(reads.includes(path.join(home, ".zcode", "v2", "setting.json")));
+  spy.mock.restore();
+});
+
+test("safeDecrypt never lets ciphertext of an unknown enc: generation through", (t) => {
+  const { core } = fixture(t);
+  assert.equal(core.safeDecrypt("enc:v9:secret"), null);
+  assert.equal(core.safeDecrypt("enc:v1:not.an.envelope"), null);
+  assert.equal(core.safeDecrypt("enc:v2:os:zz.exact.ly"), null);
+  assert.equal(core.safeDecrypt("plain-token"), "plain-token");
+  assert.equal(core.safeDecrypt(null), null);
+  assert.equal(core.safeDecrypt(7), "7");
+});
+
+test("the decryptor follows a hot-swapped quota-client module", (t) => {
+  const { core } = fixture(t);
+  const first = core.ahDec;
+  delete require.cache[require.resolve("../quota-client.cjs")];
+  t.after(() => { delete require.cache[require.resolve("../quota-client.cjs")]; });
+  assert.notEqual(core.ahDec, first);
+  assert.equal(core.safeDecrypt("plain"), "plain");
+});
+
+test("atomicWrite opens its temp file exclusively and retries a transient Windows rename lock", { skip: process.platform !== "win32" }, (t) => {
+  const { core } = fixture(t);
+  core.ensureDataDir();
+  const target = path.join(core.DATA_DIR, "probe.json");
+  const flags = [];
+  const realOpen = fs.openSync;
+  t.mock.method(fs, "openSync", (file, flag, mode) => { flags.push([flag, mode]); return realOpen(file, flag, mode); });
+  core.atomicWrite(target, "a");
+  assert.deepEqual(flags, [["wx", 0o600]]);
+  // 目标被瞬时占用（EPERM / EBUSY）：短退避后重试成功
+  let attempts = 0;
+  const realRename = fs.renameSync;
+  const transient = t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === target && attempts++ < 2) { const err = new Error("fixture: transient lock"); err.code = attempts === 1 ? "EPERM" : "EBUSY"; throw err; }
+    return realRename(from, to);
+  });
+  core.atomicWrite(target, "b");
+  transient.mock.restore();
+  assert.equal(attempts, 3);
+  assert.equal(fs.readFileSync(target, "utf8"), "b");
+  // 永久性拒绝：重试耗尽后上抛，临时文件清掉，目标原样
+  const blocker = t.mock.method(fs, "renameSync", () => { const err = new Error("fixture: permanent"); err.code = "EACCES"; throw err; });
+  assert.throws(() => core.atomicWrite(target, "c"), /permanent/);
+  blocker.mock.restore();
+  assert.equal(fs.readFileSync(target, "utf8"), "b");
+  assert.deepEqual(fs.readdirSync(core.DATA_DIR).filter((name) => name.endsWith(".tmp")), []);
+});
+
+/* Windows ACL：execFileSync 在模块加载时被解构捕获，替身要装在重新加载模块之前 */
+function aclFixture(t, exec) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-account-acl-"));
+  const env = { ZCODE_DESKTOP_HOME_DIR: path.join(root, "home"), ZUSAGE_ACCOUNTS_DIR: path.join(root, "accounts") };
+  const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const modules = ["../account-core.cjs", "../account-quota.cjs"];
+  for (const m of modules) delete require.cache[require.resolve(m)];
+  const spawns = [];
+  const spy = t.mock.method(require("child_process"), "execFileSync", (...args) => { spawns.push(args); return exec(...args); });
+  t.after(() => {
+    spy.mock.restore();
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    for (const m of modules) delete require.cache[require.resolve(m)];
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const core = require(modules[0]);
+  fs.mkdirSync(path.dirname(core.CREDENTIALS_FILE), { recursive: true });
+  return { core, spawns, modules };
+}
+
+test("a Windows ACL failure fails closed instead of leaving the data directory unprotected", { skip: process.platform !== "win32" }, (t) => {
+  const { core, spawns } = aclFixture(t, () => { throw new Error("fixture: powershell blocked"); });
+  assert.throws(() => core.ensureDataDir(), /无法保护账号数据的 Windows 文件权限/);
+  assert.equal(spawns.length, 1);
+  // 没有保护成功就不算就绪：下一次调用仍然先保护
+  assert.throws(() => core.ensureDataDir(), /无法保护账号数据的 Windows 文件权限/);
+  assert.equal(spawns.length, 2);
+});
+
+test("the Windows data-directory ACL is set once per process, never per file and never on host files", { skip: process.platform !== "win32" }, (t) => {
+  const { core, spawns, modules } = aclFixture(t, () => {});
+  core.ensureDataDir();
+  for (let i = 1; i <= 4; i++) {
+    fs.writeFileSync(core.CREDENTIALS_FILE, identity("bigmodel", "user-" + i));
+    core.captureSnapshot();
+  }
+  fs.writeFileSync(core.CREDENTIALS_FILE, identity("zai", "zai-user"));
+  const { id: zaiId } = core.captureSnapshot();
+  fs.writeFileSync(core.CREDENTIALS_FILE, identity("bigmodel", "user-1"));
+  core.switchSnapshot(core.loadSnapshot(zaiId), undefined, { mode: "switch", id: zaiId, label: "zai" });
+  core.writeTokenCache({});
+  // 只有数据目录根那一次：5 个账号的 10 个文件、缓存、跨家族切换写到的宿主文件，都不再各起一次
+  assert.equal(spawns.length, 1);
+  assert.equal(spawns[0][0].endsWith("powershell.exe"), true);
+  // 新进程的冷路径要扫描 10 个已有文件：同样只再一次
+  delete require.cache[require.resolve(modules[0])];
+  require(modules[0]).listAccounts();
+  assert.equal(spawns.length, 2);
+});
+
+test("the switch journal goes pending → done, and the next start reconciles an interrupted family sync", (t) => {
+  const { core, hostSettings } = fixture(t);
+  const first = identity("bigmodel", "first");
+  const second = identity("zai", "second");
+  fs.writeFileSync(core.CREDENTIALS_FILE, second);
+  const { id } = core.captureSnapshot({ label: "zai" });
+  const targetKey = core.accountKeyOf(core.readChannel(JSON.parse(second)));
+  fs.writeFileSync(core.CREDENTIALS_FILE, first);
+  const base = JSON.parse(fs.readFileSync(hostSettings, "utf8"));
+  assert.equal(base.providerFamilyDomain, "bigmodel");
+  // 中断场景：跨家族切换写完凭据后、写 setting.json 前断电（待决记录没收尾）
+  fs.writeFileSync(core.CREDENTIALS_FILE, second);
+  core.writeLastSwitch({ state: "pending", mode: "switch", id, label: "zai", at: 1, targetKey });
+  assert.deepEqual(core.reconcileLastSwitch(), { interrupted: true, repaired: true });
+  const healed = JSON.parse(fs.readFileSync(hostSettings, "utf8"));
+  assert.equal(healed.providerFamilyDomain, "zai");
+  assert.equal(healed.dataBaseDir, base.dataBaseDir);
+  assert.equal(healed.other, 123);
+  assert.deepEqual([core.readLastSwitch().state, core.readLastSwitch().ok, core.readLastSwitch().outcome], ["done", true, "repaired"]);
+  assert.equal(core.reconcileLastSwitch(), null);   // 没有待决记录
+  // 凭据还没换（备份后、凭据前中断）：不碰套餐家族，只把记录收尾
+  fs.writeFileSync(core.CREDENTIALS_FILE, first);
+  fs.writeFileSync(hostSettings, JSON.stringify(base));
+  core.writeLastSwitch({ state: "pending", at: 2, targetKey });
+  assert.deepEqual(core.reconcileLastSwitch(), { interrupted: true, repaired: false });
+  assert.equal(JSON.parse(fs.readFileSync(hostSettings, "utf8")).providerFamilyDomain, "bigmodel");
+  // 正常切换与回滚：记录从 pending 走到 done(ok)
+  core.switchSnapshot(core.loadSnapshot(id), undefined, { mode: "switch", id, label: "zai" });
+  assert.deepEqual([core.readLastSwitch().state, core.readLastSwitch().ok, core.readLastSwitch().id], ["done", true, id]);
+  assert.equal(JSON.parse(fs.readFileSync(hostSettings, "utf8")).providerFamilyDomain, "zai");
+  core.switchSnapshot(core.readLastBackup(), undefined, { mode: "rollback", id: null, label: "back" });
+  assert.equal(core.currentAccount().userId, "first");
+  assert.equal(JSON.parse(fs.readFileSync(hostSettings, "utf8")).providerFamilyDomain, "bigmodel");
+  assert.equal(core.readLastSwitch().mode, "rollback");
+});
+
+test("a failed switch leaves the previous login in place and records the failure", (t) => {
+  const { core } = fixture(t);
+  fs.writeFileSync(core.CREDENTIALS_FILE, identity("zai", "second"));
+  const { id } = core.captureSnapshot();
+  fs.writeFileSync(core.CREDENTIALS_FILE, identity("bigmodel", "first"));
+  const original = fs.readFileSync(core.CREDENTIALS_FILE, "utf8");
+  const rename = fs.renameSync;
+  const blocker = t.mock.method(fs, "renameSync", (from, to) => { if (to === core.CREDENTIALS_FILE) throw new Error("fixture: blocked"); return rename(from, to); });
+  assert.throws(() => core.switchSnapshot(core.loadSnapshot(id), undefined, { mode: "switch", id }), /原登录态已保留/);
+  blocker.mock.restore();
+  assert.equal(fs.readFileSync(core.CREDENTIALS_FILE, "utf8"), original);
+  const rec = core.readLastSwitch();
+  assert.deepEqual([rec.state, rec.ok], ["done", false]);
+  assert.equal(rec.error, "切换失败，原登录态已保留");
+});
+
+test("a switch aborts when the host or account data changed between the read and the write", (t) => {
+  const { core } = fixture(t);
+  const original = identity("bigmodel", "first");
+  fs.writeFileSync(core.CREDENTIALS_FILE, original);
+  let reads = 0;
+  const real = fs.readFileSync;
+  const spy = t.mock.method(fs, "readFileSync", (file, ...rest) => {
+    const out = real(file, ...rest);
+    // 第 2 次读凭据文件是写前读回：宿主在这期间改了登录态
+    if (String(file) === core.CREDENTIALS_FILE && ++reads === 2) return identity("bigmodel", "someone-else");
+    return out;
+  });
+  assert.throws(() => core.switchSnapshot({ credentials: identity("zai", "second") }),
+    (e) => /原登录态已保留/.test(e.message) && /宿主或账号数据已变更/.test(e.cause.message));   // 原因挂在 cause 上
+  spy.mock.restore();
+  assert.equal(fs.readFileSync(core.CREDENTIALS_FILE, "utf8"), original);
+  assert.equal(fs.existsSync(core.BACKUP_FILE), false);   // 已写的备份被逆序回滚删除
+  assert.deepEqual([core.readLastSwitch().state, core.readLastSwitch().ok], ["done", false]);
+});
+
+test("labels are trimmed text of at most 24 characters", (t) => {
+  const { core } = fixture(t);
+  fs.writeFileSync(core.CREDENTIALS_FILE, identity("bigmodel", "first"));
+  assert.throws(() => core.captureSnapshot({ label: "x".repeat(25) }), /不能超过 24/);
+  assert.throws(() => core.captureSnapshot({ label: 7 }), /必须是文本/);
+  const { id } = core.captureSnapshot({ label: "  小号A  " });
+  assert.equal(core.accountMeta(id).label, "小号A");
+  assert.throws(() => core.renameAccount(id, "y".repeat(25)), /不能超过 24/);
+  core.renameAccount(id, "  备用  ");
+  assert.equal(core.accountMeta(id).label, "备用");
+});
+
+test("the snapshot keeps a verified config key in the host's own stored form and copies no other provider key", (t) => {
+  const { core } = fixture(t);
+  const key = "a".repeat(32) + "." + "b".repeat(16);
+  const foreign = "f".repeat(32) + "." + "z".repeat(16);
+  const config = { provider: { old: { enabled: true, options: { apiKey: key } }, other: { options: { apiKey: foreign } } } };
+  fs.writeFileSync(core.CREDENTIALS_FILE, identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" }));
+  const channel = core.currentChannel();
+  core.rememberToken(core.planKeyOf(channel), channel, { keyId: "a".repeat(32), accessToken: "t", expiresAt: Date.now() + 3600000 });
+  // 原存储形态原样返回（宿主存密文就是密文、存明文就是明文），解密只发生在归属判定
+  assert.deepEqual(core.pickConfigKeyEntry(config, core.planKeyOf(channel)), { raw: key, plain: key });
+  assert.equal(core.pickConfigKey(config, core.planKeyOf(channel)), key);
+  fs.writeFileSync(core.CONFIG_FILE, JSON.stringify(config));
+  const { id } = core.captureSnapshot();
+  const snap = core.loadSnapshot(id);
+  assert.equal(JSON.parse(snap.config).provider.account.options.apiKey, key);
+  assert.equal(JSON.stringify(snap).includes(foreign), false);
+});
+
+test("the quota cache keeps the last good summary of the same credential source and marks it stale", async (t) => {
+  const { core, quota } = fixture(t);
+  const credentials = identity("bigmodel", "first");
+  fs.writeFileSync(core.CREDENTIALS_FILE, credentials);
+  let fail = false;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (!fail && url.endsWith("/usage/quota/limit")) return { ok: true, text: async () => JSON.stringify({ code: 0, data: { level: "Pro", limits: [{ type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 41 }] } }) };
+    throw new Error("fixture: offline");
+  });
+  const key = "a".repeat(32) + "." + "b".repeat(16);
+  const source = { id: "one", snapshot: { credentials }, apiKey: key };
+  const [good] = await quota.queryAccountQuotas([source], { force: true });
+  assert.equal(good.ok, true);
+  const fetchedAt = quota.getSavedQuota("one", source.snapshot, key).fetchedAt;
+  fail = true;
+  const [bad] = await quota.queryAccountQuotas([source], { force: true });
+  assert.equal(bad.ok, false);
+  const kept = quota.getSavedQuota("one", source.snapshot, key);
+  assert.equal(kept.limits.length, 1);
+  assert.equal(kept.stale, true);
+  assert.ok(kept.error);
+  assert.equal(kept.fetchedAt, fetchedAt);
+  // 来源变了（换了 Key）：没有可保留的同来源摘要，只剩错误
+  const otherKey = "c".repeat(32) + "." + "d".repeat(16);
+  await quota.queryAccountQuotas([{ id: "one", snapshot: { credentials }, apiKey: otherKey }], { force: true });
+  const fresh = quota.getSavedQuota("one", source.snapshot, otherKey);
+  assert.equal(fresh.limits, undefined);
+  assert.ok(fresh.error);
+  assert.equal(fresh.stale, undefined);
+});
+
+test("monitor success needs a business-ok envelope and an empty monitor falls through to Start Plan", async (t) => {
+  const { quota } = fixture(t);
+  // 直连 bigmodel 能确认套餐账号，手填 Key 才会真正打到监控口径
+  const direct = JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" }));
+  // 只登了 Z.ai 国内通道、没关联 BigModel：确认不了套餐账号，只能走 Start Plan
+  const startOnly = JSON.parse(identity("zai_cn", "first", { zcodejwttoken: "fixture-zcode-session" }));
+  const key = "a".repeat(32) + "." + "b".repeat(16);
+  assert.equal(quota.isBizOk({ code: 0, success: false }), false);
+  // code 0 + success:false：主口径按失败处理，不把 data 当额度
+  let mock = t.mock.method(globalThis, "fetch", async (url) => url.endsWith("/usage/quota/limit")
+    ? { ok: true, text: async () => JSON.stringify({ code: 0, success: false, data: { level: "Pro" } }) }
+    : Promise.reject(new Error("fixture: offline")));
+  await assert.rejects(quota.quotaForSource({ credentials: direct, apiKey: key }), /apiKey 查询失败/);
+  mock.mock.restore();
+  // 只开了 Start Plan（监控口径 limits 为空且无 level）：落到 balance 兜底
+  mock = t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.endsWith("/usage/quota/limit")) return { ok: true, text: async () => JSON.stringify({ code: 0, data: { limits: [] } }) };
+    if (url.includes("/zcode-plan/billing/balance")) return { ok: true, text: async () => JSON.stringify({ code: 0, data: {
+      server_time: Date.now() / 1000,
+      plans: [{ plan_id: "start", name: "Start Plan", status: "active" }],
+      balances: [{ plan_id: "start", meter: "model_usage", total_units: 100, used_units: 40, remaining_units: 60 }],
+    } }) };
+    throw new Error("fixture: offline");
+  });
+  const result = await quota.quotaForSource({ credentials: startOnly });
+  assert.equal(result.source, "balance");
+  assert.equal(result.level, "start");
+  assert.equal(result.startPlan.remainingUnits, 60);
+  mock.mock.restore();
+  // 兜底也没有：监控口径的空壳原样返回（isEmpty），不报错也不编造额度
+  mock = t.mock.method(globalThis, "fetch", async (url) => url.endsWith("/usage/quota/limit")
+    ? { ok: true, text: async () => JSON.stringify({ code: 0, data: { limits: [] } }) }
+    : Promise.reject(new Error("fixture: offline")));
+  const empty = await quota.quotaForSource({ credentials: direct, apiKey: key });
+  assert.equal(empty.source, "monitor");
+  assert.equal(empty.isEmpty, true);
+});
+
+test("each login family only ever talks to its own hosts", async (t) => {
+  const { core, quota } = fixture(t);
+  assert.deepEqual(core.FAMILY_HOST, { bigmodel: "https://bigmodel.cn", zai: "https://api.z.ai" });
+  assert.deepEqual([core.CHANNELS.bigmodel.host, core.CHANNELS.zai_cn.host, core.CHANNELS.zai.host], ["https://bigmodel.cn", "https://bigmodel.cn", "https://api.z.ai"]);
+  const key = "a".repeat(32) + "." + "b".repeat(16);
+  const hosts = [];
+  t.mock.method(globalThis, "fetch", async (url) => { hosts.push(new URL(url).host); throw new Error("fixture: offline"); });
+  await assert.rejects(quota.quotaForSource({ credentials: JSON.parse(identity("bigmodel", "first")), apiKey: key }));
+  assert.deepEqual([...new Set(hosts)], ["bigmodel.cn"]);
+  hosts.length = 0;
+  await assert.rejects(quota.quotaForSource({ credentials: JSON.parse(identity("zai", "second", { zcodejwttoken: "fixture-session", "oauth:zai:access_token": "t" })), apiKey: key }));
+  assert.ok(hosts.length > 0);
+  assert.ok(hosts.every((host) => host === "api.z.ai" || host === "zcode.z.ai"), hosts.join(","));
+});
+
+test("an expiring or expired login JWT is never sent, and the issue backoff thaws when the credential changes", async (t) => {
+  const { core, quota } = fixture(t);
+  const jwt = (payload) => "a." + Buffer.from(JSON.stringify(payload)).toString("base64url") + ".b";
+  assert.equal(core.jwtExpiring(jwt({ exp: Math.floor(Date.now() / 1000) + 30 }), 60000), true);
+  assert.equal(core.jwtExpiring(jwt({ exp: Math.floor(Date.now() / 1000) + 3600 }), 60000), false);
+  assert.equal(core.jwtExpiring("opaque-token", 60000), false);
+  // 登录令牌已过期：不外发，按登录过期退避
+  let calls = [];
+  let mock = t.mock.method(globalThis, "fetch", async (url) => { calls.push(url); throw new Error("fixture: offline"); });
+  const expired = core.readChannel(JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": jwt({ user_id: "first", exp: 1 }) })));
+  const out = await quota.resolveQueryCredential({ channel: expired });
+  assert.deepEqual([out.ok, out.reason], [false, "login_expired"]);
+  assert.equal(calls.length, 0);
+  // 同一份登录令牌在退避窗内：不再签发
+  let denied = await quota.resolveQueryCredential({ channel: expired, retry: true });
+  assert.equal(denied.ok, false);
+  assert.equal(calls.length, 0);
+  // 重新登录换了令牌：指纹不同，立即解冻重试
+  const live = core.readChannel(JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": jwt({ user_id: "first", sub: "c1" }) })));
+  await quota.resolveQueryCredential({ channel: live });
+  assert.ok(calls.length > 0);
+  // 新令牌也被服务端拒（401）：记到新指纹上，窗内冻结；再换令牌又解冻
+  mock.mock.restore();
+  calls = [];
+  mock = t.mock.method(globalThis, "fetch", async (url) => { calls.push(url); return { ok: false, status: 401, text: async () => "" }; });
+  await quota.resolveQueryCredential({ channel: live, retry: true });
+  const n = calls.length;
+  assert.ok(n > 0);
+  await quota.resolveQueryCredential({ channel: live });
+  assert.equal(calls.length, n);
+  const relogin = core.readChannel(JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": jwt({ user_id: "first", sub: "c2" }) })));
+  await quota.resolveQueryCredential({ channel: relogin });
+  assert.equal(calls.length, n + 1);
+});
+
+test("tokens inside the safety margin are not reused and a rejected cached token is re-issued at most once", async (t) => {
+  const { core, quota } = fixture(t);
+  const channel = core.readChannel(JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })));
+  const planKey = core.planKeyOf(channel);
+  core.rememberToken(planKey, channel, { keyId: "a".repeat(32), accessToken: "short-lived", expiresAt: Date.now() + 60000 });
+  assert.equal(core.cachedToken(planKey), null);   // 剩余不足 5 分钟：视同过期
+  // 缓存令牌被拒 → 重签的新令牌仍被拒：只再试一次就收手，不无限重签
+  let mints = 0, monitor = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.endsWith("/getCustomerInfo")) return { ok: true, text: async () => JSON.stringify({ code: 0, data: { organizations: [{ organizationId: "org", projects: [{ projectId: "project" }] }] } }) };
+    if (url.endsWith("/api_keys")) return { ok: true, text: async () => JSON.stringify({ code: 0, data: [{ apiKey: "a".repeat(32), name: "zcode-api-key" }] }) };
+    if (url.endsWith("/access_tokens")) { mints++; return { ok: true, text: async () => JSON.stringify({ code: 0, data: { accessToken: "fresh-token", expiresIn: 3600 } }) }; }
+    if (url.endsWith("/usage/quota/limit")) { monitor++; return { ok: true, text: async () => JSON.stringify({ code: 403 }) }; }
+    throw new Error("fixture: offline");
+  });
+  core.rememberToken(planKey, channel, { keyId: "a".repeat(32), accessToken: "rejected", expiresAt: Date.now() + 3600000 });
+  await assert.rejects(quota.quotaForSource({ credentials: JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" })) }), /额度查询失败/);
+  assert.equal(mints, 1);
+  assert.equal(monitor, 2);   // 旧令牌一次 + 新签令牌一次
+  assert.equal(core.cachedToken(planKey), null);
+});
+
+test("time handling: reset cards accept seconds or milliseconds, missing refresh times stay null, Start Plan follows the server clock", async (t) => {
+  const { core, quota } = fixture(t);
+  const now = Date.now();
+  const cards = quota.resetCardsOf({ code: 0, data: {
+    available_five_hour_resets: [{ expire_at: (now + 3600000) / 1000 }, { expire_at: now + 7200000 }, { expire_at: (now - 1000) / 1000 }],
+    available_week_resets: [],
+    latest_five_hour_reset_history: { used_at: (now - 5000) / 1000 },
+    server_time: now / 1000,
+  } }, now);
+  assert.equal(cards.fiveHour.length, 2);   // 秒级与毫秒级都认，已过期的不留
+  assert.ok(Math.abs(cards.fiveHour[0] - (now + 3600000)) < 2 && Math.abs(cards.fiveHour[1] - (now + 7200000)) < 2);
+  assert.ok(Math.abs(cards.lastFiveHour - (now - 5000)) < 2);
+  assert.ok(Math.abs(cards.serverTime - now) < 2);
+  // mcp/usage：next_refresh_at 缺失 → null（不是 0 / 1970）；秒级 → 毫秒
+  const channel = core.readChannel(JSON.parse(identity("zai", "first", { zcodejwttoken: "s", "oauth:zai:access_token": "t" })));
+  let next = null;
+  t.mock.method(globalThis, "fetch", async () => ({ ok: true, text: async () => JSON.stringify({ code: 0, data: { total_usage: { used: 1, limit: 10, remaining: 9 }, next_refresh_at: next } }) }));
+  assert.equal((await quota.fetchMcpDaily(channel)).nextResetAt, null);
+  next = (now + 86400000) / 1000;
+  assert.ok(Math.abs((await quota.fetchMcpDaily(channel)).nextResetAt - (now + 86400000)) < 2);
+  // Start Plan：以 server_time 判过期；只聚合 model_usage、总额为正、归属生效中套餐且未到期的桶
+  const sp = quota.normalizeStartPlan({ code: 0, data: {
+    server_time: (now + 40 * 86400000) / 1000,   // 服务端时钟比本机快 40 天
+    plans: [
+      { plan_id: "start", name: "Start Plan", status: "active", ends_at: (now + 30 * 86400000) / 1000 },   // 按本机还有 30 天，按服务端已过期
+      { plan_id: "pro", name: "Pro", status: "active", ends_at: (now + 60 * 86400000) / 1000 },
+    ],
+    balances: [
+      { plan_id: "pro", meter: "model_usage", total_units: 100, used_units: 40, remaining_units: 60 },
+      { plan_id: "pro", meter: "model_usage", total_units: 50, used_units: 10, remaining_units: 40, expires_at: (now + 3600000) / 1000 },
+      { plan_id: "pro", meter: "tool_usage", total_units: 999, used_units: 1, remaining_units: 998 },
+      { plan_id: "pro", meter: "model_usage", total_units: 0, used_units: 0, remaining_units: 0 },
+      { plan_id: "ghost", meter: "model_usage", total_units: 70, used_units: 1, remaining_units: 69 },
+      { meter: "model_usage", total_units: 5, used_units: 1, remaining_units: 4 },
+    ],
+  } });
+  assert.equal(sp.plans.find((p) => p.id === "start").status, "expired");
+  assert.equal(sp.plan.id, "pro");
+  assert.equal(sp.totalUnits, 105);
+  assert.equal(sp.remainingUnits, 64);
+});
+
+test("subscription validity trusts only the unique current-period entry and never back-calculates from the billing cycle", async (t) => {
+  const { core, quota } = fixture(t);
+  const now = Date.now();
+  const day = (offset) => new Date(now + offset * 86400000).toISOString().slice(0, 10);
+  const channel = core.readChannel(JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "t" })));
+  const payload = { code: 0, data: [
+    // 提前续费后官方给出的「下一期」：起始日在未来，不是当前期
+    { productName: "GLM Coding Max", version: "v2", status: "VALID", inCurrentPeriod: false, billingCycle: "annually", autoRenew: 1, valid: `${day(30)} 10:00:00-${day(395)} 10:00:00` },
+    { productName: "GLM Coding Pro", version: "v1", status: "VALID", inCurrentPeriod: true, billingCycle: "monthly", autoRenew: 0,
+      valid: `${day(-10)} 10:00:00-${day(20)} 10:00:00`, nextRenewTime: `${day(20)} 10:00:00` },
+  ] };
+  let mock = t.mock.method(globalThis, "fetch", async () => ({ ok: true, text: async () => JSON.stringify(payload) }));
+  const summary = await quota.fetchSubscription(channel, "key");
+  assert.equal(summary.active.length, 1);
+  assert.deepEqual([summary.active[0].productName, summary.active[0].autoRenew, summary.active[0].validStart, summary.active[0].validEnd],
+    ["GLM Coding Pro", false, day(-10), day(20)]);   // 非自动续费：nextRenewTime 即当前权益结束日
+  assert.equal(summary.all.length, 2);
+  // 下一期条目不能按 billingCycle 倒推一年冒充当前期：没有 inCurrentPeriod 就没有 active
+  mock.mock.restore();
+  payload.data[1].inCurrentPeriod = false;
+  mock = t.mock.method(globalThis, "fetch", async () => ({ ok: true, text: async () => JSON.stringify(payload) }));
+  assert.equal((await quota.fetchSubscription(channel, "key")).active.length, 0);
+  // 明细：非当前期条目原样展示 valid 的首尾日期
+  const detail = await quota.fetchSubscriptionsDetail("https://bigmodel.cn", "key");
+  assert.deepEqual([detail[0].validStart, detail[0].validEnd], [day(30), day(395)]);
+});
+
+test("the primary progress prefers the busiest window quota over the tool quota", async (t) => {
+  const { quota } = fixture(t);
+  t.mock.method(globalThis, "fetch", async () => ({ ok: true, text: async () => JSON.stringify({ code: 0, data: { level: "max", limits: [
+    { type: "TIME_LIMIT", unit: 1, number: 1, percentage: 1 },
+    { type: "TOKENS_LIMIT", unit: 6, number: 1, percentage: 41 },
+    { type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 100 },
+  ] } }) }));
+  const overview = await quota.fetchMonitorQuota("https://bigmodel.cn", "k");
+  assert.deepEqual([overview.primary.unit, overview.primary.percentage], [3, 100]);
+});
+
+test("httpJson treats non-JSON, oversized and interrupted bodies as errors instead of empty data", async (t) => {
+  const { quota } = fixture(t);
+  let mock = t.mock.method(globalThis, "fetch", async () => ({ ok: true, status: 200, text: async () => "<html>login</html>" }));
+  await assert.rejects(quota.httpJson("GET", "https://bigmodel.cn/x"), (e) => e.code === "parse_error");
+  mock.mock.restore();
+  // 超过 4MB 的响应体：按字节上限截断
+  const big = "x".repeat(quota.MAX_BODY_BYTES + 1024);
+  mock = t.mock.method(globalThis, "fetch", async () => ({ ok: true, status: 200, body: { getReader() {
+    let sent = false;
+    return { read: async () => (sent ? { done: true } : (sent = true, { done: false, value: new TextEncoder().encode(big) })), cancel: async () => {}, releaseLock() {} };
+  } } }));
+  await assert.rejects(quota.httpJson("GET", "https://bigmodel.cn/x"), (e) => e.code === "body_too_large");
+  mock.mock.restore();
+  // 读体中途断开：按网络错误（code:"network"），不抛原生异常
+  mock = t.mock.method(globalThis, "fetch", async () => ({ ok: true, status: 200, text: async () => { throw new TypeError("terminated"); } }));
+  await assert.rejects(quota.httpJson("GET", "https://bigmodel.cn/x"), (e) => e.code === "network");
+  mock.mock.restore();
+  // 非 200：带 status
+  mock = t.mock.method(globalThis, "fetch", async () => ({ ok: false, status: 403, text: async () => "" }));
+  await assert.rejects(quota.httpJson("GET", "https://bigmodel.cn/x"), (e) => e.status === 403);
+});
+
+/* ---------- 主进程接线（带文件尾部真实的 before-quit / quit 监听） ---------- */
+
+test("quota refresh is single-flight, and stays off once a switch is pending", async (t) => {
+  const h = switchFixture(t);
+  let release;
+  const queries = t.mock.method(h.quota, "queryAccountQuotas", () => new Promise((resolve) => { release = resolve; }));
+  t.mock.method(h.quota, "getCurrentQuotaCached", async () => ({ ok: false }));
+  const first = h.eval("ahRefresh()");
+  assert.equal(await h.eval("ahRefresh()"), false);
+  assert.equal(queries.mock.calls.length, 1);
+  release([]);
+  assert.equal(await first, true);
+  // 切换受理：在途工作被中止，待退出期间不再起刷新
+  h.app.quit = () => {};
+  await requestUse(h, h.targetId);
+  assert.equal(h.eval("ahWork"), null);
+  assert.equal(await h.eval("ahRefresh()"), false);
+  assert.equal(queries.mock.calls.length, 1);
+});
+
+test("account-hub requests validate their parameters before touching storage", async (t) => {
+  const h = mainFixture(t);
+  h.setEnabled(true);
+  const last = () => h.messages.at(-1);
+  await h.eval('handleAccountHubRequest({action:"account-hub-capture",requestId:"a",name:7}, {})');
+  assert.equal(last().ok, false);
+  assert.match(last().error, /必须是文本/);
+  await h.eval('handleAccountHubRequest({action:"account-hub-capture",requestId:"b",name:"' + "x".repeat(25) + '"}, {})');
+  assert.equal(last().ok, false);
+  assert.match(last().error, /24/);
+  await h.eval('handleAccountHubRequest({action:"account-hub-set",requestId:"c",key:"enabled",value:"yes"}, {})');
+  assert.equal(last().ok, false);
+  await h.eval('handleAccountHubRequest({action:"account-hub-set",requestId:"d",key:"refreshMinutes",value:0}, {})');
+  assert.equal(last().ok, false);
+  assert.match(last().error, /1 到 60/);
+  await h.eval('handleAccountHubRequest({action:"account-hub-set",requestId:"d2",key:"refreshMinutes",value:61}, {})');
+  assert.equal(last().ok, false);
+  await h.eval('handleAccountHubRequest({action:"account-hub-rename",requestId:"e",id:"nope",label:5}, {})');
+  assert.equal(last().ok, false);
+  assert.match(last().error, /必须是文本/);
+});
+
+test("an unarmed switch is dropped by a plain quit: the first before-quit stage never writes", async (t) => {
+  const h = switchFixture(t);
+  h.app.quit = () => {};   // 退出挂起：回执后的 30ms 定时器没到，pending 还没 armed
+  await requestUse(h, h.targetId);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(h.eval("ahPendingSwitch.armed"), false);
+  h.app.emit("before-quit");
+  assert.equal(h.eval("ahPendingSwitch"), null);
+  assert.equal(h.timers.size, 0);
+  h.app.emit("quit", {}, 0);
+  assert.equal(h.core.currentAccount().userId, "first");
+  assert.equal(h.app.relaunch.mock.calls.length, 0);
+});
+
+test("at the final quit the plugin stops its resident work before the login files are written", async (t) => {
+  const h = switchFixture(t);
+  h.app.quit = () => {};
+  const real = h.core.switchSnapshot;
+  t.mock.method(h.core, "switchSnapshot", (...args) => { h.order.push("switch"); return real(...args); });
+  await requestUse(h, h.targetId);
+  h.fire(30);
+  assert.equal(h.eval("ahPendingSwitch.armed"), true);
+  h.app.emit("before-quit");
+  assert.deepEqual(h.order, []);   // 首拍可能被宿主取消：不写盘，也不提前停常驻
+  assert.equal(h.eval("shuttingDown"), false);
+  h.app.emit("quit", {}, 0);
+  assert.deepEqual(h.order, ["stop-resident", "switch"]);
+  assert.equal(h.core.currentAccount().userId, "second");
+  assert.deepEqual([h.core.readLastSwitch().state, h.core.readLastSwitch().ok], ["done", true]);
+  assert.equal(h.app.relaunch.mock.calls.length, 1);
+  assert.equal(h.eval("ahRefreshTimer"), null);
+  assert.equal(h.timers.size, 0);
+});
+
+test("a host cancel on an asynchronous quit prompt cancels the switch at once", async (t) => {
+  const h = switchFixture(t);
+  const prompt = async (opts) => ({ response: opts.cancelId });
+  h.dialog.showMessageBox = prompt;
+  h.app.quit = () => { h.dialog.showMessageBox({ type: "question", cancelId: 1 }); };
+  await requestUse(h, h.targetId);
+  h.fire(30);
+  assert.equal(h.dialog.showMessageBox, prompt);   // 包装已在 app.quit() 返回后还原
+  assert.equal(h.eval("ahPendingSwitch !== null"), true);   // 异步框还没答
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.equal(h.eval("ahPendingSwitch"), null);
+  assert.equal(h.eval("ahMessage"), "账号切换已取消");
+  assert.equal(h.timers.size, 0);
+  h.app.emit("quit", {}, 0);   // 之后用户主动退出：不会触发已取消的切换
+  assert.equal(h.core.currentAccount().userId, "first");
+  assert.equal(h.app.relaunch.mock.calls.length, 0);
+});
+
+test("the first frame is pushed to a window after injection only while enabled, stamped for ordering", (t) => {
+  const h = mainFixture(t);
+  const wc = { isDestroyed: () => false, executeJavaScript: t.mock.fn(() => Promise.resolve()) };
+  h.ctx.wc = wc;
+  h.eval("ahPushFrame(wc)");
+  assert.equal(wc.executeJavaScript.mock.calls.length, 0);   // 未启用：零请求
+  h.setEnabled(true);
+  h.eval("ahPushFrame(wc)");
+  const js = wc.executeJavaScript.mock.calls[0].arguments[0];
+  const head = "window.__zuAhFrame && window.__zuAhFrame(";
+  assert.equal(js.startsWith(head), true);
+  const frame = JSON.parse(js.slice(head.length, -1));
+  assert.equal(frame.enabled, true);
+  assert.equal(typeof frame.at, "number");
 });

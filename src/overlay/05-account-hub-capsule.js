@@ -5,7 +5,7 @@
  * 热重载只交接状态帧，本代拥有界面和监听。 */
 var zuAhDispose = null, zuAhSettingsEntrypoints = [];
 (function () {
-  if ((typeof mobileMode !== "undefined" && mobileMode) || window.__zuAhCapsuleBooted) return;
+  if (typeof mobileMode !== "undefined" && mobileMode) return;
   var previousFrame = window.__zuAhStore && window.__zuAhStore.frame;
   var ahTimers = new Set();
   function ahDelay(run, ms) {
@@ -32,18 +32,22 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   var ahStore = { frame: null, subs: [] };
   window.__zuAhFrame = function (frame) {
     if (!frame || typeof frame !== "object") return;
+    if (typeof frame.at === "number" && typeof ahStore.frameAt === "number" && frame.at < ahStore.frameAt) return;   // 乱序到达的旧帧不回写
     ahStore.frame = frame;
+    if (typeof frame.at === "number") ahStore.frameAt = frame.at;
     for (var i = 0; i < ahStore.subs.length; i++) { try { ahStore.subs[i](frame); } catch (e) { } }
     if (frame.enabled !== true || frame.storageError) {
+      // 关闭 / 读不到存储：停对账拍与全部短定时器，摘掉胶囊、面板与样式——回到零节点（规格 §1）
       if (ahLoopTimer !== null) clearInterval(ahLoopTimer);
       if (mountTimer !== null) ahClearDelay(mountTimer);
       ahLoopTimer = mountTimer = null;
       ahTimers.forEach(ahClearDelay);
-      if (pnl) { pnl.detailLoading = false; pnl.detailSeq++; pnl.detail = null; pnl.keyBusy = false; pnl.keySeq++; }
+      pnl.detailLoading = false; pnl.detailSeq++; pnl.detail = null; pnl.keyBusy = false; pnl.keySeq++;
       if (el && el.key) el.key.innerHTML = "";
       if (el && el.detail) el.detail.innerHTML = "";
       ahSetMounted(false);
-    } else { ensureAhLoop(); scheduleMount(); }
+      ahReleaseDom();
+    } else { ahEnsureDom(); ensureAhLoop(); scheduleMount(); }
   };
   window.__zuAhSubscribe = function (fn) {
     if (typeof fn !== "function") return function () { };
@@ -58,38 +62,47 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   function ahPad(n) { return String(n).padStart(2, "0"); }
   function ahClock(ts) { if (!ts) return "-"; var d = new Date(ahMs(ts)); return ahPad(d.getHours()) + ":" + ahPad(d.getMinutes()); }
   function ahMD(ts) { if (!ts) return "-"; var d = new Date(ahMs(ts)); return (d.getMonth() + 1) + "/" + ahPad(d.getDate()) + " " + ahPad(d.getHours()) + ":" + ahPad(d.getMinutes()); }
-  function ahNum(n) { if (n == null) return "-"; return Number(n).toLocaleString("zh-CN", { maximumFractionDigits: 0 }); }
-  function ahTok(n) { if (n == null) return "-"; n = Number(n); if (n >= 1e8) return (n / 1e8).toFixed(2) + " 亿"; if (n >= 1e4) return (n / 1e4).toFixed(1) + " 万"; return ahNum(n); }
+  /* 双语：外层单例沿用启动层的界面语言（同 L / state.lang）；英文用 K/M/B，中文用万/亿 */
+  function ahLangEn() { try { return typeof state !== "undefined" && !!state && state.lang === "en"; } catch (e) { return false; } }
+  function ahNum(n) { if (n == null) return "-"; return Number(n).toLocaleString(ahLangEn() ? "en-US" : "zh-CN", { maximumFractionDigits: 0 }); }
+  function ahTok(n) {
+    if (n == null) return "-";
+    n = Number(n);
+    if (ahLangEn()) return n >= 1e9 ? (n / 1e9).toFixed(2) + "B" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e4 ? (n / 1e3).toFixed(1) + "k" : ahNum(n);
+    if (n >= 1e8) return (n / 1e8).toFixed(2) + L(" 亿", "00M");
+    if (n >= 1e4) return (n / 1e4).toFixed(1) + L(" 万", "0k");
+    return ahNum(n);
+  }
   function ahDate(s) { if (!s) return "-"; s = String(s); return s.length >= 10 ? s.slice(0, 10) : s; }
   function ahPctCls(p) { return p >= 90 ? "r" : p >= 70 ? "y" : "g"; }
   /* 重置时间：M/D HH:MM（X天Y小时后） */
   function ahResetText(ts) {
     if (!ts) return "";
     var ms = ahMs(ts), d = new Date(ms), left = ms - Date.now();
-    if (left <= 0) return "即将重置";
+    if (left <= 0) return L("即将重置", "Resets soon");
     var h = Math.floor(left / 3600000), m = Math.floor(left % 3600000 / 60000), day = Math.floor(h / 24); h = h % 24;
-    var cd = day > 0 ? (day + "天" + h + "小时后") : (h > 0 ? (h + "小时" + m + "分后") : (m + "分后"));
-    return (d.getMonth() + 1) + "/" + d.getDate() + " " + ahPad(d.getHours()) + ":" + ahPad(d.getMinutes()) + "（" + cd + "）";
+    var cd = day > 0 ? (day + L("天", "d ") + h + L("小时后", "h from now")) : (h > 0 ? (h + L("小时", "h ") + m + L("分后", "min from now")) : (m + L("分后", "min from now")));
+    return (d.getMonth() + 1) + "/" + d.getDate() + " " + ahPad(d.getHours()) + ":" + ahPad(d.getMinutes()) + L("（", " (") + cd + L("）", ")");
   }
   /* 倒计时：官方 codingPlan.quotaReset.countdown 同款粒度（天+小时 / 小时+分 / 分） */
   function ahCountdown(ms) {
-    if (ms <= 0) return "已过期";
+    if (ms <= 0) return L("已过期", "Expired");
     var day = Math.floor(ms / 86400000), h = Math.floor(ms % 86400000 / 3600000), m = Math.floor(ms % 3600000 / 60000);
-    return "还 " + (day > 0 ? (h > 0 ? day + " 天 " + h + " 小时" : day + " 天") : (h > 0 ? h + " 小时 " + m + " 分" : m + " 分钟"));
+    return L("还 ", "") + (day > 0 ? (h > 0 ? day + L(" 天 ", " days ") + h + L(" 小时", " h") : day + L(" 天", " days")) : (h > 0 ? h + L(" 小时 ", " h ") + m + L(" 分", " min") : m + L(" 分钟", " min")));
   }
 
   /* ---------- 列表渲染辅助（账号管家同款口径；设置页分区经 window.__zuAhHelpers 复用） ---------- */
   function ahWindowLabel(l) {
     if (l.unit === 3 && l.number === 5) return "5H";
-    if (l.unit === 6) return "周";
+    if (l.unit === 6) return L("周", "Wk");
     if (l.unit === 3 && l.number) return l.number + "H";
     return null;
   }
   function ahLimitLabel(l) {
-    if (l.type === "TIME_LIMIT") return "工具";
-    if (l.type === "TOKENS_LIMIT" || l.type === "CREDIT_LIMIT") return ahWindowLabel(l) || "额度";
+    if (l.type === "TIME_LIMIT") return L("工具", "Tools");
+    if (l.type === "TOKENS_LIMIT" || l.type === "CREDIT_LIMIT") return ahWindowLabel(l) || L("额度", "Quota");
     if (l.type === "MCP_USAGE_LIMIT") return "MCP";
-    if (l.type === "BALANCE") return String(l.name || "额").slice(0, 4);
+    if (l.type === "BALANCE") return String(l.name || L("额", "Quota")).slice(0, 4);
     return String(l.type || "").slice(0, 4);
   }
   function ahLevelText(q) {
@@ -107,52 +120,52 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     var q = a && a.quota;
     var sub = q && q.subscription, sp = q && q.startPlan;
     var ver = (sub && sub.version) || (sp && sp.planVersion) || null;
-    var short = (sub && sub.isTrial) ? "体验卡" : ahLevelText(q);
+    var short = (sub && sub.isTrial) ? L("体验卡", "Trial") : ahLevelText(q);
     return short ? (short + (ver ? " " + ver : "")) : (ver || "");
   }
   function ahPlanTitle(a) {
     var q = a && a.quota;
     var sub = q && q.subscription;
     var ver = (sub && sub.version) || (q && q.startPlan && q.startPlan.planVersion) || null;
-    return "套餐" + (sub && sub.productName ? "：" + sub.productName : "") + (ver ? " · 代际 " + ver : "");
+    return L("套餐", "Plan") + (sub && sub.productName ? L("：", ": ") + sub.productName : "") + (ver ? L(" · 代际 ", " · generation ") + ver : "");
   }
   function ahIsCur(a, cur) { return !!(cur && a.accountKey && a.accountKey === cur.accountKey); }
-  function ahAccName(a) { return a ? (a.label || a.email || a.name || ("账号 " + (a.shortId || a.id || ""))) : ""; }
+  function ahAccName(a) { return a ? (a.label || a.email || a.name || (L("账号 ", "Account ") + (a.shortId || a.id || ""))) : ""; }
   /* 🔑 查询凭据状态：黄=手填长效 key、绿=自动令牌有效、红=不可用、灰=未获取（账号管家同款语义）；按钮，点开凭据页 */
   function ahKeyBadge(a, extraCls) {
     var t = a.autoToken, cls, tip;
-    if (a.hasApiKey) { cls = "y"; tip = "已设置手填 apiKey（点击管理）"; }
-    else if (t && t.valid) { cls = "g"; tip = "自动凭据有效至 " + ahClock(t.expiresAt) + "（点击管理）"; }
-    else if (t && t.lastError) { cls = "r"; tip = "自动凭据不可用，点击处理"; }
-    else { cls = "dim"; tip = "尚未获取查询凭据，点击自动获取"; }
+    if (a.hasApiKey) { cls = "y"; tip = L("已设置手填 apiKey（点击管理）", "Manual apiKey set (click to manage)"); }
+    else if (t && t.valid) { cls = "g"; tip = L("自动凭据有效至 ", "Automatic credential valid until ") + ahClock(t.expiresAt) + L("（点击管理）", " (click to manage)"); }
+    else if (t && t.lastError) { cls = "r"; tip = L("自动凭据不可用，点击处理", "Automatic credential unavailable — click to fix"); }
+    else { cls = "dim"; tip = L("尚未获取查询凭据，点击自动获取", "No query credential yet — click to get one automatically"); }
     return '<button type="button" class="zu-ah-key zu-ah-' + cls + (extraCls ? " " + extraCls : "") + '" data-id="' + ahEsc(a.id) + '" title="' + ahEsc(tip) + '">🔑</button>';
   }
   /* 徽标行：登录通道 + 重置卡 N（绿）/ Start Plan 免费额度逐模型（5.4 3M / Flash 0M） */
   function ahMetaBadges(a) {
     var h = a.channelLabel
-      ? '<span class="zu-ah-badge' + (a.family === "zai" ? " zai" : "") + '" title="登录通道 ' + ahEsc(a.channelLabel) + '">' + ahEsc(a.channelLabel) + "</span>"
+      ? '<span class="zu-ah-badge' + (a.family === "zai" ? " zai" : "") + L("\" title=\"登录通道 ", "\" title=\"Sign-in channel ") + ahEsc(a.channelLabel) + '">' + ahEsc(a.channelLabel) + "</span>"
       : "";
     var q = a.quota;
     var rc = q && q.resetCards;
     if (rc) {
       var n = (rc.fiveHour || []).length + (rc.week || []).length;
-      if (n) h += '<span class="zu-ah-badge rc" title="' + ahEsc("可用重置卡：" + ((rc.week || []).length ? "周卡 " + (rc.week || []).length + " 张" : "") + (((rc.week || []).length && (rc.fiveHour || []).length) ? " · " : "") + ((rc.fiveHour || []).length ? "5H 卡 " + (rc.fiveHour || []).length + " 张" : "") + "（详情页看过期时间）") + '">重置卡 ' + n + "</span>";
+      if (n) h += '<span class="zu-ah-badge rc" title="' + ahEsc(L("可用重置卡：", "Reset cards available: ") + ((rc.week || []).length ? L("周卡 ", "weekly card ") + (rc.week || []).length + L(" 张", " cards") : "") + (((rc.week || []).length && (rc.fiveHour || []).length) ? " · " : "") + ((rc.fiveHour || []).length ? L("5H 卡 ", "5H card ") + (rc.fiveHour || []).length + L(" 张", " cards") : "") + L("（详情页看过期时间）", " (see expiry times on the details page)")) + L("\">重置卡 ", "\">Reset cards ") + n + "</span>";
     }
     var sp = q && q.startPlan;
     if (sp && sp.status === "active" && sp.buckets && sp.buckets.length) {
       var shortModel = function (m) {
         var s = String(m || "");
         if (/flash/i.test(s)) return "Flash";
-        var mm = s.match(/(\d+\.\d+)/); return mm ? mm[1] : (s.replace(/^glm-/i, "").slice(0, 10) || "额度");
+        var mm = s.match(/(\d+\.\d+)/); return mm ? mm[1] : (s.replace(/^glm-/i, "").slice(0, 10) || L("额度", "Quota"));
       };
       if (sp.buckets.length <= 3) {
         h += sp.buckets.map(function (b) {
           var label = shortModel((b.models && b.models[0]) || b.showName);
           var dayText = b.expiresAt ? ahMD(b.expiresAt).split(" ")[0] : "";
-          return '<span class="zu-ah-badge sp" title="' + ahEsc("Start Plan（免费额度）" + ((b.models || []).join("/") || b.showName || "") + " 今日剩余 " + ahNum(b.remaining) + " / " + ahNum(b.total) + " tokens，" + dayText + " 重置") + '">' + ahEsc(label) + " " + ahEsc((Math.round((b.remaining || 0) / 1e5) / 10) + "M") + "</span>";
+          return '<span class="zu-ah-badge sp" title="' + ahEsc(L("Start Plan（免费额度）", "Start Plan (free quota)") + ((b.models || []).join("/") || b.showName || "") + L(" 今日剩余 ", " remaining today ") + ahNum(b.remaining) + " / " + ahNum(b.total) + L(" tokens，", " tokens, ") + dayText + L(" 重置", " resets")) + '">' + ahEsc(label) + " " + ahEsc((Math.round((b.remaining || 0) / 1e5) / 10) + "M") + "</span>";
         }).join("");
       } else {
-        h += '<span class="zu-ah-badge sp" title="' + ahEsc("Start Plan（免费额度）今日剩余 " + ahNum(sp.remainingUnits) + " tokens，覆盖模型：" + (sp.models || []).join("、")) + '">免费 ' + ahEsc((Math.round((sp.remainingUnits || 0) / 1e5) / 10) + "M") + "</span>";
+        h += '<span class="zu-ah-badge sp" title="' + ahEsc(L("Start Plan（免费额度）今日剩余 ", "Start Plan (free quota) remaining today ") + ahNum(sp.remainingUnits) + L(" tokens，覆盖模型：", " tokens, models: ") + (sp.models || []).join(L("、", ", "))) + L("\">免费 ", "\">Free ") + ahEsc((Math.round((sp.remainingUnits || 0) / 1e5) / 10) + "M") + "</span>";
       }
     }
     return h;
@@ -167,35 +180,38 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     var mcp = pick(function (l) { return l.type === "MCP_USAGE_LIMIT"; });
     var rows = [];
     if (h5) rows.push({ name: "5H", l: h5 });
-    if (wk) rows.push({ name: "周", l: wk });
+    if (wk) rows.push({ name: L("周", "Wk"), l: wk });
     if (mcp) rows.push({ name: "MCP", l: mcp });
     if (!rows.length) {
-      var msg = qq ? (qq.error ? "额度查询失败：" + String(qq.error).slice(0, 48) : "暂无额度数据") : "点「↻ 刷额度」查询";
+      var msg = qq ? (qq.error ? L("额度查询失败：", "Quota query failed: ") + String(qq.error).slice(0, 48) : L("暂无额度数据", "No quota data")) : L("点「↻ 刷额度」查询", "Click ↻ Refresh quota to query");
       return '<div class="zu-ah-lbempty">' + ahEsc(msg) + "</div>";
     }
-    return rows.map(function (r) {
+    var html = rows.map(function (r) {
       var l = r.l, p = Math.max(0, Math.min(100, Math.round(l.percentage))), cls = ahPctCls(p);
       return '<div class="zu-ah-lb2"><span class="zu-ah-lbname ' + cls + '">' + r.name + "</span>" +
         '<span class="zu-ah-lbtrack"><i class="' + cls + '" style="width:' + p + '%;"></i></span>' +
         '<span class="zu-ah-lbpct ' + cls + '">' + p + "%</span>" +
         '<span class="zu-ah-lbrst">' + (l.nextResetTime ? ahEsc(ahResetText(l.nextResetTime)) : "") + "</span></div>";
     }).join("");
+    // 上次刷新失败但同一凭据来源的成功摘要还在：照常画旧值，底下标一行陈旧（规格 §6）
+    if (qq.stale && qq.error) html += '<div class="zu-ah-lbempty zu-ah-stale">' + L("数据陈旧 · ", "Stale · ") + ahEsc(String(qq.error).slice(0, 48)) + "</div>";
+    return html;
   }
 
   /* ---------- 详情渲染（移植 zcode-account-hub statusbar/detail-render.js：结构、文案、度量 1:1；颜色/字号改 token 类） ---------- */
   /* 窗口归属由 unit/number 决定，与额度类型无关：TOKENS_LIMIT（付费套餐）/ CREDIT_LIMIT（体验卡，按积分计）同一套编码 */
   function dLabel(l) {
-    if (l.type === "MCP_USAGE_LIMIT") return "MCP 额度";
-    if (l.type === "TIME_LIMIT") return "工具额度";
+    if (l.type === "MCP_USAGE_LIMIT") return L("MCP 额度", "MCP quota");
+    if (l.type === "TIME_LIMIT") return L("工具额度", "Tool quota");
     if (l.type === "TOKENS_LIMIT" || l.type === "CREDIT_LIMIT") {
-      if (l.unit === 3 && l.number === 5) return "5 小时额度";
-      if (l.unit === 6) return "每周额度";
-      if (l.unit === 3) return l.number + " 小时额度";
-      return "额度";
+      if (l.unit === 3 && l.number === 5) return L("5 小时额度", "5-hour quota");
+      if (l.unit === 6) return L("每周额度", "Weekly quota");
+      if (l.unit === 3) return l.number + L(" 小时额度", "-hour quota");
+      return L("额度", "Quota");
     }
-    return l.type || "额度";
+    return l.type || L("额度", "Quota");
   }
-  function dVia(v) { return v === "manual" ? "手填 apiKey" : v === "project-token" ? "自动签发（官方链路）" : v === "config-key" ? "快照自带 key" : "自动"; }
+  function dVia(v) { return v === "manual" ? L("手填 apiKey", "Manual apiKey") : v === "project-token" ? L("自动签发（官方链路）", "Issued automatically (official flow)") : v === "config-key" ? L("快照自带 key", "Snapshot key") : L("自动", "Automatic"); }
   /* 套餐权益说明：client/configs 的静态产品按套餐等级（quota.level）匹配，同名产品去重取第一条 */
   function dEquityOf(d) {
     var lv = d.quota && d.quota.level ? String(d.quota.level).toLowerCase() : null;
@@ -219,56 +235,56 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     var five = rc.fiveHour || [], week = rc.week || [];
     var total = five.length + week.length;
     var row = function (name, list) {
-      if (!list.length) return '<div class="zu-ah-rc-row"><span class="zu-ah-rc-type">' + name + '</span><span class="zu-ah-rc-exp">无可用</span><span class="zu-ah-rc-left"></span></div>';
+      if (!list.length) return '<div class="zu-ah-rc-row"><span class="zu-ah-rc-type">' + name + L("</span><span class=\"zu-ah-rc-exp\">无可用</span><span class=\"zu-ah-rc-left\"></span></div>", "</span><span class=\"zu-ah-rc-exp\">none available</span><span class=\"zu-ah-rc-left\"></span></div>");
       return list.map(function (t) {
         var left = ahMs(t) - now, soon = left <= 3 * 86400000;
         return '<div class="zu-ah-rc-row"><span class="zu-ah-rc-type">' + name + "</span>" +
-          '<span class="zu-ah-rc-exp' + (soon ? " soon" : "") + '">' + ahMD(t) + " 过期</span>" +
+          '<span class="zu-ah-rc-exp' + (soon ? " soon" : "") + '">' + ahMD(t) + L(" 过期</span>", " expires</span>") +
           '<span class="zu-ah-rc-left' + (soon ? " soon" : "") + '">' + ahCountdown(left) + "</span></div>";
       }).join("");
     };
-    var h = '<div class="zu-ah-dcard"><div class="zu-ah-dct">重置卡<span class="r">' + (total ? "可用 " + total + " 张" : "暂无可用") + "</span></div>";
-    h += row("5H 卡重置", five) + row("周卡重置", week);
+    var h = L("<div class=\"zu-ah-dcard\"><div class=\"zu-ah-dct\">重置卡<span class=\"r\">", "<div class=\"zu-ah-dcard\"><div class=\"zu-ah-dct\">Reset cards<span class=\"r\">") + (total ? L("可用 ", "Available ") + total + L(" 张", " cards") : L("暂无可用", "None available")) + "</span></div>";
+    h += row(L("5H 卡重置", "5H reset card"), five) + row(L("周卡重置", "Weekly card reset"), week);
     var used = [];
-    if (rc.lastWeek) used.push("周卡 " + ahMD(rc.lastWeek));
-    if (rc.lastFiveHour) used.push("5H 卡 " + ahMD(rc.lastFiveHour));
-    if (used.length) h += '<div class="zu-ah-derr" style="margin-top:4px">上次使用：' + ahEsc(used.join(" · ")) + "</div>";
+    if (rc.lastWeek) used.push(L("周卡 ", "weekly card ") + ahMD(rc.lastWeek));
+    if (rc.lastFiveHour) used.push(L("5H 卡 ", "5H card ") + ahMD(rc.lastFiveHour));
+    if (used.length) h += L("<div class=\"zu-ah-derr\" style=\"margin-top:4px\">上次使用：", "<div class=\"zu-ah-derr\" style=\"margin-top:4px\">Last used: ") + ahEsc(used.join(" · ")) + "</div>";
     return h + "</div>";
   }
   /* 体验套餐（Start Plan = 免费额度）：生效中 → 套餐名 / 版本 / 有效期 / 逐模型桶；未开通/已过期 → 一行结论 */
   function dStartPlan(d) {
     var sp = d.startPlan;
     if (!sp) return "";
-    var periodName = function (p) { return ({ daily: "日", weekly: "周", monthly: "月" })[p] || p || ""; };
+    var periodName = function (p) { var known = { daily: L("日", "Day"), weekly: L("周", "Wk"), monthly: L("月", "Month") }; return Object.prototype.hasOwnProperty.call(known, p) ? known[p] : String(p || ""); };
     if (sp.status === "active" && sp.plan) {
       var left = Math.ceil((ahMs(sp.plan.endsAt) - Date.now()) / 86400000);
-      var h = '<div class="zu-ah-dcard"><div class="zu-ah-dct">Start Plan · 免费额度<span class="r zu-ah-green">生效中</span></div>';
+      var h = L("<div class=\"zu-ah-dcard\"><div class=\"zu-ah-dct\">Start Plan · 免费额度<span class=\"r zu-ah-green\">生效中</span></div>", "<div class=\"zu-ah-dcard\"><div class=\"zu-ah-dct\">Start Plan · free quota<span class=\"r zu-ah-green\">active</span></div>");
       h += '<div class="zu-ah-dplan"><span class="zu-ah-dpn zu-ah-fs-13">' + ahEsc(sp.plan.name || "Start Plan") + "</span>"
         + (sp.planVersion ? '<span class="zu-ah-dbadge ver">' + ahEsc(sp.planVersion) + "</span>" : "")
-        + '<span class="zu-ah-dbadge' + (left <= 1 ? " warn" : "") + '">剩 ' + Math.max(0, left) + " 天</span></div>";
-      h += '<div class="zu-ah-dkv" style="margin-top:4px"><span class="k">有效期</span><span class="v">' + ahMD(sp.plan.startsAt) + " ~ " + ahMD(sp.plan.endsAt) + "</span>" +
-        '<span class="k">今日合计</span><span class="v">已用 <b>' + ahTok(sp.usedUnits) + "</b> / " + ahTok(sp.totalUnits) + " tokens</span></div>";
+        + '<span class="zu-ah-dbadge' + (left <= 1 ? " warn" : "") + L("\">剩 ", "\">left: ") + Math.max(0, left) + L(" 天</span></div>", " days</span></div>");
+      h += L("<div class=\"zu-ah-dkv\" style=\"margin-top:4px\"><span class=\"k\">有效期</span><span class=\"v\">", "<div class=\"zu-ah-dkv\" style=\"margin-top:4px\"><span class=\"k\">Valid</span><span class=\"v\">") + ahMD(sp.plan.startsAt) + " ~ " + ahMD(sp.plan.endsAt) + "</span>" +
+        L("<span class=\"k\">今日合计</span><span class=\"v\">已用 <b>", "<span class=\"k\">Today</span><span class=\"v\">Used <b>") + ahTok(sp.usedUnits) + "</b> / " + ahTok(sp.totalUnits) + " tokens</span></div>";
       (sp.buckets || []).forEach(function (b) {
         var p = b.usedPct != null ? Math.round(b.usedPct) : 0, cls = ahPctCls(p);
-        h += '<div class="zu-ah-dmix" style="margin-top:6px"><div class="zu-ah-dmi"><span class="zu-ah-dmn">' + ahEsc((b.models || []).join(" / ") || b.showName || "额度") + "</span>" +
+        h += '<div class="zu-ah-dmix" style="margin-top:6px"><div class="zu-ah-dmi"><span class="zu-ah-dmn">' + ahEsc((b.models || []).join(" / ") || b.showName || L("额度", "Quota")) + "</span>" +
           '<span class="zu-ah-dmt"><i style="width:' + p + '%;"></i></span>' +
           '<span class="zu-ah-dmp ' + cls + '">' + p + "%</span></div>" +
-          '<div class="zu-ah-dsub" style="margin:-3px 0 2px 98px">今日余额 ' + ahTok(b.remaining) + " / " + ahTok(b.total) + " tokens" + (b.expiresAt ? " · " + ahMD(b.expiresAt) + " 重置" : "") + "</div></div>";
+          L("<div class=\"zu-ah-dsub\" style=\"margin:-3px 0 2px 98px\">今日余额 ", "<div class=\"zu-ah-dsub\" style=\"margin:-3px 0 2px 98px\">Remaining today ") + ahTok(b.remaining) + " / " + ahTok(b.total) + " tokens" + (b.expiresAt ? " · " + ahMD(b.expiresAt) + L(" 重置", " resets") : "") + "</div></div>";
       });
       // 与主套餐订阅（上方「账号与订阅」卡）是两套独立套餐、额度分开计算
-      if (d.subscription && d.subscription.length) h += '<div class="zu-ah-derr" style="margin-top:4px">与上方 Coding 套餐（5H/周/MCP 额度）相互独立，这里的免费 tokens 每日发放、单独计算。</div>';
+      if (d.subscription && d.subscription.length) h += L("<div class=\"zu-ah-derr\" style=\"margin-top:4px\">与上方 Coding 套餐（5H/周/MCP 额度）相互独立，这里的免费 tokens 每日发放、单独计算。</div>", "<div class=\"zu-ah-derr\" style=\"margin-top:4px\">Independent from the Coding plan above (5H/weekly/MCP quota): the free tokens here are granted daily and counted separately.</div>");
       return h + "</div>";
     }
-    var h2 = '<div class="zu-ah-dcard"><div class="zu-ah-dct">体验套餐 · 免费额度<span class="r">' + (sp.status === "expired" ? "已过期" : "未开通") + "</span></div>";
+    var h2 = L("<div class=\"zu-ah-dcard\"><div class=\"zu-ah-dct\">体验套餐 · 免费额度<span class=\"r\">", "<div class=\"zu-ah-dcard\"><div class=\"zu-ah-dct\">Trial plan · free quota<span class=\"r\">") + (sp.status === "expired" ? L("已过期", "Expired") : L("未开通", "Not activated")) + "</span></div>";
     if (sp.status === "expired") {
       var ex = (sp.plans || []).filter(function (p) { return p.status === "expired"; })[0];
-      h2 += '<div class="zu-ah-derr">体验期已于 ' + ahMD(ex ? ex.endsAt : null) + " 结束</div>";
+      h2 += L("<div class=\"zu-ah-derr\">体验期已于 ", "<div class=\"zu-ah-derr\">Trial period ended on ") + ahMD(ex ? ex.endsAt : null) + L(" 结束</div>", "</div>");
     } else if (sp.claimable && sp.claimable.plans && sp.claimable.plans.length) {
       var c = sp.claimable.plans[0];
-      h2 += '<div class="zu-ah-dplan"><span class="zu-ah-dpn zu-ah-fs-13">' + ahEsc(c.name || "Start Plan") + '</span><span class="zu-ah-dbadge">可领取（在 ZCode 设置 → 模型管理 里领取）</span></div>';
-      if (c.entitlements && c.entitlements.length) h2 += '<div class="zu-ah-derr" style="margin-top:2px">' + c.entitlements.map(function (e) { return ahEsc(e.showName) + " " + ahTok(e.grantUnits) + " tokens/" + periodName(e.period); }).join(" + ") + "</div>";
+      h2 += '<div class="zu-ah-dplan"><span class="zu-ah-dpn zu-ah-fs-13">' + ahEsc(c.name || "Start Plan") + L("</span><span class=\"zu-ah-dbadge\">可领取（在 ZCode 设置 → 模型管理 里领取）</span></div>", "</span><span class=\"zu-ah-dbadge\">claimable (claim it in ZCode settings → Model management)</span></div>");
+      if (c.entitlements && c.entitlements.length) h2 += '<div class="zu-ah-derr" style="margin-top:2px">' + c.entitlements.map(function (e) { return ahEsc(e.showName) + " " + ahTok(e.grantUnits) + " tokens/" + ahEsc(periodName(e.period)); }).join(" + ") + "</div>";
     } else {
-      h2 += '<div class="zu-ah-derr">当前账号没有可用的体验套餐</div>';
+      h2 += L("<div class=\"zu-ah-derr\">当前账号没有可用的体验套餐</div>", "<div class=\"zu-ah-derr\">This account has no trial plan available</div>");
     }
     return h2 + "</div>";
   }
@@ -280,57 +296,57 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     for (var i = p.length - 1; i >= 0; i--) { if (p[i] && p[i].proMaxDecodeSpeed != null && p[i].liteDecodeSpeed != null) { last = p[i]; break; } }
     if (!last) return "";
     var r1 = function (v) { return v == null ? "-" : Math.round(v * 1000) / 10 + "%"; };
-    return '<div class="zu-ah-derr">平台高峰速度（' + ahEsc(last.date) + "）：Max/Pro " + Math.round(last.proMaxDecodeSpeed) + " · Lite " + Math.round(last.liteDecodeSpeed) + " tok/s · 成功率 " + r1(last.proMaxSuccessRate) + " / " + r1(last.liteSuccessRate) + "</div>";
+    return L("<div class=\"zu-ah-derr\">平台高峰速度（", "<div class=\"zu-ah-derr\">Peak decode speed (") + ahEsc(last.date) + L("）：Max/Pro ", "): Max/Pro ") + Math.round(last.proMaxDecodeSpeed) + " · Lite " + Math.round(last.liteDecodeSpeed) + L(" tok/s · 成功率 ", " tok/s · success rate ") + r1(last.proMaxSuccessRate) + " / " + r1(last.liteSuccessRate) + "</div>";
   }
   function dChannelCard(d) {
     var ch = d.channel;
     if (!ch) return "";
-    var h = '<div class="zu-ah-dcard"><div class="zu-ah-dct">登录通道</div>';
+    var h = L("<div class=\"zu-ah-dcard\"><div class=\"zu-ah-dct\">登录通道</div>", "<div class=\"zu-ah-dcard\"><div class=\"zu-ah-dct\">Sign-in channel</div>");
     h += '<div class="zu-ah-dplan"><span class="zu-ah-dpn zu-ah-fs-14">' + ahEsc(ch.label) + "</span>" +
       '<span class="zu-ah-dbadge ver">' + ahEsc(ch.provider) + "</span>" +
-      '<span class="zu-ah-dbadge">' + (ch.family === "zai" ? "Z.ai 套餐" : "BigModel 套餐") + "</span></div>";
+      '<span class="zu-ah-dbadge">' + (ch.family === "zai" ? L("Z.ai 套餐", "Z.ai plan") : L("BigModel 套餐", "BigModel plan")) + "</span></div>";
     h += '<div class="zu-ah-dkv" style="margin-top:6px">' +
-      '<span class="k">额度端点</span><span class="v">' + ahEsc(String(ch.host).replace(/^https?:\/\//, "")) + "</span>";
+      L("<span class=\"k\">额度端点</span><span class=\"v\">", "<span class=\"k\">Quota endpoint</span><span class=\"v\">") + ahEsc(String(ch.host).replace(/^https?:\/\//, "")) + "</span>";
     var c = d.credential;
-    if (c && c.via) h += '<span class="k">查询凭据</span><span class="v">' + ahEsc(dVia(c.via)) + (c.expiresAt ? " · " + ahClock(c.expiresAt) + " 到期" : "") + "</span>";
-    if (c && c.error) h += '<span class="k">查询凭据</span><span class="v r">不可用</span>';
+    if (c && c.via) h += L("<span class=\"k\">查询凭据</span><span class=\"v\">", "<span class=\"k\">Query credential</span><span class=\"v\">") + ahEsc(dVia(c.via)) + (c.expiresAt ? " · " + ahClock(c.expiresAt) + L(" 到期", " (expires)") : "") + "</span>";
+    if (c && c.error) h += L("<span class=\"k\">查询凭据</span><span class=\"v r\">不可用</span>", "<span class=\"k\">Query credential</span><span class=\"v r\">unavailable</span>");
     h += "</div>";
     if (c && c.error) h += '<div class="zu-ah-derr" style="margin-top:4px">' + ahEsc(c.error) + "</div>";
     return h + "</div>";
   }
   function ahDetailRender(d) {
-    if (!d) return '<div class="zu-ahp-empty">暂无详情数据</div>';
+    if (!d) return L("<div class=\"zu-ahp-empty\">暂无详情数据</div>", "<div class=\"zu-ahp-empty\">No details yet</div>");
     var h = dChannelCard(d);
     // ---- 账号资料 + 订阅 ----
     var c = d.customer, sub = (d.subscription || [])[0];
     var money = d.family === "zai" ? "$" : "¥";
     var body = "";
     if (c) {
-      body += '<div class="zu-ah-dplan"><span class="zu-ah-dpn">' + ahEsc(c.nickName || c.customerName || "账号") + "</span>" + (c.email ? '<span class="zu-ah-fs-11 zu-ah-dim">' + ahEsc(c.email) + "</span>" : "") + "</div>";
-      if (c.phone) body += '<div class="zu-ah-derr" style="margin-top:2px">手机 ' + ahEsc(c.phone) + (c.customerNumber ? " · 客户号 " + ahEsc(String(c.customerNumber)) : "") + "</div>";
+      body += '<div class="zu-ah-dplan"><span class="zu-ah-dpn">' + ahEsc(c.nickName || c.customerName || L("账号", "Account")) + "</span>" + (c.email ? '<span class="zu-ah-fs-11 zu-ah-dim">' + ahEsc(c.email) + "</span>" : "") + "</div>";
+      if (c.phone) body += L("<div class=\"zu-ah-derr\" style=\"margin-top:2px\">手机 ", "<div class=\"zu-ah-derr\" style=\"margin-top:2px\">Phone ") + ahEsc(c.phone) + (c.customerNumber ? L(" · 客户号 ", " · customer no. ") + ahEsc(String(c.customerNumber)) : "") + "</div>";
     }
     if (sub) {
       var dl = sub.daysLeft;
       // 体验卡：名字含「体验」或 level=lite 或免费且不续费 → 标识 + 到期提醒（体验卡通常只有几天，剩余天数更关键）
       var isTrial = /体验|trial/i.test(sub.productName || "") || (d.quota && d.quota.level === "lite" && !sub.autoRenew && sub.initialPrice === 0);
-      var badge = dl != null && dl <= 3 ? '<span class="zu-ah-dbadge danger">剩 ' + dl + " 天</span>" : dl != null && dl <= 7 ? '<span class="zu-ah-dbadge warn">剩 ' + dl + " 天</span>" : (dl != null ? '<span class="zu-ah-dbadge">剩 ' + dl + " 天</span>" : "");
-      var trialBadge = isTrial ? '<span class="zu-ah-dbadge warn">体验卡</span>' : "";
+      var badge = dl != null && dl <= 3 ? L("<span class=\"zu-ah-dbadge danger\">剩 ", "<span class=\"zu-ah-dbadge danger\">left ") + dl + L(" 天</span>", " days</span>") : dl != null && dl <= 7 ? L("<span class=\"zu-ah-dbadge warn\">剩 ", "<span class=\"zu-ah-dbadge warn\">left ") + dl + L(" 天</span>", " days</span>") : (dl != null ? L("<span class=\"zu-ah-dbadge\">剩 ", "<span class=\"zu-ah-dbadge\">left ") + dl + L(" 天</span>", " days</span>") : "");
+      var trialBadge = isTrial ? L("<span class=\"zu-ah-dbadge warn\">体验卡</span>", "<span class=\"zu-ah-dbadge warn\">Trial</span>") : "";
       // 套餐代际徽标（官方 subscription.version：GLM Coding Max → V2；体验卡无版本，Start Plan 另行标注）
       var verBadge = sub.version ? '<span class="zu-ah-dbadge ver">' + ahEsc(sub.version) + "</span>" : "";
-      var renewBadge = sub.autoRenew ? '<span class="zu-ah-dbadge renew">自动续费</span>' : '<span class="zu-ah-dbadge gray">到期即止</span>';
+      var renewBadge = sub.autoRenew ? L("<span class=\"zu-ah-dbadge renew\">自动续费</span>", "<span class=\"zu-ah-dbadge renew\">Auto-renew</span>") : L("<span class=\"zu-ah-dbadge gray\">到期即止</span>", "<span class=\"zu-ah-dbadge gray\">No auto-renew</span>");
       body += '<div class="zu-ah-dplan" style="margin-top:6px"><span style="font-weight:600">' + ahEsc(sub.productName) + "</span>" + verBadge + trialBadge + badge + renewBadge + "</div>";
       // 套餐权益（官方「当前说明口径」）：如「14倍 Lite 用量额度 + Pro 全部权益」
       var eq = dEquityOf(d);
       if (eq && eq.equity && eq.equity.length) {
-        body += '<div class="zu-ah-derr" style="margin-top:2px">套餐权益：' + ahEsc(eq.equity.join("；")) + (eq.monthlyPrice != null ? " · 官方价 " + money + ahNum(eq.monthlyPrice) + "/月" : "") + "</div>";
+        body += L("<div class=\"zu-ah-derr\" style=\"margin-top:2px\">套餐权益：", "<div class=\"zu-ah-derr\" style=\"margin-top:2px\">Plan benefits: ") + ahEsc(eq.equity.join(L("；", "; "))) + (eq.monthlyPrice != null ? L(" · 官方价 ", " · list price ") + money + ahNum(eq.monthlyPrice) + L("/月", "/mo") : "") + "</div>";
       }
-      body += '<div class="zu-ah-dkv"><span class="k">有效期</span><span class="v">' + ahDate(sub.validStart) + " ~ " + ahDate(sub.validEnd) + "</span>";
-      if (sub.nextRenewTime) body += '<span class="k">' + (sub.autoRenew ? "下次续费" : "到期") + '</span><span class="v">' + ahEsc(sub.nextRenewTime) + "</span>";
-      if (sub.billingCycle) body += '<span class="k">计费周期</span><span class="v">' + ahEsc(({ weekly: "每周", monthly: "每月", annually: "每年", yearly: "每年" })[sub.billingCycle] || sub.billingCycle) + "</span>";
-      if (sub.initialPrice != null) body += '<span class="k">购买价</span><span class="v">' + money + (sub.initialPrice / 100).toFixed(2) + "</span>";
+      body += L("<div class=\"zu-ah-dkv\"><span class=\"k\">有效期</span><span class=\"v\">", "<div class=\"zu-ah-dkv\"><span class=\"k\">Valid</span><span class=\"v\">") + ahEsc(ahDate(sub.validStart)) + " ~ " + ahEsc(ahDate(sub.validEnd)) + "</span>";
+      if (sub.nextRenewTime) body += '<span class="k">' + (sub.autoRenew ? L("下次续费", "Next renewal") : L("到期", "Expiry")) + '</span><span class="v">' + ahEsc(sub.nextRenewTime) + "</span>";
+      if (sub.billingCycle) body += L("<span class=\"k\">计费周期</span><span class=\"v\">", "<span class=\"k\">Billing cycle</span><span class=\"v\">") + ahEsc(({ weekly: L("每周", "Weekly"), monthly: L("每月", "Monthly"), annually: L("每年", "Yearly"), yearly: L("每年", "Yearly") })[sub.billingCycle] || sub.billingCycle) + "</span>";
+      if (sub.initialPrice != null) body += L("<span class=\"k\">购买价</span><span class=\"v\">", "<span class=\"k\">Purchase price</span><span class=\"v\">") + money + (sub.initialPrice / 100).toFixed(2) + "</span>";
       body += "</div>";
     }
-    h += dCard("账号与订阅", c && c.userType ? ahEsc(c.userType) : "", body);
+    h += dCard(L("账号与订阅", "Account & subscription"), c && c.userType ? ahEsc(c.userType) : "", body);
 
     // ---- 体验套餐（免费额度）----
     h += dStartPlan(d);
@@ -338,19 +354,19 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     // ---- 额度详情 ----
     var limits = (d.quota && d.quota.limits) || [];
     body = "";
-    if (!limits.length) body += '<div class="zu-ah-derr">未返回额度数据</div>';
+    if (!limits.length) body += L("<div class=\"zu-ah-derr\">未返回额度数据</div>", "<div class=\"zu-ah-derr\">No quota data returned</div>");
     limits.forEach(function (l) {
       if (l.percentage == null) return;
       var p = Math.max(0, Math.min(100, Math.round(l.percentage))), cls = ahPctCls(p);
       var detail = "";
-      if (l.type === "TIME_LIMIT" && l.usage != null) detail = "已用 " + ahNum(l.currentValue) + " / " + ahNum(l.usage) + "，剩余 <b>" + ahNum(l.remaining) + "</b>";
-      else if (l.type === "CREDIT_LIMIT") detail = "已用积分 " + ahNum(l.currentValue) + " / " + ahNum(l.usage) + "，剩余 <b>" + ahNum(l.remaining) + "</b>";
-      else if (l.remaining != null) detail = "剩余 <b>" + ahNum(l.remaining) + "</b>";
-      else detail = "已用比例";
-      body += '<div class="zu-ah-dmix"><div class="zu-ah-dmi"><span class="zu-ah-dmn">' + dLabel(l) + "</span>" +
+      if (l.type === "TIME_LIMIT" && l.usage != null) detail = L("已用 ", "Used ") + ahNum(l.currentValue) + " / " + ahNum(l.usage) + L("，剩余 <b>", ", remaining <b>") + ahNum(l.remaining) + "</b>";
+      else if (l.type === "CREDIT_LIMIT") detail = L("已用积分 ", "Credits used ") + ahNum(l.currentValue) + " / " + ahNum(l.usage) + L("，剩余 <b>", ", remaining <b>") + ahNum(l.remaining) + "</b>";
+      else if (l.remaining != null) detail = L("剩余 <b>", "Remaining <b>") + ahNum(l.remaining) + "</b>";
+      else detail = L("已用比例", "Used ratio");
+      body += '<div class="zu-ah-dmix"><div class="zu-ah-dmi"><span class="zu-ah-dmn">' + ahEsc(dLabel(l)) + "</span>" +
         '<span class="zu-ah-dmt"><i style="width:' + p + '%;"></i></span>' +
         '<span class="zu-ah-dmp ' + cls + '">' + p + "%</span></div>" +
-        '<div class="zu-ah-dsub" style="margin:-3px 0 4px 98px">' + detail + (l.nextResetTime ? " · 重置 " + ahEsc(ahResetText(l.nextResetTime)) : "") + "</div>";
+        '<div class="zu-ah-dsub" style="margin:-3px 0 4px 98px">' + detail + (l.nextResetTime ? L(" · 重置 ", " · resets ") + ahEsc(ahResetText(l.nextResetTime)) : "") + "</div>";
       if (l.usageDetails && l.usageDetails.length) {
         var top = l.usageDetails.slice().sort(function (a, b) { return b.usage - a.usage; }).slice(0, 4);
         body += '<div class="zu-ah-dtools" style="margin:-2px 0 6px 98px">' + top.map(function (x) { return '<span class="zu-ah-dtl">' + ahEsc(x.modelCode) + " <b>" + ahNum(x.usage) + "</b></span>"; }).join("") + "</div>";
@@ -361,12 +377,12 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     var mcp = d.mcpUsage;
     if (mcp && mcp.limit > 0) {
       var mp = Math.max(0, Math.min(100, Math.round(100 - (mcp.remaining / mcp.limit) * 100))), mcls = ahPctCls(mp);
-      body += '<div class="zu-ah-dmix" style="margin-top:4px"><div class="zu-ah-dmi"><span class="zu-ah-dmn">ZCode MCP 今日</span>' +
+      body += L("<div class=\"zu-ah-dmix\" style=\"margin-top:4px\"><div class=\"zu-ah-dmi\"><span class=\"zu-ah-dmn\">ZCode MCP 今日</span>", "<div class=\"zu-ah-dmix\" style=\"margin-top:4px\"><div class=\"zu-ah-dmi\"><span class=\"zu-ah-dmn\">ZCode MCP today</span>") +
         '<span class="zu-ah-dmt"><i style="width:' + mp + '%;"></i></span>' +
         '<span class="zu-ah-dmp ' + mcls + '">' + mp + "%</span></div>" +
-        '<div class="zu-ah-dsub" style="margin:-3px 0 4px 98px">已用 ' + ahNum(mcp.used) + " / " + ahNum(mcp.limit) + "，剩余 <b>" + ahNum(mcp.remaining) + "</b>" + (mcp.nextResetAt ? " · 重置 " + ahEsc(ahResetText(mcp.nextResetAt)) : "") + "</div></div>";
+        L("<div class=\"zu-ah-dsub\" style=\"margin:-3px 0 4px 98px\">已用 ", "<div class=\"zu-ah-dsub\" style=\"margin:-3px 0 4px 98px\">Used ") + ahNum(mcp.used) + " / " + ahNum(mcp.limit) + L("，剩余 <b>", ", remaining <b>") + ahNum(mcp.remaining) + "</b>" + (mcp.nextResetAt ? L(" · 重置 ", " · resets ") + ahEsc(ahResetText(mcp.nextResetAt)) : "") + "</div></div>";
     }
-    h += dCard("额度详情", d.quota && d.quota.level ? "套餐等级 " + ahEsc(String(d.quota.level).toUpperCase()) : "", body);
+    h += dCard(L("额度详情", "Quota details"), d.quota && d.quota.level ? L("套餐等级 ", "Plan tier ") + ahEsc(String(d.quota.level).toUpperCase()) : "", body);
 
     // ---- 重置卡（逐张）----
     h += dResetCards(d);
@@ -375,8 +391,8 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     var mu = d.modelUsage;
     if (mu) {
       body = '<div class="zu-ah-drow2"><div class="zu-ah-dstat"><div class="sl">Tokens</div><div class="sv">' + ahTok(mu.totalTokens) + "</div></div>" +
-        '<div class="zu-ah-dstat"><div class="sl">调用次数</div><div class="sv">' + ahNum(mu.totalCalls) + "</div></div>" +
-        '<div class="zu-ah-dstat"><div class="sl">均次消耗</div><div class="sv">' + (mu.avgTokensPerCall ? ahTok(mu.avgTokensPerCall) : "-") + "</div></div></div>";
+        L("<div class=\"zu-ah-dstat\"><div class=\"sl\">调用次数</div><div class=\"sv\">", "<div class=\"zu-ah-dstat\"><div class=\"sl\">Calls</div><div class=\"sv\">") + ahNum(mu.totalCalls) + "</div></div>" +
+        L("<div class=\"zu-ah-dstat\"><div class=\"sl\">均次消耗</div><div class=\"sv\">", "<div class=\"zu-ah-dstat\"><div class=\"sl\">Avg per call</div><div class=\"sv\">") + (mu.avgTokensPerCall ? ahTok(mu.avgTokensPerCall) : "-") + "</div></div></div>";
       // 柱状图（按桶求和的序列）
       if (mu.series && mu.series.length) {
         var max = 0; mu.series.forEach(function (x) { if (x.v > max) max = x.v; });
@@ -393,19 +409,19 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
           return '<div class="zu-ah-dmi"><span class="zu-ah-dmn">' + ahEsc(m.name) + '</span><span class="zu-ah-dmt"><i class="model" style="width:' + p2 + '%;"></i></span><span class="zu-ah-dmp">' + ahTok(m.tokens) + " · " + p2 + "%</span></div>";
         }).join("") + "</div>";
       }
-      h += dCard("近 7 日用量", mu.activeDays ? "活跃 " + mu.activeDays + " 天" : "", body);
+      h += dCard(L("近 7 日用量", "Usage, last 7 days"), mu.activeDays ? L("活跃 ", "Active ") + mu.activeDays + L(" 天", " days") : "", body);
     }
 
     // ---- 工具用量 ----
     var tu = d.toolUsage;
     if (tu) {
-      h += dCard("近 7 日 MCP 工具", "共 " + ahNum(tu.total) + " 次",
-        '<div class="zu-ah-dtools"><span class="zu-ah-dtl">联网搜索 <b>' + ahNum(tu.search) + '</b></span><span class="zu-ah-dtl">网页阅读 <b>' + ahNum(tu.webRead) + '</b></span><span class="zu-ah-dtl">zread <b>' + ahNum(tu.zread) + "</b></span></div>");
+      h += dCard(L("近 7 日 MCP 工具", "MCP tools, last 7 days"), L("共 ", "") + ahNum(tu.total) + L(" 次", " calls"),
+        L("<div class=\"zu-ah-dtools\"><span class=\"zu-ah-dtl\">联网搜索 <b>", "<div class=\"zu-ah-dtools\"><span class=\"zu-ah-dtl\">web search <b>") + ahNum(tu.search) + L("</b></span><span class=\"zu-ah-dtl\">网页阅读 <b>", "</b></span><span class=\"zu-ah-dtl\">web read <b>") + ahNum(tu.webRead) + '</b></span><span class="zu-ah-dtl">zread <b>' + ahNum(tu.zread) + "</b></span></div>");
     }
 
     h += dPerfLine(d);
-    if (d.errors && d.errors.length) h += '<div class="zu-ah-derr">部分数据源不可用：' + ahEsc(d.errors.join("；")) + "</div>";
-    h += '<div class="zu-ah-derr" style="text-align:center;margin-top:2px">更新于 ' + ahEsc(new Date(d.fetchedAt || Date.now()).toLocaleTimeString("zh-CN")) + "</div>";
+    if (d.errors && d.errors.length) h += L("<div class=\"zu-ah-derr\">部分数据源不可用：", "<div class=\"zu-ah-derr\">Some data sources are unavailable: ") + ahEsc(d.errors.join(L("；", "; "))) + "</div>";
+    h += L("<div class=\"zu-ah-derr\" style=\"text-align:center;margin-top:2px\">更新于 ", "<div class=\"zu-ah-derr\" style=\"text-align:center;margin-top:2px\">Updated ") + ahEsc(new Date(d.fetchedAt || Date.now()).toLocaleTimeString(ahLangEn() ? "en-US" : "zh-CN")) + "</div>";
     return h;
   }
 
@@ -466,7 +482,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     "#zu-ah-chip .zu-ah-fill{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:currentColor;display:block;}",
     "#zu-ah-chip .g{color:" + C.green + "}#zu-ah-chip .y{color:" + C.yellow + "}#zu-ah-chip .r{color:" + C.red + "}",
     /* 轻面板（显式 no-drag：宿主标题栏 48px 拖拽区按命名命中，浮层不声明会被穿透成窗口拖动） */
-    "#zu-ah-panel{position:fixed;z-index:var(--zu-ui-z-dropdown,2147483000);width:380px;display:none;flex-direction:column;-webkit-app-region:no-drag;",
+    "#zu-ah-panel{position:fixed;z-index:var(--zu-ui-z-dropdown,2147483000);width:min(380px,calc(100vw - 16px));display:none;flex-direction:column;-webkit-app-region:no-drag;",
     "  background:" + C.bg + ";border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.3)));border-radius:10px;",
     "  box-shadow:var(--zu-ui-sh-popover,0 10px 28px rgba(0,0,0,.5),0 2px 6px rgba(0,0,0,.3));color:" + C.text + ";",
     "  font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif);",
@@ -611,49 +627,150 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     ".zu-ah .zu-ah-btn.zu-ah-danger,.zu-ah-acc .zu-ah-btn.zu-ah-danger{border-color:var(--zu-ui-c-danger,var(--color-destructive,#ef4444));color:var(--zu-ui-c-danger,var(--color-destructive,#ef4444));}",
   ].join("");
 
-  var ahStyle = document.createElement("style");
-  ahStyle.setAttribute("data-zu-ah", "style");
-  ahStyle.textContent = ahCss;
-  var ahStyleParent = document.head || document.documentElement || document.body || null;
-  if (ahStyleParent && typeof ahStyleParent.appendChild === "function") ahStyleParent.appendChild(ahStyle);   // 沙箱缺件时不注入（真实浏览器必有）
+  /* ---------- DOM：首个启用帧到达才创建（规格 §1：默认关闭零节点），关闭即摘除 ---------- */
+  var ahStyle = null, chip = null, panelEl = null, el = null;
+  function ahEnsureDom() {
+    if (chip) return;
+    ahStyle = document.createElement("style");
+    ahStyle.setAttribute("data-zu-ah", "style");
+    ahStyle.textContent = ahCss;
+    var ahStyleParent = document.head || document.documentElement || document.body || null;
+    if (ahStyleParent && typeof ahStyleParent.appendChild === "function") ahStyleParent.appendChild(ahStyle);   // 沙箱缺件时不注入（真实浏览器必有）
 
-  var chip = document.createElement("button");
-  chip.type = "button";
-  chip.id = "zu-ah-chip";
-  chip.setAttribute("aria-controls", "zu-ah-panel");
-  chip.setAttribute("aria-expanded", "false");
-  chip.title = "账号管家（zusage）· 点击展开";
-  chip.style.display = "none";   // 首帧到达前不显示
-  chip.innerHTML = '<span class="zu-ah-dot"></span><span class="zu-ah-name">…</span>' +
-    '<span class="zu-ah-tier"></span><span class="zu-ah-bars"></span>' +
-    '<span class="zu-ah-chev" style="color:' + C.subtle + ';font-size:calc(var(--ui-font-size,14px) - 4px);">▲</span>';
-  if (document.body) document.body.appendChild(chip);
+    chip = document.createElement("button");
+    chip.type = "button";
+    chip.id = "zu-ah-chip";
+    chip.className = "zu-ah-root";   // 设计 Token 根（ZU_UI_ROOTS）
+    chip.setAttribute("aria-controls", "zu-ah-panel");
+    chip.setAttribute("aria-expanded", "false");
+    chip.title = L("账号管家（zusage）· 点击展开", "Account hub (zusage) · click to expand");
+    chip.style.display = "none";   // 首帧到达前不显示
+    chip.innerHTML = '<span class="zu-ah-dot"></span><span class="zu-ah-name">…</span>' +
+      '<span class="zu-ah-tier"></span><span class="zu-ah-bars"></span>' +
+      '<span class="zu-ah-chev" style="color:' + C.subtle + ';font-size:calc(var(--ui-font-size,14px) - 4px);">▲</span>';
+    if (document.body) document.body.appendChild(chip);
 
-  /* 面板骨架常驻：head（标题 / 返回 / 刷新详情）+ body（列表 / 详情 / 凭据 三视图）+ msg + foot */
-  var panelEl = document.createElement("div");
-  panelEl.id = "zu-ah-panel";
-  panelEl.setAttribute("role", "dialog");
-  panelEl.tabIndex = -1;
-  panelEl.setAttribute("aria-label", "账号管家");
-  panelEl.innerHTML = '<div class="zu-ahp-head"><span class="zu-ahp-title">账号管家</span><span class="zu-ahp-sub"></span>' +
-    '<button type="button" class="zu-ahp-back zu-ah-hide">← 返回</button><button type="button" class="zu-ahp-drefresh zu-ah-hide" title="重新拉取详情">↻</button></div>' +
-    '<div class="zu-ahp-body">' +
-    '<div class="zu-ahp-view zu-ahp-vlist"></div>' +
-    '<div class="zu-ahp-view zu-ahp-vdetail"></div>' +
-    '<div class="zu-ahp-view zu-ahp-vkey"></div>' +
-    "</div>" +
-    '<div class="zu-ahp-msg" role="status" aria-live="polite"></div>' +
-    '<div class="zu-ahp-foot"><button type="button" class="fbtn primary zu-ahp-refresh">↻ 刷额度</button>' +
-    '<button type="button" class="fbtn zu-ahp-rollback" title="回滚到上一次切换前的登录态（会重启 ZCode）">回滚</button><span class="sp"></span>' +
-    '<button type="button" class="fbtn zu-ahp-settings">在设置中管理</button><button type="button" class="fbtn zu-ahp-close">收起</button></div>';
-  if (document.body) document.body.appendChild(panelEl);
-  var el = {
-    head: panelEl.querySelector(".zu-ahp-head"), title: panelEl.querySelector(".zu-ahp-title"), sub: panelEl.querySelector(".zu-ahp-sub"),
-    back: panelEl.querySelector(".zu-ahp-back"), drefresh: panelEl.querySelector(".zu-ahp-drefresh"),
-    body: panelEl.querySelector(".zu-ahp-body"), list: panelEl.querySelector(".zu-ahp-vlist"), detail: panelEl.querySelector(".zu-ahp-vdetail"),
-    key: panelEl.querySelector(".zu-ahp-vkey"), msg: panelEl.querySelector(".zu-ahp-msg"),
-    refresh: panelEl.querySelector(".zu-ahp-refresh"), rollback: panelEl.querySelector(".zu-ahp-rollback"),
-  };
+    /* 面板骨架常驻：head（标题 / 返回 / 刷新详情）+ body（列表 / 详情 / 凭据 三视图）+ msg + foot */
+    panelEl = document.createElement("div");
+    panelEl.id = "zu-ah-panel";
+    panelEl.className = "zu-ah-root";
+    panelEl.setAttribute("role", "dialog");
+    panelEl.tabIndex = -1;
+    panelEl.setAttribute("aria-label", L("账号管家", "Account hub"));
+    panelEl.innerHTML = L("<div class=\"zu-ahp-head\"><span class=\"zu-ahp-title\">账号管家</span><span class=\"zu-ahp-sub\"></span>", "<div class=\"zu-ahp-head\"><span class=\"zu-ahp-title\">Account hub</span><span class=\"zu-ahp-sub\"></span>") +
+      L("<button type=\"button\" class=\"zu-ahp-back zu-ah-hide\">← 返回</button><button type=\"button\" class=\"zu-ahp-drefresh zu-ah-hide\" title=\"重新拉取详情\">↻</button></div>", "<button type=\"button\" class=\"zu-ahp-back zu-ah-hide\">← Back</button><button type=\"button\" class=\"zu-ahp-drefresh zu-ah-hide\" title=\"Fetch details again\">↻</button></div>") +
+      '<div class="zu-ahp-body">' +
+      '<div class="zu-ahp-view zu-ahp-vlist"></div>' +
+      '<div class="zu-ahp-view zu-ahp-vdetail"></div>' +
+      '<div class="zu-ahp-view zu-ahp-vkey"></div>' +
+      "</div>" +
+      '<div class="zu-ahp-msg" role="status" aria-live="polite"></div>' +
+      L("<div class=\"zu-ahp-foot\"><button type=\"button\" class=\"fbtn primary zu-ahp-refresh\">↻ 刷额度</button>", "<div class=\"zu-ahp-foot\"><button type=\"button\" class=\"fbtn primary zu-ahp-refresh\">↻ Refresh quota</button>") +
+      L("<button type=\"button\" class=\"fbtn zu-ahp-rollback\" title=\"回滚到上一次切换前的登录态（会重启 ZCode）\">回滚</button><span class=\"sp\"></span>", "<button type=\"button\" class=\"fbtn zu-ahp-rollback\" title=\"Roll back to the sign-in from before the last switch (restarts ZCode)\">Roll back</button><span class=\"sp\"></span>") +
+      L("<button type=\"button\" class=\"fbtn zu-ahp-settings\">在设置中管理</button><button type=\"button\" class=\"fbtn zu-ahp-close\">收起</button></div>", "<button type=\"button\" class=\"fbtn zu-ahp-settings\">Manage in settings</button><button type=\"button\" class=\"fbtn zu-ahp-close\">Collapse</button></div>");
+    if (document.body) document.body.appendChild(panelEl);
+    el = {
+      head: panelEl.querySelector(".zu-ahp-head"), title: panelEl.querySelector(".zu-ahp-title"), sub: panelEl.querySelector(".zu-ahp-sub"),
+      back: panelEl.querySelector(".zu-ahp-back"), drefresh: panelEl.querySelector(".zu-ahp-drefresh"),
+      body: panelEl.querySelector(".zu-ahp-body"), list: panelEl.querySelector(".zu-ahp-vlist"), detail: panelEl.querySelector(".zu-ahp-vdetail"),
+      key: panelEl.querySelector(".zu-ahp-vkey"), msg: panelEl.querySelector(".zu-ahp-msg"),
+      refresh: panelEl.querySelector(".zu-ahp-refresh"), rollback: panelEl.querySelector(".zu-ahp-rollback"),
+    };
+
+    ahWireEvents();
+  }
+  function ahReleaseDom() {
+    releaseGlobalListeners();
+    [ahStyle, chip, panelEl].forEach(function (node) { if (node && node.parentNode) node.parentNode.removeChild(node); });
+    ahStyle = chip = panelEl = el = null;
+    ahMounted = false;
+  }
+  /* 事件接线随 DOM 走：胶囊与面板节点是后建的，监听只能在建好之后挂 */
+  function ahWireEvents() {
+    chip.addEventListener("click", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      togglePanel(undefined, true);
+    });
+    /* ---------- 面板内点击（委托；骨架常驻，返回/收起等按钮永不重建） ---------- */
+    panelEl.addEventListener("click", function (e) {
+      var btn = e.target.closest && e.target.closest("button");
+      if (!btn || btn.disabled) return;
+      var cls = btn.classList;
+      if (cls.contains("zu-ahp-close")) { togglePanel(false, true); return; }
+      if (cls.contains("zu-ahp-back")) { backToList(); return; }
+      if (cls.contains("zu-ahp-drefresh") || cls.contains("zu-ahp-dretry")) { requestDetail(pnl.detailId, true); return; }
+      if (cls.contains("zu-ahp-refresh")) {
+        btn.disabled = true;
+        notice(L("正在刷新各账号额度（联网）…", "Refreshing quota for all accounts (online)…"));
+        ahDelay(function () { btn.disabled = false; }, 3000);
+        ahRequest("account-hub-refresh", { force: true, retry: true }, function () { btn.disabled = false; });
+        return;
+      }
+      if (cls.contains("zu-ahp-rollback")) {
+        if (Date.now() - pnl.rollConfirmAt >= 3000) {   // 行内二次确认：回滚会重启 ZCode
+          pnl.rollConfirmAt = Date.now();
+          btn.textContent = L("确认回滚?", "Confirm rollback?"); btn.classList.add("zu-ah-confirm");
+          ahDelay(function () {
+            if (Date.now() - pnl.rollConfirmAt < 3000 || pnl.view !== "list") return;
+            btn.textContent = L("回滚", "Roll back"); btn.classList.remove("zu-ah-confirm");
+          }, 3100);
+          return;
+        }
+        pnl.rollConfirmAt = 0;
+        notice(L("正在回滚到上次切换前的登录态… ZCode 将自动关闭并重启。", "Rolling back to the sign-in from before the last switch… ZCode will quit and restart automatically."));
+        requestSwitch("account-hub-rollback", {});
+        return;
+      }
+      if (cls.contains("zu-ahp-settings")) {
+        togglePanel(false);
+        if (typeof window.__zuAhOpenSettings === "function") window.__zuAhOpenSettings();
+        return;
+      }
+      if (cls.contains("zu-ahp-detail-btn")) { openDetail(btn.getAttribute("data-id")); return; }
+      if (cls.contains("zu-ahp-key-btn")) { openKey(btn.getAttribute("data-id")); return; }
+      if (cls.contains("zu-ahp-use")) {
+        var id = btn.getAttribute("data-id");
+        if (pnl.confirmId !== id || Date.now() - pnl.confirmAt >= 3000) {   // 行内二次确认：切换会重启 ZCode
+          pnl.confirmId = id; pnl.confirmAt = Date.now();
+          renderList();
+          ahFocusUse(id);   // 重绘换掉了按钮：焦点落回去，Escape 才认得出焦点在面板里
+          ahDelay(function () {
+            var had = ahUseFocused(id);
+            if (pnl.view === "list" && panelEl.classList.contains("open")) { renderList(); if (had) ahFocusUse(id); }
+          }, 3100);
+          return;
+        }
+        pnl.confirmId = "";
+        var a = accountById(id);
+        notice(L("切换到「", "Switching to “") + ahAccName(a || { id: id }) + L("」… ZCode 将自动关闭并重启。", "”… ZCode will quit and restart automatically."));
+        renderList();
+        requestSwitch("account-hub-use", { id: id });
+        return;
+      }
+      if (cls.contains("zu-ah-keyauto")) { keyOp("account-hub-keyauto", {}, L("正在按官方方式签发查询凭据…", "Issuing a query credential the official way…")); return; }
+      if (cls.contains("zu-ah-keycreate")) {
+        if (Date.now() - pnl.createConfirmAt >= 3000) {   // 行内二次确认：对账号的写操作（POST api_keys）
+          pnl.createConfirmAt = Date.now();
+          renderKey();
+          ahDelay(function () { if (pnl.view === "key" && Date.now() - pnl.createConfirmAt >= 3000) renderKey(); }, 3100);
+          return;
+        }
+        pnl.createConfirmAt = 0;
+        keyOp("account-hub-keycreate", {}, L("正在创建 zcode-api-key…", "Creating zcode-api-key…"));
+        return;
+      }
+      if (cls.contains("zu-ah-keysave")) { keySave(); return; }
+      if (cls.contains("zu-ah-keyclear")) { keyOp("account-hub-apikey", { clear: true }, L("正在清除…", "Clearing…")); return; }
+    });
+    /* 凭据页回车 = 保存并验证 */
+    panelEl.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && e.target && e.target.classList && e.target.classList.contains("zu-ahp-keyinput")) {
+        e.preventDefault();
+        keySave();
+      }
+    });
+  }
 
   /* 面板运行态：列表 list ⇄ 详情 detail ⇄ 查询凭据 key（原账号管家同款面板内切换） */
   var pnl = {
@@ -666,6 +783,13 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   };
   function frame() { return ahStore.frame; }
   function accountById(id) { var f = frame(); return ((f && f.accounts) || []).filter(function (a) { return a.id === id; })[0] || null; }
+  function ahUseButton(id) {
+    var buttons = el.list.querySelectorAll(".zu-ahp-use");
+    for (var i = 0; i < buttons.length; i++) if (buttons[i].getAttribute("data-id") === id) return buttons[i];
+    return null;
+  }
+  function ahFocusUse(id) { var b = ahUseButton(id); if (b) b.focus({ preventScroll: true }); }
+  function ahUseFocused(id) { return document.activeElement === ahUseButton(id); }
 
   /* 渲染 helper 注册到 window：设置页分区（实例闭包）的账号卡列表复用同一实现（单一事实源） */
   window.__zuAhHelpers = { esc: ahEsc, planText: ahPlanText, planTitle: ahPlanTitle, keyBadge: ahKeyBadge, metaBadges: ahMetaBadges, listBars: ahListBarsHtml };
@@ -675,7 +799,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     var f = frame();
     if (!f || f.enabled === false) return;
     var cur = f.current, q = f.currentQuota;
-    chip.querySelector(".zu-ah-name").textContent = cur ? (cur.label || cur.email || "账号") : "未登录";
+    chip.querySelector(".zu-ah-name").textContent = cur ? (cur.label || cur.email || L("账号", "Account")) : L("未登录", "Not signed in");
     chip.querySelector(".zu-ah-tier").textContent = ahLevelText(q);
     chip.querySelector(".zu-ah-dot").className = "zu-ah-dot " + ahQuotaColor(q);
     var bars = chip.querySelector(".zu-ah-bars");
@@ -688,7 +812,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     }).join("");
     bars.style.display = limits.length ? "" : "none";
     chip.style.display = "";
-    chip.title = "账号管家（zusage）" + (cur && cur.channelLabel ? " · " + cur.channelLabel : "") + " · 点击展开快切";
+    chip.title = L("账号管家（zusage）", "Account hub (zusage)") + (cur && cur.channelLabel ? " · " + cur.channelLabel : "") + L(" · 点击展开快切", " · click to quick-switch");
   }
 
   function ahRequest(action, extra, done) {
@@ -696,7 +820,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   }
   function requestSwitch(action, extra) {
     ahRequest(action, extra, function (res) {
-      notice(res && res.ok ? "等待 ZCode 确认退出…" : (res && res.error) || "账号切换失败");
+      notice(res && res.ok ? L("等待 ZCode 确认退出…", "Waiting for ZCode to confirm quitting…") : (res && res.error) || L("账号切换失败", "Account switch failed"));
     });
   }
 
@@ -706,24 +830,25 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     var plan = ahPlanText(a);
     var useConfirm = pnl.confirmId === a.id && Date.now() - pnl.confirmAt < 3000;
     var btn = cur
-      ? '<button type="button" class="info" disabled>当前</button>'
-      : '<button type="button" class="zu-ahp-use' + (useConfirm ? " zu-ah-confirm" : "") + '" data-id="' + ahEsc(a.id) + '">' + (useConfirm ? "确认切换?" : "切换") + "</button>";
+      ? L("<button type=\"button\" class=\"info\" disabled>当前</button>", "<button type=\"button\" class=\"info\" disabled>Current</button>")
+      : '<button type="button" class="zu-ahp-use' + (useConfirm ? " zu-ah-confirm" : "") + '" data-id="' + ahEsc(a.id) + '">' + (useConfirm ? L("确认切换?", "Confirm switch?") : L("切换", "Switch")) + "</button>";
     return '<div class="zu-ah-acc' + (cur ? " cur" : "") + '">' +
       '<div class="zu-ah-atop"><span class="zu-ah-tag">' + (cur ? "●" : "") + "</span>" +
       '<span class="zu-ah-aname" title="' + ahEsc(ahAccName(a)) + '">' + ahEsc(ahAccName(a)) + "</span>" +
       (plan ? '<span class="zu-ah-aver" title="' + ahEsc(ahPlanTitle(a)) + '">' + ahEsc(plan) + "</span>" : "") +
       '<span class="zu-ah-sp"></span>' + ahKeyBadge(a, "zu-ahp-key-btn") +
-      '<button type="button" class="info zu-ahp-detail-btn" data-id="' + ahEsc(a.id) + '">详情</button>' + btn + "</div>" +
+      '<button type="button" class="info zu-ahp-detail-btn" data-id="' + ahEsc(a.id) + L("\">详情</button>", "\">Details</button>") + btn + "</div>" +
       '<div class="zu-ah-ameta">' + ahMetaBadges(a) + "</div>" +
       '<div class="zu-ah-abars">' + ahListBarsHtml(a.quota) + "</div></div>";
   }
   function renderList() {
+    if (!el) return;   // 节点已随关闭摘除
     var f = frame();
-    if (!f || f.enabled === false) { el.list.innerHTML = '<div class="zu-ahp-empty">账号管家已关闭<br>在状态条设置「数据与统计 → 账号管家」里开启</div>'; return; }
+    if (!f || f.enabled === false) { el.list.innerHTML = L("<div class=\"zu-ahp-empty\">账号管家已关闭<br>在状态条设置「数据与统计 → 账号管家」里开启</div>", "<div class=\"zu-ahp-empty\">Account hub is off<br>Turn it on under status bar settings → Data & statistics → Account hub</div>"); return; }
     var accounts = f.accounts || [];
     el.rollback.classList.toggle("zu-ah-hide", !f.hasLast);
     if (!accounts.length) {
-      el.list.innerHTML = '<div class="zu-ahp-empty">还没有已保存的账号。<br>点下方「在设置中管理」→「＋ 添加账号」保存第一个。</div>';
+      el.list.innerHTML = L("<div class=\"zu-ahp-empty\">还没有已保存的账号。<br>点下方「在设置中管理」→「＋ 添加账号」保存第一个。</div>", "<div class=\"zu-ahp-empty\">No saved accounts yet.<br>Use Manage in settings → + Add account to save the first one.</div>");
       return;
     }
     el.list.innerHTML = accounts.map(function (a) { return accountCardHtml(a, f); }).join("");
@@ -731,10 +856,11 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
 
   /* ---------- 详情 ---------- */
   function renderDetail() {
+    if (!el) return;   // 节点已随关闭摘除
     if (pnl.detailError && !pnl.detail) {
-      el.detail.innerHTML = '<div class="zu-ahp-empty">' + ahEsc(pnl.detailError) + '<br><button type="button" class="fbtn zu-ahp-dretry" style="margin-top:8px">重试</button></div>';
+      el.detail.innerHTML = '<div class="zu-ahp-empty">' + ahEsc(pnl.detailError) + L("<br><button type=\"button\" class=\"fbtn zu-ahp-dretry\" style=\"margin-top:8px\">重试</button></div>", "<br><button type=\"button\" class=\"fbtn zu-ahp-dretry\" style=\"margin-top:8px\">Retry</button></div>");
     } else if (!pnl.detail) {
-      el.detail.innerHTML = '<div class="zu-ahp-empty">正在拉取详情…</div>';
+      el.detail.innerHTML = L("<div class=\"zu-ahp-empty\">正在拉取详情…</div>", "<div class=\"zu-ahp-empty\">Fetching details…</div>");
     } else {
       el.detail.innerHTML = '<div class="zu-ah-dwrap">' + ahDetailRender(pnl.detail) + "</div>";
     }
@@ -745,9 +871,9 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     if (res && res.ok && res.detail) {
       pnl.detail = res.detail; pnl.detailError = "";
     } else if (!pnl.detail) {
-      pnl.detailError = (res && res.error) || "详情拉取失败";
+      pnl.detailError = (res && res.error) || L("详情拉取失败", "Failed to fetch details");
     } else {
-      pnl.notice = "详情更新失败：" + ((res && res.error) || "未知错误"); pnl.noticeAt = Date.now();   // 手上有旧详情就继续展示
+      pnl.notice = L("详情更新失败：", "Failed to update details: ") + ((res && res.error) || L("未知错误", "unknown error")); pnl.noticeAt = Date.now();   // 手上有旧详情就继续展示
     }
     if (pnl.view === "detail" && panelEl.classList.contains("open")) { renderDetail(); renderHead(); renderMsg(); positionPanel(); }
   }
@@ -769,32 +895,33 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   /* ---------- 查询凭据（🔑）---------- */
   function keyStateHtml(a) {
     var t = a.autoToken;
-    if (a.hasApiKey) return '<b class="zu-ah-yellow">手填 apiKey</b>（长期有效，优先使用）';
-    if (a.needsKeyVerification) return "请重新输入并验证已有 apiKey 的归属";
-    if (t && t.valid) return '<b class="zu-ah-green">自动凭据有效</b>，' + ahClock(t.expiresAt) + " 到期后自动续签（需该账号登录态仍有效）";
-    if (t && t.lastError === "login_expired") return '<b class="zu-ah-red">登录凭据已过期</b>：该账号切到后台后登录 token 失效，自动凭据无法续签。切到该账号即可恢复，或补充长效 apiKey';
-    if (t && t.lastError === "key_missing") return '<b class="zu-ah-red">没有 zcode-api-key</b>：此账号从未在本机用过 ZCode，可点下方按钮按官方方式创建';
-    if (t && t.lastError) return '<b class="zu-ah-red">自动凭据不可用</b>（' + ahEsc(t.lastError) + "）";
-    return '尚未获取自动凭据：点「自动获取」按官方方式签发';
+    if (a.hasApiKey) return L("<b class=\"zu-ah-yellow\">手填 apiKey</b>（长期有效，优先使用）", "<b class=\"zu-ah-yellow\">Manual apiKey</b> (long-lived, used first)");
+    if (a.needsKeyVerification) return L("请重新输入并验证已有 apiKey 的归属", "Re-enter the existing apiKey to verify its ownership");
+    if (t && t.valid) return L("<b class=\"zu-ah-green\">自动凭据有效</b>，", "<b class=\"zu-ah-green\">Automatic credential valid</b>, ") + ahClock(t.expiresAt) + L(" 到期后自动续签（需该账号登录态仍有效）", "; renews automatically on expiry (needs a still-valid sign-in for this account)");
+    if (t && t.lastError === "login_expired") return L("<b class=\"zu-ah-red\">登录凭据已过期</b>：该账号切到后台后登录 token 失效，自动凭据无法续签。切到该账号即可恢复，或补充长效 apiKey", "<b class=\"zu-ah-red\">Sign-in expired</b>: this account's sign-in token became invalid after it moved to the background, so the automatic credential cannot be renewed. Switch to the account to restore it, or add a long-lived apiKey");
+    if (t && t.lastError === "key_missing") return L("<b class=\"zu-ah-red\">没有 zcode-api-key</b>：此账号从未在本机用过 ZCode，可点下方按钮按官方方式创建", "<b class=\"zu-ah-red\">No zcode-api-key</b>: this account has never used ZCode on this machine. Use the button below to create one the official way");
+    if (t && t.lastError) return L("<b class=\"zu-ah-red\">自动凭据不可用</b>（", "<b class=\"zu-ah-red\">Automatic credential unavailable</b> (") + ahEsc(t.lastError) + L("）", ")");
+    return L("尚未获取自动凭据：点「自动获取」按官方方式签发", "No automatic credential yet: click Get automatically to issue one the official way");
   }
   function renderKey() {
+    if (!el) return;   // 节点已随关闭摘除
     var a = accountById(pnl.keyId);
-    if (!a) { el.key.innerHTML = '<div class="zu-ahp-empty">账号不存在（可能已被删除）</div>'; return; }
+    if (!a) { el.key.innerHTML = L("<div class=\"zu-ahp-empty\">账号不存在（可能已被删除）</div>", "<div class=\"zu-ahp-empty\">Account not found (it may have been deleted)</div>"); return; }
     var t = a.autoToken;
     var busy = pnl.keyBusy ? " disabled" : "";
     var confirmCreate = pnl.createConfirmAt && Date.now() - pnl.createConfirmAt < 3000;
     el.key.innerHTML =
-      '<div class="zu-ahp-step">「<b>' + ahEsc(ahAccName(a)) + "</b>」的查询凭据" + (a.channelLabel ? ' <span class="zu-ah-dim">· 登录通道 ' + ahEsc(a.channelLabel) + "</span>" : "") + "</div>" +
+      L("<div class=\"zu-ahp-step\">「<b>", "<div class=\"zu-ahp-step\">“<b>") + ahEsc(ahAccName(a)) + L("</b>」的查询凭据", "</b>” query credentials") + (a.channelLabel ? L(" <span class=\"zu-ah-dim\">· 登录通道 ", " <span class=\"zu-ah-dim\">· sign-in channel ") + ahEsc(a.channelLabel) + "</span>" : "") + "</div>" +
       '<div class="zu-ahp-step zu-ahp-keystate">' + keyStateHtml(a) + "</div>" +
-      '<div class="zu-ahp-row" style="margin-bottom:4px"><button type="button" class="fbtn zu-ah-keyauto"' + busy + ">↻ 自动获取（官方方式）</button>" +
+      '<div class="zu-ahp-row" style="margin-bottom:4px"><button type="button" class="fbtn zu-ah-keyauto"' + busy + L(">↻ 自动获取（官方方式）</button>", ">↻ Get automatically (official flow)</button>") +
       (t && t.lastError === "key_missing"
-        ? '<button type="button" class="fbtn zu-ah-keycreate' + (confirmCreate ? " zu-ah-confirm" : "") + '"' + busy + ' title="在该账号下创建一把名为 zcode-api-key 的 Coding Plan key（与 ZCode 官方客户端首次使用时自动创建的完全相同）">' + (confirmCreate ? "确认创建？" : "创建 zcode-api-key") + "</button>"
+        ? '<button type="button" class="fbtn zu-ah-keycreate' + (confirmCreate ? " zu-ah-confirm" : "") + '"' + busy + L(" title=\"在该账号下创建一把名为 zcode-api-key 的 Coding Plan key（与 ZCode 官方客户端首次使用时自动创建的完全相同）\">", " title=\"Create a Coding Plan key named zcode-api-key under this account (identical to the one the official ZCode client creates automatically on first use)\">") + (confirmCreate ? L("确认创建？", "Confirm create?") : L("创建 zcode-api-key", "Create zcode-api-key")) + "</button>"
         : "") +
       "</div>" +
-      '<div class="zu-ahp-step dim">自动凭据只活几小时（官方短时令牌），账号切到后台后可能过期。想长期稳定可补充它自己的 <b>Coding Plan apiKey</b>（bigmodel.cn / z.ai 控制台复制，形如 <code>xxxxxxxx.xxxxxxxxxxxxxxxx</code>）。验证通过后在本机保存，用于向对应供应商查询。</div>' +
-      '<input class="zu-ahp-keyinput" type="password" placeholder="' + (a.hasApiKey ? "已设置手填 key（输入新 key 可替换）" : "粘贴 apiKey（可选）") + '" autocomplete="off">' +
-      '<div class="zu-ahp-row"><button type="button" class="fbtn primary zu-ah-keysave"' + busy + ">保存并验证</button>" +
-      (a.hasApiKey ? '<button type="button" class="fbtn zu-ah-keyclear"' + busy + ">清除</button>" : "") + "</div>";
+      L("<div class=\"zu-ahp-step dim\">自动凭据只活几小时（官方短时令牌），账号切到后台后可能过期。想长期稳定可补充它自己的 <b>Coding Plan apiKey</b>（bigmodel.cn / z.ai 控制台复制，形如 <code>xxxxxxxx.xxxxxxxxxxxxxxxx</code>）。验证通过后在本机保存，用于向对应供应商查询。</div>", "<div class=\"zu-ahp-step dim\">Automatic credentials live only a few hours (official short-lived token) and may expire once the account moves to the background. For a stable long-term option, add the account's own <b>Coding Plan apiKey</b> (copy it from the bigmodel.cn / z.ai console; shaped like <code>xxxxxxxx.xxxxxxxxxxxxxxxx</code>). It is saved on this machine after verification and used to query the matching provider.</div>") +
+      '<input class="zu-ahp-keyinput" type="password" placeholder="' + (a.hasApiKey ? L("已设置手填 key（输入新 key 可替换）", "Manual key set (type a new key to replace)") : L("粘贴 apiKey（可选）", "Paste apiKey (optional)")) + '" autocomplete="off">' +
+      '<div class="zu-ahp-row"><button type="button" class="fbtn primary zu-ah-keysave"' + busy + L(">保存并验证</button>", ">Save & verify</button>") +
+      (a.hasApiKey ? '<button type="button" class="fbtn zu-ah-keyclear"' + busy + L(">清除</button>", ">Clear</button>") : "") + "</div>";
   }
   function openKey(id) {
     pnl.keyId = id; pnl.keySeq++; pnl.keyBusy = false; pnl.keyMsg = ""; pnl.createConfirmAt = 0;
@@ -805,11 +932,11 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     if (!pnl.keyBusy) return;
     pnl.keyBusy = false; pnl.keyMsg = "";
     if (res && res.ok) {
-      pnl.notice = res.message || "完成"; pnl.noticeAt = Date.now();
+      pnl.notice = res.message || L("完成", "Done"); pnl.noticeAt = Date.now();
       pnl.keyId = "";
       showView("list");
     } else {
-      pnl.notice = (res && (res.error || res.message)) || "操作失败"; pnl.noticeAt = Date.now();
+      pnl.notice = (res && (res.error || res.message)) || L("操作失败", "Operation failed"); pnl.noticeAt = Date.now();
       if (pnl.view === "key") { renderKey(); renderMsg(); }
     }
   }
@@ -826,18 +953,19 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     if (pnl.keyBusy) return;
     var input = el.key.querySelector(".zu-ahp-keyinput");
     var v = input ? String(input.value || "").trim() : "";
-    if (!v) { pnl.notice = "请先粘贴 apiKey"; pnl.noticeAt = Date.now(); renderMsg(); if (input) input.focus(); return; }
+    if (!v) { pnl.notice = L("请先粘贴 apiKey", "Paste the apiKey first"); pnl.noticeAt = Date.now(); renderMsg(); if (input) input.focus(); return; }
     if (input) input.value = "";
-    keyOp("account-hub-apikey", { key: v }, "正在保存并验证…");
+    keyOp("account-hub-apikey", { key: v }, L("正在保存并验证…", "Saving and verifying…"));
   }
   /* ---------- head / msg / 视图切换 ---------- */
   function renderHead() {
+    if (!el) return;   // 节点已随关闭摘除
     var f = frame(), v = pnl.view;
     var a = v === "detail" ? accountById(pnl.detailId) : v === "key" ? accountById(pnl.keyId) : null;
     var name = v === "detail" ? (a ? ahAccName(a) : pnl.detailId) : v === "key" ? (a ? ahAccName(a) : pnl.keyId) : "";
-    el.title.textContent = v === "list" ? "账号管家" : v === "detail" ? name + " · 详情" : name + " · 查询凭据";
+    el.title.textContent = v === "list" ? L("账号管家", "Account hub") : v === "detail" ? name + L(" · 详情", " · details") : name + L(" · 查询凭据", " · query credentials");
     var cur = f && f.current;
-    el.sub.textContent = v === "list" ? (cur ? "当前: " + (cur.label || cur.email || "账号") + (cur.channelLabel ? " · " + cur.channelLabel : "") : "未识别当前账号") : "";
+    el.sub.textContent = v === "list" ? (cur ? L("当前: ", "Current: ") + (cur.label || cur.email || L("账号", "Account")) + (cur.channelLabel ? " · " + cur.channelLabel : "") : L("未识别当前账号", "Current account not recognized")) : "";
     el.sub.classList.toggle("zu-ah-hide", v !== "list");
     el.back.classList.toggle("zu-ah-hide", v === "list");
     el.drefresh.classList.toggle("zu-ah-hide", v !== "detail");
@@ -845,16 +973,17 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     el.drefresh.disabled = pnl.detailLoading;
   }
   function renderMsg() {
+    if (!el) return;   // 节点已随关闭摘除
     var f = frame(), text = "";
     if (pnl.notice && Date.now() - pnl.noticeAt < 8000) text = pnl.notice;
     else if (pnl.view === "key" && pnl.keyMsg) text = pnl.keyMsg;
-    else if (pnl.view === "list") text = (f && f.message) || (f && f.refreshing ? "正在刷新各账号额度（联网）…" : "") || "";
+    else if (pnl.view === "list") text = (f && f.message) || (f && f.refreshing ? L("正在刷新各账号额度（联网）…", "Refreshing quota for all accounts (online)…") : "") || "";
     el.msg.textContent = text;
   }
   function notice(text) {
     pnl.notice = text; pnl.noticeAt = Date.now();
     if (pnl.noticeTimer) ahClearDelay(pnl.noticeTimer);
-    pnl.noticeTimer = ahDelay(function () { pnl.noticeTimer = null; if (panelEl.classList.contains("open")) renderMsg(); }, 8100);   // 到点自行重绘，别让过期提示挂着
+    pnl.noticeTimer = ahDelay(function () { pnl.noticeTimer = null; if (panelEl && panelEl.classList.contains("open")) renderMsg(); }, 8100);   // 到点自行重绘，别让过期提示挂着
     renderMsg();
   }
   function showView(view) {
@@ -873,8 +1002,8 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   var ahMounted = false;
   function ahSetMounted(on) {
     if (!on) {
-      if (chip.parentNode) chip.parentNode.removeChild(chip);
-      if (panelEl.classList.contains("open")) togglePanel(false);
+      if (chip && chip.parentNode) chip.parentNode.removeChild(chip);
+      if (panelEl && panelEl.classList.contains("open")) togglePanel(false);
       ahMounted = false;
     }
   }
@@ -891,6 +1020,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     } catch (e) { return null; }
   }
   function ahMount() {
+    if (!chip) return;   // 还没有启用帧：零节点
     var f = frame();
     if (!f || f.enabled === false || f.storageError) { ahSetMounted(false); return; }
     var group = findHeaderGroup();
@@ -917,10 +1047,10 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   }
   /* 面板位置与高度严格按视口剩余空间算（display:none 时 rect 全 0，不能缓存） */
   function positionPanel() {
-    if (!panelEl.classList.contains("open")) return;
+    if (!panelEl || !panelEl.classList.contains("open")) return;
     var cr = typeof chip.getBoundingClientRect === "function" ? chip.getBoundingClientRect() : null;
     if (!cr) return;
-    var w = 380;
+    var w = Math.min(380, window.innerWidth - 16);   // 窄视口不溢出右缘（与 CSS min(380px, calc(100vw - 16px)) 同款）
     var left = Math.max(8, Math.min(cr.right - w, window.innerWidth - w - 8));
     var vh = window.innerHeight, gap = 6, margin = 8;
     var belowTop = cr.bottom + gap;
@@ -938,12 +1068,13 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     mountTimer = ahDelay(function () { mountTimer = null; ahMount(); }, 0);
   }
   var ahLoopTimer = null;
-  function ensureAhLoop() {   // 600ms 对账只在启用后起（React 清节点兜回）；未启用零计时器
-    if (ahLoopTimer || typeof setInterval !== "function") return;
-    ahLoopTimer = setInterval(ahMount, 600);
+  function ensureAhLoop() {   // 600ms 对账只在启用后起（React 清节点兜回）；走可见性门控，窗口隐藏时不查 DOM
+    if (ahLoopTimer) return;
+    ahLoopTimer = createVisibleInterval(ahMount, 600);
   }
 
   function togglePanel(force, restoreFocus) {
+    if (!panelEl) return;
     var open = force !== undefined ? force : !panelEl.classList.contains("open");
     if (open && (!frame() || frame().enabled === false)) return;
     panelEl.classList.toggle("open", open);
@@ -963,11 +1094,6 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     }
   }
 
-  chip.addEventListener("click", function (e) {
-    e.preventDefault();
-    e.stopPropagation();
-    togglePanel(undefined, true);
-  });
   /* 点外面收起：按 composedPath 判定（路径在派发时定格）。按钮处理器会重绘视图内容，被摘掉的节点
    * 再用 contains(target) 判就是 false——详情/返回/切换点完立刻被当成「点在外面」收起，就是这个坑。 */
   function ahClickInsidePanel(ev) {
@@ -1007,7 +1133,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
 
   /* 帧到达：开着时刷新（列表视图整体重绘；凭据页不重绘——保住正在输入的 apiKey）；确认态 3s 过期由渲染驱动 */
   window.__zuAhSubscribe(function () {
-    if (panelEl.classList.contains("open")) {
+    if (panelEl && panelEl.classList.contains("open")) {
       var f = frame();
       if (f && f.message && pnl.notice) pnl.notice = "";   // 帧带了结果文案（如「额度刷新完成」）：立即顶掉「正在刷新…」这类过时提示
       if (pnl.view === "list") renderList();
@@ -1016,9 +1142,9 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   });
   zuAhDispose = function () {
     if (ahLoopTimer !== null) clearInterval(ahLoopTimer);
+    ahLoopTimer = null;
     ahTimers.forEach(ahClearDelay);
-    releaseGlobalListeners();
-    [ahStyle, chip, panelEl].forEach(function (node) { if (node.parentNode) node.parentNode.removeChild(node); });
+    ahReleaseDom();
     ahStore.subs.length = 0;
     pnl.detailLoading = false; pnl.detailSeq++; pnl.keyBusy = false; pnl.keySeq++;
     delete window.__zuAhSubscribe;
@@ -1028,87 +1154,5 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     delete window.__zuAhOpenSettings;
   };
   if (previousFrame) window.__zuAhFrame(previousFrame);
-  /* 启动即拉一次状态帧（主进程泵 dom-ready 后取走排队请求；回执就是帧本身）。
-   * 不落定时器：全量测试断言未启用时零残留计时器；请求排在 __zusagePluginRequests 里不丢。 */
-  try {
-    ahRequest("account-hub-state", {}, function (res) {
-      var fr = res && (res.frame !== undefined ? res.frame : res);
-      if (fr && typeof fr === "object" && fr.enabled !== undefined) window.__zuAhFrame(fr);
-    });
-  } catch (eAhPull) { }
-
-  /* ---------- 面板内点击（委托；骨架常驻，返回/收起等按钮永不重建） ---------- */
-  panelEl.addEventListener("click", function (e) {
-    var btn = e.target.closest && e.target.closest("button");
-    if (!btn || btn.disabled) return;
-    var cls = btn.classList;
-    if (cls.contains("zu-ahp-close")) { togglePanel(false, true); return; }
-    if (cls.contains("zu-ahp-back")) { backToList(); return; }
-    if (cls.contains("zu-ahp-drefresh") || cls.contains("zu-ahp-dretry")) { requestDetail(pnl.detailId, true); return; }
-    if (cls.contains("zu-ahp-refresh")) {
-      btn.disabled = true;
-      notice("正在刷新各账号额度（联网）…");
-      ahDelay(function () { btn.disabled = false; }, 3000);
-      ahRequest("account-hub-refresh", { force: true, retry: true }, function () { btn.disabled = false; });
-      return;
-    }
-    if (cls.contains("zu-ahp-rollback")) {
-      if (Date.now() - pnl.rollConfirmAt >= 3000) {   // 行内二次确认：回滚会重启 ZCode
-        pnl.rollConfirmAt = Date.now();
-        btn.textContent = "确认回滚?"; btn.classList.add("zu-ah-confirm");
-        ahDelay(function () {
-          if (Date.now() - pnl.rollConfirmAt < 3000 || pnl.view !== "list") return;
-          btn.textContent = "回滚"; btn.classList.remove("zu-ah-confirm");
-        }, 3100);
-        return;
-      }
-      pnl.rollConfirmAt = 0;
-      notice("正在回滚到上次切换前的登录态… ZCode 将自动关闭并重启。");
-      requestSwitch("account-hub-rollback", {});
-      return;
-    }
-    if (cls.contains("zu-ahp-settings")) {
-      togglePanel(false);
-      if (typeof window.__zuAhOpenSettings === "function") window.__zuAhOpenSettings();
-      return;
-    }
-    if (cls.contains("zu-ahp-detail-btn")) { openDetail(btn.getAttribute("data-id")); return; }
-    if (cls.contains("zu-ahp-key-btn")) { openKey(btn.getAttribute("data-id")); return; }
-    if (cls.contains("zu-ahp-use")) {
-      var id = btn.getAttribute("data-id");
-      if (pnl.confirmId !== id || Date.now() - pnl.confirmAt >= 3000) {   // 行内二次确认：切换会重启 ZCode
-        pnl.confirmId = id; pnl.confirmAt = Date.now();
-        renderList();
-        ahDelay(function () { if (pnl.view === "list" && panelEl.classList.contains("open")) renderList(); }, 3100);
-        return;
-      }
-      pnl.confirmId = "";
-      var a = accountById(id);
-      notice("切换到「" + ahAccName(a || { id: id }) + "」… ZCode 将自动关闭并重启。");
-      renderList();
-      requestSwitch("account-hub-use", { id: id });
-      return;
-    }
-    if (cls.contains("zu-ah-keyauto")) { keyOp("account-hub-keyauto", {}, "正在按官方方式签发查询凭据…"); return; }
-    if (cls.contains("zu-ah-keycreate")) {
-      if (Date.now() - pnl.createConfirmAt >= 3000) {   // 行内二次确认：对账号的写操作（POST api_keys）
-        pnl.createConfirmAt = Date.now();
-        renderKey();
-        ahDelay(function () { if (pnl.view === "key" && Date.now() - pnl.createConfirmAt >= 3000) renderKey(); }, 3100);
-        return;
-      }
-      pnl.createConfirmAt = 0;
-      keyOp("account-hub-keycreate", {}, "正在创建 zcode-api-key…");
-      return;
-    }
-    if (cls.contains("zu-ah-keysave")) { keySave(); return; }
-    if (cls.contains("zu-ah-keyclear")) { keyOp("account-hub-apikey", { clear: true }, "正在清除…"); return; }
-  });
-  /* 凭据页回车 = 保存并验证 */
-  panelEl.addEventListener("keydown", function (e) {
-    if (e.key === "Enter" && e.target && e.target.classList && e.target.classList.contains("zu-ahp-keyinput")) {
-      e.preventDefault();
-      keySave();
-    }
-  });
+  /* 首帧由主进程在浮层注入后推送（injectOverlay → ahPushFrame）：胶囊不发启动请求，默认关闭零请求（规格 §1）。 */
 })();
