@@ -129,7 +129,7 @@
    * 确定性历史行（[data-zusage-deterministic]，挂在消息流 turn 容器末尾）一并自清。
    * v80：面板（.zusage-panel）挂 body 不随条走，清理选择器单列。 */
   try {
-    document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc,.zusage-rate-tip,.zusage-quota-tip,.zu-quota,.zu-git,.zu-tsb,.zu-compact-btn,.zu-ac-info,.zu-ac-hint,.zu-compact-dlg,.zu-ctx-bkd-tok,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-qd-entry,.zu-qd-entries,#zu-qd-style,.zusage-git-tip,.zusage-panel,.zu-mp-host,.zu-mp-ov,[data-zusage-deterministic],[data-zusage-loading-status],.zu-more-panel,.zu-subrate,.zu-wfrun,.zu-substat,.zu-enhance,.zu-sysm,.zusage-sysmon-tip,.zusage-upd-note-tip,.zu-pico-ov,#zu-pico-style,.zu-smooth-caret,style.zu-caret-style,.zu-ghost-overlay,style.zu-suggest-style,.zu-mascot-stage,style.zu-mascot-style").forEach(function (el) { el.remove(); });
+    document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc,.zusage-rate-tip,.zusage-quota-tip,.zu-quota,.zu-git,.zu-tsb,.zu-compact-btn,.zu-ac-info,.zu-ac-hint,.zu-compact-dlg,.zu-ctx-bkd-tok,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-qd-entry,.zu-qd-entries,#zu-qd-style,.zusage-git-tip,.zusage-panel,.zu-mp-host,.zu-mp-ov,[data-zusage-deterministic],[data-zusage-loading-status],.zu-more-panel,.zu-subrate,.zu-wfrun,.zu-substat,.zu-enhance,.zu-sysm,.zusage-sysmon-tip,.zusage-upd-note-tip,.zu-pico-ov,#zu-pico-style,.zu-smooth-caret,style.zu-caret-style,.zu-ghost-overlay,style.zu-suggest-style,.zu-mascot-stage,style.zu-mascot-style").forEach(function (el) { el.remove(); });
   } catch (e) { }
   /* v500：资源中心旧代顶栏 / Tooltip / 菜单 / 补丁样式自清（另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-rc-root,.zu-rc-tip,.zu-rc-menu,.zu-patch-style,.zu-perf-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
@@ -1464,7 +1464,7 @@ var ZU_TOKENS = {
  * 资源中心根；挂在宿主 DOM 里的 chip、气泡与增强元素。新增 body 级浮层根时与 no-drag 规则、启动自清三处同步。 */
 var ZU_UI_ROOTS = [
   ".zusage-root",
-  ".zusage-panel", ".zu-settings", ".zu-more-panel", ".zu-mp-ov", ".zu-mp-host", ".zu-compact-dlg", ".zu-rot-pk-dlg", ".zu-qd-dlg", ".zusage-exc", ".zu-pico-ov",
+  ".zusage-panel", ".zu-settings", ".zu-more-panel", ".zu-mp-ov", ".zu-mp-host", ".zu-compact-dlg", ".zu-rot-pk-dlg", ".zu-qd-dlg", ".zu-ud-dlg", ".zusage-exc", ".zu-pico-ov",
   ".tip", ".zusage-tip-root", ".zu-sv-portal", ".zu-rc-tip",
   ".zu-rc-root", ".zu-rc-menu",
   ".zu-quota", ".zu-git", ".zu-tsb", ".zu-ctxrst", ".zu-enhance", ".zu-ctxpct", ".zu-sysm",
@@ -11302,7 +11302,7 @@ var ZU_PERF_DOM_RING_MAX = 8;
 var ZU_PERF_TASK_RING_MAX = 1440;
 var ZU_PERF_ERR_LIMIT = 50;             /* 错误熔断：计满自停（上游 ERR_LIMIT 同款） */
 var ZU_PERF_ANCHOR_JUMP_PX = 96;        /* 锚点异常位移阈值（默认关） */
-var ZU_PERF_OWN_UI_SEL = ".zusage-root,.zusage-tip-root,.zusage-panel,.zu-mp-host,.zu-mp-ov,.zu-more-panel,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-qd-entries,[class*=\"zu-rc-\"]";
+var ZU_PERF_OWN_UI_SEL = ".zusage-root,.zusage-tip-root,.zusage-panel,.zu-mp-host,.zu-mp-ov,.zu-more-panel,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-qd-entries,[class*=\"zu-rc-\"]";
 var ZU_PERF_OBS_KEYS = ["frame", "longtask", "laf", "lafCtx", "dom", "scroll", "input", "session", "older", "switch", "pane", "browser", "internal", "timer", "anchor"];
 var ZU_PERF_OBS_DEFAULT = { frame: 1, longtask: 1, laf: 1, lafCtx: 1, dom: 1, scroll: 1, input: 1, session: 1, older: 1, switch: 1, pane: 1, browser: 1, internal: 1, timer: 0, anchor: 0 };
 /* FRAME_TIERS 六档文案（phase0/05 §1.2 原文阈值；档位只定文案，染色走 warnMs/badMs 统一阈值） */
@@ -29957,6 +29957,1846 @@ function zuRcTopMenuKey(e) {
     zuTbrSync();   // 首拍：热重载重注入后立即补一次
     zuTbrArm();
   }
+  /* ---------- 统计详情中心 · 纯逻辑分片（specs/usage-detail-query.md §1.1/§3/§6/§7、usage-detail-center.md §1.2/§2.3） ----------
+   * 顶层零副作用：只定义常量与纯函数，不触 DOM、不挂监听、不调用其它分片（resource-center 接口规格 §B.1 同款纪律）。
+   * DOM / 生命周期在 05-usage-detail-dialog.js（UI 路），四卡入口在 07 分片；函数名与签名是 UI 路的固定契约。
+   * 不变量：校验不过一律返回 null / bad_output（fail-closed），不修正、不猜测；缺失与真实 0 严格区分交给消费端。 */
+  var ZU_UD_VIEWS = ["overview", "requests", "models", "sessions", "projects", "cost", "turns"];
+  var ZU_UD_SCOPES = ["turn", "session", "today", "project", "all_projects"];
+  var ZU_UD_STATUSES = ["ready", "partial", "empty", "unavailable", "error"];
+  var ZU_UD_SORTS = { overview: [], requests: ["time_desc", "token_desc"], models: ["token_desc", "requests_desc"], sessions: ["token_desc", "requests_desc", "last_desc"], projects: ["token_desc", "requests_desc"], cost: ["token_desc"], turns: ["time_desc"] };
+  var ZU_UD_LIMITS = [20, 50, 100];
+  var ZU_UD_SID_RE = /^[A-Za-z0-9_-]{1,120}$/;
+  var ZU_UD_CTRL_RE = /[\u0000-\u001f\u007f]/g;
+  function zuUdIsObj(v) { return !!v && typeof v === "object" && !Array.isArray(v); }
+  function zuUdIsFiniteNum(v) { return typeof v === "number" && isFinite(v); }
+  function zuUdCleanText(v) { return typeof v === "string" ? v.replace(ZU_UD_CTRL_RE, "").trim() : ""; }
+  /* UTF-8 字节数（与主进程 Buffer.byteLength(s,"utf8") 同口径，A09-F4）：纯 JS 逐字符计数，
+   * 不依赖 TextEncoder / Buffer（core 顶层零副作用，页面与 VM 沙箱通用）。孤立代理按 3 字节计——
+   * Node 编码器对无效序列（含孤立代理）写 U+FFFD（3 字节），口径一致；合法代理对 = 1 个 4 字节码点。 */
+  function zuUdUtf8Len(s) {
+    var n = 0, c, d;
+    for (var i = 0; i < s.length; i++) {
+      c = s.charCodeAt(i);
+      if (c < 0x80) n += 1;
+      else if (c < 0x800) n += 2;
+      else if (c >= 0xd800 && c <= 0xdbff) {
+        d = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+        if (d >= 0xdc00 && d <= 0xdfff) { n += 4; i++; } else n += 3;
+      } else n += 3;
+    }
+    return n;
+  }
+  function zuUdCapability(capFrame) {   // 能力帧带 usageDetail:true → true；缺标记 = 旧主进程（点击不发请求）
+    return !!(zuUdIsObj(capFrame) && capFrame.usageDetail === true);
+  }
+  /* 筛选规范化（页缓存键用）：去 undefined/null 键、数值取整（Math.round）、q 去首尾空白（并去控制字符）；
+   * 非法（类型错、≤0、倒置、超长）返回 null。跨度 >366 天不在此拒——主进程/Python 侧 clamp + range_clamped。 */
+  function zuUdNormFilters(filters) {
+    if (!zuUdIsObj(filters)) return null;
+    var parts = [];
+    var from = filters.fromMs, to = filters.toMs;
+    if (from != null) { if (typeof from !== "number" || !isFinite(from)) return null; from = Math.round(from); if (from <= 0) return null; }
+    if (to != null) { if (typeof to !== "number" || !isFinite(to)) return null; to = Math.round(to); if (to <= 0) return null; }
+    if (from != null && to != null && from >= to) return null;
+    if (from != null) parts.push("from:" + from);
+    if (to != null) parts.push("to:" + to);
+    var q = zuUdCleanText(filters.q);
+    if (q.length > 120) return null;
+    if (q) parts.push("q:" + JSON.stringify(q));
+    var model = zuUdCleanText(filters.model);
+    if (model.length > 120) return null;
+    if (model) parts.push("model:" + JSON.stringify(model));
+    if (filters.sort != null && filters.sort !== "") {
+      if (typeof filters.sort !== "string") return null;
+      parts.push("sort:" + filters.sort);
+    }
+    return parts.join("&");
+  }
+  function zuUdNormScope(scope) {   // → 规范 scope 对象或 null（scope 内部键逐键收窄，与主进程同款规则）
+    if (!zuUdIsObj(scope)) return null;
+    var kind = typeof scope.kind === "string" ? scope.kind : "";
+    if (ZU_UD_SCOPES.indexOf(kind) < 0) return null;
+    var sid = zuUdCleanText(scope.sessionId);
+    if ((kind === "turn" || kind === "session") ? !ZU_UD_SID_RE.test(sid) : sid !== "") return null;
+    var dir = zuUdCleanText(scope.directory);
+    if (dir ? kind !== "project" || zuUdUtf8Len(dir) > 1024 : kind === "project") return null;   // 1024 UTF-8 字节，与主进程/规格 §10 同口径（A09-F4：512 字符帽对 CJK 过松，会主进程 bad_request 而本地放行）
+    var pid = zuUdCleanText(scope.projectId);
+    if (pid && (kind !== "project" || pid.length > 120)) return null;
+    var out = { kind: kind };
+    if (sid) out.sessionId = sid;
+    if (dir) out.directory = dir;
+    if (pid) out.projectId = pid;
+    if (kind === "turn" && zuUdIsFiniteNum(scope.turnEndedMs) && scope.turnEndedMs > 0) out.turnEndedMs = Math.floor(scope.turnEndedMs);
+    return out;
+  }
+  /* 构造规格请求对象（usage-detail-query.md §1.1）；任一非法 → null。requestId = "zusage-<gen>-<seq>"，
+   * 回包以 requestId 尾段 '-'+seq 双匹配拒旧（center 规格 §2.3 会话令牌）。 */
+  function zuUdBuildRequest(gen, seq, view, scope, filters, limit, cursor) {
+    if (!zuUdIsFiniteNum(gen) || gen <= 0 || !zuUdIsFiniteNum(seq) || seq <= 0) return null;
+    if (ZU_UD_VIEWS.indexOf(view) < 0) return null;
+    var scopeNorm = zuUdNormScope(scope);
+    if (!scopeNorm) return null;
+    if (!zuUdIsObj(filters)) filters = {};
+    var sort = filters.sort != null && filters.sort !== "" ? filters.sort : "";
+    if (sort && (typeof sort !== "string" || ZU_UD_SORTS[view].indexOf(sort) < 0)) return null;
+    var filtersNorm = zuUdNormFilters(filters);
+    if (filtersNorm === null) return null;
+    var filtersOut = {};
+    if (filters.fromMs != null) filtersOut.fromMs = Math.round(filters.fromMs);
+    if (filters.toMs != null) filtersOut.toMs = Math.round(filters.toMs);
+    if (zuUdCleanText(filters.q)) filtersOut.q = zuUdCleanText(filters.q);
+    if (zuUdCleanText(filters.model)) filtersOut.model = zuUdCleanText(filters.model);
+    if (sort) filtersOut.sort = sort;
+    if (ZU_UD_LIMITS.indexOf(limit) < 0) return null;
+    if (cursor != null && (typeof cursor !== "string" || cursor.length > 256)) return null;
+    return {
+      v: 1,
+      action: "usage-detail-" + view,
+      requestId: "zusage-" + gen + "-" + seq,
+      view: view,   // 规格修订 v2：视图放进请求体，主进程校验 body.view === action 后缀
+      scope: scopeNorm,
+      filters: filtersOut,
+      limit: limit,
+      cursor: cursor == null ? null : cursor
+    };
+  }
+  /* 回包信封校验（usage-detail-query.md §6/§7 + 修订 v2）：结构不符一律 {ok:false, reason:"bad_output"}；
+   * requestId 绑定 seq；gen 在场时升级为 "zusage-<gen>-<seq>" 全等匹配（A09-F5：热重载换代后旧代际
+   * 同 seq 的迟到回包也拒），gen 缺席保持尾段匹配（兼容 UI 路既有调用）；view / scopeKey 相符——
+   * 不匹配即视为旧回包或异源回包丢弃（center 规格 §2.3）。
+   * 主进程合成短回执（{id, ok:false, status, reason}，无 v/requestId/items）原样直通（A04 §6-1）：
+   * 返回 {ok:false, reason, status, data:null} 保留 §7 枚举，不压成 bad_output 丢 busy/timeout 等可重试原因；
+   * status 不在枚举（含主进程 "bad_request"）或 reason 非字符串仍按 bad_output 拒。 */
+  function zuUdValidateEnvelope(obj, seq, view, scopeKey, gen) {
+    if (zuUdIsObj(obj) && obj.ok === false && obj.v === undefined && obj.requestId === undefined && obj.items === undefined
+        && (obj.status === "bad_request" || ZU_UD_STATUSES.indexOf(obj.status) >= 0) && typeof obj.reason === "string") {
+      return { ok: false, reason: obj.reason, status: obj.status, data: null };
+    }
+    if (!zuUdIsObj(obj) || obj.v !== 1 || typeof obj.ok !== "boolean") return { ok: false, reason: "bad_output", data: null };
+    if (ZU_UD_STATUSES.indexOf(obj.status) < 0) return { ok: false, reason: "bad_output", data: null };
+    if (typeof obj.requestId !== "string" || !zuUdIsFiniteNum(seq)) return { ok: false, reason: "bad_output", data: null };
+    if (((zuUdIsFiniteNum(gen) && gen > 0) ? obj.requestId !== "zusage-" + gen + "-" + seq
+                                           : obj.requestId.slice(-("-" + seq).length) !== "-" + seq)) return { ok: false, reason: "bad_output", data: null };
+    if (obj.view !== view || obj.scopeKey !== scopeKey) return { ok: false, reason: "bad_output", data: null };
+    if (!Array.isArray(obj.items) || !(obj.nextCursor === undefined || obj.nextCursor === null || typeof obj.nextCursor === "string")) return { ok: false, reason: "bad_output", data: null };   // nextCursor 是不透明游标串（Python 侧结构 {tv,key,f,endMs,turnId}），只认字符串；修订 v2 允许 empty 态省略键——缺键视同 null（A04 §6-2）
+    if (!zuUdIsFiniteNum(obj.asOfMs)) return { ok: false, reason: "bad_output", data: null };
+    if (obj.dataTimeRange != null && !(zuUdIsObj(obj.dataTimeRange) && zuUdIsFiniteNum(obj.dataTimeRange.fromMs) && zuUdIsFiniteNum(obj.dataTimeRange.toMs))) return { ok: false, reason: "bad_output", data: null };
+    if (obj.coverage != null && !(zuUdIsObj(obj.coverage) && zuUdIsFiniteNum(obj.coverage.firstMs) && zuUdIsFiniteNum(obj.coverage.lastMs))) return { ok: false, reason: "bad_output", data: null };
+    if (obj.totalCount != null && !zuUdIsFiniteNum(obj.totalCount)) return { ok: false, reason: "bad_output", data: null };
+    if (obj.warnings != null && (!Array.isArray(obj.warnings) || obj.warnings.some((w) => typeof w !== "string"))) return { ok: false, reason: "bad_output", data: null };   // warnings 全枚举由文案表「认」，未知枚举回通用文案、不整包拒
+    return { ok: true, reason: null, data: obj };
+  }
+  /* 会话令牌（center 规格 §2.3）：打开 / 切页签 / 改 scope / 改筛选 / 关闭各自 next()；
+   * reset() 用于切会话失效——同样递增（绝不归零：归零后旧 seq 会被 next() 重新配上，拒旧开洞）。 */
+  function zuUdCreateSession() {
+    var n = 0;
+    return {
+      next: function () { n += 1; return n; },
+      current: function () { return n; },
+      stale: function (seq) { return seq !== n; },
+      reset: function () { n += 1; return n; }
+    };
+  }
+  /* 页缓存 LRU（center 规格 §2.3：≤max 页，弹框关闭全清；不接 model_usage 水位体系）。 */
+  function zuUdCreatePageCache(max) {
+    var cap = zuUdIsFiniteNum(max) && max > 0 ? max : 12;
+    var map = new Map();   // 插入序 = 新近序：get 重插提新，put 淘汰最老
+    return {
+      get: function (key) {
+        if (!map.has(key)) return undefined;
+        var v = map.get(key);
+        map.delete(key);
+        map.set(key, v);
+        return v;
+      },
+      put: function (key, value) {
+        if (map.has(key)) map.delete(key);
+        map.set(key, value);
+        while (map.size > cap) {
+          var oldest = map.keys().next().value;
+          map.delete(oldest);
+        }
+      },
+      clear: function () { map.clear(); },
+      get size() { return map.size; }
+    };
+  }
+  /* 页缓存键（usage-detail-query.md §8）：(scopeKey|view|filters 规范串|sort|cursor)，JSON 数组串避免分隔符歧义。
+   * cursor 是不透明游标串（Python 侧结构 {tv,key,f,endMs,turnId}，f=hash(view+scope+filters(含 endMs)+sort+limit)，
+   * 不含 pricing/fx 版本——规格修订 v2）；缓存键只把它当字符串，不解析。 */
+  function zuUdCacheKey(scopeKey, view, filtersNorm, sort, cursor) {
+    return JSON.stringify([scopeKey == null ? "" : scopeKey, view == null ? "" : view, filtersNorm == null ? "" : filtersNorm, sort == null ? "" : sort, cursor == null ? "" : cursor]);
+  }
+  /* reason 枚举 → 文案（usage-detail-query.md §7 + 规格修订 v2 错误枚举修正）；未知枚举回通用文案，
+   * 不复述后端任意文本。disabled 已删（无产生者）；restart_required 仅由渲染端在能力帧缺 usageDetail
+   * 时本地合成（请求都不发出），主进程与 Python 均不产；bad_request 主进程与 Python 都可能产。 */
+  var ZU_UD_REASON_TEXTS = {
+    unsupported_host: ["统计详情不支持当前宿主", "Usage details are not supported in this host"],
+    remote_scope: ["远程会话不支持本地统计详情", "Remote sessions can't use local usage details"],
+    db_missing: ["未找到本地用量数据库", "Local usage database not found"],
+    restart_required: ["统计详情需完全重启 ZCode 后可用", "Fully restart ZCode to enable usage details"],
+    cursor_stale: ["筛选已变化，游标失效；请回到第一页", "Filters changed and the page cursor expired; go back to page 1"],
+    bad_request: ["请求参数不合法", "Invalid request parameters"],
+    scope_unknown: ["该会话 / 项目不在本地库中", "The session or project is not in the local database"],
+    scope_mismatch: ["数据范围不匹配，已丢弃该回包", "Scope mismatch; the reply was dropped"],
+    timeout: ["查询超时（本地库过大或正忙）", "Query timed out (large or busy local database)"],
+    too_large: ["结果过大，已放弃", "Result too large; abandoned"],
+    spawn_failed: ["无法启动本地查询进程", "Failed to start the local query process"],
+    bad_output: ["查询返回了无法解析的结果", "The query returned an unparsable result"],
+    busy: ["已放弃较早的查询（每窗最多 2 条在途）", "Earlier query dropped (max 2 in flight per window)"],   // 修订 v2：无取消通道，不写「已取消」（A04 §6-3）
+    internal: ["内部错误", "Internal error"]
+  };
+  function zuUdReasonText(reason, L) {
+    var t = ZU_UD_REASON_TEXTS[reason];
+    var zh = t ? t[0] : "暂不可用", en = t ? t[1] : "Temporarily unavailable";
+    return typeof L === "function" ? L(zh, en) : zh;
+  }
+  /* warnings 枚举 → 文案（usage-detail-query.md §6 全枚举）；未知枚举回通用文案。规格修订 v2 的
+   * warnings → status 映射由 Python/弹框侧承载：数据完整性类（groups_truncated / unlinked_sessions /
+   * partial_sessions / turn_fallback）→ partial，展示质量类（range_clamped / cost_fuzzy /
+   * index_unknown_fullscan）→ ready + 注记条；partial_sessions 可能被 Python 删除，保留文案无妨。 */
+  var ZU_UD_WARNING_TEXTS = {
+    range_clamped: ["时间范围超出上限，已截取最近 366 天", "Range capped to the last 366 days"],
+    groups_truncated: ["分组过多，已显示前一部分", "Too many groups; showing the first portion only"],
+    unlinked_sessions: ["部分会话未关联到项目，已单列未归属", "Some sessions have no project and are listed as unassigned"],
+    turn_fallback: ["该轮仍在进行中，按回退口径统计", "The turn is still running; fallback accounting used"],
+    cost_fuzzy: ["部分模型按近似牌价估算", "Some models priced with approximate rates"],
+    partial_sessions: ["部分数据源缺失，统计不完整", "Some data sources missing; totals are partial"],
+    index_unknown_fullscan: ["数据量较大，查询可能较慢", "Large dataset; the query may be slow"]
+  };
+  function zuUdWarningText(code, L) {
+    var t = ZU_UD_WARNING_TEXTS[code];
+    var zh = t ? t[0] : "有需要注意的提示", en = t ? t[1] : "A notice is available";
+    return typeof L === "function" ? L(zh, en) : zh;
+  }
+  /* ---------- 统计详情中心 · 弹框门面（specs/usage-detail-center.md §1–§4、usage-detail-query.md §6/§7；v2 修订） ----------
+   * 文档级单例弹框 .zu-ud-dlg 挂 body（不在宿主 hover-card 子树里）。入口按钮在 07 分片四卡（另一分片），
+   * 经 window.__zusageUsageDetail.open(scopeKind, scope, triggerEl) 打开（close / isOpen 同面）。
+   * 纯逻辑（ZU_UD_VIEWS / ZU_UD_SCOPES / 请求构造 / 信封校验 / seq 会话 / 页缓存 / reason、warnings 枚举文案）
+   * 在 05-usage-detail-core.js（同 IIFE 内声明，按固定契约按名直调；缺席时降级「需完全重启」壳，不发请求）。
+   * 转义：本分片是进程级（07 实例闭包的 ttEsc/escAttr 不可达），全部动态字符串经 textContent/setAttribute
+   * 写入、不拼 HTML（额度明细弹框 v514 同款纪律，DOM API 本身等价转义）；reason/warnings 只经
+   * zuUdReasonText / zuUdWarningText 枚举映射，未知枚举走通用文案，绝不复述后端任意文本。
+   * 修订要点（P3 规格 v2）：ZU_UD_VIEWS 含第七视图 turns（会话页签行内展开的查询视图，不是页签）；
+   * 传输没有 cancel 通道——「拒旧」= seq 令牌 + 每窗 ≤2 条并发挤杀 + 20s kill 兜底，文案写「已放弃较早的查询」；
+   * 空态信封省略 dataTimeRange/coverage/nextCursor，渲染端按缺键显 —，不把 undefined 当 0；
+   * index_unknown_fullscan 注记每个打开周期至多显示一次。
+   * 监听预算：仅文档级 keydown 一枚（open 挂 / close 摘）+ 打开期间一个 pane 归属 MutationObserver
+   * （切会话失效：data-session-id / 工作区身份变化 → seq 递增 + 页缓存全清 + 各页签转 unavailable/scope_mismatch）；
+   * 无 scroll/resize 监听（窄宽走 CSS 容器查询）；关闭态零查询、零定时器、零监听。
+   * 顶层只有 var/function 声明；唯一顶层副作用是带 try 守卫的 window.__zusageUsageDetail 挂载
+   * （00-boot-state-i18n.js 顶层挂 __zusageOverlay 同款；热重载旧代经 stale() 自卫）。 */
+
+  /* ---------- 模块级状态（zuUd 前缀防碰撞；固定契约符号只引用不重声明） ---------- */
+  var zuUdStyleEl = null;
+  var zuUdRoot = null, zuUdCard = null, zuUdRefs = null;
+  var zuUdOpen = false, zuUdKind = "today", zuUdScope = null;
+  var zuUdOpener = null, zuUdTipRoot = null, zuUdPaneRoot = null, zuUdPaneKey = "";
+  var zuUdSess = null;          /* zuUdCreateSession()：seq 会话令牌（打开/切页签/改筛选排序/换会话/关闭各自递增） */
+  var zuUdTab = "overview";
+  var zuUdTabs = null;          /* view -> 每页签独立六态状态 */
+  var zuUdCache = null;         /* zuUdCreatePageCache(12)：LRU 页缓存，键 = scopeKey|view|filters 规范串|sort|cursor */
+  var zuUdScopeKey = null;      /* 首个成功回包采纳主进程规范化 scopeKey，此后不匹配即丢弃（scope_mismatch） */
+  var zuUdTurns = null;         /* 会话页签行内展开：{sid, st, reason, warnings, items, nextCursor, stack, loading} */
+  var zuUdExp = null;           /* 模型页 provider 子行展开：{key}（进状态，防迟到回包重绘丢失） */
+  var zuUdDebounce = 0, zuUdKeyBound = false, zuUdMo = null;
+  var zuUdPending = {};         /* requestId -> 12s 兜底 timer（结算/关闭即 clearTimeout + unref） */
+  var zuUdIdxNoteShown = false; /* index_unknown_fullscan 每打开周期至多显示一次 */
+
+  var ZU_UD_LIMIT = 50;         /* 行级分页默认页大小（枚举 {20,50,100}，首版 UI 固定 50） */
+  var ZU_UD_REQ_MS = 12000;     /* 渲染端超时兜底（短于主进程 20s kill；结算 clearTimeout + unref） */
+  var ZU_UD_SORTS = {
+    overview: [],
+    requests: ["time_desc", "token_desc"],
+    models: ["token_desc", "requests_desc"],
+    sessions: ["token_desc", "requests_desc", "last_desc"],
+    projects: ["token_desc", "requests_desc"],
+    cost: ["token_desc"],
+    turns: ["time_desc"]
+  };
+  var ZU_UD_TABS = [
+    { id: "overview", zh: "总览", en: "Overview" },
+    { id: "requests", zh: "请求", en: "Requests" },
+    { id: "models", zh: "模型", en: "Models" },
+    { id: "sessions", zh: "会话", en: "Sessions" },
+    { id: "projects", zh: "项目", en: "Projects" },
+    { id: "cost", zh: "费用", en: "Cost" }
+  ];
+  var ZU_UD_KIND_TITLES = [
+    ["turn", "本轮", "This turn"], ["session", "本会话", "This session"], ["today", "今日", "Today"],
+    ["project", "当前项目", "Current project"], ["all_projects", "全部项目", "All projects"]
+  ];
+
+  /* ---------- 小助手（document/L/state/FATAL 全部守卫，切片沙箱可安全求值） ---------- */
+  function zuUdL(zh, en) { return typeof L === "function" ? L(zh, en) : zh; }
+  function zuUdDoc() { return typeof document !== "undefined" ? document : null; }
+  function zuUdFail(where, e) {
+    try { if (typeof FATAL !== "undefined" && FATAL) FATAL.usageDetailErr = where + ": " + String((e && e.message) || e); } catch (e2) { }
+  }
+  function zuUdEl(tag, cls, text) {
+    var el = zuUdDoc().createElement(tag);
+    if (cls) el.className = cls;
+    if (text !== undefined && text !== null) el.textContent = text;
+    return el;
+  }
+  function zuUdIcon(name, size) {
+    var wrap = zuUdEl("span");
+    /* 统一图标工厂（specs/ui-design-system.md §5）：本分片不新增 inline-svg 指纹；
+     * 切片沙箱里工厂缺席时留空占位（真机与拼接产物里工厂恒在） */
+    wrap.innerHTML = typeof zuIcon === "function" ? zuIcon(name, size) : "";
+    return wrap.firstChild || wrap;
+  }
+  function zuUdViews() { try { return ZU_UD_VIEWS; } catch (e) { return ["overview", "requests", "models", "sessions", "projects", "cost", "turns"]; } }
+  function zuUdScopes() { try { return ZU_UD_SCOPES; } catch (e) { return ["turn", "session", "today", "project", "all_projects"]; } }
+  function zuUdCoreReady() {
+    return typeof zuUdNormFilters === "function" && typeof zuUdBuildRequest === "function" &&
+      typeof zuUdValidateEnvelope === "function" && typeof zuUdCreateSession === "function" &&
+      typeof zuUdCreatePageCache === "function" && typeof zuUdCacheKey === "function";
+  }
+  /* 能力帧：与 quotaDetail 同位（inject-main 能力帧随插件状态推送）；旧主进程无 usageDetail 标记 =
+   * 渲染端合成 restart_required（请求都不发，v2：错误枚举里没有该值）。兼容 boolean true 与
+   * {supported:true} 两种帧形态，归一后交给 core 的 zuUdCapability 裁决。 */
+  function zuUdCapsOn() {
+    var raw = null;
+    try {
+      if (typeof window !== "undefined" && window.__zusagePluginState && typeof window.__zusagePluginState === "object") raw = window.__zusagePluginState.usageDetail;
+    } catch (e) { }
+    var norm = raw === true || !!(raw && typeof raw === "object" && raw.supported === true);
+    if (typeof zuUdCapability !== "function") return false;
+    try { return zuUdCapability({ usageDetail: norm }) === true; } catch (e) { return false; }
+  }
+  function zuUdLangZh() { return zuUdL("zh", "en") === "zh"; }
+  function zuUdCnNum() {
+    try { if (typeof state === "object" && state) return state.cnNum !== 0; } catch (e) { }
+    return true;
+  }
+  function zuUdCostOn() {
+    try { if (typeof state === "object" && state && state.cost === 0) return false; } catch (e) { }
+    return true;
+  }
+  function zuUdTrim(v, cap) {
+    var s = typeof v === "string" ? v : "";
+    if (/[\x00-\x1f\x7f]/.test(s)) s = s.replace(/[\x00-\x1f\x7f]/g, "");
+    s = s.trim();
+    return s.slice(0, cap || 200);
+  }
+  function zuUdIsMs(v) { return typeof v === "number" && isFinite(v) && v > 0; }
+  function zuUdNum(v) { return typeof v === "number" && isFinite(v) ? zuNumScale(v, zuUdLangZh() && zuUdCnNum() ? "cn" : "kmb") : "—"; }
+  function zuUdRaw(v) { return typeof v === "number" && isFinite(v) ? String(Math.round(v)) : "—"; }
+  function zuUdMoney(v) {
+    var rate = 0;
+    try { if (typeof state === "object" && state && isFinite(state.fxRate)) rate = state.fxRate; } catch (e) { }
+    /* 价表失败/缺键显 —（guard:"dash"），真实 0 照常显示 ¥0.00/$0.00（缺数据显示 —、真实 0 显 0） */
+    return zuMoney(v, rate, { guard: "dash" });
+  }
+  function zuUdStamp(ms, timeOnly) {
+    var s = zuStampValid(ms);
+    if (!s) return "—";
+    return timeOnly ? s.slice(11) : s.slice(5, 16);
+  }
+  function zuUdClearTimer() {
+    if (zuUdDebounce) { try { clearTimeout(zuUdDebounce); } catch (e) { } zuUdDebounce = 0; }
+    var k;
+    for (k in zuUdPending) {
+      if (Object.prototype.hasOwnProperty.call(zuUdPending, k)) {
+        try { clearTimeout(zuUdPending[k]); } catch (e2) { }
+        delete zuUdPending[k];
+      }
+    }
+  }
+  function zuUdUnref(t) { try { if (t && typeof t.unref === "function") t.unref(); } catch (e) { } }
+
+  /* ---------- 每页签独立六态状态 ---------- */
+  function zuUdTabInit(view) {
+    var sorts = ZU_UD_SORTS[view] || [];
+    var t = {
+      view: view, st: "loading", reason: null, warnings: [], items: [],
+      nextCursor: null, stack: [], totalCount: null, asOfMs: null,
+      coverage: null, meta: null, rangeTotal: null,
+      q: "", sort: sorts[0] || "", range: "7d", customFrom: null, customTo: null, loading: false,
+      fromMs: null, toMs: null
+    };
+    zuUdResolveRange(t);                                       /* F1①：打开时解析一次并冻结时间窗 */
+    return t;
+  }
+  function zuUdTabsReset() {
+    var defs = zuUdViews(), o = {}, i;
+    for (i = 0; i < defs.length; i++) { if (defs[i] !== "turns") o[defs[i]] = zuUdTabInit(defs[i]); }
+    zuUdTabs = o;
+  }
+  function zuUdTabState(view) {
+    if (!zuUdTabs) zuUdTabsReset();
+    if (!zuUdTabs[view]) zuUdTabs[view] = zuUdTabInit(view);
+    return zuUdTabs[view];
+  }
+
+  /* ---------- 请求组装 ---------- */
+  function zuUdScopePayload(kindOverride, sidOverride) {
+    var k = kindOverride || zuUdKind, s = zuUdScope || {};
+    var sid = zuUdTrim(sidOverride !== undefined ? sidOverride : (s.sessionId || ""), 120);
+    if (k !== "turn" && k !== "session") sid = "";           /* 非 turn/session scope 时 sessionId 必须为空 */
+    return {
+      kind: k,
+      sessionId: sid,
+      directory: k === "project" ? zuUdTrim(s.directory || "", 200) : "",
+      projectId: k === "project" ? zuUdTrim(s.projectId || "", 120) : "",
+      turnEndedMs: (k === "turn" && zuUdIsMs(s.turnEndedMs)) ? s.turnEndedMs : null
+    };
+  }
+  /* 解析时间范围并冻结进页签状态（Review F1①）：只在页签初始化 / 用户改范围时求值一次 Date.now()，
+   * 之后 filters 每次读同一窗口——页缓存键（含 fromMs/toMs 规范串）在翻页期间恒定，上一页才能命中缓存 */
+  function zuUdResolveRange(t) {
+    if (t.range === "custom" && zuUdIsMs(t.customFrom) && zuUdIsMs(t.customTo) && t.customFrom < t.customTo) {
+      t.fromMs = t.customFrom;
+      t.toMs = t.customTo;
+      return;
+    }
+    var days = t.range === "30d" ? 30 : (t.range === "90d" ? 90 : 7);
+    var to = Date.now();
+    t.toMs = to;
+    t.fromMs = to - days * 86400000;
+  }
+  /* 预期 scopeKey：主进程冷接线 usageDetailScopeKey 同款确定格式（local:<kind>:<sid|directory|>），
+   * 渲染端本地计算、逐回包严格相等校验（usage-detail-query.md §1.2「渲染端不匹配即丢弃」） */
+  function zuUdExpectedScopeKey(kindOverride, sidOverride) {
+    var sp = zuUdScopePayload(kindOverride, sidOverride);
+    return "local:" + sp.kind + ":" + (sp.sessionId || sp.directory || "");
+  }
+  function zuUdFiltersOf(view) {
+    var t = zuUdTabState(view);
+    var scoped = zuUdKind === "turn" || zuUdKind === "session";   /* turn/session 忽略时间范围（范围控件隐藏） */
+    /* sort 只在 core 白名单内发送（overview 白名单为空 → 空串缺席，zuUdBuildRequest 才不拒） */
+    var f = { fromMs: null, toMs: null, q: "", model: "", sort: (ZU_UD_SORTS[view] || []).indexOf(t.sort) >= 0 ? t.sort : "" };
+    if (!scoped) { f.fromMs = t.fromMs; f.toMs = t.toMs; }       /* F1①：读冻结窗口，翻页期间缓存键恒定 */
+    if (view === "requests" || view === "models") f.q = zuUdTrim(t.q, 120);
+    return f;
+  }
+
+  /* ---------- 页缓存与取数 ---------- */
+  function zuUdCacheGet(view, filters, cursor) {
+    if (!zuUdScopeKey || !zuUdCache) return null;
+    var norm = null;
+    try { norm = zuUdNormFilters(filters); } catch (e) { return null; }
+    if (norm === null) return null;                              /* 规范串可为空串（全缺省筛选），只拒 null */
+    try { return zuUdCache.get(zuUdCacheKey(zuUdScopeKey, view, norm, filters.sort, cursor || null)) || null; } catch (e2) { return null; }
+  }
+  function zuUdCachePut(view, filters, cursor, data) {
+    if (!zuUdScopeKey || !zuUdCache) return;
+    var norm = null;
+    try { norm = zuUdNormFilters(filters); } catch (e) { return; }
+    if (norm === null) return;
+    try { zuUdCache.put(zuUdCacheKey(zuUdScopeKey, view, norm, filters.sort, cursor || null), data); } catch (e2) { }
+  }
+  /* 渲染端采纳：缓存命中与回包共用一条路（append=下一页续拼） */
+  function zuUdAdopt(view, data, append, sentSeq) {
+    var t = zuUdTabState(view);
+    t.loading = false;
+    t.st = data && (data.status === "ready" || data.status === "partial" || data.status === "empty" ||
+      data.status === "unavailable" || data.status === "error") ? data.status : "error";
+    t.reason = data && typeof data.reason === "string" && data.reason ? data.reason : null;
+    t.warnings = data && Array.isArray(data.warnings) ? data.warnings : [];
+    t.asOfMs = data && zuUdIsMs(data.asOfMs) ? data.asOfMs : null;          /* 缺键显 —，不读 undefined 当 0 */
+    t.totalCount = data && typeof data.totalCount === "number" && isFinite(data.totalCount) ? data.totalCount : null;
+    t.nextCursor = data && typeof data.nextCursor === "string" && data.nextCursor ? data.nextCursor : null;
+    t.coverage = data && data.coverage && typeof data.coverage === "object" ? data.coverage : null;
+    t.meta = data && data.meta && typeof data.meta === "object" ? data.meta : null;
+    t.rangeTotal = data && typeof data.total === "number" && isFinite(data.total) ? data.total : null;
+    var fresh = data && Array.isArray(data.items) ? data.items : [];
+    t.items = append ? t.items.concat(fresh) : fresh;
+    /* F1②：边界栈不在这里清——只由页控制器（zuUdPage/applyFilters/下钻）与「回到首页」锚定维护，
+     * 否则回退一页后 Prev 永久禁用 */
+    if (sentSeq !== undefined) t.seq = sentSeq;
+    if (zuUdOpen) zuUdRender();
+  }
+  function zuUdSetErr(view, sentSeq, reason) {
+    if (!zuUdOpen || zuUdSess.stale(sentSeq)) return;
+    var t = zuUdTabState(view);
+    t.loading = false;
+    t.st = "error";
+    t.reason = reason || "internal";
+    t.warnings = [];
+    zuUdRender();
+  }
+  /* 发起一页：缓存命中直接采纳；未命中经 pluginRequest 入队（主进程 usage-detail-<view> 分支）。 */
+  function zuUdFetch(view, cursor, append, kindOverride, sidOverride, onOpen) {
+    var t = zuUdTabState(view);
+    var filters = zuUdFiltersOf(view);
+    var seq = zuUdSess.current();
+    t.loading = true;
+    var hit = (!append && !onOpen) ? zuUdCacheGet(view, filters, cursor) : null;
+    if (hit) {
+      if (cursor == null) t.stack = [null];                      /* F1②：缓存回首页同样锚定边界栈 */
+      zuUdAdopt(view, hit, false, seq);
+      return;
+    }
+    if (zuUdOpen) zuUdRender();
+    var req = null;
+    try {
+      req = zuUdBuildRequest(typeof MY_GEN === "number" ? MY_GEN : 0, seq, view,
+        zuUdScopePayload(kindOverride, sidOverride), filters, ZU_UD_LIMIT, cursor || null);
+    } catch (e) { zuUdFail("build", e); }
+    if (!req || typeof pluginRequest !== "function") { t.loading = false; zuUdSetErr(view, seq, "bad_request"); return; }
+    var myRid = null;
+    var settle = function (result) {
+      if (myRid !== null) { try { if (zuUdPending[myRid]) { clearTimeout(zuUdPending[myRid]); delete zuUdPending[myRid]; } } catch (e0) { } }
+      if (!zuUdOpen) return;
+      if (zuUdSess.stale(seq)) return;                                   /* 关闭/切页签/改筛选后的旧回包拒收 */
+      if (result && typeof result.id === "string" && myRid !== null && result.id !== myRid) return;
+      /* 主进程合成短回执（{ok:false,status,reason}，无 v/requestId；Python 级 ok:false 信封同形消费）：
+       * reason 是 §7 枚举，直取呈现——过信封校验会被压成 bad_output，丢 busy/timeout 等原因 */
+      if (result && result.ok === false) {
+        zuUdSetErr(view, seq, typeof result.reason === "string" && result.reason ? result.reason : "internal");
+        return;
+      }
+      var env = null;
+      try {
+        /* 成功信封由主进程回显队列 id（pluginRequest 生成的 requestId 在入队时覆盖 core 构造的 id，
+         * 冷接线 parsed.requestId = key 回显）：信封校验的 seq 参数取该 id 尾段数字，
+         * 即 center 规格 §2.3「requestId+seq 双匹配」的传输层落地；本分片 seq 拒旧仍由 sess.stale 承担 */
+        var ridS = String(myRid !== null ? myRid : "");
+        var ridTail = ridS.slice(ridS.lastIndexOf("-") + 1);
+        var envSeq = /^\d+$/.test(ridTail) ? Number(ridTail) : seq;
+        env = zuUdValidateEnvelope(result, envSeq, view, zuUdScopeKey);
+      } catch (e1) { zuUdFail("env", e1); }
+      if (!env || !env.ok) {
+        zuUdSetErr(view, seq, env && env.reason ? env.reason : "bad_output");
+        return;
+      }
+      var d = env.data;
+      zuUdCachePut(view, filters, cursor, d);
+      zuUdAdopt(view, d, append, seq);
+      if (!append && cursor == null) t.stack = [null];           /* F1②：仅回首页（cursor==null）时锚定边界栈 */
+    };
+    try {
+      myRid = pluginRequest("usage-detail-" + view, req, settle);
+    } catch (e2) { zuUdFail("req", e2); zuUdSetErr(view, seq, "spawn_failed"); return; }
+    var timer = setTimeout(function () {
+      try { if (myRid !== null) delete zuUdPending[myRid]; } catch (e3) { }
+      zuUdSetErr(view, seq, "timeout");                                  /* 渲染端 12s 兜底（短于主进程 20s kill） */
+    }, ZU_UD_REQ_MS);
+    zuUdUnref(timer);
+    try { if (myRid !== null) zuUdPending[myRid] = timer; } catch (e4) { }
+  }
+
+  /* ---------- 会话页签行内展开：历史轮次（usage-detail-turns，scope 仅 session；v2 查询契约） ---------- */
+  function zuUdTurnsReset(sid) {
+    zuUdTurns = { sid: sid, st: "loading", reason: null, warnings: [], items: [], nextCursor: null, stack: [], loading: true };
+  }
+  function zuUdTurnsFetch(cursor, append) {
+    if (!zuUdTurns) return;
+    var sid = zuUdTurns.sid;
+    if (!append) zuUdTurnsReset(sid); else zuUdTurns.loading = true;
+    var seq = zuUdSess.current();
+    if (zuUdOpen) zuUdRender();
+    var req = null;
+    try {
+      req = zuUdBuildRequest(typeof MY_GEN === "number" ? MY_GEN : 0, seq, "turns",
+        zuUdScopePayload("session", sid), { fromMs: null, toMs: null, q: "", model: "", sort: "time_desc" }, ZU_UD_LIMIT, cursor || null);
+    } catch (e) { zuUdFail("build-turns", e); }
+    if (!req) { zuUdTurns.st = "error"; zuUdTurns.reason = "bad_request"; zuUdTurns.loading = false; if (zuUdOpen) zuUdRender(); return; }
+    var myRid = null;
+    var settle = function (result) {
+      if (myRid !== null) { try { if (zuUdPending[myRid]) { clearTimeout(zuUdPending[myRid]); delete zuUdPending[myRid]; } } catch (e0) { } }
+      if (!zuUdOpen || !zuUdTurns || zuUdTurns.sid !== sid) return;
+      if (zuUdSess.stale(seq)) return;
+      if (result && typeof result.id === "string" && myRid !== null && result.id !== myRid) return;
+      if (result && result.ok === false) {                                /* 短回执直取 §7 枚举 reason（同 fetch） */
+        zuUdTurns.st = "error";
+        zuUdTurns.reason = typeof result.reason === "string" && result.reason ? result.reason : "internal";
+        zuUdTurns.loading = false;
+        if (zuUdOpen) zuUdRender();
+        return;
+      }
+      var env = null;
+      try {
+        var ridS = String(myRid !== null ? myRid : "");
+        var ridTail = ridS.slice(ridS.lastIndexOf("-") + 1);
+        var envSeq = /^\d+$/.test(ridTail) ? Number(ridTail) : seq;
+        env = zuUdValidateEnvelope(result, envSeq, "turns", zuUdExpectedScopeKey("session", sid));
+      } catch (e1) { zuUdFail("env-turns", e1); }
+      if (!env || !env.ok) { zuUdTurns.st = "error"; zuUdTurns.reason = env && env.reason ? env.reason : "bad_output"; zuUdTurns.loading = false; if (zuUdOpen) zuUdRender(); return; }
+      var d = env.data;
+      zuUdTurns.st = d && d.status ? d.status : "error";
+      zuUdTurns.reason = d && typeof d.reason === "string" && d.reason ? d.reason : null;
+      zuUdTurns.warnings = d && Array.isArray(d.warnings) ? d.warnings : [];
+      zuUdTurns.items = append && zuUdTurns.items ? zuUdTurns.items.concat(Array.isArray(d.items) ? d.items : []) : (Array.isArray(d.items) ? d.items : []);
+      zuUdTurns.nextCursor = d && typeof d.nextCursor === "string" && d.nextCursor ? d.nextCursor : null;
+      zuUdTurns.loading = false;
+      if (!append && cursor) zuUdTurns.stack.push(cursor);
+      if (zuUdOpen) zuUdRender();
+    };
+    try { myRid = pluginRequest("usage-detail-turns", req, settle); } catch (e2) { zuUdFail("req-turns", e2); zuUdTurns.st = "error"; zuUdTurns.reason = "spawn_failed"; zuUdTurns.loading = false; if (zuUdOpen) zuUdRender(); return; }
+    var timer = setTimeout(function () {
+      try { if (myRid !== null) delete zuUdPending[myRid]; } catch (e3) { }
+      if (!zuUdOpen || !zuUdTurns || zuUdTurns.sid !== sid || zuUdSess.stale(seq)) return;
+      zuUdTurns.st = "error"; zuUdTurns.reason = "timeout"; zuUdTurns.loading = false;
+      if (zuUdOpen) zuUdRender();
+    }, ZU_UD_REQ_MS);
+    zuUdUnref(timer);
+    try { if (myRid !== null) zuUdPending[myRid] = timer; } catch (e4) { }
+  }
+
+  /* ---------- 样式表（宿主语义 Token + 包装回退位；一次注入；类名随启动自清 .zu-ud-dlg 清旧代） ---------- */
+  var ZU_UD_CSS =
+    ".zu-ud-dlg{position:fixed;inset:0;z-index:var(--zu-ui-z-modal,2147483647);display:flex;align-items:center;justify-content:center;padding:16px;background:color-mix(in srgb,var(--zu-ui-c-bg,var(--color-background,#000)) 45%,transparent);-webkit-app-region:no-drag}" +
+    ".zu-ud-card{position:relative;display:flex;flex-direction:column;width:min(760px,calc(100vw - 32px));max-height:min(720px,calc(100vh - 32px));background:var(--zu-ui-c-surface,var(--color-card,#1d1d1d));color:var(--zu-ui-c-text,var(--color-foreground,#fff));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:12px;box-shadow:var(--zu-ui-sh-popover,0 12px 36px rgba(0,0,0,.4));overflow:hidden;font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:var(--ui-font-size,14px);line-height:1.45}" +
+    ".zu-ud-head{display:flex;align-items:center;gap:10px;padding:12px 14px 10px 16px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.12)));flex:none}" +
+    ".zu-ud-ico{width:30px;height:30px;border-radius:9px;display:flex;align-items:center;justify-content:center;flex:none;background:var(--zu-ui-c-surface-hover,var(--color-surface-hover,rgba(255,255,255,.07)));color:var(--zu-ui-c-primary,var(--color-primary,#8964e7))}" +
+    ".zu-ud-ttw{min-width:0;flex:1 1 auto}" +
+    ".zu-ud-tt{font-weight:600;font-size:calc(var(--ui-font-size,14px) + 1px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".zu-ud-sub{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#9ca3af));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+    ".zu-ud-hbtn{appearance:none;border:none;background:none;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#9ca3af));min-width:28px;height:28px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0 4px;flex:none;font-family:inherit}" +
+    ".zu-ud-hbtn:hover{color:var(--zu-ui-c-text,var(--color-foreground,#fff));background:var(--zu-ui-c-surface-hover,var(--color-surface-hover,rgba(255,255,255,.08)))}" +
+    ".zu-ud-srow{display:flex;align-items:center;gap:8px;padding:8px 16px 0;flex:none;flex-wrap:wrap;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#9ca3af))}" +
+    ".zu-ud-src{display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));white-space:nowrap}" +
+    ".zu-ud-tabs{display:flex;gap:2px;padding:0 10px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.12)));flex:none;flex-wrap:wrap}" +
+    ".zu-ud-tab{appearance:none;border:none;background:none;padding:8px 10px 7px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#9ca3af));font-size:calc(var(--ui-font-size,14px) - 1px);font-family:inherit;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}" +
+    ".zu-ud-tab:hover{color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
+    ".zu-ud-tab[aria-selected=true]{color:var(--zu-ui-c-text,var(--color-foreground,#fff));font-weight:600;border-bottom-color:var(--zu-ui-c-primary,var(--color-primary,#8964e7))}" +
+    ".zu-ud-fbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 16px 0;flex:none}" +
+    ".zu-ud-in,.zu-ud-sel{appearance:none;background:var(--zu-ui-c-surface,var(--color-surface,rgba(255,255,255,.04)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:8px;color:var(--zu-ui-c-text,var(--color-foreground,#fff));font-size:calc(var(--ui-font-size,14px) - 2px);font-family:inherit;padding:5px 8px;min-width:0}" +
+    ".zu-ud-in{flex:1 1 150px;max-width:240px}" +
+    ".zu-ud-sel{max-width:150px}" +
+    ".zu-ud-in:focus,.zu-ud-sel:focus,.zu-ud-btn:focus-visible,.zu-ud-hbtn:focus-visible,.zu-ud-tab:focus-visible,.zu-ud-linkbtn:focus-visible{outline:1px solid var(--zu-ui-c-focus,var(--color-focus,#8964e7));outline-offset:1px}" +
+    ".zu-ud-body{flex:1 1 auto;min-height:0;overflow:auto;padding:12px 16px;container-type:inline-size;position:relative;scrollbar-width:thin}" +
+    ".zu-ud-foot{flex:none;padding:7px 16px 9px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.12)));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#9ca3af));font-size:calc(var(--ui-font-size,14px) - 3px)}" +
+    ".zu-ud-card button{font-family:inherit}" +
+    ".zu-ud-btn{appearance:none;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.16)));background:var(--zu-ui-c-surface,var(--color-surface,rgba(255,255,255,.04)));color:var(--zu-ui-c-text,var(--color-foreground,#fff));border-radius:8px;padding:4px 10px;font-size:calc(var(--ui-font-size,14px) - 2px);cursor:pointer;display:inline-flex;align-items:center;gap:5px;min-height:26px;white-space:nowrap}" +
+    ".zu-ud-btn:hover{background:var(--zu-ui-c-surface-hover,var(--color-surface-hover,rgba(255,255,255,.09)))}" +
+    ".zu-ud-btn:disabled{opacity:.45;cursor:default;pointer-events:none}" +
+    ".zu-ud-linkbtn{appearance:none;border:none;background:none;padding:0;color:var(--zu-ui-c-primary,var(--color-primary,#8964e7));cursor:pointer;font-size:inherit;font-family:inherit;text-decoration:underline;text-underline-offset:2px}" +
+    ".zu-ud-kpis{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}" +
+    ".zu-ud-kpi{min-width:0;background:var(--zu-ui-c-surface,var(--color-surface,rgba(255,255,255,.04)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.1)));border-radius:10px;padding:10px 12px}" +
+    ".zu-ud-kpi-l{font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#9ca3af));margin-bottom:3px}" +
+    ".zu-ud-kpi-v{font-size:calc(var(--ui-font-size,14px) + 10px);font-weight:700;font-variant-numeric:tabular-nums;line-height:1.15;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+    ".zu-ud-kpi-s{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#9ca3af));margin-top:3px;font-variant-numeric:tabular-nums}" +
+    "@container (min-width:440px){.zu-ud-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}" +
+    "@container (min-width:640px){.zu-ud-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}" +
+    ".zu-ud-tbl{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}" +
+    ".zu-ud-tbl th{text-align:left;font-weight:600;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#9ca3af));padding:5px 8px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.12)));font-size:calc(var(--ui-font-size,14px) - 2px);white-space:nowrap}" +
+    ".zu-ud-tbl td{padding:5px 8px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.07)));font-size:calc(var(--ui-font-size,14px) - 1px);vertical-align:top}" +
+    ".zu-ud-tbl tr:hover td{background:var(--zu-ui-c-surface-hover,var(--color-surface-hover,rgba(255,255,255,.04)))}" +
+    ".zu-ud-cellsub{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#9ca3af));margin-top:2px;font-variant-numeric:tabular-nums}" +
+    "@container (max-width:439px){.zu-ud-opt{display:none}.zu-ud-tbl td,.zu-ud-tbl th{padding:5px 6px}}" +
+    ".zu-ud-badge{display:inline-flex;align-items:center;padding:0 6px;border-radius:999px;font-size:calc(var(--ui-font-size,14px) - 3px);border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#9ca3af));white-space:nowrap}" +
+    ".zu-ud-notebar{border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.16)));border-radius:8px;padding:6px 10px;margin-bottom:10px;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#9ca3af))}" +
+    ".zu-ud-note{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#9ca3af));font-size:calc(var(--ui-font-size,14px) - 3px);margin-top:5px;line-height:1.5}" +
+    ".zu-ud-empty,.zu-ud-errline{padding:26px 8px;text-align:center;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#9ca3af));font-size:calc(var(--ui-font-size,14px) - 1px)}" +
+    ".zu-ud-errline{color:var(--zu-ui-c-danger,var(--color-destructive,#ef4444))}" +
+    ".zu-ud-skel{height:12px;border-radius:6px;background:var(--zu-ui-c-surface-hover,var(--color-surface-hover,rgba(255,255,255,.08)));animation:zuUdPulse 1.4s ease-in-out infinite;margin:9px 0}" +
+    "@keyframes zuUdPulse{0%{opacity:.45}50%{opacity:.95}100%{opacity:.45}}" +
+    "@media (prefers-reduced-motion:reduce){.zu-ud-skel{animation:none}}";
+
+  function zuUdEnsureStyle() {
+    var doc = zuUdDoc();
+    if (!doc || !doc.body) return;
+    if (zuUdStyleEl && zuUdStyleEl.parentElement) return;
+    var el = null;
+    try { el = doc.getElementById("zu-ud-style"); } catch (e) { el = null; }
+    if (!el || String(el.tagName).toUpperCase() !== "STYLE") {
+      el = doc.createElement("style");
+      el.id = "zu-ud-style";
+      try { (doc.head || doc.body).appendChild(el); } catch (e2) { return; }
+    }
+    el.className = "zu-ud-dlg";          /* 与弹框根同类：随启动自清 .zu-ud-dlg 选择器一并清旧代 */
+    el.textContent = ZU_UD_CSS;
+    zuUdStyleEl = el;
+  }
+
+  /* ---------- 弹框骨架 ---------- */
+  function zuUdBuildShell() {
+    var doc = zuUdDoc();
+    zuUdRoot = zuUdEl("div", "zu-ud-dlg");
+    zuUdRoot.setAttribute("role", "dialog");
+    zuUdRoot.setAttribute("aria-modal", "true");
+    zuUdRoot.setAttribute("aria-labelledby", "zu-ud-title");
+    try { zuUdRoot.style.setProperty("-webkit-app-region", "no-drag"); } catch (e) { }
+    zuUdRoot.addEventListener("mousedown", function (e) {
+      if (e.target === zuUdRoot) zuUdClose();              /* 遮罩点击关闭 */
+    });
+    zuUdCard = zuUdEl("div", "zu-ud-card");
+    zuUdRoot.appendChild(zuUdCard);
+    doc.body.appendChild(zuUdRoot);
+  }
+  function zuUdKindTitle() {
+    var i, d;
+    for (i = 0; i < ZU_UD_KIND_TITLES.length; i++) {
+      d = ZU_UD_KIND_TITLES[i];
+      if (d[0] === zuUdKind) return zuUdL(d[1], d[2]);
+    }
+    return zuUdTrim(zuUdKind, 40);
+  }
+  function zuUdScopeDesc() {
+    var s = zuUdScope || {};
+    if (zuUdKind === "turn" || zuUdKind === "session") {
+      var sid = zuUdTrim(s.sessionId || "", 120);
+      return sid ? zuUdL("本机 · ", "local · ") + sid : zuUdL("本机", "local");
+    }
+    if (zuUdKind === "project") {
+      var dir = zuUdTrim(s.directory || "", 80);
+      return dir ? zuUdL("本机 · ", "local · ") + dir : zuUdL("本机", "local");
+    }
+    return zuUdL("本机", "local");
+  }
+
+  /* ---------- 渲染 ---------- */
+  function zuUdRender() {
+    var doc = zuUdDoc();
+    if (!doc || !zuUdCard) return;
+    var keepScroll = 0;
+    try { keepScroll = zuUdRefs && zuUdRefs.body ? zuUdRefs.body.scrollTop : 0; } catch (e0) { }
+    while (zuUdCard.firstChild) zuUdCard.removeChild(zuUdCard.firstChild);
+    var refs = { tabBtns: [], tablist: null };
+
+    /* 标题行：范围标题 + 关闭按钮 */
+    var head = zuUdEl("div", "zu-ud-head");
+    var ico = zuUdEl("div", "zu-ud-ico");
+    ico.appendChild(zuUdIcon("activity", 16));
+    head.appendChild(ico);
+    var ttw = zuUdEl("div", "zu-ud-ttw");
+    var tt = zuUdEl("div", "zu-ud-tt", zuUdL("统计详情", "Usage details"));
+    tt.id = "zu-ud-title";
+    ttw.appendChild(tt);
+    ttw.appendChild(zuUdEl("div", "zu-ud-sub", zuUdKindTitle()));
+    head.appendChild(ttw);
+    var xb = zuUdEl("button", "zu-ud-hbtn");
+    xb.type = "button";
+    xb.setAttribute("aria-label", zuUdL("关闭", "Close"));
+    xb.setAttribute("title", zuUdL("关闭", "Close"));
+    xb.appendChild(zuUdIcon("x", 14));
+    xb.addEventListener("click", function () { zuUdClose(); });
+    refs.close = xb;
+    head.appendChild(xb);
+    zuUdCard.appendChild(head);
+
+    /* scope 行：数据源「本机」/ 范围描述 */
+    var srow = zuUdEl("div", "zu-ud-srow");
+    srow.appendChild(zuUdEl("span", "zu-ud-src", zuUdScopeDesc()));
+    if (zuUdPaneKey === "__invalid__") srow.appendChild(zuUdEl("span", null, zuUdL("（会话已切换，数据已失效）", "(session switched; data invalidated)")));
+    zuUdCard.appendChild(srow);
+
+    /* Tab 行：六页签，role=tablist / aria-selected / roving tabindex */
+    var tabs = zuUdEl("div", "zu-ud-tabs");
+    tabs.setAttribute("role", "tablist");
+    var i, d, btn;
+    for (i = 0; i < ZU_UD_TABS.length; i++) {
+      (function (def, idx) {
+        var b = zuUdEl("button", "zu-ud-tab", zuUdL(def.zh, def.en));
+        b.type = "button";
+        b.setAttribute("role", "tab");
+        b.id = "zu-ud-tab-" + def.id;
+        var on = zuUdTab === def.id;
+        b.setAttribute("aria-selected", on ? "true" : "false");
+        b.setAttribute("tabindex", on ? "0" : "-1");        /* roving tabindex：方向键在页签间移动 */
+        b.setAttribute("aria-controls", "zu-ud-panel");
+        b.addEventListener("click", function () { zuUdSwitchTab(def.id); });
+        refs.tabBtns.push(b);
+        tabs.appendChild(b);
+      })(ZU_UD_TABS[i], i);
+    }
+    refs.tablist = tabs;
+    zuUdCard.appendChild(tabs);
+
+    /* 筛选行：按页签（搜索 / 排序 / 时间范围；turn、session scope 隐藏时间范围） */
+    var t = zuUdTabState(zuUdTab);
+    var scoped = zuUdKind === "turn" || zuUdKind === "session";
+    var fbar = zuUdEl("div", "zu-ud-fbar");
+    if (zuUdTab === "requests" || zuUdTab === "models") {
+      var qin = zuUdEl("input", "zu-ud-in");
+      qin.type = "text";
+      qin.value = t.q;
+      qin.setAttribute("placeholder", zuUdL("搜索模型或供应商", "Search model or provider"));
+      qin.setAttribute("aria-label", zuUdL("搜索模型或供应商", "Search model or provider"));
+      qin.addEventListener("input", function () { zuUdOnSearch(qin.value); });
+      refs.qin = qin;
+      fbar.appendChild(qin);
+    }
+
+    var sorts = ZU_UD_SORTS[zuUdTab] || [];
+    if (sorts.length > 1) {
+      var ssel = zuUdEl("select", "zu-ud-sel");
+      ssel.setAttribute("aria-label", zuUdL("排序", "Sort"));
+      var sortLab = { time_desc: ["最新优先", "Newest first"], token_desc: ["用量优先", "Top usage"], requests_desc: ["请求优先", "Top requests"], last_desc: ["最近完成", "Recently active"] };
+      for (i = 0; i < sorts.length; i++) {
+        var opt = zuUdEl("option", null, zuUdL(sortLab[sorts[i]] ? sortLab[sorts[i]][0] : sorts[i], sortLab[sorts[i]] ? sortLab[sorts[i]][1] : sorts[i]));
+        opt.value = sorts[i];
+        ssel.appendChild(opt);
+      }
+      ssel.value = t.sort;
+      ssel.addEventListener("change", function () { zuUdApplyFilters(function (tt) { tt.sort = ssel.value; }); });
+      fbar.appendChild(ssel);
+    }
+    if (!scoped) {
+      var rsel = zuUdEl("select", "zu-ud-sel");
+      rsel.setAttribute("aria-label", zuUdL("时间范围", "Time range"));
+      var ranges = [["7d", "最近 7 天", "Last 7 days"], ["30d", "最近 30 天", "Last 30 days"], ["90d", "最近 90 天", "Last 90 days"], ["custom", "自定义", "Custom"]];
+      for (i = 0; i < ranges.length; i++) {
+        var ro = zuUdEl("option", null, zuUdL(ranges[i][1], ranges[i][2]));
+        ro.value = ranges[i][0];
+        rsel.appendChild(ro);
+      }
+      rsel.value = t.range;
+      rsel.addEventListener("change", function () {
+        zuUdApplyFilters(function (tt) { tt.range = rsel.value; zuUdResolveRange(tt); });   /* F1①：改范围才重解时间窗 */
+        if (rsel.value === "custom") zuUdRender();
+      });
+      fbar.appendChild(rsel);
+      if (t.range === "custom") {
+        var from = zuUdEl("input", "zu-ud-in zu-ud-date");
+        from.type = "date";
+        var to = zuUdEl("input", "zu-ud-in zu-ud-date");
+        to.type = "date";
+        var df = function (inp, isFrom) {
+          zuUdApplyFilters(function (tt) {
+            var v = Date.parse(inp.value);
+            if (isFinite(v)) {
+              if (isFrom) tt.customFrom = v; else tt.customTo = Date.parse(inp.value) + 86400000;   /* 半开：截至次日零点 */
+            }
+            zuUdResolveRange(tt);                                 /* F1①：自定义日期变更即重解并冻结 */
+          });
+        };
+        from.addEventListener("change", function () { df(from, true); });
+        to.addEventListener("change", function () { df(to, false); });
+        fbar.appendChild(from);
+        fbar.appendChild(to);
+      }
+    }
+    if (fbar.children.length) zuUdCard.appendChild(fbar);
+
+    /* 内容区（滚动；aria-live=polite；data-state 承载六态）。局部变量名避开独立 body token：
+     * 棘轮 root-selector 对 foo(body, …) 调用形态误报（已知盲区，不加基线条目） */
+    var panel = zuUdEl("div", "zu-ud-body");
+    panel.id = "zu-ud-panel";
+    panel.setAttribute("role", "region");
+    panel.setAttribute("aria-live", "polite");
+    panel.setAttribute("aria-labelledby", "zu-ud-tab-" + zuUdTab);
+    panel.setAttribute("data-state", t.loading ? "loading" : t.st);
+    if (zuUdTab === "overview") zuUdRenderOverview(panel, t);
+    else zuUdRenderRows(panel, t, zuUdTab);
+    refs.body = panel;
+    zuUdCard.appendChild(panel);
+
+    /* 页脚：分页 + 已加载 N 条 +（totalCount 在场才显「共 N 条」）+ 取数于 + 口径注记 */
+    var foot = zuUdEl("div", "zu-ud-foot");
+    var pager = zuUdEl("div");
+    pager.style.display = "flex";
+    pager.style.alignItems = "center";
+    pager.style.gap = "8px";
+    pager.style.flexWrap = "wrap";
+    if (zuUdTab !== "overview") {
+      var pb = zuUdEl("button", "zu-ud-btn", zuUdL("上一页", "Prev"));
+      pb.type = "button";
+      pb.disabled = t.stack.length <= 1;
+      pb.addEventListener("click", function () { zuUdPage(-1); });
+      pager.appendChild(pb);
+      var nb = zuUdEl("button", "zu-ud-btn", zuUdL("下一页", "Next"));
+      nb.type = "button";
+      nb.disabled = !t.nextCursor || t.loading;
+      nb.addEventListener("click", function () { zuUdPage(1); });
+      pager.appendChild(nb);
+    }
+    pager.appendChild(zuUdEl("span", null, zuUdTab === "overview" ? "" : zuUdL("已加载 " + t.items.length + " 条", "Loaded " + t.items.length + " rows")));
+    if (t.totalCount !== null) pager.appendChild(zuUdEl("span", null, zuUdL("共 " + t.totalCount + " 条", t.totalCount + " rows total")));
+    if (t.asOfMs !== null) {
+      var asOf = zuUdEl("span", null, zuUdL("取数于 " + zuUdStamp(t.asOfMs, true), "As of " + zuUdStamp(t.asOfMs, true)));
+      asOf.title = zuUdStamp(t.asOfMs, false);
+      pager.appendChild(asOf);
+    }
+    foot.appendChild(pager);
+    foot.appendChild(zuUdEl("div", "zu-ud-note", zuUdL(
+      "口径：详情按完成时刻半开区间 [start,end) 统计，四卡旧口径为闭区间，恰零点边界可能相差 ±1 行；失败/取消的请求不在详情计数内；预估费用按当前牌价估算，非账单。",
+      "Scope: details bucket rows by completion time in half-open [start,end) windows; the legacy four-card totals use closed ranges and may differ by ±1 row at exact midnight boundaries. Failed/canceled requests are not counted; cost figures estimate at current list prices, not bills.")));
+    zuUdCard.appendChild(foot);
+
+    zuUdRefs = refs;
+    try { panel.scrollTop = keepScroll; } catch (e1) { }
+  }
+
+  /* ---------- 六态内容 ---------- */
+  function zuUdWarningsBar(doc0, warnings) {
+    var bars = null;
+    var i, w, txt;
+    for (i = 0; i < warnings.length; i++) {
+      w = warnings[i];
+      if (w === "index_unknown_fullscan" && zuUdIdxNoteShown) continue;   /* 每打开周期至多显示一次（v2） */
+      try { txt = zuUdWarningText(w, zuUdL); } catch (e) { txt = ""; }
+      if (!txt) continue;                                                  /* 未知枚举不渲染（绝不复述任意文本） */
+      if (w === "index_unknown_fullscan") zuUdIdxNoteShown = true;
+      if (!bars) { bars = zuUdEl("div", "zu-ud-notebar"); if (doc0.firstChild) doc0.insertBefore(bars, doc0.firstChild); else doc0.appendChild(bars); }
+      else bars.appendChild(zuUdEl("div", null, "·"));
+      bars.appendChild(zuUdEl("span", null, txt));
+    }
+    return bars;
+  }
+  function zuUdReasonLine(doc0, reason, fallbackZh, fallbackEn) {
+    var txt = "";
+    try { txt = typeof zuUdReasonText === "function" ? zuUdReasonText(reason, zuUdL) : ""; } catch (e) { txt = ""; }
+    if (!txt) txt = zuUdL(fallbackZh, fallbackEn);
+    var line = zuUdEl("div", "zu-ud-errline", txt);
+    doc0.appendChild(line);
+    return line;
+  }
+  function zuUdLoadingRows(doc0) {
+    var i;
+    for (i = 0; i < 6; i++) doc0.appendChild(zuUdEl("div", "zu-ud-skel"));
+  }
+  function zuUdMkTable(doc0, cols) {
+    var tbl = zuUdEl("table", "zu-ud-tbl");
+    var thead = zuUdEl("thead");
+    var trh = zuUdEl("tr");
+    var i;
+    for (i = 0; i < cols.length; i++) {
+      var th = zuUdEl("th", cols[i].opt ? "zu-ud-opt" : null, cols[i].lab);
+      th.setAttribute("scope", "col");
+      trh.appendChild(th);
+    }
+    thead.appendChild(trh);
+    tbl.appendChild(thead);
+    var tbody = zuUdEl("tbody");
+    tbl.appendChild(tbody);
+    doc0.appendChild(tbl);
+    return tbody;
+  }
+  function zuUdRenderOverview(doc0, t) {
+    if (t.loading) { zuUdLoadingRows(doc0); return; }
+    if (t.st === "unavailable" || t.st === "error") {
+      zuUdReasonLine(doc0, t.reason, "暂时无法获取统计详情", "Usage details are temporarily unavailable");
+      if (t.st === "error") zuUdRetryBtn(doc0, t);
+      return;
+    }
+    if (t.st === "empty") { doc0.appendChild(zuUdEl("div", "zu-ud-empty", zuUdL("本范围内无已完成请求", "No completed requests in this range"))); return; }
+    if (t.warnings && t.warnings.length) zuUdWarningsBar(doc0, t.warnings);   /* partial / ready+注记（v2：渲染只按 status） */
+    var o = t.items && t.items[0] && typeof t.items[0] === "object" ? t.items[0] : {};
+    var kpis = zuUdEl("div", "zu-ud-kpis");
+    var isTurn = zuUdKind === "turn";
+    var cost = zuUdCostOn();
+    function kpi(lab, val, sub) {
+      var c = zuUdEl("div", "zu-ud-kpi");
+      c.appendChild(zuUdEl("div", "zu-ud-kpi-l", lab));
+      c.appendChild(zuUdEl("div", "zu-ud-kpi-v", val));
+      if (sub) c.appendChild(zuUdEl("div", "zu-ud-kpi-s", sub));
+      kpis.appendChild(c);
+    }
+    var parts = [];
+    if (typeof o.bareInput === "number" && isFinite(o.bareInput)) parts.push(zuUdL("裸输入 " + zuUdNum(o.bareInput), "bare " + zuUdNum(o.bareInput)));
+    if (typeof o.cacheRead === "number" && isFinite(o.cacheRead)) parts.push(zuUdL("缓存读 " + zuUdNum(o.cacheRead), "cache read " + zuUdNum(o.cacheRead)));
+    if (typeof o.cacheWrite === "number" && isFinite(o.cacheWrite)) parts.push(zuUdL("缓存写 " + zuUdNum(o.cacheWrite), "cache write " + zuUdNum(o.cacheWrite)));
+    kpi(zuUdL("总用量", "Total tokens"), zuUdNum(o.total), parts.join(" · ") || null);
+    kpi(zuUdL("输入", "Input"), zuUdNum(o.input), typeof o.cacheRead === "number" && isFinite(o.cacheRead) ? zuUdL("含缓存读原值 " + zuUdRaw(o.cacheRead), "incl. cache read " + zuUdRaw(o.cacheRead)) : null);
+    var outSub = typeof o.reasoning === "number" && isFinite(o.reasoning) ? zuUdL("含思考 " + zuUdNum(o.reasoning), "incl. reasoning " + zuUdNum(o.reasoning))
+      : (o.reasoning === null ? zuUdL("该模型不上报思考", "model does not report reasoning") : null);
+    kpi(zuUdL("输出", "Output"), zuUdNum(o.output), outSub);
+    kpi(zuUdL("请求次数", "Requests"), zuUdRaw(o.requests), null);
+    kpi(zuUdL("轮数", "Turns"), zuUdRaw(o.turns), null);
+    if (!isTurn) kpi(zuUdL("会话数", "Sessions"), zuUdRaw(o.sessions), null);
+    kpi(zuUdL("平均耗时", "Avg duration"), typeof o.avgGenMs === "number" && isFinite(o.avgGenMs) ? (o.avgGenMs / 1000).toFixed(1) + "s" : "—", null);
+    kpi(zuUdL("平均首字延迟", "Avg TTFT"), typeof o.avgTtftMs === "number" && isFinite(o.avgTtftMs) ? Math.round(o.avgTtftMs) + "ms" : "—", null);
+    kpi(zuUdL("加权均速", "Weighted t/s"), typeof o.avgTps === "number" && isFinite(o.avgTps) && o.avgTps > 0 ? o.avgTps.toFixed(1) + " t/s" : "—", null);
+    if (cost) kpi(zuUdL("预估费用", "Est. cost"), zuUdMoney(o.costEstUsd), zuUdL("当前牌价估算", "at current prices"));
+    doc0.appendChild(kpis);
+    if (t.coverage && (zuUdIsMs(t.coverage.firstMs) || zuUdIsMs(t.coverage.lastMs))) {
+      var cov = zuUdEl("div", "zu-ud-note", zuUdL(
+        "覆盖：" + zuUdStamp(t.coverage.firstMs, false) + " — " + zuUdStamp(t.coverage.lastMs, false),
+        "Coverage: " + zuUdStamp(t.coverage.firstMs, false) + " — " + zuUdStamp(t.coverage.lastMs, false)));
+      doc0.appendChild(cov);
+    }
+    var notes = zuUdEl("div", "zu-ud-note", zuUdL(
+      "说明：失败/取消的请求不在详情计数内；轮数按 (session_id, turn_id) 计，与四卡的轮数口径不同；思考输出随模型上报能力而定（Claude 系不上报，显 —）。",
+      "Notes: failed/canceled requests are not counted; turns are keyed by (session_id, turn_id), which differs from the four-card definitions; reasoning output depends on model reporting (Claude-family models omit it, shown as —)."));
+    doc0.appendChild(notes);
+  }
+  function zuUdRetryBtn(doc0, t) {
+    var b = zuUdEl("button", "zu-ud-btn", zuUdL("重试", "Retry"));
+    b.type = "button";
+    b.addEventListener("click", function () {
+      var tt = zuUdTabState(zuUdTab);
+      tt.st = "loading";
+      tt.reason = null;
+      tt.stack = [];
+      zuUdSess.next();
+      zuUdFetch(zuUdTab, null, false);
+    });
+    var wrap = zuUdEl("div");
+    wrap.style.textAlign = "center";
+    wrap.style.padding = "10px 0 4px";
+    wrap.appendChild(b);
+    doc0.appendChild(wrap);
+  }
+  function zuUdRowLabel(r, view) {
+    var v = null;
+    if (view === "models") v = r.modelId;
+    else if (view === "sessions") v = r.title || r.sessionId;
+    else if (view === "projects") v = r.projectKey || r.directory || r.name;
+    else if (view === "cost") v = r.modelId;
+    if (v === null || v === undefined || v === "") return view === "sessions" ? zuUdL("(无标题)", "(untitled)") : zuUdL("(未归属)", "(unlinked)");
+    return String(v);
+  }
+  function zuUdRenderRows(doc0, t, view) {
+    if (view === "cost" && !zuUdCostOn()) {                    /* 费用关：整个页签零请求零渲染（fail-closed） */
+      doc0.appendChild(zuUdEl("div", "zu-ud-empty", zuUdL("费用显示已关闭", "Cost display is off")));
+      doc0.appendChild(zuUdEl("div", "zu-ud-note", zuUdL(
+        "可在状态条 ⚙ 设置 → 显示项里开启「预估费用」后再来查看分项费用。",
+        "Turn on \"estimated cost\" under the gear menu → display items, then revisit this tab.")));
+      return;
+    }
+    if (t.loading) { zuUdLoadingRows(doc0); return; }
+    if (t.st === "unavailable" || t.st === "error") {
+      zuUdReasonLine(doc0, t.reason, "暂时无法获取统计详情", "Usage details are temporarily unavailable");
+      if (t.st === "error") zuUdRetryBtn(doc0, t);
+      return;
+    }
+    if (t.st === "empty") { doc0.appendChild(zuUdEl("div", "zu-ud-empty", zuUdL("本范围内无已完成请求", "No completed requests in this range"))); return; }
+    if (t.warnings && t.warnings.length) zuUdWarningsBar(doc0, t.warnings);
+    var cost = zuUdCostOn();
+    var i, r, tr, td, b;
+    if (view === "requests") {
+      var cols = [
+        { lab: zuUdL("完成时间", "Completed") },
+        { lab: zuUdL("模型", "Model") },
+        { lab: zuUdL("输入", "In") },
+        { lab: zuUdL("输出", "Out") },
+        { lab: zuUdL("TTFT", "TTFT"), opt: 1 },
+        { lab: zuUdL("速度", "t/s"), opt: 1 },
+        { lab: zuUdL("耗时", "Dur"), opt: 1 }
+      ];
+      if (cost) cols.push({ lab: zuUdL("估价", "Est."), opt: 1 });
+      cols.push({ lab: zuUdL("来源", "Source"), opt: 1 });
+      var tb = zuUdMkTable(doc0, cols);
+      for (i = 0; i < t.items.length; i++) {
+        r = t.items[i] || {};
+        tr = zuUdEl("tr");
+        td = zuUdEl("td", null, zuUdStamp(r.completedAt, false));
+        tr.appendChild(td);
+        td = zuUdEl("td", null, zuUdTrim(r.modelId, 80) || "—");
+        if (r.providerId) td.appendChild(zuUdEl("div", "zu-ud-cellsub", zuUdTrim(r.providerId, 80)));
+        tr.appendChild(td);
+        td = zuUdEl("td", null, zuUdNum(r.input));
+        if (typeof r.cacheRead === "number" && isFinite(r.cacheRead)) td.appendChild(zuUdEl("div", "zu-ud-cellsub", zuUdL("缓存读 " + zuUdNum(r.cacheRead), "cache " + zuUdNum(r.cacheRead))));
+        tr.appendChild(td);
+        td = zuUdEl("td", null, zuUdNum(r.output));
+        tr.appendChild(td);
+        td = zuUdEl("td", "zu-ud-opt", typeof r.ttftMs === "number" && isFinite(r.ttftMs) && r.ttftMs > 0 ? Math.round(r.ttftMs) + "ms" : "—");
+        tr.appendChild(td);
+        td = zuUdEl("td", "zu-ud-opt", typeof r.rateTps === "number" && isFinite(r.rateTps) && r.rateTps > 0 ? r.rateTps.toFixed(1) : "—");
+        tr.appendChild(td);
+        td = zuUdEl("td", "zu-ud-opt", typeof r.genMs === "number" && isFinite(r.genMs) && r.genMs > 0 ? (r.genMs / 1000).toFixed(1) + "s" : "—");
+        tr.appendChild(td);
+        if (cost) {
+          td = zuUdEl("td", "zu-ud-opt", zuUdMoney(r.costEstUsd));
+          if (typeof r.tier === "string" && r.tier) td.title = zuUdTrim(r.tier, 20);
+          tr.appendChild(td);
+        }
+        td = zuUdEl("td", "zu-ud-opt");
+        var src = r.querySource === "main_turn" ? zuUdL("主轮", "main") : (r.querySource === "aux" ? zuUdL("辅助", "aux") : zuUdL("子代理", "sub"));
+        td.appendChild(zuUdEl("span", "zu-ud-badge", src));
+        if (r.sessionId) {
+          td.appendChild(zuUdEl("span", null, " "));
+          var jb = zuUdEl("button", "zu-ud-linkbtn", zuUdL("会话", "session"));
+          jb.type = "button";
+          (function (sid) { jb.addEventListener("click", function () { zuUdDrill(sid); }); })(String(r.sessionId));
+          td.appendChild(jb);
+        }
+        tr.appendChild(td);
+        tb.appendChild(tr);
+      }
+      return;
+    }
+    if (view === "models") {
+      var mcols = [
+        { lab: zuUdL("模型", "Model") },
+        { lab: zuUdL("Token", "Tokens") },
+        { lab: zuUdL("请求", "Requests"), opt: 1 },
+        { lab: zuUdL("均速", "t/s"), opt: 1 },
+        { lab: zuUdL("占比", "Share"), opt: 1 }
+      ];
+      if (cost) mcols.push({ lab: zuUdL("估价", "Est."), opt: 1 });
+      var mtb = zuUdMkTable(doc0, mcols);
+      for (i = 0; i < t.items.length; i++) {
+        r = t.items[i] || {};
+        tr = zuUdEl("tr");
+        td = zuUdEl("td");
+        var subs = Array.isArray(r.providers) ? r.providers : (Array.isArray(r.subrows) ? r.subrows : []);
+        if (subs.length) {
+          var open = !!(zuUdExp && zuUdExp.key === String(r.modelId));
+          b = zuUdEl("button", "zu-ud-linkbtn", (open ? "▾ " : "▸ ") + zuUdTrim(r.modelId, 80));
+          b.type = "button";
+          b.setAttribute("aria-expanded", open ? "true" : "false");
+          (function (key) { b.addEventListener("click", function () { zuUdExp = zuUdExp && zuUdExp.key === key ? null : { key: key }; if (zuUdOpen) zuUdRender(); }); })(String(r.modelId));
+          td.appendChild(b);
+        } else {
+          td.textContent = zuUdTrim(r.modelId, 80) || "—";
+        }
+        if (typeof r.tier === "string" && r.tier) td.appendChild(zuUdEl("div", "zu-ud-cellsub", zuUdTrim(r.tier, 20)));
+        tr.appendChild(td);
+        td = zuUdEl("td", null, zuUdNum(r.total));
+        tr.appendChild(td);
+        td = zuUdEl("td", "zu-ud-opt", zuUdRaw(r.requests));
+        tr.appendChild(td);
+        td = zuUdEl("td", "zu-ud-opt", typeof r.avgTps === "number" && isFinite(r.avgTps) && r.avgTps > 0 ? r.avgTps.toFixed(1) : "—");
+        tr.appendChild(td);
+        td = zuUdEl("td", "zu-ud-opt", t.rangeTotal !== null ? zuPctOf(r.total, t.rangeTotal) : "—");
+        tr.appendChild(td);
+        if (cost) {
+          td = zuUdEl("td", "zu-ud-opt", zuUdMoney(r.costEstUsd));
+          tr.appendChild(td);
+        }
+        mtb.appendChild(tr);
+        if (subs.length && zuUdExp && zuUdExp.key === String(r.modelId)) {
+          var j;
+          for (j = 0; j < subs.length; j++) {
+            var sr = subs[j] || {};
+            tr = zuUdEl("tr");
+            td = zuUdEl("td", null, "· " + zuUdTrim(sr.providerId, 80));
+            tr.appendChild(td);
+            td = zuUdEl("td", null, zuUdNum(sr.total));
+            tr.appendChild(td);
+            td = zuUdEl("td", "zu-ud-opt", zuUdRaw(sr.requests));
+            tr.appendChild(td);
+            td = zuUdEl("td", "zu-ud-opt", "—");
+            tr.appendChild(td);
+            td = zuUdEl("td", "zu-ud-opt", "—");
+            tr.appendChild(td);
+            if (cost) { td = zuUdEl("td", "zu-ud-opt", zuUdMoney(sr.costEstUsd)); tr.appendChild(td); }
+            mtb.appendChild(tr);
+          }
+        }
+      }
+      return;
+    }
+    if (view === "sessions") {
+      var scols = [
+        { lab: zuUdL("会话", "Session") },
+        { lab: zuUdL("Token", "Tokens") },
+        { lab: zuUdL("请求", "Requests"), opt: 1 },
+        { lab: zuUdL("轮数", "Turns"), opt: 1 }
+      ];
+      if (cost) scols.push({ lab: zuUdL("估价", "Est."), opt: 1 });
+      scols.push({ lab: zuUdL("最近完成", "Last done"), opt: 1 });
+      var stb = zuUdMkTable(doc0, scols);
+      for (i = 0; i < t.items.length; i++) {
+        r = t.items[i] || {};
+        tr = zuUdEl("tr");
+        td = zuUdEl("td");
+        var isSub = !!(r.subagent || (typeof r.sessionId === "string" && r.sessionId.indexOf("sess_subagent_") === 0));
+        if (isSub) td.appendChild(zuUdEl("span", "zu-ud-badge", zuUdL("子代理", "sub")));
+        var nb2 = zuUdEl("button", "zu-ud-linkbtn", zuUdRowLabel(r, "sessions"));
+        nb2.type = "button";
+        (function (sid) { nb2.addEventListener("click", function () { if (zuUdTurns && zuUdTurns.sid === sid) { zuUdTurns = null; } else { zuUdTurnsReset(sid); zuUdTurnsFetch(null, false); } }); })(String(r.sessionId || ""));
+        td.appendChild(nb2);
+        var qbtn = zuUdEl("button", "zu-ud-linkbtn", zuUdL("请求", "requests"));
+        qbtn.type = "button";
+        (function (sid) { qbtn.addEventListener("click", function () { zuUdDrill(sid); }); })(String(r.sessionId || ""));
+        td.appendChild(zuUdEl("span", null, " "));
+        td.appendChild(qbtn);
+        tr.appendChild(td);
+        td = zuUdEl("td", null, zuUdNum(r.total));
+        tr.appendChild(td);
+        td = zuUdEl("td", "zu-ud-opt", zuUdRaw(r.requests));
+        tr.appendChild(td);
+        td = zuUdEl("td", "zu-ud-opt", zuUdRaw(r.turns));
+        tr.appendChild(td);
+        if (cost) { td = zuUdEl("td", "zu-ud-opt", zuUdMoney(r.costEstUsd)); tr.appendChild(td); }
+        td = zuUdEl("td", "zu-ud-opt", zuUdStamp(r.lastAt, false));
+        tr.appendChild(td);
+        stb.appendChild(tr);
+        if (zuUdTurns && zuUdTurns.sid === String(r.sessionId || "")) {
+          tr = zuUdEl("tr");
+          td = zuUdEl("td");
+          td.colSpan = scols.length;
+          td.appendChild(zuUdRenderTurns(td, zuUdTurns));
+          tr.appendChild(td);
+          stb.appendChild(tr);
+        }
+      }
+      return;
+    }
+    if (view === "projects") {
+      var pcols = [
+        { lab: zuUdL("项目", "Project") },
+        { lab: zuUdL("Token", "Tokens") },
+        { lab: zuUdL("请求", "Requests"), opt: 1 }
+      ];
+      if (cost) pcols.push({ lab: zuUdL("估价", "Est."), opt: 1 });
+      var ptb = zuUdMkTable(doc0, pcols);
+      for (i = 0; i < t.items.length; i++) {
+        r = t.items[i] || {};
+        tr = zuUdEl("tr");
+        td = zuUdEl("td", null, zuUdRowLabel(r, "projects"));
+        if (r.unlinked) td.appendChild(zuUdEl("div", "zu-ud-cellsub", zuUdL("未归属桶：父链无法归到已知项目", "Unlinked bucket: no known project on the parent chain")));
+        tr.appendChild(td);
+        td = zuUdEl("td", null, zuUdNum(r.total));
+        tr.appendChild(td);
+        td = zuUdEl("td", "zu-ud-opt", zuUdRaw(r.requests));
+        tr.appendChild(td);
+        if (cost) { td = zuUdEl("td", "zu-ud-opt", zuUdMoney(r.costEstUsd)); tr.appendChild(td); }
+        ptb.appendChild(tr);
+      }
+      return;
+    }
+    /* cost：模型 × 供应商分组，Token 六列拆分 + 分项费用（费用关闭时不进入本分支——页签层拦截） */
+    var ccols = [
+      { lab: zuUdL("模型", "Model") },
+      { lab: zuUdL("供应商", "Provider") },
+      { lab: zuUdL("裸输入", "Bare in"), opt: 1 },
+      { lab: zuUdL("缓存读", "Cache rd"), opt: 1 },
+      { lab: zuUdL("缓存写", "Cache wr"), opt: 1 },
+      { lab: zuUdL("非思考输出", "Output"), opt: 1 },
+      { lab: zuUdL("思考", "Reasoning"), opt: 1 },
+      { lab: zuUdL("Token 合计", "Total") },
+      { lab: zuUdL("估价", "Est.") }
+    ];
+    var ctb = zuUdMkTable(doc0, ccols);
+    for (i = 0; i < t.items.length; i++) {
+      r = t.items[i] || {};
+      tr = zuUdEl("tr");
+      td = zuUdEl("td", null, zuUdTrim(r.modelId, 80) || "—");
+      tr.appendChild(td);
+      td = zuUdEl("td", null, zuUdTrim(r.providerId, 80) || "—");
+      tr.appendChild(td);
+      td = zuUdEl("td", "zu-ud-opt", zuUdNum(r.bareInput));
+      tr.appendChild(td);
+      td = zuUdEl("td", "zu-ud-opt", zuUdNum(r.cacheRead));
+      tr.appendChild(td);
+      td = zuUdEl("td", "zu-ud-opt", zuUdNum(r.cacheWrite));
+      tr.appendChild(td);
+      td = zuUdEl("td", "zu-ud-opt", zuUdNum(r.output));
+      tr.appendChild(td);
+      td = zuUdEl("td", "zu-ud-opt", zuUdNum(r.reasoning));
+      tr.appendChild(td);
+      td = zuUdEl("td", null, zuUdNum(r.total));
+      tr.appendChild(td);
+      td = zuUdEl("td", null, zuUdMoney(r.costEstUsd));
+      tr.appendChild(td);
+      ctb.appendChild(tr);
+    }
+  }
+  function zuUdRenderTurns(host, tn) {
+    var wrap = zuUdEl("div", "zu-ud-turns");
+    wrap.appendChild(zuUdEl("div", "zu-ud-kpi-l", zuUdL("最近轮次", "Recent turns")));
+    if (tn.loading) { zuUdLoadingRows(wrap); return wrap; }
+    if (tn.st === "unavailable" || tn.st === "error") {
+      zuUdReasonLine(wrap, tn.reason, "暂时无法获取轮次", "Turns are temporarily unavailable");
+      return wrap;
+    }
+    if (tn.st === "empty") { wrap.appendChild(zuUdEl("div", "zu-ud-empty", zuUdL("本会话暂无已完成轮次", "No completed turns for this session"))); return wrap; }
+    if (tn.warnings && tn.warnings.length) zuUdWarningsBar(wrap, tn.warnings);
+    var cols = [{ lab: zuUdL("轮次", "Turn") }, { lab: zuUdL("完成时刻", "Completed") }, { lab: zuUdL("Token", "Tokens") }, { lab: zuUdL("请求", "Requests") }];
+    var tb = zuUdMkTable(wrap, cols);
+    var i, r, tr, td;
+    for (i = 0; i < tn.items.length; i++) {
+      r = tn.items[i] || {};
+      tr = zuUdEl("tr");
+      td = zuUdEl("td", null, typeof r.turnIndex === "number" && isFinite(r.turnIndex) ? String(Math.round(r.turnIndex)) : "—");
+      tr.appendChild(td);
+      td = zuUdEl("td", null, zuUdStamp(r.completedAt, false));
+      tr.appendChild(td);
+      td = zuUdEl("td", null, zuUdNum(r.total));
+      tr.appendChild(td);
+      td = zuUdEl("td", null, zuUdRaw(r.requests));
+      tr.appendChild(td);
+      tb.appendChild(tr);
+    }
+    var bar = zuUdEl("div");
+    bar.style.display = "flex";
+    bar.style.gap = "8px";
+    bar.style.paddingTop = "6px";
+    var pb = zuUdEl("button", "zu-ud-btn", zuUdL("上一页", "Prev"));
+    pb.type = "button";
+    pb.disabled = !tn.stack.length;
+    pb.addEventListener("click", function () {
+      if (!zuUdTurns) return;
+      var prev = zuUdTurns.stack.pop();
+      zuUdTurnsFetch(prev || null, false);
+    });
+    bar.appendChild(pb);
+    var nb = zuUdEl("button", "zu-ud-btn", zuUdL("下一页", "Next"));
+    nb.type = "button";
+    nb.disabled = !tn.nextCursor || tn.loading;
+    nb.addEventListener("click", function () { if (zuUdTurns && zuUdTurns.nextCursor) zuUdTurnsFetch(zuUdTurns.nextCursor, true); });
+    bar.appendChild(nb);
+    wrap.appendChild(bar);
+    return wrap;
+  }
+
+  /* ---------- 交互动作 ---------- */
+  function zuUdSwitchTab(view) {
+    if (!zuUdOpen || view === zuUdTab) return;
+    if (zuUdViews().indexOf(view) < 0) return;
+    if (zuUdDebounce) { try { clearTimeout(zuUdDebounce); } catch (eD) { } zuUdDebounce = 0; }   /* F3：切页签取消在途去抖 */
+    zuUdTab = view;
+    zuUdTurns = null;                                        /* 切页签拒旧：展开态一并作废 */
+    zuUdSess.next();
+    if (view === "cost") {
+      var tc = zuUdTabState("cost");
+      if (!zuUdCostOn()) {
+        tc.loading = false;
+        tc.st = "unavailable";
+        tc.reason = "cost_off";
+        tc.warnings = [];
+        tc.items = [];
+        tc.stack = [null];
+        tc.nextCursor = null;
+        tc.loading = false;
+        zuUdRender();
+        return;                                               /* 费用关：零请求（fail-closed） */
+      }
+      if (tc.reason === "cost_off") {                         /* F4：费用重开——清旧壳转可取态，本次切换即重取 */
+        tc.st = "loading";
+        tc.reason = null;
+        tc.warnings = [];
+        tc.items = [];
+        tc.stack = [null];
+        tc.nextCursor = null;
+        tc.loading = false;
+      }
+    }
+    var t2 = zuUdTabState(view);
+    if (!t2.loading && t2.st === "loading" && !t2.items.length) zuUdFetch(view, null, false);   /* 在途不重发 */
+    else zuUdRender();
+  }
+  function zuUdApplyFilters(mut) {
+    if (!zuUdOpen) return;
+    var t = zuUdTabState(zuUdTab);
+    mut(t);
+    t.stack = [null];
+    t.nextCursor = null;
+    zuUdTurns = null;
+    zuUdSess.next();                                          /* 改筛选/排序：seq 递增拒旧 */
+    zuUdFetch(zuUdTab, null, false);
+  }
+  function zuUdOnSearch(v) {
+    var t = zuUdTabState(zuUdTab);
+    t.q = typeof v === "string" ? v : "";
+    var view = zuUdTab;
+    if (zuUdDebounce) { try { clearTimeout(zuUdDebounce); } catch (e) { } }
+    zuUdDebounce = setTimeout(function () {                    /* 300ms 渲染端去抖，仅打开期间存在（关闭即清） */
+      zuUdDebounce = 0;
+      if (!zuUdOpen || view !== zuUdTab) return;               /* F3：去抖句柄与页签绑定，切页签不串扰 */
+      zuUdApplyFilters(function (tt) { tt.q = t.q; });
+    }, 300);
+    zuUdUnref(zuUdDebounce);
+  }
+  function zuUdPage(dir) {
+    if (!zuUdOpen) return;
+    var t = zuUdTabState(zuUdTab);
+    if (!t.stack.length) t.stack = [null];                     /* 边界栈：stack[i] = 第 i+1 页的 keyset 边界（首页 null） */
+    if (dir > 0) {
+      if (!t.nextCursor || t.loading) return;
+      t.stack.push(t.nextCursor);
+      zuUdSess.next();
+      zuUdFetch(zuUdTab, t.nextCursor, true);
+    } else {
+      if (t.stack.length <= 1) return;
+      t.stack.pop();
+      var c = t.stack[t.stack.length - 1] || null;             /* 回到上一页边界重取（缓存键含 cursor，LRU 未逐出即命中） */
+      zuUdSess.next();
+      zuUdFetch(zuUdTab, c, false);
+    }
+  }
+  function zuUdDrill(sid) {
+    if (!zuUdOpen || !sid) return;
+    zuUdKind = "session";
+    zuUdScope = { sessionId: sid, directory: "", projectId: "", turnEndedMs: null };
+    zuUdScopeKey = zuUdExpectedScopeKey();                    /* 下钻换 scope：预期键随新 scope 重算 */
+    zuUdTurns = null;
+    zuUdExp = null;
+    if (zuUdCache) zuUdCache.clear();
+    if (zuUdTabs) { var k; for (k in zuUdTabs) { if (Object.prototype.hasOwnProperty.call(zuUdTabs, k)) { var t = zuUdTabs[k]; t.stack = [null]; t.nextCursor = null; t.items = []; t.st = "loading"; t.loading = false; } } }
+    zuUdTab = "requests";
+    zuUdSess.next();
+    zuUdRender();
+    zuUdFetch("requests", null, false);
+  }
+
+  /* ---------- 键盘：Esc 分层 / Tab 圈 / roving 方向键 ---------- */
+  function zuUdFocusables() {
+    var out = [];
+    try {
+      var list = zuUdCard.querySelectorAll("button,select,input");
+      for (var i = 0; i < list.length; i++) {
+        if (!list[i].disabled) out.push(list[i]);
+      }
+    } catch (e) { }
+    return out;
+  }
+  function zuUdTrap(e) {
+    var list = zuUdFocusables();
+    if (!list.length) return;
+    var ae = null;
+    try { ae = zuUdDoc().activeElement; } catch (er) { }
+    var idx = list.indexOf(ae);
+    if (idx === -1) { e.preventDefault(); try { list[0].focus(); } catch (er2) { } return; }
+    var n = list.length;
+    var next = e.shiftKey ? (idx <= 0 ? n - 1 : idx - 1) : (idx >= n - 1 ? 0 : idx + 1);
+    e.preventDefault();
+    e.stopPropagation();
+    try { list[next].focus(); } catch (er3) { }
+  }
+  function zuUdTabMove(k) {
+    var i = 0;
+    for (var j = 0; j < ZU_UD_TABS.length; j++) if (ZU_UD_TABS[j].id === zuUdTab) i = j;
+    if (k === "Home") i = 0;
+    else if (k === "End") i = ZU_UD_TABS.length - 1;
+    else if (k === "ArrowLeft") i = (i - 1 + ZU_UD_TABS.length) % ZU_UD_TABS.length;
+    else if (k === "ArrowRight") i = (i + 1) % ZU_UD_TABS.length;
+    zuUdSwitchTab(ZU_UD_TABS[i].id);
+    try { if (zuUdRefs && zuUdRefs.tabBtns[i]) zuUdRefs.tabBtns[i].focus(); } catch (e) { }
+  }
+  function zuUdOnKey(e) {
+    if (typeof stale === "function" && stale()) {              /* 热更旧代：自卫清理后不再吞键 */
+      zuUdDisposeAll();
+      return;
+    }
+    if (!zuUdOpen) return;
+    var k = e && e.key;
+    if (k === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();                                     /* 打开期间 Escape 归弹框：先内层展开后弹框 */
+      if (zuUdTurns || zuUdExp) { zuUdTurns = null; zuUdExp = null; zuUdRender(); }
+      else zuUdClose();
+      return;
+    }
+    if (k === "Tab") { zuUdTrap(e); return; }
+    if (k === "ArrowLeft" || k === "ArrowRight" || k === "Home" || k === "End") {
+      var tabs = zuUdRefs && zuUdRefs.tablist ? zuUdRefs.tablist : null;
+      var ae = null;
+      try { ae = zuUdDoc().activeElement; } catch (er) { }
+      if (tabs && ae && tabs.contains && tabs.contains(ae)) { e.preventDefault(); zuUdTabMove(k); }
+    }
+  }
+  function zuUdBindKey() {
+    var doc = zuUdDoc();
+    if (!doc || zuUdKeyBound) return;
+    try { doc.addEventListener("keydown", zuUdOnKey, true); zuUdKeyBound = true; } catch (e) { zuUdFail("key", e); }
+  }
+  function zuUdUnbindKey() {
+    var doc = zuUdDoc();
+    if (!doc || !zuUdKeyBound) return;
+    try { doc.removeEventListener("keydown", zuUdOnKey, true); } catch (e) { }
+    zuUdKeyBound = false;
+  }
+
+  /* ---------- pane 归属观察：切会话失效（projTipKey 同构的 sid+工作区身份键） ---------- */
+  function zuUdPaneKeyOf(root) {
+    try {
+      if (!root || !root.getAttribute) return "";
+      var sid = root.getAttribute("data-session-id") || "";
+      var idn = root.getAttribute("data-zusage-workspace-identity") || "";
+      return sid + "|" + idn;
+    } catch (e) { return ""; }
+  }
+  function zuUdWatchPane(root) {
+    zuUdUnwatchPane();
+    if (typeof MutationObserver !== "function" || !root || !root.getAttribute) return;
+    zuUdPaneRoot = root;
+    zuUdPaneKey = zuUdPaneKeyOf(root);
+    try {
+      zuUdMo = new MutationObserver(function () {
+        if (typeof stale === "function" && stale()) { zuUdUnwatchPane(); return; }
+        if (!zuUdOpen || !zuUdPaneRoot) return;
+        var k = zuUdPaneKeyOf(zuUdPaneRoot);
+        if (k && k !== zuUdPaneKey) zuUdInvalidateScope();
+      });
+      zuUdMo.observe(root, { attributes: true, attributeFilter: ["data-session-id", "data-zusage-workspace-identity", "data-zusage-remote-session-id"] });
+    } catch (e) { zuUdMo = null; }
+  }
+  function zuUdUnwatchPane() {
+    try { if (zuUdMo) zuUdMo.disconnect(); } catch (e) { }
+    zuUdMo = null;
+    zuUdPaneRoot = null;
+  }
+  function zuUdInvalidateScope() {
+    zuUdPaneKey = "__invalid__";
+    zuUdSess.next();                                          /* 在途回包按 seq 拒旧（主进程侧随窗 ≤2 并发挤杀 + 20s kill 兜底，无 cancel 通道） */
+    if (zuUdCache) zuUdCache.clear();
+    zuUdScopeKey = null;
+    zuUdTurns = null;
+    zuUdExp = null;
+    if (zuUdTabs) {
+      var k;
+      for (k in zuUdTabs) {
+        if (Object.prototype.hasOwnProperty.call(zuUdTabs, k)) {
+          var t = zuUdTabs[k];
+          t.st = "unavailable";
+          t.reason = "scope_mismatch";
+          t.warnings = [];
+          t.items = [];
+          t.stack = [];
+          t.nextCursor = null;
+          t.loading = false;
+        }
+      }
+    }
+    if (zuUdOpen) zuUdRender();
+  }
+
+  /* ---------- 打开 / 关闭 / 释放 ---------- */
+  /* 前置不可用壳（v2：restart_required 是渲染端合成状态——旧主进程没有 usage-detail- 分支，请求都不发；
+   * remote_scope 不偷查本地）。不发任何查询。 */
+  function zuUdNoticeShell(reason) {
+    var doc = zuUdDoc();
+    if (!doc || !doc.body) return;
+    zuUdEnsureStyle();
+    if (!zuUdRoot || !zuUdRoot.parentElement) zuUdBuildShell();
+    zuUdOpen = true;
+    while (zuUdCard.firstChild) zuUdCard.removeChild(zuUdCard.firstChild);
+    var head = zuUdEl("div", "zu-ud-head");
+    var ico = zuUdEl("div", "zu-ud-ico");
+    ico.appendChild(zuUdIcon("info", 16));
+    head.appendChild(ico);
+    var ttw = zuUdEl("div", "zu-ud-ttw");
+    var tt = zuUdEl("div", "zu-ud-tt", zuUdL("统计详情", "Usage details"));
+    tt.id = "zu-ud-title";
+    ttw.appendChild(tt);
+    ttw.appendChild(zuUdEl("div", "zu-ud-sub", zuUdKindTitle()));
+    head.appendChild(ttw);
+    var xb = zuUdEl("button", "zu-ud-hbtn");
+    xb.type = "button";
+    xb.setAttribute("aria-label", zuUdL("关闭", "Close"));
+    xb.appendChild(zuUdIcon("x", 14));
+    xb.addEventListener("click", function () { zuUdClose(); });
+    head.appendChild(xb);
+    zuUdCard.appendChild(head);
+    var bd = zuUdEl("div", "zu-ud-body");
+    bd.appendChild(zuUdEl("div", "zu-ud-errline", reason === "remote_scope"
+      ? zuUdL("远程会话不支持本地统计详情", "Remote sessions do not support local usage details")
+      : zuUdL("统计详情需完全重启 ZCode 后可用", "Usage details require a full restart of ZCode")));
+    zuUdCard.appendChild(bd);
+    zuUdRefs = { close: xb };
+    try { xb.focus(); } catch (e) { }
+  }
+  function zuUdOpenDialog(scopeKind, scope, triggerEl) {
+    var doc = zuUdDoc();
+    if (!doc || !doc.body) return;
+    if (typeof window !== "undefined" && window.__zusageMobileMode === true) return;   /* 移动远控页无插件请求通道 */
+    if (typeof stale === "function" && stale()) return;        /* 热更旧代不再开门 */
+    if (zuUdScopes().indexOf(scopeKind) < 0) return;
+    if (zuUdOpen) zuUdClose();
+    zuUdKind = scopeKind;
+    zuUdScope = scope && typeof scope === "object" ? scope : {};
+    /* 远端 pane：fail-closed，不偷查本地（center 规格 §1.2；scope.remote / remoteSessionId 由入口派生） */
+    var isRemote = false;
+    try { isRemote = zuUdScope.remote === true || !!(zuUdScope.remoteSessionId && String(zuUdScope.remoteSessionId).trim()); } catch (e) { }
+    if (isRemote) {
+      zuUdNoticeShell("remote_scope");
+      if (!zuUdOpener) zuUdCaptureOpener(doc, triggerEl);
+      if (!zuUdKeyBound) zuUdBindKey();
+      return;
+    }
+    /* 能力探测：标记缺失（旧主进程）→ 不发请求；core 缺席（拼接异常兜底）→ 同壳降级 */
+    if (!zuUdCapsOn() || !zuUdCoreReady()) {
+      zuUdNoticeShell("restart_required");
+      if (!zuUdOpener) zuUdCaptureOpener(doc, triggerEl);
+      if (!zuUdKeyBound) zuUdBindKey();
+      return;
+    }
+    zuUdEnsureStyle();
+    if (!zuUdRoot || !zuUdRoot.parentElement) zuUdBuildShell();
+    var wasOpen = zuUdOpen;
+    zuUdOpen = true;
+    if (!zuUdOpener) zuUdCaptureOpener(doc, triggerEl);
+    if (!zuUdSess) zuUdSess = zuUdCreateSession();
+    zuUdSess.next();                                           /* 打开：seq 递增，上一轮全部在途作废 */
+    zuUdScopeKey = zuUdExpectedScopeKey();                     /* 预期键本地重算，逐回包严格校验 */
+    zuUdIdxNoteShown = false;
+    zuUdTabsReset();
+    zuUdTab = "overview";
+    zuUdTurns = null;
+    zuUdExp = null;
+    if (zuUdCache) zuUdCache.clear();
+    zuUdCache = zuUdCreatePageCache(12);
+    try { zuUdRoot.style.display = "flex"; } catch (e1) { }
+    zuUdRender();
+    if (!wasOpen && !zuUdKeyBound) zuUdBindKey();
+    zuUdWatchPane(zuUdPaneRootOf(triggerEl));
+    zuUdFetch("overview", null, false, null, null, true);
+    try { if (zuUdRefs && zuUdRefs.close) zuUdRefs.close.focus(); } catch (e2) { }
+  }
+  function zuUdPaneRootOf(el) {
+    try {
+      var root = el;
+      while (root && !(root.hasAttribute && root.hasAttribute("data-session-id"))) root = root.parentElement;
+      return root || null;
+    } catch (e) { return null; }
+  }
+  function zuUdCaptureOpener(doc, triggerEl) {
+    zuUdOpener = null;
+    zuUdTipRoot = null;
+    try { if (doc.activeElement && doc.activeElement !== doc.body) zuUdOpener = doc.activeElement; } catch (e) { }
+    if (triggerEl) {
+      if (!zuUdOpener) zuUdOpener = triggerEl;
+      var root = triggerEl;
+      while (root && !(root.classList && root.classList.contains && (root.classList.contains("zusage-tip-root") || root.classList.contains("zusage-root")))) root = root.parentElement;
+      zuUdTipRoot = root || null;
+    }
+  }
+  function zuUdRestoreFocus() {
+    var doc = zuUdDoc();
+    var target = zuUdOpener && zuUdOpener.isConnected ? zuUdOpener : null;
+    if (!target) {
+      /* 入口已被宿主重渲染销毁：归还条根（tip 根 → 状态条根） */
+      try {
+        target = (zuUdTipRoot && zuUdTipRoot.isConnected ? zuUdTipRoot : null) ||
+          doc.querySelector(".zusage-tip-root") || doc.querySelector(".zusage-root") || null;
+      } catch (e) { }
+    }
+    if (target) { try { target.focus(); } catch (e2) { } }
+    zuUdOpener = null;
+    zuUdTipRoot = null;
+  }
+  function zuUdClose() {
+    if (zuUdSess) zuUdSess.next();                             /* 关闭：在途回包全部作废 */
+    zuUdOpen = false;
+    zuUdUnbindKey();
+    zuUdUnwatchPane();
+    zuUdClearTimer();                                          /* 去抖 + 12s 兜底全部结算清理 */
+    if (zuUdCache) zuUdCache.clear();
+    zuUdCache = null;
+    zuUdTabs = null;
+    zuUdTurns = null;
+    zuUdExp = null;
+    zuUdScopeKey = null;
+    var doc = zuUdDoc();
+    try { if (zuUdRoot && zuUdRoot.parentElement) zuUdRoot.remove(); } catch (e) { }
+    zuUdRoot = null; zuUdCard = null; zuUdRefs = null;
+    if (doc) zuUdRestoreFocus();
+  }
+  /* 释放（热更旧代自卫 / 测试显式调用）：摘监听、断观察、清定时器与 DOM */
+  function zuUdDisposeAll() {
+    if (zuUdSess) zuUdSess.next();
+    zuUdOpen = false;
+    zuUdUnbindKey();
+    zuUdUnwatchPane();
+    zuUdClearTimer();
+    if (zuUdCache) zuUdCache.clear();
+    zuUdCache = null;
+    zuUdTabs = null;
+    zuUdTurns = null;
+    zuUdExp = null;
+    zuUdScopeKey = null;
+    var doc = zuUdDoc();
+    if (doc) {
+      try { if (zuUdRoot && zuUdRoot.parentElement) zuUdRoot.remove(); } catch (e) { }
+      try { if (zuUdStyleEl && zuUdStyleEl.parentElement) zuUdStyleEl.parentElement.removeChild(zuUdStyleEl); } catch (e2) { }
+    }
+    zuUdRoot = null; zuUdCard = null; zuUdRefs = null; zuUdStyleEl = null;
+    zuUdOpener = null; zuUdTipRoot = null;
+  }
+
+  /* ---------- 门面（名字冻结，07 分片入口调用点） ---------- */
+  var ZuUd = {
+    v: 1,
+    open: function (scopeKind, scope, triggerEl) { return zuUdOpenDialog(scopeKind, scope, triggerEl); },
+    close: function () { return zuUdClose(); },
+    isOpen: function () { return zuUdOpen === true && !!(zuUdRoot && zuUdRoot.parentElement); }
+  };
+  try { if (typeof window !== "undefined") window.__zusageUsageDetail = ZuUd; } catch (e) { }
+  /* ---------- 统计详情中心 · 导出纯逻辑分片（specs/usage-detail-export-density.md §1–§2 + DEC-13） ----------
+   * 顶层零副作用：只定义常量与纯函数（资源中心接口规格 §B.1 同款纪律）；入口按钮与页脚在弹框分片（UI 路），
+   * 本分片只提供被它调用的列定义 / CSV·JSON 序列化 / 文件名 / 触发下载。
+   * 不变量（DEC-13 / 规格 §0）：用户显式触发、纯本地（Blob + <a download>，零新 IPC、零主进程写盘）；
+   * 只导统计元数据（列定义只有信封 items 的统计字段，含 session_id / turn_id；rows 里列外字段一律丢弃）；
+   * 超 ZU_UD_EXPORT_MAX_ROWS=5000 行只导前 5000 行并标 truncated（注记文案由调用方给，本分片不拼句子）；
+   * CSV：UTF-8 BOM + CRLF + RFC 4180 引号转义 + 仅文本列的公式前缀防御（数值列负数原样）；WorkBuddy 不加载桌面 overlay，天然不覆盖。 */
+  var ZU_UD_EXPORT_MAX_ROWS = 5000;
+  var ZU_UD_EXPORT_MIME_CSV = "text/csv;charset=utf-8";
+  var ZU_UD_EXPORT_MIME_JSON = "application/json;charset=utf-8";
+  var ZU_UD_EXPORT_CTRL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;   // 去 C0/DEL，保留 \t \n \r（\t、\r 开头触发公式防御，\n\r 交给引号包裹）
+  function zuUdExportPad2(n) { return (n < 10 ? "0" : "") + n; }
+  function zuUdExportPad3(n) { return (n < 100 ? "0" : "") + (n < 10 ? "0" : "") + n; }
+  function zuUdExportOffsetStr(d) {   // 本地 UTC 偏移（ getTimezoneOffset 的反号），如 +08:00 / -05:00
+    var mins = -d.getTimezoneOffset();
+    var abs = mins < 0 ? -mins : mins;
+    return (mins < 0 ? "-" : "+") + zuUdExportPad2(Math.floor(abs / 60)) + ":" + zuUdExportPad2(abs % 60);
+  }
+  function zuUdExportTime(ms) {   // ISO 8601 本地时间含 UTC 偏移（DST/跨午夜可复核）；非有限数值 → ""
+    if (typeof ms !== "number" || !isFinite(ms)) return "";
+    var d = new Date(ms);
+    return d.getFullYear() + "-" + zuUdExportPad2(d.getMonth() + 1) + "-" + zuUdExportPad2(d.getDate()) +
+      "T" + zuUdExportPad2(d.getHours()) + ":" + zuUdExportPad2(d.getMinutes()) + ":" + zuUdExportPad2(d.getSeconds()) + "." + zuUdExportPad3(d.getMilliseconds()) +
+      zuUdExportOffsetStr(d);
+  }
+  function zuUdExportTimezone(atMs) {   // 本地时区名 + 偏移（meta.timezone；名取不到时只给偏移）
+    var name = "";
+    try { name = (typeof Intl !== "undefined" && Intl.DateTimeFormat && typeof Intl.DateTimeFormat().resolvedOptions === "function") ? String(new Intl.DateTimeFormat().resolvedOptions().timeZone || "") : ""; } catch (eTz) { name = ""; }
+    var off = zuUdExportOffsetStr(new Date(typeof atMs === "number" && isFinite(atMs) ? atMs : Date.now()));
+    return (name ? name + " " : "") + off;
+  }
+  /* 列定义表（usage-detail-export-density.md §2.2：CSV 表头恒英文 snake_case、稳定列序）。
+   * k = 信封 items 的字段名（缺失 → 空串/省略），h = 表头，t = number|text|time|cost；
+   * opts.cost===false 时剥掉所有 t==="cost" 列（§2.4：cost_tier 随费用开关一并剥）。
+   * overview / turns 不在规格 §1 导出 action 白名单里（percentiles/overview 无文件导出），列集为保守通用形状；
+   * trend 列集照 §2.2 表。未列出的视图返回 []（fail-closed，不猜列）。 */
+  function zuUdExportC(k, h, t) { return { k: k, h: h, t: t }; }
+  var ZU_UD_EXPORT_COLS = {
+    requests: [
+      zuUdExportC("completedAt", "completed_at_local", "time"), zuUdExportC("completedAt", "completed_at_ms", "number"),
+      zuUdExportC("modelId", "model_id", "text"), zuUdExportC("providerId", "provider_id", "text"), zuUdExportC("querySource", "query_source", "text"),
+      zuUdExportC("sessionId", "session_id", "text"), zuUdExportC("turnId", "turn_id", "text"),
+      zuUdExportC("input", "input_tokens", "number"), zuUdExportC("cacheRead", "cache_read_tokens", "number"), zuUdExportC("cacheWrite", "cache_write_tokens", "number"),
+      zuUdExportC("output", "output_tokens", "number"), zuUdExportC("reasoning", "reasoning_tokens", "number"), zuUdExportC("total", "total_tokens", "number"),
+      zuUdExportC("durationMs", "duration_ms", "number"), zuUdExportC("ttftMs", "ttft_ms", "number"), zuUdExportC("genMs", "gen_ms", "number"),
+      zuUdExportC("rateTps", "rate_tps", "number"), zuUdExportC("rateUnavailableReason", "rate_unavailable_reason", "text"),
+      zuUdExportC("costEstUsd", "cost_est_usd", "cost"), zuUdExportC("tier", "cost_tier", "cost")
+    ],
+    models: [
+      zuUdExportC("name", "name", "text"), zuUdExportC("total", "total_tokens", "number"), zuUdExportC("requests", "requests", "number"),
+      zuUdExportC("lastAt", "last_at_local", "time"), zuUdExportC("lastAt", "last_at_ms", "number"),
+      zuUdExportC("costEstUsd", "cost_est_usd", "cost"), zuUdExportC("tier", "cost_tier", "cost")
+    ],
+    sessions: [
+      zuUdExportC("name", "name", "text"), zuUdExportC("total", "total_tokens", "number"), zuUdExportC("requests", "requests", "number"), zuUdExportC("turns", "turns", "number"),
+      zuUdExportC("lastAt", "last_at_local", "time"), zuUdExportC("lastAt", "last_at_ms", "number"),
+      zuUdExportC("costEstUsd", "cost_est_usd", "cost"), zuUdExportC("tier", "cost_tier", "cost")
+    ],
+    projects: [
+      zuUdExportC("name", "name", "text"), zuUdExportC("directory", "directory", "text"), zuUdExportC("unattributed", "unattributed", "text"),
+      zuUdExportC("total", "total_tokens", "number"), zuUdExportC("requests", "requests", "number"), zuUdExportC("turns", "turns", "number"), zuUdExportC("sessions", "sessions", "number"),
+      zuUdExportC("lastAt", "last_at_local", "time"), zuUdExportC("lastAt", "last_at_ms", "number"),
+      zuUdExportC("costEstUsd", "cost_est_usd", "cost"), zuUdExportC("tier", "cost_tier", "cost")
+    ],
+    cost: [
+      zuUdExportC("modelId", "model_id", "text"), zuUdExportC("providerId", "provider_id", "text"), zuUdExportC("requests", "requests", "number"),
+      zuUdExportC("input", "input_tokens", "number"), zuUdExportC("cacheRead", "cache_read_tokens", "number"), zuUdExportC("cacheWrite", "cache_write_tokens", "number"),
+      zuUdExportC("output", "output_tokens", "number"), zuUdExportC("reasoning", "reasoning_tokens", "number"), zuUdExportC("total", "total_tokens", "number"),
+      zuUdExportC("costBareUsd", "cost_bare_usd", "cost"), zuUdExportC("costCacheReadUsd", "cost_cache_read_usd", "cost"), zuUdExportC("costCacheWriteUsd", "cost_cache_write_usd", "cost"),
+      zuUdExportC("costOutputUsd", "cost_output_usd", "cost"), zuUdExportC("costTotalUsd", "cost_total_usd", "cost"),
+      zuUdExportC("priceTier", "price_tier", "text"), zuUdExportC("priceVersion", "price_version", "text")
+    ],
+    trend: [
+      zuUdExportC("bucketStartMs", "bucket_start_ms", "number"), zuUdExportC("bucketEndMs", "bucket_end_ms", "number"),
+      zuUdExportC("bucketLabel", "bucket_label", "text"), zuUdExportC("bucketState", "bucket_state", "text"),
+      zuUdExportC("requests", "requests", "number"), zuUdExportC("input", "input_tokens", "number"), zuUdExportC("output", "output_tokens", "number"), zuUdExportC("total", "total_tokens", "number")
+    ],
+    overview: [
+      zuUdExportC("key", "metric_key", "text"), zuUdExportC("value", "value", "number"), zuUdExportC("unit", "unit", "text")
+    ],
+    turns: [
+      zuUdExportC("sessionId", "session_id", "text"), zuUdExportC("turnId", "turn_id", "text"), zuUdExportC("userMessageId", "user_message_id", "text"),
+      zuUdExportC("completedAt", "completed_at_local", "time"), zuUdExportC("completedAt", "completed_at_ms", "number"),
+      zuUdExportC("input", "input_tokens", "number"), zuUdExportC("output", "output_tokens", "number"), zuUdExportC("reasoning", "reasoning_tokens", "number"), zuUdExportC("total", "total_tokens", "number"),
+      zuUdExportC("costEstUsd", "cost_est_usd", "cost"), zuUdExportC("tier", "cost_tier", "cost")
+    ]
+  };
+  function zuUdExportColumns(view, opts) {   // → [{key, header, type}]；opts.cost===false 剥 cost 列（列集收窄，不占空列）
+    var defs = ZU_UD_EXPORT_COLS[view];
+    if (!defs) return [];
+    var cols = [];
+    for (var i = 0; i < defs.length; i++) {
+      if (opts && opts.cost === false && defs[i].t === "cost") continue;
+      cols.push({ key: defs[i].k, header: defs[i].h, type: defs[i].t });
+    }
+    return cols;
+  }
+  function zuUdExportCleanText(v) {   // 文本列清洗：去 C0/DEL（保留 \t \n \r）；非字符串 null/undefined → ""
+    if (v == null) return "";
+    return String(v).replace(ZU_UD_EXPORT_CTRL_RE, "");
+  }
+  function zuUdExportCell(v, type) {   // 按列类型出原始单元格文本（未转义、未加公式防御前缀）
+    if (type === "time") return zuUdExportTime(v);
+    if (type === "number" || type === "cost") return typeof v === "number" && isFinite(v) ? String(v) : "";   // 原始精度，无千分位/本地化小数点
+    return zuUdExportCleanText(v);
+  }
+  /* CSV 单元格终形（§2.3）：公式前缀防御只施加文本列（首字符 ∈ {=,+,–,@,TAB,CR} → 前置 '；数值列 -123 保持数字）；
+   * 含 , " CR LF 的字段双引号包裹 + 内部 " 翻倍（RFC 4180）。 */
+  function zuUdExportCsvCell(v, type) {
+    var s = zuUdExportCell(v, type);
+    if (type === "text" && s && /^[=+@\t\r-]/.test(s)) s = "'" + s;
+    if (/[",\r\n]/.test(s)) s = "\"" + s.replace(/"/g, "\"\"") + "\"";
+    return s;
+  }
+  function zuUdExportMeta(meta, view) {   // meta 固定字段：补 exportedAtMs / timezone，其余（含 note 文案）调用方给的照传
+    var m = meta && typeof meta === "object" && !Array.isArray(meta) ? meta : {};
+    var out = {};
+    for (var k in m) if (Object.prototype.hasOwnProperty.call(m, k)) out[k] = m[k];
+    out.view = typeof out.view === "string" && out.view ? out.view : (typeof view === "string" ? view : "");
+    if (typeof out.exportedAtMs !== "number" || !isFinite(out.exportedAtMs)) out.exportedAtMs = Date.now();
+    if (typeof out.asOfMs !== "number" || !isFinite(out.asOfMs)) out.asOfMs = out.exportedAtMs;
+    if (typeof out.scopeKey !== "string") out.scopeKey = "";
+    if (typeof out.timezone !== "string" || !out.timezone) out.timezone = zuUdExportTimezone(out.exportedAtMs);
+    if (typeof out.costEstimate !== "boolean") out.costEstimate = true;
+    if (typeof out.note !== "string") out.note = "";
+    return out;
+  }
+  /* CSV 文本（§2.3）：UTF-8 BOM 开头、\r\n 行尾、首行表头、行分隔逗号；超帽只导前 5000 行。
+   * meta 不进 CSV 正文（歧义注记在 UI 侧页脚，§2.6）；返回 {text, truncated, rowCount}。 */
+  function zuUdExportCsv(rows, columns, meta) {
+    var cols = Array.isArray(columns) ? columns : [];
+    var all = Array.isArray(rows) ? rows : [];
+    var truncated = all.length > ZU_UD_EXPORT_MAX_ROWS;
+    var picked = truncated ? all.slice(0, ZU_UD_EXPORT_MAX_ROWS) : all;
+    var lines = [];
+    var head = [];
+    for (var i = 0; i < cols.length; i++) head.push(zuUdExportCsvCell(cols[i] ? cols[i].header : "", "text"));
+    lines.push(head.join(","));
+    for (var r = 0; r < picked.length; r++) {
+      var row = picked[r] && typeof picked[r] === "object" ? picked[r] : {};
+      var cells = [];
+      for (var j = 0; j < cols.length; j++) cells.push(zuUdExportCsvCell(row[cols[j].key], cols[j].type));
+      lines.push(cells.join(","));
+    }
+    return { text: "\uFEFF" + lines.join("\r\n"), truncated: truncated, rowCount: picked.length };
+  }
+  /* JSON 文本：{meta, columns, rows}；rows = items 的浅投影（列外字段丢弃；缺失键省略，保留「缺失≠0」）；
+   * 无公式注入问题，不做前缀防御（§2.5）。 */
+  function zuUdExportJson(rows, columns, meta) {
+    var cols = Array.isArray(columns) ? columns : [];
+    var all = Array.isArray(rows) ? rows : [];
+    var truncated = all.length > ZU_UD_EXPORT_MAX_ROWS;
+    var picked = truncated ? all.slice(0, ZU_UD_EXPORT_MAX_ROWS) : all;
+    var outRows = [];
+    for (var r = 0; r < picked.length; r++) {
+      var row = picked[r] && typeof picked[r] === "object" ? picked[r] : {};
+      var out = {};
+      for (var j = 0; j < cols.length; j++) {
+        var v = row[cols[j].key];
+        if (v !== undefined) out[cols[j].key] = v;
+      }
+      outRows.push(out);
+    }
+    var m = zuUdExportMeta(meta, "");
+    m.columns = cols;   // meta.columns 与顶层 columns 同源（消费端两读法都成立）
+    var text = "";
+    try { text = JSON.stringify({ meta: m, columns: cols, rows: outRows }, null, 2); } catch (eJ) { text = ""; }
+    return { text: text, truncated: truncated, rowCount: outRows.length };
+  }
+  /* 文件名（§2.6）：zusage-usage-<view>[-<净化 scopeKey>]-<YYYYMMDD-HHmmss>.<ext>（本地时区）。
+   * scopeKey 只保留 [A-Za-z0-9_-]，路径分隔符/控制字符/非 ASCII 一律折成 -（ASCII 主体 + 本地时间戳）。 */
+  function zuUdExportSafeToken(v, cap) {
+    var s = String(v == null ? "" : v).replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+/, "").replace(/-+$/, "");
+    return cap ? s.slice(0, cap).replace(/-+$/, "") : s;
+  }
+  function zuUdExportFilename(view, scopeKey, asOfMs, ext) {
+    var d = new Date(typeof asOfMs === "number" && isFinite(asOfMs) ? asOfMs : Date.now());
+    var stamp = String(d.getFullYear()) + zuUdExportPad2(d.getMonth() + 1) + zuUdExportPad2(d.getDate()) + "-" + zuUdExportPad2(d.getHours()) + zuUdExportPad2(d.getMinutes()) + zuUdExportPad2(d.getSeconds());
+    var name = "zusage-usage-" + (zuUdExportSafeToken(view) || "view");
+    var scope = zuUdExportSafeToken(scopeKey, 60);
+    if (scope) name += "-" + scope;
+    name += "-" + stamp;
+    var e = zuUdExportSafeToken(ext);
+    if (e) name += "." + e;
+    return name;
+  }
+  /* 触发下载（§0-1 / DEC-13）：Blob + <a download> + revokeObjectURL，零新 IPC、零主进程写盘；
+   * 写法与 11-instance-toolbar-chips.js 的 zuQdDownload 同源。不可用 / 异常返回 false，不抛。 */
+  function zuUdTriggerDownload(filename, text, mime) {
+    try {
+      if (typeof Blob === "undefined" || typeof URL === "undefined" || !URL.createObjectURL || typeof document === "undefined") return false;
+      var url = URL.createObjectURL(new Blob([text], { type: mime || "text/plain;charset=utf-8" }));
+      var a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      (document.body || document.documentElement).appendChild(a);
+      a.click();
+      if (a.parentElement && a.parentElement.removeChild) a.parentElement.removeChild(a);
+      var t = setTimeout(function () { try { URL.revokeObjectURL(url); } catch (eR) { } if (typeof clearTimeout === "function") clearTimeout(t); }, 4000);
+      if (t && typeof t.unref === "function") t.unref();
+      return true;
+    } catch (eD) {
+      return false;
+    }
+  }
   /* ---------- 平滑打字光标（specs/smooth-caret.md） ----------
    * FastDOM 测量与 DOM 变更分离：先批量测量选区与编辑器矩形，再统一写入 translate3d 与高度；
    * 仅作用于 ZCode 会话输入框（[data-testid="v4-composer-input"]，兼容 [data-testid="agent-input-box"] [contenteditable="true"]）。
@@ -31316,7 +33156,7 @@ function zuRcTopMenuKey(e) {
        * Electron 拖拽区按几何命中、穿透上层未显式标注 no-drag 的元素——面板 top:8px 时头部（✕ 关闭钮）
        * 正落在条内，真实点击被窗口拖拽吞掉（「点击关闭无效」）。与宿主自家浮层同款修法：
        * 浮层根显式 no-drag 把自身矩形从拖拽区减掉（面板/子代理浮层、tooltip、mp 与压缩全屏遮罩）。 */
-      ".zusage-panel,.zu-more-panel,.tip,.zu-mp-ov,.zu-compact-dlg,.zu-rot-pk-dlg,.zu-pico-ov,.zu-qd-dlg{-webkit-app-region:no-drag}" +
+      ".zusage-panel,.zu-more-panel,.tip,.zu-mp-ov,.zu-compact-dlg,.zu-rot-pk-dlg,.zu-pico-ov,.zu-qd-dlg,.zu-ud-dlg{-webkit-app-region:no-drag}" +
       ".zu-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}" +
       ".panel::-webkit-scrollbar{width:8px}" +
       ".panel::-webkit-scrollbar-thumb{background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:999px}" +
@@ -37703,7 +39543,7 @@ function zuRcTopMenuKey(e) {
           fxTip.style.display !== "block" && spdLegendTip.style.display !== "block") return;
       if (!t || !t.closest) return;
       /* 各弹框与统一子代理浮层内部不算外点：各自已有 outside/关闭链，点弹框不联动收 */
-      if (t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-sub-pop,.zu-more-panel")) return;
+      if (t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-sub-pop,.zu-more-panel")) return;
       if (panel.classList.contains("open") && panel.contains(t)) return;   // 设置面板内部
       /* 悬停浮层本体内部按压是交互不是关闭（切 Tab/选维度/看图表）；
        * v362：sysmon 浮层（sysTip）同理——点 ⓘ 不联动收其它浮层 */
@@ -41332,7 +43172,7 @@ function zuRcTopMenuKey(e) {
        * target 阶段先执行并已把 rotPkDlg/mpModal 置 null——按 target 向上匹配弹框根类名，
        * 弹框已 detach 时 closest 仍沿残留子树命中（用户复报：点弹框外仍连关设置） */
       var t = e.target;
-      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg"));   // v342 补压缩弹框，与 OWN_LAYER_SEL 对齐
+      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg"));   // v342 补压缩弹框，与 OWN_LAYER_SEL 对齐
       if (!qdGrantBusy && panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {
         closeSettings(false);
         previousPanelFocus = null;
@@ -41748,7 +43588,7 @@ function zuRcTopMenuKey(e) {
        * v445 补齿轮更新日志卡（.zusage-upd-note-tip，v413 文档级单例、不挂 .zusage-tip-root）：
        * 384px 卡在窄分栏里会整体盖住输入框，不豁免则 400ms 后收条→卡收起→条复显 循环闪烁
        * v495 补上下文明细气泡（.zusage-ctx-bkd-tip，v487 同为文档级单例、不挂 .zusage-tip-root）：同一形态 */
-      try { return !!(el && el.closest && el.closest(".zusage-tip-root,.panel,.zusage-exc,.zu-mp-ov,.zu-rot-pk-dlg,.zu-compact-dlg,.zu-qd-dlg,.zusage-upd-note-tip,.zusage-ctx-bkd-tip,.zu-pico-ov")); } catch (e) { return false; }
+      try { return !!(el && el.closest && el.closest(".zusage-tip-root,.panel,.zusage-exc,.zu-mp-ov,.zu-rot-pk-dlg,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zusage-upd-note-tip,.zusage-ctx-bkd-tip,.zu-pico-ov")); } catch (e) { return false; }
     }
     /* 幽灵子树检测（v61，取代 v58/v59 的 coverLock + 穿透特判）：
      * 客户端 3.11.x 的设置页 = 设置 tab 激活时给工作区主视图套 opacity-0 + inert +
@@ -41792,7 +43632,7 @@ function zuRcTopMenuKey(e) {
      * 词包查看 .zu-rot-pk-dlg、压缩确认 .zu-compact-dlg 都是「body 直挂全屏遮罩 +
      * 内部 role=dialog」，曾完整命中下方两层判定 → track 收条连带 closeSettings
      * （用户实报：⚙ 面板点「联系我」，设置面板被关；关弹框后也不复开）。 */
-    var OWN_LAYER_SEL = ".zusage-panel,.zu-mp-ov,.zu-rot-pk-dlg,.zu-compact-dlg,.zu-pico-ov,.zu-qd-dlg";
+    var OWN_LAYER_SEL = ".zusage-panel,.zu-mp-ov,.zu-rot-pk-dlg,.zu-compact-dlg,.zu-pico-ov,.zu-qd-dlg,.zu-ud-dlg";
     function modalOpen() {
       try {
         var dialogs = document.querySelectorAll('[role="dialog"],[role="alertdialog"]');
