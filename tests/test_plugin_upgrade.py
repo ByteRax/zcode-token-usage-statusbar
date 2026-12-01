@@ -811,7 +811,34 @@ print(json.dumps(operations))
         self.assertEqual(result, {"suppressOutput": True})
         self.updater.start_auto_update.assert_called_once_with(self.runtime, self.pi, force=False)
 
-    def test_compat_notice_fires_once_per_host_build_and_plugin_version(self):
+    def test_hook_does_not_probe_adaptation_when_injected(self):
+        # 预判只属于「未登记 ∧ 未注入」分支：夹具版本 1.0.0 同样未登记，但注入在位时
+        # 每次 SessionStart 都不得白跑一次整包结构探测（4.x 用户恒为未登记）。
+        self.write_config({"asar_path": str(self.asar)})
+        self.assertEqual(self.main("install")[0], 0)
+        bridge = importlib.import_module("renderer_bridge")
+        probe = mock.Mock(side_effect=AssertionError("已注入分支不预判"))
+        with mock.patch.object(bridge, "bridge_applicable", probe):
+            result, _ = self.hook()
+        self.assertEqual(result, {"suppressOutput": True})
+        self.updater.start_auto_update.assert_called_once_with(self.runtime, self.pi, force=False)
+        probe.assert_not_called()
+
+    def test_hook_stays_plain_when_injection_state_is_undeterminable(self):
+        # 归档读不出注入态（st=None）时 hook 静默返回：不预判、不强制更新、不带兼容性尾注——
+        # 「未适配」判定只属于确凿未注入的分支。
+        self.write_config({"asar_path": str(self.asar)})
+        self.write_asar(self.asar, version="9.9.9")
+        bridge = importlib.import_module("renderer_bridge")
+        probe = mock.Mock(side_effect=AssertionError("注入态不明不预判"))
+        with mock.patch.object(self.installer, "injected_status", return_value=None), \
+                mock.patch.object(self.installer, "_host_registered", return_value=False), \
+                mock.patch.object(bridge, "bridge_applicable", probe):
+            result, _ = self.hook()
+        self.assertEqual(result, {"suppressOutput": True})
+        self.updater.start_auto_update.assert_called_once_with(self.runtime, self.pi, force=False)
+        probe.assert_not_called()
+
         # issue #247：已注入但渲染桥按未知版本跳过（skipped-unknown）→ 去重提示 +
         # 二次强制更新；同一宿主版本 × 已装版本只提示一次。
         self.write_config({"asar_path": str(self.asar)})

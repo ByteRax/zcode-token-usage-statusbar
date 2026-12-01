@@ -286,6 +286,23 @@ class SessionStartChannelTests(unittest.TestCase):
             self.assertIs(self.installer._host_adapted(self.pi, "3.19.0"), True)
             table.bridge_applicable.assert_not_called()
 
+    def test_pending_nudge_stays_plain_when_host_build_is_undetectable(self):
+        # 宿主版本读不出（夹具无 package.json → hostBuild=None）不算「未登记」：不预判、
+        # 不带兼容性尾注、不强制更新——探测失败不得被当成「未适配」。
+        self.install.side_effect = lambda before_publish, extra_modify: False
+        probe = mock.Mock(side_effect=AssertionError("宿主版本不明不预判"))
+        with mock.patch.object(importlib.import_module("renderer_bridge"), "bridge_applicable", probe), \
+                mock.patch.object(self.pi, "pending_tmp", return_value={"operation": "install"}), \
+                mock.patch.object(self.pi, "client_running", return_value=True):
+            output, _ = self.invoke()
+        context = self.context(output)
+        self.assertIn("已排定", context)
+        self.assertNotIn("未登记适配", context)
+        self.updater.start_auto_update.assert_called_once_with(self.runtime, self.pi, force=False)
+        probe.assert_not_called()
+        record = json.loads((self.runtime / "plugin-session-start.json").read_text(encoding="utf-8"))
+        self.assertIsNone(record["host"]["hostBuild"])
+
     def test_session_record_carries_host_diagnostic(self):
         # issue #247：plugin-session-start.json 带 host 诊断，排障不再只有「补丁已排定」；
         # 夹具 asar 无 package.json，hostBuild 如实为 None（探测失败不猜），bridge 字段

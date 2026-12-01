@@ -1159,46 +1159,59 @@ class BridgeApplicableTests(unittest.TestCase):
         self.root = Path(self.tmp.name).resolve()
         self.target = self.root / 'app.asar'
 
-    def test_derivable_host_is_applicable_without_hashing_or_writing(self):
-        archive(self.target, RICH, '9.9.9', RICH_PARTS)
-        before, mtime = self.target.read_bytes(), self.target.stat().st_mtime_ns
+    def probe(self, target=None):
+        """跑一次预判，并在每条返回路径上钉住：不算整包摘要、不改归档字节与 mtime、不落文件。"""
+        target = Path(target) if target is not None else self.target
+        before = (target.read_bytes(), target.stat().st_mtime_ns) if target.exists() else None
+        listing = sorted(self.root.iterdir())
         with patch.object(asar, 'source_fingerprint',
                           side_effect=AssertionError('预判不得对整包做流式 SHA256')):
-            self.assertIs(bridge.bridge_applicable(self.target), True)
-        self.assertEqual((self.target.read_bytes(), self.target.stat().st_mtime_ns), (before, mtime))
-        self.assertEqual(list(self.root.iterdir()), [self.target], '不落 stage、不建锁文件')
+            result = bridge.bridge_applicable(target)
+        self.assertEqual(sorted(self.root.iterdir()), listing, '不落 stage、不建锁文件')
+        if before is not None:
+            self.assertEqual((target.read_bytes(), target.stat().st_mtime_ns), before)
+        return result
+
+    def test_derivable_host_is_applicable(self):
+        archive(self.target, RICH, '9.9.9', RICH_PARTS)
+        self.assertIs(self.probe(), True)
 
     def test_deployed_and_registered_hosts_are_applicable(self):
         archive(self.target, RICH, '9.9.9', RICH_PARTS)
         self.assertEqual(bridge.ensure_deployed(self.target)['status'], 'patched')
-        with patch.object(asar, 'source_fingerprint',
-                          side_effect=AssertionError('预判不得对整包做流式 SHA256')):
-            self.assertIs(bridge.bridge_applicable(self.target), True)   # 已按推导带桥
+        self.assertIs(self.probe(), True)   # 已按推导带桥
         archive(self.target)   # 表内版本：资产与登记条目逐字节一致（合成指纹）
         with patch.object(bridge, 'HOST_TARGETS', [synthetic_target(bridge.NEWEST, MINI)]):
-            self.assertIs(bridge.bridge_applicable(self.target), True)
+            self.assertIs(self.probe(), True)
 
     def test_registered_drift_refusing_derivation_is_not_applicable(self):
         # 表内版本但资产哈希漂移、结构又推不出：答案关乎这份归档，不是版本号
         archive(self.target)   # MINI 既不是登记指纹，也推不出
-        self.assertIs(bridge.bridge_applicable(self.target), False)
+        self.assertIs(self.probe(), False)
 
     def test_refused_derivation_is_not_applicable(self):
         archive(self.target, b'console.log("no renderer shape here");', '9.9.9')
-        self.assertIs(bridge.bridge_applicable(self.target), False)
+        self.assertIs(self.probe(), False)
 
     def test_unreadable_or_foreign_archive_is_undeterminable(self):
         # None＝无法判定：既不冒充「已适配」，也不冒充「推导被拒」，调用方按未适配处理
-        self.assertIsNone(bridge.bridge_applicable(self.root / 'missing.asar'))
+        self.assertIsNone(self.probe(self.root / 'missing.asar'))
         archive(self.target)
         with patch.object(asar, 'read_header', side_effect=OSError('fixture denied')):
-            self.assertIsNone(bridge.bridge_applicable(self.target))
+            self.assertIsNone(self.probe())
         foreign = self.root / 'foreign.asar'   # 资产可推导但不是宿主包
         make_asar(foreign, files={
             '/package.json': json.dumps({'name': 'other-desktop', 'version': '9.9.9',
                                          'type': 'module'}).encode(),
             '/out/renderer/assets/styles-TEST.js': RICH})
-        self.assertIsNone(bridge.bridge_applicable(foreign))
+        self.assertIsNone(self.probe(foreign))
+
+    def test_unforeseen_inspect_status_is_undeterminable(self):
+        # _inspect_deploy 现在只返回 present / skipped-unknown；将来若新增 result 状态，
+        # 预判必须落到 None（无法判定），不冒充「推导被拒」
+        with patch.object(bridge, '_inspect_deploy',
+                          return_value=('result', {'status': 'skipped-error', 'version': '9.9.9'})):
+            self.assertIsNone(bridge.bridge_applicable(self.target))
 
 
 if __name__ == "__main__":
