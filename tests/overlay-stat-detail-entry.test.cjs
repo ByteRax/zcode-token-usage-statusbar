@@ -226,3 +226,17 @@ test('R4-1 趋势 · 分布直跳链接：远端 pane 同步 aria-disabled；点
   assert.match(openSrc, /paneRoot: \(typeof subRowPaneRoot === "function" \? subRowPaneRoot\(\) : null\)/);
   assert.equal(openSrc.indexOf('scope.view'), -1, '不再旁挂 scope.view');
 });
+
+test('S4 桥的 getScope 抛异常或返回非对象：四卡照常渲染、入口为禁用态（按读不到身份处理），打开时 scope.remote=true', () => {
+  for (const bad of [() => { throw new Error('bridge boom'); }, () => 'str', () => 123, () => [], () => ({})]) {
+    const ctx = mkCtx({ ctx: c => { c.api = { getScope: bad }; } });
+    for (const variant of ['turn', 'session', 'today']) {
+      assert.doesNotThrow(() => tipOf(ctx, baseData(), variant), variant + ' 悬停卡渲染不抛');
+    }
+    assert.equal(entryDisabled(ctx), true, '入口禁用态（fail-closed）');
+    ctx.statDetailActivate({ type: 'pointerdown', button: 0, target: { closest: sel => (sel === '[data-zu-detail]' ? { getAttribute: () => 'turn' } : null) }, stopPropagation() { }, preventDefault() { } });
+    const [kind, scope] = ctx.window.__zusageUsageDetail.opens[0];
+    assert.equal(kind, 'turn');
+    assert.equal(scope.remote, true, '打开时按远端处理（弹框显 remote_scope、零请求）');
+  }
+});

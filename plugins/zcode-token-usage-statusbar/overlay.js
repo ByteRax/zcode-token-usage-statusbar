@@ -36342,8 +36342,16 @@ function zuRcTopMenuKey(e) {
      * window.__zusageUsageDetail.open(kind, scope, triggerEl)；主 tip 以弹层同款
      * cause="sub-pop" 收起。远端 pane 恒渲染、置 aria-disabled，打开后由弹框显
      * remote_scope（fail-closed 不偷查本地）；mobileMode 不渲染入口。 */
+    /* 桥读取统一入口：getScope 抛异常或返回非对象一律按「读不到」处理（走下面的远端仲裁，fail-closed），
+     * 不让桥的异常打断四张统计卡的悬停卡渲染 */
+    function statDetailScopeNow() {
+      try {
+        var raw = (typeof api !== "undefined" && api && typeof api.getScope === "function") ? api.getScope() : null;
+        return raw && typeof raw === "object" ? raw : null;
+      } catch (e) { return null; }
+    }
     function statDetailRemoteNow() {
-      var raw = (typeof api !== "undefined" && api && typeof api.getScope === "function") ? api.getScope() : null;
+      var raw = statDetailScopeNow();
       if (!raw || typeof raw.sid !== "string" || !raw.sid) return statDetailRemoteEvidence();   // 身份读不到：按统计链同款仲裁，不默认当本地
       if (raw.remoteSessionId && String(raw.remoteSessionId).trim()) return true;
       return !!(raw.identity && typeof REMOTE_IDENTITY_RE !== "undefined" && REMOTE_IDENTITY_RE.test(raw.identity));
@@ -36373,7 +36381,7 @@ function zuRcTopMenuKey(e) {
     var statDetailData = {};
     function statDetailOpen(kind, triggerEl, view) {
       var scope = {};
-      var raw = (typeof api !== "undefined" && api && typeof api.getScope === "function") ? api.getScope() : null;
+      var raw = statDetailScopeNow();
       if (raw && typeof raw.sid === "string" && raw.sid) {
         scope.sessionId = raw.sid;
         if (raw.remoteSessionId && String(raw.remoteSessionId).trim()) scope.remoteSessionId = raw.remoteSessionId;
