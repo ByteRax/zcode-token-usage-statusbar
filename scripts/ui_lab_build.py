@@ -160,12 +160,16 @@ def _frame(home, gate=True):
     必须在**环境被清空的子进程**里做：查询库的默认库路径是模块导入时按当时的 HOME 固定下来的模块量，
     在当前进程里先导入再改 HOME 不会生效（第一版就这样读到了真实库）。子进程只拿到 HOME（指向合成库所在的
     临时目录）、TZ 与最小 PATH，不继承任何 ZCODE_* / ZUSAGE_* 变量，所以发现不了插件配置与真实库。
-    Windows 另带同一目录的 USERPROFILE：那里的 Path.home() 不读 HOME（先 USERPROFILE，再 HOMEDRIVE+HOMEPATH），
-    只给 HOME 会在导入查询库时就抛 Could not determine home directory。"""
+    Windows 另带同一目录的 USERPROFILE（那里的 Path.home() 不读 HOME：先 USERPROFILE，再 HOMEDRIVE+HOMEPATH，
+    只给 HOME 会在导入查询库时就抛 Could not determine home directory），并透传 SystemRoot、把 TEMP / TMP 钉到
+    合成目录：加密与套接字 provider、临时文件都离不开这三个底座变量。"""
     import subprocess
     env = {"HOME": home, "TZ": "UTC", "PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"}
     if os.name == "nt":
         env["USERPROFILE"] = home
+        if os.environ.get("SystemRoot"):
+            env["SystemRoot"] = os.environ["SystemRoot"]
+        env["TEMP"] = env["TMP"] = os.path.dirname(home)
     r = subprocess.run([sys.executable, "-B", os.path.abspath(__file__), "--frame-worker", home],
                        capture_output=True, env=env, cwd=ROOT, timeout=120)
     if r.returncode != 0:
@@ -181,17 +185,18 @@ def _assert_synthetic(frame):
     synthetic = {MAIN_SID, "sess_other", "sess_old", SUB_A, SUB_B}
     sid = (frame.get("session") or {}).get("sid")
     # 顶层 session 是「最新会话」：空库里它是一张空壳（sid 为空串），其余状态必须是合成主会话
+    # 拒绝消息一律带稳定前缀：测试按前缀区分「硬闸拒绝」与「取帧子进程自己没走完」，不耦合措辞
     if sid != MAIN_SID and not (sid == "" and all((r.get("turns") or 0) == 0 for r in frame.get("recent") or [])):
-        raise SystemExit("frame session is not the synthetic main session: %r" % (sid,))
+        raise SystemExit("synthetic gate: frame session is not the synthetic main session: %r" % (sid,))
     known = set(frame.get("known_sids") or [])
     if not known <= synthetic:
-        raise SystemExit("frame knows non-synthetic sessions: %r" % sorted(known - synthetic)[:4])
+        raise SystemExit("synthetic gate: frame knows non-synthetic sessions: %r" % sorted(known - synthetic)[:4])
     sh = frame.get("speed_history") or {}
     if not set(sh.get("sids") or []) <= synthetic:
-        raise SystemExit("speed_history has non-synthetic sessions")
+        raise SystemExit("synthetic gate: speed_history has non-synthetic sessions")
     for row in frame.get("recent") or []:
         if row.get("sid") not in synthetic:
-            raise SystemExit("recent has non-synthetic session: %r" % (row.get("sid"),))
+            raise SystemExit("synthetic gate: recent has non-synthetic session: %r" % (row.get("sid"),))
 
 
 def _frame_worker(home):

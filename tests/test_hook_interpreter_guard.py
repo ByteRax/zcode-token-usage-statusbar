@@ -212,13 +212,17 @@ class FallbackChainCmdTests(IsolatedHookTestCase):
         self.calls = self.root / "calls.txt"
         # python = 旧解释器；zcode-python / python3 缺席。
         self.write_interpreter("python", "%1", *OLD)
-        # py -3 = 达标候选：记录「被调用」与收到的 stdin（首个参数 -3 由 %2 跳过）。
-        self.write_cmd("py", [self.note("py"),
-                              cmd_quote(PYTHON) + ' -B -c "import sys;open(sys.argv[1],\'wb\').write(sys.stdin.buffer.read())" '
-                              + cmd_quote(str(self.seen)), "exit /b 0"])
+        # py -3 = 达标候选：只记录「被调用」与收到的 stdin（参数一律不看）。
+        self.write_stdin_recorder("py")
 
     def write_cmd(self, name, lines):
         (self.bin / (name + ".cmd")).write_bytes(("\r\n".join(["@echo off", *lines]) + "\r\n").encode("oem"))
+
+    def write_stdin_recorder(self, name):
+        """名为 name 的命令 = 达标候选的替身：记下被调用，把 stdin 原样转存到 seen，退出码 0。"""
+        self.write_cmd(name, [self.note(name),
+                              cmd_quote(PYTHON) + ' -B -c "import sys;open(sys.argv[1],\'wb\').write(sys.stdin.buffer.read())" '
+                              + cmd_quote(str(self.seen)), "exit /b 0"])
 
     def note(self, name):
         return ">> " + cmd_quote(str(self.calls)) + " echo " + name
@@ -254,14 +258,24 @@ class FallbackChainCmdTests(IsolatedHookTestCase):
 
     def test_zcode_python_leads_the_chain_when_present(self):
         # 宿主托管解释器在场且达标：链在首位落地，商店存根与旧 python 都不会被调用。
-        self.write_interpreter("zcode-python", "%1", *MINIMUM)
         self.write_store_stub("python3")
         for script in EVENT:
-            with self.subTest(script=script):
+            with self.subTest(script=script, phase="stdin 原样到达"):
+                self.write_stdin_recorder("zcode-python")
                 self.reset()
                 process = self.run_chain(script)
                 self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
                 self.assertEqual(self.called(), ["zcode-python"], process.stdout + process.stderr)
+                self.assertEqual(self.seen.read_bytes(), PAYLOAD.encode("utf-8"), "首位候选拿到的 hook 入参必须原样")
+                self.assertNotIn(HINT, process.stderr)
+            with self.subTest(script=script, phase="hook 主体真的跑了"):
+                self.write_interpreter("zcode-python", "%1", *MINIMUM)
+                self.reset()
+                process = self.run_chain(script)
+                self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+                self.assertEqual(self.called(), ["zcode-python"], process.stdout + process.stderr)
+                self.assertTrue(process.stdout.strip(), "hook 主体没有运行")
+                self.assertNotIn("自检失败", process.stdout)
                 self.assertNotIn(HINT, process.stderr)
 
     def test_store_stub_is_skipped_and_old_python_yields_to_py_launcher_keeping_stdin(self):
@@ -274,6 +288,7 @@ class FallbackChainCmdTests(IsolatedHookTestCase):
                 self.assertEqual(self.called(), ["python3", "python", "py"], process.stdout + process.stderr)
                 # 存根与旧候选都在读 stdin 之前退出：达标候选拿到的 hook 入参必须原样。
                 self.assertEqual(self.seen.read_bytes(), PAYLOAD.encode("utf-8"))
+                self.assertNotIn("自检失败", process.stdout)
                 self.assertIn(HINT, process.stderr)
 
     def test_chain_tail_keeps_guard_exit_code_when_no_candidate_qualifies(self):

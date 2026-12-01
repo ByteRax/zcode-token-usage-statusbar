@@ -180,17 +180,16 @@ function makeCtx(c, errors) {
 function mapDiff(a, b) { const keys = new Set([...Object.keys(a), ...Object.keys(b)]); return [...keys].filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k])); }
 
 /* 默认 Chrome：CHROME_PATH 显式指定时原样采用（指错了照旧报 NO_CHROME）；否则按固定安装位置依次探测——
- * Chrome 不登记注册表路径，Windows 只有 Program Files / Program Files (x86) / LocalAppData 三处；
- * 都不存在时回落 macOS 应用包路径，由 main 按既有口径报 NO_CHROME（视觉回归未验证，不是通过）。 */
+ * macOS 应用包 → Windows 的 Program Files / Program Files (x86) / LocalAppData（不读注册表，Chrome 的安装器
+ * 只落在这三处）；都不存在时回落 macOS 应用包路径，由 main 按既有口径报 NO_CHROME（视觉回归未验证，不是通过）。 */
 const CHROME_MAC = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 function defaultChrome(env, exists) {
   env = env || process.env;
   if (env.CHROME_PATH) return env.CHROME_PATH;
-  const candidates = [];
+  const candidates = [CHROME_MAC];
   for (const base of [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA]) {
     if (base) candidates.push(path.join(base, 'Google', 'Chrome', 'Application', 'chrome.exe'));
   }
-  candidates.push(CHROME_MAC);
   return candidates.find((p) => (exists || fs.existsSync)(p)) || CHROME_MAC;
 }
 

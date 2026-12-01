@@ -7,7 +7,7 @@ inject-main.cjs 的夹具」，以及 vm 沙箱写死平台的权限位陷阱）
 
 已知盲区（有意不做，避免启发式越拦越宽）：模板字符串里的 URL、名字不含 url 的变量承接的 URL 字面量、
 经变量转递后的路径比较、switch-case / assert.equal 形式的路径比较、跨行的按平台三元表达式；沙箱平台经参数
-或变量转递（`platform: p || 'darwin'`）、真实 fs 以别名注入的写法。
+或变量转递（`platform: p || 'darwin'`）、真实 `fs` 写在 `platform` 行之前或隔了两行以上、真实 `fs` 以别名注入的写法。
 """
 import re
 import unittest
@@ -34,8 +34,9 @@ POSIX_PATH_IMPL = re.compile(r"pathImpl:\s*[\w$.]*posix\b")
 # vm 沙箱：process 对象里写死平台字符串（process: { platform: 'darwin' }），且同一对象字面量里挂了真实 fs
 VM_SANDBOX = re.compile(r"\bvm\.(?:createContext|runInNewContext|runInContext|Script)\b")
 REAL_FS = re.compile(r"\b(?:const|let|var)\s+fs\s*=\s*require\(\s*['\"](?:node:)?fs['\"]\s*\)")
-LITERAL_SANDBOX_PLATFORM = re.compile(r"""\bprocess\s*:\s*\{\s*platform\s*:\s*['"]\w+['"]\s*[,}]""")
+LITERAL_SANDBOX_PLATFORM = re.compile(r"""\bprocess\s*:\s*\{[^}\n]*?\bplatform\s*:\s*['"]\w+['"]\s*[,}]""")
 FS_SHORTHAND = re.compile(r"[\s,{[]fs[\s,}\]]")
+TRAILING_COMMENT = re.compile(r"""\s//.*$""")
 
 
 def _lines(text):
@@ -86,7 +87,9 @@ def literal_platform_with_real_fs(text):
     for no, line in enumerate(lines, 1):
         if COMMENT_LINE.match(line.strip()):
             continue
-        if LITERAL_SANDBOX_PLATFORM.search(line) and FS_SHORTHAND.search(" ".join(lines[no - 1:no + 2])):
+        # 同一对象字面量（本行与后两行）里挂了真实 fs：注释行与行尾注释不算代码
+        window = " ".join(TRAILING_COMMENT.sub("", ln) for ln in lines[no - 1:no + 2] if not COMMENT_LINE.match(ln.strip()))
+        if LITERAL_SANDBOX_PLATFORM.search(TRAILING_COMMENT.sub("", line)) and FS_SHORTHAND.search(window):
             hits.append((no, line.strip()))
     return hits
 
@@ -193,6 +196,10 @@ class DetectorShapeTests(unittest.TestCase):
         # 经参数 / 变量转递的平台与注释行是已知盲区
         self.assertEqual(literal_platform_with_real_fs(head + "  process: { platform: p || 'darwin' }, fs,\n"), [])
         self.assertEqual(literal_platform_with_real_fs(head + "  // process: { platform: 'darwin' }, path, fs,\n"), [])
+        # platform 不是 process 对象的第一个键同样算；行尾注释与窗口里注释行中的 fs 不是代码
+        self.assertEqual([no for no, _ in literal_platform_with_real_fs(head + "  process: { resourcesPath: R, platform: 'darwin' }, fs,\n")], [3])
+        self.assertEqual(literal_platform_with_real_fs(head + "  process: { platform: 'darwin' }, execFile: fake, // path, fs,\n"), [])
+        self.assertEqual(literal_platform_with_real_fs(head + "  process: { platform: 'darwin' },\n  // path, fs,\n  execFile: fake,\n"), [])
 
 
 class FixturePortabilityTests(unittest.TestCase):
