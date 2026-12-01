@@ -1260,6 +1260,18 @@ class ReviewFixTests(UsageDetailBase):
         self.assertEqual((env2["status"], env2["reason"]),
                          ("unavailable", "cursor_stale"))
 
+    def test_cursor_fingerprint_includes_view(self):
+        """R1-M13：view 本身必须进指纹。跨视图复用游标的端到端用例（上一条）里 requests→models
+        还被缺省 sort 差异挡住，探不出「指纹漏 view」；夹具规模不足一页、拿不到 models /
+        sessions 的真实游标，所以直接对指纹函数断言：仅 view 不同的两个规范请求指纹必须不同。"""
+        base = {"kind": "session", "sessionId": "s1", "anchor": None, "projectId": None,
+                "turnEndedMs": None, "q": "", "model": "", "sort": "token_desc", "limit": 20}
+        win = (1700000000000, 1700086400000)
+        a = zusage._ud_fingerprint(dict(base, view="models"), win)
+        b = zusage._ud_fingerprint(dict(base, view="sessions"), win)
+        self.assertNotEqual(a, b, "指纹必须包含 view")
+        self.assertEqual(a, zusage._ud_fingerprint(dict(base, view="models"), win), "同请求指纹稳定")
+
     def test_bad_request_echoes_request_id(self):
         """顺手 5：bad_request 回执回显请求里的 requestId（有则回显，无则 null）。"""
         con = fresh_con()
