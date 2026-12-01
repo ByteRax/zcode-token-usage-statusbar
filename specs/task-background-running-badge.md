@@ -38,7 +38,7 @@
 
 - 渲染端唯一新增分片：`src/overlay/05-task-background-running.js`（进程级，外层闭包，不进 `spawnInstance`——侧栏是文档级对象，与 pane 实例无关）。
 - **顶层零副作用**（与 `00-ui-a` 同纪律）：分片只声明常量与函数；启动由 12 分片 `spawnInstance` 末尾显式调用 `zuTbrBoot()`（每个实例创建一次，全部步骤幂等）。原因：测试把「03 分片 `inSettingsView` 到实例闭包之前」切成一个具名切片在精简沙箱里求值，本分片落在其中——顶层若有启动调用，会在没有 `mobileMode` / `stale` 等符号的沙箱里抛错并多挂一个定时器。
-- 依赖登记四处：图标注册表 `ZU_ICONS.loaderCircle`（`00-ui-a-tokens-and-icons.js`）；Token 根清单 `ZU_UI_ROOTS` 加 `.zu-tbr`（挂在宿主 DOM 的增强元素按设计系统规格登记，否则读不到 `--zu-ui-*`）；12 分片 `spawnInstance` 末尾的启动调用；03 分片 `disposeOverlay` 清理链加 `zuTbrDispose()`（typeof 守卫，切片沙箱兼容）。
+- 依赖登记三处（v521 起；v512–v520 的第四处图标注册表 `ZU_ICONS.loaderCircle` 已随形态退役摘除，接线测试有负断言）：Token 根清单 `ZU_UI_ROOTS` 加 `.zu-tbr`（挂在宿主 DOM 的增强元素按设计系统规格登记，否则读不到 `--zu-ui-*`）；12 分片 `spawnInstance` 末尾的启动调用；03 分片 `disposeOverlay` 清理链加 `zuTbrDispose()`（typeof 守卫，切片沙箱兼容）。
 - **代际归属**：标识节点与样式表节点都记着创建它的代际号（`data-zusage-tbr-gen` = 00 分片的 `MY_GEN`）。新代启动遇到上一代残留的标识按孤儿摘除、残留的样式表换出自己的（每文档每代一份，与 Token 样式表同纪律）；`zuTbrDispose` 只摘本代创建的标识与样式表——热重载时旧代清理若晚于新代启动，不会摘掉新代正在用的节点。
 - **回收**：`zuTbrDispose` = 停周期拍 + 摘除本代标识 + 摘除本代样式表。旧代的自续约链下个 tick 经 `stale()` 自行终止。
 - 诊断：对账抛错计 `FATAL.tbrErr`，不弹错误 UI。

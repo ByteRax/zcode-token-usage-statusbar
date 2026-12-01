@@ -645,6 +645,7 @@ test('样式串：铺满行首图标位（绝对定位 16×16）、绿色 succes
   assert.match(style, /color:var\(--zu-ui-c-success,var\(--color-success,inherit\)\)/, '标识取成功色（用户指定绿色）');
   assert.match(style, /\.zu-tbr-dot\{width:8px;height:8px;border-radius:50%;background:currentColor;/, '8px 实心圆点（issue #578 去 spinner 化）');
   assert.match(style, /animation:zuTbrPulse 1\.2s ease-in-out infinite/, '呼吸脉冲（不再与宿主 loading 同款旋转）');
+  assert.match(style, /@keyframes zuTbrPulse\{0%,100%\{opacity:1\}50%\{opacity:\.35\}\}/, '呼吸幅度 1↔0.35（变异审查 V10：幅度归零会退化为静态点、失去与宿主静态状态点的区分）');
   assert.match(style, /prefers-reduced-motion:reduce\)\{\.zu-tbr \.zu-tbr-dot\{animation:none\}\}/);
   assert.ok(!/<svg/.test(SRC), '分片不得内嵌 svg（设计系统棘轮 inline-svg）');
   assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(style) && !/rgba?\(/.test(style) && !/hsla?\(/.test(style), '样式不得有裸颜色');
