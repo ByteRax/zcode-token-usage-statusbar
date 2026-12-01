@@ -3273,11 +3273,16 @@ async function setInsightsEntryEnabled(enabled, wc, requestId) {
    - prefs：配置事务写 config.json（只合并传入的键）；
    - local：本机调用记录——这里直接起一次性只读 Python（zusage.py tool-usage），额度客户端受
      结构锁约束不得自带子进程 / 网络模块；请求体只挑白名单键、单个 JSON 位置参数（无 shell）、
-     上限 4KB，枚举与范围由 Python 严格校验；同窗新查询到来即终止上一条在途查询；
+     上限 4KB，枚举与范围由 Python 严格校验；同窗允许多条在途（每窗上限见 QUOTA_DETAIL_LOCAL_MAX：
+     概览 / 会话分析 / 记录页各自同时发 2–3 条），超限才终止最早的一条并回 busy；
    - 其余：转交可热换额度客户端的 detailRequest（旧热模块没有该方法时如实回 restart_required）。
    本机统计开关关闭时不查库；结果只回请求所属窗口，不进全局快照 / 日志 / 中继。 */
 const QUOTA_DETAIL_LOCAL_KEYS = ["kind", "view", "fromMs", "toMs", "q", "category", "status", "agent", "session", "project", "official", "limit", "cursor", "dim", "merge", "offset", "rankLimit"];
-const quotaDetailLocalInflight = new Map();   // wc.id → 在途子进程
+/* 每窗在途上限。原先「同窗只许一条、新查询顶掉旧的」会让同一页面并发的另一条查询永远不回包
+   * （2026-12-01 真实数据实测：概览页的本机汇总被趋势查询顶掉，会话分析的两个 KPI 显示为空）。
+   * 正常使用到不了上限；到了说明用户在极短时间内连发了大量筛选，最早的那条回 busy、界面写明原因。 */
+const QUOTA_DETAIL_LOCAL_MAX = 6;
+const quotaDetailLocalInflight = new Map();   // wc.id → Map(requestId → 在途子进程)
 async function handleQuotaDetailRequest(req, wc) {
   const sub = String(req.action).slice("quota-detail-".length);
   if (sub === "prefs") return setQuotaDetailPrefs(req, wc, req.requestId);
@@ -3326,26 +3331,42 @@ async function quotaDetailLocal(req, wc) {
   try { arg = JSON.stringify(payload); } catch (e) { arg = ""; }
   if (!arg || arg.length > 4096) return deliverPluginRequest(wc, req.requestId, { ok: false, status: "bad_request", reason: "bad_request" });
   if (!quotaDetailPrefs().local) return deliverPluginRequest(wc, req.requestId, { ok: true, status: "disabled", reason: "local_disabled" });
-  const prev = quotaDetailLocalInflight.get(wc.id);
-  if (prev) { prev.__zuQdSuperseded = true; try { prev.kill(); } catch (e) { } }   // 被顶掉的那条只收尾、不再回包
+  let inflight = quotaDetailLocalInflight.get(wc.id);
+  if (!inflight) { inflight = new Map(); quotaDetailLocalInflight.set(wc.id, inflight); }
+  while (inflight.size >= QUOTA_DETAIL_LOCAL_MAX) {   // 到上限：终止最早的一条，并如实回 busy（不留永久加载）
+    const oldestId = inflight.keys().next().value, oldest = inflight.get(oldestId);
+    inflight.delete(oldestId);
+    oldest.__zuQdSuperseded = true;
+    try { oldest.kill(); } catch (e) { }
+    deliverPluginRequest(wc, oldestId, { ok: false, status: "unavailable", reason: "busy" });
+  }
+  const key = req.requestId;
   let py;
   try { py = spawn(readCfgCached().python_path, ["-B", ZUSAGE, "tool-usage", arg], { windowsHide: true }); }
-  catch (e) { return deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "spawn_failed" }); }
-  quotaDetailLocalInflight.set(wc.id, py);
+  catch (e) {
+    if (!inflight.size) quotaDetailLocalInflight.delete(wc.id);
+    return deliverPluginRequest(wc, key, { ok: false, status: "unavailable", reason: "spawn_failed" });
+  }
+  inflight.set(key, py);
   let finished = false;
   const chunks = []; let size = 0;
+  const release = () => {   // 只摘自己那一项；窗内没有在途了再把窗摘掉
+    if (inflight.get(key) === py) inflight.delete(key);
+    if (!inflight.size && quotaDetailLocalInflight.get(wc.id) === inflight) quotaDetailLocalInflight.delete(wc.id);
+  };
   const finish = (result) => {
     if (finished) return;
+    if (py.__zuQdSuperseded) return abandon();   // 已被终止的那条不回第二次：超限终止时已回过 busy，窗口销毁时不回（error / 超时兜底也走这里）
     finished = true;
     clearTimeout(killTimer);
-    if (quotaDetailLocalInflight.get(wc.id) === py) quotaDetailLocalInflight.delete(wc.id);
-    deliverPluginRequest(wc, req.requestId, result);
+    release();
+    deliverPluginRequest(wc, key, result);
   };
-  const abandon = () => {   // 只收尾不回包：窗口已销毁，或已被同窗的新查询顶掉（新查询会替它回结果）
+  const abandon = () => {   // 只收尾不回包：窗口已销毁；或因超限被终止（终止时已经回过 busy）
     if (finished) return;
     finished = true;
     clearTimeout(killTimer);
-    if (quotaDetailLocalInflight.get(wc.id) === py) quotaDetailLocalInflight.delete(wc.id);
+    release();
   };
   const killTimer = setTimeout(() => { try { py.kill(); } catch (e) { } finish({ ok: false, status: "unavailable", reason: "timeout" }); }, 20000);
   if (killTimer && typeof killTimer.unref === "function") killTimer.unref();
@@ -4178,9 +4199,13 @@ const hook = (wc) => {
     scopeBindings.delete(wc.id);
     remoteEvidence.delete(wc.id);
     windowQuotaSelections.delete(wc.id);
-    if (typeof quotaDetailLocalInflight !== "undefined") {   // 套餐额度明细：本窗在途的只读查询随窗终止，不留到超时
-      const qdLocal = quotaDetailLocalInflight.get(wc.id);
-      if (qdLocal) { qdLocal.__zuQdSuperseded = true; try { qdLocal.kill(); } catch (e) { } quotaDetailLocalInflight.delete(wc.id); }
+    if (typeof quotaDetailLocalInflight !== "undefined") {   // 套餐额度明细：本窗全部在途的只读查询随窗终止，不留到超时
+      const qdInflight = quotaDetailLocalInflight.get(wc.id);
+      if (qdInflight) {
+        for (const qdChild of qdInflight.values()) { qdChild.__zuQdSuperseded = true; try { qdChild.kill(); } catch (e) { } }
+        qdInflight.clear();
+        quotaDetailLocalInflight.delete(wc.id);
+      }
     }
     sysmonConfigs.delete(wc.id);
     sysmonPaths.delete(wc.id);

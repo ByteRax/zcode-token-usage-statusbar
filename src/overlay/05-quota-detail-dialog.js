@@ -2133,8 +2133,12 @@
     zuQdRoot = null; zuQdCard = null; zuQdRefs = null;
     zuQdDrawerOn = false; zuQdDrawerRow = null;
     var target = opener && opener.isConnected ? opener : null;
-    if (!target) {   /* 入口已被宿主重渲染摘掉：退到同类入口，再退到任一入口；都没有时只能留在原地 */
-      try { target = doc.querySelector('.zu-qd-entry[data-zusage-qd="' + zuQdKind + '"]') || doc.querySelector(".zu-qd-entry") || null; } catch (e) { }
+    if (!target) {   /* 入口已不在页面（宿主重渲染摘掉，或父浮层已随鼠标移开卸载）：退到同类入口，再退到任一入口，
+     * 最后退到宿主的「上下文容量」按钮（入口就挂在它的浮层里）；都没有时只能留在原地 */
+      try {
+        target = doc.querySelector('.zu-qd-entry[data-zusage-qd="' + zuQdKind + '"]') || doc.querySelector(".zu-qd-entry")
+          || doc.querySelector('[data-testid="chat-context-usage-trigger"]') || null;
+      } catch (e) { }
     }
     if (target) { try { target.focus(); } catch (e) { } }
   }

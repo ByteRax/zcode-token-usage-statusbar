@@ -470,3 +470,8 @@ test('compareDays: 服务端日桶与本机日桶按本地日期对齐；任一�
   assert.equal(C.dayLabel('2025-12-28', d(2025, 11, 28), now), '2025-12-28', '跨年带年份');
   assert.equal(C.dayLabel('', null, now), '');
 });
+
+test('reasonText busy：查询超过每窗在途上限被终止时，界面写明原因（中英文）', () => {
+  assert.equal(C.reasonText('busy').zh, '查询太多，请稍后重试');
+  assert.equal(C.reasonText('busy').en, 'Too many queries, try again shortly');
+});

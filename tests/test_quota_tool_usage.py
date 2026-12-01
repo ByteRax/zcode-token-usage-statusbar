@@ -959,5 +959,35 @@ class ReviewFixTests(ZuToolBase):
         self.assertEqual(in_sql[0].count("tool_name IN ("), 2, "260 个工具名分成 200 + 60 两块，不撞旧版 SQLite 的绑定参数上限")
 
 
+    def test_search_term_matching_a_category_label_filters_by_category(self):
+        now = int(time.time() * 1000)
+        self.make_db(sessions=[S("s1"), S("s2", "/p/读取", "网页读取相关的会话标题")], tools=[
+            U("u0", "s1", "WebSearch", now - 3600000), U("u1", "s1", "webReader", now - 3600000),
+            U("u2", "s1", "webReader", now - 7200000), U("u3", "s1", "zread", now - 7200000),
+            U("u4", "s2", "Bash", now - 7200000),
+            U("m0", "s1", "mcp__x_image_generation__a", now - 3600000),   # candidate
+            U("m1", "s1", "mcp__mysites__a", now - 3600000),               # other
+        ])
+        win = {"fromMs": now - 7 * DAY, "toMs": now}
+        tools = lambda q: self.q(dict(win, kind="tool", view="records", q=q))
+        self.assertEqual(tools("webReader")["data"]["total"], 2, "工具原名照常可搜")
+        self.assertEqual(tools("网页读取")["data"]["total"], 2, "分类显示名：按该分类筛选，不含标题里碰巧有这几个字的会话")
+        self.assertEqual(tools("Web reader")["data"]["total"], 2, "英文显示名不分大小写")
+        self.assertEqual(tools("web-reader")["data"]["total"], 2, "分类 id")
+        self.assertEqual(tools("联网搜索")["data"]["total"], 1)
+        self.assertEqual(tools("联网搜")["data"]["total"], 0, "只写了一半的词仍按文字匹配：不是完整分类名")
+        self.assertEqual(tools("网页读取相关")["data"]["total"], 0, "更长的词按文字匹配会话标题以外没有工具名命中")
+        # 用户已显式选了分类时，搜索词保持文字匹配（不悄悄改用户选的分类）
+        mixed = self.q(dict(win, kind="tool", view="records", q="网页读取", category="search-prime"))
+        self.assertEqual(mixed["data"]["total"], 0)
+        # 其它视图同样生效
+        self.assertEqual(self.q(dict(win, kind="tool", view="summary", q="网页读取"))["data"]["calls"], 2)
+        mcp = self.q(dict(win, kind="mcp", view="records", q="待确认候选"))
+        self.assertEqual(mcp["status"], "ready")
+        self.assertEqual(mcp["data"]["total"], 1, "mcp 的分类名同样可搜")
+        self.assertEqual(self.q(dict(win, kind="mcp", view="records", q="other"))["data"]["total"], 1)
+        self.assertEqual(self.q(dict(win, kind="mcp", view="records", q="待确认"))["data"]["total"], 0, "只写了一半的词仍按文字匹配")
+
+
 if __name__ == "__main__":
     unittest.main()

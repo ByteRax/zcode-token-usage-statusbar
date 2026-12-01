@@ -198,16 +198,40 @@ test("local action: 20s timeout kills the read-only python and replies timeout (
   assert.equal(slow.deliveries.length, 1, "超时后迟到的输出不再投递");
 });
 
-test("local action: a new query from the same window terminates the previous in-flight one (U08)", async () => {
+test("local action: concurrent queries from the same window each get their own reply (real-data regression: a page issues 2–3 local queries at once)", { timeout: 10000 }, async () => {
   const env = runHandlers({});
-  void env.call({ action: "quota-detail-local", requestId: "n1", kind: "tool", view: "summary" });
-  void env.call({ action: "quota-detail-local", requestId: "n2", kind: "tool", view: "summary" });
-  assert.equal(env.spawned.length, 2);
-  assert.equal(env.spawned[0].killed, 1, "上一条在途查询被终止");
-  env.spawned[1].stdout.emit("data", Buffer.from('{"v":1,"ok":true,"status":"empty","data":{}}'));
-  env.spawned[1].emit("close", 0);
+  const inflight = (e) => vm.runInContext("quotaDetailLocalInflight.size", e.sandbox);
+  // 概览页同时发汇总 + 趋势、会话分析页同时发汇总 + 排行：原先「同窗只许一条在途」让先发的那条被顶掉、永远不回包
+  void env.call({ action: "quota-detail-local", requestId: "sum", kind: "tool", view: "summary" });
+  void env.call({ action: "quota-detail-local", requestId: "rank", kind: "tool", view: "ranking" });
+  void env.call({ action: "quota-detail-local", requestId: "trend", kind: "tool", view: "trend" });
+  assert.equal(env.spawned.length, 3);
+  assert.deepEqual(env.spawned.map((c) => c.killed), [0, 0, 0], "并发的几条互不终止");
+  assert.equal(inflight(env), 1, "同一窗口的在途归在一项里");
+  for (const i of [2, 0, 1]) { env.spawned[i].stdout.emit("data", Buffer.from('{"v":1,"ok":true,"status":"empty","data":{}}')); env.spawned[i].emit("close", 0); }
   await env.settle();
-  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["n2"]);
+  assert.deepEqual(env.deliveries.map((d) => d.requestId).sort(), ["rank", "sum", "trend"], "三条各自回包");
+  assert.equal(inflight(env), 0, "窗内没有在途后整窗摘掉");
+});
+
+test("local action: beyond the per-window cap the oldest in-flight query is terminated and gets an explicit busy reply; the rest are answered", { timeout: 10000 }, async () => {
+  const env = runHandlers({});
+  const inflight = (e) => vm.runInContext("quotaDetailLocalInflight.size", e.sandbox);
+  const cap = vm.runInContext("QUOTA_DETAIL_LOCAL_MAX", env.sandbox);
+  assert.equal(cap, 6);
+  const ids = Array.from({ length: cap + 1 }, (_, i) => "q" + i);
+  ids.forEach((requestId) => void env.call({ action: "quota-detail-local", requestId, kind: "tool", view: "summary" }));
+  assert.equal(env.spawned.length, cap + 1);
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.status, d.result.reason]), [["q0", "unavailable", "busy"]], "最早的一条立刻回 busy，界面写明原因");
+  assert.equal(env.spawned[0].killed, 1, "最早的一条被终止");
+  env.spawned[0].emit("error", new Error("killed"));            // 被终止的那条之后报 error / 才结束：都不再回第二次包
+  env.spawned[0].emit("close", 0);
+  await env.settle();
+  assert.equal(env.deliveries.length, 1, "被终止的那条只回过一次");
+  for (let i = 1; i <= cap; i++) { env.spawned[i].stdout.emit("data", Buffer.from('{"v":1,"ok":true,"status":"empty","data":{}}')); env.spawned[i].emit("close", 0); }
+  await env.settle();
+  assert.deepEqual(env.deliveries.slice(1).map((d) => d.requestId), ids.slice(1), "其余各条照常回包");
+  assert.equal(inflight(env), 0, "在途表清空");
 });
 
 test("pollPluginRequests routes the quota-detail- prefix only with a requestId and only on local host pages (S01)", async () => {
@@ -282,30 +306,21 @@ test("structural lock: the quota detail cold wiring never logs or relays credent
   for (const m of qdSrc.matchAll(/require\("([^"]+)"\)/g)) assert.ok(["crypto", "fs", "os", "path"].includes(m[1]), "额度客户端模块依赖: " + m[1]);
 });
 
-test("local action: a superseded query replies nothing even if its process closes later; a destroyed window neither gets a reply nor keeps the in-flight entry (review)", { timeout: 10000 }, async () => {
-  const env = runHandlers({});
-  const inflight = (e) => vm.runInContext("quotaDetailLocalInflight.size", e.sandbox);
-  void env.call({ action: "quota-detail-local", requestId: "old", kind: "tool", view: "summary" });
-  void env.call({ action: "quota-detail-local", requestId: "new", kind: "tool", view: "summary" });
-  assert.equal(inflight(env), 1, "在途表只留最新一条");
-  env.spawned[0].stdout.emit("data", Buffer.from('{"v":1,"ok":true,"status":"empty","data":{}}'));
-  env.spawned[0].emit("close", 0);                            // 被顶掉的那条之后才结束：只收尾，不向旧 requestId 回包（更不是 bad_output）
-  env.spawned[1].stdout.emit("data", Buffer.from('{"v":1,"ok":true,"status":"empty","data":{}}'));
-  env.spawned[1].emit("close", 0);
-  await env.settle();
-  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["new"], "只有新查询回包");
-  assert.equal(inflight(env), 0, "在途表清空");
-  // 窗口在查询在途时销毁：之后的 close 不回包，在途项不残留
+test("local action: a destroyed window neither gets a reply nor keeps its in-flight entries; the destroy hook terminates every in-flight query of that window", { timeout: 10000 }, async () => {
+  // 窗口在两条查询都在途时销毁：之后的 close 不回包，在途项不残留
   const wc = { isDestroyed: () => false, getURL: () => HOST_PAGE, id: 9 };
-  const env2 = runHandlers({ wc });
-  void env2.call({ action: "quota-detail-local", requestId: "gone", kind: "tool", view: "summary" });
-  assert.equal(env2.spawned.length, 1);
+  const env = runHandlers({ wc });
+  const inflight = (e) => vm.runInContext("quotaDetailLocalInflight.size", e.sandbox);
+  void env.call({ action: "quota-detail-local", requestId: "gone-a", kind: "tool", view: "summary" });
+  void env.call({ action: "quota-detail-local", requestId: "gone-b", kind: "tool", view: "trend" });
+  assert.equal(env.spawned.length, 2);
   wc.isDestroyed = () => true;
-  env2.spawned[0].emit("close", 0);
-  await env2.settle();
-  assert.deepEqual(env2.deliveries, [], "窗口已销毁：不回包");
-  assert.equal(inflight(env2), 0, "在途表清空");
-  // 窗口销毁钩子本身（不在本切片里）：随窗终止在途的只读查询，不留到 20s 超时
+  env.spawned[0].emit("close", 0); env.spawned[1].emit("close", 0);
+  await env.settle();
+  assert.deepEqual(env.deliveries, [], "窗口已销毁：不回包");
+  assert.equal(inflight(env), 0, "在途表清空");
+  // 窗口销毁钩子本身（不在本切片里）：随窗终止本窗全部在途的只读查询，不留到 20s 超时
   const hook = SOURCE.slice(SOURCE.indexOf('wc.on("destroyed", () => {'), SOURCE.indexOf('wc.on("did-start-navigation"'));
-  assert.ok(hook.indexOf("quotaDetailLocalInflight.get(wc.id)") >= 0 && hook.indexOf("qdLocal.kill()") >= 0 && hook.indexOf("quotaDetailLocalInflight.delete(wc.id)") >= 0, "销毁钩子终止并摘除本窗在途查询");
+  assert.ok(hook.indexOf("quotaDetailLocalInflight.get(wc.id)") >= 0 && hook.indexOf("for (const qdChild of qdInflight.values())") >= 0
+    && hook.indexOf("qdChild.kill()") >= 0 && hook.indexOf("qdInflight.clear()") >= 0 && hook.indexOf("quotaDetailLocalInflight.delete(wc.id)") >= 0, "销毁钩子终止并清空本窗全部在途查询");
 });
