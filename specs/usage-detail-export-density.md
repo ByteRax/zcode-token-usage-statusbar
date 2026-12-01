@@ -30,8 +30,8 @@
 
 | view | 列 |
 |---|---|
-| requests | `completed_at_local, completed_at_ms, model_id, provider_id, query_source, session_id, turn_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, total_tokens, duration_ms, ttft_ms, gen_ms, rate_tps, rate_unavailable_reason, cost_est_usd*, cost_tier*` |
-| models | `model_id, total_tokens, requests, turns, sessions, providers*, last_at_local, last_at_ms, cost_est_usd*, cost_tier*` |
+| requests | `completed_at_local, completed_at_ms, id, session_id, turn_id, model_id, provider_id, query_source, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, total_tokens, duration_ms, ttft_ms, gen_ms, rate_tps, rate_unavailable_reason, cost_est_usd*, cost_tier*` |
+| models | `model_id, total_tokens, requests, turns, sessions, avg_tps*, providers*, last_at_local, last_at_ms, cost_est_usd*, cost_tier*` |
 | sessions | `name, session_id, parent_id*, subagent*, total_tokens, requests, turns, last_at_local, last_at_ms, cost_est_usd*, cost_tier*` |
 | projects | `name, project_id, unattributed*, total_tokens, requests, turns, sessions, last_at_local, last_at_ms, cost_est_usd*, cost_tier*`（不导路径原文） |
 | cost | `model_id, provider_id, requests, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, pure_output_tokens, total_tokens, bare_input_tokens, cost_bare_input_usd, cost_output_usd, cost_cache_read_usd, cost_cache_write_usd, cost_est_total_usd, price_tier, price_version, last_at_local, last_at_ms` |
@@ -43,7 +43,7 @@
 
 ### 2.3 CSV 转义与公式注入防御（新写，配逐条测试——仓库无先例，A07 §5.1）
 
-1. **公式前缀防御**（仅文本列：model_id/provider_id/query_source/session_id/turn_id/reason/name/project_id/label/bucket_state）：首字符 ∈ {`=`, `+`, `-`, `@`, TAB, CR} → 整个字段前缀单引号 `'`（以 `-` 开头的文本同样防御）。**数值列不加前缀**（`-123` 等负数是合法数字，Excel 不执行；加前缀反而破坏可用性）。
+1. **公式前缀防御**（仅文本类型的列——按实现：`id` / `session_id` / `turn_id` / `model_id` / `provider_id` / `query_source` / `rate_unavailable_reason`（请求页），`providers`（模型页，数组转 JSON 文本），`name` / `parent_id` / `subagent`（会话页），`name` / `project_id` / `unattributed`（项目页），`price_tier` / `price_version`（费用页），`bucket_label` / `bucket_state`（趋势页）；列名以 §2.2 为准）：首字符 ∈ {`=`, `+`, `-`, `@`, TAB, CR} → 整个字段前缀单引号 `'`（以 `-` 开头的文本同样防御）。**数值列不加前缀**（`-123` 等负数是合法数字，Excel 不执行；加前缀反而破坏可用性）。
 2. 含 `,`、`"`、CR、LF 的字段：双引号包裹 + 内部 `"` 翻倍（RFC 4180）。
 3. 行分隔 `\r\n`，字段分隔 `,`；文件开头 UTF-8 **BOM**（Excel 中文兼容）；空 `null` 与缺失 → 空串。
 4. 生成在渲染端完成，转义函数纯函数化（便于 VM 测试），不依赖 DOM。
