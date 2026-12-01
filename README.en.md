@@ -110,6 +110,25 @@ Click a preview to open it full size. Live captures show the Chinese UI. Preview
 
 Click the **⚙ gear icon** on the bar to switch [Default / Pill / Compact styles](docs/user-guide.md#状态条样式) (Chinese), reorder or hide cells, switch English/Chinese, set token units (10k/100M or K/M/B), and choose hover or click to open tooltips.
 
+### How do I interact with the pets?
+
+Choose your companions in **⚙ → Pixel mascot**. Pets are off by default; saved choices are preserved. Pets appear above the composer, and you can also try their actions in the live preview in settings.
+
+| Interaction | How to trigger it | Pet reaction |
+|---|---|---|
+| Poke | Click the left or right half of a pet. | The pet turns and reacts to that side. |
+| Tickle | Click the same pet 4 times within 450 ms. | The pet wiggles happily. **Gemini Cat only:** a rainbow aura appears for about 12 seconds. |
+| Make a pet angry | Click the same pet 6 times, with less than 3 seconds between clicks; avoid completing 4 clicks within 450 ms. | The pet briefly gets angry. A fast 4-click tickle resets the count first. |
+| Drag and stack | Hold and drag a pet; release it above another companion. | The pet dangles and bounces on landing. Stack up to 5 tiers; removing a lower pet makes those above fall down. |
+| Rainbow tower | Build a stack at least 3 pets high with Gemini Cat present. | **Gemini Cat only:** the cat displays a rainbow aura. |
+| Sleep and wake | Leave the conversation idle for about 60 seconds; click a pet, type, or start a new reply. | The pet naps, then wakes when activity resumes. |
+| Conversation companion | The AI is responding, finishes, or encounters an error. | Pets show thinking, working, happy, or worried states; they may also listen to music or conduct while working. |
+| Type a command | Type `/plan`, `/goal`, `/learn`, `/compact`, `/team`, `/swarm`, or `/usage` in the composer. | Pets briefly switch to blueprint, goal, light bulb, cleanup, flag, or music actions; appearances vary by character. |
+| Group surprises | Have at least two companions on stage and wait for a random idle event. | They may chase a laser dot together. **GPT White Dragon only:** the dragon may breathe fire while others react. Gemini Cat or the cowboy mini crab may jump toward a nearby companion. |
+| Change the prop | Enable the day/night prop and click it on the right side of the composer. | Cycle through the lamp, lantern, and other props. |
+| Preview actions | Click an action in the preview under ⚙ → Pixel mascot. | See the active pets' actions; You can also poke and drag pets in the preview. |
+
+
 ## Resource & performance center
 
 An optional extension of the existing system-status cell (CPU / memory / disk): expands local monitoring into three scopes — system / ZCode app / plugin — across 11 metrics (CPU, memory, storage, network, disk I/O, GPU, temperature, battery, processes, uptime, performance), with a top quick-glance component, a six-tab hover card, per-item settings, an A/B measurement template and local diagnostic reports. Three entry points: the **⚙ → Resource & Performance Center** settings section, a top component embedded in the window's session header bar (controlled by that section's own "Enable Resource & Performance Center" switch; independent of the status bar's System status cell, so both can show at once), and the read-only `/resource-monitor status|report|benchmark|restore` command in chat.
