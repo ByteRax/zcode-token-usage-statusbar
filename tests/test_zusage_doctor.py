@@ -125,13 +125,15 @@ class DoctorTests(unittest.TestCase):
         report, _ = self.run_doctor()
         return report
 
-    def test_python_runtime_section_reports_static_vs_probe_and_missing_config_is_info(self):
+    def test_python_runtime_section_reports_static_vs_probe_and_missing_config_is_ok(self):
         report = self.doctor_lines()
-        # 夹具宿主无预装工具（env 已钉空）→ 中性说明而非 WARN；无 config python_path → INFO 不进建议动作
-        self.assertLine(report, "INFO", "托管入口", "本机未见宿主托管 Python")
-        self.assertLine(report, "INFO", "配置解释器", "未记录 python_path")
+        # 夹具宿主无预装工具（env 已钉空）→ 正常事实走 OK（[INFO] 是 zero-patch 结论行保留级别）
+        self.assertLine(report, "OK", "托管入口", "未部署宿主托管 Python")
+        self.assertLine(report, "OK", "配置解释器", "未记录 python_path")
         # 动态探针用当前执行解释器（有界、无副作用），健康机恒 OK
         self.assertLine(report, "OK", "解释器探针", ">=3.8")
+        # INFO 行恒只有 zero-patch 结论一种（该夹具非 zero-patch，应为空）
+        self.assertEqual([ln for ln in report.splitlines() if "[INFO]" in ln], [])
 
     def test_stale_unknown_path_warns_without_auto_fix_claim(self):
         (self.runtime / "config.json").write_text(json.dumps({
@@ -187,9 +189,8 @@ class DoctorTests(unittest.TestCase):
 
     def test_mcp_static_check_is_labelled_not_run(self):
         report = self.doctor_lines()
-        self.assertIn("MCP 连接状态", report)
-        self.assertIn("NOT_RUN", report)
-        self.assertIn("静态清单检查", report)
+        self.assertLine(report, "OK", "MCP 静态检查", "NOT_RUN")
+        self.assertIn("静态检查", report)
 
     def test_doctor_probe_runs_without_side_effects(self):
         # 真实探针：跑当前解释器，结果健康；且不产生任何文件副作用（与 test_doctor_changes_nothing_on_disk 同纪律）

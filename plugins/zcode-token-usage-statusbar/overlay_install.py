@@ -1905,11 +1905,12 @@ def doctor(runtime, pi):
             info("运行模式", "Zero-Patch 纯原生模式（原生扩展 / CLI / MCP 就绪）")
 
         # 静态清单 ≠ 真实连接（specs/managed-python-runtime.md §7）：MCP 的动态握手要拉起
-        # usage_mcp.py 实例，可能带 monitor/定价等启动副作用，本体检不启动它——真实连接状态
-        # 如实标注 NOT_RUN，不以「静态就绪」冒充「已连接」。
+        # usage_mcp.py 实例，可能带 monitor/定价等启动副作用，本体检不启动它——在静态就绪的
+        # 明细里就地标注 NOT_RUN，不以「静态就绪」冒充「已连接」（不新增 INFO 行：该级别为
+        # zero-patch 结论行保留，specs/zusage-doctor.md 输出契约）。
         if chain["mcp"][0]:
-            info("MCP 连接状态", "以上为静态清单检查（文件在位）；真实 stdio 握手未执行（NOT_RUN，"
-                                 "避免体检拉起带副作用的 MCP 实例）")
+            add("OK", "MCP 静态检查", ".mcp.json 与 usage_mcp.py 在位；真实 stdio 握手未执行"
+                                     "（NOT_RUN：体检不拉起带副作用的 MCP 实例）")
 
     def python_runtime():
         """Python 运行时分级诊断（specs/managed-python-runtime.md §3/§7）：来源判定分级展开，
@@ -1921,7 +1922,9 @@ def doctor(runtime, pi):
             add("WARN", "托管入口", "MANAGED_NOT_READY：环境标记在位但找不到可核验的入口（未装完/停用/退役均有可能，不猜）",
                 "在 ZCode 设置的预装工具管理页查看 Python 资源状态；系统解释器链不受影响")
         else:
-            info("托管入口", "本机未见宿主托管 Python（旧宿主或未安装属正常），走系统解释器链")
+            # [INFO] 是 zero-patch 结论行的保留级别（specs/zusage-doctor.md 输出契约），
+            # 「正常但无关」的事实一律走 OK 行，不新增 INFO。
+            add("OK", "托管入口", "未部署宿主托管 Python（旧宿主或未安装属正常）；走系统解释器链")
         cfg = load_runtime_config(runtime) or {}
         configured = cfg.get("python_path")
         source = cfg.get("python_path_source")
@@ -1949,7 +1952,7 @@ def doctor(runtime, pi):
                     "同上：改 config.json 的 python_path 或删除该键；主桥期间按候选链只读回退")
         else:
             # 未写 python_path（新运行目录/独立链）不是故障：主桥按托管入口/平台默认名回退仍可用
-            info("配置解释器", "config.json 未记录 python_path；主桥按托管入口/平台默认名回退")
+            add("OK", "配置解释器", "config.json 未记录 python_path；主桥按托管入口/平台默认名回退（功能不受影响）")
         # 动态探针：验证「主桥将使用」的解释器（托管入口 > 配置存活值 > 执行端），有界、无副作用
         target = managed or (configured if isinstance(configured, str) and configured.strip()
                              and os.path.isfile(configured) else sys.executable)
