@@ -87,21 +87,11 @@ PERFORMANCE OF THIS SOFTWARE.
 - 参考范围：**动画编排与交互思路**——双层精灵（主体色层 + 描边层）的呈现方式、互动状态机划分与避让行为语义。本项目的像素渲染为自研统一 Canvas 像素栅格实现，动画帧、物理参数、代码与素材均为独立编写，未复制上游源码、精灵图或任何美术资产。
 - 上游许可：以其仓库当前公示为准；本文件不引用、不随插件包或 Release ZIP 分发其许可文本（见本文件开头说明）。本项目仍为 MIT 许可，本条仅为设计出处署名。
 
-## zcode-token-usage-statusbar
+## zcode-account-hub（账号管家引擎）
 
-Copyright (c) 2026 xhwx —— 本项目自身的 MIT 许可文本见仓库根 [LICENSE](LICENSE)，保持不变。
+本插件的「账号管家」（多账号快照 / 一键切换 / 各账号套餐额度：`account-core.cjs`、`account-quota.cjs`，`inject-main.cjs` 的 account-hub 段，以及 `src/overlay/05-account-hub-capsule.js` 的详情渲染结构）移植自 jyhua/zcode-account-hub 的 scripts/lib 引擎代码（非公开仓库，没有可访问的链接）；据移植者说明，该项目此前以 [smartlizi/zcode-account-switcher](https://github.com/smartlizi/zcode-account-switcher) 为起点迭代。移植改造要点：引擎移入宿主主进程（切换在最终 `quit` 事件落盘并安排 relaunch，不再包含原项目的进程查杀/拉起实现）；凭据解密复用本插件 quota-client.cjs 的宿主解密器（三平台系统凭据库）；自动签发的短时查询令牌缓存改为 0600 明文 JSON；快照数据目录独立为 ~/.zcode/zusage-accounts/。端点口径、通道注册表与指纹识别逻辑与上游同源，额度归一化改为复用 quota-client 的既有实现。
 
-## jyhua/zcode-account-hub（账号管家引擎，MIT）
-
-本插件的「账号管家」（多账号快照 / 一键切换 / 各账号套餐额度，account-core.cjs、account-quota.cjs，
-及 inject-main.cjs 的 account-hub 段与 src/overlay/05-account-hub-capsule.js、src/overlay/09-account-hub-settings.js）
-移植自 [jyhua/zcode-account-hub](https://github.com/jyhua) 项目的 scripts/lib 引擎代码（该项目此前以
-[smartlizi/zcode-account-switcher](https://github.com/smartlizi/zcode-account-switcher) 为起点迭代，同为 MIT）。
-移植改造要点：引擎移入宿主主进程（切换走 app.relaunch + before-quit 落盘，不再包含原项目的进程查杀/拉起实现）；
-凭据解密复用本插件 quota-client.cjs 的宿主解密器（三平台系统凭据库）；自动签发的短时查询令牌缓存改为 0600 明文 JSON；
-快照数据目录独立为 ~/.zcode/zusage-accounts/。端点口径、通道注册表、指纹识别与额度归一化逻辑与上游同源。
-
-上游许可文本（MIT）：
+移植者提供的上游许可为 MIT，文本如下：
 
 ```
 Copyright (c) 2026 jyhua
@@ -124,3 +114,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## zcode-token-usage-statusbar
+
+Copyright (c) 2026 xhwx —— 本项目自身的 MIT 许可文本见仓库根 [LICENSE](LICENSE)，保持不变。
