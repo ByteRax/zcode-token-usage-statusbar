@@ -43,6 +43,8 @@ function fixture(mobileMode = true) {
     statModelsTable: () => '', fxqIcon: () => '', countFmt: String, speedSegsOf: () => [],
     tpsBand: () => ({ cls: 'ok' }), tpsBandText: () => '', speedCardHTML: () => '',
     buildProjectTipHTML: () => '', escAttr: v => String(v),   // v412：statKpi title 兜底引用
+    statCompBar: () => '', statScaleNote: () => '', statLbElapsed: k => k,   // v534：构成条 / 范围说明行 / 耗时标签（html() 直接引用）
+    statSortOwner: '', statSortSt: {}, statSortCache: {}, statSortCtx: {},   // v534：排序态（html() 开头按归属键复位）
     STAT_TIP_W: { turn: 540, session: 600, today: 600, project: 760, tools: 450 },   // v412：卡根 data-zu-w 取值
   };
   const ctx = vm.createContext(s);

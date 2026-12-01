@@ -2299,12 +2299,36 @@
         else if (range) qdQdStatus(panel, "");
       } catch (e) { }
     }
+    /* v535：统计卡密度三选一（显示分区，zusage3.density）——buildPanel 的显示分区 HTML
+     * 在 06 分片（不在本分片），这里于面板同步时幂等注入既有控件原语（.zu-theme-title /
+     * .zu-theme-options / .pnote），保存链与 v226 对齐 radio 同款（change 委托→setDensity→render）。 */
+    function zuDensityEnsure(panel) {
+      try {
+        var sec = panel.querySelector('.zu-settings-section[data-sec="display"]');
+        if (!sec || sec.querySelector(".zu-density-choice")) return;
+        var block = '<div class="zu-theme-title">' + L("统计卡密度", "Stats card density") + '</div>' +
+          '<div class="zu-theme-options" role="radiogroup" aria-label="' + L("统计卡密度", "Stats card density") + '">' +
+          '<label><input type="radio" class="zu-density-choice" name="zu-density-' + (panel.id || "p") + '" value="compact"' + (state.density === "compact" ? " checked" : "") + '><span>' + L("紧凑", "Compact") + '</span></label>' +
+          '<label><input type="radio" class="zu-density-choice" name="zu-density-' + (panel.id || "p") + '" value="standard"' + (state.density !== "compact" && state.density !== "detail" ? " checked" : "") + '><span>' + L("标准", "Standard") + '</span></label>' +
+          '<label><input type="radio" class="zu-density-choice" name="zu-density-' + (panel.id || "p") + '" value="detail"' + (state.density === "detail" ? " checked" : "") + '><span>' + L("详细", "Detailed") + '</span></label></div>' +
+          '<div class="pnote">' + L("紧凑：隐藏规模/耗时行与输入输出副行，明细默认前 3。详细：明细默认前 8、输入副行增显缓存写入，并在规模行下加「趋势 · 分布」详情直跳链接。切换即时生效。", "Compact hides the scale/timing rows and input/output sub-lines, with 3 detail rows by default. Detailed shows 8 rows, adds cache-write to the input sub-line and a Trend · Distribution jump under the scale row. Applies immediately.") + '</div>';
+        var anchor = sec.querySelector(".zu-just-block");
+        if (anchor && anchor.insertAdjacentHTML) anchor.insertAdjacentHTML("afterend", block);
+        else if (sec.insertAdjacentHTML) sec.insertAdjacentHTML("afterbegin", block);
+      } catch (e) { }
+    }
     function syncPanel() {
+      /* v535：夹具切片（syncPanel 起始的区间）不含 zuDensityEnsure——typeof 守卫保持切片可载；
+       * 生产分片恒已定义，注入不受影响 */
+      if (typeof zuDensityEnsure === "function") zuDensityEnsure(panel);
       panel.querySelectorAll('.zu-theme-choice').forEach(function (r) {
         r.checked = state.theme === r.value;
       });
       panel.querySelectorAll('.zu-just-choice').forEach(function (r) {
         r.checked = state.barJust === r.value;
+      });
+      panel.querySelectorAll('.zu-density-choice').forEach(function (r) {
+        r.checked = state.density === r.value;
       });
       panel.querySelectorAll("input[type=checkbox][data-k]").forEach(function (cb) {
         /* 资源中心分区（.zu-rc）的复选框不按 state.show 回填（勾选态归 zuRcSetSync，见 06 分片同款说明） */
@@ -3119,6 +3143,11 @@
         if (t2.checked) setBarJust(t2.value);   // v226：默认样式水平对齐（均分/居左/居右）
         return;
       }
+      if (t2.classList.contains("zu-density-choice")) {
+        /* v535：密度切换即写 localStorage 并重画当前实例（即时生效，下一帧四卡跟随） */
+        if (t2.checked) { setDensity(t2.value); if (state.data) render(state.data); }
+        return;
+      }
       if (t2.classList.contains("zu-auto-update")) {
         pluginRequest("auto", t2.checked);
         return;
@@ -3588,7 +3617,7 @@
        * target 阶段先执行并已把 rotPkDlg/mpModal 置 null——按 target 向上匹配弹框根类名，
        * 弹框已 detach 时 closest 仍沿残留子树命中（用户复报：点弹框外仍连关设置） */
       var t = e.target;
-      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg"));   // v342 补压缩弹框，与 OWN_LAYER_SEL 对齐
+      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg"));   // v342 补压缩弹框，与 OWN_LAYER_SEL 对齐
       if (!qdGrantBusy && panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {
         closeSettings(false);
         previousPanelFocus = null;

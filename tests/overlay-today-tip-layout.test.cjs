@@ -81,8 +81,8 @@ test('v301 today tip: 600 wide auto-height scoped style, today-specific rules, p
 test('v302.2 today tip: four KPI rows in fixed order with 11 label icons', () => {
   const raw = render(todayFixture());
   const text = stripAll(raw);
-  const labels = ['总用量', '输入', '输出', '请求次数', '请求轮数', '请求会话',
-    '平均耗时', '平均延迟', '总耗时', '平均输出速度', '预估费用'];
+  const labels = ['总用量', '输入', '输出', '请求次数', '请求轮数', '活跃会话',
+    '平均耗时', '平均首字延迟', '累计请求耗时', '平均输出速度', '预估费用'];
   const idx = labels.map(k => text.indexOf(k));
   for (let i = 0; i < idx.length - 1; i++) assert.ok(idx[i] >= 0 && idx[i] < idx[i + 1], '行序错: ' + labels[i]);
   assert.match(noStyle(raw), /zu-turn-kpis--mid/, '耗时行容器');
@@ -91,7 +91,7 @@ test('v302.2 today tip: four KPI rows in fixed order with 11 label icons', () =>
   const raw2 = noStyle(raw);
   assert.match(raw2, /请求次数<\/div><div class="zu-stat-v"[^>]*>1457<\/div>/);
   assert.match(raw2, /请求轮数<\/div><div class="zu-stat-v"[^>]*>631<\/div>/);
-  assert.match(raw2, /请求会话<\/div><div class="zu-stat-v"[^>]*>109<\/div>/);
+  assert.match(raw2, /活跃会话<\/div><div class="zu-stat-v"[^>]*>109<\/div>/, 'v534 §2 第三格改名活跃会话');
   // 11 枚图标：计数（剥 style 防 CSS 选择器文本计入）+ 逐一路径签名
   assert.equal((noStyle(raw).match(/zu-kpi-ico/g) || []).length, 11, 'KPI 图标恰 11 枚');
   for (const sig of ['m12 3-9 5', 'M12 3v13', 'M12 21V8', 'M12 7v5l3 2', 'M13 2 4 13h7l-1 9',
@@ -115,7 +115,8 @@ test('v301 today tip: weighted speed banded, retry row2, models scroll zone, sec
   const tip = noStyle(render(todayFixture()));
   assert.match(tip, /<b class="zu-teal">151\.6<\/b> <small>t\/s<\/small>/, '今日加权速度档色（151.6∈较快档 zu-teal）');
   // VM 桩 secLong 直出：锁定接线（真实 s/m/h 换算由 v300.2 切片验证覆盖）
-  assert.match(tip, /总耗时<\/div><div class="zu-stat-v"[^>]*>12301150<\/div>/, '总耗时=Σ生成耗时（secLong 换算入参）');
+  assert.match(tip, /累计请求耗时<\/span><\/div><div class="zu-stat-v"[^>]*>12301150<\/div>/, 'v534 §3 改名累计请求耗时=Σ生成耗时（secLong 换算入参）');
+  assert.match(tip, /title="各请求耗时之和，并行请求不等于实际经过时间"/, '累计耗时标签带口径 title');
   assert.match(tip, /zu-turn-models/, '模型表在独立滚动区');
   assert.match(tip, /zu-pj-mhead[^]*?模型明细/, '标题行固定在滚动区外');
   // v302.3：标题行右侧工具调用/重试（同本轮/会话形态），不再显「按用量排序」
@@ -132,13 +133,13 @@ test('v302.2 today tip: honest degradation for missing aggregates, empty models'
   const bare = noStyle(render(todayFixture({
     avg_duration_ms: undefined, avg_ttft_ms: undefined, avg_tps: undefined, duration_ms: undefined,
   })));
-  assert.doesNotMatch(bare, /平均耗时|平均延迟|总耗时/, '耗时字段缺失=行三整行收起不伪造');
-  assert.match(bare, /请求会话<\/div><div class="zu-stat-v"[^>]*>109<\/div>/, '规模行不随耗时降级');
+  assert.doesNotMatch(bare, /平均耗时|平均首字延迟|累计请求耗时/, '耗时字段缺失=行三整行收起不伪造');
+  assert.match(bare, /活跃会话<\/div><div class="zu-stat-v"[^>]*>109<\/div>/, '规模行不随耗时降级');
   assert.match(bare, /平均输出速度<\/div><div class="zu-stat-v"[^>]*>—</, '速度缺失显 —');
   const noModels = noStyle(render(todayFixture({ models: [] })));
   assert.doesNotMatch(noModels, /模型明细|zu-pj-mhead|zu-turn-models/, '无模型不渲染空表');
   const noData = noStyle(render(todayFixture({ sessions: 0 })));
-  assert.match(noData, /请求会话<\/div><div class="zu-stat-v"[^>]*>0<\/div>/, '0 会话=真实计数非伪造');
+  assert.match(noData, /活跃会话<\/div><div class="zu-stat-v"[^>]*>0<\/div>/, '0 会话=真实计数非伪造');
 });
 
 test('v301 today tip: cost gating collapses fee; EN locale stable', () => {
@@ -149,8 +150,8 @@ test('v301 today tip: cost gating collapses fee; EN locale stable', () => {
   assert.match(en, /Today/);
   assert.match(en, /All sessions today/);
   assert.match(en, /Avg time/);
-  assert.match(en, /Avg TTFT/);
-  assert.match(en, /Sessions/);
+  assert.match(en, /Avg TTFT/, 'v534 §3 改名（59fc8b78 缩写）');
+  assert.match(en, /Active sessions/, 'v534 §2 改名活跃会话');
   assert.match(en, /Avg output rate/);   // v302.2 改名（小写 o，非旧 Output rate）
   assert.match(en, /cache hit 99%/);
 });
@@ -163,5 +164,5 @@ test('review fix: explicit zeros degrade honestly (today avg_tps 0 → —, dura
   assert.doesNotMatch(zeroDur, /zu-turn-kpis--mid/, 'all-zero durations collapse the mid row (undefined-only coverage before)');
   const oldRemote = noStyle(render(todayFixture({ turns: undefined, sessions: undefined })));
   assert.match(oldRemote, /请求轮数<\/div><div class="zu-stat-v"[^>]*>—</, 'missing turns field (old remote snapshot) renders — not fake 0');
-  assert.match(oldRemote, /请求会话<\/div><div class="zu-stat-v"[^>]*>—</, 'missing sessions field renders — not fake 0');
+  assert.match(oldRemote, /活跃会话<\/div><div class="zu-stat-v"[^>]*>—</, 'missing sessions field renders — not fake 0');
 });

@@ -2066,6 +2066,9 @@
      * 时张冠李戴（issue：hy4 会话气泡显示 GLM-5.3-FlashX），已删；无上下文=不显模型行。 */
     var model, rates;
     if (info.type === "model") { model = info.model; rates = info.rates; }
+    /* v534 §7 首句：多模型卡（scope 型）也取牌价上下文（用量最多模型的 tier/providers），
+     * 匹配层级与供应商两行同样可达；模型牌价行仍只对单模型语境渲染 */
+    else if (info.type === "scope") { rates = info.rates; }
     var modelRow = "";
     if (info.type === "project") {
       /* 项目卡语境：没有单一「当前模型」——显示计价范围（N 个模型按各自模型价格分别计价） */
@@ -2087,7 +2090,20 @@
       ? link(String(fx.source), "https://" + fx.source) + L(" 实时汇率 · ", " live rate · ") +
         "$1 = ¥" + (Math.round(rate * 10000) / 10000)
       : L("暂无汇率，费用按 USD 原值显示", "no live rate; cost shown in USD as-is");
+    /* v534（specs/stat-kpi-differentiation.md §7）：声明行恒显；匹配层级与多供应商说明
+     * 仅在有上下文模型牌价时显示——tier 随 rates 由 zusage 产出（旧快照缺键不显示该行），
+     * providers 数量由 fxqIcon 随 data-rates 副本捎带（>1 才有）。 */
+    var ctxRates = rates || null;
+    var tierTxt = ctxRates ? ({ exact: L("精确牌价", "exact list price"), fuzzy: L("近似牌价", "approximate match"), default: L("默认牌价", "default fallback price") })[ctxRates.tier] : "";
     return '<div class="rt-h">' + esc(L("预估费用说明", "About estimated cost")) + "</div>" + modelRow +
+      '<div class="rt-row"><b>' + esc(L("估算口径", "Estimate")) + '</b><span>' +
+        esc(L("按当前牌价估算，非账单", "estimated at current list prices, not a bill")) + "</span></div>" +
+      (tierTxt ? '<div class="rt-row"><b>' + esc(L("匹配层级", "Price match")) + '</b><span>' + esc(tierTxt) + "</span></div>" : "") +
+      (ctxRates && ctxRates.providers > 1
+        ? '<div class="rt-row"><b>' + esc(L("计价供应商", "Providers")) + '</b><span>' +
+          esc(L("该模型在本范围对应 " + ctxRates.providers + " 个供应商，显示价为首个供应商的牌价",
+                "this model maps to " + ctxRates.providers + " providers in this scope; the shown price is the first provider's")) + "</span></div>"
+        : "") +
       '<div class="rt-row"><b>' + esc(L("价格来源", "Prices")) + '</b><span>' +
         link("models.dev", "https://models.dev/") + L(" 三方 AI 模型数据库", " third-party AI model database") + "</span></div>" +
       '<div class="rt-row"><b>' + esc(L("计算公式", "How it's computed")) + '</b><span>' +

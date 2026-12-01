@@ -1499,7 +1499,7 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     const normal = await inspect();
     assert.match(normal.visible, /12\.5万/);
     assert.match(normal.tip, /本轮/);
-    assert.match(normal.tip, /平均延迟/);
+    assert.match(normal.tip, /平均首字延迟/);   // v534：本轮卡耗时行改名（specs/stat-kpi-differentiation.md §3）
     assert.match(normal.quota, /26%/);
     assert.match(normal.total, /58\.25万/);
     await choose(b, 'pill');
