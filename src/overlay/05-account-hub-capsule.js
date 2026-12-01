@@ -34,7 +34,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     if (!frame || typeof frame !== "object") return;
     ahStore.frame = frame;
     for (var i = 0; i < ahStore.subs.length; i++) { try { ahStore.subs[i](frame); } catch (e) { } }
-    if (frame.enabled !== true) {
+    if (frame.enabled !== true || frame.storageError) {
       if (ahLoopTimer !== null) clearInterval(ahLoopTimer);
       if (mountTimer !== null) ahClearDelay(mountTimer);
       ahLoopTimer = mountTimer = null;
@@ -892,7 +892,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   }
   function ahMount() {
     var f = frame();
-    if (!f || f.enabled === false) { ahSetMounted(false); return; }
+    if (!f || f.enabled === false || f.storageError) { ahSetMounted(false); return; }
     var group = findHeaderGroup();
     if (!group) {
       // 无标题栏（欢迎页等）：不挂（zusage 家族行为统一为无头不显示，避免盖住窗口控制）

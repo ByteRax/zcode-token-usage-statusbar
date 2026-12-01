@@ -3687,28 +3687,34 @@ function ahClock(ts) {
 }
 function ahFrame() {
   if (!ahEnabled()) return { enabled: false };
-  let current = null;
-  try { current = accountCore.currentAccount(); } catch (e) { }
-  const listed = accountCore.listAccounts();
-  const sources = listed.map((a) => ahSavedAccount(a.id));
-  const view = accountQuota.currentQuotaView(current?.accountKey, current?.planKey, sources);
-  return {
+  const state = {
     enabled: true,
     settings: { refreshMinutes: ahRefreshMinutes() },
-    current: current ? { accountKey: current.accountKey, shortId: current.shortId, label: current.label, email: current.email, channelLabel: current.channelLabel, family: current.family } : null,
-    currentQuota: view ? accountQuota.getCachedQuota(view.key, { force: true, sourceTag: view.sourceTag }) : null,
-    accounts: listed.map((a, i) => {
-      const { snapshot, apiKey } = sources[i];
-      return Object.assign(a, { quota: accountQuota.getSavedQuota(a.id, snapshot, apiKey), hasApiKey: !!apiKey, needsKeyVerification: a.hasApiKey && !apiKey });
-    }),
     refreshing: ahRefreshing,
     switching: !!ahPendingSwitch,
     lastRefreshAt: ahLastRefreshAt,
     message: ahMessage,
-    hasLast: accountCore.hasLastBackup(),
-    lastSwitch: accountCore.readLastSwitch(),
     dataDir: accountCore.DATA_DIR,
   };
+  try {
+    const current = accountCore.currentAccount();
+    const listed = accountCore.listAccounts();
+    const sources = listed.map((a) => ahSavedAccount(a.id));
+    const view = accountQuota.currentQuotaView(current?.accountKey, current?.planKey, sources);
+    return {
+      ...state,
+      current: current ? { accountKey: current.accountKey, shortId: current.shortId, label: current.label, email: current.email, channelLabel: current.channelLabel, family: current.family } : null,
+      currentQuota: view ? accountQuota.getCachedQuota(view.key, { force: true, sourceTag: view.sourceTag }) : null,
+      accounts: listed.map((a, i) => {
+        const { snapshot, apiKey } = sources[i];
+        return Object.assign(a, { quota: accountQuota.getSavedQuota(a.id, snapshot, apiKey), hasApiKey: !!apiKey, needsKeyVerification: a.hasApiKey && !apiKey });
+      }),
+      hasLast: accountCore.hasLastBackup(),
+      lastSwitch: accountCore.readLastSwitch(),
+    };
+  } catch (e) {
+    return { ...state, accounts: [], storageError: "无法读取账号数据，请检查数据目录及访问权限" };
+  }
 }
 
 function ahSavedAccount(id) {
@@ -3850,7 +3856,7 @@ function ahStartSwitch(mode, wc, requestId, id) {
   try {
     accountCore.hostSettingsForSwitch();
     snap = mode === "rollback" ? accountCore.readLastBackup() : accountCore.loadSnapshot(id);
-    if (!accountCore.extractFingerprint({ credentialsText: snap?.credentials })) throw new Error("无法确认目标账号，请重新登录后更新快照");
+    accountCore.validateSwitchTarget(snap);
     label = mode === "rollback" ? "回滚到切换前的账号" : accountCore.accountMeta(id).label;
   } catch (e) {
     respond({ ok: false, error: e.message });
@@ -3873,10 +3879,12 @@ function ahApplyPendingSwitch(exitCode) {
   ahCancelSwitch(pending);
   if (exitCode !== 0 || !ahEnabled() || ahSwitchBlocked()) return;
   const result = { mode: pending.mode, id: pending.id, label: pending.label };
+  let requestedRestart = false;
   try {
-    accountCore.switchSnapshot(pending.snap, () => app.relaunch());
+    accountCore.switchSnapshot(pending.snap, () => { requestedRestart = true; return app.relaunch(); });
     accountCore.writeLastSwitch({ ...result, ok: true });
   } catch (e) {
+    if (!requestedRestart) { try { app.relaunch(); } catch (restartError) { } }
     LOG("account switch failed");
     accountCore.writeLastSwitch({ ...result, ok: false, error: e.message });
   }

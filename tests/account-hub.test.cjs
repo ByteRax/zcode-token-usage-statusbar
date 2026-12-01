@@ -9,7 +9,8 @@ const { EventEmitter } = require("node:events");
 
 function identity(provider, userId, fields = {}) {
   return JSON.stringify({ "oauth:active_provider": provider,
-    [`oauth:${provider}:user_info`]: JSON.stringify({ user_id: userId }), ...fields });
+    [`oauth:${provider}:user_info`]: JSON.stringify({ user_id: userId }),
+    ...(provider !== "bigmodel" ? { zcodejwttoken: "fixture-session" } : {}), ...fields });
 }
 
 function fixture(t) {
@@ -64,6 +65,40 @@ test("migrated accounts save without config, use full namespaced identity, and u
     assert.equal(fs.statSync(core.STORE_DIR).mode & 0o777, 0o700);
     assert.equal(fs.statSync(core.metaPath(first.id)).mode & 0o777, 0o600);
   }
+});
+
+test("incomplete snapshots can be retried and failed deletion keeps a recoverable entry", (t) => {
+  const { core } = fixture(t);
+  fs.writeFileSync(core.CREDENTIALS_FILE, identity("bigmodel", "first"));
+  const { id } = core.captureSnapshot({ label: "keep" });
+  fs.unlinkSync(core.snapPath(id));
+  assert.equal(core.listAccounts()[0].complete, false);
+  assert.equal(core.captureSnapshot().id, id);
+  assert.equal(core.accountMeta(id).label, "keep");
+  fs.unlinkSync(core.metaPath(id));
+  assert.equal(core.listAccounts()[0].id, id);
+  assert.equal(core.captureSnapshot().id, id);
+  const unlink = fs.unlinkSync;
+  const mock = t.mock.method(fs, "unlinkSync", (file) => {
+    if (file === core.snapPath(id)) throw new Error("fixture: permission denied");
+    return unlink(file);
+  });
+  assert.throws(() => core.removeSnapshot(id), /无法删除/);
+  assert.equal(core.listAccounts()[0].complete, true);
+  mock.mock.restore();
+  assert.equal(core.removeSnapshot(id), true);
+  assert.equal(core.listAccounts().length, 0);
+});
+
+test("expired and incomplete account snapshots cannot replace current login", (t) => {
+  const { core } = fixture(t);
+  const original = identity("bigmodel", "first");
+  fs.writeFileSync(core.CREDENTIALS_FILE, original);
+  const expired = "header." + Buffer.from(JSON.stringify({ exp: 1 })).toString("base64url") + ".tail";
+  assert.throws(() => core.switchSnapshot({ credentials: identity("zai", "second", { zcodejwttoken: expired }) }), /已过期/);
+  assert.throws(() => core.switchSnapshot({ credentials: identity("zai_cn", "second", { zcodejwttoken: "" }) }), /缺少登录凭据/);
+  assert.equal(fs.readFileSync(core.CREDENTIALS_FILE, "utf8"), original);
+  assert.equal(core.hasLastBackup(), false);
 });
 
 test("switch and rollback keep host config, family and private permissions even after a failed write", (t) => {
@@ -263,6 +298,18 @@ test("retired key-warm callbacks cannot start timers, and configured interval by
   assert.equal(refresh.mock.calls.length, 2);
 });
 
+test("storage failure still returns enabled state so the hub can be disabled", async (t) => {
+  const h = mainFixture(t);
+  h.setEnabled(true);
+  t.mock.method(h.core, "listAccounts", () => { throw new Error("fixture: ACL denied"); });
+  await h.eval('handleAccountHubRequest({action:"account-hub-state", requestId:"state"}, {})');
+  assert.equal(h.messages.at(-1).enabled, true);
+  assert.match(h.messages.at(-1).storageError, /访问权限/);
+  h.setEnabled(false);
+  await h.eval('handleAccountHubRequest({action:"account-hub-state", requestId:"state"}, {})');
+  assert.equal(h.messages.at(-1).enabled, false);
+});
+
 test("manual key validation failure leaves previous key and rename replies omit it", async (t) => {
   const h = mainFixture(t);
   fs.writeFileSync(h.core.CREDENTIALS_FILE, identity("bigmodel", "first"));
@@ -334,12 +381,13 @@ test("revoked cached project tokens are replaced once and a failed renewal falls
   assert.equal(core.cachedToken(planKey), null);
 });
 
-test("an unlinked China login can query Start Plan without a billing credential", async (t) => {
-  const { quota } = fixture(t);
+test("an unlinked China login can query Start Plan and picks up a device identity created later", async (t) => {
+  const { core, quota } = fixture(t);
   const credentials = JSON.parse(identity("zai_cn", "first", { zcodejwttoken: "fixture-zcode-session" }));
   const seen = [];
   t.mock.method(globalThis, "fetch", async (url, request) => {
     seen.push(url);
+    if (seen.length === 2) assert.equal(request.headers["x-device-mid"], "fixture-device");
     assert.equal(request.headers.authorization, "Bearer fixture-zcode-session");
     return { ok: true, text: async () => JSON.stringify({ code: 0, data: {
       plans: [{ plan_id: "start", name: "Start Plan", status: "active" }],
@@ -350,6 +398,9 @@ test("an unlinked China login can query Start Plan without a billing credential"
   assert.equal(result.startPlan.remainingUnits, 60);
   assert.equal(seen.length, 1);
   assert.match(seen[0], /billing\/balance/);
+  fs.writeFileSync(path.join(core.ZCODE_V2_DIR, "telemetry-state.json"), JSON.stringify({ deviceMid: "fixture-device" }));
+  await quota.quotaForSource({ credentials });
+  assert.equal(seen.length, 2);
 });
 
 test("disable aborts an in-flight monitor query and prevents subsequent requests and cache writes", async (t) => {

@@ -10842,7 +10842,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     if (!frame || typeof frame !== "object") return;
     ahStore.frame = frame;
     for (var i = 0; i < ahStore.subs.length; i++) { try { ahStore.subs[i](frame); } catch (e) { } }
-    if (frame.enabled !== true) {
+    if (frame.enabled !== true || frame.storageError) {
       if (ahLoopTimer !== null) clearInterval(ahLoopTimer);
       if (mountTimer !== null) ahClearDelay(mountTimer);
       ahLoopTimer = mountTimer = null;
@@ -11700,7 +11700,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   }
   function ahMount() {
     var f = frame();
-    if (!f || f.enabled === false) { ahSetMounted(false); return; }
+    if (!f || f.enabled === false || f.storageError) { ahSetMounted(false); return; }
     var group = findHeaderGroup();
     if (!group) {
       // 无标题栏（欢迎页等）：不挂（zusage 家族行为统一为无头不显示，避免盖住窗口控制）
@@ -38548,7 +38548,7 @@ function zuAccountHubSectionHtml(open) {
 
 /* ---------- 分区运行态 ---------- */
 var zuAh = {
-  sec: false, unsub: null, timers: [],
+  sec: false, unsub: null, timers: [], renderPending: false,
   addOpen: false, extOpenId: "",
   notice: "", noticeAt: 0, noticeOk: true,
   confirmUseId: "", confirmUseAt: 0, confirmDelId: "", confirmDelAt: 0, confirmRollAt: 0,
@@ -38572,6 +38572,7 @@ function zuAhApplyFrame(frame) {
 function zuAccountHubSecActive() {
   if (zuAh.sec || !panel.classList.contains("open") || mobileMode) return;
   zuAh.sec = true;
+  panel.addEventListener("focusout", zuAhInputFocusOut);
   if (!zuAh.unsub && typeof window !== "undefined" && typeof window.__zuAhSubscribe === "function") {
     zuAh.unsub = window.__zuAhSubscribe(function (frame) { if (zuAh.sec) { try { zuAhRender(true); } catch (e) { } } });
   }
@@ -38581,7 +38582,9 @@ function zuAccountHubSecActive() {
   });
 }
 function zuAccountHubSecStop() {
+  if (zuAh.sec) panel.removeEventListener("focusout", zuAhInputFocusOut);
   zuAh.sec = false;
+  zuAh.renderPending = false;
   zuAh.timers.forEach(clearTimeout);
   zuAh.timers.length = 0;
   zuAh.confirmRollAt = zuAh.confirmUseAt = zuAh.confirmDelAt = 0;
@@ -38590,6 +38593,12 @@ function zuAccountHubSecStop() {
   if (zuAh.unsub) { try { zuAh.unsub(); } catch (e) { } zuAh.unsub = null; }
 }
 
+function zuAhInputFocusOut(event) {
+  if (!zuAh.renderPending) return;
+  // 不在鼠标移到表单按钮时换掉按钮，否则同一次点击可能丢失。
+  if (event.relatedTarget && event.relatedTarget.closest(".zu-ah-body button")) return;
+  zuAhDelay(function () { if (zuAh.renderPending) zuAhRender(true); }, 0);
+}
 function zuAhDelay(fn, delay) {
   var timer = setTimeout(function () {
     var index = zuAh.timers.indexOf(timer);
@@ -38611,6 +38620,7 @@ function zuAhRender(preserveInputs) {
   main.hidden = !enabled;
   if (status) {
     if (!f) status.textContent = L("正在读取账号管家状态…", "Loading account hub state…");
+    else if (f.storageError) status.textContent = f.storageError;
     else if (!enabled) status.textContent = L("开启后账号快照存本机 ~/.zcode/zusage-accounts/。", "When on, snapshots are stored in ~/.zcode/zusage-accounts/.");
     else {
       var bits = [];
@@ -38624,10 +38634,15 @@ function zuAhRender(preserveInputs) {
   }
   var body = panel.querySelector(".zu-ah-body");
   if (!body) return;
-  if (!enabled) { body.innerHTML = ""; return; }
+  if (!enabled || f.storageError) { body.innerHTML = ""; zuAh.renderPending = false; return; }
 
   var inputSelector = ".zu-ah-addname, .zu-ah-ren-input, .zu-ah-key-input";
-  if (preserveInputs && body.contains(document.activeElement) && document.activeElement.matches(inputSelector)) return;
+  if (preserveInputs && body.contains(document.activeElement) && document.activeElement.matches(inputSelector)) {
+    zuAh.renderPending = true;
+    if (status && zuAh.notice && Date.now() - zuAh.noticeAt < 8000) status.textContent += " · " + zuAh.notice;
+    return;
+  }
+  zuAh.renderPending = false;
 
   var listHtml = "";
   // ---- 操作行：刷新全部额度 / 回滚上次切换 / ＋ 添加账号 ----

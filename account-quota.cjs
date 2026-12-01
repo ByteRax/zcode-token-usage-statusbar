@@ -110,13 +110,12 @@ function zcodeBackendHeaders(channel) {
 let deviceMidCache;
 /** 设备标识：~/.zcode/v2/telemetry-state.json 的 deviceMid。billing/balance 校验 X-Device-Mid，缺了直接 400 parameter error */
 function deviceMid() {
-  if (deviceMidCache !== undefined) return deviceMidCache;
-  deviceMidCache = null;
+  if (deviceMidCache) return deviceMidCache;
   try {
     const s = core.readJsonFile(path.join(core.ZCODE_V2_DIR, "telemetry-state.json"));
     if (s && typeof s.deviceMid === "string" && s.deviceMid.trim()) deviceMidCache = s.deviceMid.trim();
   } catch (e) { }
-  return deviceMidCache;
+  return deviceMidCache || null;
 }
 
 /** ZCode 后端「来源头」（官方 buildZCodeSourceHeaders；billing/balance、billing/preview 校验） */

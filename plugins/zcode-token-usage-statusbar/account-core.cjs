@@ -402,6 +402,21 @@ function hasLastBackup() {
   try { return !!extractFingerprint({ credentialsText: readLastBackup()?.credentials }); } catch (e) { return false; }
 }
 
+function validateSwitchTarget(target, now = Date.now()) {
+  const credentials = parseJsonText(target?.credentials);
+  const channel = readChannel(credentials);
+  const profile = extractFingerprint({ credentialsText: target?.credentials });
+  if (!profile || !channel.userInfo) throw new Error("无法恢复目标账号，请重新登录后更新快照");
+  if (channel.provider !== "bigmodel" && !channel.zcodeJwt.trim()) throw new Error("目标账号缺少登录凭据，请重新登录后更新快照");
+  const tokens = [channel.zcodeJwt];
+  if (channel.provider !== "zai_cn") tokens.push(safeDecrypt(credentials[`oauth:${channel.provider}:access_token`]));
+  if (tokens.some((token) => {
+    const expiresAt = decodeJwt(token)?.exp;
+    return typeof expiresAt === "number" && Number.isFinite(expiresAt) && expiresAt * 1000 <= now;
+  })) throw new Error("目标账号的登录凭据已过期，请重新登录后更新快照");
+  return profile;
+}
+
 function hostSettingsForSwitch() {
   const raw = readOptional(SETTING_FILE);
   const settings = raw === null ? {} : parseJsonText(raw);
@@ -418,8 +433,7 @@ function switchSnapshot(target, restart) {
   if (!currentCredentials || typeof currentCredentials !== "object" || Array.isArray(currentCredentials)) {
     throw new Error("宿主凭据文件格式无效");
   }
-  const targetProfile = extractFingerprint({ credentialsText: target?.credentials });
-  if (!targetProfile) throw new Error("无法确认目标登录态，请重新登录后更新快照");
+  const targetProfile = validateSwitchTarget(target);
   ensureDataDir();
   ensurePrivateDir(BACKUP_DIR);
 
@@ -491,19 +505,19 @@ function ensureStore() {
 function listAccounts() {
   ensureStore();
   const result = [];
-  for (const file of fs.readdirSync(STORE_DIR)) {
-    if (!file.endsWith(".meta.json")) continue;
-    const id = file.slice(0, -".meta.json".length);
+  const ids = new Set(fs.readdirSync(STORE_DIR).map((file) => /^(.*)\.(?:meta|snap)\.json$/.exec(file)?.[1]).filter(Boolean));
+  for (const id of ids) {
+    let meta = null, fp = null;
     try {
-      const meta = accountMeta(id);
-      let fp = null;
+      checkedId(id);
+      try { meta = accountMeta(id); } catch (e) { }
       try { fp = extractFingerprint({ credentialsText: loadSnapshot(id).credentials }); } catch (e) { }
       result.push({
-        id, accountKey: fp?.accountKey || null, shortId: fp?.shortId || meta.shortId,
+        id, accountKey: fp?.accountKey || null, shortId: fp?.shortId || meta?.shortId,
         provider: fp?.provider || null, family: fp?.family || null,
-        channelLabel: fp?.channelLabel || null, label: meta.label, email: fp?.email || meta.email,
-        name: fp?.name || meta.name, note: meta.note, capturedAt: meta.capturedAt,
-        autoToken: tokenSummary(fp?.planKey), hasApiKey: !!meta.apiKey, complete: !!fp,
+        channelLabel: fp?.channelLabel || null, label: meta?.label || fp?.label || id, email: fp?.email || meta?.email,
+        name: fp?.name || meta?.name, note: meta?.note, capturedAt: meta?.capturedAt,
+        autoToken: tokenSummary(fp?.planKey), hasApiKey: !!meta?.apiKey, complete: !!(meta && fp),
       });
     } catch (e) { }
   }
@@ -514,15 +528,18 @@ function captureSnapshot({ label } = {}) {
   const snap = readSnapshot();
   const fp = extractFingerprint({ credentialsText: snap.credentials });
   if (!fp) throw new Error("无法确认当前账号身份，请重新登录或稍后再试");
-  const existing = listAccounts().find((a) => a.accountKey === fp.accountKey);
+  const existing = listAccounts().find((a) => a.accountKey === fp.accountKey || (a.id === fp.accountKey && !a.accountKey));
   const id = existing?.id || fp.accountKey;
-  const oldMeta = existing ? accountMeta(id) : null;
+  let oldMeta = null;
+  if (existing) {
+    try { oldMeta = accountMeta(id); }
+    catch (e) { if (fs.existsSync(metaPath(id))) throw e; }
+  }
   const configKey = pickConfigKey(snap.config, fp.planKey);
   // 旧版查询 Key 仅保留已确认属于本账号的一条，避免复制全局自定义供应商的凭据。
   const config = configKey ? JSON.stringify({ provider: { account: { options: { apiKey: configKey } } } }) : null;
   if (!oldMeta) {
-    if (fs.existsSync(metaPath(id)) || fs.existsSync(snapPath(id))) throw new Error("已有同名快照无法读取，请先检查账号列表");
-
+    if (!existing && (fs.existsSync(metaPath(id)) || fs.existsSync(snapPath(id)))) throw new Error("已有同名快照无法读取，请先检查账号列表");
     const meta = { id, shortId: fp.shortId, label: label || fp.label, capturedAt: Date.now() };
     atomicWrite(metaPath(id), JSON.stringify(meta, null, 2));
   }
@@ -532,7 +549,7 @@ function captureSnapshot({ label } = {}) {
     if (!oldMeta) try { fs.unlinkSync(metaPath(id)); } catch (cleanupError) { }
     throw e;
   }
-  return { id, label: oldMeta?.label || label || fp.label, updated: !!oldMeta };
+  return { id, label: oldMeta?.label || label || fp.label, updated: !!existing };
 }
 
 function loadSnapshot(id) {
@@ -573,8 +590,9 @@ function getApiKey(id, accountKey) {
 
 function removeSnapshot(id) {
   let removed = 0;
-  for (const f of [metaPath(id), snapPath(id)]) {
-    try { fs.unlinkSync(f); removed++; } catch (e) { }
+  for (const f of [snapPath(id), metaPath(id)]) {
+    try { fs.unlinkSync(f); removed++; }
+    catch (e) { if (e.code !== "ENOENT") throw new Error("无法删除账号快照，请重试", { cause: e }); }
   }
   return removed > 0;
 }
@@ -607,7 +625,7 @@ module.exports = {
   // 指纹
   decodeJwt, extractFingerprint, accountKeyOf, planKeyOf, isApiKey,
   // 快照与登录态
-  readSnapshot, readLastBackup, switchSnapshot, hasLastBackup, hostSettingsForSwitch,
+  readSnapshot, readLastBackup, switchSnapshot, hasLastBackup, hostSettingsForSwitch, validateSwitchTarget,
   atomicWrite, ensureDataDir, writeLastSwitch, readLastSwitch,
   // 快照管理
   listAccounts, captureSnapshot, loadSnapshot, accountMeta, setApiKey, getApiKey,
