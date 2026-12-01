@@ -67,7 +67,7 @@
 
 - 弹框为文档级单例 per-window（每窗各自实例）；窗口间互不影响（scope/seq/缓存天然按 window 隔离）。多窗同时打开同一会话各自取数，不共享缓存。
 
-## 3. 六页签的最低真实功能
+## 3. 页签的最低真实功能（七个页签：总览 / 请求 / 模型 / 会话 / 项目 / 趋势 / 费用；turns 是会话页签内的行内视图，不是页签）
 
 统一信封见 query 规格 §6；下列每项都必须有真实查询支撑，缺支撑的显不可用。
 
@@ -112,7 +112,7 @@
 - 计价沿用同一舍入序与 FX 规则（未舍入值对账、USD 基准、无汇率按原规则降级）；每行带 tier 与牌价版本标注。
 - 当前价重算显「估算」标签，不冒充账单/合同折扣/历史价；0 是有效值，未知显 —。
 - 组数上限（默认 200）：超限 `partial` + `groups_truncated`，不静默截断。
-- 费用关闭（`state.cost=false`）：整个页签显「费用显示已关闭」+ 开启指引，不发查询（请求侧 fail-closed，渲染端丢弃不算数）。
+- 费用关闭（`state.cost=false`）：「费用」页签呈禁用态（`disabled` + `aria-disabled`，悬停提示「费用显示已关闭」），不发查询；若被切到（键盘方向键等路径）整个页签显「费用显示已关闭」+ 开启指引（请求侧 fail-closed，渲染端丢弃不算数）；重开费用后下一次渲染恢复可用。
 
 ## 4. 响应式与可达性
 
@@ -165,3 +165,42 @@
 - **空态缺键**：`empty` 时后端省略 `dataTimeRange` / `coverage` / `nextCursor`，`totalCount=null`；渲染端按缺键显 `—`。
 - **请求体带 `view`**（由 `zuUdBuildRequest` 放入，与 action 后缀一致）；`restart_required` 是渲染端合成的状态；错误枚举无 `disabled`。
 - `index_unknown_fullscan` 注记每弹框打开周期至多显示一次。
+
+## 8. 修复回写（review-fix-merge 第 1 轮，2026-12-02；与上文冲突处以本节为准）
+
+六路独立审查（四卡正确性 / 弹框状态机 / 变异 / 安全边界 / 性能兼容 / 文档副本）后的修复口径。实现以 `05-usage-detail-dialog.js` 与 `07-instance-render-and-tips.js` 为准，回归见 `tests/overlay-usage-detail-dialog.test.cjs` 的「R2-/R4-/R5-/R6-/N1」用例与 `tests/overlay-stat-detail-entry.test.cjs`。
+
+**入口与远端（§1.2 补充）**
+- 身份读不到（`api.getScope()` 为 null 或 sid 为空）时的仲裁与统计链同门控（00 分片 `sessionFor` 无桥回退、02 分片 `zuKey`）：只有快照 `remote_evidence === false`、当前会话行未标 `remote`、泵没有把本 pane 绑定到远端（`scope_bindings[pid]` 为空），才按本地放行；否则一律同远端（禁用态）。原先默认当本地，会让无桥远端窗格的今日 / 项目 / 全部项目入口偷查本地库。
+- 弹框自身对远端身份 fail-closed：`scope.sessionId` 呈 `remote:(ssh|wsl|docker|server):` 形态、或入口透传的 `scope.identity` 命中 `REMOTE_IDENTITY_RE`，同样显 `remote_scope`、零请求。入口把桥 identity（非空时）随 scope 透传。
+- detail 档「趋势 · 分布」链接在远端 pane 同步 `aria-disabled="true"`。
+
+**直跳（usage-detail-export-density.md §3.2 ③ 的白名单）**
+- `open(kind, scope, triggerEl, { view })` 只认两个值：`trend`（合法页签；turn 范围不支持则回总览）与 `percentiles`（非页签：落总览并自动触发一次分布查询）。`cost`、`turns` 与任何非法值一律回总览——按全量视图枚举放行会让费用关仍发费用查询、turn×trend 照发、非页签视图跌进费用表。
+
+**状态机（§2.2 / §2.3 补充）**
+- 切离页签时复位原页签的在途标志：其在途请求已随 seq 递增作废，不复位则切回时「在途不重发」恒成立、骨架屏永久卡死。
+- 费用关在取数入口统一 fail-closed：停在费用页签期间关闭费用，翻页 / 改时间范围 / 重试全部零请求，页签转 `cost_off` 壳、旧费用行清空、不给导出入口。
+- 「计算分布」在途禁重（单飞）；切会话失效（`scope_mismatch`）之后分布、筛选条与全部查询入口零请求，不再用重算的预期键绕过校验。
+- 会话行再点即收起重渲染；轮次「上一页 / 下一页」边界栈与主分页同构（追加页成功才压栈）。
+- 前置不可用壳（`remote_scope` / `restart_required`）先捕获入口再建壳，关闭后焦点归还打开前的元素。
+
+**键盘（§4 补充）**
+- 方向键 / Home / End 按当前范围实际渲染的页签索引移动，并跳过禁用页签（费用关的 cost）。
+- roving tabindex：未选中的页签 `tabindex="-1"`，不进 Tab 圈。
+
+**pane 归属（§2.3 补充）**
+- 四卡 tooltip 挂在 `document.body`，入口按钮沿父链找不到 pane 根：入口把当前 pane 的 SessionPane 根经 `open` 第 4 参 `paneRoot` 显式传入。
+- 归属键含 `data-zusage-remote-session-id`；pane 节点被宿主整体替换（属性观察看不到）时由父节点 childList 触发复核，同样失效。
+
+**行键（以后端为准；渲染端不再自拟键名）**
+- overview：`averageDurationMs` / `averageTtftMs` / `rateTps`（三张均值 KPI）、`pureOutput` + `reasoning`（输出构成拆分）、`rateCoverage` + `ratedRequests` / `unratedRequests`（有效速度覆盖率行；键省略即不渲染）。
+- projects：显示名取 `name`，缺 name 退回 `projectKey.directoryKey`（`projectKey` 是 `{projectId, directoryKey}` 对象）；未归属桶的标记是 `unattributed: true`。
+- cost：「非思考输出」列读 `pureOutput`；估价单元格带输入 / 缓存 / 输出费用分项（`costInput` / `costCacheRead` + `costCacheWrite` / `costOutput`）与牌价层级、牌价版本标注（`tier` / `priceVersion`）。
+- turns：完成时刻读 `lastAt`；「轮序」列是「最近第 N 轮」的展示序号（近 → 远，跨页累加），不是查询身份。
+
+**导出（usage-detail-export-density.md §2 的界面侧）**
+- 超 5000 行被截断：只在页脚提示「已导出前 N 行（共 M 行，可缩小时间范围）」，文件内不注明。费用关闭时导出按钮旁注「费用列未包含（费用显示已关闭）」。trend 行按原始行键导出。
+
+**热重载**
+- 03 分片 `disposeOverlay()` 调用弹框的 `zuUdDisposeAll()`（摘 document keydown、断 pane 观察、清去抖与兜底定时器、移除 DOM）；本代已旧（`stale()`）时不再排去抖、不再发请求。信封校验传代际号，回包 `requestId` 做 `zusage-<gen>-<seq>` 跨代全等匹配。
