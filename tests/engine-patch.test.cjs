@@ -16,13 +16,14 @@ const { createEnginePatcher, ENGINE_TARGETS, PROLOGUE, PROLOGUE_V1, PROLOGUE_V2,
 function sha256hex(buf) { return require("crypto").createHash("sha256").update(buf).digest("hex"); }
 
 /* 出厂登记表快照：registerTarget 会往共享数组追加夹具条目，须在任何用例之前拍下 */
-const FACTORY_TARGETS = ENGINE_TARGETS.map((t) => ({ build: t.build, engineSha256: t.engineSha256, anchor: t.anchor, replacement: t.replacement }));
+const FACTORY_TARGETS = ENGINE_TARGETS.map((t) => ({ build: t.build, engineSha256: t.engineSha256, anchor: t.anchor, replacement: t.replacement, prologue: t.prologue }));
 
 /* 各版本引擎的判定符号随构建轮换，逐条钉死：新登记版本滚动 ANCHOR/REPLACEMENT 时，旧条目
  * 若仍引用常量会静默继承新锚点（已打补丁用户 patched_inconsistent、restore 永久失败）。
  * 登记新版本时在此追加一行。 */
 test("出厂登记表逐版本锁定判定符号：滚动 ANCHOR/REPLACEMENT 不得改写旧条目", () => {
   const symbols = {
+    "4.1.2": ["Xue", "XYo", "4d21a0e0fce9d961c80de5f11045cf56d7ccc890aae76f513f3437901e284b1d"],
     "4.0.0": ["$ue", "fZo", "0de95ddd65d7712a3beeccc8ee6de53ea0ce96338eb427e52b2717ba2f3afe19"],
     "3.19.1": ["Uue", "KKo", "4b90ae046753be9f5ba63dee14b8fd2cdb07b5540e9bfe348ba127504b8cf8da"],
     "3.19.0": ["Hue", "xZo", "6b84e928d9258fe020c6ab8c75fa2c123b0cd658fe43c0ce141a13df677fb0ea"],
@@ -43,6 +44,7 @@ test("出厂登记表逐版本锁定判定符号：滚动 ANCHOR/REPLACEMENT 不
   assert.equal(new Set(FACTORY_TARGETS.map((t) => t.anchor)).size, FACTORY_TARGETS.length, "各版本锚点互不相同");
   assert.equal(FACTORY_TARGETS[0].anchor, ANCHOR, "ANCHOR 常量只对应表首（最新登记）条目");
   assert.equal(FACTORY_TARGETS[0].replacement, REPLACEMENT);
+  assert.ok(FACTORY_TARGETS.every((t) => t.prologue === PROLOGUE), "各代登记条目统一引用当前 PROLOGUE");
 });
 
 function makeFixture(opts = {}) {
@@ -449,7 +451,7 @@ test("v445: the replacement body is inserted verbatim — `$` sequences never ac
 
 test("v445: legacy-prologue migration and restore also insert their bodies verbatim when `$` replacement patterns appear", () => {
   /* 函数式替换的三处里另两处：站点 2（旧代 prologue 原位换装，换入体=t2.prologue）与站点 3（restore
-   * 还原锚点）。出厂常量今天只含 $ue（无害），用带 $$/$&/$1 的登记条目走真实 ensure/restore 链锁定 */
+   * 还原锚点）。出厂常量（Xue/XYo）不含 $ 序列（无害），用带 $$/$&/$1 的登记条目走真实 ensure/restore 链锁定 */
   const anchor = "a$$b$&c$1d", replacement = "x$$y$&z$1w", mark = PROLOGUE + "\n/* $$ $& keep */";
   const original = '#!/usr/bin/env node\n"use strict";var wXi=1;\nfunction q(e){let t=X(e),' + anchor + '}\n';
   const target = { build: "test", engineSha256: sha256hex(Buffer.from(original)), anchor, replacement, prologue: mark };
