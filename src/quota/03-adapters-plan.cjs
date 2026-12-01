@@ -327,7 +327,39 @@ ADAPTERS.push({
   },
 });
 
-/* --- Kimi Code（订阅 usages，401/403 回落 moonshot PAYG 余额） --- */
+/* --- Kimi Code（订阅 usages，401/403 回落 moonshot PAYG 余额） ---
+ * 窗口三来源（形状转写自 magpie planquota.go readKimiCode，MIT；kimi-cli / kimi-code 同源）：
+ * ① limits[] 计数窗：window.duration+timeUnit 定跨度，5 小时→fiveHour、7 天→weekly、月→monthly
+ *   （无 window 字段的 cc-switch 直挂形沿用旧行为归 5 小时窗；可识别但非这三档的跨度跳过）；
+ * ② usage：全周 allowance → weekly（kimi-cli /usage 同义）；
+ * ③ usages 占比窗（2026-09 起月度会员可能只给这份，此前解析不到即整源无窗口）：
+ *   limit_5h / limit_7d / limit_month_total / limit_month_code（含 camelCase 变体），
+ *   used_ratio（或 usedRatio）即已用占比；占比覆盖同键计数窗，limit_month_code 只在
+ *   无 limit_month_total 时充当月窗（有 total 时是 code 分项，不覆盖）。
+ * 重置时间 resetTime/resetAt/reset_at/reset_time 四写法，RFC3339 串或秒/毫秒数均收。 */
+function kimiResetOf(d) {
+  if (!d || typeof d !== "object") return null;
+  for (const k of ["resetTime", "resetAt", "reset_at", "reset_time"]) {
+    if (d[k] != null) {
+      const r = resetOf(d[k]);
+      if (r != null) return r;
+    }
+  }
+  return null;
+}
+function kimiLimitKey(e) {
+  const win = e && typeof e === "object" ? e.window : null;
+  if (!win || typeof win !== "object") return "fiveHour";   // cc-switch 直挂形：无 window 字段，沿用旧行为
+  const unit = String(win.timeUnit || "").toUpperCase();
+  const n = num(win.duration);
+  if (unit.indexOf("MONTH") >= 0) return "monthly";
+  if (!unit || n == null || n <= 0) return "";
+  const minutes = unit.indexOf("MINUTE") >= 0 ? n : unit.indexOf("HOUR") >= 0 ? n * 60
+    : unit.indexOf("DAY") >= 0 ? n * 1440 : unit.indexOf("WEEK") >= 0 ? n * 10080 : 0;
+  if (minutes === 300) return "fiveHour";
+  if (minutes === 10080) return "weekly";
+  return "";
+}
 ADAPTERS.push({
   id: "kimi", label: "Kimi", kind: "plan", defaultOn: false, tier: "experimental", unverified: true,
   envKeys: ["KIMI_CODING_API_KEY", "MOONSHOT_API_KEY", "KIMI_API_KEY"],
@@ -337,8 +369,11 @@ ADAPTERS.push({
     if (!cp) return null;
     let u = "";
     try { u = new URL(cp.baseUrl); } catch (e) { return null; }
-    if (u.hostname === "api.kimi.com" || u.hostname === "api.moonshot.cn") {
-      return { key: cp.apiKey, origin: "cfg" };
+    if (u.hostname === "api.kimi.com" || u.hostname === "api.kimi.ai") {
+      return { key: cp.apiKey, origin: "cfg", host: u.hostname };   // 订阅链跟随供应商 host（magpie 同款两站同构）
+    }
+    if (u.hostname === "api.moonshot.cn") {
+      return { key: cp.apiKey, origin: "cfg" };   // 按量 Key：订阅链仍走 api.kimi.com，401 后回落 moonshot 余额
     }
     return null;
   },
@@ -353,13 +388,14 @@ ADAPTERS.push({
     return null;
   },
   async fetchOne(j, ctx, cred, ctl) {
+    const host = (ctx && typeof ctx.host === "string" && ctx.host) || "api.kimi.com";
     const headers = { authorization: "Bearer " + cred.token, "user-agent": "KimiCLI/1.6" };
     let body = null;
     let authish = false;
     let lastErr = null;
     for (const p of ["/coding/v1/usages", "/coding/v1/usage"]) {
       try {
-        body = await j.http.getJson("https://api.kimi.com" + p, headers, ctl);
+        body = await j.http.getJson("https://" + host + p, headers, ctl);
         break;
       } catch (e) {
         if (e && (e.code === "auth_failed")) { authish = true; break; }   // 该 Key 非订阅 Key/无订阅 → 回落 PAYG
@@ -372,19 +408,41 @@ ADAPTERS.push({
       const limits = Array.isArray(body.limits) ? body.limits : [];
       for (const e of limits) {   // 兼容 cc-switch（detail 直挂）与 dsh（window+detail）两形状
         if (!e || typeof e !== "object") continue;
-        const d = e.detail || e;
-        const limit = num(d.limit), remaining = num(d.remaining);
-        if (limit == null || remaining == null || limit <= 0) continue;
-        const pct = clampPct(((limit - remaining) / limit) * 100);
-        if (!windows.fiveHour) {   // cc-switch 语义：limits 各行均属 5 小时窗，取首条有效行
-          windows.fiveHour = { percent: Math.round(pct * 10) / 10, resetsAt: resetOf(d.resetTime) };
-        }
+        const key = kimiLimitKey(e);
+        if (!key || windows[key]) continue;   // 同窗多行取首条有效
+        const d = (e.detail && typeof e.detail === "object" ? e.detail : null)
+          || (e.window && typeof e.window === "object" ? e.window : null) || e;
+        const limit = num(d.limit), remaining = num(d.remaining), used = num(d.used);
+        if (limit == null || limit <= 0) continue;
+        let pct = null;
+        if (used != null) pct = clampPct((used / limit) * 100);
+        else if (remaining != null) pct = clampPct(((limit - remaining) / limit) * 100);
+        if (pct == null) continue;
+        windows[key] = { percent: Math.round(pct * 10) / 10, resetsAt: kimiResetOf(d) };
       }
       const u = body.usage && typeof body.usage === "object" ? body.usage : null;
-      if (u) {
-        const limit = num(u.limit), remaining = num(u.remaining);
-        if (limit != null && limit > 0 && remaining != null) {
-          windows.weekly = { percent: Math.round(clampPct(((limit - remaining) / limit) * 100) * 10) / 10, resetsAt: resetOf(u.resetTime) };
+      if (u && !windows.weekly) {   // usage 是全周 allowance；limits 已给出周窗时以计数行为准
+        const limit = num(u.limit), remaining = num(u.remaining), used = num(u.used);
+        if (limit != null && limit > 0) {
+          let pct = null;
+          if (used != null) pct = clampPct((used / limit) * 100);
+          else if (remaining != null) pct = clampPct(((limit - remaining) / limit) * 100);
+          if (pct != null) windows.weekly = { percent: Math.round(pct * 10) / 10, resetsAt: kimiResetOf(u) };
+        }
+      }
+      const usages = body.usages && typeof body.usages === "object" && !Array.isArray(body.usages) ? body.usages : null;
+      if (usages) {
+        let monthSeen = false;
+        for (const pair of [["limit_5h", "fiveHour"], ["limit_7d", "weekly"], ["limit_month_total", "monthly"], ["limit_month_code", "monthly"]]) {
+          if (pair[1] === "monthly" && monthSeen) continue;
+          const camel = pair[0].replace(/_([a-z0-9])/g, (m, c) => c.toUpperCase());
+          const raw = usages[pair[0]] != null ? usages[pair[0]] : usages[camel];
+          const d = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
+          if (!d) continue;
+          const ratio = num(d.used_ratio != null ? d.used_ratio : d.usedRatio);
+          if (ratio == null) continue;
+          windows[pair[1]] = { percent: Math.round(clampPct(ratio * 100) * 10) / 10, resetsAt: kimiResetOf(d) };
+          if (pair[1] === "monthly") monthSeen = true;
         }
       }
       if (Object.keys(windows).length) return { windows };

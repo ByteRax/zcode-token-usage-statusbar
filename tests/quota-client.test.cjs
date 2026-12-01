@@ -836,6 +836,82 @@ test("kimi: subscription shape (remaining 制) with KimiCLI UA; 401 falls back t
   assert.equal(vb.balance.amount, 123.45, "人民币分→元");
 });
 
+/* ---------- Kimi 窗口三来源（形状转写自 magpie readKimiCode）：usages 占比 / limits 跨度分类 ---------- */
+
+test("kimi: usages 占比窗（月度会员可能只给 shares）产出五时/周/月窗口", async () => {
+  const { client, calls } = adapterClient({ cfgEntries: [["kimiu", "https://api.kimi.com/coding", "sk-kimi-u"]] });
+  client.noteProvider("kimiu");
+  client.tick();
+  calls[0].d.resolve(fakeRes(200, JSON.stringify({
+    usages: {
+      limit_5h: { used_ratio: 0.4372, reset_time: "2026-12-01T12:00:00Z" },
+      limit_7d: { usedRatio: 0.2, resetTime: 1793176110 },
+      limit_month_code: { used_ratio: 0.12, resetAt: 1793176110000 },
+    },
+  })));
+  await flush();
+  const v = client.view();
+  assert.equal(v.status, "ok");
+  assert.equal(v.windows.fiveHour.percent, 43.7);
+  assert.equal(v.windows.fiveHour.resetsAt, "2026-12-01T12:00:00Z", "reset_time 写法收");
+  assert.equal(v.windows.weekly.percent, 20);
+  assert.equal(v.windows.weekly.resetsAt, 1793176110000, "秒级时间戳转毫秒");
+  assert.equal(v.windows.monthly.percent, 12);
+  assert.equal(v.windows.monthly.resetsAt, 1793176110000, "毫秒级时间戳原样");
+});
+
+test("kimi: limits 跨度分类（5h/周/月）+ 日窗跳过 + usage 不抢已分类周窗", async () => {
+  const { client, calls } = adapterClient({ cfgEntries: [["kimil", "https://api.kimi.com", "sk-kimi-l"]] });
+  client.noteProvider("kimil");
+  client.tick();
+  calls[0].d.resolve(fakeRes(200, JSON.stringify({
+    limits: [
+      { window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: 100, remaining: 10, resetTime: 1793176110 } },
+      { window: { duration: 7, timeUnit: "TIME_UNIT_DAY" }, detail: { limit: 700, remaining: 350, resetTime: 1793176110 } },
+      { window: { duration: 1, timeUnit: "TIME_UNIT_MONTH" }, detail: { limit: 3000, remaining: 600, resetTime: 1793176110 } },
+      { window: { duration: 1, timeUnit: "TIME_UNIT_DAY" }, detail: { limit: 50, remaining: 0, resetTime: 1793176110 } },
+    ],
+    usage: { limit: 1000, remaining: 400, resetTime: 1793262510 },
+  })));
+  await flush();
+  const v = client.view();
+  assert.equal(v.status, "ok");
+  assert.equal(v.windows.fiveHour.percent, 90);
+  assert.equal(v.windows.weekly.percent, 50, "limits 周行优先于 usage");
+  assert.equal(v.windows.monthly.percent, 80);
+});
+
+test("kimi: usages 占比覆盖计数窗；month_code 让位 month_total", async () => {
+  const { client, calls } = adapterClient({ cfgEntries: [["kimis", "https://api.kimi.com", "sk-kimi-s"]] });
+  client.noteProvider("kimis");
+  client.tick();
+  calls[0].d.resolve(fakeRes(200, JSON.stringify({
+    limits: [{ window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" }, detail: { limit: 100, remaining: 50, resetTime: 1793176110 } }],
+    usages: {
+      limit_5h: { used_ratio: 0.1, resetTime: 1793176110 },
+      limit_month_total: { used_ratio: 0.3, resetTime: 1793176110 },
+      limit_month_code: { used_ratio: 0.9, resetTime: 1793176110 },
+    },
+  })));
+  await flush();
+  const v = client.view();
+  assert.equal(v.status, "ok");
+  assert.equal(v.windows.fiveHour.percent, 10, "占比覆盖计数窗");
+  assert.equal(v.windows.monthly.percent, 30, "month_total 优先于 code 分项");
+});
+
+test("kimi: api.kimi.ai 供应商的订阅链跟随其 host", async () => {
+  const { client, calls } = adapterClient({ cfgEntries: [["kimiai", "https://api.kimi.ai/coding", "sk-kimi-ai"]] });
+  client.noteProvider("kimiai");
+  client.tick();
+  assert.equal(calls[0].url, "https://api.kimi.ai/coding/v1/usages");
+  calls[0].d.resolve(fakeRes(200, JSON.stringify({ usages: { limit_month_code: { used_ratio: 0.5, resetTime: 1793176110 } } })));
+  await flush();
+  const v = client.view();
+  assert.equal(v.status, "ok");
+  assert.equal(v.windows.monthly.percent, 50);
+});
+
 test("commandcode: 4-call chain assembles windows + three-part credits balance", async () => {
   const { client, calls } = adapterClient({ cfgEntries: [["cc", "https://api.commandcode.ai/provider", "sk-cc"]] });
   client.noteProvider("cc");
