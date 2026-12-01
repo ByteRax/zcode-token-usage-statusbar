@@ -150,7 +150,7 @@
 
   /* ---------- 共享状态（多实例一致）：显示项/语言/上下文覆盖/最近一次数据 ---------- */
   var LS = { show: "zusage3.show", devKeepTip: "zusage3.devKeepTip", ctxOv: "zusage3.ctxOv", lang: "zusage3.lang", cnNum: "zusage3.cnNum", sec: "zusage3.sec", rstCdh: "zusage3.rstCdh", projPath: "zusage3.projPath", theme: "zusage3.theme", ctxEnh: "zusage3.ctxEnh", ctxBkd: "zusage3.ctxBkd", cmdkW: "zusage3.cmdkW", cmpAnn: "zusage3.cmpAnn", updSeen: "zusage3.updSeen", forceKmb: "zusage3.forceKmb", ctxCpt: "zusage3.ctxCpt", cost: "zusage3.cost", barJust: "zusage3.barJust", barOrder: "zusage3.barOrder", barPriority: "zusage3.barPriority", autoCompact: "zusage3.autoCompact", tipClick: "zusage3.tipClick", tipHoverMs: "zusage3.tipHoverMs", quotaRemain: "zusage3.quotaRemain", sysmonCfg: "zusage3.sysmonCfg",
-    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset" };
+    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset", taskBgBadge: "zusage3.taskBgBadge" };
   /* 状态条排序与优先级只作用于条面八个项目，不改变工具行 Git/额度等宿主按钮。 */
   var ZU_BAR_KEYS = ["speed", "turn", "win", "today", "proj", "tools", "sub", "sysmon"];
   /* 缺省优先级按「状态栏显示升级」设计稿：速度/本轮=高、会话/今日/项目=普通、工具/子代理=低。
@@ -813,6 +813,9 @@
        localStorage；手改允许任意 0–10000 整数（下拉不含的档位行为仍生效、仅回显缺预设）。 */
     tipHoverMs: 500,
     devKeepTip: 0,
+    /* v523 任务侧栏「后台运行中」标识显示开关（issue #587）：缺省开启，仅显式 "0" 关闭；
+       纯渲染端展示偏好存 localStorage，关闭时插件完全不注入标识、行首恢复宿主原生内容 */
+    taskBgBadge: 1,
     /* v251 套餐额度显示口径：缺省关=已用%（v96 起原语义），仅显式 "1" 开启「剩余额度」
        （剩余%=100−已用%，同一窗口池补数）；chip 面与 tooltip 窗口行/Key 总额度行/其他源
        摘要行跟随，档位色恒按已用原始值判定（quota.md 契约）；纯渲染端展示偏好存 localStorage */
@@ -970,6 +973,7 @@
     if (thm0 >= 0 && thm0 <= 10000) state.tipHoverMs = thm0;   // v440：非法/缺省保持默认（v440 起 500）；0=划过即显
     if (ls(LS.devKeepTip, "") === "1") state.devKeepTip = 1;
     if (ls(LS.quotaRemain, "") === "1") state.quotaRemain = 1;
+    if (ls(LS.taskBgBadge, "") === "0") state.taskBgBadge = 0;
     var cdh0 = parseInt(ls(LS.rstCdh, ""), 10);
     if (cdh0 >= 1 && cdh0 <= 24 * 7) state.resetCdh = cdh0;
     var s1 = ls(LS.sec, "");
@@ -997,6 +1001,7 @@
     lsSet(LS.tipClick, state.tipClick ? "1" : "0");
     lsSet(LS.tipHoverMs, String(parseInt(state.tipHoverMs, 10) || 0));
     lsSet(LS.quotaRemain, state.quotaRemain ? "1" : "0");
+    lsSet(LS.taskBgBadge, state.taskBgBadge ? "1" : "0");
     lsSet(LS.devKeepTip, state.devKeepTip ? "1" : "0");
     lsSet(LS.rstCdh, String(state.resetCdh));
     lsSet(LS.sec, state.settingsSec);

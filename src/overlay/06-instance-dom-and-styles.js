@@ -392,8 +392,9 @@
      * → v520 ⚙ 更新日志「展开全部/收起」按钮只在确实有隐藏内容时显示（issue #573，specs/settings-update-notes-card.md）：折叠预览按整节切分、短日志（如 v1.5.28 两节约 750 字）折叠渲染已含全部正文（more=false）且展开/收起两态 HTML 相同，旧显示条件只看「日志已加载」，按钮可见但点击只在文案间翻转、内容不变——报告的「按钮无效」；改为折叠渲染 more=false 且未处于展开态时按钮隐藏，与「还有更多内容」提示行同条件；判定不得用当前态渲染（展开态恒 more=false，会误藏「收起」入口，R2 审查抓回）。热重载即生效
      * → v521 提示词增强可携带当前会话近期上下文（issue #553，specs/prompt-enhance.md「会话上下文」）：显式开启且按实际增强目的地授权后才读取本分栏当前会话最近 N 轮已完成的用户/助手正式正文，经三协议同一 builder 发给增强模型；桥零改动（v3 只读访问器加点击时一次有界读取），主进程按固定码校验载荷并在每条网络腿前复核授权，失败回执不带上游正文，设置页测试恒仅草稿。
      * → v522 任务侧栏「后台运行中」标识去 spinner 化（issue #578）：v515 把标识挂到与宿主 loading 同槽同尺寸后，宿主同款旋转环与宿主加载转圈（同位置、同 16px、同旋转动画，只有颜色不同）无法区分，报告者会话内托管 dev server 期间把常驻显示的绿色旋转环误读为「项目列表会话项一直转圈等待」，回滚 1.5.26 后消失；形态改 8px 绿色实心圆点 + 1.2s 呼吸脉冲（prefers-reduced-motion 静止），位置、点亮条件、归属记录与对账节奏全部不变，图标注册表的 loaderCircle 随唯一消费者退役一并摘除。热重载即生效
+     * → v523 ⚙ 通用新增「后台运行中标识」显示开关（issue #587）：zusage3.taskBgBadge 缺省开、仅显式 "0" 关闭；关闭时插件完全不注入标识、行首恢复宿主原生内容（宿主本就不为「本体已停 + 后台有工作」渲染自己的转圈，不伪造插件转圈）；对账拍与样式表保留，下一次对账即摘除/补上；纯渲染端偏好，热重载即生效
      */
-    var VERSION = "v522";
+    var VERSION = "v523";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -2615,6 +2616,9 @@
       '<section class="zu-settings-section" data-sec="general"' + secOpen("general") + '><div class="cap">' + L("通用", "General") + '</div><div class="zu-settings-card">' +
       settingRow('<input type="text" class="zu-ctxov" inputmode="numeric" aria-label="' + L("上下文窗口", "Context window") + '" placeholder="' + L("自动（按模型）", "Auto (model)") + '">', L("上下文窗口", "Context window"), L("留空自动识别，优先使用客户端数值；手动值以 token 为单位，按整数读取", "Leave empty for automatic detection, preferring the client value; manual values are read as integer tokens")) +
       settingRow('<input type="checkbox" class="zu-ctx-enh">', L("上下文按钮增强", "Context button enhancement"), L("在输入框上下文按钮上显示环形用量填充、档位颜色与百分比；关闭即还原原生形态（重置卡徽标不受影响）。默认开启。", "Adds a ring fill, tier color and percentage to the context button; off restores the native look (reset card badge is unaffected). On by default.")) +
+      /* v523（issue #587）：后台运行中标识显示开关。关闭后插件完全不注入标识、行首恢复宿主原生内容；
+         纯渲染端偏好，下一个对账周期（≤1200ms）即生效，无需重启 */
+      settingRow('<input type="checkbox" class="zu-task-bg-badge">', L("后台运行中标识", "Background running badge"), L("任务本体已停但后台仍有工作（如常驻 dev server）时，在任务侧栏行首显示绿色呼吸圆点。关闭后行首保持宿主原生状态、不显示该标识。默认开启。", "Shows a green pulsing dot at the start of a task row when the task itself has stopped but background work (e.g. a persistent dev server) is still running. Off keeps the native row state and shows no badge. On by default.")) +
       settingRow('<input type="checkbox" class="zu-ctx-bkd">', L("上下文构成明细增强", "Context breakdown details"), L("在「上下文容量」弹层的各构成项右侧补充估算 Token 数（如 24.28万 · 74.7%），悬停某一行时显示该项的大白话说明与减负建议；关闭即还原原生仅百分比展示。默认开启。", "Adds estimated token counts next to each item in the context-usage popup (e.g. 242.8K · 74.7%) and shows a plain-language explanation with space-saving tips on hover; off restores the native percentage-only rows. On by default.")) +
       settingRow('<input type="checkbox" class="zu-cpt-btn">', L("压缩上下文按钮", "Compact context button"), L("在「上下文容量」弹层内显示「压缩上下文」按钮（点击后需二次确认，把会话历史总结压缩以释放上下文窗口）。关闭即不再显示；自动压缩阈值行不受影响，位置上移补位。默认开启。", "Shows the Compact context button inside the context-usage popup (with a confirmation step that summarizes the conversation to free context window space). Off hides it; the auto-compact threshold row is unaffected and moves up into the button's place. On by default.")) +
       /* v504（issue #541）：左侧导航「上下文洞察」入口的显隐开关。远控页面没有桌面主进程，不渲染这一行；
@@ -2761,6 +2765,8 @@
       if (ppBox) ppBox.checked = !!state.projPath;
       var ctxEnhBox = panel.querySelector(".zu-ctx-enh");
       if (ctxEnhBox) ctxEnhBox.checked = !!state.ctxEnh;
+      var bgBadgeBox = panel.querySelector(".zu-task-bg-badge");
+      if (bgBadgeBox) bgBadgeBox.checked = !!state.taskBgBadge;
       var ctxBkdBox = panel.querySelector(".zu-ctx-bkd");
       if (ctxBkdBox) ctxBkdBox.checked = !!state.ctxBkd;
       var cptBox = panel.querySelector(".zu-cpt-btn");
