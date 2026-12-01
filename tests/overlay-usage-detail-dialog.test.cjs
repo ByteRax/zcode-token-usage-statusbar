@@ -1285,7 +1285,8 @@ test('R2-2 直跳白名单：percentiles 落总览并自动算一次分布；tur
 });
 
 test('R2-3 停在费用页签期间关闭费用：翻页 / 改时间范围全部零请求，页签转 cost_off 壳、旧费用行清空且无导出入口', async () => {
-  const { ctx, doc, body, req } = load();
+  const blobs = [];
+  const { ctx, doc, body, req } = load(mkBlob(blobs));
   openDlg(ctx, doc, { kind: 'today' });
   await tick();
   await clickTab(body, '费用');
@@ -1295,7 +1296,16 @@ test('R2-3 停在费用页签期间关闭费用：翻页 / 改时间范围全部
   assert.ok(findBody(body).textContent.includes('glm-5.3'), '费用行在场');
   const n = req.sent.length;
   const footBtns = () => body.querySelector('.zu-ud-foot').querySelectorAll('button');
-  ctx.state.cost = 0;                               /* ⚙ 关闭费用（弹框仍开、仍停在费用页签） */
+  /* 第二道闸（导出函数自身，独立于「页脚不渲染按钮」）：按钮已渲染后才关闭费用、界面尚未重绘时点旧按钮，也必须零下载 */
+  const oc = doc.createElement; const anchors = [];
+  doc.createElement = (t) => { const el = oc(t); if (String(t).toLowerCase() === 'a') anchors.push(el); return el; };
+  const staleExport = footBtns().find((b) => b.textContent === '导出 CSV');
+  assert.ok(staleExport, '前置：费用开时导出按钮在场');
+  ctx.state.cost = 0;                               /* ⚙ 关闭费用（弹框仍开、仍停在费用页签，尚未重绘） */
+  staleExport.dispatch('click');
+  assert.equal(anchors.length, 0, '费用关后点旧导出按钮：零下载');
+  assert.equal(blobs.length, 0);
+  doc.createElement = oc;
   footBtns().find((b) => b.textContent === '下一页').dispatch('click');   /* 翻页 */
   await tick();
   assert.equal(req.sent.length, n, '翻页零请求');
