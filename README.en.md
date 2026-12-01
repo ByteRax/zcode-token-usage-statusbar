@@ -124,7 +124,7 @@ Choose your companions in **⚙ → Pixel mascot**. New users start with GLM Xia
 | Drag and stack | Hold and drag a pet; release it above another companion. | The pet dangles and bounces on landing. Stack up to 5 tiers; removing a lower pet makes those above fall down. |
 | Rainbow tower | Build a stack at least 3 pets high with Gemini Cat present. | **Gemini Cat only:** the cat displays a rainbow aura. |
 | Sleep and wake | Leave the conversation idle for about 60 seconds; click a pet, type, or start a new reply. | The pet naps, then wakes when activity resumes. |
-| Conversation companion | The AI is responding, finishes, or encounters an error. | Pets show thinking, working, happy, or worried states; they may also listen to music or conduct while working. |
+| Conversation companion | The AI is responding, finishes, or encounters an error. | Pets show thinking, working, happy, or worried states. During sustained thinking or tool execution, they occasionally walk or hop. |
 | Type a command | Type `/plan`, `/goal`, `/learn`, `/compact`, `/team`, `/swarm`, or `/usage` in the composer. | Pets briefly switch to blueprint, goal, light bulb, cleanup, flag, or music actions; appearances vary by character. |
 | Group surprises | Have at least two companions on stage and wait for a random idle event. | They may chase a laser dot together. **GPT White Dragon only:** the dragon may breathe fire while others react. Gemini Cat or the cowboy mini crab may jump toward a nearby companion. |
 | Change the prop | Enable the day/night prop and click it on the right side of the composer. | Cycle through the lamp, lantern, and other props. |

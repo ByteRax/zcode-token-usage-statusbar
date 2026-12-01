@@ -2723,7 +2723,7 @@
         state.mascotMode = !state.mascotEnabled ? "off" : (mr1.g && mr1.c && mr1.k && mr1.d && mr1.w && mr1.m) ? "five_crabs" : mr1.g ? "custom" : (mr1.c && mr1.k && mr1.d && mr1.w && mr1.m) ? "quad_crabs" : (mr1.c && mr1.k && mr1.d && mr1.w && !mr1.m) ? "quad" : (mr1.c && mr1.k && !mr1.d && !mr1.w && !mr1.m) ? "duo" : "custom";
         persist();
         if (typeof zuMascotSyncEnabled === "function") zuMascotSyncEnabled();
-        if (state.mascotEnabled && typeof wantedEl !== "undefined" && wantedEl && typeof zuMascotNotify === "function") zuMascotNotify(wantedEl, false, false);
+        if (state.mascotEnabled && typeof wantedEl !== "undefined" && wantedEl && typeof zuMascotNotify === "function") zuMascotNotify(wantedEl);
         if (typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
         syncPanel();
         return;
@@ -2740,7 +2740,7 @@
         state.mascotEnabled = mp === "off" ? 0 : 1;
         persist();
         if (typeof zuMascotSyncEnabled === "function") zuMascotSyncEnabled();
-        if (state.mascotEnabled && typeof wantedEl !== "undefined" && wantedEl && typeof zuMascotNotify === "function") zuMascotNotify(wantedEl, false, false);
+        if (state.mascotEnabled && typeof wantedEl !== "undefined" && wantedEl && typeof zuMascotNotify === "function") zuMascotNotify(wantedEl);
         if (typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
         syncPanel();
         return;

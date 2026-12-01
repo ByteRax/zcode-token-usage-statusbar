@@ -230,6 +230,11 @@
       if (pk.length === 1) out[pk[0]] = grp;
       else out[pk[0]][pk[1]] = grp;
     }
+    out.p.thought = { ox: 5, oy: -5, rows: ["E.E.E"] };
+    out.p.hammer = { ox: 13, oy: 1, rows: ["kkk.", "kkkc", "..l.", "..l."] };
+    out.p.hammerUp = zuMascotShift(out.p.hammer, 0, -2);
+    out.p.parcel = { ox: 12, oy: 5, rows: ["nyyyn", "nnynn", "nnynn", "nnnnn"] };
+    out.p.glmBuildUp = zuMascotShift(out.p.glmBuild, 0, -2);
     var c = out.c;
     var cat = Object.assign({ shadow: c.shadow, mouth: c.mouth, legs: c.legs }, out.k);
     cat.eyes = Object.assign({}, out.k.eyes);
@@ -294,6 +299,9 @@
         if (!mSym) mSym = ZU_MASCOT_ATLAS.syms.spark;
       } else if (pose === "walk" || pose === "dangle" || pose === "drag" || pose === "leap") {
         mFr = fM ? anim.walkB : base;
+      } else if (pose === "thinking" || pose === "typing" || pose === "building" || pose === "compacting") {
+        mFr = fM ? anim.trick : base;
+        mSym = pose === "thinking" ? ZU_MASCOT_ATLAS.props.thought : (fM ? ZU_MASCOT_ATLAS.syms.spark : null);
       } else if (pose === "sleep" || pose === "sleeping") {
         mFr = anim.blink;
         mSym = Math.floor(tickIdx / 5) % 2 ? ZU_MASCOT_ATLAS.syms.z2 : ZU_MASCOT_ATLAS.syms.z1;
@@ -360,7 +368,16 @@
       s.body = fMod ? "stand" : "turnR";
       if (isFeline) { s.ears = fMod ? "stand" : "nod"; s.paws = fMod ? "write1" : "write2"; s.tail = fMod ? "sway" : "curl"; }
       else { s.clawR = fMod ? "write1" : "write2"; }
-      if (!s.sym && (pose === "thinking" || p4 === 0)) s.sym = ZU_MASCOT_ATLAS.syms.spark;
+      if (pose === "thinking") {
+        s.eyes = p4 < 2 ? "half" : "open";
+        s.prop1 = s.prop2 = null;
+        s.sym = zuMascotShift(ZU_MASCOT_ATLAS.props.thought, p4 - 1, 0);
+      } else if (pose === "building") {
+        s.prop1 = p4 < 2 ? "hammer" : "hammerUp"; s.prop2 = null;
+        s.sym = p4 === 0 ? ZU_MASCOT_ATLAS.syms.spark : null;
+      } else if (pose === "compacting") {
+        s.prop1 = "parcel"; s.prop2 = null;
+      } else if (!s.sym && p4 === 0) s.sym = ZU_MASCOT_ATLAS.syms.spark;
     } else if (pose === "music" || pose === "conducting") {
       s.eyes = "happy";
       if (isFeline) { s.ears = fMod ? "nod" : "stand"; s.paws = fMod ? "cheer" : "none"; s.tail = fMod ? "sway" : "puff"; }
@@ -414,8 +431,8 @@
     // 小智的工作状态各有道具；猫和白龙的专属按钮保留各自角色的语义。
     if (kind === "glm") {
       if (pose === "idle-laptop" || pose === "typing" || pose === "write") { s.prop1 = "glmLaptop"; s.prop2 = null; }
-      else if (pose === "thinking") { s.prop1 = "glmThink"; s.prop2 = null; s.eyes = "half"; s.paws = "write1"; s.sink = 0; }
-      else if (pose === "building") { s.prop1 = "glmBuild"; s.prop2 = null; }
+      else if (pose === "thinking") { s.prop1 = "glmThink"; s.prop2 = null; s.sink = p4 < 2 ? 1 : 0; }
+      else if (pose === "building") { s.prop1 = p4 < 2 ? "glmBuild" : "glmBuildUp"; s.prop2 = null; }
       else if (pose === "compacting") { s.prop1 = "glmBox"; s.prop2 = null; }
       else if (pose === "music") { s.prop1 = "glmPhones"; }
       else if (pose === "conducting") { s.prop1 = "glmBaton"; s.paws = fMod ? "up" : "cheer"; }
@@ -618,7 +635,7 @@
   function zuMascotGroundY(rec, actor, x) {
     if (!rec || !rec.lift || rec.targetLeft == null) return 0;
     if (x === undefined) x = actor.x;
-    return x + actor.w > rec.targetLeft && x < rec.targetRight ? 0 : rec.lift;
+    return x + actor.w > rec.targetLeft && x < rec.targetRight ? 0 : rec.lift - (rec.queueLift || 0);
   }
 
   function zuMascotStartFloorJump(rec, actor, nextX, maxX, now) {
@@ -633,6 +650,41 @@
     actor.el.style.transition = "none";
     zuMascotArmPhys();
     return true;
+  }
+
+  function zuMascotThinkingWalkFits(rec, actor, dx, stageW) {
+    var target = actor.x + dx;
+    var maxX = stageW - actor.w - 36;
+    var floor = zuMascotGroundY(rec, actor);
+    if (target < 0 || target > maxX || zuMascotGroundY(rec, actor, target) !== floor) return false;
+    return rec.actors.every(function (peer) {
+      if (peer === actor || peer.stackedOn || peer.dragging || peer.flying || zuMascotGroundY(rec, peer) !== floor) return true;
+      var peerX = peer.x + (peer.w - actor.w) / 2;
+      var peerWalk = peer.thinkingMove ? peer.thinkingMove.dx : 0;
+      var gap = (peer.w + actor.w) / 2 - 24;
+      return Math.max(actor.x, target) + gap <= peerX + Math.min(0, peerWalk) ||
+        Math.min(actor.x, target) - gap >= peerX + Math.max(0, peerWalk);
+    });
+  }
+
+  function zuMascotStartThinkingMove(rec, actor, cycle, now) {
+    if (rec.actors.some(function (peer) { return peer.stackedOn === actor; })) return;
+    var dx = 0;
+    if (cycle % 2 === 0 && !actor.stackedOn && !actor.userPlaced) {
+      var step = (actor.dir === "right" ? 28 : -28) * (cycle % 4 === 0 ? 1 : -1);
+      var width = actor.stage.clientWidth || 320;
+      if (zuMascotThinkingWalkFits(rec, actor, step, width)) dx = step;
+      else if (zuMascotThinkingWalkFits(rec, actor, -step, width)) dx = -step;
+    }
+    // 附加位移独立于舞台落点，落地和叠塔仍按原有坐标对账。
+    actor.thinkingMove = { dx: dx, start: now, duration: dx ? 1800 : 520, x: 0, y: 0 };
+    zuMascotArmPhys();
+  }
+
+  function zuMascotStopThinkingMove(actor) {
+    if (!actor.thinkingMove) return;
+    actor.thinkingMove = null;
+    actor.el.style.translate = "";
   }
 
   function zuMascotFindStackTarget(actors, actor, rec) {
@@ -752,11 +804,24 @@
     }
     if (rec.liftCheckAt && now >= rec.liftCheckAt && now - rec.liftCheckAt < 250) return !!rec.liftHidden;
     rec.liftCheckAt = now;
-    var lift = 0, hidden = false, host = rec.host, targetLeft = null, targetRight = null;
+    var lift = 0, queueLift = 0, hidden = false, host = rec.host, targetLeft = null, targetRight = null;
     var scope = host.closest && host.closest('[data-testid="v4-composer"]');
     var row = scope && scope.querySelector('[data-testid="composer-status-row"]');
+    var queue = scope && scope.querySelector('[data-testid="v4-queue"]');
+    var hr = host.getBoundingClientRect && host.getBoundingClientRect();
+    if (hr && queue && queue.getClientRects && queue.getClientRects().length) {
+      var qr = queue.getBoundingClientRect();
+      var qs = typeof getComputedStyle === "function" ? getComputedStyle(queue) : null;
+      if ((!qs || (qs.visibility !== "hidden" && qs.display !== "none" && qs.opacity !== "0")) &&
+          qr.width > 0 && qr.height > 0 && qr.top < hr.top && qr.bottom > hr.top - 56 &&
+          qr.right > hr.left && qr.left < hr.right) {
+        queueLift = Math.ceil(hr.top - qr.top + 4);
+        lift = queueLift;
+        hidden = qr.top - 4 < 56;
+      }
+    }
     if (row && row.getClientRects && row.getClientRects().length && host.getBoundingClientRect) {
-      var hr = host.getBoundingClientRect(), rr = row.getBoundingClientRect();
+      var rr = row.getBoundingClientRect(), floorTop = hr.top - queueLift;
       var rowStyle = typeof getComputedStyle === "function" ? getComputedStyle(row) : null;
       var rowVisible = !rowStyle || (rowStyle.visibility !== "hidden" && rowStyle.display !== "none" && rowStyle.opacity !== "0");
       var buttons = row.querySelectorAll('[data-status-capsule]'), visible = false, minLeft = Infinity, maxRight = -Infinity;
@@ -770,13 +835,14 @@
           visible = true; minLeft = Math.min(minLeft, Math.max(hr.left, br.left)); maxRight = Math.max(maxRight, Math.min(hr.right, br.right));
         }
       }
-      if (visible && rr.height > 0 && rr.top < hr.top && rr.bottom > hr.top - 56) {
+      if (visible && rr.height > 0 && rr.top < floorTop && rr.bottom > floorTop - 56) {
         lift = Math.max(0, Math.ceil(hr.top - rr.top + 4));
         hidden = rr.top - 4 < 56;
         targetLeft = Math.floor(minLeft - hr.left - 14);
         targetRight = Math.ceil(maxRight - hr.left - 14);
       }
     }
+    rec.queueLift = queueLift;
     if (rec.lift !== lift) {
       rec.stage.style.bottom = lift ? "calc(100% + " + lift + "px)" : "";
       rec.lift = lift;
@@ -860,19 +926,25 @@
     var onDown = function (ev) {
       if (ev.button !== undefined && ev.button !== 0) return;
       ev.preventDefault();
+      var move = actor.thinkingMove;
       actor.dragging = true;
       actor.flying = false;
       actor.floorJump = null;
       actor.dragMoved = false;
       actor.dragStartX = ev.clientX || 0;
       actor.dragStartY = ev.clientY || 0;
-      actor.dragBaseX = actor.x;
-      actor.dragBaseY = actor.y;
-      actor.moveSamples = [{ t: Date.now(), x: actor.x, y: actor.y }];
+      actor.dragBaseX = actor.x + (move ? move.x : 0);
+      actor.dragBaseY = actor.y + (move ? move.y : 0);
+      actor.grabbedThinkingMove = !!move;
+      actor.moveSamples = [{ t: Date.now(), x: actor.dragBaseX, y: actor.dragBaseY }];
       zuMascotCollapseTowerOnDetach(rec.actors, actor, rec);
       actor.lastActiveAt = Date.now();
       if (actor.asleep) { actor.asleep = false; actor.wakeUntil = Date.now() + 960; }
       el.style.transition = "none";
+      if (move) {
+        zuMascotStopThinkingMove(actor);
+        el.style.transform = "translate3d(" + actor.dragBaseX + "px," + actor.dragBaseY + "px,0)";
+      }
       el.style.zIndex = "30";
     };
     var onMove = function (ev) {
@@ -880,6 +952,7 @@
       var dx = (ev.clientX || 0) - actor.dragStartX;
       var dy = (ev.clientY || 0) - actor.dragStartY;
       if (Math.abs(dx) > 3 || Math.abs(dy) > 3) actor.dragMoved = true;
+      if (actor.grabbedThinkingMove && !actor.dragMoved) return;
       var maxX = Math.max(40, (stage.clientWidth || 240) - actor.w);
       var sr = stage.getBoundingClientRect ? stage.getBoundingClientRect() : null;
       var minY = sr && sr.bottom > 64 ? -(sr.bottom - 56) : -600;
@@ -924,6 +997,7 @@
             actor.sym = "heart";
           }
         }
+        if (actor.grabbedThinkingMove) el.style.transform = "translate3d(" + actor.x + "px," + actor.y + "px,0)";
       } else {
         actor.userPlaced = true;
         actor.homeX = actor.x;
@@ -941,6 +1015,7 @@
         } else {
           var target = zuMascotFindStackTarget(rec.actors, actor, rec);
           if (target) {
+            zuMascotStopThinkingMove(target);
             actor.stackedOn = target;
             actor.walkSteps = 0;
             var maxStage = Math.max(40, (stage.clientWidth || 240) - actor.w);
@@ -1056,7 +1131,7 @@
     var rec = {
       host: hostEl, stage: stage, actors: [], cv: null, modeKey: "",
       habWrap: null, habitat: null, habitatCtx: null, habitatCleanup: null,
-      running: false, error: false, runStart: 0
+      taskPose: "", taskPoseSince: 0
     };
     try {
       var cs = typeof getComputedStyle === "function" ? getComputedStyle(hostEl) : null;
@@ -1073,13 +1148,30 @@
   function zuMascotStepPhysics(actors, stageW, now, dtScale, rec) {
     var maxStage = Math.max(60, (stageW || 320) - 36);
     var sc = dtScale || 1;
-    var anyFlying = false;
+    var keep = false, reduced;
     for (var i = 0; i < actors.length; i++) {
       var a = actors[i];
-      if (!a || !a.flying) continue;
+      if (!a) continue;
+      var move = a.thinkingMove;
+      if (move) {
+        if (reduced === undefined) reduced = zuMascotReducedMotion();
+        var progressMove = (now - move.start) / move.duration;
+        var canMove = !reduced && (!move.dx || zuMascotThinkingWalkFits(rec, a, move.dx, stageW));
+        if (!canMove || progressMove < 0 || progressMove >= 1) {
+          zuMascotStopThinkingMove(a);
+          if (canMove && !move.dx && progressMove >= 1 && progressMove < 1.5) a.squashUntil = now + 160;
+        } else {
+          move.x = Math.round(move.dx * (1 - Math.abs(2 * progressMove - 1)));
+          move.y = move.dx ? 0 : -Math.round(48 * progressMove * (1 - progressMove));
+          a.el.style.translate = move.x + "px " + move.y + "px";
+          keep = true;
+        }
+      }
+      if (!a.flying) continue;
       var jump = a.floorJump;
       if (jump) {
-        var progress = zuMascotReducedMotion() ? 1 : Math.max(0, Math.min(1, (now - jump.started) / 340));
+        if (reduced === undefined) reduced = zuMascotReducedMotion();
+        var progress = reduced ? 1 : Math.max(0, Math.min(1, (now - jump.started) / 340));
         var rising = jump.toY === 0;
         // 上台先升高，下台先越过边缘，移动过程中也避开按钮。
         var across = rising ? Math.max(0, 2 * progress - 1) : Math.min(1, 2 * progress);
@@ -1098,7 +1190,7 @@
           a.flying = false;
           a.squashUntil = now + 180;
         } else {
-          anyFlying = true;
+          keep = true;
         }
         continue;
       }
@@ -1113,6 +1205,7 @@
         a.flying = false;
         a.vx = 0; a.vy = 0; a.rot = 0;
         if (target) {
+          zuMascotStopThinkingMove(target);
           a.stackedOn = target;
           a.x = Math.max(0, Math.min(maxStage - a.w, Math.round(target.x + (target.w - a.w) / 2)));
         }
@@ -1122,14 +1215,14 @@
         a.el.style.transition = "transform 120ms cubic-bezier(.3,0,.7,1)";
         a.el.style.transform = "translate3d(" + Math.round(a.x) + "px," + a.y + "px,0)";
       } else {
-        anyFlying = true;
+        keep = true;
         a.rot = Math.max(-24, Math.min(24, Math.round(a.vx * 1.4)));
         a.el.style.transform = a.rot
           ? "translate3d(" + Math.round(a.x) + "px," + Math.round(a.y) + "px,0) rotate(" + a.rot + "deg)"
           : "translate3d(" + Math.round(a.x) + "px," + Math.round(a.y) + "px,0)";
       }
     }
-    return anyFlying;
+    return keep;
   }
 
   function zuMascotPhysTick(ts) {
@@ -1214,9 +1307,12 @@
     }
   }
 
-  function zuMascotRenderActor(rec, actor, isRunning, isError, now, runStart, maxTowerDepth, reduced) {
+  function zuMascotRenderActor(rec, actor, workPose, now, maxTowerDepth, reduced) {
     if (!actor || !actor.ctx) return;
     var pose = "idle", opts = {};
+    var polite = actor.stage && actor.stage.getAttribute && actor.stage.getAttribute("data-polite");
+    if (actor.thinkingMove && (reduced || polite || (workPose !== "thinking" && workPose !== "building") || now < actor.slashUntil)) zuMascotStopThinkingMove(actor);
+    if (workPose) actor.lastActiveAt = now;
     if (actor.kind === "glm" && now < actor.glmCodeUntil) opts.glmCode = true;
     if (actor.kind === "cat" && (maxTowerDepth >= 3 || now < actor.chromaUntil)) {
       opts.chroma = true;
@@ -1226,7 +1322,7 @@
       opts.dir = actor.dir;
     } else if (actor.dragging || actor.flying) {
       pose = "drag";
-    } else if (actor.stage && actor.stage.getAttribute && actor.stage.getAttribute("data-polite") === "peek") {
+    } else if (polite === "peek") {
       pose = "peek";
     } else if (now < actor.angryUntil) {
       pose = "angry";
@@ -1240,22 +1336,36 @@
     } else if (now < actor.happyUntil) {
       pose = "happy";
       opts.sym = actor.sym || "heart";
-    } else if (isError) {
-      pose = "error";
-    } else if (isRunning) {
-      actor.asleep = false;
-      var runElapsed = Math.max(0, now - (runStart || now));
-      var phase = Math.floor((runElapsed + actor.idx * 1700) / 3600) % 6;
-      if (phase === 0) pose = "thinking";
-      else if (phase === 1) pose = "typing";
-      else if (phase === 2) pose = "building";
-      else if (phase === 3) pose = "compacting";
-      else if (phase === 4) pose = (actor.idx % 2 === 0 ? "music" : "thinking");
-      else pose = (actor.idx % 2 === 1 ? "conducting" : "typing");
-    } else if (now < actor.wakeUntil) {
-      pose = "waking";
     } else if (now < actor.slashUntil && actor.slashPose) {
       pose = actor.slashPose;
+    } else if (rec.taskPose === "error") {
+      pose = "error";
+    } else if (now < actor.wakeUntil) {
+      pose = "waking";
+    } else if (workPose) {
+      actor.asleep = false;
+      pose = workPose;
+      if (!reduced && !polite && (workPose === "thinking" || workPose === "building")) {
+        var elapsed = Math.max(0, now - rec.taskPoseSince);
+        var clock = elapsed + actor.idx * 550;
+        var beat = clock % 8000;
+        if (elapsed >= 6000) {
+          if (beat >= 7000) {
+            pose = "idle-wave";
+            var cycle = Math.floor(clock / 8000);
+            if (!actor.thinkingMove && actor.thinkingCycle !== cycle) {
+              actor.thinkingCycle = cycle;
+              zuMascotStartThinkingMove(rec, actor, cycle, now);
+            }
+          } else if (beat >= 6400) pose = "idle-look";
+        }
+        if (actor.thinkingMove) {
+          var activeMove = actor.thinkingMove;
+          pose = activeMove.dx ? "walk" : "leap";
+          var direction = now - activeMove.start < activeMove.duration / 2 ? activeMove.dx : -activeMove.dx;
+          opts.dir = direction ? (direction > 0 ? "right" : "left") : actor.dir;
+        }
+      }
     } else if (now < actor.writeUntil) {
       pose = "write";
     } else if (now < actor.theaterUntil && actor.theaterPose) {
@@ -1352,7 +1462,7 @@
     }
 
     actor.ctx.clearRect(0, 0, actor.cv.width, actor.cv.height);
-    zuMascotDraw(actor.ctx, actor.kind, pose, zuMascotTickIdx + actor.idx, opts);
+    zuMascotDraw(actor.ctx, actor.kind, pose, reduced && pose === workPose ? 0 : zuMascotTickIdx + actor.idx, opts);
   }
 
   function zuMascotStepChromaFx(rec, actors, sw, now, reduced) {
@@ -1415,8 +1525,9 @@
     if (typeof requestAnimationFrame !== "function") zuMascotStepPhysics(rec.actors, sw, now, 1, rec);
     zuMascotEnforceGroundAndMini(rec.actors, sw, now, reduced);
     var maxDepth = zuMascotSyncTowerPositions(rec.actors, sw, reduced, rec);
+    var workPose = rec.taskPose !== "success" && rec.taskPose !== "error" ? rec.taskPose : "";
     for (var i = 0; i < rec.actors.length; i++) {
-      zuMascotRenderActor(rec, rec.actors[i], rec.running, rec.error, now, rec.runStart, maxDepth, reduced);
+      zuMascotRenderActor(rec, rec.actors[i], workPose, now, maxDepth, reduced);
     }
     zuMascotStepChromaFx(rec, rec.actors, sw, now, reduced);
     if (rec.habitatCtx && rec.habitat && rec.habWrap) {
@@ -1602,13 +1713,25 @@
     zuMascotArm();
   }
 
-  function zuMascotNotify(composer, isRunning, isError) {
+  function zuMascotTaskPose(stats) {
+    if (!stats) return "";
+    if (stats.state === "failed" || stats.phase === "error") return "error";
+    if (stats.complete) return stats.state === "completedSuccess" ? "success" : "";
+    if (stats.isCompact) return "compacting";
+    if (stats.phase === "writing") return "typing";
+    if (stats.phase === "tool") return "building";
+    return "thinking";
+  }
+
+  // phase 省略表示只挂载，null 表示输入卡已切换会话。
+  function zuMascotNotify(composer, phase) {
     if (stale() || !zuMascotIsEnabled() || typeof document === "undefined") return;
     var host = zuMascotHostOf(composer);
     if (!host || !zuMascotStages) return;
-    zuMascotEnsureStyle();
     var rec = zuMascotStages.get(host);
-    if (!rec || !rec.stage || rec.stage.parentElement !== host) {
+    var needsRender = !rec || !rec.stage || rec.stage.parentElement !== host;
+    if (needsRender) {
+      zuMascotEnsureStyle();
       if (rec) {
         for (var i = 0; i < rec.actors.length; i++) if (rec.actors[i].cleanup) rec.actors[i].cleanup();
         if (rec.habitatCleanup) rec.habitatCleanup();
@@ -1617,23 +1740,31 @@
       rec = zuMascotCreateStage(host);
       zuMascotStages.set(host, rec);
     }
-    var wasRunning = rec.running;
-    rec.running = !!isRunning;
-    rec.error = !!isError;
-    var now = Date.now();
-    if (isRunning && !wasRunning) rec.runStart = now;
-    if (isRunning || (wasRunning && !isRunning)) {
+    if (phase !== undefined && phase !== rec.taskPose) {
+      var prev = rec.taskPose, now = Date.now();
+      var celebrate = phase === "success" && prev && prev !== "error";
+      rec.taskPose = phase || "";
+      rec.taskPoseSince = now;
       for (var j = 0; j < rec.actors.length; j++) {
         var a = rec.actors[j];
-        if (a.asleep) { a.asleep = false; a.wakeUntil = now + 960; }
+        if (prev === "thinking" || prev === "building") {
+          a.thinkingCycle = -1;
+          zuMascotStopThinkingMove(a);
+        }
         a.lastActiveAt = now;
-        if (wasRunning && !isRunning && !isError) {
+        if (phase === null || prev === "success") a.happyUntil = 0;
+        if (a.asleep && rec.taskPose && rec.taskPose !== "success" && rec.taskPose !== "error") {
+          a.asleep = false;
+          a.wakeUntil = now + 960;
+        }
+        if (celebrate) {
           a.happyUntil = now + 5200;
           a.sym = "heart";
         }
       }
+      needsRender = true;
     }
-    zuMascotRenderStage(rec);
+    if (needsRender && !zuDocHidden()) zuMascotRenderStage(rec);
     zuMascotArm();
   }
 

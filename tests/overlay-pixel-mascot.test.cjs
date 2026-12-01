@@ -183,7 +183,7 @@ test('default state is off without mounting stage or timers', () => {
   vm.runInContext(SRC, ctx);
   ctx.zuMascotBoot();
   const comp = makeEl('DIV');
-  ctx.zuMascotNotify(comp, false, false);
+  ctx.zuMascotNotify(comp);
   assert.equal(ctx.zuMascotIsEnabled(), false);
   assert.ok(!ctx.document.body.querySelector('.zu-mascot-stage'), 'off must not mount a stage');
   assert.ok(!ctx.zuMascotTimer, 'off must not schedule the tick timer');
@@ -192,7 +192,7 @@ test('default state is off without mounting stage or timers', () => {
 test('mounts stage on composer surface with quad_crabs (7 actors) and switches modes', () => {
   const h = createHarness();
   h.ctx.zuMascotBoot();
-  h.ctx.zuMascotNotify(h.composer, false, false);
+  h.ctx.zuMascotNotify(h.composer);
 
   const stage = h.surface.querySelector('.zu-mascot-stage');
   assert.ok(stage, 'mascot stage should mount on composer surface');
@@ -224,7 +224,6 @@ test('mounts stage on composer surface with quad_crabs (7 actors) and switches m
   const actors = stage.children.filter((ch) => ch.className.includes('zu-mascot-actor'));
   assert.equal(actors.length, 7);
   // Simulate 5-tier stack via internal helper
-  const stageRec = { actors: [] };
   const fakeActors = Array.from({ length: 6 }, (_, i) => ({
     id: i, kind: i === 1 ? 'cat' : 'clawd', w: 72, x: i * 100, y: 0, stackedOn: null, dragging: false,
   }));
@@ -255,10 +254,11 @@ test('mounts stage on composer surface with quad_crabs (7 actors) and switches m
 
   const listbox = makeEl('DIV', { attrs: { role: 'listbox' } });
   h.surface.appendChild(listbox);
-  h.ctx.zuMascotNotify(h.composer, false, false);
+  const [stageRec] = h.ctx.zuMascotStages.values();
+  h.ctx.zuMascotRenderStage(stageRec);
   assert.equal(stage.getAttribute('data-polite'), 'hide', 'stage should politely hide when popup listbox is open');
   listbox.remove();
-  h.ctx.zuMascotNotify(h.composer, false, false);
+  h.ctx.zuMascotRenderStage(stageRec);
   assert.equal(stage.getAttribute('data-polite'), null, 'stage should reappear after popup closes');
 
   h.ctx.zuMascotDispose();
@@ -271,7 +271,7 @@ test('mounts stage on composer surface with quad_crabs (7 actors) and switches m
 test('mascotRoster drives the active lineup (roster beats mode, minis ride along)', () => {
   const h = createHarness({ mascotRoster: { c: 1, k: 1, d: 0, w: 0, m: 1 } });
   h.ctx.zuMascotBoot();
-  h.ctx.zuMascotNotify(h.composer, false, false);
+  h.ctx.zuMascotNotify(h.composer);
   const stage = h.surface.querySelector('.zu-mascot-stage');
   assert.ok(stage, 'roster-enabled stage should mount');
   assert.equal(stage.querySelectorAll('.zu-mascot-actor').length, 5, 'roster {c,k,m} = clawd + cat + 3 mini crabs');
@@ -285,7 +285,7 @@ test('mascotRoster drives the active lineup (roster beats mode, minis ride along
 test('GLM Xiaozhi mounts alone and renders every interactive pose', () => {
   const h = createHarness({ mascotRoster: { g: 1 } });
   h.ctx.zuMascotBoot();
-  h.ctx.zuMascotNotify(h.composer, false, false);
+  h.ctx.zuMascotNotify(h.composer);
   const actors = h.surface.querySelectorAll('.zu-mascot-actor');
   assert.equal(actors.length, 1);
   assert.equal(actors[0].getAttribute('data-species'), 'glm');
@@ -358,6 +358,31 @@ test('status capsules lift only their own stage and restore it safely', () => {
   assert.match(h.ctx.ZU_MASCOT_STYLE, /data-polite="hide"\] \.zu-mascot-actor[^}]*pointer-events:none/);
 });
 
+test('queue raises the side floors while status capsules keep their own higher floor', () => {
+  const h = createHarness();
+  let queueVisible = true, queueTop = 470;
+  const button = { getClientRects: () => [{}], getBoundingClientRect: () => ({ left: 600, right: 800, width: 200, height: 32 }) };
+  const row = { getClientRects: () => [{}], getBoundingClientRect: () => ({ top: 420, bottom: 454, height: 34 }), querySelectorAll: () => [button] };
+  const queue = { getClientRects: () => queueVisible ? [{}] : [], getBoundingClientRect: () => ({ top: queueTop, bottom: 540, left: 500, right: 1000, width: 500, height: 540 - queueTop }) };
+  const scope = { querySelector: sel => sel.includes('status-row') ? row : queue };
+  const host = { closest: () => scope, getBoundingClientRect: () => ({ top: 524, left: 500, right: 1000 }) };
+  const actor = { x: 0, w: 72, userPlaced: true, el: { style: {} } };
+  const rec = { host, stage: { style: {}, clientWidth: 500 }, actors: [actor] };
+  h.ctx.zuMascotAdjustStage(rec, 1000);
+  assert.equal(rec.lift, 108);
+  assert.equal(rec.queueLift, 58);
+  assert.equal(h.ctx.zuMascotGroundY(rec, actor, 0), 50, 'side pet stands above the queue');
+  assert.equal(h.ctx.zuMascotGroundY(rec, actor, 100), 0, 'middle pet stands above the status buttons');
+  queueTop = 450;
+  h.ctx.zuMascotAdjustStage(rec, 1300);
+  assert.equal(rec.queueLift, 78, 'queue height changes move the side floor');
+  assert.equal(h.ctx.zuMascotGroundY(rec, actor, 0), 30);
+  queueVisible = false;
+  h.ctx.zuMascotAdjustStage(rec, 1600);
+  assert.equal(rec.queueLift, 0);
+  assert.equal(rec.lift, 0, 'a distant status row no longer moves the stage');
+});
+
 test('pets land at button height in the middle and at composer height on both sides', () => {
   const h = createHarness({ mascotRoster: { g: 1 } });
   h.ctx.window.matchMedia = () => ({ matches: true });
@@ -368,7 +393,7 @@ test('pets land at button height in the middle and at composer height on both si
   const oldClosest = h.surface.closest.bind(h.surface);
   h.surface.closest = sel => sel === '[data-testid="v4-composer"]' ? scope : oldClosest(sel);
   h.surface.getBoundingClientRect = () => ({ top: 524, left: 500, right: 1000 });
-  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer, false, false);
+  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer);
   const rec = [...h.ctx.zuMascotStages.values()][0], a = rec.actors[0];
   rec.stage.clientWidth = 472;
   h.ctx.zuMascotAdjustStage(rec, Date.now() + 1000);
@@ -409,7 +434,7 @@ test('pets land at button height in the middle and at composer height on both si
 
 test('walking across either status-row edge jumps clear of buttons and lands before resuming', () => {
   const h = createHarness({ mascotRoster: { g: 1 } });
-  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer, false, false);
+  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer);
   const rec = [...h.ctx.zuMascotStages.values()][0], actor = rec.actors[0];
   rec.stage.clientWidth = 472;
   Object.assign(rec, { lift: 52, targetLeft: 140, targetRight: 240 });
@@ -419,7 +444,7 @@ test('walking across either status-row edge jumps clear of buttons and lands bef
   ]) {
     const now = Date.now();
     Object.assign(actor, { x, dir, y: initialY, speed: 2, walkSteps: 3, squashUntil: 0 });
-    h.ctx.zuMascotRenderActor(rec, actor, false, false, now, 0, 1, false);
+    h.ctx.zuMascotRenderActor(rec, actor, '', now, 1, false);
     assert.ok(actor.flying && actor.floorJump, 'normal walking starts the jump');
     assert.equal(actor.x, x, 'the first frame does not teleport');
     for (let ms = 20; ms < 340; ms += 20) {
@@ -432,12 +457,12 @@ test('walking across either status-row edge jumps clear of buttons and lands bef
     assert.equal(actor.y, landingY);
     assert.ok(actor.squashUntil > now + 340, 'landing has a squash pose');
     const landedX = actor.x;
-    h.ctx.zuMascotRenderActor(rec, actor, false, false, actor.squashUntil + 1, 0, 1, false);
+    h.ctx.zuMascotRenderActor(rec, actor, '', actor.squashUntil + 1, 1, false);
     assert.equal(actor.x, landedX + (dir === 'left' ? -2 : 2), 'patrol resumes in the same direction');
   }
   Object.assign(actor, { x: 67, dir: 'right', y: 52, walkSteps: 3, squashUntil: 0 });
   const now = Date.now();
-  h.ctx.zuMascotRenderActor(rec, actor, false, false, now, 0, 1, false);
+  h.ctx.zuMascotRenderActor(rec, actor, '', now, 1, false);
   h.ctx.zuMascotStepPhysics(rec.actors, rec.stage.clientWidth, now + 80, 1, rec);
   const airborneY = actor.y;
   const down = actor.el._listeners.find(e => e.type === 'pointerdown').fn;
@@ -450,7 +475,7 @@ test('walking across either status-row edge jumps clear of buttons and lands bef
 
 test('right click routes to the owning settings instance and cleans up', () => {
   const h = createHarness({ mascotRoster: { g: 1 } });
-  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer, false, false);
+  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer);
   const rec = [...h.ctx.zuMascotStages.values()][0];
   const actor = rec.actors[0];
   const calls = [];
@@ -468,7 +493,7 @@ test('right click routes to the owning settings instance and cleans up', () => {
 
 test('GLM code sparkles are exclusive, animated and triggered by four clicks', () => {
   const h = createHarness({ mascotRoster: { g: 1 } });
-  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer, false, false);
+  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer);
   const rec = [...h.ctx.zuMascotStages.values()][0];
   const actor = rec.actors[0];
   const down = actor.el._listeners.find(e => e.type === 'pointerdown').fn;
@@ -495,10 +520,227 @@ test('GLM code sparkles are exclusive, animated and triggered by four clicks', (
 
 test('five pets and three crabs preset places GLM first', () => {
   const h = createHarness({ mascotMode: 'five_crabs' });
-  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer, false, false);
+  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer);
   const actors = h.surface.querySelectorAll('.zu-mascot-actor');
   assert.deepEqual(actors.map(a => a.getAttribute('data-species')), ['glm', 'clawd', 'cat', 'dragon', 'whale', 'cowboy', 'shades', 'wizard']);
   h.ctx.zuMascotDispose();
+});
+
+test('a long task keeps animating on a tower across repeated composer attachment', (t) => {
+  const h = createHarness({ mascotRoster: { g: 1, k: 1 } });
+  const { ctx, composer } = h;
+  t.after(() => ctx.zuMascotDispose());
+  let now = 1000;
+  ctx.Date = class extends Date { static now() { return now; } };
+  const frames = new Map();
+  const draw = ctx.zuMascotDraw;
+  ctx.zuMascotDraw = (canvas, kind, pose, frame, opts) => {
+    frames.set(kind, { pose, frame });
+    draw(canvas, kind, pose, frame, opts);
+  };
+  ctx.zuMascotNotify(composer, 'thinking');
+  const [rec] = ctx.zuMascotStages.values();
+  const [glm, cat] = rec.actors;
+  cat.stackedOn = glm;
+  const fixedX = glm.x;
+  for (const [ms, expected] of [[500, 'thinking'], [6500, 'idle-look'], [6760, 'idle-look'], [7400, 'idle-wave'], [8000, 'thinking'], [70500, 'idle-look']]) {
+    now = 1000 + ms;
+    ctx.zuMascotNotify(composer);
+    ctx.zuMascotNotify(composer, 'thinking');
+    ctx.zuMascotRenderStage(rec);
+    assert.equal(frames.get('glm').pose, expected);
+    assert.equal(rec.taskPoseSince, 1000, 'same phase and mount-only calls preserve phase timing');
+    assert.equal(glm.happyUntil, 0, 'mount-only calls never signal completion');
+    assert.equal(glm.x, fixedX);
+    assert.equal(cat.stackedOn, glm);
+    assert.ok(cat.y < glm.y);
+    assert.equal(glm.asleep, false);
+    if (ms === 6760) {
+      assert.equal(cat.el.style.translate, '0px -12px', 'the top pet hops vertically');
+      assert.ok(!glm.thinkingMove, 'the pet supporting the stack stays planted');
+      assert.equal(cat.x, glm.x, 'the hop preserves the stack alignment');
+    }
+  }
+  h.ctx.window.matchMedia = () => ({ matches: true });
+  ctx.zuMascotRenderStage(rec);
+  assert.deepEqual(frames.get('glm'), { pose: 'thinking', frame: 0 });
+
+  const down = glm.el._listeners.find(e => e.type === 'pointerdown').fn;
+  const up = h.winListeners.find(e => e.type === 'pointerup').fn;
+  const point = { button: 0, clientX: 0, clientY: 0, preventDefault() {} };
+  down(point);
+  ctx.zuMascotRenderStage(rec);
+  assert.equal(frames.get('glm').pose, 'drag');
+  up(point);
+  assert.match(frames.get('glm').pose, /^poke-/);
+  now += 1500;
+  ctx.zuMascotRenderStage(rec);
+  assert.equal(frames.get('glm').pose, 'thinking');
+});
+
+test('long thinking alternates a short out-and-back walk and a hop with a landing', (t) => {
+  const { ctx, composer } = createHarness({ mascotRoster: { g: 1 } });
+  t.after(() => ctx.zuMascotDispose());
+  let now = 1000;
+  ctx.Date = class extends Date { static now() { return now; } };
+  let pose;
+  ctx.zuMascotDraw = (_canvas, _kind, nextPose) => { pose = nextPose; };
+  ctx.zuMascotNotify(composer, 'thinking');
+  const [rec] = ctx.zuMascotStages.values();
+  const [actor] = rec.actors;
+  actor.x = 100;
+  function advance(elapsed) {
+    now = 1000 + elapsed;
+    ctx.zuMascotRenderStage(rec);
+  }
+
+  advance(7000);
+  assert.equal(pose, 'walk');
+  advance(7900);
+  assert.equal(actor.el.style.translate, '-28px 0px');
+  advance(8350);
+  assert.equal(actor.el.style.translate, '-14px 0px');
+  advance(8800);
+  assert.equal(actor.el.style.translate, '');
+  assert.equal(actor.x, 100, 'a walk ends at the same anchor');
+  assert.equal(pose, 'thinking');
+
+  advance(15000);
+  assert.equal(pose, 'leap');
+  advance(15260);
+  assert.equal(actor.el.style.translate, '0px -12px');
+  advance(15520);
+  assert.equal(actor.el.style.translate, '');
+  assert.equal(pose, 'squash');
+  advance(16000);
+  assert.equal(pose, 'thinking');
+
+  advance(23000);
+  advance(23450);
+  assert.equal(actor.el.style.translate, '14px 0px');
+  ctx.zuMascotNotify(composer, 'typing');
+  assert.equal(actor.el.style.translate, '');
+  assert.equal(actor.thinkingMove, null);
+  assert.equal(pose, 'typing');
+});
+
+test('thinking motion respects platform edges, space, drag pickup and reduced motion', (t) => {
+  const h = createHarness({ mascotRoster: { g: 1, k: 1 } });
+  const { ctx, composer } = h;
+  t.after(() => ctx.zuMascotDispose());
+  let now = 1000;
+  ctx.Date = class extends Date { static now() { return now; } };
+  ctx.zuMascotNotify(composer, 'thinking');
+  const [rec] = ctx.zuMascotStages.values();
+  const [actor, peer] = rec.actors;
+  rec.stage.clientWidth = 440;
+  Object.assign(rec, { lift: 52, targetLeft: 140, targetRight: 240 });
+  Object.assign(actor, { x: 70, y: 0, dir: 'left', thinkingCycle: 0 });
+  peer.x = 210;
+  ctx.zuMascotStartThinkingMove(rec, actor, 0, now);
+  assert.equal(actor.thinkingMove.dx, 28, 'walk away from the platform edge');
+  now += 900;
+  ctx.zuMascotStepPhysics(rec.actors, rec.stage.clientWidth, now, 1, rec);
+  assert.equal(actor.el.style.translate, '28px 0px');
+  const pointer = { button: 0, clientX: 120, clientY: 90, preventDefault() {} };
+  actor.el._listeners.find(e => e.type === 'pointerdown').fn(pointer);
+  assert.equal(actor.dragBaseX, 98, 'drag adopts the visible position');
+  assert.equal(actor.el.style.transform, 'translate3d(98px,0px,0)');
+  assert.equal(actor.el.style.translate, '');
+  h.winListeners.find(e => e.type === 'pointerup').fn(pointer);
+  assert.equal(actor.x, 70, 'a tap preserves the original anchor');
+
+  Object.assign(rec, { lift: 52, targetLeft: 140, targetRight: 240 });
+  peer.x = 124;
+  ctx.zuMascotStartThinkingMove(rec, actor, 0, now);
+  assert.equal(actor.thinkingMove.dx, 0, 'hop when the only walkable side is occupied');
+  ctx.zuMascotStopThinkingMove(actor);
+  actor.userPlaced = true;
+  peer.x = 210;
+  ctx.zuMascotStartThinkingMove(rec, actor, 0, now);
+  assert.equal(actor.thinkingMove.dx, 0, 'manually placed pets only hop');
+  h.ctx.window.matchMedia = () => ({ matches: true });
+  assert.equal(ctx.zuMascotStepPhysics(rec.actors, rec.stage.clientWidth, now + 260, 1, rec), false);
+  assert.equal(actor.thinkingMove, null);
+  assert.equal(actor.el.style.translate, '');
+});
+
+test('a running background agent and long tool execution trigger movement until the task changes', (t) => {
+  const { ctx, composer } = createHarness({ mascotRoster: { g: 1 } });
+  t.after(() => ctx.zuMascotDispose());
+  let now = 1000;
+  ctx.Date = class extends Date { static now() { return now; } };
+  let pose;
+  ctx.zuMascotDraw = (_canvas, _kind, nextPose) => { pose = nextPose; };
+  const background = { complete: false, phase: 'tool', runningTool: { name: 'Agent' }, runningSubagents: [{ childSessionId: 'child' }] };
+  const update = stats => ctx.zuMascotNotify(composer, ctx.zuMascotTaskPose(stats));
+  update(background);
+  const [rec] = ctx.zuMascotStages.values();
+  const [actor] = rec.actors;
+  actor.x = 100;
+  assert.equal(pose, 'building');
+  now += 7000;
+  update(background);
+  ctx.zuMascotRenderStage(rec);
+  assert.equal(pose, 'walk');
+  now += 900;
+  ctx.zuMascotRenderStage(rec);
+  assert.equal(actor.el.style.translate, '-28px 0px');
+  update({ complete: true, state: 'completedSuccess' });
+  assert.equal(actor.el.style.translate, '');
+  assert.equal(pose, 'happy');
+
+  now += 6000;
+  update({ complete: false, phase: 'tool', runningTool: { name: 'Bash' } });
+  now += 7000;
+  ctx.zuMascotRenderStage(rec);
+  assert.equal(pose, 'walk', 'a later long-running tool starts a fresh activity cycle');
+  now += 900;
+  ctx.zuMascotRenderStage(rec);
+  update(null);
+  assert.equal(actor.el.style.translate, '', 'disappearance of the running task stops movement');
+});
+
+test('live task phases use their own pose and only a successful finish celebrates once', (t) => {
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  const { ctx, composer } = h;
+  t.after(() => ctx.zuMascotDispose());
+  let now = 1000;
+  ctx.Date = class extends Date { static now() { return now; } };
+  let pose;
+  ctx.zuMascotDraw = (_canvas, _kind, nextPose) => { pose = nextPose; };
+  function update(stats) { ctx.zuMascotNotify(composer, ctx.zuMascotTaskPose(stats)); }
+
+  for (const [stats, expected] of [
+    [{ complete: false }, 'thinking'],
+    [{ phase: 'tool' }, 'building'],
+    [{ phase: 'writing' }, 'typing'],
+    [{ phase: 'tool', isCompact: true }, 'compacting'],
+    [{ complete: true, state: 'failed' }, 'error'],
+  ]) {
+    update(stats);
+    assert.equal(pose, expected);
+  }
+  const [rec] = ctx.zuMascotStages.values();
+  const [glm] = rec.actors;
+  update({ phase: 'tool' });
+  update({ complete: true, state: 'completedInterrupted' });
+  assert.equal(glm.happyUntil, 0);
+  update({ phase: 'writing' });
+  const success = { complete: true, state: 'completedSuccess' };
+  update(success);
+  assert.equal(pose, 'happy');
+  assert.equal(glm.happyUntil, now + 5200);
+  now += 5201;
+  ctx.zuMascotNotify(composer);
+  update(success);
+  ctx.zuMascotRenderStage(rec);
+  assert.notEqual(pose, 'happy');
+  assert.ok(glm.happyUntil < now);
+  update({ phase: 'tool' });
+  update(success);
+  ctx.zuMascotNotify(composer, null);
+  assert.equal(glm.happyUntil, 0, 'switching sessions clears the old celebration');
 });
 
 test('dispose clears the pending mascot tick timer (mutation d guard)', () => {
@@ -507,7 +749,7 @@ test('dispose clears the pending mascot tick timer (mutation d guard)', () => {
   h.ctx.setTimeout = (fn, ms) => { const id = setTimeout(() => { live.delete(id); fn(); }, ms); live.add(id); return id; };
   h.ctx.clearTimeout = (id) => { live.delete(id); clearTimeout(id); };
   h.ctx.zuMascotBoot();
-  h.ctx.zuMascotNotify(h.composer, false, false);
+  h.ctx.zuMascotNotify(h.composer);
   assert.equal(h.ctx.zuMascotStages.size, 1, 'stage mounted');
   assert.ok(live.size >= 1, 'tick timer is pending before dispose');
   h.ctx.zuMascotDispose();
@@ -550,7 +792,7 @@ test('hidden document stops the tick; becoming visible resumes it (F-01 backgrou
 test('disabling removes stage, styles and listeners; mobileMode does not boot', () => {
   const h = createHarness();
   h.ctx.zuMascotBoot();
-  h.ctx.zuMascotNotify(h.composer, true, false);
+  h.ctx.zuMascotNotify(h.composer, 'thinking');
   assert.ok(h.surface.querySelector('.zu-mascot-stage'));
 
   h.ctx.state.mascotMode = 'off';
@@ -562,7 +804,7 @@ test('disabling removes stage, styles and listeners; mobileMode does not boot', 
 
   const hm = createHarness({ mobileMode: true });
   hm.ctx.zuMascotBoot();
-  hm.ctx.zuMascotNotify(hm.composer, false, false);
+  hm.ctx.zuMascotNotify(hm.composer);
   assert.ok(!hm.surface.querySelector('.zu-mascot-stage'));
 });
 

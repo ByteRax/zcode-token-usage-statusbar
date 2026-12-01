@@ -1385,10 +1385,12 @@
       },
       attach: function (el, sid) {   // 协调器派发：pane 最靠下的可见输入框 + 其 data-session-id
         if (inactive()) return;
+        var nextSid = sid || "";
+        var mascotSessionChanged = pendingSid && nextSid && pendingSid !== nextSid;
         wantedEl = el;
-        pendingSid = sid || "";
+        pendingSid = nextSid;
         if (typeof zuMascotNotify === "function" && el) {
-          try { zuMascotNotify(el, false, false); } catch (e) { }
+          try { zuMascotNotify(el, mascotSessionChanged ? null : undefined); } catch (e) { }
         }
         heavy();   // 立即对账（composer 重建/pane 关闭的最快收敛路径）
       },
