@@ -768,3 +768,61 @@ test('设置接线：⚙ 通用复选框类名、两处回填、change 分支、
   assert.ok(c00.includes('if (ls(LS.taskBgBadge, "") === "0") state.taskBgBadge = 0;'), '00 缺少显式关闭读取');
   assert.ok(c00.includes('lsSet(LS.taskBgBadge, state.taskBgBadge ? "1" : "0")'), '00 persist 缺少写入');
 });
+
+/* B 路变异审查：上面的接线断言全是文本锁，改坏 handler 逻辑也不会红。补行为级用例——
+ * 切出 09 的真实 change handler，喂 zu-task-bg-badge 事件，断言 state 与 persist；再切出
+ * syncPanel 的回填段，断言 checked 反射 state（防止「恒 false」「整段删掉」等漏网变异）。 */
+function changeHandlerContext(initialBadge, lang) {
+  const c09 = readOverlayPart('09-instance-settings-and-notes.js');
+  const a = c09.indexOf('    panel.addEventListener("change", function (e) {');
+  const b = c09.indexOf('    listenGlobal(document, "mousedown",');
+  assert.ok(a > 0 && b > a, '09 change handler 切片锚点未找到');
+  const src = c09.slice(a, b);
+  let persists = 0, renders = 0;
+  const sb = {
+    state: { taskBgBadge: initialBadge },
+    persist() { persists++; }, renderAll() { renders++; },
+    L: (zh, en) => (lang === 'en' ? en : zh),
+    console,
+  };
+  vm.createContext(sb);
+  /* 只保留注册 handler 的语句，执行后从 sb 取出真实函数 */
+  vm.runInContext(src.replace(/^    panel\.addEventListener\("change", function \(e\) \{/,
+    'globalThis.__handler = function (e) {').replace(/\}\);\s*$/, '};'), sb, { filename: '09-change-slice' });
+  sb.persists = () => persists;
+  sb.renders = () => renders;
+  return sb;
+}
+
+test('行为：09 change handler 关闭/开启 zu-task-bg-badge 会写 state 并 persist（非文本锁）', () => {
+  const off = changeHandlerContext(1);
+  const target = { checked: false, classList: { contains: (n) => n === 'zu-task-bg-badge' }, closest: () => null };
+  off.__handler({ target });
+  assert.equal(off.state.taskBgBadge, 0, '取消勾选应写 0');
+  assert.equal(off.persists(), 1, '应持久化为显式关闭');
+  assert.equal(off.renders(), 0, '开关分支不应触发 renderAll（不写条面）');
+
+  const on = changeHandlerContext(0);
+  const targetOn = { checked: true, classList: { contains: (n) => n === 'zu-task-bg-badge' }, closest: () => null };
+  on.__handler({ target: targetOn });
+  assert.equal(on.state.taskBgBadge, 1, '重新勾选应写 1');
+  assert.equal(on.persists(), 1);
+});
+
+test('行为：syncPanel 回填把 checked 设为 !!state.taskBgBadge（两态，非文本锁）', () => {
+  const c09 = readOverlayPart('09-instance-settings-and-notes.js');
+  const a = c09.indexOf('      var ctxEnhBox = panel.querySelector(".zu-ctx-enh");');
+  const b = c09.indexOf('      var ctxBkdBox = panel.querySelector(".zu-ctx-bkd");', a);
+  assert.ok(a > 0 && b > a, 'syncPanel 回填切片锚点未找到');
+  const src = c09.slice(a, b);
+  function run(badge) {
+    const box = { checked: !badge };   // 初始设成相反值，确保回填真改了它
+    const panel = { querySelector: (sel) => (sel === '.zu-task-bg-badge' ? box : null) };
+    const sb = { panel, state: { ctxEnh: 1, taskBgBadge: badge } };
+    vm.createContext(sb);
+    vm.runInContext(src, sb, { filename: '09-syncPanel-slice' });
+    return box.checked;
+  }
+  assert.equal(run(1), true, '开启时回填为 checked');
+  assert.equal(run(0), false, '关闭时回填为 unchecked');
+});
