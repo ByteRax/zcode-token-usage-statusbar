@@ -219,3 +219,26 @@ GitCode 渠道的清单 URL 形状、下载主机白名单（`gitcode.com`/`file
 - 速度按 output（已含思考）计算；思考段（含 Claude 这类不单独上报思考的模型）使用请求开始至结束的时长，避免漏计首字之前的生成。
 
 更多挂载约束、统计口径与诊断字段见 [设计笔记](design-notes.md) 和 [用户指南](user-guide.md#数据如何计算)。旧笔记中的测量值是特定版本的记录，不作为当前平台的性能保证。
+
+## 状态轮播扩展词包维护
+
+内置词包瘦身（specs/perf-lag-reduction.md 规则 30）后，其余 15 个退役包与瘦身前完整版 `coding` 经「默认远程下载 + ⚙ 手动导入」装载（[specs/rotator-extra-packs.md](../specs/rotator-extra-packs.md)）。这批数据**独立于插件发版**：改一个 JSON、推上去，用户端最迟 7 天自动跟进。
+
+### 数据源与生效链
+
+- 唯一数据源：仓库 [docs/rotator-packs/extra-packs.json](rotator-packs/extra-packs.json)。`git push fork` 双推 GitHub 与 GitCode 镜像，两条源一次同时更新。
+- 客户端下载链五源串行（任一成功即止）：GitCode Gitee 兼容 raw API → jsDelivr（cdn/gcore/fastly）→ GitHub raw。GitCode/GitHub raw 实时；jsDelivr 对 `@main` 有约半天到一天的缓存，落在那几条源上的用户晚一天拿到。
+- 用户端仅在注入/导航时惰性查新，TTL 7 天；无定时器。下载成功写 `zusage3.rotatorExtra`，手动导入标记 import 来源、永不被远程覆盖。
+
+### 更新流程
+
+1. 编辑 `docs/rotator-packs/extra-packs.json`。每包 `{id, label:{zh,en}, phrases:{zh|en:{thinking|running|long:[...]}}}`，短语为字符串或 `{text, weight}`。硬限制（客户端逐包校验，不过整包拒收）：id 为小写字母/数字/连字符（`coding` 是内置包专用 id，撞名包被丢弃）；每条 1–500 字；weight 有限数 0<w≤100；单包 ≤4000 条；集合 ≤64 包。
+2. 更新逐字锁并跑到绿：`tests/overlay-status-rotator.test.cjs` 的归档用例对数据算 SHA-256（前 15 个退役包一把、全量一把），改动必红，失败输出的 actual 即新哈希；也可用 `node -e` 按 `JSON.stringify` 后取 sha256 自算。这组锁现在当校验和用，防手改把文件改坏。
+3. `git push fork`。不用发版、不用构建，产物不进插件 ZIP 与运行目录。
+
+### 管理细则
+
+- **加新包**：一律追加到 `packs` 数组末尾（`coding-full` 之后）——前 15 个退役包的哈希锁不用动，需更新全量哈希锁，并把包序断言（`RETIRED_PACK_IDS.concat('coding-full')`）补上新包 id。
+- **改/删现有包**：同步更新对应哈希锁；删包平滑——客户端下次拉到新数据后该包自动消失，用户残留勾选由既有 `enabledPacks` 清洗安全丢弃。
+- **急用不等 7 天**：⚙「导入词包 JSON」装最新文件立即生效且不被远程覆盖。若嫌 TTL 慢，可调短 `ZU_ROTATOR_EXTRA_TTL_MS` 或加「重新下载」按钮（须新起一批次）。
+- GitCode 匿名 raw API 走共享匿名额度，用光返回 429——客户端会快速落到下一源，无需处理。
