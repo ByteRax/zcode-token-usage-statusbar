@@ -251,6 +251,8 @@ function mainFixture(t) {
     wakePending: false, pendingZipDebounce: 0, pendingZipWatcher: null, pendingZipTimer: null, dbWatcher: null,
     gitWatchTimer: 0, gitWatchers: new Map(),
     stopResident: () => { order.push("stop-resident"); }, disposeQuotaSubsystem() {},
+    /* setAccountHubConfig 用到的 loader 级符号：HERE 是运行目录，pythonArgv 是解释器参数 */
+    HERE: __dirname, pythonArgv: () => ({ exe: "python", pre: [], source: "fixture", epoch: 0 }),
     /* 配置写入走 plugin-updater.updateConfig：这里只记录补丁内容，参数校验用例据此判断被拒的值有没有落盘 */
     require: (id) => (id === "./plugin-updater.cjs"
       ? { updateConfig: (_here, patch) => { order.push("config:" + JSON.stringify(patch)); return Promise.resolve(); } }
