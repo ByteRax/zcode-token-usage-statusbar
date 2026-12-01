@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
+const source = fs.readFileSync(process.env.ZUSAGE_TEST_OVERLAY_SOURCE || path.join(__dirname, '..', 'overlay.js'), 'utf8');
 const turnStatsSource = fs.readFileSync(path.join(__dirname, '..', 'turn-stats.js'), 'utf8');
 
 /* 与真实 DOM 语义对齐的最小选择器匹配：覆盖本测试构造的节点形态。 */
@@ -158,7 +158,7 @@ function header(state, extra = {}) {
 function text(value) { return { rowId: 2, turnId: 't1', productTurnId: 'pt1', kind: 'assistantText', text: value }; }
 
 /* harness(withBridge)：完整跑 turn-stats.js + overlay.js（VM 同上下文，注入序与线上一致）。 */
-function harness(withBridge = true, bootLs = {}, keepDisp = false) {
+function harness(withBridge = true, bootLs = {}, keepDisp = false, observeLiveUpdates = false, rafAvailable = true) {
   const window = new Element('window');
   Object.assign(window, { innerWidth: 1000, innerHeight: 800 });
   const body = new Element('body'), root = new Element('html');
@@ -208,15 +208,22 @@ function harness(withBridge = true, bootLs = {}, keepDisp = false) {
     clearTimeout: n => timers.delete(n),
     setInterval: (fn, ms) => { timers.set(++id, { fn, ms, interval: true }); return id; },
     clearInterval: n => timers.delete(n),
-    requestAnimationFrame: fn => { frames.set(++id, fn); return id; },
-    cancelAnimationFrame: n => frames.delete(n),
+    requestAnimationFrame: rafAvailable ? (fn => { frames.set(++id, fn); return id; }) : undefined,
+    cancelAnimationFrame: rafAvailable ? (n => frames.delete(n)) : undefined,
     MutationObserver: class { constructor(fn) { this.fn = fn; } observe() {} disconnect() {} },
   });
   vm.runInContext(turnStatsSource, sandbox);   // 统计内核先注入（与 inject-main.cjs 页面注入序一致）
   /* 展示协调器阈值（ZU_SPEED_DISP_MS）缺省置 0：既有用例在通知后立即断言格面，保持「立即展示」
    * 语义；防抖/最短显示/数值节流的行为锁在 overlay-speed-slot.test.cjs（keepDisp=true 用例走真实阈值）。 */
   const dispTune = keepDisp ? '' : 'ZU_SPEED_DISP_MS.debounce = 0; ZU_SPEED_DISP_MS.minShow = 0; ZU_SPEED_DISP_MS.num = 0; ZU_SPEED_DISP_MS.color = 0; ZU_SPEED_DISP_MS.time = 0; ';
-  const executable = source.replace(/\}\)\(\);\s*$/,
+  let observedSource = source;
+  if (observeLiveUpdates) {
+    const anchor = '    function updateLive() {';
+    assert.equal(observedSource.split(anchor).length - 1, 1, 'updateLive instrumentation anchor is unique');
+    observedSource = observedSource.replace(anchor,
+      '    function updateLive() { window.__zuTestLiveUpdates = (window.__zuTestLiveUpdates || 0) + 1; (window.__zuTestLiveProjections || (window.__zuTestLiveProjections = [])).push({ pid: pid, rate: subRate.sum.rate });');
+  }
+  const executable = observedSource.replace(/\}\)\(\);\s*$/,
     dispTune + 'window.bridgeTest = { instances: function() { return instances; } };})();');
   function inject() { window.__zusageOverlay = false; vm.runInContext(executable, sandbox); }
   /* F-01 规则 25：桥心跳由 100ms setInterval 改为 setTimeout 链（非 interval）。runTimers(100) 同时取走并执行
@@ -235,6 +242,27 @@ function harness(withBridge = true, bootLs = {}, keepDisp = false) {
   }
   return {
     window, body, timers, frames, inject, boot, runTimers, runHeartbeat, setPanes, clock,
+    flushFrame() {
+      const batch = [...frames.entries()];
+      for (const [frameId] of batch) frames.delete(frameId);
+      for (const [, callback] of batch) callback(clock.now);
+      return batch.length;
+    },
+    liveUpdates: () => window.__zuTestLiveUpdates || 0,
+    liveProjections: () => window.__zuTestLiveProjections || [],
+    runTimeouts(ms) {
+      const due = [...timers].filter(([, timer]) => !timer.interval && timer.ms === ms);
+      for (const [timerId, timer] of due) { timers.delete(timerId); timer.fn(); }
+      return due.length;
+    },
+    setHidden(hidden) {
+      document.hidden = !!hidden;
+      for (const callback of [...(document.listeners.get('visibilitychange') || [])]) callback();
+    },
+    setRafAvailable(value) {
+      sandbox.requestAnimationFrame = value ? (fn => { frames.set(++id, fn); return id; }) : undefined;
+      sandbox.cancelAnimationFrame = value ? (n => frames.delete(n)) : undefined;
+    },
     advanceDate: ms => { dateSkew.ms += ms; },
     pane: () => panes[0].parentElement,
     diagSessions, bindCalls: () => bindCalls,
@@ -1019,6 +1047,200 @@ test('issue #309: one store push costs exactly one read through the whole overla
   store.set(snap(3, [header('running'), text('abcdefghi')]));
   assert.equal(reads.n, 1, 'subscribeStore 读一次并把 state 交给回调；回调与同步触发的 updateLive 都不再二读');
   assert.equal(instanceOf(h).statsFor('pt1').totalCharacters, 9, '读到的数据确实被消费');
+});
+
+test('multi-pane sub-agent notifications ingest every store snapshot while coalescing pane display refreshes per frame', () => {
+  const h = harness(true, {}, false, true);
+  const paneIds = Array.from({ length: 4 }, (_, i) => String.fromCharCode(97 + i));
+  const perPane = 8;
+  const baselineMode = process.env.ZUSAGE_TEST_BASELINE === '1';
+  h.setPanes(paneIds);
+  h.inject(); h.boot(); h.runTimers(600);
+  assert.equal(h.window.bridgeTest.instances().length, paneIds.length, 'one overlay instance per pane');
+
+  const mainStores = [];
+  const childStores = [];
+  for (const paneId of paneIds) {
+    const sid = `sid_${paneId}`;
+    const childIds = Array.from({ length: perPane }, (_, i) => `sess_subagent_${paneId}_${i}`);
+    const mainRows = [header('running'), text('seed'), ...childIds.map((childSessionId, i) => ({
+      rowId: 3 + i, turnId: 't1', productTurnId: 'pt1', kind: 'subagent', status: 'running', childSessionId,
+    }))];
+    const mainStore = makeStore(snap(1, mainRows, sid));
+    mainStores.push(mainStore);
+    h.diagSessions.push({ key: '__base__ /fixture/ws', topic: `conversation/${sid}`, store: mainStore });
+    for (const [i, childSid] of childIds.entries()) {
+      const childStore = makeStore(snap(1, [header('running'), text('a')], childSid));
+      childStores.push({ paneId, childSid, tid: 'pt1', store: childStore, expectedCharacters: 8 + i });
+      h.diagSessions.push({ key: '__base__ /fixture/ws', topic: `conversation/${childSid}`, store: childStore });
+    }
+  }
+  h.runTimers(100);   // both pane bridges bind; each binds its eight child stores
+  const instances = h.window.bridgeTest.instances();
+  for (const store of mainStores) assert.equal(store.subscribers(), 1, 'each main pane keeps one subscription');
+  for (const child of childStores) assert.equal(child.store.subscribers(), 1, `${child.childSid} stays subscribed`);
+
+  h.frames.clear();   // discard only the fixture's perpetual track frames; count coalescing frames below
+  h.window.__zuTestLiveUpdates = 0;
+  h.window.__zuTestLiveProjections = [];
+  const cpuStart = process.cpuUsage();
+  const wallStart = process.hrtime.bigint();
+  h.clock.now += 1000;
+  for (const child of childStores)
+    child.store.set(snap(2, [header('running'), text('abc')], child.childSid));
+  h.clock.now += 400;
+  for (const child of childStores) {
+    child.store.set(snap(3, [header('running'), text('x'.repeat(child.expectedCharacters))], child.childSid));
+    const paneInstance = instances.find(instance => instance.pid === child.paneId);
+    assert.ok(paneInstance, `pane ${child.paneId} instance exists`);
+    assert.equal(paneInstance.subRateSlots()[child.childSid].tracker.get(child.tid).totalCharacters,
+      child.expectedCharacters, `pane ${child.paneId}/${child.childSid}: every child snapshot reaches its own tracker`);
+  }
+
+  const notificationProjectionCount = baselineMode ? childStores.length * 2 : 0;
+  assert.equal(h.liveUpdates(), notificationProjectionCount, baselineMode
+    ? 'main baseline projects once per child store notification'
+    : 'child notifications have not run the expensive pane display projection before the frame');
+  assert.equal(h.frames.size, baselineMode ? 0 : paneIds.length,
+    baselineMode ? 'main baseline queues no animation-frame projection' : 'at most one coalescing rAF is queued per affected pane');
+  assert.equal(h.flushFrame(), baselineMode ? 0 : paneIds.length,
+    baselineMode ? 'main baseline has no coalesced frame to flush' : 'one frame callback is queued per pane');
+  assert.equal(h.liveUpdates(), baselineMode ? notificationProjectionCount : paneIds.length,
+    baselineMode ? 'all baseline pane projections already ran synchronously' : 'each pane display projection runs once using the latest slot values');
+  for (const paneId of paneIds) {
+    const pane = instances.find(instance => instance.pid === paneId);
+    const expectedSum = Object.values(pane.subRateSlots()).reduce((sum, slot) => sum + (slot.rate == null ? 0 : slot.rate), 0);
+    const paneProjections = h.liveProjections().filter(projection => projection.pid === paneId);
+    assert.equal(paneProjections.length, baselineMode ? perPane * 2 : 1,
+      `pane ${paneId} projected once per notice at baseline, or once in the candidate frame`);
+    assert.equal(paneProjections[paneProjections.length - 1].rate, expectedSum,
+      `pane ${paneId} display projection uses the latest synchronous child-slot sum`);
+  }
+  const elapsedNs = Number(process.hrtime.bigint() - wallStart);
+  const cpu = process.cpuUsage(cpuStart);
+  console.log('subagent-bench ' + JSON.stringify({
+    panes: paneIds.length, childStores: childStores.length, notifications: childStores.length * 2,
+    paneDisplayProjections: h.liveUpdates(), wallMs: elapsedNs / 1e6, cpuMs: (cpu.user + cpu.system) / 1000,
+    mode: baselineMode ? 'main' : 'candidate',
+  }));
+
+  if (baselineMode) {
+    h.window.__zusageDispose();
+    for (const store of mainStores) assert.equal(store.subscribers(), 0, 'baseline dispose releases each main subscription');
+    for (const child of childStores) assert.equal(child.store.subscribers(), 0, 'baseline dispose releases every child subscription');
+    return;
+  }
+  for (const store of mainStores) assert.equal(store.subscribers(), 1, 'display flush preserves main subscriptions');
+  for (const child of childStores) assert.equal(child.store.subscribers(), 1, 'display flush preserves child subscriptions');
+
+  const childA = childStores.find(child => child.paneId === 'a');
+  h.clock.now += 1000;
+  childA.store.set(snap(4, [header('running'), text('x'.repeat(childA.expectedCharacters + 2))], childA.childSid));
+  assert.equal(h.frames.size, 1, 'a child update schedules a trailing frame after the prior frame has flushed');
+  h.clock.now += 100;
+  mainStores[0].set(snap(2, [header('running'), text('seed'), ...Array.from({ length: perPane }, (_, i) => ({
+    rowId: 3 + i, turnId: 't1', productTurnId: 'pt1', kind: 'subagent', status: 'running', childSessionId: `sess_subagent_a_${i}`,
+  }))], 'sid_a'));
+  assert.equal(h.liveUpdates(), paneIds.length + 1, 'ordinary main-session notification still refreshes synchronously');
+  assert.equal(h.frames.size, 0, 'synchronous main-session refresh consumes the queued child projection');
+  assert.equal(instances[0].subRateSlots()[childA.childSid].tracker.get(childA.tid).totalCharacters,
+    childA.expectedCharacters + 2, 'the synchronous refresh sees the latest child tracker state');
+
+  h.clock.now += 1000;
+  childA.store.set(snap(5, [header('running'), text('x'.repeat(childA.expectedCharacters + 3))], childA.childSid));
+  const childB = childStores.find(child => child.paneId === 'b');
+  h.clock.now += 1000;
+  childB.store.set(snap(4, [header('running'), text('x'.repeat(childB.expectedCharacters + 2))], childB.childSid));
+  assert.equal(h.frames.size, 2, 'pending display frames remain independent across panes');
+  const lateCallbacks = [...h.frames.values()];
+  const callsBeforeDispose = h.liveUpdates();
+  instances[0].dispose();
+  assert.equal(h.frames.size, 1, 'disposing pane a cancels only pane a pending display frame');
+  lateCallbacks[0]();
+  assert.equal(h.liveUpdates(), callsBeforeDispose, 'manually delivering the canceled pane callback is inert');
+  assert.equal(mainStores[0].subscribers(), 0, 'disposing pane a releases its main subscription');
+  for (const child of childStores.filter(child => child.paneId === 'a'))
+    assert.equal(child.store.subscribers(), 0, 'disposing pane a releases its child subscriptions');
+  assert.equal(h.flushFrame(), 1, 'pane b still flushes independently');
+  assert.equal(h.liveUpdates(), callsBeforeDispose + 1, 'pane b display projection runs once');
+
+  const childC = childStores.find(child => child.paneId === 'c');
+  const mainC = instances.find(instance => instance.pid === 'c');
+  h.clock.now += 1000;
+  childC.store.set(snap(4, [header('running'), text('x'.repeat(childC.expectedCharacters + 2))], childC.childSid));
+  assert.equal(h.frames.size, 1, 'pane c has one pending child projection before its main bridge detaches');
+  const lateDetachCallback = [...h.frames.values()][0];
+  const callsBeforeDetach = h.liveUpdates();
+  mainStores[2].set(snap(2, [header('running'), text('seed')], 'sid_c_replaced'));
+  assert.equal(mainC.bridgeInfo().bound, false, 'main bridge detaches when its store changes session identity');
+  assert.equal(h.frames.size, 0, 'main bridge detach cancels its pending child projection');
+  lateDetachCallback();
+  assert.equal(h.liveUpdates(), callsBeforeDetach + 1, 'late canceled callback does not run after main bridge detach');
+  assert.equal(childC.store.subscribers(), 0, 'main bridge detach releases its child store subscriptions');
+
+  h.window.__zusageDispose();
+  for (const store of mainStores) assert.equal(store.subscribers(), 0, 'dispose releases each remaining main subscription');
+  for (const child of childStores) assert.equal(child.store.subscribers(), 0, 'dispose releases every child subscription');
+  assert.equal(h.frames.size, 0, 'dispose cancels queued animation frames');
+});
+
+test('sub-agent display refresh stays synchronous when requestAnimationFrame is unavailable', () => {
+  const h = harness(true, {}, false, true);
+  h.setPanes(['a']); h.inject(); h.boot(); h.runTimers(600);
+  const childSid = 'sess_subagent_a_0';
+  const mainStore = makeStore(snap(1, [header('running'), text('seed'), {
+    rowId: 3, turnId: 't1', productTurnId: 'pt1', kind: 'subagent', status: 'running', childSessionId: childSid,
+  }], 'sid_a'));
+  const childStore = makeStore(snap(1, [header('running'), text('a')], childSid));
+  h.diagSessions.push({ key: '__base__ /fixture/ws', topic: 'conversation/sid_a', store: mainStore });
+  h.diagSessions.push({ key: '__base__ /fixture/ws', topic: `conversation/${childSid}`, store: childStore });
+  h.runTimers(100);
+  assert.equal(childStore.subscribers(), 1);
+  h.frames.clear();
+  h.setRafAvailable(false);
+  const before = h.liveUpdates();
+  h.clock.now = 1000;
+  childStore.set(snap(2, [header('running'), text('abcdef')], childSid));
+  assert.equal(h.liveUpdates(), before + 1, 'without rAF the child callback uses the synchronous fallback');
+  assert.equal(h.frames.size, 0, 'fallback does not leave a queued frame');
+  h.window.__zusageDispose();
+  assert.equal(childStore.subscribers(), 0, 'fallback subscription is still released on dispose');
+});
+
+test('hidden sub-agent notifications refresh synchronously on the existing visibility-resume bridge wake', () => {
+  const h = harness(true, {}, false, true);
+  h.setPanes(['a']); h.inject(); h.boot(); h.runTimers(600);
+  const childSid = 'sess_subagent_a_0';
+  const mainStore = makeStore(snap(1, [header('running'), text('seed'), {
+    rowId: 3, turnId: 't1', productTurnId: 'pt1', kind: 'subagent', status: 'running', childSessionId: childSid,
+  }], 'sid_a'));
+  const childStore = makeStore(snap(1, [header('running'), text('a')], childSid));
+  h.diagSessions.push({ key: '__base__ /fixture/ws', topic: 'conversation/sid_a', store: mainStore });
+  h.diagSessions.push({ key: '__base__ /fixture/ws', topic: `conversation/${childSid}`, store: childStore });
+  h.runTimers(100);
+  h.frames.clear();
+  const before = h.liveUpdates();
+
+  h.setHidden(true);
+  h.clock.now = 1000;
+  childStore.set(snap(2, [header('running'), text('abcdef')], childSid));
+  assert.equal(h.liveUpdates(), before, 'hidden rAF does not project display synchronously');
+  assert.equal(h.frames.size, 1, 'the hidden-window display update remains bounded to one pending frame');
+  assert.equal(instanceOf(h).subRateSlots()[childSid].tracker.get('pt1').totalCharacters, 6,
+    'hidden notification still synchronously ingests the latest child snapshot');
+  const queuedChildFrame = [...h.frames.values()][0];
+
+  h.setHidden(false);
+  assert.ok(h.runTimeouts(0) >= 1, 'the existing visibility-resume track restart fires');
+  assert.equal(h.runTimeouts(50), 1, 'the existing visibility-resume bridge wake fires once');
+  assert.equal(h.liveUpdates(), before + 1, 'bridge wake immediately projects the latest child state');
+  assert.ok(![...h.frames.values()].includes(queuedChildFrame), 'the synchronous resume projection cancels the queued child frame');
+  const latestRate = instanceOf(h).subRateSlots()[childSid].rate;
+  const projectedRates = h.liveProjections().filter(projection => projection.pid === 'a');
+  assert.equal(projectedRates[projectedRates.length - 1].rate, latestRate,
+    'resume projection reads the latest child-slot rate');
+  h.window.__zusageDispose();
+  assert.equal(h.frames.size, 0, 'dispose leaves no pending child display frame');
 });
 
 test('issue #309: the synthetic "thinking" branch (no turn stats yet) also reads from the record, not the store', () => {
