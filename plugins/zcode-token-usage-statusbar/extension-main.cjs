@@ -446,6 +446,19 @@ function pythonCandidates(runtimeDir, platform = process.platform) {
   const cfg = readJsonSafe(path.join(runtimeDir, "config.json"));
   const configured = cfg && typeof cfg.python_path === "string" ? cfg.python_path.trim() : "";
   if (configured) candidates.push([configured]);
+  // 宿主托管稳定入口（specs/managed-python-runtime.md §5）：运行目录锚点派生绝对路径，
+  // 扩展宿主没被注入 preinstalled bin PATH 时也能用（bin 由宿主维护、跨资源版本存活）。
+  // 只在入口真实存在时列入：机器没有托管资源时不给每次 CLI 调用加两次注定 ENOENT 的尝试。
+  if (runtimeDir) {
+    const exeName = platform === "win32" ? "zcode-python.exe" : "zcode-python";
+    for (const release of ["production", "preview"]) {
+      const entry = path.join(path.dirname(path.resolve(runtimeDir)), "preinstalled-tools", release, "bin", exeName);
+      try {
+        if (!fs.statSync(entry).isFile()) continue;
+      } catch (e) { continue; }
+      if (!candidates.some((x) => x[0] === entry)) candidates.push([entry]);
+    }
+  }
   const chain = platform === "win32" ? [["zcode-python"], ["python"], ["python3"], ["py", "-3"]] : [["zcode-python"], ["python3"], ["python"], ["py", "-3"]];
   for (const c of chain) {
     if (!candidates.some((x) => x.join(" ") === c.join(" "))) candidates.push(c);

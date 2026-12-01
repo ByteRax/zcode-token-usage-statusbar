@@ -414,7 +414,14 @@ def reconcile_python_path(runtime, executing, managed_stable=None, extra_changes
         elif source == "manual":
             action = "keep_custom"
         elif source == "auto":
-            action = "same" if _reconcile_same_path(old, desired) else "refresh"
+            if managed_stable:
+                # 有已验证托管入口：一律跟随（含从系统解释器切回托管入口）
+                action = "same" if _reconcile_same_path(old, managed_stable) else "refresh"
+            elif os.path.isfile(old):
+                # 无托管上下文且旧值仍可用：保持不churn（本会话经系统解释器跑 hook 不降级记录）
+                action = "keep"
+            else:
+                action = "refresh"   # 旧值已失效：跟随当前执行解释器
         elif os.path.isfile(old):
             action = "keep"
         elif managed_stable and _under_managed_release_root(old, managed_stable):

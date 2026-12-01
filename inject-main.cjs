@@ -44,10 +44,30 @@ try {
 }
 catch (e) { LOG("cdp remote-debugging-port switch failed:", e.message); }
 const loadedHashes = { _loadedAt: Date.now() - process.uptime() * 1000 };
-for (const name of ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "overlay.js", "zusage.py"]) {
+for (const name of ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "overlay.js", "zusage.py"]) {
   try { loadedHashes[name] = createHash("sha256").update(fs.readFileSync(path.join(HERE, name))).digest("hex"); }
   catch (e) { LOG("startup fingerprint unavailable:", name, e.message); }
 }
+/* ---------- 统一 Python 运行时解析（python-runtime.cjs 热模块，specs/managed-python-runtime.md）----------
+ * config python_path 过期/托管资源轮换后，旧口径（只读这一个值）会 ENOENT 永久卡死；解析器按
+ * config → 托管稳定入口 → 平台默认 候选链探测并缓存，冷启动窗/解析器缺席时回退旧口径不变。 */
+let pyRuntime = null;
+function initPythonRuntime() {
+  try {
+    const { createPythonRuntime } = require("./python-runtime.cjs");
+    pyRuntime = createPythonRuntime({ runtimeDir: HERE, configPath: CONFIG, log: (...a) => LOG("python-runtime:", ...a) });
+  } catch (e) { pyRuntime = null; LOG("python runtime resolver unavailable:", e.message); }
+  if (pyRuntime) { try { pyRuntime.resolve("boot").catch(() => { }); } catch (e) { } }   // 预热，不阻塞启动
+  return pyRuntime;
+}
+/* 同步取当前应使用的解释器 argv 前缀；py -3 场景 exe=py、pre=["-3"]，调用方一律 concat 使用。 */
+function pythonArgv() {
+  const cur = pyRuntime && pyRuntime.currentSync();
+  if (cur) return { exe: cur.executable, pre: cur.prefixArgs, source: cur.source, epoch: cur.epoch };
+  const c = readCfg();   // 冷启动窗兜底（解析就绪时不走到这里；readCfgCached 在本函数之后定义，切片场景不可依赖）
+  return { exe: c.python_path || (process.platform === "win32" ? "python" : "python3"), pre: [], source: "config-fallback", epoch: 0 };
+}
+
 function acknowledgeRestart(done) {
   const helper = path.join(HERE, "runtime_lock.py");
   const finish = () => {
@@ -55,8 +75,8 @@ function acknowledgeRestart(done) {
   };
   if (!fs.existsSync(helper)) { finish(); return Promise.resolve(); }
   return new Promise((resolve) => {
-    execFile(readCfg().python_path || (process.platform === "win32" ? "python" : "python3"),
-      [helper, "--ack-restart", HERE, JSON.stringify(loadedHashes)],
+    const pa = pythonArgv();
+    execFile(pa.exe, pa.pre.concat([helper, "--ack-restart", HERE, JSON.stringify(loadedHashes)]),
       { windowsHide: true, timeout: 15000, maxBuffer: 65536 },
       (error) => {
         if (error) LOG("restart acknowledgement failed:", error.message);
@@ -818,9 +838,10 @@ function armResidentIdle() {
 function startResident() {
   if (pyRes || !residentAllowed()) return;
   let proc;
-  try { proc = spawn(readCfgCached().python_path, [ZUSAGE, "serve"], { windowsHide: true }); }
-  catch (e) { LOG("resident spawn failed:", e.message); pyFail++; return; }
-  const state = { proc, buf: "", waiters: [], born: Date.now(), finished: false, intentional: false, restart: false };
+  const pa = pythonArgv();
+  try { proc = spawn(pa.exe, pa.pre.concat([ZUSAGE, "serve"]), { windowsHide: true }); }
+  catch (e) { LOG("resident spawn failed:", e.message); if (pyRuntime) pyRuntime.invalidate("resident-spawn-throw"); pyFail++; return; }
+  const state = { proc, buf: "", waiters: [], born: Date.now(), finished: false, intentional: false, restart: false, pyEpoch: pa.epoch };
   pyRes = state;
   LOG("resident python starting");
   /* 资源中心（specs/resource-center-interfaces.md §A.3）：登记自有常驻子进程——只记 pid 与出生
@@ -966,8 +987,9 @@ function legacySpawn(line, done) {
   const args = [ZUSAGE, "json"];
   if (line) args.push(line);
   let py;
-  try { py = spawn(readCfgCached().python_path, args, { windowsHide: true }); }
-  catch (e) { LOG("spawn failed:", e.message); done(null); return; }
+  const pa = pythonArgv();
+  try { py = spawn(pa.exe, pa.pre.concat(args), { windowsHide: true }); }
+  catch (e) { LOG("spawn failed:", e.message); if (pyRuntime) pyRuntime.invalidate("legacy-spawn-throw"); done(null); return; }
   let out = "", finished = false;   // out 上限 8MB：异常输出止血（15s 超时兜底前不无界累积）
   const finish = (payload) => {
     if (finished) return;
@@ -1454,7 +1476,8 @@ function initMobileRelay() {
       getRemotePollMs: remotePollMs,
       strictOptIn: true, // 旧 cold loader 缺此能力时，新 relay 必须关闭。
       isEnabled: mobileEnabled,
-      getPythonCmd: () => readCfgCached().python_path,
+      getPythonCmd: () => pythonArgv().exe,
+      getPythonArgv: () => { const pa = pythonArgv(); return { exe: pa.exe, pre: pa.pre }; },
     });
     return mobileRelay;
   } catch (e) {
@@ -1464,6 +1487,7 @@ function initMobileRelay() {
   }
 }
 initMobileRelay();
+initPythonRuntime();
 /* 目标发现独立于 DB 事件，重复目标的查询去重由 relay 负责。 */
 const MOBILE_VERIFY_JS = `(async () => {
   try {
@@ -1721,8 +1745,8 @@ function cleanupPendingZip() {
   const zip = pendingZipCandidate();
   if (!zip) return;
   pendingZipBusy = true;
-  const py = spawn(readCfgCached().python_path,
-    [path.join(HERE, "pending_zip_patch.py"), "--zip", zip, "--runtime", HERE],
+  const pa = pythonArgv();
+  const py = spawn(pa.exe, pa.pre.concat([path.join(HERE, "pending_zip_patch.py"), "--zip", zip, "--runtime", HERE]),
     { windowsHide: true, timeout: 900000 });   // 看门狗：300MB zip 慢盘 sha256 余量取 15 分钟，卡死不再占住 in-flight
   let out = "";
   py.stdout.on("data", (d) => { out += d; if (out.length > 4000) out = out.slice(-4000); });
@@ -2379,7 +2403,7 @@ initReleaseNotes();
  * （quotaWatchers 重复注册会翻倍）。engine-patch 热换后 syncStartup 幂等，
  * 已 applied 且引擎未变不重复写盘。inject-main.cjs 自身不在热换面内：
  * 它持有 ipcMain/web-contents-created 注册与常驻泵，只能随客户端完全重启生效。 */
-const HOT_MAIN_MODULES = ["plugin-storage.cjs", "plugin-release.cjs", "plugin-updater.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs"];
+const HOT_MAIN_MODULES = ["plugin-storage.cjs", "plugin-release.cjs", "plugin-updater.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs"];
 const hotModuleMtimes = {};
 for (const name of HOT_MAIN_MODULES) {
   try { hotModuleMtimes[name] = fs.statSync(path.join(HERE, name)).mtimeMs; } catch (e) { }
@@ -2459,6 +2483,10 @@ function hotReloadMainModulesOnce() {
   if (changed.includes("mobile-relay.cjs")) {
     purge("mobile-relay.cjs");
     ok["mobile-relay.cjs"] = !!initMobileRelay();
+  }
+  if (changed.includes("python-runtime.cjs")) {   // 解析器换入后立即重探（缓存随旧实例清空）
+    purge("python-runtime.cjs");
+    ok["python-runtime.cjs"] = !!initPythonRuntime();
   }
   const updaterGroup = changed.filter((n) => n === "plugin-updater.cjs" || n === "plugin-release.cjs" || n === "plugin-storage.cjs");
   if (updaterGroup.length) {
@@ -2731,7 +2759,7 @@ async function handleEnhanceContextActionInner(req, wc, reply) {
     const before = enhanceContextPolicy();
     const next = { enabled: p.enabled === undefined ? before.enabled : p.enabled, turns: p.turns === undefined ? before.turns : p.turns, maxChars: p.maxChars === undefined ? before.maxChars : p.maxChars, allowFallback: p.allowFallback === undefined ? before.allowFallback : p.allowFallback, grants: before.grants };
     const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, {}, readCfgCached().python_path || (process.platform === "win32" ? "python" : "python3"), undefined, { enhance_context: next });
+    await updateConfig(HERE, {}, pythonArgv(), undefined, { enhance_context: next });
     cfgCache = null;
     const after = enhanceContextPolicy();
     if (!after.readable) throw new Error("enhance_context configuration was not saved; update or restart the desktop plugin");
@@ -2775,7 +2803,7 @@ async function handleEnhanceContextActionInner(req, wc, reply) {
   const keySet = (g) => Object.keys(g).sort().join("\n");
   if (keySet(nextGrants) !== keySet(before.grants)) {
     const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, {}, readCfgCached().python_path || (process.platform === "win32" ? "python" : "python3"), undefined, { enhance_context: { enabled: before.enabled, turns: before.turns, maxChars: before.maxChars, allowFallback: before.allowFallback, grants: nextGrants } });
+    await updateConfig(HERE, {}, pythonArgv(), undefined, { enhance_context: { enabled: before.enabled, turns: before.turns, maxChars: before.maxChars, allowFallback: before.allowFallback, grants: nextGrants } });
     cfgCache = null;
     const after = enhanceContextPolicy();
     if (!after.readable) throw new Error("enhance_context configuration was not saved; update or restart the desktop plugin");
@@ -3062,8 +3090,8 @@ async function handleEnhanceProviderAction(req, wc) {
     changes.target = JSON.stringify([host.baseUrl, host.protocol]);
     changes.baseUrl = host.baseUrl; changes.protocol = host.protocol; changes.keyAction = "clear";
   } else if (changes.baseUrl && !validEnhanceUrl(changes.baseUrl)) { reply({ ok: false, error: "invalid URL" }); return; }
-  const python = readCfgCached().python_path || (process.platform === "win32" ? "python" : "python3");
-  const child = execFile(python, [path.join(HERE, "runtime_lock.py"), "--update-enhance-provider", HERE], { timeout: 15000, windowsHide: true }, (error) => {
+  const paEnh = pythonArgv();
+  const child = execFile(paEnh.exe, paEnh.pre.concat([path.join(HERE, "runtime_lock.py"), "--update-enhance-provider", HERE]), { timeout: 15000, windowsHide: true }, (error) => {
     if (error) { reply({ ok: false, error: "save failed; refresh settings" }); return; }
     for (const entries of enhanceInFlight.values()) for (const item of entries.values()) item.controller.abort();
     broadcastPluginState(); reply({ ok: true, provider: enhanceProviderView() });
@@ -3086,7 +3114,7 @@ function handlePromptEnhanceCancel(req, wc) {
 async function setEnhanceEnabled(enabled, wc, requestId) {
   try {
     const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, { enhance_enabled: enabled }, readCfgCached().python_path || (process.platform === "win32" ? "python" : "python3"));
+    await updateConfig(HERE, { enhance_enabled: enabled }, pythonArgv());
     cfgCache = null;
     broadcastPluginState();
     deliverPluginRequest(wc, requestId, { ok: true });
@@ -3140,7 +3168,7 @@ function deliverPluginRequest(wc, requestId, result) {
 async function setAnswerRateLine(enabled, wc, requestId) {
   try {
     const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, { answer_rate_line: enabled }, readCfgCached().python_path || (process.platform === "win32" ? "python" : "python3"));
+    await updateConfig(HERE, { answer_rate_line: enabled }, pythonArgv());
     cfgCache = null;   // 写后置空，下一次 readCfgCached 立即重读（mtime 判变的双保险）
     broadcastPluginState();
     deliverPluginRequest(wc, requestId, { ok: true });
@@ -3155,7 +3183,7 @@ async function setAnswerRateLine(enabled, wc, requestId) {
 async function setRestartNotice(enabled, wc, requestId) {
   try {
     const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, { restart_notice: enabled }, readCfgCached().python_path || (process.platform === "win32" ? "python" : "python3"));
+    await updateConfig(HERE, { restart_notice: enabled }, pythonArgv());
     cfgCache = null;
     broadcastPluginState();
     deliverPluginRequest(wc, requestId, { ok: true });
@@ -3501,7 +3529,7 @@ function handleQianwenSigninRequest(req, wc) {
 async function setQuotaEnabled(enabled, wc, requestId) {
   try {
     const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, { quota_enabled: enabled }, readCfgCached().python_path || (process.platform === "win32" ? "python" : "python3"));
+    await updateConfig(HERE, { quota_enabled: enabled }, pythonArgv());
     cfgCache = null;
     broadcastPluginState();
     /* 关额度即中止在途的千问设备码登录：否则轮询会继续打到 t.qianwenai.com 直到 deadline，
@@ -3521,7 +3549,7 @@ async function setQuotaEnabled(enabled, wc, requestId) {
 async function setResetBadgeEnabled(enabled, wc, requestId) {
   try {
     const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, { reset_badge_enabled: enabled }, readCfgCached().python_path || (process.platform === "win32" ? "python" : "python3"));
+    await updateConfig(HERE, { reset_badge_enabled: enabled }, pythonArgv());
     cfgCache = null;
     broadcastPluginState();
     if (enabled && quotaClient) quotaClient.tick();
@@ -3536,7 +3564,7 @@ async function setResetBadgeEnabled(enabled, wc, requestId) {
 async function setInsightsEntryEnabled(enabled, wc, requestId) {
   try {
     const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, { insights_entry_enabled: enabled }, readCfgCached().python_path || (process.platform === "win32" ? "python" : "python3"));
+    await updateConfig(HERE, { insights_entry_enabled: enabled }, pythonArgv());
     cfgCache = null;
     broadcastPluginState();
     deliverPluginRequest(wc, requestId, { ok: true });
@@ -3592,7 +3620,7 @@ async function setQuotaDetailPrefs(req, wc, requestId) {
   if (!Object.keys(patch).length) return deliverPluginRequest(wc, requestId, { ok: true, prefs: quotaDetailPrefs() });   // 没有可写键：不碰 config.json
   try {
     const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, patch, readCfgCached().python_path);
+    await updateConfig(HERE, patch, pythonArgv());
     cfgCache = null;
     broadcastPluginState();
     deliverPluginRequest(wc, requestId, { ok: true, prefs: quotaDetailPrefs() });
@@ -3619,7 +3647,8 @@ async function quotaDetailLocal(req, wc) {
   }
   const key = req.requestId;
   let py;
-  try { py = spawn(readCfgCached().python_path, ["-B", ZUSAGE, "tool-usage", arg], { windowsHide: true }); }
+  const pa = pythonArgv();
+  try { py = spawn(pa.exe, pa.pre.concat(["-B", ZUSAGE, "tool-usage", arg]), { windowsHide: true }); }
   catch (e) {
     if (!inflight.size) quotaDetailLocalInflight.delete(wc.id);
     return deliverPluginRequest(wc, key, { ok: false, status: "unavailable", reason: "spawn_failed" });
@@ -3694,7 +3723,7 @@ async function setMobileRelayEnabled(enabled, wc, requestId) {
 async function setAutoCompactPatch(enabled, wc, requestId) {
   try {
     const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, { auto_compact_patch: enabled }, readCfgCached().python_path || (process.platform === "win32" ? "python" : "python3"));
+    await updateConfig(HERE, { auto_compact_patch: enabled }, pythonArgv());
     cfgCache = null;
     if (enginePatcher) { if (enabled) enginePatcher.ensure(); else enginePatcher.restore(); }
     broadcastPluginState();
@@ -3761,9 +3790,10 @@ function queryTurnText(sid, wc, plainUnits, forceKmb, unitEpoch, noCost, turnRef
        不超过 66——更长的 sid 渲染端照发请求，主桥整单拒绝、不回推，该轮不出行。 */
     const subAgentTurn = /^sess_subagent_[A-Za-z0-9_-]{1,72}$/.test(sid);
     const ref = subAgentTurn && typeof turnRef === "string" && /^[A-Za-z0-9_][A-Za-z0-9_-]{0,79}$/.test(turnRef) ? turnRef : "";
-    py = spawn(readCfgCached().python_path,
+    const pa = pythonArgv();
+    py = spawn(pa.exe, pa.pre.concat(
       [TOKEN_RATE, "--turn"].concat(ref ? ["--turn-ref", ref] : ["--current"], ["--session", sid],
-        plainUnits ? ["--no-cn-units"] : [], forceKmb ? ["--force-kmb"] : [], noCost ? ["--no-cost"] : []), { windowsHide: true });
+        plainUnits ? ["--no-cn-units"] : [], forceKmb ? ["--force-kmb"] : [], noCost ? ["--no-cost"] : [])), { windowsHide: true });
   } catch (e) { LOG("turn text spawn failed:", e.message); deliver("", "spawn"); return; }
   let finished = false;
   const finish = (text, reason) => {

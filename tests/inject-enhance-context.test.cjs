@@ -80,13 +80,16 @@ function makeRuntime(t, opts = {}) {
   };
 
   const sandbox = vm.createContext({
-    process: { platform: 'darwin' },
+    // 真实平台：readEnhanceProvider 的 POSIX 权限门按 process.platform 走真文件系统 lstat
+    // mode——强写 darwin 会让 Windows 实跑（文件无 POSIX 位）恒判 unreadable（同 enhance-context-security）。
+    process: { platform: process.platform },
     path, fs, URL,   // URL：validEnhanceUrl/风险目标判定的宿主全局（vm 上下文不带 Node 全局）
     HERE: here,
     LOG: (...a) => calls.logs.push(a.join(' ')),
     require: (name) => (name === './plugin-updater.cjs' ? { updateConfig } : require(name)),
     createHash: crypto.createHash,
     readCfgCached: () => state.config,
+    pythonArgv: () => ({ exe: state.config.python_path || 'python3', pre: [], source: 'stub', epoch: 0 }),
     cfgCache: null,
     enhanceEnabled: () => opts.enhanceEnabled !== false,
     broadcastPluginState: () => { calls.broadcasts++; },
@@ -166,6 +169,7 @@ test('pushPluginState: 载荷新增 enhanceContext 视图（形状/缺省关）�
       process: { platform: 'darwin' }, path, fs, HERE: here,
       LOG: () => { }, createHash: crypto.createHash,
       readCfgCached: () => ({}),
+      pythonArgv: () => ({ exe: 'python3', pre: [], source: 'stub', epoch: 0 }),
       cfgCache: null,
       isMainWindowState: () => true, isLocalHostPage: () => true,
       app: { getVersion: () => '9.9.9' },

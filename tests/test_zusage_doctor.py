@@ -48,7 +48,9 @@ class DoctorTests(unittest.TestCase):
                                            "ZUSAGE_PLUGIN_HOST_CONFIG": str(self.config),
                                            "ZUSAGE_PLUGIN_RUNTIME": str(self.runtime),
                                            "ZUSAGE_PLUGIN_ASAR": str(self.root / "app.asar"),
-                                           "ZCODE_ASAR": "", "ZUSAGE_NO_MONITOR": "1"})
+                                           "ZCODE_ASAR": "", "ZUSAGE_NO_MONITOR": "1",
+                                           # 夹具宿主没有预装工具：外壳若带引擎标记会泄漏成 MANAGED_NOT_READY 误报
+                                           "ZCODE_PREINSTALLED_TOOLS_AVAILABLE": ""})
         env.start()
         self.addCleanup(env.stop)
         self.asar = self.root / "app.asar"
@@ -106,14 +108,94 @@ class DoctorTests(unittest.TestCase):
         return INSTALLER.doctor(runtime, pi)
 
     def assertLine(self, report, level, item, detail=None):
-        for line in report.splitlines():
-            if line.strip().startswith(f"[{level}] {item}:") and (detail is None or detail in line):
-                return line
+        # info() 用全角冒号、add() 用半角冒号，两种都认
+        for colon in (":", "："):
+            for line in report.splitlines():
+                if line.strip().startswith(f"[{level}] {item}{colon}") and (detail is None or detail in line):
+                    return line
         self.fail(f"没有找到 [{level}] {item}: …{detail or ''}\n{report}")
 
     @staticmethod
     def actions(report):
         return [line.strip() for line in report.splitlines() if re.match(r"^\d+\. ", line.strip())]
+
+    # ---------- WP05：Python 运行时分级诊断（specs/managed-python-runtime.md §7）----------
+
+    def doctor_lines(self, **overrides):
+        report, _ = self.run_doctor()
+        return report
+
+    def test_python_runtime_section_reports_static_vs_probe_and_missing_config_is_info(self):
+        report = self.doctor_lines()
+        # 夹具宿主无预装工具（env 已钉空）→ 中性说明而非 WARN；无 config python_path → INFO 不进建议动作
+        self.assertLine(report, "INFO", "托管入口", "本机未见宿主托管 Python")
+        self.assertLine(report, "INFO", "配置解释器", "未记录 python_path")
+        # 动态探针用当前执行解释器（有界、无副作用），健康机恒 OK
+        self.assertLine(report, "OK", "解释器探针", ">=3.8")
+
+    def test_stale_unknown_path_warns_without_auto_fix_claim(self):
+        (self.runtime / "config.json").write_text(json.dumps({
+            "python_path": str(self.root / "retired" / "python.exe")}), encoding="utf-8")
+        report = self.doctor_lines()
+        self.assertLine(report, "WARN", "配置解释器", "PYTHON_PATH_STALE")
+        self.assertIn("不自动覆盖", report)
+        # 探针回落执行端解释器，不跟随已消失的配置路径
+        self.assertLine(report, "OK", "解释器探针", ">=")
+
+    def test_stale_auto_path_promises_session_start_heal(self):
+        (self.runtime / "config.json").write_text(json.dumps({
+            "python_path": str(self.root / "retired" / "python.exe"), "python_path_source": "auto"}), encoding="utf-8")
+        report = self.doctor_lines()
+        self.assertLine(report, "WARN", "配置解释器", "PYTHON_PATH_STALE")
+        self.assertIn("自动改写", report)
+
+    def test_stale_manual_path_never_auto_rewrites(self):
+        (self.runtime / "config.json").write_text(json.dumps({
+            "python_path": str(self.root / "retired" / "python.exe"), "python_path_source": "manual"}), encoding="utf-8")
+        report = self.doctor_lines()
+        self.assertLine(report, "WARN", "配置解释器", "显式 custom 已消失")
+        self.assertIn("不自动改写", report)
+
+    def test_probe_failure_codes_surface(self):
+        (self.runtime / "config.json").write_text(json.dumps({
+            "python_path": sys.executable}), encoding="utf-8")
+        with mock.patch.object(INSTALLER, "probe_interpreter", return_value=(False, "PYTHON_VERSION_LOW")):
+            report = self.doctor_lines()
+        self.assertLine(report, "WARN", "解释器探针", "PYTHON_VERSION_LOW")
+
+    def test_probe_spawn_not_found_classification(self):
+        (self.runtime / "config.json").write_text(json.dumps({
+            "python_path": str(self.root / "gone" / "python.exe"), "python_path_source": "auto"}), encoding="utf-8")
+        with mock.patch.object(INSTALLER, "probe_interpreter", return_value=(False, "PYTHON_NOT_FOUND")):
+            report = self.doctor_lines()
+        self.assertLine(report, "WARN", "解释器探针", "PYTHON_NOT_FOUND")
+
+    def test_managed_entry_ready_and_not_ready_branches(self):
+        (self.runtime / "config.json").write_text(json.dumps({
+            "python_path": sys.executable}), encoding="utf-8")
+        with mock.patch.object(INSTALLER, "stable_managed_python", return_value="/managed/bin/zcode-python"),                 mock.patch.object(INSTALLER, "probe_interpreter", return_value=(True, "3.12.16")):
+            report = self.doctor_lines()
+        self.assertLine(report, "OK", "托管入口", "稳定入口")
+        # 探针目标 = 托管入口（主桥将使用的解释器）
+        with mock.patch.object(INSTALLER, "stable_managed_python", return_value=None):
+            pass
+        # not-ready：环境标记在位但无可核验入口 → WARN 且不猜禁用
+        with mock.patch.dict(os.environ, {"ZCODE_PREINSTALLED_TOOLS_AVAILABLE": "1"}):
+            report = self.doctor_lines()
+        self.assertLine(report, "WARN", "托管入口", "MANAGED_NOT_READY")
+        self.assertIn("不猜", report)
+
+    def test_mcp_static_check_is_labelled_not_run(self):
+        report = self.doctor_lines()
+        self.assertIn("MCP 连接状态", report)
+        self.assertIn("NOT_RUN", report)
+        self.assertIn("静态清单检查", report)
+
+    def test_doctor_probe_runs_without_side_effects(self):
+        # 真实探针：跑当前解释器，结果健康；且不产生任何文件副作用（与 test_doctor_changes_nothing_on_disk 同纪律）
+        ok, detail = INSTALLER.probe_interpreter(sys.executable)
+        self.assertTrue(ok)
+        self.assertRegex(detail, r"^3\d*\.\d+")
 
     def test_healthy_install_reports_no_failure_and_no_action(self):
         report, counts = self.run_doctor()

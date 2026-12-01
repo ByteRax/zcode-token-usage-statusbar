@@ -55,6 +55,7 @@ function harness({ platform = "darwin", cfg = {}, version = "3.18.0" } = {}) {
     app: { getPath: () => root, getVersion: () => version },
     readCfg: () => ({ python_path: "python3", ...cfg }),
     readCfgCached: () => ({ python_path: "python3", ...cfg }),
+    pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }),
     HERE: path.join(root, "runtime"),
     shuttingDown: false,
     setTimeout: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; },

@@ -77,6 +77,57 @@ class StatusTests(unittest.TestCase):
                          "reason=shared-process", "== v1 frame ==", "disk: state=loading"):
             self.assertIn(expected, out)
 
+    # ---------- WP09：Node 候选分级（显式 env > 独立 node > 宿主 Electron） ----------
+
+    def test_node_candidates_explicit_env_wins(self):
+        with mock.patch.dict(os.environ, {"ZUSAGE_RESMON_NODE": "/explicit/node"}),                 mock.patch.object(resmon.shutil, "which", return_value="/path/node"):
+            got = resmon._node_candidates()
+        self.assertEqual(got, [("/explicit/node", False)])
+
+    def test_node_candidates_path_node_before_host(self):
+        with mock.patch.dict(os.environ, {"ZUSAGE_RESMON_NODE": ""}, clear=False),                 mock.patch.object(resmon.shutil, "which", return_value="/path/node"):
+            got = resmon._node_candidates()
+        self.assertEqual(got, [("/path/node", False)])
+
+    def test_node_candidates_host_fallback_marks_electron(self):
+        with mock.patch.dict(os.environ, {"ZUSAGE_RESMON_NODE": ""}, clear=False),                 mock.patch.object(resmon.shutil, "which", return_value=None):
+            exe_file = Path(self.runtime) / "ZCode.exe"
+            exe_file.write_bytes(b"")
+            fake_pi = type("PI", (), {"ASAR": exe_file.parent / "app.asar",
+                                      "zcode_exe_for": lambda self, a: str(exe_file)})()
+            with mock.patch.dict(sys.modules, {"overlay_install": type("M", (), {"resolve_paths": lambda: (None, fake_pi)})}):
+                got = resmon._node_candidates()
+        self.assertEqual(got, [(str(exe_file), True)])
+
+    def test_node_candidates_empty_when_nothing_available(self):
+        with mock.patch.dict(os.environ, {"ZUSAGE_RESMON_NODE": ""}, clear=False),                 mock.patch.object(resmon.shutil, "which", return_value=None):
+            with mock.patch.dict(sys.modules, {"overlay_install": None}):
+                got = resmon._node_candidates()
+        self.assertEqual(got, [])
+
+    def test_run_sampling_uses_electron_run_as_node_env_for_host(self):
+        captured = {}
+        real_run = resmon.subprocess.run
+
+        def fake_run(argv, **kwargs):
+            captured["argv"] = argv
+            captured["env"] = kwargs.get("env")
+            return type("R", (), {"stdout": b'{"v1": 1}', "returncode": 0})()
+
+        with mock.patch.object(resmon, "_node_candidates", return_value=[("/x/ZCode.exe", True)]),                 mock.patch.object(resmon.subprocess, "run", fake_run):
+            payload, err = resmon.run_sampling("/t/sysmon-client.cjs")
+        self.assertIsNone(err)
+        self.assertEqual(payload, {"v1": 1})
+        self.assertEqual(captured["argv"][0], "/x/ZCode.exe")
+        self.assertEqual(captured["env"].get("ELECTRON_RUN_AS_NODE"), "1")
+        self.assertEqual(captured["env"].get("ZU_RC_SYSMON_PATH"), "/t/sysmon-client.cjs")
+
+    def test_run_sampling_reports_not_found_without_candidates(self):
+        with mock.patch.object(resmon, "_node_candidates", return_value=[]):
+            payload, err = resmon.run_sampling("/t")
+        self.assertIsNone(payload)
+        self.assertEqual(err, "unavailable(node-not-found)")
+
     def test_status_degrades_without_fake_zeros_when_sampling_fails(self):
         with mock.patch.object(resmon, "run_sampling", return_value=(None, "unavailable(node-not-found)")):
             code, out = run_cmd(["status"], env_runtime=self.runtime)

@@ -104,8 +104,14 @@ function runFile(command, args, options, input, onSpawn) {
 
 // merge applies direct child replacements under Python's config lock, after defaults/changes.
 // Example: updateConfig(HERE, {}, py, undefined, { mobile_relay: { enabled } }).
+// python 兼容两种形态：旧字符串（兼容旧主桥调用方），或 {exe, pre} —— 主桥统一解析器在
+// py -3 这类带前缀 argv 的候选上必须能展开前缀（specs/managed-python-runtime.md §4）。
 async function updateConfig(runtime, changes, python, defaults, merge) {
-  const result = await runFile(python, [path.join(__dirname, "runtime_lock.py"), "--update-config", runtime], {
+  const argv = python && typeof python === "object" && python !== null
+    ? [].concat(Array.isArray(python.pre) ? python.pre : [], [path.join(__dirname, "runtime_lock.py"), "--update-config", runtime])
+    : [path.join(__dirname, "runtime_lock.py"), "--update-config", runtime];
+  const command = python && typeof python === "object" && python !== null ? python.exe : python;
+  const result = await runFile(command, argv, {
     windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024,
   }, JSON.stringify({ changes, defaults, merge }));
   if (result.ok !== true || typeof result.changed !== "boolean") throw new Error("配置更新没有返回有效确认");
@@ -916,7 +922,7 @@ function createUpdater(options) {
     // 与 overlay_install.py 的 cold_files 保持同款（两处清单不许漂移）：
     // 常冷 8 项 + hot_reload:false 时追加 overlay.js/zusage.py/mobile-relay.cjs。
     const cold = changed.filter((f) => f === "inject-main.cjs" || f === "plugin-updater.cjs" || f === "plugin-release.cjs" || f === "plugin-storage.cjs" || f === "quota-client.cjs"
-      || f === "model-puller.cjs" || f === "engine-patch.cjs" || f === "sysmon-client.cjs"
+      || f === "model-puller.cjs" || f === "engine-patch.cjs" || f === "sysmon-client.cjs" || f === "python-runtime.cjs" || f === "python-runtime.cjs"
       || ((readConfig(configFile) || {}).hot_reload === false && (f === "overlay.js" || f === "zusage.py" || f === "mobile-relay.cjs")));
     if (!cold.length) return;
     const hashes = {};

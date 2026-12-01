@@ -123,6 +123,11 @@ function createMobileRelay(options) {
     try { return (options && typeof options.getPythonCmd === "function" && options.getPythonCmd()) || defaultPython; }
     catch (e) { return defaultPython; }
   };
+  /* 主桥统一解析器的 argv 形态（py -3 前缀展开）；旧主桥不注入则按 undefined 回退 getPythonCmd。 */
+  const getPythonArgv = () => {
+    try { return options && typeof options.getPythonArgv === "function" ? options.getPythonArgv() : null; }
+    catch (e) { return null; }
+  };
 
   let currentTarget = null;
   let targetBinding = "", bindingBridge = null;
@@ -390,11 +395,14 @@ function createMobileRelay(options) {
     if (pyIdle && typeof pyIdle.unref === "function") pyIdle.unref();
   }
   function startResident() {
-    const pythonCmd = getPythonCmd();
+    // 主桥注入 getPythonArgv（含 py -3 前缀展开）时优先；旧主桥只有 getPythonCmd，回退原口径。
+    const pyArgv = (typeof getPythonArgv === "function" && getPythonArgv()) || { exe: getPythonCmd(), pre: [] };
+    const pythonCmd = pyArgv.exe;
+    const pythonPre = Array.isArray(pyArgv.pre) ? pyArgv.pre : [];
     if (pyRes && pyRes.pythonCmd === pythonCmd) return pyRes;
     if (pyRes) stopResident();
     let proc;
-    try { proc = spawn(pythonCmd, [zusagePath, "serve"], { windowsHide: true }); }
+    try { proc = spawn(pythonCmd, pythonPre.concat([zusagePath, "serve"]), { windowsHide: true }); }
     catch (e) {
       lastError = "serve spawn: " + e.message;
       noteServeFailure();
@@ -456,7 +464,8 @@ function createMobileRelay(options) {
       }
     }
     let proc;
-    try { proc = spawn(getPythonCmd(), [zusagePath, "json", request], { windowsHide: true }); }
+    const pyOne = (typeof getPythonArgv === "function" && getPythonArgv()) || { exe: getPythonCmd(), pre: [] };
+    try { proc = spawn(pyOne.exe, (Array.isArray(pyOne.pre) ? pyOne.pre : []).concat([zusagePath, "json", request]), { windowsHide: true }); }
     catch (e) { lastError = "json spawn: " + e.message; finish(null); return; }
     let out = "";
     const query = { cancel: () => { try { proc.kill(); } catch (e) { } complete(null); } };

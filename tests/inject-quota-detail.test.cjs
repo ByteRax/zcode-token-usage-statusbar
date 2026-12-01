@@ -48,6 +48,7 @@ function runHandlers({ quotaClient, cfg, spawnImpl, updateConfig, wc, manualTime
     quotaClient: quotaClient === undefined ? { detailRequest: async (req) => ({ ok: true, echoed: req.action, epoch: 7 }) } : quotaClient,
     spawn: (py, args, opts) => { const c = spawnImpl ? spawnImpl() : fakeChild(); spawns.push({ py, args, opts, child: c }); spawned.push(c); return c; },
     readCfgCached: () => Object.assign({ python_path: "py-fixture" }, cfg || {}),
+    pythonArgv: () => ({ exe: "py-fixture", pre: [], source: "stub", epoch: 0 }),
     cfgCache: {},
     HERE: "/fixture-runtime", ZUSAGE: "/fixture-runtime/zusage.py",
     require: (name) => {
@@ -278,7 +279,7 @@ test("pushPluginState carries the quotaDetail capability flag + prefs (renderer 
   vm.runInNewContext(psSlice + "\npushPluginState(wc, { supported: true });", {
     wc: { isDestroyed: () => false, executeJavaScript: (js) => { pushed.push(js); return Promise.resolve(); } },
     isMainWindowState: () => true, isLocalHostPage: () => true,
-    readCfgCached: () => ({}), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
+    readCfgCached: () => ({}), pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
     insightsEntryEnabled: () => true,   // 上游 PR #545 起该推送还读这个开关；沙箱要补桩（同 inject-relaunch.test.cjs）
     enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: "default", keyConfigured: false }),
     enhanceContextView: () => ({ capability: 0, readable: true, enabled: false, turns: 3, maxChars: 12000, allowFallback: false, revision: "0000000000000000", grantCount: 0 }),   // 上游 PR #562（issue #553）起该推送还读会话上下文视图；沙箱要补桩（同 inject-relaunch.test.cjs）
@@ -292,7 +293,7 @@ test("pushPluginState carries the quotaDetail capability flag + prefs (renderer 
   vm.runInNewContext(psSlice + "\npushPluginState(wc, {});", {
     wc: { isDestroyed: () => false, executeJavaScript: (js) => { pushed2.push(js); return Promise.resolve(); } },
     isMainWindowState: () => true, isLocalHostPage: () => true,
-    readCfgCached: () => ({}), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
+    readCfgCached: () => ({}), pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
     insightsEntryEnabled: () => true,   // 上游 PR #545 起该推送还读这个开关；沙箱要补桩（同 inject-relaunch.test.cjs）
     enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: "default", keyConfigured: false }),
     enhanceContextView: () => ({ capability: 0, readable: true, enabled: false, turns: 3, maxChars: 12000, allowFallback: false, revision: "0000000000000000", grantCount: 0 }),   // 上游 PR #562（issue #553）起该推送还读会话上下文视图；沙箱要补桩（同 inject-relaunch.test.cjs）
