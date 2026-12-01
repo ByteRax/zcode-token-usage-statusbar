@@ -12,7 +12,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const cp = require('node:child_process');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
 const ROOT = path.join(__dirname, '..');
@@ -124,7 +126,7 @@ function setConnected(el, on) { el.isConnected = on; for (const c of el.children
 let MO_LAST = null;
 class MutationObserver {
   constructor(cb) { this.cb = cb; this.disconnected = false; }
-  observe(t) { MO_LAST = this; this.target = t; }
+  observe(t, opts) { MO_LAST = this; this.targets = this.targets || []; this.targets.push({ t, opts }); if (this.target === undefined) this.target = t; }   // target 保留首个观察目标；targets 记录全部（父节点 childList 兜底是第二次 observe）
   disconnect() { this.disconnected = true; if (MO_LAST === this) MO_LAST = null; }
 }
 class Element {
@@ -265,7 +267,7 @@ function mkPluginRequest() {
   const fn = (action, extra, done) => {
     const o = { action };
     if (extra && typeof extra === 'object') Object.assign(o, extra);
-    o.requestId = 'zusage-test-' + (++seq);
+    o.requestId = 'zusage-' + (fn.gen || 0) + '-' + (++seq);   // 与真 pluginRequest 同款形状 zusage-<MY_GEN>-<序号>（信封校验的跨代全等依赖它）
     sent.push({ id: o.requestId, action: o.action, extra: o, done });
     return o.requestId;
   };
@@ -290,6 +292,7 @@ const tick = () => new Promise((r) => setTimeout(r, 8));
 function load(extra = {}, opts = {}) {
   const { doc, body, head } = mkDoc();
   const req = mkPluginRequest();
+  req.gen = 1;   // 缺省代际（extra.MY_GEN 可覆盖，见下）
   const ctx = Object.assign({
     window: { __zusagePluginState: { usageDetail: true } },
     document: doc,
@@ -304,6 +307,7 @@ function load(extra = {}, opts = {}) {
     clearTimeout,
     zuIcon: (name, size) => '<svg class="zu-ic" data-name="' + name + '" data-size="' + size + '"></svg>'
   }, extra);
+  req.gen = ctx.MY_GEN;
   const core = opts.realCore ? REAL_CORE : FAKE_CORE;
   vm.runInNewContext(FORMATTERS + '\n' + core + '\n' + EXPORT + '\n' + DIALOG, ctx, { filename: '05-usage-detail-dialog.test.js' });
   return { ctx, doc, body, head, req };
@@ -329,7 +333,7 @@ function openDlg(ctx, doc, opts = {}) {
   opener.classList.add('host-trigger');
   doc.body.appendChild(opener);
   doc.activeElement = opener;
-  /* v536：第 4 参 opts.view 直跳页签（密度 detail 档「趋势 · 分布」链接链路） */
+  /* v535：第 4 参 opts.view 直跳页签（密度 detail 档「趋势 · 分布」链接链路） */
   ctx.window.__zusageUsageDetail.open(opts.kind || 'today', opts.scope || {}, btn, opts.view ? { view: opts.view } : undefined);
   return { tipRoot, btn, opener };
 }
@@ -337,8 +341,8 @@ const findRoot = (body) => body.querySelector('.zu-ud-dlg');
 const findBody = (body) => body.querySelector('.zu-ud-body');
 function allTags(el, out = []) { for (const c of el.children) { out.push(c); allTags(c, out); } return out; }
 
-/* ---------- v536 密度 detail 档「趋势 · 分布」直跳链路（07 入口 → open 第 4 参）---------- */
-test('v536 直跳：opts.view=trend → 首查即 trend、不发 overview；非法 view 忽略回 overview', async () => {
+/* ---------- v535 密度 detail 档「趋势 · 分布」直跳链路（07 入口 → open 第 4 参）---------- */
+test('v535 直跳：opts.view=trend → 首查即 trend、不发 overview；非法 view 忽略回 overview', async () => {
   const h1 = load();
   openDlg(h1.ctx, h1.doc, { kind: 'today', view: 'trend' });
   await tick();
@@ -351,20 +355,19 @@ test('v536 直跳：opts.view=trend → 首查即 trend、不发 overview；非�
   assert.ok(!h2.req.sent.some(r => r.action === 'usage-detail-nope'), '非法 view 不构造请求');
 });
 
-test('v536 turn×trend：直跳请求携带 turn scope；服务端回 scope_unsupported → 弹框显不可用（能力探测同款）', async () => {
+test('v535 turn×trend：单轮无时间分布——入口不渲染趋势链接，弹框侧直跳也回总览、零 trend 请求（双保险）', async () => {
   const { ctx, doc, body, req } = load();
-  openDlg(ctx, doc, { kind: 'turn', view: 'trend' });
+  openDlg(ctx, doc, { kind: 'turn', view: 'trend', scope: { sessionId: 's_t', turnEndedMs: 1700000000000 } });
   await tick();
-  const tr = req.sent.find(r => r.action === 'usage-detail-trend');
-  assert.ok(tr, 'trend 首查已发');
-  assert.equal(tr.extra.view, 'trend');
-  const kind = tr.extra.scope && tr.extra.scope.kind;
-  assert.equal(kind, 'turn', '请求 scope.kind=turn');
-  req.deliver(req.sent.length - 1, { ok: true, v: 1, status: 'unavailable', view: 'trend', reason: 'scope_unsupported', scopeKey: 'local:turn:' });
+  assert.equal(req.sent.some(r => r.action === 'usage-detail-trend'), false, '不发 trend 请求');
+  assert.deepEqual(req.sent.map(r => r.action), ['usage-detail-overview'], '回总览首查');
+  assert.equal(body.querySelectorAll('[role="tab"]').some(t => t.textContent === '趋势'), false, 'turn 范围无趋势页签');
+  /* 其余页签的请求照常携带 turn scope */
+  body.querySelectorAll('[role="tab"]')[1].dispatch('click');
   await tick();
-  const root = findRoot(body);
-  assert.ok(root, '弹框仍在');
-  assert.match(root.textContent, /不支持|不可用/, '按能力探测口径显示不可用');
+  const tr = req.sent[req.sent.length - 1];
+  assert.equal(tr.extra.scope && tr.extra.scope.kind, 'turn', '请求 scope.kind=turn');
+  ctx.window.__zusageUsageDetail.close();
 });
 
 /* ---------- 六态渲染与 partial 不冒充 ready ---------- */
@@ -524,6 +527,8 @@ test('费用关（state.cost=0）：cost 页签零请求、显关闭指引；req
   await tick();
   const before = req.sent.length;
   const costTab = body.querySelectorAll('[role="tab"]').find((t) => t.textContent === '费用');
+  assert.equal(costTab.disabled, true, '费用关：cost 页签禁用态');
+  assert.equal(costTab.getAttribute('aria-disabled'), 'true', '费用关：aria-disabled');
   costTab.dispatch('click');
   await tick();
   assert.equal(req.sent.length, before, '费用关：cost 页签零请求');
@@ -925,7 +930,9 @@ test('F4 费用重开：cost_off 旧壳失效，切走再切回 cost 页签即�
   await tick();
   costTab().dispatch('click');                                  /* 切回 cost */
   await tick();
-  assert.equal(req.sent.length, n0 + 1, 'F4：费用重开后切回 cost 页签发重取请求');
+  /* 切到总览时：总览首查一直在途，已随切离作废 → 切到即重发（R2-1）；再切回 cost → 费用重开后的重取（F4） */
+  assert.equal(req.sent.length, n0 + 2, '切到总览重发已作废的首查 + 切回 cost 重取');
+  assert.equal(req.sent[req.sent.length - 1].action, 'usage-detail-cost', 'F4：费用重开后切回 cost 页签发重取请求');
   req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { view: 'cost', scopeKey: 'local:today:', items: [{ modelId: 'glm-5.3', providerId: 'zhipu', total: 10, costEstUsd: 0.5 }] }));
   await tick();
   const b = findBody(body);
@@ -1084,7 +1091,6 @@ test('P4 百分位：按钮按需触发、P50/P95 渲染、样本不足显「样
   btn().dispatch('click');
   await tick();
   const i = req.sent.length - 1;
-  console.error('DBG-PCT btn=', !!btn(), 'sent=', req.sent.map((s) => s.action).join(','));
   assert.equal(req.sent[i].action, 'usage-detail-percentiles', 'P4：按需触发');
   assert.ok(!('sort' in req.sent[i].extra.filters), 'percentiles 不发 sort（白名单空）');
   req.deliver(i, okEnv(req, i, {
@@ -1131,6 +1137,18 @@ test('P4 费用覆盖条（cost 顶部三段 + defaultGroups 注记）与 perTur
   assert.ok(b.textContent.includes('默认牌价'), '覆盖条：默认档');
   assert.ok(b.textContent.includes('2 组未匹配牌价'), 'defaultGroups 注记');
   ctx.window.__zusageUsageDetail.close();
+  /* 数值门控：缺键 / 负值按 0，不落地 NaN% */
+  const l1n = load();
+  openDlg(l1n.ctx, l1n.doc, { kind: 'today' });
+  await tick();
+  l1n.body.querySelectorAll('[role="tab"]').find((t) => t.textContent === '费用').dispatch('click');
+  await tick();
+  l1n.req.deliver(l1n.req.sent.length - 1, okEnv(l1n.req, l1n.req.sent.length - 1, { view: 'cost', scopeKey: 'local:today:', meta: { pricingCoverage: { exactTokens: null, fuzzyTokens: -5, defaultTokens: 30, totalTokens: 100 } }, items: [{ modelId: 'm', providerId: 'p', total: 1 }] }));
+  await tick();
+  const bn = findBody(l1n.body).textContent;
+  assert.ok(!bn.includes('NaN'), '覆盖条不落地 NaN');
+  assert.ok(bn.includes('0.0%'), '缺键 / 负值档按 0.0%');
+  l1n.ctx.window.__zusageUsageDetail.close();
   const l2 = load();
   openDlg(l2.ctx, l2.doc, { kind: 'today' });
   await tick();
@@ -1173,6 +1191,8 @@ test('P4 导出：CSV/JSON 触发下载（列含统计字段、费用关剥费�
   const parsed = JSON.parse(l.__blob.text);
   assert.equal(parsed.view, 'requests', 'JSON 顶层 view');
   assert.equal(parsed.schemaVersion, '1', 'JSON schemaVersion');
+  assert.ok(parsed.pricing && parsed.pricing.estimate === true && typeof parsed.pricing.priceVersion === 'string', 'JSON 顶层 pricing（规格 §2.4 恒带）');
+  assert.ok(Array.isArray(parsed.warnings), 'JSON 顶层 warnings');
   l.ctx.window.__zusageUsageDetail.close();
   /* overview 无入口（先喂 ready 数据排除「无行隐藏」的干扰） */
   const l2 = load();
@@ -1181,6 +1201,9 @@ test('P4 导出：CSV/JSON 触发下载（列含统计字段、费用关剥费�
   l2.req.deliver(0, okEnv(l2.req, 0, { view: 'overview', scopeKey: 'local:today:', items: [{ total: 7 }] }));
   await tick();
   assert.equal(l2.body.querySelector('.zu-ud-foot').querySelectorAll('button').find((b) => String(b.textContent).indexOf('导出') === 0), undefined, 'overview 页签无导出入口');
+  /* turns（行内展开视图）与 overview 按冻结枚举排除：白名单不含二者（usage-detail-export-density.md §1） */
+  const exportViews = (DIALOG.match(/ZU_UD_EXPORT_VIEWS\s*=\s*(\[[^\]]*\])/) || [])[1] || '';
+  assert.ok(exportViews.indexOf('"turns"') < 0 && exportViews.indexOf('"overview"') < 0, '导出白名单不含 turns / overview');
   l2.ctx.window.__zusageUsageDetail.close();
   /* 费用关：CSV 剥费用列 */
   const l3 = load({ state: { cost: 0, cnNum: 1, fxRate: 7.2 }, Blob: function (parts, opts) { this.text = Array.isArray(parts) ? String(parts[0]) : ''; this.mime = opts && opts.type; }, URL: { createObjectURL: function (b) { l3.__blob = b; return 'blob:u'; }, revokeObjectURL: function () { } } });
@@ -1198,4 +1221,494 @@ test('P4 导出：CSV/JSON 触发下载（列含统计字段、费用关剥费�
   assert.equal(c3.length, 1);
   assert.ok(l3.__blob.text.indexOf('cost_est_usd') < 0, '费用关：CSV 无费用列（列函数剥离）');
   l3.ctx.window.__zusageUsageDetail.close();
+});
+
+/* ====================== review-fix-merge 第 1 轮修复：弹框状态机 / 安全边界 / 热更释放 ======================
+ * 每条用例对应一位审查员的实测复现（R2 弹框状态机、R4 安全边界、R5 热更残留、R6 导出口径）。
+ * 夹具的直接 dispatch 会绕过浏览器对 disabled 控件的拦截——正是用这一点证明「请求侧的闸」独立于 UI 禁用态成立。 */
+const tabOf = (body, name) => body.querySelectorAll('[role="tab"]').find((t) => t.textContent === name);
+const selTab = (body) => body.querySelectorAll('[role="tab"]').find((t) => t.getAttribute('aria-selected') === 'true');
+const clickTab = async (body, name) => { tabOf(body, name).dispatch('click'); await tick(); };
+const mkBlob = (blobs) => ({
+  Blob: function (parts) { this.text = Array.isArray(parts) ? String(parts[0]) : ''; blobs.push(this); },
+  URL: { createObjectURL: () => 'blob:u', revokeObjectURL() { } }
+});
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('R2-1 切页签作废在途请求后，切回原页签会重发（不再永久卡骨架屏）', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();                                    /* 0：总览首查在途 */
+  await clickTab(body, '请求');                     /* 1：请求首查在途 */
+  assert.equal(req.sent.length, 2);
+  await clickTab(body, '总览');                     /* 切回：总览的在途请求已随切离时的 seq 递增作废 → 必须重发 */
+  assert.equal(req.sent.length, 3, '切回总览重发首查');
+  assert.equal(req.sent[2].action, 'usage-detail-overview');
+  assert.equal(findBody(body).getAttribute('data-state'), 'loading');
+  req.deliver(2, okEnv(req, 2, { view: 'overview', scopeKey: 'local:today:', items: [{ total: 5 }] }));
+  await tick();
+  assert.equal(findBody(body).getAttribute('data-state'), 'ready', '重发的回包正常落地');
+  await clickTab(body, '请求');
+  assert.equal(req.sent.length, 4, '切回请求页签同样重发');
+  assert.equal(req.sent[3].action, 'usage-detail-requests');
+  ctx.window.__zusageUsageDetail.close();
+});
+
+test('R2-2 直跳白名单：percentiles 落总览并自动算一次分布；turn×trend、cost（费用关）、turns、非法值一律回总览且零越界请求', async () => {
+  const h = load({ state: { cost: 0, cnNum: 1, fxRate: 7.2 } });
+  openDlg(h.ctx, h.doc, { kind: 'today', view: 'percentiles' });
+  await tick();
+  assert.deepEqual(h.req.sent.map((r) => r.action), ['usage-detail-overview', 'usage-detail-percentiles'], '总览首查 + 一次分布查询');
+  h.req.deliver(0, okEnv(h.req, 0, { view: 'overview', scopeKey: 'local:today:', items: [{ total: 5 }] }));
+  h.req.deliver(1, okEnv(h.req, 1, { view: 'percentiles', scopeKey: 'local:today:', items: [{ metric: 'ttft', p50Ms: 100, p95Ms: 900, sampleCount: 30, candidateCount: 40 }] }));
+  await tick();
+  const b = findBody(h.body);
+  assert.equal(b.getAttribute('data-state'), 'ready');
+  assert.ok(b.textContent.includes('首字延迟') && b.textContent.includes('100ms'), '分布表落在总览内');
+  assert.equal(selTab(h.body).textContent, '总览');
+  assert.equal(tabOf(h.body, '分布'), undefined, '不出现非页签的「分布」页签');
+  assert.equal(b.textContent.includes('费用显示已关闭'), false, '不跌进费用表');
+  for (const v of ['trend', 'turns', 'cost', 'nope']) {
+    const h2 = load({ state: { cost: 0, cnNum: 1, fxRate: 7.2 } });
+    openDlg(h2.ctx, h2.doc, { kind: 'turn', view: v, scope: { sessionId: 's_t', turnEndedMs: 1700000000000 } });
+    await tick();
+    assert.deepEqual(h2.req.sent.map((r) => r.action), ['usage-detail-overview'], 'turn×' + v + ' 回总览');
+    assert.equal(tabOf(h2.body, '趋势'), undefined, 'turn 范围不渲染趋势页签');
+    assert.equal(findBody(h2.body).textContent.includes('费用显示已关闭'), false, '不跌进费用壳');
+  }
+  const h3 = load({ state: { cost: 0, cnNum: 1, fxRate: 7.2 } });
+  openDlg(h3.ctx, h3.doc, { kind: 'today', view: 'cost' });
+  await tick();
+  assert.deepEqual(h3.req.sent.map((r) => r.action), ['usage-detail-overview'], '费用关：直跳 cost 不发费用查询');
+  assert.equal(tabOf(h3.body, '费用').disabled, true, 'cost 页签禁用态');
+  assert.equal(selTab(h3.body).textContent, '总览');
+});
+
+test('R2-3 停在费用页签期间关闭费用：翻页 / 改时间范围全部零请求，页签转 cost_off 壳、旧费用行清空且无导出入口', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  await clickTab(body, '费用');
+  req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { view: 'cost', scopeKey: 'local:today:', nextCursor: 'c2', totalCount: 60, items: [{ modelId: 'glm-5.3', total: 10, costEstUsd: 0.5 }] }));
+  await tick();
+  assert.equal(findBody(body).getAttribute('data-state'), 'ready', '费用页签已就绪');
+  assert.ok(findBody(body).textContent.includes('glm-5.3'), '费用行在场');
+  const n = req.sent.length;
+  const footBtns = () => body.querySelector('.zu-ud-foot').querySelectorAll('button');
+  ctx.state.cost = 0;                               /* ⚙ 关闭费用（弹框仍开、仍停在费用页签） */
+  footBtns().find((b) => b.textContent === '下一页').dispatch('click');   /* 翻页 */
+  await tick();
+  assert.equal(req.sent.length, n, '翻页零请求');
+  assert.ok(findBody(body).textContent.includes('费用显示已关闭'), '翻页后转 cost_off 壳');
+  assert.equal(footBtns().filter((b) => b.textContent.indexOf('导出') === 0).length, 0, '不对旧费用行给导出入口');
+  const rsel = body.querySelector('.zu-ud-fbar').querySelectorAll('select').find((s) => s.getAttribute('aria-label') === '时间范围');
+  assert.ok(rsel, '时间范围选择器在场');
+  rsel.value = '30d';
+  rsel.dispatch('change');                          /* 改时间范围 */
+  await tick();
+  assert.equal(req.sent.length, n, '改时间范围零请求');
+  assert.equal(ctx.zuUdTabs.cost.items.length, 0, '旧费用行已清');
+  assert.equal(ctx.zuUdTabs.cost.nextCursor, null);
+  assert.equal(ctx.zuUdTabs.cost.totalCount, null, '旧计数不残留');
+  assert.equal(findBody(body).textContent.includes('glm-5.3'), false, '旧费用行不再显示');
+  ctx.window.__zusageUsageDetail.close();
+});
+
+test('R2-4 「计算分布」在途禁重单飞；切会话失效后分布、筛选条与全部查询入口零请求', async () => {
+  const { ctx, doc, body, req } = load();
+  const { tipRoot } = openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  req.deliver(0, okEnv(req, 0, { view: 'overview', scopeKey: 'local:today:', items: [{ total: 5 }] }));
+  await tick();
+  const pctBtn = () => findBody(body).querySelectorAll('button').find((b) => b.textContent === '计算分布');
+  pctBtn().dispatch('click');
+  await tick();
+  assert.equal(req.sent.length, 2, '发出一条分布查询');
+  assert.equal(pctBtn().disabled, true, '在途按钮禁用');
+  pctBtn().dispatch('click');                       /* 夹具直接派发（绕过浏览器对 disabled 的拦截） */
+  await tick();
+  assert.equal(req.sent.length, 2, '在途不重复发请求');
+  req.deliver(1, okEnv(req, 1, { view: 'percentiles', scopeKey: 'local:today:', items: [{ metric: 'tps', p50Tps: 40, p95Tps: 90, sampleCount: 30, candidateCount: 40 }] }));
+  await tick();
+  assert.ok(findBody(body).textContent.includes('40.0 t/s'), '分布结果落地');
+  tipRoot.setAttribute('data-session-id', 'sess_other');   /* 切会话失效 */
+  MO_LAST.cb();
+  await tick();
+  assert.equal(pctBtn().disabled, true, '失效后分布按钮禁用');
+  pctBtn().dispatch('click');
+  await tick();
+  assert.equal(req.sent.length, 2, '失效后分布零请求（不再用重算的预期键绕过校验）');
+  assert.equal(findBody(body).textContent.includes('40.0 t/s'), false, '旧会话分布不再显示');
+  await clickTab(body, '请求');
+  const fbar = body.querySelector('.zu-ud-fbar');
+  assert.ok(fbar.querySelectorAll('input,select').length >= 1 && fbar.querySelectorAll('input,select').every((c) => c.disabled), '失效后筛选条整体禁用');
+  fbar.querySelectorAll('input')[0].dispatch('input');
+  await wait(360);                                  /* 越过 300ms 去抖 */
+  assert.equal(req.sent.length, 2, '失效后搜索去抖到点零请求');
+  assert.equal(findBody(body).getAttribute('data-state'), 'unavailable');
+  ctx.window.__zusageUsageDetail.close();
+});
+
+test('R2-5 前置不可用壳（remote_scope / restart_required）关闭后焦点归还打开前的元素', async () => {
+  for (const [opts, needle] of [
+    [{ kind: 'session', scope: { sessionId: 's_r', remote: true } }, '远程会话不支持'],
+    [{ kind: 'today', pluginState: {} }, '完全重启'],   /* 能力帧缺失 = 旧主进程：渲染端合成 restart_required */
+  ]) {
+    const { ctx, doc, body } = load();
+    const { opener } = openDlg(ctx, doc, opts);
+    assert.ok(findRoot(body).textContent.includes(needle), needle);
+    const xb = body.querySelector('.zu-ud-hbtn');
+    assert.equal(doc.activeElement, xb, '壳打开时焦点在关闭按钮');
+    doc.dispatchDoc('keydown', { key: 'Escape' });
+    await tick();
+    assert.equal(opener.__focused, true, needle + '：关闭后焦点回到打开前的元素');
+    assert.equal(body.querySelector('.zusage-tip-root').__focused, undefined, '没有回退到条根');
+  }
+});
+
+test('R2-6 roving 方向键按可见页签索引：turn 范围 End→费用、项目→右不越界；费用关时跳过禁用页签；Tab 圈不含 tabindex=-1 页签', async () => {
+  const h = load();
+  openDlg(h.ctx, h.doc, { kind: 'turn', scope: { sessionId: 's_t', turnEndedMs: 1700000000000 } });
+  await tick();
+  const tabs = () => h.body.querySelectorAll('[role="tab"]');
+  assert.equal(tabs().length, 6, 'turn 范围不渲染趋势页签');
+  /* roving：方向键从「选中页签」起算——先切过去（切页签本身会把焦点带到新页签），再按键 */
+  const key = async (from, k) => { await clickTab(h.body, from); tabOf(h.body, from).focus(); h.doc.dispatchDoc('keydown', { key: k }); await tick(); };
+  await key('项目', 'ArrowRight');
+  assert.equal(selTab(h.body).textContent, '费用', '项目 → 右 = 费用（跳过不存在的趋势）');
+  assert.equal(h.doc.activeElement.textContent, '费用', '焦点跟随到新页签');
+  await key('总览', 'End');
+  assert.equal(selTab(h.body).textContent, '费用', 'End = 费用（不越界失焦）');
+  assert.equal(h.doc.activeElement.textContent, '费用');
+  await key('费用', 'ArrowRight');
+  assert.equal(selTab(h.body).textContent, '总览', '循环回首');
+  /* Tab 圈：未选中的页签 tabindex=-1，不进圈 */
+  assert.equal(tabs().filter((t) => t.getAttribute('tabindex') === '-1').length, 5);
+  for (let i = 0; i < 14; i++) {
+    const e = h.doc.dispatchDoc('keydown', { key: 'Tab' });
+    assert.equal(e.prevented, true, 'Tab 被弹框圈住');
+    assert.notEqual(h.doc.activeElement.getAttribute && h.doc.activeElement.getAttribute('tabindex'), '-1', 'Tab 第 ' + (i + 1) + ' 次不停在非选中页签');
+  }
+  /* 费用关：禁用的费用页签不可聚焦，End 落到趋势；方向键循环同样跳过 */
+  const h2 = load({ state: { cost: 0, cnNum: 1, fxRate: 7.2 } });
+  openDlg(h2.ctx, h2.doc, { kind: 'today' });
+  await tick();
+  const tabs2 = () => h2.body.querySelectorAll('[role="tab"]');
+  tabs2().find((t) => t.textContent === '总览').focus();
+  h2.doc.dispatchDoc('keydown', { key: 'End' });
+  await tick();
+  assert.equal(selTab(h2.body).textContent, '趋势', 'End 跳过禁用的费用页签');
+  assert.equal(h2.doc.activeElement.textContent, '趋势');
+  h2.doc.dispatchDoc('keydown', { key: 'ArrowRight' });
+  await tick();
+  assert.equal(selTab(h2.body).textContent, '总览', '右键越过禁用的费用页签循环回首');
+  h2.ctx.window.__zusageUsageDetail.close();
+  h.ctx.window.__zusageUsageDetail.close();
+});
+
+test('R2-7 会话行再点即收起重渲染；轮次「下一页」追加后「上一页」可用并回到首页', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  await clickTab(body, '会话');
+  const i1 = req.sent.length - 1;
+  req.deliver(i1, okEnv(req, i1, { view: 'sessions', scopeKey: 'local:today:', items: [{ sessionId: 'sess_a', title: 'A', total: 10, requests: 3, turns: 2, lastAt: 1700000000000 }] }));
+  await tick();
+  const sessLink = () => findBody(body).querySelectorAll('button').find((b) => b.textContent === 'A');
+  const turnBtn = (name) => findBody(body).querySelectorAll('button').find((b) => b.textContent === name);
+  sessLink().dispatch('click');                     /* 展开轮次 */
+  await tick();
+  const iT = req.sent.length - 1;
+  assert.equal(req.sent[iT].action, 'usage-detail-turns');
+  assert.equal(req.sent[iT].extra.cursor, null, '首页不带游标');
+  req.deliver(iT, okEnv(req, iT, { view: 'turns', scopeKey: 'local:session:sess_a', nextCursor: 't2', items: [{ turnIndex: 3, completedAt: 1700000000000, total: 5, requests: 1 }] }));
+  await tick();
+  assert.ok(findBody(body).textContent.includes('最近轮次'), '轮次面板在场');
+  assert.equal(turnBtn('上一页').disabled, true, '首页：上一页禁用');
+  turnBtn('下一页').dispatch('click');
+  await tick();
+  assert.equal(req.sent.length, iT + 2, '下一页发续页请求');
+  assert.equal(req.sent[iT + 1].extra.cursor, 't2', '带游标');
+  req.deliver(iT + 1, okEnv(req, iT + 1, { view: 'turns', scopeKey: 'local:session:sess_a', items: [{ turnIndex: 2, completedAt: 1700000000000, total: 4, requests: 1 }] }));
+  await tick();
+  assert.equal(turnBtn('上一页').disabled, false, '追加页成功后上一页可用');
+  turnBtn('上一页').dispatch('click');
+  await tick();
+  assert.equal(req.sent.length, iT + 3, '上一页重取');
+  assert.equal(req.sent[iT + 2].extra.cursor, null, '回到首页边界');
+  assert.equal(turnBtn('下一页'), undefined, '重取在途：轮次面板换成加载骨架（无分页按钮）');
+  req.deliver(iT + 2, okEnv(req, iT + 2, { view: 'turns', scopeKey: 'local:session:sess_a', nextCursor: 't2', items: [{ turnIndex: 3, completedAt: 1700000000000, total: 5, requests: 1 }] }));
+  await tick();
+  assert.equal(turnBtn('上一页').disabled, true, '回到首页：上一页再次禁用');
+  sessLink().dispatch('click');                     /* 再点收起 */
+  await tick();
+  assert.equal(findBody(body).textContent.includes('最近轮次'), false, '轮次面板已从 DOM 收起');
+  assert.equal(turnBtn('上一页'), undefined);
+  ctx.window.__zusageUsageDetail.close();
+});
+
+test('R2-8 导出趋势：前四列（起止毫秒 / 标签 / 状态）取自行原键，不再全空', async () => {
+  const blobs = [];
+  const h = load(mkBlob(blobs));
+  openDlg(h.ctx, h.doc, { kind: 'today', view: 'trend' });
+  await tick();
+  h.req.deliver(0, okEnv(h.req, 0, { view: 'trend', scopeKey: 'local:today:', items: [{ startMs: 1700000000000, endMs: 1700003600000, label: '10:00', state: 'ready', requests: 2, input: 20, output: 10, total: 30 }] }));
+  await tick();
+  const oc = h.doc.createElement; const anchors = [];
+  h.doc.createElement = (t) => { const el = oc(t); if (String(t).toLowerCase() === 'a') anchors.push(el); return el; };
+  h.body.querySelector('.zu-ud-foot').querySelectorAll('button').find((b) => b.textContent === '导出 CSV').dispatch('click');
+  await tick();
+  assert.equal(anchors.length, 1, '触发一次下载');
+  const lines = blobs[blobs.length - 1].text.split('\r\n');
+  assert.ok(lines[0].indexOf('bucket_start_ms') >= 0 && lines[0].indexOf('bucket_label') >= 0, '表头');
+  assert.ok(lines[1].indexOf('1700000000000') >= 0 && lines[1].indexOf('1700003600000') >= 0 && lines[1].indexOf('10:00') >= 0 && lines[1].indexOf('ready') >= 0, '前四列有值：' + lines[1]);
+});
+
+test('R5-1 热更旧代：disposeAll 摘 keydown、断观察、清去抖与兜底定时器；去抖到点不再向共享队列推幽灵请求；disposeOverlay 接入', async () => {
+  let old = false;
+  const { ctx, doc, body, req } = load({ stale: () => old });
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  await clickTab(body, '请求');                     /* 首查在途（兜底定时器已排） */
+  const qin = body.querySelector('.zu-ud-fbar').querySelectorAll('input')[0];
+  qin.value = 'glm';
+  qin.dispatch('input');                            /* 300ms 去抖已排 */
+  assert.ok(ctx.zuUdDebounce, '去抖已排程');
+  assert.ok(Object.keys(ctx.zuUdPending).length >= 1, '兜底定时器在途');
+  const n = req.sent.length;
+  old = true;                                       /* 热重载：本代变旧 */
+  assert.equal(typeof ctx.window.__zusageUsageDetail.disposeAll, 'function', '门面暴露 disposeAll');
+  ctx.window.__zusageUsageDetail.disposeAll();
+  assert.equal(doc.docListenerCount('keydown'), 0, 'keydown 已摘');
+  assert.ok(!MO_LAST || MO_LAST.disconnected, 'pane 观察器已断开');
+  assert.equal(ctx.zuUdDebounce, 0, '去抖句柄已清');
+  assert.equal(Object.keys(ctx.zuUdPending).length, 0, '兜底定时器全部清');
+  assert.equal(ctx.zuUdPct, null);
+  assert.equal(ctx.zuUdTabs, null);
+  assert.equal(ctx.zuUdCache, null);
+  assert.equal(ctx.window.__zusageUsageDetail.isOpen(), false);
+  await wait(360);
+  assert.equal(req.sent.length, n, '去抖到点零幽灵请求');
+  /* 旧代即使再被调用也不发请求 */
+  const h2 = load({ stale: () => true });
+  openDlg(h2.ctx, h2.doc, { kind: 'today' });
+  await tick();
+  assert.equal(h2.req.sent.length, 0, '旧代 open 不发请求');
+  /* 03 分片 disposeOverlay 接入（代际释放链） */
+  const s03 = readOverlayPart('03-deterministic-turns-and-verbs.js');
+  const fn = s03.slice(s03.indexOf('function disposeOverlay()'));
+  assert.match(fn.slice(0, fn.indexOf('\n  }\n')), /zuUdDisposeAll\(\)/, 'disposeOverlay 调用 zuUdDisposeAll');
+});
+
+test('R4-1 弹框自身对远端身份 fail-closed：会话号 / 身份呈远端形态时显 remote_scope、零请求', async () => {
+  const RE = /^remote:(?:ssh|wsl|docker|server):/;
+  for (const scope of [{ sessionId: 'remote:ssh:h/p', remote: false }, { sessionId: 's1', identity: 'remote:ssh:h/p', remote: false }, { sessionId: 's1', identity: 'remote:wsl:x/y', remoteSessionId: '  ' }]) {
+    const { ctx, doc, body, req } = load({ REMOTE_IDENTITY_RE: RE });
+    openDlg(ctx, doc, { kind: 'session', scope });
+    await tick();
+    assert.equal(req.sent.length, 0, JSON.stringify(scope));
+    assert.ok(findRoot(body).textContent.includes('远程会话不支持'), JSON.stringify(scope));
+    ctx.window.__zusageUsageDetail.close();
+  }
+});
+
+test('R4-3 pane 根由入口显式传入（入口在挂 body 的 tooltip 里）；remote-session-id 变化与 pane 被整体替换同样触发失效', async () => {
+  const mkPane = (doc, sid) => {
+    const pane = new Element('div');
+    pane.setAttribute('data-session-id', sid);
+    pane.setAttribute('data-zusage-workspace-identity', '');
+    pane.setAttribute('data-zusage-remote-session-id', '');
+    const host = new Element('main');
+    host.appendChild(pane);
+    doc.body.appendChild(host);
+    return { pane, host };
+  };
+  const { ctx, doc, body, req } = load();
+  const { tipRoot, btn } = mkTrigger(doc.body);
+  tipRoot.removeAttribute('data-session-id');       /* 贴近真机：tooltip 挂 body，不带 pane 属性 */
+  const { pane, host } = mkPane(doc, 'sess_a');
+  ctx.window.__zusageUsageDetail.open('session', { sessionId: 'sess_a' }, btn, { paneRoot: pane });
+  await tick();
+  req.deliver(0, okEnv(req, 0, { view: 'overview', scopeKey: 'local:session:sess_a', items: [{ total: 5 }] }));
+  await tick();
+  assert.equal(findBody(body).getAttribute('data-state'), 'ready');
+  assert.ok(MO_LAST && MO_LAST.target === pane, '观察器挂在显式传入的 pane 根');
+  assert.ok(MO_LAST.targets.some((o) => o.t === host && o.opts && o.opts.childList === true), '同时观察父节点子树增删（pane 被整体替换的兜底）');
+  pane.setAttribute('data-zusage-remote-session-id', 'rs-1');
+  MO_LAST.cb();
+  await tick();
+  assert.equal(findBody(body).getAttribute('data-state'), 'unavailable', 'remote-session-id 变化 → 失效');
+  ctx.window.__zusageUsageDetail.close();
+  /* 不传 paneRoot 且入口不在 pane 子树：观察器不挂（与真机旧行为一致），弹框仍可用 */
+  const h0 = load();
+  const t0 = mkTrigger(h0.doc.body); t0.tipRoot.removeAttribute('data-session-id');
+  h0.ctx.window.__zusageUsageDetail.open('session', { sessionId: 'sess_z' }, t0.btn);
+  await tick();
+  assert.equal(h0.req.sent.length, 1, '无 pane 根时照常打开');
+  h0.ctx.window.__zusageUsageDetail.close();
+  /* pane 节点被宿主整体替换（属性观察看不到） */
+  const h2 = load();
+  const t2 = mkTrigger(h2.doc.body); t2.tipRoot.removeAttribute('data-session-id');
+  const p2 = mkPane(h2.doc, 'sess_b');
+  h2.ctx.window.__zusageUsageDetail.open('session', { sessionId: 'sess_b' }, t2.btn, { paneRoot: p2.pane });
+  await tick();
+  h2.req.deliver(0, okEnv(h2.req, 0, { view: 'overview', scopeKey: 'local:session:sess_b', items: [{ total: 5 }] }));
+  await tick();
+  assert.equal(findBody(h2.body).getAttribute('data-state'), 'ready');
+  p2.host.removeChild(p2.pane);                     /* 宿主换新节点：旧 pane 断连 */
+  MO_LAST.cb();                                     /* 父节点 childList 触发 */
+  await tick();
+  assert.equal(findBody(h2.body).getAttribute('data-state'), 'unavailable', 'pane 被整体替换 → 失效');
+  h2.ctx.window.__zusageUsageDetail.close();
+});
+
+test('R4-6 真实 core：回包 requestId 代际不符即拒（跨代全等校验生效）；turns 排序白名单三端为空', async () => {
+  const h = loadReal();
+  openDlg(h.ctx, h.doc, { kind: 'today' });
+  await tick();
+  const good = okEnv(h.req, 0, { view: 'overview', scopeKey: 'local:today:', items: [{ total: 5 }] });
+  assert.ok(good.requestId.startsWith('zusage-1-'), '夹具 id 与真 pluginRequest 同形');
+  const bad = Object.assign({}, good, { requestId: good.requestId.replace('zusage-1-', 'zusage-9-') });
+  h.req.deliver(0, bad);
+  await tick();
+  assert.equal(findBody(h.body).getAttribute('data-state'), 'error', '异代回包被拒');
+  assert.ok(findBody(h.body).textContent.indexOf('5') < 0, '异代数据不落 DOM');
+  assert.equal(h.ctx.ZU_UD_SORTS.turns.length, 0, 'dialog 分片 turns 排序为空');
+  const coreCtx = vm.createContext({});
+  vm.runInContext(REAL_CORE, coreCtx);
+  assert.equal(vm.runInContext('ZU_UD_SORTS.turns.length', coreCtx), 0, 'core 分片 turns 排序为空（与 zusage.py 一致）');
+});
+
+test('R6-1 导出超 5000 行被截断：页脚提示已导出行数（文件内不注明）', async () => {
+  const blobs = [];
+  const h = load(mkBlob(blobs));
+  openDlg(h.ctx, h.doc, { kind: 'today' });
+  await tick();
+  await clickTab(h.body, '请求');
+  const items = [];
+  for (let i = 0; i < 5001; i++) items.push({ modelId: 'm' + i, input: 1, output: 1, completedAt: 1700000000000 });
+  h.req.deliver(h.req.sent.length - 1, okEnv(h.req, h.req.sent.length - 1, { view: 'requests', scopeKey: 'local:today:', items }));
+  await tick();
+  assert.equal(h.body.querySelector('.zu-ud-foot').textContent.indexOf('已导出前'), -1, '导出前无提示');
+  h.body.querySelector('.zu-ud-foot').querySelectorAll('button').find((b) => b.textContent === '导出 JSON').dispatch('click');
+  await tick();
+  const out = JSON.parse(blobs[blobs.length - 1].text);
+  assert.equal(out.rows.length, 5000);
+  assert.equal(out.note, undefined, '文件内不注明');
+  assert.match(h.body.querySelector('.zu-ud-foot').textContent, /已导出前 5000 行/, '界面提示');
+  /* 未截断的导出不留旧提示 */
+  const h2 = load(mkBlob([]));
+  openDlg(h2.ctx, h2.doc, { kind: 'today' });
+  await tick();
+  await clickTab(h2.body, '请求');
+  h2.req.deliver(h2.req.sent.length - 1, okEnv(h2.req, h2.req.sent.length - 1, { view: 'requests', scopeKey: 'local:today:', items: items.slice(0, 3) }));
+  await tick();
+  h2.body.querySelector('.zu-ud-foot').querySelectorAll('button').find((b) => b.textContent === '导出 JSON').dispatch('click');
+  await tick();
+  assert.equal(h2.body.querySelector('.zu-ud-foot').textContent.indexOf('已导出前'), -1, '未截断无提示');
+  h.ctx.window.__zusageUsageDetail.close();
+  h2.ctx.window.__zusageUsageDetail.close();
+});
+
+/* ---------- 真实形状集成：真实 Python 查询面 → 真实 core 校验 → 弹框渲染 ----------
+ * 第 1 轮审查后的探测发现：渲染端按规格草稿臆造了行键（avgGenMs / turnIndex / completedAt / unlinked…），
+ * 与 zusage.py 的真实输出（averageDurationMs / lastAt / unattributed / 对象型 projectKey…）对不上，
+ * 假 core + 手写回包的用例全部测不出。本用例用 tests/test_usage_detail.py 的合成库夹具（内存库，
+ * HOME 指向空目录，不触碰真实用量库）跑出九视图真实信封，逐个喂给弹框断言关键列有值。 */
+const PY = process.env.PYTHON_E2E || 'python3';
+const REAL_PY_OK = (() => { try { return cp.spawnSync(PY, ['-c', 'import sqlite3'], { encoding: 'utf8', timeout: 15000 }).status === 0; } catch (e) { return false; } })();
+const REAL_PY_SCRIPT = `
+import sys, json
+sys.path.insert(0, 'tests'); sys.path.insert(0, '.')
+import zusage, test_usage_detail as T
+zusage._COVERS_CACHE.update(ts=0.0, set=frozenset())
+con = T.fresh_con()
+T.add_session(con, 'sess_main', title='主会话 标题', directory='/proj/alpha', project_id='proj_alpha')
+T.add_session(con, 'sess_subagent_x', title='子代理会话', directory='/proj/alpha', project_id='proj_alpha', parent_id='sess_main')
+for i in range(6):
+    c = T.NOW - 1000 * (i + 1)
+    T.add_row(con, 'r%d' % i, 'sess_main', turn='t%d' % (i % 3), completed=c, started=c - 4000, first=c - 3000)
+    T.add_turn(con, 'sess_main', 't%d' % (i % 3), c, umid='msg_%040d' % i)
+T.add_row(con, 'rs1', 'sess_subagent_x', turn='u1', source='subagent', completed=T.NOW - 500, started=T.NOW - 4500, first=T.NOW - 3500)
+T.add_session(con, 'sess_orphan', directory='', project_id='')   # 无目录 / 无项目 → 项目视图的未归属桶
+T.add_row(con, 'ro1', 'sess_orphan', turn='o1', completed=T.NOW - 300, started=T.NOW - 4300, first=T.NOW - 3300)
+out = []
+for view in ('overview', 'requests', 'models', 'sessions', 'projects', 'cost', 'trend', 'percentiles'):
+    out.append({'view': view, 'scope': {'kind': 'today'}, 'env': T.run_query(con, {'view': view, 'scope': {'kind': 'today'}, 'limit': 20})})
+out.append({'view': 'turns', 'scope': {'kind': 'session', 'sessionId': 'sess_main'},
+            'env': T.run_query(con, {'view': 'turns', 'scope': {'kind': 'session', 'sessionId': 'sess_main'}, 'limit': 20})})
+print(json.dumps(out, ensure_ascii=False))
+`;
+const REAL_ENVS = REAL_PY_OK ? (() => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zu-ud-real-'));
+  const env = Object.assign({}, process.env, { HOME: tmp, ZCODE_SESSION_DB_PATH: path.join(tmp, 'nope', 'db.sqlite'), PYTHONDONTWRITEBYTECODE: '1' });
+  const r = cp.spawnSync(PY, ['-B', '-c', REAL_PY_SCRIPT], { cwd: ROOT, env, encoding: 'utf8', timeout: 120000 });
+  fs.rmSync(tmp, { recursive: true, force: true });
+  return r.status === 0 ? JSON.parse(r.stdout) : null;
+})() : null;
+
+test('N1 真实形状集成：九视图真实 Python 信封经真实 core 落到弹框，关键列有值且无 [object Object] / undefined / NaN', { skip: !REAL_ENVS, timeout: 60000 }, async () => {
+  const h = loadReal();
+  const byView = {};
+  for (const x of REAL_ENVS) byView[x.view] = x;
+  const feed = async (i, x) => { h.req.deliver(i, Object.assign({}, x.env, { requestId: h.req.sent[i].id })); await tick(); };
+  const kpiVal = (b, lab) => { const k = b.querySelectorAll('.zu-ud-kpi').find((c) => c.children[0].textContent === lab); return k ? k.children[1].textContent : undefined; };
+  openDlg(h.ctx, h.doc, { kind: 'today' });
+  await tick();
+  await feed(0, byView.overview);
+  let b = findBody(h.body);
+  assert.equal(b.getAttribute('data-state'), 'ready', '总览就绪：' + b.textContent.slice(0, 120));
+  assert.notEqual(kpiVal(b, '平均耗时'), '—', '平均耗时读 averageDurationMs');
+  assert.notEqual(kpiVal(b, '平均首字延迟'), '—', '平均首字延迟读 averageTtftMs');
+  assert.notEqual(kpiVal(b, '加权均速'), '—', '加权均速读 rateTps');
+  assert.ok(b.textContent.includes('非思考 ') && b.textContent.includes('思考 '), '输出构成拆分（pureOutput / reasoning）');
+  assert.ok(b.textContent.includes('有效速度覆盖率'), '覆盖率行（rateCoverage）');
+  assert.doesNotMatch(b.textContent, /\[object Object\]|undefined|NaN/);
+  for (const [view, tab] of [['requests', '请求'], ['models', '模型'], ['sessions', '会话'], ['projects', '项目'], ['cost', '费用'], ['trend', '趋势']]) {
+    await clickTab(h.body, tab);
+    await feed(h.req.sent.length - 1, byView[view]);
+    b = findBody(h.body);
+    assert.ok(['ready', 'partial'].includes(b.getAttribute('data-state')), tab + ' 就绪：' + b.textContent.slice(0, 120));
+    assert.doesNotMatch(b.textContent, /\[object Object\]|undefined|NaN/, tab + ' 渲染文本干净');
+  }
+  await clickTab(h.body, '项目');
+  b = findBody(h.body);
+  assert.ok(b.textContent.includes('alpha'), '项目行显示名来自 name（目录末段），不是 [object Object]');
+  assert.ok(b.textContent.includes('(未归属)') && b.textContent.includes('未归属桶'), '未归属桶行：unattributed 标记 → 兜底名 + 副行');
+  assert.ok(byView.projects.env.items.some((it) => it.unattributed === true), '前置：夹具确实产出未归属桶行');
+  await clickTab(h.body, '会话');
+  b = findBody(h.body);
+  assert.ok(b.textContent.includes('主会话 标题'), '会话标题（title）');
+  assert.ok(b.textContent.includes('子代理'), '子代理行标记（按 sessionId 前缀）');
+  await clickTab(h.body, '费用');
+  b = findBody(h.body);
+  assert.ok(/精确牌价|近似牌价|默认牌价/.test(b.textContent), '费用行带牌价层级标注（tier）');
+  assert.ok(/输入 [^\s]/.test(b.textContent) && /缓存 [^\s]/.test(b.textContent) && /输出 [^\s]/.test(b.textContent), '费用行带输入 / 缓存 / 输出费用分项（货币符号随汇率设置，不写死）');
+  assert.ok(byView.cost.env.items.every((it) => it.tier && typeof it.costInput === 'number'), '前置：真实费用行带 tier 与分项键');
+  /* 会话页签行内展开：轮次列表（真实 turns 信封，键 lastAt / total / requests） */
+  await clickTab(h.body, '会话');
+  b = findBody(h.body);
+  const sessLink = () => b.querySelectorAll('button').find((x) => x.textContent === '主会话 标题');
+  sessLink().dispatch('click');
+  await tick();
+  const iT = h.req.sent.length - 1;
+  assert.equal(h.req.sent[iT].action, 'usage-detail-turns');
+  await feed(iT, byView.turns);
+  b = findBody(h.body);
+  assert.ok(b.textContent.includes('最近轮次'), '轮次面板');
+  const turnRows = b.querySelector('.zu-ud-turns').querySelectorAll('tr');
+  assert.ok(turnRows.length >= 3, '表头 + 3 轮行（t0 / t1 / t2）');
+  const firstTurnRow = turnRows[1];   /* [0] 是表头 */
+  assert.doesNotMatch(firstTurnRow.textContent, /—|undefined|NaN/, '轮次行关键列有值（轮序 / 完成时刻 / token / 请求）：' + firstTurnRow.textContent);
+  assert.match(firstTurnRow.children[0].textContent, /^1$/, '首行轮序 = 最近第 1 轮');
+  assert.match(turnRows[3].children[0].textContent, /^3$/, '第三行轮序 = 最近第 3 轮');
+  await clickTab(h.body, '总览');
+  findBody(h.body).querySelectorAll('button').find((x) => x.textContent === '计算分布').dispatch('click');
+  await tick();
+  await feed(h.req.sent.length - 1, byView.percentiles);
+  b = findBody(h.body);
+  assert.ok(b.textContent.includes('速度 t/s') && b.textContent.includes('首字延迟'), '分布表三行（真实 p50Tps / p50Ms 键）');
+  assert.ok(b.textContent.includes('样本不足') || b.textContent.includes('耗时'), '门控未过的指标显「样本不足」而非 0');
+  assert.doesNotMatch(b.textContent, /\[object Object\]|undefined|NaN/);
+  h.ctx.window.__zusageUsageDetail.close();
 });

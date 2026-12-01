@@ -13,10 +13,15 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const cp = require('node:child_process');
+const { pathToFileURL } = require('url');
 const { sliceInject } = require('./helpers/overlay-extract.cjs');
 
 const PY = process.env.PYTHON_E2E || 'python3';
 const ROOT = path.resolve(__dirname, '..');
+/* 宿主页夹具：窗口 URL 与 resourcesPath 必须同盘、带盘符（同 tests/inject-quota-detail.test.cjs 的 FX 写法，
+ * tests/test_fixture_portability.py 守护：不手写无盘符的 file:///…） */
+const FX = process.platform === 'win32' ? path.resolve(path.sep, 'client') : '/client';
+const HOST_PAGE = pathToFileURL(path.join(FX, 'resources', 'app', 'out', 'renderer', 'index.html')).href;
 const ZUSAGE_PY = path.join(ROOT, 'zusage.py');
 const FIXTURE = path.join(__dirname, 'helpers', 'usage_detail_e2e_fixture.py');
 const ROOT_TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-detail-e2e-'));
@@ -76,7 +81,7 @@ function mkEnv({ dbPath, hostEnv, zusage } = {}) {
   };
   vm.createContext(sandbox);
   vm.runInContext(UD_CONSTANTS + '\n' + UD_HANDLERS, sandbox);
-  const target = { isDestroyed: () => false, getURL: () => 'file:///client/resources/app/out/renderer/index.html', id: 7 };
+  const target = { isDestroyed: () => false, getURL: () => HOST_PAGE, id: 7 };
   const send = (req, label) => new Promise((resolve) => {
     const t0 = Date.now();
     pending.set(req.requestId, (d) => {
