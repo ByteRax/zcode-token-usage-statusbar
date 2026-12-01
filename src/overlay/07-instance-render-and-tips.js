@@ -340,7 +340,15 @@
       var raw = statDetailScopeNow();
       if (!raw || typeof raw.sid !== "string" || !raw.sid) return statDetailRemoteEvidence();   // 身份读不到：按统计链同款仲裁，不默认当本地
       if (raw.remoteSessionId && String(raw.remoteSessionId).trim()) return true;
-      return !!(raw.identity && typeof REMOTE_IDENTITY_RE !== "undefined" && REMOTE_IDENTITY_RE.test(raw.identity));
+      if (raw.identity && typeof REMOTE_IDENTITY_RE !== "undefined" && REMOTE_IDENTITY_RE.test(raw.identity)) return true;
+      return statDetailRemoteBound();   // 本地形态：泵若仍把本 pane 绑定在远端（刚从远端切回本地的窗口期），同统计链「绑定与身份不一致即拒」口径
+    }
+    function statDetailRemoteBound() {   // 泵对本地 / 无身份 pane 恒写空串绑定（显式隔离）：空串 = 本地，非空才是远端绑定
+      try {
+        var d2 = (typeof state !== "undefined" && state && state.data) ? state.data : null;
+        var b2 = d2 && d2.scope_bindings;
+        return !!(b2 && typeof b2 === "object" && typeof pid !== "undefined" && pid && b2[pid]);
+      } catch (e) { return true; }
     }
     /* 身份读不到时的远端仲裁（center 规格 §1.2「带工作区身份但不可判定 → 同远端」；与 00 分片 sessionFor 的
      * 无桥回退、02 分片 zuKey 同门控）：只有本窗明确没有任何远端证据（快照 remote_evidence === false）、当前会话行
@@ -351,11 +359,7 @@
       if (!d || d.remote_evidence !== false) return true;
       var cur = d.session;                                   // 快照当前会话行（sess 只是 html(d) 里的局部变量，这里读不到）
       if (cur && cur.remote === true) return true;
-      try {
-        var b = d.scope_bindings || {};
-        if (typeof pid !== "undefined" && pid && b[pid]) return true;   // 泵对本地 / 无身份 pane 恒写空串绑定（显式隔离）：空串 = 本地，非空才是远端绑定
-      } catch (e) { return true; }
-      return false;
+      return statDetailRemoteBound();
     }
     function statDetailBtn(kind) {
       if (typeof mobileMode !== "undefined" && mobileMode) return "";

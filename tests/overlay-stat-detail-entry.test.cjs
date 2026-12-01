@@ -241,7 +241,7 @@ test('S4 桥的 getScope 抛异常或返回非对象：四卡照常渲染、入�
   }
 });
 
-test('S2/S6 泵对本地 pane 写的「显式本地绑定」是空串：不算远端，入口可用；非空绑定才算远端', () => {
+test('S2/S6 泵对本地 pane 写的「显式本地绑定」是空串：不算远端，入口可用；非空绑定才算远端（身份可读的本地形态同样复查）', () => {
   const mk = (data) => mkCtx({ state: { data }, ctx: c => { c.api = { getScope: () => null }; c.pid = 'p1'; } });
   /* 生产形态：泵对本地 / 无身份 pane 恒写 bindings[pid]=""（显式隔离）。第 2 轮审查前的实现查「键存在」，
    * 会让草稿会话窗格与无桥客户端的纯本地用户入口全变禁用态 */
@@ -251,4 +251,10 @@ test('S2/S6 泵对本地 pane 写的「显式本地绑定」是空串：不算�
   /* 当前会话行的远端标记读快照 session.remote（sess 只是 html(d) 里的局部变量，这里读不到） */
   assert.equal(entryDisabled(mk({ remote_evidence: false, session: { sid: 's1', remote: true } })), true, '快照当前会话行标远端 → 禁用');
   assert.equal(entryDisabled(mk({ remote_evidence: false, session: { sid: 's1' } })), false, '当前会话行本地 → 可用');
+  /* 身份可读且为本地形态，但泵仍把本 pane 绑定在远端（刚从远端切回本地的窗口期）：同统计链口径按远端处理 */
+  const localIdentity = (data) => mkCtx({ state: { data }, ctx: c => { c.pid = 'p1'; } });   // 缺省 api.getScope 返回本地身份
+  assert.equal(entryDisabled(localIdentity({ remote_evidence: false, scope_bindings: {} })), false, '本地身份 + 无绑定 → 可用');
+  assert.equal(entryDisabled(localIdentity({ remote_evidence: false, scope_bindings: { p1: '' } })), false, '本地身份 + 空串绑定 → 可用');
+  assert.equal(entryDisabled(localIdentity({ remote_evidence: false, scope_bindings: { p1: 'ssh:h' } })), true, '本地身份 + 泵仍绑定远端 → 禁用（同统计链口径）');
+  assert.equal(entryDisabled(localIdentity({ remote_evidence: false, scope_bindings: { other: 'ssh:h' } })), false, '别的 pane 的绑定不影响');
 });
