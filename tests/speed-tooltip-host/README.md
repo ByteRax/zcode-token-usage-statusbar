@@ -33,6 +33,10 @@ app 路径参数自启完整 ZCode**（打包应用不走 default_app）——�
 必须 npm 装 stock Electron + `app.setPath('userData', …)` 隔离 profile（勿触碰用户真实
 userData）。
 
+## 独立打开（UI Lab 舞台 / 视觉回归）
+
+本页也能不经 Electron harness 直接用 `file://` 打开：浮层加载器里的占位符没被 `main.cjs` 替换时，从 `?ov=<绝对 file URL>` 取 overlay.js（缺省回落到仓库根的 `overlay.js`），并按生产顺序先注入仓库根的 `turn-stats.js`。`docs/ui/ui-lab.html` 的舞台与 `scripts/ui_visual_accept.cjs` 都走这条路径；harness 路径不变（占位符被整体替换时什么都不多做）。页尾还有一个只认 `zuLab: 1` 消息的桥，供 UI Lab 外壳跨源控制主题 / 字号 / 帧 / 浮层——合成事件，只供人眼预览。
+
 ## 核心技巧（踩坑沉淀）
 
 ### 1. 生产原文切片装配，而非复刻

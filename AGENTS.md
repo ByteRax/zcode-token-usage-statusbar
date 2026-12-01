@@ -17,7 +17,7 @@
 |---|---|
 | `quota-client.cjs`、`src/quota/*.cjs`、`scripts/build_quota.py`、`model-puller.cjs`、`src/puller/*.cjs`、`scripts/build_puller.py`、额度 chip / ⚙ 额度源面板、`zusage.py` SCNet 估算段、`tests/quota-*` | [.zcode/rules/quota.md](.zcode/rules/quota.md) |
 | `overlay.js`、`src/overlay/*.js`、`scripts/build_overlay.py`、`turn-stats.js`、浮层 UI / tooltip / 展示口径 | [.zcode/rules/overlay-ui.md](.zcode/rules/overlay-ui.md) |
-| `src/overlay/00-ui-*.js`、`scripts/check_ui_consistency.py`、`scripts/ui_consistency_baseline.json`、`specs/ui-design-system.md` | [.zcode/rules/overlay-ui.md](.zcode/rules/overlay-ui.md)（并读 [specs/ui-design-system.md](specs/ui-design-system.md)） |
+| `src/overlay/00-ui-*.js`、`scripts/check_ui_consistency.py`、`scripts/ui_consistency_baseline.json`、`specs/ui-design-system.md`、`scripts/ui_lab_build.py`、`scripts/ui_visual_accept.cjs`、`docs/ui/`、`tests/speed-tooltip-host/host.html` | [.zcode/rules/overlay-ui.md](.zcode/rules/overlay-ui.md)（并读 [specs/ui-design-system.md](specs/ui-design-system.md) 与 [docs/ui/DESIGN.md](docs/ui/DESIGN.md)） |
 | 安装 / 注入 / hooks / 更新器 / 发布链 / 运行目录部署 | [.zcode/rules/install-release.md](.zcode/rules/install-release.md) |
 | `renderer_bridge.py`、窗口分栏归属、远端路由 | [.zcode/rules/bridge-remote.md](.zcode/rules/bridge-remote.md) |
 | `tests/` 新增或修改测试、实机验收方法 | [.zcode/rules/tests.md](.zcode/rules/tests.md) |
@@ -225,6 +225,7 @@ python3 scripts/build_puller.py --check
 python3 scripts/build_sysmon.py --check
 python3 sync_plugin.py --check
 python3 -B scripts/check_ui_consistency.py --check   # UI 一致性静态棘轮（specs/ui-design-system.md §7），对照 scripts/ui_consistency_baseline.json
+python3 -B scripts/ui_lab_build.py --check            # UI Lab 生成物同源校验（specs/ui-design-system.md §13）：改了被 Lab 加载的文件就先去掉 --check 重新生成
 python3 -B scripts/check_all.py   # 上面全部的一键跑法：两套测试并行，汇总失败用例名，带进程树内存看门狗
 ```
 

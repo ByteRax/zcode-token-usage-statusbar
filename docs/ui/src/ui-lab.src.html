@@ -1,0 +1,153 @@
+<!doctype html>
+<!-- UI Lab 外壳源文件（手写）。docs/ui/ui-lab.html 由 scripts/ui_lab_build.py 生成：把下面三个占位符换成
+     QA 宿主复刻页的全部 style、生产文件指纹与合成数据帧、画廊脚本。不要直接打开本文件（占位符没有内容）。
+     本文件与生成物都不进任何分发清单。 -->
+<html lang="zh-CN" class="dark theme-zai-dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZCodeBox UI Lab（开发预览 · 不进分发）</title>
+<style>
+  :root { color-scheme: dark light; }
+  html, body { margin: 0; font: 13px/1.5 ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  body { background: #14161a; color: #e6e8ec; }
+  html.theme-zai-light body, html:not(.dark):not(.theme-zai-dark) body { background: #f4f5f7; color: #1c212b; }
+  .lab-bar { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 10px 16px; background: rgba(20, 22, 26, .92); backdrop-filter: blur(6px); border-bottom: 1px solid rgba(255, 255, 255, .08); }
+  html.theme-zai-light .lab-bar, html:not(.dark):not(.theme-zai-dark) .lab-bar { background: rgba(244, 245, 247, .92); border-bottom-color: rgba(0, 0, 0, .08); }
+  .lab-bar h1 { font-size: 15px; margin: 0 12px 0 0; white-space: nowrap; }
+  .lab-ctl { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .lab-ctl select, .lab-ctl input, .lab-ctl button { font: inherit; padding: 2px 6px; border-radius: 6px; border: 1px solid rgba(128, 128, 128, .45); background: transparent; color: inherit; }
+  .lab-meta { flex-basis: 100%; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; opacity: .82; word-break: break-all; }
+  .lab-meta b { font-weight: 600; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 16px; }
+  .lab-card { border: 1px solid rgba(128, 128, 128, .35); border-radius: 10px; padding: 12px; }
+  .lab-card h2 { font-size: 14px; margin: 0 0 4px; }
+  .lab-card p { margin: 0 0 10px; opacity: .8; }
+  #stage { display: block; width: 800px; max-width: 100%; height: 820px; margin: 0 auto; border: 1px solid rgba(128, 128, 128, .45); border-radius: 8px; background: #101216; }
+  #gallery { display: block; width: 100%; height: 1500px; border: 0; }
+  .lab-note { font-size: 12px; opacity: .75; }
+</style>
+</head>
+<body>
+<header class="lab-bar">
+  <h1>ZCodeBox UI Lab</h1>
+  <label class="lab-ctl">主题 <select id="c-theme">
+    <option value="dark">深色（zai-dark，真机默认）</option><option value="light">浅色（zai-light）</option>
+    <option value="classic-dark">经典深色</option><option value="classic-light">经典浅色</option></select></label>
+  <label class="lab-ctl">语言 <select id="c-lang"><option value="zh">中文</option><option value="en">English</option></select></label>
+  <label class="lab-ctl">形态 <select id="c-density"><option value="">默认</option><option value="compact">精简</option><option value="pill">药丸</option></select></label>
+  <label class="lab-ctl">宽度 <select id="c-width"><option value="360">360</option><option value="680">680</option><option value="800" selected>800</option><option value="1280">1280</option><option value="custom">自定义</option></select>
+    <input id="c-width-custom" type="number" min="280" max="2400" step="10" value="1000" size="5" disabled></label>
+  <label class="lab-ctl">字号 <input id="c-font" type="range" min="12" max="20" step="1" value="14"><span id="c-font-val">14</span>px</label>
+  <label class="lab-ctl">状态 <select id="c-state">
+    <option value="loading">加载中（不推帧）</option><option value="normal" selected>正常</option><option value="empty">空（新会话）</option>
+    <option value="long">长值（亿级 / 超长标题）</option><option value="error">查询失败</option></select></label>
+  <label class="lab-ctl">浮层 <select id="c-surface">
+    <option value="none">无</option><option value="stat">统计卡（悬停）</option><option value="speed">速度 V3 整卡（悬停）</option>
+    <option value="sub">子代理面板</option><option value="contact">「联系我」遮罩</option>
+    <optgroup label="设置分区">
+      <option value="settings:display">设置 · 状态条显示</option><option value="settings:general">设置 · 通用</option>
+      <option value="settings:rotator">设置 · 状态轮播</option><option value="settings:enhance-provider">设置 · 提示词增强</option>
+      <option value="settings:stats">设置 · 回答统计</option><option value="settings:quota">设置 · 套餐额度</option>
+      <option value="settings:quotaDetail">设置 · 套餐额度详情</option><option value="settings:resmon">设置 · 资源与性能中心</option>
+      <option value="settings:update">设置 · 插件更新</option><option value="settings:mobile">设置 · 移动端远程控制</option>
+      <option value="settings:about">设置 · 关于数据</option></optgroup></select></label>
+  <button id="c-reload" type="button">重新挂载</button>
+  <div class="lab-meta" id="meta"></div>
+</header>
+<main>
+  <section class="lab-card">
+    <h2>舞台：真实 <code>overlay.js</code> 注入 QA 宿主复刻页</h2>
+    <p>下面这块是 <code>tests/speed-tooltip-host/host.html</code>（按宿主源码复刻的 composer）加载仓库根 <code>overlay.js</code> 后的真实渲染；数据是生成器用真实查询链路在合成用量库上取的帧，每 2 秒重推一次。这里的「打开浮层」用合成事件，只供人眼预览；验收证据走 <code>scripts/ui_visual_accept.cjs</code> 的真实指针事件。</p>
+    <iframe id="stage" title="UI Lab 舞台"></iframe>
+  </section>
+  <section class="lab-card">
+    <h2>Token / 图标 / 原语 / 格式化：直接加载生产分片</h2>
+    <p>下面这块把 <code>src/overlay/00-ui-a/b/c</code> 三个分片当普通脚本加载（它们在产物里是 IIFE 内部的片段，顶层只有 var 与 function），所以表里每一项都是生产注册表当前值，不是手抄；主题与字号跟随上面的选择。</p>
+    <iframe id="gallery" title="UI Lab 组件画廊"></iframe>
+  </section>
+  <p class="lab-note">规格与维护方法见 <code>docs/ui/DESIGN.md</code>；生成与校验：<code>python3 -B scripts/ui_lab_build.py [--check]</code>。</p>
+</main>
+<script type="text/plain" id="host-styles"><!--@HOST_STYLES--></script>
+<script>/*@ZU_LAB*/</script>
+<script>
+'use strict';
+(function () {
+  var LAB = window.ZU_LAB || { sources: {}, frames: {}, fixed_now_ms: 0 };
+  var $ = function (id) { return document.getElementById(id); };
+  var state = { theme: 'dark', lang: 'zh', density: '', width: 800, font: 14, stateName: 'normal', surface: 'none', mounted: false };
+  var stage = $('stage'), gallery = $('gallery');
+  var short = function (rel) { return (LAB.sources[rel] || '').slice(0, 12) || '（缺）'; };
+  var overlayUrl = new URL('../../overlay.js', location.href).href;
+  var shardUrl = function (n) { return new URL('../../src/overlay/' + n, location.href).href; };
+
+  function renderMeta() {
+    $('meta').innerHTML = '<b>被加载的生产文件（SHA-256 前 12 位）</b> overlay.js ' + short('overlay.js') +
+      ' · 00-ui-a ' + short('src/overlay/00-ui-a-tokens-and-icons.js') + ' · 00-ui-b ' + short('src/overlay/00-ui-b-primitives.js') +
+      ' · 00-ui-c ' + short('src/overlay/00-ui-c-formatters.js') + ' · host.html ' + short('tests/speed-tooltip-host/host.html') +
+      '<br>数据帧：合成用量库 · 时钟冻结在 ' + new Date(LAB.fixed_now_ms).toISOString() + ' · 当前状态 ' + state.stateName +
+      ' · 语言 ' + state.lang + ' · 形态 ' + (state.density || '默认') + ' · 宽度 ' + state.width + ' · 字号 ' + state.font +
+      ' · 舞台 ' + (state.mounted ? '已挂载' : '未挂载');
+  }
+
+  /* ---------- 画廊：同源 srcdoc（宿主主题变量 + 生产分片脚本） ---------- */
+  function galleryDoc() {
+    var hostCss = $('host-styles').textContent;
+    var cls = state.theme === 'dark' ? 'dark theme-zai-dark' : state.theme === 'light' ? 'theme-zai-light' : state.theme === 'classic-dark' ? 'dark' : '';
+    return '<!doctype html><html class="' + cls + '" style="--ui-font-size:' + state.font + 'px"><head><meta charset="utf-8"><style>' + hostCss + '</style>' +
+      '<style>body{display:block!important;min-height:0!important;padding:16px!important;background:var(--color-background,#161616);color:var(--color-foreground,#f5f5f5);overflow:auto!important}' +
+      '.g h3{font-size:13px;margin:14px 0 6px;opacity:.75}.g table{border-collapse:collapse;margin:2px 0 8px}.g td,.g th{padding:3px 10px 3px 0;text-align:left;font:12px/1.5 ui-monospace,Menlo,monospace;vertical-align:middle}.g th{opacity:.6;font-weight:500}' +
+      '.g .sw{display:inline-block;width:44px;height:16px;border-radius:4px;border:1px solid rgba(128,128,128,.5);vertical-align:middle}.g .ico{display:inline-flex;width:28px;height:28px;align-items:center;justify-content:center}' +
+      '.g .ico-grid{display:grid;grid-template-columns:repeat(10,72px);gap:6px}.g .ico-cell{text-align:center;font:10px/1.3 ui-monospace,monospace;opacity:.85}.g .ico-cell svg{display:block;margin:0 auto 2px}' +
+      '.g .box{display:inline-block;width:72px;height:28px;margin-right:6px;vertical-align:middle;background:var(--color-card,#2b2b2b)}.g .bar{display:inline-block;height:10px;background:var(--color-brand,#57c7ff);vertical-align:middle}' +
+      '.g .rt-row{display:flex;gap:12px;margin:4px 0;align-items:flex-start}.g .qseg{display:inline-block;padding:1px 8px;margin-right:2px;border:1px solid var(--color-border,#ffffff1a)}</style></head><body>' +
+      '<div class="g" id="root"><h3>加载中…</h3></div>' +
+      '<script src="' + shardUrl('00-ui-a-tokens-and-icons.js') + '"><\/script><script src="' + shardUrl('00-ui-b-primitives.js') + '"><\/script>' +
+      '<script src="' + shardUrl('00-ui-c-formatters.js') + '"><\/script><script>' + GALLERY_JS + '\nZU_LAB_GALLERY();<\/script></body></html>';
+  }
+  var GALLERY_JS = /*@GALLERY_JS*/;
+  function renderGallery() { gallery.srcdoc = galleryDoc(); }
+
+  /* ---------- 舞台：host.html?ov=… ---------- */
+  function stageSrc() { return '../../tests/speed-tooltip-host/host.html?ov=' + encodeURIComponent(overlayUrl); }
+  function post(msg) { var w = stage.contentWindow; if (w) w.postMessage(Object.assign({ zuLab: 1 }, msg), '*'); }
+  function applyStage() {
+    post({ cmd: 'theme', name: state.theme }); post({ cmd: 'font', px: state.font });
+    if (state.stateName !== 'loading') post({ cmd: 'frame', frame: LAB.frames[state.stateName] });
+    if (state.surface !== 'none') { var p = state.surface.split(':'); post({ cmd: 'open', surface: p[0], section: p[1], index: 1 }); }
+  }
+  function reloadStage() { state.mounted = false; stage.src = stageSrc(); renderMeta(); }
+  var timer = null;
+  function startKeepalive() { clearInterval(timer); timer = setInterval(function () { if (state.mounted && state.stateName !== 'loading') post({ cmd: 'frame', frame: LAB.frames[state.stateName] }); }, 2000); }
+  window.addEventListener('message', function (ev) {
+    var d = ev.data;
+    if (!d || d.zuLab !== 1) return;
+    if (d.cmd === 'pong') {
+      var was = state.mounted; state.mounted = !!d.mounted;
+      if (state.mounted && !was) applyStage();
+      renderMeta();
+    }
+  });
+  setInterval(function () { if (stage.contentWindow) post({ cmd: 'ping' }); }, 700);
+
+  /* ---------- 控件 ---------- */
+  function persistAndReload() {
+    try { localStorage.setItem('zusage3.lang', state.lang); if (state.density) localStorage.setItem('zusage3.theme', state.density); else localStorage.removeItem('zusage3.theme'); } catch (e) { }
+    reloadStage();
+  }
+  $('c-theme').onchange = function () { state.theme = this.value; document.documentElement.className = state.theme === 'dark' ? 'dark theme-zai-dark' : state.theme === 'light' ? 'theme-zai-light' : state.theme === 'classic-dark' ? 'dark' : ''; post({ cmd: 'theme', name: state.theme }); renderGallery(); renderMeta(); };
+  $('c-lang').onchange = function () { state.lang = this.value; persistAndReload(); };
+  $('c-density').onchange = function () { state.density = this.value; persistAndReload(); };
+  $('c-width').onchange = function () { var v = this.value; $('c-width-custom').disabled = v !== 'custom'; state.width = v === 'custom' ? Number($('c-width-custom').value) : Number(v); stage.style.width = state.width + 'px'; renderMeta(); };
+  $('c-width-custom').oninput = function () { state.width = Math.max(280, Math.min(2400, Number(this.value) || 800)); stage.style.width = state.width + 'px'; renderMeta(); };
+  $('c-font').oninput = function () { state.font = Number(this.value); $('c-font-val').textContent = String(state.font); document.documentElement.style.setProperty('--ui-font-size', state.font + 'px'); post({ cmd: 'font', px: state.font }); renderGallery(); renderMeta(); };
+  $('c-state').onchange = function () { state.stateName = this.value; if (state.stateName === 'loading') { reloadStage(); } else { post({ cmd: 'frame', frame: LAB.frames[state.stateName] }); } renderMeta(); };
+  $('c-surface').onchange = function () { state.surface = this.value; if (state.surface === 'none') post({ cmd: 'close' }); else { var p = state.surface.split(':'); post({ cmd: 'open', surface: p[0], section: p[1], index: 1 }); } renderMeta(); };
+  $('c-reload').onclick = reloadStage;
+
+  try { var savedLang = localStorage.getItem('zusage3.lang'); if (savedLang === 'en' || savedLang === 'zh') { state.lang = savedLang; $('c-lang').value = savedLang; } var savedDen = localStorage.getItem('zusage3.theme'); if (savedDen === 'compact' || savedDen === 'pill') { state.density = savedDen; $('c-density').value = savedDen; } } catch (e) { }
+  renderMeta(); renderGallery(); reloadStage(); startKeepalive();
+})();
+</script>
+</body>
+</html>

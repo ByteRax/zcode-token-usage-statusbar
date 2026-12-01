@@ -100,6 +100,8 @@ python3 sync_plugin.py --check
 
 真实 CLI 沙箱测试、交互演示与覆盖边界见 [tests/README.md](../tests/README.md)。Windows 收尾的隔离测试不等于 Windows 实机验收；手动执行钩子成功也不等于自然 SessionStart 已触发。
 
+改桌面界面时的设计系统入口（Token、原语、改 UI 流程、UI Lab 开发预览与视觉回归脚本）见 [docs/ui/DESIGN.md](ui/DESIGN.md)。
+
 ## 双远程同步
 
 主仓库是 GitHub 的 ByteRax fork；GitCode（`tanranran/zcode-token-usage-statusbar`）是国内镜像。`fork` 远程配置了两条 push URL，`git push fork` 的任意 refspec（分支、tag、渠道分支）都会依次推送 GitHub 与 GitCode；`git fetch fork` 仍只读 GitHub。

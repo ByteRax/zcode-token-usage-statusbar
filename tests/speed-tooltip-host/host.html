@@ -420,8 +420,21 @@ window.__zuSetTheme = function (name) {
   return true;
 };
 </script>
-<!-- 真实注入：运行目录 overlay.js 原文（main.cjs 将 __OVERLAY_URL__ 替换为绝对 file:// URL） -->
-<script src="__OVERLAY_URL__"></script>
+<!-- 真实注入：overlay.js 原文。Electron harness（main.cjs 等）把下面这个占位符整体替换成绝对 file:// URL；
+     独立打开（docs/ui/ui-lab.html 的舞台、scripts/ui_visual_accept.cjs）时占位符原样留着，就从 ?ov= 取，缺省回落到仓库根的
+     overlay.js，并按生产顺序先注入仓库根的 turn-stats.js（统计内核：生产里先于浮层加载，没有它状态条会少掉依赖
+     ZUsageTurnStats 的格子）。用 document.write 保持同步加载：后面「live 泵帧包装层」要立刻取到 window.__zusageUpdate。 -->
+<script>
+(function () {
+  var url = "__OVERLAY_URL__";
+  if (url === "__OVERLAY_" + "URL__") {
+    var m = /[?&]ov=([^&]+)/.exec(location.search);
+    url = m ? decodeURIComponent(m[1]) : new URL('../../overlay.js', location.href).href;
+    document.write('<script src="' + new URL('../../turn-stats.js', location.href).href + '"><\/script>');
+  }
+  document.write('<script src="' + url + '"><\/script>');
+})();
+</script>
 <script>
 'use strict';
 /* ===== V3 装配层（v384，替代旧 SPD_V2 块切片） =====
@@ -1503,6 +1516,62 @@ window.__zuGeometryChecks = function () {
   }
   return out;
 };
+</script>
+<!-- UI Lab 桥（docs/ui/ui-lab.html → 本页 iframe，跨源只能 postMessage）：只做「把外壳的选择落到位」，
+     不含任何界面实现；帧由外壳每 2 秒重推一次（生产泵语义），打开 / 关闭浮层用的是合成事件，所以只供人眼预览，
+     不是验收证据（验收走 scripts/ui_visual_accept.cjs 的真实指针事件）。Electron harness 不发这些消息，桥不会被触发。 -->
+<script>
+(function () {
+  var post = function (msg) { if (window.parent && window.parent !== window) window.parent.postMessage(Object.assign({ zuLab: 1 }, msg), '*'); };
+  var hover = function (el) {
+    if (!el) return false;
+    var r = el.getBoundingClientRect();
+    var base = { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, view: window };
+    el.dispatchEvent(new PointerEvent('pointerover', base));
+    el.dispatchEvent(new PointerEvent('pointerenter', Object.assign({}, base, { bubbles: false })));
+    el.dispatchEvent(new MouseEvent('mouseover', base));
+    el.dispatchEvent(new MouseEvent('mouseenter', Object.assign({}, base, { bubbles: false })));
+    el.dispatchEvent(new PointerEvent('pointermove', base));
+    el.dispatchEvent(new MouseEvent('mousemove', base));
+    return true;
+  };
+  var cell = function (i) { return document.querySelectorAll('.zusage-root .zu-main .it:not(.sep)')[i]; };
+  var closeAll = function () {
+    ['Escape'].forEach(function (k) { document.dispatchEvent(new KeyboardEvent('keydown', { key: k, code: k, bubbles: true })); });
+    document.querySelectorAll('.zu-settings-close, .zu-sub-pop button[aria-label], .zu-mp-close').forEach(function (b) { b.click(); });
+  };
+  window.addEventListener('message', function (ev) {
+    var d = ev.data;
+    if (!d || d.zuLab !== 1 || typeof d.cmd !== 'string') return;
+    try {
+      if (d.cmd === 'ping') {
+        var root = document.querySelector('.zusage-root');
+        var rb = root ? root.getBoundingClientRect() : null;
+        post({ cmd: 'pong', mounted: !!(rb && rb.width > 0), gen: window.__zusageGen || 0,
+          version: (function () { var s = document.querySelector('style.zu-ui-style'); return s ? s.textContent.length : -1; })() });
+      } else if (d.cmd === 'theme' && window.__zuSetTheme) {
+        window.__zuSetTheme(d.name);
+      } else if (d.cmd === 'font') {
+        document.documentElement.style.setProperty('--ui-font-size', String(d.px) + 'px');
+      } else if (d.cmd === 'frame' && d.frame && typeof d.frame === 'object') {
+        window.__zusageUpdate(d.frame);           /* 经本页包装层：live 模式直通原生入口 */
+      } else if (d.cmd === 'open') {
+        closeAll();
+        var ok = false;
+        if (d.surface === 'settings') { var g = document.querySelector('.zusage-root button.zu-gear'); if (g) { g.click(); ok = true; }
+          if (ok && d.section) { var n = document.querySelector('.zu-settings .zu-navitem[data-sec="' + String(d.section).replace(/[^a-zA-Z-]/g, '') + '"]'); if (n) n.click(); } }
+        else if (d.surface === 'sub') { var sub = document.querySelector('.zusage-root .zu-main .zu-sub'); if (sub) { sub.click(); ok = true; } }
+        else if (d.surface === 'contact') { var c = document.querySelector('.zusage-root button.zu-gear'); if (c) { c.click(); }
+          setTimeout(function () { var b = document.querySelector('.zu-settings-contact'); if (b) b.click(); }, 150); ok = true; }
+        else if (d.surface === 'stat') { ok = hover(cell(d.index || 1)); }
+        else if (d.surface === 'speed') { var sp = document.querySelector('.zusage-root .zu-main .it.zu-speed'); ok = hover(sp); }
+        post({ cmd: 'opened', surface: d.surface, ok: ok });
+      } else if (d.cmd === 'close') {
+        closeAll();
+      }
+    } catch (e) { post({ cmd: 'error', message: String(e && e.message || e) }); }
+  });
+})();
 </script>
 </body>
 </html>
