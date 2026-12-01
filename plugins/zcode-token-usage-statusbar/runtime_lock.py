@@ -385,7 +385,7 @@ def stable_managed_python(environ=None, executable=None, sys_platform=None):
     release_root = os.path.dirname(os.path.dirname(entry))   # <…>/preinstalled-tools/<release>
     exe_abs = os.path.abspath(executable)
     try:
-        # Windows 的 ntpath.commonpath 保留首参大小写（C:\Foo vs c:oo 视为不同前缀），
+        # Windows 的 ntpath.commonpath 保留首参大小写（C:\Foo vs c:\foo 视为不同前缀），
         # env 给的 PATH[0] casing 与 GetModuleFileName 的盘上 casing 可能不同 → 两侧先 normcase
         if os.path.normcase(os.path.commonpath([exe_abs, release_root])) != os.path.normcase(release_root):
             return None
