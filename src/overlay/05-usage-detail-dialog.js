@@ -138,12 +138,15 @@
   /* ---------- 每页签独立六态状态 ---------- */
   function zuUdTabInit(view) {
     var sorts = ZU_UD_SORTS[view] || [];
-    return {
+    var t = {
       view: view, st: "loading", reason: null, warnings: [], items: [],
       nextCursor: null, stack: [], totalCount: null, asOfMs: null,
       coverage: null, meta: null, rangeTotal: null,
-      q: "", sort: sorts[0] || "", range: "7d", customFrom: null, customTo: null, loading: false
+      q: "", sort: sorts[0] || "", range: "7d", customFrom: null, customTo: null, loading: false,
+      fromMs: null, toMs: null
     };
+    zuUdResolveRange(t);                                       /* F1①：打开时解析一次并冻结时间窗 */
+    return t;
   }
   function zuUdTabsReset() {
     var defs = zuUdViews(), o = {}, i;
@@ -169,13 +172,18 @@
       turnEndedMs: (k === "turn" && zuUdIsMs(s.turnEndedMs)) ? s.turnEndedMs : null
     };
   }
-  function zuUdRangeMs(t) {
+  /* 解析时间范围并冻结进页签状态（Review F1①）：只在页签初始化 / 用户改范围时求值一次 Date.now()，
+   * 之后 filters 每次读同一窗口——页缓存键（含 fromMs/toMs 规范串）在翻页期间恒定，上一页才能命中缓存 */
+  function zuUdResolveRange(t) {
     if (t.range === "custom" && zuUdIsMs(t.customFrom) && zuUdIsMs(t.customTo) && t.customFrom < t.customTo) {
-      return { fromMs: t.customFrom, toMs: t.customTo };
+      t.fromMs = t.customFrom;
+      t.toMs = t.customTo;
+      return;
     }
     var days = t.range === "30d" ? 30 : (t.range === "90d" ? 90 : 7);
     var to = Date.now();
-    return { fromMs: to - days * 86400000, toMs: to };
+    t.toMs = to;
+    t.fromMs = to - days * 86400000;
   }
   /* 预期 scopeKey：主进程冷接线 usageDetailScopeKey 同款确定格式（local:<kind>:<sid|directory|>），
    * 渲染端本地计算、逐回包严格相等校验（usage-detail-query.md §1.2「渲染端不匹配即丢弃」） */
@@ -188,7 +196,7 @@
     var scoped = zuUdKind === "turn" || zuUdKind === "session";   /* turn/session 忽略时间范围（范围控件隐藏） */
     /* sort 只在 core 白名单内发送（overview 白名单为空 → 空串缺席，zuUdBuildRequest 才不拒） */
     var f = { fromMs: null, toMs: null, q: "", model: "", sort: (ZU_UD_SORTS[view] || []).indexOf(t.sort) >= 0 ? t.sort : "" };
-    if (!scoped) { var r = zuUdRangeMs(t); f.fromMs = r.fromMs; f.toMs = r.toMs; }
+    if (!scoped) { f.fromMs = t.fromMs; f.toMs = t.toMs; }       /* F1①：读冻结窗口，翻页期间缓存键恒定 */
     if (view === "requests" || view === "models") f.q = zuUdTrim(t.q, 120);
     return f;
   }
@@ -224,7 +232,8 @@
     t.rangeTotal = data && typeof data.total === "number" && isFinite(data.total) ? data.total : null;
     var fresh = data && Array.isArray(data.items) ? data.items : [];
     t.items = append ? t.items.concat(fresh) : fresh;
-    if (!append) { t.stack = []; }
+    /* F1②：边界栈不在这里清——只由页控制器（zuUdPage/applyFilters/下钻）与「回到首页」锚定维护，
+     * 否则回退一页后 Prev 永久禁用 */
     if (sentSeq !== undefined) t.seq = sentSeq;
     if (zuUdOpen) zuUdRender();
   }
@@ -244,7 +253,11 @@
     var seq = zuUdSess.current();
     t.loading = true;
     var hit = (!append && !onOpen) ? zuUdCacheGet(view, filters, cursor) : null;
-    if (hit) { zuUdAdopt(view, hit, false, seq); return; }
+    if (hit) {
+      if (cursor == null) t.stack = [null];                      /* F1②：缓存回首页同样锚定边界栈 */
+      zuUdAdopt(view, hit, false, seq);
+      return;
+    }
     if (zuUdOpen) zuUdRender();
     var req = null;
     try {
@@ -281,6 +294,7 @@
       var d = env.data;
       zuUdCachePut(view, filters, cursor, d);
       zuUdAdopt(view, d, append, seq);
+      if (!append && cursor == null) t.stack = [null];           /* F1②：仅回首页（cursor==null）时锚定边界栈 */
     };
     try {
       myRid = pluginRequest("usage-detail-" + view, req, settle);
@@ -552,7 +566,7 @@
       }
       rsel.value = t.range;
       rsel.addEventListener("change", function () {
-        zuUdApplyFilters(function (tt) { tt.range = rsel.value; });
+        zuUdApplyFilters(function (tt) { tt.range = rsel.value; zuUdResolveRange(tt); });   /* F1①：改范围才重解时间窗 */
         if (rsel.value === "custom") zuUdRender();
       });
       fbar.appendChild(rsel);
@@ -567,6 +581,7 @@
             if (isFinite(v)) {
               if (isFrom) tt.customFrom = v; else tt.customTo = Date.parse(inp.value) + 86400000;   /* 半开：截至次日零点 */
             }
+            zuUdResolveRange(tt);                                 /* F1①：自定义日期变更即重解并冻结 */
           });
         };
         from.addEventListener("change", function () { df(from, true); });
@@ -1036,21 +1051,36 @@
   function zuUdSwitchTab(view) {
     if (!zuUdOpen || view === zuUdTab) return;
     if (zuUdViews().indexOf(view) < 0) return;
+    if (zuUdDebounce) { try { clearTimeout(zuUdDebounce); } catch (eD) { } zuUdDebounce = 0; }   /* F3：切页签取消在途去抖 */
     zuUdTab = view;
     zuUdTurns = null;                                        /* 切页签拒旧：展开态一并作废 */
     zuUdSess.next();
-    if (view === "cost" && !zuUdCostOn()) {
-      var t = zuUdTabState("cost");
-      t.loading = false;
-      t.st = "unavailable";
-      t.reason = "cost_off";
-      t.warnings = [];
-      t.items = [];
-      zuUdRender();
-      return;                                                 /* 费用关：零请求（fail-closed） */
+    if (view === "cost") {
+      var tc = zuUdTabState("cost");
+      if (!zuUdCostOn()) {
+        tc.loading = false;
+        tc.st = "unavailable";
+        tc.reason = "cost_off";
+        tc.warnings = [];
+        tc.items = [];
+        tc.stack = [null];
+        tc.nextCursor = null;
+        tc.loading = false;
+        zuUdRender();
+        return;                                               /* 费用关：零请求（fail-closed） */
+      }
+      if (tc.reason === "cost_off") {                         /* F4：费用重开——清旧壳转可取态，本次切换即重取 */
+        tc.st = "loading";
+        tc.reason = null;
+        tc.warnings = [];
+        tc.items = [];
+        tc.stack = [null];
+        tc.nextCursor = null;
+        tc.loading = false;
+      }
     }
     var t2 = zuUdTabState(view);
-    if (t2.st === "loading" && !t2.items.length) zuUdFetch(view, null, false);
+    if (!t2.loading && t2.st === "loading" && !t2.items.length) zuUdFetch(view, null, false);   /* 在途不重发 */
     else zuUdRender();
   }
   function zuUdApplyFilters(mut) {
@@ -1066,9 +1096,11 @@
   function zuUdOnSearch(v) {
     var t = zuUdTabState(zuUdTab);
     t.q = typeof v === "string" ? v : "";
+    var view = zuUdTab;
     if (zuUdDebounce) { try { clearTimeout(zuUdDebounce); } catch (e) { } }
     zuUdDebounce = setTimeout(function () {                    /* 300ms 渲染端去抖，仅打开期间存在（关闭即清） */
       zuUdDebounce = 0;
+      if (!zuUdOpen || view !== zuUdTab) return;               /* F3：去抖句柄与页签绑定，切页签不串扰 */
       zuUdApplyFilters(function (tt) { tt.q = t.q; });
     }, 300);
     zuUdUnref(zuUdDebounce);

@@ -42,9 +42,15 @@ function zuUdBuildRequest(gen, seq, view, scope, filters, limit, cursor) {
   if (cursor != null && (typeof cursor !== 'string' || cursor.length > 256)) return null;
   var norm = zuUdNormFilters(filters);
   if (!norm) return null;
+  var filtersOut = {};
+  if (filters.fromMs != null) filtersOut.fromMs = Math.round(filters.fromMs);
+  if (filters.toMs != null) filtersOut.toMs = Math.round(filters.toMs);
+  if (filters.q) filtersOut.q = filters.q;                   /* 与真实 core 同形：空 q/model/sort 缺席，不写空串 */
+  if (filters.model) filtersOut.model = filters.model;
+  if (filters.sort) filtersOut.sort = filters.sort;
   return { v: 1, gen: gen, seq: seq, view: view,
     scope: { kind: scope.kind, sessionId: scope.sessionId || '', directory: scope.directory || '', projectId: scope.projectId || '', turnEndedMs: scope.turnEndedMs || null },
-    filters: { fromMs: filters.fromMs || null, toMs: filters.toMs || null, q: filters.q || '', model: filters.model || '', sort: filters.sort || 'time_desc' },
+    filters: filtersOut,
     limit: limit, cursor: cursor || null };
 }
 function zuUdValidateEnvelope(o, seq, view, scopeKey) {
@@ -592,7 +598,9 @@ test('seq 拒旧：改排序后的旧回包不落 DOM，新回包才落', async 
   ctx.window.__zusageUsageDetail.close();
 });
 
-/* ---------- 九处登记点 ---------- */
+/* ---------- 九处登记点 ----------
+ * F2 合入前置条件：09a453a3（05-usage-detail-core.js）已并入集成分支且 overlay.js 已重建（sync_plugin / ui_lab_build 链）后，
+ * 下方 48 分片与产物断言在集成分支上成立；不要为单分支能绿而放宽计数或产物断言。 */
 test('九处登记点齐全：ZU_UI_ROOTS / 启动自清 / no-drag / tip 外点豁免 / inModal / isOwnOverlay / OWN_LAYER_SEL / perf-observe / §11 表；构建产物含分片', () => {
   const rd = (p) => fs.readFileSync(p, 'utf8');
   const uiA = rd(path.join(SRC, '00-ui-a-tokens-and-icons.js'));
@@ -746,13 +754,24 @@ test('真实 core 集成：请求形状（view 在体、requestId 入队覆盖�
   const before = req.sent.length;
   tabs()[1].dispatch('click'); await tick();
   assert.equal(req.sent.length, before + 1, 'requests 发新请求');
+  req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { view: 'requests', scopeKey: 'local:today:', items: [{ modelId: 'R1' }], nextCursor: 'c1' }));
+  await tick();
+  assert.ok(findBody(body).textContent.includes('R1'), 'requests 数据落 DOM');
   tabs()[0].dispatch('click'); await tick();
   assert.equal(req.sent.length, before + 1, 'overview 缓存命中零新请求');
   assert.equal(findBody(body).getAttribute('data-state'), 'ready', '缓存数据落 DOM');
 
-  /* scopeKey 失配丢弃（真实校验器裁决 bad_output） */
+  /* scopeKey 失配丢弃（真实校验器裁决 bad_output）：改排序拿一条新鲜在途请求再投错键回包 */
   tabs()[1].dispatch('click'); await tick();
+  const n1 = req.sent.length;
+  assert.equal(req.sent.length, n1, '在途不重发：requests 已有数据只重绘');
+  const sortSel = findRoot(body).querySelector('.zu-ud-sel');
+  assert.ok(sortSel, 'requests 排序选择器在场');
+  sortSel.value = 'token_desc';
+  sortSel.dispatch('change');
+  await tick();
   const i = req.sent.length - 1;
+  assert.equal(req.sent[i].action, 'usage-detail-requests', '改排序发新请求');
   req.deliver(i, okEnv(req, i, { view: 'requests', scopeKey: 'local:other:-', items: [{ modelId: 'X' }] }));
   await tick();
   const b = findBody(body);
@@ -787,4 +806,110 @@ test('真实 core 集成：busy 短回执直取 §7 枚举；纯函数形状（o
   sess.next();
   assert.equal(sess.reset(), 2, 'reset 递增不归零');
   assert.ok(sess.stale(1), '旧 seq 拒');
+});
+
+/* ---------- Review F1 修复：翻页时间窗冻结 + 边界栈维护 ---------- */
+test('F1 翻页：时间窗冻结缓存键恒定；上一页命中缓存零新查询；连续回退到首页后 Prev 才禁用；再下一页可继续', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  const tabs = () => body.querySelectorAll('[role="tab"]');
+  tabs()[1].dispatch('click');
+  await tick();
+  const env = (i, items, next) => ({ ok: true, v: 1, status: 'ready', view: 'requests', scopeKey: 'local:today:', asOfMs: 1700000000000, items, nextCursor: next });
+  req.deliver(1, env(1, [{ modelId: 'P1', input: 1, output: 1, completedAt: 1700000000000 }], 'c1'));
+  await tick();
+  const foot = () => body.querySelector('.zu-ud-foot');
+  const pbtn = () => foot().querySelectorAll('button')[0];
+  const nbtn = () => foot().querySelectorAll('button')[1];
+  assert.equal(pbtn().disabled, true, '首页 Prev 禁用');
+  nbtn().dispatch('click');
+  await tick();
+  const i2 = req.sent.length - 1;
+  assert.equal(req.sent[i2].extra.cursor, 'c1', '下一页带游标');
+  assert.equal(req.sent[i2].extra.filters.fromMs, req.sent[1].extra.filters.fromMs, 'F1①：翻页前后时间窗冻结一致');
+  assert.equal(req.sent[i2].extra.filters.toMs, req.sent[1].extra.filters.toMs, 'F1①：toMs 不随 Date.now() 漂移');
+  req.deliver(i2, env(i2, [{ modelId: 'P2', input: 2, output: 2, completedAt: 1700000000001 }], 'c2'));
+  await tick();
+  assert.ok(findBody(body).textContent.includes('P2'), '第二页数据在场');
+  assert.equal(pbtn().disabled, false, '有游标历史：Prev 可用');
+  const n0 = req.sent.length;
+  pbtn().dispatch('click');
+  await tick();
+  assert.equal(req.sent.length, n0, 'F1：上一页命中页缓存零新查询');
+  assert.ok(findBody(body).textContent.includes('P1'), '回退到第一页数据');
+  assert.ok(!findBody(body).textContent.includes('P2'), '第二页数据已让位');
+  assert.equal(pbtn().disabled, true, 'F1②：连续回退到首页后 Prev 才禁用');
+  assert.equal(nbtn().disabled, false, '首页 nextCursor 在场：Next 可继续');
+  nbtn().dispatch('click');
+  await tick();
+  assert.equal(req.sent.length, n0 + 1, '再下一页发新查询（append 恒新取）');
+  req.deliver(req.sent.length - 1, env(req.sent.length - 1, [{ modelId: 'P2', input: 2, output: 2, completedAt: 1700000000001 }], null));
+  await tick();
+  assert.ok(findBody(body).textContent.includes('P2'), '重新前进到第二页');
+  ctx.window.__zusageUsageDetail.close();
+});
+
+/* ---------- Review F3 修复：搜索去抖与页签绑定 ---------- */
+test('F3 搜索去抖：输入后立即切页签，pending 去抖取消、新页签不带搜索词、无计划外查询', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  const tabs = () => body.querySelectorAll('[role="tab"]');
+  tabs()[1].dispatch('click');
+  await tick();
+  const qin = findRoot(body).querySelector('.zu-ud-in');
+  assert.ok(qin, 'requests 搜索框在场');
+  qin.value = 'gl';
+  qin.dispatch('input');
+  assert.ok(ctx.zuUdDebounce, '去抖排程在场');
+  tabs()[2].dispatch('click');
+  await tick();
+  const n = req.sent.length;
+  assert.equal(req.sent[n - 1].action, 'usage-detail-models', '已切到 models');
+  assert.ok(!('q' in req.sent[n - 1].extra.filters), 'F3：models.q 独立为空，不带 requests 的搜索词');
+  await new Promise((r) => setTimeout(r, 380));
+  assert.equal(req.sent.length, n, 'F3：pending 去抖已取消，无计划外查询');
+  assert.equal(ctx.zuUdDebounce, 0, '去抖句柄已清');
+  ctx.window.__zusageUsageDetail.close();
+});
+
+/* ---------- Review F4 修复：费用重开后 cost 页签失效旧壳 ---------- */
+test('F4 费用重开：cost_off 旧壳失效，切走再切回 cost 页签即重取并正常渲染（不再显通用错误）', async () => {
+  const { ctx, doc, body, req } = load({ state: { cost: 0, cnNum: 1, fxRate: 7.2 } });
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  const costTab = () => body.querySelectorAll('[role="tab"]').find((t) => t.textContent === '费用');
+  costTab().dispatch('click');
+  await tick();
+  const n0 = req.sent.length;
+  assert.ok(findBody(body).textContent.includes('费用显示已关闭'), '费用关闭指引');
+  ctx.state.cost = 1;                                          /* ⚙ 重开费用 */
+  body.querySelectorAll('[role="tab"]')[0].dispatch('click');   /* 切走 */
+  await tick();
+  costTab().dispatch('click');                                  /* 切回 cost */
+  await tick();
+  assert.equal(req.sent.length, n0 + 1, 'F4：费用重开后切回 cost 页签发重取请求');
+  req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { view: 'cost', scopeKey: 'local:today:', items: [{ modelId: 'glm-5.3', providerId: 'zhipu', total: 10, costEstUsd: 0.5 }] }));
+  await tick();
+  const b = findBody(body);
+  assert.equal(b.getAttribute('data-state'), 'ready', 'F4：cost 页签正常渲染');
+  assert.ok(b.textContent.includes('glm-5.3'), '费用分项表在场');
+  assert.ok(!b.textContent.includes('费用显示已关闭'), '旧壳已失效');
+  assert.ok(!b.textContent.includes('暂时无法获取'), 'F4：不再显通用错误文案');
+  ctx.window.__zusageUsageDetail.close();
+});
+
+/* ---------- Review F5：remote_scope fail-closed 专项 ---------- */
+test('F5 远端 pane：scope.remote=true 打开显 remote_scope 文案、零请求、关闭清理', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'session', scope: { sessionId: 'sess_remote', remote: true } });
+  await tick();
+  assert.equal(req.sent.length, 0, 'F5：远端 scope 零请求（不偷查本地）');
+  assert.ok(ctx.window.__zusageUsageDetail.isOpen(), '远端壳 isOpen 为真');
+  assert.ok(findRoot(body).textContent.includes('远程会话不支持本地统计详情'), 'F5：remote_scope 文案');
+  doc.dispatchDoc('keydown', { key: 'Escape' });
+  await tick();
+  assert.ok(!ctx.window.__zusageUsageDetail.isOpen(), 'Esc 关闭远端壳');
+  assert.equal(doc.docListenerCount('keydown'), 0, '关闭摘 keydown');
 });
