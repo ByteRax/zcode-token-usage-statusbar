@@ -3874,7 +3874,7 @@ async function quotaDetailLocal(req, wc) {
 async function setMobileRelayEnabled(enabled, wc, requestId) {
   try {
     const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, {}, readCfgCached().python_path, undefined, { mobile_relay: { enabled } });
+    await updateConfig(HERE, {}, pythonArgv(), undefined, { mobile_relay: { enabled } });   // 与其余 updateConfig 调用点同走统一解析器（specs/managed-python-runtime.md §6）
     cfgCache = null;
     const saved = readCfgCached().mobile_relay;
     if (!saved || typeof saved !== "object" || Array.isArray(saved) || saved.enabled !== enabled) {

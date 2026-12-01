@@ -10,6 +10,7 @@ v524（2026-12-01）。规则 30（specs/perf-lag-reduction.md）把内置词包
 - 下载链（按序尝试，任一成功即止；顺序按 2026-12-01 本机实测时延排）：GitCode Gitee 兼容 raw API（`api/v5/repos/…/raw/…?ref=main`，仓库既有镜像、匿名 200 实测 0.7s；匿名调用走共享额度，用光 429 即快速落到下家）→ jsDelivr 主线（cdn）→ gcore → fastly → GitHub raw 原源。全部匿名 GET 同一份公开静态 JSON；**不发送任何用户数据**（无 cookie、无遥测；GitCode raw URL 带公开 `ref=main` 查询参数）。注意 `raw.gitcode.com` 匿名返回 HTML 壳（实测 403），不可用作源。
 - 时机：仅在本代脚本求值（注入/热重载/导航）时惰性检查，**零定时器**。localStorage 缓存（`zusage3.rotatorExtra`）距今不足 7 天（`ZU_ROTATOR_EXTRA_TTL_MS`）则不发请求；import 来源的缓存永不被远程覆盖、也不再自动下载。
 - 失败语义：全部源失败或形状校验不过 → 静默保留旧缓存，下次注入重试；并在 `zusage3.rotatorExtraFail` 落单条失败标记（`{v,at,msg}`，msg 为末次失败的短消息），状态行显示「自动下载失败：<原因>」帮助定性（网络不通 / HTTP 4xx / payload 变形），成功装载即清。超时 10s（AbortController），多源串行回退。
+- **响应体体积帽 `ZU_ROTATOR_EXTRA_MAX_BYTES`（8 MB，与导入链的文件帽同值）**：这是渲染端首条外链，被劫持或故障的 CDN 返回数百 MB 时不能整体读进内存再 parse。`zuRotReadCapped` 三层：①`Content-Length` 头可解析且超帽 → 不读体直接拒；②响应带 `body.getReader()` → 流式读、累计超帽即 `abort()`；③既无头也无流（旧运行时 / 桩）→ `text()` 后按 UTF-8 字节数兜底拒收。超帽按当次失败处理（走下一源，全部超帽落失败标记 `payload too large`），帽内照常装载。
 - 渲染端 `fetch` 若被宿主 CSP 拦截：与网络失败同路径静默降级，导入按钮不受影响。
 
 ## 校验（防手改/防上游被污染）
