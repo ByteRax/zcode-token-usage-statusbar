@@ -333,6 +333,7 @@
       no_table: ["用量表尚未建立", "Usage tables not created yet"],
       schema_changed: ["库结构已变化", "DB schema changed"],
       timeout: ["查询超时", "Query timed out"],
+      busy: ["查询太多，请稍后重试", "Too many queries, try again shortly"],
       spawn_failed: ["查询进程启动失败", "Query process failed to start"],
       bad_output: ["查询输出异常", "Query output invalid"],
       too_large: ["结果过大", "Result too large"],

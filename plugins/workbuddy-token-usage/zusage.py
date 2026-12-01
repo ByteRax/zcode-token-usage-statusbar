@@ -8305,8 +8305,25 @@ def _tool_view_capabilities(con, open_err, kind):
         _tool_categories(kind), (first, last), data, status=status)
 
 
+def _tool_q_as_category(norm):
+    """搜索词恰好是某个分类的 id 或显示名时，按该分类筛选（列表的工具列显示的就是分类名，
+    用户会拿它来搜；原先只能搜工具原名）。用户已显式选了分类时保持文字匹配。"""
+    q = norm["q"].strip().lower()
+    if not q or norm["category"]:
+        return norm
+    for cat in _tool_categories(norm["kind"]):
+        if any(isinstance(v, str) and v.strip().lower() == q for v in (cat.get("id"), cat.get("zh"), cat.get("en"))):
+            merged = dict(norm)
+            merged["category"] = cat["id"]
+            merged["q"] = ""
+            return merged
+    return norm
+
+
 def _tool_usage_json_inner(req):
     norm, err = _tool_usage_parse(req)
+    if norm and not err:
+        norm = _tool_q_as_category(norm)
     kind = norm["kind"] if norm else (req.get("kind") if isinstance(req, dict) and req.get("kind") in _TOOL_KINDS else "tool")
     view = norm["view"] if norm else (req.get("view") if isinstance(req, dict) and req.get("view") in _TOOL_VIEWS else "capabilities")
     if err:

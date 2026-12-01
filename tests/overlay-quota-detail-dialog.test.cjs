@@ -49,6 +49,9 @@ function matchParts(el, parts) {
   }
   return true;
 }
+/* isConnected 在真实 DOM 里按祖先链算：摘掉 / 挂回一个节点，整棵子树一起变。只标直接子节点的话，
+ * 「父浮层整层卸载」这类场景在桩里测不出来（入口仍报已连接） */
+function setConnected(el, on) { el.isConnected = on; for (const c of el.children) setConnected(c, on); }
 class Element {
   constructor(tag = 'div') {
     this.tagName = tag.toUpperCase();
@@ -114,18 +117,18 @@ class Element {
   set title(v) { this._attrs.title = String(v); }
   getAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null; }
   removeAttribute(k) { delete this._attrs[k]; }
-  appendChild(el) { if (el.parentElement) el.parentElement.removeChild(el); el.parentElement = this; this.children.push(el); el.isConnected = true; return el; }
+  appendChild(el) { if (el.parentElement) el.parentElement.removeChild(el); el.parentElement = this; this.children.push(el); setConnected(el, true); return el; }
   insertBefore(el, ref) {
     if (!ref || ref.parentElement !== this) return this.appendChild(el);
     if (el === ref) return el;
     if (el.parentElement) el.parentElement.removeChild(el);
     this.children.splice(this.children.indexOf(ref), 0, el);
     el.parentElement = this;
-    el.isConnected = true;
+    setConnected(el, true);
     return el;
   }
-  removeChild(el) { const i = this.children.indexOf(el); if (i >= 0) this.children.splice(i, 1); el.parentElement = null; el.isConnected = false; return el; }
-  replaceChild(n, o) { const i = this.children.indexOf(o); if (i < 0) return o; this.children[i] = n; o.parentElement = null; o.isConnected = false; n.parentElement = this; n.isConnected = true; return o; }
+  removeChild(el) { const i = this.children.indexOf(el); if (i >= 0) this.children.splice(i, 1); el.parentElement = null; setConnected(el, false); return el; }
+  replaceChild(n, o) { const i = this.children.indexOf(o); if (i < 0) return o; this.children[i] = n; o.parentElement = null; setConnected(o, false); n.parentElement = this; setConnected(n, true); return o; }
   remove() { if (this.parentElement) this.parentElement.removeChild(this); }
   contains(el) { for (let p = el; p; p = p.parentElement) if (p === this) return true; return false; }
   addEventListener(t, fn) { const a = this.listeners.get(t) || []; a.push(fn); this.listeners.set(t, a); }
@@ -1742,8 +1745,10 @@ test('关闭后焦点归还：入口已被宿主重渲染摘掉时退到同类�
   h2.doc.activeElement = opener2;
   h2.ctx.ZuQuotaDetail.open('tool', h2.ioWrap.io);
   entryRow(fx2).remove();
+  assert.equal(opener2.isConnected, false);
+  const before = h2.doc.activeElement;                  // 这个桩里 open 之后焦点仍在入口上；真实浏览器里弹框摘掉后落回 body
   h2.ctx.ZuQuotaDetail.close();
-  assert.equal(h2.doc.activeElement, opener2, '没有可退的入口：焦点不动，不抛错');
+  assert.equal(h2.doc.activeElement, before, '没有可退的入口：close 不动焦点，不抛错');
 });
 
 test('导出不完整时标明：第二批取不到 → JSON 带 truncated 且仍保存已得的行；第一批就取不到 → 无可导出记录（复审 MINOR）', { timeout: 10000 }, async () => {
@@ -1779,4 +1784,22 @@ test('导出不完整时标明：第二批取不到 → JSON 带 truncated 且�
   assert.equal((b.ioWrap.over.saved || []).length, 0, '第一批就取不到：无可导出');
   const after = openRoot(hB).querySelectorAll('.zu-qd-pgn button');
   assert.ok(after[after.length - 2].title.includes('无可导出'), '按钮提示原因');
+});
+
+test('关闭后焦点归还：入口已随父浮层卸载时，退到宿主的「上下文容量」按钮（真实数据验收：父浮层隐藏后入口不在页面上，焦点曾丢到 body）', () => {
+  const h = defaultLoad();
+  const fx = mkSection();
+  h.body.appendChild(fx.section);
+  const trigger = h.doc.createElement('button');                 // 宿主上下文按钮（入口就挂在它的浮层里）
+  trigger.setAttribute('data-testid', 'chat-context-usage-trigger');
+  h.body.appendChild(trigger);
+  h.ctx.ZuQuotaDetail.syncEntries(fx.section, h.ioWrap.io);
+  const opener = entryBtn(fx, 'tool');
+  h.doc.activeElement = opener;
+  h.ctx.ZuQuotaDetail.open('tool', h.ioWrap.io);
+  entryRow(fx).remove();                                         // 鼠标移开父浮层：宿主把整个浮层连同入口卸载
+  assert.equal(opener.isConnected, false, '入口已不在页面上');
+  assert.equal(entryBtn(fx, 'tool'), null, '同类入口也没有了');
+  h.ctx.ZuQuotaDetail.close();
+  assert.equal(h.doc.activeElement, trigger, '焦点退到宿主上下文按钮');
 });
