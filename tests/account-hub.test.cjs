@@ -942,13 +942,14 @@ test("httpJson treats non-JSON, oversized and interrupted bodies as errors inste
 
 test("quota refresh is single-flight, and stays off once a switch is pending", async (t) => {
   const h = switchFixture(t);
-  let release;
-  const queries = t.mock.method(h.quota, "queryAccountQuotas", () => new Promise((resolve) => { release = resolve; }));
+  const pending = [];
+  const queries = t.mock.method(h.quota, "queryAccountQuotas", () => new Promise((resolve) => { pending.push(resolve); }));
   t.mock.method(h.quota, "getCurrentQuotaCached", async () => ({ ok: false }));
   const first = h.eval("ahRefresh()");
-  assert.equal(await h.eval("ahRefresh()"), false);
-  assert.equal(queries.mock.calls.length, 1);
-  release([]);
+  const second = h.eval("ahRefresh()");
+  assert.equal(queries.mock.calls.length, 1);   // 单飞：第二拍不得再起一轮查询
+  assert.equal(await second, false);
+  pending.forEach((done) => done([]));
   assert.equal(await first, true);
   // 切换受理：在途工作被中止，待退出期间不再起刷新
   h.app.quit = () => {};
@@ -1061,4 +1062,16 @@ test("enabling the hub reconciles an interrupted switch before the first refresh
   assert.equal(reconcile.mock.calls.length, 1);
   assert.equal(h.eval("ahMessage"), "上次切换被中断，已按当前登录态补齐套餐家族");
   assert.equal(refresh.mock.calls.length, 1);
+});
+
+test("only a strict boolean true enables the hub; every other value stays off", async (t) => {
+  const h = mainFixture(t);
+  for (const value of ["true", 1, "yes", null, {}, undefined]) {
+    h.setEnabled(value);
+    assert.equal(h.eval("ahFrame().enabled"), false, String(value));
+    assert.equal(await h.eval("ahRefresh()"), false, String(value));
+  }
+  h.setEnabled(true);
+  assert.equal(h.eval("ahFrame().enabled"), true);
+  assert.equal(h.eval("ahFrame().at > 0"), true);
 });
