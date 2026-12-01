@@ -12,6 +12,7 @@ async function bootLoader(t, markerHashes, createdAt, installation = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-restart-boot-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const files = { "inject-main.cjs": "/* current loader */", "plugin-updater.cjs": "/* current updater */",
+    "account-core.cjs": "/* loaded account storage */", "account-quota.cjs": "/* loaded account quota */",
     "overlay.js": "/* current overlay */", "zusage.py": "# current query" };
   const hashes = {};
   for (const [name, body] of Object.entries(files)) {

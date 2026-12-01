@@ -1334,11 +1334,13 @@
   };
   window.__zusagePluginRequests = [];
   for (var ci = 0; Array.isArray(prevRequests) && ci < prevRequests.length; ci++) {
-    if (prevRequests[ci] && prevRequests[ci].action === "prompt-enhance-cancel" && typeof prevRequests[ci].requestId === "string") {
+    if (prevRequests[ci] && (prevRequests[ci].action === "prompt-enhance-cancel" || /^account-hub-/.test(prevRequests[ci].action)) && typeof prevRequests[ci].requestId === "string") {
       window.__zusagePluginRequests.push(prevRequests[ci]);
     }
   }
   var pluginRequestSeq = 0, pluginRequestCallbacks = {};
+  var accountHubCallbacks = window.__zuAhRequestCallbacks || (window.__zuAhRequestCallbacks = {});
+  window.__zuAhRequest = pluginRequest;
   function pluginRequest(action, extra, done) {
     var o = { action: action };
     if (extra !== undefined) {
@@ -1346,10 +1348,11 @@
       else o.enabled = extra;
     }
     if (typeof done === "function") {
-      var pending = Object.keys(pluginRequestCallbacks);
-      if (pending.length >= 32) delete pluginRequestCallbacks[pending[0]];
+      var callbacks = /^account-hub-/.test(action) ? accountHubCallbacks : pluginRequestCallbacks;
+      var pending = Object.keys(callbacks);
+      if (pending.length >= 32) delete callbacks[pending[0]];
       o.requestId = "zusage-" + MY_GEN + "-" + (++pluginRequestSeq);
-      pluginRequestCallbacks[o.requestId] = done;
+      callbacks[o.requestId] = done;
     }
     window.__zusagePluginRequests.push(o);
     return o.requestId || "";
@@ -1357,8 +1360,9 @@
   function forgetPluginRequest(id) { if (id) delete pluginRequestCallbacks[id]; }
   window.__zusagePluginResult = function (result) {
     if (!result || typeof result.id !== "string") return;
-    var done = pluginRequestCallbacks[result.id];
+    var done = pluginRequestCallbacks[result.id] || accountHubCallbacks[result.id];
     if (!done) return;
     delete pluginRequestCallbacks[result.id];
+    delete accountHubCallbacks[result.id];
     try { done(result); } catch (e) { FATAL.pluginResultErr = "result handler failed"; }
   };

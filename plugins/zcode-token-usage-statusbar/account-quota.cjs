@@ -14,7 +14,6 @@
  * Coding Plan 凭据由 resolveQueryCredential 解析（手填 apiKey → 缓存的自动令牌 → 官方链路签发），
  * 绝不拿别的账号的 key 去试（串号根因）。
  */
-const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
@@ -48,19 +47,20 @@ async function httpJson(method, url, headers, body) {
   try {
     res = await fetch(url, {
       method,
+      redirect: "error",
       headers: Object.assign({ accept: "application/json, text/plain, */*", "content-type": "application/json" }, headers),
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch (e) {
-    const err = new Error("网络请求失败：" + (e && e.name === "TimeoutError" ? "超时" : e.message));
+    const err = new Error(e?.name === "TimeoutError" ? "请求超时" : "连接失败");
     err.code = "network";
     throw err;
   }
   const text = await res.text();
   const payload = parseJson(text);
   if (!res.ok) {
-    const err = new Error(`HTTP ${res.status}${payload && payload.msg ? "：" + payload.msg : ""}`);
+    const err = new Error(`HTTP ${res.status}`);
     err.status = res.status;
     throw err;
   }
@@ -81,7 +81,7 @@ function looksExpired(payload) {
 }
 
 function bizError(payload, fallback, codeIfExpired) {
-  const err = new Error((payload && payload.msg) || fallback);
+  const err = new Error(fallback);
   if (looksExpired(payload)) err.code = codeIfExpired;
   return err;
 }
@@ -216,34 +216,51 @@ async function discoverProjectToken(channel, { createKey = false } = {}) {
  *   3. 官方链路签发新令牌（需要该账号登录 token 仍有效）
  *   4. config.json 的 provider apiKey —— 仅 bigmodel 家族、keyId 与该账号已知 keyId 一致才认
  */
-async function resolveQueryCredential({ channel, accountKey, manualKey = null, config = null, force = false, retry = false }) {
+async function resolveQueryCredential({ channel, manualKey = null, config = null, force = false, retry = false }) {
+  const key = core.accountKeyOf(channel);
+  if (!key) return { ok: false, error: "无法确认账号身份，请重新登录" };
+  // manualKey 只由已按账号校验的本地元数据提供。
   if (manualKey) return { ok: true, authorization: manualKey, via: "manual", expiresAt: null };
-  const key = accountKey || (channel && channel.userId) || "__current__";
 
   const hit = !force ? core.cachedToken(key) : null;
   if (hit) return { ok: true, authorization: hit.token, via: "project-token", expiresAt: hit.expiresAt };
 
   const state = core.readTokenCache()[key];
-  if (!retry && state && state.lastError && PERMANENT_ERRORS.has(state.lastError) &&
+  let error, code;
+  if (!retry && state && PERMANENT_ERRORS.has(state.lastError) &&
       Date.now() - (state.lastTriedAt || 0) < PERMANENT_BACKOFF_MS) {
-    return { ok: false, reason: state.lastError, error: describeReason(state.lastError, channel) };
+    code = state.lastError;
+  } else {
+    try {
+      const minted = await discoverProjectToken(channel);
+      core.rememberToken(key, channel, minted);
+      return { ok: true, authorization: minted.accessToken, via: "project-token", expiresAt: minted.expiresAt, customer: minted.customer };
+    } catch (e) {
+      error = e;
+      code = e.code || (e.status === 401 || e.status === 403 ? "login_expired" : "discover_failed");
+      if (PERMANENT_ERRORS.has(code)) core.rememberFailure(key, channel, code);
+    }
   }
 
-  try {
-    const minted = await discoverProjectToken(channel);
-    core.rememberToken(key, channel, minted);
-    return { ok: true, authorization: minted.accessToken, via: "project-token", expiresAt: minted.expiresAt, customer: minted.customer };
-  } catch (e) {
-    const code = e.code || (e.status === 401 || e.status === 403 ? "login_expired" : "discover_failed");
-    if (PERMANENT_ERRORS.has(code)) core.rememberFailure(key, channel, code);
-    const result = { ok: false, reason: code, error: describeReason(code, channel, e) };
-    // 兜底：config.json 的 provider key，keyId 对得上才认
-    const cfgKey = core.pickConfigKey(config);
-    if (cfgKey && channel && channel.family === "bigmodel" && core.ownsConfigKey(key, cfgKey)) {
-      return Object.assign(result, { ok: true, authorization: cfgKey, via: "config-key", expiresAt: null, reason: code, error: undefined });
-    }
-    return result;
+  const cfgKey = channel.family === "bigmodel" ? core.pickConfigKey(config, key) : null;
+  if (cfgKey) return { ok: true, authorization: cfgKey, via: "config-key", expiresAt: null };
+  return { ok: false, reason: code, error: describeReason(code, channel, error) };
+}
+
+/** 必须先从目标账号取得 Key ID 的归属证据，再用同一把 Key 直接查询。 */
+async function verifyManualKey(channel, manualKey) {
+  const accountKey = core.accountKeyOf(channel);
+  if (!accountKey || !core.isApiKey(manualKey)) throw new Error("无法确认账号身份，或 apiKey 格式不正确");
+  const id = manualKey.slice(0, 32);
+  if (!core.ownsConfigKey(accountKey, manualKey)) {
+    if (!channel.familyMaterial) throw new Error("无法确认 apiKey 的归属，请先重新登录该账号");
+    const customer = await fetchCustomerInfo(channel);
+    const { list } = await listKeys(channel, pickOrgProject(customer));
+    if (!list.some((k) => k && k.apiKey === id)) throw new Error("无法确认此 apiKey 属于该账号的 Coding Plan 项目");
   }
+  const overview = await fetchMonitorQuota(channel.host, manualKey);
+  if (overview.isEmpty) throw new Error("该 apiKey 没有可用的套餐额度");
+  return decorate(overview, channel, { via: "manual" });
 }
 
 /** 把失败原因翻译成可操作的话 */
@@ -269,7 +286,7 @@ async function fetchResetStatus(channel) {
   const headers = zcodeBackendHeaders(channel);
   if (!headers) return null;
   const payload = await httpJson("GET", ZCODE_API_ORIGIN + "/api/v1/coding-plan/reset/status", Object.assign({}, headers, { "bigmodel-target-type": "PERSONAL" }));
-  if (!payload || payload.code !== 0 || !payload.data) throw new Error((payload && payload.msg) || `reset/status code ${payload && payload.code}`);
+  if (!payload || payload.code !== 0 || !payload.data) throw new Error(`reset/status code ${payload && payload.code}`);
   const d = payload.data;
   const now = Date.now();
   const norm = (arr) => (Array.isArray(arr) ? arr : [])
@@ -293,7 +310,7 @@ async function fetchMcpDaily(channel) {
   if (!headers) return null;
   const payload = await httpJson("GET", ZCODE_API_ORIGIN + "/api/v1/mcp/usage", Object.assign({}, headers, { "bigmodel-target-type": "PERSONAL" }));
   if (!payload || payload.code !== 0 || !payload.data || !payload.data.total_usage) {
-    throw new Error((payload && payload.msg) || `mcp/usage code ${payload && payload.code}`);
+    throw new Error(`mcp/usage code ${payload && payload.code}`);
   }
   const tu = payload.data.total_usage;
   return {
@@ -372,7 +389,7 @@ async function fetchStartPlan(channel) {
   if (!channel || !channel.zcodeJwt) return null;
   const url = `${ZCODE_API_ORIGIN}/api/v1/zcode-plan/billing/balance?app_version=${encodeURIComponent(appVersion())}`;
   const payload = await httpJson("GET", url, zcodeSourceHeaders(channel));
-  if (!payload || payload.code !== 0 || !payload.data) throw new Error((payload && payload.msg) || `balance code ${payload && payload.code}`);
+  if (!payload || payload.code !== 0 || !payload.data) throw new Error(`balance code ${payload && payload.code}`);
   return normalizeStartPlan(payload);
 }
 
@@ -497,7 +514,7 @@ async function fetchMonitorQuota(host, authorization) {
     throw e;
   }
   if (!isMonitorSuccess(payload)) {
-    const err = new Error(`额度接口返回 code=${payload && payload.code}${payload && payload.msg ? "：" + payload.msg : ""}`);
+    const err = new Error("额度接口返回业务错误");
     err.status = payload && payload.code === 401 ? 401 : undefined;
     throw err;
   }
@@ -553,7 +570,7 @@ async function tryBalance(authorization) {
   const url = `/api/v1/zcode-plan/billing/balance?app_version=${encodeURIComponent(appVersion())}`;
   const payload = await getWithBackoff(url, { authorization: /^Bearer\s/i.test(authorization) ? authorization : `Bearer ${authorization}` });
   if (payload.code !== undefined && payload.code !== 0) {
-    const err = new Error(payload.msg || `billing code ${payload.code}`);
+    const err = new Error(`billing code ${payload.code}`);
     err.status = 400;
     throw err;
   }
@@ -565,7 +582,7 @@ async function tryMcpUsage(channel) {
   if (!headers) throw new Error("缺少 ZCode 后端凭据（zcodejwttoken / 家族 token）");
   const payload = await getWithBackoff("/api/v1/mcp/usage", Object.assign({}, headers, { "bigmodel-target-type": "PERSONAL" }));
   if (payload.code !== 0 || !payload.data || !payload.data.total_usage) {
-    throw new Error(payload.msg || `mcp/usage code ${payload.code}`);
+    throw new Error(`mcp/usage code ${payload.code}`);
   }
   const tu = payload.data.total_usage;
   const limit = Math.max(0, Number(tu.limit) || 0);
@@ -633,11 +650,10 @@ function summarizeStartPlan(sp) {
 async function quotaForSource(source, opts = {}) {
   const credentials = source.credentials || {};
   const channel = core.readChannel(credentials);
-  if (!channel.known) throw new Error("无法识别登录通道（active_provider=" + (channel.provider || "空") + "）");
+  if (!core.accountKeyOf(channel)) throw new Error("无法确认账号身份，请重新登录");
 
   const cred = await resolveQueryCredential({
     channel,
-    accountKey: channel.userId || source.accountKey || null,
     manualKey: source.apiKey || null,
     config: source.config || null,
     retry: !!opts.retry,
@@ -651,7 +667,7 @@ async function quotaForSource(source, opts = {}) {
     } catch (e) {
       monitorError = e;
       // 手填 apiKey 查不动（401/403）：直接报错，不能靠兜底蒙混过去
-      if (cred.via === "manual" && isAuthFailure(e)) throw new Error("补充的 apiKey 查询失败：" + e.message);
+      if (cred.via === "manual") throw new Error("补充的 apiKey 查询失败：" + e.message);
     }
     if (!isAuthFailure(monitorError)) {
       try {
@@ -686,21 +702,35 @@ function readQuotaCache() {
 }
 
 function writeQuotaCache(cache) {
-  try {
-    fs.mkdirSync(path.dirname(core.QUOTA_CACHE_FILE), { recursive: true });
-    const tmp = core.QUOTA_CACHE_FILE + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(cache, null, 2), "utf8");
-    fs.renameSync(tmp, core.QUOTA_CACHE_FILE);
-  } catch (e) { }
+  core.ensureDataDir();
+  core.atomicWrite(core.QUOTA_CACHE_FILE, JSON.stringify(cache, null, 2));
 }
 
-function getCachedQuota(key, { force = false } = {}) {
-  const cache = readQuotaCache();
-  const entry = cache[key];
-  if (!entry) return null;
+function getCachedQuota(key, { force = false, sourceTag } = {}) {
+  if (!key) return null;
+  const entry = readQuotaCache()[key];
+  if (!entry || (sourceTag !== undefined && entry.sourceTag !== sourceTag)) return null;
   const fresh = Date.now() - (entry.fetchedAt || 0) < QUOTA_CACHE_TTL_MS;
   if (!fresh && !force) return null;
   return Object.assign({}, entry, { fresh });
+}
+
+function savedQuotaSource(id, snapshot, apiKey) {
+  const credentials = core.parseJsonText(snapshot?.credentials);
+  const accountKey = core.accountKeyOf(core.readChannel(credentials));
+  if (!accountKey) return null;
+  return {
+    key: "saved:" + accountKey + ":" + id,
+    sourceTag: crypto.createHash("sha256").update(JSON.stringify([snapshot.credentials, snapshot.config || null, apiKey || null])).digest("hex"),
+    credentials,
+    config: core.parseJsonText(snapshot.config),
+    apiKey: apiKey || null,
+  };
+}
+
+function getSavedQuota(id, snapshot, apiKey) {
+  const source = savedQuotaSource(id, snapshot, apiKey);
+  return source ? getCachedQuota(source.key, { force: true, sourceTag: source.sourceTag }) : null;
 }
 
 /** 缓存可序列化的摘要（overview 或 Error） */
@@ -724,32 +754,30 @@ function summarizeOverview(o) {
   };
 }
 
-function setCachedQuota(key, overviewOrError) {
+function setCachedQuota(key, overviewOrError, sourceTag) {
+  if (!key) return;
   const cache = readQuotaCache();
-  if (overviewOrError instanceof Error) {
-    cache[key] = { fetchedAt: Date.now(), error: overviewOrError.message };
-  } else {
-    cache[key] = summarizeOverview(overviewOrError);
-  }
+  cache[key] = overviewOrError instanceof Error
+    ? { fetchedAt: Date.now(), error: overviewOrError.message, sourceTag }
+    : Object.assign(summarizeOverview(overviewOrError), { sourceTag });
   writeQuotaCache(cache);
 }
 
-/** 当前账号额度缓存键：带当前登录身份（userId/shortId）。切换账号（含经第三方插件切换）后
- * 旧键天然失配不可读——否则重启后胶囊会读到上一个账号的套餐（2026-12-01 用户实测「号2 显示 Lite」）。 */
-function currentQuotaCacheKey() {
-  try {
-    const fp = core.currentAccount();
-    return "__current__:" + ((fp && (fp.userId || fp.shortId)) || "");
-  } catch (e) { return "__current__:"; }
+function currentQuotaCacheKey(credentials) {
+  const key = credentials === undefined
+    ? core.currentAccount()?.accountKey
+    : core.accountKeyOf(core.readChannel(credentials));
+  return key ? "current:" + key : null;
 }
 
-/** 当前账号额度（带缓存；force 强制刷新） */
 async function getCurrentQuotaCached({ force = false, retry = false } = {}) {
-  const key = currentQuotaCacheKey();
-  const cached = getCachedQuota(key);
-  if (cached && !force) return { ok: !cached.error, overview: cached.error ? null : cached, error: cached.error, cached: true };
+  const credentials = core.readJsonFile(core.CREDENTIALS_FILE);
+  const key = currentQuotaCacheKey(credentials);
+  if (!key) return { ok: false, error: "无法确认当前账号身份" };
+  const cached = !force && getCachedQuota(key);
+  if (cached) return { ok: !cached.error, overview: cached.error ? null : cached, error: cached.error, cached: true };
   try {
-    const overview = await getQuotaOverview({ retry });
+    const overview = await quotaForSource({ credentials, config: core.readJsonFile(core.CONFIG_FILE) }, { retry });
     setCachedQuota(key, overview);
     return { ok: true, overview, cached: false };
   } catch (e) {
@@ -758,28 +786,27 @@ async function getCurrentQuotaCached({ force = false, retry = false } = {}) {
   }
 }
 
-/**
- * 批量查询：accounts = [{ id, snapshot, apiKey }]，逐个查询 + 写缓存（跳过未过期的缓存）。
- * opts.force 强制联网重查；opts.retry 立即重试已退避的凭据；请求间隔 400ms 防限流。
- */
-async function queryAccountQuotas(accounts, { force = false, retry = false } = {}) {
+/** 批量查询，按快照和已验证的 Key 区分缓存，逐个请求以免过度并发。 */
+async function queryAccountQuotas(accounts, { force = false, retry = false, active = () => true } = {}) {
   const results = [];
   for (const { id, snapshot, apiKey } of accounts) {
-    const cached = getCachedQuota(id);
-    if (cached && !force) {
+    if (!active()) break;
+    const source = savedQuotaSource(id, snapshot, apiKey);
+    if (!source) {
+      results.push({ id, ok: false, error: "无法确认账号身份，请重新登录" });
+      continue;
+    }
+    const cached = !force && getCachedQuota(source.key, { sourceTag: source.sourceTag });
+    if (cached) {
       results.push({ id, ok: !cached.error, overview: cached.error ? null : cached, error: cached.error, cached: true });
       continue;
     }
     try {
-      const overview = await quotaForSource({
-        credentials: core.parseJsonText(snapshot.credentials) || {},
-        config: core.parseJsonText(snapshot.config),
-        apiKey: apiKey || null,
-      }, { retry });
-      setCachedQuota(id, overview);
+      const overview = await quotaForSource(source, { retry });
+      setCachedQuota(source.key, overview, source.sourceTag);
       results.push({ id, ok: true, overview, cached: false });
     } catch (e) {
-      setCachedQuota(id, e);
+      setCachedQuota(source.key, e, source.sourceTag);
       results.push({ id, ok: false, overview: null, error: e.message, cached: false });
     }
     if (results.length < accounts.length) await sleep(400);
@@ -811,7 +838,7 @@ function rangeParams(days = 7) {
 /** 业务 API GET（成功返回 data） */
 async function getJson(url, authorization) {
   const payload = await httpJson("GET", url, { authorization });
-  if (!isBizOk(payload)) throw new Error((payload && payload.msg) || `业务码 ${payload && payload.code}`);
+  if (!isBizOk(payload)) throw new Error("服务返回业务错误");
   return payload && payload.data !== undefined ? payload.data : payload;
 }
 
@@ -933,7 +960,7 @@ async function fetchPerformance(host, authorization, days = 7) {
   const end = new Date(now); end.setHours(23, 59, 59, 0);
   const start = new Date(end); start.setDate(end.getDate() - (days - 1)); start.setHours(0, 0, 0, 0);
   const payload = await httpJson("GET", `${host}/api/monitor/usage/model-performance-day?startTime=${encodeURIComponent(fmtDateTime(start))}&endTime=${encodeURIComponent(fmtDateTime(end))}`, { authorization });
-  if (!isBizOk(payload) || !payload.data || !Array.isArray(payload.data.x_time)) throw new Error((payload && payload.msg) || "性能数据为空");
+  if (!isBizOk(payload) || !payload.data || !Array.isArray(payload.data.x_time)) throw new Error("性能数据为空");
   const d = payload.data;
   const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
   return d.x_time.map((date, i) => ({
@@ -952,7 +979,7 @@ async function fetchPlanProducts(channel) {
   const url = `${ZCODE_API_ORIGIN}/api/v1/client/configs?app_version=${encodeURIComponent(appVersion())}&platform=${encodeURIComponent(platformKey)}`;
   // 官方 getClientConfigs：Authorization 直接放 zcodejwttoken 原文（无 Bearer）
   const payload = await httpJson("GET", url, { authorization: channel.zcodeJwt });
-  if (!payload || (payload.code !== undefined && payload.code !== 0) || !payload.data) throw new Error((payload && payload.msg) || "client configs 为空");
+  if (!payload || (payload.code !== undefined && payload.code !== 0) || !payload.data) throw new Error("client configs 为空");
   const cfg = payload.data.configs || {};
   const key = channel.family === "zai" ? "builtin:zai-coding-plan" : "builtin:bigmodel-coding-plan";
   const list = Array.isArray(cfg.codingPlanStaticProducts && cfg.codingPlanStaticProducts[key]) ? cfg.codingPlanStaticProducts[key] : [];
@@ -1006,7 +1033,7 @@ async function fetchStartPlanClaimable(channel) {
 function getDetailCache(id) {
   const entry = detailCache.get(id);
   if (!entry) return null;
-  return { detail: entry.detail, fresh: Date.now() - entry.fetchedAt < DETAIL_TTL_MS };
+  return { detail: entry.detail, sourceTag: entry.sourceTag, fresh: Date.now() - entry.fetchedAt < DETAIL_TTL_MS };
 }
 
 /**
@@ -1018,9 +1045,9 @@ function getDetailCache(id) {
  */
 async function fetchDetailCached(id, source, { force = false, retry = false } = {}) {
   const hit = force ? null : getDetailCache(id);
-  if (hit && hit.fresh) return Object.assign({}, hit.detail, { cached: true, stale: false });
+  if (hit && hit.fresh && hit.sourceTag === source.sourceTag) return Object.assign({}, hit.detail, { cached: true, stale: false });
   const d = await fetchDetail(source, { retry });
-  detailCache.set(id, { detail: d, fetchedAt: Date.now() });
+  detailCache.set(id, { detail: d, sourceTag: source.sourceTag, fetchedAt: Date.now() });
   return Object.assign({}, d, { cached: false, stale: false });
 }
 /** 查询凭据变更（手填/清除 apiKey、重新签发、创建 key）后作废该账号的详情缓存——旧详情可能是拿失效凭据查的半截数据 */
@@ -1039,7 +1066,7 @@ async function fetchDetail(source, opts = {}) {
     channel: channel.known ? { provider: channel.provider, label: channel.label, family: channel.family, host: channel.host } : null,
   };
   const empty = { quota: null, subscription: null, customer: null, modelUsage: null, toolUsage: null, resetCards: null, mcpUsage: null, planEquity: null, startPlan: null, startPlanOffer: null, performance: null, credential: null };
-  if (!channel.known) return Object.assign(base, empty, { errors: ["无法识别登录通道（active_provider=" + (channel.provider || "空") + "）"] });
+  if (!core.accountKeyOf(channel)) return Object.assign(base, empty, { errors: ["无法确认账号身份，请重新登录"] });
 
   // ZCode 后端四项（zcodejwttoken；全部 best-effort：后台账号 token 过期时为 null）
   const backendErrors = [];
@@ -1054,7 +1081,6 @@ async function fetchDetail(source, opts = {}) {
 
   const cred = await resolveQueryCredential({
     channel,
-    accountKey: channel.userId || null,
     manualKey: source.apiKey || null,
     config: source.config || null,
     retry: !!opts.retry,
@@ -1103,10 +1129,10 @@ async function fetchDetail(source, opts = {}) {
 
 module.exports = {
   httpJson, isBizOk,
-  discoverProjectToken, resolveQueryCredential,
+  discoverProjectToken, resolveQueryCredential, verifyManualKey,
   fetchResetStatus, fetchMcpDaily, fetchStartPlan, fetchSubscription,
   quotaForSource, getQuotaOverview, getCurrentQuotaCached,
-  getCachedQuota, setCachedQuota, queryAccountQuotas, fetchMonitorQuota,
+  getCachedQuota, getSavedQuota, savedQuotaSource, queryAccountQuotas, fetchMonitorQuota,
   fetchDetail, fetchDetailCached, getDetailCache, invalidateDetail,
   fetchSubscriptionsDetail, fetchModelUsage, fetchToolUsage, fetchPerformance, fetchPlanProducts, fetchStartPlanClaimable,
   QUOTA_CACHE_TTL_MS, DETAIL_TTL_MS, appVersion, zcodeBackendHeaders, currentQuotaCacheKey,

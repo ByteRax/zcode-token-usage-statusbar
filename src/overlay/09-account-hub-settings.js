@@ -57,7 +57,6 @@ var zuAh = {
   addOpen: false, extOpenId: "",
   notice: "", noticeAt: 0, noticeOk: true,
   confirmUseId: "", confirmUseAt: 0, confirmDelId: "", confirmDelAt: 0, confirmRollAt: 0,
-  switching: false,
 };
 
 function zuAhEsc(s) {
@@ -71,18 +70,18 @@ function zuAhFrame() {
 function zuAhApplyFrame(frame) {
   if (typeof window === "undefined" || !window.__zuAhStore) return;
   window.__zuAhStore.frame = frame || null;
-  if (zuAh.sec) { try { zuAhRender(); } catch (e) { } }
+  if (zuAh.sec) { try { zuAhRender(true); } catch (e) { } }
 }
 
 /** 进分区：拉一次状态 + 订阅帧；离分区退订（activateSettingsSec 调用） */
 function zuAccountHubSecActive() {
   zuAh.sec = true;
   if (!zuAh.unsub && typeof window !== "undefined" && typeof window.__zuAhSubscribe === "function") {
-    zuAh.unsub = window.__zuAhSubscribe(function (frame) { if (zuAh.sec) { try { zuAhRender(); } catch (e) { } } });
+    zuAh.unsub = window.__zuAhSubscribe(function (frame) { if (zuAh.sec) { try { zuAhRender(true); } catch (e) { } } });
   }
   pluginRequest("account-hub-state", {}, function (result) {
     if (result && result.ok !== false && typeof zuAhApplyFrame === "function") zuAhApplyFrame(result.frame !== undefined ? result.frame : result);
-    if (zuAh.sec) { try { zuAhRender(); } catch (e) { } }
+    if (zuAh.sec) { try { zuAhRender(true); } catch (e) { } }
   });
 }
 function zuAccountHubSecStop() {
@@ -91,7 +90,7 @@ function zuAccountHubSecStop() {
 }
 
 /* ---------- 主渲染（签名幂等；帧到达与操作回执都走这里） ---------- */
-function zuAhRender() {
+function zuAhRender(preserveInputs) {
   var f = zuAhFrame();
   var vis = panel.querySelector(".zu-ah-vis");
   var main = panel.querySelector(".zu-ah-main");
@@ -109,7 +108,7 @@ function zuAhRender() {
       bits.push(L("数据目录：", "Data directory: ") + (f.dataDir || "~/.zcode/zusage-accounts"));
       if (f.lastRefreshAt) bits.push(L("上次刷新：", "Last refresh: ") + new Date(f.lastRefreshAt).toLocaleTimeString());
       if (f.lastSwitch && f.lastSwitch.at) {
-        bits.push(L("上次切换：", "Last switch: ") + new Date(f.lastSwitch.at).toLocaleString() + (f.lastSwitch.label ? " · " + f.lastSwitch.label : "") + (f.lastSwitch.ok === false ? L("（落盘失败，已回滚）", " (write failed, rolled back)") : ""));
+        bits.push(L("上次切换：", "Last switch: ") + new Date(f.lastSwitch.at).toLocaleString() + (f.lastSwitch.label ? " · " + f.lastSwitch.label : "") + (f.lastSwitch.ok === false ? L("（切换失败）", " (switch failed)") : ""));
       }
       status.textContent = bits.join(" · ");
     }
@@ -130,7 +129,7 @@ function zuAhRender() {
   if (zuAh.addOpen) {
     listHtml += '<div class="zu-ah-add">' +
       '<div class="zu-ah-step"><b>' + L("第 1 步", "Step 1") + "：</b>" + L("在 ZCode 里登录要添加的账号（支持 BigModel / Z.ai 国内 / Z.ai 国际三种登录类型，额度端点自动适配）。", "Sign in to the account you want to add (BigModel / Z.ai China / Z.ai global are all supported; quota endpoints adapt automatically).") + "</div>" +
-      '<div class="zu-ah-step"><b>' + L("第 2 步", "Step 2") + "：</b>" + L("登录成功后给它起个名字，点「保存当前登录为快照」。", "Once signed in, give it a name and click Save current sign-in as snapshot.") + "</div>" +
+      '<div class="zu-ah-step"><b>' + L("第 2 步", "Step 2") + "：</b>" + L("保存当前登录。已有快照会更新登录态并保留备注和查询 Key。", "Save the current sign-in. An existing snapshot keeps its label and query key.") + "</div>" +
       '<div class="zu-ah-addrow"><input class="zu-ah-addname" type="text" maxlength="24" placeholder="' + L("账号备注名（如：小号A）", "Account label (e.g. Alt A)") + '">' +
       '<button type="button" class="zu-ah-btn zu-ah-accent zu-ah-addsave">' + L("保存当前登录为快照", "Save current sign-in as snapshot") + "</button></div></div>";
   }
@@ -138,13 +137,13 @@ function zuAhRender() {
   var H = (typeof window !== "undefined" && window.__zuAhHelpers) || null;
   var accounts = (f && f.accounts) || [];
   var cur = f && f.current;
-  if (zuAh.switching) {
+  if (f.switching) {
     listHtml += '<div class="zu-ah-switching">' + L("正在切换账号… ZCode 将自动关闭并重启，重启后即为目标账号。", "Switching accounts… ZCode will quit and restart; the target account is active after the restart.") + "</div>";
   } else if (!accounts.length) {
     listHtml += '<div class="zu-ah-note">' + L("还没有已保存的账号：在 ZCode 里登录一个账号，然后在下方「添加账号」保存为快照。", "No saved accounts yet: sign in to an account in ZCode, then save it under Add an account below.") + "</div>";
   } else if (H) {
     listHtml += accounts.map(function (a) {
-      var isCur = !!(cur && a.userId && cur.userId && a.userId === cur.userId);
+      var isCur = !!(cur && a.accountKey && a.accountKey === cur.accountKey);
       var plan = H.planText(a);
       var useConfirm = zuAh.confirmUseId === a.id && Date.now() - zuAh.confirmUseAt < 3000;
       var delConfirm = zuAh.confirmDelId === a.id && Date.now() - zuAh.confirmDelAt < 3000;
@@ -152,12 +151,12 @@ function zuAhRender() {
       var ext = "";
       if (extOpen) {
         ext = '<div class="zu-ah-ext">' +
-          '<label><span>' + L("备注名", "Name") + '</span><input class="zu-ah-ren-input" type="text" maxlength="24" value="' + H.esc(a.label || "") + '"><button type="button" class="zu-ah-btn zu-ah-ren-save" data-id="' + H.esc(a.id) + '">' + L("保存", "Save") + "</button></label>" +
-          '<label><span>apiKey</span><input class="zu-ah-key-input" type="password" autocomplete="off" placeholder="' +
+          '<label><span>' + L("备注名", "Name") + '</span><input class="zu-ah-ren-input" data-account="' + H.esc(a.id) + '" type="text" maxlength="24" value="' + H.esc(a.label || "") + '"><button type="button" class="zu-ah-btn zu-ah-ren-save" data-id="' + H.esc(a.id) + '">' + L("保存", "Save") + "</button></label>" +
+          '<label><span>apiKey</span><input class="zu-ah-key-input" data-account="' + H.esc(a.id) + '" type="password" autocomplete="off" placeholder="' +
           (a.hasApiKey ? L("已设置手填 key（输入新 key 可替换）", "Manual key set (type a new one to replace)") : L("粘贴该账号的 Coding Plan apiKey（可选）", "Paste this account's Coding Plan apiKey (optional)")) +
           '"><button type="button" class="zu-ah-btn zu-ah-accent zu-ah-key-save" data-id="' + H.esc(a.id) + '">' + L("保存并验证", "Save & verify") + "</button>" +
-          (a.hasApiKey ? '<button type="button" class="zu-ah-btn zu-ah-key-clear" data-id="' + H.esc(a.id) + '">' + L("清除", "Clear") + "</button>" : "") + "</label>" +
-          '<div class="zu-ah-note" style="padding:0">' + L("可选：补上它自己的长效 apiKey（bigmodel.cn / z.ai 控制台复制，形如 xxxxxxxx.xxxxxxxxxxxxxxxx）后，账号切到后台也能查额度。保存时会立即用它查一次额度，查不动自动清除；只存本机快照，不会显示、不会上传。", "Optional: add this account's own long-lived apiKey (from the bigmodel.cn / z.ai console) so its quota still resolves while it is in the background. It is verified with one quota query on save and cleared if that fails; stored in the local snapshot only, never shown or uploaded.") + "</div>" +
+          ((a.hasApiKey || a.needsKeyVerification) ? '<button type="button" class="zu-ah-btn zu-ah-key-clear" data-id="' + H.esc(a.id) + '">' + L("清除", "Clear") + "</button>" : "") + "</label>" +
+          '<div class="zu-ah-note" style="padding:0">' + L("可选：补上它自己的长效 apiKey（bigmodel.cn / z.ai 控制台复制，形如 xxxxxxxx.xxxxxxxxxxxxxxxx）后，账号切到后台也能查额度。归属和查询验证均通过后才保存。验证失败会保留原有 Key。", "Optional: add this account's own long-lived apiKey (from the bigmodel.cn / z.ai console) so its quota still resolves while it is in the background. It is saved after ownership and quota queries are verified. A failed check keeps the previous key.") + "</div>" +
           '<label><span>' + L("删除快照", "Delete") + '</span><span style="flex:1"></span><button type="button" class="zu-ah-btn zu-ah-del' + (delConfirm ? " zu-ah-danger" : "") + '" data-id="' + H.esc(a.id) + '">' +
           (delConfirm ? L("确认删除?", "Delete?") : L("删除（不影响当前登录）", "Delete (keeps sign-in)")) + "</button></label>" +
         "</div>";
@@ -181,7 +180,18 @@ function zuAhRender() {
     listHtml += '<div class="zu-ah-note zu-ah-notice' + (zuAh.noticeOk ? "" : " zu-ah-red") + '" role="status">' + zuAhEsc(zuAh.notice) + "</div>";
     setTimeout(zuAhNoticeTick, 8100 - (Date.now() - zuAh.noticeAt));
   } else if (f && f.message) listHtml += '<div class="zu-ah-note">' + zuAhEsc(f.message) + "</div>";
+  var inputSelector = ".zu-ah-addname, .zu-ah-ren-input, .zu-ah-key-input";
+  var drafts = preserveInputs ? Array.from(body.querySelectorAll(inputSelector)).map(function (input) {
+    return { kind: input.className, account: input.getAttribute("data-account"), changed: input.value !== input.defaultValue,
+      value: input.value, focused: document.activeElement === input, start: input.selectionStart, end: input.selectionEnd };
+  }) : [];
   body.innerHTML = listHtml;
+  if (drafts.length) body.querySelectorAll(inputSelector).forEach(function (input) {
+    var draft = drafts.find(function (item) { return item.kind === input.className && item.account === input.getAttribute("data-account"); });
+    if (!draft) return;
+    if (draft.changed) input.value = draft.value;
+    if (draft.focused) { input.focus({ preventScroll: true }); input.setSelectionRange(draft.start, draft.end); }
+  });
 
   var mins = panel.querySelector(".zu-ah-mins");
   if (mins && document.activeElement !== mins) {
@@ -193,7 +203,7 @@ function zuAhRender() {
 /* 操作结果提示（apiKey 保存/清除等）：只摘过期节点，不整体重绘（保住正在输入的备注名） */
 function zuAhNotice(text, okFlag) {
   zuAh.notice = text || ""; zuAh.noticeAt = Date.now(); zuAh.noticeOk = okFlag !== false;
-  if (zuAh.sec) { try { zuAhRender(); } catch (e) { } }
+  if (zuAh.sec) { try { zuAhRender(true); } catch (e) { } }
 }
 function zuAhNoticeTick() {
   if (zuAh.notice && Date.now() - zuAh.noticeAt < 8000) return;
@@ -206,7 +216,7 @@ function zuAccountHubChange(el) {
   if (el.classList.contains("zu-ah-vis")) {
     pluginRequest("account-hub-set", { key: "enabled", value: el.checked === true }, function (result) {
       if (result && result.frame) zuAhApplyFrame(result.frame);
-      if (zuAh.sec) { try { zuAhRender(); } catch (e) { } }
+      if (zuAh.sec) { try { zuAhRender(true); } catch (e) { } }
     });
     return true;
   }
@@ -219,6 +229,11 @@ function zuAccountHubChange(el) {
   return false;
 }
 
+function zuAhRequestSwitch(action, payload) {
+  pluginRequest(action, payload, function (result) {
+    if (!result || !result.ok) zuAhNotice((result && result.error) || L("账号切换失败", "Account switch failed"), false);
+  });
+}
 /** click 委托：返回 true 表示已消费（09-instance 的 click 处理器首行调用） */
 function zuAccountHubClick(e) {
   var target = e.target;
@@ -236,7 +251,7 @@ function zuAccountHubClick(e) {
   if (btn.classList.contains("zu-ah-refresh")) {
     btn.disabled = true;
     pluginRequest("account-hub-refresh", { force: true, retry: true }, function () {
-      if (zuAh.sec) { try { zuAhRender(); } catch (eR) { } }
+      if (zuAh.sec) { try { zuAhRender(true); } catch (eR) { } }
     });
     return true;
   }
@@ -244,9 +259,7 @@ function zuAccountHubClick(e) {
     var nowR = Date.now();
     if (zuAh.confirmRollAt && nowR - zuAh.confirmRollAt < 3000) {
       zuAh.confirmRollAt = 0;
-      zuAh.switching = true;
-      zuAhRender();
-      pluginRequest("account-hub-rollback", {}, function () { });
+      zuAhRequestSwitch("account-hub-rollback", {});
     } else {
       zuAh.confirmRollAt = nowR;
       zuAhRender();
@@ -259,9 +272,7 @@ function zuAccountHubClick(e) {
     var nowU = Date.now();
     if (zuAh.confirmUseId === useId && nowU - zuAh.confirmUseAt < 3000) {
       zuAh.confirmUseId = "";
-      zuAh.switching = true;
-      zuAhRender();
-      pluginRequest("account-hub-use", { id: useId }, function () { });
+      zuAhRequestSwitch("account-hub-use", { id: useId });
     } else {
       zuAh.confirmUseId = useId; zuAh.confirmUseAt = nowU;
       zuAhRender();
@@ -311,10 +322,13 @@ function zuAccountHubClick(e) {
     btn.disabled = true;
     pluginRequest("account-hub-apikey", { id: keyId, key: keyVal }, function (result) {
       btn.disabled = false;
-      // 主进程保存后立即用该 key 查一次额度：查不动自动清除并回 error（账号管家 cli apikey 同款）
+      if (result && result.ok) {
+        var currentInput = panel.querySelector(".zu-ah-key-input");
+        if (currentInput && currentInput.getAttribute("data-account") === keyId && currentInput.value.trim() === keyVal) currentInput.value = "";
+      }
       zuAhNotice(result && result.ok ? (result.message || L("apiKey 已保存", "apiKey saved")) : ((result && result.error) || L("保存失败", "Save failed")), !!(result && result.ok));
       if (result && result.frame) zuAhApplyFrame(result.frame);
-      if (zuAh.sec) { try { zuAhRender(); } catch (eK) { } }
+      if (zuAh.sec) { try { zuAhRender(true); } catch (eK) { } }
     });
     return true;
   }
@@ -341,9 +355,11 @@ function zuAccountHubClick(e) {
     btn.disabled = true;
     pluginRequest("account-hub-capture", { name: name }, function (result) {
       btn.disabled = false;
-      if (result && result.ok && result.created && nameInput2) nameInput2.value = "";
+      var currentInput = panel.querySelector(".zu-ah-addname");
+      if (result && result.ok && currentInput && currentInput.value.trim() === name) currentInput.value = "";
+      zuAhNotice((result && (result.message || result.error)) || L("保存失败", "Save failed"), !!(result && result.ok));
       if (result && result.frame) zuAhApplyFrame(result.frame);
-      if (zuAh.sec) { try { zuAhRender(); } catch (eA) { } }
+      if (zuAh.sec) { try { zuAhRender(true); } catch (eA) { } }
     });
     return true;
   }

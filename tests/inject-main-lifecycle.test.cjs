@@ -116,11 +116,11 @@ test('idle/config-off/no-window/quit stop resident and never schedule unconditio
     if (mode === 'config') { h.setCfg({ resident: false, hot_reload: false }); h.intervals.find(t => t.ms === 5000).fn(); }
     if (mode === 'window') { h.windows.length = 0; h.wc.emit('destroyed'); assert.equal(h.evalCode('lastStamp'), 0); }
     if (mode === 'quit') {
-      // pending zip 60s 兜底轮询必须随 before-quit 注销；quota 段另有恒在的 60s
+      // pending zip 60s 兜底轮询必须随 quit 注销；quota 段另有恒在的 60s
       // 兜底（dispose 由模块内部处理），只能按数量差断言。pending zip 轮询仅 darwin
       // 注册（pending_zip_patch 是 macOS 自愈链）：win32 上没有可注销项，数量不变。
       const before = h.intervals.filter(t => t.ms === 60000).length;
-      h.app.emit('before-quit');
+      h.app.emit('quit', {}, 0);
       assert.equal(h.intervals.filter(t => t.ms === 60000).length,
         process.platform === 'darwin' ? before - 1 : before, mode);
     }

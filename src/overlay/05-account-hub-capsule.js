@@ -1,19 +1,7 @@
 /* src/overlay/05-account-hub-capsule.js —— 顶栏账号胶囊 + 轻面板（账号管家，外层 IIFE 级全局单例）。
  *
- * 数据：主进程账号引擎（inject-main.cjs account-hub 段）状态变化时广播 window.__zuAhFrame(frame)，
- * 本分片维护 window 级 store 供设置页分区（09-account-hub-settings，实例闭包内）订阅。
- * 胶囊：当前账号 + 套餐徽标 + 5H/周迷你额度条，固定挂 workspace-header 按钮组（与 zusage 资源中心、
- * zcode-account-hub 插件的 #zas-chip 共存：固定排它们之后，不争首位——React 会清外来节点，600ms 对账重挂）。
- * 轻面板（zcode-account-hub 面板同款交互，查看与快切都在面板内完成）：
- *   列表 ⇄ 详情（detail-render.js 的卡片结构 1:1 移植：登录通道 / 账号与订阅 / Start Plan / 额度详情 /
- *                重置卡 / 近 7 日用量 / MCP 工具；数据面 account-quota.cjs fetchDetail）；
- *   列表行 🔑 → 「查询凭据」页（自动获取 / 创建 zcode-api-key / 手填 apiKey / 清除）。
- *   账号管理（添加/删除/重命名/开关/间隔）在状态条设置「数据与统计 → 账号管家」分区，面板只留入口。
- * 回包：同代用 pluginRequest 回调；胶囊是跨代单例（overlay 热重载后旧代的回调表失效），主进程另广播
- *   __zuAhDetailFrame / __zuAhKeyDone，仍在等待时才采纳——两条通道幂等，只认第一个。
- * 面板骨架常驻（head/body 三视图/foot 只切类名不重建）；「点外面收起」按 composedPath 判定——事件路径在
- *   派发时定格，按钮处理器重绘内容（节点被摘掉）后 contains(target) 会误判成点在外面而立刻收起。
- * 平台：纯 DOM + setInterval，无任何平台分支。
+ * 主进程广播账号列表，详情和凭据操作按发起请求回包。
+ * 胶囊与设置页共用展示函数及 window 上的账号状态。
  * 热重载语义：本分片是外层全局单例（__zuAhCapsuleBooted 防重入），overlay 热重载不重建胶囊——
  * 上一代闭包的 store/挂载对账继续工作（主进程帧仍进旧 store），胶囊改动冷重启后才生效；
  * 设置页分区是实例级，热重载即换新。 */
@@ -33,8 +21,13 @@
     if (!frame || typeof frame !== "object") return;
     ahStore.frame = frame;
     for (var i = 0; i < ahStore.subs.length; i++) { try { ahStore.subs[i](frame); } catch (e) { } }
-    if (frame.enabled === false) ahSetMounted(false);
-    else { ensureAhLoop(); scheduleMount(); }
+    if (frame.enabled !== true) {
+      if (ahLoopTimer !== null) clearInterval(ahLoopTimer);
+      if (mountTimer !== null) clearTimeout(mountTimer);
+      ahLoopTimer = mountTimer = null;
+      if (pnl) { pnl.detailLoading = false; pnl.detailSeq++; pnl.keyBusy = false; pnl.keySeq++; }
+      ahSetMounted(false);
+    } else { ensureAhLoop(); scheduleMount(); }
   };
   window.__zuAhSubscribe = function (fn) {
     if (typeof fn !== "function") return function () { };
@@ -107,7 +100,7 @@
     var ver = (sub && sub.version) || (q && q.startPlan && q.startPlan.planVersion) || null;
     return "套餐" + (sub && sub.productName ? "：" + sub.productName : "") + (ver ? " · 代际 " + ver : "");
   }
-  function ahIsCur(a, cur) { return !!(cur && a.userId && cur.userId && a.userId === cur.userId); }
+  function ahIsCur(a, cur) { return !!(cur && a.accountKey && a.accountKey === cur.accountKey); }
   function ahAccName(a) { return a ? (a.label || a.email || a.name || ("账号 " + (a.shortId || a.id || ""))) : ""; }
   /* 🔑 查询凭据状态：黄=手填长效 key、绿=自动令牌有效、红=不可用、灰=未获取（账号管家同款语义）；按钮，点开凭据页 */
   function ahKeyBadge(a, extraCls) {
@@ -645,8 +638,8 @@
   /* 面板运行态：列表 list ⇄ 详情 detail ⇄ 查询凭据 key（原账号管家同款面板内切换） */
   var pnl = {
     view: "list",
-    detailId: "", detail: null, detailLoading: false, detailError: "", detailSeq: 0, detailCache: {},   // id -> detail（再次打开先渲染避免闪烁，同时后台重拉）
-    keyId: "", keyBusy: false, keyMsg: "",
+    detailId: "", detail: null, detailLoading: false, detailError: "", detailSeq: 0,
+    keyId: "", keySeq: 0, keyBusy: false, keyMsg: "",
     notice: "", noticeAt: 0,               // msg 行的操作结果文案（8 秒）
     confirmId: "", confirmAt: 0,           // 切换二次确认（会重启 ZCode）
     rollConfirmAt: 0, createConfirmAt: 0,  // 回滚 / 创建 zcode-api-key 二次确认
@@ -678,14 +671,13 @@
     chip.title = "账号管家（zusage）" + (cur && cur.channelLabel ? " · " + cur.channelLabel : "") + " · 点击展开快切";
   }
 
-  /* ---------- 请求：同代走 pluginRequest 回调；跨代（热重载后旧胶囊）退化为入队，回包靠主进程广播 ---------- */
   function ahRequest(action, extra, done) {
-    if (typeof pluginRequest === "function") {
-      try { return pluginRequest(action, extra, typeof done === "function" ? done : undefined); } catch (e) { }
-    }
-    var o = Object.assign({ action: action, requestId: "zuah-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7) }, extra || {});
-    if (window.__zusagePluginRequests && Array.isArray(window.__zusagePluginRequests)) window.__zusagePluginRequests.push(o);
-    return o.requestId;
+    return window.__zuAhRequest(action, extra, done);
+  }
+  function requestSwitch(action, extra) {
+    ahRequest(action, extra, function (res) {
+      notice(res && res.ok ? "等待 ZCode 确认退出…" : (res && res.error) || "账号切换失败");
+    });
   }
 
   /* ---------- 列表 ---------- */
@@ -728,11 +720,10 @@
     }
   }
   function onDetailResult(res) {
-    if (!pnl.detailLoading) return;   // 回调与广播双通道幂等：只认第一个
+    if (!pnl.detailLoading) return;
     pnl.detailLoading = false;
-    var id = pnl.detailId;
     if (res && res.ok && res.detail) {
-      pnl.detail = res.detail; pnl.detailCache[id] = res.detail; pnl.detailError = "";
+      pnl.detail = res.detail; pnl.detailError = "";
     } else if (!pnl.detail) {
       pnl.detailError = (res && res.error) || "详情拉取失败";
     } else {
@@ -750,8 +741,7 @@
     ahRequest("account-hub-detail", { id: id, force: force === true }, function (res) { if (seq === pnl.detailSeq) onDetailResult(res); });
   }
   function openDetail(id) {
-    var cached = pnl.detailCache[id];
-    pnl.detailId = id; pnl.detail = cached || null; pnl.detailError = "";
+    pnl.detailId = id; pnl.detail = null; pnl.detailError = "";
     showView("detail");
     requestDetail(id, false);
   }
@@ -760,6 +750,7 @@
   function keyStateHtml(a) {
     var t = a.autoToken;
     if (a.hasApiKey) return '<b class="zu-ah-yellow">手填 apiKey</b>（长期有效，优先使用）';
+    if (a.needsKeyVerification) return "请重新输入并验证已有 apiKey 的归属";
     if (t && t.valid) return '<b class="zu-ah-green">自动凭据有效</b>，' + ahClock(t.expiresAt) + " 到期后自动续签（需该账号登录态仍有效）";
     if (t && t.lastError === "login_expired") return '<b class="zu-ah-red">登录凭据已过期</b>：该账号切到后台后登录 token 失效，自动凭据无法续签。切到该账号即可恢复，或补充长效 apiKey';
     if (t && t.lastError === "key_missing") return '<b class="zu-ah-red">没有 zcode-api-key</b>：此账号从未在本机用过 ZCode，可点下方按钮按官方方式创建';
@@ -780,20 +771,19 @@
         ? '<button type="button" class="fbtn zu-ah-keycreate' + (confirmCreate ? " zu-ah-confirm" : "") + '"' + busy + ' title="在该账号下创建一把名为 zcode-api-key 的 Coding Plan key（与 ZCode 官方客户端首次使用时自动创建的完全相同）">' + (confirmCreate ? "确认创建？" : "创建 zcode-api-key") + "</button>"
         : "") +
       "</div>" +
-      '<div class="zu-ahp-step dim">自动凭据只活几小时（官方短时令牌），账号切到后台后可能过期。想长期稳定可补充它自己的 <b>Coding Plan apiKey</b>（bigmodel.cn / z.ai 控制台复制，形如 <code>xxxxxxxx.xxxxxxxxxxxxxxxx</code>）。key 只存在本机快照里，不会显示、不会上传。</div>' +
+      '<div class="zu-ahp-step dim">自动凭据只活几小时（官方短时令牌），账号切到后台后可能过期。想长期稳定可补充它自己的 <b>Coding Plan apiKey</b>（bigmodel.cn / z.ai 控制台复制，形如 <code>xxxxxxxx.xxxxxxxxxxxxxxxx</code>）。验证通过后在本机保存，用于向对应供应商查询。</div>' +
       '<input class="zu-ahp-keyinput" type="password" placeholder="' + (a.hasApiKey ? "已设置手填 key（输入新 key 可替换）" : "粘贴 apiKey（可选）") + '" autocomplete="off">' +
       '<div class="zu-ahp-row"><button type="button" class="fbtn primary zu-ah-keysave"' + busy + ">保存并验证</button>" +
       (a.hasApiKey ? '<button type="button" class="fbtn zu-ah-keyclear"' + busy + ">清除</button>" : "") + "</div>";
   }
   function openKey(id) {
-    pnl.keyId = id; pnl.keyBusy = false; pnl.keyMsg = ""; pnl.createConfirmAt = 0;
+    pnl.keyId = id; pnl.keySeq++; pnl.keyBusy = false; pnl.keyMsg = ""; pnl.createConfirmAt = 0;
     showView("key");
     setTimeout(function () { var i = el.key.querySelector(".zu-ahp-keyinput"); if (i && pnl.view === "key") i.focus(); }, 30);
   }
   function onKeyResult(res) {
-    if (!pnl.keyBusy) return;   // 回调与广播双通道幂等：只认第一个
+    if (!pnl.keyBusy) return;
     pnl.keyBusy = false; pnl.keyMsg = "";
-    delete pnl.detailCache[pnl.keyId];   // 凭据变了，旧详情作废
     if (res && res.ok) {
       pnl.notice = res.message || "完成"; pnl.noticeAt = Date.now();
       pnl.keyId = "";
@@ -807,7 +797,10 @@
     if (pnl.keyBusy || !pnl.keyId) return;
     pnl.keyBusy = true; pnl.keyMsg = msg; pnl.notice = "";
     renderKey(); renderMsg();
-    ahRequest(action, Object.assign({ id: pnl.keyId }, extra || {}), onKeyResult);
+    var id = pnl.keyId, seq = ++pnl.keySeq;
+    ahRequest(action, Object.assign({ id: id }, extra || {}), function (res) {
+      if (seq === pnl.keySeq && id === pnl.keyId) onKeyResult(res);
+    });
   }
   function keySave() {
     if (pnl.keyBusy) return;
@@ -817,15 +810,6 @@
     if (input) input.value = "";
     keyOp("account-hub-apikey", { key: v }, "正在保存并验证…");
   }
-  window.__zuAhDetailFrame = function (p) {
-    if (!p || typeof p !== "object" || p.id !== pnl.detailId || !pnl.detailLoading) return;
-    onDetailResult({ ok: !!p.detail, detail: p.detail || null, error: p.error });
-  };
-  window.__zuAhKeyDone = function (p) {
-    if (!p || typeof p !== "object" || p.id !== pnl.keyId || !pnl.keyBusy) return;
-    onKeyResult({ ok: !!p.ok, message: p.message, error: p.message });
-  };
-
   /* ---------- head / msg / 视图切换 ---------- */
   function renderHead() {
     var f = frame(), v = pnl.view;
@@ -998,7 +982,6 @@
       if (pnl.view === "list") renderList();
       renderHead(); renderMsg();
     }
-    scheduleMount();
   });
   /* 启动即拉一次状态帧（主进程泵 dom-ready 后取走排队请求；回执就是帧本身）。
    * 不落定时器：全量测试断言未启用时零残留计时器；请求排在 __zusagePluginRequests 里不丢。 */
@@ -1036,7 +1019,7 @@
       }
       pnl.rollConfirmAt = 0;
       notice("正在回滚到上次切换前的登录态… ZCode 将自动关闭并重启。");
-      ahRequest("account-hub-rollback", {});
+      requestSwitch("account-hub-rollback", {});
       return;
     }
     if (cls.contains("zu-ahp-settings")) {
@@ -1058,7 +1041,7 @@
       var a = accountById(id);
       notice("切换到「" + ahAccName(a || { id: id }) + "」… ZCode 将自动关闭并重启。");
       renderList();
-      ahRequest("account-hub-use", { id: id });
+      requestSwitch("account-hub-use", { id: id });
       return;
     }
     if (cls.contains("zu-ah-keyauto")) { keyOp("account-hub-keyauto", {}, "正在按官方方式签发查询凭据…"); return; }
