@@ -2,10 +2,10 @@
    * 顶层零副作用：只定义常量与纯函数，不触 DOM、不挂监听、不调用其它分片（resource-center 接口规格 §B.1 同款纪律）。
    * DOM / 生命周期在 05-usage-detail-dialog.js（UI 路），四卡入口在 07 分片；函数名与签名是 UI 路的固定契约。
    * 不变量：校验不过一律返回 null / bad_output（fail-closed），不修正、不猜测；缺失与真实 0 严格区分交给消费端。 */
-  var ZU_UD_VIEWS = ["overview", "requests", "models", "sessions", "projects", "cost", "turns"];
+  var ZU_UD_VIEWS = ["overview", "requests", "models", "sessions", "projects", "cost", "turns", "trend", "percentiles"];   // P4 同步（A05 §4）：trend / percentiles
   var ZU_UD_SCOPES = ["turn", "session", "today", "project", "all_projects"];
   var ZU_UD_STATUSES = ["ready", "partial", "empty", "unavailable", "error"];
-  var ZU_UD_SORTS = { overview: [], requests: ["time_desc", "token_desc"], models: ["token_desc", "requests_desc"], sessions: ["token_desc", "requests_desc", "last_desc"], projects: ["token_desc", "requests_desc"], cost: ["token_desc"], turns: ["time_desc"] };
+  var ZU_UD_SORTS = { overview: [], requests: ["time_desc", "token_desc"], models: ["token_desc", "requests_desc"], sessions: ["token_desc", "requests_desc", "last_desc"], projects: ["token_desc", "requests_desc"], cost: ["token_desc"], turns: ["time_desc"], trend: ["time_desc"], percentiles: [] };   // trend 仅 time_desc（q/model 接受但忽略）；percentiles 单发视图不得携带 sort——buildRequest 的白名单机制天然拒绝非空 sort
   var ZU_UD_LIMITS = [20, 50, 100];
   var ZU_UD_SID_RE = /^[A-Za-z0-9_-]{1,120}$/;
   var ZU_UD_CTRL_RE = /[\u0000-\u001f\u007f]/g;
@@ -181,11 +181,13 @@
     bad_request: ["请求参数不合法", "Invalid request parameters"],
     scope_unknown: ["该会话 / 项目不在本地库中", "The session or project is not in the local database"],
     scope_mismatch: ["数据范围不匹配，已丢弃该回包", "Scope mismatch; the reply was dropped"],
+    scope_unsupported: ["该视图不支持此数据范围", "This view doesn't support the selected scope"],   // P4：单轮无时间分布等（A05 §4，turn×trend 由 Python 回）
     timeout: ["查询超时（本地库过大或正忙）", "Query timed out (large or busy local database)"],
     too_large: ["结果过大，已放弃", "Result too large; abandoned"],
     spawn_failed: ["无法启动本地查询进程", "Failed to start the local query process"],
     bad_output: ["查询返回了无法解析的结果", "The query returned an unparsable result"],
     busy: ["已放弃较早的查询（每窗最多 2 条在途）", "Earlier query dropped (max 2 in flight per window)"],   // 修订 v2：无取消通道，不写「已取消」（A04 §6-3）
+    sample_capped: ["数据量超出采样上限，请缩小时间范围", "Dataset exceeds the sampling cap; narrow the time range"],   // P4（A05 §4）：trend/percentiles 行数帽 20000，meta.candidateRows 携带候选行数
     internal: ["内部错误", "Internal error"]
   };
   function zuUdReasonText(reason, L) {
@@ -196,7 +198,8 @@
   /* warnings 枚举 → 文案（usage-detail-query.md §6 全枚举）；未知枚举回通用文案。规格修订 v2 的
    * warnings → status 映射由 Python/弹框侧承载：数据完整性类（groups_truncated / unlinked_sessions /
    * partial_sessions / turn_fallback）→ partial，展示质量类（range_clamped / cost_fuzzy /
-   * index_unknown_fullscan）→ ready + 注记条；partial_sessions 可能被 Python 删除，保留文案无妨。 */
+   * index_unknown_fullscan / dst_misaligned / pricing_default_only / empty_model_group）→ ready + 注记条；
+   * partial_sessions 可能被 Python 删除，保留文案无妨。P4 三枚举见 A05 §4。 */
   var ZU_UD_WARNING_TEXTS = {
     range_clamped: ["时间范围超出上限，已截取最近 366 天", "Range capped to the last 366 days"],
     groups_truncated: ["分组过多，已显示前一部分", "Too many groups; showing the first portion only"],
@@ -204,7 +207,10 @@
     turn_fallback: ["该轮仍在进行中，按回退口径统计", "The turn is still running; fallback accounting used"],
     cost_fuzzy: ["部分模型按近似牌价估算", "Some models priced with approximate rates"],
     partial_sessions: ["部分数据源缺失，统计不完整", "Some data sources missing; totals are partial"],
-    index_unknown_fullscan: ["数据量较大，查询可能较慢", "Large dataset; the query may be slow"]
+    index_unknown_fullscan: ["数据量较大，查询可能较慢", "Large dataset; the query may be slow"],
+    dst_misaligned: ["昨日对比遇夏令时切换，小时按钟点对齐可能有偏差", "DST shift misaligns the hour-by-hour comparison with yesterday"],
+    pricing_default_only: ["全部模型按默认牌价估算", "All models priced with default rates"],
+    empty_model_group: ["部分行缺模型名，已按无名分组计价", "Some rows lack a model name and are priced as an unnamed group"]
   };
   function zuUdWarningText(code, L) {
     var t = ZU_UD_WARNING_TEXTS[code];

@@ -99,11 +99,41 @@ test("usage-detail: view in body, whitelisted payload, single JSON argv, envelop
 
 test("usage-detail: unknown view suffix is ignored silently (no spawn, no reply, like any other unknown action; v2)", async () => {
   const env = runHandlers({});
-  await env.call({ action: "usage-detail-trend", requestId: "u1", view: "trend", scope: { kind: "today" } });
+  await env.call({ action: "usage-detail-trendX", requestId: "u1", view: "trendX", scope: { kind: "today" } });   // trend 已是合法视图（P4）：垃圾后缀用合法名+后缀探 M1
   await env.call({ action: "usage-detail-", requestId: "u2", view: "", scope: { kind: "today" } });
   await env.call({ action: "usage-detail-requestsX", requestId: "u3", view: "requestsX", scope: { kind: "today" } });
   assert.equal(env.spawns.length, 0, "后缀未命中（含视图名垃圾后缀）不 spawn");
   assert.deepEqual(env.deliveries, [], "后缀未命中不回执（与其它未知动作一致；堵变异 M1 前缀匹配）");
+});
+
+test("usage-detail: trend / percentiles views — per-view sort whitelist, cursor '' normalized away, turn×trend not pre-rejected (P4 sync A05 §4)", async () => {
+  // 放行：trend+time_desc；percentiles 无 sort 且 cursor:"" 归一为缺席
+  const env = runHandlers({});
+  await env.call({ action: "usage-detail-trend", requestId: "t1", view: "trend", scope: { kind: "today" }, filters: { sort: "time_desc", q: "x" } });
+  await env.call({ action: "usage-detail-percentiles", requestId: "p1", view: "percentiles", scope: { kind: "today" }, cursor: "" });
+  assert.equal(env.spawns.length, 2);
+  const argT = JSON.parse(env.spawns[0].args[3]);
+  assert.equal(argT.view, "trend");
+  assert.equal(argT.filters.sort, "time_desc", "trend 唯一合法 sort");
+  assert.equal(argT.filters.q, "x", "trend 的 q 接受但忽略由 Python 侧承载（主进程照常透传）");
+  const argP = JSON.parse(env.spawns[1].args[3]);
+  assert.equal(argP.view, "percentiles");
+  assert.equal(Object.prototype.hasOwnProperty.call(argP, "cursor"), false, "cursor:'' 归一为缺席（单发视图 Python 拒 cursor）");
+  assert.equal(Object.prototype.hasOwnProperty.call(argP.filters || {}, "sort"), false, "percentiles 不带 sort");
+  // 拒绝：trend 非 time_desc / percentiles 携带任何非空 sort → bad_request 不 spawn
+  for (const req of [
+    { action: "usage-detail-trend", requestId: "t2", view: "trend", scope: { kind: "today" }, filters: { sort: "token_desc" } },
+    { action: "usage-detail-percentiles", requestId: "p2", view: "percentiles", scope: { kind: "today" }, filters: { sort: "time_desc" } },
+  ]) {
+    const e2 = runHandlers({});
+    await e2.call(req);
+    assert.equal(e2.spawns.length, 0, req.requestId + " 不 spawn");
+    assert.deepEqual(e2.deliveries.map(plain), [{ requestId: req.requestId, result: BAD_REQUEST }], req.requestId + " bad_request");
+  }
+  // turn×trend：主进程不预判（A05 §4 明示 Python 回 unavailable/scope_unsupported），照常 spawn
+  const e3 = runHandlers({});
+  await e3.call({ action: "usage-detail-trend", requestId: "t3", view: "trend", scope: { kind: "turn", sessionId: "s1", turnEndedMs: 5 } });
+  assert.equal(e3.spawns.length, 1, "turn×trend 主进程不拦，Python 兜底");
 });
 
 test("usage-detail: body.view missing or mismatched with the action suffix → bad_request (v2)", async () => {
@@ -358,7 +388,7 @@ test("usage-detail: pollPluginRequests routes the usage-detail- prefix without d
   const wc = { isDestroyed: () => false, getURL: () => HOST_PAGE, executeJavaScript: async () => [
     { action: "usage-detail-requests", requestId: "ud-1" },
     { action: "quota-detail-caps", requestId: "qd-1" },
-    { action: "usage-detail-trend", requestId: "ud-3" },       // 后缀未命中：handler 内忽略，不回执
+    { action: "usage-detail-trend", requestId: "ud-3" },       // P4 起 trend 是合法视图：handler 桩照常记录路由（前缀分支不变），桩不回执
     { action: "usage-detail-requests" },                       // 无 requestId 无处投递
     { action: "usage-detail-requests", requestId: "ud-2", extra: 1 },
   ] };

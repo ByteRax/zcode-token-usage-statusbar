@@ -22,9 +22,9 @@ const call = (fnName, args, ctx) => ud(fnName + '.apply(null, ' + JSON.stringify
 const ZH = 'function (zh, en) { return zh; }';
 const EN = 'function (zh, en) { return en; }';
 
-test('core constants: views (incl. turns per spec v2) and scopes are the frozen enums', () => {
+test('core constants: views (incl. turns per spec v2, trend/percentiles per P4) and scopes are the frozen enums', () => {
   const ctx = makeCtx();
-  assert.deepEqual(host(ud('ZU_UD_VIEWS', ctx)), ['overview', 'requests', 'models', 'sessions', 'projects', 'cost', 'turns']);
+  assert.deepEqual(host(ud('ZU_UD_VIEWS', ctx)), ['overview', 'requests', 'models', 'sessions', 'projects', 'cost', 'turns', 'trend', 'percentiles']);
   assert.deepEqual(host(ud('ZU_UD_SCOPES', ctx)), ['turn', 'session', 'today', 'project', 'all_projects']);
 });
 
@@ -82,11 +82,17 @@ test('zuUdBuildRequest: spec-shaped request with view in body (v2); any invalid 
   assert.equal(noCursor.cursor, null, 'cursor 缺省补 null');
   assert.equal(noCursor.view, 'turns', 'turns 视图（v2）');
   assert.equal(noCursor.scope.turnEndedMs, 5, 'turnEndedMs 取整');
+  // P4 视图（A05 §4）：trend 仅 time_desc（q/model 接受但忽略——主进程透传，忽略在 Python）；percentiles 不得携带 sort
+  const trend = host(call('zuUdBuildRequest', [9, 3, 'trend', { kind: 'today' }, { sort: 'time_desc', q: 'x' }, 50, null], ctx));
+  assert.equal(trend.filters.sort, 'time_desc', 'trend 唯一合法 sort 放行');
+  assert.equal(trend.filters.q, 'x', 'trend 的 q 照常透传');
+  const pct = host(call('zuUdBuildRequest', [9, 3, 'percentiles', { kind: 'today' }, {}, 20, null], ctx));
+  assert.deepEqual(Object.keys(pct.filters), [], 'percentiles 空 filters → 无 sort');
   for (const [args, note] of [
     [[0, 1, 'requests', scope, {}, 50, null], 'gen ≤0'],
     [['x', 1, 'requests', scope, {}, 50, null], 'gen 非数'],
     [[9, 0, 'requests', scope, {}, 50, null], 'seq ≤0'],
-    [[9, 1, 'trend', scope, {}, 50, null], 'view 枚举外'],
+    [[9, 1, 'trendX', scope, {}, 50, null], 'view 枚举外（trend 已合法，P4；垃圾后缀仍拒）'],
     [[9, 1, 'requests', null, {}, 50, null], 'scope 缺'],
     [[9, 1, 'requests', { kind: 'everything' }, {}, 50, null], 'scope.kind 枚举外'],
     [[9, 1, 'requests', { kind: 'session' }, {}, 50, null], 'session 缺 sid'],
@@ -96,6 +102,8 @@ test('zuUdBuildRequest: spec-shaped request with view in body (v2); any invalid 
     [[9, 1, 'requests', scope, { fromMs: 5, toMs: 4 }, 50, null], '范围倒置'],
     [[9, 1, 'requests', scope, {}, 30, null], 'limit 非枚举'],
     [[9, 1, 'requests', scope, {}, 50, 'c'.repeat(257)], 'cursor 超 256'],
+    [[9, 1, 'trend', scope, { sort: 'token_desc' }, 50, null], 'trend 拒 time_desc 以外 sort'],
+    [[9, 1, 'percentiles', scope, { sort: 'time_desc' }, 50, null], 'percentiles 拒任何非空 sort'],
     [[9, 1, 'requests', scope, { q: 'x'.repeat(121) }, 50, null], 'q 超 120'],
   ]) {
     assert.equal(call('zuUdBuildRequest', args, ctx), null, note);
@@ -236,7 +244,7 @@ test('zuUdCacheKey: stable, collision-free across parts, distinguishes null vs "
 
 test('zuUdReasonText: full enum mapped (v2: disabled removed, restart_required renderer-synthesized); unknown → generic; L picks language', () => {
   const ctx = makeCtx();
-  const known = ['unsupported_host', 'remote_scope', 'db_missing', 'restart_required', 'cursor_stale', 'bad_request', 'scope_unknown', 'scope_mismatch', 'timeout', 'too_large', 'spawn_failed', 'bad_output', 'busy', 'internal'];
+  const known = ['unsupported_host', 'remote_scope', 'db_missing', 'restart_required', 'cursor_stale', 'bad_request', 'scope_unknown', 'scope_mismatch', 'scope_unsupported', 'timeout', 'too_large', 'spawn_failed', 'bad_output', 'busy', 'sample_capped', 'internal'];
   for (const code of known) {
     const src = JSON.stringify(code);
     const zh = ud(`zuUdReasonText(${src}, ${ZH})`, ctx);
@@ -253,7 +261,7 @@ test('zuUdReasonText: full enum mapped (v2: disabled removed, restart_required r
 
 test('zuUdWarningText: all 7 enum codes mapped; unknown → generic; L picks language', () => {
   const ctx = makeCtx();
-  const known = ['range_clamped', 'groups_truncated', 'unlinked_sessions', 'turn_fallback', 'cost_fuzzy', 'partial_sessions', 'index_unknown_fullscan'];
+  const known = ['range_clamped', 'groups_truncated', 'unlinked_sessions', 'turn_fallback', 'cost_fuzzy', 'partial_sessions', 'index_unknown_fullscan', 'dst_misaligned', 'pricing_default_only', 'empty_model_group'];
   for (const code of known) {
     const src = JSON.stringify(code);
     assert.notEqual(ud(`zuUdWarningText(${src}, ${ZH})`, ctx), '有需要注意的提示', code + ' 必须有专属文案（partial_sessions 即使 Python 侧可能删除也保留）');
