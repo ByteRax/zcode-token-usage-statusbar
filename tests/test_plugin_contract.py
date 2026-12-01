@@ -82,11 +82,18 @@ class PluginContractTests(unittest.TestCase):
             self.assertEqual(hook["type"], "command", event)
             self.assertIs(hook["shell"], True, event)
             self.assertEqual(hook["command"].count(" || "), 3, event)
+            chain = ("zcode-python", "python3", "python", "py -3")
             self.assertTrue(hook["command"].startswith(
-                f'zcode-python "${{ZCODE_PLUGIN_ROOT}}/hooks/{script}"'), event)
-            for interpreter in ("zcode-python", "python3", "python", "py -3"):
+                f'{chain[0]} "${{ZCODE_PLUGIN_ROOT}}/hooks/{script}"'), event)
+            # 全链次序一并钉死：候选顺序是文档化的契约（specs/hook-interpreter-guard.md），只锁成员会让中段互换存活。
+            # 非首候选用 " || " 锚定查找：`python "…"` 本身是 `zcode-python "…"` 的子串，裸 index 会命中链首内部
+            positions = []
+            for i, interpreter in enumerate(chain):
                 expected = f'{interpreter} "${{ZCODE_PLUGIN_ROOT}}/hooks/{script}"'
-                self.assertIn(expected, hook["command"], event)
+                if i:
+                    expected = " || " + expected
+                positions.append(hook["command"].index(expected))
+            self.assertEqual(positions, sorted(positions), event)
 
     def test_mcp_declaration_uses_short_service_key_and_same_script(self):
         servers = json.loads((PLUGIN / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
