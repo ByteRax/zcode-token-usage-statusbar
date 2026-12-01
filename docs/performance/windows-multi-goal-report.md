@@ -2,10 +2,11 @@
 
 ## 范围与状态
 
-- 性能对照基准：`189ee41383b1832d58db462c384a0bf80582ab5e`（2026-12-02，PR #601 合入后的 `fork/main`）；原始任务工作树起点：`89b349911788adb3993e67bc2cf2953411b6ae2a`。
+- 当前结论：实现可进入 Draft PR 评审；完整验收状态为 BLOCKED，真实 ZCode 多 Goal 实测与本候选完整回归尚未完成，不满足合并门槛。
+- 性能对照基准 overlay：`68357e85afc2806dddc44de777ee1b728760e782`（2026-12-02，PR #603 合入后的 `fork/main`）；PR #604 只改测试、规则及文档，核对后 `overlay.js` 与基准字节一致。任务最初工作树起点：`89b349911788adb3993e67bc2cf2953411b6ae2a`。
 - 运行环境：Windows 11 Enterprise build 26300、Node 24；宿主为 ZCode 4.1.2.11125。机器上存在承载其它 Goal 的 ZCode 实例，因此本任务未停止、重启、注入输入或改动其插件运行目录。
 - 本阶段确认并修复的对象是 renderer 子代理速率桥：一个 pane 中每个子代理 store 通知在同步 ingest 后都会调用完整 `updateLive()`，重复重算槽位合计并刷新 pane 展示。它是已确认的重复工作放大因素；尚无证据证明它是用户卡顿的唯一或主要根因。
-- 补丁版本为 v536（基于 PR #601 的 v535 继续递增）；行为规则与验收在 `specs/perf-lag-reduction.md` 规则 33 / 验收 26。
+- 候选补丁版本为 v536（基于 PR #601 的 v535 继续递增）；行为规则与验收在 `specs/perf-lag-reduction.md` 规则 33 / 验收 26。
 
 ## 根因与修复
 
@@ -21,11 +22,11 @@
 |---|---:|---:|---:|
 | child store 通知 | 64 | 64 | 不变 |
 | pane 展示投影调用 | 64 | 4 | −93.75% |
-| 通知循环 wall time 中位数 | 33.251 ms | 5.086 ms | −84.7% |
-| wall time 范围 | 31.525–40.916 ms | 4.869–5.399 ms | — |
-| 测试进程 CPU 计数 | 46–47 ms | 0–15 ms | 不用于估计产品 CPU |
+| 通知循环 wall time 中位数 | 17.9885 ms | 3.2077 ms | −82.2% |
+| wall time 范围 | 17.0231–22.2928 ms | 2.7449–4.6470 ms | — |
+| 测试进程 CPU 计数 | 16–31 ms | 0–16 ms | 不用于估计产品 CPU |
 
-复测将基线/候选按 main、candidate 顺序交错运行三轮，避免连续分组运行带来的温度或后台负载偏差。该计时包括 VM、桩 DOM、断言和快照构造，只用作同机候选与基线的隔离对比。不能据此推导 ZCode 实际输入延迟、整机 CPU、renderer 帧 P95 或所有 Goal 负载的收益；CPU 计时受 Node 1ms 计数粒度与测试负载影响。
+复测将基线/候选按 main、candidate 顺序交错运行三轮，使用 Windows Node 24 的同一测试文件和完整 overlay VM 路径。三轮基线分别为 22.2928 / 17.9885 / 17.0231ms，候选为 4.6470 / 2.7449 / 3.2077ms。该计时包括 VM、桩 DOM、断言和快照构造，只作同机合成负载对照；不能推导 ZCode 实际输入延迟、整机 CPU、renderer 帧 P95 或所有 Goal 负载的收益。CPU 计数受 Node 1ms 粒度与测试负载影响，不作产品 CPU 估计。
 
 另加 1/2/4/8 renderer VM 确定性并发矩阵；每个 VM 一个 pane、8 个 child store、每个 store 两次通知。基线和候选均使用同一测试逻辑及基准/候选 `overlay.js`，逐项断言 tracker 消费、renderer 状态隔离和订阅释放：
 
@@ -36,7 +37,7 @@
 | 4 | 64 / 64 | 64 | 4 | −93.75% |
 | 8 | 128 / 128 | 128 | 8 | −93.75% |
 
-矩阵中的 8 个 VM 是相互独立的 renderer 夹具，不是 8 个真实 Goal 或完整 Electron 实例；每个真实主 renderer 的 pane 协调器最多选取 4 个主 pane。矩阵证明展示投影操作数随 renderer 数增长为每 renderer 一次，不证明端到端 CPU、IPC、输入延迟或整机资源收益。
+矩阵中的 8 个 VM 是相互独立的 renderer 夹具，不是 8 个真实 Goal 或完整 Electron 实例；每个真实主 renderer 的 pane 协调器最多选取 4 个主 pane。候选矩阵重复 3 轮均通过，基线对照也逐档通过。矩阵证明展示投影操作数随 renderer 数增长为每 renderer 一次，不证明端到端 CPU、IPC、输入延迟或整机资源收益。
 
 完整 Windows 多 Goal 矩阵的关键指标状态：
 
@@ -48,7 +49,7 @@
 | SQLite 查询耗时与锁等待 | 未测量 | 未测量 | 未测量 | 未测量 |
 | 内存、句柄、Observer 与进程趋势 | 未测量 | 未测量 | 未测量 | 未测量 |
 
-本次同 renderer 隔离负载为 4 panes × 每 pane 8 个子代理 store；另有 1/2/4/8 个独立 renderer VM 的操作计数矩阵。二者都不是相同数量的真实 Goal。
+本次同 renderer 隔离负载为 4 panes × 每 pane 8 个子代理 store；另有 1/2/4/8 个独立 renderer VM 的操作计数矩阵。二者都不是相同数量的真实 Goal。采样器开销、空闲/流式分组、对照组 A（未加载插件）及真实窗口多 Goal 的 CPU、P95 与资源数均未测量。
 
 ## 正确性与生命周期验收
 
@@ -57,15 +58,16 @@
 - 主会话推送在 rAF 前到达时同步刷新，消费待处理帧，且可见最新 child tracker 状态。
 - pane dispose 取消自身排程并释放自身订阅，不影响其它 pane 的待处理刷新；手工调用已取消的帧回调无效。
 - rAF 缺席时同步回退。
-- 本轮相关 overlay 回归 188 项通过、0 失败、0 跳过（含新增 1/2/4/8 renderer 矩阵）；9 个统计详情回归文件 143 项通过、0 失败、13 项按环境条件跳过。独立回放基准 `overlay.js` 的 1/2/4/8 renderer 矩阵为 4/4 通过，展示投影数为 16/32/64/128；Release VERSION 台账 2/2 通过，`check_all.py --quick` 通过。
+- Windows 定向回归（5 个相关 overlay 文件）188 项通过、0 失败、0 跳过；候选 1/2/4/8 renderer 矩阵连续 3 轮全过，基线对应 4 项全过。Release VERSION 台账 2/2 通过，`check_all.py --quick --node <ZCode.exe>`、`sync_plugin.py --check`、`ui_lab_build.py --check` 与 UI 一致性静态棘轮通过。
+- 最新主线的完整 Windows 回归由 PR #603/#604 的隔离验收记录：Node 4,567 项中 4,534 通过、33 跳过、0 失败；Python 2,049 项中 1,944 通过、105 跳过、0 失败。PR #604 的代码改动只修复 Windows 测试夹具；本候选重放该主线并通过上面的定向 overlay 回归。本候选完整 `check_all.py` 曾启动，但发现同一主机上的另一工作树已在运行全量 Node 回归后，便停止本轮以免相互污染；候选全量 Node/Python 回归结果因此未取得。
 - 定向变异负测把通知回调的合并入口替换回直接 `updateLive()`，多 pane 行为测试按预期失败（投影次数断言）。
-- 此前三轮独立审查未报告可确认缺陷；本轮针对当前 r2 分支的审查发现一处已存在但未被直接断言的旧帧取消保护，已补上手动投递取消回调的回归断言。最终仓库 CI 尚未运行，等待 Draft PR 创建后取结果。
+- 三路独立对抗审查均已完成，没有 BLOCKER 或 MAJOR。审查发现的一项 MINOR（普通同步刷新后，已经出队的旧 rAF 回调可能多做一次投影）已由回调失效保护和手动投递已取消回调的回归断言覆盖。候选应以独立 Draft PR 提交，并在创建后核对 head SHA、CI 与 Review 状态。
 
 ## 未测量与阻断项
 
-下列完整任务指标仍未测量：空闲/单 Goal/4 Goal/8 Goal 的宿主 CPU；真实 ZCode renderer 帧耗时、掉帧、Long Task、LoAF、强制布局、输入与滚动延迟；Electron 主进程 CPU 与 IPC 频率/体积；Python/SQLite 查询耗时、锁等待及 WAL 增量；长时内存趋势、句柄/Observer/进程增长；原生 ZCode 对照与真实多 Goal /多 Worktree /工具并发压力矩阵；低配 Windows 设备；Windows 10、macOS、Linux 实测。
+下列完整任务指标仍未测量：空闲/单 Goal/4 Goal/8 Goal 的宿主及主进程 CPU；真实 ZCode renderer 帧耗时、掉帧、Long Task、LoAF、强制布局、输入与滚动延迟；IPC 频率/体积；Python/SQLite 查询耗时、锁等待及 WAL 增量；长时内存趋势、定时器、Observer、进程与句柄增长；原生 ZCode 对照与真实多 Goal /多 Worktree /工具并发压力矩阵；低配 Windows 设备；Windows 10、macOS、Linux 实测。
 
-本机真实宿主窗口有其他 Goal 活动，不能作为受控 A/B 场景，也不安全部署本补丁做热重载验收。隔离环境中没有完整登录态、任务 UI 与独立的干净 ZCode profile；本次未擅自复制或启动宿主。因此 Windows 真实 ZCode 实机收益尚未验证。该缺口阻止本专项以“完整解决 Windows 多 Goal 卡顿”为结论，也阻止按任务验收自动合并；如 PR 能创建，应保持未合并状态并列出剩余验证条件。
+本机真实宿主窗口有其他 Goal 活动，不能作为受控 A/B 场景，也不安全部署本补丁做热重载验收。隔离环境中没有完整登录态、任务 UI 与独立的干净 ZCode profile；本次未擅自复制或启动宿主。因此 Windows 真实 ZCode 实机收益尚未验证。该缺口与候选完整回归缺失一起阻止本专项以“完整解决 Windows 多 Goal 卡顿”为结论及自动合并；PR 应保持 Draft，直到完成隔离实机矩阵、候选全量回归及必要 CI/Review。
 
 ## 回滚
 

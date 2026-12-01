@@ -135,7 +135,7 @@
 33. **子代理通知的 pane 展示合并**：子代理 store 的每次通知仍由 `TURN_STATS.subscribeStore` 同步 ingest，且其 `changed(state)` 必须立即更新所属槽位的 `rate` / `at` / `calib` / 状态；这些统计与事件不可合并或丢弃。仅把随后重复的 pane 展示投影（重算槽位合计、主速度格、子代理行和状态面板 chip）按**每实例一条** `requestAnimationFrame` 合并：一个显示帧内任意数量的子代理通知最多安排一次刷新，回调使用届时最新的槽位状态。普通主会话通知仍同步调用 `updateLive()`，并消费/取消已有的待刷新，避免重复一拍；当前 `updateLive()` 内首次绑定触发的同步子代理首调也由外层这次刷新覆盖。rAF 不可用时沿用同步刷新。
     - 生命周期：待刷新句柄归 pane 实例；实例销毁、主桥 detach 或普通同步刷新时取消；回调先清句柄再验 `inactive()`，旧实例不得触碰新代状态。隐藏时不主动创建替代轮询，store tracker 与槽位状态仍同步更新；hidden→visible 时沿用 50ms 桥心跳补拍并同步投影最新状态、取消挂起帧，不依赖 rAF 自行恢复。展示延迟至多一个可运行的渲染帧；store tracker、用量统计、完成态与槽位回收语义不变。
     - 复杂度目标：同一 pane 同一帧内 `N` 个子代理通知，tracker ingest 仍为 `N` 次，子代理触发的展示投影从 `N` 次合为至多 1 次；不同 pane 各自独立合并。负载分散在不同渲染帧时不承诺合并。不得把该规则扩为宿主通知全局节流。
-    - **隔离基准（Windows 11 Enterprise build 26300；Node 24；4 panes × 8 child stores；64 通知；每次通知都做可变文本快照并断言真实 tracker 最终字符数；基线 `overlay.js` 取自 `fork/main` `189ee41383b1832d58db462c384a0bf80582ab5e`，同一完整 VM 生产路径，交错 3 轮）**：pane 展示投影 64→4 次（−93.75%）；通知循环 wall time 中位数 33.251ms→5.086ms（−84.7%，范围：主线 31.525–40.916ms，候选 4.869–5.399ms）。CPU 计数范围：主线 46–47ms，候选 0–15ms；短测量受 Node 1ms 计数粒度、断言/VM 开销和冷启动影响，不作产品 CPU 估计。此为隔离 renderer 合成基准，不代表真实宿主输入延迟或整机 CPU 降幅。
+    - **隔离基准（Windows 11 Enterprise build 26300；Node 24；4 panes × 8 child stores；64 通知；每次通知都做可变文本快照并断言真实 tracker 最终字符数；基线 `overlay.js` 取自 PR #603 合入提交 `68357e85afc2806dddc44de777ee1b728760e782`，同一完整 VM 生产路径，main/candidate 交错 3 轮）**：pane 展示投影 64→4 次（−93.75%）；通知循环 wall time 中位数 17.9885ms→3.2077ms（−82.2%，范围：主线 17.0231–22.2928ms，候选 2.7449–4.6470ms）。CPU 计数范围：主线 16–31ms，候选 0–16ms；短测量受 Node 1ms 计数粒度、断言/VM 开销和后台负载影响，不作产品 CPU 估计。此为隔离 renderer 合成基准，不代表真实宿主输入延迟或整机 CPU 降幅。
 
 ## 状态所有者与接口
 
