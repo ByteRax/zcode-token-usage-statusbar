@@ -425,3 +425,104 @@ test("usage-detail: structural lock — the cold wiring requires nothing new and
   const required = new Set([...block.matchAll(/require\("([^"]+)"\)/g)].map((m) => m[1]));
   assert.deepEqual([...required], [], "统计详情冷接线零新增依赖（一次性子进程，无热模块）");
 });
+
+test("usage-detail: strict type check rejects non-string text fields and falsy non-string cursor without spawn (R4-B)", async () => {
+  const badCases = [
+    [{ scope: { kind: "today" }, filters: { q: 123 } }, "q 数值"],
+    [{ scope: { kind: "today" }, filters: { q: false } }, "q 布尔"],
+    [{ scope: { kind: "today" }, filters: { q: new String("x") } }, "q String 包装对象"],
+    [{ scope: { kind: "today" }, filters: { model: 0 } }, "model 数值 0"],
+    [{ scope: { kind: "today" }, filters: { model: false } }, "model 布尔"],
+    [{ scope: { kind: "today", sessionId: 123 } }, "today 带非字符串 sessionId"],
+    [{ scope: { kind: "today", sessionId: false } }, "today 带布尔 sessionId"],
+    [{ scope: { kind: "today", directory: 0 } }, "today 带数值 directory"],
+    [{ scope: { kind: "today", projectId: false } }, "today 带布尔 projectId"],
+    [{ scope: { kind: "project", directory: "/d", projectId: 0 } }, "project 带数值 projectId"],
+    [{ scope: { kind: "today" }, cursor: false }, "cursor 假值 false"],
+    [{ scope: { kind: "today" }, cursor: 0 }, "cursor 假值 0"],
+    [{ scope: { kind: "today" }, cursor: 123 }, "cursor 数值"],
+    [{ scope: { kind: "today" }, filters: [] }, "filters 数组"],
+    [{ scope: { kind: "today" }, filters: false }, "filters 布尔"],
+    [{ scope: { kind: "today" }, limit: false }, "limit 布尔"],
+  ];
+  for (const [extra, note] of badCases) {
+    const env = runHandlers({});
+    await env.call(req7(extra));
+    assert.equal(env.spawns.length, 0, note + ": 不 spawn");
+    assert.deepEqual(env.deliveries.map(plain), [{ requestId: "r", result: BAD_REQUEST }], note);
+  }
+  // 合法 null / 缺键仍等于缺省
+  const okEnv = runHandlers({});
+  await okEnv.call(req7({
+    scope: { kind: "today", sessionId: null, directory: null, projectId: null },
+    filters: { q: null, model: null, sort: null },
+    limit: null, cursor: null,
+  }));
+  assert.equal(okEnv.spawns.length, 1, "null 字段等同缺省，正常 spawn");
+});
+
+test("usage-detail: ms fields reject unsafe integers (> MAX_SAFE_INTEGER) without spawn (R4-C)", async () => {
+  const unsafe = [
+    [{ scope: { kind: "today" }, filters: { fromMs: 1e20 } }, "fromMs 1e20"],
+    [{ scope: { kind: "today" }, filters: { toMs: 1e20 } }, "toMs 1e20"],
+    [{ scope: { kind: "today" }, filters: { fromMs: 1e20, toMs: 1.00001e20 } }, "fromMs+toMs 1e20"],
+    [{ scope: { kind: "today" }, filters: { fromMs: Number.MAX_SAFE_INTEGER + 1 } }, "fromMs MAX_SAFE_INTEGER+1"],
+    [{ scope: { kind: "turn", sessionId: "s1", turnEndedMs: 1e20 } }, "turnEndedMs 1e20"],
+    [{ scope: { kind: "turn", sessionId: "s1", turnEndedMs: Number.MAX_SAFE_INTEGER + 1 } }, "turnEndedMs MAX_SAFE_INTEGER+1"],
+  ];
+  for (const [extra, note] of unsafe) {
+    const env = runHandlers({});
+    await env.call(req7(extra));
+    assert.equal(env.spawns.length, 0, note + ": 不 spawn");
+    assert.deepEqual(env.deliveries.map(plain), [{ requestId: "r", result: BAD_REQUEST }], note);
+  }
+  const okEnv = runHandlers({});
+  await okEnv.call(req7({ scope: { kind: "turn", sessionId: "s1", turnEndedMs: 1796151731677 } }));
+  assert.equal(okEnv.spawns.length, 1, "合法毫秒时间戳正常放行");
+  assert.equal(JSON.parse(okEnv.spawns[0].args[3]).scope.turnEndedMs, 1796151731677);
+});
+
+test("usage-detail: turns view rejects sort:\"time_desc\" (aligned with Python empty sort enum; R4-D)", async () => {
+  const env = runHandlers({});
+  await env.call({ action: "usage-detail-turns", requestId: "tr-sort", view: "turns", scope: { kind: "session", sessionId: "s1" }, filters: { sort: "time_desc" } });
+  assert.equal(env.spawns.length, 0, "turns 携带 sort:\"time_desc\" 不 spawn");
+  assert.deepEqual(env.deliveries.map(plain), [{ requestId: "tr-sort", result: BAD_REQUEST }]);
+  const okEnv = runHandlers({});
+  await okEnv.call({ action: "usage-detail-turns", requestId: "tr-ok", view: "turns", scope: { kind: "session", sessionId: "s1" }, filters: { sort: "" } });
+  assert.equal(okEnv.spawns.length, 1, "turns 传空串 sort 归一为缺席，正常 spawn");
+  assert.equal(Object.prototype.hasOwnProperty.call(JSON.parse(okEnv.spawns[0].args[3]).filters, "sort"), false);
+});
+
+test("usage-detail: eviction, duplicate requestId, and window destroy clear 20s killTimer synchronously (R4-G)", async () => {
+  // 1. 每窗并发 2 超限挤杀：未收到 close 前就已同步 clearTimeout
+  const env = runHandlers({ manualTimers: true });
+  void env.call({ action: "usage-detail-overview", requestId: "a", view: "overview", scope: { kind: "today" } });
+  void env.call({ action: "usage-detail-requests", requestId: "b", view: "requests", scope: { kind: "today" } });
+  assert.equal(env.timers.length, 2);
+  assert.equal(env.cleared.length, 0);
+  void env.call({ action: "usage-detail-models", requestId: "c", view: "models", scope: { kind: "today" } });
+  assert.deepEqual(env.cleared, [env.timers[0]], "超限挤杀必须同步 clearTimeout 最早一条的 20s 定时器");
+  assert.equal(env.spawns[0].child.killed, 1);
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.status, d.result.reason]), [["a", "error", "busy"]]);
+  assert.equal(env.inflightOf(7), 2);
+  // 2. 同 requestId 挤杀（窗内仅 1 条时）：同步清旧定时器且不误删当前窗桶
+  const env2 = runHandlers({ manualTimers: true });
+  void env2.call({ action: "usage-detail-overview", requestId: "dup", view: "overview", scope: { kind: "today" } });
+  void env2.call({ action: "usage-detail-overview", requestId: "dup", view: "overview", scope: { kind: "today" } });
+  assert.deepEqual(env2.cleared, [env2.timers[0]], "同 requestId 挤杀必须同步 clearTimeout 旧定时器");
+  assert.equal(env2.inflightOf(7), 1, "同 id 挤杀后新条目仍在 usageDetailInflight 桶内");
+  env2.spawns[0].child.emit("close", 0);
+  env2.spawns[1].child.stdout.emit("data", Buffer.from(GOOD_ENV));
+  env2.spawns[1].child.emit("close", 0);
+  await env2.settle();
+  assert.equal(env2.deliveries.length, 2, "旧条只回一次 busy，新条照常回包");
+  assert.equal(env2.inflightOf(7), 0);
+  // 3. 窗口 destroyed 钩子源码同步调 __zuUdAbandon()，且运行时调用立即清定时器
+  const hook = SOURCE.slice(SOURCE.indexOf('wc.on("destroyed", () => {'), SOURCE.indexOf('wc.on("did-start-navigation"'));
+  assert.ok(hook.indexOf("udChild.__zuUdAbandon()") >= 0, "窗口销毁钩子必须同步调用 __zuUdAbandon() 清定时器");
+  const env3 = runHandlers({ manualTimers: true });
+  void env3.call({ action: "usage-detail-overview", requestId: "d1", view: "overview", scope: { kind: "today" } });
+  env3.spawns[0].child.__zuUdAbandon();
+  assert.deepEqual(env3.cleared, [env3.timers[0]], "毁窗路径调用 __zuUdAbandon 同步清 20s 定时器");
+  assert.equal(env3.inflightOf(7), 0);
+});

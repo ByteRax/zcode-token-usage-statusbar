@@ -194,6 +194,15 @@ test('cursor tampering → unavailable/cursor_stale (python-side defense)', { sk
   assert.equal(page2.status, 'unavailable');
   assert.equal(page2.reason, 'cursor_stale');
   assert.equal(page2.requestId, 'zusage-e2e-t2');
+  // R4-A/C：游标 endMs 超安全整数上界 → Python 侧 bad_request（绝不落 internal）
+  const hugeEnd = JSON.parse(page1.nextCursor);
+  hugeEnd.endMs = 1e20;
+  const pageHuge = await env.send(req7({
+    requestId: 'zusage-e2e-t3', scope: { kind: 'session', sessionId: 's1' }, filters: {}, limit: 50,
+    cursor: JSON.stringify(hugeEnd),
+  }), 'requests-page2-huge-endMs');
+  assert.equal(pageHuge.ok, false);
+  assert.equal(pageHuge.reason, 'bad_request');
 });
 
 test('unavailable family: scope_unknown / db_missing / unsupported_host (host gate reads ZUSAGE_HOST)', { skip: !PY_OK, timeout: 90000 }, async () => {
