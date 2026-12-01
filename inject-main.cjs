@@ -4696,7 +4696,7 @@ async function pollPluginRequests() {
           handleResmonRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "resmon action failed" }));
         } else if (req && typeof req.action === "string" && req.action.indexOf("quota-detail-") === 0 && typeof req.requestId === "string") {   // 套餐额度消耗明细（冷接线）：固定前缀，子动作在 handleQuotaDetailRequest 内逐个校验
           handleQuotaDetailRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "internal" }));
-        } else if (req && typeof req.action === "string" && req.action.indexOf("usage-detail-") === 0 && typeof req.requestId === "string") {   // 统计详情中心（Issue #574 P3 冷接线）：固定前缀，六视图子动作在 handleUsageDetailRequest 内逐个校验
+        } else if (req && typeof req.action === "string" && req.action.indexOf("usage-detail-") === 0 && typeof req.requestId === "string") {   // 统计详情中心（Issue #574 P3 冷接线）：固定前缀，九视图子动作在 handleUsageDetailRequest 内逐个校验
           handleUsageDetailRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "error", reason: "internal" }));
         } else if (req && req.action === "open-ext-view") {   // Phase 1：弹层/设置快捷按钮唤起扩展视图
           const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : "";

@@ -15,11 +15,12 @@
    *   requests: completedAt, id, sessionId, turnId, modelId, providerId, querySource, input, cacheRead,
    *     cacheWrite, output, reasoning, total, durationMs, ttftMs, genMs, rateTps,
    *     rateUnavailableReason(可选·§6)，costEstUsd, tier
-   *   models: modelId, total, requests, turns, sessions, providers(可选·数组→JSON 文本), lastAt,
-   *     costEstUsd, tier
+   *   models: modelId, total, requests, turns, sessions, avgTps(可选·无有效速度样本时省略),
+   *     providers(可选·数组→JSON 文本), lastAt, costEstUsd, tier
    *   sessions: title, sessionId, parentId(可选·子代理行), isSubagent(可选·布尔→文本), total, requests,
    *     turns, lastAt, costEstUsd, tier
-   *   projects: name, projectKey, unattributed(可选·未归属桶布尔→文本), total, requests, turns, sessions,
+   *   projects: name, projectId(由 projectKey.projectId 投影——projectKey.directoryKey 是路径原文，
+   *     不导出，G6), unattributed(可选·未归属桶布尔→文本), total, requests, turns, sessions,
    *     lastAt, costEstUsd, tier
    *   cost: modelId, providerId, requests, input, cacheRead, cacheWrite, output, reasoning(可选),
    *     pureOutput, total, bareInput, costInput, costOutput, costCacheRead, costCacheWrite,
@@ -80,6 +81,7 @@
     ],
     models: [
       zuUdExportC("modelId", "model_id", "text"), zuUdExportC("total", "total_tokens", "number"), zuUdExportC("requests", "requests", "number"), zuUdExportC("turns", "turns", "number"), zuUdExportC("sessions", "sessions", "number"),
+      zuUdExportC("avgTps", "avg_tps", "number"),   // 加权均速（无有效样本时键缺席 → 空串）
       zuUdExportC("providers", "providers", "text"), zuUdExportC("lastAt", "last_at_local", "time"), zuUdExportC("lastAt", "last_at_ms", "number"),
       zuUdExportC("costEstUsd", "cost_est_usd", "cost"), zuUdExportC("tier", "cost_tier", "cost")
     ],
@@ -90,7 +92,7 @@
       zuUdExportC("costEstUsd", "cost_est_usd", "cost"), zuUdExportC("tier", "cost_tier", "cost")
     ],
     projects: [
-      zuUdExportC("name", "name", "text"), zuUdExportC("projectKey", "project_key", "text"), zuUdExportC("unattributed", "unattributed", "text"), zuUdExportC("total", "total_tokens", "number"), zuUdExportC("requests", "requests", "number"), zuUdExportC("turns", "turns", "number"), zuUdExportC("sessions", "sessions", "number"),
+      zuUdExportC("name", "name", "text"), zuUdExportC("projectId", "project_id", "text"), zuUdExportC("unattributed", "unattributed", "text"), zuUdExportC("total", "total_tokens", "number"), zuUdExportC("requests", "requests", "number"), zuUdExportC("turns", "turns", "number"), zuUdExportC("sessions", "sessions", "number"),
       zuUdExportC("lastAt", "last_at_local", "time"), zuUdExportC("lastAt", "last_at_ms", "number"),
       zuUdExportC("costEstUsd", "cost_est_usd", "cost"), zuUdExportC("tier", "cost_tier", "cost")
     ],
@@ -98,7 +100,7 @@
       zuUdExportC("modelId", "model_id", "text"), zuUdExportC("providerId", "provider_id", "text"), zuUdExportC("requests", "requests", "number"),
       zuUdExportC("input", "input_tokens", "number"), zuUdExportC("cacheRead", "cache_read_tokens", "number"), zuUdExportC("cacheWrite", "cache_write_tokens", "number"),
       zuUdExportC("output", "output_tokens", "number"), zuUdExportC("reasoning", "reasoning_tokens", "number"), zuUdExportC("pureOutput", "pure_output_tokens", "number"), zuUdExportC("total", "total_tokens", "number"), zuUdExportC("bareInput", "bare_input_tokens", "number"),
-      zuUdExportC("costInput", "cost_input_usd", "cost"), zuUdExportC("costOutput", "cost_output_usd", "cost"), zuUdExportC("costCacheRead", "cost_cache_read_usd", "cost"), zuUdExportC("costCacheWrite", "cost_cache_write_usd", "cost"), zuUdExportC("costEstUsd", "cost_est_total_usd", "cost"),
+      zuUdExportC("costInput", "cost_bare_input_usd", "cost"), zuUdExportC("costOutput", "cost_output_usd", "cost"), zuUdExportC("costCacheRead", "cost_cache_read_usd", "cost"), zuUdExportC("costCacheWrite", "cost_cache_write_usd", "cost"), zuUdExportC("costEstUsd", "cost_est_total_usd", "cost"),
       zuUdExportC("tier", "price_tier", "text"), zuUdExportC("priceVersion", "price_version", "text"),
       zuUdExportC("lastAt", "last_at_local", "time"), zuUdExportC("lastAt", "last_at_ms", "number")
     ],
@@ -207,8 +209,8 @@
       timezone: m.timezone
     };
     var p = m.pricing;
-    if (p && typeof p === "object" && !Array.isArray(p) && (p.fx != null || p.priceVersion != null)) {
-      doc.pricing = { estimate: true };
+    if (p && typeof p === "object" && !Array.isArray(p)) {
+      doc.pricing = { estimate: true, label: typeof p.label === "string" && p.label ? p.label : "current-estimate" };   /* 估价标签恒带；fx / priceVersion 有才加（无汇率、无牌价版本时省略键） */
       if (p.fx != null) doc.pricing.fx = p.fx;
       if (p.priceVersion != null) doc.pricing.priceVersion = p.priceVersion;
     }

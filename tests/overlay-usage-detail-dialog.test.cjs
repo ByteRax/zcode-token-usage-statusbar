@@ -300,7 +300,7 @@ function load(extra = {}, opts = {}) {
     stale: () => false,
     FATAL: {},
     MY_GEN: 1,
-    state: { cost: 1, cnNum: 1, fxRate: 7.2 },
+    state: { cost: 1, cnNum: 1, fxRate: 7.2, data: { fx: { rate: 7.2 } } },   // 汇率按生产形状给（快照 state.data.fx.rate）；fxRate 仅为沙箱回退注入口
     pluginRequest: req,
     MutationObserver,
     setTimeout,
@@ -1191,7 +1191,9 @@ test('P4 导出：CSV/JSON 触发下载（列含统计字段、费用关剥费�
   const parsed = JSON.parse(l.__blob.text);
   assert.equal(parsed.view, 'requests', 'JSON 顶层 view');
   assert.equal(parsed.schemaVersion, '1', 'JSON schemaVersion');
-  assert.ok(parsed.pricing && parsed.pricing.estimate === true && typeof parsed.pricing.priceVersion === 'string', 'JSON 顶层 pricing（规格 §2.4 恒带）');
+  assert.ok(parsed.pricing && parsed.pricing.estimate === true && parsed.pricing.label === 'current-estimate', 'JSON 顶层 pricing（估价标签恒带）');
+  assert.equal(parsed.pricing.fx, 7.2, 'fx = 界面快照汇率数值（原先读不存在的 meta.fx）');
+  assert.equal(parsed.pricing.priceVersion, undefined, '请求视图行无牌价版本 → 省略键');
   assert.ok(Array.isArray(parsed.warnings), 'JSON 顶层 warnings');
   l.ctx.window.__zusageUsageDetail.close();
   /* overview 无入口（先喂 ready 数据排除「无行隐藏」的干扰） */
@@ -1642,7 +1644,16 @@ for i in range(6):
 T.add_row(con, 'rs1', 'sess_subagent_x', turn='u1', source='subagent', completed=T.NOW - 500, started=T.NOW - 4500, first=T.NOW - 3500)
 T.add_session(con, 'sess_orphan', directory='', project_id='')   # 无目录 / 无项目 → 项目视图的未归属桶
 T.add_row(con, 'ro1', 'sess_orphan', turn='o1', completed=T.NOW - 300, started=T.NOW - 4300, first=T.NOW - 3300)
+con2 = T.fresh_con()   # 范围内全是 Claude 系（不上报思考）
+T.add_session(con2, 'sess_c', title='Claude 会话', directory='/proj/beta', project_id='proj_beta')
+T.add_row(con2, 'c1', 'sess_c', model='claude-opus-5-5', provider='anthropic', completed=T.NOW - 800, started=T.NOW - 4800, first=T.NOW - 3800, reas=0)
 out = []
+PROJ = {'kind': 'project', 'directory': '/proj/alpha', 'projectId': 'proj_alpha'}
+out.append({'key': 'projects@project', 'view': 'projects', 'scope': PROJ,
+            'env': T.run_query(con, {'view': 'projects', 'scope': PROJ, 'limit': 20})})
+CLAUDE = {'kind': 'project', 'directory': '/proj/beta', 'projectId': 'proj_beta'}
+out.append({'key': 'overview@claude', 'view': 'overview', 'scope': CLAUDE,
+            'env': T.run_query(con2, {'view': 'overview', 'scope': CLAUDE, 'limit': 20})})
 for view in ('overview', 'requests', 'models', 'sessions', 'projects', 'cost', 'trend', 'percentiles'):
     out.append({'view': view, 'scope': {'kind': 'today'}, 'env': T.run_query(con, {'view': view, 'scope': {'kind': 'today'}, 'limit': 20})})
 out.append({'view': 'turns', 'scope': {'kind': 'session', 'sessionId': 'sess_main'},
@@ -1654,14 +1665,24 @@ const REAL_ENVS = REAL_PY_OK ? (() => {
   const env = Object.assign({}, process.env, { HOME: tmp, ZCODE_SESSION_DB_PATH: path.join(tmp, 'nope', 'db.sqlite'), PYTHONDONTWRITEBYTECODE: '1' });
   const r = cp.spawnSync(PY, ['-B', '-c', REAL_PY_SCRIPT], { cwd: ROOT, env, encoding: 'utf8', timeout: 120000 });
   fs.rmSync(tmp, { recursive: true, force: true });
-  return r.status === 0 ? JSON.parse(r.stdout) : null;
+  if (r.status !== 0) { REAL_PY_ERROR = (r.stderr || r.stdout || '').slice(-600); return null; }
+  try { return JSON.parse(r.stdout); } catch (e) { REAL_PY_ERROR = 'stdout 不是 JSON：' + String(r.stdout).slice(0, 200); return null; }
 })() : null;
+let REAL_PY_ERROR = '';   // Python 在、但夹具脚本自己出错时的错误（守卫用例据此判失败，不让兜底用例静默跳过）
+
+test('N0 守卫：本机有 Python 时真实形状夹具脚本必须能跑出信封（跑不出就是测试自身坏了，不让 N1 静默跳过）', () => {
+  if (!REAL_PY_OK) { assert.equal(REAL_ENVS, null); return; }   // 无 Python：N1 按设计跳过
+  assert.ok(REAL_ENVS, '夹具脚本失败：' + REAL_PY_ERROR);
+  assert.ok(REAL_ENVS.length >= 10, '信封数量：' + REAL_ENVS.length);
+  assert.ok(REAL_ENVS.some((x) => x.key === 'projects@project') && REAL_ENVS.some((x) => x.key === 'overview@claude'), '含第 2 轮新增的两个信封');
+});
 
 test('N1 真实形状集成：九视图真实 Python 信封经真实 core 落到弹框，关键列有值且无 [object Object] / undefined / NaN', { skip: !REAL_ENVS, timeout: 60000 }, async () => {
   const h = loadReal();
   const byView = {};
-  for (const x of REAL_ENVS) byView[x.view] = x;
-  const feed = async (i, x) => { h.req.deliver(i, Object.assign({}, x.env, { requestId: h.req.sent[i].id })); await tick(); };
+  for (const x of REAL_ENVS) byView[x.key || x.view] = x;
+  /* 主进程回显 scopeKey 时用的是原始目录（覆盖 Python 的规范化键）；这里没有主进程，按前端预期键覆盖，等价于冷接线回显 */
+  const feed = async (i, x) => { h.req.deliver(i, Object.assign({}, x.env, { requestId: h.req.sent[i].id, scopeKey: h.ctx.zuUdKind === "project" ? h.ctx.zuUdScopeKey : x.env.scopeKey })); await tick(); };   // 仅 project 范围覆盖目录段（会话行内轮次请求带的是 session 键）
   const kpiVal = (b, lab) => { const k = b.querySelectorAll('.zu-ud-kpi').find((c) => c.children[0].textContent === lab); return k ? k.children[1].textContent : undefined; };
   openDlg(h.ctx, h.doc, { kind: 'today' });
   await tick();
@@ -1686,6 +1707,18 @@ test('N1 真实形状集成：九视图真实 Python 信封经真实 core 落到
   assert.ok(b.textContent.includes('alpha'), '项目行显示名来自 name（目录末段），不是 [object Object]');
   assert.ok(b.textContent.includes('(未归属)') && b.textContent.includes('未归属桶'), '未归属桶行：unattributed 标记 → 兜底名 + 副行');
   assert.ok(byView.projects.env.items.some((it) => it.unattributed === true), '前置：夹具确实产出未归属桶行');
+  /* 第 2 轮（S3 / S5）：模型页签「加权均速」「占比」两列有值（后端 avgTps 与 meta.rangeTotal） */
+  await clickTab(h.body, '模型');
+  b = findBody(h.body);
+  {
+    const heads = ths(b), rows = b.querySelectorAll('tr');
+    assert.ok(rows.length >= 2, '模型行');
+    const v = colOf(rows[1], heads, '均速');
+    assert.notEqual(v, '—', '均速有值（avgTps）');
+    assert.match(String(v), /^\d+(\.\d)?$/, '加权均速是数值（列头自带单位）');
+    assert.match(String(colOf(rows[1], heads, '占比')), /\d/, '占比有值（分母 = meta.rangeTotal.total）');
+    assert.match(String(tds(rows[1])[0]), /精确牌价|近似牌价|默认牌价/, '牌价层级用文案，不裸显枚举');
+  }
   await clickTab(h.body, '会话');
   b = findBody(h.body);
   assert.ok(b.textContent.includes('主会话 标题'), '会话标题（title）');
@@ -1721,4 +1754,233 @@ test('N1 真实形状集成：九视图真实 Python 信封经真实 core 落到
   assert.ok(b.textContent.includes('样本不足') || b.textContent.includes('耗时'), '门控未过的指标显「样本不足」而非 0');
   assert.doesNotMatch(b.textContent, /\[object Object\]|undefined|NaN/);
   h.ctx.window.__zusageUsageDetail.close();
+  /* 第 2 轮（S3）：当前项目范围的项目页签 = 会话排行行形状（后端复用 sessions 主体，center §3.5） */
+  const g = loadReal();
+  openDlg(g.ctx, g.doc, { kind: 'project', scope: { directory: '/proj/alpha', projectId: 'proj_alpha' } });
+  await tick();
+  await clickTab(g.body, '项目');
+  const gi = g.req.sent.length - 1;
+  g.req.deliver(gi, Object.assign({}, byView['projects@project'].env, { requestId: g.req.sent[gi].id, scopeKey: g.ctx.zuUdScopeKey }));
+  await tick();
+  const gb = findBody(g.body);
+  assert.equal(gb.getAttribute('data-state'), 'ready', '项目页签就绪：' + gb.textContent.slice(0, 100));
+  assert.ok(gb.textContent.includes('主会话 标题') && gb.textContent.includes('子代理'), '当前项目范围：行是会话（标题 + 子代理标记）');
+  assert.equal(gb.textContent.includes('(未归属)'), false, '不再把会话行误显成「(未归属)」');
+  g.ctx.window.__zusageUsageDetail.close();
+  /* 第 2 轮（S5 / S3）：范围内全是不上报思考的模型 → 总览显「该模型不上报思考」（后端 reasoning=null） */
+  const c = loadReal();
+  openDlg(c.ctx, c.doc, { kind: 'project', scope: { directory: '/proj/beta', projectId: 'proj_beta' } });
+  await tick();
+  c.req.deliver(0, Object.assign({}, byView['overview@claude'].env, { requestId: c.req.sent[0].id, scopeKey: c.ctx.zuUdScopeKey }));
+  await tick();
+  const cb = findBody(c.body);
+  assert.equal(cb.getAttribute('data-state'), 'ready');
+  assert.ok(cb.textContent.includes('该模型不上报思考'), '不上报思考的提示可达（后端显式 null）');
+  c.ctx.window.__zusageUsageDetail.close();
+});
+
+/* ====================== review-fix-merge 第 2 轮修复的回归用例（S1 弹框状态机 / S2 安全边界 / S3 行键对齐 / S5 文档发版面 / 主控自查） ====================== */
+const tds = (tr) => tr.querySelectorAll('td').map((c) => c.textContent);
+const ths = (tbody) => { const h = tbody.querySelectorAll('tr')[0]; return h ? h.querySelectorAll('th').map((c) => c.textContent) : []; };
+const colOf = (tr, heads, name) => { const i = heads.indexOf(name); return i < 0 ? undefined : tds(tr)[i]; };
+
+test('S1-1 会话页签展开轮次在途时翻主表：展开被作废，迟到的轮次回包不再渲染（骨架不卡死）', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  await clickTab(body, '会话');
+  req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { view: 'sessions', scopeKey: 'local:today:', nextCursor: 's2', items: [{ sessionId: 'sess_a', title: 'A', total: 10, requests: 3, turns: 2, lastAt: 1700000000000 }] }));
+  await tick();
+  let b = findBody(body);
+  b.querySelectorAll('button').find((x) => x.textContent === 'A').dispatch('click');   /* 轮次首页在途 */
+  await tick();
+  assert.ok(findBody(body).textContent.includes('最近轮次'), '前置：展开区在场（骨架）');
+  body.querySelector('.zu-ud-foot').querySelectorAll('button').find((x) => x.textContent === '下一页').dispatch('click');   /* 翻主表 */
+  await tick();
+  assert.equal(findBody(body).textContent.includes('最近轮次'), false, '翻页即收起在途的展开');
+  const iT = req.sent.findIndex((r) => r.action === 'usage-detail-turns');
+  req.deliver(iT, okEnv(req, iT, { view: 'turns', scopeKey: 'local:session:sess_a', items: [{ turnId: 't1', lastAt: 1700000000000, total: 5, requests: 1 }] }));
+  await tick();
+  b = findBody(body);
+  assert.equal(b.textContent.includes('最近轮次'), false, '迟到的轮次回包不落地');
+  assert.equal(b.getAttribute('data-state'), 'loading', '主表续页仍在途');
+  ctx.window.__zusageUsageDetail.close();
+});
+
+test('S1-2 「计算分布」在途时切页签再切回：按钮恢复可点、不留「计算中」；迟到回包作废并重绘', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  req.deliver(0, okEnv(req, 0, { view: 'overview', scopeKey: 'local:today:', items: [{ total: 5 }] }));
+  await tick();
+  findBody(body).querySelectorAll('button').find((x) => x.textContent === '计算分布').dispatch('click');
+  await tick();
+  const iP = req.sent.length - 1;
+  assert.equal(req.sent[iP].action, 'usage-detail-percentiles');
+  assert.ok(findBody(body).textContent.includes('计算中'), '前置：计算中');
+  await clickTab(body, '请求');                     /* 切离总览 */
+  req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { view: 'requests', scopeKey: 'local:today:', items: [] , status: 'empty' }));
+  await tick();
+  await clickTab(body, '总览');                     /* 切回 */
+  let b = findBody(body);
+  assert.equal(b.textContent.includes('计算中'), false, '切回后不留「计算中」冻结');
+  const btn = () => b.querySelectorAll('button').find((x) => x.textContent === '计算分布');
+  assert.equal(btn().disabled, false, '按钮恢复可点');
+  req.deliver(iP, okEnv(req, iP, { view: 'percentiles', scopeKey: 'local:today:', items: [{ metric: 'tps', p50Tps: 40, p95Tps: 90, sampleCount: 30, candidateCount: 40 }] }));
+  await tick();                                     /* 迟到回包：被 seq 拒旧 */
+  b = findBody(body);
+  assert.equal(b.textContent.includes('40.0 t/s'), false, '作废的那次计算结果不落地');
+  assert.equal(btn().disabled, false, '重绘后按钮仍可点');
+  ctx.window.__zusageUsageDetail.close();
+});
+
+test('S1-3 费用页签在途期间关闭费用：迟到回包不采纳，页脚不留旧计数', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  await clickTab(body, '费用');
+  const i = req.sent.length - 1;
+  ctx.state.cost = 0;                               /* 在途时关费用 */
+  req.deliver(i, okEnv(req, i, { view: 'cost', scopeKey: 'local:today:', totalCount: 5, items: [{ modelId: 'glm-5.3', total: 10, costEstUsd: 0.5 }] }));
+  await tick();
+  const foot = body.querySelector('.zu-ud-foot').textContent;
+  assert.ok(findBody(body).textContent.includes('费用显示已关闭'), '转 cost_off 壳');
+  assert.equal(foot.includes('已加载'), false, '不可用态页脚不谈加载条数：' + foot);
+  assert.equal(foot.includes('共 5 条'), false, '页脚无「共 N 条」');
+  assert.equal(foot.includes('取数于'), false, '页脚无「取数于」');
+  assert.equal(ctx.zuUdTabs.cost.items.length, 0, '行未采纳');
+  ctx.window.__zusageUsageDetail.close();
+});
+
+test('S1-4 project 范围的目录不再被截成 200 码元（长度交给 core 的 1024 字节帽）', async () => {
+  const deep = '/p/' + 'd'.repeat(400);
+  const h = loadReal();
+  openDlg(h.ctx, h.doc, { kind: 'project', scope: { directory: deep, projectId: 'proj_x' } });
+  await tick();
+  assert.equal(h.req.sent.length, 1, '正常发出（400 字符目录在 1024 字节帽内）');
+  assert.equal(h.req.sent[0].extra.scope.directory, deep, '目录原样');
+  const h2 = loadReal();
+  const tooLong = '/p/' + 'd'.repeat(1100);
+  openDlg(h2.ctx, h2.doc, { kind: 'project', scope: { directory: tooLong, projectId: 'proj_x' } });
+  await tick();
+  assert.equal(h2.req.sent.length, 0, '超过 1024 字节：core 拒绝构造请求');
+  h.ctx.window.__zusageUsageDetail.close();
+  h2.ctx.window.__zusageUsageDetail.close();
+});
+
+test('N2 金额汇率按生产形状取（快照 state.data.fx.rate）：有汇率显 ¥，无汇率退美元原值', async () => {
+  const mk = (state) => { const h = load({ state }); openDlg(h.ctx, h.doc, { kind: 'today' }); return h; };
+  const h1 = mk({ cost: 1, cnNum: 1, data: { fx: { rate: 7.2 } } });           /* 生产形状：没有 state.fxRate */
+  await tick();
+  await clickTab(h1.body, '费用');
+  h1.req.deliver(h1.req.sent.length - 1, okEnv(h1.req, h1.req.sent.length - 1, { view: 'cost', scopeKey: 'local:today:', items: [{ modelId: 'glm-5.3', total: 10, costEstUsd: 0.5, costInput: 0.2, costOutput: 0.3 }] }));
+  await tick();
+  let b = findBody(h1.body);
+  assert.ok(/¥3\.60/.test(b.textContent), '有汇率：合计按汇率折算（0.5 × 7.2）：' + b.textContent.slice(-80));
+  assert.ok(/输入 ¥1\.44/.test(b.textContent), '分项同样折算');
+  const h2 = mk({ cost: 1, cnNum: 1 });                                        /* 无汇率 */
+  await tick();
+  await clickTab(h2.body, '费用');
+  h2.req.deliver(h2.req.sent.length - 1, okEnv(h2.req, h2.req.sent.length - 1, { view: 'cost', scopeKey: 'local:today:', items: [{ modelId: 'glm-5.3', total: 10, costEstUsd: 0.5 }] }));
+  await tick();
+  b = findBody(h2.body);
+  assert.ok(b.textContent.includes('$0.50'), '无汇率：美元原值');
+  h1.ctx.window.__zusageUsageDetail.close();
+  h2.ctx.window.__zusageUsageDetail.close();
+});
+
+test('S3 费用行无思考时「非思考输出」回退总输出；会话行读 isSubagent 标记；请求表有合计列；cost 导出 pricing 取行级牌价版本', async () => {
+  const blobs = [];
+  const h = load(mkBlob(blobs));
+  openDlg(h.ctx, h.doc, { kind: 'today' });
+  await tick();
+  /* requests：合计列 */
+  await clickTab(h.body, '请求');
+  h.req.deliver(h.req.sent.length - 1, okEnv(h.req, h.req.sent.length - 1, { view: 'requests', scopeKey: 'local:today:', items: [{ modelId: 'm', input: 7, output: 3, total: 10, completedAt: 1700000000000 }] }));
+  await tick();
+  let b = findBody(h.body);
+  let heads = ths(b);
+  let row = b.querySelectorAll('tr')[1];
+  assert.ok(heads.includes('合计'), '请求表有「合计」列');
+  assert.equal(colOf(row, heads, '合计'), '10', '合计 = total');
+  assert.equal(colOf(row, heads, '输出'), '3');
+  /* sessions：isSubagent 标记（会话号无前缀） */
+  await clickTab(h.body, '会话');
+  h.req.deliver(h.req.sent.length - 1, okEnv(h.req, h.req.sent.length - 1, { view: 'sessions', scopeKey: 'local:today:', items: [{ sessionId: 'sess_plain', title: '派发出去的', isSubagent: true, total: 1, requests: 1, turns: 1, lastAt: 1700000000000 }] }));
+  await tick();
+  b = findBody(h.body);
+  assert.ok(b.textContent.includes('子代理'), 'isSubagent → 徽标');
+  /* cost：pureOutput 缺席且 reasoning 缺席 → 显 output */
+  await clickTab(h.body, '费用');
+  h.req.deliver(h.req.sent.length - 1, okEnv(h.req, h.req.sent.length - 1, { view: 'cost', scopeKey: 'local:today:', items: [{ modelId: 'gpt-4o', providerId: 'oa', requests: 1, input: 300, output: 150, total: 450, bareInput: 300, costInput: 0.001, costOutput: 0.002, costEstUsd: 0.003, tier: 'exact', priceVersion: '2026-12-01' }] }));
+  await tick();
+  b = findBody(h.body);
+  heads = ths(b);
+  row = b.querySelectorAll('tr')[1];
+  assert.equal(colOf(row, heads, '非思考输出'), '150', '无思考行：非思考输出 = 总输出');
+  assert.equal(colOf(row, heads, '思考'), '—', '无思考行：思考键缺席显 —');
+  /* cost 导出 JSON：pricing.priceVersion 取行级 */
+  const oc = h.doc.createElement; const anchors = [];
+  h.doc.createElement = (t) => { const el = oc(t); if (String(t).toLowerCase() === 'a') anchors.push(el); return el; };
+  b.querySelector('.zu-ud-btn') && null;
+  h.body.querySelector('.zu-ud-foot').querySelectorAll('button').find((x) => x.textContent === '导出 JSON').dispatch('click');
+  await tick();
+  const out = JSON.parse(blobs[blobs.length - 1].text);
+  assert.equal(out.pricing.priceVersion, '2026-12-01', 'priceVersion = 行级键');
+  assert.equal(out.pricing.label, 'current-estimate');
+  assert.equal(out.pricing.estimate, true);
+  assert.equal(out.scopeKey, 'local:today:', 'scopeKey 原样（不含路径的范围不受影响）');
+  h.doc.createElement = oc;
+  h.ctx.window.__zusageUsageDetail.close();
+});
+
+test('S2/S3 导出不带路径原文：项目行只投影 projectId；当前项目范围的 scopeKey 与文件名剥掉目录段', async () => {
+  const SECRET = '/users/alice/secret-repo';
+  const hijack = (h, created) => {
+    const oc = h.doc.createElement;
+    h.doc.createElement = (t) => { const el = oc(t); if (String(t).toLowerCase() === 'a') { el.click = () => { created.push(el.download); }; } return el; };
+    return () => { h.doc.createElement = oc; };
+  };
+  const blobs = [], created = [];
+  const h = load(mkBlob(blobs));
+  hijack(h, created);
+  openDlg(h.ctx, h.doc, { kind: 'all_projects' });
+  await tick();
+  await clickTab(h.body, '项目');
+  h.req.deliver(h.req.sent.length - 1, okEnv(h.req, h.req.sent.length - 1, { view: 'projects', scopeKey: 'local:all_projects:', items: [
+    { name: 'alpha', projectKey: { projectId: 'proj_alpha', directoryKey: SECRET.toLowerCase() }, total: 10, requests: 2, turns: 1, sessions: 1, lastAt: 1700000000000 },
+    { unattributed: true, total: 3, requests: 1, turns: 1, sessions: 1, lastAt: 1700000000000 },
+  ] }));
+  await tick();
+  const foot = () => h.body.querySelector('.zu-ud-foot').querySelectorAll('button');
+  foot().find((b) => b.textContent === '导出 CSV').dispatch('click');
+  await tick();
+  foot().find((b) => b.textContent === '导出 JSON').dispatch('click');
+  await tick();
+  assert.equal(blobs.length, 2);
+  assert.equal(blobs[0].text.includes('secret-repo'), false, 'CSV 不含路径原文');
+  assert.equal(blobs[1].text.includes('secret-repo'), false, 'JSON 不含路径原文');
+  assert.ok(blobs[0].text.includes('proj_alpha') && blobs[1].text.includes('proj_alpha'), '保留项目 id');
+  assert.equal(created.some((n) => n.includes('secret')), false, '文件名不含路径');
+  h.ctx.window.__zusageUsageDetail.close();
+  /* 当前项目范围：项目页签是会话行形状；导出的 scopeKey / 文件名 / 内容都不带目录（查询请求本身仍带完整目录作项目身份锚） */
+  const blobs2 = [], created2 = [];
+  const h2 = load(mkBlob(blobs2));
+  hijack(h2, created2);
+  openDlg(h2.ctx, h2.doc, { kind: 'project', scope: { directory: SECRET, projectId: 'proj_alpha' } });
+  await tick();
+  assert.equal(h2.req.sent[0].extra.scope.directory, SECRET, '查询请求携带完整目录（项目身份锚）');
+  await clickTab(h2.body, '项目');
+  const i2 = h2.req.sent.length - 1;
+  h2.req.deliver(i2, okEnv(h2.req, i2, { view: 'projects', scopeKey: 'local:project:' + SECRET, items: [{ sessionId: 'sess_a', title: 'A', total: 10, requests: 2, turns: 1, lastAt: 1700000000000 }] }));
+  await tick();
+  assert.ok(findBody(h2.body).textContent.includes('A'), '当前项目范围：会话行按会话列渲染');
+  h2.body.querySelector('.zu-ud-foot').querySelectorAll('button').find((b) => b.textContent === '导出 JSON').dispatch('click');
+  await tick();
+  const out = JSON.parse(blobs2[0].text);
+  assert.equal(out.scopeKey, 'local:project:', '导出 scopeKey 剥掉目录段');
+  assert.equal(out.view, 'sessions', '当前项目范围导出的是会话行');
+  assert.equal(out.rows[0].title, 'A');
+  assert.equal(created2[0].includes('secret'), false, '文件名不含路径：' + created2[0]);
+  h2.ctx.window.__zusageUsageDetail.close();
 });

@@ -50,10 +50,10 @@ function splitCsvLine(line) {
 const HEADERS = {
   requests: ['completed_at_local', 'completed_at_ms', 'id', 'session_id', 'turn_id', 'model_id', 'provider_id', 'query_source', 'input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens', 'total_tokens', 'duration_ms', 'ttft_ms', 'gen_ms', 'rate_tps', 'rate_unavailable_reason', 'cost_est_usd', 'cost_tier'],
   overview: ['requests', 'input_tokens', 'output_tokens', 'total_tokens', 'bare_input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'reasoning_tokens', 'pure_output_tokens', 'turns', 'sessions', 'rated_requests', 'unrated_requests', 'rate_coverage', 'rate_tps', 'avg_ttft_ms', 'avg_duration_ms', 'cost_est_usd'],
-  models: ['model_id', 'total_tokens', 'requests', 'turns', 'sessions', 'providers', 'last_at_local', 'last_at_ms', 'cost_est_usd', 'cost_tier'],
+  models: ['model_id', 'total_tokens', 'requests', 'turns', 'sessions', 'avg_tps', 'providers', 'last_at_local', 'last_at_ms', 'cost_est_usd', 'cost_tier'],
   sessions: ['name', 'session_id', 'parent_id', 'subagent', 'total_tokens', 'requests', 'turns', 'last_at_local', 'last_at_ms', 'cost_est_usd', 'cost_tier'],
-  projects: ['name', 'project_key', 'unattributed', 'total_tokens', 'requests', 'turns', 'sessions', 'last_at_local', 'last_at_ms', 'cost_est_usd', 'cost_tier'],
-  cost: ['model_id', 'provider_id', 'requests', 'input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens', 'pure_output_tokens', 'total_tokens', 'bare_input_tokens', 'cost_input_usd', 'cost_output_usd', 'cost_cache_read_usd', 'cost_cache_write_usd', 'cost_est_total_usd', 'price_tier', 'price_version', 'last_at_local', 'last_at_ms'],
+  projects: ['name', 'project_id', 'unattributed', 'total_tokens', 'requests', 'turns', 'sessions', 'last_at_local', 'last_at_ms', 'cost_est_usd', 'cost_tier'],
+  cost: ['model_id', 'provider_id', 'requests', 'input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens', 'pure_output_tokens', 'total_tokens', 'bare_input_tokens', 'cost_bare_input_usd', 'cost_output_usd', 'cost_cache_read_usd', 'cost_cache_write_usd', 'cost_est_total_usd', 'price_tier', 'price_version', 'last_at_local', 'last_at_ms'],
   turns: ['turn_id', 'user_message_id', 'requests', 'input_tokens', 'cache_read_tokens', 'output_tokens', 'reasoning_tokens', 'total_tokens', 'last_at_local', 'last_at_ms'],
   trend: ['bucket_start_ms', 'bucket_end_ms', 'bucket_label', 'bucket_state', 'requests', 'input_tokens', 'output_tokens', 'total_tokens'],
   percentiles: ['metric', 'p50_tps', 'p95_tps', 'p50_ms', 'p95_ms', 'sample_count', 'candidate_count'],
@@ -198,7 +198,7 @@ test('zuUdExportJson: §2.5 top-level shape {schemaVersion, exportedAt, asOf, vi
   assert.ok(/[+-]\d{2}:\d{2}$/.test(doc.exportedAt) && Date.parse(doc.exportedAt) === meta.exportedAtMs, 'exportedAt = 本地 ISO 含偏移且可回转: ' + doc.exportedAt);
   assert.ok(Date.parse(doc.asOf) === meta.asOfMs, 'asOf 同形');
   assert.ok(/[+-]\d{2}:\d{2}/.test(doc.timezone), 'timezone 含本地偏移: ' + doc.timezone);
-  assert.deepEqual(doc.pricing, { fx: 'usd_only', priceVersion: 3, estimate: true }, 'pricing = {fx, priceVersion, estimate:true}（F-C）');
+  assert.deepEqual(doc.pricing, { estimate: true, label: 'current-estimate', fx: 'usd_only', priceVersion: 3 }, 'pricing = {estimate:true, label, fx?, priceVersion?}（F-C；估价标签恒带）');
   assert.deepEqual(doc.warnings, ['range_clamped'], 'warnings 取 meta.warnings');
   assert.equal(doc.rows[0].modelId, 'glm');
   assert.equal(doc.rows[0].secretPrompt, undefined, '列外字段丢弃（prompt 绝不进导出）');
@@ -301,14 +301,14 @@ test('column keys match the real usage-detail envelope (zusage.py on the synthet
     ['requests', { kind: 'session', sessionId: 's1' }, ['rateUnavailableReason']],   // §6 定义、信封按缺失省略
     ['models', { kind: 'all_projects' }, []],
     ['sessions', { kind: 'all_projects' }, []],
-    ['projects', { kind: 'all_projects' }, []],
+    ['projects', { kind: 'all_projects' }, ['projectId'], ['projectKey']],   // projectId 由 projectKey.projectId 投影；projectKey 含路径原文不导出（G6）
     ['cost', { kind: 'all_projects' }, []],
-    ['turns', { kind: 'session', sessionId: 's1' }, ['userMessageId']],
+    ['turns', { kind: 'session', sessionId: 's1' }, ['userMessageId'], []],
     ['trend', { kind: 'all_projects' }, []],
     ['percentiles', { kind: 'all_projects' }, []],
   ];
   const env = Object.assign({}, process.env, { ZCODE_SESSION_DB_PATH: db, HOME: tmp });
-  for (const [view, scope, optional] of views) {
+  for (const [view, scope, optional, excluded] of views.map((v) => v.concat([[]]).slice(0, 4))) {
     const r = spawnSync(PY, ['-B', ZUSAGE_PY, 'usage-detail', JSON.stringify({ view, scope, filters: {}, limit: 50 })], { encoding: 'utf8', timeout: 60000, env });
     assert.equal(r.status, 0, view + ' 退出码 0: ' + r.stderr);
     const doc = JSON.parse(r.stdout);
@@ -320,6 +320,7 @@ test('column keys match the real usage-detail envelope (zusage.py on the synthet
       assert.ok(seen.has(c.key) || optional.includes(c.key), view + ' 列 key ∈ 实跑信封键 ∪ 可选白名单: ' + c.key);
     }
     for (const k of seen) {
+      if (excluded.includes(k)) continue;   // 明确不导出的键（路径原文）
       assert.ok(cols.some((c) => c.key === k), view + ' 实跑键都有列承载: ' + k);
     }
   }
