@@ -177,3 +177,17 @@
 - **整数校验排除 bool**：`fromMs` / `toMs` / `turnEndedMs` / `limit` 用 `type(x) is int`（`isinstance(True, int)` 在 Python 里为真）。
 - **会话标题属于允许返回的统计元数据**（sessions / turns 视图显示会话名）；目录路径原文、prompt、正文、凭据禁止。
 - **性能门禁口径**：p95 < 2s @ 10 万行作为记录基线（工具 `$STATE/tools/ud_perf.py` 同款造库法），不作硬门禁；兜底 = `index_unknown_fullscan` 提示 + 20s kill。
+
+## 11. 实现回写（独立 Review 后，2026-12-02；与 §5 处方冲突处以本节为准）
+
+- **每页 SQL 条数（实现值）**：requests = 主查询 + covers 探测 + 受限 scope 首页的有界 COUNT（固定条数）；sessions = 2；projects = 3；models / cost = 2（分组页 + 同范围 SUM 锚点）；overview ≤ 6（P4 起每轮平均费 +1）；turns = 1。全部为固定条数、无 N+1，测试按此断言。
+- **`q` / `model` 的支持面**：只对 requests 与 models 视图生效；对 sessions / projects / cost / turns 静默忽略（不报错、不产生 warning）。
+- **游标 `tv` 的校验**：必须是有限数且绝对值 < 9e15（`math.isfinite`）；`inf` / 超范围 / NaN 一律按 `cursor_stale` 处理，不得退化为从窗头重放。
+- **today 与显式 `fromMs`**：给了 fromMs 即替代「当地零点」作为窗口起点（仍是半开区间）。
+- **turn scope 的取轮时刻**：最新完成轮按 `completed_at <= 取数时刻` 推导，而范围窗按 `completed_at < endMs`，两者相差 1ms 属已知边界。
+- **`unlinked_sessions`**：表示范围内存在无法归属到项目键的会话；当前数据模型下无法区分「已删会话」与「三字段全空的活会话」，两者都进未归属桶。
+- **`index_unknown_fullscan` 的探测面**：覆盖 requests / sessions / projects 三类页；turns / models / cost / overview 未探测时不带该 warning（不等于已确认走索引）。宿主当前建库对 `model_usage(completed_at)` 无二级索引，详情查询在真实库上按全表扫兜底（上限 + 钉窗 + 20s kill）。
+- **cost 响应 `meta.rangeTotal`**：是 **Token 与请求数**的同范围合计锚点（不是金额），供截断对账用；费用只对当页行计价。
+- **空模型名行**：cost 视图按 default 层给出非 0 估算并带 tier（四卡快照链对该类行显示 ¥0.00 假 0，上游既有缺口，见 D 审计）；两个表面口径不同属已知差异。
+- **`priceVersion`**：当前恒为 `"current"`（价表版本访问器在 token_pricing，属 P4 范围）。
+- **`bad_request` 回执**回显请求里的 requestId（有则回显）。
