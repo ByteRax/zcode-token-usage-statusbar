@@ -944,8 +944,8 @@ def _inspect_deploy(asar_path, source=None, *, fingerprint=True):
     """只读检查目标 asar 的桥状态：返回 ("result", dict) 或 ("patch", tuple)。
 
     source 是调用方已算好的整包指纹；fingerprint=False 时不算指纹，返回元组的首项
-    恒等于 source（通常为 None）——只供只读预判 bridge_applicable 使用，写盘路径
-    （plan_deploy / ensure_deployed）必须拿到真实指纹。"""
+    恒等于 source（通常为 None）——只供只读调用方（预判 bridge_applicable、体检读桥
+    状态）使用，写盘路径（plan_deploy / ensure_deployed）必须拿到真实指纹。"""
     before = source
     if before is None and fingerprint:
         before = asar.source_fingerprint(asar_path)

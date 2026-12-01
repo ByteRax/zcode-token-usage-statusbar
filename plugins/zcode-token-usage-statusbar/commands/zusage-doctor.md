@@ -5,9 +5,9 @@ description: 只读体检 ZCode 用量状态条插件：安装登记、注入状
 
 执行：用 Bash 运行体检脚本（插件根目录 = 本命令文件所在目录的上一级）：
 
-    python3 "<插件根目录>/overlay_install.py" doctor
+    zcode-python "<插件根目录>/overlay_install.py" doctor
 
-解释器依次尝试 `zcode-python`、`python3`、`python`、`py -3`：`zcode-python` 是 ZCode 桌面 3.19.0+ 自带的托管解释器，机器没有独立安装 Python 时（Windows 的 `python3`/`python` 是 Microsoft Store 存根：能启动、退出码 9009、零输出，也没有 `py` 启动器）只有它能跑通；macOS/Linux 用 `python3`。
+解释器依次尝试 `zcode-python`、`python3`、`python`、`py -3`：`zcode-python` 是 ZCode 桌面 3.19.0+ 自带的托管解释器，机器没有独立安装 Python 时（Windows 的 `python3`/`python` 是 Microsoft Store 存根：能启动、退出码 9009、零输出，也没有 `py` 启动器）只有它能跑通；没有 `zcode-python` 时（旧宿主或未装预装工具）macOS/Linux 用 `python3`。装了宿主托管 Python 的机器上，体检的「托管入口」一行只有经 `zcode-python` 运行才是 `OK`：用系统解释器运行会如实提示入口在位但本次体检未经它（MANAGED_UNVERIFIED），不代表托管 Python 有问题，照原样转述即可。
 
 结果处理：
 

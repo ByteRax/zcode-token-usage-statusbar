@@ -340,21 +340,15 @@ class ReconcileResult(object):
         return "ReconcileResult(changed=%r, action=%r, python_path=%r)" % (self.changed, self.action, self.python_path)
 
 
-def stable_managed_python(environ=None, executable=None, sys_platform=None):
-    """本解释器确由宿主托管入口拉起时，返回稳定入口的绝对路径（bin/zcode-python.exe，
-    POSIX 为同名入口脚本），否则 None。只读探测：不执行入口、不读安装记录、不写任何文件。
-
-    三条判据缺一不可（specs/managed-python-runtime.md §5、HOST-CONTRACT HC3）：
-    1. ``ZCODE_PREINSTALLED_TOOLS_AVAILABLE=1``——引擎后代合同在（只证明环境，不证明来源）；
-    2. PATH 首项目录下确有 ``zcode-python(.exe)``（引擎把 binDir 放在 PATH[0]，不猜 HOME/版本目录）；
-    3. ``sys.executable`` 位于该入口同一 ``preinstalled-tools/<release>`` 发布根内——绑定
-       「本进程确由该入口拉起」的观察事实，防伪造 env/PATH。
-    """
+def managed_entry_path(environ=None, sys_platform=None):
+    """PATH 首项目录下的宿主托管稳定入口（bin/zcode-python.exe，POSIX 为同名入口脚本）
+    绝对路径，找不到返回 None。只读探测：只看 stable_managed_python 的判据 1、2，不绑定
+    执行端——「入口在不在」与「本进程是不是它拉起的」是两件事：体检由系统解释器执行时
+    入口可以好好地在 PATH 首项，不能报成「找不到入口」。"""
     environ = os.environ if environ is None else environ
-    executable = sys.executable if executable is None else executable
     if sys_platform is None:
         sys_platform = sys.platform
-    if not executable or str(environ.get("ZCODE_PREINSTALLED_TOOLS_AVAILABLE", "")) != "1":
+    if str(environ.get("ZCODE_PREINSTALLED_TOOLS_AVAILABLE", "")) != "1":
         return None
     raw_path = environ.get("PATH") or ""
     head = raw_path.split(os.pathsep)[0] if raw_path else ""
@@ -367,9 +361,31 @@ def stable_managed_python(environ=None, executable=None, sys_platform=None):
     release_root = os.path.dirname(bin_dir)
     if os.path.basename(os.path.dirname(release_root)) != "preinstalled-tools":
         return None
+    return entry
+
+
+def stable_managed_python(environ=None, executable=None, sys_platform=None):
+    """本解释器确由宿主托管入口拉起时，返回稳定入口的绝对路径（bin/zcode-python.exe，
+    POSIX 为同名入口脚本），否则 None。只读探测：不执行入口、不读安装记录、不写任何文件。
+
+    三条判据缺一不可（specs/managed-python-runtime.md §5、HOST-CONTRACT HC3）：
+    1. ``ZCODE_PREINSTALLED_TOOLS_AVAILABLE=1``——引擎后代合同在（只证明环境，不证明来源）；
+    2. PATH 首项目录下确有 ``zcode-python(.exe)``（引擎把 binDir 放在 PATH[0]，不猜 HOME/版本目录）；
+    3. ``sys.executable`` 位于该入口同一 ``preinstalled-tools/<release>`` 发布根内——绑定
+       「本进程确由该入口拉起」的观察事实，防伪造 env/PATH。
+    判据 1、2 由 managed_entry_path 回答（只问入口在不在）；这里再加判据 3。
+    """
+    environ = os.environ if environ is None else environ
+    executable = sys.executable if executable is None else executable
+    if not executable:
+        return None
+    entry = managed_entry_path(environ, sys_platform)
+    if entry is None:
+        return None
+    release_root = os.path.dirname(os.path.dirname(entry))   # <…>/preinstalled-tools/<release>
     exe_abs = os.path.abspath(executable)
     try:
-        # Windows 的 ntpath.commonpath 保留首参大小写（C:\Foo vs c:oo 视为不同前缀），
+        # Windows 的 ntpath.commonpath 保留首参大小写（C:\Foo vs c:oo 视为不同前缀），
         # env 给的 PATH[0] casing 与 GetModuleFileName 的盘上 casing 可能不同 → 两侧先 normcase
         if os.path.normcase(os.path.commonpath([exe_abs, release_root])) != os.path.normcase(release_root):
             return None
