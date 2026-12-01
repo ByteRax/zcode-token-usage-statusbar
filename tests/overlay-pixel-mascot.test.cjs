@@ -436,3 +436,60 @@ test('wires mascot settings, state and lifecycle across overlay', () => {
   assert.match(readOverlayPart('12-instance-mount-and-boot.js'), /zuMascotBoot/);
   assert.match(readOverlaySource(), /zuMascotBoot/);
 });
+
+test('a preview that fails mid-population releases the actors it already built (window listeners and nodes)', () => {
+  // zuMascotCreateActor attaches pointermove/pointerup on window and appends its node to the preview stage.
+  // When a LATER actor fails to build, the earlier ones sit in p.actors while the record itself is discarded
+  // by the rethrow, so nothing would ever reach their cleanup.
+  const h = createHarness();
+  const previewStage = makeEl('DIV', { className: 'zu-mascot-preview-stage', clientWidth: 320 });
+  h.head.appendChild(previewStage);
+  const realCreate = h.ctx.document.createElement;
+  let divs = 0;
+  h.ctx.document.createElement = (tag) => { if (tag === 'div' && ++divs === 2) throw new Error('second actor exploded'); return realCreate(tag); };   // 1st div = first actor (built fully), 2nd div throws
+  assert.throws(() => h.ctx.zuMascotMountPreview(previewStage, 'idle'), /second actor exploded/);
+  assert.equal(h.ctx.zuMascotPreviewRec, null, 'no preview record was published');
+  assert.equal(h.winListeners.length, 0, 'window pointer listeners of the already-built actor are removed');
+  assert.equal(previewStage.children.length, 0, 'already-built actor nodes are removed from the preview stage');
+  assert.ok(!h.head.querySelector('style.zu-mascot-style'), 'the borrowed style sheet is returned too');
+});
+
+test('a preview whose first frame throws leaves no published record behind (no empty preview spinning while the panel is open)', () => {
+  // zuMascotMountPreview publishes zuMascotPreviewRec = p BEFORE the first render. If that first render throws,
+  // the catch must not leave the (now cleaned) record published: the tick would keep rendering an empty preview
+  // and re-arming itself until the panel closes.
+  const h = createHarness();
+  const previewStage = makeEl('DIV', { className: 'zu-mascot-preview-stage', clientWidth: 320 });
+  h.head.appendChild(previewStage);
+  const realCreate = h.ctx.document.createElement;
+  let canvases = 0;
+  h.ctx.document.createElement = (tag) => {   // actor canvases: creation only calls getContext; the first clearRect happens in the first render
+    const el = realCreate(tag);
+    if (tag === 'canvas' && ++canvases === 1) el.getContext = () => ({ fillStyle: '', clearRect() { throw new Error('first frame exploded'); }, fillRect() {} });
+    return el;
+  };
+  assert.throws(() => h.ctx.zuMascotMountPreview(previewStage, 'idle'), /first frame exploded/);
+  assert.equal(h.ctx.zuMascotPreviewRec, null, 'the record published before the failing first frame is withdrawn');
+  assert.equal(h.winListeners.length, 0, 'actors built before the failure are released');
+  assert.equal(previewStage.children.length, 0, 'nothing is left in the preview stage');
+  assert.ok(!h.head.querySelector('style.zu-mascot-style'), 'the borrowed style sheet is returned too');
+});
+
+test('a preview that fails while building the habitat prop removes the prop node too', () => {
+  // zuMascotCreateHabitatEl appends its wrapper to the preview stage and only then asks the canvas for a context.
+  // A failure there must not leave a clickable prop behind in the panel.
+  const h = createHarness();
+  const previewStage = makeEl('DIV', { className: 'zu-mascot-preview-stage', clientWidth: 320 });
+  h.head.appendChild(previewStage);
+  const realCreate = h.ctx.document.createElement;
+  let canvases = 0;
+  h.ctx.document.createElement = (tag) => {   // the 7 actor canvases come first; the 8th canvas is the habitat prop
+    if (tag === 'canvas' && ++canvases === 8) return Object.assign(realCreate(tag), { getContext() { throw new Error('habitat exploded'); } });
+    return realCreate(tag);
+  };
+  assert.throws(() => h.ctx.zuMascotMountPreview(previewStage, 'idle'), /habitat exploded/);
+  assert.equal(h.winListeners.length, 0, 'the seven actors built before the failure are released');
+  assert.equal(previewStage.children.length, 0, 'the prop wrapper is removed from the preview stage');
+  assert.equal(h.ctx.zuMascotPreviewRec, null, 'no preview record was published');
+  assert.ok(!h.head.querySelector('style.zu-mascot-style'), 'the borrowed style sheet is returned too');
+});
