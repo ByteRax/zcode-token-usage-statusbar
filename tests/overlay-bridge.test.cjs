@@ -1049,6 +1049,94 @@ test('issue #309: one store push costs exactly one read through the whole overla
   assert.equal(instanceOf(h).statsFor('pt1').totalCharacters, 9, '读到的数据确实被消费');
 });
 
+for (const rendererCount of [1, 2, 4, 8]) {
+  test(`synthetic ${rendererCount}-renderer Goal concurrency consumes each child snapshot independently`, () => {
+    const perPane = 8;
+    const baselineMode = process.env.ZUSAGE_TEST_BASELINE === '1';
+    const renderers = [];
+    const children = [];
+    for (let paneIndex = 0; paneIndex < rendererCount; paneIndex++) {
+      const h = harness(true, {}, false, true);
+      const paneId = `goal_${paneIndex}`;
+      h.setPanes([paneId]);
+      h.inject(); h.boot(); h.runTimers(600);
+      const instances = h.window.bridgeTest.instances();
+      assert.equal(instances.length, 1, `${paneId} has one overlay instance in its renderer`);
+      const sid = `sid_${paneId}`;
+      const childIds = Array.from({ length: perPane }, (_, i) => `sess_subagent_${paneId}_${i}`);
+      const mainRows = [header('running'), text('seed'), ...childIds.map((childSessionId, i) => ({
+        rowId: 3 + i, turnId: 't1', productTurnId: 'pt1', kind: 'subagent', status: 'running', childSessionId,
+      }))];
+      const mainStore = makeStore(snap(1, mainRows, sid));
+      h.diagSessions.push({ key: '__base__ /fixture/ws', topic: `conversation/${sid}`, store: mainStore });
+      const rendererChildren = [];
+      for (const [childIndex, childSid] of childIds.entries()) {
+        const expectedCharacters = 10 + paneIndex * 20 + childIndex;
+        const store = makeStore(snap(1, [header('running'), text('a')], childSid));
+        const child = { paneId, childSid, store, expectedCharacters, h, instance: instances[0] };
+        children.push(child);
+        rendererChildren.push(child);
+        h.diagSessions.push({ key: '__base__ /fixture/ws', topic: `conversation/${childSid}`, store });
+      }
+      h.runTimers(100);
+      for (const child of rendererChildren)
+        assert.equal(child.store.subscribers(), 1, `${child.childSid} is independently subscribed`);
+      h.frames.clear();
+      h.window.__zuTestLiveUpdates = 0;
+      h.window.__zuTestLiveProjections = [];
+      renderers.push({ h, paneId, instance: instances[0], mainStore, children: rendererChildren });
+    }
+
+    for (const { h } of renderers) h.clock.now += 1000;
+    for (const child of children)
+      child.store.set(snap(2, [header('running'), text('abc')], child.childSid));
+    for (const { h } of renderers) h.clock.now += 400;
+    for (const child of children) {
+      child.store.set(snap(3, [header('running'), text('x'.repeat(child.expectedCharacters))], child.childSid));
+      const slot = child.instance.subRateSlots()[child.childSid];
+      assert.ok(slot, `${child.paneId} owns its ${child.childSid} slot`);
+      assert.equal(slot.tracker.get('pt1').totalCharacters, child.expectedCharacters,
+        `${child.paneId}/${child.childSid} consumed its latest snapshot`);
+    }
+
+    const totalLiveUpdates = () => renderers.reduce((sum, renderer) => sum + renderer.h.liveUpdates(), 0);
+    assert.equal(totalLiveUpdates(), baselineMode ? children.length * 2 : 0,
+      'candidate waits for one display frame while baseline projects every notification');
+    assert.equal(renderers.reduce((sum, renderer) => sum + renderer.h.frames.size, 0), baselineMode ? 0 : rendererCount,
+      'pending display work is bounded to one frame in each renderer pane');
+    assert.equal(renderers.reduce((sum, renderer) => sum + renderer.h.flushFrame(), 0), baselineMode ? 0 : rendererCount);
+    assert.equal(totalLiveUpdates(), baselineMode ? children.length * 2 : rendererCount,
+      'candidate projection count is exactly the number of renderer panes');
+    console.log('goal-renderer-bench ' + JSON.stringify({
+      rendererContexts: rendererCount, childStores: children.length, notifications: children.length * 2,
+      paneDisplayProjections: totalLiveUpdates(), mode: baselineMode ? 'main' : 'candidate',
+    }));
+
+    for (const renderer of renderers) {
+      const { h, paneId, instance } = renderer;
+      const expectedChildren = renderer.children;
+      const slots = instance.subRateSlots();
+      assert.deepEqual(Object.keys(slots).sort(), expectedChildren.map(child => child.childSid).sort(),
+        `${paneId} contains only its own child sessions`);
+      for (const child of expectedChildren)
+        assert.equal(slots[child.childSid].tracker.get('pt1').totalCharacters, child.expectedCharacters,
+          `${paneId} state is not overwritten by another renderer's store`);
+      const expectedSum = Object.values(slots).reduce((sum, slot) => sum + (slot.rate == null ? 0 : slot.rate), 0);
+      const projections = h.liveProjections().filter(projection => projection.pid === paneId);
+      assert.equal(projections.length, baselineMode ? perPane * 2 : 1,
+        `${paneId} display work is isolated and bounded`);
+      assert.equal(projections[projections.length - 1].rate, expectedSum,
+        `${paneId} projection reflects its latest child-slot state only`);
+    }
+
+    for (const renderer of renderers) {
+      renderer.h.window.__zusageDispose();
+      for (const child of renderer.children) assert.equal(child.store.subscribers(), 0, 'dispose releases every child subscription');
+      assert.equal(renderer.h.frames.size, 0, 'dispose leaves no pending display frame');
+    }
+  });
+}
+
 test('multi-pane sub-agent notifications ingest every store snapshot while coalescing pane display refreshes per frame', () => {
   const h = harness(true, {}, false, true);
   const paneIds = Array.from({ length: 4 }, (_, i) => String.fromCharCode(97 + i));
@@ -1137,12 +1225,15 @@ test('multi-pane sub-agent notifications ingest every store snapshot while coale
   h.clock.now += 1000;
   childA.store.set(snap(4, [header('running'), text('x'.repeat(childA.expectedCharacters + 2))], childA.childSid));
   assert.equal(h.frames.size, 1, 'a child update schedules a trailing frame after the prior frame has flushed');
+  const canceledMainUpdateFrame = [...h.frames.values()][0];
   h.clock.now += 100;
   mainStores[0].set(snap(2, [header('running'), text('seed'), ...Array.from({ length: perPane }, (_, i) => ({
     rowId: 3 + i, turnId: 't1', productTurnId: 'pt1', kind: 'subagent', status: 'running', childSessionId: `sess_subagent_a_${i}`,
   }))], 'sid_a'));
   assert.equal(h.liveUpdates(), paneIds.length + 1, 'ordinary main-session notification still refreshes synchronously');
   assert.equal(h.frames.size, 0, 'synchronous main-session refresh consumes the queued child projection');
+  canceledMainUpdateFrame();
+  assert.equal(h.liveUpdates(), paneIds.length + 1, 'a dequeued child frame delivered after synchronous refresh is inert');
   assert.equal(instances[0].subRateSlots()[childA.childSid].tracker.get(childA.tid).totalCharacters,
     childA.expectedCharacters + 2, 'the synchronous refresh sees the latest child tracker state');
 

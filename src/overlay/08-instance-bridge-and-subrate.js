@@ -754,7 +754,7 @@
     }
     if (typeof zuRcMarked === "function") bridgeTick = zuRcMarked("bridgeTick", bridgeTick);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
     function updateLive() {
-      cancelSubLiveUpdate();   // 主会话及其它同步更新消费待执行的子代理展示刷新
+      if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();   // 主会话及其它同步更新消费待执行的子代理展示刷新
       /* v73：合并「生成速度」chip 后，桥数据持续存在（生成中→完成，同一套
        * ico+'<span class="zu-live CLS">'+TEXT 结构）时只原地改 textContent/className，
        * 不重建条面（v33 原则）；桥「有/无」切换才会改变 chip 结构（图标出现/消失、
