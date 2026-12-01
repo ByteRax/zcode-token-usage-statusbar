@@ -30317,14 +30317,13 @@ function zuRcTopMenuKey(e) {
   function zuUdIsMs(v) { return typeof v === "number" && isFinite(v) && v > 0; }
   function zuUdNum(v) { return typeof v === "number" && isFinite(v) ? zuNumScale(v, zuUdLangZh() && zuUdCnNum() ? "cn" : "kmb") : "—"; }
   function zuUdRaw(v) { return typeof v === "number" && isFinite(v) ? String(Math.round(v)) : "—"; }
-  /* 汇率来源与四卡同款：快照 state.data.fx.rate。state.fxRate 只是切片沙箱的注入口，生产没有这个键——
-   * 此前只读它，真机上弹框金额永远走「无汇率」的美元原值分支，与四卡口径不一致 */
+  /* 汇率来源与四卡同款：快照 state.data.fx.rate（唯一来源；不设「测试专用注入口」——夹具注入生产没有的键只会造出假绿。
+   * 此前读的 state.fxRate 在生产里不存在，真机上弹框金额永远走「无汇率」的美元原值分支，与四卡口径不一致） */
   function zuUdFxRate() {
     try {
       if (typeof state === "object" && state) {
         var fx = state.data && state.data.fx;
         if (fx && typeof fx.rate === "number" && isFinite(fx.rate) && fx.rate > 0) return fx.rate;
-        if (isFinite(state.fxRate)) return state.fxRate;
       }
     } catch (e) { }
     return 0;
@@ -30334,7 +30333,12 @@ function zuRcTopMenuKey(e) {
     /* 价表失败/缺键显 —（guard:"dash"），真实 0 照常显示 ¥0.00/$0.00（缺数据显示 —、真实 0 显 0） */
     return zuMoney(v, rate, { guard: "dash" });
   }
+  function zuUdDateInput(ms) {   /* 毫秒 → <input type=date> 的 YYYY-MM-DD（取 UTC 分量，与 Date.parse 的解析口径一致） */
+    if (!zuUdIsMs(ms)) return "";
+    try { return new Date(ms).toISOString().slice(0, 10); } catch (e) { return ""; }
+  }
   function zuUdStamp(ms, timeOnly) {
+    if (!(typeof ms === "number" && isFinite(ms) && ms > 0)) return "—";   /* 后端对缺失时刻归 0（缺失≠0）：显 —，不显 1970 */
     var s = zuStampValid(ms);
     if (!s) return "—";
     return timeOnly ? s.slice(11) : s.slice(5, 16);
@@ -30360,7 +30364,9 @@ function zuRcTopMenuKey(e) {
       nextCursor: null, stack: [], totalCount: null, asOfMs: null,
       coverage: null, meta: null, rangeTotal: null,
       q: "", sort: sorts[0] || "", range: "7d", customFrom: null, customTo: null, loading: false,
-      fromMs: null, toMs: null
+      fromMs: null, toMs: null,
+      stale: false,            /* 在途请求被切离作废：页签里的数据相对当前控件（搜索 / 排序 / 范围）已过期，切回须重发 */
+      rangeFallback: null      /* 自定义日期不完整 / 次序颠倒时的回退原因（"incomplete" | "order"），渲染端给注记 */
     };
     zuUdResolveRange(t);                                       /* F1①：打开时解析一次并冻结时间窗 */
     return t;
@@ -30389,6 +30395,7 @@ function zuRcTopMenuKey(e) {
     t.coverage = null;
     t.meta = null;
     t.rangeTotal = null;
+    t.stale = false;
   }
 
   /* ---------- 请求组装 ---------- */
@@ -30399,7 +30406,7 @@ function zuRcTopMenuKey(e) {
     return {
       kind: k,
       sessionId: sid,
-      directory: k === "project" ? String(s.directory || "") : "",   /* 长度交给 core 的 1024 字节帽（原先截成 200 码元，深路径的项目身份会被截断） */
+      directory: k === "project" ? zuUdTrim(s.directory, Infinity) : "",   /* 与主进程 / core 同款清洗（去控制字符 + 首尾空白），不截断——预期 scopeKey 要和回显逐字相等；长度交给 core 的 1024 字节帽 */
       projectId: k === "project" ? zuUdTrim(s.projectId || "", 120) : "",
       turnEndedMs: (k === "turn" && zuUdIsMs(s.turnEndedMs)) ? s.turnEndedMs : null
     };
@@ -30407,10 +30414,15 @@ function zuRcTopMenuKey(e) {
   /* 解析时间范围并冻结进页签状态（Review F1①）：只在页签初始化 / 用户改范围时求值一次 Date.now()，
    * 之后 filters 每次读同一窗口——页缓存键（含 fromMs/toMs 规范串）在翻页期间恒定，上一页才能命中缓存 */
   function zuUdResolveRange(t) {
-    if (t.range === "custom" && zuUdIsMs(t.customFrom) && zuUdIsMs(t.customTo) && t.customFrom < t.customTo) {
-      t.fromMs = t.customFrom;
-      t.toMs = t.customTo;
-      return;
+    t.rangeFallback = null;
+    if (t.range === "custom") {
+      if (!zuUdIsMs(t.customFrom) || !zuUdIsMs(t.customTo)) t.rangeFallback = "incomplete";   /* 只填了一格 / 清空了一格：回退 7 天窗并给注记，不静默 */
+      else if (t.customFrom >= t.customTo) t.rangeFallback = "order";                          /* 开始日期不早于结束日期 */
+      else {
+        t.fromMs = t.customFrom;
+        t.toMs = t.customTo;
+        return;
+      }
     }
     var days = t.range === "30d" ? 30 : (t.range === "90d" ? 90 : 7);
     var to = Date.now();
@@ -30467,6 +30479,7 @@ function zuRcTopMenuKey(e) {
     /* F1②：边界栈不在这里清——只由页控制器（zuUdPage/applyFilters/下钻）与「回到首页」锚定维护，
      * 否则回退一页后 Prev 永久禁用 */
     if (sentSeq !== undefined) t.seq = sentSeq;
+    t.stale = false;
     if (zuUdOpen) zuUdRender();
   }
   function zuUdSetErr(view, sentSeq, reason) {
@@ -30816,6 +30829,12 @@ function zuRcTopMenuKey(e) {
         from.type = "date";
         var to = zuUdEl("input", "zu-ud-in zu-ud-date");
         to.type = "date";
+        /* 回填已选日期（输入框每次渲染重建，不回填就看不到自己选了什么）。Date.parse("YYYY-MM-DD") 按 UTC 午夜，
+           回填也取 UTC 分量，两端一致 */
+        from.value = zuUdDateInput(t.customFrom);
+        to.value = zuUdDateInput(zuUdIsMs(t.customTo) ? t.customTo - 86400000 : null);
+        var fb = t.rangeFallback;
+        if (fb) fbar.appendChild(zuUdEl("span", "zu-ud-note", fb === "order" ? zuUdL("开始日期须早于结束日期，暂按最近 7 天统计", "Start date must be earlier than end date; showing the last 7 days for now") : zuUdL("自定义日期还没填完整，暂按最近 7 天统计", "Custom dates are incomplete; showing the last 7 days for now")));
         var df = function (inp, isFrom) {
           zuUdApplyFilters(function (tt) {
             var v = Date.parse(inp.value);
@@ -31095,13 +31114,8 @@ function zuRcTopMenuKey(e) {
     var myRid = null;
     var settle = function (result) {
       if (myRid !== null) { try { if (zuUdPending[myRid]) { clearTimeout(zuUdPending[myRid]); delete zuUdPending[myRid]; } } catch (e0) { } }
-      mine.loading = false;                                       /* 任何结算都复位在途（含被 seq 拒旧）：按钮不留永久禁用 */
-      if (zuUdOpen && zuUdPct === mine && zuUdSess.stale(seq)) {   /* 被 seq 拒旧（重试 / 翻页等）且仍是当前分布：作废并重绘，不留「计算中」冻结 */
-        zuUdPct = null;
-        if (zuUdTab === "overview") zuUdRender();
-        return;
-      }
-      if (!zuUdOpen || zuUdPct !== mine) return;
+      mine.loading = false;                                       /* 任何结算都复位在途：按钮不留永久禁用 */
+      if (!zuUdOpen || zuUdPct !== mine) return;                 /* 作废路径（切离总览 / 改筛选 / 重试 / 下钻 / 失效）都已把 zuUdPct 置空或换新：迟到回包直接丢弃 */
       if (result && typeof result.id === "string" && myRid !== null && result.id !== myRid) return;
       var env = null;
       try {
@@ -31140,6 +31154,7 @@ function zuRcTopMenuKey(e) {
       tt.st = "loading";
       tt.reason = null;
       tt.stack = [];
+      if (zuUdTab === "overview") zuUdPct = null;              /* 总览重来：在途 / 已算出的分布一并作废（同改筛选） */
       zuUdSess.next();
       zuUdFetch(zuUdTab, null, false);
     });
@@ -31265,7 +31280,12 @@ function zuRcTopMenuKey(e) {
         } else {
           td.textContent = zuUdTrim(r.modelId, 80) || "—";
         }
-        if (typeof r.tier === "string" && r.tier) td.appendChild(zuUdEl("div", "zu-ud-cellsub", zuUdTierText(r.tier) || zuUdTrim(r.tier, 20)));
+        /* 行上的估价是全部供应商的费用合计；行上的 tier 只是首个供应商的层级——多个供应商且层级不一时，
+         * 单写某一层会误导，改中性聚合文案（各供应商的层级在展开子行里） */
+        var tierSet = {};
+        for (var tsi = 0; tsi < subs.length; tsi++) if (subs[tsi] && typeof subs[tsi].tier === "string" && subs[tsi].tier) tierSet[subs[tsi].tier] = true;
+        var mixedTiers = subs.length > 1 && Object.keys(tierSet).length > 1;
+        if (typeof r.tier === "string" && r.tier) td.appendChild(zuUdEl("div", "zu-ud-cellsub", mixedTiers ? zuUdL("多供应商合计 · 各自牌价层级见展开", "sum across providers · per-provider tier in the expanded rows") : (zuUdTierText(r.tier) || zuUdTrim(r.tier, 20))));
         tr.appendChild(td);
         td = zuUdEl("td", null, zuUdNum(r.total));
         tr.appendChild(td);
@@ -31566,8 +31586,13 @@ function zuRcTopMenuKey(e) {
     if (zuUdViews().indexOf(view) < 0) return;
     if (view === "trend" && zuUdKind === "turn") return;   /* P4：turn×trend 回 scope_unsupported，入口已隐藏 */
     if (zuUdDebounce) { try { clearTimeout(zuUdDebounce); } catch (eD) { } zuUdDebounce = 0; }   /* F3：切页签取消在途去抖 */
-    zuUdTabState(zuUdTab).loading = false;                       /* 切离页签：其在途请求已被下面的 seq 递增作废，在途标志同步复位——
-                                                                 * 否则切回时「在途不重发」判定恒成立，骨架屏永久卡死 */
+    var tOff = zuUdTabState(zuUdTab);
+    if (tOff.loading) {                                        /* 切离页签：其在途请求已被下面的 seq 递增作废——在途标志复位（否则切回时
+                                                                 * 「在途不重发」恒成立、骨架永久卡死），并标记数据过期（被作废的可能是改搜索 / 排序 / 范围后的
+                                                                 * 查询：旧 items 还在，切回若不重发，表与控件就对不上） */
+      tOff.loading = false;
+      tOff.stale = true;
+    }
     if (zuUdTab === "overview" && zuUdPct && zuUdPct.loading) zuUdPct = null;   /* 切离总览：在途的分布计算一并作废（切回恢复可点，不留「计算中」冻结） */
     zuUdTab = view;
     zuUdTurns = null;                                        /* 切页签拒旧：展开态一并作废 */
@@ -31590,7 +31615,13 @@ function zuRcTopMenuKey(e) {
       }
     }
     var t2 = zuUdTabState(view);
-    if (!t2.loading && t2.st === "loading" && !t2.items.length) zuUdFetch(view, null, false);   /* 在途不重发 */
+    if (t2.stale) {                                             /* 切回：在途查询曾被作废 → 按当前控件状态重取首页（回到第 1 页），不留与控件不一致的旧数据 */
+      t2.stale = false;
+      t2.stack = [null];
+      t2.nextCursor = null;
+      zuUdRender();
+      zuUdFetch(view, null, false);
+    } else if (!t2.loading && t2.st === "loading" && !t2.items.length) zuUdFetch(view, null, false);   /* 首查在途被作废过：在途不重发 */
     else zuUdRender();
   }
   function zuUdApplyFilters(mut) {
@@ -31684,7 +31715,7 @@ function zuRcTopMenuKey(e) {
     zuUdExp = null;
     zuUdPct = null;
     if (zuUdCache) zuUdCache.clear();
-    if (zuUdTabs) { var k; for (k in zuUdTabs) { if (Object.prototype.hasOwnProperty.call(zuUdTabs, k)) { var t = zuUdTabs[k]; t.stack = [null]; t.nextCursor = null; t.items = []; t.st = "loading"; t.loading = false; } } }
+    if (zuUdTabs) { var k; for (k in zuUdTabs) { if (Object.prototype.hasOwnProperty.call(zuUdTabs, k)) { var t = zuUdTabs[k]; t.stack = [null]; t.nextCursor = null; t.items = []; t.st = "loading"; t.loading = false; t.stale = false; } } }
     zuUdTab = "requests";
     zuUdSess.next();
     zuUdRender();
@@ -31825,6 +31856,7 @@ function zuRcTopMenuKey(e) {
           t.stack = [];
           t.nextCursor = null;
           t.loading = false;
+          t.stale = false;
         }
       }
     }
@@ -36403,7 +36435,15 @@ function zuRcTopMenuKey(e) {
       var raw = statDetailScopeNow();
       if (!raw || typeof raw.sid !== "string" || !raw.sid) return statDetailRemoteEvidence();   // 身份读不到：按统计链同款仲裁，不默认当本地
       if (raw.remoteSessionId && String(raw.remoteSessionId).trim()) return true;
-      return !!(raw.identity && typeof REMOTE_IDENTITY_RE !== "undefined" && REMOTE_IDENTITY_RE.test(raw.identity));
+      if (raw.identity && typeof REMOTE_IDENTITY_RE !== "undefined" && REMOTE_IDENTITY_RE.test(raw.identity)) return true;
+      return statDetailRemoteBound();   // 本地形态：泵若仍把本 pane 绑定在远端（刚从远端切回本地的窗口期），同统计链「绑定与身份不一致即拒」口径
+    }
+    function statDetailRemoteBound() {   // 泵对本地 / 无身份 pane 恒写空串绑定（显式隔离）：空串 = 本地，非空才是远端绑定
+      try {
+        var d2 = (typeof state !== "undefined" && state && state.data) ? state.data : null;
+        var b2 = d2 && d2.scope_bindings;
+        return !!(b2 && typeof b2 === "object" && typeof pid !== "undefined" && pid && b2[pid]);
+      } catch (e) { return true; }
     }
     /* 身份读不到时的远端仲裁（center 规格 §1.2「带工作区身份但不可判定 → 同远端」；与 00 分片 sessionFor 的
      * 无桥回退、02 分片 zuKey 同门控）：只有本窗明确没有任何远端证据（快照 remote_evidence === false）、当前会话行
@@ -36414,11 +36454,7 @@ function zuRcTopMenuKey(e) {
       if (!d || d.remote_evidence !== false) return true;
       var cur = d.session;                                   // 快照当前会话行（sess 只是 html(d) 里的局部变量，这里读不到）
       if (cur && cur.remote === true) return true;
-      try {
-        var b = d.scope_bindings || {};
-        if (typeof pid !== "undefined" && pid && b[pid]) return true;   // 泵对本地 / 无身份 pane 恒写空串绑定（显式隔离）：空串 = 本地，非空才是远端绑定
-      } catch (e) { return true; }
-      return false;
+      return statDetailRemoteBound();
     }
     function statDetailBtn(kind) {
       if (typeof mobileMode !== "undefined" && mobileMode) return "";
