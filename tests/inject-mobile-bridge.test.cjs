@@ -37,6 +37,7 @@ function harness(initial = {}) {
     existsSync: () => false, watch: () => ({ on() {}, close() {} }), writeFileSync() {},
   };
   const load = name => {
+    if (name === "./account-core.cjs" || name === "./account-quota.cjs") return require(path.join(__dirname, "..", name));   // 账号管家引擎（真实模块，只读）
     if (name === "fs") return mockFs;
     if (["path", "url", "crypto"].includes(name)) return require(name);
     if (name === "electron") return { app, ipcMain: ipc, webContents: { getAllWebContents: () => windows } };

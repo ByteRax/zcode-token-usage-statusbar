@@ -2408,6 +2408,8 @@
         icon: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>' },
       { id: "resmon", group: "data", zh: "资源与性能中心", en: "Resources & performance",
         icon: '<path d="M2 12h5l3-7 4 14 3-7h5"/>' },
+      { id: "accountHub", group: "data", zh: "账号管家", en: "Account hub",
+        icon: '<circle cx="9" cy="7" r="4"/><path d="M2 21v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2"/><path d="M16 3.5a4 4 0 0 1 0 7"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/>' },
       { id: "update", group: "maint", zh: "插件更新", en: "Plugin updates",
         icon: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 21H3v-5"/>' },
       { id: "mobile", group: "maint", zh: "移动端远程控制", en: "Mobile remote control",
@@ -2832,6 +2834,9 @@
       '<div class="zu-qd-grant-row"><div class="zu-update-actions"><button type="button" class="zu-qd-grant">' + L("授权会话跳转", "Authorize session jump") + '</button></div><div class="pnote zu-qd-grant-note">' + L("用于明细抽屉「在 ZCode 中打开」功能；点击后由 ZCode 弹出官方授权确认框。", "Used by Open in ZCode in detail drawers; clicking triggers ZCode's official consent dialog.") + '</div></div>' +
       '<div class="pnote zu-qd-pref-status" role="status" aria-live="polite"></div>' +
       '<div class="pnote">' + L("本机调用记录只说明这台电脑调用过哪些工具，不等于已扣额度；账号额度、ZCode MCP 额度与本机记录三个账本的数字不相加。「详情」入口需要完全退出并重启 ZCode 后才出现。", "Local call records show which tools this machine called; they are not deducted quota. Account quota, ZCode MCP quota and local records are three separate ledgers and are never added together. The Details entries appear after ZCode is fully restarted.") + '</div></div></section>' +
+      /* 账号管家（多账号快照/切换/额度）：分区内容由 09-account-hub-settings 分片提供（typeof 守卫兼容切片沙箱）；
+         数据面/动作白名单在主进程 inject-main 的 account-hub 段，状态帧经 window.__zuAhFrame 广播。 */
+      (typeof zuAccountHubSectionHtml === "function" ? zuAccountHubSectionHtml(secOpen("accountHub") === "") : "") +
       /* 移动端推送独立分区：脚本链接仅供选择复制，配置真值由主进程回填；远控页面保留该分区，开关只读。 */
       '<section class="zu-settings-section" data-sec="mobile"' + secOpen("mobile") + '><div class="cap">' + L("移动端远程控制", "Mobile remote control") + '</div><div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-mobile-relay">', L("推送状态栏数据到远控页", "Push status bar data to Remote Control"), L("默认关闭。仅控制插件统计推送，不影响宿主远控；安装下方脚本后仍需在此开启。", "Off by default. Controls only the plugin's statistics push; the host's remote control is unaffected. Installing the script below does not enable this switch.")) +

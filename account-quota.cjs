@@ -1,0 +1,1113 @@
+'use strict';
+/* 账号管家额度面（官方凭据链签发短时令牌 → 按登录通道查各账号套餐额度）。
+ *
+ * 来源与许可：从 jyhua/zcode-account-hub（MIT，前身 smartlizi/zcode-account-switcher，MIT）
+ * 的 scripts/lib/{channels 网络/凭据链部分, quota} 移植改造，见 THIRD_PARTY_NOTICES.md。
+ * 主要改造：
+ *   - appVersion 直接取宿主 app.getVersion()（引擎在主进程内），不再解析 app.asar（去掉 Windows 硬编码路径）。
+ *   - 短时令牌缓存写入走 account-core 的明文 0600 缓存（解密与缓存读在 core）。
+ *
+ * 三种登录类型（bigmodel / zai_cn / zai）的额度端点路径相同、host 不同（通道注册表在 account-core）：
+ *   主口径  GET {家族host}/api/monitor/usage/quota/limit   headers: authorization: <Coding Plan 凭据>
+ *   兜底 B  GET zcode.z.ai/api/v1/zcode-plan/billing/balance（Start Plan 免费额度）
+ *   兜底 C  GET zcode.z.ai/api/v1/mcp/usage（双头鉴权）
+ * Coding Plan 凭据由 resolveQueryCredential 解析（手填 apiKey → 缓存的自动令牌 → 官方链路签发），
+ * 绝不拿别的账号的 key 去试（串号根因）。
+ */
+const fs = require("fs");
+const path = require("path");
+const os = require("os");
+const crypto = require("crypto");
+const core = require("./account-core.cjs");
+
+/* 宿主 app 只在 ZCode 主进程内可用（纯 Node 调试/测试环境无 electron 模块，取兜底版本号） */
+let _hostApp = null;
+try { _hostApp = (require("electron") || {}).app || null; } catch (e) { _hostApp = null; }
+
+const ZCODE_API_ORIGIN = "https://zcode.z.ai";
+const ZCODE_KEY_NAME = "zcode-api-key";
+const ORG_HINT = "默认机构";   // 官方 ProjectAccessTokenClient 选组织/项目的偏好名
+const PROJ_HINT = "默认项目";
+const REQUEST_TIMEOUT_MS = 15000;
+const TOKEN_SAFETY_MS = core.TOKEN_SAFETY_MS;
+const PERMANENT_BACKOFF_MS = 30 * 60 * 1000;    // 登录过期 / 无 key 这类不会自愈的错误，30 分钟内不重试
+const PERMANENT_ERRORS = new Set(["login_expired", "key_missing", "no_project"]);
+
+/** 宿主客户端版本（签发令牌时作为 clientVersion 上报） */
+function appVersion() {
+  try { return (_hostApp && typeof _hostApp.getVersion === "function" && _hostApp.getVersion()) || "4.0.0"; }
+  catch (e) { return "4.0.0"; }
+}
+
+/* ---------------- HTTP ---------------- */
+
+function parseJson(s) { try { return JSON.parse(s); } catch (e) { return null; } }
+
+async function httpJson(method, url, headers, body) {
+  let res;
+  try {
+    res = await fetch(url, {
+      method,
+      headers: Object.assign({ accept: "application/json, text/plain, */*", "content-type": "application/json" }, headers),
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch (e) {
+    const err = new Error("网络请求失败：" + (e && e.name === "TimeoutError" ? "超时" : e.message));
+    err.code = "network";
+    throw err;
+  }
+  const text = await res.text();
+  const payload = parseJson(text);
+  if (!res.ok) {
+    const err = new Error(`HTTP ${res.status}${payload && payload.msg ? "：" + payload.msg : ""}`);
+    err.status = res.status;
+    throw err;
+  }
+  return payload;
+}
+
+/** 业务码：{code:0|200, success, msg, data}（bigmodel / z.ai 网关同款） */
+function isBizOk(payload) {
+  if (!payload || typeof payload !== "object") return false;
+  if (payload.success === false) return false;
+  return payload.code == null || payload.code === 0 || payload.code === 200;
+}
+
+function looksExpired(payload) {
+  const n = payload && payload.code;
+  const msg = String((payload && payload.msg) || "");
+  return n === 401 || n === 403 || /过期|expired|unauthori[sz]ed|登录状态|未登录|invalid.?token/i.test(msg);
+}
+
+function bizError(payload, fallback, codeIfExpired) {
+  const err = new Error((payload && payload.msg) || fallback);
+  if (looksExpired(payload)) err.code = codeIfExpired;
+  return err;
+}
+
+/* ---------------- ZCode 后端鉴权头与来源头 ---------------- */
+
+/** ZCode 后端（zcode.z.ai）双头鉴权；任一头缺失返回 null */
+function zcodeBackendHeaders(channel) {
+  if (!channel || !channel.zcodeJwt || !channel.familyToken) return null;
+  return {
+    authorization: `Bearer ${channel.zcodeJwt}`,
+    "x-bigmodel-authorization": `Bearer ${channel.familyToken}`,
+  };
+}
+
+let deviceMidCache;
+/** 设备标识：~/.zcode/v2/telemetry-state.json 的 deviceMid。billing/balance 校验 X-Device-Mid，缺了直接 400 parameter error */
+function deviceMid() {
+  if (deviceMidCache !== undefined) return deviceMidCache;
+  deviceMidCache = null;
+  try {
+    const s = core.readJsonFile(path.join(core.ZCODE_V2_DIR, "telemetry-state.json"));
+    if (s && typeof s.deviceMid === "string" && s.deviceMid.trim()) deviceMidCache = s.deviceMid.trim();
+  } catch (e) { }
+  return deviceMidCache;
+}
+
+/** ZCode 后端「来源头」（官方 buildZCodeSourceHeaders；billing/balance、billing/preview 校验） */
+function zcodeSourceHeaders(channel, extra) {
+  const ver = appVersion();
+  const h = Object.assign({
+    authorization: `Bearer ${channel.zcodeJwt}`,
+    "http-referer": ZCODE_API_ORIGIN,
+    "user-agent": `ZCode/${ver}`,
+    "x-zcode-app-version": ver,
+    "x-title": "Z Code@electron",
+    "x-platform": `${process.platform}-${process.arch}`,
+    "x-client-language": "zh-CN",
+    "x-client-timezone": Intl.DateTimeFormat().resolvedOptions().timeZone || "unknown",
+    "x-os-category": process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux",
+    "x-os-version": os.release(),
+    "x-request-id": crypto.randomUUID(),
+  }, extra || {});
+  const mid = deviceMid();
+  if (mid) h["x-device-mid"] = mid;
+  return h;
+}
+
+/* ---------------- 官方凭据链（ProjectAccessTokenClient 同款复刻） ---------------- */
+
+function pickOrgProject(customer) {
+  const orgs = customer && Array.isArray(customer.organizations) ? customer.organizations : [];
+  // 个人套餐：排除 projectType==='2' 的项目（官方规则），取「默认机构/默认项目」，没有则第一个
+  const candidates = orgs
+    .map((o) => Object.assign({}, o, { projects: (Array.isArray(o.projects) ? o.projects : []).filter((p) => String(p.projectType ?? "").trim() !== "2") }))
+    .filter((o) => o.organizationId && o.projects.length);
+  const org = candidates.find((o) => String(o.organizationName || "").includes(ORG_HINT)) || candidates[0];
+  const proj = org ? (org.projects.find((p) => String(p.projectName || "").includes(PROJ_HINT)) || org.projects[0]) : null;
+  if (!org || !proj) {
+    const err = new Error("该账号没有可用的 Coding Plan 项目（未开通套餐？）");
+    err.code = "no_project";
+    throw err;
+  }
+  return { organizationId: String(org.organizationId), projectId: String(proj.projectId), organizationName: org.organizationName || "", projectName: proj.projectName || "" };
+}
+
+function keyListUrl(channel, loc) {
+  return `${channel.host}/api/biz/v1/organization/${encodeURIComponent(loc.organizationId)}/projects/${encodeURIComponent(loc.projectId)}/api_keys`;
+}
+
+async function fetchCustomerInfo(channel) {
+  const payload = await httpJson("GET", `${channel.host}/api/biz/customer/getCustomerInfo`, { authorization: channel.familyToken });
+  if (!isBizOk(payload) || !payload.data || typeof payload.data !== "object") {
+    const err = bizError(payload, "获取账号资料失败", "login_expired");
+    if (!err.code) err.code = "customer_failed";
+    throw err;
+  }
+  return payload.data;
+}
+
+/** 列出项目下的 API key（只读），返回 { list, zcodeKey } */
+async function listKeys(channel, loc) {
+  // 官方：api_keys 列表 zai 家族用 Bearer，bigmodel 家族用裸 token
+  const payload = await httpJson("GET", keyListUrl(channel, loc), { authorization: channel.family === "zai" ? `Bearer ${channel.familyToken}` : channel.familyToken });
+  if (!isBizOk(payload)) throw bizError(payload, "读取 API key 列表失败", "login_expired");
+  const list = Array.isArray(payload.data) ? payload.data : Array.isArray(payload) ? payload : [];
+  return { list, zcodeKey: list.find((k) => k && k.name === ZCODE_KEY_NAME && typeof k.apiKey === "string" && k.apiKey) || null };
+}
+
+async function mintProjectToken(channel, loc, keyId) {
+  const payload = await httpJson("POST", `${keyListUrl(channel, loc)}/${encodeURIComponent(keyId)}/access_tokens`,
+    { authorization: `Bearer ${channel.familyToken}` }, { clientType: "zcode", clientVersion: appVersion() });
+  const data = payload && payload.data;
+  const token = data && (data.accessToken || data.access_token || data.token);
+  if (!isBizOk(payload) || !token) throw bizError(payload, "签发访问令牌失败", "login_expired");
+  const expiresIn = Number(data.expiresIn) || 0;
+  const expiresAt = (Number(data.expiresAt) || 0) * (Number(data.expiresAt) > 1e12 ? 1 : 1000) || (expiresIn ? Date.now() + expiresIn * 1000 : Date.now() + 60 * 60 * 1000);
+  return { accessToken: token, expiresAt, keyId, organizationId: loc.organizationId, projectId: loc.projectId };
+}
+
+/**
+ * 走一遍官方链路：资料 → 定位项目 → 找 zcode-api-key → 签发短时令牌。
+ * 失败抛错并带 code（login_expired / no_project / key_missing / network / …）。
+ */
+// opts.createKey：没有 zcode-api-key 时按官方方式创建一把（POST api_keys；对账号的写操作，只在用户明确要求时开）
+async function discoverProjectToken(channel, { createKey = false } = {}) {
+  if (!channel || !channel.known) throw Object.assign(new Error("无法识别登录通道"), { code: "unknown_channel" });
+  if (!channel.familyMaterial) throw Object.assign(new Error("该账号缺少套餐家族凭据（未关联 BigModel 账号）"), { code: "no_family_token" });
+  const customer = await fetchCustomerInfo(channel);
+  const loc = pickOrgProject(customer);
+  let { zcodeKey } = await listKeys(channel, loc);
+  if (!zcodeKey && createKey) {
+    const payload = await httpJson("POST", keyListUrl(channel, loc),
+      { authorization: channel.family === "zai" ? `Bearer ${channel.familyToken}` : channel.familyToken },
+      { name: ZCODE_KEY_NAME, usageScene: "CODING_PLAN" });
+    if (!isBizOk(payload) || !payload.data || !payload.data.apiKey) throw bizError(payload, "创建 zcode-api-key 失败", "login_expired");
+    zcodeKey = payload.data;
+  }
+  if (!zcodeKey) {
+    const err = new Error(`该账号没有名为 ${ZCODE_KEY_NAME} 的 Coding Plan key（此账号从未在本机用过 ZCode？）`);
+    err.code = "key_missing";
+    throw err;
+  }
+  const minted = await mintProjectToken(channel, loc, zcodeKey.apiKey);
+  return Object.assign(minted, { customer });
+}
+
+/**
+ * 解析某个账号查额度用的凭据。优先级：
+ *   1. 手填长效 apiKey（meta.apiKey）
+ *   2. 缓存里未过期的自动令牌
+ *   3. 官方链路签发新令牌（需要该账号登录 token 仍有效）
+ *   4. config.json 的 provider apiKey —— 仅 bigmodel 家族、keyId 与该账号已知 keyId 一致才认
+ */
+async function resolveQueryCredential({ channel, accountKey, manualKey = null, config = null, force = false, retry = false }) {
+  if (manualKey) return { ok: true, authorization: manualKey, via: "manual", expiresAt: null };
+  const key = accountKey || (channel && channel.userId) || "__current__";
+
+  const hit = !force ? core.cachedToken(key) : null;
+  if (hit) return { ok: true, authorization: hit.token, via: "project-token", expiresAt: hit.expiresAt };
+
+  const state = core.readTokenCache()[key];
+  if (!retry && state && state.lastError && PERMANENT_ERRORS.has(state.lastError) &&
+      Date.now() - (state.lastTriedAt || 0) < PERMANENT_BACKOFF_MS) {
+    return { ok: false, reason: state.lastError, error: describeReason(state.lastError, channel) };
+  }
+
+  try {
+    const minted = await discoverProjectToken(channel);
+    core.rememberToken(key, channel, minted);
+    return { ok: true, authorization: minted.accessToken, via: "project-token", expiresAt: minted.expiresAt, customer: minted.customer };
+  } catch (e) {
+    const code = e.code || (e.status === 401 || e.status === 403 ? "login_expired" : "discover_failed");
+    if (PERMANENT_ERRORS.has(code)) core.rememberFailure(key, channel, code);
+    const result = { ok: false, reason: code, error: describeReason(code, channel, e) };
+    // 兜底：config.json 的 provider key，keyId 对得上才认
+    const cfgKey = core.pickConfigKey(config);
+    if (cfgKey && channel && channel.family === "bigmodel" && core.ownsConfigKey(key, cfgKey)) {
+      return Object.assign(result, { ok: true, authorization: cfgKey, via: "config-key", expiresAt: null, reason: code, error: undefined });
+    }
+    return result;
+  }
+}
+
+/** 把失败原因翻译成可操作的话 */
+function describeReason(code, channel, e) {
+  const what = channel && channel.known ? channel.label : "该账号";
+  const hint = "切到该账号后会自动恢复；或在账号设置里补充长效 apiKey";
+  if (code === "login_expired") return `${what}登录凭据已过期，无法自动获取查询凭据。${hint}`;
+  if (code === "key_missing") return `${what}没有 zcode-api-key（从未在本机用过 ZCode）。${hint}`;
+  if (code === "no_project") return `${what}没有可用的 Coding Plan 项目（未开通套餐）`;
+  if (code === "no_family_token") return `${what}缺少套餐家族凭据（未关联 BigModel 账号）`;
+  if (code === "network") return "网络请求失败：" + ((e && e.message) || "");
+  return ((e && e.message) || "自动获取查询凭据失败") + `。${hint}`;
+}
+
+/* ---------------- ZCode 后端：重置卡 / MCP 今日额度 / Start Plan / 订阅 ---------------- */
+
+const secToMs = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? (n > 1e12 ? n : n * 1000) : null; };
+const toNum = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const clampPct = (v) => Math.max(0, Math.min(100, v));
+
+/** 重置卡：GET /api/v1/coding-plan/reset/status（只保留未过期的卡，按过期时间升序） */
+async function fetchResetStatus(channel) {
+  const headers = zcodeBackendHeaders(channel);
+  if (!headers) return null;
+  const payload = await httpJson("GET", ZCODE_API_ORIGIN + "/api/v1/coding-plan/reset/status", Object.assign({}, headers, { "bigmodel-target-type": "PERSONAL" }));
+  if (!payload || payload.code !== 0 || !payload.data) throw new Error((payload && payload.msg) || `reset/status code ${payload && payload.code}`);
+  const d = payload.data;
+  const now = Date.now();
+  const norm = (arr) => (Array.isArray(arr) ? arr : [])
+    .map((x) => Number(x && x.expire_at))
+    .filter((t) => Number.isFinite(t) && t > now)
+    .sort((a, b) => a - b);
+  const usedAt = (h) => (h && Number.isFinite(Number(h.used_at)) ? Number(h.used_at) : null);
+  return {
+    fiveHour: norm(d.available_five_hour_resets),
+    week: norm(d.available_week_resets),
+    lastFiveHour: usedAt(d.latest_five_hour_reset_history),
+    lastWeek: usedAt(d.latest_week_reset_history),
+    hasUnreadHistory: !!d.has_unread_history,
+    serverTime: secToMs(d.server_time),
+  };
+}
+
+/** ZCode MCP 每日合计额度：GET /api/v1/mcp/usage */
+async function fetchMcpDaily(channel) {
+  const headers = zcodeBackendHeaders(channel);
+  if (!headers) return null;
+  const payload = await httpJson("GET", ZCODE_API_ORIGIN + "/api/v1/mcp/usage", Object.assign({}, headers, { "bigmodel-target-type": "PERSONAL" }));
+  if (!payload || payload.code !== 0 || !payload.data || !payload.data.total_usage) {
+    throw new Error((payload && payload.msg) || `mcp/usage code ${payload && payload.code}`);
+  }
+  const tu = payload.data.total_usage;
+  return {
+    level: payload.data.level || null,
+    used: Math.max(0, Number(tu.used) || 0),
+    limit: Math.max(0, Number(tu.limit) || 0),
+    remaining: Math.max(0, Number(tu.remaining) || 0),
+    nextResetAt: Number.isFinite(Number(payload.data.next_refresh_at)) ? Number(payload.data.next_refresh_at) * 1000 : null,
+  };
+}
+
+/** 官方 normalizeStartPlanExpiry：过了 ends_at 的 active 套餐按 expired 处理，expired 的余额桶不展示 */
+function normalizeStartPlan(payload) {
+  const d = (payload && payload.data) || {};
+  const now = Date.now();
+  const versionOf = (p) => {
+    const m = String((p && (p.id || p.name)) || "").match(/zcode-v(\d+)-|v(\d+)\s*$/i);
+    return m ? ("V" + (m[1] || m[2])) : null;
+  };
+  const plans = (Array.isArray(d.plans) ? d.plans : []).map((p) => {
+    const endsAt = secToMs(p.ends_at);
+    const status = String(p.status || "").toLowerCase();
+    const normalized = {
+      id: p.plan_id || null,
+      name: p.name || null,
+      status: status === "active" && endsAt && endsAt <= now ? "expired" : status || null,
+      startsAt: secToMs(p.starts_at),
+      endsAt,
+      userPlanId: p.user_plan_id || null,
+    };
+    normalized.version = versionOf(normalized);
+    return normalized;
+  });
+  const isStart = (p) => /start/.test(String(p.id || "").toLowerCase()) || /start/.test(String(p.name || "").toLowerCase());
+  const plan = plans.find((p) => p.status === "active" && isStart(p)) || plans.find((p) => p.status === "active") || null;
+  const buckets = (Array.isArray(d.balances) ? d.balances : [])
+    .filter((b) => {
+      const p = plans.find((x) => (b.user_plan_id && x.userPlanId) ? x.userPlanId === b.user_plan_id : x.id === b.plan_id);
+      return !p || p.status !== "expired";
+    })
+    .map((b) => {
+      const models = (Array.isArray(b.capabilities) ? b.capabilities : []).map((c) => String(c).trim().replace(/^model:/i, "")).filter(Boolean);
+      const total = toNum(b.total_units), used = toNum(b.used_units), remaining = toNum(b.remaining_units);
+      const owner = plans.find((x) => (b.user_plan_id && x.userPlanId) ? x.userPlanId === b.user_plan_id : x.id === b.plan_id) || null;
+      return {
+        entitlementId: b.entitlement_id || null,
+        showName: b.show_name || null,
+        models: models.length ? models : (b.show_name ? [b.show_name] : []),
+        unitType: b.unit_type || null,
+        period: b.period || null,
+        total, used, remaining,
+        available: toNum(b.available_units),
+        periodStart: secToMs(b.period_start),
+        periodEnd: secToMs(b.period_end),
+        expiresAt: secToMs(b.expires_at),
+        planVersion: owner ? owner.version : null,
+        usedPct: total != null && total > 0 && used != null ? clampPct(used / total * 100) : null,
+      };
+    });
+  const sum = (k) => buckets.reduce((s, b) => s + (b[k] || 0), 0);
+  return {
+    status: plan ? plan.status : (plans.some((p) => p.status === "expired") ? "expired" : "none"),
+    plan,
+    plans,
+    planVersion: plan ? plan.version : (buckets.find((b) => b.planVersion) || {}).planVersion || null,
+    buckets,
+    totalUnits: sum("total"),
+    usedUnits: sum("used"),
+    remainingUnits: sum("remaining"),
+    serverTime: secToMs(d.server_time),
+  };
+}
+
+/** 体验套餐余额（Start Plan = 每日免费额度）：GET /api/v1/zcode-plan/billing/balance */
+async function fetchStartPlan(channel) {
+  if (!channel || !channel.zcodeJwt) return null;
+  const url = `${ZCODE_API_ORIGIN}/api/v1/zcode-plan/billing/balance?app_version=${encodeURIComponent(appVersion())}`;
+  const payload = await httpJson("GET", url, zcodeSourceHeaders(channel));
+  if (!payload || payload.code !== 0 || !payload.data) throw new Error((payload && payload.msg) || `balance code ${payload && payload.code}`);
+  return normalizeStartPlan(payload);
+}
+
+/**
+ * 主套餐订阅（GLM Coding Plan，含体验卡）：GET {家族host}/api/biz/subscription/list。
+ * version 字段是官方套餐代际（GLM Coding Max → "V2"；体验卡 → null，由 Start Plan plan_id 兜底）。
+ * 鉴权优先用签发的查询凭据（登录 token 在账号后台久置后会 401）。
+ */
+async function fetchSubscription(channel, auth) {
+  if (!channel || !channel.known) return null;
+  const host = core.FAMILY_HOST[channel.family];
+  const token = auth || channel.familyToken;
+  if (!host || !token) return null;
+  const payload = await httpJson("GET", `${host}/api/biz/subscription/list`, { authorization: String(token) });
+  const items = payload && payload.data;
+  const list = Array.isArray(items) ? items : (Array.isArray(items && items.data) ? items.data : []);
+  const now = Date.now();
+  const CYCLE_DAYS = { annually: 365, yearly: 365, quarterly: 91, monthly: 30, weekly: 7, daily: 1 };
+  const normalized = list.map((s) => {
+    // valid 形如 "2026-11-30 19:04:32-2026-12-07 10:00:00"；提前续费时官方给下一期（起始日在未来）：
+    // 按计费周期回退一步得到当前生效周期（日历回退，防 UTC 毫秒漂移）
+    const dates = String(s.valid || "").match(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/g) || [];
+    const parseLocal = (t) => { const d = new Date(t.replace(" ", "T") + "+08:00"); return Number.isFinite(d.getTime()) ? d.getTime() : null; };
+    let validEnd = dates.length >= 2 ? parseLocal(dates[1]) : null;
+    let validStart = dates.length >= 1 ? parseLocal(dates[0]) : null;
+    const cycleDays = CYCLE_DAYS[s.billingCycle] || 0;
+    if (cycleDays && Number.isFinite(validStart) && validStart > now && Number.isFinite(validEnd)) {
+      const shift = (ms) => { const d2 = new Date(ms); d2.setUTCFullYear(d2.getUTCFullYear() - (cycleDays >= 360 ? 1 : 0)); d2.setUTCMonth(d2.getUTCMonth() - (cycleDays >= 90 && cycleDays < 360 ? 3 : 0)); d2.setUTCDate(d2.getUTCDate() - (cycleDays < 90 ? cycleDays : 0)); return d2.getTime(); };
+      validStart = shift(validStart);
+      validEnd = shift(validEnd);
+    }
+    const name = s.productName || s.productId || "套餐";
+    return {
+      productName: name,
+      productBigTitle: s.productBigTitle || null,
+      version: typeof s.version === "string" && /^v\d+/i.test(s.version) ? s.version.toUpperCase() : null,
+      status: s.status || null,
+      isTrial: /体验|trial/i.test(name) || s.paymentChannel === "TRIAL_CARD",
+      autoRenew: s.autoRenew === 1 || s.autoRenew === true,
+      billingCycle: s.billingCycle || null,
+      validStart: validStart && Number.isFinite(validStart) ? validStart : null,
+      validEnd: validEnd && Number.isFinite(validEnd) ? validEnd : null,
+      daysLeft: validEnd && Number.isFinite(validEnd) ? Math.max(0, Math.ceil((validEnd - now) / 86400000)) : null,
+    };
+  });
+  return {
+    active: normalized.filter((s) => String(s.status).toUpperCase() === "VALID"),
+    all: normalized,
+  };
+}
+
+/* ---------------- 额度查询三口径 ---------------- */
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+
+/** 429 退避重试（最多再试 2 次：1.5s / 3s）；网络错误不重试 */
+async function getWithBackoff(urlPath, headers) {
+  let attempt = 0;
+  for (;;) {
+    try {
+      return await httpJson("GET", ZCODE_API_ORIGIN + urlPath, headers);
+    } catch (e) {
+      if (e.status === 429 && attempt < 2) {
+        await sleep(1500 * (attempt + 1));
+        attempt++;
+        continue;
+      }
+      throw e;
+    }
+  }
+}
+
+function isAuthFailure(e) {
+  return !!e && (e.status === 401 || e.status === 403 || /401|403|过期|expired|unauthori[sz]ed|登录状态/i.test(String(e.message || "")));
+}
+
+function isMonitorSuccess(payload) {
+  return payload && (payload.code === 200 || payload.code === 0 || payload.success === true) && payload.data;
+}
+
+function normalizeMonitorQuota(payload) {
+  const data = payload.data || {};
+  const rawLimits = Array.isArray(data.limits) ? data.limits : [];
+  const limits = rawLimits
+    .filter((l) => typeof l.type === "string" && l.type)
+    .map((l) => ({
+      type: l.type,
+      // unit/number 标识额度窗口（TOKENS_LIMIT unit=3 number=5 → 5H；unit=6 → 周），胶囊标签依赖
+      unit: typeof l.unit === "number" ? l.unit : null,
+      number: typeof l.number === "number" ? l.number : null,
+      usage: typeof l.usage === "number" ? l.usage : null,
+      currentValue: typeof l.currentValue === "number" ? l.currentValue : null,
+      remaining: typeof l.remaining === "number" ? l.remaining : null,
+      percentage: typeof l.percentage === "number" ? l.percentage : null,
+      nextResetTime: typeof l.nextResetTime === "number" && l.nextResetTime > 0 ? l.nextResetTime : null,
+      usageDetails: Array.isArray(l.usageDetails)
+        ? l.usageDetails.filter((d) => d && typeof d.modelCode === "string").map((d) => ({ modelCode: d.modelCode, usage: typeof d.usage === "number" ? d.usage : 0 }))
+        : [],
+    }));
+  const primary =
+    limits.find((l) => l.type === "TIME_LIMIT") ||
+    limits.find((l) => typeof l.remaining === "number") ||
+    limits[0] || null;
+  const level = typeof data.level === "string" && data.level.trim() ? data.level.trim() : null;
+  return {
+    source: "monitor",
+    level,
+    planLabel: level ? "GLM Coding " + level.charAt(0).toUpperCase() + level.slice(1).toLowerCase() : null,
+    primary,
+    limits,
+    isEmpty: limits.length === 0 && !level,
+  };
+}
+
+async function fetchMonitorQuota(host, authorization) {
+  let payload;
+  try {
+    payload = await httpJson("GET", host + "/api/monitor/usage/quota/limit", { authorization });
+  } catch (e) {
+    if (e.status === undefined && isAuthFailure(e)) e.status = 401;
+    throw e;
+  }
+  if (!isMonitorSuccess(payload)) {
+    const err = new Error(`额度接口返回 code=${payload && payload.code}${payload && payload.msg ? "：" + payload.msg : ""}`);
+    err.status = payload && payload.code === 401 ? 401 : undefined;
+    throw err;
+  }
+  return normalizeMonitorQuota(payload);
+}
+
+function toNumber(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value.replace(/,/g, ""));
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function normalizeBalance(payload) {
+  const data = (payload && payload.data) || {};
+  const plans = Array.isArray(data.plans) ? data.plans : [];
+  const balances = Array.isArray(data.balances) ? data.balances : [];
+  const items = balances.map((b) => {
+    const periodEnd = toNumber(b.period_end) ?? toNumber(b.expires_at);
+    return {
+      type: "BALANCE",
+      name: b.show_name || b.entitlement_id || b.plan_id || "未知模型",
+      usage: toNumber(b.total_units),
+      currentValue: toNumber(b.used_units),
+      remaining: toNumber(b.remaining_units) ?? toNumber(b.available_units),
+      percentage: null,
+      nextResetTime: periodEnd && periodEnd > 0 ? periodEnd * (periodEnd < 1e12 ? 1000 : 1) : null,
+      usageDetails: [],
+    };
+  });
+  const active = plans.filter((p) => String((p && p.status) || "").toLowerCase() === "active");
+  const matchKey = (p, kw) =>
+    String((p && p.plan_id) || "").toLowerCase().includes(kw) || String((p && p.name) || "").toLowerCase().includes(kw);
+  let level = null;
+  if (active.some((p) => matchKey(p, "max"))) level = "max";
+  else if (active.some((p) => matchKey(p, "pro"))) level = "pro";
+  else if (active.some((p) => matchKey(p, "lite"))) level = "lite";
+  else if (active.some((p) => matchKey(p, "start"))) level = "start";
+  else if (active[0] && active[0].name) level = String(active[0].name).toLowerCase();
+  return {
+    source: "balance",
+    level,
+    planLabel: level ? "GLM Coding " + level.charAt(0).toUpperCase() + level.slice(1).toLowerCase() : null,
+    primary: items.find((l) => typeof l.remaining === "number") || items[0] || null,
+    limits: items,
+    isEmpty: plans.length === 0 && balances.length === 0,
+  };
+}
+
+async function tryBalance(authorization) {
+  const url = `/api/v1/zcode-plan/billing/balance?app_version=${encodeURIComponent(appVersion())}`;
+  const payload = await getWithBackoff(url, { authorization: /^Bearer\s/i.test(authorization) ? authorization : `Bearer ${authorization}` });
+  if (payload.code !== undefined && payload.code !== 0) {
+    const err = new Error(payload.msg || `billing code ${payload.code}`);
+    err.status = 400;
+    throw err;
+  }
+  return normalizeBalance(payload);
+}
+
+async function tryMcpUsage(channel) {
+  const headers = zcodeBackendHeaders(channel);
+  if (!headers) throw new Error("缺少 ZCode 后端凭据（zcodejwttoken / 家族 token）");
+  const payload = await getWithBackoff("/api/v1/mcp/usage", Object.assign({}, headers, { "bigmodel-target-type": "PERSONAL" }));
+  if (payload.code !== 0 || !payload.data || !payload.data.total_usage) {
+    throw new Error(payload.msg || `mcp/usage code ${payload.code}`);
+  }
+  const tu = payload.data.total_usage;
+  const limit = Math.max(0, Number(tu.limit) || 0);
+  const remaining = Math.min(Math.max(0, Number(tu.remaining) || 0), limit);
+  const used = Math.max(0, Number(tu.used) || 0);
+  const pct = limit > 0 ? clamp(100 - (remaining / limit) * 100, 0, 100) : null;
+  const level = payload.data.level || null;
+  const nextReset = typeof payload.data.next_refresh_at === "number" ? payload.data.next_refresh_at * 1000 : null;
+  return {
+    source: "mcp-usage",
+    level,
+    planLabel: level ? "GLM Coding " + level.charAt(0).toUpperCase() + level.slice(1).toLowerCase() : null,
+    limits: limit > 0 ? [{
+      type: "MCP_USAGE_LIMIT", unit: null, number: null,
+      usage: used, currentValue: used, remaining,
+      percentage: pct != null ? Math.round(pct * 10) / 10 : null,
+      nextResetTime: nextReset, usageDetails: [],
+    }] : [],
+    primary: null,
+    isEmpty: limit <= 0,
+  };
+}
+
+function decorate(overview, channel, cred, extra) {
+  overview.refreshedAt = Date.now();
+  overview.channel = { provider: channel.provider, label: channel.label, family: channel.family, host: channel.host };
+  overview.via = cred.via || null;
+  overview.credentialExpiresAt = cred.expiresAt || null;
+  if (extra) Object.assign(overview, extra);
+  return overview;
+}
+
+/** 顺带拉 ZCode 后端四项（重置卡/MCP 今日/Start Plan/订阅），各自 best-effort 不拖垮额度 */
+async function enrichOverview(overview, channel, cred) {
+  const [resetCards, mcpDaily, startPlan, subscription] = await Promise.all([
+    fetchResetStatus(channel).catch(() => null),
+    fetchMcpDaily(channel).catch(() => null),
+    fetchStartPlan(channel).catch(() => null),
+    fetchSubscription(channel, cred && cred.authorization).catch(() => null),
+  ]);
+  overview.resetCards = resetCards;
+  overview.mcpDaily = mcpDaily;
+  overview.startPlan = startPlan ? summarizeStartPlan(startPlan) : null;
+  const sub = subscription && subscription.active && subscription.active[0];
+  overview.subscription = sub ? { productName: sub.productName, version: sub.version, isTrial: sub.isTrial, autoRenew: sub.autoRenew, validEnd: sub.validEnd, daysLeft: sub.daysLeft } : null;
+  return overview;
+}
+
+/** 体验套餐摘要（缓存/列表用）。planVersion = 套餐代际（V1/V2/V3） */
+function summarizeStartPlan(sp) {
+  return {
+    status: sp.status,
+    planName: sp.plan ? sp.plan.name : null,
+    planVersion: sp.planVersion || null,
+    endsAt: sp.plan ? sp.plan.endsAt : null,
+    totalUnits: sp.totalUnits,
+    usedUnits: sp.usedUnits,
+    remainingUnits: sp.remainingUnits,
+    models: [...new Set(sp.buckets.flatMap((b) => b.models))],
+    buckets: sp.buckets.map((b) => ({ models: b.models, showName: b.showName, total: b.total, used: b.used, remaining: b.remaining, expiresAt: b.expiresAt, usedPct: b.usedPct })),
+  };
+}
+
+/** 按登录通道查额度（不做跨账号兜底——那会查到别人的额度）。 */
+async function quotaForSource(source, opts = {}) {
+  const credentials = source.credentials || {};
+  const channel = core.readChannel(credentials);
+  if (!channel.known) throw new Error("无法识别登录通道（active_provider=" + (channel.provider || "空") + "）");
+
+  const cred = await resolveQueryCredential({
+    channel,
+    accountKey: channel.userId || source.accountKey || null,
+    manualKey: source.apiKey || null,
+    config: source.config || null,
+    retry: !!opts.retry,
+  });
+
+  let monitorError = null;
+  if (cred.ok) {
+    try {
+      const overview = decorate(await fetchMonitorQuota(channel.host, cred.authorization), channel, cred);
+      return await enrichOverview(overview, channel, cred);
+    } catch (e) {
+      monitorError = e;
+      // 手填 apiKey 查不动（401/403）：直接报错，不能靠兜底蒙混过去
+      if (cred.via === "manual" && isAuthFailure(e)) throw new Error("补充的 apiKey 查询失败：" + e.message);
+    }
+    if (!isAuthFailure(monitorError)) {
+      try {
+        const bal = await tryBalance(cred.authorization);
+        if (bal && !bal.isEmpty) return decorate(bal, channel, cred);
+      } catch (e) { }
+    }
+  }
+
+  // 兜底：ZCode 后端 MCP 汇总（只需 zcode JWT + 家族 token）
+  const mcp = await tryMcpUsage(channel).catch(() => null);
+  if (mcp) return enrichOverview(decorate(mcp, channel, cred, { fallback: true }), channel, cred);
+
+  if (cred.ok) throw new Error("额度查询失败：" + (monitorError && monitorError.message ? monitorError.message : "未知错误"));
+  throw new Error(cred.error || "无法获取查询凭据");
+}
+
+/** 当前登录账号额度 */
+async function getQuotaOverview(opts) {
+  return quotaForSource({
+    credentials: core.readJsonFile(core.CREDENTIALS_FILE) || {},
+    config: core.readJsonFile(core.CONFIG_FILE),
+  }, opts);
+}
+
+/* ---------------- 批量查询 + 缓存 ---------------- */
+
+const QUOTA_CACHE_TTL_MS = 10 * 60 * 1000; // 10 分钟
+
+function readQuotaCache() {
+  return core.readJsonFile(core.QUOTA_CACHE_FILE) || {};
+}
+
+function writeQuotaCache(cache) {
+  try {
+    fs.mkdirSync(path.dirname(core.QUOTA_CACHE_FILE), { recursive: true });
+    const tmp = core.QUOTA_CACHE_FILE + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(cache, null, 2), "utf8");
+    fs.renameSync(tmp, core.QUOTA_CACHE_FILE);
+  } catch (e) { }
+}
+
+function getCachedQuota(key, { force = false } = {}) {
+  const cache = readQuotaCache();
+  const entry = cache[key];
+  if (!entry) return null;
+  const fresh = Date.now() - (entry.fetchedAt || 0) < QUOTA_CACHE_TTL_MS;
+  if (!fresh && !force) return null;
+  return Object.assign({}, entry, { fresh });
+}
+
+/** 缓存可序列化的摘要（overview 或 Error） */
+function summarizeOverview(o) {
+  return {
+    fetchedAt: Date.now(),
+    source: o.source,
+    level: o.level,
+    planLabel: o.planLabel,
+    primary: o.primary,
+    limits: o.limits,
+    isEmpty: o.isEmpty,
+    channel: o.channel || null,
+    via: o.via || null,
+    credentialExpiresAt: o.credentialExpiresAt || null,
+    fallback: !!o.fallback,
+    resetCards: o.resetCards || null,
+    mcpDaily: o.mcpDaily || null,
+    startPlan: o.startPlan || null,
+    subscription: o.subscription || null,
+  };
+}
+
+function setCachedQuota(key, overviewOrError) {
+  const cache = readQuotaCache();
+  if (overviewOrError instanceof Error) {
+    cache[key] = { fetchedAt: Date.now(), error: overviewOrError.message };
+  } else {
+    cache[key] = summarizeOverview(overviewOrError);
+  }
+  writeQuotaCache(cache);
+}
+
+/** 当前账号额度缓存键：带当前登录身份（userId/shortId）。切换账号（含经第三方插件切换）后
+ * 旧键天然失配不可读——否则重启后胶囊会读到上一个账号的套餐（2026-12-01 用户实测「号2 显示 Lite」）。 */
+function currentQuotaCacheKey() {
+  try {
+    const fp = core.currentAccount();
+    return "__current__:" + ((fp && (fp.userId || fp.shortId)) || "");
+  } catch (e) { return "__current__:"; }
+}
+
+/** 当前账号额度（带缓存；force 强制刷新） */
+async function getCurrentQuotaCached({ force = false, retry = false } = {}) {
+  const key = currentQuotaCacheKey();
+  const cached = getCachedQuota(key);
+  if (cached && !force) return { ok: !cached.error, overview: cached.error ? null : cached, error: cached.error, cached: true };
+  try {
+    const overview = await getQuotaOverview({ retry });
+    setCachedQuota(key, overview);
+    return { ok: true, overview, cached: false };
+  } catch (e) {
+    setCachedQuota(key, e);
+    return { ok: false, overview: null, error: e.message, cached: false };
+  }
+}
+
+/**
+ * 批量查询：accounts = [{ id, snapshot, apiKey }]，逐个查询 + 写缓存（跳过未过期的缓存）。
+ * opts.force 强制联网重查；opts.retry 立即重试已退避的凭据；请求间隔 400ms 防限流。
+ */
+async function queryAccountQuotas(accounts, { force = false, retry = false } = {}) {
+  const results = [];
+  for (const { id, snapshot, apiKey } of accounts) {
+    const cached = getCachedQuota(id);
+    if (cached && !force) {
+      results.push({ id, ok: !cached.error, overview: cached.error ? null : cached, error: cached.error, cached: true });
+      continue;
+    }
+    try {
+      const overview = await quotaForSource({
+        credentials: core.parseJsonText(snapshot.credentials) || {},
+        config: core.parseJsonText(snapshot.config),
+        apiKey: apiKey || null,
+      }, { retry });
+      setCachedQuota(id, overview);
+      results.push({ id, ok: true, overview, cached: false });
+    } catch (e) {
+      setCachedQuota(id, e);
+      results.push({ id, ok: false, overview: null, error: e.message, cached: false });
+    }
+    if (results.length < accounts.length) await sleep(400);
+  }
+  return results;
+}
+
+/* ---------------- 账号详情（一次拉齐全部只读数据源，各段独立容错） ----------------
+ * 端点口径与 account-hub 的 lib/detail.js 同源（官方 zai-org/ZCode out/host/index.js）：
+ *   额度/订阅/资料/模型用量/工具用量 = {家族host}/api/monitor|biz/...（时间参数 yyyy-MM-dd HH:mm:ss 本地时间）
+ *   重置卡/MCP 今日/体验套餐/套餐权益 = zcode.z.ai 双头鉴权
+ * 缓存：主进程内存 Map（3 分钟 TTL；引擎常驻主进程，无需落盘）。 */
+
+const DETAIL_TTL_MS = 3 * 60 * 1000;
+const detailCache = new Map();   // id -> { detail, fetchedAt }
+
+const pad2 = (n) => String(n).padStart(2, "0");
+function fmtDateTime(d) {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+/** 近 N 天时间范围（官方 resolveUsageTimeRange：起点 00:00:00、终点 23:59:59，本地时间） */
+function rangeParams(days = 7) {
+  const now = new Date();
+  const end = new Date(now); end.setHours(23, 59, 59, 0);
+  const start = new Date(end); start.setDate(end.getDate() - (days - 1)); start.setHours(0, 0, 0, 0);
+  return `startTime=${encodeURIComponent(fmtDateTime(start))}&endTime=${encodeURIComponent(fmtDateTime(end))}`;
+}
+
+/** 业务 API GET（成功返回 data） */
+async function getJson(url, authorization) {
+  const payload = await httpJson("GET", url, { authorization });
+  if (!isBizOk(payload)) throw new Error((payload && payload.msg) || `业务码 ${payload && payload.code}`);
+  return payload && payload.data !== undefined ? payload.data : payload;
+}
+
+function maskPhone(s) {
+  if (!s || typeof s !== "string") return s;
+  return s.length >= 7 ? s.slice(0, 3) + "****" + s.slice(-4) : "***";
+}
+
+/** 订阅明细（detail 版：比列表摘要多 validStart/End、initialPrice、nextRenewTime；提前续费按计费周期回退一步） */
+async function fetchSubscriptionsDetail(host, auth) {
+  const list = await getJson(`${host}/api/biz/subscription/list`, auth);
+  const items = Array.isArray(list) ? list : [];
+  const now = Date.now();
+  return items.map((s) => {
+    // valid 形如 "2027-06-17 10:00:00-2028-06-17 10:00:00"；起始日在未来 = 官方给了下一期，
+    // 按计费周期回退一步得当前生效期（UTC 日历运算，防毫秒减法跨闰年漂移）
+    const dates = String(s.valid || "").match(/(\d{4}-\d{2}-\d{2})[ T][\d:]*-(\d{4}-\d{2}-\d{2})/);
+    let start = dates ? dates[1] : null, end = dates ? dates[2] : null;
+    const back = (ds) => {
+      if (!ds) return ds;
+      const dt = new Date(ds + "T00:00:00Z");
+      if (s.billingCycle === "annually" || s.billingCycle === "yearly") dt.setUTCFullYear(dt.getUTCFullYear() - 1);
+      else if (s.billingCycle === "quarterly") dt.setUTCMonth(dt.getUTCMonth() - 3);
+      else if (s.billingCycle === "monthly") dt.setUTCMonth(dt.getUTCMonth() - 1);
+      else dt.setUTCDate(dt.getUTCDate() - 7);
+      return dt.toISOString().slice(0, 10);
+    };
+    const startMs = start ? new Date(start + "T00:00:00+08:00").getTime() : NaN;
+    if (Number.isFinite(startMs) && startMs > now) { start = back(start); end = back(end); }
+    let daysLeft = null;
+    if (end) {
+      const endMs = new Date(end + "T00:00:00").getTime();
+      const today = new Date(); today.setHours(0, 0, 0, 0);
+      daysLeft = Number.isFinite(endMs) ? Math.max(0, Math.ceil((endMs - today.getTime()) / 86400000)) : null;
+    }
+    return {
+      productName: s.productName || s.productId || "套餐",
+      productBigTitle: s.productBigTitle || null,
+      version: typeof s.version === "string" && /^v\d+/i.test(s.version) ? s.version.toUpperCase() : null,
+      isTrial: /体验|trial/i.test(String(s.productName || "")) || s.paymentChannel === "TRIAL_CARD",
+      status: s.status || null,
+      validStart: start, validEnd: end, daysLeft,
+      autoRenew: s.autoRenew === 1 || s.autoRenew === true,
+      billingCycle: s.billingCycle || null,
+      nextRenewTime: s.nextRenewTime || null,
+      initialPrice: typeof s.initialPrice === "number" ? s.initialPrice : null,
+    };
+  });
+}
+
+function normalizeCustomer(d) {
+  if (!d || typeof d !== "object") return null;
+  return {
+    nickName: d.nickName || null,
+    customerName: d.customerName || null,
+    email: d.email || null,
+    phone: maskPhone(d.phoneNumber),
+    userType: d.userType || null,
+    customerNumber: d.customerNumber || null,
+  };
+}
+
+/** 逐小时序列按桶求和压缩（7d=168 点 → ≤28 点） */
+function compactSeries(xTime, values, maxPoints = 28) {
+  if (!Array.isArray(values) || !values.length) return [];
+  const bucket = Math.max(1, Math.ceil(values.length / maxPoints));
+  const out = [];
+  for (let i = 0; i < values.length; i += bucket) {
+    let sum = 0;
+    for (let j = i; j < Math.min(i + bucket, values.length); j++) sum += Number(values[j]) || 0;
+    out.push({ t: xTime && xTime[i] ? String(xTime[i]).slice(5, 10) : "", v: sum });
+  }
+  return out;
+}
+
+async function fetchModelUsage(host, auth) {
+  const d = await getJson(`${host}/api/monitor/usage/model-usage?${rangeParams()}`, auth);
+  const t = (d && d.totalUsage) || {};
+  const byModel = Array.isArray(t.modelSummaryList)
+    ? t.modelSummaryList.map((m) => ({ name: m.modelName, tokens: m.totalTokens || 0 })).sort((a, b) => b.tokens - a.tokens)
+    : [];
+  const totalTokens = t.totalTokensUsage || 0;
+  const totalCalls = t.totalModelCallCount || 0;
+  const daily = new Map();
+  (d && d.x_time || []).forEach((x, i) => {
+    const day = String(x).slice(0, 10);
+    const sum = (d.modelDataList || []).reduce((s, m) => s + (Number(m.tokensUsage && m.tokensUsage[i]) || 0), 0);
+    daily.set(day, (daily.get(day) || 0) + sum);
+  });
+  let peakDay = null, peakTokens = 0;
+  for (const [day, tokens] of daily) if (tokens > peakTokens) { peakTokens = tokens; peakDay = day; }
+  return {
+    totalTokens, totalCalls, byModel,
+    avgTokensPerCall: totalCalls ? Math.round(totalTokens / totalCalls) : null,
+    peakDay, peakTokens,
+    activeDays: daily.size,
+    series: compactSeries(d && d.x_time, d && d.tokensUsage),
+  };
+}
+
+async function fetchToolUsage(host, auth) {
+  const d = await getJson(`${host}/api/monitor/usage/tool-usage?${rangeParams()}`, auth);
+  const t = (d && d.totalUsage) || {};
+  const tools = Array.isArray(t.toolSummaryList)
+    ? t.toolSummaryList.map((x) => ({ code: x.toolCode, name: x.toolName, count: x.totalUsageCount || 0 })).sort((a, b) => b.count - a.count)
+    : [];
+  return {
+    search: t.totalNetworkSearchCount || 0,
+    webRead: t.totalWebReadMcpCount || 0,
+    zread: t.totalZreadMcpCount || 0,
+    total: t.totalSearchMcpCount || 0,
+    tools,
+  };
+}
+
+/** 平台高峰 Decode 速度（近 7 日，官方「系统健康度」；时间参数必须 yyyy-MM-dd HH:mm:ss） */
+async function fetchPerformance(host, authorization, days = 7) {
+  const now = new Date();
+  const end = new Date(now); end.setHours(23, 59, 59, 0);
+  const start = new Date(end); start.setDate(end.getDate() - (days - 1)); start.setHours(0, 0, 0, 0);
+  const payload = await httpJson("GET", `${host}/api/monitor/usage/model-performance-day?startTime=${encodeURIComponent(fmtDateTime(start))}&endTime=${encodeURIComponent(fmtDateTime(end))}`, { authorization });
+  if (!isBizOk(payload) || !payload.data || !Array.isArray(payload.data.x_time)) throw new Error((payload && payload.msg) || "性能数据为空");
+  const d = payload.data;
+  const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  return d.x_time.map((date, i) => ({
+    date,
+    proMaxDecodeSpeed: num(d.proMaxDecodeSpeed && d.proMaxDecodeSpeed[i]),
+    liteDecodeSpeed: num(d.liteDecodeSpeed && d.liteDecodeSpeed[i]),
+    proMaxSuccessRate: num(d.proMaxSuccessRate && d.proMaxSuccessRate[i]),
+    liteSuccessRate: num(d.liteSuccessRate && d.liteSuccessRate[i]),
+  }));
+}
+
+/** 套餐权益说明（client/configs 的静态产品按家族分组 + startPlanPreview 官方口径） */
+async function fetchPlanProducts(channel) {
+  if (!channel || !channel.zcodeJwt) return null;
+  const platformKey = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch === "x64" ? "x86_64" : process.arch === "arm64" ? "aarch64" : process.arch}`;
+  const url = `${ZCODE_API_ORIGIN}/api/v1/client/configs?app_version=${encodeURIComponent(appVersion())}&platform=${encodeURIComponent(platformKey)}`;
+  // 官方 getClientConfigs：Authorization 直接放 zcodejwttoken 原文（无 Bearer）
+  const payload = await httpJson("GET", url, { authorization: channel.zcodeJwt });
+  if (!payload || (payload.code !== undefined && payload.code !== 0) || !payload.data) throw new Error((payload && payload.msg) || "client configs 为空");
+  const cfg = payload.data.configs || {};
+  const key = channel.family === "zai" ? "builtin:zai-coding-plan" : "builtin:bigmodel-coding-plan";
+  const list = Array.isArray(cfg.codingPlanStaticProducts && cfg.codingPlanStaticProducts[key]) ? cfg.codingPlanStaticProducts[key] : [];
+  const text = (arr) => (Array.isArray(arr) ? arr.map((x) => (x && typeof x.text === "string" ? x.text.trim() : "")).filter(Boolean) : []);
+  const products = list.map((p) => ({
+    productId: p.productId || null,
+    productName: p.productName || null,
+    tier: /lite/i.test(p.productName || "") ? "lite" : /pro/i.test(p.productName || "") ? "pro" : /max/i.test(p.productName || "") ? "max" : null,
+    equity: text(p.equity),
+    monthlyPrice: typeof p.monthlyPayAmount === "number" ? p.monthlyPayAmount : null,
+  }));
+  const sp = cfg.startPlanPreview || null;
+  const startPlanPreview = sp ? {
+    planId: sp.planId || null,
+    name: sp.name || null,
+    entitlements: (Array.isArray(sp.entitlements) ? sp.entitlements : []).map((e) => ({
+      showName: e && e.showName || null,
+      grantUnits: e && typeof e.grantUnits === "number" ? e.grantUnits : null,
+      unitType: e && e.unitType || null,
+      period: e && e.period || null,
+    })).filter((e) => e.showName),
+  } : null;
+  return { products, startPlanPreview };
+}
+
+/** 可领取的体验套餐预览（preview 接口有限流，只在详情页查，不进例行刷新） */
+async function fetchStartPlanClaimable(channel) {
+  if (!channel || !channel.zcodeJwt) return null;
+  const url = `${ZCODE_API_ORIGIN}/api/v1/zcode-plan/billing/preview?app_version=${encodeURIComponent(appVersion())}&platform=${encodeURIComponent(`${process.platform}-${process.arch}`)}`;
+  const payload = await httpJson("GET", url, zcodeSourceHeaders(channel));
+  const d = payload && payload.data;
+  if (!payload || payload.code !== 0 || !d) return { plans: [], serverTime: null };
+  return {
+    serverTime: secToMs(d.server_time),
+    plans: (Array.isArray(d.plans) ? d.plans : []).map((p) => ({
+      planId: p.plan_id || null,
+      name: p.name || null,
+      description: String(p.description || "").trim() || null,
+      entitlements: (Array.isArray(p.entitlements) ? p.entitlements : []).map((e) => ({
+        showName: e && e.showName || null,
+        grantUnits: e && typeof e.grantUnits === "number" ? e.grantUnits : null,
+        unitType: e && e.unit_type || null,
+        period: e && e.period || null,
+        models: (Array.isArray(e && e.capabilities) ? e.capabilities : []).map((c) => String(c).replace(/^model:/i, "")).filter(Boolean),
+      })),
+    })),
+  };
+}
+
+/** 详情缓存：命中返回 {detail, fresh}；未命中/过期返回 null */
+function getDetailCache(id) {
+  const entry = detailCache.get(id);
+  if (!entry) return null;
+  return { detail: entry.detail, fresh: Date.now() - entry.fetchedAt < DETAIL_TTL_MS };
+}
+
+/**
+ * 拉取一个账号的完整详情（3 分钟内存缓存）。
+ * @param {string} id 缓存键（快照账号 id）
+ * @param {{credentials:object, config?:object, apiKey?:string|null}} source 凭据来源
+ * @param {{force?:boolean, retry?:boolean}} opts
+ * @returns detail + { cached, stale }
+ */
+async function fetchDetailCached(id, source, { force = false, retry = false } = {}) {
+  const hit = force ? null : getDetailCache(id);
+  if (hit && hit.fresh) return Object.assign({}, hit.detail, { cached: true, stale: false });
+  const d = await fetchDetail(source, { retry });
+  detailCache.set(id, { detail: d, fetchedAt: Date.now() });
+  return Object.assign({}, d, { cached: false, stale: false });
+}
+/** 查询凭据变更（手填/清除 apiKey、重新签发、创建 key）后作废该账号的详情缓存——旧详情可能是拿失效凭据查的半截数据 */
+function invalidateDetail(id) {
+  if (id) detailCache.delete(String(id)); else detailCache.clear();
+}
+
+/** 拉取详情本体：各段独立容错（单点失败不拖垮详情页，失败记进 errors） */
+async function fetchDetail(source, opts = {}) {
+  const credentials = source.credentials || {};
+  const channel = core.readChannel(credentials);
+  const base = {
+    fetchedAt: Date.now(),
+    loginProvider: channel.provider,
+    family: channel.family,
+    channel: channel.known ? { provider: channel.provider, label: channel.label, family: channel.family, host: channel.host } : null,
+  };
+  const empty = { quota: null, subscription: null, customer: null, modelUsage: null, toolUsage: null, resetCards: null, mcpUsage: null, planEquity: null, startPlan: null, startPlanOffer: null, performance: null, credential: null };
+  if (!channel.known) return Object.assign(base, empty, { errors: ["无法识别登录通道（active_provider=" + (channel.provider || "空") + "）"] });
+
+  // ZCode 后端四项（zcodejwttoken；全部 best-effort：后台账号 token 过期时为 null）
+  const backendErrors = [];
+  const [resetCards, mcpUsage, planProducts, startPlan] = await Promise.all([
+    fetchResetStatus(channel).catch((e) => { backendErrors.push("重置卡: " + e.message); return null; }),
+    fetchMcpDaily(channel).catch((e) => { backendErrors.push("MCP 今日额度: " + e.message); return null; }),
+    fetchPlanProducts(channel).catch(() => null),
+    // 体验套餐余额 + 可领取预览（preview 有限流，只在详情页查）
+    fetchStartPlan(channel).then(async (sp) => Object.assign({}, sp, { claimable: await fetchStartPlanClaimable(channel).catch(() => null) }))
+      .catch((e) => { backendErrors.push("体验套餐: " + e.message); return null; }),
+  ]);
+
+  const cred = await resolveQueryCredential({
+    channel,
+    accountKey: channel.userId || null,
+    manualKey: source.apiKey || null,
+    config: source.config || null,
+    retry: !!opts.retry,
+  });
+  const errors = [];
+  if (!cred.ok) {
+    errors.push(cred.error);
+    // 查询凭据拿不到时，资料还能用登录 token 单独拉一次（若仍有效）
+    let customer = null;
+    if (channel.familyMaterial) {
+      try { customer = normalizeCustomer(await getJson(`${channel.host}/api/biz/customer/getCustomerInfo`, channel.familyToken)); }
+      catch (e) { errors.push("资料: " + e.message); }
+    }
+    return Object.assign(base, empty, { customer, resetCards, mcpUsage, planEquity: planProducts ? planProducts.products : null, startPlanOffer: planProducts ? planProducts.startPlanPreview : null, startPlan, credential: { via: null, error: cred.error, reason: cred.reason || null }, errors: errors.concat(backendErrors) });
+  }
+
+  const auth = cred.authorization;
+  const host = channel.host;
+  const one = async (fn) => { try { return { ok: true, data: await fn() }; } catch (e) { return { ok: false, error: e.message }; } };
+  const [q, sub, cust, mu, tu, perf] = await Promise.all([
+    one(() => fetchMonitorQuota(host, auth)),
+    one(() => fetchSubscriptionsDetail(host, auth)),
+    // 签发令牌时已顺带取过资料，直接复用省一次请求
+    one(() => (cred.customer ? Promise.resolve(cred.customer) : getJson(`${host}/api/biz/customer/getCustomerInfo`, auth)).then(normalizeCustomer)),
+    one(() => fetchModelUsage(host, auth)),
+    one(() => fetchToolUsage(host, auth)),
+    one(() => fetchPerformance(host, auth, 7)),
+  ]);
+
+  return Object.assign(base, {
+    quota: q.ok ? q.data : null,
+    subscription: sub.ok ? sub.data : null,
+    customer: cust.ok ? cust.data : null,
+    modelUsage: mu.ok ? mu.data : null,
+    toolUsage: tu.ok ? tu.data : null,
+    resetCards,
+    mcpUsage,
+    planEquity: planProducts ? planProducts.products : null,
+    startPlanOffer: planProducts ? planProducts.startPlanPreview : null,
+    startPlan,
+    performance: perf.ok ? perf.data : null,
+    credential: { via: cred.via, expiresAt: cred.expiresAt || null },
+    errors: [q, sub, cust, mu, tu].filter((x) => !x.ok).map((x) => x.error).concat(backendErrors),
+  });
+}
+
+module.exports = {
+  httpJson, isBizOk,
+  discoverProjectToken, resolveQueryCredential,
+  fetchResetStatus, fetchMcpDaily, fetchStartPlan, fetchSubscription,
+  quotaForSource, getQuotaOverview, getCurrentQuotaCached,
+  getCachedQuota, setCachedQuota, queryAccountQuotas, fetchMonitorQuota,
+  fetchDetail, fetchDetailCached, getDetailCache, invalidateDetail,
+  fetchSubscriptionsDetail, fetchModelUsage, fetchToolUsage, fetchPerformance, fetchPlanProducts, fetchStartPlanClaimable,
+  QUOTA_CACHE_TTL_MS, DETAIL_TTL_MS, appVersion, zcodeBackendHeaders, currentQuotaCacheKey,
+};

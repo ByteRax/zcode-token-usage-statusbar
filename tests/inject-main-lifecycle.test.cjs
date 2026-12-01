@@ -47,6 +47,7 @@ function harness(initialCfg) {
       if (name === 'child_process') return { spawn: spawnRecording, execFile() {} };
       if (name === 'electron') return { app, webContents: { getAllWebContents: () => windows }, ipcMain: new EventEmitter() };
       if (name === './plugin-updater.cjs') return { createUpdater: () => ({ status: () => ({}), tick: async () => {}, request: async () => {} }) };
+      if (name === './account-core.cjs' || name === './account-quota.cjs') return require(path.join(__dirname, '..', name));   // 账号管家引擎（真实加载：顶层无 Electron 依赖、keychain 读取惰性）
       return require(name);
     },
   });

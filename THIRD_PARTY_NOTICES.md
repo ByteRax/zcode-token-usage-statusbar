@@ -90,3 +90,37 @@ PERFORMANCE OF THIS SOFTWARE.
 ## zcode-token-usage-statusbar
 
 Copyright (c) 2026 xhwx —— 本项目自身的 MIT 许可文本见仓库根 [LICENSE](LICENSE)，保持不变。
+
+## jyhua/zcode-account-hub（账号管家引擎，MIT）
+
+本插件的「账号管家」（多账号快照 / 一键切换 / 各账号套餐额度，account-core.cjs、account-quota.cjs，
+及 inject-main.cjs 的 account-hub 段与 src/overlay/05-account-hub-capsule.js、src/overlay/09-account-hub-settings.js）
+移植自 [jyhua/zcode-account-hub](https://github.com/jyhua) 项目的 scripts/lib 引擎代码（该项目此前以
+[smartlizi/zcode-account-switcher](https://github.com/smartlizi/zcode-account-switcher) 为起点迭代，同为 MIT）。
+移植改造要点：引擎移入宿主主进程（切换走 app.relaunch + before-quit 落盘，不再包含原项目的进程查杀/拉起实现）；
+凭据解密复用本插件 quota-client.cjs 的宿主解密器（三平台系统凭据库）；自动签发的短时查询令牌缓存改为 0600 明文 JSON；
+快照数据目录独立为 ~/.zcode/zusage-accounts/。端点口径、通道注册表、指纹识别与额度归一化逻辑与上游同源。
+
+上游许可文本（MIT）：
+
+```
+Copyright (c) 2026 jyhua
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

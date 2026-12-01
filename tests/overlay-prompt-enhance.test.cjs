@@ -2056,11 +2056,11 @@ test('v445: hot-reload handoff keeps the previous generation in-flight enhance c
   const q = h.window.__zusagePluginRequests;
   /* v508：boot 期新增一枚 project-icons-read 探测（合法常驻请求，主桥按 action 白名单消费），
    * 断言改为「取消留下 + 除取消与新探测外无其它旧请求」。 */
-  assert.deepEqual([...q.filter(r => r.action !== 'project-icons-read')], [{ action: 'prompt-enhance-cancel', requestId: 'zusage-7-3' }], '只有取消留下：其余旧请求本代会重发，缺 requestId 的取消主桥本就拒收（vm 跨 realm 展开比较）');
+  assert.deepEqual([...q.filter(r => r.action !== 'project-icons-read' && r.action !== 'account-hub-state')], [{ action: 'prompt-enhance-cancel', requestId: 'zusage-7-3' }], '只有取消留下：其余旧请求本代会重发，缺 requestId 的取消主桥本就拒收（vm 跨 realm 展开比较）');
   /* 首次注入（没有旧队列）只剩新探测（或不支持探测的旧沙箱为空） */
   const fresh = harness();
   fresh.inject();
-  assert.equal(fresh.window.__zusagePluginRequests.filter(r => r.action !== 'project-icons-read').length, 0);
+  assert.equal(fresh.window.__zusagePluginRequests.filter(r => r.action !== 'project-icons-read' && r.action !== 'account-hub-state').length, 0);
 });
 
 test('v445: end to end — a re-inject during an in-flight enhance keeps the cancel the old generation pushes while disposing', () => {

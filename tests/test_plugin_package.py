@@ -124,7 +124,9 @@ class PluginPackageTests(unittest.TestCase):
         # v521 会话上下文批增至 43（05-enhance-context-{collect,core}，specs/prompt-enhance.md「会话上下文」）
         # 平滑打字光标增至 44（05-z-smooth-caret.js，specs/smooth-caret.md）
         # 46 = 45 + 05-pixel-mascot.js（specs/pixel-mascot.md）；建议下一条提示词增至 46
-        self.assertEqual(len(parts), 46)
+        # 账号管家含在合并后的 48 内（05-account-hub-capsule 顶栏胶囊、09-account-hub-settings ⚙ 数据与统计分区）
+        self.assertEqual(len(parts), 48)
+
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

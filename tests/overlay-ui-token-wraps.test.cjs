@@ -98,8 +98,16 @@ test('非注册表分片里 --zu-ui-c- 只以「带宿主回退的包装」出�
  * 统一回退是 specs/ui-design-system.md §11.3 登记的后续债务；新增写法须在此登记并说明取舍。 */
 const GOLD_FORMS = {
   // 键是去掉 --zu-ui- 前缀的 Token 名
+    /* 账号管家（05-account-hub-capsule）新增消费：套餐代际/徽标紫 = chart-3，链接/进度蓝 = chart-1 */
+  'c-chart-1': [
+    'var(--color-usage-chart-1,#4099ff)',
+  ],
+  'c-chart-3': [
+    'var(--color-usage-chart-3,#7b5ce5)',
+  ],
   'c-accent': [
     'var(--color-brand,#fff)',
+
     'var(--color-brand,#3b82f6)',
     'var(--color-brand,#57c7ff)',
     'var(--color-brand,#57c8ff)',

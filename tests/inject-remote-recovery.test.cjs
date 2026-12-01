@@ -47,6 +47,7 @@ function loadPump(config = {}, desktopHome = path.join(FX, "home")) {
     setTimeout: (fn, ms) => { timers.set(++id, { fn, at: now + ms }); return id; },
     clearTimeout: id => timers.delete(id), setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; },
     require(name) {
+      if (name === "./account-core.cjs" || name === "./account-quota.cjs") return require(path.join(__dirname, "..", name));   // 账号管家引擎（真实模块，只读）
       if (name === "fs") return mockFs;
       if (["path", "url", "crypto"].includes(name)) return require(name);
       if (name === "electron") return { app: { getPath: () => path.join(FX, "home"), on() {} }, webContents: { getAllWebContents: () => windows }, ipcMain: ipc };

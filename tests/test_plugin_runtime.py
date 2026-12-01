@@ -348,7 +348,8 @@ class PluginRuntimeTests(unittest.TestCase):
                 marker = json.loads(source.read_text(encoding="utf-8"))
                 # quota-client.cjs（v95）、model-puller.cjs（v129，主进程 require）与 python-runtime.cjs
                 # （统一解析器热模块）同属需完全重启的冷文件
-                self.assertEqual(set(marker["hashes"]), {"inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "sysmon-client.cjs", "python-runtime.cjs"})
+                self.assertEqual(set(marker["hashes"]), {"inject-main.cjs", "account-core.cjs", "account-quota.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "sysmon-client.cjs", "python-runtime.cjs"})
+
                 self.assertFalse(any((self.runtime / name).exists() for name in installer.RUNTIME_FILES))
             elif destination.name == "plugin-runtime-pending.json":
                 self.assertEqual(set(json.loads(source.read_text())["targets"]), set(installer.RUNTIME_FILES))
@@ -1267,6 +1268,7 @@ const sandbox = { __dirname: runtime, console: { error() {} },
     if (id === "child_process") return { execFile: (a,b,c,cb) => cb(null), spawn() { throw Error("unexpected spawn"); } };
     if (id === "electron") return { app: { getPath: () => runtime, on() {} }, webContents: { getAllWebContents: () => windows }, ipcMain: { on() {} } };
     if (id === "./plugin-updater.cjs") return { createUpdater: () => ({ status: () => ({}), tick: async () => {}, request: async () => {} }) };
+    if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(path.dirname(process.argv[2]), id));   // 账号管家引擎（真实加载）
     throw Error(id);
   }, onKill: () => killed++ };
 vm.createContext(sandbox); vm.runInContext(source, sandbox);

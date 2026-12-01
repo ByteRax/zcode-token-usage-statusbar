@@ -32,6 +32,7 @@ async function bootLoader(t, markerHashes, createdAt, installation = {}) {
   vm.runInNewContext(prefix + "\nacknowledgeRestart();", {
     __dirname: root, console: { error: () => {} }, process: { platform: process.platform, uptime: () => installation.uptime || 0 },
     require: (id) => {
+      if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(__dirname, "..", id));   // 账号管家引擎（真实模块，只读）
       if (id === "electron") return {};
       if (id === "child_process") return { execFile: (command, args, options, callback) => {
         execFile(command, args, options, (error, stdout, stderr) => {

@@ -22,6 +22,9 @@ const { spawn, execFile } = require("child_process");
 const { createHash } = require("crypto");
 const { app, BrowserWindow, webContents, dialog } = require("electron");
 const { fileURLToPath } = require("url");
+/* 账号管家（多账号快照/切换/额度）数据面与额度面，vendored 自 jyhua/zcode-account-hub（MIT），见 THIRD_PARTY_NOTICES.md */
+const accountCore = require("./account-core.cjs");
+const accountQuota = require("./account-quota.cjs");
 
 const HERE = __dirname;   // 本 loader 被 asar 注入行按绝对 file:// URL import，__dirname 即真实目录（克隆到任意路径无需改代码）
 const CONFIG = path.join(HERE, "config.json");
@@ -64,7 +67,7 @@ function initPythonRuntime() {
 function pythonArgv() {
   const cur = pyRuntime && pyRuntime.currentSync();
   if (cur) return { exe: cur.executable, pre: cur.prefixArgs, source: cur.source, epoch: cur.epoch };
-  const c = readCfg();   // 冷启动窗兜底（解析就绪时不走到这里；readCfgCached 在本函数之后定义，切片场景不可依赖）
+  const c = readCfg() || readCfgDefaults();   // 冷启动窗兜底（解析就绪时不走到这里；readCfgCached 在本函数之后定义，切片场景不可依赖）；读失败沿默认解释器
   return { exe: c.python_path || (process.platform === "win32" ? "python" : "python3"), pre: [], source: "config-fallback", epoch: 0 };
 }
 /* 业务 spawn 遇到「解释器未启动」类失败（ENOENT/9009 等 spawn 期错误）时的会话中期自愈：
@@ -85,6 +88,7 @@ function acknowledgeRestart(done) {
   return new Promise((resolve) => {
     const pa = pythonArgv();
     execFile(pa.exe, pa.pre.concat([helper, "--ack-restart", HERE, JSON.stringify(loadedHashes)]),
+
       { windowsHide: true, timeout: 15000, maxBuffer: 65536 },
       (error) => {
         if (error) LOG("restart acknowledgement failed:", error.message);
@@ -96,11 +100,25 @@ function acknowledgeRestart(done) {
 }
 
 function readCfg() {
+  /* 读失败/半截 JSON 返回 null（readCfgCached 沿用旧缓存），绝不把默认壳当成新配置缓存——
+   * 否则杀软/配置替换间隙的一次 EBUSY 会让 account_hub_enabled 等扁平键「消失」几分钟：
+   * 账号管家广播 enabled:false，设置分区勾选自己翻灰（2026-12-01 用户实测）。文件真缺失
+   * （首次启动）由 readCfgCached 给默认壳。 */
+  let txt;
+  try { txt = fs.readFileSync(CONFIG, "utf8"); } catch (e) { return null; }
+  let parsed;
+  try { parsed = JSON.parse(txt); } catch (e) { return null; }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;   // {} 是合法配置（全部默认）——半截写入的症状是解析失败，仍然拒
   const c = { resident: true };
-  try { Object.assign(c, JSON.parse(fs.readFileSync(CONFIG, "utf8"))); } catch (e) { }
+  Object.assign(c, parsed);
   /* 缺省/空值统一按平台定解释器：Windows 无 python3，macOS/Linux 未必有 python；
      三个 spawn 点直接读 python_path，归一只能在这里做 */
   c.python_path = c.python_path || (process.platform === "win32" ? "python" : "python3");
+  return c;
+}
+function readCfgDefaults() {
+  const c = { resident: true };
+  c.python_path = process.platform === "win32" ? "python" : "python3";
   return c;
 }
 
@@ -111,8 +129,9 @@ function readCfgCached() {
   let m = 0;
   try { m = fs.statSync(CONFIG).mtimeMs; } catch (e) { }
   if (!cfgCache || m !== cfgMtime) {
-    cfgMtime = m;
-    cfgCache = readCfg();
+    const c = readCfg();
+    if (c) { cfgMtime = m; cfgCache = c; }   // 只有读到完整配置才更新缓存与 mtime
+    else if (!cfgCache) { cfgCache = readCfgDefaults(); cfgMtime = 0; }   // 从未读到过（首次启动文件缺失）：默认壳，文件出现后再试
   }
   return cfgCache;
 }
@@ -1245,7 +1264,7 @@ function watchDb() {
 let overlayMtimeKnown = false;
 let zusageMtime = 0;
 let pricingMtime = 0;
-const hotTickMs = readCfg().hot_reload === true ? 2000 : 5000;
+const hotTickMs = (readCfg() || readCfgDefaults()).hot_reload === true ? 2000 : 5000;   // 读失败沿用默认（5s）
 function hotTickBody() {
   const cfg = readCfgCached();
   if (!residentAllowed()) stopResident();   // 常驻 Python 的启停守卫：不受规则 28 的隐藏暂停影响
@@ -1279,7 +1298,7 @@ function hotTickBody() {
 setInterval(hotTickBody, hotTickMs);
 /* 兜底心跳：防文件事件丢失。规则 28：全部窗口隐藏且 hot_reload !== true 时暂停（恢复可见由
  * syncMainCadence 立即补一拍）；定时器拓扑不变，暂停只是该拍不查询。 */
-setInterval(() => { if (!mainPaused(readCfgCached())) maybeSpawn(); }, Math.max(10000, readCfg().heartbeat_ms | 0 || 30000));
+setInterval(() => { if (!mainPaused(readCfgCached())) maybeSpawn(); }, Math.max(10000, (readCfg() || readCfgDefaults()).heartbeat_ms | 0 || 30000));
 watchDb();
 maybeSpawn();   // 启动先拉一次
 
@@ -3605,6 +3624,350 @@ function handleQianwenSigninRequest(req, wc) {
     respond({ ok: false, error: "sign-in unavailable" });
   }
 }
+
+/* ---------- 账号管家（数据与统计 ⚙ 分区 + 顶栏账号胶囊）----------
+ * 多账号快照 / 优雅切换 / 各账号套餐额度。数据面与额度面在 account-core.cjs / account-quota.cjs
+ * （vendored 自 jyhua/zcode-account-hub，MIT，见 THIRD_PARTY_NOTICES.md；快照存
+ * ~/.zcode/zusage-accounts/，与该插件的数据互不读写）。
+ * 切换链：读目标快照入内存（文件 I/O 在退出前完成）→ deliverPluginRequest 回执 →
+ * app.relaunch() + app.quit() → before-quit（宿主已确认退出、不再回写登录态）时
+ * 备份 .last → 原子替换 credentials/config → 同步 setting.json 套餐家族域。
+ * 状态帧推 window.__zuAhFrame（设置页分区与顶栏胶囊消费，pushSysmonTo 同款信任门）。 */
+let ahPendingSwitch = null;      // { mode:"switch"|"rollback", id, label, snap, family, applied }
+let ahRefreshing = false;
+let ahRefreshTimer = null;
+let ahLastRefreshAt = 0;
+let ahMessage = "";
+
+function ahEnabled() { return readCfgCached().account_hub_enabled === true; }
+function ahRefreshMinutes() {
+  const n = Number(readCfgCached().account_hub_refresh_minutes);
+  return n >= 1 && n <= 60 ? Math.round(n) : 3;
+}
+function isLocalWin(wc) {
+  return !!(wc && !wc.isDestroyed() && typeof isLocalHostPage === "function" && isLocalHostPage(wc));
+}
+function ahBroadcastFrame() {
+  ahBroadcastCall("__zuAhFrame", ahFrame());
+}
+/** 向全部本地窗口广播一次渲染端调用。顶栏胶囊面板跑在渲染端外层 IIFE（没有 pluginRequest 回调表），
+ *  主进程的回包只能走广播：__zuAhFrame 状态帧 / __zuAhDetailFrame 详情 / __zuAhKeyDone 查询凭据操作结果。 */
+function ahBroadcastCall(fnName, payload) {
+  const js = "window." + fnName + " && window." + fnName + "(" + JSON.stringify(payload).replace(/[\u2028\u2029]/g, (c) => (c === "\u2028" ? "\\u2028" : "\\u2029")) + ")";
+  for (const wc of webContents.getAllWebContents()) {
+    if (!isLocalWin(wc)) continue;
+    try { wc.executeJavaScript(js, true).catch(() => { }); } catch (e) { }
+  }
+}
+function ahClock(ts) {
+  try {
+    const d = new Date(Number(ts));
+    return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  } catch (e) { return "-"; }
+}
+function ahFrame() {
+  if (!ahEnabled()) return { enabled: false };
+  let current = null;
+  try { current = accountCore.currentAccount(); } catch (e) { }
+  const quotaOf = (key) => accountQuota.getCachedQuota(key, { force: true });   // 过期也返回（fresh:false 渲染端标旧）
+  const curQuotaKey = accountQuota.currentQuotaCacheKey();   // 带当前登录身份——切换账号后旧账号的缓存键天然失配
+  return {
+    enabled: true,
+    settings: { refreshMinutes: ahRefreshMinutes() },
+    current: current ? { shortId: current.shortId, userId: current.userId, label: current.label, email: current.email, channelLabel: current.channelLabel, family: current.family } : null,
+    currentQuota: current ? quotaOf(curQuotaKey) : null,
+    accounts: accountCore.listAccounts().map((a) => Object.assign(a, { quota: quotaOf(a.id) })),
+    refreshing: ahRefreshing,
+    lastRefreshAt: ahLastRefreshAt,
+    message: ahMessage,
+    hasLast: accountCore.hasLastBackup(),
+    lastSwitch: accountCore.readLastSwitch(),
+    dataDir: accountCore.DATA_DIR,
+  };
+}
+
+/** 批量刷新各账号额度（含当前登录态），写缓存后广播新帧。auto=true（定时）失败只记日志。 */
+async function ahRefresh({ force = false, retry = false, auto = false } = {}) {
+  if (!ahEnabled() || ahRefreshing) return false;
+  ahRefreshing = true;
+  ahMessage = "";
+  ahBroadcastFrame();
+  try {
+    const accounts = accountCore.listAccounts().map((a) => {
+      let snapshot = null;
+      try { snapshot = accountCore.loadSnapshot(a.id); } catch (e) { }
+      return { id: a.id, snapshot, apiKey: accountCore.getApiKey(a.id) };
+    }).filter((a) => a.snapshot);
+    const results = await accountQuota.queryAccountQuotas(accounts, { force, retry });
+    // 当前登录账号可能不在快照列表（未 capture）：单独刷 __current__ 缓存键
+    try { await accountQuota.getCurrentQuotaCached({ force, retry }); } catch (e) { }
+    ahRefreshing = false;
+    ahLastRefreshAt = Date.now();
+    const okCount = results.filter((r) => r.ok).length;
+    ahMessage = auto ? "" : (accounts.length ? `额度刷新完成：${okCount}/${results.length} 个账号成功` : "额度已刷新");
+    ahBroadcastFrame();
+    return true;
+  } catch (e) {
+    ahRefreshing = false;
+    ahLastRefreshAt = Date.now();
+    ahMessage = auto ? "" : "额度刷新失败：" + String((e && e.message) || e).slice(-120);
+    ahBroadcastFrame();
+    return false;
+  }
+}
+
+function ahApplyAutoRefresh() {
+  if (ahRefreshTimer) { clearInterval(ahRefreshTimer); ahRefreshTimer = null; }
+  if (!ahEnabled()) return;
+  let ahStarted = false;
+  const ahStart = () => {
+    if (ahStarted) return;
+    ahStarted = true;
+    ahRefresh({ auto: true, retry: true }).catch(() => { });   // 启动自动刷新一遍（retry:true：上次的退避不拦首刷）
+    ahRefreshTimer = setInterval(() => { ahRefresh({ auto: true }).catch(() => { }); }, ahRefreshMinutes() * 60 * 1000);
+  };
+  // v2 解密钥是异步预热（keychain 读取）：热了立刻首刷，10s 兜底防卡死
+  ahRefreshTimer = setTimeout(ahStart, 10000);
+  try {
+    const p = accountCore.ahDec && accountCore.ahDec.ensureKey ? accountCore.ahDec.ensureKey() : null;
+    if (p && typeof p.then === "function") p.then(ahStart, ahStart);
+    else ahStart();
+  } catch (eAhWarm) { ahStart(); }
+}
+
+/** 切换/回滚的受理入口：准备 pendingSwitch，回执送达后走 relaunch（quitNow 同款退出链） */
+function ahStartSwitch(mode, wc, requestId, id) {
+  const respond = (result) => deliverPluginRequest(wc, requestId, result);
+  if (ahPendingSwitch && !ahPendingSwitch.applied) { respond({ ok: false, error: "switch already pending" }); return; }
+  try {
+    let snap = null, family = null, label = "";
+    if (mode === "rollback") {
+      if (!accountCore.hasLastBackup()) { respond({ ok: false, error: "no backup" }); return; }
+      label = "（回滚到上次切换前）";
+    } else {
+      snap = accountCore.loadSnapshot(String(id || ""));
+      family = accountCore.familyOfCredentialsText(snap.credentials);
+      label = (accountCore.accountMeta(String(id || "")).label) || String(id || "");
+    }
+    ahPendingSwitch = { mode, id: mode === "rollback" ? null : String(id || ""), label, snap, family, applied: false };
+  } catch (e) {
+    respond({ ok: false, error: String((e && e.message) || e).slice(0, 200) });
+    return;
+  }
+  // 回执送达（渲染端已提示"切换中"）再退出（quitNow 同款语义：回执 promise resolve 后 30ms）；
+  // 宿主 before-quit 会话保护若被用户取消，quit 中止——登录态不落盘，下次打开面板重试即可。
+  Promise.resolve(respond({ ok: true, switching: true, mode })).catch(() => false).then(() => {
+    setTimeout(() => {
+      try {
+        app.relaunch();
+        app.quit();
+      } catch (e) {
+        LOG("account switch relaunch failed:", e.message);
+        ahPendingSwitch = null;
+      }
+    }, 30);
+  });
+}
+
+/** before-quit：宿主已决定退出、不再回写登录态，此刻替换文件安全（账号管家同款时机，实测有效；
+ * 会话保护弹窗被取消的极小概率场景下文件会提前落盘——运行中宿主不回写登录态，无实害）。 */
+function ahApplyPendingSwitch() {
+  const pending = ahPendingSwitch;
+  if (!pending || pending.applied) return;
+  pending.applied = true;
+  ahPendingSwitch = null;
+  try {
+    if (pending.mode === "rollback") {
+      accountCore.backupCurrent();
+      accountCore.restoreLast();
+    } else {
+      accountCore.backupCurrent();
+      accountCore.writeSnapshot(pending.snap);
+      if (pending.family) accountCore.patchProviderFamilySetting(pending.family);
+    }
+    accountCore.writeLastSwitch({ mode: pending.mode, id: pending.id, label: pending.label, ok: true });
+    LOG("account switch applied:", pending.mode, pending.id || "");
+  } catch (e) {
+    LOG("account switch write failed:", e.message);
+    try { accountCore.restoreLast(); } catch (e2) { }
+    accountCore.writeLastSwitch({ mode: pending.mode, id: pending.id, label: pending.label, ok: false, error: String(e.message) });
+  }
+}
+
+/* 账号管家初始化：v2 解密钥异步预热（keychain 读取异步而解密点全同步）；功能开关打开时起自动刷新定时 */
+try { accountCore.ensureV2KeyWarm(); } catch (e) { }
+try { ahApplyAutoRefresh(); } catch (e) { }
+
+/* 只读/操作白名单处理（account-hub- 前缀分发）。设置写走 config.json（扁平键），改完即广播新帧。 */
+async function handleAccountHubRequest(req, wc) {
+  const respond = (result) => deliverPluginRequest(wc, req.requestId, result);
+  if (req.action === "account-hub-state") {
+    respond(Object.assign({ ok: true }, ahFrame()));
+    return;
+  }
+  // 开关自身不受 disabled 门拦截——它是唯一解锁入口（否则开了立即被门弹回，死循环）
+  if (req.action === "account-hub-set" && req.key === "enabled") {
+    await setAccountHubConfig({ account_hub_enabled: req.value === true }, wc, req.requestId);
+    return;
+  }
+  if (!ahEnabled()) { respond({ ok: false, error: "disabled", frame: ahFrame() }); return; }
+  if (req.action === "account-hub-capture") {
+    const name = String(req.name || "").trim();
+    try {
+      const r = accountCore.captureSnapshot({ label: name || undefined });
+      if (r.created) {
+        ahMessage = "已保存「" + ((r.meta && r.meta.label) || r.id) + "」，正在获取它的额度…";
+        ahBroadcastFrame();
+        ahRefresh({ force: true }).catch(() => { });   // 后台补该账号额度，完成自动广播
+      }
+      respond({ ok: true, id: r.id, created: r.created, skipped: !!r.skipped, message: r.message || (r.created ? "已保存" : "") , frame: ahFrame() });
+    } catch (e) {
+      respond({ ok: false, error: String((e && e.message) || e).slice(0, 200) });
+    }
+    return;
+  }
+  if (req.action === "account-hub-use") {
+    ahStartSwitch("switch", wc, req.requestId, req.id);
+    return;
+  }
+  if (req.action === "account-hub-rollback") {
+    ahStartSwitch("rollback", wc, req.requestId, null);
+    return;
+  }
+  if (req.action === "account-hub-refresh") {
+    const started = ahRefresh({ force: true, retry: req.retry === true });
+    respond(started ? { ok: true, pending: true } : { ok: false, error: "refresh already running" });
+    return;
+  }
+  if (req.action === "account-hub-detail") {
+    // 详情：快照账号按 id；各数据源独立容错（fetchDetailCached 3 分钟内存缓存，单段失败记 errors 不拖垮整页）。
+    // 回执除 pluginRequest 外再广播 __zuAhDetailFrame——顶栏胶囊面板（外层 IIFE，无 pluginRequest 回调表）靠它收详情；
+    // 失败同样广播（否则胶囊的「正在拉取详情…」会一直挂着）。
+    const id = String(req.id || "");
+    try {
+      const snap = accountCore.loadSnapshot(id);
+      const detail = await accountQuota.fetchDetailCached(id, {
+        credentials: accountCore.parseJsonText(snap.credentials) || {},
+        config: accountCore.parseJsonText(snap.config),
+        apiKey: accountCore.getApiKey(id),
+      }, { force: req.force === true, retry: true });
+      respond({ ok: true, id, detail });
+      ahBroadcastCall("__zuAhDetailFrame", { id, detail });
+    } catch (e) {
+      const error = String((e && e.message) || e).slice(0, 200);
+      respond({ ok: false, error });
+      ahBroadcastCall("__zuAhDetailFrame", { id, error });
+    }
+    return;
+  }
+  if (req.action === "account-hub-set" && req.key === "refreshMinutes") {
+    const n = Math.min(60, Math.max(1, Number(req.value) || 3));
+    await setAccountHubConfig({ account_hub_refresh_minutes: n }, wc, req.requestId);
+    return;
+  }
+  if (req.action === "account-hub-delete") {
+    try {
+      const removed = accountCore.removeSnapshot(String(req.id || ""));
+      respond(removed ? { ok: true, frame: ahFrame() } : { ok: false, error: "account not found" });
+      if (removed) ahBroadcastFrame();
+    } catch (e) { respond({ ok: false, error: String((e && e.message) || e).slice(0, 200) }); }
+    return;
+  }
+  if (req.action === "account-hub-rename") {
+    try {
+      const m = accountCore.renameAccount(String(req.id || ""), String(req.label || "").trim() || undefined);
+      respond({ ok: true, meta: m, frame: ahFrame() });
+      ahBroadcastFrame();
+    } catch (e) { respond({ ok: false, error: String((e && e.message) || e).slice(0, 200) }); }
+    return;
+  }
+  if (req.action === "account-hub-apikey" || req.action === "account-hub-keyauto" || req.action === "account-hub-keycreate") {
+    await handleAccountHubKey(req, wc);
+    return;
+  }
+  respond({ ok: false, error: "unknown account-hub action" });
+}
+
+/** 查询凭据三件套（🔑「查询凭据」页，账号管家 cli 的 apikey / key-auto / key-create 同款语义）：
+ *   apikey    手填/清除该账号的 Coding Plan apiKey。手填后立即用它查一次额度——确认 key 归属正确且能用，查不动自动清除；
+ *   keyauto   忽略「登录过期/无 key」退避，立刻按官方链路重新签发短时令牌；
+ *   keycreate 该账号从未在本机用过 ZCode、没有 zcode-api-key 时，按官方方式创建一把（POST api_keys，对账号的写操作）再签发。
+ * 结果文案广播 __zuAhKeyDone（胶囊面板凭它决定回列表还是留在凭据页看提示），并写进回执 message（设置分区用）；
+ * 成功后后台强制重刷额度（auto=true：不覆盖 ahMessage）。 */
+async function handleAccountHubKey(req, wc) {
+  const id = String(req.id || "");
+  const respond = (result) => deliverPluginRequest(wc, req.requestId, result);
+  const fail = (message) => {
+    respond({ ok: false, error: message, frame: ahFrame() });
+    ahBroadcastCall("__zuAhKeyDone", { id, ok: false, message });
+  };
+  let label = id;
+  try {
+    label = (accountCore.accountMeta(id).label) || id;
+    const snap = accountCore.loadSnapshot(id);
+    const channel = accountCore.readChannel(accountCore.parseJsonText(snap.credentials) || {});
+    if (!channel.known) throw new Error("无法识别该账号的登录通道（active_provider=" + (channel.provider || "空") + "）");
+    let message = "";
+    if (req.action === "account-hub-keyauto") {
+      const r = await accountQuota.resolveQueryCredential({
+        channel, accountKey: channel.userId, config: accountCore.parseJsonText(snap.config), retry: true,
+      });
+      if (!r.ok) throw new Error(r.error);
+      message = "已为「" + label + "」（" + channel.label + "）自动获取查询凭据" + (r.via === "project-token" && r.expiresAt ? "，有效至 " + ahClock(r.expiresAt) : "");
+    } else if (req.action === "account-hub-keycreate") {
+      const minted = await accountQuota.discoverProjectToken(channel, { createKey: true });
+      accountCore.rememberToken(channel.userId, channel, minted);
+      message = "已为「" + label + "」（" + channel.label + "）创建 zcode-api-key 并签发查询凭据，有效至 " + ahClock(minted.expiresAt);
+    } else if (req.clear === true) {
+      accountCore.setApiKey(id, "");
+      message = "已清除「" + label + "」的补充 apiKey";
+    } else {
+      const key = String(req.key || "").trim();
+      if (!key) { fail("请先粘贴 apiKey"); return; }
+      accountCore.setApiKey(id, key);
+      const r = (await accountQuota.queryAccountQuotas([{ id, snapshot: snap, apiKey: key }], { force: true, retry: true }))[0];
+      if (!r || !r.ok) {
+        accountCore.setApiKey(id, "");
+        throw new Error("apiKey 已保存但查询失败（" + ((r && r.error) || "未知错误") + "），已自动清除，请检查 key 是否正确");
+      }
+      const o = r.overview || {};
+      const names = (o.limits || []).map((l) => ahLimitName(l) + " " + l.percentage + "%");
+      message = "已为「" + label + "」设置 apiKey，额度验证通过：" + [o.level || ""].concat(names).join(" ").trim();
+    }
+    try { accountQuota.invalidateDetail(id); } catch (eInv) { }   // 凭据变了，旧详情作废
+    ahMessage = message;
+    ahBroadcastFrame();
+    ahBroadcastCall("__zuAhKeyDone", { id, ok: true, message });
+    respond({ ok: true, message, hasApiKey: !!accountCore.getApiKey(id), frame: ahFrame() });
+    ahRefresh({ force: true, retry: true, auto: true }).catch(() => { });
+  } catch (e) {
+    LOG("account hub key op failed:", req.action, e.message);
+    fail(String((e && e.message) || e).slice(0, 200));
+  }
+}
+function ahLimitName(l) {
+  if (l.type === "TIME_LIMIT") return "工具";
+  if (l.unit === 3 && l.number === 5) return "5H";
+  if (l.unit === 6) return "周";
+  if (l.type === "MCP_USAGE_LIMIT") return "MCP";
+  return String(l.type || "额度");
+}
+
+/** 账号设置写（config.json 扁平键）+ 即时生效 + 回执 */
+async function setAccountHubConfig(patch, wc, requestId) {
+  try {
+    const { updateConfig } = require("./plugin-updater.cjs");
+    await updateConfig(HERE, patch, readCfgCached().python_path || (process.platform === "win32" ? "python" : "python3"));
+    cfgCache = null;   // 下一次 readCfgCached 立即重读
+    ahApplyAutoRefresh();   // 内部按 enabled 决定起停：关开关即清定时器，开/改间隔即重设
+    ahBroadcastFrame();
+    deliverPluginRequest(wc, requestId, { ok: true, frame: ahFrame() });
+  } catch (e) {
+    LOG("account hub config write failed:", e.message);
+    deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
+  }
+}
+
 /* 套餐额度开关（⚙ 面板）：原子写 config.json 的 quota_enabled（v111 起缺省开）。开启即刻 tick
  * 一次（结算后经 onUpdate 补推）；关闭后 handlePayload 不再 tick/附加，chip 随之隐藏。 */
 async function setQuotaEnabled(enabled, wc, requestId) {
@@ -4484,6 +4847,8 @@ async function pollPluginRequests() {
           setSuggestEnabled(req.enabled, wc, req.requestId);
         } else if (req && (req.action === "release-notes" || req.action === "release-notes-list")) {   // v202 ⚙ 更新日志：按需拉取当前 Release 渠道的发布说明
           handleReleaseNotesRequest(req, wc);
+        } else if (req && typeof req.action === "string" && req.action.indexOf("account-hub-") === 0 && typeof req.requestId === "string") {   // 账号管家（⚙ 数据与统计分区 + 顶栏账号胶囊）：白名单动作在 handleAccountHubRequest 内逐个校验
+          handleAccountHubRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "account hub action failed" }));
         } else if (req && req.action === "quota-refresh") {   // ⚙/chip 手动刷新：绕过 TTL 与软冻结
           const started = quotaClient && quotaEnabled() && (typeof req.sourceId === "string" && req.sourceId.length <= 256
             ? quotaClient.refreshSource(req.sourceId, req.exact === true) : quotaClient.refresh());
@@ -4777,3 +5142,6 @@ app.on("before-quit", () => {
   for (const list of gitWatchers.values()) for (const w of list) { try { w.close(); } catch (e) { } }
   gitWatchers.clear();
 });
+/* 账号切换落盘：注册在宿主与上面清理链之后——宿主 before-quit 已 preventDefault（不再回写
+ * 登录态），此处替换 credentials/config 即为退出前最后一步。pendingSwitch 不存在时零开销。 */
+app.on("before-quit", () => { ahApplyPendingSwitch(); });

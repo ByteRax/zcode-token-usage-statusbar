@@ -44,6 +44,7 @@ function harness(runtimeCfg) {
     setTimeout: () => 1, clearTimeout: () => {},
     module: { exports: {} },
     require: (id) => {
+      if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(__dirname, "..", id));   // 账号管家引擎（真实模块，只读）
       if (id === "path") return path;
       if (id === "fs") return {
         statSync: (file) => {

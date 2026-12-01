@@ -30,6 +30,7 @@ FILES = [
     "patch_install.py",
     "install_monitor.py",
     "inject-main.cjs",
+    "account-core.cjs", "account-quota.cjs",   # 账号管家引擎（vendored，冷文件：变更需重启客户端）
     "plugin-updater.cjs",
     "plugin-release.cjs",
     "plugin-storage.cjs",
@@ -77,6 +78,7 @@ PLUGIN_RUNTIME_FILES = tuple(f for f in FILES if f != "usage_mcp.py")
 # - 主进程冷文件（变更后需完全退出并重启客户端）
 COLD_FILES = (
     "inject-main.cjs",
+    "account-core.cjs", "account-quota.cjs",
     "plugin-updater.cjs",
     "plugin-release.cjs",
     "plugin-storage.cjs",
