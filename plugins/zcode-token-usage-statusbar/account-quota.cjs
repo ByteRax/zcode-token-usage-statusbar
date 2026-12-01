@@ -717,8 +717,9 @@ async function quotaForSource(source, opts = {}) {
     return decorate({ source: "balance", level: "start", planLabel: summary.planName || "Start Plan",
       limits: [], primary: null, isEmpty: false, startPlan: summary }, channel, {}, { fallback: true });
   }
-  // 兜底也没有：监控口径的空壳原样返回（订阅等附带数据照常），调用方按 isEmpty 处理
-  if (emptyOverview) return enrichOverview(emptyOverview, channel, main.cred, start);
+  // 兜底也没有：监控口径的空壳原样返回（订阅等附带数据照常），调用方按 isEmpty 处理；
+  // mcp/usage 上面刚试过，不再重复请求（规格 §6）
+  if (emptyOverview) return enrichOverview(emptyOverview, channel, main.cred, start, mcp ? mcpDailyFrom(mcp) : null);
 
   if (main.cred.ok) throw new Error("额度查询失败：" + (main.error && main.error.message ? main.error.message : "未知错误"));
   throw new Error(main.cred.error || "无法获取查询凭据");

@@ -3783,6 +3783,7 @@ function ahApplyAutoRefresh() {
   if (!ahEnabled()) { ahStopWork(); return; }
   let started = false;
   const start = () => {
+    // disposePluginOnQuit 退出时会递增 ahRefreshGeneration：迟到的 key-warm / tick 闭包在这里按代际作废
     if (started || generation !== ahRefreshGeneration || !ahEnabled()) return;
     started = true;
     clearTimeout(ahRefreshTimer);
@@ -3791,7 +3792,7 @@ function ahApplyAutoRefresh() {
     try {
       const healed = accountCore.reconcileLastSwitch();
       if (healed && healed.repaired) ahMessage = "上次切换被中断，已按当前登录态补齐套餐家族";
-      else if (healed && healed.failed) ahMessage = "上次切换被中断，对账未完成，请检查账号与套餐家族设置";
+      else if (healed && (healed.failed || healed.conflict)) ahMessage = "上次切换被中断，对账未完成，下次启动再试";
     } catch (e) { }
     ahRefreshAfterChange();
     const tick = () => {
@@ -3907,7 +3908,7 @@ function ahStartSwitch(mode, wc, requestId, id) {
   const fallback = track(setTimeout(finish, 800));
   ahBroadcastFrame();
   Promise.resolve(respond({ ok: true, switching: true, mode })).then(() => {
-    if (!pending.armed) track(setTimeout(finish, 30));
+    if (!pending.armed && ahPendingSwitch === pending) track(setTimeout(finish, 30));
   }, finish);
 }
 
@@ -3915,12 +3916,17 @@ function ahApplyPendingSwitch(exitCode) {
   const pending = ahPendingSwitch;
   if (!pending?.armed) return;
   ahCancelSwitch(pending);
-  if (exitCode !== 0 || !ahEnabled() || ahSwitchBlocked()) return;
+  const record = { mode: pending.mode, id: pending.id, label: pending.label };
+  const skipped = exitCode !== 0 ? "exit-code" : !ahEnabled() ? "disabled" : ahSwitchBlocked() ? "busy" : "";
+  if (skipped) {
+    // 用户已确认退出却没写盘：留一条失败记录，重启后在设置分区看得到「切换失败」
+    accountCore.writeLastSwitch(Object.assign({}, record, { state: "done", ok: false, error: "switch not applied: " + skipped }));
+    return;
+  }
   let requestedRestart = false;
   try {
     // 待决记录 → 备份 → 凭据 → 套餐家族 → 终态记录都在 switchSnapshot 内（写盘中断由下次启动的 reconcileLastSwitch 收尾）
-    accountCore.switchSnapshot(pending.snap, () => { requestedRestart = true; return app.relaunch(); },
-      { mode: pending.mode, id: pending.id, label: pending.label });
+    accountCore.switchSnapshot(pending.snap, () => { requestedRestart = true; return app.relaunch(); }, record);
   } catch (e) {
     if (!requestedRestart) { try { app.relaunch(); } catch (restartError) { } }
     LOG("account switch failed");
@@ -4058,6 +4064,7 @@ async function handleAccountHubKey(req, wc) {
         message = "已为「" + label + "」签发查询凭据，有效至 " + ahClock(minted.expiresAt);
       } else {
         const key = String(req.key || "").trim();
+        if (key.length > 200) throw new Error("apiKey 过长");
         await accountQuota.withSignal(signal, () => accountQuota.verifyManualKey(channel, key));
         checkCurrent();
         accountCore.setApiKey(id, key, planKey);
@@ -5252,6 +5259,7 @@ function disposePluginOnQuit() {
   if (ahRefreshTimer !== null) clearTimeout(ahRefreshTimer);
   ahRefreshTimer = null;
   ahStopWork();
+  ahRefreshGeneration++;   // 迟到的 key-warm / tick 闭包按代际作废
   if (ahPendingSwitch && !ahPendingSwitch.armed) ahCancelSwitch(ahPendingSwitch);   // 还没走到退出确认的待切换随普通退出作废
   shuttingDown = true;
   mobileDiscovery++;

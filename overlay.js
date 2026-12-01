@@ -10944,6 +10944,8 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     var ver = (sub && sub.version) || (q && q.startPlan && q.startPlan.planVersion) || null;
     return L("套餐", "Plan") + (sub && sub.productName ? L("：", ": ") + sub.productName : "") + (ver ? L(" · 代际 ", " · generation ") + ver : "");
   }
+  /* 重置卡张数：英文区分单复数（「周卡 1 张」不能渲染成 weekly card 1 cards） */
+  function ahCards(n) { return n === 1 ? L("1 张", "1 card") : n + L(" 张", " cards"); }
   function ahIsCur(a, cur) { return !!(cur && a.accountKey && a.accountKey === cur.accountKey); }
   function ahAccName(a) { return a ? (a.label || a.email || a.name || (L("账号 ", "Account ") + (a.shortId || a.id || ""))) : ""; }
   /* 🔑 查询凭据状态：黄=手填长效 key、绿=自动令牌有效、红=不可用、灰=未获取（账号管家同款语义）；按钮，点开凭据页 */
@@ -10964,7 +10966,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     var rc = q && q.resetCards;
     if (rc) {
       var n = (rc.fiveHour || []).length + (rc.week || []).length;
-      if (n) h += '<span class="zu-ah-badge rc" title="' + ahEsc(L("可用重置卡：", "Reset cards available: ") + ((rc.week || []).length ? L("周卡 ", "weekly card ") + (rc.week || []).length + L(" 张", " cards") : "") + (((rc.week || []).length && (rc.fiveHour || []).length) ? " · " : "") + ((rc.fiveHour || []).length ? L("5H 卡 ", "5H card ") + (rc.fiveHour || []).length + L(" 张", " cards") : "") + L("（详情页看过期时间）", " (see expiry times on the details page)")) + L("\">重置卡 ", "\">Reset cards ") + n + "</span>";
+      if (n) h += '<span class="zu-ah-badge rc" title="' + ahEsc(L("可用重置卡：", "Reset cards available: ") + ((rc.week || []).length ? L("周卡 ", "weekly card ") + ahCards((rc.week || []).length) : "") + (((rc.week || []).length && (rc.fiveHour || []).length) ? " · " : "") + ((rc.fiveHour || []).length ? L("5H 卡 ", "5H card ") + ahCards((rc.fiveHour || []).length) : "") + L("（详情页看过期时间）", " (see expiry times on the details page)")) + L("\">重置卡 ", "\">Reset cards ") + n + "</span>";
     }
     var sp = q && q.startPlan;
     if (sp && sp.status === "active" && sp.buckets && sp.buckets.length) {
@@ -11058,7 +11060,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
           '<span class="zu-ah-rc-left' + (soon ? " soon" : "") + '">' + ahCountdown(left) + "</span></div>";
       }).join("");
     };
-    var h = L("<div class=\"zu-ah-dcard\"><div class=\"zu-ah-dct\">重置卡<span class=\"r\">", "<div class=\"zu-ah-dcard\"><div class=\"zu-ah-dct\">Reset cards<span class=\"r\">") + (total ? L("可用 ", "Available ") + total + L(" 张", " cards") : L("暂无可用", "None available")) + "</span></div>";
+    var h = L("<div class=\"zu-ah-dcard\"><div class=\"zu-ah-dct\">重置卡<span class=\"r\">", "<div class=\"zu-ah-dcard\"><div class=\"zu-ah-dct\">Reset cards<span class=\"r\">") + (total ? L("可用 ", "Available ") + ahCards(total) : L("暂无可用", "None available")) + "</span></div>";
     h += row(L("5H 卡重置", "5H reset card"), five) + row(L("周卡重置", "Weekly card reset"), week);
     var used = [];
     if (rc.lastWeek) used.push(L("周卡 ", "weekly card ") + ahMD(rc.lastWeek));

@@ -55,7 +55,14 @@ function hostOnce() {
 let decMod = null, dec = null;
 function decryptor() {
   const mod = quotaClient(), h = hostOnce();
-  if (decMod !== mod || !dec) { decMod = mod; dec = mod.makeHostDecryptor({ credsPath: h.CREDENTIALS_FILE, credsDir: h.ZCODE_V2_DIR }); }
+  if (decMod !== mod || !dec) {
+    const swapped = !!dec && decMod !== mod;   // quota-client 热换：新实例的 v2 密钥缓存是空的
+    decMod = mod;
+    dec = mod.makeHostDecryptor({ credsPath: h.CREDENTIALS_FILE, credsDir: h.ZCODE_V2_DIR });
+    // 重建即预热：否则热换后的第一次解密会因密钥未热落空，等下一拍刷新才恢复。
+    // 首次构建不在这里预热——启用时由 ensureV2KeyWarm 负责，未启用的加载路径不碰钥匙串。
+    if (swapped) { try { Promise.resolve(dec.ensureKey()).catch(() => { }); } catch (e) { } }
+  }
   return dec;
 }
 function ensureV2KeyWarm() {
@@ -548,11 +555,15 @@ function reconcileLastSwitch() {
       finish({ ok: true, outcome: "consistent" });
       return { interrupted: true, repaired: false };
     }
-    atomicWrite(SETTING_FILE, familyWrite(raw, settings, channel.family)[2]);
+    const [file, original, text] = familyWrite(raw, settings, channel.family);
+    // 写前读回比对（与 switchSnapshot 同款）：宿主此刻也在写 setting.json 就放弃这次补齐，下次启动再试
+    if (readOptional(file) !== original) return { interrupted: true, repaired: false, conflict: true };
+    atomicWrite(file, text);
     finish({ ok: true, outcome: "repaired" });
     return { interrupted: true, repaired: true };
   } catch (e) {
-    finish({ ok: false, outcome: "error" });
+    // 读盘 / 解析 / 写入出错（文件被占、设置写到一半、写入被拒）：不收尾，下次启用再试；
+    // 调用方每次都会把「对账未完成」提示给用户，确定性错误（凭据文件损坏）也只是每次启动多读一次。
     return { interrupted: true, repaired: false, failed: true };
   }
 }
@@ -687,7 +698,7 @@ function currentAccount() {
 
 module.exports = {
   // 路径
-  HOME, DATA_DIR, STORE_DIR, BACKUP_DIR, LAST_SWITCH_FILE, TOKEN_CACHE_FILE, QUOTA_CACHE_FILE,
+  HOME, SETTING_FILE, DATA_DIR, STORE_DIR, BACKUP_DIR, BACKUP_FILE, LAST_SWITCH_FILE, TOKEN_CACHE_FILE, QUOTA_CACHE_FILE,
   // 解析与解密
   parseJsonText, readJsonFile, ensureV2KeyWarm, safeDecrypt, decryptJson,
   // 通道

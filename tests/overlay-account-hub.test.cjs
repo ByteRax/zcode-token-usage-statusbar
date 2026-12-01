@@ -290,6 +290,8 @@ test("every user-visible string goes through the bilingual dictionary", () => {
 test("a stale frame arriving late does not overwrite a newer one", () => {
   const h = boot({ document: makeDoc() });
   h.frame(ENABLED(10));
+  h.frame({ ...ENABLED(10), message: "same stamp, later arrival" });   // 同一毫秒的帧按到达顺序：后来的赢
+  assert.equal(h.win.__zuAhStore.frame.message, "same stamp, later arrival");
   h.frame({ enabled: false, at: 4 });   // 迟到的旧帧（比如关闭前发出的慢回执）：丢弃
   assert.equal(h.win.__zuAhStore.frame.enabled, true);
   assert.equal(h.ctx.document.body.children.length, 2);
@@ -334,4 +336,18 @@ test("the boot fragment keeps account-hub callbacks per generation and never re-
   assert.ok(boot.includes('prevRequests[ci] && prevRequests[ci].action === "prompt-enhance-cancel" && typeof prevRequests[ci].requestId === "string"'));
   assert.ok(boot.includes('"#zu-ah-chip,#zu-ah-panel,style[data-zu-ah]"'));   // 旧代节点启动自清
   assert.ok(boot.includes("delete accountHubCallbacks[id]"));
+});
+
+/* ---------- 第 2 轮复审（渲染端）的补充用例 ---------- */
+
+test("card counts use the English singular for one card", () => {
+  const at = Date.now() + 3600e3;
+  const en = boot({ document: makeDoc(), lang: "en" });
+  const meta = en.win.__zuAhHelpers.metaBadges({ channelLabel: "BigModel", family: "bigmodel", quota: { resetCards: { fiveHour: [at], week: [] } } });
+  assert.ok(meta.includes("5H card 1 card"), meta);
+  assert.equal(meta.includes("1 cards"), false);
+  const zh = boot({ document: makeDoc(), lang: "zh" });
+  assert.ok(zh.win.__zuAhHelpers.metaBadges({ channelLabel: "BigModel", family: "bigmodel", quota: { resetCards: { fiveHour: [at, at + 60000], week: [] } } }).includes("5H 卡 2 张"));
+  const two = en.win.__zuAhHelpers.metaBadges({ channelLabel: "BigModel", family: "bigmodel", quota: { resetCards: { fiveHour: [at, at + 60000], week: [at] } } });
+  assert.ok(two.includes("5H card 2 cards") && two.includes("weekly card 1 card"), two);
 });
