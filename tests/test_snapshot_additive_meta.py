@@ -9,6 +9,7 @@
 
 运行：python3 -B -m unittest tests/test_snapshot_additive_meta.py
 """
+import contextlib
 import importlib.util
 import sqlite3
 import tempfile
@@ -148,9 +149,9 @@ class TierAllChainsTests(MetaBase):
     def test_today_chain(self):
         """今日明细主路径（增量状态 get_today_detail，须文件库让 _incr_get 生效）。"""
         t0 = zusage._epoch_ms(zusage._day_start()) + 3_600_000   # 今天本地 01:01，恒在今日窗口内
-        with tempfile.TemporaryDirectory() as td:
-            con = sqlite3.connect(str(Path(td) / "db.sqlite"))
-            self.addCleanup(con.close)
+        # 连接随 with 块关闭：Windows 上临时目录清理时库文件还开着会 WinError 32（addCleanup 晚于目录清理）
+        with tempfile.TemporaryDirectory() as td, \
+                contextlib.closing(sqlite3.connect(str(Path(td) / "db.sqlite"))) as con:
             con.row_factory = sqlite3.Row
             con.executescript(SCHEMA)
             con.execute("insert into session (id, title, project_id, directory, time_created)"
@@ -182,9 +183,8 @@ class TierAllChainsTests(MetaBase):
 
         钉住增量链第六处挂载点（_IncrState.get_all_projects 内）：删挂载即红，
         与 test_all_projects_chain（非增量 _all_projects_usage）互不替代。"""
-        with tempfile.TemporaryDirectory() as td:
-            con = sqlite3.connect(str(Path(td) / "db.sqlite"))
-            self.addCleanup(con.close)
+        with tempfile.TemporaryDirectory() as td, \
+                contextlib.closing(sqlite3.connect(str(Path(td) / "db.sqlite"))) as con:
             con.row_factory = sqlite3.Row
             con.executescript(SCHEMA)
             con.execute("insert into session (id, title, project_id, directory, time_created)"

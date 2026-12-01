@@ -23,6 +23,11 @@ import zusage  # noqa: E402
 
 ZUSAGE = Path(__file__).resolve().parents[1] / "zusage.py"
 NOW = int(time.time() * 1000)
+# CliTests 的子进程最小环境。Windows 上缺 SystemRoot / WINDIR 时解释器会以奇怪方式失败，TEMP 供 tempfile
+# 回落；HOME 与 USERPROFILE 一并指向夹具——Windows 的 Path.home() 不看 HOME，只认 USERPROFILE / HOMEPATH，
+# 只设 HOME 会让 zusage.py 在导入期（resolve_db_path）就崩。与 tests/test_cli_stdio_utf8.py 同款。
+_KEEP_ENV = ("PATH", "SystemRoot", "SYSTEMROOT", "WINDIR", "TEMP", "TMP")
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW：不在 Windows 上闪控制台黑框
 
 _SCHEMA = """
 CREATE TABLE session (
@@ -989,13 +994,16 @@ class CliTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _run(self, arg, host=None):
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home),
-               "ZCODE_SESSION_DB_PATH": str(self.db)}
+        env = {key: os.environ[key] for key in _KEEP_ENV if key in os.environ}
+        env.update({"HOME": str(self.home), "USERPROFILE": str(self.home),
+                    "ZCODE_SESSION_DB_PATH": str(self.db)})
         if host:
             env["ZUSAGE_HOST"] = host
+        # CLI 把 stdout 钉成 UTF-8：父进程按 UTF-8 严格解码，产品侧的钉子被改坏时才看得见
         return subprocess.run(
             [sys.executable, "-B", str(ZUSAGE), "usage-detail", arg],
-            capture_output=True, text=True, env=env, timeout=60, cwd=str(ZUSAGE.parent))
+            capture_output=True, encoding="utf-8", env=env, timeout=60,
+            cwd=str(ZUSAGE.parent), creationflags=_NO_WINDOW)
 
     def test_stdout_single_contract_line_exit_zero(self):
         proc = self._run(json.dumps({"view": "requests",
@@ -1029,12 +1037,14 @@ class CliTests(unittest.TestCase):
         self.assertEqual(json.loads(proc.stdout.strip())["reason"], "unsupported_host")
 
     def test_db_missing_via_clean_home(self):
+        empty = self.home / "empty"
+        env = {key: os.environ[key] for key in _KEEP_ENV if key in os.environ}
+        env.update({"HOME": str(empty), "USERPROFILE": str(empty)})
         proc = subprocess.run(
             [sys.executable, "-B", str(ZUSAGE), "usage-detail",
              json.dumps({"view": "requests", "scope": {"kind": "today"}})],
-            capture_output=True, text=True, timeout=60,
-            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home / "empty")},
-            cwd=str(ZUSAGE.parent))
+            capture_output=True, encoding="utf-8", timeout=60, env=env,
+            cwd=str(ZUSAGE.parent), creationflags=_NO_WINDOW)
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(json.loads(proc.stdout.strip())["reason"], "db_missing")
 
