@@ -1348,3 +1348,19 @@ test('v251 quota remaining toggle: panel checkbox persists the pref and re-rende
   assert.equal((source.match(/qrBox\.checked = !!state\.quotaRemain/g) || []).length, 2,
     'both buildPanel and syncPanel restore the checkbox state');
 });
+
+test('harness: the heavy-tick skip-beat never sees wall-clock cost, so reconciliation cannot be swallowed', () => {
+  /* 沙箱没有 performance 时 perfMs() 回落 Date.now()，heavy() 的 v349 跳拍降频就成了墙钟随机数：冷进程
+   * 启动阶段那一拍偶发 ≥16ms → heavyLvl ≥ 1 → 之后 600ms 内的对账拍（含 api.attach 的立即对账，instSid
+   * 只在那里赋值）全部早退 → 载荷按「身份未知」渲染，本文件首例的额度 chip 不挂载（全新进程抽样约
+   * 1/2000，机器满载更频繁）。确定性复现：让每拍在时钟上耗时 200ms → 300/300 缺失；冻结为 0 → 0/300。 */
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  h.inject(); h.boot(); h.tick();
+  assert.equal(vm.runInContext('performance.now()', h.sandbox), 0, 'sandbox perf clock is frozen (overlay-lifecycle harness convention)');
+  h.window.__zusageUpdate(h.payload({ quota: QUOTA_OK }));
+  const chip = h.chipOf(ui.wrap);
+  assert.ok(chip, 'chip mounted');
+  chip.remove();     // 模拟宿主重建把 chip 挤走
+  h.tick();          // 紧接着的下一拍对账必须真的执行，而不是被跳拍门按墙钟吞掉
+  assert.ok(h.chipOf(ui.wrap), 'next heavy beat re-mounts the chip');
+});

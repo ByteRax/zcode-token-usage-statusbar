@@ -102,6 +102,7 @@ function makeHarness(entries, replies) {
       return 'r' + log.requests.length;
     },
     MutationObserver: class { observe() { } disconnect() { } },
+    performance: { now: () => 0 },   // 冻结 perf 时钟：heavy() 的跳拍门（v349）不吃墙钟，见 tests/test_fixture_portability.py
     requestAnimationFrame: (fn) => { fn(); return 1; },
     cancelAnimationFrame() { },
     setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms || 0, 5)),

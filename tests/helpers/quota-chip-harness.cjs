@@ -93,6 +93,12 @@ function harness({ quotaOn = true, prefs = {} } = {}) {
   const lsStore = new Map(Object.entries({ 'zusage3.tipHoverMs': '0', ...prefs }));
   const sandbox = vm.createContext({ window, document, console, innerHeight: 800, innerWidth: 1000,
     location: { href: 'file:///fixture' },
+    /* v349 规则 18b：heavy() 的跳拍降频按 perfMs()（沙箱没有 performance 时回落 Date.now()）计单拍
+     * 成本，≥16ms 就把之后 600ms 内的对账拍全部早退。冷进程启动阶段那一拍偶发超 16ms，紧接着的协调器
+     * 派发（api.attach 的立即对账——instSid 只在这里赋值）与 tick 对账都被吞掉：载荷按「身份未知」渲染，
+     * 额度 chip 永不挂载，首例约 1/2000 概率红、机器满载时更频繁。冻结为 0 与 overlay-lifecycle 夹具
+     * 同款：门永不介入；需要注入耗时的用例在 inject 后经返回的 sandbox 重写。 */
+    performance: { now: () => 0 },
     localStorage: { getItem: k => (lsStore.has(k) ? lsStore.get(k) : null), setItem: (k, v) => { lsStore.set(String(k), String(v)); } },
     getComputedStyle: () => ({ borderTopWidth: '1px', backgroundColor: 'black', opacity: '1', display: 'block', visibility: 'visible' }),
     setTimeout: (fn, ms) => { timers.set(++id, { fn, ms, interval: false }); return id; },
@@ -157,7 +163,7 @@ function harness({ quotaOn = true, prefs = {} } = {}) {
   function frame() {
     for (const [id, fn] of [...frames]) { frames.delete(id); fn(); }
   }
-  return { window, body, inject, tick, boot, pumpTimers, buildComposer, payload, chipOf, liveOf, tipEl, mutate, observers, lsStore, frame,
+  return { window, body, sandbox, inject, tick, boot, pumpTimers, buildComposer, payload, chipOf, liveOf, tipEl, mutate, observers, lsStore, frame,
     setViewport(w, h) { sandbox.innerWidth = w; sandbox.innerHeight = h; window.innerWidth = w; window.innerHeight = h; } };
 }
 module.exports = { harness, Element, source };

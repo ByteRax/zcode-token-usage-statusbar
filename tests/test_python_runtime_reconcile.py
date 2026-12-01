@@ -112,6 +112,40 @@ class StableManagedPythonTests(unittest.TestCase):
             os.environ["PATH"] = os.pathsep + os.environ["PATH"]  # 首项为空
             self.assertIsNone(runtime_lock.stable_managed_python(executable=str(overlay_exe)))
 
+    def test_entry_path_answers_presence_independently_of_binding(self):
+        """入口在不在 ≠ 本进程是不是它拉起的：系统解释器执行时 stable 判 None，入口路径照给。"""
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            entry, _ = self._bind(tmp)
+            outsider = tmp / "elsewhere" / ("python.exe" if os.name == "nt" else "python")
+            outsider.parent.mkdir(parents=True)
+            outsider.write_bytes(b"")
+            self.assertIsNone(runtime_lock.stable_managed_python(executable=str(outsider)))
+            self.assertEqual(runtime_lock.managed_entry_path(), str(entry))
+
+    def test_entry_path_none_without_marker_or_entry(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            entry, _ = self._bind(tmp)
+            os.environ.pop("ZCODE_PREINSTALLED_TOOLS_AVAILABLE", None)
+            self.assertIsNone(runtime_lock.managed_entry_path())
+            os.environ["ZCODE_PREINSTALLED_TOOLS_AVAILABLE"] = "1"
+            Path(entry).unlink()
+            self.assertIsNone(runtime_lock.managed_entry_path())
+
+    def test_entry_path_requires_preinstalled_tools_release_root(self):
+        # 入口在 PATH 首项、但首项不在 preinstalled-tools/<release>/bin 下：两个探测都不认
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            bin_dir = tmp / "somewhere" / "bin"
+            bin_dir.mkdir(parents=True)
+            entry = bin_dir / ("zcode-python.exe" if os.name == "nt" else "zcode-python")
+            entry.write_bytes(b"")
+            os.environ["ZCODE_PREINSTALLED_TOOLS_AVAILABLE"] = "1"
+            os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+            self.assertIsNone(runtime_lock.managed_entry_path())
+            self.assertIsNone(runtime_lock.stable_managed_python(executable=str(entry)))
+
 
 class ReconcilePythonPathTests(unittest.TestCase):
     """锁内按来源判定 python_path 跟随/保留（update_config 语义不动，独立入口）。"""

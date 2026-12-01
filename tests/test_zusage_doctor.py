@@ -175,17 +175,71 @@ class DoctorTests(unittest.TestCase):
     def test_managed_entry_ready_and_not_ready_branches(self):
         (self.runtime / "config.json").write_text(json.dumps({
             "python_path": sys.executable}), encoding="utf-8")
-        with mock.patch.object(INSTALLER, "stable_managed_python", return_value="/managed/bin/zcode-python"),                 mock.patch.object(INSTALLER, "probe_interpreter", return_value=(True, "3.12.16")):
+        with mock.patch.object(INSTALLER, "stable_managed_python", return_value="/managed/bin/zcode-python"), \
+                mock.patch.object(INSTALLER, "probe_interpreter", return_value=(True, "3.12.16")):
             report = self.doctor_lines()
         self.assertLine(report, "OK", "托管入口", "稳定入口")
-        # 探针目标 = 托管入口（主桥将使用的解释器）
-        with mock.patch.object(INSTALLER, "stable_managed_python", return_value=None):
-            pass
-        # not-ready：环境标记在位但无可核验入口 → WARN 且不猜禁用
-        with mock.patch.dict(os.environ, {"ZCODE_PREINSTALLED_TOOLS_AVAILABLE": "1"}):
+        # not-ready：环境标记在位、PATH 首项也没有入口 → WARN 且不猜禁用
+        # （两个探测都必须钉死：测试进程本身可能就是 zcode-python 拉起的——CI/宿主内跑单测时
+        # stable_managed_python() 会命中真实入口；开发机 PATH 首项也可能真有入口。不钉就是环境相关用例）
+        with mock.patch.dict(os.environ, {"ZCODE_PREINSTALLED_TOOLS_AVAILABLE": "1"}), \
+                mock.patch.object(INSTALLER, "stable_managed_python", return_value=None), \
+                mock.patch.object(INSTALLER, "managed_entry_path", return_value=None):
             report = self.doctor_lines()
         self.assertLine(report, "WARN", "托管入口", "MANAGED_NOT_READY")
         self.assertIn("不猜", report)
+
+    def test_managed_entry_present_but_unbound_is_not_reported_missing(self):
+        """体检由系统解释器执行、托管入口就在 PATH 首项：缺的是本进程的绑定，不是入口。
+        此前一律报 MANAGED_NOT_READY「未装完/停用/退役均有可能」，把入口好好的用户引去查
+        资源状态（Windows 真机复现：python overlay_install.py doctor）。"""
+        with mock.patch.object(INSTALLER, "stable_managed_python", return_value=None), \
+                mock.patch.object(INSTALLER, "managed_entry_path", return_value="/managed/bin/zcode-python"), \
+                mock.patch.object(INSTALLER, "probe_interpreter", return_value=(True, "3.12.16")) as probe, \
+                mock.patch.dict(os.environ, {"ZCODE_PREINSTALLED_TOOLS_AVAILABLE": "1"}):
+            report = self.doctor_lines()
+        self.assertLine(report, "WARN", "托管入口", "MANAGED_UNVERIFIED")
+        self.assertIn("不是由它拉起", report)
+        self.assertNotIn("MANAGED_NOT_READY", report)
+        self.assertNotIn("未装完", report)
+        # 没有存活的配置解释器时主桥会走托管入口：探针目标就是它，不是执行端的系统解释器
+        probe.assert_called_once_with("/managed/bin/zcode-python")
+
+    def test_probe_target_follows_resolver_candidate_order(self):
+        """探针目标 = 主桥将使用的解释器，顺序与解析器候选链一致：config 存活值 > 托管入口 > 执行端。"""
+        managed = "/managed/bin/zcode-python"
+        # ① 配置存活值在位时优先于托管入口（specs/managed-python-runtime.md §4）
+        (self.runtime / "config.json").write_text(json.dumps({"python_path": sys.executable}), encoding="utf-8")
+        with mock.patch.object(INSTALLER, "stable_managed_python", return_value=managed), \
+                mock.patch.object(INSTALLER, "probe_interpreter", return_value=(True, "3.12.16")) as probe:
+            self.doctor_lines()
+        self.assertEqual([call.args[0] for call in probe.call_args_list], [sys.executable])
+        # ② 配置路径已消失 → 托管入口
+        (self.runtime / "config.json").write_text(json.dumps({
+            "python_path": str(self.root / "retired" / "python.exe"), "python_path_source": "auto"}),
+            encoding="utf-8")
+        with mock.patch.object(INSTALLER, "stable_managed_python", return_value=managed), \
+                mock.patch.object(INSTALLER, "probe_interpreter", return_value=(True, "3.12.16")) as probe:
+            self.doctor_lines()
+        self.assertEqual([call.args[0] for call in probe.call_args_list], [managed])
+        # ③ 两者皆无 → 执行端（夹具环境标记已钉空，managed_entry_path 真跑也只会回 None）
+        (self.runtime / "config.json").unlink()
+        with mock.patch.object(INSTALLER, "stable_managed_python", return_value=None), \
+                mock.patch.object(INSTALLER, "probe_interpreter", return_value=(True, "3.12.16")) as probe:
+            self.doctor_lines()
+        self.assertEqual([call.args[0] for call in probe.call_args_list], [sys.executable])
+
+    def test_doctor_reads_bridge_state_without_hashing_the_whole_archive(self):
+        """只读体检读桥状态不带整包指纹：实测 389 MB 归档算一次 SHA256 约 1.2 秒，体检不该
+        为它买单（写盘路径 plan_deploy / ensure_deployed 才需要真实指纹）。本夹具的
+        renderer_bridge 是 Mock（见 setUp），所以断言落在它收到的调用参数上。"""
+        report = self.doctor_lines()
+        self.assertLine(report, "OK", "逐问速率行补丁", "已部署")
+        self.bridge._inspect_deploy.assert_called_once()
+        call = self.bridge._inspect_deploy.call_args
+        self.assertEqual(len(call.args), 1)
+        self.assertTrue(os.path.samefile(call.args[0], self.asar), call)
+        self.assertEqual(call.kwargs, {"fingerprint": False})
 
     def test_mcp_static_check_is_labelled_not_run(self):
         report = self.doctor_lines()
