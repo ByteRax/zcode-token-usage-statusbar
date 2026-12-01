@@ -349,10 +349,11 @@
     function statDetailRemoteEvidence() {
       var d = (typeof state !== "undefined" && state && state.data) ? state.data : null;
       if (!d || d.remote_evidence !== false) return true;
-      if (typeof sess !== "undefined" && sess && sess.remote) return true;
+      var cur = d.session;                                   // 快照当前会话行（sess 只是 html(d) 里的局部变量，这里读不到）
+      if (cur && cur.remote === true) return true;
       try {
         var b = d.scope_bindings || {};
-        if (typeof pid !== "undefined" && pid && Object.prototype.hasOwnProperty.call(b, pid)) return true;
+        if (typeof pid !== "undefined" && pid && b[pid]) return true;   // 泵对本地 / 无身份 pane 恒写空串绑定（显式隔离）：空串 = 本地，非空才是远端绑定
       } catch (e) { return true; }
       return false;
     }

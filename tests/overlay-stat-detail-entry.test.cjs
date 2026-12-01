@@ -188,11 +188,11 @@ test('R4-1 入口远端仲裁：身份读不到时，只有本窗明确无远端
   assert.equal(entryDisabled(noScope({ data: { remote_evidence: true } })), true, '有远端证据 → 禁用');
   /* 明确无远端证据：本地放行 */
   assert.equal(entryDisabled(noScope({ data: { remote_evidence: false } })), false, '明确无远端证据 → 可点');
-  assert.equal(entryDisabled(noScope({ data: { remote_evidence: false } }, c => { c.sess = null; c.pid = 'p1'; })), false, '无绑定、无会话远端标记 → 可点');
+  assert.equal(entryDisabled(noScope({ data: { remote_evidence: false } }, c => { c.pid = 'p1'; })), false, '无远端绑定、当前会话行本地 → 可点');
   /* 同窗内的其它远端信号 */
-  assert.equal(entryDisabled(noScope({ data: { remote_evidence: false } }, c => { c.sess = { sid: 's1', remote: true }; })), true, '当前会话行标远端 → 禁用');
+  assert.equal(entryDisabled(noScope({ data: { remote_evidence: false, session: { sid: 's1', remote: true } } })), true, '快照当前会话行标远端 → 禁用');
   assert.equal(entryDisabled(noScope({ data: { data: undefined, remote_evidence: false, scope_bindings: { p1: 'ssh:h' } } }, c => { c.pid = 'p1'; })), true, '泵把本 pane 绑定到远端 → 禁用');
-  assert.equal(entryDisabled(noScope({ data: { remote_evidence: false, scope_bindings: { other: 'ssh:h' } } }, c => { c.pid = 'p1'; c.sess = null; })), false, '别的 pane 的绑定不影响本 pane');
+  assert.equal(entryDisabled(noScope({ data: { remote_evidence: false, scope_bindings: { other: 'ssh:h' } } }, c => { c.pid = 'p1'; })), false, '别的 pane 的绑定不影响本 pane');
   /* 空 sid 同「身份读不到」 */
   const emptySid = mkCtx({ state: { data: { remote_evidence: true } }, ctx: c => { c.api = { getScope: () => ({ sid: '', identity: '', workspacePath: '/w', remoteSessionId: '' }) }; } });
   assert.equal(entryDisabled(emptySid), true, '空 sid + 有远端证据 → 禁用');
@@ -239,4 +239,16 @@ test('S4 桥的 getScope 抛异常或返回非对象：四卡照常渲染、入�
     assert.equal(kind, 'turn');
     assert.equal(scope.remote, true, '打开时按远端处理（弹框显 remote_scope、零请求）');
   }
+});
+
+test('S2/S6 泵对本地 pane 写的「显式本地绑定」是空串：不算远端，入口可用；非空绑定才算远端', () => {
+  const mk = (data) => mkCtx({ state: { data }, ctx: c => { c.api = { getScope: () => null }; c.pid = 'p1'; } });
+  /* 生产形态：泵对本地 / 无身份 pane 恒写 bindings[pid]=""（显式隔离）。第 2 轮审查前的实现查「键存在」，
+   * 会让草稿会话窗格与无桥客户端的纯本地用户入口全变禁用态 */
+  assert.equal(entryDisabled(mk({ remote_evidence: false, scope_bindings: { p1: '' } })), false, '空串绑定 = 本地');
+  assert.equal(entryDisabled(mk({ remote_evidence: false, scope_bindings: { p1: 'ssh:h' } })), true, '非空绑定 = 远端');
+  assert.equal(entryDisabled(mk({ remote_evidence: false, scope_bindings: { 'workspace-main': '' } })), false, '其它 pane 的空串绑定不影响');
+  /* 当前会话行的远端标记读快照 session.remote（sess 只是 html(d) 里的局部变量，这里读不到） */
+  assert.equal(entryDisabled(mk({ remote_evidence: false, session: { sid: 's1', remote: true } })), true, '快照当前会话行标远端 → 禁用');
+  assert.equal(entryDisabled(mk({ remote_evidence: false, session: { sid: 's1' } })), false, '当前会话行本地 → 可用');
 });
