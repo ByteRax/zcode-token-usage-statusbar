@@ -1426,3 +1426,44 @@ class ReviewFixTests(UsageDetailBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Round2FixTests(UsageDetailBase):
+    """review-fix-merge 第 2 轮：models 视图补 avgTps 与 meta.rangeTotal（center 规格 §3.3 的
+    「加权均速」「占比」两列此前读不到数据）；overview 对「全是不上报思考的模型」显式给
+    reasoning=None（区分「不上报」与「上报了但为 0」）。"""
+
+    def test_models_view_avg_tps_and_range_total(self):
+        con = fresh_con()
+        add_session(con, "s1")
+        # glm-5.3 两条 main_turn：输出 100 / 300，首字→完成窗口 1000ms / 2000ms → 400 ÷ 3s ≈ 133.3 t/s
+        add_row(con, "a1", "s1", model="glm-5.3", completed=NOW - 4000, started=NOW - 6000,
+                first=NOW - 5000, inp=10, out=100, reas=0, cw=0, cr=0, total=110)
+        add_row(con, "a2", "s1", model="glm-5.3", completed=NOW - 1000, started=NOW - 4000,
+                first=NOW - 3000, inp=10, out=300, reas=0, cw=0, cr=0, total=310)
+        # 无生成窗口的行：计入合计，不计入均速
+        add_row(con, "a3", "s1", model="flash", completed=NOW - 500, started=None, first=None,
+                inp=10, out=50, reas=0, cw=0, cr=0, total=60)
+        env = run_query(con, {"view": "models", "scope": {"kind": "all_projects"}})
+        self.assertEqual(env["status"], "ready")
+        top = env["items"][0]
+        self.assertEqual(top["modelId"], "glm-5.3")
+        self.assertIsNotNone(top.get("avgTps"))
+        self.assertLess(abs(top["avgTps"] - 133.3), 0.06, top["avgTps"])
+        flash = [it for it in env["items"] if it["modelId"] == "flash"][0]
+        self.assertNotIn("avgTps", flash)   # 无有效速度样本：键省略（渲染端显 —，不冒充 0）
+        self.assertEqual(env["meta"]["rangeTotal"], {"total": 480, "requests": 3})
+
+    def test_overview_reasoning_null_only_when_all_models_hide(self):
+        con = fresh_con()
+        add_session(con, "s1")
+        add_row(con, "c1", "s1", model="claude-opus-5-5", completed=NOW - 1000, reas=0, total=100)
+        env = run_query(con, {"view": "overview", "scope": {"kind": "all_projects"}})
+        self.assertIn("reasoning", env["items"][0])
+        self.assertIsNone(env["items"][0]["reasoning"])   # 显式 null → 渲染端「该模型不上报思考」
+        add_row(con, "g1", "s1", model="glm-5.3", completed=NOW - 500, reas=0, total=100)
+        env2 = run_query(con, {"view": "overview", "scope": {"kind": "all_projects"}})
+        self.assertNotIn("reasoning", env2["items"][0])   # 混合范围：既不是「全不上报」也不是 >0 → 省略键
+        add_row(con, "g2", "s1", model="glm-5.3", completed=NOW - 250, reas=7, total=100)
+        env3 = run_query(con, {"view": "overview", "scope": {"kind": "all_projects"}})
+        self.assertEqual(env3["items"][0]["reasoning"], 7)   # 有上报值：数值优先

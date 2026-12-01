@@ -191,3 +191,12 @@
 - **空模型名行**：cost 视图按 default 层给出非 0 估算并带 tier（四卡快照链对该类行显示 ¥0.00 假 0，上游既有缺口，见 D 审计）；两个表面口径不同属已知差异。
 - **`priceVersion`**：当前恒为 `"current"`（价表版本访问器在 token_pricing，属 P4 范围）。
 - **`bad_request` 回执**回显请求里的 requestId（有则回显）。
+
+### 11.1 第 2 轮修复回写（review-fix-merge 第 2 轮，2026-12-02；与上文冲突处以本小节为准）
+
+- **models 视图 SQL 预算 1 → 2**：`(model, provider)` 范围分组之外，加一条同范围 main_turn 行扫描（与总览 `rateTps` 同一单行口径 `_ud_row_rate`）算各模型的加权均速。行键追加 `avgTps`（Σ有效输出 ÷ Σ生成窗口；无有效样本省略键，渲染端显 `—`）；`meta.rangeTotal = {total, requests}`（同范围合计，占比分母，与 cost 视图的锚点同形）。§5 表 models 行的「1」按本条为准；§11「每页 SQL 条数」里 models = 2（分组 + main_turn 行扫描）。
+- **overview 行的 `reasoning` 三态**：有上报值时为数值；范围内全是 `hides_reasoning` 模型（Claude 系）时为显式 `null`（渲染端显「该模型不上报思考」）；其余情况（上报了但为 0、混合范围）省略键。
+- **sessions 行的子代理标记键**是 `isSubagent`（布尔）。projects × `scope.kind="project"` 复用 sessions 行形状（§5.5 既有）；渲染端按会话列渲染，导出亦按会话列。
+- **`index_unknown_fullscan` 的探测面**（§11「覆盖 requests / sessions / projects 三类页」一句作废）：实现为 requests / sessions（含 projects × project scope）/ projects / trend / percentiles 都调 `_ud_probe_fullscan`；models / cost / overview / turns 不探测。
+- **类型校验**：主进程与 Python 两端对非 `null`/缺省的字段先做严格类型判别，错类型一律 `bad_request`（含 `filters: []`、`q: false`、`model: 0`、`cursor: false`）；主进程对文本字段的清理函数不再把非字符串静默清成空串。毫秒值上界两端同为安全整数（Python `< 9·10^15`、主进程 `Number.isSafeInteger`）。
+- **游标指纹**含生效 `turnId`（首页推导值 / 续页游标值）；续页用游标里的 `turnId` 重算指纹比对，篡改即 `cursor_stale`。
