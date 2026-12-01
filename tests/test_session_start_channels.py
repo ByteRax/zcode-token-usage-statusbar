@@ -268,6 +268,24 @@ class SessionStartChannelTests(unittest.TestCase):
             self.updater.start_auto_update.assert_called_once_with(self.runtime, self.pi, force=unsupported)
             self.assertEqual(bridge.bridge_applicable.call_args.args, (self.asar,))
 
+    def test_host_adapted_fails_safe_when_the_probe_is_unavailable(self):
+        # 预判导出缺失（旧副本）或自身抛错都返回 None，调用方据此按未适配处理，绝不冒充
+        # 「已适配」；表内版本不探测，直接算适配。
+        with mock.patch.object(self.installer, "_host_registered", return_value=False):
+            stale = mock.Mock(spec=[])   # 旧副本没有 bridge_applicable
+            with mock.patch.dict(sys.modules, {"renderer_bridge": stale}):
+                self.assertIsNone(self.installer._host_adapted(self.pi, "4.1.2"))
+            broken = mock.Mock(spec=["bridge_applicable"])
+            broken.bridge_applicable.side_effect = OSError("fixture denied")
+            with mock.patch.dict(sys.modules, {"renderer_bridge": broken}):
+                self.assertIsNone(self.installer._host_adapted(self.pi, "4.1.2"))
+                broken.bridge_applicable.assert_called_once_with(self.asar)
+        table = mock.Mock(spec=["bridge_applicable", "HOST_TARGETS"])
+        table.HOST_TARGETS = [{"version": "3.19.0"}]
+        with mock.patch.dict(sys.modules, {"renderer_bridge": table}):
+            self.assertIs(self.installer._host_adapted(self.pi, "3.19.0"), True)
+            table.bridge_applicable.assert_not_called()
+
     def test_session_record_carries_host_diagnostic(self):
         # issue #247：plugin-session-start.json 带 host 诊断，排障不再只有「补丁已排定」；
         # 夹具 asar 无 package.json，hostBuild 如实为 None（探测失败不猜），bridge 字段
