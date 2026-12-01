@@ -149,3 +149,13 @@
 - 对比仅「今日 vs 昨日当地同期」。
 - 费用覆盖放 cost 响应 meta，只加键。
 - overview 的 SQL 预算由 6 上调到 7，在查询规格同步登记。
+
+## 8. 实现回写（独立 Review 后，2026-12-02；与上文冲突处以本节为准）
+
+- **小时桶数上限**：今日小时轴按 epoch 整点切分、以「当地零点对应的时刻」为起点，半小时 / 45 分钟偏移时区（如 Asia/Kolkata +05:30、Asia/Kathmandu +05:45）的 24 小时窗会得到 25 个桶（首桶跨窗起点，数据归属仍正确）；上限按 48 记是错的，以实际桶数为准。
+- **DST 重复钟点**：秋季回拨产生的重复本地钟点**加总**为同一小时桶，不省略；此时 `warnings` 带 `dst_misaligned`（判据：该日存在重复或缺失的本地钟点）。
+- **行数帽**：超出 20000 行 → `status:"unavailable"`，`reason:"sample_capped"`（由 reason 承载，warnings 不加枚举）。
+- **percentiles 的取行列数**：速度集在 Python 侧按 `query_source` 分出 main_turn 子集，SELECT 多取一列（共 10 列），属 §2.2「准确有效请求集合」的必需。
+- **每轮平均费的截断帽**：按轮数（>200 轮省键并带 `groups_truncated`）而不是按分组数；该 warning 会把 overview 判为 `partial`，属规格自身规定。
+- **空模型名组**在 `pricingCoverage` 里并入 default 档，并带 `empty_model_group`。
+- **昨日同期对比的状态**按昨日桶自身数据判定（observed / explicit-zero / missing），不借用今日窗的起点。
