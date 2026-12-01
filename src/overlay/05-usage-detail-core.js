@@ -5,7 +5,7 @@
   var ZU_UD_VIEWS = ["overview", "requests", "models", "sessions", "projects", "cost", "turns", "trend", "percentiles"];   // P4 同步（A05 §4）：trend / percentiles
   var ZU_UD_SCOPES = ["turn", "session", "today", "project", "all_projects"];
   var ZU_UD_STATUSES = ["ready", "partial", "empty", "unavailable", "error"];
-  var ZU_UD_SORTS = { overview: [], requests: ["time_desc", "token_desc"], models: ["token_desc", "requests_desc"], sessions: ["token_desc", "requests_desc", "last_desc"], projects: ["token_desc", "requests_desc"], cost: ["token_desc"], turns: ["time_desc"], trend: ["time_desc"], percentiles: [] };   // trend 仅 time_desc（q/model 接受但忽略）；percentiles 单发视图不得携带 sort——buildRequest 的白名单机制天然拒绝非空 sort
+  var ZU_UD_SORTS = { overview: [], requests: ["time_desc", "token_desc"], models: ["token_desc", "requests_desc"], sessions: ["token_desc", "requests_desc", "last_desc"], projects: ["token_desc", "requests_desc"], cost: ["token_desc"], turns: [], trend: ["time_desc"], percentiles: [] };   // trend 仅 time_desc（q/model 接受但忽略）；percentiles 单发视图不得携带 sort——buildRequest 的白名单机制天然拒绝非空 sort
   var ZU_UD_LIMITS = [20, 50, 100];
   var ZU_UD_SID_RE = /^[A-Za-z0-9_-]{1,120}$/;
   var ZU_UD_CTRL_RE = /[\u0000-\u001f\u007f]/g;

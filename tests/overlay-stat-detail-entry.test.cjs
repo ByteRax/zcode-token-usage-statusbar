@@ -55,7 +55,7 @@ function mkCtx(patch) {
   });
   seed.hideTipCalls = [];
   seed.hideTip = function (force, cause) { seed.hideTipCalls.push([force, cause]); };
-  seed.window = { __zusageUsageDetail: { opens: [], open(kind, scope, el) { this.opens.push([kind, scope, !!el]); } } };
+  seed.window = { __zusageUsageDetail: { opens: [], open(kind, scope, el, opts) { this.opens.push([kind, scope, !!el, opts]); } } };   // 第 4 参：{ view, paneRoot }
   seed.zuIcon = (n, size) => '<svg class="zu-ui-ico" data-ico="' + n + '" width="' + (size || 14) + '"></svg>';   // 切片不含 00-ui-a，工厂打桩
   if (patch && patch.en) seed.L = (zh, en) => en;
   const ctx = vm.createContext(seed);
@@ -132,6 +132,11 @@ test('v535 点击 → open(kind, scope, triggerEl) + 主 tip 以 sub-pop 收起�
   assert.equal(scope.turnEndedMs, 1690000000000, 'turnEndedMs=last_turn.ended');
   assert.equal(scope.remote, false, '本地 pane remote=false');
   assert.equal(hasEl, true, 'triggerEl 传入（弹框定位锚）');
+  assert.equal(scope.view, undefined, '直跳视图不再旁挂在 scope 上');
+  assert.equal(scope.identity, undefined, '本地 pane 的空身份不透传（只在非空时带给弹框做远端兜底判定）');
+  /* 第 4 参逐字段断言：对象字面量在 VM 上下文里创建，strict deepEqual 会因跨 realm 原型不同而失败 */
+  assert.equal(ctx.window.__zusageUsageDetail.opens[0][3].view, '', '第 4 参：view 空 = 默认总览');
+  assert.equal(ctx.window.__zusageUsageDetail.opens[0][3].paneRoot, null, '切片夹具无 subRowPaneRoot → paneRoot null');
   assert.deepEqual(ctx.hideTipCalls, [[true, 'sub-pop']], '主 tip 以弹层同款 cause 收起');
   ctx.statDetailActivate(ev('click'));
   assert.equal(ctx.window.__zusageUsageDetail.opens.length, 1, '同键 click 一次性吞掉（一次性标记）');
@@ -166,4 +171,58 @@ test('v535 scope 派生：project 双 Tab 判 kind、directory=桥 workspacePath
   const [, scope3] = ctx3.window.__zusageUsageDetail.opens[0];
   assert.equal(scope3.remote, true);
   assert.equal(scope3.remoteSessionId, 'rs-9');
+  assert.equal(scope3.identity, undefined, '空身份不透传');
+  const ctx3b = mkCtx({ ctx: c => { c.api = { getScope: () => ({ sid: 's1', identity: 'u@ssh:host', workspacePath: '/w', remoteSessionId: '' }) }; } });
+  ctx3b.statDetailActivate(ev('pointerdown'));
+  assert.equal(ctx3b.window.__zusageUsageDetail.opens[0][1].identity, 'u@ssh:host', '非空身份透传（弹框侧远端兜底判定用）');
+  assert.equal(ctx3b.window.__zusageUsageDetail.opens[0][1].remote, true);
+});
+
+/* ---------- review-fix-merge 第 1 轮（R1 / R4）：身份读不到时的远端仲裁 fail-closed；趋势链接同步禁用态；直跳 view 透传 ---------- */
+const entryDisabled = (ctx) => { const tip = tipOf(ctx, baseData(), 'turn'); const m = tip.match(/class="zu-detail-btn"[^>]*>/); return m ? /aria-disabled="true"/.test(m[0]) : null; };
+test('R4-1 入口远端仲裁：身份读不到时，只有本窗明确无远端证据才按本地放行；否则（含证据不可判定、会话行标远端、泵绑定远端）一律禁用态', () => {
+  const noScope = (state, extra) => mkCtx({ state, ctx: c => { c.api = { getScope: () => null }; if (extra) extra(c); } });
+  /* 证据不可判定（快照未到 / remote_evidence 缺失）：fail-closed */
+  assert.equal(entryDisabled(noScope(undefined)), true, '无快照 → 禁用');
+  assert.equal(entryDisabled(noScope({ data: {} })), true, 'remote_evidence 缺失 → 禁用');
+  assert.equal(entryDisabled(noScope({ data: { remote_evidence: true } })), true, '有远端证据 → 禁用');
+  /* 明确无远端证据：本地放行 */
+  assert.equal(entryDisabled(noScope({ data: { remote_evidence: false } })), false, '明确无远端证据 → 可点');
+  assert.equal(entryDisabled(noScope({ data: { remote_evidence: false } }, c => { c.sess = null; c.pid = 'p1'; })), false, '无绑定、无会话远端标记 → 可点');
+  /* 同窗内的其它远端信号 */
+  assert.equal(entryDisabled(noScope({ data: { remote_evidence: false } }, c => { c.sess = { sid: 's1', remote: true }; })), true, '当前会话行标远端 → 禁用');
+  assert.equal(entryDisabled(noScope({ data: { data: undefined, remote_evidence: false, scope_bindings: { p1: 'ssh:h' } } }, c => { c.pid = 'p1'; })), true, '泵把本 pane 绑定到远端 → 禁用');
+  assert.equal(entryDisabled(noScope({ data: { remote_evidence: false, scope_bindings: { other: 'ssh:h' } } }, c => { c.pid = 'p1'; c.sess = null; })), false, '别的 pane 的绑定不影响本 pane');
+  /* 空 sid 同「身份读不到」 */
+  const emptySid = mkCtx({ state: { data: { remote_evidence: true } }, ctx: c => { c.api = { getScope: () => ({ sid: '', identity: '', workspacePath: '/w', remoteSessionId: '' }) }; } });
+  assert.equal(entryDisabled(emptySid), true, '空 sid + 有远端证据 → 禁用');
+  /* 身份明确为本地时不受远端证据影响（同窗其它 pane 是远端） */
+  const localPane = mkCtx({ state: { data: { remote_evidence: true } } });
+  assert.equal(entryDisabled(localPane), false, '身份明确为本地 → 可点');
+  /* 禁用态入口仍透传 remote（弹框显 remote_scope、零请求）；可点入口 remote=false */
+  const dis = noScope({ data: {} });
+  dis.statDetailActivate({ type: 'pointerdown', button: 0, target: { closest: sel => (sel === '[data-zu-detail]' ? { getAttribute: () => 'turn' } : null) }, stopPropagation() { }, preventDefault() { } });
+  assert.equal(dis.window.__zusageUsageDetail.opens[0][1].remote, true, '禁用态入口打开时 scope.remote=true');
+});
+
+test('R4-1 趋势 · 分布直跳链接：远端 pane 同步 aria-disabled；点击把 view 经 open 第 4 参透传', () => {
+  const mk = (getScope, data) => mkCtx({ state: { density: 'detail', data: data || {} }, ctx: c => { c.api = { getScope }; } });
+  const links = (tip) => tip.match(/data-zu-detailview="(trend|percentiles)"[^>]*/g) || [];
+  const local = tipOf(mk(() => ({ sid: 's1', identity: '', workspacePath: '/w', remoteSessionId: '' }), { remote_evidence: false }), baseData(), 'today');
+  assert.equal(links(local).length, 2, 'detail 档今日卡渲染两个链接');
+  assert.equal(links(local).some(l => /aria-disabled/.test(l)), false, '本地 pane 不禁用');
+  const remote = tipOf(mk(() => null, {}), baseData(), 'today');
+  assert.equal(links(remote).length, 2);
+  assert.ok(links(remote).every(l => /aria-disabled="true"/.test(l)), '远端 pane 两个链接都带禁用态');
+  /* 直跳 view 透传 */
+  const ctx = mk(() => ({ sid: 's1', identity: '', workspacePath: '/w', remoteSessionId: '' }), { remote_evidence: false });
+  tipOf(ctx, baseData(), 'today');
+  const th = { getAttribute: k => (k === 'data-zu-detail' ? 'today' : (k === 'data-zu-detailview' ? 'percentiles' : '')) };
+  ctx.statDetailActivate({ type: 'pointerdown', button: 0, target: { closest: sel => (sel === '[data-zu-detail]' ? th : null) }, stopPropagation() { }, preventDefault() { } });
+  assert.equal(ctx.window.__zusageUsageDetail.opens[0][3].view, 'percentiles', '第 4 参带 view=percentiles');
+  /* 源码锚：pane 根取当前实例的 SessionPane 根（tooltip 挂 body，沿父链找不到） */
+  const src07 = readOverlayPart('07-instance-render-and-tips.js');
+  const openSrc = src07.slice(src07.indexOf('function statDetailOpen('), src07.indexOf('var lastDetailId'));
+  assert.match(openSrc, /paneRoot: \(typeof subRowPaneRoot === "function" \? subRowPaneRoot\(\) : null\)/);
+  assert.equal(openSrc.indexOf('scope.view'), -1, '不再旁挂 scope.view');
 });

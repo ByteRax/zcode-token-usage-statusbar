@@ -294,7 +294,7 @@
         : st.k === "avg_tps" ? L("均速", "Avg speed") : L("费用", "Cost");
       return ttEsc(L("按 ", "by ") + col + (st.dir === "asc" ? " ↑" : " ↓"));
     }
-    /* ---------- v536 统计卡密度（specs/usage-detail-export-density.md §3.2）----------
+    /* ---------- v535 统计卡密度（specs/usage-detail-export-density.md §3.2）----------
      * 只改「拼哪些行/格与明细切片数」：compact 隐藏规模行/耗时行/范围说明行/输入输出副行
      * （statKpi sub）与构成条、占比条（调用点内联门控），明细切片 3；standard=现状；
      * detail=standard 全部 + 明细切片 8 + 输入副行增显缓存写入 + 规模行下「趋势 · 分布」
@@ -316,10 +316,11 @@
     function statTrendLinks(kind) {
       if (zuDensity() !== "detail" || kind === "turn") return "";
       if (typeof mobileMode !== "undefined" && mobileMode) return "";
+      var dis = statDetailRemoteNow() ? ' aria-disabled="true"' : "";   // 远端 pane：与「详情」入口同款禁用态（点击后弹框显 remote_scope，不偷查本地）
       return '<div class="zu-scale-note">' +
-        '<span role="button" tabindex="0" data-zu-detail="' + kind + '" data-zu-detailview="trend">' + ttEsc(L("趋势", "Trend")) + '</span>' +
+        '<span role="button" tabindex="0" data-zu-detail="' + kind + '" data-zu-detailview="trend"' + dis + '>' + ttEsc(L("趋势", "Trend")) + '</span>' +
         '<i class="zu-turn-sep">·</i>' +
-        '<span role="button" tabindex="0" data-zu-detail="' + kind + '" data-zu-detailview="percentiles">' + ttEsc(L("分布", "Distribution")) + '</span>' +
+        '<span role="button" tabindex="0" data-zu-detail="' + kind + '" data-zu-detailview="percentiles"' + dis + '>' + ttEsc(L("分布", "Distribution")) + '</span>' +
         '</div>';
     }
     /* ---------- v535 四卡「详情」入口（specs/usage-detail-center.md §1）----------
@@ -329,9 +330,23 @@
      * remote_scope（fail-closed 不偷查本地）；mobileMode 不渲染入口。 */
     function statDetailRemoteNow() {
       var raw = (typeof api !== "undefined" && api && typeof api.getScope === "function") ? api.getScope() : null;
-      if (!raw || typeof raw.sid !== "string" || !raw.sid) return false;
+      if (!raw || typeof raw.sid !== "string" || !raw.sid) return statDetailRemoteEvidence();   // 身份读不到：按统计链同款仲裁，不默认当本地
       if (raw.remoteSessionId && String(raw.remoteSessionId).trim()) return true;
       return !!(raw.identity && typeof REMOTE_IDENTITY_RE !== "undefined" && REMOTE_IDENTITY_RE.test(raw.identity));
+    }
+    /* 身份读不到时的远端仲裁（center 规格 §1.2「带工作区身份但不可判定 → 同远端」；与 00 分片 sessionFor 的
+     * 无桥回退、02 分片 zuKey 同门控）：只有本窗明确没有任何远端证据（快照 remote_evidence === false）、当前会话行
+     * 未标远端、泵没有把本 pane 绑定到远端，才按本地放行；否则 fail-closed 当远端——不然无桥远端窗格的
+     * 今日 / 项目 / 全部项目入口会偷查本地库（这三类 scope 的 sessionId 为空，主进程的远端拒绝对它们不生效）。 */
+    function statDetailRemoteEvidence() {
+      var d = (typeof state !== "undefined" && state && state.data) ? state.data : null;
+      if (!d || d.remote_evidence !== false) return true;
+      if (typeof sess !== "undefined" && sess && sess.remote) return true;
+      try {
+        var b = d.scope_bindings || {};
+        if (typeof pid !== "undefined" && pid && Object.prototype.hasOwnProperty.call(b, pid)) return true;
+      } catch (e) { return true; }
+      return false;
     }
     function statDetailBtn(kind) {
       if (typeof mobileMode !== "undefined" && mobileMode) return "";
@@ -348,6 +363,7 @@
       if (raw && typeof raw.sid === "string" && raw.sid) {
         scope.sessionId = raw.sid;
         if (raw.remoteSessionId && String(raw.remoteSessionId).trim()) scope.remoteSessionId = raw.remoteSessionId;
+        if (raw.identity) scope.identity = raw.identity;   // 只供弹框侧远端兜底判定，不进查询 scope
       }
       var remote = statDetailRemoteNow();
       if (kind === "project" && projTipScope === "all") kind = "all_projects";
@@ -360,9 +376,12 @@
       if (dd.sessionId) scope.sessionId = dd.sessionId;
       if (dd.turnEndedMs > 0) scope.turnEndedMs = Math.floor(dd.turnEndedMs);
       scope.remote = remote;
-      if (view) scope.view = view;   // 直跳视图提示（弹框 open 第 4 参消费；未消费时落 overview）
       var ud = (typeof window !== "undefined") ? window.__zusageUsageDetail : null;
-      if (ud && typeof ud.open === "function") ud.open(kind, scope, triggerEl);
+      if (ud && typeof ud.open === "function") {
+        /* 第 4 参：view = 直跳视图（trend / percentiles，由弹框白名单收窄）；paneRoot = 当前 pane 的 SessionPane 根
+         * （入口按钮在挂 body 的 tooltip 里，弹框沿父链找不到 pane 根，切会话失效观察器就挂不上） */
+        ud.open(kind, scope, triggerEl, { view: view, paneRoot: (typeof subRowPaneRoot === "function" ? subRowPaneRoot() : null) });
+      }
       if (typeof hideTip === "function") hideTip(true, "sub-pop");
     }
     var lastDetailId = "";
@@ -679,7 +698,7 @@
       /* v534：改走 statSorted（副本排序、按「数组引用+排序键」缓存，快照原数组不动）；
        * 上游 _all_projects_usage 仍按 total 降序给行，默认态与旧副本排序逐行一致 */
       var list = statSorted(src || "pj:all:proj", ap.projects || [], statProjName);
-      return expanded ? list : list.slice(0, zuDetailSlice(5));   // v536：compact 3 / detail 8
+      return expanded ? list : list.slice(0, zuDetailSlice(5));   // v535：compact 3 / detail 8
     }
     /* v534：三张明细表表头构建（html 渲染与排序点击原地重建共用同一产出） */
     function pjModelsHead(src) {
@@ -723,7 +742,7 @@
       statSortCtx[srcModels] = { list: (v.models || []), total: v.total };
       var fullList = statSorted(srcModels, v.models || [], statModelName);
       projTipList = fullList;
-      var shown = expanded ? fullList : fullList.slice(0, zuDetailSlice(6));   // v536：compact 3 / detail 8
+      var shown = expanded ? fullList : fullList.slice(0, zuDetailSlice(6));   // v535：compact 3 / detail 8
       var hasModels = fullList.length > 0;
       var hitPct = (v.input > 0 && isFinite(v.input)) ? Math.round((v.cache_read || 0) / v.input * 100) : -1;
       var showCost = !!state.cost;   // ⚙ 开关关：KPI 预估费用格与表头费用列不渲染
@@ -796,7 +815,7 @@
           statKpi(kpiIco("output") + L("输出", "Output"), ttEsc(fmt(v.output || 0)), turnVBkt(fmt(v.output || 0)),
             (v.reasoning > 0 ? ttEsc(L("含思考 ", "incl. ") + fmt(v.reasoning)) : ""), statCompBar(v.reasoning, v.output, "think")) +
         '</div>' +
-        /* 行二：请求规模（请求数/轮数/会话数均为聚合真值）；v536 compact 收起 */
+        /* 行二：请求规模（请求数/轮数/会话数均为聚合真值）；v535 compact 收起 */
         (zuDensity() === "compact" ? "" : '<div class="zu-turn-kpis zu-krow-scale">' +
           statKpi(kpiIco("requests") + L("请求次数", "Requests"), ttEsc(countFmt(v.requests || 0)), turnVBkt(countFmt(v.requests || 0))) +
           statKpi(kpiIco("turns") + L("请求轮数", "Turns"), ttEsc(countFmt(v.turns || 0)), turnVBkt(countFmt(v.turns || 0))) +
@@ -1158,7 +1177,7 @@
        * v412：值节点补 title 完整值兜底（缩字/降列后仍可能省略号截断，任何模式
        * 悬停可达完整值；标签剥除+实体还原后再 escAttr，避免双重转义）。
        * v534：第五参 bar=构成条 HTML（statCompBar 产出，§4；门控不成立为空串）。 */
-      if (zuDensity() === "compact") sub = "";   // v536：紧凑档隐藏输入/输出副行
+      if (zuDensity() === "compact") sub = "";   // v535：紧凑档隐藏输入/输出副行
       var plain = String(vHtml == null ? "" : vHtml).replace(/<[^>]*>/g, "")
         .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").trim();
       return '<div class="zu-stat-kpi"><div class="zu-stat-k">' + k + '</div><div class="zu-stat-v' + (extraCls ? " " + extraCls : "") + '"' +
