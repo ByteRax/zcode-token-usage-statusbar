@@ -101,8 +101,9 @@ test("usage-detail: unknown view suffix is ignored silently (no spawn, no reply,
   const env = runHandlers({});
   await env.call({ action: "usage-detail-trend", requestId: "u1", view: "trend", scope: { kind: "today" } });
   await env.call({ action: "usage-detail-", requestId: "u2", view: "", scope: { kind: "today" } });
-  assert.equal(env.spawns.length, 0, "后缀未命中不 spawn");
-  assert.deepEqual(env.deliveries, [], "后缀未命中不回执（与其它未知动作一致）");
+  await env.call({ action: "usage-detail-requestsX", requestId: "u3", view: "requestsX", scope: { kind: "today" } });
+  assert.equal(env.spawns.length, 0, "后缀未命中（含视图名垃圾后缀）不 spawn");
+  assert.deepEqual(env.deliveries, [], "后缀未命中不回执（与其它未知动作一致；堵变异 M1 前缀匹配）");
 });
 
 test("usage-detail: body.view missing or mismatched with the action suffix → bad_request (v2)", async () => {
@@ -188,6 +189,13 @@ test("usage-detail: payload over 4KB → bad_request without spawn (gate on usag
   await env.sandbox.usageDetailLocal({ requestId: "big" }, env.target, '{"view":"requests","pad":"' + "x".repeat(5000) + '"}', "local:session:s");
   assert.equal(env.spawns.length, 0);
   assert.deepEqual(env.deliveries.map(plain), [{ requestId: "big", result: BAD_REQUEST }]);
+  // 4KB 按 UTF-8 字节计（A09-F1）：1400 个三字节字符的 UTF-16 长度约 1420（<4096）但字节 4200（>4096），必须拒
+  const env2 = runHandlers({});
+  const cjkArg = '{"view":"requests","pad":"' + "水".repeat(1400) + '"}';
+  assert.ok(cjkArg.length < 4096 && Buffer.byteLength(cjkArg, "utf8") > 4096, "前置：字符数口径不超、字节口径超（防用例失效）");
+  await env2.sandbox.usageDetailLocal({ requestId: "bigcjk" }, env2.target, cjkArg, "local:session:s");
+  assert.equal(env2.spawns.length, 0);
+  assert.deepEqual(env2.deliveries.map(plain), [{ requestId: "bigcjk", result: BAD_REQUEST }]);
 });
 
 test("usage-detail: per-window cap 2 — the oldest in-flight query is killed, gets busy once, the rest are answered", { timeout: 10000 }, async () => {
@@ -197,7 +205,7 @@ test("usage-detail: per-window cap 2 — the oldest in-flight query is killed, g
   assert.deepEqual(env.spawns.map((s) => s.child.killed), [0, 0], "未到上限互不终止");
   void env.call({ action: "usage-detail-models", requestId: "c", view: "models", scope: { kind: "today" } });
   assert.equal(env.spawns.length, 3);
-  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.status, d.result.reason]), [["a", "unavailable", "busy"]], "最早的一条立刻回 busy");
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.status, d.result.reason]), [["a", "error", "busy"]], "最早的一条立刻回 busy（status:error，§7 可重试态）");
   assert.equal(env.spawns[0].child.killed, 1, "最早的一条被终止");
   assert.equal(env.inflightOf(7), 2, "窗内剩 2 条");
   env.spawns[0].child.emit("error", new Error("killed"));   // 被终止的那条之后报 error / close：都不再回第二次
@@ -227,7 +235,7 @@ test("usage-detail: 20s kill timer fires, kills the python, replies timeout once
   assert.deepEqual(slow.cleared, [slow.timers[0]], "结算即 clearTimeout（manualTimers 桩记录）");
   assert.equal(slow.unrefed.length, 1, "kill timer 必须 unref（防挂起事件循环）");
   await slow.settle();
-  assert.deepEqual(slow.deliveries.map(plain), [{ requestId: "t", result: { ok: false, status: "unavailable", reason: "timeout" } }]);
+  assert.deepEqual(slow.deliveries.map(plain), [{ requestId: "t", result: { ok: false, status: "error", reason: "timeout" } }], "timeout 归 status:error（§7）");
   slow.spawns[0].child.stdout.emit("data", Buffer.from(GOOD_ENV));
   slow.spawns[0].child.emit("close", 0);
   await slow.settle();
@@ -250,6 +258,7 @@ test("usage-detail: bad output / spawn error / too large / stderr drained are en
     await env.settle();
     assert.equal(env.deliveries.length, 1);
     assert.equal(env.deliveries[0].result.reason, c.reason, c.note || "");
+    assert.equal(env.deliveries[0].result.status, "error", "合成原因（bad_output/spawn_failed/too_large）一律 status:error（§7，A09-F2）");
     assert.equal(JSON.stringify(env.deliveries[0]).indexOf("secret") < 0 && JSON.stringify(env.deliveries[0]).indexOf("token=abc") < 0, true, "异常 / stderr 原文不进回包");
     assert.equal(env.inflightOf(7), 0);
   }
@@ -267,6 +276,26 @@ test("usage-detail: python unavailable envelope (ok:false) still gets requestId 
   assert.equal(r.requestId, "zusage-3-8");
   assert.equal(r.scopeKey, "local:project:/r");
   assert.equal(Object.prototype.hasOwnProperty.call(r, "epoch"), false);
+});
+
+test("usage-detail: duplicate requestId supersedes the older child — old killed + busy once, the new one completes (A09-F6)", async () => {
+  const env = runHandlers({});
+  void env.call({ action: "usage-detail-overview", requestId: "dup", view: "overview", scope: { kind: "today" } });
+  void env.call({ action: "usage-detail-overview", requestId: "dup", view: "overview", scope: { kind: "today" } });
+  assert.equal(env.spawns.length, 2, "新请求照常 spawn（取代而不是拒绝）");
+  assert.equal(env.spawns[0].child.killed, 1, "旧条目被终止，不再脱离监管");
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.status, d.result.reason]), [["dup", "error", "busy"]], "旧条目只回一次 busy");
+  assert.equal(env.inflightOf(7), 1, "在途表里只有新条目");
+  env.spawns[0].child.emit("close", 0);   // 旧子进程退出：superseded → 不再回第二次
+  await env.settle();
+  assert.equal(env.deliveries.length, 1, "旧条目 close 后不追加回执");
+  env.spawns[1].child.stdout.emit("data", Buffer.from(GOOD_ENV));
+  env.spawns[1].child.emit("close", 0);
+  await env.settle();
+  assert.equal(env.deliveries.length, 2, "新条目照常回包");
+  assert.equal(env.deliveries[1].requestId, "dup");
+  assert.equal(env.deliveries[1].result.ok, true);
+  assert.equal(env.inflightOf(7), 0);
 });
 
 test("usage-detail: spawn throwing leaves no window entry and does not disturb the in-flight query", { timeout: 10000 }, async () => {

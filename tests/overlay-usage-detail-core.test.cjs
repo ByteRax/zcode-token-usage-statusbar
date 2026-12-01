@@ -262,3 +262,58 @@ test('zuUdWarningText: all 7 enum codes mapped; unknown → generic; L picks lan
   assert.equal(ud(`zuUdWarningText('something_new', ${ZH})`, ctx), '有需要注意的提示', '未知枚举回通用文案');
   assert.equal(ud(`zuUdWarningText('something_new', ${EN})`, ctx), 'A notice is available');
 });
+
+test('zuUdUtf8Len + zuUdNormScope directory cap: UTF-8 bytes, same accounting as Buffer.byteLength (A09-F4)', () => {
+  const ctx = makeCtx();
+  assert.equal(call('zuUdUtf8Len', ['abc'], ctx), 3);
+  assert.equal(call('zuUdUtf8Len', ['水'], ctx), 3, 'CJK 3 字节');
+  assert.equal(call('zuUdUtf8Len', ['😀'], ctx), 4, '合法代理对 = 1 个 4 字节码点');
+  assert.equal(call('zuUdUtf8Len', ['\ud800'], ctx), 3, '孤立高代理按替换 3 字节（与 Buffer.byteLength 口径一致）');
+  // scope 帽 1024 UTF-8 字节：341×「水」=1023B 放行、342=1026B 拒——与主进程同口径，消灭「本地放行 / 主进程 bad_request」层级差
+  const ok = host(call('zuUdNormScope', [{ kind: 'project', directory: '水'.repeat(341) }], ctx));
+  assert.equal(ok.directory, '水'.repeat(341), '1023 字节放行');
+  assert.equal(call('zuUdNormScope', [{ kind: 'project', directory: '水'.repeat(342) }], ctx), null, '1026 字节拒');
+  assert.ok(call('zuUdNormScope', [{ kind: 'project', directory: 'a'.repeat(1024) }], ctx), '1024 ASCII 字节恰在界内');
+  assert.equal(call('zuUdNormScope', [{ kind: 'project', directory: 'a'.repeat(1025) }], ctx), null, '1025 字节拒');
+});
+
+test('zuUdValidateEnvelope: optional gen upgrades requestId match to full equality (A09-F5); short replies pass through (A04 §6-1); absent nextCursor ≡ null (A04 §6-2)', () => {
+  const ctx = makeCtx();
+  // gen 缺席：尾段匹配照旧（UI 路既有调用兼容——回包 requestId 尾段数字当 seq）
+  assert.equal(call('zuUdValidateEnvelope', [goodEnvelope(5, 'requests', 'k'), 5, 'requests', 'k'], ctx).ok, true);
+  // gen 在场：requestId 全等匹配
+  const envG = Object.assign(goodEnvelope(5, 'requests', 'k'), { requestId: 'zusage-9-5' });
+  assert.equal(call('zuUdValidateEnvelope', [envG, 5, 'requests', 'k', 9], ctx).ok, true, 'gen+seq 全等匹配');
+  assert.equal(call('zuUdValidateEnvelope', [goodEnvelope(5, 'requests', 'k'), 5, 'requests', 'k', 9], ctx).ok, false, 'gen 不匹配（旧代际同 seq 迟到回包）拒');
+  assert.equal(call('zuUdValidateEnvelope', [goodEnvelope(5, 'requests', 'k'), 5, 'requests', 'k', 5], ctx).ok, true, '同代际照常放行');
+  // 主进程合成短回执（{id, ok:false, status, reason}，无 v/requestId/items）：原样直通，保留 §7 枚举
+  assert.deepEqual(host(call('zuUdValidateEnvelope', [{ id: 'r1', ok: false, status: 'error', reason: 'busy' }, 5, 'requests', 'k'], ctx)),
+    { ok: false, reason: 'busy', status: 'error', data: null }, 'busy/timeout 等可重试原因不被压成 bad_output');
+  assert.deepEqual(host(call('zuUdValidateEnvelope', [{ ok: false, status: 'unavailable', reason: 'remote_scope' }, 5, 'requests', 'k'], ctx)),
+    { ok: false, reason: 'remote_scope', status: 'unavailable', data: null });
+  assert.deepEqual(host(call('zuUdValidateEnvelope', [{ ok: false, status: 'bad_request', reason: 'bad_request' }, 5, 'requests', 'k'], ctx)),
+    { ok: false, reason: 'bad_request', status: 'bad_request', data: null }, 'bad_request 短回执同样直通（status 不在五枚举但属 §7 主进程形态）');
+  // 伪短回执（status 枚举外 / ok:true / 带 v / 带 requestId）→ 走完整校验路径 → bad_output
+  for (const obj of [
+    { ok: false, status: 'weird', reason: 'busy' },
+    { ok: true, status: 'ready', reason: null },
+    { v: 1, ok: false, status: 'error', reason: 'internal' },
+    { ok: false, status: 'error', reason: 'busy', requestId: 'zusage-5-5' },
+  ]) {
+    assert.deepEqual(host(call('zuUdValidateEnvelope', [obj, 5, 'requests', 'k'], ctx)), { ok: false, reason: 'bad_output', data: null }, '完整路径: ' + JSON.stringify(obj));
+  }
+  // 修订 v2：empty 态省略 nextCursor——缺键视同 null；非法值仍拒
+  const noCur = goodEnvelope(5, 'requests', 'k');
+  delete noCur.nextCursor;
+  assert.equal(call('zuUdValidateEnvelope', [noCur, 5, 'requests', 'k'], ctx).ok, true, 'nextCursor 缺键放行');
+  assert.equal(call('zuUdValidateEnvelope', [Object.assign(goodEnvelope(5, 'requests', 'k'), { nextCursor: 5 }), 5, 'requests', 'k'], ctx).ok, false, 'nextCursor 非法值仍拒');
+});
+
+test('busy reason copy: 「已放弃」wording, never 「取消」 (spec v2: no cancel channel; A04 §6-3)', () => {
+  const ctx = makeCtx();
+  const zh = ud(`zuUdReasonText('busy', ${ZH})`, ctx);
+  const en = ud(`zuUdReasonText('busy', ${EN})`, ctx);
+  assert.equal(zh, '已放弃较早的查询（每窗最多 2 条在途）');
+  assert.equal(en, 'Earlier query dropped (max 2 in flight per window)');
+  assert.ok(zh.indexOf('取消') < 0 && en.toLowerCase().indexOf('cancel') < 0, '不得出现「取消 / cancelled」字样');
+});

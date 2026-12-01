@@ -12,6 +12,22 @@
   function zuUdIsObj(v) { return !!v && typeof v === "object" && !Array.isArray(v); }
   function zuUdIsFiniteNum(v) { return typeof v === "number" && isFinite(v); }
   function zuUdCleanText(v) { return typeof v === "string" ? v.replace(ZU_UD_CTRL_RE, "").trim() : ""; }
+  /* UTF-8 字节数（与主进程 Buffer.byteLength(s,"utf8") 同口径，A09-F4）：纯 JS 逐字符计数，
+   * 不依赖 TextEncoder / Buffer（core 顶层零副作用，页面与 VM 沙箱通用）。孤立代理按 3 字节计——
+   * Node 编码器对无效序列（含孤立代理）写 U+FFFD（3 字节），口径一致；合法代理对 = 1 个 4 字节码点。 */
+  function zuUdUtf8Len(s) {
+    var n = 0, c, d;
+    for (var i = 0; i < s.length; i++) {
+      c = s.charCodeAt(i);
+      if (c < 0x80) n += 1;
+      else if (c < 0x800) n += 2;
+      else if (c >= 0xd800 && c <= 0xdbff) {
+        d = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+        if (d >= 0xdc00 && d <= 0xdfff) { n += 4; i++; } else n += 3;
+      } else n += 3;
+    }
+    return n;
+  }
   function zuUdCapability(capFrame) {   // 能力帧带 usageDetail:true → true；缺标记 = 旧主进程（点击不发请求）
     return !!(zuUdIsObj(capFrame) && capFrame.usageDetail === true);
   }
@@ -45,7 +61,7 @@
     var sid = zuUdCleanText(scope.sessionId);
     if ((kind === "turn" || kind === "session") ? !ZU_UD_SID_RE.test(sid) : sid !== "") return null;
     var dir = zuUdCleanText(scope.directory);
-    if (dir ? kind !== "project" || dir.length > 512 : kind === "project") return null;
+    if (dir ? kind !== "project" || zuUdUtf8Len(dir) > 1024 : kind === "project") return null;   // 1024 UTF-8 字节，与主进程/规格 §10 同口径（A09-F4：512 字符帽对 CJK 过松，会主进程 bad_request 而本地放行）
     var pid = zuUdCleanText(scope.projectId);
     if (pid && (kind !== "project" || pid.length > 120)) return null;
     var out = { kind: kind };
@@ -86,14 +102,25 @@
       cursor: cursor == null ? null : cursor
     };
   }
-  /* 回包信封校验（usage-detail-query.md §6）：结构不符一律 {ok:false, reason:"bad_output"}；
-   * requestId 以 '-'+seq 结尾、view / scopeKey 相符——不匹配即视为旧回包或异源回包丢弃（center 规格 §2.3）。 */
-  function zuUdValidateEnvelope(obj, seq, view, scopeKey) {
+  /* 回包信封校验（usage-detail-query.md §6/§7 + 修订 v2）：结构不符一律 {ok:false, reason:"bad_output"}；
+   * requestId 绑定 seq；gen 在场时升级为 "zusage-<gen>-<seq>" 全等匹配（A09-F5：热重载换代后旧代际
+   * 同 seq 的迟到回包也拒），gen 缺席保持尾段匹配（兼容 UI 路既有调用）；view / scopeKey 相符——
+   * 不匹配即视为旧回包或异源回包丢弃（center 规格 §2.3）。
+   * 主进程合成短回执（{id, ok:false, status, reason}，无 v/requestId/items）原样直通（A04 §6-1）：
+   * 返回 {ok:false, reason, status, data:null} 保留 §7 枚举，不压成 bad_output 丢 busy/timeout 等可重试原因；
+   * status 不在枚举（含主进程 "bad_request"）或 reason 非字符串仍按 bad_output 拒。 */
+  function zuUdValidateEnvelope(obj, seq, view, scopeKey, gen) {
+    if (zuUdIsObj(obj) && obj.ok === false && obj.v === undefined && obj.requestId === undefined && obj.items === undefined
+        && (obj.status === "bad_request" || ZU_UD_STATUSES.indexOf(obj.status) >= 0) && typeof obj.reason === "string") {
+      return { ok: false, reason: obj.reason, status: obj.status, data: null };
+    }
     if (!zuUdIsObj(obj) || obj.v !== 1 || typeof obj.ok !== "boolean") return { ok: false, reason: "bad_output", data: null };
     if (ZU_UD_STATUSES.indexOf(obj.status) < 0) return { ok: false, reason: "bad_output", data: null };
-    if (typeof obj.requestId !== "string" || !zuUdIsFiniteNum(seq) || obj.requestId.slice(-("-" + seq).length) !== "-" + seq) return { ok: false, reason: "bad_output", data: null };
+    if (typeof obj.requestId !== "string" || !zuUdIsFiniteNum(seq)) return { ok: false, reason: "bad_output", data: null };
+    if (((zuUdIsFiniteNum(gen) && gen > 0) ? obj.requestId !== "zusage-" + gen + "-" + seq
+                                           : obj.requestId.slice(-("-" + seq).length) !== "-" + seq)) return { ok: false, reason: "bad_output", data: null };
     if (obj.view !== view || obj.scopeKey !== scopeKey) return { ok: false, reason: "bad_output", data: null };
-    if (!Array.isArray(obj.items) || !(obj.nextCursor === null || typeof obj.nextCursor === "string")) return { ok: false, reason: "bad_output", data: null };   // nextCursor 是不透明游标串（Python 侧结构 {tv,key,f,endMs,turnId}），这里只认字符串
+    if (!Array.isArray(obj.items) || !(obj.nextCursor === undefined || obj.nextCursor === null || typeof obj.nextCursor === "string")) return { ok: false, reason: "bad_output", data: null };   // nextCursor 是不透明游标串（Python 侧结构 {tv,key,f,endMs,turnId}），只认字符串；修订 v2 允许 empty 态省略键——缺键视同 null（A04 §6-2）
     if (!zuUdIsFiniteNum(obj.asOfMs)) return { ok: false, reason: "bad_output", data: null };
     if (obj.dataTimeRange != null && !(zuUdIsObj(obj.dataTimeRange) && zuUdIsFiniteNum(obj.dataTimeRange.fromMs) && zuUdIsFiniteNum(obj.dataTimeRange.toMs))) return { ok: false, reason: "bad_output", data: null };
     if (obj.coverage != null && !(zuUdIsObj(obj.coverage) && zuUdIsFiniteNum(obj.coverage.firstMs) && zuUdIsFiniteNum(obj.coverage.lastMs))) return { ok: false, reason: "bad_output", data: null };
@@ -158,7 +185,7 @@
     too_large: ["结果过大，已放弃", "Result too large; abandoned"],
     spawn_failed: ["无法启动本地查询进程", "Failed to start the local query process"],
     bad_output: ["查询返回了无法解析的结果", "The query returned an unparsable result"],
-    busy: ["已取消最早的旧查询（每窗最多 2 条在途）", "The oldest query was cancelled (max 2 in flight per window)"],
+    busy: ["已放弃较早的查询（每窗最多 2 条在途）", "Earlier query dropped (max 2 in flight per window)"],   // 修订 v2：无取消通道，不写「已取消」（A04 §6-3）
     internal: ["内部错误", "Internal error"]
   };
   function zuUdReasonText(reason, L) {
