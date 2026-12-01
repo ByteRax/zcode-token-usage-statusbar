@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const test = require('node:test');
-const { readOverlayPart, sliceOverlay, readOverlaySource } = require('./helpers/overlay-extract.cjs');
+const { readOverlayPart, sliceOverlay, readOverlaySource, unwrapTokens } = require('./helpers/overlay-extract.cjs');
 
 // v384 速度 Tooltip V3 视图层：04-speed-v3-view.js 全文 + 04-speed-v3-core.js 全文进 VM，
 // 存活符号切片取自 worktree 根 overlay.js（specs/speed-tooltip-v3.md §0：这些函数在 V3
@@ -778,7 +778,7 @@ test('v390 §14.2 dbar 轨道: 段 min-width:0/stretch 废除 2px 下限；8 模
   const widths = [...bar.matchAll(/width:([\d.]+)%/g)].map(m => parseFloat(m[1]));
   const wSum = widths.reduce((a, b) => a + b, 0);
   assert.ok(Math.abs(wSum - 100) < 0.01, '段宽和=100%（其他段按原始计数差），实得 ' + wSum);
-  assert.match(bar, /background:var\(--color-tooltip-tag-foreground,#a6a6a6\)/, '其他段=中性灰');
+  assert.match(bar && unwrapTokens(bar), /background:var\(--color-tooltip-tag-foreground,#a6a6a6\)/, '其他段=中性灰');   // Token 包装规范化
   assert.match(bar, /title="其他 2 个模型 · 2 次请求 · 13\.3%"/, '其他段 title=名 · 请求数 · 占比（计数差 15−13=2）');
   // aria 简化为概况（完整数据由下方表格承载）
   assert.match(dom, /zu-sv3-dbar" role="img" aria-label="模型分布：8 个模型，前 6 占 \d+%"/, 'dbar aria=概况+前 6 占比（v390 m1）');
@@ -1003,12 +1003,12 @@ test('v479 月历弹层: 12 宫格、选中 aria-pressed、当前月描边、界
   assert.match(stripStyle(cardHTML(ctx, anCross, selCur, { mpop: { open: true, y: 1999 } })), /zu-sv3-mpop-y">2025年</);
   assert.match(stripStyle(cardHTML(ctx, anCur, selCur, { mpop: { open: true, y: 2099 } })), /zu-sv3-mpop-y">2026年</);
   // 样式在场：胶囊/弹层/选中主色对/当前月描边/置灰，深浅两套
-  assert.match(html, /\.zu-sv3-root \.zu-sv3-mnav\{display:inline-flex;[^}]*border-radius:999px;background:var\(--color-hover,/);
+  assert.match(unwrapTokens(html), /\.zu-sv3-root \.zu-sv3-mnav\{display:inline-flex;[^}]*border-radius:999px;background:var\(--color-hover,/);   // Token 包装规范化
   assert.match(html, /\.zu-light \.zu-sv3-root \.zu-sv3-mnav\{/);
   assert.match(html, /\.zu-sv3-root \.zu-sv3-mpop\{position:absolute;right:13px;top:112px;z-index:6;width:252px;/);
-  assert.match(html, /\.zu-sv3-root \.zu-sv3-mpick\.on\{background:var\(--color-primary,[^}]*color:var\(--color-primary-foreground,/);
+  assert.match(unwrapTokens(html), /\.zu-sv3-root \.zu-sv3-mpick\.on\{background:var\(--color-primary,[^}]*color:var\(--color-primary-foreground,/);   // Token 包装规范化
   assert.match(html, /\.zu-light \.zu-sv3-root \.zu-sv3-mpick\.on\{/);
-  assert.match(html, /\.zu-sv3-root \.zu-sv3-mpick\.zu-sv3-mpick-cur:not\(\.on\)\{box-shadow:inset 0 0 0 1px var\(--color-border-hover,/);
+  assert.match(unwrapTokens(html), /\.zu-sv3-root \.zu-sv3-mpick\.zu-sv3-mpick-cur:not\(\.on\)\{box-shadow:inset 0 0 0 1px var\(--color-border-hover,/);   // Token 包装规范化
   assert.match(html, /\.zu-sv3-root \.zu-sv3-mbtn:disabled\{opacity:\.35;cursor:not-allowed\}/);
   assert.match(html, /\.zu-sv3-root \.zu-sv3-mpick:disabled\{opacity:\.35;cursor:not-allowed\}/);
 });

@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
+const { unwrapTokens } = require('./helpers/overlay-extract.cjs');   // Token 包装规范化
+const source = unwrapTokens(fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8'));   // Token 包装规范化：串断言仍按迁移前原文匹配
 
 /* v92 原生上下文按钮增强：整 IIFE 执行 + instances 接缝（同 overlay-lifecycle 模式）。
  * 夹具：输入卡片内 group/toolbar 工具行放 wrapper span > button[data-testid] > svg > 双 circle，
@@ -708,9 +709,41 @@ test('reset badge styles exist: font chain, three-band palette with light varian
   assert.match(source, /\.zu-ctxrst\.zu-rst-calm\{color:#3ecf8e\}/);
   assert.match(source, /\.zu-ctxrst\.zu-rst-mid\{color:#f5b944\}/);
   assert.match(source, /\.zu-ctxrst\.zu-rst-crit\{color:#ff6b57;animation:zupulse 1s ease-in-out infinite\}/);
-  assert.match(source, /\[data-zusage-light\] \.zu-ctxrst\.zu-rst-calm\{color:#0f9d6c\}/);
-  assert.match(source, /\[data-zusage-light\] \.zu-ctxrst\.zu-rst-mid\{color:#b6791a\}/);
-  assert.match(source, /\[data-zusage-light\] \.zu-ctxrst\.zu-rst-crit\{color:#d8482f\}/);
+  /* v517：浅色档两条路并认——祖先带标记（按钮内挂载的旧位）或徽标自带标记（迁出按钮后的现挂载位）。
+   * 只认祖先的那一版规则串断言一直是绿的，真机上却永不命中（徽标不在按钮内）。 */
+  assert.match(source, /\[data-zusage-light\] \.zu-ctxrst\.zu-rst-calm,\.zu-ctxrst\[data-zusage-light\]\.zu-rst-calm\{color:#0f9d6c\}/);
+  assert.match(source, /\[data-zusage-light\] \.zu-ctxrst\.zu-rst-mid,\.zu-ctxrst\[data-zusage-light\]\.zu-rst-mid\{color:#b6791a\}/);
+  assert.match(source, /\[data-zusage-light\] \.zu-ctxrst\.zu-rst-crit,\.zu-ctxrst\[data-zusage-light\]\.zu-rst-crit\{color:#d8482f\}/);
+});
+
+test('v517: reset badge carries its own light marker and follows the bar theme (light → dark → light)', () => {
+  /* 夹具 <html> 不带 .dark = 浅色。徽标挂在工具行、不在上下文按钮内，只认祖先标记的浅色规则够不着它——
+   * Windows 巡检 2026-12-01 真机实测：浅色主题下徽标一直是深色三色（#3ecf8e，2.0:1）。
+   * 标记随每次徽标同步打上 / 摘掉（同额度 / Git / 系统状态 chip）。 */
+  const h = harness(), ui = resetComposer(h);
+  h.inject(); h.boot(); h.tick();
+  const root = h.document.documentElement;
+  const push = (ctx) => h.window.__zusageUpdate(payloadWithResets(() => h.payload({ ctx }), { bigmodel: rstEntry(25 * 3600e3, 2) }));
+  push(63400);
+  assert.ok(rst(ui.btn), 'badge exists');
+  assert.equal(ui.btn.getAttribute('data-zusage-light'), '1', '浅色：按钮按既有链路带标记');
+  assert.equal(rst(ui.btn).getAttribute('data-zusage-light'), '1', '浅色：徽标自带标记');
+  /* 切深色：<html> 挂 .dark → 主题观察器只翻 bar 的 zu-light；徽标标记靠周期对账（enhanceCtxButton →
+   * syncResetBadge）摘掉，不依赖新数据推送——这条生产路径单独锁住 */
+  root.classList.add('dark');
+  h.mutate(root);
+  assert.equal(rst(ui.btn).getAttribute('data-zusage-light'), '1', '切深色瞬间：主题观察器只翻 bar 的 zu-light，徽标标记还在，等下一拍对账来摘');
+  h.tick();
+  assert.equal(rst(ui.btn).getAttribute('data-zusage-light'), null, '深色：仅周期对账（无数据推送）也摘掉徽标标记');
+  assert.equal(ui.btn.getAttribute('data-zusage-light'), null, '深色：按钮标记摘掉');
+  push(63401);
+  assert.equal(rst(ui.btn).getAttribute('data-zusage-light'), null, '深色：推送后徽标标记仍为空');
+  /* 切回浅色 */
+  root.classList.remove('dark');
+  h.mutate(root);
+  push(63402);
+  assert.equal(rst(ui.btn).getAttribute('data-zusage-light'), '1', '回浅色：徽标标记重新打上');
+  h.window.ctxBtnTest.instances()[0].dispose();
 });
 
 test('reset tooltip renders per-family per-card details with yyyy-MM-dd HH:mm times', () => {

@@ -61,6 +61,9 @@
     if (s && typeof s.restartNotice === "boolean") state.restartNotice = s.restartNotice;   // v159（issue #139）
     if (s && s.enginePatch && typeof s.enginePatch === "object") state.enginePatch = s.enginePatch;   // v179：⚙ 状态行与 hover 阈值行的数据源
     if (s && Array.isArray(s.quotaSources)) state.quotaSources = s.quotaSources;   // v95：chip 门控随主进程真值（heavy 对账点内生效）
+    /* 套餐额度消耗明细：能力标记 + 偏好真值随插件状态下发；缺标记 = 旧主进程没有 quota-detail-* 分支 */
+    state.quotaDetail = s && s.quotaDetail && typeof s.quotaDetail === "object" && s.quotaDetail.supported === true
+      ? s.quotaDetail : { supported: false };
     scanRateLines();
     instances.forEach(function (inst) { inst.syncUpdate(); });
   };
@@ -216,10 +219,10 @@
    * 实例销毁/重建的间隙会失去类样式。内联关键属性兜底（值与 .tip 类一致，含主题 var），
    * 类样式在位时两者相同、不冲突；display 由 show/hide 控制。 */
   rateTip.style.cssText =
-    "position:fixed;display:none;background:var(--color-tooltip,#171717);" +
-    "border:1px solid var(--color-border,transparent);border-radius:10px;padding:10px 14px;" +
+    "position:fixed;display:none;background:var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#171717));" +
+    "border:1px solid var(--zu-ui-c-border,var(--color-border,transparent));border-radius:10px;padding:10px 14px;" +
     "font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);" +
-    "font-size:calc(var(--ui-font-size,14px) - 1px);line-height:1.55;color:var(--color-tooltip-foreground,#fafafa);" +
+    "font-size:calc(var(--ui-font-size,14px) - 1px);line-height:1.55;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));" +
     "box-shadow:0 10px 28px rgba(0,0,0,.5),0 2px 6px rgba(0,0,0,.3);" +
     "white-space:normal;z-index:2147483646;max-width:520px;box-sizing:border-box";
   document.body.appendChild(rateTip);
@@ -230,11 +233,11 @@
     var row = function (label, text) {
       return '<div class="rt-row"><b>' + label + "</b><span>" + text + "</span></div>";
     };
-    return '<style>.zusage-rate-tip .rt-h{font-weight:600;color:var(--color-tooltip-foreground,#fafafa);margin:0 0 7px}' +
+    return '<style>.zusage-rate-tip .rt-h{font-weight:600;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));margin:0 0 7px}' +
       ".zusage-rate-tip .rt-row{display:flex;gap:10px;margin:3px 0}" +
-      ".zusage-rate-tip .rt-row b{flex:0 0 auto;min-width:78px;color:var(--color-tooltip-foreground,#fafafa);font-weight:600}" +
-      ".zusage-rate-tip .rt-row span{color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
-      '.zusage-rate-tip .rt-note{margin-top:8px;padding-top:7px;border-top:1px solid var(--color-border,transparent);color:var(--color-tooltip-tag-foreground,#a6a6a6)}</style>' +
+      ".zusage-rate-tip .rt-row b{flex:0 0 auto;min-width:78px;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));font-weight:600}" +
+      ".zusage-rate-tip .rt-row span{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
+      '.zusage-rate-tip .rt-note{margin-top:8px;padding-top:7px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,transparent));color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}</style>' +
       '<div class="rt-h">⚡ ' + L("本问速率 · 各数值含义", "Rate line · what each figure means") + "</div>" +
       row("token/s", L("本问各段加权平均：总输出 ÷ 总生成时长，工具等待不计入", "weighted average of all segments: total output ÷ total generation time, tool waits excluded")) +
       row(L("首字", "TTFT"), L("第一段从发出请求到首个 token 的等待", "wait from request to the first token of the first segment")) +
@@ -318,16 +321,14 @@
   }
     function quotaTipHTML(d) {
       var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
-      var row = function (label, text) { return '<div class="rt-row"><b>' + label + "</b><span>" + text + "</span></div>"; };
+      var row = function (label, text) { return zuRtRow(label, text); };
       /* v371：标题（套餐名/供应商名，远端可控）补 anywhere 断行——无空格长串曾撑破 520px 帽，
        * 同浮层数据行/qt-note 本就有 anywhere，唯标题漏配 */
-      var css = '<style>.zusage-quota-tip .qt-h{font-weight:600;color:var(--color-tooltip-foreground,#fafafa);margin:0 0 7px;overflow-wrap:anywhere}' +
-        ".zusage-quota-tip .rt-row{display:flex;gap:12px;margin:4px 0;align-items:flex-start}" +
-        ".zusage-quota-tip .rt-row b{flex:0 0 86px;min-width:0;color:var(--color-tooltip-tag-foreground,#a6a6a6);font-weight:500}" +
-        ".zusage-quota-tip .rt-row span{min-width:0;color:var(--color-tooltip-foreground,#fafafa);overflow-wrap:anywhere}" +
-        ".zusage-quota-tip .qt-cur{color:var(--color-tooltip-foreground,#fafafa);font-weight:600}" +
+      var css = '<style>.zusage-quota-tip .qt-h{font-weight:600;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));margin:0 0 7px;overflow-wrap:anywhere}' +
+        zuRtCss(".zusage-quota-tip", true) +
+        ".zusage-quota-tip .qt-cur{color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));font-weight:600}" +
         ".zusage-quota-tip .qt-warn{color:#f5b944}" +
-        '.zusage-quota-tip .qt-note{margin-top:8px;padding-top:7px;border-top:1px solid var(--color-popover-border,var(--color-border,transparent));color:var(--color-tooltip-tag-foreground,#a6a6a6);overflow-wrap:anywhere}</style>';
+        '.zusage-quota-tip .qt-note{margin-top:8px;padding-top:7px;border-top:1px solid var(--color-popover-border,var(--color-border,transparent));color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));overflow-wrap:anywhere}</style>';
     var rem = d.floating || state.quotaRemain === 1;
     if (d.mode.kind === "unavailable") {
       return css + '<div class="qt-h">' + esc(d.title) + '</div><div class="qt-note">' + esc(d.mode.aria) + "</div>";
@@ -1148,16 +1149,16 @@
     var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
     /* rst-row 独立类名：rstTip 与 quotaTip 共用 zusage-quota-tip 类，<style> 是全局作用域，
      * 复用 .rt-row 会与额度 tooltip 的两列布局互相覆盖（单行布局用户规格 2026-10-28）。 */
-    var out = '<style>.zusage-quota-tip .rst-row{margin:4px 0;color:var(--color-tooltip-foreground,#fafafa);overflow-wrap:anywhere}' +
+    var out = '<style>.zusage-quota-tip .rst-row{margin:4px 0;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));overflow-wrap:anywhere}' +
       ".zusage-quota-tip .rst-group{margin:6px 0 2px}" +
-      ".zusage-quota-tip .rst-group .rst-fam{color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
-      ".zusage-quota-tip .rst-row .rst-fam{color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
-      ".zusage-quota-tip .rst-row.rst-exp{color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+      ".zusage-quota-tip .rst-group .rst-fam{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
+      ".zusage-quota-tip .rst-row .rst-fam{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
+      ".zusage-quota-tip .rst-row.rst-exp{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
       /* 到期行按剩余时间档位着色（用户规格 2026-11-05）：色值同图例色点，>3 小时行维持默认色 */
       ".zusage-quota-tip .rst-row.zu-rst-mid{color:#f5b944}" +
       ".zusage-quota-tip .rst-row.zu-rst-crit{color:#ff6b57}" +
-      ".zusage-quota-tip .rst-h{font-weight:600;color:var(--color-tooltip-foreground,#fafafa);margin:0 0 7px}" +
-      ".zusage-quota-tip .rst-legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin:0 0 6px;color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+      ".zusage-quota-tip .rst-h{font-weight:600;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));margin:0 0 7px}" +
+      ".zusage-quota-tip .rst-legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin:0 0 6px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
       ".zusage-quota-tip .rst-lg{display:inline-flex;align-items:center;gap:5px}" +
       ".zusage-quota-tip .rst-dot{width:8px;height:8px;border-radius:50%;flex:0 0 auto}" +
       ".zusage-quota-tip .zu-rdot-calm{background:#3ecf8e}" +
@@ -1168,9 +1169,9 @@
       ".zusage-quota-tip.zu-light .zu-rdot-crit{background:#d8482f}" +
       ".zusage-quota-tip.zu-light .rst-row.zu-rst-mid{color:#b6791a}" +
       ".zusage-quota-tip.zu-light .rst-row.zu-rst-crit{color:#d8482f}" +
-      '.zusage-quota-tip .rst-note{margin-top:8px;padding-top:7px;border-top:1px solid var(--color-popover-border,var(--color-border,transparent));color:var(--color-tooltip-tag-foreground,#a6a6a6);overflow-wrap:anywhere}' +
-      ".zusage-quota-tip .rst-howto{margin-left:6px;background:none;border:1px solid var(--color-border,rgba(255,255,255,.14));border-radius:999px;color:inherit;font:inherit;font-size:.85em;line-height:1.5;padding:0 9px;cursor:pointer}" +
-      ".zusage-quota-tip .rst-howto:hover{color:var(--color-tooltip-foreground,#fafafa);border-color:var(--color-border-hover,rgba(255,255,255,.24))}</style>" +
+      '.zusage-quota-tip .rst-note{margin-top:8px;padding-top:7px;border-top:1px solid var(--color-popover-border,var(--color-border,transparent));color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));overflow-wrap:anywhere}' +
+      ".zusage-quota-tip .rst-howto{margin-left:6px;background:none;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:999px;color:inherit;font:inherit;font-size:.85em;line-height:1.5;padding:0 9px;cursor:pointer}" +
+      ".zusage-quota-tip .rst-howto:hover{color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));border-color:var(--zu-ui-c-border-hover,var(--color-border-hover,rgba(255,255,255,.24)))}</style>" +
       '<div class="rst-h">' + L("额度重置卡", "Quota reset cards") + "</div>";
     for (var i = 0; i < v.fams.length; i++) {
       var e = v.fams[i].entry;
@@ -1335,7 +1336,7 @@
     search: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>',
     gear: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
     empty: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 3v5h5"/><path d="M8 12h8"/></svg>',
-    layers: typeof zuIcon === "function" ? zuIcon("list", 14) : ""   /* v513 上下文标签图标走设计系统图标工厂（specs/ui-design-system.md §5）；旧代/切片环境缺工厂时不渲染图标 */
+    layers: typeof zuIcon === "function" ? zuIcon("list", 14) : ""   /* v518 上下文标签图标走设计系统图标工厂（specs/ui-design-system.md §5）；旧代/切片环境缺工厂时不渲染图标 */
   };
   /* 查看全部历史：套餐源 id → 显示名（与 model-puller.cjs PLAN_SOURCES 同源，避免表格里
    * 出现 account:bigmodel-start-plan 这类内部 id；非套餐 id 原样显示，不虚构名称） */
@@ -1351,7 +1352,7 @@
     name = String(name || "");
     return EH_PLAN_LABELS[name] || name;
   }
-  /* ---------- v513 上下文元数据标签（specs/prompt-enhance.md「会话上下文」）。
+  /* ---------- v518 上下文元数据标签（specs/prompt-enhance.md「会话上下文」）。
    * 记录可选 context 字段由 A05 主进程白名单清洗后落盘；本层只读白名单七字段
    * （mode/state/requestedTurns/actualTurns/messageCount/contextChars/truncated），
    * 多余键（如 raw/messages）即使被塞入也不读、不渲染、不透传。旧记录没有该字段；
@@ -1401,7 +1402,7 @@
       pair(L("是否裁剪", "Trimmed"), ehEsc(c.truncated ? L("是", "Yes") : L("否", "No")));
   }
   function enhanceHistoryAdd(record) {
-    /* v513：record 由调用方（09/11 分片）构造，context 形状清洗在主进程 addEnhanceHistory
+    /* v518：record 由调用方（09/11 分片）构造，context 形状清洗在主进程 addEnhanceHistory
      * 白名单；本函数原样透传、不新增任何正文字段，渲染面只经 ehCtxOf 读白名单七字段。 */
     pluginRequest("enhance-history-add", { record: record });
     ehCacheAt = 0;   // 失效：下次悬停拉取含新记录
@@ -1908,7 +1909,7 @@
       }
     };
     if (refetch || !ehFullCache) {
-      if (!ehFullCache) ehFull.innerHTML = '<div class="zu-eh-empty" style="padding:40px 16px;text-align:center;color:var(--color-foreground-subtle,#999)">' + L("正在读取历史…", "Loading history…") + '</div>';   // 首开占位，避免 IPC 往返前闪白
+      if (!ehFullCache) ehFull.innerHTML = '<div class="zu-eh-empty" style="padding:40px 16px;text-align:center;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999))">' + L("正在读取历史…", "Loading history…") + '</div>';   // 首开占位，避免 IPC 往返前闪白
       pluginRequest("enhance-history-list", { limit: 100 }, function (res) {
         if (res && res.ok && Array.isArray(res.records)) ehFullCache = res;
         build();
@@ -2049,7 +2050,9 @@
     var rate = (fx && typeof fx.rate === "number" && isFinite(fx.rate) && fx.rate > 0) ? fx.rate : 0;
     /* 牌价随汇率折 ¥ 显示（用户口径：气泡内货币一律人民币）；无有效汇率诚实降级 USD 原值 */
     function money(n) {
-      return rate > 0 ? "¥" + (n * rate).toFixed(2) : "$" + (Math.round(n * 10000) / 10000);
+      /* 牌价卡口径（rawUsdDollars，差异 7）：无 <¥0.01/<$0.01 门，$ 分支取 4 位舍入原值、
+       * 无 toFixed（"$0.001"、"$1"、"$123.456" 保留牌价精度）；无空值守卫（差异 6）原样保留。 */
+      return zuMoney(n, rate, { dp: 2, guard: "none", rawUsdDollars: true });
     }
     var unitTag = rate > 0
       ? L("（¥/百万 token，按实时汇率折算）", " (¥ per million tokens, converted at the live rate)")
@@ -2245,23 +2248,23 @@
   var CTX_BKD_CSS =
     "<style>" +
     ".zusage-ctx-bkd-tip .cb-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:7px}" +
-    ".zusage-ctx-bkd-tip .cb-title{font-weight:600;color:var(--color-tooltip-foreground,#fafafa)}" +
-    ".zusage-ctx-bkd-tip .cb-pct{font-variant-numeric:tabular-nums;color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+    ".zusage-ctx-bkd-tip .cb-title{font-weight:600;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa))}" +
+    ".zusage-ctx-bkd-tip .cb-pct{font-variant-numeric:tabular-nums;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
     ".zusage-ctx-bkd-tip .cb-metrics{display:grid;gap:3px;padding:6px 8px;border-radius:6px;background:rgba(255,255,255,.045);margin-bottom:8px;font-variant-numeric:tabular-nums}" +
     ".zusage-ctx-bkd-tip.zu-light .cb-metrics{background:rgba(0,0,0,.04)}" +
     ".zusage-ctx-bkd-tip .cb-mrow{display:flex;justify-content:space-between;gap:10px;font-size:calc(var(--ui-font-size,14px) - 2px)}" +
-    ".zusage-ctx-bkd-tip .cb-mk{color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
-    ".zusage-ctx-bkd-tip .cb-mv{color:var(--color-tooltip-foreground,#fafafa);text-align:right}" +
-    ".zusage-ctx-bkd-tip .cb-subh{font-weight:600;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--color-tooltip-foreground,#fafafa);margin:0 0 4px}" +
+    ".zusage-ctx-bkd-tip .cb-mk{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
+    ".zusage-ctx-bkd-tip .cb-mv{color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));text-align:right}" +
+    ".zusage-ctx-bkd-tip .cb-subh{font-weight:600;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));margin:0 0 4px}" +
     ".zusage-ctx-bkd-tip .cb-list{display:grid;gap:3px;margin-bottom:8px}" +
-    ".zusage-ctx-bkd-tip .cb-item{font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.45;color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
-    ".zusage-ctx-bkd-tip .cb-item b{color:var(--color-tooltip-foreground,#fafafa);font-weight:600;margin-right:4px}" +
+    ".zusage-ctx-bkd-tip .cb-item{font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.45;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
+    ".zusage-ctx-bkd-tip .cb-item b{color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));font-weight:600;margin-right:4px}" +
     ".zusage-ctx-bkd-tip .cb-paths{display:flex;flex-wrap:wrap;gap:4px 8px;margin-top:3px;padding-left:10px}" +
-    ".zusage-ctx-bkd-tip .cb-path{display:inline-flex;align-items:center;gap:3px;color:var(--color-brand,#57c7ff);cursor:pointer;text-decoration:underline;text-underline-offset:2px;word-break:break-all;font-size:calc(var(--ui-font-size,14px) - 2px)}.zusage-ctx-bkd-tip .cb-path:hover{opacity:.85}" +
+    ".zusage-ctx-bkd-tip .cb-path{display:inline-flex;align-items:center;gap:3px;color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));cursor:pointer;text-decoration:underline;text-underline-offset:2px;word-break:break-all;font-size:calc(var(--ui-font-size,14px) - 2px)}.zusage-ctx-bkd-tip .cb-path:hover{opacity:.85}" +
     ".zusage-ctx-bkd-tip .cb-tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px;padding-left:10px}" +
-    ".zusage-ctx-bkd-tip .cb-tag{display:inline-block;padding:1px 6px;border-radius:4px;background:rgba(255,255,255,.07);color:var(--color-tooltip-foreground,#fafafa);font-size:calc(var(--ui-font-size,14px) - 2.5px)}" +
+    ".zusage-ctx-bkd-tip .cb-tag{display:inline-block;padding:1px 6px;border-radius:4px;background:rgba(255,255,255,.07);color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));font-size:calc(var(--ui-font-size,14px) - 2.5px)}" +
     ".zusage-ctx-bkd-tip.zu-light .cb-tag{background:rgba(0,0,0,.06)}" +
-    ".zusage-ctx-bkd-tip .cb-adv{padding-top:6px;border-top:1px solid var(--color-border,rgba(255,255,255,.1));font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.45;color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+    ".zusage-ctx-bkd-tip .cb-adv{padding-top:6px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.1)));font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.45;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
     "</style>";
   function ctxBkdEsc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
   function ctxBkdAttr(s) { return ctxBkdEsc(s).replace(/"/g, "&quot;"); }
@@ -2728,7 +2731,7 @@
   /* v133 Git 计数缩写（用户规格 2026-10-28）：<1万原值；≥1万 中文（cnUnits 判定）万/亿、
    * 英文 k/M/B——k 门槛刻意抬到 1万（9999 内原值），与 token fmt() 的 K≥1000 不同；小写 k、
    * 至多两位小数去尾零、数字与单位紧邻。仓库个数与 aria 播报（gitChipAria）不缩写。 */
-  function unit2(x) { return x.toFixed(2).replace(/\.?0+$/, ""); }   // 与实例内 cnUnit 同规则：fmt..sec 源码切片被测试整段求值，不能跨作用域共用
+  function unit2(x) { return zuNumTrim2(x); }   // 与实例内 cnUnit 共用 00-ui-c 分片的 zuNumTrim2（原先因 fmt..sec 源码切片被测试整段求值而复制；切片测试须预拼该分片）
   function gitNum(n) {
     n = n | 0;
     if (n < 1e4) return String(n);
@@ -2741,17 +2744,17 @@
    * zu-gname=多仓行仓库名（可收缩断行，main 前景色 600 字重），zu-gconf=冲突红，
    * c-mod/c-unt=已跟踪变更/未跟踪（黄），c-warn=失败/过期/未知（黄），c-op=操作名（中性），
    * zu-git-rows=多仓逐仓列表滚动容器；data-zusage-light 切浅色语义档（showGitTip 随 chip 同步）。 */
-  var GIT_TIP_CSS = '<style>.zusage-git-tip .rt-h{font-weight:600;color:var(--color-tooltip-foreground,#e6e6e6);margin:0 0 7px}' +
+  var GIT_TIP_CSS = '<style>.zusage-git-tip .rt-h{font-weight:600;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#e6e6e6));margin:0 0 7px}' +
     ".zusage-git-tip .rt-row{display:flex;gap:10px;margin:3px 0;min-width:0}" +
-    ".zusage-git-tip .rt-row b{flex:0 0 auto;min-width:78px;color:var(--color-tooltip-foreground,#e6e6e6);font-weight:600}" +
-    ".zusage-git-tip .rt-row span{color:var(--color-tooltip-tag-foreground,#a6a6a6);word-break:break-all}" +
+    ".zusage-git-tip .rt-row b{flex:0 0 auto;min-width:78px;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#e6e6e6));font-weight:600}" +
+    ".zusage-git-tip .rt-row span{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));word-break:break-all}" +
     ".zusage-git-tip b.zu-gname{flex:0 1 auto;min-width:0;word-break:break-all;font-weight:600}" +
-    ".zusage-git-tip .zu-gbr{color:var(--color-tooltip-tag-foreground,#afafb2)}" +
+    ".zusage-git-tip .zu-gbr{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#afafb2))}" +
     ".zusage-git-tip .c-mod,.zusage-git-tip .c-unt,.zusage-git-tip .c-warn{color:#f0e6a0}" +
     ".zusage-git-tip .zu-gconf{color:#f09696}" +
-    ".zusage-git-tip .c-op{color:var(--color-tooltip-tag-foreground,#afafb2)}" +
+    ".zusage-git-tip .c-op{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#afafb2))}" +
     ".zusage-git-tip .zu-gsep{opacity:.6}" +
-    ".zusage-git-tip .zu-gdiv{color:var(--color-tooltip-tag-foreground,#afafb2);opacity:.85}" +
+    ".zusage-git-tip .zu-gdiv{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#afafb2));opacity:.85}" +
     ".zusage-git-tip .zu-git-rows{max-height:60vh;overflow-y:auto;overscroll-behavior:contain}" +
     /* v425 文件行三段式：类型图标（固定 16px 槽）+ 路径（可收缩断行）+ 行尾 ±N（镜像 chip
      * ins/del 配色，浅色档走 data-zusage-light 覆盖） */
@@ -2762,10 +2765,10 @@
     ".zusage-git-tip .zu-gf-del{color:#f09696}" +
     ".zusage-git-tip[data-zusage-light] .zu-gf-add{color:#2da587}" +
     ".zusage-git-tip[data-zusage-light] .zu-gf-del{color:#d20f39}" +
-    ".zusage-git-tip[data-zusage-light] .rt-h,.zusage-git-tip[data-zusage-light] .rt-row b,.zusage-git-tip[data-zusage-light] b.zu-gname{color:var(--color-tooltip-foreground,#2e3440)}" +
+    ".zusage-git-tip[data-zusage-light] .rt-h,.zusage-git-tip[data-zusage-light] .rt-row b,.zusage-git-tip[data-zusage-light] b.zu-gname{color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#2e3440))}" +
     ".zusage-git-tip[data-zusage-light] .c-mod,.zusage-git-tip[data-zusage-light] .c-unt,.zusage-git-tip[data-zusage-light] .c-warn{color:#946200}" +
     ".zusage-git-tip[data-zusage-light] .zu-gconf{color:#d20f39}" +
-    '.zusage-git-tip .rt-note{margin-top:8px;padding-top:7px;border-top:1px solid var(--color-border,transparent);color:var(--color-tooltip-tag-foreground,#afafb2)}</style>';
+    '.zusage-git-tip .rt-note{margin-top:8px;padding-top:7px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,transparent));color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#afafb2))}</style>';
   function gitTipHTML(view) {
     if (view.st.kind === "multi") return gitMultiTipHTML(view);
     var st = view.st, row = function (label, text) { return '<div class="rt-row"><b>' + label + "</b><span>" + text + "</span></div>"; };

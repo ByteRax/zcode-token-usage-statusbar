@@ -20,7 +20,7 @@
       return String(n);
     }
     function countFmt(n) { return fmt(n, true); }
-    function cnUnit(x) { return x.toFixed(2).replace(/\.?0+$/, ""); }   // 至多两位小数并去尾零：58.25万、142万、1亿（数字与单位不留空格：等宽字体下空格占满一格）
+    function cnUnit(x) { return zuNumTrim2(x); }   // 至多两位小数并去尾零：58.25万、142万、1亿（数字与单位不留空格：等宽字体下空格占满一格；实现委托 00-ui-c 分片 zuNumTrim2，切片测试须预拼该分片）
     function sec(ms) { return ms ? (ms / 1000).toFixed(1) + "s" : "–"; }
     /* v300：长时长换算（会话累计「会话总耗时」专用）——跨会话总生成时长可达小时级，
      * 裸秒数（12301.2s）既难读又会撑爆 1/3 列宽；<1min 显秒、<1h 显分钟、其余显小时 */
@@ -97,10 +97,9 @@
     }
     function fmtStartS(ms) {   // 时间范围行精确到秒：v166 会话累计/项目累计先行，v210 用户规格扩展到本轮/今日合计与速率 tooltip 最近一段（全部时间范围行统一到秒）
       if (!ms) return "?";
-      var d = new Date(ms);
-      function two(v) { return (v < 10 ? "0" : "") + v; }
-      return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()) +
-        " " + two(d.getHours()) + ":" + two(d.getMinutes()) + ":" + two(d.getSeconds());
+      /* 空值 "?" 与无效日期的 NaN 串呈现原样（差异 9）：Invalid Date 的逐位 getter 恒为 NaN，
+       * 迁移前输出恒为字面量 "NaN-NaN-NaN NaN:NaN:NaN"，这里显式落同一串。 */
+      return zuStampValid(ms) || "NaN-NaN-NaN NaN:NaN:NaN";
     }
     /* v222：速度卡「时间范围」行取值——主数字为会话均/桥态时取会话累计口径
      * （started→last_at，与会话累计 tooltip 同源同款）；「最近一段」回退态取段范围
@@ -293,12 +292,9 @@
       return (fx && typeof fx.rate === "number" && isFinite(fx.rate) && fx.rate > 0) ? fx.rate : 0;
     }
     function fmtMoney(usd) {
-      var rate = fxRate();
-      if (rate > 0) {
-        var v = usd * rate;
-        return (v > 0 && v < 0.01) ? "<¥0.01" : "¥" + v.toFixed(2);
-      }
-      return (usd > 0 && usd < 0.01) ? "<$0.01" : "$" + usd.toFixed(2);
+      /* 无空值守卫原样保留（差异 6）：调用方 costTipRow/costSuffix 先验 number+isFinite，
+       * 直喂 null/字符串仍走 zuMoney 算式、TypeError 面不变；<¥0.01/<$0.01 门在 zuMoney。 */
+      return zuMoney(usd, fxRate(), { dp: 2, guard: "none" });
     }
     /* 费用行：开关关/字段缺失（旧快照、远端旧版）都不渲染，不显假 0。
      * 手拼不走 ttRow——值区要嵌问号 icon（ttEsc 会转义标签）；v202.1 icon 悬停
@@ -605,12 +601,12 @@
           statTd1 + pjTd1 + '{display:block!important;max-width:none!important}' +
           statHide + '{display:none!important}' +
           pjHide + '{display:none!important}' +
-          S + ' td[data-l]::before{content:attr(data-l);flex:none!important;color:var(--color-tooltip-tag-foreground,#a6a6a6)!important;font-weight:400!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important}' +
+          S + ' td[data-l]::before{content:attr(data-l);flex:none!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;font-weight:400!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important}' +
           '.zusage-tip-root.zu-light ' + S + ' .zu-stat-table tbody tr,.zusage-tip-root.zu-light ' + S + ' table.zu-pj-table tbody tr{border-top-color:rgba(0,0,0,.08)!important}';
       }
       return '' +
         /* 模型明细行内副行（速度·费用）：构建时常驻 HTML，full/compact 隐藏、narrow 起显示 */
-        C + ' .zu-md-sub{display:none;font-size:calc(var(--ui-font-size,14px) - 3px)!important;font-weight:400!important;color:var(--color-tooltip-tag-foreground,#a6a6a6)!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;margin-top:1px!important;line-height:1.4!important}' +
+        C + ' .zu-md-sub{display:none;font-size:calc(var(--ui-font-size,14px) - 3px)!important;font-weight:400!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;margin-top:1px!important;line-height:1.4!important}' +
         /* narrow：行一改「总用量整行 + 输入/输出双列」；页脚区间整行换行 */
         N + ' .zu-krow-total{grid-template-columns:repeat(2,1fr)!important}' +
         N + ' .zu-krow-total .zu-stat-kpi:first-child{grid-column:1/-1!important}' +
@@ -668,7 +664,7 @@
            * .tbody 不再叠第二层（此前 9px 12px 叠加成 19/25 双层，与速度卡不一致） */
           '.zusage-tip-root:has(.zu-stat-tip--' + variant + ') .tbody{box-sizing:border-box!important;overflow-y:auto!important;scrollbar-gutter:auto!important;scrollbar-width:thin!important;padding:0!important}' +
       '.zusage-tip-root:has(.zu-stat-tip--' + variant + ') .tbody::-webkit-scrollbar{width:8px!important;height:8px!important}' +
-      '.zusage-tip-root:has(.zu-stat-tip--' + variant + ') .tbody::-webkit-scrollbar-thumb{background:var(--color-border,rgba(128,128,128,.45))!important;border-radius:4px!important}' +
+      '.zusage-tip-root:has(.zu-stat-tip--' + variant + ') .tbody::-webkit-scrollbar-thumb{background:var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.45)))!important;border-radius:4px!important}' +
           '' + '.zu-stat-tip--' + variant + '{box-sizing:border-box!important;display:flex!important;flex-direction:column!important;gap:3px!important;min-height:0!important}' +
           '' + '.zu-stat-tip--' + variant + ' .zu-stat-head{margin:0!important}' +
           '' + '.zu-stat-tip--' + variant + ' .zu-stat-title{font-size:calc(var(--ui-font-size,14px) + 3px)!important}' +
@@ -677,7 +673,7 @@
           /* 浅色主题：深色叠加（--color-popover 在宿主恰好等于 tip 本底，不能用变量） */
           '.zusage-tip-root.zu-light:has(.zu-stat-tip--' + variant + ') .zu-turn-kpis,.zusage-tip-root:has(.zu-stat-tip--' + variant + '.zu-light) .zu-turn-kpis{background:rgba(0,0,0,.045)!important}' +
           '' + '.zu-stat-tip--' + variant + ' .zu-turn-kpis .zu-stat-kpi + .zu-stat-kpi{border-left:1px solid var(--color-popover-border,rgba(255,255,255,.12))!important;padding-left:10px!important}' +
-          '' + '.zu-stat-tip--' + variant + ' .zu-stat-kpi .zu-stat-k{display:flex!important;align-items:baseline!important;flex-wrap:wrap!important;gap:0 6px!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important;font-weight:400!important;color:var(--color-tooltip-tag-foreground,#a6a6a6)!important;margin-bottom:2px!important}' +
+          '' + '.zu-stat-tip--' + variant + ' .zu-stat-kpi .zu-stat-k{display:flex!important;align-items:baseline!important;flex-wrap:wrap!important;gap:0 6px!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important;font-weight:400!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;margin-bottom:2px!important}' +
           '' + '.zu-stat-tip--' + variant + ' .zu-stat-k .zu-kpi-label{white-space:nowrap!important;flex:none!important}' +
       '' + '.zu-stat-tip--' + variant + ' .zu-stat-k .hit{font-size:calc(var(--ui-font-size,14px) - 3px)!important;font-weight:600!important;color:#4ade80!important;white-space:nowrap!important}' +
       '' + '.zu-stat-tip--' + variant + ' .zu-stat-k .tip-fxq{align-self:center!important;vertical-align:initial!important;margin-left:4px!important}' +
@@ -693,7 +689,7 @@
           '' + '.zu-stat-tip--' + variant + ' .zu-stat-dsub{font-size:calc(var(--ui-font-size,14px) - 4px)!important;margin-top:1px!important}' +
           '' + '.zu-stat-tip--' + variant + ' .zu-pj-mhead{margin:0!important}' +
           '' + '.zu-stat-tip--' + variant + ' .zu-pj-mtitle{font-size:calc(var(--ui-font-size,14px) + 1px)!important}' +
-          '' + '.zu-stat-tip--' + variant + ' .zu-pj-morder{display:block!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:var(--color-tooltip-tag-foreground,#a6a6a6)!important}' +
+          '' + '.zu-stat-tip--' + variant + ' .zu-pj-morder{display:block!important;font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important}' +
           '.zu-turn-sep{font-style:normal!important;opacity:.6!important;margin:0 3px!important}' +
           '' + '.zu-stat-tip--' + variant + ' .zu-turn-models .zu-stat-table{margin:0!important}' +
           (variant === "tools" ? "" : '.zu-stat-tip--' + variant + ' .zu-turn-models .zu-stat-table th:first-child,.zu-stat-tip--' + variant + ' .zu-turn-models .zu-stat-table td:first-child{max-width:100px!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important}') +
@@ -704,7 +700,7 @@
            * 经典亮灰立体滚动条（约 17px）挤占表格；新 Chromium 设 scrollbar-width 后忽略
            * webkit 伪元素，双写无冲突 */
           '' + '.zu-stat-tip--' + variant + ' .zu-turn-models::-webkit-scrollbar{width:8px!important;height:8px!important}' +
-          '' + '.zu-stat-tip--' + variant + ' .zu-turn-models::-webkit-scrollbar-thumb{background:var(--color-border,rgba(128,128,128,.45))!important;border-radius:4px!important}' +
+          '' + '.zu-stat-tip--' + variant + ' .zu-turn-models::-webkit-scrollbar-thumb{background:var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.45)))!important;border-radius:4px!important}' +
           '' + '.zu-stat-tip--' + variant + ' .zu-stat-time{margin-top:auto!important;padding-top:5px!important;border-top:1px solid var(--color-popover-border,rgba(255,255,255,.12))!important;font-size:calc(var(--ui-font-size,14px) - 4px)!important}' +
           '' + '.zu-stat-tip--' + variant + ' .zu-stat-time span{font-variant-numeric:tabular-nums!important}' +
           /* v301.1 图标规则三卡共享：flex baseline 标签行内图标 align-self:center
@@ -724,9 +720,9 @@
               '.zu-stat-tip--tools .zu-stat-table{table-layout:fixed!important;width:100%!important}' +
               '.zu-stat-tip--tools .zu-stat-table th:first-child,.zu-stat-tip--tools .zu-stat-table td:first-child{width:43%!important}' +
               '.zu-stat-tip--tools .zu-stat-table td.zu-pj-mname{overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;max-width:none!important}' +
-              '.zu-stat-tip--tools .zu-stat-table thead th{position:sticky!important;top:0!important;background:var(--color-tooltip,#171717)!important;z-index:1!important}' +
-              '.zu-stat-tip--tools .zu-stat-table tbody tr:hover{background:var(--color-hover,rgba(255,255,255,.05))!important}' +
-              '.zusage-tip-root.zu-light:has(.zu-stat-tip--tools) .zu-stat-table thead th{background:var(--color-tooltip,#f7f7f7)!important}'
+              '.zu-stat-tip--tools .zu-stat-table thead th{position:sticky!important;top:0!important;background:var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#171717))!important;z-index:1!important}' +
+              '.zu-stat-tip--tools .zu-stat-table tbody tr:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.05)))!important}' +
+              '.zusage-tip-root.zu-light:has(.zu-stat-tip--tools) .zu-stat-table thead th{background:var(--zu-ui-c-tooltip-bg,var(--color-tooltip,#f7f7f7))!important}'
             : "") +
           (variant === "project"
             ? /* v303 项目卡专属：旧分区 margin 交给 flex gap；模型表为 840px 宽卡设计，

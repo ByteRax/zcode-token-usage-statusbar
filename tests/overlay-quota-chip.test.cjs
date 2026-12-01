@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
+const { unwrapTokens } = require('./helpers/overlay-extract.cjs');   // Token 包装规范化
+const source = unwrapTokens(fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8'));   // Token 包装规范化：串断言仍按迁移前原文匹配
 const { harness, Element } = require('./helpers/quota-chip-harness.cjs');
 
 
@@ -431,6 +432,36 @@ test('session without any request history falls back to the account-level provid
   // 会话自己的最新请求是自定义 provider：优先于回退，隐藏
   h.window.__zusageUpdate(h.payload({ provider: 'new-provider-4', quota: QUOTA_OK }));
   assert.equal(h.chipOf(ui.wrap), undefined, 'session-level custom provider wins over fallback');
+});
+
+test('stats outage: a shell frame carrying quota still mounts the chip (quota re-push without a stats snapshot)', () => {
+  // 统计链一帧未成功时主进程改用空壳帧补推额度（specs/quota-independent-of-stats.md）。供应商取 pane 里的
+  // 宿主模型标记，不依赖 recent[]。空壳只在主进程没有成功快照时出现，所以界面此前同样一帧统计都没有：
+  // 条面零值不变，只多出额度。
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main', { live: true, provider: 'account:zai-individual-coding-plan', model: 'GLM-5.4' });
+  h.inject(); h.boot(); h.tick();
+  const shell = () => ({ recent: [], session: {}, last_turn: {}, today: {}, remote_evidence: false });
+  const entry = Object.assign({}, QUOTA_OK, { status: 'ok', tier: 'experimental' });
+  const zai = { active: 'zai', byProvider: {}, sources: { zai: entry } };
+  assert.ok(h.window.quotaTest.state().data === null, 'no frame yet');
+  h.window.__zusageUpdate(shell());
+  assert.ok(!h.chipOf(ui.wrap), 'shell without quota keeps the chip hidden (old gate unchanged)');
+  h.window.__zusageUpdate(Object.assign(shell(), { quota: zai }));
+  const chip = h.chipOf(ui.wrap);
+  assert.ok(chip, 'shell + quota mounts the chip from the pane marker provider');
+  assert.match(chip.innerHTML, /5时<\/span> 26%/);
+  // 额度刷新（主进程再推一帧空壳 + quota）：chip 原地跟随，不丢
+  h.window.__zusageUpdate(Object.assign(shell(), { quota: { active: 'zai', byProvider: {}, sources: { zai: Object.assign({}, entry, { windows: { fiveHour: { percent: 73, resetsAt: null, details: [] }, weekly: null } }) } } }));
+  assert.match(h.chipOf(ui.wrap).innerHTML, /5时<\/span> 73%/);
+  // 统计失败通告帧（specs/stats-query-failure-visibility.md）同样带额度：失败徽标由渲染端另一处负责，这里只验 chip 不被摘掉
+  h.window.__zusageUpdate(Object.assign(shell(), { stats_error: { message: 'boom', at: NOW }, quota: zai }));
+  assert.match(h.chipOf(ui.wrap).innerHTML, /5时<\/span> 26%/, 'the failure notice carries quota: the chip stays');
+  assert.equal(h.window.quotaTest.state().data.stats_error.message, 'boom');
+  // 统计恢复：成功帧整体覆盖，chip 仍在，共享数据换成这一帧
+  h.window.__zusageUpdate(h.payload({ provider: 'account:zai-individual-coding-plan', quota: zai }));
+  assert.match(h.chipOf(ui.wrap).innerHTML, /5时<\/span> 26%/);
+  assert.equal(h.window.quotaTest.state().data.recent.length, 1, 'the recovered stats frame replaces the shell as shared data');
+  assert.equal(h.window.quotaTest.state().data.stats_error, undefined, 'the recovered frame carries no failure notice');
 });
 
 test('stage-3 protocol {active, sources}: chip reads the active source entry; flat fallback kept', () => {

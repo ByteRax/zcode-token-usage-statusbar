@@ -384,7 +384,7 @@
       var otherN = Math.max(0, totalN - topN);
       var otherW = totalN > 0 ? otherN / totalN : 0;
       var otherPct = spd3PctTxt(otherW), otherCnt = shareSorted.length - TOP_SEGS;
-      bar += '<i style="background:var(--color-tooltip-tag-foreground,#a6a6a6);width:' + (otherW * 100) +
+      bar += '<i style="background:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));width:' + (otherW * 100) +
         '%" title="' + spdEsc(SPD_L(
           "其他 " + otherCnt + " 个模型 · " + spdNum(otherN) + " 次请求 · " + otherPct,
           "Other " + otherCnt + " models · " + spdNum(otherN) + " requests · " + otherPct)) + '"></i>';
@@ -536,9 +536,9 @@
       ".zu-sv3-root{position:relative;display:flex;flex-direction:column;box-sizing:border-box;" +
         "width:min(920px,calc(100vw - 60px));max-width:100%;" +
         "font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);" +
-        "color:var(--color-foreground,#e9edf4)}" +
+        "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
       ".zu-sv3-root,.zu-sv3-root *{box-sizing:border-box}" +
-      ".zu-light .zu-sv3-root{color:var(--color-foreground,#1c212b)}" +
+      ".zu-light .zu-sv3-root{color:var(--zu-ui-c-text,var(--color-foreground,#1c212b))}" +
       /* ---- 头部：标题居左，范围/时间双 Tab 组整体靠右（V2 .zu-sv-head 视觉契约） ---- */
       ".zu-sv3-root .zu-sv-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;margin-bottom:10px}" +
       ".zu-sv3-root .zu-sv-title{display:inline-flex;align-items:center;gap:6px;font-weight:700;" +
@@ -549,68 +549,68 @@
        * 实测偏上 0.5px，去掉后与标题文字中心线重合）；覆盖旧摘要卡 .tps-cfg 的边框/内边距/margin-left:auto */
       ".zu-sv3-root .zu-sv-title .zu-sv-cfg{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;" +
         "width:26px;height:26px;margin-left:2px;padding:0;border:0;border-radius:.5rem;background:transparent;" +
-        "color:var(--color-foreground-subtle,#a1a1a1);cursor:pointer}" +
+        "color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));cursor:pointer}" +
       ".zu-sv3-root .zu-sv-title .zu-sv-cfg>svg{width:var(--ui-font-size,14px);height:var(--ui-font-size,14px);display:block}" +
       ".zu-sv3-root .zu-sv-title .zu-sv-cfg:hover,.zu-sv3-root .zu-sv-title .zu-sv-cfg:focus-visible{" +
-        "color:var(--color-foreground,#e9edf4);background:var(--color-hover,rgba(255,255,255,.07));outline:none}" +
+        "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));outline:none}" +
       ".zu-sv3-root .zu-sv-filter{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-left:auto;justify-content:flex-end}" +
-      ".zu-sv3-root .zu-sv-flabel{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-tooltip-tag-foreground,#a6a6a6);flex:0 0 auto}" +
+      ".zu-sv3-root .zu-sv-flabel{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));flex:0 0 auto}" +
       ".zu-sv3-root .zu-sv-time{display:flex;align-items:center;gap:6px;margin-left:14px}" +
       ".zu-sv3-root .zu-sv-tabs{display:flex;flex:0 1 auto;flex-wrap:wrap;gap:2px;padding:2px;border-radius:9px;" +
         "background:rgba(255,255,255,.045);border:1px solid var(--color-popover-border,rgba(255,255,255,.1))}" +
       ".zu-light .zu-sv3-root .zu-sv-tabs{background:rgba(0,0,0,.04)}" +
-      ".zu-sv3-root .zu-sv-tab{appearance:none;border:0;background:transparent;color:var(--color-tooltip-tag-foreground,#a6a6a6);" +
+      ".zu-sv3-root .zu-sv-tab{appearance:none;border:0;background:transparent;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));" +
         "font-family:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.4;font-weight:600;padding:6px 10px;" +
         "border-radius:7px;cursor:pointer;white-space:nowrap}" +
-      ".zu-sv3-root .zu-sv-tab:hover{color:var(--color-foreground,#e9edf4);background:rgba(255,255,255,.06)}" +
+      ".zu-sv3-root .zu-sv-tab:hover{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:rgba(255,255,255,.06)}" +
       ".zu-light .zu-sv3-root .zu-sv-tab:hover{background:rgba(0,0,0,.05)}" +
-      ".zu-sv3-root .zu-sv-tab.on{background:rgba(255,255,255,.07);color:var(--color-foreground,#e9edf4);" +
+      ".zu-sv3-root .zu-sv-tab.on{background:rgba(255,255,255,.07);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));" +
         "box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}" +
-      ".zu-light .zu-sv3-root .zu-sv-tab.on{background:rgba(0,0,0,.06);color:var(--color-foreground,#1c212b);" +
+      ".zu-light .zu-sv3-root .zu-sv-tab.on{background:rgba(0,0,0,.06);color:var(--zu-ui-c-text,var(--color-foreground,#1c212b));" +
         "box-shadow:inset 0 0 0 1px rgba(15,23,42,.08)}" +
       ".zu-sv3-root .zu-sv-tab.on:hover{background:rgba(255,255,255,.09)}" +
       ".zu-light .zu-sv3-root .zu-sv-tab.on:hover{background:rgba(0,0,0,.07)}" +
-      ".zu-sv3-root .zu-sv-tab:focus-visible{outline:2px solid var(--color-brand,#a3cfff);outline-offset:1px}" +
+      ".zu-sv3-root .zu-sv-tab:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
       /* ---- 筛选条：漏斗+标签入口 | chips | 计数。§12.4 恒单行：fbar/chips 双层
        * nowrap（chips 内部换行会撑出第二行），chips 区 flex:1 1 auto + overflow:hidden
        * 视觉收纳（常驻预算 3 枚 + +N，超出裁切不换行），计数 flex:0 0 auto ---- */
       ".zu-sv3-root .zu-sv3-fbar{display:flex;align-items:center;flex-wrap:nowrap;gap:6px;padding:5px 10px;margin-bottom:10px;" +
         "border:1px solid var(--color-popover-border,rgba(255,255,255,.1));border-radius:9px;background:rgba(255,255,255,.03)}" +
       ".zu-light .zu-sv3-root .zu-sv3-fbar{background:rgba(0,0,0,.03);border-color:rgba(15,23,42,.1)}" +
-      ".zu-sv3-root .zu-sv3-fico{display:inline-flex;flex:0 0 auto;opacity:.75;color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+      ".zu-sv3-root .zu-sv3-fico{display:inline-flex;flex:0 0 auto;opacity:.75;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
       /* §14.1：「模型筛选」标签为真 button（弹出层入口，data-sv3-fopen）——button-reset
        * 后保留原文字样式，hover 反馈 + 焦点环 */
       ".zu-sv3-root .zu-sv3-flabel{appearance:none;border:0;background:transparent;font-family:inherit;" +
-        "margin:0;padding:0;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-tooltip-tag-foreground,#a6a6a6);" +
+        "margin:0;padding:0;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));" +
         "flex:0 0 auto;cursor:pointer;white-space:nowrap}" +
-      ".zu-sv3-root .zu-sv3-flabel:hover{color:var(--color-foreground,#e9edf4)}" +
-      ".zu-sv3-root .zu-sv3-flabel:focus-visible{outline:2px solid var(--color-brand,#a3cfff);outline-offset:1px}" +
+      ".zu-sv3-root .zu-sv3-flabel:hover{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
+      ".zu-sv3-root .zu-sv3-flabel:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
       ".zu-sv3-root .zu-sv3-chips{display:flex;flex:1 1 auto;flex-wrap:nowrap;gap:4px;min-width:0;overflow:hidden}" +
       ".zu-sv3-root .zu-sv3-chip{appearance:none;border:1px solid var(--color-popover-border,rgba(255,255,255,.12));" +
-        "background:transparent;color:var(--color-tooltip-tag-foreground,#a6a6a6);display:inline-flex;align-items:center;gap:5px;" +
+        "background:transparent;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));display:inline-flex;align-items:center;gap:5px;" +
         "font-family:inherit;font-size:calc(var(--ui-font-size,14px) - 3px);line-height:1.3;padding:3px 9px;border-radius:999px;" +
         "cursor:pointer;max-width:170px;white-space:nowrap}" +
-      ".zu-sv3-root .zu-sv3-chip:hover{color:var(--color-foreground,#e9edf4);background:rgba(255,255,255,.05)}" +
+      ".zu-sv3-root .zu-sv3-chip:hover{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:rgba(255,255,255,.05)}" +
       ".zu-light .zu-sv3-root .zu-sv3-chip:hover{background:rgba(0,0,0,.04)}" +
-      ".zu-sv3-root .zu-sv3-chip.on{color:var(--color-foreground,#e9edf4);background:rgba(255,255,255,.07);" +
+      ".zu-sv3-root .zu-sv3-chip.on{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:rgba(255,255,255,.07);" +
         "box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)}" +
       ".zu-light .zu-sv3-root .zu-sv3-chip.on{background:rgba(0,0,0,.06);box-shadow:inset 0 0 0 1px rgba(15,23,42,.1)}" +
-      ".zu-sv3-root .zu-sv3-chip:focus-visible{outline:2px solid var(--color-brand,#a3cfff);outline-offset:1px}" +
+      ".zu-sv3-root .zu-sv3-chip:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
       ".zu-sv3-root .zu-sv3-dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:0 0 auto}" +
       ".zu-sv3-root .zu-sv3-chip-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
       ".zu-sv3-root .zu-sv3-chip-miss{font-style:normal;font-size:calc(var(--ui-font-size,14px) - 4px);" +
-        "color:var(--color-tooltip-tag-foreground,#a6a6a6);opacity:.85;flex:0 0 auto}" +
+        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));opacity:.85;flex:0 0 auto}" +
       ".zu-sv3-root .zu-sv3-chip-empty{border-style:dashed;opacity:.8}" +
       /* §14.1：+N 为真 button（弹出层入口，data-sv3-fopen）——button-reset + hover 反馈 */
       ".zu-sv3-root .zu-sv3-chip-more{appearance:none;border:0;background:transparent;font-family:inherit;" +
         "display:inline-flex;align-items:center;font-size:calc(var(--ui-font-size,14px) - 3px);" +
-        "color:var(--color-tooltip-tag-foreground,#a6a6a6);padding:3px 6px;border-radius:6px;" +
+        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));padding:3px 6px;border-radius:6px;" +
         "flex:0 0 auto;font-variant-numeric:tabular-nums;cursor:pointer}" +
-      ".zu-sv3-root .zu-sv3-chip-more:hover{color:var(--color-foreground,#e9edf4);background:rgba(255,255,255,.06)}" +
+      ".zu-sv3-root .zu-sv3-chip-more:hover{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:rgba(255,255,255,.06)}" +
       ".zu-light .zu-sv3-root .zu-sv3-chip-more:hover{background:rgba(0,0,0,.05)}" +
-      ".zu-sv3-root .zu-sv3-chip-more:focus-visible{outline:2px solid var(--color-brand,#a3cfff);outline-offset:1px}" +
+      ".zu-sv3-root .zu-sv3-chip-more:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
       ".zu-sv3-root .zu-sv3-fcount{margin-left:auto;font-size:calc(var(--ui-font-size,14px) - 3px);" +
-        "color:var(--color-tooltip-tag-foreground,#a6a6a6);font-variant-numeric:tabular-nums;flex:0 0 auto;white-space:nowrap}" +
+        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-variant-numeric:tabular-nums;flex:0 0 auto;white-space:nowrap}" +
       /* ---- 主区：左卡 250px 固定 + 右图表自适应（≤760px 视口左卡收 220px） ---- */
       ".zu-sv3-root .zu-sv3-main{display:flex;gap:12px;align-items:stretch;flex:1;min-height:0}" +
       /* §13.5：padding-bottom 12px（原 10px）——stats 恢复 Footer 贴底后卡底仍保呼吸 */
@@ -629,21 +629,21 @@
       ".zu-sv3-chart .zu-sc-title{font-weight:600;font-size:calc(var(--ui-font-size,14px) + 2px);line-height:1.3;" +
         "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
       ".zu-sv3-chart .zu-sc-unit{margin-left:9px;background:rgba(255,255,255,.05);border-radius:5px;padding:2px 7px;" +
-        "font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--color-tooltip-tag-foreground,#a6a6a6);flex:0 0 auto}" +
+        "font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));flex:0 0 auto}" +
       ".zu-light .zu-sv3-chart .zu-sc-unit{background:rgba(0,0,0,.05)}" +
       ".zu-sv3-chart .zu-sv-legend-btn{appearance:none;border:0;background:transparent;" +
-        "color:var(--color-tooltip-tag-foreground,#a6a6a6);width:26px;height:26px;padding:0;margin-left:4px;border-radius:7px;" +
+        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));width:26px;height:26px;padding:0;margin-left:4px;border-radius:7px;" +
         "display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:0 0 auto;align-self:center}" +
       ".zu-sv3-chart .zu-sv-legend-btn svg{width:18px;height:18px}" +
       ".zu-sv3-chart .zu-sv-legend-btn:hover,.zu-sv3-chart .zu-sv-legend-btn:focus-visible{" +
-        "color:var(--color-foreground,#e9edf4);background:rgba(255,255,255,.06)}" +
+        "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:rgba(255,255,255,.06)}" +
       ".zu-light .zu-sv3-chart .zu-sv-legend-btn:hover,.zu-light .zu-sv3-chart .zu-sv-legend-btn:focus-visible{" +
         "background:rgba(0,0,0,.05)}" +
-      ".zu-sv3-chart .zu-sv-legend-btn:focus-visible{outline:2px solid var(--color-brand,#a3cfff);outline-offset:1px}" +
-      ".zu-sv3-chart .zu-sc-sub{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-tooltip-tag-foreground,#a6a6a6);flex:0 0 auto}" +
+      ".zu-sv3-chart .zu-sv-legend-btn:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
+      ".zu-sv3-chart .zu-sc-sub{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));flex:0 0 auto}" +
       ".zu-sv3-chart .zu-sv-range{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;max-width:60%;margin-left:auto;" +
         "font-variant-numeric:tabular-nums;font-size:calc(var(--ui-font-size,14px) - 3px);" +
-        "color:var(--color-tooltip-tag-foreground,#a6a6a6);white-space:nowrap}" +
+        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));white-space:nowrap}" +
       ".zu-sv3-chart .zu-sv-range svg{width:13px;height:13px;flex:0 0 auto;opacity:.75}" +
       ".zu-sv3-chart .zu-sv-range span{overflow:hidden;text-overflow:ellipsis}" +
       /* ---- v479 月份导航胶囊（spec §28.4）：皮肤参照宿主 EndDatePicker/TimeOfDayPicker
@@ -652,55 +652,55 @@
          出现，margin-left:auto 接管原区间 chip 的右对齐位；高度 26px 与档位说明按钮同高，
          图表头行高不变 ---- */
       ".zu-sv3-root .zu-sv3-mnav{display:inline-flex;align-items:center;gap:2px;flex:0 0 auto;margin-left:auto;" +
-        "padding:1px 2px;border-radius:999px;background:var(--color-hover,rgba(255,255,255,.06));transition:background .12s}" +
-      ".zu-light .zu-sv3-root .zu-sv3-mnav{background:var(--color-hover,rgba(0,0,0,.06))}" +
+        "padding:1px 2px;border-radius:999px;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)));transition:background .12s}" +
+      ".zu-light .zu-sv3-root .zu-sv3-mnav{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(0,0,0,.06)))}" +
       ".zu-sv3-root .zu-sv3-mnav:hover{background:var(--color-selected,rgba(255,255,255,.09))}" +
       ".zu-light .zu-sv3-root .zu-sv3-mnav:hover{background:var(--color-selected,rgba(0,0,0,.08))}" +
-      ".zu-sv3-root .zu-sv3-mbtn{appearance:none;border:0;background:transparent;color:var(--color-foreground,#e9edf4);" +
+      ".zu-sv3-root .zu-sv3-mbtn{appearance:none;border:0;background:transparent;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));" +
         "width:24px;height:24px;padding:0;margin:0;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;" +
         "cursor:pointer;flex:0 0 auto;transition:background .12s,opacity .12s}" +
       ".zu-sv3-root .zu-sv3-mbtn svg{width:16px;height:16px}" +
-      ".zu-sv3-root .zu-sv3-mbtn:hover:not(:disabled){background:var(--color-menu-hover,rgba(255,255,255,.08))}" +
-      ".zu-light .zu-sv3-root .zu-sv3-mbtn:hover:not(:disabled){background:var(--color-menu-hover,rgba(0,0,0,.07))}" +
+      ".zu-sv3-root .zu-sv3-mbtn:hover:not(:disabled){background:var(--zu-ui-c-surface-active,var(--color-menu-hover,rgba(255,255,255,.08)))}" +
+      ".zu-light .zu-sv3-root .zu-sv3-mbtn:hover:not(:disabled){background:var(--zu-ui-c-surface-active,var(--color-menu-hover,rgba(0,0,0,.07)))}" +
       ".zu-sv3-root .zu-sv3-mbtn:disabled{opacity:.35;cursor:not-allowed}" +
-      ".zu-sv3-root .zu-sv3-mlabel{appearance:none;border:0;background:transparent;color:var(--color-foreground,#e9edf4);" +
+      ".zu-sv3-root .zu-sv3-mlabel{appearance:none;border:0;background:transparent;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));" +
         "font-family:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:20px;padding:0 5px;margin:0;" +
         "border-radius:999px;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer}" +
-      ".zu-sv3-root .zu-sv3-mlabel:hover{background:var(--color-menu-hover,rgba(255,255,255,.08))}" +
-      ".zu-light .zu-sv3-root .zu-sv3-mlabel:hover{background:var(--color-menu-hover,rgba(0,0,0,.07))}" +
+      ".zu-sv3-root .zu-sv3-mlabel:hover{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,rgba(255,255,255,.08)))}" +
+      ".zu-light .zu-sv3-root .zu-sv3-mlabel:hover{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,rgba(0,0,0,.07)))}" +
       ".zu-sv3-root .zu-sv3-mbtn:focus-visible,.zu-sv3-root .zu-sv3-mlabel:focus-visible," +
-        ".zu-sv3-root .zu-sv3-mpick:focus-visible{outline:2px solid var(--color-brand,#a3cfff);outline-offset:1px}" +
+        ".zu-sv3-root .zu-sv3-mpick:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
       /* ---- v479 月历弹层（spec §28.4）：卡内 absolute，表面同筛选弹出层；锚定胶囊正下方
          （top/right 由打开入口 spd3MonthAnchor 写入 ctx.mpop 后内联覆写，CSS 默认值只是
          兜底）；年份头 + 4×3 月份格。选中月=宿主主色对，当前月未选中=内描边 ---- */
       ".zu-sv3-root .zu-sv3-mpop{position:absolute;right:13px;top:112px;z-index:6;width:252px;max-width:calc(100% - 16px);" +
         "box-sizing:border-box;padding:10px;border-radius:12px;border:1px solid var(--color-popover-border,rgba(255,255,255,.16));" +
-        "background:var(--color-popover,#1c212b);box-shadow:0 8px 28px rgba(0,0,0,.35)}" +
-      ".zu-light .zu-sv3-root .zu-sv3-mpop{background:var(--color-popover,#ffffff);border-color:rgba(15,23,42,.16);" +
+        "background:var(--zu-ui-c-surface-alt,var(--color-popover,#1c212b));box-shadow:0 8px 28px rgba(0,0,0,.35)}" +
+      ".zu-light .zu-sv3-root .zu-sv3-mpop{background:var(--zu-ui-c-surface-alt,var(--color-popover,#ffffff));border-color:rgba(15,23,42,.16);" +
         "box-shadow:0 8px 28px rgba(15,23,42,.18)}" +
       ".zu-sv3-root .zu-sv3-mpop-head{display:flex;align-items:center;justify-content:space-between;height:28px;margin-bottom:8px}" +
-      ".zu-sv3-root .zu-sv3-mpop-y{font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:500;color:var(--color-foreground,#e9edf4)}" +
+      ".zu-sv3-root .zu-sv3-mpop-y{font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:500;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
       ".zu-sv3-root .zu-sv3-mpop-nav{display:inline-flex;align-items:center;gap:2px}" +
       ".zu-sv3-root .zu-sv3-mpop-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}" +
-      ".zu-sv3-root .zu-sv3-mpick{appearance:none;border:0;background:transparent;color:var(--color-foreground,#e9edf4);" +
+      ".zu-sv3-root .zu-sv3-mpick{appearance:none;border:0;background:transparent;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));" +
         "font-family:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);font-variant-numeric:tabular-nums;" +
         "height:34px;padding:0;margin:0;border-radius:8px;cursor:pointer;transition:background .12s,opacity .12s}" +
-      ".zu-sv3-root .zu-sv3-mpick:hover:not(:disabled){background:var(--color-menu-hover,rgba(255,255,255,.08))}" +
-      ".zu-light .zu-sv3-root .zu-sv3-mpick:hover:not(:disabled){background:var(--color-menu-hover,rgba(0,0,0,.06))}" +
-      ".zu-sv3-root .zu-sv3-mpick.on{background:var(--color-primary,#e9edf4);color:var(--color-primary-foreground,#1c212b)}" +
-      ".zu-light .zu-sv3-root .zu-sv3-mpick.on{background:var(--color-primary,#1c212b);color:var(--color-primary-foreground,#ffffff)}" +
-      ".zu-sv3-root .zu-sv3-mpick.zu-sv3-mpick-cur:not(.on){box-shadow:inset 0 0 0 1px var(--color-border-hover,rgba(255,255,255,.24))}" +
-      ".zu-light .zu-sv3-root .zu-sv3-mpick.zu-sv3-mpick-cur:not(.on){box-shadow:inset 0 0 0 1px var(--color-border-hover,rgba(15,23,42,.24))}" +
+      ".zu-sv3-root .zu-sv3-mpick:hover:not(:disabled){background:var(--zu-ui-c-surface-active,var(--color-menu-hover,rgba(255,255,255,.08)))}" +
+      ".zu-light .zu-sv3-root .zu-sv3-mpick:hover:not(:disabled){background:var(--zu-ui-c-surface-active,var(--color-menu-hover,rgba(0,0,0,.06)))}" +
+      ".zu-sv3-root .zu-sv3-mpick.on{background:var(--zu-ui-c-primary,var(--color-primary,#e9edf4));color:var(--zu-ui-c-on-primary,var(--color-primary-foreground,#1c212b))}" +
+      ".zu-light .zu-sv3-root .zu-sv3-mpick.on{background:var(--zu-ui-c-primary,var(--color-primary,#1c212b));color:var(--zu-ui-c-on-primary,var(--color-primary-foreground,#ffffff))}" +
+      ".zu-sv3-root .zu-sv3-mpick.zu-sv3-mpick-cur:not(.on){box-shadow:inset 0 0 0 1px var(--zu-ui-c-border-hover,var(--color-border-hover,rgba(255,255,255,.24)))}" +
+      ".zu-light .zu-sv3-root .zu-sv3-mpick.zu-sv3-mpick-cur:not(.on){box-shadow:inset 0 0 0 1px var(--zu-ui-c-border-hover,var(--color-border-hover,rgba(15,23,42,.24)))}" +
       ".zu-sv3-root .zu-sv3-mpick:disabled{opacity:.35;cursor:not-allowed}" +
       /* ---- 左卡内部 ---- */
       ".zu-sv3-root .zu-sv3-title-row{display:flex;align-items:center;gap:6px;min-width:0}" +
       ".zu-sv3-root .zu-sv3-ltitle{font-weight:600;font-size:calc(var(--ui-font-size,14px) - 1px);" +
-        "color:var(--color-foreground,#e9edf4);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+        "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
       ".zu-sv3-root .zu-sv3-main-num{margin-top:8px;font-variant-numeric:tabular-nums;" +
         "font-size:calc(var(--ui-font-size,14px) + 22px);font-weight:700;line-height:1.1;white-space:nowrap}" +
       ".zu-sv3-root .zu-sv3-main-num .zu-sv3-unit{font-size:calc(var(--ui-font-size,14px) + 4px);font-weight:600;" +
-        "color:var(--color-tooltip-tag-foreground,#a6a6a6);margin-left:4px}" +
-      ".zu-sv3-root .zu-sv3-main-num .dim{color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));margin-left:4px}" +
+      ".zu-sv3-root .zu-sv3-main-num .dim{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
       ".zu-sv3-root .zu-sv3-band{display:inline-block;margin-top:8px;font-size:calc(var(--ui-font-size,14px) - 3px);" +
         "border:1px solid var(--color-popover-border,rgba(255,255,255,.16));border-radius:999px;padding:2px 10px;" +
         "white-space:nowrap;align-self:flex-start}" +
@@ -712,10 +712,10 @@
       ".zu-sv3-root .zu-sv3-count>span{white-space:nowrap}" +
       /* §11.3：selMissing 非空时计数行下的无有效记录提示（整行小字） */
       ".zu-sv3-root .zu-sv3-count-miss{flex:1 1 100%;font-style:normal;font-weight:400;" +
-        "font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+        "font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
       ".zu-sv3-root .zu-sv3-kv{display:flex;align-items:baseline;justify-content:space-between;gap:8px;" +
         "font-size:calc(var(--ui-font-size,14px) - 2px);margin-top:6px;min-width:0}" +
-      ".zu-sv3-root .zu-sv3-kv i{font-style:normal;color:var(--color-tooltip-tag-foreground,#a6a6a6);flex:0 0 auto}" +
+      ".zu-sv3-root .zu-sv3-kv i{font-style:normal;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));flex:0 0 auto}" +
       ".zu-sv3-root .zu-sv3-kv b{font-weight:600;font-variant-numeric:tabular-nums;min-width:0;overflow:hidden;" +
         "text-overflow:ellipsis;white-space:nowrap;text-align:right}" +
       /* v391 §15.1：「本期统计」组标题（.zu-sv3-cov-h）随字段删除整链退役 */
@@ -724,7 +724,7 @@
        * ≤2px；dbar 的 4px 圆角端头是视觉内收（≤4px 感知差）而非几何错位；dwrap 展开
        * 出纵向滚动条时表内容随宿主滚动条形态内缩，同非容器错位。 */
       ".zu-sv3-root .zu-sv3-dist-h{margin-top:10px;font-size:calc(var(--ui-font-size,14px) - 3px);" +
-        "color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
       /* §14.2 dbar 轨道契约（PRD §5.3）：轨道恒 8px 圆角条，段宽=真实 share、Σ段宽
        * 恒 100%——min-width 下限废除（§14 诊断③：多极小段时 Σ宽>100% 触发 flex 收缩
        * 致比例失真），overflow:hidden 只兜底亚像素取整；cursor:default 表明非交互，
@@ -745,16 +745,16 @@
        * v398 §21：scrollbar-gutter:stable 恒定预留滚动条槽位——无滚动条（模型少）时仍留
        * 6px 空白，表格右缘距卡片边框恒 4+6=10px，不随有无滚动条贴边/跳动。 */
       ".zu-sv3-root .zu-sv3-dwrap{max-height:150px;overflow-y:auto;margin:6px -8px 0 0;min-height:0;" +
-        "scrollbar-width:thin;scrollbar-color:var(--color-border,rgba(128,128,128,.45)) transparent;" +
+        "scrollbar-width:thin;scrollbar-color:var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.45))) transparent;" +
         "scrollbar-gutter:stable}" +
       ".zu-sv3-root .zu-sv3-dwrap::-webkit-scrollbar{width:6px}" +
-      ".zu-sv3-root .zu-sv3-dwrap::-webkit-scrollbar-thumb{background:var(--color-border,rgba(128,128,128,.45));border-radius:3px}" +
+      ".zu-sv3-root .zu-sv3-dwrap::-webkit-scrollbar-thumb{background:var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.45)));border-radius:3px}" +
       ".zu-sv3-root .zu-sv3-dwrap::-webkit-scrollbar-track{background:transparent}" +
       ".zu-sv3-root .zu-sv3-dtab{font-size:calc(var(--ui-font-size,14px) - 3px);font-variant-numeric:tabular-nums}" +
       ".zu-sv3-root .zu-sv3-drow{display:grid;grid-template-columns:minmax(0,1fr) 64px 44px;" +
         "align-items:center;min-height:24px}" +
       ".zu-sv3-root .zu-sv3-dtab.zu-sv3-dtab-noms .zu-sv3-drow{grid-template-columns:minmax(0,1fr) 44px}" +
-      ".zu-sv3-root .zu-sv3-dhead{font-weight:400;color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+      ".zu-sv3-root .zu-sv3-dhead{font-weight:400;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
       ".zu-sv3-root .zu-sv3-dcell{min-width:0;overflow:hidden;text-align:left}" +
       ".zu-sv3-root .zu-sv3-dnum{text-align:right;white-space:nowrap}" +
       ".zu-sv3-root .zu-sv3-dname{display:flex;align-items:center;gap:6px}" +
@@ -771,60 +771,60 @@
       ".zu-light .zu-sv3-root .zu-sv3-stats{border-color:rgba(15,23,42,.1)}" +
       ".zu-sv3-root .zu-sv3-stat{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:2px}" +
       ".zu-sv3-root .zu-sv3-stat i{font-style:normal;font-size:calc(var(--ui-font-size,14px) - 3px);" +
-        "color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
       ".zu-sv3-root .zu-sv3-stat b{font-weight:600;font-variant-numeric:tabular-nums;" +
         "font-size:calc(var(--ui-font-size,14px) + 2px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
       ".zu-sv3-root .zu-sv3-notice{margin-top:8px;font-size:calc(var(--ui-font-size,14px) - 3px);" +
-        "color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
       /* ---- §11.4 图表区空态：占满图表卡余高居中，标题+原因行+动作按钮 ---- */
       ".zu-sv3-root .zu-sv3-empty-wrap{flex:1 1 auto;min-height:160px;display:flex;align-items:center;justify-content:center}" +
       ".zu-sv3-root .zu-sv3-empty{text-align:center;max-width:420px;padding:12px}" +
       ".zu-sv3-root .zu-sv3-empty-t{font-weight:600;font-size:calc(var(--ui-font-size,14px) + 2px)}" +
       ".zu-sv3-root .zu-sv3-empty-r{margin-top:6px;font-size:calc(var(--ui-font-size,14px) - 2px);" +
-        "color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
       ".zu-sv3-root .zu-sv3-empty-acts{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:12px}" +
       ".zu-sv3-root .zu-sv3-act{appearance:none;border:1px solid var(--color-popover-border,rgba(255,255,255,.16));" +
-        "background:transparent;color:var(--color-brand,#a3cfff);font-family:inherit;" +
+        "background:transparent;color:var(--zu-ui-c-accent,var(--color-brand,#a3cfff));font-family:inherit;" +
         "font-size:calc(var(--ui-font-size,14px) - 2px);padding:4px 12px;border-radius:999px;cursor:pointer;white-space:nowrap}" +
-      ".zu-sv3-root .zu-sv3-act:hover{color:var(--color-foreground,#e9edf4);background:rgba(255,255,255,.06)}" +
+      ".zu-sv3-root .zu-sv3-act:hover{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:rgba(255,255,255,.06)}" +
       ".zu-light .zu-sv3-root .zu-sv3-act:hover{background:rgba(0,0,0,.05)}" +
-      ".zu-sv3-root .zu-sv3-act:focus-visible{outline:2px solid var(--color-brand,#a3cfff);outline-offset:1px}" +
+      ".zu-sv3-root .zu-sv3-act:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
       /* ---- 筛选弹出层（§14.1）：锚定筛选栏正下方——默认 top:87px（头部 ~45 + fbar
        * 单行 ~34 + 8px 间距）；实际 top 由打开入口按 fbar 实测底缘写入 pop.top
        * （spd3CardHTML 内联覆写，字号缩放安全）；右缘对齐 right:10px、宽 340px；
        * 卡高 ≥320 恒容纳，无翻转逻辑；bottom:10px 废除 ---- */
       ".zu-sv3-root .zu-sv3-fpop{position:absolute;right:10px;top:87px;z-index:6;width:340px;max-width:calc(100% - 20px);" +
         "max-height:320px;display:flex;flex-direction:column;padding:8px;border-radius:10px;" +
-        "border:1px solid var(--color-popover-border,rgba(255,255,255,.16));background:var(--color-popover,#1c212b);" +
+        "border:1px solid var(--color-popover-border,rgba(255,255,255,.16));background:var(--zu-ui-c-surface-alt,var(--color-popover,#1c212b));" +
         "box-shadow:0 8px 28px rgba(0,0,0,.35)}" +
-      ".zu-light .zu-sv3-root .zu-sv3-fpop{background:var(--color-popover,#ffffff);border-color:rgba(15,23,42,.16);" +
+      ".zu-light .zu-sv3-root .zu-sv3-fpop{background:var(--zu-ui-c-surface-alt,var(--color-popover,#ffffff));border-color:rgba(15,23,42,.16);" +
         "box-shadow:0 8px 28px rgba(15,23,42,.18)}" +
       ".zu-sv3-root .zu-sv3-fpop-input{width:100%;appearance:none;border:1px solid var(--color-popover-border,rgba(255,255,255,.16));" +
-        "background:rgba(255,255,255,.05);color:var(--color-foreground,#e9edf4);font-family:inherit;" +
+        "background:rgba(255,255,255,.05);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-family:inherit;" +
         "font-size:calc(var(--ui-font-size,14px) - 2px);border-radius:7px;padding:5px 8px;flex:0 0 auto}" +
       ".zu-light .zu-sv3-root .zu-sv3-fpop-input{background:rgba(0,0,0,.04)}" +
-      ".zu-sv3-root .zu-sv3-fpop-input:focus-visible{outline:2px solid var(--color-brand,#a3cfff);outline-offset:1px}" +
+      ".zu-sv3-root .zu-sv3-fpop-input:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
       ".zu-sv3-root .zu-sv3-fpop-list{overflow-y:auto;margin-top:6px;min-height:0}" +
       ".zu-sv3-root .zu-sv3-fpop-row{display:flex;align-items:center;gap:6px;width:100%;appearance:none;border:0;" +
-        "background:transparent;color:var(--color-foreground,#e9edf4);font-family:inherit;" +
+        "background:transparent;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-family:inherit;" +
         "font-size:calc(var(--ui-font-size,14px) - 3px);padding:4px 6px;border-radius:6px;cursor:pointer;text-align:left}" +
       ".zu-sv3-root .zu-sv3-fpop-row:hover{background:rgba(255,255,255,.06)}" +
       ".zu-light .zu-sv3-root .zu-sv3-fpop-row:hover{background:rgba(0,0,0,.05)}" +
       ".zu-sv3-root .zu-sv3-fpop-row.on{background:rgba(255,255,255,.08)}" +
       ".zu-light .zu-sv3-root .zu-sv3-fpop-row.on{background:rgba(0,0,0,.07)}" +
-      ".zu-sv3-root .zu-sv3-fpop-row:focus-visible{outline:2px solid var(--color-brand,#a3cfff);outline-offset:1px}" +
+      ".zu-sv3-root .zu-sv3-fpop-row:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
       ".zu-sv3-root .zu-sv3-fpop-row .zu-sv3-chip-name{flex:1 1 auto}" +
-      ".zu-sv3-root .zu-sv3-fpop-n{color:var(--color-tooltip-tag-foreground,#a6a6a6);font-variant-numeric:tabular-nums;flex:0 0 auto}" +
+      ".zu-sv3-root .zu-sv3-fpop-n{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-variant-numeric:tabular-nums;flex:0 0 auto}" +
       ".zu-sv3-root .zu-sv3-fpop-cap{margin-top:4px;font-size:calc(var(--ui-font-size,14px) - 4px);" +
-        "color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+        "color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
       ".zu-sv3-root .zu-sv3-fpop-acts{display:flex;gap:6px;margin-top:6px;padding-top:6px;flex:0 0 auto;" +
         "border-top:1px solid var(--color-popover-border,rgba(255,255,255,.1))}" +
       ".zu-sv3-root .zu-sv3-fpop-btn{flex:1 1 0;appearance:none;border:1px solid var(--color-popover-border,rgba(255,255,255,.12));" +
-        "background:transparent;color:var(--color-tooltip-tag-foreground,#a6a6a6);font-family:inherit;" +
+        "background:transparent;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));font-family:inherit;" +
         "font-size:calc(var(--ui-font-size,14px) - 3px);padding:4px 0;border-radius:7px;cursor:pointer;white-space:nowrap}" +
-      ".zu-sv3-root .zu-sv3-fpop-btn:hover{color:var(--color-foreground,#e9edf4);background:rgba(255,255,255,.06)}" +
+      ".zu-sv3-root .zu-sv3-fpop-btn:hover{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));background:rgba(255,255,255,.06)}" +
       ".zu-light .zu-sv3-root .zu-sv3-fpop-btn:hover{background:rgba(0,0,0,.05)}" +
-      ".zu-sv3-root .zu-sv3-fpop-btn:focus-visible{outline:2px solid var(--color-brand,#a3cfff);outline-offset:1px}" +
+      ".zu-sv3-root .zu-sv3-fpop-btn:focus-visible{outline:2px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff));outline-offset:1px}" +
       /* v387 §11.1 宽度链（P0-01 唯一权威方案）：V3 卡 920 基准必须压过 .tip 基类 560 帽与
        * tpsTip 内联 520 帽。真机实测两链 tip 均为 border-box（.tip padding 10/13、compact
        * padding 10/14 + border 1px）→ 内容区 = 宽 − padding − border；释放规则改 952 帽 +

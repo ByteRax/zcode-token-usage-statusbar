@@ -8,7 +8,9 @@ const { EventEmitter } = require('node:events');
  * 整份装载 inject-main.cjs，常驻子进程用替身回帧。 */
 const source = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
 const FIXTURE = process.platform === 'win32' ? path.resolve(path.sep, 'fixture') : '/fixture';
-const PAGE_URL = (process.platform === 'win32' ? 'file:///C:/fixture/index.html' : 'file:///fixture/index.html');
+/* 页面 URL 必须与 resourcesPath（FIXTURE）同盘：宿主页门按 path.relative 判内外。win32 下 FIXTURE 取的是当前盘
+ * （仓库不在 C: 盘时不是 C:\fixture），页面 URL 不能写死盘符，由 FIXTURE 推导（同 inject-git-status.test.cjs）。 */
+const PAGE_URL = require('node:url').pathToFileURL(path.join(FIXTURE, 'index.html')).href;
 const PUSH_HEAD = 'window.__zusageUpdate && window.__zusageUpdate(';
 function goodFrame(today) { return JSON.stringify({ recent: [{ sid: 'sid_a', requests: 3 }], session: { sid: 'sid_a' }, today: { requests: today } }) + '\n'; }
 function harness() {
@@ -64,12 +66,22 @@ function harness() {
   /* 跑掉最新的那一个 ms 毫秒超时哨兵（常驻查询的 15s 超时守护） */
   const runLastTimer = (ms) => { const entry = [...timers].filter(([, t]) => t.ms === ms).pop(); assert.ok(entry, 'timer ' + ms); timers.delete(entry[0]); entry[1].fn(); };
   const pushesOf = (w) => w.injected.filter(s => s.startsWith(PUSH_HEAD)).map(s => JSON.parse(s.slice(PUSH_HEAD.length, s.lastIndexOf(')'))));
-  return { timers, procs, wc, wc2, windows, app, quota, logs, pushes, pushesOf, evalCode, runLastTimer };
+  return { timers, procs, wc, wc2, windows, app, quota, logs, pushes, pushesOf, injected, evalCode, runLastTimer };
 }
 async function flush() { for (let i = 0; i < 16; i++) await Promise.resolve(); }
+/* 启动暖推不计：没有成功快照时注入也会推一帧只带额度的空壳（specs/quota-independent-of-stats.md），
+ * 这里只验统计失败通告。各用例以启动后的帧数为基线。 */
+async function booted(setup) {
+  const h = harness();
+  if (setup) setup(h);
+  await flush();
+  h.injected.length = 0;
+  for (const w of h.windows) w.injected.length = 0;
+  return h;
+}
 
 test('stats error frame is announced once on top of the last good snapshot', async () => {
-  const h = harness(); await flush();
+  const h = await booted();
   h.procs[0].stdout.emit('data', goodFrame(5));
   assert.equal(h.pushes().length, 1);
   assert.equal(h.pushes()[0].stats_error, undefined);
@@ -85,7 +97,7 @@ test('stats error frame is announced once on top of the last good snapshot', asy
 });
 
 test('no response is announced as "no response" on an empty shell', async () => {
-  const h = harness(); await flush();
+  const h = await booted();
   h.procs[0].emit('close', 1);   // 常驻进程退出：在途请求以 null 结算
   const frames = h.pushes();
   assert.equal(frames.length, 1);
@@ -96,7 +108,7 @@ test('no response is announced as "no response" on an empty shell', async () => 
 });
 
 test('the same failure message is not re-announced; a new message is', async () => {
-  const h = harness(); await flush();
+  const h = await booted();
   h.procs[0].stdout.emit('data', '{"error":"boom"}\n');
   assert.equal(h.pushes().length, 1);
   h.evalCode('runQuery({ sids: ["sid_a"], scopes: [] })');
@@ -109,7 +121,7 @@ test('the same failure message is not re-announced; a new message is', async () 
 });
 
 test('a later success clears the failure record and the re-push baseline', async () => {
-  const h = harness(); await flush();
+  const h = await booted();
   h.procs[0].stdout.emit('data', '{"error":"boom"}\n');
   h.evalCode('runQuery({ sids: ["sid_a"], scopes: [] })');
   h.procs[0].stdout.emit('data', goodFrame(9));
@@ -122,7 +134,7 @@ test('a later success clears the failure record and the re-push baseline', async
 });
 
 test('re-pushes built on the last payload keep the failure until a success arrives', async () => {
-  const h = harness(); await flush();
+  const h = await booted();
   h.procs[0].stdout.emit('data', '{"error":"boom"}\n');
   assert.equal(h.evalCode('pushLastGoodFull(webContents.getAllWebContents()[0])'), true);
   const again = h.pushes()[1];
@@ -131,7 +143,7 @@ test('re-pushes built on the last payload keep the failure until a success arriv
 });
 
 test('quota throwing inside handlePayload does not block the stats push', async () => {
-  const h = harness(); await flush();
+  const h = await booted();
   h.quota.viewThrows = true;
   h.procs[0].stdout.emit('data', goodFrame(7));
   const frames = h.pushes();
@@ -146,7 +158,7 @@ test('quota throwing inside handlePayload does not block the stats push', async 
 });
 
 test('the remote retry chain after a failed frame is unchanged', async () => {
-  const h = harness(); await flush();
+  const h = await booted();
   h.procs[0].stdout.emit('data', '{"error":"boom"}\n');   // 启动首帧：请求集为空
   assert.equal(h.evalCode('busy'), false);
   assert.equal(h.evalCode('lastHadRemote'), false);            // 没有可登记的 key，与改动前一致
@@ -161,7 +173,7 @@ test('the remote retry chain after a failed frame is unchanged', async () => {
 });
 
 test('an intentional resident stop (hot reload / upgrade / shutdown) does not announce the cancelled request', async () => {
-  const h = harness(); await flush();
+  const h = await booted();
   h.evalCode('stopResident(true)');   // zusage.py 热更 / 插件升级：在途请求在同一调用栈里被有意作废
   assert.equal(h.pushes().length, 0);
   assert.equal(h.evalCode('statsError'), null);
@@ -172,7 +184,7 @@ test('an intentional resident stop (hot reload / upgrade / shutdown) does not an
 });
 
 test('a query timeout still announces "no response" although it also stops the resident', async () => {
-  const h = harness(); await flush();
+  const h = await booted();
   h.runLastTimer(15000);
   const frames = h.pushes();
   assert.equal(frames.length, 1);
@@ -181,7 +193,7 @@ test('a query timeout still announces "no response" although it also stops the r
 });
 
 test('a success frame arriving with no window open still replaces the stale notice baseline', async () => {
-  const h = harness(); await flush();
+  const h = await booted();
   h.procs[0].stdout.emit('data', '{"error":"boom"}\n');
   assert.equal(h.pushes().length, 1);
   h.windows.length = 0;                       // 窗口全关期间查询恢复：无常驻进程，走一次性进程
@@ -199,7 +211,7 @@ test('a success frame arriving with no window open still replaces the stale noti
 });
 
 test('every window receives the failure notice, not only the first one', async () => {
-  const h = harness(); h.windows.push(h.wc2); await flush();
+  const h = await booted(h => h.windows.push(h.wc2));
   h.procs[0].stdout.emit('data', '{"error":"boom"}\n');
   assert.equal(h.pushesOf(h.wc).length, 1);
   assert.equal(h.pushesOf(h.wc2).length, 1);
@@ -207,7 +219,7 @@ test('every window receives the failure notice, not only the first one', async (
 });
 
 test('an intentionally cancelled request still goes through the remote retry chain', async () => {
-  const h = harness(); await flush();
+  const h = await booted();
   h.evalCode('runQuery({ sids: ["sid_a"], scopes: [] })');
   h.evalCode('stopResident(true)');
   assert.equal(h.pushes().length, 0);                                   // 不通告
@@ -217,7 +229,7 @@ test('an intentionally cancelled request still goes through the remote retry cha
 });
 
 test('the failure reason is truncated to 160 characters and carries a real timestamp', async () => {
-  const h = harness(); await flush();
+  const h = await booted();
   h.procs[0].stdout.emit('data', JSON.stringify({ error: 'x'.repeat(200) }) + '\n');
   const se = h.pushes()[0].stats_error;
   assert.equal(se.message.length, 160);
@@ -225,7 +237,7 @@ test('the failure reason is truncated to 160 characters and carries a real times
 });
 
 test('after an intentional restart, a later accidental exit of the resident is still announced', async () => {
-  const h = harness(); await flush();
+  const h = await booted();
   h.evalCode('stopResident(true)');                     // 有意停掉：标志只在这段同步窗口内有效
   assert.equal(h.pushes().length, 0);
   h.evalCode('runQuery({ sids: ["sid_a"], scopes: [] })');
@@ -236,7 +248,7 @@ test('after an intentional restart, a later accidental exit of the resident is s
 });
 
 test('no failure notice is pushed while the app is quitting', async () => {
-  const h = harness(); await flush();
+  const h = await booted();
   h.app.emit('before-quit');
   h.evalCode('runQuery({ sids: ["sid_a"], scopes: [] })');   // 退出中无常驻进程，走一次性进程
   const py = h.procs.at(-1);
@@ -247,7 +259,7 @@ test('no failure notice is pushed while the app is quitting', async () => {
 });
 
 test('a truthy non-object payload never becomes the re-push baseline', async () => {
-  const h = harness(); await flush();
+  const h = await booted();
   h.evalCode('lastGoodPayload = { marker: "previous" }');
   h.procs[0].stdout.emit('data', '"ok"\n');                 // 真值标量行：不是快照
   assert.equal(h.pushes().length, 0);                      // handlePayload 入口判空，不推送

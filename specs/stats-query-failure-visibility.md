@@ -17,7 +17,7 @@
 - 成功帧无条件成为补推基线：没有窗口或正在退出、`handlePayload` 被跳过时，仍用成功快照替换 `lastGoodPayload`（只换基线、不推送），否则上一份带 `stats_error` 的通告会在重开窗口后被补推 / 暖推重放成假徽标，直到下一次成功查询。换基线的判空口径与 `handlePayload` 的入口一致：只收对象，真值标量行进不了基线。
 - 记录：进程内 `statsError = { message, at }`。`message` 取 `payload.error`，截 160 字符；`payload` 为空或 `error` 为空时用固定串 `no response`。不落盘、不进日志以外的任何持久化。
 - 推送节流：失败消息与当前记录相同则不重推（远端重试链约 3 秒一次，同一条失败不能每拍刷屏）；消息变化才重新推送。
-- 通告载荷：上一次成功的快照（没有则 `{ recent: [], session: {}, last_turn: {}, today: {} }`）加 `stats_error`，经 `pushOnce` 推给全部窗口（`mine` / `scope_bindings` / `remote_evidence` 注入与 rev 去重照常）。载荷**不带** `error` 字段——渲染端对带 `error` 的帧整帧丢弃。
+- 通告载荷：补推基帧加上当时的额度视图与 `stats_error`，经 `pushOnce` 推给全部窗口（`mine` / `scope_bindings` / `remote_evidence` 注入与 rev 去重照常）。基帧由 `quotaPushBase()` 取（上一次成功的快照，没有则 `{ recent: [], session: {}, last_turn: {}, today: {} }`，见 [套餐额度显示不依赖统计快照](quota-independent-of-stats.md)）。额度视图的开关口径与 `handlePayload` 相同，取不到只记一行日志、通告照发——统计一帧未成功时界面上的额度 chip 只靠额度补推帧维持，通告不带 `quota` 会把它摘掉。载荷**不带** `error` 字段——渲染端对带 `error` 的帧整帧丢弃。
 - 通告载荷成为新的「最近载荷」：之后的额度重推、`need-full-snapshot` 补推、重注入暖推都基于它，徽标不会在这些路径上丢；下一帧成功快照到达即整体覆盖，徽标随之消失。
 - 与远端重试链的关系：通告只负责可见性，不改变失败分支里原有的 `pendingSids` / `lastHadRemote` / `scheduleRetry` 行为。
 
@@ -50,6 +50,8 @@
 | 常驻查询超时被哨兵杀掉 | 与其它无响应同样通告 `no response` |
 | 成功帧到达时没有窗口 | 不推送；补推基线换成成功快照，重开窗口后的补推 / 暖推不带 `stats_error` |
 | 失败后额度模块结算触发重推 / 重注入暖推 | 重推帧仍带 `stats_error`，徽标不丢 |
+| 统计一帧都没成功过时查询失败，额度已查到 | 通告帧同时带 `stats_error` 与 `quota`，额度 chip 不被摘掉 |
+| 发通告时额度视图抛错 | 记一行日志；通告照发（无 `quota` 字段），额度恢复后的补推重新带上 |
 | 额度模块在 `handlePayload` 里抛错 | 记一行日志；窗口仍收到统计快照（无 `quota` 字段）；泵不中断 |
 | 远端重试链 | 失败分支里 `pendingSids` / `lastHadRemote` / 重试定时器行为与改动前一致 |
 | 旧主进程 + 新渲染端 | 帧无 `stats_error`，无徽标，行为与改动前一致 |

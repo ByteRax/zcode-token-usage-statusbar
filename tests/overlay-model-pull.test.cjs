@@ -4,9 +4,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("vm");
-const { readOverlaySource, sliceOverlay } = require("./helpers/overlay-extract.cjs");
+const { readOverlaySource, sliceOverlay, unwrapTokens } = require("./helpers/overlay-extract.cjs");
 
-const SOURCE = readOverlaySource();
+const SOURCE = unwrapTokens(readOverlaySource());   // Token 包装规范化：串断言仍按迁移前原文匹配
 
 function sliceFunction(name) {
   return sliceOverlay("function " + name + "(", "\n    }", { includeEnd: true });

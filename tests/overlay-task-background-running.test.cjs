@@ -6,16 +6,17 @@ const path = require('path');
 const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
-/* v512 任务侧栏「后台运行中」动态标识（specs/task-background-running-badge.md）：05 分片的点亮判定
- * （fiber 上溯取任务对象、hasBackgroundWork 严格 true、本体运行中不叠加、fail-closed）、按标题归属记录
- * 插入、React 挤位挪回、孤儿摘除、幂等、自续约对账拍（不占补拍登记表）、代际归属（标识与样式表只归本代）、
- * dispose、顶层零副作用、移动远控模式不启动，以及四处接线（12 启动 / 03 清理链 / ZU_UI_ROOTS / 图标注册表）。
- * 纯渲染端，inject-main 零改动。 */
+/* 任务侧栏「后台运行中」动态标识（specs/task-background-running-badge.md；v512 首版、v515 位置调整）：
+ * 05 分片的点亮判定（fiber 上溯取任务对象、hasBackgroundWork 严格 true、本体运行中 / 行首已有宿主指示时
+ * 不叠加、fail-closed）、挂进行首状态槽（与宿主默认 loading 同位置同尺寸）、按标题归属记录复用、
+ * 孤儿摘除、幂等、自续约对账拍（不占补拍登记表）、代际归属、dispose、顶层零副作用、移动远控模式不启动，
+ * 以及四处接线（12 启动 / 03 清理链 / ZU_UI_ROOTS / 图标注册表）。纯渲染端，inject-main 零改动。 */
 
 const PART = '05-task-background-running.js';
 const SRC = readOverlayPart(PART);
 const ATTR = 'data-zusage-bg-running';
 const TRACK = 'data-task-title-marquee-track';
+const ROW = 'data-task-item-key';
 const GEN_ATTR = 'data-zusage-tbr-gen';
 const SRC_DIR = path.join(__dirname, '..', 'src', 'overlay');
 
@@ -30,6 +31,7 @@ class FakeEl {
     this.textContent = '';
   }
   get firstElementChild() { return this.children[0] || null; }
+  get lastElementChild() { return this.children[this.children.length - 1] || null; }
   get parentElement() { return this.parentNode; }
   get previousElementSibling() {
     const p = this.parentNode;
@@ -52,6 +54,7 @@ class FakeEl {
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
   hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); }
+  removeAttribute(k) { delete this.attrs[k]; }
   appendChild(c) {
     if (c.parentNode) c.parentNode.removeChild(c);
     c.parentNode = this;
@@ -84,6 +87,11 @@ class FakeEl {
     const tm = sel.match(/^([a-z]+)\.([A-Za-z-]+)$/);
     if (tm) return this.tag === tm[1] && this.className.split(/\s+/).indexOf(tm[2]) >= 0;
     assert.ok(false, '不支持的选择器: ' + sel);
+  }
+  closest(sel) {
+    let p = this;   // 与真实 closest 一致：先看自己
+    while (p) { if (p._matchSel(sel)) return p; p = p.parentNode; }
+    return null;
   }
   _queryAll(sel, includeSelf) {
     const out = [];
@@ -131,24 +139,43 @@ function makeTitle(task, depth, fiberOpts) {
   attachFiber(title, task, depth, fiberOpts);
   return title;
 }
-/* 宿主任务项（真机 4.0.0 DOM 形态，自内向外）：p 标题 → flex-wrap 容器 → 行。
- * 传入 wrap 时复用现成容器（同容器多标题的形态）。 */
-function makeRow(doc, task, depth, wrap, fiberOpts) {
+
+let rowSeq = 0;
+/* 宿主任务项（真机 4.0.0 DOM 形态）：
+ *   li[data-task-item-key]
+ *     ├ div（图标位容器，宿主给 relative size-4）
+ *     │   ├ span[aria-hidden="true"]   ← 状态槽：宿主的 React 条件单子元素（转圈 svg / 状态点 / 无）
+ *     │   └ button                      ← 置顶按钮（占位兄弟，真实宿主里在槽之后）
+ *     └ div > div > [div > p 标题, span 元数据]
+ * 返回值带 task 引用，供用例原地改活动状态。 */
+function makeRow(doc, task, depth, fiberOpts) {
   const row = new FakeEl('li');
-  const w = wrap || new FakeEl('div');
+  row.setAttribute(ROW, 'task-item-' + (++rowSeq));
+  const box = new FakeEl('div');
+  const slot = new FakeEl('span');
+  slot.setAttribute('aria-hidden', 'true');
+  box.appendChild(slot);
+  box.appendChild(new FakeEl('button'));   // 置顶按钮：槽的后兄弟（「槽 = 容器首子元素」须被锁住）
+  const col = new FakeEl('div'), gap = new FakeEl('div'), wrap = new FakeEl('div');
   const title = makeTitle(task, depth, fiberOpts);
-  w.appendChild(title);
-  if (!wrap) row.appendChild(w);
-  if (!wrap && doc) doc.body.appendChild(row);
-  return { row, wrap: w, title, task };
+  wrap.appendChild(title);
+  gap.appendChild(wrap);
+  gap.appendChild(new FakeEl('span'));   // 右侧元数据（时长等）
+  col.appendChild(gap);
+  row.appendChild(box);
+  row.appendChild(col);
+  if (doc) doc.body.appendChild(row);
+  return { row, box, slot, wrap, title, task };
 }
 const act = (phase, bg) => ({ phase, lastActivityAt: 1, hasBackgroundWork: bg });
-const TASK = (activity) => ({ taskId: 'session_a', title: 't', ...(activity === undefined ? {} : { __zcodeSessionActivity: activity }) });
+const TASK = (activity, extra) => Object.assign({ taskId: 'session_a', title: 't' }, activity === undefined ? {} : { __zcodeSessionActivity: activity }, extra || {});
 
 function marksOf(doc) { return doc.querySelectorAll('[' + ATTR + ']'); }
-function markBefore(title) {
-  const m = title.previousElementSibling;
-  return m && m.hasAttribute(ATTR) ? m : null;
+function markInSlot(r) { return r.slot.querySelector('[' + ATTR + ']'); }
+function slotOfTitle(title) {
+  const row = title.closest('[' + ROW + ']');
+  const box = row ? row.firstElementChild : null;
+  return box ? box.firstElementChild : null;
 }
 /* 夹具侧的「应亮」判定（与规格同义，独立于被测实现；同样按前缀找 fiber） */
 function fiberKeyOf(el) { return Object.keys(el).find((k) => k.indexOf('__reactFiber$') === 0); }
@@ -158,25 +185,29 @@ function wantOfTitle(title) {
     const t = f.memoizedProps && f.memoizedProps.task;
     if (!t || typeof t !== 'object' || typeof t.taskId !== 'string') continue;
     const a = t.__zcodeSessionActivity;
-    return !!(a && a.hasBackgroundWork === true && a.phase !== 'running' && a.phase !== 'prewarming');
+    return !!(a && a.hasBackgroundWork === true && a.phase !== 'running' && a.phase !== 'prewarming' &&
+      a.phase !== 'error' && typeof t.unreadAt !== 'number');
   }
   return false;
 }
-/* 不变量：每个在册标题「应亮 ⇔ 前一兄弟是标识」；标识总数等于应亮标题数（无孤儿、无重复）；每枚标识后面紧跟标题 */
+/* 不变量：每个在册标题「应亮 ⇔ 它的槽里恰有一枚标识」（取不到槽的标题不显示）；标题前面不插任何节点；
+ * 标识总数等于应亮且可显示的标题数（无孤儿、无重复）；每枚标识都挂在某个在册行的状态槽里。 */
 function checkInvariants(doc, note) {
   const titles = doc.querySelectorAll('[' + TRACK + ']').map((tr) => tr.parentElement).filter((t) => t && t.parentNode);
   const marks = marksOf(doc);
   let wantN = 0;
   for (const title of titles) {
-    const m = markBefore(title);
-    if (wantOfTitle(title)) { wantN++; assert.ok(m, (note || '') + '应亮的标题前应有标识'); }
-    else assert.equal(m, null, (note || '') + '不应亮的标题前不得有标识');
+    const slot = slotOfTitle(title);
+    const shown = !!(slot && wantOfTitle(title));
+    const n = slot ? slot.querySelectorAll('[' + ATTR + ']').length : 0;
+    if (shown) { wantN++; assert.equal(n, 1, (note || '') + '应亮的标题，其槽里应恰有一枚标识'); }
+    else assert.equal(n, 0, (note || '') + '不应亮的标题，其槽里不得有标识');
+    assert.equal(title.previousElementSibling, null, (note || '') + '标题前面不得插入任何节点');
   }
   assert.equal(marks.length, wantN, (note || '') + '标识总数应等于应亮标题数');
   for (const m of marks) {
-    assert.ok(m.parentNode, (note || '') + '标识应挂在容器里');
-    const nx = m.nextElementSibling;
-    assert.ok(nx && nx.querySelector('[' + TRACK + ']'), (note || '') + '标识后面应紧跟标题');
+    const p = m.parentNode;
+    assert.ok(p && p.getAttribute('aria-hidden') === 'true' && p.closest('[' + ROW + ']'), (note || '') + '标识应挂在某行的状态槽里');
   }
 }
 
@@ -185,7 +216,7 @@ function checkInvariants(doc, note) {
 function boot(rows, opts) {
   opts = opts || {};
   const doc = opts.doc || makeDoc();
-  const built = (rows || []).map((r) => makeRow(doc, r.task, r.depth, r.wrap, r));
+  const built = (rows || []).map((r) => makeRow(doc, r.task, r.depth, r));
   const timeouts = [], cleared = [], vis = [];
   const sb = {
     document: doc, FATAL: {}, console, MY_GEN: opts.gen || 7, mobileMode: !!opts.mobileMode,
@@ -214,24 +245,31 @@ test('顶层零副作用：只求值分片不排定时器、不注入样式与�
   assert.equal(typeof sb.zuTbrBoot, 'function');
 });
 
-test('本体已停 + hasBackgroundWork=true：启动首拍后标题紧邻前一兄弟恰一枚标识', () => {
+test('本体已停 + hasBackgroundWork=true：标识落在行首状态槽里（与默认 loading 同槽），标题前面不插任何节点', () => {
   const { doc, rows } = boot([{ task: TASK(act('completedSuccess', true)) }, { task: TASK(act('completedSuccess', false)) }]);
-  const m = markBefore(rows[0].title);
-  assert.ok(m, '应出现标识');
+  const r = rows[0];
+  const m = markInSlot(r);
+  assert.ok(m, '应亮行的槽里应有标识');
   assert.equal(marksOf(doc).length, 1);
-  assert.equal(m.nextElementSibling, rows[0].title, '标识是标题的紧邻前一兄弟');
-  assert.equal(m.parentNode, rows[0].wrap, '标识挂在标题的父容器（不进 <p> 内部）');
-  assert.equal(rows[0].title.children.length, 1, '标题内部结构不动');
-  assert.equal(markBefore(rows[1].title), null, '无后台工作的行不显示');
+  assert.equal(m.parentNode, r.slot, '标识是行首状态槽的子节点（与宿主运行中转圈同一个槽）');
+  assert.equal(r.slot.lastElementChild, m, '挂在槽内末尾');
+  assert.equal(r.row.firstElementChild, r.box, '行首结构不动');
+  assert.equal(r.title.previousElementSibling, null, '标题前面不插节点');
+  assert.equal(r.wrap.children.length, 1, '标题容器结构不动');
+  assert.equal(markInSlot(rows[1]), null, '无后台工作的行不显示');
   checkInvariants(doc);
 });
 
-test('本体运行中 / 预热中不叠加（宿主行首已有转圈），无论 hasBackgroundWork', () => {
+test('本体运行中 / 预热中、行首显示错误点或未读点时不叠加，无论 hasBackgroundWork', () => {
   const { doc, rows } = boot([
     { task: TASK(act('running', true)) }, { task: TASK(act('running', false)) }, { task: TASK(act('prewarming', true)) },
+    { task: TASK(act('error', true)) },                       // 行首是宿主的错误点
+    { task: TASK(act('completedSuccess', true), { unreadAt: 5 }) },   // 行首是宿主的未读点
+    { task: TASK(act('completedSuccess', false), { unreadAt: 5 }) },
+    { task: TASK(act('completedSuccess', true), { unreadAt: 0 }) },   // 0 也是数字：行首是未读点，不叠加
   ]);
   assert.equal(marksOf(doc).length, 0);
-  for (const r of rows) assert.equal(r.title.previousElementSibling, null);
+  for (const r of rows) assert.equal(markInSlot(r), null);
 });
 
 test('fail-closed：非严格 true / 无活动字段 / 无 task props / task 无 taskId / 无 fiber 一律不显示', () => {
@@ -248,6 +286,46 @@ test('fail-closed：非严格 true / 无活动字段 / 无 task props / task 无
   assert.equal(rows.length, 7);
 });
 
+test('只认离 DOM 最近的那个任务对象：近层没有活动字段时不继续上溯借远层的（规格已知边界，防回退）', () => {
+  const { sb, doc, rows } = boot([{ task: undefined }], { boot: false });
+  const title = rows[0].title;
+  delete title[fiberKeyOf(title)];   // 换成下面这条带两层任务对象的链（实现取第一个 __reactFiber$ 键，不能留两个）
+  title['__reactFiber$' + (++fiberSeq)] = {   // 近层：裁剪过的任务对象（无活动字段）；远层：完整任务对象且后台在跑
+    memoizedProps: { task: TASK() },
+    return: { memoizedProps: {}, return: { memoizedProps: { task: TASK(act('completedSuccess', true)) }, return: null } },
+  };
+  sb.zuTbrBoot();
+  assert.equal(markInSlot(rows[0]), null, '近层任务对象说了算：没有活动字段就不亮，不去借远层的');
+  assert.equal(marksOf(doc).length, 0);
+});
+
+test('槽里已有宿主自己的节点、随后本功能判亮（宿主尚未摘掉它的节点）：标识挂在槽内末尾', () => {
+  const { sb, doc, rows } = boot([{ task: TASK(act('running', true)) }]);
+  const r = rows[0];
+  const hostSvg = new FakeEl('svg');
+  r.slot.appendChild(hostSvg);                          // 宿主的转圈（React 节点）先在
+  r.task.__zcodeSessionActivity.phase = 'completedSuccess';   // 本体已停、后台仍在跑
+  sb.zuTbrSync();
+  const m = markInSlot(r);
+  assert.ok(m, '应亮');
+  assert.equal(r.slot.firstElementChild, hostSvg, '宿主节点留在首位');
+  assert.equal(r.slot.lastElementChild, m, '标识挂在槽内末尾（宿主节点之后）');
+  assert.deepEqual(r.box.children.map((c) => c.tag), ['span', 'button'], '容器结构不变：槽在首位、置顶按钮在后（标识挂在槽里，不是容器的直接子节点）');
+  checkInvariants(doc);
+});
+
+test('取不到行首状态槽（宿主改版）一律不显示：行根无 data-task-item-key / 首子元素没有子元素 / 槽不带 aria-hidden', () => {
+  const { sb, doc, rows } = boot([
+    { task: TASK(act('completedSuccess', true)) }, { task: TASK(act('completedSuccess', true)) }, { task: TASK(act('completedSuccess', true)) },
+  ]);
+  rows[0].row.removeAttribute(ROW);
+  rows[1].box.removeChild(rows[1].slot);
+  rows[2].slot.removeAttribute('aria-hidden');
+  sb.zuTbrSync();
+  assert.equal(marksOf(doc).length, 0);
+  assert.equal(sb.FATAL.tbrErr, undefined, '结构对不上不算异常');
+});
+
 test('状态翻转：真变假后一次对账摘除，假变真后一次对账补上', () => {
   const { sb, doc, rows } = boot([{ task: TASK(act('completedSuccess', true)) }]);
   assert.equal(marksOf(doc).length, 1);
@@ -258,103 +336,78 @@ test('状态翻转：真变假后一次对账摘除，假变真后一次对账�
   task.__zcodeSessionActivity.hasBackgroundWork = true;
   sb.zuTbrSync();
   assert.equal(marksOf(doc).length, 1, '新后台工作开始后补上');
-  assert.equal(markBefore(rows[0].title).hasAttribute('role'), true);
+  assert.equal(markInSlot(rows[0]).hasAttribute('role'), true);
   checkInvariants(doc);
 });
 
-test('多行各自独立；一行变化不影响其它行', () => {
+test('多行各自独立；一行变化不影响其它行，未变化的行不重建节点', () => {
   const { sb, doc, rows } = boot([
     { task: TASK(act('completedSuccess', true)) }, { task: TASK(act('completedSuccess', true)) }, { task: TASK(act('idle', false)) },
   ]);
   assert.equal(marksOf(doc).length, 2);
-  const keep = markBefore(rows[0].title);
+  const keep = markInSlot(rows[0]);
   rows[1].task.__zcodeSessionActivity.hasBackgroundWork = false;
   sb.zuTbrSync();
   assert.equal(marksOf(doc).length, 1);
-  assert.equal(markBefore(rows[0].title), keep, '未变化的行保留同一枚（不重建）');
-  assert.equal(markBefore(rows[1].title), null, '变化的行摘除');
+  assert.equal(markInSlot(rows[0]), keep, '未变化的行保留同一枚（不重建）');
+  assert.equal(markInSlot(rows[1]), null, '变化的行摘除');
 });
 
-test('React 挤位：宿主在标识与标题之间插入节点后，对账把标识挪回紧贴标题', () => {
-  const { sb, rows } = boot([{ task: TASK(act('completedSuccess', true)) }]);
-  const { wrap, title } = rows[0];
-  const mark = markBefore(title);
-  const intruder = new FakeEl('span');
-  wrap.insertBefore(intruder, title);   // 宿主 insertBefore(newNode, 标题)：落在标识与标题之间
-  assert.equal(mark.nextElementSibling, intruder, '前置：标识已被挤开');
-  sb.zuTbrSync();
-  assert.equal(marksOf(sb.document).length, 1, '不重复插入');
-  assert.equal(markBefore(title), mark, '挪回的是同一枚（不重建）');
-  assert.equal(mark.nextElementSibling, title, '挪回后紧贴标题');
-  assert.equal(wrap.children.length, 3, '宿主节点保留在容器里');
-  assert.equal(intruder.parentNode, wrap);
-  assert.equal(wrap.children.indexOf(intruder), 0, '宿主节点留在标识之前');
-  checkInvariants(sb.document, '挤位后');
-});
-
-test('孤儿：宿主重挂载标题（旧容器里已无标题）→ 旧标识摘除，新标题前重建恰一枚', () => {
+test('宿主开始往槽里渲染自己的转圈（本体开始运行）而本功能尚未对账：标识仍在槽内、不被挤走；下一次对账摘除', () => {
   const { sb, doc, rows } = boot([{ task: TASK(act('completedSuccess', true)) }]);
-  const { wrap, title } = rows[0];
-  const oldMark = markBefore(title);
-  assert.ok(oldMark);
-  /* 宿主重挂载：整块容器被换成新节点，旧容器连同旧标题留在别处后与新行脱离 */
-  const fresh = makeRow(doc, TASK(act('completedSuccess', true)));
-  wrap.removeChild(title);          // 旧容器里标题消失
-  doc.body.appendChild(wrap);       // 旧容器（只剩标识）仍在文档里
+  const r = rows[0];
+  const mark = markInSlot(r);
+  assert.ok(mark);
+  const hostSvg = new FakeEl('svg');   // React 把自己的转圈 append 到槽里
+  r.slot.appendChild(hostSvg);
+  r.task.__zcodeSessionActivity.phase = 'running';
+  assert.equal(mark.parentNode, r.slot, '未对账前标识仍在槽内');
+  assert.equal(r.slot.children.length, 2);
   sb.zuTbrSync();
-  assert.equal(oldMark.parentNode, null, '孤儿标识被摘除');
-  assert.equal(marksOf(doc).length, 1);
-  assert.equal(markBefore(fresh.title).hasAttribute(ATTR), true, '新标题前重建');
-  checkInvariants(doc, '重挂载后');
+  assert.equal(marksOf(doc).length, 0, '本体在跑：宿主的转圈已占用槽位，标识摘除');
+  assert.equal(r.slot.children.length, 1);
+  assert.equal(r.slot.firstElementChild, hostSvg, '宿主自己的节点原样保留');
 });
 
-test('同容器两个标题：各自一枚、互不干扰，反复对账不累积（按容器猜归属会每拍多插一枚）', () => {
-  const wrap = new FakeEl('div');
-  const row = new FakeEl('li');
-  row.appendChild(wrap);
-  const { sb, doc } = boot([{ task: TASK(act('completedSuccess', true)), wrap }, { task: TASK(act('completedSuccess', true)), wrap }]);
-  doc.body.appendChild(row);
-  const [t1, t2] = wrap.children.filter((c) => c.tag === 'p');
-  sb.zuTbrSync();
-  const m1 = markBefore(t1), m2 = markBefore(t2);
-  assert.ok(m1 && m2, '两个标题各一枚');
-  assert.notEqual(m1, m2);
-  /* 挤位第二个：宿主在 m2 与 t2 之间插节点 */
-  const intruder = new FakeEl('span');
-  wrap.insertBefore(intruder, t2);
-  for (let i = 0; i < 6; i++) sb.zuTbrSync();
-  assert.equal(marksOf(doc).length, 2, '反复对账不累积');
-  assert.equal(markBefore(t1), m1, '第一个标题的标识不动');
-  assert.equal(markBefore(t2), m2, '第二个标题的标识挪回自己的标题前');
-  assert.equal(wrap.children.length, 5, '容器里：标识、标题、标识、宿主节点、标题 → 挪回后 宿主节点在 m2 前');
-  checkInvariants(doc, '双标题');
-});
-
-test('标识被宿主挪到别的容器：原标题前重建一枚，被挪走的按孤儿摘除', () => {
+test('标识被宿主挪到别处：原槽里重建一枚，被挪走的按孤儿摘除', () => {
   const { sb, doc, rows } = boot([{ task: TASK(act('completedSuccess', true)) }, { task: TASK(act('completedSuccess', false)) }]);
-  const moved = markBefore(rows[0].title);
-  rows[1].wrap.appendChild(moved);   // 宿主把标识挪到了另一行
+  const moved = markInSlot(rows[0]);
+  rows[1].wrap.appendChild(moved);   // 宿主把标识挪到了另一行的标题容器
   sb.zuTbrSync();
   assert.equal(moved.parentNode, null, '被挪走的旧标识摘除');
-  assert.ok(markBefore(rows[0].title) && markBefore(rows[0].title) !== moved, '原标题前重建');
-  assert.equal(markBefore(rows[1].title), null, '不应亮的行不会被塞进标识');
+  assert.ok(markInSlot(rows[0]) && markInSlot(rows[0]) !== moved, '原槽里重建');
+  assert.equal(rows[1].wrap.children.length, 1, '不应亮的行不被塞进标识');
   checkInvariants(doc, '挪走后');
 });
 
-test('嵌套容器：标识挂在标题自己的父节点，不依赖外层容器结构', () => {
-  const outer = new FakeEl('div');
-  const inner = new FakeEl('div');
-  outer.appendChild(inner);
-  const row = new FakeEl('li');
-  row.appendChild(outer);
-  const { sb, doc } = boot([{ task: TASK(act('completedSuccess', true)), wrap: inner }]);
-  doc.body.appendChild(row);
+test('宿主重挂载状态槽（旧槽连同里面的标识被挪走、换成新槽）→ 旧标识按孤儿摘除，新槽里恰一枚', () => {
+  const { sb, doc, rows } = boot([{ task: TASK(act('completedSuccess', true)) }]);
+  const r = rows[0];
+  const oldSlot = r.slot, oldMark = markInSlot(r);
+  assert.ok(oldMark);
+  r.box.removeChild(oldSlot);
+  r.row.appendChild(oldSlot);                // 旧槽被宿主挪到别处、仍在文档里
+  r.slot = new FakeEl('span');
+  r.slot.setAttribute('aria-hidden', 'true');
+  r.box.insertBefore(r.slot, r.box.firstElementChild);   // 新槽仍在容器首位（置顶按钮之前）
   sb.zuTbrSync();
-  const m = markBefore(inner.children.filter((c) => c.tag === 'p')[0]);
-  assert.ok(m);
-  assert.equal(m.parentNode, inner, '挂在标题的直接父节点');
-  assert.equal(outer.children.length, 1, '外层容器不被塞入');
-  checkInvariants(doc, '嵌套');
+  assert.equal(oldMark.parentNode, null, '旧槽里的标识不再属于在册标题的槽：摘除');
+  assert.equal(marksOf(doc).length, 1);
+  assert.ok(markInSlot(r) && markInSlot(r) !== oldMark, '新槽里重建一枚');
+  checkInvariants(doc, '换槽后');
+});
+
+test('宿主重挂载标题（同一行换了新标题元素）→ 标识归属跟到新标题，槽里仍恰一枚且不累积', () => {
+  const { sb, doc, rows } = boot([{ task: TASK(act('completedSuccess', true)) }]);
+  const r = rows[0];
+  const oldMark = markInSlot(r);
+  r.wrap.removeChild(r.title);
+  r.title = makeTitle(r.task, 3);
+  r.wrap.appendChild(r.title);
+  for (let i = 0; i < 5; i++) sb.zuTbrSync();
+  assert.equal(r.slot.querySelectorAll('[' + ATTR + ']').length, 1, '槽里恰一枚');
+  assert.notEqual(markInSlot(r), oldMark, '归属记录跟到新标题（旧标识已摘、新建一枚）');
+  checkInvariants(doc, '换标题后');
 });
 
 test('快照里的标题已脱离文档：跳过，不抛错、不计错', () => {
@@ -373,10 +426,10 @@ test('快照里的标题已脱离文档：跳过，不抛错、不计错', () =>
 
 test('幂等：重复对账不重复插入、不重建节点；对账不抛错时 tbrErr 不计', () => {
   const { sb, doc, rows } = boot([{ task: TASK(act('completedSuccess', true)) }, { task: TASK(act('completedSuccess', true)) }]);
-  const before = rows.map((r) => markBefore(r.title));
+  const before = rows.map((r) => markInSlot(r));
   for (let i = 0; i < 5; i++) sb.zuTbrSync();
   assert.equal(marksOf(doc).length, 2);
-  assert.deepEqual(rows.map((r) => markBefore(r.title)), before, '节点不被重建');
+  assert.deepEqual(rows.map((r) => markInSlot(r)), before, '节点不被重建');
   assert.equal(sb.FATAL.tbrErr, undefined);
 });
 
@@ -389,18 +442,18 @@ test('重复启动（每个实例创建都调一次 zuTbrBoot）：定时器与�
   assert.equal(marksOf(doc).length, 1);
 });
 
-test('标识节点：类名、标记属性、代际标记、role/aria-label 双语、图标工厂 loaderCircle 14', () => {
+test('标识节点：类名、标记属性、代际标记、role/aria-label 双语、图标工厂 loaderCircle 16（同宿主 size-4）', () => {
   const zh = boot([{ task: TASK(act('completedSuccess', true)) }]);
-  const m = markBefore(zh.rows[0].title);
+  const m = markInSlot(zh.rows[0]);
   assert.equal(m.tag, 'span');
   assert.equal(m.className, 'zu-tbr');
   assert.equal(m.getAttribute(ATTR), '1');
   assert.equal(m.getAttribute(GEN_ATTR), '7');
   assert.equal(m.getAttribute('role'), 'img');
   assert.equal(m.getAttribute('aria-label'), '后台任务运行中');
-  assert.equal(m.innerHTML, '<svg data-icon="loaderCircle" data-size="14"></svg>');
+  assert.equal(m.innerHTML, '<svg data-icon="loaderCircle" data-size="16"></svg>');
   const en = boot([{ task: TASK(act('completedSuccess', true)) }], { lang: 'en' });
-  assert.equal(markBefore(en.rows[0].title).getAttribute('aria-label'), 'Background tasks running');
+  assert.equal(markInSlot(en.rows[0]).getAttribute('aria-label'), 'Background tasks running');
 });
 
 test('自续约对账拍：1200ms + unref；tick 对账后续约；隐藏时只续约不干活；切回可见后的下一拍对齐；stale 后链自行终止', () => {
@@ -465,13 +518,13 @@ test('代际归属：新代启动遇到上一代残留的标识与样式表一�
   const doc = makeDoc();
   const old = boot([{ task: TASK(act('completedSuccess', true)) }], { doc, gen: 6 });
   const oldSheet = doc.querySelector('style.zu-tbr-style');
-  const oldMark = markBefore(old.rows[0].title);
+  const oldMark = markInSlot(old.rows[0]);
   assert.equal(oldSheet.getAttribute(GEN_ATTR), '6');
   assert.equal(oldMark.getAttribute(GEN_ATTR), '6');
   /* 新代先启动（上一代的 dispose 尚未执行）：残留全部被换掉 */
   const cur = boot([], { doc, gen: 7 });
   const newSheet = doc.querySelector('style.zu-tbr-style');
-  const newMark = markBefore(old.rows[0].title);
+  const newMark = markInSlot(old.rows[0]);
   assert.notEqual(newSheet, oldSheet, '上一代残留的样式表被换掉');
   assert.equal(newSheet.getAttribute(GEN_ATTR), '7');
   assert.equal(doc.querySelectorAll('style.zu-tbr-style').length, 1, '每文档恰一份');
@@ -481,7 +534,7 @@ test('代际归属：新代启动遇到上一代残留的标识与样式表一�
   /* 旧代清理晚到：本代的标识与样式表原样保留 */
   old.sb.zuTbrDispose();
   assert.equal(doc.querySelector('style.zu-tbr-style'), newSheet, '新代的样式表不被旧代摘除');
-  assert.equal(markBefore(old.rows[0].title), newMark, '新代的标识不被旧代摘除');
+  assert.equal(markInSlot(old.rows[0]), newMark, '新代的标识不被旧代摘除');
   checkInvariants(doc, '晚到清理后');
 });
 
@@ -507,8 +560,8 @@ test('移动远控模式：不启动对账拍、不登记补拍、不注入样�
 
 test('上溯上限 48：任务对象在第 48 层可达，第 49 层 fail-closed', () => {
   const { rows } = boot([{ task: TASK(act('completedSuccess', true)), depth: 48 }, { task: TASK(act('completedSuccess', true)), depth: 49 }]);
-  assert.ok(markBefore(rows[0].title), '第 48 层可达');
-  assert.equal(markBefore(rows[1].title), null, '超过上限不猜');
+  assert.ok(markInSlot(rows[0]), '第 48 层可达');
+  assert.equal(markInSlot(rows[1]), null, '超过上限不猜');
 });
 
 test('上溯路径上有一层 fiber 没有 props（memoizedProps 为 null）：跳过它继续上溯，照常点亮', () => {
@@ -517,9 +570,9 @@ test('上溯路径上有一层 fiber 没有 props（memoizedProps 为 null）：
     { task: TASK(act('completedSuccess', true)), nullPropsAt: 2 },   // 再往上一层没有 props
     { task: TASK(act('completedSuccess', false)), nullPropsAt: 1 },  // 不该亮的照样不亮
   ]);
-  assert.ok(markBefore(rows[0].title), '第 1 层无 props 仍点亮');
-  assert.ok(markBefore(rows[1].title), '第 2 层无 props 仍点亮');
-  assert.equal(markBefore(rows[2].title), null);
+  assert.ok(markInSlot(rows[0]), '第 1 层无 props 仍点亮');
+  assert.ok(markInSlot(rows[1]), '第 2 层无 props 仍点亮');
+  assert.equal(markInSlot(rows[2]), null);
   checkInvariants(doc);
 });
 
@@ -536,33 +589,34 @@ test('对账抛错不外抛：每次计一次 FATAL.tbrErr；不抛错时不计'
   assert.equal(sb.FATAL.tbrErr, 2, '不抛错时不计');
 });
 
-test('属性测试：随机扰动（挤位 / 重挂载 / 挪走 / 翻转 / 增删行）下不变量恒成立', () => {
+test('属性测试：随机扰动（宿主往槽里塞 svg / 换标题 / 挪走 / 翻转 / 增删行）下不变量恒成立', () => {
   const { sb, doc } = boot([]);
-  let seed = 20261130;   // 固定种子的线性同余（int32 乘法，精确可复现）
+  let seed = 20261201;   // 固定种子的线性同余（int32 乘法，精确可复现）
   const rnd = () => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x80000000;
   const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
   let rows = [];
-  const newTask = () => TASK(act(rnd() < 0.6 ? 'completedSuccess' : 'running', rnd() < 0.6));
+  const newTask = () => TASK(act(rnd() < 0.5 ? 'completedSuccess' : 'running', rnd() < 0.6), rnd() < 0.1 ? { unreadAt: 3 } : undefined);
   const addRow = () => { const r = makeRow(doc, newTask(), 3); rows.push(r); return r; };
   const liveMarks = () => marksOf(doc);
   for (let step = 0; step < 300; step++) {
     const note = '第 ' + step + ' 步后：';
     const before = liveMarks().slice();
     const op = Math.floor(rnd() * 7);
-    if (op === 0 && liveMarks().length) {                 // 挤位：宿主在标识与其标题之间插节点
-      const m = pick(liveMarks());
-      m.parentNode.insertBefore(new FakeEl('span'), m.nextElementSibling);
-    } else if (op === 1 && rows.length) {                 // 重挂载标题：旧标题换成新节点
+    if (op === 0 && rows.length) {                        // 宿主往槽里塞自己的 svg（可能同时开始运行）
+      const r = pick(rows);
+      r.slot.appendChild(new FakeEl('svg'));
+      if (rnd() < 0.6) r.task.__zcodeSessionActivity.phase = 'running';
+    } else if (op === 1 && rows.length) {                 // 宿主换了标题元素
       const r = pick(rows);
       r.wrap.removeChild(r.title);
       r.title = makeTitle(r.task, 3);
       r.wrap.appendChild(r.title);
-    } else if (op === 2 && liveMarks().length && rows.length) {   // 标识被挪到别的行
+    } else if (op === 2 && liveMarks().length && rows.length) {   // 标识被挪到别处
       pick(rows).wrap.appendChild(pick(liveMarks()));
     } else if (op === 3 && rows.length) {                 // 翻转任务状态
       const r = pick(rows);
-      if (r.task.__zcodeSessionActivity) r.task.__zcodeSessionActivity.hasBackgroundWork = rnd() < 0.5;
-      else r.task.__zcodeSessionActivity = act('completedSuccess', rnd() < 0.5);
+      r.task.__zcodeSessionActivity.hasBackgroundWork = rnd() < 0.5;
+      r.task.__zcodeSessionActivity.phase = rnd() < 0.7 ? 'completedSuccess' : 'running';
     } else if (op === 4 && rows.length > 1) {             // 宿主删行
       const r = pick(rows);
       r.row.remove();
@@ -582,14 +636,15 @@ test('属性测试：随机扰动（挤位 / 重挂载 / 挪走 / 翻转 / 增�
   assert.ok(rows.length >= 1, '扰动序列保留了行');
 });
 
-test('样式串：绿色 success Token → 宿主变量 → 继承的回退链、reduced-motion 静止、指针穿透；无内嵌 svg 与裸颜色', () => {
+test('样式串：铺满行首图标位（绝对定位 16×16）、绿色 success Token → 宿主变量 → 继承的回退链、reduced-motion 静止、指针穿透；无内嵌 svg 与裸颜色', () => {
   const css = SRC.match(/var ZU_TBR_STYLE =\s*([\s\S]*?);\n  var zuTbrTimer/);
   assert.ok(css, '样式常量存在');
   const style = css[1];
+  assert.match(style, /\.zu-tbr\{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;/, '标识绝对定位铺满行首图标位');
+  assert.match(style, /"width:16px;height:16px;pointer-events:none;"/, '16 = 宿主 size-4');
   assert.match(style, /color:var\(--zu-ui-c-success,var\(--color-success,inherit\)\)/, '标识取成功色（用户指定绿色）');
   assert.match(style, /animation:zuTbrSpin 1s linear infinite/);
   assert.match(style, /prefers-reduced-motion:reduce\)\{\.zu-tbr \.zu-ico\{animation:none\}\}/);
-  assert.match(style, /pointer-events:none/);
   assert.ok(!/<svg/.test(SRC), '分片不得内嵌 svg（设计系统棘轮 inline-svg）');
   assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(style) && !/rgba?\(/.test(style) && !/hsla?\(/.test(style), '样式不得有裸颜色');
   assert.ok(!/z-index/.test(style), '标识不涉及层级');
@@ -610,8 +665,8 @@ test('接线：12 启动调用 / 03 清理链 / .zu-tbr 在 ZU_UI_ROOTS / loader
   assert.ok(Array.from(sb.ZU_UI_ROOTS).indexOf('.zu-tbr') >= 0, '.zu-tbr 未登记进 Token 根清单');
   /* 宿主 loader-circle 的 path（ZCode 4.0.0 归档源码实证，行首运行中转圈同款） */
   assert.equal(sb.ZU_ICONS.loaderCircle, '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>');
-  const svg = sb.zuIcon('loaderCircle', 14);
-  assert.ok(svg.indexOf('M21 12a9 9 0 1 1-6.219-8.56') > 0 && svg.indexOf('width="14"') > 0, svg);
+  const svg = sb.zuIcon('loaderCircle', 16);
+  assert.ok(svg.indexOf('M21 12a9 9 0 1 1-6.219-8.56') > 0 && svg.indexOf('width="16"') > 0, svg);
 });
 
 test('加载序：本分片排在 00（L / FATAL / mobileMode / 可见性工具）之后、06 实例闭包之前', () => {

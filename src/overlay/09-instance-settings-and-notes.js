@@ -87,7 +87,7 @@
         try { syncQuotaSources(); } catch (eSecSrc) { try { window.__zusageDiag.quotaSrcErr = String((eSecSrc && eSecSrc.stack) || eSecSrc); } catch (_) { } }
         if (typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
       }
-      if (cur === "enhance-provider" && typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v513：进入分区刷新会话上下文卡与授权状态行（30s 节流查询）
+      if (cur === "enhance-provider" && typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v518：进入分区刷新会话上下文卡与授权状态行（30s 节流查询）
     }
     function canStartEnhanceTest() {
       return !(typeof mobileMode !== "undefined" && mobileMode) && state.enhanceEnabled !== false && !state.enhancePending;
@@ -103,7 +103,7 @@
       if (run) run.disabled = !canStartEnhanceTest() || !!(typeof epTest !== "undefined" && epTest && epTest.id);
       if (typeof syncEnhanceCtx === "function") syncEnhanceCtx();
     }
-    /* ---------- v513 会话上下文设置卡（issue #553；specs/prompt-enhance.md「会话上下文」） ----------
+    /* ---------- v518 会话上下文设置卡（issue #553；specs/prompt-enhance.md「会话上下文」） ----------
      * 待保存/回滚与主开关同款：改控件即进 pending（锁控件+广播），enhance-context-save 确认后清 pending，
      * 失败/超时回最近确认值。旧主进程无 enhanceContext 视图或能力不足 → 整卡禁用（视为关闭，不发请求）；
      * 主增强开关关闭时整卡 disabled 但保留值。跨切片引用一律 typeof 守卫（enhanceCtx* 在 11 分片）。 */
@@ -199,7 +199,7 @@
       var u = state.pluginUpdate;
       syncEnhanceControls();
       if (typeof epReconcile === "function") epReconcile(u && u.enhanceProvider);
-      if (typeof enhanceCtxTick === "function") enhanceCtxTick();   // v513：策略代际变化时取消在途上下文请求（revoked/changed）
+      if (typeof enhanceCtxTick === "function") enhanceCtxTick();   // v518：策略代际变化时取消在途上下文请求（revoked/changed）
       if (typeof epTest !== "undefined" && epTest && typeof epTestSignature === "function" && epTest.signature && epTest.signature !== epTestSignature()) {
         if (epTest.id) epTestStop(L("配置已变化，请重新测试。", "Settings changed; test again."));
         else if (epTest.result) { epTest.status = L("上次测试结果（配置已变化）", "Previous test result (settings changed)"); epTestRender(); }
@@ -214,6 +214,8 @@
       /* 重启提醒开关真值不依赖更新器可用性（主进程无条件推送 restartNotice，缺省开；change 时代乐观更新） */
       var rn = panel.querySelector(".zu-restart-notice");
       if (rn) rn.checked = state.restartNotice !== false;
+      /* 套餐额度消耗明细：六个偏好随主进程真值回填（旧主进程缺能力标记时全部禁用并提示重启） */
+      syncQuotaDetailPrefs(panel);
       var mobileReadOnly = typeof mobileMode !== "undefined" && mobileMode;
       var mobileBox = panel.querySelector(".zu-mobile-relay");
       if (mobileBox) {
@@ -1807,7 +1809,7 @@
          * 熔断态下按钮不受开关状态禁用：熔断态也会出现在开关关着但在用的行上（靠宿主登录态的内置 BigModel 行），
          * 只在 busy 时禁用；非熔断态沿用既有规则（开关未勾选或 busy 禁用）。
          * 徽标用中性色（不着警示色），样式内联：06 分片的样式表不在本次改动范围。 */
-        var tierBadge = sv.tier === "experimental" ? '<span class="zu-src-tier" style="flex:0 0 auto;font-weight:400;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.3;padding:1px 7px;border:1px solid var(--color-border,rgba(255,255,255,.14));border-radius:999px;color:var(--color-foreground-subtle,#a1a1a1);white-space:nowrap" title="' + L("实验性：未经真实账号实测，解析与展示可能不准", "Experimental: not verified against a real account; parsing and display may be inaccurate") + '">' + L("实验性", "Experimental") + '</span>' : "";
+        var tierBadge = sv.tier === "experimental" ? '<span class="zu-src-tier" style="flex:0 0 auto;font-weight:400;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.3;padding:1px 7px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:999px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));white-space:nowrap" title="' + L("实验性：未经真实账号实测，解析与展示可能不准", "Experimental: not verified against a real account; parsing and display may be inaccurate") + '">' + L("实验性", "Experimental") + '</span>' : "";
         var circuitRetry = sv.circuitOpen === true;
         var refreshLabel = circuitRetry ? L("立即重试", "Retry now") : L("立即刷新", "Refresh now");
         var refreshTitle = circuitRetry ? L("跳过熔断等待，立即重新查询该源", "Re-query this source now, skipping the circuit-breaker wait") : L("跳过缓存，立即重新查询该源", "Re-query this source now, skipping the cache");
@@ -2216,6 +2218,45 @@
         status.textContent = !result.providers.length ? L("没有可用供应商：请检查启用状态、协议和凭据，或使用手动配置。", "No compatible providers. Check their status, protocol and credentials, or use manual configuration.") : old && panel.querySelector(".zu-ep-host").value !== old ? L("已保存的供应商不可用，请重新选择。", "The saved provider is unavailable; select another.") : "";
       });
     }
+    function qdQdStatus(panel, text) {
+      try {
+        var st = panel && panel.querySelector ? panel.querySelector(".zu-qd-pref-status") : null;
+        if (st) st.textContent = text || "";
+      } catch (e) { }
+    }
+    /* VM 切片纪律：面板桩可能没有 querySelectorAll / getAttribute，全部 typeof 守卫，缺件静默跳过 */
+    function syncQuotaDetailPrefs(panel) {
+      try {
+        var qd = state.quotaDetail && state.quotaDetail.supported === true ? state.quotaDetail : null;
+        var boxes = panel && typeof panel.querySelectorAll === "function" ? panel.querySelectorAll(".zu-qd-pref") : null;
+        if (boxes && typeof boxes.forEach === "function") boxes.forEach(function (box) {
+          if (!box || typeof box.getAttribute !== "function") return;
+          var key = String(box.getAttribute("data-pref") || "");
+          box.checked = !!(qd && qd[key] === true);
+          box.disabled = !qd;
+        });
+        var keep = panel && typeof panel.querySelector === "function" ? panel.querySelector(".zu-qd-retention") : null;
+        if (keep) {
+          keep.value = qd && (qd.retentionDays === 30 || qd.retentionDays === 180) ? String(qd.retentionDays) : "90";
+          keep.disabled = !qd;
+        }
+        var range = panel && typeof panel.querySelector === "function" ? panel.querySelector(".zu-qd-range") : null;
+        if (range) {
+          var pref = "30d";
+          try { pref = localStorage.getItem("zusage3.qdRange") || "30d"; } catch (e) { }
+          range.value = pref === "today" || pref === "7d" ? pref : "30d";
+        }
+        var cache = panel && typeof panel.querySelector === "function" ? panel.querySelector(".zu-qd-cache") : null;
+        if (cache) {
+          var cm = qd && qd.cacheMinutes;
+          cache.value = cm === 5 || cm === 30 ? String(cm) : "10";
+          cache.disabled = !qd;
+        }
+        if (typeof mobileMode !== "undefined" && mobileMode) qdQdStatus(panel, L("这些开关在远控页面只读，请在桌面状态条 ⚙ 里修改。", "These switches are read-only on the Remote Control page; change them from ⚙ on the desktop status bar."));
+        else if (!qd && range) qdQdStatus(panel, L("需要新版插件主进程：完全退出并重启 ZCode 后可用。", "Requires the newer plugin main process: quit ZCode completely and restart."));
+        else if (range) qdQdStatus(panel, "");
+      } catch (e) { }
+    }
     function syncPanel() {
       panel.querySelectorAll('.zu-theme-choice').forEach(function (r) {
         r.checked = state.theme === r.value;
@@ -2303,7 +2344,7 @@
       if (typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
       if (typeof epReconcile === "function") epReconcile(state.pluginUpdate && state.pluginUpdate.enhanceProvider);
       if (typeof epSyncDirtyStatus === "function") epSyncDirtyStatus();
-      if (typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v513：会话上下文卡回填（广播/他窗同步后即时收敛）
+      if (typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v518：会话上下文卡回填（广播/他窗同步后即时收敛）
       if (typeof zuRotatorSyncPanel === "function") zuRotatorSyncPanel(panel);
       if (typeof zuRcSettingsSync === "function") zuRcSettingsSync(panel);   // v500：资源中心分区回填（跨窗同步 / 预设切换后即时生效）
       syncUpdate();
@@ -2428,7 +2469,7 @@
       }
       var ecManage = e.target.closest && e.target.closest(".zu-ec-grant-manage");
       if (ecManage) {
-        if (!ecManage.disabled && typeof enhanceCtxManageOpen === "function") enhanceCtxManageOpen();   // v513：授权对话框管理模式（逐目标授权/撤销 + 撤销全部）
+        if (!ecManage.disabled && typeof enhanceCtxManageOpen === "function") enhanceCtxManageOpen();   // v518：授权对话框管理模式（逐目标授权/撤销 + 撤销全部）
         return;
       }
       var epCard = e.target.closest && e.target.closest(".zu-ep-host-card");
@@ -2792,7 +2833,7 @@
       if (typeof zuRcSettingsChange === "function" && e.target && e.target.closest && e.target.closest(".zu-rc") && zuRcSettingsChange(e.target)) return;   // v500：资源中心设置分区
       var t2 = e.target;
       if (t2.classList && t2.classList.contains("zu-ep-test-draft")) return;
-      /* v513 会话上下文卡：控件变更即时保存（pending → 确认/回滚，主开关同款） */
+      /* v518 会话上下文卡：控件变更即时保存（pending → 确认/回滚，主开关同款） */
       if (t2.classList && t2.classList.contains("zu-ec-toggle")) { ecToggleChanged(t2); return; }
       if (t2.classList && (t2.classList.contains("zu-ec-turns") || t2.classList.contains("zu-ec-chars") || t2.classList.contains("zu-ec-fallback"))) { ecValueChanged(); return; }
       if (t2.closest && t2.closest(".zu-ep")) {
@@ -2937,6 +2978,44 @@
       }
       if (t2.classList.contains("zu-auto-update")) {
         pluginRequest("auto", t2.checked);
+        return;
+      }
+      if (t2.classList.contains("zu-qd-pref")) {
+        var qdKey = String(t2.getAttribute("data-pref") || "");
+        if (["tool", "mcp", "local", "compare", "snapshot"].indexOf(qdKey) < 0 || !(state.quotaDetail && state.quotaDetail.supported === true)) return;
+        var qdPatch = {}; qdPatch[qdKey] = t2.checked === true;
+        var qdBox = t2; qdBox.disabled = true;
+        pluginRequest("quota-detail-prefs", qdPatch, function (rQd) {
+          if (stale()) return;
+          qdBox.disabled = false;
+          if (!(rQd && rQd.ok === true)) qdQdStatus(panel, L("保存失败：主进程未确认。", "Save failed: the main process did not confirm."));
+          syncQuotaDetailPrefs(panel);
+        });
+        return;
+      }
+      if (t2.classList.contains("zu-qd-cache")) {
+        var qdMin = t2.value === "5" ? 5 : t2.value === "30" ? 30 : 10;
+        if (!(state.quotaDetail && state.quotaDetail.supported === true)) return;
+        pluginRequest("quota-detail-prefs", { cacheMinutes: qdMin }, function (rQd3) {
+          if (stale()) return;
+          if (!(rQd3 && rQd3.ok === true)) qdQdStatus(panel, L("保存失败：主进程未确认。", "Save failed: the main process did not confirm."));
+          syncQuotaDetailPrefs(panel);
+        });
+        return;
+      }
+      if (t2.classList.contains("zu-qd-retention") || t2.classList.contains("zu-qd-range")) {
+        if (t2.classList.contains("zu-qd-range")) {
+          var qdRange = t2.value === "today" || t2.value === "7d" ? t2.value : "30d";
+          try { localStorage.setItem("zusage3.qdRange", qdRange); } catch (e) { }
+          return;   // 纯渲染端偏好：不写 config.json
+        }
+        var qdDays = t2.value === "30" ? 30 : t2.value === "180" ? 180 : 90;
+        if (!(state.quotaDetail && state.quotaDetail.supported === true)) return;
+        pluginRequest("quota-detail-prefs", { retentionDays: qdDays }, function (rQd2) {
+          if (stale()) return;
+          if (!(rQd2 && rQd2.ok === true)) qdQdStatus(panel, L("保存失败：主进程未确认。", "Save failed: the main process did not confirm."));
+          syncQuotaDetailPrefs(panel);
+        });
         return;
       }
       if (t2.classList.contains("zu-mobile-relay")) {
@@ -3321,7 +3400,7 @@
        * target 阶段先执行并已把 rotPkDlg/mpModal 置 null——按 target 向上匹配弹框根类名，
        * 弹框已 detach 时 closest 仍沿残留子树命中（用户复报：点弹框外仍连关设置） */
       var t = e.target;
-      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg"));   // v342 补压缩弹框，与 OWN_LAYER_SEL 对齐
+      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg"));   // v342 补压缩弹框，与 OWN_LAYER_SEL 对齐
       if (panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {
         closeSettings(false);
         previousPanelFocus = null;

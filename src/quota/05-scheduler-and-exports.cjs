@@ -153,6 +153,16 @@ function createQuotaClient(opts) {
   let primaryProvider = "";  // 最近一次 noteProvider 的原始 provider 串
   let seq = 0;
   let isolatedSettled = false;   // activeSet 里发生过未通知的隔离结算：tick 循环后补一次通知
+  /* 套餐额度消耗明细（specs/quota-usage-details.md）：控制器在本函数作用域内装配，
+     偏好与运行目录由注入侧传入（缺省=功能开、快照记录关、不落盘）。 */
+  const qd = createQuotaDetailController({
+    j, states, now, quotaOn,
+    prefs: () => (typeof o.quotaDetailPrefs === "function" ? o.quotaDetailPrefs() : {}),
+    primaryId: () => primaryId,
+    runtimeDir: () => o.runtimeDir || "",
+    fetchTimeoutMs: FETCH_TIMEOUT_MS,
+    tick: () => tick(false),
+  });
 
   function stateOf(id) {
     let st = states.get(id);
@@ -232,6 +242,7 @@ function createQuotaClient(opts) {
     st.circuitUntil = 0;   // 成功即闭合熔断
     const a = adapterOf(st.id);
     st.nextAt = now() + (a && a.kind === "balance" ? TTL_BALANCE_MS : TTL_MS);
+    qd.noteSettle(st);   // 套餐额度消耗明细：仅用户开启快照记录时顺带取官方 MCP 日额度
     if (onUpdate) onUpdate();
   }
 
@@ -732,7 +743,15 @@ function createQuotaClient(opts) {
 
   const client = {
     tick,
-    refresh() { v2KeyRetryNow(); return tick(true) > 0; },   // 用户显式刷新：越过 v2 密钥冷却/失配限频
+    refresh() {   // 用户显式刷新：越过 v2 密钥冷却/失配限频；官方 MCP 日额度顺带刷新一次：manual 模式越过 TTL，仍受退避 / retry-after / 冻结约束
+      v2KeyRetryNow();
+      const started = tick(true) > 0;
+      try { const p = qd.refreshMcpUsage("manual", false); if (p && typeof p.catch === "function") p.catch(() => { }); } catch (e) { }
+      return started;
+    },
+    /* 套餐额度消耗明细：只读动作统一入口（主桥 quota-detail-* 前缀转发到这里；io 注入 Python 与路径） */
+    detailRequest(req, io) { return qd.detailRequest(req, io); },
+    detailEpoch() { return qd.epochValue(); },   // 本机查询（主桥起 Python）回包用的账号代际
     pokeReset,
     /* 千问设备码登录（issue #399）：saveSecrets 由注入侧传入（writeQuotaSecrets），
      * 登录完成持久化并触发 credentialsChanged 解冻；未传（旧装配/测试）时 start 报不可用。 */
@@ -812,6 +831,7 @@ function createQuotaClient(opts) {
         if (st.nextAt === Infinity || st.status === "not_configured" || (st.cred && st.cred.source === "host")) st.nextAt = 0;
         if (isCircuitOpen(st, now())) st.nextAt = 0;   // 熔断中：凭据/配置可能已换，交 tickSource 指纹分支判定（指纹未变仍被熔断门拦回）
       }
+      qd.credentialsChanged();
       if (resetGateOpen()) for (const famConf of RESET_FAMILIES) {
         const st = resetStates.get(famConf.fam);
         if (!st) continue;
@@ -846,6 +866,8 @@ function createQuotaClient(opts) {
         label: prim.label, kind: prim.kind, subscription: prim.subscription, quotaSummary: prim.quotaSummary,
         tier: prim.tier, circuitOpen: prim.circuitOpen, circuitUntil: prim.circuitUntil, consecutiveFails: prim.consecutiveFails,
       });
+      /* 套餐额度消耗明细：账号额度摘要随快照下发（与 chip 同一次 quota/limit 响应；旧渲染端忽略） */
+      if (quotaOn()) { out.toolDetail = qd.toolDetailView(); out.mcpUsage = qd.mcpUsageView(); }
       if (resetGateOpen()) {   // v135：重置卡独立字段（关开关不暴露旧值，fail-closed）
         const t = now(), resets = {};
         for (const famConf of RESET_FAMILIES) {
@@ -905,6 +927,7 @@ function createQuotaClient(opts) {
     },
     secretsPath,
     dispose() {
+      qd.dispose();
       client.disposeQianwenFlow();   // 千问登录流随实例销毁（在途轮询按 gen 自弃）
       for (const st of states.values()) {
         if (st.ctl) { try { st.ctl.abort(); } catch (e) { } }
@@ -938,6 +961,12 @@ module.exports = {
   v2KeyRetryNow,
   jwtExpMs,
   normalizeQuotaBody,
+  normalizeMcpUsageBody,       // 套餐额度消耗明细（specs/quota-usage-details.md）
+  normalizeCreditUsageDetail,
+  qdSelectToolLimit,
+  qdToolSummary,
+  createQuotaDetailController,   // 供测试直接装配控制器（结算去重等内部路径）
+  QD_RANGES,
   normalizeZcodeStartBalance,
   normalizeResetStatus,
   normalizeResetList,

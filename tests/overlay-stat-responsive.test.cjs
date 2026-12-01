@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const test = require('node:test');
-const { sliceOverlay, getNamedSlice } = require('./helpers/overlay-extract.cjs');
+const { sliceOverlay, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
 /* v412 统计 Tooltip 响应式布局（specs/stat-tooltip-responsive.md）回归：
  * 每卡理想宽度、data-zu-mode 模式映射、:is 四卡作用域（tools/速度卡豁免）、
@@ -9,7 +9,7 @@ const { sliceOverlay, getNamedSlice } = require('./helpers/overlay-extract.cjs')
  * statKpi title 完整值兜底、.tbody 滚动条可见化、@media 视口兜底、行一标记类。 */
 
 const bandHelpers = sliceOverlay('  var TPS_BANDS = [', '  /* 返回 null = 调用方应把这当成');
-const helpers = getNamedSlice('barOrderHelpers') +
+const helpers = readOverlayPart('00-ui-c-formatters.js') + getNamedSlice('barOrderHelpers') +
   sliceOverlay('    function fmtStart(', '    function ioc(') +
   sliceOverlay('    function ttEsc(', '    function stubFor(');
 

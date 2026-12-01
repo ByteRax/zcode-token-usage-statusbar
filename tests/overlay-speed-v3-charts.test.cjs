@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const test = require('node:test');
-const { readOverlayPart, sliceOverlay } = require('./helpers/overlay-extract.cjs');
+const { readOverlayPart, sliceOverlay, unwrapTokens } = require('./helpers/overlay-extract.cjs');
 
 // v384 速度 Tooltip V3 图表分片：04-speed-v3-core.js（数据上游）+ 04-speed-v3-charts.js
 // 全文进 VM，行为级验证三形态（recent 柱 / today 小时桶 / week 日折线）与 SPD_PORTAL
@@ -203,7 +203,7 @@ test('recent 柱色: 单模型行=模型色内联 background；混合行=.zu-sv3
   assert.match(cols[2], /title="混合（2 种模型）"/);
   assert.match(cols[2], /aria-label="10:00，300\.0 t\/s，混合"/);
   // 混合灰来自 CSS 类（不在内联 style 里），样式段含规则
-  assert.match(html, /\.zu-sv3-chart \.zu-sc-bar\.zu-sv3-mix\{background:var\(--color-tooltip-tag-foreground/);
+  assert.match(unwrapTokens(html), /\.zu-sv3-chart \.zu-sc-bar\.zu-sv3-mix\{background:var\(--color-tooltip-tag-foreground/);   // Token 包装规范化
   // 最新柱（最右）latest 描边类
   assert.match(cols[2], /latest/);
   // CSS/包裹结构：样式段恰一次且在产物头部

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const { SRC_DIR, readOverlayPart, sliceOverlay, getNamedSlice } = require('./helpers/overlay-extract.cjs');
+const { SRC_DIR, readOverlayPart, sliceOverlay, getNamedSlice, unwrapTokens } = require('./helpers/overlay-extract.cjs');
 // 直接验证分片，避免并行开发时生成 overlay.js 覆盖其它操作；所有切片仍走公共助手。
 const parts = fs.readdirSync(SRC_DIR).filter(name => /^\d\d-.*\.js$/.test(name)).sort();
 const source = parts.map(readOverlayPart).join('');
@@ -853,7 +853,7 @@ test('experimental sources carry a neutral localized badge next to the name; ver
   assert.ok(badge, 'experimental 源带徽标');
   assert.equal((rows[0].match(/zu-src-tier/g) || []).length, 1);
   assert.match(rows[0], /<\/label><span class="zu-src-tier"[\s\S]*?>实验性<\/span>/, '徽标紧跟名称');
-  assert.match(badge[1], /color:var\(--color-foreground-subtle,#a1a1a1\)/, '中性色');
+  assert.match(unwrapTokens(badge[1]), /color:var\(--color-foreground-subtle,#a1a1a1\)/, '中性色');   // Token 包装规范化
   assert.doesNotMatch(badge[1], /#f5b944|#ff6b57|#d8482f|warning|error|danger/i, '徽标不着警示色');
   assert.doesNotMatch(rows[0], /zu-feedback-error/, '徽标不复用错误反馈样式');
   assert.match(rows[0], /MINIMAX\*/, '既有 unverified 星号保留');
@@ -1231,7 +1231,7 @@ test('强制 K/M/B defaults off, honours only an explicit "1" and persists via i
 });
 
 test('fmt renders 万/亿 by default in Chinese and K/M/B when disabled or in English', () => {
-  const fmtSource = extract('  function cnUnits() {', '  function ls(') + extract('    function fmt(n', '    function sec(ms) {');
+  const fmtSource = extract('  function cnUnits() {', '  function ls(') + readOverlayPart('00-ui-c-formatters.js') + extract('    function fmt(n', '    function sec(ms) {');
   const context = { state: { lang: 'zh', cnNum: 1 } };
   const fmt = vm.runInNewContext(fmtSource + '\nfmt;', context);
   const samples = [undefined, 0, 950, 9500, 582500, 1420000, 1e8, 123456789, 999000000, 1e9, 1.5e9];
@@ -1251,7 +1251,7 @@ test('fmt renders 万/亿 by default in Chinese and K/M/B when disabled or in En
 });
 
 test('force KMB rounds token half boundaries up without changing count or default modes', () => {
-  const fmtSource = extract('  function cnUnits() {', '  function ls(') + extract('    function fmt(n', '    function sec(ms) {');
+  const fmtSource = extract('  function cnUnits() {', '  function ls(') + readOverlayPart('00-ui-c-formatters.js') + extract('    function fmt(n', '    function sec(ms) {');
   const context = { state: { lang: 'zh', cnNum: 1, forceKmb: 1 } };
   const fmt = vm.runInNewContext(fmtSource + '\nfmt;', context);
   const values = [1249, 1250, 1251, 1124999, 1125000, 1125001, 1124999999, 1125000000, 1125000001];
@@ -1354,7 +1354,7 @@ test('force-units change persists its own key and reloads without changing other
 });
 
 test('force-units affects tokens but not countFmt in either language', () => {
-  const fmtSource = extract('  function cnUnits() {', '  function ls(') + extract('    function fmt(n', '    function sec(ms) {');
+  const fmtSource = extract('  function cnUnits() {', '  function ls(') + readOverlayPart('00-ui-c-formatters.js') + extract('    function fmt(n', '    function sec(ms) {');
   const context = { state: { lang: 'zh', cnNum: 1, forceKmb: 0 } };
   const { fmt, countFmt } = vm.runInNewContext(fmtSource + '\n({ fmt, countFmt });', context);
   for (const lang of ['zh', 'en']) {
@@ -1788,10 +1788,10 @@ test('the full-path rule is stylesheet-gated by data-zusage-pp and reads the row
   assert.match(source, /'\[data-zusage-pp="1"\] \[data-testid=virtual-project-root-name\]\.truncate::after\{content:attr\(title\);' \+/);
   // 用户规格：长路径自动换行不做省略号——宿主 truncate 的 nowrap 会继承进伪元素，必须显式恢复
   assert.ok(source.includes('"display:block;white-space:normal;word-break:break-all;" +'));
-  const ruleText = source.match(/'\[data-zusage-pp="1"\][^]*?#8791a3\)\}" \+/)[0];
+  const ruleText = unwrapTokens(source).match(/'\[data-zusage-pp="1"\][^]*?#8791a3\)\}" \+/)[0];   // Token 包装规范化
   assert.ok(!ruleText.includes('text-overflow'), 'rule must wrap, not ellipsize');
   assert.ok(source.includes('"font-size:var(--text-ui-sm,calc(var(--ui-font-size,14px) - 2px));line-height:1.45;" +'));
-  assert.ok(source.includes('"color:var(--color-foreground-subtle,#8791a3)}" +'));
+  assert.ok(unwrapTokens(source).includes('"color:var(--color-foreground-subtle,#8791a3)}" +'));   // Token 包装规范化
   // testid 出现处 = 样式表字符串 2 处（v136 路径行 + v137 cursor 规则）+ v137 点击委托 closest 选择器 1 处，无 DOM 创建/观察器
   assert.equal(source.split('virtual-project-root-name').length - 1, 3);
 });
@@ -2821,8 +2821,8 @@ test('overlay roots opt out of the host titlebar drag region (v259: settings ✕
   // 落在条内，Electron 拖拽区穿透未显式 no-drag 的覆盖层 → 点击被窗口拖拽吞掉。
   // v259：.zusage-exc 移出选择器——超限告警气泡挂在条内工具行区，不与标题栏拖拽条叠放。
   assert.ok(
-    // issue #549：.zu-pico-ov（项目图标 picker 遮罩）随 v508 并入同一规则
-    source.includes('.zusage-panel,.zu-more-panel,.tip,.zu-mp-ov,.zu-compact-dlg,.zu-rot-pk-dlg,.zu-pico-ov{-webkit-app-region:no-drag}'),
+    // issue #549：.zu-pico-ov（项目图标 picker 遮罩）随 v508 并入同一规则；.zu-qd-dlg（套餐额度明细弹框）随 v514 并入
+    source.includes('.zusage-panel,.zu-more-panel,.tip,.zu-mp-ov,.zu-compact-dlg,.zu-rot-pk-dlg,.zu-pico-ov,.zu-qd-dlg{-webkit-app-region:no-drag}'),
     '浮层根必须显式 no-drag，否则宿主标题栏拖拽区穿透面板头部',
   );
   // 规则覆盖面依赖这些类名真实挂在浮层根上：类名改名时此处先红

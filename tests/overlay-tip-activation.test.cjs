@@ -461,7 +461,7 @@ test('v440 wiring: six toolbar chips gate mouseenter and disarm on mouseleave (k
   assert.match(source, /chip\.addEventListener\("mouseleave", function \(\) \{ zuChipHoverDisarm\(chip\); scheduleTpsHide\(\); \}\)/);
   assert.match(source, /chip\.addEventListener\("mouseenter", function \(\) \{ var qT = this; zuChipHoverArm\(qT, function \(\) \{ onQuotaEnter\.call\(qT\); \}\); \}\)/);
   assert.match(source, /chip\.addEventListener\("mouseleave", function \(\) \{ zuChipHoverDisarm\(chip\); hideQuotaTip\(\); \}\)/);
-  assert.match(source, /b\.addEventListener\("mouseenter", function \(\) \{ var bT = this; zuChipHoverArm\(bT, function \(\) \{ (?:enhanceCtxHoverAuth\(\); )?showEnhanceTip\(bT\); \}\); \}\)/);   // v513：悬停入口可先刷新授权文案（节流 IPC）
+  assert.match(source, /b\.addEventListener\("mouseenter", function \(\) \{ var bT = this; zuChipHoverArm\(bT, function \(\) \{ (?:enhanceCtxHoverAuth\(\); )?showEnhanceTip\(bT\); \}\); \}\)/);   // v518：悬停入口可先刷新授权文案（节流 IPC）
   assert.match(source, /b\.addEventListener\("mouseleave", function \(\) \{ zuChipHoverDisarm\(b\); scheduleEnhHide\(\); \}\)/);
   assert.match(source, /chip\.addEventListener\("mouseenter", function \(\) \{ var gT = this; zuChipHoverArm\(gT, function \(\) \{ onGitEnter\.call\(gT\); \}\); \}\)/);
   assert.match(source, /chip\.addEventListener\("mouseleave", function \(\) \{ zuChipHoverDisarm\(chip\); hideGitTipSoon\(\); \}\)/);

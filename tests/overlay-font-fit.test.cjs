@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { readOverlaySource } = require('./helpers/overlay-extract.cjs');
-const source = readOverlaySource();
+const { readOverlaySource, unwrapTokens } = require('./helpers/overlay-extract.cjs');
+const source = unwrapTokens(readOverlaySource());   // Token 包装规范化：串断言仍按迁移前原文匹配
 
 /* v315 定稿：Windows 上宿主 --font-mono 首选 ui-monospace（Consolas，13px 数字墨迹约 8px）
  * 配雅黑回退（11~12px）混排中文显大 ~40%。size-adjust 缩放面路线三轮实机回退后整体废弃
@@ -50,7 +50,7 @@ test('sans surfaces keep tabular-nums so per-second number updates do not jitter
 
 test('tooltip surfaces (exc card/rateTip inline fallback and stat/project/sub/speed mono rows) use the sans token', () => {
   // 总数由 build 后 grep 校准；此处锁关键不可回退点
-  assert.equal(countOf(SANS), 44, 'sans 令牌总数（原 36 + v356 sysmon 两面 + v382 离屏测量探针 .zu-qmeasure + v384 速度 V3 卡一面 + .zu-peak-pop 一面 + v500 资源中心顶部组件与菜单气泡两面 + v508 项目图标 picker 卡一面；新增 sans 面时按惯例顺延并同步本断言）');
+  assert.equal(countOf(SANS), 45, 'sans 令牌总数（原 36 + v356 sysmon 两面 + v382 离屏测量探针 .zu-qmeasure + v384 速度 V3 卡一面 + .zu-peak-pop 一面 + v500 资源中心顶部组件与菜单气泡两面 + v508 项目图标 picker 卡一面 + v514 套餐额度详情弹框一面；新增 sans 面时按惯例顺延并同步本断言）');
   assert.ok(source.includes('rateTip.style.cssText =\n    "position:fixed;display:none;background:var(--color-tooltip,#171717);" +\n    "border:1px solid var(--color-border,transparent);border-radius:10px;padding:10px 14px;" +\n    "' + SANS), 'rateTip 内联兜底应切 sans');
   for (const sel of ['.zu-sp-kpi .v{', '.zu-pj-v{', '.zu-stat-v{font-family:', '.zu-speed-main{', '.zu-sl-main{margin-top:8px;font-family:', '".panel{position:fixed']) {
     const at = source.indexOf(sel);

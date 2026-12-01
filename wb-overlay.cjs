@@ -286,7 +286,7 @@ function toPayload(snap) {
 
 /* ---------- 注入到页面的脚本（自包含，幂等） ---------- */
 
-const PAGE_VERSION = 'wb-2.9.1';   // 页面脚本版本：一致就复用，升级后下一次 tick 自动重建
+const PAGE_VERSION = 'wb-2.9.2';   // 页面脚本版本：一致就复用，升级后下一次 tick 自动重建
 const PAGE_SCRIPT = `(function(){
   var ID = 'zusage-wb-bar';
   var VER = '${PAGE_VERSION}';
@@ -420,7 +420,17 @@ const PAGE_SCRIPT = `(function(){
     + '#' + ID + '.jend .it{flex:0 1 auto}'
     + '#' + ID + '.fallback{position:fixed;right:14px;bottom:96px;z-index:2147483000;width:auto;'
     + 'border-radius:12px;background:rgba(24,24,28,.94);border:1px solid rgba(127,127,127,.28);'
-    + 'padding:5px 10px;box-shadow:0 2px 10px rgba(0,0,0,.24)}';
+    + 'padding:5px 10px;box-shadow:0 2px 10px rgba(0,0,0,.24)}'
+    /* ZU 设计 Token（specs/ui-design-system.md §6）：深色常量定义在四个浮层根上，值取本页现行字面量。
+       WorkBuddy 页面没有宿主 CSS 变量，这里就是 Token 的值本身，不套 var() 回退；既有声明不动，
+       状态档位色与模型分类色不进 Token。这六条颜色字面量由静态棘轮 v2 的「Token 声明值」例外豁免（名字须是注册表登记过的 Token）。 */
+    + '#zusage-wb-bar,#zusage-wb-tip,#zusage-wb-bar-pop,#zusage-wb-bar-set{'
+    + '--zu-ui-c-tooltip-bg:rgba(24,24,28,.94);'
+    + '--zu-ui-c-surface:#1c1c20;'
+    + '--zu-ui-c-text:rgba(255,255,255,.94);'
+    + '--zu-ui-c-text-subtle:rgba(255,255,255,.72);'
+    + '--zu-ui-c-text-faint:rgba(255,255,255,.45);'
+    + '--zu-ui-c-border:rgba(255,255,255,.13)}';
 
   var st = document.createElement('style');
   st.id = ID + '-style';

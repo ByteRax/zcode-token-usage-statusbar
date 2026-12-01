@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const { readOverlaySource, getNamedSlice } = require('./helpers/overlay-extract.cjs');
+const { readOverlaySource, getNamedSlice, unwrapTokens } = require('./helpers/overlay-extract.cjs');
 
 // v332 工作流 run 卡 chip（specs/workflow-support.md）：会话流宿主动态工作流卡片上的
 // 汇总 chip。分组按「已知 runId 集合」前缀匹配（runId 自身含 `-`，不可从 sid 反推）；
@@ -289,7 +289,7 @@ for (const lang of ['zh', 'en']) {
     const badgeAt = html.indexOf('.zusage-subrate-tip .sub-agent{');
     assert.ok(badgeAt >= 0, 'wf runShort 徽标样式随 wf tip 注入');
     const badgeBody = html.slice(badgeAt, html.indexOf('}', badgeAt));
-    assert.ok(badgeBody.includes('font-size:.9em') && badgeBody.includes('color:var(--color-tooltip-tag-foreground'),
+    assert.ok(badgeBody.includes('font-size:.9em') && unwrapTokens(badgeBody).includes('color:var(--color-tooltip-tag-foreground'),   // Token 包装规范化
       '徽标为灰色小字（规则体完整，非仅存在性）');
   });
 }

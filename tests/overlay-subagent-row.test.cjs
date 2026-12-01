@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const { readOverlaySource, getNamedSlice } = require('./helpers/overlay-extract.cjs');
+const { readOverlaySource, getNamedSlice, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 
 // v176 子代理行内速率 chip：把 v97 逐槽位估算与泵快照 sub.list 的 tps_avg 投到宿主 v4
 // Agent 工具行（testid 前缀 v4-subagent-open-side-pane- + childSessionId，与槽位键同源）。
@@ -98,7 +98,9 @@ function extractRender(lang) {
     console,
   });
   const fn = vm.runInContext(
-    '(function(){' + getNamedSlice('subAgentRows') +
+    // subRowTipHTML 的 CSS 段经 zuRtCss 引用 00-ui-b 原语（specs/ui-design-system.md §11.1）：
+    // 预拼进同一求值体（同 overlay-resmon-registry.test.cjs 预拼 00-ui-a 的做法）。
+    '(function(){' + readOverlayPart('00-ui-b-primitives.js') + getNamedSlice('subAgentRows') +
     '\nreturn { render: renderSubAgentRows, tip: subRowTipHTML, dur: subRowDurText, root: subRowPaneRoot };})();', ctx);
   return { ctx, fn };
 }
@@ -418,7 +420,7 @@ test('source contracts: updateLive hook, scan cleanup, delegation listener, CSS 
   assert.match(source, /"\.zu-subrate\{flex:0 0 auto;white-space:nowrap;cursor:help/, 'chip 样式入注入块');
   // v179/v180 review P1：调用侧形状锁——showSubTip 以数据包调 buildTip（v178 回归即红）；
   // 历史版本演进台账见 src/overlay/06-instance-dom-and-styles.js 的 VERSION 台账注释块。
-  assert.match(source, /var VERSION = "v513";/);   // 随批次顺延（v505 批次漏更致套件长期红）；台账内容合法性由 ReleaseLedgerTests 守护，此处不覆盖
+  assert.match(source, /var VERSION = "v518";/);   // 随批次顺延（v505 批次漏更致套件长期红）；台账内容合法性由 ReleaseLedgerTests 守护，此处不覆盖
   assert.ok(source.includes('el.__zuT.buildTip(el.__zuT)'), 'tooltip 数据包调用约定');
   assert.ok(source.includes("runningSubagents.length - 1"), '截断从尾部取（最新派发优先）');
   assert.match(source, /__zusageAcquireConversationStore/, '桥 v2 acquire 访问器消费点');

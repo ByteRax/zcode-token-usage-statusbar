@@ -163,6 +163,7 @@
       el.setAttribute("aria-label", L("额度重置卡 ", "Quota reset cards ") + txt);
       var cls = "zu-ctxrst " + v.band + (v.countdown ? " zu-rst-cd" : "");
       if (el.className !== cls) el.className = cls;
+      syncCtxLite(el, bar.classList.contains("zu-light"));   // v517：徽标自带浅色标记（迁出按钮后祖先标记够不着，浅色规则另认自带标记）
       el.__zuR = v;
       if (rstTipFor === el) showRstTip(el);   // 悬停时随数据及到期状态刷新；内容签名不变不重建
     }
@@ -244,15 +245,15 @@
       var out = "<style>" +
         ".zusage-tps-tip .tps-h{font-weight:600;margin:0 0 7px}" +
         ".zusage-tps-tip .tps-sec{font-weight:600;margin:9px 0 2px}" +
-        ".zusage-tps-tip .tps-row{display:flex;gap:10px;margin:4px 0;color:var(--color-tooltip-foreground,#fafafa);overflow-wrap:anywhere}" +
-        ".zusage-tps-tip .tps-k{flex:0 0 auto;min-width:76px;color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+        ".zusage-tps-tip .tps-row{display:flex;gap:10px;margin:4px 0;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));overflow-wrap:anywhere}" +
+        ".zusage-tps-tip .tps-k{flex:0 0 auto;min-width:76px;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
         ".zusage-tps-tip .tps-v{flex:1;min-width:0}" +
         ".zusage-tps-tip .tps-subrow{cursor:pointer}" +
-        ".zusage-tps-tip .tps-subrow:hover .tps-v{color:var(--color-tooltip-foreground,#fafafa);text-decoration:underline}" +
-        ".zusage-tps-tip .tps-note{display:flex;align-items:center;gap:10px;margin-top:8px;padding-top:7px;border-top:1px solid var(--color-popover-border,var(--color-border,transparent));color:var(--color-tooltip-tag-foreground,#a6a6a6)}" +
+        ".zusage-tps-tip .tps-subrow:hover .tps-v{color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));text-decoration:underline}" +
+        ".zusage-tps-tip .tps-note{display:flex;align-items:center;gap:10px;margin-top:8px;padding-top:7px;border-top:1px solid var(--color-popover-border,var(--color-border,transparent));color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))}" +
         ".zusage-tps-tip .tps-note-t{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}" +
-        ".zusage-tps-tip .tps-cfg{flex:0 0 auto;margin-left:auto;background:none;border:1px solid var(--color-border,rgba(255,255,255,.14));border-radius:999px;color:inherit;font:inherit;font-size:.85em;line-height:1.5;padding:0 9px;cursor:pointer}" +
-        ".zusage-tps-tip .tps-cfg:hover{color:var(--color-tooltip-foreground,#fafafa);border-color:var(--color-border-hover,rgba(255,255,255,.24))}" +
+        ".zusage-tps-tip .tps-cfg{flex:0 0 auto;margin-left:auto;background:none;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:999px;color:inherit;font:inherit;font-size:.85em;line-height:1.5;padding:0 9px;cursor:pointer}" +
+        ".zusage-tps-tip .tps-cfg:hover{color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));border-color:var(--zu-ui-c-border-hover,var(--color-border-hover,rgba(255,255,255,.24)))}" +
         "</style>";
       var speedMain, speedMainCls = "", speedScope, speedSubLabel = "", speedSub = "", speedBandTag = "";
       if (v.kind === "live") {
@@ -611,8 +612,7 @@
       var shownPct = function (pct) { return Math.round(remain ? quotaRemainPct(pct) : pct); };
       var segHtml = function (seg, short) {
         var label = short ? quotaShortLabel(seg, lang) : seg.label;
-        return '<span class="zu-qseg ' + bandOfFn(bands, seg.pct) + '"><span class="zu-qlabel">' +
-          esc(label) + "</span> " + shownPct(seg.pct) + "%</span>";
+        return zuQuotaSegHtml(esc(label), shownPct(seg.pct), bandOfFn(bands, seg.pct));
       };
       var fullSegs = function (short, sep) {
         return full.map(function (s) { return segHtml(s, short); }).join('<span class="zu-qsep">' + sep + "</span>");
@@ -1139,7 +1139,7 @@
     var enhanceSid = "";         // v344.3：发起时的会话身份（instSid/pickedSid）——回填前校验，防止结果写进切走后的新会话
     var enhanceCurSid = function () { return instSid || pickedSid || ""; };
     var enhanceScopeKey = "", enhanceOriginalState = "";
-    /* v513 会话上下文（specs/prompt-enhance.md「会话上下文」，issue #553）：能力视图 ready 且开启时，
+    /* v518 会话上下文（specs/prompt-enhance.md「会话上下文」，issue #553）：能力视图 ready 且开启时，
      * 点击先异步查目标（授权/容量），必要时弹授权确认，再同步采集近期会话并立即发送（中间零 await）。
      * enhanceStep 是 enhancing 的子态（collecting|consent|sending）；enhanceNoteText 是结算后的中性提示
      * （4s 自愈，星形图标，aria-label 跟随）；enhanceCtxGen 是上下文流程代际——取消/新点击/代际变化
@@ -1157,7 +1157,7 @@
     }
     function enhanceCurrentScope() {
       var sid = enhanceCurSid(), scope = readPaneScope(wantedEl, sid, pid, true);   // v354：增强链显式放行 draft（新会话未发首条消息）；其余消费面不传该参维持拒绝
-      enhanceScopeObj = scope;   // v513：顺手留下采集用对象（与返回键同拍同源；epTestSignature 等旁路调用不消费）
+      enhanceScopeObj = scope;   // v518：顺手留下采集用对象（与返回键同拍同源；epTestSignature 等旁路调用不消费）
       return scope ? JSON.stringify([scope.sid, scope.identity, scope.workspacePath, scope.remoteSessionId]) : "";
     }
     var ENHANCE_ANCHOR_SEL = '[data-testid="chat-model-select-trigger"]';
@@ -1360,7 +1360,7 @@
       plan.state.root.children = lines;   // 快照是本请求 JSON.parse 所得、独有，就地改写（不用 for…in 拷贝：会丢 __proto__ 同名自有键）
       return { json: JSON.stringify(plan.state), markdown: text.replace(ENH_REF_TOKEN, function (m, id) { var n = parseInt(id, 10); if (mdUsed[n]) return plan.labels[n - 1]; mdUsed[n] = true; return String(plan.mentions[n - 1].markdown); }) };
     }
-    /* ---------- v513 会话上下文：能力判定、文案与目标查询（specs/prompt-enhance.md「会话上下文」） ---------- */
+    /* ---------- v518 会话上下文：能力判定、文案与目标查询（specs/prompt-enhance.md「会话上下文」） ---------- */
     function enhanceCtxView() { var u = state.pluginUpdate; return u && u.enhanceContext; }
     function enhanceCtxReady() {   // 桥缺失不算「不支持」：zuEcBridgePresent 为 false 按点击时 unavailable 处理（合同 §6）
       var ctx = enhanceCtxView();
@@ -1637,7 +1637,7 @@
       enhanceNoteShow(enhanceCtxNote(noteKey));
       enhanceSetPhase("idle");
     }
-    /* v513 上下文开启时的点击流程（合同 §6 第 1–9 条）。现有同步校验与快照已在上游完成；
+    /* v518 上下文开启时的点击流程（合同 §6 第 1–9 条）。现有同步校验与快照已在上游完成；
      * 目标查询与授权是异步的，发送前同步复验（身份/草稿/快照/代际），采集与发送之间零 await。
      * 回包处理链与旧路径同构（守卫全保留），带上下文的请求额外做 contextMeta 全等校验，
      * 历史记录追加 context 字段，成功后出中性提示。 */
@@ -1831,7 +1831,7 @@
                   enhanceSetPhase("idle");
                   return;
                 }
-                /* v350.1 撤销相位已删除：应用成功即记录历史并回初始态。v513：记录带 context 字段
+                /* v350.1 撤销相位已删除：应用成功即记录历史并回初始态。v518：记录带 context 字段
                  * （used/partial 取发送值；草稿路径按 empty/budget_exhausted/fallback；上下文关闭为 disabled），
                  * 成功后出中性提示（used 且截断未取满 → budget 档，partial → limited）。 */
                 enhanceSetPhase("idle");
@@ -1867,7 +1867,7 @@
               disabled: L("增强功能已关闭", "Prompt enhance is off"),
               invalid_input: L("草稿长度超出范围", "Draft length out of range"),
               invalid_model: L("当前模型不可用", "Current model unavailable"),
-              /* v513 上下文白名单拒绝（零网络，无 detail） */
+              /* v518 上下文白名单拒绝（零网络，无 detail） */
               context_unsupported: L("上下文增强需更新或重启后可用", "Context enhancement requires an update or restart"),
               context_changed: L("上下文配置已变化，请重试", "Context settings changed; try again"),
               context_invalid: L("上下文载荷被拒绝，本次未发送历史", "Context payload rejected; no history sent"),
@@ -1948,7 +1948,7 @@
         /* v344.1 增强中再点 = 取消：置 settled 丢弃迟到回包（不再应用结果），通知主进程
          * abort 在途请求（prompt-enhance-cancel，fire-and-forget），静默恢复初始可点击态。 */
         enhanceSettled = true;
-        enhanceCtxGen++;   // v513：失效采集/授权在途回调（迟到的 targets 授权回包不触发请求）
+        enhanceCtxGen++;   // v518：失效采集/授权在途回调（迟到的 targets 授权回包不触发请求）
         enhanceCtxConsentClose();
         enhanceCtx = null; enhanceStep = "";
         if (enhanceNoteTimer) { clearTimeout(enhanceNoteTimer); enhanceNoteTimer = 0; }
@@ -2022,7 +2022,7 @@
         enhanceWarn(L("草稿含引用，暂不能安全增强", "Cannot safely enhance a draft with mentions")); return;
       }
       enhanceOriginal = draft;
-      /* v513：能力 ready 且开启 → 上下文流程（异步查目标→授权→同步采集→发送）；否则旧路径
+      /* v518：能力 ready 且开启 → 上下文流程（异步查目标→授权→同步采集→发送）；否则旧路径
        * 逐字节等价，仅请求多 source:"chat"/contextRevision/capacityTokens 三个字段（见下方载荷）。 */
       if (enhanceCtxOn()) { enhanceCtxRun(api, draft, plan, useCustom, providerId, modelId, ep, enhanceCtxView()); return; }
       if (enhanceTimer) { clearTimeout(enhanceTimer); enhanceTimer = 0; }
@@ -2054,7 +2054,7 @@
       }, ENHANCE_WAIT_MS);
       enhanceStartedAt = Date.now();   // 历史记录 durationMs 起点（含网络等待与重试）
       enhanceInFlightId = "";
-      /* v513：聊天增强恒带来源标记与策略代际（主进程上下文白名单的必要条件；旧主进程忽略未知字段），
+      /* v518：聊天增强恒带来源标记与策略代际（主进程上下文白名单的必要条件；旧主进程忽略未知字段），
        * 默认模式另带原生上下文容量（自定义模式不传 capacityTokens）。 */
       var enhancePayload = useCustom ? { revision: ep.revision, text: plan ? plan.text : draft } : { providerId: providerId, modelId: modelId, text: plan ? plan.text : draft };
       enhancePayload.source = "chat";
@@ -2124,7 +2124,7 @@
                   return;
                 }
                 /* v350.1 撤销相位已删除：应用成功即记录历史并回初始态（不再展示 20s 撤销窗）。
-                 * v513：聊天记录恒带 context 字段（上下文关闭/无视图 = disabled 草稿档；
+                 * v518：聊天记录恒带 context 字段（上下文关闭/无视图 = disabled 草稿档；
                  * 主进程按 source==="chat" 接受并校验，不符自动省略）。 */
                 enhanceSetPhase("idle");
                 if (typeof enhanceHistoryAdd === "function") enhanceHistoryAdd({ requestId: myId, source: "chat", providerName: useCustom ? (ep.providerId || "custom") : providerId, modelId: useCustom ? ep.model : modelId, originalText: enhanceOriginal, enhancedText: built ? built.markdown : res.text, usage: res.usage || null, createdAt: new Date().toISOString(), durationMs: Date.now() - (enhanceStartedAt || Date.now()), context: { mode: "draft", state: "disabled", requestedTurns: 0, actualTurns: 0, messageCount: 0, contextChars: 0, truncated: false } });
@@ -2210,7 +2210,7 @@
             openEnhSettings();
           });
           /* v344 悬停 tooltip（rstTip 同款）：Esc 键盘可达契约 + focus/blur 对齐 */
-          b.addEventListener("mouseenter", function () { var bT = this; zuChipHoverArm(bT, function () { enhanceCtxHoverAuth(); showEnhanceTip(bT); }); });   // v440：悬停门槛（路过不弹）；v513：悬停时才查授权文案
+          b.addEventListener("mouseenter", function () { var bT = this; zuChipHoverArm(bT, function () { enhanceCtxHoverAuth(); showEnhanceTip(bT); }); });   // v440：悬停门槛（路过不弹）；v518：悬停时才查授权文案
           b.addEventListener("mouseleave", function () { zuChipHoverDisarm(b); scheduleEnhHide(); });   // 延迟收起：给移入历史面板留时间
           b.addEventListener("focus", function () { enhanceCtxHoverAuth(); showEnhanceTip(this); });
           /* v468（issue #476）：失焦收面板只服务键盘路径。点过按钮后焦点留在按钮上，再去点面板里的「设置」等
@@ -2241,7 +2241,7 @@
       }
       if (b.nextElementSibling !== ref) wrap.insertBefore(b, ref);
       if (enhanceTipFor && !enhanceTipFor.isConnected) hideEnhanceTip();   // 按钮被宿主重建 detach 的兜底收起（v135 徽标同款）
-      /* v513：警示 > 中性提示 > 相位；签名含文案（授权态回包只改文案不改相位，也要同步） */
+      /* v518：警示 > 中性提示 > 相位；签名含文案（授权态回包只改文案不改相位，也要同步） */
       var phase = enhanceWarnText ? "warn" : enhanceNoteText ? "note" : enhancePhase;
       var label = phase === "warn" ? enhanceWarnText
         : phase === "note" ? enhanceNoteText
@@ -2271,7 +2271,7 @@
         if (enhanceWaitTimer) { clearTimeout(enhanceWaitTimer); enhanceWaitTimer = 0; }
         if (enhanceWarnTimer) { clearTimeout(enhanceWarnTimer); enhanceWarnTimer = 0; }
         if (enhanceNoteTimer) { clearTimeout(enhanceNoteTimer); enhanceNoteTimer = 0; }
-        enhanceCtxGen++;   // v513：失效采集/授权在途回调
+        enhanceCtxGen++;   // v518：失效采集/授权在途回调
         enhanceCtxConsentClose();
         enhanceCtx = null; enhanceStep = ""; enhanceNoteText = "";
         enhancePhase = "idle"; enhanceWarnText = "";
@@ -3406,6 +3406,104 @@
         showCtxBkdTip(ctxBkdTipFor);
       }
     }
+    /* ---------- 套餐额度消耗明细（specs/quota-usage-details.md）：实例 → 弹框的桥接对象 ----------
+     * 惰性建一次（入口对账与设置共用）。身份闸与逐问富文本同源（zuRichIdentity）：只认已验证的本地
+     * scope，远端 / 带工作区身份 / 侧聊无 scope / 移动端一律不挂入口、不出本机明细。 */
+    var zuQdIoObj = null;
+    function zuQdCanUse() {
+      try {
+        if (inactive()) return false;
+        if (typeof mobileMode !== "undefined" && mobileMode) return false;
+        return !!(typeof zuRichIdentity === "function" && api && zuRichIdentity(api));
+      } catch (e) { return false; }
+    }
+    function zuQdDownload(name, text, mime) {
+      try {
+        if (typeof Blob === "undefined" || typeof URL === "undefined" || !URL.createObjectURL) return false;
+        var url = URL.createObjectURL(new Blob([text], { type: mime || "text/plain;charset=utf-8" }));
+        var a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        (document.body || document.documentElement).appendChild(a);
+        a.click();
+        if (a.parentElement && a.parentElement.removeChild) a.parentElement.removeChild(a);
+        var t = setTimeout(function () { try { URL.revokeObjectURL(url); } catch (eR) { } clearTimeout(t); }, 4000);
+        if (t && typeof t.unref === "function") t.unref();
+        return true;
+      } catch (e) { return false; }
+    }
+    function zuQdIo() {
+      if (zuQdIoObj) return zuQdIoObj;
+      zuQdIoObj = {
+        canUse: zuQdCanUse,
+        prefs: function () {
+          var p = state.quotaDetail;
+          return p && typeof p === "object" && p.supported === true ? p : { supported: false };
+        },
+        request: function (action, extra) {
+          return new Promise(function (resolve, reject) {
+            if (typeof pluginRequest !== "function") { reject(new Error("bridge unavailable")); return; }
+            try {
+              pluginRequest(action, extra || {}, function (r) {
+                if (r && r.ok === false && typeof r.error === "string") reject(new Error(r.error));   // 旧主进程：unknown action
+                else resolve(r || {});
+              });
+            } catch (e) { reject(e); }
+          });
+        },
+        quota: function () { return lastQuota || null; },
+        confirm: function (title, desc, okText) {   // zuConfirm 只在确认时回调：取消靠观察弹框节点被移除
+          return new Promise(function (resolve) {
+            var settled = false, mo = null;
+            function done(v) { if (settled) return; settled = true; if (mo) { try { mo.disconnect(); } catch (e) { } } resolve(v); }
+            try {
+              if (typeof MutationObserver === "function" && document && document.body) {
+                mo = new MutationObserver(function () {
+                  var open = null;
+                  try { open = document.querySelectorAll(".zu-compact-dlg"); } catch (e) { open = null; }
+                  if (open && open.length === 0) done(false);
+                });
+                mo.observe(document.body, { childList: true });
+              }
+            } catch (e) { }
+            if (typeof zuConfirm !== "function") { done(false); return; }
+            zuConfirm(title, desc, okText, function () { done(true); });
+          });
+        },
+        copy: function (text) {
+          return new Promise(function (resolve) {
+            var nav = typeof navigator !== "undefined" ? navigator : null;
+            if (nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
+              try { nav.clipboard.writeText(String(text)).then(function () { resolve(true); }, function () { resolve(false); }); return; } catch (e) { }
+            }
+            resolve(false);
+          });
+        },
+        saveText: function (name, text, mime) { return Promise.resolve(zuQdDownload(name, text, mime)); },
+        openSettings: function () {
+          if (instanceDisposed) return;
+          try {
+            if (!panel.classList.contains("open")) gear.click();
+            if (activeSettingsSec() !== "quotaDetail") {
+              state.settingsSec = "quotaDetail";
+              persist();
+              panel.querySelectorAll(".zu-settings-section[data-sec]").forEach(function (s) { s.hidden = s.getAttribute("data-sec") !== "quotaDetail"; });
+              panel.querySelectorAll(".zu-navitem").forEach(function (b) {
+                if (b.getAttribute("data-sec") === "quotaDetail") b.setAttribute("aria-current", "page");
+                else b.removeAttribute("aria-current");
+              });
+              try { syncPanel(); } catch (e) { }
+            }
+          } catch (e) { }
+        },
+        rangeDefault: function () {
+          var v = "30d";
+          try { v = localStorage.getItem("zusage3.qdRange") || "30d"; } catch (e) { }
+          return v === "today" || v === "7d" ? v : "30d";
+        },
+      };
+      return zuQdIoObj;
+    }
     function syncCompactBtn() {
       if (inactive()) return;
       var hcs = [];
@@ -3428,6 +3526,8 @@
             if (cls2 && cls2.contains("border-t") && cls2.contains("pt-2")) { anchor = body.children[j]; break; }
           }
         } catch (e) { }
+        /* 套餐额度消耗明细：「剩余额度」段内两格的「详情」入口（幂等；两格识别不出或能力不足就不挂） */
+        try { if (anchor && typeof ZuQuotaDetail !== "undefined" && ZuQuotaDetail) ZuQuotaDetail.syncEntries(anchor, zuQdIo()); } catch (eQd) { }
         var exist = null, extBtn = null, acInfo = null, acHint = null;
         for (var k = 0; k < body.children.length; k++) {
           var cls3 = body.children[k].classList;
