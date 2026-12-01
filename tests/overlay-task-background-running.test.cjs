@@ -442,7 +442,7 @@ test('重复启动（每个实例创建都调一次 zuTbrBoot）：定时器与�
   assert.equal(marksOf(doc).length, 1);
 });
 
-test('标识节点：类名、标记属性、代际标记、role/aria-label 双语、图标工厂 loaderCircle 16（同宿主 size-4）', () => {
+test('标识节点：类名、标记属性、代际标记、role/aria-label 双语、内部为纯 CSS 呼吸圆点（issue #578 去 spinner 化）', () => {
   const zh = boot([{ task: TASK(act('completedSuccess', true)) }]);
   const m = markInSlot(zh.rows[0]);
   assert.equal(m.tag, 'span');
@@ -451,7 +451,7 @@ test('标识节点：类名、标记属性、代际标记、role/aria-label 双�
   assert.equal(m.getAttribute(GEN_ATTR), '7');
   assert.equal(m.getAttribute('role'), 'img');
   assert.equal(m.getAttribute('aria-label'), '后台任务运行中');
-  assert.equal(m.innerHTML, '<svg data-icon="loaderCircle" data-size="16"></svg>');
+  assert.equal(m.innerHTML, '<span class="zu-tbr-dot"></span>');
   const en = boot([{ task: TASK(act('completedSuccess', true)) }], { lang: 'en' });
   assert.equal(markInSlot(en.rows[0]).getAttribute('aria-label'), 'Background tasks running');
 });
@@ -636,22 +636,23 @@ test('属性测试：随机扰动（宿主往槽里塞 svg / 换标题 / 挪走 
   assert.ok(rows.length >= 1, '扰动序列保留了行');
 });
 
-test('样式串：铺满行首图标位（绝对定位 16×16）、绿色 success Token → 宿主变量 → 继承的回退链、reduced-motion 静止、指针穿透；无内嵌 svg 与裸颜色', () => {
+test('样式串：铺满行首图标位（绝对定位 16×16）、绿色 success Token → 宿主变量 → 继承的回退链、8px 圆点呼吸脉冲与 reduced-motion 静止、指针穿透；无内嵌 svg 与裸颜色', () => {
   const css = SRC.match(/var ZU_TBR_STYLE =\s*([\s\S]*?);\n  var zuTbrTimer/);
   assert.ok(css, '样式常量存在');
   const style = css[1];
   assert.match(style, /\.zu-tbr\{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;/, '标识绝对定位铺满行首图标位');
   assert.match(style, /"width:16px;height:16px;pointer-events:none;"/, '16 = 宿主 size-4');
   assert.match(style, /color:var\(--zu-ui-c-success,var\(--color-success,inherit\)\)/, '标识取成功色（用户指定绿色）');
-  assert.match(style, /animation:zuTbrSpin 1s linear infinite/);
-  assert.match(style, /prefers-reduced-motion:reduce\)\{\.zu-tbr \.zu-ico\{animation:none\}\}/);
+  assert.match(style, /\.zu-tbr-dot\{width:8px;height:8px;border-radius:50%;background:currentColor;/, '8px 实心圆点（issue #578 去 spinner 化）');
+  assert.match(style, /animation:zuTbrPulse 1\.2s ease-in-out infinite/, '呼吸脉冲（不再与宿主 loading 同款旋转）');
+  assert.match(style, /prefers-reduced-motion:reduce\)\{\.zu-tbr \.zu-tbr-dot\{animation:none\}\}/);
   assert.ok(!/<svg/.test(SRC), '分片不得内嵌 svg（设计系统棘轮 inline-svg）');
   assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(style) && !/rgba?\(/.test(style) && !/hsla?\(/.test(style), '样式不得有裸颜色');
   assert.ok(!/z-index/.test(style), '标识不涉及层级');
   assert.ok(!/setInterval\(/.test(SRC), '周期工作走 setTimeout 自续约');
 });
 
-test('接线：12 启动调用 / 03 清理链 / .zu-tbr 在 ZU_UI_ROOTS / loaderCircle 是宿主同款 loader-circle', () => {
+test('接线：12 启动调用 / 03 清理链 / .zu-tbr 在 ZU_UI_ROOTS / loaderCircle 注册已摘除（issue #578 后无消费者）', () => {
   const mount = readOverlayPart('12-instance-mount-and-boot.js');
   const bootLine = 'if (typeof zuTbrBoot === "function") zuTbrBoot();';
   assert.equal(mount.split('\n').filter((l) => l.trim().indexOf(bootLine) > 0).length, 1, 'spawnInstance 末尾恰一处启动调用');
@@ -663,10 +664,7 @@ test('接线：12 启动调用 / 03 清理链 / .zu-tbr 在 ZU_UI_ROOTS / loader
   vm.createContext(sb);
   vm.runInContext(ui, sb, { filename: '00-ui-a-tokens-and-icons.js' });
   assert.ok(Array.from(sb.ZU_UI_ROOTS).indexOf('.zu-tbr') >= 0, '.zu-tbr 未登记进 Token 根清单');
-  /* 宿主 loader-circle 的 path（ZCode 4.0.0 归档源码实证，行首运行中转圈同款） */
-  assert.equal(sb.ZU_ICONS.loaderCircle, '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>');
-  const svg = sb.zuIcon('loaderCircle', 16);
-  assert.ok(svg.indexOf('M21 12a9 9 0 1 1-6.219-8.56') > 0 && svg.indexOf('width="16"') > 0, svg);
+  assert.ok(!('loaderCircle' in sb.ZU_ICONS), 'loaderCircle 已从图标注册表摘除（issue #578 去 spinner 化，无消费者）');
 });
 
 test('加载序：本分片排在 00（L / FATAL / mobileMode / 可见性工具）之后、06 实例闭包之前', () => {
