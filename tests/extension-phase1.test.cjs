@@ -331,21 +331,21 @@ test("zusage CLI: interpreter candidates follow the main bridge (configured pyth
   const { pythonCandidates, readJsonSafe } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-py-"));
   try {
-    // 没有配置：hooks 的回退链（Windows 没有 python3 别名，所以 python 在前）
-    assert.deepEqual(pythonCandidates(dir, "win32"), [["python"], ["python3"], ["py", "-3"]]);
-    assert.deepEqual(pythonCandidates(dir, "darwin"), [["python3"], ["python"], ["py", "-3"]]);
+    // 没有配置：hooks 的回退链（宿主托管解释器 zcode-python 打头；Windows 没有 python3 别名，所以 python 在 python3 前）
+    assert.deepEqual(pythonCandidates(dir, "win32"), [["zcode-python"], ["python"], ["python3"], ["py", "-3"]]);
+    assert.deepEqual(pythonCandidates(dir, "darwin"), [["zcode-python"], ["python3"], ["python"], ["py", "-3"]]);
     // 配置里的 python_path 优先：安装与每次 SessionStart 都把 sys.executable 写回它
     const configured = path.join(dir, "Python312", "python.exe");
     fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ python_path: "  " + configured + "  " }));
     assert.equal(pythonCandidates(dir, "darwin")[0][0], configured);
-    assert.equal(pythonCandidates(dir, "darwin").length, 4);
+    assert.equal(pythonCandidates(dir, "darwin").length, 5);
     // 与链里的候选同名时不重复列；带 BOM 的 config.json 也要读得出（主桥读宿主 config.json 同款处理）
     fs.writeFileSync(path.join(dir, "config.json"), "\uFEFF" + JSON.stringify({ python_path: "python" }));
     assert.deepEqual(readJsonSafe(path.join(dir, "config.json")), { python_path: "python" });
-    assert.deepEqual(pythonCandidates(dir, "darwin"), [["python"], ["python3"], ["py", "-3"]]);
+    assert.deepEqual(pythonCandidates(dir, "darwin"), [["python"], ["zcode-python"], ["python3"], ["py", "-3"]]);
     // 配置损坏：退回回退链，不抛
     fs.writeFileSync(path.join(dir, "config.json"), "{broken");
-    assert.deepEqual(pythonCandidates(dir, "win32"), [["python"], ["python3"], ["py", "-3"]]);
+    assert.deepEqual(pythonCandidates(dir, "win32"), [["zcode-python"], ["python"], ["python3"], ["py", "-3"]]);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
