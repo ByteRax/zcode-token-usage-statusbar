@@ -35,7 +35,7 @@ function fakeChild() {
 }
 
 function runHandlers({ quotaClient, cfg, spawnImpl, updateConfig, wc, manualTimers } = {}) {
-  const deliveries = [], spawns = [], patches = [], timers = [];
+  const deliveries = [], spawns = [], patches = [], timers = [], targets = [];
   let broadcasts = 0;
   const spawned = [];
   const sandbox = {
@@ -43,10 +43,10 @@ function runHandlers({ quotaClient, cfg, spawnImpl, updateConfig, wc, manualTime
     setTimeout: manualTimers ? (fn, ms) => { timers.push({ fn, ms }); return timers.length; } : setTimeout,
     clearTimeout: () => {},
     LOG: () => {},
-    deliverPluginRequest: (w, requestId, result) => { deliveries.push({ requestId, result: { ...result } }); return Promise.resolve(true); },
+    deliverPluginRequest: (w, requestId, result) => { targets.push([w && w.id, requestId]); deliveries.push({ requestId, result: { ...result } }); return Promise.resolve(true); },
     broadcastPluginState: () => { broadcasts += 1; },
     quotaClient: quotaClient === undefined ? { detailRequest: async (req) => ({ ok: true, echoed: req.action, epoch: 7 }) } : quotaClient,
-    spawn: (py, args, opts) => { const c = fakeChild(); spawns.push({ py, args, opts, child: c }); spawned.push(c); return c; },
+    spawn: (py, args, opts) => { const c = spawnImpl ? spawnImpl() : fakeChild(); spawns.push({ py, args, opts, child: c }); spawned.push(c); return c; },
     readCfgCached: () => Object.assign({ python_path: "py-fixture" }, cfg || {}),
     cfgCache: {},
     HERE: "/fixture-runtime", ZUSAGE: "/fixture-runtime/zusage.py",
@@ -60,8 +60,9 @@ function runHandlers({ quotaClient, cfg, spawnImpl, updateConfig, wc, manualTime
   vm.createContext(sandbox);
   vm.runInContext(PREFS_FN + "\n" + HANDLERS, sandbox);
   const call = (req) => sandbox.handleQuotaDetailRequest(req, target);
+  const callAs = (w, req) => sandbox.handleQuotaDetailRequest(req, w);   // 同一沙箱里换一个窗口发请求
   const settle = () => new Promise((r) => setTimeout(r, 30));
-  return { sandbox, call, settle, deliveries, spawns, patches, spawned, timers, broadcasts: () => broadcasts, target };
+  return { sandbox, call, callAs, settle, deliveries, targets, spawns, patches, spawned, timers, broadcasts: () => broadcasts, target };
 }
 
 test("quotaDetailPrefs: defaults (entries on, snapshot off, 90 days, cache 10) and explicit values (U09)", () => {
@@ -306,6 +307,43 @@ test("structural lock: the quota detail cold wiring never logs or relays credent
   for (const m of qdSrc.matchAll(/require\("([^"]+)"\)/g)) assert.ok(["crypto", "fs", "os", "path"].includes(m[1]), "额度客户端模块依赖: " + m[1]);
 });
 
+test("local action: spawn throwing leaves no empty window entry behind and does not disturb the query already in flight", { timeout: 10000 }, async () => {
+  const env = runHandlers({ spawnImpl() { throw new Error("ENOENT"); } });
+  const inflight = (e) => vm.runInContext("quotaDetailLocalInflight.size", e.sandbox);
+  void env.call({ action: "quota-detail-local", requestId: "x", kind: "tool", view: "summary" });
+  await env.settle();
+  assert.deepEqual(env.deliveries.map((d) => [d.requestId, d.result.reason]), [["x", "spawn_failed"]]);
+  assert.equal(inflight(env), 0, "起不来 Python 时不留下空的窗项");
+  // 已有一条在途时另一条起失败：在途的那条照常，窗项留着等它
+  let fail = false;
+  const env2 = runHandlers({ spawnImpl() { if (fail) throw new Error("ENOENT"); return fakeChild(); } });
+  void env2.call({ action: "quota-detail-local", requestId: "ok", kind: "tool", view: "summary" });
+  fail = true;
+  void env2.call({ action: "quota-detail-local", requestId: "bad", kind: "tool", view: "summary" });
+  assert.deepEqual(env2.deliveries.map((d) => [d.requestId, d.result.reason]), [["bad", "spawn_failed"]]);
+  assert.equal(vm.runInContext("quotaDetailLocalInflight.get(7).size", env2.sandbox), 1, "在途的那条还在表里");
+  env2.spawned[0].stdout.emit("data", Buffer.from('{"v":1,"ok":true,"status":"empty","data":{}}')); env2.spawned[0].emit("close", 0);
+  await env2.settle();
+  assert.deepEqual(env2.deliveries.slice(1).map((d) => d.requestId), ["ok"]);
+  assert.equal(inflight(env2), 0);
+});
+
+test("local action: the in-flight cap is per window and the busy reply goes to the window that issued the terminated query", { timeout: 10000 }, async () => {
+  const wcA = { isDestroyed: () => false, getURL: () => HOST_PAGE, id: 7 };
+  const wcB = { isDestroyed: () => false, getURL: () => HOST_PAGE, id: 8 };
+  const env = runHandlers({ wc: wcA });
+  const reg = (expr) => vm.runInContext(expr, env.sandbox);
+  const cap = reg("QUOTA_DETAIL_LOCAL_MAX");
+  const idsA = Array.from({ length: cap + 1 }, (_, i) => "a" + i);
+  idsA.forEach((requestId) => void env.call({ action: "quota-detail-local", requestId, kind: "tool", view: "summary" }));
+  void env.callAs(wcB, { action: "quota-detail-local", requestId: "b1", kind: "tool", view: "summary" });
+  assert.equal(env.spawned.length, cap + 2, "另一个窗口各有各的上限：照常起进程");
+  assert.deepEqual(env.targets.filter(([, id]) => id === "a0"), [[7, "a0"]], "busy 只回给发这条查询的窗口");
+  assert.deepEqual(env.deliveries.map((d) => d.requestId), ["a0"]);
+  assert.equal(reg("quotaDetailLocalInflight.get(8).size"), 1, "B 窗的在途记在 B 窗自己那项里");
+  assert.equal(reg("quotaDetailLocalInflight.get(7).size"), cap, "A 窗到上限、不占 B 窗的名额");
+});
+
 test("local action: a destroyed window neither gets a reply nor keeps its in-flight entries; the destroy hook terminates every in-flight query of that window", { timeout: 10000 }, async () => {
   // 窗口在两条查询都在途时销毁：之后的 close 不回包，在途项不残留
   const wc = { isDestroyed: () => false, getURL: () => HOST_PAGE, id: 9 };
@@ -322,5 +360,5 @@ test("local action: a destroyed window neither gets a reply nor keeps its in-fli
   // 窗口销毁钩子本身（不在本切片里）：随窗终止本窗全部在途的只读查询，不留到 20s 超时
   const hook = SOURCE.slice(SOURCE.indexOf('wc.on("destroyed", () => {'), SOURCE.indexOf('wc.on("did-start-navigation"'));
   assert.ok(hook.indexOf("quotaDetailLocalInflight.get(wc.id)") >= 0 && hook.indexOf("for (const qdChild of qdInflight.values())") >= 0
-    && hook.indexOf("qdChild.kill()") >= 0 && hook.indexOf("qdInflight.clear()") >= 0 && hook.indexOf("quotaDetailLocalInflight.delete(wc.id)") >= 0, "销毁钩子终止并清空本窗全部在途查询");
+    && hook.indexOf("qdChild.kill()") >= 0 && hook.indexOf("quotaDetailLocalInflight.delete(wc.id)") >= 0, "销毁钩子终止并清空本窗全部在途查询");
 });

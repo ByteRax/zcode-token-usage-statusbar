@@ -3280,7 +3280,8 @@ async function setInsightsEntryEnabled(enabled, wc, requestId) {
 const QUOTA_DETAIL_LOCAL_KEYS = ["kind", "view", "fromMs", "toMs", "q", "category", "status", "agent", "session", "project", "official", "limit", "cursor", "dim", "merge", "offset", "rankLimit"];
 /* 每窗在途上限。原先「同窗只许一条、新查询顶掉旧的」会让同一页面并发的另一条查询永远不回包
    * （2026-12-01 真实数据实测：概览页的本机汇总被趋势查询顶掉，会话分析的两个 KPI 显示为空）。
-   * 正常使用到不了上限；到了说明用户在极短时间内连发了大量筛选，最早的那条回 busy、界面写明原因。 */
+   * 本机查询通常零点几秒即回，正常使用到不了上限；查询变慢（大库、锁等待）时连续切换筛选可能到上限——
+   * 被终止的最早一条多半是已切走的旧筛选（渲染端按令牌丢弃），回 busy、界面写明原因。 */
 const QUOTA_DETAIL_LOCAL_MAX = 6;
 const quotaDetailLocalInflight = new Map();   // wc.id → Map(requestId → 在途子进程)
 async function handleQuotaDetailRequest(req, wc) {

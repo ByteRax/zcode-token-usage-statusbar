@@ -1746,9 +1746,9 @@ test('关闭后焦点归还：入口已被宿主重渲染摘掉时退到同类�
   h2.ctx.ZuQuotaDetail.open('tool', h2.ioWrap.io);
   entryRow(fx2).remove();
   assert.equal(opener2.isConnected, false);
-  const before = h2.doc.activeElement;                  // 焦点在弹框里（真实浏览器里弹框摘掉后落回 body）
+  const before = h2.doc.activeElement;                  // 这个桩里 open 之后焦点仍在入口上；真实浏览器里弹框摘掉后落回 body
   h2.ctx.ZuQuotaDetail.close();
-  assert.equal(h2.doc.activeElement, before, '没有可退的入口：close 不再动焦点，不抛错');
+  assert.equal(h2.doc.activeElement, before, '没有可退的入口：close 不动焦点，不抛错');
 });
 
 test('导出不完整时标明：第二批取不到 → JSON 带 truncated 且仍保存已得的行；第一批就取不到 → 无可导出记录（复审 MINOR）', { timeout: 10000 }, async () => {
@@ -1802,16 +1802,4 @@ test('关闭后焦点归还：入口已随父浮层卸载时，退到宿主的�
   assert.equal(entryBtn(fx, 'tool'), null, '同类入口也没有了');
   h.ctx.ZuQuotaDetail.close();
   assert.equal(h.doc.activeElement, trigger, '焦点退到宿主上下文按钮');
-  // 连宿主按钮也找不到：不抛错，焦点原地不动
-  const h2 = defaultLoad();
-  const fx2 = mkSection();
-  h2.body.appendChild(fx2.section);
-  h2.ctx.ZuQuotaDetail.syncEntries(fx2.section, h2.ioWrap.io);
-  const opener2 = entryBtn(fx2, 'tool');
-  h2.doc.activeElement = opener2;
-  h2.ctx.ZuQuotaDetail.open('tool', h2.ioWrap.io);
-  entryRow(fx2).remove();
-  const before = h2.doc.activeElement;                    // 焦点在弹框里（真实浏览器里弹框摘掉后落回 body）
-  h2.ctx.ZuQuotaDetail.close();
-  assert.equal(h2.doc.activeElement, before, '没有可退的目标：close 不再动焦点，不抛错');
 });

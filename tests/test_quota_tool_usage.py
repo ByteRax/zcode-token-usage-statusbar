@@ -987,6 +987,14 @@ class ReviewFixTests(ZuToolBase):
         self.assertEqual(mcp["data"]["total"], 1, "mcp 的分类名同样可搜")
         self.assertEqual(self.q(dict(win, kind="mcp", view="records", q="other"))["data"]["total"], 1)
         self.assertEqual(self.q(dict(win, kind="mcp", view="records", q="待确认"))["data"]["total"], 0, "只写了一半的词仍按文字匹配")
+        # 改写成分类后与项目 / 官方过滤仍是「且」
+        self.assertEqual(self.q(dict(win, kind="tool", view="records", q="开源仓库"))["data"]["total"], 1)
+        self.assertEqual(self.q(dict(win, kind="tool", view="records", q="开源仓库", official="candidate"))["data"]["total"], 1)
+        self.assertEqual(self.q(dict(win, kind="tool", view="records", q="开源仓库", official="official"))["data"]["total"], 0)
+        key = tools("网页读取")["data"]["rows"][0]["projectKey"]   # 不透明项目键从回包行里取
+        self.assertEqual(self.q(dict(win, kind="tool", view="records", q="网页读取", project=key))["data"]["total"], 2,
+                         "改写成分类后与项目过滤仍是「且」")
+        self.assertEqual(self.q(dict(win, kind="tool", view="records", q="网页读取", project="000000000000"))["data"]["total"], 0)
 
 
 if __name__ == "__main__":
