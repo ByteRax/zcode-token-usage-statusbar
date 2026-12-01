@@ -1430,8 +1430,10 @@
       if (!ctx || ctx.enabled !== true) return null;
       var key = enhanceCtxTargetsKey();
       var cached = enhanceCtxTargetsCache && enhanceCtxTargetsCache.key === key ? enhanceCtxTargetsCache.primary : null;
-      if (Date.now() - enhanceCtxTargetsAt <= 30000) return cached;
-      if (allowQuery !== true) return null;   // 过期缓存不冒充现状：文案退回「上下文感知」
+      if (cached && Date.now() - enhanceCtxTargetsAt <= 30000) return cached;   // 节流窗口内且有有效缓存：直接用，不发查询
+      if (allowQuery !== true) return null;   // 无查询许可（空闲对账/缓存失效）：未知，不冒充、不轮询
+      /* 有查询许可：缓存未命中（授权写入后 revision 变、key 失效）或已过 30s 都发查询。
+       * 原来「窗口内直接 return cached（此时为 null）」会让刚授权后的设置页永远卡在「授权状态确认中…」。 */
       enhanceCtxTargetsQuery(null);
       return null;
     }
@@ -1458,7 +1460,18 @@
         enhanceCtxTargetsCache = ok && primary ? { key: enhanceCtxTargetsKey(), primary: { authorized: primary.authorized === true, label: typeof primary.label === "string" ? primary.label : "" } } : null;
         enhanceCtxTargetsAt = Date.now();
         if (done) done(ok ? res : null);
-        else enhanceSetPhase(enhancePhase);
+        else {
+          enhanceSetPhase(enhancePhase);
+          /* 节流查询回包（悬停/设置页）刷新授权状态行：缓存刚写入，若不主动重算，设置面板的
+           * 「授权状态确认中…」会一直挂着——授权成功后 revision 变化使旧缓存失效，而本回包
+           * 只刷新按钮 tooltip，面板不重读缓存（已授权仍显示确认中）。仅成功时刷新：失败时
+           * 缓存仍为空，再刷会重新发查询、形成无限 IPC 循环。 */
+          if (ok && typeof activeSettingsSec === "function" && typeof syncEnhanceCtx === "function") {
+            try {
+              if (panel && panel.classList.contains("open") && activeSettingsSec() === "enhance-provider") syncEnhanceCtx();
+            } catch (eEcSyncAuth) { }
+          }
+        }
       });
     }
     /* 授权对话框（合同 §6 第 3 条）：复用 zuConfirm 的 zu-compact 外壳；三按钮，默认焦点「取消」，

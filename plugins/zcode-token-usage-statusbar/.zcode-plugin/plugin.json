@@ -22,6 +22,9 @@
       "zcode": "^1.0.0"
     },
     "main": "./extension-main.cjs",
+    "grants": [
+      "sessions.write"
+    ],
     "activationEvents": [
       "onAvailable"
     ],

@@ -89,6 +89,7 @@ function makeRuntime(t, opts = {}) {
     readCfgCached: () => state.config,
     cfgCache: null,
     enhanceEnabled: () => opts.enhanceEnabled !== false,
+    suggestEnabled: () => true,
     broadcastPluginState: () => { calls.broadcasts++; },
     deliverPluginRequest: (wc, requestId, result) => calls.deliveries.push({ requestId, result }),
     modelPuller, modelPullerModule,
@@ -171,6 +172,7 @@ test('pushPluginState: 载荷新增 enhanceContext 视图（形状/缺省关）�
       app: { getVersion: () => '9.9.9' },
       quotaEnabled: () => true, resetBadgeEnabled: () => true, insightsEntryEnabled: () => true,
       enhanceEnabled: () => true, mobileEnabled: () => false,
+      suggestEnabled: () => true,
       quotaClient: null, enginePatcher: null,
       modelPuller: contextCapability === 1 ? { contextCapability: 1 } : null,
     });

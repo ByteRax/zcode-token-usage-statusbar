@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "runId": null,
+  "repository": "ByteRax/zcode-token-usage-statusbar",
+  "issue": 553,
+  "baseSha": null,
+  "featureHead": null,
+  "branch": null,
+  "worktree": null,
+  "hostEvidencePath": null,
+  "authorizationRecorded": false,
+  "terminalStatus": null,
+  "tasks": {
+    "T00":"PENDING","T01":"PENDING","T02":"PENDING","T03":"PENDING","T04":"PENDING","T05":"PENDING","T06":"PENDING","T07":"PENDING","T08":"PENDING","T09":"PENDING","T10":"PENDING","T11":"PENDING","T12":"PENDING","T13":"PENDING","T14":"PENDING","T15":"PENDING","T16":"PENDING"
+  },
+  "phaseGates":{"G1":"PENDING","G2":"PENDING","G3":"PENDING"},
+  "qualityGates":{"G0":"PENDING","G1":"PENDING","G2":"PENDING","G3":"PENDING","G4":"PENDING","G5":"PENDING","G6":"PENDING","G7":"PENDING","G8":"PENDING","G9":"PENDING"},
+  "findings": [],
+  "tests": [],
+  "decisions": [],
+  "blockers": [],
+  "artifacts": [],
+  "pr": {"url":null,"headSha":null,"draft":null,"ci":"NOT_RUN","merged":false},
+  "lastUpdatedUtc": null
+}

@@ -2,40 +2,16 @@
   /* 增强提示词（v344）：provider/model 凭据解析与 probeModel 同款（套餐源 planTokenOf
    * 内存解密；自定义供应商限 api-key 型），anthropic 走 SSE 流式聚合、openai 两型非流式 POST；单次 30s 超时×2 次尝试（含 1.2s 退避 ≈61s）。fail-closed：
    * 无 key/不支持协议/空响应一律回 {ok:false}，绝不把失败包装成成功。 */
-  async function enhanceText(providerId, modelId, draft, opts) {
+  async function completePrompt(providerId, modelId, systemPrompt, userContent, opts) {
     providerId = planAliasId(providerId);   // issue #336：builtin: 旧形套餐 id 归一
     const o = opts || {};
     const mid = sanitizeModelIds([modelId])[0] || "";
     if (!mid) return { ok: false, kind: "invalid_model", error: "invalid model id" };
-    const text = typeof draft === "string" ? draft : "";
-    if (!text.trim() || text.length > (Number.isFinite(o.draftMax) ? o.draftMax : ENHANCE_DRAFT_MAX)) {
-      return { ok: false, kind: "invalid_input", error: "draft length out of range" };
-    }
     if (!fetchImpl) return { ok: false, kind: "network", error: "no network stack" };
-    /* 会话上下文增强（v521，合同 §4）：context 存在（≠undefined/null）先过 enhanceContextCheck
-     * ——fail-closed、零网络，不过回 {ok:false, kind:"context_invalid", reason:<固定码>}。校验
-     * 放在 provider 解析之前，与主进程「载荷校验先于路由解析」同序。 */
-    const hasContext = o.context !== undefined && o.context !== null;
-    if (hasContext) {
-      const ctxCheck = enhanceContextCheck(o.context, text, o.capacityTokens);
-      if (!ctxCheck.ok) return { ok: false, kind: "context_invalid", reason: ctxCheck.error };
-    }
-    /* 通过校验才动提示词：system 追加上下文规则、user content 换结构化 JSON 包装——
-     * 仍是单条 user（chat: messages[system,user]、responses: input[system,user]、
-     * anthropic: system+单 user），max_tokens/max_output_tokens 保持 2048，不附 tools。
-     * 无 context 时两值与 v344 路径逐字节等价。 */
-    const systemPrompt = hasContext ? ENHANCE_SYSTEM_PROMPT + "\n" + ENHANCE_CONTEXT_RULES : ENHANCE_SYSTEM_PROMPT;
-    const userContent = hasContext ? enhanceContextUserContent(text, o.context.messages) : enhanceUserContent(text);
-    /* contextMeta 基础字段来自实际序列化进 body 的同一 messages 数组（校验已锁长度
-     * ===2*actualTurns），route 由 runAttempts 按腿补——used/partial 必须基于最终 body。 */
-    const ctxMetaBase = hasContext ? {
-      state: o.context.state,
-      requestedTurns: o.context.requestedTurns,
-      actualTurns: o.context.actualTurns,
-      messageCount: o.context.messages.length,
-      contextChars: o.context.messages.reduce((n, m) => n + m.content.length, 0),
-      truncated: o.context.truncated === true,
-    } : null;
+    const hasContext = !!o.hasContext;
+    const ctxMetaBase = o.ctxMetaBase || null;
+    const maxTokens = Number.isFinite(o.maxTokens) && o.maxTokens > 0 ? o.maxTokens : ENHANCE_MAX_TOKENS;
+    const primaryAttempts = Number.isFinite(o.maxAttempts) && o.maxAttempts >= 1 ? o.maxAttempts : 2;
     const data = readProviderCfg();
     const rule = data ? findRule(data, providerId) : null;
     const direct = o.enhanceProvider && typeof o.enhanceProvider === "object" ? o.enhanceProvider : null;
@@ -131,17 +107,17 @@
       if (apiType === "openai-chat-completions") {
         req.url = base + "/chat/completions";
         headers["Authorization"] = "Bearer " + key;
-        req.body = { model: mid, messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userContent }], max_tokens: ENHANCE_MAX_TOKENS, stream: false };
+        req.body = { model: mid, messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userContent }], max_tokens: maxTokens, stream: false };
       } else if (apiType === "openai-responses") {
         req.url = base + "/responses";
         headers["Authorization"] = "Bearer " + key;
-        req.body = { model: mid, input: [{ role: "system", content: systemPrompt }, { role: "user", content: userContent }], max_output_tokens: ENHANCE_MAX_TOKENS, stream: false };
+        req.body = { model: mid, input: [{ role: "system", content: systemPrompt }, { role: "user", content: userContent }], max_output_tokens: maxTokens, stream: false };
       } else {
         req.url = anthropicBaseWithV1(base) + "/messages";
         headers["x-api-key"] = key;
         headers["anthropic-version"] = "2023-06-01";
         headers["Authorization"] = "Bearer " + key;
-        req.body = { model: mid, max_tokens: ENHANCE_MAX_TOKENS, system: systemPrompt, messages: [{ role: "user", content: userContent }], stream: true };
+        req.body = { model: mid, max_tokens: maxTokens, system: systemPrompt, messages: [{ role: "user", content: userContent }], stream: true };
       }
       return req;
     };
@@ -201,7 +177,12 @@
             }
             if (external && external.aborted) return { ok: false, kind: "cancelled", error: "cancelled" };
             if (timedOut) throw Object.assign(new Error("timeout"), { name: "AbortError" });
-            const enhanced = stripEnhanceFences(value, text);
+            if (o.rawReturn) {
+              const rawText = typeof value === "string" ? value : "";
+              if (!rawText.trim() && !o.allowEmpty) return { ok: false, kind: "empty", error: "empty completion" };
+              return { ok: true, text: rawText, model: mid, serverModel: serverModel || mid, usage: usage || undefined };
+            }
+            const enhanced = stripEnhanceFences(value, o.draftText || "");
             if (!enhanced) return { ok: false, kind: "empty", error: "empty completion" };
             if (ctxMetaBase) return { ok: true, text: enhanced, model: mid, serverModel: serverModel || mid, usage: usage || undefined, contextMeta: Object.assign({}, ctxMetaBase, { route: legTag }) };
             return { ok: true, text: enhanced, model: mid, serverModel: serverModel || mid, usage: usage || undefined };
@@ -240,7 +221,7 @@
       }
       return lastFail;
     };
-    let result = await runAttempts(buildRequest(baseUrl, apiKey, zcodeSession ? zcodeSession.deviceMid : directDeviceMid), apiKey, 2, "primary");
+    let result = await runAttempts(buildRequest(baseUrl, apiKey, zcodeSession ? zcodeSession.deviceMid : directDeviceMid), apiKey, primaryAttempts, "primary");
     if (planSrc && isBigmodelPlan && result && !result.ok && (result.kind === "path" || result.status === 401)) {
       const primaryHost = (() => { try { return new URL(baseUrl).hostname.toLowerCase(); } catch (e) { return ""; } })();
       if (/(^|\.)zcode\.z\.ai$/.test(primaryHost)) {
@@ -261,6 +242,64 @@
       }
     }
     return result;
+  }
+
+  async function enhanceText(providerId, modelId, draft, opts) {
+    const o = opts || {};
+    const text = typeof draft === "string" ? draft : "";
+    if (!text.trim() || text.length > (Number.isFinite(o.draftMax) ? o.draftMax : ENHANCE_DRAFT_MAX)) {
+      return { ok: false, kind: "invalid_input", error: "draft length out of range" };
+    }
+    const hasContext = o.context !== undefined && o.context !== null;
+    if (hasContext) {
+      const ctxCheck = enhanceContextCheck(o.context, text, o.capacityTokens);
+      if (!ctxCheck.ok) return { ok: false, kind: "context_invalid", reason: ctxCheck.error };
+    }
+    const systemPrompt = hasContext ? ENHANCE_SYSTEM_PROMPT + "\n" + ENHANCE_CONTEXT_RULES : ENHANCE_SYSTEM_PROMPT;
+    const userContent = hasContext ? enhanceContextUserContent(text, o.context.messages) : enhanceUserContent(text);
+    const ctxMetaBase = hasContext ? {
+      state: o.context.state,
+      requestedTurns: o.context.requestedTurns,
+      actualTurns: o.context.actualTurns,
+      messageCount: o.context.messages.length,
+      contextChars: o.context.messages.reduce((n, m) => n + m.content.length, 0),
+      truncated: o.context.truncated === true,
+    } : null;
+    return completePrompt(providerId, modelId, systemPrompt, userContent, Object.assign({}, o, {
+      hasContext: hasContext,
+      ctxMetaBase: ctxMetaBase,
+      draftText: text,
+    }));
+  }
+
+  async function suggestNextPrompt(providerId, modelId, turns, opts) {
+    const o = opts || {};
+    const list = Array.isArray(turns) ? turns.filter(t => t && (t.role === "user" || t.role === "assistant") && typeof t.content === "string" && t.content.trim()) : [];
+    if (!list.length || list[list.length - 1].role !== "assistant") {
+      return { ok: false, kind: "invalid_input", error: "turns must end with assistant message" };
+    }
+    const bounded = list.slice(-6).map(t => ({ role: t.role, content: t.content.trim().slice(0, 2200) }));
+    const langHint = o.lang === "en" ? "English" : "Simplified Chinese (简体中文) unless the conversation is clearly in English";
+    const systemPrompt = [
+      "[SUGGESTION MODE: Predict what the user might naturally type next into the coding agent.]",
+      "Look at the user's recent messages and original goal. Phrase their next prompt cleanly ALONG THEIR EXISTING DIRECTION — NEVER invent new tasks or change direction.",
+      "WHEN TO SUGGEST: Assistant asked a confirmation/choice question -> phrase the natural decision; multi-step goal with remaining step -> prompt the next requested step; code modified but unverified -> suggest verification only if clearly expected.",
+      "WHEN TO STAY SILENT (reply with NOTHING): Task is already complete and verified with no open question, or user needs to inspect an ambiguous trade-off.",
+      "NEVER SUGGEST: Tangential new features/audits, self-action monologues (e.g. '我去看看'/'Let me check'), flattery ('谢谢'/'looks good'), or assistant-voice ('我来...').",
+      "Format: ONE short, direct phrase in " + langHint + " (4-22 CJK characters or 2-12 Latin words), no quotes and no trailing period. Or reply with NOTHING.",
+    ].join("\n");
+    const userContent = JSON.stringify({ recentConversation: bounded });
+    const res = await completePrompt(providerId, modelId, systemPrompt, userContent, {
+      signal: o.signal,
+      enhanceProvider: o.enhanceProvider,
+      maxTokens: 160,
+      maxAttempts: 1,
+      rawReturn: true,
+      allowEmpty: true,
+    });
+    if (!res || !res.ok) return res || { ok: false, kind: "network", error: "suggest failed" };
+    const suggestion = parseSingleSuggestion(res.text || "");
+    return { ok: true, suggestion: suggestion, model: res.model, serverModel: res.serverModel };
   }
 
   /* 增强 legs 解析（v521，合同 §4）：enhanceText 与 enhanceContextRoutes 共用的主/备 base
@@ -436,7 +475,7 @@
     } catch (e) { return { ok: false, error: "model list unavailable" }; }
     finally { clearTimeout(timer); if (signal) signal.removeEventListener("abort", abort); }
   }
-  return { enhanceProviderVersion: 1, contextCapability: 1, listProviders: listProviders, fetchModels: fetchModels, applyModels: applyModels, probeModel: probeModel, enhanceText: enhanceText, listEnhanceModels: listEnhanceModels, listEnhanceHosts: listEnhanceHosts, resolveEnhanceHost: resolveEnhanceHost, enhanceContextRoutes: enhanceContextRoutes, dispose: () => { disposed = true; fetchCache.clear(); } };
+  return { enhanceProviderVersion: 1, contextCapability: 1, listProviders: listProviders, fetchModels: fetchModels, applyModels: applyModels, probeModel: probeModel, enhanceText: enhanceText, suggestNextPrompt: suggestNextPrompt, listEnhanceModels: listEnhanceModels, listEnhanceHosts: listEnhanceHosts, resolveEnhanceHost: resolveEnhanceHost, enhanceContextRoutes: enhanceContextRoutes, dispose: () => { disposed = true; fetchCache.clear(); } };
 }
 
 /* 兼容导出：响应形状解析（OpenAI data / Ollama models / result / 顶层数组），供测试与
@@ -462,8 +501,48 @@ function planEnvelopeError(body) {
   return code >= 100 && code <= 599 && !(code >= 200 && code <= 299) ? "HTTP " + code : "upstream error " + code;
 }
 
+const SUGGEST_SYCOPHANTIC_RE = /^(?:(?:太厉害了|太棒了|太好了|太强了|非常好|非常棒|很棒|好棒|真棒|牛啊|完美|好的|明白|收到|谢谢(?:你)?|非常感谢|辛苦了|Awesome|Great(?:\s+job|\s+work)?|Nice(?:\s+work)?|Looks\s+good|Perfect|Amazing|Got\s+it|Okay|Thanks(?:\s+a\s+lot)?|Thank\s+you)[!！,，。.\s]+)+/i;
+const SUGGEST_PLACEHOLDER_RE = /\[[^\]\n]{1,24}(?:数据|结果|输出|日志|内容|路径|代码|data|result|output|log|path|here)[^\]\n]*\]/i;
+const SUGGEST_SELF_NARRATION_RE = /^(?:我(?:先|去|先去|现在去|去打开|去看看|去看下|去试下|去试试|自己去)|让我(?:先)?(?:去|自己去)|(?:let\s+me|i\s+will|i'll)\s+go\s+(?:check|look|test|try|open)\b)/i;
+
+function parseSingleSuggestion(rawText) {
+  const text = String(rawText || "")
+    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, "")
+    .replace(/```[\w-]*|```/g, "")
+    .trim();
+  if (!text) return "";
+  const cleanOne = (s) => String(s || "")
+    .replace(/^\s*(?:[-*•]|\d+[.)、])\s*/, "")
+    .replace(/^["'「『“”*`]+|["'」』“”*`]+$/g, "")
+    .replace(SUGGEST_SYCOPHANTIC_RE, "")
+    .replace(/\s+/g, " ")
+    .replace(/[。.]+$/, "")
+    .trim();
+  const isAcceptable = (s) => {
+    if (!s || s.length < 2 || s.length > 120) return false;
+    if (/^(?:suggestion|output|none|null|nothing|n\/a|empty|silence|无|暂无)\s*:?\.?$/i.test(s)) return false;
+    if (s.startsWith("{") || s.startsWith("[")) return false;
+    if (SUGGEST_PLACEHOLDER_RE.test(s) || SUGGEST_SELF_NARRATION_RE.test(s)) return false;
+    return true;
+  };
+  if (text.startsWith("{") || text.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(text);
+      const cand = typeof (parsed && parsed.suggestion) === "string" ? parsed.suggestion : (Array.isArray(parsed && parsed.suggestions) ? parsed.suggestions[0] : (Array.isArray(parsed) ? parsed[0] : ""));
+      const cleaned = cleanOne(cand);
+      if (isAcceptable(cleaned)) return cleaned;
+    } catch (e) { }
+  }
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const cleaned = cleanOne(lines[i]);
+    if (isAcceptable(cleaned)) return cleaned;
+  }
+  return "";
+}
+
 module.exports = {
-  createModelPuller, sanitizeModelIds, parseModelsPayload, candidateUrls, planEnvelopeError,
+  createModelPuller, sanitizeModelIds, parseModelsPayload, candidateUrls, planEnvelopeError, parseSingleSuggestion,
   extractModelMeta, catalogEntries, matchCatalogEntry, inputFormatFrom, canonicalBasename,
   endsWithVersionSegment, rawModelId, apiCatalogEntries, buildEffortsIndex,
   anthropicBaseWithV1, classifyProbeStatus, maskSecrets, probeRepairCandidates,

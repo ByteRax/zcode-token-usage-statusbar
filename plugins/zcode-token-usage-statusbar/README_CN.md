@@ -70,4 +70,6 @@ SSH/WSL 远端会话需要在每台远端手工部署同版本 `zusage.py`；远
 
 ## 源码与许可证
 
-MIT — [ByteRax/zcode-token-usage-statusbar](https://github.com/ByteRax/zcode-token-usage-statusbar)。欢迎中英文 issue 与 PR。
+MIT — [ByteRax/zcode-token-usage-statusbar](https://github.com/ByteRax/zcode-token-usage-statusbar)。欢迎中英文 issue 与 PR。致谢与第三方许可见[根 README](https://github.com/ByteRax/zcode-token-usage-statusbar/blob/main/README.zh-CN.md#致谢与第三方许可)。
+
+更新落盘后，状态条脚本、统计查询与主进程模块自动热重载、无需刷新页面；客户端注入壳等冷文件变更需完全退出 ZCode 再打开，详见[用户指南](https://github.com/ByteRax/zcode-token-usage-statusbar/blob/main/docs/user-guide.md#更新与热加载的生效方式)。

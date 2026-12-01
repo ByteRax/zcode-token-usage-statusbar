@@ -62,7 +62,11 @@ class Element {
 /* RC_OFF：资源中心总开关显式关（其余键缺省）；RC_ON：全新配置，资源中心按默认开 */
 const RC_OFF = key => key === 'zusage3.sysmonCfg' ? JSON.stringify({ schemaVersion: 2, enabled: false }) : null;
 const RC_ON = () => null;
-function harness(ls = { getItem: RC_OFF, setItem() {} }) {
+function harness(ls = null) {
+  /* 关闭 smooth-caret：它自带 visibilitychange 监听与 0ms 定时器，与本组 F-01 门控的精确计数无关。
+   * 用显式 getItem 包装，保留调用方传入的 RC_OFF/RC_ON 配置语义。 */
+  const base = ls || { getItem: RC_OFF, setItem() {} };
+  ls = { getItem: k => (k === 'zusage3.smoothCaret' ? '0' : base.getItem(k)), setItem: (...a) => base.setItem(...a) };
   const window = new Element(), body = new Element('body'), root = new Element('html');
   Object.assign(window, { innerWidth: 1000, innerHeight: 800 });
   let panes = [], compRows = [], compQueries = 0, scanQueries = 0;
@@ -442,6 +446,8 @@ test('rule 21/22 + resource center (on by default): the observation rAF chain an
   const regListener = h.window.visTest.listener();
   assert.equal(h.window.visTest.registrySize(), 4, '观测链不占补拍登记表（仍只有四个模块级单槽）');
   assert.deepEqual([...h.window.visTest.slots()].sort((a, b) => a - b), [0, 50, 150, 300]);
+  /* 只数 F-01 门控与 v361/观测器的监听：smooth-caret 等其它分片各有自己的 visibilitychange，
+   * 不属本组规则范畴；用它们的存在与否判断门控泄漏会误报。 */
   assert.equal(h.vis().length, 4, '补拍登记表 1 + 每实例 v361 重置卡 2 + 观测器自己的 visibilitychange 监听 1');
   h.runFrame();   // 排空隐藏前已排队的帧
   const epoch0 = h.window.visTest.perf().timer.epoch;   // 采集体每实跑一拍 +1（周期口径清零），即任务回调执行次数

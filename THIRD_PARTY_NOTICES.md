@@ -2,6 +2,10 @@
 
 本文件记录本项目参考或迁移的第三方设计与相应许可声明。本文件**不进任何分发包**（插件包与 Release ZIP 的文件集白名单不含它），随源码仓库分发。
 
+## xhwxt/zcode-token-usage-statusbar（本项目上游，MIT）
+
+本项目源自 [xhwxt/zcode-token-usage-statusbar](https://github.com/xhwxt/zcode-token-usage-statusbar)，在此致谢上游作者与社区。上游许可为 MIT，Copyright (c) 2026 xhwx，与本项目自身许可署名一致。
+
 ## ck-ys/zcode-lagfix（上游参考，MIT）
 
 本插件的「资源监控与性能优化中心」在设计与实现前，参考了 [ck-ys/zcode-lagfix](https://github.com/ck-ys/zcode-lagfix) 的以下内容（来源提交 `520b224f746583808b5f183ef4b6c990cbea024a`）：
@@ -66,6 +70,15 @@ PERFORMANCE OF THIS SOFTWARE.
 ## Emoji 精选数据
 
 `05-project-icons-registry.js` 内的 emoji 白名单（254 项）为本项目手工策展（值=Unicode 码点序列本身，中文/英文标签与搜索关键词为独立编写），未复制第三方数据文件。
+
+## RMvdesi/obsidian-prism（设计灵感，GPL-3.0-only）
+
+本项目设置面板的「上游开源项目与灵感致谢」信息架构（标题 + 可点击链接列表）与更新区的热加载提示措辞，在 2026-12-01 参考了 [RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism) 的设计，特此致谢。
+
+- 参考来源：上游仓库 README（2026-12-01 检出的 `1.0.9-beta.2` 版本）中「Upstream Open-Source Credits」章节与设置面板 About 分组的贡献者致谢卡片；热加载提示对应其 i18n 串 `updHotNote` / `updHotDone`。
+- 借鉴范围：**仅展示形式与信息架构**——致谢标题、链接呈现方式，以及「普通模块自动生效 / 部分变更需要额外操作」的三档提示措辞。本项目的具体实现使用自有 `L()` 双语、`.pnote` 样式与 `window.zcode.openExternal` 外链桥，与上游源码、i18n 表、卡片网格代码无任何逐字复制。
+- 明确不移植：上游的 9 个上游项目名单、GPL 许可文本、任何源码文件；本项目仍为 MIT 许可，不因本条参考而产生 GPL-3.0 的再分发或同证义务。
+- 上游许可：GPL-3.0-only，Copyright (c) RMvdesi；全文见上游仓库的 `LICENSE` 与 `NOTICE`。本文件只记录来源与署名，不随插件包或 Release ZIP 分发（见本文件开头说明）。
 
 ## zcode-token-usage-statusbar
 

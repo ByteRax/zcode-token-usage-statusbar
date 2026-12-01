@@ -25,7 +25,7 @@
 | H05 | 宿主源码 | `packages/services/src/official-mcp/officialMcpCredentials.ts`（`buildOfficialMcpAuthHeaders`） | 五个身份头：`Authorization: Bearer <ZCode 登录 JWT>`、`X-Bigmodel-Authorization: Bearer <MaaS 登录令牌>`、`Bigmodel-Target-Type`、团队另带 `Bigmodel-Organization` / `Bigmodel-Project` | VERIFIED_SOURCE |
 | H06 | 宿主源码 | `bigmodelUsageQuotaProvider.ts`（`buildCreditUsageMonitorUrl`、`getCodingPlanUsageSnapshot`） | 发行版的历史主数据源是 `credit-usage/usage-detail?usageType=MCP`（个人 `type=1`，团队 `type=3`）；旧 `tool-usage` 仅 `getUsageStatsSnapshot` 仍在引用，两者不相加 | VERIFIED_SOURCE |
 | H07 | 宿主源码 | `apps/zcode-cli/packages/core/src/runtime/methods/usage-observability.ts:203`、`repositories/usage.ts:258` | `tool_usage` 由会话事件 upsert，主键 `(session_id, tool_call_id)`，`started_at` 毫秒；会话删除级联删除 | VERIFIED_SOURCE |
-| H08 | 宿主源码 | `packages/desktop/src/preload/index.ts`、`extension-main.cjs` | 渲染进程的 `window.zcode` 没有会话跳转接口；只有扩展进程有 `ctx.sessions.openSession`。本功能的「在 ZCode 中打开」恒禁用 | VERIFIED_SOURCE |
+| H08 | 宿主源码 + 实机 | `packages/desktop/src/preload/index.ts`、`packages/shared/src/extension-host/capabilities.ts`、`extension-main.cjs` | 渲染进程 `window.zcode` 无直连接口；扩展进程 `ctx.sessions.openSession({ sessionId })`（需 `plugin.json` `extension.grants` 声明 `sessions.write` 并经用户授权）实机返回 `ok:true`；仅会话级，不定位到单条轮次 | VERIFIED_RUNTIME |
 | H09 | 本机官方插件 manifest | `~/.zcode/cli/plugins/cache/zcode-plugins-official/*/.mcp.json`、`plugin.json` | `auth.type=zcode_official` 的 MCP：`image_search`（http）、`image_generation`、`video_generation`、`happyhorse_video`、`sites`（stdio） | VERIFIED_RUNTIME |
 | A01 | asar | `out/host/index.js` | 命中 `/api/monitor/usage/quota/limit`、`/api/v1/mcp/usage`、`fetchMcpQuotaSnapshot`、`getCodingPlanUsageSnapshot`、`tool-usage`、`total_usage`、`next_refresh_at`；`credit-usage/usage-detail` 以分段拼接出现，运行时响应形状已证实 | VERIFIED_RUNTIME |
 | A02 | asar | `out/renderer/assets/styles-D2WmIVpU.js` | 命中 `chat-context-usage-trigger`、`TIME_LIMIT`、`data-zcode-mcp-info`、`sidebar.usage.plan.toolCalls`、`sidebar.usage.plan.mcp`、`zcodeMcpDescription` | VERIFIED_RUNTIME |
@@ -111,7 +111,7 @@
 | 本机记录 | `quota_detail_local`，本机库可读 | 本机保留的数据 | 缺库 / 锁 / 结构变化 | `unavailable` + 原因 | `test_quota_tool_usage.py`、`inject-quota-detail.test.cjs` |
 | 数据对照 | `quota_detail_compare` | 仅并排 | — | 永不算差值 | `overlay-quota-detail*.test.cjs` |
 | 快照历史 | `quota_detail_snapshot` 显式开启；令牌含用户声明才落盘 | 开启后的周期 | 未开启 / 无账号标识 | 紧凑空态 | `quota-detail.test.cjs` |
-| 会话跳转 | 无已验证通道 | — | 恒不可用 | 按钮禁用并说明 | 同上 |
+| 会话跳转 | 扩展进程已激活（`ext-status.json`）且会话未删除、ID 合法 | 会话级（子会话跳根会话） | 扩展未激活 / 会话已删除 | 按钮禁用并说明具体原因 | `test_quota_tool_usage.py`、`inject-quota-detail.test.cjs`、`overlay-quota-detail-dialog.test.cjs` |
 
 ## 6. 与公开源码的差异和取舍
 

@@ -71,4 +71,6 @@ Default runtime config lives in `~/.zcode/zcode-token-usage-statusbar/config.jso
 
 ## Source & license
 
-MIT — [ByteRax/zcode-token-usage-statusbar](https://github.com/ByteRax/zcode-token-usage-statusbar). Bug reports and PRs welcome (Chinese or English).
+MIT — [ByteRax/zcode-token-usage-statusbar](https://github.com/ByteRax/zcode-token-usage-statusbar). Bug reports and PRs welcome (Chinese or English). Credits and third-party licenses are in the [root README](https://github.com/ByteRax/zcode-token-usage-statusbar/blob/main/README.en.md#acknowledgements-and-third-party-licenses).
+
+After an update, status bar scripts, statistics queries and main-process modules hot-reload automatically with no page refresh; changes to the client injection shell require quitting ZCode completely and reopening it. See the [user guide](https://github.com/ByteRax/zcode-token-usage-statusbar/blob/main/docs/user-guide.md#更新与热加载的生效方式) (Chinese).
