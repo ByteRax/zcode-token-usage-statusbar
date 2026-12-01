@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ZCode 用量状态条（远控中继接收端）
 // @namespace    zusage-mobile
-// @version      0.1.8
+// @version      0.1.9
 // @description  在 ZCode 移动端远程控制页面显示 token 用量。确认宿主支持后才同步显示偏好
 // @downloadURL  https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.user.js
 // @updateURL    https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.user.js
