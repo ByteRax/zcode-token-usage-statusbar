@@ -212,6 +212,23 @@ class ExportCliTests(unittest.TestCase):
         text = out.read_text(encoding="utf-8-sig")
         self.assertIn("sess-today", text)
 
+    def test_write_failure_maps_to_contract_exit(self):
+        # R2-2 回归：写出阶段的 OSError（磁盘满/目标被占/权限拒绝）必须走 exit 2 + stderr
+        # 脱敏文件名，而非 traceback；掩码函数对反斜杠/正斜杠路径都可用（曾经的未闭合字符类
+        # 每调必抛 re.error）。用 mock replace 直命中 os.replace 的 OSError 分支（Windows 的
+        # POSIX chmod 拦不住属主写，目录只读法在 win32 不可复现）。
+        import unittest.mock as mock
+        with _env(ZCODE_SESSION_DB_PATH=str(self.db)):
+            mod = load_module("zusage_export_mask_test", ROOT / "zusage.py")
+        self.assertEqual(mod._mask_export_path("C:" + chr(92) + "x" + chr(92) + "y" + chr(92) + "out.csv"), "out.csv")
+        self.assertEqual(mod._mask_export_path("/var/tmp/out.json"), "out.json")
+        out = self.out_path("denied.csv")
+        with mock.patch.object(mod.os, "replace", side_effect=PermissionError(13, "denied")):
+            code = run_export(self.tmp, self.db, ["--days", "7", "--format", "csv", "--out", str(out)])
+        self.assertEqual(code, 2)
+        leftovers = [q.name for q in self.tmp.iterdir() if q.name.startswith(".zusage-export-")]
+        self.assertEqual(leftovers, [], "失败路径必须清掉临时文件")
+
     def test_no_privacy_columns_ever(self):
         out = self.out_path("p.json")
         run_export(self.tmp, self.db, ["--days", "7", "--format", "json", "--out", str(out)])

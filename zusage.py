@@ -6197,6 +6197,7 @@ def export_cli(argv):
                 os.unlink(tmp_name)
             except OSError:
                 pass
+            tmp_name = None   # 已清理，finally 不再重试（R2-3）
         return _export_fail("写出失败（%s）：%s" % (exc.__class__.__name__, _mask_export_path(target)))
     finally:
         if tmp_name:
@@ -6215,7 +6216,9 @@ def _export_fail(message):
 
 def _mask_export_path(path):
     """失败信息里的路径只保留文件名（与体检工具同款脱敏纪律）。"""
-    return re.split(r"[/\]", str(path))[-1][:80]
+    # 不用正则字符类（此前 [/\\] 被补丁转义层吃成未闭合类，每调必抛 re.error——R2-2）：
+    # 统一斜杠后取末段，纯字符串操作无转义面。
+    return str(path).replace("\\", "/").rsplit("/", 1)[-1][:80]
 
 
 def main(argv):
