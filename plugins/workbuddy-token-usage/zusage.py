@@ -18,7 +18,6 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
@@ -6157,7 +6156,21 @@ def export_cli(argv):
     import csv as _csv
     tmp_name = None
     try:
-        fd, tmp_name = tempfile.mkstemp(prefix=".zusage-export-", dir=str(parent))
+        # 有界独占临时文件（issue #360 契约，同 runtime_lock.bounded_mkstemp 语义）：单次
+        # O_CREAT|O_EXCL、仅 FileExistsError 换名、至多 16 次。不 import runtime_lock——
+        # 本文件要保持单文件直跑能力（远端/WorkBuddy 副本无该模块）；也不裸用
+        # tempfile.mkstemp——Windows 受保护目录上 stdlib 会吞 PermissionError 重试挂起。
+        fd = -1
+        for attempt in range(16):
+            candidate = str(parent / (".zusage-export-%d.tmp" % (os.getpid() * 100 + attempt)))
+            try:
+                fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                tmp_name = candidate
+                break
+            except FileExistsError:
+                continue
+        if fd < 0 or not tmp_name:
+            return _export_fail("临时文件创建失败（重试 16 次仍冲突），未写出任何文件")
         with os.fdopen(fd, "w", encoding="utf-8-sig" if fmt == "csv" else "utf-8", newline="") as fh:
             if fmt == "csv":
                 # 公式注入防护（04-D09）：CSV 被 Excel 打开时以 =/+/-/@/TAB/CR 开头的文本
@@ -6178,6 +6191,13 @@ def export_cli(argv):
                 json.dump({"meta": meta, "rows": out_rows}, fh, ensure_ascii=False, separators=(",", ":"))
         os.replace(tmp_name, target)
         tmp_name = None
+    except OSError as exc:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        return _export_fail("写出失败（%s）：%s" % (exc.__class__.__name__, _mask_export_path(target)))
     finally:
         if tmp_name:
             try:
@@ -6191,6 +6211,11 @@ def export_cli(argv):
 def _export_fail(message):
     print(message, file=sys.stderr)
     return 2
+
+
+def _mask_export_path(path):
+    """失败信息里的路径只保留文件名（与体检工具同款脱敏纪律）。"""
+    return re.split(r"[/\]", str(path))[-1][:80]
 
 
 def main(argv):
