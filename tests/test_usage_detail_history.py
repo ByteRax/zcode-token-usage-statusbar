@@ -150,6 +150,8 @@ class TrendBucketTests(HistoryBase):
         add_session(con, "s1")
         add_row(con, "g1", "s1", completed=NOW - 1000)
         base = NOW - (NOW % HOUR)
+        add_row(con, "inw", "s1", completed=base - 1000, started=base - 1500,
+                first=base - 1200)   # 行须落在窗内，否则空态短路无 meta.bucket
         env_h = run_query(con, {"view": "trend", "scope": {"kind": "all_projects"},
                                 "filters": {"fromMs": base - 48 * HOUR, "toMs": base}})
         self.assertEqual(env_h["meta"]["bucket"], "hour")
@@ -166,9 +168,10 @@ class TrendBucketTests(HistoryBase):
         env = run_query(con, {"view": "trend", "scope": {"kind": "all_projects"},
                               "filters": {"fromMs": midnight - 2 * DAY, "toMs": midnight + DAY}})
         self.assertEqual(env["meta"]["bucket"], "day")   # 3 天窗 > 48h → 日桶
-        self.assertEqual(len(env["items"]), 3)   # 3 个本地日桶（3 天窗）
+        # MAJOR-3 后轴起点=数据覆盖窗（首行 midnight−1 所在日零点）→ 2 个日桶
+        self.assertEqual(len(env["items"]), 2)
         tot = [it["total"] for it in env["items"]]
-        self.assertEqual(tot, [0, 100, 100])     # 跨午夜两行分属相邻两日（恰零点行入新日）
+        self.assertEqual(tot, [100, 100])        # 跨午夜两行分属相邻两日（恰零点行入新日）
 
     def test_future_buckets_missing_not_zero(self):
         con = fresh_con()
@@ -266,6 +269,8 @@ class DSTTests(HistoryBase):
             self.assertEqual(m2 - m1, 25 * HOUR)   # 秋回日墙钟 25 小时
             con = fresh_con()
             add_session(con, "s1")
+            add_row(con, "fb", "s1", completed=m1 + HOUR, started=m1 + HOUR - 400,
+                    first=m1 + HOUR - 100)   # 空窗会被空态短路，先给一行
             env = run_query(con, {"view": "trend", "scope": {"kind": "all_projects"},
                                   "filters": {"fromMs": m1, "toMs": m2}})
             self.assertEqual(len(env["items"]), 25)   # 25 个 epoch 桶
@@ -406,6 +411,102 @@ class P4ReviewFixTests(HistoryBase):
         self.assertNotIn("dataTimeRange", env)
         self.assertNotIn("coverage", env)
         self.assertNotIn("nextCursor", env)
+
+
+class TrendHistoryWindowTests(HistoryBase):
+    """MAJOR-3：session/project 长历史趋势轴 = 数据实际覆盖窗 ∩ 366 天帽。"""
+
+    def _hist(self, rows_spec, sid="m1"):
+        con = fresh_con()
+        add_session(con, sid, directory="/p", project_id="pP")
+        for rid, ts in rows_spec:
+            add_row(con, rid, sid, completed=ts, started=ts - 500, first=ts - 200,
+                    inp=10, out=2, reas=0, cw=0, cr=0, total=12)
+        con.commit()
+        return con
+
+    def _observed(self, env):
+        return [it for it in env["items"] if it["state"] == "observed"]
+
+    def test_session_400d_history_clamped_to_366(self):
+        base = NOW - 3 * DAY
+        rows = [("h%03d" % k, base - k * 2 * DAY) for k in range(200)]   # 跨 ~401 天
+        con = self._hist(rows)
+        env = run_query(con, {"view": "trend", "scope": {"kind": "session",
+                                                          "sessionId": "m1"}})
+        self.assertEqual(env["status"], "partial")   # 当前日桶含真实 now
+        self.assertIn("range_clamped", env["warnings"])
+        self.assertEqual(len(env["items"]), 366)     # 日桶 ≤ 366
+        # 钳帽分支轴起点对齐本地日零点；366 天窗遇 DST 折叠可达 367 桶 → 保尾截头，
+        # 首桶可能后移一天（0.9 天内）
+        self.assertGreaterEqual(env["items"][0]["startMs"], NOW - 367 * DAY)
+        self.assertLessEqual(env["items"][0]["startMs"], NOW - 365 * DAY)
+        expected = sum(1 for k in range(200) if base - k * 2 * DAY >= NOW - 366 * DAY)
+        self.assertEqual(len(self._observed(env)), expected)   # observed=窗内有数据的天数
+        self.assertEqual(sum(it["total"] for it in self._observed(env)), 12 * expected)
+
+    def test_session_young_history_no_clamp(self):
+        base = NOW - 60 * DAY
+        rows = [("y%02d" % k, base - k * 5 * DAY) for k in range(12)]
+        con = self._hist(rows)
+        env = run_query(con, {"view": "trend", "scope": {"kind": "session",
+                                                          "sessionId": "m1"}})
+        self.assertNotIn("range_clamped", env["warnings"])
+        oldest = base - 11 * 5 * DAY   # k=0..11 → 最早行 base−55d（session 窗为 [0,now) 全历史）
+        self.assertEqual(env["items"][0]["startMs"],
+                         zusage._ud_local_midnight_ms(oldest))   # 轴从最早行所在日零点起
+        self.assertLessEqual(len(env["items"]), 366)
+        self.assertEqual(len(self._observed(env)), 12)
+
+    def test_empty_session_trend_short_circuits(self):
+        con = fresh_con()
+        add_session(con, "m1", directory="/p", project_id="pP")
+        env = run_query(con, {"view": "trend", "scope": {"kind": "session",
+                                                          "sessionId": "m1"}})
+        self.assertEqual(env["status"], "empty")
+        self.assertEqual(env["items"], [])
+        self.assertNotIn("dataTimeRange", env)
+
+    def test_project_scope_same_window_semantics(self):
+        # project 缺省窗是 7 天（§4.1），与 session 的 [0,now) 不同；同①的 400 天
+        # 语义走显式窗（>366 天 → 窗级 clamp + range_clamped，轴 ≤366 桶）。
+        base = NOW - 3 * DAY
+        rows = [("p%03d" % k, base - k * 2 * DAY) for k in range(200)]
+        con = self._hist(rows)
+        env = run_query(con, {"view": "trend",
+                              "scope": {"kind": "project", "directory": "/p",
+                                        "projectId": "pP"},
+                              "filters": {"fromMs": NOW - 400 * DAY, "toMs": NOW}})
+        self.assertIn("range_clamped", env["warnings"])
+        self.assertGreaterEqual(env["items"][0]["startMs"], NOW - 368 * DAY)
+        self.assertLessEqual(env["items"][0]["startMs"], NOW - 365 * DAY)
+        expected = sum(1 for k in range(200) if base - k * 2 * DAY >= NOW - 366 * DAY)
+        self.assertEqual(len(self._observed(env)), expected)
+        self.assertLessEqual(len(env["items"]), 366)
+
+    def test_axis_start_on_dst_day_is_local_midnight(self):
+        with TZContext("America/New_York") as tz:
+            if getattr(tz, "skip", True):
+                self.skipTest("无 tzset")
+            m1 = int(time.mktime((2026, 11, 1, 0, 0, 0, 0, 0, -1))) * 1000  # 秋回 25h 日零点
+            con = fresh_con()
+            add_session(con, "m1")
+            add_row(con, "d1", "m1", completed=m1 + HOUR, started=m1 + HOUR - 400,
+                    first=m1 + HOUR - 100)
+            env = run_query(con, {"view": "trend", "scope": {"kind": "session",
+                                                              "sessionId": "m1"}})
+            self.assertEqual(env["items"][0]["startMs"], m1)   # 轴起点=首行所在本地日零点
+            self.assertEqual(env["items"][0]["label"],
+                             time.strftime("%Y-%m-%d", time.localtime(m1 // 1000)))
+            self.assertNotIn("range_clamped", env["warnings"])
+
+    def test_today_hour_buckets_bounded(self):
+        con = fresh_con()
+        add_session(con, "s1")
+        add_row(con, "t1", "s1", completed=NOW - 1000, started=NOW - 1500, first=NOW - 1200)
+        env = run_query(con, {"view": "trend", "scope": {"kind": "today"}})
+        self.assertEqual(env["meta"]["bucket"], "hour")
+        self.assertLessEqual(len(env["items"]), 25)   # 今日小时桶 ≤ 25
 
 
 class SampleCapTests(HistoryBase):
