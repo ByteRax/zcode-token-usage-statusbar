@@ -505,7 +505,12 @@ test("local mobile toggle merges one nested key, broadcasts truth and revokes pr
   wc.page.__zusagePluginRequests.push({ action: "mobile-relay", enabled: false, requestId: "off" });
   await h.poll();
   assert.equal(h.writes.length, 1);
-  assert.equal(h.writes[0].python, "custom-python");
+  // The toggle goes through the unified Python resolver like every other updateConfig call site
+  // (specs/managed-python-runtime.md §6): an argv object, never the raw python_path string — on a
+  // machine whose python_path went stale this save would otherwise fail instead of falling back.
+  assert.equal(typeof h.writes[0].python, "object");
+  assert.equal(h.writes[0].python.exe, "custom-python");
+  assert.deepEqual([...h.writes[0].python.pre], []);   // vm 域数组：展开后再比（跨 realm）
   assert.equal(JSON.stringify(h.writes[0].changes), "{}");
   assert.equal(JSON.stringify(h.writes[0].merge), '{"mobile_relay":{"enabled":false}}');
   assert.deepEqual(h.getConfig().mobile_relay, { enabled: false, keep: "nested" });

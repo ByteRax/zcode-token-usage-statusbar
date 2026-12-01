@@ -25,10 +25,10 @@
 - **触发时机**：功能开启且本会话从运行态结束为完成态（或进入已完成的空闲会话）且输入框为空时，防抖 `650ms` 发起建议请求；使用 `zuEcCollect(scope, sid, { requestedTurns: 6, maxChars: 7200 })` 同步一次读取最近合格对话，并按 `sid + turnSig` 缓存 `15 分钟`（TTL）。
 - **幽灵文本渲染**：
   - 锚定在 `[data-testid="v4-composer-input"]` 的父容器 `host` 内（`.zu-ghost-overlay`），同时给 `host` 添加 `data-zu-ghost-active="1"` 隐藏宿主原生 placeholder；
-  - 样式色值与字号全部引用 `00-ui-a-tokens-and-icons.js` 设计 Token，`.zu-ghost-overlay` 登记在 `ZU_UI_ROOTS` 与 `00-boot-state-i18n.js` 启动自清清单。
+  - 样式色值与字号全部引用 `00-ui-a-tokens-and-icons.js` 设计 Token，`.zu-ghost-overlay` 登记在 `ZU_UI_ROOTS` 与 `00-boot-state-i18n.js` 启动自清清单；行高取 `inherit` 跟随输入框——宿主编辑器行高随字体与平台变化（Windows Segoe UI / 雅黑与 macOS 苹方不同），不写死像素值，否则幽灵基线与真实文字错位（Windows 真机实测编辑器 20px、写死的 22px 错位）。
 - **采纳与冲突防护**：
   - `Tab`（无修饰键）或点击 `⇥ Tab` 按钮：调用 `input.__zcodeLexicalInputE2E.setText(suggestion)` 写入草稿并聚焦；
-  - `Escape`：隐藏并标记当前轮次 `dismissed: true`；
+  - `Escape`：隐藏并标记当前轮次 `dismissed: true`。**仅限空闲态**：会话处于运行态（`zuSuggestRunningMap` 记录为真）时 keydown 处理器整体早退，不 `preventDefault`/`stopPropagation`——宿主把会话生成中的 Escape 当作「停止运行」（`packages/ui/src/v4/SessionPane.tsx` 窗口级 keydown → `handleStop("escape")`），被幽灵建议拦掉会让用户停不下模型；用户按 `Enter` 发送（无 Shift/修饰键）时幽灵立即移除——草稿本就为空、宿主发送后不会有 `input` 事件来触发清理，而运行态通知要等宿主 store 通知链才到达，这段时间里 Escape 必须已经属于宿主。
   - 输入文字、IME 组合输入（`compositionstart`）、草稿非空、或模态框/菜单（`[role="dialog"]`、斜杠菜单、模型菜单、设置面板）打开时立即隐藏。
 - **生命周期**：顶层零副作用，随 `spawnInstance` 末尾 `zuSuggestBoot()` 启动，换代/销毁时调用 `zuSuggestDispose()` 清理所有定时器、DOM 与事件监听。
 

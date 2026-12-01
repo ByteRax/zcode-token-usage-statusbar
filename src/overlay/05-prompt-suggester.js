@@ -12,7 +12,7 @@
     "[" + ZU_SUGGEST_ACTIVE_ATTR + '="1"]{position:relative!important}' +
     "[" + ZU_SUGGEST_ACTIVE_ATTR + '="1"]>p,[' + ZU_SUGGEST_ACTIVE_ATTR + '="1"]>[data-lexical-placeholder]{opacity:0!important;visibility:hidden!important}' +
     "." + ZU_SUGGEST_OVERLAY_CLS + "{position:absolute;left:8px;right:8px;top:6px;z-index:2;pointer-events:none;user-select:none;" +
-    "font-size:var(--zu-ui-fs-base,calc(var(--ui-font-size,14px) + 0px));line-height:22px;white-space:pre-wrap;word-break:break-word;max-height:92px;overflow:hidden}" +
+    "font-size:var(--zu-ui-fs-base,calc(var(--ui-font-size,14px) + 0px));line-height:inherit;white-space:pre-wrap;word-break:break-word;max-height:92px;overflow:hidden}" +
     ".zu-ghost-text{color:var(--zu-ui-c-text-faint,var(--color-foreground-subtlest,#d4d4d44d))}" +
     ".zu-ghost-tab-btn{pointer-events:auto;display:inline-flex;align-items:center;margin-left:8px;padding:0;border:none;background:transparent;cursor:pointer;vertical-align:1px;outline:none}" +
     ".zu-ghost-kbd{display:inline-flex;align-items:center;padding:1px 6px;border-radius:var(--zu-ui-r-sm,var(--radius-sm,0.25rem));" +
@@ -299,6 +299,14 @@
       var t = ev && ev.target;
       var inEd = ed && (t === ed || (ed.contains && ed.contains(t)));
       if (!inEd) return;
+      var actSid = zuSuggestActiveState.sid;
+      /* 宿主把会话生成中的 Escape 当作「停止运行」：运行态下整体早退，不拦不吞 */
+      if (actSid && zuSuggestRunningMap && zuSuggestRunningMap.get(actSid)) return;
+      if (ev.key === "Enter" && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+        /* 发送键：草稿为空、宿主发送后没有 input 事件可触发清理，运行态通知又晚到——此刻就让位 */
+        zuSuggestRemoveOverlay();
+        return;
+      }
       if (ev.key === "Tab" && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
         ev.preventDefault();
         ev.stopPropagation();

@@ -1269,9 +1269,15 @@
   function zuMascotArm() {
     var hasWork = (zuMascotIsEnabled() && zuMascotStages && zuMascotStages.size) || zuMascotPreviewRec;
     if (zuMascotTimer || typeof setTimeout !== "function" || !hasWork) return;
+    if (zuDocHidden()) return;   /* F-01：隐藏时不续约，切回可见由 onVisibilityResume 补拍重新 arm */
     var delay = zuMascotReducedMotion() ? 500 : (zuMascotWinBlurred() ? 400 : ZU_MASCOT_TICK_MS);
     zuMascotTimer = setTimeout(zuMascotTick, delay);
     if (zuMascotTimer && typeof zuMascotTimer.unref === "function") zuMascotTimer.unref();
+  }
+
+  function zuMascotOnVisible() {
+    if (stale() || !zuMascotIsEnabled() && !zuMascotPreviewRec) return;
+    zuMascotArm();
   }
 
   function zuMascotPopulatePreview(p) {
@@ -1344,6 +1350,9 @@
     if (zuMascotPreviewRec.habitatCleanup) zuMascotPreviewRec.habitatCleanup();
     try { if (zuMascotPreviewRec.habWrap && zuMascotPreviewRec.habWrap.remove) zuMascotPreviewRec.habWrap.remove(); } catch (e) { }
     zuMascotPreviewRec = null;
+    /* 预览是样式表的借用方：在分区里点「全员休息」后 09 会重新 MountPreview 把样式挂回（样例花名册仍要显示），
+     * 面板关闭 / 切离分区走到这里才是预览的终点——功能已关就归还，否则残留一张 style（Windows 真机实证） */
+    if (!zuMascotIsEnabled()) zuMascotRemoveStyle();
   }
 
   function zuMascotMountPreview(stageEl, pose) {
@@ -1359,11 +1368,19 @@
       return;
     }
     zuMascotStopPreview();
+    var styleWasMounted = !!(zuMascotStyleEl && zuMascotStyleEl.parentNode);
     zuMascotEnsureStyle();
     var p = { stage: stageEl, actors: [], habWrap: null, habitat: null, habitatCtx: null, habitatCleanup: null, modeKey: "", pose: pose || "idle", isPreview: true };
-    zuMascotPopulatePreview(p);
-    zuMascotPreviewRec = p;
-    zuMascotRenderPreview();
+    try {
+      zuMascotPopulatePreview(p);
+      zuMascotPreviewRec = p;
+      zuMascotRenderPreview();
+    } catch (e) {
+      /* 样式表挂在 Rec 赋值之前：建舞台 / 首帧抛错时没有预览记录，StopPreview 的早退永远还不回它。
+       * 只归还这一次借来的（进入前样式表不在）；活着的舞台自己挂过样式时不碰，调用方的错误处理不变 */
+      if (!styleWasMounted) zuMascotRemoveStyle();
+      throw e;
+    }
     zuMascotArm();
   }
 
@@ -1468,6 +1485,7 @@
     if (!zuMascotIsEnabled() || typeof document === "undefined") return;
     try { zuMascotEnsureStyle(); } catch (e) { }
     zuMascotBindInput();
+    if (typeof onVisibilityResume === "function") onVisibilityResume(zuMascotOnVisible, 150);   /* 登记表模块级去重；disposeOverlay 统一清理 */
   }
 
   function zuMascotDispose() {
