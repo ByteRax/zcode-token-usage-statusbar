@@ -80,7 +80,7 @@ function makeRuntime(t, opts = {}) {
   };
 
   const sandbox = vm.createContext({
-    process: { platform: 'darwin' },
+    process: { platform: process.platform },   // 真实平台：Windows 宿主 fs 恒报 0o666，写死 darwin 会让 win32 本应跳过的权限位检查把 0600 夹具判成不可读
     path, fs, URL,   // URL：validEnhanceUrl/风险目标判定的宿主全局（vm 上下文不带 Node 全局）
     HERE: here,
     LOG: (...a) => calls.logs.push(a.join(' ')),
@@ -163,7 +163,7 @@ test('pushPluginState: 载荷新增 enhanceContext 视图（形状/缺省关）�
     const wc = { isDestroyed: () => false, executeJavaScript: (code) => { captured.push(code); return Promise.resolve(); } };
     const sandbox = vm.createContext({
       __wc: wc,
-      process: { platform: 'darwin' }, path, fs, HERE: here,
+      process: { platform: process.platform }, path, fs, HERE: here,   // 真实平台，同上
       LOG: () => { }, createHash: crypto.createHash,
       readCfgCached: () => ({}),
       cfgCache: null,

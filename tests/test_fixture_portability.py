@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
-"""tests/*.test.cjs 夹具的跨平台可移植性静态棘轮：Windows 上恒红、macOS 上恒绿的两类夹具写法不许再新增。
+"""tests/*.test.cjs 夹具的跨平台可移植性静态棘轮：Windows 上恒红、macOS 上恒绿的夹具写法不许再新增。
 
-两类写法在 macOS 上都是绿的，只有 Windows 上跑才红（rules/tests.md §1 的陷阱 ② 与「整文件 vm 加载
-inject-main.cjs 的夹具」）。本棘轮按文本特征拦，三条规则各有自测用例锁住识别器的形状；只认「窗口 URL
-位置」的写法，渲染端夹具的 location.href、URL 编码样本与注释行不受限。
+这些写法在 macOS 上都是绿的，只有 Windows 上跑才红（rules/tests.md §1 的陷阱 ② 与「整文件 vm 加载
+inject-main.cjs 的夹具」，以及 vm 沙箱写死平台的权限位陷阱）。本棘轮按文本特征拦，四条规则各有自测用例锁住
+识别器的形状；窗口 URL 两条只认「窗口 URL 位置」的写法，渲染端夹具的 location.href、URL 编码样本与注释行不受限。
 
 已知盲区（有意不做，避免启发式越拦越宽）：模板字符串里的 URL、名字不含 url 的变量承接的 URL 字面量、
-经变量转递后的路径比较、switch-case / assert.equal 形式的路径比较、跨行的按平台三元表达式。
+经变量转递后的路径比较、switch-case / assert.equal 形式的路径比较、跨行的按平台三元表达式；沙箱平台经参数
+或变量转递（`platform: p || 'darwin'`）、真实 fs 以别名注入的写法。
 """
 import re
 import unittest
@@ -30,6 +31,11 @@ COMMENT_LINE = re.compile(r"^(//|\*|/\*)")
 # resolveQuotaPaths 会过 path.resolve 的三个路径键；settingPath / secretsPath 原样透传，不在其内
 RESOLVED_PATH_ARG = re.compile(r"""(credsPath|customCfgPath|builtinCfgPath):\s*["'](/[^"'\s]+)["']""")
 POSIX_PATH_IMPL = re.compile(r"pathImpl:\s*[\w$.]*posix\b")
+# vm 沙箱：process 对象里写死平台字符串（process: { platform: 'darwin' }），且同一对象字面量里挂了真实 fs
+VM_SANDBOX = re.compile(r"\bvm\.(?:createContext|runInNewContext|runInContext|Script)\b")
+REAL_FS = re.compile(r"\b(?:const|let|var)\s+fs\s*=\s*require\(\s*['\"](?:node:)?fs['\"]\s*\)")
+LITERAL_SANDBOX_PLATFORM = re.compile(r"""\bprocess\s*:\s*\{\s*platform\s*:\s*['"]\w+['"]\s*[,}]""")
+FS_SHORTHAND = re.compile(r"[\s,{[]fs[\s,}\]]")
 
 
 def _lines(text):
@@ -65,6 +71,23 @@ def creds_literal_compares(text):
         for no, line in _lines(text):
             if cmp.search(line) and (no, arg.group(2)) not in hits:
                 hits.append((no, arg.group(2)))
+    return hits
+
+
+def literal_platform_with_real_fs(text):
+    """vm 沙箱里把 process.platform 写死成字符串、同一对象字面量（本行与后两行）又挂了真实 fs 的位置 → [(行号, 行文本)]。
+    Windows 的 fs 对文件恒报 0o666：被测代码里「非 win32 才查权限位」的分支于是把 0600 写出的夹具文件判成
+    权限过宽（issue #553 的安全集成用例 13 例里 9 例因此在 Windows 恒红）。沙箱平台取真实 process.platform，
+    或同时注入目标平台的 fs 替身。"""
+    if not (VM_SANDBOX.search(text) and REAL_FS.search(text)):
+        return []
+    lines = text.splitlines()
+    hits = []
+    for no, line in enumerate(lines, 1):
+        if COMMENT_LINE.match(line.strip()):
+            continue
+        if LITERAL_SANDBOX_PLATFORM.search(line) and FS_SHORTHAND.search(" ".join(lines[no - 1:no + 2])):
+            hits.append((no, line.strip()))
     return hits
 
 
@@ -153,6 +176,24 @@ class DetectorShapeTests(unittest.TestCase):
                        '  readFile: (p) => { if (p === "/virtual/credentials.json") return CREDS; } })\n')
         self.assertEqual(creds_literal_compares(posix_shape), [], "注入 path.posix（任意别名）的用例按 POSIX 形状写期望值")
 
+    def test_literal_platform_with_real_fs(self):
+        head = "const fs = require('node:fs');\nconst sandbox = vm.createContext({\n"
+        bad = head + "  process: { platform: 'darwin' }, path, fs, HERE: here,\n"
+        self.assertEqual([no for no, _ in literal_platform_with_real_fs(bad)], [3])
+        # fs 写在下一行同样算：对象字面量还没结束
+        self.assertEqual([no for no, _ in literal_platform_with_real_fs(head + "  process: { platform: 'darwin' },\n  path, fs, URL,\n")], [3])
+        # 取真实平台是正确写法
+        self.assertEqual(literal_platform_with_real_fs(head + "  process: { platform: process.platform }, path, fs,\n"), [])
+        # 只写死平台、沙箱里没有 fs（平台分支用替身测）：不受管
+        self.assertEqual(literal_platform_with_real_fs(head + "  process: { platform: 'win32' }, execFile: fakeExec,\n"), [])
+        # 不是 process 对象上的 platform（navigator.platform 是渲染端夹具）
+        self.assertEqual(literal_platform_with_real_fs(head + "  navigator: { platform: 'MacIntel' }, fs,\n"), [])
+        # fs 不是从 node:fs 来的（同名替身）
+        self.assertEqual(literal_platform_with_real_fs("const fs = { readFileSync: () => '{}' };\nconst sb = vm.createContext({ process: { platform: 'darwin' }, fs });\n"), [])
+        # 经参数 / 变量转递的平台与注释行是已知盲区
+        self.assertEqual(literal_platform_with_real_fs(head + "  process: { platform: p || 'darwin' }, fs,\n"), [])
+        self.assertEqual(literal_platform_with_real_fs(head + "  // process: { platform: 'darwin' }, path, fs,\n"), [])
+
 
 class FixturePortabilityTests(unittest.TestCase):
     maxDiff = None
@@ -170,6 +211,11 @@ class FixturePortabilityTests(unittest.TestCase):
     def test_resolved_quota_paths_are_never_compared_as_a_literal(self):
         self.assertEqual(offenders(creds_literal_compares), {},
                          "readFile 替身按字面量比较 credsPath / customCfgPath / builtinCfgPath 在 win32 恒不等：先 path.resolve 再比，或 endsWith 文件名")
+
+    def test_vm_sandbox_platform_is_never_a_literal_next_to_the_real_fs(self):
+        self.assertEqual(offenders(literal_platform_with_real_fs), {},
+                         "vm 沙箱的 process.platform 写死字符串再挂真实 fs：Windows 的 fs 恒报 0o666，0600 夹具被判成权限过宽；"
+                         "取真实 process.platform，或同时注入目标平台的 fs 替身")
 
 
 if __name__ == "__main__":

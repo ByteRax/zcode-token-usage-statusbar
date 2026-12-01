@@ -68,7 +68,9 @@ function makeRuntime(t, { mode = 'custom', grants, config = {}, fetch, enhanceTe
       ['project-key-location:v1:' + encodeURIComponent(JSON.stringify(['https://bigmodel.cn', 'bigmodel', 'acct-1', null, 1, 'start']))]: 'enc:' + JSON.stringify({ organizationId: 'org-1', projectId: 'proj-1', apiKeyId: 'key-1' }),
     }), { mode: 0o600 });
     fs.writeFileSync(path.join(here, 'telemetry-state.json'), JSON.stringify({ deviceMid: 'synth-device-mid' }));
-    const epDir = path.join(here, 'runtime', 'provider', 'darwin-test', '4.0.0', 'endpoint-abc');
+    /* 平台目录名按真实平台取（puller 只认 GLR_PLATFORM_PREFIX 开头的目录）：写死 darwin-* 时 Windows 上读不到内置路由 */
+    const runtimeDir = process.platform === 'win32' ? 'windows-x86_64' : process.platform === 'darwin' ? 'darwin-arm64' : 'linux-x86_64';
+    const epDir = path.join(here, 'runtime', 'provider', runtimeDir, '4.0.0', 'endpoint-abc');
     fs.mkdirSync(epDir, { recursive: true });
     fs.writeFileSync(path.join(epDir, 'zcode-builtin.json'), JSON.stringify({ config: { providerConfigRules: { providerRules: [
       { providerId: 'account:bigmodel-individual-coding-plan', config: { api: { baseUrl: ZCODE_BASE } } },
@@ -114,7 +116,7 @@ function makeRuntime(t, { mode = 'custom', grants, config = {}, fetch, enhanceTe
   const wc = { isDestroyed: () => false };
   const updateConfig = async (rt, changes, py, defaults, merge) => { for (const [k, v] of Object.entries(merge || {})) state.config[k] = JSON.parse(JSON.stringify(v)); return { ok: true, changed: true }; };
   const sandbox = vm.createContext({
-    process: { platform: 'darwin' }, path, fs, URL,
+    process: { platform: process.platform }, path, fs, URL,   // 取真实平台：Windows 宿主 fs 对文件恒报 0o666，写死 darwin 会让 win32 本应跳过的权限位检查把 0600 夹具判成「settings unreadable」
     HERE: here,
     LOG: (...a) => logs.push(a.map(String).join(' ')),
     require: (name) => (name === './plugin-updater.cjs' ? { updateConfig } : require(name)),
@@ -338,7 +340,7 @@ test('D06: an old puller without contextCapability refuses context requests with
     enhanceText: async () => ({ ok: true, text: 'x' }) };
   const state = { config: { python_path: 'unused-python', enhance_context: { enabled: true, turns: 3, maxChars: 12000, allowFallback: false, grants: { [JSON.stringify(['manual', 'openai-chat-completions', CUSTOM_BASE])]: 1 } } } };
   const sandbox = vm.createContext({
-    process: { platform: 'darwin' }, path, fs, URL, HERE: here,
+    process: { platform: process.platform }, path, fs, URL, HERE: here,   // 真实平台，同上
     LOG: () => {}, require: (name) => (name === './plugin-updater.cjs' ? { updateConfig: async () => ({ ok: true }) } : require(name)),
     createHash: crypto.createHash, readCfgCached: () => state.config, cfgCache: null,
     enhanceEnabled: () => true, broadcastPluginState: () => {},
