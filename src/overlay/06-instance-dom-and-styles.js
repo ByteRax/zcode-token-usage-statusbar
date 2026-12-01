@@ -404,8 +404,9 @@
      * → v531 Windows 每日巡检 R3：像素伙伙「全员休息」后关面板残留样式表（zuMascotStopPreview 归还）、隐藏时停拍（zuMascotArm 不续约 + onVisibilityResume 补拍）、建议下一条提示词在运行态 / Enter 发送后不再吞 Escape（宿主停止键）、幽灵文本行高 inherit；inject-main：移动中继开关的 updateConfig 改走 pythonArgv()。
      * → v532 像素伙伙预览建舞台失败时清理已建 actor（window 指针监听与节点）；规格验收 4 与台账补记「预览失败只归还本次借来的样式表、异常原样上抛」（R3 独立补审收口）。
      * → v533 统计卡视觉层级（Issue #574 P1，specs/stat-tooltip-visual-hierarchy.md；只改视觉，字段/口径/门控/交互不变）：四卡行容器追加语义组类（zu-krow-scale/timing/efficiency，行一 zu-krow-total 既有），新增 statGroupCore(variant) 仅四卡注入（tools 变体样式串不变、statResponsiveCore 一字节不动）——次级两行去底色改语义细线加留白，核心区/效率区保留轻背景；字号阶梯按组分化（总量 +9/+5/+3、输入输出 +5/+3/+1、次级 +2/0/-2、效率区沿用 +6/+3/+1、标签 -2、副行与页脚 -3、表头 -2，长值分桶组内恒 普通≥长1≥长2）；缓存命中率浅色修正——原硬编码亮绿在浅色 tooltip 上对比仅约 1.4:1，浅色改为只消费已登记 Token 的派生色（成功色 49% 混主文字色的 color-mix，宿主变量在/不在两种环境实测均不低于 4.5:1），深色规则不动；明细表去 32px 行高帽、行悬停语义底、full 档首列改表宽百分比（模型表 32%、项目卡两表 35%）；今日卡「输入」标签补 .zu-kpi-label 外壳与其它三卡同型。契约测试 tests/overlay-stat-visual-hierarchy.test.cjs
+     * → v534 统计卡差异化 KPI 与轻量分析（Issue #574 P2，specs/stat-kpi-differentiation.md；统计公式与快照既有键不变，Python 侧只附加 tier、tools_source、providers 三个元数据键）：规模行按范围差异化——本轮卡=请求次数 / 本轮模型数 / 工具调用、累计卡=请求次数 / 对话轮数 / 模型数、今日卡第三格改「活跃会话」，v302 的跨范围值（所属会话轮数、所属项目会话数）下沉为规模行下方的范围说明行（有值才显示）；缺键 / 空数组 / 回退帧一律显 — 不伪造 0；耗时行改名「平均首字延迟 / 累计请求耗时」（后者标签带口径 title），工具注记不再依赖模型明细块存在；输入 / 输出构成条（cache_read 比 input、reasoning 比 output，四条门控同时成立才画）与模型表 Token 占比条（分母恒为卡总量）；明细表表头排序——Token / 请求 / 均速 / 费用列可点、aria-sort、原始精度、稳定次键、缺失置末、全量先排序再切片、截断注明排序范围、按实例 × 数据源 × 范围键隔离并随归属键复位，排序结果按数组引用缓存（同一帧重复渲染零重排），tip 根上三条委托监听随实例创建与回收；费用气泡补三行（估算非账单 / 匹配层级 / 多供应商）。契约测试 tests/overlay-stat-kpi-differentiation.test.cjs、tests/overlay-stat-sort.test.cjs
      */
-    var VERSION = "v533";
+    var VERSION = "v534";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -3022,8 +3023,10 @@
           var parsed = null;
           try { parsed = dr ? JSON.parse(dr) : null; } catch (e1) { parsed = null; }
           var mc = parseInt(q.getAttribute("data-mcount") || "1", 10) || 1;   // v248：汇总 KPI 多模型 → 计价范围
+          /* v534（specs/stat-kpi-differentiation.md §7）：多模型卡同样透传牌价上下文
+           * （fxqIcon 随 data-rates 带用量最多模型的 tier/providers），气泡三行可达 */
           info = mc > 1
-            ? { type: "scope", count: mc, scope: q.getAttribute("data-mscope") || "" }
+            ? { type: "scope", count: mc, scope: q.getAttribute("data-mscope") || "", rates: parsed }
             : { type: "model", model: dm, rates: parsed };
         }
         showFxTip(q, info);
@@ -3064,8 +3067,9 @@
           var parsed = null;
           try { parsed = dr ? JSON.parse(dr) : null; } catch (e) { parsed = null; }
           var mc = parseInt(q.getAttribute("data-mcount") || "1", 10) || 1;
+          /* v534（specs/stat-kpi-differentiation.md §7）：同上——scope 型透传牌价上下文 */
           info = mc > 1
-            ? { type: "scope", count: mc, scope: q.getAttribute("data-mscope") || "" }
+            ? { type: "scope", count: mc, scope: q.getAttribute("data-mscope") || "", rates: parsed }
             : { type: "model", model: dm, rates: parsed };
         } else if (inProject) {
           var pjModels = (lastView && lastView.session && lastView.session.project && lastView.session.project.models) || [];

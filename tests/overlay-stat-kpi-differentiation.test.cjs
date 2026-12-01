@@ -1,0 +1,307 @@
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const test = require('node:test');
+const { sliceOverlay, readOverlayPart } = require('./helpers/overlay-extract.cjs');
+
+/* v534 统计卡差异化 KPI 与轻量分析（specs/stat-kpi-differentiation.md §2–§4、§7）：
+ * 规模行按范围差异化（未知显 —）、范围说明行、耗时行新标签与口径 title、
+ * 工具注记与模型明细块解耦、构成条四条门控、Token 格占比条（分母=卡总量）、
+ * fxTip 三行（估算非账单 / 匹配层级 / 多供应商）。 */
+
+const bandHelpers = sliceOverlay('  var TPS_BANDS = [', '  /* 返回 null = 调用方应把这当成');
+const { getNamedSlice } = require('./helpers/overlay-extract.cjs');
+const helpers = readOverlayPart('00-ui-c-formatters.js') + getNamedSlice('barOrderHelpers') +
+  sliceOverlay('    function fmtStart(', '    function ioc(') +
+  sliceOverlay('    function ttEsc(', '    function stubFor(');
+
+const RENDER_CTX = {
+  state: { lang: 'zh', cost: 1, show: { turn: true, win: true, today: true, proj: true } },
+  L: (zh) => zh, fmt: v => String(v || 0), countFmt: v => String(v || 0),
+  sec: v => String(v || 0), secLong: v => String(v || 0), cachePct: () => '',
+  shrink: false, liveStatsCur: null, bridge: { handle: null }, subRate: { rate: null, at: 0 },
+  zuBarSpeedView: () => null, zuIcoThinking: () => '<svg/>',
+  lastView: { last: { tps: 0 } }, speedChartHover: -1, speedTipSess: '', speedTipRebuild: null,
+  FXQ_ICON: '<svg class="tip-fxq"></svg>',
+  pickedSid: 's1',
+};
+
+const MODELS2 = [
+  { model: 'glm-big', requests: 1, total: 1000, cost_usd: 0.5, avg_tps: 66.6 },
+  { model: 'glm-small', requests: 1, total: 200 },
+];
+
+function baseData(over) {
+  const d = {
+    session: {
+      sid: 's1', turns: 3, total: 500, input: 400, output: 100, cache_read: 300, requests: 4,
+      avg_duration_ms: 1100, avg_ttft_ms: 700, duration_ms: 3200,
+      models: MODELS2.map(m => ({ ...m, total: m.total === 1000 ? 300 : m.total })),
+    },
+    last: { tps: 0 },
+    last_turn: {
+      requests: 2, total: 1200, input: 1000, output: 200, cache_read: 900, reasoning: 60,
+      started: 1, ended: 2,
+      avg_duration_ms: 1500, avg_ttft_ms: 800, duration_ms: 3000,
+      tools_source: 'turn_usage', tool_calls: 0, retries: 1, tool_errors: 0,
+      models: MODELS2.map(m => ({ ...m })),
+    },
+    today: {
+      total: 4000, input: 3000, output: 1000, cache_read: 2500, requests: 5,
+      turns: 2, sessions: 1, started: 1, last_at: 2,
+      avg_duration_ms: 900, avg_ttft_ms: 600, duration_ms: 2500,
+      models: [{ model: 'glm-big', requests: 5, total: 4000, cost_usd: 1.2, avg_tps: 88.1 }],
+    },
+  };
+  if (over && over.last_turn) Object.assign(d.last_turn, over.last_turn);
+  if (over && over.session) Object.assign(d.session, over.session);
+  if (over && over.today) Object.assign(d.today, over.today);
+  return d;
+}
+
+function ctxSeed(patch) {
+  const seed = Object.assign({}, RENDER_CTX, {
+    state: Object.assign({}, RENDER_CTX.state, (patch && patch.state) || {}),
+  });
+  if (patch && patch.ctx) patch.ctx(seed);
+  return seed;
+}
+
+function renderCard(data, variant, patch) {
+  const ctx = vm.createContext(ctxSeed(patch));
+  vm.runInContext(bandHelpers, ctx);
+  vm.runInContext(helpers, ctx);
+  const needle = variant === 'project' ? 'zu-stat-tip--project"' : 'class="zu-stat-tip zu-stat-tip--' + variant + '"';
+  const tip = ctx.html(data).tips.filter(Boolean).find(t => t.includes(needle));
+  assert.ok(tip, variant + ' card renders');
+  return { tip, ctx };
+}
+
+const noStyle = s => s.replace(/<style>[\s\S]*?<\/style>/g, '');
+function withProject(data) {
+  data.session.project = {
+    started: 1, last_at: 2, total: 900, input: 600, output: 300, cache_read: 200,
+    sessions: 2, turns: 3, requests: 8, tool_calls: 1, retries: 0,
+    avg_duration_ms: 1200, avg_ttft_ms: 500, duration_ms: 4000,
+    models: [{ model: 'glm-big', requests: 5, total: 700, cost_usd: 0.7, avg_tps: 55.1 }],
+  };
+  return data;
+}
+
+test('v534 §2 本轮卡规模行：请求次数/本轮模型数/工具调用，未知显 —（tools_source 回退与缺键）', () => {
+  const raw = noStyle(renderCard(baseData(), 'turn').tip);
+  assert.match(raw, /本轮模型数<\/div><div class="zu-stat-v"[^>]*>2<\/div>/, '模型数=非空数组长度');
+  assert.match(raw, /工具调用<\/div><div class="zu-stat-v"[^>]*>0<\/div>/, 'turn_usage 来源下真实 0 显 0');
+  const fb = noStyle(renderCard(baseData({ last_turn: { tools_source: 'fallback', tool_calls: 0 } }), 'turn').tip);
+  assert.match(fb, /工具调用<\/div><div class="zu-stat-v"[^>]*>—</, '回退帧不冒充 0');
+  const missD = baseData();
+  delete missD.last_turn.tools_source;
+  const missing = noStyle(renderCard(missD, 'turn').tip);
+  assert.match(missing, /工具调用<\/div><div class="zu-stat-v"[^>]*>—</, '旧快照缺 tools_source 显 —');
+  const noModels = noStyle(renderCard(baseData({ last_turn: { models: [] } }), 'turn').tip);
+  assert.match(noModels, /本轮模型数<\/div><div class="zu-stat-v"[^>]*>—</, '空数组（价表降级）显 — 不当 0');
+});
+
+test('v534 §2 会话累计卡规模行：请求次数/对话轮数/模型数；今日卡第三格改名活跃会话；项目卡不变', () => {
+  const sess = noStyle(renderCard(baseData(), 'session').tip);
+  assert.match(sess, /对话轮数<\/div><div class="zu-stat-v"[^>]*>3<\/div>/);
+  assert.match(sess, /模型数<\/div><div class="zu-stat-v"[^>]*>2<\/div>/);
+  assert.doesNotMatch(sess, /请求轮数|请求会话/, 'v302 跨范围标签已替换');
+  const noSessModels = noStyle(renderCard(baseData({ session: { models: undefined } }), 'session').tip);
+  assert.match(noSessModels, /模型数<\/div><div class="zu-stat-v"[^>]*>—</, 'models 缺键显 —');
+  const today = noStyle(renderCard(baseData(), 'today').tip);
+  assert.match(today, /请求轮数<\/div><div class="zu-stat-v"[^>]*>2<\/div>/, '今日轮数沿用现名现口径');
+  assert.match(today, /活跃会话<\/div><div class="zu-stat-v"[^>]*>1<\/div>/, '第三格改名活跃会话');
+  const proj = noStyle(renderCard(withProject(baseData()), 'project').tip);
+  assert.match(proj, /请求轮数<\/div><div class="zu-stat-v"[^>]*>3<\/div>/, '项目卡行二不变');
+  assert.match(proj, /请求会话<\/div><div class="zu-stat-v"[^>]*>2<\/div>/, '项目卡行三格不变');
+});
+
+test('v534 §2 范围说明有值才出现：本轮两片段、会话一片段、缺项目缺失省', () => {
+  const raw = noStyle(renderCard(withProject(baseData()), 'turn').tip);
+  assert.match(raw, /zu-scale-note">[^]*所属会话累计 3 轮/);
+  assert.match(raw, /所属项目 2 个会话/);
+  const noProj = baseData();
+  noProj.session.project = undefined;
+  const bareTip = noStyle(renderCard(noProj, 'turn').tip);
+  assert.match(bareTip, /所属会话累计 3 轮/, '轮数片段仍在');
+  assert.doesNotMatch(bareTip, /所属项目/, '项目缺失时片段省略不伪造');
+  const sessTip = noStyle(renderCard(withProject(baseData()), 'session').tip);
+  assert.match(sessTip, /所属项目 2 个会话/, '会话卡只有项目片段');
+  assert.doesNotMatch(sessTip, /所属会话累计/, '会话卡不重复轮数说明');
+  const todayTip = noStyle(renderCard(baseData(), 'today').tip);
+  assert.doesNotMatch(todayTip, /zu-scale-note/, '今日/项目卡无范围说明');
+});
+
+test('v534 §3 耗时行新标签与口径 title（四卡同型）', () => {
+  for (const v of ['turn', 'session', 'today']) {
+    const raw = noStyle(renderCard(baseData(), v).tip);
+    assert.match(raw, /平均首字延迟/, v + ' 平均首字延迟');
+    assert.match(raw, /title="各请求耗时之和，并行请求不等于实际经过时间">累计请求耗时</, v + ' 累计请求耗时带 title');
+    assert.doesNotMatch(raw, /平均延迟|>总耗时</, v + ' 旧标签替换');
+  }
+  const proj = noStyle(renderCard(withProject(baseData()), 'project').tip);
+  assert.match(proj, /平均首字延迟/);
+  assert.match(proj, /title="各请求耗时之和，并行请求不等于实际经过时间">累计请求耗时</);
+  const ctxEn = vm.createContext(Object.assign({}, RENDER_CTX, {
+    state: { lang: 'en', cost: 1, show: { turn: true, win: true, today: true, proj: true } },
+    L: (zh, en2) => en2,
+  }));
+  vm.runInContext(bandHelpers, ctxEn);
+  vm.runInContext(helpers, ctxEn);
+  const enTip = ctxEn.html(baseData()).tips.filter(Boolean).find(t => t.includes('zu-stat-tip--turn'));
+  assert.match(enTip, /Avg first-token latency/);
+  assert.match(enTip, /Total request time/);
+  assert.match(enTip, /Sum of per-request durations/);
+});
+
+test('v534 §3 工具注记解耦：有模型块在标题右侧、无模型块独立成行（三卡 + 本轮只留重试/错误）', () => {
+  const sessData = baseData();
+  sessData.session.tool_calls = 2;
+  const withBlock = noStyle(renderCard(sessData, 'session').tip);
+  assert.match(withBlock, /zu-pj-morder">[^]*工具调用 2 次/, '注记在模型明细标题右侧（>0 段显示）');
+  const bare = JSON.parse(JSON.stringify(sessData));
+  bare.session.models = undefined;
+  const noBlock = noStyle(renderCard(bare, 'session').tip);
+  assert.doesNotMatch(noBlock, /zu-pj-mhead/);
+  assert.match(noBlock, /zu-scale-note">[^]*工具调用 2 次/, '无模型块时注记独立成行仍在');
+  const turnTip = noStyle(renderCard(baseData(), 'turn').tip);
+  assert.match(turnTip, /重试 1 次/);
+  assert.doesNotMatch(turnTip, /工具调用 0 次[^]*zu-pj-mhead/, '本轮卡注记不含工具调用段（已升规模行）');
+  const turnNoBlock = JSON.parse(JSON.stringify(baseData()));
+  turnNoBlock.last_turn.models = undefined;
+  const turnBare = noStyle(renderCard(turnNoBlock, 'turn').tip);
+  assert.doesNotMatch(turnBare, /zu-scale-note">[^]*工具调用/, '本轮卡无模型块时注记仍只有重试/错误（工具调用在规模行）');
+  assert.match(turnBare, /zu-scale-note">[^]*重试 1 次/);
+  const todayNoBlock = JSON.parse(JSON.stringify(baseData()));
+  todayNoBlock.today.models = undefined;
+  todayNoBlock.today.retries = 7;
+  const todayBare = noStyle(renderCard(todayNoBlock, 'today').tip);
+  assert.match(todayBare, /zu-scale-note">[^]*重试 7 次/, '今日卡无块时注记独立成行');
+});
+
+test('v534 §4 构成条四条门控逐条反例；通过时输出 width 样式与 Token 包装色类', () => {
+  const good = noStyle(renderCard(baseData(), 'turn').tip);
+  assert.match(good, /class="zu-comp-bar zu-comp-cache" aria-hidden="true" style="width:90%"/, 'cache_read/input=90%');
+  assert.match(good, /class="zu-comp-bar zu-comp-think" aria-hidden="true" style="width:30%"/, 'reasoning/output=30%');
+  const cases = [
+    ['分母 0', { input: 0, cache_read: 100 }],
+    ['分子缺失', { input: 1000, cache_read: undefined }],
+    ['分子非有限', { input: 1000, cache_read: NaN }],
+    ['分子为负', { input: 1000, cache_read: -5 }],
+    ['分子超分母', { input: 1000, cache_read: 2000 }],
+  ];
+  for (const [name, over] of cases) {
+    const raw = noStyle(renderCard(baseData({ last_turn: over }), 'turn').tip);
+    assert.doesNotMatch(raw, /zu-comp-bar zu-comp-cache/, name + ' 不画缓存条');
+  }
+  const thinkNeg = noStyle(renderCard(baseData({ last_turn: { output: 200, reasoning: -1 } }), 'turn').tip);
+  assert.doesNotMatch(thinkNeg, /zu-comp-bar zu-comp-think/, '负思考分子不画条');
+  const style = renderCard(baseData(), 'turn').tip.match(/<style>[\s\S]*?<\/style>/)[0];
+  assert.match(style, /\.zu-comp-bar\.zu-comp-cache\{background:var\(--zu-ui-c-success,var\(--color-success,#4ade80\)\)!important/);
+  assert.match(style, /\.zu-comp-bar\.zu-comp-think\{background:var\(--zu-ui-c-tooltip-tag-text,var\(--color-tooltip-tag-foreground,#a6a6a6\)\)!important/);
+});
+
+test('v534 §5 占比条分母恒为卡总量（不是已显示模型之和），门控与 title', () => {
+  const raw = noStyle(renderCard(baseData(), 'turn').tip);
+  /* 卡 total=1200；模型 1000/1200=83% 画条；200/1200=17% 画条（两模型和=1200 恰等，改用不等场景） */
+  const d2 = baseData();
+  d2.last_turn.total = 5000;   // Σmodels=1200 < 卡总量：占比按 5000 算
+  const raw2 = noStyle(renderCard(d2, 'turn').tip);
+  assert.match(raw2, /title="占总量 20%" style="width:20%"/, '1000/5000 按卡总量取分母');
+  assert.match(raw2, /title="占总量 4%" style="width:4%"/, '200/5000 按卡总量取分母');
+  assert.ok(!/width:83%/.test(raw2), '分母不是已显示模型之和');
+  const d3 = baseData();
+  d3.last_turn.models = [{ model: 'x', requests: 1, total: 99999 }];
+  const raw3 = noStyle(renderCard(d3, 'turn').tip);
+  assert.doesNotMatch(raw3, /zu-tok-bar/, 'model.total>卡总量不画（不把子集归一 100%）');
+  const d4 = baseData();
+  d4.last_turn.models = [{ model: 'x', requests: 1, total: 0 }];
+  const raw4 = noStyle(renderCard(d4, 'turn').tip);
+  assert.doesNotMatch(raw4, /zu-tok-bar/, 'total=0 不画条');
+});
+
+test('v534 §7 fxTip 三行：估算声明恒显、tier 缺省省行、providers>1 才显示', () => {
+  const fxHelpers = sliceOverlay('  function fxTipHTML(info) {', '  function showFxTip(el, info) {', { file: 'src/overlay/01-git-and-doc-tooltips.js' });
+  function fxTip(info) {
+    const ctx = vm.createContext({
+      state: { data: { fx: { rate: 7.25, source: 'er-api.com' } } },
+      L: (zh) => zh, zuMoney: (n) => '$' + n,
+    });
+    vm.runInContext(fxHelpers, ctx);
+    return ctx.fxTipHTML(info);
+  }
+  const base = fxTip({ type: 'default' });
+  assert.match(base, /按当前牌价估算，非账单/, '声明行恒显');
+  assert.doesNotMatch(base, /匹配层级|计价供应商/, '无模型上下文不带层级/供应商行');
+  const r1 = { input: 1, output: 2, cache_read: 0.1, cache_write: 1, tier: 'exact' };
+  const t1 = fxTip({ type: 'model', model: 'm1', rates: r1 });
+  assert.match(t1, /匹配层级<\/b><span>精确牌价/, 'exact→精确牌价');
+  const t2 = fxTip({ type: 'model', model: 'm1', rates: { ...r1, tier: 'fuzzy' } });
+  assert.match(t2, /近似牌价/);
+  const t3 = fxTip({ type: 'model', model: 'm1', rates: { ...r1, tier: 'default' } });
+  assert.match(t3, /默认牌价/);
+  const t4 = fxTip({ type: 'model', model: 'm1', rates: { input: 1, output: 2, cache_read: 0.1, cache_write: 1 } });
+  assert.doesNotMatch(t4, /匹配层级/, '旧快照缺 tier 省行');
+  const p1 = fxTip({ type: 'model', model: 'm1', rates: { ...r1, providers: 3 } });
+  assert.match(p1, /该模型在本范围对应 3 个供应商，显示价为首个供应商的牌价/);
+  const p2 = fxTip({ type: 'model', model: 'm1', rates: { ...r1, providers: 1 } });
+  assert.doesNotMatch(p2, /计价供应商/, '单一 provider 不显示');
+});
+
+test('v534 §7 fxTip scope 型（多模型卡）同样可达层级/供应商两行；06 分派器透传 rates', () => {
+  const fxHelpers = sliceOverlay('  function fxTipHTML(info) {', '  function showFxTip(el, info) {', { file: 'src/overlay/01-git-and-doc-tooltips.js' });
+  function fxTip(info) {
+    const ctx = vm.createContext({
+      state: { data: { fx: { rate: 7.25, source: 'er-api.com' } } },
+      L: (zh) => zh, zuMoney: (n) => '$' + n,
+    });
+    vm.runInContext(fxHelpers, ctx);
+    return ctx.fxTipHTML(info);
+  }
+  const scope = fxTip({ type: 'scope', count: 2, scope: '本会话', rates: { input: 1, output: 2, cache_read: 0.1, cache_write: 1, tier: 'fuzzy', providers: 3 } });
+  assert.match(scope, /计价范围/, 'scope 型仍显示计价范围行');
+  assert.match(scope, /匹配层级<\/b><span>近似牌价/, 'scope 型层级行（用量最多模型）');
+  assert.match(scope, /该模型在本范围对应 3 个供应商/, 'scope 型供应商行');
+  assert.doesNotMatch(scope, /class="zu-model-fit"/, 'scope 型不出单模型牌价行');
+  const scopeBare = fxTip({ type: 'scope', count: 2, scope: '本会话', rates: { input: 1, output: 2, cache_read: 0.1, cache_write: 1 } });
+  assert.doesNotMatch(scopeBare, /匹配层级|计价供应商/, '旧快照缺键仍省行');
+  const scopeNoRates = fxTip({ type: 'scope', count: 2, scope: '本会话' });
+  assert.match(scopeNoRates, /按当前牌价估算，非账单/);
+  assert.doesNotMatch(scopeNoRates, /匹配层级|计价供应商/, '无 rates 不出两行');
+  /* 06 分派器两处副本（tip/subPanel）scope 分支透传 rates——fxqIcon 已随 data-rates 带用量最多模型上下文 */
+  const disp = readOverlayPart('06-instance-dom-and-styles.js');
+  const branch = '{ type: "scope", count: mc, scope: q.getAttribute("data-mscope") || "", rates: parsed }';
+  assert.equal((disp.match(branch.replace(/[.*+?^${}()|[\]\\]/g, '\$&') ) || []).length, 2, '两处分派器都透传 rates');
+});
+
+test('v534 modelsBlock 行内 ? 复用 fxqIcon：providers 随 data-rates 捎带', () => {
+  const { ctx } = renderCard(baseData(), 'turn');
+  const html = ctx.modelsBlock([{ model: 'm1', total: 10, requests: 1, cost_usd: 0.5, rates: { input: 1, output: 2, cache_read: 0.1, cache_write: 1 }, providers: 4 }]);
+  const m = html.match(/data-rates="([^"]*)"/);
+  assert.ok(m, 'icon 带 data-rates');
+  assert.equal(JSON.parse(m[1].replace(/&quot;/g, '"')).providers, 4, 'providers 捎带与主路径对齐');
+  assert.match(html, /data-mcount="1"/, '单模型语境不变（气泡仍走模型牌价行）');
+});
+
+test('v534 §5 占比条四舍五入为 0% 不画；tiny 档双路径隐藏', () => {
+  const d = baseData();
+  d.last_turn.total = 5000;
+  d.last_turn.models = [{ model: 'tiny-model', requests: 1, total: 4 }];
+  const raw = noStyle(renderCard(d, 'turn').tip);
+  assert.doesNotMatch(raw, /zu-tok-bar/, '4/5000→0% 不画条');
+  const style = renderCard(baseData(), 'turn').tip.match(/<style>[\s\S]*?<\/style>/)[0];
+  assert.match(style, /\.zu-stat-tip--turn\[data-zu-mode="tiny"\] \.zu-stat-table td\.zu-c-tok \.zu-tok-bar,[^{]*\{display:none!important\}/, 'tiny 属性路径隐藏');
+  assert.match(style, /@media \(max-width:375px\)\{\.zu-stat-tip--turn \.zu-stat-table td\.zu-c-tok \.zu-tok-bar/, 'tiny @media 兜底路径同构隐藏');
+});
+
+test('v534 fxqIcon：providers>1 随 data-rates 副本捎带，快照行不改写', () => {
+  const { tip, ctx } = renderCard(withProject(baseData()), 'project');
+  assert.ok(tip);
+  const out = ctx.fxqIcon([{ model: 'm1', total: 10, rates: { input: 1 }, providers: 3 }, { model: 'm2', total: 5 }], '本轮');
+  const m = out.match(/data-rates="([^"]*)"/);
+  assert.ok(m, 'icon 带 data-rates');
+  const rates = JSON.parse(m[1].replace(/&quot;/g, '"'));
+  assert.equal(rates.providers, 3, 'providers 随牌价副本进传输通道');
+  const out1 = ctx.fxqIcon([{ model: 'm1', total: 10, rates: { input: 1 } }], '本轮');
+  assert.equal(JSON.parse(out1.match(/data-rates="([^"]*)"/)[1].replace(/&quot;/g, '"')).providers, undefined, '单一 provider 不捎带');
+});

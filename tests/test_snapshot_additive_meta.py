@@ -177,6 +177,23 @@ class TierAllChainsTests(MetaBase):
         ap = zusage._all_projects_usage(con)
         self.assert_tiers(ap["models"])
 
+    def test_incr_all_projects_chain(self):
+        """增量态全部项目链（文件库 _incr_get + get_all_projects）同样挂 providers/tier。
+
+        钉住增量链第六处挂载点（_IncrState.get_all_projects 内）：删挂载即红，
+        与 test_all_projects_chain（非增量 _all_projects_usage）互不替代。"""
+        with tempfile.TemporaryDirectory() as td:
+            con = sqlite3.connect(str(Path(td) / "db.sqlite"))
+            self.addCleanup(con.close)
+            con.row_factory = sqlite3.Row
+            con.executescript(SCHEMA)
+            con.execute("insert into session (id, title, project_id, directory, time_created)"
+                        " values ('s', 't', 'proj_repo', '/repo', 100)")
+            self.seed_tiers(con)
+            st = zusage._incr_get(con)
+            self.assertIsNotNone(st, "临时文件库未建起增量状态，增量全项目链无法驱动")
+            self.assert_tiers(st.get_all_projects(con)["models"])
+
 
 class ToolsSourceTests(MetaBase):
     def test_turn_usage_row_source(self):
@@ -240,6 +257,21 @@ class ExistingKeysUnchangedTests(MetaBase):
         self.assertTrue({"model", "requests", "total", "cost_usd", "rates"}.issubset(set(row)))
         self.assertTrue(RATES_KEYS.issubset(set(row["rates"])), "既有 rates 四价+键缺失")
         self.assertEqual(row["rates"]["tier"], "exact")
+
+    def test_null_and_empty_provider_counts_as_one(self):
+        """NULL 与 '' provider 归并为同一（未知）供应商：不虚增 providers 数。
+
+        六条链路已在行构造/摄取处做 prov 归并（如 zusage.py 3069/1024 行 r[5] or ""），
+        _provider_counts 内的 g[1] or "" 是第二道防御：本用例在链级钉住「空/NULL
+        provider 不虚增 providers」（'' 与 NULL 各一行 → 仍单供应商、无键），并在助手级
+        直接钉住归并契约（防御被删即红）。"""
+        con = self.fixture()
+        self.ins(con, "r1", model=EXACT_M, provider="")
+        self.ins(con, "r2", model=EXACT_M, provider=None)
+        models, _ = zusage._session_models_cost(con, "s")
+        by = {m["model"]: m for m in models}
+        self.assertNotIn("providers", by[EXACT_M])
+        self.assertEqual(zusage._provider_counts([("m", None), ("m", "")]), {"m": 1})
 
     def test_pricing_missing_keeps_old_shape(self):
         """价表模块缺失（旧运行目录）：models 退回 v163 结构，无 rates/tier/providers。"""
