@@ -6158,11 +6158,20 @@ def export_cli(argv):
         fd, tmp_name = tempfile.mkstemp(prefix=".zusage-export-", dir=str(parent))
         with os.fdopen(fd, "w", encoding="utf-8-sig" if fmt == "csv" else "utf-8", newline="") as fh:
             if fmt == "csv":
+                # 公式注入防护（04-D09）：CSV 被 Excel 打开时以 =/+/-/@/TAB/CR 开头的文本
+                # 单元格会被当公式执行；统一前缀单引号中性化（数字/None 不受影响）。
+                _FORMULA_LEADS = ("=", "+", "-", "@", chr(9), chr(13))
+
+                def _safe_cell(value):
+                    if isinstance(value, str) and value[:1] in _FORMULA_LEADS:
+                        return "'" + value
+                    return value
+
                 writer = _csv.DictWriter(fh, fieldnames=list(out_rows[0].keys()) if out_rows else
                                          ["date", "started_at_ms", "session_id", "model", "total_tokens"])
                 writer.writeheader()
                 for row in out_rows:
-                    writer.writerow(row)
+                    writer.writerow({k: _safe_cell(v) for k, v in row.items()})
             else:
                 json.dump({"meta": meta, "rows": out_rows}, fh, ensure_ascii=False, separators=(",", ":"))
         os.replace(tmp_name, target)

@@ -185,6 +185,17 @@ class ExportCliTests(unittest.TestCase):
         text = out.read_text(encoding="utf-8-sig")
         self.assertEqual(text.count("\n"), 1)  # 仅表头
 
+    def test_csv_formula_prefix_neutralized(self):
+        # 恶意/异常 model_id 以 = 开头时，CSV 单元格被单引号中性化（04-D09）
+        make_db(self.db, [("rx", "sess-x", "t", "main_turn", "=cmd|' /c calc'!", "completed",
+                           int(time.time() * 1000) - 1000, None, int(time.time() * 1000), 1,
+                           1, 0, 0, 2, "prov", None, None, "chat")])
+        out = self.out_path("fx.csv")
+        code = run_export(self.tmp, self.db, ["--days", "7", "--format", "csv", "--out", str(out)])
+        self.assertEqual(code, 0)
+        text = out.read_text(encoding="utf-8-sig")
+        self.assertIn("'=cmd", text)
+
     def test_no_privacy_columns_ever(self):
         out = self.out_path("p.json")
         run_export(self.tmp, self.db, ["--days", "7", "--format", "json", "--out", str(out)])
