@@ -3920,8 +3920,13 @@ function ahApplyPendingSwitch(exitCode) {
   const record = { mode: pending.mode, id: pending.id, label: pending.label };
   const skipped = exitCode !== 0 ? "exit-code" : !ahEnabled() ? "disabled" : ahSwitchBlocked() ? "busy" : "";
   if (skipped) {
-    // 用户已确认退出却没写盘：留一条失败记录，重启后在设置分区看得到「切换失败」
-    accountCore.writeLastSwitch(Object.assign({}, record, { state: "done", ok: false, error: "switch not applied: " + skipped }));
+    // 用户已确认退出却没写盘：留一条失败记录，重启后在设置分区看得到「切换失败」。
+    // 盘上仍是待决记录（上次切换写盘中断、对账还没完成）时不覆盖：它是下次启动补齐套餐家族的唯一依据
+    let last = null;
+    try { last = accountCore.readLastSwitch(); } catch (e) { }
+    if (!last || last.state !== "pending") {
+      accountCore.writeLastSwitch(Object.assign({}, record, { state: "done", ok: false, error: "switch not applied: " + skipped }));
+    }
     return;
   }
   let requestedRestart = false;

@@ -1204,6 +1204,21 @@ test("a confirmed switch that cannot be applied at exit leaves a failure record"
     ["done", false, "switch not applied: disabled"]);   // 留一条失败记录
 });
 
+test("a skipped switch does not erase the pending journal of an interrupted switch", async (t) => {
+  const h = switchFixture(t);
+  h.app.quit = () => {};
+  // 上次切换停在写盘中途、对账还没完成：待决记录仍在盘上，是下次启动补齐套餐家族的唯一依据
+  const pendingRecord = { state: "pending", at: 1, mode: "switch", id: "older", label: "older", targetKey: "k".repeat(40) };
+  h.core.writeLastSwitch(pendingRecord);
+  await requestUse(h, h.targetId);
+  h.fire(30);
+  assert.equal(h.eval("ahPendingSwitch.armed"), true);
+  h.setEnabled(false);
+  h.app.emit("quit", {}, 0);
+  assert.equal(h.core.currentAccount().userId, "first");
+  assert.deepEqual(h.core.readLastSwitch(), pendingRecord);   // 失败记录不得抹掉待决记录
+});
+
 test("an oversized manual key is rejected before any request", async (t) => {
   const h = switchFixture(t);
   h.setEnabled(true);
