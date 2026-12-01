@@ -1378,6 +1378,16 @@
     } catch (e) {
       /* 样式表挂在 Rec 赋值之前：建舞台 / 首帧抛错时没有预览记录，StopPreview 的早退永远还不回它。
        * 只归还这一次借来的（进入前样式表不在）；活着的舞台自己挂过样式时不碰，调用方的错误处理不变 */
+      /* 已建到一半的 actor 在 window 上挂了指针监听、节点已进预览舞台，而它们的记录随 p 一起被丢弃——就地清掉 */
+      for (var fk = 0; fk < p.actors.length; fk++) {
+        try { if (p.actors[fk].cleanup) p.actors[fk].cleanup(); } catch (e2) { }
+        try { if (p.actors[fk].el && p.actors[fk].el.remove) p.actors[fk].el.remove(); } catch (e3) { }
+      }
+      /* 摆件与已发布的记录同样不留给面板（清理项与 zuMascotStopPreview 对齐）：首帧抛错时记录已经发布，
+       * 不撤回会留下一条空记录让面板开着时的 tick 持续空转 */
+      try { if (p.habitatCleanup) p.habitatCleanup(); } catch (e4) { }
+      try { if (p.habWrap && p.habWrap.remove) p.habWrap.remove(); } catch (e5) { }
+      if (zuMascotPreviewRec === p) zuMascotPreviewRec = null;
       if (!styleWasMounted) zuMascotRemoveStyle();
       throw e;
     }
