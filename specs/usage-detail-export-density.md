@@ -31,16 +31,19 @@
 | view | 列 |
 |---|---|
 | requests | `completed_at_local, completed_at_ms, model_id, provider_id, query_source, session_id, turn_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, total_tokens, duration_ms, ttft_ms, gen_ms, rate_tps, rate_unavailable_reason, cost_est_usd*, cost_tier*` |
-| models / sessions / projects | `name, total_tokens, requests, turns*, sessions*, last_at_local, last_at_ms, cost_est_usd*, cost_tier*`（*按视图适用；projects 另有 `project_key, unattributed`，不导路径原文） |
-| cost | `model_id, provider_id, requests, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, total_tokens, cost_bare_usd, cost_cache_read_usd, cost_cache_write_usd, cost_output_usd, cost_total_usd, price_tier, price_version` |
+| models | `model_id, total_tokens, requests, turns, sessions, providers*, last_at_local, last_at_ms, cost_est_usd*, cost_tier*` |
+| sessions | `name, session_id, parent_id*, subagent*, total_tokens, requests, turns, last_at_local, last_at_ms, cost_est_usd*, cost_tier*` |
+| projects | `name, project_id, unattributed*, total_tokens, requests, turns, sessions, last_at_local, last_at_ms, cost_est_usd*, cost_tier*`（不导路径原文） |
+| cost | `model_id, provider_id, requests, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, pure_output_tokens, total_tokens, bare_input_tokens, cost_bare_input_usd, cost_output_usd, cost_cache_read_usd, cost_cache_write_usd, cost_est_total_usd, price_tier, price_version, last_at_local, last_at_ms` |
 | trend | `bucket_start_ms, bucket_end_ms, bucket_label, bucket_state, requests, input_tokens, output_tokens, total_tokens` |
 
 - 时间列双格式：`*_local` = ISO 8601 本地时间含 UTC 偏移（`2026-12-02T10:30:00.123+08:00`），`*_ms` = epoch 毫秒（DST/跨午夜可复核）；单位：token=个、时长/延迟=毫秒、金额=USD 原值（不折汇率，`price_version`/`fx` 放 JSON 信封）。
 - 数值列原始精度（不做千分位/四舍五入以外的加工；速率 1 位小数与 UI 同源）。
+- 标 `*` 的列可选（信封按缺失省略该键，CSV 空串兜底）；`cost_est_usd` / `cost_tier` 随费用开关剥离（§2.4），cost 视图的 `price_tier` / `price_version` 是非金额元数据、费用关保留。
 
 ### 2.3 CSV 转义与公式注入防御（新写，配逐条测试——仓库无先例，A07 §5.1）
 
-1. **公式前缀防御**（仅文本列：model_id/provider_id/query_source/session_id/turn_id/reason/name/project_key/label/bucket_state）：首字符 ∈ {`=`, `+`, `-`, `@`, TAB, CR} → 整个字段前缀单引号 `'`（以 `-` 开头的文本同样防御）。**数值列不加前缀**（`-123` 等负数是合法数字，Excel 不执行；加前缀反而破坏可用性）。
+1. **公式前缀防御**（仅文本列：model_id/provider_id/query_source/session_id/turn_id/reason/name/project_id/label/bucket_state）：首字符 ∈ {`=`, `+`, `-`, `@`, TAB, CR} → 整个字段前缀单引号 `'`（以 `-` 开头的文本同样防御）。**数值列不加前缀**（`-123` 等负数是合法数字，Excel 不执行；加前缀反而破坏可用性）。
 2. 含 `,`、`"`、CR、LF 的字段：双引号包裹 + 内部 `"` 翻倍（RFC 4180）。
 3. 行分隔 `\r\n`，字段分隔 `,`；文件开头 UTF-8 **BOM**（Excel 中文兼容）；空 `null` 与缺失 → 空串。
 4. 生成在渲染端完成，转义函数纯函数化（便于 VM 测试），不依赖 DOM。
@@ -48,22 +51,23 @@
 ### 2.4 费用开关一致性
 
 - `state.cost === false`：CSV **不生成** `cost_est_usd/cost_tier` 及 cost 视图的全部费用列（列集收窄，不占空列）；JSON 同步剥费用键；按钮旁注「费用列未包含（费用显示已关闭）」。费用开启时列带 `cost_tier`（exact/fuzzy/default）。
-- 估价标签：JSON 信封恒带 `pricing:{label:"current-estimate", priceVersion, fx:"usd_only"|"<rate>"|"none"}`；CSV 无信封，列名 `cost_est_usd` 本身携带「估算」语义 + 注记文案说明「当前牌价重算，非账单」。
+- 估价标签：费用开启时 JSON 信封带 `pricing:{estimate:true, label:"current-estimate", priceVersion?, fx?}`——`estimate` 恒 true；`priceVersion` 取当页行级的牌价版本（后端键 `priceVersion`），缺则省略；`fx` 是汇率数值（界面快照 `fx.rate`），价表失败 / 无汇率时省略（此时金额是美元原值）；费用关闭时整个 `pricing` 键省略。CSV 无信封，列名 `cost_est_usd` 本身携带「估算」语义 + 注记文案说明「当前牌价重算，非账单」。
 
 ### 2.5 JSON 导出
 
 ```json
 {"schemaVersion":"1", "exportedAt":"<ISO>", "asOf":"<ISO>", "view":"requests",
  "scopeKey":"local:today:", "timezone":"Asia/Shanghai +08:00",
- "pricing":{"estimate":true, "fx":7.2, "priceVersion":0},
+ "pricing":{"estimate":true, "label":"current-estimate", "priceVersion":0, "fx":7.2},
  "warnings":[…], "rows":[…]}
 ```
 
 - `rows` = 信封 `items` 的浅投影（键名同信封，缺失键省略——保留「缺失≠0」语义）；无公式注入问题，不做 §2.3 的前缀防御。
+- `pricing` 按 §2.4：费用关闭整键省略；`priceVersion` / `fx` 各自缺则省略（上例为费用开启且两者齐备的形态）。
 
 ### 2.6 文件名与注记
 
-- `zusage-usage-<view>-<YYYYMMDD-HHmmss>.<ext>`（本地时区）；同秒重名由浏览器下载行为处理（不追求唯一性硬保证）。
+- `zusage-usage-<view>[-<净化 scopeKey>]-<YYYYMMDD-HHmmss>.<ext>`（本地时区）：scopeKey 段只保留 `[A-Za-z0-9_-]`，其余字符（含路径分隔符、控制字符、非 ASCII）折成 `-` 并去首尾 `-`、截 60 字符，净化后为空则整段省略；同秒重名由浏览器下载行为处理（不追求唯一性硬保证）。
 - CSV 的缺失=空串歧义：JSON 导出承担精确语义；CSV 页脚注记「空单元格=该行无此数据或指标不可用（如无效生成窗口）」。
 
 ## 3. P4.5 密度设置
@@ -120,8 +124,12 @@
 
 - **列 key 以真实信封为准**：导出列定义的 `key` 必须是 `usage-detail` 各视图 items 的实际键名（排行视图为 `modelId` / `title` / `projectKey` / `unattributed` 等），不得自拟；测试对每个视图断言「列 key ⊆ 实跑样例的 item 键 ∪ 明确标注的可选键」。
 - **费用关闭时保留的列**：剥离所有金额列；`price_tier` / `price_version` 属非金额的估算层级元数据，保留。
-- **不导出路径原文**：`projects` 视图只导归一键 `project_key`（及 `unattributed` 标记），不导出 `directory` 路径列（见 `05-usage-detail-export.js:58,93`）；全部视图均不导出路径原文。
+- **不导出路径原文**：`projects` 视图只导 `projectKey.projectId`（列 `project_id`，及 `unattributed` 标记），不导出整个 `projectKey` 对象（其 `directoryKey` 是路径原文）；全部视图均不导出路径原文。
 - **公式注入防御的覆盖集**：文本列以 `=` `+` `-` `@` 或 TAB / CR 开头的，前置单引号；以 `-` 开头的文本（如 `--note`）同样防御；数值列的负数保持原样。以换行、全角「＝」、前导空格、U+FEFF 开头的载荷在 Excel / Sheets / Numbers 中均不构成公式向量，不做防御。
 - **CSV**：UTF-8 BOM 仅出现在文件头一次；每一行（含最后一行）以 CRLF 结尾；正文不含 meta 或注记。
 - **JSON 导出顶层形状**按 §2.5：固定白名单 `{schemaVersion, exportedAt, asOf, view, scopeKey, timezone, pricing?, warnings, rows}`（不含 `note` 字段），`rows` 保持列投影。
 - **只导出当前页签已加载的行**：导出入口在弹框页脚（仅除总览外的六个页签：`requests` / `models` / `sessions` / `projects` / `cost` / `trend`；`overview` 与 `turns` 不提供导出），纯渲染端序列化、无独立 IPC action 与 Python 侧截断；超 5000 行只导前 5000 行并在界面上提示截断，文件内不注明。
+- **第 2 轮审查回写（2026-12-02）**：cost 视图金额列定名 `cost_bare_input_usd`（裸输入费用，信封键 `costInput`）、`cost_output_usd`、`cost_cache_read_usd`、`cost_cache_write_usd`、`cost_est_total_usd`（估总），表尾另有 `last_at_local` / `last_at_ms`；`models` 视图首列表头为 `model_id`（非 `name`）、另有可选 `providers` 列——§2.2 表已随本条统一。
+- **文件名含净化 scopeKey 段**：`zusage-usage-<view>[-<净化 scopeKey>]-<YYYYMMDD-HHmmss>.<ext>`（§2.6 已同步）。
+- **JSON `pricing` 口径统一**：`{estimate:true, label:"current-estimate", priceVersion?, fx?}`——费用关闭整键省略；`priceVersion` 取当页行级牌价版本（后端键 `priceVersion`），缺则省略；`fx` 是汇率数值（界面快照 `fx.rate`），价表失败 / 无汇率时省略（金额为美元原值）。取代本规格早前 `fx:"usd_only"|"<rate>"|"none"` 的枚举口径，§2.4 / §2.5 已同步。
+- **projects 视图列收窄**：只导 `projectKey.projectId`（列 `project_id`）与 `unattributed` 标记，不再导出整个 `projectKey` 对象（其 `directoryKey` 是完整路径原文）。
