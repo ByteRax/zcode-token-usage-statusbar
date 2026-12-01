@@ -295,6 +295,39 @@ test('dispose clears the pending mascot tick timer (mutation d guard)', () => {
   assert.equal(live.size, 0, 'dispose must clear the pending tick timer');
 });
 
+test('hidden document stops the tick; becoming visible resumes it (F-01 background budget)', () => {
+  // specs/pixel-mascot.md: "document.hidden 时立即停拍，切回可见后自然恢复"
+  const live = new Set();
+  let hidden = false;
+  const h = createHarness();
+  h.ctx.zuDocHidden = () => hidden;
+  h.ctx.setTimeout = (fn, ms) => { const id = setTimeout(() => { live.delete(id); fn(); }, ms); live.add(id); return id; };
+  h.ctx.clearTimeout = (id) => { live.delete(id); clearTimeout(id); };
+  const resumed = [];
+  h.ctx.onVisibilityResume = (fn, ms) => { resumed.push({ fn, ms }); };
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer, false, false);
+  assert.ok(live.size >= 1, 'tick timer pending while visible');
+  assert.equal(resumed.length, 1, 'mascot registers exactly one visible-resume hook');
+
+  // The page goes hidden: the in-flight tick fires, skips rendering and must NOT re-arm.
+  hidden = true;
+  for (const id of [...live]) { clearTimeout(id); live.delete(id); }
+  h.ctx.zuMascotTimer = 0;
+  h.ctx.zuMascotTick();   // a tick that fires while hidden (the finally block is the re-arm point)
+  assert.equal(live.size, 0, 'no tick timer may be armed while the document is hidden');
+  h.ctx.zuMascotArm();
+  assert.equal(live.size, 0, 'zuMascotArm is a no-op while hidden');
+
+  // Back to visible: the registered hook re-arms the tick.
+  hidden = false;
+  assert.equal(resumed[0].ms, 150, 'resume hook uses the bounded re-scan slot');
+  resumed[0].fn();
+  assert.ok(live.size >= 1, 'tick timer re-armed after visible resume');
+  h.ctx.zuMascotDispose();
+  assert.equal(live.size, 0);
+});
+
 test('disabling removes stage, styles and listeners; mobileMode does not boot', () => {
   const h = createHarness();
   h.ctx.zuMascotBoot();
@@ -312,6 +345,34 @@ test('disabling removes stage, styles and listeners; mobileMode does not boot', 
   hm.ctx.zuMascotBoot();
   hm.ctx.zuMascotNotify(hm.composer, false, false);
   assert.ok(!hm.surface.querySelector('.zu-mascot-stage'));
+});
+
+test('turning the mascot off from its settings section leaves no style sheet behind (preview stage live)', () => {
+  // Windows live repro (ZCode 4.1.2, v530): the user is on the「像素伙伴」section, so the panel's
+  // preview stage is mounted; clicking「全员休息」runs zuMascotSyncEnabled -> zuMascotDispose
+  // (style removed) and then 09 re-calls zuMascotMountPreview, which re-inserts the style sheet
+  // for the sample roster. Closing the panel stops the preview but never returned that style sheet.
+  const h = createHarness();
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer, false, false);
+  const previewStage = makeEl('DIV', { className: 'zu-mascot-preview-stage', clientWidth: 320 });
+  h.head.appendChild(previewStage);
+  h.ctx.zuMascotMountPreview(previewStage, 'idle');
+  assert.ok(h.ctx.zuMascotPreviewRec, 'preview stage is mounted');
+  assert.ok(h.head.querySelector('style.zu-mascot-style'), 'style sheet is mounted while the preview lives');
+
+  h.ctx.state.mascotMode = 'off';
+  h.ctx.state.mascotEnabled = 0;
+  h.ctx.zuMascotSyncEnabled();
+  assert.ok(!h.surface.querySelector('.zu-mascot-stage'), 'stage is gone');
+  // 09-instance-settings-and-notes.js: the roster/preset click handler refreshes the preview right after
+  h.ctx.zuMascotMountPreview(previewStage, 'idle');
+  assert.ok(h.ctx.zuMascotPreviewRec, 'sample roster keeps the preview alive while the panel is open');
+
+  // The user closes the panel: 09 activateSettingsSec -> zuMascotStopPreview
+  h.ctx.zuMascotStopPreview();
+  assert.equal(h.ctx.zuMascotPreviewRec, null, 'preview is stopped');
+  assert.ok(!h.head.querySelector('style.zu-mascot-style'), 'style sheet must be returned once the preview stops with the feature off');
 });
 
 test('wires mascot settings, state and lifecycle across overlay', () => {

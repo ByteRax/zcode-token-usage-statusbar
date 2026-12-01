@@ -223,6 +223,58 @@ test('suggests ghost overlay on completed turn and accepts via Tab', () => {
   assert.ok(!h.head.querySelector('style.zu-suggest-style'));
 });
 
+function ghostShownHarness() {
+  const h = createHarness({ suggestEnabled: true });
+  h.ctx.zuSuggestBoot();
+  const inst = {
+    getSid: () => 'session_abc',
+    getScope: () => ({ sid: 'session_abc', remoteSessionId: '', workspacePath: '/p' }),
+    getComposer: () => h.ed,
+  };
+  h.ctx.zuSuggestRequestFor(inst, null);
+  h.requests[0].cb({ ok: true, suggestion: '跑一下测试验证' });
+  assert.ok(h.host.querySelector('.zu-ghost-overlay'), 'ghost overlay should be rendered');
+  return { h, inst };
+}
+
+function keyEv(h, key) {
+  const ev = { key, target: h.ed, prevented: false, stopped: false,
+    preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  h.dispatchDoc('keydown', ev);
+  return ev;
+}
+
+test('Escape is never swallowed while the turn is running (host stop key must reach the host)', () => {
+  // The ghost is shown; the user presses Enter (not handled here, the host sends the message) and the
+  // running-state notify is still in flight. Escape is the host's "stop generation" key: the suggester
+  // must let it through instead of swallowing it to dismiss a suggestion that is already obsolete.
+  const { h, inst } = ghostShownHarness();
+  const evEnter = keyEv(h, 'Enter');
+  assert.equal(evEnter.prevented, false, 'Enter is never handled by the suggester');
+  // Window 1: running notify reached the map but the overlay is still mounted (e.g. re-rendered by a late reply)
+  h.ctx.zuSuggestNotify(inst, null, true);
+  assert.ok(!h.host.querySelector('.zu-ghost-overlay'), 'running notify removes the ghost');
+  h.ctx.zuSuggestRequestFor(inst, null);
+  h.requests[h.requests.length - 1].cb({ ok: true, suggestion: '继续' });
+  const st1 = keyEv(h, 'Escape');
+  assert.equal(st1.prevented, false, 'Escape must not be prevented while running');
+  assert.equal(st1.stopped, false, 'Escape must not be stopped while running');
+
+  // Window 2: idle ghost shown, user hits Enter to send; the draft stays empty (host clears it) so no
+  // input event follows. The ghost must be dropped on the send key so the next Escape is the host's.
+  const g2 = ghostShownHarness();
+  keyEv(g2.h, 'Enter');
+  assert.ok(!g2.h.host.querySelector('.zu-ghost-overlay'), 'Enter (send) drops the idle ghost');
+  const st2 = keyEv(g2.h, 'Escape');
+  assert.equal(st2.prevented, false, 'after sending, Escape belongs to the host');
+  assert.equal(st2.stopped, false);
+  // Idle ghost (no send): Escape dismisses it as specified
+  const g3 = ghostShownHarness();
+  const st3 = keyEv(g3.h, 'Escape');
+  assert.equal(st3.prevented, true, 'idle ghost: Escape is consumed to dismiss');
+  assert.ok(!g3.h.host.querySelector('.zu-ghost-overlay'));
+});
+
 test('wires suggest controls and lifecycle across overlay and inject-main', () => {
   const injectSrc = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
   assert.match(injectSrc, /prompt-suggest/);
