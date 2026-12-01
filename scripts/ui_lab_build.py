@@ -159,9 +159,13 @@ def _frame(home, gate=True):
 
     必须在**环境被清空的子进程**里做：查询库的默认库路径是模块导入时按当时的 HOME 固定下来的模块量，
     在当前进程里先导入再改 HOME 不会生效（第一版就这样读到了真实库）。子进程只拿到 HOME（指向合成库所在的
-    临时目录）、TZ 与最小 PATH，不继承任何 ZCODE_* / ZUSAGE_* 变量，所以发现不了插件配置与真实库。"""
+    临时目录）、TZ 与最小 PATH，不继承任何 ZCODE_* / ZUSAGE_* 变量，所以发现不了插件配置与真实库。
+    Windows 另带同一目录的 USERPROFILE：那里的 Path.home() 不读 HOME（先 USERPROFILE，再 HOMEDRIVE+HOMEPATH），
+    只给 HOME 会在导入查询库时就抛 Could not determine home directory。"""
     import subprocess
     env = {"HOME": home, "TZ": "UTC", "PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"}
+    if os.name == "nt":
+        env["USERPROFILE"] = home
     r = subprocess.run([sys.executable, "-B", os.path.abspath(__file__), "--frame-worker", home],
                        capture_output=True, env=env, cwd=ROOT, timeout=120)
     if r.returncode != 0:
