@@ -196,9 +196,7 @@ var ZU_ICONS = {
   eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
-  search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
-  /* v512 任务侧栏「后台运行中」标识：宿主运行中同款 lucide loader-circle 开口圆弧（specs/task-background-running-badge.md） */
-  loaderCircle: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>'
+  search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>'
 };
 function zuIconBody(name) {
   return ZU_ICONS[name] || ZU_ICONS.dot;

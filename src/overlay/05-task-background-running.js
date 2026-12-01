@@ -1,7 +1,9 @@
   /* ---------- v515 任务侧栏「后台运行中」动态标识（specs/task-background-running-badge.md） ----------
    * 宿主任务侧栏里，任务本体已停（会话阶段不是 running / prewarming，行首不转圈）但后台仍有工作
-   * 在跑时，在行首状态图标槽里显示一枚绿色旋转环——与宿主自己的运行中转圈同一个槽位、同一尺寸
-   * （v515 用户规格：位置要与默认 loading 保持一致；v512 首版挂在标题文字左侧）。判定直接读宿主
+   * 在跑时，在行首状态图标槽里显示一枚绿色呼吸圆点——与宿主自己的运行中转圈同一个槽位（v515 用户
+   * 规格：位置要与默认 loading 保持一致；v512 首版挂在标题文字左侧），形态用圆点与宿主的开口圆弧
+   * 区分（v521，issue #578：v512–v520 的宿主同款旋转环与宿主加载转圈同槽同尺寸同动画，dev server
+   * 等常驻后台命令期间被误读为「会话项一直转圈等待」）。判定直接读宿主
    * 事实：任务对象上的 __zcodeSessionActivity.hasBackgroundWork（引擎侧 = backgroundWorks 里任一条
    * status 为 running，kind 闭集 bash | subagent | workflow），与宿主「活跃中」分组、主进程活跃会话数
    * 同一口径；它是任务 props、覆盖侧栏全部会话，不限当前分栏（桥快照 backgroundWorks 只覆盖当前分栏）。
@@ -27,7 +29,8 @@
   var ZU_TBR_ROW = "[data-task-item-key]";
   var ZU_TBR_INTERVAL_MS = 1200;
   var ZU_TBR_MAX_HOPS = 48;
-  /* 与宿主运行中转圈同尺寸（size-4 = 16px），绝对定位铺满行首图标位容器（宿主给容器 relative）。
+  /* 行首图标位容器（宿主给 relative，size-4 = 16px）内绝对定位居中一枚 8px 实心圆点、呼吸脉冲。
+   * 形态不用宿主「运行中」同款旋转环（v512–v520，issue #578 实证同槽同尺寸同旋转会被误读为加载）。
    * 颜色读设计系统 Token：绿色（--zu-ui-c-success 映射宿主 --color-success，与宿主任务行里「活跃」类
    * 标记同用成功色；2026-11-30 用户指定绿色，取代首版的淡灰；.zu-tbr 登记在 ZU_UI_ROOTS）；
    * Token 样式表缺席时回退宿主变量再回退继承 */
@@ -35,9 +38,10 @@
     ".zu-tbr{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;" +
     "width:16px;height:16px;pointer-events:none;" +
     "color:var(--zu-ui-c-success,var(--color-success,inherit))}" +
-    ".zu-tbr .zu-ico{display:block;animation:zuTbrSpin 1s linear infinite}" +
-    "@keyframes zuTbrSpin{to{transform:rotate(360deg)}}" +
-    "@media (prefers-reduced-motion:reduce){.zu-tbr .zu-ico{animation:none}}";
+    ".zu-tbr .zu-tbr-dot{width:8px;height:8px;border-radius:50%;background:currentColor;" +
+    "animation:zuTbrPulse 1.2s ease-in-out infinite}" +
+    "@keyframes zuTbrPulse{0%,100%{opacity:1}50%{opacity:.35}}" +
+    "@media (prefers-reduced-motion:reduce){.zu-tbr .zu-tbr-dot{animation:none}}";
   var zuTbrTimer = 0, zuTbrStyleEl = null;
   function zuTbrFails() {
     FATAL.tbrErr = (FATAL.tbrErr || 0) + 1;
@@ -85,7 +89,7 @@
     el.setAttribute("role", "img");
     el.setAttribute("aria-label", L("后台任务运行中", "Background tasks running"));
     el.setAttribute("data-zusage-tbr-gen", String(MY_GEN));   // 代际归属：晚到的旧代 dispose 不摘本代的标识
-    el.innerHTML = zuIcon("loaderCircle", 16);   // 图标工厂产出（注册表片段，无用户输入）；16 = 宿主 size-4
+    el.innerHTML = '<span class="zu-tbr-dot"></span>';   // 纯 CSS 圆点（字面量，无用户输入）；v521 起 8px 呼吸点
     return el;
   }
   /* 标题元素 → 归属它的标识（WeakMap：标题被宿主丢弃时记录随之回收）。复用与孤儿都以这份归属记录
