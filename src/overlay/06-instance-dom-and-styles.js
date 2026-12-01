@@ -403,8 +403,9 @@
      * → v530 像素伙伴默认阵容改「全员休息」（并行会话重构收口）：00 缺省 mascotEnabled 1→0、mascotMode "duo"→"off"、mascotRoster 缺省全关，恢复分支种子逻辑与设置卡首帧（五张花名册卡与四个预设按钮全「休息中」）同步；已存储过阵容/模式的用户存储值优先不受影响，v527 的双宠经典缺省被本代替换；昼夜摆件缺省仍开
      * → v531 Windows 每日巡检 R3：像素伙伙「全员休息」后关面板残留样式表（zuMascotStopPreview 归还）、隐藏时停拍（zuMascotArm 不续约 + onVisibilityResume 补拍）、建议下一条提示词在运行态 / Enter 发送后不再吞 Escape（宿主停止键）、幽灵文本行高 inherit；inject-main：移动中继开关的 updateConfig 改走 pythonArgv()。
      * → v532 像素伙伙预览建舞台失败时清理已建 actor（window 指针监听与节点）；规格验收 4 与台账补记「预览失败只归还本次借来的样式表、异常原样上抛」（R3 独立补审收口）。
+     * → v533 统计卡视觉层级（Issue #574 P1，specs/stat-tooltip-visual-hierarchy.md；只改视觉，字段/口径/门控/交互不变）：四卡行容器追加语义组类（zu-krow-scale/timing/efficiency，行一 zu-krow-total 既有），新增 statGroupCore(variant) 仅四卡注入（tools 变体样式串不变、statResponsiveCore 一字节不动）——次级两行去底色改语义细线加留白，核心区/效率区保留轻背景；字号阶梯按组分化（总量 +9/+5/+3、输入输出 +5/+3/+1、次级 +2/0/-2、效率区沿用 +6/+3/+1、标签 -2、副行与页脚 -3、表头 -2，长值分桶组内恒 普通≥长1≥长2）；缓存命中率浅色修正——原硬编码亮绿在浅色 tooltip 上对比仅约 1.4:1，浅色改为只消费已登记 Token 的派生色（成功色 49% 混主文字色的 color-mix，宿主变量在/不在两种环境实测均不低于 4.5:1），深色规则不动；明细表去 32px 行高帽、行悬停语义底、full 档首列改表宽百分比（模型表 32%、项目卡两表 35%）；今日卡「输入」标签补 .zu-kpi-label 外壳与其它三卡同型。契约测试 tests/overlay-stat-visual-hierarchy.test.cjs
      */
-    var VERSION = "v532";
+    var VERSION = "v533";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

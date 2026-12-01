@@ -419,7 +419,7 @@
       var row4Kpis;
       if (all) {
         var allCount = v.projects_total || (v.projects || []).length;
-        row4Kpis = '<div class="zu-turn-kpis zu-turn-kpis--duo' + (costCell ? " zu-turn-kpis--trio" : "") + '">' +
+        row4Kpis = '<div class="zu-turn-kpis zu-turn-kpis--duo zu-krow-efficiency' + (costCell ? " zu-turn-kpis--trio" : "") + '">' +
           statKpi(kpiIco("projects") + L("项目数量", "Projects"),
             ttEsc(countFmt(allCount)), turnVBkt(countFmt(allCount))) +
           ((typeof v.avg_tps === "number" && isFinite(v.avg_tps) && v.avg_tps > 0)
@@ -428,7 +428,7 @@
           costCell +
           '</div>';
       } else {
-        row4Kpis = '<div class="zu-turn-kpis zu-turn-kpis--duo">' +
+        row4Kpis = '<div class="zu-turn-kpis zu-turn-kpis--duo zu-krow-efficiency">' +
           ((typeof v.avg_tps === "number" && isFinite(v.avg_tps) && v.avg_tps > 0)
             ? statKpi(kpiIco("speed") + L("平均输出速度", "Avg output rate"), '<b class="' + tpsBand(v.avg_tps).cls + '">' + ttEsc(v.avg_tps.toFixed(1)) + '</b> <small>t/s</small>')
             : statKpi(kpiIco("speed") + L("平均输出速度", "Avg output rate"), "—")) +
@@ -473,14 +473,14 @@
             (v.reasoning > 0 ? ttEsc(L("含思考 ", "incl. ") + fmt(v.reasoning)) : "")) +
         '</div>' +
         /* 行二：请求规模（请求数/轮数/会话数均为聚合真值） */
-        '<div class="zu-turn-kpis">' +
+        '<div class="zu-turn-kpis zu-krow-scale">' +
           statKpi(kpiIco("requests") + L("请求次数", "Requests"), ttEsc(countFmt(v.requests || 0)), turnVBkt(countFmt(v.requests || 0))) +
           statKpi(kpiIco("turns") + L("请求轮数", "Turns"), ttEsc(countFmt(v.turns || 0)), turnVBkt(countFmt(v.turns || 0))) +
           statKpi(kpiIco("sessions") + L("请求会话", "Sessions"), ttEsc(countFmt(v.sessions || 0)), turnVBkt(countFmt(v.sessions || 0))) +
         '</div>' +
         /* 行三：平均耗时 | 平均延迟 | 总耗时（>0 门控缺失不伪造 0s） */
         ((v.avg_duration_ms > 0 || v.avg_ttft_ms > 0 || v.duration_ms > 0)
-          ? '<div class="zu-turn-kpis zu-turn-kpis--mid">' +
+          ? '<div class="zu-turn-kpis zu-turn-kpis--mid zu-krow-timing">' +
             (v.avg_duration_ms > 0 ? statKpi(kpiIco("duration") + L("平均耗时", "Avg time"), ttEsc(sec(v.avg_duration_ms)), turnVBkt(sec(v.avg_duration_ms))) : "") +
             (v.avg_ttft_ms > 0 ? statKpi(kpiIco("latency") + L("平均延迟", "Avg TTFT"), ttEsc(sec(v.avg_ttft_ms)), turnVBkt(sec(v.avg_ttft_ms))) : "") +
             (v.duration_ms > 0 ? statKpi(kpiIco("elapsed") + L("总耗时", "Total time"), ttEsc(secLong(v.duration_ms)), turnVBkt(secLong(v.duration_ms))) : "") +
@@ -650,6 +650,62 @@
         (name || "") + '</div>' +
         (scope ? '<div class="zu-stat-scope">' + ttEsc(scope) + '</div>' : "") + '</div>';
     }
+    /* v533 统计卡语义分组与视觉层级（specs/stat-tooltip-visual-hierarchy.md §2–§5）。
+     * 仅四卡注入：挂在 statCompactStyle 的 tools 三元里，工具卡样式串逐字节不变。
+     * 只写视觉属性（字号/底色/边框/内距/悬停底）；narrow/tiny 布局规则在
+     * statResponsiveCore 内以更高特异性获胜，不受影响。规则选择器一律锚定卡变体
+     * 或 zu-turn-/zu-krow- 自有类，不写裸 .zu-stat-*（三卡逐规则卫生断言）。
+     * 字号阶梯（一律 calc(var(--ui-font-size,14px) ± Npx)，组内恒 普通 ≥ 长1 ≥ 长2）：
+     * 总量 +9/+5/+3、输入输出 +5/+3/+1、次级两行 +2/0/-2、效率区沿用基础 +6/+3/+1、
+     * 标签 -2、副行/页脚 -3、表头 -2。 */
+    function statGroupCore(variant) {
+      var V = '.zu-stat-tip--' + variant;
+      /* 缓存命中率浅色派生色：只消费已登记 Token（成功色 49% 混主文字色），深色
+       * 基础规则不动。49% 为无头 Chrome 实测定值（宿主浅色 7.6:1；50% 在回退环境跌破 4.5）。
+       * 回退字面量按设计系统约定取宿主深色主题权威值：宿主变量缺席时 tooltip 底走 06 的
+       * 深色回退，此时派生出亮绿落在深底上仍达标（实测约 13:1） */
+      var hitLight = 'color-mix(in srgb, var(--zu-ui-c-success,var(--color-success,#4ade80)) 49%, var(--zu-ui-c-text,var(--color-foreground,#f8f8f8)))';
+      return '' +
+        /* 次级行（规模/耗时）：去底色、上方语义细线；浅色双形态压过共享浅底规则 */
+        V + ' .zu-turn-kpis.zu-krow-scale,' + V + ' .zu-turn-kpis.zu-krow-timing{background:none!important;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.45)))!important}' +
+        '.zusage-tip-root.zu-light:has(' + V + ') ' + V + ' .zu-turn-kpis.zu-krow-scale,' +
+        '.zusage-tip-root.zu-light:has(' + V + ') ' + V + ' .zu-turn-kpis.zu-krow-timing,' +
+        '.zusage-tip-root:has(' + V + '.zu-light) ' + V + ' .zu-turn-kpis.zu-krow-scale,' +
+        '.zusage-tip-root:has(' + V + '.zu-light) ' + V + ' .zu-turn-kpis.zu-krow-timing{background:none!important}' +
+        /* 核心区：首格（总量）与 2/3 格（输入/输出）各自成组阶梯 */
+        V + ' .zu-krow-total .zu-stat-kpi:first-child .zu-stat-v{font-size:calc(var(--ui-font-size,14px) + 9px)!important}' +
+        V + ' .zu-krow-total .zu-stat-kpi:first-child .zu-stat-v.zu-turn-l1{font-size:calc(var(--ui-font-size,14px) + 5px)!important}' +
+        V + ' .zu-krow-total .zu-stat-kpi:first-child .zu-stat-v.zu-turn-l2{font-size:calc(var(--ui-font-size,14px) + 3px)!important}' +
+        V + ' .zu-krow-total .zu-stat-kpi:nth-child(n+2) .zu-stat-v{font-size:calc(var(--ui-font-size,14px) + 5px)!important}' +
+        V + ' .zu-krow-total .zu-stat-kpi:nth-child(n+2) .zu-stat-v.zu-turn-l1{font-size:calc(var(--ui-font-size,14px) + 3px)!important}' +
+        V + ' .zu-krow-total .zu-stat-kpi:nth-child(n+2) .zu-stat-v.zu-turn-l2{font-size:calc(var(--ui-font-size,14px) + 1px)!important}' +
+        /* 次级两行（规模/耗时）：效率区沿用基础 +6/+3/+1，不另写规则 */
+        V + ' .zu-turn-kpis.zu-krow-scale .zu-stat-v{font-size:calc(var(--ui-font-size,14px) + 2px)!important}' +
+        V + ' .zu-turn-kpis.zu-krow-scale .zu-stat-v.zu-turn-l1{font-size:var(--ui-font-size,14px)!important}' +
+        V + ' .zu-turn-kpis.zu-krow-scale .zu-stat-v.zu-turn-l2{font-size:calc(var(--ui-font-size,14px) - 2px)!important}' +
+        V + ' .zu-turn-kpis.zu-krow-timing .zu-stat-v{font-size:calc(var(--ui-font-size,14px) + 2px)!important}' +
+        V + ' .zu-turn-kpis.zu-krow-timing .zu-stat-v.zu-turn-l1{font-size:var(--ui-font-size,14px)!important}' +
+        V + ' .zu-turn-kpis.zu-krow-timing .zu-stat-v.zu-turn-l2{font-size:calc(var(--ui-font-size,14px) - 2px)!important}' +
+        /* 标签 -2；副行 -3；页脚 -3（直接命中子元素，压过容器的 -4 档继承） */
+        V + ' .zu-turn-kpis .zu-stat-kpi .zu-stat-k{font-size:calc(var(--ui-font-size,14px) - 2px)!important}' +
+        V + ' .zu-stat-kpi .zu-stat-dsub{font-size:calc(var(--ui-font-size,14px) - 3px)!important}' +
+        V + ' .zu-stat-time b,' + V + ' .zu-stat-time span{font-size:calc(var(--ui-font-size,14px) - 3px)!important}' +
+        /* 命中率浅色：双挂载形态 × 两条命中路径（标签徽标与今日卡副行）一次覆盖 */
+        '.zusage-tip-root.zu-light:has(' + V + ') ' + V + ' .zu-turn-kpis .zu-stat-k .hit,' +
+        '.zusage-tip-root.zu-light:has(' + V + ') ' + V + ' .zu-turn-kpis .zu-stat-dsub .hit,' +
+        '.zusage-tip-root:has(' + V + '.zu-light) ' + V + ' .zu-turn-kpis .zu-stat-k .hit,' +
+        '.zusage-tip-root:has(' + V + '.zu-light) ' + V + ' .zu-turn-kpis .zu-stat-dsub .hit{color:' + hitLight + '!important;font-weight:600!important}' +
+        /* 明细表：表头 -2（字重 500/标签色/对齐/等宽由 06 基础表规则已提供） */
+        V + ' .zu-stat-table th,' + V + ' table.zu-pj-table th{font-size:calc(var(--ui-font-size,14px) - 2px)!important}' +
+        /* 正文行：去 32px 帽、纵向 3px 内距（tiny 档既有规则特异性更高，不受扰） */
+        V + ' .zu-stat-table tbody td,' + V + ' table.zu-pj-table tbody td{height:auto!important;padding-top:3px!important;padding-bottom:3px!important}' +
+        /* 行悬停：语义悬停底（tools 卡同名规则不受影响） */
+        V + ' .zu-stat-table tbody tr:hover,' + V + ' table.zu-pj-table tbody tr:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.05)))!important}' +
+        /* full 档首列改表宽百分比（模型表 32% / 项目卡两表 35%，理想宽下约 165/185/255px）；
+         * compact/narrow/tiny 档由变体帽与窄档规则接管（模式属性互斥，特异性各高一档） */
+        V + '[data-zu-mode="full"] .zu-turn-models .zu-stat-table th:first-child,' + V + '[data-zu-mode="full"] .zu-turn-models .zu-stat-table td:first-child{max-width:32%!important}' +
+        V + '[data-zu-mode="full"] table.zu-pj-table th:first-child,' + V + '[data-zu-mode="full"] table.zu-pj-table td:first-child{max-width:35%!important}';
+    }
     /* v300：本轮/会话累计共用紧凑布局作用域 CSS——同一份规则按卡变体替换 :has 作用域类；
      * 渲染串内联（速度卡同款先例），随内容存在、签名幂等重建不叠加 */
     function statCompactStyle(variant) {
@@ -657,7 +713,7 @@
        * 条的内滚区在低高度窗口等于「内容被裁切且无法访问」（specs/stat-tooltip-responsive.md §3）。
        * tools 卡不在响应式范围：无 zu-c-*、zu-md-sub、zu-krow-total 消费，不注入共享核心。 */
       var w = STAT_TIP_W[variant] || 450;
-      return '<style>' + (variant === "tools" ? "" : statResponsiveCore()) +
+      return '<style>' + (variant === "tools" ? "" : statResponsiveCore() + statGroupCore(variant)) +
 
           '.zusage-tip-root:has(.zu-stat-tip--' + variant + '){width:min(' + w + 'px,calc(100vw - 16px))!important;max-width:min(' + w + 'px,calc(100vw - 16px))!important;max-height:calc(100vh - 24px)!important;box-sizing:border-box!important;overflow:hidden!important}' +
           /* v303.1 五卡 padding 统一：内容边距只吃根 .tip 的 10px 13px（与速度卡一致），
@@ -679,6 +735,8 @@
       '' + '.zu-stat-tip--' + variant + ' .zu-stat-k .tip-fxq{align-self:center!important;vertical-align:initial!important;margin-left:4px!important}' +
       
           '' + '.zu-stat-tip--' + variant + ' .zu-stat-kpi .zu-stat-v{font-size:calc(var(--ui-font-size,14px) + 6px)!important;line-height:1.08!important;font-variant-numeric:tabular-nums!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important}' +
+          /* v533：四卡耗时行字号已由下方分组样式函数（zu-krow-timing 组规则，特异性更高）接管；本行保留
+           * 是为 tools 变体样式串与 v530 逐字节不变（tools 卡无 --mid/.zu-stat-v 元素，对其是空操作） */
           '' + '.zu-stat-tip--' + variant + ' .zu-turn-kpis--mid .zu-stat-v{font-size:calc(var(--ui-font-size,14px) + 5px)!important}' +
           '' + '.zu-stat-tip--' + variant + ' .zu-stat-v.zu-turn-l1{font-size:calc(var(--ui-font-size,14px) + 3px)!important}' +
           '' + '.zu-stat-tip--' + variant + ' .zu-stat-v.zu-turn-l2{font-size:calc(var(--ui-font-size,14px) + 1px)!important}' +
@@ -1312,7 +1370,7 @@
           /* 行二（v302 用户规格）：请求规模层级——请求次数（本轮模型请求）|
            * 请求轮数（本轮所属会话累计轮数 sess.turns）| 请求会话（所属项目累计会话数
            * sess.project.sessions，项目字段缺失诚实显 —，不伪造 1） */
-          '<div class="zu-turn-kpis">' +
+          '<div class="zu-turn-kpis zu-krow-scale">' +
             statKpi(kpiIco("requests") + L("请求次数", "Requests"), ttEsc(countFmt(lt.requests || 0)), turnVBkt(countFmt(lt.requests || 0))) +
             statKpi(kpiIco("turns") + L("请求轮数", "Turns"), ttEsc(countFmt(sess.turns || 0)), turnVBkt(countFmt(sess.turns || 0))) +
             statKpi(kpiIco("sessions") + L("请求会话", "Sessions"),
@@ -1322,7 +1380,7 @@
           '</div>' +
           /* 行三：平均耗时 | 平均延迟 | 总耗时（沿用 >0 门控，缺字段不伪造 0s；v302 改名「总耗时」） */
           ((lt.avg_duration_ms > 0 || lt.avg_ttft_ms > 0 || lt.duration_ms > 0)
-            ? '<div class="zu-turn-kpis zu-turn-kpis--mid">' +
+            ? '<div class="zu-turn-kpis zu-turn-kpis--mid zu-krow-timing">' +
               (lt.avg_duration_ms > 0 ? statKpi(kpiIco("duration") + L("平均耗时", "Avg time"), ttEsc(sec(lt.avg_duration_ms)), turnVBkt(sec(lt.avg_duration_ms))) : "") +
               (lt.avg_ttft_ms > 0 ? statKpi(kpiIco("latency") + L("平均延迟", "Avg TTFT"), ttEsc(sec(lt.avg_ttft_ms)), turnVBkt(sec(lt.avg_ttft_ms))) : "") +
               (lt.duration_ms > 0 ? statKpi(kpiIco("elapsed") + L("总耗时", "Total time"), ttEsc(sec(lt.duration_ms)), turnVBkt(sec(lt.duration_ms))) : "") +
@@ -1330,7 +1388,7 @@
           /* 行四（v302 用户规格改名「平均输出速度」，与本轮内加权口径一致）：
            * TPS_BANDS 档位色文字，无背景强调 | 预估费用（问号图标沿用）；
            * 费用关/缺失时速度格 only-child 占满整行，不留空卡 */
-          '<div class="zu-turn-kpis zu-turn-kpis--duo">' +
+          '<div class="zu-turn-kpis zu-turn-kpis--duo zu-krow-efficiency">' +
             ((typeof lt.tps === "number" && isFinite(lt.tps) && lt.tps > 0)
               ? statKpi(kpiIco("speed") + L("平均输出速度", "Avg output rate"), '<b class="' + tpsBand(lt.tps).cls + '">' + ttEsc(lt.tps.toFixed(1)) + '</b> <small>t/s</small>')
               : statKpi(kpiIco("speed") + L("平均输出速度", "Avg output rate"), "—")) +
@@ -1379,7 +1437,7 @@
           '</div>' +
           /* 行二（v302 用户规格，同本轮卡口径）：请求次数（本会话累计请求）|
            * 请求轮数（本会话累计轮数）| 请求会话（所属项目累计会话数，缺失诚实显 —） */
-          '<div class="zu-turn-kpis">' +
+          '<div class="zu-turn-kpis zu-krow-scale">' +
             statKpi(kpiIco("requests") + L("请求次数", "Requests"), ttEsc(countFmt(sess.requests || 0)), turnVBkt(countFmt(sess.requests || 0))) +
             statKpi(kpiIco("turns") + L("请求轮数", "Turns"), ttEsc(countFmt(sess.turns || 0)), turnVBkt(countFmt(sess.turns || 0))) +
             statKpi(kpiIco("sessions") + L("请求会话", "Sessions"),
@@ -1390,14 +1448,14 @@
           /* 行三：会话级耗时（v300 zusage 聚合；旧快照缺字段按 >0 门控整行收起，不伪造；
            * v302 改名「总耗时」，secLong 换算保留） */
           ((sess.avg_duration_ms > 0 || sess.avg_ttft_ms > 0 || sess.duration_ms > 0)
-            ? '<div class="zu-turn-kpis zu-turn-kpis--mid">' +
+            ? '<div class="zu-turn-kpis zu-turn-kpis--mid zu-krow-timing">' +
               (sess.avg_duration_ms > 0 ? statKpi(kpiIco("duration") + L("平均耗时", "Avg time"), ttEsc(sec(sess.avg_duration_ms)), turnVBkt(sec(sess.avg_duration_ms))) : "") +
               (sess.avg_ttft_ms > 0 ? statKpi(kpiIco("latency") + L("平均延迟", "Avg TTFT"), ttEsc(sec(sess.avg_ttft_ms)), turnVBkt(sec(sess.avg_ttft_ms))) : "") +
               (sess.duration_ms > 0 ? statKpi(kpiIco("elapsed") + L("总耗时", "Total time"), ttEsc(secLong(sess.duration_ms)), turnVBkt(secLong(sess.duration_ms))) : "") +
               '</div>' : "") +
           /* 行四（v302 用户规格）：平均输出速度（会话均 avg_tps，TPS_BANDS 档色文字）|
            * 预估费用；轮对话已并入行二「请求轮数」，本行改两列 */
-          '<div class="zu-turn-kpis zu-turn-kpis--duo">' +
+          '<div class="zu-turn-kpis zu-turn-kpis--duo zu-krow-efficiency">' +
             ((typeof sess.avg_tps === "number" && isFinite(sess.avg_tps) && sess.avg_tps > 0)
               ? statKpi(kpiIco("speed") + L("平均输出速度", "Avg output rate"), '<b class="' + tpsBand(sess.avg_tps).cls + '">' + ttEsc(sess.avg_tps.toFixed(1)) + '</b> <small>t/s</small>')
               : statKpi(kpiIco("speed") + L("平均输出速度", "Avg output rate"), "—")) +
@@ -1444,7 +1502,7 @@
           /* 行一：总用量 | 输入（缓存命中率副行，柔和绿）| 输出（含思考副行）；v412 标记类同本轮 */
           '<div class="zu-turn-kpis zu-krow-total">' +
             statKpi(kpiIco("total") + L("总用量", "Total tokens"), ttEsc(fmt(today.total || 0)), turnVBkt(fmt(today.total || 0))) +
-            statKpi(kpiIco("input") + L("输入", "Input"), ttEsc(fmt(today.input || 0)), turnVBkt(fmt(today.input || 0)),
+            statKpi(kpiIco("input") + '<span class="zu-kpi-label">' + L("输入", "Input") + '</span>', ttEsc(fmt(today.input || 0)), turnVBkt(fmt(today.input || 0)),
               (today.input > 0 ? '<span class="hit">' + ttEsc(L("缓存命中率 ", "cache hit ") + Math.round((today.cache_read || 0) / today.input * 100) + "%") + '</span>' : "")) +
             statKpi(kpiIco("output") + L("输出", "Output"), ttEsc(fmt(today.output || 0)), turnVBkt(fmt(today.output || 0)),
               (today.reasoning > 0 ? ttEsc(L("含思考 ", "incl. ") + fmt(today.reasoning)) : "")) +
@@ -1452,7 +1510,7 @@
           /* 行二（v302.2 用户规格，同本轮/会话口径）：请求次数（今日累计请求）|
            * 请求轮数（今日累计轮数）| 请求会话（今日发起过请求的去重会话数，
            * v302.2 zusage 新聚合；0=今日尚无会话请求，非伪造） */
-          '<div class="zu-turn-kpis">' +
+          '<div class="zu-turn-kpis zu-krow-scale">' +
             statKpi(kpiIco("requests") + L("请求次数", "Requests"), ttEsc(countFmt(today.requests || 0)), turnVBkt(countFmt(today.requests || 0))) +
             /* 轮数/会话数：旧远端快照可能缺字段——缺显「—」不伪造 0（条面 913 行同款
              * != null 门控；本地新快照恒有值，0=今日尚无，照实显示） */
@@ -1462,7 +1520,7 @@
           /* 行三：平均耗时 | 平均延迟（>0 门控缺失不伪造 0s）| 总耗时（Σ生成耗时，
            * secLong 换算；v302.2 重试格按新规格移除） */
           ((today.avg_duration_ms > 0 || today.avg_ttft_ms > 0 || today.duration_ms > 0)
-            ? '<div class="zu-turn-kpis zu-turn-kpis--mid">' +
+            ? '<div class="zu-turn-kpis zu-turn-kpis--mid zu-krow-timing">' +
               (today.avg_duration_ms > 0 ? statKpi(kpiIco("duration") + L("平均耗时", "Avg time"), ttEsc(sec(today.avg_duration_ms)), turnVBkt(sec(today.avg_duration_ms))) : "") +
               (today.avg_ttft_ms > 0 ? statKpi(kpiIco("latency") + L("平均延迟", "Avg TTFT"), ttEsc(sec(today.avg_ttft_ms)), turnVBkt(sec(today.avg_ttft_ms))) : "") +
               (today.duration_ms > 0 ? statKpi(kpiIco("elapsed") + L("总耗时", "Total time"), ttEsc(secLong(today.duration_ms)), turnVBkt(secLong(today.duration_ms))) : "") +
@@ -1470,7 +1528,7 @@
           /* 行四（v302.2 改名「平均输出速度」统一三卡措辞）：今日加权均
            * （TPS_BANDS 档色文字）| 预估费用（问号图标沿用）；
            * 费用关/缺失时速度格 only-child 占满整行（today 专属规则） */
-          '<div class="zu-turn-kpis zu-turn-kpis--duo">' +
+          '<div class="zu-turn-kpis zu-turn-kpis--duo zu-krow-efficiency">' +
             ((typeof today.avg_tps === "number" && isFinite(today.avg_tps) && today.avg_tps > 0)
               ? statKpi(kpiIco("speed") + L("平均输出速度", "Avg output rate"), '<b class="' + tpsBand(today.avg_tps).cls + '">' + ttEsc(today.avg_tps.toFixed(1)) + '</b> <small>t/s</small>')
               : statKpi(kpiIco("speed") + L("平均输出速度", "Avg output rate"), "—")) +

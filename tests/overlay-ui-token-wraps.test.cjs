@@ -197,6 +197,7 @@ const GOLD_FORMS = {
   ],
   'c-success': [
     'var(--color-success,#40bd83)',
+    'var(--color-success,#4ade80)',
     'var(--color-success,inherit)',
   ],
   'c-surface': [
@@ -246,6 +247,7 @@ const GOLD_FORMS = {
   ],
   'c-text': [
     'var(--color-foreground,#0a0a0a)',
+    'var(--color-foreground,#f8f8f8)',
     'var(--color-foreground,#171717)',
     'var(--color-foreground,#1c212b)',
     'var(--color-foreground,#c6cdd9)',

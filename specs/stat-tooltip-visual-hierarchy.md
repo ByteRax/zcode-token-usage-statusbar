@@ -1,6 +1,6 @@
 # 统计卡视觉层级
 
-适用：本轮、会话累计、今日合计、项目累计四类统计卡（`src/overlay/07-instance-render-and-tips.js` 里 `html(d)` 内联的三卡、`buildProjectTipHTML` 的项目卡，以及 `statCompactStyle` / `statGroupCore` 两段卡内联样式）。工具调用卡共用 `statCompactStyle` 骨架但**不在本规格范围**：`statGroupCore` 只注入四卡变体，tools 变体的样式串逐字节不变。宽度体系、四档模式、定位、保活与交互沿用 [stat-tooltip-responsive.md](stat-tooltip-responsive.md)（本规格自 v531 起替换它的 §4「字号标尺」与 §7「视觉零重构」两条，其余不变项继续生效）；大字号/长文本防护契约见 [stat-tooltip-large-text.md](stat-tooltip-large-text.md)，不放宽任何一条。设计参考：Issue #574 两轮 Review 与深浅色校正参考图（R-L1/R-D1 四卡五状态、R-L2/R-D2 四档与费用状态）；参考图只定层级关系，不锁定像素与数值。
+适用：本轮、会话累计、今日合计、项目累计四类统计卡（`src/overlay/07-instance-render-and-tips.js` 里 `html(d)` 内联的三卡、`buildProjectTipHTML` 的项目卡，以及 `statCompactStyle` / `statGroupCore` 两段卡内联样式）。工具调用卡共用 `statCompactStyle` 骨架但**不在本规格范围**：`statGroupCore` 只注入四卡变体，tools 变体的样式串逐字节不变。宽度体系、四档模式、定位、保活与交互沿用 [stat-tooltip-responsive.md](stat-tooltip-responsive.md)（本规格自 v533 起替换它的 §4「字号标尺」与 §7「视觉零重构」两条，其余不变项继续生效）；大字号/长文本防护契约见 [stat-tooltip-large-text.md](stat-tooltip-large-text.md)，不放宽任何一条。设计参考：Issue #574 两轮 Review 与深浅色校正参考图（R-L1/R-D1 四卡五状态、R-L2/R-D2 四档与费用状态）；参考图只定层级关系，不锁定像素与数值。
 
 ## 1. 范围与不变量
 
@@ -37,6 +37,7 @@
 | 明细表表头 | −2px | — | — |
 
 - 卡标题字号不在本规格内，保持现状。
+- KPI 标签四卡同型：今日卡「输入」标签补 `.zu-kpi-label` 外壳，与其它三卡一致（此前是裸文本，标签 nowrap 规则不覆盖它）；只包标签文字，不改标签顺序与图标。
 - 速度数值仍按 `TPS_BANDS` 十档取色；模型表「均速」保持普通数值色，不着档位色。
 - 禁止用整体缩小字号解决溢出；窄屏档位切换只改布局不改阶梯。
 
@@ -44,7 +45,7 @@
 
 - 深色主题：沿用 `#4ade80`（在深色 tooltip 底上实测 6.7–8.1:1）。
 - 浅色主题：命中文字改为**向主文字色加深的成功色**，只消费已登记 Token：
-  `color-mix(in srgb, var(--zu-ui-c-success,var(--color-success,#4ade80)) <X>%, var(--zu-ui-c-text,var(--color-foreground,#0d0d0d)))`，`X` 以实测定值（初始 45%）。
+  `color-mix(in srgb, var(--zu-ui-c-success,var(--color-success,#4ade80)) <X>%, var(--zu-ui-c-text,var(--color-foreground,#f8f8f8)))`，`X` 实测定值 **49%**。两个回退字面量描述的是「宿主变量缺席」这一环境——此时 tooltip 底恒走深色回退（浅色形态没有自己的底色回退），所以成功色回退取深色规则原值 `#4ade80`、主文字回退取深色主题主文字 `#f8f8f8`，派生出的亮绿落在深底上仍达标。无头 Chrome 实测：宿主变量在时浅色 7.60:1、深色 6.76:1；缺席时浅色形态 13.10:1、深色 8.81:1。以后宿主成功色变化时须重测。
 - 验收口径：用真实 Chromium 的 computed `color` 与**合成背景**（分组底色叠在 tooltip 底色上，含 opacity）按 WCAG 2.x 计算；「宿主变量存在（Zai Light：tooltip #f0f0f0 / success #1e8a3e）」与「宿主变量缺席（回退字面量）」两种环境都必须 ≥ 4.5:1；两条命中路径（`statKpi` 标签行的 `.hit`、今日卡 `.zu-stat-dsub .hit`）都覆盖。字重保持 600。
 - `#15803d` 实测 4.40 / 3.98 不达标，不采用。
 
