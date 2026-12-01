@@ -171,3 +171,9 @@
 - **信任边界如实化**：远端 fail-closed 对 turn / session 是双层（主进程拒绝正则 + Python 归属校验）；today / all_projects / project（sessionId 为空）只靠渲染端 UI 态单层拦截，属「已知边界」的组成部分。已知边界句：受信窗口内的渲染端可查询任意本地会话或项目锚（directory / projectId）的统计元数据。
 - **没有取消通道**：拒旧 = 渲染端 seq + 每窗 ≤2 条并发挤杀 + 20s kill 兜底；文案不写「已取消请求」。
 - 函数实名 `_norm_path_key`；全文行号以动工树 grep 复核为准。
+- **游标指纹基于解析后的窗口**：先做 clamp（366 天）与缺省填充（分页视图 end = 首页 asOfMs 写入游标 `endMs`），再用解析后的 `fromMs` / `toMs` 计算 `f`；否则默认窗口每次翻页都会 `cursor_stale`。
+- **cost 视图 SQL 预算 1→2**：分组页之外加一条同范围整体 SUM，作为「展示合计 vs 范围合计」的锚点；200 组截断导致两者不等须可由 warnings 解释；不用窗口函数（Python 3.8 捆绑的 SQLite 版本不保证 ≥ 3.25）。
+- **turn_usage 无索引**：turn scope 的轮推导与 `turns` 视图必须带 `session_id=?` 与 `completed_at` 上界（提示值或首页 asOfMs），禁止全表扫。
+- **整数校验排除 bool**：`fromMs` / `toMs` / `turnEndedMs` / `limit` 用 `type(x) is int`（`isinstance(True, int)` 在 Python 里为真）。
+- **会话标题属于允许返回的统计元数据**（sessions / turns 视图显示会话名）；目录路径原文、prompt、正文、凭据禁止。
+- **性能门禁口径**：p95 < 2s @ 10 万行作为记录基线（工具 `$STATE/tools/ud_perf.py` 同款造库法），不作硬门禁；兜底 = `index_unknown_fullscan` 提示 + 20s kill。
