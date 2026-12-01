@@ -3,7 +3,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const { sliceOverlay, readOverlayPart, getNamedSlice } = require('./helpers/overlay-extract.cjs');
 
-/* v536 统计卡密度（specs/usage-detail-export-density.md §3 + §6）：
+/* v535 统计卡密度（specs/usage-detail-export-density.md §3 + §6）：
  * compact = 隐藏规模行/耗时行/范围说明行/输入输出副行（缓存命中率·含思考·构成条）+ 占比条，
  *           项目卡两表明细默认前 3（有「查看全部」展开链，独立展开仍可看全量；三卡模型表
  *           无展开链、区内滚承载全量，不切片——数据可达性优先）；
@@ -86,7 +86,7 @@ const projFixture = () => baseData('standard', {
   },
 });
 
-test('v536 compact：规模/耗时/范围说明行与输入输出副行、构成条、占比条收起；核心/效率区与入口保留', () => {
+test('v535 compact：规模/耗时/范围说明行与输入输出副行、构成条、占比条收起；核心/效率区与入口保留', () => {
   const ctx = mkCtx('compact');
   const raw = noStyle(tipOf(ctx, baseData(), 'turn'));
   assert.doesNotMatch(raw, /zu-krow-scale/, '规模行收起');
@@ -101,7 +101,7 @@ test('v536 compact：规模/耗时/范围说明行与输入输出副行、构成
   assert.doesNotMatch(sess, /zu-krow-scale|所属项目/, '会话卡规模行与范围说明收起');
 });
 
-test('v536 compact：项目卡两表明细默认前 3（展开仍看全量）；非法密度值回 standard', () => {
+test('v535 compact：项目卡两表明细默认前 3（展开仍看全量）；非法密度值回 standard', () => {
   const ctx = mkCtx('compact');
   const tip = noStyle(tipOf(ctx, projFixture(), 'project'));
   const rows = (tip.match(/<tr><td class="zu-c-name zu-pj-mname zu-model-fit"/g) || []).length;
@@ -114,7 +114,7 @@ test('v536 compact：项目卡两表明细默认前 3（展开仍看全量）；
   assert.match(rawBad, /本轮模型数/, '非法值回 standard：v534 差异化 KPI 在');
 });
 
-test('v536 standard：现状形态不变（规模行在、项目模型表前 6、无趋势链接与缓存写入副行）', () => {
+test('v535 standard：现状形态不变（规模行在、项目模型表前 6、无趋势链接与缓存写入副行）', () => {
   const ctx = mkCtx('standard');
   const raw = noStyle(tipOf(ctx, baseData(), 'turn'));
   assert.match(raw, /zu-krow-scale/, '规模行在');
@@ -126,7 +126,7 @@ test('v536 standard：现状形态不变（规模行在、项目模型表前 6�
   assert.doesNotMatch(tip, /趋势|分布/);
 });
 
-test('v536 detail：明细前 8 + 含缓存写入副行 + 趋势·分布链接（turn 不渲染）+ 卡内零查询', () => {
+test('v535 detail：明细前 8 + 含缓存写入副行 + 趋势·分布链接（turn 不渲染）+ 卡内零查询', () => {
   const ctx = mkCtx('detail');
   const tip = noStyle(tipOf(ctx, projFixture(), 'project'));
   const rows = (tip.match(/<tr><td class="zu-c-name zu-pj-mname zu-model-fit"/g) || []).length;
@@ -145,7 +145,7 @@ test('v536 detail：明细前 8 + 含缓存写入副行 + 趋势·分布链接�
   assert.ok(src07.indexOf('usage-detail-trend') < 0, '渲染端不发 trend 查询');
 });
 
-test('v536 设置页：密度控件注入显示分区（三选一、回填、幂等）与保存链', () => {
+test('v535 设置页：密度控件注入显示分区（三选一、回填、幂等）与保存链', () => {
   /* 00：归一化 + 定向持久化 */
   const block00 = readOverlayPart('00-boot-state-i18n.js').slice(
     readOverlayPart('00-boot-state-i18n.js').indexOf('function zuDensityNormalize'),
