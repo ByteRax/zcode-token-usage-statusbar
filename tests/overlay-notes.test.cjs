@@ -304,6 +304,24 @@ test("syncNotes shows the expand toggle only when the collapsed preview actually
     cachedAt: 1730000000000 });
   assert.equal(long1.__bySel[".zu-notes-toggle"].hidden, false);
   assert.match(long1.__bySel[".zu-notes-body"].innerHTML, /还有更多内容/);
+
+  // 展开态（R2 审查 MAJOR 修复回归锁）：展开态渲染恒 more=false，按钮必须保留为「收起」入口不被误藏
+  long1.notesExpanded = true;
+  long1.syncNotes();
+  assert.equal(long1.__bySel[".zu-notes-toggle"].hidden, false, "长日志展开后「收起」入口必须保留");
+  assert.match(long1.__bySel[".zu-notes-toggle"].textContent, /收起/);
+  assert.match(long1.__bySel[".zu-notes-body"].innerHTML, /修一个小问题/);
+  long1.notesExpanded = false;
+  long1.syncNotes();
+  assert.equal(long1.__bySel[".zu-notes-toggle"].hidden, false);
+  assert.ok(!long1.__bySel[".zu-notes-body"].innerHTML.includes("修一个小问题"));
+  // 短日志 + 展开态残留（版本切换不重置 notesExpanded 的既有行为）：按钮显示「收起」，点击收敛后隐藏
+  full1.notesExpanded = true;
+  full1.syncNotes();
+  assert.equal(full1.__bySel[".zu-notes-toggle"].hidden, false);
+  full1.notesExpanded = false;
+  full1.syncNotes();
+  assert.equal(full1.__bySel[".zu-notes-toggle"].hidden, true);
 });
 
 test("syncNotes shows failure states and keeps retry without disabling existing update actions", () => {
