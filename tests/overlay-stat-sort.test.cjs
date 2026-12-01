@@ -149,22 +149,23 @@ test('v534 §5 表头右侧兜底文案随排序态变化；有工具注记时�
   const ctx = mkCtx();
   const req = { getAttribute: k => (k === 'data-zu-sortsrc' ? 'sess' : 'requests') };
   let tip = tipOf(ctx, baseData(), 'session');
-  assert.match(tip, /zu-pj-morder">按用量排序</, '默认态兜底文案不变');
+  assert.match(tip, /zu-pj-morder" data-zu-sortfiller="sess">按用量排序</, '默认态兜底文案不变且带 sortfiller 标记');
   ctx.statSortCommit(req);
   tip = tipOf(ctx, baseData(), 'session');
-  assert.match(tip, /zu-pj-morder">按 请求 ↓</, '非默认态=按 {列} {↓}');
+  assert.match(tip, /zu-pj-morder" data-zu-sortfiller="sess">按 请求 ↓</, '非默认态=按 {列} {↓}');
   ctx.statSortCommit(req);
   tip = tipOf(ctx, baseData(), 'session');
-  assert.match(tip, /zu-pj-morder">按 请求 ↑</, '升序箭头');
+  assert.match(tip, /zu-pj-morder" data-zu-sortfiller="sess">按 请求 ↑</, '升序箭头');
   ctx.statSortCommit(req);
   tip = tipOf(ctx, baseData(), 'session');
-  assert.match(tip, /zu-pj-morder">按用量排序</, '回默认恢复');
-  /* 有工具注记时注记优先（注记存在则兜底文案不渲染） */
+  assert.match(tip, /zu-pj-morder" data-zu-sortfiller="sess">按用量排序</, '回默认恢复');
+  /* 有工具注记时注记优先（注记存在则兜底文案不渲染、不打 sortfiller 标记） */
   const dNote = baseData();
   dNote.session.tool_calls = 2;
   ctx.statSortCommit(req);
   const tipNote = tipOf(ctx, dNote, 'session');
   assert.match(tipNote, /zu-pj-morder">[^]*工具调用 2 次</, '注记优先');
+  assert.doesNotMatch(tipNote, /data-zu-sortfiller/, '有工具注记时不打 sortfiller');
   assert.doesNotMatch(tipNote, /按 请求/, '注记在场时无兜底文案');
 });
 
@@ -342,4 +343,75 @@ test('v534 §5 排序缓存：同帧重复渲染不重复排序（计数断言�
   assert.equal(ctx.statSortCache.sess.out, outA, '缓存命中同一结果引用');
   tipOf(ctx, inVM(ctx, baseData()), 'session');   // 新帧新引用
   assert.equal(ctx.__sorts - n1, 3, '新帧换了数组引用才重排（本轮/会话/今日三表各一次）');
+});
+
+test('表头排序原地刷新右侧兜底文案（空闲态三卡不靠整帧重建；有工具注记时不覆盖）', () => {
+  /* 本轮 / 会话累计 / 今日合计三张卡均验证：首次渲染挂 data-zu-sortfiller，
+   * 空闲态点击表头（仅走 statSortCommit → statSortApply，不再调 html(data)）同步刷新右侧文案 */
+  for (const [variant, src] of [['turn', 'turn'], ['session', 'sess'], ['today', 'today']]) {
+    const ctx = mkCtx();
+    const d = baseData();
+    d.last_turn.models = [
+      { model: 'm-a', requests: 1, total: 1000, cost_usd: 0.2, avg_tps: 40 },
+      { model: 'm-b', requests: 5, total: 200, cost_usd: 0.8, avg_tps: 80 },
+    ];
+    d.today.models = d.last_turn.models.map(m => ({ ...m }));
+    const initial = tipOf(ctx, d, variant);
+    assert.match(initial, new RegExp('zu-pj-morder" data-zu-sortfiller="' + src + '">按用量排序<'), variant + ' 初始渲染带 sortfiller');
+    let tblHtml = '<thead></thead><tbody></tbody>';
+    const tbl = {
+      querySelector() { return null; },
+      set innerHTML(v) { tblHtml = v; },
+      get innerHTML() { return tblHtml; },
+    };
+    const filler = { innerHTML: '按用量排序' };
+    ctx.tip = {
+      querySelector(sel) {
+        if (sel === 'th[data-zu-sortsrc="' + src + '"]') return { closest: () => tbl };
+        if (sel === '[data-zu-sortfiller="' + src + '"]') return filler;
+        return null;
+      },
+    };
+    const reqTh = { getAttribute: k => (k === 'data-zu-sortsrc' ? src : 'requests') };
+    ctx.statSortCommit(reqTh);
+    assert.equal(filler.innerHTML, '按 请求 ↓', variant + ' 降序原地刷新');
+    ctx.statSortCommit(reqTh);
+    assert.equal(filler.innerHTML, '按 请求 ↑', variant + ' 升序原地刷新');
+    ctx.statSortCommit(reqTh);
+    assert.equal(filler.innerHTML, '按用量排序', variant + ' 第三次回默认原地恢复');
+  }
+  /* 英文文案同样同步 */
+  const ctxEn = mkCtx({ en: true });
+  tipOf(ctxEn, baseData(), 'session');
+  const fillerEn = { innerHTML: 'by usage' };
+  const tblEn = { querySelector() { return null; }, innerHTML: '' };
+  ctxEn.tip = {
+    querySelector(sel) {
+      if (sel === 'th[data-zu-sortsrc="sess"]') return { closest: () => tblEn };
+      if (sel === '[data-zu-sortfiller="sess"]') return fillerEn;
+      return null;
+    },
+  };
+  ctxEn.statSortCommit({ getAttribute: k => (k === 'data-zu-sortsrc' ? 'sess' : 'requests') });
+  assert.equal(fillerEn.innerHTML, 'by Requests ↓', '英文原地刷新');
+  /* 有工具注记时三卡均不打 data-zu-sortfiller，排序不覆盖注记 */
+  const ctxNote = mkCtx();
+  const dNote = baseData();
+  dNote.last_turn.retries = 1;
+  dNote.session.tool_calls = 2;
+  dNote.today.tool_calls = 3;
+  for (const variant of ['turn', 'session', 'today']) {
+    const html = tipOf(ctxNote, dNote, variant);
+    assert.doesNotMatch(html, /data-zu-sortfiller/, variant + ' 有工具注记时不打 sortfiller');
+  }
+  const noteNode = { innerHTML: '工具调用 2 次' };
+  const tblNote = { querySelector() { return null; }, innerHTML: '' };
+  ctxNote.tip = {
+    querySelector(sel) {
+      if (sel === 'th[data-zu-sortsrc="sess"]') return { closest: () => tblNote };
+      return null;   // 无 [data-zu-sortfiller] 节点
+    },
+  };
+  ctxNote.statSortCommit({ getAttribute: k => (k === 'data-zu-sortsrc' ? 'sess' : 'requests') });
+  assert.equal(noteNode.innerHTML, '工具调用 2 次', '工具注记不被覆盖');
 });

@@ -201,6 +201,25 @@ test('v534 §4 构成条四条门控逐条反例；通过时输出 width 样式�
   assert.match(style, /\.zu-comp-bar\.zu-comp-think\{background:var\(--zu-ui-c-tooltip-tag-text,var\(--color-tooltip-tag-foreground,#a6a6a6\)\)!important/);
 });
 
+test('构成条零值与四舍五入为 0% 不输出占位节点，缺失与真实 0 仍保持各自语义', () => {
+  /* cache_read=0 / reasoning=0：不画 0% 构成条（避免白占 4px 高度），但缓存 0% 文本徽标仍按真实 0 显示 */
+  const zeroTip = noStyle(renderCard(baseData({ last_turn: { input: 1000, cache_read: 0, output: 200, reasoning: 0 } }), 'turn').tip);
+  assert.doesNotMatch(zeroTip, /zu-comp-bar zu-comp-cache/, 'cache_read=0 不画缓存条');
+  assert.doesNotMatch(zeroTip, /zu-comp-bar zu-comp-think/, 'reasoning=0 不画思考条');
+  assert.match(zeroTip, /zu-turn-hit">缓存0%</, '真实 0 仍显缓存0% 徽标（缺失≠0）');
+  /* 四舍五入后为 0%（<0.5%）同样不画条；>=0.5% 进位为 1% 正常画条 */
+  const tinyTip = noStyle(renderCard(baseData({ last_turn: { input: 1000, cache_read: 4, output: 300, reasoning: 1 } }), 'turn').tip);
+  assert.doesNotMatch(tinyTip, /zu-comp-bar zu-comp-cache/, '4/1000 四舍五入为 0% 不画缓存条');
+  assert.doesNotMatch(tinyTip, /zu-comp-bar zu-comp-think/, '1/300 四舍五入为 0% 不画思考条');
+  const onePctTip = noStyle(renderCard(baseData({ last_turn: { input: 1000, cache_read: 5, output: 200, reasoning: 1 } }), 'turn').tip);
+  assert.match(onePctTip, /class="zu-comp-bar zu-comp-cache" aria-hidden="true" style="width:1%"/, '5/1000→1% 正常画条');
+  assert.match(onePctTip, /class="zu-comp-bar zu-comp-think" aria-hidden="true" style="width:1%"/, '1/200→1% 正常画条');
+  /* 缺失（null/undefined）行为不变：不画条 */
+  const { ctx } = renderCard(baseData(), 'turn');
+  assert.equal(ctx.statCompBar(null, 1000, 'cache'), '', 'null 仍返回空串');
+  assert.equal(ctx.statCompBar(undefined, 1000, 'think'), '', 'undefined 仍返回空串');
+});
+
 test('v534 §5 占比条分母恒为卡总量（不是已显示模型之和），门控与 title', () => {
   const raw = noStyle(renderCard(baseData(), 'turn').tip);
   /* 卡 total=1200；模型 1000/1200=83% 画条；200/1200=17% 画条（两模型和=1200 恰等，改用不等场景） */

@@ -92,7 +92,7 @@ test('v536 compact：规模/耗时/范围说明行与输入输出副行、构成
   assert.doesNotMatch(raw, /zu-krow-scale/, '规模行收起');
   assert.doesNotMatch(raw, /zu-krow-timing/, '耗时行收起');
   assert.doesNotMatch(raw, /zu-scale-note/, '范围说明行收起');
-  assert.doesNotMatch(raw, /含思考|zu-comp-bar|zu-stat-dsub/, '输入输出副行（含思考）与构成条收起（标签行内命中率徽标保留）');
+  assert.doesNotMatch(raw, /含思考|zu-comp-bar|zu-stat-dsub|zu-turn-hit/, '输入输出副行、命中率徽标与构成条收起');
   assert.doesNotMatch(raw, /zu-tok-bar/, '占比条收起');
   assert.match(raw, /zu-krow-total/, '核心区保留');
   assert.match(raw, /zu-krow-efficiency/, '效率区保留');
@@ -189,4 +189,32 @@ test('v536 设置页：密度控件注入显示分区（三选一、回填、幂
   assert.equal(section._html.length, 1, '幂等：已注入不重复');
   /* 保存链源锚：change 委托 → setDensity → render 即时生效 */
   assert.match(src09, /zu-density-choice[\s\S]{0,220}setDensity\(t2\.value\); if \(state\.data\) render\(state\.data\)/, 'change 分支=setDensity+render');
+});
+
+test('compact 档四卡均隐藏缓存命中徽标；standard 与 detail 保留', () => {
+  const ctxC = mkCtx('compact');
+  for (const v of ['turn', 'session', 'today', 'project']) {
+    const html = tipOf(ctxC, projFixture(), v);
+    assert.doesNotMatch(html, /zu-turn-hit|缓存命中率|缓存\d+%/, v + ' compact 档隐藏缓存命中徽标');
+  }
+  for (const mode of ['standard', 'detail']) {
+    const ctxM = mkCtx(mode);
+    for (const v of ['turn', 'session', 'project']) {
+      assert.match(tipOf(ctxM, projFixture(), v), /zu-turn-hit/, v + ' ' + mode + ' 档保留缓存命中徽标');
+    }
+    assert.match(tipOf(ctxM, projFixture(), 'today'), /缓存命中率/, 'today ' + mode + ' 档保留缓存命中率');
+  }
+});
+
+test('detail 档今日卡 input=0 且 cache_write>0 时不前置孤立分隔符', () => {
+  const ctx = mkCtx('detail');
+  const dZeroIn = baseData();
+  dZeroIn.today.input = 0;
+  dZeroIn.today.cache_read = 0;
+  dZeroIn.today.cache_write = 40;
+  const zeroHtml = tipOf(ctx, dZeroIn, 'today');
+  assert.match(zeroHtml, /<div class="zu-stat-dsub">含缓存写入 40<\/div>/, 'input=0 时直接显示缓存写入，不前置 ·');
+  assert.doesNotMatch(zeroHtml, /zu-stat-dsub">\s*·/, '无孤立前置分隔符');
+  const withInHtml = tipOf(ctx, baseData(), 'today');
+  assert.match(withInHtml, /缓存命中率 83%<\/span> · 含缓存写入 40/, 'input>0 时正常拼接 · 分隔符');
 });

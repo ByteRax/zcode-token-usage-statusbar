@@ -425,6 +425,47 @@ test('四格费用行带空心问号 icon；KPI 问号随卡携带模型上下�
   assert.equal(fx.style.display, 'block');   // 宽限期仍在
 });
 
+test('当前项目卡 KPI 费用问号走 fxqIcon：单/多模型气泡均显示匹配层级与计价供应商两行', () => {
+  const h = harness(); setup(h);
+  const p = h.payload({});
+  p.recent[0].project.models = [
+    { model: 'GLM-5.3', requests: 8, total: 3000, cost_usd: 2.5, providers: 3,
+      rates: { input: 1.4, output: 4.4, cache_read: 0.26, cache_write: 0, tier: 'exact', key: 'glm-5.3' } },
+    { model: 'gpt-6.1-sol', requests: 2, total: 800, cost_usd: 0.5,
+      rates: { input: 2, output: 8, cache_read: 0.5, cache_write: 0, tier: 'default', key: 'gpt-6.1-sol' } },
+  ];
+  h.window.__zusageUpdate(p);
+  const fx = h.fxTipEl();
+  // 多模型当前项目：取用量最多模型（GLM-5.3）的 tier/providers，显示计价范围 + 匹配层级 + 计价供应商
+  const multiAttrs = fxqAttrs(h.tips()[3]);
+  assert.equal(multiAttrs['data-model'], 'GLM-5.3');
+  assert.equal(multiAttrs['data-mcount'], '2');
+  assert.equal(multiAttrs['data-mscope'], '当前项目');
+  h.hoverFxq(h, true, multiAttrs);
+  assert.match(fx.innerHTML, /计价范围<\/b><span>当前项目的全部 2 个模型，按各自模型价格分别计价/);
+  assert.match(fx.innerHTML, /按当前牌价估算，非账单/);
+  assert.match(fx.innerHTML, /匹配层级<\/b><span>精确牌价/);
+  assert.match(fx.innerHTML, /计价供应商<\/b><span>该模型在本范围对应 3 个供应商，显示价为首个供应商的牌价/);
+  // 单模型当前项目：走单模型四价行 + 匹配层级 + 计价供应商
+  const p1 = h.payload({});
+  p1.recent[0].project.models = [
+    { model: 'GLM-5.3', requests: 8, total: 3000, cost_usd: 3, providers: 2,
+      rates: { input: 1.4, output: 4.4, cache_read: 0.26, cache_write: 0, tier: 'fuzzy', key: 'glm-5.3' } },
+  ];
+  h.window.__zusageUpdate(p1);
+  h.hoverFxq(h, true, fxqAttrs(h.tips()[3]));
+  assert.match(fx.innerHTML, /模型<\/b><span><span class="zu-model-fit"[^>]*title="GLM-5\.3">GLM-5\.3/);
+  assert.match(fx.innerHTML, /匹配层级<\/b><span>近似牌价/);
+  assert.match(fx.innerHTML, /计价供应商<\/b><span>该模型在本范围对应 2 个供应商/);
+  // 空模型明细（轻量行/旧快照）：退回裸图标，无 data-model/data-rates
+  const p0 = h.payload({});
+  p0.recent[0].project.models = [];
+  h.window.__zusageUpdate(p0);
+  const emptyAttrs = fxqAttrs(h.tips()[3]);
+  assert.equal(emptyAttrs['data-model'], undefined);
+  assert.equal(emptyAttrs['data-rates'], undefined);
+});
+
 test('无 fx 时气泡汇率来源行标「未获取到有效汇率」；USD 原价与宽限期收起不变', () => {
   const h = harness(); setup(h);
   h.window.__zusageUpdate(h.payload({ fx: null }));
