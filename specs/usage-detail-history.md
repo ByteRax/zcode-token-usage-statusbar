@@ -159,3 +159,5 @@
 - **每轮平均费的截断帽**：按轮数（>200 轮省键并带 `groups_truncated`）而不是按分组数；该 warning 会把 overview 判为 `partial`，属规格自身规定。
 - **空模型名组**在 `pricingCoverage` 里并入 default 档，并带 `empty_model_group`。
 - **昨日同期对比的状态**按昨日桶自身数据判定（observed / explicit-zero / missing），不借用今日窗的起点。
+- **趋势轴起点**：非 today scope 取「范围内最早完成时刻所在本地日零点」与「end − 366 天」的较晚者；更早的行不进桶并带 `range_clamped`；范围内无完成行 → `status:"empty"`（不产出空桶）。日桶 ≤ 366、今日小时桶 ≤ 25（半小时偏移时区）。粒度仍按请求窗跨度决定。
+- **trend 视图的 status**：任一桶为 `partial`（该桶数据未完整落在窗内）即 `status:"partial"`，与 warnings 的展示质量类映射无关。
