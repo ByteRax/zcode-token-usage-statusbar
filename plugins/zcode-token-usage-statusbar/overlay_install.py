@@ -1202,6 +1202,21 @@ def _host_registered(version):
         return True
 
 
+def _host_adapted(pi, version):
+    """当前已装插件能否适配该宿主版本（specs/host-compat-notice.md）：指纹表内版本直接算
+    适配；表外版本（4.x 起按设计不登记、由安装链 derive）以安装链的只读预判为准——
+    renderer_bridge.bridge_applicable 与实际打桥同一套判定，不算整包摘要、不写盘。
+    「未登记」不等于「未适配」（issue #592）。返回 True/False；预判自身失败返回 None
+    （无法判定，调用方按未适配处理）。"""
+    if _host_registered(version):
+        return True
+    try:
+        from renderer_bridge import bridge_applicable
+        return bridge_applicable(pi.ASAR)
+    except Exception:
+        return None
+
+
 def _auto_update_disabled(runtime):
     """插件自动更新是否不会拉起——口径与拉起层逐值一致（plugin_auto_update.py）：
     非 True 值（0/"false"/null 等）与损坏 config 都不拉起，提示不得谎称「已触发」；
@@ -1466,17 +1481,22 @@ def run_hook():
                 pass  # The legacy loader and version probes can still report what is readable.
         entry, package = snapshot[1:] if snapshot is not None else (None, None)
         st = injected_status(pi, entry=entry)
-        # 兼容性预判（issue #247）：已装版本未登记适配当前宿主 build 时，未注入分支的
-        # 自动更新绕过 1h 限频立即升级——只重装旧版永远修不好状态条。optout 不豁免
-        # 更新（既有契约），故预判在 optout 检查之前。
+        # 兼容性预判（issue #247）：已装版本带不动当前宿主 build 时，未注入分支的自动更新
+        # 绕过 1h 限频立即升级——只重装旧版永远修不好状态条。「带不动」= 未登记指纹表且
+        # 安装链只读预判确认结构推导也被拒；表外版本能推导的（4.x）装上即恢复，不算
+        # （issue #592：曾把 4.x 一律判成未适配，引导用户去等一个不存在的新版）。预判失败
+        # 按未适配处理，保留 #247 的 fail-safe。optout 不豁免更新（既有契约），故预判在
+        # optout 检查之前。
         host_version = _host_build(pi, package=package)
         unregistered = host_version is not None and not _host_registered(host_version)
+        unsupported = (unregistered and st is False
+                       and _host_adapted(pi, host_version) is not True)
         LAST_DIAG = {"hostBuild": host_version, "pluginVersion": _plugin_version(), "injected": st}
         if legacy_mcp != "absent":   # 只在真有遗留注册或清理失败时留档，别给常态诊断加噪声
             LAST_DIAG["legacyMcp"] = legacy_mcp
         try:
             from plugin_auto_update import start_auto_update
-            start_auto_update(runtime, pi, force=unregistered and st is False)
+            start_auto_update(runtime, pi, force=unsupported)
         except Exception as e:
             print(f"[zusage-plugin] 后台更新启动失败（已忽略）：{e}", file=sys.stderr)
         if optout_marker(runtime).exists():
@@ -1523,9 +1543,10 @@ def run_hook():
                 _notify_compat_once(runtime, pi, out, host_version)   # 装上了也带不动此宿主：明确说明，不静默（issue #247）
             return _bridge_notice(out, bridge, pi, quiet_hook=True)   # 自动安装刚成功（注入行在位）：同上，桥缺席静默交给运行时兜底
         from restart_notice import PREFIX
-        # 未登记适配当前宿主时，三条故障提示都补上兼容性说明与最近失败原因：
-        # 反复「已排定」至少要讲清为什么排定也修不好（issue #247）。
-        compat_tail = ("\n" + _compat_notice_line(runtime, host_version)) if unregistered else ""
+        # 当前已装版本带不动此宿主时，三条故障提示都补上兼容性说明与最近失败原因：
+        # 反复「已排定」至少要讲清为什么排定也修不好（issue #247）。能推导适配的表外版本
+        # 不带这条尾注——排定后完全退出即恢复，与插件版本无关（issue #592）。
+        compat_tail = ("\n" + _compat_notice_line(runtime, host_version)) if unsupported else ""
         waiting = _pending_install_waiting(pi)
         if waiting:
             # issue #185：「所有窗口」常被理解成「关掉窗口即退出」，Windows 客户端
@@ -1771,10 +1792,11 @@ def doctor(runtime, pi):
             add("OK", "逐问速率行补丁", "已部署")
         else:
             add("WARN", "逐问速率行补丁", f"{payload.get('status')}：{payload.get('detail')}")
-        # 宿主版本没进指纹表、但桥已按结构推导打上时不算是问题（与 hook 的兼容性提示同口径：
-        # 只在桥也打不上时才提醒）
+        # 宿主版本没进指纹表、但安装链能按结构推导适配（含可打而尚未打上）时不算问题：
+        # 判据与 hook 的兼容性提示同源（specs/host-compat-notice.md，issue #592），
+        # 缺桥本身由上一行报告，这里只回答「这个插件版本带不带得动」。
         registered = _host_registered(facts["version"])
-        adapted = registered or (kind != "patch" and payload.get("status") == "present")
+        adapted = _host_adapted(pi, facts["version"]) is True
         add("OK" if adapted else "WARN", "客户端版本适配",
             "当前插件已登记这个客户端版本" if registered else
             "当前插件按结构推导适配这个客户端版本（未登记指纹表）" if adapted else

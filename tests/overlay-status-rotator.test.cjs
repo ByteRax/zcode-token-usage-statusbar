@@ -2208,6 +2208,77 @@ test('extra packs fetch chain: primary success persists arrival, failure falls t
   }
 });
 
+test('extra packs remote download has a body size cap (mirrors the 8 MB import cap): oversized is rejected before parsing, never registered', async () => {
+  // specs/rotator-extra-packs.md 数据源与获取：远程响应体体积帽。A hijacked or broken CDN answering with hundreds of
+  // megabytes must not be pulled into renderer memory whole; the import path already rejects >8 MB files.
+  const packs = [extraPack('deepseek')];
+  const good = JSON.stringify(Object.assign({}, EXTRA_ARCHIVE, { packs }));
+  const CAP = 8 * 1024 * 1024;
+  const run = async (env) => { vm.runInContext('window.__zusageStatusRotator.fetchExtraPacks()', env.ctx); for (let k = 0; k < 6; k++) await new Promise(r => setImmediate(r)); };
+  const state = (env) => ({
+    registered: vm.runInContext('ZU_ROTATOR_EXTRA_PACKS.length', env.ctx),
+    stored: 'zusage3.rotatorExtra' in env.storage,
+    pendingTimers: [...env.timers.values()].filter(t => !t.interval).length,
+  });
+  // A：Content-Length 超帽 → 不读体直接拒（text() 根本不被调用），全部源失败后无登记无缓存
+  {
+    const env = makeRotatorEnv('zh', { enabledPacks: ['coding'] });
+    let textCalls = 0, tried = 0;
+    env.ctx.fetch = () => { tried++; return Promise.resolve({ ok: true, status: 200, headers: { get: () => String(CAP + 1) }, text: () => { textCalls++; return Promise.resolve(good); } }); };
+    await run(env);
+    assert.equal(textCalls, 0, 'oversized Content-Length: body is never read');
+    assert.ok(tried >= 1, 'all sources tried');
+    assert.deepEqual(state(env), { registered: 0, stored: false, pendingTimers: 0 }, 'nothing registered or stored; timers settled');
+    const mark = JSON.parse(env.storage['zusage3.rotatorExtraFail'] || 'null');
+    assert.ok(mark && /oversized|too large|体积|过大/i.test(mark.msg), 'failure marker names the size reason: ' + (mark && mark.msg));
+  }
+  // B：无 Content-Length、流式体超帽 → 读到超帽即 abort，不读完
+  {
+    let aborted = false;
+    const pullsPerSource = [];   // one fresh stream per source (one response body per fetch); each must stop right after the cap
+    const chunk = new Uint8Array(1024 * 1024).fill(0x20);   // 1 MB of spaces per pull
+    const makeStream = () => { const rec = { n: 0 }; pullsPerSource.push(rec); return {
+      read() { rec.n++; return Promise.resolve(rec.n > 12 ? { done: true, value: undefined } : { done: false, value: chunk }); },
+      cancel() { return Promise.resolve(); } }; };
+    // The vm realm has no AbortController / TextDecoder / Uint8Array: inject them before evaluation (a real
+    // Electron renderer always has them); the AbortController stub records abort() for the assertion.
+    const env = makeRotatorEnv('zh', { enabledPacks: ['coding'] }, null, { beforeEval: ({ ctx }) => {
+      ctx.AbortController = function () { const c = new AbortController(); const ab = c.abort.bind(c); c.abort = function () { aborted = true; return ab(); }; return c; };
+      ctx.TextDecoder = TextDecoder; ctx.TextEncoder = TextEncoder; ctx.Uint8Array = Uint8Array;
+      ctx.Promise = Promise;
+    } });
+    env.ctx.fetch = () => Promise.resolve({ ok: true, status: 200, headers: { get: () => null },
+      body: { getReader: makeStream },
+      text: () => { throw new Error('text() must not be used when a body stream is available'); } });
+    await run(env);
+    const over = pullsPerSource.filter(x => x.n > 10);
+    assert.ok(pullsPerSource.length >= 1 && over.length === 0, 'each source stops reading right after crossing the cap (pulls per source: ' + pullsPerSource.map(x => x.n).join(',') + ')');
+    assert.equal(aborted, true, 'underlying fetch aborted on cap breach');
+    assert.deepEqual(state(env), { registered: 0, stored: false, pendingTimers: 0 });
+  }
+  // C：既无头也无流的旧形状响应（既有桩/老运行时）→ text() 后按字节长度兜底
+  {
+    const env = makeRotatorEnv('zh', { enabledPacks: ['coding'] });
+    const big = good + ' '.repeat(CAP + 16);
+    env.ctx.fetch = () => Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(big) });
+    await run(env);
+    assert.deepEqual(state(env), { registered: 0, stored: false, pendingTimers: 0 }, 'oversized text rejected after the fact');
+  }
+  // D：帽内（含 Content-Length 头与流式体）→ 正常装载，帽不误伤
+  {
+    const env = makeRotatorEnv('zh', { enabledPacks: ['coding'] }, null, { beforeEval: ({ ctx }) => {
+      ctx.AbortController = AbortController; ctx.TextDecoder = TextDecoder; ctx.TextEncoder = TextEncoder; ctx.Uint8Array = Uint8Array; ctx.Promise = Promise;
+    } });
+    const bytes = new TextEncoder().encode(good);
+    let served = false;   // yield the whole in-cap payload once, then end the stream
+    const reader = { read: async () => (served ? { done: true, value: undefined } : (served = true, { done: false, value: bytes })), cancel: async () => {} };
+    env.ctx.fetch = () => Promise.resolve({ ok: true, status: 200, headers: { get: (k) => (String(k).toLowerCase() === 'content-length' ? String(bytes.length) : null) }, body: { getReader: () => reader } });
+    await run(env);
+    assert.deepEqual(state(env), { registered: 1, stored: true, pendingTimers: 0 }, 'in-cap streamed body is accepted');
+    assert.equal(env.storage['zusage3.rotatorExtraFail'], '', 'success clears the failure marker');
+  }
+});
+
 test('extra packs boot gate: TTL-fresh remote and import stores skip the download; stale or missing store fetches once per injection', async () => {
   const packs = [extraPack('deepseek')];
   const body = JSON.stringify(Object.assign({}, EXTRA_ARCHIVE, { packs }));

@@ -48,5 +48,5 @@
 1. 默认配置下 `state.mascotEnabled === 0`、`state.mascotMode === "off"`，主界面不挂载 `.zu-mascot-stage` 与定时器。
 2. 启用「四宠+三蟹」预设后，舞台渲染 7 只伙伴（4 主宠 + 3 迷你小蟹角）；切换 `duo`（2 只）、`quad`（4 只）、`off`（0 只）及单宠开关后立即生效。
 3. 19 套双层精灵图索引完整；单击左右触发 `poke-left` / `poke-right`，450ms 内 4 连击触发 `tickle`，拖拽可达框顶并回弹。
-4. 关闭总开关或调用 `zuMascotDispose()` 后，所有 `.zu-mascot-stage` 节点、样式表、事件监听与定时器全部清零。
+4. 关闭总开关或调用 `zuMascotDispose()` 后，所有 `.zu-mascot-stage` 节点、样式表、事件监听与定时器全部清零。**预览舞台是样式表的借用方**：在「像素伙伴」分区里点「全员休息」时面板的预览仍在展示样例花名册（`zuMascotPopulatePreview` 对空花名册回退 `quad_crabs`），09 分片的点击处理器会在 `zuMascotSyncEnabled()` 之后重新 `zuMascotMountPreview` 并把样式表挂回；因此 `zuMascotStopPreview`（面板关闭 / 切离分区）是预览生命周期的终点，功能已关闭时必须在此归还样式表——否则「全员休息」后关面板会残留一张 `style.zu-mascot-style`（Windows 真机 ZCode 4.1.2 v530 实证）。
 5. `python3 sync_plugin.py`、`python3 scripts/check_ui_consistency.py --check` 及 `tests/overlay-pixel-mascot.test.cjs` 全部通过。

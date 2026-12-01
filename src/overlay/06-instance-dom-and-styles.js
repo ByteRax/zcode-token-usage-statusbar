@@ -401,6 +401,7 @@
      * → v528 撤销 v525 摆件说明单行规则（用户改令恢复自动换行）：字面 nowrap 在真实卡片里把说明尾部裁掉、延伸段压过右侧开关，观感不可接受；删除 `.zu-settings label:has(> .zu-mascot-habitat-enable) em{white-space:nowrap}` 整条，说明回归 `.zu-settings label em` 基线的自动换行与 72ch 折行帽，其余设置行不受影响
      * → v529 摆件说明宽度放开到 100%（用户要求）：`.zu-settings label em` 的 `max-width:72ch` 把约 75 字的枚举文案帽在约 544px 内折行；补作用域规则 `label:has(> .zu-mascot-habitat-enable) em{max-width:100%}` 抬帽，说明跟随所在 span 整行宽自动换行，其余设置行仍保持 72ch
      * → v530 像素伙伴默认阵容改「全员休息」（并行会话重构收口）：00 缺省 mascotEnabled 1→0、mascotMode "duo"→"off"、mascotRoster 缺省全关，恢复分支种子逻辑与设置卡首帧（五张花名册卡与四个预设按钮全「休息中」）同步；已存储过阵容/模式的用户存储值优先不受影响，v527 的双宠经典缺省被本代替换；昼夜摆件缺省仍开
+      * → v531 Windows 每日巡检 R3：像素伙伙「全员休息」后关面板残留样式表（zuMascotStopPreview 归还）、隐藏时停拍（zuMascotArm 不续约 + onVisibilityResume 补拍）、建议下一条提示词在运行态 / Enter 发送后不再吞 Escape（宿主停止键）、幽灵文本行高 inherit；inject-main：移动中继开关的 updateConfig 改走 pythonArgv()。
      * → v532 账号管家账号隔离、退出后切换、回滚、凭据验证与界面修正（specs/account-hub.md）。
      */
     var VERSION = "v532";

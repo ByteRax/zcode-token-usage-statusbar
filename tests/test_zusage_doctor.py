@@ -357,16 +357,40 @@ class DoctorTests(unittest.TestCase):
         self.assertLine(report, "WARN", "自动更新", "已显式关闭")
 
     def test_missing_bridge_and_unregistered_host_are_warnings(self):
+        # 两个桩分别代表「桥缺着」与「结构推导被拒」：未登记且装上也带不动才是适配问题
         self.bridge._inspect_deploy.return_value = ("patch", (None, None, None, None, "9.9.9",
                                                               False, False, "/a.js", b"", b"patched"))
+        self.bridge.bridge_applicable.return_value = False
         with mock.patch.object(INSTALLER, "_host_registered", return_value=False):
             report, counts = self.run_doctor()
         self.assertLine(report, "WARN", "逐问速率行补丁", "未打上")
         self.assertLine(report, "WARN", "客户端版本适配", "还没有登记 ZCode 3.19.0")
 
-    def test_derived_bridge_counts_as_adapted(self):
+    def test_undeterminable_adaptation_is_a_warning(self):
+        # 预判自身失败（读档异常）：证明不了适配就按未适配提醒（fail-safe），桥状态行同样如实报错
+        self.bridge._inspect_deploy.return_value = ("result", {"status": "skipped-error", "version": "3.19.0",
+                                                              "detail": "fixture denied"})
+        self.bridge.bridge_applicable.return_value = None
         with mock.patch.object(INSTALLER, "_host_registered", return_value=False):
             report, _ = self.run_doctor()
+        self.assertLine(report, "WARN", "逐问速率行补丁", "skipped-error")
+        self.assertLine(report, "WARN", "客户端版本适配", "还没有登记 ZCode 3.19.0")
+
+    def test_derived_bridge_counts_as_adapted(self):
+        self.bridge.bridge_applicable.return_value = True
+        with mock.patch.object(INSTALLER, "_host_registered", return_value=False):
+            report, _ = self.run_doctor()
+        self.assertLine(report, "OK", "客户端版本适配", "按结构推导适配")
+
+    def test_derivable_but_undeployed_bridge_counts_as_adapted(self):
+        # issue #592：桥可推导、只是还没打上——适配能力没有问题（OK），缺桥由
+        # 「逐问速率行补丁」行单独报告，不再引导用户去等一个不存在的适配版。
+        self.bridge._inspect_deploy.return_value = ("patch", (None, None, None, None, "3.19.0",
+                                                              True, True, "/a.js", b"", b"patched"))
+        self.bridge.bridge_applicable.return_value = True
+        with mock.patch.object(INSTALLER, "_host_registered", return_value=False):
+            report, _ = self.run_doctor()
+        self.assertLine(report, "WARN", "逐问速率行补丁", "未打上")
         self.assertLine(report, "OK", "客户端版本适配", "按结构推导适配")
 
     def test_missing_entry_still_reports_host_version(self):

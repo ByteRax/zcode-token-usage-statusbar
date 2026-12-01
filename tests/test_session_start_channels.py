@@ -244,6 +244,65 @@ class SessionStartChannelTests(unittest.TestCase):
         self.assertIn("自动安装未完成", context)
         self.assertIn("未登记适配 ZCode 3.17.2", context)
 
+    def test_pending_nudge_drops_compat_note_when_unregistered_host_is_derivable(self):
+        # issue #592：宿主版本不在指纹表 ≠ 未适配——4.x 起按设计不登记、由安装链 derive。
+        # 未注入分支的兼容性尾注与强制更新只在只读预判确认「装上也带不动」时成立：
+        # 可推导的宿主只剩正常的「已排定」提示（完全退出即装回），不再让人空等插件新版。
+        bridge = mock.Mock(spec=["bridge_applicable"])
+        self.install.side_effect = lambda before_publish, extra_modify: False
+        for applicable in (True, False, None):
+            with self.subTest(applicable=applicable), \
+                    mock.patch.dict(sys.modules, {"renderer_bridge": bridge}), \
+                    mock.patch.object(self.installer, "_host_build", return_value="4.1.2"), \
+                    mock.patch.object(self.installer, "_host_registered", return_value=False), \
+                    mock.patch.object(self.pi, "pending_tmp", return_value={"operation": "install"}), \
+                    mock.patch.object(self.pi, "client_running", return_value=True):
+                bridge.bridge_applicable.return_value = applicable
+                self.updater.start_auto_update.reset_mock()
+                output, _ = self.invoke()
+            unsupported = applicable is not True   # 预判失败同样按未适配处理（issue #247 的 fail-safe）
+            context = self.context(output)
+            self.assertIn("已排定", context)
+            self.assertIn("完全退出 ZCode", context)
+            self.assertEqual("未登记适配" in context, unsupported)
+            self.updater.start_auto_update.assert_called_once_with(self.runtime, self.pi, force=unsupported)
+            self.assertEqual(bridge.bridge_applicable.call_args.args, (self.asar,))
+
+    def test_host_adapted_fails_safe_when_the_probe_is_unavailable(self):
+        # 预判导出缺失（旧副本）或自身抛错都返回 None，调用方据此按未适配处理，绝不冒充
+        # 「已适配」；表内版本不探测，直接算适配。
+        with mock.patch.object(self.installer, "_host_registered", return_value=False):
+            stale = mock.Mock(spec=[])   # 旧副本没有 bridge_applicable
+            with mock.patch.dict(sys.modules, {"renderer_bridge": stale}):
+                self.assertIsNone(self.installer._host_adapted(self.pi, "4.1.2"))
+            broken = mock.Mock(spec=["bridge_applicable"])
+            broken.bridge_applicable.side_effect = OSError("fixture denied")
+            with mock.patch.dict(sys.modules, {"renderer_bridge": broken}):
+                self.assertIsNone(self.installer._host_adapted(self.pi, "4.1.2"))
+                broken.bridge_applicable.assert_called_once_with(self.asar)
+        table = mock.Mock(spec=["bridge_applicable", "HOST_TARGETS"])
+        table.HOST_TARGETS = [{"version": "3.19.0"}]
+        with mock.patch.dict(sys.modules, {"renderer_bridge": table}):
+            self.assertIs(self.installer._host_adapted(self.pi, "3.19.0"), True)
+            table.bridge_applicable.assert_not_called()
+
+    def test_pending_nudge_stays_plain_when_host_build_is_undetectable(self):
+        # 宿主版本读不出（夹具无 package.json → hostBuild=None）不算「未登记」：不预判、
+        # 不带兼容性尾注、不强制更新——探测失败不得被当成「未适配」。
+        self.install.side_effect = lambda before_publish, extra_modify: False
+        probe = mock.Mock(side_effect=AssertionError("宿主版本不明不预判"))
+        with mock.patch.object(importlib.import_module("renderer_bridge"), "bridge_applicable", probe), \
+                mock.patch.object(self.pi, "pending_tmp", return_value={"operation": "install"}), \
+                mock.patch.object(self.pi, "client_running", return_value=True):
+            output, _ = self.invoke()
+        context = self.context(output)
+        self.assertIn("已排定", context)
+        self.assertNotIn("未登记适配", context)
+        self.updater.start_auto_update.assert_called_once_with(self.runtime, self.pi, force=False)
+        probe.assert_not_called()
+        record = json.loads((self.runtime / "plugin-session-start.json").read_text(encoding="utf-8"))
+        self.assertIsNone(record["host"]["hostBuild"])
+
     def test_session_record_carries_host_diagnostic(self):
         # issue #247：plugin-session-start.json 带 host 诊断，排障不再只有「补丁已排定」；
         # 夹具 asar 无 package.json，hostBuild 如实为 None（探测失败不猜），bridge 字段
