@@ -3588,7 +3588,7 @@
        * target 阶段先执行并已把 rotPkDlg/mpModal 置 null——按 target 向上匹配弹框根类名，
        * 弹框已 detach 时 closest 仍沿残留子树命中（用户复报：点弹框外仍连关设置） */
       var t = e.target;
-      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg"));   // v342 补压缩弹框，与 OWN_LAYER_SEL 对齐
+      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg"));   // v342 补压缩弹框，与 OWN_LAYER_SEL 对齐
       if (!qdGrantBusy && panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {
         closeSettings(false);
         previousPanelFocus = null;
