@@ -940,9 +940,15 @@ def _sweep_stale_stages(directory):
             pass
 
 
-def _inspect_deploy(asar_path, source=None):
-    """只读检查目标 asar 的桥状态：返回 ("result", dict) 或 ("patch", tuple)。"""
-    before = source if source is not None else asar.source_fingerprint(asar_path)
+def _inspect_deploy(asar_path, source=None, *, fingerprint=True):
+    """只读检查目标 asar 的桥状态：返回 ("result", dict) 或 ("patch", tuple)。
+
+    source 是调用方已算好的整包指纹；fingerprint=False 时不算指纹，返回元组的首项
+    恒等于 source（通常为 None）——只供只读预判 bridge_applicable 使用，写盘路径
+    （plan_deploy / ensure_deployed）必须拿到真实指纹。"""
+    before = source
+    if before is None and fingerprint:
+        before = asar.source_fingerprint(asar_path)
     with asar_path.open("rb") as stream:
         header, base = asar.read_header(stream)
         nodes = dict(asar.iter_files(header))
@@ -1026,6 +1032,27 @@ def _inspect_deploy(asar_path, source=None):
         return "result", {"status": "present", "version": version, "detail": "bridge already deployed"}
     return "patch", (before, base, nodes, header, version, auto, bool(target.get("derived")),
                      asset_path, original, modified)
+
+
+def bridge_applicable(asar_path):
+    """只读预判渲染桥能否适配该归档的宿主（SessionStart 兼容性提示与体检共用，
+    specs/host-compat-notice.md）。判定与安装链打桥是同一套（_inspect_deploy），但不算
+    整包摘要、不写盘、不取锁。答案是关乎这份归档的，不是关乎版本号的：
+      True  = 桥可打（表内指纹或表外结构推导）或已带桥；
+      False = 结构推导被拒（skipped-unknown：表外版本推不出，或表内版本资产漂移且
+              推不出）——装上也带不动；
+      None  = 读档失败或状态不明（含非宿主包），无法判定（调用方按未适配处理）。
+    """
+    try:
+        kind, payload = _inspect_deploy(Path(asar_path), fingerprint=False)
+    except Exception:
+        return None
+    if kind == "patch":
+        return True
+    status = payload.get("status")
+    if status == "present":
+        return True
+    return False if status == "skipped-unknown" else None
 
 
 def plan_deploy(asar_path):
