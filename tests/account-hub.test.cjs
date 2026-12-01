@@ -112,6 +112,30 @@ test("switch and rollback keep host config, family and private permissions even 
   }
 });
 
+test("failure to restore keeps the original credentials available in the latest backup", (t) => {
+  const { core, hostSettings } = fixture(t);
+  const initial = identity("bigmodel", "first");
+  fs.writeFileSync(core.CREDENTIALS_FILE, initial);
+  const rename = fs.renameSync;
+  let credsWrites = 0;
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === hostSettings || (to === core.CREDENTIALS_FILE && ++credsWrites === 2)) throw new Error("fixture: permission lost");
+    return rename(from, to);
+  });
+  assert.throws(() => core.switchSnapshot({ credentials: identity("zai", "second") }), /自动恢复未完成/);
+  assert.equal(core.readLastBackup().credentials, initial);
+});
+
+test("changing the data location in the running host blocks switching before touching files", (t) => {
+  const { core, hostSettings, moved } = fixture(t);
+  const before = identity("bigmodel", "first");
+  fs.writeFileSync(core.CREDENTIALS_FILE, before);
+  fs.writeFileSync(hostSettings, JSON.stringify({ dataBaseDir: path.join(moved, "another-base") }));
+  assert.throws(() => core.switchSnapshot({ credentials: identity("zai", "second") }), /先完成迁移重启/);
+  assert.equal(fs.readFileSync(core.CREDENTIALS_FILE, "utf8"), before);
+  assert.equal(fs.existsSync(core.BACKUP_DIR), false);
+});
+
 test("an empty logged-out host can use a snapshot without advertising an empty rollback", (t) => {
   const { core } = fixture(t);
   assert.equal(fs.existsSync(core.CREDENTIALS_FILE), false);
@@ -131,13 +155,13 @@ test("JWT identities cannot share a token, and backoff retains an owned config k
   const id = "a".repeat(32);
   const key = id + "." + "b".repeat(16);
   const now = Date.now();
-  core.rememberToken(core.accountKeyOf(first), first, { keyId: id, expiresAt: now + 3600000, accessToken: "first-only" });
+  core.rememberToken(core.planKeyOf(first), first, { keyId: id, expiresAt: now + 3600000, accessToken: "first-only" });
   core.writeTokenCache({ ...core.readTokenCache(), __current__: { token: "legacy-shared", expiresAt: now + 3600000 } });
   t.mock.method(globalThis, "fetch", async () => { throw new Error("offline fixture"); });
   assert.equal((await quota.resolveQueryCredential({ channel: first })).authorization, "first-only");
   assert.equal((await quota.resolveQueryCredential({ channel: second })).ok, false);
   assert.equal((await quota.resolveQueryCredential({ channel: core.readChannel({ "oauth:active_provider": "bigmodel" }) })).ok, false);
-  core.writeTokenCache({ [core.accountKeyOf(first)]: { keyId: id, lastError: "login_expired", lastTriedAt: now } });
+  core.writeTokenCache({ [core.planKeyOf(first)]: { keyId: id, lastError: "login_expired", lastTriedAt: now } });
   const config = { provider: { unrelated: { options: { apiKey: "f".repeat(32) + "." + "z".repeat(16) } }, owned: { options: { apiKey: key } } } };
   const result = await quota.resolveQueryCredential({ channel: first, config });
   assert.equal(result.authorization, key);
@@ -178,7 +202,7 @@ function mainFixture(t) {
   app.relaunch = t.mock.fn();
   const dialog = { showMessageBoxSync: () => 0 };
   const ctx = vm.createContext({
-    accountCore: core, accountQuota: quota, app, dialog, pluginUpdater: null, LOG() {}, queueMicrotask,
+    accountCore: core, accountQuota: quota, app, dialog, pluginUpdater: null, LOG() {}, queueMicrotask, AbortController,
     webContents: { getAllWebContents: () => [] }, BrowserWindow: { getAllWindows: () => [] },
     readCfgCached: () => settings, pendingAsarPath: () => null,
     deliverPluginRequest: (_wc, requestId, result) => { messages.push({ requestId, ...result }); return Promise.resolve(true); },
@@ -244,7 +268,7 @@ test("manual key validation failure leaves previous key and rename replies omit 
   fs.writeFileSync(h.core.CREDENTIALS_FILE, identity("bigmodel", "first"));
   const { id } = h.core.captureSnapshot();
   const key = "a".repeat(32) + "." + "b".repeat(16);
-  const accountKey = h.core.currentAccount().accountKey;
+  const accountKey = h.core.currentAccount().planKey;
   h.core.setApiKey(id, key, accountKey);
   h.setEnabled(true);
   t.mock.method(h.quota, "verifyManualKey", async () => { throw new Error("fixture query failed"); });
@@ -254,4 +278,95 @@ test("manual key validation failure leaves previous key and rename replies omit 
   await h.eval(`handleAccountHubRequest({action:"account-hub-rename", id:${JSON.stringify(id)}, label:"changed", requestId:"rename"}, {})`);
   assert.equal(h.messages.at(-1).frame.accounts[0].label, "changed");
   assert.equal(JSON.stringify(h.messages).includes(key), false);
+});
+
+test("changing the linked billing customer retires tokens, manual keys and current quota", async (t) => {
+  const { core, quota } = fixture(t);
+  const own = "zai_cn";
+  const account = "same-zcode-user";
+  const withLink = (customerId) => identity(own, account, { "oauth:linked_bigmodel":
+    JSON.stringify({ userId: account, customerId, accessToken: "business-" + customerId }) });
+  fs.writeFileSync(core.CREDENTIALS_FILE, withLink("a"));
+  const { id } = core.captureSnapshot();
+  const first = core.currentAccount();
+  const firstChannel = core.currentChannel();
+  const key = "a".repeat(32) + "." + "b".repeat(16);
+  core.setApiKey(id, key, first.planKey);
+  core.rememberToken(first.planKey, firstChannel, { keyId: "a".repeat(32), expiresAt: Date.now() + 3600000, accessToken: "first-only" });
+  fs.writeFileSync(core.CREDENTIALS_FILE, withLink("b"));
+  const second = core.currentAccount();
+  assert.equal(first.accountKey, second.accountKey);
+  assert.notEqual(first.planKey, second.planKey);
+  assert.equal(core.captureSnapshot().id, id);
+  assert.equal(core.getApiKey(id, second.planKey), null);
+  assert.equal(core.cachedToken(second.planKey), null);
+  const saved = [{ planKey: first.planKey, apiKey: key }];
+  const firstView = quota.currentQuotaView(first.accountKey, first.planKey, saved);
+  assert.equal(firstView.apiKey, key);
+  assert.notEqual(quota.currentQuotaView(second.accountKey, second.planKey, saved).key, firstView.key);
+  assert.equal(quota.currentQuotaView(second.accountKey, second.planKey, saved).apiKey, null);
+  fs.writeFileSync(core.CREDENTIALS_FILE, identity(own, account));
+  assert.equal(core.currentAccount().planKey, null);
+});
+
+test("revoked cached project tokens are replaced once and a failed renewal falls back to a verified key", async (t) => {
+  const { core, quota } = fixture(t);
+  const credentials = JSON.parse(identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login" }));
+  const channel = core.readChannel(credentials);
+  const planKey = core.planKeyOf(channel);
+  const keyId = "a".repeat(32);
+  const key = keyId + "." + "b".repeat(16);
+  core.rememberToken(planKey, channel, { keyId, accessToken: "expired-token", expiresAt: Date.now() + 3600000 });
+  let revoked = 0;
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    if (url.endsWith("/getCustomerInfo")) throw new Error("fixture: could not renew");
+    if (url.endsWith("/usage/quota/limit") && opts.headers.authorization === "expired-token") {
+      revoked++;
+      return { ok: true, text: async () => JSON.stringify({ code: 403 }) };
+    }
+    assert.equal(opts.headers.authorization, key);
+    return { ok: true, text: async () => JSON.stringify({ code: 0, data: { level: "Pro" } }) };
+  });
+  const result = await quota.quotaForSource({ credentials, config: { provider: { old: { options: { apiKey: key } } } } });
+  assert.equal(result.level, "Pro");
+  assert.equal(result.via, "config-key");
+  assert.equal(revoked, 1);
+  assert.equal(core.cachedToken(planKey), null);
+});
+
+test("an unlinked China login can query Start Plan without a billing credential", async (t) => {
+  const { quota } = fixture(t);
+  const credentials = JSON.parse(identity("zai_cn", "first", { zcodejwttoken: "fixture-zcode-session" }));
+  const seen = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    seen.push(url);
+    assert.equal(request.headers.authorization, "Bearer fixture-zcode-session");
+    return { ok: true, text: async () => JSON.stringify({ code: 0, data: {
+      plans: [{ plan_id: "start", name: "Start Plan", status: "active" }],
+      balances: [{ plan_id: "start", total_units: 100, used_units: 40, remaining_units: 60 }],
+    } }) };
+  });
+  const result = await quota.quotaForSource({ credentials });
+  assert.equal(result.startPlan.remainingUnits, 60);
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /billing\/balance/);
+});
+
+test("disable aborts an in-flight monitor query and prevents subsequent requests and cache writes", async (t) => {
+  const { core, quota } = fixture(t);
+  const credentials = identity("bigmodel", "first", { "oauth:bigmodel:access_token": "fixture-login", zcodejwttoken: "fixture-session" });
+  const channel = core.readChannel(JSON.parse(credentials));
+  const signalOwner = new AbortController();
+  core.rememberToken(core.planKeyOf(channel), channel, { accessToken: "cached", expiresAt: Date.now() + 3600000 });
+  const mock = t.mock.method(globalThis, "fetch", async (url, request) => {
+    assert.match(url, /quota\/limit/);
+    assert.equal(request.signal.aborted, false);
+    signalOwner.abort();
+    assert.equal(request.signal.aborted, true);
+    return { ok: true, text: async () => JSON.stringify({ code: 403 }) };
+  });
+  await assert.rejects(quota.withSignal(signalOwner.signal, () => quota.queryAccountQuotas([{ id: "one", snapshot: { credentials } }], { force: true })), /aborted/i);
+  assert.equal(mock.mock.calls.length, 1);
+  assert.equal(fs.existsSync(core.QUOTA_CACHE_FILE), false);
+  assert.equal(core.cachedToken(core.planKeyOf(channel)).token, "cached");
 });

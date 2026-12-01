@@ -968,6 +968,7 @@
     clearInterval(coordinatorTimer);
     instances.forEach(function (inst) { inst.dispose(); });
     instances = [];
+    if (typeof zuAhDispose === "function") zuAhDispose();
     quotaSelectionsSig = "";
     pluginRequest("quota-providers", { panes: {} });
     zuChipHoverDisarm();   // v440：chip 悬停门槛在途排程随代际销毁（fire 的 isConnected 守卫是第二道）

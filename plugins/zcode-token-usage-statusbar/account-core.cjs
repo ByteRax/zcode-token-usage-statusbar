@@ -18,19 +18,21 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
+const { execFileSync } = require("child_process");
 const { makeHostDecryptor, deriveCipherKey, resolveQuotaPaths } = require("./quota-client.cjs");
 
 const HOME = process.env.ZCODE_DESKTOP_HOME_DIR || os.homedir();
 const SETTING_FILE = path.join(HOME, ".zcode", "v2", "setting.json");
-const dataBaseDir = (readJsonFile(SETTING_FILE) || {}).dataBaseDir;
-const { credsPath: CREDENTIALS_FILE, credsDir: ZCODE_V2_DIR } = resolveQuotaPaths({
-  defaultHome: HOME,
-  dataBaseDir: typeof dataBaseDir === "string" && path.isAbsolute(dataBaseDir.trim()) ? dataBaseDir.trim() : undefined,
-});
+function hostPaths(settings) {
+  const base = typeof settings?.dataBaseDir === "string" ? settings.dataBaseDir.trim() : "";
+  return resolveQuotaPaths({ defaultHome: HOME, dataBaseDir: path.isAbsolute(base) ? base : undefined });
+}
+const { credsPath: CREDENTIALS_FILE, credsDir: ZCODE_V2_DIR } = hostPaths(readJsonFile(SETTING_FILE));
 const CONFIG_FILE = path.join(ZCODE_V2_DIR, "config.json");
 
 /* 插件数据目录：快照 / 缓存 / 切换记录。不放插件运行目录 —— 那里随插件更新被整体替换 */
-const DATA_DIR = process.env.ZUSAGE_ACCOUNTS_DIR || path.join(HOME, ".zcode", "zusage-accounts");
+const DEFAULT_DATA_DIR = path.resolve(HOME, ".zcode", "zusage-accounts");
+const DATA_DIR = path.resolve(process.env.ZUSAGE_ACCOUNTS_DIR || DEFAULT_DATA_DIR);
 const STORE_DIR = path.join(DATA_DIR, "accounts");
 const BACKUP_DIR = path.join(DATA_DIR, ".last");
 const BACKUP_FILE = path.join(BACKUP_DIR, "snapshot.json");
@@ -134,25 +136,19 @@ function readChannel(credentials) {
   const userInfo = decryptJson(cred[`oauth:${provider}:user_info`]);
   const ownToken = dec(`oauth:${provider}:access_token`);
   const payload = decodeJwt(ownToken);
-  const uid = userInfo?.user_id || userInfo?.id || payload?.user_id || payload?.sub;
-  const userId = typeof uid === "string" && uid.trim() ? uid : Number.isSafeInteger(uid) ? String(uid) : null;
+  const uid = [userInfo?.user_id, userInfo?.id, payload?.user_id, payload?.sub].find((value) =>
+    (typeof value === "string" && value.trim() && value.trim().toLowerCase() !== "unknown") || Number.isSafeInteger(value));
+  const userId = uid == null ? null : String(uid).trim();
   // linked_bigmodel 只在 userId 与当前账号一致时才认（官方 tokenSetFromSnapshot）
   const linkedRaw = decryptJson(cred["oauth:linked_bigmodel"]);
-  const linked = !!(linkedRaw && typeof linkedRaw.userId === "string" && linkedRaw.userId === userId && linkedRaw.accessToken);
-  // 官方 materialFromSnapshot(family)：zai 家族仅 active==='zai' 有材料；bigmodel 家族 active==='bigmodel'
-  // 用自己的 access_token，zai/zai_cn 用 linked_bigmodel.accessToken
-  let familyToken = "", via = "", identity = null;
-  if (ch.family === "zai") { familyToken = ownToken; via = "oauth:zai:access_token"; identity = userId; }
-  else if (provider === "bigmodel") { familyToken = ownToken; via = "oauth:bigmodel:access_token"; identity = userId; }
-  else { familyToken = linked ? linkedRaw.accessToken : ""; via = "oauth:linked_bigmodel.accessToken"; identity = linked ? String(linkedRaw.customerId || userId) : null; }
-  if (ch.family === "bigmodel" && linked) identity = String(linkedRaw.customerId || identity || userId);
+  const linked = !!(ch.family === "bigmodel" && linkedRaw?.userId === userId && userId &&
+    typeof linkedRaw.customerId === "string" && linkedRaw.customerId.trim() &&
+    typeof linkedRaw.accessToken === "string" && linkedRaw.accessToken.trim());
+  const direct = provider === "zai" || provider === "bigmodel";
+  const familyToken = linked ? linkedRaw.accessToken : direct ? ownToken : "";
+  const via = linked ? "oauth:linked_bigmodel.accessToken" : direct ? `oauth:${provider}:access_token` : "";
+  const identity = linked ? linkedRaw.customerId.trim() : direct ? userId : null;
   return Object.assign(base, { userId, userInfo, familyToken, familyTokenVia: via, familyMaterial: !!familyToken, accountIdentity: identity, linked });
-}
-
-/** 从一份 credentials.json 原文判断它属于哪个套餐家族（切换时同步 setting.json 用） */
-function familyOfCredentialsText(credentialsText) {
-  const ch = readChannel(parseJsonText(credentialsText));
-  return ch.known ? ch.family : null;
 }
 
 /** 当前登录态的通道上下文（读宿主 credentials.json） */
@@ -163,35 +159,75 @@ function currentChannel() {
 /* ---------------- 短时查询令牌缓存（明文 0600，不含长效凭据） ---------------- */
 
 const TOKEN_SAFETY_MS = 5 * 60 * 1000;          // 剩余不足 5 分钟视为过期
-const privateReady = new Set();
+let privateReady = false;
+const windowsAclSet = new Set();
+
+// Node 的 mode 在 Windows 上不限制其他用户。先锁定 ACL 再写文件内容。
+function restrictWindowsAccess(file, directory) {
+  const program = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const acl = directory ? "DirectorySecurity" : "FileSecurity";
+  const inherit = directory ? "ContainerInherit,ObjectInherit" : "None";
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User",
+    `$acl = New-Object System.Security.AccessControl.${acl}`,
+    "$acl.SetAccessRuleProtection($true,$false)",
+    `$rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid,'FullControl','${inherit}','None','Allow')`,
+    "$acl.AddAccessRule($rule)",
+    "Set-Acl -LiteralPath $env:ZUSAGE_ACCESS_CONTROL_PATH -AclObject $acl",
+  ].join("\n");
+  try {
+    execFileSync(program, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
+      env: { ...process.env, ZUSAGE_ACCESS_CONTROL_PATH: file },
+      windowsHide: true, timeout: 5000, stdio: "ignore",
+    });
+  } catch (e) { throw new Error("无法保护账号数据的 Windows 文件权限"); }
+}
 
 function ensurePrivateDir(dir) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (!fs.lstatSync(dir).isDirectory()) throw new Error("账号数据目录无效");
-  if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
+  const stat = fs.lstatSync(dir);
+  if (!stat.isDirectory()) throw new Error("账号数据目录无效");
+  if (process.platform === "win32") {
+    if (!windowsAclSet.has(dir)) { restrictWindowsAccess(dir, true); windowsAclSet.add(dir); }
+  } else if ((stat.mode & 0o777) !== 0o700) {
+    fs.chmodSync(dir, 0o700);
+  }
 }
 
-function protectExistingFile(file) {
+function protectExistingFile(file, migrateWindows = false) {
   let stat;
   try { stat = fs.lstatSync(file); }
   catch (e) { if (e.code === "ENOENT") return; throw e; }
   if (!stat.isFile() || stat.nlink !== 1) throw new Error("账号数据文件无效");
-  if (process.platform !== "win32" && (stat.mode & 0o777) !== 0o600) fs.chmodSync(file, 0o600);
+  if (process.platform === "win32") {
+    if (migrateWindows) restrictWindowsAccess(file, false);
+  } else if ((stat.mode & 0o777) !== 0o600) {
+    fs.chmodSync(file, 0o600);
+  }
 }
 
 function ensureDataDir() {
+  if (privateReady) { ensurePrivateDir(DATA_DIR); return; }
+  const cacheFile = /^(?:last-switch|token-cache|quota-cache)\.json(?:\.tmp|\.zusage-[0-9a-f-]+\.tmp)?$/;
+  try {
+    if (fs.lstatSync(DATA_DIR).isSymbolicLink()) throw new Error("账号数据目录不能是链接");
+    if (DATA_DIR !== DEFAULT_DATA_DIR && fs.readdirSync(DATA_DIR).some((name) => name !== "accounts" && name !== ".last" && !cacheFile.test(name))) {
+      throw new Error("请为账号管家使用独立的数据目录");
+    }
+  } catch (e) { if (e.code !== "ENOENT") throw e; }
   ensurePrivateDir(DATA_DIR);
-  if (privateReady.has(DATA_DIR)) return;
-  for (const entry of fs.readdirSync(DATA_DIR, { withFileTypes: true })) {
-    const file = path.join(DATA_DIR, entry.name);
-    if (entry.name === "accounts" || entry.name === ".last") {
+  for (const entry of fs.readdirSync(DATA_DIR)) {
+    const file = path.join(DATA_DIR, entry);
+    if (entry === "accounts" || entry === ".last") {
       ensurePrivateDir(file);
-      for (const child of fs.readdirSync(file)) protectExistingFile(path.join(file, child));
-    } else if (entry.name.endsWith(".json") || entry.name.endsWith(".json.tmp")) {
-      protectExistingFile(file);
+      const known = entry === "accounts" ? /\.(?:meta|snap)\.json(?:\.zusage-[0-9a-f-]+\.tmp)?$/ : /^(?:snapshot|credentials|config)\.json(?:\.zusage-[0-9a-f-]+\.tmp)?$/;
+      for (const child of fs.readdirSync(file)) if (known.test(child)) protectExistingFile(path.join(file, child), true);
+    } else if (cacheFile.test(entry)) {
+      protectExistingFile(file, true);
     }
   }
-  privateReady.add(DATA_DIR);
+  privateReady = true;
 }
 
 function readTokenCache() {
@@ -234,6 +270,16 @@ function rememberToken(accountKey, channel, minted) {
     lastError: null,
     lastTriedAt: null,
   };
+  writeTokenCache(cache);
+}
+
+function forgetToken(accountKey, rejectedToken) {
+  if (!accountKey) return;
+  const cache = readTokenCache();
+  const entry = cache[accountKey];
+  if (entry?.token !== rejectedToken) return;
+  delete entry.token;
+  delete entry.expiresAt;
   writeTokenCache(cache);
 }
 
@@ -286,6 +332,12 @@ function accountKeyOf(channel) {
   return "ah2-" + crypto.createHash("sha256").update(JSON.stringify([channel.provider, channel.userId])).digest("hex");
 }
 
+function planKeyOf(channel) {
+  const account = accountKeyOf(channel);
+  if (!account || !channel.accountIdentity) return null;
+  return "plan1-" + crypto.createHash("sha256").update(JSON.stringify([account, channel.family, channel.linked, channel.accountIdentity])).digest("hex");
+}
+
 function extractFingerprint(source) {
   const raw = source ? parseJsonText(source.credentialsText) : readJsonFile(CREDENTIALS_FILE);
   const ch = readChannel(raw);
@@ -295,7 +347,7 @@ function extractFingerprint(source) {
   const email = typeof user.email === "string" ? user.email : null;
   const name = user.displayName || user.name || user.username || null;
   const shortId = accountKey.slice(4, 12);
-  return { accountKey, shortId, userId: ch.userId, provider: ch.provider, family: ch.family,
+  return { accountKey, planKey: planKeyOf(ch), shortId, userId: ch.userId, provider: ch.provider, family: ch.family,
     channelLabel: ch.label, email, name, label: email || name || ("账号-" + shortId) };
 }
 
@@ -308,6 +360,7 @@ function atomicWrite(file, content) {
     const fd = fs.openSync(tmp, "wx", 0o600);
     created = true;
     try {
+      if (process.platform === "win32" && (file === CREDENTIALS_FILE || file === SETTING_FILE)) restrictWindowsAccess(tmp, false);
       fs.writeFileSync(fd, content, "utf8");
       fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
@@ -349,23 +402,28 @@ function hasLastBackup() {
   try { return !!extractFingerprint({ credentialsText: readLastBackup()?.credentials }); } catch (e) { return false; }
 }
 
+function hostSettingsForSwitch() {
+  const raw = readOptional(SETTING_FILE);
+  const settings = raw === null ? {} : parseJsonText(raw);
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("宿主设置格式无效");
+  if (hostPaths(settings).credsPath !== CREDENTIALS_FILE) throw new Error("宿主数据目录已更改，请先完成迁移重启");
+  return { raw, settings };
+}
+
 /** 在已确认退出时替换账号。全局 config.json 保持原样。 */
 function switchSnapshot(target, restart) {
+  const { raw: rawSetting, settings } = hostSettingsForSwitch();
   const current = readOptional(CREDENTIALS_FILE);
   const currentCredentials = current === null ? {} : parseJsonText(current);
   if (!currentCredentials || typeof currentCredentials !== "object" || Array.isArray(currentCredentials)) {
     throw new Error("宿主凭据文件格式无效");
   }
-  if (!extractFingerprint({ credentialsText: target?.credentials })) throw new Error("无法确认目标登录态，请重新登录后更新快照");
+  const targetProfile = extractFingerprint({ credentialsText: target?.credentials });
+  if (!targetProfile) throw new Error("无法确认目标登录态，请重新登录后更新快照");
   ensureDataDir();
   ensurePrivateDir(BACKUP_DIR);
 
-  const family = familyOfCredentialsText(target.credentials);
-  const rawSetting = readOptional(SETTING_FILE);
-  const settings = rawSetting === null ? {} : parseJsonText(rawSetting);
-  if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
-    throw new Error("宿主设置格式无效");
-  }
+  const family = targetProfile.family;
   const updateFamily = settings.providerFamilyDomain !== family;
   const previousBackup = readOptional(BACKUP_FILE);
   const beforeLogin = JSON.stringify(selectCredentials(currentCredentials, true));
@@ -384,14 +442,19 @@ function switchSnapshot(target, restart) {
   const applied = [];
   try {
     for (const change of changes) {
+      if (readOptional(change[0]) !== change[1]) throw new Error("宿主或账号数据已变更");
       atomicWrite(change[0], change[2]);
       applied.push(change);
     }
-    if (restart) restart();
+    // 无需改套餐家族时也要核对设置，避免迁移在切换期间发生。
+    if (!updateFamily && readOptional(SETTING_FILE) !== rawSetting) throw new Error("宿主设置已变更");
+    if (restart && restart() === false) throw new Error("无法安排重启");
   } catch (e) {
     let recoveryFailed = false;
-    for (const [file, original] of applied.reverse()) {
+    for (const [file, original, written] of applied.reverse()) {
+      if (file === BACKUP_FILE && recoveryFailed) continue;
       try {
+        if (readOptional(file) !== written) { recoveryFailed = true; continue; }
         if (original === null) fs.unlinkSync(file);
         else atomicWrite(file, original);
       } catch (restoreError) { recoveryFailed = true; }
@@ -437,10 +500,10 @@ function listAccounts() {
       try { fp = extractFingerprint({ credentialsText: loadSnapshot(id).credentials }); } catch (e) { }
       result.push({
         id, accountKey: fp?.accountKey || null, shortId: fp?.shortId || meta.shortId,
-        userId: fp?.userId || null, provider: fp?.provider || null, family: fp?.family || null,
+        provider: fp?.provider || null, family: fp?.family || null,
         channelLabel: fp?.channelLabel || null, label: meta.label, email: fp?.email || meta.email,
         name: fp?.name || meta.name, note: meta.note, capturedAt: meta.capturedAt,
-        autoToken: tokenSummary(fp?.accountKey), hasApiKey: !!meta.apiKey, complete: !!fp,
+        autoToken: tokenSummary(fp?.planKey), hasApiKey: !!meta.apiKey, complete: !!fp,
       });
     } catch (e) { }
   }
@@ -454,7 +517,7 @@ function captureSnapshot({ label } = {}) {
   const existing = listAccounts().find((a) => a.accountKey === fp.accountKey);
   const id = existing?.id || fp.accountKey;
   const oldMeta = existing ? accountMeta(id) : null;
-  const configKey = pickConfigKey(snap.config, fp.accountKey);
+  const configKey = pickConfigKey(snap.config, fp.planKey);
   // 旧版查询 Key 仅保留已确认属于本账号的一条，避免复制全局自定义供应商的凭据。
   const config = configKey ? JSON.stringify({ provider: { account: { options: { apiKey: configKey } } } }) : null;
   if (!oldMeta) {
@@ -537,14 +600,14 @@ module.exports = {
   parseJsonText, readJsonFile, ahDec, ensureV2KeyWarm, safeDecrypt, decryptJson,
   // 通道
   CHANNELS, FAMILY_HOST, channelOf, channelLabel, familyOfLoginProvider,
-  readChannel, currentChannel, familyOfCredentialsText,
+  readChannel, currentChannel,
   // 令牌缓存
-  tokenSummary, cachedToken, rememberToken, rememberFailure, ownsConfigKey, pickConfigKey,
+  tokenSummary, cachedToken, forgetToken, rememberToken, rememberFailure, ownsConfigKey, pickConfigKey,
   readTokenCache, writeTokenCache, TOKEN_SAFETY_MS,
   // 指纹
-  decodeJwt, extractFingerprint, accountKeyOf, isApiKey,
+  decodeJwt, extractFingerprint, accountKeyOf, planKeyOf, isApiKey,
   // 快照与登录态
-  readSnapshot, readLastBackup, switchSnapshot, hasLastBackup,
+  readSnapshot, readLastBackup, switchSnapshot, hasLastBackup, hostSettingsForSwitch,
   atomicWrite, ensureDataDir, writeLastSwitch, readLastSwitch,
   // 快照管理
   listAccounts, captureSnapshot, loadSnapshot, accountMeta, setApiKey, getApiKey,

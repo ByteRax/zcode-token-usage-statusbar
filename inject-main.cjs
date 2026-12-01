@@ -3645,18 +3645,27 @@ let ahPendingSwitch = null;
 let ahRefreshing = false;
 let ahRefreshTimer = null;
 let ahRefreshGeneration = 0;
+let ahWork = null;
 let ahRefreshQueued = false;
 const ahKeyOps = new Set();
 let ahLastRefreshAt = 0;
 let ahMessage = "";
 
 function ahEnabled() { return !!(accountCore && accountQuota && readCfgCached().account_hub_enabled === true); }
+function ahSignal() {
+  if (!ahWork) ahWork = new AbortController();
+  return ahWork.signal;
+}
+function ahStopWork() {
+  if (ahWork) ahWork.abort();
+  ahWork = null;
+}
 function ahRefreshMinutes() {
   const n = Number(readCfgCached().account_hub_refresh_minutes);
   return n >= 1 && n <= 60 ? Math.round(n) : 3;
 }
 function isLocalWin(wc) {
-  return !!(wc && !wc.isDestroyed() && typeof isLocalHostPage === "function" && isLocalHostPage(wc));
+  return !!(wc && !wc.isDestroyed() && isMainWindowState(wc) && isLocalHostPage(wc));
 }
 function ahBroadcastFrame() {
   ahBroadcastCall("__zuAhFrame", ahFrame());
@@ -3680,13 +3689,16 @@ function ahFrame() {
   if (!ahEnabled()) return { enabled: false };
   let current = null;
   try { current = accountCore.currentAccount(); } catch (e) { }
+  const listed = accountCore.listAccounts();
+  const sources = listed.map((a) => ahSavedAccount(a.id));
+  const view = accountQuota.currentQuotaView(current?.accountKey, current?.planKey, sources);
   return {
     enabled: true,
     settings: { refreshMinutes: ahRefreshMinutes() },
     current: current ? { accountKey: current.accountKey, shortId: current.shortId, label: current.label, email: current.email, channelLabel: current.channelLabel, family: current.family } : null,
-    currentQuota: current ? accountQuota.getCachedQuota("current:" + current.accountKey, { force: true }) : null,
-    accounts: accountCore.listAccounts().map((a) => {
-      const { snapshot, apiKey } = ahSavedAccount(a.id);
+    currentQuota: view ? accountQuota.getCachedQuota(view.key, { force: true, sourceTag: view.sourceTag }) : null,
+    accounts: listed.map((a, i) => {
+      const { snapshot, apiKey } = sources[i];
       return Object.assign(a, { quota: accountQuota.getSavedQuota(a.id, snapshot, apiKey), hasApiKey: !!apiKey, needsKeyVerification: a.hasApiKey && !apiKey });
     }),
     refreshing: ahRefreshing,
@@ -3703,20 +3715,21 @@ function ahSavedAccount(id) {
   let snapshot = null;
   try { snapshot = accountCore.loadSnapshot(id); } catch (e) { }
   const fp = accountCore.extractFingerprint({ credentialsText: snapshot?.credentials });
-  return { id, snapshot, apiKey: accountCore.getApiKey(id, fp?.accountKey) };
+  return { id, snapshot, planKey: fp?.planKey, apiKey: accountCore.getApiKey(id, fp?.planKey) };
 }
 
 /** 自动刷新与普通手动刷新共用单飞。凭据改动期间可预约下一轮。 */
 async function ahRefresh({ retry = false, auto = false } = {}) {
   const generation = ahRefreshGeneration;
-  const active = () => ahEnabled() && generation === ahRefreshGeneration;
-  if (!active() || ahRefreshing) return false;
+  if (!ahEnabled() || ahRefreshing) return false;
+  const signal = ahSignal();
+  const active = () => !signal.aborted && ahEnabled() && generation === ahRefreshGeneration;
   ahRefreshing = true;
   try {
     ahBroadcastFrame();
     const accounts = accountCore.listAccounts().filter((a) => a.complete).map((a) => ahSavedAccount(a.id));
-    const results = await accountQuota.queryAccountQuotas(accounts, { force: true, retry, active });
-    const current = active() ? await accountQuota.getCurrentQuotaCached({ force: true, retry }) : null;
+    const results = await accountQuota.withSignal(signal, () => accountQuota.queryAccountQuotas(accounts, { force: true, retry, active }));
+    const current = active() ? await accountQuota.withSignal(signal, () => accountQuota.getCurrentQuotaCached({ force: true, retry, savedAccounts: accounts })) : null;
     if (active()) {
       ahLastRefreshAt = Date.now();
       const count = results.filter((r) => r.ok).length + (current?.ok ? 1 : 0);
@@ -3747,7 +3760,7 @@ function ahApplyAutoRefresh() {
   const generation = ++ahRefreshGeneration;
   if (ahRefreshTimer !== null) { clearTimeout(ahRefreshTimer); ahRefreshTimer = null; }
   ahRefreshQueued = false;
-  if (!ahEnabled()) return;
+  if (!ahEnabled()) { ahStopWork(); return; }
   let started = false;
   const start = () => {
     if (started || generation !== ahRefreshGeneration || !ahEnabled()) return;
@@ -3835,6 +3848,7 @@ function ahStartSwitch(mode, wc, requestId, id) {
   if (ahPendingSwitch || ahSwitchBlocked()) { respond({ ok: false, error: "已有切换或更新正在进行" }); return; }
   let snap, label;
   try {
+    accountCore.hostSettingsForSwitch();
     snap = mode === "rollback" ? accountCore.readLastBackup() : accountCore.loadSnapshot(id);
     if (!accountCore.extractFingerprint({ credentialsText: snap?.credentials })) throw new Error("无法确认目标账号，请重新登录后更新快照");
     label = mode === "rollback" ? "回滚到切换前的账号" : accountCore.accountMeta(id).label;
@@ -3920,9 +3934,10 @@ async function handleAccountHubRequest(req, wc) {
       const { snapshot, apiKey } = ahSavedAccount(id);
       const source = accountQuota.savedQuotaSource(id, snapshot, apiKey);
       if (!source) throw new Error("无法确认快照账号，请重新登录后更新");
-      const detail = await accountQuota.fetchDetailCached(id, source, { force: req.force === true, retry: true });
+      const signal = ahSignal();
+      const detail = await accountQuota.withSignal(signal, () => accountQuota.fetchDetailCached(id, source, { force: req.force === true, retry: true }));
       const latest = ahSavedAccount(id);
-      if (!ahEnabled() || accountQuota.savedQuotaSource(id, latest.snapshot, latest.apiKey)?.sourceTag !== source.sourceTag) {
+      if (signal.aborted || !ahEnabled() || accountQuota.savedQuotaSource(id, latest.snapshot, latest.apiKey)?.sourceTag !== source.sourceTag) {
         throw new Error("账号状态已更新，请重试");
       }
       respond({ ok: true, accountId: id, detail });
@@ -3970,31 +3985,32 @@ async function handleAccountHubKey(req, wc) {
     const label = accountCore.accountMeta(id).label || id;
     const snap = accountCore.loadSnapshot(id);
     const channel = accountCore.readChannel(accountCore.parseJsonText(snap.credentials));
-    const accountKey = accountCore.accountKeyOf(channel);
+    const planKey = accountCore.planKeyOf(channel);
+    const signal = ahSignal();
     const checkCurrent = () => {
-      if (!ahEnabled() || accountCore.loadSnapshot(id).credentials !== snap.credentials) throw new Error("账号状态已更新，请重试");
+      if (signal.aborted || !ahEnabled() || accountCore.loadSnapshot(id).credentials !== snap.credentials) throw new Error("账号状态已更新，请重试");
     };
     let message;
     if (req.action === "account-hub-apikey" && req.clear === true) {
       accountCore.setApiKey(id, "");
       message = "已清除「" + label + "」的补充 apiKey";
     } else {
-      if (!accountKey) throw new Error("无法确认快照账号，请重新登录后更新");
+      if (!planKey) throw new Error("无法确认套餐账号，请重新登录或检查账号关联");
       if (req.action === "account-hub-keyauto") {
-        const r = await accountQuota.resolveQueryCredential({ channel, force: true, retry: true });
+        const r = await accountQuota.withSignal(signal, () => accountQuota.resolveQueryCredential({ channel, force: true, retry: true }));
         if (!r.ok) throw new Error(r.error);
         checkCurrent();
         message = "已获取「" + label + "」的查询凭据，有效至 " + ahClock(r.expiresAt);
       } else if (req.action === "account-hub-keycreate") {
-        const minted = await accountQuota.discoverProjectToken(channel, { createKey: true });
+        const minted = await accountQuota.withSignal(signal, () => accountQuota.discoverProjectToken(channel, { createKey: true }));
         checkCurrent();
-        accountCore.rememberToken(accountKey, channel, minted);
+        accountCore.rememberToken(planKey, channel, minted);
         message = "已为「" + label + "」签发查询凭据，有效至 " + ahClock(minted.expiresAt);
       } else {
         const key = String(req.key || "").trim();
-        await accountQuota.verifyManualKey(channel, key);
+        await accountQuota.withSignal(signal, () => accountQuota.verifyManualKey(channel, key));
         checkCurrent();
-        accountCore.setApiKey(id, key, accountKey);
+        accountCore.setApiKey(id, key, planKey);
         message = "已为「" + label + "」验证归属并保存 apiKey";
       }
     }
@@ -5180,9 +5196,10 @@ if (typeof module === "object" && module && module.exports) {
 
 LOG("injected v15 (dom-ready inject + snapshot warm-push after injection, auto remote targets + per-sid multi-server routing, per-pane wants array, resident query mode with idle shutdown + first-window warm-up, renderer bridge probe, answer_rate_line config write, plugin request polling, quota entitlement client, git status chip, diag config switch + default 5s hot tick, plugin request/response protocol with per-request result delivery and quota source feedback, git refresh busy lifecycle)");
 
-app.on("quit", (_event, exitCode) => {
-  ahApplyPendingSwitch(exitCode);
+function disposePluginOnQuit() {
+  if (shuttingDown) return;
   if (ahRefreshTimer !== null) clearTimeout(ahRefreshTimer);
+  ahStopWork();
   shuttingDown = true;
   mobileDiscovery++;
   mobileTarget = null;
@@ -5200,4 +5217,12 @@ app.on("quit", (_event, exitCode) => {
   clearTimeout(gitWatchTimer);   // v433：git watch 链与其它监听器同款归属清理（进程将退，防御性对称）
   for (const list of gitWatchers.values()) for (const w of list) { try { w.close(); } catch (e) { } }
   gitWatchers.clear();
+}
+app.on("before-quit", () => {
+  // 账号切换的第一拍可能被宿主取消。它的清理随最终退出执行。
+  if (!ahPendingSwitch?.armed) disposePluginOnQuit();
+});
+app.on("quit", (_event, exitCode) => {
+  ahApplyPendingSwitch(exitCode);
+  disposePluginOnQuit();
 });

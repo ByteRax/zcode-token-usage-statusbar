@@ -2962,6 +2962,7 @@
     }
     var previousPanelFocus = null;
     function closeSettings(restoreFocus) {
+      if (typeof zuAccountHubSecStop === "function") zuAccountHubSecStop();
       if (typeof epTest !== "undefined" && epTest && epTest.id && typeof epTestStop === "function") epTestStop(L("测试已取消。", "Test cancelled."));
       panel.classList.remove("open");
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序随面板重开按当下状态重排（09 分片；typeof 守卫兼容切片沙箱） */

@@ -53,7 +53,7 @@ function zuAccountHubSectionHtml(open) {
 
 /* ---------- 分区运行态 ---------- */
 var zuAh = {
-  sec: false, unsub: null,
+  sec: false, unsub: null, timers: [],
   addOpen: false, extOpenId: "",
   notice: "", noticeAt: 0, noticeOk: true,
   confirmUseId: "", confirmUseAt: 0, confirmDelId: "", confirmDelAt: 0, confirmRollAt: 0,
@@ -75,6 +75,7 @@ function zuAhApplyFrame(frame) {
 
 /** 进分区：拉一次状态 + 订阅帧；离分区退订（activateSettingsSec 调用） */
 function zuAccountHubSecActive() {
+  if (zuAh.sec || !panel.classList.contains("open") || mobileMode) return;
   zuAh.sec = true;
   if (!zuAh.unsub && typeof window !== "undefined" && typeof window.__zuAhSubscribe === "function") {
     zuAh.unsub = window.__zuAhSubscribe(function (frame) { if (zuAh.sec) { try { zuAhRender(true); } catch (e) { } } });
@@ -86,9 +87,22 @@ function zuAccountHubSecActive() {
 }
 function zuAccountHubSecStop() {
   zuAh.sec = false;
+  zuAh.timers.forEach(clearTimeout);
+  zuAh.timers.length = 0;
+  zuAh.confirmRollAt = zuAh.confirmUseAt = zuAh.confirmDelAt = 0;
+  var keyInput = panel.querySelector(".zu-ah-key-input");
+  if (keyInput) keyInput.value = "";
   if (zuAh.unsub) { try { zuAh.unsub(); } catch (e) { } zuAh.unsub = null; }
 }
 
+function zuAhDelay(fn, delay) {
+  var timer = setTimeout(function () {
+    var index = zuAh.timers.indexOf(timer);
+    if (index >= 0) zuAh.timers.splice(index, 1);
+    if (zuAh.sec) fn();
+  }, delay);
+  zuAh.timers.push(timer);
+}
 /* ---------- 主渲染（签名幂等；帧到达与操作回执都走这里） ---------- */
 function zuAhRender(preserveInputs) {
   var f = zuAhFrame();
@@ -113,10 +127,12 @@ function zuAhRender(preserveInputs) {
       status.textContent = bits.join(" · ");
     }
   }
-  if (!enabled) return;
-
   var body = panel.querySelector(".zu-ah-body");
   if (!body) return;
+  if (!enabled) { body.innerHTML = ""; return; }
+
+  var inputSelector = ".zu-ah-addname, .zu-ah-ren-input, .zu-ah-key-input";
+  if (preserveInputs && body.contains(document.activeElement) && document.activeElement.matches(inputSelector)) return;
 
   var listHtml = "";
   // ---- 操作行：刷新全部额度 / 回滚上次切换 / ＋ 添加账号 ----
@@ -178,9 +194,7 @@ function zuAhRender(preserveInputs) {
 
   if (zuAh.notice && Date.now() - zuAh.noticeAt < 8000) {
     listHtml += '<div class="zu-ah-note zu-ah-notice' + (zuAh.noticeOk ? "" : " zu-ah-red") + '" role="status">' + zuAhEsc(zuAh.notice) + "</div>";
-    setTimeout(zuAhNoticeTick, 8100 - (Date.now() - zuAh.noticeAt));
   } else if (f && f.message) listHtml += '<div class="zu-ah-note">' + zuAhEsc(f.message) + "</div>";
-  var inputSelector = ".zu-ah-addname, .zu-ah-ren-input, .zu-ah-key-input";
   var drafts = preserveInputs ? Array.from(body.querySelectorAll(inputSelector)).map(function (input) {
     return { kind: input.className, account: input.getAttribute("data-account"), changed: input.value !== input.defaultValue,
       value: input.value, focused: document.activeElement === input, start: input.selectionStart, end: input.selectionEnd };
@@ -203,7 +217,10 @@ function zuAhRender(preserveInputs) {
 /* 操作结果提示（apiKey 保存/清除等）：只摘过期节点，不整体重绘（保住正在输入的备注名） */
 function zuAhNotice(text, okFlag) {
   zuAh.notice = text || ""; zuAh.noticeAt = Date.now(); zuAh.noticeOk = okFlag !== false;
-  if (zuAh.sec) { try { zuAhRender(true); } catch (e) { } }
+  if (zuAh.sec) {
+    try { zuAhRender(true); } catch (e) { }
+    zuAhDelay(zuAhNoticeTick, 8100);
+  }
 }
 function zuAhNoticeTick() {
   if (zuAh.notice && Date.now() - zuAh.noticeAt < 8000) return;
@@ -245,7 +262,7 @@ function zuAccountHubClick(e) {
     // 🔑：展开该账号的 ▼ 区并直接聚焦 apiKey 输入（胶囊面板里同一个按钮打开的是「查询凭据」页）
     zuAh.extOpenId = btn.getAttribute("data-id") || "";
     zuAhRender();
-    setTimeout(function () { var ki = panel.querySelector(".zu-ah-key-input"); if (ki) { ki.focus(); ki.scrollIntoView({ block: "nearest" }); } }, 30);
+    zuAhDelay(function () { var ki = panel.querySelector(".zu-ah-key-input"); if (ki) { ki.focus(); ki.scrollIntoView({ block: "nearest" }); } }, 30);
     return true;
   }
   if (btn.classList.contains("zu-ah-refresh")) {
@@ -263,7 +280,7 @@ function zuAccountHubClick(e) {
     } else {
       zuAh.confirmRollAt = nowR;
       zuAhRender();
-      setTimeout(function () { if (zuAh.sec) { try { zuAhRender(); } catch (eR2) { } } }, 3100);
+      zuAhDelay(function () { if (zuAh.sec) { try { zuAhRender(true); } catch (eR2) { } } }, 3100);
     }
     return true;
   }
@@ -276,7 +293,7 @@ function zuAccountHubClick(e) {
     } else {
       zuAh.confirmUseId = useId; zuAh.confirmUseAt = nowU;
       zuAhRender();
-      setTimeout(function () { if (zuAh.sec) { try { zuAhRender(); } catch (eU) { } } }, 3100);
+      zuAhDelay(function () { if (zuAh.sec) { try { zuAhRender(true); } catch (eU) { } } }, 3100);
     }
     return true;
   }
@@ -287,12 +304,12 @@ function zuAccountHubClick(e) {
       zuAh.confirmDelId = "";
       pluginRequest("account-hub-delete", { id: delId }, function (result) {
         if (result && result.frame) zuAhApplyFrame(result.frame);
-        if (zuAh.sec) { try { zuAhRender(); } catch (eDl) { } }
+        if (zuAh.sec) { try { zuAhRender(true); } catch (eDl) { } }
       });
     } else {
       zuAh.confirmDelId = delId; zuAh.confirmDelAt = nowD;
       zuAhRender();
-      setTimeout(function () { if (zuAh.sec) { try { zuAhRender(); } catch (eD) { } } }, 3100);
+      zuAhDelay(function () { if (zuAh.sec) { try { zuAhRender(true); } catch (eD) { } } }, 3100);
     }
     return true;
   }
@@ -309,7 +326,7 @@ function zuAccountHubClick(e) {
       pluginRequest("account-hub-rename", { id: renId, label: renInput.value }, function (result) {
         zuAhNotice(result && result.ok ? L("备注名已保存", "Name saved") : ((result && result.error) || L("保存失败", "Save failed")), !!(result && result.ok));
         if (result && result.frame) zuAhApplyFrame(result.frame);
-        if (zuAh.sec) { try { zuAhRender(); } catch (eRn) { } }
+        if (zuAh.sec) { try { zuAhRender(true); } catch (eRn) { } }
       });
     }
     return true;
@@ -336,7 +353,7 @@ function zuAccountHubClick(e) {
     pluginRequest("account-hub-apikey", { id: btn.getAttribute("data-id") || zuAh.extOpenId, clear: true }, function (result) {
       zuAhNotice(result && result.ok ? (result.message || L("apiKey 已清除", "apiKey cleared")) : ((result && result.error) || L("清除失败", "Clear failed")), !!(result && result.ok));
       if (result && result.frame) zuAhApplyFrame(result.frame);
-      if (zuAh.sec) { try { zuAhRender(); } catch (eKc) { } }
+      if (zuAh.sec) { try { zuAhRender(true); } catch (eKc) { } }
     });
     return true;
   }
@@ -345,7 +362,7 @@ function zuAccountHubClick(e) {
     zuAhRender();
     if (zuAh.addOpen) {
       var nameInput = panel.querySelector(".zu-ah-addname");
-      if (nameInput) setTimeout(function () { try { nameInput.focus(); } catch (eF) { } }, 30);
+      if (nameInput) zuAhDelay(function () { try { nameInput.focus(); } catch (eF) { } }, 30);
     }
     return true;
   }
@@ -367,9 +384,8 @@ function zuAccountHubClick(e) {
 }
 
 /** 胶囊轻面板「在设置中管理」入口：打开设置面板并落到本分区 */
-function zuAhRegisterSettingsEntry() {
-  if (typeof window === "undefined") return;
-  window.__zuAhOpenSettings = function () {
+function zuAhOpenCurrentSettings() {
+  if (instanceDisposed) return;
     try {
       if (!panel.classList.contains("open")) {
         previousPanelFocus = document.activeElement;
@@ -382,6 +398,11 @@ function zuAhRegisterSettingsEntry() {
       }
       activateSettingsSec("accountHub");
     } catch (e) { }
-  };
 }
-zuAhRegisterSettingsEntry();
+function zuAhSettingsDispose() {
+  zuAccountHubSecStop();
+  if (typeof zuAhSettingsEntrypoints === "undefined") return;
+  var index = zuAhSettingsEntrypoints.indexOf(zuAhOpenCurrentSettings);
+  if (index >= 0) zuAhSettingsEntrypoints.splice(index, 1);
+}
+if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsEntrypoints.push(zuAhOpenCurrentSettings);

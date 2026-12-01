@@ -2,12 +2,25 @@
  *
  * 主进程广播账号列表，详情和凭据操作按发起请求回包。
  * 胶囊与设置页共用展示函数及 window 上的账号状态。
- * 热重载语义：本分片是外层全局单例（__zuAhCapsuleBooted 防重入），overlay 热重载不重建胶囊——
- * 上一代闭包的 store/挂载对账继续工作（主进程帧仍进旧 store），胶囊改动冷重启后才生效；
- * 设置页分区是实例级，热重载即换新。 */
+ * 热重载只交接状态帧，本代拥有界面和监听。 */
+var zuAhDispose = null, zuAhSettingsEntrypoints = [];
 (function () {
-  if (window.__zuAhCapsuleBooted) return;   // 防重入（overlay 热重载同代只挂一份；跨代由 00 分片启动自清兜底）
-  window.__zuAhCapsuleBooted = true;
+  if ((typeof mobileMode !== "undefined" && mobileMode) || window.__zuAhCapsuleBooted) return;
+  var previousFrame = window.__zuAhStore && window.__zuAhStore.frame;
+  var ahTimers = new Set();
+  function ahDelay(run, ms) {
+    var timer = setTimeout(function () { ahTimers.delete(timer); run(); }, ms);
+    ahTimers.add(timer);
+    return timer;
+  }
+  function ahClearDelay(timer) {
+    clearTimeout(timer);
+    ahTimers.delete(timer);
+  }
+  window.__zuAhOpenSettings = function () {
+    var open = zuAhSettingsEntrypoints[zuAhSettingsEntrypoints.length - 1];
+    if (open) open();
+  };
 
   var ahEsc = function (s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
@@ -23,9 +36,12 @@
     for (var i = 0; i < ahStore.subs.length; i++) { try { ahStore.subs[i](frame); } catch (e) { } }
     if (frame.enabled !== true) {
       if (ahLoopTimer !== null) clearInterval(ahLoopTimer);
-      if (mountTimer !== null) clearTimeout(mountTimer);
+      if (mountTimer !== null) ahClearDelay(mountTimer);
       ahLoopTimer = mountTimer = null;
-      if (pnl) { pnl.detailLoading = false; pnl.detailSeq++; pnl.keyBusy = false; pnl.keySeq++; }
+      ahTimers.forEach(ahClearDelay);
+      if (pnl) { pnl.detailLoading = false; pnl.detailSeq++; pnl.detail = null; pnl.keyBusy = false; pnl.keySeq++; }
+      if (el && el.key) el.key.innerHTML = "";
+      if (el && el.detail) el.detail.innerHTML = "";
       ahSetMounted(false);
     } else { ensureAhLoop(); scheduleMount(); }
   };
@@ -601,8 +617,11 @@
   var ahStyleParent = document.head || document.documentElement || document.body || null;
   if (ahStyleParent && typeof ahStyleParent.appendChild === "function") ahStyleParent.appendChild(ahStyle);   // 沙箱缺件时不注入（真实浏览器必有）
 
-  var chip = document.createElement("div");
+  var chip = document.createElement("button");
+  chip.type = "button";
   chip.id = "zu-ah-chip";
+  chip.setAttribute("aria-controls", "zu-ah-panel");
+  chip.setAttribute("aria-expanded", "false");
   chip.title = "账号管家（zusage）· 点击展开";
   chip.style.display = "none";   // 首帧到达前不显示
   chip.innerHTML = '<span class="zu-ah-dot"></span><span class="zu-ah-name">…</span>' +
@@ -614,6 +633,7 @@
   var panelEl = document.createElement("div");
   panelEl.id = "zu-ah-panel";
   panelEl.setAttribute("role", "dialog");
+  panelEl.tabIndex = -1;
   panelEl.setAttribute("aria-label", "账号管家");
   panelEl.innerHTML = '<div class="zu-ahp-head"><span class="zu-ahp-title">账号管家</span><span class="zu-ahp-sub"></span>' +
     '<button type="button" class="zu-ahp-back zu-ah-hide">← 返回</button><button type="button" class="zu-ahp-drefresh zu-ah-hide" title="重新拉取详情">↻</button></div>' +
@@ -779,7 +799,7 @@
   function openKey(id) {
     pnl.keyId = id; pnl.keySeq++; pnl.keyBusy = false; pnl.keyMsg = ""; pnl.createConfirmAt = 0;
     showView("key");
-    setTimeout(function () { var i = el.key.querySelector(".zu-ahp-keyinput"); if (i && pnl.view === "key") i.focus(); }, 30);
+    ahDelay(function () { var i = el.key.querySelector(".zu-ahp-keyinput"); if (i && pnl.view === "key") i.focus(); }, 30);
   }
   function onKeyResult(res) {
     if (!pnl.keyBusy) return;
@@ -833,8 +853,8 @@
   }
   function notice(text) {
     pnl.notice = text; pnl.noticeAt = Date.now();
-    if (pnl.noticeTimer) clearTimeout(pnl.noticeTimer);
-    pnl.noticeTimer = setTimeout(function () { pnl.noticeTimer = null; if (panelEl.classList.contains("open")) renderMsg(); }, 8100);   // 到点自行重绘，别让过期提示挂着
+    if (pnl.noticeTimer) ahClearDelay(pnl.noticeTimer);
+    pnl.noticeTimer = ahDelay(function () { pnl.noticeTimer = null; if (panelEl.classList.contains("open")) renderMsg(); }, 8100);   // 到点自行重绘，别让过期提示挂着
     renderMsg();
   }
   function showView(view) {
@@ -847,7 +867,7 @@
     if (view === "list") renderList(); else if (view === "detail") renderDetail(); else renderKey();
     positionPanel();
   }
-  function backToList() { pnl.detailLoading = false; pnl.detailSeq++; showView("list"); }
+  function backToList() { el.key.innerHTML = ""; pnl.keyId = ""; pnl.keySeq++; pnl.keyBusy = false; pnl.detailLoading = false; pnl.detailSeq++; showView("list"); }
 
   /* ---------- 挂载对账（600ms；排 .zu-rc-root 与 #zas-chip 之后，React 清节点兜回） ---------- */
   var ahMounted = false;
@@ -915,7 +935,7 @@
   var mountTimer = null;
   function scheduleMount() {
     if (mountTimer) return;
-    mountTimer = setTimeout(function () { mountTimer = null; ahMount(); }, 0);
+    mountTimer = ahDelay(function () { mountTimer = null; ahMount(); }, 0);
   }
   var ahLoopTimer = null;
   function ensureAhLoop() {   // 600ms 对账只在启用后起（React 清节点兜回）；未启用零计时器
@@ -923,22 +943,30 @@
     ahLoopTimer = setInterval(ahMount, 600);
   }
 
-  function togglePanel(force) {
+  function togglePanel(force, restoreFocus) {
     var open = force !== undefined ? force : !panelEl.classList.contains("open");
     if (open && (!frame() || frame().enabled === false)) return;
     panelEl.classList.toggle("open", open);
+    chip.setAttribute("aria-expanded", open ? "true" : "false");
     chip.querySelector(".zu-ah-chev").textContent = open ? "▼" : "▲";
     if (open) ensureGlobalListeners(); else releaseGlobalListeners();
     if (open) {
       pnl.notice = "";
-      showView("list");   // 原版同款：每次展开都回列表
+      showView("list");
+      if (typeof panelEl.focus === "function") panelEl.focus({ preventScroll: true });
+    } else {
+      el.key.innerHTML = "";
+      pnl.keyId = "";
+      pnl.keySeq++;
+      pnl.keyBusy = false;
+      if (restoreFocus && typeof chip.focus === "function") chip.focus({ preventScroll: true });
     }
   }
 
   chip.addEventListener("click", function (e) {
     e.preventDefault();
     e.stopPropagation();
-    togglePanel();
+    togglePanel(undefined, true);
   });
   /* 点外面收起：按 composedPath 判定（路径在派发时定格）。按钮处理器会重绘视图内容，被摘掉的节点
    * 再用 contains(target) 判就是 false——详情/返回/切换点完立刻被当成「点在外面」收起，就是这个坑。 */
@@ -956,8 +984,11 @@
       if (panelEl.classList.contains("open") && !ahClickInsidePanel(ev)) togglePanel(false);
     };
     ahDoc.key = function (ev) {
-      if (ev.key !== "Escape" || !panelEl.classList.contains("open")) return;
-      if (pnl.view !== "list") backToList(); else togglePanel(false);
+      if (ev.key !== "Escape" || ev.isComposing || ev.defaultPrevented || !panelEl.classList.contains("open") || !ahClickInsidePanel(ev)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (pnl.view !== "list") { backToList(); panelEl.focus({ preventScroll: true }); }
+      else togglePanel(false, true);
     };
     document.addEventListener("click", ahDoc.click);
     document.addEventListener("keydown", ahDoc.key, true);
@@ -983,6 +1014,20 @@
       renderHead(); renderMsg();
     }
   });
+  zuAhDispose = function () {
+    if (ahLoopTimer !== null) clearInterval(ahLoopTimer);
+    ahTimers.forEach(ahClearDelay);
+    releaseGlobalListeners();
+    [ahStyle, chip, panelEl].forEach(function (node) { if (node.parentNode) node.parentNode.removeChild(node); });
+    ahStore.subs.length = 0;
+    pnl.detailLoading = false; pnl.detailSeq++; pnl.keyBusy = false; pnl.keySeq++;
+    delete window.__zuAhSubscribe;
+    delete window.__zuAhFrame;
+    delete window.__zuAhHelpers;
+    delete window.__zuAhDetail;
+    delete window.__zuAhOpenSettings;
+  };
+  if (previousFrame) window.__zuAhFrame(previousFrame);
   /* 启动即拉一次状态帧（主进程泵 dom-ready 后取走排队请求；回执就是帧本身）。
    * 不落定时器：全量测试断言未启用时零残留计时器；请求排在 __zusagePluginRequests 里不丢。 */
   try {
@@ -997,13 +1042,13 @@
     var btn = e.target.closest && e.target.closest("button");
     if (!btn || btn.disabled) return;
     var cls = btn.classList;
-    if (cls.contains("zu-ahp-close")) { togglePanel(false); return; }
+    if (cls.contains("zu-ahp-close")) { togglePanel(false, true); return; }
     if (cls.contains("zu-ahp-back")) { backToList(); return; }
     if (cls.contains("zu-ahp-drefresh") || cls.contains("zu-ahp-dretry")) { requestDetail(pnl.detailId, true); return; }
     if (cls.contains("zu-ahp-refresh")) {
       btn.disabled = true;
       notice("正在刷新各账号额度（联网）…");
-      setTimeout(function () { btn.disabled = false; }, 3000);
+      ahDelay(function () { btn.disabled = false; }, 3000);
       ahRequest("account-hub-refresh", { force: true, retry: true }, function () { btn.disabled = false; });
       return;
     }
@@ -1011,7 +1056,7 @@
       if (Date.now() - pnl.rollConfirmAt >= 3000) {   // 行内二次确认：回滚会重启 ZCode
         pnl.rollConfirmAt = Date.now();
         btn.textContent = "确认回滚?"; btn.classList.add("zu-ah-confirm");
-        setTimeout(function () {
+        ahDelay(function () {
           if (Date.now() - pnl.rollConfirmAt < 3000 || pnl.view !== "list") return;
           btn.textContent = "回滚"; btn.classList.remove("zu-ah-confirm");
         }, 3100);
@@ -1034,7 +1079,7 @@
       if (pnl.confirmId !== id || Date.now() - pnl.confirmAt >= 3000) {   // 行内二次确认：切换会重启 ZCode
         pnl.confirmId = id; pnl.confirmAt = Date.now();
         renderList();
-        setTimeout(function () { if (pnl.view === "list" && panelEl.classList.contains("open")) renderList(); }, 3100);
+        ahDelay(function () { if (pnl.view === "list" && panelEl.classList.contains("open")) renderList(); }, 3100);
         return;
       }
       pnl.confirmId = "";
@@ -1049,7 +1094,7 @@
       if (Date.now() - pnl.createConfirmAt >= 3000) {   // 行内二次确认：对账号的写操作（POST api_keys）
         pnl.createConfirmAt = Date.now();
         renderKey();
-        setTimeout(function () { if (pnl.view === "key" && Date.now() - pnl.createConfirmAt >= 3000) renderKey(); }, 3100);
+        ahDelay(function () { if (pnl.view === "key" && Date.now() - pnl.createConfirmAt >= 3000) renderKey(); }, 3100);
         return;
       }
       pnl.createConfirmAt = 0;
