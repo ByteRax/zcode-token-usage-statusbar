@@ -87,6 +87,7 @@
         try { syncQuotaSources(); } catch (eSecSrc) { try { window.__zusageDiag.quotaSrcErr = String((eSecSrc && eSecSrc.stack) || eSecSrc); } catch (_) { } }
         if (typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
       }
+      if (cur === "enhance-provider" && typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v521：进入分区刷新会话上下文卡与授权状态行（30s 节流查询）
     }
     function canStartEnhanceTest() {
       return !(typeof mobileMode !== "undefined" && mobileMode) && state.enhanceEnabled !== false && !state.enhancePending;
@@ -100,11 +101,105 @@
       }
       var run = panel.querySelector(".zu-ep-test-run");
       if (run) run.disabled = !canStartEnhanceTest() || !!(typeof epTest !== "undefined" && epTest && epTest.id);
+      if (typeof syncEnhanceCtx === "function") syncEnhanceCtx();
+    }
+    /* ---------- v521 会话上下文设置卡（issue #553；specs/prompt-enhance.md「会话上下文」） ----------
+     * 待保存/回滚与主开关同款：改控件即进 pending（锁控件+广播），enhance-context-save 确认后清 pending，
+     * 失败/超时回最近确认值。旧主进程无 enhanceContext 视图或能力不足 → 整卡禁用（视为关闭，不发请求）；
+     * 主增强开关关闭时整卡 disabled 但保留值。跨切片引用一律 typeof 守卫（enhanceCtx* 在 11 分片）。 */
+    var ZU_EC_TURN_OPTS = [1, 3, 5, 10], ZU_EC_CHAR_OPTS = [4000, 8000, 12000, 20000];
+    function ecView() { var u = state.pluginUpdate; return u && u.enhanceContext; }
+    function ecUsable() { var c = ecView(); return !!(c && c.capability === 1 && c.readable); }
+    function ecConfirmedValues() {
+      var pending = state.enhanceCtxPending;
+      if (pending) return pending.values;
+      var c = ecView();
+      return { enabled: !!(c && c.enabled === true), turns: (c && c.turns) || 3, maxChars: (c && c.maxChars) || 12000, allowFallback: !!(c && c.allowFallback) };
+    }
+    function syncEnhanceCtx() {
+      var box = panel.querySelector(".zu-ec-toggle");
+      if (!box) return;
+      var c = ecView(), usable = ecUsable(), pending = state.enhanceCtxPending || null;
+      var readOnly = (typeof mobileMode !== "undefined" && mobileMode) || !!state.enhancePending;
+      var enabledNow = pending ? !!pending.values.enabled : !!(c && c.enabled === true);
+      var mainOff = state.enhanceEnabled === false;
+      box.checked = !readOnly && enabledNow;
+      box.disabled = readOnly || !!pending || !usable || mainOff;
+      var body = panel.querySelector(".zu-ec-body");
+      if (body) body.hidden = !enabledNow;
+      var lock = !usable || !!pending || mainOff;
+      var vals = pending ? pending.values : c;
+      var turns = panel.querySelector(".zu-ec-turns"), chars = panel.querySelector(".zu-ec-chars"), fb = panel.querySelector(".zu-ec-fallback");
+      if (turns) { turns.value = String((vals && vals.turns) || 3); turns.disabled = lock; }
+      if (chars) { chars.value = String((vals && vals.maxChars) || 12000); chars.disabled = lock; }
+      if (fb) { fb.checked = !!(vals && vals.allowFallback); fb.disabled = lock; }
+      var manage = panel.querySelector(".zu-ec-grant-manage");
+      if (manage) manage.disabled = lock || !enabledNow;
+      var st = panel.querySelector(".zu-ec-status");
+      if (st) {
+        st.textContent = !c ? L("上下文增强需更新主进程后可用；当前仅增强草稿。", "Context enhancement needs an updated main process; drafts only for now.")
+          : c.capability !== 1 ? L("上下文增强需更新或重启后可用。", "Context enhancement requires an update or restart.")
+          : !c.readable ? L("上下文配置不可读，已按关闭处理；请检查运行目录权限。", "Context settings are unreadable and treated as off; check runtime directory permissions.")
+          : mainOff ? L("增强提示词按钮已关闭，上下文设置保留。", "The prompt enhance button is off; context settings are retained.")
+          : "";
+      }
+      var gs = panel.querySelector(".zu-ec-grant-state");
+      if (gs && enabledNow && usable) {   // 授权状态行（enhanceCtx* 在 11 分片，跨切片 typeof 守卫）
+        if (pending) gs.textContent = L("保存结果待确认…", "Awaiting save confirmation…");
+        else if (typeof enhanceCtxAuthInfo === "function") {
+          /* 设置面板 DOM 开机即整份构建（分区只是 hidden 切换），不能靠元素存在判断「可见」：只有面板打开且
+           * 停在「提示词增强」分区时才允许按 30s 节流发 enhance-context-targets（纯 IPC）——面板关着时的
+           * syncUpdate 只读缓存，不产生空闲轮询（矩阵 E04；先例：update 分区的 visible 判定） */
+          var shown = false;
+          try { shown = !!(panel.classList && panel.classList.contains("open")) && (typeof activeSettingsSec !== "function" || activeSettingsSec() === "enhance-provider"); } catch (eEcShown) { shown = false; }
+          var auth = enhanceCtxAuthInfo(shown);
+          gs.textContent = auth ? (auth.authorized ? L("已授权 · ", "Authorized · ") + (auth.label || L("当前增强目标", "current target")) : L("未授权", "Not authorized")) : (shown ? L("授权状态确认中…", "Checking consent…") : "");
+        }
+      }
+    }
+    function ecSaveRequest(values) {
+      if (state.enhanceCtxPending) { syncEnhanceCtx(); return; }   // 待保存期间不接受第二次变更（主开关同款）
+      var pending = state.enhanceCtxPending = { values: values, timer: 0, id: "" };
+      function syncAll() {
+        if (!inactive()) syncEnhanceCtx();
+        try { instances.forEach(function (inst) { if (inst.syncUpdate) inst.syncUpdate(); }); } catch (eEcSync) { }
+      }
+      function finish(result) {
+        if (stale() || state.enhanceCtxPending !== pending) return;
+        if (pending.timer) { clearTimeout(pending.timer); pending.timer = 0; }
+        forgetPluginRequest(pending.id);
+        state.enhanceCtxPending = null;
+        if (result && result.ok === true && result.context && state.pluginUpdate) state.pluginUpdate.enhanceContext = result.context;   // 广播前的本地即时同步（幂等）
+        syncAll();
+        if (!inactive()) showSettingsFeedback(!(result && result.ok === true), false);
+      }
+      pending.timer = setTimeout(finish, 20000);   // 主进程配置写入上限 15s，另留投递时间
+      pending.timer.unref?.();
+      pending.id = pluginRequest("enhance-context-save", { policy: values }, finish);
+      syncAll();
+    }
+    function ecChange(values) {
+      if ((typeof mobileMode !== "undefined" && mobileMode) || state.enhanceCtxPending || !ecUsable()) { syncEnhanceCtx(); return; }
+      ecSaveRequest(values);
+    }
+    function ecToggleChanged(box) {
+      var v = ecConfirmedValues();
+      v.enabled = !!box.checked;
+      ecChange(v);
+    }
+    function ecValueChanged() {
+      var v = ecConfirmedValues();
+      var t = panel.querySelector(".zu-ec-turns"), m = panel.querySelector(".zu-ec-chars"), f = panel.querySelector(".zu-ec-fallback");
+      if (t && ZU_EC_TURN_OPTS.indexOf(parseInt(t.value, 10)) >= 0) v.turns = parseInt(t.value, 10);
+      if (m && ZU_EC_CHAR_OPTS.indexOf(parseInt(m.value, 10)) >= 0) v.maxChars = parseInt(m.value, 10);
+      if (f) v.allowFallback = !!f.checked;
+      ecChange(v);
     }
     function syncUpdate() {
       var u = state.pluginUpdate;
       syncEnhanceControls();
       if (typeof epReconcile === "function") epReconcile(u && u.enhanceProvider);
+      if (typeof enhanceCtxTick === "function") enhanceCtxTick();   // v521：策略代际变化时取消在途上下文请求（revoked/changed）
       if (typeof epTest !== "undefined" && epTest && typeof epTestSignature === "function" && epTest.signature && epTest.signature !== epTestSignature()) {
         if (epTest.id) epTestStop(L("配置已变化，请重新测试。", "Settings changed; test again."));
         else if (epTest.result) { epTest.status = L("上次测试结果（配置已变化）", "Previous test result (settings changed)"); epTestRender(); }
@@ -1888,7 +1983,7 @@
       var signature = epTestSignature(), generation = ++epTest.generation, started = Date.now(), id = "";
       epTest.result = ""; epTest.testedDraft = "";
       epTest.status = L("正在增强…", "Enhancing…"); epTest.signature = signature;
-      id = pluginRequest(useDraftForm ? "prompt-enhance-v2" : "prompt-enhance", useDraftForm ? { revision: ep.revision, text: draft, form: { source: form.source, providerId: form.providerId, baseUrl: form.baseUrl, protocol: form.protocol, model: form.model }, formApiKey: form.source === "manual" && key ? key : undefined } : { providerId: sel.providerId, modelId: sel.modelId, text: draft }, function (res) {
+      id = pluginRequest(useDraftForm ? "prompt-enhance-v2" : "prompt-enhance", useDraftForm ? { revision: ep.revision, text: draft, source: "test", form: { source: form.source, providerId: form.providerId, baseUrl: form.baseUrl, protocol: form.protocol, model: form.model }, formApiKey: form.source === "manual" && key ? key : undefined } : { providerId: sel.providerId, modelId: sel.modelId, text: draft, source: "test" }, function (res) {
         if (!epTest || epTest.id !== id || epTest.generation !== generation || inactive()) return;
         var formChanged = useDraftForm && JSON.stringify(epForm()) !== JSON.stringify(form);
         if (signature !== epTestSignature() || formChanged || draft !== epTest.draft) { epTestStop(L("配置或草稿已变化，请重新测试。", "Settings or draft changed; test again.")); return; }
@@ -2253,6 +2348,7 @@
       if (typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
       if (typeof epReconcile === "function") epReconcile(state.pluginUpdate && state.pluginUpdate.enhanceProvider);
       if (typeof epSyncDirtyStatus === "function") epSyncDirtyStatus();
+      if (typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v521：会话上下文卡回填（广播/他窗同步后即时收敛）
       if (typeof zuRotatorSyncPanel === "function") zuRotatorSyncPanel(panel);
       if (typeof zuRcSettingsSync === "function") zuRcSettingsSync(panel);   // v500：资源中心分区回填（跨窗同步 / 预设切换后即时生效）
       syncUpdate();
@@ -2373,6 +2469,11 @@
       if (testButton) {
         if (testButton.classList.contains("zu-ep-test-run")) epTestStart();
         else if (testButton.classList.contains("zu-ep-test-cancel")) epTestStop(L("测试已取消。", "Test cancelled."));
+        return;
+      }
+      var ecManage = e.target.closest && e.target.closest(".zu-ec-grant-manage");
+      if (ecManage) {
+        if (!ecManage.disabled && typeof enhanceCtxManageOpen === "function") enhanceCtxManageOpen();   // v521：授权对话框管理模式（逐目标授权/撤销 + 撤销全部）
         return;
       }
       var epCard = e.target.closest && e.target.closest(".zu-ep-host-card");
@@ -2736,6 +2837,9 @@
       if (typeof zuRcSettingsChange === "function" && e.target && e.target.closest && e.target.closest(".zu-rc") && zuRcSettingsChange(e.target)) return;   // v500：资源中心设置分区
       var t2 = e.target;
       if (t2.classList && t2.classList.contains("zu-ep-test-draft")) return;
+      /* v521 会话上下文卡：控件变更即时保存（pending → 确认/回滚，主开关同款） */
+      if (t2.classList && t2.classList.contains("zu-ec-toggle")) { ecToggleChanged(t2); return; }
+      if (t2.classList && (t2.classList.contains("zu-ec-turns") || t2.classList.contains("zu-ec-chars") || t2.classList.contains("zu-ec-fallback"))) { ecValueChanged(); return; }
       if (t2.closest && t2.closest(".zu-ep")) {
         if (t2.classList.contains("zu-ep-source")) {
           panel.querySelector(".zu-ep-mode").value = t2.value === "default" ? "default" : "custom";   // 合并后的来源选择驱动隐藏模式位

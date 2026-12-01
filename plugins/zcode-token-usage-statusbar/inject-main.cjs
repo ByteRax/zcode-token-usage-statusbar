@@ -1252,6 +1252,7 @@ watchDb();
 maybeSpawn();   // 启动先拉一次
 
 let modelPuller = null;
+let modelPullerModule = null;   // v521 issue #553：puller 模块级导出（enhanceContextCheck/enhanceContextFixedTokens），随实例重建
 let pluginUpdater = null;
 let enginePatcher = null;   // v179：声明前置——updater createUpdater 同步 notify→pushPluginState 会读它（TDZ）
 let pluginRequestBusy = false;
@@ -1296,7 +1297,8 @@ function pushPluginState(wc, state) {
   /* rateLine / quotaEnabled / restartNotice / enginePatch 随插件状态一起推送：⚙ 面板开关的真值都来自 config.json */
   const payload = { ...state, rateLine: readCfgCached().answer_rate_line !== false, quotaEnabled: quotaEnabled(),
     resetBadgeEnabled: resetBadgeEnabled(), insightsEntryEnabled: insightsEntryEnabled(), restartNotice: readCfgCached().restart_notice !== false,
-    enhanceEnabled: enhanceEnabled(), enhanceProvider: enhanceProviderView(), mobileRelayEnabled: mobileEnabled(), mobileRelaySupported: true,
+    enhanceEnabled: enhanceEnabled(), enhanceProvider: enhanceProviderView(), enhanceContext: enhanceContextView(),   // v521 issue #553：上下文策略/能力视图随状态广播
+    mobileRelayEnabled: mobileEnabled(), mobileRelaySupported: true,
     quotaSources: quotaClient ? quotaClient.sourcesConfig() : [], enginePatch: enginePatcher ? enginePatcher.status() : null, feedbackVersion: 1,
     /* 规则 26：诊断真值随插件状态下发——渲染端「每 5 秒同步 mount 诊断」只在显式 true 时执行；旧主进程缺键按 false。 */
     diag: readCfgCached().diag === true,
@@ -1642,9 +1644,11 @@ initQuotaSubsystem();
 function initModelPuller() {
   if (modelPuller && typeof modelPuller.dispose === "function") modelPuller.dispose();
   try {
-    const { createModelPuller } = require("./model-puller.cjs");
+    const pullerModule = require("./model-puller.cjs");
+    const { createModelPuller } = pullerModule;
     const { decryptValue, deriveCipherKey } = require("./quota-client.cjs");
     const pullPaths = resolveHostQuotaPaths();
+    modelPullerModule = pullerModule;   // v521：模块级上下文助手随实例登记（热换后同步更换）
     modelPuller = createModelPuller({
       customCfgPath: pullPaths.customCfgPath,
       builtinCfgPath: pullPaths.builtinCfgPath,   // 模板供应商（如 opencode-go-chat）的 baseUrl/protocol 在打包 templateRules
@@ -1656,6 +1660,7 @@ function initModelPuller() {
     return modelPuller;
   } catch (e) {
     modelPuller = null;
+    modelPullerModule = null;
     LOG("model puller unavailable:", e.message);
     return null;
   }
@@ -2560,12 +2565,13 @@ function enhanceTargetRisk(value) {
     return u.protocol === "http:" || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || !h.includes(".") || h === "::1" || /^(fc|fd|fe[89ab])/i.test(h) || (parts.length === 4 && parts.every(n => Number.isInteger(n) && n >= 0 && n <= 255) && (parts[0] === 10 || parts[0] === 127 || parts[0] === 192 && parts[1] === 168 || parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31 || parts[0] === 169 && parts[1] === 254));
   } catch (_) { return false; }
 }
-async function confirmEnhanceTarget(wc, provider) {
+async function confirmEnhanceTarget(wc, provider, withContext) {
   if (!enhanceTargetRisk(provider.baseUrl)) return true;
   if (!dialog || typeof dialog.showMessageBox !== "function") return false;
   const owner = BrowserWindow.fromWebContents(wc);
   if (!owner) return false;
-  const result = await dialog.showMessageBox(owner, { type: "warning", buttons: ["Cancel", "Continue"], defaultId: 0, cancelId: 0, noLink: true, message: "Send data to this HTTP or local network service?", detail: provider.baseUrl + "\nThe service may receive your API key or draft. Continue only if you trust it." });
+  /* v521 issue #553：带会话上下文时披露范围扩为「近期对话」——风险目标的原生确认框是 HTTP/内网目的地发历史前的最后一道明示 */
+  const result = await dialog.showMessageBox(owner, { type: "warning", buttons: ["Cancel", "Continue"], defaultId: 0, cancelId: 0, noLink: true, message: "Send data to this HTTP or local network service?", detail: provider.baseUrl + "\nThe service may receive your API key or draft" + (withContext ? " and recent conversation history" : "") + ". Continue only if you trust it." });
   return result.response === 1;
 }
 function resolveEnhanceDraftProvider(settings, draft, formApiKey) {
@@ -2590,6 +2596,201 @@ function resolveEnhanceProvider(d) {
   } else result = { baseUrl: d.baseUrl, protocol: d.protocol, apiKey: d.apiKey };
   return result && validEnhanceUrl(result.baseUrl) && result.apiKey && ["openai-chat-completions", "openai-responses", "anthropic-messages"].includes(result.protocol) ? result : null;
 }
+
+/* ---------- v521 会话上下文增强（issue #553）----------
+ * 策略正本 = config.json 顶层 enhance_context 对象（经既有 updateConfig 的 merge 参数整键替换，
+ * 先例 mobile_relay）；读取经 readCfgCached() 归一：缺失/非法逐字段取默认，任何非法值 →
+ * readable:false 且 enabled 强制 false（状态可见，绝不自动开启）。
+ * contextRevision = sha256(规范化 JSON{enabled,turns,maxChars,allowFallback,grants 键排序}).hex 前 16 位。
+ * 授权记录 grants 只含 routeId → grantedAtMs（routeId = JSON.stringify([account, protocol, base])），
+ * 不含 Key/URL 明文凭据；授权动作不接受任何 URL 形字段。 */
+const ENHANCE_CONTEXT_TURNS = [1, 3, 5, 10];
+const ENHANCE_CONTEXT_CHARS = [4000, 8000, 12000, 20000];
+function enhanceContextRevisionOf(policy) {
+  const grants = {};
+  for (const key of Object.keys(policy.grants).sort()) grants[key] = policy.grants[key];   // 规范化：grants 键排序
+  const canonical = JSON.stringify({ enabled: policy.enabled === true, turns: policy.turns, maxChars: policy.maxChars, allowFallback: policy.allowFallback === true, grants: grants });
+  try { return createHash("sha256").update(canonical, "utf8").digest("hex").slice(0, 16); } catch (e) { return "0000000000000000"; }
+}
+function enhanceContextPolicy() {
+  const raw = readCfgCached().enhance_context;
+  const base = { enabled: false, turns: 3, maxChars: 12000, allowFallback: false, grants: {}, readable: true, revision: "" };
+  if (raw === undefined || raw === null) { base.revision = enhanceContextRevisionOf(base); return base; }   // 缺失 → 全默认
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) { base.readable = false; base.revision = enhanceContextRevisionOf(base); return base; }
+  let bad = false;
+  const enabled = raw.enabled === undefined ? false : raw.enabled;
+  if (typeof enabled !== "boolean") bad = true;
+  const turns = raw.turns === undefined ? 3 : raw.turns;
+  if (!ENHANCE_CONTEXT_TURNS.includes(turns)) bad = true;
+  const maxChars = raw.maxChars === undefined ? 12000 : raw.maxChars;
+  if (!ENHANCE_CONTEXT_CHARS.includes(maxChars)) bad = true;
+  const allowFallback = raw.allowFallback === undefined ? false : raw.allowFallback;
+  if (typeof allowFallback !== "boolean") bad = true;
+  const grants = {};
+  if (raw.grants !== undefined) {
+    if (!raw.grants || typeof raw.grants !== "object" || Array.isArray(raw.grants)) bad = true;
+    else for (const key of Object.keys(raw.grants)) {
+      const at = raw.grants[key];
+      if (!Number.isSafeInteger(at) || at < 0) { bad = true; break; }
+      grants[key] = at;
+    }
+  }
+  if (bad) { base.readable = false; base.revision = enhanceContextRevisionOf(base); return base; }
+  base.enabled = enabled; base.turns = turns; base.maxChars = maxChars; base.allowFallback = allowFallback; base.grants = grants;
+  base.revision = enhanceContextRevisionOf(base);
+  return base;
+}
+function enhanceContextView() {
+  const p = enhanceContextPolicy();
+  return { capability: !!modelPuller && modelPuller.contextCapability === 1 ? 1 : 0, readable: p.readable, enabled: p.readable && p.enabled, turns: p.turns, maxChars: p.maxChars, allowFallback: p.allowFallback, revision: p.revision, grantCount: Object.keys(p.grants).length };
+}
+/* puller 上下文助手定位：enhanceContextCheck/enhanceContextFixedTokens 是模块级导出
+ * （实例挂 contextCapability/enhanceContextRoutes/enhanceText），实例同挂时优先实例。 */
+function enhanceContextPullerFn(name) {
+  if (modelPuller && typeof modelPuller[name] === "function") return modelPuller[name];
+  if (modelPullerModule && typeof modelPullerModule[name] === "function") return modelPullerModule[name];
+  return null;
+}
+/* 合同 v1.1：reason 收口（state∈{used,partial} 载荷的主进程侧规则，puller enhanceContextCheck
+ * 同款双保险）：reason ∈ {undefined, "window_truncated", "budget"}；partial ⇒ window_truncated；
+ * used ⇒ 非 window_truncated；used 且 truncated ⇒ budget。不符 → context_invalid（零网络）。 */
+function enhanceContextReasonOk(context) {
+  if (!context || typeof context !== "object") return false;
+  const reason = context.reason;
+  if (reason !== undefined && reason !== "window_truncated" && reason !== "budget") return false;
+  if (context.state === "partial") return reason === "window_truncated";
+  if (context.state === "used") {
+    if (reason === "window_truncated") return false;
+    if (context.truncated === true) return reason === "budget";
+  }
+  return true;
+}
+function enhanceContextRouteId(account, protocol, base) { return JSON.stringify([account, protocol, base]); }
+/* 目标解析（enhance-context-targets/grant 与带 context 请求共用）：纯本地零网络，委托 puller
+ * enhanceContextRoutes；已保存 custom 模式忽略入参按已保存配置解析。 */
+function resolveEnhanceContextTargets(req) {
+  const settings = readEnhanceProvider();
+  if (!settings || settings.unreadable) return { ok: false, error: "enhance settings unreadable" };
+  let routes = null;
+  /* modelId（默认模式取请求、custom 取已保存模型）一并交给 puller：目录里已知 contextWindow 时作容量依据（合同 §4）；无目录数据时回传入容量或 0 */
+  if (settings.mode === "custom") {
+    const provider = resolveEnhanceProvider(settings);
+    if (!provider) return { ok: false, error: "enhance provider unavailable" };
+    routes = modelPuller.enhanceContextRoutes("enhance-custom", { enhanceProvider: provider, ...(typeof settings.model === "string" && settings.model && settings.model.length <= 200 && !/[\x00-\x1f\x7f]/.test(settings.model) ? { modelId: settings.model } : {}) });
+  } else {
+    if (!modelPullerProviderOk(req.providerId)) return { ok: false, error: "invalid provider" };
+    const cap = Number.isSafeInteger(req.capacityTokens) && req.capacityTokens >= 8192 && req.capacityTokens <= 1000000 ? req.capacityTokens : 0;
+    routes = modelPuller.enhanceContextRoutes(req.providerId, { ...(cap ? { capacityTokens: cap } : {}), ...(typeof req.modelId === "string" && req.modelId && req.modelId.length <= 200 && !/[\x00-\x1f\x7f]/.test(req.modelId) ? { modelId: req.modelId } : {}) });
+  }
+  if (!routes || routes.ok !== true || !Array.isArray(routes.routes) || !routes.routes.length) return { ok: false, error: "enhance provider unavailable" };
+  const policy = enhanceContextPolicy();
+  const account = typeof routes.account === "string" ? routes.account : "";
+  const protocol = typeof routes.protocol === "string" ? routes.protocol : "";
+  const kind = account === "manual" ? "manual" : account.slice(0, 5) === "plan:" ? "plan" : "host";
+  const planLabel = typeof routes.label === "string" ? routes.label : "";   // puller 在 routes 顶层带套餐名（与 PLAN_SOURCES 同源）
+  const routeUrls = new Map();
+  const targets = [];
+  for (const r of routes.routes) {
+    if (!r || typeof r !== "object") continue;
+    const base = typeof r.base === "string" ? r.base : "";
+    const url = typeof r.url === "string" ? r.url : "";
+    if (!base || !url) continue;
+    const id = enhanceContextRouteId(account, protocol, base);
+    if (!routeUrls.has(url)) routeUrls.set(url, id);
+    /* label：套餐名（puller routes 顶层 label）＞ host 来源的 providerId（custom 取已保存值）＞ plan 归一 id；
+     * manual 主进程只回 kind，由渲染端本地化「自定义/Custom」。 */
+    const hostId = settings.mode === "custom" ? String(settings.providerId || "") : String(req.providerId || "");
+    const label = planLabel || (kind === "host" ? hostId : kind === "plan" ? account.slice(5) : "");
+    targets.push({ id: id, route: r.route === "fallback" ? "fallback" : "primary", account: account, protocol: protocol, base: base, url: url, label: label, kind: kind, authorized: Object.prototype.hasOwnProperty.call(policy.grants, id) });
+  }
+  if (!targets.length) return { ok: false, error: "enhance provider unavailable" };
+  return { ok: true, mode: settings.mode, targets: targets, routeUrls: routeUrls, capacityTokens: routes.capacityTokens, primary: targets.find(t => t.route === "primary") || null };
+}
+/* 上下文写动作进程内串行化（promise 链）防并发读改写 grants；跨进程由 runtime_lock 配置锁兜底。
+ * 策略变化/撤销授权 → abort 全部上下文在途请求；新增授权不 abort。 */
+let enhanceContextWriteChain = Promise.resolve();
+function abortEnhanceContextRequests() {
+  for (const entries of enhanceInFlight.values()) {
+    for (const item of entries.values()) {
+      if (item.hasContext) { try { item.controller.abort(); } catch (e) { } }
+    }
+  }
+}
+async function handleEnhanceContextActionInner(req, wc, reply) {
+  /* 授权/目标动作不接受任何 URL 形字段（fail-closed 结构拒绝；渲染端只传 providerId/modelId/capacityTokens/revoke/policy）。 */
+  if (req.baseUrl !== undefined || req.url !== undefined || req.target !== undefined || req.form !== undefined || req.formApiKey !== undefined) { reply({ ok: false, error: "invalid request" }); return; }
+  if (req.action === "enhance-context-save") {
+    const p = req.policy && typeof req.policy === "object" && !Array.isArray(req.policy) ? req.policy : null;
+    if (!p) { reply({ ok: false, error: "invalid policy" }); return; }
+    let bad = p.enabled === undefined && p.turns === undefined && p.maxChars === undefined && p.allowFallback === undefined;
+    if (p.enabled !== undefined && typeof p.enabled !== "boolean") bad = true;
+    if (p.turns !== undefined && !ENHANCE_CONTEXT_TURNS.includes(p.turns)) bad = true;
+    if (p.maxChars !== undefined && !ENHANCE_CONTEXT_CHARS.includes(p.maxChars)) bad = true;
+    if (p.allowFallback !== undefined && typeof p.allowFallback !== "boolean") bad = true;
+    if (bad) { reply({ ok: false, error: "invalid policy" }); return; }   // 失败回执让渲染端回滚
+    const before = enhanceContextPolicy();
+    const next = { enabled: p.enabled === undefined ? before.enabled : p.enabled, turns: p.turns === undefined ? before.turns : p.turns, maxChars: p.maxChars === undefined ? before.maxChars : p.maxChars, allowFallback: p.allowFallback === undefined ? before.allowFallback : p.allowFallback, grants: before.grants };
+    const { updateConfig } = require("./plugin-updater.cjs");
+    await updateConfig(HERE, {}, readCfgCached().python_path || (process.platform === "win32" ? "python" : "python3"), undefined, { enhance_context: next });
+    cfgCache = null;
+    const after = enhanceContextPolicy();
+    if (!after.readable) throw new Error("enhance_context configuration was not saved; update or restart the desktop plugin");
+    if (after.revision !== before.revision) abortEnhanceContextRequests();   // 策略变化 → abort 上下文在途
+    broadcastPluginState();
+    reply({ ok: true, context: enhanceContextView() });
+    return;
+  }
+  if (req.action === "enhance-context-targets") {
+    if (!modelPuller || typeof modelPuller.enhanceContextRoutes !== "function" || !enhanceContextPullerFn("enhanceContextFixedTokens")) { reply({ ok: false, error: "restart required" }); return; }
+    const resolved = resolveEnhanceContextTargets(req);
+    if (!resolved.ok) { reply({ ok: false, error: resolved.error }); return; }
+    let fixedTokens = 0;
+    try { fixedTokens = enhanceContextPullerFn("enhanceContextFixedTokens")() | 0; } catch (e) { fixedTokens = 0; }
+    const policy = enhanceContextPolicy();
+    reply({ ok: true, mode: resolved.mode, targets: resolved.targets, capacityTokens: resolved.capacityTokens, fixedTokens: fixedTokens, revision: policy.revision, maxChars: policy.maxChars });
+    return;
+  }
+  if (req.action !== "enhance-context-grant") return;
+  const revoke = req.revoke === true;
+  const before = enhanceContextPolicy();
+  let resolved = null, nextGrants = before.grants, removed = false;
+  if (!revoke || req.providerId !== undefined || req.modelId !== undefined || req.capacityTokens !== undefined) {
+    if (!modelPuller || typeof modelPuller.enhanceContextRoutes !== "function") { reply({ ok: false, error: "restart required" }); return; }
+    resolved = resolveEnhanceContextTargets(req);
+    if (!resolved.ok) { reply({ ok: false, error: resolved.error }); return; }
+  }
+  if (!revoke) {   // 授权：把当前目标集全部 routeId 写入 grants
+    nextGrants = Object.assign({}, before.grants);
+    const now = Date.now();
+    for (const t of resolved.targets) nextGrants[t.id] = now;
+  } else if (resolved) {   // 撤销带 provider 入参：只删该目标集
+    nextGrants = Object.assign({}, before.grants);
+    for (const t of resolved.targets) {
+      if (Object.prototype.hasOwnProperty.call(nextGrants, t.id)) { delete nextGrants[t.id]; removed = true; }
+    }
+  } else {   // 撤销无入参：清空 grants
+    nextGrants = {};
+    removed = Object.keys(before.grants).length > 0;
+  }
+  const keySet = (g) => Object.keys(g).sort().join("\n");
+  if (keySet(nextGrants) !== keySet(before.grants)) {
+    const { updateConfig } = require("./plugin-updater.cjs");
+    await updateConfig(HERE, {}, readCfgCached().python_path || (process.platform === "win32" ? "python" : "python3"), undefined, { enhance_context: { enabled: before.enabled, turns: before.turns, maxChars: before.maxChars, allowFallback: before.allowFallback, grants: nextGrants } });
+    cfgCache = null;
+    const after = enhanceContextPolicy();
+    if (!after.readable) throw new Error("enhance_context configuration was not saved; update or restart the desktop plugin");
+  }
+  if (removed) abortEnhanceContextRequests();   // 撤销 → abort 在途；新增授权不 abort
+  broadcastPluginState();
+  const targets = resolved ? resolved.targets.map(t => Object.assign({}, t, { authorized: Object.prototype.hasOwnProperty.call(enhanceContextPolicy().grants, t.id) })) : [];
+  reply({ ok: true, context: enhanceContextView(), targets: targets });
+}
+function handleEnhanceContextAction(req, wc) {
+  const reply = (result) => deliverPluginRequest(wc, req.requestId, result);
+  const run = enhanceContextWriteChain.then(() => handleEnhanceContextActionInner(req, wc, reply));
+  enhanceContextWriteChain = run.then(() => { }, () => { });
+  return run.catch((e) => { LOG("enhance context action failed:", e.message); reply({ ok: false, error: "enhance context save failed; refresh settings" }); });
+}
 async function handlePromptEnhanceRequest(req, wc) {
   let entry = null;
   let entries = enhanceInFlight.get(wc);
@@ -2608,6 +2809,10 @@ async function handlePromptEnhanceRequest(req, wc) {
   if (!modelPuller || typeof modelPuller.enhanceText !== "function") { respond({ ok: false, kind: "unavailable", error: "model puller unavailable; fully restart ZCode to load it" }); return; }   // 含热换错位窗
   const settings = readEnhanceProvider();
   if (settings.unreadable) { respond({ ok: false, kind: "unavailable", error: "enhance settings unreadable" }); return; }
+  /* v521 issue #553（C12 结构性拒绝先行）：带 context 而非 chat 来源、或带 form/formApiKey（设置页测试）的请求一律
+   * context_invalid、零网络——放在表单供应商解析之前，无效表单夹带 context 也回固定码而不是 provider（真机验收偏差观察 B）。
+   * 不信自报 source：这里只放行形状，来源/能力/策略/授权的完整白名单仍在下方 context 块。 */
+  if (req.context !== undefined && (req.source !== "chat" || req.form !== undefined || req.formApiKey !== undefined)) { respond({ ok: false, kind: "context_invalid", error: "context rejected" }); return; }
   const custom = req.action === "prompt-enhance-v2";
   if (req.action === "prompt-enhance-v2" && (!modelPuller || modelPuller.enhanceProviderVersion !== 1)) { respond({ ok: false, kind: "unavailable", error: "restart required" }); return; }
   if (req.action === "prompt-enhance-v2" && req.revision !== settings.revision) { respond({ ok: false, kind: "unavailable", error: "enhance provider settings changed" }); return; }
@@ -2620,9 +2825,37 @@ async function handlePromptEnhanceRequest(req, wc) {
   const model = custom ? (draftForm ? draftForm.model : settings.model) : (typeof req.modelId === "string" && req.modelId.length <= 200 && !/[\x00-\x1f\x7f]/.test(req.modelId) ? req.modelId : "");
   if (!enhanceRequestTextOk(req.text)) { respond({ ok: false, kind: "invalid_input", error: "draft length out of range" }); return; }
   if (typeof req.requestId !== "string" || !req.requestId) { respond({ ok: false, kind: "invalid_input", error: "invalid requestId" }); return; }   // 与 cancel 分支口径一致
+  /* v521 issue #553：context 字段存在（≠ undefined）即默认拒绝，白名单全过才接受——
+   * source==="chat" ∧ 无 form/formApiKey ∧ contextCapability===1 ∧ 策略可读且启用 ∧
+   * contextRevision 相符 ∧ 路由可解析 ∧ primary 已授权 ∧ reason 规则与 enhanceContextCheck 通过。
+   * 固定错误码顺序，全部零网络、无 detail。 */
+  let contextPlan = null;
+  if (req.context !== undefined) {
+    try {   // 有界拒绝：校验链任何意外抛错都按 context_invalid 收口，绝不外抛
+      if (!modelPuller || modelPuller.contextCapability !== 1 || typeof modelPuller.enhanceContextRoutes !== "function" || !enhanceContextPullerFn("enhanceContextCheck")) { respond({ ok: false, kind: "context_unsupported", error: "context unsupported" }); return; }
+      if (req.source !== "chat" || req.form !== undefined || req.formApiKey !== undefined) { respond({ ok: false, kind: "context_invalid", error: "context rejected" }); return; }   // C12：按结构拒绝，不信自报 source
+      const policy = enhanceContextPolicy();
+      if (!policy.readable || !policy.enabled || req.contextRevision !== policy.revision) { respond({ ok: false, kind: "context_changed", error: "context policy changed" }); return; }
+      const resolved = resolveEnhanceContextTargets(req);
+      if (!resolved.ok) { respond({ ok: false, kind: "provider", error: "enhance provider unavailable" }); return; }
+      if (!resolved.primary || !Object.prototype.hasOwnProperty.call(policy.grants, resolved.primary.id)) { respond({ ok: false, kind: "context_consent", error: "context consent required", targets: resolved.targets }); return; }
+      if (!enhanceContextReasonOk(req.context)) { respond({ ok: false, kind: "context_invalid", error: "context reason" }); return; }   // 合同 v1.1：reason 收口
+      const check = enhanceContextPullerFn("enhanceContextCheck")(req.context, req.text, resolved.capacityTokens, policy.maxChars);
+      if (!check || check.ok !== true) { respond({ ok: false, kind: "context_invalid", error: check && typeof check.error === "string" ? check.error : "context invalid" }); return; }
+      contextPlan = { policy: policy, resolved: resolved };
+    } catch (e) {
+      LOG("prompt enhance context rejected");
+      respond({ ok: false, kind: "context_invalid", error: "context invalid" });
+      return;
+    }
+  }
   if (!entries) { entries = new Map(); enhanceInFlight.set(wc, entries); }
   const controller = new AbortController();
-  entry = { controller: controller, wc: wc, onDestroyed: null };
+  entry = { controller: controller, wc: wc, onDestroyed: null, hasContext: !!contextPlan };
+  if (contextPlan) {   // v521：守卫证据随 entry 冻结（策略 revision + 预解析 routes 的 url→routeId 精确映射）
+    entry.contextRevision = contextPlan.policy.revision;
+    entry.contextRouteUrls = contextPlan.resolved.routeUrls;
+  }
   entry.onDestroyed = () => {
     const current = enhanceInFlight.get(wc);
     if (current && current.get(req.requestId) === entry) {
@@ -2635,20 +2868,42 @@ async function handlePromptEnhanceRequest(req, wc) {
   if (wc && typeof wc.once === "function") wc.once("destroyed", entry.onDestroyed);
   if (custom && enhanceTargetRisk(provider.baseUrl)) {
     let confirmed = false;
-    try { confirmed = await confirmEnhanceTarget(wc, provider); } catch (_) { }
+    try { confirmed = await confirmEnhanceTarget(wc, provider, !!contextPlan); } catch (_) { }
     if (controller.signal.aborted || enhanceInFlight.get(wc)?.get(req.requestId) !== entry) return;
     if (!confirmed) { respond({ ok: false, kind: "cancelled" }); return; }
     const current = readEnhanceProvider(), latest = draftForm ? resolveEnhanceDraftProvider(current, draftForm, typeof req.formApiKey === "string" ? req.formApiKey : "") : resolveEnhanceProvider(current);
     if (!current || current.revision !== settings.revision || !latest || latest.baseUrl !== provider.baseUrl || latest.protocol !== provider.protocol || latest.apiKey !== provider.apiKey) { respond({ ok: false, kind: "unavailable", error: "enhance provider settings changed" }); return; }
   }
-  modelPuller.enhanceText(custom ? "enhance-custom" : req.providerId, model, req.text, { signal: controller.signal, ...(custom ? { enhanceProvider: provider } : {}) })
+  modelPuller.enhanceText(custom ? "enhance-custom" : req.providerId, model, req.text, {
+    signal: controller.signal,
+    ...(custom ? { enhanceProvider: provider } : {}),
+    ...(contextPlan ? {   // v521 issue #553：上下文载荷原样透传 + 逐腿授权守卫 + 容量
+      context: req.context,
+      capacityTokens: contextPlan.resolved.capacityTokens,
+      contextGuard: async (leg) => {
+        const policy = enhanceContextPolicy();   // 每腿复读策略：revision 变或关闭 → 拒
+        if (!policy.readable || !policy.enabled || policy.revision !== entry.contextRevision) return false;
+        const routeId = leg && typeof leg.url === "string" ? entry.contextRouteUrls.get(leg.url) : null;   // 按实际 leg.url 精确匹配预解析 routes（含备用腿）
+        if (!routeId || !Object.prototype.hasOwnProperty.call(policy.grants, routeId)) return false;
+        return !controller.signal.aborted;
+      },
+    } : {}),
+  })
     .then((result) => {
       const current = readEnhanceProvider();
-      if (!current || current.revision !== settings.revision || current.mode !== settings.mode) respond({ ok: false, kind: "cancelled" });
-      else if (result.ok && current.allowDowngrade === false && typeof result.serverModel === "string" && result.serverModel && result.serverModel !== model) respond({ ok: false, kind: "downgraded", error: "model downgraded", detail: result.serverModel });
-      else respond(result);
+      if (!current || current.revision !== settings.revision || current.mode !== settings.mode) { respond({ ok: false, kind: "cancelled" }); return; }
+      if (entry.hasContext) {   // v521：结算前复读策略 revision，变了按取消收口
+        const policy = enhanceContextPolicy();
+        if (!policy.readable || !policy.enabled || policy.revision !== entry.contextRevision) { respond({ ok: false, kind: "cancelled" }); return; }
+      }
+      if (result.ok && current.allowDowngrade === false && typeof result.serverModel === "string" && result.serverModel && result.serverModel !== model) { respond({ ok: false, kind: "downgraded", error: "model downgraded", detail: result.serverModel }); return; }
+      if (entry.hasContext && !result.ok) delete result.detail;   // v521：上下文请求失败回执一律不带 detail（上游正文只在 puller 内存分类）
+      respond(result);
     })
-    .catch((e) => { LOG("prompt enhance failed:", e.message); respond({ ok: false, kind: "network", error: "enhance failed", detail: String((e && e.message) || "").slice(0, 500) }); });
+    .catch((e) => {
+      if (entry.hasContext) { LOG("prompt enhance failed (context)"); respond({ ok: false, kind: "network", error: "enhance failed" }); }   // v521：固定串，不带 e.message/stack
+      else { LOG("prompt enhance failed:", e.message); respond({ ok: false, kind: "network", error: "enhance failed", detail: String((e && e.message) || "").slice(0, 500) }); }
+    });
 }
 /* ---------- 增强历史（spec: 增强历史记录）---------- */
 const enhanceHistory = [];   // 内存常驻；saveHistory 开启时才落盘 enhance-history.json
@@ -2682,6 +2937,23 @@ function persistEnhanceHistory() {
     fs.renameSync(tmp, file);
   } catch (e) { LOG("enhance history persist failed:", e.message); }
 }
+/* v521 issue #553 历史上下文 meta 白名单：仅受限计数元数据落盘；任何不符 → 省略该字段
+ * （不拒整条记录）。绝不持久化历史原文/请求体/scope/路径/token。 */
+function enhanceContextMetaOf(record) {
+  const c = record && typeof record === "object" && !Array.isArray(record) ? record.context : undefined;
+  if (!c || typeof c !== "object" || Array.isArray(c)) return null;
+  const mode = c.mode, state = c.state, truncated = c.truncated;
+  const turns = c.requestedTurns, actual = c.actualTurns, count = c.messageCount, chars = c.contextChars;
+  if ((mode !== "context" && mode !== "draft") || !["used", "partial", "empty", "budget_exhausted", "disabled", "fallback"].includes(state)) return null;
+  if (!Number.isInteger(turns) || turns < 0 || turns > 10) return null;
+  if (!Number.isInteger(actual) || actual < 0 || actual > 10) return null;
+  if (!Number.isInteger(count) || count < 0 || count > 20) return null;
+  if (!Number.isInteger(chars) || chars < 0 || chars > 20000) return null;
+  if (typeof truncated !== "boolean") return null;
+  if (mode === "context" && (state !== "used" && state !== "partial" || actual < 1)) return null;   // context 模式要求 used/partial 且实际轮数 ≥1
+  if (mode === "draft" && (state === "used" || state === "partial")) return null;   // draft 模式不冒充带历史（used/partial 只属于 context 模式）
+  return { mode: mode, state: state, requestedTurns: turns, actualTurns: actual, messageCount: count, contextChars: chars, truncated: truncated };
+}
 function addEnhanceHistory(record) {
   loadEnhanceHistoryDisk();
   if (!record || typeof record !== "object") return { ok: false, error: "invalid record" };
@@ -2698,6 +2970,10 @@ function addEnhanceHistory(record) {
     createdAt: typeof record.createdAt === "string" ? record.createdAt : new Date().toISOString(),
     durationMs: Number.isFinite(record.durationMs) ? record.durationMs : null
   };
+  if (clean.source === "chat") {   // v521：chat 来源接受受限上下文 meta（不符即省略）；test 恒省略
+    const ctxMeta = enhanceContextMetaOf(record);
+    if (ctxMeta) clean.context = ctxMeta;
+  }
   if (clean.requestId && enhanceHistory.some(r => r.requestId === clean.requestId && r.source === clean.source)) return { ok: true, deduped: true };
   enhanceHistory.unshift(clean);
   const cutoff = Date.now() - 30 * 24 * 3600 * 1000;
@@ -3992,6 +4268,8 @@ async function pollPluginRequests() {
           handleEnhanceHistoryAction(req, wc);
         } else if (req && ["enhance-provider-list", "enhance-provider-models", "enhance-provider-save"].includes(req.action)) {
           handleEnhanceProviderAction(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "provider operation failed" }));
+        } else if (req && ["enhance-context-save", "enhance-context-targets", "enhance-context-grant"].includes(req.action)) {   // v521 issue #553：上下文策略/目标/授权
+          handleEnhanceContextAction(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "context operation failed" }));
         } else if (req && req.action === "prompt-enhance-cancel" && typeof req.requestId === "string") {   // v344.1：增强中再点=取消在途请求
           handlePromptEnhanceCancel(req, wc);
         } else if (req && req.action === "enhance" && typeof req.enabled === "boolean") {   // ⚙ 面板开关（同 rate-line/quota 族命名）

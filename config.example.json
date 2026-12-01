@@ -15,6 +15,13 @@
   "quota_detail_retention_days": 90,
   "quota_detail_cache_min": 10,
   "enhance_enabled": true,
+  "enhance_context": {
+    "enabled": false,
+    "turns": 3,
+    "maxChars": 12000,
+    "allowFallback": false,
+    "grants": {}
+  },
   "insights_entry_enabled": true,
   "auto_compact_patch": true,
   "plugin_auto_update": true,

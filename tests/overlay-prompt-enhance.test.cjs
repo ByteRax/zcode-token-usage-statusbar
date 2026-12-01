@@ -32,7 +32,7 @@ test('contract: renderer slices keep enhance button wiring anchors', () => {
   assert.match(source, /enhanceSid = enhanceCurSid\(\);/);   // 发起时会话身份锚定
   assert.match(source, /enhanceCurSid\(\) !== enhanceSid/);   // 回填/收窗的会话切换校验
   assert.match(source, /readPaneScope\(wantedEl, sid, pid, true\)/);   // v354：仅增强链显式放行 draft（其余消费面不传参维持拒绝）
-  assert.match(source, /b\.addEventListener\("mouseenter", function \(\) \{ var bT = this; zuChipHoverArm\(bT, function \(\) \{ showEnhanceTip\(bT\); \}\); \}\)/);   // v440 悬停 tooltip（悬停门槛包门）
+  assert.match(source, /b\.addEventListener\("mouseenter", function \(\) \{ var bT = this; zuChipHoverArm\(bT, function \(\) \{ (?:enhanceCtxHoverAuth\(\); )?showEnhanceTip\(bT\); \}\); \}\)/);   // v440 悬停 tooltip（悬停门槛包门）
   assert.match(source, /b\.__zuEnhTip = label;/);   // 文案包随相位同步
   assert.doesNotMatch(source, /b\.title = label/);   // 禁原生 title（防与自绘 tooltip 双显）
   assert.match(source, /"enhance failed: "\.slice|Enhancing…|增强中…/);
