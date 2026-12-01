@@ -175,6 +175,101 @@
     return base;
   }
 
+  /* ---------- 扩展词包装载：远程下载（默认）+ ⚙ 导入（v524，specs/rotator-extra-packs.md） ----------
+   * 每代求值装载一次：window.__zusageExtraPacksSticky 跨代际复用（热重载不重下、不重登记）；
+   * localStorage（zusage3.rotatorExtra）跨会话持久，读取时重新过校验。零定时器：远程 TTL（7 天）
+   * 只在注入/导航时惰性检查；全部源失败静默留旧缓存，下次注入重试；import 来源的缓存不被远程
+   * 覆盖、也不再自动下载。新到达的包经 loadRotatorConfig 既有 knownPackIds 一次性补开默认启用。 */
+  function zuRotReadExtraStore() {
+    try {
+      var d = JSON.parse(ls(ZU_ROTATOR_EXTRA_LS_KEY, "null"));
+      if (!d || typeof d !== "object") return null;
+      var packs = zuRotValidExtraPackSet(d.packs);
+      if (!packs.length) return null;
+      return {
+        at: (typeof d.at === "number" && isFinite(d.at) && d.at > 0) ? d.at : 0,
+        src: d.src === "import" ? "import" : "remote",
+        packs: packs
+      };
+    } catch (e) { return null; }
+  }
+
+  function zuRotWriteExtraStore(src, packs) {
+    try {
+      lsSet(ZU_ROTATOR_EXTRA_LS_KEY, JSON.stringify({ v: 1, at: Date.now(), src: src, packs: packs }));
+      lsSet(ZU_ROTATOR_EXTRA_FAIL_LS_KEY, "");
+    } catch (e) { }
+  }
+
+  /* 全源失败标记：状态行据此给出失败原因（单条标量消息，非逐包清单）；下次成功装载即清。 */
+  function zuRotNoteExtraFetchFailure(msg) {
+    try { lsSet(ZU_ROTATOR_EXTRA_FAIL_LS_KEY, JSON.stringify({ v: 1, at: Date.now(), msg: String(msg || "fetch failed").slice(0, 120) })); } catch (e) { }
+  }
+
+  /* 远程/导入包到达（登记有新增）时：随 loadRotatorConfig 的既有补开启用，并刷新运行态与面板。 */
+  function zuRotApplyExtraPacks(src, packs) {
+    var added = zuRotRegisterExtraPacks(packs);
+    if (!added.length) return added;
+    try { window.__zusageExtraPacksSticky = { src: src, packs: ZU_ROTATOR_EXTRA_PACKS.slice() }; } catch (e) { }
+    rotatorCfg = loadRotatorConfig();
+    updateRotatorStylesheet();
+    rotatorMasterTick();
+    renderRotPreview();
+    zuRotRefreshPackGrid();
+    return added;
+  }
+
+  /* 下载链：多源串行回退，单源 10s 超时（AbortController，结算即清并 unref，无遗留定时器）。 */
+  function zuRotFetchExtraPacks() {
+    if (typeof fetch !== "function") return;
+    var i = 0, lastErr = "fetch unavailable";
+    var tryNext = function () {
+      if (i >= ZU_ROTATOR_EXTRA_PACK_URLS.length) { zuRotNoteExtraFetchFailure(lastErr); return; }
+      var url = ZU_ROTATOR_EXTRA_PACK_URLS[i++];
+      var timer = null, done = false;
+      var settle = function () { if (timer) { clearTimeout(timer); timer = null; } done = true; };
+      try {
+        var ctl = typeof AbortController === "function" ? new AbortController() : null;
+        var p = fetch(url, ctl ? { signal: ctl.signal } : undefined);
+        timer = setTimeout(function () { try { if (ctl) ctl.abort(); } catch (e) { } }, 10000);
+        if (typeof timer.unref === "function") timer.unref();
+        p.then(function (r) {
+          if (!r || !r.ok) throw new Error("http " + (r && r.status));
+          return r.text();
+        }).then(function (txt) {
+          if (done) return;
+          settle();
+          var packs = [];
+          try { packs = zuRotValidExtraPackSet((JSON.parse(txt) || {}).packs); } catch (e) { packs = []; }
+          if (!packs.length) { lastErr = "invalid payload"; tryNext(); return; }      /* 形状不对：当次失败，保留旧缓存 */      /* 形状不对：当次失败，保留旧缓存 */
+          zuRotWriteExtraStore("remote", packs);
+          zuRotApplyExtraPacks("remote", packs);
+        }).catch(function (e) {
+          if (done) return;
+          settle();
+          lastErr = (e && e.message) ? String(e.message).slice(0, 80) : "network error";
+          tryNext();
+        });
+      } catch (e) { settle(); lastErr = (e && e.message) ? String(e.message).slice(0, 80) : "fetch threw"; tryNext(); }
+    };
+    tryNext();
+  }
+
+  function zuRotBootExtraPacks() {
+    var sticky = null;
+    try { sticky = window.__zusageExtraPacksSticky; } catch (e) { }
+    if (sticky && sticky.packs && sticky.packs.length) { zuRotRegisterExtraPacks(sticky.packs); return; }
+    var st = zuRotReadExtraStore();
+    if (st) {
+      zuRotRegisterExtraPacks(st.packs);     /* 静默登记：随下的 loadRotatorConfig() 走既有清洗与补开 */
+      try { window.__zusageExtraPacksSticky = { src: st.src, packs: ZU_ROTATOR_EXTRA_PACKS.slice() }; } catch (e) { }
+      if (st.src === "import") return;
+      if (st.at && Date.now() - st.at < ZU_ROTATOR_EXTRA_TTL_MS) return;
+    }
+    zuRotFetchExtraPacks();
+  }
+  zuRotBootExtraPacks();
+
   var rotatorCfg = loadRotatorConfig();
   function saveRotatorConfig() {
     lsSet(ZU_ROTATOR_LS_KEY, JSON.stringify(rotatorCfg));
@@ -810,6 +905,8 @@
       ".zu-rot-pack-item input[type=checkbox]{margin:0}" +
       ".zu-rot-pack-item small{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:11px}" +
       ".zu-rot-pack-item .zu-rot-pack-view{flex:none;padding:2px 8px;font-size:11px;line-height:1.4}" +
+      ".zu-rot-extra-row{display:flex;align-items:center;gap:8px;padding:10px 14px 0;flex-wrap:wrap}" +
+      ".zu-rot-extra-status{flex:1;min-width:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-size:calc(var(--ui-font-size,14px) - 2px);overflow-wrap:anywhere}" +
       /* 标题行「原作者」按钮（v 线：rotator 设置标题右缘外链致谢）：cap 切 flex，按钮 margin-left:auto 靠右 */
       ".zu-settings-section[data-sec='rotator'] .cap.zu-rot-cap{display:flex;align-items:center;gap:10px}" +
       ".zu-rot-credit{margin-left:auto;flex:none;font-weight:400;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.4;padding:2px 10px}" +
@@ -1527,13 +1624,11 @@
   }
 
   /* ---------- 设置面板「状态轮播」(data-sec="rotator") UI 与事件委托 ---------- */
-  function zuRotatorSectionHtml(isOpen) {
-    ensureRotatorStyleMounted();
+  /* 词包清单（内置 + 已登记扩展包）：分区 HTML 与包到达后的原地刷新共用同一构建。 */
+  function zuRotPackGridHtml() {
     var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
-    var settingRow = function (input, title, note) { return "<label>" + input + "<span>" + title + "<em>" + note + "</em></span></label>"; };
-    var open = isOpen !== undefined ? !!isOpen : (state && state.settingsSec === "rotator");
     var loc = state.lang === "en" ? "en" : "zh";
-    var packChecks = ZU_ROTATOR_PACK_META.map(function (pm) {
+    return ZU_ROTATOR_PACK_META.map(function (pm) {
       var pack = ZU_ROTATOR_PACK_BY_ID[pm.id];
       var locPack = pack && pack.phrases && (pack.phrases[loc] || pack.phrases.zh);
       var cnt = locPack ? ((locPack.thinking ? locPack.thinking.length : 0) + (locPack.running ? locPack.running.length : 0) + (locPack.long ? locPack.long.length : 0)) : 0;
@@ -1544,6 +1639,45 @@
         '<button type="button" class="zu-rot-btn zu-rot-pack-view" data-pack="' + pm.id + '">' + L("查看", "View") + '</button>' +
         '<small>' + cnt + '</small></div>';
     }).join("");
+  }
+
+  /* 扩展词包状态行文案：载入数与来源（远程/导入），未载入时提示导入入口。 */
+  function zuRotExtraStatusText() {
+    var n = ZU_ROTATOR_EXTRA_PACKS.length;
+    if (!n) {
+      var msg = "";
+      try {
+        var f = JSON.parse(ls(ZU_ROTATOR_EXTRA_FAIL_LS_KEY, "null"));
+        if (f && typeof f === "object" && f.msg) msg = String(f.msg).slice(0, 80);
+      } catch (e) { }
+      return msg
+        ? L("扩展词包未载入（自动下载失败：" + msg + "；可用「导入词包 JSON」手动装载）", "Extra packs not loaded (download failed: " + msg + "; use Import packs JSON)")
+        : L("扩展词包未载入（自动下载失败时可用「导入词包 JSON」）", "Extra packs not loaded (import a JSON file if auto-download failed)");
+    }
+    var st = zuRotReadExtraStore();
+    return st && st.src === "import"
+      ? L("已导入 " + n + " 个扩展词包", "Imported " + n + " extra pack(s)")
+      : L("已载入 " + n + " 个扩展词包（远程）", n + " extra pack(s) loaded (remote)");
+  }
+
+  /* 包到达/导入时面板若开着：仅原地刷新词包清单与状态行，不整面板重渲染。 */
+  function zuRotRefreshPackGrid() {
+    var sec = document.querySelector('[data-sec="rotator"]');
+    if (!sec || !sec.isConnected) return;
+    var grid = sec.querySelector(".zu-rot-pack-grid");
+    if (grid) grid.innerHTML = zuRotPackGridHtml();
+    var st = sec.querySelector(".zu-rot-extra-status");
+    if (st) st.textContent = zuRotExtraStatusText();
+    sec.querySelectorAll(".zu-rot-pack-cb").forEach(function (cb) {
+      cb.checked = (rotatorCfg.enabledPacks || []).indexOf(cb.getAttribute("data-pack")) >= 0;
+    });
+  }
+
+  function zuRotatorSectionHtml(isOpen) {
+    ensureRotatorStyleMounted();
+    var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+    var settingRow = function (input, title, note) { return "<label>" + input + "<span>" + title + "<em>" + note + "</em></span></label>"; };
+    var open = isOpen !== undefined ? !!isOpen : (state && state.settingsSec === "rotator");
     return '<section class="zu-settings-section" data-sec="rotator"' + (open ? "" : " hidden") + '>' +
       '<div class="cap zu-rot-cap"><span>' + L("状态轮播与小鲸鱼动画", "Status Rotator & Whale Tail") + '</span>' +
         '<button type="button" class="zu-rot-btn zu-rot-credit zu-rot-tipt" data-tip="' + esc(L("打开上游原作者仓库（dsh-status-rotator）", "Open the original upstream project (dsh-status-rotator)")) + '">' + L("原作者", "Original author") + '</button></div>' +
@@ -1623,11 +1757,16 @@
               return '<option value="' + k + '">' + esc(L(pr.zh, pr.en)) + '</option>';
             }).join("") +
           '</select>' +
+          '<button type="button" class="zu-rot-btn zu-rot-extra-import">' + L("导入词包 JSON", "Import packs JSON") + '</button>' +
+          '<input type="file" class="zu-rot-extra-file" accept=".json,application/json" hidden>' +
           '<button type="button" class="zu-rot-btn zu-rot-packs-all">' + L("全选词包", "Select all") + '</button>' +
           '<button type="button" class="zu-rot-btn zu-rot-packs-default">' + L("恢复默认词包", "Default packs") + '</button>' +
           '<label><input type="checkbox" class="zu-rot-schedule-enable"> ' + L("按工作时段/深夜自动切换预设", "Auto-switch preset by schedule") + '</label>' +
         '</div>' +
-        '<div class="zu-rot-pack-grid">' + packChecks + '</div>' +
+        '<div class="zu-rot-pack-grid">' + zuRotPackGridHtml() + '</div>' +
+        '<div class="zu-rot-extra-row">' +
+          '<span class="zu-rot-extra-status">' + esc(zuRotExtraStatusText()) + '</span>' +
+        '</div>' +
       '</div>' +
 
       '<div class="cap">' + L("自定义短语", "Custom Phrases") +
@@ -1718,6 +1857,11 @@
       saveRotatorConfig();
       zuRotatorSyncPanel(panelEl);
       forceNextRotatorPhrase();
+      return true;
+    }
+    if (t.closest(".zu-rot-extra-import")) {
+      var fin = panelEl.querySelector(".zu-rot-extra-file");
+      if (fin && typeof fin.click === "function") fin.click();   // 文件选择回调经 09 分片 change 转发进入 zuRotatorPanelChange
       return true;
     }
     var viewBtn = t.closest(".zu-rot-pack-view");
@@ -1832,6 +1976,30 @@
     var t = e.target;
     if (!t || !t.classList) return false;
     var cl = t.classList;
+    if (cl.contains("zu-rot-extra-file")) {
+      /* 导入词包文件（按钮在 zuRotatorPanelClick 里触发 input.click()，本函数经 09 分片 change 转发到达）：
+       * 接受 {packs:[...]} 归档格式或裸数组；单包内任一条目不合法整包拒收，集合层不合法成员静默丢弃。
+       * 读取后即清 input.value，同名文件可二次选择；超大文件与读取失败按拒收处理（清单与状态行原样）。 */
+      var f = t.files && t.files[0];
+      try { t.value = ""; } catch (e2) { }
+      if (f && typeof FileReader === "function" && f.size <= 8 * 1024 * 1024) {
+        var fr = new FileReader();
+        fr.onload = function () {
+          var d = null;
+          try { d = JSON.parse(String(fr.result)); } catch (e3) { d = null; }
+          var packs = zuRotValidExtraPackSet(d && Array.isArray(d) ? d : (d && d.packs));
+          if (packs.length) {
+            zuRotWriteExtraStore("import", packs);
+            zuRotApplyExtraPacks("import", packs);
+          } else {
+            zuRotRefreshPackGrid();
+          }
+        };
+        fr.onerror = function () { zuRotRefreshPackGrid(); };
+        try { fr.readAsText(f); } catch (e4) { }
+      }
+      return true;
+    }
     if (cl.contains("zu-rot-enable")) { rotatorCfg.enabled = !!t.checked; }
     else if (cl.contains("zu-rot-append-duration")) { rotatorCfg.appendWorkDuration = !!t.checked; }
     else if (cl.contains("zu-rot-append-speed")) { rotatorCfg.appendLiveSpeed = !!t.checked; }
@@ -2028,6 +2196,11 @@
       return true;
     },
     nextPhrase: function () { return forceNextRotatorPhrase(); },
+    /* 扩展词包测试/诊断入口（specs/rotator-extra-packs.md）：apply=登记+启用+刷新（导入同路径），
+     * fetch=立即走一遍下载链（TTL 已满足时由调用方自行决定），read=读当前缓存存储。 */
+    applyExtraPacks: function (src, packs) { return zuRotApplyExtraPacks(src, packs); },
+    fetchExtraPacks: function () { zuRotFetchExtraPacks(); },
+    readExtraStore: function () { return zuRotReadExtraStore(); },
     decodeWhaleTailPoses: decodeWhaleTailPoses,
     whaleTailBridgeFrames: whaleTailBridgeFrames,
     parsePhraseLine: parsePhraseLine,

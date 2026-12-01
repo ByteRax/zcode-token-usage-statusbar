@@ -308,3 +308,104 @@
     return Math.max(0.1, Math.min(4.0, hz));
   }
 
+  /* ---------- 扩展词包：下载源、校验与登记（v524，specs/rotator-extra-packs.md） ----------
+   * 规则 30 瘦身后内置只留 coding 一包；其余 15 个退役包 + 瘦身前完整版 coding（归档 id
+   * coding-full）经「默认远程下载 + ⚙ 手动导入」装载，数据不入 bundle。装载后登记进
+   * ZU_ROTATOR_PACK_BY_ID / ZU_ROTATOR_PACK_META（尾部追加、ext 标记），与内置包同权：
+   * 勾选清洗、knownPackIds 一次性补开、词池合并、面板清单全部复用既有逻辑，无新消费代码。
+   * 本分片只放纯常量与纯校验/登记函数；localStorage 读取、下载与导入接线在 05 运行时分片。 */
+  /* 顺序按实测可用性与时延排（2026-12-01 本机实测：GitCode API raw 0.7s / gcore 3.6s / fastly 5.5s）：
+   * GitCode 是仓库既有镜像、Gitee 兼容 raw API 匿名可取（共享匿名额度，用光 429 即快速落到下家）；
+   * jsDelivr 三条 CDN 线互为备份；GitHub raw 原源收底。全部匿名 GET 同一份公开静态 JSON。 */
+  var ZU_ROTATOR_EXTRA_PACK_URLS = [
+    "https://gitcode.com/api/v5/repos/tanranran/zcode-token-usage-statusbar/raw/docs/rotator-packs/extra-packs.json?ref=main",
+    "https://cdn.jsdelivr.net/gh/ByteRax/zcode-token-usage-statusbar@main/docs/rotator-packs/extra-packs.json",
+    "https://gcore.jsdelivr.net/gh/ByteRax/zcode-token-usage-statusbar@main/docs/rotator-packs/extra-packs.json",
+    "https://fastly.jsdelivr.net/gh/ByteRax/zcode-token-usage-statusbar@main/docs/rotator-packs/extra-packs.json",
+    "https://raw.githubusercontent.com/ByteRax/zcode-token-usage-statusbar/main/docs/rotator-packs/extra-packs.json"
+  ];
+  var ZU_ROTATOR_EXTRA_TTL_MS = 7 * 24 * 3600 * 1000;   /* 远程查新周期：7 天；注入/导航时惰性检查，零定时器 */
+  var ZU_ROTATOR_EXTRA_LS_KEY = "zusage3.rotatorExtra";
+  var ZU_ROTATOR_EXTRA_FAIL_LS_KEY = "zusage3.rotatorExtraFail";   /* 全源失败标记 {v,at,msg}：状态行给失败原因；成功装载即清 */
+  var ZU_ROTATOR_EXTRA_PACKS = [];                       /* 已登记的扩展包对象（ZU_ROTATOR_PACK_BY_ID 同引用） */
+  /* 内置 id 快照（本分片求值时点=未登记任何扩展包）：校验只拒绝与内置撞 id；缓存读回与远程到达
+   * 会撞上「本代已登记的扩展包自身」，动态去重归 zuRotRegisterExtraPacks 的登记层。 */
+  var ZU_ROTATOR_EXTRA_BUILTIN_IDS = {};
+  for (var _xei = 0; _xei < ZU_ROTATOR_PACK_META.length; _xei++) ZU_ROTATOR_EXTRA_BUILTIN_IDS[ZU_ROTATOR_PACK_META[_xei].id] = 1;
+
+  function zuRotValidExtraPhraseEntry(e) {
+    if (typeof e === "string") return e.length >= 1 && e.length <= 500 ? e : null;
+    if (e && typeof e === "object" && !Array.isArray(e) && typeof e.text === "string"
+        && e.text.length >= 1 && e.text.length <= 500
+        && typeof e.weight === "number" && isFinite(e.weight) && e.weight > 0 && e.weight <= 100) {
+      return { text: e.text, weight: e.weight };
+    }
+    return null;
+  }
+
+  /* 单包校验：任一条目/键不合法整包拒收（与 docs/rotator-packs 归档逐字锁同严格度）；
+   * 与内置或已登记包撞 id 视为不合法（内置优先，返回 null）。通过时返回规范化副本。 */
+  function zuRotValidExtraPack(p) {
+    if (!p || typeof p !== "object" || Array.isArray(p)) return null;
+    if (typeof p.id !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(p.id)) return null;
+    if (ZU_ROTATOR_EXTRA_BUILTIN_IDS[p.id]) return null;   /* 与内置撞 id：丢弃（内置优先） */
+    var lb = p.label;
+    if (!lb || typeof lb !== "object" || typeof lb.zh !== "string" || !lb.zh || lb.zh.length > 120
+        || typeof lb.en !== "string" || !lb.en || lb.en.length > 120) return null;
+    var ph = p.phrases;
+    if (!ph || typeof ph !== "object" || Array.isArray(ph)) return null;
+    var out = { id: p.id, label: { zh: lb.zh, en: lb.en }, phrases: {} };
+    var total = 0, locs = 0;
+    for (var loc in ph) {
+      if (loc !== "zh" && loc !== "en") return null;
+      var sec = ph[loc];
+      if (!sec || typeof sec !== "object" || Array.isArray(sec)) return null;
+      var o = {}, phases = 0;
+      for (var phase in sec) {
+        if (phase !== "thinking" && phase !== "running" && phase !== "long") return null;
+        var arr = sec[phase];
+        if (!Array.isArray(arr) || !arr.length) return null;
+        var clean = [];
+        for (var i = 0; i < arr.length; i++) {
+          var v = zuRotValidExtraPhraseEntry(arr[i]);
+          if (v == null) return null;
+          clean.push(v);
+        }
+        total += clean.length;
+        if (total > 4000) return null;
+        o[phase] = clean;
+        phases++;
+      }
+      if (!phases) return null;
+      out.phrases[loc] = o;
+      locs++;
+    }
+    return locs ? out : null;
+  }
+
+  /* 集合校验：去重、体量帽 64 包；不合法成员静默丢弃（导入/下载同一入口）。 */
+  function zuRotValidExtraPackSet(list) {
+    if (!Array.isArray(list)) return [];
+    var seen = {}, out = [];
+    for (var i = 0; i < list.length && out.length < 64; i++) {
+      var p = zuRotValidExtraPack(list[i]);
+      if (p && !seen[p.id]) { seen[p.id] = 1; out.push(p); }
+    }
+    return out;
+  }
+
+  /* 登记（幂等）：扩展包进索引与 META 尾段，返回本次新增 id 列表。 */
+  function zuRotRegisterExtraPacks(packs) {
+    var added = [];
+    (packs || []).forEach(function (p) {
+      var v = (p && p.ext && ZU_ROTATOR_PACK_BY_ID[p.id] === p) ? p : zuRotValidExtraPack(p);
+      if (!v || ZU_ROTATOR_PACK_BY_ID[v.id]) return;
+      v.ext = true;
+      ZU_ROTATOR_EXTRA_PACKS.push(v);
+      ZU_ROTATOR_PACK_BY_ID[v.id] = v;
+      ZU_ROTATOR_PACK_META.push({ id: v.id, zh: v.label.zh, en: v.label.en, ext: true });
+      added.push(v.id);
+    });
+    return added;
+  }
+

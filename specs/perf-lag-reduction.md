@@ -112,7 +112,7 @@
 29. **中继关态与系统采样**。
     - `mobile-relay.cjs`：`mobile_relay.enabled` 不是显式 `true`（缺省关）时不注册任何定时器——改前关闭态常驻 4 个 interval（1s 远端轮询、2.5s 公告、10s 数据、30s 桥接，回调都早退），改后 0 个；启用边沿才登记这四个节拍，`disable` / `dispose` 全部注销。关闭态不派生常驻 Python（改前即无）；一次性同步工作（刷新桥、上行安全拦截、诊断）保留。开启后的行为不变（[mobile-relay.md](mobile-relay.md)）。规则字面之外仍存续的一处：`inject-main.cjs` 的 1500ms 中继目标发现节拍在关闭态每拍做一次 `mobileEnabled()`（一次 `config.json` 的 `statSync`）后返回，本批未动。
     - `sysmon-client.cjs`：所有窗口隐藏时采样间隔为 `Math.max(intervalMs, 30000)`，恢复可见立即补采；隐藏档只看窗口可见性，与 `hot_reload` 无关。macOS `sysctl -n vm.swapusage` 的结果缓存 60 秒，打开系统状态 tooltip 时若缓存超过 60 秒可按需刷新一次（子进程失败不缓存）。隔拍只作用于**子进程派生的内存口径**（macOS 的 `vm_stat` / `sysctl`），Linux（`/proc/meminfo`）与 Windows（`os.*`）不是子进程派生、不隔拍；代价是 macOS 上内存行 `sampledAt` 最旧约 2 × 采样间隔（[statusbar-system-status.md](statusbar-system-status.md)）。macOS 的行为只有替身单测，真实派生次数需 macOS 实机验收。
-30. **轮播关闭态零挂载（取代规则 7）与内置词包瘦身**：
+30. **轮播关闭态零挂载（取代规则 7）与内置词包瘦身（退役包 2026-12-01 起经扩展词包通道回归，specs/rotator-extra-packs.md：默认远程下载 + ⚙ 手动导入，数据不入 bundle；装载后与内置包同权）**：
     - 「启用状态轮播」关闭（缺省）时轮播运行时不做任何工作：`rotatorTimer` 不建立，不建轮播 `MutationObserver`，不做任何轮播选择器的 `querySelectorAll` / `querySelector`；协调器 `tick` 里也不执行轮播工作。显式开启时才惰性启动（建定时器、首次对账）；关闭或 `dispose()` 时立即清理并还原已接管的 loading 行。
     - 遗留 DOM 还原改由一次性引导完成：本代启动时对轮播选择器做一次全文档清理（旧代残留：loading 行 + 状态条速度格遗留类，即与 `zuRotatorDisposeAll` 同一对还原；不含旧弹幕层/样式表选择器——上一代 `dispose` 已处理，启动期误删本代样式表风险更大），之后不再周期扫描。
     - 实例生命周期协调器 `coordinatorTimer`（600ms，按分栏派生/回收实例、`refreshWants`、上报额度分栏选择）与轮播无关，任何轮播开关下都保持运行（经规则 21 门控）——去掉它新分栏就挂不出状态条。关闭态 `rotatorMasterTick` 也不再挂轮播样式表（⚙ 轮播分区自己的同步仍会挂）。

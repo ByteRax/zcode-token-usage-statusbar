@@ -394,8 +394,9 @@
      * → v522 任务侧栏「后台运行中」标识去 spinner 化（issue #578）：v515 把标识挂到与宿主 loading 同槽同尺寸后，宿主同款旋转环与宿主加载转圈（同位置、同 16px、同旋转动画，只有颜色不同）无法区分，报告者会话内托管 dev server 期间把常驻显示的绿色旋转环误读为「项目列表会话项一直转圈等待」，回滚 1.5.26 后消失；形态改 8px 绿色实心圆点 + 1.2s 呼吸脉冲（prefers-reduced-motion 静止），位置、点亮条件、归属记录与对账节奏全部不变，图标注册表的 loaderCircle 随唯一消费者退役一并摘除。热重载即生效
      * → v523 ⚙ 通用新增「后台运行中标识」显示开关（issue #587）：zusage3.taskBgBadge 缺省开、仅显式 "0" 关闭；关闭时插件完全不注入标识、行首恢复宿主原生内容（宿主本就不为「本体已停 + 后台有工作」渲染自己的转圈，不伪造插件转圈）；对账拍与样式表保留，下一次对账即摘除/补上；纯渲染端偏好，热重载即生效
      *   （同批）借鉴 obsidian-prism 的信息架构：⚙「关于数据」分区末尾增加上游致谢链接行（LINUX DO / Lucide / zcode-lagfix / obsidian-prism，走 openExternal 桥），「插件更新」区补热加载生效说明（普通模块自动热重载无需刷新，注入壳等冷文件需完全退出 ZCode 再打开）；只借鉴展示形式与措辞、独立实现，详见 THIRD_PARTY_NOTICES.md
+     * → v524 状态轮播扩展词包「默认远程下载 + ⚙ 手动导入」（用户决策，specs/rotator-extra-packs.md）：规则 30 瘦身后退役的 15 包与瘦身前完整版 coding（归档 id coding-full）不再回 bundle，改为渲染端匿名 GET 仓库公开归档 JSON（GitCode 镜像 raw API 主源、jsDelivr 与 GitHub raw 兜底；7 天 TTL 惰性查新、零定时器、失败静默留旧缓存）或 ⚙「导入词包 JSON」装载；逐包严格校验（单条不合法整包拒收、撞内置 id 丢弃、单包 ≤4000 条、集合 ≤64 包），登记进 PACK_BY_ID/META 尾段（ext 标记）后与内置包同权——勾选清洗、knownPackIds 一次性补开、词池合并、查看弹框全走既有路径；面板词包清单尾部加状态行（载入数与来源）与导入按钮（文件选择，change 委托转发，接受归档格式或裸数组）；window 粘性缓存跨热重载复用、localStorage 跨会话持久；渲染端首条外链（此前零网络），真机 CSP 行为待验收，被拦即走导入兜底。热重载即生效
      */
-    var VERSION = "v523";
+    var VERSION = "v524";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

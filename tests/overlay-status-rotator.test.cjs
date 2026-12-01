@@ -193,6 +193,8 @@ function runQsa(el, sel) {
         if (s === '[data-testid="chat-loading"]') return node.getAttribute('data-testid') === 'chat-loading';
         if (s === '[data-zusage-rotator-slot]') return node.hasAttribute('data-zusage-rotator-slot');
         if (s.startsWith('.')) return node.classList.contains(s.slice(1));
+        const attr = /^\[([^\]=]+)(?:="([^"]*)")?\]$/.exec(s);
+        if (attr) { const v = node.getAttribute(attr[1]); return attr[2] === undefined ? v != null : v === attr[2]; }   // 通用属性选择器（v524 扩展词包原地刷新用例）
         return false;
       }
       const selectors = String(sel).split(',');
@@ -285,7 +287,7 @@ function makeRotatorEnv(lang = 'zh', savedCfg = null, legacyCfg = null, hooks = 
   if (!hooks.noCreateVisibleInterval) {
     ctx.createVisibleInterval = (fn, ms) => { visCalls.push(ms); return ctx.setInterval(fn, ms); };
   }
-  if (hooks.beforeEval) hooks.beforeEval({ body, document });
+  if (hooks.beforeEval) hooks.beforeEval({ body, document, storage, ctx });
   vm.runInContext(packDataSlice, ctx);
   vm.runInContext(rotatorSlice, ctx);
   return {
@@ -1947,7 +1949,7 @@ test('rule 30 pack slimming: exactly one default bilingual pack `coding`, 10–1
   assert.equal(vm.runInContext('ZU_ROTATOR_PACK_BY_ID.coding === ZU_ROTATOR_BUILTIN_PACKS[0]', ctx), true);
   assert.equal(vm.runInContext('ZU_ROTATOR_DEFAULT_PACK_ID', ctx), 'coding');
   // 分片体积与残留引用
-  assert.ok(packDataSlice.split('\n').length - 1 <= 120, 'pack shard within 120 lines');
+  assert.ok(packDataSlice.split('\n').length - 1 <= 220, 'builtin pack data shard stays lean (single builtin pack; the extra-pack validation layer lives in 04-status-rotator-data.js, specs/rotator-extra-packs.md)');
   RETIRED_PACK_IDS.forEach(id => {
     assert.equal(packDataSlice.indexOf('"' + id + '"'), -1, id + ' gone from the pack shard');
     assert.equal(rotatorSlice.indexOf('"' + id + '"'), -1, id + ' gone from the data/runtime shards');
@@ -2078,4 +2080,268 @@ test('rule 30: the instance lifecycle coordinator is independent of the rotator 
   assert.ok(coordIv(), 'zuRotatorDisposeAll clears rotator timers only');
   env.advanceNow(600); coordIv().fn();
   assert.equal(vm.runInContext('instances.length', ctx), 1, 'coordinator still reconciling after the rotator was torn down');
+});
+
+/* ---------- v524 扩展词包（specs/rotator-extra-packs.md）：默认远程下载 + ⚙ 手动导入 ----------
+ * 内置保持单包（规则 30）；退役包经本通道回归，装载后与内置包同权。 */
+
+function extraPack(id, opts = {}) {
+  return Object.assign({
+    id,
+    label: { zh: '扩展' + id, en: 'Extra ' + id },
+    phrases: {
+      zh: { running: ['扩展短语 ' + id + ' 一', '扩展短语 ' + id + ' 二'] },
+      en: { running: ['extra ' + id + ' one'] }
+    }
+  }, opts || {});
+}
+const EXTRA_ARCHIVE = { format: 1, exportedFrom: 'src/overlay/04-rotator-builtin-packs.js', note: 'test fixture', packs: null };
+
+test('extra packs: strict per-pack validation, builtin wins on id clash, registration idempotent and pool-visible', () => {
+  const env = makeRotatorEnv('zh');
+  const j = expr => JSON.parse(JSON.stringify(vm.runInContext(expr, env.ctx)));
+  env.ctx.__bad = [
+    null, 42, 'x', [],
+    { id: 'Bad_ID', label: { zh: 'x', en: 'y' }, phrases: { zh: { running: ['a'] } } },
+    { id: '-lead', label: { zh: 'x', en: 'y' }, phrases: { zh: { running: ['a'] } } },
+    { id: 'ok-id', label: { zh: '', en: 'y' }, phrases: { zh: { running: ['a'] } } },
+    { id: 'ok-id', label: { zh: 'x' }, phrases: { zh: { running: ['a'] } } },
+    { id: 'ok-id', label: { zh: 'x', en: 'y' } },
+    { id: 'ok-id', label: { zh: 'x', en: 'y' }, phrases: { zh: { running: [] } } },
+    { id: 'ok-id', label: { zh: 'x', en: 'y' }, phrases: { zh: { running: ['a'], other: ['b'] } } },
+    { id: 'ok-id', label: { zh: 'x', en: 'y' }, phrases: { zh: { running: [{ text: 'a' }] } } },
+    { id: 'ok-id', label: { zh: 'x', en: 'y' }, phrases: { zh: { running: [{ text: 'a', weight: 0 }] } } },
+    { id: 'ok-id', label: { zh: 'x', en: 'y' }, phrases: { zh: { running: [{ text: 'a', weight: 101 }] } } },
+    { id: 'ok-id', label: { zh: 'x', en: 'y' }, phrases: { fr: { running: ['a'] } } },
+    { id: 'coding', label: { zh: '撞内置', en: 'clash' }, phrases: { zh: { running: ['a'] } } }
+  ];
+  assert.deepEqual(j('zuRotValidExtraPackSet(__bad)'), [], 'every malformed pack rejected whole');
+  const huge = extraPack('huge');
+  huge.phrases.zh.running = Array.from({ length: 4001 }, (_, i) => 'x' + i);
+  env.ctx.__huge = [huge];
+  assert.deepEqual(j('zuRotValidExtraPackSet(__huge)'), [], 'per-pack 4000-entry cap');
+
+  env.ctx.__good = [extraPack('deepseek'), extraPack('slacking'), extraPack('coding')];
+  assert.deepEqual(j('zuRotRegisterExtraPacks(__good)'), ['deepseek', 'slacking'], 'clashing id dropped, good ones registered');
+  assert.deepEqual(j('ZU_ROTATOR_EXTRA_PACKS.map(function(p){return p.id;})'), ['deepseek', 'slacking']);
+  assert.deepEqual(j('ZU_ROTATOR_PACK_META.filter(function(m){return m.ext;}).map(function(m){return m.id;})'), ['deepseek', 'slacking'], 'META tail entries flagged ext');
+  assert.deepEqual(j('zuRotRegisterExtraPacks(__good)'), [], 'registration is idempotent');
+
+  vm.runInContext('rotatorCfg.enabledPacks = ["coding", "deepseek"];', env.ctx);
+  const pool = j('getMergedPhrasePool("running", "zh", new Date())');
+  assert.ok(pool.some(p => p.pack === 'deepseek' && p.text === '扩展短语 deepseek 一'), 'extra pack phrases enter the merged pool like builtin ones');
+});
+
+test('extra packs boot: store registers before config load; unseen packs force-enabled once and persisted; explicit opt-out survives', () => {
+  const packs = [extraPack('deepseek'), extraPack('slacking')];
+  const seed = { v: 1, at: 1, src: 'remote', packs };
+  // 存量配置（无 knownPackIds）：扩展包首次可见 → 一次性补开并落盘
+  const env = makeRotatorEnv('zh', { enabledPacks: ['coding'] }, null, {
+    beforeEval: ({ storage }) => { storage['zusage3.rotatorExtra'] = JSON.stringify(seed); }
+  });
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(vm.runInContext('rotatorCfg.enabledPacks.slice().sort()', env.ctx))),
+    ['coding', 'deepseek', 'slacking'], 'unseen extra packs force-enabled on first sight');
+  const saved = JSON.parse(env.storage['zusage3.rotator2']);
+  assert.deepEqual(saved.knownPackIds.slice().sort(), ['coding', 'deepseek', 'slacking'], 'merge persists the seen set once');
+  assert.equal(env.window.__zusageExtraPacksSticky.packs.length, 2, 'window sticky set at boot');
+
+  // 显式关掉（knownPackIds 已含全部 id）：重载不补回
+  env.storage['zusage3.rotator2'] = JSON.stringify({ enabledPacks: ['coding'], knownPackIds: ['coding', 'deepseek', 'slacking'] });
+  vm.runInContext('rotatorCfg = loadRotatorConfig()', env.ctx);
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('rotatorCfg.enabledPacks', env.ctx))), ['coding'], 'explicit opt-out survives reload');
+  assert.equal(JSON.parse(env.storage['zusage3.rotator2']).enabledPacks.length, 1, 'nothing re-enabled, nothing persisted');
+});
+
+test('extra packs fetch chain: primary success persists arrival, failure falls through URLs, all-fail leaves no store, timers settle', async () => {
+  const packs = [extraPack('deepseek')];
+  const body = JSON.stringify(Object.assign({}, EXTRA_ARCHIVE, { packs }));
+  // A：主源成功 → 写缓存（remote）、登记启用、落盘补开
+  {
+    const env = makeRotatorEnv('zh', { enabledPacks: ['coding'] });
+    const called = [];
+    env.ctx.fetch = url => { called.push(url); return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(body) }); };
+    vm.runInContext('window.__zusageStatusRotator.fetchExtraPacks()', env.ctx);
+    await new Promise(r => setImmediate(r));
+    assert.equal(called.length, 1, 'first URL tried');
+    const st = JSON.parse(JSON.stringify(vm.runInContext('window.__zusageStatusRotator.readExtraStore()', env.ctx)));
+    assert.equal(st.src, 'remote');
+    assert.deepEqual(st.packs.map(p => p.id), ['deepseek'], 'store written from the remote payload');
+    const saved = JSON.parse(env.storage['zusage3.rotator2']);
+    assert.ok(saved.enabledPacks.indexOf('deepseek') >= 0 && saved.knownPackIds.indexOf('deepseek') >= 0, 'arrival merged and persisted');
+    assert.equal([...env.timers.values()].filter(t => !t.interval).length, 0, 'fetch timeout timer settled');
+    assert.equal(env.storage['zusage3.rotatorExtraFail'], '', 'success clears the failure marker');
+  }
+  // B：主源失败 → 兜底源成功
+  {
+    const env = makeRotatorEnv('zh', { enabledPacks: ['coding'] });
+    const called = [];
+    env.ctx.fetch = url => {
+      called.push(url);
+      return called.length === 1 ? Promise.reject(new Error('down')) : Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(body) });
+    };
+    vm.runInContext('window.__zusageStatusRotator.fetchExtraPacks()', env.ctx);
+    await new Promise(r => setImmediate(r));
+    assert.equal(called.length, 2, 'fallback URL tried after failure');
+    assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('ZU_ROTATOR_EXTRA_PACKS.map(function(p){return p.id;})', env.ctx))), ['deepseek']);
+  }
+  // C：全部失败 → 静默，无缓存无登记
+  {
+    const env = makeRotatorEnv('zh', { enabledPacks: ['coding'] });
+    env.ctx.fetch = () => Promise.reject(new Error('down'));
+    vm.runInContext('window.__zusageStatusRotator.fetchExtraPacks()', env.ctx);
+    await new Promise(r => setImmediate(r));
+    assert.equal(vm.runInContext('ZU_ROTATOR_EXTRA_PACKS.length', env.ctx), 0, 'nothing registered');
+    assert.equal('zusage3.rotatorExtra' in env.storage, false, 'no store written');
+    const failMark = JSON.parse(env.storage['zusage3.rotatorExtraFail'] || 'null');
+    assert.ok(failMark && typeof failMark.msg === 'string' && failMark.msg.length > 0, 'all-fail leaves a failure marker with reason');
+    assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('rotatorCfg.enabledPacks', env.ctx))), ['coding'], 'config untouched');
+  }
+  // D：坏形状 → 当次失败（不写缓存、不登记）
+  {
+    const env = makeRotatorEnv('zh', { enabledPacks: ['coding'] });
+    env.ctx.fetch = () => Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve('{"format":1,"packs":[{"id":"BAD!"}]}') });
+    vm.runInContext('window.__zusageStatusRotator.fetchExtraPacks()', env.ctx);
+    await new Promise(r => setImmediate(r));
+    assert.equal(vm.runInContext('ZU_ROTATOR_EXTRA_PACKS.length', env.ctx), 0, 'invalid payload rejected whole');
+    assert.equal('zusage3.rotatorExtra' in env.storage, false, 'no store written for invalid payload');
+  }
+});
+
+test('extra packs boot gate: TTL-fresh remote and import stores skip the download; stale or missing store fetches once per injection', async () => {
+  const packs = [extraPack('deepseek')];
+  const body = JSON.stringify(Object.assign({}, EXTRA_ARCHIVE, { packs }));
+  const NOW0 = 1700000000000;
+  const mk = (store, src) => {
+    let calls = 0;
+    const env = makeRotatorEnv('zh', null, null, {
+      beforeEval: ({ storage, ctx }) => {
+        if (store) storage['zusage3.rotatorExtra'] = JSON.stringify(Object.assign({}, EXTRA_ARCHIVE, store));
+        ctx.fetch = () => { calls++; return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(body) }); };
+      }
+    });
+    return { env, calls: () => calls, src };
+  };
+  const freshRemote = mk({ at: NOW0 - 3600 * 1000, src: 'remote', packs }, 'fresh remote');
+  const freshImport = mk({ at: NOW0 - 3600 * 1000, src: 'import', packs }, 'fresh import');
+  const staleRemote = mk({ at: NOW0 - 8 * 24 * 3600 * 1000, src: 'remote', packs }, 'stale remote');
+  const none = mk(null, 'missing store');
+  for (const c of [freshRemote, freshImport]) {
+    await new Promise(r => setImmediate(r));
+    assert.equal(c.calls(), 0, c.src + ' store within gate: no download');
+    assert.equal(vm.runInContext('ZU_ROTATOR_EXTRA_PACKS.length', c.env.ctx), 1, c.src + ' packs registered from cache');
+  }
+  for (const c of [staleRemote, none]) {
+    await new Promise(r => setImmediate(r));
+    assert.equal(c.calls(), 1, c.src + ': fetched once at boot');
+    assert.equal(vm.runInContext('ZU_ROTATOR_EXTRA_PACKS.length', c.env.ctx), 1, 'arrival registered');
+  }
+  // 远程刷新不覆盖导入集：import 缓存 + 陈旧也不拉
+  const keptImport = mk({ at: 1, src: 'import', packs: [extraPack('daily')] }, 'kept import');
+  await new Promise(r => setImmediate(r));
+  assert.equal(keptImport.calls(), 0, 'import store never auto-refetched');
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(vm.runInContext('ZU_ROTATOR_EXTRA_PACKS.map(function(p){return p.id;})', keptImport.env.ctx))),
+    ['daily'], 'imported set kept intact');
+});
+
+test('extra packs boot: window sticky short-circuits cross-generation reloads (no refetch, registration from sticky)', async () => {
+  let calls = 0;
+  const stickyPacks = [extraPack('slacking')];
+  const env = makeRotatorEnv('zh', null, null, {
+    beforeEval: ({ storage, ctx }) => {
+      ctx.window.__zusageExtraPacksSticky = { src: 'remote', packs: JSON.parse(JSON.stringify(stickyPacks)) };
+      storage['zusage3.rotatorExtra'] = JSON.stringify({ v: 1, at: 1, src: 'remote', packs: [extraPack('daily')] });
+      ctx.fetch = () => { calls++; return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve('{}') }); };
+    }
+  });
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(vm.runInContext('ZU_ROTATOR_EXTRA_PACKS.map(function(p){return p.id;})', env.ctx))),
+    ['slacking'], 'registration comes from the sticky set, not the stale store');
+  assert.equal(vm.runInContext('ZU_ROTATOR_PACK_BY_ID.daily', env.ctx), undefined, 'store not re-read when sticky present');
+  await new Promise(r => setImmediate(r));
+  assert.equal(calls, 0, 'sticky hit: no network on re-evaluation');
+});
+
+test('extra packs click wiring: import button opens the file picker through the click delegation', () => {
+  const env = makeRotatorEnv('zh');
+  const btn = makeFakeElement('button');
+  btn.classList.add('zu-rot-extra-import');
+  const fin = makeFakeElement('input');
+  fin.classList.add('zu-rot-extra-file');
+  let opened = false;
+  fin.click = function () { opened = true; };
+  env.ctx.__btn = btn;
+  env.ctx.__panel2 = { querySelector: sel => (sel === '.zu-rot-extra-file' ? fin : null) };
+  const handled = vm.runInContext('zuRotatorPanelClick({ target: __btn }, __panel2)', env.ctx);
+  assert.equal(handled, true, 'click delegation claims the import button');
+  assert.equal(opened, true, 'file picker opened');
+});
+
+test('extra packs import guard: oversized file is rejected without touching the store', () => {
+  const env = makeRotatorEnv('zh');
+  const fin = makeFakeElement('input');
+  fin.classList.add('zu-rot-extra-file');
+  fin.files = [{ size: 9 * 1024 * 1024 }];
+  let readCalled = false;
+  env.ctx.FileReader = function () { this.readAsText = function () { readCalled = true; }; };
+  env.ctx.__fin3 = fin;
+  const handled = vm.runInContext('zuRotatorPanelChange({ target: __fin3 }, { querySelector: () => null })', env.ctx);
+  assert.equal(handled, true, 'target still claimed');
+  assert.equal(readCalled, false, 'oversized file never read');
+  assert.equal('zusage3.rotatorExtra' in env.storage, false, 'no store written');
+});
+
+test('extra packs status line: failure marker surfaces the download failure reason', () => {
+  const env = makeRotatorEnv('zh', null, null, {
+    beforeEval: ({ storage }) => { storage['zusage3.rotatorExtraFail'] = JSON.stringify({ v: 1, at: 1, msg: 'HTTP 429' }); }
+  });
+  const html = vm.runInContext('zuRotatorSectionHtml(true)', env.ctx);
+  assert.ok(html.indexOf('自动下载失败：HTTP 429') > 0, 'status line shows the failure reason');
+  assert.ok(html.indexOf('导入词包 JSON') > 0, 'import entry still offered');
+});
+
+test('extra packs panel: status line and import button rendered; in-place refresh updates an open section; import file path wires through', () => {
+  const env = makeRotatorEnv('zh');
+  const html = vm.runInContext('zuRotatorSectionHtml(true)', env.ctx);
+  assert.ok(html.indexOf('zu-rot-extra-import') > 0 && html.indexOf('导入词包 JSON') > 0, 'import button present');
+  assert.ok(html.indexOf('zu-rot-extra-import') < html.indexOf('zu-rot-packs-all'), 'import button precedes Select all (user layout, v529)');
+  assert.ok(html.indexOf('zu-rot-extra-file') > html.indexOf('zu-rot-extra-import'), 'hidden file input follows the button');
+  assert.ok(html.indexOf('扩展词包未载入') > 0, 'status line says not loaded before arrival');
+  assert.equal(html.split('zu-rot-pack-view').length - 1, 1, 'only the builtin pack listed before arrival');
+
+  // 打开的分区节点：到达/导入走 zuRotRefreshPackGrid 原地刷新
+  const sec = makeFakeElement('section');
+  sec.setAttribute('data-sec', 'rotator');
+  const grid = makeFakeElement('div');
+  grid.classList.add('zu-rot-pack-grid');
+  const stat = makeFakeElement('span');
+  stat.classList.add('zu-rot-extra-status');
+  sec.appendChild(grid);
+  sec.appendChild(stat);
+  env.body.appendChild(sec);
+
+  // 真实接线：change 委托（zuRotatorPanelChange）吃到 .zu-rot-extra-file 的文件 → 读→校验→写 import 缓存→登记
+  const fin = makeFakeElement('input');
+  fin.classList.add('zu-rot-extra-file');
+  fin.files = [{ size: 100 }];
+  const importPayload = JSON.stringify({ packs: [extraPack('deepseek')] });
+  env.ctx.FileReader = function () { this.readAsText = function () { this.result = importPayload; this.onload(); }; };
+  env.ctx.__fin = fin;
+  env.ctx.__panelStub = { querySelector: () => null };
+  const handled = vm.runInContext('zuRotatorPanelChange({ target: __fin }, __panelStub)', env.ctx);
+  assert.equal(handled, true, 'change delegation claims the extra-file target');
+  assert.equal(fin.value, '', 'file input value cleared for re-selection');
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(vm.runInContext('ZU_ROTATOR_EXTRA_PACKS.map(function(p){return p.id;})', env.ctx))),
+    ['deepseek'], 'import registered through the real change delegation');
+  assert.equal(vm.runInContext('window.__zusageStatusRotator.readExtraStore().src', env.ctx), 'import', 'import store persisted');
+  assert.ok(grid.innerHTML.indexOf('data-pack="deepseek"') >= 0, 'pack grid refreshed in place');
+  assert.equal(stat.textContent.indexOf('已导入 1 个扩展词包'), 0, 'status line import wording');
+
+  // 已载入后的分区 HTML：清单含扩展包（重建路径）
+  const html2 = vm.runInContext('zuRotatorSectionHtml(true)', env.ctx);
+  assert.ok(html2.indexOf('data-pack="deepseek"') > 0, 'registered pack listed after arrival');
+  assert.equal(html2.split('zu-rot-pack-view').length - 1, 2, 'one view button per listed pack');
+  assert.ok(html2.indexOf('已导入 1 个扩展词包') > 0, 'status line reflects the import store');
 });
