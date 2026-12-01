@@ -1,5 +1,5 @@
 "use strict";
-// v518 issue #553 主进程会话上下文增强（A05）：config.json enhance_context 策略归一与
+// v521 issue #553 主进程会话上下文增强（A05）：config.json enhance_context 策略归一与
 // revision、pushPluginState 能力视图、enhance-context-save/targets/grant 三动作、
 // prompt-enhance 的 context 白名单判据（固定错误码顺序、零网络、无 detail）、逐腿
 // contextGuard、撤销/策略变更 abort、合同 v1.1 reason 收口、历史 meta 白名单与混载矩阵。
@@ -15,7 +15,7 @@ const { sliceInject, getInjectSlice } = require('./helpers/overlay-extract.cjs')
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 25));
 
-/* 增强区全段（modelPullerProviderOk 起到渠道门控注释前）：含 v518 策略/动作块、
+/* 增强区全段（modelPullerProviderOk 起到渠道门控注释前）：含 v521 策略/动作块、
  * handlePromptEnhanceRequest、历史白名单、增强动作、cancel 与 setEnhanceEnabled。 */
 const enhanceAreaBlock = sliceInject('function modelPullerProviderOk(v) {', '\n/* 渠道门控');
 const pushStateBlock = sliceInject('function pushPluginState(wc, state) {', '/* ack 必须先于更新器初始化');

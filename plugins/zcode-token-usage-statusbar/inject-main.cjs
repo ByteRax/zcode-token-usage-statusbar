@@ -1252,7 +1252,7 @@ watchDb();
 maybeSpawn();   // 启动先拉一次
 
 let modelPuller = null;
-let modelPullerModule = null;   // v518 issue #553：puller 模块级导出（enhanceContextCheck/enhanceContextFixedTokens），随实例重建
+let modelPullerModule = null;   // v521 issue #553：puller 模块级导出（enhanceContextCheck/enhanceContextFixedTokens），随实例重建
 let pluginUpdater = null;
 let enginePatcher = null;   // v179：声明前置——updater createUpdater 同步 notify→pushPluginState 会读它（TDZ）
 let pluginRequestBusy = false;
@@ -1297,7 +1297,7 @@ function pushPluginState(wc, state) {
   /* rateLine / quotaEnabled / restartNotice / enginePatch 随插件状态一起推送：⚙ 面板开关的真值都来自 config.json */
   const payload = { ...state, rateLine: readCfgCached().answer_rate_line !== false, quotaEnabled: quotaEnabled(),
     resetBadgeEnabled: resetBadgeEnabled(), insightsEntryEnabled: insightsEntryEnabled(), restartNotice: readCfgCached().restart_notice !== false,
-    enhanceEnabled: enhanceEnabled(), enhanceProvider: enhanceProviderView(), enhanceContext: enhanceContextView(),   // v518 issue #553：上下文策略/能力视图随状态广播
+    enhanceEnabled: enhanceEnabled(), enhanceProvider: enhanceProviderView(), enhanceContext: enhanceContextView(),   // v521 issue #553：上下文策略/能力视图随状态广播
     mobileRelayEnabled: mobileEnabled(), mobileRelaySupported: true,
     quotaSources: quotaClient ? quotaClient.sourcesConfig() : [], enginePatch: enginePatcher ? enginePatcher.status() : null, feedbackVersion: 1,
     /* 规则 26：诊断真值随插件状态下发——渲染端「每 5 秒同步 mount 诊断」只在显式 true 时执行；旧主进程缺键按 false。 */
@@ -1648,7 +1648,7 @@ function initModelPuller() {
     const { createModelPuller } = pullerModule;
     const { decryptValue, deriveCipherKey } = require("./quota-client.cjs");
     const pullPaths = resolveHostQuotaPaths();
-    modelPullerModule = pullerModule;   // v518：模块级上下文助手随实例登记（热换后同步更换）
+    modelPullerModule = pullerModule;   // v521：模块级上下文助手随实例登记（热换后同步更换）
     modelPuller = createModelPuller({
       customCfgPath: pullPaths.customCfgPath,
       builtinCfgPath: pullPaths.builtinCfgPath,   // 模板供应商（如 opencode-go-chat）的 baseUrl/protocol 在打包 templateRules
@@ -2570,7 +2570,7 @@ async function confirmEnhanceTarget(wc, provider, withContext) {
   if (!dialog || typeof dialog.showMessageBox !== "function") return false;
   const owner = BrowserWindow.fromWebContents(wc);
   if (!owner) return false;
-  /* v518 issue #553：带会话上下文时披露范围扩为「近期对话」——风险目标的原生确认框是 HTTP/内网目的地发历史前的最后一道明示 */
+  /* v521 issue #553：带会话上下文时披露范围扩为「近期对话」——风险目标的原生确认框是 HTTP/内网目的地发历史前的最后一道明示 */
   const result = await dialog.showMessageBox(owner, { type: "warning", buttons: ["Cancel", "Continue"], defaultId: 0, cancelId: 0, noLink: true, message: "Send data to this HTTP or local network service?", detail: provider.baseUrl + "\nThe service may receive your API key or draft" + (withContext ? " and recent conversation history" : "") + ". Continue only if you trust it." });
   return result.response === 1;
 }
@@ -2597,7 +2597,7 @@ function resolveEnhanceProvider(d) {
   return result && validEnhanceUrl(result.baseUrl) && result.apiKey && ["openai-chat-completions", "openai-responses", "anthropic-messages"].includes(result.protocol) ? result : null;
 }
 
-/* ---------- v518 会话上下文增强（issue #553）----------
+/* ---------- v521 会话上下文增强（issue #553）----------
  * 策略正本 = config.json 顶层 enhance_context 对象（经既有 updateConfig 的 merge 参数整键替换，
  * 先例 mobile_relay）；读取经 readCfgCached() 归一：缺失/非法逐字段取默认，任何非法值 →
  * readable:false 且 enabled 强制 false（状态可见，绝不自动开启）。
@@ -2809,7 +2809,7 @@ async function handlePromptEnhanceRequest(req, wc) {
   if (!modelPuller || typeof modelPuller.enhanceText !== "function") { respond({ ok: false, kind: "unavailable", error: "model puller unavailable; fully restart ZCode to load it" }); return; }   // 含热换错位窗
   const settings = readEnhanceProvider();
   if (settings.unreadable) { respond({ ok: false, kind: "unavailable", error: "enhance settings unreadable" }); return; }
-  /* v518 issue #553（C12 结构性拒绝先行）：带 context 而非 chat 来源、或带 form/formApiKey（设置页测试）的请求一律
+  /* v521 issue #553（C12 结构性拒绝先行）：带 context 而非 chat 来源、或带 form/formApiKey（设置页测试）的请求一律
    * context_invalid、零网络——放在表单供应商解析之前，无效表单夹带 context 也回固定码而不是 provider（真机验收偏差观察 B）。
    * 不信自报 source：这里只放行形状，来源/能力/策略/授权的完整白名单仍在下方 context 块。 */
   if (req.context !== undefined && (req.source !== "chat" || req.form !== undefined || req.formApiKey !== undefined)) { respond({ ok: false, kind: "context_invalid", error: "context rejected" }); return; }
@@ -2825,7 +2825,7 @@ async function handlePromptEnhanceRequest(req, wc) {
   const model = custom ? (draftForm ? draftForm.model : settings.model) : (typeof req.modelId === "string" && req.modelId.length <= 200 && !/[\x00-\x1f\x7f]/.test(req.modelId) ? req.modelId : "");
   if (!enhanceRequestTextOk(req.text)) { respond({ ok: false, kind: "invalid_input", error: "draft length out of range" }); return; }
   if (typeof req.requestId !== "string" || !req.requestId) { respond({ ok: false, kind: "invalid_input", error: "invalid requestId" }); return; }   // 与 cancel 分支口径一致
-  /* v518 issue #553：context 字段存在（≠ undefined）即默认拒绝，白名单全过才接受——
+  /* v521 issue #553：context 字段存在（≠ undefined）即默认拒绝，白名单全过才接受——
    * source==="chat" ∧ 无 form/formApiKey ∧ contextCapability===1 ∧ 策略可读且启用 ∧
    * contextRevision 相符 ∧ 路由可解析 ∧ primary 已授权 ∧ reason 规则与 enhanceContextCheck 通过。
    * 固定错误码顺序，全部零网络、无 detail。 */
@@ -2852,7 +2852,7 @@ async function handlePromptEnhanceRequest(req, wc) {
   if (!entries) { entries = new Map(); enhanceInFlight.set(wc, entries); }
   const controller = new AbortController();
   entry = { controller: controller, wc: wc, onDestroyed: null, hasContext: !!contextPlan };
-  if (contextPlan) {   // v518：守卫证据随 entry 冻结（策略 revision + 预解析 routes 的 url→routeId 精确映射）
+  if (contextPlan) {   // v521：守卫证据随 entry 冻结（策略 revision + 预解析 routes 的 url→routeId 精确映射）
     entry.contextRevision = contextPlan.policy.revision;
     entry.contextRouteUrls = contextPlan.resolved.routeUrls;
   }
@@ -2877,7 +2877,7 @@ async function handlePromptEnhanceRequest(req, wc) {
   modelPuller.enhanceText(custom ? "enhance-custom" : req.providerId, model, req.text, {
     signal: controller.signal,
     ...(custom ? { enhanceProvider: provider } : {}),
-    ...(contextPlan ? {   // v518 issue #553：上下文载荷原样透传 + 逐腿授权守卫 + 容量
+    ...(contextPlan ? {   // v521 issue #553：上下文载荷原样透传 + 逐腿授权守卫 + 容量
       context: req.context,
       capacityTokens: contextPlan.resolved.capacityTokens,
       contextGuard: async (leg) => {
@@ -2892,16 +2892,16 @@ async function handlePromptEnhanceRequest(req, wc) {
     .then((result) => {
       const current = readEnhanceProvider();
       if (!current || current.revision !== settings.revision || current.mode !== settings.mode) { respond({ ok: false, kind: "cancelled" }); return; }
-      if (entry.hasContext) {   // v518：结算前复读策略 revision，变了按取消收口
+      if (entry.hasContext) {   // v521：结算前复读策略 revision，变了按取消收口
         const policy = enhanceContextPolicy();
         if (!policy.readable || !policy.enabled || policy.revision !== entry.contextRevision) { respond({ ok: false, kind: "cancelled" }); return; }
       }
       if (result.ok && current.allowDowngrade === false && typeof result.serverModel === "string" && result.serverModel && result.serverModel !== model) { respond({ ok: false, kind: "downgraded", error: "model downgraded", detail: result.serverModel }); return; }
-      if (entry.hasContext && !result.ok) delete result.detail;   // v518：上下文请求失败回执一律不带 detail（上游正文只在 puller 内存分类）
+      if (entry.hasContext && !result.ok) delete result.detail;   // v521：上下文请求失败回执一律不带 detail（上游正文只在 puller 内存分类）
       respond(result);
     })
     .catch((e) => {
-      if (entry.hasContext) { LOG("prompt enhance failed (context)"); respond({ ok: false, kind: "network", error: "enhance failed" }); }   // v518：固定串，不带 e.message/stack
+      if (entry.hasContext) { LOG("prompt enhance failed (context)"); respond({ ok: false, kind: "network", error: "enhance failed" }); }   // v521：固定串，不带 e.message/stack
       else { LOG("prompt enhance failed:", e.message); respond({ ok: false, kind: "network", error: "enhance failed", detail: String((e && e.message) || "").slice(0, 500) }); }
     });
 }
@@ -2937,7 +2937,7 @@ function persistEnhanceHistory() {
     fs.renameSync(tmp, file);
   } catch (e) { LOG("enhance history persist failed:", e.message); }
 }
-/* v518 issue #553 历史上下文 meta 白名单：仅受限计数元数据落盘；任何不符 → 省略该字段
+/* v521 issue #553 历史上下文 meta 白名单：仅受限计数元数据落盘；任何不符 → 省略该字段
  * （不拒整条记录）。绝不持久化历史原文/请求体/scope/路径/token。 */
 function enhanceContextMetaOf(record) {
   const c = record && typeof record === "object" && !Array.isArray(record) ? record.context : undefined;
@@ -2970,7 +2970,7 @@ function addEnhanceHistory(record) {
     createdAt: typeof record.createdAt === "string" ? record.createdAt : new Date().toISOString(),
     durationMs: Number.isFinite(record.durationMs) ? record.durationMs : null
   };
-  if (clean.source === "chat") {   // v518：chat 来源接受受限上下文 meta（不符即省略）；test 恒省略
+  if (clean.source === "chat") {   // v521：chat 来源接受受限上下文 meta（不符即省略）；test 恒省略
     const ctxMeta = enhanceContextMetaOf(record);
     if (ctxMeta) clean.context = ctxMeta;
   }
@@ -3549,11 +3549,17 @@ async function setInsightsEntryEnabled(enabled, wc, requestId) {
    - prefs：配置事务写 config.json（只合并传入的键）；
    - local：本机调用记录——这里直接起一次性只读 Python（zusage.py tool-usage），额度客户端受
      结构锁约束不得自带子进程 / 网络模块；请求体只挑白名单键、单个 JSON 位置参数（无 shell）、
-     上限 4KB，枚举与范围由 Python 严格校验；同窗新查询到来即终止上一条在途查询；
+     上限 4KB，枚举与范围由 Python 严格校验；同窗允许多条在途（每窗上限见 QUOTA_DETAIL_LOCAL_MAX：
+     概览 / 会话分析 / 记录页各自同时发 2–3 条），超限才终止最早的一条并回 busy；
    - 其余：转交可热换额度客户端的 detailRequest（旧热模块没有该方法时如实回 restart_required）。
    本机统计开关关闭时不查库；结果只回请求所属窗口，不进全局快照 / 日志 / 中继。 */
 const QUOTA_DETAIL_LOCAL_KEYS = ["kind", "view", "fromMs", "toMs", "q", "category", "status", "agent", "session", "project", "official", "limit", "cursor", "dim", "merge", "offset", "rankLimit"];
-const quotaDetailLocalInflight = new Map();   // wc.id → 在途子进程
+/* 每窗在途上限。原先「同窗只许一条、新查询顶掉旧的」会让同一页面并发的另一条查询永远不回包
+   * （2026-12-01 真实数据实测：概览页的本机汇总被趋势查询顶掉，会话分析的两个 KPI 显示为空）。
+   * 本机查询通常零点几秒即回，正常使用到不了上限；查询变慢（大库、锁等待）时连续切换筛选可能到上限——
+   * 被终止的最早一条多半是已切走的旧筛选（渲染端按令牌丢弃），回 busy、界面写明原因。 */
+const QUOTA_DETAIL_LOCAL_MAX = 6;
+const quotaDetailLocalInflight = new Map();   // wc.id → Map(requestId → 在途子进程)
 async function handleQuotaDetailRequest(req, wc) {
   const sub = String(req.action).slice("quota-detail-".length);
   if (sub === "prefs") return setQuotaDetailPrefs(req, wc, req.requestId);
@@ -3602,26 +3608,42 @@ async function quotaDetailLocal(req, wc) {
   try { arg = JSON.stringify(payload); } catch (e) { arg = ""; }
   if (!arg || arg.length > 4096) return deliverPluginRequest(wc, req.requestId, { ok: false, status: "bad_request", reason: "bad_request" });
   if (!quotaDetailPrefs().local) return deliverPluginRequest(wc, req.requestId, { ok: true, status: "disabled", reason: "local_disabled" });
-  const prev = quotaDetailLocalInflight.get(wc.id);
-  if (prev) { prev.__zuQdSuperseded = true; try { prev.kill(); } catch (e) { } }   // 被顶掉的那条只收尾、不再回包
+  let inflight = quotaDetailLocalInflight.get(wc.id);
+  if (!inflight) { inflight = new Map(); quotaDetailLocalInflight.set(wc.id, inflight); }
+  while (inflight.size >= QUOTA_DETAIL_LOCAL_MAX) {   // 到上限：终止最早的一条，并如实回 busy（不留永久加载）
+    const oldestId = inflight.keys().next().value, oldest = inflight.get(oldestId);
+    inflight.delete(oldestId);
+    oldest.__zuQdSuperseded = true;
+    try { oldest.kill(); } catch (e) { }
+    deliverPluginRequest(wc, oldestId, { ok: false, status: "unavailable", reason: "busy" });
+  }
+  const key = req.requestId;
   let py;
   try { py = spawn(readCfgCached().python_path, ["-B", ZUSAGE, "tool-usage", arg], { windowsHide: true }); }
-  catch (e) { return deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "spawn_failed" }); }
-  quotaDetailLocalInflight.set(wc.id, py);
+  catch (e) {
+    if (!inflight.size) quotaDetailLocalInflight.delete(wc.id);
+    return deliverPluginRequest(wc, key, { ok: false, status: "unavailable", reason: "spawn_failed" });
+  }
+  inflight.set(key, py);
   let finished = false;
   const chunks = []; let size = 0;
+  const release = () => {   // 只摘自己那一项；窗内没有在途了再把窗摘掉
+    if (inflight.get(key) === py) inflight.delete(key);
+    if (!inflight.size && quotaDetailLocalInflight.get(wc.id) === inflight) quotaDetailLocalInflight.delete(wc.id);
+  };
   const finish = (result) => {
     if (finished) return;
+    if (py.__zuQdSuperseded) return abandon();   // 已被终止的那条不回第二次：超限终止时已回过 busy，窗口销毁时不回（error / 超时兜底也走这里）
     finished = true;
     clearTimeout(killTimer);
-    if (quotaDetailLocalInflight.get(wc.id) === py) quotaDetailLocalInflight.delete(wc.id);
-    deliverPluginRequest(wc, req.requestId, result);
+    release();
+    deliverPluginRequest(wc, key, result);
   };
-  const abandon = () => {   // 只收尾不回包：窗口已销毁，或已被同窗的新查询顶掉（新查询会替它回结果）
+  const abandon = () => {   // 只收尾不回包：窗口已销毁；或因超限被终止（终止时已经回过 busy）
     if (finished) return;
     finished = true;
     clearTimeout(killTimer);
-    if (quotaDetailLocalInflight.get(wc.id) === py) quotaDetailLocalInflight.delete(wc.id);
+    release();
   };
   const killTimer = setTimeout(() => { try { py.kill(); } catch (e) { } finish({ ok: false, status: "unavailable", reason: "timeout" }); }, 20000);
   if (killTimer && typeof killTimer.unref === "function") killTimer.unref();
@@ -4246,7 +4268,7 @@ async function pollPluginRequests() {
           handleEnhanceHistoryAction(req, wc);
         } else if (req && ["enhance-provider-list", "enhance-provider-models", "enhance-provider-save"].includes(req.action)) {
           handleEnhanceProviderAction(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "provider operation failed" }));
-        } else if (req && ["enhance-context-save", "enhance-context-targets", "enhance-context-grant"].includes(req.action)) {   // v518 issue #553：上下文策略/目标/授权
+        } else if (req && ["enhance-context-save", "enhance-context-targets", "enhance-context-grant"].includes(req.action)) {   // v521 issue #553：上下文策略/目标/授权
           handleEnhanceContextAction(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "context operation failed" }));
         } else if (req && req.action === "prompt-enhance-cancel" && typeof req.requestId === "string") {   // v344.1：增强中再点=取消在途请求
           handlePromptEnhanceCancel(req, wc);
@@ -4456,9 +4478,13 @@ const hook = (wc) => {
     scopeBindings.delete(wc.id);
     remoteEvidence.delete(wc.id);
     windowQuotaSelections.delete(wc.id);
-    if (typeof quotaDetailLocalInflight !== "undefined") {   // 套餐额度明细：本窗在途的只读查询随窗终止，不留到超时
-      const qdLocal = quotaDetailLocalInflight.get(wc.id);
-      if (qdLocal) { qdLocal.__zuQdSuperseded = true; try { qdLocal.kill(); } catch (e) { } quotaDetailLocalInflight.delete(wc.id); }
+    if (typeof quotaDetailLocalInflight !== "undefined") {   // 套餐额度明细：本窗全部在途的只读查询随窗终止，不留到超时
+      const qdInflight = quotaDetailLocalInflight.get(wc.id);
+      if (qdInflight) {
+        for (const qdChild of qdInflight.values()) { qdChild.__zuQdSuperseded = true; try { qdChild.kill(); } catch (e) { } }
+        qdInflight.clear();
+        quotaDetailLocalInflight.delete(wc.id);
+      }
     }
     sysmonConfigs.delete(wc.id);
     sysmonPaths.delete(wc.id);

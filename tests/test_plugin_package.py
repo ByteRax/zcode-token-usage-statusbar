@@ -121,7 +121,7 @@ class PluginPackageTests(unittest.TestCase):
         # v512 任务侧栏「后台运行中」标识增至 37（05-task-background-running，specs/task-background-running-badge.md）；
         # v513 设计系统 Phase 2 增至 39（00-ui-b-primitives 浮层原语、00-ui-c-formatters 格式化纯函数层，specs/ui-design-system.md）；
         # v514 套餐额度消耗明细增至 41（05-quota-detail-core / 05-quota-detail-dialog，specs/quota-usage-details.md）
-        # v518 会话上下文批增至 43（05-enhance-context-{collect,core}，specs/prompt-enhance.md「会话上下文」）
+        # v521 会话上下文批增至 43（05-enhance-context-{collect,core}，specs/prompt-enhance.md「会话上下文」）
         self.assertEqual(len(parts), 43)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())

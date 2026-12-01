@@ -87,7 +87,7 @@
         try { syncQuotaSources(); } catch (eSecSrc) { try { window.__zusageDiag.quotaSrcErr = String((eSecSrc && eSecSrc.stack) || eSecSrc); } catch (_) { } }
         if (typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
       }
-      if (cur === "enhance-provider" && typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v518：进入分区刷新会话上下文卡与授权状态行（30s 节流查询）
+      if (cur === "enhance-provider" && typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v521：进入分区刷新会话上下文卡与授权状态行（30s 节流查询）
     }
     function canStartEnhanceTest() {
       return !(typeof mobileMode !== "undefined" && mobileMode) && state.enhanceEnabled !== false && !state.enhancePending;
@@ -103,7 +103,7 @@
       if (run) run.disabled = !canStartEnhanceTest() || !!(typeof epTest !== "undefined" && epTest && epTest.id);
       if (typeof syncEnhanceCtx === "function") syncEnhanceCtx();
     }
-    /* ---------- v518 会话上下文设置卡（issue #553；specs/prompt-enhance.md「会话上下文」） ----------
+    /* ---------- v521 会话上下文设置卡（issue #553；specs/prompt-enhance.md「会话上下文」） ----------
      * 待保存/回滚与主开关同款：改控件即进 pending（锁控件+广播），enhance-context-save 确认后清 pending，
      * 失败/超时回最近确认值。旧主进程无 enhanceContext 视图或能力不足 → 整卡禁用（视为关闭，不发请求）；
      * 主增强开关关闭时整卡 disabled 但保留值。跨切片引用一律 typeof 守卫（enhanceCtx* 在 11 分片）。 */
@@ -199,7 +199,7 @@
       var u = state.pluginUpdate;
       syncEnhanceControls();
       if (typeof epReconcile === "function") epReconcile(u && u.enhanceProvider);
-      if (typeof enhanceCtxTick === "function") enhanceCtxTick();   // v518：策略代际变化时取消在途上下文请求（revoked/changed）
+      if (typeof enhanceCtxTick === "function") enhanceCtxTick();   // v521：策略代际变化时取消在途上下文请求（revoked/changed）
       if (typeof epTest !== "undefined" && epTest && typeof epTestSignature === "function" && epTest.signature && epTest.signature !== epTestSignature()) {
         if (epTest.id) epTestStop(L("配置已变化，请重新测试。", "Settings changed; test again."));
         else if (epTest.result) { epTest.status = L("上次测试结果（配置已变化）", "Previous test result (settings changed)"); epTestRender(); }
@@ -900,7 +900,11 @@
         body.innerHTML = html;
         body.setAttribute("aria-busy", loading ? "true" : "false");
       }
-      toggle.hidden = !(notesResult && notesLoadedVersion === target.version);
+      /* v520（issue #573）：折叠预览已包含全部内容（折叠渲染 more=false，展开/收起渲染相同）且未处于
+       * 展开态时，按钮一并隐藏——只按「日志已加载」显示会让短日志出现点了没反应的死按钮。展开态
+       * 渲染恒 more=false（内容已全部显示），不能用它判定：按当前态判会把「收起」入口误藏，故加 !notesExpanded */
+      toggle.hidden = !(notesResult && notesLoadedVersion === target.version) ||
+        !!(rendered && rendered.more === false && !notesExpanded);
       toggle.textContent = notesExpanded ? L("收起", "Collapse") : L("展开全部", "Expand all");
       if (notesHistoryState === "" && !histPanel.hidden) requestNotesList(false);
     }
@@ -2344,7 +2348,7 @@
       if (typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
       if (typeof epReconcile === "function") epReconcile(state.pluginUpdate && state.pluginUpdate.enhanceProvider);
       if (typeof epSyncDirtyStatus === "function") epSyncDirtyStatus();
-      if (typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v518：会话上下文卡回填（广播/他窗同步后即时收敛）
+      if (typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v521：会话上下文卡回填（广播/他窗同步后即时收敛）
       if (typeof zuRotatorSyncPanel === "function") zuRotatorSyncPanel(panel);
       if (typeof zuRcSettingsSync === "function") zuRcSettingsSync(panel);   // v500：资源中心分区回填（跨窗同步 / 预设切换后即时生效）
       syncUpdate();
@@ -2469,7 +2473,7 @@
       }
       var ecManage = e.target.closest && e.target.closest(".zu-ec-grant-manage");
       if (ecManage) {
-        if (!ecManage.disabled && typeof enhanceCtxManageOpen === "function") enhanceCtxManageOpen();   // v518：授权对话框管理模式（逐目标授权/撤销 + 撤销全部）
+        if (!ecManage.disabled && typeof enhanceCtxManageOpen === "function") enhanceCtxManageOpen();   // v521：授权对话框管理模式（逐目标授权/撤销 + 撤销全部）
         return;
       }
       var epCard = e.target.closest && e.target.closest(".zu-ep-host-card");
@@ -2833,7 +2837,7 @@
       if (typeof zuRcSettingsChange === "function" && e.target && e.target.closest && e.target.closest(".zu-rc") && zuRcSettingsChange(e.target)) return;   // v500：资源中心设置分区
       var t2 = e.target;
       if (t2.classList && t2.classList.contains("zu-ep-test-draft")) return;
-      /* v518 会话上下文卡：控件变更即时保存（pending → 确认/回滚，主开关同款） */
+      /* v521 会话上下文卡：控件变更即时保存（pending → 确认/回滚，主开关同款） */
       if (t2.classList && t2.classList.contains("zu-ec-toggle")) { ecToggleChanged(t2); return; }
       if (t2.classList && (t2.classList.contains("zu-ec-turns") || t2.classList.contains("zu-ec-chars") || t2.classList.contains("zu-ec-fallback"))) { ecValueChanged(); return; }
       if (t2.closest && t2.closest(".zu-ep")) {

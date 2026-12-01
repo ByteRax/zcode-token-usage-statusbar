@@ -32,6 +32,28 @@ test('plugin state push mirrors quotaDetail; a missing or unsupported flag degra
   assert.equal(state.quotaDetail.supported, false, "supported 不为 true 一律按旧主进程处理");
 });
 
+test('boot restores quotaDetail from the cached plugin state: after a hot reload the main process does not push again, and a byte-equal push short-circuits (U08)', () => {
+  const bootExpr = /\n    quotaDetail: (\(window\.__zusagePluginState.*\}),\n/.exec(readOverlayPart('00-boot-state-i18n.js'));
+  assert.ok(bootExpr, '00 分片开机初值里有 quotaDetail（与 rateLine / quotaEnabled 同一做法）');
+  const cached = { supported: true, quotaDetail: { v: 1, supported: true, tool: true, mcp: true, local: true, compare: true, snapshot: false, retentionDays: 90, cacheMinutes: 10 } };
+  const bootValue = (win) => plain(vm.runInNewContext('(' + bootExpr[1] + ')', { window: win }));
+  assert.deepEqual(bootValue({ __zusagePluginState: cached }), cached.quotaDetail, '开机认缓存');
+  assert.deepEqual(bootValue({ __zusagePluginState: { supported: true } }), { supported: false }, '缓存来自旧主进程：按不支持');
+  assert.deepEqual(bootValue({ __zusagePluginState: { quotaDetail: { supported: false, tool: true, local: true } } }), { supported: false }, '缓存标记不是 supported:true：整体按不支持，不漏出半个对象');
+  assert.deepEqual(bootValue({}), { supported: false }, '没有缓存：按不支持');
+  // 与桥接合在一起：热重载后主进程即使再推一次逐字节相同的状态也会被短路，能力标记必须还在
+  const bridgeSource = extract('  window.__zusagePluginUpdate = function (s) {', '  /* 工作区身份来自当前会话节点');
+  const state = { pluginUpdate: cached, quotaDetail: bootValue({ __zusagePluginState: cached }), rateLine: true, quotaEnabled: true, resetBadge: true, restartNotice: true, enhanceEnabled: true };
+  const ctx = { state, window: {}, JSON, Object, Array, instances: [], stale: () => false, mobileRelayPending: null,
+    L: (zh) => zh, scanRateLines: () => {}, scanDeterministicLines: () => {}, inactive: () => false, acknowledgeUpdateDots: () => {}, updDotOn: () => false, syncUpdateDots: () => {},
+    localStorage: { getItem: () => null, setItem() {} }, LS: { updSeen: 'x' }, mobileRelayEnabled: false, mobileRelaySupported: false };
+  vm.runInNewContext(bridgeSource + '\nwindow.__zusagePluginUpdate(' + JSON.stringify(cached) + ');', ctx);
+  assert.equal(state.quotaDetail.supported, true, '逐字节相同的推送短路后，开机恢复的能力标记仍在');
+  const changed = Object.assign({}, cached, { quotaDetail: Object.assign({}, cached.quotaDetail, { local: false }) });
+  vm.runInNewContext(bridgeSource + '\nwindow.__zusagePluginUpdate(' + JSON.stringify(changed) + ');', ctx);
+  assert.equal(state.quotaDetail.local, false, '内容不同的推送照常覆盖');
+});
+
 function prefPanel() {
   const boxes = ['tool', 'mcp', 'local', 'compare', 'snapshot'].map((key) => ({ key, checked: false, disabled: false, getAttribute: (n) => (n === 'data-pref' ? key : null) }));
   const keep = { value: '', disabled: false };

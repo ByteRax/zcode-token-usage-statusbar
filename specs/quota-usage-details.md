@@ -72,6 +72,7 @@
 - 所有字段可选；`kind`、`view` 是枚举；`limit`/`rankLimit` ∈ {20,50,100}；字符串字段有长度上限并做类型校验，非法即 `bad_request`。
 - `records` 稳定排序 `started_at DESC, id DESC`，游标 `{t,id}`；筛选变化由渲染端重置游标。
 - 趋势范围超过 62 天时截到最近 30 天并标 `clamped`。
+- `q` 按文字匹配工具名、会话标题、会话目录、会话 ID。搜索词恰好等于某个分类的 id 或显示名（首尾空白不计、不分大小写）且没有选 `category` 时，改按该分类筛选（`q` 清空）——记录表工具列显示的就是分类名，用户会拿它来搜；已选分类时保持文字匹配。
 
 ### 5.3 响应
 
@@ -140,6 +141,8 @@
 | `quota-detail-prefs` | `{tool?,mcp?,local?,compare?,snapshot?,retentionDays?,cacheMinutes?}`；`cacheMinutes ∈ {5,10,30}` | `{ok, prefs}` |
 
 - 回包带请求发起时的 `epoch`（账号 / 凭据指纹变化即递增）与 `requestId`；关闭弹框、切换 Tab 或筛选、账号切换后到达的旧回包一律丢弃。
+- `quota-detail-local` 由冷文件 `inject-main.cjs` 起一次性只读 Python（20 秒超时、输出 4MB 上限、参数 4KB 上限）。同一窗口允许多条并发在途（上限 6）：概览页同时发汇总与趋势、会话分析页同时发汇总与排行。到上限时终止最早的一条并回 `{ok:false,status:"unavailable",reason:"busy"}`（界面写「查询太多，请稍后重试」）；窗口销毁时本窗全部在途查询随窗终止、不回包。
+- 渲染端开机从 `window.__zusagePluginState` 缓存恢复 `quotaDetail` 能力标记：浮层热重载后主进程不会立刻再推插件状态，而逐字节相同的推送会被短路，不恢复的话入口与 ⚙ 分区会消失到下一次推送（额度刷新、改设置）。
 - 主进程不接收 URL、SQL、路径、页头或任意 scope；`kind/view/range/limit` 是枚举。
 - `quota_enabled=false` → 服务端类动作全部 `disabled`；`quota_detail_local=false` → 不查库、不导出。
 - 旧主进程对未知动作回 `unknown action`，渲染端据此显示「需完全重启 ZCode 后可用」，入口按钮不挂。
@@ -174,7 +177,8 @@
 - 入口只在「上下文容量」浮层内：`anchor` 是 `syncCompactBtn` 已认定的「剩余额度」段（`border-t` + `pt-2`）。MCP 格认 `data-context-mcp-usage`；工具调用格认同网格内标签文字等于宿主 5 语言文案（`工具调用` / `Tool calls` / `ツール呼び出し` / `Вызовы инструментов` / `도구 호출`）且结构一致（`space-y-1.5` 容器 + 进度条）。认不出对应格就不出对应入口；两格都认不出整行不挂。
 - 位置：段末尾独立一行 `div.zu-qd-entries[data-zusage-qd="entries"]`，排在两格进度条下方，内含 `button.zu-qd-entry[data-zusage-qd="tool"]` 与 `[data-zusage-qd="mcp"]`（工具调用在前）。2026-11-30 真机实测每格只有 88–93px，「ZCode MCP」标签加 ⓘ 已占满，图标放进标签行会把宿主标签挤成「ZCode M…」，因此不放进格子（实施包原设计是每格标签行内一个图标按钮；加宽宿主浮层的方案未采用）。按钮带图标与文字，可点击面积 ≥24px 高，幂等；`stopPropagation` 只在按钮上。
 - 弹框是文档级单例 `dialog.zu-qd-dlg`（挂 body，不在宿主 hover-card 子树里），父浮层关闭不影响；带 `-webkit-app-region:no-drag`，进 `modalOpen` 白名单。
-- 宽 `min(820px, calc(100vw - 32px))`，高 `min(85vh, calc(100dvh - 24px))`；header / Tab / 筛选固定，body 单一滚动区；`role=dialog`、`aria-modal`、焦点圈、Esc 先关抽屉再关弹框、遮罩点击关闭、关闭后焦点回入口。
+- 宽 `min(820px, calc(100vw - 32px))`，高 `min(85vh, calc(100dvh - 24px))`；header / Tab / 筛选固定，body 单一滚动区；`role=dialog`、`aria-modal`、焦点圈、Esc 先关抽屉再关弹框、遮罩点击关闭。关闭后焦点回入口；入口已不在页面时（宿主重渲染，或父浮层随鼠标移开整层卸载）依次退到同类入口、任一入口、宿主「上下文容量」按钮，都没有则不动焦点。
+
 - 颜色只引用宿主 `--color-*` 语义变量；字号 `calc(var(--ui-font-size, 14px) ± Npx)`；字族 `var(--font-sans, …)`；数字 `tabular-nums`。分类色：工具紫 `#8964e7`、MCP 橙 `#ff913c`（亮暗各自微调），颜色只表分类。
 - 设计系统适配（v514，specs/ui-design-system.md）：弹框层级引用 `--zu-ui-z-modal`，卡片与抽屉阴影引用 `--zu-ui-sh-popover`（都带同值回退，Token 缺席期行为不变）；弹框根 `.zu-qd-dlg` 在 Token 根清单 `ZU_UI_ROOTS` 里，弹框样式注入时顺带保证Token 样式表已存在（幂等）。图标一律经统一图标工厂 `zuIcon`（尺寸取阶梯 12 / 14 / 16；MCP 标题用注册表新增的 `blocks`，「返回」用 `left`）；切片沙箱里工厂缺席时留空占位。分类色与两种明细的强调色是业务色，不并入语义 Token，在静态棘轮基线 `scripts/ui_consistency_baseline.json` 的 `exceptions` 里逐色登记；模态遮罩暂无对应 Token，同样登记为例外，等设计系统补上后收敛。新增分类色或改遮罩色时同步登记；`python3 -B scripts/check_ui_consistency.py --check` 必须通过。
 - 会话标题、工具名一律 `textContent`，不拼 HTML。

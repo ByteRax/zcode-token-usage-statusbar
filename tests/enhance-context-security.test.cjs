@@ -1,5 +1,5 @@
 "use strict";
-// v518 issue #553 A09 独立安全集成用例（T11）：VM 切片加载真实 handlePromptEnhanceRequest
+// v521 issue #553 A09 独立安全集成用例（T11）：VM 切片加载真实 handlePromptEnhanceRequest
 // 一族（inject-enhance-context.test.cjs 同款切片），modelPuller 换**真实**
 // createModelPuller（记录器 fetchImpl、临时运行目录、dummy 合成 key，参照
 // model-puller-enhance.test.cjs 的构造）。覆盖：C02/C06/C07/C09/C13/C15/C16/C17
