@@ -47,15 +47,17 @@ create table session (id text primary key, title text, directory text);
 
 def make_db(path, rows):
     con = sqlite3.connect(path)
-    con.executescript(SCHEMA)
-    con.executemany(
-        "insert into model_usage (id, session_id, turn_id, query_source, model_id, status, started_at,"
-        " first_token_at, completed_at, time_to_first_token_ms, input_tokens, output_tokens,"
-        " reasoning_tokens, computed_total_tokens, provider_id, cache_read_input_tokens,"
-        " cache_creation_input_tokens, request_source) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        rows)
-    con.commit()
-    con.close()
+    try:
+        con.executescript(SCHEMA)
+        con.executemany(
+            "insert into model_usage (id, session_id, turn_id, query_source, model_id, status, started_at,"
+            " first_token_at, completed_at, time_to_first_token_ms, input_tokens, output_tokens,"
+            " reasoning_tokens, computed_total_tokens, provider_id, cache_read_input_tokens,"
+            " cache_creation_input_tokens, request_source) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            rows)
+        con.commit()
+    finally:
+        con.close()   # 异常路径也关：Windows 上开着句柄会锁住整库，拖垮夹具清理
 
 
 def run_export(tmp, db, args):
@@ -196,6 +198,19 @@ class ExportCliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         text = out.read_text(encoding="utf-8-sig")
         self.assertIn("'=cmd", text)
+
+    def test_today_rows_are_included(self):
+        # 边界钉住：end=明天 00:00（排他），今天全天的行必须在 --days 1 内（首版曾把今天整段排除）
+        today_row = ("rt", "sess-today", "tt", "main_turn", "m-t", "completed",
+                     self.now - 60 * 1000, self.now - 59 * 1000, self.now - 50 * 1000, 1000,
+                     100, 20, 0, 120, "prov", None, None, "chat")
+        today_db = self.tmp / "today.sqlite"
+        make_db(today_db, [today_row])
+        out = self.out_path("today.csv")
+        code = run_export(self.tmp, today_db, ["--days", "1", "--out", str(out)])
+        self.assertEqual(code, 0)
+        text = out.read_text(encoding="utf-8-sig")
+        self.assertIn("sess-today", text)
 
     def test_no_privacy_columns_ever(self):
         out = self.out_path("p.json")

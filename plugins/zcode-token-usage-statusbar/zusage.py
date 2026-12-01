@@ -6072,7 +6072,9 @@ def export_cli(argv):
     if not parent.is_dir():
         return _export_fail("输出目录不存在：%s" % parent.name)
 
-    end_ms = _epoch_ms(_day_start())
+    # 与 days/today 同一「本地自然日、闭区间」口径：start=今天-(N-1) 天 00:00，end=明天 00:00（排他）——
+    # end 取今天 00:00 会把今天全天的请求排除（首版边界 bug，测试以「今天」行钉住）。
+    end_ms = _epoch_ms(_day_start() + timedelta(days=1))
     start_ms = _epoch_ms(_day_start() - timedelta(days=days - 1))
     con = connect()
     try:
