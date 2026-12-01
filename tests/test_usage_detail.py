@@ -1206,5 +1206,80 @@ class LargeFixtureTests(UsageDetailBase):
         self.assertLessEqual(len(data2), 3, data2)   # 细分组 + 会话轮数 + session 映射
 
 
+class ReviewFixTests(UsageDetailBase):
+    """独立 Review（P3-A05-review）修复项回归：MAJOR-1 / MINOR-1 / M1 / M3 /
+    顺手 5 / 顺手 6。"""
+
+    def _fixture(self):
+        con = fresh_con()
+        add_session(con, "s1")
+        for i in range(25):
+            ts = NOW - (i + 1) * 1000
+            add_row(con, "rv%02d" % i, "s1", completed=ts, started=ts - 500,
+                    first=ts - 400, inp=10, out=5, reas=0, cw=0, cr=0, total=15)
+        con.commit()
+        return con
+
+    def test_cursor_tv_rejects_non_finite_and_huge(self):
+        """MAJOR-1：tv=inf/-inf/1e308/NaN 不得产生续页（结构非法 → bad_request，
+        绝不从窗头重放重复行）。"""
+        con = self._fixture()
+        env = run_query(con, {"view": "requests",
+                              "scope": {"kind": "session", "sessionId": "s1"}, "limit": 20})
+        base = json.loads(env["nextCursor"])
+        for tv in (float("inf"), float("-inf"), 1e308, float("nan")):
+            cur = dict(base)
+            cur["tv"] = tv
+            env2 = run_query(con, {"view": "requests",
+                                   "scope": {"kind": "session", "sessionId": "s1"},
+                                   "limit": 20, "cursor": json.dumps(cur)})
+            self.assertEqual((env2["status"], env2["reason"]),
+                             ("unavailable", "bad_request"), tv)
+            self.assertEqual(env2["items"], [])   # 零重复行
+
+    def test_q_percent_is_literal_not_wildcard(self):
+        """M1：LIKE 转义去掉 % 的转义应变异存活——q 含 % 只命中字面 %。"""
+        con = fresh_con()
+        add_session(con, "s1")
+        add_row(con, "m1", "s1", model="p50%off", provider="zhipu",
+                completed=NOW - 2000, inp=1, out=1, reas=0, cw=0, cr=0, total=2)
+        add_row(con, "m2", "s1", model="p50Xoff", provider="zhipu",
+                completed=NOW - 1000, inp=1, out=1, reas=0, cw=0, cr=0, total=2)
+        env = run_query(con, {"view": "requests", "scope": {"kind": "all_projects"},
+                              "filters": {"q": "50%"}})
+        self.assertEqual(item_ids(env), ["m1"])   # % 不当通配，"p50Xoff" 不命中
+
+    def test_cursor_not_reusable_across_views(self):
+        """M3：f 含 view——requests 的合法游标拿到 models 续页 → cursor_stale。"""
+        con = self._fixture()
+        env = run_query(con, {"view": "requests",
+                              "scope": {"kind": "session", "sessionId": "s1"}, "limit": 20})
+        env2 = run_query(con, {"view": "models",
+                               "scope": {"kind": "session", "sessionId": "s1"},
+                               "limit": 20, "cursor": env["nextCursor"]})
+        self.assertEqual((env2["status"], env2["reason"]),
+                         ("unavailable", "cursor_stale"))
+
+    def test_bad_request_echoes_request_id(self):
+        """顺手 5：bad_request 回执回显请求里的 requestId（有则回显，无则 null）。"""
+        con = fresh_con()
+        env = run_query(con, {"view": "requests", "requestId": "zusage-1-9",
+                              "scope": {"kind": "today"}, "limit": 30})   # 30 不在白名单
+        self.assertEqual(env["reason"], "bad_request")
+        self.assertEqual(env["requestId"], "zusage-1-9")
+        env2 = run_query(con, {"view": "requests", "scope": {"kind": "today"}, "limit": 30})
+        self.assertIsNone(env2["requestId"])
+
+    def test_inverted_window_is_bad_request(self):
+        """顺手 6：toMs 早于缺省起点（start ≥ end）→ bad_request，不回空集。"""
+        con = fresh_con()
+        add_session(con, "s1")
+        add_row(con, "w1", "s1", completed=NOW - 1000)
+        env = run_query(con, {"view": "requests", "scope": {"kind": "all_projects"},
+                              "filters": {"toMs": NOW - 20 * 86400000}})   # 早于缺省 7 天起点
+        self.assertEqual((env["status"], env["reason"]),
+                         ("unavailable", "bad_request"))
+
+
 if __name__ == "__main__":
     unittest.main()

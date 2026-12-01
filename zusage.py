@@ -8678,7 +8678,8 @@ def tool_usage_cli(raw):
 # 协议、不接水位缓存体系（关闭态零查询天然成立）。
 # =========================================================================
 
-_UD_VIEWS = ("overview", "requests", "models", "sessions", "projects", "cost", "turns")
+_UD_VIEWS = ("overview", "requests", "models", "sessions", "projects", "cost", "turns",
+             "trend", "percentiles")
 _UD_SCOPES = ("turn", "session", "today", "project", "all_projects")
 _UD_LIMITS = (20, 50, 100)
 _UD_REQUEST_MAX_BYTES = 4096
@@ -8698,7 +8699,16 @@ _UD_SORTS = {
     "projects": ("token_desc", "requests_desc"),
     "cost": ("token_desc",),
     "turns": (),      # 固定 last_at desc, turn_id desc（修订 v2 §4）
+    "trend": ("time_desc",),   # 唯一合法值（P4 规格 §1.1）；q/model 接受但忽略
+    "percentiles": (),         # 单发视图，无排序
 }
+_UD_TREND_MAX_ROWS = 20000     # trend 行数帽：超出 → unavailable/sample_capped，不做截断分桶（DEC-13①）
+_UD_PCT_SAMPLE_CAP = 20000     # percentiles 候选行帽（P4 规格 §2.3）
+_UD_PCT_MIN_P50 = 5            # P50 样本门控
+_UD_PCT_MIN_P95 = 20           # P95 样本门控
+_UD_COST_GROUP_CAP = 200       # 轮级费用分组组数帽（P4 规格 §3.2；cost 视图分组帽 _UD_GROUP_MAX 同值）
+# warnings 追加枚举（P4 §5.3）：dst_misaligned / pricing_default_only / empty_model_group
+# 均为展示质量类（ready + 注记条）；reason 追加 scope_unsupported / sample_capped。
 # warnings → status 分级（修订 v2 §3）：数据完整性类 → partial；展示质量类 →
 # ready + 注记条。index_unknown_fullscan 仅一次/进程（弹框打开周期的严格上界）。
 _UD_INTEGRITY_WARNINGS = frozenset(
@@ -8827,8 +8837,8 @@ def _ud_parse(req):
         return None, "bad_request"
     cur = req.get("cursor")
     if cur is not None:
-        if view == "overview":
-            return None, "bad_request"   # 单发视图无游标
+        if view in ("overview", "trend", "percentiles"):
+            return None, "bad_request"   # 单发/整轴视图无游标（P4 §1.1）
         if not isinstance(cur, str) or not 1 <= len(cur) <= 256:
             return None, "bad_request"
     return {
@@ -8882,9 +8892,11 @@ def _ud_parse_cursor(cur_str):
         return None, "bad_request"
     tv = c.get("tv") if isinstance(c, dict) else None
     # tv 是自签发的排序值：库列可能为 REAL（completed_at 毫秒带小数），放宽为有限
-    # 数字（bool 拒、NaN 比较为假自然拒）；key/f/endMs 结构约束不变。
+    # 数字；但必须有限且 |tv|<9e15（SQLite 整数安全域）——inf/1e308 这类值会让续页
+    # 条件恒真/恒假，从窗头重放重复行（review MAJOR-1）。结构非法 → bad_request。
     if (not isinstance(c, dict) or set(c.keys()) != {"tv", "key", "f", "endMs", "turnId"}
-            or isinstance(tv, bool) or not isinstance(tv, (int, float)) or tv != tv or tv < 0
+            or isinstance(tv, bool) or not isinstance(tv, (int, float))
+            or not math.isfinite(tv) or tv < 0 or abs(tv) >= 9e15
             or not isinstance(c.get("key"), str) or not c["key"]
             or len(c["key"]) > 512
             or not isinstance(c.get("f"), str) or not c["f"]
@@ -8898,8 +8910,9 @@ def _ud_parse_cursor(cur_str):
 
 def _ud_make_cursor(norm, win, tv, key, turn_id=None):
     """修订 v2 §2：{tv,key,f,endMs,turnId}；endMs 钉住首页生效窗端（解析后窗
-    口 win[1]），turnId 钉住首页推导的轮（续页不再重推导）。"""
-    return json.dumps({"tv": tv, "key": key, "f": _ud_fingerprint(norm, win),
+    口 win[1]），turnId 钉住首页推导的轮（续页不再重推导）。key 与校验侧对称
+    归一为字符串（宿主 model_usage.id 为 TEXT 主键）。"""
+    return json.dumps({"tv": tv, "key": str(key), "f": _ud_fingerprint(norm, win),
                        "endMs": win[1], "turnId": turn_id},
                       ensure_ascii=False, separators=(",", ":"))
 
@@ -8912,9 +8925,9 @@ def _ud_envelope(norm, view, status="unavailable", reason=None, items=None,
     ok = status in ("ready", "partial", "empty")
     env = {
         "v": 1, "ok": ok, "status": status, "reason": reason,
-        "requestId": norm["requestId"] if norm else None,
+        "requestId": norm.get("requestId") if norm else None,
         "view": view,
-        "scopeKey": _ud_scope_key(norm) if norm else None,
+        "scopeKey": _ud_scope_key(norm) if norm and norm.get("kind") else None,
         "meta": meta or {"turnId": None, "userMessageId": None, "projectKey": None},
         "asOfMs": int(time.time() * 1000),
         "items": items if items is not None else [],
@@ -9316,9 +9329,12 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
     item["turns"] = a["turns"]
     if merged:
         item["costEstUsd"] = merged[0]   # 0 是有效值；价表缺失时整组省略
+    # P4 §3.2：每轮平均费（SQL 预算 6→7，DEC-13⑤；轮身份=(session_id, coalesce(turn_id,''))）
+    turn_meta = _ud_turn_costs(con, where, params, warnings)
     coverage = {"firstMs": a["first_ms"] or 0, "lastMs": a["last_ms"] or 0}
     return {"items": [item], "coverage": coverage,
-            "dataRange": (a["first_ms"] or 0, a["last_ms"] or 0)}
+            "dataRange": (a["first_ms"] or 0, a["last_ms"] or 0),
+            "meta": turn_meta}
 
 
 def _ud_view_requests(con, norm, ctx, win, cur, warnings):
@@ -9862,9 +9878,13 @@ def _ud_view_cost(con, norm, ctx, win, cur, warnings):
         last = page[-1]
         next_cursor = _ud_make_cursor(norm, win, last["total"],
                                       last["modelId"] + "\x1f" + (last["provider_id"] or ""))
+    out_meta = {"rangeTotal": range_total}
+    cov = _ud_cost_pricing_coverage(groups, warnings)   # 截断前全量组（P4 §3.1，零新增 SQL）
+    if cov:
+        out_meta["pricingCoverage"] = cov
     return {"items": items, "nextCursor": next_cursor, "totalCount": None,
             "dataRange": _ud_page_range(page, "first_ms", "last_at"),
-            "meta": {"rangeTotal": range_total}}
+            "meta": out_meta}
 
 
 def _ud_view_turns(con, norm, ctx, win, cur, warnings):
@@ -9930,7 +9950,7 @@ def _ud_query(con, req):
     norm, err = _ud_parse(req)
     view = norm["view"] if norm else _ud_guess_view(req)
     if err:
-        return _ud_envelope(norm, view, reason="bad_request")
+        return _ud_envelope(_ud_bad_req_norm(req), view, reason="bad_request")
     warnings = []
     cur = None
     end_pin = None
@@ -9946,16 +9966,25 @@ def _ud_query(con, req):
     if ctx["turnFallback"]:
         warnings.append("turn_fallback")   # turn_usage 无行（进行中轮）→ 回退口径，retries/tool 不冒充真 0
     win = _ud_window(norm, end_pin, warnings, now_ms)
+    if norm["kind"] not in ("turn", "session") and win[1] <= win[0]:
+        # §4.2「start 不得晚于 end−1ms」：toMs 早于缺省起点等倒置窗 → bad_request，
+        # 不回空集冒充「无数据」。
+        return _ud_envelope(norm, view, reason="bad_request")
     if cur and cur["f"] != _ud_fingerprint(norm, win):
         return _ud_envelope(norm, view, reason="cursor_stale")
     out = _UD_HANDLERS[view](con, norm, ctx, win, cur, warnings)
     if "error" in out:
-        return _ud_envelope(norm, view, reason=out["error"])
+        meta = {"turnId": ctx["turnId"], "userMessageId": ctx["userMessageId"],
+                "projectKey": ctx["projectKey"]}
+        meta.update(out.get("meta") or {})   # sample_capped 携带 meta.candidateRows
+        return _ud_envelope(norm, view, reason=out["error"], meta=meta)
     items = out["items"]
     if items:
         status = "partial" if any(w in _UD_INTEGRITY_WARNINGS for w in warnings) else "ready"
     else:
         status = "empty"
+    if out.get("status"):
+        status = out["status"]   # 视图自报状态（trend：partial 桶/clamped → partial，P4 §1.3）
     meta = {"turnId": ctx["turnId"], "userMessageId": ctx["userMessageId"],
             "projectKey": ctx["projectKey"]}
     meta.update(out.get("meta") or {})
@@ -9969,7 +9998,7 @@ def _ud_json_inner(req):
     norm, err = _ud_parse(req)
     view = norm["view"] if norm else _ud_guess_view(req)
     if err:
-        return _ud_envelope(norm, view, reason="bad_request")
+        return _ud_envelope(_ud_bad_req_norm(req), view, reason="bad_request")
     if resolve_host() != HOST_ZCODE:
         return _ud_envelope(norm, view, reason="unsupported_host")
     con, open_err = _ud_open()
@@ -10008,6 +10037,309 @@ def usage_detail_cli(raw):
         return 0, json.dumps(_ud_envelope(None, _ud_guess_view(req), reason="bad_request"),
                              ensure_ascii=False, separators=(",", ":")), None
     return 0, json.dumps(usage_detail_json(req), ensure_ascii=False, separators=(",", ":")), None
+
+
+# =========================================================================
+# P4 历史趋势 / 百分位 / 费用覆盖（specs/usage-detail-history.md，DEC-13）。
+# 视图 trend / percentiles 挂进 usage-detail 同一契约（信封/白名单/半开区间沿用
+# 查询规格）；零新分发文件、不进常驻协议、不接水位缓存。trend 桶不带费用列；
+# 百分位复用 _percentile 单一实现与 usage_stats 窗口口径；费用覆盖/每轮平均费
+# 只加键（cost meta.pricingCoverage 零新增 SQL；overview SQL 预算 6→7，DEC-13⑤）。
+# =========================================================================
+
+import bisect   # P4：日桶定位（行无序，轴边界表二分）
+import math      # P4/review：游标 tv 有限性校验
+
+
+def _ud_bad_req_norm(req):
+    """bad_request 回执的 requestId 尽力回显（有且 ≤120 才带；scopeKey 恒 null）。"""
+    rid = req.get("requestId") if isinstance(req, dict) else None
+    if not isinstance(rid, str) or not 1 <= len(rid) <= 120:
+        rid = None
+    return {"requestId": rid}
+
+
+def _ud_hour_axis(fm, tm):
+    """epoch 整点小时桶轴（P4 §1.2：整点无 DST 歪斜；fm 对齐到含它的整点）。"""
+    fm = max(fm, 0)
+    s = fm - (fm % 3600000)
+    pts = []
+    while s < tm:
+        pts.append((s, s + 3600000))
+        s += 3600000
+    return pts
+
+
+def _ud_trend_now():
+    """trend 的取数时刻（compare 触发/桶状态机用）；测试可替换以钉住「今日」，
+    生产恒真实时钟。"""
+    return int(time.time() * 1000)
+
+
+def _ud_hour_clock(ts_ms):
+    """本地钟点标签（%H:00）——昨日对比按钟点对齐（P4 §1.4），不带日期。"""
+    return time.strftime("%H:00", time.localtime(ts_ms // 1000))
+
+
+def _ud_local_midnight_ms(ts_ms):
+    """ts 所在当地自然日零点（本地日历推导，禁 86400000 整除）。"""
+    lt = time.localtime(ts_ms // 1000)
+    return int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))) * 1000
+
+
+def _ud_bucket_label(start_ms, bucket):
+    lt = time.localtime(start_ms // 1000)
+    return time.strftime("%m-%d %H:00", lt) if bucket == "hour" else time.strftime("%Y-%m-%d", lt)
+
+
+def _ud_trend_states(axis, totals, first_ms, now_ms):
+    """桶状态机（P4 §1.2，tool-usage `_tool_view_trend` 同名语义）：
+    数据史前 → missing；当前桶 → partial；未来桶 → missing（不画 0）；
+    覆盖窗内无行 → explicit-zero；其余 observed。"""
+    out = []
+    for i, (s, e) in enumerate(axis):
+        if first_ms is None:
+            st = "missing" if totals[i] == 0 else "observed"
+        elif e <= first_ms:
+            st = "missing"
+        elif s <= now_ms < e:
+            st = "partial"
+        elif s > now_ms:
+            st = "missing"
+        elif totals[i] == 0:
+            st = "explicit-zero"
+        else:
+            st = "observed"
+        out.append(st)
+    return out
+
+
+def _ud_view_trend(con, norm, ctx, win, cur, warnings):
+    """P4.1 趋势（§1.3 SQL 预算：预检 count+min 1 条 + 行级取回 1 条 +
+    昨日对比行级 0/1 条——对比为今日限定的可选第三条）。桶不带费用列。"""
+    if ctx["kind"] == "turn":
+        return {"error": "scope_unsupported"}   # 单轮无时间分布（P4 §1.1）
+    wf, wp = _ud_window_frag(win)
+    sf, sp = _ud_scope_frag(ctx, norm)
+    where = "m.status='completed'" + wf + sf
+    params = wp + sp
+    pre = con.execute(
+        "SELECT count(*), min(m.completed_at) FROM model_usage m WHERE " + where,
+        params).fetchone()
+    candidate = pre[0] if pre else 0
+    if candidate > _UD_TREND_MAX_ROWS:
+        return {"error": "sample_capped", "meta": {"candidateRows": candidate}}
+    bucket = "hour" if (win[1] - win[0]) <= 48 * 3600000 else "day"
+    axis = _ud_hour_axis(win[0], win[1]) if bucket == "hour" \
+        else _tool_trend_axis(win[0], win[1], "day")
+    rows_sql = ("SELECT m.completed_at, m.computed_total_tokens, m.input_tokens,"
+                " m.output_tokens FROM model_usage m WHERE " + where)
+    rows = _ud_rows(con, rows_sql, params)
+    _ud_probe_fullscan(con, rows_sql, params, warnings)
+    n = len(axis)
+    starts = [a[0] for a in axis]
+    totals = [0] * n
+    inputs = [0] * n
+    outputs = [0] * n
+    reqs = [0] * n
+    lo = hi = None
+    for r in rows:
+        ts = r["completed_at"] or 0
+        i = bisect.bisect_right(starts, ts) - 1
+        i = max(0, min(i, n - 1))
+        totals[i] += r["computed_total_tokens"] or 0
+        inputs[i] += r["input_tokens"] or 0
+        outputs[i] += r["output_tokens"] or 0
+        reqs[i] += 1
+        if lo is None or ts < lo:
+            lo = ts
+        if hi is None or ts > hi:
+            hi = ts
+    now_ms = _ud_trend_now()
+    states = _ud_trend_states(axis, totals, pre[1] if pre else None, now_ms)
+    # 昨日当地同期对比（P4 §1.4）：仅当范围覆盖「今日当地自然日」时提供，按本地钟点标签对齐
+    compare = bucket == "hour" and win[0] == _ud_local_midnight_ms(now_ms)
+    ymap = {}
+    y_dst_day = False
+    if compare:
+        y_mid = _ud_local_midnight_ms(win[0] - 1)
+        y_dst_day = (win[0] - y_mid) != 86400000   # 昨日为 23/25 小时日（DST）
+        yrows = con.execute(
+            "SELECT m.completed_at, m.computed_total_tokens FROM model_usage m"
+            " WHERE m.status='completed' AND m.completed_at>=? AND m.completed_at<?" + sf,
+            [y_mid, win[0]] + sp).fetchall()
+        yaxis = _ud_hour_axis(y_mid, win[0])
+        ytotals = [0] * len(yaxis)
+        for (ts, tok) in yrows:
+            i = max(0, min((ts or 0) // 3600000 - y_mid // 3600000, len(yaxis) - 1))
+            ytotals[i] += tok or 0
+        ystates = _ud_trend_states(yaxis, ytotals, pre[1] if pre else None, now_ms)
+        for (s, _e), tot, st in zip(yaxis, ytotals, ystates):
+            ymap.setdefault(_ud_hour_clock(s), (0, "missing"))
+            prev = ymap[_ud_hour_clock(s)]
+            ymap[_ud_hour_clock(s)] = (prev[0] + tot,
+                                       st if st != "missing" else prev[1])
+    items = []
+    for i, (s, e) in enumerate(axis):
+        item = {"startMs": s, "endMs": e, "label": _ud_bucket_label(s, bucket),
+                "state": states[i], "requests": reqs[i], "input": inputs[i],
+                "output": outputs[i], "total": totals[i]}
+        if compare:
+            hit = ymap.get(_ud_hour_clock(s))
+            if hit is not None:
+                item["compareTotal"] = hit[0]
+                item["compareState"] = hit[1]
+        items.append(item)
+    if compare and y_dst_day:
+        warnings.append("dst_misaligned")   # 昨日 23/25 钟点日：逐桶对标签可能对不上（一次）
+    meta = {"bucket": bucket, "tzName": datetime.now().astimezone().tzname() or "local"}
+    if compare:
+        meta["compare"] = "yesterday_hourly"
+    if "range_clamped" in warnings:
+        meta["clamped"] = True
+    has_data = any(t > 0 for t in totals)
+    if any(st == "partial" for st in states) or "range_clamped" in warnings:
+        status = "partial"   # P4 §1.3：partial 桶/clamped → partial（沿用 tool-usage）
+    elif has_data:
+        status = "ready"
+    else:
+        status = "empty"
+    return {"items": items, "status": status, "meta": meta,
+            "dataRange": (lo or 0, hi or 0),
+            "coverage": {"firstMs": pre[1] or 0, "lastMs": hi or 0} if candidate else None,
+            "totalCount": None}
+
+
+def _ud_view_percentiles(con, norm, ctx, win, cur, warnings):
+    """P4.2 百分位（§2.4 SQL 预算 2：count 预检 + 行级取回，无 ORDER BY）。
+    三集独立：速度=main_turn+有效窗口（usage_stats 口径/covers 单一实现）；
+    ttft=time_to_first_token_ms>0；dur=duration_ms>0；覆盖率分母=候选行数。
+    nearest-rank 复用 _percentile；门控 5/20，不足省键（不写 0）。"""
+    wf, wp = _ud_window_frag(win)
+    sf, sp = _ud_scope_frag(ctx, norm)
+    where = "m.status='completed'" + wf + sf
+    params = wp + sp
+    pre = con.execute("SELECT count(*) FROM model_usage m WHERE " + where, params).fetchone()
+    candidate = pre[0] if pre else 0
+    if candidate > _UD_PCT_SAMPLE_CAP:
+        return {"error": "sample_capped", "meta": {"candidateRows": candidate}}
+    rows_sql = ("SELECT m.output_tokens, m.first_token_at, m.completed_at, m.started_at,"
+                " m.reasoning_tokens, m.model_id, m.provider_id, m.duration_ms,"
+                " m.time_to_first_token_ms, m.query_source FROM model_usage m WHERE " + where)
+    rows = _ud_rows(con, rows_sql, params)
+    _ud_probe_fullscan(con, rows_sql, params, warnings)
+    covers = _provider_first_token_covers(con)
+    tps_vals = []
+    ttft_vals = []
+    dur_vals = []
+    rated_out = total_out = 0
+    for r in rows:
+        total_out += r["output_tokens"] or 0
+        st = _ud_row_rate(r, covers)
+        # §2.2：速度集只取 main_turn（SQL 全量取回、Python 分集）；ttft/dur 不过滤来源
+        is_main = r["query_source"] is None or r["query_source"] == "main_turn"
+        if st["rated"] and is_main:
+            tps_vals.append(st["tokPerSec"])
+            rated_out += st["output"]
+        ttft = r["time_to_first_token_ms"]
+        if isinstance(ttft, (int, float)) and not isinstance(ttft, bool) and ttft > 0:
+            ttft_vals.append(ttft)
+        d = r["duration_ms"]
+        if isinstance(d, (int, float)) and not isinstance(d, bool) and d > 0:
+            dur_vals.append(d)
+
+    def metric_row(metric, vals, unit):
+        item = {"metric": metric, "sampleCount": len(vals), "candidateCount": candidate}
+        if len(vals) >= _UD_PCT_MIN_P50:
+            v = _percentile(sorted(vals), 50)
+            item["p50" + unit] = _ud_round1(v) if unit == "Tps" else int(round(v))
+        if len(vals) >= _UD_PCT_MIN_P95:
+            v = _percentile(sorted(vals), 95)
+            item["p95" + unit] = _ud_round1(v) if unit == "Tps" else int(round(v))
+        return item
+
+    items = [metric_row("tps", tps_vals, "Tps"),
+             metric_row("ttft", ttft_vals, "Ms"),
+             metric_row("dur", dur_vals, "Ms")]
+    meta = {}
+    if total_out > 0:
+        meta["rateCoverage"] = round(rated_out / total_out, 4)   # aggregate_requests 同公式
+    if covers:
+        meta["coversApplied"] = True
+    rng = _ud_page_range(rows, "completed_at", "completed_at")
+    return {"items": items, "meta": meta, "totalCount": None, "dataRange": rng,
+            "coverage": {"firstMs": rng[0], "lastMs": rng[1]} if rows else None}
+
+
+def _ud_cost_pricing_coverage(groups, warnings):
+    """P4.3 §3.1：cost 响应 meta.pricingCoverage——同一 GROUP BY 全部组（截断前）
+    按 lookup_full tier 累加 token 占比，零新增 SQL。全 default → pricing_default_only；
+    空模型名组 → empty_model_group（行级照常计价，不伪造 0）。"""
+    if _pricing is None:
+        return None
+    cov = {"exactTokens": 0, "fuzzyTokens": 0, "defaultTokens": 0,
+           "totalTokens": 0, "defaultGroups": 0}
+    empty_model = False
+    for g in groups:
+        raw = g.get("model_id")
+        if raw == "":
+            empty_model = True
+        try:
+            _rates, _key, tier = _pricing.lookup_full(g.get("modelId") or "",
+                                                      g.get("provider_id") or "")
+        except Exception:
+            continue
+        tok = g.get("total") or 0
+        cov[tier + "Tokens"] = cov.get(tier + "Tokens", 0) + tok
+        cov["totalTokens"] += tok
+        if tier == "default":
+            cov["defaultGroups"] += 1
+    if empty_model:
+        warnings.append("empty_model_group")
+    if cov["totalTokens"] > 0 and cov["defaultTokens"] == cov["totalTokens"]:
+        warnings.append("pricing_default_only")
+    return cov
+
+
+def _ud_turn_costs(con, where, params, warnings):
+    """P4.3 §3.2：overview 每轮平均费（SQL 预算 6→7，DEC-13⑤，新增 1 条轮级
+    GROUP BY）。轮身份=(session_id, coalesce(turn_id,''))；轮费=轮内 (model,provider)
+    分组按 merge_model_costs 同一舍入序计价之和；组数帽 _UD_COST_GROUP_CAP 超限
+    → 键省略 + groups_truncated。返回 meta 片段（无价/无值轮 → 空 meta）。"""
+    out_meta = {}
+    turn_rows = _ud_rows(con, (
+        "SELECT m.session_id, coalesce(m.turn_id,'') AS turn_key, m.model_id, m.provider_id,"
+        " coalesce(sum(m.input_tokens),0) AS input, coalesce(sum(m.output_tokens),0) AS output,"
+        " coalesce(sum(m.cache_read_input_tokens),0) AS cache_read,"
+        " coalesce(sum(m.cache_creation_input_tokens),0) AS cache_write"
+        " FROM model_usage m WHERE " + where +
+        " GROUP BY m.session_id, coalesce(m.turn_id,''), m.model_id, m.provider_id"), params)
+    turns = {}
+    for g in turn_rows:
+        raw = g["model_id"] or ""
+        name = _canon_model_name(None, raw)
+        turns.setdefault((g["session_id"], g["turn_key"]), []).append(
+            (name, g["provider_id"] or "", g["input"], g["output"],
+             g["cache_read"], g["cache_write"]))
+    if len(turns) > _UD_COST_GROUP_CAP:
+        warnings.append("groups_truncated")   # 轮数超帽：派生键省略（缺失≠0）
+        return out_meta
+    if _pricing is None or not turns:
+        return out_meta
+    total_cost = 0.0
+    n = 0
+    for groups in turns.values():
+        merged = _ud_merge_costs(groups)
+        if merged:
+            total_cost += merged[0]
+            n += 1
+    if n:
+        out_meta["perTurnAvgCostUsd"] = round(total_cost / n, 8)
+    return out_meta
+
+
+_UD_HANDLERS["trend"] = _ud_view_trend
+_UD_HANDLERS["percentiles"] = _ud_view_percentiles
 
 
 if __name__ == "__main__":
