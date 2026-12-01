@@ -1424,10 +1424,6 @@ class ReviewFixTests(UsageDetailBase):
         self.assertEqual(turn_cost_sqls, [], "轮数超帽时不得执行轮级费用 GROUP BY SQL")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class Round2FixTests(UsageDetailBase):
     """review-fix-merge 第 2 轮：models 视图补 avgTps 与 meta.rangeTotal（center 规格 §3.3 的
     「加权均速」「占比」两列此前读不到数据）；overview 对「全是不上报思考的模型」显式给
@@ -1467,3 +1463,7 @@ class Round2FixTests(UsageDetailBase):
         add_row(con, "g2", "s1", model="glm-5.3", completed=NOW - 250, reas=7, total=100)
         env3 = run_query(con, {"view": "overview", "scope": {"kind": "all_projects"}})
         self.assertEqual(env3["items"][0]["reasoning"], 7)   # 有上报值：数值优先
+
+
+if __name__ == "__main__":
+    unittest.main()
