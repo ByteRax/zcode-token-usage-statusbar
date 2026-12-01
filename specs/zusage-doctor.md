@@ -33,7 +33,7 @@
 | 注入 | 状态条注入行 | 归档快照中的主入口与注入行比对 | 未注入或归档读不出 `FAIL`；指向别的目录 `WARN`；存在卸载豁免且未注入时事实为「未注入（已豁免自动安装）」，动作只给「需要状态条时运行 /install-overlay」，不写「新建会话也会自动安装」 |
 | 注入 | 远控中继补丁 | 与状态条注入检查共用归档快照，由 `patch_install.py` 返回判定及文案 | 钩子齐全时任何语言均为 `OK`，其余 `WARN` |
 | 注入 | 逐问速率行补丁（渲染桥） | `renderer_bridge._inspect_deploy` | `present` `OK`；缺桥或无法验证 `WARN` |
-| 注入 | 客户端版本适配 | `_host_adapted`：`_host_registered` + `renderer_bridge.bridge_applicable` 只读预判（[未适配宿主的兼容性提示与强制更新判据](host-compat-notice.md)） | 已登记，或未登记但结构推导可用（含可打而尚未打上）`OK`；未登记且推导被拒或无法判定 `WARN` |
+| 注入 | 客户端版本适配 | `_host_adapted`：`_host_registered` + `renderer_bridge.bridge_applicable` 只读预判（[未适配宿主的兼容性提示与强制更新判据](host-compat-notice.md)） | 已登记，或未登记但结构推导可用（含可打而尚未打上）`OK`；未登记且推导被拒 `WARN`（「还没有登记 ZCode x.y.z，结构推导也被拒」，动作指向检查插件更新）；未登记且无法判定 `WARN`（「无法判定当前插件能否适配」，动作指向稍后重跑体检） |
 | 待替换 | 待替换包与收尾监控 | `pending_operation`、`pending_tmp`、`monitor_instance_lock` | 安装待替换 `FAIL`（客户端退出后才生效）；卸载待替换 `WARN`；输出注明监控是否在运行 |
 | 待替换 | 待重启改动 | 运行目录的 `.plugin-restart-required` | 存在 `WARN` |
 | 运行目录 | 同步记录、运行文件与插件来源是否一致、配置可解析、卸载豁免、最近一次会话启动记录 | `plugin-runtime.json`、`RUNTIME_FILES` 逐文件比对、`load_runtime_config`、`.plugin-overlay-optout`、`plugin-session-start.json` | 配置损坏 `FAIL`；文件缺失或不一致 `WARN`；存在卸载豁免 `WARN`；启动记录带故障提示 `WARN`，带一次性的 Zero-Patch 中性说明记 `OK` |

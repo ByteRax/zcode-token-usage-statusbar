@@ -874,6 +874,29 @@ print(json.dumps(operations))
         self.assertIn("已触发插件自动更新", line)
         self.assertIn("最近一次自动更新失败：市场清单刷新连续 3 次失败: x", line)
 
+    def test_compat_notice_undetermined_states_facts_instead_of_blaming_the_version(self):
+        # issue #592 review：只读预判没能给出结论（无法判定）时不得断言「未登记适配、升级新版才恢复」
+        self.runtime.mkdir(parents=True, exist_ok=True)
+        (self.runtime / "plugin-update.json").write_text(json.dumps(
+            {"lastError": {"message": "api.github.com unreachable", "at": 1}}), encoding="utf-8")
+        line = self.installer._compat_notice_line(self.runtime, "4.1.2", undetermined=True)
+        self.assertIn("当前插件 v1.0.0 暂时无法确认能否适配 ZCode 4.1.2（渲染桥预判没能给出结论）", line)
+        self.assertIn("下次会话会重新确认", line)
+        self.assertIn("已触发插件自动更新", line)
+        self.assertIn("最近一次自动更新失败：api.github.com unreachable", line)
+        for forbidden in ("未登记适配", "状态条才会恢复", "升级到新版"):
+            self.assertNotIn(forbidden, line)
+        self.write_config({"plugin_auto_update": False})
+        line = self.installer._compat_notice_line(self.runtime, "4.1.2", undetermined=True)
+        self.assertIn("自动更新已被显式关闭，可手动检查", line)
+        self.assertNotIn("已触发插件自动更新", line)
+        # 默认（推导被拒）文案不因新增参数而变化
+        (self.runtime / "plugin-update.json").unlink()
+        self.write_config({})
+        self.assertEqual(self.installer._compat_notice_line(self.runtime, "9.9.9"),
+                         "当前插件 v1.0.0 未登记适配 ZCode 9.9.9：已触发插件自动更新，"
+                         "升级到新版并重启 ZCode 后状态条才会恢复。")
+
     def test_compat_notice_guides_manual_check_when_auto_update_disabled(self):
         # issue #247 review：显式关闭自动更新时不得谎称「已触发」；口径与拉起层逐值
         # 一致——非布尔值与损坏 config 同样不拉起，提示同样不称「已触发」。
