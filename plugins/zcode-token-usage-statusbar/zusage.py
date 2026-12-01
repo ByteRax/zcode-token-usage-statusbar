@@ -1069,6 +1069,7 @@ class _IncrState:
         prov_of = {}
         for model, prov, *_ in raw_groups:
             prov_of.setdefault(model, prov)
+        prov_n = _provider_counts(raw_groups)
         models = [
             {
                 "model": tn[k], "requests": v[0], "total": v[1],
@@ -1077,6 +1078,9 @@ class _IncrState:
             }
             for k, v in models_acc.items()
         ]
+        for m in models:
+            if prov_n.get(m["model"], 0) > 1:
+                m["providers"] = prov_n[m["model"]]
         _attach_model_tps(models, self.today_per_model)
         models.sort(key=lambda m: -m["total"])
         return {"cost": total_cost, "models": models, "tps": rate}
@@ -1255,13 +1259,17 @@ class _IncrState:
         g_cost = None
         if _pricing is not None and ggroups:
             try:
-                g_cost, per_cost = _pricing.merge_model_costs(canon_groups(ggroups, gnames))
+                cgs = canon_groups(ggroups, gnames)
+                g_cost, per_cost = _pricing.merge_model_costs(cgs)
                 prov_of = {}
-                for model_name, prov, *_ in canon_groups(ggroups, gnames):
+                for model_name, prov, *_ in cgs:
                     prov_of.setdefault(model_name, prov)
+                prov_n = _provider_counts(cgs)
                 for m1 in gmodels:
                     m1["cost_usd"] = per_cost.get(m1["model"], 0.0)
                     m1["rates"] = _model_rates(m1["model"], prov_of.get(m1["model"], "")).get("rates")
+                    if prov_n.get(m1["model"], 0) > 1:
+                        m1["providers"] = prov_n[m1["model"]]
             except Exception:
                 g_cost = None
         gmodels.sort(key=lambda m1: -m1["total"])
@@ -1911,9 +1919,12 @@ def _project_usage(con, sid, with_models=False):
                 prov_of = {}
                 for model, prov, *_ in canon_groups:
                     prov_of.setdefault(model, prov)
+                prov_n = _provider_counts(canon_groups)
                 for m in models:
                     m["cost_usd"] = per_cost.get(m["model"], 0.0)
                     m["rates"] = _model_rates(m["model"], prov_of.get(m["model"], "")).get("rates")
+                    if prov_n.get(m["model"], 0) > 1:
+                        m["providers"] = prov_n[m["model"]]
             except Exception:
                 proj_cost = None   # 费用失败不拖垮项目聚合（可选增强字段口径）
         else:
@@ -2097,13 +2108,17 @@ def _all_projects_usage(con):
         g_cost = None
         if _pricing is not None and ggroups:
             try:
-                g_cost, per_cost = _pricing.merge_model_costs(canon_groups(ggroups, gnames))
+                cgs = canon_groups(ggroups, gnames)
+                g_cost, per_cost = _pricing.merge_model_costs(cgs)
                 prov_of = {}
-                for model_name, prov, *_ in canon_groups(ggroups, gnames):
+                for model_name, prov, *_ in cgs:
                     prov_of.setdefault(model_name, prov)
+                prov_n = _provider_counts(cgs)
                 for m1 in gmodels:
                     m1["cost_usd"] = per_cost.get(m1["model"], 0.0)
                     m1["rates"] = _model_rates(m1["model"], prov_of.get(m1["model"], "")).get("rates")
+                    if prov_n.get(m1["model"], 0) > 1:
+                        m1["providers"] = prov_n[m1["model"]]
             except Exception:
                 g_cost = None   # 计价失败不拖垮明细（cost 字段缺失，消费端显 —，不冒充 0）
         gmodels.sort(key=lambda m1: -m1["total"])
@@ -3063,25 +3078,40 @@ def _session_models_cost(con, sid, per_model=None):
     prov_of = {}
     for model, prov, *_ in groups:
         prov_of.setdefault(model, prov)
+    prov_n = _provider_counts(groups)
     for m in models:
         m["cost_usd"] = per.get(m["model"], 0.0)
         m["rates"] = _model_rates(m["model"], prov_of.get(m["model"], "")).get("rates")
+        if prov_n.get(m["model"], 0) > 1:
+            m["providers"] = prov_n[m["model"]]
     models.sort(key=lambda m: -m["total"])
     return models, total
 
 
 def _model_rates(model_id, provider_id):
-    """当前模型牌价（预估费用说明气泡展示）：价目表命中条目四价 + 命中键。
+    """当前模型牌价（预估费用说明气泡展示）：价目表命中条目四价 + 命中键 + 命中层级
+    tier（exact/fuzzy/default，Issue #574 附加元数据，specs/stat-kpi-differentiation.md §6）。
     可选增强字段：模块缺失/查询任何失败返回 {}（字段省略，消费端隐藏该行）。"""
     if _pricing is None:
         return {}
     try:
-        rates, key, _ = _pricing.lookup_full(model_id or "", provider_id or "")
+        rates, key, tier = _pricing.lookup_full(model_id or "", provider_id or "")
         return {"rates": {"input": rates["input"], "output": rates["output"],
                           "cache_read": rates["cache_read"], "cache_write": rates["cache_write"],
-                          "key": key}}
+                          "key": key, "tier": tier}}
     except Exception:
         return {}
+
+
+def _provider_counts(groups):
+    """同名模型在本范围内的去重 provider 数（模型行 providers 附加键，>1 才下发，
+    供费用说明「显示价为首个供应商的牌价」提示，specs/stat-kpi-differentiation.md §6）。
+    groups: (归一化模型名, provider, ...) 迭代——沿用各链已取回的 (model, provider)
+    分组行派生，不新增 SQL。"""
+    provs = {}
+    for g in groups:
+        provs.setdefault(g[0], set()).add(g[1] or "")
+    return {k: len(v) for k, v in provs.items()}
 
 
 def _models_cost_from_rows(rows, per_model=None):
@@ -3110,9 +3140,13 @@ def _models_cost_from_rows(rows, per_model=None):
     prov_of = {}
     for model, prov, *_ in groups:
         prov_of.setdefault(model, prov)
+    prov_n = _provider_counts(groups)
     models = [{"model": model_names[k], "requests": v[0], "total": v[1], "cost_usd": per.get(model_names[k], 0.0),
                "rates": _model_rates(model_names[k], prov_of.get(model_names[k], "")).get("rates")}
               for k, v in models_acc.items()]
+    for m in models:
+        if prov_n.get(m["model"], 0) > 1:
+            m["providers"] = prov_n[m["model"]]
     _attach_model_tps(models, per_model)
     models.sort(key=lambda m: -m["total"])
     return models, total
@@ -3960,7 +3994,10 @@ def _session_snapshot(con, sid, cfg):
             lt = {"requests": t[0], "retries": t[1], "tool_calls": t[2], "tool_errors": t[3],
                   "input": t[4], "output": t[5], "reasoning": t[6], "cache_read": t[7],
                   "cache_write": t[8], "total": t[9], "duration_ms": t[10], "ttft_ms": t[11],
-                  "started": turn_started, "ended": turn_ended}
+                  "started": turn_started, "ended": turn_ended,
+                  # 附加元数据（Issue #574）：工具/重试计数来源=轮表行；回退路径这些列恒 0，
+                  # 消费端按缺失=未知降级（specs/stat-kpi-differentiation.md §6）
+                  "tools_source": "turn_usage"}
         else:
             # 轮进行中 turn_usage 还没落 completed 行：回退 model_usage 现场聚合，保持实时显示
             r = con.execute(
@@ -3974,7 +4011,8 @@ def _session_snapshot(con, sid, cfg):
             lt = {"requests": r[0], "retries": 0, "tool_calls": 0, "tool_errors": 0,
                   "input": r[1], "output": r[2], "reasoning": r[6], "cache_read": r[5],
                   "cache_write": r[7], "total": r[3], "duration_ms": r[4], "ttft_ms": 0,
-                  "started": turn_started, "ended": turn_ended}
+                  "started": turn_started, "ended": turn_ended,
+                  "tools_source": "fallback"}
         # 本轮平均耗时/平均首字延迟（v211 用户规格）：对 model_usage 该轮已完成 main_turn 行
         # 直接求均值——turn_usage 的 ttft_ms 聚合列实测既非 Σ 也非 μ（宿主口径不明），不可依赖；
         # >0 过滤无效样本（缺首字/零耗时行不进均值，同测速无效段哲学）
