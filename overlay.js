@@ -36559,6 +36559,8 @@ function zuRcTopMenuKey(e) {
         else if (oldTb.getAttribute("data-zu-pj-projects") != null) tbAttr = " data-zu-pj-projects";
       }
       tbl.innerHTML = "<thead>" + thead + "</thead><tbody" + tbAttr + ">" + rowsHtml + "</tbody>";
+      var filler = tip.querySelector ? tip.querySelector('[data-zu-sortfiller="' + src + '"]') : null;
+      if (filler) filler.innerHTML = statHeadFiller(src);
       if (typeof fitModelNames === "function") { try { fitModelNames(tbl); } catch (e) { } }
       if (focusKey) {
         var nth = tbl.querySelector('th[data-zu-sort="' + focusKey + '"]');
@@ -36620,7 +36622,9 @@ function zuRcTopMenuKey(e) {
     function statCompBar(num, den, cls) {
       if (zuDensity() === "compact") return "";
       if (!(den > 0) || typeof num !== "number" || !isFinite(num) || num < 0 || num > den) return "";
-      return '<div class="zu-comp-bar zu-comp-' + cls + '" aria-hidden="true" style="width:' + Math.round(num / den * 100) + '%"></div>';
+      var pct = Math.round(num / den * 100);
+      if (pct <= 0) return "";
+      return '<div class="zu-comp-bar zu-comp-' + cls + '" aria-hidden="true" style="width:' + pct + '%"></div>';
     }
     function statTokBar(val, total) {
       if (zuDensity() === "compact") return "";
@@ -36772,7 +36776,7 @@ function zuRcTopMenuKey(e) {
       /* 行四（v331 用户规格）：全部项目模式第一列=项目数量（projects_total=截断前
        * 真实数）；费用可见时三格挂 --trio，费用关退两格走 --duo 不留空档 */
       var costCell = (showCost && typeof v.cost_usd === "number" && isFinite(v.cost_usd))
-        ? statKpi(L("预估费用", "Est. cost") + (all ? fxqIcon(v.models, L("全部项目", "all projects")) : FXQ_ICON), ttEsc(costV))
+        ? statKpi(L("预估费用", "Est. cost") + fxqIcon(v.models, all ? L("全部项目", "all projects") : L("当前项目", "this project")), ttEsc(costV))
         : "";
       var row4Kpis;
       if (all) {
@@ -36824,7 +36828,7 @@ function zuRcTopMenuKey(e) {
         '<div class="zu-turn-kpis zu-krow-total">' +
           statKpi(kpiIco("total") + L("总用量", "Total tokens"), ttEsc(fmt(v.total || 0)), turnVBkt(fmt(v.total || 0))) +
           statKpi(kpiIco("input") + '<span class="zu-kpi-label">' + L("输入", "Input") + '</span>' +
-            (hitPct >= 0 ? '<span class="hit zu-turn-hit">' + ttEsc(L("缓存", "cache ") + hitPct + "%") + '</span>' : ""),
+            (zuDensity() !== "compact" && hitPct >= 0 ? '<span class="hit zu-turn-hit">' + ttEsc(L("缓存", "cache ") + hitPct + "%") + '</span>' : ""),
             ttEsc(fmt(v.input || 0)), turnVBkt(fmt(v.input || 0)), cachedSub + (statCacheWriteSub(v.cache_write) ? (cachedSub ? L(" · ", " · ") : "") + statCacheWriteSub(v.cache_write) : ""), statCompBar(v.cache_read, v.input, "cache")) +
           statKpi(kpiIco("output") + L("输出", "Output"), ttEsc(fmt(v.output || 0)), turnVBkt(fmt(v.output || 0)),
             (v.reasoning > 0 ? ttEsc(L("含思考 ", "incl. ") + fmt(v.reasoning)) : ""), statCompBar(v.reasoning, v.output, "think")) +
@@ -37271,7 +37275,7 @@ function zuRcTopMenuKey(e) {
        * v299：headRight=表头行右侧自定义 HTML（已转义/可信），缺省/空串维持
        * 「按用量排序」；tableOnly=只出表格（标题行固定在滚动区外、表体独立滚动） */
       var head = tableOnly ? "" :
-        '<div class="zu-pj-mhead"><div class="zu-pj-mtitle">' + ttEsc(L("模型明细", "Models")) + '</div><div class="zu-pj-morder">' + (headRight ? headRight : statHeadFiller(src)) + '</div></div>';
+        '<div class="zu-pj-mhead"><div class="zu-pj-mtitle">' + ttEsc(L("模型明细", "Models")) + '</div><div class="zu-pj-morder"' + (!headRight && src ? ' data-zu-sortfiller="' + src + '"' : "") + '>' + (headRight ? headRight : statHeadFiller(src)) + '</div></div>';
       return head +
         '<table class="zu-stat-table"><thead>' + statModelsHead(src) + '</thead><tbody>' +
         statModelsRows(statSorted(src, models, statModelName), cardTotal) + '</tbody></table>';
@@ -37780,7 +37784,7 @@ function zuRcTopMenuKey(e) {
             /* v299.1（用户规格）：缓存命中率改「缓存 N%」，放「输入」标签行右侧
              * （statKpi 的 k 为 raw HTML；标签行短，徽标空间充裕不再截断） */
             statKpi(kpiIco("input") + '<span class="zu-kpi-label">' + L("输入", "Input") + '</span>' +
-              (hitPctOf(lt.input, lt.cache_read) >= 0 ? '<span class="hit zu-turn-hit">' + ttEsc(L("缓存", "cache ") + hitPctOf(lt.input, lt.cache_read) + "%") + '</span>' : ""),
+              (zuDensity() !== "compact" && hitPctOf(lt.input, lt.cache_read) >= 0 ? '<span class="hit zu-turn-hit">' + ttEsc(L("缓存", "cache ") + hitPctOf(lt.input, lt.cache_read) + "%") + '</span>' : ""),
               ttEsc(fmt(lt.input || 0)), turnVBkt(fmt(lt.input || 0)), statCacheWriteSub(lt.cache_write), statCompBar(lt.cache_read, lt.input, "cache")) +
             statKpi(kpiIco("output") + L("输出", "Output"), ttEsc(fmt(lt.output || 0)), turnVBkt(fmt(lt.output || 0)),
               (lt.reasoning > 0 ? ttEsc(L("含思考 ", "incl. ") + fmt(lt.reasoning)) : ""), statCompBar(lt.reasoning, lt.output, "think")) +
@@ -37824,7 +37828,7 @@ function zuRcTopMenuKey(e) {
            * 细滚动条）、时间行不挤出、首行模型恒可见 */
           /* v534（§3）：模型明细块与工具注记解耦——有块注记在标题右侧，无块独立成行 */
           ((lt.models && lt.models.length)
-            ? '<div class="zu-pj-mhead"><div class="zu-pj-mtitle">' + ttEsc(L("模型明细", "Models")) + '</div><div class="zu-pj-morder">' +
+            ? '<div class="zu-pj-mhead"><div class="zu-pj-mtitle">' + ttEsc(L("模型明细", "Models")) + '</div><div class="zu-pj-morder"' + (turnToolsHtml ? "" : ' data-zu-sortfiller="turn"') + '>' +
               (turnToolsHtml ? turnToolsHtml : statHeadFiller("turn")) + '</div></div>' +
               '<div class="zu-turn-models">' + statModelsTable(lt.models, null, true, "turn", lt.total) + '</div>'
             : (turnToolsHtml ? '<div class="zu-scale-note">' + turnToolsHtml + '</div>' : "")) +
@@ -37866,7 +37870,7 @@ function zuRcTopMenuKey(e) {
           '<div class="zu-turn-kpis zu-krow-total">' +
             statKpi(kpiIco("total") + L("总用量", "Total tokens"), ttEsc(fmt(sess.total || 0)), turnVBkt(fmt(sess.total || 0))) +
             statKpi(kpiIco("input") + '<span class="zu-kpi-label">' + L("输入", "Input") + '</span>' +
-              (hitPctOf(sess.input, sess.cache_read) >= 0 ? '<span class="hit zu-turn-hit">' + ttEsc(L("缓存", "cache ") + hitPctOf(sess.input, sess.cache_read) + "%") + '</span>' : ""),
+              (zuDensity() !== "compact" && hitPctOf(sess.input, sess.cache_read) >= 0 ? '<span class="hit zu-turn-hit">' + ttEsc(L("缓存", "cache ") + hitPctOf(sess.input, sess.cache_read) + "%") + '</span>' : ""),
               ttEsc(fmt(sess.input || 0)), turnVBkt(fmt(sess.input || 0)), statCacheWriteSub(sess.cache_write), statCompBar(sess.cache_read, sess.input, "cache")) +
             statKpi(kpiIco("output") + L("输出", "Output"), ttEsc(fmt(sess.output || 0)), turnVBkt(fmt(sess.output || 0)),
               (sess.reasoning > 0 ? ttEsc(L("含思考 ", "incl. ") + fmt(sess.reasoning)) : ""), statCompBar(sess.reasoning, sess.output, "think")) +
@@ -37902,7 +37906,7 @@ function zuRcTopMenuKey(e) {
           '</div>' +
           /* v534（§3）：工具注记解耦——有模型明细块在标题右侧，无块独立成行（次级文本） */
           ((sess.models && sess.models.length)
-            ? '<div class="zu-pj-mhead"><div class="zu-pj-mtitle">' + ttEsc(L("模型明细", "Models")) + '</div><div class="zu-pj-morder">' +
+            ? '<div class="zu-pj-mhead"><div class="zu-pj-mtitle">' + ttEsc(L("模型明细", "Models")) + '</div><div class="zu-pj-morder"' + (sessToolsHtml ? "" : ' data-zu-sortfiller="sess"') + '>' +
               (sessToolsHtml ? sessToolsHtml : statHeadFiller("sess")) + '</div></div>' +
               '<div class="zu-turn-models">' + statModelsTable(sess.models, null, true, "sess", sess.total) + '</div>'
             : (sessToolsHtml ? '<div class="zu-scale-note">' + sessToolsHtml + '</div>' : "")) +
@@ -37942,7 +37946,7 @@ function zuRcTopMenuKey(e) {
           '<div class="zu-turn-kpis zu-krow-total">' +
             statKpi(kpiIco("total") + L("总用量", "Total tokens"), ttEsc(fmt(today.total || 0)), turnVBkt(fmt(today.total || 0))) +
             statKpi(kpiIco("input") + '<span class="zu-kpi-label">' + L("输入", "Input") + '</span>', ttEsc(fmt(today.input || 0)), turnVBkt(fmt(today.input || 0)),
-              (today.input > 0 ? '<span class="hit">' + ttEsc(L("缓存命中率 ", "cache hit ") + Math.round((today.cache_read || 0) / today.input * 100) + "%") + '</span>' : "") + (statCacheWriteSub(today.cache_write) ? L(" · ", " · ") + statCacheWriteSub(today.cache_write) : ""), statCompBar(today.cache_read, today.input, "cache")) +
+              (today.input > 0 ? '<span class="hit">' + ttEsc(L("缓存命中率 ", "cache hit ") + Math.round((today.cache_read || 0) / today.input * 100) + "%") + '</span>' : "") + (statCacheWriteSub(today.cache_write) ? (today.input > 0 ? L(" · ", " · ") : "") + statCacheWriteSub(today.cache_write) : ""), statCompBar(today.cache_read, today.input, "cache")) +
             statKpi(kpiIco("output") + L("输出", "Output"), ttEsc(fmt(today.output || 0)), turnVBkt(fmt(today.output || 0)),
               (today.reasoning > 0 ? ttEsc(L("含思考 ", "incl. ") + fmt(today.reasoning)) : ""), statCompBar(today.reasoning, today.output, "think")) +
           '</div>' +
@@ -37978,7 +37982,7 @@ function zuRcTopMenuKey(e) {
           '</div>' +
           /* v534（§3）：模型明细标题行右侧注记解耦——有块在标题右侧，无块独立成行 */
           ((today.models && today.models.length)
-            ? '<div class="zu-pj-mhead"><div class="zu-pj-mtitle">' + ttEsc(L("模型明细", "Models")) + '</div><div class="zu-pj-morder">' +
+            ? '<div class="zu-pj-mhead"><div class="zu-pj-mtitle">' + ttEsc(L("模型明细", "Models")) + '</div><div class="zu-pj-morder"' + (todayToolsHtml ? "" : ' data-zu-sortfiller="today"') + '>' +
               (todayToolsHtml ? todayToolsHtml : statHeadFiller("today")) + '</div></div>' +
               '<div class="zu-turn-models">' + statModelsTable(today.models, null, true, "today", today.total) + '</div>'
             : (todayToolsHtml ? '<div class="zu-scale-note">' + todayToolsHtml + '</div>' : "")) +

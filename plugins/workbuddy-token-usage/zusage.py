@@ -8725,8 +8725,15 @@ _UD_PROJ_IN_SQL = ("(SELECT id FROM session WHERE " + _UD_PROJ_MAIN_COND +
 # 绑定参数上限）；≤200 时按修订 v2 §5 用字面 IN 分块（单块=单条 SQL）。
 
 
+_UD_MS_MAX = 9 * 10**15   # 毫秒值安全整数上界（与游标 tv 同款，防 SQLite / localtime 溢出）
+
+
 def _ud_is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _ud_is_valid_ms(v):
+    return _ud_is_int(v) and 0 < v < _UD_MS_MAX
 
 
 def _ud_clean_str(v, cap):
@@ -8757,7 +8764,7 @@ def _ud_parse(req):
     if not _ud_is_int(req.get("v", 1)) or req.get("v", 1) != 1:
         return None, "bad_request"
     view = req.get("view")
-    if view not in _UD_VIEWS:   # 必选枚举：缺失/不在枚举/类型错误 → bad_request
+    if not isinstance(view, str) or view not in _UD_VIEWS:   # 必选枚举：缺失/不在枚举/类型错误 → bad_request
         return None, "bad_request"
     request_id = req.get("requestId")
     if request_id is not None and (not isinstance(request_id, str)
@@ -8770,9 +8777,12 @@ def _ud_parse(req):
         if key not in ("kind", "sessionId", "directory", "projectId", "turnEndedMs"):
             return None, "bad_request"
     kind = scope.get("kind")
-    if kind not in _UD_SCOPES:
+    if not isinstance(kind, str) or kind not in _UD_SCOPES:
         return None, "bad_request"
-    sid = scope.get("sessionId") or ""
+    raw_sid = scope.get("sessionId")
+    if raw_sid is not None and not isinstance(raw_sid, str):
+        return None, "bad_request"
+    sid = raw_sid or ""
     if kind in ("turn", "session"):
         if not _ud_valid_id(sid):
             return None, "bad_request"
@@ -8780,9 +8790,12 @@ def _ud_parse(req):
         return None, "bad_request"   # 非 turn/session scope 的 sessionId 必须为空
     if view == "turns" and kind != "session":
         return None, "bad_request"   # turns 视图 scope 仅允许 session（修订 v2 §4）
-    directory = scope.get("directory") or ""
+    raw_dir = scope.get("directory")
+    if raw_dir is not None and not isinstance(raw_dir, str):
+        return None, "bad_request"
+    directory = raw_dir or ""
     if kind == "project":
-        if not isinstance(directory, str) or not directory:
+        if not directory:
             return None, "bad_request"
         if len(directory.encode("utf-8", "replace")) > _UD_DIR_MAX_BYTES:
             return None, "bad_request"
@@ -8793,7 +8806,10 @@ def _ud_parse(req):
         if directory:
             return None, "bad_request"
         anchor = ""
-    project_id = scope.get("projectId") or ""
+    raw_pid = scope.get("projectId")
+    if raw_pid is not None and not isinstance(raw_pid, str):
+        return None, "bad_request"
+    project_id = raw_pid or ""
     if kind == "project":
         if project_id and not _ud_valid_id(project_id):
             return None, "bad_request"
@@ -8801,35 +8817,43 @@ def _ud_parse(req):
         return None, "bad_request"
     turn_ended = scope.get("turnEndedMs")
     if turn_ended is not None:
-        if kind != "turn" or not _ud_is_int(turn_ended) or turn_ended <= 0:
-            return None, "bad_request"   # 仅 kind=turn 允许非空（修订 v2 §6）
-    filters = req.get("filters") or {}
-    if not isinstance(filters, dict):
+        if kind != "turn" or not _ud_is_valid_ms(turn_ended):
+            return None, "bad_request"   # 仅 kind=turn 允许非空且须在安全整数上界内（修订 v2 §6）
+    raw_filters = req.get("filters")
+    if raw_filters is None:
+        filters = {}
+    elif isinstance(raw_filters, dict):
+        filters = raw_filters
+    else:
         return None, "bad_request"
     for key in filters:
         if key not in ("fromMs", "toMs", "q", "model", "sort"):
             return None, "bad_request"
     fm, tm = filters.get("fromMs"), filters.get("toMs")
-    if fm is not None and (not _ud_is_int(fm) or fm <= 0):
+    if fm is not None and not _ud_is_valid_ms(fm):
         return None, "bad_request"
-    if tm is not None and (not _ud_is_int(tm) or tm <= 0):
+    if tm is not None and not _ud_is_valid_ms(tm):
         return None, "bad_request"
     if fm is not None and tm is not None and fm >= tm:
         return None, "bad_request"   # §4.2 start 不得晚于 end−1ms
-    q = filters.get("q") or ""
-    if q:
-        q = _ud_clean_str(q, _UD_Q_MAX)
+    raw_q = filters.get("q")
+    if raw_q is None:
+        q = ""
+    else:
+        q = _ud_clean_str(raw_q, _UD_Q_MAX)
         if q is None:
             return None, "bad_request"
-    model = filters.get("model") or ""
-    if model:
-        model = _ud_clean_str(model, _UD_Q_MAX)
+    raw_model = filters.get("model")
+    if raw_model is None:
+        model = ""
+    else:
+        model = _ud_clean_str(raw_model, _UD_Q_MAX)
         if model is None:
             return None, "bad_request"
     sort = filters.get("sort")
     if sort is None:
         sort = _UD_SORTS[view][0] if _UD_SORTS[view] else ""
-    elif sort not in _UD_SORTS[view]:
+    elif not isinstance(sort, str) or sort not in _UD_SORTS[view]:
         return None, "bad_request"   # 每视图排序白名单（§4.3）
     limit = req.get("limit")
     limit = 50 if limit is None else limit
@@ -8868,13 +8892,15 @@ def _ud_scope_key(norm):
     return "local:" + norm["kind"] + ":" + key
 
 
-def _ud_fingerprint(norm, win):
+def _ud_fingerprint(norm, win, turn_id=None):
     """修订 v2 §2（补充 §1）：f = hash(view + scope + 解析后窗口 + 其余 filters
-    + sort + limit)。窗口先做缺省填充（end=首页 asOfMs，写入游标 endMs）与
-    clamp（366 天）再入指纹——默认 7 天窗/跨零点续页不漂移、必不 cursor_stale。
-    不含 pricing/fx 版本（计价中途刷新不打断翻页；费用按取数时点现价）。"""
+    + sort + limit + 生效 turnId)。窗口先做缺省填充（end=首页 asOfMs，写入游标
+    endMs）与 clamp（366 天）再入指纹——默认 7 天窗/跨零点续页不漂移、必不
+    cursor_stale；生效 turnId（首页推导值 / 续页游标值）一并入指纹，防篡改
+    游标 turnId 跨轮读数。不含 pricing/fx 版本（计价中途刷新不打断翻页；费用按
+    取数时点现价）。"""
     scope_part = [norm["kind"], norm["sessionId"], norm["anchor"],
-                  norm["projectId"], norm["turnEndedMs"]]
+                  norm["projectId"], norm["turnEndedMs"], turn_id]
     filters_part = {"q": norm["q"], "model": norm["model"],
                     "fromMs": win[0], "toMs": win[1]}
     payload = json.dumps([norm["view"], scope_part, filters_part, norm["sort"],
@@ -8896,11 +8922,11 @@ def _ud_parse_cursor(cur_str):
     # 条件恒真/恒假，从窗头重放重复行（review MAJOR-1）。结构非法 → bad_request。
     if (not isinstance(c, dict) or set(c.keys()) != {"tv", "key", "f", "endMs", "turnId"}
             or isinstance(tv, bool) or not isinstance(tv, (int, float))
-            or not math.isfinite(tv) or tv < 0 or abs(tv) >= 9e15
+            or not math.isfinite(tv) or tv < 0 or abs(tv) >= _UD_MS_MAX
             or not isinstance(c.get("key"), str) or not c["key"]
             or len(c["key"]) > 512
             or not isinstance(c.get("f"), str) or not c["f"]
-            or not _ud_is_int(c.get("endMs")) or c["endMs"] <= 0):
+            or not _ud_is_valid_ms(c.get("endMs"))):
         return None, "bad_request"
     tid = c.get("turnId")
     if tid is not None and not _ud_valid_id(tid):
@@ -8910,9 +8936,9 @@ def _ud_parse_cursor(cur_str):
 
 def _ud_make_cursor(norm, win, tv, key, turn_id=None):
     """修订 v2 §2：{tv,key,f,endMs,turnId}；endMs 钉住首页生效窗端（解析后窗
-    口 win[1]），turnId 钉住首页推导的轮（续页不再重推导）。key 与校验侧对称
-    归一为字符串（宿主 model_usage.id 为 TEXT 主键）。"""
-    return json.dumps({"tv": tv, "key": str(key), "f": _ud_fingerprint(norm, win),
+    口 win[1]），turnId 钉住首页推导的轮（续页不再重推导）并纳入 f。key 与校验侧
+    对称归一为字符串（宿主 model_usage.id 为 TEXT 主键）。"""
+    return json.dumps({"tv": tv, "key": str(key), "f": _ud_fingerprint(norm, win, turn_id),
                        "endMs": win[1], "turnId": turn_id},
                       ensure_ascii=False, separators=(",", ":"))
 
@@ -9332,7 +9358,7 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
     if merged:
         item["costEstUsd"] = merged[0]   # 0 是有效值；价表缺失时整组省略
     # P4 §3.2：每轮平均费（SQL 预算 6→7，DEC-13⑤；轮身份=(session_id, coalesce(turn_id,''))）
-    turn_meta = _ud_turn_costs(con, where, params, warnings)
+    turn_meta = _ud_turn_costs(con, where, params, warnings, known_turns=a["turns"])
     coverage = {"firstMs": a["first_ms"] or 0, "lastMs": a["last_ms"] or 0}
     return {"items": [item], "coverage": coverage,
             "dataRange": (a["first_ms"] or 0, a["last_ms"] or 0),
@@ -9530,7 +9556,8 @@ def _ud_view_models(con, norm, ctx, win, cur, warnings):
     if has_more and page:
         last = page[-1]
         tv = last["total"] if norm["sort"] == "token_desc" else last["requests"]
-        next_cursor = _ud_make_cursor(norm, win, tv, last["modelId"])
+        next_cursor = _ud_make_cursor(norm, win, tv, last["modelId"],
+                                      ctx["turnId"] if ctx["kind"] == "turn" else None)
     if any_fuzzy:
         warnings.append("cost_fuzzy")
     return {"items": items, "nextCursor": next_cursor, "totalCount": None,
@@ -9879,7 +9906,8 @@ def _ud_view_cost(con, norm, ctx, win, cur, warnings):
     if has_more and page:
         last = page[-1]
         next_cursor = _ud_make_cursor(norm, win, last["total"],
-                                      last["modelId"] + "\x1f" + (last["provider_id"] or ""))
+                                      last["modelId"] + "\x1f" + (last["provider_id"] or ""),
+                                      ctx["turnId"] if ctx["kind"] == "turn" else None)
     out_meta = {"rangeTotal": range_total}
     cov = _ud_cost_pricing_coverage(groups, warnings)   # 截断前全量组（P4 §3.1，零新增 SQL）
     if cov:
@@ -9972,7 +10000,7 @@ def _ud_query(con, req):
         # §4.2「start 不得晚于 end−1ms」：toMs 早于缺省起点等倒置窗 → bad_request，
         # 不回空集冒充「无数据」。
         return _ud_envelope(norm, view, reason="bad_request")
-    if cur and cur["f"] != _ud_fingerprint(norm, win):
+    if cur and cur["f"] != _ud_fingerprint(norm, win, cur["turnId"]):
         return _ud_envelope(norm, view, reason="cursor_stale")
     out = _UD_HANDLERS[view](con, norm, ctx, win, cur, warnings)
     if "error" in out:
@@ -10344,12 +10372,16 @@ def _ud_cost_pricing_coverage(groups, warnings):
     return cov
 
 
-def _ud_turn_costs(con, where, params, warnings):
+def _ud_turn_costs(con, where, params, warnings, known_turns=None):
     """P4.3 §3.2：overview 每轮平均费（SQL 预算 6→7，DEC-13⑤，新增 1 条轮级
     GROUP BY）。轮身份=(session_id, coalesce(turn_id,''))；轮费=轮内 (model,provider)
     分组按 merge_model_costs 同一舍入序计价之和；组数帽 _UD_COST_GROUP_CAP 超限
-    → 键省略 + groups_truncated。返回 meta 片段（无价/无值轮 → 空 meta）。"""
+    → 键省略 + groups_truncated（known_turns 已超帽时短路跳过聚合 SQL）。返回
+    meta 片段（无价/无值轮 → 空 meta）。"""
     out_meta = {}
+    if known_turns is not None and known_turns > _UD_COST_GROUP_CAP:
+        warnings.append("groups_truncated")   # 轮数已超帽：直接短路跳过全表 GROUP BY（省大库耗时）
+        return out_meta
     turn_rows = _ud_rows(con, (
         "SELECT m.session_id, coalesce(m.turn_id,'') AS turn_key, m.model_id, m.provider_id,"
         " coalesce(sum(m.input_tokens),0) AS input, coalesce(sum(m.output_tokens),0) AS output,"
