@@ -281,7 +281,6 @@ test("pushPluginState carries the quotaDetail capability flag + prefs (renderer 
     wc: { isDestroyed: () => false, executeJavaScript: (js) => { pushed.push(js); return Promise.resolve(); } },
     isMainWindowState: () => true, isLocalHostPage: () => true,
     readCfgCached: () => ({}), pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
-readCfgCached: () => ({}), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
     suggestEnabled: () => true,
     insightsEntryEnabled: () => true,   // 上游 PR #545 起该推送还读这个开关；沙箱要补桩（同 inject-relaunch.test.cjs）
     enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: "default", keyConfigured: false }),
@@ -297,7 +296,6 @@ readCfgCached: () => ({}), quotaEnabled: () => true, resetBadgeEnabled: () => tr
     wc: { isDestroyed: () => false, executeJavaScript: (js) => { pushed2.push(js); return Promise.resolve(); } },
     isMainWindowState: () => true, isLocalHostPage: () => true,
     readCfgCached: () => ({}), pythonArgv: () => ({ exe: "python3", pre: [], source: "stub", epoch: 0 }), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
-readCfgCached: () => ({}), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
     suggestEnabled: () => true,
     insightsEntryEnabled: () => true,   // 上游 PR #545 起该推送还读这个开关；沙箱要补桩（同 inject-relaunch.test.cjs）
     enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: "default", keyConfigured: false }),

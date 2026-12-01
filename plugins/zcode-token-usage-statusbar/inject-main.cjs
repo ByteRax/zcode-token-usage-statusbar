@@ -3137,7 +3137,7 @@ async function setEnhanceEnabled(enabled, wc, requestId) {
 async function setSuggestEnabled(enabled, wc, requestId) {
   try {
     const { updateConfig } = require("./plugin-updater.cjs");
-    await updateConfig(HERE, { suggest_enabled: !!enabled }, readCfgCached().python_path || (process.platform === "win32" ? "python" : "python3"));
+    await updateConfig(HERE, { suggest_enabled: !!enabled }, pythonArgv());   // 与其余 updateConfig 调用点同走统一解析器（R3-F1）
     cfgCache = null;
     broadcastPluginState();
     deliverPluginRequest(wc, requestId, { ok: true });
