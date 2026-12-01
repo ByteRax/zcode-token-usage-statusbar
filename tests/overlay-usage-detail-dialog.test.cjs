@@ -1795,15 +1795,37 @@ test('S1-1 会话页签展开轮次在途时翻主表：展开被作废，迟到
   b.querySelectorAll('button').find((x) => x.textContent === 'A').dispatch('click');   /* 轮次首页在途 */
   await tick();
   assert.ok(findBody(body).textContent.includes('最近轮次'), '前置：展开区在场（骨架）');
+  const before = req.sent.length;
   body.querySelector('.zu-ud-foot').querySelectorAll('button').find((x) => x.textContent === '下一页').dispatch('click');   /* 翻主表 */
   await tick();
-  assert.equal(findBody(body).textContent.includes('最近轮次'), false, '翻页即收起在途的展开');
+  assert.equal(req.sent.length, before + 1, '翻页发出一条主表续页请求');
+  const iP = req.sent.length - 1;                     /* 主表续页请求 */
+  assert.equal(req.sent[iP].action, 'usage-detail-sessions');
+  assert.equal(findBody(body).getAttribute('data-state'), 'loading', '翻页后主表转加载态（整块骨架，此时展开区不可见是必然的——真正的卡死在续页就绪之后）');
+  /* 迟到的轮次首页回包：已被 seq 拒旧，不落地 */
   const iT = req.sent.findIndex((r) => r.action === 'usage-detail-turns');
   req.deliver(iT, okEnv(req, iT, { view: 'turns', scopeKey: 'local:session:sess_a', items: [{ turnId: 't1', lastAt: 1700000000000, total: 5, requests: 1 }] }));
   await tick();
+  /* 主表续页就绪：行区重新渲染。若翻页没有作废在途的展开，这里会把仍标「在途」的轮次展开画成骨架，且其回包已被拒 → 永久卡死 */
+  req.deliver(iP, okEnv(req, iP, { view: 'sessions', scopeKey: 'local:today:', items: [{ sessionId: 'sess_a', title: 'A', total: 10, requests: 3, turns: 2, lastAt: 1700000000000 }] }));
+  await tick();
   b = findBody(body);
-  assert.equal(b.textContent.includes('最近轮次'), false, '迟到的轮次回包不落地');
-  assert.equal(b.getAttribute('data-state'), 'loading', '主表续页仍在途');
+  assert.equal(b.getAttribute('data-state'), 'ready', '主表续页就绪');
+  assert.equal(b.textContent.includes('最近轮次'), false, '续页就绪后展开区不再出现（在途的轮次展开已被翻页作废）');
+  assert.equal(b.querySelectorAll('.zu-ud-skel').length, 0, '没有残留的展开区骨架');
+  /* 「上一页」分支（非追加重取，同样递增 seq）必须同样作废在途的展开 */
+  b.querySelectorAll('button').find((x) => x.textContent === 'A').dispatch('click');   /* 第 2 页上再展开：轮次请求在途 */
+  await tick();
+  assert.ok(findBody(body).textContent.includes('最近轮次'), '前置：展开区骨架在场');
+  const before2 = req.sent.length;
+  body.querySelector('.zu-ud-foot').querySelectorAll('button').find((x) => x.textContent === '上一页').dispatch('click');
+  await tick();
+  /* 回到首页边界：首页回包仍在页缓存里（缓存键含 cursor）→ 命中即采纳并重绘，不发请求 */
+  b = findBody(body);
+  assert.equal(b.getAttribute('data-state'), 'ready', '上一页：首页缓存命中即就绪');
+  assert.equal(req.sent.length, before2, '缓存命中不发请求');
+  assert.equal(b.textContent.includes('最近轮次'), false, '上一页重取就绪后展开区不再出现（同样被作废）');
+  assert.equal(b.querySelectorAll('.zu-ud-skel').length, 0, '没有残留的展开区骨架');
   ctx.window.__zusageUsageDetail.close();
 });
 
