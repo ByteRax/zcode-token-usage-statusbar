@@ -39,6 +39,7 @@ test('boot restores quotaDetail from the cached plugin state: after a hot reload
   const bootValue = (win) => plain(vm.runInNewContext('(' + bootExpr[1] + ')', { window: win }));
   assert.deepEqual(bootValue({ __zusagePluginState: cached }), cached.quotaDetail, '开机认缓存');
   assert.deepEqual(bootValue({ __zusagePluginState: { supported: true } }), { supported: false }, '缓存来自旧主进程：按不支持');
+  assert.deepEqual(bootValue({ __zusagePluginState: { quotaDetail: { supported: false, tool: true, local: true } } }), { supported: false }, '缓存标记不是 supported:true：整体按不支持，不漏出半个对象');
   assert.deepEqual(bootValue({}), { supported: false }, '没有缓存：按不支持');
   // 与桥接合在一起：热重载后主进程即使再推一次逐字节相同的状态也会被短路，能力标记必须还在
   const bridgeSource = extract('  window.__zusagePluginUpdate = function (s) {', '  /* 工作区身份来自当前会话节点');
