@@ -161,7 +161,9 @@ def _frame(home, gate=True):
     在当前进程里先导入再改 HOME 不会生效（第一版就这样读到了真实库）。子进程只拿到 HOME（指向合成库所在的
     临时目录）、TZ 与最小 PATH，不继承任何 ZCODE_* / ZUSAGE_* 变量，所以发现不了插件配置与真实库。"""
     import subprocess
-    env = {"HOME": home, "TZ": "UTC", "PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"}
+    # Windows 的 pathlib.Path.home() 自 3.8 起不认 HOME、只认 USERPROFILE；两个键都指向同一个合成根，
+    # POSIX 忽略 USERPROFILE、Windows 忽略 HOME，隔离语义不变（仍无任何 ZCODE_* / ZUSAGE_* 继承）。
+    env = {"HOME": home, "USERPROFILE": home, "TZ": "UTC", "PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"}
     r = subprocess.run([sys.executable, "-B", os.path.abspath(__file__), "--frame-worker", home],
                        capture_output=True, env=env, cwd=ROOT, timeout=120)
     if r.returncode != 0:

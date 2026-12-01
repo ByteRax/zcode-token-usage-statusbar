@@ -85,9 +85,11 @@ class UiLabBuildTests(unittest.TestCase):
                 GEN._frame(str(home))
 
     def test_frame_worker_runs_with_a_scrubbed_environment(self):
-        """取帧子进程只拿到 HOME / TZ / PATH：不继承任何 ZCODE_* / ZUSAGE_*，发现不了插件配置与真实库。"""
+        """取帧子进程只拿到 HOME+USERPROFILE（同一合成根）/ TZ / PATH：不继承任何 ZCODE_* / ZUSAGE_*，
+        发现不了插件配置与真实库。USERPROFILE 是 Windows 3.8+ pathlib.Path.home() 的唯一判据（HOME 无效），
+        POSIX 忽略 USERPROFILE、Windows 忽略 HOME，两键同值不放宽隔离。"""
         src = (ROOT / "scripts" / "ui_lab_build.py").read_text(encoding="utf-8")
-        self.assertIn('env = {"HOME": home, "TZ": "UTC", "PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"}', src)
+        self.assertIn('env = {"HOME": home, "USERPROFILE": home, "TZ": "UTC", "PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"}', src)
         self.assertIn("refusing: query library resolved a database outside the synthetic HOME", src)
 
     def test_docs_ui_is_not_distributed(self):
