@@ -1228,13 +1228,20 @@ def _auto_update_disabled(runtime):
     return not (isinstance(cfg, dict) and cfg.get("plugin_auto_update", True) is True)
 
 
-def _compat_notice_line(runtime, host_version):
+def _compat_notice_line(runtime, host_version, *, undetermined=False):
     """未登记宿主版本的用户可见说明（拼进既有故障提示之后，或单独成条）。带上
     最近一次自动更新失败原因，让「检查过了、什么都没发生」变成可行动的信息
     （issue #247：市场清单被宿主 CLI 静默刷新失败卡住四天无人知晓）。显式关闭
-    自动更新时如实说明，不谎称「已触发」。"""
+    自动更新时如实说明，不谎称「已触发」。undetermined=True 表示只读预判没能给出结论
+    （读档失败、非宿主包或状态不明）——此时只陈述事实，不断言「未登记适配、升级新版才
+    恢复」：瞬时读档失败下把用户引去等新版，正是 issue #592 的那种误导。"""
     version = _plugin_version() or "?"
-    if _auto_update_disabled(runtime):
+    if undetermined:
+        line = (f"当前插件 v{version} 暂时无法确认能否适配 ZCode {host_version}"
+                "（渲染桥预判没能给出结论），下次会话会重新确认"
+                + ("；自动更新已被显式关闭，可手动检查。" if _auto_update_disabled(runtime)
+                   else "：已触发插件自动更新。"))
+    elif _auto_update_disabled(runtime):
         line = (f"当前插件 v{version} 未登记适配 ZCode {host_version}："
                 "请升级插件（⚙ → 插件更新手动检查，自动更新已被显式关闭），"
                 "升级并重启 ZCode 后状态条才会恢复。")
@@ -1487,8 +1494,13 @@ def run_hook():
         # optout 检查之前。
         host_version = _host_build(pi, package=package)
         unregistered = host_version is not None and not _host_registered(host_version)
-        unsupported = (unregistered and st is False
-                       and _host_adapted(pi, host_version) is not True)
+        # 预判只在「未登记 ∧ 未注入」时执行（4.x 恒为未登记，已注入时不能每次会话白探一次）。
+        # 三态留到尾注：「无法判定」与「推导被拒」同样按未适配强制更新（fail-safe），但文案
+        # 不能把读档失败说成「未登记适配」（issue #592 同款误导）。
+        probe_needed = unregistered and st is False
+        adaptation = _host_adapted(pi, host_version) if probe_needed else None
+        unsupported = probe_needed and adaptation is not True
+        undetermined = unsupported and adaptation is None
         LAST_DIAG = {"hostBuild": host_version, "pluginVersion": _plugin_version(), "injected": st}
         if legacy_mcp != "absent":   # 只在真有遗留注册或清理失败时留档，别给常态诊断加噪声
             LAST_DIAG["legacyMcp"] = legacy_mcp
@@ -1543,8 +1555,11 @@ def run_hook():
         from restart_notice import PREFIX
         # 当前已装版本带不动此宿主时，三条故障提示都补上兼容性说明与最近失败原因：
         # 反复「已排定」至少要讲清为什么排定也修不好（issue #247）。能推导适配的表外版本
-        # 不带这条尾注——排定后完全退出即恢复，与插件版本无关（issue #592）。
-        compat_tail = ("\n" + _compat_notice_line(runtime, host_version)) if unsupported else ""
+        # 不带这条尾注——排定后完全退出即恢复，与插件版本无关（issue #592）。预判无法判定
+        # 时尾注只说「暂时无法确认」，不下「升级新版才恢复」的结论。
+        compat_tail = ""
+        if unsupported:
+            compat_tail = "\n" + _compat_notice_line(runtime, host_version, undetermined=undetermined)
         waiting = _pending_install_waiting(pi)
         if waiting:
             # issue #185：「所有窗口」常被理解成「关掉窗口即退出」，Windows 客户端
@@ -1794,12 +1809,20 @@ def doctor(runtime, pi):
         # 判据与 hook 的兼容性提示同源（specs/host-compat-notice.md，issue #592），
         # 缺桥本身由上一行报告，这里只回答「这个插件版本带不带得动」。
         registered = _host_registered(facts["version"])
-        adapted = _host_adapted(pi, facts["version"]) is True
-        add("OK" if adapted else "WARN", "客户端版本适配",
-            "当前插件已登记这个客户端版本" if registered else
-            "当前插件按结构推导适配这个客户端版本（未登记指纹表）" if adapted else
-            f"当前插件 v{_plugin_version() or '?'} 还没有登记 ZCode {facts['version']}",
-            None if adapted else "检查插件更新（状态条设置面板的「插件更新」）；宿主刚升级时等插件发适配版")
+        adapted = _host_adapted(pi, facts["version"])
+        if adapted is True:
+            add("OK", "客户端版本适配",
+                "当前插件已登记这个客户端版本" if registered else
+                "当前插件按结构推导适配这个客户端版本（未登记指纹表）")
+        elif adapted is False:
+            add("WARN", "客户端版本适配",
+                f"当前插件 v{_plugin_version() or '?'} 还没有登记 ZCode {facts['version']}，结构推导也被拒",
+                "检查插件更新（状态条设置面板的「插件更新」）；宿主刚升级时等插件发适配版")
+        else:
+            # 预判给不出结论 ≠ 带不动：别把「无法判定」说成「等适配版」（issue #592 同款误导）
+            add("WARN", "客户端版本适配",
+                f"无法判定当前插件能否适配 ZCode {facts['version']}（渲染桥预判没能给出结论）",
+                "稍后重跑 /zusage-doctor；持续出现时检查插件更新（状态条设置面板的「插件更新」）")
 
     def pending_work():
         running = pi.client_running()

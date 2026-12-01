@@ -364,17 +364,25 @@ class DoctorTests(unittest.TestCase):
         with mock.patch.object(INSTALLER, "_host_registered", return_value=False):
             report, counts = self.run_doctor()
         self.assertLine(report, "WARN", "逐问速率行补丁", "未打上")
-        self.assertLine(report, "WARN", "客户端版本适配", "还没有登记 ZCode 3.19.0")
+        refused = self.assertLine(report, "WARN", "客户端版本适配", "还没有登记 ZCode 3.19.0")
+        self.assertIn("结构推导也被拒", refused)
+        self.assertIn("等插件发适配版", report)
+        self.assertNotIn("无法判定", report)
 
     def test_undeterminable_adaptation_is_a_warning(self):
-        # 预判自身失败（读档异常）：证明不了适配就按未适配提醒（fail-safe），桥状态行同样如实报错
+        # 预判自身失败（读档异常）：证明不了适配就按未适配提醒（fail-safe），桥状态行同样如实报错；
+        # 文案要区分「无法判定」与「推导被拒」——读档失败不得被说成「等适配版」（issue #592 同款误导）
         self.bridge._inspect_deploy.return_value = ("result", {"status": "skipped-error", "version": "3.19.0",
                                                               "detail": "fixture denied"})
         self.bridge.bridge_applicable.return_value = None
         with mock.patch.object(INSTALLER, "_host_registered", return_value=False):
             report, _ = self.run_doctor()
         self.assertLine(report, "WARN", "逐问速率行补丁", "skipped-error")
-        self.assertLine(report, "WARN", "客户端版本适配", "还没有登记 ZCode 3.19.0")
+        line = self.assertLine(report, "WARN", "客户端版本适配", "无法判定")
+        self.assertIn("预判没能给出结论", line)
+        self.assertIn("重跑 /zusage-doctor", report)
+        self.assertNotIn("还没有登记", report)
+        self.assertNotIn("等插件发适配版", report)
 
     def test_derived_bridge_counts_as_adapted(self):
         self.bridge.bridge_applicable.return_value = True
