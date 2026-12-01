@@ -300,7 +300,7 @@ function load(extra = {}, opts = {}) {
     stale: () => false,
     FATAL: {},
     MY_GEN: 1,
-    state: { cost: 1, cnNum: 1, fxRate: 7.2, data: { fx: { rate: 7.2 } } },   // 汇率按生产形状给（快照 state.data.fx.rate）；fxRate 仅为沙箱回退注入口
+    state: { cost: 1, cnNum: 1, data: { fx: { rate: 7.2 } } },   // 汇率按生产形状给（快照 state.data.fx.rate）；不给生产没有的键
     pluginRequest: req,
     MutationObserver,
     setTimeout,
@@ -522,7 +522,7 @@ test('Esc 分层：先收 turns 展开，再关弹框；焦点还原入口存活
 
 /* ---------- 费用关：cost 页签零请求零渲染 ---------- */
 test('费用关（state.cost=0）：cost 页签零请求、显关闭指引；requests 行无估价列', async () => {
-  const { ctx, doc, body, req } = load({ state: { cost: 0, cnNum: 1, fxRate: 7.2 } });
+  const { ctx, doc, body, req } = load({ state: { cost: 0, cnNum: 1 } });
   openDlg(ctx, doc, { kind: 'today' });
   await tick();
   const before = req.sent.length;
@@ -537,7 +537,7 @@ test('费用关（state.cost=0）：cost 页签零请求、显关闭指引；req
   assert.ok(dlgBody.textContent.includes('预估费用'), '开启指引在场');
   /* requests 行无估价列 */
   ctx.window.__zusageUsageDetail.close();
-  const l2 = load({ state: { cost: 0, cnNum: 1, fxRate: 7.2 } });
+  const l2 = load({ state: { cost: 0, cnNum: 1 } });
   openDlg(l2.ctx, l2.doc, { kind: 'today' });
   await tick();
   l2.body.querySelectorAll('[role="tab"]')[1].dispatch('click');
@@ -917,7 +917,7 @@ test('F3 搜索去抖：输入后立即切页签，pending 去抖取消、新页
 
 /* ---------- Review F4 修复：费用重开后 cost 页签失效旧壳 ---------- */
 test('F4 费用重开：cost_off 旧壳失效，切走再切回 cost 页签即重取并正常渲染（不再显通用错误）', async () => {
-  const { ctx, doc, body, req } = load({ state: { cost: 0, cnNum: 1, fxRate: 7.2 } });
+  const { ctx, doc, body, req } = load({ state: { cost: 0, cnNum: 1 } });
   openDlg(ctx, doc, { kind: 'today' });
   await tick();
   const costTab = () => body.querySelectorAll('[role="tab"]').find((t) => t.textContent === '费用');
@@ -1208,7 +1208,7 @@ test('P4 导出：CSV/JSON 触发下载（列含统计字段、费用关剥费�
   assert.ok(exportViews.indexOf('"turns"') < 0 && exportViews.indexOf('"overview"') < 0, '导出白名单不含 turns / overview');
   l2.ctx.window.__zusageUsageDetail.close();
   /* 费用关：CSV 剥费用列 */
-  const l3 = load({ state: { cost: 0, cnNum: 1, fxRate: 7.2 }, Blob: function (parts, opts) { this.text = Array.isArray(parts) ? String(parts[0]) : ''; this.mime = opts && opts.type; }, URL: { createObjectURL: function (b) { l3.__blob = b; return 'blob:u'; }, revokeObjectURL: function () { } } });
+  const l3 = load({ state: { cost: 0, cnNum: 1 }, Blob: function (parts, opts) { this.text = Array.isArray(parts) ? String(parts[0]) : ''; this.mime = opts && opts.type; }, URL: { createObjectURL: function (b) { l3.__blob = b; return 'blob:u'; }, revokeObjectURL: function () { } } });
   openDlg(l3.ctx, l3.doc, { kind: 'today' });
   await tick();
   l3.body.querySelectorAll('[role="tab"]')[1].dispatch('click');
@@ -1257,7 +1257,7 @@ test('R2-1 切页签作废在途请求后，切回原页签会重发（不再永
 });
 
 test('R2-2 直跳白名单：percentiles 落总览并自动算一次分布；turn×trend、cost（费用关）、turns、非法值一律回总览且零越界请求', async () => {
-  const h = load({ state: { cost: 0, cnNum: 1, fxRate: 7.2 } });
+  const h = load({ state: { cost: 0, cnNum: 1 } });
   openDlg(h.ctx, h.doc, { kind: 'today', view: 'percentiles' });
   await tick();
   assert.deepEqual(h.req.sent.map((r) => r.action), ['usage-detail-overview', 'usage-detail-percentiles'], '总览首查 + 一次分布查询');
@@ -1271,14 +1271,14 @@ test('R2-2 直跳白名单：percentiles 落总览并自动算一次分布；tur
   assert.equal(tabOf(h.body, '分布'), undefined, '不出现非页签的「分布」页签');
   assert.equal(b.textContent.includes('费用显示已关闭'), false, '不跌进费用表');
   for (const v of ['trend', 'turns', 'cost', 'nope']) {
-    const h2 = load({ state: { cost: 0, cnNum: 1, fxRate: 7.2 } });
+    const h2 = load({ state: { cost: 0, cnNum: 1 } });
     openDlg(h2.ctx, h2.doc, { kind: 'turn', view: v, scope: { sessionId: 's_t', turnEndedMs: 1700000000000 } });
     await tick();
     assert.deepEqual(h2.req.sent.map((r) => r.action), ['usage-detail-overview'], 'turn×' + v + ' 回总览');
     assert.equal(tabOf(h2.body, '趋势'), undefined, 'turn 范围不渲染趋势页签');
     assert.equal(findBody(h2.body).textContent.includes('费用显示已关闭'), false, '不跌进费用壳');
   }
-  const h3 = load({ state: { cost: 0, cnNum: 1, fxRate: 7.2 } });
+  const h3 = load({ state: { cost: 0, cnNum: 1 } });
   openDlg(h3.ctx, h3.doc, { kind: 'today', view: 'cost' });
   await tick();
   assert.deepEqual(h3.req.sent.map((r) => r.action), ['usage-detail-overview'], '费用关：直跳 cost 不发费用查询');
@@ -1402,7 +1402,7 @@ test('R2-6 roving 方向键按可见页签索引：turn 范围 End→费用、�
     assert.notEqual(h.doc.activeElement.getAttribute && h.doc.activeElement.getAttribute('tabindex'), '-1', 'Tab 第 ' + (i + 1) + ' 次不停在非选中页签');
   }
   /* 费用关：禁用的费用页签不可聚焦，End 落到趋势；方向键循环同样跳过 */
-  const h2 = load({ state: { cost: 0, cnNum: 1, fxRate: 7.2 } });
+  const h2 = load({ state: { cost: 0, cnNum: 1 } });
   openDlg(h2.ctx, h2.doc, { kind: 'today' });
   await tick();
   const tabs2 = () => h2.body.querySelectorAll('[role="tab"]');
@@ -1881,6 +1881,13 @@ test('S1-4 project 范围的目录不再被截成 200 码元（长度交给 core
   await tick();
   assert.equal(h.req.sent.length, 1, '正常发出（400 字符目录在 1024 字节帽内）');
   assert.equal(h.req.sent[0].extra.scope.directory, deep, '目录原样');
+  /* 目录两端清洗一致（主进程 / core：去控制字符 + 首尾空白）：预期 scopeKey 才能和回显逐字相等 */
+  const h3 = loadReal();
+  openDlg(h3.ctx, h3.doc, { kind: 'project', scope: { directory: '  /w/proj-\u0001a  ', projectId: 'proj_x' } });
+  await tick();
+  assert.equal(h3.req.sent[0].extra.scope.directory, '/w/proj-a', '请求体里的目录已清洗');
+  assert.equal(h3.ctx.zuUdScopeKey, 'local:project:/w/proj-a', '预期键按清洗后的目录拼（与主进程回显同口径）');
+  h3.ctx.window.__zusageUsageDetail.close();
   const h2 = loadReal();
   const tooLong = '/p/' + 'd'.repeat(1100);
   openDlg(h2.ctx, h2.doc, { kind: 'project', scope: { directory: tooLong, projectId: 'proj_x' } });
@@ -2005,4 +2012,193 @@ test('S2/S3 导出不带路径原文：项目行只投影 projectId；当前项�
   assert.equal(out.rows[0].title, 'A');
   assert.equal(created2[0].includes('secret'), false, '文件名不含路径：' + created2[0]);
   h2.ctx.window.__zusageUsageDetail.close();
+});
+
+test('T2 三个次要项：时间戳为 0 显「—」；多供应商层级不一时用中性文案；夹具不再注入生产没有的汇率键', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  await clickTab(body, '会话');
+  req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { view: 'sessions', scopeKey: 'local:today:', items: [
+    { sessionId: 'sess_z', title: '缺完成时刻的会话', total: 5, requests: 1, turns: 1, lastAt: 0 },   /* 后端对缺失时刻归 0 */
+  ] }));
+  await tick();
+  let b = findBody(body);
+  assert.ok(!b.textContent.includes('1970') && !b.textContent.includes('01-01 08:00'), '时刻为 0 不显示 1970：' + b.textContent.slice(0, 120));
+  /* models：两个供应商、层级不一 → 中性聚合文案 */
+  await clickTab(body, '模型');
+  req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { view: 'models', scopeKey: 'local:today:', meta: { rangeTotal: { total: 10, requests: 2 } }, items: [
+    { modelId: 'm-mixed', total: 10, requests: 2, turns: 1, sessions: 1, costEstUsd: 0.5, tier: 'exact',
+      providers: [{ providerId: 'p1', requests: 1, total: 5, costEstUsd: 0.2, tier: 'exact' }, { providerId: 'p2', requests: 1, total: 5, costEstUsd: 0.3, tier: 'default' }] },
+    { modelId: 'm-same', total: 4, requests: 1, turns: 1, sessions: 1, costEstUsd: 0.1, tier: 'exact',
+      providers: [{ providerId: 'p1', requests: 1, total: 2, costEstUsd: 0.05, tier: 'exact' }, { providerId: 'p3', requests: 1, total: 2, costEstUsd: 0.05, tier: 'exact' }] },
+  ] }));
+  await tick();
+  b = findBody(body);
+  const rows = b.querySelectorAll('tr');
+  assert.match(String(tds(rows[1])[0]), /多供应商合计/, '层级不一：中性文案');
+  assert.equal(String(tds(rows[1])[0]).includes('精确牌价'), false, '不再单写某一层');
+  assert.match(String(tds(rows[2])[0]), /精确牌价/, '层级一致：照常显示层级');
+  ctx.window.__zusageUsageDetail.close();
+});
+
+/* ====================== review-fix-merge 第 3 轮（T3 弹框状态机）回归 ====================== */
+const ROW_OLD = { modelId: 'OLD-ROW', input: 1, output: 1, total: 2, completedAt: 1700000000000 };
+const ROW_NEW = { modelId: 'NEW-ROW', input: 2, output: 2, total: 4, completedAt: 1700000000001 };
+const REQ_ENV = (req, i, row) => okEnv(req, i, { view: 'requests', scopeKey: 'local:today:', asOfMs: 1700000000000 + i, items: [row] });
+
+test('T3-A 改搜索 / 排序 / 时间范围的查询在途时切页签再切回：按当前控件重发，表不再显示与控件不一致的旧数据', async () => {
+  const triggers = [
+    ['搜索', async (h) => { const q = h.body.querySelector('.zu-ud-fbar').querySelectorAll('input')[0]; q.value = 'new'; q.dispatch('input'); await wait(360); }],
+    ['排序', async (h) => { const s = h.body.querySelector('.zu-ud-fbar').querySelectorAll('select').find((x) => x.getAttribute('aria-label') === '排序'); s.value = 'token_desc'; s.dispatch('change'); }],
+    ['时间范围', async (h) => { const s = h.body.querySelector('.zu-ud-fbar').querySelectorAll('select').find((x) => x.getAttribute('aria-label') === '时间范围'); s.value = '30d'; s.dispatch('change'); }],
+  ];
+  for (const [name, trigger] of triggers) {
+    const { ctx, doc, body, req } = load();
+    openDlg(ctx, doc, { kind: 'today' });
+    await tick();
+    req.deliver(0, okEnv(req, 0, { view: 'overview', scopeKey: 'local:today:', items: [{ total: 5 }] }));
+    await clickTab(body, '请求');
+    req.deliver(req.sent.length - 1, REQ_ENV(req, req.sent.length - 1, ROW_OLD));
+    await tick();
+    assert.ok(findBody(body).textContent.includes('OLD-ROW'), '前置：旧数据在场');
+    const before = req.sent.length;
+    await trigger({ body });                                        /* 新查询在途 */
+    assert.equal(req.sent.length, before + 1, name + '：发出了新查询');
+    const iNew = req.sent.length - 1;
+    await clickTab(body, '模型');                                   /* 切离：新查询被作废 */
+    req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { view: 'models', scopeKey: 'local:today:', items: [] , status: 'empty' }));
+    await tick();
+    const beforeBack = req.sent.length;
+    await clickTab(body, '请求');                                   /* 切回 */
+    assert.equal(req.sent.length, beforeBack + 1, name + '：切回即重发（不等用户再操作）');
+    const iRe = req.sent.length - 1;
+    assert.equal(findBody(body).getAttribute('data-state'), 'loading', name + '：重发期间是加载态，不是旧数据');
+    if (name === '搜索') assert.equal(req.sent[iRe].extra.filters.q, 'new', '重发带当前搜索词');
+    if (name === '排序') assert.equal(req.sent[iRe].extra.filters.sort, 'token_desc', '重发带当前排序');
+    if (name === '时间范围') assert.equal(req.sent[iRe].extra.filters.toMs - req.sent[iRe].extra.filters.fromMs, 30 * 86400000, '重发带当前时间范围');
+    req.deliver(iNew, REQ_ENV(req, iNew, { modelId: 'STALE-ROW', input: 9, output: 9, total: 18, completedAt: 1700000000002 }));   /* 被作废那次的迟到回包 */
+    await tick();
+    assert.equal(findBody(body).textContent.includes('STALE-ROW'), false, name + '：被作废那次的回包不落地');
+    req.deliver(iRe, REQ_ENV(req, iRe, ROW_NEW));
+    await tick();
+    const b = findBody(body);
+    assert.equal(b.getAttribute('data-state'), 'ready');
+    assert.ok(b.textContent.includes('NEW-ROW') && !b.textContent.includes('OLD-ROW'), name + '：重发回包落地');
+    ctx.window.__zusageUsageDetail.close();
+  }
+});
+
+test('T3-A 翻页 / 重试在途时切页签再切回：重发首页（回到第 1 页），边界栈归零', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  await clickTab(body, '请求');
+  req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { view: 'requests', scopeKey: 'local:today:', asOfMs: 1700000000000, nextCursor: 'c2', items: [ROW_OLD] }));
+  await tick();
+  body.querySelector('.zu-ud-foot').querySelectorAll('button').find((x) => x.textContent === '下一页').dispatch('click');   /* 翻页在途 */
+  await tick();
+  assert.equal(req.sent[req.sent.length - 1].extra.cursor, 'c2');
+  await clickTab(body, '模型');
+  req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { view: 'models', scopeKey: 'local:today:', items: [], status: 'empty' }));
+  const sentBefore = req.sent.length;
+  await clickTab(body, '请求');                                     /* 切回：过期 → 按当前控件重取首页；首页回包仍在页缓存里 → 命中即采纳 */
+  assert.equal(req.sent.length, sentBefore, '首页缓存命中：不发请求');
+  let bp = findBody(body);
+  assert.equal(bp.getAttribute('data-state'), 'ready', '切回即就绪');
+  assert.ok(bp.textContent.includes('OLD-ROW'), '显示的是首页数据（与当前控件一致，不是被作废的续页）');
+  assert.equal(body.querySelector('.zu-ud-foot').querySelectorAll('button').find((x) => x.textContent === '上一页').disabled, true, '边界栈归零：上一页禁用');
+  ctx.window.__zusageUsageDetail.close();
+  /* 重试在途：错误态点重试 → 在途时切走再切回 → 重发 */
+  const h2 = load();
+  openDlg(h2.ctx, h2.doc, { kind: 'today' });
+  await tick();
+  await clickTab(h2.body, '请求');
+  h2.req.deliver(h2.req.sent.length - 1, { id: h2.req.sent[h2.req.sent.length - 1].id, ok: false, status: 'error', reason: 'timeout' });
+  await tick();
+  assert.equal(findBody(h2.body).getAttribute('data-state'), 'error', '前置：错误态');
+  const retry = findBody(h2.body).querySelectorAll('button').find((x) => x.textContent === '重试');
+  retry.dispatch('click');                                           /* 重试在途 */
+  await tick();
+  assert.equal(findBody(h2.body).getAttribute('data-state'), 'loading');
+  const iRetry = h2.req.sent.length - 1;
+  await clickTab(h2.body, '模型');
+  h2.req.deliver(h2.req.sent.length - 1, okEnv(h2.req, h2.req.sent.length - 1, { view: 'models', scopeKey: 'local:today:', items: [], status: 'empty' }));
+  const beforeBack = h2.req.sent.length;
+  await clickTab(h2.body, '请求');
+  assert.equal(h2.req.sent.length, beforeBack + 1, '重试在途被作废后切回：重发');
+  h2.req.deliver(iRetry, REQ_ENV(h2.req, iRetry, { modelId: 'STALE-ROW', input: 9, output: 9, total: 18, completedAt: 1700000000002 }));
+  await tick();
+  assert.equal(findBody(h2.body).textContent.includes('STALE-ROW'), false);
+  h2.req.deliver(h2.req.sent.length - 1, REQ_ENV(h2.req, h2.req.sent.length - 1, ROW_NEW));
+  await tick();
+  assert.equal(findBody(h2.body).getAttribute('data-state'), 'ready', '不再是错误态');
+  h2.ctx.window.__zusageUsageDetail.close();
+});
+
+test('T3-B 自定义日期：已选日期回填可见；只填一格 / 清空 / 次序颠倒时给注记并暂按 7 天', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  await clickTab(body, '请求');
+  const rangeSel = () => body.querySelector('.zu-ud-fbar').querySelectorAll('select').find((x) => x.getAttribute('aria-label') === '时间范围');
+  rangeSel().value = 'custom';
+  rangeSel().dispatch('change');
+  await tick();                                                      /* 切到自定义：两格都空 */
+  const dates = () => body.querySelector('.zu-ud-fbar').querySelectorAll('input.zu-ud-date');
+  assert.equal(dates().length, 2, '两个日期输入');
+  assert.match(body.querySelector('.zu-ud-fbar').textContent, /还没填完整/, '两格都空：注记');
+  let f = req.sent[req.sent.length - 1].extra.filters;
+  assert.equal(f.toMs - f.fromMs, 7 * 86400000, '回退 7 天窗');
+  dates()[0].value = '2026-11-01';
+  dates()[0].dispatch('change');
+  await tick();
+  assert.match(body.querySelector('.zu-ud-fbar').textContent, /还没填完整/, '只填开始：注记');
+  f = req.sent[req.sent.length - 1].extra.filters;
+  assert.equal(f.toMs - f.fromMs, 7 * 86400000, '仍回退 7 天窗');
+  dates()[1].value = '2026-11-10';
+  dates()[1].dispatch('change');
+  await tick();
+  assert.equal(body.querySelector('.zu-ud-fbar').textContent.includes('还没填完整'), false, '填完整：注记消失');
+  assert.equal(dates()[0].value, '2026-11-01', '已选开始日期回填可见');
+  assert.equal(dates()[1].value, '2026-11-10', '已选结束日期回填可见');
+  f = req.sent[req.sent.length - 1].extra.filters;
+  assert.equal(f.toMs - f.fromMs, 10 * 86400000, '半开区间：11-01 00:00 到 11-11 00:00');
+  dates()[1].value = '2026-10-01';                                  /* 结束早于开始 */
+  dates()[1].dispatch('change');
+  await tick();
+  assert.match(body.querySelector('.zu-ud-fbar').textContent, /开始日期须早于结束日期/, '次序颠倒：注记');
+  assert.equal(dates()[1].value, '2026-10-01', '回填的是用户填的值');
+  f = req.sent[req.sent.length - 1].extra.filters;
+  assert.equal(f.toMs - f.fromMs, 7 * 86400000, '回退 7 天窗');
+  ctx.window.__zusageUsageDetail.close();
+});
+
+test('T3-F 总览首查在途时点了「计算分布」，首查出错后点重试：分布随总览作废，迟到回包不残留「计算中」或空表头', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();                                                      /* overview 首查在途：面板骨架 + 分布按钮 */
+  const pctBtn = () => findBody(body).querySelectorAll('button').find((x) => x.textContent === '计算分布');
+  assert.ok(pctBtn(), '前置：加载态下分布按钮在场');
+  pctBtn().dispatch('click');
+  await tick();
+  const iPct = req.sent.length - 1;
+  assert.equal(req.sent[iPct].action, 'usage-detail-percentiles');
+  req.deliver(0, { id: req.sent[0].id, ok: false, status: 'error', reason: 'timeout' });   /* 首查出错 */
+  await tick();
+  assert.equal(findBody(body).getAttribute('data-state'), 'error', '总览错误态');
+  findBody(body).querySelectorAll('button').find((x) => x.textContent === '重试').dispatch('click');   /* 重试 */
+  await tick();
+  assert.equal(findBody(body).textContent.includes('计算中'), false, '重试后不留「计算中」');
+  req.deliver(iPct, okEnv(req, iPct, { view: 'percentiles', scopeKey: 'local:today:', items: [{ metric: 'tps', p50Tps: 40, p95Tps: 90, sampleCount: 30, candidateCount: 40 }] }));   /* 被作废的分布迟到 */
+  await tick();
+  let b = findBody(body);
+  assert.equal(b.textContent.includes('40.0 t/s'), false, '作废的分布结果不落地');
+  assert.equal(b.textContent.includes('有效样本'), false, '不残留空表头的分布表');
+  req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { view: 'overview', scopeKey: 'local:today:', items: [{ total: 5 }] }));
+  await tick();
+  b = findBody(body);
+  assert.equal(b.getAttribute('data-state'), 'ready');
+  assert.equal(pctBtn().disabled, false, '重试成功后分布按钮可点');
+  ctx.window.__zusageUsageDetail.close();
 });
