@@ -133,6 +133,8 @@
   } catch (e) { }
   /* v500：资源中心旧代顶栏 / Tooltip / 菜单 / 补丁样式自清（另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-rc-root,.zu-rc-tip,.zu-rc-menu,.zu-patch-style,.zu-perf-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
+  /* v536：账号管家旧代节点自清（顶栏胶囊、轻面板、全局样式；外层单例正常热更新先走 zuAhDispose，这里是兜底） */
+  try { document.querySelectorAll("#zu-ah-chip,#zu-ah-panel,style[data-zu-ah]").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
   /* v509：设计 Token 样式表旧代自清（specs/ui-design-system.md §3；另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-ui-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
 
@@ -1357,6 +1359,11 @@
     }
   }
   var pluginRequestSeq = 0, pluginRequestCallbacks = {};
+  /* v536：账号管家的回调用独立的代际内回调表（specs/account-hub.md §7）——胶囊在外层 IIFE、设置页在实例闭包，
+   * 同一序号空间取号所以两边 ID 不会撞；表随代销毁，上一代在途的 account-hub-* 请求不带入新代重发
+   * （旧回调引用的是已销毁代的界面，回执到了只会去动已摘掉的节点）。新代自己重新取帧。 */
+  var accountHubCallbacks = {};
+  window.__zuAhRequest = pluginRequest;
   function pluginRequest(action, extra, done) {
     var o = { action: action };
     if (extra !== undefined) {
@@ -1364,19 +1371,21 @@
       else o.enabled = extra;
     }
     if (typeof done === "function") {
-      var pending = Object.keys(pluginRequestCallbacks);
-      if (pending.length >= 32) delete pluginRequestCallbacks[pending[0]];
+      var callbacks = /^account-hub-/.test(action) ? accountHubCallbacks : pluginRequestCallbacks;
+      var pending = Object.keys(callbacks);
+      if (pending.length >= 32) delete callbacks[pending[0]];
       o.requestId = "zusage-" + MY_GEN + "-" + (++pluginRequestSeq);
-      pluginRequestCallbacks[o.requestId] = done;
+      callbacks[o.requestId] = done;
     }
     window.__zusagePluginRequests.push(o);
     return o.requestId || "";
   }
-  function forgetPluginRequest(id) { if (id) delete pluginRequestCallbacks[id]; }
+  function forgetPluginRequest(id) { if (id) { delete pluginRequestCallbacks[id]; delete accountHubCallbacks[id]; } }
   window.__zusagePluginResult = function (result) {
     if (!result || typeof result.id !== "string") return;
-    var done = pluginRequestCallbacks[result.id];
+    var done = pluginRequestCallbacks[result.id] || accountHubCallbacks[result.id];
     if (!done) return;
     delete pluginRequestCallbacks[result.id];
+    delete accountHubCallbacks[result.id];
     try { done(result); } catch (e) { FATAL.pluginResultErr = "result handler failed"; }
   };

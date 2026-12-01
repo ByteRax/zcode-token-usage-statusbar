@@ -46,6 +46,7 @@ function harness() {
     setTimeout: (fn, ms) => { timers.set(++id, { fn, ms }); return id; }, clearTimeout: n => timers.delete(n),
     setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; }, clearInterval() {},
     require(name) {
+      if (name === "./account-core.cjs" || name === "./account-quota.cjs") return require(path.join(__dirname, "..", name));   // 账号管家引擎（真实模块，只读）
       if (name === 'fs') return {
         readFileSync: p => p.endsWith('config.json') ? '{}' : p.endsWith('overlay.js') ? 'window.revision=1;' : '',
         statSync: () => ({ mtimeMs: 1 }), existsSync: () => false,

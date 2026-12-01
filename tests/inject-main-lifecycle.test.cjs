@@ -47,6 +47,7 @@ function harness(initialCfg) {
       if (name === 'child_process') return { spawn: spawnRecording, execFile() {} };
       if (name === 'electron') return { app, webContents: { getAllWebContents: () => windows }, ipcMain: new EventEmitter() };
       if (name === './plugin-updater.cjs') return { createUpdater: () => ({ status: () => ({}), tick: async () => {}, request: async () => {} }) };
+      if (name === './account-core.cjs' || name === './account-quota.cjs') return require(path.join(__dirname, '..', name));   // 账号管家引擎（真实加载：顶层无 Electron 依赖、keychain 读取惰性）
       return require(name);
     },
   });
@@ -108,18 +109,27 @@ test('resident timeout cannot later release a newer query or deliver stale outpu
 });
 
 test('idle/config-off/no-window/quit stop resident and never schedule unconditional restarts', async () => {
-  for (const mode of ['idle', 'config', 'window', 'quit']) {
+  for (const mode of ['idle', 'config', 'window', 'quit', 'armed-quit']) {
     const h = harness(); await flush(); const p = h.procs[0];
     p.stdout.emit('data', '{"recent":[]}\n');
     if (mode === 'idle') h.runTimer(30000);
     if (mode === 'config') { h.setCfg({ resident: false, hot_reload: false }); h.intervals.find(t => t.ms === 5000).fn(); }
     if (mode === 'window') { h.windows.length = 0; h.wc.emit('destroyed'); assert.equal(h.evalCode('lastStamp'), 0); }
-    if (mode === 'quit') {
-      // pending zip 60s 兜底轮询必须随 before-quit 注销；quota 段另有恒在的 60s
+    if (mode === 'quit' || mode === 'armed-quit') {
+      // pending zip 60s 兜底轮询必须随退出注销；quota 段另有恒在的 60s
       // 兜底（dispose 由模块内部处理），只能按数量差断言。pending zip 轮询仅 darwin
       // 注册（pending_zip_patch 是 macOS 自愈链）：win32 上没有可注销项，数量不变。
       const before = h.intervals.filter(t => t.ms === 60000).length;
-      h.app.emit('before-quit');
+      if (mode === 'quit') h.app.emit('before-quit');   // 普通退出：第一拍 before-quit 就停常驻、注销轮询
+      else {
+        // 账号切换已进入退出确认：第一拍 before-quit 可能被宿主取消，清理延后到最终 quit
+        h.evalCode('ahPendingSwitch = { armed: true, unwatch: [], timers: [] };');
+        h.app.emit('before-quit');
+        assert.equal(h.intervals.filter(t => t.ms === 60000).length, before, 'armed switch defers cleanup');
+        assert.equal(h.evalCode('shuttingDown'), false);
+        h.app.emit('quit', {}, 0);
+        assert.equal(h.evalCode('ahPendingSwitch'), null);
+      }
       assert.equal(h.intervals.filter(t => t.ms === 60000).length,
         process.platform === 'darwin' ? before - 1 : before, mode);
     }

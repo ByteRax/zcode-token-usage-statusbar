@@ -8,6 +8,8 @@
   "restart_notice": true,
   "quota_enabled": true,
   "reset_badge_enabled": true,
+  "account_hub_enabled": false,
+  "account_hub_refresh_minutes": 3,
   "quota_detail_tool": true,
   "quota_detail_mcp": true,
   "quota_detail_local": true,

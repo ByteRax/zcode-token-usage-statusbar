@@ -30,6 +30,7 @@ FILES = [
     "patch_install.py",
     "install_monitor.py",
     "inject-main.cjs",
+    "account-core.cjs", "account-quota.cjs",   # 账号管家引擎（vendored，冷文件：变更需重启客户端）
     "plugin-updater.cjs",
     "plugin-release.cjs",
     "plugin-storage.cjs",
@@ -77,6 +78,7 @@ PLUGIN_RUNTIME_FILES = tuple(f for f in FILES if f != "usage_mcp.py")
 # - 主进程冷文件（变更后需完全退出并重启客户端）
 COLD_FILES = (
     "inject-main.cjs",
+    "account-core.cjs", "account-quota.cjs",
     "plugin-updater.cjs",
     "plugin-release.cjs",
     "plugin-storage.cjs",
@@ -150,6 +152,13 @@ def check_manifests(root=ROOT):
     rn_files = getattr(rn, "RESTART_HASH_FILES", ())
     if set(rn_files) != set(RESTART_HASH_FILES) or len(rn_files) != len(RESTART_HASH_FILES):
         errors.append("restart_notice.RESTART_HASH_FILES 与 sync_plugin.RESTART_HASH_FILES 不一致")
+
+    # (5b) plugin-updater.cjs: 旧 loader 兜底记录重启用的清单（唯一手抄在 JS 里的一份）= 常冷 + hot_reload:false 时追加的三项
+    pu_src = (root / "plugin-updater.cjs").read_text(encoding="utf-8")
+    cold_expr = re.search(r"const cold = changed\.filter\((.*?)\);", pu_src, re.S)
+    legacy_cold = re.findall(r'f === "([^"]+)"', cold_expr.group(1)) if cold_expr else []
+    if set(legacy_cold) != set(RESTART_HASH_FILES) or len(legacy_cold) != len(RESTART_HASH_FILES):
+        errors.append("plugin-updater.cjs 旧 loader 兜底清单与 sync_plugin.RESTART_HASH_FILES 不一致")
 
     # (6) .zcode-plugin/plugin.json & .claude-plugin/plugin.json: packageLayout.files
     for rel in (".zcode-plugin/plugin.json", ".claude-plugin/plugin.json"):

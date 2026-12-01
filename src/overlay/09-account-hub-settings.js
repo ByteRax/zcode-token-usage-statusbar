@@ -1,0 +1,423 @@
+/* src/overlay/09-account-hub-settings.js —— ⚙ 设置面板「数据与统计 → 账号管家」分区（实例级闭包）。
+ *
+ * 账号管理主入口（只做设置类操作）：启用开关、账号列表（切换/删除/重命名/补 apiKey）、添加账号、
+ * 刷全部额度、回滚、额度自动刷新间隔。账号详情与「查询凭据」页在顶栏胶囊面板内展开
+ * （05-account-hub-capsule 分片）；账号卡版式/徽标/额度条经 window.__zuAhHelpers 复用同一实现。
+ * 视觉：对齐「资源与性能中心」分区的行式语言（cap 分组标题 + 行列表底分隔线 + 左标题右控件 +
+ * 透明底 hover 按钮 + 状态色），颜色/字号全部走设计 token 消费形式（基线棘轮，详见 00-ui-a）。
+ * 主进程动作白名单见 inject-main.cjs 的 account-hub 段；状态帧经 window.__zuAhStore 推送。
+ * 拼接顺序：本文件按字典序排在 09-instance-settings-and-notes.js 之前，全部 function 声明
+ * （闭包内提升，buildPanel/委托/activateSettingsSec 均可安全引用），顶层无副作用初始化。
+ * 平台：纯 DOM 与请求转发，无任何平台分支；远控页面（mobileMode）显示只读提示。 */
+function zuAccountHubSectionHtml(open) {
+  var secStyle = [
+    /* 分区专属布局；账号卡/徽标/额度条/按钮/状态色/展开区样式由 05-account-hub-capsule 分片全局注入（同类共用） */
+    ".zu-ah .zu-ah-cap{font-weight:600;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-size:calc(var(--ui-font-size,14px) - 1px);margin:12px 0 4px}",
+    ".zu-ah .zu-ah-cap:first-child{margin-top:2px}",
+    ".zu-ah .zu-ah-note{padding:6px 2px;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.55;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1))}",
+    ".zu-ah .zu-ah-card{margin:0 0 10px;padding:0 12px 6px}",
+    ".zu-ah .zu-ah-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0 2px}",
+    ".zu-ah .zu-ah-actions .zu-ah-sp{flex:1}",
+    ".zu-ah .zu-ah-select{height:28px;padding:0 6px;border:1px solid var(--zu-ui-c-input-border,var(--color-input-border,rgba(255,255,255,.16)));border-radius:6px;background:var(--zu-ui-c-bg,var(--color-background,rgba(0,0,0,.2)));color:var(--zu-ui-c-text,var(--color-foreground,#fff));font-family:inherit;font-size:calc(var(--ui-font-size,14px) - 1px);max-width:200px}",
+    ".zu-ah .zu-ah-add{margin:4px 0 10px;padding:10px 12px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.1)));border-radius:8px;display:grid;gap:8px}",
+    ".zu-ah .zu-ah-add .zu-ah-step{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.6}",
+    ".zu-ah .zu-ah-add .zu-ah-step b{color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}",
+    ".zu-ah .zu-ah-addrow{display:flex;gap:8px;align-items:center;min-width:0}",
+    ".zu-ah .zu-ah-addrow input{flex:1;min-width:0;min-height:30px;padding:4px 9px;border:1px solid var(--zu-ui-c-input-border,var(--color-input-border,rgba(255,255,255,.16)));border-radius:6px;background:var(--zu-ui-c-bg,var(--color-background,rgba(0,0,0,.2)));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);outline:none}",
+    ".zu-ah .zu-ah-addrow input:focus{border-color:var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#57c7ff)))}",
+    ".zu-ah .zu-ah-switching{color:var(--zu-ui-c-warning,var(--color-warning,#e5b94e));font-weight:600;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.6;padding:8px 0}",
+  ].join("");
+  if (typeof mobileMode !== "undefined" && mobileMode) {
+    return '<section class="zu-settings-section" data-sec="accountHub"' + (open ? "" : " hidden") + '><div class="cap">' +
+      L("账号管家", "Account hub") + '</div><div class="zu-settings-card"><div class="pnote">' +
+      L("请在桌面端 ZCode 中管理账号（多账号快照、一键切换、各账号套餐额度）。", "Manage accounts in the desktop ZCode app (multi-account snapshots, one-click switching, per-account plan quota).") +
+      "</div></div></section>";
+  }
+  return '<section class="zu-settings-section" data-sec="accountHub"' + (open ? "" : " hidden") + '><style>' + secStyle + "</style>" +
+    '<div class="cap">' + L("账号管家", "Account hub") + "</div>" +
+    '<div class="zu-ah">' +
+    '<div class="zu-settings-card zu-ah-card">' +
+    settingRow('<input type="checkbox" class="zu-ah-vis">', L("启用账号管家", "Enable account hub"), L("在窗口顶栏显示账号胶囊（当前账号与 5H/周额度），并解锁本分区的多账号管理：把每个登录过的 ZCode 账号存成本地快照，一键切换免重新登录，各账号额度一屏对比。默认关闭。", "Shows the account capsule in the window title bar (current account with 5H/weekly quota bars) and unlocks multi-account management here: save each ZCode sign-in as a local snapshot, switch with one click without re-login, and compare plan quota across accounts. Off by default.")) +
+    '<div class="zu-ah-note zu-ah-status" role="status" aria-live="polite"></div>' +
+    "</div>" +
+    '<div class="zu-settings-card zu-ah-card zu-ah-main" hidden>' +
+    '<div class="zu-ah-body"></div>' +
+    "</div>" +
+    '<div class="zu-settings-card zu-ah-card">' +
+    '<div class="zu-ah-cap">' + L("额度自动刷新", "Automatic quota refresh") + "</div>" +
+    settingRow('<select class="zu-ah-select zu-ah-mins" aria-label="' + L("刷新间隔", "Refresh interval") + '"><option value="1">' + L("1 分钟", "1 min") + '</option><option value="3">' + L("3 分钟（默认）", "3 min (default)") + '</option><option value="5">' + L("5 分钟", "5 min") + '</option><option value="10">' + L("10 分钟", "10 min") + "</option></select>",
+      L("刷新间隔", "Refresh interval"), L("后台按该间隔查询所有已保存账号与当前账号的套餐额度（联网，逐个查询）。结果本机缓存 10 分钟；「刷新全部额度」可立即重查。", "Queries plan quota for all saved accounts and the current sign-in at this interval (online, one by one). Results are cached locally for 10 minutes; use Refresh all quotas to force a re-query.")) +
+    '<div class="zu-ah-note">' + L("账号快照与额度缓存只存本机 ~/.zcode/zusage-accounts/（凭据仅在查询时内存使用，不进日志与诊断，不上传）。额度按每个账号自己的登录通道（BigModel / Z.ai 国内 / Z.ai 国际）查官方接口，绝不拿别的账号的凭据去查。切换账号会关闭并重启 ZCode（确认退出后才落盘登录态，取消退出不做改动）。", "Snapshots and quota caches stay in ~/.zcode/zusage-accounts/ (credentials are used in memory only, never logged or uploaded). Each account is queried on its own sign-in channel (BigModel / Z.ai China / Z.ai global) against official endpoints — never with another account's credentials. Switching quits and restarts ZCode (the sign-in files are swapped at the final quit stage; a cancelled quit changes nothing).") + "</div>" +
+    "</div></div></section>";
+}
+
+/* ---------- 分区运行态 ---------- */
+var zuAh = {
+  sec: false, unsub: null, timers: [], renderPending: false,
+  addOpen: false, extOpenId: "",
+  notice: "", noticeAt: 0, noticeOk: true,
+  confirmUseId: "", confirmUseAt: 0, confirmDelId: "", confirmDelAt: 0, confirmRollAt: 0,
+};
+
+function zuAhEsc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+  });
+}
+function zuAhFrame() {
+  return (typeof window !== "undefined" && window.__zuAhStore && window.__zuAhStore.frame) || null;
+}
+function zuAhApplyFrame(frame) {
+  if (typeof window === "undefined") return;
+  /* 回执里的帧统一经 window.__zuAhFrame 入库：胶囊与设置页看到同一帧（订阅回调会触发本页重绘），乱序的旧帧由它按 at 丢弃 */
+  if (frame && typeof window.__zuAhFrame === "function") { window.__zuAhFrame(frame); return; }
+  if (!window.__zuAhStore) return;
+  window.__zuAhStore.frame = frame || null;
+  if (zuAh.sec) { try { zuAhRender(true); } catch (e) { } }
+}
+
+/** 进分区：拉一次状态 + 订阅帧；离分区退订（activateSettingsSec 调用） */
+function zuAccountHubSecActive() {
+  if (zuAh.sec || !panel.classList.contains("open") || mobileMode) return;
+  zuAh.sec = true;
+  panel.addEventListener("focusout", zuAhInputFocusOut);
+  if (!zuAh.unsub && typeof window !== "undefined" && typeof window.__zuAhSubscribe === "function") {
+    zuAh.unsub = window.__zuAhSubscribe(function (frame) { if (zuAh.sec) { try { zuAhRender(true); } catch (e) { } } });
+  }
+  pluginRequest("account-hub-state", {}, function (result) {
+    if (result && result.ok !== false && typeof zuAhApplyFrame === "function") zuAhApplyFrame(result.frame !== undefined ? result.frame : result);
+    if (zuAh.sec) { try { zuAhRender(true); } catch (e) { } }
+  });
+}
+function zuAccountHubSecStop() {
+  if (zuAh.sec) panel.removeEventListener("focusout", zuAhInputFocusOut);
+  zuAh.sec = false;
+  zuAh.renderPending = false;
+  zuAh.timers.forEach(clearTimeout);
+  zuAh.timers.length = 0;
+  zuAh.confirmRollAt = zuAh.confirmUseAt = zuAh.confirmDelAt = 0;
+  var keyInput = panel.querySelector(".zu-ah-key-input");
+  if (keyInput) keyInput.value = "";
+  if (zuAh.unsub) { try { zuAh.unsub(); } catch (e) { } zuAh.unsub = null; }
+}
+
+function zuAhInputFocusOut(event) {
+  if (!zuAh.renderPending) return;
+  // 不在鼠标移到表单按钮时换掉按钮，否则同一次点击可能丢失。
+  if (event.relatedTarget && event.relatedTarget.closest(".zu-ah-body button")) return;
+  zuAhDelay(function () { if (zuAh.renderPending) zuAhRender(true); }, 0);
+}
+function zuAhDelay(fn, delay) {
+  var timer = setTimeout(function () {
+    var index = zuAh.timers.indexOf(timer);
+    if (index >= 0) zuAh.timers.splice(index, 1);
+    if (zuAh.sec) fn();
+  }, delay);
+  zuAh.timers.push(timer);
+}
+/* ---------- 主渲染（签名幂等；帧到达与操作回执都走这里） ---------- */
+function zuAhRender(preserveInputs) {
+  var f = zuAhFrame();
+  var vis = panel.querySelector(".zu-ah-vis");
+  var main = panel.querySelector(".zu-ah-main");
+  var status = panel.querySelector(".zu-ah-status");
+  if (!vis || !main) return;
+  var enabled = !!(f && f.enabled);
+  if (document.activeElement !== vis) vis.checked = enabled;
+  vis.disabled = !f;   // 状态未回来前禁用，防误判关闭态
+  main.hidden = !enabled;
+  if (status) {
+    if (!f) status.textContent = L("正在读取账号管家状态…", "Loading account hub state…");
+    else if (f.storageError) status.textContent = f.storageError;
+    else if (!enabled) status.textContent = L("开启后账号快照存本机 ~/.zcode/zusage-accounts/。", "When on, snapshots are stored in ~/.zcode/zusage-accounts/.");
+    else {
+      var bits = [];
+      bits.push(L("数据目录：", "Data directory: ") + (f.dataDir || "~/.zcode/zusage-accounts"));
+      if (f.lastRefreshAt) bits.push(L("上次刷新：", "Last refresh: ") + new Date(f.lastRefreshAt).toLocaleTimeString());
+      if (f.lastSwitch && f.lastSwitch.at) {
+        bits.push(L("上次切换：", "Last switch: ") + new Date(f.lastSwitch.at).toLocaleString() + (f.lastSwitch.label ? " · " + f.lastSwitch.label : "") + (f.lastSwitch.ok === false ? L("（切换失败）", " (switch failed)") : ""));
+      }
+      status.textContent = bits.join(" · ");
+    }
+  }
+  var body = panel.querySelector(".zu-ah-body");
+  if (!body) return;
+  if (!enabled || f.storageError) { body.innerHTML = ""; zuAh.renderPending = false; return; }
+
+  var inputSelector = ".zu-ah-addname, .zu-ah-ren-input, .zu-ah-key-input";
+  if (preserveInputs && body.contains(document.activeElement) && document.activeElement.matches(inputSelector)) {
+    zuAh.renderPending = true;
+    if (status && zuAh.notice && Date.now() - zuAh.noticeAt < 8000) status.textContent += " · " + zuAh.notice;
+    return;
+  }
+  zuAh.renderPending = false;
+
+  var listHtml = "";
+  // ---- 操作行：刷新全部额度 / 回滚上次切换 / ＋ 添加账号 ----
+  var rollConfirm = !!(zuAh.confirmRollAt && Date.now() - zuAh.confirmRollAt < 3000);
+  listHtml += '<div class="zu-ah-actions">' +
+    '<button type="button" class="zu-ah-btn zu-ah-accent zu-ah-refresh">↻ ' + L("刷新全部额度", "Refresh all quotas") + "</button>" +
+    (f && f.hasLast ? '<button type="button" class="zu-ah-btn zu-ah-rollback' + (rollConfirm ? " zu-ah-danger" : "") + '">' + (rollConfirm ? L("确认回滚?（会重启 ZCode）", "Confirm rollback? (restarts ZCode)") : L("回滚上次切换", "Roll back last switch")) + "</button>" : "") +
+    '<span class="zu-ah-sp"></span>' +
+    '<button type="button" class="zu-ah-btn zu-ah-addtoggle">' + (zuAh.addOpen ? "× " : "+ ") + L("添加账号", "Add account") + "</button></div>";
+  if (zuAh.addOpen) {
+    listHtml += '<div class="zu-ah-add">' +
+      '<div class="zu-ah-step"><b>' + L("第 1 步", "Step 1") + L("：</b>", ":</b>") + L("在 ZCode 里登录要添加的账号（支持 BigModel / Z.ai 国内 / Z.ai 国际三种登录类型，额度端点自动适配）。", "Sign in to the account you want to add (BigModel / Z.ai China / Z.ai global are all supported; quota endpoints adapt automatically).") + "</div>" +
+      '<div class="zu-ah-step"><b>' + L("第 2 步", "Step 2") + L("：</b>", ":</b>") + L("保存当前登录。已有快照会更新登录态并保留备注和查询 Key。", "Save the current sign-in. An existing snapshot keeps its label and query key.") + "</div>" +
+      '<div class="zu-ah-addrow"><input class="zu-ah-addname" type="text" maxlength="24" placeholder="' + L("账号备注名（如：小号A）", "Account label (e.g. Alt A)") + '">' +
+      '<button type="button" class="zu-ah-btn zu-ah-accent zu-ah-addsave">' + L("保存当前登录为快照", "Save current sign-in as snapshot") + "</button></div></div>";
+  }
+  // ---- 账号列表（原账号管家卡片版式：名称+代际+🔑+切换+▼ / 通道+重置卡·免费额度徽标 / 四列额度条） ----
+  var H = (typeof window !== "undefined" && window.__zuAhHelpers) || null;
+  var accounts = (f && f.accounts) || [];
+  var cur = f && f.current;
+  if (f.switching) {
+    listHtml += '<div class="zu-ah-switching">' + L("正在切换账号… ZCode 将自动关闭并重启，重启后即为目标账号。", "Switching accounts… ZCode will quit and restart; the target account is active after the restart.") + "</div>";
+  } else if (!accounts.length) {
+    listHtml += '<div class="zu-ah-note">' + L("还没有已保存的账号：在 ZCode 里登录一个账号，然后在下方「添加账号」保存为快照。", "No saved accounts yet: sign in to an account in ZCode, then save it under Add an account below.") + "</div>";
+  } else if (H) {
+    listHtml += accounts.map(function (a) {
+      var isCur = !!(cur && a.accountKey && a.accountKey === cur.accountKey);
+      var plan = H.planText(a);
+      var useConfirm = zuAh.confirmUseId === a.id && Date.now() - zuAh.confirmUseAt < 3000;
+      var delConfirm = zuAh.confirmDelId === a.id && Date.now() - zuAh.confirmDelAt < 3000;
+      var extOpen = zuAh.extOpenId === a.id;
+      var ext = "";
+      if (extOpen) {
+        ext = '<div class="zu-ah-ext">' +
+          '<label><span>' + L("备注名", "Name") + '</span><input class="zu-ah-ren-input" data-account="' + H.esc(a.id) + '" type="text" maxlength="24" value="' + H.esc(a.label || "") + '"><button type="button" class="zu-ah-btn zu-ah-ren-save" data-id="' + H.esc(a.id) + '">' + L("保存", "Save") + "</button></label>" +
+          '<label><span>apiKey</span><input class="zu-ah-key-input" data-account="' + H.esc(a.id) + '" type="password" autocomplete="off" placeholder="' +
+          (a.hasApiKey ? L("已设置手填 key（输入新 key 可替换）", "Manual key set (type a new one to replace)") : L("粘贴该账号的 Coding Plan apiKey（可选）", "Paste this account's Coding Plan apiKey (optional)")) +
+          '"><button type="button" class="zu-ah-btn zu-ah-accent zu-ah-key-save" data-id="' + H.esc(a.id) + '">' + L("保存并验证", "Save & verify") + "</button>" +
+          ((a.hasApiKey || a.needsKeyVerification) ? '<button type="button" class="zu-ah-btn zu-ah-key-clear" data-id="' + H.esc(a.id) + '">' + L("清除", "Clear") + "</button>" : "") + "</label>" +
+          '<div class="zu-ah-note" style="padding:0">' + L("可选：补上它自己的长效 apiKey（bigmodel.cn / z.ai 控制台复制，形如 xxxxxxxx.xxxxxxxxxxxxxxxx）后，账号切到后台也能查额度。归属和查询验证均通过后才保存。验证失败会保留原有 Key。", "Optional: add this account's own long-lived apiKey (from the bigmodel.cn / z.ai console) so its quota still resolves while it is in the background. It is saved after ownership and quota queries are verified. A failed check keeps the previous key.") + "</div>" +
+          '<label><span>' + L("删除快照", "Delete") + '</span><span style="flex:1"></span><button type="button" class="zu-ah-btn zu-ah-del' + (delConfirm ? " zu-ah-danger" : "") + '" data-id="' + H.esc(a.id) + '">' +
+          (delConfirm ? L("确认删除?", "Delete?") : L("删除（不影响当前登录）", "Delete (keeps sign-in)")) + "</button></label>" +
+        "</div>";
+      }
+      var btn = isCur
+        ? '<button type="button" class="info" disabled>' + L("当前", "Current") + "</button>"
+        : '<button type="button" class="zu-ah-use' + (useConfirm ? " zu-ah-confirm" : "") + '" data-id="' + H.esc(a.id) + '">' + (useConfirm ? L("确认重启?", "Restart?") : L("切换", "Switch")) + "</button>";
+      return '<div class="zu-ah-acc' + (isCur ? " cur" : "") + '">' +
+        '<div class="zu-ah-atop"><span class="zu-ah-aname" title="' + H.esc(a.label || a.email || a.id) + '">' + H.esc(a.label || a.email || a.id) + "</span>" +
+        (plan ? '<span class="zu-ah-aver">' + H.esc(plan) + "</span>" : "") +
+        '<span class="zu-ah-sp"></span>' + H.keyBadge(a) + btn +
+        '<button type="button" class="info zu-ah-ext-btn" data-id="' + H.esc(a.id) + '" title="' + L("重命名 / 凭据 / 删除", "Rename / credentials / delete") + '">' + (extOpen ? "▲" : "▼") + "</button></div>" +
+        '<div class="zu-ah-ameta">' + H.metaBadges(a) + "</div>" +
+        '<div class="zu-ah-abars">' + H.listBars(a.quota) + "</div>" + ext + "</div>";
+    }).join("");
+  } else {
+    listHtml += '<div class="zu-ah-note">' + L("账号管家未就绪（顶栏胶囊未加载），重开设置面板重试。", "Account hub is not ready (title-bar capsule not loaded). Reopen the settings panel to retry.") + "</div>";
+  }
+
+  if (zuAh.notice && Date.now() - zuAh.noticeAt < 8000) {
+    listHtml += '<div class="zu-ah-note zu-ah-notice' + (zuAh.noticeOk ? "" : " zu-ah-red") + '" role="status">' + zuAhEsc(zuAh.notice) + "</div>";
+  } else if (f && f.message) listHtml += '<div class="zu-ah-note">' + zuAhEsc(f.message) + "</div>";
+  var drafts = preserveInputs ? Array.from(body.querySelectorAll(inputSelector)).map(function (input) {
+    return { kind: input.className, account: input.getAttribute("data-account"), changed: input.value !== input.defaultValue,
+      value: input.value, focused: document.activeElement === input, start: input.selectionStart, end: input.selectionEnd };
+  }) : [];
+  body.innerHTML = listHtml;
+  if (drafts.length) body.querySelectorAll(inputSelector).forEach(function (input) {
+    var draft = drafts.find(function (item) { return item.kind === input.className && item.account === input.getAttribute("data-account"); });
+    if (!draft) return;
+    if (draft.changed) input.value = draft.value;
+    if (draft.focused) { input.focus({ preventScroll: true }); input.setSelectionRange(draft.start, draft.end); }
+  });
+
+  var mins = panel.querySelector(".zu-ah-mins");
+  if (mins && document.activeElement !== mins) {
+    var mv = f && f.settings && Number(f.settings.refreshMinutes) || 3;
+    if (Array.prototype.some.call(mins.options, function (o) { return Number(o.value) === mv; })) mins.value = String(mv);
+  }
+}
+
+/* 操作结果提示（apiKey 保存/清除等）：只摘过期节点，不整体重绘（保住正在输入的备注名） */
+function zuAhNotice(text, okFlag) {
+  zuAh.notice = text || ""; zuAh.noticeAt = Date.now(); zuAh.noticeOk = okFlag !== false;
+  if (zuAh.sec) {
+    try { zuAhRender(true); } catch (e) { }
+    zuAhDelay(zuAhNoticeTick, 8100);
+  }
+}
+function zuAhNoticeTick() {
+  if (zuAh.notice && Date.now() - zuAh.noticeAt < 8000) return;
+  var n = panel.querySelector(".zu-ah-notice");
+  if (n && n.parentNode) n.parentNode.removeChild(n);
+}
+/** change 委托：返回 true 表示已消费（09-instance 的 change 处理器首行调用） */
+function zuAccountHubChange(el) {
+  if (!el.classList) return false;
+  if (el.classList.contains("zu-ah-vis")) {
+    pluginRequest("account-hub-set", { key: "enabled", value: el.checked === true }, function (result) {
+      if (result && result.frame) zuAhApplyFrame(result.frame);
+      if (zuAh.sec) { try { zuAhRender(true); } catch (e) { } }
+    });
+    return true;
+  }
+  if (el.classList.contains("zu-ah-mins")) {
+    pluginRequest("account-hub-set", { key: "refreshMinutes", value: Number(el.value) || 3 }, function (result) {
+      if (result && result.frame) zuAhApplyFrame(result.frame);
+    });
+    return true;
+  }
+  return false;
+}
+
+function zuAhRequestSwitch(action, payload) {
+  pluginRequest(action, payload, function (result) {
+    if (!result || !result.ok) zuAhNotice((result && result.error) || L("账号切换失败", "Account switch failed"), false);
+  });
+}
+/** click 委托：返回 true 表示已消费（09-instance 的 click 处理器首行调用） */
+function zuAccountHubClick(e) {
+  var target = e.target;
+  if (!target || !target.closest || !target.closest(".zu-ah")) return false;
+  var btn = target.closest("button");
+  if (!btn) return true;   // 点击落在分区内但不是按钮：不再下放
+
+  if (btn.classList.contains("zu-ah-key")) {
+    // 🔑：展开该账号的 ▼ 区并直接聚焦 apiKey 输入（胶囊面板里同一个按钮打开的是「查询凭据」页）
+    zuAh.extOpenId = btn.getAttribute("data-id") || "";
+    zuAhRender();
+    zuAhDelay(function () { var ki = panel.querySelector(".zu-ah-key-input"); if (ki) { ki.focus(); ki.scrollIntoView({ block: "nearest" }); } }, 30);
+    return true;
+  }
+  if (btn.classList.contains("zu-ah-refresh")) {
+    btn.disabled = true;
+    pluginRequest("account-hub-refresh", { force: true, retry: true }, function () {
+      if (zuAh.sec) { try { zuAhRender(true); } catch (eR) { } }
+    });
+    return true;
+  }
+  if (btn.classList.contains("zu-ah-rollback")) {
+    var nowR = Date.now();
+    if (zuAh.confirmRollAt && nowR - zuAh.confirmRollAt < 3000) {
+      zuAh.confirmRollAt = 0;
+      zuAhRequestSwitch("account-hub-rollback", {});
+    } else {
+      zuAh.confirmRollAt = nowR;
+      zuAhRender();
+      zuAhDelay(function () { if (zuAh.sec) { try { zuAhRender(true); } catch (eR2) { } } }, 3100);
+    }
+    return true;
+  }
+  if (btn.classList.contains("zu-ah-use")) {
+    var useId = btn.getAttribute("data-id");
+    var nowU = Date.now();
+    if (zuAh.confirmUseId === useId && nowU - zuAh.confirmUseAt < 3000) {
+      zuAh.confirmUseId = "";
+      zuAhRequestSwitch("account-hub-use", { id: useId });
+    } else {
+      zuAh.confirmUseId = useId; zuAh.confirmUseAt = nowU;
+      zuAhRender();
+      zuAhDelay(function () { if (zuAh.sec) { try { zuAhRender(true); } catch (eU) { } } }, 3100);
+    }
+    return true;
+  }
+  if (btn.classList.contains("zu-ah-del")) {
+    var delId = btn.getAttribute("data-id");
+    var nowD = Date.now();
+    if (zuAh.confirmDelId === delId && nowD - zuAh.confirmDelAt < 3000) {
+      zuAh.confirmDelId = "";
+      pluginRequest("account-hub-delete", { id: delId }, function (result) {
+        if (result && result.frame) zuAhApplyFrame(result.frame);
+        if (zuAh.sec) { try { zuAhRender(true); } catch (eDl) { } }
+      });
+    } else {
+      zuAh.confirmDelId = delId; zuAh.confirmDelAt = nowD;
+      zuAhRender();
+      zuAhDelay(function () { if (zuAh.sec) { try { zuAhRender(true); } catch (eD) { } } }, 3100);
+    }
+    return true;
+  }
+  if (btn.classList.contains("zu-ah-ext-btn")) {
+    var extId = btn.getAttribute("data-id");
+    zuAh.extOpenId = zuAh.extOpenId === extId ? "" : extId;
+    zuAhRender();
+    return true;
+  }
+  if (btn.classList.contains("zu-ah-ren-save")) {
+    var renId = btn.getAttribute("data-id") || zuAh.extOpenId;
+    var renInput = panel.querySelector(".zu-ah-ren-input");
+    if (renId && renInput) {
+      pluginRequest("account-hub-rename", { id: renId, label: renInput.value }, function (result) {
+        zuAhNotice(result && result.ok ? L("备注名已保存", "Name saved") : ((result && result.error) || L("保存失败", "Save failed")), !!(result && result.ok));
+        if (result && result.frame) zuAhApplyFrame(result.frame);
+        if (zuAh.sec) { try { zuAhRender(true); } catch (eRn) { } }
+      });
+    }
+    return true;
+  }
+  if (btn.classList.contains("zu-ah-key-save")) {
+    var keyId = btn.getAttribute("data-id") || zuAh.extOpenId;
+    var keyInput = panel.querySelector(".zu-ah-key-input");
+    var keyVal = keyInput ? String(keyInput.value || "").trim() : "";
+    if (!keyVal) { zuAhNotice(L("请先粘贴 apiKey", "Paste the apiKey first"), false); return true; }
+    if (keyInput) keyInput.value = "";   // 读到即清空：验证失败时明文不留在输入框里（与胶囊面板同款）
+    btn.disabled = true;
+    pluginRequest("account-hub-apikey", { id: keyId, key: keyVal }, function (result) {
+      btn.disabled = false;
+      zuAhNotice(result && result.ok ? (result.message || L("apiKey 已保存", "apiKey saved")) : ((result && result.error) || L("保存失败", "Save failed")), !!(result && result.ok));
+      if (result && result.frame) zuAhApplyFrame(result.frame);
+      if (zuAh.sec) { try { zuAhRender(true); } catch (eK) { } }
+    });
+    return true;
+  }
+  if (btn.classList.contains("zu-ah-key-clear")) {
+    pluginRequest("account-hub-apikey", { id: btn.getAttribute("data-id") || zuAh.extOpenId, clear: true }, function (result) {
+      zuAhNotice(result && result.ok ? (result.message || L("apiKey 已清除", "apiKey cleared")) : ((result && result.error) || L("清除失败", "Clear failed")), !!(result && result.ok));
+      if (result && result.frame) zuAhApplyFrame(result.frame);
+      if (zuAh.sec) { try { zuAhRender(true); } catch (eKc) { } }
+    });
+    return true;
+  }
+  if (btn.classList.contains("zu-ah-addtoggle")) {
+    zuAh.addOpen = !zuAh.addOpen;
+    zuAhRender();
+    if (zuAh.addOpen) {
+      var nameInput = panel.querySelector(".zu-ah-addname");
+      if (nameInput) zuAhDelay(function () { try { nameInput.focus(); } catch (eF) { } }, 30);
+    }
+    return true;
+  }
+  if (btn.classList.contains("zu-ah-addsave")) {
+    var nameInput2 = panel.querySelector(".zu-ah-addname");
+    var name = nameInput2 ? String(nameInput2.value || "").trim() : "";
+    btn.disabled = true;
+    pluginRequest("account-hub-capture", { name: name }, function (result) {
+      btn.disabled = false;
+      var currentInput = panel.querySelector(".zu-ah-addname");
+      if (result && result.ok && currentInput && currentInput.value.trim() === name) currentInput.value = "";
+      zuAhNotice((result && (result.message || result.error)) || L("保存失败", "Save failed"), !!(result && result.ok));
+      if (result && result.frame) zuAhApplyFrame(result.frame);
+      if (zuAh.sec) { try { zuAhRender(true); } catch (eA) { } }
+    });
+    return true;
+  }
+  return true;
+}
+
+/** 胶囊轻面板「在设置中管理」入口：打开设置面板并落到本分区 */
+function zuAhOpenCurrentSettings() {
+  if (instanceDisposed) return;
+    try {
+      if (!panel.classList.contains("open")) {
+        previousPanelFocus = document.activeElement;
+        panel.classList.add("open");
+        if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();
+        try { syncPanel(); } catch (eOpen) { panel.classList.remove("open"); return; }
+        panel.setAttribute("aria-modal", "false");
+        panel.style.height = "";
+        if (typeof positionSettingsPanel === "function") positionSettingsPanel();
+      }
+      activateSettingsSec("accountHub");
+    } catch (e) { }
+}
+function zuAhSettingsDispose() {
+  zuAccountHubSecStop();
+  if (typeof zuAhSettingsEntrypoints === "undefined") return;
+  var index = zuAhSettingsEntrypoints.indexOf(zuAhOpenCurrentSettings);
+  if (index >= 0) zuAhSettingsEntrypoints.splice(index, 1);
+}
+if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsEntrypoints.push(zuAhOpenCurrentSettings);

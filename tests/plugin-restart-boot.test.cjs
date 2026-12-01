@@ -12,6 +12,7 @@ async function bootLoader(t, markerHashes, createdAt, installation = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-restart-boot-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const files = { "inject-main.cjs": "/* current loader */", "plugin-updater.cjs": "/* current updater */",
+    "account-core.cjs": "/* loaded account storage */", "account-quota.cjs": "/* loaded account quota */",
     "overlay.js": "/* current overlay */", "zusage.py": "# current query" };
   const hashes = {};
   for (const [name, body] of Object.entries(files)) {
@@ -32,6 +33,7 @@ async function bootLoader(t, markerHashes, createdAt, installation = {}) {
   vm.runInNewContext(prefix + "\nacknowledgeRestart();", {
     __dirname: root, console: { error: () => {} }, process: { platform: process.platform, uptime: () => installation.uptime || 0 },
     require: (id) => {
+      if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(__dirname, "..", id));   // 账号管家引擎（真实模块，只读）
       if (id === "electron") return {};
       if (id === "child_process") return { execFile: (command, args, options, callback) => {
         execFile(command, args, options, (error, stdout, stderr) => {
