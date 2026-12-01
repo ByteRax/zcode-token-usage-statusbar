@@ -36445,7 +36445,8 @@ function zuRcTopMenuKey(e) {
       try {
         var d2 = (typeof state !== "undefined" && state && state.data) ? state.data : null;
         var b2 = d2 && d2.scope_bindings;
-        return !!(b2 && typeof b2 === "object" && typeof pid !== "undefined" && pid && b2[pid]);
+        // 与统计链同款写法：只认自有键（pid 撞上 __proto__ / constructor 这类原型键名时不走原型链），且值非空才算远端绑定
+        return !!(b2 && typeof b2 === "object" && typeof pid !== "undefined" && pid && Object.prototype.hasOwnProperty.call(b2, pid) && b2[pid]);
       } catch (e) { return true; }
     }
     /* 身份读不到时的远端仲裁（center 规格 §1.2「带工作区身份但不可判定 → 同远端」；与 00 分片 sessionFor 的

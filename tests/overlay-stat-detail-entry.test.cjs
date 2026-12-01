@@ -258,3 +258,11 @@ test('S2/S6 泵对本地 pane 写的「显式本地绑定」是空串：不算�
   assert.equal(entryDisabled(localIdentity({ remote_evidence: false, scope_bindings: { p1: 'ssh:h' } })), true, '本地身份 + 泵仍绑定远端 → 禁用（同统计链口径）');
   assert.equal(entryDisabled(localIdentity({ remote_evidence: false, scope_bindings: { other: 'ssh:h' } })), false, '别的 pane 的绑定不影响');
 });
+test('U2 pane 标识撞上原型键名（__proto__ / constructor）时不走原型链：没有自有绑定就是本地', () => {
+  for (const pid of ['__proto__', 'constructor', 'toString']) {
+    const ctx = mkCtx({ state: { data: { remote_evidence: false, scope_bindings: {} } }, ctx: c => { c.api = { getScope: () => null }; c.pid = pid; } });
+    assert.equal(entryDisabled(ctx), false, pid + '：无自有绑定时入口可用（不是误禁）');
+  }
+  const bound = mkCtx({ state: { data: { remote_evidence: false, scope_bindings: JSON.parse('{"__proto__":"ssh:h"}') } }, ctx: c => { c.api = { getScope: () => null }; c.pid = '__proto__'; } });
+  assert.equal(entryDisabled(bound), true, '自有键 __proto__ 且值非空：仍判远端');
+});
