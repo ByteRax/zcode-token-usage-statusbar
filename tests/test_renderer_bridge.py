@@ -1207,11 +1207,12 @@ class BridgeApplicableTests(unittest.TestCase):
         self.assertIsNone(self.probe(foreign))
 
     def test_unforeseen_inspect_status_is_undeterminable(self):
-        # _inspect_deploy 现在只返回 present / skipped-unknown；将来若新增 result 状态，
-        # 预判必须落到 None（无法判定），不冒充「推导被拒」
-        with patch.object(bridge, '_inspect_deploy',
-                          return_value=('result', {'status': 'skipped-error', 'version': '9.9.9'})):
-            self.assertIsNone(bridge.bridge_applicable(self.target))
+        # _inspect_deploy 现在只返回 present / skipped-unknown；将来若新增 result 状态，或载荷缺了
+        # status 键，预判必须落到 None（无法判定），不冒充「推导被拒」
+        for payload in ({'status': 'skipped-error', 'version': '9.9.9'}, {'version': '9.9.9'}):
+            with self.subTest(payload=payload), \
+                    patch.object(bridge, '_inspect_deploy', return_value=('result', payload)):
+                self.assertIsNone(bridge.bridge_applicable(self.target))
 
 
 if __name__ == "__main__":

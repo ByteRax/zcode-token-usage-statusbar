@@ -210,15 +210,19 @@ class SessionStartChannelTests(unittest.TestCase):
     def test_pending_nudge_names_host_incompatibility_when_build_unregistered(self):
         # issue #247：已装版本未登记适配当前宿主 build 时，反复「已排定」必须讲清为什么
         # 排定也修不好（需要升级插件），且自动更新绕过 1h 限频立即尝试。
+        # 夹具归档不是宿主包、预判只能得到 None；这里钉的是「推导被拒」的文案，所以显式喂 False。
         self.install.side_effect = lambda before_publish, extra_modify: False
         with mock.patch.object(self.installer, "_host_build", return_value="3.17.2"), \
                 mock.patch.object(self.installer, "_host_registered", return_value=False), \
+                mock.patch.object(importlib.import_module("renderer_bridge"), "bridge_applicable",
+                                  return_value=False), \
                 mock.patch.object(self.pi, "pending_tmp", return_value={"operation": "install"}), \
                 mock.patch.object(self.pi, "client_running", return_value=True):
             output, _ = self.invoke()
         context = self.context(output)
         self.assertIn("已排定", context)
         self.assertIn("未登记适配 ZCode 3.17.2", context)
+        self.assertIn("状态条才会恢复", context)
         self.updater.start_auto_update.assert_called_once_with(self.runtime, self.pi, force=True)
 
     def test_protected_dir_nudge_also_carries_the_compat_note(self):
@@ -226,6 +230,8 @@ class SessionStartChannelTests(unittest.TestCase):
         self.install.side_effect = lambda before_publish, extra_modify: False
         with mock.patch.object(self.installer, "_host_build", return_value="3.17.2"), \
                 mock.patch.object(self.installer, "_host_registered", return_value=False), \
+                mock.patch.object(importlib.import_module("renderer_bridge"), "bridge_applicable",
+                                  return_value=False), \
                 mock.patch.object(self.pi, "pending_tmp", return_value={"operation": "install"}), \
                 mock.patch.object(self.pi, "client_running", return_value=True), \
                 mock.patch.object(self.pi, "target_writable", return_value=False):
@@ -238,7 +244,9 @@ class SessionStartChannelTests(unittest.TestCase):
         # issue #247 review：普通安装失败提示分支同样要补兼容性说明
         self.install.side_effect = lambda before_publish, extra_modify: False
         with mock.patch.object(self.installer, "_host_build", return_value="3.17.2"), \
-                mock.patch.object(self.installer, "_host_registered", return_value=False):
+                mock.patch.object(self.installer, "_host_registered", return_value=False), \
+                mock.patch.object(importlib.import_module("renderer_bridge"), "bridge_applicable",
+                                  return_value=False):
             output, _ = self.invoke()
         context = self.context(output)
         self.assertIn("自动安装未完成", context)
@@ -248,6 +256,8 @@ class SessionStartChannelTests(unittest.TestCase):
         # issue #592：宿主版本不在指纹表 ≠ 未适配——4.x 起按设计不登记、由安装链 derive。
         # 未注入分支的兼容性尾注与强制更新只在只读预判确认「装上也带不动」时成立：
         # 可推导的宿主只剩正常的「已排定」提示（完全退出即装回），不再让人空等插件新版。
+        # 预判失败同样强制更新（issue #247 的 fail-safe），但文案只说「暂时无法确认」，
+        # 不下「升级到新版才会恢复」的结论。
         bridge = mock.Mock(spec=["bridge_applicable"])
         self.install.side_effect = lambda before_publish, extra_modify: False
         for applicable in (True, False, None):
@@ -260,11 +270,13 @@ class SessionStartChannelTests(unittest.TestCase):
                 bridge.bridge_applicable.return_value = applicable
                 self.updater.start_auto_update.reset_mock()
                 output, _ = self.invoke()
-            unsupported = applicable is not True   # 预判失败同样按未适配处理（issue #247 的 fail-safe）
+            unsupported = applicable is not True
             context = self.context(output)
             self.assertIn("已排定", context)
             self.assertIn("完全退出 ZCode", context)
-            self.assertEqual("未登记适配" in context, unsupported)
+            self.assertEqual("未登记适配" in context, applicable is False)
+            self.assertEqual("状态条才会恢复" in context, applicable is False)
+            self.assertEqual("暂时无法确认能否适配 ZCode 4.1.2" in context, applicable is None)
             self.updater.start_auto_update.assert_called_once_with(self.runtime, self.pi, force=unsupported)
             self.assertEqual(bridge.bridge_applicable.call_args.args, (self.asar,))
 
