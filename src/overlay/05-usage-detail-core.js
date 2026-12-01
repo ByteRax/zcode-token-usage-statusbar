@@ -1,0 +1,186 @@
+  /* ---------- 统计详情中心 · 纯逻辑分片（specs/usage-detail-query.md §1.1/§3/§6/§7、usage-detail-center.md §1.2/§2.3） ----------
+   * 顶层零副作用：只定义常量与纯函数，不触 DOM、不挂监听、不调用其它分片（resource-center 接口规格 §B.1 同款纪律）。
+   * DOM / 生命周期在 05-usage-detail-dialog.js（UI 路），四卡入口在 07 分片；函数名与签名是 UI 路的固定契约。
+   * 不变量：校验不过一律返回 null / bad_output（fail-closed），不修正、不猜测；缺失与真实 0 严格区分交给消费端。 */
+  var ZU_UD_VIEWS = ["overview", "requests", "models", "sessions", "projects", "cost", "turns"];
+  var ZU_UD_SCOPES = ["turn", "session", "today", "project", "all_projects"];
+  var ZU_UD_STATUSES = ["ready", "partial", "empty", "unavailable", "error"];
+  var ZU_UD_SORTS = { overview: [], requests: ["time_desc", "token_desc"], models: ["token_desc", "requests_desc"], sessions: ["token_desc", "requests_desc", "last_desc"], projects: ["token_desc", "requests_desc"], cost: ["token_desc"], turns: ["time_desc"] };
+  var ZU_UD_LIMITS = [20, 50, 100];
+  var ZU_UD_SID_RE = /^[A-Za-z0-9_-]{1,120}$/;
+  var ZU_UD_CTRL_RE = /[\u0000-\u001f\u007f]/g;
+  function zuUdIsObj(v) { return !!v && typeof v === "object" && !Array.isArray(v); }
+  function zuUdIsFiniteNum(v) { return typeof v === "number" && isFinite(v); }
+  function zuUdCleanText(v) { return typeof v === "string" ? v.replace(ZU_UD_CTRL_RE, "").trim() : ""; }
+  function zuUdCapability(capFrame) {   // 能力帧带 usageDetail:true → true；缺标记 = 旧主进程（点击不发请求）
+    return !!(zuUdIsObj(capFrame) && capFrame.usageDetail === true);
+  }
+  /* 筛选规范化（页缓存键用）：去 undefined/null 键、数值取整（Math.round）、q 去首尾空白（并去控制字符）；
+   * 非法（类型错、≤0、倒置、超长）返回 null。跨度 >366 天不在此拒——主进程/Python 侧 clamp + range_clamped。 */
+  function zuUdNormFilters(filters) {
+    if (!zuUdIsObj(filters)) return null;
+    var parts = [];
+    var from = filters.fromMs, to = filters.toMs;
+    if (from != null) { if (typeof from !== "number" || !isFinite(from)) return null; from = Math.round(from); if (from <= 0) return null; }
+    if (to != null) { if (typeof to !== "number" || !isFinite(to)) return null; to = Math.round(to); if (to <= 0) return null; }
+    if (from != null && to != null && from >= to) return null;
+    if (from != null) parts.push("from:" + from);
+    if (to != null) parts.push("to:" + to);
+    var q = zuUdCleanText(filters.q);
+    if (q.length > 120) return null;
+    if (q) parts.push("q:" + JSON.stringify(q));
+    var model = zuUdCleanText(filters.model);
+    if (model.length > 120) return null;
+    if (model) parts.push("model:" + JSON.stringify(model));
+    if (filters.sort != null && filters.sort !== "") {
+      if (typeof filters.sort !== "string") return null;
+      parts.push("sort:" + filters.sort);
+    }
+    return parts.join("&");
+  }
+  function zuUdNormScope(scope) {   // → 规范 scope 对象或 null（scope 内部键逐键收窄，与主进程同款规则）
+    if (!zuUdIsObj(scope)) return null;
+    var kind = typeof scope.kind === "string" ? scope.kind : "";
+    if (ZU_UD_SCOPES.indexOf(kind) < 0) return null;
+    var sid = zuUdCleanText(scope.sessionId);
+    if ((kind === "turn" || kind === "session") ? !ZU_UD_SID_RE.test(sid) : sid !== "") return null;
+    var dir = zuUdCleanText(scope.directory);
+    if (dir ? kind !== "project" || dir.length > 512 : kind === "project") return null;
+    var pid = zuUdCleanText(scope.projectId);
+    if (pid && (kind !== "project" || pid.length > 120)) return null;
+    var out = { kind: kind };
+    if (sid) out.sessionId = sid;
+    if (dir) out.directory = dir;
+    if (pid) out.projectId = pid;
+    if (kind === "turn" && zuUdIsFiniteNum(scope.turnEndedMs) && scope.turnEndedMs > 0) out.turnEndedMs = Math.floor(scope.turnEndedMs);
+    return out;
+  }
+  /* 构造规格请求对象（usage-detail-query.md §1.1）；任一非法 → null。requestId = "zusage-<gen>-<seq>"，
+   * 回包以 requestId 尾段 '-'+seq 双匹配拒旧（center 规格 §2.3 会话令牌）。 */
+  function zuUdBuildRequest(gen, seq, view, scope, filters, limit, cursor) {
+    if (!zuUdIsFiniteNum(gen) || gen <= 0 || !zuUdIsFiniteNum(seq) || seq <= 0) return null;
+    if (ZU_UD_VIEWS.indexOf(view) < 0) return null;
+    var scopeNorm = zuUdNormScope(scope);
+    if (!scopeNorm) return null;
+    if (!zuUdIsObj(filters)) filters = {};
+    var sort = filters.sort != null && filters.sort !== "" ? filters.sort : "";
+    if (sort && (typeof sort !== "string" || ZU_UD_SORTS[view].indexOf(sort) < 0)) return null;
+    var filtersNorm = zuUdNormFilters(filters);
+    if (filtersNorm === null) return null;
+    var filtersOut = {};
+    if (filters.fromMs != null) filtersOut.fromMs = Math.round(filters.fromMs);
+    if (filters.toMs != null) filtersOut.toMs = Math.round(filters.toMs);
+    if (zuUdCleanText(filters.q)) filtersOut.q = zuUdCleanText(filters.q);
+    if (zuUdCleanText(filters.model)) filtersOut.model = zuUdCleanText(filters.model);
+    if (sort) filtersOut.sort = sort;
+    if (ZU_UD_LIMITS.indexOf(limit) < 0) return null;
+    if (cursor != null && (typeof cursor !== "string" || cursor.length > 256)) return null;
+    return {
+      v: 1,
+      action: "usage-detail-" + view,
+      requestId: "zusage-" + gen + "-" + seq,
+      view: view,   // 规格修订 v2：视图放进请求体，主进程校验 body.view === action 后缀
+      scope: scopeNorm,
+      filters: filtersOut,
+      limit: limit,
+      cursor: cursor == null ? null : cursor
+    };
+  }
+  /* 回包信封校验（usage-detail-query.md §6）：结构不符一律 {ok:false, reason:"bad_output"}；
+   * requestId 以 '-'+seq 结尾、view / scopeKey 相符——不匹配即视为旧回包或异源回包丢弃（center 规格 §2.3）。 */
+  function zuUdValidateEnvelope(obj, seq, view, scopeKey) {
+    if (!zuUdIsObj(obj) || obj.v !== 1 || typeof obj.ok !== "boolean") return { ok: false, reason: "bad_output", data: null };
+    if (ZU_UD_STATUSES.indexOf(obj.status) < 0) return { ok: false, reason: "bad_output", data: null };
+    if (typeof obj.requestId !== "string" || !zuUdIsFiniteNum(seq) || obj.requestId.slice(-("-" + seq).length) !== "-" + seq) return { ok: false, reason: "bad_output", data: null };
+    if (obj.view !== view || obj.scopeKey !== scopeKey) return { ok: false, reason: "bad_output", data: null };
+    if (!Array.isArray(obj.items) || !(obj.nextCursor === null || typeof obj.nextCursor === "string")) return { ok: false, reason: "bad_output", data: null };   // nextCursor 是不透明游标串（Python 侧结构 {tv,key,f,endMs,turnId}），这里只认字符串
+    if (!zuUdIsFiniteNum(obj.asOfMs)) return { ok: false, reason: "bad_output", data: null };
+    if (obj.dataTimeRange != null && !(zuUdIsObj(obj.dataTimeRange) && zuUdIsFiniteNum(obj.dataTimeRange.fromMs) && zuUdIsFiniteNum(obj.dataTimeRange.toMs))) return { ok: false, reason: "bad_output", data: null };
+    if (obj.coverage != null && !(zuUdIsObj(obj.coverage) && zuUdIsFiniteNum(obj.coverage.firstMs) && zuUdIsFiniteNum(obj.coverage.lastMs))) return { ok: false, reason: "bad_output", data: null };
+    if (obj.totalCount != null && !zuUdIsFiniteNum(obj.totalCount)) return { ok: false, reason: "bad_output", data: null };
+    if (obj.warnings != null && (!Array.isArray(obj.warnings) || obj.warnings.some((w) => typeof w !== "string"))) return { ok: false, reason: "bad_output", data: null };   // warnings 全枚举由文案表「认」，未知枚举回通用文案、不整包拒
+    return { ok: true, reason: null, data: obj };
+  }
+  /* 会话令牌（center 规格 §2.3）：打开 / 切页签 / 改 scope / 改筛选 / 关闭各自 next()；
+   * reset() 用于切会话失效——同样递增（绝不归零：归零后旧 seq 会被 next() 重新配上，拒旧开洞）。 */
+  function zuUdCreateSession() {
+    var n = 0;
+    return {
+      next: function () { n += 1; return n; },
+      current: function () { return n; },
+      stale: function (seq) { return seq !== n; },
+      reset: function () { n += 1; return n; }
+    };
+  }
+  /* 页缓存 LRU（center 规格 §2.3：≤max 页，弹框关闭全清；不接 model_usage 水位体系）。 */
+  function zuUdCreatePageCache(max) {
+    var cap = zuUdIsFiniteNum(max) && max > 0 ? max : 12;
+    var map = new Map();   // 插入序 = 新近序：get 重插提新，put 淘汰最老
+    return {
+      get: function (key) {
+        if (!map.has(key)) return undefined;
+        var v = map.get(key);
+        map.delete(key);
+        map.set(key, v);
+        return v;
+      },
+      put: function (key, value) {
+        if (map.has(key)) map.delete(key);
+        map.set(key, value);
+        while (map.size > cap) {
+          var oldest = map.keys().next().value;
+          map.delete(oldest);
+        }
+      },
+      clear: function () { map.clear(); },
+      get size() { return map.size; }
+    };
+  }
+  /* 页缓存键（usage-detail-query.md §8）：(scopeKey|view|filters 规范串|sort|cursor)，JSON 数组串避免分隔符歧义。
+   * cursor 是不透明游标串（Python 侧结构 {tv,key,f,endMs,turnId}，f=hash(view+scope+filters(含 endMs)+sort+limit)，
+   * 不含 pricing/fx 版本——规格修订 v2）；缓存键只把它当字符串，不解析。 */
+  function zuUdCacheKey(scopeKey, view, filtersNorm, sort, cursor) {
+    return JSON.stringify([scopeKey == null ? "" : scopeKey, view == null ? "" : view, filtersNorm == null ? "" : filtersNorm, sort == null ? "" : sort, cursor == null ? "" : cursor]);
+  }
+  /* reason 枚举 → 文案（usage-detail-query.md §7 + 规格修订 v2 错误枚举修正）；未知枚举回通用文案，
+   * 不复述后端任意文本。disabled 已删（无产生者）；restart_required 仅由渲染端在能力帧缺 usageDetail
+   * 时本地合成（请求都不发出），主进程与 Python 均不产；bad_request 主进程与 Python 都可能产。 */
+  var ZU_UD_REASON_TEXTS = {
+    unsupported_host: ["统计详情不支持当前宿主", "Usage details are not supported in this host"],
+    remote_scope: ["远程会话不支持本地统计详情", "Remote sessions can't use local usage details"],
+    db_missing: ["未找到本地用量数据库", "Local usage database not found"],
+    restart_required: ["统计详情需完全重启 ZCode 后可用", "Fully restart ZCode to enable usage details"],
+    cursor_stale: ["筛选已变化，游标失效；请回到第一页", "Filters changed and the page cursor expired; go back to page 1"],
+    bad_request: ["请求参数不合法", "Invalid request parameters"],
+    scope_unknown: ["该会话 / 项目不在本地库中", "The session or project is not in the local database"],
+    scope_mismatch: ["数据范围不匹配，已丢弃该回包", "Scope mismatch; the reply was dropped"],
+    timeout: ["查询超时（本地库过大或正忙）", "Query timed out (large or busy local database)"],
+    too_large: ["结果过大，已放弃", "Result too large; abandoned"],
+    spawn_failed: ["无法启动本地查询进程", "Failed to start the local query process"],
+    bad_output: ["查询返回了无法解析的结果", "The query returned an unparsable result"],
+    busy: ["已取消最早的旧查询（每窗最多 2 条在途）", "The oldest query was cancelled (max 2 in flight per window)"],
+    internal: ["内部错误", "Internal error"]
+  };
+  function zuUdReasonText(reason, L) {
+    var t = ZU_UD_REASON_TEXTS[reason];
+    var zh = t ? t[0] : "暂不可用", en = t ? t[1] : "Temporarily unavailable";
+    return typeof L === "function" ? L(zh, en) : zh;
+  }
+  /* warnings 枚举 → 文案（usage-detail-query.md §6 全枚举）；未知枚举回通用文案。规格修订 v2 的
+   * warnings → status 映射由 Python/弹框侧承载：数据完整性类（groups_truncated / unlinked_sessions /
+   * partial_sessions / turn_fallback）→ partial，展示质量类（range_clamped / cost_fuzzy /
+   * index_unknown_fullscan）→ ready + 注记条；partial_sessions 可能被 Python 删除，保留文案无妨。 */
+  var ZU_UD_WARNING_TEXTS = {
+    range_clamped: ["时间范围超出上限，已截取最近 366 天", "Range capped to the last 366 days"],
+    groups_truncated: ["分组过多，已显示前一部分", "Too many groups; showing the first portion only"],
+    unlinked_sessions: ["部分会话未关联到项目，已单列未归属", "Some sessions have no project and are listed as unassigned"],
+    turn_fallback: ["该轮仍在进行中，按回退口径统计", "The turn is still running; fallback accounting used"],
+    cost_fuzzy: ["部分模型按近似牌价估算", "Some models priced with approximate rates"],
+    partial_sessions: ["部分数据源缺失，统计不完整", "Some data sources missing; totals are partial"],
+    index_unknown_fullscan: ["数据量较大，查询可能较慢", "Large dataset; the query may be slow"]
+  };
+  function zuUdWarningText(code, L) {
+    var t = ZU_UD_WARNING_TEXTS[code];
+    var zh = t ? t[0] : "有需要注意的提示", en = t ? t[1] : "A notice is available";
+    return typeof L === "function" ? L(zh, en) : zh;
+  }
