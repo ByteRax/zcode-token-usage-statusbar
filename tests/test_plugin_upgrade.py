@@ -839,6 +839,7 @@ print(json.dumps(operations))
         self.updater.start_auto_update.assert_called_once_with(self.runtime, self.pi, force=False)
         probe.assert_not_called()
 
+    def test_compat_notice_fires_once_per_host_build_and_plugin_version(self):
         # issue #247：已注入但渲染桥按未知版本跳过（skipped-unknown）→ 去重提示 +
         # 二次强制更新；同一宿主版本 × 已装版本只提示一次。
         self.write_config({"asar_path": str(self.asar)})
