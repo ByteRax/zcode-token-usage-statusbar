@@ -272,7 +272,7 @@ test("syncNotes auto-fetches the default target and renders the body with badge 
   assert.match(ctx.__bySel[".zu-notes-badge"].textContent, /可用版本/);
   assert.match(ctx.__bySel[".zu-notes-badge"].textContent, /1\.5\.7/);
   assert.match(ctx.__bySel[".zu-notes-meta"].textContent, /缓存于/);
-  assert.equal(ctx.__bySel[".zu-notes-toggle"].hidden, false);
+  assert.equal(ctx.__bySel[".zu-notes-toggle"].hidden, true);   // v520（issue #573）：短日志无隐藏内容，按钮不再显示
   assert.match(ctx.__bySel[".zu-notes-toggle"].textContent, /展开全部/);
   assert.equal(ctx.__bySel[".zu-notes-link"].getAttribute("data-href"), "https://github.com/ByteRax/zcode-token-usage-statusbar/releases/tag/v1.5.7");
   assert.equal(ctx.__bySel[".zu-notes-history-btn"].hidden, false);
@@ -281,6 +281,29 @@ test("syncNotes auto-fetches the default target and renders the body with badge 
   const before = ctx.__sent.length;
   ctx.syncNotes();
   assert.equal(ctx.__sent.length, before);
+});
+
+test("syncNotes shows the expand toggle only when the collapsed preview actually hides sections (issue #573)", () => {
+  // 1.5.28 现场复刻：两个小节合计约 750 字，折叠预览整节切分后已包含全部内容（more=false）
+  const shortBody = "### 新功能\n\n" +
+    "- 套餐额度可切换为独立浮窗，提供电池、横条、分段三种样式\n- 套餐额度新增消耗明细，可筛选与导出\n- 额度详情新增 MCP 用量月历\n\n" +
+    "### 修复与改进\n\n- 修复升级后状态条除速度外全部显示 0 的问题\n- 修复浅色主题下部分文字颜色与对比度问题\n- 长会话流式输出期间状态条开销更低";
+  const full1 = makeContext({ pluginUpdate: releaseUpdate() });
+  full1.syncNotes();
+  full1.__dones[0]({ ok: true, tag: "v1.5.28", version: "1.5.28", body: shortBody, cachedAt: 1730000000000 });
+  assert.equal(full1.__bySel[".zu-notes-body"].innerHTML.includes("还有更多内容"), false);
+  assert.equal(full1.__bySel[".zu-notes-toggle"].hidden, true, "无隐藏内容时按钮必须隐藏，点击无变化正是 #573 报告的症状");
+  // 折叠渲染与展开渲染逐字节相同（more=false 的定义），按钮没有可切换的状态
+  assert.equal(full1.notesHtml(shortBody, false).more, false);
+
+  // 长日志：折叠预览截断（more=true）→ 按钮可见；翻到展开态后按钮保留为收起入口
+  const long1 = makeContext({ pluginUpdate: releaseUpdate() });
+  long1.syncNotes();
+  long1.__dones[0]({ ok: true, tag: "v1.5.99", version: "1.5.99", body: "## 更新内容\n\n" +
+    Array.from({ length: 120 }, (_, i) => "- 变更条目 " + i).join("\n") + "\n\n## 修复\n\n- 修一个小问题",
+    cachedAt: 1730000000000 });
+  assert.equal(long1.__bySel[".zu-notes-toggle"].hidden, false);
+  assert.match(long1.__bySel[".zu-notes-body"].innerHTML, /还有更多内容/);
 });
 
 test("syncNotes shows failure states and keeps retry without disabling existing update actions", () => {
@@ -606,7 +629,7 @@ test("v413 wiring: boot sweep, cleanup chain, tip shell, prefetch hook and gear 
   assert.ok(/function showUpdNoteTip[\s\S]{0,300}cancelUpdNoteHide\(\)/.test(tips), "show 路径未取消在途收起（重入闪烁）");
   assert.ok(tips.includes("Math.max(8, Math.min(Math.round(r.right - tw)"), "tip 左缘 8px 视口钳边缺失");
   const dom = read("06-instance-dom-and-styles.js");
-  assert.ok(dom.includes('var VERSION = "v519"'), "VERSION 未升 v519");
+  assert.ok(dom.includes('var VERSION = "v520"'), "VERSION 未升 v520");
   assert.ok(dom.includes(".zusage-upd-note-tip .zu-un-body"), "tip 作用域样式缺失");
   const notes = read("09-instance-settings-and-notes.js");
   assert.ok(notes.includes('typeof pluginRequest === "function") updNotePrefetch()'), "syncUpdate 预取钩子缺失");

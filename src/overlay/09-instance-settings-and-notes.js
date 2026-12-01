@@ -805,7 +805,9 @@
         body.innerHTML = html;
         body.setAttribute("aria-busy", loading ? "true" : "false");
       }
-      toggle.hidden = !(notesResult && notesLoadedVersion === target.version);
+      /* v520（issue #573）：折叠预览已包含全部内容（more=false，展开/收起渲染相同）时按钮
+       * 一并隐藏——只按「日志已加载」显示会让短日志出现点了没反应的死按钮 */
+      toggle.hidden = !(notesResult && notesLoadedVersion === target.version) || !!(rendered && rendered.more === false);
       toggle.textContent = notesExpanded ? L("收起", "Collapse") : L("展开全部", "Expand all");
       if (notesHistoryState === "" && !histPanel.hidden) requestNotesList(false);
     }
