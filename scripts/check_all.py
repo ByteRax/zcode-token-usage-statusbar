@@ -85,7 +85,9 @@ def consistency_commands():
             ("一致性", "build_sysmon.py --check", [py, "-B", "scripts/build_sysmon.py", "--check"], "build_sysmon"),
             ("一致性", "sync_plugin.py --check", [py, "-B", "sync_plugin.py", "--check"], "sync_plugin"),
             # UI 一致性静态棘轮（specs/ui-design-system.md §7）：只读，对照 scripts/ui_consistency_baseline.json
-            ("一致性", "check_ui_consistency.py --check", [py, "-B", "scripts/check_ui_consistency.py", "--check"], "check_ui_consistency")]
+            ("一致性", "check_ui_consistency.py --check", [py, "-B", "scripts/check_ui_consistency.py", "--check"], "check_ui_consistency"),
+            # UI Lab 同源校验（specs/ui-design-system.md §13）：重新生成 docs/ui/ui-lab.html 并与仓库里的逐字节比较
+            ("一致性", "ui_lab_build.py --check", [py, "-B", "scripts/ui_lab_build.py", "--check"], "ui_lab_build")]
 
 
 def userscript_commands(node, out_dir):

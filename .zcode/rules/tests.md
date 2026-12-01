@@ -81,6 +81,8 @@
 - zusage 逐行子查询的 select 列必须加 `m.` 表前缀（宿主 session 表未来同名列会 ambiguous，整会话快照静默降级为空快照）。
 - 引擎/asar 排查：宿主行为以引擎主文件（macOS 桌面 `/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs`）为最高证据，先 grep 生产函数再追消费链；grep bundle 必须 `LC_ALL=C grep -a`；超长行按关键词 offset 打上下文；引擎全文 0 命中 ≠ 字段不存在（解析器可能在别处，先例 `when_to_use`）。`plugin-commands-cli-smoke.py` 探测配方失配时修配方，不退回模拟 catalog。本机有宿主 monorepo 源码（`/Users/smzdm/Projects/AI/ZCode`，system prompt sections 在 `apps/zcode-cli/packages/core/src/context/`、builder.ts 组装）时优先 grep 源码对照再回 bundle 定位；bundle 是编译产物、无可编辑源码级文件，AGENTS.md 内容经 system-reminder 注入、不进 system 块。
 
+**视觉回归脚本是夹具证据**（`scripts/ui_visual_accept.cjs`，规格 specs/ui-design-system.md §13）：在无头 Chrome 里把同一复刻页前后两版各渲染一遍，按「行为断言 → 计算样式与几何逐键相等 → 像素」三层判定，阈值与已知例外写死、不保存基线。用它前后比对两版产物、或 `--calibrate` 量本机噪声底；结论里 N/A 的速度类场景与「已知缺口」不算通过，真机行为仍按本节方法另验。
+
 ## 5. 大功能合并前的对抗式审核
 
 - 独立子代理只找真实缺陷：输出 [BLOCKER]/[MAJOR]/[MINOR] + file:line + 修复建议 + 可合并结论；修复后派**新轮次**（不复用同一代理）直到无 BLOCKER/MAJOR；多轮震荡则停下来报告。绿灯只证明"测过的东西对了"。

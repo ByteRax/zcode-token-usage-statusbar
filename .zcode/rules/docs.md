@@ -1,6 +1,6 @@
 # 文档、本地化与宣传物料规则
 
-适用路径：`README.md`、`README.zh-CN.md`、`README.en.md`、`docs/`（user-guide、maintaining、features、design-notes、quota-support-audit、promo、tour）、三份 README 的市场/Topics 元信息、`docs/promo/`、`docs/tour/`。
+适用路径：`README.md`、`README.zh-CN.md`、`README.en.md`、`docs/`（user-guide、maintaining、features、design-notes、quota-support-audit、promo、tour、ui）、三份 README 的市场/Topics 元信息、`docs/promo/`、`docs/tour/`。
 
 ## 1. 文档对应关系
 
@@ -10,6 +10,7 @@
 - 文档中不写死会漂移的数字（测试用例数、清单长度、版本清单）；要写数字须由实测对账（验证代理抓过 13≠15）。
 - 客户端升级登记新桥版本时，同步文档中的版本列表（README×3 / user-guide / 插件 README）；user-guide 的「核对 YYYY-MM-DD：vX.Y.Z」标注随每次发版递增。
 - `docs/user-guide.md#远程会话` 等锚点被 AGENTS/README 引用，改标题先查反向引用。
+- `docs/ui/DESIGN.md` 是设计系统的**入口与操作指南**，不是第二份规范：契约只写在 `specs/ui-design-system.md`，两处冲突以规格与源码为准并回头修它；组件清单、数字与债务都指向规格或 `docs/ui/MIGRATION-STATUS.md`，不复制。`docs/ui/ui-lab.html` 是 `scripts/ui_lab_build.py` 的生成物（手写源在 `docs/ui/src/`），不手改；`docs/ui/` 里的相对链接由 `tests/test_ui_lab_build.py` 核对。
 
 ## 2. 文案纪律
 

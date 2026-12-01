@@ -174,7 +174,7 @@ Phase 1 留了两种候选方式；Phase 2 审计后**定为方式二**。理由
 | Phase 1 | 本规格；`00-ui-a-tokens-and-icons.js`（注册表、Token 样式表、`ZU_ICONS` / `zuIcon`、层级 Token）；静态棘轮 checker 与基线；代表消费者（资源中心图标字典、资源顶栏轨道、rotator 气泡）迁移 | 已合入（v509） |
 | Phase 2 | `00-ui-b-primitives.js` 公共原语（行式行、行式 CSS、额度分段）与 4 个调用点；`00-ui-c-formatters.js` 格式化纯函数层与黄金样本；桌面低风险 wrapper；跨端 Token 小适配器与契约测试；图表非业务样式读 Token；浮层归属与状态契约、数字格式化契约入规格（§11、§12） | 已合入（v513） |
 | Phase 3 | 桌面分片的宿主颜色引用全量经语义 Token（脚本批量包装，规则锁）；颜色 Token 改为只透传宿主变量（§9.1） | 已落地（v516）；结构性统一未做，列 §11.3 |
-| Phase 4 | 同源 UI Lab、视觉回归、规则固化 | 未开始 |
+| Phase 4 | 同源 UI Lab（`docs/ui/ui-lab.html`，生成器 + `--check` 接入 `check_all.py`）、视觉回归脚本、设计系统入口文档、库存逐条迁移状态（§13） | 已落地（不改生产分片，无代际变更） |
 
 迁移率按 UI 库存的适用条目计（排除 N/A），不以文件数或样式命中数冒充。未迁移的可接受业务差异在此登记理由。
 
@@ -277,3 +277,29 @@ Phase 3（v516）追加：
 14. 速度格有独立量表，不与统计缩写共用。
 
 **黄金样本**：`tests/overlay-formatters-golden.test.cjs`（桌面公共层与 wrapper）、`tests/extension-ui-tokens.test.cjs`、`tests/wb-ui-tokens.test.cjs`（各端）。样本值以 2026-11-30 的实测为准（审计记录约 1100 个输入输出）。
+
+## 13. UI Lab 与视觉回归（Phase 4）
+
+开发预览与回归比对都是**开发工具**：`docs/ui/` 与 `tests/speed-tooltip-host/` 不在任何分发清单里（`tests/test_ui_lab_build.py` 锁定），不进插件包与稳定运行目录。操作指南在 [docs/ui/DESIGN.md](../docs/ui/DESIGN.md)，本节只记契约。
+
+### 13.1 同源 UI Lab
+
+- 页面 `docs/ui/ui-lab.html` 由 `scripts/ui_lab_build.py` 生成（手写源在 `docs/ui/src/`），**不手抄任何生产实现**：Token / 图标 / 原语 / 格式化由页面把 `src/overlay/00-ui-*` 三个分片当普通脚本加载后原样列出；状态条与浮层是把仓库根 `overlay.js`（独立打开时先注入 `turn-stats.js`，与生产同序）注入 QA 宿主复刻页 `tests/speed-tooltip-host/host.html` 后的真实渲染。
+- 生成器产出三类会变的内容：被 Lab 加载的生产文件的 SHA-256（页面标签区展示）、QA 复刻页的全部 `<style>`（画廊取宿主主题变量）、五种界面状态的数据帧。
+- 数据帧只能来自**合成用量库**：生成器按冻结时钟（`fixed_now`，TZ=UTC）造库，再在环境被清空的子进程里走真实查询链路 `zusage.main(['json', …])` 取帧；写出前断言帧里只有合成会话，任何一处对不上就终止。原因：查询库的默认库路径是模块导入时按当时 HOME 固定下来的模块量，在当前进程里先导入再改 HOME 会读到真实库。
+- 确定性：时钟冻结、修订号字段钉成定值，同样的源码重复生成逐字节相同；`--check` 重新生成并与仓库里的文件比较，已接入 `check_all.py` 的一致性段——改了被 Lab 加载的任何文件而没重新生成就红。
+- 复刻页的浮层加载器：Electron harness 把占位符整体替换成绝对 URL（既有行为不变）；占位符原样保留 = 独立打开，从 `?ov=` 取，缺省回落到仓库根。UI Lab 外壳经 `postMessage`（`zuLab: 1`）控制舞台的主题 / 字号 / 帧 / 浮层，桥在复刻页里、不含界面实现。
+- 局限：舞台用合成事件打开浮层，只供人眼预览；复刻页没有真实宿主的渲染桥，速度格与依赖它的速度 V3 卡不渲染；资源中心顶栏需要真实采样帧。
+
+### 13.2 视觉回归
+
+- `scripts/ui_visual_accept.cjs --before <旧 overlay.js> --after <新 overlay.js>`：在无头 Chrome 里把同一页面（复刻页 + 合成帧）前后两版各渲染一遍并比对；`--calibrate` 用同一版跑两遍量本机噪声底。零第三方依赖（Node 内置 WebSocket 直连 CDP，自带 PNG 解码 / 差异图编码）。
+- 判定三层，从强到弱：行为断言（真实指针 / 键盘事件：打开设置后焦点在面板内、Esc 关闭、导航项 `aria-current`、模态遮罩的焦点处理）→ 插件元素 16 项计算样式与盒子逐键相等 → 像素（相等 / 最大通道差不超过阈值的抗锯齿噪声 / 不同；解不开图记「像素未验证」，不算通过）。阈值与已知例外写死在脚本里，不随失败放宽，也不保存或改写基线图。
+- 已知合法例外：轮播预览行（`.zu-rot-prev-row` 下，JS 定时器驱动的文本）的几何差记 `PASS-DYNAMIC`。已知缺口（`.zu-mp-ov` 遮罩里的 `.zu-mp-modal` 卡片声明了 `aria-modal="true"`，但遮罩无 Tab 焦点循环与焦点归还）只要求前后两版一致，不判失败；需要真实渲染桥的速度类场景与断言记 N/A。
+- 检出边界：只改包装内层回退字面量的改动检不出（宿主变量可达时回退不参与渲染，属透传设计的必然结果）；Token 映射错位一类改动在计算样式层与像素层同时报出并产出差异图。复刻页到不了的界面（速度格与 V3 卡、需要套餐数据的额度 / 重置卡、从宿主项目菜单进入的项目图标弹层）不在覆盖面内。
+- 这是**夹具证据**，不是真机证据；没有 Chrome 的环境明确报「未验证」。能进 `check_all.py` 的只有生成物同源校验与纯函数单测（`tests/ui-visual-diff.test.cjs`、`tests/ui-lab.test.cjs`），像素比对本身在有 Chrome 的机器上手动跑。
+
+### 13.3 库存的逐条结论
+
+Phase 0 库存每个 UI 条目的最终状态（migrated / deferred / unchanged-compatible）与证据在 [docs/ui/MIGRATION-STATUS.md](../docs/ui/MIGRATION-STATUS.md)，口径见 §9。
+
