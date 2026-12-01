@@ -15,7 +15,7 @@
 
 1. **`extension-main.cjs`**：激活、视图与工具注册、焦点会话追踪不依赖运行目录的任何文件。`python_path` 缺席时按解释器候选链回退（与主桥 `readCfg()` 同源）；`ext-open-request.json` 缺席时唤起文件桥只监听、不报错、不额外占周期工作。运行目录不存在时允许为监听而创建目录（既有行为），不得因此写入其它文件。
 2. **`usage_mcp.py` / `token_usage`**：从插件目录独立启动，读宿主只读库；stdio 帧契约不变。
-3. **`/usage`、`/context`、`/zusage-doctor`**：命令文件的取数指引在无运行目录配置时同样成立（解释器回退链 `python3 → python → py -3`，与 hooks 同款）。
+3. **`/usage`、`/context`、`/zusage-doctor`**：命令文件的取数指引在无运行目录配置时同样成立（解释器回退链 `zcode-python → python3 → python → py -3`，与 hooks 同款）。
 4. 以上任一入口的失败都不得波及其余入口。
 
 ## 3. 唤起请求轮询降频

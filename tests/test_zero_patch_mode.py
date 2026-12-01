@@ -567,7 +567,7 @@ class ZeroPatchDoctorTests(IsolatedTestCase):
             self.assertNotIn("python_path", text)
             self.assertNotIn("config.json", text, "取数指引不经过运行目录配置")
         usage = (PLUGIN / "commands" / "usage.md").read_text(encoding="utf-8")
-        for step in ("python3", "python", "py -3"):
+        for step in ("zcode-python", "python3", "python", "py -3"):
             self.assertIn(step, usage, "解释器回退链与 hooks 同款")
         servers = json.loads((PLUGIN / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
         self.assertEqual([server["args"] for server in servers.values()], [["${ZCODE_PLUGIN_ROOT}/usage_mcp.py"]])

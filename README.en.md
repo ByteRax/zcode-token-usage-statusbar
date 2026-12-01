@@ -38,7 +38,7 @@ Please install or update the ZCode plugin zcode-token-usage-statusbar. Follow th
    plugins marketplace add "https://github.com/ByteRax/zcode-token-usage-statusbar#plugin-releases" --json
    plugins install "zcode-token-usage-statusbar@zusage-marketplace" --scope user --json
    If the first one fails (usually because GitHub is unreachable), retry with the address https://gitcode.com/tanranran/zcode-token-usage-statusbar.git#plugin-releases-gitcode instead; do not ask me again.
-2. Run python3 "<installPath from the second command's output in step 1>/overlay_install.py" install (on Windows, if python3 is unavailable, try python and then py -3).
+2. Run python3 "<installPath from the second command's output in step 1>/overlay_install.py" install (fall back in order: zcode-python, python3, python, py -3; on machines without a standalone Python install — e.g. Windows where python3/python are silent Microsoft Store stubs that exit with code 9009 and there is no py launcher — only ZCode's bundled zcode-python entry works, and you should then run zcode-python "<installPath>/overlay_install.py" install instead).
 3. Report step 2's output to me: when it asks for a restart, remind me to quit ZCode completely (from the menu or the tray; closing the window is not enough) and reopen it; do not restart it automatically.
 
 If any step fails, relay the error as is; do not skip it and do not claim installation succeeded.

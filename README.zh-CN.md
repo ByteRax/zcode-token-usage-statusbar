@@ -41,7 +41,7 @@ A community toolkit for ZCode desktop: generation speed, token usage, context tr
    plugins marketplace add "https://github.com/ByteRax/zcode-token-usage-statusbar#plugin-releases" --json
    plugins install "zcode-token-usage-statusbar@zusage-marketplace" --scope user --json
    第一条失败时（多半是 GitHub 连不上），把地址换成 https://gitcode.com/tanranran/zcode-token-usage-statusbar.git#plugin-releases-gitcode 重试，不用再问我。
-2. 运行 python3 "<第 1 步第二条命令输出里的 installPath>/overlay_install.py" install（Windows 上 python3 不可用就依次换 python、py -3）。
+2. 运行 python3 "<第 1 步第二条命令输出里的 installPath>/overlay_install.py" install（解释器依次尝试 zcode-python、python3、python、py -3；机器没有独立安装 Python 时——Windows 上 python3/python 是静默失败、退出码 9009 的 Microsoft Store 存根且没有 py 启动器——只有宿主自带的 zcode-python 能跑通，此时直接运行 zcode-python "<installPath>/overlay_install.py" install）。
 3. 按第 2 步的输出提醒我：出现重启提醒时，提醒我完全退出 ZCode（从菜单或托盘退出，只关窗口不算）再重新打开；不要自动重启。
 
 任何一步失败都原样转述错误，不要跳过，也不要声称安装成功。

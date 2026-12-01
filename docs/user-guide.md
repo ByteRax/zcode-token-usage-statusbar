@@ -88,7 +88,7 @@ README 的安装文案把命令写明了，ZCode 不必自己摸索。想手动�
 
 自动安装始终开启：新建或恢复会话时只要状态条未注入就会自动安装/修复，不再提供开关（旧配置里的 `plugin_auto_install_overlay` 与环境变量 `ZUSAGE_PLUGIN_AUTO_INSTALL` 已不被读取）。只需要查询工具与回答速率时，运行 `/uninstall-overlay` 移除状态条并保留卸载豁免，阻止自动重注入与提示。
 
-Windows 找不到 `python3` 时插件 hook 会自动回退：hook 命令按 `python3` → `python` → `py -3` 依次尝试，无需改文件；候选解释器低于 Python 3.8 时会被 hook 脚本自动跳过（例如 PATH 里 `python` 是 3.7 而 `py -3` 指向 3.13，两条链都落到 `py -3`）。stdio MCP 由 ZCode 内置的 `zcode-python` 直接启动 `usage_mcp.py`：需要桌面 **3.19.0 及以上**，且预装工具已下载完成（宿主把预装工具的 bin 目录放在 MCP 子进程 PATH 首位，入口是宿主自带的 Python，带 sqlite3）；不再经 `node` 中转，Windows 上每个会话省约 120–150MB。ZCode 3.18.2 及以下，或预装工具尚未就绪时，仍可用状态条与 `/usage`，但没有 `token_usage` MCP 工具（技能会退回 CLI 查询）。
+Windows 找不到 `python3` 时插件 hook 会自动回退：hook 命令按 `zcode-python` → `python3` → `python` → `py -3` 依次尝试，无需改文件。首位 `zcode-python` 是 ZCode 桌面 3.19.0+ 自带的托管解释器——机器没有独立安装 Python 时（Windows 上 `python3`/`python` 是 Microsoft Store 存根：能启动、退出码 9009、零输出，也没有 `py` 启动器，旧的 `python3 → python → py -3` 链三个候选全部失败、自动安装从未运行过），只有它能跑通；候选缺席时按命令未找到让位，行为与旧链一致。候选解释器低于 Python 3.8 时会被 hook 脚本自动跳过（例如 PATH 里 `python` 是 3.7 而 `py -3` 指向 3.13，两条链都落到 `py -3`）。stdio MCP 由 ZCode 内置的 `zcode-python` 直接启动 `usage_mcp.py`：需要桌面 **3.19.0 及以上**，且预装工具已下载完成（宿主把预装工具的 bin 目录放在 MCP 子进程 PATH 首位，入口是宿主自带的 Python，带 sqlite3）；不再经 `node` 中转，Windows 上每个会话省约 120–150MB。ZCode 3.18.2 及以下，或预装工具尚未就绪时，仍可用状态条与 `/usage`，但没有 `token_usage` MCP 工具（技能会退回 CLI 查询）。
 
 ### 正式 Release 渠道
 
@@ -684,7 +684,7 @@ python zusage.py watch
 | 提示词增强报「输入框暂不可读，本次结果未应用」 | 请求已发出，但回包时输入框变得读不了，结果没有写回，草稿保持原样：重试即可 |
 | 卸载后又有目录 | 确认插件、自动更新和旧主进程已停止，再删除目录 |
 
-在仓库目录可运行状态检查（不修改注入；已注入时可能生成临时语法检查文件并调用客户端可执行文件）。Windows 上 `python3` 可能是 Microsoft Store 存根会静默失败，依次改用 `python`、`py -3`；macOS/Linux 用 `python3`。「彻底卸载」一节的手动命令同理：
+在仓库目录可运行状态检查（不修改注入；已注入时可能生成临时语法检查文件并调用客户端可执行文件）。解释器依次尝试 `zcode-python`、`python3`、`python`、`py -3`：机器没有独立安装 Python 时——Windows 的 `python3`/`python` 是 Microsoft Store 存根会静默失败——只有宿主自带的 `zcode-python` 能跑通；macOS/Linux 用 `python3`。「彻底卸载」一节的手动命令同理：
 
 ```bash
 python3 plugins/zcode-token-usage-statusbar/overlay_install.py check

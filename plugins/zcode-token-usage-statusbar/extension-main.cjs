@@ -434,15 +434,18 @@ function revealOrOpenFolder(rawPath, { allowedRoots = [], platform = process.pla
 /* 解释器候选与主桥同源（inject-main.cjs readCfg）：运行目录 config.json 的 python_path 优先——安装与
  * 每次 SessionStart 都把 sys.executable 写回它，一定指向带 sqlite3 的那个解释器，状态条与 hooks 走的
  * 就是它；配置里没有时先试主桥的平台默认（Windows 是 python、其它是 python3），再按 hooks 的回退链
- * （hooks/hooks.json 在所有平台都是 python3 → python → py -3）补齐其余候选。此前这里是一套自写的
- * python → python3 且只认 ENOENT：Windows 上 PATH 里的 python 常是应用商店的占位别名——能启动、不报
- * ENOENT，退出码 9009 并提示去商店安装——于是状态条与 hooks 正常、洞察页和上下文页却没有数据。 */
+ * （hooks/hooks.json 在所有平台都以 zcode-python 打头，随后 python3 → python → py -3）补齐其余候选。
+ * 此前这里是一套自写的 python → python3 且只认 ENOENT：Windows 上 PATH 里的 python 常是应用商店的
+ * 占位别名——能启动、不报 ENOENT，退出码 9009 并提示去商店安装——于是状态条与 hooks 正常、洞察页
+ * 和上下文页却没有数据。zcode-python 打头是为「机器没有独立安装 Python」的形态（PATH 里 python3/python
+ * 都是商店存根、也没有 py 启动器，旧链三个候选全部失败）：有 zcode-python 的宿主（3.19.0+ 预装工具就绪）
+ * 挂不上它就是 ENOENT，照样让位给后面的用户解释器，互不干扰。 */
 function pythonCandidates(runtimeDir, platform = process.platform) {
   const candidates = [];
   const cfg = readJsonSafe(path.join(runtimeDir, "config.json"));
   const configured = cfg && typeof cfg.python_path === "string" ? cfg.python_path.trim() : "";
   if (configured) candidates.push([configured]);
-  const chain = platform === "win32" ? [["python"], ["python3"], ["py", "-3"]] : [["python3"], ["python"], ["py", "-3"]];
+  const chain = platform === "win32" ? [["zcode-python"], ["python"], ["python3"], ["py", "-3"]] : [["zcode-python"], ["python3"], ["python"], ["py", "-3"]];
   for (const c of chain) {
     if (!candidates.some((x) => x.join(" ") === c.join(" "))) candidates.push(c);
   }
