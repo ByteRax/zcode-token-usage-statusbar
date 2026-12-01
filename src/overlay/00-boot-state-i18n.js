@@ -775,7 +775,7 @@
     barJust: "between",
     barOrder: ZU_BAR_KEYS.slice(),
     barPriority: zuBarPriorityNormalize(null),
-    /* v536（specs/usage-detail-export-density.md §3）：统计卡密度 compact|standard|detail，
+    /* v535（specs/usage-detail-export-density.md §3）：统计卡密度 compact|standard|detail，
      * 缺省/非法回 standard=现状零差异 */
     density: "standard",
     /* v356 系统状态配置（刷新/格式/磁盘目标/阈值）：独立可校验模型，定向持久化
@@ -966,7 +966,7 @@
     }
     try { state.barOrder = zuBarOrderNormalize(JSON.parse(ls(LS.barOrder, "null"))); } catch (eOrder) { state.barOrder = ZU_BAR_KEYS.slice(); }
     try { state.barPriority = zuBarPriorityNormalize(JSON.parse(ls(LS.barPriority, "null"))); } catch (ePriority) { state.barPriority = zuBarPriorityNormalize(null); }
-    state.density = zuDensityNormalize(ls(LS.density, ""));   // v536：读侧归一，缺键/非法=standard
+    state.density = zuDensityNormalize(ls(LS.density, ""));   // v535：读侧归一，缺键/非法=standard
     state.sysmonCfg = loadSysmonCfg();   // v356：损坏/缺字段经归一化回缺省，不重建对象引用
     state.ctxOv = ls(LS.ctxOv, "");
     if (ls(LS.lang, "") === "en") state.lang = "en";
@@ -1053,7 +1053,7 @@
   function persistBarOrder() { lsSet(LS.barOrder, JSON.stringify(state.barOrder)); }
   function persistBarPriority() { lsSet(LS.barPriority, JSON.stringify(state.barPriority)); }
 
-  /* ---------- v536 统计卡密度（specs/usage-detail-export-density.md §3）----------
+  /* ---------- v535 统计卡密度（specs/usage-detail-export-density.md §3）----------
    * 唯一枚举 compact|standard|detail；缺键/非法/旧残留值回 standard（=现状零差异）。
    * 定向持久化（不搭全量 persist，跨窗互覆防线同 barOrder/barPriority）；不监听 storage
    * 事件（不新增监听器纪律）——多窗不实时同步，重开浮层后生效。 */

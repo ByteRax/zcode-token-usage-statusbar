@@ -2299,7 +2299,7 @@
         else if (range) qdQdStatus(panel, "");
       } catch (e) { }
     }
-    /* v536：统计卡密度三选一（显示分区，zusage3.density）——buildPanel 的显示分区 HTML
+    /* v535：统计卡密度三选一（显示分区，zusage3.density）——buildPanel 的显示分区 HTML
      * 在 06 分片（不在本分片），这里于面板同步时幂等注入既有控件原语（.zu-theme-title /
      * .zu-theme-options / .pnote），保存链与 v226 对齐 radio 同款（change 委托→setDensity→render）。 */
     function zuDensityEnsure(panel) {
@@ -2318,7 +2318,7 @@
       } catch (e) { }
     }
     function syncPanel() {
-      /* v536：夹具切片（syncPanel 起始的区间）不含 zuDensityEnsure——typeof 守卫保持切片可载；
+      /* v535：夹具切片（syncPanel 起始的区间）不含 zuDensityEnsure——typeof 守卫保持切片可载；
        * 生产分片恒已定义，注入不受影响 */
       if (typeof zuDensityEnsure === "function") zuDensityEnsure(panel);
       panel.querySelectorAll('.zu-theme-choice').forEach(function (r) {
@@ -3144,7 +3144,7 @@
         return;
       }
       if (t2.classList.contains("zu-density-choice")) {
-        /* v536：密度切换即写 localStorage 并重画当前实例（即时生效，下一帧四卡跟随） */
+        /* v535：密度切换即写 localStorage 并重画当前实例（即时生效，下一帧四卡跟随） */
         if (t2.checked) { setDensity(t2.value); if (state.data) render(state.data); }
         return;
       }
