@@ -30317,9 +30317,20 @@ function zuRcTopMenuKey(e) {
   function zuUdIsMs(v) { return typeof v === "number" && isFinite(v) && v > 0; }
   function zuUdNum(v) { return typeof v === "number" && isFinite(v) ? zuNumScale(v, zuUdLangZh() && zuUdCnNum() ? "cn" : "kmb") : "—"; }
   function zuUdRaw(v) { return typeof v === "number" && isFinite(v) ? String(Math.round(v)) : "—"; }
+  /* 汇率来源与四卡同款：快照 state.data.fx.rate。state.fxRate 只是切片沙箱的注入口，生产没有这个键——
+   * 此前只读它，真机上弹框金额永远走「无汇率」的美元原值分支，与四卡口径不一致 */
+  function zuUdFxRate() {
+    try {
+      if (typeof state === "object" && state) {
+        var fx = state.data && state.data.fx;
+        if (fx && typeof fx.rate === "number" && isFinite(fx.rate) && fx.rate > 0) return fx.rate;
+        if (isFinite(state.fxRate)) return state.fxRate;
+      }
+    } catch (e) { }
+    return 0;
+  }
   function zuUdMoney(v) {
-    var rate = 0;
-    try { if (typeof state === "object" && state && isFinite(state.fxRate)) rate = state.fxRate; } catch (e) { }
+    var rate = zuUdFxRate();
     /* 价表失败/缺键显 —（guard:"dash"），真实 0 照常显示 ¥0.00/$0.00（缺数据显示 —、真实 0 显 0） */
     return zuMoney(v, rate, { guard: "dash" });
   }
@@ -30388,7 +30399,7 @@ function zuRcTopMenuKey(e) {
     return {
       kind: k,
       sessionId: sid,
-      directory: k === "project" ? zuUdTrim(s.directory || "", 200) : "",
+      directory: k === "project" ? String(s.directory || "") : "",   /* 长度交给 core 的 1024 字节帽（原先截成 200 码元，深路径的项目身份会被截断） */
       projectId: k === "project" ? zuUdTrim(s.projectId || "", 120) : "",
       turnEndedMs: (k === "turn" && zuUdIsMs(s.turnEndedMs)) ? s.turnEndedMs : null
     };
@@ -30450,7 +30461,7 @@ function zuRcTopMenuKey(e) {
     t.nextCursor = data && typeof data.nextCursor === "string" && data.nextCursor ? data.nextCursor : null;
     t.coverage = data && data.coverage && typeof data.coverage === "object" ? data.coverage : null;
     t.meta = data && data.meta && typeof data.meta === "object" ? data.meta : null;
-    t.rangeTotal = data && typeof data.total === "number" && isFinite(data.total) ? data.total : null;
+    t.rangeTotal = data && data.meta && data.meta.rangeTotal && typeof data.meta.rangeTotal.total === "number" && isFinite(data.meta.rangeTotal.total) ? data.meta.rangeTotal.total : null;   /* 占比分母 = meta.rangeTotal.total（models 视图；此前读的是不存在的信封顶层 total） */
     var fresh = data && Array.isArray(data.items) ? data.items : [];
     t.items = append ? t.items.concat(fresh) : fresh;
     /* F1②：边界栈不在这里清——只由页控制器（zuUdPage/applyFilters/下钻）与「回到首页」锚定维护，
@@ -30498,6 +30509,11 @@ function zuRcTopMenuKey(e) {
       if (myRid !== null) { try { if (zuUdPending[myRid]) { clearTimeout(zuUdPending[myRid]); delete zuUdPending[myRid]; } } catch (e0) { } }
       if (!zuUdOpen) return;
       if (zuUdSess.stale(seq)) return;                                   /* 关闭/切页签/改筛选后的旧回包拒收 */
+      if (view === "cost" && !zuUdCostOn()) {                            /* 在途期间费用被关：回包不采纳（页脚计数一并清，与取数入口的闸同口径） */
+        zuUdCostOffApply(t);
+        if (zuUdOpen) zuUdRender();
+        return;
+      }
       if (result && typeof result.id === "string" && myRid !== null && result.id !== myRid) return;
       var env = null;
       try {
@@ -30723,7 +30739,7 @@ function zuRcTopMenuKey(e) {
     if (zuUdPaneKey === "__invalid__") srow.appendChild(zuUdEl("span", null, zuUdL("（会话已切换，数据已失效）", "(session switched; data invalidated)")));
     zuUdCard.appendChild(srow);
 
-    /* Tab 行：六页签，role=tablist / aria-selected / roving tabindex */
+    /* Tab 行：七页签（turn 范围省略趋势），role=tablist / aria-selected / roving tabindex */
     var tabs = zuUdEl("div", "zu-ud-tabs");
     tabs.setAttribute("role", "tablist");
     var i, d, btn;
@@ -30832,8 +30848,10 @@ function zuRcTopMenuKey(e) {
     panel.setAttribute("aria-labelledby", "zu-ud-tab-" + zuUdTab);
     panel.setAttribute("data-state", t.loading ? "loading" : t.st);
     panel.setAttribute("aria-busy", t.loading ? "true" : "false");   /* F-3：loading 占位行 + aria-busy */
+    /* 当前项目范围的项目页签：后端复用会话排行行形状（center 规格 §3.5），按会话列渲染 */
+    var rv = (zuUdTab === "projects" && zuUdKind === "project") ? "sessions" : zuUdTab;
     if (zuUdTab === "overview") zuUdRenderOverview(panel, t);
-    else zuUdRenderRows(panel, t, zuUdTab);
+    else zuUdRenderRows(panel, t, rv);
     refs.body = panel;
     zuUdCard.appendChild(panel);
 
@@ -30867,7 +30885,7 @@ function zuRcTopMenuKey(e) {
       pager.appendChild(jb2);
       if (!zuUdCostOn()) pager.appendChild(zuUdEl("span", null, zuUdL("费用列未包含（费用显示已关闭）", "Cost columns omitted (cost display is off)")));   /* 规格 §2.4：费用关时按钮旁注记 */
     }
-    pager.appendChild(zuUdEl("span", null, zuUdTab === "overview" ? "" : zuUdL("已加载 " + t.items.length + " 条", "Loaded " + t.items.length + " rows")));
+    pager.appendChild(zuUdEl("span", null, (zuUdTab === "overview" || t.st === "unavailable") ? "" : zuUdL("已加载 " + t.items.length + " 条", "Loaded " + t.items.length + " rows")));   /* 不可用态（费用关 / 切会话失效 / 范围不支持）不谈加载条数 */
     if (zuUdExportNote) pager.appendChild(zuUdEl("span", null, zuUdExportNote));   /* 导出被 5000 行上限截断时的界面提示（文件内不注明） */
     if (t.totalCount !== null) pager.appendChild(zuUdEl("span", null, zuUdL("共 " + t.totalCount + " 条", t.totalCount + " rows total")));
     if (t.asOfMs !== null) {
@@ -31078,7 +31096,12 @@ function zuRcTopMenuKey(e) {
     var settle = function (result) {
       if (myRid !== null) { try { if (zuUdPending[myRid]) { clearTimeout(zuUdPending[myRid]); delete zuUdPending[myRid]; } } catch (e0) { } }
       mine.loading = false;                                       /* 任何结算都复位在途（含被 seq 拒旧）：按钮不留永久禁用 */
-      if (!zuUdOpen || zuUdPct !== mine || zuUdSess.stale(seq)) return;
+      if (zuUdOpen && zuUdPct === mine && zuUdSess.stale(seq)) {   /* 被 seq 拒旧（重试 / 翻页等）且仍是当前分布：作废并重绘，不留「计算中」冻结 */
+        zuUdPct = null;
+        if (zuUdTab === "overview") zuUdRender();
+        return;
+      }
+      if (!zuUdOpen || zuUdPct !== mine) return;
       if (result && typeof result.id === "string" && myRid !== null && result.id !== myRid) return;
       var env = null;
       try {
@@ -31126,6 +31149,10 @@ function zuRcTopMenuKey(e) {
     wrap.appendChild(b);
     doc0.appendChild(wrap);
   }
+  /* 牌价匹配层级文案（与四卡费用气泡同款；models / cost 两页签共用，不裸显 exact / fuzzy / default 枚举） */
+  function zuUdTierText(tier) {
+    return tier === "exact" ? zuUdL("精确牌价", "exact list price") : (tier === "fuzzy" ? zuUdL("近似牌价", "approximate match") : (tier === "default" ? zuUdL("默认牌价", "default fallback price") : ""));
+  }
   function zuUdRowLabel(r, view) {
     var v = null;
     if (view === "models") v = r.modelId;
@@ -31164,6 +31191,7 @@ function zuRcTopMenuKey(e) {
         { lab: zuUdL("模型", "Model") },
         { lab: zuUdL("输入", "In") },
         { lab: zuUdL("输出", "Out") },
+        { lab: zuUdL("合计", "Total") },
         { lab: zuUdL("TTFT", "TTFT"), opt: 1 },
         { lab: zuUdL("速度", "t/s"), opt: 1 },
         { lab: zuUdL("耗时", "Dur"), opt: 1 }
@@ -31183,6 +31211,8 @@ function zuRcTopMenuKey(e) {
         if (typeof r.cacheRead === "number" && isFinite(r.cacheRead)) td.appendChild(zuUdEl("div", "zu-ud-cellsub", zuUdL("缓存读 " + zuUdNum(r.cacheRead), "cache " + zuUdNum(r.cacheRead))));
         tr.appendChild(td);
         td = zuUdEl("td", null, zuUdNum(r.output));
+        tr.appendChild(td);
+        td = zuUdEl("td", null, zuUdNum(r.total));   /* center §3.2：Token = 输入 / 输出 / 合计 */
         tr.appendChild(td);
         td = zuUdEl("td", "zu-ud-opt", typeof r.ttftMs === "number" && isFinite(r.ttftMs) && r.ttftMs > 0 ? Math.round(r.ttftMs) + "ms" : "—");
         tr.appendChild(td);
@@ -31235,7 +31265,7 @@ function zuRcTopMenuKey(e) {
         } else {
           td.textContent = zuUdTrim(r.modelId, 80) || "—";
         }
-        if (typeof r.tier === "string" && r.tier) td.appendChild(zuUdEl("div", "zu-ud-cellsub", zuUdTrim(r.tier, 20)));
+        if (typeof r.tier === "string" && r.tier) td.appendChild(zuUdEl("div", "zu-ud-cellsub", zuUdTierText(r.tier) || zuUdTrim(r.tier, 20)));
         tr.appendChild(td);
         td = zuUdEl("td", null, zuUdNum(r.total));
         tr.appendChild(td);
@@ -31286,7 +31316,7 @@ function zuRcTopMenuKey(e) {
         r = t.items[i] || {};
         tr = zuUdEl("tr");
         td = zuUdEl("td");
-        var isSub = !!(r.subagent || (typeof r.sessionId === "string" && r.sessionId.indexOf("sess_subagent_") === 0));
+        var isSub = !!(r.isSubagent === true || r.subagent === true || (typeof r.sessionId === "string" && r.sessionId.indexOf("sess_subagent_") === 0));   /* 后端标记键 isSubagent；会话号前缀兜底 */
         if (isSub) td.appendChild(zuUdEl("span", "zu-ud-badge", zuUdL("子代理", "sub")));
         var nb2 = zuUdEl("button", "zu-ud-linkbtn", zuUdRowLabel(r, "sessions"));
         nb2.type = "button";
@@ -31456,7 +31486,7 @@ function zuRcTopMenuKey(e) {
       tr.appendChild(td);
       td = zuUdEl("td", "zu-ud-opt", zuUdNum(r.cacheWrite));
       tr.appendChild(td);
-      td = zuUdEl("td", "zu-ud-opt", zuUdNum(r.pureOutput));   /* 「非思考输出」= 后端 pureOutput（output 是含思考的总输出） */
+      td = zuUdEl("td", "zu-ud-opt", zuUdNum(r.pureOutput != null ? r.pureOutput : (r.reasoning == null ? r.output : undefined)));   /* 「非思考输出」= 后端 pureOutput；该行无思考（reasoning 键缺席）时后端省略 pureOutput，回退总输出（此时二者相等） */
       tr.appendChild(td);
       td = zuUdEl("td", "zu-ud-opt", zuUdNum(r.reasoning));
       tr.appendChild(td);
@@ -31472,7 +31502,7 @@ function zuRcTopMenuKey(e) {
       }
       if (typeof r.costOutput === "number" && isFinite(r.costOutput)) costParts.push(zuUdL("输出 ", "out ") + zuUdMoney(r.costOutput));
       if (costParts.length) td.appendChild(zuUdEl("div", "zu-ud-cellsub", costParts.join(" · ")));
-      var tierTxt = r.tier === "exact" ? zuUdL("精确牌价", "exact list price") : (r.tier === "fuzzy" ? zuUdL("近似牌价", "approximate match") : (r.tier === "default" ? zuUdL("默认牌价", "default fallback price") : ""));
+      var tierTxt = zuUdTierText(r.tier);
       if (tierTxt) td.appendChild(zuUdEl("div", "zu-ud-cellsub", tierTxt + (typeof r.priceVersion === "string" && r.priceVersion ? " · " + zuUdTrim(r.priceVersion, 24) : "")));
       tr.appendChild(td);
       ctb.appendChild(tr);
@@ -31538,6 +31568,7 @@ function zuRcTopMenuKey(e) {
     if (zuUdDebounce) { try { clearTimeout(zuUdDebounce); } catch (eD) { } zuUdDebounce = 0; }   /* F3：切页签取消在途去抖 */
     zuUdTabState(zuUdTab).loading = false;                       /* 切离页签：其在途请求已被下面的 seq 递增作废，在途标志同步复位——
                                                                  * 否则切回时「在途不重发」判定恒成立，骨架屏永久卡死 */
+    if (zuUdTab === "overview" && zuUdPct && zuUdPct.loading) zuUdPct = null;   /* 切离总览：在途的分布计算一并作废（切回恢复可点，不留「计算中」冻结） */
     zuUdTab = view;
     zuUdTurns = null;                                        /* 切页签拒旧：展开态一并作废 */
     zuUdSess.next();
@@ -31593,22 +31624,36 @@ function zuRcTopMenuKey(e) {
     var view = zuUdTab;
     if (ZU_UD_EXPORT_VIEWS.indexOf(view) < 0) return;
     if (view === "cost" && !zuUdCostOn()) return;               /* 费用关：不导旧费用行 */
+    var lv = (view === "projects" && zuUdKind === "project") ? "sessions" : view;   /* 当前项目范围的项目页签是会话行形状：导出按会话列 */
     var t = zuUdTabState(view);
     var rows = Array.isArray(t.items) ? t.items : [];           /* 行键原样传入：导出列按 startMs / endMs / label / state 取值 */
+    if (view === "projects") {
+      /* 不导路径原文（导出规格 G6）：projectKey 是 {projectId, directoryKey} 对象，directoryKey 是完整路径——只投影 projectId */
+      rows = rows.map(function (r) {
+        var pk = r && r.projectKey;
+        return Object.assign({}, r, { projectId: pk && typeof pk === "object" ? pk.projectId : (typeof pk === "string" ? pk : undefined) });
+      });
+    }
+    /* 导出里的 scopeKey 与文件名不带路径原文：project 范围的 scopeKey 含工作区目录，只留范围种类与安全会话号 */
+    var esp = zuUdScopePayload();
+    var exportScopeKey = "local:" + esp.kind + ":" + (esp.sessionId || "");
+    var pv = null;
+    for (var pi = 0; pi < rows.length; pi++) { if (rows[pi] && typeof rows[pi].priceVersion === "string" && rows[pi].priceVersion) { pv = rows[pi].priceVersion; break; } }   /* 牌价版本取行级键（cost 视图每行带；其它视图无则省略） */
+    var fxr = zuUdFxRate();
     var cost = zuUdCostOn();
-    var cols = zuUdExportColumns(view, { cost: cost });
+    var cols = zuUdExportColumns(lv, { cost: cost });
     if (!cols.length || !rows.length) return;
     var meta = {
-      view: view, scopeKey: zuUdScopeKey || "",
+      view: lv, scopeKey: exportScopeKey,
       asOfMs: t.asOfMs != null ? t.asOfMs : undefined,
       costEstimate: cost,
       warnings: Array.isArray(t.warnings) ? t.warnings.slice() : [],
-      pricing: cost ? { estimate: true, priceVersion: (t.meta && t.meta.priceVersion) || "current", fx: t.meta && t.meta.fx } : undefined,
+      pricing: cost ? { estimate: true, label: "current-estimate", priceVersion: pv || undefined, fx: fxr > 0 ? fxr : undefined } : undefined,   /* 无汇率 / 无牌价版本时省略键 */
       note: zuUdL("仅含当前已加载行；费用为当前牌价估算，非账单。", "Only currently loaded rows; costs are current-price estimates, not bills.")
     };
     var out = fmt === "json" ? zuUdExportJson(rows, cols, meta) : zuUdExportCsv(rows, cols, meta);
     zuUdExportNote = out && out.truncated ? zuUdL("已导出前 " + out.rowCount + " 行（共 " + rows.length + " 行，可缩小时间范围）", "Exported the first " + out.rowCount + " rows (of " + rows.length + " loaded); narrow the time range") : "";
-    zuUdTriggerDownload(zuUdExportFilename(view, zuUdScopeKey || "", Date.now(), fmt === "json" ? "json" : "csv"), out.text, fmt === "json" ? ZU_UD_EXPORT_MIME_JSON : ZU_UD_EXPORT_MIME_CSV);
+    zuUdTriggerDownload(zuUdExportFilename(lv, exportScopeKey, Date.now(), fmt === "json" ? "json" : "csv"), out.text, fmt === "json" ? ZU_UD_EXPORT_MIME_JSON : ZU_UD_EXPORT_MIME_CSV);
     if (zuUdExportNote && zuUdOpen) zuUdRender();               /* 截断只在界面提示（文件内不注明） */
   }
   function zuUdPage(dir) {
@@ -31618,12 +31663,14 @@ function zuRcTopMenuKey(e) {
     if (dir > 0) {
       if (!t.nextCursor || t.loading) return;
       t.stack.push(t.nextCursor);
+      zuUdTurns = null;                                          /* 翻页作废在途的行内轮次展开（seq 递增后其回包被拒，不清则骨架永久卡死；同改筛选） */
       zuUdSess.next();
       zuUdFetch(zuUdTab, t.nextCursor, true);
     } else {
       if (t.stack.length <= 1) return;
       t.stack.pop();
       var c = t.stack[t.stack.length - 1] || null;             /* 回到上一页边界重取（缓存键含 cursor，LRU 未逐出即命中） */
+      zuUdTurns = null;
       zuUdSess.next();
       zuUdFetch(zuUdTab, c, false);
     }
@@ -31744,7 +31791,7 @@ function zuRcTopMenuKey(e) {
       zuUdMo = new MutationObserver(function () {
         if (typeof stale === "function" && stale()) { zuUdUnwatchPane(); return; }
         if (!zuUdOpen || !zuUdPaneRoot) return;
-        if (zuUdPaneRoot.isConnected === false) { zuUdInvalidateScope(); return; }   /* pane 节点被宿主整体替换：属性观察看不到，由父节点 childList 触发复核 */
+        if (zuUdPaneRoot.isConnected === false) { zuUdInvalidateScope(); zuUdUnwatchPane(); return; }   /* pane 节点被宿主整体替换：属性观察看不到，由父节点 childList 触发复核；失效后断开，不再随兄弟节点增删重复失效 */
         var k = zuUdPaneKeyOf(zuUdPaneRoot);
         if (k && k !== zuUdPaneKey) zuUdInvalidateScope();
       });
@@ -31983,11 +32030,12 @@ function zuRcTopMenuKey(e) {
    *   requests: completedAt, id, sessionId, turnId, modelId, providerId, querySource, input, cacheRead,
    *     cacheWrite, output, reasoning, total, durationMs, ttftMs, genMs, rateTps,
    *     rateUnavailableReason(可选·§6)，costEstUsd, tier
-   *   models: modelId, total, requests, turns, sessions, providers(可选·数组→JSON 文本), lastAt,
-   *     costEstUsd, tier
+   *   models: modelId, total, requests, turns, sessions, avgTps(可选·无有效速度样本时省略),
+   *     providers(可选·数组→JSON 文本), lastAt, costEstUsd, tier
    *   sessions: title, sessionId, parentId(可选·子代理行), isSubagent(可选·布尔→文本), total, requests,
    *     turns, lastAt, costEstUsd, tier
-   *   projects: name, projectKey, unattributed(可选·未归属桶布尔→文本), total, requests, turns, sessions,
+   *   projects: name, projectId(由 projectKey.projectId 投影——projectKey.directoryKey 是路径原文，
+   *     不导出，G6), unattributed(可选·未归属桶布尔→文本), total, requests, turns, sessions,
    *     lastAt, costEstUsd, tier
    *   cost: modelId, providerId, requests, input, cacheRead, cacheWrite, output, reasoning(可选),
    *     pureOutput, total, bareInput, costInput, costOutput, costCacheRead, costCacheWrite,
@@ -32048,6 +32096,7 @@ function zuRcTopMenuKey(e) {
     ],
     models: [
       zuUdExportC("modelId", "model_id", "text"), zuUdExportC("total", "total_tokens", "number"), zuUdExportC("requests", "requests", "number"), zuUdExportC("turns", "turns", "number"), zuUdExportC("sessions", "sessions", "number"),
+      zuUdExportC("avgTps", "avg_tps", "number"),   // 加权均速（无有效样本时键缺席 → 空串）
       zuUdExportC("providers", "providers", "text"), zuUdExportC("lastAt", "last_at_local", "time"), zuUdExportC("lastAt", "last_at_ms", "number"),
       zuUdExportC("costEstUsd", "cost_est_usd", "cost"), zuUdExportC("tier", "cost_tier", "cost")
     ],
@@ -32058,7 +32107,7 @@ function zuRcTopMenuKey(e) {
       zuUdExportC("costEstUsd", "cost_est_usd", "cost"), zuUdExportC("tier", "cost_tier", "cost")
     ],
     projects: [
-      zuUdExportC("name", "name", "text"), zuUdExportC("projectKey", "project_key", "text"), zuUdExportC("unattributed", "unattributed", "text"), zuUdExportC("total", "total_tokens", "number"), zuUdExportC("requests", "requests", "number"), zuUdExportC("turns", "turns", "number"), zuUdExportC("sessions", "sessions", "number"),
+      zuUdExportC("name", "name", "text"), zuUdExportC("projectId", "project_id", "text"), zuUdExportC("unattributed", "unattributed", "text"), zuUdExportC("total", "total_tokens", "number"), zuUdExportC("requests", "requests", "number"), zuUdExportC("turns", "turns", "number"), zuUdExportC("sessions", "sessions", "number"),
       zuUdExportC("lastAt", "last_at_local", "time"), zuUdExportC("lastAt", "last_at_ms", "number"),
       zuUdExportC("costEstUsd", "cost_est_usd", "cost"), zuUdExportC("tier", "cost_tier", "cost")
     ],
@@ -32066,7 +32115,7 @@ function zuRcTopMenuKey(e) {
       zuUdExportC("modelId", "model_id", "text"), zuUdExportC("providerId", "provider_id", "text"), zuUdExportC("requests", "requests", "number"),
       zuUdExportC("input", "input_tokens", "number"), zuUdExportC("cacheRead", "cache_read_tokens", "number"), zuUdExportC("cacheWrite", "cache_write_tokens", "number"),
       zuUdExportC("output", "output_tokens", "number"), zuUdExportC("reasoning", "reasoning_tokens", "number"), zuUdExportC("pureOutput", "pure_output_tokens", "number"), zuUdExportC("total", "total_tokens", "number"), zuUdExportC("bareInput", "bare_input_tokens", "number"),
-      zuUdExportC("costInput", "cost_input_usd", "cost"), zuUdExportC("costOutput", "cost_output_usd", "cost"), zuUdExportC("costCacheRead", "cost_cache_read_usd", "cost"), zuUdExportC("costCacheWrite", "cost_cache_write_usd", "cost"), zuUdExportC("costEstUsd", "cost_est_total_usd", "cost"),
+      zuUdExportC("costInput", "cost_bare_input_usd", "cost"), zuUdExportC("costOutput", "cost_output_usd", "cost"), zuUdExportC("costCacheRead", "cost_cache_read_usd", "cost"), zuUdExportC("costCacheWrite", "cost_cache_write_usd", "cost"), zuUdExportC("costEstUsd", "cost_est_total_usd", "cost"),
       zuUdExportC("tier", "price_tier", "text"), zuUdExportC("priceVersion", "price_version", "text"),
       zuUdExportC("lastAt", "last_at_local", "time"), zuUdExportC("lastAt", "last_at_ms", "number")
     ],
@@ -32175,8 +32224,8 @@ function zuRcTopMenuKey(e) {
       timezone: m.timezone
     };
     var p = m.pricing;
-    if (p && typeof p === "object" && !Array.isArray(p) && (p.fx != null || p.priceVersion != null)) {
-      doc.pricing = { estimate: true };
+    if (p && typeof p === "object" && !Array.isArray(p)) {
+      doc.pricing = { estimate: true, label: typeof p.label === "string" && p.label ? p.label : "current-estimate" };   /* 估价标签恒带；fx / priceVersion 有才加（无汇率、无牌价版本时省略键） */
       if (p.fx != null) doc.pricing.fx = p.fx;
       if (p.priceVersion != null) doc.pricing.priceVersion = p.priceVersion;
     }
@@ -36363,10 +36412,11 @@ function zuRcTopMenuKey(e) {
     function statDetailRemoteEvidence() {
       var d = (typeof state !== "undefined" && state && state.data) ? state.data : null;
       if (!d || d.remote_evidence !== false) return true;
-      if (typeof sess !== "undefined" && sess && sess.remote) return true;
+      var cur = d.session;                                   // 快照当前会话行（sess 只是 html(d) 里的局部变量，这里读不到）
+      if (cur && cur.remote === true) return true;
       try {
         var b = d.scope_bindings || {};
-        if (typeof pid !== "undefined" && pid && Object.prototype.hasOwnProperty.call(b, pid)) return true;
+        if (typeof pid !== "undefined" && pid && b[pid]) return true;   // 泵对本地 / 无身份 pane 恒写空串绑定（显式隔离）：空串 = 本地，非空才是远端绑定
       } catch (e) { return true; }
       return false;
     }

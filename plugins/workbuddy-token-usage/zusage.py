@@ -9338,6 +9338,8 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
         item["reasoning"] = a["reasoning"]
         if a["output"] - a["reasoning"] >= 0:
             item["pureOutput"] = a["output"] - a["reasoning"]
+    elif groups and all(hides_reasoning(g["model_id"]) for g in groups):
+        item["reasoning"] = None   # center §3.1：范围内全是不上报思考的模型（Claude 系）→ 显式 null（渲染端「该模型不上报思考」），与「上报了但为 0（省略键）」区分
     if a["cache_read"] > 0:
         item["cacheRead"] = a["cache_read"]
     if a["cache_write"] > 0:
@@ -9464,8 +9466,10 @@ def _ud_view_requests(con, norm, ctx, win, cur, warnings):
 
 
 def _ud_view_models(con, norm, ctx, win, cur, warnings):
-    """模型页（1 条 SQL：GROUP BY model_id, provider_id → Python 卷积成模型行 +
-    provider 子行）。排序/游标在模型行级 Python 侧完成（组数=模型×供应商，小）。"""
+    """模型页（2 条 SQL：GROUP BY model_id, provider_id 范围分组 → Python 卷积成模型行 +
+    provider 子行；main_turn 行扫描算各模型加权均速，单行口径 = _ud_row_rate，与总览同源）。
+    排序/游标在模型行级 Python 侧完成（组数=模型×供应商，小）。
+    meta.rangeTotal = 同范围 Token / 请求合计（占比分母，center 规格 §3.3；同 cost 视图锚点）。"""
     wf, wp = _ud_window_frag(win)
     sf, sp = _ud_scope_frag(ctx, norm)
     qf, qp = _ud_q_frag(norm)
@@ -9482,7 +9486,20 @@ def _ud_view_models(con, norm, ctx, win, cur, warnings):
         " coalesce(sum(m.cache_creation_input_tokens),0) AS cache_write,"
         " min(m.completed_at) AS first_ms, max(m.completed_at) AS last_at"
         " FROM model_usage m WHERE " + where + " GROUP BY m.model_id, m.provider_id"), params)
+    rate_rows = _ud_rows(con, (
+        "SELECT m.output_tokens, m.reasoning_tokens, m.model_id, m.provider_id,"
+        " m.started_at, m.first_token_at, m.completed_at, m.time_to_first_token_ms"
+        " FROM model_usage m WHERE " + where + " AND " + _UD_MAIN_TURN), params)
+    covers = _provider_first_token_covers(con)
+    rate_acc = {}   # (model_id, provider_id) → [rated_out, rated_gen]：有效样本的输出与生成窗口
+    for r in rate_rows:
+        st = _ud_row_rate(r, covers)
+        if st["rated"]:
+            acc = rate_acc.setdefault((r["model_id"] or "", r["provider_id"] or ""), [0, 0])
+            acc[0] += st["output"]
+            acc[1] += st["genMs"]
     models = {}
+    range_total = range_requests = 0
     for g in rows:
         raw = g["model_id"] or ""
         key = raw.lower()
@@ -9490,10 +9507,16 @@ def _ud_view_models(con, norm, ctx, win, cur, warnings):
         if mrow is None:
             mrow = models[key] = {"modelId": "", "total": 0, "requests": 0,
                                   "turns": 0, "sessions": 0, "lastAt": None,
-                                  "firstMs": None, "providers": []}
+                                  "firstMs": None, "providers": [],
+                                  "rated_out": 0, "rated_gen": 0}
         mrow["modelId"] = _canon_model_name(mrow["modelId"], raw)
         mrow["total"] += g["total"]
         mrow["requests"] += g["requests"]
+        range_total += g["total"]
+        range_requests += g["requests"]
+        g_rate = rate_acc.get((g["model_id"] or "", g["provider_id"] or ""), (0, 0))
+        mrow["rated_out"] += g_rate[0]
+        mrow["rated_gen"] += g_rate[1]
         mrow["turns"] += g["turns"]
         mrow["sessions"] += g["sessions"]
         if g["last_at"] is not None and (mrow["lastAt"] is None or g["last_at"] > mrow["lastAt"]):
@@ -9547,6 +9570,8 @@ def _ud_view_models(con, norm, ctx, win, cur, warnings):
                 "providers": sub_rows}
         if m["lastAt"] is not None:
             item["lastAt"] = m["lastAt"]
+        if m["rated_gen"] > 0:   # 加权均速 = Σ有效输出 ÷ Σ生成窗口（同总览 rateTps 口径）；无有效样本省略键，渲染端显 —
+            item["avgTps"] = _ud_round1(m["rated_out"] / (m["rated_gen"] / 1000))
         if merged:
             item["costEstUsd"] = merged[0]
         if first_tier:
@@ -9561,7 +9586,8 @@ def _ud_view_models(con, norm, ctx, win, cur, warnings):
     if any_fuzzy:
         warnings.append("cost_fuzzy")
     return {"items": items, "nextCursor": next_cursor, "totalCount": None,
-            "dataRange": _ud_page_range(page, "firstMs", "lastAt")}
+            "dataRange": _ud_page_range(page, "firstMs", "lastAt"),
+            "meta": {"rangeTotal": {"total": range_total, "requests": range_requests}}}
 
 
 def _ud_session_page(con, norm, ctx, win, cur, warnings, scope_turn_collapsed):
