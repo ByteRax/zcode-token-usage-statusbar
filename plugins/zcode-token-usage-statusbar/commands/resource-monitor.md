@@ -6,7 +6,7 @@ argument-hint: [status|report|benchmark|restore]
 
 调用方式（插件根目录即本命令文件所在目录的上一级）：
 
-- `python3 "<插件根目录>/resmon_tool.py" <子命令>`（Windows 上 `python3` 可能是 Microsoft Store 存根会静默失败，依次改用 `python`、`py -3`；macOS/Linux 用 `python3`）
+- `zcode-python "<插件根目录>/resmon_tool.py" <子命令>`（解释器依次尝试 `zcode-python`、`python3`、`python`、`py -3`：机器没有独立安装 Python 时——Windows 的 `python3`/`python` 是 Microsoft Store 存根会静默失败——只有宿主自带的 `zcode-python` 能跑通；macOS/Linux 用 `python3`）
 - 诊断与降级说明走 stderr；stdout 是机器可读纯文本报表，逐段转述即可。
 
 子命令（$ARGUMENTS，缺省按 `status`）：

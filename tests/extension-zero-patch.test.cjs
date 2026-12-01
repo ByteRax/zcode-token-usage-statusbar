@@ -25,8 +25,10 @@ const RUNTIME = path.join(HOME, ".zcode", "zcode-token-usage-statusbar");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /* 扩展入口在模块加载时解构 child_process.execFile：要替身必须在 require 之前换掉。
- * 替身按候选名应答：python / python3 拉不起来（ENOENT / 应用商店占位别名 9009），py -3 才跑起来。 */
+ * 替身按候选名应答：zcode-python 拉不起来（宿主 3.18.2 及以下或预装工具未就绪的 ENOENT）、
+ * python 拉不起来（ENOENT）、python3 是应用商店占位别名（能启动但退出码 9009）、py -3 才跑起来。 */
 const UNUSABLE = {
+  "zcode-python": { err: { code: "ENOENT" } },
   python: { err: { code: "ENOENT" } },
   python3: { err: { code: 9009, message: "Python was not found; run without arguments to install from the Microsoft Store" } },
 };
@@ -186,11 +188,11 @@ test("Zero-Patch: without config.json the tools resolve the interpreter from the
     assert.equal(first.status, "ready");
     assert.equal(first.sessionId, "sess_focus_1");
     assert.equal(first.stats.ok, true);
-    assert.equal(first.stats.interpreter, "py", "前两个候选不可用时让位给回退链的下一个");
-    // 与 hooks 同款的回退链：Windows 是 python → python3 → py -3，其它平台 python3 → python → py -3
-    assert.deepEqual(spawns.map((s) => s.file), process.platform === "win32" ? ["python", "python3", "py"] : ["python3", "python", "py"]);
-    assert.deepEqual(spawns[2].args.slice(0, 5), ["-3", "-B", "-X", "utf8", path.join(PLUGIN, "zusage.py")]);
-    assert.deepEqual(spawns[2].args.slice(5), ["session-stats", "sess_focus_1"]);
+    assert.equal(first.stats.interpreter, "py", "前三个候选不可用时让位给回退链的下一个");
+    // 与 hooks 同款的回退链：Windows 是 zcode-python → python → python3 → py -3，其它平台 zcode-python → python3 → python → py -3
+    assert.deepEqual(spawns.map((s) => s.file), process.platform === "win32" ? ["zcode-python", "python", "python3", "py"] : ["zcode-python", "python3", "python", "py"]);
+    assert.deepEqual(spawns[3].args.slice(0, 5), ["-3", "-B", "-X", "utf8", path.join(PLUGIN, "zusage.py")]);
+    assert.deepEqual(spawns[3].args.slice(5), ["session-stats", "sess_focus_1"]);
     assert.equal(spawns.every((s) => s.opts.windowsHide === true), true, "不闪控制台窗口");
     assert.deepEqual(first.capture, { enabled: false }, "req-capture.json 缺席一律按关闭");
     // 焦点会话追踪不依赖运行目录：workbench 推送新列表后，不带会话的视图跟着切

@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """hook 解释器版本门回归（issue #454，规格 specs/hook-interpreter-guard.md）。
 
-hooks.json 的 python3 → python → py -3 回退链只认退出码：PATH 里的低版本 python 一旦跑通
+hooks.json 的 zcode-python → python3 → python → py -3 回退链只认退出码：PATH 里的低版本 python 一旦跑通
 脚本并以 0 退出，后面的候选永远轮不到。入口用例在子进程里伪装解释器版本（不依赖本机装了
-哪个 Python），链路用例拿 hooks.json 的原命令串配临时假解释器复现报告机形态。
+哪个 Python），链路用例拿 hooks.json 的原命令串配临时假解释器复现报告机形态
+（zcode-python 是宿主自带托管解释器，独立安装 Python 缺失的机器只有它能跑通）。
 HOME、运行时全部指向临时夹具，hook 主体依赖全部换成桩，不碰真机。
 """
 import json
@@ -123,7 +124,8 @@ class FallbackChainTests(IsolatedHookTestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.seen = self.root / "seen"
-        # python3 缺失（报告机形态）；python = 旧解释器。
+        # zcode-python 与 python3 缺失（PATH 里没有宿主托管解释器也没有 python3 别名的形态）；
+        # python = 旧解释器。
         self.write_old_interpreter("python")
         # py -3 = 达标候选：只记录「被调用」与收到的 stdin（主体行为由既有回归覆盖）。
         # PATH 里只有假解释器，外部命令一律写绝对路径。
@@ -147,6 +149,22 @@ class FallbackChainTests(IsolatedHookTestCase):
             env=self.environment(PATH=str(self.bin), ZCODE_PLUGIN_ROOT=str(PLUGIN)),
             cwd=str(self.home), timeout=30)
 
+    def test_zcode_python_leads_the_chain_when_present(self):
+        # zcode-python（宿主自带托管解释器）在场且达标：链在首位落地，旧 python 不会被调用
+        # ——机器没有独立安装 Python 时（python3/python 都是商店存根、没有 py 启动器）这是
+        # 唯一能跑通的候选，必须压住整条链（issue：装不上状态条的报障机形态）。
+        self.write_executable("zcode-python",
+                              ["#!/bin/sh", "/bin/cat > " + shlex.quote(str(self.seen))])
+        for script in EVENT:
+            with self.subTest(script=script):
+                process = self.run_chain(script)
+                self.assertTrue(self.seen.is_file(),
+                                "zcode-python 没有被链首选中\n" + process.stdout + process.stderr)
+                self.assertEqual(process.returncode, 0, process.stderr)
+                self.assertEqual(self.seen.read_text(encoding="utf-8"), PAYLOAD)
+                self.assertNotIn("自检失败", process.stdout)
+                self.assertNotIn(HINT, process.stderr)
+
     def test_old_python_yields_to_next_candidate_and_keeps_stdin(self):
         for script in EVENT:
             with self.subTest(script=script):
@@ -160,7 +178,8 @@ class FallbackChainTests(IsolatedHookTestCase):
                 self.assertIn(HINT, process.stderr)
 
     def test_chain_tail_keeps_guard_exit_code_when_no_candidate_qualifies(self):
-        # 本机只有旧 Python：py -3 存在但同样不达标。
+        # 本机只有旧 Python：链上的 py -3 存在但同样不达标（zcode-python/python3 缺失，
+        # 链在旧 python 处终止）。
         self.write_old_interpreter("py", ["shift"])
         for script in EVENT:
             with self.subTest(script=script):

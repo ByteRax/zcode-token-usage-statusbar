@@ -70,16 +70,30 @@ class PluginContractTests(unittest.TestCase):
         # 宿主对 process 型 hook 直接 spawn 裸命令名，Windows 无 python3.exe 时整个 hook 失败；
         # command+shell 型由宿主经 /bin/sh（POSIX）或 %ComSpec%=cmd.exe（Windows）执行，
         # || 回退链在两种 shell 里都成立，成功 hook 的 stderr 诊断引擎不外显。
+        # zcode-python 打头：机器没有独立安装 Python 时（Windows PATH 里 python3/python 都是
+        # Microsoft Store 存根，能启动但退出码 9009 且零输出，也没有 py 启动器），旧链
+        # python3 → python → py -3 三个候选全部失败，SessionStart 自动安装与运行目录同步
+        # 从未跑过，状态条永远装不上——而 MCP 用宿主自带的 zcode-python 一直是好的。候选缺席
+        # （宿主 3.18.2 及以下、预装工具未就绪）时按 ENOENT/9009 让位，后面的用户解释器不受影响。
         hooks = json.loads((PLUGIN / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
         for event, script in (("SessionStart", "session-start.py"),
                               ("UserPromptSubmit", "prompt-submit.py")):
             hook = hooks[event][0]["hooks"][0]
             self.assertEqual(hook["type"], "command", event)
             self.assertIs(hook["shell"], True, event)
-            self.assertEqual(hook["command"].count(" || "), 2, event)
-            for interpreter in ("python3", "python", "py -3"):
+            self.assertEqual(hook["command"].count(" || "), 3, event)
+            chain = ("zcode-python", "python3", "python", "py -3")
+            self.assertTrue(hook["command"].startswith(
+                f'{chain[0]} "${{ZCODE_PLUGIN_ROOT}}/hooks/{script}"'), event)
+            # 全链次序一并钉死：候选顺序是文档化的契约（specs/hook-interpreter-guard.md），只锁成员会让中段互换存活。
+            # 非首候选用 " || " 锚定查找：`python "…"` 本身是 `zcode-python "…"` 的子串，裸 index 会命中链首内部
+            positions = []
+            for i, interpreter in enumerate(chain):
                 expected = f'{interpreter} "${{ZCODE_PLUGIN_ROOT}}/hooks/{script}"'
-                self.assertIn(expected, hook["command"], event)
+                if i:
+                    expected = " || " + expected
+                positions.append(hook["command"].index(expected))
+            self.assertEqual(positions, sorted(positions), event)
 
     def test_mcp_declaration_uses_short_service_key_and_same_script(self):
         servers = json.loads((PLUGIN / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]

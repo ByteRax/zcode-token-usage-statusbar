@@ -40,7 +40,10 @@ class InstallPromptContractTests(unittest.TestCase):
         # （参数形如 --force、extra 或中文词，前面隔普通空格、制表符、不换行空格或反斜杠续行都算；
         #   换行、括号、逗号等标点续写不算参数）
         overlay = re.escape(SMOKE.OVERLAY_COMMAND).replace("%s", '[^"]*') + r"(?![^\S\r\n]*[\w\\-])"
-        needles = ("ELECTRON_RUN_AS_NODE=1", "resources/glm/zcode.cjs", SMOKE.CHANNELS["gitcode"])
+        needles = ("ELECTRON_RUN_AS_NODE=1", "resources/glm/zcode.cjs", SMOKE.CHANNELS["gitcode"],
+                   # 存根机形态（python3/python 是 Microsoft Store 存根、没有 py 启动器）的
+                   # zcode-python 替代指引必须在场：旧文案让代理在 python3 静默失败后自行摸索
+                   "zcode-python")
         for name in README:
             with self.subTest(readme=name):
                 prompt = install_prompt(name)
