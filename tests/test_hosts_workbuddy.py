@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -41,12 +42,28 @@ def _now_ms():
     return int(time.time() * 1000)
 
 
+def _today_ms(now_ms, start_ms, ago_ms):
+    """now_ms 往前 ago_ms 的时刻，但不早于 start_ms（今天本地零点）。
+
+    「今日口径」的断言要求这个时刻还在今天：零点后 ago_ms 之内它会落到昨天，断言随之
+    翻成 0（此前夹具用 now − 1h 造「今天创建」的会话，每天 00:00–01:00 必红）。落到
+    昨天时压回零点与 now 的中点——仍在 now 之前，不造未来时间戳。"""
+    stamp = now_ms - ago_ms
+    return stamp if stamp >= start_ms else start_ms + (now_ms - start_ms) // 2
+
+
 class WorkBuddyFixture:
     """一份最小 WorkBuddy 库：两个会话（一个进行中、一个已完成），含坏 credit_json 行。"""
 
     def __init__(self, root):
         self.path = Path(root) / "workbuddy.db"
         now = _now_ms()
+        # 进行中会话的时间戳钉在今天（日界与产品 _day_start 同源）；其余会话在 2 天前，不受影响。
+        # 创建不晚于最后活动：零点后 1~2 分钟里「往前 1 小时」已被压回而「往前 1 分钟」还没有，
+        # 不取 min 会造出 created_at > updated_at 的倒挂行。
+        start = zusage._epoch_ms(zusage._day_start())
+        live_seen = _today_ms(now, start, 60_000)
+        live_created = min(_today_ms(now, start, 3600_000), live_seen)
         con = sqlite3.connect(str(self.path))
         con.executescript(WB_SCHEMA)
         con.executemany(
@@ -55,7 +72,7 @@ class WorkBuddyFixture:
             " model, context_window) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [
                 ("sess-live-0001", "D:/work/alpha", "u1", "进行中的会话", None, "working",
-                 now - 3600_000, now - 60_000, now - 60_000, None, 0, None,
+                 live_created, live_seen, live_seen, None, 0, None,
                  "deepseek-v4.1-flash", 1000000),
                 ("sess-done-0002", "D:/work/beta", "u1", "已完成的会话", "自定义标题", "completed",
                  now - 3 * 86400_000, now - 2 * 86400_000, now - 2 * 86400_000, None, 0, None,
@@ -73,7 +90,7 @@ class WorkBuddyFixture:
             " values (?,?,?,?,?)",
             [
                 # 进行中：两条计价条目 + 一条非数值（应跳过）
-                ("sess-live-0001", 83004, 1000000, now - 60_000,
+                ("sess-live-0001", 83004, 1000000, live_seen,
                  json.dumps({"01a1a635": 2.5, "01a1a636": 1.0, "x": "n/a"})),
                 # size=0 → 回退 sessions.context_window
                 ("sess-done-0002", 44583, 0, now - 2 * 86400_000,
@@ -218,7 +235,33 @@ class WorkBuddySnapshotTests(unittest.TestCase):
         self.addCleanup(pricing.stop)
 
     def test_snapshot_shape_caps_and_values(self):
-        snap = zusage.snapshot()
+        self._assert_snapshot_shape(zusage.snapshot())
+
+    def test_snapshot_shape_holds_across_local_midnight(self):
+        """今日口径在本地零点两侧都成立：夹具时钟与查询日界钉到同一个可控时钟
+        （time.time 供夹具 _now_ms、zusage.datetime.now 供产品 _day_start），零点后
+        30 秒、65 秒、2 分钟、30 分钟、1.5 小时与 23:59:30 各建一份夹具对照——修复前
+        30 秒 / 30 分钟两档因夹具的「今天创建」落到昨天而红（sessions / new_sessions 翻成 0），
+        65 秒一档曾造出创建晚于最后活动的倒挂行。"""
+        midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        for offset_s in (30, 65, 120, 1800, 5400, 86370):
+            with self.subTest(offset_s=offset_s):
+                pinned = midnight + timedelta(seconds=offset_s)
+
+                class PinnedDatetime(datetime):
+                    @classmethod
+                    def now(cls, tz=None):
+                        return pinned
+
+                sub = Path(self.tmp.name) / ("pinned-%d" % offset_s)
+                sub.mkdir()
+                with mock.patch("time.time", return_value=pinned.timestamp()), \
+                        mock.patch.object(zusage, "datetime", PinnedDatetime), \
+                        mock.patch.dict(os.environ, {"ZUSAGE_WORKBUDDY_DB": str(sub / "workbuddy.db")}):
+                    WorkBuddyFixture(sub)   # 夹具在钉住的时钟下建，产品按同一时钟划今日
+                    self._assert_snapshot_shape(zusage.snapshot())
+
+    def _assert_snapshot_shape(self, snap):
         self.assertEqual(snap["host"], "workbuddy")
         self.assertTrue(snap["caps"]["tokens"])   # 正文解析提供逐请求用量
         for key in ("session", "last_turn", "last", "today", "recent", "context_window",
@@ -226,6 +269,7 @@ class WorkBuddySnapshotTests(unittest.TestCase):
             self.assertIn(key, snap)   # 消费端按既有键读取，缺键即坏帧
         base = snap["session"]
         self.assertEqual(base["sid"], "sess-live-0001")     # 最后活动最新
+        self.assertLessEqual(base["started"], base["last_at"])   # 夹具时间自洽：创建不晚于最后活动
         self.assertEqual(base["ctx"], 83004)
         self.assertEqual(base["context_window"], 1000000)
         self.assertAlmostEqual(base["credits"], 3.5, places=4)   # 非数值条目被跳过

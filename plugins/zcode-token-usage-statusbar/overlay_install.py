@@ -53,6 +53,7 @@ from runtime_lock import (
     bounded_tempdir,
     file_lock,
     fixed_drives,
+    managed_entry_path,
     real_home as _rt_real_home,
     reconcile_python_path,
     stable_managed_python,
@@ -1799,7 +1800,9 @@ def doctor(runtime, pi):
             relay_ready = relay_detail in ("已注入", "patched")
         add("OK" if relay_ready else "WARN", "远控中继补丁", relay_detail)
         from renderer_bridge import _inspect_deploy
-        kind, payload = _inspect_deploy(pi.ASAR)
+        # 只读体检：桥状态只看 kind / status / 版本，用不到写盘路径才需要的整包指纹
+        # （实测 389 MB 归档算一次 SHA256 约 1.2 秒）；下方 _host_adapted 同样不算。
+        kind, payload = _inspect_deploy(pi.ASAR, fingerprint=False)
         if kind == "patch":
             add("WARN", "逐问速率行补丁", f"未打上（客户端 {payload[4]}）",
                 "运行 /install-overlay；状态条已注入时，新建或恢复会话也会自动补装")
@@ -1962,8 +1965,16 @@ def doctor(runtime, pi):
         """Python 运行时分级诊断（specs/managed-python-runtime.md §3/§7）：来源判定分级展开，
         不猜宿主安装状态（未装=absent 而非 disabled），不可测的标 NOT_RUN；只读。"""
         managed = stable_managed_python()
+        entry = managed or managed_entry_path()   # 入口在不在（不绑定执行端）与绑定分开说
         if managed:
             add("OK", "托管入口", "宿主托管 Python 在位（稳定入口 bin/zcode-python；本进程由它拉起）")
+        elif entry:
+            # 入口文件就在 PATH 首项、本进程却不是它拉起的（如体检由系统解释器执行）：托管链没在
+            # 本进程验证，但不是「找不到入口」——别说成未装完/停用/退役。这里只查入口文件存在，
+            # 不校验 .shim（主桥解析器的口径），所以只陈述「文件在位」。
+            add("WARN", "托管入口",
+                "MANAGED_UNVERIFIED：稳定入口文件在位（PATH 首项 bin/zcode-python），但本次体检不是由它拉起，托管链未经验证",
+                "需要验证托管链时改用 zcode-python 运行本体检；系统解释器链不受影响")
         elif os.environ.get("ZCODE_PREINSTALLED_TOOLS_AVAILABLE") == "1":
             add("WARN", "托管入口", "MANAGED_NOT_READY：环境标记在位但找不到可核验的入口（未装完/停用/退役均有可能，不猜）",
                 "在 ZCode 设置的预装工具管理页查看 Python 资源状态；系统解释器链不受影响")
@@ -2000,9 +2011,11 @@ def doctor(runtime, pi):
             # 未写 python_path（新运行目录/独立链）不是故障：主桥按托管入口/平台默认名回退仍可用
             add("OK", "配置解释器", "config.json 未记录 python_path；主桥按托管入口/平台默认名回退（功能不受影响）")
         # 动态探针：验证「主桥将使用」的解释器，顺序与解析器候选链一致（config 存活值 >
-        # 托管入口 > 执行端），有界、无副作用
+        # 托管入口 > 执行端），有界、无副作用。托管入口取当前会话 PATH 首项的稳定入口文件（标准
+        # 布局下就是主桥的托管候选；主桥另按 .shim 校验，这里不重复）：绑定不成立（体检由系统
+        # 解释器执行）时没有存活的配置值，主桥照样走这个入口，不能改探执行端。
         target = (configured if isinstance(configured, str) and configured.strip()
-                  and os.path.isfile(configured) else None) or managed or sys.executable
+                  and os.path.isfile(configured) else None) or entry or sys.executable
         ok, detail = probe_interpreter(target)
         facts["py_probe"] = {"ok": ok, "detail": detail}
         if ok:

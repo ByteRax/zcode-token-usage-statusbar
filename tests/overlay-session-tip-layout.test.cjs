@@ -46,8 +46,9 @@ function sessionFixture(over) {
   };
   if (over) Object.assign(entry, over);
   /* 生产视图：view.session = p = recent[0] 整个会话快照——富字段必须在 session 对象上 */
+  /* v534 §2：project 为对象时范围说明可读 sessions（原字符串占位不携带） */
   return {
-    session: Object.assign({ project: 'Demo 项目' }, entry),
+    session: Object.assign({ project: { name: 'Demo 项目', sessions: 3 } }, entry),
     last: { tps: 156.1, startedAt: start, endedAt: end },
     recent: [entry],
     today: { started: start, last_at: end },
@@ -73,31 +74,33 @@ test('v300 session tip: 600 wide auto-height scoped style, per-rule hygiene', ()
   }
 });
 
-test('v300 session tip: three KPI rows in fixed order with session metrics', () => {
+test('v534 session tip: three KPI rows in fixed order with session metrics', () => {
   const text = stripAll(render(sessionFixture()));
-  const idx = ['总用量', '输入', '输出', '请求次数', '请求轮数', '请求会话',
-    '平均耗时', '平均延迟', '总耗时', '平均输出速度', '预估费用']
+  const idx = ['总用量', '输入', '输出', '请求次数', '对话轮数', '模型数',
+    '平均耗时', '平均首字延迟', '累计请求耗时', '平均输出速度', '预估费用']
     .map(k => text.indexOf(k));
   for (let i = 0; i < idx.length - 1; i++) assert.ok(idx[i] >= 0 && idx[i] < idx[i + 1], '行序错: ' + i);
   assert.match(noStyle(render(sessionFixture())), /zu-turn-kpis--mid/, '耗时行容器');
   assert.match(noStyle(render(sessionFixture())), /zu-turn-kpis--duo/, '速度行容器（v302 两列）');
   assert.match(text, /426000000/, '会话级数值（VM 桩 fmt 直出）');
-  // v302 行二数值：请求次数=17、请求轮数=628、请求会话=项目缺失显 —
+  // v534 行二数值（§2）：请求次数=17、对话轮数=628（本会话真值）、模型数=models 长度；
+  // 所属项目会话数（被替换的跨范围值）由范围说明承载，project 缺失时片段省略
   const raw2 = noStyle(render(sessionFixture()));
   assert.match(raw2, /请求次数<\/div><div class="zu-stat-v"[^>]*>17<\/div>/);
-  assert.match(raw2, /请求轮数<\/div><div class="zu-stat-v"[^>]*>628<\/div>/);
-  assert.match(raw2, /请求会话<\/div><div class="zu-stat-v"[^>]*>—</);
+  assert.match(raw2, /对话轮数<\/div><div class="zu-stat-v"[^>]*>628<\/div>/);
+  assert.match(raw2, /模型数<\/div><div class="zu-stat-v"[^>]*>1<\/div>/);
+  assert.match(raw2, /所属项目 3 个会话/, '范围说明=所属项目会话数');
 });
 
-test('v302 session tip: 11 KPI label icons aligned with turn card', () => {
+test('v534 session tip: 11 KPI label icons aligned with turn card', () => {
   const raw = render(sessionFixture());
   assert.equal((noStyle(raw).match(/zu-kpi-ico/g) || []).length, 11, '会话卡图标恰 11 枚（3+3+3+2）');
-  // 规模行：请求=纸飞机、轮数=气泡、会话=文件夹；耗时行沙漏沿用
-  assert.match(raw, /zu-kpi-ico[^]*?<\/svg>请求轮数</);
+  // 规模行（v534 §2）：请求=纸飞机、对话轮数=气泡、模型数=四格；耗时行沙漏沿用
+  assert.match(raw, /zu-kpi-ico[^]*?<\/svg>对话轮数</);
   assert.ok(raw.includes('M7.9 20A9 9 0 1 0 4 16.1L2 22Z'), '轮数气泡路径');
   assert.ok(raw.includes('m22 2-7 20-4-9-9-4Z'), '请求纸飞机路径');
-  assert.ok(raw.includes('M7.5 3h12a2 2 0 0 1 2 2v10'), '会话文件夹路径');
-  assert.ok(raw.includes('M5 22h14'), '总耗时沙漏路径');
+  assert.ok(raw.includes('M4 4h6v6H4z'), '模型数四格路径');
+  assert.ok(raw.includes('M5 22h14'), '累计请求耗时沙漏路径');
 });
 
 test('v300 session tip: cache badge on input label row (short label)', () => {
@@ -114,11 +117,11 @@ test('v300 session tip: avg output speed banded (session avg, not last turn)', (
 
 test('v300 session tip: scale row kept, models honest, timing degradation', () => {
   const tip = noStyle(render(sessionFixture()));
-  // v302：轮对话以「请求轮数」升为行二第二列独立 KPI
-  assert.match(tip, /<\/svg>请求轮数<\/div><div class="zu-stat-v"[^>]*>628<\/div>/, '请求轮数=行二独立格');
+  // v534：对话轮数（distinct turn_id）行二第二列独立 KPI
+  assert.match(tip, /<\/svg>对话轮数<\/div><div class="zu-stat-v"[^>]*>628<\/div>/, '对话轮数=行二独立格');
   assert.doesNotMatch(tip, /zu-stat-scale|轮对话/, '旧轮对话标签与规模行已删');
-  const duoIdx = tip.indexOf('请求轮数'), spIdx = tip.indexOf('>平均输出速度<');
-  assert.ok(duoIdx >= 0 && duoIdx < spIdx, '请求轮数列在平均输出速度列之前');
+  const duoIdx = tip.indexOf('对话轮数'), spIdx = tip.indexOf('>平均输出速度<');
+  assert.ok(duoIdx >= 0 && duoIdx < spIdx, '对话轮数列在平均输出速度列之前');
   assert.match(tip, /工具调用 16 次[\s\S]*?重试 1 次/, '工具调用/重试并入模型明细标题行右侧（同本轮）');
   assert.match(tip, /zu-turn-models/, '模型表在独立滚动区');
   const noModels = noStyle(render(sessionFixture({ models: [] })));

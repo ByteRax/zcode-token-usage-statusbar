@@ -53,7 +53,7 @@
 
 ## 7. 诊断（WP05）
 
-错误码：`PYTHON_NOT_FOUND` / `MANAGED_NOT_READY`（无可信证据不猜禁用）/ `MANAGED_DISABLED`（仅可信证据）/ `PYTHON_PATH_STALE` / `PYTHON_VERSION_LOW` / `SQLITE_UNAVAILABLE` / `PYTHON_SPAWN_FAILED` / `MCP_INIT_FAILED` / `PYTHON_STATE_UNKNOWN`。
+错误码：`PYTHON_NOT_FOUND` / `MANAGED_NOT_READY`（无可信证据不猜禁用）/ `MANAGED_UNVERIFIED`（稳定入口在位，但本进程不是它拉起——托管链未验证，不是找不到入口）/ `MANAGED_DISABLED`（仅可信证据）/ `PYTHON_PATH_STALE` / `PYTHON_VERSION_LOW` / `SQLITE_UNAVAILABLE` / `PYTHON_SPAWN_FAILED` / `MCP_INIT_FAILED` / `PYTHON_STATE_UNKNOWN`。
 doctor 分级：静态清单（现状）｜当前进程探针｜隔离 profile MCP 握手（明确不启动带副作用的真实 MCP）｜UNKNOWN/NOT_RUN 如实标注；只读纪律不变；不打印 PATH 全量/环境/完整用户路径。
 
 ## 8. 验收（跨 WP 汇总，细则见各 WP 与 04-TEST）

@@ -75,6 +75,7 @@ function makeSandbox() {
     ZU_OPF_FILES_SEL: '[data-testid^="x"]',
     pluginRequest: () => 'r',
     MutationObserver: class { observe() { } disconnect() { } },
+    performance: { now: () => 0 },   // 冻结 perf 时钟：heavy() 的跳拍门（v349）不吃墙钟，见 tests/test_fixture_portability.py
     requestAnimationFrame: () => 0,
     cancelAnimationFrame() { },
     setTimeout: () => 0,

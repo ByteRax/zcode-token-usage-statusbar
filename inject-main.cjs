@@ -1365,7 +1365,8 @@ function pushPluginState(wc, state) {
     hostVersion,
     relaunchSupported: true,
     /* 套餐额度消耗明细：能力标记 + 偏好真值随插件状态下发；缺标记 = 旧主进程没有 quota-detail-* 分支 */
-    quotaDetail: (typeof quotaDetailPrefs === "function" ? Object.assign({ v: 1, supported: true }, quotaDetailPrefs(), typeof quotaDetailLocateCaps === "function" ? quotaDetailLocateCaps() : { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null }) : undefined) };   // v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main），缺标记=旧主进程必然没有该动作分支
+    quotaDetail: (typeof quotaDetailPrefs === "function" ? Object.assign({ v: 1, supported: true }, quotaDetailPrefs(), typeof quotaDetailLocateCaps === "function" ? quotaDetailLocateCaps() : { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null }) : undefined),
+    usageDetail: true };   // 统计详情中心能力标记（specs/usage-detail-center.md §1.2）：与 quotaDetail 同位，缺标记=旧主进程必然没有 usage-detail- 分支；v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main）
   wc.executeJavaScript(`window.__zusagePluginUpdate && window.__zusagePluginUpdate(${JSON.stringify(payload)})`, true).catch(() => { });
 }
 /* 最近一次成功快照的原样补推（含额度合并；quota 开关语义与 handlePayload / injectOverlay 的暖推同款）。
@@ -4162,6 +4163,17 @@ const QUOTA_DETAIL_LOCAL_KEYS = ["kind", "view", "fromMs", "toMs", "q", "categor
    * 被终止的最早一条多半是已切走的旧筛选（渲染端按令牌丢弃），回 busy、界面写明原因。 */
 const QUOTA_DETAIL_LOCAL_MAX = 6;
 const quotaDetailLocalInflight = new Map();   // wc.id → Map(requestId → 在途子进程)
+/* 统计详情中心（specs/usage-detail-query.md §1.2，Issue #574 P3）：usage-detail-<view> 前缀动作的冷接线
+ * 常量——视图后缀（含 turns 历史轮次）精确白名单、scope/filters 内部键逐键校验、每窗并发上限 2。
+ * view 由渲染端放进请求体并与 action 后缀精确相等。全部走一次性只读 Python，
+ * 无配置开关（usage-detail-center.md §1.2：首版不新增配置键）；远端身份 scope 在 spawn 之前拒；不附账号 epoch。 */
+const USAGE_DETAIL_KEYS = ["view", "scope", "filters", "limit", "cursor"];   // 顶层键白名单：未知键丢弃（收窄不拒绝，与 quota-local 一致）；无 v——spawn body 不带 v
+const USAGE_DETAIL_VIEWS = ["overview", "requests", "models", "sessions", "projects", "cost", "turns", "trend", "percentiles"];   // P4 同步（A05 §4）：trend/percentiles 视图接入白名单
+const USAGE_DETAIL_SCOPES = ["turn", "session", "today", "project", "all_projects"];
+const USAGE_DETAIL_SORTS = { overview: [], requests: ["time_desc", "token_desc"], models: ["token_desc", "requests_desc"], sessions: ["token_desc", "requests_desc", "last_desc"], projects: ["token_desc", "requests_desc"], cost: ["token_desc"], turns: [], trend: ["time_desc"], percentiles: [] };   // turns 固定轮序无排序（与 Python 统一为空）；trend 仅 time_desc；percentiles 单发视图无排序；turn×trend 的 scope_unsupported 由 Python 回（A05 §4），主进程不预判
+const USAGE_DETAIL_LIMITS = [20, 50, 100];
+const USAGE_DETAIL_MAX = 2;
+const usageDetailInflight = new Map();   // wc.id → Map(requestId → 在途子进程)
 const QUOTA_DETAIL_BOOT_AT = Date.now();
 function quotaDetailLocateCaps() {
   try {
@@ -4361,6 +4373,178 @@ async function quotaDetailLocal(req, wc) {
     let ep;
     try { ep = quotaClient && typeof quotaClient.detailEpoch === "function" ? quotaClient.detailEpoch() : undefined; } catch (e) { ep = undefined; }
     finish(typeof ep === "number" ? Object.assign({}, parsed, { epoch: ep }) : parsed);
+  });
+}
+/* ---------- 统计详情中心（specs/usage-detail-query.md）：usage-detail-<view> 的唯一冷接线 ----------
+ * 与 quota-detail-local 同构：单 JSON 位置参数（无 shell）、上限 4KB（按 UTF-8 字节）、每窗并发 USAGE_DETAIL_MAX=2
+ * （超限终止最早一条并回 busy，__zuUdSuperseded 防二次回包）、20s kill timer + unref、stdout 上限 4MB、
+ * stderr 只排空、信封必须 v===1 且 ok 为布尔否则 bad_output。
+ * 合成回执的 status 归属按规格 §7（与 quota 先例「全 unavailable」刻意不同，P3-A09-F2）：
+ * timeout/too_large/spawn_failed/bad_output/busy/internal → status:"error"（UI 可重试）；
+ * remote_scope/bad_request → status:"unavailable"（bad_request 回执保持 {ok:false,status:"bad_request"} 形态）。
+ * 主进程不推导 pane 归属（窗级信任门 + 格式校验 + 远端拒，§1.2 已知边界）；不附账号 epoch
+ * （本地统计不随账号走，上方 :3866 同款论证），旧回包由渲染端会话令牌（MY_GEN+seq）拒（DEC-10/DEC-12）。
+ * 回执盖主进程规范化的 scopeKey（local:<kind>:<sid 或 directory>），渲染端不匹配即丢弃。 */
+const USAGE_DETAIL_SID_RE = /^[A-Za-z0-9_-]{1,120}$/;
+const USAGE_DETAIL_CTRL_RE = /[\u0000-\u001f\u007f]/g;
+function usageDetailCleanText(v) {   // null/undefined → ""；字符串 → 去控制字符 + 去首尾空白；其余类型 → null（调用方回 bad_request）
+  if (v == null) return "";
+  if (typeof v !== "string") return null;
+  return v.replace(USAGE_DETAIL_CTRL_RE, "").trim();
+}
+function usageDetailScopeKey(kind, sid, dir) {
+  return "local:" + kind + ":" + (sid || dir || "");
+}
+async function handleUsageDetailRequest(req, wc) {
+  const view = String(req.action).slice("usage-detail-".length);
+  /* 后缀必须精确命中视图枚举；未命中按未知动作忽略（不 spawn、不回执，与其它未知动作一致），不做前缀 / 长度式弱判定 */
+  if (USAGE_DETAIL_VIEWS.indexOf(view) < 0) return;
+  const bad = () => deliverPluginRequest(wc, req.requestId, { ok: false, status: "bad_request", reason: "bad_request" });
+  const narrow = {};
+  for (const key of USAGE_DETAIL_KEYS) if (req[key] !== undefined) narrow[key] = req[key];   // 未知顶层键丢弃（收窄不拒绝）
+  /* 视图由渲染端放进请求体，必须与 action 后缀精确相等；缺失 / 不一致 → bad_request（规格修订 v2） */
+  if (narrow.view !== view) return bad();
+  const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+  if (narrow.scope != null && !isObj(narrow.scope)) return bad();   // 字段类型错一律 bad_request（规格修订 v2）；null 等同缺席
+  if (narrow.filters != null && !isObj(narrow.filters)) return bad();
+  const scopeIn = isObj(narrow.scope) ? narrow.scope : {};
+  const filtersIn = isObj(narrow.filters) ? narrow.filters : {};
+  const kind = typeof scopeIn.kind === "string" ? scopeIn.kind : "";
+  if (USAGE_DETAIL_SCOPES.indexOf(kind) < 0) return bad();
+  const sid = usageDetailCleanText(scopeIn.sessionId);
+  if (sid === null) return bad();
+  /* 远端 fail-closed：只对 turn / session 是双层防线（这里是主进程正则层，Python 侧另有归属校验）；
+   * today / all_projects / project（sessionId 恒空）只靠渲染端 UI 态单层拦截（远端窗格不渲染入口，
+   * usage-detail-center.md §1.2），勿宣称双保险。远端身份带「:」本就过不了 SID 正则，但要回专用枚举 remote_scope（§7），不 spawn。 */
+  if (sid && REMOTE_IDENTITY_RE.test(sid)) return deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "remote_scope" });
+  if ((kind === "turn" || kind === "session") ? !USAGE_DETAIL_SID_RE.test(sid) : sid !== "") return bad();
+  const dir = usageDetailCleanText(scopeIn.directory);
+  if (dir === null) return bad();
+  if (dir ? kind !== "project" || Buffer.byteLength(dir, "utf8") > 1024 : kind === "project") return bad();
+  const pid = usageDetailCleanText(scopeIn.projectId);
+  if (pid === null) return bad();
+  if (pid && (kind !== "project" || !USAGE_DETAIL_SID_RE.test(pid))) return bad();
+  const scope = { kind };
+  if (sid) scope.sessionId = sid;
+  if (dir) scope.directory = dir;
+  if (pid) scope.projectId = pid;
+  const tem = scopeIn.turnEndedMs;
+  if (tem != null) {   // null 等同缺席；仅 turn 允许非空且必须为安全正整数，类型 / scope / 上界错一律 bad_request
+    if (kind !== "turn" || !Number.isSafeInteger(tem) || tem <= 0) return bad();
+    scope.turnEndedMs = tem;
+  }
+  const filters = {};
+  const fromMs = filtersIn.fromMs, toMs = filtersIn.toMs;
+  const badMs = (v) => v != null && (!Number.isSafeInteger(v) || v <= 0);
+  if (badMs(fromMs)) return bad();
+  if (badMs(toMs)) return bad();
+  if (fromMs != null && toMs != null && fromMs >= toMs) return bad();
+  if (fromMs != null) filters.fromMs = fromMs;
+  if (toMs != null) filters.toMs = toMs;
+  /* 跨度 ≤366 天不是主进程硬门：Python clamp 到 366 天并回 warnings:["range_clamped"]（§4.2，不报错） */
+  const q = usageDetailCleanText(filtersIn.q);
+  if (q === null || q.length > 120) return bad();
+  if (q) filters.q = q;
+  const model = usageDetailCleanText(filtersIn.model);
+  if (model === null || model.length > 120) return bad();
+  if (model) filters.model = model;
+  const sort = filtersIn.sort;
+  if (sort != null && sort !== "") {
+    if (typeof sort !== "string" || USAGE_DETAIL_SORTS[view].indexOf(sort) < 0) return bad();
+    filters.sort = sort;
+  }
+  const payload = { view, scope, filters };   // spawn body 按顶层白名单窄化：不带 v / action / requestId
+  if (narrow.limit != null) {
+    if (USAGE_DETAIL_LIMITS.indexOf(narrow.limit) < 0) return bad();
+    payload.limit = narrow.limit;
+  }
+  if (narrow.cursor != null) {   // 游标 {tv,key,f,endMs,turnId} 由 Python 解析，主进程只查类型与长度（§4.3）；null/undefined/"" 归一为缺席，非字符串（含 false/0）一律 bad_request
+    if (typeof narrow.cursor !== "string" || narrow.cursor.length > 256) return bad();
+    if (narrow.cursor) payload.cursor = narrow.cursor;
+  }
+  let arg = "";
+  try { arg = JSON.stringify(payload); } catch (e) { arg = ""; }
+  if (!arg || Buffer.byteLength(arg, "utf8") > 4096) return deliverPluginRequest(wc, req.requestId, { ok: false, status: "bad_request", reason: "bad_request" });   // 上限 4KB 按 UTF-8 字节计（规格 §1.2；A09-F1：arg.length 是 UTF-16 码元数，多字节目录可字符数≤4096 而字节超限）
+  return usageDetailLocal(req, wc, arg, usageDetailScopeKey(kind, sid, dir));
+}
+async function usageDetailLocal(req, wc, arg, scopeKey) {
+  if (!arg || Buffer.byteLength(arg, "utf8") > 4096) return deliverPluginRequest(wc, req.requestId, { ok: false, status: "bad_request", reason: "bad_request" });   // 上限 4KB 按 UTF-8 字节（同上；handler 全字段字节帽合计 <2.8KB，此检查只在直调兜底路径可达，属纵深防御）
+  let inflight = usageDetailInflight.get(wc.id);
+  if (!inflight) { inflight = new Map(); usageDetailInflight.set(wc.id, inflight); }
+  while (inflight.size >= USAGE_DETAIL_MAX) {   // 到上限：终止最早的一条，同步清 20s kill 定时器并如实回 busy（不留永久加载）；busy 是可重试错误 → status:"error"（§7，与 quota 先例「全 unavailable」刻意不同）
+    const oldestId = inflight.keys().next().value, oldest = inflight.get(oldestId);
+    inflight.delete(oldestId);
+    oldest.__zuUdSuperseded = true;
+    if (typeof oldest.__zuUdAbandon === "function") oldest.__zuUdAbandon(true);
+    try { oldest.kill(); } catch (e) { }
+    deliverPluginRequest(wc, oldestId, { ok: false, status: "error", reason: "busy" });
+  }
+  const key = req.requestId;
+  /* requestId 重复（渲染端 seq 恒增、同窗唯一，正常不可达）：按「最新取代」处理——先挤杀旧条目（kill + 置位 +
+   * 同步清 20s kill 定时器 + 只回一次 busy）再登记新进程，避免 set 覆盖让旧子进程脱离监管、kill 兜底对同 id 多投回包（A09-F6）。
+   * 渲染端回调按 id 一次性消费：旧 busy 先到消费回调，随后同 id 的真实结果被静默丢弃，无二次回调面。 */
+  if (inflight.has(key)) {
+    const stale = inflight.get(key);
+    inflight.delete(key);
+    stale.__zuUdSuperseded = true;
+    if (typeof stale.__zuUdAbandon === "function") stale.__zuUdAbandon(true);
+    try { stale.kill(); } catch (e) { }
+    deliverPluginRequest(wc, key, { ok: false, status: "error", reason: "busy" });
+  }
+  let py;
+  const pa = pythonArgv();
+  try { py = spawn(pa.exe, pa.pre.concat(["-B", ZUSAGE, "usage-detail", arg]), { windowsHide: true }); }
+  catch (e) {
+    if (!inflight.size) usageDetailInflight.delete(wc.id);
+    return deliverPluginRequest(wc, key, { ok: false, status: "error", reason: "spawn_failed" });
+  }
+  inflight.set(key, py);
+  let finished = false;
+  const chunks = []; let size = 0;
+  const release = () => {   // 只摘自己那一项；窗内没有在途了再把窗摘掉
+    if (inflight.get(key) === py) inflight.delete(key);
+    if (!inflight.size && usageDetailInflight.get(wc.id) === inflight) usageDetailInflight.delete(wc.id);
+  };
+  const finish = (result) => {
+    if (finished) return;
+    if (py.__zuUdSuperseded) return abandon();   // 已被终止的那条不回第二次：超限终止时已回过 busy，窗口销毁时不回
+    finished = true;
+    clearTimeout(killTimer);
+    release();
+    deliverPluginRequest(wc, key, result);
+  };
+  const abandon = (keepBucket) => {   // 只收尾不回包：窗口已销毁；或因超限/同 id 被终止（终止时已经回过 busy）；keepBucket 保留当前窗桶供新进程复用
+    if (finished) return;
+    finished = true;
+    clearTimeout(killTimer);
+    if (keepBucket) {
+      if (inflight.get(key) === py) inflight.delete(key);
+    } else {
+      release();
+    }
+  };
+  const killTimer = setTimeout(() => { try { py.kill(); } catch (e) { } finish({ ok: false, status: "error", reason: "timeout" }); }, 20000);
+  if (killTimer && typeof killTimer.unref === "function") killTimer.unref();
+  py.__zuUdAbandon = abandon;
+  py.stdout.on("data", (d) => { size += d.length; if (size <= 4 * 1024 * 1024) chunks.push(d); });
+  py.stderr.on("data", () => { });   // 只排空：诊断信息不进回包
+  py.on("error", () => finish({ ok: false, status: "error", reason: "spawn_failed" }));
+  py.on("close", (code) => {
+    if (py.__zuUdSuperseded || (typeof wc.isDestroyed === "function" && wc.isDestroyed())) return abandon();
+    if (size > 4 * 1024 * 1024) return finish({ ok: false, status: "error", reason: "too_large" });
+    let parsed = null;
+    try {
+      const text = Buffer.concat(chunks).toString("utf8");
+      const nl = text.indexOf("\n");
+      parsed = JSON.parse(nl >= 0 ? text.slice(0, nl) : text);
+    } catch (e) { parsed = null; }
+    if (code !== 0 || !parsed || typeof parsed !== "object" || parsed.v !== 1 || typeof parsed.ok !== "boolean") {
+      return finish({ ok: false, status: "error", reason: "bad_output" });
+    }
+    /* requestId / scopeKey 由主进程回显（Python 不感知二者）；无 epoch 键——本地统计不随账号走 */
+    parsed.requestId = key;
+    parsed.scopeKey = scopeKey;
+    finish(parsed);
   });
 }
 /* 移动端推送开关：锁内只合并 enabled；关闭时撤销代际、回收中继查询，不干预宿主远控。 */
@@ -5007,6 +5191,8 @@ async function pollPluginRequests() {
           handleResmonRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, error: "resmon action failed" }));
         } else if (req && typeof req.action === "string" && req.action.indexOf("quota-detail-") === 0 && typeof req.requestId === "string") {   // 套餐额度消耗明细（冷接线）：固定前缀，子动作在 handleQuotaDetailRequest 内逐个校验
           handleQuotaDetailRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "internal" }));
+        } else if (req && typeof req.action === "string" && req.action.indexOf("usage-detail-") === 0 && typeof req.requestId === "string") {   // 统计详情中心（Issue #574 P3 冷接线）：固定前缀，九视图子动作在 handleUsageDetailRequest 内逐个校验
+          handleUsageDetailRequest(req, wc).catch(() => deliverPluginRequest(wc, req.requestId, { ok: false, status: "error", reason: "internal" }));
         } else if (req && req.action === "open-ext-view") {   // Phase 1：弹层/设置快捷按钮唤起扩展视图
           const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : "";
           if (!viewId) {
@@ -5188,6 +5374,14 @@ const hook = (wc) => {
         for (const qdChild of qdInflight.values()) { qdChild.__zuQdSuperseded = true; try { qdChild.kill(); } catch (e) { } }
         qdInflight.clear();
         quotaDetailLocalInflight.delete(wc.id);
+      }
+    }
+    if (typeof usageDetailInflight !== "undefined") {   // 统计详情（Issue #574）：本窗全部在途的只读查询随窗终止并同步清 20s 定时器，同上
+      const udInflight = usageDetailInflight.get(wc.id);
+      if (udInflight) {
+        for (const udChild of udInflight.values()) { udChild.__zuUdSuperseded = true; if (typeof udChild.__zuUdAbandon === "function") udChild.__zuUdAbandon(); try { udChild.kill(); } catch (e) { } }
+        udInflight.clear();
+        usageDetailInflight.delete(wc.id);
       }
     }
     sysmonConfigs.delete(wc.id);

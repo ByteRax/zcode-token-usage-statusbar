@@ -97,11 +97,11 @@ var ZU_TOKENS = {
 /* 插件自有根节点清单（纯数据）：Token 只定义在这些根上，后代继承；不写 :root、html、body 与宿主类。
  * 覆盖：状态条根；设置面板与 body 级浮层（与 06 分片 no-drag 联合规则同集合）；全部 tooltip 根
  * （01 分片的 tip 家族、06 分片的 zusage-tip-root、01 分片的 zu-sv-portal、05-resmon-tooltip 的 zu-rc-tip）；
- * 资源中心根；挂在宿主 DOM 里的 chip、气泡与增强元素；账号管家顶栏胶囊与轻面板（v533，类选择器登记，自身带 no-drag 声明）。
+ * 资源中心根；挂在宿主 DOM 里的 chip、气泡与增强元素；账号管家顶栏胶囊与轻面板（v536，类选择器登记，自身带 no-drag 声明）。
  * 新增 body 级浮层根时与 no-drag 规则、启动自清三处同步。 */
 var ZU_UI_ROOTS = [
   ".zusage-root",
-  ".zusage-panel", ".zu-settings", ".zu-more-panel", ".zu-mp-ov", ".zu-mp-host", ".zu-compact-dlg", ".zu-rot-pk-dlg", ".zu-qd-dlg", ".zusage-exc", ".zu-pico-ov",
+  ".zusage-panel", ".zu-settings", ".zu-more-panel", ".zu-mp-ov", ".zu-mp-host", ".zu-compact-dlg", ".zu-rot-pk-dlg", ".zu-qd-dlg", ".zu-ud-dlg", ".zusage-exc", ".zu-pico-ov",
   ".tip", ".zusage-tip-root", ".zu-sv-portal", ".zu-rc-tip",
   ".zu-rc-root", ".zu-rc-menu",
   ".zu-quota", ".zu-git", ".zu-tsb", ".zu-ctxrst", ".zu-enhance", ".zu-ctxpct", ".zu-sysm",
@@ -198,7 +198,8 @@ var ZU_ICONS = {
   eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
-  search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>'
+  search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
+  detail: '<circle cx="11" cy="11" r="7"/><path d="M8.5 9.5h5M8.5 12.5h3.5"/><path d="m16.5 16.5 4 4"/>'
 };
 function zuIconBody(name) {
   return ZU_ICONS[name] || ZU_ICONS.dot;

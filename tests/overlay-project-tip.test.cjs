@@ -95,6 +95,7 @@ function harness({ costLS = null, kmbLS = null, lang = 'zh' } = {}) {
     setInterval: (fn, ms) => { timers.set(++id, { fn, ms, interval: true }); return id; },
     clearInterval: n => timers.delete(n),
     /* rAF 走 0ms 定时器（boot() 可冲）：实例 spawn/heavy 对账挂 rAF，条不挂载 tooltip 就不会产生 */
+    performance: { now: () => 0 },   // 冻结 perf 时钟：heavy() 的跳拍门（v349）不吃墙钟，见 tests/test_fixture_portability.py
     requestAnimationFrame: fn => { timers.set(++id, { fn, ms: 0, interval: false }); return id; },
     cancelAnimationFrame: n => { timers.delete(n); frames.delete(n); },
     MutationObserver: class {
@@ -269,11 +270,12 @@ test('费用语义：0 有效、缺失显 —、开关关收 KPI 格与表格费
   const html = h.drawProjectTip();
   console.error('YENCODE:', [...html].filter(c => c === '¥' || c === '￥').map(c => c.codePointAt(0).toString(16)).join(','));
   assert.ok(html.indexOf('priced') >= 0, 'TBODY: ' + (html.split('data-zu-pj-rows>')[1] || 'NONE').slice(0, 400));
-  assert.match(html, /<td class="zu-c-name zu-pj-mname zu-model-fit" title="unpriced">unpriced<\/td><td class="zu-c-tok" data-l="Token 用量">50<\/td><td class="zu-c-req" data-l="请求次数">2<\/td><td class="zu-c-spd">\u2014<\/td><td class="zu-c-cost" data-l="费用">\u2014<\/td>/);
+  // v534 §5：Token 格可带占比薄条（占比分母=卡总量；门控不成立时不渲染）
+  assert.match(html, /<td class="zu-c-name zu-pj-mname zu-model-fit" title="unpriced">unpriced<\/td><td class="zu-c-tok" data-l="Token 用量">50(?:<div class="zu-tok-bar"[^>]*><\/div>)?<\/td><td class="zu-c-req" data-l="请求次数">2<\/td><td class="zu-c-spd">\u2014<\/td><td class="zu-c-cost" data-l="费用">\u2014<\/td>/);
   const h2 = harness({ kmbLS: '1' }); setup(h2);
   withProjectModels(h2, [{ model: 'k', requests: 12345, total: 1234567, cost_usd: 1 }]);
   const html2 = h2.drawProjectTip();
-  assert.match(html2, /<td class="zu-c-tok" data-l="Token 用量">1.23M<\/td>/);        // token 走强制 K/M/B
+  assert.match(html2, /<td class="zu-c-tok" data-l="Token 用量">1.23M(?:<div class="zu-tok-bar"[^>]*><\/div>)?<\/td>/);        // token 走强制 K/M/B
   assert.match(html2, /<td class="zu-c-req" data-l="请求次数">1.23万<\/td>/);        // 次数不受 forceKmb 影响（保持万/亿口径）
   const h3 = harness({ costLS: '0' }); setup(h3);
   withProjectModels(h3, [{ model: 'k', requests: 1, total: 10, cost_usd: 1 }]);
@@ -657,7 +659,8 @@ test('v331 截断提示：projects_total 为截断前真实项目数', () => {
   withAllProjects(h, allProjectsFixture({ projects, projects_truncated: true, projects_total: 57 }));
   clickTab(h, 'all');
   const bare = h.tipRoot().firstChild.innerHTML.replace(/<style>[\s\S]*?<\/style>/g, '');
-  assert.match(bare, /已截断，共 57 项/, '提示用截断前总数而非列表长度');
+  // v534 §5：截断注记改为排序范围说明（N=已加载列表长度、M=截断前真实总数）
+  assert.match(bare, /已加载前 8 项（共 57 项）/, '提示含已加载项数与截断前总数');
   assert.match(bare, /data-zu-pj-projects/);
 });
 

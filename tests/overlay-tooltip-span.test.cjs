@@ -168,8 +168,8 @@ test('v246 turn/today cards lead with total tokens and the tools table dims sub-
   assert.match(strip(turn), /总用量\s*752/, '本轮首格=总用量（回退「请求次数」即红）');
   // v299.1：文案再精简为「缓存 N%」内联在输入值右侧，今日卡维持「缓存命中率」不变
   assert.match(turn, /缓存\s*83%/, '本轮输入标签行右侧=命中率（v299.1 无空格间距由 margin 提供）');
-  // v302：请求次数回归为行二 KPI 首格（用户规格：请求次数|请求轮数|请求会话）
-  assert.match(strip(turn), /请求次数2请求轮数/);
+  // v534 §2：请求次数仍为行二首格（请求次数|本轮模型数|工具调用）
+  assert.match(strip(turn), /请求次数2本轮模型数/);
   const today = render(data).find(tip => tip.includes('class="zu-stat-tip zu-stat-tip--today"'));
   assert.match(strip(today), /总用量\s*900/, '今日首格=总用量');
   assert.match(today, /缓存命中率 75%/, '今日命中率=输入格 dsub 副行（v301 三行 KPI 同本轮形态）');

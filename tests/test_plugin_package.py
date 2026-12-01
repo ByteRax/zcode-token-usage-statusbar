@@ -123,10 +123,12 @@ class PluginPackageTests(unittest.TestCase):
         # v514 套餐额度消耗明细增至 41（05-quota-detail-core / 05-quota-detail-dialog，specs/quota-usage-details.md）
         # v521 会话上下文批增至 43（05-enhance-context-{collect,core}，specs/prompt-enhance.md「会话上下文」）
         # 平滑打字光标增至 44（05-z-smooth-caret.js，specs/smooth-caret.md）
-        # 46 = 45 + 05-pixel-mascot.js（specs/pixel-mascot.md）；建议下一条提示词增至 46
-        # 账号管家含在合并后的 48 内（05-account-hub-capsule 顶栏胶囊、09-account-hub-settings ⚙ 数据与统计分区）
-        self.assertEqual(len(parts), 48)
-
+        # 46 = 45 + 05-pixel-mascot.js（specs/pixel-mascot.md）
+        # 47 = 46 + 05-usage-detail-core.js（specs/usage-detail-query.md §1.2，Issue #574 P3）
+        # 48 = 47 + 05-usage-detail-dialog.js（统计详情中心纯逻辑层与弹框门面，specs/usage-detail-center.md）
+        # 49 = 48 + 05-usage-detail-export.js（统计详情导出纯逻辑，specs/usage-detail-export-density.md，Issue #574 P4.4）
+        # 51 = 49 + 账号管家两个分片（05-account-hub-capsule 顶栏胶囊、09-account-hub-settings ⚙ 数据与统计分区，specs/account-hub.md）
+        self.assertEqual(len(parts), 51)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

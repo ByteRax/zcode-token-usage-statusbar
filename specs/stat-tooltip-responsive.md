@@ -1,6 +1,6 @@
 # 统计 Tooltip 响应式布局
 
-适用：本轮、会话累计、今日合计、项目累计四类统计卡（`src/overlay/07-instance-render-and-tips.js` 的 `statCompactStyle`/`statModelsTable`/`buildProjectTipHTML`、`06-instance-dom-and-styles.js` 共享统计卡规则、`08-instance-bridge-and-subrate.js` 的 `positionTip`）。工具调用卡共用 `statCompactStyle` 骨架但**不在本规格范围内**：宽度与排版保持现状（450px 跟随视口收缩），共享模式规则的作用域选择器必须把它排除。大字号/长文本防护契约见 [stat-tooltip-large-text.md](stat-tooltip-large-text.md)（继续生效，本规格不放宽任何一条）。
+适用：本轮、会话累计、今日合计、项目累计四类统计卡（`src/overlay/07-instance-render-and-tips.js` 的 `statCompactStyle`/`statModelsTable`/`buildProjectTipHTML`、`06-instance-dom-and-styles.js` 共享统计卡规则、`08-instance-bridge-and-subrate.js` 的 `positionTip`）。工具调用卡共用 `statCompactStyle` 骨架但**不在本规格范围内**：宽度与排版保持现状（450px 跟随视口收缩），共享模式规则的作用域选择器必须把它排除。大字号/长文本防护契约见 [stat-tooltip-large-text.md](stat-tooltip-large-text.md)（继续生效，本规格不放宽任何一条）；分组、字号阶梯、缓存命中率文字与明细表样式见 [stat-tooltip-visual-hierarchy.md](stat-tooltip-visual-hierarchy.md)；规模行差异化、构成条、表头排序与费用说明见 [stat-kpi-differentiation.md](stat-kpi-differentiation.md)。
 
 ## 1. 宽度体系
 
@@ -34,7 +34,7 @@
   - narrow（360–439）：行一（总用量/输入/输出）改「总用量整行 + 输入/输出双列」；行二（请求次数/轮数/会话）与行三（耗时）维持三列（数值短）；行四（速度/费用）维持双列。次级说明（缓存命中率/含思考）保持数字下方副行形态。
   - tiny（<360）：所有 KPI 行退为两列网格，总用量恒整行（`grid-column:1/-1`）；单格行（`--duo` only-child、`--trio`）继续占满整行不留空档。
 - 数值完整性：`.zu-stat-v` 保留 nowrap+ellipsis 防压列，但 statKpi 值节点补 `title`（完整值），任何模式下完整值悬停可达；「费用、Token、时间必须可查看完整值」由分桶缩字+降列加宽+title 三层承接，**不得出现静默截断且无兜底的形态**。
-- 字号标尺不动：全部沿用 `calc(var(--ui-font-size,14px) ± N)` 与既有分桶，不因窄屏整体缩小字体（PRD 禁止项）。
+- 字号阶梯与分组视觉以 [stat-tooltip-visual-hierarchy.md](stat-tooltip-visual-hierarchy.md) 为准（v533 起，替换原「字号标尺不动」条）：写法仍是 `calc(var(--ui-font-size,14px) ± N)`，窄屏不整体缩小字体（PRD 禁止项），档位切换只改布局不改阶梯。
 
 ## 5. 模型明细三模式（`statModelsTable` 家族 + 项目卡模型表）
 
@@ -44,7 +44,7 @@
   - **tiny**：表格 `display:block` 卡片化——每模型一张小卡（名称行；Token/请求行；速度/费用副行），字段名由 `td` 的 `data-l` 属性经 `::before` 呈现；卡片间以低对比分隔线区分，不新增边框底色层。
   - 项目累计卡「全部项目 → 项目明细」表同规则（隐藏选择器按卡根后代写，一并命中）：项目行首列副行只承载费用（`¥Y`，无速度）。v445 补齐——此前项目行漏副行，narrow/tiny 下费用随列一起消失。
 - 模型名截断链不变：首列帽 + ellipsis + `fitModelNames` 缩字（≥10px）+ `title` 全名。
-- 排序行为不退化：恒按 Token 用量降序（上游已排序 + 渲染端对副本防御性重排），表头「Token 用量 ↓」标注持续承载排序语义；本规格不新增交互排序（现状无此功能，不臆造）。
+- 排序：默认 Token 降序（上游已排序 + 渲染端对副本防御性重排，不改快照原数组）；表头交互排序（`aria-sort`、缺失置末、按范围键隔离）自 v534 起见 [stat-kpi-differentiation.md](stat-kpi-differentiation.md) §5，四档模式的列结构规则不变。
 - 展开/收起（项目卡 `projTipApplyModels`、前 6 默认）与空态（整块不渲染）契约不变；局部更新路径在模式类存在时行为不变（只替换 tbody innerHTML，模式在下一帧 `positionTip` 刷新）。
 - 单模型场景：明细仅一行时表格自然矮、无「查看全部」按钮、无多余空白（现状行为，模式规则不得引入最小高度）。
 
@@ -56,8 +56,8 @@
 
 ## 7. 明确不变项
 
-- 统计口径零改动：总用量=输入+输出（含缓存/思考不再相加）、命中率分子分母、`请求会话=所属项目累计会话数`（v302 用户规格，大于当前会话范围是有意聚合）。
-- 视觉零重构：实色深灰背景、`--color-*` 语义变量、绿色 `#4ade80` 强调、圆角/阴影/边框、TPS 档色全部沿用；不引入玻璃拟态、渐变背景、Emoji。
+- 统计口径零改动：总用量=输入+输出（含缓存/思考不再相加）、命中率分子分母。本轮与累计卡的规模行自 v534 起按范围差异化（[stat-kpi-differentiation.md](stat-kpi-differentiation.md) §2）；v302 的跨范围值（所属会话轮数、所属项目会话数）改由卡内范围说明行承载，取值口径不变。
+- 视觉：语义分组、字号阶梯、缓存命中率文字与明细表样式以 [stat-tooltip-visual-hierarchy.md](stat-tooltip-visual-hierarchy.md) 为准（v533 起替换原「视觉零重构」条，对应 Issue #574）；底色与边框经 `--color-*` 语义变量，TPS 档色沿用；不引入玻璃拟态、渐变背景、Emoji。
 - DPI：全程 CSS 像素（rect + innerWidth/innerHeight），不引入 devicePixelRatio 换算；`zoom` 仍限速度卡路径。
 - 定位：居中锚定 + 8px 边界钳制 + keepTop + 项目卡 grow-up 全部保持；靠近右缘时既有 clamp 已等效「向左收」，不另造翻转逻辑。
 - 交互：pointerdown 先行（Tab/展开）、Escape 分层、fxTip 保活、伪 mouseleave 甄别、悬停中不重画（速度卡除外）全部不动。

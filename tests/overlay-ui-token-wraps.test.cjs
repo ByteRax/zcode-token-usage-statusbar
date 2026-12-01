@@ -205,6 +205,7 @@ const GOLD_FORMS = {
   ],
   'c-success': [
     'var(--color-success,#40bd83)',
+    'var(--color-success,#4ade80)',
     'var(--color-success,inherit)',
   ],
   'c-surface': [
@@ -254,6 +255,7 @@ const GOLD_FORMS = {
   ],
   'c-text': [
     'var(--color-foreground,#0a0a0a)',
+    'var(--color-foreground,#f8f8f8)',
     'var(--color-foreground,#171717)',
     'var(--color-foreground,#1c212b)',
     'var(--color-foreground,#c6cdd9)',
@@ -299,6 +301,7 @@ const GOLD_FORMS = {
     'var(--color-tooltip,#f7f7f7)',
   ],
   'c-tooltip-tag-text': [
+    'var(--color-tooltip-tag-foreground,#adadad)',   // 统计详情弹框（05-usage-detail-dialog，Issue #574 F-4）：次级文字改用宿主 tooltip 标签色（深 #adadad / 浅 #5c5c5c，对比度 ≥5.6），替换 60% alpha 的 foreground-subtle
     'var(--color-tooltip-tag-foreground,#8a8f98)',
     'var(--color-tooltip-tag-foreground,#8b8b8b)',
     'var(--color-tooltip-tag-foreground,#a0a0a0)',
