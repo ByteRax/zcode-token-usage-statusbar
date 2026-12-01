@@ -5,6 +5,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const vm = require("vm");
 const { EventEmitter } = require("events");
@@ -34,14 +35,14 @@ function fakeChild() {
   return child;
 }
 
-function runHandlers({ quotaClient, cfg, spawnImpl, updateConfig, wc, manualTimers } = {}) {
+function runHandlers({ quotaClient, cfg, spawnImpl, updateConfig, wc, manualTimers, here } = {}) {
   const deliveries = [], spawns = [], patches = [], timers = [], targets = [];
   let broadcasts = 0;
   const spawned = [];
   const sandbox = {
-    Buffer, Map, JSON, Object, String, Math, Promise,
+    Buffer, Map, JSON, Object, String, Math, Promise, fs, path, process,
     setTimeout: manualTimers ? (fn, ms) => { timers.push({ fn, ms }); return timers.length; } : setTimeout,
-    clearTimeout: () => {},
+    clearTimeout,
     LOG: () => {},
     deliverPluginRequest: (w, requestId, result) => { targets.push([w && w.id, requestId]); deliveries.push({ requestId, result: { ...result } }); return Promise.resolve(true); },
     broadcastPluginState: () => { broadcasts += 1; },
@@ -49,7 +50,7 @@ function runHandlers({ quotaClient, cfg, spawnImpl, updateConfig, wc, manualTime
     spawn: (py, args, opts) => { const c = spawnImpl ? spawnImpl() : fakeChild(); spawns.push({ py, args, opts, child: c }); spawned.push(c); return c; },
     readCfgCached: () => Object.assign({ python_path: "py-fixture" }, cfg || {}),
     cfgCache: {},
-    HERE: "/fixture-runtime", ZUSAGE: "/fixture-runtime/zusage.py",
+    HERE: here || "/fixture-runtime", ZUSAGE: "/fixture-runtime/zusage.py",
     require: (name) => {
       assert.equal(name, "./plugin-updater.cjs");
       return { updateConfig: async (dir, patch) => { patches.push({ dir, patch: { ...patch } }); if (updateConfig) await updateConfig(); } };
@@ -279,6 +280,7 @@ test("pushPluginState carries the quotaDetail capability flag + prefs (renderer 
     wc: { isDestroyed: () => false, executeJavaScript: (js) => { pushed.push(js); return Promise.resolve(); } },
     isMainWindowState: () => true, isLocalHostPage: () => true,
     readCfgCached: () => ({}), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
+    suggestEnabled: () => true,
     insightsEntryEnabled: () => true,   // 上游 PR #545 起该推送还读这个开关；沙箱要补桩（同 inject-relaunch.test.cjs）
     enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: "default", keyConfigured: false }),
     enhanceContextView: () => ({ capability: 0, readable: true, enabled: false, turns: 3, maxChars: 12000, allowFallback: false, revision: "0000000000000000", grantCount: 0 }),   // 上游 PR #562（issue #553）起该推送还读会话上下文视图；沙箱要补桩（同 inject-relaunch.test.cjs）
@@ -286,13 +288,14 @@ test("pushPluginState carries the quotaDetail capability flag + prefs (renderer 
     quotaDetailPrefs: () => ({ tool: true, mcp: false, local: true, compare: true, snapshot: false, retentionDays: 90 }),
   });
   const payload = JSON.parse(pushed[0].slice(pushed[0].indexOf("(") + 1, -1));
-  assert.deepEqual(plain(payload.quotaDetail), { v: 1, supported: true, tool: true, mcp: false, local: true, compare: true, snapshot: false, retentionDays: 90 });
+  assert.deepEqual(plain(payload.quotaDetail), { v: 1, supported: true, tool: true, mcp: false, local: true, compare: true, snapshot: false, retentionDays: 90, locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null });
   /* 沙箱里没有 quotaDetailPrefs（旧切片）：不抛、不带该键 = 渲染端按「旧主进程」处理 */
   const pushed2 = [];
   vm.runInNewContext(psSlice + "\npushPluginState(wc, {});", {
     wc: { isDestroyed: () => false, executeJavaScript: (js) => { pushed2.push(js); return Promise.resolve(); } },
     isMainWindowState: () => true, isLocalHostPage: () => true,
     readCfgCached: () => ({}), quotaEnabled: () => true, resetBadgeEnabled: () => true, enhanceEnabled: () => true,
+    suggestEnabled: () => true,
     insightsEntryEnabled: () => true,   // 上游 PR #545 起该推送还读这个开关；沙箱要补桩（同 inject-relaunch.test.cjs）
     enhanceProviderView: () => ({ available: false, version: 1, revision: 0, mode: "default", keyConfigured: false }),
     enhanceContextView: () => ({ capability: 0, readable: true, enabled: false, turns: 3, maxChars: 12000, allowFallback: false, revision: "0000000000000000", grantCount: 0 }),   // 上游 PR #562（issue #553）起该推送还读会话上下文视图；沙箱要补桩（同 inject-relaunch.test.cjs）
@@ -363,4 +366,53 @@ test("local action: a destroyed window neither gets a reply nor keeps its in-fli
   const hook = SOURCE.slice(SOURCE.indexOf('wc.on("destroyed", () => {'), SOURCE.indexOf('wc.on("did-start-navigation"'));
   assert.ok(hook.indexOf("quotaDetailLocalInflight.get(wc.id)") >= 0 && hook.indexOf("for (const qdChild of qdInflight.values())") >= 0
     && hook.indexOf("qdChild.kill()") >= 0 && hook.indexOf("quotaDetailLocalInflight.delete(wc.id)") >= 0, "销毁钩子终止并清空本窗全部在途查询");
+});
+
+test("locate action: checks ext-status.json, validates sessionId, writes ext-open-request.json and reads ext-open-ack.json", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-qd-locate-"));
+  try {
+    const env = runHandlers({
+      here: dir,
+      quotaClient: {
+        async detailRequest(req) {
+          if (req.action === "quota-detail-caps") return { ok: true, v: 1, caps: { locate: false, locateReason: "no_verified_navigation" } };
+          return { ok: false };
+        },
+      },
+    });
+    // 1. 无 ext-status.json → unavailable
+    await env.call({ action: "quota-detail-locate", requestId: "loc-1", sessionId: "sess_abc" });
+    assert.deepEqual(plain(env.deliveries.pop()), { requestId: "loc-1", result: { ok: false, status: "unavailable", reason: "extension_unavailable" } });
+    // 2. 写入 ext-status.json → caps.locate 变为 true
+    fs.writeFileSync(path.join(dir, "ext-status.json"), JSON.stringify({ v: 1, openSession: true, ts: Date.now() }));
+    await env.call({ action: "quota-detail-caps", requestId: "caps-1" });
+    const capsRes = plain(env.deliveries.pop());
+    assert.equal(capsRes.result.caps.locate, true);
+    assert.equal(capsRes.result.caps.locateReason, null);
+    // 3. 非法 sessionId → bad_request
+    await env.call({ action: "quota-detail-locate", requestId: "loc-2", sessionId: "bad_id" });
+    assert.deepEqual(plain(env.deliveries.pop()), { requestId: "loc-2", result: { ok: false, status: "bad_request", reason: "invalid_session_id" } });
+    // 4. 合法 sessionId → 写 ext-open-request.json，并等 ext-open-ack.json 回执
+    const p = env.call({ action: "quota-detail-locate", requestId: "loc-3", sessionId: "sess_real_1" });
+    await new Promise((r) => setTimeout(r, 20));
+    const reqJson = JSON.parse(fs.readFileSync(path.join(dir, "ext-open-request.json"), "utf8"));
+    assert.equal(reqJson.viewId, "session");
+    assert.equal(reqJson.sessionId, "sess_real_1");
+    fs.writeFileSync(path.join(dir, "ext-open-ack.json"), JSON.stringify({ id: reqJson.id, ok: true, ts: Date.now() }));
+    await p;
+    assert.deepEqual(plain(env.deliveries.pop()), { requestId: "loc-3", result: { ok: true, sessionId: "sess_real_1" } });
+    // 5. quota-detail-grant: 缺 grantRequest 时返回 grant_unsupported；开启后写 viewId=grant 并等待 ack
+    await env.call({ action: "quota-detail-grant", requestId: "g-1" });
+    assert.deepEqual(plain(env.deliveries.pop()), { requestId: "g-1", result: { ok: false, status: "unavailable", reason: "grant_unsupported" } });
+    fs.writeFileSync(path.join(dir, "ext-status.json"), JSON.stringify({ v: 1, openSession: true, grantRequest: true, sessionsGranted: false, ts: Date.now() }));
+    const pg = env.call({ action: "quota-detail-grant", requestId: "g-2" });
+    await new Promise((r) => setTimeout(r, 20));
+    const gReq = JSON.parse(fs.readFileSync(path.join(dir, "ext-open-request.json"), "utf8"));
+    assert.equal(gReq.viewId, "grant");
+    fs.writeFileSync(path.join(dir, "ext-open-ack.json"), JSON.stringify({ id: gReq.id, ok: true, granted: true, ts: Date.now() }));
+    await pg;
+    assert.deepEqual(plain(env.deliveries.pop()), { requestId: "g-2", result: { ok: true, granted: true } });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -1025,6 +1025,31 @@ test('v379 footer restart button sits left of the scroll hint with localized cop
   vm.runInNewContext('buildPanel();', context);
   assert.match(context.panel.innerHTML, /class="zu-settings-relaunch" data-update="relaunch">Restart ZCode<\/button>/);
 });
+test('v523 credit links open through the zcode bridge and reject non-https URLs', () => {
+  const clickSource = extract('    panel.addEventListener("click",', '    gear.addEventListener("click"');
+  let handler;
+  const opened = [], bridged = [], prevented = [];
+  const context = {
+    panel: {
+      addEventListener: (_, fn) => { handler = fn; },
+      classList: { remove: () => {} },
+      querySelector: () => ({ scrollTop: 0 }),
+    },
+    window: { open: (...args) => { opened.push(args); }, zcode: { openExternal: url => { bridged.push(url); } } },
+    syncSettingsScroll: () => {},
+    pluginRequest: () => {},
+  };
+  vm.runInNewContext(clickSource, context);
+  const link = href => ({ closest: sel => sel === '[data-zu-credit]' ? { getAttribute: () => href } : null });
+  const fire = href => handler({ target: link(href), preventDefault: () => prevented.push(true) });
+  fire('https://github.com/RMvdesi/obsidian-prism');
+  assert.deepEqual(bridged, ['https://github.com/RMvdesi/obsidian-prism']);
+  assert.deepEqual(opened, []);
+  assert.equal(prevented.length, 1, '阻止裸 a 跳转被内置浏览器接管');
+  fire('javascript:alert(1)');   // 双重校验：渲染时与点击时都只认 https
+  assert.equal(bridged.length, 1, '非 https 链接不发出');
+  assert.equal(opened.length, 0, '非 https 链接也不 fallback');
+});
 test('footer feedback click prefers the zcode openExternal bridge over window.open', () => {
   const clickSource = extract('    panel.addEventListener("click",', '    gear.addEventListener("click"');
   let handler;
@@ -2852,6 +2877,7 @@ test('面板上层 body 级弹框内按下不联动关面板（词包查看遮�
     panel: { classList: { contains: () => true }, contains: () => false },
     bar: { contains: () => false },
     previousPanelFocus: null,
+    qdGrantBusy: false,   // 并行额度明细线在 09 分片引用；本切片不测授权态，给常量桩保持外点关闭语义
     subPopOpen: () => false,
     subPopClose: () => {},
     closeSettings: why => closed.push(why),

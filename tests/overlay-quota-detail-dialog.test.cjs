@@ -725,6 +725,94 @@ test('记录页：筛选 payload、nextCursor 翻页、空态、行点开抽屉�
   assert.equal(h.ctx.ZuQuotaDetail.isOpen(), false, '再 Esc 关弹框');
 });
 
+test('记录页抽屉：caps.locate 开启时可点击跳转主会话；已删除会话禁用并说明原因', async () => {
+  const rows = [
+    {
+      id: 1, sessionId: 'sess_sub_1', parentSessionId: 'sess_main_1', rootSessionId: 'sess_main_1',
+      sessionTitle: '子代理任务', sessionDeleted: false, turnNumber: 2, categoryId: 'web-reader',
+      rawToolName: 'webReader', official: true, transport: 'http', timestampMs: 1700000000000,
+      durationMs: 120, status: 'completed', agentKind: 'subagent', billing: 'unverified',
+      canLocate: true, locateReason: null, locateSessionId: 'sess_main_1',
+    },
+    {
+      id: 2, sessionId: 'sess_gone', parentSessionId: null, rootSessionId: null,
+      sessionTitle: null, sessionDeleted: true, turnNumber: null, categoryId: 'search-prime',
+      rawToolName: 'WebSearch', official: true, transport: 'http', timestampMs: 1700000000000,
+      durationMs: 80, status: 'completed', agentKind: null, billing: 'unverified',
+      canLocate: false, locateReason: 'session_deleted', locateSessionId: null,
+    },
+  ];
+  const state = { epoch: 1, rows };
+  const h = load();
+  const baseReply = mkReplies(state);
+  const ioWrap = mkIo({
+    prefs: () => ({ supported: true, tool: true, mcp: true, local: true, compare: true, locate: true, locateReason: null }),
+    reply: (action, extra) => {
+      if (action === 'quota-detail-caps') return { ok: true, v: 1, epoch: 1, caps: { locate: true, locateReason: null } };
+      if (action === 'quota-detail-locate') return { ok: true, sessionId: extra.sessionId };
+      return baseReply(action, extra);
+    },
+  });
+  const root = await openRecords(h, ioWrap);
+  // 1. 子会话记录：按钮可用，点击发送 locateSessionId (sess_main_1)
+  root.querySelector('tr[data-zusage-qd-row="1"]').dispatch('click');
+  const drawer1 = root.querySelector('.zu-qd-drawer');
+  const locBtn1 = drawer1.querySelectorAll('button')[2];
+  assert.equal(locBtn1.disabled, false, 'caps.locate + canLocate 为真时可点击');
+  assert.ok(drawer1.textContent.includes('所属主会话'), '子会话提示打开所属主会话');
+  locBtn1.dispatch('click');
+  await tick();
+  const locCalls = ioWrap.calls.filter((c) => c.action === 'quota-detail-locate');
+  assert.equal(locCalls.length, 1);
+  assert.equal(locCalls[0].extra.sessionId, 'sess_main_1');
+  assert.ok(drawer1.textContent.includes('已打开'));
+  // 2. 已删除会话：按钮禁用并显示 session_deleted 文案
+  root.querySelector('tr[data-zusage-qd-row="2"]').dispatch('click');
+  const drawer2 = root.querySelector('.zu-qd-drawer');
+  const locBtn2 = drawer2.querySelectorAll('button')[2];
+  assert.equal(locBtn2.disabled, true, '已删除会话按钮禁用');
+  assert.ok(drawer2.textContent.includes('原会话已删除或不存在'));
+});
+
+test('记录页抽屉：授权按钮点击触发 quota-detail-grant 并临时让出弹框显示', async () => {
+  const rows = [
+    {
+      id: 1, sessionId: 'sess_main_1', parentSessionId: null, rootSessionId: 'sess_main_1',
+      sessionTitle: '主会话', sessionDeleted: false, turnNumber: 1, categoryId: 'web-reader',
+      rawToolName: 'webReader', official: true, transport: 'http', timestampMs: 1700000000000,
+      durationMs: 100, status: 'completed', agentKind: 'main', billing: 'unverified',
+      canLocate: true, locateReason: null, locateSessionId: 'sess_main_1',
+    },
+  ];
+  const state = { epoch: 1, rows };
+  const h = load();
+  const baseReply = mkReplies(state);
+  let holdGrant = null;
+  const ioWrap = mkIo({
+    prefs: () => ({ supported: true, tool: true, mcp: true, local: true, compare: true, locate: true, locateReason: null, grantSupported: true, sessionsGranted: false }),
+    reply: (action, extra) => {
+      if (action === 'quota-detail-caps') return { ok: true, v: 1, epoch: 1, caps: { locate: true, locateReason: null, grantSupported: true, sessionsGranted: false } };
+      if (action === 'quota-detail-grant') return new Promise((res) => { holdGrant = res; });
+      return baseReply(action, extra);
+    },
+  });
+  const root = await openRecords(h, ioWrap);
+  root.querySelector('tr[data-zusage-qd-row="1"]').dispatch('click');
+  const drawer = root.querySelector('.zu-qd-drawer');
+  const grantBtn = drawer.querySelectorAll('button')[3];
+  assert.ok(grantBtn && grantBtn.textContent.includes('授权会话跳转'), '显示授权按钮');
+  grantBtn.dispatch('click');
+  await tick();
+  assert.equal(root.style.display, 'none', '弹窗等待授权期间弹框让位');
+  h.doc.dispatchDoc('keydown', { key: 'Escape' });
+  assert.equal(h.ctx.ZuQuotaDetail.isOpen(), true, '授权期间 Esc 不关闭弹框');
+  holdGrant({ ok: true, granted: true });
+  await tick();
+  assert.equal(root.style.display, 'flex', '授权完成后弹框恢复');
+  assert.ok(drawer.textContent.includes('已授予会话权限'));
+  assert.equal(drawer.querySelectorAll('button').length, 3, '获权后收起授权按钮');
+});
+
 test('记录页：空态不伪造行；搜索 250ms 去抖进 q；不可用显示原因码文案', async () => {
   const state = { epoch: 1, rows: [] };
   const h = load();

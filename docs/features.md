@@ -166,6 +166,6 @@
 
 [<img src="promo/features/live/settings.webp" width="760" alt="设置面板">](promo/features/live/settings.webp)
 
-在 **⚙ → 维护 → 插件更新** 中，支持 GitHub / GitCode 双渠道更新、渠道落后检测、本地热修文件保留提示、在线查看版本更新日志（待重启红点亮起时悬停 ⚙ 齿轮也可直接预览更新日志）以及一键重启 ZCode；遇到环境问题时可在新会话运行 `/zusage-doctor` 做只读体检：
+在 **⚙ → 维护 → 插件更新** 中，支持 GitHub / GitCode 双渠道更新、渠道落后检测、本地热修文件保留提示、在线查看版本更新日志（待重启红点亮起时悬停 ⚙ 齿轮也可直接预览更新日志）以及一键重启 ZCode；遇到环境问题时可在新会话运行 `/zusage-doctor` 做只读体检。普通脚本、统计查询与主进程模块更新会自动热重载、无需刷新页面；客户端注入壳等冷文件变更需完全退出 ZCode 再打开，详见[用户指南的热加载说明](user-guide.md#更新与热加载的生效方式)：
 
 [<img src="promo/features/live/update-notes.webp" width="760" alt="插件更新与更新日志">](promo/features/live/update-notes.webp)

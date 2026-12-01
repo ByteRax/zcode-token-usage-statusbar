@@ -8,8 +8,9 @@
 
 - **工具调用消耗明细**：额度概览 / 调用记录 / 会话分析 / 数据对照。
 - **ZCode MCP 消耗明细**：额度概览 / 调用记录 / 会话分析 / 额度历史。
+- **会话跳转**：调用记录详情抽屉的「在 ZCode 中打开」通过主进程 `quota-detail-locate` → `ext-open-request.json` → 扩展进程 `ctx.sessions.openSession` 打开所属会话（仅会话级，不定位到单条轮次）。
 
-不在本轮：预警预测、跨设备同步、自动扣费归因、生成资源预览、会话跳转（宿主渲染端没有已验证的导航通道，按钮禁用并说明）。
+不在本轮：预警预测、跨设备同步、自动扣费归因、生成资源预览。
 
 ## 2. 三个账本互相独立
 
@@ -84,7 +85,7 @@
  "data":{}}
 ```
 
-- `records.data = {rows, total, nextCursor}`；行字段：`id, sessionId, parentSessionId, rootSessionId, sessionTitle, sessionDeleted, sessionKind, draft, projectKey, projectTitle, turnId, turnNumber, categoryId, rawToolName, official, transport, timestampMs, durationMs, status, agentKind, billing, canLocate`。
+- `records.data = {rows, total, nextCursor}`；行字段：`id, sessionId, parentSessionId, rootSessionId, sessionTitle, sessionDeleted, sessionKind, draft, projectKey, projectTitle, turnId, turnNumber, categoryId, rawToolName, official, transport, timestampMs, durationMs, status, agentKind, billing, canLocate, locateReason, locateSessionId`。
 - `summary.data = {calls, running, byStatus, byCategory, sessions, unlinkedCalls, unlinkedSessions, candidateCalls, otherCalls}`。
 - `ranking.data = {dim, merge, calls, rows:[{key,label,calls,sessions,lastAtMs,kind}], unlinked:{calls,sessions}, nextOffset}`。
 - `trend.data = {bucket:"hour|day", tzName, clamped, points:[{startMs,endMs,total,byCategory,state}]}`，`clamped` 为布尔（范围被截到最近 30 天时为 true）；`state ∈ observed|explicit-zero|missing|partial`；按本机时区的自然日 / 自然小时分桶（夏令时日 23/25 小时正确折叠）；早于 `coverage.firstMs` 的桶是 `missing`，含当前时刻的桶是 `partial`。
@@ -123,7 +124,10 @@
 - `agentKind`：`parent_id` 为空 → `main`；否则按 `task_type`：`subagent_child` → `subagent`，`workflow_child` → `workflow`，其余（`fork`、`selection_side_chat`）→ `subagent`。
 - 草稿 = `directory` 位于 `<home>/.zcode/workspace/draft-` 下且无父会话。
 - `turnNumber` = 该 `turn_id` 在 `turn_usage` 里按 `started_at` 的序号；找不到为 `null`。
-- 会话行缺失 → `unlinked`（单独计数，不消失）。`canLocate` 恒 `false`，`locateReason = "no_verified_navigation"`。
+- 会话行缺失 → `unlinked`（单独计数，不消失）。此时 `sessionDeleted = true`、`canLocate = false`、`locateReason = "session_deleted"`、`locateSessionId = null`。
+- 会话存在时：`locateSessionId` 优先取非主会话的 `rootSessionId`（否则取 `sessionId`），校验符合 `^sess_[A-Za-z0-9_-]{1,120}$` 后 `canLocate = true`、`locateReason = null`；格式不符则 `canLocate = false`、`locateReason = "invalid_session_id"`。
+- `quota-detail-locate` 动作：主进程校验 `sessionId` 格式后写 `ext-open-request.json`（`viewId: "session"`），扩展进程调用 `ctx.sessions.openSession({ sessionId })` 并写回 `ext-open-ack.json`；扩展激活且运行目录已有 `inject-main.cjs` 时才写 `ext-status.json`（遵守 Zero-Patch 模式不在纯原生模式写多余文件），主进程据此在 `caps.locate` 报告是否可用。
+- `quota-detail-grant` 动作：由用户在设置页（⚙ → 套餐额度详情）或明细抽屉显式点击「授权会话跳转」触发；主进程写 `ext-open-request.json`（`viewId: "grant"`），扩展进程调用宿主 `ctx.grants.request()` 弹出官方授权对话框并更新 `ext-status.json` 的 `sessionsGranted`，前端在弹窗期间临时隐藏自身浮层避免遮挡宿主确认框。
 - `status=running` 不进完成 / 失败合计，单独列「进行中」；`error`、`cancelled` 计为调用尝试。同一 `(session_id, tool_call_id)` 只有一行（宿主 upsert），不叠加 `retry_count`。
 
 ## 6. 渲染端 ↔ 主进程协议

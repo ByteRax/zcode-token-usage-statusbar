@@ -138,7 +138,54 @@ test('settings section markup and nav entry exist with all seven controls (U09)'
   assert.match(source, /class="zu-qd-selcfg zu-qd-retention"/);
   assert.match(source, /class="zu-qd-selcfg zu-qd-range"/);
   assert.match(source, /class="zu-qd-selcfg zu-qd-cache"/);
+  assert.match(source, /class="zu-qd-grant"/);
+  /* 授权行嵌在卡片里，须自带 12px 缩进与同卡说明对齐；按钮用文字链接样式而非方框 */
+  assert.match(source, /\.zu-settings \.zu-qd-grant-row\{padding:2px 12px 4px/);
+  assert.match(source, /\.zu-qd-grant-row \.zu-qd-grant\{border:0;background:none/);
   for (const v of ['5', '10', '30']) assert.match(source, new RegExp('zu-qd-cache"[^]*?<option value="' + v + '">'));
+});
+
+test('settings section grant button syncs status and triggers quota-detail-grant while yielding panel visibility', () => {
+  const src = extract('    function qdQdStatus(panel, text) {', '    function syncPanel() {');
+  const mkBtn = () => ({ disabled: false, textContent: '' });
+  const mkNote = () => ({ textContent: '' });
+  const runSync = (qd) => {
+    const grantBtn = mkBtn(); const grantNote = mkNote();
+    const p = prefPanel();
+    const origQS = p.panel.querySelector;
+    p.panel.querySelector = (sel) => (sel === '.zu-qd-grant' ? grantBtn : sel === '.zu-qd-grant-note' ? grantNote : origQS(sel));
+    vm.runInNewContext(src + '\nsyncQuotaDetailPrefs(panel);', { state: { quotaDetail: qd }, panel: p.panel, L: (zh) => zh, localStorage: { getItem: () => null } });
+    return { grantBtn, grantNote };
+  };
+  const gOff = runSync({ supported: true, locate: false, grantSupported: false, sessionsGranted: null });
+  assert.equal(gOff.grantBtn.disabled, true);
+  const gReady = runSync({ supported: true, locate: true, grantSupported: true, sessionsGranted: false });
+  assert.equal(gReady.grantBtn.disabled, false);
+  const gDone = runSync({ supported: true, locate: true, grantSupported: true, sessionsGranted: true });
+  assert.equal(gDone.grantBtn.disabled, true);
+  assert.match(gDone.grantBtn.textContent, /已授权/);
+
+  // 点击触发：临时隐藏面板，回执后恢复并更新状态
+  const clickSrc = extract('    panel.addEventListener("click", function (e) {', '      var epCard = e.target.closest');
+  const sent = [];
+  const grantBtn = { disabled: false, textContent: '', closest: (sel) => (sel === '.zu-qd-grant' ? grantBtn : null) };
+  const status = { textContent: '' };
+  const panel = { style: { display: '' }, querySelector: (sel) => (sel === '.zu-qd-pref-status' ? status : null), addEventListener: (_, fn) => { ctx.__click = fn; } };
+  const state = { quotaDetail: { supported: true, locate: true, grantSupported: true, sessionsGranted: false } };
+  const ctx = {
+    state, panel, stale: () => false, L: (zh) => zh, qdGrantBusy: false,
+    qdQdStatus: (_p, t) => { status.textContent = t; },
+    syncQuotaDetailPrefs: () => { ctx.__synced = (ctx.__synced || 0) + 1; },
+    pluginRequest: (action, extra, done) => { sent.push([action, plain(extra)]); ctx.__done = done; },
+  };
+  vm.runInNewContext(clickSrc + '\n});', ctx);
+  ctx.__click({ target: grantBtn });
+  assert.deepEqual(sent, [['quota-detail-grant', {}]]);
+  assert.equal(panel.style.display, 'none', '等待授权弹窗期间让位');
+  ctx.__done({ ok: true, granted: true });
+  assert.equal(panel.style.display, '', '回执后恢复面板');
+  assert.equal(state.quotaDetail.sessionsGranted, true);
+  assert.match(status.textContent, /已授予/);
 });
 // 真机缺陷（v514）：三个下拉曾借用系统状态格式下拉的类名 zu-syscfg-fmt，被 change 处理里按类名认领的通用分支先拦下——
 // 保留天数与默认范围存不上，还会把系统状态显示格式重置成 auto。这里用标记里的真实 class 串跑真处理器，不再手写单类名桩。

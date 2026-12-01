@@ -204,7 +204,9 @@ Some interface icons are adapted from [Lucide](https://lucide.dev) (ISC License)
 
 ### Acknowledgements and third-party licenses
 
-The performance observation and selected host-protection strategies of the Resource & Performance Center reference the design of [ck-ys/zcode-lagfix](https://github.com/ck-ys/zcode-lagfix) (MIT, Copyright (c) 2026 ck-ys); with thanks. The implementation here is this project's own independent code. The full upstream license text and the migration inventory are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) at the repository root.
+- This project originates from [xhwxt/zcode-token-usage-statusbar](https://github.com/xhwxt/zcode-token-usage-statusbar) (MIT, Copyright (c) 2026 xhwx); thanks to the upstream author and community.
+- The performance observation and selected host-protection strategies of the Resource & Performance Center reference the design of [ck-ys/zcode-lagfix](https://github.com/ck-ys/zcode-lagfix) (MIT, Copyright (c) 2026 ck-ys); with thanks. The implementation here is this project's own independent code. The full upstream license text and the migration inventory are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) at the repository root.
+- The information architecture of the settings panel's upstream/inspiration credits and the hot-reload note in the update section references the design of [RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism) (GPL-3.0-only, Copyright (c) RMvdesi); with thanks. This project borrows only the presentation form and wording, implements it independently, **copies none of its source code and takes on no GPL obligations**, and does not list that project's own upstream projects. The upstream license text and the scope of the reference are recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) at the repository root.
 
 ### Disclaimer
 

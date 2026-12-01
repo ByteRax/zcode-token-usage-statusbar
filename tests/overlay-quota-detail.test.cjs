@@ -308,6 +308,10 @@ test('statusText/reasonText: 枚举命中与未知回退', () => {
   assert.equal(C.reasonText('internal').zh, '内部错误', 'Python 兜底原因码有文案，不裸显枚举串');
   assert.equal(C.reasonText('unsupported_host').zh, '当前数据宿主不支持本机用量查询');
   assert.equal(C.reasonText('unsupported_host').en, 'Local usage lookup is not supported for this host');
+  assert.equal(C.reasonText('extension_unavailable').zh, '需要启用 ZCode 扩展插件后可用');
+  assert.equal(C.reasonText('session_deleted').zh, '原会话已删除或不存在');
+  assert.equal(C.reasonText('invalid_session_id').zh, '会话 ID 格式不支持跳转');
+  assert.equal(C.reasonText('open_failed').zh, '无法在 ZCode 中打开该会话');
 });
 
 test('statusText: 记录行 error =「失败」，数据源（scope=source）error =「获取失败」（同词不同义）', () => {

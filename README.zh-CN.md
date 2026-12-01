@@ -209,7 +209,9 @@ python zusage.py --host workbuddy now # 临时查一次 WorkBuddy 用量
 
 ### 致谢与第三方许可
 
-「资源监控与性能优化中心」的性能观测与部分宿主保护策略参考了 [ck-ys/zcode-lagfix](https://github.com/ck-ys/zcode-lagfix)（MIT，Copyright (c) 2026 ck-ys）的设计，特此致谢；实现为本项目独立代码。完整上游许可文本与迁移内容清单见仓库根 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 本项目源自 [xhwxt/zcode-token-usage-statusbar](https://github.com/xhwxt/zcode-token-usage-statusbar)（MIT，Copyright (c) 2026 xhwx），在此致谢上游作者与社区。
+- 「资源监控与性能优化中心」的性能观测与部分宿主保护策略参考了 [ck-ys/zcode-lagfix](https://github.com/ck-ys/zcode-lagfix)（MIT，Copyright (c) 2026 ck-ys）的设计，特此致谢；实现为本项目独立代码。完整上游许可文本与迁移内容清单见仓库根 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 设置面板「上游开源项目与灵感致谢」与更新区热加载提示的信息架构参考了 [RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism)（GPL-3.0-only，Copyright (c) RMvdesi）的设计，特此致谢；本项目只借鉴展示形式与措辞，独立实现，**不复制其源码、不引入其 GPL 许可义务**，也不列出该项目自身的上游名单。完整上游许可文本与借鉴范围见仓库根 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ### 免责声明
 
