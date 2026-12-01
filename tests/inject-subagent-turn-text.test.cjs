@@ -19,6 +19,7 @@ function harness(opts) {
     TOKEN_RATE: '/pkg/token_rate.py',
     readCfgCached: () => ({ python_path: 'python3' }),
     pythonArgv: () => ({ exe: 'python3', pre: [], source: 'stub', epoch: 0 }),
+    reprobePython: () => { },
     LOG: () => {},
     isLocalHostPage: () => true,
     spawn: (cmd, args, o) => {

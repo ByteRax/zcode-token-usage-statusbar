@@ -369,7 +369,9 @@ def stable_managed_python(environ=None, executable=None, sys_platform=None):
         return None
     exe_abs = os.path.abspath(executable)
     try:
-        if os.path.commonpath([exe_abs, release_root]) != release_root:
+        # Windows 的 ntpath.commonpath 保留首参大小写（C:\Foo vs c:oo 视为不同前缀），
+        # env 给的 PATH[0] casing 与 GetModuleFileName 的盘上 casing 可能不同 → 两侧先 normcase
+        if os.path.normcase(os.path.commonpath([exe_abs, release_root])) != os.path.normcase(release_root):
             return None
     except (ValueError, OSError):   # 不同盘符/空路径等 commonpath 异常：绑定不成立
         return None
@@ -452,7 +454,8 @@ def _under_managed_release_root(old, managed_stable):
         old_abs = os.path.abspath(old)
         if os.path.basename(os.path.dirname(root)) != "preinstalled-tools":
             return False
-        return os.path.commonpath([old_abs, root]) == root
+        # normcase 见 stable_managed_python 同款注释（Windows commonpath 大小写敏感假阴性）
+        return os.path.normcase(os.path.commonpath([old_abs, root])) == os.path.normcase(root)
     except (ValueError, OSError):
         return False
 

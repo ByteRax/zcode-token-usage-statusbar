@@ -172,7 +172,8 @@ test("resolve prefers working config candidate and reports stale skip in attempt
   };
   const rt = PR.createPythonRuntime({ runtimeDir: path.join(root, "rt"), configPath: cfg, spawn: stub, platform: process.platform });
   const got = await rt.resolve("test");
-  assert.equal(got.source, "managed");
+  assert.equal(got.source, "fallback", "stale config + managed win = attributable fallback (spec §4)");
+  assert.equal(got.via, "managed");
   assert.equal(spawns, 1, "stale config skipped without spawn; managed probe once");
   assert.equal(got.epoch, 1);
   assert.ok(got.attempts.some((a) => a.skipped === "PYTHON_PATH_STALE"));
@@ -219,7 +220,7 @@ test("failures enter cooldown then recover; identity change bumps epoch", async 
   assert.equal(rt.currentSync().source, "default");
 });
 
-test("invalidate clears cache and dispose stops resolution", async () => {
+test("invalidate clears cache AND the resolution; resolve recovers", async () => {
   let spawns = 0;
   const stub = (exe, args, opts) => {
     spawns += 1;
@@ -227,15 +228,35 @@ test("invalidate clears cache and dispose stops resolution", async () => {
   };
   const rt = PR.createPythonRuntime({ spawn: stub, platform: "win32" });
   await rt.resolve("warm");
+  assert.equal(rt.currentSync().source, "default");
   rt.invalidate("business-enoent");
+  assert.equal(rt.currentSync(), null, "resolved must be revoked so callers fall back to legacy config口径");
   spawns = 0;
-  await rt.resolve("after-invalidate");
+  const again = await rt.resolve("after-invalidate");
   assert.equal(spawns, 1, "invalidate forces re-probe");
+  assert.equal(again.source, "default");
   rt.dispose();
   const dead = await rt.resolve("post-dispose");
   assert.equal(dead.executable, null);
   const st = rt.status();
   assert.equal(st.resolved, null);
+});
+
+test("config failure followed by managed/default win marks source fallback with via", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "zpy-fb-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cfg = path.join(root, "config.json");
+  fs.writeFileSync(cfg, JSON.stringify({ python_path: path.join(root, "gone", EXE), python_path_source: "auto" }));
+  let spawns = 0;
+  const stub = (exe, args, opts) => {
+    spawns += 1;
+    return fakeStreamStub([{ match: () => true, emit: { code: 0, stdout: probeOk([3, 10, 1]) } }])(exe, args, opts);
+  };
+  const rt = PR.createPythonRuntime({ runtimeDir: root + path.sep + "rt", configPath: cfg, spawn: stub, platform: "win32" });
+  const got = await rt.resolve("fallback-case");
+  assert.equal(got.source, "fallback", "config stale-skip then default win must be attributable");
+  assert.equal(got.via, "default");
+  assert.equal(got.executable, "python");
 });
 
 test("status view is sanitized: identities and codes only", async () => {

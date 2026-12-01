@@ -67,6 +67,14 @@ function pythonArgv() {
   const c = readCfg();   // 冷启动窗兜底（解析就绪时不走到这里；readCfgCached 在本函数之后定义，切片场景不可依赖）
   return { exe: c.python_path || (process.platform === "win32" ? "python" : "python3"), pre: [], source: "config-fallback", epoch: 0 };
 }
+/* 业务 spawn 遇到「解释器未启动」类失败（ENOENT/9009 等 spawn 期错误）时的会话中期自愈：
+ * 撤销当前解析（currentSync 立即回落旧口径）并异步重探一次（单飞在解析器内），托管资源
+ * 会话中轮换 / SessionStart 改写 python_path 后无需重启即可恢复（A8-F1）。业务脚本已启动
+ * 后的失败不走这里——不换解释器重放业务请求。 */
+function reprobePython(reason) {
+  if (!pyRuntime) return;
+  try { pyRuntime.invalidate(reason); pyRuntime.resolve("reprobe").catch(() => { }); } catch (e) { }
+}
 
 function acknowledgeRestart(done) {
   const helper = path.join(HERE, "runtime_lock.py");
@@ -840,7 +848,8 @@ function startResident() {
   let proc;
   const pa = pythonArgv();
   try { proc = spawn(pa.exe, pa.pre.concat([ZUSAGE, "serve"]), { windowsHide: true }); }
-  catch (e) { LOG("resident spawn failed:", e.message); if (pyRuntime) pyRuntime.invalidate("resident-spawn-throw"); pyFail++; return; }
+  catch (e) { LOG("resident spawn failed:", e.message); reprobePython("resident-spawn-throw"); pyFail++; return; }
+  proc.on("error", (e) => { reprobePython("resident-spawn-error:" + (e.code || e.message)); });
   const state = { proc, buf: "", waiters: [], born: Date.now(), finished: false, intentional: false, restart: false, pyEpoch: pa.epoch };
   pyRes = state;
   LOG("resident python starting");
@@ -989,7 +998,7 @@ function legacySpawn(line, done) {
   let py;
   const pa = pythonArgv();
   try { py = spawn(pa.exe, pa.pre.concat(args), { windowsHide: true }); }
-  catch (e) { LOG("spawn failed:", e.message); if (pyRuntime) pyRuntime.invalidate("legacy-spawn-throw"); done(null); return; }
+  catch (e) { LOG("spawn failed:", e.message); reprobePython("legacy-spawn-throw"); done(null); return; }
   let out = "", finished = false;   // out 上限 8MB：异常输出止血（15s 超时兜底前不无界累积）
   const finish = (payload) => {
     if (finished) return;
@@ -1004,7 +1013,7 @@ function legacySpawn(line, done) {
   }, 15000);
   py.stdout.on("data", (d) => { if (out.length < 8 * 1024 * 1024) out += d; });
   py.stderr.on("data", () => { });
-  py.on("error", (e) => { LOG("spawn failed:", e.message); finish(null); });
+  py.on("error", (e) => { LOG("spawn failed:", e.message); reprobePython("legacy-spawn-error:" + (e.code || e.message)); finish(null); });
   py.on("close", () => {
     let payload = null;
     try { payload = JSON.parse(out); } catch (e) { }

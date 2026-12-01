@@ -821,7 +821,6 @@ def save_runtime_config(runtime, pi):
         print("[zusage-plugin] config.json 损坏、不可读或锁忙，保留原文件。", file=sys.stderr)
         return False
     return True
-    return True
 
 
 def write_marker(marker, content="1"):
@@ -1953,9 +1952,10 @@ def doctor(runtime, pi):
         else:
             # 未写 python_path（新运行目录/独立链）不是故障：主桥按托管入口/平台默认名回退仍可用
             add("OK", "配置解释器", "config.json 未记录 python_path；主桥按托管入口/平台默认名回退（功能不受影响）")
-        # 动态探针：验证「主桥将使用」的解释器（托管入口 > 配置存活值 > 执行端），有界、无副作用
-        target = managed or (configured if isinstance(configured, str) and configured.strip()
-                             and os.path.isfile(configured) else sys.executable)
+        # 动态探针：验证「主桥将使用」的解释器，顺序与解析器候选链一致（config 存活值 >
+        # 托管入口 > 执行端），有界、无副作用
+        target = (configured if isinstance(configured, str) and configured.strip()
+                  and os.path.isfile(configured) else None) or managed or sys.executable
         ok, detail = probe_interpreter(target)
         facts["py_probe"] = {"ok": ok, "detail": detail}
         if ok:

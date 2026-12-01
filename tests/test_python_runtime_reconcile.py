@@ -89,6 +89,22 @@ class StableManagedPythonTests(unittest.TestCase):
             outsider.write_bytes(b"")
             self.assertIsNone(runtime_lock.stable_managed_python(executable=str(outsider)))
 
+    def test_binding_and_root_checks_are_case_insensitive_on_windows(self):
+        # A8-F2：Windows ntpath.commonpath 保留首参大小写，PATH[0]（env casing）与
+        # sys.executable（盘上 casing）大小写不同时不得假阴性
+        if os.name != "nt":
+            self.skipTest("Windows casing semantics")
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            entry, overlay_exe = self._bind(tmp)
+            # 用大写/小写混排的路径重放：PATH 头与 executable 各取不同 casing
+            # Windows 文件系统大小写不敏感：把 executable 整段换大写（isfile 仍真），
+            # PATH[0] 保持原 casing——修复前 commonpath 保留首参 casing 会判「不在树内」
+            upper_exe = str(overlay_exe).upper()
+            self.assertTrue(os.path.isfile(upper_exe))
+            got = runtime_lock.stable_managed_python(executable=upper_exe)
+            self.assertEqual(got, str(entry), "大小写差异不得削弱绑定判定")
+
     def test_empty_path_head_is_ignored(self):
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d)

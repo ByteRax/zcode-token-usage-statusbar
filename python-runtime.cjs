@@ -215,7 +215,9 @@ function createPythonRuntime(options) {
     const now = Date.now();
     const candidates = buildCandidates(runtimeDir, configPath, platform);
     const tried = [];
+    let configFailed = false;
     for (const candidate of candidates) {
+      if (candidate.source === "config" && (candidate.stale || inCooldown(candidate, now))) configFailed = true;
       if (candidate.stale) { tried.push({ identity: candidate.identity, skipped: candidate.reason }); continue; }
       if (inCooldown(candidate, now)) { tried.push({ identity: candidate.identity, skipped: "cooldown" }); continue; }
       const result = await probeCandidate(candidate, now);
@@ -224,9 +226,13 @@ function createPythonRuntime(options) {
           || JSON.stringify(resolved.prefixArgs) !== JSON.stringify(candidate.prefixArgs)) {
           epoch += 1;
         }
+        // 规格 §4：config 候选（用户显式值）失败/不可用而由后继候选回退胜出时，结果必须
+        // 可归因——source 标 "fallback"，via 保留真实胜出来源（消费方按需展示）。
+        const isFallback = configFailed && candidate.source !== "config";
         resolved = {
           executable: candidate.executable, prefixArgs: candidate.prefixArgs,
-          source: candidate.source, probe: result.probe, epoch,
+          source: isFallback ? "fallback" : candidate.source, via: candidate.source,
+          probe: result.probe, epoch,
           reason: reason || candidate.reason || candidate.source, resolvedAt: now, cached: !!result.cached,
         };
         log("python runtime resolved:", candidate.source, candidate.executable, "epoch", epoch);
@@ -258,8 +264,12 @@ function createPythonRuntime(options) {
   }
 
   function invalidate(reason) {
-    // 业务 spawn 遇到「解释器未启动」类失败时由调用方触发：清缓存，下一次 resolve 重新探测
+    // 业务 spawn 遇到「解释器未启动」类失败时由调用方触发：清探测缓存并撤销当前决议——
+    // currentSync 立即回 None，调用方走旧口径（config||平台默认名，旧行为），同时由调用方
+    // 发起一次异步 resolve 重探（单飞）。否则 resolved 会把启动期决议钉死到重启为止，
+    // 托管资源会话中轮换 / SessionStart 改写 python_path 都无法会话中期自愈（A8-F1）。
     cache.clear();
+    resolved = null;
     log("python runtime cache invalidated:", reason || "manual");
   }
 

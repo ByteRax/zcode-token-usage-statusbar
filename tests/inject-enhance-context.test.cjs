@@ -90,6 +90,7 @@ function makeRuntime(t, opts = {}) {
     createHash: crypto.createHash,
     readCfgCached: () => state.config,
     pythonArgv: () => ({ exe: state.config.python_path || 'python3', pre: [], source: 'stub', epoch: 0 }),
+    reprobePython: () => { },
     cfgCache: null,
     enhanceEnabled: () => opts.enhanceEnabled !== false,
     broadcastPluginState: () => { calls.broadcasts++; },

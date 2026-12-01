@@ -159,6 +159,10 @@ def _node_candidates():
     if node:
         out.append((node, False))
         return out
+    # ZUSAGE_PLUGIN_ASAR 是测试/开发钩子（set_target 跳过 is_zcode_asar 身份校验）：
+    # 本分支把它接成了执行汇点，故钩子在场时停用第三级，不给伪 asar 定位留执行面（A8-F8）。
+    if os.environ.get("ZUSAGE_PLUGIN_ASAR"):
+        return out
     try:
         from overlay_install import resolve_paths
         _runtime, pi = resolve_paths()
