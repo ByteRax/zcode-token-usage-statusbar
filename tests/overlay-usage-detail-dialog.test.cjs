@@ -2164,6 +2164,17 @@ test('T3-B 自定义日期：已选日期回填可见；只填一格 / 清空 / 
   assert.equal(dates()[1].value, '2026-11-10', '已选结束日期回填可见');
   f = req.sent[req.sent.length - 1].extra.filters;
   assert.equal(f.toMs - f.fromMs, 10 * 86400000, '半开区间：11-01 00:00 到 11-11 00:00');
+  dates()[0].value = '';                                             /* 清空已填过的开始日期 */
+  dates()[0].dispatch('change');
+  await tick();
+  assert.match(body.querySelector('.zu-ud-fbar').textContent, /还没填完整/, '清空已填的一格：注记（不是悄悄沿用旧日期）');
+  assert.equal(dates()[0].value, '', '输入框保持为空');
+  f = req.sent[req.sent.length - 1].extra.filters;
+  assert.equal(f.toMs - f.fromMs, 7 * 86400000, '回退 7 天窗');
+  dates()[0].value = '2026-11-01';                                  /* 重新填回 */
+  dates()[0].dispatch('change');
+  await tick();
+  assert.equal(body.querySelector('.zu-ud-fbar').textContent.includes('还没填完整'), false, '填回后注记消失');
   dates()[1].value = '2026-10-01';                                  /* 结束早于开始 */
   dates()[1].dispatch('change');
   await tick();
@@ -2200,5 +2211,35 @@ test('T3-F 总览首查在途时点了「计算分布」，首查出错后点重
   b = findBody(body);
   assert.equal(b.getAttribute('data-state'), 'ready');
   assert.equal(pctBtn().disabled, false, '重试成功后分布按钮可点');
+  ctx.window.__zusageUsageDetail.close();
+});
+
+test('U1 搜索词输入后 300ms 内（查询还没发出）切页签再切回：切回按当前搜索词重取，表不再显示未过滤的旧数据', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'today' });
+  await tick();
+  await clickTab(body, '请求');
+  req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { view: 'requests', scopeKey: 'local:today:', asOfMs: 1700000000000, items: [{ modelId: 'OLD-ROW', input: 1, output: 1, total: 2, completedAt: 1700000000000 }] }));
+  await tick();
+  assert.ok(findBody(body).textContent.includes('OLD-ROW'));
+  const q = body.querySelector('.zu-ud-fbar').querySelectorAll('input')[0];
+  q.value = 'new';
+  q.dispatch('input');                                              /* 去抖排程，尚未发请求 */
+  const sentBefore = req.sent.length;
+  await clickTab(body, '模型');                                     /* 300ms 内切走：去抖被取消 */
+  assert.equal(req.sent.length, sentBefore + 1, '只发出了模型页签的首查，搜索词的查询没发');
+  req.deliver(req.sent.length - 1, okEnv(req, req.sent.length - 1, { view: 'models', scopeKey: 'local:today:', items: [], status: 'empty' }));
+  await wait(360);                                                  /* 越过去抖窗口，确认不会再补发 */
+  await clickTab(body, '请求');                                     /* 切回 */
+  assert.equal(req.sent.length, sentBefore + 2, '切回按当前搜索词重取');
+  const iRe = req.sent.length - 1;
+  assert.equal(req.sent[iRe].extra.filters.q, 'new', '重取带当前搜索词');
+  assert.equal(findBody(body).getAttribute('data-state'), 'loading', '重取期间是加载态，不是未过滤的旧数据');
+  req.deliver(iRe, okEnv(req, iRe, { view: 'requests', scopeKey: 'local:today:', asOfMs: 1700000000001, items: [{ modelId: 'NEW-ROW', input: 2, output: 2, total: 4, completedAt: 1700000000001 }] }));
+  await tick();
+  const b = findBody(body);
+  assert.equal(b.getAttribute('data-state'), 'ready');
+  assert.ok(b.textContent.includes('NEW-ROW') && !b.textContent.includes('OLD-ROW'));
+  assert.equal(body.querySelector('.zu-ud-fbar').querySelectorAll('input')[0].value, 'new', '搜索框仍是新词');
   ctx.window.__zusageUsageDetail.close();
 });

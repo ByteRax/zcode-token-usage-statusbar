@@ -30838,9 +30838,8 @@ function zuRcTopMenuKey(e) {
         var df = function (inp, isFrom) {
           zuUdApplyFilters(function (tt) {
             var v = Date.parse(inp.value);
-            if (isFinite(v)) {
-              if (isFrom) tt.customFrom = v; else tt.customTo = Date.parse(inp.value) + 86400000;   /* 半开：截至次日零点 */
-            }
+            if (isFrom) tt.customFrom = isFinite(v) ? v : null;                          /* 清空一格 = 置空（不留旧值）：交给 zuUdResolveRange 判不完整 */
+            else tt.customTo = isFinite(v) ? v + 86400000 : null;                          /* 半开：截至次日零点 */
             zuUdResolveRange(tt);                                 /* F1①：自定义日期变更即重解并冻结 */
           });
         };
@@ -31585,7 +31584,11 @@ function zuRcTopMenuKey(e) {
     if (!zuUdOpen || view === zuUdTab) return;
     if (zuUdViews().indexOf(view) < 0) return;
     if (view === "trend" && zuUdKind === "turn") return;   /* P4：turn×trend 回 scope_unsupported，入口已隐藏 */
-    if (zuUdDebounce) { try { clearTimeout(zuUdDebounce); } catch (eD) { } zuUdDebounce = 0; }   /* F3：切页签取消在途去抖 */
+    if (zuUdDebounce) {                                        /* F3：切页签取消在途去抖。搜索词已改进页签状态但查询还没发出：同样标过期，切回按当前搜索词重取 */
+      try { clearTimeout(zuUdDebounce); } catch (eD) { }
+      zuUdDebounce = 0;
+      zuUdTabState(zuUdTab).stale = true;
+    }
     var tOff = zuUdTabState(zuUdTab);
     if (tOff.loading) {                                        /* 切离页签：其在途请求已被下面的 seq 递增作废——在途标志复位（否则切回时
                                                                  * 「在途不重发」恒成立、骨架永久卡死），并标记数据过期（被作废的可能是改搜索 / 排序 / 范围后的
