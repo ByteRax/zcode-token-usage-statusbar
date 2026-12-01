@@ -395,8 +395,14 @@
      * → v523 ⚙ 通用新增「后台运行中标识」显示开关（issue #587）：zusage3.taskBgBadge 缺省开、仅显式 "0" 关闭；关闭时插件完全不注入标识、行首恢复宿主原生内容（宿主本就不为「本体已停 + 后台有工作」渲染自己的转圈，不伪造插件转圈）；对账拍与样式表保留，下一次对账即摘除/补上；纯渲染端偏好，热重载即生效
      *   （同批）借鉴 obsidian-prism 的信息架构：⚙「关于数据」分区末尾增加上游致谢链接行（LINUX DO / Lucide / zcode-lagfix / obsidian-prism，走 openExternal 桥），「插件更新」区补热加载生效说明（普通模块自动热重载无需刷新，注入壳等冷文件需完全退出 ZCode 再打开）；只借鉴展示形式与措辞、独立实现，详见 THIRD_PARTY_NOTICES.md
      * → v524 状态轮播扩展词包「默认远程下载 + ⚙ 手动导入」（用户决策，specs/rotator-extra-packs.md）：规则 30 瘦身后退役的 15 包与瘦身前完整版 coding（归档 id coding-full）不再回 bundle，改为渲染端匿名 GET 仓库公开归档 JSON（GitCode 镜像 raw API 主源、jsDelivr 与 GitHub raw 兜底；7 天 TTL 惰性查新、零定时器、失败静默留旧缓存）或 ⚙「导入词包 JSON」装载；逐包严格校验（单条不合法整包拒收、撞内置 id 丢弃、单包 ≤4000 条、集合 ≤64 包），登记进 PACK_BY_ID/META 尾段（ext 标记）后与内置包同权——勾选清洗、knownPackIds 一次性补开、词池合并、查看弹框全走既有路径；面板词包清单尾部加状态行（载入数与来源）与导入按钮（文件选择，change 委托转发，接受归档格式或裸数组）；window 粘性缓存跨热重载复用、localStorage 跨会话持久；渲染端首条外链（此前零网络），真机 CSP 行为待验收，被拦即走导入兜底。热重载即生效
+     * → v525 「显示昼夜像素摆件」说明单行不换行（用户要求）：该行说明含 11 款摆件枚举约 75 字，在设置卡内折成约三行；按用户在「单行截断+悬停全文 / 精简文案 / 字面 nowrap」三案中拍板的字面 nowrap 实现——`.zu-settings label:has(> .zu-mascot-habitat-enable) em{white-space:nowrap}` 只命中该行，不截断、不加省略号；窄面板下超出部分被 .zu-settings-card 的 overflow:hidden 裁掉、延伸段与 order:2 开关重叠属该取舍的既知可见后果
+     * → v526 像素伙伴设置卡贴边圆角修复（用户截图圈点）：花名册/预设/姿态网格与预览舞台距卡片边框仅 1px 全贴边，首尾按钮的边线在卡片 12px 圆角处被 overflow:hidden 沿曲线裁断，角上呈直角缺角观感——四个网格补内距（roster `12px 12px 0`、presets `0 12px`、pose `0 12px 12px`、舞台 margin 改 `0 12px 10px`），与其它分区卡 12~14px 内距约定一致
+     * → v527 像素伙伴默认阵容改双宠经典（用户要求）：state 缺省 mascotMode `quad_crabs`→`duo`、mascotRoster 缺省同步 `{c:1,k:1,d:0,w:0,m:0}`（00 恢复分支本就按 mode 播种花名册，无存储用户自动落 duo）；05 运行时两处缺省/非法值回退与 00 lsSet 回退同改 duo；设置卡首帧 HTML——duo 预设按钮 aria-pressed 置真、白龙/蓝鲸/迷你小蟹角卡片改「休息中」。已存储过阵容/模式的用户不受影响（存储值优先），显式关掉的摆件开关不动
+     * → v528 撤销 v525 摆件说明单行规则（用户改令恢复自动换行）：字面 nowrap 在真实卡片里把说明尾部裁掉、延伸段压过右侧开关，观感不可接受；删除 `.zu-settings label:has(> .zu-mascot-habitat-enable) em{white-space:nowrap}` 整条，说明回归 `.zu-settings label em` 基线的自动换行与 72ch 折行帽，其余设置行不受影响
+     * → v529 摆件说明宽度放开到 100%（用户要求）：`.zu-settings label em` 的 `max-width:72ch` 把约 75 字的枚举文案帽在约 544px 内折行；补作用域规则 `label:has(> .zu-mascot-habitat-enable) em{max-width:100%}` 抬帽，说明跟随所在 span 整行宽自动换行，其余设置行仍保持 72ch
+     * → v530 像素伙伴默认阵容改「全员休息」（并行会话重构收口）：00 缺省 mascotEnabled 1→0、mascotMode "duo"→"off"、mascotRoster 缺省全关，恢复分支种子逻辑与设置卡首帧（五张花名册卡与四个预设按钮全「休息中」）同步；已存储过阵容/模式的用户存储值优先不受影响，v527 的双宠经典缺省被本代替换；昼夜摆件缺省仍开
      */
-    var VERSION = "v524";
+    var VERSION = "v530";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1335,6 +1341,20 @@
        * 长供应商名/协议/域名 overflow-wrap 不横向溢出；对话框直挂 body，类不落 .zu-settings 作用域。 */
       ".zu-settings .zu-ec-body{display:grid;gap:14px;min-width:0;margin-top:2px;padding:12px 14px}" +
       ".zu-settings .zu-ec-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px;min-width:0}" +
+      ".zu-settings .zu-mascot-roster-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;margin-bottom:10px;padding:12px 12px 0}" +
+      ".zu-settings .zu-mascot-card{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:10px 8px;border-radius:var(--zu-ui-r-lg,var(--radius-lg,0.5rem));border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));cursor:pointer;font:inherit}" +
+      ".zu-settings .zu-mascot-card[aria-pressed=\"true\"]{border-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
+      ".zu-settings .zu-mascot-card-title{display:flex;align-items:center;gap:6px;font-weight:600;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));white-space:nowrap}" +
+      ".zu-settings .zu-mascot-dot{width:8px;height:8px;border-radius:3px;flex:0 0 auto}" +
+      ".zu-settings .zu-mascot-pill{padding:2px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999))}" +
+      ".zu-settings .zu-mascot-card[aria-pressed=\"true\"] .zu-mascot-pill{border-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b))}" +
+      ".zu-settings .zu-mascot-presets{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:10px;padding:0 12px}" +
+      ".zu-settings .zu-mascot-preset-btn{padding:6px 8px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer;white-space:nowrap}" +
+      ".zu-settings .zu-mascot-preset-btn[aria-pressed=\"true\"]{border-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636));font-weight:600}" +
+      ".zu-settings .zu-mascot-preview-stage{position:relative;height:96px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-lg,var(--radius-lg,0.5rem));background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b));overflow:hidden;margin:0 12px 10px}" +
+      ".zu-settings .zu-mascot-pose-grid{display:flex;flex-wrap:wrap;gap:8px;padding:0 12px 12px}" +
+      ".zu-settings .zu-mascot-pose-btn{padding:6px 12px;border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer}" +
+      ".zu-settings .zu-mascot-pose-btn[aria-pressed=\"true\"]{border-color:var(--zu-ui-c-primary,var(--color-primary,#fff));background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
       ".zu-settings .zu-ec-grant{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}.zu-settings .zu-ec-grant-state{min-width:0;overflow-wrap:anywhere}" +
       /* 「管理或撤销授权」是状态行的伴随操作，不该用表单大按钮的方框：改成轻量文字链接，与 .zu-notes-lnk 同款 */
       /* 宿主 --color-brand 在部分主题是白色，链接会与旁边状态文字撞色；继承前景色，靠下划线与 hover 区分 */
@@ -1426,6 +1446,8 @@
       ".zu-settings label>span{padding-top:1px}" +
       ".zu-settings label>input{flex:0 0 auto;margin-top:4px}" +
       ".zu-settings label em{max-width:72ch}" +
+      /* v528：摆件说明放开到整行宽（用户要求）——72ch 帽让约 75 字的枚举文案折行过多 */
+      ".zu-settings label:has(> .zu-mascot-habitat-enable) em{max-width:100%}" +
       ".zu-settings .zu-settings-detail{max-width:88ch}" +
       ".zu-settings .zu-settings-card>label+label{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
       ".zu-settings label>span{flex:1;min-width:0;font-weight:500}" +
@@ -2374,6 +2396,8 @@
         icon: '<path d="M4 7h4m5 0h7M4 17h9m5 0h2"/><circle cx="10.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>' },
       { id: "rotator", group: "basics", zh: "状态轮播", en: "Status rotator",
         icon: '<path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48l2.83-2.83"/>' },
+      { id: "mascot", group: "basics", zh: "像素伙伴", en: "Pixel mascot",
+        icon: '<rect x="5" y="6" width="14" height="10" rx="2"/><circle cx="9.5" cy="11" r="1"/><circle cx="14.5" cy="11" r="1"/><path d="M8 16v3m8-3v3M3 10h2m14 0h2"/>' },
       { id: "enhance-provider", group: "basics", zh: "提示词增强", en: "Prompt enhancement",
         icon: '<path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/>' },
       { id: "stats", group: "data", zh: "回答统计", en: "Reply statistics",
@@ -2672,6 +2696,58 @@
       settingRow('<input type="checkbox" class="zu-cmdk-widen">', L("命令中心加宽", "Wider command center"), L("把宿主 ⌘K 搜索弹框（命令中心、任务搜索等）放宽到窗口宽度的 80%、高度的 80%；小窗口保持原生尺寸。关闭后恢复原生尺寸。默认开启。", "Widens the host ⌘K search dialogs (command center, task search, …) to 80% of the window width and height; small windows keep the native size. Turning it off restores the native size. On by default.")) +
       '</div></section>' +
       (typeof zuRotatorSectionHtml === "function" ? zuRotatorSectionHtml(secOpen("rotator") === "") : "") +
+      '<section class="zu-settings-section" data-sec="mascot"' + secOpen("mascot") + '><div class="cap">' + L("像素伙伴", "Pixel mascot") + '</div>' +
+      '<div class="zu-settings-card">' +
+      '<div class="zu-mascot-roster-grid">' +
+      '<button type="button" class="zu-mascot-card" data-roster="c" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="c"></span>Claude 蟹</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      '<button type="button" class="zu-mascot-card" data-roster="k" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="k"></span>Gemini 猫</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      '<button type="button" class="zu-mascot-card" data-roster="d" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="d"></span>GPT 白龙</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      '<button type="button" class="zu-mascot-card" data-roster="w" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="w"></span>DeepSeek 蓝鲸</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      '<button type="button" class="zu-mascot-card" data-roster="m" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="m"></span>' + L("迷你小蟹角", "Mini Crabs") + '</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      '</div>' +
+      '<div class="zu-mascot-presets">' +
+      '<button type="button" class="zu-mascot-preset-btn" data-mpreset="duo" aria-pressed="false">' + L("双宠经典", "Duo") + '</button>' +
+      '<button type="button" class="zu-mascot-preset-btn" data-mpreset="quad" aria-pressed="false">' + L("四宠同台", "4 Pets") + '</button>' +
+      '<button type="button" class="zu-mascot-preset-btn" data-mpreset="quad_crabs" aria-pressed="false">' + L("四宠+三蟹", "4 Pets + 3 Crabs") + '</button>' +
+      '<button type="button" class="zu-mascot-preset-btn" data-mpreset="off" aria-pressed="true">' + L("全员休息", "All Off") + '</button>' +
+      '</div>' +
+      settingRow('<input type="checkbox" class="zu-mascot-habitat-enable">', L("显示昼夜像素摆件", "Show day/night habitat prop"), L("在输入卡片顶缘最右侧随时间展示 11 款昼夜像素摆件（台灯、灯笼、烛火、篝火、水晶、星光罐、仙人掌、沙漏、热咖啡、书堆、黑胶唱片），单击摆件可切换款式。默认开启。", "Displays 11 time-of-day pixel habitat props on the right edge (lamp, lantern, candle, campfire, crystal, star jar, cactus, hourglass, coffee, books, vinyl). Click the prop to cycle styles. On by default.")) +
+      '</div>' +
+      '<div class="zu-settings-card">' +
+      '<div class="zu-layout-head"><strong>' + L("全状态实时预览", "Live state preview") + '</strong></div>' +
+      '<div class="pnote">' + L("点击下方按钮预览当前宠物配置的所有状态动画，也可在预览框中轻戳左右、快速 4 连击挠痒痒（6 连击会生气）、拖拽叠成 5 层高塔（≥3 层触发小紫猫彩虹极光），或输入 /plan /goal /learn /compact /team 触发专属道具。", "Click any state below to preview, or poke left/right, 4-click tickle (6-click angry), drag to stack up to 5 tiers (3+ triggers Cat chroma aura), or type /plan /goal /learn /compact /team.") + '</div>' +
+      '<div class="zu-mascot-preview-stage" aria-label="' + L("像素伙伴预览舞台", "Pixel mascot preview stage") + '"></div>' +
+      '<div class="zu-mascot-pose-grid">' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="idle" aria-pressed="true">' + L("待机呼吸", "Idle") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="idle-look" aria-pressed="false">' + L("左顾右盼", "Look around") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="idle-wave" aria-pressed="false">' + L("举钳打招呼", "Wave") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="idle-laptop" aria-pressed="false">' + L("抱本本敲代码", "Laptop") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="walk" aria-pressed="false">' + L("水平漫步巡逻", "Walk patrol") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="thinking" aria-pressed="false">' + L("托腮思考", "Thinking") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="typing" aria-pressed="false">' + L("飞速打字", "Typing") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="building" aria-pressed="false">' + L("搞建设", "Building") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="compacting" aria-pressed="false">' + L("打包整理", "Compacting") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="music" aria-pressed="false">' + L("戴耳机听歌", "Music") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="conducting" aria-pressed="false">' + L("挥指挥棒", "Conducting") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="happy" aria-pressed="false">' + L("撒花庆祝", "Happy") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="chroma" aria-pressed="false">' + L("小紫猫彩虹极光", "Cat chroma aura") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="dragonFlame" aria-pressed="false">' + L("白龙喷火", "Dragon flame") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="chaseDot" aria-pressed="false">' + L("追激光红点", "Chase laser dot") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="angry" aria-pressed="false">' + L("连续戳生气", "Angry") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="slashPlan" aria-pressed="false">' + L("蓝图 (/plan)", "Blueprint (/plan)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="slashLearnBulb" aria-pressed="false">' + L("亮灯泡 (/learn)", "Idea bulb (/learn)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="slashTeam" aria-pressed="false">' + L("举旗 (/team)", "Team flag (/team)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="peek" aria-pressed="false">' + L("探头偷看", "Peek") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="notification" aria-pressed="false">' + L("来新消息", "Notification") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="error" aria-pressed="false">' + L("报错慌张", "Error") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="sleeping" aria-pressed="false">' + L("60s 空闲打盹", "Sleeping (Zzz)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="waking" aria-pressed="false">' + L("睡醒伸懒腰", "Waking") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="poke-left" aria-pressed="false">' + L("轻戳左边", "Poke left") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="poke-right" aria-pressed="false">' + L("轻戳右边", "Poke right") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="tickle" aria-pressed="false">' + L("疯狂挠痒痒", "Tickle") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="drag" aria-pressed="false">' + L("拎起悬空晃", "Drag dangle") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="squash" aria-pressed="false">' + L("落地挤压回弹", "Landing squash") + '</button>' +
+      '</div></div></section>' +
       '<section class="zu-settings-section" data-sec="enhance-provider"' + secOpen("enhance-provider") + '><div class="cap">' + L("提示词增强", "Prompt enhancement") + '</div>' +
       '<div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-enhance-toggle">', L("增强提示词按钮", "Prompt enhance button"), typeof mobileMode !== "undefined" && mobileMode
@@ -2772,8 +2848,9 @@
       '<a class="zu-credit-card" data-zu-credit data-href="https://lucide.dev" href="https://lucide.dev" title="Lucide — ISC License"><span class="zu-credit-top"><span class="zu-credit-name">Lucide</span><span class="zu-credit-ext">↗</span></span><span class="zu-credit-meta">ISC License · 界面图标</span></a>' +
       '<a class="zu-credit-card" data-zu-credit data-href="https://linux.do/" href="https://linux.do/" title="LINUX DO — 开源社区"><span class="zu-credit-top"><span class="zu-credit-name">LINUX DO</span><span class="zu-credit-ext">↗</span></span><span class="zu-credit-meta">' + L("开源社区致谢", "Open-source community") + '</span></a>' +
       '<a class="zu-credit-card" data-zu-credit data-href="https://github.com/RMvdesi/obsidian-prism" href="https://github.com/RMvdesi/obsidian-prism" title="RMvdesi/obsidian-prism — GPL-3.0-only · 设计灵感"><span class="zu-credit-top"><span class="zu-credit-name">RMvdesi/obsidian-prism</span><span class="zu-credit-ext">↗</span></span><span class="zu-credit-meta">GPL-3.0-only · ' + L("致谢展示形式与更新提示措辞的设计灵感", "Design inspiration for credits layout & update note wording") + '</span></a>' +
+      '<a class="zu-credit-card" data-zu-credit data-href="https://github.com/0DNANCY/agy-claude-style" href="https://github.com/0DNANCY/agy-claude-style" title="0DNANCY/agy-claude-style — 像素伙伴参考"><span class="zu-credit-top"><span class="zu-credit-name">0DNANCY/agy-claude-style</span><span class="zu-credit-ext">↗</span></span><span class="zu-credit-meta">' + L("像素伙伴 Clawd 19 套双层精灵图与互动避让设计参考", "Reference for Clawd 19 dual-layer sprites, interactions & polite clearance") + '</span></a>' +
       '</div><details class="zu-credits-license"><summary>' + L("MIT 开源与署名许可", "MIT license & attribution") + '</summary><pre>' +
-      L("ZCodeBox 以 MIT License 开源（Copyright (c) 2026 xhwx）。上述项目仅作设计参考或图标来源，本项目为独立实现，未复制其受保护源码；致谢卡片的信息架构与热更新提示措辞参考 RMvdesi/obsidian-prism（GPL-3.0-only），未带入其上游名单或 GPL 义务。完整上游许可文本见仓库根 THIRD_PARTY_NOTICES.md。", "ZCodeBox is released under the MIT License (Copyright (c) 2026 xhwx). The projects above are referenced for design or icons only; this project is an independent implementation and copies no protected source. The credits layout and update-note wording reference RMvdesi/obsidian-prism (GPL-3.0-only) without adopting its upstream list or GPL obligations. Full upstream license texts are in THIRD_PARTY_NOTICES.md at the repository root.") +
+      L("ZCodeBox 以 MIT License 开源（Copyright (c) 2026 xhwx）。上述项目仅作设计参考或图标来源，本项目为独立实现，未复制其受保护源码；致谢卡片的信息架构与热更新提示措辞参考 RMvdesi/obsidian-prism（GPL-3.0-only），未带入其上游名单或 GPL 义务；像素伙伴（Claude 蟹）的 19 套双层精灵图动画、互动彩蛋与礼貌避让参考 0DNANCY/agy-claude-style。完整上游许可文本见仓库根 THIRD_PARTY_NOTICES.md。", "ZCodeBox is released under the MIT License (Copyright (c) 2026 xhwx). The projects above are referenced for design or icons only; this project is an independent implementation and copies no protected source. The credits layout and update-note wording reference RMvdesi/obsidian-prism (GPL-3.0-only) without adopting its upstream list or GPL obligations; the Pixel Mascot (Claude Crab) 19 dual-layer sprites, interactions and polite clearance reference 0DNANCY/agy-claude-style. Full upstream license texts are in THIRD_PARTY_NOTICES.md at the repository root.") +
       '</pre></details><div class="pnote">' + L("ZCodeBox 是社区维护的非官方增强插件，与 ZCode 官方无隶属、赞助或背书关系。", "ZCodeBox is a community-maintained, unofficial enhancement plugin and is not affiliated with, sponsored by, or endorsed by ZCode.") + '</div></section></div></div>' +
       '<div class="zu-settings-foot"><button type="button" class="zu-settings-relaunch" data-update="relaunch">' + L("重启 ZCode", "Restart ZCode") + '</button>' +
       '<button type="button" class="zu-settings-scroll"></button>' +
@@ -2883,6 +2960,7 @@
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序随面板重开按当下状态重排（09 分片；typeof 守卫兼容切片沙箱） */
       /* 轮播实时预览定时器随面板关闭即停（不靠 tick 的 hidden 跳过空转）；panelEl 归属守卫防跨实例误杀 */
       if (typeof rotPreview !== "undefined" && rotPreview.timer && rotPreview.panelEl === panel) { clearInterval(rotPreview.timer); rotPreview.timer = null; }
+      if (typeof zuMascotStopPreview === "function") zuMascotStopPreview();
       panel.setAttribute("aria-modal", "false");
       gear.setAttribute("aria-expanded", "false");
       if (restoreFocus !== false) {

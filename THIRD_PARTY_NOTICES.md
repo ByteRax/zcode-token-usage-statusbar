@@ -80,6 +80,13 @@ PERFORMANCE OF THIS SOFTWARE.
 - 明确不移植：上游的 9 个上游项目名单、GPL 许可文本、任何源码文件；本项目仍为 MIT 许可，不因本条参考而产生 GPL-3.0 的再分发或同证义务。
 - 上游许可：GPL-3.0-only，Copyright (c) RMvdesi；全文见上游仓库的 `LICENSE` 与 `NOTICE`。本文件只记录来源与署名，不随插件包或 Release ZIP 分发（见本文件开头说明）。
 
+## 0DNANCY/agy-claude-style（设计参考）
+
+像素伙伴（Pixel Mascot）中 Claude 蟹（Clawd）与迷你小蟹角的 19 套双层精灵图动画编排、日常发呆彩蛋、全互动状态机与「礼貌避让」（菜单弹出时的自动让位）机制，在 2026-12-01 参考 [0DNANCY/agy-claude-style](https://github.com/0DNANCY/agy-claude-style) 的公开演示与实现思路设计，特此致谢。
+
+- 参考范围：**动画编排与交互思路**——双层精灵（主体色层 + 描边层）的呈现方式、互动状态机划分与避让行为语义。本项目的像素渲染为自研统一 Canvas 像素栅格实现，动画帧、物理参数、代码与素材均为独立编写，未复制上游源码、精灵图或任何美术资产。
+- 上游许可：以其仓库当前公示为准；本文件不引用、不随插件包或 Release ZIP 分发其许可文本（见本文件开头说明）。本项目仍为 MIT 许可，本条仅为设计出处署名。
+
 ## zcode-token-usage-statusbar
 
 Copyright (c) 2026 xhwx —— 本项目自身的 MIT 许可文本见仓库根 [LICENSE](LICENSE)，保持不变。

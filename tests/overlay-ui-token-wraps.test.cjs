@@ -99,6 +99,7 @@ test('非注册表分片里 --zu-ui-c- 只以「带宿主回退的包装」出�
 const GOLD_FORMS = {
   // 键是去掉 --zu-ui- 前缀的 Token 名
   'c-accent': [
+    'var(--color-brand,#fff)',
     'var(--color-brand,#3b82f6)',
     'var(--color-brand,#57c7ff)',
     'var(--color-brand,#57c8ff)',
@@ -185,6 +186,7 @@ const GOLD_FORMS = {
     'var(--color-primary-foreground,#ffffff)',
   ],
   'c-primary': [
+    'var(--color-primary,#fff)',
     'var(--color-primary,#0a0a0a)',
     'var(--color-primary,#1c212b)',
     'var(--color-primary,#3B82F6)',
@@ -211,11 +213,13 @@ const GOLD_FORMS = {
     'var(--color-card,var(--color-surface,rgba(255,255,255,.04)))',
   ],
   'c-surface-active': [
+    'var(--color-menu-hover,#363636)',
     'var(--color-menu-hover,rgba(0,0,0,.06))',
     'var(--color-menu-hover,rgba(0,0,0,.07))',
     'var(--color-menu-hover,rgba(255,255,255,.08))',
   ],
   'c-surface-alt': [
+    'var(--color-popover,#2b2b2b)',
     'var(--color-popover,#1c212b)',
     'var(--color-popover,#20242e)',
     'var(--color-popover,#fff)',
@@ -303,6 +307,7 @@ const GOLD_FORMS = {
     'var(--color-tooltip-foreground,#fff)',
   ],
   'c-warning': [
+    'var(--color-warning,#ff8a30)',
     'var(--color-warning,#b99445)',
     'var(--color-warning,#d3a84c)',
     'var(--color-warning,#d97706)',

@@ -1371,6 +1371,9 @@
         if (inactive()) return;
         wantedEl = el;
         pendingSid = sid || "";
+        if (typeof zuMascotNotify === "function" && el) {
+          try { zuMascotNotify(el, false, false); } catch (e) { }
+        }
         heavy();   // 立即对账（composer 重建/pane 关闭的最快收敛路径）
       },
       render: render,
@@ -1503,6 +1506,8 @@
     try { if (typeof zuCaretBoot === "function") zuCaretBoot(); } catch (e) { }
     /* 建议下一条提示词：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/prompt-suggester.md） */
     try { if (typeof zuSuggestBoot === "function") zuSuggestBoot(); } catch (e) { }
+    /* 像素伙伴：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/pixel-mascot.md） */
+    try { if (typeof zuMascotBoot === "function") zuMascotBoot(); } catch (e) { }
     applyBarTheme();
     refreshWants();
     return api;

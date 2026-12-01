@@ -1,0 +1,1511 @@
+  /* ---------- 像素伙伴（specs/pixel-mascot.md） ----------
+   * 统一 Canvas 像素栅格渲染（对齐 obsidian-prism 像素风 + 参考 0DNANCY/agy-claude-style 互动与礼貌避让）：
+   * 支持自由单宠配置（Claude 蟹 / Gemini 猫 / GPT 白龙 / DeepSeek 蓝鲸 / 迷你小蟹角）与 4 快捷预设，
+   * 支持 5 层叠叠乐（含抽底补位与塔顶摇晃）、抛掷物理惯性、迷你蟹翻越、白龙喷火/激光点剧场、斜杠命令反应、
+   * Gemini 猫彩虹极光、11 款昼夜像素摆件（含呼吸微光光晕）与减弱动态效果适配。
+   * 顶层零副作用：只声明变量与函数，由 12 分片 spawnInstance 末尾幂等调用 zuMascotBoot() 启动。 */
+  var ZU_MASCOT_STYLE_CLS = "zu-mascot-style";
+  var ZU_MASCOT_STAGE_CLS = "zu-mascot-stage";
+  var ZU_MASCOT_PX = 3;
+  var ZU_MASCOT_MINI_PX = 2;
+  var ZU_MASCOT_MAX_TOWER = 5;
+  var ZU_MASCOT_TICK_MS = 100;
+  var ZU_MASCOT_SPECIES = ["clawd", "cat", "dragon", "whale", "minicrab"];
+  var ZU_MASCOT_MODES = {
+    duo: ["clawd", "cat"],
+    quad: ["clawd", "cat", "dragon", "whale"],
+    quad_crabs: ["clawd", "cat", "dragon", "whale", "cowboy", "shades", "wizard"],
+    off: []
+  };
+  var ZU_MASCOT_HABITATS = ["lamp", "lantern", "candle", "campfire", "crystal", "starjar", "cactus", "hourglass", "coffee", "books", "vinyl"];
+  var ZU_MASCOT_HAB_LIGHTS = { lamp: "warm", lantern: "warm", candle: "warm", campfire: "warm", crystal: "prism", starjar: "prism" };
+  var ZU_MASCOT_HAB_NAMES_ZH = {
+    lamp: "暖光台灯", lantern: "小灯笼", candle: "烛火", campfire: "小篝火", crystal: "棱镜水晶",
+    starjar: "星光罐", cactus: "仙人掌", hourglass: "沙漏", coffee: "热咖啡", books: "书堆", vinyl: "黑胶唱片"
+  };
+  var ZU_MASCOT_HAB_NAMES_EN = {
+    lamp: "Warm Lamp", lantern: "Lantern", candle: "Candle", campfire: "Campfire", crystal: "Prism Crystal",
+    starjar: "Star Jar", cactus: "Cactus", hourglass: "Hourglass", coffee: "Coffee", books: "Books", vinyl: "Vinyl"
+  };
+  var ZU_MASCOT_NAMES_ZH = {
+    clawd: "Claude 蟹",
+    cat: "Gemini 猫",
+    dragon: "GPT 白龙",
+    whale: "DeepSeek 蓝鲸",
+    minicrab: "迷你小蟹角",
+    cowboy: "迷你小蟹角（牛仔）",
+    shades: "迷你小蟹角（墨镜）",
+    wizard: "迷你小蟹角（巫师）"
+  };
+  var ZU_MASCOT_NAMES_EN = {
+    clawd: "Claude Crab",
+    cat: "Gemini Cat",
+    dragon: "GPT White Dragon",
+    whale: "DeepSeek Blue Whale",
+    minicrab: "Mini Crab",
+    cowboy: "Mini Crab (Cowboy)",
+    shades: "Mini Crab (Shades)",
+    wizard: "Mini Crab (Wizard)"
+  };
+
+  var ZU_MASCOT_STYLE =
+    "." + ZU_MASCOT_STAGE_CLS + "{position:absolute;left:14px;right:14px;bottom:100%;height:56px;" +
+    "pointer-events:none;overflow:visible;z-index:15;-webkit-app-region:no-drag;user-select:none;transition:opacity 120ms ease}" +
+    "." + ZU_MASCOT_STAGE_CLS + "[data-polite=\"hide\"]{opacity:0;pointer-events:none}" +
+    ".zu-mascot-actor{position:absolute;left:0;bottom:-1px;width:72px;height:56px;pointer-events:auto;" +
+    "cursor:grab;touch-action:none;-webkit-app-region:no-drag;user-select:none}" +
+    ".zu-mascot-actor:active{cursor:grabbing}" +
+    ".zu-mascot-actor.is-mini{width:40px;height:36px}" +
+    ".zu-mascot-canvas{position:absolute;left:0;bottom:0;width:72px;height:56px;image-rendering:pixelated;pointer-events:none}" +
+    ".zu-mascot-actor.is-mini .zu-mascot-canvas{width:40px;height:36px}" +
+    ".zu-mascot-hab-wrap{position:absolute;right:2px;bottom:-1px;width:28px;height:28px;pointer-events:auto;cursor:pointer;-webkit-app-region:no-drag;z-index:12}" +
+    ".zu-mascot-hab-wrap[data-hab-light]::before{content:\"\";position:absolute;left:50%;top:45%;width:42px;height:42px;transform:translate(-50%,-50%);" +
+    "border-radius:50%;pointer-events:none;z-index:-1;opacity:0.28;background:radial-gradient(circle,var(--zu-ui-c-accent,var(--color-brand,#fff)) 0%,transparent 72%);animation:zu-hab-glow 4.6s ease-in-out infinite}" +
+    ".zu-mascot-hab-wrap[data-hab-light=\"warm\"]::before{background:radial-gradient(circle,var(--zu-ui-c-warning,var(--color-warning,#ff8a30)) 0%,transparent 72%)}" +
+    ".zu-mascot-habitat{position:relative;display:block;width:28px;height:28px;image-rendering:pixelated;pointer-events:none}" +
+    ".zu-mascot-fx{position:absolute;left:0;bottom:0;width:100%;height:72px;pointer-events:none;image-rendering:pixelated;z-index:10}" +
+    "@keyframes zu-hab-glow{0%,100%{opacity:0.18;transform:translate(-50%,-50%) scale(0.95)}50%{opacity:0.36;transform:translate(-50%,-50%) scale(1.08)}}" +
+    "@media (prefers-reduced-motion:reduce){.zu-mascot-hab-wrap[data-hab-light]::before{animation:none}}";
+
+  function zuMascotRgb(r, g, b, a) {
+    return a === undefined ? "rgb" + "(" + r + "," + g + "," + b + ")" : "rgba" + "(" + r + "," + g + "," + b + "," + a + ")";
+  }
+
+  function zuMascotHslRgb(h, s, l) {
+    h = ((h % 360) + 360) % 360 / 360;
+    s = s / 100;
+    l = l / 100;
+    var q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    var p = 2 * l - q;
+    var hue2rgb = function (t) {
+      if (t < 0) t += 1;
+      if (t > 1) t -= 1;
+      if (t < 1 / 6) return p + (q - p) * 6 * t;
+      if (t < 1 / 2) return q;
+      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+      return p;
+    };
+    return zuMascotRgb(
+      Math.round(hue2rgb(h + 1 / 3) * 255),
+      Math.round(hue2rgb(h) * 255),
+      Math.round(hue2rgb(h - 1 / 3) * 255)
+    );
+  }
+
+  var ZU_MASCOT_PROP_PAL = {
+    k: zuMascotRgb(156, 149, 140), w: zuMascotRgb(251, 248, 241), c: zuMascotRgb(205, 252, 198),
+    g: zuMascotRgb(168, 161, 148), B: zuMascotRgb(91, 143, 185), b: zuMascotRgb(207, 227, 238),
+    r: zuMascotRgb(204, 79, 69), y: zuMascotRgb(232, 182, 74), h: zuMascotRgb(20, 20, 19, 0.2),
+    d: zuMascotRgb(154, 142, 128), D: zuMascotRgb(111, 140, 166), p: zuMascotRgb(239, 154, 166),
+    n: zuMascotRgb(139, 94, 60), l: zuMascotRgb(106, 97, 88), e: zuMascotRgb(120, 113, 106),
+    F: zuMascotRgb(158, 51, 36), f: zuMascotRgb(201, 100, 42), Y: zuMascotRgb(224, 162, 60),
+    V: zuMascotRgb(255, 241, 220), m: zuMascotRgb(120, 112, 104, 0.55), G: zuMascotRgb(125, 255, 155),
+    N: zuMascotRgb(255, 107, 214), W: zuMascotRgb(239, 255, 243), Z: zuMascotRgb(35, 33, 32),
+    z: zuMascotRgb(117, 111, 105), A: zuMascotRgb(61, 139, 255), E: zuMascotRgb(214, 232, 255),
+    C: zuMascotRgb(39, 83, 168), i: zuMascotRgb(80, 150, 255, 0.78), I: zuMascotRgb(80, 150, 255, 0.32),
+    L: zuMascotRgb(255, 59, 48), H: zuMascotRgb(255, 214, 210), P: zuMascotRgb(216, 126, 100),
+    M: zuMascotRgb(222, 214, 204), R: zuMascotRgb(255, 59, 79), a: zuMascotRgb(198, 217, 247),
+    v: zuMascotRgb(120, 142, 172), K: zuMascotRgb(155, 114, 242), S: zuMascotRgb(63, 127, 92)
+  };
+
+  var ZU_MASCOT_PALS = {
+    clawd: Object.assign({}, ZU_MASCOT_PROP_PAL, {
+      "#": zuMascotRgb(217, 119, 87), s: zuMascotRgb(191, 104, 76), o: zuMascotRgb(20, 20, 19),
+      O: zuMascotRgb(217, 119, 87), q: zuMascotRgb(232, 168, 142), Q: zuMascotRgb(241, 203, 187)
+    }),
+    cat: Object.assign({}, ZU_MASCOT_PROP_PAL, {
+      "#": zuMascotRgb(148, 127, 214), s: zuMascotRgb(115, 94, 181), o: zuMascotRgb(20, 20, 19),
+      B: zuMascotRgb(106, 143, 214), O: zuMascotRgb(148, 127, 214), q: zuMascotRgb(182, 167, 230), Q: zuMascotRgb(217, 207, 246)
+    }),
+    dragon: Object.assign({}, ZU_MASCOT_PROP_PAL, {
+      "#": zuMascotRgb(215, 223, 239), s: zuMascotRgb(149, 161, 194), o: zuMascotRgb(30, 25, 54),
+      O: zuMascotRgb(198, 204, 230), q: zuMascotRgb(191, 189, 230), Q: zuMascotRgb(226, 225, 247),
+      U: zuMascotRgb(237, 241, 252), T: zuMascotRgb(163, 165, 214), X: zuMascotRgb(129, 138, 178)
+    }),
+    whale: Object.assign({}, ZU_MASCOT_PROP_PAL, {
+      "#": zuMascotRgb(78, 111, 255), s: zuMascotRgb(52, 80, 207), o: zuMascotRgb(20, 20, 19),
+      O: zuMascotRgb(78, 111, 255), q: zuMascotRgb(134, 162, 255), Q: zuMascotRgb(199, 214, 255),
+      U: zuMascotRgb(229, 240, 255), T: zuMascotRgb(168, 203, 255), X: zuMascotRgb(56, 189, 248)
+    }),
+    cowboy: Object.assign({}, ZU_MASCOT_PROP_PAL, {
+      "#": zuMascotRgb(217, 119, 87), s: zuMascotRgb(191, 104, 76), o: zuMascotRgb(20, 20, 19),
+      H: zuMascotRgb(139, 94, 60), R: zuMascotRgb(166, 116, 78), h: zuMascotRgb(20, 20, 19, 0.18)
+    }),
+    shades: Object.assign({}, ZU_MASCOT_PROP_PAL, {
+      "#": zuMascotRgb(224, 137, 107), s: zuMascotRgb(193, 111, 83), o: zuMascotRgb(20, 20, 19),
+      G: zuMascotRgb(20, 20, 19), g: zuMascotRgb(109, 119, 138), w: zuMascotRgb(255, 255, 255), h: zuMascotRgb(20, 20, 19, 0.18)
+    }),
+    wizard: Object.assign({}, ZU_MASCOT_PROP_PAL, {
+      "#": zuMascotRgb(138, 116, 207), s: zuMascotRgb(106, 86, 170), o: zuMascotRgb(20, 20, 19),
+      M: zuMascotRgb(92, 75, 158), y: zuMascotRgb(232, 182, 74), b: zuMascotRgb(207, 227, 238), h: zuMascotRgb(20, 20, 19, 0.18)
+    })
+  };
+  ZU_MASCOT_PALS.minicrab = ZU_MASCOT_PALS.cowboy;
+
+  function zuMascotMirror(fr, partW) {
+    if (!fr) return null;
+    var w = 0, i;
+    for (i = 0; i < fr.rows.length; i++) if (fr.rows[i].length > w) w = fr.rows[i].length;
+    var rows = [];
+    for (i = 0; i < fr.rows.length; i++) {
+      var s = fr.rows[i];
+      while (s.length < w) s += ".";
+      rows.push(s.split("").reverse().join(""));
+    }
+    return { ox: partW - (fr.ox + w), oy: fr.oy, rows: rows };
+  }
+
+  function zuMascotShift(fr, dx, dy) {
+    if (!fr || (!dx && !dy)) return fr;
+    return { ox: fr.ox + dx, oy: fr.oy + dy, rows: fr.rows };
+  }
+
+  function zuMascotRecolor(fr, map) {
+    if (!fr) return null;
+    return {
+      ox: fr.ox, oy: fr.oy,
+      rows: fr.rows.map(function (r) { return r.replace(/./g, function (ch) { return map[ch] || ch; }); })
+    };
+  }
+
+  var ZU_MASCOT_ATLAS = (function () {
+    var raw =
+      "c.shadow!w12=2,10:12h;w14=1,10:14h|" +
+      "c.body!stand=2,0:12#*8;squash=1,2:.12s./14#*6;turnL=2,0:11#s*8;turnR=~turnL|" +
+      "c.eyes!open=4,2:o6.o*2;openL=@open,3,2;openR=@open,5,2;half=4,3:o6.o;shut=3,3:oo6.oo;happy=3,2:.o6.o./o.o4.o.o;wide=3,2:oo6.oo*2;blink=3,3:ss6.ss|" +
+      "c.legs!stand=2,8:.#.#4.#.#.*2;crouch=2,9:.#.#4.#.#.;tuck=2,8:..#.#..#.#..*2;walkA=2,8:.#.s4.#.s./.#6.#3.;walkB=~walkA;dangle=2,8:.#.#4.#.#./.#.#8.*2;flailA=2,8:#3.#..#3.#/#10.#|" +
+      "c.clawL!stub=0,5:##*2;front=0,5:ss*2;up=0,-2:##*2/#.|" +
+      "c.clawR!stub=14,5:##*2;front=14,5:ss*2;up=14,-2:##*2/.#;write1=@front,13,6;write2=@front|" +
+      "k.ears!stand=2,-1:#10.#/##8.##;nod=@stand,2,0;loaf=@stand,2,2;airplane=0,0:##12.##/3#10.3#|k.body!stand=2,1:12#*7;loaf=1,4:.12s./14#*5;squash=@loaf;turnL=2,1:11#s*7;turnR=~turnL|" +
+      "k.eyes!loafShut=3,6:oo6.oo|" +
+      "k.paws!none=0,0:;cheer=0,2:#14.#*2;up=0,-1:##12.##*2;write1=13,5:ss*2;write2=13,6:ss*2|" +
+      "k.tail!up=14,3:.s/.#*2/##;sway=14,3:.#*2/s#/#.;curl=14,4:##/.#/s#;loaf=14,6:.#*2/s#;puff=14,2:.#/##*2/s#/#.|" +
+      "d.ears!stand=1,-1:.T12.T./..XT8.TX..;nod=@stand,1,0;loaf=@stand,1,0;airplane=1,-1:T14.T/.XT10.TX.|" +
+      "d.body!stand=2,1:12#*4/3#6U3#/3#6q3#/3#6U3#;squash=1,2:.12s./14#*2/4#6U4#/4#6q4#/4#6U4#;loaf=@squash;turnL=2,1:11#s*4/##6U3#s/##6q3#s/##6U3#s;turnR=~turnL|" +
+      "d.legs!stand=2,8:.##6.##.*2;crouch=2,9:.##6.##.;tuck=2,8:..##4.##..*2;walkA=2,8:.##6.ss./.##9.;walkB=~walkA;dangle=2,8:.##6.##./.##9.*2;flailA=2,8:##8.##*2|" +
+      "d.paws!none=0,2:X14.X/Xq12.qX/.X12.X.;cheer=0,0:X14.X/Xq12.qX/.XX10.XX.;up=-1,1:XX14.XX/Xqq12.qqX/.XX12.XX.;write1=0,3:X14./Xq11.ss/.X11.ss;write2=0,3:X14./Xq12.ss/.X12.ss;tuck=1,4:X12.X*2|" +
+      "d.tail!up=14,4:3.T/..XT/.##./##s.;sway=14,5:3.T/.##T/##s.;curl=14,6:.##T/##s.;loaf=@curl;puff=14,3:3.T/..#T/.##./##s.|" +
+      "w.body!stand=2,1:.10#./12#*4/##8U##/#10U#/.#8U#./..8T..;squash=1,3:..10s../.12#./14#*2/##10U##/.#10U#./..10T..;loaf=2,4:.10s./12#*2/##8U##/#10U#/.10T.;turnL=2,1:.9#s./11#s*4/#8U##s/10U#s/.8U#s./..8T..;turnR=~turnL|" +
+      "w.paws!none=0,6:.s/ss;flap=0,5:ss/.s;cheer=0,4:ss12.ss/.s12.s.;up=@cheer,0,2;write1=0,5:.s11.ss/ss11.ss;write2=0,6:.s12.ss/ss12.ss;tuck=1,7:s|" +
+      "w.tail!up=13,1:..#..#/..4#/3.##./..3#./.3#../##s3.;sway=13,2:3.#..#/..4#./..3#../.3#3./##s4.;curl=13,3:..#.#./..3#./.3#../##s3.;loaf=13,5:..#.#./.3#../##s3.;puff=13,0:..#..#/..4#/..3#./.3#../3#3./##s3.|" +
+      "p!dragonFlame0=14,4:.f./YVf/.f.;dragonFlame1=14,3:..fF./.YVfF/VYYfF/.fF..;dragonFlame2=14,3:3.fF./.fYVfF/VYYfF./..fF..;whaleSpout0=5,-3:.B..B./..AA../..BA../..AA..;whaleSpout1=4,-5:.B4.B./B.A..A.B/..AB.BA./3.AA3./3.BA3./3.AA3.;quill1=15,3:..B/.B./k..;quill2=@quill1,16,4;sheet=12,8:6c/ckk3c/6g;laser0=16,7:.p./pRp/.p.;laser1=18,8:.R./RpR;laser2=15,8:pRp/.R.;blueprint=12,2:7B/B4EBB/BE3BEB/B4EBB/BE3BEB/7B;headband=1,1:.12L.L/..10H..L;goalFlame0=4,-7:3.Y3./..fYf../.FfYfF./FfYVYfF;goalFlame1=4,-7:..Y4./.fYf..Y/FfYVYf./.FfYfF.;cloudBig=12,2:..3w../.w3Ew./5wbw/.5b.;bulbOff=5,-8:..gg../.g..g.*2/..cc..;bulbOn=5,-9:y.yy.y/.yVVy./y4Vy/..yy../..cc..;flag0=14,-6:l4A./lAAyA./l4A./l5.*4;flag1=14,-6:l..3A/lAAyAA/l3A../l5.*4;" +
+      "habCactus=0,0:3.P3./..lGl../l.lGl../lGlGl.l/..lGlGl/.5n./..3n..;habLamp=0,0:3.yy3./..lYYl../.lYVVYl./.l4Vl./..yVVy../3.zy3./3.z4./..zzy3./.l4zl.;habLantern=0,0:3.kk3./..k..k../..4y../.l.VV.l./.lbVVbl./.lbYYbl./.l.ff.l./..4y../.nyYYyn./.6n.;habCandle=0,0:3.V4./..YV4./..fVf3./..3w3./..wcc3./..wcw3./..wcc.yy/.5y.y/..nyyn..;habCampfire=0,0:5.V../3.Y4./..fVY3./.fYVVf../.FfVYFf./.nnFFnn./z6ez/.z4lz.;habCrystal=0,0:4.E3./3.EAK../.E.EAK../.AKAAK.E/.AKCAKAK/.CKCCKKC/.z3ZKKz/3Zz4Z/.6Z.;habStarjar=0,0:3.nn3./..bnnb../.bEIIEb./.bIVVIb./.bIAEKb./.b.EV.b./.bIiiIb./.bbEEbb./..4b..;habHourglass=0,0:.5n./.nbybn./..byb../3.y3./..byb../.nbybn./.5n.;habCoffee=0,0:..m.m3./3.m.m../..m.m3./.w3nw../.wccwcww/.wccwc.w/.wccwcww/.g4wg.;habBooks=0,0:..rryrr./..r3wr./.BBy4B/.B4wB./4SyySS/S6cS/8S;habVinyl=0,0:6.kk/..4Zk./.ZZrrZk./.ZZyZZg./.6Z./8n/3nkkyyn|" +
+      "s!heart=5,-7:.r.r./5r/.3r./..r..;spark=5,-8:..y..*2/5y/..y..*2;z1=10,-6:4k/..k./.k../4k;z2=12,-9:3k/.k./3k;sweat=13,-4:.B./BbB*2/.B.;note=5,-8:..kk./..k.k/..k../3k../kk3.;vein=5,-7:.r.r./rr.rr/5./rr.rr/.r.r.|" +
+      "m!cowboy=0,-2:5.6H5./3.10H3./..12R../..12#../..##o6#o##../16#/..12#../3.#.#4.#.#3.;shades=0,0:..12#../..4Gg##g4G../..12G../16#/..12#../3.#.#4.#.#3.;wizard=0,-3:7.MM7./6.MyMM6./5.6M5./..12M../..12#../..##o6#o##../16#/..12#../3.#.#4.#.#3.|" +
+      "ma.cowboy!trick=0,-2:4.6H6./..10H4./.12R3./..12#../..##o6#o##../16#/..12#../..#..#4.#..#..|" +
+      "ma.shades!trick=0,0:..12#../..GwGGw##GwGGw../..12G../16#/..12#../3.#.#4.#.#3.|" +
+      "ma.wizard!trick=0,-3:5.y10./4.yMyMM7./5.6M5./..12M../..12#../..##o6#o##../16#/..12#y./3.#.#4.#.#.y.";
+    var out = { c: {}, k: {}, d: {}, w: {}, p: {}, s: {}, m: {}, ma: {} };
+    var secs = raw.split("|"), i, j, k;
+    for (i = 0; i < secs.length; i++) {
+      var sec = secs[i], bi = sec.indexOf("!"), pk = sec.slice(0, bi).split("."), grp = {};
+      var items = sec.slice(bi + 1).split(";");
+      for (j = 0; j < items.length; j++) {
+        var item = items[j], eq = item.indexOf("="), name = item.slice(0, eq), rhs = item.slice(eq + 1);
+        var c0 = rhs[0];
+        if (c0 === "@" || c0 === "~") {
+          var rp = rhs.slice(1).split(","), src = c0 === "~" ? zuMascotMirror(grp[rp[0]], 16) : grp[rp[0]];
+          grp[name] = rp[1] !== undefined ? { ox: +rp[1], oy: +rp[2], rows: src.rows } : { ox: src.ox, oy: src.oy, rows: src.rows };
+          continue;
+        }
+        var co = rhs.indexOf(":"), pos = rhs.slice(0, co).split(","), bd = rhs.slice(co + 1), rows = [];
+        if (bd) {
+          var segs = bd.split("/");
+          for (k = 0; k < segs.length; k++) {
+            var seg = segs[k], st = seg.indexOf("*"), rRaw = st >= 0 ? seg.slice(0, st) : seg, n = st >= 0 ? +seg.slice(st + 1) : 1;
+            var row = rRaw.replace(/(\d+)(.)/g, function (_, cnt, ch) { return new Array(+cnt + 1).join(ch); });
+            for (var m = 0; m < n; m++) rows.push(row);
+          }
+        }
+        grp[name] = { ox: +pos[0], oy: +pos[1], rows: rows };
+      }
+      if (pk.length === 1) out[pk[0]] = grp;
+      else out[pk[0]][pk[1]] = grp;
+    }
+    var c = out.c;
+    var cat = Object.assign({ shadow: c.shadow, mouth: c.mouth, legs: c.legs }, out.k);
+    cat.eyes = Object.assign({}, out.k.eyes);
+    for (var ek in c.eyes) {
+      if (Object.prototype.hasOwnProperty.call(c.eyes, ek)) {
+        cat.eyes[ek] = { ox: c.eyes[ek].ox, oy: c.eyes[ek].oy + 1, rows: c.eyes[ek].rows };
+      }
+    }
+    var dragon = Object.assign({ shadow: c.shadow, eyes: cat.eyes, mouth: c.mouth }, out.d);
+    var whale = Object.assign({ shadow: c.shadow, ears: {}, legs: {}, eyes: Object.assign({}, cat.eyes, { loafShut: { ox: cat.eyes.loafShut.ox, oy: 5, rows: cat.eyes.loafShut.rows } }), mouth: c.mouth }, out.w);
+    var miniIds = ["cowboy", "shades", "wizard"];
+    for (i = 0; i < miniIds.length; i++) {
+      var id = miniIds[i], b = out.m[id];
+      out.ma[id].walkB = { ox: b.ox, oy: b.oy, rows: b.rows.slice(0, -1).concat(["..s#.#....#.#s.."]) };
+      out.ma[id].blink = zuMascotRecolor(b, { o: "s" });
+    }
+    return { clawd: c, cat: cat, dragon: dragon, whale: whale, minis: out.m, miniAnims: out.ma, props: out.p, syms: out.s };
+  })();
+
+  function zuMascotIsMiniKind(kind) {
+    return kind === "cowboy" || kind === "shades" || kind === "wizard" || kind === "minicrab";
+  }
+
+  function zuMascotReducedMotion() {
+    try {
+      return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    } catch (e) { return false; }
+  }
+
+  function zuMascotBuildLayers(kind, pose, tickIdx, opts) {
+    if (zuMascotIsMiniKind(kind)) {
+      var mId = kind === "minicrab" ? "cowboy" : kind;
+      var anim = ZU_MASCOT_ATLAS.miniAnims[mId] || ZU_MASCOT_ATLAS.miniAnims.cowboy;
+      var base = ZU_MASCOT_ATLAS.minis[mId] || ZU_MASCOT_ATLAS.minis.cowboy;
+      var fM = tickIdx % 2;
+      var mFr = base;
+      var mSym = opts && opts.sym ? ZU_MASCOT_ATLAS.syms[opts.sym] : null;
+      if (pose === "happy" || pose === "tickle" || pose === "notification" || pose === "idle-wave" || pose === "waking") {
+        mFr = fM ? anim.trick : base;
+        if (!mSym) mSym = ZU_MASCOT_ATLAS.syms.spark;
+      } else if (pose === "walk" || pose === "dangle" || pose === "drag" || pose === "leap") {
+        mFr = fM ? anim.walkB : base;
+      } else if (pose === "sleep" || pose === "sleeping") {
+        mFr = anim.blink;
+        mSym = Math.floor(tickIdx / 5) % 2 ? ZU_MASCOT_ATLAS.syms.z2 : ZU_MASCOT_ATLAS.syms.z1;
+      } else if (pose === "idle-look" || pose === "idle-laptop" || pose === "poke-left" || pose === "poke-right" || pose === "music" || pose === "conducting" || pose === "chaseDot") {
+        mFr = anim.trick;
+      } else if (pose === "worry" || pose === "error" || pose === "scared") {
+        mFr = fM ? anim.blink : base;
+        mSym = ZU_MASCOT_ATLAS.syms.sweat;
+      } else if (opts && opts.blink) {
+        mFr = anim.blink;
+      }
+      var mSh = pose === "leap" ? null : ZU_MASCOT_ATLAS.clawd.shadow.w12;
+      var dy = (opts && opts.breath) || pose === "squash" ? 1 : 0;
+      return [mSh, dy ? zuMascotShift(mFr, 0, dy) : mFr, mSym].filter(Boolean);
+    }
+
+    var p = ZU_MASCOT_ATLAS[kind] || ZU_MASCOT_ATLAS.clawd;
+    var isWhale = kind === "whale", isFeline = kind === "cat" || kind === "dragon" || isWhale;
+    var fMod = tickIdx % 2, p4 = tickIdx % 4, p3 = tickIdx % 3;
+    var s = {
+      shadow: "w12", body: "stand", eyes: "open", legs: isWhale ? null : "stand",
+      clawL: isFeline ? null : "stub", clawR: isFeline ? null : "stub",
+      ears: isFeline ? "stand" : null, paws: isFeline ? "none" : null,
+      tail: isFeline ? ["up", "sway", "curl", "up"][p4] : null,
+      prop1: null, prop2: null, sym: opts && opts.sym ? ZU_MASCOT_ATLAS.syms[opts.sym] : null, sink: 0
+    };
+    if (pose === "idle" || pose === "idle-look" || pose === "chroma") {
+      if (pose === "idle-look") s.eyes = p4 < 2 ? "openL" : "openR";
+      else if (pose === "chroma") { s.eyes = "happy"; s.ears = "nod"; s.tail = "puff"; }
+      else if (opts && opts.blink) s.eyes = "blink";
+      else if (opts && opts.glance) s.eyes = opts.glance < 0 ? "openL" : "openR";
+      if (opts && opts.breath) { s.sink = 1; if (!isWhale) s.legs = "crouch"; s.shadow = "w14"; }
+    } else if (pose === "dragonFlame") {
+      if (kind === "dragon") {
+        s.body = "turnR"; s.eyes = "happy"; s.ears = "airplane"; s.paws = "cheer";
+        s.prop1 = "dragonFlame" + p3; s.sym = ZU_MASCOT_ATLAS.syms.spark;
+      } else {
+        s.eyes = "wide"; s.ears = isFeline ? "airplane" : null; s.tail = "puff"; s.sym = ZU_MASCOT_ATLAS.syms.sweat;
+      }
+    } else if (pose === "chaseDot") {
+      s.eyes = "wide"; s.ears = isFeline ? "airplane" : null; s.body = fMod ? "squash" : "stand";
+      s.legs = isWhale ? null : (fMod ? "walkA" : "stand"); s.tail = "puff";
+      s.prop1 = "laser" + p3; s.sym = ZU_MASCOT_ATLAS.syms.spark;
+    } else if (pose === "scared") {
+      s.eyes = "wide"; s.ears = isFeline ? "airplane" : null; s.legs = isWhale ? null : "tuck"; s.tail = "puff";
+      s.sym = ZU_MASCOT_ATLAS.syms.sweat;
+    } else if (pose === "idle-wave" || pose === "waking") {
+      s.eyes = pose === "waking" && fMod ? "half" : "happy";
+      if (isFeline) { s.ears = "nod"; s.paws = fMod ? "up" : "cheer"; s.tail = "puff"; }
+      else { s.clawL = fMod ? "up" : "stub"; s.clawR = "up"; }
+    } else if (pose === "walk") {
+      var b = Math.floor(tickIdx / 2) % 4;
+      s.body = opts && opts.dir === "left" ? "turnL" : "turnR";
+      if (isWhale) { s.paws = b < 2 ? "flap" : "none"; s.tail = b < 2 ? "puff" : "sway"; if (b % 2 === 0) s.sink = -1; }
+      else { s.legs = ["walkA", "stand", "walkB", "stand"][b]; if (b % 2 === 0) s.sink = 1; s.tail = b < 2 ? "up" : "sway"; }
+    } else if (pose === "write" || pose === "typing" || pose === "idle-laptop" || pose === "building" || pose === "thinking" || pose === "compacting") {
+      s.legs = isWhale ? null : "crouch"; s.sink = 1;
+      s.prop1 = "sheet"; s.prop2 = fMod ? "quill1" : "quill2";
+      s.body = fMod ? "stand" : "turnR";
+      if (isFeline) { s.ears = fMod ? "stand" : "nod"; s.paws = fMod ? "write1" : "write2"; s.tail = fMod ? "sway" : "curl"; }
+      else { s.clawR = fMod ? "write1" : "write2"; }
+      if (!s.sym && (pose === "thinking" || p4 === 0)) s.sym = ZU_MASCOT_ATLAS.syms.spark;
+    } else if (pose === "music" || pose === "conducting") {
+      s.eyes = "happy";
+      if (isFeline) { s.ears = fMod ? "nod" : "stand"; s.paws = fMod ? "cheer" : "none"; s.tail = fMod ? "sway" : "puff"; }
+      else { s.clawL = fMod ? "up" : "front"; s.clawR = fMod ? "front" : "up"; }
+      s.sym = ZU_MASCOT_ATLAS.syms.note;
+    } else if (pose === "happy" || pose === "tickle" || pose === "notification") {
+      s.eyes = "happy";
+      if (isFeline) { s.ears = fMod ? "nod" : "stand"; s.paws = "cheer"; s.tail = fMod ? "up" : "puff"; }
+      else { s.body = fMod ? "squash" : "stand"; s.legs = fMod ? "crouch" : "stand"; s.clawL = "up"; s.clawR = "up"; }
+      if (isWhale) s.prop1 = fMod ? "whaleSpout1" : "whaleSpout0";
+      if (!s.sym) s.sym = pose === "notification" ? ZU_MASCOT_ATLAS.syms.spark : ZU_MASCOT_ATLAS.syms.heart;
+    } else if (pose === "poke-left" || pose === "poke-right") {
+      s.body = pose === "poke-left" ? "turnR" : "turnL";
+      s.eyes = fMod ? "half" : "wide";
+      if (isFeline) { s.ears = "nod"; s.tail = "puff"; }
+      else { s.clawL = pose === "poke-left" ? "up" : "stub"; s.clawR = pose === "poke-right" ? "up" : "stub"; }
+    } else if (pose === "sleep" || pose === "sleeping") {
+      s.shadow = "w14";
+      if (kind === "cat" || isWhale) { s.ears = "loaf"; s.body = "loaf"; s.legs = null; s.eyes = "loafShut"; s.tail = "loaf"; if (isWhale) s.paws = "tuck"; }
+      else { s.body = "squash"; s.ears = "loaf"; s.eyes = "shut"; s.legs = "tuck"; s.paws = "tuck"; s.tail = "curl"; }
+      s.sym = Math.floor(tickIdx / 5) % 2 ? ZU_MASCOT_ATLAS.syms.z2 : ZU_MASCOT_ATLAS.syms.z1;
+    } else if (pose === "worry" || pose === "error") {
+      s.eyes = fMod ? "half" : "open"; s.legs = isWhale ? null : "tuck"; s.ears = isFeline ? "airplane" : null;
+      s.sym = ZU_MASCOT_ATLAS.syms.sweat;
+    } else if (pose === "dangle" || pose === "drag") {
+      s.shadow = null; s.eyes = "wide"; s.legs = isWhale ? null : (fMod ? "dangle" : "flailA");
+      s.clawL = "up"; s.clawR = "up"; s.ears = isFeline ? "airplane" : null; s.tail = "puff";
+    } else if (pose === "angry") {
+      s.body = fMod ? "squash" : "stand"; s.legs = isWhale ? null : (fMod ? "walkA" : "walkB");
+      s.eyes = "half"; s.ears = isFeline ? "airplane" : null; s.tail = "puff";
+      s.sym = ZU_MASCOT_ATLAS.syms.vein;
+    } else if (pose === "slashPlan") {
+      s.body = "turnR"; s.eyes = "happy"; s.prop1 = "blueprint"; s.sym = ZU_MASCOT_ATLAS.syms.spark;
+    } else if (pose === "slashGoal") {
+      s.body = fMod ? "squash" : "stand"; s.eyes = "happy"; s.prop1 = "headband";
+      s.prop2 = fMod ? "goalFlame0" : "goalFlame1"; s.sym = ZU_MASCOT_ATLAS.syms.spark;
+    } else if (pose === "slashLearnBulb") {
+      s.eyes = fMod ? "happy" : "half"; s.prop1 = fMod ? "bulbOn" : "bulbOff"; s.sym = ZU_MASCOT_ATLAS.syms.spark;
+    } else if (pose === "slashCompact") {
+      s.body = fMod ? "squash" : "stand"; s.legs = isWhale ? null : "crouch"; s.prop1 = "cloudBig"; s.sym = ZU_MASCOT_ATLAS.syms.spark;
+    } else if (pose === "slashTeam") {
+      s.eyes = "happy"; s.prop1 = fMod ? "flag1" : "flag0"; s.sym = ZU_MASCOT_ATLAS.syms.spark;
+      if (isFeline) { s.ears = "nod"; s.paws = "cheer"; }
+      else { s.clawR = "up"; }
+    } else if (pose === "peek") {
+      s.shadow = null; s.legs = null; s.sink = 3; s.body = "squash"; s.eyes = "half";
+      if (isFeline) { s.ears = "nod"; s.tail = "curl"; }
+    } else if (pose === "squash") {
+      s.shadow = "w14"; s.body = "squash"; s.legs = isWhale ? null : "crouch"; s.eyes = "half"; s.ears = "nod";
+    }
+    if (isWhale && s.sink > 0) { if (s.body === "stand") s.body = "squash"; s.sink = 0; }
+    var get = function (dict, key) { return key && dict ? dict[key] || null : null; };
+    var sh = function (fr) { return s.sink ? zuMascotShift(fr, 0, s.sink) : fr; };
+    var layers = isFeline
+      ? [get(p.shadow, s.shadow), sh(get(p.tail, s.tail)), get(p.legs, s.legs), sh(get(p.body, s.body)), sh(get(p.ears, s.ears)), sh(get(p.eyes, s.eyes)), get(p.paws, s.paws), get(ZU_MASCOT_ATLAS.props, s.prop1), get(ZU_MASCOT_ATLAS.props, s.prop2), s.sym]
+      : [get(p.shadow, s.shadow), get(p.legs, s.legs), sh(get(p.body, s.body)), sh(get(p.eyes, s.eyes)), sh(get(p.clawL, s.clawL)), sh(get(p.clawR, s.clawR)), get(ZU_MASCOT_ATLAS.props, s.prop1), get(ZU_MASCOT_ATLAS.props, s.prop2), s.sym];
+    return layers.filter(Boolean);
+  }
+
+  function zuMascotDraw(ctx, kind, pose, tickIdx, opts) {
+    if (!ctx) return;
+    var pal = ZU_MASCOT_PALS[kind] || ZU_MASCOT_PALS.clawd;
+    var layers = zuMascotBuildLayers(kind, pose, tickIdx, opts);
+    var isMini = zuMascotIsMiniKind(kind);
+    var ox = isMini ? 2 : 4, oy = isMini ? 6 : 7, px = isMini ? ZU_MASCOT_MINI_PX : ZU_MASCOT_PX, lf = "";
+    var isChroma = kind === "cat" && (pose === "chroma" || (opts && opts.chroma));
+    for (var li = 0; li < layers.length; li++) {
+      var part = layers[li];
+      for (var ry = 0; ry < part.rows.length; ry++) {
+        var row = part.rows[ry], py = (oy + part.oy + ry) * px;
+        for (var rx = 0; rx < row.length; rx++) {
+          var ch = row[rx];
+          if (ch === "." || ch === " ") continue;
+          var col = pal[ch];
+          if (!col) continue;
+          if (isChroma && (ch === "#" || ch === "s" || ch === "O" || ch === "q" || ch === "Q")) {
+            var hue = (tickIdx * 20 + rx * 16 + ry * 12) % 360;
+            var light = ch === "s" ? 56 : 72;
+            var rc = zuMascotHslRgb(hue, 88, light);
+            if (rc !== lf) { ctx.fillStyle = rc; lf = rc; }
+            ctx.fillRect((ox + part.ox + rx) * px, py, px, px);
+            continue;
+          }
+          var run = 1;
+          while (rx + run < row.length && row[rx + run] !== "." && row[rx + run] !== " " && pal[row[rx + run]] === col) run++;
+          if (col !== lf) { ctx.fillStyle = col; lf = col; }
+          ctx.fillRect((ox + part.ox + rx) * px, py, px * run, px);
+          rx += run - 1;
+        }
+      }
+    }
+  }
+
+  function zuMascotDrawHabitat(ctx, habMode, tickIdx) {
+    if (!ctx) return;
+    var key = "hab" + habMode.charAt(0).toUpperCase() + habMode.slice(1);
+    var spr = ZU_MASCOT_ATLAS.props[key] || ZU_MASCOT_ATLAS.props.habCactus;
+    if (!spr) return;
+    ctx.clearRect(0, 0, 28, 28);
+    var px = 2, ox = 4, oy = Math.max(1, 13 - spr.rows.length), lf = "";
+    for (var ry = 0; ry < spr.rows.length; ry++) {
+      var row = spr.rows[ry], py = (oy + ry) * px;
+      for (var rx = 0; rx < row.length; rx++) {
+        var ch = row[rx];
+        if (ch === "." || ch === " ") continue;
+        var col = ZU_MASCOT_PROP_PAL[ch];
+        if (!col) continue;
+        if ((ch === "V" || ch === "Y" || ch === "f") && (tickIdx % 6 === 0)) {
+          col = ZU_MASCOT_PROP_PAL.V;
+        }
+        if (col !== lf) { ctx.fillStyle = col; lf = col; }
+        ctx.fillRect((ox + rx) * px, py, px, px);
+      }
+    }
+  }
+
+  function zuMascotResolveHabitatMode(customIdx) {
+    if (customIdx >= 0) return ZU_MASCOT_HABITATS[customIdx % ZU_MASCOT_HABITATS.length];
+    var h = new Date().getHours();
+    var pool = (h >= 21 || h < 6) ? ZU_MASCOT_HABITATS.slice(0, 6)
+      : (h < 11) ? ["coffee", "cactus", "books"]
+        : (h < 17) ? ["cactus", "coffee", "books", "vinyl", "crystal"]
+          : ["lantern", "lamp", "starjar", "candle", "vinyl"];
+    return pool[h % pool.length];
+  }
+
+  var zuMascotStyleEl = null;
+  var zuMascotTimer = 0;
+  var zuMascotTickIdx = 0;
+  var zuMascotStages = typeof Map === "function" ? new Map() : null;
+  var zuMascotGlobalListeners = [];
+  var zuMascotPreviewRec = null;
+  var zuMascotHabitatIdx = -1;
+
+  function zuMascotActiveList() {
+    var r = typeof state === "object" && state && state.mascotRoster ? state.mascotRoster : null;
+    if (!r) {
+      var m = typeof state === "object" && state && state.mascotMode ? String(state.mascotMode) : "off";
+      if (!Object.prototype.hasOwnProperty.call(ZU_MASCOT_MODES, m)) m = "off";
+      return ZU_MASCOT_MODES[m];
+    }
+    var out = [];
+    if (r.c) out.push("clawd");
+    if (r.k) out.push("cat");
+    if (r.d) out.push("dragon");
+    if (r.w) out.push("whale");
+    if (r.m) out.push("cowboy", "shades", "wizard");
+    return out;
+  }
+
+  function zuMascotMode() {
+    if (typeof state === "object" && state && state.mascotEnabled === 0) return "off";
+    var list = zuMascotActiveList();
+    if (list.length === 0) return "off";
+    return list.join(",");
+  }
+
+  function zuMascotIsEnabled() {
+    if (typeof mobileMode !== "undefined" && mobileMode) return false;
+    return zuMascotMode() !== "off";
+  }
+
+  function zuMascotHabitatEnabled() {
+    return !(typeof state === "object" && state && state.mascotHabitat === 0);
+  }
+
+  function zuMascotSyncHabitatEl(rec) {
+    if (!rec || !rec.stage) return;
+    var want = zuMascotHabitatEnabled() && rec.actors && rec.actors.length > 0;
+    if (want && !rec.habWrap) {
+      zuMascotCreateHabitatEl(rec, rec.stage);
+    } else if (!want && rec.habWrap) {
+      if (rec.habitatCleanup) { rec.habitatCleanup(); rec.habitatCleanup = null; }
+      try { if (rec.habWrap.remove) rec.habWrap.remove(); } catch (e) { }
+      rec.habWrap = null;
+      rec.habitat = null;
+      rec.habitatCtx = null;
+    }
+  }
+
+  function zuMascotDisplayName(kind) {
+    var isEn = typeof state === "object" && state && state.lang === "en";
+    var map = isEn ? ZU_MASCOT_NAMES_EN : ZU_MASCOT_NAMES_ZH;
+    return map[kind] || map.clawd;
+  }
+
+  function zuMascotHabitatTitle(habMode) {
+    var isEn = typeof state === "object" && state && state.lang === "en";
+    var name = (isEn ? ZU_MASCOT_HAB_NAMES_EN : ZU_MASCOT_HAB_NAMES_ZH)[habMode] || habMode;
+    return isEn ? ("Habitat prop: " + name + " (click to cycle)") : ("昼夜摆件：" + name + "（点击切换）");
+  }
+
+  function zuMascotStepH(base, rider) {
+    if (!base || zuMascotIsMiniKind(base.kind)) return 16;
+    if (rider && zuMascotIsMiniKind(rider.kind)) return base.kind === "whale" ? 14 : 18;
+    return base.kind === "whale" ? 22 : 26;
+  }
+
+  function zuMascotStackDepth(actor) {
+    var d = 1, cur = actor, guard = 0;
+    while (cur && cur.stackedOn && guard++ < 10) {
+      d++;
+      cur = cur.stackedOn;
+    }
+    return d;
+  }
+
+  function zuMascotIsDescendant(candidate, ancestor) {
+    var cur = candidate, guard = 0;
+    while (cur && cur.stackedOn && guard++ < 10) {
+      if (cur.stackedOn === ancestor) return true;
+      cur = cur.stackedOn;
+    }
+    return false;
+  }
+
+  function zuMascotFindTopOfColumn(actors, base) {
+    var top = base, changed = true, guard = 0;
+    while (changed && guard++ < 10) {
+      changed = false;
+      for (var i = 0; i < actors.length; i++) {
+        if (actors[i].stackedOn === top && !actors[i].dragging) {
+          top = actors[i];
+          changed = true;
+          break;
+        }
+      }
+    }
+    return top;
+  }
+
+  function zuMascotFindStackTarget(actors, actor) {
+    var cx = actor.x + actor.w / 2;
+    var best = null, bestDist = 38;
+    for (var i = 0; i < actors.length; i++) {
+      var o = actors[i];
+      if (o === actor || o.dragging || o.flying || zuMascotIsDescendant(o, actor)) continue;
+      var ocx = o.x + o.w / 2;
+      var dist = Math.abs(ocx - cx);
+      if (dist < bestDist) {
+        var top = zuMascotFindTopOfColumn(actors, o);
+        if (top !== actor && !top.dragging && zuMascotStackDepth(top) < ZU_MASCOT_MAX_TOWER) {
+          best = top;
+          bestDist = dist;
+        }
+      }
+    }
+    return best;
+  }
+
+  /* 抽底补位：抽走中间或底层时，上方的直接依赖者自动接管下方的支撑继续叠塔，避免整塔散架 */
+  function zuMascotCollapseTowerOnDetach(actors, removed) {
+    var under = removed.stackedOn || null;
+    removed.stackedOn = null;
+    var now = Date.now();
+    for (var i = 0; i < actors.length; i++) {
+      var a = actors[i];
+      if (a.stackedOn === removed) {
+        a.stackedOn = under;
+        a.squashUntil = now + 420;
+        if (!under) {
+          a.y = 0;
+          a.el.style.transition = "transform 220ms cubic-bezier(.3,0,.7,1)";
+          a.el.style.transform = "translate3d(" + a.x + "px,0,0)";
+        }
+      }
+    }
+  }
+
+  function zuMascotSyncTowerPositions(actors, stageW, reduced) {
+    var byDepth = actors.slice().sort(function (a, b) {
+      return zuMascotStackDepth(a) - zuMascotStackDepth(b);
+    });
+    var maxStage = Math.max(40, stageW || 320);
+    var maxDepth = 1;
+    for (var i = 0; i < byDepth.length; i++) {
+      var a = byDepth[i];
+      var d = zuMascotStackDepth(a);
+      if (d > maxDepth) maxDepth = d;
+      if (a.dragging || a.flying) {
+        a.el.style.zIndex = "30";
+        continue;
+      }
+      if (a.stackedOn) {
+        var b = a.stackedOn;
+        a.x = Math.max(0, Math.min(maxStage - a.w, Math.round(b.x + (b.w - a.w) / 2)));
+        a.y = b.y - zuMascotStepH(b, a);
+        var sway = (!reduced && d >= 3) ? Math.round(Math.sin(zuMascotTickIdx * 0.42 + d) * (d - 1) * 1.4 * 10) / 10 : 0;
+        a.el.style.transform = sway
+          ? "translate3d(" + a.x + "px," + a.y + "px,0) rotate(" + sway + "deg)"
+          : "translate3d(" + a.x + "px," + a.y + "px,0)";
+        a.el.style.zIndex = String(2 + d * 2);
+      } else {
+        a.el.style.zIndex = "1";
+      }
+    }
+    return maxDepth;
+  }
+
+  function zuMascotEnsureStyle() {
+    if (typeof document === "undefined") return;
+    var st = document.querySelector("style." + ZU_MASCOT_STYLE_CLS);
+    if (st && st.getAttribute("data-zusage-mascot-gen") !== String(MY_GEN)) {
+      try { st.remove(); } catch (e) { }
+      st = null;
+    }
+    if (!st) {
+      st = document.createElement("style");
+      st.className = ZU_MASCOT_STYLE_CLS;
+      st.setAttribute("data-zusage-mascot-gen", String(MY_GEN));
+      st.textContent = ZU_MASCOT_STYLE;
+      (document.head || document.documentElement).appendChild(st);
+    }
+    zuMascotStyleEl = st;
+  }
+
+  function zuMascotRemoveStyle() {
+    try { if (zuMascotStyleEl && zuMascotStyleEl.parentNode) zuMascotStyleEl.parentNode.removeChild(zuMascotStyleEl); } catch (e) { }
+    zuMascotStyleEl = null;
+    if (typeof document !== "undefined") {
+      try {
+        document.querySelectorAll("style." + ZU_MASCOT_STYLE_CLS).forEach(function (el) {
+          if (el.getAttribute("data-zusage-mascot-gen") === String(MY_GEN)) el.remove();
+        });
+      } catch (e) { }
+    }
+  }
+
+  function zuMascotHostOf(composer) {
+    if (!composer || !composer.closest) return null;
+    try {
+      return composer.closest(".chat-composer-input-surface") || composer.closest("[data-composer-layout]") || composer.parentElement;
+    } catch (e) { return composer.parentElement || null; }
+  }
+
+  function zuMascotCheckPolite(hostEl, stage) {
+    if (!hostEl || !stage || typeof hostEl.querySelector !== "function") return;
+    var mode = "";
+    try {
+      var box = hostEl.closest ? (hostEl.closest("[data-testid=\"agent-input-box\"]") || hostEl) : hostEl;
+      if (box && box.querySelector) {
+        if (box.querySelector("[role=\"listbox\"],[role=\"option\"],[data-testid=\"slash-command-menu\"]")) mode = "hide";
+        else if (box.querySelector("[data-testid=\"interaction-takeover-card\"],[data-testid=\"side-question-panel\"]")) mode = "peek";
+      }
+      if (!mode && hostEl.parentElement && hostEl.parentElement.querySelector) {
+        if (hostEl.parentElement.querySelector("[data-testid=\"interaction-takeover-card\"],[data-testid=\"side-question-panel\"]")) mode = "peek";
+      }
+    } catch (e) { }
+    if (mode) stage.setAttribute("data-polite", mode);
+    else stage.removeAttribute("data-polite");
+  }
+
+  function zuMascotCreateActor(rec, stage, kind, idx, total) {
+    var isMini = zuMascotIsMiniKind(kind);
+    var actorW = isMini ? 40 : 72;
+    var el = document.createElement("div");
+    el.className = "zu-mascot-actor" + (isMini ? " is-mini" : "");
+    el.setAttribute("data-species", kind);
+    el.setAttribute("title", zuMascotDisplayName(kind));
+    var cv = document.createElement("canvas");
+    cv.className = "zu-mascot-canvas";
+    cv.width = actorW;
+    cv.height = isMini ? 36 : 56;
+    el.appendChild(cv);
+    var sw = Math.max(180, (stage.clientWidth || 420) - 36);
+    var rightAnchor = Math.max(actorW, sw - actorW);
+    var mainGap = Math.min(58, Math.max(30, Math.floor((sw - 40) / 4)));
+    var mainOrder = { cat: 0, clawd: 1, dragon: 2, whale: 3 };
+    var initX = isMini
+      ? Math.min(rightAnchor, 12 + (idx % 3) * Math.min(60, Math.max(26, Math.floor(sw / 6))))
+      : Math.max(0, rightAnchor - (mainOrder[kind] !== undefined ? mainOrder[kind] : idx) * mainGap);
+    var actor = {
+      stage: stage, el: el, kind: kind, idx: idx, w: actorW,
+      cv: cv, ctx: cv.getContext ? cv.getContext("2d") : null,
+      x: initX, homeX: initX, y: 0, vx: 0, vy: 0, rot: 0, flying: false, leapTicks: 0,
+      dir: isMini ? (idx % 2 === 0 ? "right" : "left") : "left",
+      walkSteps: isMini ? (24 + idx * 7) : (idx === 0 ? 18 : 0),
+      speed: isMini ? ([1.05, 0.86, 1.18][idx % 3] || 1.0) : 1.8,
+      stackedOn: null, chromaUntil: 0, writeUntil: 0, bumpUntil: 0, slashUntil: 0, slashPose: "",
+      angryUntil: 0, pokeStreak: 0, lastPokeAt: 0,
+      happyUntil: 0, squashUntil: 0, pokeUntil: 0, pokePose: "", tickleUntil: 0, wakeUntil: 0,
+      extraUntil: 0, extraPose: "", theaterUntil: 0, theaterPose: "",
+      nextExtraAt: Date.now() + (isMini ? 2000 : 2600 + idx * 1800),
+      asleep: false, lastActiveAt: Date.now(), dragging: false, dragMoved: false,
+      dragStartX: 0, dragStartY: 0, dragBaseX: 0, dragBaseY: 0, moveSamples: [], sym: "", clicks: []
+    };
+    el.style.transform = "translate3d(" + actor.x + "px,0,0)";
+
+    var onDown = function (ev) {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      ev.preventDefault();
+      actor.dragging = true;
+      actor.flying = false;
+      actor.dragMoved = false;
+      actor.dragStartX = ev.clientX || 0;
+      actor.dragStartY = ev.clientY || 0;
+      actor.dragBaseX = actor.x;
+      actor.dragBaseY = actor.y;
+      actor.moveSamples = [{ t: Date.now(), x: actor.x, y: actor.y }];
+      zuMascotCollapseTowerOnDetach(rec.actors, actor);
+      actor.lastActiveAt = Date.now();
+      if (actor.asleep) { actor.asleep = false; actor.wakeUntil = Date.now() + 960; }
+      el.style.transition = "none";
+      el.style.zIndex = "30";
+    };
+    var onMove = function (ev) {
+      if (!actor.dragging) return;
+      var dx = (ev.clientX || 0) - actor.dragStartX;
+      var dy = (ev.clientY || 0) - actor.dragStartY;
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) actor.dragMoved = true;
+      var maxX = Math.max(40, (stage.clientWidth || 240) - actor.w);
+      var sr = stage.getBoundingClientRect ? stage.getBoundingClientRect() : null;
+      var minY = sr && sr.bottom > 64 ? -(sr.bottom - 56) : -600;
+      actor.x = Math.max(0, Math.min(maxX, actor.dragBaseX + dx));
+      actor.y = Math.max(minY, Math.min(8, actor.dragBaseY + dy));
+      var nowM = Date.now();
+      actor.moveSamples.push({ t: nowM, x: actor.x, y: actor.y });
+      if (actor.moveSamples.length > 5) actor.moveSamples.shift();
+      el.style.transform = "translate3d(" + actor.x + "px," + actor.y + "px,0)";
+    };
+    var onUp = function (ev) {
+      if (!actor.dragging) return;
+      actor.dragging = false;
+      var now = Date.now();
+      if (!actor.dragMoved) {
+        el.style.transition = "";
+        actor.clicks = actor.clicks.filter(function (t) { return now - t <= 450; });
+        actor.clicks.push(now);
+        if (actor.clicks.length >= 4) {
+          actor.clicks = [];
+          actor.pokeStreak = 0;
+          actor.tickleUntil = now + 1280;
+          actor.happyUntil = now + 1600;
+          actor.sym = "heart";
+          if (actor.kind === "cat") actor.chromaUntil = now + 12000;
+        } else {
+          actor.pokeStreak = (now - (actor.lastPokeAt || 0) < 3000) ? (actor.pokeStreak + 1) : 1;
+          actor.lastPokeAt = now;
+          if (actor.pokeStreak >= 6) {
+            actor.pokeStreak = 0;
+            actor.angryUntil = now + 2600;
+          } else {
+            var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+            var cx = ev && ev.clientX !== undefined ? ev.clientX : actor.dragStartX;
+            var isLeft = rect && rect.width ? (cx - rect.left) < rect.width / 2 : (actor.idx % 2 === 0);
+            actor.pokePose = isLeft ? "poke-left" : "poke-right";
+            actor.pokeUntil = now + 800;
+            actor.happyUntil = now + 1400;
+            actor.sym = "heart";
+          }
+        }
+      } else {
+        var s0 = actor.moveSamples[0], s1 = actor.moveSamples[actor.moveSamples.length - 1];
+        var dt = s0 && s1 ? Math.max(16, s1.t - s0.t) : 100;
+        var vx = s0 && s1 ? ((s1.x - s0.x) / dt) * 16 : 0;
+        var vy = s0 && s1 ? ((s1.y - s0.y) / dt) * 16 : 0;
+        if ((actor.y < -12 || Math.abs(vx) > 1.8 || vy < -1.8) && !zuMascotReducedMotion()) {
+          actor.flying = true;
+          actor.vx = Math.max(-14, Math.min(14, vx));
+          actor.vy = Math.max(-12, Math.min(4, vy));
+          actor.rot = Math.max(-22, Math.min(22, Math.round(actor.vx * 1.4)));
+          el.style.transition = "none";
+          zuMascotArmPhys();
+        } else {
+          var target = zuMascotFindStackTarget(rec.actors, actor);
+          if (target) {
+            actor.stackedOn = target;
+            actor.walkSteps = 0;
+            var maxStage = Math.max(40, (stage.clientWidth || 240) - actor.w);
+            actor.x = Math.max(0, Math.min(maxStage, Math.round(target.x + (target.w - actor.w) / 2)));
+            actor.y = target.y - zuMascotStepH(target, actor);
+            actor.squashUntil = now + 450;
+            el.style.transition = "transform 220ms cubic-bezier(.3,0,.7,1)";
+            el.style.transform = "translate3d(" + actor.x + "px," + actor.y + "px,0)";
+          } else {
+            actor.stackedOn = null;
+            actor.y = 0;
+            actor.squashUntil = now + 450;
+            el.style.transition = "transform 220ms cubic-bezier(.3,0,.7,1)";
+            el.style.transform = "translate3d(" + actor.x + "px,0,0)";
+          }
+        }
+      }
+      if (rec.isPreview) zuMascotRenderPreview();
+      else zuMascotRenderStage(rec);
+    };
+    el.addEventListener("pointerdown", onDown);
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      actor.cleanup = function () {
+        try { el.removeEventListener("pointerdown", onDown); } catch (e) { }
+        try { window.removeEventListener("pointermove", onMove); } catch (e) { }
+        try { window.removeEventListener("pointerup", onUp); } catch (e) { }
+      };
+    }
+    stage.appendChild(el);
+    return actor;
+  }
+
+  function zuMascotCreateHabitatEl(rec, stage) {
+    var wrap = document.createElement("div");
+    wrap.className = "zu-mascot-hab-wrap";
+    var hab = document.createElement("canvas");
+    hab.className = "zu-mascot-habitat";
+    hab.width = 28;
+    hab.height = 28;
+    var curHabIdx = (typeof state === "object" && state && typeof state.mascotHabIdx === "number") ? state.mascotHabIdx : zuMascotHabitatIdx;
+    var habMode = zuMascotResolveHabitatMode(curHabIdx);
+    var lk = ZU_MASCOT_HAB_LIGHTS[habMode] || "";
+    if (lk) wrap.setAttribute("data-hab-light", lk);
+    hab.setAttribute("data-habitat", habMode);
+    wrap.setAttribute("title", zuMascotHabitatTitle(habMode));
+    var onClick = function (ev) {
+      ev.stopPropagation();
+      var baseIdx = (typeof state === "object" && state && typeof state.mascotHabIdx === "number") ? state.mascotHabIdx : zuMascotHabitatIdx;
+      var nextIdx = baseIdx < 0
+        ? (ZU_MASCOT_HABITATS.indexOf(zuMascotResolveHabitatMode(-1)) + 1) % ZU_MASCOT_HABITATS.length
+        : (baseIdx + 1) % ZU_MASCOT_HABITATS.length;
+      zuMascotHabitatIdx = nextIdx;
+      if (typeof state === "object" && state) state.mascotHabIdx = nextIdx;
+      if (typeof persist === "function") try { persist(); } catch (e) { }
+      var nextMode = zuMascotResolveHabitatMode(nextIdx);
+      var nextLk = ZU_MASCOT_HAB_LIGHTS[nextMode] || "";
+      if (nextLk) wrap.setAttribute("data-hab-light", nextLk);
+      else wrap.removeAttribute("data-hab-light");
+      hab.setAttribute("data-habitat", nextMode);
+      wrap.setAttribute("title", zuMascotHabitatTitle(nextMode));
+      zuMascotDrawHabitat(hab.getContext ? hab.getContext("2d") : null, nextMode, zuMascotTickIdx);
+    };
+    wrap.addEventListener("click", onClick);
+    wrap.appendChild(hab);
+    stage.appendChild(wrap);
+    rec.habWrap = wrap;
+    rec.habitat = hab;
+    rec.habitatCtx = hab.getContext ? hab.getContext("2d") : null;
+    rec.habitatCleanup = function () {
+      try { wrap.removeEventListener("click", onClick); } catch (e) { }
+    };
+  }
+
+  function zuMascotPopulateStage(rec) {
+    if (!rec || !rec.stage) return;
+    for (var i = 0; i < rec.actors.length; i++) {
+      if (rec.actors[i].cleanup) rec.actors[i].cleanup();
+      try { if (rec.actors[i].el && rec.actors[i].el.remove) rec.actors[i].el.remove(); } catch (e) { }
+    }
+    if (rec.habitatCleanup) { rec.habitatCleanup(); rec.habitatCleanup = null; }
+    rec.habWrap = null; rec.habitat = null; rec.habitatCtx = null;
+    rec.actors = [];
+    rec.stage.innerHTML = "";
+    var list = zuMascotActiveList();
+    rec.modeKey = zuMascotMode();
+    for (var j = 0; j < list.length; j++) {
+      rec.actors.push(zuMascotCreateActor(rec, rec.stage, list[j], j, list.length));
+    }
+    if (list.length > 0 && zuMascotHabitatEnabled()) zuMascotCreateHabitatEl(rec, rec.stage);
+    rec.cv = rec.actors[0] ? rec.actors[0].cv : null;
+  }
+
+  function zuMascotCreateStage(hostEl) {
+    var stage = document.createElement("div");
+    stage.className = ZU_MASCOT_STAGE_CLS;
+    stage.setAttribute("data-zusage-mascot-gen", String(MY_GEN));
+    stage.setAttribute("aria-hidden", "true");
+    var rec = {
+      host: hostEl, stage: stage, actors: [], cv: null, modeKey: "",
+      habWrap: null, habitat: null, habitatCtx: null, habitatCleanup: null,
+      running: false, error: false, runStart: 0
+    };
+    try {
+      var cs = typeof getComputedStyle === "function" ? getComputedStyle(hostEl) : null;
+      if (cs && cs.position === "static") hostEl.style.position = "relative";
+    } catch (e) { }
+    hostEl.appendChild(stage);
+    zuMascotPopulateStage(rec);
+    return rec;
+  }
+
+  var zuMascotPhysRaf = 0;
+  var zuMascotPhysLastTs = 0;
+
+  function zuMascotStepPhysics(actors, stageW, now, dtScale) {
+    var maxStage = Math.max(60, (stageW || 320) - 36);
+    var sc = dtScale || 1;
+    var anyFlying = false;
+    for (var i = 0; i < actors.length; i++) {
+      var a = actors[i];
+      if (!a || !a.flying) continue;
+      a.x += a.vx * sc;
+      a.y += a.vy * sc;
+      a.vy += 0.62 * sc;
+      if (a.x <= 0) { a.x = 0; a.vx = Math.abs(a.vx) * 0.65; }
+      else if (a.x >= maxStage - a.w) { a.x = maxStage - a.w; a.vx = -Math.abs(a.vx) * 0.65; }
+      var target = a.vy > 0 ? zuMascotFindStackTarget(actors, a) : null;
+      var landY = target ? (target.y - zuMascotStepH(target, a)) : 0;
+      if (a.y >= landY) {
+        a.flying = false;
+        a.vx = 0; a.vy = 0; a.rot = 0;
+        if (target) {
+          a.stackedOn = target;
+          a.x = Math.max(0, Math.min(maxStage - a.w, Math.round(target.x + (target.w - a.w) / 2)));
+          a.y = landY;
+        } else {
+          a.y = 0;
+        }
+        a.squashUntil = now + 450;
+        a.el.style.transition = "transform 120ms cubic-bezier(.3,0,.7,1)";
+        a.el.style.transform = "translate3d(" + Math.round(a.x) + "px," + a.y + "px,0)";
+      } else {
+        anyFlying = true;
+        a.rot = Math.max(-24, Math.min(24, Math.round(a.vx * 1.4)));
+        a.el.style.transform = a.rot
+          ? "translate3d(" + Math.round(a.x) + "px," + Math.round(a.y) + "px,0) rotate(" + a.rot + "deg)"
+          : "translate3d(" + Math.round(a.x) + "px," + Math.round(a.y) + "px,0)";
+      }
+    }
+    return anyFlying;
+  }
+
+  function zuMascotPhysTick(ts) {
+    zuMascotPhysRaf = 0;
+    try {
+    if (stale() || (!zuMascotIsEnabled() && !zuMascotPreviewRec)) return;
+    var dt = zuMascotPhysLastTs ? Math.min(40, Math.max(4, ts - zuMascotPhysLastTs)) : 16.6;
+    zuMascotPhysLastTs = ts;
+    var sc = dt / 16.6, now = Date.now(), keep = false;
+    if (zuMascotStages && zuMascotIsEnabled()) {
+      zuMascotStages.forEach(function (rec) {
+        if (rec && rec.stage && zuMascotStepPhysics(rec.actors, rec.stage.clientWidth || 320, now, sc)) keep = true;
+      });
+    }
+    if (zuMascotPreviewRec && zuMascotPreviewRec.stage) {
+      if (zuMascotStepPhysics(zuMascotPreviewRec.actors, zuMascotPreviewRec.stage.clientWidth || 320, now, sc)) keep = true;
+    }
+    if (keep && typeof requestAnimationFrame === "function") {
+      zuMascotPhysRaf = requestAnimationFrame(zuMascotPhysTick);
+    } else {
+      zuMascotPhysLastTs = 0;
+    }
+    } finally {
+      if (stale() && zuMascotPhysRaf && typeof cancelAnimationFrame === "function") {
+        try { cancelAnimationFrame(zuMascotPhysRaf); } catch (e) { }
+        zuMascotPhysRaf = 0;
+        zuMascotPhysLastTs = 0;
+      }
+    }
+  }
+
+  function zuMascotArmPhys() {
+    if (zuMascotPhysRaf || typeof requestAnimationFrame !== "function") return;
+    zuMascotPhysLastTs = 0;
+    zuMascotPhysRaf = requestAnimationFrame(zuMascotPhysTick);
+  }
+
+  function zuMascotEnforceGroundAndMini(actors, stageW, now, reduced) {
+    var maxStage = Math.max(60, (stageW || 320) - 36);
+    var groundMains = [], freeMinis = [], i, j;
+    for (i = 0; i < actors.length; i++) {
+      var a = actors[i];
+      if (!a || a.dragging || a.flying || a.stackedOn) continue;
+      if (a.x > maxStage - a.w) {
+        a.x = Math.max(0, maxStage - a.w);
+        a.el.style.transform = "translate3d(" + a.x + "px," + a.y + "px,0)";
+      }
+      if (zuMascotIsMiniKind(a.kind)) freeMinis.push(a);
+      else groundMains.push(a);
+    }
+    groundMains.sort(function (u, v) { return u.x - v.x; });
+    var minGap = groundMains.length > 1 ? Math.min(48, Math.max(26, Math.floor((maxStage - 40) / groundMains.length))) : 48;
+    for (i = 1; i < groundMains.length; i++) {
+      var left = groundMains[i - 1], right = groundMains[i];
+      var gap = (right.x + right.w / 2) - (left.x + left.w / 2);
+      if (gap < minGap) {
+        var push = (minGap - gap) * 0.25;
+        left.x = Math.max(0, left.x - push);
+        right.x = Math.min(maxStage - right.w, right.x + push);
+        left.el.style.transform = "translate3d(" + Math.round(left.x) + "px," + left.y + "px,0)";
+        right.el.style.transform = "translate3d(" + Math.round(right.x) + "px," + right.y + "px,0)";
+      }
+    }
+    if (reduced) return;
+    for (i = 0; i < freeMinis.length; i++) {
+      for (j = i + 1; j < freeMinis.length; j++) {
+        var ma = freeMinis[i], mb = freeMinis[j];
+        if (Math.abs(ma.x - mb.x) < 24 && ma.walkSteps > 0 && mb.walkSteps > 0 && now > ma.bumpUntil && now > mb.bumpUntil) {
+          if (ma.dir !== mb.dir) {
+            ma.dir = ma.dir === "right" ? "left" : "right";
+            mb.dir = mb.dir === "right" ? "left" : "right";
+            ma.bumpUntil = now + 500;
+            mb.bumpUntil = now + 500;
+          } else if (ma.leapTicks <= 0 && mb.leapTicks <= 0) {
+            var rear = (ma.dir === "right" ? ma.x < mb.x : ma.x > mb.x) ? ma : mb;
+            rear.leapTicks = 6;
+            rear.bumpUntil = now + 700;
+          }
+        }
+      }
+    }
+  }
+
+  function zuMascotRenderActor(rec, actor, isRunning, isError, now, runStart, maxTowerDepth, reduced) {
+    if (!actor || !actor.ctx) return;
+    var pose = "idle", opts = {};
+    if (actor.kind === "cat" && (maxTowerDepth >= 3 || now < actor.chromaUntil)) {
+      opts.chroma = true;
+    }
+    if (actor.dragging || actor.flying) {
+      pose = "drag";
+    } else if (actor.stage && actor.stage.getAttribute && actor.stage.getAttribute("data-polite") === "peek") {
+      pose = "peek";
+    } else if (now < actor.angryUntil) {
+      pose = "angry";
+    } else if (now < actor.tickleUntil) {
+      pose = "tickle";
+      opts.sym = "heart";
+    } else if (now < actor.pokeUntil && actor.pokePose) {
+      pose = actor.pokePose;
+    } else if (now < actor.squashUntil) {
+      pose = "squash";
+    } else if (now < actor.happyUntil) {
+      pose = "happy";
+      opts.sym = actor.sym || "heart";
+    } else if (isError) {
+      pose = "error";
+    } else if (isRunning) {
+      actor.asleep = false;
+      var runElapsed = Math.max(0, now - (runStart || now));
+      var phase = Math.floor((runElapsed + actor.idx * 1700) / 3600) % 6;
+      if (phase === 0) pose = "thinking";
+      else if (phase === 1) pose = "typing";
+      else if (phase === 2) pose = "building";
+      else if (phase === 3) pose = "compacting";
+      else if (phase === 4) pose = (actor.idx % 2 === 0 ? "music" : "thinking");
+      else pose = (actor.idx % 2 === 1 ? "conducting" : "typing");
+    } else if (now < actor.wakeUntil) {
+      pose = "waking";
+    } else if (now < actor.slashUntil && actor.slashPose) {
+      pose = actor.slashPose;
+    } else if (now < actor.writeUntil) {
+      pose = "write";
+    } else if (now < actor.theaterUntil && actor.theaterPose) {
+      pose = actor.theaterPose;
+    } else if (actor.leapTicks > 0 && !actor.stackedOn && !reduced) {
+      pose = "leap";
+      var stepL = actor.dir === "right" ? 5 : -5;
+      var maxXL = Math.max(40, (actor.stage.clientWidth || 240) - actor.w - 36);
+      actor.x = Math.max(0, Math.min(maxXL, actor.x + stepL));
+      var ly = -Math.round(Math.sin((7 - actor.leapTicks) / 7 * Math.PI) * 18);
+      actor.el.style.transform = "translate3d(" + actor.x + "px," + ly + "px,0)";
+      actor.leapTicks--;
+      if (actor.leapTicks === 0) actor.el.style.transform = "translate3d(" + actor.x + "px,0,0)";
+    } else if (now < actor.bumpUntil) {
+      pose = "idle-wave";
+    } else if (actor.walkSteps > 0 && !actor.stackedOn && !reduced) {
+      pose = "walk";
+      opts.dir = actor.dir;
+      var maxX = Math.max(40, (actor.stage.clientWidth || 240) - actor.w - 36);
+      var step = actor.speed || 2;
+      actor.x += actor.dir === "right" ? step : -step;
+      if (actor.x >= maxX) { actor.x = maxX; actor.dir = "left"; }
+      else if (actor.x <= 0) { actor.x = 0; actor.dir = "right"; }
+      actor.x = Math.round(actor.x * 10) / 10;
+      actor.el.style.transform = "translate3d(" + actor.x + "px,0,0)";
+      actor.walkSteps--;
+    } else if (now - actor.lastActiveAt > 60000) {
+      actor.asleep = true;
+      pose = "sleeping";
+    } else if (now < actor.extraUntil && actor.extraPose) {
+      pose = actor.extraPose;
+    } else {
+      var mod30 = (zuMascotTickIdx + actor.idx * 7) % 30;
+      if (mod30 === 18) opts.blink = true;
+      else if (mod30 === 10 || mod30 === 11) opts.glance = 1;
+      else if (mod30 === 24 || mod30 === 25) opts.glance = -1;
+      if (Math.floor((zuMascotTickIdx + actor.idx * 3) / 6) % 2) opts.breath = true;
+      if (!reduced && now >= actor.nextExtraAt && !actor.stackedOn) {
+        var isMini = zuMascotIsMiniKind(actor.kind);
+        actor.nextExtraAt = now + (isMini ? (1200 + Math.floor(Math.random() * 2000)) : (4200 + Math.floor(Math.random() * 4800)));
+        if (!isMini && Math.abs(actor.x - (actor.homeX || 0)) > 28) {
+          var distHome = (actor.homeX || 0) - actor.x;
+          actor.dir = distHome >= 0 ? "right" : "left";
+          actor.walkSteps = Math.max(8, Math.min(36, Math.round(Math.abs(distHome) / (actor.speed || 1.8))));
+        } else {
+          var roll = (zuMascotTickIdx + actor.idx + Math.floor(Math.random() * 6)) % 7;
+          if (!isMini && actor.kind === "dragon" && roll === 6 && rec && rec.actors.length > 1) {
+            for (var k = 0; k < rec.actors.length; k++) {
+              var peer = rec.actors[k];
+              peer.theaterUntil = now + 2600;
+              peer.theaterPose = peer.kind === "dragon" ? "dragonFlame" : (peer.kind === "cat" ? "scared" : "idle-look");
+            }
+          } else if (!isMini && roll === 5 && rec && rec.actors.length > 1) {
+            for (var k2 = 0; k2 < rec.actors.length; k2++) {
+              rec.actors[k2].theaterUntil = now + 2400;
+              rec.actors[k2].theaterPose = "chaseDot";
+            }
+          } else if ((actor.kind === "cat" || actor.kind === "cowboy") && roll === 4 && rec && rec.actors.length > 1) {
+            var hopPeer = null;
+            for (var kh = 0; kh < rec.actors.length; kh++) {
+              var hp = rec.actors[kh];
+              if (hp !== actor && !hp.dragging && !hp.flying && Math.abs(hp.x - actor.x) < 76 && zuMascotStackDepth(hp) < ZU_MASCOT_MAX_TOWER) { hopPeer = hp; break; }
+            }
+            if (hopPeer) {
+              actor.flying = true;
+              actor.vx = (hopPeer.x - actor.x) / 14;
+              actor.vy = -5.8;
+              zuMascotArmPhys();
+            }
+          } else if ((isMini && roll <= 4) || (!isMini && roll <= 1)) {
+            if ((actor.stage.clientWidth || 320) > 120) {
+              actor.walkSteps = isMini ? (26 + Math.floor(Math.random() * 30)) : (14 + Math.floor(Math.random() * 18));
+              actor.dir = isMini ? (Math.random() < 0.5 ? "right" : "left") : (actor.x > 120 ? "left" : "right");
+            }
+          } else {
+            var extras = ["idle-look", "idle-wave", "idle-laptop", "music"];
+            actor.extraPose = extras[(roll + actor.idx) % extras.length];
+            actor.extraUntil = now + 3200;
+          }
+        }
+      }
+    }
+
+    actor.ctx.clearRect(0, 0, actor.cv.width, actor.cv.height);
+    zuMascotDraw(actor.ctx, actor.kind, pose, zuMascotTickIdx + actor.idx, opts);
+  }
+
+  function zuMascotStepChromaFx(rec, actors, sw, now, reduced) {
+    if (!rec || !rec.stage) return;
+    if (reduced) { if (rec.sparks) rec.sparks = []; return; }
+    if (!rec.sparks) rec.sparks = [];
+    for (var i = 0; i < actors.length; i++) {
+      var a = actors[i];
+      if (a && a.kind === "cat" && (a.dragging || a.flying || a.walkSteps > 0 || now < a.happyUntil || now < a.chromaUntil)) {
+        if (now < a.chromaUntil || zuMascotStackDepth(a) >= 3) {
+          if (rec.sparks.length < 36) {
+            rec.sparks.push({
+              x: a.x + 28 + Math.round((Math.random() - 0.5) * 26),
+              y: 44 + a.y + Math.round((Math.random() - 0.5) * 14),
+              vy: -0.6 - Math.random() * 0.8,
+              hue: (zuMascotTickIdx * 24 + i * 60 + Math.floor(Math.random() * 90)) % 360,
+              life: 6
+            });
+          }
+        }
+      }
+    }
+    if (!rec.sparks.length && !rec.fx) return;
+    if (!rec.fx) {
+      var fx = document.createElement("canvas");
+      fx.className = "zu-mascot-fx";
+      fx.width = Math.max(240, sw || 320);
+      fx.height = 72;
+      rec.stage.appendChild(fx);
+      rec.fx = fx;
+      rec.fxCtx = fx.getContext ? fx.getContext("2d") : null;
+    } else if (rec.fx.width !== Math.max(240, sw || 320)) {
+      rec.fx.width = Math.max(240, sw || 320);
+    }
+    var ctx = rec.fxCtx;
+    if (!ctx) return;
+    ctx.clearRect(0, 0, rec.fx.width, rec.fx.height);
+    var next = [];
+    for (var j = 0; j < rec.sparks.length; j++) {
+      var sp = rec.sparks[j];
+      sp.y += sp.vy;
+      sp.life--;
+      if (sp.life <= 0) continue;
+      ctx.fillStyle = zuMascotHslRgb(sp.hue, 92, 68);
+      ctx.fillRect(Math.round(sp.x), Math.round(sp.y), 3, 3);
+      next.push(sp);
+    }
+    rec.sparks = next;
+  }
+
+  function zuMascotRenderStage(rec) {
+    if (!rec || !rec.stage) return;
+    if (rec.modeKey !== zuMascotMode()) zuMascotPopulateStage(rec);
+    zuMascotSyncHabitatEl(rec);
+    zuMascotCheckPolite(rec.host, rec.stage);
+    var now = Date.now(), reduced = zuMascotReducedMotion();
+    var sw = rec.stage.clientWidth || 320;
+    if (typeof requestAnimationFrame !== "function") zuMascotStepPhysics(rec.actors, sw, now, 1);
+    zuMascotEnforceGroundAndMini(rec.actors, sw, now, reduced);
+    var maxDepth = zuMascotSyncTowerPositions(rec.actors, sw, reduced);
+    for (var i = 0; i < rec.actors.length; i++) {
+      zuMascotRenderActor(rec, rec.actors[i], rec.running, rec.error, now, rec.runStart, maxDepth, reduced);
+    }
+    zuMascotStepChromaFx(rec, rec.actors, sw, now, reduced);
+    if (rec.habitatCtx && rec.habitat && rec.habWrap) {
+      var curHi = (typeof state === "object" && state && typeof state.mascotHabIdx === "number") ? state.mascotHabIdx : zuMascotHabitatIdx;
+      var hm = zuMascotResolveHabitatMode(curHi);
+      if (rec.habitat.getAttribute("data-habitat") !== hm) {
+        var lk = ZU_MASCOT_HAB_LIGHTS[hm] || "";
+        if (lk) rec.habWrap.setAttribute("data-hab-light", lk);
+        else rec.habWrap.removeAttribute("data-hab-light");
+        rec.habitat.setAttribute("data-habitat", hm);
+        rec.habWrap.setAttribute("title", zuMascotHabitatTitle(hm));
+      }
+      zuMascotDrawHabitat(rec.habitatCtx, hm, zuMascotTickIdx);
+    }
+  }
+
+  function zuMascotTick() {
+    zuMascotTimer = 0;
+    try {
+    if (stale() || (!zuMascotIsEnabled() && !zuMascotPreviewRec)) return;
+    if (!zuDocHidden()) {
+      zuMascotTickIdx++;
+      if (zuMascotStages && zuMascotIsEnabled()) {
+        zuMascotStages.forEach(function (rec, host) {
+          if (!host || host.isConnected === false || !rec.stage || rec.stage.isConnected === false) {
+            for (var i = 0; i < rec.actors.length; i++) if (rec.actors[i].cleanup) rec.actors[i].cleanup();
+            if (rec.habitatCleanup) rec.habitatCleanup();
+            try { if (rec.stage && rec.stage.parentNode) rec.stage.remove(); } catch (e) { }
+            zuMascotStages.delete(host);
+            return;
+          }
+          zuMascotRenderStage(rec);
+        });
+      }
+      if (zuMascotPreviewRec) {
+        if (!zuMascotPreviewRec.stage || zuMascotPreviewRec.stage.isConnected === false) {
+          zuMascotStopPreview();
+        } else {
+          zuMascotRenderPreview();
+        }
+      }
+    }
+    } finally {
+      /* AGENTS §4：异常后续帧——体步进抛错也续约，代际更替时停摆 */
+      if (!stale()) zuMascotArm();
+    }
+  }
+
+  function zuMascotWinBlurred() {
+    try {
+      return typeof document !== "undefined" && typeof document.hasFocus === "function" && !document.hasFocus();
+    } catch (e) { return false; }
+  }
+
+  function zuMascotArm() {
+    var hasWork = (zuMascotIsEnabled() && zuMascotStages && zuMascotStages.size) || zuMascotPreviewRec;
+    if (zuMascotTimer || typeof setTimeout !== "function" || !hasWork) return;
+    var delay = zuMascotReducedMotion() ? 500 : (zuMascotWinBlurred() ? 400 : ZU_MASCOT_TICK_MS);
+    zuMascotTimer = setTimeout(zuMascotTick, delay);
+    if (zuMascotTimer && typeof zuMascotTimer.unref === "function") zuMascotTimer.unref();
+  }
+
+  function zuMascotPopulatePreview(p) {
+    if (!p || !p.stage) return;
+    for (var i = 0; i < p.actors.length; i++) {
+      if (p.actors[i].cleanup) p.actors[i].cleanup();
+      try { if (p.actors[i].el && p.actors[i].el.remove) p.actors[i].el.remove(); } catch (e) { }
+    }
+    if (p.habitatCleanup) { p.habitatCleanup(); p.habitatCleanup = null; }
+    p.habWrap = null; p.habitat = null; p.habitatCtx = null;
+    p.actors = [];
+    p.stage.innerHTML = "";
+    p.modeKey = zuMascotMode();
+    var list = zuMascotActiveList();
+    if (!list.length) list = ZU_MASCOT_MODES.quad_crabs;
+    for (var j = 0; j < list.length; j++) {
+      p.actors.push(zuMascotCreateActor(p, p.stage, list[j], j, list.length));
+    }
+    if (list.length > 0 && zuMascotHabitatEnabled()) zuMascotCreateHabitatEl(p, p.stage);
+  }
+
+  function zuMascotRenderPreview() {
+    var p = zuMascotPreviewRec;
+    if (!p || !p.stage) return;
+    if (p.modeKey !== zuMascotMode()) zuMascotPopulatePreview(p);
+    zuMascotSyncHabitatEl(p);
+    var now = Date.now(), basePose = p.pose || "idle", reduced = zuMascotReducedMotion();
+    var sw = p.stage.clientWidth || 320;
+    if (typeof requestAnimationFrame !== "function") zuMascotStepPhysics(p.actors, sw, now, 1);
+    var maxDepth = zuMascotSyncTowerPositions(p.actors, sw, reduced);
+    for (var i = 0; i < p.actors.length; i++) {
+      var a = p.actors[i], pose = basePose, opts = {};
+      if (a.kind === "cat" && (pose === "chroma" || maxDepth >= 3 || now < a.chromaUntil)) opts.chroma = true;
+      if (a.dragging || a.flying) pose = "drag";
+      else if (now < a.tickleUntil) { pose = "tickle"; opts.sym = "heart"; }
+      else if (now < a.pokeUntil && a.pokePose) pose = a.pokePose;
+      else if (now < a.squashUntil) pose = "squash";
+      else if (now < a.happyUntil) { pose = "happy"; opts.sym = "heart"; }
+      if (pose === "idle") {
+        var mod30 = (zuMascotTickIdx + i * 7) % 30;
+        if (mod30 === 18) opts.blink = true;
+        else if (mod30 === 10 || mod30 === 11) opts.glance = 1;
+        else if (mod30 === 24 || mod30 === 25) opts.glance = -1;
+        if (Math.floor((zuMascotTickIdx + i * 3) / 6) % 2) opts.breath = true;
+      } else if (pose === "walk" && !a.stackedOn && !reduced) {
+        opts.dir = a.dir;
+        var maxX = Math.max(40, sw - a.w - 36);
+        a.x += a.dir === "right" ? 2 : -2;
+        if (a.x >= maxX) { a.x = maxX; a.dir = "left"; }
+        else if (a.x <= 0) { a.x = 0; a.dir = "right"; }
+        a.el.style.transform = "translate3d(" + a.x + "px,0,0)";
+      }
+      if (a.ctx) {
+        a.ctx.clearRect(0, 0, a.cv.width, a.cv.height);
+        zuMascotDraw(a.ctx, a.kind, pose, zuMascotTickIdx + i, opts);
+      }
+    }
+    if (p.habitatCtx && p.habitat) {
+      var hm = zuMascotResolveHabitatMode(zuMascotHabitatIdx);
+      zuMascotDrawHabitat(p.habitatCtx, hm, zuMascotTickIdx);
+    }
+  }
+
+  function zuMascotStopPreview() {
+    if (!zuMascotPreviewRec) return;
+    for (var i = 0; i < zuMascotPreviewRec.actors.length; i++) {
+      if (zuMascotPreviewRec.actors[i].cleanup) zuMascotPreviewRec.actors[i].cleanup();
+      try { if (zuMascotPreviewRec.actors[i].el && zuMascotPreviewRec.actors[i].el.remove) zuMascotPreviewRec.actors[i].el.remove(); } catch (e) { }
+    }
+    if (zuMascotPreviewRec.habitatCleanup) zuMascotPreviewRec.habitatCleanup();
+    try { if (zuMascotPreviewRec.habWrap && zuMascotPreviewRec.habWrap.remove) zuMascotPreviewRec.habWrap.remove(); } catch (e) { }
+    zuMascotPreviewRec = null;
+  }
+
+  function zuMascotMountPreview(stageEl, pose) {
+    if (!stageEl || typeof document === "undefined") { zuMascotStopPreview(); return; }
+    if (zuMascotPreviewRec && zuMascotPreviewRec.stage === stageEl) {
+      if (pose) zuMascotPreviewRec.pose = pose;
+      for (var i = 0; i < zuMascotPreviewRec.actors.length; i++) {
+        var a = zuMascotPreviewRec.actors[i];
+        a.happyUntil = 0; a.squashUntil = 0; a.pokeUntil = 0; a.tickleUntil = 0;
+      }
+      zuMascotRenderPreview();
+      zuMascotArm();
+      return;
+    }
+    zuMascotStopPreview();
+    zuMascotEnsureStyle();
+    var p = { stage: stageEl, actors: [], habWrap: null, habitat: null, habitatCtx: null, habitatCleanup: null, modeKey: "", pose: pose || "idle", isPreview: true };
+    zuMascotPopulatePreview(p);
+    zuMascotPreviewRec = p;
+    zuMascotRenderPreview();
+    zuMascotArm();
+  }
+
+  function zuMascotNotify(composer, isRunning, isError) {
+    if (stale() || !zuMascotIsEnabled() || typeof document === "undefined") return;
+    var host = zuMascotHostOf(composer);
+    if (!host || !zuMascotStages) return;
+    zuMascotEnsureStyle();
+    var rec = zuMascotStages.get(host);
+    if (!rec || !rec.stage || rec.stage.parentElement !== host) {
+      if (rec) {
+        for (var i = 0; i < rec.actors.length; i++) if (rec.actors[i].cleanup) rec.actors[i].cleanup();
+        if (rec.habitatCleanup) rec.habitatCleanup();
+        try { if (rec.stage && rec.stage.parentNode) rec.stage.remove(); } catch (e) { }
+      }
+      rec = zuMascotCreateStage(host);
+      zuMascotStages.set(host, rec);
+    }
+    var wasRunning = rec.running;
+    rec.running = !!isRunning;
+    rec.error = !!isError;
+    var now = Date.now();
+    if (isRunning && !wasRunning) rec.runStart = now;
+    if (isRunning || (wasRunning && !isRunning)) {
+      for (var j = 0; j < rec.actors.length; j++) {
+        var a = rec.actors[j];
+        if (a.asleep) { a.asleep = false; a.wakeUntil = now + 960; }
+        a.lastActiveAt = now;
+        if (wasRunning && !isRunning && !isError) {
+          a.happyUntil = now + 5200;
+          a.sym = "heart";
+        }
+      }
+    }
+    zuMascotRenderStage(rec);
+    zuMascotArm();
+  }
+
+  function zuMascotBindInput() {
+    if (zuMascotGlobalListeners.length || typeof document === "undefined") return;
+    var onInput = function (ev) {
+      if (stale() || !zuMascotIsEnabled() || !zuMascotStages) return;
+      var now = Date.now();
+      var txt = "";
+      try { txt = ev && ev.target && (ev.target.textContent || ev.target.value || "") || ""; } catch (e) { }
+      var slashPose = "";
+      if (/^\/compact\b/i.test(txt.trim())) slashPose = "slashCompact";
+      else if (/^\/plan\b/i.test(txt.trim())) slashPose = "slashPlan";
+      else if (/^\/goal\b/i.test(txt.trim())) slashPose = "slashGoal";
+      else if (/^\/learn\b/i.test(txt.trim())) slashPose = "slashLearnBulb";
+      else if (/^\/(team|swarm)\b/i.test(txt.trim())) slashPose = "slashTeam";
+      else if (/^\/usage\b/i.test(txt.trim())) slashPose = "music";
+      zuMascotStages.forEach(function (rec) {
+        for (var i = 0; i < rec.actors.length; i++) {
+          var a = rec.actors[i];
+          if (a.asleep) { a.asleep = false; a.wakeUntil = now + 960; }
+          a.lastActiveAt = now;
+          if (!zuMascotIsMiniKind(a.kind) && a.kind === "clawd") a.writeUntil = now + 1400;
+          if (slashPose) { a.slashPose = slashPose; a.slashUntil = now + 2600; }
+        }
+      });
+    };
+    document.addEventListener("input", onInput, true);
+    zuMascotGlobalListeners.push([document, "input", onInput, true]);
+    var onKeyDown = function (ev) {
+      if (stale() || !zuMascotIsEnabled() || !zuMascotStages || !ev || ev.key !== "Enter" || ev.shiftKey) return;
+      onInput(ev);
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    zuMascotGlobalListeners.push([document, "keydown", onKeyDown, true]);
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      var onStorage = function (ev) {
+        if (stale() || !ev || !ev.key) return;
+        if (ev.key === "zusage3.mascotRoster" || ev.key === "zusage3.mascotMode" || ev.key === "zusage3.mascotEnabled" || ev.key === "zusage3.mascotHabitat") {
+          try {
+            if (ev.key === "zusage3.mascotHabitat" && typeof state === "object" && state) state.mascotHabitat = ev.newValue === "0" ? 0 : 1;
+            if (ev.key === "zusage3.mascotEnabled" && typeof state === "object" && state) state.mascotEnabled = ev.newValue === "0" ? 0 : 1;
+            if (ev.key === "zusage3.mascotRoster" && ev.newValue && typeof state === "object" && state) {
+              var pr = JSON.parse(ev.newValue);
+              if (pr && typeof pr === "object") {
+                state.mascotRoster = { c: pr.c ? 1 : 0, k: pr.k ? 1 : 0, d: pr.d ? 1 : 0, w: pr.w ? 1 : 0, m: pr.m ? 1 : 0 };
+                state.mascotEnabled = (pr.c || pr.k || pr.d || pr.w || pr.m) ? 1 : 0;
+              }
+            }
+          } catch (e) { }
+          zuMascotSyncEnabled();
+        }
+      };
+      window.addEventListener("storage", onStorage);
+      zuMascotGlobalListeners.push([window, "storage", onStorage, false]);
+      var onFocus = function () {
+        if (stale() || !zuMascotIsEnabled()) return;
+        if (zuMascotTimer) { try { clearTimeout(zuMascotTimer); } catch (e) { } zuMascotTimer = 0; }
+        zuMascotArm();
+      };
+      window.addEventListener("focus", onFocus);
+      zuMascotGlobalListeners.push([window, "focus", onFocus, false]);
+    }
+  }
+
+  function zuMascotBoot() {
+    if (!zuMascotIsEnabled() || typeof document === "undefined") return;
+    try { zuMascotEnsureStyle(); } catch (e) { }
+    zuMascotBindInput();
+  }
+
+  function zuMascotDispose() {
+    if (zuMascotTimer) { try { clearTimeout(zuMascotTimer); } catch (e) { } zuMascotTimer = 0; }
+    if (zuMascotPhysRaf && typeof cancelAnimationFrame === "function") { try { cancelAnimationFrame(zuMascotPhysRaf); } catch (e) { } zuMascotPhysRaf = 0; }
+    zuMascotPhysLastTs = 0;
+    zuMascotStopPreview();
+    for (var i = 0; i < zuMascotGlobalListeners.length; i++) {
+      var l = zuMascotGlobalListeners[i];
+      try { l[0].removeEventListener(l[1], l[2], l[3]); } catch (e) { }
+    }
+    zuMascotGlobalListeners = [];
+    if (zuMascotStages) {
+      zuMascotStages.forEach(function (rec) {
+        for (var j = 0; j < rec.actors.length; j++) {
+          if (rec.actors[j].cleanup) rec.actors[j].cleanup();
+        }
+        if (rec.habitatCleanup) rec.habitatCleanup();
+        try { if (rec.stage && rec.stage.parentNode) rec.stage.remove(); } catch (e) { }
+      });
+      zuMascotStages.clear();
+    }
+    try {
+      if (typeof document !== "undefined") {
+        document.querySelectorAll("." + ZU_MASCOT_STAGE_CLS).forEach(function (el) {
+          if (el.getAttribute("data-zusage-mascot-gen") === String(MY_GEN)) el.remove();
+        });
+      }
+    } catch (e) { }
+    zuMascotRemoveStyle();
+  }
+
+  function zuMascotSyncEnabled() {
+    if (zuMascotIsEnabled()) {
+      zuMascotBoot();
+      if (zuMascotStages) zuMascotStages.forEach(function (rec) { zuMascotRenderStage(rec); });
+    } else {
+      zuMascotDispose();
+    }
+    if (zuMascotPreviewRec) zuMascotRenderPreview();
+  }

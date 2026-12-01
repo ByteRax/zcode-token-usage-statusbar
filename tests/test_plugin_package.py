@@ -123,8 +123,8 @@ class PluginPackageTests(unittest.TestCase):
         # v514 套餐额度消耗明细增至 41（05-quota-detail-core / 05-quota-detail-dialog，specs/quota-usage-details.md）
         # v521 会话上下文批增至 43（05-enhance-context-{collect,core}，specs/prompt-enhance.md「会话上下文」）
         # 平滑打字光标增至 44（05-z-smooth-caret.js，specs/smooth-caret.md）
-        # 建议下一条提示词增至 45（05-prompt-suggester.js，specs/prompt-suggester.md）
-        self.assertEqual(len(parts), 45)
+        # 46 = 45 + 05-pixel-mascot.js（specs/pixel-mascot.md）；建议下一条提示词增至 46
+        self.assertEqual(len(parts), 46)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

@@ -104,6 +104,7 @@ ZCode 每次官方升级后，状态条可能会暂时消失。保持插件启�
 | **项目自定义图标** | 给本地项目设置 Emoji 或内置 Lucide 图标（数百个精选、中英文搜索、一键恢复默认）：侧栏、编辑项目弹窗、Composer 项目菜单与设置页项目管理同步显示；右键 /「…」菜单直达，⚙ → 通用可整体关闭（不删已保存设置）。首次启用需完全退出并重启 ZCode | ⚙ → 通用<br>右键菜单入口 |
 | **搜索弹框加宽**           | 把命令中心等搜索弹窗放宽加高，长文件名和长标题不用左右滚动就能看全                                                                            | <a href="docs/promo/features/search.webp"><img src="docs/promo/features/search.webp" width="224" alt="搜索弹框加宽"></a><br><sub>演示</sub> |
 | **状态轮播**               | 默认关闭；开启后，AI 思考和生成时会在加载行轮播有趣短语（内置默认词包与日程排程，支持自定义词包），并附上工作耗时和估算速度                   | <a href="docs/promo/features/live/rotator.webp"><img src="docs/promo/features/live/rotator.webp" width="224" alt="状态轮播"></a> |
+| **像素伙伴（Pixel Mascot）** | 在输入卡片顶缘陪伴的可交互像素宠物：支持 **双宠经典 / 四宠同台 / 四宠+三蟹 / 全员休息（默认）**（Claude 蟹、Gemini 猫、GPT 白龙、DeepSeek 蓝鲸、迷你小蟹角）；Claude 蟹与迷你小蟹角搭载源自 [agy-claude-style](https://github.com/0DNANCY/agy-claude-style) 的 **19 套双层精灵图动画**，支持轻戳左右、4 连击挠痒痒、60s 打盹、随机彩蛋、全高度拖拽与菜单弹出自动礼貌避让 | ⚙ → 像素伙伴 |
 | **SSH / WSL 远端会话**     | 连远程服务器或 WSL 时，也能独立查询和显示远端的用量统计（需先按[远程会话指南](docs/user-guide.md#远程会话)在远端放好查询脚本）               | <a href="docs/promo/features/ssh.webp"><img src="docs/promo/features/ssh.webp" width="224" alt="SSH / WSL 远端会话"></a><br><sub>演示</sub> |
 | **移动端远程控制页面**     | 通过油猴脚本，在移动端远程控制页面复用桌面状态栏、悬停卡和设置面板，支持本地及 WSL/SSH 会话（见[移动端远程控制页面指南](docs/user-guide.md#移动端远程控制页面)）             | <a href="docs/promo/features/live/web-remote.webp"><img src="docs/promo/features/live/web-remote.webp" width="224" alt="移动端远程控制页面"></a><br><sub>桌面设置入口</sub> |
 | **子智能体与工作流明细**   | 独立统计后台子智能体与动态工作流卡片的消耗；展开面板查看各子任务的模型、状态、速度和费用，会话流 Agent 行内也会显示对应子任务速率             | <a href="docs/promo/features/live/subagents.webp"><img src="docs/promo/features/live/subagents.webp" width="224" alt="子智能体与工作流明细"></a> |
@@ -212,6 +213,7 @@ python zusage.py --host workbuddy now # 临时查一次 WorkBuddy 用量
 - 本项目源自 [xhwxt/zcode-token-usage-statusbar](https://github.com/xhwxt/zcode-token-usage-statusbar)（MIT，Copyright (c) 2026 xhwx），在此致谢上游作者与社区。
 - 「资源监控与性能优化中心」的性能观测与部分宿主保护策略参考了 [ck-ys/zcode-lagfix](https://github.com/ck-ys/zcode-lagfix)（MIT，Copyright (c) 2026 ck-ys）的设计，特此致谢；实现为本项目独立代码。完整上游许可文本与迁移内容清单见仓库根 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - 设置面板「上游开源项目与灵感致谢」与更新区热加载提示的信息架构参考了 [RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism)（GPL-3.0-only，Copyright (c) RMvdesi）的设计，特此致谢；本项目只借鉴展示形式与措辞，独立实现，**不复制其源码、不引入其 GPL 许可义务**，也不列出该项目自身的上游名单。完整上游许可文本与借鉴范围见仓库根 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 「像素伙伴（Pixel Mascot）」中 Claude 蟹（Clawd）的 19 套双层精灵图动画、日常发呆彩蛋、全互动状态机与礼貌避让机制参考了 [0DNANCY/agy-claude-style](https://github.com/0DNANCY/agy-claude-style)，特此致谢（完整上游许可文本见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
 
 ### 免责声明
 
