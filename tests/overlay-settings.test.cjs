@@ -1025,6 +1025,48 @@ test('v379 footer restart button sits left of the scroll hint with localized cop
   vm.runInNewContext('buildPanel();', context);
   assert.match(context.panel.innerHTML, /class="zu-settings-relaunch" data-update="relaunch">Restart ZCode<\/button>/);
 });
+test('mascot settings route only opens the owning pane and keeps an open panel', () => {
+  const part = readOverlayPart('12-instance-mount-and-boot.js');
+  const start = part.indexOf('      openMascotSettings: function (host) {');
+  const end = part.indexOf('      attach: function (el, sid)', start);
+  assert.ok(start >= 0 && end > start);
+  const method = part.slice(start, end);
+  let opened = 0, activated = '', focused = 0, isOpen = false;
+  const owner = {};
+  const context = {
+    inactive: () => false, wantedEl: {}, composer: null,
+    zuMascotHostOf: () => owner,
+    panel: { classList: { contains: () => isOpen }, querySelector: () => ({ focus: () => focused++ }) },
+    gear: { click: () => { opened++; isOpen = true; } },
+    activateSettingsSec: sec => { activated = sec; },
+  };
+  vm.runInNewContext('var api = {' + method + '};', context);
+  assert.equal(context.api.openMascotSettings({}), false);
+  assert.equal(opened, 0);
+  assert.equal(context.api.openMascotSettings(owner), true);
+  assert.equal(opened, 1); assert.equal(activated, 'mascot'); assert.equal(focused, 1);
+  assert.equal(context.api.openMascotSettings(owner), true);
+  assert.equal(opened, 1); assert.equal(focused, 2);
+});
+
+test('mascot guide opens the localized README through the host bridge or fallback', () => {
+  const clickSource = extract('    panel.addEventListener("click",', '    gear.addEventListener("click"');
+  let handler;
+  const opened = [], bridged = [];
+  const context = {
+    panel: { addEventListener: (_, fn) => { handler = fn; } },
+    state: { lang: 'zh' },
+    window: { zcode: { openExternal: url => bridged.push(url) }, open: (...args) => opened.push(args) },
+  };
+  vm.runInNewContext(clickSource, context);
+  const click = () => handler({ target: { closest: sel => sel === '.zu-mascot-guide' ? {} : null } });
+  click();
+  assert.equal(bridged[0], 'https://github.com/ByteRax/zcode-token-usage-statusbar/blob/main/README.md#怎么和宠物互动');
+  context.state.lang = 'en'; context.window.zcode = null; click();
+  assert.equal(opened[0][0], 'https://github.com/ByteRax/zcode-token-usage-statusbar/blob/main/README.en.md#how-do-i-interact-with-the-pets');
+  assert.deepEqual(opened[0].slice(1), ['_blank', 'noopener']);
+});
+
 test('v523 credit links open through the zcode bridge and reject non-https URLs', () => {
   const clickSource = extract('    panel.addEventListener("click",', '    gear.addEventListener("click"');
   let handler;

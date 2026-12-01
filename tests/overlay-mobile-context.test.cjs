@@ -259,13 +259,13 @@ test('mounted mobile empty bar keeps its original gear/settings and restores com
 test('mobile mode does not start the 10Hz bridge heartbeat', () => {
   /* 移动端只消费中继投影帧：不绑本页 store，也不启动 100ms 桥心跳（空转唤醒）。 */
   const mobile = mountedFixture('default', true);
-  assert.equal([...mobile.timers.values()].filter(t => t.ms === 100).length, 0);
+  assert.equal([...mobile.timers.values()].filter(t => t.ms === 100 && t.fn.name === "hbTick").length, 0);
   mobile.window.__zusageDispose();
   assert.equal(mobile.timers.size, 0);
 
   const desktop = mountedFixture('default', false);
   /* F-01 规则 25：桥心跳是 100ms 的 setTimeout 链（非 interval）——桌面态恒有且只有一个在途 100ms 拍。 */
-  assert.equal([...desktop.timers.values()].filter(t => t.ms === 100).length, 1);
+  assert.equal([...desktop.timers.values()].filter(t => t.ms === 100 && t.fn.name === "hbTick").length, 1);
   desktop.window.__zusageDispose();
 });
 

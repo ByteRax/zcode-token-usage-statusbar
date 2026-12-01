@@ -2404,7 +2404,7 @@
       var mr = state.mascotRoster || { c: 1, k: 1, d: 1, w: 1, m: 1 };
       var mDotColors = {
         c: "rgb" + "(217,119,87)", k: "rgb" + "(148,127,214)", d: "rgb" + "(215,223,239)",
-        w: "rgb" + "(78,111,255)", m: "rgb" + "(232,140,64)"
+        w: "rgb" + "(78,111,255)", m: "rgb" + "(232,140,64)", g: "rgb" + "(94,101,220)"
       };
       panel.querySelectorAll(".zu-mascot-card").forEach(function (card) {
         var rk = card.getAttribute("data-roster");
@@ -2415,7 +2415,7 @@
         var dot = card.querySelector(".zu-mascot-dot");
         if (dot && mDotColors[rk]) dot.style.background = mDotColors[rk];
       });
-      var mPreset = (mr.c && mr.k && mr.d && mr.w && mr.m) ? "quad_crabs"
+      var mPreset = (mr.g && mr.c && mr.k && mr.d && mr.w && mr.m) ? "five_crabs" : mr.g ? "custom" : (mr.c && mr.k && mr.d && mr.w && mr.m) ? "quad_crabs"
         : (mr.c && mr.k && mr.d && mr.w && !mr.m) ? "quad"
           : (mr.c && mr.k && !mr.d && !mr.w && !mr.m) ? "duo"
             : (!mr.c && !mr.k && !mr.d && !mr.w && !mr.m) ? "off" : "custom";
@@ -2704,14 +2704,23 @@
         syncSettingsScroll();
         return;
       }
+      if (e.target.closest && e.target.closest(".zu-mascot-guide")) {
+        var guideUrl = state.lang === "en"
+          ? "https://github.com/ByteRax/zcode-token-usage-statusbar/blob/main/README.en.md#how-do-i-interact-with-the-pets"
+          : "https://github.com/ByteRax/zcode-token-usage-statusbar/blob/main/README.md#怎么和宠物互动";
+        var zg = window.zcode;
+        if (zg && typeof zg.openExternal === "function") zg.openExternal(guideUrl);
+        else window.open(guideUrl, "_blank", "noopener");
+        return;
+      }
       var rosterCard = e.target.closest && e.target.closest(".zu-mascot-card");
       if (rosterCard) {
         var rk = rosterCard.getAttribute("data-roster");
         if (!state.mascotRoster) state.mascotRoster = { c: 1, k: 1, d: 1, w: 1, m: 1 };
         if (rk) state.mascotRoster[rk] = state.mascotRoster[rk] ? 0 : 1;
         var mr1 = state.mascotRoster;
-        state.mascotEnabled = (mr1.c || mr1.k || mr1.d || mr1.w || mr1.m) ? 1 : 0;
-        state.mascotMode = !state.mascotEnabled ? "off" : (mr1.c && mr1.k && mr1.d && mr1.w && mr1.m) ? "quad_crabs" : (mr1.c && mr1.k && mr1.d && mr1.w && !mr1.m) ? "quad" : (mr1.c && mr1.k && !mr1.d && !mr1.w && !mr1.m) ? "duo" : "custom";
+        state.mascotEnabled = (mr1.c || mr1.k || mr1.d || mr1.w || mr1.m || mr1.g) ? 1 : 0;
+        state.mascotMode = !state.mascotEnabled ? "off" : (mr1.g && mr1.c && mr1.k && mr1.d && mr1.w && mr1.m) ? "five_crabs" : mr1.g ? "custom" : (mr1.c && mr1.k && mr1.d && mr1.w && mr1.m) ? "quad_crabs" : (mr1.c && mr1.k && mr1.d && mr1.w && !mr1.m) ? "quad" : (mr1.c && mr1.k && !mr1.d && !mr1.w && !mr1.m) ? "duo" : "custom";
         persist();
         if (typeof zuMascotSyncEnabled === "function") zuMascotSyncEnabled();
         if (state.mascotEnabled && typeof wantedEl !== "undefined" && wantedEl && typeof zuMascotNotify === "function") zuMascotNotify(wantedEl, false, false);
@@ -2726,6 +2735,7 @@
           : mp === "quad" ? { c: 1, k: 1, d: 1, w: 1, m: 0 }
             : mp === "off" ? { c: 0, k: 0, d: 0, w: 0, m: 0 }
               : { c: 1, k: 1, d: 1, w: 1, m: 1 };
+        if (mp === "five_crabs") state.mascotRoster.g = 1;
         state.mascotMode = mp;
         state.mascotEnabled = mp === "off" ? 0 : 1;
         persist();

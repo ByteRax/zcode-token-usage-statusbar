@@ -282,6 +282,225 @@ test('mascotRoster drives the active lineup (roster beats mode, minis ride along
   assert.ok(cvs.every((c) => c._drawCalls.length > 0), 'every actor draws pixels');
 });
 
+test('GLM Xiaozhi mounts alone and renders every interactive pose', () => {
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer, false, false);
+  const actors = h.surface.querySelectorAll('.zu-mascot-actor');
+  assert.equal(actors.length, 1);
+  assert.equal(actors[0].getAttribute('data-species'), 'glm');
+  const canvas = actors[0].querySelector('.zu-mascot-canvas');
+  for (const pose of ['idle', 'idle-look', 'idle-wave', 'idle-laptop', 'walk', 'thinking', 'typing', 'building', 'compacting', 'music', 'conducting', 'happy', 'notification', 'error', 'sleeping', 'waking', 'poke-left', 'poke-right', 'tickle', 'drag', 'squash']) {
+    const before = canvas._drawCalls.length;
+    h.ctx.zuMascotDraw(canvas.getContext('2d'), 'glm', pose, 1, {});
+    assert.ok(canvas._drawCalls.length > before, pose + ' must draw');
+  }
+  const storage = h.winListeners.find((entry) => entry.type === 'storage');
+  h.ctx.state.mascotRoster = {};
+  h.ctx.state.mascotEnabled = 0;
+  storage.fn({ key: 'zusage3.mascotRoster', newValue: JSON.stringify({ g: 1 }) });
+  assert.equal(h.ctx.state.mascotRoster.g, 1);
+  assert.equal(h.ctx.state.mascotEnabled, 1);
+  h.ctx.zuMascotDispose();
+});
+
+test('GLM preview poses fit the canvas and work states use distinct props', () => {
+  const h = createHarness();
+  const dom = readOverlayPart('06-instance-dom-and-styles.js');
+  const poses = [...dom.matchAll(/data-pose="([^"]+)"/g)].map(m => m[1]);
+  assert.ok(poses.length >= 29);
+  for (const pose of poses) for (const tick of [0, 1]) {
+    const calls = [];
+    h.ctx.zuMascotDraw({ fillRect: (x, y, w, height) => calls.push({ x, y, w, height }) }, 'glm', pose, tick, {});
+    assert.ok(calls.length, pose + ' draws');
+    if (pose !== 'peek') assert.ok(calls.every(p => p.x >= 0 && p.y >= 0 && p.x + p.w <= 72 && p.y + p.height <= 56), pose + ' is inside canvas');
+  }
+  const props = h.ctx.ZU_MASCOT_ATLAS.props;
+  for (const [pose, name] of [['idle-laptop', 'glmLaptop'], ['typing', 'glmLaptop'], ['thinking', 'glmThink'], ['building', 'glmBuild'], ['compacting', 'glmBox'], ['music', 'glmPhones'], ['conducting', 'glmBaton'], ['happy', 'glmConfetti']]) {
+    assert.ok(props[name], name + ' exists');
+    const expected = props[name].rows.join('/');
+    assert.ok(h.ctx.zuMascotBuildLayers('glm', pose, 0, {}).some(layer => layer.rows.join('/') === expected), pose + ' uses ' + name);
+  }
+  assert.ok(props.blueprint && props.dragonFlame0, 'shared props remain available');
+});
+
+test('status capsules lift only their own stage and restore it safely', () => {
+  const h = createHarness();
+  let hostTop = 524, rowTop = 476, rowBottom = 524, visible = true;
+  let buttonRect = { left: 600, right: 800, width: 200, height: 32 };
+  const button = { getClientRects: () => visible ? [{}] : [], getBoundingClientRect: () => buttonRect };
+  const row = { getClientRects: () => visible ? [{}] : [], getBoundingClientRect: () => ({ top: rowTop, bottom: rowBottom, height: rowBottom - rowTop }), querySelectorAll: () => [button] };
+  const scope = { querySelector: () => row };
+  const host = { closest: sel => sel === '[data-testid="v4-composer"]' ? scope : null, getBoundingClientRect: () => ({ top: hostTop, left: 500, right: 1000 }) };
+  const actor = { dragging: false, flying: false };
+  const rec = { host, stage: { style: {} }, actors: [actor] };
+  assert.equal(h.ctx.zuMascotAdjustStage(rec, 1000), false);
+  assert.equal(rec.stage.style.bottom, 'calc(100% + 52px)');
+  assert.equal(rec.stage.style.left, undefined);
+  assert.equal(rec.stage.style.right, undefined);
+  rowTop = 446;
+  h.ctx.zuMascotAdjustStage(rec, 1100); // throttled
+  assert.equal(rec.stage.style.bottom, 'calc(100% + 52px)');
+  h.ctx.zuMascotAdjustStage(rec, 1300);
+  assert.equal(rec.stage.style.bottom, 'calc(100% + 82px)');
+  actor.dragging = true; visible = false;
+  h.ctx.zuMascotAdjustStage(rec, 1600);
+  assert.equal(rec.stage.style.bottom, 'calc(100% + 82px)', 'dragging keeps the stage fixed');
+  actor.dragging = false;
+  h.ctx.zuMascotAdjustStage(rec, 1601);
+  assert.equal(rec.stage.style.bottom, '', 'hidden row restores the original anchor');
+  assert.equal(rec.stage.style.left, undefined); assert.equal(rec.stage.style.right, undefined);
+  visible = true; rowTop = 40; rowBottom = 524;
+  assert.equal(h.ctx.zuMascotAdjustStage(rec, 1900), true, 'insufficient room hides the stage');
+  buttonRect = { left: 1100, right: 1200, width: 100, height: 32 };
+  assert.equal(h.ctx.zuMascotAdjustStage(rec, 2200), false, 'unrelated horizontal area does not affect the stage');
+  assert.equal(rec.stage.style.bottom, '');
+  assert.match(h.ctx.ZU_MASCOT_STYLE, /data-polite="hide"\] \.zu-mascot-actor[^}]*pointer-events:none/);
+});
+
+test('pets land at button height in the middle and at composer height on both sides', () => {
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.window.matchMedia = () => ({ matches: true });
+  let buttonLeft = 640, buttonRight = 800;
+  const button = { getClientRects: () => [{}], getBoundingClientRect: () => ({ left: buttonLeft, right: buttonRight, width: buttonRight - buttonLeft, height: 32 }) };
+  const row = { getClientRects: () => [{}], getBoundingClientRect: () => ({ top: 476, bottom: 524, height: 48 }), querySelectorAll: () => [button] };
+  const scope = { querySelector: () => row };
+  const oldClosest = h.surface.closest.bind(h.surface);
+  h.surface.closest = sel => sel === '[data-testid="v4-composer"]' ? scope : oldClosest(sel);
+  h.surface.getBoundingClientRect = () => ({ top: 524, left: 500, right: 1000 });
+  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer, false, false);
+  const rec = [...h.ctx.zuMascotStages.values()][0], a = rec.actors[0];
+  rec.stage.clientWidth = 472;
+  h.ctx.zuMascotAdjustStage(rec, Date.now() + 1000);
+  assert.ok(a.x >= 126 && a.x + a.w <= 286, 'automatic position is above the buttons');
+  assert.equal(rec.stage.style.left, undefined); assert.equal(rec.stage.style.right, undefined);
+  const down = a.el._listeners.find(e => e.type === 'pointerdown').fn;
+  const move = h.winListeners.find(e => e.type === 'pointermove').fn;
+  const up = h.winListeners.find(e => e.type === 'pointerup').fn;
+  const drop = dx => {
+    down({ button: 0, preventDefault() {}, clientX: 0, clientY: 0 });
+    move({ clientX: dx, clientY: 0 });
+    up({ clientX: dx, clientY: 0 });
+  };
+  assert.equal(a.y, 0, 'the initial position uses the raised floor');
+  drop(400);
+  assert.ok(a.x > 286, 'drag reaches the blank area to the right');
+  assert.equal(a.y, 52, 'right-side drop returns to the composer baseline');
+  const dropped = a.x;
+  buttonLeft -= 20; buttonRight -= 20;
+  h.ctx.zuMascotAdjustStage(rec, Date.now() + 2000);
+  assert.equal(a.x, dropped, 'status changes do not pull a manually placed pet back');
+  assert.equal(a.homeX, dropped);
+
+  drop(-400);
+  assert.ok(a.x + a.w <= rec.targetLeft, 'drag reaches the left blank area');
+  assert.equal(a.y, 52, 'left-side drop returns to the composer baseline');
+  drop(140);
+  assert.equal(a.y, 0, 'dragging back over the buttons uses the raised floor');
+
+  a.x = 320; a.y = -12; a.vx = 0; a.vy = 32; a.flying = true;
+  h.ctx.zuMascotStepPhysics(rec.actors, rec.stage.clientWidth, Date.now(), 1, rec);
+  assert.equal(a.flying, true, 'a thrown pet falls past the raised floor on the right');
+  h.ctx.zuMascotStepPhysics(rec.actors, rec.stage.clientWidth, Date.now(), 1, rec);
+  assert.equal(a.flying, false);
+  assert.equal(a.y, 52, 'a thrown pet lands on the same side floor as a direct drop');
+  h.ctx.zuMascotDispose();
+});
+
+test('walking across either status-row edge jumps clear of buttons and lands before resuming', () => {
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer, false, false);
+  const rec = [...h.ctx.zuMascotStages.values()][0], actor = rec.actors[0];
+  rec.stage.clientWidth = 472;
+  Object.assign(rec, { lift: 52, targetLeft: 140, targetRight: 240 });
+  for (const [x, dir, initialY, landingY] of [
+    [67, 'right', 52, 0], [69, 'left', 0, 52],
+    [241, 'left', 52, 0], [239, 'right', 0, 52],
+  ]) {
+    const now = Date.now();
+    Object.assign(actor, { x, dir, y: initialY, speed: 2, walkSteps: 3, squashUntil: 0 });
+    h.ctx.zuMascotRenderActor(rec, actor, false, false, now, 0, 1, false);
+    assert.ok(actor.flying && actor.floorJump, 'normal walking starts the jump');
+    assert.equal(actor.x, x, 'the first frame does not teleport');
+    for (let ms = 20; ms < 340; ms += 20) {
+      assert.equal(h.ctx.zuMascotStepPhysics(rec.actors, rec.stage.clientWidth, now + ms, 1, rec), true);
+      if (actor.x + actor.w > rec.targetLeft && actor.x < rec.targetRight) {
+        assert.ok(actor.y <= 0, 'the pet clears the buttons even during the jump');
+      }
+    }
+    assert.equal(h.ctx.zuMascotStepPhysics(rec.actors, rec.stage.clientWidth, now + 340, 1, rec), false);
+    assert.equal(actor.y, landingY);
+    assert.ok(actor.squashUntil > now + 340, 'landing has a squash pose');
+    const landedX = actor.x;
+    h.ctx.zuMascotRenderActor(rec, actor, false, false, actor.squashUntil + 1, 0, 1, false);
+    assert.equal(actor.x, landedX + (dir === 'left' ? -2 : 2), 'patrol resumes in the same direction');
+  }
+  Object.assign(actor, { x: 67, dir: 'right', y: 52, walkSteps: 3, squashUntil: 0 });
+  const now = Date.now();
+  h.ctx.zuMascotRenderActor(rec, actor, false, false, now, 0, 1, false);
+  h.ctx.zuMascotStepPhysics(rec.actors, rec.stage.clientWidth, now + 80, 1, rec);
+  const airborneY = actor.y;
+  const down = actor.el._listeners.find(e => e.type === 'pointerdown').fn;
+  down({ button: 0, preventDefault() {}, clientX: 0, clientY: 0 });
+  assert.equal(actor.floorJump, null);
+  assert.equal(actor.flying, false);
+  assert.equal(actor.dragBaseY, airborneY, 'grabbing mid-jump preserves the displayed height');
+  h.ctx.zuMascotDispose();
+});
+
+test('right click routes to the owning settings instance and cleans up', () => {
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer, false, false);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const actor = rec.actors[0];
+  const calls = [];
+  h.ctx.instances = [{ openMascotSettings: host => { calls.push(['other', host]); return false; } },
+    { openMascotSettings: host => { calls.push(['owner', host]); return host === h.surface; } }];
+  let prevented = 0, stopped = 0;
+  const handler = actor.el._listeners.find(e => e.type === 'contextmenu').fn;
+  handler({ preventDefault() { prevented++; }, stopPropagation() { stopped++; } });
+  assert.equal(prevented, 1); assert.equal(stopped, 1);
+  assert.deepEqual(calls.map(c => c[0]), ['other', 'owner']);
+  assert.equal(calls[1][1], h.surface);
+  h.ctx.zuMascotDispose();
+  assert.equal(actor.el._listeners.filter(e => e.type === 'contextmenu').length, 0);
+});
+
+test('GLM code sparkles are exclusive, animated and triggered by four clicks', () => {
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer, false, false);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const actor = rec.actors[0];
+  const down = actor.el._listeners.find(e => e.type === 'pointerdown').fn;
+  const up = h.winListeners.find(e => e.type === 'pointerup').fn;
+  for (let i = 0; i < 4; i++) { down({ button: 0, preventDefault() {}, clientX: 0, clientY: 0 }); up({ clientX: 0 }); }
+  assert.ok(actor.glmCodeUntil > Date.now());
+  const p = h.ctx.ZU_MASCOT_ATLAS.props;
+  const rows = name => p[name].rows.join('/');
+  for (const tick of [0, 3]) {
+    const layers = h.ctx.zuMascotBuildLayers('glm', 'tickle', tick, { glmCode: true });
+    assert.ok(layers.some(layer => layer.rows.join('/') === rows(tick ? 'glmCode1' : 'glmCode0')));
+  }
+  const catLayers = h.ctx.zuMascotBuildLayers('cat', 'glmCode', 0, { glmCode: true });
+  assert.ok(!catLayers.some(layer => layer.rows.join('/') === rows('glmCode0')));
+  const stage = makeEl('DIV');
+  h.ctx.zuMascotMountPreview(stage, 'glmCode');
+  assert.ok(h.ctx.zuMascotPreviewRec.actors[0].cv._drawCalls.length > 0);
+  const dom = readOverlayPart('06-instance-dom-and-styles.js');
+  assert.match(dom, /代码星光（GLM 小智专属）/);
+  assert.match(dom, /彩虹极光（Gemini 猫专属）/);
+  assert.match(dom, /喷火（GPT 白龙专属）/);
+  h.ctx.zuMascotDispose();
+});
+
+test('five pets and three crabs preset places GLM first', () => {
+  const h = createHarness({ mascotMode: 'five_crabs' });
+  h.ctx.zuMascotBoot(); h.ctx.zuMascotNotify(h.composer, false, false);
+  const actors = h.surface.querySelectorAll('.zu-mascot-actor');
+  assert.deepEqual(actors.map(a => a.getAttribute('data-species')), ['glm', 'clawd', 'cat', 'dragon', 'whale', 'cowboy', 'shades', 'wizard']);
+  h.ctx.zuMascotDispose();
+});
+
 test('dispose clears the pending mascot tick timer (mutation d guard)', () => {
   const live = new Set();
   const h = createHarness();

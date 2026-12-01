@@ -797,7 +797,7 @@
     smoothCaret: 1,
     mascotEnabled: 0,
     mascotMode: "off",
-    mascotRoster: { c: 0, k: 0, d: 0, w: 0, m: 0 },
+    mascotRoster: { c: 0, k: 0, d: 0, w: 0, m: 0, g: 0 },
     mascotHabitat: 1,
     mascotHabIdx: -1,
     /* v200 「上下文容量」弹层内「压缩上下文」按钮开关（issue #174）：缺省开启，仅显式
@@ -982,23 +982,28 @@
     var mhi0 = parseInt(ls(LS.mascotHabIdx, ""), 10);
     if (!isNaN(mhi0) && mhi0 >= -1 && mhi0 < 11) state.mascotHabIdx = mhi0;
     var mm0 = ls(LS.mascotMode, "");
-    if (mm0 === "duo" || mm0 === "quad" || mm0 === "quad_crabs" || mm0 === "off" || mm0 === "custom") state.mascotMode = mm0;
+    if (mm0 === "duo" || mm0 === "quad" || mm0 === "quad_crabs" || mm0 === "five_crabs" || mm0 === "off" || mm0 === "custom") state.mascotMode = mm0;
     var mr0 = ls(LS.mascotRoster, "");
     if (mr0) {
       try {
         var mrP = JSON.parse(mr0);
         if (mrP && typeof mrP === "object") {
           state.mascotRoster = {
-            c: mrP.c ? 1 : 0, k: mrP.k ? 1 : 0, d: mrP.d ? 1 : 0, w: mrP.w ? 1 : 0, m: mrP.m ? 1 : 0
+            c: mrP.c ? 1 : 0, k: mrP.k ? 1 : 0, d: mrP.d ? 1 : 0, w: mrP.w ? 1 : 0, m: mrP.m ? 1 : 0, g: mrP.g ? 1 : 0
           };
         }
       } catch (e) { }
     } else if (state.mascotMode !== "off" || state.mascotEnabled) {
       if (state.mascotMode === "duo") state.mascotRoster = { c: 1, k: 1, d: 0, w: 0, m: 0 };
       else if (state.mascotMode === "quad") state.mascotRoster = { c: 1, k: 1, d: 1, w: 1, m: 0 };
+      else if (state.mascotMode === "five_crabs") state.mascotRoster = { c: 1, k: 1, d: 1, w: 1, m: 1, g: 1 };
       else state.mascotRoster = { c: 1, k: 1, d: 1, w: 1, m: 1 };
     }
-    var rAny = state.mascotRoster.c || state.mascotRoster.k || state.mascotRoster.d || state.mascotRoster.w || state.mascotRoster.m;
+    if (!mr0 && !mm0 && ls(LS.mascotEnabled, "") === "") {
+      state.mascotRoster.g = 1;
+      state.mascotMode = "custom";
+    }
+    var rAny = state.mascotRoster.c || state.mascotRoster.k || state.mascotRoster.d || state.mascotRoster.w || state.mascotRoster.m || state.mascotRoster.g;
     state.mascotEnabled = rAny ? 1 : 0;
     if (ls(LS.ctxCpt, "") === "0") state.ctxCpt = 0;
     if (ls(LS.cost, "") === "0") state.cost = 0;

@@ -209,7 +209,13 @@
         try {
           var inputSurface = next.closest('.chat-composer-input-surface');
           var children = inputSurface && inputSurface.children;
-          if (children && children.length && children[children.length - 1].tagName === "P") pillLayoutAnchor = inputSurface;
+          // 宠物舞台绝对定位，不参与宿主附件错误的占位。
+          for (var i = children ? children.length - 1 : -1; i >= 0; i--) {
+            var child = children[i];
+            if (child.classList && child.classList.contains("zu-mascot-stage")) continue;
+            if (child.tagName === "P") pillLayoutAnchor = inputSurface;
+            break;
+          }
         } catch (e) { }
       }
       if (next === pillSurface) {
@@ -1369,6 +1375,14 @@
     var api = {
       pid: pid, slot: slot, dispose: dispose,
       ownsComposer: function (el) { return !inactive() && composer === el; },
+      openMascotSettings: function (host) {
+        if (inactive() || !host || typeof zuMascotHostOf !== "function" || zuMascotHostOf(wantedEl || composer) !== host) return false;
+        if (!panel.classList.contains("open")) gear.click();
+        activateSettingsSec("mascot");
+        var nav = panel.querySelector('.zu-navitem[data-sec="mascot"]');
+        if (nav && nav.focus) nav.focus();
+        return true;
+      },
       attach: function (el, sid) {   // 协调器派发：pane 最靠下的可见输入框 + 其 data-session-id
         if (inactive()) return;
         wantedEl = el;
