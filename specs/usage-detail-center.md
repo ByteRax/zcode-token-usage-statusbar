@@ -157,3 +157,11 @@
 4. 深浅主题、14/17/20px、320–900 宽 × 600–900 高抽样：无溢出、页脚可达、滚动条可见。
 5. 打开期间快照泵/额度 chip 正常刷新（异常路径不阻塞其他链，G5）。
 6. 关闭态（未点开过）：无 Python 子进程、无新定时器（CDP `__zusageGen` 与进程观察）。
+
+## 7. 修订 v2（对抗预审后，2026-12-02；与上文冲突处以本节为准）
+
+- **会话页签的「历史轮次」**有了查询契约：`usage-detail-turns`（scope 仅 session，行 = 轮序 / 完成时刻 / 聚合 token / 请求数），点击会话行展开第一页 + 游标，复用同一信封与 seq 拒旧；空态 `empty`。`ZU_UD_VIEWS` 含 `turns`（不是页签）。
+- **渲染端只按后端 `status` 分六态**：数据完整性类 warnings → `partial`，展示质量类 → `ready` + 注记条（映射见查询规格 §6）；未知 warning 枚举走通用文案。
+- **空态缺键**：`empty` 时后端省略 `dataTimeRange` / `coverage` / `nextCursor`，`totalCount=null`；渲染端按缺键显 `—`。
+- **请求体带 `view`**（由 `zuUdBuildRequest` 放入，与 action 后缀一致）；`restart_required` 是渲染端合成的状态；错误枚举无 `disabled`。
+- `index_unknown_fullscan` 注记每弹框打开周期至多显示一次。

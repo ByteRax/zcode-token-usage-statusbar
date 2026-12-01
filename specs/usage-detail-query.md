@@ -24,7 +24,7 @@
 
 | 校验 | 规则 | 先例 |
 |---|---|---|
-| 键白名单 | `USAGE_DETAIL_KEYS = ["scope","filters","limit","cursor"]`，未知键丢弃（收窄不拒绝，与 quota-local 一致）；scope/filters 内部键在 handler 内逐键校验 | `QUOTA_DETAIL_LOCAL_KEYS :3665` |
+| 键白名单 | `USAGE_DETAIL_KEYS = ["view","scope","filters","limit","cursor"]`，未知键丢弃（收窄不拒绝，与 quota-local 一致）；`view` 由渲染端放入请求体，必须与 action 后缀精确相等，否则 `bad_request`；scope/filters 内部键在 handler 内逐键校验 | `QUOTA_DETAIL_LOCAL_KEYS :3665` |
 | 载荷上限 | 序列化后 ≤4096 字节，超限回 `{ok:false,status:"bad_request"}` | `:3808-3809` |
 | scope.kind | 枚举 5 值白名单 | — |
 | sessionId | `^[A-Za-z0-9_-]{1,120}$`（open-ext-view 同款）；非 turn/session scope 时必须为空 | `:4525` 邻域 |
@@ -91,7 +91,7 @@
 | projects | `token_desc`、`requests_desc` | `(total desc, project_key asc)` |
 | cost | `token_desc` | `(total desc, model_id asc, provider_id asc)` |
 
-- 游标 `{tv, key, f}`：`tv`=排序值（时间为 completed_at、其余为聚合值），`key`=稳定次键，`f`=规范化 `hash(scope + filters + sort + limit + pricing/fx 版本)` 短哈希。续页校验：`f` 不匹配 → `unavailable/cursor_stale`（防御层）；渲染端在筛选变化时主动重置游标（主路径，tool-usage 现状语义保留）。
+- 游标 `{tv, key, f, endMs, turnId}`：`tv`=排序值（时间为 completed_at、其余为聚合值），`key`=稳定次键，`f`=规范化 `hash(view + scope + filters(含 endMs) + sort + limit)` 短哈希（不含 pricing / fx 版本——费用只是展示列，行身份不依赖价）；`endMs`=分页视图首页取数时刻（续页复用，窗口钉住后行集不可变、聚合值随之稳定；单发的 overview 用当次 asOfMs）；`turnId`=turn scope 首页推导出的轮（续页钉住不再重推导）。续页校验：`f` 不匹配 → `unavailable/cursor_stale`（防御层）；渲染端在筛选变化时主动重置游标（主路径，tool-usage 现状语义保留）。
 - 只有满页才给 `nextCursor`；续页条件形如 `(tv < ? OR (tv = ? AND key < ?))`（字符串次键用 `<`，按白名单方向）。
 
 ### 4.4 totalCount
@@ -131,14 +131,14 @@
 - `asOfMs`：Python 取数完成时刻（ms）；不声称跨页事务快照。
 - `dataTimeRange`：本响应数据实际覆盖窗（rows min/max completed_at），与请求 filters 区分。
 - `items` 每视图独立 schema：requests 行=completedAt/modelId/providerId/querySource/input/output/reasoning/cacheRead/cacheWrite/total/durationMs/ttftMs/genMs/rateTps/rateUnavailableReason/costEstUsd/tier/sessionId/turnId；排行行=名称键/total/requests/turns/sessions/lastAt/costEstUsd/tier/标记（子代理/未归属）；cost 行=六列拆分+分项费用+priceVersion+fx 标。**只含统计元数据**：无 prompt/正文/凭据/路径原文/环境变量。
-- `warnings` 枚举：`range_clamped | groups_truncated | unlinked_sessions | turn_fallback | cost_fuzzy | partial_sessions | index_unknown_fullscan`。
+- `warnings` 枚举与 status 映射：**数据完整性类** `{groups_truncated, unlinked_sessions, partial_sessions, turn_fallback}` → `status:"partial"`；**展示质量类** `{range_clamped, cost_fuzzy, index_unknown_fullscan}` → `status:"ready"` + 页内注记条。`index_unknown_fullscan` 每弹框打开周期至多产生一次。空态（`status:"empty"`）省略 `dataTimeRange` / `coverage` / `nextCursor`，`totalCount=null`。
 - 字段缺失与真实 0 严格区分：可选字段省略键而不是写 0；消费端按缺键显 `—`。
 
 ## 7. 错误枚举
 
 | status | reason 枚举 | 产生侧 |
 |---|---|---|
-| unavailable | `unsupported_host / remote_scope / db_missing / disabled / restart_required / cursor_stale / bad_request / scope_unknown / scope_mismatch` | 主进程（remote_scope/restart_required/bad_request）+ Python（其余） |
+| unavailable | `unsupported_host / remote_scope / db_missing / cursor_stale / bad_request / scope_unknown / scope_mismatch` | 主进程（remote_scope / bad_request）+ Python（其余；bad_request 两侧都可能产）；`restart_required` 由渲染端合成（旧主进程无分支，请求不发） |
 | error | `timeout / too_large / spawn_failed / bad_output / busy / internal` | 主进程（quota-detail-local 同枚举） |
 | ok:false（无 status） | 主进程键校验失败即回 `{ok:false,error}` | 主进程 |
 
@@ -158,3 +158,16 @@
 - 已裁决：「拒旧」= 渲染端会话令牌 seq + 实例代际，主进程随窗终止在途，不附账号 epoch；主进程首版不做 pane 归属的服务端推导（见 §1.2 已知边界）；totalCount 例外保留（§4.4）；不给快照加 `last_turn.turn_id`，改用 `turnEndedMs` 提示（§2）。
 - 棘轮：不新增基线 exceptions；弹框遮罩与底色复用额度明细弹框的既有原语类，或写成 Token 包装回退位。
 - 待查（禁读真实库导致）：真实库 model_usage 索引与行数分布；`session.project_id` 列填充率；`turn_usage.user_message_id` 填充率。以大夹具代替并带 `index_unknown_fullscan` 提示。
+
+## 10. 修订 v2（对抗预审后，2026-12-02；与上文冲突处以本节为准）
+
+- **视图标识**：action 后缀必须精确命中 `{overview, requests, models, sessions, projects, cost, turns}`，未命中按未知动作忽略（不 spawn、不回执）。新增 `turns` 视图（`usage-detail-turns`，scope 仅 session）：`SELECT turn_id, max(completed_at) AS last_at, sum(<各 token 列>), count(*) FROM turn_usage WHERE session_id=? AND status='completed' GROUP BY turn_id ORDER BY last_at DESC, turn_id DESC LIMIT ?+1`；行 = 轮序（`user_message_id` 在场时派生）/ 完成时刻 / 聚合 token / 请求数；空态 `empty`；不进 message / part 表。
+- **Python 请求体 schema**：`{"view": string 枚举（必选）, "scope": {kind, sessionId, directory, projectId, turnEndedMs}, "filters": {fromMs, toMs, q, model, sort}, "limit": 20|50|100, "cursor": string|null}`；任何字段类型错误一律 `bad_request`。
+- **scope 校验补充**：`turnEndedMs` 为 null 或整数 >0，仅 `kind=turn` 允许非空，其余 scope 非空 → `bad_request`；`directory` ≤1024 字节、`projectId` ≤120 字符；`_norm_path_key(directory)` 后为空 → `bad_request`。
+- **per-scope 必选谓词**（requests 视图）：turn → `turn_id=?`（不限 query_source，行带来源标记）；session → `session_id=?`；project → 会话集 IN（200 分块）；today → 当日窗；all_projects → 仅范围窗。
+- **活库分页**：「无重复无遗漏」限定在钉窗内（`endMs` / `turnId` 钉住）；验收含「翻页间隙插入新完成行」用例。
+- **LIKE 转义序**：先 `\`→`\\`，再 `%`→`\%`、`_`→`\_`。
+- **COUNT 例外**改为 `SELECT COUNT(*) FROM (SELECT 1 FROM … <同筛选> LIMIT 10001)`，扫描有界。
+- **信任边界如实化**：远端 fail-closed 对 turn / session 是双层（主进程拒绝正则 + Python 归属校验）；today / all_projects / project（sessionId 为空）只靠渲染端 UI 态单层拦截，属「已知边界」的组成部分。已知边界句：受信窗口内的渲染端可查询任意本地会话或项目锚（directory / projectId）的统计元数据。
+- **没有取消通道**：拒旧 = 渲染端 seq + 每窗 ≤2 条并发挤杀 + 20s kill 兜底；文案不写「已取消请求」。
+- 函数实名 `_norm_path_key`；全文行号以动工树 grep 复核为准。
