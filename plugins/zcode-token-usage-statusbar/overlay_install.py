@@ -53,6 +53,8 @@ from runtime_lock import (
     file_lock,
     fixed_drives,
     real_home as _rt_real_home,
+    reconcile_python_path,
+    stable_managed_python,
     sudo_user as _rt_sudo_user,
     update_config,
 )
@@ -800,14 +802,23 @@ def injected_status(pi, *, entry=None):
 
 
 def save_runtime_config(runtime, pi):
-    """调用方已确认目标有效/安装成功；仅补 Python 路径与实际 asar 位置。"""
+    """调用方已确认目标有效/安装成功；补 Python 路径与实际 asar 位置。
+
+    python_path 不再走 defaults（setdefault 只填缺失）——托管资源升级/清理后旧值
+    变死路径而 SessionStart 永不自愈，主桥/更新器 spawn ENOENT 永久卡死（WP01 复现
+    evidence/WP01/repro-stale-path.py）。改经 runtime_lock.reconcile_python_path 在
+    锁内按来源判定：auto 跟随稳定托管入口（bin/zcode-python，跨资源版本存活）、
+    unknown/alive 与 manual（显式 custom）永不自动覆盖，来源标记进 python_path_source
+    （specs/managed-python-runtime.md §2–§3）。"""
     if pi.ASAR is None:
         return False
     try:
-        update_config(runtime, {"asar_path": str(pi.ASAR)}, {"python_path": sys.executable})
+        reconcile_python_path(runtime, sys.executable, stable_managed_python(),
+                              {"asar_path": str(pi.ASAR)})
     except (OSError, ValueError, TimeoutError):
         print("[zusage-plugin] config.json 损坏、不可读或锁忙，保留原文件。", file=sys.stderr)
         return False
+    return True
     return True
 
 

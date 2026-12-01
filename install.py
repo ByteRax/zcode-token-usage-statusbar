@@ -39,7 +39,8 @@ import stat
 import sys
 import time
 from pathlib import Path
-from runtime_lock import fixed_drives, real_home as _rt_real_home, sudo_user as _rt_sudo_user, update_config
+from runtime_lock import (fixed_drives, real_home as _rt_real_home, stable_managed_python,
+                         sudo_user as _rt_sudo_user, update_config)
 
 HERE = Path(__file__).parent.resolve()
 
@@ -311,16 +312,21 @@ def prepare_config(dry, dev):
             except (OSError, ValueError, TimeoutError):
                 return False
         return True
+    # 新配置优先记录稳定托管入口（bin/zcode-python，跨资源版本存活）；不在托管上下文时
+    # 仍是执行安装的解释器。来源标记 auto 供 reconcile_python_path 后续自愈判定
+    # （specs/managed-python-runtime.md §2–§3）。独立 MCP 登记沿用 sys.executable 不变。
+    initial_python = stable_managed_python() or sys.executable
     vals = {
-        "python_path": sys.executable,
+        "python_path": initial_python,
+        "python_path_source": "auto",
         "activity_min_ms": 1500,
         "heartbeat_ms": 30000,
         "hot_reload": True,
         "context_window": 1000000,
         "lang": LANG,
     }
-    print(L(f"[配置] 生成 {cfg}（python_path = {sys.executable}）",
-            f"[config] generating {cfg} (python_path = {sys.executable})"))
+    print(L(f"[配置] 生成 {cfg}（python_path = {initial_python}）",
+            f"[config] generating {cfg} (python_path = {initial_python})"))
     if not dry:
         cfg.parent.mkdir(parents=True, exist_ok=True)
         chown_to_user(cfg.parent)
