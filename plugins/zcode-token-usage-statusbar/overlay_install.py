@@ -30,6 +30,7 @@ Zero-Patch 纯原生模式（specs/zero-patch-mode.md）：存在豁免标记、
 记「已提示过的插件版本」；安装成功后随 clear_markers 清除，下次进入本模式会再提示一次。
 """
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -53,6 +54,8 @@ from runtime_lock import (
     file_lock,
     fixed_drives,
     real_home as _rt_real_home,
+    reconcile_python_path,
+    stable_managed_python,
     sudo_user as _rt_sudo_user,
     update_config,
 )
@@ -73,6 +76,7 @@ RUNTIME_FILES = [
     "model-puller.cjs",
     "engine-patch.cjs",
     "sysmon-client.cjs",
+    "python-runtime.cjs",
     "release_unpack.py",
     "runtime_lock.py", "usage_stats.py", "turn-stats.js",
     "token_rate.py", "renderer_bridge.py", "token_pricing.py",
@@ -749,7 +753,7 @@ def _sync_runtime_locked(runtime, verify=lambda: None):
     result = {"changed": changed, "skipped": skipped, "preserved": preserved,
               "version": version, "plugin_root": plugin_root, "hashes": hashes,
               "restartRecorded": True}
-    cold_files = {"inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "sysmon-client.cjs"}
+    cold_files = {"inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "sysmon-client.cjs", "python-runtime.cjs"}
     if (load_runtime_config(runtime) or {}).get("hot_reload") is False:
         cold_files.update(("overlay.js", "zusage.py", "mobile-relay.cjs"))
     restart_hashes = {name: hashes[name] for name in changed if name in cold_files}
@@ -800,11 +804,19 @@ def injected_status(pi, *, entry=None):
 
 
 def save_runtime_config(runtime, pi):
-    """调用方已确认目标有效/安装成功；仅补 Python 路径与实际 asar 位置。"""
+    """调用方已确认目标有效/安装成功；补 Python 路径与实际 asar 位置。
+
+    python_path 不再走 defaults（setdefault 只填缺失）——托管资源升级/清理后旧值
+    变死路径而 SessionStart 永不自愈，主桥/更新器 spawn ENOENT 永久卡死（WP01 复现
+    evidence/WP01/repro-stale-path.py）。改经 runtime_lock.reconcile_python_path 在
+    锁内按来源判定：auto 跟随稳定托管入口（bin/zcode-python，跨资源版本存活）、
+    unknown/alive 与 manual（显式 custom）永不自动覆盖，来源标记进 python_path_source
+    （specs/managed-python-runtime.md §2–§3）。"""
     if pi.ASAR is None:
         return False
     try:
-        update_config(runtime, {"asar_path": str(pi.ASAR)}, {"python_path": sys.executable})
+        reconcile_python_path(runtime, sys.executable, stable_managed_python(),
+                              {"asar_path": str(pi.ASAR)})
     except (OSError, ValueError, TimeoutError):
         print("[zusage-plugin] config.json 损坏、不可读或锁忙，保留原文件。", file=sys.stderr)
         return False
@@ -1296,6 +1308,43 @@ def _mcp_launches_script(server):
     return False
 
 
+def probe_interpreter(exe, timeout=6.0):
+    """无副作用解释器探针（specs/managed-python-runtime.md §4）：`-I -c` 固定标准库代码，
+    查版本 >=3.8、sqlite3 内存查询；不触碰真实数据库、不联网、不 import 重库、不消费 stdin。
+    返回 (ok, detail)：ok 时 detail 为版本串，失败时为稳定错误码。测试经 monkeypatch 注入。"""
+    code = ("import json,sqlite3,sys\n"
+            "ok=True\n"
+            "try:\n"
+            "    con=sqlite3.connect(':memory:')\n"
+            "    ok=bool(con.execute('select 1+1').fetchone()[0]==2)\n"
+            "    con.close()\n"
+            "except Exception:\n"
+            "    ok=False\n"
+            "print(json.dumps({'v':list(sys.version_info[:3]),'sq':ok}))")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    try:
+        done = subprocess.run([exe, "-I", "-B", "-c", code], capture_output=True, timeout=timeout,
+                              creationflags=flags)
+    except subprocess.TimeoutExpired:
+        return False, "PYTHON_STATE_UNKNOWN"
+    except OSError as e:
+        return False, "PYTHON_NOT_FOUND" if getattr(e, "errno", None) == errno.ENOENT else "PYTHON_SPAWN_FAILED"
+    if done.returncode == 9009:
+        return False, "PYTHON_SPAWN_FAILED"
+    if done.returncode != 0:
+        return False, "PYTHON_STATE_UNKNOWN"
+    try:
+        parsed = json.loads(done.stdout.decode("utf-8", "replace").strip().splitlines()[-1])
+        version, sq = list(parsed["v"]), bool(parsed["sq"])
+    except (ValueError, IndexError, KeyError, TypeError):
+        return False, "PYTHON_STATE_UNKNOWN"
+    if tuple(version) < (3, 8, 0):
+        return False, "PYTHON_VERSION_LOW"
+    if not sq:
+        return False, "SQLITE_UNAVAILABLE"
+    return True, ".".join(str(x) for x in version)
+
+
 def native_chain(root=None):
     """原生链路三项只读检查（specs/zero-patch-mode.md §2、§5），返回
     {"extension": (就绪, 说明), "mcp": (就绪, 说明), "commands": (就绪, 说明)}。
@@ -1575,6 +1624,9 @@ def doctor(runtime, pi):
     lines, counts, ranked = [], {"OK": 0, "WARN": 0, "FAIL": 0}, []
     facts = {}
 
+    def _reconcile_same(left, right):
+        return os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
+
     def add(level, item, detail, action=None, rank=4):
         counts[level] += 1
         lines.append(f"  [{level}] {item}: {detail}")
@@ -1851,8 +1903,73 @@ def doctor(runtime, pi):
                 and all(ok for ok, _detail in chain.values()):
             info("运行模式", "Zero-Patch 纯原生模式（原生扩展 / CLI / MCP 就绪）")
 
+        # 静态清单 ≠ 真实连接（specs/managed-python-runtime.md §7）：MCP 的动态握手要拉起
+        # usage_mcp.py 实例，可能带 monitor/定价等启动副作用，本体检不启动它——在静态就绪的
+        # 明细里就地标注 NOT_RUN，不以「静态就绪」冒充「已连接」（不新增 INFO 行：该级别为
+        # zero-patch 结论行保留，specs/zusage-doctor.md 输出契约）。
+        if chain["mcp"][0]:
+            add("OK", "MCP 静态检查", ".mcp.json 与 usage_mcp.py 在位；真实 stdio 握手未执行"
+                                     "（NOT_RUN：体检不拉起带副作用的 MCP 实例）")
+
+    def python_runtime():
+        """Python 运行时分级诊断（specs/managed-python-runtime.md §3/§7）：来源判定分级展开，
+        不猜宿主安装状态（未装=absent 而非 disabled），不可测的标 NOT_RUN；只读。"""
+        managed = stable_managed_python()
+        if managed:
+            add("OK", "托管入口", "宿主托管 Python 在位（稳定入口 bin/zcode-python；本进程由它拉起）")
+        elif os.environ.get("ZCODE_PREINSTALLED_TOOLS_AVAILABLE") == "1":
+            add("WARN", "托管入口", "MANAGED_NOT_READY：环境标记在位但找不到可核验的入口（未装完/停用/退役均有可能，不猜）",
+                "在 ZCode 设置的预装工具管理页查看 Python 资源状态；系统解释器链不受影响")
+        else:
+            # [INFO] 是 zero-patch 结论行的保留级别（specs/zusage-doctor.md 输出契约），
+            # 「正常但无关」的事实一律走 OK 行，不新增 INFO。
+            add("OK", "托管入口", "未部署宿主托管 Python（旧宿主或未安装属正常）；走系统解释器链")
+        cfg = load_runtime_config(runtime) or {}
+        configured = cfg.get("python_path")
+        source = cfg.get("python_path_source")
+        if isinstance(configured, str) and configured.strip():
+            alive = os.path.isfile(configured)
+            same = _reconcile_same(configured, sys.executable)
+            if alive and same:
+                add("OK", "配置解释器", "与执行端一致；来源：{}".format(
+                    "自动维护" if source == "auto" else "显式/存量未标记"))
+            elif alive:
+                add("OK", "配置解释器", "存在；来源：{}".format(
+                    "自动维护（与执行端不同属正常：执行端在托管树内，配置记稳定入口）" if source == "auto"
+                    else "显式设置或存量未标记"))
+            elif source == "auto":
+                add("WARN", "配置解释器",
+                    "PYTHON_PATH_STALE：记录的解释器已消失（自动来源）",
+                    "下次 SessionStart 会自动改写为可用解释器；等价地，重开一次会话即可自愈")
+            elif source == "manual":
+                add("WARN", "配置解释器",
+                    "PYTHON_PATH_STALE：显式 custom 已消失；按用户意图不自动改写",
+                    "把运行目录 config.json 的 python_path 改成可用解释器，或删除该键后重开一次会话让安装链补写")
+            else:
+                add("WARN", "配置解释器",
+                    "PYTHON_PATH_STALE：存量路径已消失且无来源标记；不自动覆盖",
+                    "同上：改 config.json 的 python_path 或删除该键；主桥期间按候选链只读回退")
+        else:
+            # 未写 python_path（新运行目录/独立链）不是故障：主桥按托管入口/平台默认名回退仍可用
+            add("OK", "配置解释器", "config.json 未记录 python_path；主桥按托管入口/平台默认名回退（功能不受影响）")
+        # 动态探针：验证「主桥将使用」的解释器，顺序与解析器候选链一致（config 存活值 >
+        # 托管入口 > 执行端），有界、无副作用
+        target = (configured if isinstance(configured, str) and configured.strip()
+                  and os.path.isfile(configured) else None) or managed or sys.executable
+        ok, detail = probe_interpreter(target)
+        facts["py_probe"] = {"ok": ok, "detail": detail}
+        if ok:
+            add("OK", "解释器探针", f"版本 {detail}（>=3.8，sqlite3/UTF-8 就绪；探针不触碰真实库）")
+        elif detail == "PYTHON_NOT_FOUND":
+            add("WARN", "解释器探针", "PYTHON_NOT_FOUND：探针目标拉不起来",
+                "检查 config.json 的 python_path 与系统解释器安装")
+        else:
+            add("WARN", "解释器探针", f"{detail}：探针未通过",
+                "版本过低/缺 sqlite3 时换用可用解释器；偶发超时可重跑本命令")
+
     lines.append(f"zcode-token-usage-statusbar 体检（只读）  {time.strftime('%Y-%m-%d %H:%M:%S')}")
     section("运行环境", environment)
+    section("Python 运行时", python_runtime)
     section("插件登记", registration)
     section("客户端与注入", client_and_injection)
     section("待替换与重启", pending_work)

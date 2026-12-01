@@ -38,6 +38,7 @@ FILES = [
     "engine-patch.cjs",
     "mobile-relay.cjs",
     "sysmon-client.cjs",
+    "python-runtime.cjs",
     "release_unpack.py",
     "runtime_lock.py", "usage_stats.py", "turn-stats.js",
     "overlay.js", "token_rate.py", "renderer_bridge.py", "token_pricing.py",
@@ -83,6 +84,7 @@ COLD_FILES = (
     "model-puller.cjs",
     "engine-patch.cjs",
     "sysmon-client.cjs",
+    "python-runtime.cjs",
 )
 # - restart_notice.py 允许记录 hash 的文件集合（冷文件 + 禁用热重载时的热文件）
 RESTART_HASH_FILES = (*COLD_FILES, "overlay.js", "zusage.py",

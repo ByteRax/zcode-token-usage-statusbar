@@ -1,5 +1,6 @@
 {
   "python_path": "C:\\path\\to\\python.exe",
+  "python_path_source": "manual",
   "activity_min_ms": 1500,
   "heartbeat_ms": 30000,
   "diag": false,

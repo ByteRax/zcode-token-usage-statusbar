@@ -249,7 +249,7 @@ Windows 对应用户目录下的 `.zcode\zcode-token-usage-statusbar\config.json
 | 字段 | 说明 |
 |---|---|
 | `lang` | `zh` / `en`，查询报表语言 |
-| `python_path` | Python 可执行文件；安装器会设置，无法启动 Python 时检查 |
+| `python_path` | Python 可执行文件；安装器/SessionStart 自动维护（托管入口优先），手工设置后带 `python_path_source: manual` 可防自动覆盖；无法启动 Python 时检查 |
 | `hot_reload` | 状态条脚本热更新：缺省开（约 5 秒检查一次）；显式 `true` 加速到 2 秒（开发改脚本时用），`false` 完全关闭（改文件需重启 ZCode 才生效）；检查间隔在启动时读取，改动需重启 |
 | `diag` | 定位诊断文件（运行目录 `diag-<n>.json`），默认关：只在主进程启动后的首个推送帧写一次（安装监控靠它确认注入链路已加载），之后不再落盘；显式 `true` 恢复约每 15 次拉取落盘一次并让浮层每 5 秒同步挂载诊断，排查问题时临时打开，查完改回 `false` 或删掉该键 |
 | `answer_rate_line` | 插件回答末尾的统计行（含子智能体窗格），默认开。面板切换会立即重扫：关闭撤下插件生成的行，开启补回可用记录；下一问沿用该设置，历史正文和缓存数字不重算 |

@@ -203,7 +203,9 @@ class PluginUpgradeTests(unittest.TestCase):
     def test_first_install_creates_only_python_and_actual_target_configuration(self):
         os.environ["ZCODE_ASAR"] = str(self.asar)
         self.assertEqual(self.main("install")[0], 0)
-        self.assertEqual(self.config(), {"python_path": sys.executable, "asar_path": str(self.asar)})
+        # 新配置同时带来源标记（specs/managed-python-runtime.md §2）：auto 供 reconcile 自愈判定
+        self.assertEqual(self.config(), {"python_path": sys.executable, "python_path_source": "auto",
+                                         "asar_path": str(self.asar)})
         self.assertTrue(self.installer.injected_status(self.pi))
         self.pi.launch_monitor.assert_called_once()
         self.pi.syntax_check.assert_called_once()
@@ -232,7 +234,7 @@ class PluginUpgradeTests(unittest.TestCase):
                     "plugin_auto_update": False, "remote": {"enabled": False}}
         self.write_config(settings)
         self.assertEqual(self.main("install")[0], 0)
-        self.assertEqual(self.config(), dict(settings, python_path=sys.executable))
+        self.assertEqual(self.config(), dict(settings, python_path=sys.executable, python_path_source="auto"))
 
     def test_corrupt_config_is_never_overwritten_even_after_successful_install(self):
         os.environ["ZCODE_ASAR"] = str(self.asar)
@@ -257,7 +259,7 @@ class PluginUpgradeTests(unittest.TestCase):
             self.assertEqual(Path(source).parent, config_path.parent)
             self.assertEqual(destination, config_path)
             self.assertEqual(json.loads(Path(source).read_text(encoding="utf-8")),
-                             dict(settings, python_path=sys.executable))
+                             dict(settings, python_path=sys.executable, python_path_source="auto"))
             raise OSError("config replace denied")
 
         with mock.patch.object(self.installer.os, "replace", side_effect=inspect_replace):
@@ -267,7 +269,7 @@ class PluginUpgradeTests(unittest.TestCase):
         with mock.patch.object(self.installer.os, "replace", wraps=real_replace) as replace:
             self.assertTrue(self.installer.save_runtime_config(self.runtime, self.pi))
         self.assertEqual(replace.call_count, 1)
-        self.assertEqual(self.config(), dict(settings, python_path=sys.executable))
+        self.assertEqual(self.config(), dict(settings, python_path=sys.executable, python_path_source="auto"))
 
     def test_state_rejects_history_wrong_paths_and_duplicate_injections(self):
         self.pi.set_target(self.asar)
@@ -743,7 +745,9 @@ print(json.dumps(operations))
         os.environ["ZCODE_ASAR"] = str(self.asar)
         result, _ = self.hook()
         self.assertEqual(result, {"suppressOutput": True})   # v172 已注入无会话文字提醒
-        self.assertEqual(self.config(), {"python_path": sys.executable, "asar_path": str(self.asar)})
+        # 新配置同时带来源标记（specs/managed-python-runtime.md §2）：auto 供 reconcile 自愈判定
+        self.assertEqual(self.config(), {"python_path": sys.executable, "python_path_source": "auto",
+                                         "asar_path": str(self.asar)})
         self.pi.launch_monitor.assert_not_called()
 
     def test_hook_starts_update_after_sync_even_without_target(self):

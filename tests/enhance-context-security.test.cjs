@@ -122,6 +122,7 @@ function makeRuntime(t, { mode = 'custom', grants, config = {}, fetch, enhanceTe
     require: (name) => (name === './plugin-updater.cjs' ? { updateConfig } : require(name)),
     createHash: crypto.createHash,
     readCfgCached: () => state.config,
+    pythonArgv: () => ({ exe: state.config.python_path || 'python', pre: [], source: 'stub', epoch: 0 }),   // 主桥切片内的 updateConfig 调用面
     cfgCache: null,
     enhanceEnabled: () => true,
     broadcastPluginState: () => {},

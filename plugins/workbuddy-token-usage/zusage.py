@@ -6009,6 +6009,218 @@ def _extract_host_flag(argv):
     return rest, host
 
 
+
+
+def export_cli(argv):
+    """用户显式发起的本地导出 MVP（WP10）：把选定时间范围（滚动本地自然日）内的
+    model_usage 请求行导出为 CSV/JSON。口径全部复用既有事实源：
+    - 行集合 = model_usage 原始行（含 status/request_source，消费端可自行过滤）；
+    - total = computed_total_tokens；生成窗口 = _row_gen_ms（与状态条/速率行同一实现）；
+    - est_cost_usd = token_pricing 既有四价口径（input 含 cache_read、output 含思考；
+      价表缺失/未命中该行为空，不冒充 0）。
+    边界：不导出任何会话正文/提示词/路径；--out 必须显式给出且不得覆盖已有文件；
+    同目录临时文件 + os.replace 原子落盘，失败清理；--max-rows 封顶防巨量导出。
+    stdout 只有一行摘要；错误走 stderr + 退出码 2。"""
+    args = list(argv)
+    days, session, fmt, out, max_rows = 30, "", "csv", "", 200000
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--days":
+            i += 1
+            if i >= len(args):
+                return _export_fail("--days 需要一个数字参数")
+            try:
+                days = int(args[i])
+            except ValueError:
+                return _export_fail("--days 需要数字，收到 %r" % args[i])
+            if days < 1 or days > 3650:
+                return _export_fail("--days 取值 1..3650")
+        elif a == "--session":
+            i += 1
+            if i >= len(args):
+                return _export_fail("--session 需要一个会话 ID")
+            session = str(args[i] or "").strip()
+        elif a == "--format":
+            i += 1
+            if i >= len(args) or args[i] not in ("csv", "json"):
+                return _export_fail("--format 只支持 csv | json")
+            fmt = args[i]
+        elif a == "--out":
+            i += 1
+            if i >= len(args) or not str(args[i]).strip():
+                return _export_fail("--out 需要一个输出文件路径")
+            out = str(args[i]).strip()
+        elif a == "--max-rows":
+            i += 1
+            try:
+                max_rows = int(args[i])
+            except (IndexError, ValueError):
+                return _export_fail("--max-rows 需要数字")
+            if max_rows < 1:
+                return _export_fail("--max-rows 至少 1")
+        else:
+            return _export_fail("未知参数 %r（支持 --days/--session/--format/--out/--max-rows）" % a)
+        i += 1
+    if not out:
+        return _export_fail("必须显式给出 --out <路径>（不会隐式写任何位置）")
+    target = Path(out).expanduser()
+    if target.exists():
+        return _export_fail("目标已存在，不覆盖：%s" % target.name)
+    parent = target.parent if str(target.parent) else Path(".")
+    if not parent.is_dir():
+        return _export_fail("输出目录不存在：%s" % parent.name)
+
+    # 与 days/today 同一「本地自然日、闭区间」口径：start=今天-(N-1) 天 00:00，end=明天 00:00（排他）——
+    # end 取今天 00:00 会把今天全天的请求排除（首版边界 bug，测试以「今天」行钉住）。
+    end_ms = _epoch_ms(_day_start() + timedelta(days=1))
+    start_ms = _epoch_ms(_day_start() - timedelta(days=days - 1))
+    con = connect()
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(model_usage)").fetchall()}
+        if not cols:
+            return _export_fail("用量库不可读（model_usage 表缺失）")
+        conds, params = ["started_at >= ?", "started_at < ?"], [start_ms, end_ms]
+        if session:
+            conds.append("session_id = ?")
+            params.append(session)
+        where = " AND ".join(conds)
+        order_col = "started_at" if "started_at" in cols else "rowid"
+        rows = con.execute(
+            "SELECT * FROM model_usage WHERE %s ORDER BY %s ASC, rowid ASC" % (where, order_col),
+            params).fetchall()
+    finally:
+        con.close()
+    if len(rows) > max_rows:
+        return _export_fail("命中 %d 行超过 --max-rows %d；请缩小 --days 或调大上限" % (len(rows), max_rows))
+
+    has = lambda c: c in cols
+    rate_cache = {}
+
+    def cost_of(r):
+        if _pricing is None or not has("status") or r["status"] != "completed":
+            return None
+        key = (r["model_id"] or "", r["provider_id"] or "")
+        rates = rate_cache.get(key)
+        if rates is None:
+            try:
+                rate_cache[key] = rates = _pricing.lookup_full(key[0], key[1])[0]
+            except Exception:
+                rate_cache[key] = rates = False
+        if not rates:
+            return None
+        try:
+            return _pricing.compute_group_cost(
+                key[0], key[1], r["input_tokens"] or 0, r["output_tokens"] or 0,
+                r["cache_read_input_tokens"] if has("cache_read_input_tokens") else 0,
+                r["cache_creation_input_tokens"] if has("cache_creation_input_tokens") else 0)
+        except Exception:
+            return None
+
+    out_rows = []
+    for r in rows:
+        inp = r["input_tokens"] if has("input_tokens") else None
+        cr = r["cache_read_input_tokens"] if has("cache_read_input_tokens") else None
+        out_rows.append({
+            "id": r["id"],
+            "date": datetime.fromtimestamp((r["started_at"] or 0) / 1000).strftime("%Y-%m-%d"),
+            "started_at_ms": r["started_at"],
+            "completed_at_ms": r["completed_at"] if has("completed_at") else None,
+            "duration_ms": (r["completed_at"] - r["started_at"])
+                if has("completed_at") and r["completed_at"] and r["started_at"] else None,
+            "gen_ms": _row_gen_ms(r),
+            "session_id": r["session_id"],
+            "turn_id": r["turn_id"] if has("turn_id") else None,
+            "provider": r["provider_id"] if has("provider_id") else None,
+            "model": r["model_id"] if has("model_id") else None,
+            "request_source": r["request_source"] if has("request_source") else None,
+            "status": r["status"] if has("status") else None,
+            "input_tokens": inp,
+            "output_tokens": r["output_tokens"] if has("output_tokens") else None,
+            "reasoning_tokens": r["reasoning_tokens"] if has("reasoning_tokens") else None,
+            "cache_read_tokens": cr,
+            "cache_creation_tokens": r["cache_creation_input_tokens"] if has("cache_creation_input_tokens") else None,
+            "total_tokens": r["computed_total_tokens"] if has("computed_total_tokens") else None,
+            "cache_hit_rate": (round(cr / inp, 4) if inp and cr is not None else None),
+            "est_cost_usd": cost_of(r),
+        })
+
+    meta = {
+        "schema": "zusage-export/1",
+        "range": {"days": days, "start_ms": start_ms, "end_ms": end_ms},
+        "session": session or None,
+        "rowCount": len(out_rows),
+        "costNote": "est_cost_usd 为按 models.dev 牌价的估算（input 已含 cache_read、output 已含思考）；"
+                    "价表缺失或模型未命中时该字段为 null，不冒充 0",
+    }
+    import csv as _csv
+    tmp_name = None
+    try:
+        # 有界独占临时文件（issue #360 契约，同 runtime_lock.bounded_mkstemp 语义）：单次
+        # O_CREAT|O_EXCL、仅 FileExistsError 换名、至多 16 次。不 import runtime_lock——
+        # 本文件要保持单文件直跑能力（远端/WorkBuddy 副本无该模块）；也不裸用
+        # tempfile.mkstemp——Windows 受保护目录上 stdlib 会吞 PermissionError 重试挂起。
+        fd = -1
+        for attempt in range(16):
+            candidate = str(parent / (".zusage-export-%d.tmp" % (os.getpid() * 100 + attempt)))
+            try:
+                fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                tmp_name = candidate
+                break
+            except FileExistsError:
+                continue
+        if fd < 0 or not tmp_name:
+            return _export_fail("临时文件创建失败（重试 16 次仍冲突），未写出任何文件")
+        with os.fdopen(fd, "w", encoding="utf-8-sig" if fmt == "csv" else "utf-8", newline="") as fh:
+            if fmt == "csv":
+                # 公式注入防护（04-D09）：CSV 被 Excel 打开时以 =/+/-/@/TAB/CR 开头的文本
+                # 单元格会被当公式执行；统一前缀单引号中性化（数字/None 不受影响）。
+                _FORMULA_LEADS = ("=", "+", "-", "@", chr(9), chr(13))
+
+                def _safe_cell(value):
+                    if isinstance(value, str) and value[:1] in _FORMULA_LEADS:
+                        return "'" + value
+                    return value
+
+                writer = _csv.DictWriter(fh, fieldnames=list(out_rows[0].keys()) if out_rows else
+                                         ["date", "started_at_ms", "session_id", "model", "total_tokens"])
+                writer.writeheader()
+                for row in out_rows:
+                    writer.writerow({k: _safe_cell(v) for k, v in row.items()})
+            else:
+                json.dump({"meta": meta, "rows": out_rows}, fh, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp_name, target)
+        tmp_name = None
+    except OSError as exc:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            tmp_name = None   # 已清理，finally 不再重试（R2-3）
+        return _export_fail("写出失败（%s）：%s" % (exc.__class__.__name__, _mask_export_path(target)))
+    finally:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+    print("exported %d rows -> %s (%s, %d 天)" % (len(out_rows), target.name, fmt, days))
+    return 0
+
+
+def _export_fail(message):
+    print(message, file=sys.stderr)
+    return 2
+
+
+def _mask_export_path(path):
+    """失败信息里的路径只保留文件名（与体检工具同款脱敏纪律）。"""
+    # 不用正则字符类（此前 [/\\] 被补丁转义层吃成未闭合类，每调必抛 re.error——R2-2）：
+    # 统一斜杠后取末段，纯字符串操作无转义面。
+    return str(path).replace("\\", "/").rsplit("/", 1)[-1][:80]
+
+
 def main(argv):
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -6052,6 +6264,8 @@ def main(argv):
         if cmd == "serve":
             serve()
             return 0
+        if cmd == "export":
+            return export_cli(argv[1:])
         elif cmd == "tool-usage":
             # 本机工具/MCP 调用记录账本（specs/quota-usage-details.md §5）：自带只读连接
             # 与失败映射，必须在 connect() 之前接手——库缺失/被锁要走 ok:false 契约而非报错。

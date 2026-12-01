@@ -327,24 +327,43 @@ test("insights_open_session rejects session ids that are not shaped like sess_<i
   } finally { handle.dispose(); fs.rmSync(ctx.extension.dataPath, { recursive: true, force: true }); }
 });
 
-test("zusage CLI: interpreter candidates follow the main bridge (configured python_path first, then the hooks chain)", () => {
+test("zusage CLI: interpreter candidates follow the main bridge (configured -> derived managed entries -> hooks chain)", () => {
   const { pythonCandidates, readJsonSafe } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-py-"));
   try {
-    // 没有配置：hooks 的回退链（宿主托管解释器 zcode-python 打头；Windows 没有 python3 别名，所以 python 在 python3 前）
-    assert.deepEqual(pythonCandidates(dir, "win32"), [["zcode-python"], ["python"], ["python3"], ["py", "-3"]]);
-    assert.deepEqual(pythonCandidates(dir, "darwin"), [["zcode-python"], ["python3"], ["python"], ["py", "-3"]]);
-    // 配置里的 python_path 优先：安装与每次 SessionStart 都把 sys.executable 写回它
+    // 运行目录锚点派生的宿主托管稳定入口（bin/zcode-python，production→preview），排在 PATH 名之前：
+    // 扩展宿主没被注入 preinstalled bin PATH 时也能命中（specs/managed-python-runtime.md §5）。
+    // 只列真实存在的入口：机器没有托管资源时不加注定 ENOENT 的候选。
+    const exeName = (plat) => (plat === "win32" ? "zcode-python.exe" : "zcode-python");
+    const managed = (plat, release) => path.join(path.dirname(dir), "preinstalled-tools", release, "bin", exeName(plat));
+    for (const release of ["production", "preview"]) {
+      const bin = path.join(path.dirname(dir), "preinstalled-tools", release, "bin");
+      fs.mkdirSync(bin, { recursive: true });
+      fs.writeFileSync(path.join(bin, exeName("win32")), "");
+      fs.writeFileSync(path.join(bin, exeName("darwin")), "");
+    }
+    // 没有配置：托管入口 + hooks 的回退链（宿主托管解释器 zcode-python 打头；Windows 没有 python3 别名，所以 python 在 python3 前）
+    assert.deepEqual(pythonCandidates(dir, "win32"),
+      [[managed("win32", "production")], [managed("win32", "preview")], ["zcode-python"], ["python"], ["python3"], ["py", "-3"]]);
+    assert.deepEqual(pythonCandidates(dir, "darwin").slice(2),
+      [["zcode-python"], ["python3"], ["python"], ["py", "-3"]]);
+    // 配置里的 python_path 优先：安装与 SessionStart 经 reconcile 维护它（托管入口/自动值）
     const configured = path.join(dir, "Python312", "python.exe");
     fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ python_path: "  " + configured + "  " }));
     assert.equal(pythonCandidates(dir, "darwin")[0][0], configured);
-    assert.equal(pythonCandidates(dir, "darwin").length, 5);
+    assert.equal(pythonCandidates(dir, "darwin").length, 7);
+    assert.deepEqual(pythonCandidates(dir, "darwin").slice(1, 3), [[managed("darwin", "production")], [managed("darwin", "preview")]]);
     // 与链里的候选同名时不重复列；带 BOM 的 config.json 也要读得出（主桥读宿主 config.json 同款处理）
-    fs.writeFileSync(path.join(dir, "config.json"), "\uFEFF" + JSON.stringify({ python_path: "python" }));
+    fs.writeFileSync(path.join(dir, "config.json"), "﻿" + JSON.stringify({ python_path: "python" }));
     assert.deepEqual(readJsonSafe(path.join(dir, "config.json")), { python_path: "python" });
-    assert.deepEqual(pythonCandidates(dir, "darwin"), [["python"], ["zcode-python"], ["python3"], ["py", "-3"]]);
+    assert.deepEqual(pythonCandidates(dir, "darwin"),
+      [["python"], [managed("darwin", "production")], [managed("darwin", "preview")], ["zcode-python"], ["python3"], ["py", "-3"]]);
     // 配置损坏：退回回退链，不抛
     fs.writeFileSync(path.join(dir, "config.json"), "{broken");
+    assert.deepEqual(pythonCandidates(dir, "win32"),
+      [[managed("win32", "production")], [managed("win32", "preview")], ["zcode-python"], ["python"], ["python3"], ["py", "-3"]]);
+    // 入口不存在（如未装托管资源）：不列入派生候选，回退链照常
+    fs.rmSync(path.join(path.dirname(dir), "preinstalled-tools"), { recursive: true, force: true });
     assert.deepEqual(pythonCandidates(dir, "win32"), [["zcode-python"], ["python"], ["python3"], ["py", "-3"]]);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

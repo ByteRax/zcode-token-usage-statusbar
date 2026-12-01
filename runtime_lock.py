@@ -326,6 +326,140 @@ def update_config(runtime, changes, defaults=None, merge=None):
         return True
 
 
+class ReconcileResult(object):
+    """reconcile_python_path 的结论；action 供 doctor/诊断消费，不写日志文件。"""
+
+    __slots__ = ("changed", "action", "python_path")
+
+    def __init__(self, changed, action, python_path):
+        self.changed = changed
+        self.action = action
+        self.python_path = python_path
+
+    def __repr__(self):
+        return "ReconcileResult(changed=%r, action=%r, python_path=%r)" % (self.changed, self.action, self.python_path)
+
+
+def stable_managed_python(environ=None, executable=None, sys_platform=None):
+    """本解释器确由宿主托管入口拉起时，返回稳定入口的绝对路径（bin/zcode-python.exe，
+    POSIX 为同名入口脚本），否则 None。只读探测：不执行入口、不读安装记录、不写任何文件。
+
+    三条判据缺一不可（specs/managed-python-runtime.md §5、HOST-CONTRACT HC3）：
+    1. ``ZCODE_PREINSTALLED_TOOLS_AVAILABLE=1``——引擎后代合同在（只证明环境，不证明来源）；
+    2. PATH 首项目录下确有 ``zcode-python(.exe)``（引擎把 binDir 放在 PATH[0]，不猜 HOME/版本目录）；
+    3. ``sys.executable`` 位于该入口同一 ``preinstalled-tools/<release>`` 发布根内——绑定
+       「本进程确由该入口拉起」的观察事实，防伪造 env/PATH。
+    """
+    environ = os.environ if environ is None else environ
+    executable = sys.executable if executable is None else executable
+    if sys_platform is None:
+        sys_platform = sys.platform
+    if not executable or str(environ.get("ZCODE_PREINSTALLED_TOOLS_AVAILABLE", "")) != "1":
+        return None
+    raw_path = environ.get("PATH") or ""
+    head = raw_path.split(os.pathsep)[0] if raw_path else ""
+    if not head.strip():
+        return None
+    bin_dir = os.path.abspath(os.path.normpath(head))
+    entry = os.path.join(bin_dir, "zcode-python.exe" if sys_platform == "win32" else "zcode-python")
+    if not os.path.isfile(entry):
+        return None
+    release_root = os.path.dirname(bin_dir)
+    if os.path.basename(os.path.dirname(release_root)) != "preinstalled-tools":
+        return None
+    exe_abs = os.path.abspath(executable)
+    try:
+        # Windows 的 ntpath.commonpath 保留首参大小写（C:\Foo vs c:oo 视为不同前缀），
+        # env 给的 PATH[0] casing 与 GetModuleFileName 的盘上 casing 可能不同 → 两侧先 normcase
+        if os.path.normcase(os.path.commonpath([exe_abs, release_root])) != os.path.normcase(release_root):
+            return None
+    except (ValueError, OSError):   # 不同盘符/空路径等 commonpath 异常：绑定不成立
+        return None
+    return entry
+
+
+def _reconcile_same_path(left, right):
+    return os.path.normcase(os.path.normpath(left)) == os.path.normcase(os.path.normpath(right))
+
+
+def reconcile_python_path(runtime, executing, managed_stable=None, extra_changes=None):
+    """锁内按来源判定 ``python_path`` 是否跟随，顺带在同一事务里应用 ``extra_changes``。
+
+    - 缺失/空/非字符串 → 写入 desired（managed_stable 优先，否则 executing）并标 ``auto``；
+    - ``python_path_source == "manual"`` → 显式 custom，永不自动覆盖（含已消失的情况）；
+    - ``python_path_source == "auto"`` → 跟随新值；
+    - 无标记（存量 legacy/unknown，可能是手写）→ 原值在时不动；已消失且与当前已验证托管入口
+      同属一个 ``preinstalled-tools/<release>`` 发布根 → 判定为历史自动写入的过期托管记录，
+      改写为稳定入口；其余已消失 → 保留原值（由解析器只读回退与 doctor 诊断兜底，不写回）。
+    update_config 的 defaults/changes/merge 语义不动；损坏 JSON 同样抛 ValueError 不重建。
+    """
+    runtime = Path(runtime)
+    runtime.mkdir(parents=True, exist_ok=True)
+    config = runtime / "config.json"
+    lock_path = runtime / "plugin-config.lock"
+    if extra_changes is not None and not isinstance(extra_changes, dict):
+        raise ValueError("config extra_changes must be a JSON object")
+    desired = managed_stable if managed_stable else executing
+    if not desired or not isinstance(desired, str):
+        raise ValueError("reconcile needs an executing or managed interpreter path")
+    with file_lock(lock_path):
+        try:
+            current = json.loads(config.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            current = {}
+        if not isinstance(current, dict):
+            raise ValueError("config.json must be a JSON object")
+        old = current.get("python_path")
+        source = current.get("python_path_source")
+        if not isinstance(old, str) or not old.strip():
+            action = "fill"
+        elif source == "manual":
+            action = "keep_custom"
+        elif source == "auto":
+            if managed_stable:
+                # 有已验证托管入口：一律跟随（含从系统解释器切回托管入口）
+                action = "same" if _reconcile_same_path(old, managed_stable) else "refresh"
+            elif os.path.isfile(old):
+                # 无托管上下文且旧值仍可用：保持不churn（本会话经系统解释器跑 hook 不降级记录）
+                action = "keep"
+            else:
+                action = "refresh"   # 旧值已失效：跟随当前执行解释器
+        elif os.path.isfile(old):
+            action = "keep"
+        elif managed_stable and _under_managed_release_root(old, managed_stable):
+            action = "migrate_stale_managed"
+        else:
+            action = "keep_stale_unknown"
+        updated = dict(current)
+        changed_keys = False
+        if action in ("fill", "refresh", "migrate_stale_managed"):
+            updated["python_path"] = desired
+            updated["python_path_source"] = "auto"
+            changed_keys = True
+        for key, value in (extra_changes or {}).items():
+            if updated.get(key) != value:
+                updated[key] = value
+                changed_keys = True
+        result = ReconcileResult(changed_keys, action, updated.get("python_path"))
+        if not changed_keys and config.exists():
+            return result
+        _write_marker(config, updated, config.stat() if config.exists() else None)
+        return result
+
+
+def _under_managed_release_root(old, managed_stable):
+    """old 是否落在 managed_stable 所在的 ``<…>/preinstalled-tools/<release>`` 发布根内。"""
+    try:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(managed_stable)))  # 发布根
+        old_abs = os.path.abspath(old)
+        if os.path.basename(os.path.dirname(root)) != "preinstalled-tools":
+            return False
+        # normcase 见 stable_managed_python 同款注释（Windows commonpath 大小写敏感假阴性）
+        return os.path.normcase(os.path.commonpath([old_abs, root])) == os.path.normcase(root)
+    except (ValueError, OSError):
+        return False
+
+
 def update_enhance_provider(runtime, revision, changes):
     """Update the restricted enhancement settings under the shared runtime lock.
 

@@ -87,6 +87,8 @@ function makeRuntime(t, opts = {}) {
     require: (name) => (name === './plugin-updater.cjs' ? { updateConfig } : require(name)),
     createHash: crypto.createHash,
     readCfgCached: () => state.config,
+    pythonArgv: () => ({ exe: state.config.python_path || 'python3', pre: [], source: 'stub', epoch: 0 }),
+    reprobePython: () => { },
     cfgCache: null,
     enhanceEnabled: () => opts.enhanceEnabled !== false,
     suggestEnabled: () => true,
@@ -167,6 +169,7 @@ test('pushPluginState: 载荷新增 enhanceContext 视图（形状/缺省关）�
       process: { platform: process.platform }, path, fs, HERE: here,   // 真实平台，同上
       LOG: () => { }, createHash: crypto.createHash,
       readCfgCached: () => ({}),
+      pythonArgv: () => ({ exe: 'python3', pre: [], source: 'stub', epoch: 0 }),
       cfgCache: null,
       isMainWindowState: () => true, isLocalHostPage: () => true,
       app: { getVersion: () => '9.9.9' },

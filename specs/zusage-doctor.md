@@ -22,6 +22,9 @@
 | 组 | 检查 | 数据来源 | 判定 |
 |---|---|---|---|
 | 运行环境 | Python 版本与平台 | `sys.version_info` | 恒 `OK` |
+| Python 运行时 | 托管入口（specs/managed-python-runtime.md §7）：宿主 `bin/zcode-python` 稳定入口是否可核验（标记 env + 入口存在 + 执行端绑定三判据） | `runtime_lock.stable_managed_python` 只读探测 | 在位 `OK`；标记在位但入口不可核验 `WARN`（MANAGED_NOT_READY，不猜禁用/未装）；本机无托管 Python 为 `OK`（属正常事实，不新增 `INFO`——该级别为 Zero-Patch 结论行保留） |
+| Python 运行时 | 配置解释器：`config.json` 的 `python_path` 与 `python_path_source` 来源与存活 | `load_runtime_config` + `os.path.isfile` | 与执行端一致或存在 `OK`；已消失 `WARN`（PYTHON_PATH_STALE）：`auto` 标注下次 SessionStart 自愈、`manual` 标注显式 custom 不自动改写、无标记标注不自动覆盖只读回退；未记录为 `OK`（主桥按托管入口/平台默认名回退，功能不受影响） |
+| Python 运行时 | 解释器探针：对「主桥将使用」的解释器（托管入口 > 配置存活值 > 执行端）跑 `-I -B -c` 固定标准库代码（版本 ≥3.8、sqlite3、无副作用不触碰真实库） | `overlay_install.probe_interpreter`（有界超时，测试可注入） | 通过 `OK`；失败 `WARN` 并给错误码（PYTHON_NOT_FOUND / PYTHON_VERSION_LOW / SQLITE_UNAVAILABLE / PYTHON_SPAWN_FAILED / PYTHON_STATE_UNKNOWN） |
 | 插件登记 | 当前插件副本版本 | `PLUGIN_ROOT` 下的 manifest | 恒 `OK` |
 | 插件登记 | 安装记录 | 宿主插件存储的 `installed_plugins.json` | 无记录 `FAIL`；记录的安装目录不存在 `FAIL`；与当前副本版本不同 `WARN` |
 | 插件登记 | 启用状态 | 宿主 CLI 配置的 `plugins.enabled` 与 `plugins.enabledPlugins` | 总开关关闭或本插件被禁用 `FAIL`；未显式设置按默认启用 `OK` |
@@ -36,6 +39,7 @@
 | 运行目录 | 同步记录、运行文件与插件来源是否一致、配置可解析、卸载豁免、最近一次会话启动记录 | `plugin-runtime.json`、`RUNTIME_FILES` 逐文件比对、`load_runtime_config`、`.plugin-overlay-optout`、`plugin-session-start.json` | 配置损坏 `FAIL`；文件缺失或不一致 `WARN`；存在卸载豁免 `WARN`；启动记录带故障提示 `WARN`，带一次性的 Zero-Patch 中性说明记 `OK` |
 | 更新 | 自动更新开关与最近一次更新结果 | `config.json` 的 `plugin_auto_update`、`plugin-update.json` | 关闭 `WARN`；最近检查或安装失败 `WARN` |
 | 原生链路 | 上下文扩展（manifest 声明与入口/视图文件）、MCP（`.mcp.json` 的启动脚本与 `token_usage` 声明）、`/usage` `/context` `/zusage-doctor` 三份命令文件 | 插件目录与两份 manifest，全部只读 | 在位 `OK`；缺失 `WARN` 并带「重新安装」建议。注入不可用且三项全 `OK` 时追加 `INFO` 结论行 `[INFO] 运行模式：Zero-Patch 纯原生模式（原生扩展 / CLI / MCP 就绪）` |
+| 原生链路 | MCP 静态检查与真实握手的区分 | 无（附加 OK 行） | MCP 静态检查通过时追加 `[OK] MCP 静态检查`：静态清单在位 ≠ 真实 stdio 已连接；真实握手 NOT_RUN（体检不启动带副作用的 MCP 实例）。不新增 `INFO` 行（Zero-Patch 结论行保留级别） |
 
 宿主插件存储根的解析与宿主一致取三处：环境变量 `ZCODE_STORAGE_DIR`，其次宿主 CLI 配置的 `storage.dir`，都没有则用 `~/.zcode`；再拼到 `cli/plugins`。项目级配置（`zcode.json`、`.zcode/config.json`）不参与，保证体检在任何工作目录下结果一致。
 
