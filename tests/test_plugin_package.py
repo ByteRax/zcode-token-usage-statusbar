@@ -126,7 +126,8 @@ class PluginPackageTests(unittest.TestCase):
         # 46 = 45 + 05-pixel-mascot.js（specs/pixel-mascot.md）
         # 47 = 46 + 05-usage-detail-core.js（specs/usage-detail-query.md §1.2，Issue #574 P3）
         # 48 = 47 + 05-usage-detail-dialog.js（统计详情中心纯逻辑层与弹框门面，specs/usage-detail-center.md）
-        self.assertEqual(len(parts), 48)
+        # 49 = 48 + 05-usage-detail-export.js（统计详情导出纯逻辑，specs/usage-detail-export-density.md，Issue #574 P4.4）
+        self.assertEqual(len(parts), 49)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
