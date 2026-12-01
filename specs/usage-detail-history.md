@@ -1,6 +1,6 @@
 # 统计详情中心（P4）——历史趋势、百分位与费用覆盖
 
-状态：P4 正式规格（A06 起草，总控裁决 DEC-13，2026-12-02；未实现，代际号见 06 分片台账）。实施排在 P3 合入之后——本规格扩展 P3 的 `usage-detail` 查询契约。上游契约：[usage-detail-query.md](usage-detail-query.md)（信封/游标/半开/白名单，下称「查询规格」）与 [usage-detail-center.md](usage-detail-center.md)（下称「中心规格」）；开发包 02 §6、03「P4 历史与高级分析」、05 G2 P4 行。P3 未落地前本规格不得开工；中心规格 §5「不做清单」中 P4.1/P4.2/P4.3 三条随本规格生效解除。
+状态：P4 正式规格（A06 起草，总控裁决 DEC-13，2026-12-02；已实现（v535），代际号见 06 分片台账）。本规格扩展 P3 的 `usage-detail` 查询契约。上游契约：[usage-detail-query.md](usage-detail-query.md)（信封/游标/半开/白名单，下称「查询规格」）与 [usage-detail-center.md](usage-detail-center.md)（下称「中心规格」）；开发包 02 §6、03「P4 历史与高级分析」、05 G2 P4 行。中心规格 §5「不做清单」中 P4.1/P4.2/P4.3 三条随本规格生效解除。
 
 ## 0. 不变量（继承 P3 全部硬约束）
 
@@ -122,7 +122,7 @@
 
 ### 5.1 新增 view/action
 
-`trend`、`percentiles`；`usage-detail-trend`、`usage-detail-percentiles`、`usage-detail-export`（导出见[usage-detail-export-density.md](usage-detail-export-density.md)）。
+`trend`、`percentiles`；`usage-detail-trend`、`usage-detail-percentiles`（本地导出纯在渲染端序列化已加载行，无独立 IPC action，见[usage-detail-export-density.md](usage-detail-export-density.md)）。
 
 ### 5.2 信封只加键
 

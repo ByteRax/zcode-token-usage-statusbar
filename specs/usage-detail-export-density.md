@@ -1,6 +1,6 @@
 # 统计详情中心（P4）——本地导出与密度设置
 
-状态：P4 正式规格（A06 起草，总控裁决 DEC-13，2026-12-02；未实现，代际号见 06 分片台账）。实施排在 P3 合入之后。上游契约：[usage-detail-query.md](usage-detail-query.md) / [usage-detail-center.md](usage-detail-center.md)（P3，下称「查询规格」「中心规格」）、[stat-kpi-differentiation.md](stat-kpi-differentiation.md)（P2，下称「P2 规格」）、[stat-tooltip-visual-hierarchy.md](stat-tooltip-visual-hierarchy.md)（P1 视觉层级）；开发包 02 §6、03 P4.4/P4.5、05 G2 P4 行（「P4 真实图表、导出、密度设置与旧配置」）。依赖 P3 落地；中心规格 §5 不做清单中 P4.4/P4.5 两条随本规格生效解除。
+状态：P4 正式规格（A06 起草，总控裁决 DEC-13，2026-12-02；已实现（v535），代际号见 06 分片台账）。上游契约：[usage-detail-query.md](usage-detail-query.md) / [usage-detail-center.md](usage-detail-center.md)（P3，下称「查询规格」「中心规格」）、[stat-kpi-differentiation.md](stat-kpi-differentiation.md)（P2，下称「P2 规格」）、[stat-tooltip-visual-hierarchy.md](stat-tooltip-visual-hierarchy.md)（P1 视觉层级）；开发包 02 §6、03 P4.4/P4.5、05 G2 P4 行（「P4 真实图表、导出、密度设置与旧配置」）。中心规格 §5 不做清单中 P4.4/P4.5 两条随本规格生效解除。
 
 ## 0. 不变量
 
@@ -10,19 +10,19 @@
 4. **旧口径不动**：导出行的数值与详情页逐字同源（同一查询、同一舍入序）；密度不影响任何统计取值与门控（费用关、耗时缺失、models 缺失、`stats_error` 照旧）。
 5. **缺键/非法值一律回退 standard**（密度）；导出列缺失=空串并在 JSON 侧保留「键省略=缺失」语义（CSV 的空串歧义由 §2.6 注记承担）。
 
-## 1. P4.4 导出——触发与查询
+## 1. P4.4 导出——触发与范围
 
-### 1.1 入口与动作
+### 1.1 入口与机制
 
-- 详情弹框页脚新增「导出 CSV」「导出 JSON」按钮（费用关闭时按钮仍在，列集变化见 §2.4）；`aria-label` 注明当前页签与行数上限。
-- 新 action `usage-detail-export`（查询规格 §5.1 清单追加）：请求体 = 当前页签的 scope/filters/sort 原样 + `view` ∈ {requests, models, sessions, projects, cost, trend} 白名单（percentiles 是 3 行汇总，不提供文件导出）；主进程侧全部校验同 `usage-detail-<view>`（键白名单/4KB/limit/scope 门/远端 fail-closed），仅 `limit` 固定按导出帽处理。
+- 详情弹框页脚在除总览外的页签（`view` ∈ `{requests, models, sessions, projects, cost, trend}`；`overview`、行内展开的 `turns` 与 3 行汇总的 `percentiles` 不提供文件导出）且存在已加载行时显示「导出 CSV」「导出 JSON」按钮（费用关闭时按钮仍在，列集变化见 §2.4）。
+- **纯渲染端导出，无独立 IPC action**：点击按钮后直接在渲染端（`05-usage-detail-export.js`）序列化当前页签**已加载**的行，经 `Blob` + `<a download>` 本地下载，零新增 IPC、零后端查询、零主进程写盘。
 - `trend` 导出桶点表（无游标、行少）；`cost` 导出分组表。
 
 ### 1.2 行数帽与截断
 
-- **导出行帽 `_EXPORT_MAX_ROWS = 5000`**（先例 `QD_EXPORT_MAX_ROWS=5000`，`src/quota/05-quota-detail.cjs:22`）：Python 侧 `LIMIT 5001` 探测，第 5001 行存在 → 只返回前 5000 行 + `warnings:["export_truncated"]`（新枚举）+ `meta.candidateRows`。
-- UI：截断时按钮旁注记「已导出前 5000 行（共 N 行候选），可缩小时间范围」；不静默、不拒绝。范围上限仍是 366 天 clamp（查询规格 §4.2）。
-- 导出查询与分页查询同筛选同排序键 → 同一集合（keyset 全翻页结果 = 导出结果，验收 §4-3）。
+- **导出行帽 `ZU_UD_EXPORT_MAX_ROWS = 5000`**（先例 `QD_EXPORT_MAX_ROWS=5000`，`src/quota/05-quota-detail.cjs:22`）：只导当前页签**已加载**的行；超过 5000 行时在渲染端只导前 5000 行并返回 `truncated: true`（无 Python 侧截断或独立导出查询）。
+- UI：导出被截断时在弹框页脚界面上提示截断（如「已导出前 5000 行」），文件内不注明；不静默、不拒绝。
+- 导出集合与当前页签已加载行逐行同源（同一筛选、排序与舍入序）。
 
 ## 2. P4.4 导出——列定义与 CSV 安全
 
@@ -31,7 +31,7 @@
 | view | 列 |
 |---|---|
 | requests | `completed_at_local, completed_at_ms, model_id, provider_id, query_source, session_id, turn_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, total_tokens, duration_ms, ttft_ms, gen_ms, rate_tps, rate_unavailable_reason, cost_est_usd*, cost_tier*` |
-| models / sessions / projects | `name, total_tokens, requests, turns*, sessions*, last_at_local, last_at_ms, cost_est_usd*, cost_tier*`（*按视图适用；projects 另有 `directory, unattributed`） |
+| models / sessions / projects | `name, total_tokens, requests, turns*, sessions*, last_at_local, last_at_ms, cost_est_usd*, cost_tier*`（*按视图适用；projects 另有 `project_key, unattributed`，不导路径原文） |
 | cost | `model_id, provider_id, requests, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, total_tokens, cost_bare_usd, cost_cache_read_usd, cost_cache_write_usd, cost_output_usd, cost_total_usd, price_tier, price_version` |
 | trend | `bucket_start_ms, bucket_end_ms, bucket_label, bucket_state, requests, input_tokens, output_tokens, total_tokens` |
 
@@ -40,7 +40,7 @@
 
 ### 2.3 CSV 转义与公式注入防御（新写，配逐条测试——仓库无先例，A07 §5.1）
 
-1. **公式前缀防御**（仅文本列：model_id/provider_id/query_source/session_id/turn_id/reason/name/directory/label/bucket_state）：首字符 ∈ {`=`, `+`, `@`, TAB, CR} → 整个字段前缀单引号 `'`。**数值列不加前缀**（`-123` 等负数是合法数字，Excel 不执行；加前缀反而破坏可用性）。
+1. **公式前缀防御**（仅文本列：model_id/provider_id/query_source/session_id/turn_id/reason/name/project_key/label/bucket_state）：首字符 ∈ {`=`, `+`, `-`, `@`, TAB, CR} → 整个字段前缀单引号 `'`（以 `-` 开头的文本同样防御）。**数值列不加前缀**（`-123` 等负数是合法数字，Excel 不执行；加前缀反而破坏可用性）。
 2. 含 `,`、`"`、CR、LF 的字段：双引号包裹 + 内部 `"` 翻倍（RFC 4180）。
 3. 行分隔 `\r\n`，字段分隔 `,`；文件开头 UTF-8 **BOM**（Excel 中文兼容）；空 `null` 与缺失 → 空串。
 4. 生成在渲染端完成，转义函数纯函数化（便于 VM 测试），不依赖 DOM。
@@ -53,9 +53,9 @@
 ### 2.5 JSON 导出
 
 ```json
-{"schemaVersion":1, "generatedAt":"<ISO>", "view":"requests",
- "scope":{"kind":"…","sessionId":"…"}, "filters":{…}, "sort":"…",
- "pricing":{"label":"current-estimate","priceVersion":0,"fx":"…"},
+{"schemaVersion":"1", "exportedAt":"<ISO>", "asOf":"<ISO>", "view":"requests",
+ "scopeKey":"local:today:", "timezone":"Asia/Shanghai +08:00",
+ "pricing":{"estimate":true, "fx":7.2, "priceVersion":0},
  "warnings":[…], "rows":[…]}
 ```
 
@@ -94,12 +94,12 @@
 
 - 自动化（VM 切片 + 合成库）：
   1. CSV 转义逐条：`=cmd`/`+1`/`@x`/`\t=` 前缀单引号；`-123`、`1.5` 数值列原样；含逗号/引号/换行字段包裹翻倍；BOM 存在；CRLF 行尾。
-  2. 导出 = 全量翻页集合（合成库 250 行逐页 vs 导出逐行比对，无重复无遗漏）；5000 行帽截断 + `export_truncated` + candidateRows。
+  2. 导出 = 当前页签已加载行集合；超过 5000 行只导前 5000 行并返回 `truncated: true`，文件内不写注记、由界面提示截断。
   3. 费用关：CSV 列集断言（无费用列）、JSON 无费用键、注记出现。
   4. 密度归一：缺键/`"weird"`/旧值 → standard；三档四卡拼串快照断言（compact 隐藏集合逐卡、detail 新增键有值才显）；`html(d)` 同帧重绘不重复计数。
   5. detail 的「趋势/分布」链接：点击发对应 action、卡内零查询（spy 计数 0）、关闭态零 spawn；turn scope 无 trend 链接。
   6. `check_ui_consistency.py --check` 零新增指纹；三档下 `statResponsiveCore()` 输出不变；阶梯断言不回归。
-  7. Python 3.8 语法（导出/截断逻辑若有 Python 侧）；`usage-detail-export` handler 键白名单/4KB/远端拒用例仿 `tests/inject-quota-detail.test.cjs`。
+  7. 导出纯在渲染端完成（无独立 IPC action 与 Python 导出分支），覆盖 `05-usage-detail-export.js` 纯函数与弹框导出单测。
 - 真实 Chromium：三档 × 深/浅 × 14/17/20px × 320–900 宽，四卡高度记录（compact < standard；detail 增量 ≤24px 目标同视觉层级 §6）；非目标 UI（tools 卡、速度卡、额度 chip）零差异。
 - 实机：导出文件在真实 Excel/Numbers 打开无公式执行、中文不乱码（BOM 验证）；密度切换即时生效、重开浮层保持；Electron 真机未执行标 NOT_VERIFIED。
 
@@ -113,15 +113,15 @@
 
 ## 6. 裁决（DEC-13）
 
-- 导出超 5000 行截断并在文件内注记；CSV 用 UTF-8 BOM + CRLF；WorkBuddy 首版不覆盖导出与密度。
+- 导出超 5000 行截断（初版拟在文件内注记，落地按纯渲染端口径修订为仅在界面上提示截断、文件内不注明，见 §1.2 与 §7）；CSV 用 UTF-8 BOM + CRLF；WorkBuddy 首版不覆盖导出与密度。
 - 导出列含 `session_id` / `turn_id` 元数据（不含正文、路径原文、凭据）。
 
 ## 7. 实现回写（独立 Review 后，2026-12-02）
 
-- **列 key 以真实信封为准**：导出列定义的 `key` 必须是 `usage-detail` 各视图 items 的实际键名（排行视图为 `modelId` / `title` / `projectKey` / `unlinked` 等），不得自拟；测试对每个视图断言「列 key ⊆ 实跑样例的 item 键 ∪ 明确标注的可选键」。
+- **列 key 以真实信封为准**：导出列定义的 `key` 必须是 `usage-detail` 各视图 items 的实际键名（排行视图为 `modelId` / `title` / `projectKey` / `unattributed` 等），不得自拟；测试对每个视图断言「列 key ⊆ 实跑样例的 item 键 ∪ 明确标注的可选键」。
 - **费用关闭时保留的列**：剥离所有金额列；`price_tier` / `price_version` 属非金额的估算层级元数据，保留。
-- **路径原文的除外项**：projects 视图的 `directory` 列是 §2.2 显式要求的统计维度（项目身份键），是「不含路径原文」规则的唯一除外；其余视图不得出现路径。
+- **不导出路径原文**：`projects` 视图只导归一键 `project_key`（及 `unattributed` 标记），不导出 `directory` 路径列（见 `05-usage-detail-export.js:58,93`）；全部视图均不导出路径原文。
 - **公式注入防御的覆盖集**：文本列以 `=` `+` `-` `@` 或 TAB / CR 开头的，前置单引号；以 `-` 开头的文本（如 `--note`）同样防御；数值列的负数保持原样。以换行、全角「＝」、前导空格、U+FEFF 开头的载荷在 Excel / Sheets / Numbers 中均不构成公式向量，不做防御。
-- **CSV**：UTF-8 BOM 仅出现在文件头一次；每一行（含最后一行）以 CRLF 结尾。
-- **JSON 导出顶层形状**按 §2.5：`{schemaVersion, exportedAt, asOf, view, scopeKey, timezone, pricing, warnings, rows}`（白名单提升），`rows` 保持列投影。
-- **只导出当前页签已加载的行**：导出入口在弹框页脚；turns 视图不提供导出；截断说明随 `meta.note` 进文件。
+- **CSV**：UTF-8 BOM 仅出现在文件头一次；每一行（含最后一行）以 CRLF 结尾；正文不含 meta 或注记。
+- **JSON 导出顶层形状**按 §2.5：固定白名单 `{schemaVersion, exportedAt, asOf, view, scopeKey, timezone, pricing?, warnings, rows}`（不含 `note` 字段），`rows` 保持列投影。
+- **只导出当前页签已加载的行**：导出入口在弹框页脚（仅除总览外的六个页签：`requests` / `models` / `sessions` / `projects` / `cost` / `trend`；`overview` 与 `turns` 不提供导出），纯渲染端序列化、无独立 IPC action 与 Python 侧截断；超 5000 行只导前 5000 行并在界面上提示截断，文件内不注明。
