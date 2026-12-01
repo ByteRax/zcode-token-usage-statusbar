@@ -28,11 +28,11 @@
 | 载荷上限 | 序列化后 ≤4096 字节，超限回 `{ok:false,status:"bad_request"}` | `:3808-3809` |
 | scope.kind | 枚举 5 值白名单 | — |
 | sessionId | `^[A-Za-z0-9_-]{1,120}$`（open-ext-view 同款）；非 turn/session scope 时必须为空 | `:4525` 邻域 |
-| q/model | 字符串 ≤120，剔除控制字符 | tool-usage §5.2 |
-| fromMs/toMs | 整数、`>0`、`fromMs < toMs`、跨度 ≤366 天；否则 Python 侧 clamp（见 §4.2） | — |
-| sort | 枚举白名单（按 view，§5） | — |
+| q/model | 字符串 ≤120，剔除控制字符；非 `null`/`undefined` 且非字符串一律 `bad_request` | tool-usage §5.2 |
+| fromMs/toMs | 安全正整数（`>0`；主进程 `Number.isSafeInteger`，Python `< 9×10^15`；`turnEndedMs` 与游标 `endMs` 同口径，越界一律 `bad_request`）、`fromMs < toMs`、跨度 ≤366 天；否则 Python 侧 clamp（见 §4.2） | — |
+| sort | 枚举白名单（按 view，§5；`turns` 与 `overview`/`percentiles` 均为空） | — |
 | limit | ∈ {20,50,100}，默认 50，非枚举回 bad_request | `_TOOL_LIMITS :7721` |
-| cursor | 字符串 ≤256，`{tv,key,f}` 结构经 Python 解析，主进程只查长度 | `:3857-3862` 信封先例 |
+| cursor | 字符串 ≤256（`null`/`undefined`/空串归一为缺席，非字符串如 `false`/`0` 一律 `bad_request`），`{tv,key,f,endMs,turnId}` 结构经 Python 解析，主进程只查类型与长度 | `:3857-3862` 信封先例 |
 | 远端 fail-closed | scope.sessionId 命中 `REMOTE_IDENTITY_RE`（`:407`）→ 直接回 `unavailable/remote_scope`，不 spawn | A09 §2.3 |
 | scopeKey 回显 | 回执 `scopeKey` = 主进程规范化的 `local:<kind>:<sid或directory键>`；渲染端不匹配即丢弃回包 | 03 包「可信侧推导」 |
 
@@ -91,7 +91,7 @@
 | projects | `token_desc`、`requests_desc` | `(total desc, project_key asc)` |
 | cost | `token_desc` | `(total desc, model_id asc, provider_id asc)` |
 
-- 游标 `{tv, key, f, endMs, turnId}`：`tv`=排序值（时间为 completed_at、其余为聚合值），`key`=稳定次键，`f`=规范化 `hash(view + scope + filters(含 endMs) + sort + limit)` 短哈希（不含 pricing / fx 版本——费用只是展示列，行身份不依赖价）；`endMs`=分页视图首页取数时刻（续页复用，窗口钉住后行集不可变、聚合值随之稳定；单发的 overview 用当次 asOfMs）；`turnId`=turn scope 首页推导出的轮（续页钉住不再重推导）。续页校验：`f` 不匹配 → `unavailable/cursor_stale`（防御层）；渲染端在筛选变化时主动重置游标（主路径，tool-usage 现状语义保留）。
+- 游标 `{tv, key, f, endMs, turnId}`：`tv`=排序值（时间为 completed_at、其余为聚合值），`key`=稳定次键，`f`=规范化 `hash(view + scope + filters(含 endMs) + sort + limit + 生效 turnId)` 短哈希（首页为推导值、续页为游标 `turnId`；不含 pricing / fx 版本——费用只是展示列，行身份不依赖价）；`endMs`=分页视图首页取数时刻（续页复用，窗口钉住后行集不可变、聚合值随之稳定；单发的 overview 用当次 asOfMs）；`turnId`=turn scope 首页推导出的轮（续页钉住不再重推导）。续页校验：`f` 不匹配（含篡改 `turnId`）→ `unavailable/cursor_stale`（防御层）；渲染端在筛选变化时主动重置游标（主路径，tool-usage 现状语义保留）。
 - 只有满页才给 `nextCursor`；续页条件形如 `(tv < ? OR (tv = ? AND key < ?))`（字符串次键用 `<`，按白名单方向）。
 
 ### 4.4 totalCount
@@ -119,7 +119,7 @@
 
 ```json
 {"v":1, "ok":true, "status":"ready|partial|empty|unavailable|error", "reason":null,
- "requestId":"", "view":"requests", "scopeKey":"local:session:sess_x", 
+ "requestId":"", "view":"requests", "scopeKey":"local:session:sess_x",
  "meta":{"turnId":null, "userMessageId":null, "projectKey":null},
  "asOfMs":0, "dataTimeRange":{"fromMs":0,"toMs":0},
  "coverage":{"firstMs":0,"lastMs":0},
@@ -162,8 +162,8 @@
 ## 10. 修订 v2（对抗预审后，2026-12-02；与上文冲突处以本节为准）
 
 - **视图标识**：action 后缀必须精确命中 `{overview, requests, models, sessions, projects, cost, turns}`，未命中按未知动作忽略（不 spawn、不回执）。新增 `turns` 视图（`usage-detail-turns`，scope 仅 session）：`SELECT turn_id, max(completed_at) AS last_at, sum(<各 token 列>), count(*) FROM turn_usage WHERE session_id=? AND status='completed' GROUP BY turn_id ORDER BY last_at DESC, turn_id DESC LIMIT ?+1`；行 = 轮序（`user_message_id` 在场时派生）/ 完成时刻 / 聚合 token / 请求数；空态 `empty`；不进 message / part 表。
-- **Python 请求体 schema**：`{"view": string 枚举（必选）, "scope": {kind, sessionId, directory, projectId, turnEndedMs}, "filters": {fromMs, toMs, q, model, sort}, "limit": 20|50|100, "cursor": string|null}`；任何字段类型错误一律 `bad_request`。
-- **scope 校验补充**：`turnEndedMs` 为 null 或整数 >0，仅 `kind=turn` 允许非空，其余 scope 非空 → `bad_request`；`directory` ≤1024 字节、`projectId` ≤120 字符；`_norm_path_key(directory)` 后为空 → `bad_request`。
+- **Python 请求体 schema**：`{"view": string 枚举（必选）, "scope": {kind, sessionId, directory, projectId, turnEndedMs}, "filters": {fromMs, toMs, q, model, sort}, "limit": 20|50|100, "cursor": string|null}`；主进程与 Python 两端对非 `null`/`undefined`（Python 非 `None`）字段均先做严格类型判别，类型错一律 `bad_request`（不得静默清成空串或放过 `false`/`0`/`[]` 等假值；`null`/缺键仍等于缺省）。
+- **scope 校验补充**：`turnEndedMs` 为 null 或安全正整数（主进程 `Number.isSafeInteger`，Python `< 9×10^15`；`fromMs`/`toMs`/游标 `endMs` 同上界，越界回 `bad_request`），仅 `kind=turn` 允许非空，其余 scope 非空 → `bad_request`；`directory` ≤1024 字节、`projectId` ≤120 字符；`_norm_path_key(directory)` 后为空 → `bad_request`。`turns` 视图无排序参数，三端排序白名单均为空。
 - **per-scope 必选谓词**（requests 视图）：turn → `turn_id=?`（不限 query_source，行带来源标记）；session → `session_id=?`；project → 会话集 IN（200 分块）；today → 当日窗；all_projects → 仅范围窗。
 - **活库分页**：「无重复无遗漏」限定在钉窗内（`endMs` / `turnId` 钉住）；验收含「翻页间隙插入新完成行」用例。
 - **LIKE 转义序**：先 `\`→`\\`，再 `%`→`\%`、`_`→`\_`。
