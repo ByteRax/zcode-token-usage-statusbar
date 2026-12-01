@@ -776,6 +776,15 @@
         (lastView && lastView.session && typeof lastView.session.avg_tps === "number" &&
          isFinite(lastView.session.avg_tps) && lastView.session.avg_tps > 0) ? lastView.session.avg_tps : 0) : null;
       liveStatsCur = stats;
+      if (typeof zuSuggestNotify === "function" && typeof pickedSid !== "undefined" && typeof wantedEl !== "undefined") {
+        try {
+          zuSuggestNotify({
+            getSid: function () { return pickedSid || ""; },
+            getScope: function () { return typeof readPaneScope === "function" ? readPaneScope(wantedEl, pickedSid, pid) : null; },
+            getComposer: function () { return wantedEl; }
+          }, typeof lastData !== "undefined" ? lastData : null, !!(stats && !stats.complete));
+        } catch (e) { }
+      }
       if (state.theme === "compact") {
         if (!rview && typeof zuSpDispPick === "function") zuSpDispPick(null, Date.now());   // 无实时视图即清展示缓存（精简 chip 的实时态在 tpsChipView 内裁决）
         syncTpsChip();   // v146：精简模式速率走工具行 chip（10Hz 心跳原地跟随，条面不重建）

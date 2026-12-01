@@ -18,7 +18,8 @@
  * 用法:
  *  node scripts/ui_visual_accept.cjs --before <overlay.js> --after <overlay.js> [--out <目录>] [--only id,id] [--themes dark,light]
  *  node scripts/ui_visual_accept.cjs --before <overlay.js> --calibrate            # 同一版跑两遍：量本机噪声底
- * 依赖本机 Chrome（--chrome 可指定）；没有就报「未验证」并退出码 2，不假装通过。输出 summary.json / summary.md / shots/ / diff/。 */
+ * 依赖本机 Chrome（--chrome 可指定；默认按 CHROME_PATH → macOS 应用包 → Windows 的 Program Files / Program Files (x86) / LocalAppData
+ * 探测）；没有就报「未验证」并退出码 2，不假装通过。输出 summary.json / summary.md / shots/ / diff/。 */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -178,8 +179,22 @@ function makeCtx(c, errors) {
 
 function mapDiff(a, b) { const keys = new Set([...Object.keys(a), ...Object.keys(b)]); return [...keys].filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k])); }
 
+/* 默认 Chrome：CHROME_PATH 显式指定时原样采用（指错了照旧报 NO_CHROME）；否则按固定安装位置依次探测——
+ * macOS 应用包 → Windows 的 Program Files / Program Files (x86) / LocalAppData（不读注册表，Chrome 的安装器
+ * 只落在这三处）；都不存在时回落 macOS 应用包路径，由 main 按既有口径报 NO_CHROME（视觉回归未验证，不是通过）。 */
+const CHROME_MAC = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+function defaultChrome(env, exists) {
+  env = env || process.env;
+  if (env.CHROME_PATH) return env.CHROME_PATH;
+  const candidates = [CHROME_MAC];
+  for (const base of [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA]) {
+    if (base) candidates.push(path.join(base, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+  }
+  return candidates.find((p) => (exists || fs.existsSync)(p)) || CHROME_MAC;
+}
+
 async function main(argv) {
-  const opt = { out: path.join(os.tmpdir(), 'zu-ui-visual-' + Date.now()), themes: 'dark,light', chrome: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' };
+  const opt = { out: path.join(os.tmpdir(), 'zu-ui-visual-' + Date.now()), themes: 'dark,light', chrome: defaultChrome() };
   for (let i = 0; i < argv.length; i++) { const k = argv[i]; if (k === '--before') opt.before = argv[++i]; else if (k === '--after') opt.after = argv[++i]; else if (k === '--out') opt.out = argv[++i]; else if (k === '--only') opt.only = argv[++i].split(','); else if (k === '--themes') opt.themes = argv[++i]; else if (k === '--chrome') opt.chrome = argv[++i]; else if (k === '--calibrate') opt.calibrate = true; else { console.error('unknown argument ' + k); return 2; } }
   if (!opt.before || (!opt.after && !opt.calibrate)) { console.error('usage: --before <overlay.js> (--after <overlay.js> | --calibrate) [--out dir] [--only id,id] [--themes dark,light] [--chrome path]'); return 2; }
   opt.after = opt.after || opt.before;
@@ -276,4 +291,4 @@ async function main(argv) {
 }
 
 if (require.main === module) main(process.argv.slice(2)).then((code) => process.exit(code), (e) => { console.error(e && e.stack || e); process.exit(2); });
-module.exports = { decodePng, encodePng, diffImages, classify, NOISE_MAX_DELTA, DYNAMIC_SELECTORS, mapDiff };
+module.exports = { decodePng, encodePng, diffImages, classify, NOISE_MAX_DELTA, DYNAMIC_SELECTORS, mapDiff, defaultChrome, CHROME_MAC };

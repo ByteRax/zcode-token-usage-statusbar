@@ -21,8 +21,9 @@
 | --- | --- | --- |
 | 旧解释器运行任一 hook 入口 | 读 stdin 前退出：退出码 9、stdout 为空、stderr 一行诊断，hook 主体未执行。链尾停在这个退出码时宿主 fail-open | `tests/test_hook_interpreter_guard.py` 入口用例（子进程伪装解释器版本，跨平台） |
 | 恰为下限的解释器（3.8.0） | 守卫放行，hook 主体正常运行 | 同文件下限用例（阈值被收紧时变红） |
-| 真实 `hooks.json` 命令串：`zcode-python` 在场且达标、`python` 为旧版（独立安装 Python 缺失机形态） | 链在首位 `zcode-python` 落地：stdin 原样传递、退出码 0，旧 `python` 不被调用、无「自检失败」 | 同文件链路用例：临时假解释器 + `/bin/sh -c <hooks.json 原命令串>`（Windows 跳过；`||` 命令串本身由 `tests/test_plugin_contract.py` 锁定） |
-| 真实 `hooks.json` 命令串：`zcode-python` 缺失、`python3` 缺失、`python` 为旧版、`py -3` 可用（#454 报告机形态） | 缺席候选按命令未找到让位，旧候选让位，链落到 `py -3`；`py -3` 收到的 stdin 与写入一致；stdout 不含「自检失败」 | 同文件链路用例：临时假解释器 + `/bin/sh -c <hooks.json 原命令串>`（Windows 跳过；`||` 命令串本身由 `tests/test_plugin_contract.py` 锁定） |
+| 真实 `hooks.json` 命令串：`zcode-python` 在场且达标、`python` 为旧版（独立安装 Python 缺失机形态） | 链在首位 `zcode-python` 落地：stdin 原样传递、退出码 0，旧 `python` 不被调用、无「自检失败」 | 同文件链路用例：临时假解释器 + `/bin/sh -c <hooks.json 原命令串>`；Windows 由 `FallbackChainCmdTests` 用 `.cmd` 假解释器 + `cmd.exe /d /s /c` 跑同一命令串（`||` 命令串本身由 `tests/test_plugin_contract.py` 锁定） |
+| 真实 `hooks.json` 命令串：`zcode-python` 缺失、`python3` 缺失、`python` 为旧版、`py -3` 可用（#454 报告机形态） | 缺席候选按命令未找到让位，旧候选让位，链落到 `py -3`；`py -3` 收到的 stdin 与写入一致；stdout 不含「自检失败」 | 同文件链路用例：临时假解释器 + `/bin/sh -c <hooks.json 原命令串>`（POSIX）。Windows 的 cmd.exe 用例把 `python3` 取为商店存根（见下一行）；「缺席候选按命令未找到让位」同理由 `zcode-python` 缺席那一段覆盖 |
+| 真实 `hooks.json` 命令串：`zcode-python` 缺失、`python3` 是商店存根（零输出、退出码 9009）、`python` 为旧版、`py -3` 可用（issue #576 报障机形态，Windows 专属） | 存根与旧候选依次让位，调用顺序恰为 `python3 → python → py -3`；`py -3` 收到的 stdin 与写入一致 | `tests/test_hook_interpreter_guard.py` `FallbackChainCmdTests`（仅 Windows 运行） |
 | 达标解释器 | 守卫无副作用 | 既有 SessionStart 与 prompt-submit 回归不变 |
 | MCP：`usage_mcp.py` 被直接拉起，stdout 文本模式开着 `\n`→`\r\n` 翻译（Windows 文本模式的后果） | `initialize` / `tools/list` 正常应答；帧尾保持 LF、stdout 不含 CR、退出码 0 | `tests/test_usage_mcp_stdio.py`：POSIX 上给子进程换上开着翻译的文本 stdout，任何平台都能咬到 `reconfigure(newline="\n")` 被改坏 |
 | MCP：宿主按 UTF-8 写入含非 ASCII 的帧（如 `workspace:<中文关键词>`），子进程管道却按区域代码页解码（中文 Windows 的默认形态） | `scope` 原样到达：中文关键词命中对应工作区，不落到「未找到」分支；畸形字节按 U+FFFD 替换，不击穿读循环 | `tests/test_usage_mcp_stdio.py`：用 `PYTHONIOENCODING=gbk:strict` 给子进程钉传统代码页，任何平台都能咬到 stdin 的 `reconfigure(encoding="utf-8")` 被改坏 |

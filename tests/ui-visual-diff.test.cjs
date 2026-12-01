@@ -4,7 +4,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const zlib = require('node:zlib');
-const { decodePng, encodePng, diffImages, classify, NOISE_MAX_DELTA, mapDiff } = require('../scripts/ui_visual_accept.cjs');
+const { decodePng, encodePng, diffImages, classify, NOISE_MAX_DELTA, mapDiff, defaultChrome, CHROME_MAC } = require('../scripts/ui_visual_accept.cjs');
+const path = require('node:path');
 
 function chunk(type, data) {
   const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
@@ -99,4 +100,26 @@ test('classify：0 像素 EQUAL；最大通道差不超过阈值 NOISE；再大�
 test('mapDiff：两侧键的并集里取值不同的键（含只在一侧出现的键）', () => {
   assert.deepEqual(mapDiff({ a: [1], b: [1, 2] }, { a: [1], b: [1, 3], c: [0] }), ['b', 'c']);
   assert.deepEqual(mapDiff({}, {}), []);
+});
+
+test('defaultChrome：CHROME_PATH 原样采用；macOS 应用包 → Windows 的 Program Files → Program Files (x86) → LocalAppData 依次探测；都没有回落 macOS 应用包路径', () => {
+  const pf = path.join('C:', 'PF'), pfx86 = path.join('C:', 'PF86'), local = path.join('C:', 'Local');
+  const exe = (base) => path.join(base, 'Google', 'Chrome', 'Application', 'chrome.exe');
+  const none = () => false, all = () => true;
+  const winOnly = (extra) => (p) => p !== CHROME_MAC && (extra ? extra(p) : true);   // Windows 机器：没有 macOS 应用包
+  const env = { PROGRAMFILES: pf, 'PROGRAMFILES(X86)': pfx86, LOCALAPPDATA: local };
+  // 三处都有：系统级 64 位安装优先
+  assert.equal(defaultChrome(env, winOnly()), exe(pf));
+  // 只有用户级安装（没管理员权限装到 LocalAppData 的形态）
+  assert.equal(defaultChrome(env, winOnly((p) => p === exe(local))), exe(local));
+  // 只缺 64 位那处
+  assert.equal(defaultChrome(env, winOnly((p) => p !== exe(pf))), exe(pfx86));
+  // 探测顺序是契约：macOS 应用包排在 Windows 三处之前（两处并存的机器上取 macOS 应用包）
+  assert.equal(defaultChrome(env, all), CHROME_MAC);
+  // 都没有 / 环境变量缺席（macOS、Linux）：回落 macOS 应用包路径，由 main 报 NO_CHROME
+  assert.equal(defaultChrome({ PROGRAMFILES: pf, LOCALAPPDATA: local }, none), CHROME_MAC);
+  assert.equal(defaultChrome({}, winOnly()), CHROME_MAC, '非 Windows 没有 PROGRAMFILES 族变量时不乱指');
+  // CHROME_PATH 显式指定时不探测、不替换：指错了照旧 NO_CHROME
+  assert.equal(defaultChrome({ CHROME_PATH: '/custom/chrome', PROGRAMFILES: pf }, all), '/custom/chrome');
+  assert.equal(defaultChrome({ CHROME_PATH: '/missing/chrome', PROGRAMFILES: pf }, (p) => p === exe(pf)), '/missing/chrome');
 });

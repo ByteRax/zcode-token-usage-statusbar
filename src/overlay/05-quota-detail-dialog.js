@@ -19,6 +19,8 @@
   var zuQdData = null;
   var zuQdRec = null, zuQdSess = null, zuQdOv = null, zuQdHeat = null, zuQdDrill = null;
   var zuQdDrawerOn = false, zuQdDrawerRow = null;
+  var zuQdLocateCaps = { locate: false, reason: "no_verified_navigation", grantSupported: false, sessionsGranted: null };
+  var zuQdGrantBusy = false;
   var zuQdDebounce = 0, zuQdKeyBound = false;
 
   var ZU_QD_TOOL_LABELS = ["工具调用", "Tool calls", "ツール呼び出し", "Вызовы инструментов", "도구 호출"];
@@ -1336,16 +1338,115 @@
       });
       rowB.appendChild(cp);
     }
+    var targetSid = typeof row.locateSessionId === "string" && row.locateSessionId ? row.locateSessionId : row.sessionId;
+    var hostLocate = !!(zuQdLocateCaps && zuQdLocateCaps.locate === true);
+    var rowLocate = row.canLocate === true && typeof targetSid === "string" && !!targetSid;
+    var canLoc = hostLocate && rowLocate;
+    var locReason = !hostLocate
+      ? (zuQdLocateCaps && zuQdLocateCaps.reason ? zuQdLocateCaps.reason : "no_verified_navigation")
+      : (!rowLocate ? (row.locateReason || (row.sessionDeleted ? "session_deleted" : "invalid_session_id")) : null);
+    var locReasonPair = locReason ? ZuQuotaDetailCore.reasonText(locReason) : { zh: "", en: "" };
+    var locReasonMsg = zuQdL(locReasonPair.zh || locReason, locReasonPair.en || locReason);
+    var isParentTarget = canLoc && typeof row.sessionId === "string" && targetSid !== row.sessionId;
+
     var loc = zuQdEl("button", "zu-qd-btn");
     loc.type = "button";
-    loc.disabled = true;
-    loc.setAttribute("aria-disabled", "true");
-    loc.title = zuQdL("当前宿主没有已验证的会话跳转通道", "No verified session navigation channel in this host");
-    loc.appendChild(zuQdIcon("info", 12));
-    loc.appendChild(zuQdEl("span", "", zuQdL("在 ZCode 中打开", "Open in ZCode")));
-    rowB.appendChild(loc);
+    var locIcon = zuQdIcon(canLoc ? "external" : "info", 12);
+    var locLbl = zuQdEl("span", "", zuQdL("在 ZCode 中打开", "Open in ZCode"));
+    loc.appendChild(locIcon);
+    loc.appendChild(locLbl);
+    var noteText = canLoc
+      ? (isParentTarget
+        ? zuQdL("子会话将打开所属主会话（暂不支持直达单条轮次）", "Subagent calls open the parent main session (turn-level jump not supported)")
+        : zuQdL("仅支持跳转到会话级别，暂不支持直达单条轮次", "Opens at session level only; turn-level jump is not supported"))
+      : (zuQdL("定位不可用：", "Locate unavailable: ") + locReasonMsg);
+    var noteEl = zuQdEl("div", "zu-qd-note", noteText);
+
+    if (!canLoc) {
+      loc.disabled = true;
+      loc.setAttribute("aria-disabled", "true");
+      loc.title = locReasonMsg;
+      rowB.appendChild(loc);
+    } else {
+      var grantBtn = zuQdEl("button", "zu-qd-btn");
+      grantBtn.type = "button";
+      grantBtn.appendChild(zuQdEl("span", "", zuQdL("授权会话跳转", "Authorize session jump")));
+      grantBtn.title = zuQdL("弹出 ZCode 官方授权确认框，授予「会话写入」权限", "Open ZCode's official consent dialog to grant session write access");
+      var ensureGrantBtn = function () {
+        if (zuQdLocateCaps && zuQdLocateCaps.grantSupported === true && zuQdLocateCaps.sessionsGranted !== true) {
+          if (!grantBtn.parentElement) rowB.appendChild(grantBtn);
+        } else if (grantBtn.parentElement) {
+          grantBtn.remove();
+        }
+      };
+      grantBtn.addEventListener("click", function () {
+        if (grantBtn.disabled || zuQdGrantBusy) return;
+        zuQdGrantBusy = true;
+        grantBtn.disabled = true;
+        grantBtn.firstChild.textContent = zuQdL("请在弹窗中确认…", "Confirm in dialog…");
+        try { if (zuQdRoot) zuQdRoot.style.display = "none"; } catch (eDisp) { }   /* 让出 z-index，避免遮挡宿主授权弹窗 */
+        zuQdReq("quota-detail-grant", {}, zuQdSeq, function (reply) {
+          zuQdGrantBusy = false;
+          try { if (zuQdOpen && zuQdRoot) zuQdRoot.style.display = "flex"; } catch (eDisp2) { }
+          grantBtn.disabled = false;
+          grantBtn.firstChild.textContent = zuQdL("授权会话跳转", "Authorize session jump");
+          if (reply && reply.ok === true) {
+            if (zuQdLocateCaps) zuQdLocateCaps.sessionsGranted = !!reply.granted;
+            ensureGrantBtn();
+            noteEl.textContent = reply.granted
+              ? zuQdL("已授予会话权限，现在可点击「在 ZCode 中打开」", "Session permission granted; you can now click Open in ZCode")
+              : zuQdL("未授予权限（已取消）", "Permission not granted (cancelled)");
+          } else {
+            var gCode = reply && reply.reason ? reply.reason : "grant_failed";
+            var gPair = ZuQuotaDetailCore.reasonText(gCode);
+            noteEl.textContent = zuQdL("授权失败：", "Grant failed: ") + zuQdL(gPair.zh || gCode, gPair.en || gCode);
+          }
+        });
+      });
+
+      loc.title = isParentTarget
+        ? zuQdL("打开所属主会话（仅会话级）", "Open parent main session (session-level only)")
+        : zuQdL("在 ZCode 中打开该会话（仅会话级）", "Open this session in ZCode (session-level only)");
+      loc.addEventListener("click", function () {
+        if (loc.disabled) return;
+        loc.disabled = true;
+        locLbl.textContent = zuQdL("正在打开…", "Opening…");
+        zuQdReq("quota-detail-locate", { sessionId: targetSid }, zuQdSeq, function (reply) {
+          if (reply && reply.ok) {
+            /* 跳转成功不代表已授权：可能靠旧授权或宿主内部白名单放行。授信状态只认 caps 快照与 grant 回执，
+             * 不从跳转结果推断，避免抽屉内存态把未授权显示成已授权（与扩展侧同一纪律）。 */
+            ensureGrantBtn();
+            locLbl.textContent = reply.pending ? zuQdL("已发送请求", "Request sent") : zuQdL("已打开", "Opened");
+            noteEl.textContent = reply.pending
+              ? zuQdL("已发送会话跳转请求到扩展进程", "Sent session navigation request to extension")
+              : zuQdL("已在 ZCode 中切换到该会话", "Switched to this session in ZCode");
+            setTimeout(function () {
+              try {
+                if (loc.parentElement) {
+                  loc.disabled = false;
+                  locLbl.textContent = zuQdL("在 ZCode 中打开", "Open in ZCode");
+                }
+              } catch (e) { }
+            }, 1600);
+          } else {
+            var failCode = reply && reply.reason ? reply.reason : "open_failed";
+            if (failCode === "not-granted" && zuQdLocateCaps) {
+              zuQdLocateCaps.sessionsGranted = false;
+              ensureGrantBtn();
+            }
+            var failPair = ZuQuotaDetailCore.reasonText(failCode);
+            var failMsg = zuQdL(failPair.zh || failCode, failPair.en || failCode);
+            loc.disabled = false;
+            locLbl.textContent = zuQdL("在 ZCode 中打开", "Open in ZCode");
+            noteEl.textContent = zuQdL("打开失败：", "Open failed: ") + failMsg;
+          }
+        });
+      });
+      rowB.appendChild(loc);
+      ensureGrantBtn();
+    }
     dr.appendChild(rowB);
-    dr.appendChild(zuQdEl("div", "zu-qd-note", zuQdL("定位不可用：当前宿主没有已验证的会话跳转通道", "Locate unavailable: no verified session navigation channel in this host")));
+    dr.appendChild(noteEl);
     zuQdCard.appendChild(dr);
     zuQdRefs.drawer = dr;
     /* v514 真机实证：抽屉贴卡片顶边会盖住标题栏与页签（弹框自己的 ✕ / 刷新点不到）。从正文区顶边起算，
@@ -2023,7 +2124,7 @@
       zuQdRoot = null; zuQdCard = null; zuQdRefs = null; zuQdOpen = false;
       return;
     }
-    if (!zuQdOpen) return;
+    if (!zuQdOpen || zuQdGrantBusy) return;
     var k = e && e.key;
     if (k === "Escape") {
       e.preventDefault();
@@ -2107,6 +2208,23 @@
     }
     zuQdEpoch = null;                                          /* 每次打开重新采纳（账号可能已变） */
     zuQdSeq++;
+    zuQdLocateCaps = {
+      locate: prefs0.locate === true,
+      reason: prefs0.locate === true ? null : (prefs0.locateReason || "no_verified_navigation"),
+      grantSupported: prefs0.grantSupported === true,
+      sessionsGranted: typeof prefs0.sessionsGranted === "boolean" ? prefs0.sessionsGranted : null
+    };
+    zuQdReq("quota-detail-caps", {}, zuQdSeq, function (reply) {
+      if (reply && reply.ok && reply.caps) {
+        zuQdLocateCaps = {
+          locate: reply.caps.locate === true,
+          reason: reply.caps.locate === true ? null : (reply.caps.locateReason || "no_verified_navigation"),
+          grantSupported: reply.caps.grantSupported === true,
+          sessionsGranted: typeof reply.caps.sessionsGranted === "boolean" ? reply.caps.sessionsGranted : null
+        };
+        if (zuQdOpen && zuQdDrawerOn && zuQdDrawerRow) zuQdDrawerShow(zuQdDrawerRow);
+      }
+    });
     zuQdData = { summary: null, hist: null, localSum: null, localTrend: null, snaps: null, snapsErr: false, sumLoading: true, histLoading: false, trendLoading: false, sumErr: null };
     zuQdTab = "overview";
     var rd = zuQdRangeDefault();
@@ -2124,6 +2242,7 @@
   function zuQdClose() {
     zuQdSeq++;                                                 /* 在途回包全部作废 */
     zuQdOpen = false;
+    zuQdGrantBusy = false;
     zuQdUnbindKey();
     zuQdClearTimer();
     var doc = zuQdDoc();

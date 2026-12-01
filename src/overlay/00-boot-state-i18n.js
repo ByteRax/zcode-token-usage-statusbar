@@ -129,7 +129,7 @@
    * 确定性历史行（[data-zusage-deterministic]，挂在消息流 turn 容器末尾）一并自清。
    * v80：面板（.zusage-panel）挂 body 不随条走，清理选择器单列。 */
   try {
-    document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc,.zusage-rate-tip,.zusage-quota-tip,.zu-quota,.zu-git,.zu-tsb,.zu-compact-btn,.zu-ac-info,.zu-ac-hint,.zu-compact-dlg,.zu-ctx-bkd-tok,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-qd-entry,.zu-qd-entries,#zu-qd-style,.zusage-git-tip,.zusage-panel,.zu-mp-host,.zu-mp-ov,[data-zusage-deterministic],[data-zusage-loading-status],.zu-more-panel,.zu-subrate,.zu-wfrun,.zu-substat,.zu-enhance,.zu-sysm,.zusage-sysmon-tip,.zusage-upd-note-tip,.zu-pico-ov,#zu-pico-style").forEach(function (el) { el.remove(); });
+    document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc,.zusage-rate-tip,.zusage-quota-tip,.zu-quota,.zu-git,.zu-tsb,.zu-compact-btn,.zu-ac-info,.zu-ac-hint,.zu-compact-dlg,.zu-ctx-bkd-tok,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-qd-entry,.zu-qd-entries,#zu-qd-style,.zusage-git-tip,.zusage-panel,.zu-mp-host,.zu-mp-ov,[data-zusage-deterministic],[data-zusage-loading-status],.zu-more-panel,.zu-subrate,.zu-wfrun,.zu-substat,.zu-enhance,.zu-sysm,.zusage-sysmon-tip,.zusage-upd-note-tip,.zu-pico-ov,#zu-pico-style,.zu-smooth-caret,style.zu-caret-style,.zu-ghost-overlay,style.zu-suggest-style").forEach(function (el) { el.remove(); });
   } catch (e) { }
   /* v500：资源中心旧代顶栏 / Tooltip / 菜单 / 补丁样式自清（另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-rc-root,.zu-rc-tip,.zu-rc-menu,.zu-patch-style,.zu-perf-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
@@ -150,7 +150,7 @@
 
   /* ---------- 共享状态（多实例一致）：显示项/语言/上下文覆盖/最近一次数据 ---------- */
   var LS = { show: "zusage3.show", devKeepTip: "zusage3.devKeepTip", ctxOv: "zusage3.ctxOv", lang: "zusage3.lang", cnNum: "zusage3.cnNum", sec: "zusage3.sec", rstCdh: "zusage3.rstCdh", projPath: "zusage3.projPath", theme: "zusage3.theme", ctxEnh: "zusage3.ctxEnh", ctxBkd: "zusage3.ctxBkd", cmdkW: "zusage3.cmdkW", cmpAnn: "zusage3.cmpAnn", updSeen: "zusage3.updSeen", forceKmb: "zusage3.forceKmb", ctxCpt: "zusage3.ctxCpt", cost: "zusage3.cost", barJust: "zusage3.barJust", barOrder: "zusage3.barOrder", barPriority: "zusage3.barPriority", autoCompact: "zusage3.autoCompact", tipClick: "zusage3.tipClick", tipHoverMs: "zusage3.tipHoverMs", quotaRemain: "zusage3.quotaRemain", sysmonCfg: "zusage3.sysmonCfg",
-    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset" };
+    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset", taskBgBadge: "zusage3.taskBgBadge", smoothCaret: "zusage3.smoothCaret" };
   /* 状态条排序与优先级只作用于条面八个项目，不改变工具行 Git/额度等宿主按钮。 */
   var ZU_BAR_KEYS = ["speed", "turn", "win", "today", "proj", "tools", "sub", "sysmon"];
   /* 缺省优先级按「状态栏显示升级」设计稿：速度/本轮=高、会话/今日/项目=普通、工具/子代理=低。
@@ -789,6 +789,7 @@
        在各构成项右侧补充估算 Token 数（24.3万 · 74.7%），悬停显示大白话说明与减负建议；
        缺省开启，仅显式 "0" 关闭；纯渲染端展示偏好存 localStorage */
     ctxBkd: 1,
+    smoothCaret: 1,
     /* v200 「上下文容量」弹层内「压缩上下文」按钮开关（issue #174）：缺省开启，仅显式
        "0" 关闭；纯渲染端展示偏好存 localStorage；自动压缩阈值行不受影响（v179 独立开关） */
     ctxCpt: 1,
@@ -813,6 +814,9 @@
        localStorage；手改允许任意 0–10000 整数（下拉不含的档位行为仍生效、仅回显缺预设）。 */
     tipHoverMs: 500,
     devKeepTip: 0,
+    /* v523 任务侧栏「后台运行中」标识显示开关（issue #587）：缺省开启，仅显式 "0" 关闭；
+       纯渲染端展示偏好存 localStorage，关闭时插件完全不注入标识、行首恢复宿主原生内容 */
+    taskBgBadge: 1,
     /* v251 套餐额度显示口径：缺省关=已用%（v96 起原语义），仅显式 "1" 开启「剩余额度」
        （剩余%=100−已用%，同一窗口池补数）；chip 面与 tooltip 窗口行/Key 总额度行/其他源
        摘要行跟随，档位色恒按已用原始值判定（quota.md 契约）；纯渲染端展示偏好存 localStorage */
@@ -837,6 +841,7 @@
     /* v344 增强提示词按钮开关：真值在 config.json 的 enhance_enabled（主进程动作入口
        fail-closed 校验，并随插件状态推送 enhanceEnabled）；缺省开启，仅显式 false 关闭 */
     enhanceEnabled: !(window.__zusagePluginState && window.__zusagePluginState.enhanceEnabled === false),
+    suggestEnabled: !(window.__zusagePluginState && window.__zusagePluginState.suggestEnabled === false),
     /* 移动端推送只认主进程配置与能力的显式 true，缺字段的旧 loader 保持关闭；
        pending 仅保存本窗口各 pane 共享的待确认勾选，不进 localStorage。 */
     mobileRelayEnabled: !!(window.__zusagePluginState && window.__zusagePluginState.mobileRelayEnabled === true),
@@ -960,6 +965,7 @@
     if (ls(LS.projPath, "") === "0") state.projPath = 0;
     if (ls(LS.ctxEnh, "") === "0") state.ctxEnh = 0;
     if (ls(LS.ctxBkd, "") === "0") state.ctxBkd = 0;
+    if (ls(LS.smoothCaret, "") === "0") state.smoothCaret = 0;
     if (ls(LS.ctxCpt, "") === "0") state.ctxCpt = 0;
     if (ls(LS.cost, "") === "0") state.cost = 0;
     if (ls(LS.cmdkW, "") === "0") state.cmdkW = 0;
@@ -970,6 +976,7 @@
     if (thm0 >= 0 && thm0 <= 10000) state.tipHoverMs = thm0;   // v440：非法/缺省保持默认（v440 起 500）；0=划过即显
     if (ls(LS.devKeepTip, "") === "1") state.devKeepTip = 1;
     if (ls(LS.quotaRemain, "") === "1") state.quotaRemain = 1;
+    if (ls(LS.taskBgBadge, "") === "0") state.taskBgBadge = 0;
     var cdh0 = parseInt(ls(LS.rstCdh, ""), 10);
     if (cdh0 >= 1 && cdh0 <= 24 * 7) state.resetCdh = cdh0;
     var s1 = ls(LS.sec, "");
@@ -990,6 +997,7 @@
     lsSet(LS.projPath, state.projPath ? "1" : "0");
     lsSet(LS.ctxEnh, state.ctxEnh ? "1" : "0");
     lsSet(LS.ctxBkd, state.ctxBkd ? "1" : "0");
+    lsSet(LS.smoothCaret, state.smoothCaret ? "1" : "0");
     lsSet(LS.ctxCpt, state.ctxCpt ? "1" : "0");
     lsSet(LS.cost, state.cost ? "1" : "0");
     lsSet(LS.cmdkW, state.cmdkW ? "1" : "0");
@@ -997,6 +1005,7 @@
     lsSet(LS.tipClick, state.tipClick ? "1" : "0");
     lsSet(LS.tipHoverMs, String(parseInt(state.tipHoverMs, 10) || 0));
     lsSet(LS.quotaRemain, state.quotaRemain ? "1" : "0");
+    lsSet(LS.taskBgBadge, state.taskBgBadge ? "1" : "0");
     lsSet(LS.devKeepTip, state.devKeepTip ? "1" : "0");
     lsSet(LS.rstCdh, String(state.resetCdh));
     lsSet(LS.sec, state.settingsSec);

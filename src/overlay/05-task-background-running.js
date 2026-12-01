@@ -55,6 +55,14 @@
     } catch (e) { }
     return null;
   }
+  /* v523 显示开关（issue #587）：state.taskBgBadge 未定义（切片沙箱/旧代 state）时按缺省开处理；
+   * 仅显式 0 关闭。关闭时 zuTbrSync 不新建标识，仍按孤儿清理摘除存量——不特判返回，让开关翻转
+   * 走同一条对账路径（tick 隐藏门、代际归属与样式表注入都不受影响）。 */
+  function zuTbrEnabled() {
+    try {
+      return !(typeof state === "object" && state && state.taskBgBadge === 0);
+    } catch (e) { return true; }
+  }
   /* 标题元素 → 1=本体已停而后台仍有工作；0=不显示（含取不到任务对象，fail-closed） */
   function zuTbrWantOf(title) {
     try {
@@ -101,13 +109,14 @@
     try {
       /* 以标题元素为准（每标题至多一枚） */
       var tracks = document.querySelectorAll("[" + ZU_TBR_TRACK + "]"), live = [], i, title, slot, mark;
+      var enabled = zuTbrEnabled();
       for (i = 0; i < tracks.length; i++) {
         title = tracks[i].parentElement;
         if (!title) continue;   // 已脱离文档的标题 closest 不到行根、取不到槽，自然走不显示分支
         slot = zuTbrSlotOf(title);
         mark = zuTbrOwner ? zuTbrOwner.get(title) : null;
         if (mark && mark.parentNode !== slot) mark = null;   // 归属记录失效：宿主重挂载了行，或标识被挪走
-        if (!(slot && zuTbrWantOf(title) === 1)) {
+        if (!(enabled && slot && zuTbrWantOf(title) === 1)) {
           if (zuTbrOwner) zuTbrOwner.delete(title);
           continue;   // 归属它的标识（若在）交给下方的孤儿清理摘除
         }

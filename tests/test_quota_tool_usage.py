@@ -312,17 +312,22 @@ class LedgerSemanticsTests(ZuToolBase):
 
     def test_deleted_session_unlinked(self):
         now = int(time.time() * 1000)
-        self.make_db(sessions=[S("s1")],
-                     tools=[U("u0", "ghost", "WebSearch", now), U("u1", "s1", "WebSearch", now - 1)])
+        self.make_db(sessions=[S("sess_1"), S("s1"), S("sess_child", parent="sess_1", task_type="subagent_child")],
+                     tools=[
+                         U("u0", "ghost", "WebSearch", now),
+                         U("u1", "s1", "WebSearch", now - 1),
+                         U("u2", "sess_1", "WebSearch", now - 2),
+                         U("u3", "sess_child", "WebSearch", now - 3),
+                     ])
         env = self.q({"kind": "tool", "view": "summary"})
         self.assertEqual(env["status"], "partial")
         self.assertEqual(env["data"]["unlinkedCalls"], 1)
         self.assertEqual(env["data"]["unlinkedSessions"], 1)
-        self.assertEqual(env["data"]["sessions"], 1)
+        self.assertEqual(env["data"]["sessions"], 3)
         rank = self.q({"kind": "tool", "view": "ranking", "dim": "session"})
         self.assertEqual(rank["data"]["unlinked"], {"calls": 1, "sessions": 1})
         self.assertEqual(sum(r["calls"] for r in rank["data"]["rows"])
-                         + rank["data"]["unlinked"]["calls"], 2)
+                         + rank["data"]["unlinked"]["calls"], 4)
         rec = self.q({"kind": "tool", "view": "records"})
         self.assertEqual(rec["status"], "partial")   # 页内含未挂会话行
         ghost = [r for r in rec["data"]["rows"] if r["sessionId"] == "ghost"][0]
@@ -330,11 +335,23 @@ class LedgerSemanticsTests(ZuToolBase):
         self.assertIsNone(ghost["sessionTitle"])
         self.assertIsNone(ghost["agentKind"])
         self.assertEqual(ghost["status"], "completed")
-        live = [r for r in rec["data"]["rows"] if r["sessionId"] == "s1"][0]
-        self.assertFalse(live["sessionDeleted"])
-        self.assertFalse(live["draft"])
-        self.assertFalse(live["canLocate"])
-        self.assertEqual(live["locateReason"], "no_verified_navigation")
+        self.assertFalse(ghost["canLocate"])
+        self.assertEqual(ghost["locateReason"], "session_deleted")
+        self.assertIsNone(ghost["locateSessionId"])
+        bad_id = [r for r in rec["data"]["rows"] if r["sessionId"] == "s1"][0]
+        self.assertFalse(bad_id["sessionDeleted"])
+        self.assertFalse(bad_id["draft"])
+        self.assertFalse(bad_id["canLocate"])
+        self.assertEqual(bad_id["locateReason"], "invalid_session_id")
+        self.assertIsNone(bad_id["locateSessionId"])
+        live = [r for r in rec["data"]["rows"] if r["sessionId"] == "sess_1"][0]
+        self.assertTrue(live["canLocate"])
+        self.assertIsNone(live["locateReason"])
+        self.assertEqual(live["locateSessionId"], "sess_1")
+        child = [r for r in rec["data"]["rows"] if r["sessionId"] == "sess_child"][0]
+        self.assertTrue(child["canLocate"])
+        self.assertIsNone(child["locateReason"])
+        self.assertEqual(child["locateSessionId"], "sess_1")
 
     def test_draft_and_agent_kinds(self):
         home = str(Path(self.tmp.name))

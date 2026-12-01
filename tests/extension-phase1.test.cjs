@@ -811,3 +811,72 @@ test("insights entry: the poll tick applies immediately and is not held back by 
     h.restore();
   }
 });
+
+test("session locate bridge: writes ext-status.json when inject-main.cjs is present, handles viewId=session and writes ext-open-ack.json", async () => {
+  const dir = RUNTIME_TMP;
+  const dataPath = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-ext-data-"));
+  const pluginDir = path.join(__dirname, "..", "plugins", "zcode-token-usage-statusbar");
+  const injectStub = path.join(dir, "inject-main.cjs");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(injectStub, "// stub");
+  const { activate } = requirePlugin("../plugins/zcode-token-usage-statusbar/extension-main.cjs");
+  const openedSessions = [];
+  let handle = null;
+  try {
+    const ctx = {
+      extension: { id: "zcode-token-usage-statusbar", version: "test", path: pluginDir, dataPath },
+      log: { info() {}, warn() {}, error() {} },
+      slots: { update() {} },
+      views: { register() { return { dispose() {} }; }, async open() {} },
+      commands: { register() { return { dispose() {} }; } },
+      env: { async get() { return { locale: "zh-CN" }; }, onDidChange() { return { dispose() {} }; } },
+      workbench: { async visibleSessions() { return []; }, onDidChange() { return { dispose() {} }; } },
+      context: { async get() { return null; }, onDidChange() { return { dispose() {} }; } },
+      sessions: { async openSession(arg) { openedSessions.push(arg); } },
+      grants: { async request() { return { granted: ["sessions.write"] }; } },
+    };
+    handle = await activate(ctx);
+    const status = JSON.parse(fs.readFileSync(path.join(dir, "ext-status.json"), "utf8"));
+    assert.equal(status.openSession, true);
+    assert.equal(status.grantRequest, true);
+    const reqId = "sess-req-" + Date.now();
+    fs.writeFileSync(path.join(dir, "ext-open-request.json"), JSON.stringify({
+      id: reqId,
+      viewId: "session",
+      sessionId: "sess_target_9",
+      ts: Date.now(),
+    }));
+    await sleep(150);
+    assert.deepEqual(openedSessions, [{ sessionId: "sess_target_9" }]);
+    const ack = JSON.parse(fs.readFileSync(path.join(dir, "ext-open-ack.json"), "utf8"));
+    assert.equal(ack.id, reqId);
+    assert.equal(ack.ok, true);
+    const grantReqId = "grant-req-" + Date.now();
+    fs.writeFileSync(path.join(dir, "ext-open-request.json"), JSON.stringify({
+      id: grantReqId,
+      viewId: "grant",
+      ts: Date.now(),
+    }));
+    await sleep(150);
+    const grantAck = JSON.parse(fs.readFileSync(path.join(dir, "ext-open-ack.json"), "utf8"));
+    assert.equal(grantAck.id, grantReqId);
+    assert.equal(grantAck.ok, true);
+    assert.equal(grantAck.granted, true);
+    const statusAfter = JSON.parse(fs.readFileSync(path.join(dir, "ext-status.json"), "utf8"));
+    assert.equal(statusAfter.sessionsGranted, true);
+    handle.dispose();
+    handle = null;
+    assert.equal(fs.existsSync(path.join(dir, "ext-status.json")), false, "dispose 清理 ext-status.json");
+
+    /* 重启 ZCode：扩展进程用同一 dataPath 重新激活，授权状态须从 ui-state.json 恢复，不回退成 null */
+    handle = await activate(ctx);
+    const statusRestart = JSON.parse(fs.readFileSync(path.join(dir, "ext-status.json"), "utf8"));
+    assert.equal(statusRestart.sessionsGranted, true, "重启后授权状态从持久化恢复");
+  } finally {
+    if (handle) handle.dispose();
+    for (const f of ["inject-main.cjs", "ext-status.json", "ext-open-request.json", "ext-open-ack.json"]) {
+      try { fs.unlinkSync(path.join(dir, f)); } catch {}
+    }
+    fs.rmSync(dataPath, { recursive: true, force: true });
+  }
+});

@@ -674,3 +674,155 @@ test('加载序：本分片排在 00（L / FATAL / mobileMode / 可见性工具�
   assert.ok(at > names.indexOf('00-boot-state-i18n.js'), '须在 00 启动分片之后');
   assert.ok(at < names.indexOf('06-instance-dom-and-styles.js'), '须在实例闭包之前（进程级分片）');
 });
+
+/* v523 / issue #587：显示开关。沙箱注入 state.taskBgBadge（0=关），缺省未注入时按开处理。 */
+function bootWithPref(rows, badge, opts) {
+  const doc = (opts && opts.doc) || makeDoc();
+  const built = (rows || []).map((r) => makeRow(doc, r.task, r.depth, r));
+  const timeouts = [];
+  const sb = {
+    document: doc, FATAL: {}, console, MY_GEN: (opts && opts.gen) || 7, mobileMode: !!(opts && opts.mobileMode),
+    stale() { return !!sb.__stale; },
+    zuDocHidden() { return !!sb.__hidden; },
+    setTimeout(fn, ms) { const t = { fn, ms, unref() { this.unrefed = true; } }; timeouts.push(t); return t; },
+    clearTimeout() { },
+    L: (zh, en) => en,
+    onVisibilityResume() { },
+    state: { taskBgBadge: badge },
+  };
+  vm.createContext(sb);
+  vm.runInContext(SRC, sb, { filename: PART });
+  sb.zuTbrBoot();
+  return { sb, doc, timeouts, rows: built };
+}
+
+test('显示开关：state.taskBgBadge 缺省/为真时照常点亮（老用户无感）', () => {
+  const on = bootWithPref([{ task: TASK(act('completedSuccess', true)) }], 1);
+  assert.equal(marksOf(on.doc).length, 1);
+  const unset = boot([{ task: TASK(act('completedSuccess', true)) }]);
+  assert.equal(marksOf(unset.doc).length, 1, '沙箱未给 state 时按缺省开');
+});
+
+test('显示开关关闭：不注入标识、不新建节点；下一次对账仍保持空，计时器与样式表不受影响', () => {
+  const off = bootWithPref([{ task: TASK(act('completedSuccess', true)) }], 0);
+  assert.equal(marksOf(off.doc).length, 0, '关闭时首拍不得注入');
+  assert.equal(off.timeouts.length, 1, '对账拍照常排');
+  assert.ok(off.doc.querySelector('style.zu-tbr-style'), '样式表照常注入');
+  off.sb.zuTbrSync();
+  assert.equal(marksOf(off.doc).length, 0, '再次对账仍不新建');
+});
+
+test('显示开关由开→关：下一次对账摘除全部本代标识，行首恢复宿主原生内容', () => {
+  const b = bootWithPref([{ task: TASK(act('completedSuccess', true)) }, { task: TASK(act('completedSuccess', true)) }], 1);
+  assert.equal(marksOf(b.doc).length, 2);
+  const keep = markInSlot(b.rows[0]);
+  b.sb.state.taskBgBadge = 0;
+  b.sb.zuTbrSync();
+  assert.equal(marksOf(b.doc).length, 0, '关闭后所有标识被摘除');
+  assert.ok(!keep.parentNode, '旧标识节点已脱离 DOM');
+  const slot = b.rows[0].slot;
+  assert.equal(slot.children.filter((c) => c.getAttribute(ATTR) === '1').length, 0, '槽里不再有插件标识');
+});
+
+test('显示开关由关→开：下一次对账按点亮判定补上，未变的标识不重建', () => {
+  const b = bootWithPref([
+    { task: TASK(act('completedSuccess', true)) }, { task: TASK(act('idle', false)) },
+  ], 0);
+  assert.equal(marksOf(b.doc).length, 0);
+  b.sb.state.taskBgBadge = 1;
+  b.sb.zuTbrSync();
+  assert.equal(marksOf(b.doc).length, 1, '只补应亮的那一行');
+  assert.ok(markInSlot(b.rows[0]), '应亮行已补上');
+  assert.ok(!markInSlot(b.rows[1]), '不应亮的行仍无标识');
+  b.sb.zuTbrSync();
+  assert.equal(marksOf(b.doc).length, 1, '重复对账不叠加');
+  checkInvariants(b.doc);
+});
+
+test('显示开关恰在 tick 里翻转、窗口隐藏时下一拍补上：关闭路径走同一个对账函数', () => {
+  const b = bootWithPref([{ task: TASK(act('completedSuccess', true)) }], 0);
+  b.sb.state.taskBgBadge = 1;
+  b.sb.__hidden = true;
+  b.timeouts[0].fn();   // 隐藏拍：不干活，只续约
+  assert.equal(marksOf(b.doc).length, 0, '隐藏时仍不注入');
+  b.sb.__hidden = false;
+  b.timeouts[1].fn();
+  assert.equal(marksOf(b.doc).length, 1, '切回可见后的下一拍补上');
+});
+
+test('移动远控模式即使开关打开也不启动', () => {
+  const b = bootWithPref([{ task: TASK(act('completedSuccess', true)) }], 1, { mobileMode: true });
+  assert.equal(b.timeouts.length, 0);
+  assert.equal(marksOf(b.doc).length, 0);
+});
+
+test('设置接线：⚙ 通用复选框类名、两处回填、change 分支、LS 键与 persist 均已登记', () => {
+  const c06 = readOverlayPart('06-instance-dom-and-styles.js');
+  const c09 = readOverlayPart('09-instance-settings-and-notes.js');
+  const c00 = readOverlayPart('00-boot-state-i18n.js');
+  assert.ok(c06.includes('class="zu-task-bg-badge"'), '06 缺少通用分区复选框');
+  assert.ok(c06.includes('panel.querySelector(".zu-task-bg-badge")'), '06 buildPanel 缺少回填');
+  assert.ok(c09.includes('panel.querySelector(".zu-task-bg-badge")'), '09 syncPanel 缺少回填');
+  assert.ok(c09.includes('t2.classList.contains("zu-task-bg-badge")'), '09 change 缺少分支');
+  assert.ok(c00.includes('taskBgBadge: "zusage3.taskBgBadge"'), '00 LS 表缺少键');
+  assert.ok(c00.includes('if (ls(LS.taskBgBadge, "") === "0") state.taskBgBadge = 0;'), '00 缺少显式关闭读取');
+  assert.ok(c00.includes('lsSet(LS.taskBgBadge, state.taskBgBadge ? "1" : "0")'), '00 persist 缺少写入');
+});
+
+/* B 路变异审查：上面的接线断言全是文本锁，改坏 handler 逻辑也不会红。补行为级用例——
+ * 切出 09 的真实 change handler，喂 zu-task-bg-badge 事件，断言 state 与 persist；再切出
+ * syncPanel 的回填段，断言 checked 反射 state（防止「恒 false」「整段删掉」等漏网变异）。 */
+function changeHandlerContext(initialBadge, lang) {
+  const c09 = readOverlayPart('09-instance-settings-and-notes.js');
+  const a = c09.indexOf('    panel.addEventListener("change", function (e) {');
+  const b = c09.indexOf('    listenGlobal(document, "mousedown",');
+  assert.ok(a > 0 && b > a, '09 change handler 切片锚点未找到');
+  const src = c09.slice(a, b);
+  let persists = 0, renders = 0;
+  const sb = {
+    state: { taskBgBadge: initialBadge },
+    persist() { persists++; }, renderAll() { renders++; },
+    L: (zh, en) => (lang === 'en' ? en : zh),
+    console,
+  };
+  vm.createContext(sb);
+  /* 只保留注册 handler 的语句，执行后从 sb 取出真实函数 */
+  vm.runInContext(src.replace(/^    panel\.addEventListener\("change", function \(e\) \{/,
+    'globalThis.__handler = function (e) {').replace(/\}\);\s*$/, '};'), sb, { filename: '09-change-slice' });
+  sb.persists = () => persists;
+  sb.renders = () => renders;
+  return sb;
+}
+
+test('行为：09 change handler 关闭/开启 zu-task-bg-badge 会写 state 并 persist（非文本锁）', () => {
+  const off = changeHandlerContext(1);
+  const target = { checked: false, classList: { contains: (n) => n === 'zu-task-bg-badge' }, closest: () => null };
+  off.__handler({ target });
+  assert.equal(off.state.taskBgBadge, 0, '取消勾选应写 0');
+  assert.equal(off.persists(), 1, '应持久化为显式关闭');
+  assert.equal(off.renders(), 0, '开关分支不应触发 renderAll（不写条面）');
+
+  const on = changeHandlerContext(0);
+  const targetOn = { checked: true, classList: { contains: (n) => n === 'zu-task-bg-badge' }, closest: () => null };
+  on.__handler({ target: targetOn });
+  assert.equal(on.state.taskBgBadge, 1, '重新勾选应写 1');
+  assert.equal(on.persists(), 1);
+});
+
+test('行为：syncPanel 回填把 checked 设为 !!state.taskBgBadge（两态，非文本锁）', () => {
+  const c09 = readOverlayPart('09-instance-settings-and-notes.js');
+  const a = c09.indexOf('      var ctxEnhBox = panel.querySelector(".zu-ctx-enh");');
+  const b = c09.indexOf('      var ctxBkdBox = panel.querySelector(".zu-ctx-bkd");', a);
+  assert.ok(a > 0 && b > a, 'syncPanel 回填切片锚点未找到');
+  const src = c09.slice(a, b);
+  function run(badge) {
+    const box = { checked: !badge };   // 初始设成相反值，确保回填真改了它
+    const panel = { querySelector: (sel) => (sel === '.zu-task-bg-badge' ? box : null) };
+    const sb = { panel, state: { ctxEnh: 1, taskBgBadge: badge } };
+    vm.createContext(sb);
+    vm.runInContext(src, sb, { filename: '09-syncPanel-slice' });
+    return box.checked;
+  }
+  assert.equal(run(1), true, '开启时回填为 checked');
+  assert.equal(run(0), false, '关闭时回填为 unchecked');
+});

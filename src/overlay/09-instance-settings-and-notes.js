@@ -99,6 +99,12 @@
         toggle.checked = !readOnly && (pending ? pending.enabled : state.enhanceEnabled !== false);
         toggle.disabled = readOnly || !!pending;
       }
+      var suggestToggle = panel.querySelector(".zu-suggest-enable");
+      if (suggestToggle) {
+        var suggestPending = state.suggestPending;
+        suggestToggle.checked = !readOnly && (suggestPending ? suggestPending.enabled : state.suggestEnabled !== false);
+        suggestToggle.disabled = readOnly || !!suggestPending;
+      }
       var run = panel.querySelector(".zu-ep-test-run");
       if (run) run.disabled = !canStartEnhanceTest() || !!(typeof epTest !== "undefined" && epTest && epTest.id);
       if (typeof syncEnhanceCtx === "function") syncEnhanceCtx();
@@ -303,6 +309,9 @@
       /* v140 API 限流兜底也失败时引导显式切 GitCode 渠道（错误签名在 plugin-updater catalogFallback） */
       if (u && u.phase === "error" && /渠道清单回退/.test(u.error || "")) text += "\n" + L("GitHub API 不可达且清单回退失败；可改用国内 GitCode 镜像渠道：安装或更新 zcode 插件 https://gitcode.com/tanranran/zcode-token-usage-statusbar.git#plugin-releases-gitcode", "GitHub API is unreachable and the catalog fallback failed; switch to the GitCode mirror: install or update the zcode plugin https://gitcode.com/tanranran/zcode-token-usage-statusbar.git#plugin-releases-gitcode");
       if (relaunchSent) text += "\n" + L("已发出重启请求：ZCode 正在退出全部窗口并自动重新打开；等待会话与扩展子进程退出通常需要几秒到几十秒，请稍候。", "Restart request sent: ZCode is closing all windows and will reopen automatically; waiting for session and extension child processes to exit can take a few seconds to tens of seconds.");
+      /* v523 生效方式说明：与用户指南「更新与热加载的生效方式」同口径。普通模块热重载无需刷新，
+       * 注入壳等冷文件需完全退出 ZCode 再打开；放在状态行末尾，所有更新相位都能看到。 */
+      text += "\n" + L("生效方式：状态条脚本、统计查询与主进程模块更新后自动热重载，无需刷新页面；客户端注入壳、加载路径或引擎补丁等变更需完全退出并重新打开 ZCode。", "How updates apply: status bar scripts, statistics queries and main-process modules hot-reload automatically with no page refresh; changes to the client injection shell, load paths or engine patches require quitting and reopening ZCode completely.");
       panel.querySelector(".zu-update-status").textContent = text;
       syncProgress(active ? u : null);
       /* 逐问速率行开关勾选态：state.rateLine 由主进程推送（或 change 时代乐观更新） */
@@ -2228,6 +2237,7 @@
         if (st) st.textContent = text || "";
       } catch (e) { }
     }
+    var qdGrantBusy = false;
     /* VM 切片纪律：面板桩可能没有 querySelectorAll / getAttribute，全部 typeof 守卫，缺件静默跳过 */
     function syncQuotaDetailPrefs(panel) {
       try {
@@ -2255,6 +2265,29 @@
           var cm = qd && qd.cacheMinutes;
           cache.value = cm === 5 || cm === 30 ? String(cm) : "10";
           cache.disabled = !qd;
+        }
+        var grantBtn = panel && typeof panel.querySelector === "function" ? panel.querySelector(".zu-qd-grant") : null;
+        var grantNote = panel && typeof panel.querySelector === "function" ? panel.querySelector(".zu-qd-grant-note") : null;
+        if (grantBtn) {
+          if (!qd || qd.locate !== true) {
+            grantBtn.disabled = true;
+            grantBtn.textContent = L("授权会话跳转", "Authorize session jump");
+            if (grantNote) grantNote.textContent = L("需要启用 ZCode 扩展插件并重启后可用。", "Requires the ZCode plugin extension to be enabled and restarted.");
+          } else if (qd.grantSupported !== true) {
+            grantBtn.disabled = true;
+            grantBtn.textContent = L("授权会话跳转", "Authorize session jump");
+            if (grantNote) grantNote.textContent = L("请前往 ZCode 设置 → 插件 → 详情页「权限」手动授权。", "Please go to ZCode Settings → Plugins → Permissions to grant access.");
+          } else if (qd.sessionsGranted === true) {
+            grantBtn.disabled = true;
+            grantBtn.textContent = L("已授权会话跳转", "Session jump authorized");
+            if (grantNote) grantNote.textContent = L("已获得 ZCode 会话写入权限，可在明细抽屉点击「在 ZCode 中打开」。", "Session write permission is granted; you can use Open in ZCode in detail drawers.");
+          } else {
+            grantBtn.disabled = !!qdGrantBusy;
+            grantBtn.textContent = qdGrantBusy ? L("请在弹窗中确认…", "Confirm in dialog…") : L("授权会话跳转", "Authorize session jump");
+            if (grantNote) grantNote.textContent = qd.sessionsGranted === false
+              ? L("尚未授予权限，点击按钮由 ZCode 弹出官方授权确认框。", "Not granted yet. Click to open ZCode's official consent dialog.")
+              : L("用于明细抽屉「在 ZCode 中打开」功能；点击后由 ZCode 弹出官方授权确认框。", "Used by Open in ZCode in detail drawers; clicking triggers ZCode's official consent dialog.");
+          }
         }
         if (typeof mobileMode !== "undefined" && mobileMode) qdQdStatus(panel, L("这些开关在远控页面只读，请在桌面状态条 ⚙ 里修改。", "These switches are read-only on the Remote Control page; change them from ⚙ on the desktop status bar."));
         else if (!qd && range) qdQdStatus(panel, L("需要新版插件主进程：完全退出并重启 ZCode 后可用。", "Requires the newer plugin main process: quit ZCode completely and restart."));
@@ -2327,8 +2360,12 @@
       if (ppBox) ppBox.checked = !!state.projPath;
       var ctxEnhBox = panel.querySelector(".zu-ctx-enh");
       if (ctxEnhBox) ctxEnhBox.checked = !!state.ctxEnh;
+      var bgBadgeBox = panel.querySelector(".zu-task-bg-badge");
+      if (bgBadgeBox) bgBadgeBox.checked = !!state.taskBgBadge;
       var ctxBkdBox = panel.querySelector(".zu-ctx-bkd");
       if (ctxBkdBox) ctxBkdBox.checked = !!state.ctxBkd;
+      var smoothCaretBox = panel.querySelector(".zu-smooth-caret-cfg");
+      if (smoothCaretBox) smoothCaretBox.checked = !!state.smoothCaret;
       var cptBox = panel.querySelector(".zu-cpt-btn");
       if (cptBox) cptBox.checked = !!state.ctxCpt;
       var costBox = panel.querySelector(".zu-cost-enable");
@@ -2476,6 +2513,28 @@
         if (!ecManage.disabled && typeof enhanceCtxManageOpen === "function") enhanceCtxManageOpen();   // v521：授权对话框管理模式（逐目标授权/撤销 + 撤销全部）
         return;
       }
+      var qdGrantBtn = e.target.closest && e.target.closest(".zu-qd-grant");
+      if (qdGrantBtn) {
+        if (qdGrantBtn.disabled || qdGrantBusy || !(state.quotaDetail && state.quotaDetail.supported === true)) return;
+        qdGrantBusy = true;
+        qdGrantBtn.disabled = true;
+        qdGrantBtn.textContent = L("请在弹窗中确认…", "Confirm in dialog…");
+        qdQdStatus(panel, "");
+        try { panel.style.display = "none"; } catch (eDisp) { }   // 临时让位：panel z-index 为顶层，避免盖住宿主确认框
+        pluginRequest("quota-detail-grant", {}, function (rGrant) {
+          if (stale()) return;
+          qdGrantBusy = false;
+          try { panel.style.display = ""; } catch (eDisp2) { }
+          if (rGrant && rGrant.ok === true) {
+            if (state.quotaDetail) state.quotaDetail.sessionsGranted = !!rGrant.granted;
+            qdQdStatus(panel, rGrant.granted ? L("已授予会话跳转权限。", "Session jump permission granted.") : L("未授予权限（已取消）。", "Permission not granted (cancelled)."));
+          } else {
+            qdQdStatus(panel, L("无法弹出授权窗口，请前往 ZCode 设置 → 插件 → 权限手动开启。", "Could not open consent dialog; grant it in ZCode Settings → Plugins → Permissions."));
+          }
+          syncQuotaDetailPrefs(panel);
+        });
+        return;
+      }
       var epCard = e.target.closest && e.target.closest(".zu-ep-host-card");
       if (epCard) {
         var hostSelect = panel.querySelector(".zu-ep-host"); hostSelect.value = epCard.dataset.id;
@@ -2596,6 +2655,17 @@
       var srcBtn = e.target.closest && e.target.closest(".zu-src-refresh");
       if (srcBtn && !srcBtn.disabled) {
         pluginRequest("quota-src-refresh", { id: srcBtn.dataset.src });
+        return;
+      }
+      var zuCredit = e.target.closest && e.target.closest("[data-zu-credit]");
+      if (zuCredit) {
+        e.preventDefault();
+        var creditUrl = zuCredit.getAttribute("data-href") || "";
+        if (/^https:\/\//.test(creditUrl) && creditUrl.length <= 600) {   // 与 .zu-notes-lnk 同款双重校验
+          var zv = window.zcode;
+          if (zv && typeof zv.openExternal === "function") zv.openExternal(creditUrl);
+          else window.open(creditUrl, "_blank", "noopener");
+        }
         return;
       }
       if (e.target.closest && e.target.closest(".zu-settings-contact")) {
@@ -3120,6 +3190,32 @@
         enhanceSave.id = pluginRequest("enhance", enhanceSave.enabled, finishEnhanceSave);
         return;
       }
+      if (t2.classList.contains("zu-suggest-enable")) {
+        if ((typeof mobileMode !== "undefined" && mobileMode) || state.suggestPending) { syncEnhanceControls(); return; }
+        var suggestSave = state.suggestPending = { enabled: !!t2.checked, timer: 0, id: "" };
+        function syncSuggestPanels() {
+          if (!inactive()) syncEnhanceControls();
+          instances.forEach(function (inst) { inst.syncUpdate(); });
+        }
+        function finishSuggestSave(result) {
+          if (stale() || state.suggestPending !== suggestSave) return;
+          clearTimeout(suggestSave.timer);
+          forgetPluginRequest(suggestSave.id);
+          state.suggestPending = null;
+          if (result && result.ok === true) {
+            state.suggestEnabled = suggestSave.enabled;
+            if (typeof zuSuggestSyncEnabled === "function") zuSuggestSyncEnabled();
+          }
+          syncSuggestPanels();
+          if (!inactive()) showSettingsFeedback(!(result && result.ok === true), false);
+        }
+        syncSuggestPanels();
+        showSettingsFeedback(false, true);
+        suggestSave.timer = setTimeout(finishSuggestSave, 20000);
+        if (suggestSave.timer && typeof suggestSave.timer.unref === "function") suggestSave.timer.unref();
+        suggestSave.id = pluginRequest("suggest", { enabled: suggestSave.enabled }, finishSuggestSave);
+        return;
+      }
       if (t2.classList.contains("zu-rst-enable")) {
         /* v135：乐观更新，真值以主进程写 config.json 的 reset_badge_enabled 后回推为准 */
         var requestedRst = t2.checked;
@@ -3251,6 +3347,13 @@
         renderAll(false);
         return;
       }
+      if (t2.classList.contains("zu-task-bg-badge")) {
+        /* v523：后台标识显示开关——纯渲染偏好；下一次对账（≤1200ms）自动摘除/补上，
+         * 无需手工调 zuTbrSync（进程级文档对象，对账拍本就常驻） */
+        state.taskBgBadge = t2.checked ? 1 : 0;
+        persist();
+        return;
+      }
       if (t2.classList.contains("zu-ctx-bkd")) {
         /* v487：构成明细增强开关即时生效——关闭即摘除弹层内已注入的估算 Token 数并收起气泡，
          * 开启即原位重挂，不等 Observer/heavy 对账周期 */
@@ -3258,6 +3361,12 @@
         persist();
         if (!state.ctxBkd && typeof hideCtxBkdTip === "function") hideCtxBkdTip();
         syncCompactBtn();
+        return;
+      }
+      if (t2.classList.contains("zu-smooth-caret-cfg")) {
+        state.smoothCaret = t2.checked ? 1 : 0;
+        persist();
+        if (typeof zuCaretSyncEnabled === "function") zuCaretSyncEnabled();
         return;
       }
       if (t2.classList.contains("zu-cpt-btn")) {
@@ -3405,7 +3514,7 @@
        * 弹框已 detach 时 closest 仍沿残留子树命中（用户复报：点弹框外仍连关设置） */
       var t = e.target;
       var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg"));   // v342 补压缩弹框，与 OWN_LAYER_SEL 对齐
-      if (panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {
+      if (!qdGrantBusy && panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {
         closeSettings(false);
         previousPanelFocus = null;
       }

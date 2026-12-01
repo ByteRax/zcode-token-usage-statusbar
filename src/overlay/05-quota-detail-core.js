@@ -341,7 +341,15 @@
       internal: ["内部错误", "Internal error"],
       unsupported_host: ["当前数据宿主不支持本机用量查询", "Local usage lookup is not supported for this host"],
       quota_disabled: ["套餐额度查询已停用", "Quota queries are disabled"],
-      no_verified_navigation: ["当前宿主没有已验证的会话跳转通道", "No verified session navigation channel in this host"]
+      no_verified_navigation: ["当前宿主没有已验证的会话跳转通道", "No verified session navigation channel in this host"],
+      extension_unavailable: ["需要启用 ZCode 扩展插件后可用", "Enable the ZCode plugin extension to locate sessions"],
+      session_deleted: ["原会话已删除或不存在", "Original session was deleted or does not exist"],
+      invalid_session_id: ["会话 ID 格式不支持跳转", "Session ID format is not supported for navigation"],
+      open_failed: ["无法在 ZCode 中打开该会话", "Failed to open this session in ZCode"],
+      "not-granted": ["未授予会话跳转权限，请在 ZCode 插件权限中允许「打开会话」", "Session navigation permission not granted; allow it in ZCode extension permissions"],
+      "not-declared": ["插件清单未声明会话跳转权限", "Session navigation permission is not declared in plugin manifest"],
+      grant_unsupported: ["当前 ZCode 版本不支持插件拉起授权弹窗，请前往设置 → 插件 → 权限手动开启", "This ZCode version does not support requesting permissions from plugins; grant it in Settings → Plugins"],
+      grant_failed: ["未能弹出 ZCode 授权窗口", "Could not open the ZCode permission dialog"]
     };
     function reasonText(reason) {
       var t = reason && REASON_TEXT[reason] ? REASON_TEXT[reason] : null;

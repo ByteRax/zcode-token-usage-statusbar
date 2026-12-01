@@ -14,6 +14,8 @@ const STATE_FILE = "ui-state.json";
 const RUNTIME_DIR = process.env.ZUSAGE_PLUGIN_RUNTIME || path.join(os.homedir(), ".zcode", "zcode-token-usage-statusbar");
 const OPEN_REQ_DIR = RUNTIME_DIR;
 const OPEN_REQ_FILE = "ext-open-request.json";
+const OPEN_ACK_FILE = "ext-open-ack.json";
+const EXT_STATUS_FILE = "ext-status.json";
 const CAPTURE_FILE = "req-capture.json";
 const CONFIG_FILE = "config.json";
 const INSIGHTS_STATE_URI = "ui://zcode-token-usage-statusbar/insights/state";
@@ -528,6 +530,7 @@ async function activate(ctx) {
   const INSIGHTS_TTL_MS = 30000;
   const bootAt = Date.now();
   let lastHandledReqId = "";
+  let wroteExtStatus = false;
   let currentLocale = "zh-CN";
   let currentSessions = [];
   let watcher = null;
@@ -541,6 +544,9 @@ async function activate(ctx) {
   const uiStatePath = path.join(ctx.extension.dataPath, STATE_FILE);
   const captureConfigPath = path.join(OPEN_REQ_DIR, CAPTURE_FILE);
   let uiState = readJsonSafe(uiStatePath) || {};
+  /* 会话跳转授权是宿主 granted 列表的投影：宿主没有只读查询接口，request() 会弹框，不能冷启动调用。
+   * 授权成功后把结果持久到 ui-state.json，扩展重启（ZCode 重启）后读回，避免状态回退成未授权。 */
+  let sessionsGranted = typeof uiState.sessionsGranted === "boolean" ? uiState.sessionsGranted : null;
 
   try {
     const env = await ctx.env.get();
@@ -895,6 +901,45 @@ async function activate(ctx) {
     }),
   );
 
+  function writeRuntimeJsonAtomic(fileName, data) {
+    try {
+      const dst = path.join(OPEN_REQ_DIR, fileName);
+      const tmp = path.join(OPEN_REQ_DIR, `.${fileName}.tmp.${process.pid}.${Date.now()}`);
+      fs.writeFileSync(tmp, JSON.stringify(data), "utf8");
+      renameWithRetry(tmp, dst);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function writeOpenAck(id, ok, error, extra) {
+    if (!id) return;
+    const payload = Object.assign({ id, ok: !!ok, ts: Date.now() }, extra || null);
+    if (error) payload.error = String(error);
+    writeRuntimeJsonAtomic(OPEN_ACK_FILE, payload);
+  }
+  function writeExtStatus() {
+    if (!fs.existsSync(path.join(OPEN_REQ_DIR, "inject-main.cjs"))) return false;
+    return writeRuntimeJsonAtomic(EXT_STATUS_FILE, {
+      v: 1,
+      openSession: !!(ctx.sessions && typeof ctx.sessions.openSession === "function"),
+      grantRequest: !!(ctx.grants && typeof ctx.grants.request === "function"),
+      sessionsGranted,
+      ts: Date.now(),
+    });
+  }
+  function updateSessionsGranted(val) {
+    if (typeof val !== "boolean") return;
+    sessionsGranted = val;
+    uiState = { ...uiState, sessionsGranted: val };
+    try { writeJsonAtomic(uiStatePath, uiState); } catch { /* 持久化失败不影响本会话状态 */ }
+    if (wroteExtStatus) writeExtStatus();
+  }
+  /* 仅在运行目录已有主桥（inject-main.cjs）时登记扩展就绪状态，遵守 zero-patch-mode 不在纯原生模式写入额外文件。 */
+  try {
+    wroteExtStatus = writeExtStatus();
+  } catch { /* ignore */ }
+
   async function processOpenRequestFile() {
     const reqPath = path.join(OPEN_REQ_DIR, OPEN_REQ_FILE);
     const req = readJsonSafe(reqPath);
@@ -904,17 +949,50 @@ async function activate(ctx) {
     if (!reqId || reqId === lastHandledReqId) return;
     if (ts < bootAt - STALE_OPEN_REQ_MS) return;
     lastHandledReqId = reqId;
-    const viewId = req.viewId === "insights" ? "insights" : req.viewId === "context" ? "context" : "";
+    const viewId = req.viewId === "insights" ? "insights"
+      : req.viewId === "context" ? "context"
+        : req.viewId === "session" ? "session"
+          : req.viewId === "grant" ? "grant" : "";
     if (!viewId) return;
     try {
       if (viewId === "insights") {
         await ctx.views.open("insights", "app");
+      } else if (viewId === "grant") {
+        if (!(ctx.grants && typeof ctx.grants.request === "function")) {
+          writeOpenAck(reqId, false, "grant_unsupported");
+        } else {
+          const gRes = await ctx.grants.request();
+          const list = Array.isArray(gRes && gRes.granted) ? gRes.granted : [];
+          const granted = list.includes("sessions.write") || list.includes("sessions.fullAccess");
+          updateSessionsGranted(granted);
+          writeOpenAck(reqId, true, undefined, { granted });
+        }
+      } else if (viewId === "session") {
+        const rawSid = typeof req.sessionId === "string" ? req.sessionId.trim() : "";
+        const sid = SESSION_ID_RE.test(rawSid) ? rawSid : "";
+        if (!sid) {
+          writeOpenAck(reqId, false, "invalid_session_id");
+        } else if (ctx.sessions && typeof ctx.sessions.openSession === "function") {
+          /* 跳转成功不代表已授权：宿主可能用其它方式放行（旧授权、内部白名单），这里不据此改写授信状态。
+           * 状态只由 grant 回复的 granted 列表与 not-granted 失败决定，避免把一次成功跳转误记成已授权。 */
+          await ctx.sessions.openSession({ sessionId: sid });
+          writeOpenAck(reqId, true);
+        } else {
+          writeOpenAck(reqId, false, "no_verified_navigation");
+        }
       } else {
         const rawSid = typeof req.sessionId === "string" ? req.sessionId.trim() : "";
         const sid = SESSION_ID_RE.test(rawSid) ? rawSid : "";
         await ctx.views.open("context", sid ? { sessionId: sid } : undefined);
       }
     } catch (err) {
+      if (viewId === "session") {
+        const code = err && err.code ? err.code : "open_failed";
+        if (code === "not-granted") updateSessionsGranted(false);
+        writeOpenAck(reqId, false, code);
+      } else if (viewId === "grant") {
+        writeOpenAck(reqId, false, err && err.code ? err.code : "grant_failed");
+      }
       ctx.log.warn("open view from overlay failed:", err && err.message ? err.message : String(err));
     }
   }
@@ -997,6 +1075,10 @@ async function activate(ctx) {
   return {
     dispose() {
       disposed = true;
+      if (wroteExtStatus) {
+        try { fs.unlinkSync(path.join(OPEN_REQ_DIR, EXT_STATUS_FILE)); } catch { /* ignore */ }
+        wroteExtStatus = false;
+      }
       for (const t of warmTimers) clearTimeout(t);
       warmTimers.clear();
       if (watchTimer) {

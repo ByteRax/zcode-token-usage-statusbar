@@ -8,8 +8,9 @@
 
 - **工具调用消耗明细**：额度概览 / 调用记录 / 会话分析 / 数据对照。
 - **ZCode MCP 消耗明细**：额度概览 / 调用记录 / 会话分析 / 额度历史。
+- **会话跳转**：调用记录详情抽屉的「在 ZCode 中打开」通过主进程 `quota-detail-locate` → `ext-open-request.json` → 扩展进程 `ctx.sessions.openSession` 打开所属会话（仅会话级，不定位到单条轮次）。
 
-不在本轮：预警预测、跨设备同步、自动扣费归因、生成资源预览、会话跳转（宿主渲染端没有已验证的导航通道，按钮禁用并说明）。
+不在本轮：预警预测、跨设备同步、自动扣费归因、生成资源预览。
 
 ## 2. 三个账本互相独立
 
@@ -84,7 +85,7 @@
  "data":{}}
 ```
 
-- `records.data = {rows, total, nextCursor}`；行字段：`id, sessionId, parentSessionId, rootSessionId, sessionTitle, sessionDeleted, sessionKind, draft, projectKey, projectTitle, turnId, turnNumber, categoryId, rawToolName, official, transport, timestampMs, durationMs, status, agentKind, billing, canLocate`。
+- `records.data = {rows, total, nextCursor}`；行字段：`id, sessionId, parentSessionId, rootSessionId, sessionTitle, sessionDeleted, sessionKind, draft, projectKey, projectTitle, turnId, turnNumber, categoryId, rawToolName, official, transport, timestampMs, durationMs, status, agentKind, billing, canLocate, locateReason, locateSessionId`。
 - `summary.data = {calls, running, byStatus, byCategory, sessions, unlinkedCalls, unlinkedSessions, candidateCalls, otherCalls}`。
 - `ranking.data = {dim, merge, calls, rows:[{key,label,calls,sessions,lastAtMs,kind}], unlinked:{calls,sessions}, nextOffset}`。
 - `trend.data = {bucket:"hour|day", tzName, clamped, points:[{startMs,endMs,total,byCategory,state}]}`，`clamped` 为布尔（范围被截到最近 30 天时为 true）；`state ∈ observed|explicit-zero|missing|partial`；按本机时区的自然日 / 自然小时分桶（夏令时日 23/25 小时正确折叠）；早于 `coverage.firstMs` 的桶是 `missing`，含当前时刻的桶是 `partial`。
@@ -123,7 +124,10 @@
 - `agentKind`：`parent_id` 为空 → `main`；否则按 `task_type`：`subagent_child` → `subagent`，`workflow_child` → `workflow`，其余（`fork`、`selection_side_chat`）→ `subagent`。
 - 草稿 = `directory` 位于 `<home>/.zcode/workspace/draft-` 下且无父会话。
 - `turnNumber` = 该 `turn_id` 在 `turn_usage` 里按 `started_at` 的序号；找不到为 `null`。
-- 会话行缺失 → `unlinked`（单独计数，不消失）。`canLocate` 恒 `false`，`locateReason = "no_verified_navigation"`。
+- 会话行缺失 → `unlinked`（单独计数，不消失）。此时 `sessionDeleted = true`、`canLocate = false`、`locateReason = "session_deleted"`、`locateSessionId = null`。
+- 会话存在时：`locateSessionId` 优先取非主会话的 `rootSessionId`（否则取 `sessionId`），校验符合 `^sess_[A-Za-z0-9_-]{1,120}$` 后 `canLocate = true`、`locateReason = null`；格式不符则 `canLocate = false`、`locateReason = "invalid_session_id"`。
+- `quota-detail-locate` 动作：主进程校验 `sessionId` 格式后写 `ext-open-request.json`（`viewId: "session"`），扩展进程调用 `ctx.sessions.openSession({ sessionId })` 并写回 `ext-open-ack.json`；扩展激活且运行目录已有 `inject-main.cjs` 时才写 `ext-status.json`（遵守 Zero-Patch 模式不在纯原生模式写多余文件），主进程据此在 `caps.locate` 报告是否可用。
+- `quota-detail-grant` 动作：由用户在设置页（⚙ → 套餐额度详情）或明细抽屉显式点击「授权会话跳转」触发；主进程写 `ext-open-request.json`（`viewId: "grant"`），扩展进程调用宿主 `ctx.grants.request()` 弹出官方授权对话框并更新 `ext-status.json` 的 `sessionsGranted`，前端在弹窗期间临时隐藏自身浮层避免遮挡宿主确认框。
 - `status=running` 不进完成 / 失败合计，单独列「进行中」；`error`、`cancelled` 计为调用尝试。同一 `(session_id, tool_call_id)` 只有一行（宿主 upsert），不叠加 `retry_count`。
 
 ## 6. 渲染端 ↔ 主进程协议
@@ -151,7 +155,7 @@
 ## 7. MCP 额度快照（本地观测）
 
 - 开关 `quota_detail_snapshot` 缺省关。只在套餐源既有成功结算后写一行，不另发请求。
-- 文件：运行目录 `quota-mcp-snapshots.json`，`{v:1, days:{ "<scopeKey>|<周期键>": {used, limit, remaining, resetAtMs, serverTimeMs, fetchedAtMs, level, samples, anomaly, vv, obs} }}`，原子替换，上限 2000 条。
+- 文件：运行目录 `quota-mcp-snapshots.json`，`{v:1, days:{ "<scopeKey>|<周期键>": {used, limit, remaining, resetAtMs, serverTimeMs, fetchedAtMs, level, samples, anomaly, vv, obs} }}`，原子替换（先写 `.tmp.<pid>.<ms>` 再 rename；临时文件写出后 rename 失败就把它删掉——Windows 上目标被杀软 / 索引瞬时占用时 rename 会报 EBUSY / EPERM，不删则每次刷新残留一个临时文件），上限 2000 条。
 - 落盘周期键取 `String(next_refresh_at × 1000)`（取不到终点时 `day:YYYY-MM-DD`），`scopeKey` 是账号标识的哈希（JWT 用户声明；取不到就不落盘，只在本次会话内可见）。
 - **线上 `days[].periodKey` 一律是本地日历日 `YYYY-MM-DD`**，行字段 `{periodKey, used, limit, remaining, resetAtMs, serverTimeMs, fetchedAtMs, level, samples, anomaly, vv, obs}`（`obs: [{t, used}]`）；`vv` 是行校验版本（现为 1），版本不符的行读取时跳过，不当成 0。账号代际由落盘键的 `scopeKey` 承载（换账号即另一个前缀），不另存。折算规则：周期终点 `resetAtMs` 落在次日零点，取**终点前 1ms 所在日**——今天用的额度记在今天，不记在重置日；没有终点就用 `day:` 键的日期，再没有取观测日。渲染端 `dayKeyOf` 只认日期串（容忍 `day:` 前缀）与「落在该日的时间戳」数字，**不认数字串**：未折算的数字串就是周期终点，直接取日期会把今天的用量画到明天，宁可留空。
 - 同周期的日格只取最后成功观测；`used` 下降或 `limit` 变化标 `anomaly`，不取最大值、不算负增量。周期行里另存一串有上限的日内观测点 `obs: [[fetchedAtMs, used], …]`（按时间升序，最多 48 点；满了以后每记一点就删掉第二个点，保留周期起点与最近一段），只用于「今日累计观测」曲线——它是累计快照的连线，不是每小时扣费，各点不可相加。旧文件里没有 `obs` 的行按空数组处理。日视图：空白 = 无观测，`0` = 观测为零，角标 = 部分观测。

@@ -1,0 +1,22 @@
+{
+  "notice": "仅用于设计、验收与测试。userReported 为用户调查汇总，synthetic 为合成边界；不是当前接口响应或逐条真实账本，不得进入生产。",
+  "userReported": {
+    "toolQuota": {"used": 0, "remaining": 4000, "limit": 4000, "unit": "calls", "resetLabel": "12月28日 16:28"},
+    "mcpQuota": {"used": 0, "remaining": 1000, "limit": 1000, "unit": "calls", "resetLabel": "12月1日"},
+    "toolHistory30d": {"server": {"search": 71, "webRead": 35, "zread": null}, "local": {"search": 26, "webRead": 27, "zread": null}, "localSessionCount": 20, "accountAssociation": "unknown", "deltaEligible": false},
+    "mcpLocal30d": {"imageGeneration": 4, "videoGeneration": 4, "happyhorse": 1, "sessionCount": 3, "dateLabel": "11月24日", "billing": "unverified"}
+  },
+  "synthetic": {
+    "mcpEnvelopeSuccess": {"code": 0, "data": {"server_time": 1796000400, "next_refresh_at": 1796083200, "level": "demo", "total_usage": {"used": 0, "limit": 1000, "remaining": 1000}}},
+    "mcpEnvelopeMissingTotal": {"code": 0, "data": {"server_time": 1796000400}},
+    "mcpEnvelopeFailure": {"code": 1000, "data": null},
+    "snapshotSequences": [
+      {"case": "same-period", "scope": "demo-a", "period": "d1", "used": [0,5,9,9], "limit": 1000, "expectedLastObserved": 9, "expectedNotSum": true},
+      {"case": "missing-day", "scope": "demo-a", "period": "d2", "used": [], "expected": null},
+      {"case": "reset", "scope": "demo-a", "period": "d3", "used": [0], "expectedLastObserved": 0},
+      {"case": "decrease", "scope": "demo-a", "period": "d4", "used": [20,5], "expectedAnomaly": true},
+      {"case": "different-account", "scope": "demo-b", "period": "d1", "used": [7], "expectedIsolation": true}
+    ],
+    "comparison": [{"case": "known-scope-and-unit", "server": 71, "local": 26, "eligible": true, "delta": 45}, {"case": "unknown-account", "server": 71, "local": 26, "eligible": false, "delta": null}, {"case": "missing-server", "server": null, "local": 0, "eligible": false, "delta": null}, {"case": "credits-vs-calls", "serverUnit": "credits", "localUnit": "calls", "eligible": false, "delta": null}]
+  }
+}

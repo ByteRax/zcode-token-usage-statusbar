@@ -653,6 +653,7 @@ function insightsEntryEnabled() { return readCfgCached().insights_entry_enabled 
  * 关闭即停按钮渲染与 prompt-enhance 动作入口（动作入口 fail-closed 双保险）；
  * 调用仍按用户主动点击发起，不加任何后台周期行为。 */
 function enhanceEnabled() { return readCfgCached().enhance_enabled !== false; }
+function suggestEnabled() { return readCfgCached().suggest_enabled !== false; }
 function quotaDataEnabled() { return quotaEnabled() || resetBadgeEnabled(); }
 /* 套餐额度消耗明细（specs/quota-usage-details.md）：config.json 的五个偏好键 + 保留天数 + 缓存时长。
    入口 / 本机统计 / 对照三个布尔键缺省开（显式 false 才关）；quota_detail_snapshot 缺省关——
@@ -1328,7 +1329,7 @@ function pushPluginState(wc, state) {
   /* rateLine / quotaEnabled / restartNotice / enginePatch 随插件状态一起推送：⚙ 面板开关的真值都来自 config.json */
   const payload = { ...state, rateLine: readCfgCached().answer_rate_line !== false, quotaEnabled: quotaEnabled(),
     resetBadgeEnabled: resetBadgeEnabled(), insightsEntryEnabled: insightsEntryEnabled(), restartNotice: readCfgCached().restart_notice !== false,
-    enhanceEnabled: enhanceEnabled(), enhanceProvider: enhanceProviderView(), enhanceContext: enhanceContextView(),   // v521 issue #553：上下文策略/能力视图随状态广播
+    enhanceEnabled: enhanceEnabled(), suggestEnabled: suggestEnabled(), enhanceProvider: enhanceProviderView(), enhanceContext: enhanceContextView(),   // v521 issue #553：上下文策略/能力视图随状态广播
     mobileRelayEnabled: mobileEnabled(), mobileRelaySupported: true,
     quotaSources: quotaClient ? quotaClient.sourcesConfig() : [], enginePatch: enginePatcher ? enginePatcher.status() : null, feedbackVersion: 1,
     /* 规则 26：诊断真值随插件状态下发——渲染端「每 5 秒同步 mount 诊断」只在显式 true 时执行；旧主进程缺键按 false。 */
@@ -1336,7 +1337,7 @@ function pushPluginState(wc, state) {
     hostVersion,
     relaunchSupported: true,
     /* 套餐额度消耗明细：能力标记 + 偏好真值随插件状态下发；缺标记 = 旧主进程没有 quota-detail-* 分支 */
-    quotaDetail: (typeof quotaDetailPrefs === "function" ? Object.assign({ v: 1, supported: true }, quotaDetailPrefs()) : undefined) };   // v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main），缺标记=旧主进程必然没有该动作分支
+    quotaDetail: (typeof quotaDetailPrefs === "function" ? Object.assign({ v: 1, supported: true }, quotaDetailPrefs(), typeof quotaDetailLocateCaps === "function" ? quotaDetailLocateCaps() : { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null }) : undefined) };   // v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main），缺标记=旧主进程必然没有该动作分支
   wc.executeJavaScript(`window.__zusagePluginUpdate && window.__zusagePluginUpdate(${JSON.stringify(payload)})`, true).catch(() => { });
 }
 /* 最近一次成功快照的原样补推（含额度合并；quota 开关语义与 handlePayload / injectOverlay 的暖推同款）。
@@ -3133,6 +3134,77 @@ async function setEnhanceEnabled(enabled, wc, requestId) {
   }
 }
 
+async function setSuggestEnabled(enabled, wc, requestId) {
+  try {
+    const { updateConfig } = require("./plugin-updater.cjs");
+    await updateConfig(HERE, { suggest_enabled: !!enabled }, readCfgCached().python_path || (process.platform === "win32" ? "python" : "python3"));
+    cfgCache = null;
+    broadcastPluginState();
+    deliverPluginRequest(wc, requestId, { ok: true });
+  } catch (e) {
+    LOG("suggest_enabled toggle failed:", e.message);
+    deliverPluginRequest(wc, requestId, { ok: false, error: e.message });
+  }
+}
+
+async function handlePromptSuggestRequest(req, wc) {
+  let entry = null;
+  let entries = enhanceInFlight.get(wc);
+  const respond = (result) => {
+    let owned = false;
+    if (entry && entries && entries.get(req.requestId) === entry) {
+      owned = true;
+      entries.delete(req.requestId);
+      if (!entries.size) enhanceInFlight.delete(wc);
+      if (wc && typeof wc.removeListener === "function" && entry.onDestroyed) wc.removeListener("destroyed", entry.onDestroyed);
+    }
+    if (!entry || owned) deliverPluginRequest(wc, req.requestId, result);
+  };
+  if (!suggestEnabled()) { respond({ ok: false, kind: "disabled", error: "prompt suggester is disabled" }); return; }
+  if (!modelPuller || typeof modelPuller.suggestNextPrompt !== "function") { respond({ ok: false, kind: "unavailable", error: "model puller unavailable; fully restart ZCode to load it" }); return; }
+  if (typeof req.requestId !== "string" || !req.requestId) { respond({ ok: false, kind: "invalid_input", error: "invalid requestId" }); return; }
+  const rawTurns = Array.isArray(req.turns) ? req.turns : [];
+  if (!rawTurns.length || rawTurns.length > 12) { respond({ ok: false, kind: "invalid_input", error: "invalid turns" }); return; }
+  const turns = [];
+  for (let i = 0; i < rawTurns.length; i++) {
+    const t = rawTurns[i];
+    if (!t || (t.role !== "user" && t.role !== "assistant") || typeof t.content !== "string") {
+      respond({ ok: false, kind: "invalid_input", error: "invalid turn item" }); return;
+    }
+    const c = t.content.trim();
+    if (c) turns.push({ role: t.role, content: c.slice(0, 4000) });
+  }
+  if (!turns.length || turns[turns.length - 1].role !== "assistant") { respond({ ok: false, kind: "invalid_input", error: "turns must end with assistant message" }); return; }
+  const settings = readEnhanceProvider();
+  const custom = !settings.unreadable && settings.mode === "custom";
+  const provider = custom ? resolveEnhanceProvider(settings) : null;
+  if (custom && (!provider || !settings.model)) { respond({ ok: false, kind: "provider", error: "enhance provider unavailable" }); return; }
+  if (custom && enhanceTargetRisk(provider.baseUrl)) { respond({ ok: false, kind: "risk_target", error: "refusing auto-suggest to local or insecure endpoint" }); return; }
+  if (!custom && !modelPullerProviderOk(req.providerId)) { respond({ ok: false, kind: "invalid_input", error: "invalid provider" }); return; }
+  const model = custom ? settings.model : (typeof req.modelId === "string" && req.modelId.length <= 200 && !/[\x00-\x1f\x7f]/.test(req.modelId) ? req.modelId : "");
+  if (!model) { respond({ ok: false, kind: "invalid_model", error: "invalid model" }); return; }
+  if (!entries) { entries = new Map(); enhanceInFlight.set(wc, entries); }
+  const controller = new AbortController();
+  entry = { controller: controller, wc: wc, onDestroyed: null };
+  entry.onDestroyed = () => {
+    const current = enhanceInFlight.get(wc);
+    if (current && current.get(req.requestId) === entry) {
+      current.delete(req.requestId);
+      if (!current.size) enhanceInFlight.delete(wc);
+      controller.abort();
+    }
+  };
+  entries.set(req.requestId, entry);
+  if (wc && typeof wc.once === "function") wc.once("destroyed", entry.onDestroyed);
+  modelPuller.suggestNextPrompt(custom ? "enhance-custom" : req.providerId, model, turns, {
+    signal: controller.signal,
+    lang: req.lang === "en" ? "en" : "zh-CN",
+    ...(custom ? { enhanceProvider: provider } : {}),
+  })
+    .then((result) => respond(result))
+    .catch(() => respond({ ok: false, kind: "network", error: "suggest failed" }));
+}
+
 /* 渠道门控：Release 渠道取本渠道 Release；market（源码）渠道取注册仓库的同号 Release，
  * 响应带 verified:false 由浮层标注「参考/未核实」；local 无仓库身份回 unsupported-channel。 */
 async function handleReleaseNotesRequest(req, wc) {
@@ -3597,16 +3669,107 @@ const QUOTA_DETAIL_LOCAL_KEYS = ["kind", "view", "fromMs", "toMs", "q", "categor
    * 被终止的最早一条多半是已切走的旧筛选（渲染端按令牌丢弃），回 busy、界面写明原因。 */
 const QUOTA_DETAIL_LOCAL_MAX = 6;
 const quotaDetailLocalInflight = new Map();   // wc.id → Map(requestId → 在途子进程)
+const QUOTA_DETAIL_BOOT_AT = Date.now();
+function quotaDetailLocateCaps() {
+  try {
+    const stPath = path.join(HERE, "ext-status.json");
+    const st = JSON.parse(fs.readFileSync(stPath, "utf8").replace(/^\uFEFF/, ""));
+    if (st && typeof st === "object" && typeof st.ts === "number" && st.ts >= QUOTA_DETAIL_BOOT_AT - 60000) {
+      const grantSupported = st.grantRequest === true;
+      const sessionsGranted = typeof st.sessionsGranted === "boolean" ? st.sessionsGranted : null;
+      if (st.openSession === true) return { locate: true, locateReason: null, grantSupported, sessionsGranted };
+      return { locate: false, locateReason: "no_verified_navigation", grantSupported, sessionsGranted };
+    }
+  } catch (e) { }
+  return { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null };
+}
+async function writeExtOpenAndWaitAck(payload, timeoutMs, onAck, onTimeout) {
+  const id = Date.now() + "-" + Math.random().toString(36).slice(2);
+  try {
+    fs.mkdirSync(HERE, { recursive: true });
+    const reqPath = path.join(HERE, "ext-open-request.json");
+    const tmpPath = path.join(HERE, ".ext-open-request.tmp." + process.pid + "." + Date.now());
+    fs.writeFileSync(tmpPath, JSON.stringify(Object.assign({ id, ts: Date.now() }, payload)), "utf8");
+    fs.renameSync(tmpPath, reqPath);
+  } catch (e) {
+    return { ok: false, status: "unavailable", reason: "internal" };
+  }
+  const ackPath = path.join(HERE, "ext-open-ack.json");
+  const deadline = Date.now() + timeoutMs;
+  let timer = null;
+  return new Promise((resolve) => {
+    const check = () => {
+      timer = null;
+      try {
+        const ack = JSON.parse(fs.readFileSync(ackPath, "utf8").replace(/^\uFEFF/, ""));
+        if (ack && ack.id === id) return resolve(onAck(ack));
+      } catch (e) { }
+      if (Date.now() >= deadline) return resolve(onTimeout());
+      timer = setTimeout(check, 50);
+      if (timer && typeof timer.unref === "function") timer.unref();
+    };
+    timer = setTimeout(check, 50);
+    if (timer && typeof timer.unref === "function") timer.unref();
+  }).finally(() => {
+    if (timer && typeof clearTimeout === "function") clearTimeout(timer);
+  });
+}
+async function quotaDetailLocate(req, wc) {
+  const caps = quotaDetailLocateCaps();
+  if (!caps.locate) {
+    return deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: caps.locateReason || "extension_unavailable" });
+  }
+  const rawSid = typeof req.sessionId === "string" ? req.sessionId.trim() : "";
+  if (!/^sess_[A-Za-z0-9_-]{1,120}$/.test(rawSid)) {
+    return deliverPluginRequest(wc, req.requestId, { ok: false, status: "bad_request", reason: "invalid_session_id" });
+  }
+  const result = await writeExtOpenAndWaitAck(
+    { viewId: "session", sessionId: rawSid },
+    1500,
+    (ack) => {
+      if (ack.ok === true || ack.error === "not-granted") {
+        try { if (typeof broadcastPluginState === "function") broadcastPluginState(); } catch (e) { }
+      }
+      if (ack.ok === true) return { ok: true, sessionId: rawSid };
+      return { ok: false, status: "unavailable", reason: ack.error || "open_failed" };
+    },
+    () => ({ ok: true, pending: true, sessionId: rawSid }),
+  );
+  return deliverPluginRequest(wc, req.requestId, result);
+}
+async function quotaDetailGrant(req, wc) {
+  const caps = quotaDetailLocateCaps();
+  if (!caps.locate) {
+    return deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: caps.locateReason || "extension_unavailable" });
+  }
+  if (!caps.grantSupported) {
+    return deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "grant_unsupported" });
+  }
+  const result = await writeExtOpenAndWaitAck(
+    { viewId: "grant" },
+    30000,
+    (ack) => {
+      try { if (typeof broadcastPluginState === "function") broadcastPluginState(); } catch (e) { }
+      if (ack.ok === true) return { ok: true, granted: ack.granted === true };
+      return { ok: false, status: "unavailable", reason: ack.error || "grant_failed" };
+    },
+    () => ({ ok: false, status: "unavailable", reason: "timeout" }),
+  );
+  return deliverPluginRequest(wc, req.requestId, result);
+}
 async function handleQuotaDetailRequest(req, wc) {
   const sub = String(req.action).slice("quota-detail-".length);
   if (sub === "prefs") return setQuotaDetailPrefs(req, wc, req.requestId);
   if (sub === "local") return quotaDetailLocal(req, wc);
+  if (sub === "locate") return quotaDetailLocate(req, wc);
+  if (sub === "grant") return quotaDetailGrant(req, wc);
   /* quota_enabled 的门控在控制器内按动作判定（caps / 快照列表不联网，额度总开关关时照常） */
   if (!quotaClient || typeof quotaClient.detailRequest !== "function") {
     return deliverPluginRequest(wc, req.requestId, { ok: false, status: "unavailable", reason: "restart_required" });
   }
   let result;
   try { result = await quotaClient.detailRequest(req); } catch (e) { result = { ok: false, status: "unavailable", reason: "internal" }; }
+  if (sub === "caps" && result && result.ok && result.caps) Object.assign(result.caps, quotaDetailLocateCaps());
   return deliverPluginRequest(wc, req.requestId, result);
 }
 async function setQuotaDetailPrefs(req, wc, requestId) {
@@ -4313,6 +4476,12 @@ async function pollPluginRequests() {
           handlePromptEnhanceCancel(req, wc);
         } else if (req && req.action === "enhance" && typeof req.enabled === "boolean") {   // ⚙ 面板开关（同 rate-line/quota 族命名）
           setEnhanceEnabled(req.enabled, wc, req.requestId);
+        } else if (req && req.action === "prompt-suggest") {
+          handlePromptSuggestRequest(req, wc);
+        } else if (req && req.action === "prompt-suggest-cancel" && typeof req.requestId === "string") {
+          handlePromptEnhanceCancel(req, wc);
+        } else if (req && req.action === "suggest" && typeof req.enabled === "boolean") {
+          setSuggestEnabled(req.enabled, wc, req.requestId);
         } else if (req && (req.action === "release-notes" || req.action === "release-notes-list")) {   // v202 ⚙ 更新日志：按需拉取当前 Release 渠道的发布说明
           handleReleaseNotesRequest(req, wc);
         } else if (req && req.action === "quota-refresh") {   // ⚙/chip 手动刷新：绕过 TTL 与软冻结

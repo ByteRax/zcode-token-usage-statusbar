@@ -8212,6 +8212,19 @@ def _tool_turn_numbers(con, sids):
     return out
 
 
+_TOOL_LOCATE_SID_RE = re.compile(r"^sess_[A-Za-z0-9_-]{1,120}$")
+
+
+def _tool_locate_info(sid, linked, root_sid, agent_kind):
+    """计算单条调用记录的会话定位资格与目标会话 ID。"""
+    if not linked:
+        return False, "session_deleted", None
+    target = root_sid if (agent_kind and agent_kind != "main" and root_sid) else sid
+    if isinstance(target, str) and _TOOL_LOCATE_SID_RE.match(target):
+        return True, None, target
+    return False, "invalid_session_id", None
+
+
 def _tool_view_records(con, norm):
     join, where, params = _tool_filters(con, norm, with_session=True)
     wfull, pfull = where, list(params)
@@ -8240,11 +8253,14 @@ def _tool_view_records(con, norm):
         unlinked_in_page = unlinked_in_page or not linked
         cat, cls = _tool_classify(norm["kind"], r["tool_name"])
         sdir = (info or {}).get("directory")
+        root_sid = _tool_root_of(sid, smap) if linked else None
+        agent_kind = _tool_agent_kind(info)
+        can_locate, locate_reason, locate_sid = _tool_locate_info(sid, linked, root_sid, agent_kind)
         rows.append({
             "id": r["id"],
             "sessionId": sid,
             "parentSessionId": (info or {}).get("parent_id") if linked else None,
-            "rootSessionId": _tool_root_of(sid, smap) if linked else None,
+            "rootSessionId": root_sid,
             "sessionTitle": (info or {}).get("title") if linked else None,
             "sessionDeleted": not linked,
             "sessionKind": (info or {}).get("task_type") if linked else None,
@@ -8260,10 +8276,11 @@ def _tool_view_records(con, norm):
             "timestampMs": r["started_at"],
             "durationMs": r["duration_ms"],
             "status": r["status"],
-            "agentKind": _tool_agent_kind(info),
+            "agentKind": agent_kind,
             "billing": "unverified",
-            "canLocate": False,
-            "locateReason": "no_verified_navigation",
+            "canLocate": can_locate,
+            "locateReason": locate_reason,
+            "locateSessionId": locate_sid,
         })
     nxt = None
     if len(page) == norm["limit"] and page:

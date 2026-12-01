@@ -1,0 +1,29 @@
+id	priority	scenario	status	environment	evidence_type	candidate_sha	actual_command_or_action	exit_code_or_observation	evidence_path	notes
+T01	P0	默认/旧桥原生回退	NOT_RUN							
+T02	P0	Emoji合法非法序列	NOT_RUN							
+T03	P0	Lucide/SVG/颜色安全	NOT_RUN							
+T04	P0	搜索/草稿/取消	NOT_RUN							
+T05	P0	持久化/复位/禁用	NOT_RUN							
+T06	P0	损坏/IO/锁失败	NOT_RUN							
+T07	P0	并发/ABA/乱序	NOT_RUN							
+T08	P0	IPC信任门/限界	NOT_RUN							
+T09	P0	Host+Project身份	NOT_RUN							
+T10	P0	侧栏/虚拟复用	NOT_RUN							
+T11	P0	编辑器提交语义	NOT_RUN							
+T12	P0	Composer各位置	NOT_RUN							
+T13	P0	项目管理	NOT_RUN							
+T14	P0	右键/更多菜单	NOT_RUN							
+T15	P0	生命周期/总开关	NOT_RUN							
+T16	P0	多窗口/新旧协议	NOT_RUN							
+T17	P0	主题/几何/窄窗	NOT_RUN							
+T18	P0	可访问性/焦点	NOT_RUN							
+T19	P0	性能/清理	NOT_RUN							
+T20	P0	构建/分发/版本	NOT_RUN							
+T21	P0	许可/网络	NOT_RUN							
+T22	P0	宿主非侵入/其他宿主	NOT_RUN							
+T23	P0	Windows x64 ZCode 4.0.0真实验收	NOT_RUN							
+T24	P0	macOS Electron真实验收	NOT_RUN							
+T25	P0	全仓回归	NOT_RUN							
+T26	P1	颜色/分类/历史	NOT_RUN							
+T27	P1	集中管理/批量复位	NOT_RUN							
+T28	P1	新建/远程	NOT_RUN							

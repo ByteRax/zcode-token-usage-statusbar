@@ -26,6 +26,31 @@ test('contract: context click-flow anchors live in the renderer shards', () => {
   assert.match(source, /function enhanceCtxTick\(\)/);   // 策略代际变化取消
 });
 
+test('contract: enhance-context settings indent and consent button stay legible', () => {
+  /* 设置卡的 .zu-ep-field{padding:0} 会盖掉卡片行内边距，子块须自带 padding 才不贴卡缘；
+   * 授权对话框直挂 body、不在 .zu-settings 作用域，长 URL 下按钮须 nowrap 才不竖排。 */
+  const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay', '06-instance-dom-and-styles.js'), 'utf8');
+  assert.match(html, /\.zu-settings \.zu-ec-body\{[^}]*padding:12px 14px/);
+  assert.match(html, /\.zu-ec-dlg-act\{flex:0 0 auto;white-space:nowrap/);
+  /* 历史轮数与上下文长度上限并排：两列自适应网格，窄屏自动落回单列 */
+  assert.match(html, /\.zu-settings \.zu-ec-fields\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,240px\),1fr\)\)/);
+  assert.match(html, /class="zu-ec-fields"[\s\S]*?zu-ec-turns[\s\S]*?zu-ec-chars/);
+  /* 授权管理按钮是状态行伴随操作：文字链接样式，不套表单方框 */
+  assert.match(html, /\.zu-settings \.zu-ec-grant-manage\{border:0;background:none/);
+  assert.match(html, /text-decoration:underline;text-underline-offset:2px/);
+  assert.doesNotMatch(html.slice(html.indexOf('class="zu-ec-grant"'), html.indexOf('class="zu-ec-grant"') + 220), /zu-ep-secondary/);
+});
+
+test('contract: authorized state must not stick at "checking consent"', () => {
+  /* 授权成功后 revision 变化令缓存 key 失效；若节流窗口内直接返回 null，状态行会永远显示
+   * 「授权状态确认中…」。两处协同修复：有查询许可时缓存失效即重查，回包成功后刷新设置页状态行。 */
+  const src11 = fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay', '11-instance-toolbar-chips.js'), 'utf8');
+  assert.match(src11, /if \(cached && Date\.now\(\) - enhanceCtxTargetsAt <= 30000\) return cached/);
+  assert.match(src11, /if \(allowQuery !== true\) return null;[\s\S]{0,260}enhanceCtxTargetsQuery\(null\)/);
+  assert.match(src11, /if \(ok && typeof activeSettingsSec === "function" && typeof syncEnhanceCtx === "function"\)/);
+  assert.match(src11, /activeSettingsSec\(\) === "enhance-provider"\) syncEnhanceCtx\(\)/);
+});
+
 /* ---------- 整 IIFE 行为夹具（overlay-prompt-enhance 同款，另注入 zuEcCollect 桩） ---------- */
 const INPUT_SEL = '[data-testid="v4-composer-input"]';
 class Element {

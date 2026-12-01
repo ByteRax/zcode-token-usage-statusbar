@@ -408,6 +408,31 @@ test("snapshots: off by default (no file), records last observation per period, 
   opaque.client.dispose();
 });
 
+test("snapshots: a failed rename removes its own temp file (Windows: target briefly held open by AV / indexer must not leave one .tmp.<pid>.<ms> per refresh)", async (t) => {
+  const env = makeEnv({ prefs: { snapshot: true }, routes: { mcp: () => fakeRes(200, JSON.stringify({ code: 0, data: { server_time: 1796007973, next_refresh_at: 1796054400, level: "max", total_usage: { used: 3, limit: 1000, remaining: 997 } } })) } });
+  const { client, clock } = env;
+  client.noteProvider("account:bigmodel-individual-coding-plan");
+  const snapFile = path.join(env.dir, "quota-mcp-snapshots.json");
+  const leftovers = () => fs.readdirSync(env.dir).filter((n) => n.indexOf(".tmp.") >= 0);
+  const req = async () => client.detailRequest({ action: "quota-detail-summary", kind: "mcp", force: true });
+  const realRename = fs.renameSync;
+  let held = true;
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (held && String(to) === snapFile) throw Object.assign(new Error("EBUSY: resource temporarily unavailable"), { code: "EBUSY" });
+    return realRename(from, to);
+  });
+  for (let i = 0; i < 3; i++) { clock.t += 60 * 1000; await req(); }   // 每次换名失败都换一个时间戳写新的临时文件
+  assert.equal(fs.existsSync(snapFile), false, "目标没被换上");
+  assert.deepEqual(leftovers(), [], "换名失败的临时文件全部清掉，不随刷新累积");
+  held = false;
+  clock.t += 60 * 1000; await req();
+  assert.equal(fs.existsSync(snapFile), true, "占用解除后下一次刷新正常落盘");
+  assert.deepEqual(leftovers(), []);
+  const days = (await client.detailRequest({ action: "quota-detail-snapshots", op: "list" })).days;
+  assert.equal(days.length, 1);
+  client.dispose();
+});
+
 test("detailEpoch: same generation as the caps reply and bumps on account switch (cold bridge stamps local replies with it)", async () => {
   const env = makeEnv();
   const { client, credsRef } = env;
