@@ -470,13 +470,19 @@ function createQuotaDetailController(deps) {
   }
   function saveSnapshots() {
     if (!snap.path) return false;
+    let tmp = "";
     try {
       pruneSnapshots(prefs().retentionDays);
-      const tmp = snap.path + ".tmp." + process.pid + "." + now();
+      tmp = snap.path + ".tmp." + process.pid + "." + now();
       fs.writeFileSync(tmp, JSON.stringify(snap.data), { encoding: "utf8", mode: 0o600 });
       fs.renameSync(tmp, snap.path);
       return true;
-    } catch (e) { return false; }
+    } catch (e) {
+      /* 临时文件已经写出但没换上名（Windows 上目标被杀软 / 索引瞬时占用时 renameSync 报 EBUSY / EPERM）：
+       * 删掉它，否则每次刷新都在运行目录残留一个 .tmp.<pid>.<ms>；没写出来时 unlink 报 ENOENT，同样吞掉。 */
+      if (tmp) { try { fs.unlinkSync(tmp); } catch (e2) { } }
+      return false;
+    }
   }
   /* 日格每周期只留最后成功观测；同周期 used 下降或 limit 变化标 anomaly（不取最大、不算负增量）。
      行内另记日内观测点 obs（[fetchedAtMs, used]，升序）：满了删第二个点——留住所内起点与最近一段，形状不失真。 */

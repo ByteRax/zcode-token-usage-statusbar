@@ -115,9 +115,8 @@ class EntryGuardTests(IsolatedHookTestCase):
                 self.assertTrue(process.stdout.strip(), "hook 主体没有运行")
 
 
-@unittest.skipIf(os.name == "nt", "假解释器是 sh 脚本；Windows 由 cmd.exe 执行同一 || 命令串，本机"
-                                "无法验证——cmd.exe 的接力与 stdin 传递在 Windows 上零覆盖，"
-                                "入口用例只守住守卫自身的退出码")
+@unittest.skipIf(os.name == "nt", "假解释器是 sh 脚本；Windows 由 cmd.exe 执行同一 || 命令串，"
+                                "见下方 FallbackChainCmdTests（.cmd 假解释器）")
 class FallbackChainTests(IsolatedHookTestCase):
     def setUp(self):
         super().setUp()
@@ -187,6 +186,123 @@ class FallbackChainTests(IsolatedHookTestCase):
                 # 链尾必须仍是守卫的退出码：宿主据此按单 hook 失败 fail-open 并带出提示。
                 self.assertEqual(process.returncode, GUARD_EXIT, process.stdout + process.stderr)
                 self.assertEqual(process.stdout, "")
+                self.assertIn(HINT, process.stderr)
+
+
+def cmd_quote(text):
+    return '"' + text + '"'
+
+
+@unittest.skipUnless(os.name == "nt", "cmd.exe 链路用例只在 Windows 运行；POSIX 形态由上面的 /bin/sh 用例覆盖")
+class FallbackChainCmdTests(IsolatedHookTestCase):
+    """Windows 形态（issue #576 报障机）：宿主用 `cmd.exe /d /s /c "<命令串>"` 执行 shell hook，假解释器是
+    PATH 上的 .cmd 批处理——python3 / python 是微软商店存根（零输出、退出码 9009）或旧解释器，zcode-python
+    是宿主托管解释器，py -3 是启动器。命令串取 hooks.json 原文，只把 ${ZCODE_PLUGIN_ROOT} 换成插件目录
+    （宿主展开模板后的形态：cmd 不认 ${} 写法）。批处理按 OEM 代码页读入，夹具路径含该代码页外的字符时跳过。"""
+
+    def setUp(self):
+        super().setUp()
+        try:
+            (str(self.root) + PYTHON).encode("oem")
+        except UnicodeEncodeError:
+            self.skipTest("批处理按 OEM 代码页读入，夹具路径含该代码页外的字符")
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.seen = self.root / "seen"
+        self.calls = self.root / "calls.txt"
+        # python = 旧解释器；zcode-python / python3 缺席。
+        self.write_interpreter("python", "%1", *OLD)
+        # py -3 = 达标候选：只记录「被调用」与收到的 stdin（参数一律不看）。
+        self.write_stdin_recorder("py")
+
+    def write_cmd(self, name, lines):
+        (self.bin / (name + ".cmd")).write_bytes(("\r\n".join(["@echo off", *lines]) + "\r\n").encode("oem"))
+
+    def write_stdin_recorder(self, name):
+        """名为 name 的命令 = 达标候选的替身：记下被调用，把 stdin 原样转存到 seen，退出码 0。"""
+        self.write_cmd(name, [self.note(name),
+                              cmd_quote(PYTHON) + ' -B -c "import sys;open(sys.argv[1],\'wb\').write(sys.stdin.buffer.read())" '
+                              + cmd_quote(str(self.seen)), "exit /b 0"])
+
+    def note(self, name):
+        return ">> " + cmd_quote(str(self.calls)) + " echo " + name
+
+    def write_interpreter(self, name, script_arg, version, mode):
+        """名为 name 的命令 = 伪装成 version 的解释器去跑真实 hook 入口（script_arg 是命令串里脚本所在的参数位）。"""
+        self.write_cmd(name, [self.note(name), "{} -B {} {} {} {}".format(
+            cmd_quote(PYTHON), cmd_quote(str(self.interpreter_stub)), script_arg, version, mode)])
+
+    def write_store_stub(self, name):
+        """微软商店存根：零输出、退出码 9009（`python3` / `python` 在没装 Python 的机器上的形态）。"""
+        self.write_cmd(name, [self.note(name), "exit /b 9009"])
+
+    def called(self):
+        return self.calls.read_text(encoding="oem").split() if self.calls.is_file() else []
+
+    def reset(self):
+        """两个事件各跑一遍：调用记录与 stdin 快照按事件重置。"""
+        for path in (self.calls, self.seen):
+            if path.is_file():
+                path.unlink()
+
+    def run_chain(self, script):
+        hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        command = hooks[EVENT[script]][0]["hooks"][0]["command"].replace("${ZCODE_PLUGIN_ROOT}", str(PLUGIN))
+        system32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+        # 原样传整条命令行（list 形式会被 list2cmdline 转义内层引号，cmd /s 不认）；cmd 自己的报错按 OEM 代码页
+        # 输出、hook 的输出按 UTF-8，父进程不严格解码。
+        return subprocess.run(
+            'cmd.exe /d /s /c "{}"'.format(command), input=PAYLOAD, capture_output=True, encoding="utf-8", errors="replace",
+            env=self.environment(PATH=os.pathsep.join([str(self.bin), system32]), ZCODE_PLUGIN_ROOT=str(PLUGIN)),
+            cwd=str(self.home), timeout=30)
+
+    def test_zcode_python_leads_the_chain_when_present(self):
+        # 宿主托管解释器在场且达标：链在首位落地，商店存根与旧 python 都不会被调用。
+        self.write_store_stub("python3")
+        for script in EVENT:
+            with self.subTest(script=script, phase="stdin 原样到达"):
+                self.write_stdin_recorder("zcode-python")
+                self.reset()
+                process = self.run_chain(script)
+                self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+                self.assertEqual(self.called(), ["zcode-python"], process.stdout + process.stderr)
+                self.assertEqual(self.seen.read_bytes(), PAYLOAD.encode("utf-8"), "首位候选拿到的 hook 入参必须原样")
+                self.assertNotIn(HINT, process.stderr)
+            with self.subTest(script=script, phase="hook 主体真的跑了"):
+                self.write_interpreter("zcode-python", "%1", *MINIMUM)
+                self.reset()
+                process = self.run_chain(script)
+                self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+                self.assertEqual(self.called(), ["zcode-python"], process.stdout + process.stderr)
+                self.assertTrue(process.stdout.strip(), "hook 主体没有运行")
+                self.assertNotIn("自检失败", process.stdout)
+                self.assertNotIn(HINT, process.stderr)
+
+    def test_store_stub_is_skipped_and_old_python_yields_to_py_launcher_keeping_stdin(self):
+        self.write_store_stub("python3")
+        for script in EVENT:
+            with self.subTest(script=script):
+                self.reset()
+                process = self.run_chain(script)
+                self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+                self.assertEqual(self.called(), ["python3", "python", "py"], process.stdout + process.stderr)
+                # 存根与旧候选都在读 stdin 之前退出：达标候选拿到的 hook 入参必须原样。
+                self.assertEqual(self.seen.read_bytes(), PAYLOAD.encode("utf-8"))
+                self.assertNotIn("自检失败", process.stdout)
+                self.assertIn(HINT, process.stderr)
+
+    def test_chain_tail_keeps_guard_exit_code_when_no_candidate_qualifies(self):
+        # 本机只有旧 Python：链上的 py -3 存在但同样不达标。
+        self.write_cmd("py", [self.note("py"), "{} -B {} {} {} {}".format(
+            cmd_quote(PYTHON), cmd_quote(str(self.interpreter_stub)), "%2", *OLD)])
+        for script in EVENT:
+            with self.subTest(script=script):
+                self.reset()
+                process = self.run_chain(script)
+                # 链尾必须仍是守卫的退出码：宿主据此按单 hook 失败 fail-open 并带出提示。
+                self.assertEqual(process.returncode, GUARD_EXIT, process.stdout + process.stderr)
+                self.assertEqual(process.stdout, "")
+                self.assertEqual(self.called(), ["python", "py"])
                 self.assertIn(HINT, process.stderr)
 
 

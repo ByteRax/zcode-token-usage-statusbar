@@ -65,7 +65,10 @@ class UiLabBuildTests(unittest.TestCase):
                 GEN._assert_synthetic(bad)
 
     def test_frame_gate_stops_a_database_with_foreign_sessions(self):
-        """端到端硬闸：合成库里混进一个别的会话时，取帧子进程拿到的帧会被拒，不返回任何数据。"""
+        """端到端硬闸：合成库里混进一个别的会话时，取帧子进程拿到的帧会被拒，不返回任何数据。
+
+        断言的是「硬闸拒绝」而不是「任意 SystemExit」：取帧子进程自己启动失败（Windows 上只给 HOME 时
+        `Path.home()` 抛错）同样以 SystemExit 冒出来，只断言异常类型的话这条用例就是假绿。"""
         import sqlite3
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
@@ -81,13 +84,31 @@ class UiLabBuildTests(unittest.TestCase):
                 con.commit()
             finally:
                 con.close()
-            with self.assertRaises(SystemExit):
+            with self.assertRaises(SystemExit) as cm:
                 GEN._frame(str(home))
+            code = str(cm.exception.code)
+            # 只认 _assert_synthetic 的稳定前缀；「frame worker failed」「refusing: …」都是子进程自己没走完
+            self.assertTrue(code.startswith("synthetic gate: "), code)
+
+    def test_frame_worker_resolves_the_synthetic_home_on_every_platform(self):
+        """取帧子进程在净化环境里也必须定位得到合成 HOME：Windows 的 `Path.home()` 不读 `HOME`
+        （先 USERPROFILE，再 HOMEDRIVE+HOMEPATH），只给 HOME 时子进程导入查询库即抛
+        Could not determine home directory——`--check` 与 check_all 的一致性段整段中断。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            GEN.make_db(str(home / ".zcode" / "cli" / "db" / "db.sqlite"), "normal")
+            frame = GEN._frame(str(home))
+            self.assertEqual(frame["session"]["sid"], GEN.MAIN_SID)
+            self.assertIn(GEN.MAIN_SID, frame.get("known_sids") or [])
 
     def test_frame_worker_runs_with_a_scrubbed_environment(self):
-        """取帧子进程只拿到 HOME / TZ / PATH：不继承任何 ZCODE_* / ZUSAGE_*，发现不了插件配置与真实库。"""
+        """取帧子进程只拿到 HOME / TZ / PATH（Windows 另带同一目录的 USERPROFILE，并透传 SystemRoot、把 TEMP / TMP
+        钉到合成目录）：不继承任何 ZCODE_* / ZUSAGE_*，发现不了插件配置与真实库。"""
         src = (ROOT / "scripts" / "ui_lab_build.py").read_text(encoding="utf-8")
         self.assertIn('env = {"HOME": home, "TZ": "UTC", "PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"}', src)
+        self.assertIn('if os.name == "nt":\n        env["USERPROFILE"] = home', src)
+        self.assertIn('if os.environ.get("SystemRoot"):\n            env["SystemRoot"] = os.environ["SystemRoot"]', src)
+        self.assertIn('env["TEMP"] = env["TMP"] = os.path.dirname(home)', src)
         self.assertIn("refusing: query library resolved a database outside the synthetic HOME", src)
 
     def test_docs_ui_is_not_distributed(self):

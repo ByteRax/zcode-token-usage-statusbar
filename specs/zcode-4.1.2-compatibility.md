@@ -15,3 +15,4 @@
 | 4.1.2 已有同款补丁 | 识别为 `applied`，不改写原文件 | 真实的已补丁引擎副本 |
 | 同版本漂移、不同版本或锚点不唯一 | 仅匹配 4.1.2 build 且新锚点唯一时允许漂移兜底；未知 build 或旧锚点仍拒绝；旧登记条目不受表首滚动影响 | `tests/engine-patch.test.cjs` 的锁表守护用例（含「旧条目改回常量引用」变异杀灭） |
 | 实机部署 | 新引擎上报 `unsupported_build` 的存量装机，部署后随主进程热换转为 `applied`/`4.1.2`，`lastError` 清空 | macOS 4.1.2 本机部署后哨兵（`engine-patch.json` build=4.1.2）、`glm/.pre-acthreshold-*` 官方备份与引擎字节 MARK 复核 |
+| Windows 实机（ZCode 4.1.2.11125，2026-12-01 只读复核） | 引擎补丁按精确指纹命中：`engine-patch.json` 为 `{patched:true, build:"4.1.2", engineSha256:<登记值>}`（Windows 引擎与 macOS 登记样本同一 SHA-256）；渲染桥经推导绑定（renderer 诊断 `det.bridge[0].bound=true`）；宿主运行时自定义属性 487 个、Token 透传零失配，ui-design-system.md §11.3 列的宿主未定义变量名在 4.1.2 上仍未定义 | 本机运行目录 `engine-patch.json`、CDP 读 renderer 诊断对象与根元素自定义属性（Windows 每日巡检） |

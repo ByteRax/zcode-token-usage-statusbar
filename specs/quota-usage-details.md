@@ -151,7 +151,7 @@
 ## 7. MCP 额度快照（本地观测）
 
 - 开关 `quota_detail_snapshot` 缺省关。只在套餐源既有成功结算后写一行，不另发请求。
-- 文件：运行目录 `quota-mcp-snapshots.json`，`{v:1, days:{ "<scopeKey>|<周期键>": {used, limit, remaining, resetAtMs, serverTimeMs, fetchedAtMs, level, samples, anomaly, vv, obs} }}`，原子替换，上限 2000 条。
+- 文件：运行目录 `quota-mcp-snapshots.json`，`{v:1, days:{ "<scopeKey>|<周期键>": {used, limit, remaining, resetAtMs, serverTimeMs, fetchedAtMs, level, samples, anomaly, vv, obs} }}`，原子替换（先写 `.tmp.<pid>.<ms>` 再 rename；临时文件写出后 rename 失败就把它删掉——Windows 上目标被杀软 / 索引瞬时占用时 rename 会报 EBUSY / EPERM，不删则每次刷新残留一个临时文件），上限 2000 条。
 - 落盘周期键取 `String(next_refresh_at × 1000)`（取不到终点时 `day:YYYY-MM-DD`），`scopeKey` 是账号标识的哈希（JWT 用户声明；取不到就不落盘，只在本次会话内可见）。
 - **线上 `days[].periodKey` 一律是本地日历日 `YYYY-MM-DD`**，行字段 `{periodKey, used, limit, remaining, resetAtMs, serverTimeMs, fetchedAtMs, level, samples, anomaly, vv, obs}`（`obs: [{t, used}]`）；`vv` 是行校验版本（现为 1），版本不符的行读取时跳过，不当成 0。账号代际由落盘键的 `scopeKey` 承载（换账号即另一个前缀），不另存。折算规则：周期终点 `resetAtMs` 落在次日零点，取**终点前 1ms 所在日**——今天用的额度记在今天，不记在重置日；没有终点就用 `day:` 键的日期，再没有取观测日。渲染端 `dayKeyOf` 只认日期串（容忍 `day:` 前缀）与「落在该日的时间戳」数字，**不认数字串**：未折算的数字串就是周期终点，直接取日期会把今天的用量画到明天，宁可留空。
 - 同周期的日格只取最后成功观测；`used` 下降或 `limit` 变化标 `anomaly`，不取最大值、不算负增量。周期行里另存一串有上限的日内观测点 `obs: [[fetchedAtMs, used], …]`（按时间升序，最多 48 点；满了以后每记一点就删掉第二个点，保留周期起点与最近一段），只用于「今日累计观测」曲线——它是累计快照的连线，不是每小时扣费，各点不可相加。旧文件里没有 `obs` 的行按空数组处理。日视图：空白 = 无观测，`0` = 观测为零，角标 = 部分观测。
