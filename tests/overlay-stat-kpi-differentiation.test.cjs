@@ -149,8 +149,8 @@ test('v534 §3 耗时行新标签与口径 title（四卡同型）', () => {
   vm.runInContext(bandHelpers, ctxEn);
   vm.runInContext(helpers, ctxEn);
   const enTip = ctxEn.html(baseData()).tips.filter(Boolean).find(t => t.includes('zu-stat-tip--turn'));
-  assert.match(enTip, /Avg first-token latency/);
-  assert.match(enTip, /Total request time/);
+  assert.match(enTip, /Avg TTFT/, '59fc8b78：英文窄档溢出修复缩写');
+  assert.match(enTip, /Total req\. time/);
   assert.match(enTip, /Sum of per-request durations/);
 });
 
@@ -268,10 +268,39 @@ test('v534 §7 fxTip scope 型（多模型卡）同样可达层级/供应商两�
   const scopeNoRates = fxTip({ type: 'scope', count: 2, scope: '本会话' });
   assert.match(scopeNoRates, /按当前牌价估算，非账单/);
   assert.doesNotMatch(scopeNoRates, /匹配层级|计价供应商/, '无 rates 不出两行');
-  /* 06 分派器两处副本（tip/subPanel）scope 分支透传 rates——fxqIcon 已随 data-rates 带用量最多模型上下文 */
+  /* 06 分派器两处副本（tip/subPanel）scope 分支透传 rates——fxqIcon 已随 data-rates 带用量最多模型上下文。
+   * v535：修 A10-r2 N-1 无效转义（'\$&' 是元字符序列等于整匹配，断言恒真）——改字面串计数 + 端到端探针用例 */
   const disp = readOverlayPart('06-instance-dom-and-styles.js');
   const branch = '{ type: "scope", count: mc, scope: q.getAttribute("data-mscope") || "", rates: parsed }';
-  assert.equal((disp.match(branch.replace(/[.*+?^${}()|[\]\\]/g, '\$&') ) || []).length, 2, '两处分派器都透传 rates');
+  assert.equal(disp.split(branch).length - 1, 2, '两处分派器（tip/subPanel）都透传 rates（字面计数，无正则歧义）');
+});
+
+test('v535 端到端探针：icon 属性 → 06 分派 → 01 fxTipHTML，多模型卡两行齐出且取用量最多模型', () => {
+  const fxHelpers = sliceOverlay('  function fxTipHTML(info) {', '  function showFxTip(el, info) {', { file: 'src/overlay/01-git-and-doc-tooltips.js' });
+  const { ctx } = renderCard(baseData(), 'turn');
+  /* 生成端：fxqIcon 带双模型（用量最多者携 tier=exact 与 providers=5） */
+  const icon = ctx.fxqIcon([
+    { model: 'glm-top', total: 900, rates: { input: 1, output: 2, cache_read: 0.1, cache_write: 1, tier: 'exact' }, providers: 5 },
+    { model: 'glm-small', total: 100, rates: { input: 9, output: 9, cache_read: 9, cache_write: 9, tier: 'default' } },
+  ], '本轮');
+  /* 分派端：按 06 分派器同一路径读属性（mc>1 → scope 型 + 透传 rates） */
+  const attr = (name) => { const m = icon.match(new RegExp(name + '="([^"]*)"')); return m ? m[1] : ''; };
+  const mc = parseInt(attr('data-mcount') || '1', 10) || 1;
+  assert.ok(mc > 1, '双模型 → scope 型');
+  const dr = attr('data-rates');
+  const parsed = JSON.parse(dr.replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'));
+  const info = { type: 'scope', count: mc, scope: '本轮', rates: parsed };
+  /* 消费端：fxTipHTML 对 scope 型渲染两行，取的是用量最多模型的 tier/providers */
+  const fxCtx = vm.createContext({
+    state: { data: { fx: { rate: 7.25, source: 'er-api.com' } } },
+    L: (zh) => zh, zuMoney: (n) => '$' + n,
+  });
+  vm.runInContext(fxHelpers, fxCtx);
+  const html = fxCtx.fxTipHTML(info);
+  assert.match(html, /计价范围/, 'scope 型计价范围行');
+  assert.match(html, /匹配层级<\/b><span>精确牌价/, '层级=用量最多模型的 exact（非 second 的 default）');
+  assert.match(html, /该模型在本范围对应 5 个供应商/, '供应商数=用量最多模型');
+  assert.doesNotMatch(html, /class="zu-model-fit"/, '不渲染单模型牌价行');
 });
 
 test('v534 modelsBlock 行内 ? 复用 fxqIcon：providers 随 data-rates 捎带', () => {

@@ -197,8 +197,8 @@ test('v299 turn tip: english locale', () => {
   assert.match(en, /cache 100%/);   // v299.1：内联短文案
   // v534 §2/§3：工具调用升规模行（EN 标签 Tool calls），注记只留重试；耗时行新标签
   assert.match(en, /Tool calls/);
-  assert.match(en, /Avg first-token latency/);
-  assert.match(en, /Total request time/);
+  assert.match(en, /Avg TTFT/);
+  assert.match(en, /Total req\. time/);
   assert.doesNotMatch(en, /tools 16 calls/, '注记不再含工具调用段');
 });
 

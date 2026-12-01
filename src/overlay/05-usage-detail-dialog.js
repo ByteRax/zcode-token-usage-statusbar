@@ -1529,7 +1529,7 @@
     zuUdRefs = { close: xb };
     try { xb.focus(); } catch (e) { }
   }
-  function zuUdOpenDialog(scopeKind, scope, triggerEl) {
+  function zuUdOpenDialog(scopeKind, scope, triggerEl, opts) {
     var doc = zuUdDoc();
     if (!doc || !doc.body) return;
     if (typeof window !== "undefined" && window.__zusageMobileMode === true) return;   /* 移动远控页无插件请求通道 */
@@ -1564,7 +1564,9 @@
     zuUdScopeKey = zuUdExpectedScopeKey();                     /* 预期键本地重算，逐回包严格校验 */
     zuUdIdxNoteShown = false;
     zuUdTabsReset();
-    zuUdTab = "overview";
+    /* v536（specs/usage-detail-export-density.md §3.2 ③）：直跳页签——opts.view 合法
+     * （在 ZU_UD_VIEWS 内）时打开即选中该页签并按需发该页签首页查询；非法值忽略回默认 */
+    zuUdTab = (opts && typeof opts.view === "string" && zuUdViews().indexOf(opts.view) >= 0) ? opts.view : "overview";
     zuUdTurns = null;
     zuUdExp = null;
     zuUdPct = null;
@@ -1574,7 +1576,7 @@
     zuUdRender();
     if (!wasOpen && !zuUdKeyBound) zuUdBindKey();
     zuUdWatchPane(zuUdPaneRootOf(triggerEl));
-    zuUdFetch("overview", null, false, null, null, true);
+    zuUdFetch(zuUdTab, null, false, null, null, true);   /* v536：直跳页签的首页查询 */
     try { if (zuUdRefs && zuUdRefs.close) zuUdRefs.close.focus(); } catch (e2) { }
   }
   function zuUdPaneRootOf(el) {
@@ -1652,7 +1654,7 @@
   /* ---------- 门面（名字冻结，07 分片入口调用点） ---------- */
   var ZuUd = {
     v: 1,
-    open: function (scopeKind, scope, triggerEl) { return zuUdOpenDialog(scopeKind, scope, triggerEl); },
+    open: function (scopeKind, scope, triggerEl, opts) { return zuUdOpenDialog(scopeKind, scope, triggerEl, opts); },
     close: function () { return zuUdClose(); },
     isOpen: function () { return zuUdOpen === true && !!(zuUdRoot && zuUdRoot.parentElement); }
   };

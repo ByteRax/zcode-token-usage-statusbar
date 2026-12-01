@@ -3675,9 +3675,9 @@ const quotaDetailLocalInflight = new Map();   // wc.id → Map(requestId → 在
  * view 由渲染端放进请求体并与 action 后缀精确相等。全部走一次性只读 Python，
  * 无配置开关（usage-detail-center.md §1.2：首版不新增配置键）；远端身份 scope 在 spawn 之前拒；不附账号 epoch。 */
 const USAGE_DETAIL_KEYS = ["view", "scope", "filters", "limit", "cursor"];   // 顶层键白名单：未知键丢弃（收窄不拒绝，与 quota-local 一致）；无 v——spawn body 不带 v
-const USAGE_DETAIL_VIEWS = ["overview", "requests", "models", "sessions", "projects", "cost", "turns"];
+const USAGE_DETAIL_VIEWS = ["overview", "requests", "models", "sessions", "projects", "cost", "turns", "trend", "percentiles"];   // P4 同步（A05 §4）：trend/percentiles 视图接入白名单
 const USAGE_DETAIL_SCOPES = ["turn", "session", "today", "project", "all_projects"];
-const USAGE_DETAIL_SORTS = { overview: [], requests: ["time_desc", "token_desc"], models: ["token_desc", "requests_desc"], sessions: ["token_desc", "requests_desc", "last_desc"], projects: ["token_desc", "requests_desc"], cost: ["token_desc"], turns: ["time_desc"] };
+const USAGE_DETAIL_SORTS = { overview: [], requests: ["time_desc", "token_desc"], models: ["token_desc", "requests_desc"], sessions: ["token_desc", "requests_desc", "last_desc"], projects: ["token_desc", "requests_desc"], cost: ["token_desc"], turns: ["time_desc"], trend: ["time_desc"], percentiles: [] };   // trend 仅 time_desc；percentiles 单发视图无排序；turn×trend 的 scope_unsupported 由 Python 回（A05 §4），主进程不预判
 const USAGE_DETAIL_LIMITS = [20, 50, 100];
 const USAGE_DETAIL_MAX = 2;
 const usageDetailInflight = new Map();   // wc.id → Map(requestId → 在途子进程)
@@ -3960,7 +3960,7 @@ async function handleUsageDetailRequest(req, wc) {
     if (USAGE_DETAIL_LIMITS.indexOf(narrow.limit) < 0) return bad();
     payload.limit = narrow.limit;
   }
-  if (narrow.cursor != null) {   // 游标 {tv,key,f,endMs,turnId} 由 Python 解析，主进程只查长度（§4.3）
+  if (narrow.cursor) {   // 游标 {tv,key,f,endMs,turnId} 由 Python 解析，主进程只查长度（§4.3）；"" 归一为缺席（core 恒发 null、单发视图 Python 拒 cursor——防未来调用方踩空串）
     if (typeof narrow.cursor !== "string" || narrow.cursor.length > 256) return bad();
     payload.cursor = narrow.cursor;
   }

@@ -196,7 +196,8 @@ var ZU_ICONS = {
   eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
-  search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>'
+  search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
+  detail: '<circle cx="11" cy="11" r="7"/><path d="M8.5 9.5h5M8.5 12.5h3.5"/><path d="m16.5 16.5 4 4"/>'
 };
 function zuIconBody(name) {
   return ZU_ICONS[name] || ZU_ICONS.dot;

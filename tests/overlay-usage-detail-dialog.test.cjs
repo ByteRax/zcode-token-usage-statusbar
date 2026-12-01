@@ -329,12 +329,43 @@ function openDlg(ctx, doc, opts = {}) {
   opener.classList.add('host-trigger');
   doc.body.appendChild(opener);
   doc.activeElement = opener;
-  ctx.window.__zusageUsageDetail.open(opts.kind || 'today', opts.scope || {}, btn);
+  /* v536：第 4 参 opts.view 直跳页签（密度 detail 档「趋势 · 分布」链接链路） */
+  ctx.window.__zusageUsageDetail.open(opts.kind || 'today', opts.scope || {}, btn, opts.view ? { view: opts.view } : undefined);
   return { tipRoot, btn, opener };
 }
 const findRoot = (body) => body.querySelector('.zu-ud-dlg');
 const findBody = (body) => body.querySelector('.zu-ud-body');
 function allTags(el, out = []) { for (const c of el.children) { out.push(c); allTags(c, out); } return out; }
+
+/* ---------- v536 密度 detail 档「趋势 · 分布」直跳链路（07 入口 → open 第 4 参）---------- */
+test('v536 直跳：opts.view=trend → 首查即 trend、不发 overview；非法 view 忽略回 overview', async () => {
+  const h1 = load();
+  openDlg(h1.ctx, h1.doc, { kind: 'today', view: 'trend' });
+  await tick();
+  assert.ok(h1.req.sent.some(r => r.action === 'usage-detail-trend'), '直跳发 trend 首页查询');
+  assert.ok(!h1.req.sent.some(r => r.action === 'usage-detail-overview'), '未发 overview 首查');
+  const h2 = load();
+  openDlg(h2.ctx, h2.doc, { kind: 'today', view: 'nope' });
+  await tick();
+  assert.ok(h2.req.sent.some(r => r.action === 'usage-detail-overview'), '非法 view 忽略回 overview');
+  assert.ok(!h2.req.sent.some(r => r.action === 'usage-detail-nope'), '非法 view 不构造请求');
+});
+
+test('v536 turn×trend：直跳请求携带 turn scope；服务端回 scope_unsupported → 弹框显不可用（能力探测同款）', async () => {
+  const { ctx, doc, body, req } = load();
+  openDlg(ctx, doc, { kind: 'turn', view: 'trend' });
+  await tick();
+  const tr = req.sent.find(r => r.action === 'usage-detail-trend');
+  assert.ok(tr, 'trend 首查已发');
+  assert.equal(tr.extra.view, 'trend');
+  const kind = tr.extra.scope && tr.extra.scope.kind;
+  assert.equal(kind, 'turn', '请求 scope.kind=turn');
+  req.deliver(req.sent.length - 1, { ok: true, v: 1, status: 'unavailable', view: 'trend', reason: 'scope_unsupported', scopeKey: 'local:turn:' });
+  await tick();
+  const root = findRoot(body);
+  assert.ok(root, '弹框仍在');
+  assert.match(root.textContent, /不支持|不可用/, '按能力探测口径显示不可用');
+});
 
 /* ---------- 六态渲染与 partial 不冒充 ready ---------- */
 test('六态逐个注入：loading/ready/empty/partial/unavailable/error；partial 不冒充 ready；ready 注记条按 warnings 渲染；未知 warnings 不渲染', async () => {

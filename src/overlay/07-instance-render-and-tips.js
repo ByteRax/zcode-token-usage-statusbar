@@ -284,6 +284,114 @@
       return '<div class="rt-row rt-pin"><b>' + ttEsc(k) + '</b><span>' + ttAtomHtml(ttEsc(v)) + "</span></div>";
     }
     function ttNote(v) { return '<div class="rt-note">' + ttEsc(v) + "</div>"; }
+    /* v534 §5：表头右侧兜底文案随排序态——默认「按用量排序」，非默认「按 {列} {↓|↑}」。
+     * 副本置于早段切片区间供夹具装载；生产以 v202 后的正本为准（同签名覆盖）。 */
+    function statHeadFiller(src) {
+      var st = (typeof statSortState === "function") ? statSortState(src) : null;
+      if (!st) return ttEsc(L("按用量排序", "by usage"));
+      var col = st.k === "total" ? L("Token", "Tokens")
+        : st.k === "requests" ? L("请求", "Requests")
+        : st.k === "avg_tps" ? L("均速", "Avg speed") : L("费用", "Cost");
+      return ttEsc(L("按 ", "by ") + col + (st.dir === "asc" ? " ↑" : " ↓"));
+    }
+    /* ---------- v536 统计卡密度（specs/usage-detail-export-density.md §3.2）----------
+     * 只改「拼哪些行/格与明细切片数」：compact 隐藏规模行/耗时行/范围说明行/输入输出副行
+     * （statKpi sub）与构成条、占比条（调用点内联门控），明细切片 3；standard=现状；
+     * detail=standard 全部 + 明细切片 8 + 输入副行增显缓存写入 + 规模行下「趋势 · 分布」
+     * 直跳链接（turn scope 不支持不渲染）。样式/组类/阶梯/断点零改动、零新 CSS 类。
+     * 位置在 statHeadFiller 之后、v202 注释之前的早段 helpers 区——切片夹具
+     * （fmt→档位表、fmtTime→v202、ttEsc→stubFor 各族区间）随段装载，引用不断链。 */
+    function zuDensity() {
+      return (state && (state.density === "compact" || state.density === "detail")) ? state.density : "standard";
+    }
+    function zuDetailSlice(base) {
+      var d = zuDensity();
+      return d === "compact" ? 3 : d === "detail" ? 8 : base;
+    }
+    function statCacheWriteSub(v) {
+      if (zuDensity() !== "detail" || !(typeof v === "number" && isFinite(v) && v > 0)) return "";
+      return ttEsc(L("含缓存写入 ", "incl. cache write ") + fmt(v));
+    }
+    /* 趋势 · 分布直跳链接（detail 档；turn scope 不支持 → 不渲染；复用 zu-scale-note 次级样式） */
+    function statTrendLinks(kind) {
+      if (zuDensity() !== "detail" || kind === "turn") return "";
+      if (typeof mobileMode !== "undefined" && mobileMode) return "";
+      return '<div class="zu-scale-note">' +
+        '<span role="button" tabindex="0" data-zu-detail="' + kind + '" data-zu-detailview="trend">' + ttEsc(L("趋势", "Trend")) + '</span>' +
+        '<i class="zu-turn-sep">·</i>' +
+        '<span role="button" tabindex="0" data-zu-detail="' + kind + '" data-zu-detailview="percentiles">' + ttEsc(L("分布", "Distribution")) + '</span>' +
+        '</div>';
+    }
+    /* ---------- v535 四卡「详情」入口（specs/usage-detail-center.md §1）----------
+     * 点击时一次性派生 scope（api.getScope()=readPaneScope，不订阅不 acquire）→
+     * window.__zusageUsageDetail.open(kind, scope, triggerEl)；主 tip 以弹层同款
+     * cause="sub-pop" 收起。远端 pane 恒渲染、置 aria-disabled，打开后由弹框显
+     * remote_scope（fail-closed 不偷查本地）；mobileMode 不渲染入口。 */
+    function statDetailRemoteNow() {
+      var raw = (typeof api !== "undefined" && api && typeof api.getScope === "function") ? api.getScope() : null;
+      if (!raw || typeof raw.sid !== "string" || !raw.sid) return false;
+      if (raw.remoteSessionId && String(raw.remoteSessionId).trim()) return true;
+      return !!(raw.identity && typeof REMOTE_IDENTITY_RE !== "undefined" && REMOTE_IDENTITY_RE.test(raw.identity));
+    }
+    function statDetailBtn(kind) {
+      if (typeof mobileMode !== "undefined" && mobileMode) return "";
+      var remote = statDetailRemoteNow();
+      return '<button type="button" class="zu-detail-btn" data-zu-detail="' + kind + '" tabindex="0" aria-label="' + escAttr(L("统计详情", "Usage details")) + '"' +
+        ' title="' + escAttr(L("统计详情", "Usage details")) + '"' + (remote ? ' aria-disabled="true"' : "") + '>' +
+        (typeof zuIcon === "function" ? zuIcon("detail", 14) : "") + '</button>';
+    }
+    /* 帧内锚数据（turnEndedMs 只在快照帧里）：随四卡分支写入，点击时并入 scope */
+    var statDetailData = {};
+    function statDetailOpen(kind, triggerEl, view) {
+      var scope = {};
+      var raw = (typeof api !== "undefined" && api && typeof api.getScope === "function") ? api.getScope() : null;
+      if (raw && typeof raw.sid === "string" && raw.sid) {
+        scope.sessionId = raw.sid;
+        if (raw.remoteSessionId && String(raw.remoteSessionId).trim()) scope.remoteSessionId = raw.remoteSessionId;
+      }
+      var remote = statDetailRemoteNow();
+      if (kind === "project" && projTipScope === "all") kind = "all_projects";
+      if (kind === "project") {
+        /* pj 快照无 directory/projectId 字段（_project_usage 出口仅 name）——项目身份锚
+         * 取桥 scope 的 workspacePath；不一致时弹框按 scope_mismatch/空态承载 */
+        if (raw && raw.workspacePath) scope.directory = raw.workspacePath;
+      }
+      var dd = statDetailData[kind] || {};
+      if (dd.sessionId) scope.sessionId = dd.sessionId;
+      if (dd.turnEndedMs > 0) scope.turnEndedMs = Math.floor(dd.turnEndedMs);
+      scope.remote = remote;
+      if (view) scope.view = view;   // 直跳视图提示（弹框 open 第 4 参消费；未消费时落 overview）
+      var ud = (typeof window !== "undefined") ? window.__zusageUsageDetail : null;
+      if (ud && typeof ud.open === "function") ud.open(kind, scope, triggerEl);
+      if (typeof hideTip === "function") hideTip(true, "sub-pop");
+    }
+    var lastDetailId = "";
+    function statDetailActivate(e) {
+      var el = e.target && e.target.closest && e.target.closest("[data-zu-detail]");
+      if (!el) return false;
+      if (e.type === "pointerdown" && e.button) return true;
+      e.stopPropagation();
+      if (e.preventDefault) e.preventDefault();
+      var kind = el.getAttribute("data-zu-detail") || "";
+      var view = el.getAttribute("data-zu-detailview") || "";
+      var id = kind + "#" + view;
+      if (e.type === "pointerdown") {
+        statDetailOpen(kind, el, view);
+        lastDetailId = id;
+        return true;
+      }
+      if (lastDetailId === id) { lastDetailId = ""; return true; }
+      statDetailOpen(kind, el, view);
+      return true;
+    }
+    function statDetailKeydown(e) {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      var el = e.target && e.target.closest && e.target.closest("[data-zu-detail]");
+      if (!el) return;
+      e.preventDefault();
+      e.stopPropagation();
+      statDetailOpen(el.getAttribute("data-zu-detail") || "", el, el.getAttribute("data-zu-detailview") || "");
+    }
     /* ---------- v202 预估费用（USD 快照原值 × 快照 fx 汇率）----------
      * 汇率由 zusage.py 侧 12h 同步（models.dev 牌价 + er-api 汇率），快照只带 USD 原值
      * 与 fx 视图；这里才取整到分。无有效汇率诚实降级 $ 原值，不编造汇率。 */
@@ -399,13 +507,13 @@
         var fullM = statSorted(src, pjv.models, statModelName);
         if (src === projTipModelsSrc) projTipList = fullM;   // 展开态缓存随排序同步
         thead = pjModelsHead(src);
-        rowsHtml = pjRowsHTML((projTipExpanded && src === projTipModelsSrc) ? fullM : fullM.slice(0, 6), true, src, pjv.total);
+        rowsHtml = pjRowsHTML((projTipExpanded && src === projTipModelsSrc) ? fullM : fullM.slice(0, zuDetailSlice(6)), true, src, pjv.total);
       } else if (src === "pj:all:proj") {
         var ap2 = allProjectsData();
         if (!ap2 || !ap2.projects || !ap2.projects.length) return;
         var fullP = statSorted(src, ap2.projects, statProjName);
         thead = pjProjHead(src);
-        rowsHtml = pjProjRowsHTML(projTipProjExpanded ? fullP : fullP.slice(0, 5), src, ap2.total);
+        rowsHtml = pjProjRowsHTML(projTipProjExpanded ? fullP : fullP.slice(0, zuDetailSlice(5)), src, ap2.total);
       }
       if (!thead) return;
       /* v534-r2 F1：保留表体定位属性——projTipApplyModels / projTipApplyProjects 以
@@ -477,10 +585,12 @@
      * 要求 0<分子）任一不成立不画；长度只做取整加工；条高 ≤2px、aria-hidden，颜色只
      * 消费已登记 Token（规则在 statGroupCore）。 */
     function statCompBar(num, den, cls) {
+      if (zuDensity() === "compact") return "";
       if (!(den > 0) || typeof num !== "number" || !isFinite(num) || num < 0 || num > den) return "";
       return '<div class="zu-comp-bar zu-comp-' + cls + '" aria-hidden="true" style="width:' + Math.round(num / den * 100) + '%"></div>';
     }
     function statTokBar(val, total) {
+      if (zuDensity() === "compact") return "";
       if (!(total > 0) || typeof val !== "number" || !isFinite(val) || val <= 0 || val > total) return "";
       var pct = Math.round(val / total * 100);
       if (pct <= 0) return "";   /* v534 §5：四舍五入后为 0% 的不画条 */
@@ -504,7 +614,7 @@
     /* v534 耗时行「累计请求耗时」标签带口径 title（并行请求 ≠ 实际经过时间） */
     function statLbElapsed() {
       return kpiIco("elapsed") + '<span title="' + escAttr(L("各请求耗时之和，并行请求不等于实际经过时间",
-        "Sum of per-request durations; with parallel requests this differs from wall-clock time")) + '">' + L("累计请求耗时", "Total request time") + '</span>';
+        "Sum of per-request durations; parallel requests do not equal wall-clock time")) + '">' + L("累计请求耗时", "Total req. time") + '</span>';
     }
     function escAttr(s) { return String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
     /* v412 模型行首列副行（速度·费用）：节点常驻 HTML，full/compact 由 CSS 隐藏、
@@ -569,7 +679,7 @@
       /* v534：改走 statSorted（副本排序、按「数组引用+排序键」缓存，快照原数组不动）；
        * 上游 _all_projects_usage 仍按 total 降序给行，默认态与旧副本排序逐行一致 */
       var list = statSorted(src || "pj:all:proj", ap.projects || [], statProjName);
-      return expanded ? list : list.slice(0, 5);
+      return expanded ? list : list.slice(0, zuDetailSlice(5));   // v536：compact 3 / detail 8
     }
     /* v534：三张明细表表头构建（html 渲染与排序点击原地重建共用同一产出） */
     function pjModelsHead(src) {
@@ -597,6 +707,7 @@
         '<div class="zu-pj-tabs" role="tablist" aria-label="' + escAttr(L("统计范围", "Stats scope")) + '">' +
         '<button type="button" class="zu-pj-tab' + (isAll ? "" : " on") + '" data-scope="cur" role="tab" aria-selected="' + (isAll ? "false" : "true") + '">' + ttEsc(L("当前项目", "Current")) + '</button>' +
         '<button type="button" class="zu-pj-tab' + (isAll ? " on" : "") + '" data-scope="all" role="tab" aria-selected="' + (isAll ? "true" : "false") + '">' + ttEsc(L("全部项目", "All projects")) + '</button>' +
+        statDetailBtn("project") +
         '</div></div>';
       if (isAll && !all) {   // v331：缺 all_projects 字段（旧主进程/旧 Python 帧）显式不可用，不冒充
         return statCompactStyle("project") +
@@ -612,7 +723,7 @@
       statSortCtx[srcModels] = { list: (v.models || []), total: v.total };
       var fullList = statSorted(srcModels, v.models || [], statModelName);
       projTipList = fullList;
-      var shown = expanded ? fullList : fullList.slice(0, 6);
+      var shown = expanded ? fullList : fullList.slice(0, zuDetailSlice(6));   // v536：compact 3 / detail 8
       var hasModels = fullList.length > 0;
       var hitPct = (v.input > 0 && isFinite(v.input)) ? Math.round((v.cache_read || 0) / v.input * 100) : -1;
       var showCost = !!state.cost;   // ⚙ 开关关：KPI 预估费用格与表头费用列不渲染
@@ -661,7 +772,7 @@
         (plist.length
           ? '<table class="zu-pj-table"><thead>' + pjProjHead("pj:all:proj") + '</thead>' +
             '<tbody data-zu-pj-projects>' + pjProjRowsHTML(pjProjRowsFor(v, projTipProjExpanded, "pj:all:proj"), "pj:all:proj", v.total) + '</tbody></table>' +
-            (plist.length > 5
+            (plist.length > zuDetailSlice(5)
               ? '<button type="button" class="zu-pj-more" data-kind="proj" data-key="' + escAttr(ownerKey) + '" aria-expanded="' + (projTipProjExpanded ? "true" : "false") + '">' +
                 (projTipProjExpanded ? ttEsc(L("收起", "Show less")) : ttEsc(L("查看全部 " + (v.projects_total || plist.length) + " 个项目", "Show all " + (v.projects_total || plist.length) + " projects")) + ' ▾') + '</button>'
               : "")
@@ -681,21 +792,22 @@
           statKpi(kpiIco("total") + L("总用量", "Total tokens"), ttEsc(fmt(v.total || 0)), turnVBkt(fmt(v.total || 0))) +
           statKpi(kpiIco("input") + '<span class="zu-kpi-label">' + L("输入", "Input") + '</span>' +
             (hitPct >= 0 ? '<span class="hit zu-turn-hit">' + ttEsc(L("缓存", "cache ") + hitPct + "%") + '</span>' : ""),
-            ttEsc(fmt(v.input || 0)), turnVBkt(fmt(v.input || 0)), cachedSub, statCompBar(v.cache_read, v.input, "cache")) +
+            ttEsc(fmt(v.input || 0)), turnVBkt(fmt(v.input || 0)), cachedSub + (statCacheWriteSub(v.cache_write) ? (cachedSub ? L(" · ", " · ") : "") + statCacheWriteSub(v.cache_write) : ""), statCompBar(v.cache_read, v.input, "cache")) +
           statKpi(kpiIco("output") + L("输出", "Output"), ttEsc(fmt(v.output || 0)), turnVBkt(fmt(v.output || 0)),
             (v.reasoning > 0 ? ttEsc(L("含思考 ", "incl. ") + fmt(v.reasoning)) : ""), statCompBar(v.reasoning, v.output, "think")) +
         '</div>' +
-        /* 行二：请求规模（请求数/轮数/会话数均为聚合真值） */
-        '<div class="zu-turn-kpis zu-krow-scale">' +
+        /* 行二：请求规模（请求数/轮数/会话数均为聚合真值）；v536 compact 收起 */
+        (zuDensity() === "compact" ? "" : '<div class="zu-turn-kpis zu-krow-scale">' +
           statKpi(kpiIco("requests") + L("请求次数", "Requests"), ttEsc(countFmt(v.requests || 0)), turnVBkt(countFmt(v.requests || 0))) +
           statKpi(kpiIco("turns") + L("请求轮数", "Turns"), ttEsc(countFmt(v.turns || 0)), turnVBkt(countFmt(v.turns || 0))) +
           statKpi(kpiIco("sessions") + L("请求会话", "Sessions"), ttEsc(countFmt(v.sessions || 0)), turnVBkt(countFmt(v.sessions || 0))) +
-        '</div>' +
+        '</div>') +
+        statTrendLinks("project") +
         /* 行三：平均耗时 | 平均延迟 | 总耗时（>0 门控缺失不伪造 0s） */
-        ((v.avg_duration_ms > 0 || v.avg_ttft_ms > 0 || v.duration_ms > 0)
+        ((zuDensity() !== "compact" && (v.avg_duration_ms > 0 || v.avg_ttft_ms > 0 || v.duration_ms > 0))
           ? '<div class="zu-turn-kpis zu-turn-kpis--mid zu-krow-timing">' +
             (v.avg_duration_ms > 0 ? statKpi(kpiIco("duration") + L("平均耗时", "Avg time"), ttEsc(sec(v.avg_duration_ms)), turnVBkt(sec(v.avg_duration_ms))) : "") +
-            (v.avg_ttft_ms > 0 ? statKpi(kpiIco("latency") + L("平均首字延迟", "Avg first-token latency"), ttEsc(sec(v.avg_ttft_ms)), turnVBkt(sec(v.avg_ttft_ms))) : "") +
+            (v.avg_ttft_ms > 0 ? statKpi(kpiIco("latency") + L("平均首字延迟", "Avg TTFT"), ttEsc(sec(v.avg_ttft_ms)), turnVBkt(sec(v.avg_ttft_ms))) : "") +
             (v.duration_ms > 0 ? statKpi(statLbElapsed(), ttEsc(secLong(v.duration_ms)), turnVBkt(secLong(v.duration_ms))) : "") +
             '</div>' : "") +
         row4Kpis +
@@ -707,7 +819,7 @@
               : "") +
             '<table class="zu-pj-table"><thead>' + pjModelsHead(srcModels) + '</thead>' +
             '<tbody data-zu-pj-rows>' + pjRowsHTML(shown, true, srcModels, v.total) + '</tbody></table>' +
-            (fullList.length > 6
+            (fullList.length > zuDetailSlice(6)
               ? '<button type="button" class="zu-pj-more" data-key="' + escAttr(ownerKey) + '" aria-expanded="' + (expanded ? "true" : "false") + '" aria-controls="zu-pj-rows">' +
                 (expanded ? ttEsc(L("收起", "Show less")) : ttEsc(L("查看全部 " + fullList.length + " 个模型", "Show all " + fullList.length + " models")) + ' ▾') + '</button>'
               : "") +
@@ -742,7 +854,7 @@
       if (!root || btn.getAttribute("data-key") !== projTipKey) return false;
       if (typeof targetExpanded === "boolean") projTipExpanded = targetExpanded;   // v331：守卫通过才落状态
       var prevBottom = projTipPrevBottom();
-      var shown = projTipExpanded ? projTipList : projTipList.slice(0, 6);
+      var shown = projTipExpanded ? projTipList : projTipList.slice(0, zuDetailSlice(6));
       var rows = root.querySelector("[data-zu-pj-rows]");
       if (rows) { rows.innerHTML = pjRowsHTML(shown, true, projTipModelsSrc, (statSortCtx[projTipModelsSrc] || {}).total); fitModelNames(rows); }
       btn.setAttribute("aria-expanded", projTipExpanded ? "true" : "false");
@@ -851,12 +963,12 @@
         '}';
     }
     /* v215 统计卡公共片段（六卡共用）：head/KPI/明细/规模/表格/时间。数据全部真实字段。 */
-    function statHead(title, scope, name, icoHtml) {
+    function statHead(title, scope, name, icoHtml, entryHtml) {
       /* v230.1 名称与标题垂直居中：带名称时标题容器切 flex，名称作为子项中心对齐；
        * v304 第 4 参 icoHtml=标题前置图标（工具卡扳手），既有三参调用不变 */
       return '<div class="zu-stat-head"><div class="zu-stat-title' + (name ? " zu-tt-name" : "") + '">' + (icoHtml || "") + ttEsc(title) +
         (name || "") + '</div>' +
-        (scope ? '<div class="zu-stat-scope">' + ttEsc(scope) + '</div>' : "") + '</div>';
+        ((scope || entryHtml) ? '<div class="zu-stat-scope">' + (scope ? ttEsc(scope) : "") + (entryHtml || "") + '</div>' : "") + '</div>';
     }
     /* v533 统计卡语义分组与视觉层级（specs/stat-tooltip-visual-hierarchy.md §2–§5）。
      * 仅四卡注入：挂在 statCompactStyle 的 tools 三元里，工具卡样式串逐字节不变。
@@ -917,6 +1029,12 @@
          * （次级文本 −3px、标签文字色）；构成条与占比薄条（高 ≤2px、绝对定位贴 td 底缘
          * 不撑行高，tiny 卡片化 flex 变形也不受扰）；颜色只消费已登记 Token */
         V + ' .zu-scale-note{font-size:calc(var(--ui-font-size,14px) - 3px)!important;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important;padding:0 2px!important}' +
+        V + '[data-zu-mode="narrow"] .zu-scale-note,' + V + '[data-zu-mode="tiny"] .zu-scale-note{margin-top:-3px!important;padding:0!important;line-height:1.1!important}' +
+        V + ' .zu-detail-btn{background:none!important;border:0!important;padding:0!important;margin-left:5px!important;cursor:pointer!important;color:inherit!important;font:inherit!important;display:inline-flex!important;align-items:center!important;flex:none!important}' +
+        V + ' .zu-detail-btn:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important;outline-offset:1px!important}' +
+        V + ' .zu-detail-btn svg{display:block!important}' +
+        V + ' .zu-scale-note [role="button"]{cursor:pointer!important}' +
+        V + ' .zu-scale-note [role="button"]:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important;outline-offset:1px!important}' +
         V + ' .zu-comp-bar{height:2px!important;border-radius:1px!important;margin-top:2px!important}' +
         V + ' .zu-comp-bar.zu-comp-cache{background:var(--zu-ui-c-success,var(--color-success,#4ade80))!important}' +
         V + ' .zu-comp-bar.zu-comp-think{background:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6))!important}' +
@@ -1040,6 +1158,7 @@
        * v412：值节点补 title 完整值兜底（缩字/降列后仍可能省略号截断，任何模式
        * 悬停可达完整值；标签剥除+实体还原后再 escAttr，避免双重转义）。
        * v534：第五参 bar=构成条 HTML（statCompBar 产出，§4；门控不成立为空串）。 */
+      if (zuDensity() === "compact") sub = "";   // v536：紧凑档隐藏输入/输出副行
       var plain = String(vHtml == null ? "" : vHtml).replace(/<[^>]*>/g, "")
         .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").trim();
       return '<div class="zu-stat-kpi"><div class="zu-stat-k">' + k + '</div><div class="zu-stat-v' + (extraCls ? " " + extraCls : "") + '"' +
@@ -1596,7 +1715,7 @@
         : "";
       /* v534（§2）范围说明：被替换的跨范围值（会话累计轮数/所属项目会话数）可达处，
        * 次级文本放规模行下方；有值才显示对应片段，缺失不伪造 */
-      var turnScopeNoteHtml = statScaleNote([
+      var turnScopeNoteHtml = zuDensity() === "compact" ? "" : statScaleNote([
         (typeof sess.turns === "number" ? ttEsc(L("所属会话累计 " + countFmt(sess.turns) + " 轮", "Session total: " + countFmt(sess.turns) + " turns")) : ""),
         (sess.project && typeof sess.project.sessions === "number" ? ttEsc(L("所属项目 " + countFmt(sess.project.sessions) + " 个会话", "Project total: " + countFmt(sess.project.sessions) + " sessions")) : "")
       ]);
@@ -1619,7 +1738,8 @@
           "\x01" +
           statCompactStyle("turn") +
           '<div class="zu-stat-tip zu-stat-tip--turn" data-zu-w="' + STAT_TIP_W.turn + '">' +
-          statHead(L("本轮", "Latest turn"), countFmt(lt.requests || 0) + L(" 次请求", " requests")) +
+          statHead(L("本轮", "Latest turn"), countFmt(lt.requests || 0) + L(" 次请求", " requests"), "", "", statDetailBtn("turn")) +
+          (function () { statDetailData.turn = { sessionId: sess.sid || "", turnEndedMs: lt.ended || 0 }; return ""; })() +
           /* 行一：总用量 | 输入（缓存命中辅助行）| 输出（含思考辅助行）。
            * v412：zu-krow-total=行一标记类，narrow/tiny 模式据此改「总用量整行+双列」 */
           '<div class="zu-turn-kpis zu-krow-total">' +
@@ -1628,7 +1748,7 @@
              * （statKpi 的 k 为 raw HTML；标签行短，徽标空间充裕不再截断） */
             statKpi(kpiIco("input") + '<span class="zu-kpi-label">' + L("输入", "Input") + '</span>' +
               (hitPctOf(lt.input, lt.cache_read) >= 0 ? '<span class="hit zu-turn-hit">' + ttEsc(L("缓存", "cache ") + hitPctOf(lt.input, lt.cache_read) + "%") + '</span>' : ""),
-              ttEsc(fmt(lt.input || 0)), turnVBkt(fmt(lt.input || 0)), "", statCompBar(lt.cache_read, lt.input, "cache")) +
+              ttEsc(fmt(lt.input || 0)), turnVBkt(fmt(lt.input || 0)), statCacheWriteSub(lt.cache_write), statCompBar(lt.cache_read, lt.input, "cache")) +
             statKpi(kpiIco("output") + L("输出", "Output"), ttEsc(fmt(lt.output || 0)), turnVBkt(fmt(lt.output || 0)),
               (lt.reasoning > 0 ? ttEsc(L("含思考 ", "incl. ") + fmt(lt.reasoning)) : ""), statCompBar(lt.reasoning, lt.output, "think")) +
           '</div>' +
@@ -1636,7 +1756,7 @@
            * 数组才显长度，空数组可能是价表失败降级，不当 0）| 工具调用（tools_source=
            * "turn_usage" 且值为有限数字才显，真实 0 显 0；回退帧/旧快照显 —）。
            * 被替换的跨范围值（会话累计轮数/所属项目会话数）由下方范围说明承载 */
-          '<div class="zu-turn-kpis zu-krow-scale">' +
+          (zuDensity() === "compact" ? "" : '<div class="zu-turn-kpis zu-krow-scale">' +
             statKpi(kpiIco("requests") + L("请求次数", "Requests"), ttEsc(countFmt(lt.requests || 0)), turnVBkt(countFmt(lt.requests || 0))) +
             statKpi(kpiIco("models") + L("本轮模型数", "Models"),
               ((Array.isArray(lt.models) && lt.models.length) ? ttEsc(countFmt(lt.models.length)) : "—"),
@@ -1645,14 +1765,14 @@
               ((lt.tools_source === "turn_usage" && typeof lt.tool_calls === "number" && isFinite(lt.tool_calls))
                 ? ttEsc(countFmt(lt.tool_calls)) : "—"), turnVBkt(
               (lt.tools_source === "turn_usage" && typeof lt.tool_calls === "number" && isFinite(lt.tool_calls)) ? countFmt(lt.tool_calls) : "")) +
-          '</div>' +
+          '</div>') +
           turnScopeNoteHtml +
           /* 行三（v534 §3 改名）：平均耗时 | 平均首字延迟 | 累计请求耗时（>0 门控不变，
            * 缺字段不伪造 0s；累计耗时标签带口径 title） */
-          ((lt.avg_duration_ms > 0 || lt.avg_ttft_ms > 0 || lt.duration_ms > 0)
+          ((zuDensity() !== "compact" && (lt.avg_duration_ms > 0 || lt.avg_ttft_ms > 0 || lt.duration_ms > 0))
             ? '<div class="zu-turn-kpis zu-turn-kpis--mid zu-krow-timing">' +
               (lt.avg_duration_ms > 0 ? statKpi(kpiIco("duration") + L("平均耗时", "Avg time"), ttEsc(sec(lt.avg_duration_ms)), turnVBkt(sec(lt.avg_duration_ms))) : "") +
-              (lt.avg_ttft_ms > 0 ? statKpi(kpiIco("latency") + L("平均首字延迟", "Avg first-token latency"), ttEsc(sec(lt.avg_ttft_ms)), turnVBkt(sec(lt.avg_ttft_ms))) : "") +
+              (lt.avg_ttft_ms > 0 ? statKpi(kpiIco("latency") + L("平均首字延迟", "Avg TTFT"), ttEsc(sec(lt.avg_ttft_ms)), turnVBkt(sec(lt.avg_ttft_ms))) : "") +
               (lt.duration_ms > 0 ? statKpi(statLbElapsed(), ttEsc(sec(lt.duration_ms)), turnVBkt(sec(lt.duration_ms))) : "") +
               '</div>' : "") +
           /* 行四（v302 用户规格改名「平均输出速度」，与本轮内加权口径一致）：
@@ -1692,7 +1812,7 @@
            (sess.tool_errors ? ttEsc(L("错误 ", "errors ") + countFmt(sess.tool_errors) + L(" 次", " times")) : "")].filter(Boolean).join('<i class="zu-turn-sep">·</i>')
         : "");
       /* v534（§2）范围说明：行二模型数替换跨范围值（所属项目会话数）的可达处 */
-      var sessScopeNoteHtml = statScaleNote([
+      var sessScopeNoteHtml = zuDensity() === "compact" ? "" : statScaleNote([
         (sess.project && typeof sess.project.sessions === "number" ? ttEsc(L("所属项目 " + countFmt(sess.project.sessions) + " 个会话", "Project total: " + countFmt(sess.project.sessions) + " sessions")) : "")
       ]);
       if (state.show.win && hasStats(sess, ["total", "input", "output", "cache_read", "turns", "requests"])) {
@@ -1707,32 +1827,34 @@
             ((sess.title || "").trim() ? (function () {
               var full = String(sess.title).replace(/\s+/g, " ").trim();
               return '<span class="zu-st-name" title="' + escAttr(full) + '">' + ttEsc(full) + '</span>';
-            })() : "")) +
+            })() : ""), "", statDetailBtn("session")) +
+          (function () { statDetailData.session = { sessionId: sess.sid || "" }; return ""; })() +
           /* v300 行一：总用量 | 输入（缓存 N% 徽标随标签右侧）| 输出（含思考辅助行）；v412 标记类同本轮 */
           '<div class="zu-turn-kpis zu-krow-total">' +
             statKpi(kpiIco("total") + L("总用量", "Total tokens"), ttEsc(fmt(sess.total || 0)), turnVBkt(fmt(sess.total || 0))) +
             statKpi(kpiIco("input") + '<span class="zu-kpi-label">' + L("输入", "Input") + '</span>' +
               (hitPctOf(sess.input, sess.cache_read) >= 0 ? '<span class="hit zu-turn-hit">' + ttEsc(L("缓存", "cache ") + hitPctOf(sess.input, sess.cache_read) + "%") + '</span>' : ""),
-              ttEsc(fmt(sess.input || 0)), turnVBkt(fmt(sess.input || 0)), "", statCompBar(sess.cache_read, sess.input, "cache")) +
+              ttEsc(fmt(sess.input || 0)), turnVBkt(fmt(sess.input || 0)), statCacheWriteSub(sess.cache_write), statCompBar(sess.cache_read, sess.input, "cache")) +
             statKpi(kpiIco("output") + L("输出", "Output"), ttEsc(fmt(sess.output || 0)), turnVBkt(fmt(sess.output || 0)),
               (sess.reasoning > 0 ? ttEsc(L("含思考 ", "incl. ") + fmt(sess.reasoning)) : ""), statCompBar(sess.reasoning, sess.output, "think")) +
           '</div>' +
           /* 行二（v534 §2 差异化）：请求次数（本会话累计请求）| 对话轮数（distinct turn_id，
            * 真实 0 有效）| 模型数（models 非空数组才显长度）；所属项目会话数由下方范围说明承载 */
-          '<div class="zu-turn-kpis zu-krow-scale">' +
+          (zuDensity() === "compact" ? "" : '<div class="zu-turn-kpis zu-krow-scale">' +
             statKpi(kpiIco("requests") + L("请求次数", "Requests"), ttEsc(countFmt(sess.requests || 0)), turnVBkt(countFmt(sess.requests || 0))) +
             statKpi(kpiIco("turns") + L("对话轮数", "Turns"), ttEsc(countFmt(sess.turns || 0)), turnVBkt(countFmt(sess.turns || 0))) +
             statKpi(kpiIco("models") + L("模型数", "Models"),
               ((Array.isArray(sess.models) && sess.models.length) ? ttEsc(countFmt(sess.models.length)) : "—"),
               turnVBkt((Array.isArray(sess.models) && sess.models.length) ? countFmt(sess.models.length) : "")) +
-          '</div>' +
+          '</div>') +
           sessScopeNoteHtml +
+          statTrendLinks("session") +
           /* 行三（v534 §3 改名）：会话级耗时（v300 zusage 聚合；旧快照缺字段按 >0 门控整行收起，
            * 不伪造；累计请求耗时标签带口径 title，secLong 换算保留） */
-          ((sess.avg_duration_ms > 0 || sess.avg_ttft_ms > 0 || sess.duration_ms > 0)
+          ((zuDensity() !== "compact" && (sess.avg_duration_ms > 0 || sess.avg_ttft_ms > 0 || sess.duration_ms > 0))
             ? '<div class="zu-turn-kpis zu-turn-kpis--mid zu-krow-timing">' +
               (sess.avg_duration_ms > 0 ? statKpi(kpiIco("duration") + L("平均耗时", "Avg time"), ttEsc(sec(sess.avg_duration_ms)), turnVBkt(sec(sess.avg_duration_ms))) : "") +
-              (sess.avg_ttft_ms > 0 ? statKpi(kpiIco("latency") + L("平均首字延迟", "Avg first-token latency"), ttEsc(sec(sess.avg_ttft_ms)), turnVBkt(sec(sess.avg_ttft_ms))) : "") +
+              (sess.avg_ttft_ms > 0 ? statKpi(kpiIco("latency") + L("平均首字延迟", "Avg TTFT"), ttEsc(sec(sess.avg_ttft_ms)), turnVBkt(sec(sess.avg_ttft_ms))) : "") +
               (sess.duration_ms > 0 ? statKpi(statLbElapsed(), ttEsc(secLong(sess.duration_ms)), turnVBkt(secLong(sess.duration_ms))) : "") +
               '</div>' : "") +
           /* 行四（v302 用户规格）：平均输出速度（会话均 avg_tps，TPS_BANDS 档色文字）|
@@ -1781,31 +1903,33 @@
           "\x01" +
           statCompactStyle("today") +
           '<div class="zu-stat-tip zu-stat-tip--today" data-zu-w="' + STAT_TIP_W.today + '">' +
-          statHead(L("今日合计", "Today"), L("今天所有会话", "All sessions today")) +
+          statHead(L("今日合计", "Today"), L("今天所有会话", "All sessions today"), "", "", statDetailBtn("today")) +
+          (function () { statDetailData.today = {}; return ""; })() +
           /* 行一：总用量 | 输入（缓存命中率副行，柔和绿）| 输出（含思考副行）；v412 标记类同本轮 */
           '<div class="zu-turn-kpis zu-krow-total">' +
             statKpi(kpiIco("total") + L("总用量", "Total tokens"), ttEsc(fmt(today.total || 0)), turnVBkt(fmt(today.total || 0))) +
             statKpi(kpiIco("input") + '<span class="zu-kpi-label">' + L("输入", "Input") + '</span>', ttEsc(fmt(today.input || 0)), turnVBkt(fmt(today.input || 0)),
-              (today.input > 0 ? '<span class="hit">' + ttEsc(L("缓存命中率 ", "cache hit ") + Math.round((today.cache_read || 0) / today.input * 100) + "%") + '</span>' : ""), statCompBar(today.cache_read, today.input, "cache")) +
+              (today.input > 0 ? '<span class="hit">' + ttEsc(L("缓存命中率 ", "cache hit ") + Math.round((today.cache_read || 0) / today.input * 100) + "%") + '</span>' : "") + (statCacheWriteSub(today.cache_write) ? L(" · ", " · ") + statCacheWriteSub(today.cache_write) : ""), statCompBar(today.cache_read, today.input, "cache")) +
             statKpi(kpiIco("output") + L("输出", "Output"), ttEsc(fmt(today.output || 0)), turnVBkt(fmt(today.output || 0)),
               (today.reasoning > 0 ? ttEsc(L("含思考 ", "incl. ") + fmt(today.reasoning)) : ""), statCompBar(today.reasoning, today.output, "think")) +
           '</div>' +
           /* 行二（v302.2/v534 §2）：请求次数（今日累计请求）| 请求轮数（今日累计轮数，
            * 沿用现名与全局 distinct 口径）| 活跃会话（今日发起过请求的去重会话数，
            * v534 由「请求会话」改名；0=今日尚无会话请求，非伪造） */
-          '<div class="zu-turn-kpis zu-krow-scale">' +
+          (zuDensity() === "compact" ? "" : '<div class="zu-turn-kpis zu-krow-scale">' +
             statKpi(kpiIco("requests") + L("请求次数", "Requests"), ttEsc(countFmt(today.requests || 0)), turnVBkt(countFmt(today.requests || 0))) +
             /* 轮数/会话数：旧远端快照可能缺字段——缺显「—」不伪造 0（条面 913 行同款
              * != null 门控；本地新快照恒有值，0=今日尚无，照实显示） */
             statKpi(kpiIco("turns") + L("请求轮数", "Turns"), ttEsc(today.turns != null ? countFmt(today.turns) : "—"), turnVBkt(today.turns != null ? countFmt(today.turns) : "")) +
             statKpi(kpiIco("sessions") + L("活跃会话", "Active sessions"), ttEsc(today.sessions != null ? countFmt(today.sessions) : "—"), turnVBkt(today.sessions != null ? countFmt(today.sessions) : "")) +
-          '</div>' +
+          '</div>') +
+          statTrendLinks("today") +
           /* 行三（v534 §3 改名）：平均耗时 | 平均首字延迟（>0 门控缺失不伪造 0s）|
            * 累计请求耗时（Σ生成耗时，secLong 换算，标签带口径 title） */
-          ((today.avg_duration_ms > 0 || today.avg_ttft_ms > 0 || today.duration_ms > 0)
+          ((zuDensity() !== "compact" && (today.avg_duration_ms > 0 || today.avg_ttft_ms > 0 || today.duration_ms > 0))
             ? '<div class="zu-turn-kpis zu-turn-kpis--mid zu-krow-timing">' +
               (today.avg_duration_ms > 0 ? statKpi(kpiIco("duration") + L("平均耗时", "Avg time"), ttEsc(sec(today.avg_duration_ms)), turnVBkt(sec(today.avg_duration_ms))) : "") +
-              (today.avg_ttft_ms > 0 ? statKpi(kpiIco("latency") + L("平均首字延迟", "Avg first-token latency"), ttEsc(sec(today.avg_ttft_ms)), turnVBkt(sec(today.avg_ttft_ms))) : "") +
+              (today.avg_ttft_ms > 0 ? statKpi(kpiIco("latency") + L("平均首字延迟", "Avg TTFT"), ttEsc(sec(today.avg_ttft_ms)), turnVBkt(sec(today.avg_ttft_ms))) : "") +
               (today.duration_ms > 0 ? statKpi(statLbElapsed(), ttEsc(secLong(today.duration_ms)), turnVBkt(secLong(today.duration_ms))) : "") +
               '</div>' : "") +
           /* 行四（v302.2 改名「平均输出速度」统一三卡措辞）：今日加权均
@@ -2096,4 +2220,8 @@
     tip.addEventListener("pointerdown", statSortActivate);
     tip.addEventListener("click", statSortActivate);
     tip.addEventListener("keydown", statSortKeydown);
+    /* v535「详情」入口委托：同 tip 根、同生同灭（spawn 创建 / dispose 随 tip.remove 回收） */
+    tip.addEventListener("pointerdown", statDetailActivate);
+    tip.addEventListener("click", statDetailActivate);
+    tip.addEventListener("keydown", statDetailKeydown);
 

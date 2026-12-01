@@ -150,7 +150,7 @@ test('v301 today tip: cost gating collapses fee; EN locale stable', () => {
   assert.match(en, /Today/);
   assert.match(en, /All sessions today/);
   assert.match(en, /Avg time/);
-  assert.match(en, /Avg first-token latency/, 'v534 §3 改名');
+  assert.match(en, /Avg TTFT/, 'v534 §3 改名（59fc8b78 缩写）');
   assert.match(en, /Active sessions/, 'v534 §2 改名活跃会话');
   assert.match(en, /Avg output rate/);   // v302.2 改名（小写 o，非旧 Output rate）
   assert.match(en, /cache hit 99%/);
