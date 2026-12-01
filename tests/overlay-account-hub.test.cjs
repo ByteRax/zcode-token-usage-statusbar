@@ -319,3 +319,14 @@ test("the inline switch confirm keeps focus on the re-rendered button and Escape
   assert.equal(doc.activeElement, chip);
   assert.equal(doc.listenerCount(), 0);
 });
+
+/* ---------- 启动分片契约（跨热重载的回调与请求交接） ---------- */
+
+test("the boot fragment keeps account-hub callbacks per generation and never re-sends last generation's requests", () => {
+  const boot = fs.readFileSync(path.join(__dirname, "..", "src", "overlay", "00-boot-state-i18n.js"), "utf8");
+  assert.equal(boot.includes("__zuAhRequestCallbacks"), false);   // 回调表不再挂在 window 上跨代存活
+  assert.equal(boot.includes("/^account-hub-/.test(prevRequests[ci].action)"), false);
+  assert.ok(boot.includes('prevRequests[ci] && prevRequests[ci].action === "prompt-enhance-cancel" && typeof prevRequests[ci].requestId === "string"'));
+  assert.ok(boot.includes('"#zu-ah-chip,#zu-ah-panel,style[data-zu-ah]"'));   // 旧代节点启动自清
+  assert.ok(boot.includes("delete accountHubCallbacks[id]"));
+});

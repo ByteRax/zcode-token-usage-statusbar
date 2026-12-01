@@ -1048,3 +1048,17 @@ test("the first frame is pushed to a window after injection only while enabled, 
   assert.equal(frame.enabled, true);
   assert.equal(typeof frame.at, "number");
 });
+
+test("enabling the hub reconciles an interrupted switch before the first refresh", async (t) => {
+  const h = mainFixture(t);
+  t.mock.method(h.core, "ensureV2KeyWarm", () => Promise.resolve());
+  const reconcile = t.mock.method(h.core, "reconcileLastSwitch", () => ({ interrupted: true, repaired: true }));
+  const refresh = t.mock.method(h.quota, "queryAccountQuotas", async () => []);
+  t.mock.method(h.quota, "getCurrentQuotaCached", async () => ({ ok: false }));
+  h.setEnabled(true);
+  h.eval("ahApplyAutoRefresh()");
+  await new Promise(setImmediate);
+  assert.equal(reconcile.mock.calls.length, 1);
+  assert.equal(h.eval("ahMessage"), "上次切换被中断，已按当前登录态补齐套餐家族");
+  assert.equal(refresh.mock.calls.length, 1);
+});
