@@ -288,4 +288,11 @@ test('wires suggest controls and lifecycle across overlay and inject-main', () =
   assert.match(readOverlayPart('09-instance-settings-and-notes.js'), /zu-suggest-enable/);
   assert.match(readOverlayPart('12-instance-mount-and-boot.js'), /zuSuggestBoot/);
   assert.match(readOverlaySource(), /zuSuggestBoot/);
+  // Ghost line box follows the editor: a hard-coded px line-height misaligns the ghost baseline against the
+  // real text on hosts whose editor line-height differs (Windows ZCode 4.1.2: 20px vs the old 22px literal).
+  // The rule text is string-concatenated (class name via a constant), so lock the ZU_SUGGEST_STYLE declaration.
+  const styleDecl = SRC.slice(SRC.indexOf('var ZU_SUGGEST_STYLE ='), SRC.indexOf('var zuSuggestStyleEl'));
+  assert.ok(styleDecl.length > 200, 'ZU_SUGGEST_STYLE declaration located');
+  assert.match(styleDecl, /line-height:inherit;/);
+  assert.doesNotMatch(styleDecl, /line-height:\s*\d+px/);
 });
