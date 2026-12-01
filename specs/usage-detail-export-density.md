@@ -115,3 +115,13 @@
 
 - 导出超 5000 行截断并在文件内注记；CSV 用 UTF-8 BOM + CRLF；WorkBuddy 首版不覆盖导出与密度。
 - 导出列含 `session_id` / `turn_id` 元数据（不含正文、路径原文、凭据）。
+
+## 7. 实现回写（独立 Review 后，2026-12-02）
+
+- **列 key 以真实信封为准**：导出列定义的 `key` 必须是 `usage-detail` 各视图 items 的实际键名（排行视图为 `modelId` / `title` / `projectKey` / `unlinked` 等），不得自拟；测试对每个视图断言「列 key ⊆ 实跑样例的 item 键 ∪ 明确标注的可选键」。
+- **费用关闭时保留的列**：剥离所有金额列；`price_tier` / `price_version` 属非金额的估算层级元数据，保留。
+- **路径原文的除外项**：projects 视图的 `directory` 列是 §2.2 显式要求的统计维度（项目身份键），是「不含路径原文」规则的唯一除外；其余视图不得出现路径。
+- **公式注入防御的覆盖集**：文本列以 `=` `+` `-` `@` 或 TAB / CR 开头的，前置单引号；以 `-` 开头的文本（如 `--note`）同样防御；数值列的负数保持原样。以换行、全角「＝」、前导空格、U+FEFF 开头的载荷在 Excel / Sheets / Numbers 中均不构成公式向量，不做防御。
+- **CSV**：UTF-8 BOM 仅出现在文件头一次；每一行（含最后一行）以 CRLF 结尾。
+- **JSON 导出顶层形状**按 §2.5：`{schemaVersion, exportedAt, asOf, view, scopeKey, timezone, pricing, warnings, rows}`（白名单提升），`rows` 保持列投影。
+- **只导出当前页签已加载的行**：导出入口在弹框页脚；turns 视图不提供导出；截断说明随 `meta.note` 进文件。
