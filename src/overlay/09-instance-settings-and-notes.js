@@ -73,6 +73,11 @@
         clearInterval(rotPreview.timer);
         rotPreview.timer = null;
       }
+      if (cur === "mascot" && panel.classList.contains("open")) {
+        if (typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
+      } else if (typeof zuMascotStopPreview === "function") {
+        zuMascotStopPreview();
+      }
       panel.querySelectorAll(".zu-navitem").forEach(function (b) {
         if (b.getAttribute("data-sec") === cur) b.setAttribute("aria-current", "page");
         else b.removeAttribute("aria-current");
@@ -2366,6 +2371,29 @@
       if (ctxBkdBox) ctxBkdBox.checked = !!state.ctxBkd;
       var smoothCaretBox = panel.querySelector(".zu-smooth-caret-cfg");
       if (smoothCaretBox) smoothCaretBox.checked = !!state.smoothCaret;
+      var mr = state.mascotRoster || { c: 1, k: 1, d: 1, w: 1, m: 1 };
+      var mDotColors = {
+        c: "rgb" + "(217,119,87)", k: "rgb" + "(148,127,214)", d: "rgb" + "(215,223,239)",
+        w: "rgb" + "(78,111,255)", m: "rgb" + "(232,140,64)"
+      };
+      panel.querySelectorAll(".zu-mascot-card").forEach(function (card) {
+        var rk = card.getAttribute("data-roster");
+        var on = !!mr[rk];
+        card.setAttribute("aria-pressed", on ? "true" : "false");
+        var pill = card.querySelector(".zu-mascot-pill");
+        if (pill) pill.textContent = on ? L("上场中", "Active") : L("休息中", "Resting");
+        var dot = card.querySelector(".zu-mascot-dot");
+        if (dot && mDotColors[rk]) dot.style.background = mDotColors[rk];
+      });
+      var mPreset = (mr.c && mr.k && mr.d && mr.w && mr.m) ? "quad_crabs"
+        : (mr.c && mr.k && mr.d && mr.w && !mr.m) ? "quad"
+          : (mr.c && mr.k && !mr.d && !mr.w && !mr.m) ? "duo"
+            : (!mr.c && !mr.k && !mr.d && !mr.w && !mr.m) ? "off" : "custom";
+      panel.querySelectorAll(".zu-mascot-preset-btn").forEach(function (btn) {
+        btn.setAttribute("aria-pressed", btn.getAttribute("data-mpreset") === mPreset ? "true" : "false");
+      });
+      var mascotHabBox = panel.querySelector(".zu-mascot-habitat-enable");
+      if (mascotHabBox) mascotHabBox.checked = state.mascotHabitat !== 0;
       var cptBox = panel.querySelector(".zu-cpt-btn");
       if (cptBox) cptBox.checked = !!state.ctxCpt;
       var costBox = panel.querySelector(".zu-cost-enable");
@@ -2645,6 +2673,46 @@
         syncSettingsScroll();
         return;
       }
+      var rosterCard = e.target.closest && e.target.closest(".zu-mascot-card");
+      if (rosterCard) {
+        var rk = rosterCard.getAttribute("data-roster");
+        if (!state.mascotRoster) state.mascotRoster = { c: 1, k: 1, d: 1, w: 1, m: 1 };
+        if (rk) state.mascotRoster[rk] = state.mascotRoster[rk] ? 0 : 1;
+        var mr1 = state.mascotRoster;
+        state.mascotEnabled = (mr1.c || mr1.k || mr1.d || mr1.w || mr1.m) ? 1 : 0;
+        state.mascotMode = !state.mascotEnabled ? "off" : (mr1.c && mr1.k && mr1.d && mr1.w && mr1.m) ? "quad_crabs" : (mr1.c && mr1.k && mr1.d && mr1.w && !mr1.m) ? "quad" : (mr1.c && mr1.k && !mr1.d && !mr1.w && !mr1.m) ? "duo" : "custom";
+        persist();
+        if (typeof zuMascotSyncEnabled === "function") zuMascotSyncEnabled();
+        if (state.mascotEnabled && typeof wantedEl !== "undefined" && wantedEl && typeof zuMascotNotify === "function") zuMascotNotify(wantedEl, false, false);
+        if (typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
+        syncPanel();
+        return;
+      }
+      var mPresetBtn = e.target.closest && e.target.closest(".zu-mascot-preset-btn");
+      if (mPresetBtn) {
+        var mp = mPresetBtn.getAttribute("data-mpreset") || "quad_crabs";
+        state.mascotRoster = mp === "duo" ? { c: 1, k: 1, d: 0, w: 0, m: 0 }
+          : mp === "quad" ? { c: 1, k: 1, d: 1, w: 1, m: 0 }
+            : mp === "off" ? { c: 0, k: 0, d: 0, w: 0, m: 0 }
+              : { c: 1, k: 1, d: 1, w: 1, m: 1 };
+        state.mascotMode = mp;
+        state.mascotEnabled = mp === "off" ? 0 : 1;
+        persist();
+        if (typeof zuMascotSyncEnabled === "function") zuMascotSyncEnabled();
+        if (state.mascotEnabled && typeof wantedEl !== "undefined" && wantedEl && typeof zuMascotNotify === "function") zuMascotNotify(wantedEl, false, false);
+        if (typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
+        syncPanel();
+        return;
+      }
+      var poseBtn = e.target.closest && e.target.closest(".zu-mascot-pose-btn");
+      if (poseBtn) {
+        var nextPose = poseBtn.getAttribute("data-pose") || "idle";
+        panel.querySelectorAll(".zu-mascot-pose-btn").forEach(function (b) {
+          b.setAttribute("aria-pressed", b === poseBtn ? "true" : "false");
+        });
+        if (typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"), nextPose);
+        return;
+      }
       var presetBtn = e.target.closest && e.target.closest(".zu-src-preset");
       if (presetBtn) {
         if (presetBtn.dataset.src && presetBtn.dataset.base) pluginRequest("quota-src-key", { id: presetBtn.dataset.src, field: "baseUrl", value: presetBtn.dataset.base }, function (result) {
@@ -2866,6 +2934,7 @@
        * v208：有待重启红点且未查看时直接落到「插件更新」分区（激活即 ack，红点灭），确保立刻看到提示与重启按钮 */
       if (activeSettingsSec() === "update") ackUpdateDots();
       else if (updDotOn()) activateSettingsSec("update");
+      else if (activeSettingsSec() === "mascot" && typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
       panel.setAttribute("aria-modal", "false");
       gear.setAttribute("aria-expanded", "true");
       panel.style.height = "";   // v101：重开时按当前分区内容重测高度（开着的期间高度锁死）
@@ -3367,6 +3436,12 @@
         state.smoothCaret = t2.checked ? 1 : 0;
         persist();
         if (typeof zuCaretSyncEnabled === "function") zuCaretSyncEnabled();
+        return;
+      }
+      if (t2.classList.contains("zu-mascot-habitat-enable")) {
+        state.mascotHabitat = t2.checked ? 1 : 0;
+        persist();
+        if (typeof zuMascotSyncEnabled === "function") zuMascotSyncEnabled();
         return;
       }
       if (t2.classList.contains("zu-cpt-btn")) {

@@ -988,6 +988,7 @@
     if (typeof zuTbrDispose === "function") zuTbrDispose();   // v512：任务侧栏「后台运行中」标识的周期拍、标识节点与样式表随代际清理
     if (typeof zuCaretDispose === "function") zuCaretDispose();   // 平滑打字光标：事件监听、定时器、光标节点与样式表随代际清理
     if (typeof zuSuggestDispose === "function") zuSuggestDispose();   // 建议下一条提示词：取消在途、事件监听与幽灵覆层随代际清理
+    if (typeof zuMascotDispose === "function") zuMascotDispose();   // 像素伙伴：定时节拍、舞台 DOM、事件监听与样式表随代际清理
     window.__zusageWantSids = [];
     window.__zusageWantSid = "";
     window.__zusageGitPaths = [];   // v96：主进程下轮 tick 读到空集即停查

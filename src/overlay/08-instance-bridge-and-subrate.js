@@ -775,6 +775,11 @@
          * 会话，多窗/分栏下会把别的会话的会话均串进本格（v181 补修）。 */
         (lastView && lastView.session && typeof lastView.session.avg_tps === "number" &&
          isFinite(lastView.session.avg_tps) && lastView.session.avg_tps > 0) ? lastView.session.avg_tps : 0) : null;
+      if (typeof zuMascotNotify === "function" && typeof wantedEl !== "undefined" && wantedEl) {
+        try {
+          zuMascotNotify(wantedEl, !!(stats && !stats.complete), !!(stats && stats.phase === "error"));
+        } catch (e) { }
+      }
       liveStatsCur = stats;
       if (typeof zuSuggestNotify === "function" && typeof pickedSid !== "undefined" && typeof wantedEl !== "undefined") {
         try {

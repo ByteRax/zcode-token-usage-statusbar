@@ -129,7 +129,7 @@
    * 确定性历史行（[data-zusage-deterministic]，挂在消息流 turn 容器末尾）一并自清。
    * v80：面板（.zusage-panel）挂 body 不随条走，清理选择器单列。 */
   try {
-    document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc,.zusage-rate-tip,.zusage-quota-tip,.zu-quota,.zu-git,.zu-tsb,.zu-compact-btn,.zu-ac-info,.zu-ac-hint,.zu-compact-dlg,.zu-ctx-bkd-tok,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-qd-entry,.zu-qd-entries,#zu-qd-style,.zusage-git-tip,.zusage-panel,.zu-mp-host,.zu-mp-ov,[data-zusage-deterministic],[data-zusage-loading-status],.zu-more-panel,.zu-subrate,.zu-wfrun,.zu-substat,.zu-enhance,.zu-sysm,.zusage-sysmon-tip,.zusage-upd-note-tip,.zu-pico-ov,#zu-pico-style,.zu-smooth-caret,style.zu-caret-style,.zu-ghost-overlay,style.zu-suggest-style").forEach(function (el) { el.remove(); });
+    document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc,.zusage-rate-tip,.zusage-quota-tip,.zu-quota,.zu-git,.zu-tsb,.zu-compact-btn,.zu-ac-info,.zu-ac-hint,.zu-compact-dlg,.zu-ctx-bkd-tok,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-qd-entry,.zu-qd-entries,#zu-qd-style,.zusage-git-tip,.zusage-panel,.zu-mp-host,.zu-mp-ov,[data-zusage-deterministic],[data-zusage-loading-status],.zu-more-panel,.zu-subrate,.zu-wfrun,.zu-substat,.zu-enhance,.zu-sysm,.zusage-sysmon-tip,.zusage-upd-note-tip,.zu-pico-ov,#zu-pico-style,.zu-smooth-caret,style.zu-caret-style,.zu-ghost-overlay,style.zu-suggest-style,.zu-mascot-stage,style.zu-mascot-style").forEach(function (el) { el.remove(); });
   } catch (e) { }
   /* v500：资源中心旧代顶栏 / Tooltip / 菜单 / 补丁样式自清（另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-rc-root,.zu-rc-tip,.zu-rc-menu,.zu-patch-style,.zu-perf-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
@@ -150,7 +150,7 @@
 
   /* ---------- 共享状态（多实例一致）：显示项/语言/上下文覆盖/最近一次数据 ---------- */
   var LS = { show: "zusage3.show", devKeepTip: "zusage3.devKeepTip", ctxOv: "zusage3.ctxOv", lang: "zusage3.lang", cnNum: "zusage3.cnNum", sec: "zusage3.sec", rstCdh: "zusage3.rstCdh", projPath: "zusage3.projPath", theme: "zusage3.theme", ctxEnh: "zusage3.ctxEnh", ctxBkd: "zusage3.ctxBkd", cmdkW: "zusage3.cmdkW", cmpAnn: "zusage3.cmpAnn", updSeen: "zusage3.updSeen", forceKmb: "zusage3.forceKmb", ctxCpt: "zusage3.ctxCpt", cost: "zusage3.cost", barJust: "zusage3.barJust", barOrder: "zusage3.barOrder", barPriority: "zusage3.barPriority", autoCompact: "zusage3.autoCompact", tipClick: "zusage3.tipClick", tipHoverMs: "zusage3.tipHoverMs", quotaRemain: "zusage3.quotaRemain", sysmonCfg: "zusage3.sysmonCfg",
-    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset", taskBgBadge: "zusage3.taskBgBadge", smoothCaret: "zusage3.smoothCaret" };
+    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset", taskBgBadge: "zusage3.taskBgBadge", smoothCaret: "zusage3.smoothCaret", mascotEnabled: "zusage3.mascotEnabled", mascotMode: "zusage3.mascotMode", mascotRoster: "zusage3.mascotRoster", mascotHabitat: "zusage3.mascotHabitat", mascotHabIdx: "zusage3.mascotHabIdx" };
   /* 状态条排序与优先级只作用于条面八个项目，不改变工具行 Git/额度等宿主按钮。 */
   var ZU_BAR_KEYS = ["speed", "turn", "win", "today", "proj", "tools", "sub", "sysmon"];
   /* 缺省优先级按「状态栏显示升级」设计稿：速度/本轮=高、会话/今日/项目=普通、工具/子代理=低。
@@ -790,6 +790,11 @@
        缺省开启，仅显式 "0" 关闭；纯渲染端展示偏好存 localStorage */
     ctxBkd: 1,
     smoothCaret: 1,
+    mascotEnabled: 0,
+    mascotMode: "off",
+    mascotRoster: { c: 0, k: 0, d: 0, w: 0, m: 0 },
+    mascotHabitat: 1,
+    mascotHabIdx: -1,
     /* v200 「上下文容量」弹层内「压缩上下文」按钮开关（issue #174）：缺省开启，仅显式
        "0" 关闭；纯渲染端展示偏好存 localStorage；自动压缩阈值行不受影响（v179 独立开关） */
     ctxCpt: 1,
@@ -966,6 +971,29 @@
     if (ls(LS.ctxEnh, "") === "0") state.ctxEnh = 0;
     if (ls(LS.ctxBkd, "") === "0") state.ctxBkd = 0;
     if (ls(LS.smoothCaret, "") === "0") state.smoothCaret = 0;
+    if (ls(LS.mascotEnabled, "") === "1") state.mascotEnabled = 1;
+    if (ls(LS.mascotHabitat, "") === "0") state.mascotHabitat = 0;
+    var mhi0 = parseInt(ls(LS.mascotHabIdx, ""), 10);
+    if (!isNaN(mhi0) && mhi0 >= -1 && mhi0 < 11) state.mascotHabIdx = mhi0;
+    var mm0 = ls(LS.mascotMode, "");
+    if (mm0 === "duo" || mm0 === "quad" || mm0 === "quad_crabs" || mm0 === "off" || mm0 === "custom") state.mascotMode = mm0;
+    var mr0 = ls(LS.mascotRoster, "");
+    if (mr0) {
+      try {
+        var mrP = JSON.parse(mr0);
+        if (mrP && typeof mrP === "object") {
+          state.mascotRoster = {
+            c: mrP.c ? 1 : 0, k: mrP.k ? 1 : 0, d: mrP.d ? 1 : 0, w: mrP.w ? 1 : 0, m: mrP.m ? 1 : 0
+          };
+        }
+      } catch (e) { }
+    } else if (state.mascotMode !== "off" || state.mascotEnabled) {
+      if (state.mascotMode === "duo") state.mascotRoster = { c: 1, k: 1, d: 0, w: 0, m: 0 };
+      else if (state.mascotMode === "quad") state.mascotRoster = { c: 1, k: 1, d: 1, w: 1, m: 0 };
+      else state.mascotRoster = { c: 1, k: 1, d: 1, w: 1, m: 1 };
+    }
+    var rAny = state.mascotRoster.c || state.mascotRoster.k || state.mascotRoster.d || state.mascotRoster.w || state.mascotRoster.m;
+    state.mascotEnabled = rAny ? 1 : 0;
     if (ls(LS.ctxCpt, "") === "0") state.ctxCpt = 0;
     if (ls(LS.cost, "") === "0") state.cost = 0;
     if (ls(LS.cmdkW, "") === "0") state.cmdkW = 0;
@@ -998,6 +1026,11 @@
     lsSet(LS.ctxEnh, state.ctxEnh ? "1" : "0");
     lsSet(LS.ctxBkd, state.ctxBkd ? "1" : "0");
     lsSet(LS.smoothCaret, state.smoothCaret ? "1" : "0");
+    lsSet(LS.mascotEnabled, state.mascotEnabled ? "1" : "0");
+    lsSet(LS.mascotMode, state.mascotMode || "off");
+    lsSet(LS.mascotRoster, JSON.stringify(state.mascotRoster || { c: 0, k: 0, d: 0, w: 0, m: 0 }));
+    lsSet(LS.mascotHabitat, state.mascotHabitat ? "1" : "0");
+    lsSet(LS.mascotHabIdx, String(typeof state.mascotHabIdx === "number" ? state.mascotHabIdx : -1));
     lsSet(LS.ctxCpt, state.ctxCpt ? "1" : "0");
     lsSet(LS.cost, state.cost ? "1" : "0");
     lsSet(LS.cmdkW, state.cmdkW ? "1" : "0");

@@ -142,6 +142,8 @@
 
   [<img src="promo/features/live/rotator.webp" width="560" alt="状态轮播">](promo/features/live/rotator.webp)
 
+- **像素伙伴（Pixel Mascot）**：默认「全员休息」；在 ⚙ → 像素伙伴里点亮 Claude 蟹、Gemini 猫、GPT 白龙、DeepSeek 蓝鲸、迷你小蟹角中的任意组合（双宠经典 / 四宠同台 / 四宠+三蟹 / 自由组合），宠物在输入卡片顶缘陪伴：轻戳左右、4 连击挠痒痒、60s 打盹、随机彩蛋、全高度拖拽叠塔与菜单弹出自动礼貌避让；「显示昼夜像素摆件」默认开启，11 款摆件随时间自动呈现、单击切换。
+
 ## 远程会话、Web 远控与命令行查询
 
 - **SSH / WSL 远端会话**：连接远程服务器或 WSL 时独立查询并展示远端数据库用量（状态条左侧显示「远端」标记；配置步骤见 [远程会话指南](user-guide.md#远程会话)）。
