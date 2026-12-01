@@ -27513,6 +27513,59 @@ function zuRcTopMenuKey(e) {
     return added;
   }
 
+  /* 响应体体积帽（与导入链的文件帽同值）：渲染端首条外链，被劫持 / 故障的 CDN 返回数百 MB 时不能整体读进内存再 parse。
+   * 三层：Content-Length 头超帽 → 不读体直接拒；带 body 流 → 流式读、累计超帽即 abort；既无头也无流（旧运行时）→ text() 后按字节兜底。 */
+  var ZU_ROTATOR_EXTRA_MAX_BYTES = 8 * 1024 * 1024;
+  function zuRotReadCapped(r, ctl) {
+    var over = new Error("payload too large");
+    var declared = null;
+    try { declared = r && r.headers && typeof r.headers.get === "function" ? r.headers.get("content-length") : null; } catch (e) { declared = null; }
+    if (declared !== null && declared !== "" && isFinite(parseInt(declared, 10)) && parseInt(declared, 10) > ZU_ROTATOR_EXTRA_MAX_BYTES) {
+      if (ctl) { try { ctl.abort(); } catch (e) { } }
+      return Promise.reject(over);
+    }
+    var reader = null;
+    try { reader = r && r.body && typeof r.body.getReader === "function" ? r.body.getReader() : null; } catch (e) { reader = null; }
+    if (!reader) {
+      return r.text().then(function (txt) {
+        var n = txt.length;
+        /* 无 TextEncoder 的 realm（精简 VM 沙箱）按「字符数 × 3」保守估 UTF-8 上界（BMP 内每码元最多 3 字节） */
+        if (typeof TextEncoder === "function") { try { n = new TextEncoder().encode(txt).length; } catch (e) { n = txt.length * 3; } }
+        else n = txt.length * 3;
+        if (n > ZU_ROTATOR_EXTRA_MAX_BYTES) throw over;
+        return txt;
+      });
+    }
+    var chunks = [], total = 0;
+    var pump = function () {
+      return reader.read().then(function (step) {
+        if (step && step.done) return;
+        var v = step && step.value;
+        total += v && typeof v.byteLength === "number" ? v.byteLength : 0;
+        if (total > ZU_ROTATOR_EXTRA_MAX_BYTES) {
+          if (ctl) { try { ctl.abort(); } catch (e) { } }
+          try { if (reader.cancel) return reader.cancel().then(function () { throw over; }, function () { throw over; }); } catch (e) { }
+          throw over;
+        }
+        chunks.push(v);
+        return pump();
+      });
+    };
+    return pump().then(function () {
+      var out = "";
+      if (typeof TextDecoder === "function") {
+        try {
+          var dec = new TextDecoder("utf-8"), merged = new Uint8Array(total), off = 0;
+          for (var i = 0; i < chunks.length; i++) { merged.set(chunks[i], off); off += chunks[i].byteLength; }
+          out = dec.decode(merged);
+          return out;
+        } catch (e) { }
+      }
+      for (var j = 0; j < chunks.length; j++) out += String.fromCharCode.apply(null, chunks[j]);
+      try { return decodeURIComponent(escape(out)); } catch (e2) { return out; }
+    });
+  }
+
   /* 下载链：多源串行回退，单源 10s 超时（AbortController，结算即清并 unref，无遗留定时器）。 */
   function zuRotFetchExtraPacks() {
     if (typeof fetch !== "function") return;
@@ -27529,7 +27582,7 @@ function zuRcTopMenuKey(e) {
         if (typeof timer.unref === "function") timer.unref();
         p.then(function (r) {
           if (!r || !r.ok) throw new Error("http " + (r && r.status));
-          return r.text();
+          return zuRotReadCapped(r, ctl);
         }).then(function (txt) {
           if (done) return;
           settle();
