@@ -2327,6 +2327,8 @@
       if (ppBox) ppBox.checked = !!state.projPath;
       var ctxEnhBox = panel.querySelector(".zu-ctx-enh");
       if (ctxEnhBox) ctxEnhBox.checked = !!state.ctxEnh;
+      var bgBadgeBox = panel.querySelector(".zu-task-bg-badge");
+      if (bgBadgeBox) bgBadgeBox.checked = !!state.taskBgBadge;
       var ctxBkdBox = panel.querySelector(".zu-ctx-bkd");
       if (ctxBkdBox) ctxBkdBox.checked = !!state.ctxBkd;
       var cptBox = panel.querySelector(".zu-cpt-btn");
@@ -3249,6 +3251,13 @@
         state.ctxEnh = t2.checked ? 1 : 0;
         persist();
         renderAll(false);
+        return;
+      }
+      if (t2.classList.contains("zu-task-bg-badge")) {
+        /* v523：后台标识显示开关——纯渲染偏好；下一次对账（≤1200ms）自动摘除/补上，
+         * 无需手工调 zuTbrSync（进程级文档对象，对账拍本就常驻） */
+        state.taskBgBadge = t2.checked ? 1 : 0;
+        persist();
         return;
       }
       if (t2.classList.contains("zu-ctx-bkd")) {
