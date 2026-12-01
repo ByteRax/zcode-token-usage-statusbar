@@ -2,12 +2,15 @@
 """tests/*.test.cjs 夹具的跨平台可移植性静态棘轮：Windows 上恒红、macOS 上恒绿的夹具写法不许再新增。
 
 这些写法在 macOS 上都是绿的，只有 Windows 上跑才红（rules/tests.md §1 的陷阱 ② 与「整文件 vm 加载
-inject-main.cjs 的夹具」，以及 vm 沙箱写死平台的权限位陷阱）。本棘轮按文本特征拦，四条规则各有自测用例锁住
-识别器的形状；窗口 URL 两条只认「窗口 URL 位置」的写法，渲染端夹具的 location.href、URL 编码样本与注释行不受限。
+inject-main.cjs 的夹具」，以及 vm 沙箱写死平台的权限位陷阱）。本棘轮按文本特征拦，各有自测用例锁住识别器的
+形状；窗口 URL 两条只认「窗口 URL 位置」的写法，渲染端夹具的 location.href、URL 编码样本与注释行不受限。
+第五条规则与平台无关、管的是确定性：全 IIFE 渲染端夹具的沙箱必须冻结 performance.now（heavy() 的跳拍门
+以墙钟计单拍成本，否则用例按机器负载偶发红）。
 
 已知盲区（有意不做，避免启发式越拦越宽）：模板字符串里的 URL、名字不含 url 的变量承接的 URL 字面量、
 经变量转递后的路径比较、switch-case / assert.equal 形式的路径比较、跨行的按平台三元表达式；沙箱平台经参数
-或变量转递（`platform: p || 'darwin'`）、真实 `fs` 写在 `platform` 行之前或隔了两行以上、真实 `fs` 以别名注入的写法。
+或变量转递（`platform: p || 'darwin'`）、真实 `fs` 写在 `platform` 行之前或隔了两行以上、真实 `fs` 以别名注入的写法；
+rAF / interval 桩经变量或参数转递进沙箱的全 IIFE 夹具（第五条认不出）。
 """
 import re
 import unittest
@@ -37,6 +40,11 @@ REAL_FS = re.compile(r"\b(?:const|let|var)\s+fs\s*=\s*require\(\s*['\"](?:node:)
 LITERAL_SANDBOX_PLATFORM = re.compile(r"""\bprocess\s*:\s*\{[^}\n]*?\bplatform\s*:\s*['"]\w+['"]\s*[,}]""")
 FS_SHORTHAND = re.compile(r"[\s,{[]fs[\s,}\]]")
 TRAILING_COMMENT = re.compile(r"""\s//.*$""")
+# 全 IIFE 渲染端夹具：沙箱里同时有 rAF 桩与 interval 桩（会驱动 heavy() 对账拍）
+RAF_STUB = re.compile(r"requestAnimationFrame\s*:")
+INTERVAL_STUB = re.compile(r"\bsetInterval\s*:")
+# 沙箱里冻结的 perf 时钟（overlay-lifecycle 夹具的约定：performance: { now: () => 0 }）
+PERF_CLOCK_PIN = re.compile(r"performance\s*:\s*\{")
 
 
 def _lines(text):
@@ -92,6 +100,21 @@ def literal_platform_with_real_fs(text):
         if LITERAL_SANDBOX_PLATFORM.search(TRAILING_COMMENT.sub("", line)) and FS_SHORTHAND.search(window):
             hits.append((no, line.strip()))
     return hits
+
+
+def unpinned_perf_clock(text):
+    """全 IIFE 渲染端夹具（沙箱同时有 requestAnimationFrame 与 setInterval 桩，会驱动 heavy() 对账拍）里没有冻结
+    performance.now 的位置 → [(行号, rAF 桩所在行)]。
+    沙箱没有 performance 时 perfMs() 回落 Date.now()，heavy() 的 v349 跳拍降频（单拍 ≥16ms 就跳过之后 600ms 内
+    的对账拍）成了墙钟随机数：冷进程启动阶段那一拍偶发超 16ms，api.attach 的立即对账（instSid 只在这里赋值）与
+    tick 对账全部早退，用例按「身份未知」渲染而偶发红（机器满载时 6.5%）。约定同 overlay-lifecycle 夹具：沙箱注入
+    `performance: { now: () => 0 }`；需要注入耗时的用例在 inject 后经沙箱重写。"""
+    lines = _lines(text)
+    if not (any(RAF_STUB.search(line) for _, line in lines) and any(INTERVAL_STUB.search(line) for _, line in lines)):
+        return []
+    if any(PERF_CLOCK_PIN.search(line) for _, line in lines):
+        return []
+    return [(no, line) for no, line in lines if RAF_STUB.search(line)][:1]
 
 
 def read_test(path):
@@ -201,6 +224,21 @@ class DetectorShapeTests(unittest.TestCase):
         self.assertEqual(literal_platform_with_real_fs(head + "  process: { platform: 'darwin' }, execFile: fake, // path, fs,\n"), [])
         self.assertEqual(literal_platform_with_real_fs(head + "  process: { platform: 'darwin' },\n  // path, fs,\n  execFile: fake,\n"), [])
 
+    def test_unpinned_perf_clock(self):
+        head = "  const sandbox = vm.createContext({ window, document, console,\n"
+        timers = "    setInterval: (fn, ms) => { timers.set(++id, { fn, ms, interval: true }); return id; },\n"
+        raf = "    requestAnimationFrame: fn => { frames.set(++id, fn); return id; }, cancelAnimationFrame: n => frames.delete(n),\n"
+        self.assertEqual([no for no, _ in unpinned_perf_clock(head + timers + raf)], [3], "rAF 桩所在行就是缺冻结的位置")
+        self.assertEqual(unpinned_perf_clock(head + "    performance: { now: () => 0 },\n" + timers + raf), [], "冻结为 0 的夹具不受管")
+        self.assertEqual(unpinned_perf_clock(head + timers + "    performance: { now: () => 0 }, requestAnimationFrame: fn => {},\n"), [],
+                         "冻结与 rAF 桩写在同一行同样算冻结")
+        # 只有 rAF 桩、没有 interval 桩（不驱动对账拍）的沙箱不受管；只有定时器桩、没有 rAF 的同样不受管
+        self.assertEqual(unpinned_perf_clock(head + raf), [])
+        self.assertEqual(unpinned_perf_clock(head + timers), [])
+        # 注释里写冻结不算；rAF 桩只出现在注释里也不是夹具
+        self.assertEqual([no for no, _ in unpinned_perf_clock(head + "    // performance: { now: () => 0 }, 已有\n" + timers + raf)], [4])
+        self.assertEqual(unpinned_perf_clock(head + timers + "    // requestAnimationFrame: fn => {}\n"), [])
+
 
 class FixturePortabilityTests(unittest.TestCase):
     maxDiff = None
@@ -223,6 +261,11 @@ class FixturePortabilityTests(unittest.TestCase):
         self.assertEqual(offenders(literal_platform_with_real_fs), {},
                          "vm 沙箱的 process.platform 写死字符串再挂真实 fs：Windows 的 fs 恒报 0o666，0600 夹具被判成权限过宽；"
                          "取真实 process.platform，或同时注入目标平台的 fs 替身")
+
+    def test_full_overlay_harnesses_freeze_the_perf_clock(self):
+        self.assertEqual(offenders(unpinned_perf_clock), {},
+                         "全 IIFE 渲染端夹具的沙箱必须冻结 performance.now：heavy() 的 v349 跳拍门以墙钟计单拍成本，"
+                         "冷进程首拍偶发 ≥16ms 就吞掉 api.attach / tick 的对账，用例按身份未知渲染而偶发红")
 
 
 if __name__ == "__main__":

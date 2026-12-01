@@ -92,6 +92,7 @@ function harness({ lang = null } = {}) {
     clearTimeout: n => timers.delete(n),
     setInterval: (fn, ms) => { timers.set(++id, { fn, ms, interval: true }); return id; },
     clearInterval: n => timers.delete(n),
+    performance: { now: () => 0 },   // 冻结 perf 时钟：heavy() 的跳拍门（v349）不吃墙钟，见 tests/test_fixture_portability.py
     requestAnimationFrame: fn => { timers.set(++id, { fn, ms: 0, interval: false }); return id; },
     cancelAnimationFrame: n => { timers.delete(n); frames.delete(n); },
     MutationObserver: class {
