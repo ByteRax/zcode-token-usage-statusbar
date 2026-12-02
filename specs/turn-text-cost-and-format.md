@@ -38,7 +38,7 @@
     - 速率缺失：`Generation time missing, rate hidden`；输出未知：`Output unknown`；状态后缀 ` · failed` / ` · interrupted`
     - 生成中：`⚡ Generating · observed 5.0s · 12.3 chars/s`
 11. **识别器**：`isRateLine` 同时认 `token/s(本轮)` / `tok/s(本轮)` 与 `token/s(this turn)` / `tok/s(this turn)`——悬停说明卡与「模型历史统计行在位、不叠双行」对两种语言等效。`zuIsUnavailableText` 早已双语比对，不变。
-12. **缓存与切换**：语言切换沿用 v177 既有守卫（bump `richTextUnitEpoch` + 清 attempts），在途的旧语言回执与旧单位回执一并被 epoch 拒绝。占位行在下一拍扫描按新语言重写（文本不同即更新）；**已缓存的富文本行按既有契约不重算**——本窗口历史轮保留切换前文本，页面重载后按新语言重取（规则 4 的同一限制）。
+12. **缓存与切换**：语言切换沿用 v177 既有守卫（bump `richTextUnitEpoch` + 清 attempts），在途的旧语言回执与旧单位回执一并被 epoch 拒绝。占位行在下一次扫描触达该轮时按新语言重写（文本不同即更新；语言切换本身不额外触发全量扫描——观察态下由消息流变更驱动，回退态下随 500ms 节拍）；**已缓存的富文本行按既有契约不重算**——本窗口历史轮保留切换前文本，页面重载后按新语言重取（规则 4 的同一限制）。
 13. **生效条件**：`inject-main.cjs` 是冷文件。只热更新浮层时，占位行与标记立即变英文，但旧主进程忽略 `lang` 字段、富文本行仍是中文；完全重启 ZCode 后两形态一致。
 14. **单测**：Python 测 `format_turn_line(lang="en")` 全段文案、英文耗时分档、英文采样时刻、`--lang en` 命令行开关、缺省中文逐字不变；Node 测主桥 `lang:"en"` → `--lang en`（缺省不带）、浮层 turn-text 请求带 `lang`、英文占位行 / 不可用行文本、`isRateLine` 认英文标记且仍认旧标记。
 
