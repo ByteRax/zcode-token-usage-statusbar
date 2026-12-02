@@ -162,8 +162,8 @@ test('19 种卡片状态矩阵渲染完整（含全部阶段、sensor 能力、�
     ['7-extracting', makeSnap({ seq: 8, component: 'installing', operation: { id: 'op1', generation: 1, kind: 'install', phase: 'extracting', receivedBytes: 2120897, totalBytes: 2120897, cancellable: true, startedAt: 1, errorCode: null } }), ['解压中', '正在安全解压运行文件', 'zu-rc-ff-prog-ind']],
     ['8-testing', makeSnap({ seq: 9, component: 'installing', operation: { id: 'op1', generation: 1, kind: 'install', phase: 'testing', receivedBytes: 2120897, totalBytes: 2120897, cancellable: true, startedAt: 1, errorCode: null } }), ['验证中', '最小采样', 'zu-rc-ff-prog-ind']],
     ['9-committing', makeSnap({ seq: 10, component: 'installing', operation: { id: 'op1', generation: 1, kind: 'install', phase: 'committing', receivedBytes: 2120897, totalBytes: 2120897, cancellable: false, startedAt: 1, errorCode: null } }), ['正在完成安装', '原子提交', '取消安装']],
-    ['10-ready-available', makeSnap({ seq: 11, component: 'ready', sensor: 'available', source: 'managed', version: '2.72.0' }), ['已安装', '2.72.0', '插件托管', '传感器可用', '重新检测', '重新安装', '卸载']],
-    ['11-ready-partial', makeSnap({ seq: 12, component: 'ready', sensor: 'partial', source: 'managed', version: '2.72.0', elevated: true }), ['已安装', '部分可用（仅 GPU，CPU 未提供）', '管理员权限下仅采集 GPU 温度']],
+    ['10-ready-available', makeSnap({ seq: 11, component: 'ready', sensor: 'available', source: 'managed', version: '2.72.0' }), ['已安装', '2.72.0', '插件托管', '传感器：全部可读', '重新检测', '重新安装', '卸载']],
+    ['11-ready-partial', makeSnap({ seq: 12, component: 'ready', sensor: 'partial', source: 'managed', version: '2.72.0', elevated: true }), ['已安装', '部分可用（仅部分传感器可读）', '管理员权限下仅采集 GPU 温度']],
     ['12-ready-unknown-temp-off', makeSnap({ seq: 13, component: 'ready', sensor: 'unknown', source: 'managed', version: '2.72.0' }), ['已安装，开启温度监控后采样', '开启温度监控', '重新检测', '卸载']],
     ['13-ready-unavailable', makeSnap({ seq: 14, component: 'ready', sensor: 'unavailable', source: 'managed', version: '2.72.0' }), ['已安装', '硬件未提供可读温度传感器', '重新检测']],
     ['14-ready-permission-limited', makeSnap({ seq: 15, component: 'ready', sensor: 'permission-limited', source: 'managed', version: '2.72.0' }), ['已安装', 'zu-rc-ff-b-warn', '权限受限（未提权）']],
@@ -429,3 +429,132 @@ test('样式契约锁：06 分片包含窄屏 wrap、overflow-wrap:anywhere 与�
   assert.ok(css.includes('.zu-rc .zu-rc-ff-live{position:absolute;width:1px;height:1px;'));
   assert.ok(css.includes('.zu-rc-tip .zu-rc-ff-srow{'));
 });
+
+test('R2-B1：已安装态（component:"ready"）携带 operation 时渲染活跃操作进度、取消按钮并同步 aria-live', () => {
+  const env = loadEnv();
+  env.push(makeSnap({
+    seq: 1,
+    component: 'ready',
+    source: 'managed',
+    version: '2.71.0',
+    pinnedVersion: '2.72.0',
+    updateAvailable: true,
+    operation: { id: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', generation: 1, kind: 'update', phase: 'downloading', receivedBytes: 100, totalBytes: 200, cancellable: true, startedAt: 1, errorCode: null },
+  }));
+  const html = env.ctx.zuRcFfCardHtml();
+  assert.ok(html.includes('50%'), 'ready+operation 必须显示下载百分比');
+  assert.ok(html.includes('zu-rc-ff-prog'), 'ready+operation 必须显示进度条');
+  assert.ok(html.includes('data-zu-rc-ff-act="cancel"'), 'ready+operation 必须提供取消按钮');
+  assert.ok(!html.includes('data-zu-rc-ff-act="update"'), '活跃操作期间不得显示互斥的更新按钮');
+  assert.ok(!html.includes('data-zu-rc-ff-act="uninstall"'), '活跃操作期间不得显示互斥的卸载按钮');
+  assert.ok(env.ctx.zuRcFfComputeLiveMsg().includes('50%'), 'aria-live 必须同步 ready+operation 进度');
+
+  /* update / reinstall 点击进入等待确认，收到 operation 后切到活跃操作区 */
+  const env2 = loadEnv();
+  env2.push(makeSnap({ seq: 1, component: 'ready', source: 'managed', version: '2.71.0', updateAvailable: true }));
+  env2.ctx.zuRcFfClick({ disabled: false, getAttribute: (k) => (k === 'data-zu-rc-ff-act' ? 'update' : null) });
+  assert.ok(env2.ctx.zuRcFfCardHtml().includes('等待确认'), 'update 点击进入等待确认态');
+  env2.push(makeSnap({
+    seq: 2,
+    component: 'ready',
+    source: 'managed',
+    version: '2.71.0',
+    operation: { id: 'b1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', generation: 1, kind: 'update', phase: 'extracting', receivedBytes: 200, totalBytes: 200, cancellable: true, startedAt: 2, errorCode: null },
+  }));
+  assert.ok(env2.ctx.zuRcFfCardHtml().includes('解压中'), '收到 operation 后切到活跃操作区');
+});
+
+test('R2-M1：partial 传感器文案按 store coverage 区分 gpu-only / cpu-only / 通用', () => {
+  const mk = (coverage, lang) => {
+    const env = loadEnv({ lang });
+    env.ctx.zuRcStoreSample = () => ({ state: 'ok', value: 51, coverage, values: { coverage, primaryKind: coverage === 'gpu-only' ? 'gpu' : 'cpu' } });
+    env.push(makeSnap({ seq: 1, component: 'ready', sensor: 'partial', source: 'managed', version: '2.72.0' }));
+    return env.ctx.zuRcFfCardHtml();
+  };
+  const hCpu = mk('cpu-only', 'zh');
+  assert.ok(hCpu.includes('部分可用（仅 CPU，GPU 未提供）'), 'cpu-only 文案准确');
+  assert.ok(!hCpu.includes('CPU 未提供'), 'cpu-only 严禁出现「CPU 未提供」');
+  assert.ok(mk('gpu-only', 'zh').includes('部分可用（仅 GPU，CPU 未提供）'), 'gpu-only 文案准确');
+  assert.ok(mk('', 'zh').includes('部分可用（仅部分传感器可读）'), '未知 coverage 走通用 partial 文案');
+  assert.ok(mk('cpu-only', 'en').includes('Partial (CPU only; GPU unavailable)'), '英文 cpu-only 文案准确');
+});
+
+test('R2-M3：failed 态以 s.error 为准、integrity-failed 徽标准确、外部候选与取消授权按钮齐全', () => {
+  const env = loadEnv();
+  env.push(makeSnap({
+    seq: 1,
+    component: 'failed',
+    source: 'external',
+    error: 'integrity-failed',
+    lastOperation: { id: 'c1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', kind: 'update', phase: 'failed', errorCode: 'network-timeout', endedAt: 10 },
+    external: [{ candidateId: 'd1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', label: 'homebrew-arm' }],
+  }));
+  const html = env.ctx.zuRcFfCardHtml();
+  assert.ok(html.includes('完整性异常'), 'integrity-failed 徽标为完整性异常');
+  assert.ok(!html.includes('安装失败'), 'integrity-failed 徽标不得误称安装失败');
+  assert.ok(html.includes('组件完整性校验失败'), 's.error 优先于陈旧的 lastOperation.errorCode');
+  assert.ok(!html.includes('网络超时'), '陈旧 lastOperation.errorCode 不得掩盖 s.error');
+  assert.ok(html.includes('data-zu-rc-ff-act="use-external"'), 'failed 态有 external 候选时渲染授权使用按钮');
+  assert.ok(html.includes('data-zu-rc-ff-act="revoke"'), 'failed 态外部源提供取消授权按钮');
+});
+
+test('R2-M4：已取消跨窗提示、点击检测进入检测中、uninstalling 与 authorizing 新瞬态', () => {
+  const env = loadEnv();
+  env.push(makeSnap({ seq: 1, component: 'absent', lastOperation: { id: 'e1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', kind: 'install', phase: 'cancelled', errorCode: 'cancelled', endedAt: 10 } }));
+  assert.ok(env.ctx.zuRcFfCardHtml().includes('已取消'), 'absent + lastOperation.phase=cancelled 显示已取消中性提示');
+
+  env.ctx.zuRcFfClick({ disabled: false, getAttribute: (k) => (k === 'data-zu-rc-ff-act' ? 'detect' : null) });
+  const hDet = env.ctx.zuRcFfCardHtml();
+  assert.ok(hDet.includes('检测中') && hDet.includes('disabled'), '点击检测进入检测中并禁用按钮');
+
+  env.push(makeSnap({ seq: 2, component: 'uninstalling' }));
+  assert.ok(env.ctx.zuRcFfCardHtml().includes('正在卸载…'), 'uninstalling 瞬态文案准确');
+
+  env.push(makeSnap({ seq: 3, component: 'authorizing' }));
+  assert.ok(env.ctx.zuRcFfCardHtml().includes('正在验证外部 Fastfetch…（最长约 20 秒）'), 'authorizing 瞬态文案准确');
+});
+
+test('R2-M5 & m6：热重载交接、预推送旧 loader、systemStatus 门控、dispose 清理在途定时器、空 reqId 立即失败、温度关不显过期读数', () => {
+  /* 热重载交接 */
+  const env1 = loadEnv();
+  env1.push(makeSnap({ seq: 5, component: 'ready', source: 'managed', version: '2.72.0', sensor: 'available' }));
+  const env2 = loadEnv({ window: { __zusageFastfetchLast: env1.ctx.window.__zusageFastfetchLast } });
+  assert.ok(env2.ctx.zuRcFfCardHtml().includes('2.72.0'), '新代启动接回 window.__zusageFastfetchLast 快照');
+
+  /* 预推送旧 loader */
+  const oldEnv = loadEnv({ window: { __zusagePluginState: { fastfetch: 0 } } });
+  assert.equal(oldEnv.ctx.zuRcFfIsRestartRequired(), true, '__zusagePluginState.fastfetch !== 1 直接判旧 loader');
+  assert.ok(oldEnv.ctx.zuRcFfCardHtml().includes('需重启'));
+
+  /* supportsFeature("systemStatus") === false 门控 */
+  const blkEnv = loadEnv();
+  blkEnv.ctx.supportsFeature = (f) => f !== 'systemStatus';
+  assert.equal(blkEnv.ctx.zuRcFfCardHtml(), '', '不支持 systemStatus 时不渲染卡片');
+  blkEnv.ctx.zuRcFfStatusRequest(true);
+  assert.equal(blkEnv.requests.length, 0, '不支持 systemStatus 时不发请求');
+
+  /* pluginRequest 返回空 reqId 立即按失败处理，不卡 120s */
+  const emptyReqEnv = loadEnv();
+  emptyReqEnv.ctx.pluginRequest = () => '';
+  let gotRes = null;
+  emptyReqEnv.ctx.zuRcFfReq('resmon-fastfetch-install', {}, (r) => { gotRes = r; });
+  assert.equal(gotRes && gotRes.ok, false, '空 reqId 立即失败');
+  assert.equal(emptyReqEnv.timers.size, 0, '空 reqId 不遗留定时器');
+
+  /* dispose 清理在途 zuRcFfReq 定时器 */
+  const dispEnv = loadEnv();
+  dispEnv.ctx.zuRcFfReq('resmon-fastfetch-install', {}, () => { });
+  assert.ok(dispEnv.timers.size > 0, '在途请求已登记定时器');
+  dispEnv.ctx.zuRcFfDispose();
+  assert.equal(dispEnv.timers.size, 0, 'dispose 清理全部在途请求定时器');
+
+  /* m6：温度开关关闭时不显示过期读数 */
+  const m6Env = loadEnv();
+  m6Env.ctx.zuRcStoreSample = () => ({ state: 'ok', value: 52.3, sampledAt: Date.now() - 60000, values: { sensors: [{ name: 'CPU', c: 52.3, kind: 'cpu' }] } });
+  m6Env.ctx.zuRcStale = () => true;
+  m6Env.push(makeSnap({ seq: 1, component: 'ready', source: 'managed', version: '2.72.0', sensor: 'available' }));
+  const m6Html = m6Env.ctx.zuRcFfCardHtml();
+  assert.ok(m6Html.includes('开启温度监控后采样'), '温度关显示开启提示');
+  assert.ok(!m6Html.includes('52.3°C'), '温度关不同时显示过期读数');
+});
+

@@ -88,7 +88,7 @@
     ".zu-rc-ev .zu-rc-emeta{display:block;font-size:calc(var(--ui-font-size,14px) - 4px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#8b8b8b))}" +
     ".zu-rc-ev .zu-rc-evv{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:calc(var(--ui-font-size,14px) - 3px)}" +
     ".zu-rc-evd{padding:8px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;margin:4px 0 8px;background:var(--zu-ui-c-surface,var(--color-card,#222));font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));line-height:1.55}" +
-    ".zu-rc-rb{border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));background:transparent;border-radius:5px;padding:2px 7px;color:#82aaff;font-size:calc(var(--ui-font-size,14px) - 4px);cursor:pointer;font-family:inherit}" +
+    ".zu-rc-rb{display:inline-flex;align-items:center;gap:3px;white-space:nowrap;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));background:transparent;border-radius:5px;padding:2px 7px;color:#82aaff;font-size:calc(var(--ui-font-size,14px) - 4px);cursor:pointer;font-family:inherit}" +
     ".zu-rc-green{color:#40bd83}.zu-rc-yellow{color:#e5b94e}.zu-rc-red{color:#ed6666}" +
     ".zu-rc-blue{color:#82aaff}.zu-rc-purple{color:#c0a2ed}.zu-rc-dim{color:#8b8b8b}.zu-rc-muted{color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#e2e2e2))}" +
     ".zu-rc-tip[data-zusage-light] .zu-rc-green{color:#087a4c}.zu-rc-tip[data-zusage-light] .zu-rc-yellow{color:#916400}" +
@@ -640,9 +640,12 @@
         tempVal += ' <button type="button" class="zu-rc-rb" data-zu-rc-ff-setup aria-label="' + zuRcEsc(L("安装传感器组件", "Install sensor component")) + '">' +
           zuRcEsc(L("安装传感器组件", "Install sensor component")) + "</button>";
       }
-    } else if (temp.state === "unavailable" && temp.reason === "no-sensor" && !zuRcTipMobile() && !oldLoader && !isRemote && ts && ts.source === "fastfetch") {
-      tempVal += ' <button type="button" class="zu-rc-rb" data-zu-rc-ff-test aria-label="' + zuRcEsc(L("重新检测传感器", "Re-detect sensors")) + '">' +
-        zuRcIcon("refresh", "zu-rc-ico") + zuRcEsc(L(" 重新检测", " Re-detect")) + "</button>";
+    } else if (temp.state === "unavailable" && temp.reason === "no-sensor" && ts && ts.source === "fastfetch") {
+      tempVal = '<span class="zu-rc-dim">—</span><span class="zu-rc-sub">' + zuRcEsc(L("硬件未提供可读温度传感器（不提权）", "No readable temperature sensor is exposed (no elevation)")) + "</span>";
+      if (!zuRcTipMobile() && !oldLoader && !isRemote) {
+        tempVal += ' <button type="button" class="zu-rc-rb" data-zu-rc-ff-test aria-label="' + zuRcEsc(L("重新检测传感器", "Re-detect sensors")) + '">' +
+          zuRcIcon("refresh", "zu-rc-ico") + zuRcEsc(L(" 重新检测", " Re-detect")) + "</button>";
+      }
     }
     var tempRows = "";
     if (temp.state === "ok" && tv && Array.isArray(tv.sensors) && tv.sensors.length) {
@@ -650,7 +653,7 @@
         var sen = tv.sensors[ti];
         if (!sen || typeof sen !== "object" || typeof sen.c !== "number" || !isFinite(sen.c)) continue;
         var sName = sen.name ? String(sen.name) : (sen.kind === "gpu" ? "GPU" : "CPU");
-        tempRows += '<div class="zu-rc-kv zu-rc-ff-srow"><span>' + zuRcEsc(sName) + "</span><b>" + zuRcEsc((Math.round(sen.c * 10) / 10) + "°C") + "</b></div>";
+        tempRows += '<div class="zu-rc-kv zu-rc-ff-srow"><span>' + zuRcEsc(sName) + "</span><b>" + zuRcEsc(Math.round(sen.c) + "°C") + "</b></div>";
       }
     }
     var devSys = zuRcTipSec(zuRcEsc(L("设备与系统", "Devices & system"))) +

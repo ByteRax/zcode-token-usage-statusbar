@@ -211,7 +211,7 @@ def make_scenarios():
     }
     t_absent = {"state": "unavailable", "reason": "fastfetch-not-installed", "unit": "celsius", "source": "none"}
     t_both = {"state": "ok", "unit": "celsius", "source": "fastfetch", "coverage": "cpu+gpu", "value": 52.6,
-              "values": {"primaryKind": "cpu", "sensorKind": "smc", "sensors": [{"name": "Apple M4 CPU", "c": 52.6, "cpu": True, "kind": "cpu"}, {"name": "Apple M4 GPU", "c": 46.2, "cpu": False, "kind": "gpu"}]}}
+              "values": {"primaryKind": "cpu", "sensorKind": "smc", "sensors": [{"name": "CPU", "c": 52.6, "cpu": True, "kind": "cpu"}, {"name": "Apple M4 GPU", "c": 46.2, "cpu": False, "kind": "gpu"}]}}
     t_gpu = {"state": "ok", "quality": "partial", "unit": "celsius", "source": "fastfetch", "coverage": "gpu-only", "value": 46.2,
              "values": {"primaryKind": "gpu", "sensorKind": "elevated-gpu-only", "sensors": [{"name": "AMD Radeon RX 7800 XT", "c": 46.2, "cpu": False, "kind": "gpu"}]}}
     t_none = {"state": "unavailable", "reason": "no-sensor", "unit": "celsius", "source": "fastfetch", "coverage": "none"}
@@ -228,6 +228,26 @@ def make_scenarios():
                                    lastOperation={"id": "op-fail-1", "kind": "install", "phase": "failed", "errorCode": "checksum-mismatch", "endedAt": 2}), t_absent, False),
         ("external-found", dict(base, component="external-found", sensor="unknown",
                                 external=[{"candidateId": "cand-hb-1", "label": "homebrew-arm"}]), t_absent, False),
+        ("verifying", dict(base, component="installing", sensor="unknown",
+                           operation={"id": "op-ver-1", "generation": 1, "kind": "install", "phase": "verifying",
+                                      "receivedBytes": 2120897, "totalBytes": 2120897, "cancellable": True, "startedAt": 1, "errorCode": None}), t_absent, False),
+        ("extracting", dict(base, component="installing", sensor="unknown",
+                            operation={"id": "op-ext-1", "generation": 1, "kind": "install", "phase": "extracting",
+                                       "receivedBytes": 2120897, "totalBytes": 2120897, "cancellable": True, "startedAt": 1, "errorCode": None}), t_absent, False),
+        ("testing", dict(base, component="installing", sensor="unknown",
+                         operation={"id": "op-tst-1", "generation": 1, "kind": "install", "phase": "testing",
+                                    "receivedBytes": 2120897, "totalBytes": 2120897, "cancellable": True, "startedAt": 1, "errorCode": None}), t_absent, False),
+        ("committing", dict(base, component="installing", sensor="unknown",
+                            operation={"id": "op-cmt-1", "generation": 1, "kind": "install", "phase": "committing",
+                                       "receivedBytes": 2120897, "totalBytes": 2120897, "cancellable": False, "startedAt": 1, "errorCode": None}), t_absent, False),
+        ("ready-updating", dict(base, component="ready", sensor="available", source="managed", version="2.71.0", updateAvailable=True,
+                                operation={"id": "op-upd-1", "generation": 1, "kind": "update", "phase": "downloading",
+                                           "receivedBytes": 1060449, "totalBytes": 2120897, "cancellable": True, "startedAt": 1, "errorCode": None}), t_both, False),
+        ("ready-update-failed", dict(base, component="ready", sensor="available", source="managed", version="2.71.0", updateAvailable=True,
+                                     lastOperation={"id": "op-uf-1", "kind": "update", "phase": "failed", "errorCode": "network-timeout", "endedAt": 3}), t_both, False),
+        ("unsupported-linux", dict(base, component="unsupported", sensor="unknown",
+                                   platform={"os": "linux", "arch": "x64", "target": None, "supported": False, "reason": "linux-hwmon"}, asset=None), t_absent, False),
+        ("ready-en", dict(base, component="ready", sensor="available", source="managed", version="2.72.0"), t_both, False),
         ("old-loader", dict(base, component="absent", sensor="unknown"), t_absent, True),
     ]
 
@@ -310,6 +330,12 @@ def main():
         ]
 
         for name, snap, temp_sample, is_old_loader in make_scenarios():
+            if name.endswith("-en"):
+                cdp.eval_js("""(() => {
+                  const sel = document.querySelector('select[data-k="lang"]');
+                  if (sel) { sel.value = 'en'; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+                })()""")
+                time.sleep(0.1)
             if is_old_loader:
                 cdp.eval_js("""(() => {
                   const reqs = window.__zusagePluginRequests || [];
