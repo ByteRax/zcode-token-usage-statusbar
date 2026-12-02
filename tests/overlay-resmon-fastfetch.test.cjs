@@ -508,10 +508,16 @@ test('R2-M4：已取消跨窗提示、点击检测进入检测中、uninstalling
   assert.ok(hDet.includes('检测中') && hDet.includes('disabled'), '点击检测进入检测中并禁用按钮');
 
   env.push(makeSnap({ seq: 2, component: 'uninstalling' }));
-  assert.ok(env.ctx.zuRcFfCardHtml().includes('正在卸载…'), 'uninstalling 瞬态文案准确');
+  const hUn = env.ctx.zuRcFfCardHtml();
+  assert.ok(hUn.includes('正在卸载…'), 'uninstalling 瞬态文案准确');
+  assert.ok(hUn.includes('>卸载中<'), 'uninstalling 徽标为「卸载中」（正文分支必须命中，不能只靠头部 aria 文案蒙混）');
+  assert.equal(/data-zu-rc-ff-act=/.test(hUn), false, 'uninstalling 期间不渲染任何操作按钮');
 
   env.push(makeSnap({ seq: 3, component: 'authorizing' }));
-  assert.ok(env.ctx.zuRcFfCardHtml().includes('正在验证外部 Fastfetch…（最长约 20 秒）'), 'authorizing 瞬态文案准确');
+  const hAu = env.ctx.zuRcFfCardHtml();
+  assert.ok(hAu.includes('正在验证外部 Fastfetch…（最长约 20 秒）'), 'authorizing 瞬态文案准确');
+  assert.ok(hAu.includes('>验证中<'), 'authorizing 徽标为「验证中」');
+  assert.equal(/data-zu-rc-ff-act=/.test(hAu), false, 'authorizing 期间不渲染任何操作按钮');
 });
 
 test('R2-M5 & m6：热重载交接、预推送旧 loader、systemStatus 门控、dispose 清理在途定时器、空 reqId 立即失败、温度关不显过期读数', () => {
