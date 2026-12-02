@@ -8,6 +8,7 @@ const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const zlib = require("node:zlib");
+const childProcess = require("node:child_process");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
 
@@ -1785,7 +1786,7 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
     // unparsed bytes inside the central directory span (cdSize inflated so CD still ends at EOCD)
     const base = buildZip([{ name: "a.txt", data: "hi" }]);
     const trailing = Buffer.concat([base.subarray(0, base.length - 22), Buffer.from("junk"), base.subarray(base.length - 22)]);
-    trailing.writeUInt32LE(base.readUInt32LE(base.length - 12) + 4, trailing.length - 12);
+    trailing.writeUInt32LE(base.readUInt32LE(base.length - 10) + 4, trailing.length - 10);
     assert.equal(P(trailing).ok, false);
 
     // declared compressed size (LFH and CD agree) runs into the central directory
@@ -2081,6 +2082,22 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
       assert.equal(spawns, 0, "tampered config must never reach a fastfetch process");
       await fsp.writeFile(cfg, orig);
       assert.ok(await mgr.getRuntime());
+
+      // external binary overwritten in place with the same size and the mtime restored at nanosecond precision
+      const ref = bin + ".ref";
+      await fsp.copyFile(bin, ref);
+      childProcess.execFileSync("touch", ["-r", bin, ref]);
+      const st = await fsp.stat(bin);
+      const fh = await fsp.open(bin, "r+");
+      await fh.write(Buffer.from("echx"), 0, 4, 7);
+      await fh.close();
+      childProcess.execFileSync("touch", ["-r", ref, bin]);
+      const after = await fsp.stat(bin);
+      assert.equal(after.size, st.size);
+      assert.equal(after.mtimeMs, st.mtimeMs);
+      assert.equal(await mgr.getRuntime(), null, "in-place tamper of the external binary");
+      assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
+      await fsp.unlink(ref);
     } finally {
       await mgr.dispose();
       await fsp.rm(home, { recursive: true, force: true });
@@ -2127,16 +2144,22 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
         await fsp.rename(backup, ptrPath);
         assert.ok(await mgr.getRuntime(), "recovers after pointer restored");
 
-        // in-place overwrite with the same size and the mtime put back: only ctime differs
+        // in-place overwrite with the same size and the mtime restored at nanosecond precision: only ctime differs
+        const ref = rt.binary + ".ref";
+        await fsp.copyFile(rt.binary, ref);
+        childProcess.execFileSync("touch", ["-r", rt.binary, ref]);
         const st = await fsp.stat(rt.binary);
         const fh = await fsp.open(rt.binary, "r+");
         await fh.write(Buffer.from("#!/bin/sh\n#"), 0, 10, 0);
         await fh.close();
-        await fsp.utimes(rt.binary, st.atime, st.mtime);
+        childProcess.execFileSync("touch", ["-r", ref, rt.binary]);
         const after = await fsp.stat(rt.binary);
         assert.equal(after.size, st.size);
         assert.equal(after.ino, st.ino);
+        assert.equal(after.mtimeMs, st.mtimeMs, "mtime must be restored exactly so this case isolates ctime");
+        assert.notEqual(after.ctimeMs, st.ctimeMs);
         await expectFailed("in-place same-size binary tamper with restored mtime");
+        await fsp.unlink(ref);
       }
     } finally {
       await mgr.dispose();
