@@ -83,7 +83,7 @@ createFastfetchManager({
   pickFile: async () => string | null,      // 主进程原生「打开文件」对话框（导入 ZIP）
   python: async () => { cmd, args } | null, // 跨进程锁 helper 的解释器（主桥经 python-runtime.cjs 解析）；缺省/解析不到 → dependency-unavailable，不做纯 Node 兜底锁
   onEvent: (snapshot) => void,              // 状态变化（主桥广播给各本地窗口）
-  onRuntimeChanged: (reason) => void,       // reason: "commit"|"op-failed"|"op-cancelled"|"uninstall"|"uninstall-failed"|"external"|"external-failed"
+  onRuntimeChanged: (reason) => void,       // reason: "commit"|"op-failed"|"op-cancelled"|"uninstall"|"external"
                                             // → sysmon 定向失效；任何进入过采样暂停的操作结束时必发一次（失败/取消也发）
   log?,
 })
@@ -167,8 +167,8 @@ phase     = resolving | downloading | verifying | extracting | testing | committ
 - **跨进程锁**：复用仓库已审计的 `runtime_lock.py --hold <locks/install.lock>`（OS advisory 锁，进程崩溃由 OS 自动释放，锁文件永久保留、绝不删除），与 `plugin-updater.cjs` 的 `acquireUpdateLock` 同款：子进程首行回 `{"locked":true}` 才进入临界区，释放时关闭 stdin 并等其退出；解释器由主桥经 `python-runtime.cjs` 解析后以 `opts.python()` 注入。解释器映射为 `{cmd, args}`（只带一份前缀参数；`py -3` 等启动器形态不得重复展开）。解析不到 Python 即 `dependency-unavailable` fail-closed，不做纯 Node 兜底锁。helper 非阻塞取锁（`file_lock(timeout=0)`）：被其它进程持有立即回 `{"locked":false}` → `busy`；helper 5s 内无应答（解释器缺失或挂死）→ `dependency-unavailable` 并杀掉子进程。
 - **Windows 文件占用**：目录 `rename`、指针 `rename`、移入 `trash` 遇 `EPERM/EBUSY` 退避重试 5 次（100/200/300/500/800ms）；卸载清理失败返回 `partialCleanup:true`，下次持锁再清。
 - **外部 Fastfetch**：只检测受信任路径（darwin：`/opt/homebrew/bin`、`/usr/local/bin`、`/opt/local/bin`；win32：`%ProgramFiles%\fastfetch\`、`%LOCALAPPDATA%\Microsoft\WinGet\Links\`、`%USERPROFILE%\scoop\shims\`），不因 PATH 命中就执行；POSIX 下 realpath 文件及其父目录必须非全局可写（`mode & 0o002 === 0`）且属主为当前 uid 或 root，`/tmp`、`/var/tmp` 下的一律不进候选（安全审查 R2-M4）；`candidateId` 是 realpath 的 opaque 哈希；授权后才执行 `--version-raw`，版本必须**精确等于** pin 版本，否则 `version-mismatch`；每次采样做 `stat` 身份核对，变化即重算哈希，不符 → `integrity-failed` 要求重新授权。绝不更新/删除外部文件。
-- **卸载**：仅当 `source:"managed"` 才移动/删除版本目录；`external` 只删指针。确认通过并持锁后置瞬态 `component:"uninstalling"` 并推送，先 `onRuntimeChanged("uninstall")` 让 sysmon 停采并等在途探测退出；失败/被拒恢复进入前的 `component` 并发 `onRuntimeChanged("uninstall-failed")`。
-- **外部授权**：确认通过并持锁后置瞬态 `component:"authorizing"` 并推送（验证最长约 23s）；失败恢复进入前的 `component` 并发 `onRuntimeChanged("external-failed")`。
+- **卸载**：仅当 `source:"managed"` 才移动/删除版本目录；`external` 只删指针。确认通过并持锁后置瞬态 `component:"uninstalling"` 并推送，先让 sysmon 停采并等在途探测退出，成功后再 `onRuntimeChanged("uninstall")`；失败/被拒恢复进入前的 `component`，已进入过采样暂停的补发一次 `onRuntimeChanged("op-failed")`。
+- **外部授权**：确认通过并持锁后置瞬态 `component:"authorizing"` 并推送（验证最长约 23s）；失败恢复进入前的 `component`，已进入过采样暂停的补发一次 `onRuntimeChanged("op-failed")`。
 
 ## 8. 执行边界（唯一入口 `probe` / `_internals.runFastfetch`）
 
