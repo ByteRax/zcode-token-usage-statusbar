@@ -415,8 +415,9 @@
      * → v544 桌面与远控页共用状态条（PR #612，原 v541 顺延）：平台适配器隔离取数、分栏关注、实时速度和桌面专用功能，远控按同一连接同步六项显示偏好；审查收口修复 syncUpdate 早退、已有本地开关键重复落专属键与恢复支持解锁、广播门控及远控页残留桌面分区/重复 hidden 属性。规格见 specs/statusbar-cross-platform-architecture.md。
      * → v545 模型选择器倍率徽标：版本未知默认改按 V2 历史套餐口径 + 配置钉代际（specs/model-peak-factor-badge.md）。V2 Max 用户在订阅元数据缺失（BigModel 额度源未启用/订阅接口未回 version 字段）时曾被按 V3 积分口径显示高峰全 1.00×（V2 实为 5.4 2.00×、5.3 3.00×、Flash 0.60×、FlashX 3.00×），低估真实消耗会误导用卡——未知版本改默认 factors（标签中性「额度消耗倍率」、来源链接 usage-revision，宁可高估不低估），段内无 factors 的残缺段才防御性回退 factors_v3（真实历史段恒含 factors）；新增 config.json pricing.peak_plan_version（v2/v3，大小写不敏感，非法值归空=自动）经快照 peak.glm_plan.version_override 下发、优先于订阅元数据（team 由 providerId 判定不被覆盖）。token_pricing.peak_snapshot_segment 增可选 version_override 参（归一化后落段内同名字段），zusage 快照从 load_config 读取传入。
      * → v546 高峰横条右段改实时倒计时（specs/model-peak-factor-badge.md，v545 已由 PR #615 合入）：横条由「⚡ 当前为高峰期 · 高峰倍率生效中」改为单行「⚡ 当前为高峰期 + 倒计时胶囊 HH:MM:SS + 后进入错峰折扣」，旧右侧静态词永久移除。数据只消费快照 peak.glm_plan.next_change_at（epoch 秒）按绝对目标时刻重算（ceil 秒、上限 99:59:59），不递减计数、不新建峰谷时间表；到期仍是峰帧时显示「⚡ 时段更新中 / 等待更新」，不翻 is_peak、不改倍率、不发请求，等下一权威帧照原逻辑摘除或恢复；deadline 缺失/非法/毫秒误传降级为只留状态、隐藏右段（不渲染 NaN/负值）。复用分支同样走统一渲染并在同秒零写、仅秒变化时写同一数字节点；刷新继续复用 heavy 600ms 与 hcObserver，零新增 timer/observer/IPC/网络。样式新增胶囊与 em 容器查询窄宽降级（≤21em 换「后错峰」、≤17em 只留状态+时间，阈值按实测固有宽度定），横条高度不变；11 分片新增纯函数 zuPeakCountdown。
+     * → v547 后台任务标识孤儿对账改用拍内 Set 身份集合，消除多行标识的二次扫描（specs/perf-lag-reduction.md 规则 34）
      */
-    var VERSION = "v546";
+    var VERSION = "v547";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

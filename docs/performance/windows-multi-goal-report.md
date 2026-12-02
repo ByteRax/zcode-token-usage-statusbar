@@ -65,7 +65,7 @@
 - pane dispose 取消自身排程并释放自身订阅，不影响其它 pane 的待处理刷新；手工调用已取消的帧回调无效。
 - rAF 缺席时同步回退。
 - Windows 定向回归（5 个相关 overlay 文件）188 项通过、0 失败、0 跳过；候选 1/2/4/8 renderer 矩阵连续 3 轮全过，基线对应 4 项全过。Release VERSION 台账 2/2 通过，`check_all.py --quick --node <ZCode.exe>`、`sync_plugin.py --check`、`ui_lab_build.py --check` 与 UI 一致性静态棘轮通过。
-- 本候选完整 Windows 检查（`python -B scripts/check_all.py --node <ZCode.exe>`）：Node 4,574 项通过、33 跳过、0 失败；Python 2,049 项通过、69 跳过、0 失败；语法、构建与副本一致性检查通过。第一次 Python 尝试受到宿主注入的不完整 `GIT_CONFIG_*` 环境影响，临时 `git init` 报 `missing config value GIT_CONFIG_VALUE_0`；按仓库测试规则清理该进程环境后完整重跑通过。
+- 子代理展示投影候选的完整 Windows 检查记录：Node 4,574 项通过、33 跳过、0 失败；Python 2,049 项通过、69 跳过、0 失败；语法、构建与副本一致性检查通过。第一次 Python 尝试受到宿主注入的不完整 `GIT_CONFIG_*` 环境影响，临时 `git init` 报 `missing config value GIT_CONFIG_VALUE_0`；按仓库测试规则清理该进程环境后完整重跑通过。
 - 最新主线完整 Windows 回归的隔离记录（PR #603/#604）：Node 4,567 项中 4,534 通过、33 跳过、0 失败；Python 2,049 项中 1,944 通过、105 跳过、0 失败。PR #604 的代码改动只修复 Windows 测试夹具；本候选重放该主线并通过定向 overlay 回归和自己的完整检查。不同轮次 Python 环境跳过数不同，按各自实际记录报告。
 - 定向变异负测把通知回调的合并入口替换回直接 `updateLive()`，多 pane 行为测试按预期失败（投影次数断言）。
 - 三路独立对抗审查均已完成，没有 BLOCKER 或 MAJOR。审查发现的一项 MINOR（普通同步刷新后，已经出队的旧 rAF 回调可能多做一次投影）已由回调失效保护和手动投递已取消回调的回归断言覆盖。PR #605 创建时为 Draft；GitHub 没有 check runs。旧 PR #602 已注明由 #605 替代并关闭。
@@ -82,14 +82,14 @@
 
 ## 后续审计：任务侧栏批量归属扫描（2026-12-02）
 
-基于 `main` 的 `3041764e`（PR #606 合入后）进行的 renderer 侧审计确认一个独立算法放大点：`src/overlay/05-task-background-running.js` 中每 1.2 秒执行一次 `zuTbrSync()`，扫描任务标题后，把仍有效的标识加入 `live` 数组；孤儿清理阶段再对每枚标识调用 `live.indexOf(mark)`。N 个任务行都亮起时，成员检查执行 N(N+1)/2 次引用比较，随任务行规模二次增长。该确认只针对对账算法，不证明它是实际用户卡顿的主要来源。候选随后基于更新后的 `main` `296bad1b`（PR #609 合入后）重放，并将本改动版本顺延为 v541。
+基准为本次最终重放时的最新 `fork/main` `3c80213a`（PR #616 合入后）。Renderer 侧源码审计确认一个独立算法放大点：`src/overlay/05-task-background-running.js` 中每 1.2 秒执行一次 `zuTbrSync()`，扫描任务标题后，把仍有效的标识加入 `live` 数组；孤儿清理阶段再对每枚标识调用 `live.indexOf(mark)`。N 个任务行都亮起时，成员检查执行 N(N+1)/2 次引用比较，随任务行规模二次增长。该确认只针对对账算法，不证明它是实际用户卡顿的主要来源。
 
-修复改用单次对账局部的 `Set` 引用集合。每个有效标识加入集合一次，清理阶段每枚在册标识查询一次；集合不跨拍保存 DOM 或 React Fiber。显示判定、对账周期、隐藏门控、节点代际和孤儿回收均保持原有语义。产品规则与确定性验收记录在 `specs/perf-lag-reduction.md` 规则 34 / 验收 27，以及 `specs/task-background-running-badge.md` 验收 20。
+修复改用单次对账局部的 `Set` 引用集合。每个有效标识加入集合一次，清理阶段每枚在册标识查询一次；集合不跨拍保存 DOM 或 React Fiber。显示判定、对账周期、隐藏门控、节点代际和孤儿回收均保持原有语义。产品规则与确定性验收记录在 `specs/perf-lag-reduction.md` 规则 34 / 验收 27，以及 `specs/task-background-running-badge.md` 验收 20。最新主线代际为 v546（PR #616），本候选使用 v547；PR #617 尚未修改 overlay 版本台账，提交前已再次核实开放 PR 和主线。
 
-行为与复杂度验证使用实际 overlay 分片及 Windows Node VM：1 / 100 / 1000 行下每个标识仍唯一归属本行；移位的旧标识被清理并在正确槽位补建。对照实验中旧 100 行实现进行了 5050 次数组引用比较；候选 100 与 1000 行稳定对账各进行 N 次 `Set#has`，数组比较为 0。移除修复、恢复 `live.indexOf(mark)` 后，计数回归按预期失败。相关任务侧栏、生命周期、可见性、消息观察、代际锁定的七个 Node 测试文件共 223 项通过，0 失败、0 跳过；UI Lab 生成检查、`sync_plugin.py --check` 与 `build_overlay.py --check` 通过。最新 main 上的 `check_all.py --quick` 未通过：Node 语法预检访问被忽略的 `zusage-mobile.user.js` 路径时，在当前受限环境访问短路径形式 `C:\Users\TANRAN~1\AppData` 报 `EPERM`；未见与本次改动文件相关的错误。
+前一候选的 Windows VM 操作计数证据为：1 / 100 / 1000 行下每个标识唯一归属本行；移位的旧标识被清理并在正确槽位补建。旧 100 行实现进行了 5050 次数组引用比较；候选 100 与 1000 行稳定对账各进行 N 次 `Set#has`，数组比较为 0。恢复 `live.indexOf(mark)` 的变异版本使计数回归失败。这些是前一候选记录，本次会在新基线重新运行定向回归；不把旧候选结果冒充为本次最终 head 的验证。
 
-完整 Windows 检查在 neutralized `GIT_CONFIG_*` 环境下：Node 4666 项中 4592 通过、41 失败、33 跳过；日志中的 41 个失败全部来自 `tests/account-hub.test.cjs`，在 `account-core.cjs:restrictWindowsAccess` 处因当前隔离运行权限无法设置临时目录 ACL 而报 `无法保护账号数据的 Windows 文件权限`。Python 2049 项通过、0 失败、69 项跳过。候选分支前一轮的 `test_release_tool` 初始化红灯随清除宿主注入的无效 Git 配置消失。干净 `main` 基线复跑同一账号管家用例也得到相同 ACL 错误；另一次基线全量日志中的 7 个 `overlay-pill-theme` 隔离浏览器场景因浏览器未启动而超时。后一现象属于那次基线运行的浏览器夹具限制，不是候选日志中 41 个失败的组成部分。以上全量结果不是全绿，失败项不能归给本次 renderer 改动。
+本次 Windows 定向命令 `node --test tests/overlay-task-background-running.test.cjs tests/overlay-lifecycle.test.cjs tests/overlay-visibility-throttle.test.cjs tests/overlay-message-observer.test.cjs tests/overlay-notes.test.cjs tests/overlay-subagent-row.test.cjs tests/overlay-substat.test.cjs`：223 项通过、0 失败、0 跳过；`node --check` 两个相关 JS 文件通过。`sync_plugin.py`、`sync_plugin.py --check`、`scripts/build_overlay.py --check`、`scripts/ui_lab_build.py --check` 与 `scripts/check_ui_consistency.py` 通过。最终 Windows 完整 `scripts/check_all.py --node <bundled Node 24>` 预检通过；Node 共 4700 项，4630 通过、41 失败、29 跳过。41 项均来自 `tests/account-hub.test.cjs`，在当前隔离权限下无法设置临时 Windows ACL；此前干净 main 基线已复现同一错误。Python 共 2063 项，0 失败、69 跳过。完整检查并非全绿，这些 ACL 失败不归因于本次 renderer 改动。`check_all.py --quick` 提升运行后通过（语法 7 项、漂移 8 项、钩子 1 项）；沙箱内直接检查时曾因访问短路径 `C:\Users\TANRAN~1\AppData` 收到 `EPERM`。
 
-本项尚未部署到任何 ZCode 运行目录，也未热重载；真实任务侧栏和多 Goal 宿主数据未采集。CPU、renderer 帧 P95、Long Task、输入/滚动延迟、IPC、SQLite 与长期内存/句柄仍未测量。该算法优化是独立的可审查候选，不能据此声称原 Windows 多 Goal 卡顿目标已完成；Windows 实机 A/B 与隔离 profile 压力矩阵仍是整体专项的阻断项。
+本项尚未部署到任何 ZCode 运行目录，也未热重载；真实任务侧栏和多 Goal 宿主数据未采集。CPU、renderer 帧 P95、Long Task、输入/滚动延迟、IPC、SQLite 与长期内存/句柄仍未测量。该算法优化是独立的候选，不能据此声称原 Windows 多 Goal 卡顿目标已完成；Windows 实机 A/B 与隔离 profile 压力矩阵仍是整体专项的阻断项。
 
-本项回滚范围为 `src/overlay/05-task-background-running.js` 的批次内 Set 身份集合和 v541 台账，并恢复三个代际锁测试；重建 `overlay.js`、同步插件副本与 UI Lab 后运行对应检查。此前 PR #605 的 v537 回滚说明只对应子代理展示合并，不涵盖本项。
+本项回滚范围为 `src/overlay/05-task-background-running.js` 的批次内 Set 身份集合和 v547 台账，并恢复三个代际锁测试；重建 `overlay.js`、同步插件副本与 UI Lab 后运行对应检查。之前 PR #605 的 v537 回滚说明只对应子代理展示合并，不涵盖本项。
