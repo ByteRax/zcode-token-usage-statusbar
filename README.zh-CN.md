@@ -67,6 +67,8 @@ A community toolkit for ZCode desktop: generation speed, token usage, context tr
 请安装或更新用户级技能 zcode-statusbar-install：从 ByteRax/zcode-token-usage-statusbar 的正式 Release 获取 zcode-statusbar-install-skill.zip 与 skill-bootstrap.py，按 docs/SKILL-INSTALL.md 核对版本与 SHA256，先校验再安装到 ~/.zcode/skills/；确认技能可用后，让它帮我安装或更新本机 ZCode 用量状态栏插件，按实际安装器输出核验，不要自动重启 ZCode，不要跳过错误。
 ```
 
+离线校验安装步骤与边界说明见[独立安装维护技能指引](docs/SKILL-INSTALL.md)与[用户指南](docs/user-guide.md#独立安装维护技能)。
+
 ### 移动端远程控制页面
 
 在打开远控页面的浏览器中，用 Tampermonkey 等脚本管理器[安装正式版油猴脚本](https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.user.js)。在桌面状态栏的 **⚙ → 维护 → 移动端远程控制** 开启「推送状态栏数据到远控页」（默认关闭）。同一分区也可复制「正式版脚本链接」。随后开启 ZCode 自带的「移动端远程控制」，打开 `https://zcode.z.ai/remote/`。
@@ -116,7 +118,7 @@ ZCode 每次官方升级后，状态条可能会暂时消失。保持插件启�
 | **项目自定义图标** | 给本地项目设置 Emoji 或内置 Lucide 图标（数百个精选、中英文搜索、一键恢复默认）：侧栏、编辑项目弹窗、Composer 项目菜单与设置页项目管理同步显示；右键 /「…」菜单直达，⚙ → 通用可整体关闭（不删已保存设置）。首次启用需完全退出并重启 ZCode | ⚙ → 通用<br>右键菜单入口 |
 | **搜索弹框加宽**           | 把命令中心等搜索弹窗放宽加高，长文件名和长标题不用左右滚动就能看全                                                                            | <a href="docs/promo/features/search.webp"><img src="docs/promo/features/search.webp" width="224" alt="搜索弹框加宽"></a><br><sub>演示</sub> |
 | **状态轮播**               | 默认关闭；开启后，AI 思考和生成时会在加载行轮播有趣短语（内置默认词包与日程排程，支持自定义词包），并附上工作耗时和估算速度                   | <a href="docs/promo/features/live/rotator.webp"><img src="docs/promo/features/live/rotator.webp" width="224" alt="状态轮播"></a> |
-| **像素伙伴（Pixel Mascot）** | 在输入卡片顶缘陪伴的可交互像素宠物：支持 **双宠经典 / 四宠同台 / 四宠+三蟹 / 五宠+三蟹 / 全员休息（新用户默认仅开启 GLM 小智）**（GLM 小智、Claude 蟹、Gemini 猫、GPT 白龙、DeepSeek 蓝鲸、迷你小蟹角）；Claude 蟹与迷你小蟹角搭载源自 [agy-claude-style](https://github.com/0DNANCY/agy-claude-style) 的 **19 套双层精灵图动画**，支持轻戳左右、4 连击挠痒痒、60s 打盹、随机彩蛋、全高度拖拽与菜单弹出自动礼貌避让 | ⚙ → 像素伙伴 |
+| **像素伙伴（Pixel Mascot）** | 在输入卡片顶缘陪伴的可交互像素宠物：支持 **双宠经典 / 四宠同台 / 四宠+三蟹 / 五宠+三蟹 / 全员休息（新用户默认仅开启 GLM 小智）**（GLM 小智、Claude 蟹、Gemini 猫、GPT 白龙、DeepSeek 蓝鲸、迷你小蟹角）；Claude 蟹与迷你小蟹角搭载源自 [agy-claude-style](https://github.com/0DNANCY/agy-claude-style) 的 **19 套双层精灵图动画**，支持轻戳左右、4 连击挠痒痒、60s 打盹、随机彩蛋、全高度拖拽与菜单弹出自动礼貌避让；另支持**宠物素材库**（粘贴 Awesome Codex Pet / Petdex 安装命令在线解析安装或导入本地 ZIP，不执行命令，逐项校验后存放在本机 `~/.zcode/zusage-pets/`；支持 V1/V2 图集、悬停打招呼、拖拽方向动画、16 向环视、缩放与窗口内自由停放；仓库不含任何第三方或同人素材，首次启用需完全重启 ZCode，见[宠物素材库指南](docs/user-guide.md#宠物素材库)） | ⚙ → 像素伙伴 |
 | **SSH / WSL 远端会话**     | 连远程服务器或 WSL 时，也能独立查询和显示远端的用量统计（需先按[远程会话指南](docs/user-guide.md#远程会话)在远端放好查询脚本）               | <a href="docs/promo/features/ssh.webp"><img src="docs/promo/features/ssh.webp" width="224" alt="SSH / WSL 远端会话"></a><br><sub>演示</sub> |
 | **移动端远程控制页面**     | 通过油猴脚本，在移动端远程控制页面复用桌面状态栏、悬停卡和设置面板，支持本地及 WSL/SSH 会话（见[移动端远程控制页面指南](docs/user-guide.md#移动端远程控制页面)）             | <a href="docs/promo/features/live/web-remote.webp"><img src="docs/promo/features/live/web-remote.webp" width="224" alt="移动端远程控制页面"></a><br><sub>桌面设置入口</sub> |
 | **子智能体与工作流明细**   | 独立统计后台子智能体与动态工作流卡片的消耗；展开面板查看各子任务的模型、状态、速度和费用，会话流 Agent 行内也会显示对应子任务速率             | <a href="docs/promo/features/live/subagents.webp"><img src="docs/promo/features/live/subagents.webp" width="224" alt="子智能体与工作流明细"></a> |
@@ -142,6 +144,8 @@ ZCode 每次官方升级后，状态条可能会暂时消失。保持插件启�
 | 多宠彩蛋 | 至少两只伙伴同场，等待空闲随机触发 | 伙伴可能一起追激光点；**GPT 白龙专属**有机会喷火，其他伙伴会作出反应。小紫猫或牛仔迷你蟹也可能跳向附近伙伴。 |
 | 切换摆件 | 开启「显示昼夜像素摆件」后，单击输入卡右侧的摆件 | 循环切换台灯、灯笼等摆件。 |
 | 预览动作 | 在 ⚙ → 像素伙伴的预览区点击动作按钮 | 查看当前上场伙伴的动作；专属效果按钮会标出对应宠物。预览区也支持轻戳和拖拽。 |
+
+导入的第三方宠物（在 **⚙ → 像素伙伴** 的「我的宠物」中管理，与原生伙伴共用最多 8 只可见上限）还支持悬停片刻挥手打招呼、拖拽时按方向切换跑步/挥手/跳跃动作、V2 图集 16 向指针环视、50%–150% 缩放，以及切换为窗口内自由停放（完整导入方式与素材许可边界见[宠物素材库指南](docs/user-guide.md#宠物素材库)）。
 
 ## 资源监控与性能优化中心
 
@@ -178,7 +182,7 @@ python zusage.py --host workbuddy now # 临时查一次 WorkBuddy 用量
 
 - **非官方插件**：本工具通过修改 ZCode 程序文件（`app.asar`）显示界面增强，卸载时只清理自己添加的部分。
 - **只想用查询功能**：运行 `/uninstall-overlay` 后不再修改程序文件，插件进入 Zero-Patch 纯原生模式——上下文洞察扩展、`/usage`、MCP 工具与 `/zusage-doctor` 照常可用，进入后的第一个会话会收到一次性的运行模式说明。
-- **哪些操作会联网**：本地用量查询完全在本地完成，不上传任何数据；只有查询套餐额度/重置卡（含打开额度详情，以及你手动开启的 MCP 额度快照记录）、每 12 小时同步一次公开价表与汇率、检查插件更新、使用提示词增强/模型探测（显式开启「会话上下文」并授权后，增强请求还会携带当前会话最近几轮已完成对话正文，发送对象是实际增强供应商），以及你手动开启的远程会话或远控页面用量推送才会联网。各功能开关独立，可随时关闭。
+- **哪些操作会联网**：本地用量查询完全在本地完成，不上传任何数据；只有查询套餐额度/重置卡（含打开额度详情，以及你手动开启的 MCP 额度快照记录）、每 12 小时同步一次公开价表与汇率、检查插件更新、使用提示词增强/模型探测（显式开启「会话上下文」并授权后，增强请求还会携带当前会话最近几轮已完成对话正文，发送对象是实际增强供应商）、在宠物素材库主动执行在线解析安装（仅访问指定画廊域名，不执行粘贴命令、不发送凭据或安装统计，素材与本地 ZIP 导入均仅保存在 `~/.zcode/zusage-pets/`），以及你手动开启的远程会话或远控页面用量推送才会联网。各功能开关独立，可随时关闭。
 - **提示词增强发送什么**：默认只发送输入框里的草稿。显式开启「会话上下文」并按目的地授权后，增强请求才额外携带当前会话最近几轮已完成的用户/助手正式正文（不读工具日志/项目文件/记忆/附件正文；远端会话与子代理窗格暂不支持；设置页测试恒只发草稿）。开关与按目的地的授权记录存在运行目录 `config.json` 的 `enhance_context` 字段（不含密钥）；增强历史只存元数据与增强前后文本。历史会发给实际增强供应商（可能与聊天供应商不同），会增加用量与等待；更新插件后需完全退出并重开 ZCode 才生效。
 - **远控页面用量推送**：只有显式开启 `mobile_relay.enabled` 后，才会经 ZCode 官方中继向远控页面推送状态栏数据；该通道无端到端加密，中继服务端可读取载荷。下行包括当前远控会话标识及数值统计、所属主机的今日和项目聚合。聚合可能包含其他会话的贡献。载荷不含对话正文、工作区路径或凭据，远控页面上行仅含显示偏好与代际计数。关闭开关不影响宿主自带的远程控制消息。
 - **本地调试端口**：为方便排查问题和自动测试，插件默认尝试开启本地调试端口 `9229`（仅限本机，请勿转发到公网）。如不需要，启动前设置环境变量 `ZCODE_DISABLE_FIXED_REMOTE_DEBUGGING_PORT=1` 并完全重启即可关闭。
@@ -244,6 +248,7 @@ python zusage.py --host workbuddy now # 临时查一次 WorkBuddy 用量
 - 「资源监控与性能优化中心」的性能观测与部分宿主保护策略参考了 [ck-ys/zcode-lagfix](https://github.com/ck-ys/zcode-lagfix)（MIT，Copyright (c) 2026 ck-ys）的设计，特此致谢；实现为本项目独立代码。完整上游许可文本与迁移内容清单见仓库根 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - 设置面板「上游开源项目与灵感致谢」与更新区热加载提示的信息架构参考了 [RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism)（GPL-3.0-only，Copyright (c) RMvdesi）的设计，特此致谢；本项目只借鉴展示形式与措辞，独立实现，**不复制其源码、不引入其 GPL 许可义务**，也不列出该项目自身的上游名单。完整上游许可文本与借鉴范围见仓库根 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - 「像素伙伴（Pixel Mascot）」中 Claude 蟹（Clawd）的 19 套双层精灵图动画、日常发呆彩蛋、全互动状态机与礼貌避让机制参考了 [0DNANCY/agy-claude-style](https://github.com/0DNANCY/agy-claude-style)，特此致谢（完整上游许可文本见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
+- 宠物素材库的精灵图帧表、互动参数与画廊命令解析分类参考了 [bfjnbvf/kimi-code-monitor](https://github.com/bfjnbvf/kimi-code-monitor)（MIT，Copyright (c) 2026 十叶）与 [legeling/awesome-codex-pet](https://github.com/legeling/awesome-codex-pet)（MIT，Copyright (c) 2026 Lingxiaotian），均为独立重写实现，仓库与分发包不含任何画廊或同人美术素材（完整声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
 
 ### 免责声明
 
