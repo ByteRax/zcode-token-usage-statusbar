@@ -17084,7 +17084,7 @@ var petLibSuspendedNotice = false; /* 设置卡状态区当前是否展示着窗
 var PET_LIB_DEFAULT_CAPS = { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 };
 var PET_LIB_FOCUS_SEL = "button,input,select,textarea,[tabindex]";
 /* 画廊落地页（只读外链，走 window.zcode.openExternal；以 A 的画廊取证为准）：
- * petdex 支持中英路径（/zh/docs 与 /docs）；codexpet 实测 /en/install 为 404，中英界面均保持 /zh/install。 */
+ * v556 起 Petdex 统一指向 /collections/franchise-pokemon（用户指定）；codexpet 实测 /en/install 为 404，中英界面均保持 /zh/install。 */
 var PET_LIB_URL_CODEXPET = "https://codexpet.top/zh/install";
 var PET_LIB_URL_PETDEX = "https://petdex.dev/collections/franchise-pokemon";
 
