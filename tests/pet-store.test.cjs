@@ -110,6 +110,38 @@ test('store: 替换需 replaceApproved + expectedRevision（防 ABA）', async (
   assert.equal(await codeOf(store.install(pkgInput('local-pika', { tag: 'c', replaceApproved: true, expectedRev: 999 }))), 'conflict');
 });
 
+test('store: 被替换的旧代际保留 30 分钟宽限期（无锁读者），超龄后才回收（J-R2-MAIN-02）', async (t) => {
+  const root = makeTmp(t);
+  let nowMs = Date.now();   // 假时钟从真实现在起步：gen 目录 mtime 是真实时间，推进假时钟才能越过宽限线
+  const store = pet.createPetStore({ root, now: () => nowMs });
+  const gens = () => fs.readdirSync(path.join(root, 'packages', 'local-grace')).filter((n) => /^gen-/.test(n)).sort();
+  const first = await store.install(pkgInput('local-grace', { tag: 'a' }));
+  assert.equal(gens().length, 1);
+  const second = await store.install(pkgInput('local-grace', { tag: 'b', replaceApproved: true, expectedRev: first.package.rev }));
+  assert.equal(second.ok, true);
+  assert.equal(gens().length, 2, '替换刚提交：旧代际必须还在盘上');
+  nowMs += 10 * 60 * 1000;
+  await store.recover();
+  assert.equal(gens().length, 2, '宽限期内 recover 不回收旧代际');
+  nowMs += 31 * 60 * 1000;
+  await store.recover();
+  assert.equal(gens().length, 1, '超过 30 分钟宽限后才回收');
+  assert.deepEqual(store.readAsset('local-grace').bytes, atlasBuf('b'), '新代际内容不受影响');
+});
+
+test('store: 带着替换预期（expectedRev）安装时目标包已被删除 -> conflict，不静默复活（J-R2-MAIN-03）', async (t) => {
+  const root = makeTmp(t);
+  const store = pet.createPetStore({ root });
+  const first = await store.install(pkgInput('local-ghost', { tag: 'a' }));
+  await store.remove('local-ghost', first.package.rev);
+  assert.equal(await codeOf(store.install(pkgInput('local-ghost', { tag: 'b', replaceApproved: true, expectedRev: first.package.rev }))), 'conflict');
+  assert.deepEqual(store.view().packages, []);
+  // 没有替换预期的全新安装（expectedRev 未给）不受影响
+  const fresh = await store.install(pkgInput('local-ghost', { tag: 'a' }));
+  assert.equal(fresh.ok, true);
+  assert.equal(store.view().packages.length, 1);
+});
+
 test('store: remove 的 not_found / conflict / 成功；enabledCustomIds 联动剔除', async (t) => {
   const root = makeTmp(t);
   const store = pet.createPetStore({ root });

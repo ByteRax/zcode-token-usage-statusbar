@@ -250,8 +250,9 @@ function petStoreRmPath(fsMod, target) {
 /* GC 单个键目录下无引用的 gen：只认 gen-<n> 命名；referenced = 该键当前 index 引用号集合。
  * index 非 ok 时不动任何 gen（没有引用真值，不确定则保留）。 */
 function petStoreGcPackage(fsMod, pkgDir, referenced, cut) {
-  /* cut = now() - GC 宽限（注入时钟算出）：此前这里写死 Date.now()，测试推进假时钟后孤儿代际不回收（J-R1-MAIN-15） */
-  if (!referenced) return;
+  /* cut = now() - GC 宽限（注入时钟算出）：此前这里写死 Date.now()，测试推进假时钟后孤儿代际不回收（J-R1-MAIN-15）；
+   * 第二轮 J-R2-MAIN-02：installOnce 漏传 cut 时 undefined 比较恒 false → 刚被替换的旧代际被秒删。不确定则保留。 */
+  if (!referenced || !Number.isFinite(cut)) return;
   let names;
   try { names = fsMod.readdirSync(pkgDir); } catch (e) { return; }
   for (let i = 0; i < names.length; i++) {
@@ -371,6 +372,9 @@ function createPetStore(opts) {
           throw err;
         }
         if (input.expectedRev != null && input.expectedRev !== ex.rev) throw petErr("conflict", "package rev changed");
+      } else if (input.expectedRev != null) {
+        /* 调用方带着「替换既有包 rev=N」的预期来，包却不在了（异步下载期间被别的窗口删除）：不得静默复活（J-R2-MAIN-03） */
+        throw petErr("conflict", "package removed since resolve");
       }
 
       const isNew = idx < 0;
@@ -419,7 +423,7 @@ function createPetStore(opts) {
       const packages = st.packages.slice();
       if (idx >= 0) packages[idx] = entry; else packages.push(entry);
       petStoreWriteIndexAtomic(fsMod, root, rev, packages);
-      petStoreGcPackage(fsMod, pkgDir, new Set([genNum]));
+      petStoreGcPackage(fsMod, pkgDir, new Set([genNum]), now() - PET_STORE_GC_AGE_MS);   // 旧代际留给宽限期内的无锁读者
       return { ok: true, revision: rev, package: petStorePublicPkg(entry), replaced: idx >= 0 };
     } finally {
       if (stageDir) { try { petStoreRmPath(fsMod, stageDir); } catch (e) { } }   // cancelled/io_error 不留临时目录

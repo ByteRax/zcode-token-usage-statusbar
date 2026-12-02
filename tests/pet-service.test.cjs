@@ -593,7 +593,7 @@ test("import-local stats the picked path before reading: directory or oversized 
 
 test("petdex two-file download keeps progress total null (Content-Length is never locked in as the total)", { timeout: 10000 }, async () => {
   const script = "curl -e https://petdex.dev/ https://assets.petdex.dev/pets/boba-123/petjson.json\ncurl -e https://petdex.dev/ https://assets.petdex.dev/pets/boba-123/sprite.webp\n";
-  const man = Buffer.from(JSON.stringify({ id: "boba", displayName: "Boba", spritesheetPath: "sprite.webp" }), "utf8");
+  const man = Buffer.from(JSON.stringify({ id: "boba", displayName: "Boba", description: "otter", spritesheetPath: "spritesheet.webp" }), "utf8");   // 真实 petdex 清单：声明的永远是逻辑名
   let tick = 1000;
   const svc = makeService({
     now: () => tick,
@@ -625,6 +625,48 @@ test("petdex two-file download keeps progress total null (Content-Length is neve
   } finally { svc.cleanup(); }
 });
 
+test("petdex real shapes install: V1 sprite.webp and V2 sprite-v2.webp are stored under the declared spritesheet.webp; wrong pairing is rejected", { timeout: 10000 }, async () => {
+  const run = async function (version, imageFile, expectOk) {
+    const script = "curl -e https://petdex.dev/ https://assets.petdex.dev/curated/boba/petjson" + (version === 2 ? "-v2" : "") + ".json\n" +
+      "curl -e https://petdex.dev/ https://assets.petdex.dev/curated/boba/" + imageFile + "\n";
+    const man = Buffer.from(JSON.stringify(version === 2
+      ? { id: "boba", displayName: "Boba", description: "otter", spriteVersionNumber: 2, spritesheetPath: "spritesheet.webp" }
+      : { id: "boba", displayName: "Boba", description: "otter", spritesheetPath: "spritesheet.webp" }), "utf8");
+    const svc = makeService({
+      fetchBounded: async (url) => {
+        if (url.includes("/install/")) return { bytes: Buffer.from(script) };
+        if (url.endsWith(".json")) return { bytes: man };
+        return { bytes: riffWebp(1536, version === 2 ? 2288 : 1872) };   // 图集高度随版本：V2 是 1536×2288
+      },
+    });
+    try {
+      const text = "npx petdex install boba";
+      const r1 = req("pet-lib-resolve", { text });
+      await svc.lib.handle(r1, { id: 1 });
+      const plan = svc.bus.replyOf(r1.requestId).result;
+      if (!expectOk) {
+        // 版本与文件不配对在解析层就被拒（parsePetdexScript 要求 -v2 成对）；校验链里的配对核对是第二道防线
+        assert.strictEqual(plan.ok, false, JSON.stringify(plan));
+        assert.strictEqual(plan.error, "ambiguous_pair");
+        assert.strictEqual(svc.lib.status().tokens, 0);
+        return;
+      }
+      assert.strictEqual(plan.ok, true, JSON.stringify(plan));
+      assert.strictEqual(plan.plan.format, version);
+      const i1 = req("pet-lib-install", { token: plan.plan.token });
+      await svc.lib.handle(i1, { id: 1 });
+      const res = svc.bus.replyOf(i1.requestId).result;
+      assert.strictEqual(res.ok, true, JSON.stringify(res));
+      assert.strictEqual(res.package.atlas.name, "spritesheet.webp", "stored under the declared logical name");
+      assert.strictEqual(res.package.format, version);
+      assert.strictEqual(svc.lib.view().packages.length, 1);
+    } finally { svc.cleanup(); }
+  };
+  await run(1, "sprite.webp", true);        // mochi 形态（2026-12-02 实抓：petjson.json + sprite.webp）
+  await run(2, "sprite-v2.webp", true);     // boba 形态（petjson-v2.json + sprite-v2.webp）
+  await run(1, "sprite-v2.webp", false);    // 版本与文件不配对 → 解析层拒绝
+});
+
 test("broadcast fallback and default fan-out: push-only pushes the initiating window; electron.webContents derives the fan-out", { timeout: 15000 }, async () => {
   const pushes = [];
   const replies = [];
@@ -653,6 +695,123 @@ test("broadcast fallback and default fan-out: push-only pushes the initiating wi
     assert.strictEqual(replies[replies.length - 1].result.ok, true, JSON.stringify(replies[replies.length - 1].result));
     assert.deepStrictEqual(pushes, [[1, "config"], [2, "config"]], "default assembly fans out to every window via push");
   } finally { lib2.disposeAll(); fs.rmSync(tmp2, { recursive: true, force: true }); }
+});
+
+test("import-local is registered as in-flight: a window destroyed while the dialog is open gets no token (J-R2-MAIN-05)", { timeout: 10000 }, async () => {
+  const zipPath = path.join(os.tmpdir(), "pet-import-cancel-" + process.pid + "-" + Date.now() + ".zip");
+  fs.writeFileSync(zipPath, makeZip([
+    { name: "pet.json", data: makePetJson("localgirl") },
+    { name: "spritesheet.webp", data: ATLAS_BYTES },
+  ]));
+  let releaseDialog = null;
+  const svc = makeService({
+    dialog: { showOpenDialog: () => new Promise((resolve) => { releaseDialog = () => resolve({ canceled: false, filePaths: [zipPath] }); }) },
+    BrowserWindow: { fromWebContents: (wc) => ({ id: wc.id }) },
+  });
+  try {
+    const r1 = req("pet-lib-import-local");
+    const pending = svc.lib.handle(r1, { id: 88 });
+    await new Promise((r) => setTimeout(r, 10));
+    svc.lib.cancelByWc(88);           // 选文件期间窗口销毁
+    releaseDialog();
+    await pending;
+    const res = svc.bus.replyOf(r1.requestId).result;
+    assert.strictEqual(res.ok, false, JSON.stringify(res));
+    assert.strictEqual(res.error, "cancelled");
+    assert.strictEqual(svc.lib.status().tokens, 0, "no orphan token for the dead window");
+    // 存活窗口照常导入
+    const alive = makeService({
+      dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [zipPath] }) },
+      BrowserWindow: { fromWebContents: (wc) => ({ id: wc.id }) },
+    });
+    try {
+      const r2 = req("pet-lib-import-local");
+      await alive.lib.handle(r2, { id: 1 });
+      assert.strictEqual(alive.bus.replyOf(r2.requestId).result.ok, true, JSON.stringify(alive.bus.replyOf(r2.requestId).result));
+    } finally { alive.cleanup(); }
+  } finally { svc.cleanup(); try { fs.unlinkSync(zipPath); } catch (e) { } }
+});
+
+test("import-local does not hang on a FIFO and re-checks the size through the open handle (J-R2-MAIN-06)", { timeout: 15000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pet-import-fifo-"));
+  const big = path.join(dir, "big.zip");
+  fs.closeSync(fs.openSync(big, "w"));
+  fs.truncateSync(big, 16 * 1024 * 1024 + 1);   // 稀疏文件：逻辑 16MiB+1
+  const realStat = fs.promises.stat;
+  fs.promises.stat = function (p) {   // 骗过第一道 stat：把超大文件报成 100 字节
+    return realStat.call(fs.promises, p).then((st) => (p === big ? { isFile: () => true, size: 100 } : st));
+  };
+  try {
+    const picks = [];
+    if (process.platform !== "win32") {   // Windows 没有 FIFO
+      const fifo = path.join(dir, "p.zip");
+      require("node:child_process").execFileSync("mkfifo", [fifo]);
+      picks.push([fifo, "not a regular file"]);
+    }
+    picks.push([big, "zip too large"]);
+    for (const pair of picks) {
+      const svc = makeService({
+        dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [pair[0]] }) },
+        BrowserWindow: { fromWebContents: (wc) => ({ id: wc.id }) },
+      });
+      try {
+        const r = req("pet-lib-import-local");
+        await svc.lib.handle(r, { id: 1 });
+        const res = svc.bus.replyOf(r.requestId).result;
+        assert.strictEqual(res.ok, false, JSON.stringify(res));
+        assert.strictEqual(res.error, "bad_zip", pair[0]);
+        assert.strictEqual(res.detail, pair[1]);
+      } finally { svc.cleanup(); }
+    }
+  } finally {
+    fs.promises.stat = realStat;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a package removed by another window during the replace download makes the install conflict instead of resurrecting it (J-R2-MAIN-03)", { timeout: 10000 }, async () => {
+  const map = okAcpFetchMap();
+  const mB = Buffer.from(JSON.stringify({ id: PET_ID, displayName: "Upstream v2", spritesheetPath: "spritesheet.webp", spriteVersionNumber: 1 }), "utf8");
+  let serveB = false;
+  const base = makeFetchBounded(map, { calls: [] });
+  let hang = false;
+  let release = null;
+  const svc = makeService({
+    fetchBounded: (url, opts) => {
+      if (serveB && url === INDEX_URL) return Promise.resolve({ bytes: acpIndex(PET_ID, sha256(mB), mB.length, sha256(ATLAS_BYTES), ATLAS_BYTES.length) });
+      if (url === MANIFEST_URL) {
+        if (hang) return new Promise((resolve) => { release = () => resolve({ bytes: mB }); });   // 替换下载挂在 manifest
+        if (serveB) return Promise.resolve({ bytes: mB });
+      }
+      return base(url, opts);
+    },
+  });
+  try {
+    const text = "npx --yes @legeling/codex-pet install " + PET_ID;
+    const first = await resolveAndInstall(svc, { id: 1 });
+    assert.strictEqual(first.reply.ok, true);
+    serveB = true;                      // 上游内容变了：这次替换必须真的下载
+    hang = true;
+    const r1 = req("pet-lib-resolve", { text });
+    await svc.lib.handle(r1, { id: 1 });
+    const plan = svc.bus.replyOf(r1.requestId).result.plan;
+    assert.strictEqual(plan.sameContent, false);
+    const i1 = req("pet-lib-install", { token: plan.token, replaceApproved: true });
+    const pending = svc.lib.handle(i1, { id: 1 });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(typeof release, "function", "install is waiting on the manifest download");
+    const rev = svc.lib.view().packages[0].rev;
+    const rm = req("pet-lib-remove", { key: PET_KEY, expectedRevision: rev });
+    await svc.lib.handle(rm, { id: 2 });     // 另一窗口在下载期间删掉该包
+    assert.strictEqual(svc.bus.replyOf(rm.requestId).result.ok, true);
+    release();
+    await pending;
+    const res = svc.bus.replyOf(i1.requestId).result;
+    assert.strictEqual(res.ok, false, JSON.stringify(res));
+    assert.strictEqual(res.error, "conflict");
+    assert.strictEqual(svc.lib.view().packages.length, 0, "the removed package is not resurrected");
+    assert.strictEqual(svc.lib.status().tokens, 0);
+  } finally { svc.cleanup(); }
 });
 
 test("remove enforces expectedRevision and replies not_found for unknown keys", async () => {

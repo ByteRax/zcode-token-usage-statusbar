@@ -88,7 +88,7 @@
 解析只在主进程做（渲染端只传 ≤4096 字符原文，入口另设 4 KB UTF-8 字节帽）。解析结果只是「typed plan」，**不含可执行语义**：任何输入都不会触发 shell、npx、npm、curl 或 eval。
 
 - Awesome Codex Pet：`npx --yes @legeling/codex-pet[@x.y.z] install <pet-slug--author-slug> [--force] [--no-stats] [--raw-base <url>]`；`--raw-base` 只认 `main` 或完整 40 位提交号的 `raw.githubusercontent.com/legeling/awesome-codex-pet/<ref>`；历史 shell 写法（含 `--proto '=https' --tlsv1.2`）作为惰性语法识别；详情页 `https://codexpet.top/pets/<id>`。
-- Petdex：`npx petdex[@x.y.z] install <slug>`、`petdex install <slug>`、`curl -sSf|-fsSL https://petdex.dev/install/<slug> | sh|bash`、详情页 `https://petdex.dev/[zh/]pets/<slug>`。安装脚本只当文本读（≤2 MiB），抽取 `assets.petdex.dev` 上同目录、同查询串、唯一一对资源；两种命名形态都认且后缀必须成对（`petjson.json`+`sprite.webp`、`petjson-v2.json`+`sprite-v2.webp`）。
+- Petdex：`npx petdex[@x.y.z] install <slug>`、`petdex install <slug>`、`curl -sSf|-fsSL https://petdex.dev/install/<slug> | sh|bash`、详情页 `https://petdex.dev/[zh/]pets/<slug>`。安装脚本只当文本读（≤2 MiB），抽取 `assets.petdex.dev` 上同目录、同查询串、唯一一对资源；两种命名形态都认且后缀必须成对（`petjson.json`+`sprite.webp`、`petjson-v2.json`+`sprite-v2.webp`）。Petdex 清单声明的 `spritesheetPath` 是安装后的逻辑名（官方脚本 `curl … sprite-v2.webp -o "$PET_DIR/spritesheet.webp"`，2026-12-02 实抓 `https://petdex.dev/install/boba` 与 `/install/mochi`），所以校验按版本核对**下载文件名**（V2 ↔ `sprite-v2.webp`、V1 ↔ `sprite.webp`），入库统一用声明名；acp 与本地 ZIP 仍要求声明名 == 实际文件名。
 - 裸 slug → `requiresProviderConfirmation`，由用户在 UI 二选一后带 `provider` 重发。
 - 历史第三画廊与其它形态 → `unsupported_provider`（提示复制画廊当前命令）。
 - manifest：拒绝重复 JSON 键、原型污染键、NaN/Infinity、未知顶层键、控制字符与双向控制符；`spritesheetPath` 只允许三个固定文件名；声明版本必须与实际图集尺寸一致（在线来源不一致即拒绝；缺版本的历史 V2 仅本地导入可显式规范化并提示 `legacy_v2_normalized`）。

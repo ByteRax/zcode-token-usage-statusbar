@@ -110,13 +110,14 @@ function petIsPublicIp(ip) {
   const w = petIpParseV6(ip);
   if (!w) return false;
   const v4FromTail = [ (w[6] >> 8) & 255, w[6] & 255, (w[7] >> 8) & 255, w[7] & 255 ];
-  if (w[5] === 0xFFFF) return petIpV4Public(v4FromTail);                       // ::ffff:/96
-  /* IPv6：白名单 2000::/3（全球单播）再排除 IANA 特殊用途段；IPv4 嵌入形（v4-mapped ::ffff:0:0/96、
-   * NAT64 64:ff9b::/96）只认尾 32 位为公网。此前是黑名单式，漏放行一批非公网段（第一轮审查 J-R1-MAIN-08：
-   * 十六进制 IPv4 兼容 ::7f00:1、SIIT ::ffff:0:127.0.0.1、RFC 8215 64:ff9b:1::、Discard 100::/64、
-   * Site-Local fec0::/10、6to4 2002::/16、Teredo 2001::/32）。 */
-  if (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0xFFFF && w[5] === 0) return petIpV4Public(v4FromTail);   // ::ffff:0:0/96
-  if (w[0] === 0x64 && w[1] === 0xFF9B && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0) return petIpV4Public(v4FromTail);   // 64:ff9b::/96
+  /* IPv6：白名单 2000::/3（全球单播）再排除 IANA 特殊用途段；IPv4 嵌入形只认两种前缀逐字相等的形态
+   * （v4-mapped ::ffff:0:0/96、NAT64 64:ff9b::/96），且只认尾 32 位为公网。此前是黑名单式，漏放行一批非公网段
+   * （第一轮审查 J-R1-MAIN-08）；第二轮 J-R2-MAIN-01 又指出前 6 个字必须逐字校验：只看第 6 字 = 0xFFFF 会把
+   * fe80::ffff:x / fc00::ffff:x / ff02::ffff:x 这类尾 32 位像公网 IPv4 的链路本地、ULA、组播全部放行，
+   * RFC 2765 SIIT ::ffff:0:0:0/96 也不是公网地址。 */
+  const v4Embedded = (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0xFFFF) ||   // ::ffff:0:0/96
+    (w[0] === 0x64 && w[1] === 0xFF9B && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0);                     // 64:ff9b::/96
+  if (v4Embedded) return petIpV4Public(v4FromTail);
   if ((w[0] & 0xE000) !== 0x2000) return false;                                   // 只认 2000::/3
   if (w[0] === 0x2001 && (w[1] & 0xFE00) === 0) return false;                      // 2001::/23 IETF 保留（Teredo / benchmarking / ORCHID）
   if (w[0] === 0x2001 && w[1] === 0x0DB8) return false;                            // 2001:db8::/32 文档
@@ -128,19 +129,27 @@ function petIsPublicIp(ip) {
 /* ---------- URL 路由校验 ---------- */
 
 /* route = { hosts: [hostname...], pathRe: RegExp }；isRedirect=true 时违规统一 redirect_rejected。 */
+/* 原始字符串预检（绝对 URL 与重定向 Location 共用）：new URL() 会把 /a/../b 归一成 /b、把 :443 抹掉、
+ * 把 %2e 当成 .，归一化之后再查就全查不出来（第一轮审查 J-R1-MAIN-09；第二轮 J-R2-MAIN-04 指出重定向的
+ * Location 同样必须先查原始串）。返回 detail，干净则返回 null。与 00-parse.petParseHttpsUrl 同口径。 */
+function petRawUrlProblem(raw) {
+  if (raw.indexOf("\\") >= 0) return "backslash";
+  if (/[\x00-\x20\x7f]/.test(raw)) return "control char";
+  if (/%(?:2e|2f|5c|00|25)/i.test(raw)) return "encoded separator";
+  const rest = raw.replace(/^https?:\/\//i, "");
+  if (/(?:^|\/)\.{1,2}(?:\/|$|\?)/.test(rest)) return "dot segment";
+  if (raw.indexOf("#") >= 0) return "fragment";
+  if (rest !== raw && rest.split(/[/?#]/, 1)[0].indexOf(":") >= 0) return "explicit port";   // 只对绝对形态查显式端口
+  return null;
+}
+
 function petAssertAllowedUrl(raw, route, isRedirect) {
   const code = isRedirect ? "redirect_rejected" : "unsafe_url";
   const bad = (detail) => petErr(code, detail);
   if (typeof raw !== "string" || !raw) throw bad("empty");
   if (raw.length > PET_FETCH_LIMITS.urlMax) throw bad("too long");
-  /* 以下预检一律针对**原始字符串**：new URL() 会把 /a/../b 归一成 /b、把 :443 抹掉、把 %2e 当成 .，
-   * 归一化之后再查就全查不出来（第一轮审查 J-R1-MAIN-09）。与 00-parse.petParseHttpsUrl 同口径。 */
-  if (raw.indexOf("\\") >= 0) throw bad("backslash");
-  if (/[\x00-\x20\x7f]/.test(raw)) throw bad("control char");
-  if (/%(?:2e|2f|5c|00|25)/i.test(raw)) throw bad("encoded separator");
-  if (/(?:^|\/)\.{1,2}(?:\/|$|\?)/.test(raw.slice(8))) throw bad("dot segment");
-  if (raw.indexOf("#") >= 0) throw bad("fragment");
-  if (raw.slice(8).split(/[/?#]/, 1)[0].indexOf(":") >= 0) throw bad("explicit port");
+  const problem = petRawUrlProblem(raw);
+  if (problem) throw bad(problem);
   let u;
   try { u = new URL(raw); } catch (e) { throw bad("parse"); }
   if (u.protocol !== "https:") throw bad("protocol");
@@ -356,7 +365,10 @@ function petFetchBounded(urlStr, opts) {
             const loc = res.headers && res.headers.location;
             if (!loc) throw petErr("http_error", "redirect without location");
             if (hop === maxHops) throw petErr("redirect_rejected", "too many redirects");
-            try { current = new URL(String(loc), u.href).href; } catch (e) { throw petErr("redirect_rejected", "bad location"); }
+            const locRaw = String(loc);
+            const locProblem = petRawUrlProblem(locRaw);   // 先查原始 Location，再做 URL 归一化（J-R2-MAIN-04）
+            if (locProblem) throw petErr("redirect_rejected", locProblem);
+            try { current = new URL(locRaw, u.href).href; } catch (e) { throw petErr("redirect_rejected", "bad location"); }
             continue;
           }
           if (status !== 200) {

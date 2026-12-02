@@ -1002,13 +1002,14 @@ function petIsPublicIp(ip) {
   const w = petIpParseV6(ip);
   if (!w) return false;
   const v4FromTail = [ (w[6] >> 8) & 255, w[6] & 255, (w[7] >> 8) & 255, w[7] & 255 ];
-  if (w[5] === 0xFFFF) return petIpV4Public(v4FromTail);                       // ::ffff:/96
-  /* IPv6：白名单 2000::/3（全球单播）再排除 IANA 特殊用途段；IPv4 嵌入形（v4-mapped ::ffff:0:0/96、
-   * NAT64 64:ff9b::/96）只认尾 32 位为公网。此前是黑名单式，漏放行一批非公网段（第一轮审查 J-R1-MAIN-08：
-   * 十六进制 IPv4 兼容 ::7f00:1、SIIT ::ffff:0:127.0.0.1、RFC 8215 64:ff9b:1::、Discard 100::/64、
-   * Site-Local fec0::/10、6to4 2002::/16、Teredo 2001::/32）。 */
-  if (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0xFFFF && w[5] === 0) return petIpV4Public(v4FromTail);   // ::ffff:0:0/96
-  if (w[0] === 0x64 && w[1] === 0xFF9B && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0) return petIpV4Public(v4FromTail);   // 64:ff9b::/96
+  /* IPv6：白名单 2000::/3（全球单播）再排除 IANA 特殊用途段；IPv4 嵌入形只认两种前缀逐字相等的形态
+   * （v4-mapped ::ffff:0:0/96、NAT64 64:ff9b::/96），且只认尾 32 位为公网。此前是黑名单式，漏放行一批非公网段
+   * （第一轮审查 J-R1-MAIN-08）；第二轮 J-R2-MAIN-01 又指出前 6 个字必须逐字校验：只看第 6 字 = 0xFFFF 会把
+   * fe80::ffff:x / fc00::ffff:x / ff02::ffff:x 这类尾 32 位像公网 IPv4 的链路本地、ULA、组播全部放行，
+   * RFC 2765 SIIT ::ffff:0:0:0/96 也不是公网地址。 */
+  const v4Embedded = (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0xFFFF) ||   // ::ffff:0:0/96
+    (w[0] === 0x64 && w[1] === 0xFF9B && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0);                     // 64:ff9b::/96
+  if (v4Embedded) return petIpV4Public(v4FromTail);
   if ((w[0] & 0xE000) !== 0x2000) return false;                                   // 只认 2000::/3
   if (w[0] === 0x2001 && (w[1] & 0xFE00) === 0) return false;                      // 2001::/23 IETF 保留（Teredo / benchmarking / ORCHID）
   if (w[0] === 0x2001 && w[1] === 0x0DB8) return false;                            // 2001:db8::/32 文档
@@ -1020,19 +1021,27 @@ function petIsPublicIp(ip) {
 /* ---------- URL 路由校验 ---------- */
 
 /* route = { hosts: [hostname...], pathRe: RegExp }；isRedirect=true 时违规统一 redirect_rejected。 */
+/* 原始字符串预检（绝对 URL 与重定向 Location 共用）：new URL() 会把 /a/../b 归一成 /b、把 :443 抹掉、
+ * 把 %2e 当成 .，归一化之后再查就全查不出来（第一轮审查 J-R1-MAIN-09；第二轮 J-R2-MAIN-04 指出重定向的
+ * Location 同样必须先查原始串）。返回 detail，干净则返回 null。与 00-parse.petParseHttpsUrl 同口径。 */
+function petRawUrlProblem(raw) {
+  if (raw.indexOf("\\") >= 0) return "backslash";
+  if (/[\x00-\x20\x7f]/.test(raw)) return "control char";
+  if (/%(?:2e|2f|5c|00|25)/i.test(raw)) return "encoded separator";
+  const rest = raw.replace(/^https?:\/\//i, "");
+  if (/(?:^|\/)\.{1,2}(?:\/|$|\?)/.test(rest)) return "dot segment";
+  if (raw.indexOf("#") >= 0) return "fragment";
+  if (rest !== raw && rest.split(/[/?#]/, 1)[0].indexOf(":") >= 0) return "explicit port";   // 只对绝对形态查显式端口
+  return null;
+}
+
 function petAssertAllowedUrl(raw, route, isRedirect) {
   const code = isRedirect ? "redirect_rejected" : "unsafe_url";
   const bad = (detail) => petErr(code, detail);
   if (typeof raw !== "string" || !raw) throw bad("empty");
   if (raw.length > PET_FETCH_LIMITS.urlMax) throw bad("too long");
-  /* 以下预检一律针对**原始字符串**：new URL() 会把 /a/../b 归一成 /b、把 :443 抹掉、把 %2e 当成 .，
-   * 归一化之后再查就全查不出来（第一轮审查 J-R1-MAIN-09）。与 00-parse.petParseHttpsUrl 同口径。 */
-  if (raw.indexOf("\\") >= 0) throw bad("backslash");
-  if (/[\x00-\x20\x7f]/.test(raw)) throw bad("control char");
-  if (/%(?:2e|2f|5c|00|25)/i.test(raw)) throw bad("encoded separator");
-  if (/(?:^|\/)\.{1,2}(?:\/|$|\?)/.test(raw.slice(8))) throw bad("dot segment");
-  if (raw.indexOf("#") >= 0) throw bad("fragment");
-  if (raw.slice(8).split(/[/?#]/, 1)[0].indexOf(":") >= 0) throw bad("explicit port");
+  const problem = petRawUrlProblem(raw);
+  if (problem) throw bad(problem);
   let u;
   try { u = new URL(raw); } catch (e) { throw bad("parse"); }
   if (u.protocol !== "https:") throw bad("protocol");
@@ -1248,7 +1257,10 @@ function petFetchBounded(urlStr, opts) {
             const loc = res.headers && res.headers.location;
             if (!loc) throw petErr("http_error", "redirect without location");
             if (hop === maxHops) throw petErr("redirect_rejected", "too many redirects");
-            try { current = new URL(String(loc), u.href).href; } catch (e) { throw petErr("redirect_rejected", "bad location"); }
+            const locRaw = String(loc);
+            const locProblem = petRawUrlProblem(locRaw);   // 先查原始 Location，再做 URL 归一化（J-R2-MAIN-04）
+            if (locProblem) throw petErr("redirect_rejected", locProblem);
+            try { current = new URL(locRaw, u.href).href; } catch (e) { throw petErr("redirect_rejected", "bad location"); }
             continue;
           }
           if (status !== 200) {
@@ -1527,8 +1539,9 @@ function petStoreRmPath(fsMod, target) {
 /* GC 单个键目录下无引用的 gen：只认 gen-<n> 命名；referenced = 该键当前 index 引用号集合。
  * index 非 ok 时不动任何 gen（没有引用真值，不确定则保留）。 */
 function petStoreGcPackage(fsMod, pkgDir, referenced, cut) {
-  /* cut = now() - GC 宽限（注入时钟算出）：此前这里写死 Date.now()，测试推进假时钟后孤儿代际不回收（J-R1-MAIN-15） */
-  if (!referenced) return;
+  /* cut = now() - GC 宽限（注入时钟算出）：此前这里写死 Date.now()，测试推进假时钟后孤儿代际不回收（J-R1-MAIN-15）；
+   * 第二轮 J-R2-MAIN-02：installOnce 漏传 cut 时 undefined 比较恒 false → 刚被替换的旧代际被秒删。不确定则保留。 */
+  if (!referenced || !Number.isFinite(cut)) return;
   let names;
   try { names = fsMod.readdirSync(pkgDir); } catch (e) { return; }
   for (let i = 0; i < names.length; i++) {
@@ -1648,6 +1661,9 @@ function createPetStore(opts) {
           throw err;
         }
         if (input.expectedRev != null && input.expectedRev !== ex.rev) throw petErr("conflict", "package rev changed");
+      } else if (input.expectedRev != null) {
+        /* 调用方带着「替换既有包 rev=N」的预期来，包却不在了（异步下载期间被别的窗口删除）：不得静默复活（J-R2-MAIN-03） */
+        throw petErr("conflict", "package removed since resolve");
       }
 
       const isNew = idx < 0;
@@ -1696,7 +1712,7 @@ function createPetStore(opts) {
       const packages = st.packages.slice();
       if (idx >= 0) packages[idx] = entry; else packages.push(entry);
       petStoreWriteIndexAtomic(fsMod, root, rev, packages);
-      petStoreGcPackage(fsMod, pkgDir, new Set([genNum]));
+      petStoreGcPackage(fsMod, pkgDir, new Set([genNum]), now() - PET_STORE_GC_AGE_MS);   // 旧代际留给宽限期内的无锁读者
       return { ok: true, revision: rev, package: petStorePublicPkg(entry), replaced: idx >= 0 };
     } finally {
       if (stageDir) { try { petStoreRmPath(fsMod, stageDir); } catch (e) { } }   // cancelled/io_error 不留临时目录
@@ -2534,12 +2550,19 @@ function createPetLibrary(deps) {
   function verifyAssetsWithHead(entry, assets, manifestObj, head) {
     const mout = validatePetManifest(manifestObj, { width: head.width, height: head.height }, { allowLegacyV2: entry.provider === "local" });
     if (mout.legacyV2Normalized && entry.warnings.indexOf("legacy_v2_normalized") < 0) entry.warnings.push("legacy_v2_normalized");
-    /* spritesheetPath 与实际图集文件名（基名）一致；petdex 的 -v2 变体文件名（sprite-v2.webp）
-     * 与声明别名 sprite.webp 视为同物（parsePetdexScript 已保证 -v2 成对出现）。 */
+    /* spritesheetPath 与实际图集文件名（基名）的一致性：
+     * - acp / 本地 ZIP：声明名 == 实际文件名；
+     * - petdex：资产文件名是 sprite.webp（V1）/ sprite-v2.webp（V2），清单声明的是安装后的逻辑名
+     *   spritesheet.webp——官方安装脚本就是 `curl … sprite-v2.webp -o "$PET_DIR/spritesheet.webp"`
+     *   （https://petdex.dev/install/boba，2026-12-02 实抓）。所以按版本配对核对下载文件名，入库用声明的逻辑名。
+     *   v550 真机验收：此前按「声明名 == 下载名」判，petdex 两种形态 100% 被误杀。 */
     const sheetName = petLibBasename(assets.atlasName);
     const declaredSheet = petLibBasename(mout.spritesheetPath);
-    const sheetAliasOk = entry.provider === "petdex" && declaredSheet === "sprite.webp" && /^sprite[a-z0-9-]*\.webp$/.test(sheetName);
-    if (declaredSheet !== sheetName && !sheetAliasOk) {
+    if (entry.provider === "petdex") {
+      const petdexFile = mout.spriteVersionNumber === 2 ? "sprite-v2.webp" : "sprite.webp";
+      if (sheetName !== petdexFile) throw petErr("manifest_atlas_mismatch", petdexFile + " vs " + sheetName);
+      assets.atlasName = declaredSheet;   // 入库用清单声明的逻辑名
+    } else if (declaredSheet !== sheetName) {
       throw petErr("manifest_atlas_mismatch", declaredSheet + " vs " + sheetName);
     }
     if (mout.id !== entry.id) throw petErr("id_mismatch");
@@ -2656,27 +2679,28 @@ function createPetLibrary(deps) {
     }
     const owner = BrowserWindow.fromWebContents(wc);
     if (!owner) return deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
-    return Promise.resolve().then(function () {
+    /* 与 resolve 同款在途登记（J-R2-MAIN-05）：选文件 / 渲染端解码期间本窗销毁、主帧导航或模块热换 →
+     * cancelByWc / disposeAll 中止，之后不再为已死的窗口签发令牌（令牌可钉住 ≤16MiB 缓冲直到 TTL） */
+    const rid = ++resolveSeq;
+    const ctx = { wcId: wcId, controller: new AbortController() };
+    resolves.set(rid, ctx);
+    const aborted = function () { return ctx.controller.signal.aborted; };
+    const run = Promise.resolve().then(function () {
       return dialog.showOpenDialog(owner, {
         title: "import pet",
         filters: [{ name: "Pet package", extensions: ["zip"] }],
         properties: ["openFile"],
       });
     }).then(function (picked) {
+      if (aborted()) return deliverOk(wc, req.requestId, petLibEnvelope(petErr("cancelled"), "fetch"));   // 选文件期间被取消：直接回执，不进内层校验链
       const file = picked && !picked.canceled && Array.isArray(picked.filePaths) && picked.filePaths.length === 1 ? picked.filePaths[0] : null;
       if (!file) return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, cancelled: true });
-      /* 先 stat 再读：非普通文件（FIFO/设备）或超过 ZIP 上限的文件不进内存（readFile 整包读会把超大文件灌进主进程） */
-      return petFs.promises.stat(file).then(function (st) {
-        if (!st.isFile()) throw petErr("bad_zip", "not a regular file");
-        if (st.size > PET_ZIP_LIMITS.maxZipBytes) throw petErr("bad_zip", "zip too large");
-        return petFs.promises.readFile(file);
-      }).catch(function (e) {
-        if (e && e.code && e.code !== "io_error") throw e;
-        throw petErr("io_error", "read zip");
-      }).then(function (buf) {
+      return petReadZipBounded(file).then(function (buf) {
+        if (aborted()) throw petErr("cancelled");
         const zip = petZipRead(buf);   // bad_zip / 超限
         const manifestObj = parsePetJson(zip.manifestText);
         return petImageVerifyReal(zip.atlas, zip.atlasExt, null, { nativeImage: nativeImage, decodeInRenderer: decoderFor(wc) }).then(function (head) {
+          if (aborted()) throw petErr("cancelled");
         const mout = validatePetManifest(manifestObj, { width: head.width, height: head.height }, { allowLegacyV2: true });
         const entry = {
           provider: "local", id: mout.id, key: petKeyOf("local", mout.id), ref: null, kind: "local",
@@ -2693,6 +2717,33 @@ function createPetLibrary(deps) {
       });
     }).catch(function (e) {
       return deliverOk(wc, req.requestId, petLibEnvelope(petErr("io_error", "dialog"), "store"));
+    });
+    return run.then(function (r) { resolves.delete(rid); return r; }, function (e) { resolves.delete(rid); throw e; });
+  }
+
+  /* 本地 ZIP 读取（J-R2-MAIN-06）：先 stat 给出可读的拒绝原因（目录 / FIFO / 设备 / 超限都不读进内存），
+   * 再 open 拿句柄后按句柄 fstat 并有界读——stat 与 read 之间文件被替换（符号链接换目标、普通文件换成超大文件）
+   * 也最多读入「声明大小 + 1」字节，读满即判过大。FIFO 以非阻塞方式打开，免得没有写端时 open 永久挂起。 */
+  function petReadZipBounded(file) {
+    const max = PET_ZIP_LIMITS.maxZipBytes;
+    return petFs.promises.stat(file).then(function (st) {
+      if (!st.isFile()) throw petErr("bad_zip", "not a regular file");
+      if (st.size > max) throw petErr("bad_zip", "zip too large");
+      const flags = petFs.constants.O_RDONLY | (petFs.constants.O_NONBLOCK || 0);
+      return petFs.promises.open(file, flags).then(function (fh) {
+        return fh.stat().then(function (st2) {
+          if (!st2.isFile()) throw petErr("bad_zip", "not a regular file");
+          if (st2.size > max) throw petErr("bad_zip", "zip too large");
+          const buf = Buffer.allocUnsafe(Math.min(st2.size, max) + 1);
+          return fh.read(buf, 0, buf.length, 0).then(function (r) {
+            if (r.bytesRead > max) throw petErr("bad_zip", "zip too large");
+            return buf.subarray(0, r.bytesRead);
+          });
+        }).finally(function () { return fh.close(); });
+      });
+    }).catch(function (e) {
+      if (e && typeof e.code === "string" && Object.prototype.hasOwnProperty.call(PET_ERR, e.code)) throw e;   // petErr 原样
+      throw petErr("io_error", "read zip");
     });
   }
 

@@ -274,6 +274,36 @@ test("IPv6 policy is an allowlist (2000::/3 minus special-purpose ranges); IPv4-
   for (const ip of ok) assert.strictEqual(isPublicIp(ip), true, "public: " + ip);
 });
 
+test("IPv4-embedded IPv6 forms need the full 96-bit prefix: link-local / ULA / multicast with a public-looking tail and RFC 2765 SIIT stay blocked (J-R2-MAIN-01)", () => {
+  const bypass = ["fe80::ffff:1.1.1.1", "fc00::ffff:8.8.8.8", "fd12:3456:789a::ffff:1.1.1.1", "ff02::ffff:1.1.1.1", "100::ffff:1.1.1.1",
+    "2001:db8::ffff:1.1.1.1", "2002:7f00:1::ffff:1.1.1.1", "::1:0:0:0:ffff:1.1.1.1", "fec0::ffff:8.8.8.8", "::ffff:0:8.8.8.8", "::ffff:0:1.1.1.1"];
+  for (const ip of bypass) assert.strictEqual(isPublicIp(ip), false, "blocked: " + ip);
+  for (const ip of ["::ffff:8.8.8.8", "64:ff9b::808:808"]) assert.strictEqual(isPublicIp(ip), true, "public: " + ip);
+});
+
+test("redirect Location is checked as a raw string before URL() normalizes it; clean locations still follow (J-R2-MAIN-04)", async () => {
+  const target = "https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/b/pet.json";
+  const cases = {
+    "dot-dot-abs": "https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/x/../b/pet.json",
+    "dot-dot-rel": "../b/pet.json",
+    "explicit-443": "https://raw.githubusercontent.com:443/legeling/awesome-codex-pet/main/pets/b/pet.json",
+    "encoded-dot": "https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/%2e%2e/b/pet.json",
+    "fragment": target + "#x",
+    "backslash": "https://raw.githubusercontent.com/legeling\\awesome-codex-pet/main/pets/b/pet.json",
+  };
+  for (const name of Object.keys(cases)) {
+    const transport = stubTransport({ [URL_OK]: { statusCode: 302, headers: { location: cases[name] } }, [target]: { body: Buffer.from("x") } });
+    assert.strictEqual(await codeOfAsync(() => fetchBounded(URL_OK, { route: ROUTE, limitBytes: 1024, transport })), "redirect_rejected", name);
+  }
+  const calls = [];
+  const ok = await fetchBounded(URL_OK, {
+    route: ROUTE, limitBytes: 1024,
+    transport: stubTransport({ [URL_OK]: { statusCode: 302, headers: { location: "/legeling/awesome-codex-pet/main/pets/b/pet.json" } }, [target]: { body: Buffer.from("ok") } }, calls),
+  });
+  assert.strictEqual(Buffer.from(ok.bytes).toString(), "ok", "a clean relative Location still follows");
+  assert.deepStrictEqual(calls, [URL_OK, target]);
+});
+
 test("assertAllowedUrl checks the raw string before URL() normalizes it (dot segments, %2e, fragment, explicit :443)", () => {
   const base = "https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/";
   for (const u of [

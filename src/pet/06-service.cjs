@@ -401,12 +401,19 @@ function createPetLibrary(deps) {
   function verifyAssetsWithHead(entry, assets, manifestObj, head) {
     const mout = validatePetManifest(manifestObj, { width: head.width, height: head.height }, { allowLegacyV2: entry.provider === "local" });
     if (mout.legacyV2Normalized && entry.warnings.indexOf("legacy_v2_normalized") < 0) entry.warnings.push("legacy_v2_normalized");
-    /* spritesheetPath 与实际图集文件名（基名）一致；petdex 的 -v2 变体文件名（sprite-v2.webp）
-     * 与声明别名 sprite.webp 视为同物（parsePetdexScript 已保证 -v2 成对出现）。 */
+    /* spritesheetPath 与实际图集文件名（基名）的一致性：
+     * - acp / 本地 ZIP：声明名 == 实际文件名；
+     * - petdex：资产文件名是 sprite.webp（V1）/ sprite-v2.webp（V2），清单声明的是安装后的逻辑名
+     *   spritesheet.webp——官方安装脚本就是 `curl … sprite-v2.webp -o "$PET_DIR/spritesheet.webp"`
+     *   （https://petdex.dev/install/boba，2026-12-02 实抓）。所以按版本配对核对下载文件名，入库用声明的逻辑名。
+     *   v550 真机验收：此前按「声明名 == 下载名」判，petdex 两种形态 100% 被误杀。 */
     const sheetName = petLibBasename(assets.atlasName);
     const declaredSheet = petLibBasename(mout.spritesheetPath);
-    const sheetAliasOk = entry.provider === "petdex" && declaredSheet === "sprite.webp" && /^sprite[a-z0-9-]*\.webp$/.test(sheetName);
-    if (declaredSheet !== sheetName && !sheetAliasOk) {
+    if (entry.provider === "petdex") {
+      const petdexFile = mout.spriteVersionNumber === 2 ? "sprite-v2.webp" : "sprite.webp";
+      if (sheetName !== petdexFile) throw petErr("manifest_atlas_mismatch", petdexFile + " vs " + sheetName);
+      assets.atlasName = declaredSheet;   // 入库用清单声明的逻辑名
+    } else if (declaredSheet !== sheetName) {
       throw petErr("manifest_atlas_mismatch", declaredSheet + " vs " + sheetName);
     }
     if (mout.id !== entry.id) throw petErr("id_mismatch");
@@ -523,27 +530,28 @@ function createPetLibrary(deps) {
     }
     const owner = BrowserWindow.fromWebContents(wc);
     if (!owner) return deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
-    return Promise.resolve().then(function () {
+    /* 与 resolve 同款在途登记（J-R2-MAIN-05）：选文件 / 渲染端解码期间本窗销毁、主帧导航或模块热换 →
+     * cancelByWc / disposeAll 中止，之后不再为已死的窗口签发令牌（令牌可钉住 ≤16MiB 缓冲直到 TTL） */
+    const rid = ++resolveSeq;
+    const ctx = { wcId: wcId, controller: new AbortController() };
+    resolves.set(rid, ctx);
+    const aborted = function () { return ctx.controller.signal.aborted; };
+    const run = Promise.resolve().then(function () {
       return dialog.showOpenDialog(owner, {
         title: "import pet",
         filters: [{ name: "Pet package", extensions: ["zip"] }],
         properties: ["openFile"],
       });
     }).then(function (picked) {
+      if (aborted()) return deliverOk(wc, req.requestId, petLibEnvelope(petErr("cancelled"), "fetch"));   // 选文件期间被取消：直接回执，不进内层校验链
       const file = picked && !picked.canceled && Array.isArray(picked.filePaths) && picked.filePaths.length === 1 ? picked.filePaths[0] : null;
       if (!file) return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, cancelled: true });
-      /* 先 stat 再读：非普通文件（FIFO/设备）或超过 ZIP 上限的文件不进内存（readFile 整包读会把超大文件灌进主进程） */
-      return petFs.promises.stat(file).then(function (st) {
-        if (!st.isFile()) throw petErr("bad_zip", "not a regular file");
-        if (st.size > PET_ZIP_LIMITS.maxZipBytes) throw petErr("bad_zip", "zip too large");
-        return petFs.promises.readFile(file);
-      }).catch(function (e) {
-        if (e && e.code && e.code !== "io_error") throw e;
-        throw petErr("io_error", "read zip");
-      }).then(function (buf) {
+      return petReadZipBounded(file).then(function (buf) {
+        if (aborted()) throw petErr("cancelled");
         const zip = petZipRead(buf);   // bad_zip / 超限
         const manifestObj = parsePetJson(zip.manifestText);
         return petImageVerifyReal(zip.atlas, zip.atlasExt, null, { nativeImage: nativeImage, decodeInRenderer: decoderFor(wc) }).then(function (head) {
+          if (aborted()) throw petErr("cancelled");
         const mout = validatePetManifest(manifestObj, { width: head.width, height: head.height }, { allowLegacyV2: true });
         const entry = {
           provider: "local", id: mout.id, key: petKeyOf("local", mout.id), ref: null, kind: "local",
@@ -560,6 +568,33 @@ function createPetLibrary(deps) {
       });
     }).catch(function (e) {
       return deliverOk(wc, req.requestId, petLibEnvelope(petErr("io_error", "dialog"), "store"));
+    });
+    return run.then(function (r) { resolves.delete(rid); return r; }, function (e) { resolves.delete(rid); throw e; });
+  }
+
+  /* 本地 ZIP 读取（J-R2-MAIN-06）：先 stat 给出可读的拒绝原因（目录 / FIFO / 设备 / 超限都不读进内存），
+   * 再 open 拿句柄后按句柄 fstat 并有界读——stat 与 read 之间文件被替换（符号链接换目标、普通文件换成超大文件）
+   * 也最多读入「声明大小 + 1」字节，读满即判过大。FIFO 以非阻塞方式打开，免得没有写端时 open 永久挂起。 */
+  function petReadZipBounded(file) {
+    const max = PET_ZIP_LIMITS.maxZipBytes;
+    return petFs.promises.stat(file).then(function (st) {
+      if (!st.isFile()) throw petErr("bad_zip", "not a regular file");
+      if (st.size > max) throw petErr("bad_zip", "zip too large");
+      const flags = petFs.constants.O_RDONLY | (petFs.constants.O_NONBLOCK || 0);
+      return petFs.promises.open(file, flags).then(function (fh) {
+        return fh.stat().then(function (st2) {
+          if (!st2.isFile()) throw petErr("bad_zip", "not a regular file");
+          if (st2.size > max) throw petErr("bad_zip", "zip too large");
+          const buf = Buffer.allocUnsafe(Math.min(st2.size, max) + 1);
+          return fh.read(buf, 0, buf.length, 0).then(function (r) {
+            if (r.bytesRead > max) throw petErr("bad_zip", "zip too large");
+            return buf.subarray(0, r.bytesRead);
+          });
+        }).finally(function () { return fh.close(); });
+      });
+    }).catch(function (e) {
+      if (e && typeof e.code === "string" && Object.prototype.hasOwnProperty.call(PET_ERR, e.code)) throw e;   // petErr 原样
+      throw petErr("io_error", "read zip");
     });
   }
 
