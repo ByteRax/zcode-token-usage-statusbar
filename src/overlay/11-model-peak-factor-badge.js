@@ -43,6 +43,10 @@
       return (ver === "V1" || ver === "V2" || ver === "V3") ? ver : "";
     }
     function zuPeakResolveFactors(seg, ver) {
+      /* v545：配置钉代际（pricing.peak_plan_version → 快照 version_override）优先于订阅
+       * 元数据；team 判定来自 providerId 结构，不被钉值覆盖。 */
+      var ov = seg && typeof seg.version_override === "string" ? seg.version_override.trim().toUpperCase() : "";
+      if ((ov === "V2" || ov === "V3") && ver !== "team") ver = ov;
       if (ver === "V1" || ver === "V2" || ver === "team") {
         return { skip: false, factors: seg.factors, isV3: false,
           label: ver === "team" ? "团队套餐倍率" : ver + " 套餐倍率" };
@@ -52,10 +56,12 @@
           ? { skip: false, factors: seg.factors_v3, isV3: true, label: "V3 积分倍率" }
           : { skip: true, factors: null, isV3: true, label: "" };
       }
-      if (seg.factors_v3 && seg.factors_v3.length) {
-        return { skip: false, factors: seg.factors_v3, isV3: true, label: "V3 积分倍率" };
+      /* v545：版本未知默认按 V2 历史套餐口径——显示 1× 实际烧 3× 会误导用卡，宁可高估；
+       * 标签保持中性「额度消耗倍率」；旧 Python 段内无 factors 才回退 factors_v3。 */
+      if (seg.factors && seg.factors.length) {
+        return { skip: false, factors: seg.factors, isV3: false, label: "额度消耗倍率" };
       }
-      return { skip: false, factors: seg.factors, isV3: false, label: "额度消耗倍率" };
+      return { skip: false, factors: seg.factors_v3, isV3: true, label: "V3 积分倍率" };
     }
     function zuPeakProviderOf(row) {
       /* 行级供应商 id：祖先分组键（剥 registry-provider: 前缀）→ testid value 首段 → null */

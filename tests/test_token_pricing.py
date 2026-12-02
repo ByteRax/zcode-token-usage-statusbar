@@ -604,6 +604,15 @@ class PeakValleyTests(unittest.TestCase):
         self.assertEqual(off["factors"][2], ["glm-5.3-flash", 0.4, 1.2])
         self.assertEqual(off["factors_v3"][2], ["glm-5.3-flash", 0.5, 1.0])
         self.assertEqual(off["next_change_at"], self.bj(2026, 12, 25, 14, 0, 0))
+        # v545 配置钉代际：归一仅认 v2/v3（大小写不敏感），其余值=自动（空串）
+        self.assertEqual(g["version_override"], "")
+        ov = tp.peak_snapshot_segment(self.bj(2026, 11, 26, 15, 0, 0),
+                                      version_override=" V3 ")["glm_plan"]
+        self.assertEqual(ov["version_override"], "v3")
+        for bad in ("max", "V1", "", None, 7):
+            self.assertEqual(
+                tp.peak_snapshot_segment(version_override=bad)["glm_plan"]["version_override"],
+                "", "非法钉值应归一空串：%r" % (bad,))
         # 非法时刻按契约向上抛（zusage 侧 _peak_segment_safe 宽捕获后省略），本函数不吞
         with self.assertRaises(ValueError):
             tp.peak_snapshot_segment("abc")

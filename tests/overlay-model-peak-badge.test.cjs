@@ -373,7 +373,7 @@ test('非 GLM 弹层门控不过时对已有高峰横条保持 no-op 不摘除',
   assert.equal(foreignBanner.parentNode, panel, '门控不过实例绝不摘除横条');
 });
 
-test('区分套餐版本：V3 显示 1.00×/0.50×（Flash 限时 0.50×/0.25×），V1/V2/团队显示历史倍率', () => {
+test('区分套餐版本：未知默认 V2 历史倍率，配置钉代际优先于订阅元数据，团队不被覆盖', () => {
   const factorsV3 = [
     ['glm-5.4', 0.5, 1.0],
     ['glm-5.3', 0.5, 1.0],
@@ -403,51 +403,68 @@ test('区分套餐版本：V3 显示 1.00×/0.50×（Flash 限时 0.50×/0.25×�
     return null;
   };
   const opened = [];
-  // 1) 未知版本有 factors_v3 时默认按 V3 展示（含 Flash 限时 5 折提示）
+  // 1) 未知版本默认按 V2 历史套餐展示（宁可高估不低估；Flash 活动期 0.60×；来源 usage-revision）
   const ctx = makeCtx([r53, r54, rFlash], { isPeak: true, factorsV3, querySelector: findInPanel });
   ctx.state.data.peak.glm_plan.flash_promo = true;
+  ctx.state.data.peak.glm_plan.factors[2] = ['glm-5.3-flash', 0.2, 0.6];   // 活动期 Python 侧已折算
   ctx.window = { zcode: { openExternal: (u) => opened.push(u) } };
   const api = run(ctx);
   api.syncModelPeakBadges();
-  assert.equal(findBadge(r53).textContent, '1.00×');
-  assert.equal(findBadge(r54).textContent, '1.00×');
-  assert.equal(findBadge(rFlash).textContent, '0.50×');
-  assert.match(findBadge(r53).attrs.title, /V3 积分倍率/);
+  assert.equal(findBadge(r53).textContent, '3.00×');
+  assert.equal(findBadge(r54).textContent, '2.00×');
+  assert.equal(findBadge(rFlash).textContent, '0.60×');
+  assert.match(findBadge(r53).attrs.title, /额度消耗倍率/);
   assert.match(findBadge(rFlash).attrs.title, /限时 5 折/);
   const banner = findInPanel('[data-zusage-peak-banner]');
   assert.ok(banner);
   banner.children[2].children[3].listeners.click[0]({ stopPropagation() {}, preventDefault() {} });
-  assert.equal(opened[0], 'https://docs.bigmodel.cn/cn/coding-plan/overview#%E7%A7%AF%E5%88%86%E6%8A%B5%E6%89%A3%E8%AE%A1%E7%AE%97%E6%96%B9%E5%BC%8F');
+  assert.equal(opened[0], 'https://docs.bigmodel.cn/cn/coding-plan/notice/usage-revision#%E4%B8%89%E3%80%81%E5%8E%86%E5%8F%B2%E5%A5%97%E9%A4%90%E7%94%A8%E9%87%8F%E8%AF%B4%E6%98%8E%E5%A4%87%E6%9F%A5');
 
-  // 2) 非高峰 V3 显示 0.50×（Flash 显示 0.25×）
-  ctx.state.data.quota = { sources: { bigmodel: { plan: { version: 'V3' } } } };
-  ctx.state.data.peak.glm_plan.is_peak = false;
+  // 2) 配置钉 v3（无订阅元数据）：切到 V3 积分口径（Flash 限时 0.50×），来源链接切 overview
+  ctx.state.data.peak.glm_plan.version_override = 'v3';
   api.syncModelPeakBadges();
-  assert.equal(findBadge(r53).textContent, '0.50×');
-  assert.equal(findBadge(r54).textContent, '0.50×');
-  assert.equal(findBadge(rFlash).textContent, '0.25×');
+  assert.equal(findBadge(r53).textContent, '1.00×');
+  assert.equal(findBadge(rFlash).textContent, '0.50×');
+  assert.match(findBadge(r53).attrs.title, /V3 积分倍率/);
+  banner.children[2].children[3].listeners.click[0]({ stopPropagation() {}, preventDefault() {} });
+  assert.equal(opened[1], 'https://docs.bigmodel.cn/cn/coding-plan/overview#%E7%A7%AF%E5%88%86%E6%8A%B5%E6%89%A3%E8%AE%A1%E7%AE%97%E6%96%B9%E5%BC%8F');
 
-  // 3) quota 识别为 V2：原位更新为 V2 历史倍率，横条来源切换 usage-revision
-  ctx.state.data.peak.glm_plan.is_peak = true;
+  // 3) 钉值优先于订阅元数据（元数据 V2 被钉 v3 压过）
   ctx.state.data.quota = { sources: { bigmodel: { plan: { version: 'V2' } } } };
   api.syncModelPeakBadges();
-  assert.equal(findBadge(r53).textContent, '3.00×');
-  assert.equal(findBadge(r54).textContent, '2.00×');
-  assert.match(findBadge(r53).attrs.title, /V2 套餐倍率/);
-  findInPanel('[data-zusage-peak-banner]').children[2].children[3].listeners.click[0]({ stopPropagation() {}, preventDefault() {} });
-  assert.equal(opened[1], 'https://docs.bigmodel.cn/cn/coding-plan/notice/usage-revision#%E4%B8%89%E3%80%81%E5%8E%86%E5%8F%B2%E5%A5%97%E9%A4%90%E7%94%A8%E9%87%8F%E8%AF%B4%E6%98%8E%E5%A4%87%E6%9F%A5');
+  assert.equal(findBadge(r53).textContent, '1.00×');
+  assert.match(findBadge(r53).attrs.title, /V3 积分倍率/);
 
-  // 4) quota 识别为 V1：同样按历史倍率展示（含 Flash 限时 5 折）
+  // 4) 钉值非法归空＝按元数据（V2 历史倍率原位恢复）
+  ctx.state.data.peak.glm_plan.version_override = 'max';
+  api.syncModelPeakBadges();
+  assert.equal(findBadge(r53).textContent, '3.00×');
+  assert.match(findBadge(r53).attrs.title, /V2 套餐倍率/);
+
+  // 5) V1 元数据：同样按历史倍率展示（含 Flash 限时 5 折）
+  ctx.state.data.peak.glm_plan.version_override = '';
   ctx.state.data.quota = { sources: { bigmodel: { plan: { version: 'V1' } } } };
   api.syncModelPeakBadges();
   assert.equal(findBadge(r53).textContent, '3.00×');
   assert.match(findBadge(r53).attrs.title, /V1 套餐倍率/);
   assert.ok(findInPanel('[data-zusage-peak-banner]'));
 
-  // 5) 团队套餐（providerId 含 team）：无需 quota 即按历史/团队表展示
+  // 6) 团队套餐（providerId 含 team）：钉 v3 不覆盖团队表
   const rTeam = makeRow({ provider: 'account:bigmodel-team-coding-plan', name: 'GLM-5.3' });
-  const apiTeam = run(makeCtx([rTeam], { isPeak: true, factorsV3 }));
+  const ctxTeam = makeCtx([rTeam], { isPeak: true, factorsV3 });
+  ctxTeam.state.data.peak.glm_plan.version_override = 'v3';
+  const apiTeam = run(ctxTeam);
   apiTeam.syncModelPeakBadges();
   assert.equal(findBadge(rTeam).textContent, '3.00×');
   assert.match(findBadge(rTeam).attrs.title, /团队套餐倍率/);
+
+  // 7) 段内无 factors（残缺/未知产线段，防御分支——真实历史段恒含 factors）：未知
+  //    版本回退 factors_v3 而非摘徽标（变异审查 G：此分支曾被证零覆盖）
+  const rOld = makeRow({ provider: PLAN, name: 'GLM-5.3' });
+  const ctxOld = makeCtx([rOld], { isPeak: true, factorsV3 });
+  delete ctxOld.state.data.peak.glm_plan.factors;
+  const apiOld = run(ctxOld);
+  apiOld.syncModelPeakBadges();
+  assert.equal(findBadge(rOld).textContent, '1.00×');
+  assert.match(findBadge(rOld).attrs.title, /V3 积分倍率/);
 });
