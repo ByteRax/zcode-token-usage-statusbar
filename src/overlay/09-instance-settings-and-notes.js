@@ -92,7 +92,13 @@
         try { syncQuotaSources(); } catch (eSecSrc) { try { window.__zusageDiag.quotaSrcErr = String((eSecSrc && eSecSrc.stack) || eSecSrc); } catch (_) { } }
         if (typeof syncQuotaFloatSettings === "function") syncQuotaFloatSettings();
       }
-      if (cur === "enhance-provider" && typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v521：进入分区刷新会话上下文卡与授权状态行（30s 节流查询）
+      if (cur === "enhance-provider" && typeof syncEnhanceCtx === "function") syncEnhanceCtx();   // v521：进入分区刷新会话上下文卡与授权状态行（30s 节流查询）      /* 账号管家分区：进入即拉状态+订阅帧，离开退订（09-account-hub-settings 分片，typeof 守卫兼容切片沙箱） */
+      if (state.settingsSec === "accountHub") {
+        if (typeof zuAccountHubSecActive === "function") { try { zuAccountHubSecActive(); } catch (eAhAct) { } }
+      } else if (typeof zuAccountHubSecStop === "function") {
+        try { zuAccountHubSecStop(); } catch (eAhStop) { }
+      }
+
     }
     function canStartEnhanceTest() {
       return !(typeof mobileMode !== "undefined" && mobileMode) && state.enhanceEnabled !== false && !state.enhancePending;
@@ -2553,6 +2559,7 @@
       panel.querySelectorAll(".zu-drag-over").forEach(function (el) { el.classList.remove("zu-drag-over"); });
     });
     panel.addEventListener("click", function (e) {
+      if (typeof zuAccountHubClick === "function" && e.target && e.target.closest && e.target.closest(".zu-ah") && zuAccountHubClick(e)) return;   // 账号管家分区（09-account-hub-settings 分片）
       if (typeof zuRcSettingsClick === "function" && e.target && e.target.closest && e.target.closest(".zu-rc") && zuRcSettingsClick(e.target)) return;   // v500：资源中心设置分区
       var testButton = e.target.closest && e.target.closest(".zu-ep-test-run,.zu-ep-test-cancel");
       if (testButton) {
@@ -2958,6 +2965,7 @@
        * v208：有待重启红点且未查看时直接落到「插件更新」分区（激活即 ack，红点灭），确保立刻看到提示与重启按钮 */
       if (activeSettingsSec() === "update") ackUpdateDots();
       else if (updDotOn()) activateSettingsSec("update");
+      else if (activeSettingsSec() === "accountHub" && typeof zuAccountHubSecActive === "function") zuAccountHubSecActive();
       else if (activeSettingsSec() === "mascot" && typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
       panel.setAttribute("aria-modal", "false");
       gear.setAttribute("aria-expanded", "true");
@@ -2997,6 +3005,7 @@
       }
     });
     panel.addEventListener("change", function (e) {
+      if (typeof zuAccountHubChange === "function" && e.target && e.target.closest && e.target.closest(".zu-ah") && zuAccountHubChange(e.target)) return;   // 账号管家分区（09-account-hub-settings 分片）
       if (typeof zuRcSettingsChange === "function" && e.target && e.target.closest && e.target.closest(".zu-rc") && zuRcSettingsChange(e.target)) return;   // v500：资源中心设置分区
       var t2 = e.target;
       if (t2.classList && t2.classList.contains("zu-ep-test-draft")) return;

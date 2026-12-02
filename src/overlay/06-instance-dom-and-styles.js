@@ -406,9 +406,10 @@
      * → v533 统计卡视觉层级（Issue #574 P1，specs/stat-tooltip-visual-hierarchy.md；只改视觉，字段/口径/门控/交互不变）：四卡行容器追加语义组类（zu-krow-scale/timing/efficiency，行一 zu-krow-total 既有），新增 statGroupCore(variant) 仅四卡注入（tools 变体样式串不变、statResponsiveCore 一字节不动）——次级两行去底色改语义细线加留白，核心区/效率区保留轻背景；字号阶梯按组分化（总量 +9/+5/+3、输入输出 +5/+3/+1、次级 +2/0/-2、效率区沿用 +6/+3/+1、标签 -2、副行与页脚 -3、表头 -2，长值分桶组内恒 普通≥长1≥长2）；缓存命中率浅色修正——原硬编码亮绿在浅色 tooltip 上对比仅约 1.4:1，浅色改为只消费已登记 Token 的派生色（成功色 49% 混主文字色的 color-mix，宿主变量在/不在两种环境实测均不低于 4.5:1），深色规则不动；明细表去 32px 行高帽、行悬停语义底、full 档首列改表宽百分比（模型表 32%、项目卡两表 35%）；今日卡「输入」标签补 .zu-kpi-label 外壳与其它三卡同型。契约测试 tests/overlay-stat-visual-hierarchy.test.cjs
      * → v534 统计卡差异化 KPI 与轻量分析（Issue #574 P2，specs/stat-kpi-differentiation.md；统计公式与快照既有键不变，Python 侧只附加 tier、tools_source、providers 三个元数据键）：规模行按范围差异化——本轮卡=请求次数 / 本轮模型数 / 工具调用、累计卡=请求次数 / 对话轮数 / 模型数、今日卡第三格改「活跃会话」，v302 的跨范围值（所属会话轮数、所属项目会话数）下沉为规模行下方的范围说明行（有值才显示）；缺键 / 空数组 / 回退帧一律显 — 不伪造 0；耗时行改名「平均首字延迟 / 累计请求耗时」（后者标签带口径 title），工具注记不再依赖模型明细块存在；输入 / 输出构成条（cache_read 比 input、reasoning 比 output，四条门控同时成立才画）与模型表 Token 占比条（分母恒为卡总量）；明细表表头排序——Token / 请求 / 均速 / 费用列可点、aria-sort、原始精度、稳定次键、缺失置末、全量先排序再切片、截断注明排序范围、按实例 × 数据源 × 范围键隔离并随归属键复位，排序结果按数组引用缓存（同一帧重复渲染零重排），tip 根上三条委托监听随实例创建与回收；费用气泡补三行（估算非账单 / 匹配层级 / 多供应商）。契约测试 tests/overlay-stat-kpi-differentiation.test.cjs、tests/overlay-stat-sort.test.cjs
      * → v535 统计详情中心与历史分析（Issue #574 P3 / P4，specs/usage-detail-center.md、usage-detail-query.md、usage-detail-history.md、usage-detail-export-density.md）：四卡标题行「详情」入口（远端 pane 禁用态、移动端不渲染）打开文档级单例弹框 .zu-ud-dlg（七页签：总览 / 请求 / 模型 / 会话 / 项目 / 趋势 / 费用，按真实支持能力启用；六态只按后端 status 分；会话令牌 seq 拒旧、每窗至多 2 条活动查询、关闭零查询；旧主进程显需完全重启、远端会话显不支持），数据经冷文件 inject-main.cjs 的 usage-detail 薄分支（键白名单、view 与后缀相等、远端拒、载荷 4KB 按字节、并发 2、20s kill、回执 4MB；含冷文件改动需完全重启一次）转发到 zusage.py usage-detail 一次性只读子进程（九视图、半开区间、keyset 钉窗游标、每页 SQL 条数固定、参数化 SQL）；总览「计算分布」按需取 TTFT / 耗时 / 速度的 nearest-rank P50 / P95（门控 5 / 20），费用页签三档牌价覆盖与每轮平均费，页脚 CSV / JSON 导出（5000 行上限、公式注入防御、费用关剥费用列、零新 IPC）；唯一的显示密度设置 zusage3.density（紧凑 / 标准 / 详细，缺省标准，只改拼哪些行与明细切片数，详细档「趋势 · 分布」直跳链接、卡内零查询）；同批收口：今日卡最窄档注记行间距收紧消除新增内滚、耗时行英文标签改缩写（Avg TTFT / Total req. time）。契约测试 overlay-usage-detail-{core,dialog,export}、usage-detail-e2e、inject-usage-detail、overlay-stat-detail-entry、overlay-stat-density
-     * → v536 子代理 store 通知仍逐条 ingest 并同步更新槽位速率；只将重复的 pane 展示投影合并到每实例一条 rAF，主会话推送仍同步且会消费待刷帧，dispose / bridge detach 取消旧帧（specs/perf-lag-reduction.md 规则 33）
+     * → v536 账号管家首入（默认关闭，specs/account-hub.md）：顶栏账号胶囊 + 轻面板三视图（列表 / 详情 / 查询凭据）与 ⚙ 设置面板数据与统计分组下的「账号管家」分区——把每个登录过的 ZCode 账号存成本地快照、确认退出后一键切换并重启、各账号套餐额度一屏对比；主进程新增 account-core / account-quota 两个冷模块（快照事务带待决记录与启动期对账、Windows 数据目录只设一次可继承 ACL、加载期零文件读取），额度归一化与 quota-client 同口径；渲染端文案全部双语、上游字段转义，默认关闭零节点、零定时器、零请求；显示名昵称优先（手机号登录的邮箱不当显示名），订阅价格按元显示实付价与续费价。
+     * → v537 子代理 store 通知仍逐条 ingest 并同步更新槽位速率；只将重复的 pane 展示投影合并到每实例一条 rAF，主会话推送仍同步且会消费待刷帧，dispose / bridge detach 取消旧帧（specs/perf-lag-reduction.md 规则 33）
      */
-    var VERSION = "v536";
+    var VERSION = "v537";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -2414,6 +2415,8 @@
         icon: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>' },
       { id: "resmon", group: "data", zh: "资源与性能中心", en: "Resources & performance",
         icon: '<path d="M2 12h5l3-7 4 14 3-7h5"/>' },
+      { id: "accountHub", group: "data", zh: "账号管家", en: "Account hub",
+        icon: '<circle cx="9" cy="7" r="4"/><path d="M2 21v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2"/><path d="M16 3.5a4 4 0 0 1 0 7"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/>' },
       { id: "update", group: "maint", zh: "插件更新", en: "Plugin updates",
         icon: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 21H3v-5"/>' },
       { id: "mobile", group: "maint", zh: "移动端远程控制", en: "Mobile remote control",
@@ -2838,6 +2841,9 @@
       '<div class="zu-qd-grant-row"><div class="zu-update-actions"><button type="button" class="zu-qd-grant">' + L("授权会话跳转", "Authorize session jump") + '</button></div><div class="pnote zu-qd-grant-note">' + L("用于明细抽屉「在 ZCode 中打开」功能；点击后由 ZCode 弹出官方授权确认框。", "Used by Open in ZCode in detail drawers; clicking triggers ZCode's official consent dialog.") + '</div></div>' +
       '<div class="pnote zu-qd-pref-status" role="status" aria-live="polite"></div>' +
       '<div class="pnote">' + L("本机调用记录只说明这台电脑调用过哪些工具，不等于已扣额度；账号额度、ZCode MCP 额度与本机记录三个账本的数字不相加。「详情」入口需要完全退出并重启 ZCode 后才出现。", "Local call records show which tools this machine called; they are not deducted quota. Account quota, ZCode MCP quota and local records are three separate ledgers and are never added together. The Details entries appear after ZCode is fully restarted.") + '</div></div></section>' +
+      /* 账号管家（多账号快照/切换/额度）：分区内容由 09-account-hub-settings 分片提供（typeof 守卫兼容切片沙箱）；
+         数据面/动作白名单在主进程 inject-main 的 account-hub 段，状态帧经 window.__zuAhFrame 广播。 */
+      (typeof zuAccountHubSectionHtml === "function" ? zuAccountHubSectionHtml(secOpen("accountHub") === "") : "") +
       /* 移动端推送独立分区：脚本链接仅供选择复制，配置真值由主进程回填；远控页面保留该分区，开关只读。 */
       '<section class="zu-settings-section" data-sec="mobile"' + secOpen("mobile") + '><div class="cap">' + L("移动端远程控制", "Mobile remote control") + '</div><div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-mobile-relay">', L("推送状态栏数据到远控页", "Push status bar data to Remote Control"), L("默认关闭。仅控制插件统计推送，不影响宿主远控；安装下方脚本后仍需在此开启。", "Off by default. Controls only the plugin's statistics push; the host's remote control is unaffected. Installing the script below does not enable this switch.")) +
@@ -2961,6 +2967,7 @@
     }
     var previousPanelFocus = null;
     function closeSettings(restoreFocus) {
+      if (typeof zuAccountHubSecStop === "function") zuAccountHubSecStop();
       if (typeof epTest !== "undefined" && epTest && epTest.id && typeof epTestStop === "function") epTestStop(L("测试已取消。", "Test cancelled."));
       panel.classList.remove("open");
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序随面板重开按当下状态重排（09 分片；typeof 守卫兼容切片沙箱） */

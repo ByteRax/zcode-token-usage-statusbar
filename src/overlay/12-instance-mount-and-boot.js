@@ -1295,6 +1295,7 @@
       if (typeof epTestStop === "function") epTestStop();
       instanceDisposed = true;
       if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();   // pane dispose cancels a queued child-store display projection
+      if (typeof zuAhSettingsDispose === "function") zuAhSettingsDispose();
       try { if (zuQdIoObj && typeof ZuQuotaDetail !== "undefined" && ZuQuotaDetail) ZuQuotaDetail.release(zuQdIoObj); } catch (eQd) { }   // 套餐额度详情：实例销毁即撤销其弹框绑定
       clearInterval(heavyTimer);
       clearInterval(bridge.timer);   // v71：pane 销毁即停能力检测并释放 store 订阅

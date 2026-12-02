@@ -34,6 +34,7 @@ test("loader consumes only fixed update actions from trusted local windows and p
     setInterval: (fn, delay) => { intervals.push({ fn, delay }); },
     setTimeout: () => 1, clearTimeout: () => {},
     require: (id) => {
+      if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(__dirname, "..", id));   // 账号管家引擎（真实模块，只读）
       if (id === "path") return path;
       if (id === "fs") return mockFs;
       if (id === "url") return require("url");
@@ -139,6 +140,7 @@ test('quota source requests write quota-secrets.json atomically with whitelist a
     setInterval: (fn, delay) => { intervals.push({ fn, delay }); },
     setTimeout: () => 1, clearTimeout: () => {},
     require: (id) => {
+      if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(__dirname, "..", id));   // 账号管家引擎（真实模块，只读）
       if (id === "path") return path;
       if (id === "fs") return mockFs;
       if (id === "url") return require("url");
@@ -217,6 +219,7 @@ test('quota source token edit for qianwen drops the stale device-login expiry an
     setInterval: (fn, delay) => { intervals.push({ fn, delay }); },
     setTimeout: () => 1, clearTimeout: () => {},
     require: (id) => {
+      if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(__dirname, "..", id));   // 账号管家引擎（真实模块，只读）
       if (id === "path") return path;
       if (id === "fs") return mockFs;
       if (id === "url") return require("url");
@@ -284,6 +287,7 @@ test('turning the quota switch off cancels an in-flight qianwen sign-in; while o
     setInterval: (fn, delay) => { intervals.push({ fn, delay }); },
     setTimeout: () => 1, clearTimeout: () => {},
     require: (id) => {
+      if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(__dirname, "..", id));   // 账号管家引擎（真实模块，只读）
       if (id === "path") return path;
       if (id === "fs") return mockFs;
       if (id === "url") return require("url");
@@ -354,6 +358,7 @@ test('quota source write failures are returned without echoing credential values
     process: { resourcesPath: resources, execPath: process.execPath, uptime: () => 1 },
     setInterval: (fn, delay) => { intervals.push({ fn, delay }); }, setTimeout: () => 1, clearTimeout() {},
     require(id) {
+      if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(__dirname, "..", id));   // 账号管家引擎（真实模块，只读）
       if (id === 'path') return path;
       if (id === 'fs') return mockFs;
       if (id === 'url') return require('url');
@@ -406,6 +411,7 @@ test('live quota selections use trusted full-window snapshots and revoke on navi
     setInterval: (fn, delay) => { intervals.push({ fn, delay }); },
     setTimeout: () => 1, clearTimeout() {}, module: { exports: {} },
     require(id) {
+      if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(__dirname, "..", id));   // 账号管家引擎（真实模块，只读）
       if (id === 'path') return path;
       if (id === 'fs') return mockFs;
       if (id === 'url') return require('url');
@@ -492,6 +498,7 @@ test('insights-entry action writes insights_entry_enabled, pushes the truth in t
     setInterval: (fn, delay) => { intervals.push({ fn, delay }); },
     setTimeout: () => 1, clearTimeout: () => {},
     require: (id) => {
+      if (id === "./account-core.cjs" || id === "./account-quota.cjs") return require(path.join(__dirname, "..", id));   // 账号管家引擎（真实模块，只读）
       if (id === "path") return path;
       if (id === "fs") return mockFs;
       if (id === "url") return require("url");

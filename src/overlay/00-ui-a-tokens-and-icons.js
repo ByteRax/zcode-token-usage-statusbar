@@ -97,7 +97,8 @@ var ZU_TOKENS = {
 /* 插件自有根节点清单（纯数据）：Token 只定义在这些根上，后代继承；不写 :root、html、body 与宿主类。
  * 覆盖：状态条根；设置面板与 body 级浮层（与 06 分片 no-drag 联合规则同集合）；全部 tooltip 根
  * （01 分片的 tip 家族、06 分片的 zusage-tip-root、01 分片的 zu-sv-portal、05-resmon-tooltip 的 zu-rc-tip）；
- * 资源中心根；挂在宿主 DOM 里的 chip、气泡与增强元素。新增 body 级浮层根时与 no-drag 规则、启动自清三处同步。 */
+ * 资源中心根；挂在宿主 DOM 里的 chip、气泡与增强元素；账号管家顶栏胶囊与轻面板（v536，类选择器登记，自身带 no-drag 声明）。
+ * 新增 body 级浮层根时与 no-drag 规则、启动自清三处同步。 */
 var ZU_UI_ROOTS = [
   ".zusage-root",
   ".zusage-panel", ".zu-settings", ".zu-more-panel", ".zu-mp-ov", ".zu-mp-host", ".zu-compact-dlg", ".zu-rot-pk-dlg", ".zu-qd-dlg", ".zu-ud-dlg", ".zusage-exc", ".zu-pico-ov",
@@ -107,7 +108,8 @@ var ZU_UI_ROOTS = [
   ".zu-rot-livetip", ".zu-peak-banner",
   "[data-zusage-deterministic]", "[data-zusage-open-folder]",
   ".zu-subrate", ".zu-wfrun", ".zu-substat",
-  ".zu-tbr", ".zu-smooth-caret", ".zu-ghost-overlay", ".zu-mascot-stage"
+  ".zu-tbr", ".zu-smooth-caret", ".zu-ghost-overlay", ".zu-mascot-stage",
+  ".zu-ah-root"
 ];
 function zuUiDecl() {
   var fams = ["color", "fs", "sp", "r", "sh", "dur", "z"];
