@@ -1,12 +1,18 @@
 # Windows 多 Goal 与子代理并发性能专项报告
 
-## 范围与状态
+## 合并决定（2026-12-02）
 
-- 当前结论：候选源码、自动化回归与 Draft PR 已就绪；完整验收状态为 BLOCKED，真实 ZCode 多 Goal 实测尚未完成，不满足合并门槛。
+维护者决定不等隔离实机的 Windows 多 Goal 矩阵，先行合并本修复。真实 ZCode 多 Goal A/B、Windows 10 / macOS / Linux 实测仍为未验证项；本修复未部署到任何运行目录，也未做热重载验收。合入 main 时代际号顺延为 v537（v536 已被账号管家占用），回滚对应 v537 的各分片改动。
+
+合并前在 macOS 上另做了一轮独立审查（正确性与生命周期、测试有效性、文档与台账三路）和变异检查：去掉规格基准段里的提交哈希；补两条回归断言——`updateLive()` 内首次绑定触发的子代理同步首调不多排一帧、rAF 缺席的同步回退读到已重算的槽位合计。本文其余状态描述是合并前的任务记录，保留作证据。
+
+## 范围与状态（合并前记录）
+
+- 合并前结论：候选源码、自动化回归与 Draft PR 已就绪；完整验收状态为 BLOCKED，真实 ZCode 多 Goal 实测尚未完成，未达本专项自定的合并门槛（后续处置见文首「合并决定」）。
 - 性能对照基准 overlay：`68357e85afc2806dddc44de777ee1b728760e782`（2026-12-02，PR #603 合入后的 `fork/main`）；PR #604 只改测试、规则及文档，核对后 `overlay.js` 与基准字节一致。任务最初工作树起点：`89b349911788adb3993e67bc2cf2953411b6ae2a`。
 - 运行环境：Windows 11 Enterprise build 26300、Node 24；宿主为 ZCode 4.1.2.11125。机器上存在承载其它 Goal 的 ZCode 实例，因此本任务未停止、重启、注入输入或改动其插件运行目录。
 - 本阶段确认并修复的对象是 renderer 子代理速率桥：一个 pane 中每个子代理 store 通知在同步 ingest 后都会调用完整 `updateLive()`，重复重算槽位合计并刷新 pane 展示。它是已确认的重复工作放大因素；尚无证据证明它是用户卡顿的唯一或主要根因。
-- 候选补丁版本为 v536（基于 PR #601 的 v535 继续递增）；行为规则与验收在 `specs/perf-lag-reduction.md` 规则 33 / 验收 26。
+- 候选补丁版本开发期为 v536（基于 PR #601 的 v535 继续递增），合入 main 时顺延为 v537；行为规则与验收在 `specs/perf-lag-reduction.md` 规则 33 / 验收 26。
 
 ## 根因与修复
 
@@ -62,14 +68,14 @@
 - 本候选完整 Windows 检查（`python -B scripts/check_all.py --node <ZCode.exe>`）：Node 4,574 项通过、33 跳过、0 失败；Python 2,049 项通过、69 跳过、0 失败；语法、构建与副本一致性检查通过。第一次 Python 尝试受到宿主注入的不完整 `GIT_CONFIG_*` 环境影响，临时 `git init` 报 `missing config value GIT_CONFIG_VALUE_0`；按仓库测试规则清理该进程环境后完整重跑通过。
 - 最新主线完整 Windows 回归的隔离记录（PR #603/#604）：Node 4,567 项中 4,534 通过、33 跳过、0 失败；Python 2,049 项中 1,944 通过、105 跳过、0 失败。PR #604 的代码改动只修复 Windows 测试夹具；本候选重放该主线并通过定向 overlay 回归和自己的完整检查。不同轮次 Python 环境跳过数不同，按各自实际记录报告。
 - 定向变异负测把通知回调的合并入口替换回直接 `updateLive()`，多 pane 行为测试按预期失败（投影次数断言）。
-- 三路独立对抗审查均已完成，没有 BLOCKER 或 MAJOR。审查发现的一项 MINOR（普通同步刷新后，已经出队的旧 rAF 回调可能多做一次投影）已由回调失效保护和手动投递已取消回调的回归断言覆盖。Draft PR #605 已创建并保持 Draft；GitHub 当前没有 check runs。旧 PR #602 已注明由 #605 替代并关闭。
+- 三路独立对抗审查均已完成，没有 BLOCKER 或 MAJOR。审查发现的一项 MINOR（普通同步刷新后，已经出队的旧 rAF 回调可能多做一次投影）已由回调失效保护和手动投递已取消回调的回归断言覆盖。PR #605 创建时为 Draft；GitHub 没有 check runs。旧 PR #602 已注明由 #605 替代并关闭。
 
 ## 未测量与阻断项
 
 下列完整任务指标仍未测量：空闲/单 Goal/4 Goal/8 Goal 的宿主及主进程 CPU；真实 ZCode renderer 帧耗时、掉帧、Long Task、LoAF、强制布局、输入与滚动延迟；IPC 频率/体积；Python/SQLite 查询耗时、锁等待及 WAL 增量；长时内存趋势、定时器、Observer、进程与句柄增长；原生 ZCode 对照与真实多 Goal /多 Worktree /工具并发压力矩阵；低配 Windows 设备；Windows 10、macOS、Linux 实测。
 
-本机真实宿主窗口有其他 Goal 活动，不能作为受控 A/B 场景，也不安全部署本补丁做热重载验收。隔离环境中没有完整登录态、任务 UI 与独立的干净 ZCode profile；本次未擅自复制或启动宿主。因此 Windows 真实 ZCode 实机收益尚未验证。该缺口阻止本专项以“完整解决 Windows 多 Goal 卡顿”为结论及自动合并；PR #605 应保持 Draft，直到完成隔离实机矩阵并满足必要 CI/Review 门槛。
+本机真实宿主窗口有其他 Goal 活动，不能作为受控 A/B 场景，也不安全部署本补丁做热重载验收。隔离环境中没有完整登录态、任务 UI 与独立的干净 ZCode profile；本次未擅自复制或启动宿主。因此 Windows 真实 ZCode 实机收益尚未验证。该缺口阻止本专项以“完整解决 Windows 多 Goal 卡顿”为结论；合并前 PR #605 因此保持 Draft，等待隔离实机矩阵（后续处置见文首「合并决定」）。
 
 ## 回滚
 
-回滚时撤回 v536 对 `src/overlay/06-instance-dom-and-styles.js`、`src/overlay/08-instance-bridge-and-subrate.js`、`src/overlay/12-instance-mount-and-boot.js` 的更改，移除相应测试与规则，再运行 `python scripts/build_overlay.py` 更新产物。提交前仍须完成仓库规定的副本同步、部署甄别和运行证据核验；本报告本身不代表已部署或热重载。
+回滚时撤回 v537 对 `src/overlay/06-instance-dom-and-styles.js`、`src/overlay/08-instance-bridge-and-subrate.js`、`src/overlay/12-instance-mount-and-boot.js` 的更改，移除相应测试与规则，再运行 `python scripts/build_overlay.py` 更新产物。提交前仍须完成仓库规定的副本同步、部署甄别和运行证据核验；本报告本身不代表已部署或热重载。

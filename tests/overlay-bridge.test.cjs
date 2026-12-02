@@ -1294,8 +1294,36 @@ test('sub-agent display refresh stays synchronous when requestAnimationFrame is 
   childStore.set(snap(2, [header('running'), text('abcdef')], childSid));
   assert.equal(h.liveUpdates(), before + 1, 'without rAF the child callback uses the synchronous fallback');
   assert.equal(h.frames.size, 0, 'fallback does not leave a queued frame');
+  const fallbackRate = instanceOf(h).subRateSlots()[childSid].rate;
+  assert.equal(typeof fallbackRate, 'number', 'the fallback notification produced a measurable slot rate');
+  const fallbackProjection = h.liveProjections().filter(projection => projection.pid === 'a').pop();
+  assert.ok(fallbackProjection, 'the fallback refresh is attributed to its pane');
+  assert.equal(fallbackProjection.rate, fallbackRate, 'fallback refresh projects the already recomputed slot sum');
   h.window.__zusageDispose();
   assert.equal(childStore.subscribers(), 0, 'fallback subscription is still released on dispose');
+});
+
+test('a child store that binds inside a synchronous main-session refresh leaves no extra display frame', () => {
+  const h = harness(true, {}, false, true);
+  h.setPanes(['a']); h.inject(); h.boot(); h.runTimers(600);
+  const mainStore = makeStore(snap(1, [header('running'), text('seed')], 'sid_a'));   // 起初没有运行中的子代理
+  h.diagSessions.push({ key: '__base__ /fixture/ws', topic: 'conversation/sid_a', store: mainStore });
+  h.runTimers(100);   // 主桥绑定；此时没有子代理槽位
+  const childSid = 'sess_subagent_a_0';
+  const childStore = makeStore(snap(1, [header('running'), text('abcdef')], childSid));
+  h.diagSessions.push({ key: '__base__ /fixture/ws', topic: `conversation/${childSid}`, store: childStore });
+  h.frames.clear();
+  const before = h.liveUpdates();
+  h.clock.now += 1000;
+  mainStore.set(snap(2, [header('running'), text('seed'), {
+    rowId: 3, turnId: 't1', productTurnId: 'pt1', kind: 'subagent', status: 'running', childSessionId: childSid,
+  }], 'sid_a'));   // 主会话推送：updateLive → subRateTick 绑定子代理 store，subscribeStore 的同步首调发生在这次 updateLive 之内
+  assert.equal(childStore.subscribers(), 1, 'the child store binds inside the synchronous main-session refresh');
+  assert.equal(h.liveUpdates(), before + 1, 'the main-session notification projects exactly once');
+  assert.equal(h.frames.size, 0, 'the synchronous first child callback schedules no extra frame');
+  assert.ok(childSid in instanceOf(h).subRateSlots(), 'the freshly bound child owns its slot');
+  h.window.__zusageDispose();
+  assert.equal(childStore.subscribers(), 0, 'the child subscription is released on dispose');
 });
 
 test('hidden sub-agent notifications refresh synchronously on the existing visibility-resume bridge wake', () => {

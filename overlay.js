@@ -39553,7 +39553,7 @@ function zuRcTopMenuKey(e) {
     var ZU_C2T_MEMO = Object.create(null);   // 无原型：按任意会话 sid 取值不会撞上 constructor 之类的继承属性
     function bridgeDetach(handle) {
       if (!handle || handle.dead) return;
-      cancelSubLiveUpdate();
+      if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();
       if (typeof hbStop === "function" && inactive()) hbStop();   // F-01 rule 25: heartbeat chain timer is released with the instance (dispose-time detach)
       handle.dead = true;
       handle.snap = null;   // issue #309：整窗快照记录不随已死 handle 滞留
