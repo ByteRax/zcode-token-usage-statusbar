@@ -16,7 +16,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 from tests.helpers.py_test_support import load_module  # noqa: E402
 
 boot = load_module("skill_bootstrap", ROOT / "skill" / "bootstrap" / "skill-bootstrap.py")
@@ -181,6 +182,74 @@ class SkillBootstrapTests(unittest.TestCase):
         with self.assertRaises(ValueError):  # 集合不含 REQUIRED → Unmanaged
             self.install("good.zip", real, apply=True)
         self.assertEqual((dest / "SKILL.md").read_bytes(), b"foreign skill with same name")
+
+    def test_9_corrupt_or_non_semver_installed_release_rejected_cleanly(self):
+        # ATK-1: 损坏 JSON、非 UTF-8 或非语义化版本必须给出规范提示并清理锁。
+        for bad_payload in (
+            b"{corrupt",
+            b"\xff\xfe",
+            json.dumps({"schemaVersion": 1, "name": "zcode-statusbar-install",
+                        "version": "not-semver",
+                        "repository": "ByteRax/zcode-token-usage-statusbar"}).encode(),
+            json.dumps({"schemaVersion": 1, "name": "zcode-statusbar-install",
+                        "repository": "ByteRax/zcode-token-usage-statusbar"}).encode(),
+        ):
+            root = self.fresh_root()
+            self.install("good.zip", root, apply=True)
+            (root / "zcode-statusbar-install" / "references" / "release.json").write_bytes(bad_payload)
+            with self.assertRaisesRegex(ValueError, "Unmanaged existing skill; manual review required"):
+                self.install("newer.zip", root, apply=True, update=True)
+            self.assertFalse((root / ".zcode-statusbar-install.lock").exists())
+
+    def test_10_ancestor_symlink_rejected(self):
+        # ATK-2a: 祖父级及更深祖先链上的符号链接必须拒绝，且不得向链接目标写任何目录。
+        target = self.fresh_root()
+        link = self.base / ("gp-link-" + os.urandom(4).hex())
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink not available")
+        for nested in (link / "mid" / "skills", link / "a" / "b" / "skills"):
+            with self.assertRaisesRegex(ValueError, "Skill directory symlink is not allowed"):
+                self.install("good.zip", nested, apply=True)
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_11_extra_empty_dir_in_installed_tree_rejected(self):
+        # ATK-2b: 已装目录内混入多余空目录时，同内容重装与升级均应按未托管拒绝。
+        for rel_dir in ("stray_empty_dir", "agents/extra_empty"):
+            root = self.fresh_root()
+            self.install("good.zip", root, apply=True)
+            (root / "zcode-statusbar-install" / rel_dir).mkdir()
+            with self.assertRaisesRegex(ValueError, "Unmanaged existing skill; manual review required"):
+                self.install("good.zip", root, apply=True)
+            self.assertFalse((root / ".zcode-statusbar-install.lock").exists())
+            with self.assertRaisesRegex(ValueError, "Unmanaged existing skill; manual review required"):
+                self.install("newer.zip", root, apply=True, update=True)
+            self.assertFalse((root / ".zcode-statusbar-install.lock").exists())
+            self.assertIn(b"1.0.1", (root / "zcode-statusbar-install" / "references" / "release.json").read_bytes())
+
+    def test_12_double_failure_rollback_includes_backup_path(self):
+        # ATK-5: stage 替换与回滚双失败时，异常消息必须包含保留的备份目录路径，并清理 stage 与锁。
+        root = self.fresh_root()
+        self.install("good.zip", root, apply=True)
+        original = os.replace
+        calls = []
+
+        def double_broken(src, dst):
+            calls.append((str(src), str(dst)))
+            if len(calls) >= 2:
+                raise OSError("simulated AV lock")
+            return original(src, dst)
+
+        with patch.object(boot.os, "replace", side_effect=double_broken):
+            with self.assertRaises(OSError) as ctx:
+                self.install("newer.zip", root, apply=True, update=True)
+        backups = list(root.glob(".zcode-statusbar-install-backup-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertIn(str(backups[0]), str(ctx.exception))
+        self.assertIn(b"1.0.1", (backups[0] / "references" / "release.json").read_bytes())
+        self.assertFalse(list(root.glob(".zcode-statusbar-install-stage-*")))
+        self.assertFalse((root / ".zcode-statusbar-install.lock").exists())
 
 
 if __name__ == "__main__":

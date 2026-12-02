@@ -21,6 +21,9 @@ PREFIX = "zcode-statusbar-install/"
 # 与 skill/bootstrap/skill-bootstrap.py 的 ALLOWED/REQUIRED 同源（tests/test_skill_asset.py 锁定）
 ALLOWED = ("SKILL.md", "agents/openai.yaml", "references/install.md",
            "references/maintenance.md", "references/release.json")
+ALLOWED_DIRS = tuple(sorted({
+    p.as_posix() for rel in ALLOWED for p in Path(rel).parents if p.as_posix() != "."
+}))
 ZIP_NAME = "zcode-statusbar-install-skill.zip"
 MANIFEST_NAME = "zcode-statusbar-install-skill.manifest.json"
 REPOSITORY = "ByteRax/zcode-token-usage-statusbar"
@@ -31,17 +34,32 @@ def collect(src=None):
     src = Path(src) if src is not None else SRC
     if src.is_symlink() or not src.is_dir():
         raise SystemExit("skill source directory missing: %s" % src)
+    allowed_files = set(ALLOWED)
+    allowed_dirs = set(ALLOWED_DIRS)
+    symlinks = []
+    unexpected = []
+    for p in src.rglob("*"):
+        rel = p.relative_to(src).as_posix()
+        if p.is_symlink():
+            symlinks.append(rel)
+        elif p.is_dir():
+            if rel not in allowed_dirs:
+                unexpected.append(rel + "/")
+        elif p.is_file():
+            if rel not in allowed_files:
+                unexpected.append(rel)
+        else:
+            unexpected.append(rel)
+    if symlinks:
+        raise SystemExit("unexpected symlinks in skill source: " + ", ".join(sorted(symlinks)))
+    if unexpected:
+        raise SystemExit("unexpected entries in skill source: " + ", ".join(sorted(unexpected)))
     found = {}
     for rel in ALLOWED:
         path = src / rel
         if path.is_symlink() or not path.is_file():
             raise SystemExit("missing skill entry: " + rel)
         found[rel] = path.read_bytes()
-    extras = sorted(str(p.relative_to(src)).replace("\\", "/")
-                    for p in src.rglob("*") if p.is_file()
-                    and str(p.relative_to(src)).replace("\\", "/") not in set(ALLOWED))
-    if extras:
-        raise SystemExit("unexpected files in skill source: " + ", ".join(extras))
     meta = json.loads(found["references/release.json"].decode("utf-8"))
     if meta.get("schemaVersion") != 1 or meta.get("name") != PREFIX[:-1] \
             or meta.get("repository") != REPOSITORY \

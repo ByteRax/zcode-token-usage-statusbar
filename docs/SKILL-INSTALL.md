@@ -18,15 +18,19 @@ usable only after the standalone assets are published with a real release.
 
 ## 已有本地开发包时的安装（当前可用路径）
 
-1. 从可信渠道取得 `skill.zip` 与 `skill/bootstrap/skill-bootstrap.py`，核对
-   `SHA256SUMS.txt`（该文件只能证明完整性，不能独立证明发布者身份）。
-2. 使用宿主自带的 `zcode-python`（ZCode 3.19.0+，预装工具就绪时）或有效的 Python 3.8+：
+1. 从可信渠道取得 `zcode-statusbar-install-skill.zip`、`skill/bootstrap/skill-bootstrap.py`
+   与 `zcode-statusbar-install-skill.manifest.json`（或在仓库根目录运行
+   `python3 scripts/build_skill_asset.py` 构建到 `dist/`），核对 manifest 中的
+   `assets.skill.sha256`（清单文件只能证明完整性，不能独立证明发布者身份）。
+2. 使用宿主自带的 `zcode-python`（ZCode 3.19.0+，预装工具就绪时）或有效的 Python 3.8+
+   （以下命令以仓库根目录与默认构建目录 `dist/` 为例；若在单独下载的资产目录执行，
+   请把脚本与压缩包路径替换为实际文件路径；Windows 可将 `python3` 换成 `python` 或 `zcode-python`）：
    ```
-   python bootstrap/skill-bootstrap.py skill.zip --sha256 <trusted-64-hex>          # 只校验
-   python bootstrap/skill-bootstrap.py skill.zip --sha256 <trusted-64-hex> --apply  # 安装
+   python3 -I skill/bootstrap/skill-bootstrap.py dist/zcode-statusbar-install-skill.zip --sha256 <trusted-64-hex>          # 只校验
+   python3 -I skill/bootstrap/skill-bootstrap.py dist/zcode-statusbar-install-skill.zip --sha256 <trusted-64-hex> --apply  # 安装
    ```
    安装到 `~/.zcode/skills/zcode-statusbar-install/`；升级必须显式 `--update`
-   （同内容幂等、拒绝降级与同版本覆盖、拒绝符号链接与白名单外文件）。
+   （同内容幂等、拒绝降级与同版本覆盖、拒绝符号链接与白名单外文件/目录）。
 3. 确认 `zcode-statusbar-install/SKILL.md` 存在后**开新会话**，用宿主 CLI 核对可发现性
    （宿主没有独立 `zcode` 命令，调用方式与 README 安装文案一致）：
    ```
