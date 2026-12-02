@@ -18,6 +18,35 @@
   var zuRcFfCopied = false;         // 复制诊断短时反馈标记
   var zuRcFfFocusRet = null;        // Tooltip 引导打开设置前聚焦的元素（关闭面板时还原）
   var zuRcFfPushFn = null;          // 本代挂到 window.__zusageFastfetch 的函数引用（dispose 自删比对）
+  var zuRcFfReqTimers = [];         // 在途 zuRcFfReq 兜底定时器集合（dispose 统一清理）
+
+  function zuRcFfBlocked() {
+    return (typeof window !== "undefined" && !!window.__zusageMobileMode) ||
+      (typeof supportsFeature === "function" && !supportsFeature("systemStatus"));
+  }
+  function zuRcFfSaveLast() {
+    try {
+      if (typeof window !== "undefined" && window) {
+        window.__zusageFastfetchLast = { snap: zuRcFfSnap, seq: zuRcFfSeq, restart: zuRcFfRestart };
+      }
+    } catch (e) { }
+  }
+  function zuRcFfRestoreLast() {
+    try {
+      if (typeof window !== "undefined" && window && window.__zusageFastfetchLast && typeof window.__zusageFastfetchLast === "object") {
+        var prev = window.__zusageFastfetchLast;
+        if (prev.snap && typeof prev.snap === "object") zuRcFfSnap = prev.snap;
+        if (typeof prev.seq === "number" && isFinite(prev.seq)) zuRcFfSeq = prev.seq;
+        if (prev.restart === true) zuRcFfRestart = true;
+      }
+    } catch (e) { }
+  }
+  function zuRcFfHasOldLoaderState() {
+    try {
+      var ps = typeof window !== "undefined" && window ? window.__zusagePluginState : null;
+      return !!(ps && typeof ps === "object" && ps.fastfetch !== 1);
+    } catch (e) { return false; }
+  }
 
   function zuRcFfT(zh, en) { return typeof L === "function" ? L(zh, en) : zh; }
   function zuRcFfSafeCode(v) {
@@ -39,12 +68,21 @@
     return Math.round(n) + "B";
   }
 
-  function zuRcFfIsRestartRequired() { return zuRcFfRestart === true; }
+  function zuRcFfIsRestartRequired() {
+    if (zuRcFfRestart === true) return true;
+    if (zuRcFfHasOldLoaderState()) {
+      zuRcFfRestart = true;
+      zuRcFfSaveLast();
+      return true;
+    }
+    return false;
+  }
   function zuRcFfSetRestartRequired() {
     if (zuRcFfRestart) return;
     zuRcFfRestart = true;
     zuRcFfPending = null;
     zuRcFfNotice = null;
+    zuRcFfSaveLast();
     zuRcFfCardSync();
   }
   function zuRcFfIsNeutralCode(code) {
@@ -72,7 +110,7 @@
       "read-only-path": ["安装目录不可写", "Install directory is not writable"],
       "integrity-failed": ["组件完整性校验失败，请重新安装或重新授权", "Integrity check failed; reinstall or re-authorize"],
       "manifest-unapproved": ["资产清单未通过审批，暂不可安装", "Asset manifest is not approved; installation is disabled"],
-      "not-installed": ["组件尚未安装", "Component is not installed"],
+      "not-installed": ["组件尚未安装，请先安装", "Component is not installed yet"],
       "dependency-unavailable": ["宿主 Python 运行时不可用，无法开始安装", "Host Python runtime is unavailable; installation cannot start"],
       timeout: ["请求超时，请稍后重试", "Request timed out; please try again"]
     };
@@ -93,9 +131,23 @@
     return zuRcFfSafeCode(reason) || zuRcFfT("当前平台不支持", "Not supported on this platform");
   }
   function zuRcFfSensorText(sensor) {
+    if (sensor === "partial") {
+      var cov = "";
+      try {
+        if (typeof zuRcStoreSample === "function") {
+          var smp = zuRcStoreSample("temperature", "system");
+          if (smp && typeof smp === "object") {
+            if (typeof smp.coverage === "string" && smp.coverage) cov = smp.coverage;
+            else if (smp.values && typeof smp.values.coverage === "string" && smp.values.coverage) cov = smp.values.coverage;
+          }
+        }
+      } catch (e) { cov = ""; }
+      if (cov === "gpu-only") return zuRcFfT("部分可用（仅 GPU，CPU 未提供）", "Partial (GPU only; CPU unavailable)");
+      if (cov === "cpu-only") return zuRcFfT("部分可用（仅 CPU，GPU 未提供）", "Partial (CPU only; GPU unavailable)");
+      return zuRcFfT("部分可用（仅部分传感器可读）", "Partial (only some sensors readable)");
+    }
     var map = {
-      available: ["传感器可用", "Sensors available"],
-      partial: ["部分可用（仅 GPU，CPU 未提供）", "Partial (GPU only; CPU unavailable)"],
+      available: ["全部可读", "All readable"],
       unknown: ["尚未采集", "Not sampled yet"],
       unavailable: ["硬件未提供可读温度传感器", "No readable temperature sensor exposed"],
       "permission-limited": ["权限受限（未提权）", "Permission limited (no elevation)"],
@@ -162,6 +214,10 @@
   }
   function zuRcFfReq(action, payload, cb) {
     var done = typeof cb === "function" ? cb : function () { };
+    if (zuRcFfBlocked()) {
+      done({ ok: false, error: "feature unavailable", errorCode: "dependency-unavailable" });
+      return;
+    }
     if (typeof pluginRequest !== "function") {
       done({ ok: false, error: "pluginRequest unavailable", errorCode: "dependency-unavailable" });
       return;
@@ -169,17 +225,28 @@
     var isLong = /^resmon-fastfetch-(install|update|reinstall|import|use-external|uninstall)$/.test(action);
     var timeoutMs = isLong ? 120000 : 8000;
     var settled = false, reqId = "", timer = null;
+    function dropTimer() {
+      if (timer !== null) {
+        var idx = zuRcFfReqTimers.indexOf(timer);
+        if (idx >= 0) zuRcFfReqTimers.splice(idx, 1);
+        try { clearTimeout(timer); } catch (eC) { }
+        timer = null;
+      }
+    }
     function finish(res) {
       if (settled) return;
       settled = true;
-      if (timer !== null) { try { clearTimeout(timer); } catch (eC) { } timer = null; }
+      dropTimer();
       done(res);
     }
     timer = setTimeout(function () {
+      dropTimer();
       if (settled) return;
+      if (typeof stale === "function" && stale()) { settled = true; return; }
       if (reqId && typeof forgetPluginRequest === "function") { try { forgetPluginRequest(reqId); } catch (eF) { } }
       finish({ ok: false, error: "renderer timeout", errorCode: "timeout" });
     }, timeoutMs);
+    zuRcFfReqTimers.push(timer);
     if (timer && typeof timer.unref === "function") timer.unref();
     try {
       reqId = pluginRequest(action, payload || {}, function (res) {
@@ -187,6 +254,9 @@
         if (zuRcFfIsOldLoaderReply(r)) zuRcFfSetRestartRequired();
         finish(r);
       });
+      if (!reqId && !settled) {
+        finish({ ok: false, error: "request blocked", errorCode: "dependency-unavailable" });
+      }
     } catch (eP) {
       finish({ ok: false, error: String((eP && eP.message) || eP) });
     }
@@ -195,9 +265,9 @@
   /* 基线拉取：仅面板打开 / 切到「资源监控」/ 热重注入后拉一次，1s 节流 + 单飞，不做周期轮询 */
   function zuRcFfStatusRequest(force) {
     zuRcFfInstallPush();
-    if (zuRcFfRestart || zuRcFfStatusInFlight || typeof pluginRequest !== "function") return;
+    if (zuRcFfBlocked()) return;
+    if (zuRcFfIsRestartRequired() || zuRcFfStatusInFlight || typeof pluginRequest !== "function") return;
     if (typeof stale === "function" && stale()) return;
-    if (typeof window !== "undefined" && window.__zusageMobileMode) return;
     var now = Date.now();
     if (!force && zuRcFfStatusAt && now - zuRcFfStatusAt < 1000) return;
     zuRcFfStatusAt = now;
@@ -216,8 +286,9 @@
     if (snap.seq <= zuRcFfSeq) return;
     zuRcFfSeq = snap.seq;
     zuRcFfSnap = snap;
-    if (snap.component === "installing" || (snap.operation && snap.operation.id)) zuRcFfPending = null;
-    if (zuRcFfNotice && (snap.component === "installing" || snap.component === "ready")) zuRcFfNotice = null;
+    if (snap.component === "installing" || snap.component === "uninstalling" || snap.component === "authorizing" || (snap.operation && snap.operation.id)) zuRcFfPending = null;
+    if (zuRcFfNotice && (snap.component === "installing" || snap.component === "uninstalling" || snap.component === "authorizing" || snap.component === "ready" || (snap.operation && snap.operation.id))) zuRcFfNotice = null;
+    zuRcFfSaveLast();
     zuRcFfCardSync();
   }
   function zuRcFfInstallPush() {
@@ -231,7 +302,7 @@
   }
   /* Tooltip「重新检测」：单次有界探测 */
   function zuRcFfTest() {
-    if (zuRcFfRestart) return;
+    if (zuRcFfBlocked() || zuRcFfIsRestartRequired()) return;
     zuRcFfReq("resmon-fastfetch-test", {}, function (res) {
       if (typeof stale === "function" && stale()) return;
       if (res && res.ok === true && res.status && typeof res.status === "object") zuRcFfOnPush(res.status);
@@ -245,14 +316,14 @@
     var op = s && s.operation && typeof s.operation === "object" ? s.operation : null;
     var last = s && s.lastOperation && typeof s.lastOperation === "object" ? s.lastOperation : null;
     return {
-      component: zuRcFfRestart ? "restart-required" : zuRcFfSafeCode(s && s.component),
+      component: zuRcFfIsRestartRequired() ? "restart-required" : zuRcFfSafeCode(s && s.component),
       version: zuRcFfSafeCode(s && s.version),
       pinnedVersion: zuRcFfSafeCode(s && s.pinnedVersion),
       source: zuRcFfSafeCode(s && s.source),
       sensor: zuRcFfSafeCode(s && s.sensor),
       platform: zuRcFfSafeCode(p && p.target),
       phase: zuRcFfSafeCode(op && op.phase),
-      errorCode: zuRcFfSafeCode((op && op.errorCode) || (last && last.errorCode) || (s && s.error) || (zuRcFfNotice && zuRcFfNotice.code)),
+      errorCode: zuRcFfSafeCode((op && op.errorCode) || (s && s.error) || (last && last.errorCode) || (zuRcFfNotice && zuRcFfNotice.code)),
       updateAvailable: !!(s && s.updateAvailable === true)
     };
   }
@@ -266,6 +337,10 @@
   }
   function zuRcFfDispose() {
     if (zuRcFfCopyTimer) { try { clearTimeout(zuRcFfCopyTimer); } catch (e) { } zuRcFfCopyTimer = 0; }
+    for (var ti = 0; ti < zuRcFfReqTimers.length; ti++) {
+      try { clearTimeout(zuRcFfReqTimers[ti]); } catch (eT) { }
+    }
+    zuRcFfReqTimers = [];
     zuRcFfCopied = false;
     zuRcFfPending = null;
     zuRcFfNotice = null;
@@ -320,12 +395,15 @@
   }
   /* 播报文本：仅在阶段/状态变化或下载百分比跨 10% 档位时改变，禁止逐字节播报（§11） */
   function zuRcFfComputeLiveMsg() {
-    if (zuRcFfRestart) return zuRcFfT("请完全重启 ZCode 以启用硬件传感器组件接口", "Fully restart ZCode to enable the hardware sensor component interface");
-    if (zuRcFfPending) return zuRcFfT("等待确认…", "Waiting for confirmation…");
+    if (zuRcFfIsRestartRequired()) return zuRcFfT("请完全重启 ZCode 以启用硬件传感器组件接口", "Fully restart ZCode to enable the hardware sensor component interface");
+    if (zuRcFfPending) {
+      if (zuRcFfPending.kind === "detect") return zuRcFfT("正在检测已安装组件与传感器…", "Detecting installed components and sensors…");
+      return zuRcFfT("等待确认…", "Waiting for confirmation…");
+    }
     var s = zuRcFfSnap;
     if (!s) return "";
     var op = s.operation && typeof s.operation === "object" ? s.operation : null;
-    if (s.component === "installing" && op) {
+    if (op && op.id) {
       var msg = zuRcFfPhaseText(op.phase);
       if (op.phase === "downloading" && typeof op.totalBytes === "number" && isFinite(op.totalBytes) && op.totalBytes > 0) {
         var rec = typeof op.receivedBytes === "number" && isFinite(op.receivedBytes) && op.receivedBytes > 0 ? op.receivedBytes : 0;
@@ -335,6 +413,8 @@
       return msg;
     }
     if (s.component === "checking") return zuRcFfT("正在检测已安装组件与传感器…", "Detecting installed components and sensors…");
+    if (s.component === "uninstalling") return zuRcFfT("正在卸载…", "Uninstalling…");
+    if (s.component === "authorizing") return zuRcFfT("正在验证外部 Fastfetch…（最长约 20 秒）", "Verifying external Fastfetch… (up to ~20s)");
     if (s.component === "ready") {
       var last = s.lastOperation && typeof s.lastOperation === "object" ? s.lastOperation : null;
       if (last && last.phase === "failed") return zuRcFfT("更新未完成：", "Update did not complete: ") + zuRcFfErrText(last.errorCode);
@@ -342,7 +422,8 @@
     }
     if (s.component === "failed") {
       var last2 = s.lastOperation && typeof s.lastOperation === "object" ? s.lastOperation : null;
-      var code = (last2 && last2.errorCode) || s.error || "";
+      var code = s.error || (last2 && last2.errorCode) || "";
+      if (code === "integrity-failed") return zuRcFfT("完整性异常：", "Integrity check failed: ") + zuRcFfErrText(code);
       if ((last2 && last2.phase === "cancelled") || code === "cancelled" || code === "user-declined") return zuRcFfT("安装已取消", "Installation cancelled");
       return zuRcFfT("安装失败：", "Install failed: ") + zuRcFfErrText(code);
     }
@@ -404,7 +485,7 @@
     var copyFeedback = zuRcFfCopied ? '<span class="zu-rc-ff-meta">' + zuRcFfEsc(zuRcFfT("已复制诊断摘要", "Diagnostics copied")) + "</span>" : "";
 
     /* #19 旧 loader（§9 握手；渲染端本地态） */
-    if (zuRcFfRestart) {
+    if (zuRcFfIsRestartRequired()) {
       return headPrefix + zuRcFfBadge(zuRcFfT("需重启", "Restart required"), "zu-rc-ff-b-warn") + "</div>" +
         '<div class="zu-rc-ff-body"><div class="zu-rc-ff-line">' + zuRcFfEsc(zuRcFfT("请完全重启 ZCode 以启用硬件传感器组件接口", "Fully restart ZCode to enable the hardware sensor component interface")) + "</div></div>" +
         '<div class="zu-rc-ff-btns">' +
@@ -412,14 +493,33 @@
         "</div>";
     }
 
-    /* 原生确认框挂起态（契约修订 v2：installing 之前的中性「等待确认…」；取消框回到原态） */
-    if (zuRcFfPending && !(op && op.id)) {
+    var hasOp = !!(op && op.id);
+    /* 本地检测中或原生确认框挂起态（installing / operation 之前的中性态；取消框回到原态） */
+    if (zuRcFfPending && !hasOp) {
+      if (zuRcFfPending.kind === "detect") {
+        return headPrefix + zuRcFfBadge(zuRcFfT("检测中", "Detecting"), "zu-rc-ff-b-info") + "</div>" +
+          '<div class="zu-rc-ff-body"><div class="zu-rc-ff-line">' + zuRcFfEsc(zuRcFfT("正在检测已安装组件与传感器…", "Detecting installed components and sensors…")) + "</div>" +
+          '<div class="zu-rc-ff-prog zu-rc-ff-prog-ind"><i></i></div>' + noticeHtml + "</div>" +
+          '<div class="zu-rc-ff-btns">' + btn("detect", zuRcFfT("检测已有 Fastfetch", "Detect existing Fastfetch"), { disabled: true }) + "</div>";
+      }
       return headPrefix + zuRcFfBadge(zuRcFfT("等待确认", "Waiting for confirmation"), "zu-rc-ff-b-subtle") + "</div>" +
         '<div class="zu-rc-ff-body"><div class="zu-rc-ff-line">' + zuRcFfEsc(zuRcFfT("等待确认… 请在弹出的系统确认框中选择。", "Waiting for confirmation… Choose an option in the system dialog.")) + "</div>" +
         '<div class="zu-rc-ff-prog zu-rc-ff-prog-ind"><i></i></div></div>';
     }
 
     var comp = s ? s.component : "checking";
+
+    /* #4-#9 活跃操作（任意 component，只要 operation 非空即渲染进度/阶段/取消并禁用互斥按钮） */
+    if (hasOp) {
+      var cDis = op.phase === "committing" || op.cancellable === false;
+      var cTitle = op.phase === "committing" ? zuRcFfT("正在完成安装，已不可取消", "Committing; cannot cancel now") : "";
+      return headPrefix + zuRcFfBadge(zuRcFfPhaseBadge(op.phase), "zu-rc-ff-b-info") + "</div>" +
+        '<div class="zu-rc-ff-body"><div class="zu-rc-ff-line">' + zuRcFfEsc(zuRcFfPhaseText(op.phase)) + "</div>" +
+        zuRcFfProgressHtml(op) + noticeHtml + "</div>" +
+        '<div class="zu-rc-ff-btns">' +
+        btn("cancel", zuRcFfT("取消安装", "Cancel"), { disabled: cDis, title: cTitle, aria: zuRcFfT("取消安装", "Cancel install") }) +
+        "</div>";
+    }
 
     /* #18 不支持平台 / Linux hwmon */
     if (comp === "unsupported") {
@@ -439,52 +539,66 @@
         '<div class="zu-rc-ff-btns">' + btn("detect", zuRcFfT("检测已有 Fastfetch", "Detect existing Fastfetch"), { disabled: true }) + "</div>";
     }
 
-    /* #4-#9 安装中（resolving / downloading / verifying / extracting / testing / committing） */
-    if (comp === "installing" && op) {
-      var cDis = op.phase === "committing" || op.cancellable === false;
-      var cTitle = op.phase === "committing" ? zuRcFfT("正在完成安装，已不可取消", "Committing; cannot cancel now") : "";
-      return headPrefix + zuRcFfBadge(zuRcFfPhaseBadge(op.phase), "zu-rc-ff-b-info") + "</div>" +
-        '<div class="zu-rc-ff-body"><div class="zu-rc-ff-line">' + zuRcFfEsc(zuRcFfPhaseText(op.phase)) + "</div>" +
-        zuRcFfProgressHtml(op) + noticeHtml + "</div>" +
-        '<div class="zu-rc-ff-btns">' +
-        btn("cancel", zuRcFfT("取消安装", "Cancel"), { disabled: cDis, title: cTitle, aria: zuRcFfT("取消安装", "Cancel install") }) +
-        "</div>";
+    /* 卸载中 / 外部授权验证中（后端新瞬态，operation 为 null） */
+    if (comp === "uninstalling") {
+      return headPrefix + zuRcFfBadge(zuRcFfT("卸载中", "Uninstalling"), "zu-rc-ff-b-info") + "</div>" +
+        '<div class="zu-rc-ff-body"><div class="zu-rc-ff-line">' + zuRcFfEsc(zuRcFfT("正在卸载…", "Uninstalling…")) + "</div>" +
+        '<div class="zu-rc-ff-prog zu-rc-ff-prog-ind"><i></i></div>' + noticeHtml + "</div>";
+    }
+    if (comp === "authorizing") {
+      return headPrefix + zuRcFfBadge(zuRcFfT("验证中", "Authorizing"), "zu-rc-ff-b-info") + "</div>" +
+        '<div class="zu-rc-ff-body"><div class="zu-rc-ff-line">' + zuRcFfEsc(zuRcFfT("正在验证外部 Fastfetch…（最长约 20 秒）", "Verifying external Fastfetch… (up to ~20s)")) + "</div>" +
+        '<div class="zu-rc-ff-prog zu-rc-ff-prog-ind"><i></i></div>' + noticeHtml + "</div>";
     }
 
-    /* #17 安装失败 / 取消 */
+    /* 外部候选列表渲染辅助（external-found 与 failed 共用） */
+    var renderExtCands = function (list) {
+      var out = "";
+      if (!Array.isArray(list)) return out;
+      for (var ci = 0; ci < list.length && ci < 8; ci++) {
+        var cd = list[ci];
+        if (!cd || typeof cd !== "object") continue;
+        var cid = zuRcFfSafeCode(cd.candidateId);
+        if (!cid) continue;
+        out += '<div class="zu-rc-ff-cand"><span class="zu-rc-ff-meta">' + zuRcFfEsc(zuRcFfExternalLabel(cd.label)) + "</span>" +
+          btn("use-external", zuRcFfT("授权使用系统版本", "Authorize system install"), { cand: cid, aria: zuRcFfT("授权使用系统版本：", "Authorize system install: ") + zuRcFfExternalLabel(cd.label) }) +
+          "</div>";
+      }
+      return out;
+    };
+    var cancelNoticeHtml = (!noticeHtml && last && last.phase === "cancelled")
+      ? '<div class="zu-rc-ff-notice">' + zuRcFfEsc(zuRcFfT("已取消", "Cancelled")) + "</div>" : "";
+
+    /* #17 安装失败 / 完整性异常 / 取消 */
     if (comp === "failed") {
-      var fCode = (last && last.errorCode) || s.error || "";
-      var isCancel = (last && last.phase === "cancelled") || fCode === "cancelled" || fCode === "user-declined";
-      var isBusy = fCode === "busy";
-      var bTxt = isCancel ? zuRcFfT("已取消", "Cancelled") : isBusy ? zuRcFfT("操作忙", "Busy") : zuRcFfT("安装失败", "Install failed");
+      var fCode = s.error || (last && last.errorCode) || "";
+      var isIntegrity = fCode === "integrity-failed";
+      var isCancel = !isIntegrity && ((last && last.phase === "cancelled") || fCode === "cancelled" || fCode === "user-declined");
+      var isBusy = !isIntegrity && fCode === "busy";
+      var bTxt = isIntegrity ? zuRcFfT("完整性异常", "Integrity check failed")
+        : isCancel ? zuRcFfT("已取消", "Cancelled")
+        : isBusy ? zuRcFfT("操作忙", "Busy")
+        : zuRcFfT("安装失败", "Install failed");
       var bCls = isCancel || isBusy ? "zu-rc-ff-b-subtle" : "zu-rc-ff-b-danger";
+      var fCandHtml = renderExtCands(s.external);
       var fBtns = btn("retry-install", zuRcFfT("重试安装", "Retry install"), { pri: true }) +
         btn("import", zuRcFfT("导入官方 ZIP", "Import official ZIP")) +
+        (s.source === "external" ? btn("revoke", zuRcFfT("取消授权", "Revoke authorization"), { title: zuRcFfT("只删除授权指针，不动外部文件", "Only removes the authorization pointer; external files are untouched") }) : "") +
         (isCancel ? btn("detect", zuRcFfT("检测已有 Fastfetch", "Detect existing Fastfetch"))
           : btn("copy-diag", zuRcFfT("复制诊断", "Copy diagnostics")));
       return headPrefix + zuRcFfBadge(bTxt, bCls) + "</div>" +
-        '<div class="zu-rc-ff-body"><div class="zu-rc-ff-line">' + zuRcFfEsc(zuRcFfErrText(fCode)) + "</div>" + noticeHtml + "</div>" +
+        '<div class="zu-rc-ff-body"><div class="zu-rc-ff-line">' + zuRcFfEsc(zuRcFfErrText(fCode)) + "</div>" + fCandHtml + noticeHtml + "</div>" +
         '<div class="zu-rc-ff-btns">' + fBtns + copyFeedback + "</div>";
     }
 
     /* #3 发现外部系统版本 */
     if (comp === "external-found") {
-      var cands = Array.isArray(s.external) ? s.external : [];
-      var candHtml = "";
-      for (var ci = 0; ci < cands.length && ci < 8; ci++) {
-        var cd = cands[ci];
-        if (!cd || typeof cd !== "object") continue;
-        var cid = zuRcFfSafeCode(cd.candidateId);
-        if (!cid) continue;
-        candHtml += '<div class="zu-rc-ff-cand"><span class="zu-rc-ff-meta">' + zuRcFfEsc(zuRcFfExternalLabel(cd.label)) + "</span>" +
-          btn("use-external", zuRcFfT("授权使用系统版本", "Authorize system install"), { cand: cid, aria: zuRcFfT("授权使用系统版本：", "Authorize system install: ") + zuRcFfExternalLabel(cd.label) }) +
-          "</div>";
-      }
+      var candHtml = renderExtCands(s.external);
       var extBtns = btn("install", zuRcFfT("安装插件托管版本", "Install managed copy"), { pri: true }) +
         btn("import", zuRcFfT("导入官方 ZIP", "Import official ZIP"));
       return headPrefix + zuRcFfBadge(zuRcFfT("发现系统版本", "System copy found"), "zu-rc-ff-b-warn") + "</div>" +
         '<div class="zu-rc-ff-body"><div class="zu-rc-ff-line">' + zuRcFfEsc(zuRcFfT("系统安装 · 非插件托管。使用外部程序前需你确认，插件不会修改或删除外部文件。", "System install · not plugin-managed. Using an external program requires your confirmation; this plugin never modifies or deletes external files.")) + "</div>" +
-        candHtml + noticeHtml + "</div>" +
+        candHtml + cancelNoticeHtml + noticeHtml + "</div>" +
         '<div class="zu-rc-ff-btns">' + extBtns + "</div>";
     }
 
@@ -509,7 +623,7 @@
         btn("import", zuRcFfT("导入官方 ZIP", "Import official ZIP"), { disabled: unapproved, title: unapproved ? instTitle : "" }) +
         btn("detect", zuRcFfT("检测已有 Fastfetch", "Detect existing Fastfetch"));
       return headPrefix + zuRcFfBadge(zuRcFfT("未安装", "Not installed"), "zu-rc-ff-b-subtle") + "</div>" +
-        '<div class="zu-rc-ff-body">' + body + noticeHtml + "</div>" +
+        '<div class="zu-rc-ff-body">' + body + cancelNoticeHtml + noticeHtml + "</div>" +
         '<div class="zu-rc-ff-btns">' + abBtns + "</div>";
     }
 
@@ -520,9 +634,10 @@
     var rBadgeCls = (warnSensor || updateFailed) ? "zu-rc-ff-b-warn" : "zu-rc-ff-b-ok";
     var srcTxt = zuRcFfSourceText(s.source);
     var verStr = zuRcFfSafeCode(s.version) || "—";
+    var tempOff = zuRcFfTempOff();
     var rBody = '<div class="zu-rc-ff-meta">' + zuRcFfEsc(zuRcFfT("当前版本 ", "Version ") + verStr + (srcTxt ? " · " + srcTxt : "")) + "</div>";
-    rBody += zuRcFfReadingHtml();
-    var sensorLine = zuRcFfT("传感器能力：", "Sensor capability: ") + zuRcFfSensorText(s.sensor);
+    if (!tempOff) rBody += zuRcFfReadingHtml();
+    var sensorLine = zuRcFfT("传感器：", "Sensors: ") + zuRcFfSensorText(s.sensor);
     if (s.sensor === "error" && s.error) {
       sensorLine += zuRcFfT("（", " (") + zuRcFfErrText(s.error) + zuRcFfT("）", ")");
     }
@@ -538,7 +653,7 @@
           kEn + " did not complete; still using " + verStr + " (" + zuRcFfErrText(last.errorCode) + ")")) + "</div>";
     }
     var enableTempBtn = "";
-    if (zuRcFfTempOff()) {
+    if (tempOff) {
       rBody += '<div class="zu-rc-ff-line">' + zuRcFfEsc(zuRcFfT("已安装，开启温度监控后采样", "Installed; turn on temperature monitoring to sample")) + "</div>";
       enableTempBtn = btn("enable-temp", zuRcFfT("开启温度监控", "Enable temperature monitoring"), { pri: true });
     }
@@ -563,9 +678,9 @@
       '<div class="zu-rc-ff-btns">' + rBtns + copyFeedback + "</div>";
   }
 
-  /* 卡片完整 HTML（移动远控页返回 ""） */
+  /* 卡片完整 HTML（移动远控页或不支持 systemStatus 返回 ""） */
   function zuRcFfCardHtml() {
-    if (typeof window !== "undefined" && window.__zusageMobileMode) return "";
+    if (zuRcFfBlocked()) return "";
     zuRcFfInstallPush();
     var liveMsg = zuRcFfComputeLiveMsg();
     if (liveMsg) zuRcFfLastLive = liveMsg;
@@ -636,7 +751,7 @@
   /* ---------- 点击委托（由 zuRcSetClick 转发）---------- */
   function zuRcFfClick(btnEl) {
     if (!btnEl || btnEl.disabled) return true;
-    if (typeof window !== "undefined" && window.__zusageMobileMode) return true;
+    if (zuRcFfBlocked()) return true;
     var act = btnEl.getAttribute ? btnEl.getAttribute("data-zu-rc-ff-act") : "";
     if (!act) return true;
     var s = zuRcFfSnap;
@@ -687,7 +802,7 @@
       });
       return true;
     }
-    if (act === "detect") { zuRcFfNotice = null; zuRcFfReq("resmon-fastfetch-detect", {}, onReply); return true; }
+    if (act === "detect") { markPending("detect"); zuRcFfReq("resmon-fastfetch-detect", {}, onReply); return true; }
     if (act === "test") { zuRcFfNotice = null; zuRcFfReq("resmon-fastfetch-test", {}, onReply); return true; }
     if (act === "enable-temp") {
       try { if (typeof zuRcSetCfg === "function") zuRcSetCfg({ metrics: { temperature: true } }); } catch (eC) { }
@@ -718,5 +833,8 @@
     return true;
   }
 
-  /* 顶层安全挂载推送入口（不读 mobileMode / stale，不启定时器；切片沙箱无 window 时静默跳过） */
-  if (typeof window !== "undefined" && window) zuRcFfInstallPush();
+  /* 顶层安全恢复热重载交接态并挂载推送入口（不读 mobileMode / stale，不启定时器；切片沙箱无 window 时静默跳过） */
+  if (typeof window !== "undefined" && window) {
+    zuRcFfRestoreLast();
+    zuRcFfInstallPush();
+  }

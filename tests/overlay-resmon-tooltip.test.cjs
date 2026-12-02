@@ -1417,7 +1417,7 @@ test('zuRcTipActiveTab 与切页签 force 重发：打开返回当前 Tab、关�
 });
 
 /* ---------- v549 Fastfetch 硬件传感器 Tooltip 契约（specs/fastfetch-sensor-enhancement.md §11） ---------- */
-test('v543 系统 Tab 温度：GPU-only 标签为 GPU 温度且不含 CPU 温度；ACPI/SMC 副注与逐设备 XSS 转义', () => {
+test('v549 系统 Tab 温度：GPU-only 标签为 GPU 温度且不含 CPU 温度；ACPI/SMC 副注与逐设备 XSS 转义', () => {
   const pushV2 = (c, seq, s) => {
     c.sysFrame = v1Frame();
     c.zuRcStoreOnFrame({ ts: NOW, v2: { v: 2, gen: 1, seq, s, caps: {} } });
@@ -1452,7 +1452,7 @@ test('v543 系统 Tab 温度：GPU-only 标签为 GPU 温度且不含 CPU 温度
   const hAcpi = body(ctxAcpi).innerHTML;
   assert.ok(hAcpi.includes('CPU 温度'));
   assert.ok(hAcpi.includes('Fastfetch 报告值（可能为 ACPI 温区）'), 'ACPI 副注');
-  assert.ok(hAcpi.includes('58.4°C') && hAcpi.includes('44.1°C'), '逐设备明细行');
+  assert.ok(hAcpi.includes('58°C') && hAcpi.includes('44°C'), '逐设备明细行与主行统一取整');
 
   /* macOS SMC 副注 */
   const ctxSmc = load((c) => {
@@ -1487,6 +1487,19 @@ test('v549 系统 Tab 温度引导：未安装按钮只跳设置滚动聚焦、�
   ctx.zuRcTipShow(ctx.document.body, 'system', '', true);
   const h = body(ctx).innerHTML;
   assert.ok(h.includes('温度') && !h.includes('CPU 温度'), '非 ok 态显示通用标签「温度」');
+  /* R2-M2 & M6：fastfetch + no-sensor 使用准确文案（不含「不装工具」），.zu-rc-rb 为 inline-flex 不折行 */
+  const ctxNs = load((c) => {
+    const s = v2Samples();
+    s['temperature:system'] = smpl({ state: 'unavailable', reason: 'no-sensor', unit: 'celsius', value: null, source: 'fastfetch' });
+    pushV2(c, 1, s);
+  });
+  ctxNs.zuRcTipShow(ctxNs.document.body, 'system', '', true);
+  const hNs = body(ctxNs).innerHTML;
+  const tempKv = (hNs.match(/<div class="zu-rc-kv"><span>温度<\/span><b[^>]*>[\s\S]*?<\/b><\/div>/) || [''])[0];
+  assert.ok(tempKv.includes('硬件未提供可读温度传感器（不提权）'), 'fastfetch+no-sensor 显示准确文案');
+  assert.ok(!tempKv.includes('不装工具'), 'fastfetch+no-sensor 温度行不得出现「不装工具」');
+  assert.ok(tempKv.includes('data-zu-rc-ff-test'), 'fastfetch+no-sensor 提供重新检测按钮');
+  assert.ok(ctxNs.ZU_RC_TIP_STYLE.includes('.zu-rc-rb{display:inline-flex;align-items:center;gap:3px;white-space:nowrap;'), '.zu-rc-rb 图标与文字同行不折行');
   assert.ok(h.includes('data-zu-rc-ff-setup') && h.includes('安装传感器组件'));
   const tip = ctx.document.querySelector('.zu-rc-tip');
   const setupBtn = tip.querySelector('[data-zu-rc-ff-setup]');
