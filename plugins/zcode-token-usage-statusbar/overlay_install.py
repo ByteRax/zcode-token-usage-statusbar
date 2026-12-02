@@ -33,6 +33,7 @@ import contextlib
 import errno
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -321,6 +322,138 @@ def asar_candidates():
     return candidates
 
 
+ASAR_CACHE_FILE = ".plugin-asar-cache.json"
+ASAR_CACHE_TTL_S = 86400.0
+_ASAR_STAMP_FIELDS = (("size", "mtime_ns", "dev", "ino") if sys.platform == "win32"
+                      else ("size", "mtime_ns", "ctime_ns", "dev", "ino"))
+
+
+def _valid_asar_stamp(stamp, fields):
+    return (isinstance(stamp, dict) and set(stamp.keys()) == set(fields)
+            and all(isinstance(v, int) and not isinstance(v, bool) for v in stamp.values()))
+
+
+def _has_pending_artifacts(pi):
+    """磁盘是否存在待替换包或 sidecar（含 symlink）；属性缺席或探测异常保守返回 True。"""
+    for attr in ("TMP", "TMP_META"):
+        path = getattr(pi, attr, None)
+        if path is None:
+            return True
+        try:
+            target = Path(path)
+            if target.exists() or target.is_symlink():
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _asar_cache_key(pi, asar):
+    """只读归档检验缓存键（specs/hooks-startup-perf.md）：任一维度变化即失效。"""
+    if asar is None:
+        return None
+    file_stamp = getattr(pi, "file_stamp", None)
+    inject_line = getattr(pi, "INJECT_LINE", None)
+    relay_gen = getattr(pi, "UPLINK_GENERATION", None)
+    if (not callable(file_stamp) or not isinstance(inject_line, str) or not inject_line
+            or (relay_gen is not None and (not isinstance(relay_gen, int) or isinstance(relay_gen, bool)))):
+        return None
+    fields = getattr(pi, "_STAMP_FIELDS", None)
+    if not isinstance(fields, (tuple, list)) or not fields:
+        fields = _ASAR_STAMP_FIELDS
+    try:
+        resolved = Path(asar).resolve()
+        stamp = file_stamp(resolved)
+        if not _valid_asar_stamp(stamp, fields):
+            return None
+        version = plugin_version()
+        if not isinstance(version, str) or not version:
+            return None
+        patchers = {}
+        for name in ("patch_install.py", "renderer_bridge.py"):
+            st = (PLUGIN_ROOT / name).stat()
+            patchers[name] = [st.st_size, st.st_mtime_ns]
+        return {
+            "asar": str(resolved),
+            "stamp": stamp,
+            "pluginRoot": str(PLUGIN_ROOT.resolve()),
+            "pluginVersion": version,
+            "injectLine": inject_line,
+            "relayGen": relay_gen,
+            "patchers": patchers,
+        }
+    except Exception:
+        return None
+
+
+def _read_asar_cache(runtime, pi, asar):
+    """命中且在 TTL 内返回缓存 dict，否则 None；任何读取/解析异常均按未命中回退。"""
+    key = _asar_cache_key(pi, asar)
+    if key is None:
+        return None
+    try:
+        record = json.loads((Path(runtime) / ASAR_CACHE_FILE).read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or record.get("v") != 1 or record.get("key") != key:
+            return None
+        at = record.get("at")
+        if (not isinstance(at, (int, float)) or isinstance(at, bool) or not math.isfinite(at)):
+            return None
+        age = time.time() - at
+        if age < 0 or age > ASAR_CACHE_TTL_S:
+            return None
+        host_build = record.get("hostBuild")
+        if host_build is not None and not isinstance(host_build, str):
+            return None
+        if record.get("isZcode") is not True or not isinstance(record.get("patchesPresent"), bool):
+            return None
+        return record
+    except Exception:
+        return None
+
+
+def _write_asar_cache(runtime, pi, asar, *, host_build, patches_present):
+    """原子落盘已证实 ZCode 归档的只读检验结论（bounded_mkstemp + Windows 重试替换）；
+    失败静默忽略，不影响 hook。"""
+    key = _asar_cache_key(pi, asar)
+    if key is None:
+        return
+    record = {
+        "v": 1,
+        "at": time.time(),
+        "key": key,
+        "isZcode": True,
+        "hostBuild": host_build if isinstance(host_build, str) else None,
+        "patchesPresent": bool(patches_present),
+    }
+    dst = Path(runtime) / ASAR_CACHE_FILE
+    temporary = None
+    try:
+        import runtime_lock as _rl
+        replace = getattr(_rl, "_replace_retrying", os.replace)
+        fd, name = bounded_mkstemp(prefix="." + dst.name + ".", dir=str(dst.parent))
+        temporary = Path(name)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write((json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8"))
+        replace(temporary, dst)
+    except Exception:
+        pass
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+
+
+def _clear_asar_cache(runtime):
+    try:
+        import runtime_lock as _rl
+        unlink = getattr(_rl, "_unlink_retrying", os.unlink)
+        unlink(Path(runtime) / ASAR_CACHE_FILE)
+    except OSError:
+        pass
+
+
 def is_zcode_asar(pi, asar):
     """生产目标必须由 asar 内 package.json 的 name 确认为 ZCode。"""
     pkg = load_patch_install().read_asar_package(asar, pi=pi)
@@ -344,7 +477,8 @@ def resolve_paths(runtime=None):
         if not isinstance(candidate, (str, Path)) or not candidate:
             continue
         asar = Path(os.path.expandvars(str(candidate))).expanduser().resolve()
-        if is_zcode_asar(pi, asar):
+        cached = _read_asar_cache(runtime, pi, asar)
+        if (cached is not None and cached.get("isZcode") is True) or is_zcode_asar(pi, asar):
             pi.set_target(asar)
             return runtime, pi
     # patch_install 是缓存模块；上次会话的目标绝不能作为本次探测兜底。
@@ -1481,6 +1615,29 @@ def run_hook():
         except Exception as e:  # noqa: BLE001 — hook 契约：任何异常都不得上抛
             legacy_mcp = "skipped-error"
             print(f"[zusage-plugin] 遗留 MCP 清理失败（已忽略）：{e}", file=sys.stderr)
+        # 稳态只读归档缓存（specs/hooks-startup-perf.md）：asar 身份戳、插件目录/版本、
+        # 注入行与中继代际均未变且磁盘无任何待替换产物时，免重读数百 MB 归档头表与
+        # 渲染桥扫描；sync_runtime / dedupe_legacy_mcp / start_auto_update / optout /
+        # save_runtime_config / _revive_orphan_pending 全部照常执行。
+        cached_asar = _read_asar_cache(runtime, pi, pi.ASAR) if pi.ASAR is not None else None
+        if (cached_asar is not None and cached_asar.get("patchesPresent") is True
+                and not _has_pending_artifacts(pi)):
+            LAST_DIAG = {"hostBuild": cached_asar.get("hostBuild"),
+                         "pluginVersion": _plugin_version(), "injected": True}
+            if legacy_mcp != "absent":
+                LAST_DIAG["legacyMcp"] = legacy_mcp
+            try:
+                from plugin_auto_update import start_auto_update
+                start_auto_update(runtime, pi, force=False)
+            except Exception as e:
+                print(f"[zusage-plugin] 后台更新启动失败（已忽略）：{e}", file=sys.stderr)
+            if optout_marker(runtime).exists():
+                return out
+            save_runtime_config(runtime, pi)
+            _revive_orphan_pending(pi)
+            LAST_DIAG["bridge"] = "present"
+            LAST_DIAG["mobileRelay"] = "present"
+            return out
         snapshot = None
         if pi.ASAR is not None and getattr(pi, "REUSE_ARCHIVE_SNAPSHOT", False) is True:
             try:
@@ -1488,6 +1645,8 @@ def run_hook():
             except Exception:
                 pass  # The legacy loader and version probes can still report what is readable.
         entry, package = snapshot[1:] if snapshot is not None else (None, None)
+        verified_zcode = (isinstance(package, dict) and isinstance(package.get("name"), str)
+                          and "zcode" in package["name"].lower())
         st = injected_status(pi, entry=entry)
         # 兼容性预判（issue #247）：已装版本带不动当前宿主 build 时，未注入分支的自动更新
         # 绕过 1h 限频立即升级——只重装旧版永远修不好状态条。「带不动」= 未登记指纹表且
@@ -1522,6 +1681,7 @@ def run_hook():
                                              "additionalContext": ZERO_PATCH_CONTEXT}
             return out
         if st is None:
+            _clear_asar_cache(runtime)
             return out  # 本机没有可定位的桌面客户端（远程会话等），静默
         save_runtime_config(runtime, pi)
         if st:
@@ -1530,6 +1690,12 @@ def run_hook():
                 _revive_orphan_pending(pi)
             LAST_DIAG["bridge"] = bridge.get("status")
             LAST_DIAG["mobileRelay"] = mobile.get("status")
+            if (verified_zcode and bridge.get("status") == "present" and mobile.get("status") == "present"
+                    and not _has_pending_artifacts(pi)):
+                _write_asar_cache(runtime, pi, pi.ASAR,
+                                  host_build=host_version, patches_present=True)
+            else:
+                _clear_asar_cache(runtime)
             if unregistered and bridge.get("status") == "skipped-unknown":
                 _notify_compat_once(runtime, pi, out, host_version)
             _mobile_pending_notice(out, pi, mobile)
@@ -1541,6 +1707,7 @@ def run_hook():
         except Exception:
             pending = None
         if pending == "remove":
+            _clear_asar_cache(runtime)
             _revive_orphan_pending(pi)
             LAST_DIAG["pendingOperation"] = "remove"
             return out
@@ -1548,6 +1715,7 @@ def run_hook():
         with _quiet_hook_install():
             ok = _install_overlay(runtime, pi)
         if ok:
+            _clear_asar_cache(runtime)
             bridge = ensure_renderer_bridge(pi, quiet_monitor=True)
             clear_markers(runtime)
             LAST_DIAG["bridge"] = bridge.get("status")
@@ -1555,6 +1723,11 @@ def run_hook():
             if unregistered and bridge.get("status") == "skipped-unknown":
                 _notify_compat_once(runtime, pi, out, host_version)   # 装上了也带不动此宿主：明确说明，不静默（issue #247）
             return _bridge_notice(out, bridge, pi, quiet_hook=True)   # 自动安装刚成功（注入行在位）：同上，桥缺席静默交给运行时兜底
+        if verified_zcode:
+            _write_asar_cache(runtime, pi, pi.ASAR,
+                              host_build=host_version, patches_present=False)
+        else:
+            _clear_asar_cache(runtime)
         from restart_notice import PREFIX
         # 当前已装版本带不动此宿主时，三条故障提示都补上兼容性说明与最近失败原因：
         # 反复「已排定」至少要讲清为什么排定也修不好（issue #247）。能推导适配的表外版本
@@ -2075,6 +2248,7 @@ def main():
         return
     if cmd == "install":
         clear_markers(runtime)  # 主动安装 = 重新参与提示逻辑
+        _clear_asar_cache(runtime)
         ok = _install_overlay(runtime, pi)
         if ok:
             bridge = ensure_renderer_bridge(pi)
@@ -2088,6 +2262,7 @@ def main():
             save_runtime_config(runtime, pi)
         chown_runtime_to_user(runtime)
     elif cmd == "remove":
+        _clear_asar_cache(runtime)
         ok = pi.remove()
         if ok:
             remove_renderer_bridge(pi)

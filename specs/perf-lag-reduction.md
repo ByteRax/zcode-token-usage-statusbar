@@ -136,6 +136,7 @@
     - 生命周期：待刷新句柄归 pane 实例；实例销毁、主桥 detach 或普通同步刷新时取消；回调先清句柄再验 `inactive()`，旧实例不得触碰新代状态。隐藏时不主动创建替代轮询，store tracker 与槽位状态仍同步更新；hidden→visible 时，登记了桥心跳补拍钩子（`__zuBridgeWake`）的桌面实例沿用 50ms 桥心跳补拍并同步投影最新状态、取消挂起帧，不依赖 rAF 自行恢复；未登记该钩子的页面（如移动远控页）由窗口恢复可见后的首个 rAF 完成那次投影，同样不另建轮询。展示延迟至多一个可运行的渲染帧；store tracker、用量统计、完成态与槽位回收语义不变。
     - 复杂度目标：同一 pane 同一帧内 `N` 个子代理通知，tracker ingest 仍为 `N` 次，子代理触发的展示投影从 `N` 次合为至多 1 次；不同 pane 各自独立合并。负载分散在不同渲染帧时不承诺合并。不得把该规则扩为宿主通知全局节流。
     - **隔离基准（Windows 11 Enterprise build 26300；Node 24；4 panes × 8 child stores；64 通知；每次通知都做可变文本快照并断言真实 tracker 最终字符数；基线 `overlay.js` 取自 2026-12-02 合并前的 main（提交身份见 `docs/performance/windows-multi-goal-report.md`），同一完整 VM 生产路径，main/candidate 交错 3 轮）**：pane 展示投影 64→4 次（−93.75%）；通知循环 wall time 中位数 17.9885ms→3.2077ms（−82.2%，范围：主线 17.0231–22.2928ms，候选 2.7449–4.6470ms）。CPU 计数范围：主线 16–31ms，候选 0–16ms；短测量受 Node 1ms 计数粒度、断言/VM 开销和后台负载影响，不作产品 CPU 估计。此为隔离 renderer 合成基准，不代表真实宿主输入延迟或整机 CPU 降幅。
+34. **任务侧栏标识的批量归属对账**：`zuTbrSync()` 对全量标题与插件标识各扫描一次；标识归属使用当前拍内的 `Set` 引用集合完成，不能对每枚标识再线性扫描存活标识列表（后者在 T 个标题、M 个标识时退化为 `O(T×M)`，全数应亮时为 `O(N²)`）。集合不跨拍保留 DOM 或 Fiber 引用；显示判定、1.2s 对账周期、隐藏门控、标识挂载及孤儿回收语义不变。**取得 DOM 查询快照之后**，归属记录与孤儿清理遍历为 `O(T+M)`；完整对账还包含两次 DOM `querySelectorAll`，以及每个标题既有的 `closest()` 和有 48 层上限的 Fiber 上溯，不以 `O(T+M)` 概括这些 DOM 查找成本。
 
 ## 状态所有者与接口
 
@@ -151,8 +152,7 @@
 - **F-01 状态（规则 21–30）**：可见性补拍登记表与监听归 `00` 分片模块级（`disposeOverlay()` 统一清理）；`createVisibleInterval` 不持有状态，返回的原生 id 仍归各调用点的实例/模块闭包。扫描形态 `zuScanModeCur`（off / fallback / observer）与消息流观察项归 `03` 分片模块级，回退定时器 `detTimer` 归 `03` 分片、`rateScanTimer` 归 `01` 分片（两者都由 `03` 分片的 `zuScanModeSync()` 在形态切换时统一重建）；浮层 detach 健康检查的自武装链归 `01` 分片；`hcObserver`、`pillObserver` 归实例闭包（随实例 dispose 断开）。桥心跳的自适应 `setTimeout` 归桥 handle 的实例闭包。`stats-wake` / `need-full-snapshot` 只走既有插件请求通道（渲染端 `window.__zusagePluginRequests` → 主进程 `pollPluginRequests`），不新增 IPC。主进程侧 `sentRevByWc`（`Map<wcId, {speed_history, all_projects}>`）随主进程生灭；`pollPluginRequests` / 热更 / 心跳的可见性与焦点判定只读宿主窗口状态，不落盘；`dbWatcher` 的退避档与 `wants` 缓存是主进程内存。Python 侧 rev 是进程内计数加进程启动随机量，不落盘、不进 CLI/MCP 输出。`config.diag` 是既有键，语义由「缺省开」改为「缺省关」，不改键名。全部不进 `localStorage`、不改展示口径。
 - **F-01 文件生效类型**：`overlay.js`（热重载）、`zusage.py`（常驻进程重启）、`mobile-relay.cjs` / `sysmon-client.cjs`（主进程子模块热换）；`inject-main.cjs`（规则 26 主进程侧、27、28）是冷文件，需完全重启才生效——未重启前旧主进程不发 `_ref`、不认 `stats-wake` / `need-full-snapshot`，新渲染端按字段缺失降级，行为与此前一致。
 - **规则 32 状态**：预过滤不持有跨回调状态（无标志、无定时器、无 rAF 句柄）；`quotaPaneRoot` / `quotaSelection` / `quotaMarkerSeen` 仍归实例闭包（06 分片声明、12 分片 `dispose` 清空）。只动热文件 `overlay.js`（`src/overlay/07-*.js` 分片），不涉及冷文件。
-
-34. **任务侧栏标识的批量归属对账**：`zuTbrSync()` 对全量标题与插件标识各扫描一次；标识归属使用当前拍内的 `Set` 引用集合完成，不能对每枚标识再线性扫描存活标识列表（后者在 T 个标题、M 个标识时退化为 `O(T×M)`，全数应亮时为 `O(N²)`）。集合不跨拍保留 DOM 或 Fiber 引用；显示判定、1.2s 对账周期、隐藏门控、标识挂载及孤儿回收语义不变。**取得 DOM 查询快照之后**，归属记录与孤儿清理遍历为 `O(T+M)`；完整对账还包含两次 DOM `querySelectorAll`，以及每个标题既有的 `closest()` 和有 48 层上限的 Fiber 上溯，不以 `O(T+M)` 概括这些 DOM 查找成本。
+- **规则 34 状态**：`live` 局部 `Set` 仅存活于单次 `zuTbrSync()` 调用栈，不跨拍持有 DOM 或 Fiber 引用，不进 `localStorage` 或快照；只动热文件 `overlay.js`（`src/overlay/05-task-background-running.js` 分片），不涉及冷文件。
 
 ## 验收场景
 

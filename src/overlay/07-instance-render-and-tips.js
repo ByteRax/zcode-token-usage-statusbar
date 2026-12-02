@@ -1070,6 +1070,9 @@
         V + ' .zu-detail-btn{background:none!important;border:0!important;padding:0!important;margin-left:5px!important;cursor:pointer!important;color:inherit!important;font:inherit!important;display:inline-flex!important;align-items:center!important;flex:none!important}' +
         V + ' .zu-detail-btn:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important;outline-offset:1px!important}' +
         V + ' .zu-detail-btn svg{display:block!important}' +
+        /* v550：胶囊同时装文字与「详情」图标时按文字行盒垂直居中。原先行内按钮按文字基线对齐，图标中心比文字高 2.5px
+         * （真机截图 + 无头探针实测，改后相差 <1px）。只注入四卡：骨架里的 .zu-stat-scope 字号行是全变体共用，不动 */
+        V + ' .zu-stat-scope{display:inline-flex!important;align-items:center!important}' +
         V + ' .zu-scale-note [role="button"]{cursor:pointer!important}' +
         V + ' .zu-scale-note [role="button"]:focus-visible{outline:1px solid var(--zu-ui-c-accent,var(--color-brand,#a3cfff))!important;outline-offset:1px!important}' +
         V + ' .zu-comp-bar{height:2px!important;border-radius:1px!important;margin-top:2px!important}' +
