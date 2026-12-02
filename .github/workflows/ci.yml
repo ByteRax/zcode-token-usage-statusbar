@@ -1,0 +1,82 @@
+name: Tests
+
+# 仓库测试门禁：按 AGENTS.md §6 的一键脚本 scripts/check_all.py 在 PR 与 main 上跑完整回归。
+# 覆盖边界（不能把 CI 当成全门禁）：
+# - 四个平台只覆盖「仓库测试套件」：Linux x64 / Windows x64 / macOS arm64 / macOS x64（macos-15-intel，
+#   2026-12-02 实测本仓库可调度：Intel i7-8700B、x86_64 内核）。真机 Electron 验收与性能（A11）不在这里。
+# - runner 上没有 ZCode 客户端：真机 Electron/CDP 验收、安装 smoke（改真实 app.asar）、宿主 CLI 沙箱与
+#   发布链不在这里跑，仍由人工 / 隔离实例门禁承担；按环境跳过的用例由 check_all.py 汇总报告。
+# - Pillow 只装在 CI 与开发环境（图集 QA 用例的真实解码），不是最终用户的运行依赖。
+# - Node 取 26：本仓测试依赖新版 node:test 行为（Node 22 上 main 基线即 162 例红），插件运行时用的是
+#   ZCode 自带 Node，与此无关。Python 另设 3.8 档兜兼容目标（AGENTS.md §1）。
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: read-all
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check_all:
+    name: check_all (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x64
+            os: ubuntu-latest
+            python: "3.13"
+            node: "26"
+          - label: linux-x64-py38
+            os: ubuntu-24.04    # python-versions 清单里 3.8 只到 24.04（26.04 无 3.8 构建）
+            python: "3.8"
+            node: "26"
+          - label: macos-arm64
+            os: macos-latest
+            python: "3.13"
+            node: "26"
+          - label: macos-x64
+            os: macos-15-intel
+            python: "3.13"
+            node: "26"
+          - label: windows-x64
+            os: windows-latest
+            python: "3.13"
+            node: "26"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Dev-only test dependency (Pillow, atlas QA real decoding)
+        run: python -m pip install --disable-pip-version-check pillow
+      - name: check_all
+        run: python -B scripts/check_all.py
+        env:
+          # 与宿主给工具 shell 注入的环境对齐：中文输出走 UTF-8 管道（英文 Windows 的 cp1252 管道会让
+          # sync_plugin.py 的中文汇总 UnicodeEncodeError；check_all 自身已处理，子进程没有）
+          PYTHONUTF8: "1"
+          # 两套测试的日志落在 runner.temp 下的 zusage-check-*（check_all 跑完保留），失败时作为产物上传
+          TMPDIR: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+      - name: Upload test logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: check-all-logs-${{ matrix.label }}
+          path: |
+            ${{ runner.temp }}/zusage-check-*/node-test.log
+            ${{ runner.temp }}/zusage-check-*/python-test.log
+          if-no-files-found: ignore
