@@ -140,6 +140,7 @@ Defaults and boundaries:
 - The system scope contains the app and the app may contain the plugin; scopes are **never summed**. Plugin and host share processes — CPU / memory that cannot be attributed is shown as "unavailable", and missing values are never faked as 0.
 - The ZCode app scope covers the whole process tree (main process, renderers, GPU, Agent, MCP and the task processes they spawn). On macOS it also shows the app's own network traffic, physical disk reads/writes and GPU time share; Linux has process-tree disk I/O only, and Windows falls back to the Electron processes alone.
 - Platform capability matrix: verified on macOS; Linux / Windows degrade per platform capability and are **not individually verified on real machines**.
+- Optional hardware sensor enhancement (Fastfetch): on macOS 15+ and Windows x64, you can opt in to install the pinned official Fastfetch release under **⚙ → Resource & Performance Center → Resource monitoring** (SHA256-verified; never downloaded by default, no auto-updates, no drivers, no elevation; Windows ARM64 entry awaits native verification; Linux keeps built-in hwmon) to read local CPU/GPU temperatures.
 - The feature makes no out-of-the-box performance claims; whether to enable protection patches and what they gain should be measured on your own device following the A/B protocol printed by `/resource-monitor benchmark`.
 
 See the [user guide](docs/user-guide.md#资源与性能中心) (Chinese) for details.
