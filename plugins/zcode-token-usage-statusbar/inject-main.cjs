@@ -2856,16 +2856,8 @@ function hotReloadMainModules() {
   hotMainBusy = true;
   let done;
   const finished = new Promise((resolve) => { done = resolve; });
-  let result;
-  try {
-    result = hotReloadMainModulesOnce();
-  } catch (e) {
-    LOG("hot reload failed:", (e && e.message) || e);
-    hotMainBusy = false;
-    done(false);
-    return finished;
-  }
-  Promise.resolve(result)
+  // hotReloadMainModulesOnce 是 async 函数：同步段的抛错同样落进下面的 rejection 分支，没有同步抛出这条路
+  hotReloadMainModulesOnce()
     .then((v) => done(v), (e) => { LOG("hot reload failed:", (e && e.message) || e); done(false); })
     .then(() => { hotMainBusy = false; });
   return finished;
@@ -2929,6 +2921,8 @@ async function hotReloadMainModulesOnce() {
       /* 等旧实例收尾再重建（async 起 v553）：dispose() 已立即中止在途探测的子进程，栅栏等它退出（有上限）——
        * 新实例的首拍不会和正在退出的旧进程短暂并发（规格 §8）。上面的忙态门保证此刻没有安装/卸载/授权事务在途。 */
       try { await fastfetchManager.dispose(); } catch (e) { }
+      // 等待期间应用开始退出：退出链已收走并置空旧实例，这里不再重建（否则退出清理之后又留下一个带定时器的新实例）
+      if (shuttingDown) return false;
     }
     fastfetchManager = null;
     purge("fastfetch-manager.cjs");
@@ -2945,7 +2939,10 @@ async function hotReloadMainModulesOnce() {
     purge("python-runtime.cjs");
     ok["python-runtime.cjs"] = !!initPythonRuntime();
   }
-  const updaterGroup = changed.filter((n) => n === "plugin-updater.cjs" || n === "plugin-release.cjs" || n === "plugin-storage.cjs");
+  const updaterWanted = changed.filter((n) => n === "plugin-updater.cjs" || n === "plugin-release.cjs" || n === "plugin-storage.cjs");
+  // 顶部的忙态门之后可能跨过 await（Fastfetch 热换等旧实例退出）：更新链若在这期间转入忙态，这一轮不换它，留到空闲
+  const updaterGroup = updaterWanted.length && pluginUpdater && pluginUpdater.status().busy ? [] : updaterWanted;
+  if (updaterWanted.length && !updaterGroup.length) LOG("hot reload deferred: updater busy (turned busy while the batch was waiting)");
   if (updaterGroup.length) {
     // updater 顶层解构捕获 release/storage 导出（CJS 加载期绑定）：单改依赖时也必须
     // 让 updater 自身重求值，否则新实例仍绑旧导出、ok 传播与销账都会说谎。

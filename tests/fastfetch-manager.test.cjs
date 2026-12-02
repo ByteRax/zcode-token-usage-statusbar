@@ -208,6 +208,19 @@ function makeStalledLockSpawn(onHelper) {
   return makeFakeSpawn(responder);
 }
 
+/* 记录型假信号：数 abort 监听的挂载与解绑（真实 AbortSignal 不暴露监听表） */
+function makeRecordingSignal() {
+  const listeners = new Set();
+  const signal = {
+    aborted: false,
+    addEventListener(type, fn) { assert.equal(type, "abort"); listeners.add(fn); },
+    removeEventListener(type, fn) { assert.equal(type, "abort"); listeners.delete(fn); },
+    abort() { signal.aborted = true; for (const fn of [...listeners]) fn(); },
+    listenerCount: () => listeners.size,
+  };
+  return signal;
+}
+
 function defaultParse(stdout) {
   const arr = JSON.parse(stdout);
   if (!Array.isArray(arr)) return { ok: false, cpu: null, gpus: [], reason: "parse-failed", sensorState: "error" };
@@ -242,6 +255,7 @@ describe("MANIFEST & platform resolution", () => {
     assert.equal(MANIFEST.assets["win32-arm64"].enabled, true);
     assert.equal(ERROR_CODES.MANIFEST_UNAPPROVED, "manifest-unapproved");
     assert.equal(ERROR_CODES.TOO_LATE, "too-late");
+    assert.equal(Object.isFrozen(_internals), true, "the test seam is read-only");
   });
 
   it("validateManifest rejects unapproved or null/placeholder manifest", () => {
@@ -2283,6 +2297,196 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
       await res.release();
       assert.equal(helper.exitCode, 0, "release closes stdin and the holder exits cleanly");
     } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("acquireInstallLock: abort while python() is still resolving resolves cancelled and never spawns the helper", { timeout: 12000 }, async () => {
+    const tmp = await mkTmpDir("ff-lock-abort-early-");
+    let spawns = 0;
+    try {
+      const ac = new AbortController();
+      let releasePy = null;
+      const python = () => new Promise((r) => { releasePy = r; });
+      const stalled = makeStalledLockSpawn();
+      const pending = _internals.acquireInstallLock({
+        runtimeDir: tmp,
+        lockPath: path.join(tmp, "tools", "fastfetch", "locks", "install.lock"),
+        python,
+        spawnImpl: (cmd, args, opts) => { spawns += 1; return stalled(cmd, args, opts); },
+        signal: ac.signal,
+      });
+      ac.abort();   // 解释器还没解析完，事务就取消了
+      releasePy({ cmd: "python3", args: [] });
+      const res = await pending;
+      assert.equal(res.ok, false);
+      assert.equal(res.errorCode, ERROR_CODES.CANCELLED);
+      assert.equal(spawns, 0, "the helper is never started for a transaction that was cancelled first");
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("acquireInstallLock: one abort listener while waiting, removed on every settlement (verdict / abort / timeout / helper death)", { timeout: 10000 }, async () => {
+    const tmp = await mkTmpDir("ff-lock-listener-");
+    const base = { runtimeDir: tmp, lockPath: path.join(tmp, "tools", "fastfetch", "locks", "install.lock"), python: mockPython };
+    try {
+      // 裁决：拿到就绪行即解绑，之后的取消不惊动持锁进程
+      const verdictSignal = makeRecordingSignal();
+      let holder = null;
+      const held = await _internals.acquireInstallLock(Object.assign({}, base, {
+        spawnImpl: makeFakeSpawn({
+          onLock(cmd, args, opts, child) {
+            holder = child;
+            child.stdout.write('{"locked":true}\n');
+            child.stdin.on("end", () => {
+              child.exitCode = 0;
+              child.emit("close", 0, null);
+            });
+            child.stdin.resume();
+          },
+        }),
+        signal: verdictSignal,
+      }));
+      assert.equal(held.ok, true);
+      assert.equal(verdictSignal.listenerCount(), 0, "listener removed on the verdict");
+      verdictSignal.abort();
+      assert.equal(holder.killed, false);
+      await held.release();
+
+      // 取消：等就绪行期间恰好挂着一个监听，取消后解绑
+      const abortSignal = makeRecordingSignal();
+      let listenersWhileStarting = -1;
+      const aborted = await _internals.acquireInstallLock(Object.assign({}, base, {
+        spawnImpl: makeStalledLockSpawn(() => {
+          listenersWhileStarting = abortSignal.listenerCount();
+          abortSignal.abort();
+        }),
+        signal: abortSignal,
+      }));
+      assert.equal(listenersWhileStarting, 1, "exactly one listener while the helper is starting");
+      assert.equal(aborted.errorCode, ERROR_CODES.CANCELLED);
+      assert.equal(abortSignal.listenerCount(), 0, "listener removed on abort");
+
+      // 超时：同样解绑
+      const timeoutSignal = makeRecordingSignal();
+      const timedOut = await _internals.acquireInstallLock(Object.assign({}, base, {
+        spawnImpl: makeStalledLockSpawn(),
+        signal: timeoutSignal,
+        timeoutMs: 40,
+      }));
+      assert.equal(timedOut.errorCode, ERROR_CODES.DEPENDENCY_UNAVAILABLE);
+      assert.equal(timeoutSignal.listenerCount(), 0, "listener removed on timeout");
+
+      // 失败：helper 没应答就退出，同样解绑
+      const failedSignal = makeRecordingSignal();
+      const failed = await _internals.acquireInstallLock(Object.assign({}, base, {
+        spawnImpl: makeFakeSpawn({
+          onLock(cmd, args, opts, child) { child.emit("close", 1, null); },
+        }),
+        signal: failedSignal,
+      }));
+      assert.equal(failed.errorCode, ERROR_CODES.DEPENDENCY_UNAVAILABLE);
+      assert.equal(failedSignal.listenerCount(), 0, "listener removed when the helper dies without a verdict");
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("acquireInstallLock: a helper spawned without an stdout pipe is dependency-unavailable and gets killed", async () => {
+    const tmp = await mkTmpDir("ff-lock-no-stdout-");
+    let child = null;
+    try {
+      const res = await _internals.acquireInstallLock({
+        runtimeDir: tmp,
+        lockPath: path.join(tmp, "tools", "fastfetch", "locks", "install.lock"),
+        python: mockPython,
+        spawnImpl: () => {
+          child = new EventEmitter();
+          child.stdin = new PassThrough();
+          child.stderr = new PassThrough();
+          child.exitCode = null;
+          child.signalCode = null;
+          child.killed = false;
+          child.kill = (sig) => { child.killed = true; process.nextTick(() => child.emit("close", null, sig || "SIGTERM")); };
+          return child;
+        },
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.errorCode, ERROR_CODES.DEPENDENCY_UNAVAILABLE);
+      assert.equal(child.killed, true, "a helper that can never answer is not left behind");
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  /* SIGKILL 兜底的宽限期与放锁路径相同：3s */
+  const KILL_GRACE_MS = 3000;
+
+  it("acquireInstallLock: a helper that ignores the normal kill signal gets SIGKILL once the grace period has passed", { timeout: 10000 }, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const tmp = await mkTmpDir("ff-lock-sigkill-");
+    const kills = [];
+    let pending = Promise.resolve(null);
+    try {
+      const ac = new AbortController();
+      const spawned = new Promise((r) => {
+        pending = _internals.acquireInstallLock({
+          runtimeDir: tmp,
+          lockPath: path.join(tmp, "tools", "fastfetch", "locks", "install.lock"),
+          python: mockPython,
+          spawnImpl: makeFakeSpawn({
+            onLock(cmd, args, opts, child) { r(child); },   // helper 已起，正在等就绪行
+            onKill(child, sig) { kills.push(sig || "SIGTERM"); },   // 无视终止信号：不退出、不发 close
+          }),
+          signal: ac.signal,
+        });
+      });
+      await spawned;   // 等到 helper 真正起来（取锁前还有解释器解析与建目录两段 await）
+      ac.abort();
+      const res = await pending;
+      assert.equal(res.errorCode, ERROR_CODES.CANCELLED);
+      assert.deepEqual(kills, ["SIGTERM"], "the normal kill comes first");
+      t.mock.timers.tick(KILL_GRACE_MS - 1);
+      assert.deepEqual(kills, ["SIGTERM"], "SIGKILL waits for the grace period");
+      t.mock.timers.tick(1);
+      assert.deepEqual(kills, ["SIGTERM", "SIGKILL"], "a helper that ignores the normal kill is force-killed after the grace period");
+    } finally {
+      await pending.catch(() => {});   // 断言失败时也不留下还在建目录的取锁（否则清理临时目录会撞上它）
+      t.mock.timers.reset();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("acquireInstallLock: no SIGKILL follows once the killed helper has exited", { timeout: 10000 }, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const tmp = await mkTmpDir("ff-lock-sigkill-cleared-");
+    const kills = [];
+    let pending = Promise.resolve(null);
+    try {
+      const ac = new AbortController();
+      const spawned = new Promise((r) => {
+        pending = _internals.acquireInstallLock({
+          runtimeDir: tmp,
+          lockPath: path.join(tmp, "tools", "fastfetch", "locks", "install.lock"),
+          python: mockPython,
+          spawnImpl: makeFakeSpawn({
+            onLock(cmd, args, opts, child) { r(child); },
+            onKill(child, sig) { kills.push(sig || "SIGTERM"); process.nextTick(() => child.emit("close", null, sig || "SIGTERM")); },
+          }),
+          signal: ac.signal,
+        });
+      });
+      await spawned;
+      ac.abort();
+      const res = await pending;
+      assert.equal(res.errorCode, ERROR_CODES.CANCELLED);
+      await new Promise((r) => setImmediate(r));   // 让 close 事件送达
+      t.mock.timers.tick(KILL_GRACE_MS);
+      assert.deepEqual(kills, ["SIGTERM"], "the SIGKILL fallback is dropped once the helper has exited");
+    } finally {
+      await pending.catch(() => {});
+      t.mock.timers.reset();
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });

@@ -1165,9 +1165,15 @@ async function acquireInstallLock(opts) {
       if (!signal) return;
       try { signal.removeEventListener("abort", onAbort); } catch {}
     };
+    let killTimer = null;
     const killHelper = () => {
       try { child.stdin.destroy(); } catch {}
       try { child.kill(); } catch {}
+      // SIGKILL 兜底（与放锁路径同款）：包装进程无视默认终止信号时也不留孤儿；子进程一退出就清
+      if (killTimer) return;
+      killTimer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, LOCK_RELEASE_TIMEOUT_MS);
+      if (typeof killTimer.unref === "function") killTimer.unref();
+      child.once("close", () => { clearTimeout(killTimer); killTimer = null; });
     };
     const onAbort = () => {
       if (settled) return;
@@ -1206,6 +1212,10 @@ async function acquireInstallLock(opts) {
     child.once("close", () => {
       if (!settled) failDep();
     });
+    if (!child.stdout) {   // 没有输出管道就永远等不到就绪行：按依赖不可用收尾（已拉起的 helper 一并杀掉）
+      failDep();
+      return;
+    }
     if (signal) {
       try { signal.addEventListener("abort", onAbort, { once: true }); } catch { onAbort(); }
     }
@@ -3243,7 +3253,7 @@ function createFastfetchManager(options) {
   };
 }
 
-const _internals = {
+const _internals = Object.freeze({
   validateManifest,
   resolveTarget,
   crc32,
@@ -3264,7 +3274,7 @@ const _internals = {
   copyRegularFileExclusive,
   isSafeExternalTarget,
   LOCK_ACQUIRE_TIMEOUT_MS,   // 只读常量：测试据此锁住「等就绪行」的下限（Windows 上解释器冷启动偶发 >5s）
-};
+});
 
 module.exports = {
   createFastfetchManager,
