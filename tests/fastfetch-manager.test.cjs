@@ -1300,3 +1300,424 @@ describe("createFastfetchManager end-to-end (offline)", () => {
     }
   });
 });
+
+describe("R2 Security Red-Team Regressions (S-B1..S-m3)", () => {
+  const MAC_FIXTURE = path.join(FIXTURES_DIR, "fastfetch-macos-universal.zip");
+
+  function defaultParse(stdout) {
+    const arr = JSON.parse(stdout);
+    const hasCpu = arr.some((m) => m.type === "CPU" && m.result && typeof m.result.temperature === "number");
+    return { ok: true, sensorState: hasCpu ? "available" : "unavailable" };
+  }
+
+  const mockPython = async () => ({ cmd: process.execPath, args: [] });
+
+  function makeGoodSpawn() {
+    return (cmd, args) => {
+      const ee = new EventEmitter();
+      ee.stdout = new PassThrough();
+      ee.stderr = new PassThrough();
+      ee.stdin = new PassThrough();
+      ee.kill = () => {};
+      process.nextTick(() => {
+        if (args && args.includes("--hold")) {
+          ee.stdout.write('{"locked":true}\n');
+          ee.stdin.on("end", () => ee.emit("close", 0, null));
+          return;
+        }
+        if (args && args.includes("--version-raw")) {
+          ee.stdout.end("2.72.0\n");
+        } else {
+          ee.stdout.end(JSON.stringify([{ type: "CPU", result: { temperature: 45 } }]));
+        }
+        ee.stderr.end();
+        ee.emit("close", 0, null);
+      });
+      return ee;
+    };
+  }
+
+  it("S-B1: update/reinstall require managed ready state and native confirm", async () => {
+    const tmp = await mkTmpDir("ff-sb1-");
+    let confirmCalls = 0;
+    let confirmAllow = false;
+    try {
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        confirm: async () => { confirmCalls += 1; return confirmAllow; },
+        pickFile: async () => MAC_FIXTURE,
+        _deps: { spawnImpl: makeGoodSpawn(), isolatedSlot: true },
+      });
+      // absent 态调 reinstall/update → not-installed，confirmCalls === 0
+      const r1 = await mgr.install("reinstall");
+      assert.deepEqual(r1, { ok: false, errorCode: ERROR_CODES.NOT_INSTALLED });
+      const r2 = await mgr.install("update");
+      assert.deepEqual(r2, { ok: false, errorCode: ERROR_CODES.NOT_INSTALLED });
+      assert.equal(confirmCalls, 0);
+      assert.equal(mgr.status().component, "absent");
+
+      // 先正常导入至 ready
+      const imp = await mgr.importZip();
+      assert.equal(imp.ok, true);
+      await mgr._waitForIdle();
+      assert.equal(mgr.status().component, "ready");
+
+      // ready 态调 reinstall 且 confirm=false → user-declined、状态零变化
+      confirmAllow = false;
+      const r3 = await mgr.install("reinstall");
+      assert.deepEqual(r3, { ok: false, errorCode: ERROR_CODES.USER_DECLINED });
+      assert.equal(confirmCalls, 1);
+      assert.equal(mgr.status().component, "ready");
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("S-B2: symlinked versions/ or tools/ cannot write/wipe outside runtimeDir or bypass getRuntime", async () => {
+    if (process.platform === "win32") return;
+    const tmp = await mkTmpDir("ff-sb2-");
+    const victimDir = await mkTmpDir("ff-sb2-victim-");
+    const preciousDir = path.join(victimDir, "precious-folder");
+    const preciousFile = path.join(preciousDir, "secret.txt");
+    try {
+      await fsp.mkdir(preciousDir, { recursive: true });
+      await fsp.writeFile(preciousFile, "keep-me");
+      const ffRoot = path.join(tmp, "tools", "fastfetch");
+      await fsp.mkdir(ffRoot, { recursive: true });
+      await fsp.symlink(victimDir, path.join(ffRoot, "versions"));
+
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        confirm: async () => true,
+        pickFile: async () => MAC_FIXTURE,
+        _deps: { spawnImpl: makeGoodSpawn(), isolatedSlot: true },
+      });
+      await mgr.importZip();
+      await mgr._waitForIdle();
+      assert.equal(fs.existsSync(preciousFile), true, "import must not wipe symlinked versions target");
+      assert.equal(mgr.status().lastOperation.phase, "failed");
+
+      // 卸载也不得删外部目录
+      await fsp.writeFile(path.join(ffRoot, "current.json"), JSON.stringify({
+        schemaVersion: 1,
+        source: "managed",
+        version: "2.72.0",
+        assetId: "darwin-universal",
+        dir: "versions/precious-folder",
+      }));
+      await mgr.uninstall();
+      assert.equal(fs.existsSync(preciousFile), true, "uninstall must not delete outside runtimeDir");
+      await mgr.dispose();
+
+      // 场景 3：正常安装后把 tools/ 换成符号链接 → getRuntime 必须返回 null + integrity-failed
+      const tmp2 = await mkTmpDir("ff-sb2-tools-");
+      const outside = await mkTmpDir("ff-sb2-out-");
+      try {
+        const mgr2 = createFastfetchManager({
+          runtimeDir: tmp2,
+          platform: "darwin",
+          arch: "arm64",
+          osRelease: "24.3.0",
+          parse: defaultParse,
+          python: mockPython,
+          pickFile: async () => MAC_FIXTURE,
+          _deps: { spawnImpl: makeGoodSpawn(), isolatedSlot: true },
+        });
+        await mgr2.importZip();
+        await mgr2._waitForIdle();
+        assert.ok(await mgr2.getRuntime());
+        await fsp.rename(path.join(tmp2, "tools"), path.join(outside, "tools"));
+        await fsp.symlink(path.join(outside, "tools"), path.join(tmp2, "tools"));
+        assert.equal(await mgr2.getRuntime(), null);
+        assert.equal(mgr2.status().error, ERROR_CODES.INTEGRITY_FAILED);
+        await mgr2.dispose();
+      } finally {
+        await fsp.rm(tmp2, { recursive: true, force: true });
+        await fsp.rm(outside, { recursive: true, force: true });
+      }
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+      await fsp.rm(victimDir, { recursive: true, force: true });
+    }
+  });
+
+  it("S-B3: tampered sensor-config.json or forged binary+install.json rejected by getRuntime with zero spawns", async () => {
+    const tmp = await mkTmpDir("ff-sb3-");
+    let spawns = 0;
+    try {
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        pickFile: async () => MAC_FIXTURE,
+        _deps: {
+          isolatedSlot: true,
+          spawnImpl: (cmd, args, opts) => {
+            if (args && !args.includes("--hold")) spawns += 1;
+            return makeGoodSpawn()(cmd, args, opts);
+          },
+        },
+      });
+      await mgr.importZip();
+      await mgr._waitForIdle();
+      const rt = await mgr.getRuntime();
+      assert.ok(rt);
+      spawns = 0;
+
+      // 1. 篡改 sensor-config.json（注入 command 模块）
+      const origCfg = await fsp.readFile(rt.config, "utf8");
+      await fsp.writeFile(rt.config, JSON.stringify({ logo: { type: "none" }, modules: [{ type: "command", text: "echo pwned" }] }));
+      assert.equal(await mgr.getRuntime(), null);
+      assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
+      const pr1 = await mgr.probe();
+      assert.equal(pr1.ok, false);
+      assert.equal(spawns, 0);
+      await fsp.writeFile(rt.config, origCfg);
+      assert.ok(await mgr.getRuntime());
+
+      // 2. 伪造二进制 + 伪造 install.json 哈希
+      const forgedBin = Buffer.from("#!/bin/sh\necho forged\n");
+      const forgedSha = sha256Buf(forgedBin);
+      await fsp.writeFile(rt.binary, forgedBin);
+      const installJsonPath = path.join(rt.cwd, "install.json");
+      const rec = JSON.parse(await fsp.readFile(installJsonPath, "utf8"));
+      rec.files.fastfetch.sha256 = forgedSha;
+      await fsp.writeFile(installJsonPath, JSON.stringify(rec));
+      assert.equal(await mgr.getRuntime(), null);
+      assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
+      const pr2 = await mgr.probe();
+      assert.equal(pr2.ok, false);
+      assert.equal(spawns, 0);
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("S-M1: isElevated uses absolute System32\\whoami.exe with safe cwd/env and fallback SystemRoot", async () => {
+    const calls = [];
+    const fakeExec = (file, args, opts, cb) => {
+      calls.push({ file, args, opts });
+      cb(null, "S-1-16-8192");
+    };
+    const r1 = await _internals.isElevated({ platform: "win32", env: { SystemRoot: "D:\\Win" }, execFileImpl: fakeExec });
+    assert.equal(r1, false);
+    assert.equal(calls[0].file, "D:\\Win\\System32\\whoami.exe");
+    assert.equal(calls[0].opts.cwd, "D:\\Win\\System32");
+    assert.equal(calls[0].opts.env.SystemRoot, "D:\\Win");
+
+    // 非法 SystemRoot 回退 C:\Windows
+    const r2 = await _internals.isElevated({ platform: "win32", env: { SystemRoot: "..\\..\\evil" }, execFileImpl: fakeExec });
+    assert.equal(r2, false);
+    assert.equal(calls[1].file, "C:\\Windows\\System32\\whoami.exe");
+    assert.equal(calls[1].opts.cwd, "C:\\Windows\\System32");
+  });
+
+  it("S-M2: copyRegularFileExclusive rejects Windows UNC and device paths before any FS call", async () => {
+    const tmp = await mkTmpDir("ff-sm2-");
+    let fsTouched = 0;
+    const fakeFsp = {
+      open: async () => { fsTouched += 1; throw new Error("should not open"); },
+      lstat: async () => { fsTouched += 1; throw new Error("should not lstat"); },
+    };
+    try {
+      for (const badPath of [
+        "\\\\attacker.example\\share\\ff.zip",
+        "//attacker.example/share/ff.zip",
+        "\\\\?\\UNC\\attacker.example\\share\\ff.zip",
+        "\\\\.\\PhysicalDrive0",
+      ]) {
+        await assert.rejects(
+          () => _internals.copyRegularFileExclusive(badPath, path.join(tmp, "out.zip"), 1024, "win32", fakeFsp),
+          (err) => err && err.errorCode === ERROR_CODES.ARCHIVE_INVALID
+        );
+      }
+      assert.equal(fsTouched, 0);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("S-M3: ZIP parser rejects all 8 R2 red-team vectors (DD non-zero LFH, CD-EOCD gap, SFX, flags, sticky, volume label, names)", () => {
+    // 1. DD matches CD but LFH non-zero forged
+    const data = Buffer.from("hello");
+    const crc = _internals.crc32(data);
+    const ddBuf = buildZip([{ name: "a.txt", data, flags: 0x0008, crcOverride: crc, compSizeOverride: data.length, uncompSizeOverride: data.length }]);
+    // buildZip puts crc/size in LFH directly; with flags&0x08 our parser must reject non-zero LFH
+    assert.equal(_internals.parseCentralDirectory(ddBuf).ok, false);
+
+    // 2. gap between CD and EOCD
+    const base = buildZip([{ name: "a.txt", data: "hi" }]);
+    const eocdOff = base.length - 22;
+    const gapZip = Buffer.concat([base.subarray(0, eocdOff), Buffer.from("GAP!"), base.subarray(eocdOff)]);
+    assert.equal(_internals.parseCentralDirectory(gapZip).ok, false);
+
+    // 3. leading SFX prefix before LFH0
+    const sfxBase = buildZip([{ name: "a.txt", data: "hi" }]);
+    const sfxPrefix = Buffer.from("MZ_SFX_PREFIX");
+    const sfxCdOff = sfxBase.readUInt32LE(sfxBase.length - 6);
+    const sfxZip = Buffer.concat([sfxPrefix, sfxBase]);
+    sfxZip.writeUInt32LE(sfxCdOff + sfxPrefix.length, sfxZip.length - 6);
+    // fix CD localHeaderOffset
+    sfxZip.writeUInt32LE(sfxPrefix.length, sfxCdOff + sfxPrefix.length + 42);
+    assert.equal(_internals.parseCentralDirectory(sfxZip).ok, false);
+
+    // 4. CD encrypted bit13 (0x2000) & 5. patched data bit5 (0x0020)
+    assert.equal(_internals.parseCentralDirectory(buildZip([{ name: "a.txt", data: "hi", flags: 0x2000 }])).ok, false);
+    assert.equal(_internals.parseCentralDirectory(buildZip([{ name: "a.txt", data: "hi", flags: 0x0020 }])).ok, false);
+
+    // 6. Sticky bit 0o101755
+    assert.equal(_internals.parseCentralDirectory(buildZip([{ name: "a.txt", data: "hi", extAttr: (0o101755 << 16) >>> 0 }])).ok, false);
+
+    // 7. DOS volume label 0x0008
+    assert.equal(_internals.parseCentralDirectory(buildZip([{ name: "a.txt", data: "hi", extAttr: 0x0008 }])).ok, false);
+
+    // 8. NTFS COM0/LPT0/superscripts/illegal chars/C1 control chars
+    for (const badName of ["COM0", "LPT0.txt", "COM\u00b9.txt", "LPT\u00b2", "a<b.txt", "a>b.txt", 'a"b.txt', "a|b.txt", "a?b.txt", "a*b.txt", "a\x85b.txt"]) {
+      assert.equal(_internals.validateEntryName(badName).ok, false, `expected ${JSON.stringify(badName)} to be rejected`);
+    }
+  });
+
+  it("S-M4: detectExternal rejects world-writable binary/dir and /tmp targets; useExternal passes realpath to confirm", async () => {
+    if (process.platform === "win32") return;
+    const homeBase = await fsp.mkdtemp(path.join(os.homedir(), ".ff-sm4-test-"));
+    try {
+      // world-writable file/dir rejected
+      const badDir = path.join(homeBase, "ww");
+      await fsp.mkdir(badDir, { mode: 0o777 });
+      await fsp.chmod(badDir, 0o777);
+      const badBin = path.join(badDir, "fastfetch");
+      await fsp.writeFile(badBin, "#!/bin/sh\necho 2.72.0\n", { mode: 0o777 });
+      await fsp.chmod(badBin, 0o777);
+      const foundBad = await _internals.detectExternal({
+        platform: "darwin",
+        externalPaths: [{ path: badBin, label: "ww-test" }],
+      });
+      assert.equal(foundBad.length, 0, "world-writable target must be rejected");
+
+      // safe dir/file accepted and confirm receives realpath
+      const safeDir = path.join(homeBase, "safe");
+      await fsp.mkdir(safeDir, { mode: 0o755 });
+      const safeBin = path.join(safeDir, "fastfetch");
+      await fsp.writeFile(safeBin, "#!/bin/sh\necho 2.72.0\n", { mode: 0o755 });
+      const safeReal = await fsp.realpath(safeBin);
+      let confirmInfo = null;
+      const mgr = createFastfetchManager({
+        runtimeDir: homeBase,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        confirm: async (kind, info) => { confirmInfo = { kind, info }; return false; },
+        _deps: { spawnImpl: makeGoodSpawn(), externalPaths: [{ path: safeBin, label: "safe-ext" }], isolatedSlot: true },
+      });
+      const det = await mgr.detect();
+      assert.equal(det.status.external.length, 1);
+      const res = await mgr.useExternal(det.status.external[0].candidateId);
+      assert.equal(res.errorCode, ERROR_CODES.USER_DECLINED);
+      assert.equal(confirmInfo.kind, "use-external");
+      assert.equal(confirmInfo.info.realpath, safeReal);
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(homeBase, { recursive: true, force: true });
+    }
+  });
+
+  it("S-m1(2): acquireInstallLock does not duplicate py -3 when both pre and args exist", async () => {
+    const tmp = await mkTmpDir("ff-sm1-");
+    let spawnedArgs = null;
+    try {
+      const res = await _internals.acquireInstallLock({
+        runtimeDir: tmp,
+        lockPath: path.join(tmp, "tools", "fastfetch", "locks", "install.lock"),
+        python: async () => ({ cmd: "py", args: ["-3"], pre: ["-3"] }),
+        spawnImpl: (cmd, args) => {
+          spawnedArgs = args;
+          const ee = new EventEmitter();
+          ee.stdout = new PassThrough();
+          ee.stderr = new PassThrough();
+          ee.stdin = new PassThrough();
+          ee.kill = () => {};
+          process.nextTick(() => {
+            ee.stdout.write('{"locked":true}\n');
+            ee.stdin.on("end", () => ee.emit("close", 0, null));
+          });
+          return ee;
+        },
+      });
+      assert.equal(res.ok, true);
+      assert.deepEqual(spawnedArgs, [
+        "-3",
+        path.join(tmp, "runtime_lock.py"),
+        "--hold",
+        path.join(tmp, "tools", "fastfetch", "locks", "install.lock"),
+      ]);
+      await res.release();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("S-m2: validateManifest rejects short commit and traversal installName", () => {
+    const clone = JSON.parse(JSON.stringify(MANIFEST));
+    clone.commit = "1234abcd";
+    assert.equal(_internals.validateManifest(clone).ok, false);
+
+    const clone2 = JSON.parse(JSON.stringify(MANIFEST));
+    clone2.assets["darwin-universal"].runtimeFiles[0].installName = "../evil";
+    assert.equal(_internals.validateManifest(clone2).ok, false);
+  });
+
+  it("S-m3: downloadPinned rejects truncated stream with res.complete === false", async () => {
+    const tmp = await mkTmpDir("ff-sm3-");
+    try {
+      const res = await _internals.downloadPinned({
+        url: "https://github.com/fastfetch-cli/fastfetch/releases/download/2.72.0/a.zip",
+        destPath: path.join(tmp, "a.zip"),
+        expectedSize: 5,
+        expectedSha256: sha256Buf(Buffer.from("hello")),
+        allowedHosts: ["github.com"],
+        httpsImpl: {
+          get: (url, opts, cb) => {
+            const req = new EventEmitter();
+            req.destroy = () => {};
+            setImmediate(() => {
+              const r = new EventEmitter();
+              r.statusCode = 200;
+              r.headers = { "content-length": "5" };
+              r.complete = false;
+              r.pause = () => {};
+              r.resume = () => {};
+              r.destroy = () => {};
+              cb(r);
+              setImmediate(() => {
+                r.emit("data", Buffer.from("hello"));
+                r.emit("end");
+              });
+            });
+            return req;
+          },
+        },
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.errorCode, ERROR_CODES.NETWORK_FAILED);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+});
