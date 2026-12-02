@@ -1889,6 +1889,9 @@ function createSysmonClientInstance() {
             try { fastfetchManager.noteSensor(parsed); } catch (e) { }
           }
         },
+        /* 可选成员：无运行时且管理器已标完整性失败时，采集器纯内存区分 integrity-failed 与未安装（零 probe） */
+        status: () => (typeof fastfetchManager === "object" && fastfetchManager && typeof fastfetchManager.status === "function"
+          ? fastfetchManager.status() : null),
       },
       onFrame: (frame) => {
         if (!sysmonClient) return;   // dispose 在途竞窗：旧实例回调不再外发

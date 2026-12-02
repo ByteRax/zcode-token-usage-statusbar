@@ -127,9 +127,11 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Run Fastfetch & sysmon unit tests
+      # 端到端用例在本平台用官方资产夹具走真实管理器 → 真实 sysmon → inject-main 切片 → 真实二进制；
+      # Linux 温度恒走 hwmon，该文件在 Linux 自行跳过；win32-arm64 未启用时同样跳过。
+      - name: Run Fastfetch & sysmon unit + end-to-end tests
         shell: bash
-        run: node --test tests/fastfetch-manager.test.cjs tests/sysmon-fastfetch.test.cjs
+        run: node --test tests/fastfetch-manager.test.cjs tests/sysmon-fastfetch.test.cjs tests/inject-fastfetch.test.cjs tests/fastfetch-e2e.test.cjs
 
       - name: Install and verify official Fastfetch asset (no cache)
         shell: bash

@@ -2356,6 +2356,15 @@ function createFastfetchManager(options) {
       return null;
     };
 
+    /* 运行时重新有效（文件被还原后元数据变化触发重算 SHA256 通过）：清掉完整性失败态，
+     * 状态面与采样面保持一致；只在确实处于该失败态时发一次事件。 */
+    const noteRuntimeRecovered = () => {
+      if (error !== ERROR_CODES.INTEGRITY_FAILED) return;
+      error = null;
+      component = "ready";
+      emit(true);
+    };
+
     if (ptr.source === "managed") {
       if (typeof ptr.dir !== "string" || !VERSION_DIR_RE.test(ptr.dir)) {
         return markIntegrityFailed();
@@ -2432,6 +2441,7 @@ function createFastfetchManager(options) {
           sha256: actualSha,
         };
       }
+      noteRuntimeRecovered();
 
       const elev = await ensureElevatedChecked();
       const prefix = await ensurePrefixChecked();
@@ -2483,6 +2493,7 @@ function createFastfetchManager(options) {
           sha256: actualSha,
         };
       }
+      noteRuntimeRecovered();
 
       const elev = await ensureElevatedChecked();
       const prefix = await ensurePrefixChecked();
