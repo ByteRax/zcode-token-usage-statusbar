@@ -1437,8 +1437,11 @@ function samePath(a, b, platform = process.platform) {
   return platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
+/* 绝对路径按平台语义判定。Windows 只认「盘符根」写法（C:\ 或 C:/）：无盘符的根相对路径（\foo、/foo）与盘符相对路径（C:foo）
+ * 都随当前盘符 / 当前目录解析，不是固定位置，一律不算绝对（安全复核 R5-m1） */
 function isAbsoluteFor(p, platform = process.platform) {
-  return platform === "win32" ? path.win32.isAbsolute(p) : path.posix.isAbsolute(p);
+  if (typeof p !== "string" || !p) return false;
+  return platform === "win32" ? /^[A-Za-z]:[\\/]/.test(p) : path.posix.isAbsolute(p);
 }
 
 /* 把调用方 signal 与实例生命周期 signal 合成一个：任一触发即中止。Node 20.3 起有 AbortSignal.any；
@@ -1473,6 +1476,8 @@ async function isSafeExternalTarget(realPath, platform = process.platform, fsPro
   if (typeof realPath !== "string" || !realPath) return false;
   // UNC / 设备路径 / 非绝对路径一律不接受，Windows 也不放过：远程共享上的二进制绝不能被当作本机外部版本执行
   if (isUncOrDevicePath(realPath) || !isAbsoluteFor(realPath, platform)) return false;
+  // Windows：盘符冒号之后再出现冒号只可能是 NTFS 备用数据流写法（C:\dir\fastfetch.exe:stream），不单靠 realpath 剥掉流名后的逐字比对去拒
+  if (platform === "win32" && realPath.indexOf(":", 2) !== -1) return false;
   const real = await fsPromises.realpath(realPath).catch(() => null);
   if (!samePath(real, realPath, platform)) return false;
 
@@ -1488,6 +1493,11 @@ async function isSafeExternalTarget(realPath, platform = process.platform, fsPro
   if (myUid !== null && st.uid !== myUid && st.uid !== 0) return false;
   // 自根逐级向下：每一级祖先都必须是真实目录、非符号链接、没有不带 sticky 位的全局可写位、属主为当前用户或 root。
   // 只看直接父目录不够——祖父目录全局可写时间接可写
+  // 根目录本身也要过：它全局可写或属主不是 root 时，下面任何一级都不可信（安全复核 R5 建议）
+  const rootSt = await fsPromises.lstat("/");
+  if (!rootSt.isDirectory() || rootSt.isSymbolicLink()) return false;
+  if ((rootSt.mode & 0o002) !== 0) return false;
+  if (myUid !== null && rootSt.uid !== 0) return false;
   const segments = realPath.split("/").filter(Boolean);
   let dir = "";
   for (const seg of segments.slice(0, -1)) {
@@ -1679,7 +1689,8 @@ async function writeExclusiveFile(filePath, data, mode = 0o644, platform = proce
 function isUncOrDevicePath(p) {
   if (typeof p !== "string" || !p) return true;
   if (p.includes("\0")) return true;
-  return /^[\\/]{2}/.test(p) || /^\\(\?\\UNC\\|\?\?\\|\.\\)/i.test(p);
+  // NT 前缀两种分隔符都认：\??/UNC/、/??\UNC\、\./pipe/ 这类混合写法同样是设备 / UNC 路径（安全复核 R5-m1）
+  return /^[\\/]{2}/.test(p) || /^[\\/](\?[\\/]UNC[\\/]|\?\?[\\/]|\.[\\/])/i.test(p);
 }
 
 async function copyRegularFileExclusive(srcPath, dstPath, expectedSize, platform = process.platform, fsPromises = fsp, signal = null) {
@@ -2675,7 +2686,8 @@ function createFastfetchManager(options) {
       confirmed = (await confirm("uninstall", { source, version })) === true;
     } catch (err) {
       releaseEntry();
-      return { ok: false, errorCode: mapFsError(err) };
+      // 与 useExternal 入口对齐：对话框期间实例被销毁，一律按「已取消」回执，不把底层错误码透出去（安全复核 R5 建议）
+      return { ok: false, errorCode: disposed ? ERROR_CODES.CANCELLED : mapFsError(err) };
     }
     if (!confirmed) {
       releaseEntry();
@@ -2766,6 +2778,7 @@ function createFastfetchManager(options) {
         onRuntimeChanged("op-failed");
       }
       if (lock && lock.ok) await lock.release().catch(() => {});
+      if (activeOpAbort === ac) activeOpAbort = null;
       opGuardBusy = false;
     }
   }

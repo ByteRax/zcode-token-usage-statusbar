@@ -1994,11 +1994,11 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
     const uid = process.getuid();
     const file = (over) => Object.assign({ isFile: () => true, isSymbolicLink: () => false, isDirectory: () => false, mode: 0o100755, uid }, over);
     const dir = (over) => Object.assign({ isFile: () => false, isSymbolicLink: () => false, isDirectory: () => true, mode: 0o40755, uid }, over);
-    const detect = async (binPath, fSt, dSt) => {
+    const detect = async (binPath, fSt, dSt, rootSt = dir({ uid: 0 })) => {
       const fsPromises = {
         stat: async () => fSt,
         realpath: async (p) => p,
-        lstat: async (p) => (p === binPath ? fSt : dSt),
+        lstat: async (p) => (p === "/" ? rootSt : p === binPath ? fSt : dSt),
       };
       return _internals.detectExternal({ platform: "darwin", fsPromises, externalPaths: [{ path: binPath, label: "t" }] });
     };
@@ -2009,6 +2009,8 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
     assert.equal((await detect(bin, file({ uid: 0 }), dir({ uid: 0 }))).length, 1, "root-owned is fine");
     assert.equal((await detect("/tmp/ff-r3/fastfetch", file(), dir())).length, 0, "/tmp is never a candidate");
     assert.equal((await detect("/private/var/tmp/ff-r3/fastfetch", file(), dir())).length, 0, "/private/var/tmp is never a candidate");
+    assert.equal((await detect(bin, file(), dir(), dir({ mode: 0o40777 }))).length, 0, "world-writable root directory");
+    assert.equal((await detect(bin, file(), dir(), dir({ uid: uid + 1 }))).length, 0, "root directory not owned by root");
   });
 
   it("external candidates: a world-writable file in a safe dir and a safe file in a world-writable dir are both rejected; perms are re-checked at authorization", async () => {
@@ -3454,6 +3456,25 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
     }
   });
 
+  it("R4-1h: uninstall() whose native confirm box throws after dispose() — reported as cancelled, nothing deleted", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-r4unthrow-");
+    let disposing = null;
+    const mgr = createFastfetchManager(mgrOpts(tmp, {
+      confirm: async () => { disposing = mgr.dispose(); throw new Error("dialog failed"); },
+    }));
+    try {
+      await importToReady(mgr);             // 导入不过确认框：confirm 只会被卸载调用
+      const ptr = path.join(tmp, "tools", "fastfetch", "current.json");
+      assert.deepEqual(await mgr.uninstall(), { ok: false, errorCode: ERROR_CODES.CANCELLED });
+      await disposing;
+      assert.equal(fs.existsSync(ptr), true, "pointer must survive");
+      assert.equal(mgr.isBusy(), false);
+    } finally {
+      if (disposing) await disposing;
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("R4-M2: (d) transaction level — a cancel seen by the real import copy stops the transaction as cancelled before anything is committed", { timeout: 20000 }, async () => {
     const tmp = await mkTmpDir("ff-r4copytx-");
     const origOpen = fsp.open;
@@ -3670,6 +3691,10 @@ describe("R4 path & archive hardening (security review R4-M1 / R4-m2)", () => {
       BS + BS + "?" + BS + "UNC" + BS + "evil" + BS + "share" + BS + "a.zip",
       BS + "??" + BS + "UNC" + BS + "evil" + BS + "share" + BS + "a.zip",
       BS + BS + "." + BS + "PhysicalDrive1",
+      BS + "??/UNC/evil/share/a.zip",
+      "/??" + BS + "UNC" + BS + "evil" + BS + "share" + BS + "a.zip",
+      "/??/UNC/evil/share/a.zip",
+      BS + "./pipe/evil",
       "C:" + BS + "safe" + BS + "a" + NUL + ".zip",
     ];
     for (const src of bad) {
@@ -3689,6 +3714,10 @@ describe("R4 path & archive hardening (security review R4-M1 / R4-m2)", () => {
       { platform: "win32", env: { USERPROFILE: BS + "/evil" + BS + "share" } },
       { platform: "win32", env: { LOCALAPPDATA: "//evil/share" } },
       { platform: "win32", env: { ProgramFiles: BS + "??" + BS + "evil" + BS + "share" } },
+      { platform: "win32", env: { ProgramFiles: BS + "??/UNC/evil/share" } },
+      { platform: "win32", env: { USERPROFILE: BS + "foo" } },
+      { platform: "win32", env: { USERPROFILE: "/foo" } },
+      { platform: "win32", env: { USERPROFILE: "C:foo" } },
       { platform: "darwin", externalPaths: [{ path: "relative/fastfetch", label: "rel" }] },
       { platform: "darwin", externalPaths: [{ path: BS + BS + "evil" + BS + "share" + BS + "fastfetch", label: "unc" }] },
     ];
@@ -3702,6 +3731,10 @@ describe("R4 path & archive hardening (security review R4-M1 / R4-m2)", () => {
     const legit = spyFs();
     assert.deepEqual(await _internals.detectExternal({ platform: "darwin", externalPaths: [{ path: "/opt/homebrew/bin/fastfetch", label: "brew" }], fsPromises: legit.fsSpy }), []);
     assert.equal(legit.calls.stat, 1, "a legitimate candidate is probed");
+    // 对照：带盘符根的 Windows 候选同样会走到 stat
+    const legitWin = spyFs();
+    assert.deepEqual(await _internals.detectExternal({ platform: "win32", env: { USERPROFILE: "C:" + BS + "Users" + BS + "bob" }, fsPromises: legitWin.fsSpy }), []);
+    assert.equal(legitWin.calls.stat, 1, "a drive-root candidate is probed");
   });
 
   it("R4-m2: an empty archive must not carry leading bytes; a bare empty central directory is fine", () => {
@@ -3751,4 +3784,51 @@ describe("R4 path & archive hardening (security review R4-M1 / R4-m2)", () => {
     }
   });
 
+
+  it("R5-m1: isSafeExternalTarget() on win32 only accepts a drive-root spelling — root-relative, drive-relative, alternate-data-stream and single-slash NT-prefix spellings are refused without a single filesystem call; on POSIX a world-writable or non-root-owned root directory refuses an otherwise safe file", async () => {
+    const safe = _internals.isSafeExternalTarget;
+    const refused = [
+      BS + "foo" + BS + "fastfetch.exe",
+      "/foo/fastfetch.exe",
+      "C:foo" + BS + "fastfetch.exe",
+      "C:" + BS + "dir" + BS + "fastfetch.exe:stream",
+      BS + "??/UNC/evil/share/fastfetch.exe",
+    ];
+    for (const p of refused) {
+      const { fsSpy, calls } = spyFs();
+      assert.equal(await safe(p, "win32", fsSpy), false, JSON.stringify(p));
+      assert.deepEqual(calls, NO_TOUCH, JSON.stringify(p));
+    }
+    // 对照：带盘符根的规范写法在 win32 下走到 lstat 就被接受（目录 ACL 不看 mode 位）
+    const probed = [];
+    const okFs = {
+      realpath: async (p) => p,
+      lstat: async (p) => { probed.push(p); return { isFile: () => true, isSymbolicLink: () => false }; },
+    };
+    const driveRoot = "C:" + BS + "Users" + BS + "bob" + BS + "fastfetch.exe";
+    assert.equal(await safe(driveRoot, "win32", okFs), true);
+    assert.deepEqual(probed, [driveRoot]);
+
+    if (process.platform === "win32") return;
+    const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-r5root-"));
+    try {
+      const bin = path.join(home, "fastfetch");
+      await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
+      await fsp.chmod(bin, 0o755);
+      // 只替换对根目录的 lstat：文件与中间目录仍用真实文件系统
+      const withRoot = (rootStat) => new Proxy(fsp, {
+        get(target, key) {
+          if (key === "lstat") return async (p, ...rest) => (p === "/" ? rootStat : target.lstat(p, ...rest));
+          const value = target[key];
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      const dir = (mode, uid) => ({ isDirectory: () => true, isSymbolicLink: () => false, mode, uid });
+      assert.equal(await safe(bin, "darwin", withRoot(dir(0o40755, 0))), true, "control: root 0755 owned by root");
+      assert.equal(await safe(bin, "darwin", withRoot(dir(0o40777, 0))), false, "world-writable root");
+      assert.equal(await safe(bin, "darwin", withRoot(dir(0o40755, process.getuid() + 1))), false, "root not owned by root");
+    } finally {
+      await fsp.rm(home, { recursive: true, force: true });
+    }
+  });
 });
