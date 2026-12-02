@@ -310,8 +310,8 @@ test('rule 22: hidden→visible fires the 0ms and 300ms slots once each, stagger
   const h = harness(); h.setPanes(['a', 'b'], { toolbar: true }); h.inject(); h.boot();
   assert.equal(h.vis().filter(fn => fn === h.window.visTest.listener()).length, 1, '补拍登记表整代只挂一个 visibilitychange 监听（多实例共享）');
   assert.equal(h.window.visTest.instances().length, 2, 'harness sanity: 两个实例');
-  assert.equal(h.window.visTest.registrySize(), 4, '登记表只有四个模块级单槽（多实例共享）');
-  assert.deepEqual([...h.window.visTest.slots()].sort((a, b) => a - b), [0, 50, 150, 300], '0ms track 重启、50ms 桥心跳、150ms 补扫、300ms stats-wake');
+  assert.equal(h.window.visTest.registrySize(), 5, '登记表只有五个模块级回调（多实例共享）');
+  assert.deepEqual([...h.window.visTest.slots()].sort((a, b) => a - b), [0, 50, 150, 150, 300], '0ms track 重启、50ms 桥心跳、150ms 补扫与像素伙伴、300ms stats-wake');
   h.runFrame();
   assert.equal(h.frames.size, 2, 'harness sanity: 两个实例各一条 track 循环');
   h.setHidden(true);
@@ -321,14 +321,14 @@ test('rule 22: hidden→visible fires the 0ms and 300ms slots once each, stagger
   assert.equal(h.timeouts(0).length, 1, '0ms 槽登记一个定时器（不是每实例一个）');
   assert.equal(h.timeouts(300).length, 1, '300ms 槽登记一个定时器');
   assert.equal(h.timeouts(50).length, 1, '50ms 槽登记一个定时器');
-  assert.equal(h.timeouts(150).length, 1, '150ms 槽登记一个定时器');
+  assert.equal(h.timeouts(150).length, 2, '150ms 时隙为补扫和像素伙伴各登记一个定时器');
   assert.equal(h.frames.size, 0, '0ms 槽未到点：track 未重启');
   assert.equal(wakes(h).length, 0, '300ms 槽未到点：未发 stats-wake');
   assert.equal(h.runTimeouts(0), 1);
   assert.equal(h.frames.size, 2, '0ms 槽：每个实例的 track 循环重启恰一次');
   assert.equal(wakes(h).length, 0, '0ms 槽不发 stats-wake');
   assert.equal(h.runTimeouts(50), 1, '50ms 槽：恰一次');
-  assert.equal(h.runTimeouts(150), 1, '150ms 槽：恰一次');
+  assert.equal(h.runTimeouts(150), 2, '150ms 时隙：两个模块各执行一次');
   assert.equal(h.runTimeouts(300), 1);
   assert.equal(wakes(h).length, 1, '300ms 槽：stats-wake 恰一次（两实例共享单槽）');
   assert.match(String(wakes(h)[0].requestId), /^zusage-\d+-\d+$/, 'stats-wake 带请求身份');
@@ -351,7 +351,7 @@ test('rule 21/22: zuVisibilityCleanup leaves no listener, slot timer or registry
   // 补拍未到点又转隐藏：两个槽作废
   h.setHidden(true); h.runFrame();
   h.setHidden(false);
-  assert.equal(slotTimers(h), 4, '四个时隙各排一个补拍定时器');
+  assert.equal(slotTimers(h), 5, '四个时隙共排五个模块级补拍定时器');
   h.setHidden(true);
   h.runTimeouts(0); h.runTimeouts(300);
   assert.equal(h.frames.size, 0, '又转隐藏后 0ms 槽不重启 track');
@@ -360,7 +360,7 @@ test('rule 21/22: zuVisibilityCleanup leaves no listener, slot timer or registry
   let fired = 0;
   const probe = () => { fired++; };
   h.window.visTest.resume(probe, 0); h.window.visTest.resume(probe, 0); h.window.visTest.resume(probe, 300);
-  assert.equal(h.window.visTest.registrySize(), 5, '同一函数登记三次只占一项（四个模块级单槽 + probe）');
+  assert.equal(h.window.visTest.registrySize(), 6, '同一函数登记三次只占一项（五个模块级回调 + probe）');
   h.setHidden(false);
   const regListener = h.window.visTest.listener();
   assert.equal(h.vis().filter(fn => fn === regListener).length, 1, 'harness sanity: 登记表的监听在位');
@@ -444,8 +444,8 @@ test('rule 21/22 + resource center (on by default): the observation rAF chain an
   assert.equal(h.frames.size, 3, 'harness sanity: 两条 track 循环 + 观测链恰一帧（模块级单链，不随实例数增长）');
   assert.equal(h.timeouts(5000).length, 1, 'harness sanity: 5s 采集拍链已建立');
   const regListener = h.window.visTest.listener();
-  assert.equal(h.window.visTest.registrySize(), 4, '观测链不占补拍登记表（仍只有四个模块级单槽）');
-  assert.deepEqual([...h.window.visTest.slots()].sort((a, b) => a - b), [0, 50, 150, 300]);
+  assert.equal(h.window.visTest.registrySize(), 5, '观测链不占补拍登记表（仍只有五个模块级回调）');
+  assert.deepEqual([...h.window.visTest.slots()].sort((a, b) => a - b), [0, 50, 150, 150, 300]);
   /* 只数 F-01 门控与 v361/观测器的监听：smooth-caret 等其它分片各有自己的 visibilitychange，
    * 不属本组规则范畴；用它们的存在与否判断门控泄漏会误报。 */
   assert.equal(h.vis().length, 4, '补拍登记表 1 + 每实例 v361 重置卡 2 + 观测器自己的 visibilitychange 监听 1');

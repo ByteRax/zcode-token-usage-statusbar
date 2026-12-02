@@ -408,8 +408,10 @@
      * → v535 统计详情中心与历史分析（Issue #574 P3 / P4，specs/usage-detail-center.md、usage-detail-query.md、usage-detail-history.md、usage-detail-export-density.md）：四卡标题行「详情」入口（远端 pane 禁用态、移动端不渲染）打开文档级单例弹框 .zu-ud-dlg（七页签：总览 / 请求 / 模型 / 会话 / 项目 / 趋势 / 费用，按真实支持能力启用；六态只按后端 status 分；会话令牌 seq 拒旧、每窗至多 2 条活动查询、关闭零查询；旧主进程显需完全重启、远端会话显不支持），数据经冷文件 inject-main.cjs 的 usage-detail 薄分支（键白名单、view 与后缀相等、远端拒、载荷 4KB 按字节、并发 2、20s kill、回执 4MB；含冷文件改动需完全重启一次）转发到 zusage.py usage-detail 一次性只读子进程（九视图、半开区间、keyset 钉窗游标、每页 SQL 条数固定、参数化 SQL）；总览「计算分布」按需取 TTFT / 耗时 / 速度的 nearest-rank P50 / P95（门控 5 / 20），费用页签三档牌价覆盖与每轮平均费，页脚 CSV / JSON 导出（5000 行上限、公式注入防御、费用关剥费用列、零新 IPC）；唯一的显示密度设置 zusage3.density（紧凑 / 标准 / 详细，缺省标准，只改拼哪些行与明细切片数，详细档「趋势 · 分布」直跳链接、卡内零查询）；同批收口：今日卡最窄档注记行间距收紧消除新增内滚、耗时行英文标签改缩写（Avg TTFT / Total req. time）。契约测试 overlay-usage-detail-{core,dialog,export}、usage-detail-e2e、inject-usage-detail、overlay-stat-detail-entry、overlay-stat-density
      * → v536 账号管家首入（默认关闭，specs/account-hub.md）：顶栏账号胶囊 + 轻面板三视图（列表 / 详情 / 查询凭据）与 ⚙ 设置面板数据与统计分组下的「账号管家」分区——把每个登录过的 ZCode 账号存成本地快照、确认退出后一键切换并重启、各账号套餐额度一屏对比；主进程新增 account-core / account-quota 两个冷模块（快照事务带待决记录与启动期对账、Windows 数据目录只设一次可继承 ACL、加载期零文件读取），额度归一化与 quota-client 同口径；渲染端文案全部双语、上游字段转义，默认关闭零节点、零定时器、零请求；显示名昵称优先（手机号登录的邮箱不当显示名），订阅价格按元显示实付价与续费价。
      * → v537 子代理 store 通知仍逐条 ingest 并同步更新槽位速率；只将重复的 pane 展示投影合并到每实例一条 rAF，主会话推送仍同步且会消费待刷帧，dispose / bridge detach 取消旧帧（specs/perf-lag-reduction.md 规则 33）
+     * → v538 像素伙伴新增 GLM 小智、代码星光及五宠预设；右键直达设置，标题右侧提供互动指南。状态按钮出现时分区落地，跨边缘巡逻自动跳跃，保留拖拽抛掷和叠塔。
+     * → v539 像素伙伴随任务阶段切换姿态，长时间思考和执行任务时走动或跳跃；排队消息出现时按队列与状态按钮分区落地。
      */
-    var VERSION = "v537";
+    var VERSION = "v539";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1348,6 +1350,7 @@
        * 长供应商名/协议/域名 overflow-wrap 不横向溢出；对话框直挂 body，类不落 .zu-settings 作用域。 */
       ".zu-settings .zu-ec-body{display:grid;gap:14px;min-width:0;margin-top:2px;padding:12px 14px}" +
       ".zu-settings .zu-ec-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px;min-width:0}" +
+      ".zu-settings .zu-mascot-heading{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 8px}.zu-settings .zu-mascot-heading .cap{margin:0}.zu-settings .zu-mascot-heading .zu-mascot-guide{margin-left:auto;max-width:100%}" +
       ".zu-settings .zu-mascot-roster-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;margin-bottom:10px;padding:12px 12px 0}" +
       ".zu-settings .zu-mascot-card{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:10px 8px;border-radius:var(--zu-ui-r-lg,var(--radius-lg,0.5rem));border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));cursor:pointer;font:inherit}" +
       ".zu-settings .zu-mascot-card[aria-pressed=\"true\"]{border-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
@@ -1355,7 +1358,7 @@
       ".zu-settings .zu-mascot-dot{width:8px;height:8px;border-radius:3px;flex:0 0 auto}" +
       ".zu-settings .zu-mascot-pill{padding:2px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999))}" +
       ".zu-settings .zu-mascot-card[aria-pressed=\"true\"] .zu-mascot-pill{border-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b))}" +
-      ".zu-settings .zu-mascot-presets{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:10px;padding:0 12px}" +
+      ".zu-settings .zu-mascot-presets{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;margin-bottom:10px;padding:0 12px}" +
       ".zu-settings .zu-mascot-preset-btn{padding:6px 8px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer;white-space:nowrap}" +
       ".zu-settings .zu-mascot-preset-btn[aria-pressed=\"true\"]{border-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636));font-weight:600}" +
       ".zu-settings .zu-mascot-preview-stage{position:relative;height:96px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-lg,var(--radius-lg,0.5rem));background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b));overflow:hidden;margin:0 12px 10px}" +
@@ -2705,9 +2708,11 @@
       settingRow('<input type="checkbox" class="zu-cmdk-widen">', L("命令中心加宽", "Wider command center"), L("把宿主 ⌘K 搜索弹框（命令中心、任务搜索等）放宽到窗口宽度的 80%、高度的 80%；小窗口保持原生尺寸。关闭后恢复原生尺寸。默认开启。", "Widens the host ⌘K search dialogs (command center, task search, …) to 80% of the window width and height; small windows keep the native size. Turning it off restores the native size. On by default.")) +
       '</div></section>' +
       (typeof zuRotatorSectionHtml === "function" ? zuRotatorSectionHtml(secOpen("rotator") === "") : "") +
-      '<section class="zu-settings-section" data-sec="mascot"' + secOpen("mascot") + '><div class="cap">' + L("像素伙伴", "Pixel mascot") + '</div>' +
+      '<section class="zu-settings-section" data-sec="mascot"' + secOpen("mascot") + '><div class="zu-mascot-heading"><div class="cap">' + L("像素伙伴", "Pixel mascot") + '</div>' +
+      '<button type="button" class="zu-mascot-guide zu-mascot-preset-btn">' + L("怎么和宠物互动？ ↗", "How to interact with pets ↗") + '</button></div>' +
       '<div class="zu-settings-card">' +
       '<div class="zu-mascot-roster-grid">' +
+      '<button type="button" class="zu-mascot-card" data-roster="g" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="g"></span>' + L("GLM 小智", "GLM Xiaozhi") + '</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
       '<button type="button" class="zu-mascot-card" data-roster="c" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="c"></span>Claude 蟹</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
       '<button type="button" class="zu-mascot-card" data-roster="k" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="k"></span>Gemini 猫</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
       '<button type="button" class="zu-mascot-card" data-roster="d" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="d"></span>GPT 白龙</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
@@ -2718,13 +2723,14 @@
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="duo" aria-pressed="false">' + L("双宠经典", "Duo") + '</button>' +
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="quad" aria-pressed="false">' + L("四宠同台", "4 Pets") + '</button>' +
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="quad_crabs" aria-pressed="false">' + L("四宠+三蟹", "4 Pets + 3 Crabs") + '</button>' +
+      '<button type="button" class="zu-mascot-preset-btn" data-mpreset="five_crabs" aria-pressed="false">' + L("五宠+三蟹", "5 Pets + 3 Crabs") + '</button>' +
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="off" aria-pressed="true">' + L("全员休息", "All Off") + '</button>' +
       '</div>' +
       settingRow('<input type="checkbox" class="zu-mascot-habitat-enable">', L("显示昼夜像素摆件", "Show day/night habitat prop"), L("在输入卡片顶缘最右侧随时间展示 11 款昼夜像素摆件（台灯、灯笼、烛火、篝火、水晶、星光罐、仙人掌、沙漏、热咖啡、书堆、黑胶唱片），单击摆件可切换款式。默认开启。", "Displays 11 time-of-day pixel habitat props on the right edge (lamp, lantern, candle, campfire, crystal, star jar, cactus, hourglass, coffee, books, vinyl). Click the prop to cycle styles. On by default.")) +
       '</div>' +
       '<div class="zu-settings-card">' +
       '<div class="zu-layout-head"><strong>' + L("全状态实时预览", "Live state preview") + '</strong></div>' +
-      '<div class="pnote">' + L("点击下方按钮预览当前宠物配置的所有状态动画，也可在预览框中轻戳左右、快速 4 连击挠痒痒（6 连击会生气）、拖拽叠成 5 层高塔（≥3 层触发小紫猫彩虹极光），或输入 /plan /goal /learn /compact /team 触发专属道具。", "Click any state below to preview, or poke left/right, 4-click tickle (6-click angry), drag to stack up to 5 tiers (3+ triggers Cat chroma aura), or type /plan /goal /learn /compact /team.") + '</div>' +
+      '<div class="pnote">' + L("点击下方按钮预览当前宠物配置的所有状态动画，也可在预览框中轻戳左右、快速 4 连击挠痒痒（6 连击会生气）、拖拽叠成 5 层高塔（≥3 层触发 Gemini 猫专属彩虹极光；快速 4 连击 GLM 小智触发专属代码星光）。专属按钮只展示对应宠物的效果；白龙喷火为白龙的随机彩蛋。输入 /plan /goal /learn /compact /team 可触发道具。", "Click any state below to preview, or poke left/right, 4-click tickle (6-click angry), drag to stack up to 5 tiers (3+ triggers Gemini Cat’s exclusive aura; 4-click GLM Xiaozhi for its exclusive code sparkles). Exclusive buttons show effects for the named pet; Dragon flame is a random Dragon easter egg. Type /plan /goal /learn /compact /team for props.") + '</div>' +
       '<div class="zu-mascot-preview-stage" aria-label="' + L("像素伙伴预览舞台", "Pixel mascot preview stage") + '"></div>' +
       '<div class="zu-mascot-pose-grid">' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="idle" aria-pressed="true">' + L("待机呼吸", "Idle") + '</button>' +
@@ -2739,8 +2745,9 @@
       '<button type="button" class="zu-mascot-pose-btn" data-pose="music" aria-pressed="false">' + L("戴耳机听歌", "Music") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="conducting" aria-pressed="false">' + L("挥指挥棒", "Conducting") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="happy" aria-pressed="false">' + L("撒花庆祝", "Happy") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="chroma" aria-pressed="false">' + L("小紫猫彩虹极光", "Cat chroma aura") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="dragonFlame" aria-pressed="false">' + L("白龙喷火", "Dragon flame") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="glmCode" aria-pressed="false">' + L("代码星光（GLM 小智专属）", "Code sparkles (GLM Xiaozhi only)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="chroma" aria-pressed="false">' + L("彩虹极光（Gemini 猫专属）", "Chroma aura (Gemini Cat only)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="dragonFlame" aria-pressed="false">' + L("喷火（GPT 白龙专属）", "Flame (GPT White Dragon only)") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="chaseDot" aria-pressed="false">' + L("追激光红点", "Chase laser dot") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="angry" aria-pressed="false">' + L("连续戳生气", "Angry") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="slashPlan" aria-pressed="false">' + L("蓝图 (/plan)", "Blueprint (/plan)") + '</button>' +

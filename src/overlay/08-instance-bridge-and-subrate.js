@@ -809,7 +809,7 @@
          isFinite(lastView.session.avg_tps) && lastView.session.avg_tps > 0) ? lastView.session.avg_tps : 0) : null;
       if (typeof zuMascotNotify === "function" && typeof wantedEl !== "undefined" && wantedEl) {
         try {
-          zuMascotNotify(wantedEl, !!(stats && !stats.complete), !!(stats && stats.phase === "error"));
+          zuMascotNotify(wantedEl, zuMascotTaskPose(stats));
         } catch (e) { }
       }
       liveStatsCur = stats;

@@ -691,6 +691,8 @@ test('rule 23: switching the answer_rate_line off withdraws the observer and the
 
 /* ---------- 规则 25：桥心跳自适应（beats=未绑定实例每拍一次的 store 注册表探测） ---------- */
 
+const heartbeatTimeouts = (h, ms) => h.timeouts(ms).filter(t => t.fn.name === "hbTick");
+
 function idleHeartbeat(h) {
   h.buildPane('a');
   h.inject();
@@ -702,7 +704,7 @@ function idleHeartbeat(h) {
 test('rule 25: active period beats at 100ms, three idle seconds back off to 1000ms', () => {
   const h = harness({ timeline: true, bridge: true });
   idleHeartbeat(h);
-  assert.equal(h.timeouts(100).length, 1, 'the heartbeat is a pending 100ms timeout, not an interval');
+  assert.equal(heartbeatTimeouts(h, 100).length, 1, 'the heartbeat is a pending 100ms timeout, not an interval');
   assert.equal([...h.timers.values()].filter(t => t.interval && t.ms === 100).length, 0);
   h.advance(1000);
   assert.equal(h.beats, 10, '100ms cadence while the bridge is active');
@@ -710,7 +712,7 @@ test('rule 25: active period beats at 100ms, three idle seconds back off to 1000
   assert.equal(h.beats, 30, 'still fast until the 3s idle window completes');
   h.advance(3000);
   assert.equal(h.beats, 33, 'idle: one beat per second');
-  assert.equal(h.timeouts(1000).length, 1, 'the pending beat is now the slow 1000ms one');
+  assert.equal(heartbeatTimeouts(h, 1000).length, 1, 'the pending beat is now the slow 1000ms one');
   h.window.__zusageDispose();
   assert.equal(h.timers.size, 0);
 });
@@ -719,11 +721,11 @@ test('rule 25: a new event wakes the backed-off heartbeat within 100ms and resto
   const h = harness({ timeline: true, bridge: true });
   idleHeartbeat(h);
   h.advance(7000);
-  assert.equal(h.timeouts(1000).length, 1, 'backed off');
+  assert.equal(heartbeatTimeouts(h, 1000).length, 1, 'backed off');
   const before = h.beats;
   h.window.__zusageUpdate(FRAME());   // 新快照帧
-  assert.equal(h.timeouts(100).length, 1, 'a 100ms beat is armed immediately');
-  assert.equal(h.timeouts(1000).length, 0, 'the slow beat is superseded');
+  assert.equal(heartbeatTimeouts(h, 100).length, 1, 'a 100ms beat is armed immediately');
+  assert.equal(heartbeatTimeouts(h, 1000).length, 0, 'the slow beat is superseded');
   h.advance(100);
   assert.equal(h.beats - before, 1, 'the beat runs within 100ms');
   const fast = h.beats;
@@ -739,11 +741,11 @@ test('rule 25: hidden pauses the chain with zero beats; the 50ms resume slot bea
   h.document.hidden = true;
   h.advance(1000);
   const paused = h.beats;
-  assert.equal(h.timeouts(100).length + h.timeouts(1000).length, 0, 'no heartbeat timer armed while hidden');
+  assert.equal(heartbeatTimeouts(h, 100).length + heartbeatTimeouts(h, 1000).length, 0, 'no heartbeat timer armed while hidden');
   h.advance(60000);
   assert.equal(h.beats, paused, 'zero beats during 60s hidden');
   h.window.__zusageUpdate(FRAME());   // 暂停期来事件：保持暂停（规则 21），只为恢复预备快档
-  assert.equal(h.timeouts(100).length + h.timeouts(1000).length, 0);
+  assert.equal(heartbeatTimeouts(h, 100).length + heartbeatTimeouts(h, 1000).length, 0);
   h.document.hidden = false;
   const slot50 = h.slot(50);
   assert.ok(slot50, '50ms slot registered through onVisibilityResume');
@@ -765,17 +767,17 @@ test('rule 25: an open tooltip keeps the heartbeat at 100ms', () => {
   h.coordinator();
   h.beats = 0;
   h.advance(7000);
-  assert.equal(h.timeouts(1000).length, 1, 'idle -> slow gear');
+  assert.equal(heartbeatTimeouts(h, 1000).length, 1, 'idle -> slow gear');
   const enter = line.listeners.get('mouseenter');
   assert.ok(enter && enter.length, 'rate line bound by the boot scan');
   enter[0].call(line);
-  assert.equal(h.timeouts(100).length, 1, 'tooltip open -> fast beat armed');
+  assert.equal(heartbeatTimeouts(h, 100).length, 1, 'tooltip open -> fast beat armed');
   const opened = h.beats;
   h.advance(3000);
   assert.equal(h.beats - opened, 30, '100ms cadence while the tooltip stays open');
   for (const fn of line.listeners.get('mouseleave')) fn.call(line);
   h.advance(6000);
-  assert.equal(h.timeouts(1000).length, 1, 'closed again -> back off after the idle window');
+  assert.equal(heartbeatTimeouts(h, 1000).length, 1, 'closed again -> back off after the idle window');
   h.window.__zusageDispose();
 });
 
@@ -784,8 +786,8 @@ test('rule 25: dispose and reinjection leave no heartbeat timer behind', () => {
   h.buildPane('a');
   h.inject();
   h.coordinator();
-  assert.equal(h.timeouts(100).length, 1);
-  const old = h.timeouts(100)[0].fn;
+  assert.equal(heartbeatTimeouts(h, 100).length, 1);
+  const old = heartbeatTimeouts(h, 100)[0].fn;
   h.window.__zusageDispose();
   assert.equal(h.timers.size, 0, 'dispose clears the chain timer');
   const beats = h.beats;
@@ -793,8 +795,8 @@ test('rule 25: dispose and reinjection leave no heartbeat timer behind', () => {
   assert.equal(h.beats, beats, 'no beat after dispose');
   h.inject();
   h.coordinator();
-  assert.equal(h.timeouts(100).length, 1, 'the new generation arms its own chain');
-  assert.notEqual(h.timeouts(100)[0].fn, old, 'a fresh chain, not the disposed one');
+  assert.equal(heartbeatTimeouts(h, 100).length, 1, 'the new generation arms its own chain');
+  assert.notEqual(heartbeatTimeouts(h, 100)[0].fn, old, 'a fresh chain, not the disposed one');
   h.window.__zusageDispose();
   assert.equal(h.timers.size, 0);
 });
@@ -811,11 +813,11 @@ test('rule 25: an open bar tooltip keeps the heartbeat at 100ms past the idle wi
   const focusin = main.listeners.get('focusin');
   assert.ok(focusin && focusin.length, 'focusin handler bound on the bar');
   h.advance(7000);
-  assert.equal(h.timeouts(1000).length, 1, 'idle -> slow gear');
+  assert.equal(heartbeatTimeouts(h, 1000).length, 1, 'idle -> slow gear');
   /* focusin on a cell runs the real showTipFor path (tip opens); the mini DOM cannot render the tooltip body */
   try { focusin[0].call(main, { target: cell }); } catch (e) { }
   assert.notEqual(cell.getAttribute('aria-describedby'), null, 'showTipFor ran: the tooltip is open');
-  assert.equal(h.timeouts(100).length, 1, 'tooltip open -> fast beat armed');
+  assert.equal(heartbeatTimeouts(h, 100).length, 1, 'tooltip open -> fast beat armed');
   const opened = h.beats;
   h.advance(6000);   // well past the 3s activity window counted from the open event
   assert.equal(h.beats - opened, 60, 'still one beat per 100ms while the bar tooltip stays open');
@@ -828,7 +830,7 @@ test('rule 25: an open bar tooltip keeps the heartbeat at 100ms past the idle wi
 test('rule 25: a hide shorter than one slow beat, resumed by the 50ms slot, never forks the heartbeat chain', () => {
   /* zuBridgeWake 直接 hbTick，而 hbTick 首行只清 hbArmed 不清在途定时器：慢档（1000ms 在途拍）下隐藏不足一拍
    * 即恢复，旧慢拍仍在途，两条链并行——10 秒拍数约翻倍（审查复现 38→70），连做 3 次得 4 条链。 */
-  const inFlight = h => h.timeouts(100).length + h.timeouts(1000).length;
+  const inFlight = h => heartbeatTimeouts(h, 100).length + heartbeatTimeouts(h, 1000).length;
   const tenSeconds = h => { const b = h.beats; h.advance(10000); return h.beats - b; };
   /* 对照：隐藏满一个慢拍（链已暂停）再由 50ms 槽恢复，此后 10 秒的单链拍数。 */
   const ref = harness({ timeline: true, vis: true, bridge: true });
@@ -843,7 +845,7 @@ test('rule 25: a hide shorter than one slow beat, resumed by the 50ms slot, neve
   const h = harness({ timeline: true, vis: true, bridge: true });
   idleHeartbeat(h);
   h.advance(7000);
-  assert.equal(h.timeouts(1000).length, 1, 'idle: the pending beat is the slow 1000ms one');
+  assert.equal(heartbeatTimeouts(h, 1000).length, 1, 'idle: the pending beat is the slow 1000ms one');
   for (let cycle = 1; cycle <= 3; cycle++) {
     h.document.hidden = true;
     h.advance(400);   // shorter than the in-flight slow beat: its timer is still armed when the page is shown again
@@ -852,7 +854,7 @@ test('rule 25: a hide shorter than one slow beat, resumed by the 50ms slot, neve
     assert.equal(inFlight(h), 1, 'cycle ' + cycle + ': exactly one heartbeat timer in flight right after the resume slot');
     if (cycle < 3) {
       h.advance(5000);   // back to idle: slow gear again, still a single chain
-      assert.equal(h.timeouts(1000).length, 1, 'cycle ' + cycle + ': slow gear again');
+      assert.equal(heartbeatTimeouts(h, 1000).length, 1, 'cycle ' + cycle + ': slow gear again');
       assert.equal(inFlight(h), 1, 'cycle ' + cycle + ': still one chain once idle');
     }
   }
@@ -872,7 +874,7 @@ test('rule 25: a generation booted while hidden is woken by the 50ms slot as soo
   h.coordinator();
   const inst = instancesOf(h)[0];
   assert.ok(inst, 'harness sanity: the instance was spawned while hidden');
-  assert.equal(h.timeouts(100).length + h.timeouts(1000).length, 0, 'hidden boot: no heartbeat timer armed');
+  assert.equal(heartbeatTimeouts(h, 100).length + heartbeatTimeouts(h, 1000).length, 0, 'hidden boot: no heartbeat timer armed');
   assert.equal(typeof inst.__zuBridgeWake, 'function', 'the 50ms slot entry hook is registered without any visible beat');
   assert.equal(typeof inst.__zuBridgeTouch, 'function', 'the tooltip-open hook likewise');
   h.beats = 0;
@@ -883,7 +885,7 @@ test('rule 25: a generation booted while hidden is woken by the 50ms slot as soo
   assert.equal(h.beats, 1, 'the resume slot beats immediately');
   h.advance(100);
   assert.ok(h.beats >= 2, 'the chain is running again: ' + h.beats + ' beats within 100ms of becoming visible');
-  assert.equal(h.timeouts(100).length, 1, 'one fast beat armed');
+  assert.equal(heartbeatTimeouts(h, 100).length, 1, 'one fast beat armed');
   h.window.__zusageDispose();
   assert.equal(h.timers.size, 0);
 });

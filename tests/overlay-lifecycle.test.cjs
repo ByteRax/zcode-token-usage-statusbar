@@ -69,7 +69,7 @@ function harness(ls = { getItem: () => null, setItem() {} }) {
     requestAnimationFrame: fn => { frames.set(++id, fn); return id; }, cancelAnimationFrame: n => frames.delete(n),
     MutationObserver: class { constructor(fn) { this.fn = fn; this.connected = false; observers.push(this); } observe() { this.connected = true; } disconnect() { this.connected = false; } },
   });
-  const executable = source.replace(/\}\)\(\);\s*$/, 'window.lifecycleTest = { instances: function() { return instances; }, setBarTheme: function(t) { setBarTheme(t); } };})();');
+  const executable = source.replace(/\}\)\(\);\s*$/, 'window.lifecycleTest = { mascot: function() { return state; }, instances: function() { return instances; }, setBarTheme: function(t) { setBarTheme(t); } };})();');
   function inject() { window.__zusageOverlay = false; vm.runInContext(executable, sandbox); }
   function tick() { for (const t of [...timers.values()]) if (t.interval && t.ms === 600) t.fn(); }
   function boot() { for (const [n, t] of [...timers]) if (!t.interval && t.ms === 0) { timers.delete(n); t.fn(); } }
@@ -391,10 +391,26 @@ test('reinjection and repeated cleanup leave one live generation', () => {
   // v512 任务侧栏「后台运行中」标识加一条进程级 setTimeout 自续约对账拍（1200ms，隐藏窗口只续约不干活，
   // specs/task-background-running-badge.md）——不加 interval，上面的区间定时器清单不变。
   assert.deepEqual([...h.timers.values()].filter(t => t.interval).map(t => t.ms).sort(), [500, 500, 600, 600]);
-  assert.equal(h.timers.size, 6);
+  assert.equal(h.timers.size, 7); // 小智默认开启，多一条动画计时链
   h.window.__zusageDispose(); cleanup();
   assert.equal(h.timers.size, 0); assert.equal(h.frames.size, 0);
   assert.deepEqual(Array.from(h.window.__zusageWantSids), []); assert.equal(h.window.__zusageWantSid, '');
+});
+
+test('mascot default and saved roster survive injection', () => {
+  for (const [seed, enabled, glm, mode] of [
+    [{}, 1, 1, 'custom'],
+    [{ 'zusage3.mascotMode': 'off', 'zusage3.mascotEnabled': '0' }, 0, 0, 'off'],
+    [{ 'zusage3.mascotRoster': JSON.stringify({ c: 1 }) }, 1, 0, 'off'],
+    [{ 'zusage3.mascotMode': 'five_crabs' }, 1, 1, 'five_crabs'],
+  ]) {
+    const h = harness(seededLs(seed)); h.inject();
+    const s = h.window.lifecycleTest.mascot();
+    assert.equal(s.mascotEnabled, enabled);
+    assert.equal(s.mascotRoster.g || 0, glm);
+    assert.equal(s.mascotMode, mode);
+    h.window.__zusageDispose();
+  }
 });
 
 test('node scope changes with the same sid are reflected by the live instance immediately', () => {

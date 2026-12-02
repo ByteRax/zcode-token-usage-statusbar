@@ -103,7 +103,7 @@ Click a preview to open it full size. Live captures show the Chinese UI. Preview
 | **Custom project icons** | Set an Emoji or a built-in Lucide icon for local projects (hundreds of curated picks, Chinese/English search, one-click reset): shown consistently in the sidebar, the project editor, the Composer project menu and project management; right-click / "⋯" menu entry, master switch in ⚙ → General (saved settings are kept). First activation needs a full quit & restart of ZCode | ⚙ → General<br>Context-menu entry |
 | **Wider search dialogs** | Expands search dialogs such as the command center so long titles and paths are easy to read | <a href="docs/promo/features/en/search.webp"><img src="docs/promo/features/en/search.webp" width="224" alt="Wider search dialogs"></a><br><sub>Demo</sub> |
 | **Status phrase rotation** | Off by default; rotates customizable phrases (a built-in default pack and schedule presets) while thinking or generating, with working-time counter and estimated t/s speed | <a href="docs/promo/features/live/rotator.webp"><img src="docs/promo/features/live/rotator.webp" width="224" alt="Status phrase rotation"></a> |
-| **Pixel Mascot** | Interactive pixel pets atop the composer card with **Duo / 4 Pets / 4 Pets + 3 Crabs / All Off (default)** modes (Claude Crab, Gemini Cat, GPT White Dragon, DeepSeek Blue Whale, Mini Crab); Claude Crab & Mini Crabs feature **19 dual-layer sprite animations** inspired by [agy-claude-style](https://github.com/0DNANCY/agy-claude-style), supporting poking, 4-click tickling, 60s sleep, idle easter eggs, full-height drag physics, and polite popup clearance | ⚙ → Pixel mascot |
+| **Pixel Mascot** | Interactive pixel pets atop the composer card with **Duo / 4 Pets / 4 Pets + 3 Crabs / 5 Pets + 3 Crabs / All Off (new users start with GLM Xiaozhi)** modes (GLM Xiaozhi, Claude Crab, Gemini Cat, GPT White Dragon, DeepSeek Blue Whale, Mini Crab); Claude Crab & Mini Crabs feature **19 dual-layer sprite animations** inspired by [agy-claude-style](https://github.com/0DNANCY/agy-claude-style), supporting poking, 4-click tickling, 60s sleep, idle easter eggs, full-height drag physics, and polite popup clearance | ⚙ → Pixel mascot |
 | **SSH / WSL remote sessions** | Queries and displays usage independently for remote SSH or WSL sessions (requires deploying the query script on the remote; see [remote guide](docs/user-guide.md#远程会话) (Chinese)) | <a href="docs/promo/features/en/ssh.webp"><img src="docs/promo/features/en/ssh.webp" width="224" alt="SSH / WSL remote sessions"></a><br><sub>Demo</sub> |
 | **Mobile remote control page** | Reuses the desktop status bar, tooltips and settings on the mobile remote control page via userscript, for local and WSL/SSH sessions (see [mobile remote control page guide](docs/user-guide.md#移动端远程控制页面) (Chinese)) | <a href="docs/promo/features/live/web-remote.webp"><img src="docs/promo/features/live/web-remote.webp" width="224" alt="Mobile remote control page"></a><br><sub>Desktop settings entry</sub> |
 | **Subagent & workflow details** | Tracks background subagents and dynamic workflow cards separately; expands to show per-task model, status, speed and cost, plus inline t/s badges on Agent rows | <a href="docs/promo/features/en/subagents.webp"><img src="docs/promo/features/en/subagents.webp" width="224" alt="Subagent & workflow details"></a><br><sub>Demo</sub> |
@@ -114,22 +114,21 @@ Click the **⚙ gear icon** on the bar to switch [Default / Pill / Compact style
 
 ### How do I interact with the pets?
 
-Choose your companions in **⚙ → Pixel mascot**. Pets are off by default; saved choices are preserved. Pets appear above the composer, and you can also try their actions in the live preview in settings.
+Choose your companions in **⚙ → Pixel mascot**. New users start with GLM Xiaozhi; saved choices are preserved. Pets appear above the composer, and you can also try their actions in the live preview in settings.
 
 | Interaction | How to trigger it | Pet reaction |
 |---|---|---|
 | Poke | Click the left or right half of a pet. | The pet turns and reacts to that side. |
-| Tickle | Click the same pet 4 times within 450 ms. | The pet wiggles happily. **Gemini Cat only:** a rainbow aura appears for about 12 seconds. |
+| Tickle | Click the same pet 4 times within 450 ms. | The pet wiggles happily. **GLM Xiaozhi only:** code sparkles appear for about 12 seconds. **Gemini Cat only:** a rainbow aura appears for about 12 seconds. |
 | Make a pet angry | Click the same pet 6 times, with less than 3 seconds between clicks; avoid completing 4 clicks within 450 ms. | The pet briefly gets angry. A fast 4-click tickle resets the count first. |
 | Drag and stack | Hold and drag a pet; release it above another companion. | The pet dangles and bounces on landing. Stack up to 5 tiers; removing a lower pet makes those above fall down. |
 | Rainbow tower | Build a stack at least 3 pets high with Gemini Cat present. | **Gemini Cat only:** the cat displays a rainbow aura. |
 | Sleep and wake | Leave the conversation idle for about 60 seconds; click a pet, type, or start a new reply. | The pet naps, then wakes when activity resumes. |
-| Conversation companion | The AI is responding, finishes, or encounters an error. | Pets show thinking, working, happy, or worried states; they may also listen to music or conduct while working. |
+| Conversation companion | The AI is responding, finishes, or encounters an error. | Pets show thinking, working, happy, or worried states. During sustained thinking or tool execution, they occasionally walk or hop. |
 | Type a command | Type `/plan`, `/goal`, `/learn`, `/compact`, `/team`, `/swarm`, or `/usage` in the composer. | Pets briefly switch to blueprint, goal, light bulb, cleanup, flag, or music actions; appearances vary by character. |
 | Group surprises | Have at least two companions on stage and wait for a random idle event. | They may chase a laser dot together. **GPT White Dragon only:** the dragon may breathe fire while others react. Gemini Cat or the cowboy mini crab may jump toward a nearby companion. |
 | Change the prop | Enable the day/night prop and click it on the right side of the composer. | Cycle through the lamp, lantern, and other props. |
-| Preview actions | Click an action in the preview under ⚙ → Pixel mascot. | See the active pets' actions; You can also poke and drag pets in the preview. |
-
+| Preview actions | Click an action in the preview under ⚙ → Pixel mascot. | See the active pets' actions; exclusive effect buttons name the relevant pet. You can also poke and drag pets in the preview. |
 
 ## Resource & performance center
 
