@@ -46,13 +46,17 @@ def validate(path, digest):
                 seen.add(n.casefold());continue
             prefix=NAME+'/'
             if not n.startswith(prefix) or n[len(prefix):] not in ALLOWED or n.casefold() in seen or kind not in (0,stat.S_IFREG) or f.flag_bits&1 or f.compress_type not in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED):raise ValueError('Unsafe or unexpected skill entry')
-            seen.add(n.casefold());data=z.read(f)
+            seen.add(n.casefold())
+            # Bounded read: trust neither a lying central-directory size nor the local header
+            # (a ~5KB archive can claim 10B and decompress to megabytes); read at most the declared size + 1.
+            with z.open(f) as fp:data=fp.read(f.file_size+1)
             if len(data)!=f.file_size:raise ValueError('Size mismatch')
             result[n[len(prefix):]]=data
     if set(result)!=REQUIRED:raise ValueError('Missing skill entry')
     for data in result.values():data.decode('utf-8')
     if not result['SKILL.md'].startswith(b'---\nname: zcode-statusbar-install\n'):raise ValueError('Wrong skill name')
     meta=json.loads(result['references/release.json'])
+    if not isinstance(meta,dict):raise ValueError('Bad release metadata')
     if meta.get('schemaVersion')!=1 or meta.get('name')!=NAME or meta.get('repository')!=REPO or not re.fullmatch(r'\d+\.\d+\.\d+',str(meta.get('version',''))):raise ValueError('Bad release metadata')
     return result,meta
 
@@ -75,6 +79,7 @@ def install(path,digest,root,apply=False,update=False):
             installed={p.relative_to(dest).as_posix():p.read_bytes() for p in paths if p.is_file()}
             if installed==data:return {**result,'applied':True,'status':'already-current','path':str(dest)}
             old=json.loads(installed.get('references/release.json',b'{}'))
+            if not isinstance(old,dict):raise ValueError('Unmanaged existing skill; manual review required')
             if set(installed)!=REQUIRED or old.get('name')!=NAME or old.get('repository')!=REPO:raise ValueError('Unmanaged existing skill; manual review required')
             if not update:raise ValueError('Update requires explicit --update')
             def version(v):return tuple(map(int,v.split('.')))

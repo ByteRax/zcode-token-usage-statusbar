@@ -119,7 +119,7 @@ function makeService(opts) {
   const lib = pet.createPetLibrary({
     store: pet.createPetStore({ root: path.join(tmp, "pets") }),
     config: opts.config || stubConfig(),
-    fetchBounded: makeFetchBounded(opts.fetchMap || {}, state),
+    fetchBounded: opts.fetchBounded || makeFetchBounded(opts.fetchMap || {}, state),
     resolveHeadSha: opts.resolveHeadSha || (async () => HEAD_SHA),
     nativeImage: opts.nativeImage || null,
     dialog: opts.dialog || null,
@@ -128,7 +128,7 @@ function makeService(opts) {
     deliver: bus.deliver,
     broadcast: opts.broadcast !== undefined ? opts.broadcast : bus.broadcast,
     log: function () { },
-    now: () => nowMs,
+    now: opts.now || (() => nowMs),
   });
   return {
     tmp, bus, state, lib,
@@ -295,25 +295,48 @@ test("resolve rejects unknown index record; install rejects hash mismatch and id
   } finally { svc.cleanup(); }
 });
 
-test("install without replaceApproved replies exists and keeps token; approved flow replaces", async () => {
-  const svc = makeService({ fetchMap: okAcpFetchMap() });
+test("same content reinstall is idempotent; different content replies exists and keeps token; approved flow replaces", async () => {
+  const map = okAcpFetchMap();
+  const svc = makeService({ fetchMap: map });
   try {
     const first = await resolveAndInstall(svc, { id: 1 });
     assert.strictEqual(first.reply.ok, true);
+    // 同键同内容（index 记录的哈希/字节与既有包逐项一致，合同 §6）：plan 不要求确认，install 幂等成功、不下载、不写盘
     const r1 = req("pet-lib-resolve", { text: "npx --yes @legeling/codex-pet install " + PET_ID });
     await svc.lib.handle(r1, { id: 1 });
     const plan = svc.bus.replyOf(r1.requestId).result.plan;
-    assert.strictEqual(plan.replaceRequested, true);
+    assert.strictEqual(plan.replaceRequested, false);
+    assert.strictEqual(plan.sameContent, true);
     assert.strictEqual(plan.existing.key, PET_KEY);
-    const r2 = req("pet-lib-install", { token: plan.token });
+    const callsBefore = svc.state.calls.length;
+    const rSame = req("pet-lib-install", { token: plan.token });
+    await svc.lib.handle(rSame, { id: 1 });
+    const idem = svc.bus.replyOf(rSame.requestId).result;
+    assert.strictEqual(idem.ok, true, JSON.stringify(idem));
+    assert.strictEqual(idem.revision, first.reply.revision, "idempotent install does not bump the library revision");
+    assert.strictEqual(idem.package.key, PET_KEY);
+    assert.strictEqual(svc.state.calls.length, callsBefore, "no download for identical content");
+    assert.strictEqual(svc.lib.status().tokens, 0, "the idempotent install consumes its token");
+    // 上游更新（displayName 变了 → manifest 哈希变）：exists 且保留 token；确认后替换
+    const m2 = Buffer.from(JSON.stringify({ id: PET_ID, displayName: "Cute Pet v2", spritesheetPath: "spritesheet.webp", spriteVersionNumber: 1 }), "utf8");
+    map[INDEX_URL] = { bytes: acpIndex(PET_ID, sha256(m2), m2.length, sha256(ATLAS_BYTES), ATLAS_BYTES.length) };
+    map[MANIFEST_URL] = { bytes: m2 };
+    const r2 = req("pet-lib-resolve", { text: "npx --yes @legeling/codex-pet install " + PET_ID });
     await svc.lib.handle(r2, { id: 1 });
-    const ex = svc.bus.replyOf(r2.requestId).result;
+    const plan2 = svc.bus.replyOf(r2.requestId).result.plan;
+    assert.strictEqual(plan2.replaceRequested, true);
+    assert.strictEqual(plan2.sameContent, false);
+    const r3 = req("pet-lib-install", { token: plan2.token });
+    await svc.lib.handle(r3, { id: 1 });
+    const ex = svc.bus.replyOf(r3.requestId).result;
     assert.strictEqual(ex.error, "exists");
     assert.ok(String(ex.detail).indexOf(PET_KEY) >= 0);   // detail 是 ≤120 安全串；结构化确认信息走 plan.existing
-    const r3 = req("pet-lib-install", { token: plan.token, replaceApproved: true });
-    await svc.lib.handle(r3, { id: 1 });
-    const ok = svc.bus.replyOf(r3.requestId).result;
-    assert.strictEqual(ok.ok, true);
+    const r4 = req("pet-lib-install", { token: plan2.token, replaceApproved: true });
+    await svc.lib.handle(r4, { id: 1 });
+    const ok = svc.bus.replyOf(r4.requestId).result;
+    assert.strictEqual(ok.ok, true, JSON.stringify(ok));
+    assert.strictEqual(ok.package.displayName, "Cute Pet v2");
+    assert.ok(ok.revision > idem.revision);
   } finally { svc.cleanup(); }
 });
 
@@ -367,19 +390,19 @@ test("concurrency caps: 2 global, 1 per sender; cancel aborts pending install", 
     const i2 = req("pet-lib-install", { token: tok2 });
     await svc.lib.handle(i2, { id: 1 });
     assert.strictEqual(svc.bus.replyOf(i2.requestId).result.error, "busy");
-    // 第二窗填满全局 2；第三窗 → busy(global)
+    // 第二窗填满全局 2；第三窗的 resolve 与安装任务共用名额 → busy(global)（J-R1-MAIN-07：在途 resolve 受并发限流）
     const pA = req("pet-lib-resolve", { text: resolveText });
     await svc.lib.handle(pA, { id: 2 });
     const tokA = svc.bus.replyOf(pA.requestId).result.plan.token;
     const iA = req("pet-lib-install", { token: tokA });
     svc.lib.handle(iA, { id: 2 });
     await new Promise((r2) => setTimeout(r2, 20));
+    assert.strictEqual(svc.lib.status().tasks.length, 2);
     const pB = req("pet-lib-resolve", { text: resolveText });
     await svc.lib.handle(pB, { id: 3 });
-    const tokB = svc.bus.replyOf(pB.requestId).result.plan.token;
-    const iB = req("pet-lib-install", { token: tokB });
-    await svc.lib.handle(iB, { id: 3 });
-    assert.strictEqual(svc.bus.replyOf(iB.requestId).result.error, "busy");
+    assert.strictEqual(svc.bus.replyOf(pB.requestId).result.error, "busy");
+    assert.strictEqual(svc.bus.replyOf(pB.requestId).result.detail, "global");
+    assert.strictEqual(svc.lib.status().tokens, 1, "a rejected resolve issues no token (only the uninstalled plan of window 1 is left)");
     // 取消窗 1 任务
     const st = svc.lib.status();
     const task1 = st.tasks.filter((t) => t.wcId === 1)[0];
@@ -406,6 +429,230 @@ test("cancelByWc aborts tasks and drops tokens for that window", async () => {
     assert.strictEqual(svc.lib.status().tasks.length, 0);
     assert.strictEqual(svc.lib.status().tokens, 0);
   } finally { svc.cleanup(); }
+});
+
+test("resolve is registered per window: cancelByWc / disposeAll abort its download and a late completion issues no token", { timeout: 10000 }, async () => {
+  let captured = null;
+  let release = null;
+  const base = makeFetchBounded(okAcpFetchMap(), { calls: [] });
+  const svc = makeService({
+    fetchBounded: (url, opts) => {
+      if (!url.endsWith("install-manifest.json")) return base(url, opts);
+      captured = opts.signal;
+      return new Promise((resolve) => { release = () => resolve({ bytes: okAcpFetchMap()[INDEX_URL].bytes }); });   // 替身不理会中止信号
+    },
+  });
+  try {
+    const text = "npx --yes @legeling/codex-pet install " + PET_ID;
+    const p1 = req("pet-lib-resolve", { text });
+    const pending = svc.lib.handle(p1, { id: 77 });
+    await new Promise((r) => setTimeout(r, 10));
+    svc.lib.cancelByWc(77);
+    assert.strictEqual(captured.aborted, true, "cancelByWc aborts the in-flight resolve download");
+    release();
+    await pending;
+    const late = svc.bus.replyOf(p1.requestId).result;
+    assert.strictEqual(late.ok, false);
+    assert.strictEqual(late.error, "cancelled");
+    assert.strictEqual(svc.lib.status().tokens, 0, "no orphan token for a dead window");
+    assert.strictEqual(svc.lib.status().tasks.length, 0, "the in-flight resolve leaves no task row behind");
+    const p2 = req("pet-lib-resolve", { text });
+    const pending2 = svc.lib.handle(p2, { id: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    const captured2 = captured;
+    svc.lib.disposeAll();
+    assert.strictEqual(captured2.aborted, true, "disposeAll (hot swap / quit) aborts in-flight resolves too");
+    release();
+    await pending2;
+    assert.strictEqual(svc.lib.status().tokens, 0);
+  } finally { svc.cleanup(); }
+});
+
+test("ABA: a package installed or removed by another window after resolve makes the stale plan conflict", { timeout: 10000 }, async () => {
+  const map = okAcpFetchMap();
+  const mB = Buffer.from(JSON.stringify({ id: PET_ID, displayName: "Other Window", spritesheetPath: "spritesheet.webp", spriteVersionNumber: 1 }), "utf8");
+  let serveB = false;
+  const svc = makeService({
+    fetchBounded: (url, opts) => {
+      if (serveB && url === MANIFEST_URL) return Promise.resolve({ bytes: mB });
+      if (serveB && url === INDEX_URL) return Promise.resolve({ bytes: acpIndex(PET_ID, sha256(mB), mB.length, sha256(ATLAS_BYTES), ATLAS_BYTES.length) });
+      return makeFetchBounded(map, svc.state)(url, opts);
+    },
+  });
+  try {
+    const A = { id: 1 };
+    const B = { id: 2 };
+    const text = "npx --yes @legeling/codex-pet install " + PET_ID;
+    const ra = req("pet-lib-resolve", { text });
+    await svc.lib.handle(ra, A);
+    const planA = svc.bus.replyOf(ra.requestId).result.plan;
+    assert.strictEqual(planA.existing, null, "window A resolved while the package did not exist");
+    serveB = true;
+    const rb = req("pet-lib-resolve", { text });
+    await svc.lib.handle(rb, B);
+    const ib = req("pet-lib-install", { token: svc.bus.replyOf(rb.requestId).result.plan.token });
+    await svc.lib.handle(ib, B);
+    assert.strictEqual(svc.bus.replyOf(ib.requestId).result.ok, true);
+    // 窗 A 的计划是「包不存在」时签发的：即便带 replaceApproved 也不得覆盖别的窗口刚装的包
+    serveB = false;
+    const ia = req("pet-lib-install", { token: planA.token, replaceApproved: true });
+    await svc.lib.handle(ia, A);
+    assert.strictEqual(svc.bus.replyOf(ia.requestId).result.error, "conflict");
+    let view = svc.lib.view();
+    assert.strictEqual(view.packages.length, 1);
+    assert.strictEqual(view.packages[0].displayName, "Other Window", "the stale plan overwrote nothing");
+    // 反向：resolve 时包在、install 前被别的窗口删掉 → 同样 conflict（重新 resolve 即可）
+    const rc = req("pet-lib-resolve", { text });
+    await svc.lib.handle(rc, A);
+    const planC = svc.bus.replyOf(rc.requestId).result.plan;
+    assert.strictEqual(planC.existing.key, PET_KEY);
+    const rm = req("pet-lib-remove", { key: PET_KEY, expectedRevision: view.packages[0].rev });
+    await svc.lib.handle(rm, B);
+    assert.strictEqual(svc.bus.replyOf(rm.requestId).result.ok, true, JSON.stringify(svc.bus.replyOf(rm.requestId).result));
+    const ic = req("pet-lib-install", { token: planC.token, replaceApproved: true });
+    await svc.lib.handle(ic, A);
+    assert.strictEqual(svc.bus.replyOf(ic.requestId).result.error, "conflict");
+    view = svc.lib.view();
+    assert.strictEqual(view.packages.length, 0);
+  } finally { svc.cleanup(); }
+});
+
+test("token caps: oldest plan yields at the per-window cap, global cap holds, expired tokens are swept", { timeout: 15000 }, async () => {
+  const svc = makeService({ fetchMap: okAcpFetchMap() });
+  const resolve = async (wc) => {
+    const r = req("pet-lib-resolve", { text: "npx --yes @legeling/codex-pet install " + PET_ID });
+    await svc.lib.handle(r, wc);
+    const res = svc.bus.replyOf(r.requestId).result;
+    assert.strictEqual(res.ok, true, JSON.stringify(res));
+    return res.plan.token;
+  };
+  try {
+    const mine = [];
+    for (let i = 0; i < 5; i++) mine.push(await resolve({ id: 1 }));
+    assert.strictEqual(svc.lib.status().tokens, 4, "per-window cap");
+    await svc.lib.handle(req("pet-lib-install", { token: mine[0] }), { id: 1 });
+    assert.strictEqual(svc.bus.replyOf("r" + reqSeq).result.error, "token_invalid", "the oldest plan of the window was evicted");
+    assert.strictEqual(mine[4].length > 0, true);
+    svc.lib.cancelByWc(1);
+    // 全局上限：4 个窗口 × 4 = 16；第 5 个窗口签发时挤掉全局最早的那个（窗 1 的第一个计划）
+    const rows = [];
+    for (let w = 1; w <= 4; w++) {
+      const row = [];
+      for (let i = 0; i < 4; i++) row.push(await resolve({ id: w }));
+      rows.push(row);
+    }
+    assert.strictEqual(svc.lib.status().tokens, 16);
+    await resolve({ id: 5 });
+    assert.strictEqual(svc.lib.status().tokens, 16, "global cap");
+    await svc.lib.handle(req("pet-lib-install", { token: rows[0][0] }), { id: 1 });
+    assert.strictEqual(svc.bus.replyOf("r" + reqSeq).result.error, "token_invalid", "the globally oldest plan was evicted");
+    await svc.lib.handle(req("pet-lib-install", { token: rows[0][1] }), { id: 1 });
+    assert.strictEqual(svc.bus.replyOf("r" + reqSeq).result.ok, true, "later plans of the same window survive");
+    // 过期清扫：TTL 过后下一次签发顺手清掉全部过期令牌
+    svc.lib.cancelByWc(1);
+    svc.lib.cancelByWc(2);
+    svc.lib.cancelByWc(3);
+    svc.lib.cancelByWc(4);
+    assert.ok(svc.lib.status().tokens >= 1);
+    svc.setNow(1700000000000 + 11 * 60 * 1000);
+    await resolve({ id: 9 });
+    assert.strictEqual(svc.lib.status().tokens, 1, "expired tokens are swept on the next issue");
+  } finally { svc.cleanup(); }
+});
+
+test("import-local stats the picked path before reading: directory or oversized file replies bad_zip without a read", { timeout: 15000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pet-import-stat-"));
+  const big = path.join(dir, "big.zip");
+  fs.closeSync(fs.openSync(big, "w"));
+  fs.truncateSync(big, 16 * 1024 * 1024 + 1);   // 稀疏文件：逻辑 16MiB+1，不占盘
+  const realRead = fs.promises.readFile;
+  let reads = 0;
+  fs.promises.readFile = function () { reads += 1; return realRead.apply(this, arguments); };
+  try {
+    for (const pair of [[dir, "not a regular file"], [big, "zip too large"]]) {
+      const svc = makeService({
+        dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [pair[0]] }) },
+        BrowserWindow: { fromWebContents: (wc) => ({ id: wc.id }) },
+      });
+      try {
+        const r = req("pet-lib-import-local");
+        await svc.lib.handle(r, { id: 1 });
+        const res = svc.bus.replyOf(r.requestId).result;
+        assert.strictEqual(res.ok, false, JSON.stringify(res));
+        assert.strictEqual(res.error, "bad_zip");
+        assert.strictEqual(res.detail, pair[1]);
+        assert.strictEqual(svc.lib.status().tokens, 0);
+      } finally { svc.cleanup(); }
+    }
+    assert.strictEqual(reads, 0, "neither a directory nor an oversized archive reaches readFile");
+  } finally {
+    fs.promises.readFile = realRead;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("petdex two-file download keeps progress total null (Content-Length is never locked in as the total)", { timeout: 10000 }, async () => {
+  const script = "curl -e https://petdex.dev/ https://assets.petdex.dev/pets/boba-123/petjson.json\ncurl -e https://petdex.dev/ https://assets.petdex.dev/pets/boba-123/sprite.webp\n";
+  const man = Buffer.from(JSON.stringify({ id: "boba", displayName: "Boba", spritesheetPath: "sprite.webp" }), "utf8");
+  let tick = 1000;
+  const svc = makeService({
+    now: () => tick,
+    fetchBounded: async (url, opts) => {
+      if (url.includes("/install/")) return { bytes: Buffer.from(script) };
+      tick += 300;
+      if (url.endsWith("petjson.json")) {
+        if (opts.onProgress) { opts.onProgress(20, man.length); tick += 300; opts.onProgress(man.length, man.length); }
+        return { bytes: man };
+      }
+      if (opts.onProgress) { opts.onProgress(10, ATLAS_BYTES.length); tick += 300; opts.onProgress(ATLAS_BYTES.length, ATLAS_BYTES.length); }
+      return { bytes: ATLAS_BYTES };
+    },
+  });
+  try {
+    const r1 = req("pet-lib-resolve", { text: "npx petdex install boba" });
+    await svc.lib.handle(r1, { id: 1 });
+    const plan = svc.bus.replyOf(r1.requestId).result;
+    assert.strictEqual(plan.ok, true, JSON.stringify(plan));
+    const i1 = req("pet-lib-install", { token: plan.plan.token });
+    await svc.lib.handle(i1, { id: 1 });
+    assert.strictEqual(svc.bus.replyOf(i1.requestId).result.ok, true, JSON.stringify(svc.bus.replyOf(i1.requestId).result));
+    const dl = svc.bus.pushes.filter((m) => m.kind === "progress" && m.phase === "download");
+    assert.ok(dl.length >= 2, "download progress was reported");
+    assert.deepStrictEqual(dl.map((m) => m.total), dl.map(() => null), "total stays null while the byte total is unknown");
+    assert.deepStrictEqual(dl.map((m) => m.received), dl.map((m) => m.received).sort((a, b) => a - b), "received is monotonic");
+    const last = svc.bus.pushes.filter((m) => m.kind === "progress").pop();
+    assert.strictEqual(last.total, ATLAS_BYTES.length + man.length, "verify/save phases report the exact total");
+  } finally { svc.cleanup(); }
+});
+
+test("broadcast fallback and default fan-out: push-only pushes the initiating window; electron.webContents derives the fan-out", { timeout: 15000 }, async () => {
+  const pushes = [];
+  const replies = [];
+  const push = (wc, msg) => { pushes.push([wc.id, msg.kind]); return Promise.resolve(true); };
+  const deliver = (wc, requestId, result) => { replies.push({ requestId, result }); return Promise.resolve(true); };
+  const wcA = { id: 1 };
+  const wcB = { id: 2 };
+  const tmp1 = fs.mkdtempSync(path.join(os.tmpdir(), "pet-bcast-"));
+  const lib = pet.createPetLibrary({
+    store: pet.createPetStore({ root: tmp1 }), config: pet.createPetConfig({ root: tmp1 }), push, deliver,
+  });
+  try {
+    assert.strictEqual(lib.status().broadcast, false, "no fan-out registry → status does not claim cross-window broadcast");
+    await lib.handle({ action: "pet-config-set", requestId: "s1", expectedRevision: 0, patch: { radius: 300 } }, wcA);
+    assert.strictEqual(replies[0].result.ok, true, JSON.stringify(replies[0].result));
+    assert.deepStrictEqual(pushes, [[1, "config"]], "the initiating window still stays consistent");
+  } finally { lib.disposeAll(); fs.rmSync(tmp1, { recursive: true, force: true }); }
+  const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), "pet-bcast-"));
+  const lib2 = pet.createPetLibraryDefault({
+    root: tmp2, electron: { webContents: { getAllWebContents: () => [wcA, wcB] } }, push, deliver,
+  });
+  try {
+    assert.strictEqual(lib2.status().broadcast, true);
+    pushes.length = 0;
+    await lib2.handle({ action: "pet-config-set", requestId: "s2", expectedRevision: 0, patch: { radius: 300 } }, wcA);
+    assert.strictEqual(replies[replies.length - 1].result.ok, true, JSON.stringify(replies[replies.length - 1].result));
+    assert.deepStrictEqual(pushes, [[1, "config"], [2, "config"]], "default assembly fans out to every window via push");
+  } finally { lib2.disposeAll(); fs.rmSync(tmp2, { recursive: true, force: true }); }
 });
 
 test("remove enforces expectedRevision and replies not_found for unknown keys", async () => {

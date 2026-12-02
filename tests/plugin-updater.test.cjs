@@ -688,7 +688,7 @@ test("current sync report marker is not re-recorded by legacy fallback", async (
   assert.equal(u.status().restartRequired, true);
 });
 test("legacy fallback records hard restart for all cold files and opt-out files", async (t) => {
-  for (const name of ["inject-main.cjs", "account-core.cjs", "account-quota.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "sysmon-client.cjs", "python-runtime.cjs"]) {
+  for (const name of ["inject-main.cjs", "account-core.cjs", "account-quota.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs"]) {
     const f = fixture(t); f.set({ changed: [name] });
     await f.updater.tick(); assert.equal(f.updater.status().restartRequired, true, name);
   }

@@ -2149,6 +2149,8 @@ const PET_LIB_PROGRESS_MIN_MS = 200;
 const PET_LIB_CHUNK_BYTES = 262144;
 const PET_LIB_MAX_TASKS = 2;
 const PET_LIB_TASKS_PER_WC = 1;
+const PET_LIB_TOKENS_PER_WC = 4;     /* 计划令牌每窗/全局上限：令牌可携带本地导入缓冲（≤16MiB），不能无限囤积 */
+const PET_LIB_TOKENS_MAX = 16;
 const PET_LIB_PROVIDERS = ["awesome-codex-pet", "petdex"];
 const PET_LIB_ACP_API_HOST = "api.github.com";
 const PET_LIB_SHA_RE = /^[0-9a-f]{64}$/;
@@ -2276,6 +2278,8 @@ function createPetLibrary(deps) {
 
   const tokens = new Map();   // token → entry（绑定 wcId + 计划 + TTL；单次消费）
   const tasks = new Map();    // taskId → task
+  const resolves = new Map(); // 序号 → { wcId, controller }：在途 resolve，cancelByWc / disposeAll 同步中止
+  let resolveSeq = 0;
 
   function wcIdOf(wc) { return wc && typeof wc.id !== "undefined" ? wc.id : null; }
 
@@ -2287,9 +2291,11 @@ function createPetLibrary(deps) {
     return Promise.resolve().then(function () { return push(wc, msg); }).catch(function () { return false; });
   }
 
-  function broadcastMsg(msg) {
+  /* 有 broadcast（inject-main 装配：petPush 扇出到全部可信主窗口）→ 广播；否则只推发起窗口，
+   * 发起窗口至少自己一致（status().broadcast 仍为 false，不谎报跨窗能力）。 */
+  function broadcastMsg(msg, wc) {
     if (broadcast) return Promise.resolve().then(function () { return broadcast(msg); }).catch(function () { });
-    return Promise.resolve();
+    return wc ? pushMsg(wc, msg) : Promise.resolve();
   }
 
   function libView() { return store.view(); }
@@ -2315,7 +2321,26 @@ function createPetLibrary(deps) {
 
   function consumeToken(token) { tokens.delete(token); }
 
+  function sweepTokens() {
+    const t0 = now();
+    tokens.forEach(function (t, tok) { if (t.expiresAt <= t0) tokens.delete(tok); });
+  }
+
+  function evictOldestToken(wcId) {   // wcId 为 null = 全局
+    let oldest = null;
+    tokens.forEach(function (t, tok) {
+      if (wcId !== null && t.wcId !== wcId) return;
+      if (!oldest || t.expiresAt < oldest.t.expiresAt) oldest = { tok: tok, t: t };
+    });
+    if (oldest) tokens.delete(oldest.tok);
+  }
+
   function issueToken(wcId, entry) {
+    sweepTokens();
+    let mine = 0;
+    tokens.forEach(function (t) { if (t.wcId === wcId) mine++; });
+    while (mine >= PET_LIB_TOKENS_PER_WC) { evictOldestToken(wcId); mine--; }   // 同窗旧计划让位（旧令牌再用 = token_invalid → 重新 resolve）
+    while (tokens.size >= PET_LIB_TOKENS_MAX) evictOldestToken(null);
     const token = petLibNewToken();
     entry.wcId = wcId;
     entry.expiresAt = now() + PET_LIB_PLAN_TTL_MS;
@@ -2323,26 +2348,46 @@ function createPetLibrary(deps) {
     return token;
   }
 
+  /* 同键同内容 = 幂等（合同 §6）：计划携带的哈希/字节（acp index 记录或本地缓冲）与既有包逐项一致。
+   * petdex 无校验和记录 → null（不能判定，按 exists 走确认）。 */
+  function sameContentAs(existing, entry) {
+    if (!existing || !existing.manifest || !existing.atlas) return false;
+    let m = entry.manifestRecord ? { sha256: entry.manifestRecord.sha256, bytes: entry.manifestRecord.bytes } : null;
+    let a = entry.atlasRecord ? { sha256: entry.atlasRecord.sha256, bytes: entry.atlasRecord.bytes } : null;
+    if (entry.buffers) {
+      const mb = Buffer.from(entry.buffers.manifestText, "utf8");
+      m = { sha256: petCrypto.createHash("sha256").update(mb).digest("hex"), bytes: mb.length };
+      a = { sha256: petCrypto.createHash("sha256").update(entry.buffers.atlasBuf).digest("hex"), bytes: entry.buffers.atlasBuf.length };
+    }
+    if (!m || !a) return false;
+    return existing.manifest.sha256 === m.sha256 && existing.manifest.bytes === m.bytes &&
+      existing.atlas.sha256 === a.sha256 && existing.atlas.bytes === a.bytes;
+  }
+
   /* ---------- 计划构造 ---------- */
 
   function planFrame(entry, token) {
     const st = store.view();
     let existing = null;
+    let row = null;
     if (entry.key) {
       for (let i = 0; i < st.packages.length; i++) {
         if (st.packages[i].key === entry.key) {
-          existing = { key: st.packages[i].key, displayName: st.packages[i].displayName, format: st.packages[i].format };
-          entry.existingRev = st.packages[i].rev;
+          row = st.packages[i];
+          existing = { key: row.key, displayName: row.displayName, format: row.format };
+          entry.existingRev = row.rev;
           break;
         }
       }
+      if (!row) entry.existingRev = 0;   // resolve 时不存在 = 0：install 时若已被别的窗口装上（ABA）一律 conflict
     }
+    const same = row ? sameContentAs(row, entry) : false;
     return {
       token: token, provider: entry.provider || null, id: entry.id || null,
       displayName: entry.displayName || null, author: entry.author || null, license: entry.license || null,
       format: entry.format || null, source: entry.source || null,
       bytes: entry.bytes || null, existing: existing,
-      replaceRequested: !!existing, requiresProviderConfirmation: !!entry.needsConfirm,
+      replaceRequested: !!existing && !same, sameContent: same, requiresProviderConfirmation: !!entry.needsConfirm,
       warnings: entry.warnings || [],
     };
   }
@@ -2428,9 +2473,12 @@ function createPetLibrary(deps) {
       route: routeOpts.route, limitBytes: routeOpts.limitBytes, signal: task.controller.signal,
       referer: routeOpts.referer,
       onProgress: function (received, declared) {
-        if (task.totalKnown == null && declared) {
+        /* 只有总量已知（acp：index 记录的两文件字节数）才允许按声明长度锁定 total；
+         * petdex 无字节数记录（totalExpected=null）→ total 保持 null（合同 §3：总量未知时 total:null），
+         * 绝不把首文件的 Content-Length 当总量（多文件会超 100%） */
+        if (task.totalKnown == null && declared && task.totalExpected > 0) {
           task.declaredSeen = (task.declaredSeen || 0) + declared;
-          if (task.declaredSeen >= (task.totalExpected || 0)) task.totalKnown = task.declaredSeen;
+          if (task.declaredSeen >= task.totalExpected) task.totalKnown = task.declaredSeen;
         }
         last = baseReceived + received;
         task.report("download", last, task.totalKnown != null ? task.totalKnown : (totalKnown || null));
@@ -2455,7 +2503,7 @@ function createPetLibrary(deps) {
     }
     /* petdex：manifestUrl/atlasUrl 由 resolve 时 parsePetdexScript 抽出（内存，不进 plan） */
     task.totalKnown = null;
-    task.totalExpected = (entry.manifestBytes || 0) + (entry.bytes && entry.bytes.atlas ? entry.bytes.atlas : 0);
+    task.totalExpected = null;   // 两文件字节数均无记录：进度只报 received，total 恒 null
     task.baseReceived = 0;
     return fetchWithProgress(entry.manifestUrl, {
       route: PET_LIB_PETDEX_ASSET_ROUTE, limitBytes: petFetchLimitBytes("manifest"), referer: PROVIDERS.petdex.assetReferer,
@@ -2553,7 +2601,7 @@ function createPetLibrary(deps) {
       return deliverOk(wc, req.requestId, { ok: false, error: "invalid" });
     }
     return config.set(req.expectedRevision, req.patch).then(function (out) {
-      broadcastMsg(cfgFrame({ revision: out.revision, config: out.config, state: "ok" }));
+      broadcastMsg(cfgFrame({ revision: out.revision, config: out.config, state: "ok" }), wc);
       return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, revision: out.revision, config: out.config });
     }).catch(function (e) {
       return deliverOk(wc, req.requestId, petLibEnvelope(e));
@@ -2586,14 +2634,19 @@ function createPetLibrary(deps) {
     try { entry.key = petKeyOf(entry.provider, entry.id); } catch (e) {
       return deliverOk(wc, req.requestId, petLibEnvelope(e, "parse"));
     }
-    const taskCtx = { controller: new AbortController() };
+    try { checkConcurrency(wcId); } catch (e) {
+      return deliverOk(wc, req.requestId, petLibEnvelope(e));
+    }
+    const rid = ++resolveSeq;
+    const taskCtx = { wcId: wcId, controller: new AbortController() };
+    resolves.set(rid, taskCtx);
     return resolveOnline(entry, taskCtx.controller.signal, wc).then(function () {
+      if (taskCtx.controller.signal.aborted) throw petErr("cancelled");   // 窗口已销毁/导航/热换：不再签发令牌
       const token = issueToken(wcId, entry);
       return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, plan: planFrame(entry, token) });
     }).catch(function (e) {
-      if (e && e.code === "cancelled") { /* resolve 不建任务，无 cancel 入口；保险分支 */ }
       return deliverOk(wc, req.requestId, petLibEnvelope(e, "fetch"));
-    });
+    }).then(function () { resolves.delete(rid); });
   }
 
   function handleImportLocal(req, wc) {
@@ -2612,7 +2665,13 @@ function createPetLibrary(deps) {
     }).then(function (picked) {
       const file = picked && !picked.canceled && Array.isArray(picked.filePaths) && picked.filePaths.length === 1 ? picked.filePaths[0] : null;
       if (!file) return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, cancelled: true });
-      return petFs.promises.readFile(file).catch(function (e) {
+      /* 先 stat 再读：非普通文件（FIFO/设备）或超过 ZIP 上限的文件不进内存（readFile 整包读会把超大文件灌进主进程） */
+      return petFs.promises.stat(file).then(function (st) {
+        if (!st.isFile()) throw petErr("bad_zip", "not a regular file");
+        if (st.size > PET_ZIP_LIMITS.maxZipBytes) throw petErr("bad_zip", "zip too large");
+        return petFs.promises.readFile(file);
+      }).catch(function (e) {
+        if (e && e.code && e.code !== "io_error") throw e;
         throw petErr("io_error", "read zip");
       }).then(function (buf) {
         const zip = petZipRead(buf);   // bad_zip / 超限
@@ -2638,9 +2697,10 @@ function createPetLibrary(deps) {
   }
 
   function checkConcurrency(wcId) {
-    if (tasks.size >= PET_LIB_MAX_TASKS) throw petErr("busy", "global");
+    if (tasks.size + resolves.size >= PET_LIB_MAX_TASKS) throw petErr("busy", "global");
     let perWc = 0;
     tasks.forEach(function (t) { if (t.wcId === wcId) perWc++; });
+    resolves.forEach(function (r) { if (r.wcId === wcId) perWc++; });
     if (perWc >= PET_LIB_TASKS_PER_WC) throw petErr("busy", "sender");
   }
 
@@ -2650,24 +2710,31 @@ function createPetLibrary(deps) {
     if (peek.error) return deliverOk(wc, req.requestId, { ok: false, error: peek.error });
     const entry = peek.entry;
     if (entry.needsConfirm) return deliverOk(wc, req.requestId, { ok: false, error: "invalid", detail: "provider confirmation required" });
-    /* 替换判定（合同 §3）：既有包在且未带 replaceApproved → exists（token 保留，确认后重发） */
+    /* 替换判定（合同 §3/§6）：
+     * - 同键同内容（哈希+字节与既有包一致）→ 幂等成功，不下载不写盘；
+     * - 既有包 rev 与 resolve 时记下的不同（含 resolve 时不存在、现在已被别的窗口装上）→ conflict；
+     * - 既有包在且未带 replaceApproved → exists（token 保留，确认后重发）。 */
     const st = store.view();
     let existingRev = null;
+    let existingRow = null;
     if (entry.key) {
       for (let i = 0; i < st.packages.length; i++) {
-        if (st.packages[i].key === entry.key) { existingRev = st.packages[i].rev; break; }
+        if (st.packages[i].key === entry.key) { existingRev = st.packages[i].rev; existingRow = st.packages[i]; break; }
       }
     }
     const replaceApproved = req.replaceApproved === true;
+    if (existingRow && sameContentAs(existingRow, entry)) {
+      consumeToken(req.token);
+      return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, revision: st.revision, package: existingRow, taskId: null });
+    }
+    if ((existingRev == null ? 0 : existingRev) !== entry.existingRev) {   // 不存在按 0 比：resolve 后被装上/被删都算变过
+      return deliverOk(wc, req.requestId, petLibEnvelope(petErr("conflict", "package changed since resolve"), "store"));
+    }
     if (existingRev != null && !replaceApproved) {
       const e = petErr("exists");
       e.detail = { key: entry.key, displayName: entry.displayName || entry.id, format: entry.format };
       return deliverOk(wc, req.requestId, petLibEnvelope(e, "store"));
     }
-    if (existingRev != null && entry.existingRev != null && entry.existingRev !== existingRev) {
-      return deliverOk(wc, req.requestId, petLibEnvelope(petErr("conflict", "package changed since resolve"), "store"));
-    }
-    entry.existingRev = existingRev;
     try { checkConcurrency(wcId); } catch (e) {
       return deliverOk(wc, req.requestId, petLibEnvelope(e));
     }
@@ -2695,7 +2762,7 @@ function createPetLibrary(deps) {
         task.report("save", got.manifestBuf.length + got.atlasBuf.length, got.manifestBuf.length + got.atlasBuf.length, true).catch(function () { });
         return persistPackage(entry, got, verified, replaceApproved, task.controller.signal).then(function (out) {
           tasks.delete(task.taskId);
-          broadcastMsg(viewFrame(store.view()));
+          broadcastMsg(viewFrame(store.view()), wc);
           return deliverOk(wc, req.requestId, {
             ok: true, protocol: PET_PROTOCOL, revision: out.revision, package: out.package, taskId: task.taskId,
           });
@@ -2724,9 +2791,9 @@ function createPetLibrary(deps) {
       return deliverOk(wc, req.requestId, { ok: false, error: "invalid" });
     }
     return store.remove(req.key, req.expectedRevision).then(function (out) {
-      broadcastMsg(viewFrame(store.view()));
+      broadcastMsg(viewFrame(store.view()), wc);
       const cfg = config.get();
-      broadcastMsg(cfgFrame(cfg));
+      broadcastMsg(cfgFrame(cfg), wc);
       return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, revision: out.revision });
     }).catch(function (e) {
       return deliverOk(wc, req.requestId, petLibEnvelope(e, "store"));
@@ -2807,6 +2874,13 @@ function createPetLibrary(deps) {
   }
 
   function cancelByWc(wcId) {
+    const doomedRes = [];
+    resolves.forEach(function (r, id) { if (r.wcId === wcId) doomedRes.push(id); });
+    doomedRes.forEach(function (id) {
+      const r = resolves.get(id);
+      resolves.delete(id);
+      try { r.controller.abort(); } catch (e) { }
+    });
     const doomed = [];
     tasks.forEach(function (t, id) { if (t.wcId === wcId) doomed.push(id); });
     doomed.forEach(function (id) {
@@ -2820,6 +2894,8 @@ function createPetLibrary(deps) {
   }
 
   function disposeAll() {
+    resolves.forEach(function (r) { try { r.controller.abort(); } catch (e) { } });
+    resolves.clear();
     tasks.forEach(function (t) { try { t.controller.abort(); } catch (e) { } });
     tasks.clear();
     tokens.clear();
@@ -2885,6 +2961,14 @@ function createPetLibraryDefault(opts) {
   const store = createPetStore(root ? { root: root } : undefined);
   const config = createPetConfig(root ? { root: root } : undefined);
   const log = o.log || function () { };
+  const push = o.push;
+  /* 广播缺省（J-R1-MAIN-03）：库/配置变更帧扇出到全部 webContents，逐个经 push（inject-main 的 petPush
+   * 自带可信主窗口门，单窗失败不拖累其余）。装配方既没给 webContents 也没给 broadcast（测试替身）时为 null，
+   * 服务层退化为只推发起窗口。扇出逻辑留在本热模块，inject-main 只转发 Electron 能力。 */
+  const wcs = electron.webContents || null;
+  const broadcast = o.broadcast || (typeof push === "function" && wcs && typeof wcs.getAllWebContents === "function"
+    ? function (msg) { return Promise.all(wcs.getAllWebContents().map(function (w) { return push(w, msg); })).then(function () { return true; }); }
+    : null);
   try { store.recover().catch(function (e) { log("pet store recover failed:", e && e.message); }); } catch (e) { log("pet store recover failed:", e && e.message); }
   return createPetLibrary({
     store: store,
@@ -2892,9 +2976,9 @@ function createPetLibraryDefault(opts) {
     nativeImage: electron.nativeImage || null,
     dialog: electron.dialog || null,
     BrowserWindow: electron.BrowserWindow || null,
-    push: o.push,
+    push: push,
     deliver: o.deliver,
-    broadcast: o.broadcast,
+    broadcast: broadcast,
     log: log,
     now: o.now,
   });

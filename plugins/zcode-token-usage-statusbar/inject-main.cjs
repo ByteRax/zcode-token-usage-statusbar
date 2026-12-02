@@ -1572,7 +1572,8 @@ function initPetLibrary() {
     const { createPetLibraryDefault } = require("./pet-library.cjs");
     if (typeof createPetLibraryDefault !== "function") throw new Error("pet-library exports missing");
     petLibrary = createPetLibraryDefault({
-      electron: { nativeImage, dialog, BrowserWindow },
+      /* webContents 交给模块做库/配置变更帧的扇出，每个目标仍各自经 petPush 的可信主窗口门（J-R1-MAIN-03） */
+      electron: { nativeImage, dialog, BrowserWindow, webContents },
       push: petPush, deliver: deliverPluginRequest, log: LOG,
     });
     return petLibrary;
@@ -5536,6 +5537,7 @@ const hook = (wc) => {
   });
   wc.on("did-start-navigation", (event, url, inPlace, isMainFrame) => {
     if (isMainFrame === false || inPlace) return;
+    if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.cancelByWc(wc.id); } catch (e) { } }   // v550：主文档换新 = 渲染端全局状态清空，本窗在途的宠物任务/计划令牌一并作废
     if (mobileTarget && mobileTarget.wc === wc) { mobileDiscovery++; revokeMobileTarget(); }
     /* 规则 27/28：主文档即将换新（渲染端全局缓存随之清空）——rev 记录与 wants 缓存先行作废 */
     sentRevByWc.delete(wc.id);

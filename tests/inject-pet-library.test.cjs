@@ -2,7 +2,8 @@
 /* v550 宠物素材库的主进程接线（specs/pet-library.md §6 / §10；inject-main.cjs 的 pet-library 段）：
  * 冷启动装配真实 pet-library.cjs（临时库根）、请求经 deliverPluginRequest 回执、模块缺席回 kind:"unavailable"、
  * 能力旗标 petLibrary 只在模块已加载时为 true（VM 切片沙箱里没有模块级绑定也不得抛错）、
- * pollPluginRequests 按 pet-lib-/pet-config- 前缀分发且不打扰既有动作、热换/退出/窗口销毁三处生命周期接线在场。 */
+ * pollPluginRequests 按 pet-lib-/pet-config- 前缀分发且不打扰既有动作、热换/退出/窗口销毁三处生命周期接线在场、
+ * 库/配置变更帧在装配处扇出到每个可信主窗口（远端页被 petPush 的门挡住）、主帧导航与本窗销毁同样作废在途任务。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
@@ -18,19 +19,36 @@ const HOST_PAGE = 'file:///fixture/resources/app.asar/index.html';
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const PET_SEGMENT = sliceInject('function petPush(wc, msg) {', '/* 目标发现独立于 DB 事件', { inclusiveEnd: false });
 const settle = () => new Promise((r) => setTimeout(r, 30));
+async function waitFor(fn, ms = 5000) {
+  const t0 = Date.now();
+  for (;;) { const v = fn(); if (v) return v; if (Date.now() - t0 > ms) throw new Error('waitFor timeout'); await settle(); }
+}
 
-/* 装配段沙箱：真实 pet-library.cjs（库根指到临时目录）+ 回执/推送记录器 */
+/* 装配段沙箱：真实 pet-library.cjs（库根指到临时目录）+ 回执/推送记录器。
+ * 两个可信主窗口（wc 7 / wc2 8）与一个远端页窗口（remote 9，isLocalHostPage 为 false）。
+ * executeJavaScript 记录每条推送；WebP 解码请求（脚本含 createImageBitmap）返回窗口上的 decode 替身结果。 */
 function bootPetSegment(tmp, opts = {}) {
   const deliveries = [], pushes = [], logs = [];
-  const wc = { id: 7, isDestroyed: () => false, executeJavaScript: (js) => { pushes.push(js); return Promise.resolve(true); } };
+  const mkWc = (id) => {
+    const w = { id, decode: null, isDestroyed: () => false, executeJavaScript: (js) => {
+      if (js.indexOf('createImageBitmap(') > 0) return Promise.resolve(w.decode);
+      pushes.push({ wc: w, js });
+      return Promise.resolve(true);
+    } };
+    return w;
+  };
+  const wc = mkWc(7);
+  const wc2 = mkWc(8);
+  const remote = mkWc(9);
   const real = require(path.join(ROOT, 'pet-library.cjs'));
   const sandbox = {
     Promise, JSON, Object, Array, String, Number, Boolean, Math, Date, Error, Map, Set,
     nativeImage: { createFromBuffer: () => ({ isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }) }) },
-    dialog: { showOpenDialog: async () => ({ canceled: true }) },
-    BrowserWindow: function BrowserWindow() { },
+    dialog: { showOpenDialog: async () => (opts.pick ? { canceled: false, filePaths: [opts.pick] } : { canceled: true }) },
+    BrowserWindow: Object.assign(function BrowserWindow() { }, { fromWebContents: (wc) => ({ id: wc.id }) }),
+    webContents: { getAllWebContents: () => [wc, wc2, remote] },
     isMainWindowState: () => true,
-    isLocalHostPage: () => true,
+    isLocalHostPage: (w) => w !== remote,
     loadedHashes: {},
     LOG: (...a) => { logs.push(a.map(String).join(' ')); },
     deliverPluginRequest: (w, requestId, result) => { deliveries.push({ requestId, result: plain(result) }); return Promise.resolve(true); },
@@ -43,8 +61,53 @@ function bootPetSegment(tmp, opts = {}) {
   };
   vm.createContext(sandbox);
   vm.runInContext(PET_SEGMENT, sandbox);
-  return { sandbox, deliveries, pushes, logs, wc };
+  const byId = (id) => deliveries.filter((d) => d.requestId === id).pop();
+  const frames = (w) => pushes.filter((p) => p.wc === w).map((p) => JSON.parse(p.js.slice(p.js.indexOf('(') + 1, p.js.lastIndexOf(')'))));
+  return { sandbox, deliveries, pushes, logs, wc, wc2, remote, byId, frames };
 }
+
+/* 最小 stored 条目 ZIP（根布局两文件）与 VP8X+VP8L 图集头部（尺寸 1536×1872），只供装配接线用例 */
+function storedZip(entries) {
+  const crc = petMod.petZipCrc32;
+  const parts = [], centrals = [];
+  let offset = 0;
+  for (const e of entries) {
+    const name = Buffer.from(e.name, 'latin1');
+    const c = crc(e.data);
+    const lh = Buffer.alloc(30 + name.length);
+    lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt32LE(c, 14);
+    lh.writeUInt32LE(e.data.length, 18); lh.writeUInt32LE(e.data.length, 22); lh.writeUInt16LE(name.length, 26);
+    name.copy(lh, 30);
+    parts.push(lh, e.data);
+    const ce = Buffer.alloc(46 + name.length);
+    ce.writeUInt32LE(0x02014b50, 0); ce.writeUInt16LE(20, 6); ce.writeUInt32LE(c, 16);
+    ce.writeUInt32LE(e.data.length, 20); ce.writeUInt32LE(e.data.length, 24); ce.writeUInt16LE(name.length, 28); ce.writeUInt32LE(offset, 42);
+    name.copy(ce, 46);
+    centrals.push(ce);
+    offset += lh.length + e.data.length;
+  }
+  const cd = Buffer.concat(centrals);
+  parts.push(cd);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(entries.length, 8); eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(offset, 16);
+  parts.push(eocd);
+  return Buffer.concat(parts);
+}
+function vp8xWebp(width, height) {
+  const payload = Buffer.alloc(10);
+  payload[0] = 0x10;
+  payload.writeUIntLE(width - 1, 4, 3);
+  payload.writeUIntLE(height - 1, 7, 3);
+  const bits = (width - 1) + ((height - 1) * 16384);
+  const img = Buffer.from([0x2f, bits & 0xFF, (bits >>> 8) & 0xFF, (bits >>> 16) & 0xFF, (bits >>> 24) & 0xFF]);
+  const chunk = (tag, len) => { const h = Buffer.alloc(8); h.write(tag, 0, 'latin1'); h.writeUInt32LE(len, 4); return h; };
+  const body = Buffer.concat([Buffer.from('WEBP', 'latin1'), chunk('VP8X', 10), payload, chunk('VP8L', img.length), img]);
+  const out = Buffer.concat([Buffer.from('RIFF', 'latin1'), Buffer.alloc(4), body]);
+  out.writeUInt32LE(body.length, 4);
+  return out;
+}
+const petMod = require('./helpers/pet_load.cjs').loadPetLibrary();   // 测试收尾导出全部顶层绑定（含 petZipCrc32）
 
 test('pet library: cold boot assembles the real module; list/config replies go through deliverPluginRequest', { timeout: 15000 }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pet-wire-'));
@@ -91,6 +154,77 @@ test('pet library: module missing → unavailable reply, no throw, logged once; 
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('pet library: install / remove / config-set frames fan out to every trusted window and never to a remote page', { timeout: 20000 }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pet-wire-'));
+  const zipPath = path.join(tmp, 'local.zip');
+  fs.writeFileSync(zipPath, storedZip([
+    { name: 'pet.json', data: Buffer.from(JSON.stringify({ id: 'wiregirl', displayName: 'Wire Girl', spritesheetPath: 'spritesheet.webp', spriteVersionNumber: 1 })) },
+    { name: 'spritesheet.webp', data: vp8xWebp(1536, 1872) },
+  ]));
+  try {
+    const h = bootPetSegment(tmp, { pick: zipPath });
+    h.wc.decode = { width: 1536, height: 1872 };   // 发起窗口渲染端的解码结果（宽高须与图集头部一致）
+    assert.equal(h.sandbox.petLibrary.status().broadcast, true, 'assembly derives the fan-out from electron.webContents');
+    // install（本地导入 → 安装）：view 帧两个可信窗口各一份
+    h.sandbox.handlePetLibraryRequest({ action: 'pet-lib-import-local', requestId: 'imp' }, h.wc);
+    const imp = (await waitFor(() => h.byId('imp'))).result;
+    assert.equal(imp.ok, true, JSON.stringify(imp));
+    h.sandbox.handlePetLibraryRequest({ action: 'pet-lib-install', requestId: 'ins', token: imp.plan.token }, h.wc);
+    const ins = (await waitFor(() => h.byId('ins'))).result;
+    assert.equal(ins.ok, true, JSON.stringify(ins));
+    const ofKind = (w, kind) => h.frames(w).filter((f) => f.kind === kind);
+    assert.deepEqual(ofKind(h.wc, 'view').map((f) => f.packages.map((p) => p.key)), [['local-wiregirl']], 'initiating window gets the view frame');
+    assert.deepEqual(ofKind(h.wc2, 'view').map((f) => f.packages.map((p) => p.key)), [['local-wiregirl']], 'the other window gets the same view frame');
+    assert.equal(h.frames(h.remote).length, 0, 'remote pages are gated by petPush');
+    assert.ok(ofKind(h.wc, 'progress').length >= 1, 'progress frames go to the initiating window');
+    assert.equal(ofKind(h.wc2, 'progress').length, 0, 'progress is never broadcast');
+    // config-set（从窗口 2 发起）：config 帧两个窗口各一份
+    h.sandbox.handlePetLibraryRequest({ action: 'pet-config-set', requestId: 'cfg', expectedRevision: 0, patch: { radius: 300 } }, h.wc2);
+    const cfg = (await waitFor(() => h.byId('cfg'))).result;
+    assert.equal(cfg.ok, true, JSON.stringify(cfg));
+    assert.deepEqual([ofKind(h.wc, 'config').length, ofKind(h.wc2, 'config').length, ofKind(h.remote, 'config').length], [1, 1, 0]);
+    assert.equal(ofKind(h.wc, 'config')[0].config.radius, 300);
+    assert.equal(ofKind(h.wc, 'config')[0].revision, cfg.revision);
+    // remove（从窗口 2 发起）：view + config 帧再次两个窗口各一份
+    h.sandbox.handlePetLibraryRequest({ action: 'pet-lib-remove', requestId: 'rm', key: 'local-wiregirl', expectedRevision: ofKind(h.wc, 'view')[0].revision }, h.wc2);
+    const rm = (await waitFor(() => h.byId('rm'))).result;
+    assert.equal(rm.ok, true, JSON.stringify(rm));
+    await settle();
+    assert.deepEqual([ofKind(h.wc, 'view').length, ofKind(h.wc2, 'view').length], [2, 2]);
+    assert.deepEqual(ofKind(h.wc, 'view')[1].packages, []);
+    assert.deepEqual(ofKind(h.wc2, 'view')[1].packages, []);
+    assert.deepEqual([ofKind(h.wc, 'config').length, ofKind(h.wc2, 'config').length], [2, 2]);
+    assert.equal(h.frames(h.remote).length, 0, 'remote page still received nothing');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('pet library: a main-frame navigation cancels this window\'s in-flight pet work exactly like window destroy', () => {
+  const start = SOURCE.indexOf('wc.on("did-start-navigation", (event, url, inPlace, isMainFrame) => {');
+  assert.ok(start > 0);
+  const end = SOURCE.indexOf('});', SOURCE.indexOf('syncQuotaProviders();', start)) + 3;   // 处理函数体末行之后才是 `});`
+  let handler = null;
+  const cancelled = [];
+  vm.runInNewContext(SOURCE.slice(start, end) + '\nvoid 0;', {
+    wc: { id: 42, on: (name, fn) => { assert.equal(name, 'did-start-navigation'); handler = fn; } },
+    petLibrary: { cancelByWc: (id) => cancelled.push(id) },
+    mobileTarget: null, mobileDiscovery: 0, revokeMobileTarget() {}, sentRevByWc: new Map(), invalidateWants() {},
+    windowQuotaSelections: new Map(), syncQuotaProviders() {},
+  });
+  handler({}, 'file:///next', false, true);    // 主帧整页导航 → 作废
+  handler({}, 'file:///next', true, true);     // 同页导航 → 不动
+  handler({}, 'file:///frame', false, false);  // 子框架 → 不动
+  assert.deepEqual(cancelled, [42]);
+  // 模块缺席（旧 loader 混载）时同一段不抛错
+  let handler2 = null;
+  vm.runInNewContext(SOURCE.slice(start, end) + '\nvoid 0;', {
+    wc: { id: 43, on: (name, fn) => { handler2 = fn; } },
+    mobileTarget: null, sentRevByWc: new Map(), invalidateWants() {}, windowQuotaSelections: new Map(), syncQuotaProviders() {},
+  });
+  assert.doesNotThrow(() => handler2({}, 'file:///next', false, true));
 });
 
 test('pet library: a throwing handler is contained — logged, generic io_error reply, process keeps running', { timeout: 10000 }, async () => {
