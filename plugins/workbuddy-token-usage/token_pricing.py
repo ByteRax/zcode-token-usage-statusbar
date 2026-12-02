@@ -700,15 +700,18 @@ def glm_plan_peak_factor(model, time_sec, plan_version=None):
     return pair[1] if is_peak_time(time_sec, 'glm-plan') else pair[0]
 
 
-def peak_snapshot_segment(time_sec=None):
+def peak_snapshot_segment(time_sec=None, version_override=None):
     """桌面快照 peak 段（消费契约见 specs/model-peak-factor-badge.md）。
 
     返回 {"glm_plan": {"is_peak": bool, "next_change_at": int,
     "factors": [[模型键, 非高峰, 高峰], …], "factors_v3": [[模型键, 非高峰, 高峰], …],
-    "flash_promo": bool}}；异常向上抛，由 zusage 侧 _peak_segment_safe 宽捕获后省略字段。
-    time_sec 缺省取当前时刻。
+    "flash_promo": bool, "version_override": "v2"|"v3"|""}}；异常向上抛，由 zusage 侧
+    _peak_segment_safe 宽捕获后省略字段。version_override 来自 config.json
+    pricing.peak_plan_version（v545，用户钉套餐代际，选表语义见规格）：仅接受
+    v2/v3（大小写不敏感），其余归一空串=自动。time_sec 缺省取当前时刻。
     """
     sec = int(time.time() if time_sec is None else time_sec)
+    ov = str(version_override or '').strip().lower()
     v2_pairs = _glm_plan_pairs(sec, plan_version='v2')
     v3_pairs = _glm_plan_pairs(sec, plan_version='v3')
     return {"glm_plan": {
@@ -717,6 +720,7 @@ def peak_snapshot_segment(time_sec=None):
         "factors": [[key, pair[0], pair[1]] for key, pair in v2_pairs.items()],
         "factors_v3": [[key, pair[0], pair[1]] for key, pair in v3_pairs.items()],
         "flash_promo": _is_flash_promo(sec),
+        "version_override": ov if ov in ('v2', 'v3') else '',
     }}
 
 

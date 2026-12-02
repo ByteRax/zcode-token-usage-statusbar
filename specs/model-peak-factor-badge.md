@@ -10,7 +10,8 @@
   - 个人套餐 → 读取桌面快照 `quota.sources.<bigmodel|zai>.plan.version`（兼容顶层 `quota.plan.version`）：
     - `V3` → 使用 `factors_v3`（基础积分制：高峰 `1.00×`、非高峰 `0.50×`；`glm-5.3-flash` 11.24–12.24 限时 50% 活动期为 `0.25×/0.50×`）；
     - `V1` / `V2` → 使用 `factors`（历史套餐倍率：5.4 `0.67×/2.00×`、5.3 `1.00×/3.00×`、5.3-flash `0.40×/1.20×` 或限时 `0.20×/0.60×`、5.3-flashx `1.00×/3.00×`）；
-    - 订阅版本暂缺（quota 未就绪/关闭/Z.ai 无订阅端点）→ 若快照含 `factors_v3` 默认按现行官网 V3 口径（`factors_v3`）展示，旧 Python 无 `factors_v3` 时兼容回退 `factors`；一旦 `quota` 拉取到 `V1`/`V2`，由 `heavy()` 对账原位更新。
+    - 订阅版本暂缺（quota 未就绪/关闭/接口未回 `version` 字段）→ **默认按 V2 历史套餐口径（`factors`）展示**（v545 起；标签中性「额度消耗倍率」，来源链接打开 `usage-revision`）。背景：V2 Max 用户曾被按 V3 口径显示高峰全 `1.00×`（V2 实为 5.4 `2.00×` / 5.3 `3.00×` / Flash `0.60×` / FlashX `3.00×`），低估真实消耗会误导用卡；未知时高估只是让人少用高峰，错得更安全。段内无 `factors` 时防御性回退 `factors_v3`（残缺/未知产线段；真实历史段恒含 `factors`，`factors_v3` 系 2026-11-27 增量加入、二者并存）；一旦 `quota` 拉取到版本，由 `heavy()` 对账原位更新。
+    - **配置钉代际（v545）**：`config.json` 的 `pricing.peak_plan_version`（`"v2"`/`"v3"`，大小写不敏感；缺省/空/非法值=自动）经快照 `peak.glm_plan.version_override` 下发，**优先于订阅元数据**（`team` 判定来自 providerId 结构，不被覆盖）——订阅接口不回 `version` 字段的用户由此自救。
 - **显示内容**：按当前时段单值（快照生成时 Python 判定的 `is_peak`，**恒两位小数**如 `2.00×`/`0.67×`/`1.00×`/`0.50×`——尾零裁剪会让各行宽窄不一、左缘参差，v484 真机反馈修正）；悬停 title 带双档全貌：`高峰 X× · 非高峰 Y×（<版本口径说明>，高峰：周一至五 14:00–18:00）`，双档同用两位小数格式化。弹层打开中跨 18:00 不实时变（维护者已拍板，2026-11-26）；快照泵刷新后由 heavy 对账更新。
 - **高峰期显著标明与时段提示**：
   - **行级倍率视觉区分**：`is_peak` 为真时，行右缘倍率改用醒目警告色（`var(--color-warning, #d97706)`、`font-weight: 500`）；非高峰期维持弱化灰（`var(--color-foreground-subtle, #8791a3)`、`font-weight: 400`）。
@@ -21,7 +22,7 @@
 
 ## 数据契约
 
-- 快照新增顶层 `peak` 段：`{"glm_plan": {"is_peak": bool, "next_change_at": int, "factors": [["glm-5.4",0.67,2.0],["glm-5.3",1.0,3.0],["glm-5.3-flash",0.2,0.6],["glm-5.3-flashx",1.0,3.0]], "factors_v3": [["glm-5.4",0.5,1.0],["glm-5.3",0.5,1.0],["glm-5.3-flash",0.25,0.5],["glm-5.3-flashx",0.5,1.0]], "flash_promo": bool}}`（11.24–12.24 限时活动期 `glm-5.3-flash` 在 `factors` 为 `[0.2, 0.6]`、在 `factors_v3` 为 `[0.25, 0.5]`，活动外分别为 `[0.4, 1.2]` 与 `[0.5, 1.0]`）。生产端 `token_pricing.peak_snapshot_segment()`（唯一事实源），经 `zusage.snapshot(include_peak=…)` 注入，`_peak_segment_safe` 宽捕获、异常省略字段不拖垮快照。
+- 快照新增顶层 `peak` 段：`{"glm_plan": {"is_peak": bool, "next_change_at": int, "factors": [["glm-5.4",0.67,2.0],["glm-5.3",1.0,3.0],["glm-5.3-flash",0.2,0.6],["glm-5.3-flashx",1.0,3.0]], "factors_v3": [["glm-5.4",0.5,1.0],["glm-5.3",0.5,1.0],["glm-5.3-flash",0.25,0.5],["glm-5.3-flashx",0.5,1.0]], "flash_promo": bool, "version_override": ""}}`（11.24–12.24 限时活动期 `glm-5.3-flash` 在 `factors` 为 `[0.2, 0.6]`、在 `factors_v3` 为 `[0.25, 0.5]`，活动外分别为 `[0.4, 1.2]` 与 `[0.5, 1.0]`；`version_override` 为配置钉代际，仅 `"v2"`/`"v3"`，非法值归一空串=自动）。生产端 `token_pricing.peak_snapshot_segment()`（唯一事实源），经 `zusage.snapshot(include_peak=…)` 注入，`_peak_segment_safe` 宽捕获、异常省略字段不拖垮快照。
 - 门控边界与 `speed_history` 完全同旗：serve 路径 `include_peak=not lean`、桌面 JSON 路径 `include_peak=desktop`；CLI 报表/MCP 不走 `snapshot()`（另链查询，零影响）；手机中继 lean 链不带该段（`mobile-relay.cjs` lean 语义已证）。远端子查询投影无 `peak` 键（契约测试锁定）。
 - 兼容性：旧 Python + 新 overlay → 段缺失静默；新 Python + 旧 overlay → 未知键被忽略。段内无凭据、无身份信息。
 
@@ -36,6 +37,6 @@
 
 ## 验收
 
-- Node：`tests/overlay-model-peak-badge.test.cjs`——行级门控三段回退、命中/未收录、幂等重挂、React 复用行原位更新、数据失配摘除、门控不过 no-op（不摘他人徽标）、两位小数格式化、快照缺段静默、div/button 双容器、高峰期横条挂载/悬停时段文案/非高峰摘除/翻档切换颜色与横条。
+- Node：`tests/overlay-model-peak-badge.test.cjs`——行级门控三段回退、命中/未收录、幂等重挂、React 复用行原位更新、数据失配摘除、门控不过 no-op（不摘他人徽标）、两位小数格式化、快照缺段静默、div/button 双容器、高峰期横条挂载/悬停时段文案/非高峰摘除/翻档切换颜色与横条、版本区分（未知默认 V2 历史口径、配置钉代际优先于订阅元数据且不覆盖团队、非法钉值归空回元数据）。
 - Python：`peak_snapshot_segment` 形状与异常安全；快照门控（桌面/serve 带、lean 不带）与远端投影无 `peak` 键。
 - 实机：BigModel 个人窗格开选择器，GLM-5.4/5.3/5.3-Flash/5.3-FlashX 四行右缘现当前时段倍率（FlashX 显体验版 1.00×/3.00×）、Highspeed 无；工作日 14–18 高峰实做、18:00 后重开验证非高峰值；providerMenu 浏览、普通下拉、非 GLM 窗格不串。
