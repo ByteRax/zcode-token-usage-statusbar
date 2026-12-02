@@ -1248,3 +1248,44 @@ test('资源中心预算窗在同步（廉价）路径归零（MINOR 1）：昂�
     if (prevWindow === undefined) delete global.window; else global.window = prevWindow;
   }
 });
+
+test('v540: windowTruncated distinguishes loadOlder backfill (false) and non-text rows (false) from unreturned text rows (true)', () => {
+  let now = 0;
+  const tracker = createTracker({ now: () => now });
+  const u1 = { rowId: 3, turnId: 't', kind: 'userInput', text: 'user prompt' };
+  const r2 = { rowId: 2, turnId: 't', kind: 'assistantText', text: 'old-backfill' };
+  const r5 = { rowId: 5, turnId: 't', kind: 'assistantText', text: 'first-row' };
+  const r6 = { rowId: 6, turnId: 't', kind: 'assistantText', text: 'second-row' };
+  tracker.ingest(snapshot(1, [header(), u1, r5, r6]));
+  assert.equal(tracker.get('t').windowTruncated, false);
+  // 不计字的 userInput 滑出窗口不得误标为截断
+  now = 50;
+  tracker.ingest(snapshot(2, [header(), r5, r6]));
+  assert.equal(tracker.get('t').windowTruncated, false, '不计字的 userInput 滑出不标为截断');
+  // loadOlder 前插旧行 r2（进 hist 但从未被驱逐）→ windowTruncated 仍为 false（允许校准）
+  now = 100;
+  tracker.ingest(snapshot(3, [header(), r2, r5, r6]));
+  assert.equal(tracker.get('t').windowTruncated, false, 'loadOlder 前插旧行不标为截断');
+  // 计字行 r5 滑出窗口 → windowTruncated 变为 true
+  now = 200;
+  tracker.ingest(snapshot(4, [header(), r2, r6]));
+  assert.equal(tracker.get('t').windowTruncated, true, '已计字行滑出窗口标为截断');
+  // r5 被回填回来 → windowTruncated 恢复 false
+  now = 300;
+  tracker.ingest(snapshot(5, [header(), r2, r5, r6]));
+  assert.equal(tracker.get('t').windowTruncated, false, '出窗行回填回来后解除截断');
+});
+
+test('v540: repeated shrinks cannot extend hold window indefinitely past HOLD_MAX_SPAN_MS (4500ms)', () => {
+  let now = 0, seq = 0;
+  const tracker = createTracker({ now: () => now });
+  const at = (t, n) => { now = t; tracker.ingest(snapshot(++seq, [header(), text('a'.repeat(n))])); };
+  at(0, 0); at(1000, 300); at(4900, 1470);
+  at(5000, 1200);   // 首次缩水：originAt=5000，until=7000
+  at(6500, 1100);   // 第 2 次缩水：until=min(8500, 9500)=8500
+  at(8000, 1000);   // 第 3 次缩水：until=min(10000, 9500)=9500（封顶）
+  assert.equal(tracker.get('t').characterRate, 300, '封顶前仍在保持窗内');
+  at(9400, 900);    // 第 4 次缩水：仍封顶在 9500，不得续到 11400
+  now = 10000;      // 超过 originAt + 4500 + 400ms 过渡窗
+  assert.equal(tracker.get('t').characterRate, null, '超过累计上限后旧速率作废，绝不无限续命');
+});

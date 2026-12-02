@@ -493,7 +493,7 @@
       var fv = v.kind === "live" ? (v.face || v.sv) : { kind: "real", db: true, speedValue: avgFace ? v.sessAvg : (v.dbTps > 0 ? v.dbTps : null), avgFace: avgFace };
       var txt = v.kind === "live" ? v.sv.text : (v.dbTps > 0 ? v.dbTps + " t/s" : avgFace ? L("会话均 ", "session average ") + v.sessAvg + " t/s" : "");
       var fbBand = avgFace ? tpsBand(v.sessAvg) : (v.dbTps > 0 ? tpsBand(v.dbTps) : null);
-      var cls = "zu-live " + (v.kind === "live" ? fv.cls + (fv.word ? " zu-shimmer" : "") : (fbBand ? fbBand.cls : "dim"));
+      var cls = "zu-live " + (v.kind === "live" ? fv.cls + (fv.word ? " zu-shimmer" : "") + (fv.kind === "estimate" ? " zu-est" : "") : (fbBand ? fbBand.cls : "dim"));
       /* v464：chip 按内容定宽，长计时面（≥1h）保留状态词（固定宽的速度格才不出；autoWidth=true） */
       var face = zuSpeedFaceHtml(fv, true);
       var sig = v.kind + "|" + cls + "|" + face;

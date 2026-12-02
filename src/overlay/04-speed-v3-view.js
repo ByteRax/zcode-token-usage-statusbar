@@ -320,7 +320,11 @@
         missN + " selected models have no valid records in this range")) + "</em>" : "") + "</div>";
     var headRow = '<div class="zu-sv3-title-row"><span class="zu-sv3-ltitle">' + spdEsc(spd3LeftTitle(an)) + "</span>" +
       (models.length && overall ? countRow : "") + "</div>";
-    var stats = '<div class="zu-sv3-stats">' +
+    var singleTurnHint = (an.unit === "turn" && an.real && an.real.length === 1)
+      ? SPD_L("仅 1 轮样本：峰值、最低与最新均为该轮内各请求的加权均速",
+        "Single turn: peak, low, and latest all reflect this turn's weighted average")
+      : "";
+    var stats = '<div class="zu-sv3-stats"' + (singleTurnHint ? ' title="' + spdEsc(singleTurnHint) + '"' : "") + ">" +
       spd3StatHTML(SPD_L("峰值", "Peak"), an.peak, dayLbl ? SPD_L("最高日均", "Best daily") : "") +
       spd3StatHTML(SPD_L("最低", "Low"), an.low, dayLbl ? SPD_L("最低日均", "Worst daily") : "") +
       spd3StatHTML(SPD_L("最新", "Latest"), an.latest, dayLbl ? SPD_L("最近日均", "Latest daily") : "") + "</div>";

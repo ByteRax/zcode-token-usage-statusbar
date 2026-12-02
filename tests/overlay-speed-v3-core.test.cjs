@@ -1279,3 +1279,27 @@ test('v479 范围最近×历史月: 时间窗先切、再取该月内最近 18 �
   assert.ok(an.items.every(it => it.a >= oct1 && it.a < nov1), '全部落在 10 月');
   assert.equal(host(an.overall).out, sum, '整体=这 18 轮之和（不补更早的轮）');
 });
+
+test('v540 capFlag=1(capped) 筛选全选入列 8 模型时不得泄漏第 9 个被截断模型', () => {
+  const ctx = makeCtx();
+  const start = new Date(2026, 10, 10).getTime();
+  const mnames = [];
+  const mkeys = [];
+  const msl = [];
+  for (let i = 0; i < 8; i++) {
+    mnames.push('M' + i);
+    mkeys.push('p\x1fM' + i);
+    msl.push(i, 100, 1000, 1, 1);   // 8 个模型各 100 tok / 1000ms → 合计 800 / 8000 = 100 t/s
+  }
+  // 日桶总计含未入列的第 9 个慢模型（+50 tok / +5000ms → 整日 850 / 13000 = 65.38 t/s），e[4]=1 标截断
+  const days = [[850, 13000, 9, 1, 1, msl, [200, 850, 100, 100, 100, 100, 100, 100, 100, 100]]];
+  const sd = { v: 1, source: 'local', start, days, mnames, mkeys, truncated: 0 };
+  const h = { sid: 's', source: 'local', truncated: false, sids: [], snames: [], pids: [], mnames: [], mkeys: [], turns: [] };
+  const unfilt = analyze(ctx, h, sd, { range: 'all', period: 'all', sid: 's' });
+  assert.equal(host(unfilt.overall).out, 850, '未筛选仍保持整日总量');
+  assert.equal(host(unfilt.overall).ms, 13000);
+  const selAll8 = analyze(ctx, h, sd, { range: 'all', period: 'all', sid: 's', filt: { mode: 'sel', keys: mkeys.slice() } });
+  assert.equal(host(selAll8.overall).out, 800, '显式选中全部 8 个入列模型时不得混入第 9 个截断模型输出');
+  assert.equal(host(selAll8.overall).ms, 8000, '显式选中全部 8 个入列模型时不得混入第 9 个截断模型耗时');
+  assert.equal(Math.round(host(selAll8.overall).v * 10) / 10, 100.0);
+});

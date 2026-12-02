@@ -1632,7 +1632,7 @@
         livePhaseCur = speedView.phase || "";
         liveIconCur = speedView.phase === "thinking" ? "think" : speedView.phase === "tool" ? "tool" : speedView.phase ? "generate" : "bolt";
         it(zuSpeedIconHtml(speedView.phase) +
-          '<span class="zu-live ' + speedView.cls + (speedView.word ? " zu-shimmer" : "") + '">' + zuSpeedFaceHtml(speedView) + "</span>",
+          '<span class="zu-live ' + speedView.cls + (speedView.word ? " zu-shimmer" : "") + (speedView.kind === "estimate" ? " zu-est" : "") + '">' + zuSpeedFaceHtml(speedView) + "</span>",
           buildLiveTip(speedRaw), "zu-speed", zuSpeedCellAttrs(speedView.text, speedRaw && speedRaw.text));
       } else if ((sessAvg || dbTps) && isFinite(sessAvg || dbTps) && (sessAvg || dbTps) > 0) {
         /* v127：负数/±Infinity 是异常数据，按无数据处理（整枚 chip 不渲染，与

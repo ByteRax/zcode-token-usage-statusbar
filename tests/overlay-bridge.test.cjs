@@ -664,7 +664,7 @@ test('② matched session binds store and live segment shows c2t-estimated tok/s
   assert.ok(live, 'live segment node mounted');
   // 本会话尚无已完成轮次校准过比例：退回默认每 token 2 字符 → 3/2 = 1.5
   assert.equal(live.textContent, '1.5t/s');
-  assert.equal(live.className, 'zu-live hot');   // 估算 1.5 t/s 套低速档（v127 估算态也分档）
+  assert.equal(live.className, 'zu-live hot zu-est');   // 估算 1.5 t/s 套低速档（v127 分档）+ v540 零占宽估算态标记 .zu-est
   // 无桥时不渲染实时段（降级现状）：见用例①，liveEl 为 null
 });
 
@@ -755,8 +755,8 @@ test('issue #483: c2t calibration survives a rebind to the same session instead 
   const h = harness();
   const store = driveStreaming(h);   // pt1 生成中，尚无校准样本
   h.clock.now = 2000;
-  // pt1 完成：6 字符 ÷ 2 tokens = 3 字符/token（区别于默认值 2，便于断言区分）
-  store.set(snap(3, [header('completedSuccess', { outputTokens: 2, modelDurationMs: 1000, activeMs: 1000 }), text('abcdef')]));
+  // pt1 完成（v540 门控 ≥40 token 且 ≥40 字符）：150 字符 ÷ 50 tokens = 3 字符/token（区别于默认值 2）
+  store.set(snap(3, [header('completedSuccess', { outputTokens: 50, modelDurationMs: 1000, activeMs: 1000 }), text('a'.repeat(150))]));
   // 切走再切回：store 换代触发重绑（⑤ 同款）。新 handle 须沿用 3，不回默认 2（specs/live-rate-estimate-robustness.md 规则 4）
   store.set(snap(5, [header('running')], 'sid_other'));
   const next = [
@@ -773,7 +773,7 @@ test('issue #483: c2t calibration survives a rebind to the same session instead 
   assert.equal(instanceOf(h).liveEl().textContent, '3.0t/s');   // 9 ÷ 沿用的 3；回默认 2 会读 4.5
 });
 
-test('issue #483: a later calibration replaces the remembered ratio', () => {
+test('issue #483: a later calibration updates the remembered ratio via bounded EMA', () => {
   const h = harness();
   const store = driveStreaming(h);
   const rebind = (turnId, len) => {
@@ -788,20 +788,23 @@ test('issue #483: a later calibration replaces the remembered ratio', () => {
     h.runTimers(100);   // 心跳：重绑到新 store
     return { fresh, rows };
   };
-  const done = () => header('completedSuccess', { outputTokens: 2, modelDurationMs: 1000, activeMs: 1000 });
+  const done = () => header('completedSuccess', { outputTokens: 50, modelDurationMs: 1000, activeMs: 1000 });
   h.clock.now = 2000;
-  store.set(snap(3, [done(), text('abcdef')]));                  // 比例 3
+  store.set(snap(3, [done(), text('a'.repeat(150))]));                  // 比例 3（150/50）
   store.set(snap(5, [header('running')], 'sid_other'));
   const second = rebind('pt2', 1);
   h.clock.now = 3000;
-  second.fresh.set(snap(2, [second.rows[0], { ...second.rows[1], text: 'xxxxxxxx' }]));
-  second.fresh.set(snap(3, [done(), text('xxxxxxxx')]));         // 8 字符 ÷ 2 tokens：比例换成 4
+  second.fresh.set(snap(2, [second.rows[0], { ...second.rows[1], text: 'x'.repeat(200) }]));
+  second.fresh.set(snap(3, [
+    { rowId: 3, turnId: 'pt2', productTurnId: 'pt2', kind: 'turnHeader', state: 'completedSuccess', outputTokens: 50, modelDurationMs: 1000, activeMs: 1000 },
+    { rowId: 4, turnId: 'pt2', productTurnId: 'pt2', kind: 'assistantText', text: 'x'.repeat(200) },
+  ]));         // 200 ÷ 50 = 4 → v540 EMA: 0.35*4 + 0.65*3 = 3.35
   second.fresh.set(snap(5, [header('running')], 'sid_other'));
   const third = rebind('pt3', 1);
   h.clock.now = 4000;
-  third.fresh.set(snap(2, [third.rows[0], { ...third.rows[1], text: 'x'.repeat(9) }]));   // 8 字符/s
-  assert.equal(instanceOf(h).statsFor('pt3').characterRate, 8);
-  assert.equal(instanceOf(h).liveEl().textContent, '2.0t/s');    // 8 ÷ 沿用的 4；停在上一次的 3 会读 2.7
+  third.fresh.set(snap(2, [third.rows[0], { ...third.rows[1], text: 'x'.repeat(68) }]));   // 67 字符/s
+  assert.equal(instanceOf(h).statsFor('pt3').characterRate, 67);
+  assert.equal(instanceOf(h).liveEl().textContent, '20.0t/s');    // 67 ÷ 3.35 = 20.0；停在旧值 3 会读 22.3
 });
 
 test('⑥ dispose releases store subscriptions, removes deterministic nodes and clears timers', () => {
@@ -845,9 +848,9 @@ test('⑧ c2t calibration uses the previous completed turn\'s real ratio for the
   const store = driveStreaming(h);   // pt1 生成中，characterRate=3（尚无校准样本，用默认比例 2）
   assert.equal(instanceOf(h).liveEl().textContent, '1.5t/s');
   h.clock.now = 2000;
-  // pt1 完成：6 字符（'abcdef'）÷ 2 tokens = 每 token 3 字符（区别于默认值 2，便于断言区分）
-  store.set(snap(3, [header('completedSuccess', { outputTokens: 2, modelDurationMs: 1000, activeMs: 1000 }), text('abcdef')]));
-  assert.equal(instanceOf(h).liveEl().textContent, '2.0t/s');
+  // pt1 完成（v540 门控 ≥40 token 且 ≥40 字符）：150 字符 ÷ 50 tokens = 每 token 3 字符
+  store.set(snap(3, [header('completedSuccess', { outputTokens: 50, modelDurationMs: 1000, activeMs: 1000 }), text('a'.repeat(150))]));
+  assert.equal(instanceOf(h).liveEl().textContent, '50.0t/s');
   // 新一轮 t2/pt2 开始生成（同一 store/session，calibration 不随换轮重置）
   h.clock.now = 2100;
   store.set(snap(4, [
@@ -2000,7 +2003,62 @@ test('§7.3 数据库回退不被当成实时生成数据：面与完成态同�
   h.runTimers(100);
   const live = instanceOf(h).liveEl();
   assert.equal(live.textContent, '87.3t/s');
-  assert.ok(!/zu-shimmer/.test(live.className) && !/≈/.test(live.textContent), '无流光、无估算前缀');
+  assert.ok(!/zu-shimmer/.test(live.className) && !/zu-est/.test(live.className) && !/≈/.test(live.textContent), 'DB 回退无流光、无估算态标记、无估算前缀');
+});
+
+test('v540: calibration gates reject historical, failed, compact, truncated, short, and hidden-reasoning outlier turns', () => {
+  const h = harness();
+  const store = driveStreaming(h);
+  // 1. 先跑一轮合法完成轮：150 字符 / 50 token = 3.0
+  h.clock.now = 2000;
+  store.set(snap(3, [header('completedSuccess', { outputTokens: 50, modelDurationMs: 1000, activeMs: 1000 }), text('a'.repeat(150))]));
+  // 2. 隐藏思考离群轮（100 字符 / 500 token = 0.2 < 0.6）：必须拒收，保留 3.0
+  h.clock.now = 2100;
+  store.set(snap(4, [
+    { rowId: 3, turnId: 't2', productTurnId: 'pt2', kind: 'turnHeader', state: 'running' },
+    { rowId: 4, turnId: 't2', productTurnId: 'pt2', kind: 'assistantText', text: 'b'.repeat(50) },
+  ]));
+  h.clock.now = 3100;
+  store.set(snap(5, [
+    { rowId: 3, turnId: 't2', productTurnId: 'pt2', kind: 'turnHeader', state: 'completedSuccess', outputTokens: 500, modelDurationMs: 1000, activeMs: 1000 },
+    { rowId: 4, turnId: 't2', productTurnId: 'pt2', kind: 'assistantText', text: 'b'.repeat(100) },
+  ]));
+  // 3. 失败轮（200 字符 / 50 token = 4.0）与极短轮（30 字符 / 10 token = 3.0→4.0）均必须拒收
+  h.clock.now = 3200;
+  store.set(snap(6, [
+    { rowId: 5, turnId: 't3', productTurnId: 'pt3', kind: 'turnHeader', state: 'running' },
+    { rowId: 6, turnId: 't3', productTurnId: 'pt3', kind: 'assistantText', text: 'c'.repeat(10) },
+  ]));
+  h.clock.now = 4200;
+  store.set(snap(7, [
+    { rowId: 5, turnId: 't3', productTurnId: 'pt3', kind: 'turnHeader', state: 'failed', outputTokens: 50, modelDurationMs: 1000, activeMs: 1000 },
+    { rowId: 6, turnId: 't3', productTurnId: 'pt3', kind: 'assistantText', text: 'c'.repeat(200) },
+  ]));
+  // 4. 发生非 header 行未回填驱逐（windowTruncated=true）的轮次必须拒收
+  h.clock.now = 4300;
+  store.set(snap(8, [
+    { rowId: 7, turnId: 't4', productTurnId: 'pt4', kind: 'turnHeader', state: 'running' },
+    { rowId: 8, turnId: 't4', productTurnId: 'pt4', kind: 'assistantText', text: 'd'.repeat(100) },
+    { rowId: 9, turnId: 't4', productTurnId: 'pt4', kind: 'assistantText', text: 'e'.repeat(100) },
+  ]));
+  h.clock.now = 5300;
+  store.set(snap(9, [
+    { rowId: 7, turnId: 't4', productTurnId: 'pt4', kind: 'turnHeader', state: 'completedSuccess', outputTokens: 50, modelDurationMs: 1000, activeMs: 1000 },
+    { rowId: 9, turnId: 't4', productTurnId: 'pt4', kind: 'assistantText', text: 'e'.repeat(200) },
+  ]));
+  // 5. 新一轮验证：此前 3.0 校准完全未被毒化，9 chars/s ÷ 3.0 = 3.0 t/s
+  h.clock.now = 5400;
+  store.set(snap(10, [
+    { rowId: 10, turnId: 't5', productTurnId: 'pt5', kind: 'turnHeader', state: 'running' },
+    { rowId: 11, turnId: 't5', productTurnId: 'pt5', kind: 'assistantText', text: 'x' },
+  ]));
+  h.clock.now = 6400;
+  store.set(snap(11, [
+    { rowId: 10, turnId: 't5', productTurnId: 'pt5', kind: 'turnHeader', state: 'running' },
+    { rowId: 11, turnId: 't5', productTurnId: 'pt5', kind: 'assistantText', text: 'xxxxxxxxxx' },
+  ]));
+  assert.equal(instanceOf(h).liveEl().textContent, '3.0t/s', '离群/失败/驱逐轮均不得污染已校准的 3.0');
+  assert.ok(/zu-est/.test(instanceOf(h).liveEl().className), '估算态带 .zu-est');
 });
 /* 工具错误徽标与速度格全称（aria-label / data-zu-full）要在真实元素树上断言，
    见 tests/overlay-pill-theme.test.cjs 的 updateLive 数据链用例（本夹具的条面不是解析后的元素树）。 */

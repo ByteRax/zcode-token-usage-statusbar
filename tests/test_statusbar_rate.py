@@ -983,5 +983,171 @@ class PeakSnapshotGateTests(unittest.TestCase):
         self.assertIn("peak", d)
 
 
+class SpeedAuditHardeningTests(unittest.TestCase):
+    """v540 速度审计 Python 侧反例回归：三态 covers（异构中转站负覆写与 fail-closed）、
+    _COVERS_CACHE 水位/跨库隔离、row_gen_ms 边界安全（保场景 4 修场景 5）与子会话豁免。"""
+
+    def setUp(self):
+        zusage._COVERS_CACHE.update(ts=0.0, set=frozenset(), rules=None, wm=None)
+        zusage._INCR_STATES.clear()
+
+    @staticmethod
+    def _seed(con, rid, sid, provider, model, start, ft, ct, output,
+              reasoning=0, status="completed", source="main_turn", ttft=None):
+        con.execute("insert or ignore into session (id, title) values (?, 't')", (sid,))
+        t_val = (ft - start) if (ttft is None and ft is not None and start is not None) else ttft
+        con.execute(
+            "insert into model_usage values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (rid, sid, "turn1", source, "", provider, model, status, start, ft, ct,
+             (ct - start) if (ct is not None and start is not None) else 0,
+             t_val, 10, output, reasoning, 0, 0, output + 10, 0, 0, 0),
+        )
+
+    def test_heterogeneous_provider_negative_override_and_fail_closed(self):
+        import usage_stats
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        con.row_factory = sqlite3.Row
+        con.executescript(SCHEMA)
+        # 同一中转站 relay-mix 混跑：m-covers（20 条，斜率 0）与 m-pre（6 条，斜率 20）
+        for i in range(20):
+            self._seed(con, f"c{i}", "s1", "relay-mix", "m-covers",
+                       1_000_000 + i * 10000, 1_002_000 + i * 10000, 1_007_000 + i * 10000,
+                       500, reasoning=100 + 50 * i, ttft=2000)
+        for i in range(6):
+            r = 100 + 50 * i
+            self._seed(con, f"p{i}", "s1", "relay-mix", "m-pre",
+                       2_000_000 + i * 20000, 2_000_000 + i * 20000 + 20 * r,
+                       2_000_000 + i * 20000 + 20 * r + 5000,
+                       500, reasoning=r, ttft=20 * r)
+        # 新模型仅 2 条样本（<5）
+        for i in range(2):
+            self._seed(con, f"n{i}", "s1", "relay-mix", "m-new",
+                       3_000_000 + i * 10000, 3_002_000 + i * 10000, 3_007_000 + i * 10000,
+                       500, reasoning=100 + 50 * i, ttft=2000)
+        # 纯净首块 provider（只有 covers 模型 + 1 个 <5 样本新模型）
+        for i in range(6):
+            self._seed(con, f"h{i}", "s2", "clean-prov", "m-a",
+                       4_000_000 + i * 10000, 4_002_000 + i * 10000, 4_007_000 + i * 10000,
+                       500, reasoning=100 + 50 * i, ttft=2000)
+        # 失败/负 ttft/空 provider 行不污染分类
+        for i in range(6):
+            self._seed(con, f"err{i}", "s3", "err-prov", "m-err",
+                       5_000_000 + i * 10000, 5_002_000 + i * 10000, 5_007_000 + i * 10000,
+                       500, reasoning=100 + 50 * i, status="failed", ttft=2000)
+            self._seed(con, f"ep{i}", "s3", "", "m-empty",
+                       6_000_000 + i * 10000, 6_002_000 + i * 10000, 6_007_000 + i * 10000,
+                       500, reasoning=100 + 50 * i, ttft=2000)
+
+        rules = usage_stats.query_first_token_cover_rules(con)
+        self.assertTrue(rules.covers("relay-mix", "m-covers"))
+        self.assertFalse(rules.covers("relay-mix", "m-pre"), "模型级负覆写不得回退到 provider")
+        self.assertFalse(rules.covers("relay-mix", "m-new"), "异构中转站下新模型(<5)须 fail-closed")
+        self.assertIn("relay-mix", rules.heterogeneous)
+        self.assertTrue(rules.covers("clean-prov", "m-a"))
+        self.assertTrue(rules.covers("clean-prov", "m-b"), "同构 provider 新模型可沿用 provider 兜底")
+        self.assertFalse(rules.covers("err-prov", "m-err"), "failed 行不进 covers")
+        self.assertFalse(rules.covers("", "m-empty"), "空 provider_id 不进 covers")
+        # 冻结函数仍返回 frozenset[str]
+        legacy = usage_stats.query_first_token_covers(con)
+        self.assertIsInstance(legacy, frozenset)
+        self.assertNotIn("err-prov", legacy)
+        self.assertNotIn("", legacy)
+        # 直接锁定 FirstTokenCoverRules.covers 的防御分支（即使手工构造含冲突的 by_provider 也遵守负覆写与异构 fail-closed）
+        manual = usage_stats.FirstTokenCoverRules(
+            by_model={("p", "m-pre"): False, ("p", "m-ok"): True},
+            by_provider={"p"},
+            heterogeneous={"p"},
+        )
+        self.assertFalse(manual.covers("p", "m-pre"), "显式模型级 False 不得回退 by_provider")
+        self.assertTrue(manual.covers("p", "m-ok"))
+        self.assertFalse(manual.covers("p", "m-unknown"), "异构集合内未知模型必须 fail-closed")
+
+    def test_covers_cache_isolates_databases_and_flips_on_rowid_advance(self):
+        import contextlib, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as td:
+            p1 = Path(td) / "db1.sqlite"
+            p2 = Path(td) / "db2.sqlite"
+            with contextlib.closing(sqlite3.connect(str(p1))) as c1, \
+                 contextlib.closing(sqlite3.connect(str(p2))) as c2:
+                for c in (c1, c2):
+                    c.row_factory = sqlite3.Row
+                    c.executescript(SCHEMA)
+                # db1: prov-x 有 4 条（未满 5，不 covers）
+                for i in range(4):
+                    self._seed(c1, f"a{i}", "s1", "prov-x", "m1",
+                               1_000_000 + i * 10000, 1_003_000 + i * 10000, 1_008_000 + i * 10000,
+                               500, reasoning=100 + 50 * i, ttft=3000)
+                c1.commit()
+                st1 = zusage._incr_get(c1)
+                self.assertFalse(st1.covers.covers("prov-x", "m1"))
+                # 插入第 5 条触发翻转：不等待 60s TTL 立刻生效并重建增量状态
+                self._seed(c1, "a4", "s1", "prov-x", "m1",
+                           1_040_000, 1_043_000, 1_048_000,
+                           500, reasoning=300, ttft=3000)
+                c1.commit()
+                st1_after = zusage._incr_get(c1)
+                self.assertIsNot(st1_after, st1, "covers 翻转应触发增量状态重建")
+                self.assertTrue(st1_after.covers.covers("prov-x", "m1"))
+                # db2: 同名 prov-x 斜率 20（前置思考）——60s 内切换不串味
+                for i in range(6):
+                    r = 100 + 50 * i
+                    self._seed(c2, f"b{i}", "s2", "prov-x", "m1",
+                               2_000_000 + i * 20000, 2_000_000 + i * 20000 + 20 * r,
+                               2_000_000 + i * 20000 + 20 * r + 5000,
+                               500, reasoning=r, ttft=20 * r)
+                c2.commit()
+                rules2 = zusage._provider_first_token_cover_rules(c2)
+                self.assertFalse(rules2.covers("prov-x", "m1"), "不同数据库文件不得复用旧 _COVERS_CACHE")
+
+    def test_row_gen_ms_boundaries_and_fallback_parity(self):
+        import usage_stats
+        nan = float("nan")
+        base = {"first_token_at": 2000, "completed_at": 4000, "started_at": 1000,
+                "reasoning_tokens": 0, "model_id": "glm", "provider_id": "p", "output_tokens": 200,
+                "time_to_first_token_ms": 1000}
+        # 1. NaN / ft=0 / bool 拒绝（不返回 NaN）
+        for bad in ({"first_token_at": nan}, {"completed_at": nan}, {"first_token_at": 0}, {"first_token_at": True}):
+            row = dict(base, **bad)
+            self.assertIsNone(usage_stats.row_gen_ms(row))
+            with mock.patch.object(zusage, "_shared_row_gen_ms", None):
+                self.assertIsNone(zusage._row_gen_ms(row))
+        # 2. 场景 5：思考行缺 started_at 或 st>=ct → 返回 None（对齐 request_stats，不回退 ct-ft）
+        for bad_st in (None, 5000, nan):
+            row = dict(base, reasoning_tokens=100, started_at=bad_st)
+            self.assertIsNone(usage_stats.row_gen_ms(row))
+            self.assertIsNone(usage_stats.request_stats(row)["genMs"])
+            with mock.patch.object(zusage, "_shared_row_gen_ms", None):
+                self.assertIsNone(zusage._row_gen_ms(row))
+        # 3. 场景 4 保持：思考行缺 first_token_at → row_gen_ms 返回 None，request_stats 走 started_at
+        row_s4 = dict(base, reasoning_tokens=100, first_token_at=None)
+        self.assertIsNone(usage_stats.row_gen_ms(row_s4))
+        self.assertEqual(usage_stats.request_stats(row_s4)["genMs"], 3000)
+        # 4. 负 reasoning_tokens 视为无思考（内联回退同构）
+        row_neg = dict(base, reasoning_tokens=-5)
+        self.assertEqual(usage_stats.row_gen_ms(row_neg), 2000)
+        with mock.patch.object(zusage, "_shared_row_gen_ms", None):
+            self.assertEqual(zusage._row_gen_ms(row_neg), 2000)
+
+    def test_last_valid_rate_filters_aux_on_main_and_allows_subagent_child(self):
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        con.row_factory = sqlite3.Row
+        con.executescript(SCHEMA)
+        # 主会话：最新 main_turn 缺首字，次新 compact 辅助行有高速，最早 main_turn 为 100 t/s
+        con.execute("insert into session (id, title) values ('s_main', 'main')")
+        self._seed(con, "m1", "s_main", "p", "glm", 1_000_000, 1_001_000, 1_006_000, 500, source="main_turn")   # 100 t/s
+        self._seed(con, "c1", "s_main", "p", "glm", 1_010_000, 1_011_000, 1_012_000, 900, source="compact")     # 900 t/s 辅助
+        self._seed(con, "m2", "s_main", "p", "glm", 1_020_000, None, 1_025_000, 500, source="main_turn")        # 缺首字
+        snap_main = zusage._session_snapshot(con, "s_main", {"context_window": 200000})
+        self.assertEqual(snap_main["last"]["tps"], 100.0, "主会话回查不得被 compact 辅助行污染")
+        # 子代理只读分栏：只有 subagent 行，不得被 main_turn 过滤清零
+        con.execute("insert into session (id, title, parent_id) values ('sess_subagent_1', 'sub', 's_main')")
+        self._seed(con, "sub1", "sess_subagent_1", "p", "glm", 1_030_000, 1_031_000, 1_036_000, 400, source="subagent")  # 80 t/s
+        snap_sub = zusage._session_snapshot(con, "sess_subagent_1", {"context_window": 200000})
+        self.assertEqual(snap_sub["last"]["tps"], 80.0, "子代理只读分栏不得被 main_turn 过滤清零")
+
+
 if __name__ == "__main__":
     unittest.main()
