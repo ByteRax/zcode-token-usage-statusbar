@@ -2147,7 +2147,8 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
         assert.ok(await mgr.getRuntime(), "recovers after pointer restored");
 
         // in-place overwrite with the same size and the mtime restored at nanosecond precision: only ctime differs
-        const ref = rt.binary + ".ref";
+        //（参照文件必须放在版本目录之外：目录里多出任何文件都会先触发封闭性检查）
+        const ref = path.join(tmp, "mtime.ref");
         await fsp.copyFile(rt.binary, ref);
         childProcess.execFileSync("touch", ["-r", rt.binary, ref]);
         const st = await fsp.stat(rt.binary);
