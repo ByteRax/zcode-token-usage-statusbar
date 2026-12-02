@@ -63,10 +63,20 @@ try:
     from usage_stats import query_first_token_cover_rules
 except ImportError:
     query_first_token_cover_rules = None
-try:
-    import token_pricing as _pricing   # v376 本轮预估费用；可选，缺失时统计行不带费用段
-except ImportError:
-    _pricing = None
+_PRICING_UNSET = object()
+_pricing = _PRICING_UNSET   # 懒加载 token_pricing（v376 仅本轮预估费用需要；hook 路径免载 urllib/http）
+
+
+def _load_pricing():
+    """按需加载 token_pricing；外部覆写/置空 _pricing 时原样返回。"""
+    global _pricing
+    if _pricing is _PRICING_UNSET:
+        try:
+            import token_pricing as _mod
+            _pricing = _mod
+        except ImportError:
+            _pricing = None
+    return _pricing
 
 
 def _mirror_agent_db_path(value, home):
@@ -665,9 +675,10 @@ def _money(usd):
     if not isinstance(usd, (int, float)) or isinstance(usd, bool) or not math.isfinite(usd):
         return None
     rate = 0
-    if _pricing is not None:
+    pricing = _load_pricing()
+    if pricing is not None:
         try:
-            rate = float((_pricing.fx_view() or {}).get("rate") or 0)
+            rate = float((pricing.fx_view() or {}).get("rate") or 0)
         except Exception:
             rate = 0
     if rate > 0:
@@ -679,7 +690,8 @@ def _money(usd):
 def _pricing_configure_for_cost():
     """让 token_pricing 定位 pricing-cache.json（汇率/运行时牌价）：config.json
     两跳与 _configured_db_path 同路径。任何失败静默，费用段按无汇率/内置价表降级。"""
-    if _pricing is None:
+    pricing = _load_pricing()
+    if pricing is None:
         return
     try:
         home = Path.home()
@@ -695,7 +707,7 @@ def _pricing_configure_for_cost():
         # config_dir=None：让 token_pricing 自己走「脚本目录 → ~/.zcode/zcode-token-usage-statusbar
         # 」双基地探测（与 zusage 一致）。不硬传 script_dir——否则源码 clone/混装时 config.json
         # 在 HOME 运行目录、pricing-cache.json 却定位到 clone，汇率不可得误显 $。
-        _pricing.configure(cfg, None)
+        pricing.configure(cfg, None)
     except Exception:
         pass
 
@@ -706,7 +718,8 @@ def _turn_cost(db, sid, turn_id, provider_col=None, creation_col=None):
     缺列），turn_id 即本轮身份，已完成行即可；价表缺失/查询失败/无有效分组返回 None
     （消费端整段省略，不显假 0）。provider_col/creation_col：调用方已探测过列集时直接
     传布尔值（WP5 与 scope_for 共享同一次 pragma），None（缺省）保持自行探测。"""
-    if _pricing is None or db is None:
+    pricing = _load_pricing()
+    if pricing is None or db is None:
         return None
     try:
         has_provider = provider_col if provider_col is not None else _has_provider_col(db)
@@ -727,7 +740,7 @@ def _turn_cost(db, sid, turn_id, provider_col=None, creation_col=None):
                            r["cache_read_input_tokens"] or 0, r["cw"] or 0))
         if not groups:
             return None
-        return _pricing.merge_model_costs(groups)[0]
+        return pricing.merge_model_costs(groups)[0]
     except Exception:
         return None
 
