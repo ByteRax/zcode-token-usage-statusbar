@@ -26,6 +26,30 @@ if sys.version_info < (3, 8):
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 
+_NON_ZCODE_AGENTS = frozenset(("workbuddy", "work-buddy", "wb", "cli", "terminal", "none", "headless"))
+
+
+def _is_zcode_agent():
+    """轻量宿主判定（与 zusage.detect_agent 同序同值），避免为判定加载整个 zusage
+    （连带 wb_usage / token_pricing / urllib，实测约 450 ms/次）。"""
+    mod = sys.modules.get("zusage")
+    if mod is not None:
+        return mod.detect_agent() == mod.AGENT_ZCODE
+    explicit = str(os.environ.get("ZUSAGE_AGENT") or "").strip().lower()
+    if explicit in ("zcode", "z-code"):
+        return True
+    if explicit in _NON_ZCODE_AGENTS:
+        return False
+    if str(os.environ.get("CODEBUDDY_PLUGIN_ROOT") or "").strip():
+        return False
+    if str(os.environ.get("ZCODE_PLUGIN_ROOT") or "").strip():
+        return True
+    if (PLUGIN_ROOT / ".codebuddy-plugin").is_dir():
+        return False
+    if (PLUGIN_ROOT / ".zcode-plugin").is_dir() or (PLUGIN_ROOT / ".claude-plugin").is_dir():
+        return True
+    return True
+
 
 def read_stdin(timeout_s=2.0):
     """消费 stdin（协议要求），设超时兜底：客户端不给 EOF 也不挂起。内容不使用。"""
@@ -53,10 +77,7 @@ def main():
     # 装到 WorkBuddy 等其它宿主时必须在动手前退出——那些客户端没有 asar 注入链，
     # 更不能被改程序文件；它们的浮层由 MCP 进程按策略拉起（CDP）。
     try:
-        sys.path.insert(0, str(PLUGIN_ROOT))
-        import zusage
-        agent = zusage.detect_agent()
-        if agent != zusage.AGENT_ZCODE:
+        if not _is_zcode_agent():
             print(json.dumps({"suppressOutput": True}, ensure_ascii=False))
             return
     except Exception as e:  # noqa: BLE001 — 判定失败按 ZCode 老路径继续，绝不能挡会话
