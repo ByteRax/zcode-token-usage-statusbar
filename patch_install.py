@@ -18,7 +18,10 @@
                                     # remove/check 不受影响。install.py / overlay_install.py
                                     # 拉起时会调用 set_target()/set_runtime() 代为处理，不受此限制。
 
-原理：asar 主入口 out/main/index.js 尾部追加一行 dynamic import(loader)（ESM 入口，实测见下）。
+原理：asar 主入口 out/main/index.js 尾部追加一行 dynamic import(loader)（ESM 入口，实测见下），
+并在主 bundle 内做定向补丁：①远控中继 stash/uplink 两处（transform_mobile_entry）；
+②getLogin 身份桥（transform_remote_login_entry，移动端远程控制：让远控设备以所选快照账号
+身份注册，手机登录该账号即可远控本机）。补丁均按唯一锚点 + 幂等标记装卸，卸载不依赖备份。
 Electron fuses: EmbeddedAsarIntegrityValidation=0（已实测），改动 asar 可正常加载。
 
 安装/卸载均只增删本工具自己的注入行（ZUSAGE_LINE_RE 识别，不限目录的历史行一并匹配），
@@ -389,6 +392,25 @@ _ROUTE_RE = re.compile(
     rb'return!(?P=b)\|\|(?P=b)\.degraded\?!1:(?P=b)\.relayProtocol\?\.acceptPayload\((?P=p)\)\?\?!1\}')
 _UPLINK_MARKER = b"__zusageRelayUplinkQueue"
 _STASH_MARKER = STASH.encode()
+# ---------- 远控身份桥（getLogin 定向补丁，移动端远程控制）----------
+# 官方 Web 远控以「当前登录账号」的 JWT 注册中继设备（manager 依赖装配点 getLogin），
+# 手机必须登录同一账号才能配对。本补丁在 getLogin 箭头体首部插入
+# globalThis.__zusageRemoteLogin（account-remote.cjs 桥）优先调用：桥返回身份即直接采用，
+# 未启用/不可用返回 undefined 回官方原逻辑（fail-open，绝不让远控停在 auth-required）。
+# 编译后形态（3.18.1 实测）：
+#   getLogin:i(async()=>{let e=await r8(),t=await o8(e);return t?{userId:e,jwt:t.slice(7)}:void 0},"getLogin")
+# wrapper/局部变量符号随版本轮换，稳定的是 getLogin 字面量、"Bearer ".length 的字面量 7
+# 与「单次双调用」体形态；getLogin: 全 bundle 唯一（3.18.1 实测 1 处）。自身标记
+# __zusageRemoteLogin 幂等装卸；不做 SHA 钉扎——本补丁排在 transform_mobile_entry 之后，
+# 校验基底已含中继补丁，指纹会随两侧内容联动，改用严格锚点推导（唯一 + 形态完整匹配）。
+_REMOTE_LOGIN_MARKER = b"__zusageRemoteLogin"
+_REMOTE_LOGIN_STRIP_RE = re.compile(
+    rb'let (?P<v>\w+);try\{(?P=v)=await globalThis\.__zusageRemoteLogin\?\.\(\)\}catch\{\}'
+    rb'if\((?P=v)\)return (?P=v);')
+_REMOTE_ANCHOR_RE = re.compile(
+    rb'getLogin:(?P<w>\w+)\(async\(\)=>\{let (?P<a>\w+)=await (?P<b>\w+)\(\),'
+    rb'(?P<c>\w+)=await (?P<d>\w+)\((?P=a)\);return (?P=c)\?\{userId:(?P=a),'
+    rb'jwt:(?P=c)\.slice\(7\)\}:void 0\},"getLogin"\)')
 # 指纹表（新→旧）：版本以 asar package.json 为准，SHA 是剥尾缀后的原始 bundle。
 MOBILE_RELAY_TARGETS = [
     {
@@ -458,7 +480,7 @@ def _injection_state(prefix):
 
 
 def _strip_injects(prefix):
-    """剥离已知两代注入，逐字节还原 pristine 前缀。"""
+    """剥离已知两代注入与 getLogin 身份桥注入，逐字节还原 pristine 前缀。"""
     stash, uplink = _injection_state(prefix)
     if uplink:
         original = (b'onRawTransportPayload:' + uplink.group('w') + b'(' + uplink.group('p')
@@ -475,7 +497,53 @@ def _strip_injects(prefix):
                 or not prefix.startswith(after, match.end())):
             raise RelayPatchError("Stash inject is not at the relay anchor")
         prefix = prefix[:match.start()] + prefix[match.end():]
+    return _strip_remote_login(prefix)
+
+
+def _strip_remote_login(prefix):
+    """剥离已装的 getLogin 身份桥注入（0 或 1 处；>1 或标记数不符一律拒绝）。"""
+    matches = list(_REMOTE_LOGIN_STRIP_RE.finditer(prefix))
+    if len(matches) > 1 or prefix.count(_REMOTE_LOGIN_MARKER) != len(matches):
+        raise RelayPatchError("Unknown or duplicate remote-login inject")
+    for match in reversed(matches):
+        prefix = prefix[:match.start()] + prefix[match.end():]
     return prefix
+
+
+def transform_remote_login_entry(data, operation):
+    """getLogin 身份桥补丁：从 pristine 幂等重建；锚点全量唯一匹配，fail-closed。"""
+    if operation not in ("apply", "remove"):
+        raise RelayPatchError("Unknown operation")
+    prefix, tail = _split_tail(data)
+    pristine = _strip_remote_login(prefix)
+    if operation == "remove":
+        if pristine != prefix and len(list(_REMOTE_ANCHOR_RE.finditer(pristine))) != 1:
+            raise RelayPatchError("Remote-login anchor not derivable after strip")
+        return pristine + tail
+    matches = list(_REMOTE_ANCHOR_RE.finditer(pristine))
+    if len(matches) != 1:
+        raise RelayPatchError("Remote-login anchor missing or ambiguous")
+    match = matches[0]
+    inject = b"let zuRemote;try{zuRemote=await globalThis.__zusageRemoteLogin?.()}catch{}if(zuRemote)return zuRemote;"
+    if any(match.group(name) == b"zuRemote" for name in ("w", "a", "b", "c", "d")):
+        raise RelayPatchError("Remote-login anchor symbols collide with inject variable")
+    # 注入点 = 箭头体开头（getLogin:<w>(async()=>{ 之后），原始体保持逐字节不变。
+    body_start = match.start() + len(b"getLogin:") + len(match.group("w")) + len(b"(async()=>{")
+    result = pristine[:body_start] + inject + pristine[body_start:]
+    return result + tail
+
+
+def _remote_check_status(entry):
+    """Return whether the getLogin identity bridge hook is complete with localized detail."""
+    try:
+        updated = transform_remote_login_entry(entry, "apply")
+    except RelayPatchError as error:
+        return False, L(f"无法检查（{error}）", f"unavailable ({error})")
+    if updated == entry:
+        return True, L("已注入", "patched")
+    if _REMOTE_LOGIN_MARKER in entry:
+        return False, L("可升级或补齐", "can be upgraded or completed")
+    return False, L("未注入，可补装", "not patched; install can add it")
 
 
 def _derive_uplink_anchor(prefix):
@@ -1766,6 +1834,12 @@ def _install(finalize=False, before_publish=None, extra_modify=None):
             mobile_entry = entry
             print(L(f"远控中继布局无法验证（{error}），保留原代码，继续安装用量状态栏。",
                     f"Could not verify the remote control relay layout ({error}). Preserving the existing code and continuing the status bar install."))
+        try:
+            # 身份桥排在中继补丁之后：transform 各自从 pristine 重建，互不依赖顺序。
+            mobile_entry = transform_remote_login_entry(mobile_entry, "apply")
+        except RelayPatchError as error:
+            print(L(f"远控身份桥布局无法验证（{error}），保留原代码，继续安装用量状态栏。",
+                    f"Could not verify the remote login bridge layout ({error}). Preserving the existing code and continuing the status bar install."))
         loader_line = INJECT_LINE.encode()
         new_entry = ZUSAGE_LINE_RE.sub(b"", mobile_entry) + loader_line
         _same_stamp(ASAR, stamp)
@@ -1854,7 +1928,7 @@ def injected_state():
         entry = entry_bytes_of(ASAR)
         if ZUSAGE_LINE_RE.search(entry):
             return True
-        return any(marker in entry for marker in (_STASH_MARKER, _UPLINK_MARKER, _UPLINK_GENERATION_MARKER))
+        return any(marker in entry for marker in (_STASH_MARKER, _UPLINK_MARKER, _UPLINK_GENERATION_MARKER, _REMOTE_LOGIN_MARKER))
     except (OSError, ValueError, AssertionError, KeyError, struct.error):
         return None
 
@@ -1897,7 +1971,8 @@ def _remove():
         inspection = _archive_snapshot(ASAR)
         stamp, original, package = inspection
         old = original
-        if (_STASH_MARKER in old or _UPLINK_MARKER in old or _UPLINK_GENERATION_MARKER in old):
+        if (_STASH_MARKER in old or _UPLINK_MARKER in old or _UPLINK_GENERATION_MARKER in old
+                or _REMOTE_LOGIN_MARKER in old):
             try:
                 old = transform_mobile_entry(old, "remove", package=package)
             except RelayPatchError as e:
@@ -1975,6 +2050,8 @@ def check():
         print(L("存在待替换 TMP:", "Pending replacement TMP exists:"), TMP, hint)
     _, relay_detail = _relay_check_status(entry, package)
     print(L("远控中继补丁:", "Mobile relay patch:"), relay_detail)
+    _, remote_detail = _remote_check_status(entry)
+    print(L("远控身份桥补丁:", "Remote login bridge patch:"), remote_detail)
 
 
 def _consume_flag_arg(argv, name):

@@ -48,6 +48,15 @@ function zuAccountHubSectionHtml(open) {
     settingRow('<select class="zu-ah-select zu-ah-mins" aria-label="' + L("刷新间隔", "Refresh interval") + '"><option value="1">' + L("1 分钟", "1 min") + '</option><option value="3">' + L("3 分钟（默认）", "3 min (default)") + '</option><option value="5">' + L("5 分钟", "5 min") + '</option><option value="10">' + L("10 分钟", "10 min") + "</option></select>",
       L("刷新间隔", "Refresh interval"), L("后台按该间隔查询所有已保存账号与当前账号的套餐额度（联网，逐个查询）。结果本机缓存 10 分钟；「刷新全部额度」可立即重查。", "Queries plan quota for all saved accounts and the current sign-in at this interval (online, one by one). Results are cached locally for 10 minutes; use Refresh all quotas to force a re-query.")) +
     '<div class="zu-ah-note">' + L("账号快照与额度缓存只存本机 ~/.zcode/zusage-accounts/（凭据仅在查询时内存使用，不进日志与诊断，不上传）。额度按每个账号自己的登录通道（BigModel / Z.ai 国内 / Z.ai 国际）查官方接口，绝不拿别的账号的凭据去查。切换账号会关闭并重启 ZCode（确认退出后才落盘登录态，取消退出不做改动）。", "Snapshots and quota caches stay in ~/.zcode/zusage-accounts/ (credentials are used in memory only, never logged or uploaded). Each account is queried on its own sign-in channel (BigModel / Z.ai China / Z.ai global) against official endpoints — never with another account's credentials. Switching quits and restarts ZCode (the sign-in files are swapped at the final quit stage; a cancelled quit changes nothing).") + "</div>" +
+    "</div>" +
+    '<div class="zu-settings-card zu-ah-card zu-ah-remote-card" hidden>' +
+    '<div class="zu-ah-cap">' + L("移动端远程控制", "Mobile remote control") + "</div>" +
+    settingRow('<input type="checkbox" class="zu-ah-remote-vis">', L("允许移动端远程控制", "Allow mobile remote control"), L("官方远控要求手机与电脑登录同一账号；开启后改以所选快照账号的身份注册远控设备，手机保持登录该账号即可远程本机（电脑任务的模型调用仍走当前登录账号的额度）。默认关闭。", "Official remote control requires the same sign-in on phone and desktop. When on, the remote-control device registers as the selected snapshot account instead — keep that account signed in on your phone to control this machine (tasks still run on the desktop account's quota). Off by default.")) +
+    '<div class="zu-ah-remote-body" hidden>' +
+    settingRow('<select class="zu-ah-select zu-ah-remote-sel" aria-label="' + L("远控身份账号", "Remote identity account") + '"></select>', L("远控身份账号", "Remote identity account"), L("选「当前账号」即官方行为；选其他快照账号后，手机登录该账号即可在设备列表看到本机。", "「Current account」matches the official behavior; pick a saved snapshot account so a phone signed in to it can see this machine in its device list.")) +
+    '<div class="zu-ah-note zu-ah-remote-state" role="status" aria-live="polite"></div>' +
+    "</div>" +
+    '<div class="zu-ah-note">' + L("手机端用浏览器打开电脑端「Web 远程控制」的二维码链接，登录所选账号即可看到本机。凭据只用于官方中继（zcode.z.ai）的设备配对，不进日志与诊断；快照登录凭据过期后切到该账号一次即可续期。改动在远控下次重连或重新开启时生效。", "Open the QR link from the desktop Web remote control dialog in a phone browser and sign in with the selected account. Credentials are used only for device pairing with the official relay (zcode.z.ai), never logged or uploaded. When a snapshot's sign-in token expires, switch to that account once to renew. Changes apply when remote control reconnects or is restarted.") + "</div>" +
     "</div></div></section>";
 }
 
@@ -126,6 +135,8 @@ function zuAhRender(preserveInputs) {
   if (document.activeElement !== vis) vis.checked = enabled;
   vis.disabled = !f;   // 状态未回来前禁用，防误判关闭态
   main.hidden = !enabled;
+  var rcard = panel.querySelector(".zu-ah-remote-card");
+  if (rcard) rcard.hidden = !enabled;   // 远控身份桥只在账号管家开启时展示
   if (status) {
     if (!f) status.textContent = L("正在读取账号管家状态…", "Loading account hub state…");
     else if (f.storageError) status.textContent = f.storageError;
@@ -230,6 +241,45 @@ function zuAhRender(preserveInputs) {
     var mv = f && f.settings && Number(f.settings.refreshMinutes) || 3;
     if (Array.prototype.some.call(mins.options, function (o) { return Number(o.value) === mv; })) mins.value = String(mv);
   }
+
+  /* ---- 远控身份桥（mobile remote control）：开关/身份账号/桥接状态 ---- */
+  var remote = f && f.remote;
+  var rvis = panel.querySelector(".zu-ah-remote-vis");
+  if (rvis && document.activeElement !== rvis) rvis.checked = !!(remote && remote.enabled);
+  var rbody = panel.querySelector(".zu-ah-remote-body");
+  if (rbody) rbody.hidden = !(remote && remote.enabled);
+  var rsel = panel.querySelector(".zu-ah-remote-sel");
+  if (rsel && document.activeElement !== rsel) {
+    var Hesc = H && H.esc ? H.esc : zuAhEsc;
+    var opts = [{ value: "current", text: L("当前账号（官方行为）", "Current account (official)") }];
+    ((f && f.accounts) || []).forEach(function (a) {
+      opts.push({ value: a.id, text: a.label || a.email || a.id });
+    });
+    var sig = opts.map(function (o) { return o.value + ":" + o.text; }).join("|");
+    if (rsel.__zuAhRemoteSig !== sig) {
+      rsel.innerHTML = opts.map(function (o) {
+        return '<option value="' + Hesc(o.value) + '">' + Hesc(o.text) + "</option>";
+      }).join("");
+      rsel.__zuAhRemoteSig = sig;
+    }
+    var rid = (remote && remote.accountId) || "current";
+    if (Array.prototype.some.call(rsel.options, function (o) { return o.value === rid; })) rsel.value = rid;
+  }
+  var rstate = panel.querySelector(".zu-ah-remote-state");
+  if (rstate) {
+    if (!remote || !remote.enabled) { rstate.textContent = ""; }
+    else {
+      var st = remote.state, rb = [];
+      if (!st) rb.push(L("尚未生效：桌面端开启「Web 远程控制」后该身份才会注册到中继。", "Not active yet: the identity registers once desktop Web remote control starts."));
+      else if (st.ok) rb.push(L("身份可用", "Identity ready") + (st.expiresAt
+        ? " · " + L("凭据有效至 ", "token valid until ") + new Date(st.expiresAt).toLocaleString()
+        : st.issuedAt ? " · " + L("凭据签发于 ", "token issued ") + new Date(st.issuedAt).toLocaleDateString() : ""));
+      else if (st.reason === "jwt_expired") rb.push(L("该账号的登录凭据已过期：在电脑上切到该账号一次即可续期。", "This account's sign-in token expired: switch to it once on desktop to renew."));
+      else if (st.reason === "account_missing") rb.push(L("所选账号快照已不存在，请重新选择。", "The selected snapshot no longer exists; pick another account."));
+      else rb.push(L("该账号缺少登录凭据，请重新保存其快照。", "This account has no sign-in credentials; re-save its snapshot."));
+      rstate.textContent = rb.join("");
+    }
+  }
 }
 
 /* 操作结果提示（apiKey 保存/清除等）：只摘过期节点，不整体重绘（保住正在输入的备注名） */
@@ -257,6 +307,18 @@ function zuAccountHubChange(el) {
   }
   if (el.classList.contains("zu-ah-mins")) {
     pluginRequest("account-hub-set", { key: "refreshMinutes", value: Number(el.value) || 3 }, function (result) {
+      if (result && result.frame) zuAhApplyFrame(result.frame);
+    });
+    return true;
+  }
+  if (el.classList.contains("zu-ah-remote-vis")) {
+    pluginRequest("account-hub-set", { key: "remoteControl", value: el.checked === true }, function (result) {
+      if (result && result.frame) zuAhApplyFrame(result.frame);
+    });
+    return true;
+  }
+  if (el.classList.contains("zu-ah-remote-sel")) {
+    pluginRequest("account-hub-set", { key: "remoteAccount", value: el.value }, function (result) {
       if (result && result.frame) zuAhApplyFrame(result.frame);
     });
     return true;
