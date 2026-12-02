@@ -17077,7 +17077,9 @@ var petLibPanelRef = null;       /* 最近一次 sync 的设置面板（推送�
 var petLibListSig = "";          /* 宠物列表签名（lang+libRev+每项 key:format:enabled；门控整列表重绘） */
 var petLibProbed = false;        /* 每代只 probe 一次 */
 var petLibUnsub = null;
-var petLibInFlightAdds = [];     /* 在途启用第三方宠物的登记表（{ key }），纳入 zuMascotCapCheck 防并发超 8 */
+var petLibInFlightAdds = [];     /* 在途启用第三方宠物的登记表（{ key }），纳入 zuMascotCapCheck 防并发超 8；仅在真实发起启用请求前登记、结算回调拉起下一条前释放，排队中的意图不提前登记 */
+var petLibCfgInFlight = null;    /* 当前在途的 pet-config-set 条目（同一时刻最多 1 条） */
+var petLibCfgPending = null;     /* 在途期间到来的最后一个待发意图（在途结算后按当时最新 st.config 求值并发送） */
 var petLibSuspendedNotice = false; /* 设置卡状态区当前是否展示着窗口挂起的中性提示 */
 var PET_LIB_DEFAULT_CAPS = { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 };
 var PET_LIB_FOCUS_SEL = "button,input,select,textarea,[tabindex]";
@@ -17354,10 +17356,19 @@ function petLibCtlChange(e) {
   if (!t) return;
   var ctl = t.getAttribute ? t.getAttribute("data-ctl") : null;
   var v;
-  if (ctl === "scale") { v = parseInt(t.value, 10); if (v >= 50 && v <= 150) petLibSetConfig({ scalePercent: v }); }
-  else if (ctl === "radius") { v = parseInt(t.value, 10); if (v >= 100 && v <= 500) petLibSetConfig({ radius: v }); }
-  else if (ctl === "hover") petLibSetConfig({ hoverEnabled: t.checked === true });
-  else if (ctl === "look") petLibSetConfig({ lookEnabled: t.checked === true });
+  if (ctl === "scale") {
+    v = parseInt(t.value, 10);
+    if (v >= 50 && v <= 150) { var sv = v; petLibSetConfig(function () { return { scalePercent: sv }; }); }
+  } else if (ctl === "radius") {
+    v = parseInt(t.value, 10);
+    if (v >= 100 && v <= 500) { var rv = v; petLibSetConfig(function () { return { radius: rv }; }); }
+  } else if (ctl === "hover") {
+    var hv = t.checked === true;
+    petLibSetConfig(function () { return { hoverEnabled: hv }; });
+  } else if (ctl === "look") {
+    var lv = t.checked === true;
+    petLibSetConfig(function () { return { lookEnabled: lv }; });
+  }
 }
 /* 卡内状态区（role="status" aria-live="polite"）：合同 §10.4 增补——09 花名册超限（G 的
  * zuMascotCapCheck().msg）与预设「全员休息」（zuPetLibRestAll）都经这里提示；只改 textContent，
@@ -17414,27 +17425,7 @@ function petLibCapCheck(delta) {
   if (typeof zuMascotCapCheck !== "function") return null;
   try { return zuMascotCapCheck(delta || 0); } catch (e) { return null; }
 }
-function petLibSetConfig(patch, onSettled) {
-  var c = petLibClient();
-  if (!c || typeof c.setConfig !== "function") return false;
-  try {
-    c.setConfig(patch, function (res) {
-      if (typeof onSettled === "function") { try { onSettled(res); } catch (e0) { } }
-      if (res && res.ok) {
-        petLibClearSuspendedNotice();
-        return;                        /* 成功由 config 推送刷新卡 */
-      }
-      petLibSuspendedNotice = false;
-      if (res && res.error === "conflict" && typeof c.probe === "function") { try { c.probe(true); } catch (e) { } }
-      zuPetLibNotice(L("保存失败，已刷新，请重试。", "Save failed. Refreshed; please retry."));
-    });
-    return true;
-  } catch (e1) {
-    return false;
-  }
-}
-function petLibEnableCustom(key, nextIds, onCapFail) {
-  if (petLibHasInFlightAdd(key)) return false;   /* 同键在途防重入 */
+function petLibRunCapCheck(onCapFail) {
   petLibWrapCapCheck();
   var cap = petLibCapCheck(1);   /* 启用新宠前带 +1 增量校验，第三方与原生阵容共用 8 上限（含在途待增） */
   if (cap && cap.ok === false) {
@@ -17443,32 +17434,148 @@ function petLibEnableCustom(key, nextIds, onCapFail) {
     else zuPetLibNotice(msg);
     return false;
   }
-  var rec = { key: key };
-  petLibInFlightAdds.push(rec);
-  var released = false;
-  function release() {
-    if (released) return;
-    released = true;
-    var at = petLibInFlightAdds.indexOf(rec);
-    if (at >= 0) petLibInFlightAdds.splice(at, 1);
+  return true;
+}
+function petLibEffectiveHas(key, cur) {
+  /* 连点推导目标态：在最新落盘配置之上叠加在途与待发意图，确保 2 连点回退、3 连点奇偶一致。 */
+  var has = cur.indexOf(key) >= 0;
+  if (petLibCfgInFlight) {
+    if (petLibCfgInFlight.isRestAll) has = false;
+    else if (petLibCfgInFlight.toggleKey === key) has = petLibCfgInFlight.wantEnable === true;
   }
-  if (!petLibSetConfig({ enabledCustomIds: nextIds }, release)) {
-    release();
+  if (petLibCfgPending) {
+    if (petLibCfgPending.isRestAll) has = false;
+    else if (petLibCfgPending.toggleKey === key) has = petLibCfgPending.wantEnable === true;
+  }
+  return has;
+}
+function petLibNormalizeCfgEntry(patchOrFn, opts) {
+  var build = typeof patchOrFn === "function" ? patchOrFn : function () { return patchOrFn; };
+  var o = typeof opts === "function" ? { onSettled: opts } : (opts || {});
+  return {
+    build: build,
+    addKey: o.addKey || null,
+    toggleKey: o.toggleKey || null,
+    wantEnable: typeof o.wantEnable === "boolean" ? o.wantEnable : null,
+    isDisable: o.isDisable === true,
+    isRestAll: o.isRestAll === true,
+    onCapFail: typeof o.onCapFail === "function" ? o.onCapFail : null,
+    onSettled: typeof o.onSettled === "function" ? o.onSettled : null,
+    onFailSync: o.onFailSync === true
+  };
+}
+function petLibDrainConfigQueue() {
+  if (petLibCfgInFlight || !petLibCfgPending) return;
+  if (typeof stale === "function" && stale()) { petLibCfgPending = null; return; }
+  var next = petLibCfgPending;
+  petLibCfgPending = null;
+  petLibSendConfigEntry(next);
+}
+function petLibSendConfigEntry(entry) {
+  if (!entry) return false;
+  if (typeof stale === "function" && stale()) return false;
+  var c = petLibClient();
+  if (!c || typeof c.setConfig !== "function") return false;
+  var st = petLibState();
+  var cfg = (st && st.config) || null;
+  var patch = null;
+  try { patch = entry.build(cfg); } catch (e0) { return false; }
+  if (!patch || typeof patch !== "object") return false;   /* 目标态已满足（如奇偶抵消或已清空）：跳过发送 */
+  var addRec = null;
+  if (entry.addKey) {
+    /* 发送时按最新配置复核上限（含在途待增）：覆盖在途期间原生增宠或跨窗推送场景；不通过即提示且不发请求。 */
+    if (!petLibRunCapCheck(entry.onCapFail)) return false;
+    /* petLibInFlightAdds 仅在真正发出启用请求前登记，在结算回调拉起下一条待发意图前释放；
+     * 排队中的意图不提前登记，防止原生花名册读取 zuMascotCapCheck() 时看到已覆盖或未发出的虚增计数。 */
+    addRec = { key: entry.addKey };
+    petLibInFlightAdds.push(addRec);
+  }
+  var settled = false;
+  function releaseAdd() {
+    if (!addRec) return;
+    var at = petLibInFlightAdds.indexOf(addRec);
+    if (at >= 0) petLibInFlightAdds.splice(at, 1);
+    addRec = null;
+  }
+  petLibCfgInFlight = entry;
+  try {
+    c.setConfig(patch, function (res) {
+      if (settled) return;
+      settled = true;
+      if (petLibCfgInFlight === entry) petLibCfgInFlight = null;
+      releaseAdd();
+      if (res && res.ok) {
+        /* 正常时主进程先推送 config 再送达回执；若因时序差异回执先到且带更高 revision/config，
+         * 先写入客户端快照，保证紧接着排队的下一条意图按最新 revision 与 config 求值发送。 */
+        var curSt = petLibState();
+        if (typeof res.revision === "number" && res.config && curSt &&
+            typeof curSt.cfgRevision === "number" && curSt.cfgRevision < res.revision &&
+            typeof c.onPush === "function") {
+          try { c.onPush({ protocol: 1, kind: "config", revision: res.revision, config: res.config }); } catch (ePush) { }
+        }
+        petLibClearSuspendedNotice();
+      } else {
+        petLibSuspendedNotice = false;
+        if (res && res.error === "conflict" && typeof c.probe === "function") { try { c.probe(true); } catch (eP) { } }
+        zuPetLibNotice(L("保存失败，已刷新，请重试。", "Save failed. Refreshed; please retry."));
+        if (entry.onFailSync && petLibPanelRef) { try { zuPetLibSyncPanel(petLibPanelRef); } catch (eS) { } }
+      }
+      if (entry.onSettled) { try { entry.onSettled(res); } catch (eCb) { } }
+      petLibDrainConfigQueue();
+    });
+    return true;
+  } catch (e1) {
+    if (!settled) {
+      settled = true;
+      if (petLibCfgInFlight === entry) petLibCfgInFlight = null;
+      releaseAdd();
+      petLibDrainConfigQueue();
+    }
     return false;
   }
-  return true;
+}
+function petLibSetConfig(patchOrFn, opts) {
+  var c = petLibClient();
+  if (!c || typeof c.setConfig !== "function") return false;
+  var entry = petLibNormalizeCfgEntry(patchOrFn, opts);
+  if (petLibCfgInFlight) {
+    /* 同一时刻只允许一条 pet-config-set 在途：在途期间的新写入不立即发送，仅保留最后一条待发意图，
+     * 待在途结算后按最新配置求值发送。启用新宠时（且在途非停用释放名额、同键未在途待增）先做点击预检。 */
+    if (entry.addKey && !petLibCfgInFlight.isDisable && !petLibHasInFlightAdd(entry.addKey)) {
+      if (!petLibRunCapCheck(entry.onCapFail)) return false;
+    }
+    petLibCfgPending = entry;
+    return true;
+  }
+  return petLibSendConfigEntry(entry);
+}
+function petLibSetKeyEnabled(key, wantEnable, onCapFail) {
+  if (!key) return false;
+  var want = wantEnable === true;
+  return petLibSetConfig(function (cfg) {
+    if (!cfg) return null;
+    var cur = Array.isArray(cfg.enabledCustomIds) ? cfg.enabledCustomIds : [];
+    var has = cur.indexOf(key) >= 0;
+    if (want) {
+      if (has) return null;
+      return { enabledCustomIds: cur.concat([key]) };
+    }
+    if (!has) return null;
+    return { enabledCustomIds: cur.filter(function (k) { return k !== key; }) };
+  }, {
+    addKey: want ? key : null,
+    toggleKey: key,
+    wantEnable: want,
+    isDisable: !want,
+    onCapFail: onCapFail || null
+  });
 }
 function petLibToggleKey(key) {
   var st = petLibState();
   var cfg = st && st.config;
   if (!cfg) return;
-  var cur = cfg.enabledCustomIds || [];
-  var has = cur.indexOf(key) >= 0;
-  if (!has) {
-    petLibEnableCustom(key, cur.concat([key]));
-  } else {
-    petLibSetConfig({ enabledCustomIds: cur.filter(function (k) { return k !== key; }) });
-  }
+  var cur = Array.isArray(cfg.enabledCustomIds) ? cfg.enabledCustomIds : [];
+  petLibSetKeyEnabled(key, !petLibEffectiveHas(key, cur));
 }
 function petLibDoRemove(key) {
   var c = petLibClient();
@@ -17506,11 +17613,11 @@ function zuPetLibPanelClick(e, panel) {
   var seg = t.closest(".zu-pet-seg-btn");
   if (seg) {
     var pl = seg.getAttribute("data-placement");
-    if (pl === "composer" || pl === "free") petLibSetConfig({ placement: pl });
+    if (pl === "composer" || pl === "free") petLibSetConfig(function () { return { placement: pl }; });
     return true;
   }
   if (t.closest(".zu-pet-reset")) {
-    petLibSetConfig({ freePositions: {} });
+    petLibSetConfig(function () { return { freePositions: {} }; });
     if (typeof zuMascotFreeReset === "function") { try { zuMascotFreeReset(); } catch (e) { } }
     return true;
   }
@@ -17588,15 +17695,15 @@ function zuPetLibRestAll() {
   if (!c || typeof c.setConfig !== "function") return false;
   var st = petLibState();
   var cfg = st && st.config;
-  var cur = cfg && cfg.enabledCustomIds ? cfg.enabledCustomIds : [];
-  if (!cur.length) return false;
-  c.setConfig({ enabledCustomIds: [] }, function (res) {
-    if (res && res.ok) return;   /* 成功由 config 推送回填 */
-    if (res && res.error === "conflict" && typeof c.probe === "function") { try { c.probe(true); } catch (e) { } }
-    zuPetLibNotice(L("保存失败，已刷新，请重试。", "Save failed. Refreshed; please retry."));
-    if (petLibPanelRef) { try { zuPetLibSyncPanel(petLibPanelRef); } catch (e2) { } }   /* 按实际配置回填 */
-  });
-  return true;
+  var cur = cfg && Array.isArray(cfg.enabledCustomIds) ? cfg.enabledCustomIds : [];
+  var hasPendingEnable = (petLibCfgInFlight && petLibCfgInFlight.wantEnable === true) ||
+    (petLibCfgPending && petLibCfgPending.wantEnable === true);
+  if (!cur.length && !hasPendingEnable) return false;
+  return petLibSetConfig(function (latestCfg) {
+    var ids = latestCfg && Array.isArray(latestCfg.enabledCustomIds) ? latestCfg.enabledCustomIds : [];
+    if (!ids.length) return null;
+    return { enabledCustomIds: [] };
+  }, { isDisable: true, isRestAll: true, onFailSync: true });
 }
 /* 缩略图：loadAsset 取 Blob → sprite adapter 画 idle 首帧（F 并行实现；测试桩覆盖）。 */
 function petLibDrawThumbs(card, pkgs) {
@@ -17902,21 +18009,17 @@ function petLibModalChange(e) {
   if (!t || typeof t.closest !== "function" || !t.closest(".zu-pet-lib-ennow")) return;
   var m = petLibM;
   if (!m || !m.installed || !m.installed.key) return;
-  var st = petLibState();
-  var cfg = st && st.config;
-  var cur = cfg && cfg.enabledCustomIds ? cfg.enabledCustomIds.slice() : [];
   var key = m.installed.key;
-  var has = cur.indexOf(key) >= 0;
-  if (t.checked && !has) {
-    petLibEnableCustom(key, cur.concat([key]), function (msg) {
+  var ep = m.epoch;
+  if (t.checked) {
+    petLibSetKeyEnabled(key, true, function (msg) {
       t.checked = false;
-      if (petLibRefs && petLibRefs.status) petLibRefs.status.textContent = msg;
+      if (petLibM && petLibM.epoch === ep && petLibRefs && petLibRefs.status) petLibRefs.status.textContent = msg;
+      else zuPetLibNotice(msg);
     });
-    return;
-  } else if (!t.checked && has) {
-    cur = cur.filter(function (k) { return k !== key; });
-  } else return;
-  petLibSetConfig({ enabledCustomIds: cur });
+  } else {
+    petLibSetKeyEnabled(key, false);
+  }
 }
 function zuPetLibOpenModal(triggerEl) {
   if (!petLibSupported()) return false;   /* 旧冷主进程：卡已隐藏，这里兜底不开、不发请求 */
