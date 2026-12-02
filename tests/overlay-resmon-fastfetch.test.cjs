@@ -1,5 +1,5 @@
 'use strict';
-/* v551 硬件传感器增强（Fastfetch 可选组件，specs/fastfetch-sensor-enhancement.md §6/§9/§10/§11）：
+/* v553 硬件传感器增强（Fastfetch 可选组件，specs/fastfetch-sensor-enhancement.md §6/§9/§10/§11）：
  * 覆盖 19 种卡片状态矩阵 + 契约 v2 修订项（dependency-unavailable / busy 中性 / 等待原生确认框）、
  * 全双语零裸中文泄露、真实进度与 committing 禁取消、checksum-mismatch 无忽略校验、aria-live 10% 节流、
  * 旧 loader 两套未知动作原文、推送 seq 乱序丢弃、热重注入接管、IPC 超时清理、原地刷新保焦点、

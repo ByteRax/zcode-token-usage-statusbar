@@ -2054,7 +2054,7 @@ test('设置页消费者标志：面板开 → 重发订阅扩范围；同值幂
   assert.equal(c.calls.wantRecalcForce, 4, '四次翻转沿全部 force');
 });
 
-test('v551 Fastfetch 卡片集成：资源监控 Tab 顶部挂载、状态拉取排在 resmon-caps 之后、点击委托与 dispose 转发', () => {
+test('v553 Fastfetch 卡片集成：资源监控 Tab 顶部挂载、状态拉取排在 resmon-caps 之后、点击委托与 dispose 转发', () => {
   const order = [];
   let ffClicked = null, ffDisposed = 0;
   const { ctx } = mkctx({

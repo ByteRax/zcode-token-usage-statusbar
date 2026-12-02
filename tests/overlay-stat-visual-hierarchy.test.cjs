@@ -331,3 +331,16 @@ test('v533 次级行（规模/耗时）去底色改语义细线，浅色双形�
     assert.ok(!rs.some(r => /zu-krow-total\{|zu-krow-efficiency\{/.test(r.sel) && /background:none/.test(r.body)), v + ' 不得把核心区/效率区底色去掉');
   }
 });
+
+test('v550 范围胶囊里的「详情」图标按文字行盒垂直居中：四卡 .zu-stat-scope 规则带 inline-flex + align-items:center（usage-detail-center §8.3）', { timeout: 30000 }, () => {
+  /* 真机截图 + 无头实测：原先行内按钮按文字基线对齐，图标中心比文字高 2.5px；改行内容器后相差 <1px（几何证据见探针，这里锁规则） */
+  for (const v of VARIANTS) {
+    const rs = rules(styleOf(renderStat(fixtureFor(v), v))).filter((x) => x.sel === '.zu-stat-tip--' + v + ' .zu-stat-scope');
+    assert.equal(rs.length, 2, v + '：范围胶囊两条规则（骨架字号 + 四卡居中）');
+    const center = rs.find((x) => /align-items:center!important/.test(x.body));
+    assert.ok(center, v + '：图标与文字垂直居中');
+    assert.equal(center.body, 'display:inline-flex!important;align-items:center!important', v + '：居中规则只写对齐，字号仍在骨架行');
+    assert.ok(rs.some((x) => x.body === 'font-size:calc(var(--ui-font-size,14px) - 3px)!important'), v + '：骨架字号行逐字节保留（tools 样式串指纹锁着）');
+  }
+  /* tools 变体不受影响：由上面的逐字节指纹用例锁定 */
+});
