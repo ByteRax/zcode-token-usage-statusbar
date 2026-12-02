@@ -2276,6 +2276,7 @@ test('v550 表格：数值单元格不折行、文本列可折、每个表格包
   assert.match(css, /\.zu-ud-costparts>span\{white-space:nowrap\}/, '费用分项每段各自整体不折行');
   assert.match(css, /\.zu-ud-tbl td\{padding:5px 6px;/, '单元格内边距 5px 6px');
   assert.match(css, /\.zu-ud-tbl th\{[^}]*padding:5px 6px;/, '表头内边距 5px 6px');
+  assert.match(css, /@container \(max-width:439px\)\{\.zu-ud-opt\{display:none\}\}/, '窄弹框隐藏可选列的断点仍在（撤掉它，窄屏下表格会挤爆）');
   assert.doesNotMatch(css, /@container \(max-width:439px\)\{\.zu-ud-opt\{display:none\}\.zu-ud-tbl/, '窄屏规则只留隐藏可选列（内边距已并入基础规则）');
   /* 请求页签 */
   await clickTab(h.body, '请求');
@@ -2346,13 +2347,17 @@ test('v550 费用行：「估价」下的分项与牌价层级各自成段，不
   openDlg(h.ctx, h.doc, { kind: 'today' });
   await tick();
   await clickTab(h.body, '费用');
-  h.req.deliver(h.req.sent.length - 1, okEnv(h.req, h.req.sent.length - 1, { view: 'cost', scopeKey: 'local:today:', items: [{ modelId: 'glm-5.4', providerId: 'oa', bareInput: 1, cacheRead: 2, cacheWrite: 3, output: 4, total: 10, costEstUsd: 0.003, costInput: 0.001, costCacheRead: 0.0005, costOutput: 0.0015, tier: 'exact', priceVersion: 'current' }] }));
+  const costItem = (providerId) => ({ modelId: 'glm-5.4', providerId, bareInput: 1, cacheRead: 2, cacheWrite: 3, output: 4, total: 10, costEstUsd: 0.003, costInput: 0.001, costCacheRead: 0.0005, costOutput: 0.0015, tier: 'exact', priceVersion: 'current' });
+  h.req.deliver(h.req.sent.length - 1, okEnv(h.req, h.req.sent.length - 1, { view: 'cost', scopeKey: 'local:today:', items: [costItem('oa'), costItem('a:b:c')] }));   /* 无冒号 / 多冒号 */
   await tick();
   const b = findBody(h.body);
   const row = b.querySelectorAll('tr')[1];
   const pv = row.querySelectorAll('td')[ths(b).indexOf('供应商')];
   assert.equal(pv.textContent, 'oa', '无冒号供应商标识原样渲染');
   assert.ok(!pv.children.some((c) => c.tagName === 'WBR'), '无冒号供应商标识不插 <wbr>');
+  const pvm = b.querySelectorAll('tr')[2].querySelectorAll('td')[ths(b).indexOf('供应商')];
+  assert.equal(pvm.children.map((c) => c.tagName).join(','), 'SPAN,WBR,SPAN', '多冒号供应商标识也只放一个可断点');
+  assert.equal(pvm.children[0].textContent + '|' + pvm.children[2].textContent, 'a:|b:c', '可断点在首个冒号之后（后面的冒号不拆）');
   const est = row.querySelectorAll('td')[ths(b).indexOf('估价')];
   assert.equal(est.children.length, 2, '主值之下两组副行');
   const parts = est.children[0];
@@ -2393,7 +2398,8 @@ test('v550 趋势：「对比昨日」列只在后端提供昨日对比（meta.c
   await clickTab(h2.body, '趋势');
   h2.req.deliver(h2.req.sent.length - 1, okEnv(h2.req, h2.req.sent.length - 1, { view: 'trend', scopeKey: 'local:today:', meta: { bucket: 'hour', tzName: 'CST', compare: 'yesterday_hourly' }, items: [
     { startMs: 1, endMs: 2, label: '10:00', state: 'observed', requests: 3, total: 30, compareTotal: 25, compareState: 'observed' },
-    { startMs: 3, endMs: 4, label: '11:00', state: 'observed', requests: 1, total: 5 }
+    { startMs: 3, endMs: 4, label: '11:00', state: 'observed', requests: 1, total: 5 },
+    { startMs: 5, endMs: 6, label: '12:00', state: 'observed', requests: 2, total: 8, compareTotal: 10, compareState: 'missing' }
   ] }));
   await tick();
   b = findBody(h2.body);
@@ -2403,6 +2409,7 @@ test('v550 趋势：「对比昨日」列只在后端提供昨日对比（meta.c
   const rows = b.querySelectorAll('tr');
   assert.equal(rows[1].querySelectorAll('td')[ci].textContent, '+20%', '有昨日数据：渲染端算变化率');
   assert.equal(rows[2].querySelectorAll('td')[ci].textContent, '昨日无数据', '昨日桶缺键：才写「昨日无数据」');
+  assert.equal(rows[3].querySelectorAll('td')[ci].textContent, '昨日无数据', '昨日桶标 missing：即使残留数字也不拿它算变化率');
   h2.ctx.window.__zusageUsageDetail.close();
   /* 未知非 yesterday_hourly 的 truthy meta.compare：严格校验，不渲染对比列 */
   const h3 = load();
