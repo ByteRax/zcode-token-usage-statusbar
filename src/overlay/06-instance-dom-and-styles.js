@@ -420,8 +420,9 @@
      * → v550 统计详情弹框观感（Issue #574 真机验收回写，v549 已被在途 PR 占用；specs/usage-detail-center.md §8.3、usage-detail-history.md §1.4）：注记条分隔符由块级改行内（原先「·」独占一行）；表格数值 / 金额 / 时间单元格不折行、文本列与副行可折、每个表格包一层横向滚动容器（装不下时表内滚动，不撑破内容区）；费用页签「估价」分项各自整体不折行；趋势页签在后端不提供昨日对比的范围下不渲染「对比昨日」列（原先逐行写「昨日无数据」）；表格单元格内边距 8px→6px，费用页签供应商标识在首个「:」后放可断点（长标识不再把列撑宽）；时间范围新增「今天」预设，从「今日合计」卡进入默认选中（窗口 = 今日零点到明日零点，趋势自动按小时分桶并带昨日同期对比；其余范围默认仍为最近 7 天）；四卡标题行右侧范围胶囊里的「详情」图标与文字垂直居中（statGroupCore 规则，骨架字号行与工具卡样式串不变）
      * → v552 统计详情请求页签模型列的供应商标识截短（Issue #574 真机观察，specs/usage-detail-center.md §8.3）：account:… 形态的长标识有近四十个字符，默认弹框宽度（760px）下模型列只有约 100px，副行折成三行把整行撑高；现超过 14 个字符截到 14 个加省略号，全文放进副行的 title（费用页签的供应商标识不截短，那里有列宽预算与可断点）
      * → v554 宠物素材库（specs/pet-library.md；原选 v549、v550，首版改 v552，三者先后被硬件传感器增强线与统计详情线占用——v551、v553 为在途 PR 预留——最终顺延至 v554：设置「像素伙伴」新增「我的宠物」卡与「添加宠物」弹窗——在线安装 Awesome Codex Pet / Petdex 两画廊的宠物或本地导入 ZIP（主进程受限下载，SHA-256 / 尺寸 / 真实解码逐项校验；仓库不含任何宠物素材，全部由用户本机导入），Codex 图集 V1 / V2 接入既有 actor 舞台（新增悬停打招呼、拖拽方向、V2 十六向环视、窗口内自由停放），库与配置落在 ~/.zcode/zusage-pets/；主进程新增热模块 pet-library.cjs（src/pet/ 分片），首次启用需完全重启 ZCode。
+     * → v555 设置「像素伙伴」的「我的宠物」卡移至「全状态实时预览」卡之后（用户指定顺序；与主卡、预览卡同级，不再嵌在主卡内）。
      */
-    var VERSION = "v554";
+    var VERSION = "v555";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -2860,25 +2861,6 @@
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="five_crabs" aria-pressed="false">' + L("五宠+三蟹", "5 Pets + 3 Crabs") + '</button>' +
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="off" aria-pressed="true">' + L("全员休息", "All Off") + '</button>' +
       '</div>' +
-      /* v554 宠物库「我的宠物」卡：外壳静态、hidden 直到 05-pet-library-ui 的 zuPetLibSyncPanel 判 supported=true；
-       * 动态内容（计数/条目列表/控件值态/aria/状态区文本）全部由该分片回填，卡片文案随 buildPanel 语言重建 */
-      '<div class="zu-settings-card zu-pet-card" hidden>' +
-      '<div class="zu-pet-head"><span class="zu-pet-title">' + L("我的宠物", "My pets") + '</span>' +
-      '<span class="zu-pet-count"></span>' +
-      '<button type="button" class="zu-pet-add">' + (typeof zuIcon === "function" ? zuIcon("plus", 14) : "") + L("添加宠物", "Add a pet") + '</button></div>' +
-      '<div class="zu-pet-status" role="status" aria-live="polite"></div>' +
-      '<div class="zu-pet-list"></div>' +
-      '<div class="zu-pet-empty" hidden>' + L("还没有宠物。粘贴安装命令在线安装，或导入本地 ZIP。", "No pets yet. Install online with an install command, or import a local ZIP.") + '</div>' +
-      '<div class="zu-pet-ctl">' +
-      '<div class="zu-pet-ctl-row"><span>' + L("停放位置", "Placement") + '</span><span class="zu-pet-seg">' +
-      '<button type="button" class="zu-pet-seg-btn" data-placement="composer" aria-pressed="true">' + L("输入框舞台", "Composer stage") + '</button>' +
-      '<button type="button" class="zu-pet-seg-btn" data-placement="free" aria-pressed="false">' + L("窗口内自由停放", "Free roaming in window") + '</button></span></div>' +
-      '<label class="zu-pet-ctl-row"><span>' + L("尺寸", "Size") + '</span><input type="range" class="zu-pet-range" data-ctl="scale" min="50" max="150" step="5" value="100" aria-label="' + L("尺寸", "Size") + '"><span class="zu-pet-val">100%</span></label>' +
-      '<label class="zu-pet-ctl-row"><span>' + L("打招呼", "Greeting wave") + '</span><input type="checkbox" class="zu-pet-chk" data-ctl="hover" checked></label>' +
-      '<label class="zu-pet-ctl-row"><span>' + L("环视", "Look around") + '</span><input type="checkbox" class="zu-pet-chk" data-ctl="look" checked><input type="range" class="zu-pet-range" data-ctl="radius" min="100" max="500" step="10" value="220" aria-label="' + L("环视半径", "Look radius") + '"><span class="zu-pet-val">220px</span></label>' +
-      '<div class="zu-pet-looknote" hidden>' + L("环视仅 V2 图集可用。", "Look around needs a V2 spritesheet.") + '</div>' +
-      '<button type="button" class="zu-pet-reset">' + L("重置位置", "Reset placement") + '</button></div>' +
-      '<div class="zu-pet-note">' + L("素材只保存在本机，不会上传。", "Assets stay on this machine. Nothing is uploaded.") + '</div></div>' +
       settingRow('<input type="checkbox" class="zu-mascot-habitat-enable">', L("显示昼夜像素摆件", "Show day/night habitat prop"), L("在输入卡片顶缘最右侧随时间展示 11 款昼夜像素摆件（台灯、灯笼、烛火、篝火、水晶、星光罐、仙人掌、沙漏、热咖啡、书堆、黑胶唱片），单击摆件可切换款式。默认开启。", "Displays 11 time-of-day pixel habitat props on the right edge (lamp, lantern, candle, campfire, crystal, star jar, cactus, hourglass, coffee, books, vinyl). Click the prop to cycle styles. On by default.")) +
       '</div>' +
       '<div class="zu-settings-card">' +
@@ -2916,7 +2898,29 @@
       '<button type="button" class="zu-mascot-pose-btn" data-pose="tickle" aria-pressed="false">' + L("疯狂挠痒痒", "Tickle") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="drag" aria-pressed="false">' + L("拎起悬空晃", "Drag dangle") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="squash" aria-pressed="false">' + L("落地挤压回弹", "Landing squash") + '</button>' +
-      '</div></div></section>' +
+      '</div></div>' +
+      /* v555 起「我的宠物」卡移至「全状态实时预览」卡之后（用户指定顺序）：与主卡、预览卡同级，
+       * 外壳静态、hidden 直到 05-pet-library-ui 的 zuPetLibSyncPanel 判 supported=true；动态内容全部由该分片回填 */
+      /* v554 宠物库「我的宠物」卡：外壳静态、hidden 直到 05-pet-library-ui 的 zuPetLibSyncPanel 判 supported=true；
+       * 动态内容（计数/条目列表/控件值态/aria/状态区文本）全部由该分片回填，卡片文案随 buildPanel 语言重建 */
+      '<div class="zu-settings-card zu-pet-card" hidden>' +
+      '<div class="zu-pet-head"><span class="zu-pet-title">' + L("我的宠物", "My pets") + '</span>' +
+      '<span class="zu-pet-count"></span>' +
+      '<button type="button" class="zu-pet-add">' + (typeof zuIcon === "function" ? zuIcon("plus", 14) : "") + L("添加宠物", "Add a pet") + '</button></div>' +
+      '<div class="zu-pet-status" role="status" aria-live="polite"></div>' +
+      '<div class="zu-pet-list"></div>' +
+      '<div class="zu-pet-empty" hidden>' + L("还没有宠物。粘贴安装命令在线安装，或导入本地 ZIP。", "No pets yet. Install online with an install command, or import a local ZIP.") + '</div>' +
+      '<div class="zu-pet-ctl">' +
+      '<div class="zu-pet-ctl-row"><span>' + L("停放位置", "Placement") + '</span><span class="zu-pet-seg">' +
+      '<button type="button" class="zu-pet-seg-btn" data-placement="composer" aria-pressed="true">' + L("输入框舞台", "Composer stage") + '</button>' +
+      '<button type="button" class="zu-pet-seg-btn" data-placement="free" aria-pressed="false">' + L("窗口内自由停放", "Free roaming in window") + '</button></span></div>' +
+      '<label class="zu-pet-ctl-row"><span>' + L("尺寸", "Size") + '</span><input type="range" class="zu-pet-range" data-ctl="scale" min="50" max="150" step="5" value="100" aria-label="' + L("尺寸", "Size") + '"><span class="zu-pet-val">100%</span></label>' +
+      '<label class="zu-pet-ctl-row"><span>' + L("打招呼", "Greeting wave") + '</span><input type="checkbox" class="zu-pet-chk" data-ctl="hover" checked></label>' +
+      '<label class="zu-pet-ctl-row"><span>' + L("环视", "Look around") + '</span><input type="checkbox" class="zu-pet-chk" data-ctl="look" checked><input type="range" class="zu-pet-range" data-ctl="radius" min="100" max="500" step="10" value="220" aria-label="' + L("环视半径", "Look radius") + '"><span class="zu-pet-val">220px</span></label>' +
+      '<div class="zu-pet-looknote" hidden>' + L("环视仅 V2 图集可用。", "Look around needs a V2 spritesheet.") + '</div>' +
+      '<button type="button" class="zu-pet-reset">' + L("重置位置", "Reset placement") + '</button></div>' +
+      '<div class="zu-pet-note">' + L("素材只保存在本机，不会上传。", "Assets stay on this machine. Nothing is uploaded.") + '</div></div>' +
+      '</section>' +
       '<section class="zu-settings-section" data-sec="enhance-provider"' + secHiddenAttr("enhance-provider") + '><div class="cap">' + L("提示词增强", "Prompt enhancement") + '</div>' +
       '<div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-enhance-toggle">', L("增强提示词按钮", "Prompt enhance button"), typeof mobileMode !== "undefined" && mobileMode
