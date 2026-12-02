@@ -23,16 +23,23 @@ const INDEX_URL = "https://raw.githubusercontent.com/legeling/awesome-codex-pet/
 /* ---------- fixtures ---------- */
 
 function riffWebp(width, height) {
+  // 扩展格式 = VP8X（Alpha 位 0x10）+ 图像块；只有 VP8X 的缓冲区不是完整 WebP（02-image 现要求图像块在场）
   const payload = Buffer.alloc(10);
+  payload[0] = 0x10;
   payload.writeUIntLE(width - 1, 4, 3);
   payload.writeUIntLE(height - 1, 7, 3);
+  const bits = (width - 1) + ((height - 1) * 16384);
+  const img = Buffer.from([0x2f, bits & 0xFF, (bits >>> 8) & 0xFF, (bits >>> 16) & 0xFF, (bits >>> 24) & 0xFF]);
   const body = [Buffer.from("WEBP", "latin1")];
   const head = Buffer.alloc(8);
   head.write("VP8X", 0, "latin1");
   head.writeUInt32LE(10, 4);
-  body.push(head, payload);
+  const head2 = Buffer.alloc(8);
+  head2.write("VP8L", 0, "latin1");
+  head2.writeUInt32LE(img.length, 4);
+  body.push(head, payload, head2, img);
   const out = Buffer.concat([Buffer.from("RIFF", "latin1"), Buffer.alloc(4)].concat(body));
-  out.writeUInt32LE(4 + 8 + 10, 4);
+  out.writeUInt32LE(4 + 8 + 10 + 8 + img.length, 4);
   return out;
 }
 
@@ -451,14 +458,16 @@ test("get-asset pushes bounded chunks then chunk-end; enforces key grammar and s
 });
 
 test("get-asset stops pushing chunks when the window is gone", async () => {
-  /* 两块合法 WebP：VP8X 之后带一个大 pad chunk（RIFF size 与实际长度一致，图片头校验可过） */
+  /* 两块合法 WebP：VP8X + VP8L 图像块之后带一个大 pad chunk（RIFF size 与实际长度一致，图片头校验可过） */
   const vp8x = Buffer.alloc(10);
+  vp8x[0] = 0x10;
   vp8x.writeUIntLE(1535, 4, 3);
   vp8x.writeUIntLE(1871, 7, 3);
+  const vp8l = Buffer.from([0x2f, 0xff, 0xff, 0xff, 0x6f]);   // 1536×1872 minus-one 位域
   const pad = Buffer.alloc(262200);
   const inner = [Buffer.from("WEBP", "latin1")];
   let innerSize = 4;
-  for (const [fourcc, payload] of [["VP8X", vp8x], ["FAKE", pad]]) {
+  for (const [fourcc, payload] of [["VP8X", vp8x], ["VP8L", vp8l], ["FAKE", pad]]) {
     const head = Buffer.alloc(8);
     head.write(fourcc, 0, "latin1");
     head.writeUInt32LE(payload.length, 4);

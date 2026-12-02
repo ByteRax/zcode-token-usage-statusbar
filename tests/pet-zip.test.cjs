@@ -322,3 +322,16 @@ test("rejects zip larger than 16MiB", () => {
   z.copy(fake, 0);
   assert.strictEqual(codeOf(() => petZipRead(fake)), "bad_zip");
 });
+
+/* 第一轮审查 J-R1-MAIN-14 的回归：条目类型白名单（FIFO / socket 也要拒） */
+test("rejects FIFO and socket entry types via external attributes (type allowlist, not a blacklist)", () => {
+  assert.strictEqual(codeOf(() => petZipRead(buildZip(rootEntries({
+    manifest: { extAttr: 0x11A40000 },   // S_IFIFO | 0644
+  })))), "bad_zip");
+  assert.strictEqual(codeOf(() => petZipRead(buildZip(rootEntries({
+    atlas: { extAttr: 0xC1A40000 },      // S_IFSOCK | 0644
+  })))), "bad_zip");
+  assert.strictEqual(codeOf(() => petZipRead(buildZip(rootEntries({
+    manifest: { extAttr: 0x81A40000 },   // S_IFREG | 0644：普通文件照常通过
+  })))), null, "regular file is accepted");
+});

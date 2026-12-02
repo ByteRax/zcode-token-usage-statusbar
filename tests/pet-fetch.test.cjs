@@ -80,9 +80,12 @@ test("assertAllowedUrl accepts whitelisted https route and rejects everything el
     ["https://raw.githubusercontent.com\\evil/", "unsafe_url"],
     ["https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/%2e%2e/pet.json", "unsafe_url"],
     ["https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/..%2fpet.json", "unsafe_url"],
-    // 明文点段被 URL 规范化折叠后不再匹配 pathRe → unsupported_host（仍是拒绝，码不同）；
-    // 编码点段（%2e%2e）由原始串检查拦为 unsafe_url。
-    ["https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/a/../pet.json", "unsupported_host"],
+    // 明文点段与编码点段都在**原始串**预检里拦为 unsafe_url（第一轮审查 J-R1-MAIN-09：new URL() 会把
+    // /a/../b 折叠成 /b，归一化之后再查就查不出来；此前靠折叠后 pathRe 不匹配才拒，码是 unsupported_host）
+    ["https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/a/../pet.json", "unsafe_url"],
+    ["https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/a/%2e/pet.json", "unsafe_url"],
+    ["https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/x/pet.json#frag", "unsafe_url"],
+    ["https://raw.githubusercontent.com:443/legeling/awesome-codex-pet/main/pets/x/pet.json", "unsafe_url"],
     ["https://raw.githubusercontent.com/other/repo/main/pets/x/pet.json", "unsupported_host"],
     ["https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/" + "x".repeat(600) + "/pet.json", "unsafe_url"],
     ["https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/a\nb/pet.json", "unsafe_url"],
@@ -260,4 +263,25 @@ test("fetchBounded rejects when transport stream closes before end", async () =>
     return { statusCode: 200, headers: {}, stream, abort: () => stream.destroy() };
   };
   assert.strictEqual(await codeOfAsync(() => fetchBounded(URL_OK, { route: ROUTE, limitBytes: 1024, transport: t })), "network");
+});
+
+/* 第一轮审查 J-R1-MAIN-08 / 09 的回归 */
+test("IPv6 policy is an allowlist (2000::/3 minus special-purpose ranges); IPv4-embedded forms validate the tail", () => {
+  const blocked = ["::7f00:1", "::0a00:0001", "::ffff:0:127.0.0.1", "64:ff9b:1::127.0.0.1", "100::1", "fec0::1", "2002:7f00:0001::1", "2001::1",
+    "2001:db8:1::1", "2001:2::1", "3fff::1", "::", "::1", "fc00::1", "fe80::1", "ff02::1", "::ffff:10.0.0.1", "64:ff9b::a00:1", "::192.168.1.1", "2001:10::1"];
+  for (const ip of blocked) assert.strictEqual(isPublicIp(ip), false, "blocked: " + ip);
+  const ok = ["2606:2800:220:1:248:1893:25c8:1946", "2400:3200::1", "2001:4860:4860::8888", "2a00:1450:4001:81b::200e", "::ffff:8.8.8.8", "64:ff9b::808:808"];
+  for (const ip of ok) assert.strictEqual(isPublicIp(ip), true, "public: " + ip);
+});
+
+test("assertAllowedUrl checks the raw string before URL() normalizes it (dot segments, %2e, fragment, explicit :443)", () => {
+  const base = "https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/";
+  for (const u of [
+    base + "a/../pet.json", base + "a/./pet.json", base + "a/%2e/pet.json", base + "x/pet.json#evil",
+    "https://raw.githubusercontent.com:443/legeling/awesome-codex-pet/main/pets/x/pet.json",
+    base + "x/%00pet.json", base + "x/pet%252e%252e", base + "x/pet.json ",
+  ]) {
+    assert.strictEqual(codeOf(() => assertAllowedUrl(u, ROUTE, true)), "redirect_rejected", "redirect mode: " + u);
+    assert.strictEqual(codeOf(() => assertAllowedUrl(u, ROUTE, false)), "unsafe_url", "root mode: " + u);
+  }
 });

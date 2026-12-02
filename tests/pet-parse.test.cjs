@@ -201,7 +201,8 @@ test("URL 负向：协议 / userinfo / 端口 / hash / 编码与点段 / 反斜�
   throws(() => p.parsePetInput("https://petdex.dev%2f.evil/x"), "unsafe_url");
   throws(() => p.parsePetInput("https://petdex.dev\\evil/install/boba"), "unsafe_url", "反斜杠");
   throws(() => p.parsePetInput("https://127.0.0.1/install/boba"), "unsupported_host", "IPv4 字面量");
-  throws(() => p.parsePetInput("https://[::1]/install/boba"), "unsupported_host", "IPv6 字面量");
+  throws(() => p.parsePetInput("https://[::1]/install/boba"), "unsafe_url", "IPv6 字面量（主机带冒号，原始串显式端口预检先拦；归一化前就是 IP 字面量）");
+  throws(() => p.parsePetInput("https://petdex.dev:443/install/boba"), "unsafe_url", "显式默认端口 :443（归一化后看不出来，必须查原始串）");
   throws(() => p.parsePetInput("https://petdex.dev.evil.com/install/boba"), "unsupported_host", "同形后缀域");
   throws(() => p.parsePetInput("https://petdex.dev./install/boba"), "unsupported_host", "尾点域");
   throws(() => p.parsePetInput("https://petdex.dev@localhost/install/boba"), "unsafe_url", "userinfo 指向本机");
@@ -349,4 +350,18 @@ test("plan 不变量：parsePetInput/As 输出不含任何 URL；petdex URL 只�
   const pair = p.parsePetdexScript(BOBA_SCRIPT);
   assert.ok(/^https:\/\/assets\.petdex\.dev\//.test(pair.manifestUrl));
   assert.ok(/^https:\/\/assets\.petdex\.dev\//.test(pair.imageUrl));
+});
+
+/* 第一轮审查 J-R1-MAIN-10 / 14 的回归 */
+test("manifest: inherited Object key names are unknown keys; C1 and line/paragraph separators are unsafe text; explicit default port is unsafe", () => {
+  for (const k of ["toString", "hasOwnProperty", "valueOf", "constructor", "__proto__", "isPrototypeOf"]) {
+    const m = JSON.parse('{"id":"boba","' + k + '":1}');
+    throws(() => p.validatePetManifest(m), "unknown_manifest_key", k);   // 经 parsePetJson 入口时 __proto__ 更早被 proto_key 拦下
+    if (k === "__proto__" || k === "constructor" || k === "prototype") throws(() => p.parsePetJson('{"id":"boba","' + k + '":1}'), "proto_key", k + " via parsePetJson");
+  }
+  for (const bad of ["\u0085", "\u009b", "\u2028", "\u2029", "\u200b", "\u202e"]) {
+    throws(() => p.validatePetManifest({ id: "boba", displayName: "Bo" + bad + "ba" }), "manifest_bad_field", "displayName " + JSON.stringify(bad));
+    throws(() => p.validatePetManifest({ id: "boba", displayName: "Boba", description: "x" + bad }), "manifest_bad_field", "description " + JSON.stringify(bad));
+  }
+  throws(() => p.parsePetInput("https://petdex.dev:443/install/boba"), "unsafe_url", "显式默认端口 :443（归一化后看不出来，必须查原始串）");
 });

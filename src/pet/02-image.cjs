@@ -19,39 +19,51 @@ function petImageU32be(b, o) { return ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 
 
 function petImageFourcc(b, o) { return String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]); }
 
-/* WebP：RIFF 容器遍历，取 VP8X（含动画位）或 VP8/VP8L 的尺寸。 */
+/* WebP（RFC 9649）：RIFF 容器遍历。尺寸取自 VP8X 画布（canvas-1，24 位）、VP8 关键帧（14 位原值，
+ * RFC 6386 §9.1 不减一）或 VP8L（14 位 minus-one）。动画一律拒绝：VP8X 的 Animation 位是 0x02——
+ * 0x10 是 Alpha 位（第一轮审查 J-R1-MAIN-02：此前把透明位当动画位，合法透明静态图集被误拒、动态图
+ * 反被放行；测试里手工伪造的缓冲区与实现犯了镜像错误），且见到 VP8X 后继续遍历，任何 ANIM / ANMF
+ * chunk 都拒绝。保留位（0xC0 / 0x01）非零同样拒绝。 */
 function petImageWebpHeader(buf) {
   if (buf.length < 21) throw petImageBad("webp too small");   // RIFF 头 12 + chunk 头 8 + 最短 payload
   if (petImageFourcc(buf, 0) !== "RIFF" || petImageFourcc(buf, 8) !== "WEBP") throw petImageBad("webp magic");
   if (petImageU32leRiff(buf, 4) !== buf.length - 8) throw petImageBad("riff size mismatch");
-  let pos = 12;
+  let pos = 12, dims = null, sawImage = false;
   while (pos + 8 <= buf.length) {
     const fourcc = petImageFourcc(buf, pos);
     const size = petImageU32leRiff(buf, pos + 4);
     if (pos + 8 + size > buf.length) throw petImageBad("riff chunk out of range");
     const p = pos + 8;   // payload 起点
+    if (fourcc === "ANIM" || fourcc === "ANMF") throw petErr("animated_image", "webp " + fourcc + " chunk");
     if (fourcc === "VP8X") {
+      if (dims) throw petImageBad("duplicate image header chunk");
       if (size < 10) throw petImageBad("vp8x too small");
-      if (buf[p] & 0x10) throw petErr("animated_image", "vp8x animation flag");
-      return { width: petImageU24le(buf, p + 4) + 1, height: petImageU24le(buf, p + 7) + 1 };
-    }
-    if (fourcc === "VP8 ") {
-      if (size < 10 || (buf[p] & 1) !== 0) throw petImageBad("vp8 not keyframe");
-      if (buf[p + 3] !== 0x9d || buf[p + 4] !== 0x01 || buf[p + 5] !== 0x2a) throw petImageBad("vp8 sync");
-      return { width: (petImageU16le(buf, p + 6) & 0x3FFF) + 1, height: (petImageU16le(buf, p + 8) & 0x3FFF) + 1 };
-    }
-    if (fourcc === "VP8L") {
-      if (size < 5 || buf[p] !== 0x2f) throw petImageBad("vp8l signature");
-      const b0 = petImageU16le(buf, p + 1);
-      const b1 = petImageU16le(buf, p + 3);
-      return { width: (b0 & 0x3FFF) + 1, height: ((b1 & 0x0FFF) << 2 | (b0 >>> 14)) + 1 };
+      const flags = buf[p];
+      if (flags & 0x02) throw petErr("animated_image", "vp8x animation flag");
+      if (flags & 0xC1) throw petImageBad("vp8x reserved flags");
+      dims = { width: petImageU24le(buf, p + 4) + 1, height: petImageU24le(buf, p + 7) + 1 };
+    } else if (fourcc === "VP8 " || fourcc === "VP8L") {
+      if (sawImage) throw petImageBad("multiple image chunks");
+      sawImage = true;
+      let d;
+      if (fourcc === "VP8 ") {
+        if (size < 10 || (buf[p] & 1) !== 0) throw petImageBad("vp8 not keyframe");
+        if (buf[p + 3] !== 0x9d || buf[p + 4] !== 0x01 || buf[p + 5] !== 0x2a) throw petImageBad("vp8 sync");
+        d = { width: petImageU16le(buf, p + 6) & 0x3FFF, height: petImageU16le(buf, p + 8) & 0x3FFF };
+      } else {
+        if (size < 5 || buf[p] !== 0x2f) throw petImageBad("vp8l signature");
+        const b0 = petImageU16le(buf, p + 1);
+        const b1 = petImageU16le(buf, p + 3);
+        d = { width: (b0 & 0x3FFF) + 1, height: ((b1 & 0x0FFF) << 2 | (b0 >>> 14)) + 1 };
+      }
+      if (!dims) dims = d;   // 简单格式：图像块自带尺寸；扩展格式以 VP8X 画布为准
     }
     pos += 8 + size + (size & 1);   // RIFF 奇数长度补齐字节
   }
-  throw petImageBad("no vp chunk");
+  if (!dims || !sawImage) throw petImageBad("no vp chunk");
+  return dims;
 }
 
-/* RIFF/图片内部的 32 位小端（独立于 zip 的实现，避免跨分片共享可变助手） */
 function petImageU32leRiff(b, o) { return (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0; }
 
 /* PNG：签名 + IHDR 尺寸 + acTL（APNG）拒绝。 */

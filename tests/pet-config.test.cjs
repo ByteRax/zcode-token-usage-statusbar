@@ -163,3 +163,14 @@ test('config: 并发 set 串行化（同锁），revision 无跳变冲突', asyn
   assert.equal(g.revision, 1);
   assert.ok(g.config.radius === 101 || g.config.radius === 202, '落盘者是成者');
 });
+
+/* 第一轮审查 J-R1-MAIN-10 的回归：普通对象查表会把继承键名当成已知 */
+test('config: patch with inherited/prototype key names is invalid and leaves revision unchanged', async (t) => {
+  const root = makeTmp(t);
+  const config = pet.createPetConfig({ root });
+  await config.set(0, { radius: 300 });
+  const patch = JSON.parse('{"__proto__":{"a":1},"toString":1,"constructor":2,"hasOwnProperty":3}');
+  assert.equal(await codeOf(config.set(1, patch)), 'invalid');
+  assert.equal(config.get().revision, 1, 'revision unchanged');
+  assert.equal(config.get().config.radius, 300);
+});

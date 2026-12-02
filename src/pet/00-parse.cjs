@@ -267,18 +267,21 @@ function parsePetJson(text) {
 function validatePetManifest(obj, dims, opts) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw petErr("manifest_not_object");
   /* 未知顶层键拒绝（detail 带键名）；允许集 = 合同 §9 冻结七键（含 pet_id/display_name 旧别名） */
-  const allowed = { id: 1, pet_id: 1, displayName: 1, display_name: 1, description: 1, spritesheetPath: 1, spriteVersionNumber: 1 };
+  /* 用 Set 而不是普通对象：普通对象查表会把 toString / hasOwnProperty / valueOf 这类继承来的键名当成「已知」
+   * （第一轮审查 J-R1-MAIN-10） */
+  const allowed = new Set(["id", "pet_id", "displayName", "display_name", "description", "spritesheetPath", "spriteVersionNumber"]);
   const keys = Object.keys(obj);
   for (let i = 0; i < keys.length; i++) {
-    if (!allowed[keys[i]]) throw petErr("unknown_manifest_key", keys[i]);
+    if (!allowed.has(keys[i])) throw petErr("unknown_manifest_key", keys[i]);
   }
   if (obj.id != null && obj.pet_id != null && obj.id !== obj.pet_id) throw petErr("manifest_conflict");
   const id = obj.id != null ? obj.id : obj.pet_id;
   const displayName = obj.displayName != null ? obj.displayName : obj.display_name != null ? obj.display_name : id;
   if (!safePetId(id)) throw petErr("manifest_bad_field", "id");
   /* displayName：≤120、去首尾空格非空、禁控制字符与双向/隐形控制符
-   * （C0/C1、U+202A-202E、U+2066-2069、U+200B-200F、U+2060-2064、U+FEFF，合同 §9） */
-  const unsafeText = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
+   * （C0/C1、U+202A-202E、U+2066-2069、U+200B-200F、U+2060-2064、U+FEFF、行/段分隔符 U+2028/U+2029，合同 §9；
+   * C1 与 U+2028/2029 由第一轮审查 J-R1-MAIN-14 补上） */
+  const unsafeText = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
   if (typeof displayName !== "string" || !displayName.trim() || displayName.length > 120 || unsafeText.test(displayName)) {
     throw petErr("manifest_bad_field", "displayName");
   }
@@ -358,6 +361,7 @@ function petParseHttpsUrl(raw, hosts) {
   if (/[\u0000-\u0020\u007f\\]/.test(raw)) throw petErr("unsafe_url");
   if (/%(?:2e|2f|5c|00|25)/i.test(raw)) throw petErr("unsafe_url");   // 编码点段/编码反斜杠/编码 NUL/编码 %
   if (/(?:^|\/)\.{1,2}(?:\/|$|\?)/.test(raw.slice(8))) throw petErr("unsafe_url");   // 明文 . / .. 段（跳过 "https://"）
+  if (raw.slice(8).split(/[/?#]/, 1)[0].indexOf(":") >= 0) throw petErr("unsafe_url");   // 显式端口（含 :443）：new URL() 归一化后看不出来（J-R1-MAIN-09）
   let u;
   try { u = new URL(raw); } catch (e) { throw petErr("unsafe_url"); }
   if (u.protocol !== "https:" || u.username || u.password || u.port || u.hash) throw petErr("unsafe_url");

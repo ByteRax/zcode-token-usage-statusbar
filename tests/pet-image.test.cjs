@@ -12,10 +12,12 @@ const verify = pet.petImageVerify;
 /* RIFF/WEBP + VP8X chunk（flags bit4 = ANIM） */
 function webpVp8x(width, height, flags) {
   const payload = Buffer.alloc(10);
-  payload[0] = flags || 0;
+  payload[0] = flags || 0;                     // RFC 9649：0x20 ICC / 0x10 Alpha / 0x08 EXIF / 0x04 XMP / 0x02 Animation / 0x01 Rsv
   payload.writeUIntLE(width - 1, 4, 3);
   payload.writeUIntLE(height - 1, 7, 3);
-  return riff([["VP8X", payload]]);
+  const bits = (width - 1) + ((height - 1) * 16384);
+  const img = Buffer.from([0x2f, bits & 0xFF, (bits >>> 8) & 0xFF, (bits >>> 16) & 0xFF, (bits >>> 24) & 0xFF]);
+  return riff([["VP8X", payload], ["VP8L", img]]);   // 扩展格式必带图像块；只有 VP8X 的文件不完整
 }
 
 function riff(chunks) {
@@ -46,8 +48,8 @@ function webpVp8(width, height) {
   const payload = Buffer.alloc(10);
   payload.writeUIntLE(0x002A0000, 0, 3);   // frame tag 3 字节，bit0=0（keyframe），首分区无关
   payload[3] = 0x9d; payload[4] = 0x01; payload[5] = 0x2a;
-  payload.writeUInt16LE(width - 1, 6);
-  payload.writeUInt16LE(height - 1, 8);
+  payload.writeUInt16LE(width, 6);      // 14 位原值（RFC 6386 §9.1）；此前写成 width-1 与实现犯了镜像错误
+  payload.writeUInt16LE(height, 8);
   return riff([["VP8 ", payload]]);
 }
 
@@ -84,8 +86,33 @@ test("webp vp8x still frame at both legal sizes parses", () => {
   assert.strictEqual(parseHeader(webpVp8x(1536, 2288), "webp").height, 2288);
 });
 
-test("webp vp8x animation flag is rejected as animated_image", () => {
-  assert.strictEqual(codeOf(() => parseHeader(webpVp8x(1536, 1872, 0x10), "webp")), "animated_image");
+test("webp vp8x animation flag (0x02) is rejected; alpha (0x10) / exif / xmp / icc are fine; reserved bits rejected", () => {
+  assert.strictEqual(codeOf(() => parseHeader(webpVp8x(1536, 1872, 0x02), "webp")), "animated_image");
+  assert.strictEqual(codeOf(() => parseHeader(webpVp8x(1536, 1872, 0x12), "webp")), "animated_image");
+  for (const ok of [0x00, 0x10, 0x08, 0x04, 0x20, 0x3C]) {
+    assert.strictEqual(parseHeader(webpVp8x(1536, 1872, ok), "webp").width, 1536, "flags " + ok.toString(16));
+  }
+  for (const bad of [0x01, 0x40, 0x80, 0xC0]) {
+    assert.strictEqual(codeOf(() => parseHeader(webpVp8x(1536, 1872, bad), "webp")), "bad_image", "reserved flags " + bad.toString(16));
+  }
+});
+
+/* 真实编码字节（Pillow 生成，见 webp-samples.json）：手工伪造缓冲区曾与实现犯同样的错而假绿 */
+const REAL = JSON.parse(require("node:fs").readFileSync(require("node:path").join(__dirname, "fixtures", "pet-gallery", "webp-samples.json"), "utf8")).samples;
+const realBuf = (name) => {
+  const s = REAL[name];
+  const buf = Buffer.from(s.b64, "base64");
+  assert.strictEqual(buf.length, s.bytes, name + " bytes");
+  assert.strictEqual(require("node:crypto").createHash("sha256").update(buf).digest("hex"), s.sha256, name + " sha256");
+  return buf;
+};
+test("real Pillow WebP: lossless alpha, lossy alpha (VP8X 0x10 + ALPH + VP8) and opaque lossy all parse at contract dims", () => {
+  assert.deepStrictEqual(parseHeader(realBuf("vp8l-alpha-lossless-v1"), "webp"), { format: "webp", mime: "image/webp", width: 1536, height: 1872 });
+  assert.deepStrictEqual(parseHeader(realBuf("vp8x-alph-vp8-lossy-v2"), "webp"), { format: "webp", mime: "image/webp", width: 1536, height: 2288 });
+  assert.deepStrictEqual(parseHeader(realBuf("vp8-opaque-lossy-v1"), "webp"), { format: "webp", mime: "image/webp", width: 1536, height: 1872 });
+});
+test("real Pillow animated WebP (VP8X 0x12 + ANIM + ANMF) is rejected as animated_image", () => {
+  assert.strictEqual(codeOf(() => parseHeader(realBuf("animated-2frame-v1"), "webp")), "animated_image");
 });
 
 test("webp vp8l and vp8 headers parse", () => {
@@ -162,4 +189,11 @@ test("verifyReal: WebP is confirmed by the renderer decoder and must agree with 
   let pngCalled = 0;
   assert.strictEqual((await verifyReal(png(1536, 1872), "png", null, { nativeImage: goodImage, decodeInRenderer: async () => { pngCalled++; return { width: 1, height: 1 }; } })).format, "png");
   assert.strictEqual(pngCalled, 0);
+});
+
+test("extended WebP without an image chunk, or with two image chunks, is rejected", () => {
+  const onlyVp8x = riff([["VP8X", (() => { const b = Buffer.alloc(10); b.writeUIntLE(1535, 4, 3); b.writeUIntLE(1871, 7, 3); return b; })()]]);
+  assert.strictEqual(codeOf(() => parseHeader(onlyVp8x, "webp")), "bad_image");
+  const two = riff([["VP8L", Buffer.from([0x2f, 255, 255, 255, 255, 0])], ["VP8 ", webpVp8(1536, 1872).slice(20, 30)]]);
+  assert.strictEqual(codeOf(() => parseHeader(two, "webp")), "bad_image");
 });

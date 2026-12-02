@@ -52,16 +52,16 @@ function petConfigValidatePatch(patch) {
   const keys = Object.keys(patch);
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
-    if (!PET_CFG_PATCH_KEYS[k]) throw petErr("invalid", k);   // 含 schemaVersion/revision 一并拒绝
+    if (!Object.prototype.hasOwnProperty.call(PET_CFG_PATCH_KEYS, k)) throw petErr("invalid", k);   // 含 schemaVersion/revision 与继承键名一并拒绝
     const v = patch[k];
     if (k === "enabledCustomIds") {
       if (!Array.isArray(v) || v.length > 8) throw petErr("invalid", k);
-      const seen = {};
+      const seen = new Set();
       for (let j = 0; j < v.length; j++) {
         const id = v[j];
         if (typeof id !== "string" || !isPetKey(id)) throw petErr("invalid", k);
-        if (seen[id]) throw petErr("invalid", k + ":duplicate");
-        seen[id] = true;
+        if (seen.has(id)) throw petErr("invalid", k + ":duplicate");
+        seen.add(id);
       }
       out[k] = v.slice();
     } else if (k === "placement") {
@@ -147,16 +147,25 @@ function petCfgAcquireLock(fsMod, lockPath, marker) {
       return lockPath;
     } catch (e) {
       if (!e || e.code !== "EEXIST") throw petErr("io_error", (e && e.message) || "lock");
+      /* 先量锁龄，再单独解析内容：空 / 截断 / 非法 JSON 的锁是崩溃留下的（写在 openSync(wx) 与 writeFileSync
+       * 之间），没有 pid 可查，只能按锁龄判——刚建的空锁（毫秒级）是在途持有者，超过阈值才接管。此前解析失败
+       * 就跳过判定，锁会永久死锁（第一轮审查 J-R1-MAIN-05）。 */
       let stale = false;
-      try {
-        const owner = JSON.parse(fsMod.readFileSync(lockPath, "utf8"));
-        const age = Date.now() - fsMod.statSync(lockPath).mtimeMs;
-        let alive = true;
-        if (typeof process.kill === "function" && owner && Number.isFinite(owner.pid)) {
-          try { process.kill(owner.pid, 0); alive = true; } catch (e2) { alive = e2 && e2.code === "EPERM"; }
+      let age = NaN;
+      try { age = Date.now() - fsMod.statSync(lockPath).mtimeMs; } catch (e3) { /* 锁刚被释放：下一轮重试 */ }
+      if (Number.isFinite(age)) {
+        let owner = null, parsed = false;
+        try { owner = JSON.parse(fsMod.readFileSync(lockPath, "utf8")); parsed = !!(owner && typeof owner === "object"); } catch (e3) { /* 空 / 截断 */ }
+        if (!parsed) {
+          stale = age > PET_CFG_LOCK_STALE_MS;
+        } else {
+          let alive = true;
+          if (typeof process.kill === "function" && Number.isFinite(owner.pid)) {
+            try { process.kill(owner.pid, 0); alive = true; } catch (e2) { alive = !!e2 && e2.code === "EPERM"; }
+          }
+          stale = !alive || age > PET_CFG_LOCK_STALE_MS;
         }
-        stale = !alive || age > PET_CFG_LOCK_STALE_MS;
-      } catch (e3) { }
+      }
       if (stale) {
         try {
           const tmp = lockPath + ".tmp." + process.pid;
@@ -207,18 +216,14 @@ function createPetConfig(opts) {
   const root = o.root ? petCfgPath.resolve(o.root) : petCfgDefaultRoot(process.env);
   const now = o.now || Date.now;
 
-  /* 读：缺文件 = 默认值并落盘（首次读取即写入，幂等）；损坏/未来 schema = fail-closed。 */
-  function get() {
-    petCfgEnsureRoot(fsMod, root);
+  /* 只读解析（不拿锁、不落盘）：缺文件返回 null；损坏/未来 schema = fail-closed 状态。
+   * set() 在锁内用它重读——不能调 get()，get() 的首次落盘也要拿同一把锁（同一进程内不可重入）。 */
+  function readState() {
     const file = petCfgPath.join(root, "config.json");
     let text;
     try { text = fsMod.readFileSync(file, "utf8"); } catch (e) {
       if (e && e.code !== "ENOENT") throw petErr("io_error", (e && e.message) || "read config");
-      const cfg = petConfigDefaults();
-      const tmp = file + ".tmp." + process.pid + "." + now();
-      fsMod.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", "utf8");
-      try { petCfgReplaceFile(fsMod, tmp, file); } catch (e2) { /* 并发首读竞态：另一方已写入，读回来 */ }
-      return { state: "ok", revision: 0, config: cfg };
+      return null;
     }
     let st;
     try { st = JSON.parse(text); } catch (e) { return { state: "corrupt", revision: -1, config: null }; }
@@ -226,6 +231,27 @@ function createPetConfig(opts) {
     if (st.schemaVersion !== 1) return { state: "unsupported-schema", revision: -1, config: null };
     if (!petConfigCheckStored(st)) return { state: "corrupt", revision: -1, config: null };
     return { state: "ok", revision: st.revision, config: st };
+  }
+
+  /* 读：缺文件 = 默认值并落盘（首次读取即写入，幂等）。
+   * 首次落盘在 config.json.lock 内做并二次检查：此前无锁地 tmp+rename，会把并发 set() 刚写出的
+   * revision:1 整份盖回默认值（第一轮审查 J-R1-MAIN-15）。 */
+  function get() {
+    petCfgEnsureRoot(fsMod, root);
+    const st = readState();
+    if (st !== null) return st;
+    const file = petCfgPath.join(root, "config.json");
+    const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PET_CFG_NS });
+    const lockPath = petCfgAcquireLock(fsMod, file + ".lock", marker);
+    try {
+      const fresh = readState();
+      if (fresh !== null) return fresh;   // 等锁期间别的写者已经落盘
+      const cfg = petConfigDefaults();
+      const tmp = file + ".tmp." + process.pid + "." + now();
+      fsMod.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+      petCfgReplaceFile(fsMod, tmp, file);
+      return { state: "ok", revision: 0, config: cfg };
+    } finally { petCfgReleaseLock(fsMod, lockPath, marker); }
   }
 
   /* CAS 写：锁内重读 → revision 比对 → 合并 patch → revision+1 原子写。
@@ -242,7 +268,8 @@ function createPetConfig(opts) {
         lockPath = petCfgAcquireLock(fsMod, petCfgPath.join(root, "config.json.lock"), marker);
       } catch (e) { reject(e); return; }
       try {
-        const cur = get();
+        let cur = readState();
+        if (cur === null) cur = { state: "ok", revision: 0, config: petConfigDefaults() };   // 缺文件：以默认值为基底直接写出 revision 1
         if (cur.state === "corrupt") throw petErr("corrupt", "config.json");
         if (cur.state === "unsupported-schema") throw petErr("unsupported_schema", "config.json");
         const base = cur.config || petConfigDefaults();

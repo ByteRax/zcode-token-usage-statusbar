@@ -310,3 +310,22 @@ test('store: 默认库根定位（env 覆盖与 ~ 展开），测试全程不触
     path.join('/home/t', 'pets'),
   );
 });
+
+/* 第一轮审查 J-R1-MAIN-05 的回归：崩溃留下的空 / 截断锁文件 */
+test('store: empty or truncated lock file is taken over only once it is older than the stale threshold', async (t) => {
+  const root = makeTmp(t);
+  const store = pet.createPetStore({ root });
+  const lockPath = path.join(root, 'index.json.lock');
+  const old = new Date(Date.now() - 60000);
+  for (const body of ['', '{"pid":123', 'not json at all']) {
+    fs.writeFileSync(lockPath, body);
+    fs.utimesSync(lockPath, old, old);
+    const r = await store.install(pkgInput('local-' + body.length + Date.now()));
+    assert.equal(r.ok, true, 'stale unreadable lock is taken over: ' + JSON.stringify(body));
+    assert.equal(fs.existsSync(lockPath), false, 'lock released after use');
+  }
+  // 新鲜的空锁（在途持有者刚 openSync(wx)、还没写完）不能被抢：有界等待后 busy
+  fs.writeFileSync(lockPath, '');
+  assert.equal(await codeOf(store.install(pkgInput('local-fresh'))), 'busy');
+  fs.unlinkSync(lockPath);
+});

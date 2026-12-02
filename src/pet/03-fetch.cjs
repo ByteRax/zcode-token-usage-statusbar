@@ -111,19 +111,17 @@ function petIsPublicIp(ip) {
   if (!w) return false;
   const v4FromTail = [ (w[6] >> 8) & 255, w[6] & 255, (w[7] >> 8) & 255, w[7] & 255 ];
   if (w[5] === 0xFFFF) return petIpV4Public(v4FromTail);                       // ::ffff:/96
-  if (w[0] === 0x64 && w[1] === 0xFF9B && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0) {
-    return petIpV4Public(v4FromTail);                                          // 64:ff9b::/96 NAT64
-  }
-  if (w.every((x) => x === 0)) return false;                                   // ::
-  if (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0 && w[6] === 0 && w[7] === 1) return false; // ::1
-  if (w.slice(0, 6).every((x) => x === 0) && petIpParseV4(ip.slice(ip.lastIndexOf(":") + 1))) {
-    return petIpV4Public(v4FromTail);                                          // IPv4 兼容形 ::a.b.c.d
-  }
-  const lead = w[0];
-  if ((lead & 0xFE00) === 0xFC00) return false;                                // fc00::/7
-  if (lead >= 0xFE80 && lead <= 0xFEBF) return false;                          // fe80::/10
-  if ((lead & 0xFF00) === 0xFF00) return false;                                // ff00::/8
-  if (lead === 0x2001 && w[1] === 0x0DB8) return false;                        // 文档段
+  /* IPv6：白名单 2000::/3（全球单播）再排除 IANA 特殊用途段；IPv4 嵌入形（v4-mapped ::ffff:0:0/96、
+   * NAT64 64:ff9b::/96）只认尾 32 位为公网。此前是黑名单式，漏放行一批非公网段（第一轮审查 J-R1-MAIN-08：
+   * 十六进制 IPv4 兼容 ::7f00:1、SIIT ::ffff:0:127.0.0.1、RFC 8215 64:ff9b:1::、Discard 100::/64、
+   * Site-Local fec0::/10、6to4 2002::/16、Teredo 2001::/32）。 */
+  if (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0xFFFF && w[5] === 0) return petIpV4Public(v4FromTail);   // ::ffff:0:0/96
+  if (w[0] === 0x64 && w[1] === 0xFF9B && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0) return petIpV4Public(v4FromTail);   // 64:ff9b::/96
+  if ((w[0] & 0xE000) !== 0x2000) return false;                                   // 只认 2000::/3
+  if (w[0] === 0x2001 && (w[1] & 0xFE00) === 0) return false;                      // 2001::/23 IETF 保留（Teredo / benchmarking / ORCHID）
+  if (w[0] === 0x2001 && w[1] === 0x0DB8) return false;                            // 2001:db8::/32 文档
+  if (w[0] === 0x2002) return false;                                              // 2002::/16 6to4（内嵌 IPv4 不可信）
+  if (w[0] === 0x3FFF && (w[1] & 0xF000) === 0) return false;                      // 3fff::/20 文档
   return true;
 }
 
@@ -135,14 +133,20 @@ function petAssertAllowedUrl(raw, route, isRedirect) {
   const bad = (detail) => petErr(code, detail);
   if (typeof raw !== "string" || !raw) throw bad("empty");
   if (raw.length > PET_FETCH_LIMITS.urlMax) throw bad("too long");
+  /* 以下预检一律针对**原始字符串**：new URL() 会把 /a/../b 归一成 /b、把 :443 抹掉、把 %2e 当成 .，
+   * 归一化之后再查就全查不出来（第一轮审查 J-R1-MAIN-09）。与 00-parse.petParseHttpsUrl 同口径。 */
   if (raw.indexOf("\\") >= 0) throw bad("backslash");
-  if (/[\x00-\x1f\x7f]/.test(raw)) throw bad("control char");
-  if (/%2e%2e/i.test(raw) || /%2f/i.test(raw) || /%5c/i.test(raw)) throw bad("encoded separator");
+  if (/[\x00-\x20\x7f]/.test(raw)) throw bad("control char");
+  if (/%(?:2e|2f|5c|00|25)/i.test(raw)) throw bad("encoded separator");
+  if (/(?:^|\/)\.{1,2}(?:\/|$|\?)/.test(raw.slice(8))) throw bad("dot segment");
+  if (raw.indexOf("#") >= 0) throw bad("fragment");
+  if (raw.slice(8).split(/[/?#]/, 1)[0].indexOf(":") >= 0) throw bad("explicit port");
   let u;
   try { u = new URL(raw); } catch (e) { throw bad("parse"); }
   if (u.protocol !== "https:") throw bad("protocol");
   if (u.username || u.password) throw bad("userinfo");
   if (u.port) throw bad("port");
+  if (u.hash) throw bad("fragment");
   const host = u.hostname.toLowerCase();
   if (petNet.isIP(host)) throw bad("ip literal");
   const allowed = route && Array.isArray(route.hosts) && route.hosts.indexOf(host) >= 0;
@@ -341,7 +345,7 @@ function petFetchBounded(urlStr, opts) {
             });
           } catch (e) {
             /* transport 拒绝：petErr 原样上抛；cancelled（signal/destroy 语义）优先；其余归 network */
-            if (e && e.code && PET_FETCH_ERR_CODES[e.code]) throw e;
+            if (e && typeof e.code === "string" && Object.prototype.hasOwnProperty.call(PET_FETCH_ERR_CODES, e.code)) throw e;
             if ((e && e.code === "cancelled") || (opts.signal && opts.signal.aborted)) throw petErr("cancelled");
             throw petErr("network", e && e.code ? String(e.code).slice(0, 40) : "transport");
           }

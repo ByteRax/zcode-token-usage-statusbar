@@ -115,8 +115,10 @@ function petZipValidateEntries(entries) {
   for (const e of entries) {
     if (e.flags & 1) throw petZipBad("encrypted: " + petZipSafeName(e.name));
     if (e.method !== 0 && e.method !== 8) throw petZipBad("method: " + petZipSafeName(e.name));
+    /* 条目类型白名单：外部属性高 16 位只许 0（DOS / 未标）或普通文件 0x8000；符号链接、字符/块设备、FIFO、
+     * socket 一律拒绝（此前是黑名单，漏了 FIFO 与 socket——第一轮审查 J-R1-MAIN-14） */
     const fmt = (e.extAttr >>> 16) & 0xF000;
-    if (fmt === 0xA000 || fmt === 0x2000 || fmt === 0x6000) throw petZipBad("entry type: " + petZipSafeName(e.name));
+    if (fmt !== 0 && fmt !== 0x8000) throw petZipBad("entry type: " + petZipSafeName(e.name));
     const isDir = e.name.endsWith("/");
     if (!isDir && (e.extAttr & 0x10)) throw petZipBad("dos dir flag: " + petZipSafeName(e.name));
     if (!isDir) {

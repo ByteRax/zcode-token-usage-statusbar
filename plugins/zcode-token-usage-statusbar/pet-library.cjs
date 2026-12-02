@@ -267,18 +267,21 @@ function parsePetJson(text) {
 function validatePetManifest(obj, dims, opts) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw petErr("manifest_not_object");
   /* 未知顶层键拒绝（detail 带键名）；允许集 = 合同 §9 冻结七键（含 pet_id/display_name 旧别名） */
-  const allowed = { id: 1, pet_id: 1, displayName: 1, display_name: 1, description: 1, spritesheetPath: 1, spriteVersionNumber: 1 };
+  /* 用 Set 而不是普通对象：普通对象查表会把 toString / hasOwnProperty / valueOf 这类继承来的键名当成「已知」
+   * （第一轮审查 J-R1-MAIN-10） */
+  const allowed = new Set(["id", "pet_id", "displayName", "display_name", "description", "spritesheetPath", "spriteVersionNumber"]);
   const keys = Object.keys(obj);
   for (let i = 0; i < keys.length; i++) {
-    if (!allowed[keys[i]]) throw petErr("unknown_manifest_key", keys[i]);
+    if (!allowed.has(keys[i])) throw petErr("unknown_manifest_key", keys[i]);
   }
   if (obj.id != null && obj.pet_id != null && obj.id !== obj.pet_id) throw petErr("manifest_conflict");
   const id = obj.id != null ? obj.id : obj.pet_id;
   const displayName = obj.displayName != null ? obj.displayName : obj.display_name != null ? obj.display_name : id;
   if (!safePetId(id)) throw petErr("manifest_bad_field", "id");
   /* displayName：≤120、去首尾空格非空、禁控制字符与双向/隐形控制符
-   * （C0/C1、U+202A-202E、U+2066-2069、U+200B-200F、U+2060-2064、U+FEFF，合同 §9） */
-  const unsafeText = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
+   * （C0/C1、U+202A-202E、U+2066-2069、U+200B-200F、U+2060-2064、U+FEFF、行/段分隔符 U+2028/U+2029，合同 §9；
+   * C1 与 U+2028/2029 由第一轮审查 J-R1-MAIN-14 补上） */
+  const unsafeText = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
   if (typeof displayName !== "string" || !displayName.trim() || displayName.length > 120 || unsafeText.test(displayName)) {
     throw petErr("manifest_bad_field", "displayName");
   }
@@ -358,6 +361,7 @@ function petParseHttpsUrl(raw, hosts) {
   if (/[\u0000-\u0020\u007f\\]/.test(raw)) throw petErr("unsafe_url");
   if (/%(?:2e|2f|5c|00|25)/i.test(raw)) throw petErr("unsafe_url");   // 编码点段/编码反斜杠/编码 NUL/编码 %
   if (/(?:^|\/)\.{1,2}(?:\/|$|\?)/.test(raw.slice(8))) throw petErr("unsafe_url");   // 明文 . / .. 段（跳过 "https://"）
+  if (raw.slice(8).split(/[/?#]/, 1)[0].indexOf(":") >= 0) throw petErr("unsafe_url");   // 显式端口（含 :443）：new URL() 归一化后看不出来（J-R1-MAIN-09）
   let u;
   try { u = new URL(raw); } catch (e) { throw petErr("unsafe_url"); }
   if (u.protocol !== "https:" || u.username || u.password || u.port || u.hash) throw petErr("unsafe_url");
@@ -613,8 +617,10 @@ function petZipValidateEntries(entries) {
   for (const e of entries) {
     if (e.flags & 1) throw petZipBad("encrypted: " + petZipSafeName(e.name));
     if (e.method !== 0 && e.method !== 8) throw petZipBad("method: " + petZipSafeName(e.name));
+    /* 条目类型白名单：外部属性高 16 位只许 0（DOS / 未标）或普通文件 0x8000；符号链接、字符/块设备、FIFO、
+     * socket 一律拒绝（此前是黑名单，漏了 FIFO 与 socket——第一轮审查 J-R1-MAIN-14） */
     const fmt = (e.extAttr >>> 16) & 0xF000;
-    if (fmt === 0xA000 || fmt === 0x2000 || fmt === 0x6000) throw petZipBad("entry type: " + petZipSafeName(e.name));
+    if (fmt !== 0 && fmt !== 0x8000) throw petZipBad("entry type: " + petZipSafeName(e.name));
     const isDir = e.name.endsWith("/");
     if (!isDir && (e.extAttr & 0x10)) throw petZipBad("dos dir flag: " + petZipSafeName(e.name));
     if (!isDir) {
@@ -763,39 +769,51 @@ function petImageU32be(b, o) { return ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 
 
 function petImageFourcc(b, o) { return String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]); }
 
-/* WebP：RIFF 容器遍历，取 VP8X（含动画位）或 VP8/VP8L 的尺寸。 */
+/* WebP（RFC 9649）：RIFF 容器遍历。尺寸取自 VP8X 画布（canvas-1，24 位）、VP8 关键帧（14 位原值，
+ * RFC 6386 §9.1 不减一）或 VP8L（14 位 minus-one）。动画一律拒绝：VP8X 的 Animation 位是 0x02——
+ * 0x10 是 Alpha 位（第一轮审查 J-R1-MAIN-02：此前把透明位当动画位，合法透明静态图集被误拒、动态图
+ * 反被放行；测试里手工伪造的缓冲区与实现犯了镜像错误），且见到 VP8X 后继续遍历，任何 ANIM / ANMF
+ * chunk 都拒绝。保留位（0xC0 / 0x01）非零同样拒绝。 */
 function petImageWebpHeader(buf) {
   if (buf.length < 21) throw petImageBad("webp too small");   // RIFF 头 12 + chunk 头 8 + 最短 payload
   if (petImageFourcc(buf, 0) !== "RIFF" || petImageFourcc(buf, 8) !== "WEBP") throw petImageBad("webp magic");
   if (petImageU32leRiff(buf, 4) !== buf.length - 8) throw petImageBad("riff size mismatch");
-  let pos = 12;
+  let pos = 12, dims = null, sawImage = false;
   while (pos + 8 <= buf.length) {
     const fourcc = petImageFourcc(buf, pos);
     const size = petImageU32leRiff(buf, pos + 4);
     if (pos + 8 + size > buf.length) throw petImageBad("riff chunk out of range");
     const p = pos + 8;   // payload 起点
+    if (fourcc === "ANIM" || fourcc === "ANMF") throw petErr("animated_image", "webp " + fourcc + " chunk");
     if (fourcc === "VP8X") {
+      if (dims) throw petImageBad("duplicate image header chunk");
       if (size < 10) throw petImageBad("vp8x too small");
-      if (buf[p] & 0x10) throw petErr("animated_image", "vp8x animation flag");
-      return { width: petImageU24le(buf, p + 4) + 1, height: petImageU24le(buf, p + 7) + 1 };
-    }
-    if (fourcc === "VP8 ") {
-      if (size < 10 || (buf[p] & 1) !== 0) throw petImageBad("vp8 not keyframe");
-      if (buf[p + 3] !== 0x9d || buf[p + 4] !== 0x01 || buf[p + 5] !== 0x2a) throw petImageBad("vp8 sync");
-      return { width: (petImageU16le(buf, p + 6) & 0x3FFF) + 1, height: (petImageU16le(buf, p + 8) & 0x3FFF) + 1 };
-    }
-    if (fourcc === "VP8L") {
-      if (size < 5 || buf[p] !== 0x2f) throw petImageBad("vp8l signature");
-      const b0 = petImageU16le(buf, p + 1);
-      const b1 = petImageU16le(buf, p + 3);
-      return { width: (b0 & 0x3FFF) + 1, height: ((b1 & 0x0FFF) << 2 | (b0 >>> 14)) + 1 };
+      const flags = buf[p];
+      if (flags & 0x02) throw petErr("animated_image", "vp8x animation flag");
+      if (flags & 0xC1) throw petImageBad("vp8x reserved flags");
+      dims = { width: petImageU24le(buf, p + 4) + 1, height: petImageU24le(buf, p + 7) + 1 };
+    } else if (fourcc === "VP8 " || fourcc === "VP8L") {
+      if (sawImage) throw petImageBad("multiple image chunks");
+      sawImage = true;
+      let d;
+      if (fourcc === "VP8 ") {
+        if (size < 10 || (buf[p] & 1) !== 0) throw petImageBad("vp8 not keyframe");
+        if (buf[p + 3] !== 0x9d || buf[p + 4] !== 0x01 || buf[p + 5] !== 0x2a) throw petImageBad("vp8 sync");
+        d = { width: petImageU16le(buf, p + 6) & 0x3FFF, height: petImageU16le(buf, p + 8) & 0x3FFF };
+      } else {
+        if (size < 5 || buf[p] !== 0x2f) throw petImageBad("vp8l signature");
+        const b0 = petImageU16le(buf, p + 1);
+        const b1 = petImageU16le(buf, p + 3);
+        d = { width: (b0 & 0x3FFF) + 1, height: ((b1 & 0x0FFF) << 2 | (b0 >>> 14)) + 1 };
+      }
+      if (!dims) dims = d;   // 简单格式：图像块自带尺寸；扩展格式以 VP8X 画布为准
     }
     pos += 8 + size + (size & 1);   // RIFF 奇数长度补齐字节
   }
-  throw petImageBad("no vp chunk");
+  if (!dims || !sawImage) throw petImageBad("no vp chunk");
+  return dims;
 }
 
-/* RIFF/图片内部的 32 位小端（独立于 zip 的实现，避免跨分片共享可变助手） */
 function petImageU32leRiff(b, o) { return (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0; }
 
 /* PNG：签名 + IHDR 尺寸 + acTL（APNG）拒绝。 */
@@ -985,19 +1003,17 @@ function petIsPublicIp(ip) {
   if (!w) return false;
   const v4FromTail = [ (w[6] >> 8) & 255, w[6] & 255, (w[7] >> 8) & 255, w[7] & 255 ];
   if (w[5] === 0xFFFF) return petIpV4Public(v4FromTail);                       // ::ffff:/96
-  if (w[0] === 0x64 && w[1] === 0xFF9B && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0) {
-    return petIpV4Public(v4FromTail);                                          // 64:ff9b::/96 NAT64
-  }
-  if (w.every((x) => x === 0)) return false;                                   // ::
-  if (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0 && w[6] === 0 && w[7] === 1) return false; // ::1
-  if (w.slice(0, 6).every((x) => x === 0) && petIpParseV4(ip.slice(ip.lastIndexOf(":") + 1))) {
-    return petIpV4Public(v4FromTail);                                          // IPv4 兼容形 ::a.b.c.d
-  }
-  const lead = w[0];
-  if ((lead & 0xFE00) === 0xFC00) return false;                                // fc00::/7
-  if (lead >= 0xFE80 && lead <= 0xFEBF) return false;                          // fe80::/10
-  if ((lead & 0xFF00) === 0xFF00) return false;                                // ff00::/8
-  if (lead === 0x2001 && w[1] === 0x0DB8) return false;                        // 文档段
+  /* IPv6：白名单 2000::/3（全球单播）再排除 IANA 特殊用途段；IPv4 嵌入形（v4-mapped ::ffff:0:0/96、
+   * NAT64 64:ff9b::/96）只认尾 32 位为公网。此前是黑名单式，漏放行一批非公网段（第一轮审查 J-R1-MAIN-08：
+   * 十六进制 IPv4 兼容 ::7f00:1、SIIT ::ffff:0:127.0.0.1、RFC 8215 64:ff9b:1::、Discard 100::/64、
+   * Site-Local fec0::/10、6to4 2002::/16、Teredo 2001::/32）。 */
+  if (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0xFFFF && w[5] === 0) return petIpV4Public(v4FromTail);   // ::ffff:0:0/96
+  if (w[0] === 0x64 && w[1] === 0xFF9B && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0) return petIpV4Public(v4FromTail);   // 64:ff9b::/96
+  if ((w[0] & 0xE000) !== 0x2000) return false;                                   // 只认 2000::/3
+  if (w[0] === 0x2001 && (w[1] & 0xFE00) === 0) return false;                      // 2001::/23 IETF 保留（Teredo / benchmarking / ORCHID）
+  if (w[0] === 0x2001 && w[1] === 0x0DB8) return false;                            // 2001:db8::/32 文档
+  if (w[0] === 0x2002) return false;                                              // 2002::/16 6to4（内嵌 IPv4 不可信）
+  if (w[0] === 0x3FFF && (w[1] & 0xF000) === 0) return false;                      // 3fff::/20 文档
   return true;
 }
 
@@ -1009,14 +1025,20 @@ function petAssertAllowedUrl(raw, route, isRedirect) {
   const bad = (detail) => petErr(code, detail);
   if (typeof raw !== "string" || !raw) throw bad("empty");
   if (raw.length > PET_FETCH_LIMITS.urlMax) throw bad("too long");
+  /* 以下预检一律针对**原始字符串**：new URL() 会把 /a/../b 归一成 /b、把 :443 抹掉、把 %2e 当成 .，
+   * 归一化之后再查就全查不出来（第一轮审查 J-R1-MAIN-09）。与 00-parse.petParseHttpsUrl 同口径。 */
   if (raw.indexOf("\\") >= 0) throw bad("backslash");
-  if (/[\x00-\x1f\x7f]/.test(raw)) throw bad("control char");
-  if (/%2e%2e/i.test(raw) || /%2f/i.test(raw) || /%5c/i.test(raw)) throw bad("encoded separator");
+  if (/[\x00-\x20\x7f]/.test(raw)) throw bad("control char");
+  if (/%(?:2e|2f|5c|00|25)/i.test(raw)) throw bad("encoded separator");
+  if (/(?:^|\/)\.{1,2}(?:\/|$|\?)/.test(raw.slice(8))) throw bad("dot segment");
+  if (raw.indexOf("#") >= 0) throw bad("fragment");
+  if (raw.slice(8).split(/[/?#]/, 1)[0].indexOf(":") >= 0) throw bad("explicit port");
   let u;
   try { u = new URL(raw); } catch (e) { throw bad("parse"); }
   if (u.protocol !== "https:") throw bad("protocol");
   if (u.username || u.password) throw bad("userinfo");
   if (u.port) throw bad("port");
+  if (u.hash) throw bad("fragment");
   const host = u.hostname.toLowerCase();
   if (petNet.isIP(host)) throw bad("ip literal");
   const allowed = route && Array.isArray(route.hosts) && route.hosts.indexOf(host) >= 0;
@@ -1215,7 +1237,7 @@ function petFetchBounded(urlStr, opts) {
             });
           } catch (e) {
             /* transport 拒绝：petErr 原样上抛；cancelled（signal/destroy 语义）优先；其余归 network */
-            if (e && e.code && PET_FETCH_ERR_CODES[e.code]) throw e;
+            if (e && typeof e.code === "string" && Object.prototype.hasOwnProperty.call(PET_FETCH_ERR_CODES, e.code)) throw e;
             if ((e && e.code === "cancelled") || (opts.signal && opts.signal.aborted)) throw petErr("cancelled");
             throw petErr("network", e && e.code ? String(e.code).slice(0, 40) : "transport");
           }
@@ -1372,16 +1394,25 @@ function petStoreAcquireLock(fsMod, lockPath, marker) {
       return lockPath;
     } catch (e) {
       if (!e || e.code !== "EEXIST") throw petErr("io_error", (e && e.message) || "lock");
+      /* 先量锁龄，再单独解析内容：空 / 截断 / 非法 JSON 的锁是崩溃留下的（写在 openSync(wx) 与 writeFileSync
+       * 之间），没有 pid 可查，只能按锁龄判——刚建的空锁（毫秒级）是在途持有者，超过阈值才接管。此前解析失败
+       * 就跳过判定，锁会永久死锁（第一轮审查 J-R1-MAIN-05）。 */
       let stale = false;
-      try {
-        const owner = JSON.parse(fsMod.readFileSync(lockPath, "utf8"));
-        const age = Date.now() - fsMod.statSync(lockPath).mtimeMs;
-        let alive = true;
-        if (typeof process.kill === "function" && owner && Number.isFinite(owner.pid)) {
-          try { process.kill(owner.pid, 0); alive = true; } catch (e2) { alive = e2 && e2.code === "EPERM"; }
+      let age = NaN;
+      try { age = Date.now() - fsMod.statSync(lockPath).mtimeMs; } catch (e3) { /* 锁刚被释放：下一轮重试 */ }
+      if (Number.isFinite(age)) {
+        let owner = null, parsed = false;
+        try { owner = JSON.parse(fsMod.readFileSync(lockPath, "utf8")); parsed = !!(owner && typeof owner === "object"); } catch (e3) { /* 空 / 截断 */ }
+        if (!parsed) {
+          stale = age > PET_STORE_LOCK_STALE_MS;
+        } else {
+          let alive = true;
+          if (typeof process.kill === "function" && Number.isFinite(owner.pid)) {
+            try { process.kill(owner.pid, 0); alive = true; } catch (e2) { alive = !!e2 && e2.code === "EPERM"; }
+          }
+          stale = !alive || age > PET_STORE_LOCK_STALE_MS;
         }
-        stale = !alive || age > PET_STORE_LOCK_STALE_MS;
-      } catch (e3) { /* 锁内容读不到按不接管，继续等 */ }
+      }
       if (stale) {
         try {
           const tmp = lockPath + ".tmp." + process.pid;
@@ -1495,7 +1526,8 @@ function petStoreRmPath(fsMod, target) {
 
 /* GC 单个键目录下无引用的 gen：只认 gen-<n> 命名；referenced = 该键当前 index 引用号集合。
  * index 非 ok 时不动任何 gen（没有引用真值，不确定则保留）。 */
-function petStoreGcPackage(fsMod, pkgDir, referenced) {
+function petStoreGcPackage(fsMod, pkgDir, referenced, cut) {
+  /* cut = now() - GC 宽限（注入时钟算出）：此前这里写死 Date.now()，测试推进假时钟后孤儿代际不回收（J-R1-MAIN-15） */
   if (!referenced) return;
   let names;
   try { names = fsMod.readdirSync(pkgDir); } catch (e) { return; }
@@ -1504,7 +1536,7 @@ function petStoreGcPackage(fsMod, pkgDir, referenced) {
     if (!m) continue;   // 不认识的条目绝不碰
     if (referenced.has(parseInt(m[1], 10))) continue;
     const full = petStorePath.join(pkgDir, names[i]);
-    try { if (fsMod.statSync(full).mtimeMs > Date.now() - PET_STORE_GC_AGE_MS) continue; } catch (e) { continue; }
+    try { if (fsMod.statSync(full).mtimeMs > cut) continue; } catch (e) { continue; }
     try { petStoreRmPath(fsMod, full); } catch (e) { }
   }
 }
@@ -1771,7 +1803,7 @@ function createPetStore(opts) {
           if (keys) {
             for (let i = 0; i < keys.length; i++) {
               const refSet = ref.get(keys[i]) || new Set();
-              petStoreGcPackage(fsMod, petStorePath.join(pkgRoot, keys[i]), refSet);
+              petStoreGcPackage(fsMod, petStorePath.join(pkgRoot, keys[i]), refSet, cut);
             }
             // index 已无此键 → 整键目录内 gen 全部无引用，逐个走超龄判定
             for (let i = 0; i < keys.length; i++) {
@@ -1859,16 +1891,16 @@ function petConfigValidatePatch(patch) {
   const keys = Object.keys(patch);
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
-    if (!PET_CFG_PATCH_KEYS[k]) throw petErr("invalid", k);   // 含 schemaVersion/revision 一并拒绝
+    if (!Object.prototype.hasOwnProperty.call(PET_CFG_PATCH_KEYS, k)) throw petErr("invalid", k);   // 含 schemaVersion/revision 与继承键名一并拒绝
     const v = patch[k];
     if (k === "enabledCustomIds") {
       if (!Array.isArray(v) || v.length > 8) throw petErr("invalid", k);
-      const seen = {};
+      const seen = new Set();
       for (let j = 0; j < v.length; j++) {
         const id = v[j];
         if (typeof id !== "string" || !isPetKey(id)) throw petErr("invalid", k);
-        if (seen[id]) throw petErr("invalid", k + ":duplicate");
-        seen[id] = true;
+        if (seen.has(id)) throw petErr("invalid", k + ":duplicate");
+        seen.add(id);
       }
       out[k] = v.slice();
     } else if (k === "placement") {
@@ -1954,16 +1986,25 @@ function petCfgAcquireLock(fsMod, lockPath, marker) {
       return lockPath;
     } catch (e) {
       if (!e || e.code !== "EEXIST") throw petErr("io_error", (e && e.message) || "lock");
+      /* 先量锁龄，再单独解析内容：空 / 截断 / 非法 JSON 的锁是崩溃留下的（写在 openSync(wx) 与 writeFileSync
+       * 之间），没有 pid 可查，只能按锁龄判——刚建的空锁（毫秒级）是在途持有者，超过阈值才接管。此前解析失败
+       * 就跳过判定，锁会永久死锁（第一轮审查 J-R1-MAIN-05）。 */
       let stale = false;
-      try {
-        const owner = JSON.parse(fsMod.readFileSync(lockPath, "utf8"));
-        const age = Date.now() - fsMod.statSync(lockPath).mtimeMs;
-        let alive = true;
-        if (typeof process.kill === "function" && owner && Number.isFinite(owner.pid)) {
-          try { process.kill(owner.pid, 0); alive = true; } catch (e2) { alive = e2 && e2.code === "EPERM"; }
+      let age = NaN;
+      try { age = Date.now() - fsMod.statSync(lockPath).mtimeMs; } catch (e3) { /* 锁刚被释放：下一轮重试 */ }
+      if (Number.isFinite(age)) {
+        let owner = null, parsed = false;
+        try { owner = JSON.parse(fsMod.readFileSync(lockPath, "utf8")); parsed = !!(owner && typeof owner === "object"); } catch (e3) { /* 空 / 截断 */ }
+        if (!parsed) {
+          stale = age > PET_CFG_LOCK_STALE_MS;
+        } else {
+          let alive = true;
+          if (typeof process.kill === "function" && Number.isFinite(owner.pid)) {
+            try { process.kill(owner.pid, 0); alive = true; } catch (e2) { alive = !!e2 && e2.code === "EPERM"; }
+          }
+          stale = !alive || age > PET_CFG_LOCK_STALE_MS;
         }
-        stale = !alive || age > PET_CFG_LOCK_STALE_MS;
-      } catch (e3) { }
+      }
       if (stale) {
         try {
           const tmp = lockPath + ".tmp." + process.pid;
@@ -2014,18 +2055,14 @@ function createPetConfig(opts) {
   const root = o.root ? petCfgPath.resolve(o.root) : petCfgDefaultRoot(process.env);
   const now = o.now || Date.now;
 
-  /* 读：缺文件 = 默认值并落盘（首次读取即写入，幂等）；损坏/未来 schema = fail-closed。 */
-  function get() {
-    petCfgEnsureRoot(fsMod, root);
+  /* 只读解析（不拿锁、不落盘）：缺文件返回 null；损坏/未来 schema = fail-closed 状态。
+   * set() 在锁内用它重读——不能调 get()，get() 的首次落盘也要拿同一把锁（同一进程内不可重入）。 */
+  function readState() {
     const file = petCfgPath.join(root, "config.json");
     let text;
     try { text = fsMod.readFileSync(file, "utf8"); } catch (e) {
       if (e && e.code !== "ENOENT") throw petErr("io_error", (e && e.message) || "read config");
-      const cfg = petConfigDefaults();
-      const tmp = file + ".tmp." + process.pid + "." + now();
-      fsMod.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", "utf8");
-      try { petCfgReplaceFile(fsMod, tmp, file); } catch (e2) { /* 并发首读竞态：另一方已写入，读回来 */ }
-      return { state: "ok", revision: 0, config: cfg };
+      return null;
     }
     let st;
     try { st = JSON.parse(text); } catch (e) { return { state: "corrupt", revision: -1, config: null }; }
@@ -2033,6 +2070,27 @@ function createPetConfig(opts) {
     if (st.schemaVersion !== 1) return { state: "unsupported-schema", revision: -1, config: null };
     if (!petConfigCheckStored(st)) return { state: "corrupt", revision: -1, config: null };
     return { state: "ok", revision: st.revision, config: st };
+  }
+
+  /* 读：缺文件 = 默认值并落盘（首次读取即写入，幂等）。
+   * 首次落盘在 config.json.lock 内做并二次检查：此前无锁地 tmp+rename，会把并发 set() 刚写出的
+   * revision:1 整份盖回默认值（第一轮审查 J-R1-MAIN-15）。 */
+  function get() {
+    petCfgEnsureRoot(fsMod, root);
+    const st = readState();
+    if (st !== null) return st;
+    const file = petCfgPath.join(root, "config.json");
+    const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: PET_CFG_NS });
+    const lockPath = petCfgAcquireLock(fsMod, file + ".lock", marker);
+    try {
+      const fresh = readState();
+      if (fresh !== null) return fresh;   // 等锁期间别的写者已经落盘
+      const cfg = petConfigDefaults();
+      const tmp = file + ".tmp." + process.pid + "." + now();
+      fsMod.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+      petCfgReplaceFile(fsMod, tmp, file);
+      return { state: "ok", revision: 0, config: cfg };
+    } finally { petCfgReleaseLock(fsMod, lockPath, marker); }
   }
 
   /* CAS 写：锁内重读 → revision 比对 → 合并 patch → revision+1 原子写。
@@ -2049,7 +2107,8 @@ function createPetConfig(opts) {
         lockPath = petCfgAcquireLock(fsMod, petCfgPath.join(root, "config.json.lock"), marker);
       } catch (e) { reject(e); return; }
       try {
-        const cur = get();
+        let cur = readState();
+        if (cur === null) cur = { state: "ok", revision: 0, config: petConfigDefaults() };   // 缺文件：以默认值为基底直接写出 revision 1
         if (cur.state === "corrupt") throw petErr("corrupt", "config.json");
         if (cur.state === "unsupported-schema") throw petErr("unsupported_schema", "config.json");
         const base = cur.config || petConfigDefaults();
@@ -2142,9 +2201,11 @@ function petLibSafeDetail(v) {
 }
 
 function petLibEnvelope(e, fallbackStage) {
-  const code = e && typeof e.code === "string" && PET_ERR[e.code] ? e.code : "io_error";
+  /* 查表一律 own-property：普通对象查表会把 constructor / toString 这类继承键名当成「已知」（J-R1-MAIN-10） */
+  const has = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k); };
+  const code = e && typeof e.code === "string" && has(PET_ERR, e.code) ? e.code : "io_error";
   const env = { ok: false, error: code };
-  const stage = PET_LIB_STAGE_BY_CODE[code] || fallbackStage;
+  const stage = (has(PET_LIB_STAGE_BY_CODE, code) && PET_LIB_STAGE_BY_CODE[code]) || fallbackStage;
   if (stage) env.stage = stage;
   if (e && e.httpStatus) env.httpStatus = e.httpStatus;
   const d = petLibSafeDetail(e && e.detail);
@@ -2721,7 +2782,7 @@ function createPetLibrary(deps) {
       deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
       return;
     }
-    const allowed = PET_LIB_REQ_KEYS[action];
+    const allowed = Object.prototype.hasOwnProperty.call(PET_LIB_REQ_KEYS, action) ? PET_LIB_REQ_KEYS[action] : null;
     if (!allowed) {
       deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
       return;

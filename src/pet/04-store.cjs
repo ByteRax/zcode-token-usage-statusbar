@@ -117,16 +117,25 @@ function petStoreAcquireLock(fsMod, lockPath, marker) {
       return lockPath;
     } catch (e) {
       if (!e || e.code !== "EEXIST") throw petErr("io_error", (e && e.message) || "lock");
+      /* 先量锁龄，再单独解析内容：空 / 截断 / 非法 JSON 的锁是崩溃留下的（写在 openSync(wx) 与 writeFileSync
+       * 之间），没有 pid 可查，只能按锁龄判——刚建的空锁（毫秒级）是在途持有者，超过阈值才接管。此前解析失败
+       * 就跳过判定，锁会永久死锁（第一轮审查 J-R1-MAIN-05）。 */
       let stale = false;
-      try {
-        const owner = JSON.parse(fsMod.readFileSync(lockPath, "utf8"));
-        const age = Date.now() - fsMod.statSync(lockPath).mtimeMs;
-        let alive = true;
-        if (typeof process.kill === "function" && owner && Number.isFinite(owner.pid)) {
-          try { process.kill(owner.pid, 0); alive = true; } catch (e2) { alive = e2 && e2.code === "EPERM"; }
+      let age = NaN;
+      try { age = Date.now() - fsMod.statSync(lockPath).mtimeMs; } catch (e3) { /* 锁刚被释放：下一轮重试 */ }
+      if (Number.isFinite(age)) {
+        let owner = null, parsed = false;
+        try { owner = JSON.parse(fsMod.readFileSync(lockPath, "utf8")); parsed = !!(owner && typeof owner === "object"); } catch (e3) { /* 空 / 截断 */ }
+        if (!parsed) {
+          stale = age > PET_STORE_LOCK_STALE_MS;
+        } else {
+          let alive = true;
+          if (typeof process.kill === "function" && Number.isFinite(owner.pid)) {
+            try { process.kill(owner.pid, 0); alive = true; } catch (e2) { alive = !!e2 && e2.code === "EPERM"; }
+          }
+          stale = !alive || age > PET_STORE_LOCK_STALE_MS;
         }
-        stale = !alive || age > PET_STORE_LOCK_STALE_MS;
-      } catch (e3) { /* 锁内容读不到按不接管，继续等 */ }
+      }
       if (stale) {
         try {
           const tmp = lockPath + ".tmp." + process.pid;
@@ -240,7 +249,8 @@ function petStoreRmPath(fsMod, target) {
 
 /* GC 单个键目录下无引用的 gen：只认 gen-<n> 命名；referenced = 该键当前 index 引用号集合。
  * index 非 ok 时不动任何 gen（没有引用真值，不确定则保留）。 */
-function petStoreGcPackage(fsMod, pkgDir, referenced) {
+function petStoreGcPackage(fsMod, pkgDir, referenced, cut) {
+  /* cut = now() - GC 宽限（注入时钟算出）：此前这里写死 Date.now()，测试推进假时钟后孤儿代际不回收（J-R1-MAIN-15） */
   if (!referenced) return;
   let names;
   try { names = fsMod.readdirSync(pkgDir); } catch (e) { return; }
@@ -249,7 +259,7 @@ function petStoreGcPackage(fsMod, pkgDir, referenced) {
     if (!m) continue;   // 不认识的条目绝不碰
     if (referenced.has(parseInt(m[1], 10))) continue;
     const full = petStorePath.join(pkgDir, names[i]);
-    try { if (fsMod.statSync(full).mtimeMs > Date.now() - PET_STORE_GC_AGE_MS) continue; } catch (e) { continue; }
+    try { if (fsMod.statSync(full).mtimeMs > cut) continue; } catch (e) { continue; }
     try { petStoreRmPath(fsMod, full); } catch (e) { }
   }
 }
@@ -516,7 +526,7 @@ function createPetStore(opts) {
           if (keys) {
             for (let i = 0; i < keys.length; i++) {
               const refSet = ref.get(keys[i]) || new Set();
-              petStoreGcPackage(fsMod, petStorePath.join(pkgRoot, keys[i]), refSet);
+              petStoreGcPackage(fsMod, petStorePath.join(pkgRoot, keys[i]), refSet, cut);
             }
             // index 已无此键 → 整键目录内 gen 全部无引用，逐个走超龄判定
             for (let i = 0; i < keys.length; i++) {

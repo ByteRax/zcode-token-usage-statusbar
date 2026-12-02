@@ -36,6 +36,14 @@
       "note": "命令生成器（纯函数导出）；blob 与开发包引用一致。测试以动态 import 复核行为"
     },
     {
+      "name": "install-manifest.excerpt.json",
+      "origin": "derived",
+      "sha256": "a2f145ac57737709f4f28f8630c74cb24a3426cd252bd71560ae0995e7df2f25",
+      "bytes": 6179,
+      "note": "全量 index（173,683B）抽 12 条代表记录：V1/V2 各半、有/无 localizedNames 各半；顶部 _excerptMeta 记录全量指纹",
+      "license": "MIT（legeling/awesome-codex-pet，Copyright (c) 2026 Lingxiaotian；署名见 THIRD_PARTY_NOTICES.md）"
+    },
+    {
       "name": "install-pet-remote.mjs",
       "origin": "upstream",
       "license": "MIT（legeling/awesome-codex-pet，Copyright (c) 2026 Lingxiaotian；署名见 THIRD_PARTY_NOTICES.md）",
@@ -48,12 +56,14 @@
       "note": "远端安装器参考实现（含顶层流程执行，测试只做文本锚点断言，绝不 import/执行）"
     },
     {
-      "name": "install-manifest.excerpt.json",
-      "origin": "derived",
-      "sha256": "a2f145ac57737709f4f28f8630c74cb24a3426cd252bd71560ae0995e7df2f25",
-      "bytes": 6179,
-      "note": "全量 index（173,683B）抽 12 条代表记录：V1/V2 各半、有/无 localizedNames 各半；顶部 _excerptMeta 记录全量指纹",
-      "license": "MIT（legeling/awesome-codex-pet，Copyright (c) 2026 Lingxiaotian；署名见 THIRD_PARTY_NOTICES.md）"
+      "name": "openai-codex-pet-contract.facts.md",
+      "origin": "synthetic",
+      "license": "本仓库自写（合成样本，无第三方内容）",
+      "fetchedAtUTC": "2026-12-02T11:05:00Z",
+      "sha256": "ff6f39b0a2dff579d1378a9218b75e56c53424c5e8b61a531a328378505068dd",
+      "bytes": 738,
+      "note": "本仓库撰写的官方 V1 合同事实摘要（openai/skills 仓库无 LICENSE 文件，原文不入库）",
+      "mirrorsUrlShape": "https://github.com/openai/skills/blob/<sha>/skills/.curated/codex-pet/references/pet-contract.md"
     },
     {
       "name": "pages-summary.md",
@@ -68,6 +78,46 @@
       "sha256": "7f5d120cbe03a46dfa86d54409d43b552617edceb006fd7aca59630c62b3d2b0",
       "bytes": 3838,
       "note": "给 C 的 12 例 fixture 驱动解析用例表（错误码用合同 §4 PET_ERR）；2026-12-02 起第 9/10 例改读合成 petdex 脚本样本（上游脚本文本许可证未标注，不入库）"
+    },
+    {
+      "name": "petdex-install-sample-community.txt",
+      "origin": "synthetic",
+      "license": "本仓库自写（合成样本，无第三方内容）",
+      "fetchedAtUTC": "2026-12-02T11:05:00Z",
+      "sha256": "76d8529d5973feb8e1c84cce59afb280b4fb7b473005f95cf2b5f4122d85d889",
+      "bytes": 558,
+      "note": "合成：petdex community 路由安装脚本的结构（petjson.json + sprite.webp）",
+      "mirrorsUrlShape": "https://petdex.dev/install/<slug>"
+    },
+    {
+      "name": "petdex-install-sample-curated.txt",
+      "origin": "synthetic",
+      "license": "本仓库自写（合成样本，无第三方内容）",
+      "fetchedAtUTC": "2026-12-02T11:05:00Z",
+      "sha256": "3efc332f53018e397f92fecb1cb447ecf494239c28359f992f7788d36308d181",
+      "bytes": 536,
+      "note": "合成：petdex curated 路由安装脚本的结构（一 json 一 webp，同目录，-v2 后缀成对）。上游脚本文本许可证未标注，不入库",
+      "mirrorsUrlShape": "https://petdex.dev/install/<slug>"
+    },
+    {
+      "name": "petjson-petdex-v1-sample.json",
+      "origin": "synthetic",
+      "license": "本仓库自写（合成样本，无第三方内容）",
+      "fetchedAtUTC": "2026-12-02T11:05:00Z",
+      "sha256": "16f1784d29560a32e324d1f1c13710365638ff6cb0d97fb98e7d0426b01194e9",
+      "bytes": 233,
+      "note": "合成：petdex community 路由的 V1 manifest 形态（缺版本字段）",
+      "mirrorsUrlShape": "https://assets.petdex.dev/pets/<slug>-<hash12>/petjson.json"
+    },
+    {
+      "name": "petjson-petdex-v2-sample.json",
+      "origin": "synthetic",
+      "license": "本仓库自写（合成样本，无第三方内容）",
+      "fetchedAtUTC": "2026-12-02T11:05:00Z",
+      "sha256": "0d062c9a68b089742b8ec535d33b9dee7c40f298cce0c04c3c0db1847915c580",
+      "bytes": 255,
+      "note": "合成：petdex curated 路由的 V2 manifest 形态（id 为裸 slug）。上游未逐只标注许可证，不入库",
+      "mirrorsUrlShape": "https://assets.petdex.dev/curated/<slug>/petjson-v2.json"
     },
     {
       "name": "petjson-v1-acp-sample.json",
@@ -90,54 +140,12 @@
       "mirrorsUrlShape": "https://raw.githubusercontent.com/legeling/awesome-codex-pet/<sha>/pets/<pet-slug--author-slug>/pet.json"
     },
     {
-      "name": "petjson-petdex-v2-sample.json",
+      "name": "webp-samples.json",
       "origin": "synthetic",
-      "license": "本仓库自写（合成样本，无第三方内容）",
-      "fetchedAtUTC": "2026-12-02T11:05:00Z",
-      "sha256": "0d062c9a68b089742b8ec535d33b9dee7c40f298cce0c04c3c0db1847915c580",
-      "bytes": 255,
-      "note": "合成：petdex curated 路由的 V2 manifest 形态（id 为裸 slug）。上游未逐只标注许可证，不入库",
-      "mirrorsUrlShape": "https://assets.petdex.dev/curated/<slug>/petjson-v2.json"
-    },
-    {
-      "name": "petjson-petdex-v1-sample.json",
-      "origin": "synthetic",
-      "license": "本仓库自写（合成样本，无第三方内容）",
-      "fetchedAtUTC": "2026-12-02T11:05:00Z",
-      "sha256": "16f1784d29560a32e324d1f1c13710365638ff6cb0d97fb98e7d0426b01194e9",
-      "bytes": 233,
-      "note": "合成：petdex community 路由的 V1 manifest 形态（缺版本字段）",
-      "mirrorsUrlShape": "https://assets.petdex.dev/pets/<slug>-<hash12>/petjson.json"
-    },
-    {
-      "name": "petdex-install-sample-curated.txt",
-      "origin": "synthetic",
-      "license": "本仓库自写（合成样本，无第三方内容）",
-      "fetchedAtUTC": "2026-12-02T11:05:00Z",
-      "sha256": "3efc332f53018e397f92fecb1cb447ecf494239c28359f992f7788d36308d181",
-      "bytes": 536,
-      "note": "合成：petdex curated 路由安装脚本的结构（一 json 一 webp，同目录，-v2 后缀成对）。上游脚本文本许可证未标注，不入库",
-      "mirrorsUrlShape": "https://petdex.dev/install/<slug>"
-    },
-    {
-      "name": "petdex-install-sample-community.txt",
-      "origin": "synthetic",
-      "license": "本仓库自写（合成样本，无第三方内容）",
-      "fetchedAtUTC": "2026-12-02T11:05:00Z",
-      "sha256": "76d8529d5973feb8e1c84cce59afb280b4fb7b473005f95cf2b5f4122d85d889",
-      "bytes": 558,
-      "note": "合成：petdex community 路由安装脚本的结构（petjson.json + sprite.webp）",
-      "mirrorsUrlShape": "https://petdex.dev/install/<slug>"
-    },
-    {
-      "name": "openai-codex-pet-contract.facts.md",
-      "origin": "synthetic",
-      "license": "本仓库自写（合成样本，无第三方内容）",
-      "fetchedAtUTC": "2026-12-02T11:05:00Z",
-      "sha256": "ff6f39b0a2dff579d1378a9218b75e56c53424c5e8b61a531a328378505068dd",
-      "bytes": 738,
-      "note": "本仓库撰写的官方 V1 合同事实摘要（openai/skills 仓库无 LICENSE 文件，原文不入库）",
-      "mirrorsUrlShape": "https://github.com/openai/skills/blob/<sha>/skills/.curated/codex-pet/references/pet-contract.md"
+      "license": "本仓库自写（Pillow 程序化编码的合成色块，无任何第三方像素）",
+      "sha256": "5c80c4c27b2d7567a164bda8f123058e4c629542123c20772e297050d0bb8e92",
+      "bytes": 96761,
+      "note": "真实 WebP 字节样本（透明无损 / 透明有损 VP8X-Alpha / 不透明有损 / 两帧动画），锁 02-image 的 RIFF 解析与动画拒绝（第一轮审查 J-R1-MAIN-02/04）"
     }
   ]
 }

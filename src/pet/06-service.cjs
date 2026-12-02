@@ -68,9 +68,11 @@ function petLibSafeDetail(v) {
 }
 
 function petLibEnvelope(e, fallbackStage) {
-  const code = e && typeof e.code === "string" && PET_ERR[e.code] ? e.code : "io_error";
+  /* 查表一律 own-property：普通对象查表会把 constructor / toString 这类继承键名当成「已知」（J-R1-MAIN-10） */
+  const has = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k); };
+  const code = e && typeof e.code === "string" && has(PET_ERR, e.code) ? e.code : "io_error";
   const env = { ok: false, error: code };
-  const stage = PET_LIB_STAGE_BY_CODE[code] || fallbackStage;
+  const stage = (has(PET_LIB_STAGE_BY_CODE, code) && PET_LIB_STAGE_BY_CODE[code]) || fallbackStage;
   if (stage) env.stage = stage;
   if (e && e.httpStatus) env.httpStatus = e.httpStatus;
   const d = petLibSafeDetail(e && e.detail);
@@ -647,7 +649,7 @@ function createPetLibrary(deps) {
       deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
       return;
     }
-    const allowed = PET_LIB_REQ_KEYS[action];
+    const allowed = Object.prototype.hasOwnProperty.call(PET_LIB_REQ_KEYS, action) ? PET_LIB_REQ_KEYS[action] : null;
     if (!allowed) {
       deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
       return;
