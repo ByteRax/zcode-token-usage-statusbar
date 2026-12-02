@@ -18,7 +18,8 @@ const { getInjectSlice, readInjectSource } = require("./helpers/overlay-extract.
  *  5) 推送 pushFastfetchTo / broadcastFastfetch（信任门 + U+2028/2029 转义）与 pushPluginState fastfetch:1；
  *  6) 账号管家切换 armed 拒绝启动操作，relaunch 放行门把 fastfetchManager.isBusy() 计入；
  *  7) 热换忙态延后、空闲热换（dispose→purge→init→invalidateGroup clearSample:false）、动态 facade getter、
- *     python 选项映射与退出清理顺序（fastfetchManager.dispose → sysmonClient.dispose）。 */
+ *     python 选项映射与退出清理顺序（fastfetchManager.dispose → sysmonClient.dispose）、
+ *     热换批次抛错也放互斥（日志自身抛错同样结算）与忙态推迟 / 失败分开记的日志。 */
 
 const SYSMON_SLICE = getInjectSlice("sysmonBlock");
 const PUSH_STATE_SLICE = getInjectSlice("pushPluginState");
@@ -525,6 +526,9 @@ function fullHarness() {
   let parseFn = (stdout, plat) => ({ ok: true, cpu: 61.5, gpus: [], reason: null, sensorState: "available", rawLen: stdout.length, plat });
   let sysmonInvalidates = [];
   let relaunchCalls = 0, quitCalls = 0;
+  const hotLogs = [];   // 主进程 LOG（console.error）的全部输出：热换日志文案的断言用
+  let updaterStatusError = null;   // 非空时更新链 status() 抛错：让整批热换抛错（落到包装器的失败分支）
+  let logThrows = false;           // 为真时 LOG 自己抛错：热换失败分支不得因此卡死互斥
 
   const app = new EventEmitter();
   app.getPath = () => path.join(FX, "home");
@@ -550,7 +554,7 @@ function fullHarness() {
 
   const sandbox = {
     __dirname: runtimeDir,
-    console: { error: () => {} },
+    console: { error: (...a) => { if (logThrows) throw new Error("console is broken"); hotLogs.push(a.map(String).join(" ")); } },
     Buffer,
     process: { resourcesPath: resourcesDir, execPath: process.execPath, uptime: () => 1, platform: process.platform, arch: process.arch, env: {} },
     setInterval: () => 1,
@@ -636,7 +640,10 @@ function fullHarness() {
         createUpdater: () => {
           updaterInstances += 1;
           return {
-            status: () => ({ busy: updaterBusy, installActive: false, phase: updaterBusy ? "downloading" : "idle" }),
+            status: () => {
+              if (updaterStatusError) throw updaterStatusError;
+              return { busy: updaterBusy, installActive: false, phase: updaterBusy ? "downloading" : "idle" };
+            },
             tick: async () => {},
             request: async () => {},
             noteRuntimeAcked: () => {},
@@ -651,7 +658,7 @@ function fullHarness() {
   const api = sandbox.module.exports.__zusageTest;
   return {
     api, app, ctx, events, acks, mtimes, contents, runtimeDir, pyResolves, queue, pushes, deliveries,
-    sysmonInvalidates,
+    sysmonInvalidates, hotLogs,
     get lastFfOpts() { return lastFfOpts; },
     get relaunchCalls() { return relaunchCalls; },
     get quitCalls() { return quitCalls; },
@@ -660,6 +667,8 @@ function fullHarness() {
     setFfDisposeGate: (p) => { ffDisposeGate = p; },
     nextDisposeCall: () => new Promise((r) => { ffDisposeCalled = r; }),
     setUpdaterBusy: (v) => { updaterBusy = v; },
+    setUpdaterStatusError: (e) => { updaterStatusError = e; },
+    setLogThrows: (v) => { logThrows = v; },
     setPyResolveResult: (v) => { pyResolveResult = v; },
     setParseFn: (fn) => { parseFn = fn; },
   };
@@ -796,6 +805,13 @@ test("hot reload: an updater that turns busy while the batch waits for the old f
   assert.equal(h.api.hotModuleState().mtimes["plugin-updater.cjs"], 1000, "its mtime is not acknowledged: retried next tick");
   assert.equal(h.acks.length, acksAtBoot, "partial: no restart marker is acknowledged");
 
+  // 日志把「忙态推迟」和「真正失败」分开说：更新器不在「失败保留待重启」里
+  const swappedLine = h.hotLogs.find((l) => l.includes("hot reloaded main modules:") && l.includes("fastfetch-manager.cjs"));
+  assert.ok(swappedLine, "the partial swap is logged");
+  assert.ok(swappedLine.includes("（更新器忙，推迟到下一轮: plugin-updater.cjs）"), swappedLine);
+  assert.ok(!swappedLine.includes("失败保留待重启"), swappedLine);
+  assert.ok(h.hotLogs.some((l) => l.includes("hot reload deferred: updater busy (turned busy while the batch was waiting)")));
+
   // 下一轮：更新链空闲后换入并销账
   h.setUpdaterBusy(false);
   assert.equal(await h.api.hotReloadMainModules(), true);
@@ -834,6 +850,37 @@ test("hot reload releases its mutex before it resolves, so a same-realm caller c
     "(async () => { const v = await module.exports.__zusageTest.hotReloadMainModules(); return [v, module.exports.__zusageTest.hotModuleState().busy]; })()", h.ctx);
   assert.equal(value, true);
   assert.equal(busyRightAfter, false, "hotMainBusy must already be false when the awaited call resumes");
+});
+
+test("hot reload: a batch that throws settles as false and releases its mutex, even when the logger itself throws", { timeout: 15000 }, async () => {
+  const h = fullHarness();
+  h.api.createSysmonClientInstance();
+  const acksAtBoot = h.acks.length;
+  const updatersAtBoot = h.updaterInstances;
+  h.mtimes["plugin-updater.cjs"] = 2000;
+  h.contents[path.join(h.runtimeDir, "plugin-updater.cjs")] = "/* plugin-updater.cjs v2 */";
+  h.setUpdaterStatusError(new Error("updater status exploded"));   // 整批热换在读更新链忙态时抛错，落到包装器的失败分支
+
+  // 在沙箱自己的 realm 里 await：调用方恢复的那一刻互斥必须已经放开（跨 realm 会多一拍微任务，掩盖顺序）
+  const run = () => vm.runInContext(
+    "(async () => { const v = await module.exports.__zusageTest.hotReloadMainModules(); return [v, module.exports.__zusageTest.hotModuleState().busy]; })()", h.ctx);
+  assert.deepEqual([...(await run())], [false, false], "a rejected batch reports false and has already released hotMainBusy");
+  assert.equal(h.api.hotModuleState().mtimes["plugin-updater.cjs"], 1000, "a batch that threw acknowledges no mtime");
+  assert.equal(h.updaterInstances, updatersAtBoot, "nothing was rebuilt");
+  assert.ok(h.hotLogs.some((l) => l.includes("hot reload failed: updater status exploded")));
+
+  // LOG 自己也抛错：失败分支照样放互斥、照样结算（等不到就撞上面的超时，不靠睡眠）
+  h.setLogThrows(true);
+  assert.deepEqual([...(await run())], [false, false], "a throwing logger must not leave hotMainBusy stuck");
+  assert.equal(h.api.hotModuleState().busy, false);
+
+  // 抛错原因消失后下一轮照常换入并销账：互斥没有被上一轮的异常带走
+  h.setLogThrows(false);
+  h.setUpdaterStatusError(null);
+  assert.equal(await h.api.hotReloadMainModules(), true);
+  assert.equal(h.api.hotModuleState().mtimes["plugin-updater.cjs"], 2000);
+  assert.equal(h.updaterInstances, updatersAtBoot + 1);
+  assert.ok(h.acks.length > acksAtBoot, "the restart marker is acknowledged once the batch actually lands");
 });
 
 test("relaunch gate blocks restart while fastfetchManager is busy", async () => {
