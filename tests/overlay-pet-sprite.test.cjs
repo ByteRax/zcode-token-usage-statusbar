@@ -84,7 +84,7 @@ function makeEl(rect) {
 }
 
 function readyAdapter(h, opts = {}) {
-  const bitmap = opts.bitmap || makeBitmap(1536, 1872);
+  const bitmap = opts.bitmap || makeBitmap(1536, 2288);
   const adapter = h.ctx.zuPetCreateSpriteAdapter(Object.assign({
     petKey: 'local-glm-girl', sha256: 'a'.repeat(64), asset: bitmap,
   }, opts.adapter || {}));
@@ -186,7 +186,9 @@ test('look hysteresis, v1/reduced fallback', () => {
   a.pointerGaze(50, 0, 5);
   assert.equal(a.tick(5).row, 7);
   a.setReduced(true, 6);
-  assert.deepEqual({ ...a.tick(7) }, { row: 0, col: 0 });
+  assert.deepEqual({ ...a.tick(7) }, { row: 7, col: 0 }, 'reduced shows static first frame of current base pose');
+  a.updatePhase('idle', 'a', 8);
+  assert.deepEqual({ ...a.tick(9) }, { row: 0, col: 0 });
   const v1 = new h.ctx.zuPetAnimator({ version: 1 });
   v1.pointerGaze(50, 0, 0);
   assert.equal(v1.tick(0).row, 0);
@@ -609,4 +611,119 @@ test('diag probe updates in place and is exposed via zuPetDiag', () => {
   assert.equal(diag.decodeCacheBytes, 0);
   assert.equal(diag.timers, 0);
   assert.ok(diag.lastTickAt > 0 || diag.draws === 0, 'lastTickAt tracks activity');
+});
+
+test('onError fires exactly once with adapter arg; async failure skips disposed and notifies live waiter; bad_atlas closes bitmap', async () => {
+  // (a) 同步 bad_image 只触发一次且传入 adapter 自身
+  const h1 = makeCtx();
+  const syncCalls = [];
+  const a1 = h1.ctx.zuPetCreateSpriteAdapter({
+    petKey: 'local-sync-bad', sha256: '1'.repeat(64), asset: { size: 10 }, version: 2,
+    onError: (code, self) => syncCalls.push([code, self]),
+  });
+  assert.equal(syncCalls.length, 1, 'sync bad_image fires onError exactly once');
+  assert.equal(syncCalls[0][0], 'bad_image');
+  assert.ok(syncCalls[0][1] === a1, 'onError receives adapter instance');
+  a1.dispose();
+
+  // (b) 异步共享槽 bad_image：已 dispose 的 A 不收回调，存活的 B 收到一次
+  const h2 = makeCtx();
+  let rejectDecode;
+  h2.ctx.createImageBitmap = () => new Promise((_, rej) => { rejectDecode = rej; });
+  const errA = [], errB = [];
+  const sha2 = '2'.repeat(64);
+  const a2 = h2.ctx.zuPetCreateSpriteAdapter({
+    petKey: 'local-shared-err', sha256: sha2, asset: { size: 10 }, version: 2,
+    onError: (code, self) => errA.push([code, self]),
+  });
+  const b2 = h2.ctx.zuPetCreateSpriteAdapter({
+    petKey: 'local-shared-err', sha256: sha2, asset: { size: 10 }, version: 2,
+    onError: (code, self) => errB.push([code, self]),
+  });
+  a2.dispose();
+  rejectDecode(new Error('corrupt'));
+  await h2.flushMicrotasks();
+  assert.equal(errA.length, 0, 'disposed adapter must not receive onError');
+  assert.equal(errB.length, 1, 'live second waiter receives onError once');
+  assert.equal(errB[0][0], 'bad_image');
+  assert.ok(errB[0][1] === b2);
+  b2.dispose();
+
+  // (c) 异步 bad_atlas 必须关闭异常位图不泄漏
+  const h3 = makeCtx();
+  const badBmp = makeBitmap(500, 500);
+  h3.ctx.createImageBitmap = () => Promise.resolve(badBmp);
+  const errC = [];
+  const a3 = h3.ctx.zuPetCreateSpriteAdapter({
+    petKey: 'local-bad-atlas-async', sha256: '3'.repeat(64), asset: { size: 10 }, version: 2,
+    onError: (code, self) => errC.push([code, self]),
+  });
+  await h3.flushMicrotasks();
+  assert.equal(errC.length, 1);
+  assert.equal(errC[0][0], 'bad_atlas');
+  assert.ok(errC[0][1] === a3);
+  assert.equal(badBmp.closed, true, 'bad_atlas closes decoded bitmap');
+  a3.dispose();
+});
+
+test('V1 bitmap (1536x1872) clamps version to 1 on sync & async decode and draw never clips out of bounds', async () => {
+  // 同步 V1 位图但 version 缺省（默认 2）：钳制为 1，不进入 row 9/10，drawImage 不越界
+  const h = makeCtx();
+  const v1Bmp = makeBitmap(1536, 1872);
+  const ad = h.ctx.zuPetCreateSpriteAdapter({
+    petKey: 'local-v1-clamp', sha256: '4'.repeat(64), asset: v1Bmp,
+  });
+  assert.equal(ad.version, 1, 'adapter version clamped to 1');
+  assert.equal(ad.animator.version, 1, 'animator version clamped to 1');
+  assert.equal(ad.geo().version, 1, 'geo reflects clamped version');
+  ad.setPointer(0, -100, 1000);
+  const fr = ad.frameAt(1000);
+  assert.equal(fr.row, 0, 'V1 bitmap refuses gaze rows');
+  const base = h.drawCalls.length;
+  assert.equal(ad.draw(h.canvasCtx, 0, 0), true);
+  const [, sx, sy, sw, sh] = h.drawCalls[base];
+  assert.ok(sx >= 0 && sy >= 0 && sx + sw <= v1Bmp.width && sy + sh <= v1Bmp.height, 'draw stays within V1 bounds');
+  ad.dispose();
+
+  // 异步解码落定前设过 gaze，落定为 V1 位图时清除 gaze 并钳制 version=1
+  const h2 = makeCtx();
+  let resolveDecode;
+  h2.ctx.createImageBitmap = () => new Promise((r) => { resolveDecode = r; });
+  const ad2 = h2.ctx.zuPetCreateSpriteAdapter({
+    petKey: 'local-v1-async', sha256: '5'.repeat(64), asset: { size: 10 }, version: 2,
+  });
+  ad2.setPointer(0, -100, 1000);
+  assert.equal(ad2.frameAt(1000).row, 9, 'before decode settles, provisional version=2');
+  const v1Bmp2 = makeBitmap(1536, 1872);
+  resolveDecode(v1Bmp2);
+  await h2.flushMicrotasks();
+  assert.equal(ad2.version, 1);
+  assert.equal(ad2.animator.version, 1);
+  assert.equal(ad2.animator.gaze, null, 'provisional gaze cleared on V1 clamp');
+  // 即使在 frameAt 重算前立即 draw，draw() 越界兜底也不得越界裁切
+  const base2 = h2.drawCalls.length;
+  assert.equal(ad2.draw(h2.canvasCtx, 0, 0), true);
+  const call2 = h2.drawCalls[base2];
+  assert.ok(call2[2] + call2[4] <= v1Bmp2.height, 'draw fallback prevents OOB even before next frameAt');
+  ad2.dispose();
+});
+
+test('reducedMotion shows static first frame of current base pose (failed/waiting/running/idle); hidden stays {0,0}', () => {
+  const h = makeCtx();
+  const ad = h.ctx.zuPetCreateSpriteAdapter({
+    petKey: 'local-red-poses', sha256: '6'.repeat(64), asset: makeBitmap(1536, 2288), version: 2, reducedMotion: true,
+  });
+  ad.setStatus('failed', 's1:t1', 1000);
+  assert.deepEqual({ ...ad.frameAt(1100) }, { row: 5, col: 0 }, 'failed static frame');
+  ad.setStatus('waiting', 's1:t1', 1200);
+  assert.deepEqual({ ...ad.frameAt(1300) }, { row: 6, col: 0 }, 'waiting static frame');
+  ad.setStatus('thinking', 's1:t1', 1400);
+  assert.deepEqual({ ...ad.frameAt(1500) }, { row: 7, col: 0 }, 'running static frame');
+  ad.setStatus('idle', 's1:t1', 1600);
+  assert.deepEqual({ ...ad.frameAt(1700) }, { row: 0, col: 0 }, 'idle static frame');
+  // hidden 仍冻结待机首帧 {row:0, col:0}
+  ad.setStatus('failed', 's1:t2', 1800);
+  ad.setHidden(true, 1850);
+  assert.deepEqual({ ...ad.frameAt(1900) }, { row: 0, col: 0 }, 'hidden freezes at {0,0}');
+  ad.dispose();
 });

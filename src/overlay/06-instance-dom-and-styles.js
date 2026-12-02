@@ -1381,7 +1381,7 @@
       ".zu-settings .zu-mascot-pose-btn{padding:6px 12px;border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer}" +
       ".zu-settings .zu-mascot-pose-btn[aria-pressed=\"true\"]{border-color:var(--zu-ui-c-primary,var(--color-primary,#fff));background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
       /* v550 宠物库（05-pet-library-ui）：「我的宠物」卡（06 静态骨架回填）+「添加宠物」文档级单例弹框。
-       * 全部颜色/字号/层级/阴影走 Token；遮罩 rgba 位于 var 回退位（一致性棘轮不计，规格 §7 规则 1）。 */
+       * 全部颜色/字号/层级/阴影走 Token；遮罩复用 .zu-ud-dlg 同款 color-mix + --zu-ui-c-bg 语义 Token。 */
       ".zu-settings .zu-pet-card{margin:0 12px 12px;padding:12px;display:flex;flex-direction:column;gap:10px}" +
       ".zu-settings .zu-pet-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}" +
       ".zu-settings .zu-pet-title{font-weight:600;font-size:var(--zu-ui-fs-base,calc(var(--ui-font-size,14px) + 0px))}" +
@@ -1390,7 +1390,7 @@
       ".zu-settings .zu-pet-add{margin-left:auto;display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;border:1px solid transparent;background:var(--zu-ui-c-primary,var(--color-primary,#fff));color:var(--zu-ui-c-on-primary,var(--color-primary-foreground,#111));font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer;white-space:nowrap}" +
       ".zu-settings .zu-pet-list{display:flex;flex-direction:column;gap:8px}" +
       ".zu-settings .zu-pet-item{display:flex;align-items:center;gap:10px;padding:8px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-lg,var(--radius-lg,0.5rem));background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b))}" +
-      ".zu-settings .zu-pet-item[aria-pressed=\"true\"]{border-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
+      ".zu-settings .zu-pet-item[data-enabled=\"1\"]{border-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
       ".zu-settings .zu-pet-thumb{width:36px;height:39px;flex:0 0 auto;image-rendering:pixelated}" +
       ".zu-settings .zu-pet-meta{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}" +
       ".zu-settings .zu-pet-name{font-weight:600;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));overflow-wrap:anywhere}" +
@@ -1407,7 +1407,7 @@
       ".zu-settings .zu-pet-val{flex:0 0 auto;min-width:52px;text-align:right;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
       ".zu-settings .zu-pet-reset{align-self:flex-start}" +
       ".zu-settings .zu-pet-empty,.zu-settings .zu-pet-note{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
-      ".zu-pet-lib-dlg{position:fixed;inset:0;z-index:var(--zu-ui-z-modal,2147483647);display:none;align-items:center;justify-content:center;padding:16px;background:var(--zu-pet-scrim,rgba(0,0,0,.45));font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:var(--ui-font-size,14px);color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));-webkit-app-region:no-drag}" +
+      ".zu-pet-lib-dlg{position:fixed;inset:0;z-index:var(--zu-ui-z-modal,2147483647);display:none;align-items:center;justify-content:center;padding:16px;background:color-mix(in srgb,var(--zu-ui-c-bg,var(--color-background,#111)) 45%,transparent);font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:var(--ui-font-size,14px);color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));-webkit-app-region:no-drag}" +
       ".zu-pet-lib-card{width:min(420px,calc(100vw - 24px));max-height:min(560px,calc(100vh - 32px));display:flex;flex-direction:column;gap:10px;box-sizing:border-box;padding:14px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-xl,var(--radius-xl,0.75rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));box-shadow:var(--zu-ui-sh-panel,inset 0 1px 0 rgba(255,255,255,.05),0 4px 14px rgba(0,0,0,.38))}" +
       ".zu-pet-lib-head{display:flex;align-items:center;gap:8px}" +
       ".zu-pet-lib-title{font-weight:600;font-size:var(--zu-ui-fs-lg,calc(var(--ui-font-size,14px) + 2px))}" +

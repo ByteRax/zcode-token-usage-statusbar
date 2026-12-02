@@ -25,9 +25,11 @@ var petLibProbed = false;        /* 每代只 probe 一次 */
 var petLibUnsub = null;
 var PET_LIB_DEFAULT_CAPS = { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 };
 var PET_LIB_FOCUS_SEL = "button,input,select,textarea,[tabindex]";
-/* 画廊落地页（只读外链，走 window.zcode.openExternal；以 A 的画廊取证为准，如有出入由主 Agent 修订） */
+/* 画廊落地页（只读外链，走 window.zcode.openExternal；以 A 的画廊取证为准）：
+ * petdex 支持中英路径（/zh/docs 与 /docs）；codexpet 实测 /en/install 为 404，中英界面均保持 /zh/install。 */
 var PET_LIB_URL_CODEXPET = "https://codexpet.top/zh/install";
-var PET_LIB_URL_PETDEX = "https://petdex.dev/zh/docs";
+var PET_LIB_URL_PETDEX_ZH = "https://petdex.dev/zh/docs";
+var PET_LIB_URL_PETDEX_EN = "https://petdex.dev/docs";
 
 /* ---------- 客户端与基础 ---------- */
 function petLibClient() {
@@ -77,7 +79,7 @@ function petLibWarningText(code) {
 function petLibErrText(code, res) {
   var extra = "";
   if (code === "http_error" && res && typeof res.httpStatus === "number") extra = " (HTTP " + res.httpStatus + ")";
-  else if (code === "unknown_manifest_key" && res && res.detail) extra = " (" + petLibEsc(String(res.detail).slice(0, 60)) + ")";
+  else if (code === "unknown_manifest_key" && res && res.detail) extra = " (" + String(res.detail).slice(0, 60) + ")";
   var zh = "", en = "";
   if (code === "empty") { zh = "内容为空，先粘贴安装命令、slug 或链接。"; en = "Nothing to parse. Paste an install command, slug, or link."; }
   else if (code === "too_long") { zh = "内容过长。"; en = "The input is too long."; }
@@ -130,7 +132,7 @@ function petLibErrText(code, res) {
   else if (code === "token_expired") { zh = "解析结果已过期，请重新解析。"; en = "The parsed result expired. Parse again."; }
   else if (code === "token_invalid") { zh = "解析结果无效，请重新解析。"; en = "The parsed result is not valid. Parse again."; }
   else if (code === "unsupported") { zh = "当前 ZCode 主进程较旧，完全重启 ZCode 后可用。"; en = "The ZCode main process is older; fully restart ZCode to use this."; }
-  if (!zh) return L("安装失败", "Install failed") + (res && res.detail ? " · " + petLibEsc(String(res.detail).slice(0, 80)) : "");
+  if (!zh) return L("安装失败", "Install failed") + (res && res.detail ? " · " + String(res.detail).slice(0, 80) : "");
   return L(zh, en) + extra;
 }
 function petLibCapText(kind, cap) {
@@ -159,7 +161,11 @@ function petLibSummaryHtml(plan) {
     if (w) h += '<div class="zu-pet-lib-warn">' + petLibEsc(w) + '</div>';
   }
   if (plan.existing && (plan.existing.displayName || plan.existing.key)) {
-    h += '<div class="zu-pet-lib-warn">' + petLibEsc(L("将替换现有宠物「", "Will replace existing pet \"") + (plan.existing.displayName || plan.existing.key) + L("」", "\"")) + '</div>';
+    var oldName = plan.existing.displayName || plan.existing.key;
+    /* sameContent（主进程按 index 记录 / 本地缓冲的哈希判定）：同键同内容，install 不下载不写盘直接成功，不预告替换 */
+    h += plan.sameContent === true
+      ? '<div class="zu-pet-lib-warn">' + petLibEsc(L("「", "\"") + oldName + L("」已在库里且内容相同，无需替换。", "\" is already installed with the same content; nothing to replace.")) + '</div>'
+      : '<div class="zu-pet-lib-warn">' + petLibEsc(L("将替换现有宠物「", "Will replace existing pet \"") + oldName + L("」", "\"")) + '</div>';
   }
   return h;
 }
@@ -168,8 +174,8 @@ function petLibPlanHtml(m) {
   if (m.phase === "provider" && m.plan) {
     return '<div class="zu-pet-lib-sub">' + petLibEsc(L("这个 slug 需要选择来源画廊：", "This slug needs a provider:")) + '</div>' +
       '<div class="zu-pet-lib-provbtns">' +
-      '<button type="button" class="zu-pet-lib-btn" data-provider="awesome-codex-pet">Awesome Codex Pet</button>' +
-      '<button type="button" class="zu-pet-lib-btn" data-provider="petdex">Petdex</button></div>';
+      '<button type="button" class="zu-pet-lib-btn zu-pet-lib-prov" data-provider="awesome-codex-pet">Awesome Codex Pet</button>' +
+      '<button type="button" class="zu-pet-lib-btn zu-pet-lib-prov" data-provider="petdex">Petdex</button></div>';
   }
   if (m.phase === "parsed" && m.plan) return '<div class="zu-pet-lib-planbox">' + petLibSummaryHtml(m.plan) + '</div>';
   if (m.phase === "installing") {
@@ -204,11 +210,12 @@ function petLibStatusOf(m) {
   return { text: "", cls: "" };
 }
 function petLibShellHtml() {
+  var petdexUrl = petLibLang() === "en" ? PET_LIB_URL_PETDEX_EN : PET_LIB_URL_PETDEX_ZH;
   return '<div class="zu-pet-lib-head"><span class="zu-pet-lib-title" id="zu-pet-lib-title">' + petLibEsc(L("添加宠物", "Add a pet")) + '</span>' +
     '<button type="button" class="zu-pet-lib-x" aria-label="' + petLibEsc(L("关闭", "Close"), { quote: true, gt: true }) + '">' + zuIcon("x", 14) + '</button></div>' +
     '<div class="zu-pet-lib-links">' +
     '<button type="button" class="zu-pet-lib-link" data-url="' + PET_LIB_URL_CODEXPET + '">Awesome Codex Pet ' + zuIcon("external", 12) + '</button>' +
-    '<button type="button" class="zu-pet-lib-link" data-url="' + PET_LIB_URL_PETDEX + '">Petdex ' + zuIcon("external", 12) + '</button></div>' +
+    '<button type="button" class="zu-pet-lib-link" data-url="' + petdexUrl + '">Petdex ' + zuIcon("external", 12) + '</button></div>' +
     '<div class="zu-pet-lib-tabs" role="tablist">' +
     '<button type="button" class="zu-pet-lib-tab" role="tab" data-tab="online" aria-selected="true">' + petLibEsc(L("在线安装", "Online install")) + '</button>' +
     '<button type="button" class="zu-pet-lib-tab" role="tab" data-tab="local" aria-selected="false">' + petLibEsc(L("本地导入", "Local import")) + '</button></div>' +
@@ -228,7 +235,7 @@ function petLibItemHtml(pkg, enabled) {
   var sub = petLibEsc(petLibProviderLabel(pkg.provider));
   if (pkg.author) sub += " · " + petLibEsc(pkg.author);
   sub += " · " + petLibEsc(petLibFormatText(pkg.format)) + " · " + petLibEsc(pkg.license ? pkg.license : L("许可证未知", "License unknown"));
-  return '<div class="zu-pet-item" data-key="' + petLibEsc(pkg.key, { quote: true, gt: true }) + '" aria-pressed="' + (on ? "true" : "false") + '">' +
+  return '<div class="zu-pet-item" data-key="' + petLibEsc(pkg.key, { quote: true, gt: true }) + '" data-enabled="' + (on ? "1" : "0") + '">' +
     '<canvas class="zu-pet-thumb" width="72" height="78" aria-hidden="true"></canvas>' +
     '<span class="zu-pet-meta"><span class="zu-pet-name">' + petLibEsc(pkg.displayName || pkg.id) + '</span><span class="zu-pet-sub">' + sub + '</span></span>' +
     '<button type="button" class="zu-pet-act" data-act="toggle" aria-pressed="' + (on ? "true" : "false") + '">' + petLibEsc(on ? L("停用", "Disable") : L("启用", "Enable")) + '</button>' +
@@ -256,9 +263,29 @@ function petLibWireCard(card) {
   if (card.getAttribute("data-zu-pet-wired") === "1") return;
   try { card.setAttribute("data-zu-pet-wired", "1"); } catch (e0) { }
   var ranges = card.querySelectorAll(".zu-pet-range");
-  for (var i = 0; i < ranges.length; i++) { try { ranges[i].addEventListener("change", petLibCtlChange); } catch (e) { } }
+  for (var i = 0; i < ranges.length; i++) {
+    try { ranges[i].addEventListener("input", petLibCtlInput); } catch (e0a) { }
+    try { ranges[i].addEventListener("change", petLibCtlChange); } catch (e) { }
+  }
   var chks = card.querySelectorAll(".zu-pet-chk");
   for (var j = 0; j < chks.length; j++) { try { chks[j].addEventListener("change", petLibCtlChange); } catch (e2) { } }
+}
+function petLibCtlInput(e) {
+  var t = e && e.target;
+  if (!t) return;
+  var ctl = t.getAttribute ? t.getAttribute("data-ctl") : null;
+  var v = parseInt(t.value, 10);
+  if (!isFinite(v)) return;
+  var text = ctl === "scale" ? (v >= 50 && v <= 150 ? v + "%" : "") : (ctl === "radius" ? (v >= 100 && v <= 500 ? v + "px" : "") : "");
+  if (!text) return;
+  var row = typeof t.closest === "function" ? t.closest(".zu-pet-ctl-row") : null;
+  var valEl = row && typeof row.querySelector === "function" ? row.querySelector(".zu-pet-val") : null;
+  if (!valEl && petLibPanelRef && typeof petLibPanelRef.querySelector === "function") {
+    var card = petLibPanelRef.querySelector(".zu-pet-card");
+    var vals = card && typeof card.querySelectorAll === "function" ? card.querySelectorAll(".zu-pet-val") : null;
+    if (vals && vals.length) valEl = ctl === "scale" ? vals[0] : (vals.length > 1 ? vals[1] : null);
+  }
+  if (valEl) valEl.textContent = text;
 }
 function petLibCtlChange(e) {
   var t = e && e.target;
@@ -279,11 +306,11 @@ function zuPetLibNotice(msg) {
   var st = card && typeof card.querySelector === "function" ? card.querySelector(".zu-pet-status") : null;
   if (st) st.textContent = msg == null ? "" : String(msg);
 }
-function petLibCapCheck() {
-  /* 上限口径唯一归 G 的 zuMascotCapCheck()（第三方启用与原生花名册共用 8 上限）；G 未集成时
+function petLibCapCheck(delta) {
+  /* 上限口径唯一归 G 的 zuMascotCapCheck(delta)（第三方启用与原生花名册共用 8 上限）；G 未集成时
    * 不另造计数，放行交给主进程 config 校验兜底（invalid → setConfig 失败提示）。 */
   if (typeof zuMascotCapCheck !== "function") return null;
-  try { return zuMascotCapCheck(); } catch (e) { return null; }
+  try { return zuMascotCapCheck(delta || 0); } catch (e) { return null; }
 }
 function petLibSetConfig(patch) {
   var c = petLibClient();
@@ -301,7 +328,7 @@ function petLibToggleKey(key) {
   var cur = cfg.enabledCustomIds || [];
   var has = cur.indexOf(key) >= 0;
   if (!has) {
-    var cap = petLibCapCheck();   /* 第三方与原生阵容共用 8 上限，口径归 G */
+    var cap = petLibCapCheck(1);   /* 启用新宠前带 +1 增量校验，第三方与原生阵容共用 8 上限 */
     if (cap && cap.ok === false) { zuPetLibNotice(cap.msg || petLibCapText("count", cap.max || 8)); return; }
     petLibSetConfig({ enabledCustomIds: cur.concat([key]) });
   } else {
@@ -469,7 +496,7 @@ function petLibDrawThumbs(card, pkgs) {
             release(adp);
           }
           try { ad = zuPetCreateSpriteAdapter({ petKey: key, sha256: pkg.atlas.sha256, asset: blob, version: pkg.format, pixelated: true,
-            onReady: drawThumb, onError: function () { release(ad); } }); } catch (e) { return; }
+            onReady: drawThumb, onError: function (_c, adp) { release(adp || ad); } }); } catch (e) { return; }
           if (!ad) return;
         });
       } catch (e6) { }
@@ -566,9 +593,22 @@ function petLibTrap(e) {
   e.stopPropagation();
   try { list[next].focus(); } catch (er3) { }
 }
+function petLibConfirmOpen(doc) {
+  if (!doc) return false;
+  try {
+    var dlg = typeof doc.querySelector === "function" ? doc.querySelector(".zu-compact-dlg") : null;
+    if (dlg && dlg.classList && typeof dlg.classList.contains === "function" && dlg.classList.contains("zu-compact-dlg")) return true;
+    if (dlg && typeof dlg.className === "string" && (" " + dlg.className + " ").indexOf(" zu-compact-dlg ") >= 0) return true;
+    var ae = doc.activeElement;
+    if (ae && typeof ae.className === "string" && (" " + ae.className + " ").indexOf(" zu-compact-") >= 0) return true;
+  } catch (e) { }
+  return false;
+}
 function petLibOnKey(e) {
   if (typeof stale === "function" && stale()) { petLibUnbindKey(); return; }   /* 热更旧代不再吞键 */
   if (!petLibM) return;
+  var doc = typeof document !== "undefined" ? document : null;
+  if (petLibConfirmOpen(doc)) return;   /* 顶层 zuConfirm 激活时放行 Tab / Escape */
   var k = e && e.key;
   if (k === "Escape") { e.preventDefault(); e.stopPropagation(); zuPetLibClose("esc"); return; }
   if (k === "Tab") petLibTrap(e);
@@ -589,15 +629,19 @@ function petLibCancelTask() {
   if (!m) return;
   var tid = m.taskId;
   if (!tid) {
+    /* 兜底扫描 05-pet-client 的 st.tasks（映射形状 { [taskId]: { phase, received, total, at } }）：
+     * 取本次安装发起后的最近活跃任务键，避免误取消更早的残留任务。 */
     var st = petLibState();
     var tasks = st && st.tasks;
-    if (tasks && typeof tasks.forEach === "function") {
-      tasks.forEach(function (t) { if (t && t.token === m.token && t.taskId) tid = t.taskId; });
-    } else if (tasks) {
+    if (tasks && typeof tasks === "object") {
+      var bestAt = -1;
+      var since = typeof m.installStartedAt === "number" ? m.installStartedAt : 0;
       for (var k in tasks) {
         if (!Object.prototype.hasOwnProperty.call(tasks, k)) continue;
-        var t2 = tasks[k];
-        if (t2 && t2.token === m.token && t2.taskId) tid = t2.taskId;
+        var t = tasks[k];
+        if (!t || typeof t !== "object") continue;
+        var at = typeof t.at === "number" ? t.at : 0;
+        if (at >= since && at >= bestAt) { bestAt = at; tid = k; }
       }
     }
   }
@@ -652,6 +696,7 @@ function petLibStartInstall(approved) {
   if (!m || !m.token || m.phase === "parsing" || m.phase === "installing") return;
   m.phase = "installing";
   m.taskPhase = "download"; m.prog = null; m.taskId = null;
+  m.installStartedAt = typeof Date === "function" && typeof Date.now === "function" ? Date.now() : 0;
   m.lastKind = "install"; m.replaceApproved = approved === true;
   petLibRenderModal();
   var c = petLibClient();
@@ -721,7 +766,7 @@ function petLibModalChange(e) {
   var key = m.installed.key;
   var has = cur.indexOf(key) >= 0;
   if (t.checked && !has) {
-    var cap = petLibCapCheck();   /* 第三方与原生阵容共用 8 上限，口径归 G */
+    var cap = petLibCapCheck(1);   /* 启用新宠前带 +1 增量校验，第三方与原生阵容共用 8 上限 */
     if (cap && cap.ok === false) {
       t.checked = false;
       if (petLibRefs && petLibRefs.status) petLibRefs.status.textContent = cap.msg || petLibCapText("count", cap.max || 8);
@@ -777,7 +822,9 @@ function petLibUnsubscribe() {
 }
 function petLibOnPush(msg) {
   if (typeof stale === "function" && stale()) { petLibUnsubscribe(); petLibUnbindKey(); return; }
-  if (!msg || msg.protocol !== 1) return;
+  /* 消费 zuPetClient.subscribe 的内部通知（合同 §10.1：{kind,...}，不含 wire 的 protocol 字段；
+   * 主进程推送的 protocol===1 门控已在 zuPetClient.onPush 入口完成）。 */
+  if (!msg || typeof msg !== "object") return;
   var k = msg.kind;
   if (k === "progress") {
     var m = petLibM;

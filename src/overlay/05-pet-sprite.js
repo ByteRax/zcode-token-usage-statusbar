@@ -269,9 +269,10 @@
     this.enter(this.base, now);
   };
 
-  // 单调帧截止：落后按整循环快进、不逐帧追赶；一次性动作播完回基底；reduced/hidden 冻结首帧
+  // 单调帧截止：落后按整循环快进、不逐帧追赶；一次性动作播完回基底；hidden 冻结待机首帧，reduced 展示当前基底静态首帧
   zuPetAnimator.prototype.tick = function (now) {
-    if (this.hidden || this.reduced) return { row: 0, col: 0 };
+    if (this.hidden) return { row: 0, col: 0 };
+    if (this.reduced) return { row: ZU_PET_ROWS[this.base].row, col: 0 };
     if (!this.drag && this.entered !== null && now - this.entered >= 300 && now >= this.cooldown &&
         !this.once && (this.base === "idle" || this.base === "running")) {
       this.entered = null;
@@ -410,6 +411,9 @@
       slot.bytes = w * h * 4;
       slot.bounds = zuPetScanOpaqueBounds(bitmap);
     } else {
+      if (bitmap && typeof bitmap.close === "function") {
+        try { bitmap.close(); } catch (e) { }
+      }
       slot.state = "failed";
       slot.error = "bad_atlas";
       if (zuPetDecodeCache && zuPetDecodeCache.get(slot.key) === slot) zuPetDecodeCache.delete(slot.key);
@@ -422,14 +426,16 @@
     zuPetDiagSync();
   }
 
-  function zuPetDecodeStart(slot, asset, onError) {
+  function zuPetDecodeStart(slot, asset) {
     var done = function (bitmap, err) {
       if (err) {
         slot.state = "failed";
         slot.error = err;
         if (zuPetDecodeCache && zuPetDecodeCache.get(slot.key) === slot) zuPetDecodeCache.delete(slot.key);
-        if (typeof onError === "function") {
-          try { onError(err); } catch (e2) { }
+        var failWaiters = slot.waiters;
+        slot.waiters = [];
+        for (var i = 0; i < failWaiters.length; i++) {
+          try { failWaiters[i](); } catch (e2) { }
         }
         zuPetDiagSync();
         return;
@@ -476,7 +482,7 @@
         bytes: 0, refs: 1, error: "", waiters: [], discarded: false
       };
       if (zuPetDecodeCache) zuPetDecodeCache.set(key, slot);
-      zuPetDecodeStart(slot, opts.asset, opts.onError);
+      zuPetDecodeStart(slot, opts.asset);
     }
     var self = {
       petKey: petKey,
@@ -513,10 +519,16 @@
       draw: function (ctx, x, y) {
         if (self.disposed || !ctx || slot.state !== "ready" || !slot.bitmap) return false;
         var f = lastFrame || { row: 0, col: 0 };
+        var sx = f.col * ZU_PET_CELL_W;
+        var sy = f.row * ZU_PET_CELL_H;
+        if (sx < 0 || sy < 0 || sx + ZU_PET_CELL_W > slot.w || sy + ZU_PET_CELL_H > slot.h) {
+          sx = 0;
+          sy = 0;
+        }
         var g = zuPetSpriteGeometry(version, scalePercent, slot.bounds);
         try {
           ctx.imageSmoothingEnabled = !pixelated;
-          ctx.drawImage(slot.bitmap, f.col * ZU_PET_CELL_W, f.row * ZU_PET_CELL_H,
+          ctx.drawImage(slot.bitmap, sx, sy,
             ZU_PET_CELL_W, ZU_PET_CELL_H, x, y, g.w, g.h);
         } catch (e) {
           return false;
@@ -566,24 +578,42 @@
         zuPetDiagSync();
       }
     };
-    // onReady：位图可用时回调一次（解码是异步的；命中解码缓存时同步回调）。缩略图这类「画一帧就走」的调用方靠它。
-    var readyFired = false;
+    // 解码落定时按实际图集高度钳制 version（V1 位图不会启用 V2 环视、绝不访问 row 9/10）
+    function syncSlotVersion() {
+      if (slot.state !== "ready" || !slot.h) return;
+      var actual = slot.h === ZU_PET_ATLAS_H_V2 ? 2 : 1;
+      if (actual < version) {
+        version = actual;
+        self.version = actual;
+        animator.version = actual;
+        if (actual === 1) animator.clearGaze(zuPetNow());
+      }
+    }
+    // onReady / onError：统一走 slot.waiters + settled 一次性守卫，确保每 adapter 最多回调一次、
+    // 已 dispose 不回调，并把 adapter 自身传给回调（支持同步失败时由调用方即时 dispose）。
+    var settled = false;
     function fireReady() {
-      if (readyFired || self.disposed) return;
-      readyFired = true;
+      if (settled || self.disposed) return;
+      settled = true;
+      syncSlotVersion();
       if (typeof opts.onReady === "function") { try { opts.onReady(self); } catch (e) { } }
+    }
+    function fireError(code) {
+      if (settled || self.disposed) return;
+      settled = true;
+      if (typeof opts.onError === "function") { try { opts.onError(code || "bad_atlas", self); } catch (e) { } }
     }
     if (slot.state === "pending") {
       slot.waiters.push(function () {
         if (self.disposed) return;
-        if (slot.state === "failed") {
-          if (typeof opts.onError === "function") { try { opts.onError(slot.error || "bad_atlas"); } catch (e) { } }
-        } else if (slot.state === "ready") fireReady();
+        if (slot.state === "failed") fireError(slot.error);
+        else if (slot.state === "ready") fireReady();
       });
     } else if (slot.state === "failed") {
-      // 命中已失败的缓存槽：新 adapter 同步得到同一次失败回执（不开定时器）
-      if (typeof opts.onError === "function") { try { opts.onError(slot.error || "bad_atlas"); } catch (e) { } }
-    } else if (slot.state === "ready") fireReady();
+      fireError(slot.error);
+    } else if (slot.state === "ready") {
+      fireReady();
+    }
     return self;
   }
 

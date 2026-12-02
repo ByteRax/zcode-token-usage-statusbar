@@ -293,3 +293,81 @@ test('client: subscribe 返回退订函数；enabledKeys 过滤库里不存在�
   state.client.onPush({ protocol: 1, kind: 'view', revision: 4, packages: [], totalBytes: 0 });
   assert.equal(n, 1, '退订后不再通知');
 });
+
+test('client: loadAsset 合并同 key:sha256 并发请求（回执前/后只发 1 次 IPC、不回 busy、广播全部 waiter、零定时器泄漏）', async () => {
+  const atlas = 'CONCURRENT-ATLAS-DATA';
+  const sha = crypto.createHash('sha256').update(atlas, 'binary').digest('hex');
+  const activeTimers = new Set();
+  const state = makeHarness({ handler: null });
+  state.sandbox.setTimeout = (fn, ms) => {
+    const t = setTimeout(fn, Math.min(ms, 5000));
+    activeTimers.add(t);
+    return t;
+  };
+  state.sandbox.clearTimeout = (t) => { activeTimers.delete(t); clearTimeout(t); };
+  const st = state.client.get();
+  st.supported = true; st.probed = true;
+
+  // 回执到达前并发两路：应合并为 1 条 IPC
+  const r1 = [], r2 = [], r3 = [];
+  state.client.loadAsset('local-pika', sha, (res) => r1.push(res));
+  state.client.loadAsset('local-pika', sha, (res) => r2.push(res));
+  const assetReqs = state.requests.filter((r) => r.action === 'pet-lib-get-asset');
+  assert.equal(assetReqs.length, 1, '回执前并发只发 1 次 IPC');
+
+  // 主进程回执后、分块完成前，第三路并发：继续合并、绝不返回 busy
+  assetReqs[0].done({ ok: true, protocol: 1, key: 'local-pika', kind: 'atlas', mime: 'image/webp', sha256: sha, bytes: atlas.length, chunkBytes: atlas.length, chunks: 1 });
+  state.client.loadAsset('local-pika', sha, (res) => r3.push(res));
+  assert.equal(state.requests.filter((r) => r.action === 'pet-lib-get-asset').length, 1, '回执后并发也不重复发 IPC');
+  assert.equal(r3.length, 0, '不立即返回 busy');
+
+  // 推送分块完成：三路全部收到同一合法 Blob，定时器全部清除
+  state.client.onPush({ protocol: 1, kind: 'chunk', key: 'local-pika', sha256: sha, seq: 0, total: 1, b64: b64(atlas) });
+  state.client.onPush({ protocol: 1, kind: 'chunk-end', key: 'local-pika', sha256: sha, bytes: atlas.length });
+  await sleep(10);
+  assert.equal(r1.length, 1);
+  assert.equal(r2.length, 1);
+  assert.equal(r3.length, 1);
+  assert.equal(r1[0].ok, true);
+  assert.equal(r2[0].ok, true);
+  assert.equal(r3[0].ok, true);
+  assert.equal(await r1[0].blob.text(), atlas);
+  assert.equal(await r2[0].blob.text(), atlas);
+  assert.equal(await r3[0].blob.text(), atlas);
+  assert.equal(activeTimers.size, 0, '完成后无残留定时器');
+});
+
+test('client: loadAsset 并发请求失败或 dispose 时全部 waiter 均收到结果且可重试', async () => {
+  const sha = crypto.createHash('sha256').update('FAIL-ASSET', 'binary').digest('hex');
+  const activeTimers = new Set();
+  const state = makeHarness({ handler: null });
+  state.sandbox.setTimeout = (fn, ms) => {
+    const t = setTimeout(fn, Math.min(ms, 5000));
+    activeTimers.add(t);
+    return t;
+  };
+  state.sandbox.clearTimeout = (t) => { activeTimers.delete(t); clearTimeout(t); };
+  const st = state.client.get();
+  st.supported = true; st.probed = true;
+
+  // 失败广播给所有 waiter
+  const e1 = [], e2 = [];
+  state.client.loadAsset('local-fail', sha, (res) => e1.push(res));
+  state.client.loadAsset('local-fail', sha, (res) => e2.push(res));
+  assert.equal(state.requests.length, 1);
+  state.requests[0].done({ ok: false, error: 'not_found' });
+  assert.deepEqual(e1, [{ ok: false, error: 'not_found' }]);
+  assert.deepEqual(e2, [{ ok: false, error: 'not_found' }]);
+  assert.equal(activeTimers.size, 0);
+
+  // 失败清理后可重新发起，并在分块期 dispose 广播 cancelled 给所有 waiter
+  const c1 = [], c2 = [];
+  state.client.loadAsset('local-fail', sha, (res) => c1.push(res));
+  assert.equal(state.requests.length, 2);
+  state.requests[1].done({ ok: true, protocol: 1, key: 'local-fail', kind: 'atlas', mime: 'image/webp', sha256: sha, bytes: 4, chunkBytes: 4, chunks: 1 });
+  state.client.loadAsset('local-fail', sha, (res) => c2.push(res));
+  state.client.dispose();
+  assert.deepEqual(c1.map((x) => ({ ...x })), [{ ok: false, error: 'cancelled' }]);
+  assert.deepEqual(c2.map((x) => ({ ...x })), [{ ok: false, error: 'cancelled' }]);
+  assert.equal(activeTimers.size, 0, 'dispose 后零定时器残留');
+});

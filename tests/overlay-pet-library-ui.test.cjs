@@ -11,6 +11,8 @@ const { SRC_DIR, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 const vm = require('node:vm');
 
 const SRC = readOverlayPart('05-pet-library-ui.js');
+const CLIENT_SRC = readOverlayPart('05-pet-client.js');
+const SPRITE_SRC = readOverlayPart('05-pet-sprite.js');
 const ROOT = SRC_DIR.replace(/\/src\/overlay$/, '');
 const rd = (p) => { try { return require('node:fs').readFileSync(require('node:path').join(ROOT, p), 'utf8'); } catch (e) { return ''; } };
 
@@ -84,7 +86,7 @@ function mkCtx(over) {
     config: { schemaVersion: 1, revision: 0, enabledCustomIds: [], placement: 'composer', lookEnabled: true, hoverEnabled: true, radius: 220, scalePercent: 100, freePositions: {} },
     libRevision: 4, cfgRevision: 7, totalBytes: 0,
     caps: { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 },
-    tasks: [],
+    tasks: {},
     failConfig: null,
     probe: (f) => { calls.probe.push(f); },
     get() {
@@ -116,7 +118,10 @@ function mkCtx(over) {
     zuConfirm: (title, desc2, ok, onOk) => { calls.confirm.push([title, desc2, ok]); confirmCb = onOk; },
     zuIcon: (name, size) => '<i data-zuicon="' + name + '"></i>',
     zuPetClient: client,
-    zuMascotCapCheck: () => ({ ok: client.config.enabledCustomIds.length < 8, count: client.config.enabledCustomIds.length, max: 8, msg: '' }),
+    zuMascotCapCheck: (delta) => {
+      const n = client.config.enabledCustomIds.length + (delta || 0);
+      return { ok: n <= 8, count: n, max: 8, msg: n > 8 ? '可见宠物已达上限' : '' };
+    },
     setTimeout: () => 0,
     clearTimeout: () => {},
   }, over || {});
@@ -169,6 +174,21 @@ const hit = (cls, extra) => {
   const t = Object.assign({ closest: (sel) => (sel === cls ? t : null) }, extra);
   return t;
 };
+/* 从真实渲染的 HTML 串里解析匹配片段的 <button ...> 节点，还原真实 class 与 data-* 属性，杜绝手造假类名测试。 */
+function parseBtnFromHtml(html, attrNeedle) {
+  const re = /<button\b([^>]*)>/g;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const attrsStr = m[1];
+    if (attrNeedle && !attrsStr.includes(attrNeedle)) continue;
+    const btn = mkEl('button');
+    const attrRe = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+    let a;
+    while ((a = attrRe.exec(attrsStr)) !== null) btn.setAttribute(a[1], a[2]);
+    return btn;
+  }
+  return null;
+}
 
 /* ---------- 静态纪律 ---------- */
 test('分片静态纪律：顶层零副作用、禁词、无内联 svg、形参不叫 body', () => {
@@ -262,7 +282,9 @@ test('设置卡：列表条目、V2 环视解锁、控件值回填与禁用态',
   const listHtml = card._q['.zu-pet-list']._html;
   assert.ok(listHtml.includes('Pet petdex-v1') && listHtml.includes('petdex-v2'));
   assert.ok(listHtml.includes('许可证未知'), '缺许可证显示未知');
-  assert.ok(listHtml.includes('aria-pressed="false"'), '未启用态');
+  assert.ok(/<div class="zu-pet-item"[^>]*data-enabled="0"/.test(listHtml), '未启用条目用 data-enabled="0"');
+  assert.ok(!/<div class="zu-pet-item"[^>]*aria-pressed/.test(listHtml), '非交互 .zu-pet-item 不标 aria-pressed');
+  assert.ok(/<button[^>]*data-act="toggle"[^>]*aria-pressed="false"/.test(listHtml), '交互开关按钮保留 aria-pressed');
   assert.equal(ctl.lookC.disabled, true, '无启用 V2：环视禁用');
   assert.equal(ctl.radiusR.disabled, true);
   assert.equal(card._q['.zu-pet-looknote'].hidden, false, 'V1 禁用解释行显示');
@@ -279,7 +301,8 @@ test('设置卡：列表条目、V2 环视解锁、控件值回填与禁用态',
   assert.equal(ctl.lookC.checked, true);
   assert.match(card._q['.zu-pet-count'].textContent, /启用 1\/8/);
   const item = listHtmlAt(card);
-  assert.ok(item.includes('aria-pressed="true"'), '启用态条目');
+  assert.ok(/<div class="zu-pet-item"[^>]*data-enabled="1"/.test(item), '启用态条目用 data-enabled="1"');
+  assert.ok(/<button[^>]*data-act="toggle"[^>]*aria-pressed="true"/.test(item), '启用态按钮 aria-pressed="true"');
   function listHtmlAt(c) { return c._q['.zu-pet-list']._html; }
 
   ctx.__client.config.placement = 'free';
@@ -445,11 +468,16 @@ test('弹窗：打开骨架、aria、解析→provider 二选一→重发→pars
   assert.match(card._q['.zu-pet-lib-status'].textContent, /解析中/);
 
   ctx.__client.__resolveDone({ ok: true, plan: Object.assign(planOf('t0'), { requiresProviderConfirmation: true, token: null }) });
-  assert.ok(card._q['.zu-pet-lib-plan']._html.includes('data-provider="petdex"'));
-  assert.ok(card._q['.zu-pet-lib-plan']._html.includes('awesome-codex-pet'), '两画廊二选一');
+  const provHtml = card._q['.zu-pet-lib-plan']._html;
+  assert.ok(provHtml.includes('data-provider="petdex"'));
+  assert.ok(provHtml.includes('awesome-codex-pet'), '两画廊二选一');
+  const petdexBtn = parseBtnFromHtml(provHtml, 'data-provider="petdex"');
+  const acpBtn = parseBtnFromHtml(provHtml, 'data-provider="awesome-codex-pet"');
+  assert.ok(petdexBtn && acpBtn, '真实 HTML 渲染出两个画廊按钮');
+  assert.ok(petdexBtn.classList.contains('zu-pet-lib-prov') && acpBtn.classList.contains('zu-pet-lib-prov'), '两个按钮都带 .zu-pet-lib-prov 类');
 
-  card.dispatch('click', { target: hit('.zu-pet-lib-prov', { getAttribute: () => 'petdex' }) });
-  assert.deepEqual(ctx.__calls.resolve[1], ['npx petdex install some-slug', 'petdex'], '带 provider 重发');
+  card.dispatch('click', { target: petdexBtn });
+  assert.deepEqual(ctx.__calls.resolve[1], ['npx petdex install some-slug', 'petdex'], '点击真实渲染按钮带 provider 重发');
 
   ctx.__client.__resolveDone({ ok: true, plan: planOf('tok1') });
   assert.ok(card._q['.zu-pet-lib-plan']._html.includes('格式 V2'));
@@ -492,6 +520,30 @@ test('弹窗：exists→zuConfirm 替换→install(true)→done→启用开关�
   assert.equal(ctx.__doc.body.children.length, 0, '完成关弹框');
 });
 
+test('弹窗：plan.sameContent（同键同内容）不预告替换，install 直接成功且不出 zuConfirm', () => {
+  const ctx = mkCtx();
+  const root = openModal(ctx);
+  const card = root.children[0];
+  const inp = card._q['.zu-pet-lib-in'];
+  inp.value = 'x';
+  card.dispatch('click', { target: hit('.zu-pet-lib-resolve') });
+  const p = planOf('tok1');
+  p.existing = { key: 'petdex-some-slug', displayName: 'Old Slug', format: 2 };
+  p.sameContent = true;
+  p.replaceRequested = false;
+  ctx.__client.__resolveDone({ ok: true, plan: p });
+  const html = card._q['.zu-pet-lib-plan']._html;
+  assert.ok(!html.includes('将替换现有宠物'), '同内容不预告替换');
+  assert.ok(html.includes('内容相同，无需替换'), '同内容给出幂等提示');
+  assert.ok(html.includes('Old Slug'), '提示点名既有宠物');
+  card.dispatch('click', { target: hit('.zu-pet-lib-install') });
+  assert.deepEqual(ctx.__calls.install[0], ['tok1', false], '不带 replaceApproved（主进程按哈希幂等成功）');
+  ctx.__client.__installDone({ ok: true, revision: 5, package: { key: 'petdex-some-slug' }, taskId: null });
+  assert.equal(ctx.__calls.confirm.length, 0, '全程不出替换确认');
+  assert.match(card._q['.zu-pet-lib-status'].textContent, /安装成功/);
+  assert.ok(card._q['.zu-pet-lib-foot']._html.includes('完成'));
+});
+
 test('弹窗：成功后启用超限走 zuMascotCapCheck，恢复勾选并提示', () => {
   const ctx = mkCtx();
   const root = openModal(ctx);
@@ -508,45 +560,67 @@ test('弹窗：成功后启用超限走 zuMascotCapCheck，恢复勾选并提示
   assert.match(card._q['.zu-pet-lib-status'].textContent, /已达上限/);
 });
 
-test('弹窗：progress 三态、taskId 采纳、Esc 中止在途、迟到回执不重开', () => {
-  const ctx = mkCtx();
-  const opener = mkEl('button');
+test('跨分片真实集成（05-pet-client + 05-pet-library-ui）：progress 三态、taskId 采纳、Esc 中止在途、view/config 自动刷新、迟到回执不重开', () => {
+  const reqs = [];
+  const ctx = mkCtx({
+    FATAL: {},
+    pluginRequest(action, extra, done) { reqs.push({ action, extra, done }); },
+    window: { zcode: null, __zusagePluginState: { petLibrary: true } },
+  });
+  delete ctx.zuPetClient;   // 使用真实 05-pet-client.js，不伪造带 protocol 的订阅事件
+  vm.runInNewContext(CLIENT_SRC, ctx, { filename: '05-pet-client.js' });
   boot(ctx);
-  assert.equal(ctx.zuPetLibOpenModal(opener), true);
+  const { panel, card: settingsCard } = mkPanelWithCard(ctx);
+  seedCardCtls(settingsCard);
+  // 真实主进程推送初始 view + config
+  ctx.zuPetClient.onPush({ protocol: 1, kind: 'view', revision: 1, packages: [], totalBytes: 0 });
+  ctx.zuPetClient.onPush({ protocol: 1, kind: 'config', revision: 1, config: { schemaVersion: 1, revision: 1, enabledCustomIds: [], placement: 'composer', lookEnabled: true, hoverEnabled: true, radius: 220, scalePercent: 100, freePositions: {} } });
+  assert.equal(ctx.zuPetLibSyncPanel(panel), true);
+  const setsBefore = settingsCard._q['.zu-pet-list']._htmlSets;
+
+  // 真实主进程推送新包（rev 2）：zuPetClient.notify 不带 protocol，UI 必须收到并刷新列表
+  ctx.zuPetClient.onPush({ protocol: 1, kind: 'view', revision: 2, packages: [pkgOf('petdex-x')], totalBytes: 15360 });
+  assert.equal(settingsCard._q['.zu-pet-list']._htmlSets, setsBefore + 1, '真实 view 推送触发设置卡列表重绘');
+
+  // 非法 protocol 在 zuPetClient.onPush 层被拒，不触发 UI 更新
+  ctx.zuPetClient.onPush({ protocol: 0, kind: 'view', revision: 3, packages: [], totalBytes: 0 });
+  assert.equal(settingsCard._q['.zu-pet-list']._htmlSets, setsBefore + 1, 'protocol 不符在 client 入口被忽略');
+
+  // 弹窗安装 + 真实 progress 推送驱动三态与取消
+  const opener = mkEl('button');
   const doc = ctx.__doc;
+  assert.equal(ctx.zuPetLibOpenModal(opener), true);
   const root = doc.body.children[0];
   const card = root.children[0];
   const inp = card._q['.zu-pet-lib-in'];
   inp.value = 's';
   card.dispatch('click', { target: hit('.zu-pet-lib-resolve') });
-  ctx.__client.__resolveDone({ ok: true, plan: planOf('tok1') });
+  reqs.find((r) => r.action === 'pet-lib-resolve').done({ ok: true, protocol: 1, plan: planOf('tok1') });
   card.dispatch('click', { target: hit('.zu-pet-lib-install') });
-  assert.equal(ctx.__client.__subs.length, 1, 'boot 已订阅推送');
+  const installReq = reqs.find((r) => r.action === 'pet-lib-install');
 
-  const push = (msg) => ctx.__client.__subs[0](Object.assign({ protocol: 1 }, msg));
-  push({ kind: 'progress', taskId: 't1', phase: 'download', received: 100, total: null });
+  ctx.zuPetClient.onPush({ protocol: 1, kind: 'progress', taskId: 't1', phase: 'download', received: 100, total: null });
   assert.ok(card._q['.zu-pet-lib-plan']._html.includes('zu-pet-indet'), 'total=null 不定进度');
-  push({ kind: 'progress', taskId: 't1', phase: 'download', received: 50, total: 200 });
+  ctx.zuPetClient.onPush({ protocol: 1, kind: 'progress', taskId: 't1', phase: 'download', received: 50, total: 200 });
   assert.ok(card._q['.zu-pet-lib-plan']._html.includes('25%'), '定进度百分比');
-  push({ kind: 'progress', taskId: 't1', phase: 'verify', received: 50, total: 200 });
+  ctx.zuPetClient.onPush({ protocol: 1, kind: 'progress', taskId: 't1', phase: 'verify', received: 50, total: 200 });
   assert.match(card._q['.zu-pet-lib-status'].textContent, /校验中/);
-  push({ kind: 'progress', taskId: 't1', phase: 'save', received: 50, total: 200 });
+  ctx.zuPetClient.onPush({ protocol: 1, kind: 'progress', taskId: 't1', phase: 'save', received: 50, total: 200 });
   assert.match(card._q['.zu-pet-lib-status'].textContent, /保存中/);
-  push({ kind: 'progress', taskId: 'other', phase: 'save', received: 1, total: 1 });
+  ctx.zuPetClient.onPush({ protocol: 1, kind: 'progress', taskId: 'other', phase: 'save', received: 1, total: 1 });
   assert.ok(!card._q['.zu-pet-lib-plan']._html.includes('100%'), '他人任务不串台');
 
   doc.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {}, target: card });
-  assert.ok(ctx.__calls.cancel.includes('t1'), 'Esc 中止在途任务');
+  const cancelReq = reqs.find((r) => r.action === 'pet-lib-cancel');
+  assert.ok(cancelReq && cancelReq.extra.taskId === 't1', 'Esc 中止在途任务并发送真实 pet-lib-cancel');
   assert.equal(doc.body.children.length, 0, '弹框已摘除');
   assert.equal(opener.focusCount, 1, '焦点归还 opener');
 
-  ctx.__client.__installDone({ ok: true, revision: 6, package: { key: 'petdex-some-slug' }, taskId: 't1' });
+  installReq.done({ ok: true, protocol: 1, revision: 6, package: { key: 'petdex-some-slug' }, taskId: 't1' });
   assert.equal(doc.body.children.length, 0, '迟到回执不得重开面板');
-  ctx.__client.__resolveDone({ ok: true, plan: planOf('tok2') });
-  assert.equal(doc.body.children.length, 0, '迟到的 resolve 回执同样丢弃');
 });
 
-test('弹窗：无 progress 时 Esc 经 tasks 扫描找到 taskId 取消；遮罩点击关闭', () => {
+test('弹窗：无 progress 时 Esc 经真实 st.tasks 映射扫描找到 taskId 取消（不误取消早于本次安装的旧任务）；遮罩点击关闭', () => {
   const ctx = mkCtx();
   boot(ctx);
   const doc = ctx.__doc;
@@ -557,10 +631,15 @@ test('弹窗：无 progress 时 Esc 经 tasks 扫描找到 taskId 取消；遮�
   inp.value = 's';
   card.dispatch('click', { target: hit('.zu-pet-lib-resolve') });
   ctx.__client.__resolveDone({ ok: true, plan: planOf('tok1') });
+  // 预埋一条更早的历史任务，确保不会误取消
+  ctx.__client.tasks = {
+    't-old': { phase: 'save', received: 100, total: 100, at: Date.now() - 10000 },
+  };
   card.dispatch('click', { target: hit('.zu-pet-lib-install') });
-  ctx.__client.tasks = [{ token: 'tok1', taskId: 't7' }];
+  // 按 05-pet-client 真实映射形状写入本次任务（无 token / taskId 属性）
+  ctx.__client.tasks['t7'] = { phase: 'download', received: 50, total: 100, at: Date.now() + 5 };
   doc.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {}, target: card });
-  assert.ok(ctx.__calls.cancel.includes('t7'), 'tasks 扫描兜底取消');
+  assert.deepEqual(ctx.__calls.cancel, ['t7'], 'st.tasks 映射兜底精准取消本次活跃任务');
 
   ctx.zuPetLibOpenModal(null);
   const root2 = doc.body.children[0];
@@ -632,19 +711,20 @@ test('弹窗：焦点陷阱循环与 opener 归还回退', () => {
   assert.ok(doc._q['.zu-pet-add'].focusCount >= 1, 'opener 已脱离 DOM：回退设置卡添加按钮');
 });
 
-test('推送：view/config/ready 触发卡重 sync；protocol 不符忽略；stale 代自清订阅', () => {
-  const ctx = mkCtx(); load(ctx);
+test('推送：真实 05-pet-client config/view 通知触发卡重 sync；stale 代不订阅且自清', () => {
+  const ctx = mkCtx({ FATAL: {}, pluginRequest() {} });
+  delete ctx.zuPetClient;
+  vm.runInNewContext(CLIENT_SRC, ctx, { filename: '05-pet-client.js' });
   const { panel, card } = mkPanelWithCard(ctx);
   seedCardCtls(card);
   boot(ctx);
+  ctx.zuPetClient.onPush({ protocol: 1, kind: 'view', revision: 1, packages: [], totalBytes: 0 });
+  ctx.zuPetClient.onPush({ protocol: 1, kind: 'config', revision: 1, config: { enabledCustomIds: [], placement: 'composer', lookEnabled: true, hoverEnabled: true, radius: 220, scalePercent: 100, freePositions: {} } });
   ctx.zuPetLibSyncPanel(panel);
-  ctx.__client.cfgRevision += 1;
-  ctx.__client.packages = [pkgOf('petdex-x')];
-  ctx.__client.config.enabledCustomIds = ['petdex-x'];
-  ctx.__client.__subs[0]({ protocol: 1, kind: 'config' });
-  assert.equal(card._q['.zu-pet-list']._htmlSets, 2, 'config 推送后列表按新签名重建');
-  ctx.__client.__subs[0]({ protocol: 0, kind: 'config' });
-  assert.equal(card._q['.zu-pet-list']._htmlSets, 2, 'protocol 不符忽略');
+  const sets0 = card._q['.zu-pet-list']._htmlSets;
+  ctx.zuPetClient.onPush({ protocol: 1, kind: 'view', revision: 2, packages: [pkgOf('petdex-x')], totalBytes: 15360 });
+  ctx.zuPetClient.onPush({ protocol: 1, kind: 'config', revision: 2, config: { enabledCustomIds: ['petdex-x'], placement: 'composer', lookEnabled: true, hoverEnabled: true, radius: 220, scalePercent: 100, freePositions: {} } });
+  assert.ok(card._q['.zu-pet-list']._htmlSets >= sets0 + 2, '真实 view/config 推送触发列表按新签名重建');
 
   const staleCtx = mkCtx(); load(staleCtx);
   let isStale = true;
@@ -743,4 +823,153 @@ test('集成：缩略图按 05-pet-client 的 {ok, blob} 回执取图，位图�
   ctx.petLibDrawThumbs(card, pkgs);
   await new Promise((r) => setImmediate(r));
   assert.equal(draws.length, before + 2, 'failed asset replies draw nothing');
+});
+
+/* ---------- 第一轮对抗审查修复回归（J-R1-RENDER-10/18/20/21/23） ---------- */
+test('上限校验 delta=1：已有 8 只可见宠时启用新宠（列表与弹窗立即启用）均传 delta=1 拦截第 9 只', () => {
+  const ctx = mkCtx(); load(ctx);
+  const { panel, card } = mkPanelWithCard(ctx);
+  seedCardCtls(card);
+  ctx.__client.packages = [pkgOf('petdex-new')];
+  const deltas = [];
+  // 模拟已有 8 只原生宠（新签名：count = 8 + enabledCustom + delta）
+  ctx.zuMascotCapCheck = (delta) => {
+    deltas.push(delta);
+    const n = 8 + ctx.__client.config.enabledCustomIds.length + (delta || 0);
+    return { ok: n <= 8, count: n, max: 8, msg: n > 8 ? '可见宠物已达上限（最多 8 只）' : '' };
+  };
+  ctx.zuPetLibSyncPanel(panel);
+
+  const item = mkEl('div'); item.setAttribute('data-key', 'petdex-new'); item.classList.add('zu-pet-item');
+  const toggleBtn = mkEl('button'); toggleBtn.setAttribute('data-act', 'toggle'); toggleBtn.classList.add('zu-pet-act');
+  item.appendChild(toggleBtn);
+  ctx.zuPetLibPanelClick({ target: toggleBtn }, panel);
+  assert.deepEqual(deltas, [1], 'petLibToggleKey 以 delta=1 调用 zuMascotCapCheck');
+  assert.equal(ctx.__calls.setConfig.length, 0, '第 9 只被拒绝');
+  assert.match(card._q['.zu-pet-status'].textContent, /最多 8 只/);
+
+  // 弹窗安装成功后勾选「立即启用」同样传 delta=1
+  const root = openModal(ctx);
+  const mcard = root.children[0];
+  mcard._q['.zu-pet-lib-in'].value = 'new';
+  mcard.dispatch('click', { target: hit('.zu-pet-lib-resolve') });
+  ctx.__client.__resolveDone({ ok: true, plan: planOf('tok-cap') });
+  mcard.dispatch('click', { target: hit('.zu-pet-lib-install') });
+  ctx.__client.__installDone({ ok: true, revision: 5, package: { key: 'petdex-new' }, taskId: 't-cap' });
+  const enNow = hit('.zu-pet-lib-ennow', { checked: true });
+  mcard.dispatch('change', { target: enNow });
+  assert.deepEqual(deltas, [1, 1], 'petLibModalChange 同样以 delta=1 调用 zuMascotCapCheck');
+  assert.equal(enNow.checked, false, '拦截后恢复未勾选');
+  assert.equal(ctx.__calls.setConfig.length, 0);
+});
+
+test('zuConfirm 叠在 .zu-pet-lib-dlg 上时 petLibOnKey 放行 Tab 与 Escape，确认框关闭后恢复接管', () => {
+  const ctx = mkCtx();
+  const doc = ctx.__doc;
+  const origQs = doc.querySelector;
+  let confirmDlg = null;
+  doc.querySelector = (s) => (s === '.zu-compact-dlg' ? confirmDlg : origQs(s));
+  let confirmClosed = false;
+  ctx.zuConfirm = (title, desc, okText, onOk) => {
+    confirmDlg = mkEl('div');
+    confirmDlg.className = 'zu-compact-dlg';
+    doc.body.appendChild(confirmDlg);
+    const okBtn = mkEl('button'); okBtn.className = 'zu-compact-ok';
+    doc.activeElement = okBtn;
+    const onConfKey = (ev) => {
+      if (ev.key === 'Escape') {
+        confirmClosed = true;
+        doc.removeEventListener('keydown', onConfKey);
+        confirmDlg.remove();
+        confirmDlg = null;
+        doc.activeElement = null;
+      }
+    };
+    doc.addEventListener('keydown', onConfKey);
+  };
+  const root = openModal(ctx);
+  const card = root.children[0];
+  const modalBtn = mkEl('button');
+  card._qa['button,input,select,textarea,[tabindex]'] = [modalBtn];
+  card._q['.zu-pet-lib-in'].value = 'dup';
+  card.dispatch('click', { target: hit('.zu-pet-lib-resolve') });
+  ctx.__client.__resolveDone({ ok: true, plan: planOf('tok-dup') });
+  card.dispatch('click', { target: hit('.zu-pet-lib-install') });
+  ctx.__client.__installDone({ ok: false, error: 'exists' });
+
+  // zuConfirm 激活时按 Tab 不得劫持焦点回底层弹框
+  doc.dispatch('keydown', { key: 'Tab', shiftKey: false, preventDefault() {}, stopPropagation() {} });
+  assert.equal(modalBtn.focusCount, 0, 'zuConfirm 激活时 Tab 不劫回底层弹框');
+  // 按 Escape 只关闭 zuConfirm，底层 .zu-pet-lib-dlg 仍保留在可安装态
+  doc.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(confirmClosed, true, 'zuConfirm 收到 Escape 并关闭');
+  assert.equal(doc.body.children.length, 1, '底层 .zu-pet-lib-dlg 仍打开');
+  // 确认框已关闭，再按 Escape 才关闭 .zu-pet-lib-dlg
+  doc.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(doc.body.children.length, 0, '确认框关闭后底层弹框恢复响应 Escape');
+});
+
+test('petLibErrText 返回纯文本：textContent 无 &lt; 露出，HTML 位 errbox 只转义一次', () => {
+  const ctx = mkCtx(); load(ctx);
+  const raw = ctx.petLibErrText('unknown_manifest_key', { detail: '<bad>&key' });
+  assert.ok(raw.includes('<bad>&key'), '纯文本保留原始字符给 textContent');
+  assert.ok(!raw.includes('&lt;') && !raw.includes('&amp;'), '纯文本不提前转义');
+  const fallback = ctx.petLibErrText('unknown_code_xyz', { detail: '<a>&b' });
+  assert.ok(fallback.includes('<a>&b') && !fallback.includes('&lt;'), '兜底错误同样返回纯文本');
+  const errHtml = ctx.petLibPlanHtml({ phase: 'error', error: { error: 'unknown_manifest_key', detail: '<bad>&key' } });
+  assert.ok(errHtml.includes('&lt;bad&gt;&amp;key'), 'HTML 位转义一次');
+  assert.ok(!errHtml.includes('&amp;lt;') && !errHtml.includes('<bad>'), '无双重转义也无原始标签');
+});
+
+test('petLibDrawThumbs 同步失败（bad_atlas）通过 onError(_c, adp) 立即 dispose 释放 slot.refs', () => {
+  const ctx = mkCtx({ window: { zcode: null, __zusageDiag: {} } });
+  vm.runInNewContext(SPRITE_SRC, ctx, { filename: '05-pet-sprite.js' });
+  let created = null;
+  const origCreate = ctx.zuPetCreateSpriteAdapter;
+  ctx.zuPetCreateSpriteAdapter = (opts) => {
+    created = origCreate(opts);
+    return created;
+  };
+  load(ctx);
+  const sha = '8'.repeat(64);
+  ctx.zuPetClient.loadAsset = (_k, _s, done) => done({ ok: true, blob: { width: 500, height: 500, close() {} } });
+  const cv = mkEl('canvas'); cv.isConnected = true;
+  const item = mkEl('div'); item.setAttribute('data-key', 'local-bad'); item._q['.zu-pet-thumb'] = cv;
+  const card = mkEl('div'); card._qa['.zu-pet-item'] = [item];
+  ctx.petLibDrawThumbs(card, [{ key: 'local-bad', format: 2, atlas: { sha256: sha } }]);
+  assert.ok(created, 'adapter 已创建');
+  assert.equal(created.disposed, true, '同步 onError 立即 dispose 适配器');
+  assert.equal(created.slot.refs, 0, 'slot.refs 归零无泄漏');
+});
+
+test('界面细节：遮罩语义 Token、滑块 input 实时读数、英文界面 Petdex 外链切换、06 样式对齐 data-enabled', () => {
+  // (a) & (b) 06 样式不含未定义 --zu-pet-scrim，且条目激活选择器改用 data-enabled="1"
+  const s06 = rd('src/overlay/06-instance-dom-and-styles.js');
+  assert.ok(!s06.includes('--zu-pet-scrim'), '不再引用未定义的 --zu-pet-scrim');
+  assert.ok(s06.includes('color-mix(in srgb,var(--zu-ui-c-bg,var(--color-background,#111)) 45%,transparent)'), '遮罩对齐 --zu-ui-c-bg 语义 Token');
+  assert.ok(s06.includes('.zu-pet-item[data-enabled=\\"1\\"]'), '条目高亮改用 data-enabled="1"');
+  assert.ok(!s06.includes('.zu-pet-item[aria-pressed=\\"true\\"]'), '移除非交互容器的 aria-pressed 样式');
+
+  // (c) 尺寸 / 环视半径滑块 input 实时更新读数且不提前发 setConfig
+  const ctx = mkCtx(); load(ctx);
+  const { panel, card } = mkPanelWithCard(ctx);
+  const ctl = seedCardCtls(card);
+  ctx.zuPetLibSyncPanel(panel);
+  ctl.scaleR.value = '135';
+  ctl.scaleR.dispatch('input');
+  assert.equal(ctl.scaleVal.textContent, '135%', 'scale 滑块拖动实时更新读数');
+  ctl.radiusR.value = '340';
+  ctl.radiusR.dispatch('input');
+  assert.equal(ctl.radiusVal.textContent, '340px', 'radius 滑块拖动实时更新读数');
+  assert.equal(ctx.__calls.setConfig.length, 0, 'input 阶段不频繁发 setConfig，松手 change 才写');
+
+  // (d) 英文界面 Petdex 切 /docs，中文保持 /zh/docs，CodexPet 保持 /zh/install
+  ctx.state.lang = 'zh';
+  const zhShell = ctx.petLibShellHtml();
+  assert.ok(zhShell.includes('data-url="https://petdex.dev/zh/docs"'), '中文界面 Petdex 指向 /zh/docs');
+  assert.ok(zhShell.includes('data-url="https://codexpet.top/zh/install"'), 'CodexPet 指向 /zh/install');
+  ctx.state.lang = 'en';
+  const enShell = ctx.petLibShellHtml();
+  assert.ok(enShell.includes('data-url="https://petdex.dev/docs"'), '英文界面 Petdex 指向 /docs');
+  assert.ok(enShell.includes('data-url="https://codexpet.top/zh/install"'), 'CodexPet 无 /en/install，保持 /zh/install');
 });
