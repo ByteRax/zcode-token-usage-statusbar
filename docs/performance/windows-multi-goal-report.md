@@ -93,3 +93,15 @@
 本项尚未部署到任何 ZCode 运行目录，也未热重载；真实任务侧栏和多 Goal 宿主数据未采集。CPU、renderer 帧 P95、Long Task、输入/滚动延迟、IPC、SQLite 与长期内存/句柄仍未测量。该算法优化是独立的可审查候选，不能据此声称原 Windows 多 Goal 卡顿目标已完成；Windows 实机 A/B 与隔离 profile 压力矩阵仍是整体专项的阻断项。
 
 本项回滚范围为 `src/overlay/05-task-background-running.js` 的批次内 Set 身份集合和 v541 台账，并恢复三个代际锁测试；重建 `overlay.js`、同步插件副本与 UI Lab 后运行对应检查。此前 PR #605 的 v537 回滚说明只对应子代理展示合并，不涵盖本项。
+
+## 后续审计：子代理逐模型速率明细投影（2026-12-03）
+
+在 `fork/main` 提交 `603111e8fbd185441255151d62fde9f88f2453db` 上继续审查 Python 快照路径。费用明细的 `_scope_models_cost` 逐任务 SQL N+1 已由 WP5.2 批量查询修复；本次确认的是另一条独立路径：`_session_snapshot()` 已在一趟 SQL 行扫描中构造平面 `(session_id, lower_model) → [rated_output, gen_ms]` 映射，但原 `_sub_item()` 每次建模费用明细时都会过滤整张映射，只保留当前 SID。若有 `S` 个任务和 `K` 个有效任务/模型分组，该 Python 映射投影工作为 `O(S×K)`，此外费用明细速率附加随明细模型行数 `M` 增长；本问题不产生额外 SQL，也不改变费用查询数量。
+
+修复在 `zusage.py` 增加 `_bucket_sub_model_gen()`，在进入 `sub.list` 前按会话对速率表遍历一次；每个 `_sub_item()` 直接收到自己的小写模型映射。保留字段边界：父级有其它任务的有效速率时，无效速率任务的模型费用行仍有 `avg_tps: 0`；父级完全没有有效速率时继续省略该字段。费用批取与单任务失败回退路径不变。
+
+Windows Python 3.12 合成 SQLite 回归包含 52 个子任务（48 个新增任务、3 个原有子任务及 1 个无效速率样本任务）和 100 个有效会话/模型速率分组。确定性计数显示，旧逐任务平面过滤扫描 5,200 个映射项，新分桶仅扫描 100 项，减少 98.08%；每个子任务的完整 `models` 输出与旧的按 SID 过滤参考计算逐字段相等，复用模型名的不同任务速率不串用。恢复旧的逐任务全映射过滤后，映射遍历断言失败。该操作计数不代表 Python 墙钟、SQLite 查询耗时、宿主 CPU 或输入延迟。定向 6 文件 Python 统计回归共 247 项通过、0 失败；包含新增用例的 `test_zusage_sublist_batch.py` 为 10 项通过、0 失败，另覆盖父级全无有效速率时 `avg_tps` 字段省略。
+
+修复源码已同步至根目录、ZCode 插件副本及 WorkBuddy 独立副本；`sync_plugin.py --check`、`sync_workbuddy_plugin.py --check`、Python AST 语法解析与 `git diff --check` 通过。此独立后续分支基于 `fork/main`，不向已有的 PR #621 追加提交；PR #621 的 Windows renderer Set 对账优化与本次 Python 映射分桶写集不同。GitHub 只读查询已成功：fetch 后 `fork/main` 仍为基准提交，PR 列表中 #621 为 renderer 优化的 Draft；本分支尚无 PR，也尚无远端 CI 结果。
+
+沙箱内首次全仓 Python 回归为 1987 项，18 失败、33 异常、71 跳过；除一项 WorkBuddy 生成副本漂移（已运行独立同步脚本修复）外，报告的失败与异常来自 sandbox 下的 Git safe.directory、Node/AppData 解析及 Windows ACL 限制。修复 WorkBuddy 副本后，其契约测试 8 项通过；六个相关统计测试文件 247 项通过。仓库 `check_all.py --quick` 在沙箱外受审批运行，语法、构建、副本一致性共 16 项通过；完整 Node/Python `check_all.py` 正在同一受审批环境复跑，最终结果将在此记录。旧路径变异已在未提交工作区验证；独立审查三轮均未发现 BLOCKER/MAJOR，第三轮未发现未解决 MINOR。Windows 隔离 ZCode 实测尚未完成；真实 CPU、帧、Long Task、输入/滚动延迟、IPC、SQLite 查询/锁、内存/句柄长期趋势与宿主 A/B 仍未测量。没有部署到运行目录或热重载 ZCode。

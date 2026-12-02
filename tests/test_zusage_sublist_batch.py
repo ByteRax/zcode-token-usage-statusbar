@@ -227,6 +227,159 @@ class SubListBatchTests(unittest.TestCase):
         per_task = self.zs._sub_item(self.con, r, {}, {}, {}, None)
         self.assertEqual(json_round(batched), json_round(per_task))
 
+    def test_subagent_model_rates_are_session_local_and_bucketed_once(self):
+        # 48 个会话复用相同模型名但有不同速率，防止按模型汇总串到任务明细。
+        count = 48
+        sessions = []
+        for i in range(count):
+            sid = "sess_subagent_rate_%02d" % i
+            sessions.append(sid)
+            self.con.execute(
+                "insert into session (id, project_id, slug, directory, title, version,"
+                " time_created, time_updated, parent_id) values (?,?,?,?,?,?,?,?,?)",
+                (sid, "p1", "rate-%02d" % i, "/w", "rate-%02d" % i,
+                 "3.19.0", T + i, T + i, MAIN))
+            for model, output in (("shared-rate-model", 200 + i),
+                                  ("unique-rate-%02d" % i, 100 + i)):
+                self.con.execute(
+                    "insert into model_usage (id, session_id, query_source, status, model_id,"
+                    " provider_id, started_at, first_token_at, completed_at,"
+                    " time_to_first_token_ms, output_tokens) values (?,?,?,?,?,?,?,?,?,?,?)",
+                    ("rate-%02d-%s" % (i, model), sid, "subagent", "completed", model,
+                     "p1", T + i, T + i + 1000, T + i + 3000, 1000, output))
+        unrated_sid = "sess_subagent_rate_unrated"
+        self.con.execute(
+            "insert into session (id, project_id, slug, directory, title, version,"
+            " time_created, time_updated, parent_id) values (?,?,?,?,?,?,?,?,?)",
+            (unrated_sid, "p1", "rate-unrated", "/w", "rate-unrated",
+             "3.19.0", T + count, T + count, MAIN))
+        self.con.execute(
+            "insert into model_usage (id, session_id, query_source, status, model_id,"
+            " provider_id, started_at, first_token_at, completed_at,"
+            " time_to_first_token_ms, output_tokens) values (?,?,?,?,?,?,?,?,?,?,?)",
+            ("rate-unrated", unrated_sid, "subagent", "completed", "unrated-rate-model",
+             "p1", T + count, None, T + count + 5000, None, 700))
+        self.con.commit()
+
+        class CountedRateMap(dict):
+            def __init__(self, source):
+                super().__init__(source)
+                self.visited = 0
+
+            def items(self):
+                pairs = list(super().items())
+                self.visited += len(pairs)
+                return pairs
+
+        bucket_visits = []
+        item_visits = []
+        received = {}
+        cost_rows_by_sid = {}
+        bucket = getattr(self.zs, "_bucket_sub_model_gen", None)
+        sub_item = self.zs._sub_item
+
+        if bucket is not None:
+            def count_bucket_visits(source):
+                counted = CountedRateMap(source)
+                result = bucket(counted)
+                bucket_visits.append(counted.visited)
+                return result
+            self.zs._bucket_sub_model_gen = count_bucket_visits
+
+        def capture_sub_item(con, row, sub_tasks, sub_gen, sub_timing=None,
+                             sid_model_gen=None, cost_rows=None):
+            received[row[0]] = sid_model_gen
+            counted = CountedRateMap(sid_model_gen or {})
+            item_visits.append(counted)
+            cost_rows_by_sid[row[0]] = cost_rows or []
+            return sub_item(con, row, sub_tasks, sub_gen, sub_timing,
+                            counted, cost_rows)
+
+        self.zs._sub_item = capture_sub_item
+        try:
+            result = self.zs._session_snapshot(
+                self.con, MAIN, {"context_window": 200000})["sub"]["list"]
+        finally:
+            if bucket is not None:
+                self.zs._bucket_sub_model_gen = bucket
+            self.zs._sub_item = sub_item
+
+        expected_groups = count * 2 + 4  # 48×2 plus the four original child/model groups
+        self.assertEqual((bucket_visits, [item.visited for item in item_visits]),
+                         ([expected_groups], [0] * (count + 4)))
+        self.assertEqual(set(received),
+                         set(sessions) | {SUB_A, SUB_B, SUB_C, unrated_sid})
+        legacy_map = CountedRateMap({(sid, model): parts
+                                     for sid, by_model in received.items()
+                                     for model, parts in by_model.items()})
+        for sid in received:
+            # 原 _sub_item 的逐任务字典推导：每个任务都扫描全部 (sid, model) 分组。
+            {key[1]: value for key, value in legacy_map.items() if key[0] == sid}
+        self.assertEqual(legacy_map.visited, (count + 4) * expected_groups)
+        by_sid = {item["sid"]: item for item in result}
+        for i, sid in enumerate(sessions):
+            expected_keys = {"shared-rate-model", "unique-rate-%02d" % i}
+            self.assertEqual(set(received[sid]), expected_keys)
+            item_rates = {model["model"].lower(): model["avg_tps"]
+                          for model in by_sid[sid]["models"]}
+            self.assertEqual(item_rates, {
+                "shared-rate-model": 100.0 + i / 2,
+                "unique-rate-%02d" % i: 50.0 + i / 2,
+            })
+        self.assertTrue(all(all(isinstance(key, str) for key in mapping)
+                            for mapping in received.values()))
+
+        # 完整条目仍与原平面映射按 SID 过滤后的逐模型明细逐字段相等。
+        legacy = {}
+        for row in self.con.execute(
+                """select m.session_id, m.model_id, m.output_tokens, m.first_token_at,
+                          m.completed_at, m.started_at, m.reasoning_tokens, m.provider_id
+                   from model_usage m join session s on m.session_id=s.id
+                   where s.parent_id=? and m.query_source in ('subagent','workflow_child')
+                     and m.status='completed'""", (MAIN,)):
+            gen_ms = self.zs._row_gen_ms(row)
+            tokens = row["output_tokens"] or 0
+            if (tokens > 0 and gen_ms and
+                    self.zs._TPS_MIN_GEN_MS <= gen_ms < self.zs._TPS_MAX_GEN_MS):
+                parts = legacy.setdefault((row["session_id"],
+                                           (row["model_id"] or "").lower()), [0, 0])
+                parts[0] += tokens
+                parts[1] += gen_ms
+        for sid in sessions:
+            reference_rates = {model: parts for (owner, model), parts in legacy.items()
+                               if owner == sid}
+            expected_models, _ = self.zs._models_cost_from_rows(
+                cost_rows_by_sid[sid], reference_rates)
+            self.assertEqual(json_round(by_sid[sid]["models"]),
+                             json_round(expected_models))
+        unrated_model = next(model for model in by_sid[unrated_sid]["models"]
+                             if model["model"] == "unrated-rate-model")
+        self.assertEqual(unrated_model["avg_tps"], 0)
+
+    def test_unrated_subagent_omits_avg_tps_when_parent_has_no_valid_rates(self):
+        parent_sid = "sess_main_all_unrated"
+        child_sid = "sess_subagent_all_unrated"
+        self.con.executemany(
+            "insert into session (id, project_id, slug, directory, title, version,"
+            " time_created, time_updated, parent_id) values (?,?,?,?,?,?,?,?,?)",
+            [(parent_sid, "p1", "all-unrated", "/w", "all-unrated", "3.19.0",
+              T + 100, T + 100, None),
+             (child_sid, "p1", "all-unrated-child", "/w", "all-unrated-child",
+              "3.19.0", T + 101, T + 101, parent_sid)])
+        self.con.execute(
+            "insert into model_usage (id, session_id, query_source, status, model_id,"
+            " provider_id, started_at, first_token_at, completed_at,"
+            " time_to_first_token_ms, output_tokens) values (?,?,?,?,?,?,?,?,?,?,?)",
+            ("all-unrated", child_sid, "subagent", "completed", "all-unrated-model",
+             "p1", T + 101, None, T + 5101, None, 700))
+        self.con.commit()
+
+        result = self._snapshot_list(self.con, parent_sid)
+        child = next(item for item in result if item["sid"] == child_sid)
+        model = next(model for model in child["models"]
+                     if model["model"] == "all-unrated-model")
+        self.assertNotIn("avg_tps", model)
+
 
 def json_round(obj):
     import json

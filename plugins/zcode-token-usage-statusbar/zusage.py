@@ -2778,6 +2778,14 @@ def _prompt_matches(title, prompt):
     return prompt.startswith(t)
 
 
+def _bucket_sub_model_gen(sid_model_gen):
+    """把父快照平面 (session_id, lower_model) 速率表按会话归桶一次。"""
+    by_sid = {}
+    for (child_sid, model_key), rate_parts in sid_model_gen.items():
+        by_sid.setdefault(child_sid, {})[model_key] = rate_parts
+    return by_sid
+
+
 # 任务名解析缓存（serve 常驻进程内）：like 扫描父会话全部 part 的 data（本会话可达
 # 2456 行大 JSON，实测 29ms/次，泵 1.5s 拉一次全付）。失效键 = 父会话 part 的
 # 行数+最新 time_updated（索引聚合，<1ms）；普通消息 part 新增也会失效，宁多算不漏算。
@@ -2790,7 +2798,7 @@ def _sub_item(con, r, sub_tasks, sub_gen, sub_timing=None, sid_model_gen=None, c
     """sub.list 单项（v217 统一浮层任务页）：基础聚合 + 可选每任务模型明细/费用。
     模型明细按子会话 id 分组查询（与 _session_models_cost 同构口径）；价表缺失
     或分组为空时字段省略，消费端按缺省处理不造零值。
-    sid_model_gen（(子会话 sid, 小写模型) → [rated_output, gen_ms]）可选：挂 avg_tps 供模型明细平均速度列。
+    sid_model_gen（当前子会话的小写模型 → [rated_output, gen_ms]）可选：挂 avg_tps 供模型明细平均速度列。
     cost_rows（WP5.2）可选：_sub_models_cost_rows 已批取的本会话分组行，后处理走
     _models_cost_from_rows 免去单会话查询；缺省 None 保持逐任务查询路径不变。"""
     t = sub_timing.get(r[0]) or [0, 0, 0, 0, 0, set()]
@@ -2810,8 +2818,7 @@ def _sub_item(con, r, sub_tasks, sub_gen, sub_timing=None, sid_model_gen=None, c
             "duration_ms": t[0],
             "turns": len(t[5]),
             "active": bool(r[10] and int(time.time() * 1000) - r[10] < 30000)}
-    item_model_gen = ({k[1]: v for k, v in sid_model_gen.items() if k[0] == r[0]}
-                      if sid_model_gen else None)
+    item_model_gen = sid_model_gen if sid_model_gen is not None else None
     if cost_rows is None:
         m1, c1 = _scope_models_cost(con, "session_id=?", (r[0],), item_model_gen)
     else:
@@ -4279,6 +4286,11 @@ def _session_snapshot(con, sid, cfg):
         sub_cost_rows, sub_cost_failed = _sub_models_cost_rows(con, [r[0] for r in sub_rows])
     else:
         sub_cost_rows, sub_cost_failed = {}, set()
+    # 每任务只取本会话速率桶，避免 _sub_item 重扫完整父级映射。
+    sub_model_gen_by_sid = _bucket_sub_model_gen(sub_sid_model_gen)
+    # 旧路径给每个任务传同一个平面映射：当前任务无有效速率、但同父任务有其它有效速率时，
+    # 明细仍写 avg_tps=0；只有整张父级速率表为空时才省略该字段，保留这一边界语义。
+    sub_has_any_model_rate = bool(sub_sid_model_gen)
     sub = {
         "requests": sum(r[3] for r in sub_rows),
         "total": sum(r[4] for r in sub_rows),
@@ -4303,7 +4315,8 @@ def _session_snapshot(con, sid, cfg):
         # 某片失败仅该片回退逐任务路径，单任务隔离语义保持。防御：批里没有该会话的
         # 分组行时传空行列表走同一后处理（sub_rows 只含已有完成行的任务，正常不会走到）。
         "list": [
-            _sub_item(con, r, sub_tasks, sub_gen, sub_timing, sub_sid_model_gen,
+            _sub_item(con, r, sub_tasks, sub_gen, sub_timing,
+                      (sub_model_gen_by_sid.get(r[0], {}) if sub_has_any_model_rate else None),
                       cost_rows=None if r[0] in sub_cost_failed
                       else sub_cost_rows.get(r[0], []))
             for r in sub_rows
