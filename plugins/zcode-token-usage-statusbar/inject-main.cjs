@@ -3773,7 +3773,7 @@ function ahRemoteView() {
   const id = typeof cfg.remote_control_account_id === "string" && cfg.remote_control_account_id.trim()
     ? cfg.remote_control_account_id.trim() : "current";
   const bridge = ahRemoteBridge();
-  return { enabled: cfg.remote_control_enabled === true, accountId: id, state: bridge ? bridge.remoteStatus() : null };
+  return { enabled: cfg.remote_control_enabled === true, accountId: id, state: bridge && id !== "current" ? bridge.remoteStatus(id) : null };
 }
 
 /** 自动刷新与普通手动刷新共用单飞。凭据改动期间可预约下一轮。 */
@@ -4062,6 +4062,10 @@ async function handleAccountHubRequest(req, wc) {
   }
   if (req.action === "account-hub-set" && req.key === "remoteAccount") {
     const v = String(req.value || "current").trim() || "current";
+    if (v !== "current" && !/^[A-Za-z0-9_-]{1,80}$/.test(v)) {
+      respond({ ok: false, error: "远控账号标识不合法" });
+      return;
+    }
     const bridge = ahRemoteBridge();
     if (bridge) bridge.invalidate();
     await setAccountHubConfig({ remote_control_account_id: v }, wc, req.requestId);

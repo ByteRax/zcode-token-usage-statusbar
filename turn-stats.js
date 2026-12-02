@@ -135,7 +135,7 @@
           // 计时，窗内不采样——窗内再次下降在累计时长未超 HOLD_MAX_SPAN_MS 时续期，超上限不再续期（v540）。
           // 沿用的下降前速率取到末样本时刻，末样本停更超过 HOLD_FRESH_MS 就不沿用；新基线还不满 200ms 时
           // 取不到，就沿用上一段保持的速率。此前立即从新的低基线起算，文本随即回填时回填量被算成 200ms 内新生成（issue #483）。
-          const prevHold = turn.hold && at - turn.hold.until < 400 ? turn.hold : null;
+          const prevHold = turn.hold && at >= turn.hold.originAt && at - turn.hold.until < 400 ? turn.hold : null;
           let held = cur && at - cur.at <= HOLD_FRESH_MS ? windowRate(turn.samples, cur.at) : null;
           const renewed = held === null && prevHold !== null;
           if (renewed) held = prevHold.rate;

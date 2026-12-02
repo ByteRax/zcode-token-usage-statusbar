@@ -133,3 +133,42 @@ test("state flush throttles by content on the getLogin hot path; invalidate re-a
   assert.equal(h.writes.length, 2, "失效后重写一次，刷新 checkedAt");
   for (const w of h.writes) assert.ok(!w.body.includes("hdr."), "任何一次落盘都不得含 JWT");
 });
+
+/* ---------- 巡检修复（WDA-68/69/70） ---------- */
+
+test("WDA-68/69/70: warms v2 key before decrypting, ensures data dir on write, binds status to accountId, and unlinks on invalidate", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-account-remote-wda-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const nested = path.join(dir, "fresh-data");   // 尚未创建的数据目录
+  let warmed = 0, ensured = 0;
+  let warmSeenInLoad = false;
+  const core = {
+    DATA_DIR: nested,
+    async ensureV2KeyWarm() { warmed++; },
+    ensureDataDir() { ensured++; fs.mkdirSync(nested, { recursive: true }); },
+    loadSnapshot(id) {
+      warmSeenInLoad = warmed > 0;
+      if (id !== "acc1") throw new Error("missing");
+      return { credentials: JSON.stringify({ channel: { label: "B号", userId: "u1", zcodeJwt: "h.p.s" } }) };
+    },
+    parseJsonText: (text) => JSON.parse(text),
+    readChannel: (cred) => cred.channel,
+    decodeJwt: () => ({ iat: 1700000000 }),
+    atomicWrite(file, body) { fs.writeFileSync(file, body, "utf8"); },
+    readJsonFile: (file) => JSON.parse(fs.readFileSync(file, "utf8")),
+  };
+  delete require.cache[require.resolve(MOD)];
+  const mod = require(MOD);
+  mod.init({ readCfg: () => ({ account_hub_enabled: true, remote_control_enabled: true, remote_control_account_id: "acc1" }), log: () => {}, core });
+  assert.deepEqual(await mod.remoteLogin(), { userId: "u1", jwt: "h.p.s" });
+  assert.equal(warmed, 1, "冷启动前先预热 v2 密钥");
+  assert.equal(warmSeenInLoad, true, "读快照解密时 v2 密钥已预热");
+  assert.equal(ensured, 1, "写状态前确保数据目录就绪");
+  assert.equal(mod.remoteStatus("acc1").ok, true);
+  assert.deepEqual(Object.keys(mod.remoteStatus("acc1")), ["ok", "reason", "label", "expiresAt", "issuedAt", "checkedAt"]);
+  assert.equal(mod.remoteStatus("acc2"), null, "切换目标账号后不误显上一账号状态");
+  mod.invalidate();
+  assert.equal(fs.existsSync(path.join(nested, "remote-control-state.json")), false, "invalidate 同步移除旧状态文件");
+  assert.equal(mod.remoteStatus("acc1"), null);
+});
+

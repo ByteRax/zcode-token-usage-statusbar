@@ -777,6 +777,25 @@ test('issue #483: the once-per-bind coalesced re-baseline is tracked per turn', 
   assert.equal(tracker.get('t').characterRate, 300, '轮 t 也重取了基线，不靠它在 Map 里的先后');
 });
 
+test('WDA-76: backward clock skew before shrink origin does not extend the shrink hold window', () => {
+  let now = 5000;
+  const tracker = createTracker({ now: () => now });
+  tracker.ingest(snapshot(1, [header(), text('a'.repeat(100))]));
+  now = 6000;
+  tracker.ingest(snapshot(2, [header(), text('a'.repeat(400))]));
+  assert.equal(tracker.get('t').characterRate, 300);
+  now = 6500;
+  tracker.ingest(snapshot(3, [header(), text('a'.repeat(200))]));   // 缩水，originAt=6500，hold 到 8500
+  now = 6400;                                                       // 时钟回拨早于 originAt
+  tracker.ingest(snapshot(4, [header(), text('a'.repeat(150))]));   // 缩水时不应触发在窗续期异常行为
+  now = 8600;
+  tracker.ingest(snapshot(5, [header(), text('a'.repeat(200))]));   // 超过 8500（原 hold 结束），落新基线
+  now = 8800;
+  tracker.ingest(snapshot(6, [header(), text('a'.repeat(260))]));   // 200ms 增 60 → 300 字符/s
+  assert.equal(tracker.get('t').characterRate, 300);
+});
+
+
 test('the live rate follows the last two seconds: a slowdown shows up as the window slides', () => {
   let now = 100, n = 100, seq = 1;
   const tracker = createTracker({ now: () => now });

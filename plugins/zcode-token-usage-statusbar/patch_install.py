@@ -2031,13 +2031,17 @@ def _remove():
         inspection = _archive_snapshot(ASAR)
         stamp, original, package = inspection
         old = original
-        if (_STASH_MARKER in old or _UPLINK_MARKER in old or _UPLINK_GENERATION_MARKER in old
-                or _REMOTE_LOGIN_MARKER in old):
+        if _STASH_MARKER in old or _UPLINK_MARKER in old or _UPLINK_GENERATION_MARKER in old:
             try:
                 old = transform_mobile_entry(old, "remove", package=package)
             except RelayPatchError as e:
-                # transform_mobile_entry 的剥离链末尾连 getLogin 身份桥注入一起剥，失败可能出自任一补丁
-                print(L(f"无法安全移除远控中继/身份桥补丁：{e}", f"Cannot safely remove the mobile relay or identity-bridge patch: {e}"))
+                print(L(f"无法安全移除远控中继或身份桥补丁：{e}", f"Cannot safely remove the mobile relay or identity-bridge patch: {e}"))
+                return False
+        if _REMOTE_LOGIN_MARKER in old:
+            try:
+                old = transform_remote_login_entry(old, "remove")
+            except RelayPatchError as e:
+                print(L(f"无法安全移除远控中继或身份桥补丁：{e}", f"Cannot safely remove the mobile relay or identity-bridge patch: {e}"))
                 return False
         stripped = ZUSAGE_LINE_RE.sub(b"", old)
         _same_stamp(ASAR, stamp)
