@@ -413,9 +413,12 @@
      * → v540 生成速度准确度与校准加固（2026-12-02 专项审计闭环）：① 实时估速校准迁至真正模块级有界内存 LRU（MAX=64，不落盘），主会话与子代理补齐 8 项防污染门控（observedLive / completedSuccess / 非压缩 / 仅拒未回填驱逐 / 轮次去重 / ≥40 token 且 ≥40 字符 / 0.6–8.0 离群拒收 / 1.0–6.0 钳制 + 0.35 EMA），权威模型身份取自本轮实时选择（禁读滞后 lastView），子代理不再无条件继承父模型 c2t；② turn-stats 保持窗累计续期封顶 4500ms，展示协调器与子代理相对计时加时钟回拨防护；③ 估算态三主题挂零占宽 .zu-est（轻透明度呼吸，reduced-motion 下点状下划线兼容 .zu-ultra，不破坏 6.6em 与十档色阶），V3 单轮提示加权均口径；④ Python 新增三态 query_first_token_cover_rules（保冻结签名、模型级负覆写 + 异构中转站 fail-closed）、_COVERS_CACHE 按水位隔离防跨库与 80s 陈旧、row_gen_ms 补有限数守卫并对齐场景 5（保留场景 4）、_last_valid_rate 与本轮速率过滤辅助源且豁免子代理子会话、V3 筛选在 capFlag=1 时不再泄漏被截断模型。
      * → v543 逐问统计行跟随 ⚙ 语言（issue #607）：回答末尾统计行的富文本（token_rate.py format_turn_line）与占位行（turn-stats.js format）两形态此前写死中文，英文模式下仍露出「首字 / 输出 / 生成 / 累计 / 预估费用」与中文日期。语言经 turn-text 请求的 lang 分量转达，inject-main.cjs 仅在 "en" 时给 Python 加 --lang en，Python 走英文分支（与浮层英文词典、rateTipHTML 说明卡同词：TTFT / Output / Gen / segs / Peak / Session avg / Session total / Est. cost，标记 token/s(this turn)，采样时刻 Dec 2, 2026 14:15:24 不读 locale，生成耗时 7m 44.8s / 1h 2m 4.8s）；占位行 format 新增第四参 lang，「(本轮)」标记英文为「(this turn)」；isRateLine 双语认标记（悬停说明卡与防叠双行对英文行等效）；说明卡「累计」的英文标签对齐为 Session total。缺省与其余取值逐字保持中文，数字格式仍只由 cn / forceKmb 决定；inject-main.cjs 为冷文件，未完全重启时富文本仍中文属预期中间态。代际说明：v541、v542 已被在途分支占用，本条顺延为 v543。
      * → v544 桌面与远控页共用状态条（PR #612，原 v541 顺延）：平台适配器隔离取数、分栏关注、实时速度和桌面专用功能，远控按同一连接同步六项显示偏好；审查收口修复 syncUpdate 早退、已有本地开关键重复落专属键与恢复支持解锁、广播门控及远控页残留桌面分区/重复 hidden 属性。规格见 specs/statusbar-cross-platform-architecture.md。
-     * → v545 跨端功能门事后审查收口（跟进 PR #612）：补齐全部 6 项专属关闭键功能（planQuota / pluginUpdates / promptEnhance / autoCompactThreshold / manageRelayPush / turnStatsLine）在恢复支持后的点击解锁闭环；将 syncQuotaDetailPrefs 与 mobileBox 移出 syncUpdate 的 updatesEnabled 分支并修复 restartNotice 的 disabled 对称性；补全 zuStripHiddenPluginState 与广播门控（rateLine / suggestEnabled / restartNotice / mobileRelay*）防解锁后去重吞帧；统一 05-resmon-settings 的 systemStatus 门控并移除 09-account-hub-settings 远控不可达死代码。
+     * → v545 模型选择器倍率徽标：版本未知默认改按 V2 历史套餐口径 + 配置钉代际（specs/model-peak-factor-badge.md）。V2 Max 用户在订阅元数据缺失（BigModel 额度源未启用/订阅接口未回 version 字段）时曾被按 V3 积分口径显示高峰全 1.00×（V2 实为 5.4 2.00×、5.3 3.00×、Flash 0.60×、FlashX 3.00×），低估真实消耗会误导用卡——未知版本改默认 factors（标签中性「额度消耗倍率」、来源链接 usage-revision，宁可高估不低估），段内无 factors 的残缺段才防御性回退 factors_v3（真实历史段恒含 factors）；新增 config.json pricing.peak_plan_version（v2/v3，大小写不敏感，非法值归空=自动）经快照 peak.glm_plan.version_override 下发、优先于订阅元数据（team 由 providerId 判定不被覆盖）。token_pricing.peak_snapshot_segment 增可选 version_override 参（归一化后落段内同名字段），zusage 快照从 load_config 读取传入。
+     * → v546 高峰横条右段改实时倒计时（specs/model-peak-factor-badge.md，v545 已由 PR #615 合入）：横条由「⚡ 当前为高峰期 · 高峰倍率生效中」改为单行「⚡ 当前为高峰期 + 倒计时胶囊 HH:MM:SS + 后进入错峰折扣」，旧右侧静态词永久移除。数据只消费快照 peak.glm_plan.next_change_at（epoch 秒）按绝对目标时刻重算（ceil 秒、上限 99:59:59），不递减计数、不新建峰谷时间表；到期仍是峰帧时显示「⚡ 时段更新中 / 等待更新」，不翻 is_peak、不改倍率、不发请求，等下一权威帧照原逻辑摘除或恢复；deadline 缺失/非法/毫秒误传降级为只留状态、隐藏右段（不渲染 NaN/负值）。复用分支同样走统一渲染并在同秒零写、仅秒变化时写同一数字节点；刷新继续复用 heavy 600ms 与 hcObserver，零新增 timer/observer/IPC/网络。样式新增胶囊与 em 容器查询窄宽降级（≤21em 换「后错峰」、≤17em 只留状态+时间，阈值按实测固有宽度定），横条高度不变；11 分片新增纯函数 zuPeakCountdown。
+     * → v547 账号管家设置分区 v2 + 移动端远控身份桥（PR #617，paixx-gz；v546 已由 PR #616 合入）：⚙ 账号管家分区改行式语言（分组标题 + 两列行 + 预设卡组，样式对齐资源与性能中心，颜色/字号全走语义 Token）；新增「额度刷新方案」四预设（省流 10min/均衡 3min 默认/实时 1min/自定义，与间隔选择双向联动，间隔扩到 1-30 分钟七档）与「胶囊显示方案」三预设 + 四单项（状态点/账号名/套餐徽标/额度条 0-3 条，扁平键 ah_capsule_*，经 ahFrame.settings.capsule 下发，胶囊按偏好渲染，旧主进程无字段=全开向后兼容）；新增「移动端远程控制」分区（远控身份桥：手机登录所选快照账号即可远控本机，电脑任务仍走当前登录账号额度；patch_install.py 第三处主 bundle 定向补丁 getLogin 装配点 + account-remote.cjs 冷模块，未启用/不可用 fail-open 回官方，状态落 remote-control-state.json 仅作展示不含凭据；规格见 specs/account-hub.md 与 specs/asar-install.md）。审查收口：writeState 节流改按内容比对（checkedAt 不再参与，节流失效修复）、快照重捕后失效桥缓存、zuAhRow 死引用清理、config.example.json 登记新键。
+     * → v548 跨端功能门事后审查收口（跟进 PR #612，原 v545 顺延）：补齐全部 6 项专属关闭键功能（planQuota / pluginUpdates / promptEnhance / autoCompactThreshold / manageRelayPush / turnStatsLine）在恢复支持后的点击解锁闭环与解锁态无弹回同步；将 syncQuotaDetailPrefs 与 mobileBox 移出 syncUpdate 的 updatesEnabled 分支并修复 restartNotice 的 disabled 对称性；补全 zuStripHiddenPluginState（含 enhanceContext 与更新次要字段）及广播/请求门控（含 suggest / sysmon-refresh）防解锁后去重吞帧；收紧 panel click 委托（去 label 泛化绕过）与 input 委托并消除 promptEnhance 处的 mobileMode 硬编码；统一 05-resmon-* 的 systemStatus 门控并移除 09-account-hub-settings 远控不可达死代码。
      */
-    var VERSION = "v545";
+    var VERSION = "v548";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -2288,13 +2291,30 @@
       "html:not(.dark) [data-zusage-bkd]:hover,html:not(.dark) [data-zusage-bkd-cache]:hover{background:rgba(0,0,0,.04)}" +
       ".zu-ctx-bkd-tok{margin-left:auto;flex-shrink:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-variant-numeric:tabular-nums;white-space:pre}" +
       ".zu-ctx-bkd-tok+span{margin-left:0!important;min-width:0!important}" +
-      /* 模型选择器高峰期横条与悬停时段说明浮层（specs/model-peak-factor-badge.md） */
+      /* 模型选择器高峰期横条与悬停时段说明浮层（specs/model-peak-factor-badge.md）
+       * v546：右侧改倒计时胶囊（绝对时刻重算，见 11 分片 zuPeakCountdown）；
+       * 容器查询只切后缀长短与隐藏，不做 JS 测量、不加高横条。 */
       ".zu-peak-banner{position:relative;display:flex;align-items:center;justify-content:space-between;gap:6px;margin:2px 4px 4px;padding:4px 8px;border-radius:6px;" +
       "color:var(--zu-ui-c-warning,var(--color-warning,#d97706));background:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#d97706)) 13%,transparent);" +
       "border:1px solid color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#d97706)) 32%,transparent);" +
-      "font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:500;line-height:1.35;cursor:help;outline:none}" +
+      "font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:500;line-height:1.35;cursor:help;outline:none;" +
+      "container-type:inline-size;container-name:zupeak}" +
       ".zu-peak-banner:focus-visible{box-shadow:0 0 0 2px color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#d97706)) 45%,transparent)}" +
-      ".zu-peak-banner-sub{font-weight:400;opacity:.85;white-space:nowrap;font-size:calc(var(--ui-font-size,14px) - 3px)}" +
+      /* 右段容器自带 inline-flex，UA 的 [hidden]{display:none} 会被压掉，这里提权 */
+      ".zu-peak-banner [hidden]{display:none!important}" +
+      ".zu-peak-banner-lead{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-peak-banner-right{display:inline-flex;align-items:center;gap:2px;flex:0 0 auto;white-space:nowrap}" +
+      ".zu-peak-count{font-variant-numeric:tabular-nums;font-weight:600;line-height:inherit;padding:0 6px;border-radius:999px;" +
+      "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));" +
+      "background:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#d97706)) 30%,transparent)}" +
+      ".zu-peak-banner-sub{font-weight:400;opacity:.9;white-space:nowrap}" +
+      ".zu-peak-banner-sub2{display:none;font-weight:400;opacity:.9;white-space:nowrap}" +
+      ".zu-peak-wait{font-weight:400;opacity:.9;white-space:nowrap}" +
+      /* 窄宽降级（em 随 --ui-font-size 缩放）：先换短后缀，再只留状态 + 时间 */
+      // 阈值按真实固有宽度实测（12px 字号）：长后缀整行需 249px 内容宽≈20.75em，短后缀「后错峰」需 201px≈16.75em；
+      // 留 ~1px 余量并上取整 em，故 21em 换短后缀、17em 只留状态+时间（真实默认弹层 288px 宽→内容 238px，走短后缀档）。
+      "@container zupeak (max-width:21em){.zu-peak-banner-sub{display:none}.zu-peak-banner-sub2{display:inline}}" +
+      "@container zupeak (max-width:17em){.zu-peak-banner-sub2{display:none}}" +
       ".zu-peak-pop{display:none;position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:20;cursor:default;" +
       "padding:8px 10px;border-radius:8px;background:var(--zu-ui-c-surface-alt,var(--color-popover,var(--color-menu,#1e2028)));" +
       "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));" +

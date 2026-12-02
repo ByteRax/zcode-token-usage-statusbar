@@ -120,6 +120,7 @@
       "plugins/zcode-token-usage-statusbar/inject-main.cjs",
       "plugins/zcode-token-usage-statusbar/account-core.cjs",
       "plugins/zcode-token-usage-statusbar/account-quota.cjs",
+      "plugins/zcode-token-usage-statusbar/account-remote.cjs",
       "plugins/zcode-token-usage-statusbar/install_monitor.py",
       "plugins/zcode-token-usage-statusbar/overlay.js",
       "plugins/zcode-token-usage-statusbar/overlay_install.py",

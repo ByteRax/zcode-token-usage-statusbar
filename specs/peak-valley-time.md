@@ -39,6 +39,7 @@ V3 套餐采用以 Token 消耗为基础的积分制（模型差异已体现在�
 
 - `is_peak_time(time_sec, mode='deepseek')`：epoch 秒 → 是否高峰。按北京时间判定（`time.gmtime(sec + 8*3600)` 后按 UTC 字段读取），与机器时区无关。非法输入（`None`/非数/NaN/inf）返回 `False`（按谷，fail-closed），不抛错；未知 mode 属调用方错误，让其照常 `KeyError`。
 - `next_peak_change(time_sec, mode='deepseek')`：epoch 秒 → 下一个峰/谷切换点（epoch 秒）。从北京当日 0 点起最多扫 12 天的小时边界，取第一个与当前状态相反的时刻；边界集合 `_PEAK_EDGES[mode]` 从 `PEAK_HOURS` 自动展开（各段起点、终点，外加 0 点跨日边界），**不手写第二份边界清单**——改窗口只动 `PEAK_HOURS` 一处，切换点推算与判定不漂移。扫不到（理论不可达）兜底 `+1 天`，避免倒计时卡 00:00:00。非法输入返回 `None`。
+- `peak_snapshot_segment(time_sec=None, version_override=None)`：快照 `peak.glm_plan` 段唯一事实源。`version_override`（v545）来自 `config.json` 的 `pricing.peak_plan_version`（用户钉套餐代际）：仅接受 `v2`/`v3`（大小写不敏感），其余值归一空串=自动；归一结果落段内 `version_override` 键，选表语义（优先于订阅元数据、版本未知默认 V2 历史口径）见 [model-peak-factor-badge.md](model-peak-factor-badge.md)。
 
 口径单一原则：任何消费方（快照、展示、计价、额度系数）一律调这几个函数，不在别处重写时段规则。
 

@@ -27,23 +27,130 @@ function zuAccountHubSectionHtml(open) {
     ".zu-ah .zu-ah-addrow input{flex:1;min-width:0;min-height:30px;padding:4px 9px;border:1px solid var(--zu-ui-c-input-border,var(--color-input-border,rgba(255,255,255,.16)));border-radius:6px;background:var(--zu-ui-c-bg,var(--color-background,rgba(0,0,0,.2)));color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);outline:none}",
     ".zu-ah .zu-ah-addrow input:focus{border-color:var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-brand,#57c7ff)))}",
     ".zu-ah .zu-ah-switching{color:var(--zu-ui-c-warning,var(--color-warning,#e5b94e));font-weight:600;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.6;padding:8px 0}",
+    /* ---- v2 行式语言（对齐资源与性能中心：分组标题 + 两列行 + 预设卡组）---- */
+    ".zu-ah .zu-ah-cap2{margin:14px 2px 6px;font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:600;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));display:flex;align-items:center;gap:6px}",
+    ".zu-ah .zu-ah-cap2 .zu-ah-capsub{font-weight:400;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 3px)}",
+    ".zu-ah .zu-ah-row{display:flex;gap:12px;align-items:flex-start;padding:8px 0}",
+    ".zu-ah .zu-ah-row + .zu-ah-row{border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.1)))}",
+    ".zu-ah .zu-ah-rowmain{flex:1;min-width:0}",
+    ".zu-ah .zu-ah-rowhead{display:flex;align-items:center;gap:6px;flex-wrap:wrap}",
+    ".zu-ah .zu-ah-rowname{font-weight:600;font-size:calc(var(--ui-font-size,14px) - 1px);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}",
+    ".zu-ah .zu-ah-rowstate{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-success,var(--color-success,#40bd83))}",
+    ".zu-ah .zu-ah-rowstate.warn{color:var(--zu-ui-c-warning,var(--color-warning,#e5b94e))}",
+    ".zu-ah .zu-ah-rowdesc{margin-top:2px;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.55;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1))}",
+    ".zu-ah .zu-ah-rowctl{flex:none;display:flex;align-items:center;gap:6px;min-height:24px}",
+    ".zu-ah .zu-ah-rowctl input[type=checkbox]{width:15px;height:15px;margin:0;cursor:pointer;accent-color:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff))}",
+    ".zu-ah .zu-ah-rowctl select{min-width:150px}",
+    ".zu-ah .zu-ah-presets{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:8px;padding:2px 0 8px}",
+    ".zu-ah .zu-ah-preset{display:flex;flex-direction:column;gap:3px;text-align:left;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.12)));border-radius:10px;padding:9px 10px;background:transparent;color:var(--zu-ui-c-text,var(--color-foreground,#fff));min-width:0;cursor:pointer;font-family:inherit}",
+    ".zu-ah .zu-ah-preset:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}",
+    ".zu-ah .zu-ah-preset.zu-ah-on{border-color:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff))}",
+    ".zu-ah .zu-ah-preset:disabled{opacity:.5;cursor:default}",
+    ".zu-ah .zu-ah-preset-head{display:flex;align-items:center;justify-content:space-between;gap:6px}",
+    ".zu-ah .zu-ah-preset-head b{font-size:calc(var(--ui-font-size,14px) - 1px);font-weight:600}",
+    ".zu-ah .zu-ah-preset-head .zu-ah-onmark{color:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff));font-weight:600}",
+    ".zu-ah .zu-ah-preset-desc{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));line-height:1.45}",
+    ".zu-ah .zu-ah-remotestate-ok{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}",
+    ".zu-ah .zu-ah-remotestate-warn{color:var(--zu-ui-c-warning,var(--color-warning,#e5b94e))}",
   ].join("");
   return '<section class="zu-settings-section" data-sec="accountHub"' + (open ? "" : " hidden") + '><style>' + secStyle + "</style>" +
     '<div class="cap">' + L("账号管家", "Account hub") + "</div>" +
     '<div class="zu-ah">' +
     '<div class="zu-settings-card zu-ah-card">' +
-    settingRow('<input type="checkbox" class="zu-ah-vis">', L("启用账号管家", "Enable account hub"), L("在窗口顶栏显示账号胶囊（当前账号与 5H/周额度），并解锁本分区的多账号管理：把每个登录过的 ZCode 账号存成本地快照，一键切换免重新登录，各账号额度一屏对比。默认关闭。", "Shows the account capsule in the window title bar (current account with 5H/weekly quota bars) and unlocks multi-account management here: save each ZCode sign-in as a local snapshot, switch with one click without re-login, and compare plan quota across accounts. Off by default.")) +
+    zuAhRow({
+      name: L("启用账号管家", "Enable account hub"),
+      desc: L("在窗口顶栏显示账号胶囊（当前账号与额度条），并解锁本分区的多账号管理：把每个登录过的 ZCode 账号存成本地快照，一键切换免重新登录，各账号额度一屏对比。默认关闭。", "Shows the account capsule in the window title bar (current account and quota bars) and unlocks multi-account management here: save each ZCode sign-in as a local snapshot, switch with one click without re-login, and compare plan quota across accounts. Off by default."),
+      ctrl: '<input type="checkbox" class="zu-ah-vis">',
+    }) +
     '<div class="zu-ah-note zu-ah-status" role="status" aria-live="polite"></div>' +
     "</div>" +
     '<div class="zu-settings-card zu-ah-card zu-ah-main" hidden>' +
     '<div class="zu-ah-body"></div>' +
     "</div>" +
-    '<div class="zu-settings-card zu-ah-card">' +
-    '<div class="zu-ah-cap">' + L("额度自动刷新", "Automatic quota refresh") + "</div>" +
-    settingRow('<select class="zu-ah-select zu-ah-mins" aria-label="' + L("刷新间隔", "Refresh interval") + '"><option value="1">' + L("1 分钟", "1 min") + '</option><option value="3">' + L("3 分钟（默认）", "3 min (default)") + '</option><option value="5">' + L("5 分钟", "5 min") + '</option><option value="10">' + L("10 分钟", "10 min") + "</option></select>",
-      L("刷新间隔", "Refresh interval"), L("后台按该间隔查询所有已保存账号与当前账号的套餐额度（联网，逐个查询）。结果本机缓存 10 分钟；「刷新全部额度」可立即重查。", "Queries plan quota for all saved accounts and the current sign-in at this interval (online, one by one). Results are cached locally for 10 minutes; use Refresh all quotas to force a re-query.")) +
+    zuAhCap(L("额度刷新方案", "Quota refresh scheme"), L("后台自动查询各账号套餐额度的节奏", "how often plan quotas are polled in the background"), "zu-ah-g-refresh") +
+    '<div class="zu-settings-card zu-ah-card zu-ah-refresh-card">' +
+    '<div class="zu-ah-presets">' + zuAhRefreshPresetsHtml() + "</div>" +
+    zuAhRow({
+      name: L("刷新间隔", "Refresh interval"),
+      desc: L("按该间隔逐个查询所有已保存账号与当前账号的套餐额度（联网）。结果本机缓存 10 分钟；「刷新全部额度」可立即重查。选上面任一方案会自动填好间隔；也可以在这里直接挑一个，方案高亮会跟着变为「自定义」。", "All saved accounts plus the current sign-in are polled one by one at this interval (online). Results are cached for 10 minutes; Refresh all quotas forces a re-query. Picking a scheme above fills the interval; choosing an interval here highlights the Custom scheme."),
+      ctrl: '<select class="zu-ah-select zu-ah-mins" aria-label="' + L("刷新间隔", "Refresh interval") + '"><option value="1">' + L("1 分钟", "1 min") + '</option><option value="3">' + L("3 分钟", "3 min") + '</option><option value="5">' + L("5 分钟", "5 min") + '</option><option value="10">' + L("10 分钟", "10 min") + '</option><option value="15">' + L("15 分钟", "15 min") + '</option><option value="20">' + L("20 分钟", "20 min") + '</option><option value="30">' + L("30 分钟", "30 min") + "</option></select>",
+    }) +
     '<div class="zu-ah-note">' + L("账号快照与额度缓存只存本机 ~/.zcode/zusage-accounts/（凭据仅在查询时内存使用，不进日志与诊断，不上传）。额度按每个账号自己的登录通道（BigModel / Z.ai 国内 / Z.ai 国际）查官方接口，绝不拿别的账号的凭据去查。切换账号会关闭并重启 ZCode（确认退出后才落盘登录态，取消退出不做改动）。", "Snapshots and quota caches stay in ~/.zcode/zusage-accounts/ (credentials are used in memory only, never logged or uploaded). Each account is queried on its own sign-in channel (BigModel / Z.ai China / Z.ai global) against official endpoints — never with another account's credentials. Switching quits and restarts ZCode (the sign-in files are swapped at the final quit stage; a cancelled quit changes nothing).") + "</div>" +
+    "</div>" +
+    zuAhCap(L("胶囊显示方案", "Capsule display scheme"), L("顶栏账号胶囊显示哪些信息", "what the title-bar account capsule shows"), "zu-ah-g-capsule") +
+    '<div class="zu-settings-card zu-ah-card zu-ah-capsule-card">' +
+    '<div class="zu-ah-presets">' + zuAhCapsulePresetsHtml() + "</div>" +
+    zuAhRow({
+      name: L("状态点", "Status dot"),
+      desc: L("胶囊最左侧的小圆点：绿=额度充足，黄=用量偏高，红=接近用尽。", "The little dot on the left: green = plenty left, yellow = running up, red = nearly exhausted."),
+      ctrl: '<input type="checkbox" class="zu-ah-capsule-item" data-item="dot">',
+    }) +
+    zuAhRow({
+      name: L("账号名", "Account name"),
+      desc: L("当前登录账号的备注名（或昵称）。", "The current account's label (or nickname)."),
+      ctrl: '<input type="checkbox" class="zu-ah-capsule-item" data-item="name">',
+    }) +
+    zuAhRow({
+      name: L("套餐徽标", "Plan badge"),
+      desc: L("账号名右侧的套餐等级文字（如 GLM Coding Max → Max）。", "The plan-tier text next to the name (e.g. GLM Coding Max → Max)."),
+      ctrl: '<input type="checkbox" class="zu-ah-capsule-item" data-item="tier">',
+    }) +
+    zuAhRow({
+      name: L("额度条", "Quota bars"),
+      desc: L("按百分比显示 5H / 周 / MCP 用量条，最多三条；设为 0 可全部隐藏，只留名称。", "5H / weekly / MCP usage bars by percentage, at most three; set 0 to hide them all and keep the name only."),
+      ctrl: '<select class="zu-ah-select zu-ah-capsule-item" data-item="bars" aria-label="' + L("额度条条数", "Quota bar count") + '"><option value="0">' + L("不显示", "Hidden") + '</option><option value="1">' + L("最多 1 条", "Up to 1") + '</option><option value="2">' + L("最多 2 条", "Up to 2") + '</option><option value="3">' + L("最多 3 条（默认）", "Up to 3 (default)") + "</option></select>",
+    }) +
+    "</div>" +
+    zuAhCap(L("移动端远程控制", "Mobile remote control"), L("用手机登录另一个账号来远程控制这台电脑", "control this machine from a phone signed in to another account"), "zu-ah-g-remote") +
+    '<div class="zu-settings-card zu-ah-card zu-ah-remote-card">' +
+    zuAhRow({
+      name: L("允许移动端远程控制", "Allow mobile remote control"),
+      desc: L("开启后需在下方选择「手机登录账号」：手机登录哪个账号，就用哪个账号在手机上远程控制这台电脑；电脑无需切换登录，任务的模型调用仍走电脑当前登录账号的额度。默认关闭。", "When on, pick the mobile sign-in account below: whichever account you sign in to on the phone is the account that controls this machine from afar; the desktop keeps its current sign-in and tasks still run on the desktop account's quota. Off by default."),
+      ctrl: '<input type="checkbox" class="zu-ah-remote-vis">',
+    }) +
+    '<div class="zu-ah-remote-body" hidden>' +
+    zuAhRow({
+      name: L("手机登录账号", "Mobile sign-in account"),
+      desc: L("这里选的哪个账号，手机就登录哪个账号来控制这台电脑：选「当前账号」= 手机必须登录电脑当前的账号（官方要求两端同账号）；选其他快照账号 = 手机登录那个账号即可，电脑保持当前登录不变。", "The account you pick here is the one to sign in to on the phone: 「Current account」 means the phone must use the desktop's current account (official rule: both ends share one account); any other snapshot account means the phone signs in to that one while the desktop stays as is."),
+      ctrl: '<select class="zu-ah-select zu-ah-remote-sel" aria-label="' + L("手机登录账号", "Mobile sign-in account") + '"></select>',
+    }) +
+    '<div class="zu-ah-note zu-ah-remote-state" role="status" aria-live="polite"></div>' +
+    "</div>" +
+    '<div class="zu-ah-note">' + L("手机端三步：① 电脑端打开「Web 远程控制」取得二维码链接；② 手机浏览器打开该链接，用上面选择的账号登录；③ 设备列表里点这台电脑开始控制。账号凭据只用于官方中继（zcode.z.ai）的设备配对，不进日志与诊断；快照登录凭据过期后切到该账号一次即可续期；改动后重新开关一次电脑端「Web 远程控制」即生效。", "Three steps on the phone: ① open Web remote control on the desktop to get the QR link; ② open it in a phone browser and sign in with the account chosen above; ③ tap this computer in the device list to start controlling. Credentials are used only for device pairing with the official relay (zcode.z.ai), never logged or uploaded. If a snapshot's sign-in token expires, switch to that account once to renew. After changing settings, toggle the desktop Web remote control off and on to apply.") + "</div>" +
     "</div></div></section>";
+}
+
+/* ---- v2 行式语言 helper（样式对齐资源与性能中心；全部纯字符串拼装，无副作用） ---- */
+function zuAhCap(title, sub, extraClass) {
+  return '<div class="zu-ah-cap2' + (extraClass ? " " + extraClass : "") + '" hidden>' + title + (sub ? '<span class="zu-ah-capsub"> · ' + sub + "</span>" : "") + "</div>";
+}
+function zuAhRow(opt) {
+  /* opt: {name, desc, ctrl, state, stateWarn} */
+  return '<div class="zu-ah-row"><div class="zu-ah-rowmain"><div class="zu-ah-rowhead">' +
+    '<span class="zu-ah-rowname">' + opt.name + "</span>" +
+    (opt.state ? '<span class="zu-ah-rowstate' + (opt.stateWarn ? " warn" : "") + '">' + opt.state + "</span>" : "") +
+    "</div>" +
+    (opt.desc ? '<div class="zu-ah-rowdesc">' + opt.desc + "</div>" : "") +
+    '</div><div class="zu-ah-rowctl">' + opt.ctrl + "</div></div>";
+}
+function zuAhPresetBtn(scheme, headZh, headEn, descZh, descEn, on, disabled) {
+  return '<button type="button" class="zu-ah-preset' + (on ? " zu-ah-on" : "") + '" data-scheme="' + scheme + '"' +
+    (disabled ? " disabled" : "") + ' aria-pressed="' + (on ? "true" : "false") + '">' +
+    '<span class="zu-ah-preset-head"><b>' + L(headZh, headEn) + "</b>" + (on ? '<span class="zu-ah-onmark">✓</span>' : "") + "</span>" +
+    '<span class="zu-ah-preset-desc">' + L(descZh, descEn) + "</span></button>";
+}
+/* 额度刷新方案：saver=10min / balanced=3min(默认) / realtime=1min；其余间隔 → custom（高亮跟随当前值） */
+function zuAhRefreshPresetsHtml() {
+  return zuAhPresetBtn("saver", "省流", "Saver", "10 分钟一查", "every 10 min", false, false) +
+    zuAhPresetBtn("balanced", "均衡", "Balanced", "3 分钟一查（默认）", "every 3 min (default)", false, false) +
+    zuAhPresetBtn("realtime", "实时", "Realtime", "1 分钟一查", "every 1 min", false, false) +
+    zuAhPresetBtn("custom", "自定义", "Custom", "用下方间隔", "use the interval below", false, false);
+}
+/* 胶囊显示方案：minimal=点+名 / standard=全部（默认）；单项改动后落在本卡片高亮的「自定义」 */
+function zuAhCapsulePresetsHtml() {
+  return zuAhPresetBtn("minimal", "简约", "Minimal", "状态点 + 账号名", "dot + name", false, false) +
+    zuAhPresetBtn("standard", "标准", "Standard", "全部显示（默认）", "everything (default)", false, false) +
+    zuAhPresetBtn("custom", "自定义", "Custom", "按下方逐项", "per item below", false, false);
 }
 
 /* ---------- 分区运行态 ---------- */
@@ -121,6 +228,10 @@ function zuAhRender(preserveInputs) {
   if (document.activeElement !== vis) vis.checked = enabled;
   vis.disabled = !f;   // 状态未回来前禁用，防误判关闭态
   main.hidden = !enabled;
+  // v2 分组标题与卡片只在账号管家开启时展示（初始 hidden，渲染时按开关状态放行）
+  Array.prototype.forEach.call(panel.querySelectorAll(".zu-ah-cap2, .zu-ah-refresh-card, .zu-ah-capsule-card"), function (el) { el.hidden = !enabled; });
+  var rcard = panel.querySelector(".zu-ah-remote-card");
+  if (rcard) rcard.hidden = !enabled;   // 远控身份桥只在账号管家开启时展示
   if (status) {
     if (!f) status.textContent = L("正在读取账号管家状态…", "Loading account hub state…");
     else if (f.storageError) status.textContent = f.storageError;
@@ -220,10 +331,88 @@ function zuAhRender(preserveInputs) {
     if (draft.focused) { input.focus({ preventScroll: true }); input.setSelectionRange(draft.start, draft.end); }
   });
 
+  var mv = f && f.settings && Number(f.settings.refreshMinutes) || 3;   // 刷新方案高亮也要用：先算好
   var mins = panel.querySelector(".zu-ah-mins");
   if (mins && document.activeElement !== mins) {
-    var mv = f && f.settings && Number(f.settings.refreshMinutes) || 3;
     if (Array.prototype.some.call(mins.options, function (o) { return Number(o.value) === mv; })) mins.value = String(mv);
+  }
+
+  /* ---- 额度刷新方案：预设高亮跟随当前间隔（1=实时 / 3=均衡 / 10=省流 / 其余=自定义） ---- */
+  var rpresets = panel.querySelectorAll(".zu-ah-refresh-card .zu-ah-preset");
+  var rmode = mv === 1 ? "realtime" : mv === 3 ? "balanced" : mv === 10 ? "saver" : "custom";
+  Array.prototype.forEach.call(rpresets, function (btn) {
+    var on = btn.getAttribute("data-scheme") === rmode;
+    btn.classList.toggle("zu-ah-on", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    var mark = btn.querySelector(".zu-ah-onmark");
+    if (mark && !on) mark.parentNode.removeChild(mark);
+    else if (!mark && on) btn.querySelector(".zu-ah-preset-head").insertAdjacentHTML("beforeend", '<span class="zu-ah-onmark">✓</span>');
+  });
+
+  /* ---- 胶囊显示方案：预设高亮 + 单项控件同步 ---- */
+  var cap = f && f.settings && f.settings.capsule;
+  var cd = cap ? cap.dot !== false : true, cn = cap ? cap.name !== false : true, ct = cap ? cap.tier !== false : true;
+  var cb = cap && typeof cap.bars === "number" ? Math.max(0, Math.min(3, cap.bars | 0)) : 3;
+  var cmode = cd && cn && ct && cb === 3 ? "standard" : cd && cn && !ct && cb === 0 ? "minimal" : "custom";
+  var cpresets = panel.querySelectorAll(".zu-ah-capsule-card .zu-ah-preset");
+  Array.prototype.forEach.call(cpresets, function (btn) {
+    var on = btn.getAttribute("data-scheme") === cmode;
+    btn.classList.toggle("zu-ah-on", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    var mark = btn.querySelector(".zu-ah-onmark");
+    if (mark && !on) mark.parentNode.removeChild(mark);
+    else if (!mark && on) btn.querySelector(".zu-ah-preset-head").insertAdjacentHTML("beforeend", '<span class="zu-ah-onmark">✓</span>');
+  });
+  Array.prototype.forEach.call(panel.querySelectorAll(".zu-ah-capsule-item"), function (el) {
+    var item = el.getAttribute("data-item");
+    if (document.activeElement === el) return;
+    if (item === "bars") el.value = String(cb);
+    else el.checked = item === "dot" ? cd : item === "name" ? cn : ct;
+  });
+
+  /* ---- 远控身份桥（mobile remote control）：开关/身份账号/桥接状态 ---- */
+  var remote = f && f.remote;
+  var rvis = panel.querySelector(".zu-ah-remote-vis");
+  if (rvis && document.activeElement !== rvis) rvis.checked = !!(remote && remote.enabled);
+  var rbody = panel.querySelector(".zu-ah-remote-body");
+  if (rbody) rbody.hidden = !(remote && remote.enabled);
+  var rsel = panel.querySelector(".zu-ah-remote-sel");
+  if (rsel && document.activeElement !== rsel) {
+    var Hesc = H && H.esc ? H.esc : zuAhEsc;
+    var opts = [{ value: "current", text: L("当前账号（官方行为）", "Current account (official)") }];
+    ((f && f.accounts) || []).forEach(function (a) {
+      opts.push({ value: a.id, text: a.label || a.email || a.id });
+    });
+    var sig = opts.map(function (o) { return o.value + ":" + o.text; }).join("|");
+    if (rsel.__zuAhRemoteSig !== sig) {
+      rsel.innerHTML = opts.map(function (o) {
+        return '<option value="' + Hesc(o.value) + '">' + Hesc(o.text) + "</option>";
+      }).join("");
+      rsel.__zuAhRemoteSig = sig;
+    }
+    var rid = (remote && remote.accountId) || "current";
+    if (Array.prototype.some.call(rsel.options, function (o) { return o.value === rid; })) rsel.value = rid;
+  }
+  var rstate = panel.querySelector(".zu-ah-remote-state");
+  if (rstate) {
+    rstate.className = "zu-ah-note zu-ah-remote-state";
+    if (!remote || !remote.enabled) { rstate.textContent = ""; }
+    else {
+      var st = remote.state, rb = [];
+      if (!st) rb.push(L("尚未生效：桌面端开启「Web 远程控制」后该身份才会注册到中继。", "Not active yet: the identity registers once desktop Web remote control starts."));
+      else if (st.ok) {
+        rstate.className += " zu-ah-remotestate-ok";
+        rb.push(L("身份可用", "Identity ready") + (st.expiresAt
+          ? " · " + L("凭据有效至 ", "token valid until ") + new Date(st.expiresAt).toLocaleString()
+          : st.issuedAt ? " · " + L("凭据签发于 ", "token issued ") + new Date(st.issuedAt).toLocaleDateString() : ""));
+      } else {
+        rstate.className += " zu-ah-remotestate-warn";
+        if (st.reason === "jwt_expired") rb.push(L("该账号的登录凭据已过期：在电脑上切到该账号一次即可续期。", "This account's sign-in token expired: switch to it once on desktop to renew."));
+        else if (st.reason === "account_missing") rb.push(L("所选账号快照已不存在，请重新选择。", "The selected snapshot no longer exists; pick another account."));
+        else rb.push(L("该账号缺少登录凭据，请重新保存其快照。", "This account has no sign-in credentials; re-save its snapshot."));
+      }
+      rstate.textContent = rb.join("");
+    }
   }
 }
 
@@ -256,6 +445,26 @@ function zuAccountHubChange(el) {
     });
     return true;
   }
+  if (el.classList.contains("zu-ah-remote-vis")) {
+    pluginRequest("account-hub-set", { key: "remoteControl", value: el.checked === true }, function (result) {
+      if (result && result.frame) zuAhApplyFrame(result.frame);
+    });
+    return true;
+  }
+  if (el.classList.contains("zu-ah-remote-sel")) {
+    pluginRequest("account-hub-set", { key: "remoteAccount", value: el.value }, function (result) {
+      if (result && result.frame) zuAhApplyFrame(result.frame);
+    });
+    return true;
+  }
+  if (el.classList.contains("zu-ah-capsule-item")) {
+    var item = el.getAttribute("data-item");
+    var value = item === "bars" ? Number(el.value) || 0 : el.checked === true;
+    pluginRequest("account-hub-set", { key: "capsule" + item.charAt(0).toUpperCase() + item.slice(1), value: value }, function (result) {
+      if (result && result.frame) zuAhApplyFrame(result.frame);
+    });
+    return true;
+  }
   return false;
 }
 
@@ -268,6 +477,30 @@ function zuAhRequestSwitch(action, payload) {
 function zuAccountHubClick(e) {
   var target = e.target;
   if (!target || !target.closest || !target.closest(".zu-ah")) return false;
+  var preset = target.closest(".zu-ah-preset");
+  if (preset) {
+    var scheme = preset.getAttribute("data-scheme"), card = preset.closest(".zu-ah-card");
+    // 幂等设置器：不 disable（回包帧驱动高亮；重复点击只是重复写同值）
+    var apply = function (patch) {
+      pluginRequest("account-hub-set", patch, function (result) {
+        if (result && result.frame) zuAhApplyFrame(result.frame);
+        if (zuAh.sec) { try { zuAhRender(true); } catch (eR) { } }
+      });
+    };
+    if (card && card.classList.contains("zu-ah-refresh-card")) {
+      // custom 只是高亮（间隔以 select 为准），其余直接落间隔
+      if (scheme === "realtime") apply({ key: "refreshMinutes", value: 1 });
+      else if (scheme === "balanced") apply({ key: "refreshMinutes", value: 3 });
+      else if (scheme === "saver") apply({ key: "refreshMinutes", value: 10 });
+      return true;
+    }
+    if (card && card.classList.contains("zu-ah-capsule-card")) {
+      // minimal=点+名 / standard=全开；custom 只是高亮（以逐项控件为准）
+      if (scheme === "minimal") apply({ key: "capsuleScheme", value: "minimal" });
+      else if (scheme === "standard") apply({ key: "capsuleScheme", value: "standard" });
+      return true;
+    }
+  }
   var btn = target.closest("button");
   if (!btn) return true;   // 点击落在分区内但不是按钮：不再下放
 

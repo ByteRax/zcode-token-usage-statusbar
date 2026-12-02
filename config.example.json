@@ -10,6 +10,12 @@
   "reset_badge_enabled": true,
   "account_hub_enabled": false,
   "account_hub_refresh_minutes": 3,
+  "remote_control_enabled": false,
+  "remote_control_account_id": "current",
+  "ah_capsule_dot": true,
+  "ah_capsule_name": true,
+  "ah_capsule_tier": true,
+  "ah_capsule_bars": 3,
   "quota_detail_tool": true,
   "quota_detail_mcp": true,
   "quota_detail_local": true,
@@ -35,6 +41,7 @@
   "pricing": {
     "fetch": true,
     "url": "https://models.dev/api.json",
+    "peak_plan_version": "",
     "fx": {
       "url": "https://open.er-api.com/v6/latest/USD"
     }
