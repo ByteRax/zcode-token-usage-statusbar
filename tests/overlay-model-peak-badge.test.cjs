@@ -435,6 +435,38 @@ test('倒计时纯函数：固定时钟、ceil 边界、总小时不取模、非
   [undefined, null, NaN, Infinity, 'x'].forEach(v => assert.equal(t(NEXT_AT, v).kind, 'unavailable', String(v)));
 });
 
+test('快照整体失去 peak 段：已挂横条降级暂不可用不冻结旧读数，无横条时静默', () => {
+  const r54 = makeRow({ provider: PLAN, name: 'GLM-5.4' });
+  const { findInPanel } = bannerPanel([r54]);
+  const ctx = makeCtx([r54], { isPeak: true, querySelector: findInPanel });
+  const api = run(ctx);
+  api.syncModelPeakBadges();
+  const banner = findInPanel('[data-zusage-peak-banner]');
+  assert.equal(banner.children[1].children[0].textContent, '03:45:17');
+
+  ctx.state.data = { session: {} };   // 该帧没有 peak 段（旧 Python / 段构造瞬时异常）
+  api.syncModelPeakBadges();
+  assert.equal(findInPanel('[data-zusage-peak-banner]'), banner, '已挂横条保留');
+  assert.equal(banner.children[1].hidden, true, '右段整段隐藏，不显示冻结的旧读数');
+  assert.match(banner.attrs['title'], /暂不可用/);
+
+  // 新峰段到达 → 原位恢复 S1
+  ctx.state.data = { peak: { glm_plan: { is_peak: true, next_change_at: NEXT_AT,
+    factors: [['glm-5.4', 0.67, 2.0]] } } };
+  api.syncModelPeakBadges();
+  assert.equal(banner.children[1].hidden, false);
+  assert.equal(banner.children[1].children[0].textContent, '03:45:17');
+
+  // 本来没有横条：缺段帧不建节点
+  const r53 = makeRow({ provider: PLAN, name: 'GLM-5.3' });
+  const p2 = bannerPanel([r53]);
+  const api2 = run(makeCtx([r53], { data: { session: {} }, querySelector: p2.findInPanel }));
+  W.create = 0;
+  api2.syncModelPeakBadges();
+  assert.equal(p2.findInPanel('[data-zusage-peak-banner]'), null, '旧 Python 页面保持静默');
+  assert.equal(W.create, 0, '缺段且无横条时零建节点');
+});
+
 test('S2 到点转「时段更新中」：不翻 is_peak、不改行倍率，下一权威非峰帧照原逻辑摘条', () => {
   const r54 = makeRow({ provider: PLAN, name: 'GLM-5.4' });
   const { findInPanel } = bannerPanel([r54]);

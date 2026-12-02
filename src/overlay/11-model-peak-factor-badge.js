@@ -281,7 +281,15 @@
       if (inactive()) return;
       var seg = null;
       try { seg = state.data && state.data.peak && state.data.peak.glm_plan; } catch (e) { }
-      if (!seg || ((!seg.factors || !seg.factors.length) && (!seg.factors_v3 || !seg.factors_v3.length))) return;   // 段缺失先早退，免旧 Python/lean 页面每拍白查
+      if (!seg) {
+        /* 快照整体失去 peak 段（旧 Python / 段构造异常）：已挂横条降级为 S3「时间暂不可用」，
+         * 不让倒计时冻结在旧读数上误导用户；本来没有横条时不建节点，旧 Python 页面仍静默。 */
+        var staleBanner = null;
+        try { staleBanner = document.querySelector("[data-zusage-peak-banner]"); } catch (e) { }
+        if (staleBanner) syncModelPeakBanner(true, null, false, null);
+        return;
+      }
+      if ((!seg.factors || !seg.factors.length) && (!seg.factors_v3 || !seg.factors_v3.length)) return;   // 段内系数缺失：不猜版本、不动横条
       var rows = null;
       try { rows = document.querySelectorAll(ZU_PEAK_ROW_SEL); } catch (e) { return; }
       if (!rows || !rows.length) return;   // 弹层未开：一次查询早退
