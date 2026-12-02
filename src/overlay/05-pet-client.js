@@ -21,7 +21,7 @@ var zuPetClient = (function () {
     caps: null,             // {maxVisible,maxPackages,maxTotalBytes}
     tasks: {},              // taskId -> {phase, received, total, at}（≤16，最旧驱逐）
     subs: [], waits: [],    // waits: 在途请求的超时看门（progress 推送统一续命）
-    pendingAssets: {},      // sha256 -> {key, mime, total, received, parts, timer, done}
+    pendingAssets: {},      // "key:sha256" -> {ck, key, sha256, mime, total, received, parts, timer, waiters, ready}
     assetCache: {},         // "key:sha256" -> {blob, at}
     disposed: false, readyNotified: false,
   };
@@ -270,9 +270,18 @@ var zuPetClient = (function () {
   }
 
   function finishAsset(pending, ok, res) {
-    if (pending.timer && typeof clearTimeout === "function") clearTimeout(pending.timer);
-    if (st.pendingAssets[pending.sha256] === pending) delete st.pendingAssets[pending.sha256];
-    if (!dead()) (pending.done || function () { })(ok ? { ok: true, blob: res.blob, sha256: pending.sha256 } : res);
+    if (pending.timer) {
+      if (typeof clearTimeout === "function") clearTimeout(pending.timer);
+      pending.timer = null;
+    }
+    if (st.pendingAssets[pending.ck] === pending) delete st.pendingAssets[pending.ck];
+    var waiters = pending.waiters || [];
+    pending.waiters = [];
+    if (dead()) return;
+    var payload = ok ? { ok: true, blob: res.blob, sha256: pending.sha256 } : res;
+    for (var i = 0; i < waiters.length; i++) {
+      try { waiters[i](payload); } catch (e) { }
+    }
   }
 
   function armAssetTimer(pending) {
@@ -283,8 +292,8 @@ var zuPetClient = (function () {
     if (pending.timer && typeof pending.timer.unref === "function") pending.timer.unref();
   }
 
-  /* 图集加载：缓存命中直接回；否则 get-asset 回执登记分块会话，chunk/chunk-end 推送
-   * 逐块累积（主进程逐块 await，自然背压），chunk-end 后重组 Blob，有 WebCrypto 复核。 */
+  /* 图集加载：缓存命中直接回；否则发 IPC 前即按 key:sha256 登记 pending + waiters 队列合并并发，
+   * get-asset 回执启动分块会话，chunk/chunk-end 推送逐块累积，重组后统一广播全部 waiter。 */
   function loadAsset(key, sha256, done) {
     if (dead() || typeof done !== "function") return;
     if (typeof key !== "string" || !key || typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) {
@@ -295,26 +304,33 @@ var zuPetClient = (function () {
     var hit = st.assetCache[ck];
     if (hit) { hit.at = nowMs(); done({ ok: true, blob: hit.blob, cached: true }); return; }
     if (st.supported === false) { done({ ok: false, error: "unsupported" }); return; }
-    if (st.pendingAssets[sha256]) { done({ ok: false, error: "busy" }); return; }
+    var existing = st.pendingAssets[ck];
+    if (existing) { existing.waiters.push(done); return; }
+    var pending = {
+      ck: ck, key: key, sha256: sha256,
+      mime: "application/octet-stream",
+      total: 0, received: 0, parts: {}, timer: null,
+      waiters: [done], ready: false,
+    };
+    st.pendingAssets[ck] = pending;
     request("pet-lib-get-asset", { key: key, sha256: sha256 }, function (res) {
-      if (dead()) return;
+      if (dead() || st.pendingAssets[ck] !== pending) return;
       applySupport(res);   // unknown action / unavailable → 降级（下次入口不再发）
-      if (!res || res.ok !== true || !res.protocol) { done(res || { ok: false, error: "bad-reply" }); return; }
-      var pending = {
-        key: key, sha256: sha256,
-        mime: typeof res.mime === "string" && res.mime ? res.mime : "application/octet-stream",
-        total: typeof res.chunks === "number" && res.chunks > 0 ? res.chunks : 0,
-        received: 0, parts: {}, timer: null, done: done,
-      };
+      if (!res || res.ok !== true || !res.protocol) {
+        finishAsset(pending, false, res || { ok: false, error: "bad-reply" });
+        return;
+      }
+      pending.mime = typeof res.mime === "string" && res.mime ? res.mime : "application/octet-stream";
+      pending.total = typeof res.chunks === "number" && res.chunks > 0 ? res.chunks : 0;
       if (!pending.total) { finishAsset(pending, false, { ok: false, error: "bad-reply" }); return; }
-      st.pendingAssets[sha256] = pending;
+      pending.ready = true;
       armAssetTimer(pending);
     });
   }
 
   function absorbChunk(d) {
-    var pending = st.pendingAssets[d.sha256];
-    if (!pending || pending.key !== d.key) return;   // 迟到/野块丢弃
+    var pending = st.pendingAssets[d.key + ":" + d.sha256];
+    if (!pending || !pending.ready || pending.key !== d.key) return;   // 迟到/野块丢弃
     var seq = typeof d.seq === "number" ? d.seq : -1;
     if (seq < 0 || seq >= pending.total || typeof d.b64 !== "string") return;
     if (pending.parts[seq]) return;
@@ -324,8 +340,8 @@ var zuPetClient = (function () {
   }
 
   function absorbChunkEnd(d) {
-    var pending = st.pendingAssets[d.sha256];
-    if (!pending || pending.key !== d.key) return;
+    var pending = st.pendingAssets[d.key + ":" + d.sha256];
+    if (!pending || !pending.ready || pending.key !== d.key) return;
     if (pending.received < pending.total) { finishAsset(pending, false, { ok: false, error: "bad-reply" }); return; }
     var chunks = [];
     var bad = false;
@@ -419,8 +435,15 @@ var zuPetClient = (function () {
       var ids = Object.keys(st.pendingAssets);
       for (var j = 0; j < ids.length; j++) {
         var pending = st.pendingAssets[ids[j]];
-        if (pending.timer && typeof clearTimeout === "function") clearTimeout(pending.timer);
-        try { (pending.done || function () { })({ ok: false, error: "cancelled" }); } catch (e) { }
+        if (pending.timer) {
+          if (typeof clearTimeout === "function") clearTimeout(pending.timer);
+          pending.timer = null;
+        }
+        var waiters = pending.waiters || [];
+        pending.waiters = [];
+        for (var k = 0; k < waiters.length; k++) {
+          try { waiters[k]({ ok: false, error: "cancelled" }); } catch (e) { }
+        }
       }
       st.pendingAssets = {};
       st.assetCache = {};
