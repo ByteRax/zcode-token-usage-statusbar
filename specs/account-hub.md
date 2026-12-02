@@ -5,6 +5,7 @@
 ## 1. 配置与默认关闭
 
 - `account_hub_enabled`：布尔，缺省 `false`；只有严格 `true` 才启用，非布尔值按关闭处理。`account_hub_refresh_minutes`：整数 1～60，缺省 3。
+- `remote_control_enabled`（布尔，缺省 `false`）与 `remote_control_account_id`（快照账号 ID 或 `current`，缺省 `current`）只服务移动端远控身份桥（§8），且仍受 `account_hub_enabled` 总门控；`ah_capsule_dot` / `ah_capsule_name` / `ah_capsule_tier`（布尔，缺省 `true`）与 `ah_capsule_bars`（0～3，越界与非法值夹取，缺省 3）是顶栏胶囊显示偏好，缺省组合即旧版全开行为。
 - 关闭时零足迹：零 DOM、零计时器、零监听、零 IPC 请求、零文件读取。两个主进程模块加载期不读任何文件——宿主凭据路径取决于 `setting.json` 的 `dataBaseDir`，在本进程首次使用账号管家时才解析并缓存；胶囊的样式、胶囊与面板节点在首个启用帧到达时才创建，启用帧由主进程在浮层注入后与每次操作后推送，胶囊不自己发启动请求。
 - 关闭功能会取消在途额度查询、撤销轮询及待启动的定时器。存储初始化失败时仍显示开关状态和原因，可从界面关闭。
 
@@ -56,11 +57,22 @@
 - 文案全部走双语字典：外层胶囊用启动层语言，设置分区用实例级 `L`。主进程生成的结果与错误文案暂为中文。
 - 外层单例按代际拥有界面与监听：热重载只交接状态帧；请求回调表按代际，不把上一代的 `account-hub-*` 请求带入新代重发。胶囊与设置页的请求和回执使用独立的请求 ID，迟到或乱序的回执按序号丢弃；后台帧不重置正在编辑的内容；列表重绘后焦点回到对应按钮。
 - 挂载对账拍走 `createVisibleInterval`。节点登记 `ZU_UI_ROOTS` 与启动自清。面板宽度 `min(380px, calc(100vw - 16px))`。
+- 设置分区 v2 行式语言（对齐资源与性能中心）：分组标题 + 两列行 + 预设卡组，颜色与字号全走语义 Token。「额度刷新方案」四预设卡（省流=10、均衡=3 默认、实时=1、自定义）与间隔选择双向联动，间隔档位 1/3/5/10/15/20/30；「胶囊显示方案」三预设（简约=点+名、标准=全开、自定义）与四个单项控件。预设不是独立状态：点击只是幂等写入对应配置键，高亮由当前值推导（1/3/10 之外的间隔、不匹配简约/标准组合的四键即「自定义」）。
+- 顶栏胶囊按 `ahFrame().settings.capsule` 渲染显示偏好：旧主进程无此字段时全开 3 条（向后兼容）；单项 `false` 即隐藏且不再写其文本，`bars` 夹取 0～3，全 0 条时额度条容器隐藏。
+- 「移动端远程控制」分区的开关、账号选择与三态状态行（可用·签发时间 / 凭据过期·提示切换续期 / 快照缺失或无凭据）读取 `ahFrame().remote`（桥状态投影，不含任何凭据字段）；账号下拉由快照列表驱动，转义后重建。
 
-## 8. 冷文件与分发
+## 8. 移动端远控身份桥
 
-- 两个主进程模块由 loader 顶层 `require`，属冷文件：变更需完全退出 ZCode 后重启，并参与重启提示的确认。登记处：`sync_plugin.py`（`FILES`、`COLD_FILES`）、`release_tool.py`、`release_unpack.py`、`install.py`、插件的 `overlay_install.py` / `release_unpack.py` / `restart_notice.py` / `plugin-updater.cjs`、两份 `plugin.json` 的 `packageLayout.files`、`scripts/deploy_hot.py` 的冷清单。
+- 官方 Web 远控以「当前登录账号」的 JWT 注册中继设备；本桥让注册身份可配置（`account_hub_enabled` 且 `remote_control_enabled` 严格 `true`，`remote_control_account_id` 指向有效快照或 `current`）：手机登录所选快照账号即可远控本机，桌面任务的模型调用仍走当前登录账号，两条链互不影响。
+- 实现是 `account-remote.cjs`（主进程冷模块，loader 顶层 `globalThis.__zusageRemoteLogin` 门内懒加载）+ `patch_install.py` 的 getLogin 定向补丁（宿主 bundle 装配点，见 [app.asar 安装规格](asar-install.md)）。纯拉取契约：无定时器无监听，只在宿主 getLogin 调用时工作；`account_hub_enabled` 非 `true` 时连模块都不加载。
+- fail-open：未启用、账号缺失、快照损坏、凭据缺失或 JWT 过期（`exp` 存在且余量不足 5 分钟）一律返回 `undefined`，宿主原逻辑以当前登录账号兜底，绝不让远控停在 auth-required。桥任何路径都不抛错。
+- 凭据边界：按快照解密只取 `{userId, zcodeJwt}`，60 秒内存缓存；删除快照、重捕快照、切换远控开关或账号即失效。`remote-control-state.json`（数据目录，0600）只落展示投影（`ok`/`reason`/`label`/时间戳），jwt 与 userId 绝不落盘；投影键与 `ahFrame().remote.state` 同一函数产出。JWT 只交给官方中继（`zcode.z.ai`）的设备配对，不进日志、遥测或任何第三方。
+- zcode JWT 声明无 `exp`：过期判定按官方 token_version 吊销语义交由服务端；快照凭据过期后切到该账号一次即可续期（切换即重捕快照）。改动设置后需重开一次桌面「Web 远程控制」使 getLogin 重新装配生效。
 
-## 9. 验收
+## 9. 冷文件与分发
 
-跨账号标识、旧快照更新、凭据文件缺失及迁移路径、取消退出（同步与异步确认框）、切换和回滚、写入失败与恢复、写盘中断后的对账、权限（Windows ACL 只设一次、宿主文件 ACL 不变）、短时令牌隔离、手填 Key 归属和失败时保留旧值、JWT 临期不外发、退避随凭据指纹解冻、时间戳单位、订阅采信规则、Start Plan 过期过滤、失败保留陈旧值、自动刷新定时、加载期零文件读取、渲染端转义与双语、输入保留与重启提示销账。
+- 三个主进程模块（`account-core.cjs`、`account-quota.cjs`、`account-remote.cjs`）由 loader 顶层 `require`（`account-remote.cjs` 为懒加载首用），属冷文件：变更需完全退出 ZCode 后重启，并参与重启提示的确认。登记处：`sync_plugin.py`（`FILES`、`COLD_FILES`）、`release_tool.py`、`release_unpack.py`、`install.py`、插件的 `overlay_install.py` / `release_unpack.py` / `restart_notice.py` / `plugin-updater.cjs`、两份 `plugin.json` 的 `packageLayout.files`、`scripts/deploy_hot.py` 的冷清单。
+
+## 10. 验收
+
+跨账号标识、旧快照更新、凭据文件缺失及迁移路径、取消退出（同步与异步确认框）、切换和回滚、写入失败与恢复、写盘中断后的对账、权限（Windows ACL 只设一次、宿主文件 ACL 不变）、短时令牌隔离、手填 Key 归属和失败时保留旧值、JWT 临期不外发、退避随凭据指纹解冻、时间戳单位、订阅采信规则、Start Plan 过期过滤、失败保留陈旧值、自动刷新定时、加载期零文件读取、渲染端转义与双语、输入保留与重启提示销账；刷新方案与胶囊方案的预设高亮推导及幂等写入、旧主进程无 capsule 字段时全开、远控身份桥的 fail-open 各路径与状态文件无凭据、状态落盘按内容节流、IPC 新键的夹取与拒绝。远控身份桥在真机上的设备配对与切换续期需实机验收。
