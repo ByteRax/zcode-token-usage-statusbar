@@ -156,7 +156,7 @@ phase     = resolving | downloading | verifying | extracting | testing | committ
 
 - **相位显示**：在线下载把大小与 SHA256 校验做在下载流内，相位为 `downloading → extracting`，不单独经过 `verifying`；导入包先 `verifying`（复制到 staging 独占副本后再复核）再 `extracting`。
 - **事务结束**：`done` 走 `onRuntimeChanged("commit")`；`failed`/`cancelled` 同样各发一次 `onRuntimeChanged("op-failed"|"op-cancelled")`，保证栅栏窗口内被采到的那一拍「运行时暂不可用」样本立即被清掉（否则会以 600s 退避卡住，安全/功能审查 R2-F1）。
-- **受管目录链**（安全审查 R2-B2）：任何写入、删除、执行之前，自 `runtimeDir` 起逐级校验 `tools`、`tools/fastfetch`、`staging`、`versions`、`trash`、`locks` 及外部配置所在目录——逐级 `lstat` 必须是真目录且不是符号链接/junction，并用 `realpathSync.native` 确认真路径落在 `runtimeDir` 之内（win32 忽略大小写）；任一级不符即拒绝操作且不删任何东西。`safeRemoveManagedTree` 删除前对 `runtimeDir → allowedParentDir` 做同样的整链校验。
+- **受管目录链**（安全审查 R2-B2）：任何写入、删除、执行之前，自 `runtimeDir` 起逐级校验 `tools`、`tools/fastfetch`、`staging`、`versions`、`trash`、`locks` 及外部配置所在目录——逐级 `lstat` 必须是真目录且不是符号链接/junction，并用 `realpathSync.native` 确认真路径落在 `runtimeDir` 之内（win32 忽略大小写）；任一级不符即拒绝操作且不删任何东西。`safeRemoveManagedTree` 删除前对 `runtimeDir → allowedParentDir` 做同样的整链校验。已知约束：`runtimeDir` 自身（`~/.zcode/zcode-token-usage-statusbar` 这最后一级）若是符号链接，安装/卸载/授权一律按 `integrity-failed` 拒绝——这是有意的保守失败，不做「跟到真路径再继续」的放行；其上级目录是否为符号链接不在此限（校验只看最后一级及其下级）。
 - **提交栅栏**：`install.json` 落盘后最后一次检查取消；未取消则同步置 `phase:"committing", cancellable:false` 并广播。此后 `cancel` 返回 `too-late`，UI 禁用取消并显示「正在完成安装」。
 - **取消**：`downloading` 中止请求并销毁 socket；`verifying/extracting` 每块/每条目检查；`testing` 杀子进程并**等待其 `close`**（最多 3s 宽限）后才删 staging、放锁。任何失败/取消都不改 `current.json`，旧版本照常可用。
 - **同步闸门**：`install`/`importZip`/`useExternal`/`uninstall` 在任何 `await`（含原生确认框）之前同步置忙；并发调用立即返回 `busy`，同一时刻最多一个原生确认框（`pollPluginRequests` 一拍可批取 8 条请求）。

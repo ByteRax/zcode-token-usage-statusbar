@@ -1107,7 +1107,11 @@ async function rcSampleTemperatureFastfetch(ctx, plat) {
   if (!rt || typeof rt !== "object") {
     let st = null;
     try { st = typeof ff.status === "function" ? ff.status() : null; } catch (e) { st = null; }
-    if (st && typeof st === "object" && st.error === "integrity-failed") return rcFfUnavailable("integrity-failed");
+    if (st && typeof st === "object") {
+      if (st.operation && typeof st.operation === "object") return rcFfError("busy");
+      if (st.component === "uninstalling" || st.component === "authorizing") return rcFfError("busy");
+      if (st.error === "integrity-failed") return rcFfUnavailable("integrity-failed");
+    }
     return rcFfUnavailable("fastfetch-not-installed");
   }
   if (typeof ff.probe !== "function") return rcFfUnavailable("fastfetch-not-installed");
