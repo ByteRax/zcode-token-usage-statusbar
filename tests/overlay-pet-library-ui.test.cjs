@@ -7,14 +7,15 @@
  * querySelectorAll 走 seed 表（_qa），closest 只支持类选择器（分片内全是类选择器）。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { SRC_DIR, readOverlayPart } = require('./helpers/overlay-extract.cjs');
+const { ROOT, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 const vm = require('node:vm');
 
 const SRC = readOverlayPart('05-pet-library-ui.js');
 const CLIENT_SRC = readOverlayPart('05-pet-client.js');
 const SPRITE_SRC = readOverlayPart('05-pet-sprite.js');
-const ROOT = SRC_DIR.replace(/\/src\/overlay$/, '');
-const rd = (p) => { try { return require('node:fs').readFileSync(require('node:path').join(ROOT, p), 'utf8'); } catch (e) { return ''; } };
+/* ROOT 取自测试助手（path.join 结果在 win32 下是反斜杠，不能用 /\/src\/overlay$/ 正则去尾）；rd 读不到直接抛：
+ * 读失败返回空串会让「不含某写法」这类否定断言假绿（2026-12-02 Windows CI 实证） */
+const rd = (p) => require('node:fs').readFileSync(require('node:path').join(ROOT, p), 'utf8');
 
 /* 合同 §4 PET_ERR 全表（00-parse.cjs 定义；与分片 petLibErrText 一一对应） */
 const PET_ERR_CODES = [

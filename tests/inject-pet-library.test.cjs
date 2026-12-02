@@ -15,7 +15,12 @@ const { sliceInject, getInjectSlice } = require('./helpers/overlay-extract.cjs')
 
 const ROOT = path.resolve(__dirname, '..');
 const SOURCE = readFileSync(path.join(ROOT, 'inject-main.cjs'), 'utf8');
-const HOST_PAGE = 'file:///fixture/resources/app.asar/index.html';
+/* 宿主页夹具：窗口 URL 与 resourcesPath 必须同盘、带盘符（同 tests/inject-quota-detail.test.cjs 的 FX 写法）——
+ * 页门按 path.relative(resourcesPath, fileURLToPath(url)) 判内外，win32 下无盘符的 file:///fixture/… 解析成 UNC 路径，
+ * 页门判「越出」后请求全被跳过（2026-12-02 Windows CI 实证：路由结果为空数组）。 */
+const { pathToFileURL } = require('url');
+const FX = process.platform === 'win32' ? path.resolve(path.sep, 'fixture') : '/fixture';
+const HOST_PAGE = pathToFileURL(path.join(FX, 'resources', 'app.asar', 'index.html')).href;
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const PET_SEGMENT = sliceInject('function petPush(wc, msg) {', '/* 目标发现独立于 DB 事件', { inclusiveEnd: false });
 const settle = () => new Promise((r) => setTimeout(r, 30));
@@ -289,7 +294,7 @@ test('pet library: pollPluginRequests routes pet-lib-/pet-config- prefixes witho
     { action: 'pet-lib-cancel', requestId: 'p-2', taskId: 't' },
   ] };
   vm.runInNewContext(slice + '\npollPluginRequests();', {
-    path, console: { log: () => {} }, process: { platform: process.platform, resourcesPath: '/fixture/resources' },
+    path, console: { log: () => {} }, process: { platform: process.platform, resourcesPath: path.join(FX, 'resources') },
     fileURLToPath: require('url').fileURLToPath, webContents: { getAllWebContents: () => [wc] },
     isMainWindowState: () => true,
     handlePetLibraryRequest: (r) => { petRouted.push(r); return Promise.resolve(); },
