@@ -66,6 +66,12 @@
     zuPetDiagState.lookActive = gazing > 0 ? 1 : 0;
   }
 
+  function zuPetWinFocused() {
+    try {
+      return !(typeof document !== "undefined" && document && typeof document.hasFocus === "function" && !document.hasFocus());
+    } catch (e) { return true; }
+  }
+
   function zuPetNow() {
     if (typeof perfMs === "function") {
       try { return perfMs(); } catch (e) { }
@@ -503,7 +509,7 @@
         self.visible = !!v;
       },
       lookEligible: function () {
-        return !self.disposed && self.visible !== false && !!self.el &&
+        return !self.disposed && self.visible !== false && !!self.el && zuPetWinFocused() &&
           animator.version === 2 && !animator.reduced && !animator.hidden &&
           !animator.drag && !animator.once && animator.name === "idle" && animator.base === "idle";
       },
@@ -635,6 +641,10 @@
 
   function zuPetLookProcess(ev) {
     if (!zuPetLookSubs || !zuPetLookSubs.size) return;
+    if (!zuPetWinFocused()) {
+      zuPetDiagState.lookActive = 0;
+      return;
+    }
     var now = zuPetNow();
     var gazing = 0;
     zuPetLookSubs.forEach(function (rect, adapter) {

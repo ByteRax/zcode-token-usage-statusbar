@@ -85,7 +85,7 @@
 
 ### 阵容、master 与上限
 
-- `zuMascotActiveList()` = 原生六键阵容（键名、顺序、预设语义不变）+ 已启用第三方宠物（按 `enabledCustomIds` 顺序追加在原阵容之后）。`zuMascotMode()` 返回字符串不变：含第三方即 `"custom"`，关闭即 `"off"`，否则为原阵容 join。
+- `zuMascotActiveList()` = 原生六键阵容（键名、顺序、预设语义不变）+ 已启用第三方宠物（按 `enabledCustomIds` 顺序追加在原阵容之后），对跨窗/异步合流后的总可见数设兜底上限 8（超出时截断尾部第三方宠物，不丢原生）。`zuMascotMode()` 返回字符串不变：含第三方即 `"custom"`，关闭即 `"off"`，否则为原阵容 join。
 - master = 原生阵容任一在场 || 第三方任一启用，全仓唯一派生入口 `zuMascotMasterOf()`；00 启动初值只看原生阵容，宠物配置到达与跨窗 `storage` 同步均由此重算 `state.mascotEnabled` 并持久化。「全员休息」预设在第三方清空 CAS 在途时不提前置 0，回执后重算。zuPetClient 分片缺席、未探测或旧冷主进程一律按「无第三方」降级。
 - 可见 actor 上限 8：`zuMascotCapCheck(delta)` 按原生 g/c/k/d/w 各 1、m 计 3 个 mini 变体，加已启用第三方数及可选增量 `delta`（默认 0，第三方新增前传 `+1`）；设置页预设切换同样预检，超限拒绝并恢复原阵容、给双语提示，不静默让其它宠物休息。
 - 预览舞台只展示原生阵容（空花名册回退 `quad_crabs` 语义不变），与真实宠物完全分离。
@@ -94,14 +94,14 @@
 
 - 素材经 `zuPetClient.loadAsset(key, sha256, done)` → Blob → `zuPetCreateSpriteAdapter`；解码缓存 `petKey:sha256` 共享、引用计数。`scalePercent/radius/lookEnabled/hoverEnabled` 变化走舞台重建（`stageKey` 指纹），缓存命中零重解码。加载失败或 `onError(bad_atlas/bad_image)` 时移除该 actor 并提示，不留黑框。
 - 画布尺寸 = geo 宽高，脚底锚点对地面线（el 命中盒只到锚点，画布向脚底以下透明格溢出，不遮挡输入）；地面与叠塔只认锚点与不透明包围盒，不用整格。每拍 `frameAt`，帧或位置变化才重绘；拖拽/悬停/环视经 `dragStart/dragMove/dragEnd/hover` 进 animator，12px 方向磁滞与停 250ms 定格由 animator 承担。舞台 hidden（polite=hide、按钮区顶空不足）与减少动态实时映射 `setHidden/setReduced`。
-- `zuMascotNotify(composer, phase, meta)`：第三可选参 `{sid, turnId}`，`turnKey = sid + ":" + turnId`，缺 `turnId` 视为 null。成功庆祝按 turnKey 幂等（账本有界 32，原生与 sprite 共用）：重挂/重绑不补庆祝且新 adapter 继承已完成轮账本，缺 turnId 的成功对 sprite 不庆祝（原生保持既有过渡语义）；`turn-stats.js` 在 `runningTool` 上透出 `status`，`completedInterrupted`、`pendingApproval` 两个宿主串原样透传给 sprite adapter（animator 内映射 abort/waiting）；同一 turn 的 thinking↔typing↔building 不重启 running。拖拽中的成功由 animator 待松手且同轮有效才播。自由停放多分栏共用舞台时按 `sid` 隔离前置态，不跨会话误庆祝。
-- 悬停（el 级 pointerenter/leave，300ms dwell、4s 冷却、点击/拖拽前清、`hoverEnabled=false` 不喂 inside）、环视（`setEl + zuPetLookSubscribe`，`zuMascotTick` 拍末 `zuPetLookSyncArm()`，几何变化处 `zuPetLookInvalidateRect`）只作用于 sprite 宠。`document.hidden` 时停拍前对全部 sprite adapter 调 `setHidden(true)` 并对账摘除环视监听；`window.blur` 同步清除悬停与环视。
-- 拖拽统一出口 `zuMascotEndDrag`：pointerup、pointercancel、lostpointercapture、window blur、页面 hidden、dispose、舞台销毁全部经此结束拖拽、重置 `dragLastCX/dragLastCY` 并释放 pointer capture；取消不抛掷不庆祝，落点安全着陆。窗口级 blur / reduced-motion 变化监听只在存在 sprite actor 期间挂载，清零即摘。
+- `zuMascotNotify(composer, phase, meta)`：第三可选参 `{sid, turnId}`，`turnKey = sid + ":" + turnId`，缺 `turnId` 视为 null。成功庆祝须由同会话非错误、非成功的活跃前置态跃迁而来（同会话 `success(T1)→success(T2)` 在 `composer` 与 `free` 两模式下均不误庆）并按 turnKey 幂等（账本有界 32，原生与 sprite 共用）：重挂/重绑不补庆祝且新 adapter 继承已完成轮账本，缺 turnId 的成功对 sprite 不庆祝（原生保持既有过渡语义）；`turn-stats.js` 在 `runningTool` 上透出 `status`，`completedInterrupted`、`pendingApproval` 两个宿主串原样透传给 sprite adapter（animator 内映射 abort/waiting）；同一 turn 的 thinking↔typing↔building 不重启 running。拖拽中的成功由 animator 待松手且同轮有效才播。自由停放多分栏共用舞台时按 `sid` 隔离状态（`rec.bySid` 上限 32，超出淘汰最旧），共享舞台只投射锚定会话（`zuMascotFreeHost` 对应 sid）的姿态，次要分栏回报仅更新自身 `bySid[sid]`，不覆盖活跃态或打断庆祝。
+- 悬停（el 级 pointerenter/leave，300ms dwell、4s 冷却、点击/拖拽前清、`hoverEnabled=false` 或窗口失焦时不喂 inside）、环视（`setEl + zuPetLookSubscribe`，`zuMascotTick` 拍末 `zuPetLookSyncArm()`，几何变化处 `zuPetLookInvalidateRect`，失焦时 `lookEligible`/`zuPetLookProcess` 拒绝新输入、恢复焦点即恢复）只作用于 sprite 宠。`document.hidden` 时停拍前对全部 sprite adapter 调 `setHidden(true)` 并对账摘除环视监听；`window.blur` 同步清除悬停与环视。
+- 拖拽统一出口 `zuMascotEndDrag`：pointerup、pointercancel、lostpointercapture、window blur、页面 hidden、dispose、舞台销毁全部经此结束拖拽、重置 `dragLastCX/dragLastCY` 并释放 pointer capture；取消不抛掷、不庆祝且自由停放取消时不调 `zuMascotFreeSave` 落盘，落点安全着陆。窗口级 blur / reduced-motion 变化监听只在存在 sprite actor 期间挂载，清零即摘。
 
 ### 自由停放
 
-- `placement:"free"` 对全部启用键统一生效：每个可见主窗口每键一个 actor，挂在窗口级舞台（`.zu-mascot-free`，fixed 全窗、不拦截指针、层级低于下拉/弹层）；composer 输入卡舞台保持空壳，切回 `composer` 即恢复。预览与移动远控页不挂。`zuMascotArm()` 将 `zuMascotFreeRec` 纳入工作条件，确保自由模式下主节拍正常武装；`zuMascotDisposeCore` 经 `zuMascotFreeRemove()` 逐 actor 清理。
-- 不做叠塔与抛掷物理：位置只在窗口安全边界内（顶部 48px 标题栏拖拽区之下、活动输入矩形之外——初始布局、窗口缩放与拖拽共用同一输入矩形避让纯函数；菜单与问答卡沿用 `data-polite` 舞台级避让）。位置以归一化 `{nx,ny}` 表示；sprite 键在拖拽结束时经 `zuPetClient.setConfig({freePositions})` 落盘（每次拖拽至多一次写），原生键的停放位置仅会话内有效（配置键集只收库键）。窗口缩放/分屏变化按归一化位置重新钳位。
+- `placement:"free"` 对全部启用键统一生效：每个可见主窗口每键一个 actor，挂在窗口级舞台（`.zu-mascot-free`，fixed 全窗、不拦截指针、层级低于下拉/弹层）；composer 输入卡舞台保持空壳，切回 `composer` 即恢复。预览与移动远控页不挂。`zuMascotNotify` 在 `composer` 分支同步记录 `zuMascotFreeHost`；`zuMascotFreeEnsure` 复用舞台且 `zuMascotFreeHost` 变化时更新 `rec.host` 并对非拖拽 actor 重跑落点避让；`zuMascotFreeTick` 在 `resized` 判断前同步 `rec.host`；`zuMascotArm()` 将 `zuMascotFreeRec` 纳入工作条件，确保自由模式下主节拍正常武装；`zuMascotDisposeCore` 经 `zuMascotFreeRemove()` 逐 actor 清理。
+- 不做叠塔与抛掷物理：位置只在窗口安全边界内（顶部 48px 标题栏拖拽区之下、活动输入矩形之外——初始布局、窗口缩放与拖拽共用同一输入矩形避让纯函数；菜单与问答卡沿用 `data-polite` 舞台级避让）。位置以归一化 `{nx,ny}` 表示；sprite 键在正常拖拽结束（未取消）时经 `zuPetClient.setConfig({freePositions})` 落盘（每次拖拽至多一次写），原生键的停放位置仅会话内有效（配置键集只收库键）。窗口缩放/分屏变化按归一化位置重新钳位。提供全局 `zuMascotFreeReset()`：调用后下一拍把自由停放舞台全部 actor（含原生与第三方）重铺回默认位置（第三方按配置 `freePositions` 取不到则用默认槽位）；配置推送中 `freePositions` 键数由 `>0` 变为 `0` 时亦自动重铺。
 
 ### 生命周期与性能
 

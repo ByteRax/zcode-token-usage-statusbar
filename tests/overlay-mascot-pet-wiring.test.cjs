@@ -38,7 +38,16 @@ function makeEl(tag, opts = {}) {
     removeAttribute(k) { delete attrs[k]; },
     closest(sel) {
       if (sel === '.chat-composer-input-surface' && this.className.includes('chat-composer-input-surface')) return this;
+      if (sel === '[data-testid="agent-input-box"]' && this.getAttribute('data-testid') === 'agent-input-box') return this;
       return this.parentElement ? this.parentElement.closest(sel) : null;
+    },
+    contains(node) {
+      let cur = node;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentElement || cur.parentNode;
+      }
+      return false;
     },
     getContext() {
       return {
@@ -100,6 +109,8 @@ function matches(el, sel) {
     if (p === '.zu-mascot-actor' && el.className.split(/\s+/).includes('zu-mascot-actor')) return true;
     if (p === '.zu-mascot-canvas' && el.className.split(/\s+/).includes('zu-mascot-canvas')) return true;
     if (p === 'style.zu-mascot-style' && el.tagName === 'STYLE' && el.className.split(/\s+/).includes('zu-mascot-style')) return true;
+    if (p === '[role="listbox"]' && el.getAttribute('role') === 'listbox') return true;
+    if (p === '[data-testid="slash-command-menu"]' && el.getAttribute('data-testid') === 'slash-command-menu') return true;
   }
   return false;
 }
@@ -159,8 +170,11 @@ function createHarness(opts = {}) {
     },
   };
 
+  let focused = opts.focused !== undefined ? !!opts.focused : true;
+  let activeEl = null;
   const doc = {
     head, body, documentElement: docEl,
+    get activeElement() { return activeEl; },
     createElement(tag) { return makeEl(tag); },
     querySelector(sel) { return docEl.querySelector(sel); },
     querySelectorAll(sel) { return docEl.querySelectorAll(sel); },
@@ -169,7 +183,7 @@ function createHarness(opts = {}) {
       const i = docListeners.findIndex((r) => r.type === type && r.fn === fn && r.cap === !!cap);
       if (i >= 0) docListeners.splice(i, 1);
     },
-    hasFocus: () => true,
+    hasFocus: () => focused,
   };
   const win = {
     innerWidth: opts.winW || 1024,
@@ -220,6 +234,8 @@ function createHarness(opts = {}) {
     setNow(v) { now = v; },
     getNow() { return now; },
     setHidden(v) { opts.hidden = v; },
+    setFocused(v) { focused = !!v; },
+    setActiveElement(el) { activeEl = el; },
   };
 }
 
@@ -726,4 +742,302 @@ test('R1-04 & R1-19: hot-reload hands off window.__zusagePetLib by MY_GEN and mo
   const m12 = src12.slice(idx - 450, idx + 200);
   assert.ok(m12.includes('mobileMode'), '12 guards pet client mount & probe against mobileMode');
   assert.ok(m12.includes('_zuGen = MY_GEN'), '12 stamps MY_GEN on window.__zusagePetLib for hot-reload handoff');
+});
+
+// ---------- R2 对抗审查回归用例（J-R2-RENDER-01/02/03/04/05/08 + DOC-02） ----------
+test('R2-01 (R1-16): switching composer -> free carries host, avoids composer rect and polite menu, and updates reused rec host', () => {
+  const composerRect = { left: 100, top: 520, right: 700, bottom: 680, width: 600, height: 160 };
+  const h = createHarness({
+    roster: { g: 1 },
+    packages: [DEMO_PKG],
+    config: { enabledCustomIds: ['local-demo'], placement: 'composer', freePositions: {} },
+    winW: 800, winH: 700,
+    mascotEnabled: 1,
+  });
+  h.surface.getBoundingClientRect = () => composerRect;
+  const slashMenu = makeEl('DIV', { attrs: { 'data-testid': 'slash-command-menu' } });
+  h.surface.appendChild(slashMenu);
+  h.ctx.zuMascotBoot();
+  // 在默认 composer 模式下先经历 Notify，再切到 free
+  h.ctx.zuMascotNotify(h.composer, 'thinking', { sid: 'S1', turnId: 'T1' });
+  h.clientConfig.placement = 'free';
+  h.subs[0]({ kind: 'config' });
+
+  const frec = h.ctx.zuMascotFreeRec;
+  assert.ok(frec, 'free stage mounted on placement push');
+  assert.equal(frec.host, h.surface, 'free stage inherits composer host immediately on switch');
+  assert.equal(frec.stage.getAttribute('data-polite'), 'hide', 'polite menu avoidance applies immediately before next Notify');
+  for (const a of frec.actors) {
+    const boxH = a.boxH || 56;
+    const overlaps = a.y + boxH > composerRect.top && a.y < composerRect.bottom &&
+      a.x + a.w > composerRect.left && a.x < composerRect.right;
+    assert.equal(overlaps, false, `${a.kind} avoids composer rect immediately after composer->free switch`);
+  }
+
+  // 复用已有 rec 且初始 host 为空，随后获得新 host 时必须更新 rec.host 并重跑落点避让
+  slashMenu.remove();
+  frec.host = null;
+  h.ctx.zuMascotFreeHost = null;
+  for (const a of frec.actors) h.ctx.zuMascotFreeApplyPos(frec, a);
+  const surface2 = makeEl('DIV', { className: 'chat-composer-input-surface', clientWidth: 400 });
+  const composer2 = makeEl('DIV');
+  surface2.appendChild(composer2);
+  surface2.getBoundingClientRect = () => composerRect;
+  h.body.appendChild(surface2);
+  h.ctx.zuMascotNotify(composer2, 'thinking', { sid: 'S1', turnId: 'T1' });
+  assert.equal(frec.host, surface2, 'reused free rec updates host when zuMascotFreeHost changes');
+  for (const a of frec.actors) {
+    const boxH = a.boxH || 56;
+    const overlaps = a.y + boxH > composerRect.top && a.y < composerRect.bottom &&
+      a.x + a.w > composerRect.left && a.x < composerRect.right;
+    assert.equal(overlaps, false, `${a.kind} re-avoids composer rect when reused rec acquires host`);
+  }
+  h.ctx.zuMascotDispose();
+});
+
+test('R2-02 (R1-15a): free multi-pane projects only anchor sid, isolates secondary panes, switches anchor on focus, and caps bySid at 32', () => {
+  const h = createHarness({
+    roster: { g: 1 },
+    packages: [DEMO_PKG],
+    config: { enabledCustomIds: ['local-demo'], placement: 'free' },
+    mascotEnabled: 1,
+  });
+  const surfaceB = makeEl('DIV', { className: 'chat-composer-input-surface', clientWidth: 400 });
+  const composerB = makeEl('DIV');
+  surfaceB.appendChild(composerB);
+  h.body.appendChild(surfaceB);
+
+  h.ctx.zuMascotBoot();
+  // 主分栏 A (S1:T1) 进入 thinking
+  h.ctx.zuMascotNotify(h.composer, 'thinking', { sid: 'S1', turnId: 'T1', rawPhase: '' });
+  const frec = h.ctx.zuMascotFreeRec;
+  const ad = spriteOf(frec.actors.find((a) => a.entry));
+  assert.equal(ad.animator.base, 'running');
+  assert.equal(frec.taskPose, 'thinking');
+
+  // 次要分栏 B (S2:T2) 历史 success 对账：只写 bySid[S2]，不踩踏主分栏 thinking
+  h.ctx.zuMascotNotify(composerB, 'success', { sid: 'S2', turnId: 'T2', rawPhase: '' });
+  assert.equal(ad.animator.base, 'running', 'secondary pane historical success must not stomp primary thinking');
+  assert.equal(frec.taskPose, 'thinking', 'shared stage taskPose stays on anchor session');
+  assert.equal(frec.bySid.S2.taskPose, 'success', 'secondary pane updates its own bySid slot');
+
+  // 主分栏 A (S1:T1) 完成庆祝 -> 次要分栏 B (S2:T3) 空闲对账不得掐断 review
+  h.ctx.zuMascotNotify(h.composer, 'success', { sid: 'S1', turnId: 'T1', rawPhase: '' });
+  assert.equal(ad.animator.name, 'review', 'anchor session completion celebrates');
+  h.ctx.zuMascotNotify(composerB, '', { sid: 'S2', turnId: 'T3', rawPhase: '' });
+  assert.equal(ad.animator.name, 'review', 'secondary pane idle must not abort anchor celebration');
+
+  // 焦点切到分栏 B 后，B 成为锚定分栏并投射自身姿态
+  h.ctx.zuMascotNotify(composerB, 'building', { sid: 'S2', turnId: 'T4', rawPhase: '' });
+  assert.equal(ad.animator.name, 'review', 'unfocused secondary pane still does not take over');
+  h.setActiveElement(composerB);
+  h.ctx.zuMascotNotify(composerB, 'building', { sid: 'S2', turnId: 'T4', rawPhase: '' });
+  assert.equal(frec.host, surfaceB, 'focused pane becomes anchor host');
+  assert.equal(frec.taskPose, 'building', 'stage projects newly focused anchor session pose');
+  assert.equal(ad.animator.base, 'running', 'sprite reflects newly focused anchor session');
+
+  // bySid 上限 32：写入 40 个不同 sid 后最多保留 32 个且淘汰最旧，不淘汰当前锚定 sid
+  for (let i = 0; i < 40; i++) {
+    h.ctx.zuMascotNotify(h.composer, 'thinking', { sid: 'SID-' + i, turnId: 'T1', rawPhase: '' });
+  }
+  const sidKeys = Object.keys(frec.bySid);
+  assert.ok(sidKeys.length <= 32, 'bySid map capped at 32 entries');
+  assert.equal(frec.bySid['SID-0'], undefined, 'oldest sid evicted beyond cap 32');
+  assert.ok(frec.bySid['SID-39'], 'newest sid retained');
+  assert.ok(frec.bySid.S2, 'active anchor sid protected from eviction');
+  h.ctx.zuMascotDispose();
+});
+
+test('R2-03 (R1-15b): same-session success(T1) -> success(T2) never celebrates in composer or free mode', () => {
+  for (const placement of ['composer', 'free']) {
+    const h = createHarness({
+      roster: { g: 1 },
+      packages: [DEMO_PKG],
+      config: { enabledCustomIds: ['local-demo'], placement },
+      mascotEnabled: 1,
+    });
+    h.ctx.zuMascotBoot();
+    h.setNow(10000);
+    h.ctx.zuMascotNotify(h.composer, 'thinking', { sid: 'S1', turnId: 'T1', rawPhase: '' });
+    h.ctx.zuMascotNotify(h.composer, 'success', { sid: 'S1', turnId: 'T1', rawPhase: '' });
+    const rec = placement === 'free' ? h.ctx.zuMascotFreeRec : [...h.ctx.zuMascotStages.values()][0];
+    const nativeActor = rec.actors.find((a) => !a.entry);
+    const ad = spriteOf(rec.actors.find((a) => a.entry));
+    assert.equal(ad.animator.name, 'review', `${placement}: T1 celebrates`);
+    assert.ok(nativeActor.happyUntil > 10000, `${placement}: native celebrates T1`);
+    // 跳过 review 动画播放完
+    ad.frameAt(15000);
+    assert.equal(ad.animator.name, 'idle');
+    // 直接收到同会话已完成轮 T2（未亲历活跃态）：原生与 sprite 均不得庆祝
+    h.setNow(15100);
+    h.ctx.zuMascotNotify(h.composer, 'success', { sid: 'S1', turnId: 'T2', rawPhase: '' });
+    assert.notEqual(ad.animator.name, 'review', `${placement}: sprite must not celebrate success(T1)->success(T2)`);
+    assert.equal(nativeActor.happyUntil, 0, `${placement}: native must not celebrate success(T1)->success(T2)`);
+    h.ctx.zuMascotDispose();
+  }
+});
+
+test('R2-04 (R1-13): blurred window blocks sprite hover waving and gaze re-entry, and recovers after focus', () => {
+  const h = createHarness({
+    roster: {},
+    packages: [DEMO_PKG],
+    config: { enabledCustomIds: ['local-demo'], placement: 'composer' },
+    mascotEnabled: 1,
+  });
+  h.ctx.zuMascotBoot();
+  h.setNow(20000);
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const actor = rec.actors[0];
+  const ad = spriteOf(actor);
+  actor.el.getBoundingClientRect = () => ({ left: 200, top: 200, width: 72, height: 68, right: 272, bottom: 268 });
+  const onEnter = actor.el._listeners.find((e) => e.type === 'pointerenter').fn;
+  const onBlur = h.winListeners.find((e) => e.type === 'blur').fn;
+  const onFocus = h.winListeners.find((e) => e.type === 'focus').fn;
+
+  // 失焦后鼠标移入/划过：不得重获环视，不得 300ms 后挥手
+  h.setFocused(false);
+  onBlur();
+  const moveEntry = h.docListeners.find((e) => e.type === 'pointermove');
+  if (moveEntry) moveEntry.fn({ clientX: 300, clientY: 234 });
+  assert.equal(ad.animator.gaze, null, 'gaze stays null while window is blurred');
+  onEnter();
+  assert.equal(ad.animator.entered, null, 'hover dwell refused while window is blurred');
+  h.setNow(20400);
+  ad.frameAt(20400);
+  assert.notEqual(ad.animator.name, 'waving', 'no waving triggered while window is blurred');
+
+  // 恢复焦点后悬停与环视均恢复正常
+  h.setFocused(true);
+  onFocus();
+  h.setNow(21000);
+  const moveAfterFocus = h.docListeners.find((e) => e.type === 'pointermove');
+  assert.ok(moveAfterFocus, 'look listener armed after focus');
+  moveAfterFocus.fn({ clientX: 300, clientY: 234 });
+  assert.ok(ad.animator.gaze !== null, 'gaze works again after focus');
+  onEnter();
+  assert.equal(ad.animator.entered, 21000, 'hover dwell accepted after focus');
+  h.setNow(21350);
+  ad.frameAt(21350);
+  assert.equal(ad.animator.name, 'waving', 'waving works again after focus');
+  h.ctx.zuMascotDispose();
+});
+
+test('R2-05: zuMascotActiveList hard-caps visible actors at 8 by truncating overflow custom pets while keeping native lineup', () => {
+  const pkgB = Object.assign({}, DEMO_PKG, { key: 'local-b', id: 'b' });
+  // 原生 8 只（five_crabs）+ 第三方 2 只（跨窗合流超限）→ 截断多出的第三方，保留全部 8 只原生
+  const h1 = createHarness({
+    roster: { g: 1, c: 1, k: 1, d: 1, w: 1, m: 1 },
+    packages: [DEMO_PKG, pkgB],
+    config: { enabledCustomIds: ['local-demo', 'local-b'] },
+    mascotEnabled: 1,
+  });
+  const list1 = h1.ctx.zuMascotActiveList();
+  assert.equal(list1.length, 8, 'total visible capped at 8');
+  assert.deepEqual([...list1], ['glm', 'clawd', 'cat', 'dragon', 'whale', 'cowboy', 'shades', 'wizard'], 'native lineup preserved intact');
+
+  // 原生 7 只 + 第三方 2 只 → 保留 7 原生 + 前 1 只第三方 = 8
+  const h2 = createHarness({
+    roster: { g: 0, c: 1, k: 1, d: 1, w: 1, m: 1 },
+    packages: [DEMO_PKG, pkgB],
+    config: { enabledCustomIds: ['local-demo', 'local-b'] },
+    mascotEnabled: 1,
+  });
+  const list2 = h2.ctx.zuMascotActiveList();
+  assert.equal(list2.length, 8, '7 native + 2 custom capped at 8');
+  assert.equal(list2[7].kind, 'sprite');
+  assert.equal(list2[7].key, 'local-demo', 'overflow tail custom pet truncated');
+});
+
+test('R2-08: cancelled free-mode drag (blur / pointercancel / hidden / dispose) does not call setConfig while normal drop saves once', () => {
+  const h = createHarness({
+    roster: {},
+    packages: [DEMO_PKG],
+    config: { enabledCustomIds: ['local-demo'], placement: 'free', freePositions: {} },
+    mascotEnabled: 1,
+  });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const actor = h.ctx.zuMascotFreeRec.actors[0];
+  const down = actor.el._listeners.find((e) => e.type === 'pointerdown').fn;
+  const cancel = actor.el._listeners.find((e) => e.type === 'pointercancel').fn;
+  const move = h.winListeners.find((e) => e.type === 'pointermove').fn;
+  const up = h.winListeners.find((e) => e.type === 'pointerup').fn;
+  const blur = h.winListeners.find((e) => e.type === 'blur').fn;
+
+  // blur 取消不落盘
+  down({ button: 0, pointerId: 1, clientX: 100, clientY: 100, preventDefault() {} });
+  move({ clientX: 200, clientY: 150 });
+  blur();
+  assert.equal(h.setConfigCalls.length, 0, 'blur cancel must not write freePositions');
+
+  // pointercancel 取消不落盘
+  down({ button: 0, pointerId: 2, clientX: 100, clientY: 100, preventDefault() {} });
+  move({ clientX: 220, clientY: 160 });
+  cancel();
+  assert.equal(h.setConfigCalls.length, 0, 'pointercancel must not write freePositions');
+
+  // hidden 取消不落盘
+  down({ button: 0, pointerId: 3, clientX: 100, clientY: 100, preventDefault() {} });
+  move({ clientX: 240, clientY: 170 });
+  h.setHidden(true);
+  h.ctx.zuMascotTick();
+  h.setHidden(false);
+  assert.equal(h.setConfigCalls.length, 0, 'hidden cancel must not write freePositions');
+
+  // 正常 pointerup 落盘一次
+  down({ button: 0, pointerId: 4, clientX: 100, clientY: 100, preventDefault() {} });
+  move({ clientX: 260, clientY: 180 });
+  up({ clientX: 260, clientY: 180 });
+  assert.equal(h.setConfigCalls.length, 1, 'normal drop saves freePositions once');
+
+  // dispose 中途取消不落盘
+  down({ button: 0, pointerId: 5, clientX: 100, clientY: 100, preventDefault() {} });
+  move({ clientX: 280, clientY: 190 });
+  h.ctx.zuMascotDispose();
+  assert.equal(h.setConfigCalls.length, 1, 'dispose mid-drag must not emit spurious setConfig');
+});
+
+test('DOC-02: zuMascotFreeReset re-lays out native and custom actors on next tick and cross-window freePositions clear triggers re-layout', () => {
+  const h = createHarness({
+    roster: { g: 1 },
+    packages: [DEMO_PKG],
+    config: { enabledCustomIds: ['local-demo'], placement: 'free', freePositions: { 'local-demo': { nx: 0.1, ny: 0.2 } } },
+    winW: 800, winH: 700,
+    mascotEnabled: 1,
+  });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const frec = h.ctx.zuMascotFreeRec;
+  const nativeA = frec.actors[0];
+  const customA = frec.actors[1];
+  const defaultNativeFx = nativeA.fx;
+  const defaultNativeFy = nativeA.fy;
+
+  // 移动原生宠物偏离默认位，第三方宠物起初位于 saved (0.1, 0.2)
+  nativeA.fx = 0.9; nativeA.fy = 0.1; h.ctx.zuMascotFreeApplyPos(frec, nativeA);
+  assert.equal(customA.fx, 0.1);
+  assert.equal(nativeA.fx, 0.9);
+
+  // 调用全局 zuMascotFreeReset：清掉磁盘 freePositions 后下一拍原生与第三方均回到默认槽位
+  assert.equal(typeof h.ctx.zuMascotFreeReset, 'function', 'zuMascotFreeReset exposed in mascot scope');
+  h.clientConfig.freePositions = {};
+  h.ctx.zuMascotFreeReset();
+  h.ctx.zuMascotTick();
+  assert.equal(nativeA.fx, defaultNativeFx, 'native actor returns to default slot x');
+  assert.equal(nativeA.fy, defaultNativeFy, 'native actor returns to default slot y');
+  assert.equal(customA.fx, 0.75, 'custom actor returns to default slot x (idx 1 of 2 -> 0.75)');
+  assert.equal(customA.fy, 0.85, 'custom actor returns to default slot y (0.85)');
+
+  // 跨窗重置：先经配置推送写入非空 freePositions，拖动后由另一窗口推送空 freePositions -> 自动重铺
+  h.clientConfig.freePositions = { 'local-demo': { nx: 0.15, ny: 0.25 } };
+  h.subs[0]({ kind: 'config' });
+  customA.fx = 0.15; customA.fy = 0.25; h.ctx.zuMascotFreeApplyPos(frec, customA);
+  nativeA.fx = 0.05; nativeA.fy = 0.15; h.ctx.zuMascotFreeApplyPos(frec, nativeA);
+  h.clientConfig.freePositions = {};
+  h.subs[0]({ kind: 'config' });
+  assert.equal(nativeA.fx, defaultNativeFx, 'cross-window freePositions clear re-lays out native actor');
+  assert.equal(customA.fx, 0.75, 'cross-window freePositions clear re-lays out custom actor');
+  assert.equal(customA.fy, 0.85);
+  h.ctx.zuMascotDispose();
 });
