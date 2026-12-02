@@ -45,6 +45,7 @@
 - 对齐规则按**本地钟点标签**而非 epoch：DST 日昨日钟点集合为 23/25 个，对不上的钟点 `compareTotal`/`compareState` 省略（键缺失=无对比）+ `warnings:["dst_misaligned"]`（一次）。
 - 变化率**渲染端计算**：`compareState` 非 observed/explicit-zero、或 compareTotal 与本桶 total 皆 ≤0 时不显示变化率（昨日 0 不产生 ∞/负无穷文案，显 `—`）；昨日 missing 桶不参与。
 - 范围非「今日」时不带 compare 键（不做任意范围逐日对比，见 §7 拍板 3）。
+- **列的渲染**：「对比昨日」列只在 `meta.compare = "yesterday_hourly"` 时渲染；compare 缺席（范围不是今日自然日）时整列不出现——不逐行写「昨日无数据」，那会把「本范围不做对比」说成「昨天没有数据」。compare 在场而该桶 `compareTotal` 缺键或 `compareState === "missing"` 时才写「昨日无数据」。
 
 ### 1.5 信封（只加键）
 
