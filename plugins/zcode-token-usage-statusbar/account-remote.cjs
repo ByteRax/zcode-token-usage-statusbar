@@ -10,8 +10,9 @@
  *    （以当前登录账号注册），绝不让远控停在 auth-required
  *  - JWT 无静默续期：官方两个 provider 适配器均未实现 refreshToken（桌面源码实测），
  *    快照 JWT 过期后由设置分区提示「切到该账号一次即可续期」（切换即重捕快照）
- *  - 身份快照写 remote-control-state.json（DATA_DIR，600）供设置分区展示；结果内存
- *    缓存 60s，状态落盘按内容变化节流，避免高频 getLogin 造成磁盘抖动
+ *  - 身份快照写 remote-control-state.json（DATA_DIR，600）供设置分区展示，只落展示
+ *    投影（ok/reason/label/时间戳），jwt 与 userId 绝不落盘；结果内存缓存 60s，状态
+ *    落盘按内容投影节流，避免高频 getLogin 造成磁盘抖动
  *  - JWT 只交给官方中继端点（zcode.z.ai /api/v1/remote/*），不进日志、遥测或任何第三方 */
 "use strict";
 
@@ -65,15 +66,29 @@ function identityOfSnapshot(accountId, now) {
   return { ok: true, label: channel.label, userId: channel.userId, jwt: channel.zcodeJwt, expiresAt, issuedAt };
 }
 
+/** 状态文件只落展示投影：jwt/userId 绝不落盘（账号管家契约：凭据仅在内存），remoteStatus 同款键 */
+function stateProjection(state) {
+  return {
+    ok: state.ok === true,
+    reason: typeof state.reason === "string" ? state.reason : "",
+    label: typeof state.label === "string" ? state.label : "",
+    expiresAt: typeof state.expiresAt === "number" ? state.expiresAt : null,
+    issuedAt: typeof state.issuedAt === "number" ? state.issuedAt : null,
+  };
+}
+
 function writeState(state, now) {
-  const body = JSON.stringify(Object.assign({ checkedAt: now }, state));
-  const now2 = Date.now();
-  if (body === lastStateJson && now2 - lastStateAt < STATE_FLUSH_MS) return;
   const file = initStatePath();
   if (!file) return;
+  /* 节流按内容投影（不含 checkedAt，否则每次 getLogin 的时间戳都会让比对失效）：
+   * 内容没变且未到间隔不写；超间隔重写一次以刷新 checkedAt 供设置分区展示 */
+  let content = "";
+  try { content = JSON.stringify(stateProjection(state)); } catch (e) { return; }
+  const now2 = Date.now();
+  if (content === lastStateJson && now2 - lastStateAt < STATE_FLUSH_MS) return;
   try {
-    accountCore.atomicWrite(file, body);
-    lastStateJson = body;
+    accountCore.atomicWrite(file, JSON.stringify(Object.assign({ checkedAt: now2 }, stateProjection(state))));
+    lastStateJson = content;
     lastStateAt = now2;
   } catch (e) {
     deps.log("remote state write failed:", (e && e.message) || e);
@@ -112,14 +127,9 @@ function remoteStatus() {
   let raw = null;
   try { raw = accountCore.readJsonFile(file); } catch (e) { return null; }
   if (!raw || typeof raw !== "object") return null;
-  return {
-    ok: raw.ok === true,
-    reason: typeof raw.reason === "string" ? raw.reason : "",
-    label: typeof raw.label === "string" ? raw.label : "",
-    expiresAt: typeof raw.expiresAt === "number" ? raw.expiresAt : null,
-    issuedAt: typeof raw.issuedAt === "number" ? raw.issuedAt : null,
+  return Object.assign(stateProjection(raw), {
     checkedAt: typeof raw.checkedAt === "number" ? raw.checkedAt : null,
-  };
+  });
 }
 
 /** 供 inject-main 在账号删除/切换后清缓存（identityCache 以 accountId 为键） */

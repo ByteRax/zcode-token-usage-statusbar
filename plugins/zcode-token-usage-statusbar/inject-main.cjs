@@ -4003,6 +4003,7 @@ async function handleAccountHubRequest(req, wc) {
     try {
       const r = accountCore.captureSnapshot({ label: name || undefined });
       accountQuota.invalidateDetail(r.id);
+      const remoteBridge = ahRemoteBridge(); if (remoteBridge) remoteBridge.invalidate();   // 重捕可能刷新该账号凭据，桥缓存按 id 失效
       ahMessage = (r.updated ? "已更新「" : "已保存「") + r.label + "」";
       respond({ ok: true, accountId: r.id, updated: r.updated, message: ahMessage, frame: ahFrame() });
       ahBroadcastFrame();

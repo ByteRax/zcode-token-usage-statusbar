@@ -43,6 +43,15 @@ UPGRADABLE = "can be upgraded or completed"
 AFTER_ASSET = "/out/main/after.bin"
 AFTER_BYTES = b"\x00after the entry\xff"
 
+# 远控身份桥（getLogin 定向补丁）：合成锚点与注入体，锚点形态对齐 3.18.1 实测编译产物。
+LOGIN_ANCHOR = (b'getLogin:i(async()=>{let e=await r8(),t=await o8(e);'
+                b'return t?{userId:e,jwt:t.slice(7)}:void 0},"getLogin")')
+LOGIN_BODY = SYNTHETIC_BODY + LOGIN_ANCHOR
+LOGIN_INJECT = (b"let zuRemote;try{zuRemote=await globalThis.__zusageRemoteLogin?.()}catch{}"
+                b"if(zuRemote)return zuRemote;")
+LOGIN_MARKED_ANCHOR = LOGIN_ANCHOR.replace(b"(async()=>{", b"(async()=>{" + LOGIN_INJECT, 1)
+LOGIN_ENTRY = SYNTHETIC_BODY + LOGIN_MARKED_ANCHOR
+
 LEGACY_HOOK = (b'onRawTransportPayload:s(ve=>(ve&&ve.zuUp?((globalThis.'
                b'__zusageRelayUplinkQueue=globalThis.__zusageRelayUplinkQueue||[]).push(ve),'
                b'true):0)||Fg(ye,ve),"onRawTransportPayload")')
@@ -196,6 +205,52 @@ for (const v of [null, {}, {zuUp: 0}]) assert.equal(hook(v), "host-result");
 assert.equal(calls.length, 3); assert.equal(calls[0][0], ye); assert.equal(calls[0][1], null);
 assert.equal(q.length, 4); assert.equal(reads, 4);
 ''')
+
+
+class RemoteLoginTransformTests(unittest.TestCase):
+    """getLogin 身份桥：锚点全量唯一匹配、幂等装卸、与中继补丁各自从 pristine 重建互不依赖。"""
+
+    def test_apply_inserts_at_body_start_and_remove_restores_byte_identically(self):
+        self.assertEqual(pi.transform_remote_login_entry(LOGIN_BODY, "apply"), LOGIN_ENTRY)
+        self.assertEqual(pi.transform_remote_login_entry(LOGIN_ENTRY, "remove"), LOGIN_BODY)
+        self.assertEqual(pi.transform_remote_login_entry(LOGIN_ENTRY, "apply"), LOGIN_ENTRY)
+
+    def test_applies_on_top_of_relay_patch_and_strips_independently(self):
+        relayed = pi.transform_mobile_entry(LOGIN_BODY, "apply")
+        both = pi.transform_remote_login_entry(relayed, "apply")
+        self.assertEqual(both, marked_entry() + LOGIN_MARKED_ANCHOR)
+        # 身份桥按自身 pristine 重建：剥掉旧注入后重放，中继注入保持原样
+        self.assertEqual(pi.transform_remote_login_entry(both, "apply"), both)
+        self.assertEqual(pi.transform_remote_login_entry(both, "remove"), relayed)
+        # 中继 remove 经 _strip_injects 末尾连身份桥注入一起剥；getLogin 锚点是宿主代码，保留
+        self.assertEqual(pi.transform_mobile_entry(both, "remove"), LOGIN_BODY)
+
+    def test_missing_ambiguous_or_colliding_anchors_are_rejected(self):
+        collision = LOGIN_ANCHOR.replace(b"getLogin:i(", b"getLogin:zuRemote(", 1)
+        cases = {
+            "missing anchor": SYNTHETIC_BODY,
+            "ambiguous anchor": SYNTHETIC_BODY + LOGIN_ANCHOR + LOGIN_ANCHOR,
+            "inject variable collides with wrapper symbol": collision,
+        }
+        for name, body in cases.items():
+            with self.subTest(case=name), self.assertRaises(pi.RelayPatchError):
+                pi.transform_remote_login_entry(body, "apply")
+            # 这些体都没有已装注入：remove 是合法空操作，逐字节原样返回
+            self.assertEqual(pi.transform_remote_login_entry(body, "remove"), body, name)
+
+    def test_unknown_or_duplicate_injections_are_rejected(self):
+        damaged_shape = LOGIN_ENTRY.replace(b"if(zuRemote)return", b"if (zuRemote) return")
+        duplicate_marker = LOGIN_ENTRY + LOGIN_INJECT
+        cases = {"inject shape drift": damaged_shape, "duplicate marker": duplicate_marker}
+        for name, body in cases.items():
+            self.assertNotEqual(body, LOGIN_ENTRY, name)
+            for operation in ("apply", "remove"):
+                with self.subTest(case=name, operation=operation), self.assertRaises(pi.RelayPatchError):
+                    pi.transform_remote_login_entry(body, operation)
+        # 锚点被宿主改坏后，remove 拒绝在“剥完注入但锚点不可推导”的状态上放行
+        broken_anchor = LOGIN_ENTRY.replace(b"jwt:t.slice(7)", b"jwt:t.slice(8)")
+        with self.assertRaises(pi.RelayPatchError):
+            pi.transform_remote_login_entry(broken_anchor, "remove")
 
 
 class ArchiveFixture(unittest.TestCase):
@@ -383,6 +438,18 @@ class ArchiveCliTests(ArchiveFixture):
             with self.subTest(old_loader=bool(tail)):
                 path = self.archive("custom client.asar", body=SYNTHETIC_BODY + tail + HOST_TAIL)
                 self.assert_round_trip(path, initial_status=UNPATCHED, old_loader=bool(tail), host_tail=HOST_TAIL)
+
+    def test_check_and_install_cover_remote_login_bridge(self):
+        path = self.archive(body=LOGIN_BODY + HOST_TAIL)
+        self.assertIn("Remote login bridge patch: " + UNPATCHED, self.run_command(path, "check"))
+        self.run_command(path, "install")
+        self.assert_archive(path, self.with_loader(marked_entry() + LOGIN_MARKED_ANCHOR + HOST_TAIL))
+        self.assertIn("Remote login bridge patch: patched", self.run_command(path, "check"))
+        self.run_command(path, "remove")
+        # getLogin 锚点是宿主代码，remove 只剥两处注入与 loader 行，锚点保留
+        self.assert_archive(path, LOGIN_BODY + HOST_TAIL)
+        self.assertIn("Remote login bridge patch: " + UNPATCHED, self.run_command(path, "check"))
+        self.assert_no_pending()
 
     def test_plugin_cli_uses_same_commands_without_forwarding_script(self):
         self.assertFalse((PLUGIN_ROOT / "mobile_relay_patch.py").exists())

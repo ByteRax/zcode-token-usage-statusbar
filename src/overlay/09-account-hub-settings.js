@@ -130,8 +130,8 @@ function zuAhCap(title, sub, extraClass) {
   return '<div class="zu-ah-cap2' + (extraClass ? " " + extraClass : "") + '" hidden>' + title + (sub ? '<span class="zu-ah-capsub"> · ' + sub + "</span>" : "") + "</div>";
 }
 function zuAhRow(opt) {
-  /* opt: {name, desc, ctrl, state, stateWarn, off} */
-  return '<div class="zu-ah-row' + (opt.off ? " zu-ah-rowoff" : "") + '"><div class="zu-ah-rowmain"><div class="zu-ah-rowhead">' +
+  /* opt: {name, desc, ctrl, state, stateWarn} */
+  return '<div class="zu-ah-row"><div class="zu-ah-rowmain"><div class="zu-ah-rowhead">' +
     '<span class="zu-ah-rowname">' + opt.name + "</span>" +
     (opt.state ? '<span class="zu-ah-rowstate' + (opt.stateWarn ? " warn" : "") + '">' + opt.state + "</span>" : "") +
     "</div>" +
