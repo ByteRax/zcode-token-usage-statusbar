@@ -417,9 +417,9 @@
      * → v546 高峰横条右段改实时倒计时（specs/model-peak-factor-badge.md，v545 已由 PR #615 合入）：横条由「⚡ 当前为高峰期 · 高峰倍率生效中」改为单行「⚡ 当前为高峰期 + 倒计时胶囊 HH:MM:SS + 后进入错峰折扣」，旧右侧静态词永久移除。数据只消费快照 peak.glm_plan.next_change_at（epoch 秒）按绝对目标时刻重算（ceil 秒、上限 99:59:59），不递减计数、不新建峰谷时间表；到期仍是峰帧时显示「⚡ 时段更新中 / 等待更新」，不翻 is_peak、不改倍率、不发请求，等下一权威帧照原逻辑摘除或恢复；deadline 缺失/非法/毫秒误传降级为只留状态、隐藏右段（不渲染 NaN/负值）。复用分支同样走统一渲染并在同秒零写、仅秒变化时写同一数字节点；刷新继续复用 heavy 600ms 与 hcObserver，零新增 timer/observer/IPC/网络。样式新增胶囊与 em 容器查询窄宽降级（≤21em 换「后错峰」、≤17em 只留状态+时间，阈值按实测固有宽度定），横条高度不变；11 分片新增纯函数 zuPeakCountdown。
      * → v547 账号管家设置分区 v2 + 移动端远控身份桥（PR #617，paixx-gz；v546 已由 PR #616 合入）：⚙ 账号管家分区改行式语言（分组标题 + 两列行 + 预设卡组，样式对齐资源与性能中心，颜色/字号全走语义 Token）；新增「额度刷新方案」四预设（省流 10min/均衡 3min 默认/实时 1min/自定义，与间隔选择双向联动，间隔扩到 1-30 分钟七档）与「胶囊显示方案」三预设 + 四单项（状态点/账号名/套餐徽标/额度条 0-3 条，扁平键 ah_capsule_*，经 ahFrame.settings.capsule 下发，胶囊按偏好渲染，旧主进程无字段=全开向后兼容）；新增「移动端远程控制」分区（远控身份桥：手机登录所选快照账号即可远控本机，电脑任务仍走当前登录账号额度；patch_install.py 第三处主 bundle 定向补丁 getLogin 装配点 + account-remote.cjs 冷模块，未启用/不可用 fail-open 回官方，状态落 remote-control-state.json 仅作展示不含凭据；规格见 specs/account-hub.md 与 specs/asar-install.md）。审查收口：writeState 节流改按内容比对（checkedAt 不再参与，节流失效修复）、快照重捕后失效桥缓存、zuAhRow 死引用清理、config.example.json 登记新键。
      * → v548 跨端功能门事后审查收口（跟进 PR #612，原 v545 顺延）：补齐全部 6 项专属关闭键功能（planQuota / pluginUpdates / promptEnhance / autoCompactThreshold / manageRelayPush / turnStatsLine）在恢复支持后的点击解锁闭环与解锁态无弹回同步；将 syncQuotaDetailPrefs 与 mobileBox 移出 syncUpdate 的 updatesEnabled 分支并修复 restartNotice 的 disabled 对称性；补全 zuStripHiddenPluginState（含 enhanceContext 与更新次要字段）及广播/请求门控（含 suggest / sysmon-refresh）防解锁后去重吞帧；收紧 panel click 委托（去 label 泛化绕过）与 input 委托并消除 promptEnhance 处的 mobileMode 硬编码；统一 05-resmon-* 的 systemStatus 门控并移除 09-account-hub-settings 远控不可达死代码。
-     * → v550 宠物素材库（specs/pet-library.md，原 v549 顺延——已由硬件传感器增强线占用）：设置「像素伙伴」新增「我的宠物」卡与「添加宠物」弹窗——在线安装 Awesome Codex Pet / Petdex 两画廊的宠物或本地导入 ZIP（主进程受限下载，SHA-256 / 尺寸 / 真实解码逐项校验；仓库不含任何宠物素材，全部由用户本机导入），Codex 图集 V1 / V2 接入既有 actor 舞台（新增悬停打招呼、拖拽方向、V2 十六向环视、窗口内自由停放），库与配置落在 ~/.zcode/zusage-pets/；主进程新增热模块 pet-library.cjs（src/pet/ 分片），首次启用需完全重启 ZCode。
+     * → v552 宠物素材库（specs/pet-library.md；原 v549 / v550 / v551 已分别被硬件传感器增强线与统计详情观感线占用，顺延至 v552）：设置「像素伙伴」新增「我的宠物」卡与「添加宠物」弹窗——在线安装 Awesome Codex Pet / Petdex 两画廊的宠物或本地导入 ZIP（主进程受限下载，SHA-256 / 尺寸 / 真实解码逐项校验；仓库不含任何宠物素材，全部由用户本机导入），Codex 图集 V1 / V2 接入既有 actor 舞台（新增悬停打招呼、拖拽方向、V2 十六向环视、窗口内自由停放），库与配置落在 ~/.zcode/zusage-pets/；主进程新增热模块 pet-library.cjs（src/pet/ 分片），首次启用需完全重启 ZCode。
      */
-    var VERSION = "v550";
+    var VERSION = "v552";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1196,7 +1196,7 @@
        * 正落在条内，真实点击被窗口拖拽吞掉（「点击关闭无效」）。与宿主自家浮层同款修法：
        * 浮层根显式 no-drag 把自身矩形从拖拽区减掉（面板/子代理浮层、tooltip、mp 与压缩全屏遮罩）。 */
       ".zusage-panel,.zu-more-panel,.tip,.zu-mp-ov,.zu-compact-dlg,.zu-rot-pk-dlg,.zu-pico-ov,.zu-qd-dlg,.zu-ud-dlg{-webkit-app-region:no-drag}" +
-      /* v550：宠物库「添加宠物」弹窗（文档级单例 .zu-pet-lib-dlg，specs/pet-library.md）同款 no-drag，另起一条规则 */
+      /* v552：宠物库「添加宠物」弹窗（文档级单例 .zu-pet-lib-dlg，specs/pet-library.md）同款 no-drag，另起一条规则 */
       ".zu-pet-lib-dlg{-webkit-app-region:no-drag}" +
       ".zu-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}" +
       ".panel::-webkit-scrollbar{width:8px}" +
@@ -1380,7 +1380,7 @@
       ".zu-settings .zu-mascot-pose-grid{display:flex;flex-wrap:wrap;gap:8px;padding:0 12px 12px}" +
       ".zu-settings .zu-mascot-pose-btn{padding:6px 12px;border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer}" +
       ".zu-settings .zu-mascot-pose-btn[aria-pressed=\"true\"]{border-color:var(--zu-ui-c-primary,var(--color-primary,#fff));background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
-      /* v550 宠物库（05-pet-library-ui）：「我的宠物」卡（06 静态骨架回填）+「添加宠物」文档级单例弹框。
+      /* v552 宠物库（05-pet-library-ui）：「我的宠物」卡（06 静态骨架回填）+「添加宠物」文档级单例弹框。
        * 全部颜色/字号/层级/阴影走 Token；遮罩复用 .zu-ud-dlg 同款 color-mix + --zu-ui-c-bg 语义 Token。 */
       ".zu-settings .zu-pet-card{margin:0 12px 12px;padding:12px;display:flex;flex-direction:column;gap:10px}" +
       ".zu-settings .zu-pet-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}" +
@@ -2858,7 +2858,7 @@
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="five_crabs" aria-pressed="false">' + L("五宠+三蟹", "5 Pets + 3 Crabs") + '</button>' +
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="off" aria-pressed="true">' + L("全员休息", "All Off") + '</button>' +
       '</div>' +
-      /* v550 宠物库「我的宠物」卡：外壳静态、hidden 直到 05-pet-library-ui 的 zuPetLibSyncPanel 判 supported=true；
+      /* v552 宠物库「我的宠物」卡：外壳静态、hidden 直到 05-pet-library-ui 的 zuPetLibSyncPanel 判 supported=true；
        * 动态内容（计数/条目列表/控件值态/aria/状态区文本）全部由该分片回填，卡片文案随 buildPanel 语言重建 */
       '<div class="zu-settings-card zu-pet-card" hidden>' +
       '<div class="zu-pet-head"><span class="zu-pet-title">' + L("我的宠物", "My pets") + '</span>' +

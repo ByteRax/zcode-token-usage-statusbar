@@ -99,7 +99,7 @@ test("redirect violations use redirect_rejected even when root cause is host/pat
 });
 
 test("guarded lookup admits only the fake-ip range 198.18.0.0/15 (local TUN proxies); neighbors, IPv6 ULA and mixed results stay blocked", async () => {
-  /* v550 真机验收：fake-ip 模式下系统解析器把一切域名解析到 198.18.x.x，严格公网判定会让画廊安装必然失败。
+  /* v552 真机验收：fake-ip 模式下系统解析器把一切域名解析到 198.18.x.x，严格公网判定会让画廊安装必然失败。
    * 只放行这一个段；isPublicIp 本身保持严格（上面的私网用例表里 198.18.0.1 / 198.19.255.1 仍判非公网）。 */
   assert.strictEqual(isPublicIp("198.18.4.116"), false, "predicate itself stays strict");
   const run = (addrs) => new Promise((resolve) => makeGuardedLookup((host, opts, cb) => cb(null, addrs))("example.com", {}, (err, addr) => resolve({ err, addr })));
@@ -119,7 +119,7 @@ test("guarded lookup admits only the fake-ip range 198.18.0.0/15 (local TUN prox
 });
 
 test("guarded lookup answers in the shape the caller asked for (all:true array for autoSelectFamily, 2-tuple otherwise)", async () => {
-  /* v550 真机验收：Node ≥20 默认 autoSelectFamily，net 连接时带 all:true 要数组；只回单个地址会 ERR_INVALID_IP_ADDRESS。 */
+  /* v552 真机验收：Node ≥20 默认 autoSelectFamily，net 连接时带 all:true 要数组；只回单个地址会 ERR_INVALID_IP_ADDRESS。 */
   const impl = (host, opts, cb) => cb(null, [{ address: "93.184.216.34", family: 4 }, { address: "2606:2800:220:1:248:1893:25c8:1946", family: 6 }]);
   const all = await new Promise((resolve) => makeGuardedLookup(impl)("example.com", { all: true }, (err, list) => resolve({ err, list })));
   assert.strictEqual(all.err, null);

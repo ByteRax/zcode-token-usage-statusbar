@@ -163,7 +163,7 @@ test("verify with injected nativeImage confirms decode and dims", () => {
   assert.strictEqual(codeOf(() => verify(webpVp8x(1536, 1872), "webp", null, broken)), "bad_image");
 });
 
-/* v550 真机验收：Electron nativeImage 只解 PNG/JPEG，对画廊 WebP 图集直接抛错（两画廊的宠物都装不进去）。
+/* v552 真机验收：Electron nativeImage 只解 PNG/JPEG，对画廊 WebP 图集直接抛错（两画廊的宠物都装不进去）。
  * 真实解码改交请求方可信渲染进程的 Chromium 解码器；这里锁 verifyReal 的分流与 fail-closed 语义。 */
 const verifyReal = pet.petImageVerifyReal;
 test("verifyReal: WebP is confirmed by the renderer decoder and must agree with the header", async () => {

@@ -1,6 +1,6 @@
 # 宠物素材库（Pet Library）
 
-状态：实施中（ZCode Pet v2，overlay 代际 v550 起）。依据：仓库外开发包 `zcode-pet-upgrade-final`（设计、素材与参考原型，不入库）与 P0 取证报告（仓库外证据目录）。本文是宠物库、第三方宠物（Sprite）接入与新增交互的正式规格；原生六类像素伙伴的既有契约见 [像素伙伴](pixel-mascot.md)，本文不删旧契约。
+状态：实施中（ZCode Pet v2，overlay 代际 v552 起）。依据：仓库外开发包 `zcode-pet-upgrade-final`（设计、素材与参考原型，不入库）与 P0 取证报告（仓库外证据目录）。本文是宠物库、第三方宠物（Sprite）接入与新增交互的正式规格；原生六类像素伙伴的既有契约见 [像素伙伴](pixel-mascot.md)，本文不删旧契约。
 
 ## 1. 范围
 
@@ -73,7 +73,7 @@
 - 主进程 → 渲染端推送 `window.__zusagePetLib({protocol:1, kind, …})`：`view`（库快照，广播可信主窗口）、`config`（广播）、`progress`（只发发起窗口，≥200ms 节流，总量未知时 `total:null`）、`chunk`/`chunk-end`（只发请求窗口，每块原始 256 KiB，逐块等待送达）。
   - 广播的扇出在装配处由 `electron.webContents` 派生，每个目标各自过 `petPush` 的可信主窗口门（远端页收不到）；装配方既没给 webContents 也没给 broadcast 时只推发起窗口，`status().broadcast` 如实为 `false`。petdex 两文件都没有字节数记录，下载进度全程 `total:null`（不拿首文件的 `Content-Length` 当总量）。
 - 能力旗标：`pushPluginState` 带 `petLibrary:true`（仅模块已加载时）。旗标为 `false` → 零请求直接判不支持；没有旗标（旧冷主进程）→ 首次探测收到 `unknown action` / `kind:"unavailable"` 即判不支持，此后入口不渲染、不再发任何 `pet-*` 请求（不支持态下每文档只有这一次探测）。
-  - 探测**不带看门定时器**：客户端是文档级单例，浮层实例的 `__zusageDispose` 清不到它的定时器，带看门的开机探测会让「销毁后零残留」的生命周期契约破防（v550 实测 22 个生命周期用例转红）。代价是探测没有超时——主进程不回执时不下结论（`supported` 保持 `null`），被动探测每文档只发一次；回执丢失由设置卡打开时的一次强制重探与主进程推送（推送即能力证据）兜底。带 30s 看门的只有用户动作与图集加载；当窗口隐藏（`document.hidden === true` 或 `document.visibilityState !== "visible"`，主进程按规则 28 暂停请求泵）时，看门挂起不判超时失败，按需监听一次 `visibilitychange` 并向 UI 发送中性挂起通知（「等待窗口回到前台…」），恢复可见后重新计 30s，结算或 `dispose()` 立即清理监听与定时器。
+  - 探测**不带看门定时器**：客户端是文档级单例，浮层实例的 `__zusageDispose` 清不到它的定时器，带看门的开机探测会让「销毁后零残留」的生命周期契约破防（v552 实测 22 个生命周期用例转红）。代价是探测没有超时——主进程不回执时不下结论（`supported` 保持 `null`），被动探测每文档只发一次；回执丢失由设置卡打开时的一次强制重探与主进程推送（推送即能力证据）兜底。带 30s 看门的只有用户动作与图集加载；当窗口隐藏（`document.hidden === true` 或 `document.visibilityState !== "visible"`，主进程按规则 28 暂停请求泵）时，看门挂起不判超时失败，按需监听一次 `visibilitychange` 并向 UI 发送中性挂起通知（「等待窗口回到前台…」），恢复可见后重新计 30s，结算或 `dispose()` 立即清理监听与定时器。
 
 ### 6.1 错误码
 
@@ -96,11 +96,11 @@
 ## 8. 下载与校验
 
 - 传输：Node `https` + 自定义 `lookup`（解析出的全部地址逐个过公网判定，只把合规地址交给连接），TLS 校验默认开；重定向 ≤3 跳且每跳重验主机、路径与解析。不走系统代理（代理环境下下载失败属有意降级，与仓库既有联网链一致）。
-  - **fake-ip 兼容**（v550 真机验收发现）：本机 TUN 代理（Clash / Mihomo / sing-box）的 fake-ip 模式会把一切域名解析到 `198.18.0.0/15`，严格公网判定下画廊安装必然失败。守卫只对这一个段单独放行：它不是内网编址、公网不可路由，端到端安全仍由 TLS 主机名校验保证；其余私网 / 回环 / 链路本地 / 组播 / 其它保留段照旧拒绝，解析结果混入任何其它非公网地址整条拒绝。
+  - **fake-ip 兼容**（v552 真机验收发现）：本机 TUN 代理（Clash / Mihomo / sing-box）的 fake-ip 模式会把一切域名解析到 `198.18.0.0/15`，严格公网判定下画廊安装必然失败。守卫只对这一个段单独放行：它不是内网编址、公网不可路由，端到端安全仍由 TLS 主机名校验保证；其余私网 / 回环 / 链路本地 / 组播 / 其它保留段照旧拒绝，解析结果混入任何其它非公网地址整条拒绝。
 - 唯一联网目标：`api.github.com`（解析画廊 main 的提交号，钉住后续全部资源）、`raw.githubusercontent.com/legeling/awesome-codex-pet/<sha>/…`、`petdex.dev/install/<slug>`、`assets.petdex.dev`。请求头只有固定 UA 与 Petdex 资产的固定 `Referer` 常量。
 - 限额：总时限 20s、空闲 30s、index/manifest ≤256 KiB、脚本/HTML ≤2 MiB、图集 ≤16 MiB；流式累计超限即断；`content-length` 只作展示不作安全依据。并发：全局 2、每窗口 1（在途 resolve 与安装任务共用名额）。在途 resolve 按窗口登记：窗口销毁、主帧整页导航、模块热换或退出时同步中止，中止后迟到的结果不再签发令牌。
 - 校验链：sha256、字节数、`pet.json.id` 与请求 id、声明版本、声明宽高逐项对账 → 头部解析（格式、尺寸、动画位：WebP 的 VP8X 动画位与 APNG 的 `acTL` 一律拒绝）→ 真实解码确认尺寸 → 落盘。失败保持旧宠物可用，不落盘。
-  - 真实解码的分工（v550 真机验收修正）：PNG 用 Electron `nativeImage`；**WebP 不在 `nativeImage` 的支持范围（只有 PNG/JPEG），改由发起请求的可信窗口渲染进程用 Chromium 解码器（`createImageBitmap`）对账宽高**——主进程先过头部与声明尺寸，再把字节以 base64 嵌进 `executeJavaScript`（只嵌 base64 与固定 MIME，`userGesture=false`，位图读完宽高即 `close`）；窗口中途销毁 / 导航 / 15s 超时 / 宽高不符一律 `bad_image`，不静默退回只查头部。不新开窗口、不落盘、不走网络。修正前两画廊的 WebP 图集全部被拒（`bad_image decode`），单元测试因替身「什么都能解」而全绿。
+  - 真实解码的分工（v552 真机验收修正）：PNG 用 Electron `nativeImage`；**WebP 不在 `nativeImage` 的支持范围（只有 PNG/JPEG），改由发起请求的可信窗口渲染进程用 Chromium 解码器（`createImageBitmap`）对账宽高**——主进程先过头部与声明尺寸，再把字节以 base64 嵌进 `executeJavaScript`（只嵌 base64 与固定 MIME，`userGesture=false`，位图读完宽高即 `close`）；窗口中途销毁 / 导航 / 15s 超时 / 宽高不符一律 `bad_image`，不静默退回只查头部。不新开窗口、不落盘、不走网络。修正前两画廊的 WebP 图集全部被拒（`bad_image decode`），单元测试因替身「什么都能解」而全绿。
 - ZIP（本地导入只收 `.zip`）：只信 central directory；根目录两文件或单一顶层目录两文件布局；拒绝 zip64、加密位、条目 >128、多余条目（含 `__MACOSX/`）、重复名、大小写折叠冲突、危险路径、symlink/设备、CRC 不符、local/central 不一致、解压超限（单条 16 MiB、总量 32 MiB、压缩比 >100×）。
 - 不发画廊安装统计，不存凭据。
 
