@@ -223,9 +223,11 @@ function closedUpdatesContext(platformSupported) {
   const autoUpd = { checked: true, disabled: false }, restartNotice = { checked: true, disabled: false };
   const check = { disabled: false }, update = { disabled: false }, banner = { hidden: false };
   const rateLine = {}, quotaEnable = {}, rstEnable = {}, mobileBox = {};
+  const qdBox = { checked: false, disabled: true, getAttribute: k => k === 'data-pref' ? 'tool' : '' };
   const context = {
     state: { pluginUpdate: { supported: true, auto: true, phase: 'current', relaunchSupported: true }, rateLine: false,
-      quotaEnabled: true, resetBadge: false, restartNotice: true, mobileRelayEnabled: true, mobileRelaySupported: true, mobileRelayPending: null },
+      quotaEnabled: true, resetBadge: false, restartNotice: true, mobileRelayEnabled: true, mobileRelaySupported: true, mobileRelayPending: null,
+      quotaDetail: { supported: true, tool: true } },
     supportsFeature: () => platformSupported,
     zuFeatureEnabled: id => id !== 'pluginUpdates',   // 只关更新；其余功能本端都支持
     panel: { querySelector: selector => {
@@ -241,14 +243,15 @@ function closedUpdatesContext(platformSupported) {
       if (selector === '.zu-rst-enable') return rstEnable;
       if (selector === '.zu-mobile-relay') return mobileBox;
       return (controls[selector] ||= { textContent: '', hidden: true, disabled: false, style: {}, classList: { toggle: () => {} } });
-    }, querySelectorAll: selector => selector === '[data-update=relaunch]' ? [relaunch] : [] },
+    }, querySelectorAll: selector => selector === '[data-update=relaunch]' ? [relaunch]
+      : selector === '.zu-qd-pref' ? [qdBox] : [] },
     gear: { querySelector: () => null },
     LS: { updSeen: 'zusage3.updSeen' },
     localStorage: { getItem: () => null, setItem: () => {} },
     L: (zh, en) => zh,
   };
   vm.runInNewContext(syncSource + '\nsyncUpdate();', context);
-  return { context, status, relaunch, autoUpd, restartNotice, check, update, banner, rateLine, quotaEnable, rstEnable, mobileBox };
+  return { context, status, relaunch, autoUpd, restartNotice, check, update, banner, rateLine, quotaEnable, rstEnable, mobileBox, qdBox };
 }
 
 test('closing only the plugin-updates feature keeps the unrelated setting rows in sync (no early return)', () => {
@@ -259,7 +262,9 @@ test('closing only the plugin-updates feature keeps the unrelated setting rows i
   assert.equal(r.status.textContent, 'untouched', 'the update status line is not written while the feature is closed');
   assert.equal(r.relaunch.disabled, true, 'the relaunch button stays disabled while updates are closed');
   assert.equal(r.check.disabled, true); assert.equal(r.update.disabled, true);
-  /* 其余八块同步照常执行——这才是本用例要锁住的行为（含从更新分支移出的推送开关） */
+  /* 其余八块同步照常执行——这才是本用例要锁住的行为（含从更新分支移出的推送开关与额度消耗明细） */
+  assert.equal(r.qdBox.checked, true, 'quota-detail prefs stay in sync while updates are closed');
+  assert.equal(r.qdBox.disabled, false);
   assert.equal(r.rateLine.checked, false, 'reply stats checkbox follows the real value');
   assert.equal(r.quotaEnable.checked, true, 'quota checkbox follows the real value');
   assert.equal(r.rstEnable.checked, false, 'reset badge checkbox follows the real value');
@@ -309,6 +314,7 @@ test('all six marker-based primary switches clear their hidden marker and enqueu
   const cases = [
     { id: 'planQuota', cls: 'zu-quota-enable', action: 'quota', section: 'quota' },
     { id: 'pluginUpdates', cls: 'zu-auto-update', action: 'auto', section: 'update' },
+    { id: 'pluginUpdates', cls: 'zu-restart-notice', action: 'restart-notice', section: 'update' },
     { id: 'promptEnhance', cls: 'zu-enhance-toggle', action: 'enhance', section: 'enhance-provider' },
     { id: 'autoCompactThreshold', cls: 'zu-ac-enable', action: 'autocompact-patch', section: 'general' },
     { id: 'manageRelayPush', cls: 'zu-mobile-relay', action: 'mobile-relay', section: 'mobile' },
@@ -349,6 +355,207 @@ test('all six marker-based primary switches clear their hidden marker and enqueu
     context.zuNormalizeHiddenFeatures(false);
     assert.equal(context.zuFeatureEnabled(c.id), true, c.id + ': stays unlocked across reload normalization');
   }
+});
+
+test('unlocking pluginUpdates via auto-update does not snap back on a stripped frame and restart-notice refreshes once supported', () => {
+  /* v545 审查修复（MAJOR-1）：解锁 .zu-auto-update 时 state.pluginUpdate 仍是剥离后的残帧（无 supported），
+   * 不得同步调 syncUpdate() 把刚勾选的复选框打回 unchecked+disabled；等完整广播到位再刷新。
+   * .zu-restart-notice 解锁回执 ok 时若完整帧已在位则立即刷新更新区。 */
+  const bootSource = extract('  var disposed = false, coordinatorTimer = 0, bootTimer = 0;', '  /* v268：粘性升级 window 级跨代际') +
+    '\nvar instances = [];\n' + sliceOverlay('  var pluginRequestSeq = 0', '\n  };\n', { file: 'src/overlay/00-boot-state-i18n.js', includeEnd: true });
+  const bridgeSource = extract('  window.__zusagePluginUpdate = function (s) {', '  /* 工作区身份来自当前会话节点');
+  const syncSource = extract('    function updFingerprint(u) {', '    function syncPanel() {');
+  const changeSource = extract('    panel.addEventListener("change",', '    listenGlobal(document, "mousedown",');
+  function setup() {
+    const store = new Map([['zusage3.featureEnabled.pluginUpdates', '0']]);
+    const autoUpd = { checked: false, disabled: false }, rn = { checked: false, disabled: false };
+    const check = { disabled: true }, update = { disabled: true };
+    const controls = {};
+    let changeHandler = null;
+    const context = {
+      window: { __zusageMobileMode: true, __zusagePluginState: { supported: true, auto: true, phase: 'current', relaunchSupported: true }, __zusagePluginRequests: [] },
+      document: { currentScript: { __zusagePlatformApi: { apiVersion: 1, functions: {
+        supportsFeature: id => id === 'mobileScriptLink' || id === 'pluginUpdates',
+        prepareFrame: d => d, selectView: () => null, publishPaneDemand() {}, startLiveSpeed: () => () => {}, onDisplayPrefsChanged() {},
+      } } } },
+      MY_GEN: 1, FATAL: {},
+      localStorage: { getItem: k => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) },
+      stale: () => false, inactive: () => false,
+      panel: {
+        addEventListener: (ev, fn) => { if (ev === 'change') changeHandler = fn; },
+        querySelector: sel => sel === '.zu-auto-update' ? autoUpd : sel === '.zu-restart-notice' ? rn
+          : sel === '[data-update=check]' ? check : sel === '[data-update=update]' ? update
+          : (controls[sel] ||= { textContent: '', hidden: true, disabled: false, style: {}, classList: { toggle: () => {} } }),
+        querySelectorAll: () => [],
+      },
+      gear: { querySelector: () => null }, L: zh => zh,
+      scanRateLines() {}, syncPanel() {}, syncQuotaDetailPrefs() {}, renderAll() {},
+      setTimeout: () => 1, clearTimeout() {},
+    };
+    vm.createContext(context);
+    vm.runInContext(bootSource + '\n' + bridgeSource + '\n' + syncSource + '\n' + changeSource, context);
+    context.instances.push({ syncUpdate: context.syncUpdate });
+    context.syncUpdate();
+    return { context, store, autoUpd, rn, check, changeHandler };
+  }
+  const a = setup();
+  assert.equal(a.autoUpd.disabled, false, 'restored auto-update switch starts clickable');
+  a.autoUpd.checked = true;
+  a.changeHandler({ target: Object.assign(a.autoUpd, { classList: { contains: n => n === 'zu-auto-update' }, closest: () => null }) });
+  assert.equal(a.store.has('zusage3.featureEnabled.pluginUpdates'), false, 'hidden marker is cleared');
+  assert.equal(a.autoUpd.checked, true, 'auto-update checkbox does not snap back to unchecked before broadcast');
+  assert.equal(a.autoUpd.disabled, false, 'auto-update checkbox does not disable itself on stripped frame');
+  assert.equal(a.context.window.__zusagePluginRequests.some(r => r.action === 'auto' && r.enabled === true), true);
+  a.context.window.__zusagePluginUpdate({ supported: true, auto: true, phase: 'current', relaunchSupported: true });
+  assert.equal(a.autoUpd.checked, true);
+  assert.equal(a.autoUpd.disabled, false);
+  assert.equal(a.check.disabled, false, 'update controls unlock once full broadcast arrives');
+
+  const b = setup();
+  b.rn.checked = true;
+  b.changeHandler({ target: Object.assign(b.rn, { classList: { contains: n => n === 'zu-restart-notice' }, closest: () => null }) });
+  assert.equal(b.store.has('zusage3.featureEnabled.pluginUpdates'), false);
+  const req = b.context.window.__zusagePluginRequests.find(r => r.action === 'restart-notice');
+  assert.ok(req && req.requestId, 'restart-notice request is enqueued with requestId');
+  b.context.state.pluginUpdate = { supported: true, auto: true, phase: 'current', relaunchSupported: true };
+  b.context.window.__zusagePluginResult({ id: req.requestId, ok: true });
+  assert.equal(b.autoUpd.checked, true, 'restart-notice unlock ack refreshes the update section when full state is present');
+  assert.equal(b.check.disabled, false);
+});
+
+test('promptEnhance keeps secondary controls disabled and blocks draft input while locked, then unlocks cleanly even with mobileMode', () => {
+  /* v545 审查修复（MAJOR-2）：待解锁态仅主开关 .zu-enhance-toggle 可点；.zu-suggest-enable 与 .zu-ec-toggle 禁用，
+   * input 委托拦截表单草稿，suggest change 被拒；勾选主开关解锁后即解除限制（不再硬编码 mobileMode）。 */
+  const bootSource = extract('  var disposed = false, coordinatorTimer = 0, bootTimer = 0;', '  /* v268：粘性升级 window 级跨代际') +
+    '\nvar instances = [];\n' + sliceOverlay('  var pluginRequestSeq = 0', '\n  };\n', { file: 'src/overlay/00-boot-state-i18n.js', includeEnd: true });
+  const enhanceSource = extract('    function canStartEnhanceTest() {', '    function syncUpdate() {');
+  const listenersSource = extract('    panel.addEventListener("input",', '    listenGlobal(document, "mousedown",');
+  const store = new Map([['zusage3.featureEnabled.promptEnhance', '0']]);
+  const mainToggle = { checked: true, disabled: true };
+  const suggestToggle = { checked: true, disabled: false };
+  const ecToggle = { checked: true, disabled: false };
+  const runBtn = { disabled: false };
+  const handlers = {};
+  const epTest = { draft: 'orig', id: '', result: null, status: '' };
+  const context = {
+    window: { __zusageMobileMode: true, __zusagePluginState: { enhanceEnabled: true, suggestEnabled: true, enhanceContext: { capability: 1, readable: true, enabled: true } }, __zusagePluginRequests: [] },
+    document: { currentScript: { __zusagePlatformApi: { apiVersion: 1, functions: {
+      supportsFeature: id => id === 'mobileScriptLink' || id === 'promptEnhance',
+      prepareFrame: d => d, selectView: () => null, publishPaneDemand() {}, startLiveSpeed: () => () => {}, onDisplayPrefsChanged() {},
+    } } } },
+    MY_GEN: 1, FATAL: {}, epTest,
+    localStorage: { getItem: k => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) },
+    stale: () => false, inactive: () => false, L: zh => zh,
+    panel: {
+      addEventListener: (ev, fn) => { handlers[ev] = fn; },
+      querySelector: sel => sel === '.zu-enhance-toggle' ? mainToggle : sel === '.zu-suggest-enable' ? suggestToggle
+        : sel === '.zu-ec-toggle' ? ecToggle : sel === '.zu-ep-test-run' ? runBtn : null,
+      querySelectorAll: () => [],
+    },
+    showSettingsFeedback() {}, syncUpdate() {}, setTimeout: () => 1, clearTimeout() {},
+  };
+  vm.createContext(context);
+  vm.runInContext(bootSource + '\n' + enhanceSource + '\n' + listenersSource, context);
+  assert.equal(context.window.__zusagePluginState.enhanceContext, undefined, 'enhanceContext is stripped while locked');
+  context.syncEnhanceControls();
+  assert.equal(mainToggle.checked, false);
+  assert.equal(mainToggle.disabled, false, 'primary enhance toggle stays clickable to unlock');
+  assert.equal(suggestToggle.checked, false);
+  assert.equal(suggestToggle.disabled, true, 'secondary suggest toggle stays disabled while locked');
+  assert.equal(ecToggle.disabled, true, 'context toggle stays disabled while locked');
+  assert.equal(runBtn.disabled, true);
+  /* 待解锁态 input 与 suggest change 均被拦截 */
+  handlers.input({ target: { value: 'mutated', classList: { contains: n => n === 'zu-ep-test-draft' }, closest: sel => sel === '[data-sec="enhance-provider"]' ? {} : null } });
+  assert.equal(epTest.draft, 'orig', 'draft input is blocked while promptEnhance is locked');
+  handlers.change({ target: { checked: true, classList: { contains: n => n === 'zu-suggest-enable' }, closest: sel => sel === '[data-sec="enhance-provider"]' ? {} : null } });
+  assert.equal(context.window.__zusagePluginRequests.length, 0, 'suggest toggle cannot enqueue while locked');
+  /* 勾选主开关解锁：清标记并允许后续建议开关与草稿输入，即使 mobileMode 为 true */
+  handlers.change({ target: { checked: true, classList: { contains: n => n === 'zu-enhance-toggle' }, closest: sel => sel === '[data-sec="enhance-provider"]' ? {} : null } });
+  assert.equal(store.has('zusage3.featureEnabled.promptEnhance'), false);
+  assert.equal(context.window.__zusagePluginRequests.some(r => r.action === 'enhance'), true);
+  context.state.enhancePending = null;
+  context.syncEnhanceControls();
+  assert.equal(suggestToggle.disabled, false, 'unlocked suggest toggle is enabled without mobileMode hardcoding');
+  handlers.input({ target: { value: 'after-unlock', classList: { contains: n => n === 'zu-ep-test-draft' }, closest: sel => sel === '[data-sec="enhance-provider"]' ? {} : null } });
+  assert.equal(epTest.draft, 'after-unlock', 'draft input works after unlock');
+});
+
+test('panel click delegate blocks locked update and enhance actions even when nested inside a label', () => {
+  /* v545 审查修复（MAJOR-3 / M9）：真实 panel click 委托在未解锁态拦住整个 update/enhance-provider 分区，
+   * 不放宽 ",label" 例外，防止包在 label 内的按钮触发 epTestStart/enhanceCtxManageOpen/update 请求。 */
+  const clickSource = extract('    panel.addEventListener("click",', '    gear.addEventListener("click",');
+  let clickHandler = null, testStarts = 0, ctxManageOpens = 0;
+  const requests = [];
+  let enabledSet = new Set();
+  const context = {
+    supportsFeature: () => true,
+    zuFeatureEnabled: id => enabledSet.has(id),
+    epTestStart: () => { testStarts++; },
+    enhanceCtxManageOpen: () => { ctxManageOpens++; },
+    pluginRequest: (a) => { requests.push(a); return 'req'; },
+    panel: { addEventListener: (ev, fn) => { if (ev === 'click') clickHandler = fn; }, querySelector: () => null, querySelectorAll: () => [] },
+    L: zh => zh, state: {}, stale: () => false,
+  };
+  vm.runInNewContext(clickSource, context);
+  const labelWrappedTestBtn = {
+    classList: { contains: n => n === 'zu-ep-test-run' },
+    closest: sel => {
+      if (sel === '[data-sec="enhance-provider"]' || sel === 'label' || sel === '.zu-ep-test-run,.zu-ep-test-cancel') return labelWrappedTestBtn;
+      if (sel.includes('label')) return labelWrappedTestBtn;
+      return null;
+    },
+  };
+  const labelWrappedCtxBtn = {
+    disabled: false,
+    closest: sel => (sel === '[data-sec="enhance-provider"]' || sel === '.zu-ec-grant-manage' || sel.includes('label')) ? labelWrappedCtxBtn : null,
+  };
+  const labelWrappedUpdateBtn = {
+    dataset: { update: 'check' },
+    closest: sel => (sel === '[data-update]' || sel === '.zu-settings-section[data-sec="update"]' || sel.includes('label')) ? labelWrappedUpdateBtn : null,
+  };
+  clickHandler({ target: labelWrappedTestBtn });
+  clickHandler({ target: labelWrappedCtxBtn });
+  clickHandler({ target: labelWrappedUpdateBtn });
+  assert.equal(testStarts, 0, 'locked enhance test button inside label is blocked');
+  assert.equal(ctxManageOpens, 0, 'locked context manage button inside label is blocked');
+  assert.equal(requests.length, 0, 'locked update action inside label is blocked');
+  enabledSet = new Set(['promptEnhance', 'pluginUpdates']);
+  clickHandler({ target: labelWrappedTestBtn });
+  clickHandler({ target: labelWrappedCtxBtn });
+  assert.equal(testStarts, 1, 'unlocked enhance test button runs');
+  assert.equal(ctxManageOpens, 1, 'unlocked context manage button runs');
+});
+
+test('systemStatus feature gate blocks non-mobile resmon/sysmon actions and account-hub hides on mobile', () => {
+  /* v545 审查修复（M7 / M10 / MINOR-5）：非移动平台但 supportsFeature("systemStatus")=false 时，
+   * 05-resmon-settings、05-resmon-zz-boot、05-resmon-tooltip 均不发主进程请求；
+   * 09-account-hub-settings 在 mobileMode 下直接返回空串。 */
+  const setBlockedSrc = sliceOverlay('function zuRcSetBlocked() {', '\nfunction zuRcSetLogConfig()', { file: 'src/overlay/05-resmon-settings.js' });
+  const ctxBlocked = { window: { __zusageMobileMode: false }, supportsFeature: id => id !== 'systemStatus' };
+  assert.equal(vm.runInNewContext(setBlockedSrc + '\nzuRcSetBlocked();', ctxBlocked), true, 'zuRcSetBlocked blocks non-mobile unsupported systemStatus');
+  ctxBlocked.supportsFeature = () => true;
+  assert.equal(vm.runInNewContext(setBlockedSrc + '\nzuRcSetBlocked();', ctxBlocked), false, 'zuRcSetBlocked allows desktop supported systemStatus');
+
+  const scanSrc = sliceOverlay('  function zuRcBootScanRequest() {', '\n  function zuRcBootScanGet()', { file: 'src/overlay/05-resmon-zz-boot.js' });
+  let scanCalls = 0;
+  const ctxScan = { zuRcMobile: () => false, supportsFeature: () => false, zuRcBootScanPending: false, zuRcBootScanSeq: 0, zuRcBootScanTimer: null,
+    pluginRequest: () => { scanCalls++; }, stale: () => false, L: zh => zh, setTimeout: () => 1, clearTimeout() {} };
+  vm.runInNewContext(scanSrc + '\nzuRcBootScanRequest();', ctxScan);
+  assert.equal(scanCalls, 0, 'zuRcBootScanRequest skips resmon-lagfix-scan when systemStatus is unsupported');
+
+  const tipClickSrc = sliceOverlay('    if (el.hasAttribute("data-zu-rc-retry")) {', '\n    if (el.hasAttribute("data-zu-rc-period")) {', { file: 'src/overlay/05-resmon-tooltip.js' });
+  let retryCalls = 0;
+  const retryEl = { hasAttribute: a => a === 'data-zu-rc-retry' };
+  vm.runInNewContext('(function(){' + tipClickSrc + '})();', { el: retryEl, supportsFeature: () => false, pluginRequest: () => { retryCalls++; } });
+  assert.equal(retryCalls, 0, 'resmon tooltip retry skips sysmon-refresh when systemStatus is unsupported');
+  vm.runInNewContext('(function(){' + tipClickSrc + '})();', { el: retryEl, supportsFeature: () => true, pluginRequest: () => { retryCalls++; } });
+  assert.equal(retryCalls, 1, 'resmon tooltip retry sends sysmon-refresh when systemStatus is supported');
+
+  const ahSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'overlay', '09-account-hub-settings.js'), 'utf8');
+  const ahMobile = vm.runInNewContext(ahSrc + '\nzuAccountHubSectionHtml(false);', { mobileMode: true, L: zh => zh, zuUiIcon: () => '' });
+  assert.equal(ahMobile, '', 'account-hub section returns empty string in mobileMode');
+  const ahDesktop = vm.runInNewContext(ahSrc + '\nzuAccountHubSectionHtml(false);', { mobileMode: false, L: zh => zh, zuUiIcon: () => '', settingRow: (a, b, c) => '<div>' + a + (c || '') + '</div>' });
+  assert.match(ahDesktop, /zu-ah/, 'account-hub section renders normally on desktop');
 });
 
 test('restart-notice flows through the real plugin-update bridge into the toggle', () => {

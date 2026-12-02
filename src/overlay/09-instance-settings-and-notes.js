@@ -103,24 +103,25 @@
 
     }
     function canStartEnhanceTest() {
-      var enhSupported = typeof supportsFeature === "function" ? supportsFeature("promptEnhance") : !(typeof mobileMode !== "undefined" && mobileMode);
-      return enhSupported && (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("promptEnhance")) && state.enhanceEnabled !== false && !state.enhancePending;
+      var supported = typeof supportsFeature === "function" ? supportsFeature("promptEnhance") : !(typeof mobileMode !== "undefined" && mobileMode);
+      return supported && (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("promptEnhance")) && state.enhanceEnabled !== false && !state.enhancePending;
     }
     function syncEnhanceControls() {
-      /* 平台硬门（supportsFeature）决定只读；无 supportsFeature 的切片沙箱回退 mobileMode。
-       * 平台恢复支持但专属键未清的待解锁态允许主开关可点（checked=false, disabled=false）。 */
-      var readOnly = typeof supportsFeature === "function" ? !supportsFeature("promptEnhance") : (typeof mobileMode !== "undefined" && mobileMode);
+      /* 平台硬门（supportsFeature）决定主开关只读；恢复支持但专属键未清的待解锁态仅允许
+       * 主开关 .zu-enhance-toggle 可点（checked=false, disabled=false），建议提示词与上下文卡保持禁用。 */
+      var supported = typeof supportsFeature === "function" ? supportsFeature("promptEnhance") : !(typeof mobileMode !== "undefined" && mobileMode);
+      var enabled = supported && (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("promptEnhance"));
       var pending = state.enhancePending;
       var toggle = panel.querySelector(".zu-enhance-toggle");
       if (toggle) {
-        toggle.checked = !readOnly && (pending ? pending.enabled : state.enhanceEnabled !== false);
-        toggle.disabled = readOnly || !!pending;
+        toggle.checked = enabled && (pending ? pending.enabled : state.enhanceEnabled !== false);
+        toggle.disabled = !supported || !!pending;
       }
       var suggestToggle = panel.querySelector(".zu-suggest-enable");
       if (suggestToggle) {
         var suggestPending = state.suggestPending;
-        suggestToggle.checked = !readOnly && (suggestPending ? suggestPending.enabled : state.suggestEnabled !== false);
-        suggestToggle.disabled = readOnly || !!suggestPending;
+        suggestToggle.checked = enabled && (suggestPending ? suggestPending.enabled : state.suggestEnabled !== false);
+        suggestToggle.disabled = !enabled || !!suggestPending;
       }
       var run = panel.querySelector(".zu-ep-test-run");
       if (run) run.disabled = !canStartEnhanceTest() || !!(typeof epTest !== "undefined" && epTest && epTest.id);
@@ -143,7 +144,9 @@
       var box = panel.querySelector(".zu-ec-toggle");
       if (!box) return;
       var c = ecView(), usable = ecUsable(), pending = state.enhanceCtxPending || null;
-      var readOnly = (typeof mobileMode !== "undefined" && mobileMode) || !!state.enhancePending;
+      var enhSupported = typeof supportsFeature === "function" ? supportsFeature("promptEnhance") : !(typeof mobileMode !== "undefined" && mobileMode);
+      var enhEnabled = enhSupported && (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("promptEnhance"));
+      var readOnly = !enhEnabled || !!state.enhancePending;
       var enabledNow = pending ? !!pending.values.enabled : !!(c && c.enabled === true);
       var mainOff = state.enhanceEnabled === false;
       box.checked = !readOnly && enabledNow;
@@ -202,7 +205,9 @@
       syncAll();
     }
     function ecChange(values) {
-      if ((typeof mobileMode !== "undefined" && mobileMode) || state.enhanceCtxPending || !ecUsable()) { syncEnhanceCtx(); return; }
+      var enhSupported = typeof supportsFeature === "function" ? supportsFeature("promptEnhance") : !(typeof mobileMode !== "undefined" && mobileMode);
+      var enhEnabled = enhSupported && (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("promptEnhance"));
+      if (!enhEnabled || state.enhanceCtxPending || !ecUsable()) { syncEnhanceCtx(); return; }
       ecSaveRequest(values);
     }
     function ecToggleChanged(box) {
@@ -272,9 +277,9 @@
       cb.disabled = !active;
       /* 重启提醒开关真值不依赖更新器可用性（主进程无条件推送 restartNotice，缺省开；change 时代乐观更新） */
       var rn = panel.querySelector(".zu-restart-notice");
-      if (rn) { rn.checked = !updatesEnabled ? false : state.restartNotice !== false; rn.disabled = false; }
-      panel.querySelector('[data-update=check]').disabled = !active || !!u.busy || !updatesEnabled;
-      panel.querySelector('[data-update=update]').disabled = !active || !!u.busy || u.phase !== "available" || !updatesEnabled;
+      if (rn) { rn.checked = state.restartNotice !== false; rn.disabled = false; }
+      panel.querySelector('[data-update=check]').disabled = !active || !!u.busy;
+      panel.querySelector('[data-update=update]').disabled = !active || !!u.busy || u.phase !== "available";
       /* v379 底栏新增「重启 ZCode」按钮：与更新区按钮同 data-update=relaunch、共用点击状态机，
        * 两处同步 armed/sent/禁用/待重启高亮文案；索引 0=更新区内，1=底栏 */
       var relaunchBtns = panel.querySelectorAll ? panel.querySelectorAll('[data-update=relaunch]') : null;
@@ -297,12 +302,12 @@
         rBtn.classList.toggle("zu-rr-armed", !!(u && u.restartRequired));
       }
       /* v172 待办红点 → v208 仅待重启：需重启且未查看时亮 ⚙ 与「插件更新」导航点；其他窗口经各自 syncUpdate 收敛 */
-      syncUpdateDots(updatesEnabled && updDotOn());
+      syncUpdateDots(updDotOn());
       /* v413：待重启红点亮起即后台预取日志（悬停零等待）。pluginRequest 参与判定是为了
        * VM 切片安全——不含 00 分片定义的切片沙箱里 typeof 为 undefined，整链跳过不抛错。
        * 预取链不参与实例存亡：异常只记诊断，绝不沿 buildPanel → spawnInstance 拖垮条挂载。 */
       try {
-        if (updatesEnabled && updDotOn() && typeof updNotePrefetch === "function" && typeof pluginRequest === "function") updNotePrefetch();
+        if (updDotOn() && typeof updNotePrefetch === "function" && typeof pluginRequest === "function") updNotePrefetch();
       } catch (eUpdNote) { try { window.__zusageDiag.updNoteErr = String((eUpdNote && eUpdNote.stack) || eUpdNote); } catch (_) { } }
       var messages = {
         idle: L("尚未检测", "Not checked yet"),
@@ -352,7 +357,7 @@
       text += "\n" + L("生效方式：状态条脚本、统计查询与主进程模块更新后自动热重载，无需刷新页面；客户端注入壳、加载路径或引擎补丁等变更需完全退出并重新打开 ZCode。", "How updates apply: status bar scripts, statistics queries and main-process modules hot-reload automatically with no page refresh; changes to the client injection shell, load paths or engine patches require quitting and reopening ZCode completely.");
       panel.querySelector(".zu-update-status").textContent = text;
       syncProgress(active ? u : null);
-      }   // end of updatesSupported block
+      }   // end of updatesEnabled block
       /* ↓ 与「插件更新」无关的回填一律在门控块之外（v545 审查修复：此前误包进 updatesEnabled 分支） */
       /* 套餐额度消耗明细：六个偏好随主进程真值回填（旧主进程缺能力标记时全部禁用并提示重启） */
       syncQuotaDetailPrefs(panel);
@@ -2623,16 +2628,16 @@
       panel.querySelectorAll(".zu-drag-over").forEach(function (el) { el.classList.remove("zu-drag-over"); });
     });
     panel.addEventListener("click", function (e) {
-      if (typeof supportsFeature === "function" && !supportsFeature("pluginUpdates") && e.target.closest &&
+      /* 原生复选框的勾选切换由浏览器完成且不走 click 委托；未启用（含恢复支持待解锁态）时整区拦截
+       * click 委托动作，不放宽到 label，避免分区内其他包裹在 label 里的按钮绕过门控。 */
+      if (((typeof supportsFeature === "function" && !supportsFeature("pluginUpdates")) ||
+           (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("pluginUpdates"))) && e.target.closest &&
           (e.target.closest("[data-update]") || e.target.closest('.zu-settings-section[data-sec="update"]'))) return;
-      if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("pluginUpdates") && e.target.closest &&
-          (e.target.closest("[data-update]") || (e.target.closest('.zu-settings-section[data-sec="update"]') && !e.target.closest(".zu-auto-update,.zu-restart-notice,label")))) return;
       if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("planQuota") && e.target.closest &&
           e.target.closest(".zu-src-preset,.zu-src-refresh,.zu-src-signin,.zu-src-keyurl,.zu-qd-grant")) return;
-      if (typeof supportsFeature === "function" && !supportsFeature("promptEnhance") && e.target.closest &&
+      if (((typeof supportsFeature === "function" && !supportsFeature("promptEnhance")) ||
+           (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance"))) && e.target.closest &&
           e.target.closest('[data-sec="enhance-provider"]')) return;
-      if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance") && e.target.closest &&
-          e.target.closest('[data-sec="enhance-provider"]') && !e.target.closest(".zu-enhance-toggle,label")) return;
       if (typeof zuAccountHubClick === "function" && e.target && e.target.closest && e.target.closest(".zu-ah") && zuAccountHubClick(e)) return;   // 账号管家分区（09-account-hub-settings 分片）
       if (typeof zuRcSettingsClick === "function" && e.target && e.target.closest && e.target.closest(".zu-rc") && zuRcSettingsClick(e.target)) return;   // v500：资源中心设置分区
       var testButton = e.target.closest && e.target.closest(".zu-ep-test-run,.zu-ep-test-cancel");
@@ -3067,7 +3072,9 @@
     gear.addEventListener("keydown", function (e) { if (e.key === "Escape" && typeof hideUpdNoteTip === "function") hideUpdNoteTip(); });
     panel.addEventListener("input", function (e) {
       var field = e.target;
-      if (typeof supportsFeature === "function" && !supportsFeature("promptEnhance") && field.closest && field.closest('[data-sec="enhance-provider"]')) return;
+      if (((typeof supportsFeature === "function" && !supportsFeature("promptEnhance")) ||
+           (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance"))) &&
+          field.closest && field.closest('[data-sec="enhance-provider"]')) return;
       if (field.classList && field.classList.contains("zu-src-field")) field.__zuEditVersion = (field.__zuEditVersion || 0) + 1;
       if (field.classList && field.classList.contains("zu-ep-test-draft")) {
         epTest.draft = field.value;
@@ -3259,8 +3266,9 @@
       if (t2.classList.contains("zu-auto-update")) {
         if (typeof supportsFeature === "function" && !supportsFeature("pluginUpdates")) return;
         if (t2.checked && typeof zuFeatureClearHidden === "function") zuFeatureClearHidden("pluginUpdates");
+        /* 解锁当下 state.pluginUpdate 仍是隐藏态剥离后的残帧（无 supported），不立即调 syncUpdate()
+         * 避免把刚勾上的开关弹回 unchecked+disabled；等主进程写 config.json 后广播完整帧自动刷新。 */
         pluginRequest("auto", t2.checked);
-        syncUpdate();
         return;
       }
       if (t2.classList.contains("zu-qd-pref")) {
@@ -3330,6 +3338,7 @@
       }
       if (t2.classList.contains("zu-restart-notice")) {
         if (typeof supportsFeature === "function" && !supportsFeature("pluginUpdates")) return;
+        var wasUpdLocked = typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("pluginUpdates");
         if (t2.checked && typeof zuFeatureClearHidden === "function") zuFeatureClearHidden("pluginUpdates");
         /* 乐观更新勾选态，真值以主进程写 config.json 后回推的 restartNotice 为准 */
         var requestedNotice = t2.checked, previousNotice = state.restartNotice;
@@ -3337,7 +3346,14 @@
         showSettingsFeedback(false, true);
         pluginRequest("restart-notice", requestedNotice, function (result) {
           if (inactive()) return;
-          if (result.ok) { showSettingsFeedback(false, false); return; }
+          if (result.ok) {
+            showSettingsFeedback(false, false);
+            if (wasUpdLocked) {
+              if (state.pluginUpdate && state.pluginUpdate.supported) syncUpdate();
+              else if (typeof syncUpdateDots === "function" && typeof updDotOn === "function") syncUpdateDots(updDotOn());
+            }
+            return;
+          }
           state.restartNotice = previousNotice;
           syncPanel();
           showSettingsFeedback(true);
@@ -3411,7 +3427,9 @@
         return;
       }
       if (t2.classList.contains("zu-suggest-enable")) {
-        if ((typeof mobileMode !== "undefined" && mobileMode) || state.suggestPending) { syncEnhanceControls(); return; }
+        var suggestSupported = typeof supportsFeature === "function" ? supportsFeature("promptEnhance") : !(typeof mobileMode !== "undefined" && mobileMode);
+        var suggestEnabledGate = suggestSupported && (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("promptEnhance"));
+        if (!suggestEnabledGate || state.suggestPending) { syncEnhanceControls(); return; }
         var suggestSave = state.suggestPending = { enabled: !!t2.checked, timer: 0, id: "" };
         function syncSuggestPanels() {
           if (!inactive()) syncEnhanceControls();

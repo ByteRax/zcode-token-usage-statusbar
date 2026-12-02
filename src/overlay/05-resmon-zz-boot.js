@@ -30,7 +30,7 @@
     return "";
   }
   function zuRcWantsSamples() {
-    if (zuRcMobile() || !zuRcMasterOn()) return false;
+    if (zuRcMobile() || (typeof supportsFeature === "function" && !supportsFeature("systemStatus")) || !zuRcMasterOn()) return false;
     if (typeof zuRcTopWants === "function" && zuRcTopWants().want) return true;
     return !!(typeof zuRcTipWants === "function" && zuRcTipWants().want);
   }
@@ -79,7 +79,7 @@
    * （定时器结算即清 + unref）；整包失败/超时/旧主进程不认识该动作 → 本拍不计静态证据，下一拍重试，
    * 不虚报冲突；单项读取失败（null）由下方按「存在（未知）」计（fail-closed）。 */
   function zuRcBootScanRequest() {
-    if (zuRcMobile() || typeof pluginRequest !== "function" || zuRcBootScanPending) return;
+    if (zuRcMobile() || (typeof supportsFeature === "function" && !supportsFeature("systemStatus")) || typeof pluginRequest !== "function" || zuRcBootScanPending) return;
     zuRcBootScanPending = true;
     var seq = ++zuRcBootScanSeq;   // MINOR 3：回调携带请求序号，仅接受最新一拍
     var done = false;

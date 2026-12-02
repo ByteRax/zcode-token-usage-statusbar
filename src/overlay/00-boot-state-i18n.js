@@ -1248,6 +1248,7 @@
     if (stripEnhance) {
       delete clean.enhanceEnabled;
       delete clean.enhanceProvider;
+      delete clean.enhanceContext;
       delete clean.suggestEnabled;
     }
     if (stripAc) delete clean.enginePatch;
@@ -1269,9 +1270,20 @@
       delete clean.restartRequired;
       delete clean.relaunchSupported;
       delete clean.markerVersion;
+      delete clean.markerAt;
       delete clean.currentVersion;
       delete clean.latestVersion;
       delete clean.pendingRelease;
+      delete clean.channel;
+      delete clean.channelHost;
+      delete clean.mirror;
+      delete clean.releaseUrl;
+      delete clean.checkedAt;
+      delete clean.skipped;
+      delete clean.progress;
+      delete clean.releaseNotes;
+      delete clean.notes;
+      delete clean.note;
       delete clean.lastError;
       delete clean.error;
     }
@@ -1608,13 +1620,13 @@
     if (typeof action === "string" && /^quota(?:-|$)/.test(action) && !zuFeatureEnabled("planQuota")) return "";
     if (["auto", "restart-notice", "check", "update", "relaunch", "release-notes", "release-notes-list"].indexOf(action) >= 0 &&
         !zuFeatureEnabled("pluginUpdates")) return "";
-    if (typeof action === "string" && /^(?:enhance|prompt-enhance|enhance-history|enhance-provider|model-pull-)/.test(action) &&
+    if (typeof action === "string" && /^(?:suggest$|enhance|prompt-enhance|enhance-history|enhance-provider|model-pull-)/.test(action) &&
         !zuFeatureEnabled("promptEnhance")) return "";
     if (action === "open-ext-view" && !zuFeatureEnabled("nativeContext")) return "";
     if ((action === "autocompact-patch" || action === "autocompact-config") && !zuFeatureEnabled("autoCompactThreshold")) return "";
     if (action === "rate-line" && !zuFeatureEnabled("turnStatsLine")) return "";
     if (action === "mobile-relay" && !zuFeatureEnabled("manageRelayPush")) return "";
-    if (typeof action === "string" && /^resmon-/.test(action) && typeof supportsFeature === "function" && !supportsFeature("systemStatus")) return "";
+    if (typeof action === "string" && (action === "sysmon-refresh" || /^resmon-/.test(action)) && typeof supportsFeature === "function" && !supportsFeature("systemStatus")) return "";
     var o = { action: action };
     if (extra !== undefined) {
       if (extra && typeof extra === "object") Object.assign(o, extra);
