@@ -692,12 +692,14 @@ test("legacy fallback records hard restart for all cold files and opt-out files"
     const f = fixture(t); f.set({ changed: [name] });
     await f.updater.tick(); assert.equal(f.updater.status().restartRequired, true, name);
   }
-  for (const name of ["usage_mcp.py", "turn-stats.js", "mobile-relay.cjs"]) {
+  for (const name of ["usage_mcp.py", "turn-stats.js", "mobile-relay.cjs", "fastfetch-manager.cjs"]) {
     const f = fixture(t); f.set({ changed: [name] });
     await f.updater.tick(); assert.equal(f.updater.status().restartRequired, false, name);
   }
-  const hotOff = fixture(t, { hot_reload: false }); hotOff.set({ changed: ["mobile-relay.cjs"] });
-  await hotOff.updater.tick(); assert.equal(hotOff.updater.status().restartRequired, true);
+  for (const name of ["mobile-relay.cjs", "fastfetch-manager.cjs"]) {
+    const hotOff = fixture(t, { hot_reload: false }); hotOff.set({ changed: [name] });
+    await hotOff.updater.tick(); assert.equal(hotOff.updater.status().restartRequired, true, name);
+  }
 });
 test("marker write failure leaves pending intent for retry and never clears reminder", async (t) => {
   const f = fixture(t); const marker = path.join(f.runtime, ".plugin-restart-required");

@@ -1,0 +1,182 @@
+name: Fastfetch Native & Consistency
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  consistency:
+    name: Consistency & Quick Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      run_native: ${{ steps.filter.outputs.run_native }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Check whether Fastfetch paths changed
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import fnmatch, os, subprocess, sys
+
+          PATTERNS = (
+              "fastfetch-manager.cjs",
+              "scripts/fastfetch_native_check.cjs",
+              "src/sysmon/*",
+              "src/sysmon/**",
+              "tests/fastfetch-*",
+              "tests/sysmon-*",
+              ".github/workflows/fastfetch-native.yml",
+          )
+
+          def write_out(val):
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                  fh.write(f"run_native={val}\n")
+
+          ev = os.environ.get("EVENT_NAME", "")
+          if ev == "workflow_dispatch":
+              write_out("true")
+              sys.exit(0)
+
+          if ev == "pull_request":
+              base = os.environ.get("PR_BASE_SHA", "")
+              head = os.environ.get("PR_HEAD_SHA", "") or "HEAD"
+          else:
+              base = os.environ.get("PUSH_BEFORE", "")
+              head = os.environ.get("GITHUB_SHA", "") or "HEAD"
+
+          if not base or set(base) == {"0"}:
+              write_out("true")
+              sys.exit(0)
+
+          proc = subprocess.run(
+              ["git", "diff", "--name-only", f"{base}..{head}"],
+              capture_output=True, text=True, check=False,
+          )
+          if proc.returncode != 0:
+              write_out("true")
+              sys.exit(0)
+
+          changed = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+          matched = [
+              p for p in changed
+              if any(fnmatch.fnmatch(p, pat) for pat in PATTERNS) or p.startswith("src/sysmon/")
+          ]
+          write_out("true" if matched else "false")
+          print("Matched Fastfetch paths:", matched)
+          PY
+
+      - name: Run quick syntax and consistency checks
+        run: python3 -B scripts/check_all.py --quick
+
+  native:
+    name: Native (${{ matrix.name }})
+    needs: consistency
+    if: needs.consistency.outputs.run_native == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            is_win: true
+            extra_args: ""
+          - name: windows-arm64
+            os: windows-11-arm
+            is_win: true
+            extra_args: ""
+          - name: macos-intel
+            os: macos-15-intel
+            is_win: false
+            extra_args: ""
+          # 注意：GitHub 托管的 macOS arm64 runner（macos-15）当前可能因平台容量受限排队后被取消
+          # （The job was not acquired by Runner of type hosted even after multiple attempts），
+          # 该情形属 NOT_RUN（此处刻意不加 continue-on-error），请使用 `gh run rerun --failed` 重跑。
+          - name: macos-arm64
+            os: macos-15
+            is_win: false
+            extra_args: ""
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      # 端到端用例在本平台用官方资产夹具走真实管理器 → 真实 sysmon → inject-main 切片 → 真实二进制；
+      # Linux 温度恒走 hwmon，该文件在 Linux 自行跳过；四个原生格的目标在清单里都已启用。
+      - name: Run Fastfetch & sysmon unit + end-to-end tests
+        shell: bash
+        run: node --test tests/fastfetch-manager.test.cjs tests/sysmon-fastfetch.test.cjs tests/inject-fastfetch.test.cjs tests/fastfetch-e2e.test.cjs
+
+      - name: Install and verify official Fastfetch asset (no cache)
+        shell: bash
+        env:
+          MATRIX_NAME: ${{ matrix.name }}
+          EXTRA_ARGS: ${{ matrix.extra_args }}
+        run: |
+          set -euo pipefail
+          RT_DIR="$RUNNER_TEMP/ffrt"
+          rm -rf "$RT_DIR"
+          mkdir -p "$RT_DIR"
+          if [ -n "$EXTRA_ARGS" ]; then
+            SUMMARY=$(node scripts/fastfetch_native_check.cjs --runtime-root "$RT_DIR" $EXTRA_ARGS)
+          else
+            SUMMARY=$(node scripts/fastfetch_native_check.cjs --runtime-root "$RT_DIR")
+          fi
+          echo "$SUMMARY"
+          {
+            echo "### Fastfetch Native Check (${MATRIX_NAME})"
+            echo '```json'
+            echo "$SUMMARY"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify Windows Authenticode signature
+        if: matrix.is_win
+        shell: pwsh
+        env:
+          MATRIX_NAME: ${{ matrix.name }}
+        run: |
+          $versionsDir = Join-Path $env:RUNNER_TEMP "ffrt/tools/fastfetch/versions"
+          $exe = Get-ChildItem -Path $versionsDir -Filter "fastfetch.exe" -Recurse -File | Select-Object -First 1
+          if (-not $exe) {
+            Write-Error "fastfetch.exe not found under $versionsDir"
+            exit 1
+          }
+          $sig = Get-AuthenticodeSignature -FilePath $exe.FullName
+          $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "none" }
+          @(
+            "#### Authenticode Signature ($env:MATRIX_NAME)",
+            "- Status: ``$($sig.Status)``",
+            "- Signer: ``$subject``"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Write-Host "Authenticode Status: $($sig.Status) | Signer: $subject"
+          if ($sig.Status -ne "Valid") {
+            Write-Error "Expected Valid Authenticode signature, got $($sig.Status)"
+            exit 1
+          }

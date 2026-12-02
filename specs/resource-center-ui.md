@@ -37,7 +37,7 @@ UI 分域规格。总规格见 [resource-performance-center.md](resource-perform
 - **六 Tab**：`tab ∈ overview / system / electron / plugin / performance / diagnostics`（冻结接口 §B.7）；对应范围未启用则隐藏该详情 Tab，当前 Tab 失效回总览；`role=tablist/tab + aria-selected`。
 - **区块清单**：
   - 总览＝10 行资源 × 启用范围列表（网络/磁盘 I/O 带子行；插件 CPU/内存「—/共享进程」子行；温度/电池非系统列「不适用」）＋性能区（帧 P95/长任务/保护模式 3 卡＋插件任务 P95＋包含关系注记）＋趋势。
-  - 系统＝CPU/内存/项目卷 3 卡＋load/可用/Wired/Swap＋卷表（APFS 共享容器去重、角色标注）＋网络与 I/O＋设备与系统（GPU/温度/电池/进程/开机时长）＋趋势。
+  - 系统＝CPU/内存/项目卷 3 卡＋load/可用/Wired/Swap＋卷表（APFS 共享容器去重、角色标注）＋网络与 I/O＋设备与系统（GPU/温度/电池/进程/开机时长；温度按 `values.primaryKind` 动态显示「CPU 温度 / GPU 温度 / 温度」，未装 Fastfetch 时显示仅跳转设置的轻量引导，完整 UI 契约见 [fastfetch-sensor-enhancement.md](fastfetch-sensor-enhancement.md) §11）＋趋势。
   - Electron＝归一化 CPU/工作集（注可能重复共享）/应用存储 3 卡＋网络（部分）/进程 I/O/事件循环 P95/Heap·DOM/运行时长·进程数＋进程明细表（类型/PID/CPU/工作集，可排序，行数=真实进程数）＋窗口性能＋guest 边界注记＋趋势。
   - 插件＝共享进程 pill＋可归属 CPU/内存/存储 3 卡＋共享进程说明＋存储明细（库/WAL/SHM、缓存/日志、请求层网络、服务进程）＋任务耗时表（任务/次数/均值/P95/最大）＋「墙钟非 CPU」注记。
   - 性能＝观测关闭时整页 warn 替代＋帧 P95/长任务/投影提交 3 卡＋30s 帧柱状图＋P50/最长帧/滚动 P95/输入代理/DOM/补页 6 卡＋保护状态区＋帧冻结说明＋聚合趋势。

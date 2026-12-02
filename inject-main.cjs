@@ -68,7 +68,7 @@ try {
 }
 catch (e) { LOG("cdp remote-debugging-port switch failed:", e.message); }
 const loadedHashes = { _loadedAt: Date.now() - process.uptime() * 1000 };
-for (const name of ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "overlay.js", "zusage.py"]) {
+for (const name of ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py"]) {
   try { loadedHashes[name] = createHash("sha256").update(fs.readFileSync(path.join(HERE, name))).digest("hex"); }
   catch (e) { LOG("startup fingerprint unavailable:", name, e.message); }
 }
@@ -1384,7 +1384,8 @@ function pushPluginState(wc, state) {
     relaunchSupported: true,
     /* 套餐额度消耗明细：能力标记 + 偏好真值随插件状态下发；缺标记 = 旧主进程没有 quota-detail-* 分支 */
     quotaDetail: (typeof quotaDetailPrefs === "function" ? Object.assign({ v: 1, supported: true }, quotaDetailPrefs(), typeof quotaDetailLocateCaps === "function" ? quotaDetailLocateCaps() : { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null }) : undefined),
-    usageDetail: true };   // 统计详情中心能力标记（specs/usage-detail-center.md §1.2）：与 quotaDetail 同位，缺标记=旧主进程必然没有 usage-detail- 分支；v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main）
+    usageDetail: true,   // 统计详情中心能力标记（specs/usage-detail-center.md §1.2）：与 quotaDetail 同位，缺标记=旧主进程必然没有 usage-detail- 分支；v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main）
+    fastfetch: 1 };   // Fastfetch 硬件传感器组件接口能力标记（specs/fastfetch-sensor-enhancement.md §9）
   wc.executeJavaScript(`window.__zusagePluginUpdate && window.__zusagePluginUpdate(${JSON.stringify(payload)})`, true).catch(() => { });
 }
 /* 最近一次成功快照的原样补推（含额度合并；quota 开关语义与 handlePayload / injectOverlay 的暖推同款）。
@@ -1893,6 +1894,23 @@ function createSysmonClientInstance() {
        * 镜像 resolveHostDbDir——inject-db-dir 与 token_rate 覆盖用例锁定），采样器不另抄一份。只走镜像会绕过用户配置的
        * db_path：那一行 stat 的是默认库，报出的大小是错的（2026-11-30 最终审查） */
       hostDbFile: () => dbFile(),
+      /* Fastfetch 硬件传感器增强（specs/fastfetch-sensor-enhancement.md §10）：经动态 getter 注入受控 facade，
+       * 绝不在 sysmon-client.cjs 内静态 require("./fastfetch-manager.cjs")，热换后自动切向新实例。 */
+      fastfetch: {
+        getRuntime: () => (typeof fastfetchManager === "object" && fastfetchManager && typeof fastfetchManager.getRuntime === "function"
+          ? fastfetchManager.getRuntime() : null),
+        probe: (opts) => (typeof fastfetchManager === "object" && fastfetchManager && typeof fastfetchManager.probe === "function"
+          ? fastfetchManager.probe(opts)
+          : Promise.resolve({ ok: false, errorCode: "no-runtime", durationMs: 0 })),
+        noteSensor: (parsed) => {
+          if (typeof fastfetchManager === "object" && fastfetchManager && typeof fastfetchManager.noteSensor === "function") {
+            try { fastfetchManager.noteSensor(parsed); } catch (e) { }
+          }
+        },
+        /* 可选成员：无运行时且管理器已标完整性失败时，采集器纯内存区分 integrity-failed 与未安装（零 probe） */
+        status: () => (typeof fastfetchManager === "object" && fastfetchManager && typeof fastfetchManager.status === "function"
+          ? fastfetchManager.status() : null),
+      },
       onFrame: (frame) => {
         if (!sysmonClient) return;   // dispose 在途竞窗：旧实例回调不再外发
         let v2Stripped;   // 帧只 build 一次：首个 proto!==2 窗口才构造剥 v2 的浅拷贝（V1 信封不变）
@@ -2360,6 +2378,319 @@ function resmonProbeCancel(srcKey) {
   cur.finish({ ok: false, error: "cancelled" });   // 立即结算，不等子进程退出回调
   return { ok: true, cancelled: true };
 }
+/* ---------- Fastfetch 硬件传感器增强 IPC / 推送 / 原生对话适配（specs/fastfetch-sensor-enhancement.md §9）----------
+ * 全部 resmon-fastfetch-* 动作复用 handleResmonRequest 首行信任门；入参严格白名单（零额外键、禁原型键、
+ * operationId/candidateId 128 位十六进制）；交互动作在调用 manager 前不做任何 await，保持 manager 内同步闸门；
+ * 日志统一脱敏路径与 URL query，IPC 回复仅含枚举 errorCode，绝不回传 e.message/路径/URL/stderr。 */
+const FASTFETCH_ACTIONS = {
+  "resmon-fastfetch-status": [],
+  "resmon-fastfetch-detect": [],
+  "resmon-fastfetch-install": [],
+  "resmon-fastfetch-update": [],
+  "resmon-fastfetch-reinstall": [],
+  "resmon-fastfetch-cancel": ["operationId"],
+  "resmon-fastfetch-import": [],
+  "resmon-fastfetch-use-external": ["candidateId"],
+  "resmon-fastfetch-test": [],
+  "resmon-fastfetch-uninstall": [],
+};
+const FASTFETCH_HEX_ID_RE = /^[0-9a-f]{32}$/;
+const FASTFETCH_FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const FASTFETCH_ERROR_CODES = new Set([
+  "network-timeout", "network-failed", "checksum-mismatch", "archive-invalid",
+  "unsupported-platform", "architecture-mismatch", "version-mismatch",
+  "execution-failed", "permission-limited", "cancelled", "user-declined",
+  "too-late", "stale-operation", "busy", "disk-space", "read-only-path",
+  "integrity-failed", "manifest-unapproved", "not-installed", "dependency-unavailable",
+]);
+let fastfetchOwnerWc = null;
+
+function fastfetchScrubText(v) {
+  let s = String(v == null ? "" : (v instanceof Error ? v.message : v));
+  s = s.replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>()]+?)[?#][^\s"'<>()]*/g, "$1");
+  if (typeof resmonScrubPaths === "function") s = resmonScrubPaths(s);
+  return s.replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 300);
+}
+function fastfetchLog(...args) {
+  LOG("[fastfetch]", ...args.map((a) => fastfetchScrubText(a)));
+}
+function fastfetchPlatformLabel() {
+  const plat = typeof process !== "undefined" && process && process.platform ? process.platform : "unknown";
+  const arch = typeof process !== "undefined" && process && process.arch ? process.arch : "unknown";
+  const osName = plat === "darwin" ? "macOS" : plat === "win32" ? "Windows" : plat;
+  return osName + " " + arch;
+}
+function pushFastfetchTo(wc, snapshot) {
+  if (!wc || !isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc) || !snapshot || typeof snapshot !== "object") return;
+  const js = `window.__zusageFastfetch && window.__zusageFastfetch(${JSON.stringify(snapshot).replace(/[\u2028\u2029]/g, (c) => c === "\u2028" ? "\\u2028" : "\\u2029")})`;
+  wc.executeJavaScript(js, true).catch(() => { });
+}
+function broadcastFastfetch(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") return;
+  try {
+    for (const wc of webContents.getAllWebContents()) pushFastfetchTo(wc, snapshot);
+  } catch (e) { fastfetchLog("broadcast failed:", e); }
+}
+function fastfetchOwnerWindow(wc) {
+  if (!wc || (typeof wc.isDestroyed === "function" && wc.isDestroyed())) return null;
+  if (typeof BrowserWindow === "undefined" || !BrowserWindow || typeof BrowserWindow.fromWebContents !== "function") return null;
+  try {
+    const owner = BrowserWindow.fromWebContents(wc);
+    if (!owner || (typeof owner.isDestroyed === "function" && owner.isDestroyed())) return null;
+    return owner;
+  } catch (e) { return null; }
+}
+async function fastfetchConfirm(kind, info) {
+  const targetWc = fastfetchOwnerWc;
+  if (typeof dialog === "undefined" || !dialog || typeof dialog.showMessageBox !== "function") return false;
+  const owner = fastfetchOwnerWindow(targetWc);
+  if (!owner) return false;
+  const plat = fastfetchPlatformLabel();
+  const ver = info && typeof info.version === "string" ? info.version.slice(0, 32) : "";
+  const bytes = info && typeof info.bytes === "number" && Number.isFinite(info.bytes) && info.bytes > 0
+    ? (info.bytes / (1024 * 1024)).toFixed(2) + " MB" : "";
+  const label = info && typeof info.label === "string" ? info.label.slice(0, 48) : "";
+  const source = info && typeof info.source === "string" ? info.source : "";
+  /* 外部版真实路径：只在本地模态框里给物理用户看（管理器传 realpath），剥控制字符、截 260 字；绝不经 IPC 回传页面 */
+  const realPath = info && typeof info.realpath === "string" ? info.realpath.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 260) : "";
+  let opts = null;
+  if (kind === "install") {
+    opts = {
+      type: "question",
+      buttons: ["取消", "安装"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      message: "确认将 Fastfetch 硬件传感器组件安装到本机（" + plat + "）？",
+      detail: "将从官方 GitHub Release 下载固定版本" + (ver ? "（" + ver + (bytes ? "，约 " + bytes : "") + "）" : "") +
+        "并校验 SHA256，仅安装到插件私有目录；不安装驱动、不提权、不修改系统 PATH。当前所有窗口与远端分栏共用同一本机主进程，该操作仅作用于本机。",
+    };
+  } else if (kind === "update" || kind === "reinstall") {
+    /* 安全审查 R2-B1：更新/重装同样下载并执行文件，不得绕过原生确认；管理器侧另校验必须已安装 */
+    opts = {
+      type: "question",
+      buttons: ["取消", kind === "update" ? "更新" : "重新安装"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      message: kind === "update"
+        ? "确认更新本机（" + plat + "）的 Fastfetch 硬件传感器组件？"
+        : "确认重新安装本机（" + plat + "）的 Fastfetch 硬件传感器组件？",
+      detail: "将从官方 GitHub Release 下载固定版本" + (ver ? "（" + ver + (bytes ? "，约 " + bytes : "") + "）" : "") +
+        "并校验 SHA256，替换插件私有目录中的托管文件；不安装驱动、不提权、不修改系统 PATH。当前所有窗口与远端分栏共用同一本机主进程，该操作仅作用于本机。",
+    };
+  } else if (kind === "use-external") {
+    opts = {
+      type: "warning",
+      buttons: ["取消", "授权使用"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      message: "确认授权使用本机（" + plat + "）已安装的外部 Fastfetch？",
+      detail: "授权后仅用于本机温度读取，并核验固定版本与文件完整性" + (label ? "（来源：" + label + "）" : "") +
+        (realPath ? "。\n文件：" + realPath : "") +
+        "；插件不会更新或删除外部程序。当前所有窗口与远端分栏共用同一本机主进程，该操作仅作用于本机。",
+    };
+  } else if (kind === "uninstall") {
+    opts = {
+      type: "warning",
+      buttons: ["取消", "卸载"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      message: "确认卸载本机（" + plat + "）上的 Fastfetch 硬件传感器组件？",
+      detail: source === "external"
+        ? "仅取消插件对外部 Fastfetch 的授权记录，不会删除外部系统程序。"
+        : "仅删除插件私有目录中的托管文件，不触碰外部系统程序。",
+    };
+  } else {
+    return false;
+  }
+  try {
+    const result = await dialog.showMessageBox(owner, opts);
+    return !!(result && result.response === 1);
+  } catch (e) {
+    fastfetchLog("confirm failed:", e);
+    return false;
+  }
+}
+async function fastfetchPickFile() {
+  const targetWc = fastfetchOwnerWc;
+  if (typeof dialog === "undefined" || !dialog || typeof dialog.showOpenDialog !== "function") return null;
+  const owner = fastfetchOwnerWindow(targetWc);
+  if (!owner) return null;
+  try {
+    const result = await dialog.showOpenDialog(owner, {
+      title: "选择官方 Fastfetch ZIP 压缩包（安装到本机：" + fastfetchPlatformLabel() + "）",
+      properties: ["openFile"],
+      filters: [{ name: "ZIP Archives", extensions: ["zip"] }],
+    });
+    if (!result || result.canceled || !Array.isArray(result.filePaths) || typeof result.filePaths[0] !== "string" || !result.filePaths[0]) {
+      return null;
+    }
+    return result.filePaths[0];
+  } catch (e) {
+    fastfetchLog("pickFile failed:", e);
+    return null;
+  }
+}
+function fastfetchValidRequestId(req) {
+  return !!(req && typeof req === "object" && !Array.isArray(req)
+    && Object.prototype.hasOwnProperty.call(req, "requestId")
+    && typeof req.requestId === "string"
+    && req.requestId.length > 0 && req.requestId.length <= 120);
+}
+function fastfetchReqError(action, req) {
+  if (!req || typeof req !== "object" || Array.isArray(req)) return "bad request";
+  const proto = Object.getPrototypeOf(req);
+  if (proto !== null && Object.getPrototypeOf(proto) !== null) return "bad request";
+  const allowedExtra = Object.prototype.hasOwnProperty.call(FASTFETCH_ACTIONS, action) ? FASTFETCH_ACTIONS[action] : null;
+  if (!allowedExtra) return "unknown resmon action";
+  const allowed = new Set(["action", "requestId"].concat(allowedExtra));
+  const ownKeys = Object.getOwnPropertyNames(req);
+  for (let i = 0; i < ownKeys.length; i++) {
+    const k = ownKeys[i];
+    if (FASTFETCH_FORBIDDEN_KEYS.has(k) || !allowed.has(k)) return "bad request";
+  }
+  if (typeof Object.getOwnPropertySymbols === "function" && Object.getOwnPropertySymbols(req).length > 0) {
+    return "bad request";
+  }
+  for (let i = 0; i < allowedExtra.length; i++) {
+    const field = allowedExtra[i];
+    if (!Object.prototype.hasOwnProperty.call(req, field)) return "bad request";
+    const val = req[field];
+    if (typeof val !== "string" || val.length > 64 || !FASTFETCH_HEX_ID_RE.test(val)) return "bad request";
+  }
+  return null;
+}
+function fastfetchErrorCode(r, fallback) {
+  const code = r && typeof r === "object" && typeof r.errorCode === "string" ? r.errorCode : "";
+  return FASTFETCH_ERROR_CODES.has(code) ? code : (fallback || "execution-failed");
+}
+function fastfetchCleanSample(s) {
+  if (!s || typeof s !== "object") return null;
+  const gpus = Array.isArray(s.gpus) ? s.gpus.slice(0, 16).map((g) => ({
+    name: typeof (g && g.name) === "string" ? g.name.replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 40) : "",
+    c: typeof (g && g.c) === "number" && Number.isFinite(g.c) ? g.c : null,
+  })) : [];
+  return {
+    ok: !!s.ok,
+    cpu: typeof s.cpu === "number" && Number.isFinite(s.cpu) ? s.cpu : null,
+    gpus,
+    reason: typeof s.reason === "string" ? s.reason.slice(0, 32) : null,
+    sensorState: typeof s.sensorState === "string" ? s.sensorState.slice(0, 32) : "unknown",
+  };
+}
+function runFastfetchInteractive(wc, mgr, invoke) {
+  /* 同步占用 owner 窗口槽：在调用 mgr 方法前绝不 await，确保同拍并发请求立即命中 manager 同步闸门 */
+  const busyNow = typeof mgr.isBusy === "function" ? !!mgr.isBusy() : false;
+  const claimed = !busyNow && fastfetchOwnerWc === null;
+  if (claimed) fastfetchOwnerWc = wc;
+  let promise;
+  try {
+    promise = Promise.resolve(invoke());
+  } catch (e) {
+    if (claimed && fastfetchOwnerWc === wc) fastfetchOwnerWc = null;
+    return Promise.reject(e);
+  }
+  return promise.finally(() => {
+    if (claimed && fastfetchOwnerWc === wc) fastfetchOwnerWc = null;
+  });
+}
+async function handleFastfetchRequest(req, wc) {
+  if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return;
+  if (!fastfetchValidRequestId(req)) return;   // 无合法 requestId：静默丢弃、不回执
+  const reply = (result) => deliverPluginRequest(wc, req.requestId, result);
+  const a = req.action;
+  const bad = fastfetchReqError(a, req);
+  if (bad) { reply({ ok: false, error: bad }); return; }
+  const mgr = typeof fastfetchManager !== "undefined" && fastfetchManager ? fastfetchManager : null;
+  if (!mgr) {
+    if (a === "resmon-fastfetch-cancel") { reply({ ok: false, errorCode: "stale-operation", cancelled: false }); return; }
+    reply({ ok: false, errorCode: "dependency-unavailable" });
+    return;
+  }
+  const ahArmed = typeof ahPendingSwitch !== "undefined" && !!(ahPendingSwitch && ahPendingSwitch.armed);
+  if (a === "resmon-fastfetch-status") {
+    try { reply({ ok: true, status: mgr.status() }); }
+    catch (e) { fastfetchLog("status failed:", e); reply({ ok: false, errorCode: "execution-failed" }); }
+    return;
+  }
+  if (a === "resmon-fastfetch-detect") {
+    try {
+      const r = await mgr.detect();
+      if (r && r.ok) reply({ ok: true, status: r.status || mgr.status() });
+      else reply({ ok: false, errorCode: fastfetchErrorCode(r) });
+    } catch (e) { fastfetchLog("detect failed:", e); reply({ ok: false, errorCode: "execution-failed" }); }
+    return;
+  }
+  if (a === "resmon-fastfetch-install" || a === "resmon-fastfetch-update" || a === "resmon-fastfetch-reinstall") {
+    if (ahArmed) { reply({ ok: false, errorCode: "busy" }); return; }
+    const kind = a === "resmon-fastfetch-update" ? "update" : a === "resmon-fastfetch-reinstall" ? "reinstall" : "install";
+    try {
+      const r = await runFastfetchInteractive(wc, mgr, () => mgr.install(kind));
+      if (r && r.ok && typeof r.operationId === "string") reply({ ok: true, operationId: r.operationId });
+      else reply({ ok: false, errorCode: fastfetchErrorCode(r) });
+    } catch (e) { fastfetchLog("install failed:", e); reply({ ok: false, errorCode: "execution-failed" }); }
+    return;
+  }
+  if (a === "resmon-fastfetch-import") {
+    if (ahArmed) { reply({ ok: false, errorCode: "busy" }); return; }
+    try {
+      const r = await runFastfetchInteractive(wc, mgr, () => mgr.importZip());
+      if (r && r.ok && typeof r.operationId === "string") reply({ ok: true, operationId: r.operationId });
+      else reply({ ok: false, errorCode: fastfetchErrorCode(r) });
+    } catch (e) { fastfetchLog("import failed:", e); reply({ ok: false, errorCode: "execution-failed" }); }
+    return;
+  }
+  if (a === "resmon-fastfetch-use-external") {
+    if (ahArmed) { reply({ ok: false, errorCode: "busy" }); return; }
+    try {
+      const r = await runFastfetchInteractive(wc, mgr, () => mgr.useExternal(req.candidateId));
+      if (r && r.ok) reply({ ok: true, status: r.status || mgr.status() });
+      else reply({ ok: false, errorCode: fastfetchErrorCode(r) });
+    } catch (e) { fastfetchLog("use-external failed:", e); reply({ ok: false, errorCode: "execution-failed" }); }
+    return;
+  }
+  if (a === "resmon-fastfetch-uninstall") {
+    if (ahArmed) { reply({ ok: false, errorCode: "busy" }); return; }
+    try {
+      const r = await runFastfetchInteractive(wc, mgr, () => mgr.uninstall());
+      if (r && r.ok) {
+        const out = { ok: true, status: r.status || mgr.status() };
+        if (r.partialCleanup) out.partialCleanup = true;
+        reply(out);
+      } else {
+        reply({ ok: false, errorCode: fastfetchErrorCode(r) });
+      }
+    } catch (e) { fastfetchLog("uninstall failed:", e); reply({ ok: false, errorCode: "execution-failed" }); }
+    return;
+  }
+  if (a === "resmon-fastfetch-cancel") {
+    try {
+      const r = await mgr.cancel(req.operationId);
+      if (r && r.ok && r.cancelled === true) reply({ ok: true, cancelled: true });
+      else reply({ ok: false, errorCode: (r && (r.errorCode === "too-late" || r.errorCode === "stale-operation")) ? r.errorCode : "stale-operation", cancelled: false });
+    } catch (e) { fastfetchLog("cancel failed:", e); reply({ ok: false, errorCode: "stale-operation", cancelled: false }); }
+    return;
+  }
+  if (a === "resmon-fastfetch-test") {
+    try {
+      const r = await mgr.test();
+      if (r && r.ok) {
+        // 「重新检测」拿到了真实读数：让 temp 组立刻重采。首拍 no-sensor 会给采样器留 600s 退避，
+        // 不主动作废的话 Tooltip 要等退避到期才看得到新读数（第四轮复核 R4-4）；与热换同款，保留已有样本
+        if (typeof sysmonClient !== "undefined" && sysmonClient && typeof sysmonClient.invalidateGroup === "function") {
+          try { sysmonClient.invalidateGroup("temp", { clearSample: false }); } catch (e) { fastfetchLog("re-test invalidate temp failed:", e); }
+        }
+        reply({ ok: true, status: r.status || mgr.status(), sample: fastfetchCleanSample(r.sample) });
+      }
+      else reply({ ok: false, errorCode: fastfetchErrorCode(r) });
+    } catch (e) { fastfetchLog("test failed:", e); reply({ ok: false, errorCode: "execution-failed" }); }
+    return;
+  }
+  reply({ ok: false, error: "unknown resmon action" });
+}
 async function handleResmonRequest(req, wc) {
   const reply = (result) => deliverPluginRequest(wc, req.requestId, result);
   if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return;   // 与订阅链同款可信来源门
@@ -2427,6 +2758,9 @@ async function handleResmonRequest(req, wc) {
     reply({ ok: true, caps, log: resmonLogStatus() });
     return;
   }
+  if (typeof a === "string" && a.indexOf("resmon-fastfetch-") === 0) {
+    return handleFastfetchRequest(req, wc);   // 同步进入，不插入额外 await 维持 manager 同步闸门
+  }
   reply({ ok: false, error: "unknown resmon action" });
 }
 
@@ -2448,10 +2782,59 @@ function initReleaseNotes() {
 }
 initReleaseNotes();
 
+/* ---------- Fastfetch 硬件传感器组件管理器（fastfetch-manager.cjs 热模块，specs/fastfetch-sensor-enhancement.md）----------
+ * 启动期零网络、零外部执行、零周期定时器；缺失模块或加载失败只停用该组件管理面，不拖垮主链。 */
+let fastfetchManager = null;
+function initFastfetchManager() {
+  try {
+    const { createFastfetchManager } = require("./fastfetch-manager.cjs");
+    fastfetchManager = createFastfetchManager({
+      runtimeDir: HERE,
+      python: async () => {
+        if (typeof pyRuntime === "undefined" || !pyRuntime || typeof pyRuntime.resolve !== "function") return null;
+        try {
+          const r = await pyRuntime.resolve("fastfetch-lock");
+          if (!r || typeof r.executable !== "string" || !r.executable) return null;
+          /* 只带一份前缀参数：acquireInstallLock 取 args；此前 pre/args 同值被同时展开，Windows `py -3` 拼成 `-3 -3` 致锁恒失败 */
+          const pre = Array.isArray(r.prefixArgs) ? r.prefixArgs.slice() : [];
+          return { cmd: r.executable, args: pre };
+        } catch (e) {
+          fastfetchLog("python resolve failed:", e);
+          return null;
+        }
+      },
+      parse: (stdout, platform) => {
+        try {
+          const mod = require("./sysmon-client.cjs");
+          const fn = mod && mod._internals && mod._internals.rcFastfetchParse;
+          if (typeof fn === "function") return fn(stdout, platform);
+        } catch (e) { fastfetchLog("parse delegate failed:", e); }
+        return { ok: false, cpu: null, gpus: [], reason: "parse-failed", sensorState: "error" };
+      },
+      confirm: (kind, info) => fastfetchConfirm(kind, info),
+      pickFile: () => fastfetchPickFile(),
+      onEvent: (snapshot) => broadcastFastfetch(snapshot),
+      onRuntimeChanged: () => {
+        if (typeof sysmonClient !== "undefined" && sysmonClient && typeof sysmonClient.invalidateGroup === "function") {
+          try { sysmonClient.invalidateGroup("temp", { clearSample: true }); } catch (e) { fastfetchLog("invalidate temp failed:", e); }
+        }
+      },
+      log: (...a) => fastfetchLog(...a),
+    });
+    return fastfetchManager;
+  } catch (e) {
+    fastfetchManager = null;
+    delete loadedHashes["fastfetch-manager.cjs"];
+    fastfetchLog("fastfetch manager unavailable:", e);
+    return null;
+  }
+}
+initFastfetchManager();
+
 /* ---------- v258 主进程子模块热替换（G3：更新除 inject-main.cjs 引导壳以外的主进程
  * 模块后零重启生效、零红点闪烁）。冷文件名单里 overlay/turn-stats/zusage 之外的 .cjs
  * 在这里按 mtime 轮询热换（六基础模块自 v258；sysmon-client.cjs 自 v356、
- * mobile-relay.cjs 自 v331 加入）：
+ * mobile-relay.cjs 自 v331、python-runtime.cjs、fastfetch-manager.cjs 依次加入）：
  * 语法预检（读到半截/被 Windows 独占锁住则跳过本轮）→
  * dispose 旧实例 → 清 require.cache → 重建实例（依赖方向：quota-client 先落，重装
  * modelPuller 的 decryptValue 注入；release/storage 变更联动重建 updater 与 notes）→
@@ -2460,7 +2843,7 @@ initReleaseNotes();
  * （quotaWatchers 重复注册会翻倍）。engine-patch 热换后 syncStartup 幂等，
  * 已 applied 且引擎未变不重复写盘。inject-main.cjs 自身不在热换面内：
  * 它持有 ipcMain/web-contents-created 注册与常驻泵，只能随客户端完全重启生效。 */
-const HOT_MAIN_MODULES = ["plugin-storage.cjs", "plugin-release.cjs", "plugin-updater.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs"];
+const HOT_MAIN_MODULES = ["plugin-storage.cjs", "plugin-release.cjs", "plugin-updater.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "fastfetch-manager.cjs"];
 const hotModuleMtimes = {};
 for (const name of HOT_MAIN_MODULES) {
   try { hotModuleMtimes[name] = fs.statSync(path.join(HERE, name)).mtimeMs; } catch (e) { }
@@ -2468,26 +2851,21 @@ for (const name of HOT_MAIN_MODULES) {
 let hotMainBusy = false;
 function hotReloadMainModules() {
   if (hotMainBusy) return Promise.resolve(false);   // 与在途热替换/销账互斥：顺延下一 tick
+  if (shuttingDown) return Promise.resolve(false);   // 应用已开始退出：退出链拆掉的模块不再重建（轮询定时器可能还在跳）
   if (readCfgCached().hot_reload === false) return Promise.resolve(false);
   // 显式关闭热重载时一律回退为重启生效：mtime 轮询与更新链 onRuntimeSynced 两条路径都必须被门挡住
   hotMainBusy = true;
   let done;
   const finished = new Promise((resolve) => { done = resolve; });
-  let result;
-  try {
-    result = hotReloadMainModulesOnce();
-  } catch (e) {
-    LOG("hot reload failed:", (e && e.message) || e);
-    hotMainBusy = false;
-    done(false);
-    return finished;
-  }
-  Promise.resolve(result)
-    .then((v) => done(v), (e) => { LOG("hot reload failed:", (e && e.message) || e); done(false); })
-    .then(() => { hotMainBusy = false; });
+  // hotReloadMainModulesOnce 是 async 函数：同步段的抛错同样落进 rejection 分支，没有同步抛出这条路。
+  // 先放互斥再结算：调用方 await 恢复时互斥已经释放，可以立刻发起下一轮
+  hotReloadMainModulesOnce().then(
+    (v) => { hotMainBusy = false; done(v); },
+    (e) => { try { LOG("hot reload failed:", (e && e.message) || e); } catch { } hotMainBusy = false; done(false); },
+  );
   return finished;
 }
-function hotReloadMainModulesOnce() {
+async function hotReloadMainModulesOnce() {
   const changed = [], mtimes = {};
   for (const name of HOT_MAIN_MODULES) {
     let m = 0;
@@ -2511,6 +2889,10 @@ function hotReloadMainModulesOnce() {
   if (changed.some((n) => n === "plugin-updater.cjs" || n === "plugin-release.cjs" || n === "plugin-storage.cjs") &&
       pluginUpdater && pluginUpdater.status().busy) {
     LOG("hot reload deferred: updater busy");   // 旧更新链还持有旧实例闭包，等 busy=false 再换
+    return Promise.resolve(false);
+  }
+  if (typeof fastfetchManager !== "undefined" && fastfetchManager && typeof fastfetchManager.isBusy === "function" && fastfetchManager.isBusy()) {
+    LOG("hot reload deferred: fastfetch busy");   // Fastfetch 安装/卸载/授权事务进行中：整批顺延，防止双管理器并发写盘或破坏解析回调
     return Promise.resolve(false);
   }
   const purge = (name) => { try { delete require.cache[require.resolve("./" + name)]; } catch (e) { } };
@@ -2537,6 +2919,21 @@ function hotReloadMainModulesOnce() {
     ok["sysmon-client.cjs"] = !!createSysmonClientInstance();
     if (ok["sysmon-client.cjs"] && sysmonWantAny()) sysmonSyncSubscribed();
   }
+  if (changed.includes("fastfetch-manager.cjs") && typeof fastfetchManager !== "undefined") {   // Fastfetch 热换：dispose → purge → 重建 → 定向刷新 temp 组（保留已有样本）
+    if (fastfetchManager && typeof fastfetchManager.dispose === "function") {
+      /* 等旧实例收尾再重建（async 起 v559）：dispose() 已立即中止在途探测的子进程，栅栏等它退出（有上限）——
+       * 新实例的首拍不会和正在退出的旧进程短暂并发（规格 §8）。上面的忙态门保证此刻没有安装/卸载/授权事务在途。 */
+      try { await fastfetchManager.dispose(); } catch (e) { }
+      // 等待期间应用开始退出：退出链已收走并置空旧实例，这里不再重建（否则退出清理之后又留下一个带定时器的新实例）
+      if (shuttingDown) return false;
+    }
+    fastfetchManager = null;
+    purge("fastfetch-manager.cjs");
+    ok["fastfetch-manager.cjs"] = !!initFastfetchManager();
+    if (ok["fastfetch-manager.cjs"] && sysmonClient && typeof sysmonClient.invalidateGroup === "function") {
+      try { sysmonClient.invalidateGroup("temp", { clearSample: false }); } catch (e) { fastfetchLog("hot reload invalidate temp failed:", e); }
+    }
+  }
   if (changed.includes("mobile-relay.cjs")) {
     purge("mobile-relay.cjs");
     ok["mobile-relay.cjs"] = !!initMobileRelay();
@@ -2545,7 +2942,11 @@ function hotReloadMainModulesOnce() {
     purge("python-runtime.cjs");
     ok["python-runtime.cjs"] = !!initPythonRuntime();
   }
-  const updaterGroup = changed.filter((n) => n === "plugin-updater.cjs" || n === "plugin-release.cjs" || n === "plugin-storage.cjs");
+  const updaterWanted = changed.filter((n) => n === "plugin-updater.cjs" || n === "plugin-release.cjs" || n === "plugin-storage.cjs");
+  // 顶部的忙态门之后可能跨过 await（Fastfetch 热换等旧实例退出）：更新链若在这期间转入忙态，这一轮不换它，留到空闲
+  const updaterGroup = updaterWanted.length && pluginUpdater && pluginUpdater.status().busy ? [] : updaterWanted;
+  const deferred = updaterWanted.filter((n) => !updaterGroup.includes(n));   // 忙态推迟不是失败：不记 mtime、不销账，下一轮再换
+  if (deferred.length) LOG("hot reload deferred: updater busy (turned busy while the batch was waiting)");
   if (updaterGroup.length) {
     // updater 顶层解构捕获 release/storage 导出（CJS 加载期绑定）：单改依赖时也必须
     // 让 updater 自身重求值，否则新实例仍绑旧导出、ok 传播与销账都会说谎。
@@ -2555,9 +2956,11 @@ function hotReloadMainModulesOnce() {
     if (updaterGroup.includes("plugin-storage.cjs")) ok["plugin-storage.cjs"] = ok["plugin-updater.cjs"];
   }
   const succeeded = changed.filter((name) => ok[name]);
-  const failed = changed.filter((name) => !ok[name]);
+  const failed = changed.filter((name) => !ok[name]);   // 含忙态推迟的更新器组：它们的 mtime 与 _hotLoadedAt 都不动
+  const failedReal = failed.filter((name) => !deferred.includes(name));
+  const deferredNote = deferred.length ? "（更新器忙，推迟到下一轮: " + deferred.join(", ") + "）" : "";
   if (!succeeded.length) {
-    LOG("hot reload failed, keeping old instances:", failed.join(", "));   // mtime 保留旧值：下轮重试
+    LOG("hot reload failed, keeping old instances:", failedReal.join(", ") + deferredNote);   // mtime 保留旧值：下轮重试
     return Promise.resolve(false);
   }
   const hotAt = Date.now();
@@ -2571,7 +2974,7 @@ function hotReloadMainModulesOnce() {
     prevHot[name] = hotAt;
   }
   loadedHashes._hotLoadedAt = prevHot;
-  LOG("hot reloaded main modules:", succeeded.join(", ") + (failed.length ? "（失败保留待重启: " + failed.join(", ") + "）" : ""));
+  LOG("hot reloaded main modules:", succeeded.join(", ") + (failedReal.length ? "（失败保留待重启: " + failedReal.join(", ") + "）" : "") + deferredNote);
   if (failed.length) {
     // 部分失败：不销账（marker 原样保留，重启兜底仍在），只广播让 UI 用上已换入的模块
     broadcastPluginState();
@@ -3853,7 +4256,8 @@ function ahApplyAutoRefresh() {
 
 function ahSwitchBlocked() {
   const status = pluginUpdater?.status();
-  return status?.busy || status?.installActive || !!pendingAsarPath();
+  const ffBusy = !!(typeof fastfetchManager !== "undefined" && fastfetchManager && typeof fastfetchManager.isBusy === "function" && fastfetchManager.isBusy());
+  return status?.busy || status?.installActive || ffBusy || !!pendingAsarPath();
 }
 
 function ahCancelSwitch(pending, message) {
@@ -5304,7 +5708,8 @@ async function pollPluginRequests() {
            * 现探的跨实例信号，受理前与真正退出前（quitNow）各核验一次。 */
           const restartBlocked = () => {
             const status = pluginUpdater ? pluginUpdater.status() : null;
-            return !!(status && (status.busy || status.installActive));
+            if (status && (status.busy || status.installActive)) return true;
+            return !!(typeof fastfetchManager !== "undefined" && fastfetchManager && typeof fastfetchManager.isBusy === "function" && fastfetchManager.isBusy());
           };
           if (restartBlocked()) {
             deliverPluginRequest(wc, req.requestId, { ok: false, error: "update in progress" });
@@ -5521,6 +5926,8 @@ if (typeof module === "object" && module && module.exports) {
     disposeQuotaSubsystem,   // v258：退出清理测试入口（watcher 关闭断言）
     quotaWatcherCount: () => quotaWatchers.length,
     hotModuleState: () => ({ mtimes: { ...hotModuleMtimes }, busy: hotMainBusy, hashes: { ...loadedHashes } }),
+    fastfetchState: () => ({ manager: typeof fastfetchManager !== "undefined" ? fastfetchManager : null, sysmon: sysmonClient }),
+    createSysmonClientInstance, initFastfetchManager, disposePluginOnQuit,
     /* F-01（specs/perf-lag-reduction.md 规则 26–28）主进程侧测试入口 */
     pollPluginRequests, pushOnce, requestStatsWake, pushLastGoodFull, hotTickBody, onDbEvent, fireDbEvent,
     windowActivity, syncMainCadence, pluginPollDue,
@@ -5542,6 +5949,12 @@ function disposePluginOnQuit() {
   mobileDiscovery++;
   mobileTarget = null;
   if (mobileRelay) { try { mobileRelay.dispose(); } catch (e) { } mobileRelay = null; }
+  if (typeof fastfetchManager !== "undefined" && fastfetchManager && typeof fastfetchManager.dispose === "function") {   // 先停组件管理器（含在途事务），再停采样器
+    try { fastfetchManager.dispose(); } catch (e) { }
+    fastfetchManager = null;
+  }
+  if (typeof sysmonClient !== "undefined" && sysmonClient && typeof sysmonClient.dispose === "function") { try { sysmonClient.dispose(); } catch (e) { } }
+  if (typeof sysmonClient !== "undefined") sysmonClient = null;
   clearTimeout(retryTimer);
   clearTimeout(debounceTimer);
   debounceTimer = 0;

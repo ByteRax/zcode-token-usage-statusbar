@@ -80,6 +80,7 @@ RUNTIME_FILES = [
     "engine-patch.cjs",
     "sysmon-client.cjs",
     "python-runtime.cjs",
+    "fastfetch-manager.cjs",
     "release_unpack.py",
     "runtime_lock.py", "usage_stats.py", "turn-stats.js",
     "token_rate.py", "renderer_bridge.py", "token_pricing.py",
@@ -892,7 +893,7 @@ def _sync_runtime_locked(runtime, verify=lambda: None):
     cold_files = {"inject-main.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "sysmon-client.cjs", "python-runtime.cjs"}
 
     if (load_runtime_config(runtime) or {}).get("hot_reload") is False:
-        cold_files.update(("overlay.js", "zusage.py", "mobile-relay.cjs"))
+        cold_files.update(("overlay.js", "zusage.py", "mobile-relay.cjs", "fastfetch-manager.cjs"))
     restart_hashes = {name: hashes[name] for name in changed if name in cold_files}
     record = dict(result)
     if downgrade:

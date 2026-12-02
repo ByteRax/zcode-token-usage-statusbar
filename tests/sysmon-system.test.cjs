@@ -501,7 +501,7 @@ test("gpu:system win32——只取 engtype_3D 实例且取最大不双计", asyn
 });
 
 /* ---------- temperature:system ---------- */
-test("temperature:system darwin——恒 unavailable no-sensor + retryMs，不产 0", async (t) => {
+test("temperature:system darwin——未安装 Fastfetch 时 unavailable fastfetch-not-installed + retryMs，不产 0", { timeout: 10000 }, async (t) => {
   const calls = { net: 0, io: 0, batt: 0 };
   useIo(t, darwinRun(calls));
   const frames = [];
@@ -509,10 +509,40 @@ test("temperature:system darwin——恒 unavailable no-sensor + retryMs，不�
   try {
     const s = client.samples()["temperature:system"];
     assert.strictEqual(s.state, "unavailable");
-    assert.strictEqual(s.reason, "no-sensor");
+    assert.strictEqual(s.reason, "fastfetch-not-installed");
+    assert.strictEqual(s.source, "none");
     assert.strictEqual(s.retryMs, 600000);
     assert.strictEqual(s.value, undefined);
     assert.strictEqual(s.values, undefined);
+  } finally {
+    client.dispose();
+    t.mock.timers.reset();
+  }
+});
+
+test("temperature:system darwin——已安装 Fastfetch 但无可读传感器时 unavailable no-sensor + coverage:none + retryMs", { timeout: 10000 }, async (t) => {
+  const calls = { net: 0, io: 0, batt: 0 };
+  useIo(t, darwinRun(calls));
+  let noted = null;
+  mod._internals.rcFastfetchFacade = {
+    getRuntime: async () => ({ version: "2.72.0", source: "managed", mode: "full", identity: "0123456789abcdef" }),
+    probe: async () => ({ ok: true, stdout: JSON.stringify([{ type: "CPU", result: { temperature: null } }, { type: "GPU", result: [] }]), durationMs: 18 }),
+    noteSensor: (p) => { noted = p; },
+  };
+  t.after(() => { mod._internals.rcFastfetchFacade = undefined; });
+  const frames = [];
+  const client = await startClient(t, frames, ["temperature"]);
+  try {
+    const s = client.samples()["temperature:system"];
+    assert.strictEqual(s.state, "unavailable");
+    assert.strictEqual(s.reason, "no-sensor");
+    assert.strictEqual(s.unit, "celsius");
+    assert.strictEqual(s.source, "fastfetch");
+    assert.strictEqual(s.coverage, "none");
+    assert.strictEqual(s.retryMs, 600000);
+    assert.strictEqual(s.value, undefined);
+    assert.strictEqual(s.values, undefined);
+    assert.strictEqual(noted && noted.sensorState, "unavailable");
   } finally {
     client.dispose();
     t.mock.timers.reset();

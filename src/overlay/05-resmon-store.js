@@ -6,6 +6,7 @@
   var zuRcSData = null;          // { at, gen, seq, caps, s }：最近一帧 V2 载荷（含合并进来的本地样本）
   var zuRcSLocal = {};           // 渲染端本地样本（观测模块发布），跨主进程帧保留
   var zuRcSHist = {};            // key → [{ t, v }]（按 sampledAt 升序、15 分钟有界）
+  var zuRcSHistSig = {};         // temperature:system 趋势签名（source|primaryKind），变化即切段清 ring（§10）
   var zuRcSListeners = [];
   var zuRcSEvents = [];          // 性能事件时间线（有界，旧→新）
   var zuRcSHasV2 = false;
@@ -154,14 +155,35 @@
     var minT = now - ZU_RC_HIST_MS;
     while (arr.length && (arr[0].t < minT || arr.length > ZU_RC_HIST_MAX)) arr.shift();
   }
+  /* 温度趋势签名：source|primaryKind 变化（或卸载/换源）即清空 ring 再压点，不把不同来源/设备连成一线（§10） */
+  function zuRcSHistTempGuard(key, sample) {
+    if (key !== "temperature:system") return;
+    if (!sample || sample.state !== "ok") {
+      if (sample && (sample.source === "none" || sample.reason === "fastfetch-not-installed" || sample.reason === "integrity-failed")) {
+        delete zuRcSHist[key];
+        delete zuRcSHistSig[key];
+      }
+      return;
+    }
+    var vals = sample.values && typeof sample.values === "object" ? sample.values : null;
+    var sig = String(sample.source || "") + "|" + String((vals && vals.primaryKind) || "");
+    if (zuRcSHistSig[key] !== undefined && zuRcSHistSig[key] !== sig) zuRcSHist[key] = [];
+    zuRcSHistSig[key] = sig;
+  }
   function zuRcSHistIngest(s, frame, now, onlyKey, onlySample) {
     var cfg = zuRcCfg();
     if (!cfg || !cfg.history) return;
     var k, x;
-    if (onlyKey) { x = onlySample; if (x && x.state === "ok") zuRcSHistPush(onlyKey, x.sampledAt, zuRcSHistValue(onlyKey, x), now); return; }
+    if (onlyKey) {
+      x = onlySample;
+      zuRcSHistTempGuard(onlyKey, x);
+      if (x && x.state === "ok") zuRcSHistPush(onlyKey, x.sampledAt, zuRcSHistValue(onlyKey, x), now);
+      return;
+    }
     for (k in s) {
       if (!Object.prototype.hasOwnProperty.call(s, k)) continue;
       x = s[k];
+      if (k === "temperature:system") zuRcSHistTempGuard(k, x);
       if (!x || x.state !== "ok") continue;
       if (k === "storage:system") {
         /* 系统存储的主值来自 V1 frame.disk 的主卷（项目卷优先）；按窗裁剪前先记全局主卷 */
@@ -217,6 +239,7 @@
     zuRcSData = null;
     zuRcSLocal = {};
     zuRcSHist = {};
+    zuRcSHistSig = {};
     zuRcSListeners = [];
     zuRcSEvents = [];
     zuRcSPerfCache = null;
