@@ -446,6 +446,25 @@ test("采集器：完整性失败（async getRuntime 返回 null + status.error 
   assert.strictEqual(r3.sample.state, "unavailable");
   assert.strictEqual(r3.sample.reason, "fastfetch-not-installed");
   assert.strictEqual(r3.sample.source, "none");
+
+  // F1 防御：getRuntime 返回 null 但 status().operation 非空（或 component 为 uninstalling/authorizing）→ error/busy，绝不带 600s retryMs
+  for (const st of [
+    { component: "ready", operation: { id: "op1", phase: "committing" }, error: null },
+    { component: "uninstalling", operation: null, error: null },
+    { component: "authorizing", operation: null, error: null },
+  ]) {
+    const rBusy = await sampleTemp(t, "darwin", {
+      getRuntime: async () => null,
+      status: () => st,
+      probe: async () => { throw new Error("should not call probe while paused"); },
+      noteSensor: () => { },
+    });
+    assert.strictEqual(rBusy.sample.state, "error");
+    assert.strictEqual(rBusy.sample.reason, "busy");
+    assert.strictEqual(rBusy.sample.unit, "celsius");
+    assert.strictEqual(rBusy.sample.source, "fastfetch");
+    assert.strictEqual(rBusy.sample.retryMs, undefined);
+  }
 });
 
 test("采集器：ProbeResult 错误映射（timeout / aborted / busy / spawn-failed / nonzero-exit / output-too-large / broken-json）与 signal/timeoutMs 透传", { timeout: 10000 }, async (t) => {

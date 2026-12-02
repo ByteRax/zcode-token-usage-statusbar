@@ -1516,11 +1516,14 @@ async function atomicWriteJson(filePath, data, fsPromises = fsp) {
 // 工厂：createFastfetchManager
 // =============================================================================
 function getSharedSlot(isolated) {
-  if (isolated) return { generation: 1 };
+  if (isolated) return { generation: 1, seq: 0 };
   if (!globalThis.__zusageFastfetchManagerSlot) {
-    globalThis.__zusageFastfetchManagerSlot = { generation: 0 };
+    globalThis.__zusageFastfetchManagerSlot = { generation: 0, seq: 0 };
   }
   globalThis.__zusageFastfetchManagerSlot.generation += 1;
+  if (typeof globalThis.__zusageFastfetchManagerSlot.seq !== "number") {
+    globalThis.__zusageFastfetchManagerSlot.seq = 0;
+  }
   return globalThis.__zusageFastfetchManagerSlot;
 }
 
@@ -1564,7 +1567,7 @@ function createFastfetchManager(options) {
 
   const targetInfo = resolveTarget({ platform, arch, osRelease, manifest, allowUnverifiedTargets });
 
-  let seq = 0;
+  let seq = slot.seq || 0;
   let component = targetInfo.supported ? "absent" : "unsupported";
   let sensor = "unknown";
   let source = null;
@@ -1611,7 +1614,7 @@ function createFastfetchManager(options) {
   }
 
   function buildSnapshot() {
-    seq += 1;
+    seq = (slot.seq = (slot.seq || 0) + 1);
     const pinnedVersion = manifest.version || null;
     return {
       apiVersion: API_VERSION,
@@ -1682,6 +1685,18 @@ function createFastfetchManager(options) {
     ]).finally(() => {
       if (timer) clearTimeout(timer);
     });
+  }
+
+  function runExclusiveFastfetch(opts) {
+    activeProbeIdentity = "__op__";
+    const p = runFastfetch(opts).finally(() => {
+      if (activeProbePromise === p) {
+        activeProbePromise = null;
+        activeProbeIdentity = null;
+      }
+    });
+    activeProbePromise = p;
+    return p;
   }
 
   async function cleanupOrphansUnderLock(keepDirName) {
@@ -1810,7 +1825,13 @@ function createFastfetchManager(options) {
         component = "failed";
         error = errCode;
       }
+      samplingPaused = false;
       emit(true);
+      if (finalPhase === "failed") {
+        onRuntimeChanged("op-failed");
+      } else if (finalPhase === "cancelled") {
+        onRuntimeChanged("op-cancelled");
+      }
     };
 
     try {
@@ -1923,15 +1944,20 @@ function createFastfetchManager(options) {
         "sensor-config-gpu.json": { size: Buffer.byteLength(SENSOR_CONFIG_GPU), sha256: sha256Buffer(Buffer.from(SENSOR_CONFIG_GPU)) },
       };
 
-      // 5. testing：--version-raw 与最小采样
+      // 5. testing：--version-raw 与最小采样（先过探测栅栏并纳入单飞，保证同一时刻最多一个 Fastfetch 进程）
       operation.phase = "testing";
       emit(true);
+      await waitForProbeBarrier();
+      if (ac.signal.aborted) {
+        finishOp("cancelled", ERROR_CODES.CANCELLED);
+        return;
+      }
       const binPath = path.join(payloadDir, asset.binaryName);
       const prefix = await ensurePrefixChecked();
       const elev = await ensureElevatedChecked();
       const envObj = safeEnv(platform, payloadDir, env);
 
-      const verRes = await runFastfetch({
+      const verRes = await runExclusiveFastfetch({
         binary: binPath,
         args: ["--version-raw"],
         cwd: payloadDir,
@@ -1954,7 +1980,7 @@ function createFastfetchManager(options) {
       }
 
       const testCfg = (platform === "win32" && arch === "x64" && elev) ? cfgGpuPath : cfgFullPath;
-      const sampleRes = await runFastfetch({
+      const sampleRes = await runExclusiveFastfetch({
         binary: binPath,
         args: ["--config", testCfg, "--format", "json", "--pipe", "true"],
         cwd: payloadDir,
@@ -2132,6 +2158,11 @@ function createFastfetchManager(options) {
     opGuardBusy = true;
 
     let lock = null;
+    const prevComponent = component;
+    let enteredAuthorizing = false;
+    let pausedSampling = false;
+    let notifiedRuntimeChange = false;
+    let succeeded = false;
     try {
       const ok = await confirm("use-external", { label: cand.label });
       if (!ok) {
@@ -2141,6 +2172,13 @@ function createFastfetchManager(options) {
       if (!lock.ok) {
         return { ok: false, errorCode: lock.errorCode };
       }
+
+      component = "authorizing";
+      enteredAuthorizing = true;
+      emit(true);
+
+      pausedSampling = true;
+      await waitForProbeBarrier();
 
       const real = await fsp.realpath(cand._absPath);
       const st = await fsp.stat(real);
@@ -2152,7 +2190,7 @@ function createFastfetchManager(options) {
       const prefix = await ensurePrefixChecked();
       const envObj = safeEnv(platform, cwd, env);
 
-      const verRes = await runFastfetch({
+      const verRes = await runExclusiveFastfetch({
         binary: real,
         args: ["--version-raw"],
         cwd,
@@ -2179,7 +2217,7 @@ function createFastfetchManager(options) {
 
       const elev = await ensureElevatedChecked();
       const testCfg = (platform === "win32" && arch === "x64" && elev) ? extCfgGpu : extCfgFull;
-      const sampleRes = await runFastfetch({
+      const sampleRes = await runExclusiveFastfetch({
         binary: real,
         args: ["--config", testCfg, "--format", "json", "--pipe", "true"],
         cwd,
@@ -2219,13 +2257,24 @@ function createFastfetchManager(options) {
       component = "ready";
       sensor = parsed.sensorState || "unknown";
       error = null;
+      succeeded = true;
+      samplingPaused = false;
       onRuntimeChanged("external");
+      notifiedRuntimeChange = true;
       const snap = buildSnapshot();
       emit(true);
       return { ok: true, status: snap };
     } catch (err) {
       return { ok: false, errorCode: mapFsError(err) };
     } finally {
+      samplingPaused = false;
+      if (enteredAuthorizing && !succeeded) {
+        component = prevComponent;
+        emit(true);
+      }
+      if (pausedSampling && !notifiedRuntimeChange) {
+        onRuntimeChanged("op-failed");
+      }
       if (lock && lock.ok) await lock.release().catch(() => {});
       opGuardBusy = false;
     }
@@ -2241,6 +2290,11 @@ function createFastfetchManager(options) {
     opGuardBusy = true;
 
     let lock = null;
+    const prevComponent = component;
+    let enteredUninstalling = false;
+    let pausedSampling = false;
+    let notifiedRuntimeChange = false;
+    let succeeded = false;
     try {
       const ok = await confirm("uninstall", { source, version });
       if (!ok) {
@@ -2251,7 +2305,11 @@ function createFastfetchManager(options) {
         return { ok: false, errorCode: lock.errorCode };
       }
 
-      onRuntimeChanged("uninstall");
+      component = "uninstalling";
+      enteredUninstalling = true;
+      emit(true);
+
+      pausedSampling = true;
       await waitForProbeBarrier();
 
       let ptr = null;
@@ -2281,14 +2339,24 @@ function createFastfetchManager(options) {
       sensor = "unknown";
       error = null;
       component = externalList.length > 0 ? "external-found" : "absent";
+      succeeded = true;
       samplingPaused = false;
 
+      onRuntimeChanged("uninstall");
+      notifiedRuntimeChange = true;
       emit(true);
       return partialCleanup ? { ok: true, partialCleanup: true } : { ok: true };
     } catch (err) {
       return { ok: false, errorCode: mapFsError(err) };
     } finally {
       samplingPaused = false;
+      if (enteredUninstalling && !succeeded) {
+        component = prevComponent;
+        emit(true);
+      }
+      if (pausedSampling && !notifiedRuntimeChange) {
+        onRuntimeChanged("op-failed");
+      }
       if (lock && lock.ok) await lock.release().catch(() => {});
       opGuardBusy = false;
     }

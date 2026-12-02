@@ -1138,4 +1138,165 @@ describe("createFastfetchManager end-to-end (offline)", () => {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it("B2: seq stays strictly monotonic across hot-reload non-isolated managers", async () => {
+    const tmp = await mkTmpDir("ff-b2-seq-");
+    const prevSlot = globalThis.__zusageFastfetchManagerSlot;
+    delete globalThis.__zusageFastfetchManagerSlot;
+    try {
+      const mgr1 = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        _deps: { spawnImpl: makeGoodSpawn() },
+      });
+      const s1a = mgr1.status();
+      const s1b = mgr1.status();
+      assert.ok(s1b.seq > s1a.seq);
+      await mgr1.dispose();
+
+      const mgr2 = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        _deps: { spawnImpl: makeGoodSpawn() },
+      });
+      const s2a = mgr2.status();
+      assert.ok(s2a.seq > s1b.seq, `hot-reloaded manager seq (${s2a.seq}) must exceed previous (${s1b.seq})`);
+      await mgr2.dispose();
+    } finally {
+      if (prevSlot === undefined) delete globalThis.__zusageFastfetchManagerSlot;
+      else globalThis.__zusageFastfetchManagerSlot = prevSlot;
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("F1: failed/cancelled install transaction and failed useExternal invoke onRuntimeChanged", async () => {
+    const tmp = await mkTmpDir("ff-f1-notify-");
+    const reasons = [];
+    try {
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        pickFile: async () => path.join(tmp, "missing.zip"),
+        onRuntimeChanged: (reason) => reasons.push(reason),
+        _deps: { spawnImpl: makeGoodSpawn(), isolatedSlot: true },
+      });
+      await mgr.importZip();
+      await mgr._waitForIdle();
+      assert.ok(reasons.includes("op-failed"), `expected op-failed, got ${JSON.stringify(reasons)}`);
+
+      // useExternal 失败后也应通知 onRuntimeChanged
+      const extBin = path.join(tmp, "fastfetch");
+      await fsp.writeFile(extBin, "#!/bin/sh\necho 0.0.1\n", { mode: 0o755 });
+      const badSpawn = (cmd, args) => {
+        if (args && args.includes("--version-raw")) {
+          const ee = new EventEmitter();
+          ee.stdout = new PassThrough();
+          ee.stderr = new PassThrough();
+          ee.stdin = new PassThrough();
+          ee.kill = () => {};
+          process.nextTick(() => { ee.stdout.end("0.0.1\n"); ee.stderr.end(); ee.emit("close", 0, null); });
+          return ee;
+        }
+        return makeGoodSpawn()(cmd, args);
+      };
+      const extReasons = [];
+      const extEvents = [];
+      const mgr2 = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        confirm: async () => true,
+        onEvent: (s) => extEvents.push(s.component),
+        onRuntimeChanged: (reason) => extReasons.push(reason),
+        _deps: { spawnImpl: badSpawn, externalPaths: [{ path: extBin, label: "homebrew-arm" }], isolatedSlot: true },
+      });
+      const det = await mgr2.detect();
+      assert.equal(det.ok, true);
+      const res = await mgr2.useExternal(det.status.external[0].candidateId);
+      assert.equal(res.ok, false);
+      assert.equal(res.errorCode, ERROR_CODES.VERSION_MISMATCH);
+      assert.ok(extEvents.includes("authorizing"), `expected authorizing transition, got ${JSON.stringify(extEvents)}`);
+      assert.equal(mgr2.status().component, "external-found", "failed useExternal restores previous component");
+      assert.ok(extReasons.includes("op-failed"), `expected op-failed on failed useExternal, got ${JSON.stringify(extReasons)}`);
+
+      await mgr.dispose();
+      await mgr2.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("M4 & F3: uninstall emits uninstalling and restores component on failure; probe returns busy during testing", async () => {
+    const tmp = await mkTmpDir("ff-m4-f3-");
+    const events = [];
+    let releaseTesting = null;
+    let probeDuringTesting = null;
+    try {
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        confirm: async () => true,
+        pickFile: async () => MAC_FIXTURE,
+        onEvent: (s) => events.push(s.component),
+        _deps: {
+          isolatedSlot: true,
+          spawnImpl: (cmd, args, opts) => {
+            if (args && args.includes("--version-raw")) {
+              const ee = new EventEmitter();
+              ee.stdout = new PassThrough();
+              ee.stderr = new PassThrough();
+              ee.stdin = new PassThrough();
+              ee.kill = () => {};
+              new Promise((r) => { releaseTesting = r; }).then(() => {
+                ee.stdout.end("2.72.0\n");
+                ee.stderr.end();
+                ee.emit("close", 0, null);
+              });
+              return ee;
+            }
+            return makeGoodSpawn()(cmd, args, opts);
+          },
+        },
+      });
+      const imp = await mgr.importZip();
+      assert.equal(imp.ok, true);
+      // 等待进入 testing 并卡在 --version-raw
+      for (let i = 0; i < 50 && !releaseTesting; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.ok(releaseTesting, "should reach testing phase");
+      probeDuringTesting = await mgr.probe();
+      assert.equal(probeDuringTesting.ok, false);
+      assert.equal(probeDuringTesting.errorCode, "busy");
+      releaseTesting();
+      await mgr._waitForIdle();
+      assert.equal(mgr.status().component, "ready");
+
+      events.length = 0;
+      const un = await mgr.uninstall();
+      assert.equal(un.ok, true);
+      assert.ok(events.includes("uninstalling"), `expected uninstalling transition, got ${JSON.stringify(events)}`);
+      assert.equal(mgr.status().component, "absent");
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -395,6 +395,29 @@ test.describe("Fastfetch end-to-end: real manager + real sysmon + inject-main sl
     assert.deepEqual(listDir(path.join(runtimeDir, "tools", "fastfetch", "versions")).length, 1, "重装后只剩一个版本目录");
   });
 
+  test("F1 e2e: failed import while ready never sticks at fastfetch-not-installed (600s) and recovers to valid sample", async () => {
+    const tampered = path.join(path.dirname(runtimeDir), "f1-tampered.zip");
+    const buf = fs.readFileSync(fixtureZip);
+    buf[Math.floor(buf.length / 2)] ^= 0xff;
+    fs.writeFileSync(tampered, buf);
+    const origPick = h.sb.dialog.showOpenDialog;
+    h.sb.dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [tampered] });
+    try {
+      const r = await ipc("resmon-fastfetch-import");
+      assert.equal(r.ok, true);
+      // 事务进行中主动触发一次 temp 组重采，验证不会落入 fastfetch-not-installed + 600s retryMs
+      h.sb.sysmonClient.invalidateGroup("temp", { clearSample: false });
+      await mgr._waitForIdle();
+      assert.equal(mgr.status().component, "ready");
+      assert.equal(mgr.status().lastOperation.phase, "failed");
+      const s = await waitFor(lastTemp, (v) => v && (v.state === "ok" || (v.state === "unavailable" && v.reason === "no-sensor")), "失败事务后恢复真实样本");
+      assert.equal(s.source, "fastfetch");
+      assert.notEqual(s.reason, "fastfetch-not-installed");
+    } finally {
+      h.sb.dialog.showOpenDialog = origPick;
+    }
+  });
+
   test("uninstall (confirm accepted) removes managed files, keeps lock dir, and temperature returns to not-installed", async () => {
     const dialogsBefore = h.dialogs.length;
     const r = await ipc("resmon-fastfetch-uninstall");
