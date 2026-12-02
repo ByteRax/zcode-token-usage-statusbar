@@ -421,8 +421,9 @@
      * → v552 统计详情请求页签模型列的供应商标识截短（Issue #574 真机观察，specs/usage-detail-center.md §8.3）：account:… 形态的长标识有近四十个字符，默认弹框宽度（760px）下模型列只有约 100px，副行折成三行把整行撑高；现超过 14 个字符截到 14 个加省略号，全文放进副行的 title（费用页签的供应商标识不截短，那里有列宽预算与可断点）
      * → v554 宠物素材库（specs/pet-library.md；原选 v549、v550，首版改 v552，三者先后被硬件传感器增强线与统计详情线占用——v551、v553 为在途 PR 预留——最终顺延至 v554：设置「像素伙伴」新增「我的宠物」卡与「添加宠物」弹窗——在线安装 Awesome Codex Pet / Petdex 两画廊的宠物或本地导入 ZIP（主进程受限下载，SHA-256 / 尺寸 / 真实解码逐项校验；仓库不含任何宠物素材，全部由用户本机导入），Codex 图集 V1 / V2 接入既有 actor 舞台（新增悬停打招呼、拖拽方向、V2 十六向环视、窗口内自由停放），库与配置落在 ~/.zcode/zusage-pets/；主进程新增热模块 pet-library.cjs（src/pet/ 分片），首次启用需完全重启 ZCode。
      * → v555 设置「像素伙伴」的「我的宠物」卡移至「全状态实时预览」卡之后（用户指定顺序；与主卡、预览卡同级，不再嵌在主卡内）。
+     * → v556 「添加宠物」弹窗 Petdex 外链统一指向 petdex.dev/collections/franchise-pokemon（用户指定，不再按语言分文档页）。
      */
-    var VERSION = "v555";
+    var VERSION = "v556";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

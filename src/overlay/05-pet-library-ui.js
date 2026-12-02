@@ -32,8 +32,7 @@ var PET_LIB_FOCUS_SEL = "button,input,select,textarea,[tabindex]";
 /* 画廊落地页（只读外链，走 window.zcode.openExternal；以 A 的画廊取证为准）：
  * petdex 支持中英路径（/zh/docs 与 /docs）；codexpet 实测 /en/install 为 404，中英界面均保持 /zh/install。 */
 var PET_LIB_URL_CODEXPET = "https://codexpet.top/zh/install";
-var PET_LIB_URL_PETDEX_ZH = "https://petdex.dev/zh/docs";
-var PET_LIB_URL_PETDEX_EN = "https://petdex.dev/docs";
+var PET_LIB_URL_PETDEX = "https://petdex.dev/collections/franchise-pokemon";
 
 /* ---------- 客户端与基础 ---------- */
 function petLibClient() {
@@ -220,7 +219,7 @@ function petLibStatusOf(m) {
   return { text: "", cls: "" };
 }
 function petLibShellHtml() {
-  var petdexUrl = petLibLang() === "en" ? PET_LIB_URL_PETDEX_EN : PET_LIB_URL_PETDEX_ZH;
+  var petdexUrl = PET_LIB_URL_PETDEX;   /* v556：用户指定统一指向宝可梦合集页，不再按语言分文档页 */
   return '<div class="zu-pet-lib-head"><span class="zu-pet-lib-title" id="zu-pet-lib-title">' + petLibEsc(L("添加宠物", "Add a pet")) + '</span>' +
     '<button type="button" class="zu-pet-lib-x" aria-label="' + petLibEsc(L("关闭", "Close"), { quote: true, gt: true }) + '">' + zuIcon("x", 14) + '</button></div>' +
     '<div class="zu-pet-lib-links">' +
