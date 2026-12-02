@@ -2451,6 +2451,8 @@ async function fastfetchConfirm(kind, info) {
     ? (info.bytes / (1024 * 1024)).toFixed(2) + " MB" : "";
   const label = info && typeof info.label === "string" ? info.label.slice(0, 48) : "";
   const source = info && typeof info.source === "string" ? info.source : "";
+  /* 外部版真实路径：只在本地模态框里给物理用户看（管理器传 realpath），剥控制字符、截 260 字；绝不经 IPC 回传页面 */
+  const realPath = info && typeof info.realpath === "string" ? info.realpath.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 260) : "";
   let opts = null;
   if (kind === "install") {
     opts = {
@@ -2463,6 +2465,20 @@ async function fastfetchConfirm(kind, info) {
       detail: "将从官方 GitHub Release 下载固定版本" + (ver ? "（" + ver + (bytes ? "，约 " + bytes : "") + "）" : "") +
         "并校验 SHA256，仅安装到插件私有目录；不安装驱动、不提权、不修改系统 PATH。当前所有窗口与远端分栏共用同一本机主进程，该操作仅作用于本机。",
     };
+  } else if (kind === "update" || kind === "reinstall") {
+    /* 安全审查 R2-B1：更新/重装同样下载并执行文件，不得绕过原生确认；管理器侧另校验必须已安装 */
+    opts = {
+      type: "question",
+      buttons: ["取消", kind === "update" ? "更新" : "重新安装"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      message: kind === "update"
+        ? "确认更新本机（" + plat + "）的 Fastfetch 硬件传感器组件？"
+        : "确认重新安装本机（" + plat + "）的 Fastfetch 硬件传感器组件？",
+      detail: "将从官方 GitHub Release 下载固定版本" + (ver ? "（" + ver + (bytes ? "，约 " + bytes : "") + "）" : "") +
+        "并校验 SHA256，替换插件私有目录中的托管文件；不安装驱动、不提权、不修改系统 PATH。当前所有窗口与远端分栏共用同一本机主进程，该操作仅作用于本机。",
+    };
   } else if (kind === "use-external") {
     opts = {
       type: "warning",
@@ -2472,6 +2488,7 @@ async function fastfetchConfirm(kind, info) {
       noLink: true,
       message: "确认授权使用本机（" + plat + "）已安装的外部 Fastfetch？",
       detail: "授权后仅用于本机温度读取，并核验固定版本与文件完整性" + (label ? "（来源：" + label + "）" : "") +
+        (realPath ? "。\n文件：" + realPath : "") +
         "；插件不会更新或删除外部程序。当前所有窗口与远端分栏共用同一本机主进程，该操作仅作用于本机。",
     };
   } else if (kind === "uninstall") {
@@ -2771,8 +2788,9 @@ function initFastfetchManager() {
         try {
           const r = await pyRuntime.resolve("fastfetch-lock");
           if (!r || typeof r.executable !== "string" || !r.executable) return null;
+          /* 只带一份前缀参数：acquireInstallLock 取 args；此前 pre/args 同值被同时展开，Windows `py -3` 拼成 `-3 -3` 致锁恒失败 */
           const pre = Array.isArray(r.prefixArgs) ? r.prefixArgs.slice() : [];
-          return { cmd: r.executable, args: pre, pre };
+          return { cmd: r.executable, args: pre };
         } catch (e) {
           fastfetchLog("python resolve failed:", e);
           return null;

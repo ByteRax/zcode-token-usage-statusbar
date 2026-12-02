@@ -316,6 +316,59 @@ test("native confirm & pickFile: wording includes local platform, defaultId/canc
   assert.deepEqual([...openCalls[0].cfg.properties], ["openFile"]);
 });
 
+test("update/reinstall go through the native confirm too (R2-B1): default cancel, no dialog for unknown kinds, external dialog shows realpath", async () => {
+  const wc = makeWc(2);
+  const fakeOwner = { isDestroyed: () => false };
+  const { sb, dialogCalls } = makeSliceSandbox({ ownerMap: new Map([[wc, fakeOwner]]) });
+  const seenKinds = [];
+  sb.fastfetchManager = {
+    isBusy: () => false,
+    install: async (kind) => {
+      seenKinds.push(kind);
+      const ok = await sb.fastfetchConfirm(kind, { version: "2.72.0", bytes: 2120897 });
+      return ok ? { ok: true, operationId: HEX_A } : { ok: false, errorCode: "user-declined" };
+    },
+    useExternal: async () => {
+      const ok = await sb.fastfetchConfirm("use-external", { label: "homebrew-arm", realpath: "/opt/homebrew/Cellar/fastfetch/2.72.0/bin/fastfetch\n\u0007" });
+      return ok ? { ok: true, status: {} } : { ok: false, errorCode: "user-declined" };
+    },
+  };
+  // 桩对话框回 1（确认键）：更新/重装都必须弹框且默认键=取消
+  sb.dialog.showMessageBox = async (owner, cfg) => { dialogCalls.push({ owner, cfg }); return { response: 1 }; };
+  const replies = [];
+  for (const action of ["resmon-fastfetch-update", "resmon-fastfetch-reinstall"]) {
+    const before = sb.__deliveries;
+    await sb.handleResmonRequest({ action, requestId: action }, wc);
+    replies.push(action);
+  }
+  assert.deepEqual(seenKinds, ["update", "reinstall"]);
+  assert.equal(dialogCalls.length, 2);
+  for (const d of dialogCalls) {
+    assert.equal(d.owner, fakeOwner);
+    assert.equal(d.cfg.defaultId, 0);
+    assert.equal(d.cfg.cancelId, 0);
+    assert.deepEqual([...d.cfg.buttons], ["取消", d === dialogCalls[0] ? "更新" : "重新安装"]);
+    assert.match(d.cfg.detail, /校验 SHA256/);
+  }
+  assert.match(dialogCalls[0].cfg.message, /更新本机（macOS arm64）/);
+  assert.match(dialogCalls[1].cfg.message, /重新安装本机（macOS arm64）/);
+
+  // 外部授权框展示真实路径（剥控制字符），且仍只经本地模态框
+  await sb.handleResmonRequest({ action: "resmon-fastfetch-use-external", requestId: "ue1", candidateId: HEX_B }, wc);
+  assert.equal(dialogCalls.length, 3);
+  assert.match(dialogCalls[2].cfg.detail, /文件：\/opt\/homebrew\/Cellar\/fastfetch\/2\.72\.0\/bin\/fastfetch；/);   // 末尾换行与 BEL 作为控制字符被剥掉
+  assert.equal(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u0007]/.test(dialogCalls[2].cfg.detail), false, "控制字符必须被剥掉");
+
+  // 未知 kind 直接 false 且不弹框
+  assert.equal(await sb.fastfetchConfirm("format-disk", {}), false);
+  assert.equal(dialogCalls.length, 3);
+
+  // 桩对话框回 0（取消）：管理器 confirm=false → user-declined，零事务
+  sb.dialog.showMessageBox = async (owner, cfg) => { dialogCalls.push({ owner, cfg }); return { response: 0 }; };
+  await sb.handleResmonRequest({ action: "resmon-fastfetch-reinstall", requestId: "r-declined" }, wc);
+  assert.equal(seenKinds.length, 3);
+});
+
 test("concurrency: 8 resmon-fastfetch-install requests in one tick show only 1 confirm dialog and 7 immediately reply busy", async () => {
   const wc = makeWc(1);
   const fakeOwner = { isDestroyed: () => false };
@@ -599,9 +652,10 @@ test("initFastfetchManager wires python resolver, dynamic sysmon parse, onEvent 
   assert.ok(h.lastFfOpts, "启动时应装配 fastfetch-manager");
   assert.equal(h.lastFfOpts.runtimeDir, h.runtimeDir);
 
-  // python 回调将 pyRuntime.resolve 映射为 { cmd, args, pre }；解析失败返回 null
+  // python 回调将 pyRuntime.resolve 映射为 { cmd, args }（只带一份前缀：Windows `py -3` 曾被拼成 `-3 -3`）；解析失败返回 null
   const py = await h.lastFfOpts.python();
-  assert.deepEqual(JSON.parse(JSON.stringify(py)), { cmd: "/usr/bin/python3", args: ["-3"], pre: ["-3"] });
+  assert.deepEqual(JSON.parse(JSON.stringify(py)), { cmd: "/usr/bin/python3", args: ["-3"] });
+  assert.equal("pre" in py, false);
   h.setPyResolveResult({ executable: null, prefixArgs: [], source: "none" });
   assert.equal(await h.lastFfOpts.python(), null);
 
