@@ -63,7 +63,7 @@ const NAMED_SLICES = {
   deepFind: ['    function deepFind() {', '    /* 输入框是否真的露在屏幕上'],
   anchorCard: ['    /* 从 textarea 向上找视觉卡片容器', '    /* 读原生 UI 的上下文总量'],
   ctxBandOf: ['    var CTX_BANDS', '    function html(d) {'],
-  updateLive: ['    function updateLive() {', '    /* v90：心跳'],
+  updateLive: ['    function updateLive() {', '    var ZU_HB_FAST_MS ='],
   autoCompactHelpers: ['    /* ---------- v179 自动压缩阈值（⚙ 面板渲染与提交的单一出口） ---------- */', '    function srcStatusText(sv) {'],
   autoCompactInfoText: ['    /* v179 阈值行文案', '    /* v487 上下文容量弹层分项构成增强'],
   paneScopeHelpers: ['  function collectSidWs()', '  /* ---------- 回复末尾速率行'],

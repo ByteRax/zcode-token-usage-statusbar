@@ -81,6 +81,7 @@ class El {
 
 /* 03 切片：fiberSideIdOf → detOwnerOf → detSeenKey/detStatsFor → v458 观察器块尾 */
 const DET_SLICE = '(function(){\n' +
+  sliceOverlay('  function zuDetFeatureEnabled() {', '  /* v79：统计行在 turn 容器内的落点') + '\n' +
   sliceOverlay('  function fiberSideIdOf(el) {', '  /* 节点只保存不透明令牌') +
   '\nreturn { detOwnerOf: detOwnerOf, list: zuSubDetPaneList, hasOwner: zuSubDetHasOwner,' +
   ' diag: zuSubDetDiag, tick: zuSubDetPaneTick, disposeAll: zuSubDetDisposeAll, ensure: zuSubDetEnsure,' +
@@ -508,20 +509,22 @@ test('v458 存量轮：zuSubDetIsLastTurnBox 只认窗格最后一个轮 tid（�
 });
 
 /* ---------- 全链夹具：富文本请求/回执 + 观察器 + 扫描循环 + 换代清理 + sharedTick ---------- */
-const CHAIN = '(function(){\n' +
+const CHAIN = '(function(){\n  var detTimer = 0;\n' +
+  sliceOverlay('  function zuDetFeatureEnabled() {', '  /* v79：统计行在 turn 容器内的落点') + '\n' +
   sliceOverlay('  var richTextDiag = ', '    if (!(typeof zuScanDetTurn === "function" && zuScanDetTurn(pending.owner, pending.tid))) scanDeterministicLines();\n  };', { includeEnd: true }) + '\n' +
   sliceOverlay('  /* ---------- 确定性历史行', '  function zuDiagStats(') + '\n' +
   '  function zuDiagStats() { return null; }\n' +
   sliceOverlay('  function cleanupDeterministic() {', '  /* ---------- 工具动词表') + '\n' +
-  sliceOverlay('  function sharedTick() {', '  detTimer = setInterval(sharedTick, 500);') +
-  '\n  detTimer = setInterval(sharedTick, 500);\n' +   // 与源码同款登记（切片止于这一句之前）
-  '\nreturn { scan: scanDeterministicLines, flush: zuFlushRichTextWants, deliver: window.__zusageDeliverTurnText,' +
+  sliceOverlay('  function sharedTick() {', '  var mpModalDispose = null;') +
+  '\nreturn { scan: scanDeterministicLines, tick: sharedTick, timer: detTimer, flush: zuFlushRichTextWants, deliver: window.__zusageDeliverTurnText,' +
   ' cache: richTextCache, diag: richTextDiag, list: zuSubDetPaneList, diagSub: zuSubDetDiag,' +
   ' cleanup: cleanupDeterministic, reqs: function () { return window.__zusagePluginRequests || []; } };})()';
 
 function makeChainctx(opts) {
   opts = opts || {};
   const body = new El('body');
+  const oldRow = opts.oldRow ? new El('blockquote', { 'data-zusage-deterministic': '1' }) : null;
+  if (oldRow) body.appendChild(oldRow);
   const storeOffs = [], acquired = [], intervals = [];
   let cleared = 0;
   const clock = { t: 1000 };
@@ -534,6 +537,8 @@ function makeChainctx(opts) {
     capPut: (obj, k, v) => { obj[k] = v; },
     cnUnits: () => true,
     state: { forceKmb: false, cost: 1, data: { remote_evidence: false }, rateLine: 1 },
+    supportsFeature: opts.supportsFeature || (() => true),
+    zuFeatureHiddenState: opts.featureHidden ? (() => true) : (() => false),
     MY_GEN: 7, richTextRequestEpoch: 0, richTextUnitEpoch: 1,
     richTextCache: {}, richTextAttempts: {}, richTextRequestTids: {}, richTextWants: {},
     richTextOwners: new WeakMap(), richTextOwnerSeq: 0,
@@ -555,7 +560,7 @@ function makeChainctx(opts) {
     JSON, console,
   });
   const api = vm.runInContext(CHAIN, ctx);
-  return { ctx, api, body, storeOffs, acquired, intervals, cleared: () => cleared, clock: clock };
+  return { ctx, api, body, oldRow, storeOffs, acquired, intervals, cleared: () => cleared, clock: clock };
 }
 
 /* 子代理窗格：body > root > box…；turns = [轮号…] */
@@ -567,6 +572,20 @@ function pane(h, turns, sid) {
   return { root: root, boxes: boxes };
 }
 const linesOf = el => el.querySelectorAll('blockquote[data-zusage-deterministic]');   // 行节点与其内的 <p> 都带该属性，只数行
+
+test('unsupported reply stats skips timer, scanning, observers and turn-text; removes old injected rows', () => {
+  const h = makeChainctx({ supportsFeature: () => false, oldRow: true });
+  const t = pane(h, ['msg_t1']);
+  assert.equal(h.api.timer, 0, 'no 500ms deterministic timer is started');
+  assert.equal(h.intervals.length, 0, 'the timer registration itself is skipped');
+  assert.equal(h.oldRow.isConnected, false, 'rows injected by an older generation are removed');
+  h.api.scan();
+  h.api.tick();
+  assert.equal(h.api.list().length, 0, 'no sub-agent observer is created');
+  assert.equal(h.api.reqs().some(request => request.action === 'turn-text'), false,
+    'no reply text request is queued');
+  assert.equal(linesOf(t.boxes[0]).length, 0, 'unsupported pages do not add new statistic rows');
+});
 
 test('v458 扫描旁路（行为）：两轮都没有 tracker 记录 → 只给最后一轮发带轮号的请求、此刻不插任何行；富文本到达后只在那一轮下插一行', () => {
   const h = makeChainctx();

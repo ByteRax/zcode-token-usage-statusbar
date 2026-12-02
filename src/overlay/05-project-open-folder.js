@@ -85,6 +85,7 @@
     } catch (e) { return false; }
   }
   function zuOpfOpen(p) {
+    if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("openProjectFolder")) return;
     try {
       var z = typeof window !== "undefined" ? window.zcode : null;
       if (!(z && typeof z.openInFileManager === "function")) { zuOpfFails(); return; }
@@ -152,7 +153,7 @@
     return menu.querySelector('[data-testid="virtual-project-worktrees"]') || menu.querySelector("[role='menuitem']");
   }
   function zuOpfScan() {
-    if (stale()) return;
+    if (stale() || (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("openProjectFolder"))) return;
     var z = typeof window !== "undefined" ? window.zcode : null;
     if (!(z && typeof z.openInFileManager === "function")) return;   // 宿主无桥函数：整链不注入
     var menus;
@@ -237,14 +238,16 @@
   }
   var zuOpfRaf = 0;
   var zuOpfObserver = null;
-  try {
-    if (document.body) {
-      zuOpfObserver = new MutationObserver(zuOpfSchedule);
-      zuOpfObserver.observe(document.body, { childList: true });   // 仅直属：portal 进出 body 才触发
-    }
-  } catch (e) { zuOpfObserver = null; }
-  try { document.addEventListener("contextmenu", zuOpfOnCtx, true); } catch (e) { }
-  try { document.addEventListener("pointerdown", zuOpfOnPointerDown, true); } catch (e) { }
+  if (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("openProjectFolder")) {
+    try {
+      if (document.body) {
+        zuOpfObserver = new MutationObserver(zuOpfSchedule);
+        zuOpfObserver.observe(document.body, { childList: true });   // 仅直属：portal 进出 body 才触发
+      }
+    } catch (e) { zuOpfObserver = null; }
+    try { document.addEventListener("contextmenu", zuOpfOnCtx, true); } catch (e) { }
+    try { document.addEventListener("pointerdown", zuOpfOnPointerDown, true); } catch (e) { }
+  }
   function zuOpfDispose() {
     try { if (zuOpfObserver) { zuOpfObserver.disconnect(); } } catch (e) { }
     zuOpfObserver = null;

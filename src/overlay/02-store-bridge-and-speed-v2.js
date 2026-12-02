@@ -998,6 +998,8 @@
   /* 返回是否真正入队（v467）：调用方（03 分片 backwait 标注）据此区分「等回执」与
    * 「已静默放弃」（缓存命中/尝试耗尽/身份拒绝），diag 不再恒显等回执。既有调用点忽略返回值。 */
   function zuRequestTurnText(owner, tid, stats) {
+    if (typeof supportsFeature === "function" && !supportsFeature("turnStatsLine")) return false;
+    if (typeof zuFeatureHiddenState === "function" && zuFeatureHiddenState("turnStatsLine")) return false;
     var key = zuRichKey(owner, tid);
     if (!tid || !key || richTextCache[key] || (richTextAttempts[key] || 0) >= RICH_TEXT_MAX_ATTEMPTS) {
       /* v360：!key 即零入队（rt.sent 不动）——占位每轮常驻且 rt 全 0 的头号静默落点。 */
@@ -1022,6 +1024,8 @@
     }
   }
   function zuFlushRichTextWants() {
+    if (typeof supportsFeature === "function" && !supportsFeature("turnStatsLine")) { richTextWants = {}; return; }
+    if (typeof zuFeatureHiddenState === "function" && zuFeatureHiddenState("turnStatsLine")) { richTextWants = {}; return; }
     zuSweepRichTextMiss();
     for (var sid in richTextWants) {
       var w = richTextWants[sid];
@@ -1064,6 +1068,8 @@
    * 计数，ok 与空桶是回执批级的下界，够定位「每轮常驻」的失败层）。 */
   window.__zusageDeliverTurnText = function (sid, text, unitEpoch, reason) {
     if (stale() || typeof sid !== "string") return;
+    if (typeof supportsFeature === "function" && !supportsFeature("turnStatsLine")) return;
+    if (typeof zuFeatureHiddenState === "function" && zuFeatureHiddenState("turnStatsLine")) return;
     var pending = richTextRequestTids[sid];
     /* v458：子代理窗格观察器 owner 同 noInst 门放行（typeof 守卫，见 zuFlushRichTextWants） */
     if (!pending || pending.unit !== richTextUnitEpoch || instances.indexOf(pending.owner) < 0 && !(typeof zuSubDetHasOwner === "function" && zuSubDetHasOwner(pending.owner)) ||

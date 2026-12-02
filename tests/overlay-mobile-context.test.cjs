@@ -12,14 +12,19 @@ const BOOT = '00-boot-state-i18n.js';
 const RENDER = '07-instance-render-and-tips.js';
 const BRIDGE = '08-instance-bridge-and-subrate.js';
 const MOUNT = '12-instance-mount-and-boot.js';
+const MOBILE_LOADER = 'src/mobile/20-overlay-loader.js';
 const contextSource = slice(BOOT, '  function mobileContext(', '  function sessionFor(');
-const updateSource = slice(BOOT, '  window.__zusageUpdate =', '  window.__zusagePluginRequests');
+const updateSource = slice(BOOT, '  function zuDesktopPrepareFrame(d) {', '  window.__zusagePluginRequests');
 const selectSource = slice(BRIDGE, '    var mobileViewKey =', '      excOn = excActive(p);');
-const viewSource = slice(BRIDGE, '      var myTarget = p.remote_target || "";', '      /* 只切换实际显隐');
+const viewSource = slice(BRIDGE, '      var myTarget = p.remote_target || "";\n      var view = {', '      /* 只切换实际显隐');
 const htmlSource = slice(RENDER, '    function html(d) {', '    /* 当前会话识别');
 const helpers = slice(RENDER, '    function fmt(n, count)', '    /* 档位表') +
   slice(RENDER, '    function fmtTime(ms)', '    /* ---------- v202 预估费用') +
   slice(RENDER, '    function turnVBkt(', '    /* v202 本轮/今日 tooltip');
+/* C 阶段：手机端平台函数实装（同一套夹具分别装入两个实现）。切片含 loader 的帧缓存
+ * 基础（record/validId/readyUntil）与四个 zuMobile* 实现，装载后构造 zuPlat 适配器。 */
+const mobileLoaderBase = sliceOverlay('  var fragMap = new Map();', '  function handleFrameBytes', { file: MOBILE_LOADER });
+const mobilePlatSource = sliceOverlay('  /* ---------- v498 C 阶段平台函数', '  /* 唯一 UI 的源码随油猴脚本构建固定', { file: MOBILE_LOADER });
 
 function fixture(mobileMode = true) {
   const calls = { desktop: 0, guess: 0, hides: 0, themes: 0, closed: 0 };
@@ -27,7 +32,10 @@ function fixture(mobileMode = true) {
     window: { __zusageSpdSticky: { turns: ['desktop-history'] } },
     state: { show: { win: 1, turn: 1, today: 1, sub: 1, tools: 1, proj: 1 }, theme: 'default' },
     mobileMode, mobileBinding: '', lastSpeedHistory: { turns: ['desktop-history'] },
+    lastSpeedDays: null, lastWorktrees: null, lastCompactions: null,
     remoteCache: { previous: { total: 900 } }, remoteTodayCache: { previous: { total: 800 } },
+    readyUntil: Infinity,   // 手机帧复检：夹具帧按验收态处理（真实链路由 expireReady 管理）
+    __ZM_OVERLAY_SOURCE__: '',   // loader 基础切片携带的构建占位符（本测试不执行内嵌 overlay）
     instances: [], FATAL: {}, stale: () => false, instSid: 'task-a', pickedSid: '', pid: 'workspace-main',
     windowScope: null, nativeCtxVal: 0, main: { children: [] },
     liveStatsCur: null, liveKindCur: '', livePhaseCur: '', liveIconCur: '',
@@ -49,14 +57,23 @@ function fixture(mobileMode = true) {
   };
   const ctx = vm.createContext(s);
   vm.runInContext(contextSource + updateSource + helpers + '\nfunction ico() { return ""; }\n' + htmlSource, ctx);
-  vm.runInContext(selectSource + '      return {p:p,mobile:mobile};\n    }', ctx);
+  vm.runInContext(mobileLoaderBase + '\n' + mobilePlatSource, ctx);
+  /* C 阶段：手机模式装手机端实现（与 20 分片 loadOverlay 交付的同一批函数）；桌面模式
+   * render 的 platSelectView 只走本实例闭包实现，zuPlat 仅作 supportsFeature 桩。 */
+  ctx.zuPlat = {
+    valid: true,
+    supportsFeature: id => mobileMode && id === 'mobileScriptLink',
+    prepareFrame: ctx.zuMobilePrepareFrame, selectView: ctx.zuMobileSelectView,
+    publishPaneDemand: ctx.zuMobilePublishPaneDemand, startLiveSpeed: ctx.zuMobileStartLiveSpeed,
+  };
+  vm.runInContext(selectSource + '      return {p:p,mobile:mobile,sel:sel};\n    }', ctx);
   function select(d, sid = ctx.instSid) {
     ctx.instSid = sid;
     return ctx.render(d);
   }
   function view(d, sid = ctx.instSid) {
     const selected = select(d, sid);
-    ctx.p = selected.p; ctx.mobile = selected.mobile; ctx.d = d;
+    ctx.p = selected.p; ctx.mobile = selected.mobile; ctx.sel = selected.sel; ctx.d = d;
     vm.runInContext(viewSource, ctx);
     return ctx.view;
   }
@@ -85,11 +102,20 @@ test('mobile mode selects only the bound frame without desktop heuristics or unk
 test('page SID changes before the next frame immediately render the same-bar waiting state with no old today', () => {
   const h = fixture(), d = frame({ row: numbers(4141), today: numbers(7171) });
   h.view(d);
+  /* A 切 B 同样命中 scopeKey 清理块（sid 在键内）：预置已打开明细状态，验证切聊天即清。 */
+  h.ctx.speedChartHover = 8;
+  h.ctx.speedSel.range = 'all';
+  h.ctx.projTipKey = 'stale';
   const v = h.view(d, 'task-b');
   assert.equal(v.mobile.state, 'waiting');
   assert.equal(v.session.sid, 'task-b');
-  assert.equal(v.today.total, undefined);
+  /* C 阶段：等待态由 selectView 给出 session/today 为 null 的视图；render 消费时 session
+   * 回落为本页会话薄对象、today 交由 html() 空态分支，绝不带出上一目标的数据。 */
+  assert.equal(v.today, null);
   assert.equal(v.session.total, undefined);
+  assert.equal(h.ctx.speedChartHover, -1, 'A 切 B 清速度卡悬停明细');
+  assert.equal(h.ctx.speedSel.range, 'recent', 'A 切 B 复位速度筛选');
+  assert.equal(h.ctx.projTipKey, '', 'A 切 B 清项目明细归属键');
   const html = h.ctx.html(v);
   assert.match(html.s, /等待当前会话数据/);
   assert.doesNotMatch(html.s, /4141|7171|zu-sub/);
@@ -149,7 +175,7 @@ test('remote mobile today uses the current projected today without a real remote
   delete d.today;
   assert.equal(h.view(d).today, undefined);
   d.mobile.state = 'unavailable';
-  assert.equal(h.view(d).today.total, undefined);
+  assert.equal(h.view(d).today, null);   // C 阶段：非 ready 空态的 today 由 selectView 给 null
 });
 
 test('mobile empty states and incomplete ready frames never fabricate zero cells', () => {
@@ -223,6 +249,19 @@ function mountedFixture(theme = 'default', mobile = true) {
   const tools = vm.runInNewContext(declarations + '\n({harness})', { vm, console, source: currentSource() });
   const store = new Map([['zusage3.theme', theme]]);
   const h = tools.harness({ getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) });
+  if (mobile) {
+    /* C 阶段：手机模式经脚本节点临时属性交付平台适配器（与 20 分片 loadOverlay 同机制），
+     * 装手机端四实现——mounted 夹具据此覆盖 render 空态/恢复、mobileEmpty 与 prefer握手外链。 */
+    h.sandbox.__ZM_OVERLAY_SOURCE__ = '';   // loader 基础切片的构建占位符（mounted 夹具不执行内嵌 overlay）
+    vm.runInContext(mobileLoaderBase + '\n' + mobilePlatSource, h.sandbox);
+    const platScript = h.document.createElement('script');
+    platScript.__zusagePlatformApi = { apiVersion: 1, functions: {
+      supportsFeature: id => id === 'mobileScriptLink',
+      prepareFrame: h.sandbox.zuMobilePrepareFrame, selectView: h.sandbox.zuMobileSelectView,
+      publishPaneDemand: h.sandbox.zuMobilePublishPaneDemand, startLiveSpeed: h.sandbox.zuMobileStartLiveSpeed, onDisplayPrefsChanged() {},
+    } };
+    h.document.currentScript = platScript;
+  }
   h.window.__zusageMobileMode = mobile;
   h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
   const all = () => h.body.children.concat(...h.body.children.map(e => e.children));
@@ -256,6 +295,31 @@ test('mounted mobile empty bar keeps its original gear/settings and restores com
   h.window.__zusageDispose();
 });
 
+test('mounted TTL boundary delivers the unavailable empty frame through __zusageUpdate and recovers on a fresh frame', () => {
+  /* 复审修复（specs/statusbar-cross-platform-architecture.md prepareFrame 手机行）：交付复检
+   * 发现有效窗口已过时不再丢帧——按本帧 mobile 三元组交付 unavailable 空帧，__zusageUpdate
+   * 换键清上一目标缓存、render 走既有 scopeKey 清理，上一 binding 的数字与已打开明细立即
+   * 退场；窗口恢复后的新鲜 ready 帧正常放行。过期归约走 __zusageUpdate 全链（非直调
+   * prepareFrame），平台函数由脚本节点交付真实 loader 实现。 */
+  const h = mountedFixture('default');
+  const main = () => h.bar().querySelector('.zu-main');
+  h.window.__zusageUpdate(frame({ taskId: 'sid_a', binding: 'binding-a', row: numbers(4141), today: numbers(7171) }));
+  assert.match(main().innerHTML, /4141/, 'binding A numbers show while the validity window holds');
+  const diagBefore = h.window.__zusageDiag.spdFrame;
+  h.sandbox.readyUntil = Date.now() - 1;   // TTL 边界：交付复检时窗口已过（loader 切片在沙箱暴露的全局）
+  h.window.__zusageUpdate(frame({ taskId: 'sid_a', binding: 'binding-b', row: numbers(4242), today: numbers(8282) }));
+  const diag = h.window.__zusageDiag.spdFrame;
+  assert.ok(diag && diag !== diagBefore && diag.has === 0 && diag.t >= diagBefore.t,
+    'the expired delivery still advances the spdFrame diagnostic');
+  assert.equal(h.sandbox.readyUntil, 0, 'prepareFrame resets the registry window');
+  assert.doesNotMatch(main().innerHTML, /4141/, 'the stale binding A numbers are gone');
+  assert.match(main().innerHTML, /不可用/, 'the bar shows the unavailable empty state');
+  h.sandbox.readyUntil = Date.now() + 60000;   // 窗口恢复：B 的新鲜 ready 帧正常放行
+  h.window.__zusageUpdate(frame({ taskId: 'sid_a', binding: 'binding-b', row: numbers(4242), today: numbers(8282) }));
+  assert.match(main().innerHTML, /4242/, 'a fresh binding B ready frame renders after recovery');
+  h.window.__zusageDispose();
+});
+
 test('mobile mode does not start the 10Hz bridge heartbeat', () => {
   /* 移动端只消费中继投影帧：不绑本页 store，也不启动 100ms 桥心跳（空转唤醒）。 */
   const mobile = mountedFixture('default', true);
@@ -263,10 +327,21 @@ test('mobile mode does not start the 10Hz bridge heartbeat', () => {
   mobile.window.__zusageDispose();
   assert.equal(mobile.timers.size, 0);
 
+  /* 评审 r2 MINOR-2：桌面 startLiveSpeed 的 stop 清理随 dispose 生效——dispose 后计时器清零。
+   * 评审 r3 MINOR-1：行为断言加源码机制锁——兜底 clearInterval 同样清零，删掉 stop 路径行为仍绿。
+   * 复审修复：stop 本体即含 bridgeDetach（规格 stop 契约「退订并清理实例计时器」），
+   * 不是只在 dispose 尾部兜底；桌面订阅释放行为由下方 dispose 断言与本文件 ⑥ 覆盖。 */
+  assert.match(readOverlayPart('12-instance-mount-and-boot.js'),
+    /if \(typeof stopLiveSpeed === "function"\) stopLiveSpeed\(\);/,
+    'dispose walks the startLiveSpeed stop path, not only the bare clearInterval fallback');
+  assert.match(readOverlayPart('08-instance-bridge-and-subrate.js'),
+    /return function stop\(\) \{[^}]*hbStop\(\);\s*bridgeDetach\(bridge\.handle\);[^}]*\};/,
+    'startLiveSpeed stop detaches the bridge subscription itself, not only the dispose tail');
   const desktop = mountedFixture('default', false);
   /* F-01 规则 25：桥心跳是 100ms 的 setTimeout 链（非 interval）——桌面态恒有且只有一个在途 100ms 拍。 */
   assert.equal([...desktop.timers.values()].filter(t => t.ms === 100 && t.fn.name === "hbTick").length, 1);
   desktop.window.__zusageDispose();
+  assert.equal(desktop.timers.size, 0, 'desktop dispose clears the bridge heartbeat via the stop path');
 });
 
 test('mobile mode never arms the bridge heartbeat for relay frames carrying a session.sid', () => {
@@ -318,31 +393,84 @@ test('current source fragments parse together without generating build artifacts
   assert.doesNotThrow(() => new vm.Script(currentSource(), { filename: path.join(SRC_DIR, '(memory overlay)') }));
 });
 
+test('mobile prepareFrame re-validates frames; the demand and speed entries stay no-ops', () => {
+  /* C 阶段（specs/statusbar-cross-platform-architecture.md）：zuMobilePrepareFrame 只放行
+   * 已验收且仍有效的帧（畸形结构拒绝、ready 帧须携带唯一目标投影、交付时已过有效窗口的
+   * 帧按 unavailable 空帧交付）；有效帧原样返回，历史明细缺失时保持缺失（本函数不做任何
+   * 粘性回填）。 */
+  const h = fixture();
+  const d = frame({ row: numbers(5) });
+  assert.equal(h.ctx.zuMobilePrepareFrame(d), d, 'a valid ready frame passes through unchanged');
+  assert.equal(h.ctx.zuMobilePrepareFrame(null), null);
+  assert.equal(h.ctx.zuMobilePrepareFrame({ mobile: null }), null);
+  assert.equal(h.ctx.zuMobilePrepareFrame({ mobile: { state: 'ready' } }), null,
+    'a ready frame without the projection payload is rejected');
+  assert.equal(h.ctx.zuMobilePrepareFrame({ mobile: { state: 'ready' }, session: {}, recent: 'no' }), null);
+  h.ctx.readyUntil = Date.now() - 1;   // 有效窗口已过（expireReady 兜底前的交付前复检）
+  const expired = h.ctx.zuMobilePrepareFrame(frame({ row: numbers(6) }));
+  assert.equal(expired.mobile.state, 'unavailable', 'an expired ready frame is delivered as the unavailable empty frame, not dropped');
+  assert.equal(expired.mine, 'task-a');
+  /* 空帧由 loader 切片在 vm 上下文里现算，跨 realm 对象用序列化比对（deepEqual 会比原型）。 */
+  assert.equal(JSON.stringify(expired.session), '{}', 'session collapses to the empty object');
+  assert.equal(expired.recent.length, 0, 'recent collapses to the empty array');
+  assert.equal(JSON.stringify(expired.mobile),
+    JSON.stringify({ taskId: 'task-a', binding: 'binding-a', scopeKind: 'local', state: 'unavailable' }),
+    'the empty frame keeps this frame\'s own target triple');
+  assert.equal(h.ctx.readyUntil, 0, 'the registry window is reset alongside the delivered empty frame');
+  const waiting = frame({ state: 'waiting', row: numbers(7) });
+  h.ctx.readyUntil = 0;
+  assert.equal(h.ctx.zuMobilePrepareFrame(waiting), waiting, 'non-ready frames pass the structure check only');
+  h.ctx.readyUntil = Infinity;
+
+  /* 手机端 publishPaneDemand 留空：不写 __zusageWantSids/__zusageWantSid 等桌面泵全局；
+   * startLiveSpeed 返回空清理函数（桌面桥绑定数与新增心跳数为零由 mounted 断言锁定）。 */
+  h.ctx.window.__zusageWantSids = ['stale'];
+  h.ctx.window.__zusageWantSid = 'stale';
+  assert.equal(h.ctx.zuMobilePublishPaneDemand([{ sid: 'task-a' }]), undefined);
+  assert.deepEqual(h.ctx.window.__zusageWantSids, ['stale'], 'mobile demand publishing never touches the desktop pump globals');
+  const stop = h.ctx.zuMobileStartLiveSpeed({ sid: 'task-a', pid: 'workspace-main' });
+  assert.equal(typeof stop, 'function');
+  assert.doesNotThrow(() => stop(), 'the mobile stop function is a no-op');
+});
+
 test('mobile frames never write or sticky-restore desktop speed history', () => {
   /* v377：粘性轮表是桌面速度 Tooltip 的跨代缓存；移动模式不得写入（907 的 !isMobile），
    * 也不得在缺字段帧用它回补（911 的 !isMobile），否则桌面历史会漏进手机 V2 卡。
-   * 变异实验：删掉任一 !isMobile 门，本用例即红。 */
+   * 变异实验：删掉任一 !isMobile 门，本用例即红。
+   * 评审 r2 MINOR-1：worktrees/compactions/speed_days 捕获位与轮表同守卫，一并零写入锁定。 */
   const h = fixture(true);
   const desktopHistory = { turns: ['desktop-history'] };
   h.ctx.lastSpeedHistory = desktopHistory;
   h.ctx.window.__zusageSpdSticky = desktopHistory;
   const mobile = frame({ row: numbers(50) });
   mobile.speed_history = { turns: ['mobile-a'] };
+  mobile.speed_days = { days: ['mobile-days'] };
+  mobile.worktrees = { s: { cwd: '/m', root: '/m', bucket: 'b', name: 'n', ref: 'r', sha: '0' } };
+  mobile.compactions = { s: [{ ts: 1 }] };
   h.update(mobile);
   assert.equal(h.ctx.lastSpeedHistory, desktopHistory, 'mobile ready frame must not overwrite sticky history');
   assert.equal(h.ctx.window.__zusageSpdSticky, desktopHistory, 'mobile frame must not publish sticky history');
+  assert.equal(h.ctx.lastSpeedDays, null, 'mobile frame must not capture speed_days');
+  assert.equal(h.ctx.lastWorktrees, null, 'mobile frame must not capture worktrees');
+  assert.equal(h.ctx.lastCompactions, null, 'mobile frame must not capture compactions');
+  assert.equal(h.ctx.window.__zusageWorktrees, undefined, 'mobile frame must not publish worktrees');
+  assert.equal(h.ctx.window.__zusageCmpSticky, undefined, 'mobile frame must not publish compactions');
 
   const gap = frame({ row: numbers(60) });   // 缺 speed_history：桌面会走 sticky 回补，移动不会
   delete gap.speed_history;
   h.update(gap);
   assert.equal(gap.speed_history, undefined, 'mobile frame must not sticky-restore desktop history');
+  assert.equal(gap.speed_days, undefined, 'mobile frame must not sticky-restore speed_days');
 
   // 同一夹具切到桌面：写入与 sticky 回补都应生效（证明不是断言写死）
   h.ctx.mobileMode = false;
   const desktop = frame({ row: numbers(70) });
   desktop.speed_history = { turns: ['desktop-new'] };
+  desktop.worktrees = { s: { cwd: '/d', root: '/d', bucket: 'b', name: 'n', ref: 'r', sha: '1' } };
   h.update(desktop);
   assert.equal(h.ctx.lastSpeedHistory, desktop.speed_history, 'desktop frame still writes sticky history');
+  assert.equal(h.ctx.lastWorktrees, desktop.worktrees, 'desktop frame still captures worktrees');
+  assert.equal(h.ctx.window.__zusageWorktrees, desktop.worktrees, 'desktop frame still publishes worktrees');
   const desktopGap = frame({ row: numbers(80) });
   delete desktopGap.speed_history;
   h.update(desktopGap);

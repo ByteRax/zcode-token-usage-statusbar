@@ -84,7 +84,7 @@ function harness({ costLS = null } = {}) {
     querySelectorAll: selector => selector.startsWith('textarea,') ? panes : [],
     elementFromPoint: () => panes[0] || body });
   const timers = new Map(), frames = new Map(), observers = []; let id = 0;
-  const sandbox = vm.createContext({ window, document, console, innerHeight: 800, innerWidth: 1000,
+  const sandbox = vm.createContext({ window, document, console, URL, innerHeight: 800, innerWidth: 1000,
     location: { href: 'file:///fixture' },
     localStorage: { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) },
     getComputedStyle: () => ({ borderTopWidth: '1px', backgroundColor: 'black', opacity: '1', display: 'block', visibility: 'visible' }),
@@ -496,7 +496,7 @@ test('气泡内来源链接（下划线）点击走 openExternal 打开对应站
   const fxLink = { getAttribute: k => k === 'data-url' ? 'https://test' : null,
     closest: sel => sel === '.fx-link' ? fxLink : null };
   fx.listeners.get('click')[0]({ target: fxLink, stopPropagation: () => stop.push(1) });
-  assert.deepEqual(opened, ['https://models.dev/', 'https://test']);
+  assert.deepEqual(opened, ['https://models.dev/', 'https://test/']);
 });
 
 test('速度 tooltip：宽度帽收窄标记（:has 640）+ 预估费用行与模型明细块', () => {

@@ -75,7 +75,7 @@ function wantCtx(extra, cfgOver) {
   const cfg = Object.assign({ metrics: { cpu: 1, mem: 1, disk: 1 }, intervalMs: 5000 }, cfgOver || {});
   const ctx = Object.assign({
     instances: [], state: { sysmonCfg: cfg }, sysLevelState: {}, sysFrame: null, sysmonSubSent: '',
-    stale: () => false, sysmonScheduleExpiry: () => {},
+    window: {}, stale: () => false, sysmonScheduleExpiry: () => {},
     pluginRequest: (name, payload) => reqs.push({ name, payload }),
   }, extra || {});
   vm.runInNewContext(wantSlice + '\nglobalThis.recalc = sysmonWantRecalc;', ctx);
@@ -130,7 +130,7 @@ test('sysmonWantRecalc × 真实注册表：Tooltip 打开 → rc.metrics 全 11
     const reqs = [];
     const ctx = {
       instances: [], state: { sysmonCfg: null }, sysLevelState: {}, sysFrame: null, sysmonSubSent: '',
-      stale: () => false, sysmonScheduleExpiry: () => {},
+      window: {}, stale: () => false, sysmonScheduleExpiry: () => {},
       zuRcWantsSamples: () => true,
       zuRcWantsDetails: () => wantDetails,
       pluginRequest: (name, payload) => reqs.push({ name, payload }),
@@ -166,7 +166,7 @@ test('sysmonWantRecalc × 设置页消费者：分区可见性翻转必须穿过
   const reqs = [];
   const ctx = {
     instances: [], state: { sysmonCfg: null }, sysLevelState: {}, sysFrame: null, sysmonSubSent: '',
-    stale: () => false, sysmonScheduleExpiry: () => {},
+    window: {}, stale: () => false, sysmonScheduleExpiry: () => {},
     zuRcWantsSamples: () => true,
     zuRcWantsDetails: () => false,          // 顶栏消费中、Tooltip 未开
     zuRcTopScopesFor: () => ['system'],     // 顶栏只展示 system（范围矩阵见 overlay-resmon-registry）
