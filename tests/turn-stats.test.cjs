@@ -777,7 +777,7 @@ test('issue #483: the once-per-bind coalesced re-baseline is tracked per turn', 
   assert.equal(tracker.get('t').characterRate, 300, '轮 t 也重取了基线，不靠它在 Map 里的先后');
 });
 
-test('WDA-76: backward clock skew before shrink origin keeps held rate and does not extend hold span', () => {
+test('WDA-76: backward clock skew before shrink origin keeps held rate and does not shorten or extend hold span', () => {
   let now = 5000;
   const tracker = createTracker({ now: () => now });
   tracker.ingest(snapshot(1, [header(), text('a'.repeat(100))]));
@@ -786,10 +786,10 @@ test('WDA-76: backward clock skew before shrink origin keeps held rate and does 
   assert.equal(tracker.get('t').characterRate, 300);
   now = 6500;
   tracker.ingest(snapshot(3, [header(), text('a'.repeat(200))]));   // 缩水，originAt=6500，hold 到 8500
-  now = 6400;                                                       // 时钟回拨早于 originAt
-  tracker.ingest(snapshot(4, [header(), text('a'.repeat(150))]));   // 必须保住 held rate=300 且不倒推 originAt
-  now = 7000;
-  assert.equal(tracker.get('t').characterRate, 300, '时钟回拨期间不得抹掉沿用速率闪烁为空');
+  now = 4000;                                                       // 时钟大幅回拨早于 originAt（若未守卫会缩短 until 至 6000 导致 6600 早衰）
+  tracker.ingest(snapshot(4, [header(), text('a'.repeat(150))]));   // 必须保住 held rate=300 与原 until=8500
+  now = 6600;
+  assert.equal(tracker.get('t').characterRate, 300, '时钟回拨不得抹掉沿用速率或提前失效保持窗');
   // 即使后续多次续期，hold 也不得因 originAt 被倒推而超过原 originAt+HOLD_MAX_SPAN_MS（6500+6000=12500）
   now = 8400; tracker.ingest(snapshot(5, [header(), text('a'.repeat(140))]));
   now = 10400; tracker.ingest(snapshot(6, [header(), text('a'.repeat(130))]));
