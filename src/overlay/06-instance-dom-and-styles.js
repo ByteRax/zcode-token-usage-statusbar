@@ -1387,7 +1387,7 @@
       ".zu-settings .zu-mascot-pose-btn[aria-pressed=\"true\"]{border-color:var(--zu-ui-c-primary,var(--color-primary,#fff));background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
       /* v554 宠物库（05-pet-library-ui）：「我的宠物」卡（06 静态骨架回填）+「添加宠物」文档级单例弹框。
        * 全部颜色/字号/层级/阴影走 Token；遮罩复用 .zu-ud-dlg 同款 color-mix + --zu-ui-c-bg 语义 Token。 */
-      ".zu-settings .zu-pet-card{margin:0 12px 12px;padding:12px;display:flex;flex-direction:column;gap:10px}" +
+      ".zu-settings .zu-pet-card{margin:0 0 12px;padding:12px;display:flex;flex-direction:column;gap:10px}" +
       ".zu-settings .zu-pet-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}" +
       ".zu-settings .zu-pet-title{font-weight:600;font-size:var(--zu-ui-fs-base,calc(var(--ui-font-size,14px) + 0px))}" +
       ".zu-settings .zu-pet-count{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
