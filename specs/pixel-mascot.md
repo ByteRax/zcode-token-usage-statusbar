@@ -85,10 +85,11 @@
 
 ### 阵容、master 与上限
 
-- `zuMascotActiveList()` = 原生六键阵容（键名、顺序、预设语义不变）+ 已启用第三方宠物（按 `enabledCustomIds` 顺序追加在原阵容之后），对跨窗/异步合流后的总可见数设兜底上限 8（超出时截断尾部第三方宠物，不丢原生）。`zuMascotMode()` 返回字符串不变：含第三方即 `"custom"`，关闭即 `"off"`，否则为原阵容 join。
+- `zuMascotActiveList()` = 原生六键阵容（键名、顺序、预设语义不变）+ 已启用第三方宠物（按 `enabledCustomIds` 顺序追加在原阵容之后），对跨窗/异步合流后的总可见数设兜底上限 16（超出时截断尾部第三方宠物，不丢原生）。`zuMascotMode()` 返回字符串不变：含第三方即 `"custom"`，关闭即 `"off"`，否则为原阵容 join。
 - master = 原生阵容任一在场 || 第三方任一启用，全仓唯一派生入口 `zuMascotMasterOf()`；00 启动初值只看原生阵容，宠物配置到达与跨窗 `storage` 同步均由此重算 `state.mascotEnabled` 并持久化。「全员休息」预设在第三方清空 CAS 在途时不提前置 0，回执后重算。zuPetClient 分片缺席、未探测或旧冷主进程一律按「无第三方」降级。
-- 可见 actor 上限 8：`zuMascotCapCheck(delta)` 按原生 g/c/k/d/w 各 1、m 计 3 个 mini 变体，加已启用第三方数及可选增量 `delta`（默认 0，第三方新增前传 `+1`）；设置页预设切换同样预检，超限拒绝并恢复原阵容、给双语提示，不静默让其它宠物休息。
-- 预览舞台只展示原生阵容（空花名册回退 `quad_crabs` 语义不变），与真实宠物完全分离。
+- 第三方宠物空闲自主巡逻（v557，用户指定）：会话空闲（animator base 为 idle、无环视注视、未拖拽、非 reduced-motion、非 polite 隐藏）时，随机间歇（约 5–12s）后沿输入框舞台地面走动 1.4–4s（图集 1/2 行跑动帧，随机方向，到舞台边折返），走完回待机；会话相位（thinking/typing/tool → running、等待 → waiting、失败 → failed）、拖拽、悬停挥手任意存在即让位；仅输入框舞台——自由停放位与「全状态实时预览」不巡逻。
+- 可见 actor 上限 16（v557 起，原 8）：`zuMascotCapCheck(delta)` 按原生 g/c/k/d/w 各 1、m 计 3 个 mini 变体，加已启用第三方数及可选增量 `delta`（默认 0，第三方新增前传 `+1`）；设置页预设切换同样预检，超限拒绝并恢复原阵容、给双语提示，不静默让其它宠物休息。
+- 预览舞台展示原生阵容 + 已启用第三方宠物（v557 起；空花名册回退 `quad_crabs` 语义不变）：第三方以 sprite 条目追加在原生之后，复用正式舞台的素材接线（`zuMascotAttachSprite`）与逐帧渲染，姿态按钮按映射驱动（`thinking`/`typing`/`building`/`compacting`/`error`/`idle-laptop` → 对应会话状态，其余姿态对第三方呈现待机）；会话驱动的逐窗格任务姿态不属于预览（预览无会话身份）。
 
 ### actor 接线（sprite）
 

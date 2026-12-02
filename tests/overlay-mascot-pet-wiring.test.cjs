@@ -254,18 +254,23 @@ test('master: native-only, custom-only, both and empty', () => {
   assert.equal(off.ctx.zuMascotMasterOf(), false);
 });
 
-test('cap: native m counts 3, boundary 7/8/9 and bilingual msg', () => {
+test('cap: native m counts 3, boundary 15/16/17 and bilingual msg (v557 cap 16)', () => {
   const second = Object.assign({}, DEMO_PKG, { key: 'petdex-two', id: 'two' });
-  const h = createHarness({ roster: { c: 1, k: 1, d: 1, w: 1, m: 1 }, packages: [DEMO_PKG, second], config: { enabledCustomIds: [] } });
+  const extras2 = [];
+  for (let i = 0; i < 8; i++) extras2.push(Object.assign({}, DEMO_PKG, { key: 'local-x' + i, id: 'x' + i }));
+  const h = createHarness({ roster: { c: 1, k: 1, d: 1, w: 1, m: 1 }, packages: [DEMO_PKG, second].concat(extras2), config: { enabledCustomIds: [] } });
   let cap = h.ctx.zuMascotCapCheck();
-  assert.deepEqual([cap.ok, cap.count, cap.max], [true, 7, 8]);
-  h.clientConfig.enabledCustomIds = ['local-demo'];
+  assert.deepEqual([cap.ok, cap.count, cap.max], [true, 7, 16]);
+  // 补足到 15 只原生当量（m 一个键计 3）：再加 8 个仅计数的花名册键不现实，用两批第三方把计数推到边界
+  const extras = [];
+  for (let i = 0; i < 8; i++) extras.push(Object.assign({}, DEMO_PKG, { key: 'local-x' + i, id: 'x' + i }));
+  h.clientConfig.enabledCustomIds = ['local-demo'].concat(extras.map((p) => p.key));   // 7 原生当量 + 9 第三方 = 16
   cap = h.ctx.zuMascotCapCheck();
-  assert.deepEqual([cap.ok, cap.count], [true, 8]);
-  h.clientConfig.enabledCustomIds = ['local-demo', 'petdex-two'];
+  assert.deepEqual([cap.ok, cap.count], [true, 16]);
+  h.clientConfig.enabledCustomIds = ['local-demo', 'petdex-two'].concat(extras.map((p) => p.key));   // 17 → 拒
   cap = h.ctx.zuMascotCapCheck();
-  assert.deepEqual([cap.ok, cap.count, cap.max], [false, 9, 8]);
-  assert.ok(cap.msg && cap.msg.indexOf('8') >= 0, 'over-cap message mentions the limit');
+  assert.deepEqual([cap.ok, cap.count, cap.max], [false, 17, 16]);
+  assert.ok(cap.msg && cap.msg.indexOf('16') >= 0, 'over-cap message mentions the limit');
   assert.equal(h.ctx.zuMascotCapCheck().msg.length > 0, true);
 });
 
@@ -612,13 +617,15 @@ test('integration: a sprite attaching mid-turn starts from the phase the stage a
 });
 
 // ---------- R1 对抗审查回归用例（J-R1-RENDER-04/10/11/12/13/14/15/19） ----------
-test('R1-10a: zuMascotCapCheck(delta) rejects adding 9th pet when 8 are already visible', () => {
-  const h = createHarness({ roster: { c: 1, k: 1, d: 1, w: 1, m: 1 }, packages: [DEMO_PKG], config: { enabledCustomIds: ['local-demo'] } });
-  assert.deepEqual([h.ctx.zuMascotCapCheck().ok, h.ctx.zuMascotCapCheck().count], [true, 8]);
+test('R1-10a: zuMascotCapCheck(delta) rejects adding 17th pet when 16 are already visible (v557 cap 16)', () => {
+  const extras = [];
+  for (let i = 0; i < 8; i++) extras.push(Object.assign({}, DEMO_PKG, { key: 'local-x' + i, id: 'x' + i }));
+  const h = createHarness({ roster: { c: 1, k: 1, d: 1, w: 1, m: 1 }, packages: [DEMO_PKG].concat(extras), config: { enabledCustomIds: ['local-demo'].concat(extras.map((p) => p.key)) } });
+  assert.deepEqual([h.ctx.zuMascotCapCheck().ok, h.ctx.zuMascotCapCheck().count], [true, 16]);
   const cap = h.ctx.zuMascotCapCheck(1);
   assert.equal(cap.ok, false);
-  assert.equal(cap.count, 9);
-  assert.ok(cap.msg.includes('8'));
+  assert.equal(cap.count, 17);
+  assert.ok(cap.msg.includes('16'));
 });
 
 test('R1-10b & R1-11b: preset click enforces cap and off-preset keeps master enabled while rest-all CAS is pending', () => {
@@ -923,30 +930,99 @@ test('R2-04 (R1-13): blurred window blocks sprite hover waving and gaze re-entry
   h.ctx.zuMascotDispose();
 });
 
-test('R2-05: zuMascotActiveList hard-caps visible actors at 8 by truncating overflow custom pets while keeping native lineup', () => {
-  const pkgB = Object.assign({}, DEMO_PKG, { key: 'local-b', id: 'b' });
-  // 原生 8 只（five_crabs）+ 第三方 2 只（跨窗合流超限）→ 截断多出的第三方，保留全部 8 只原生
+test('R2-05: zuMascotActiveList hard-caps visible actors at 16 (v557, was 8) by truncating overflow custom pets while keeping native lineup', () => {
+  const many = [];
+  for (let i = 0; i < 10; i++) many.push(Object.assign({}, DEMO_PKG, { key: 'local-' + i, id: 'p' + i }));
+  const keys = many.map((p) => p.key);
+  // 原生 8 只（five_crabs）+ 第三方 10 只（跨窗合流超限）→ 截断多出的第三方，保留全部 8 只原生 = 16
   const h1 = createHarness({
     roster: { g: 1, c: 1, k: 1, d: 1, w: 1, m: 1 },
-    packages: [DEMO_PKG, pkgB],
-    config: { enabledCustomIds: ['local-demo', 'local-b'] },
+    packages: many,
+    config: { enabledCustomIds: keys },
     mascotEnabled: 1,
   });
   const list1 = h1.ctx.zuMascotActiveList();
-  assert.equal(list1.length, 8, 'total visible capped at 8');
-  assert.deepEqual([...list1], ['glm', 'clawd', 'cat', 'dragon', 'whale', 'cowboy', 'shades', 'wizard'], 'native lineup preserved intact');
+  assert.equal(list1.length, 16, 'total visible capped at 16');
+  assert.deepEqual([...list1].slice(0, 8), ['glm', 'clawd', 'cat', 'dragon', 'whale', 'cowboy', 'shades', 'wizard'], 'native lineup preserved intact');
+  assert.equal(list1[15].kind, 'sprite');
+  assert.equal(list1[15].key, 'local-7', 'overflow tail custom pets truncated');
 
-  // 原生 7 只 + 第三方 2 只 → 保留 7 原生 + 前 1 只第三方 = 8
+  // 原生 7 只 + 第三方 10 只 → 保留 7 原生 + 前 9 只第三方 = 16
   const h2 = createHarness({
     roster: { g: 0, c: 1, k: 1, d: 1, w: 1, m: 1 },
-    packages: [DEMO_PKG, pkgB],
-    config: { enabledCustomIds: ['local-demo', 'local-b'] },
+    packages: many,
+    config: { enabledCustomIds: keys },
     mascotEnabled: 1,
   });
   const list2 = h2.ctx.zuMascotActiveList();
-  assert.equal(list2.length, 8, '7 native + 2 custom capped at 8');
-  assert.equal(list2[7].kind, 'sprite');
-  assert.equal(list2[7].key, 'local-demo', 'overflow tail custom pet truncated');
+  assert.equal(list2.length, 16, '7 native + 10 custom capped at 16');
+  assert.equal(list2[15].kind, 'sprite');
+  assert.equal(list2[15].key, 'local-8', 'overflow tail custom pet truncated');
+});
+
+test('R2-07: sprite idle patrol (v557) walks the composer stage and yields to session phases', () => {
+  const h = createHarness({ roster: { g: 1 }, packages: [DEMO_PKG], config: { enabledCustomIds: ['local-demo'] }, mascotEnabled: 1 });
+  h.ctx.zuMascotBoot();
+  h.setNow(1000);
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const actor = rec.actors.find((a) => a.entry);
+  assert.ok(actor && actor.adapter, 'sprite actor mounted on the composer stage');
+  assert.equal(actor.adapter.animator.name, 'idle', 'idle by default before patrol');
+  actor.patrol.nextAt = 500;
+  h.setNow(2000);
+  h.ctx.zuMascotRenderStage(rec);
+  assert.ok(actor.patrol.until > 0, 'patrol starts when the schedule is due');
+  assert.ok(['running-right', 'running-left'].includes(actor.adapter.animator.name), 'walk anim entered');
+  const x1 = actor.x;
+  h.setNow(2200);
+  h.ctx.zuMascotRenderStage(rec);
+  assert.ok(actor.x !== x1 || actor.patrol.until === 0, 'position advances (or walk already finished)');
+  // 会话相位让位：thinking → base running，巡逻计时清零、不再强制回 idle
+  h.setNow(2400);
+  h.ctx.zuMascotNotify(h.composer, 'thinking', { sid: 's1', turnId: 't1' });
+  assert.equal(actor.adapter.animator.base, 'running');
+  assert.equal(actor.patrol.until, 0, 'patrol yields to the session phase');
+  // 自由停放/预览不巡逻
+  actor.patrol.nextAt = 1;
+  h.setNow(3000);
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(actor.patrol.until, 0, 'session active keeps patrol off');
+});
+
+test('R2-06: 全状态实时预览在原生阵容之后追加已启用的第三方宠物（v557），姿态按钮按会话状态映射', () => {
+  const pkgs = [];
+  for (let i = 0; i < 3; i++) pkgs.push(Object.assign({}, DEMO_PKG, { key: 'local-' + i, id: 'p' + i }));
+  const h = createHarness({
+    roster: { g: 1, c: 1 },
+    packages: pkgs,
+    config: { enabledCustomIds: ['local-0', 'local-1'] },   // local-2 在库未启用
+    mascotEnabled: 1,
+  });
+  const stage = makeEl('DIV', { className: 'zu-mascot-preview-stage', clientWidth: 320 });
+  h.head.appendChild(stage);
+  h.ctx.zuMascotMountPreview(stage, 'idle');
+  const rec = h.ctx.zuMascotPreviewRec;
+  assert.ok(rec, 'preview stage is mounted');
+  const sprites = rec.actors.filter((a) => a.entry);
+  assert.equal(sprites.length, 2, 'enabled custom pets join the preview, disabled ones do not');
+  assert.ok(sprites.every((a) => a.adapter), 'sprite adapters attached via the stubbed loadAsset');
+  h.setNow(5000);
+  sprites[0].adapter.frameAt(5000);
+  assert.equal(sprites[0].adapter.animator.name, 'idle', 'preview sprites idle by default');
+
+  // 姿态按钮切到 thinking：sprite 走会话状态映射（thinking → running）
+  h.ctx.zuMascotMountPreview(stage, 'thinking');
+  sprites[0].adapter.frameAt(5000);
+  assert.equal(sprites[0].adapter.animator.name, 'running', 'pose buttons drive the sprite phase mapping');
+  assert.equal(sprites[0].lastPreviewPhase, 'thinking');
+
+  // 启用集变化（停用 local-1）→ 预览按签名重建，sprite 只剩 1 只
+  h.ctx.zuMascotPreviewRec.modeKey = '';
+  h.clientConfig.enabledCustomIds = ['local-0'];
+  h.ctx.zuMascotMountPreview(stage, 'idle');
+  const sprites2 = h.ctx.zuMascotPreviewRec.actors.filter((a) => a.entry);
+  assert.equal(sprites2.length, 1, 'preview repopulates when the enabled set changes');
 });
 
 test('R2-08: cancelled free-mode drag (blur / pointercancel / hidden / dispose) does not call setConfig while normal drop saves once', () => {

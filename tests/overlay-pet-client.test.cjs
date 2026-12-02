@@ -56,7 +56,7 @@ test('client: probe 成功 -> supported+ready；旧 revision 推送丢弃；单�
   const events = [];
   const state = makeHarness({
     handler: (req) => {
-      if (req.action === 'pet-lib-list') req.done({ ok: true, protocol: 1, revision: 5, packages: [PKG], totalBytes: 22, caps: { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 } });
+      if (req.action === 'pet-lib-list') req.done({ ok: true, protocol: 1, revision: 5, packages: [PKG], totalBytes: 22, caps: { maxVisible: 16, maxPackages: 50, maxTotalBytes: 134217728 } });
       else if (req.action === 'pet-config-get') req.done({ ok: true, protocol: 1, revision: 2, config: { schemaVersion: 1, revision: 2, enabledCustomIds: ['local-pika'], placement: 'composer', lookEnabled: true, hoverEnabled: true, radius: 220, scalePercent: 100, freePositions: {} } });
     },
   });

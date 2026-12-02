@@ -86,7 +86,7 @@ function mkCtx(over) {
     packages: [],
     config: { schemaVersion: 1, revision: 0, enabledCustomIds: [], placement: 'composer', lookEnabled: true, hoverEnabled: true, radius: 220, scalePercent: 100, freePositions: {} },
     libRevision: 4, cfgRevision: 7, totalBytes: 0,
-    caps: { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 },
+    caps: { maxVisible: 16, maxPackages: 50, maxTotalBytes: 134217728 },   // v557 起上限 16
     tasks: {},
     failConfig: null,
     probe: (f) => { calls.probe.push(f); },
@@ -121,7 +121,7 @@ function mkCtx(over) {
     zuPetClient: client,
     zuMascotCapCheck: (delta) => {
       const n = client.config.enabledCustomIds.length + (delta || 0);
-      return { ok: n <= 8, count: n, max: 8, msg: n > 8 ? '可见宠物已达上限' : '' };
+      return { ok: n <= 16, count: n, max: 16, msg: n > 16 ? '可见宠物已达上限' : '' };
     },
     setTimeout: () => 0,
     clearTimeout: () => {},
@@ -263,7 +263,7 @@ test('设置卡：旧主进程隐藏入口且不 probe；支持时回填且 prob
   assert.equal(ctx.zuPetLibSyncPanel(panel), true);
   assert.equal(card.hidden, false);
   assert.equal(ctx.__calls.probe.length, 1);
-  assert.match(card._q['.zu-pet-count'].textContent, /启用 0\/8 · 库 0\/50 · 素材 0\.0\/128 MiB/);
+  assert.match(card._q['.zu-pet-count'].textContent, /启用 0\/16 · 库 0\/50 · 素材 0\.0\/128 MiB/);
   assert.equal(card._q['.zu-pet-empty'].hidden, false, '空库显示引导（骨架带文案，回填只切 hidden）');
   assert.equal(card._q['.zu-pet-list']._html, '');
 
@@ -300,7 +300,7 @@ test('设置卡：列表条目、V2 环视解锁、控件值回填与禁用态',
   assert.equal(ctl.radiusR.disabled, false);
   assert.equal(card._q['.zu-pet-looknote'].hidden, true, '解释行隐藏');
   assert.equal(ctl.lookC.checked, true);
-  assert.match(card._q['.zu-pet-count'].textContent, /启用 1\/8/);
+  assert.match(card._q['.zu-pet-count'].textContent, /启用 1\/16/);
   const item = listHtmlAt(card);
   assert.ok(/<div class="zu-pet-item"[^>]*data-enabled="1"/.test(item), '启用态条目用 data-enabled="1"');
   assert.ok(/<button[^>]*data-act="toggle"[^>]*aria-pressed="true"/.test(item), '启用态按钮 aria-pressed="true"');
@@ -827,17 +827,17 @@ test('集成：缩略图按 05-pet-client 的 {ok, blob} 回执取图，位图�
 });
 
 /* ---------- 第一轮对抗审查修复回归（J-R1-RENDER-10/18/20/21/23） ---------- */
-test('上限校验 delta=1：已有 8 只可见宠时启用新宠（列表与弹窗立即启用）均传 delta=1 拦截第 9 只', () => {
+test('上限校验 delta=1：已有 16 只可见宠时启用新宠（列表与弹窗立即启用）均传 delta=1 拦截第 17 只', () => {
   const ctx = mkCtx(); load(ctx);
   const { panel, card } = mkPanelWithCard(ctx);
   seedCardCtls(card);
   ctx.__client.packages = [pkgOf('petdex-new')];
   const deltas = [];
-  // 模拟已有 8 只原生宠（新签名：count = 8 + enabledCustom + delta）
+  // 模拟已满 16 只可见宠（count = 16 + enabledCustom + delta；v557 起上限 16）
   ctx.zuMascotCapCheck = (delta) => {
     deltas.push(delta);
-    const n = 8 + ctx.__client.config.enabledCustomIds.length + (delta || 0);
-    return { ok: n <= 8, count: n, max: 8, msg: n > 8 ? '可见宠物已达上限（最多 8 只）' : '' };
+    const n = 16 + ctx.__client.config.enabledCustomIds.length + (delta || 0);
+    return { ok: n <= 16, count: n, max: 16, msg: n > 16 ? '可见宠物已达上限（最多 16 只）' : '' };
   };
   ctx.zuPetLibSyncPanel(panel);
 
@@ -846,8 +846,8 @@ test('上限校验 delta=1：已有 8 只可见宠时启用新宠（列表与弹
   item.appendChild(toggleBtn);
   ctx.zuPetLibPanelClick({ target: toggleBtn }, panel);
   assert.deepEqual(deltas, [1], 'petLibToggleKey 以 delta=1 调用 zuMascotCapCheck');
-  assert.equal(ctx.__calls.setConfig.length, 0, '第 9 只被拒绝');
-  assert.match(card._q['.zu-pet-status'].textContent, /最多 8 只/);
+  assert.equal(ctx.__calls.setConfig.length, 0, '第 17 只被拒绝');
+  assert.match(card._q['.zu-pet-status'].textContent, /最多 16 只/);
 
   // 弹窗安装成功后勾选「立即启用」同样传 delta=1
   const root = openModal(ctx);
@@ -976,9 +976,9 @@ test('界面细节：遮罩语义 Token、滑块 input 实时读数、英文界�
 });
 
 /* ---------- 第二轮对抗审查与真机预验修复回归（J-R2-RENDER-05/07、真机 3/4、重置联动） ---------- */
-test('J-R2-RENDER-05：7 原生在场 + 异步启用 1 只第三方在途时，再点第 8 只原生（或第 2 只第三方）被 zuMascotCapCheck 拦截；回执后恢复', () => {
+test('J-R2-RENDER-05：15 原生在场 + 异步启用 1 只第三方在途时，再点第 16 只原生（或第 2 只第三方）被 zuMascotCapCheck 拦截；回执后恢复', () => {
   const ctx = mkCtx();
-  let nativeCount = 7;
+  let nativeCount = 15;
   let pendingCb = null;
   let pendingPatch = null;
   ctx.__client.setConfig = (patch, done) => {
@@ -988,7 +988,7 @@ test('J-R2-RENDER-05：7 原生在场 + 异步启用 1 只第三方在途时，�
   };
   ctx.zuMascotCapCheck = (delta) => {
     const n = nativeCount + ctx.__client.config.enabledCustomIds.length + (delta || 0);
-    return { ok: n <= 8, count: n, max: 8, msg: n > 8 ? '可见宠物上限 8 只' : '' };
+    return { ok: n <= 16, count: n, max: 16, msg: n > 16 ? '可见宠物上限 16 只' : '' };
   };
   load(ctx);
   const { panel, card } = mkPanelWithCard(ctx);
@@ -996,7 +996,7 @@ test('J-R2-RENDER-05：7 原生在场 + 异步启用 1 只第三方在途时，�
   ctx.__client.packages = [pkgOf('petdex-a'), pkgOf('petdex-b')];
   ctx.zuPetLibSyncPanel(panel);
 
-  // 第 1 步：点击启用第三方 petdex-a（7+0+1=8 放行，但 setConfig 异步在途）
+  // 第 1 步：点击启用第三方 petdex-a（15+0+1=16 放行，但 setConfig 异步在途）
   ctx.petLibToggleKey('petdex-a');
   assert.equal(ctx.__calls.setConfig.length, 1);
   assert.deepEqual(plain(pendingPatch), { enabledCustomIds: ['petdex-a'] });
@@ -1007,25 +1007,25 @@ test('J-R2-RENDER-05：7 原生在场 + 异步启用 1 只第三方在途时，�
   ctx.petLibToggleKey('petdex-b');
   assert.equal(ctx.__calls.setConfig.length, 1, '第 2 只第三方在途超限被拒');
 
-  // 第 3 步：在途期间点原生花名册第 8 只（09 分片先将原生数置 8 再调 zuMascotCapCheck()）
-  nativeCount = 8;
+  // 第 3 步：在途期间点原生花名册第 16 只（09 分片先将原生数置 16 再调 zuMascotCapCheck()）
+  nativeCount = 16;
   const nativeCap = ctx.zuMascotCapCheck();
-  assert.equal(nativeCap.ok, false, '在途第三方计入上限，第 8 只原生被拒');
-  assert.equal(nativeCap.count, 9);
+  assert.equal(nativeCap.ok, false, '在途第三方计入上限，第 16 只原生被拒');
+  assert.equal(nativeCap.count, 17);
 
   // 第 4 步：模拟 config 推送先于回执落地——不重复计双份
-  nativeCount = 7;
+  nativeCount = 15;
   ctx.__client.config.enabledCustomIds = ['petdex-a'];
   const afterPush = ctx.zuMascotCapCheck();
   assert.equal(afterPush.ok, true, 'config 推送已落盘后不重复计算在途键');
-  assert.equal(afterPush.count, 8);
+  assert.equal(afterPush.count, 16);
 
   // 第 5 步：模拟回执失败后在途记录立即释放
   ctx.__client.config.enabledCustomIds = [];
   pendingCb({ ok: false, error: 'conflict' });
   const afterFail = ctx.zuMascotCapCheck();
   assert.equal(afterFail.ok, true, '回执结算后在途计数归零');
-  assert.equal(afterFail.count, 7);
+  assert.equal(afterFail.count, 15);
 });
 
 test('J-R2-RENDER-07：parsing 阶段关闭/按 Esc 触发 petLibCancelTask 时不扫描 st.tasks 误取消历史任务', () => {
@@ -1186,7 +1186,7 @@ function mkCasHarness(opts) {
         return;
       }
       if (action === 'pet-lib-list') {
-        done({ ok: true, protocol: 1, revision: 1, packages: o.packages || [pkgOf('petdex-a'), pkgOf('petdex-b')], totalBytes: 0, caps: { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 } });
+        done({ ok: true, protocol: 1, revision: 1, packages: o.packages || [pkgOf('petdex-a'), pkgOf('petdex-b')], totalBytes: 0, caps: { maxVisible: 16, maxPackages: 50, maxTotalBytes: 134217728 } });
         return;
       }
       if (action === 'pet-config-get') {
@@ -1201,11 +1201,11 @@ function mkCasHarness(opts) {
     const st = ctx.zuPetClient.get();
     const en = st && st.config && Array.isArray(st.config.enabledCustomIds) ? st.config.enabledCustomIds.length : 0;
     const n = nativeCount + en + (delta || 0);
-    return { ok: n <= 8, count: n, max: 8, msg: n > 8 ? '可见宠物已达上限（最多 8 只）' : '' };
+    return { ok: n <= 16, count: n, max: 16, msg: n > 16 ? '可见宠物已达上限（最多 16 只）' : '' };
   };
   boot(ctx);
   const pkgs = o.packages || [pkgOf('petdex-a'), pkgOf('petdex-b')];
-  ctx.zuPetClient.onPush({ protocol: 1, kind: 'view', revision: 1, packages: pkgs, totalBytes: 0, caps: { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 } });
+  ctx.zuPetClient.onPush({ protocol: 1, kind: 'view', revision: 1, packages: pkgs, totalBytes: 0, caps: { maxVisible: 16, maxPackages: 50, maxTotalBytes: 134217728 } });
   ctx.zuPetClient.onPush({ protocol: 1, kind: 'config', revision: serverRev, config: plain(serverCfg) });
   const { panel, card } = mkPanelWithCard(ctx);
   const ctl = seedCardCtls(card);
@@ -1356,9 +1356,9 @@ test('R3-UI-04：第一条请求失败时，排队的意图仍然发出并按最
   assert.equal(h.ctx.zuMascotCapCheck().count, 1, '在途待增计数结算后干净释放');
 });
 
-test('R3-UI-05：上限校验（在途 1 只待增时点另一只到第 9 只，及排队后原生增宠致发送时超 8）→ 拦截并提示上限、原生计数不失真', () => {
-  // 场景 A：6 原生 + A 在途（7）+ 点 B（点击时 8 放行排队），期间原生新增到 7 → A 落盘后总计 8，B 在发送时被拦截
-  const h = mkCasHarness({ nativeCount: 6 });
+test('R3-UI-05：上限校验（在途 1 只待增时点另一只到第 17 只，及排队后原生增宠致发送时超 16）→ 拦截并提示上限、原生计数不失真', () => {
+  // 场景 A：14 原生 + A 在途（15）+ 点 B（点击时 16 放行排队），期间原生新增到 15 → A 落盘后总计 16，B 在发送时被拦截
+  const h = mkCasHarness({ nativeCount: 14 });
   const btnA = h.mkToggleBtn('petdex-a');
   const btnB = h.mkToggleBtn('petdex-b');
 
@@ -1367,29 +1367,29 @@ test('R3-UI-05：上限校验（在途 1 只待增时点另一只到第 9 只，
   h.ctx.zuPetLibPanelClick({ target: btnB }, h.panel);
   assert.equal(h.sent.length, 1, 'B 排队等 A 结算');
 
-  // 原生花名册新增第 7 只：排队中的 B 不提前写进 petLibInFlightAdds，原生只看到 7+1(在途A)=8，不失真
-  h.setNativeCount(7);
+  // 原生花名册新增第 15 只：排队中的 B 不提前写进 petLibInFlightAdds，原生只看到 15+1(在途A)=16，不失真
+  h.setNativeCount(15);
   const midCap = h.ctx.zuMascotCapCheck();
   assert.equal(midCap.ok, true, '排队中的 B 不虚增原生花名册看到的在途计数');
-  assert.equal(midCap.count, 8);
+  assert.equal(midCap.count, 16);
 
-  // A 结算落盘（此时 7 原生 + 1 第三方 A = 8），拉起排队的 B → 发送时复核 zuMascotCapCheck(1) 为 9，拦截不发
+  // A 结算落盘（此时 15 原生 + 1 第三方 A = 16），拉起排队的 B → 发送时复核 zuMascotCapCheck(1) 为 17，拦截不发
   h.flushNext();
-  assert.equal(h.sent.length, 1, '发送时拦截第 9 只，不发第 2 条 setConfig');
+  assert.equal(h.sent.length, 1, '发送时拦截第 17 只，不发第 2 条 setConfig');
   assert.match(h.statusText(), /上限/, '发送时拦截提示上限文案');
   assert.deepEqual(h.getServerCfg().enabledCustomIds, ['petdex-a']);
   const afterCap = h.ctx.zuMascotCapCheck();
   assert.equal(afterCap.ok, true, '拦截后在途待增计数干净');
-  assert.equal(afterCap.count, 8);
+  assert.equal(afterCap.count, 16);
 
-  // 场景 B：7 原生 + A 在途（已达 8）时再点 B（第 9 只）→ 立即拦截提示上限且结算后也不补发
-  const h2 = mkCasHarness({ nativeCount: 7 });
+  // 场景 B：15 原生 + A 在途（已达 16）时再点 B（第 17 只）→ 立即拦截提示上限且结算后也不补发
+  const h2 = mkCasHarness({ nativeCount: 15 });
   const btnA2 = h2.mkToggleBtn('petdex-a');
   const btnB2 = h2.mkToggleBtn('petdex-b');
   h2.ctx.zuPetLibPanelClick({ target: btnA2 }, h2.panel);
   assert.equal(h2.sent.length, 1);
   h2.ctx.zuPetLibPanelClick({ target: btnB2 }, h2.panel);
-  assert.equal(h2.sent.length, 1, '第 9 只被拦截');
+  assert.equal(h2.sent.length, 1, '第 17 只被拦截');
   assert.match(h2.statusText(), /上限/, '提示上限文案');
   h2.flushNext();
   assert.equal(h2.sent.length, 1, 'A 结算后仍不会发出被拒的 B');

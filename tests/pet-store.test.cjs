@@ -237,7 +237,7 @@ test('store: 锁被死进程持有 -> pid 判据接管；活锁 30s 内 busy', a
 });
 
 test('store: caps（包数/总量）与冻结常量', async (t) => {
-  assert.deepEqual(pet.PET_STORE_CAPS, { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 });
+  assert.deepEqual(pet.PET_STORE_CAPS, { maxVisible: 16, maxPackages: 50, maxTotalBytes: 134217728 });   // v557 起上限 16
   const root = makeTmp(t);
   const pet2 = loadPetLibrary({ slices: SLICES });   // 独立模块实例：可改 caps 测 limit 语义
   pet2.PET_STORE_CAPS.maxPackages = 2;

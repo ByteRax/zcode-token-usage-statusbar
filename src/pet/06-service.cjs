@@ -10,7 +10,7 @@ const petCrypto = require("crypto");
 const petFs = require("fs");
 
 const PET_PROTOCOL = 1;
-const PET_LIB_CAPS = { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 };
+const PET_LIB_CAPS = { maxVisible: 16, maxPackages: 50, maxTotalBytes: 134217728 };   // v557 起 maxVisible 16（原 8）
 const PET_LIB_PLAN_TTL_MS = 10 * 60 * 1000;
 const PET_LIB_PROGRESS_MIN_MS = 200;
 const PET_LIB_CHUNK_BYTES = 262144;

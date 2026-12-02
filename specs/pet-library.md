@@ -50,7 +50,7 @@
 - 六键 `mascotRoster`、`mascotMode`、`mascotEnabled`、`mascotHabitat` 的键名与形状不变，旧预设不含新宠物。
 - master = `rosterAny || customAny`，经单一纯函数 `zuMascotMasterOf()` 重算；任何一处都不许只凭六键重算 master。
 - 「全员休息」= 清原生阵容 + 清第三方宠物的启用选择 + master 关（沿用既有预设语义；第三方选择的清除经主进程配置 CAS 写入，失败在「我的宠物」卡提示并按实际状态回填）。应用其它旧预设只改原生阵容，不动第三方宠物的启用状态（第三方宠物继续在场）；启用第三方宠物 = master 开且不改六键；关闭最后一只可见宠物 = master 关。
-- 可见 actor（含 mini 变体）超过 8 时拒绝启用并提示，不静默让其它宠物休息。原生阵容卡与第三方启用开关走同一纯函数 `zuMascotCapCheck(delta)`（`delta` 缺省 0，原生按 g/c/k/d/w 各 1 个、m 计 3 个 mini 变体，加已启用的第三方宠物数与 `delta`；启用新第三方宠前传 `1`）；第三方启用 `setConfig` 在途期间，尚未落盘的在途待增键一并计入 `zuMascotCapCheck` 且同键防重入，避免异步回执前再点原生或其它第三方宠物超 8；渲染端 `zuMascotActiveList()` 对跨窗/异步合流后的总可见数另设兜底上限 8，超出时截断尾部第三方宠物、保留原生阵容。
+- 可见 actor（含 mini 变体）超过 16 时拒绝启用并提示，不静默让其它宠物休息（v557 起上限 16，原 8）。原生阵容卡与第三方启用开关走同一纯函数 `zuMascotCapCheck(delta)`（`delta` 缺省 0，原生按 g/c/k/d/w 各 1 个、m 计 3 个 mini 变体，加已启用的第三方宠物数与 `delta`；启用新第三方宠前传 `1`）；第三方启用 `setConfig` 在途期间，尚未落盘的在途待增键一并计入 `zuMascotCapCheck` 且同键防重入，避免异步回执前再点原生或其它第三方宠物超 16；渲染端 `zuMascotActiveList()` 对跨窗/异步合流后的总可见数另设兜底上限 16（v557 起原 8），超出时截断尾部第三方宠物、保留原生阵容。
 
 ## 6. IPC 契约（信任门内）
 

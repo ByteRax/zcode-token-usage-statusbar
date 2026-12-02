@@ -422,8 +422,9 @@
      * → v554 宠物素材库（specs/pet-library.md；原选 v549、v550，首版改 v552，三者先后被硬件传感器增强线与统计详情线占用——v551、v553 为在途 PR 预留——最终顺延至 v554：设置「像素伙伴」新增「我的宠物」卡与「添加宠物」弹窗——在线安装 Awesome Codex Pet / Petdex 两画廊的宠物或本地导入 ZIP（主进程受限下载，SHA-256 / 尺寸 / 真实解码逐项校验；仓库不含任何宠物素材，全部由用户本机导入），Codex 图集 V1 / V2 接入既有 actor 舞台（新增悬停打招呼、拖拽方向、V2 十六向环视、窗口内自由停放），库与配置落在 ~/.zcode/zusage-pets/；主进程新增热模块 pet-library.cjs（src/pet/ 分片），首次启用需完全重启 ZCode。
      * → v555 设置「像素伙伴」的「我的宠物」卡移至「全状态实时预览」卡之后（用户指定顺序；与主卡、预览卡同级，不再嵌在主卡内）。
      * → v556 「添加宠物」弹窗 Petdex 外链统一指向 petdex.dev/collections/franchise-pokemon（用户指定，不再按语言分文档页）。
+     * → v557 可见宠物上限由 8 提升到 16（用户指定；zuMascotCapCheck / ActiveList 截断 / store·service caps 同步）；「全状态实时预览」在原生阵容之后追加已启用第三方宠物（复用素材接线与逐帧渲染，姿态按钮按会话状态映射）；第三方宠物空闲自主巡逻（图集 1/2 行走动帧，随机方向与间歇，会话相位与交互优先，仅输入框舞台）。
      */
-    var VERSION = "v556";
+    var VERSION = "v557";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

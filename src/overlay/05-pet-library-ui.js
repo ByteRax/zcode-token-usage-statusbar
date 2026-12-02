@@ -23,11 +23,11 @@ var petLibPanelRef = null;       /* 最近一次 sync 的设置面板（推送�
 var petLibListSig = "";          /* 宠物列表签名（lang+libRev+每项 key:format:enabled；门控整列表重绘） */
 var petLibProbed = false;        /* 每代只 probe 一次 */
 var petLibUnsub = null;
-var petLibInFlightAdds = [];     /* 在途启用第三方宠物的登记表（{ key }），纳入 zuMascotCapCheck 防并发超 8；仅在真实发起启用请求前登记、结算回调拉起下一条前释放，排队中的意图不提前登记 */
+var petLibInFlightAdds = [];     /* 在途启用第三方宠物的登记表（{ key }），纳入 zuMascotCapCheck 防并发超 16；仅在真实发起启用请求前登记、结算回调拉起下一条前释放，排队中的意图不提前登记 */
 var petLibCfgInFlight = null;    /* 当前在途的 pet-config-set 条目（同一时刻最多 1 条） */
 var petLibCfgPending = null;     /* 在途期间到来的最后一个待发意图（在途结算后按当时最新 st.config 求值并发送） */
 var petLibSuspendedNotice = false; /* 设置卡状态区当前是否展示着窗口挂起的中性提示 */
-var PET_LIB_DEFAULT_CAPS = { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 };
+var PET_LIB_DEFAULT_CAPS = { maxVisible: 16, maxPackages: 50, maxTotalBytes: 134217728 };   // v557 起 maxVisible 16（原 8）
 var PET_LIB_FOCUS_SEL = "button,input,select,textarea,[tabindex]";
 /* 画廊落地页（只读外链，走 window.zcode.openExternal；以 A 的画廊取证为准）：
  * v556 起 Petdex 统一指向 /collections/franchise-pokemon（用户指定）；codexpet 实测 /en/install 为 404，中英界面均保持 /zh/install。 */
@@ -255,8 +255,8 @@ function petLibCountText(st) {
   var cfg = st && st.config;
   var en = cfg && cfg.enabledCustomIds ? cfg.enabledCustomIds.length : 0;
   var n = st && st.packages ? st.packages.length : 0;
-  var zh = "启用 " + en + "/" + (caps.maxVisible || 8) + " · 库 " + n + "/" + (caps.maxPackages || 50) + " · 素材 " + petLibMib(st && st.totalBytes) + "/" + petLibMib(caps.maxTotalBytes) + " MiB";
-  var enS = "Enabled " + en + "/" + (caps.maxVisible || 8) + " · Library " + n + "/" + (caps.maxPackages || 50) + " · Assets " + petLibMib(st && st.totalBytes) + "/" + petLibMib(caps.maxTotalBytes) + " MiB";
+  var zh = "启用 " + en + "/" + (caps.maxVisible || 16) + " · 库 " + n + "/" + (caps.maxPackages || 50) + " · 素材 " + petLibMib(st && st.totalBytes) + "/" + petLibMib(caps.maxTotalBytes) + " MiB";
+  var enS = "Enabled " + en + "/" + (caps.maxVisible || 16) + " · Library " + n + "/" + (caps.maxPackages || 50) + " · Assets " + petLibMib(st && st.totalBytes) + "/" + petLibMib(caps.maxTotalBytes) + " MiB";
   return L(zh, enS);
 }
 function petLibItemsHtml(pkgs, enabled) {
@@ -365,16 +365,16 @@ function petLibWrapCapCheck() {
   zuMascotCapCheck = wrapped;
 }
 function petLibCapCheck(delta) {
-  /* 上限口径唯一归 G 的 zuMascotCapCheck(delta)（第三方启用与原生花名册共用 8 上限）；G 未集成时
+  /* 上限口径唯一归 G 的 zuMascotCapCheck(delta)（第三方启用与原生花名册共用 16 上限，v557 起原 8）；G 未集成时
    * 不另造计数，放行交给主进程 config 校验兜底（invalid → setConfig 失败提示）。 */
   if (typeof zuMascotCapCheck !== "function") return null;
   try { return zuMascotCapCheck(delta || 0); } catch (e) { return null; }
 }
 function petLibRunCapCheck(onCapFail) {
   petLibWrapCapCheck();
-  var cap = petLibCapCheck(1);   /* 启用新宠前带 +1 增量校验，第三方与原生阵容共用 8 上限（含在途待增） */
+  var cap = petLibCapCheck(1);   /* 启用新宠前带 +1 增量校验，第三方与原生阵容共用 16 上限（含在途待增，v557 起原 8） */
   if (cap && cap.ok === false) {
-    var msg = cap.msg || petLibCapText("count", cap.max || 8);
+    var msg = cap.msg || petLibCapText("count", cap.max || 16);
     if (typeof onCapFail === "function") onCapFail(msg);
     else zuPetLibNotice(msg);
     return false;

@@ -24,7 +24,7 @@ const petStorePath = require("path");
 const petStoreOs = require("os");
 const petStoreCrypto = require("crypto");
 
-const PET_STORE_CAPS = { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 };   // §5 冻结
+const PET_STORE_CAPS = { maxVisible: 16, maxPackages: 50, maxTotalBytes: 134217728 };   // §5 冻结（v557 起上限 16，原 8）
 const PET_STORE_GC_AGE_MS = 30 * 60 * 1000;      // stage/tmp 残留/gen 的超龄线：不确定则保留
 const PET_STORE_LOCK_STALE_MS = 30000;           // 锁龄兜底接管（活写者的锁靠 pid 判据保护）
 const PET_STORE_LOCK_TRIES = 40;                 // 有界等待 ≈4s，仍拿不到按 busy

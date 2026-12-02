@@ -593,18 +593,18 @@
   }
 
   function zuMascotCapCheck(delta) {
-    // 可见 actor 上限：原生 g/c/k/d/w 各 1、m 计 3 个 mini 变体，加已启用第三方宠物数（上限 8）。
+    // 可见 actor 上限：原生 g/c/k/d/w 各 1、m 计 3 个 mini 变体，加已启用第三方宠物数（上限 16，v557 起原 8）。
     // delta = 本次写入即将新增的宠物数（默认 0）：调用方在切换阵容/启用前预检（如第三方启用传 +1），
-    // 现状已满 8 时也按 count+delta 拒绝，杜绝 off-by-one 放行第 9 只（specs/pet-library.md §5.2）。
+    // 现状已满 16 时也按 count+delta 拒绝，杜绝 off-by-one 放行第 17 只（specs/pet-library.md §5.2）。
     var count = 0, r = typeof state === "object" && state && state.mascotRoster ? state.mascotRoster : null;
     if (r) count = (r.g ? 1 : 0) + (r.c ? 1 : 0) + (r.k ? 1 : 0) + (r.d ? 1 : 0) + (r.w ? 1 : 0) + (r.m ? 3 : 0);
     count += zuMascotEnabledCustom().length;
     if (typeof delta === "number" && isFinite(delta) && delta > 0) count += delta;
-    var max = 8, ok = count <= max, msg = "";
+    var max = 16, ok = count <= max, msg = "";
     if (!ok) {
       msg = typeof L === "function"
-        ? L("可见宠物上限 8 只，请先让其它宠物休息。", "Up to 8 visible pets — please rest some pets first.")
-        : "可见宠物上限 8 只，请先让其它宠物休息。";
+        ? L("可见宠物上限 16 只，请先让其它宠物休息。", "Up to 16 visible pets — please rest some pets first.")
+        : "可见宠物上限 16 只，请先让其它宠物休息。";
     }
     return { ok: ok, count: count, max: max, msg: msg };
   }
@@ -653,13 +653,13 @@
 
   function zuMascotActiveList() {
     // 原阵容在前、第三方以 sprite 条目追加在后；mode 字符串不受条目形状影响。
-    // 跨窗/异步合流兜底上限 8：优先保留原生阵容，超出时截断尾部第三方宠物（specs/pet-library.md §5.1）。
+    // 跨窗/异步合流兜底上限 16（v557 起原 8）：优先保留原生阵容，超出时截断尾部第三方宠物（specs/pet-library.md §5.1）。
     var out = zuMascotNativeList().slice();
     var keys = zuMascotEnabledCustom();
     if (!keys.length) return out;
     var snap = zuMascotPetSnap();
     var pkgs = snap && snap.packages;
-    for (var i = 0; i < keys.length && out.length < 8; i++) {
+    for (var i = 0; i < keys.length && out.length < 16; i++) {
       var key = keys[i], pkg = null;
       if (pkgs && pkgs.length) {
         for (var j = 0; j < pkgs.length; j++) {
@@ -1312,12 +1312,60 @@
     }
   }
 
+  // v557 第三方宠物空闲自主巡逻（specs/pixel-mascot.md）：会话空闲时随机沿输入框舞台走动（图集 1/2 行），
+  // 会话相位/拖拽/悬停/环视/reduced/polite 任一存在即让位；自由停放位与预览舞台不巡逻（自由位是用户摆放的、预览要静态看姿态）。
+  function zuMascotSpritePatrol(rec, actor, now, reduced, polite) {
+    var an = actor.adapter ? actor.adapter.animator : null;
+    if (!an) return;
+    var pd = actor.patrol;
+    if (!pd) pd = actor.patrol = { nextAt: now + 2500 + ((actor.idx * 1373) % 5000), until: 0, dir: (actor.idx & 1) ? 1 : -1 };
+    var canWalk = !rec.isFree && !rec.isPreview && !reduced && polite !== "hide" && !rec.liftHidden &&
+      !actor.dragging && an.base === "idle" && !an.gaze &&
+      an.name !== "waving" && an.name !== "jumping" && an.name !== "review";
+    if (!canWalk) {
+      if (pd.until) {
+        pd.until = 0;
+        pd.nextAt = now + 6000;
+        if (an.base === "idle" && (an.name === "running-right" || an.name === "running-left")) {
+          try { an.enter("idle", now); } catch (eP0) { }
+        }
+      }
+      return;
+    }
+    if (pd.until) {
+      if (now >= pd.until) {
+        pd.until = 0;
+        pd.nextAt = now + 5000 + Math.floor(Math.random() * 7000);
+        try { an.enter("idle", now); } catch (eP1) { }
+        return;
+      }
+      var pw = Math.max(60, (rec.stage ? rec.stage.clientWidth : 320) - 36);
+      if (an.name === "idle") { try { an.enter(pd.dir > 0 ? "running-right" : "running-left", now); } catch (eP2) { } }
+      actor.x += pd.dir * 0.8;
+      if (actor.x < 0) {
+        actor.x = 0; pd.dir = 1;
+        try { an.enter("running-right", now); } catch (eP3) { }
+      } else if (actor.x > pw - actor.w) {
+        actor.x = pw - actor.w; pd.dir = -1;
+        try { an.enter("running-left", now); } catch (eP4) { }
+      }
+      if (actor.el) actor.el.style.transform = "translate3d(" + Math.round(actor.x) + "px," + Math.round(actor.y || 0) + "px,0)";
+      return;
+    }
+    if (now >= pd.nextAt) {
+      pd.dir = Math.random() < 0.5 ? -1 : 1;
+      pd.until = now + 1400 + Math.floor(Math.random() * 2600);
+      try { an.enter(pd.dir > 0 ? "running-right" : "running-left", now); } catch (eP5) { }
+    }
+  }
+
   function zuMascotRenderSpriteActor(rec, actor, now, reduced, polite) {
     if (!actor.adapter) return;   // 素材在途：等待 loadAsset 回执，不绘制
     var hidden = polite === "hide" || !!rec.liftHidden;
     try { actor.adapter.setHidden(hidden, now); } catch (e) { }
     try { actor.adapter.setReduced(reduced, now); } catch (e2) { }
     zuMascotSyncSpriteBox(rec, actor);
+    zuMascotSpritePatrol(rec, actor, now, reduced, polite);
     var st = actor.adapter.slot ? actor.adapter.slot.state : "";
     if (st !== actor.slotState) {
       actor.slotState = st;
@@ -2373,11 +2421,27 @@
     p.habWrap = null; p.habitat = null; p.habitatCtx = null;
     p.actors = [];
     p.stage.innerHTML = "";
-    p.modeKey = zuMascotMode();
-    var list = zuMascotNativeList();   // 预览舞台只展示原生阵容（与真实宠物分离，specs/pet-library.md §9）
+    p.modeKey = zuMascotMode() + "|" + zuMascotEnabledCustom().join(",");   // 启用集变化也触发预览重建（v557）
+    // v557 起预览舞台 = 原生阵容 + 已启用第三方宠物（sprite 条目，specs/pixel-mascot.md「预览舞台」）：
+    // 素材接线与逐帧渲染复用正式舞台的 AttachSprite / RenderSpriteActor；会话任务姿态不属于预览。
+    var list = zuMascotNativeList();
     if (!list.length) list = ZU_MASCOT_MODES.quad_crabs;
     for (var j = 0; j < list.length; j++) {
       p.actors.push(zuMascotCreateActor(p, p.stage, list[j], j, list.length));
+    }
+    var pkeys = zuMascotEnabledCustom();
+    if (pkeys.length) {
+      var psnap = zuMascotPetSnap(), ppkgs = psnap && psnap.packages;
+      for (var k2 = 0; k2 < pkeys.length && p.actors.length < 16; k2++) {
+        var pk2 = pkeys[k2], pp2 = null;
+        if (ppkgs && ppkgs.length) {
+          for (var j2 = 0; j2 < ppkgs.length; j2++) {
+            if (ppkgs[j2] && ppkgs[j2].key === pk2) { pp2 = ppkgs[j2]; break; }
+          }
+        }
+        p.actors.push(zuMascotCreateActor(p, p.stage, { kind: "sprite", key: pk2, pkg: pp2, format: pp2 && pp2.format === 1 ? 1 : 2 }, p.actors.length, p.actors.length + 1));
+        zuMascotAttachSprite(p, p.actors[p.actors.length - 1]);
+      }
     }
     if (list.length > 0 && zuMascotHabitatEnabled()) zuMascotCreateHabitatEl(p, p.stage);
   }
@@ -2385,14 +2449,24 @@
   function zuMascotRenderPreview() {
     var p = zuMascotPreviewRec;
     if (!p || !p.stage) return;
-    if (p.modeKey !== zuMascotMode()) zuMascotPopulatePreview(p);
+    if (p.modeKey !== zuMascotMode() + "|" + zuMascotEnabledCustom().join(",")) zuMascotPopulatePreview(p);
     zuMascotSyncHabitatEl(p);
     var now = Date.now(), basePose = p.pose || "idle", reduced = zuMascotReducedMotion();
     var sw = p.stage.clientWidth || 320;
     if (typeof requestAnimationFrame !== "function") zuMascotStepPhysics(p.actors, sw, now, 1);
     var maxDepth = zuMascotSyncTowerPositions(p.actors, sw, reduced);
+    var PPOSE = { thinking: "thinking", typing: "typing", building: "building", compacting: "compacting", error: "failed", "idle-laptop": "typing" };
     for (var i = 0; i < p.actors.length; i++) {
       var a = p.actors[i], pose = basePose, opts = {};
+      if (a.entry) {   // v557：第三方在预览里按姿态按钮映射会话状态（其余姿态呈现待机）
+        var ph = PPOSE[pose] || "idle";
+        if (a.lastPreviewPhase !== ph) {
+          a.lastPreviewPhase = ph;
+          try { a.adapter.setStatus(ph, null, now); } catch (eSP) { }
+        }
+        zuMascotRenderSpriteActor(p, a, now, reduced, "show");
+        continue;
+      }
       if (a.kind === "glm" && (pose === "glmCode" || now < a.glmCodeUntil)) opts.glmCode = true;
       if (pose === "glmCode" && a.kind !== "glm") pose = "idle";
       if (a.kind === "cat" && (pose === "chroma" || maxDepth >= 3 || now < a.chromaUntil)) opts.chroma = true;

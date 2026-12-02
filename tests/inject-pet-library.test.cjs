@@ -132,7 +132,7 @@ test('pet library: cold boot assembles the real module; list/config replies go t
     assert.equal(byId['r-list'].ok, true);
     assert.equal(byId['r-list'].protocol, 1);
     assert.deepEqual(byId['r-list'].packages, [], 'fresh library root is empty');
-    assert.deepEqual([byId['r-list'].caps.maxVisible, byId['r-list'].caps.maxPackages, byId['r-list'].caps.maxTotalBytes], [8, 50, 134217728]);
+    assert.deepEqual([byId['r-list'].caps.maxVisible, byId['r-list'].caps.maxPackages, byId['r-list'].caps.maxTotalBytes], [16, 50, 134217728]);   // v557 起上限 16
     assert.deepEqual(byId['r-cfg'].config, { schemaVersion: 1, revision: 0, enabledCustomIds: [], placement: 'composer', lookEnabled: true, hoverEnabled: true, radius: 220, scalePercent: 100, freePositions: {} });
     assert.deepEqual([byId['r-bad'].ok, byId['r-bad'].error], [false, 'invalid'], 'unknown config keys are rejected by the module');
     assert.deepEqual([byId['r-unk'].ok, byId['r-unk'].kind, byId['r-unk'].error], [false, 'unsupported', 'unsupported']);
