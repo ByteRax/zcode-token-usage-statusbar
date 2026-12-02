@@ -140,15 +140,19 @@ try:
     from usage_stats import (
         MIN_GEN_MS as _TPS_MIN_GEN_MS,
         MAX_GEN_MS as _TPS_MAX_GEN_MS,
+        FirstTokenCoverRules as _FirstTokenCoverRules,
         hides_reasoning as _shared_hides_reasoning,
         query_first_token_covers as _query_first_token_covers,
+        query_first_token_cover_rules as _query_first_token_cover_rules,
         row_gen_ms as _shared_row_gen_ms,
     )
 except ImportError:   # 远端单文件直跑等无 usage_stats.py 场景：本模块内联兜底
     _TPS_MIN_GEN_MS = 200
     _TPS_MAX_GEN_MS = 3_600_000
+    _FirstTokenCoverRules = None
     _shared_hides_reasoning = None
     _query_first_token_covers = None
+    _query_first_token_cover_rules = None
     _shared_row_gen_ms = None
 
 
@@ -840,14 +844,15 @@ class _IncrState:
         t_start = _epoch_ms(day)
         t_end = _epoch_ms(day + timedelta(days=1))
         t_date = day.date()
-        covers = _provider_first_token_covers(con)
         if (now_ms - self.built_at >= _INCR_REBUILD_MS
                 or t_date != self.today_date
-                or t_start != self.today_start_ms
-                or covers != self.covers):
+                or t_start != self.today_start_ms):
             return False
 
         max_rid, cnt, anchor_id = self._probe(con, self.last_rowid)
+        covers = _provider_first_token_cover_rules(con, wm=(self.dbkey, max_rid))
+        if covers != self.covers:
+            return False
         if max_rid < self.last_rowid:
             return False
         if max_rid == self.last_rowid:
@@ -1683,7 +1688,7 @@ def _incr_get(con):
         st = _IncrState(
             dbkey, now_ms, max_rid, rid_id, cnt,
             _epoch_ms(day), _epoch_ms(day + timedelta(days=1)), day.date(),
-            _provider_first_token_covers(con),
+            _provider_first_token_cover_rules(con, wm=(dbkey, max_rid)),
         )
         if len(_INCR_STATES) > _INCR_MAX_STATES:
             _INCR_STATES.clear()
@@ -1838,7 +1843,7 @@ def _project_usage(con, sid, with_models=False):
         # 合成（rated_output/gen_ms 可加和，不能对分片 tps 再平均）。
         dur_sum = dur_pos_sum = dur_pos_n = ttft_pos_sum = ttft_pos_n = 0
         rated_acc = gen_acc = 0
-        covers = _provider_first_token_covers(con)
+        covers = _provider_first_token_cover_rules(con)
         proj_per_model = {}   # v375 逐模型速度（跨分片累加，main_turn 同口径）
         models_acc = {}
         model_names = {}
@@ -2082,7 +2087,7 @@ def _all_projects_usage(con):
             greq[m_key] = greq.get(m_key, 0) + r[3]
             gtot[m_key] = gtot.get(m_key, 0) + r[8]
         # 平均输出速度（全局）：Σ有效输出 ÷ Σ有效生成窗口，_project_usage 同源口径
-        covers = _provider_first_token_covers(con)
+        covers = _provider_first_token_cover_rules(con)
         rate_rows = con.execute(
             """select output_tokens, first_token_at, completed_at, started_at,
                       reasoning_tokens, model_id, provider_id
@@ -3239,65 +3244,185 @@ def hides_reasoning(model_id):
 
 
 _COVERS_TTL_S = 60.0
-_COVERS_CACHE = {"ts": 0.0, "set": frozenset()}   # 首块落章 provider 集合缓存（原地更新）
+_COVERS_CACHE = {"ts": 0.0, "set": frozenset(), "rules": None, "wm": None}   # 首块落章判定缓存（按水位隔离，原地更新）
 
 
-def _provider_first_token_covers(con):
-    """「首块即落章」的 provider 集合（底层计算委派 usage_stats.query_first_token_covers，
-    与 token_rate.first_token_covers 同源；常驻进程加 60s TTL 缓存摊薄全表扫描）。
-    测试改库后须重置 _COVERS_CACHE（ts=0.0 表示未缓存）。"""
+def _is_finite_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) != float("inf")
+
+
+class _FallbackCoverRules:
+    """远端单文件直跑（无 usage_stats.py）时的三态兜底规则，语义与 usage_stats.FirstTokenCoverRules 同构。"""
+    __slots__ = ("by_model", "by_provider", "heterogeneous")
+
+    def __init__(self, by_model=None, by_provider=frozenset(), heterogeneous=frozenset()):
+        self.by_model = dict(by_model) if by_model else {}
+        self.by_provider = frozenset(by_provider)
+        self.heterogeneous = frozenset(heterogeneous)
+
+    def covers(self, provider_id, model_id=None):
+        if not provider_id:
+            return False
+        if model_id is not None:
+            key = (provider_id, model_id)
+            if key in self.by_model:
+                return self.by_model[key]
+        if provider_id in self.heterogeneous:
+            return False
+        return provider_id in self.by_provider
+
+    def __contains__(self, provider_id):
+        return provider_id in self.by_provider and provider_id not in self.heterogeneous
+
+    def __eq__(self, other):
+        if isinstance(other, _FallbackCoverRules):
+            return (self.by_model == other.by_model
+                    and self.by_provider == other.by_provider
+                    and self.heterogeneous == other.heterogeneous)
+        return NotImplemented
+
+
+def _provider_first_token_covers(con, wm=None):
+    """「首块即落章」的 provider 集合（保持 frozenset[str] 返回，底层委派
+    usage_stats.query_first_token_covers；v540 按 (dbkey, max_rowid) 水位隔离，
+    消除跨库污染与 60s 翻转滞后；内存库不跨调用缓存）。
+    测试改库后仍兼容重置 _COVERS_CACHE（ts=0.0 表示未缓存）。"""
+    if con is None:
+        return frozenset()
     now = time.monotonic()
-    if _COVERS_CACHE["ts"] > 0.0 and now - _COVERS_CACHE["ts"] < _COVERS_TTL_S:
+    if wm is None:
+        wm = _usage_watermark(con)
+    if (wm is not None and _COVERS_CACHE["ts"] > 0.0
+            and now - _COVERS_CACHE["ts"] < _COVERS_TTL_S
+            and _COVERS_CACHE.get("wm") == wm
+            and _COVERS_CACHE.get("set") is not None):
         return _COVERS_CACHE["set"]
     if _query_first_token_covers is not None:
         res = _query_first_token_covers(con)
     else:
         out = set()
-        if con is not None:
-            try:
-                rows = con.execute(
-                    """select provider_id, count(*) n,
-                              sum(reasoning_tokens) sx, sum(time_to_first_token_ms) sy,
-                              sum(reasoning_tokens * time_to_first_token_ms) sxy,
-                              sum(reasoning_tokens * reasoning_tokens) sxx
-                       from model_usage
-                       where reasoning_tokens > 0 and time_to_first_token_ms is not null
-                         and provider_id is not null
-                       group by provider_id""").fetchall()
-                for r in rows:
-                    n = r[1] or 0
-                    sx = r[2] or 0
-                    denom = n * (r[5] or 0) - sx * sx
-                    if n < 5 or denom <= 0:
-                        continue
-                    slope = (n * (r[4] or 0) - sx * (r[3] or 0)) / denom
-                    if slope < 2.0:
-                        out.add(r[0])
-            except sqlite3.Error:
-                out = set()
+        try:
+            rows = con.execute(
+                """select provider_id, count(*) n,
+                          sum(reasoning_tokens) sx, sum(time_to_first_token_ms) sy,
+                          sum(reasoning_tokens * time_to_first_token_ms) sxy,
+                          sum(reasoning_tokens * reasoning_tokens) sxx
+                   from model_usage
+                   where status = 'completed'
+                     and reasoning_tokens > 0 and time_to_first_token_ms is not null
+                     and time_to_first_token_ms >= 0
+                     and provider_id is not null and provider_id != ''
+                   group by provider_id""").fetchall()
+            for r in rows:
+                n = r[1] or 0
+                sx = r[2] or 0
+                denom = n * (r[5] or 0) - sx * sx
+                if n < 5 or denom <= 0:
+                    continue
+                slope = (n * (r[4] or 0) - sx * (r[3] or 0)) / denom
+                if slope < 2.0:
+                    out.add(r[0])
+        except sqlite3.Error:
+            out = set()
         res = frozenset(out)
-    _COVERS_CACHE.update(ts=now, set=res)
-    return _COVERS_CACHE["set"]
+    if wm is not None:
+        keep_rules = _COVERS_CACHE.get("rules") if _COVERS_CACHE.get("wm") == wm else None
+        _COVERS_CACHE.update(ts=now, set=res, rules=keep_rules, wm=wm)
+    else:
+        _COVERS_CACHE.update(ts=0.0, set=res, rules=None, wm=None)
+    return res
+
+
+def _provider_first_token_cover_rules(con, wm=None, use_cache=True):
+    """三态「首块即落章」规则（v540：模型级优先 + 异构中转站 fail-closed，
+    按 (dbkey, max_rowid) 水位隔离缓存；单文件远端部署内联同构兜底）。"""
+    rules_cls = _FirstTokenCoverRules or _FallbackCoverRules
+    if con is None:
+        return rules_cls()
+    now = time.monotonic()
+    if use_cache:
+        if wm is None:
+            wm = _usage_watermark(con)
+        if (wm is not None and _COVERS_CACHE["ts"] > 0.0
+                and now - _COVERS_CACHE["ts"] < _COVERS_TTL_S
+                and _COVERS_CACHE.get("wm") == wm
+                and _COVERS_CACHE.get("rules") is not None):
+            return _COVERS_CACHE["rules"]
+    if _query_first_token_cover_rules is not None:
+        res = _query_first_token_cover_rules(con)
+    else:
+        by_model = {}
+        verdicts = {}
+        prov_agg = {}
+        try:
+            rows = con.execute(
+                """select provider_id, model_id, count(*) n,
+                          sum(reasoning_tokens) sx, sum(time_to_first_token_ms) sy,
+                          sum(reasoning_tokens * time_to_first_token_ms) sxy,
+                          sum(reasoning_tokens * reasoning_tokens) sxx
+                   from model_usage
+                   where status = 'completed'
+                     and reasoning_tokens > 0 and time_to_first_token_ms is not null
+                     and time_to_first_token_ms >= 0
+                     and provider_id is not null and provider_id != ''
+                   group by provider_id, model_id""").fetchall()
+            for r in rows:
+                pid, mid = r[0], r[1]
+                n, sx, sy, sxy, sxx = r[2] or 0, r[3] or 0, r[4] or 0, r[5] or 0, r[6] or 0
+                agg = prov_agg.get(pid)
+                if agg is None:
+                    prov_agg[pid] = [n, sx, sy, sxy, sxx]
+                else:
+                    agg[0] += n; agg[1] += sx; agg[2] += sy; agg[3] += sxy; agg[4] += sxx
+                denom = n * sxx - sx * sx
+                if mid is not None and mid != "" and n >= 5 and denom > 0:
+                    v = ((n * sxy - sx * sy) / denom) < 2.0
+                    by_model[(pid, mid)] = v
+                    verdicts.setdefault(pid, set()).add(v)
+        except sqlite3.Error:
+            return rules_cls()
+        hetero = frozenset(pid for pid, vs in verdicts.items() if True in vs and False in vs)
+        by_prov = set()
+        for pid, agg in prov_agg.items():
+            if pid in hetero:
+                continue
+            pn, psx, psy, psxy, psxx = agg
+            pdenom = pn * psxx - psx * psx
+            if pn >= 5 and pdenom > 0 and ((pn * psxy - psx * psy) / pdenom) < 2.0:
+                by_prov.add(pid)
+        res = rules_cls(by_model, by_prov, hetero)
+    if use_cache:
+        if wm is not None:
+            keep_set = _COVERS_CACHE.get("set") if _COVERS_CACHE.get("wm") == wm else None
+            _COVERS_CACHE.update(ts=now, set=keep_set, rules=res, wm=wm)
+        else:
+            _COVERS_CACHE.update(ts=0.0, set=frozenset(), rules=None, wm=None)
+    return res
 
 
 def _row_gen_ms(r, covers=frozenset()):
     """按 usage_stats.row_gen_ms / token_rate.py 同款口径算一行 model_usage 的生成时长；
-    first_token_at 缺失或窗口非正则不可信，返回 None（该请求不参与 last.tps 计算）。
+    first_token_at 缺失、非正或窗口非正则不可信，返回 None；思考/Claude 非 covers 行缺少
+    有效 started_at 时返回 None（v540 对齐 request_stats/scope_totals）。
     底层计算委派 usage_stats.row_gen_ms（支持远端单文件直跑无 usage_stats.py 时的内联兜底）。"""
     if _shared_row_gen_ms is not None:
         return _shared_row_gen_ms(r, covers, hides_reasoning_fn=hides_reasoning)
     ft, ct, st = r["first_token_at"], r["completed_at"], r["started_at"]
-    if not ft or not ct or ct <= ft:
+    if not (_is_finite_num(ft) and _is_finite_num(ct) and ft > 0 and ct > ft):
         return None
-    gen_ms = ct - ft
-    if (r["reasoning_tokens"] or hides_reasoning(r["model_id"])) and st and ct > st:
+    rt = r["reasoning_tokens"] or 0
+    mid = r["model_id"]
+    if (_is_finite_num(rt) and rt > 0) or hides_reasoning(mid):
         try:
             pid = r["provider_id"]
         except (KeyError, IndexError):
             pid = None
-        if pid not in covers:
-            gen_ms = ct - st   # 推理前置/Claude/判定缺证据：窗口前移到 started_at
-    return gen_ms
+        is_covered = covers.covers(pid, mid) if hasattr(covers, "covers") else (pid in covers)
+        if not is_covered:
+            if not (_is_finite_num(st) and st >= 0 and ct > st):
+                return None
+            return ct - st   # 推理前置/Claude/判定缺证据：窗口前移到 started_at
+    return ct - ft
 
 
 def _rate_sample(row, covers=frozenset()):
@@ -3309,14 +3434,21 @@ def _rate_sample(row, covers=frozenset()):
     return None
 
 
-def _last_valid_rate(con, sid, last, covers=frozenset()):
-    """最近有效生成速度及同一请求的起止；最多回查 3 倍扫描窗（60 条），缺有效样本时隐藏。"""
+def _last_valid_rate(con, sid, last, covers=frozenset(), is_child=False):
+    """最近有效生成速度及同一请求的起止；最多回查 3 倍扫描窗（60 条），缺有效样本时隐藏。
+    v540：主会话限定 main_turn/NULL（防 compact 等辅助源污染 last.tps），子代理/工作流
+    子会话放行 subagent/workflow_child（不误伤子代理只读分栏）。"""
     sample = _rate_sample(last, covers)
     if sample is not None:
         return sample
+    src_cond = (
+        "(query_source is null or query_source in ('subagent','workflow_child'))"
+        if is_child else
+        "(query_source is null or query_source='main_turn')"
+    )
     rows = con.execute(
-        """select output_tokens, first_token_at, completed_at, started_at, reasoning_tokens, model_id, provider_id
-           from model_usage where session_id=? and status='completed'
+        f"""select output_tokens, first_token_at, completed_at, started_at, reasoning_tokens, model_id, provider_id
+           from model_usage where session_id=? and status='completed' and {src_cond}
            order by completed_at desc limit ?""",
         (sid, _TPS_LOOKBACK * 3),
     ).fetchall()
@@ -3516,7 +3648,7 @@ def _speed_history(con, sid=""):
     sid + pids 项目表自行判定「会话/项目/全部」范围（多窗互不串数据）。sid 仅作诊断。
     全库是「全部」范围的必然要求；远端身份下渲染端禁用「全部」并明示降级，不借本地
     冒充远端历史。本地与远端不跨库拼接：远端旧版无本字段时整块不渲染。"""
-    covers = _provider_first_token_covers(con)
+    covers = _provider_first_token_cover_rules(con)
     try:
         all_ids = [r[0] for r in con.execute("select id from session")]
     except sqlite3.Error:
@@ -3691,7 +3823,7 @@ def _speed_days(con):
     truncated=1 表示存在早于窗口起点（今天往前 _SPEED_DAYS_MAX_DAYS 个本地日）的已完成
     行，渲染端据此明示「已截断」；早于起点/晚于今天的时间戳行（时钟偏移）不进任何桶，
     不伪造未来日。mnames/mkeys 与 speed_history 同款 (model, provider) 身份表。"""
-    covers = _provider_first_token_covers(con)
+    covers = _provider_first_token_cover_rules(con)
     today0 = _day_start()
     start0 = today0 - timedelta(days=_SPEED_DAYS_MAX_DAYS - 1)
     start_ms = _epoch_ms(start0)
@@ -3927,6 +4059,12 @@ def _speed_segments(con, sid, covers=frozenset()):
 def _session_snapshot(con, sid, cfg):
     """单个会话的完整快照（最新会话与 recent 列表共用一份结构）。"""
     srow = con.execute("select * from session where id=?", (sid,)).fetchone()
+    try:
+        is_child = bool(srow and srow["parent_id"])
+    except (KeyError, IndexError):
+        is_child = False
+    if not is_child and isinstance(sid, str) and sid.startswith(("sess_subagent_", "sess_dwf-")):
+        is_child = True
     u = session_usage(con, sid)
     last = con.execute(
         """select coalesce(duration_ms,0) as duration_ms, coalesce(time_to_first_token_ms,0), completed_at, turn_id, model_id,
@@ -3936,7 +4074,7 @@ def _session_snapshot(con, sid, cfg):
            order by completed_at desc limit 1""",
         (sid,),
     ).fetchone()
-    covers = _provider_first_token_covers(con)
+    covers = _provider_first_token_cover_rules(con)
     # 会话平均生成速度：全会话已完成 main_turn 段的加权平均——Σ有效输出 ÷ Σ有效生成窗口
     # （_turn_rate 同款口径：_row_gen_ms 窗口 + 200ms–1h 有效段过滤，无效段不进分母；
     # 子代理与辅助 query_source 行不计）。状态栏完成态主数字（平均为主，
@@ -4025,10 +4163,16 @@ def _session_snapshot(con, sid, cfg):
         ).fetchone()
         lt["avg_duration_ms"] = round(av[0] or 0)
         lt["avg_ttft_ms"] = round(av[1] or 0)
+        lt_src_cond = (
+            "(query_source is null or query_source in ('subagent','workflow_child'))"
+            if is_child else
+            "(query_source is null or query_source='main_turn')"
+        )
         turn_per_model = {}
         lt.update(_turn_rate(con.execute(
-            """select output_tokens, first_token_at, completed_at, started_at, reasoning_tokens, model_id, provider_id
-               from model_usage where session_id=? and turn_id=? and status='completed'""",
+            f"""select output_tokens, first_token_at, completed_at, started_at, reasoning_tokens, model_id, provider_id
+               from model_usage where session_id=? and turn_id=? and status='completed'
+                 and {lt_src_cond}""",
             (sid, last["turn_id"]),
         ).fetchall(), covers, turn_per_model))
         # v202 本轮预估费用：按轮内 model_usage 行（turn_usage 无模型维度）计价
@@ -4040,7 +4184,7 @@ def _session_snapshot(con, sid, cfg):
             lt["models"] = turn_models   # v202：本轮 tooltip 模型明细块（与项目累计同构）
     lr = con.execute("select max(completed_at) from model_usage where session_id=?", (sid,)).fetchone()
     active = bool(lr and lr[0] and int(time.time() * 1000) - lr[0] < SESSION_TIMEOUT_MS)
-    rate = _last_valid_rate(con, sid, last, covers)
+    rate = _last_valid_rate(con, sid, last, covers, is_child=is_child)
     sub_rows = con.execute(
         """select m.session_id, coalesce(m.agent,''), coalesce(s2.title,''), count(*),
                   coalesce(sum(m.computed_total_tokens),0),
@@ -5053,7 +5197,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
                            from model_usage where status='completed' and completed_at between ? and ?
                              and (query_source is null or query_source='main_turn')""",
                         (start_ms, end_ms),
-                    ).fetchall(), _provider_first_token_covers(con), per_model)["tps"]
+                    ).fetchall(), _provider_first_token_cover_rules(con), per_model)["tps"]
                 except Exception:
                     rate = 0
                 models, cost = _scope_models_cost(
@@ -9302,7 +9446,7 @@ def _ud_view_overview(con, norm, ctx, win, cur, warnings):
         "SELECT m.output_tokens, m.reasoning_tokens, m.model_id, m.provider_id,"
         " m.started_at, m.first_token_at, m.completed_at, m.time_to_first_token_ms"
         " FROM model_usage m WHERE " + where + " AND " + _UD_MAIN_TURN), params)
-    covers = _provider_first_token_covers(con)
+    covers = _provider_first_token_cover_rules(con, use_cache=False)
     rated_out = rated_gen = rated_n = total_output = 0
     for r in rate_rows:
         st = _ud_row_rate(r, covers)
@@ -9396,7 +9540,7 @@ def _ud_view_requests(con, norm, ctx, win, cur, warnings):
     _ud_probe_fullscan(con, sql, params + [norm["limit"] + 1], warnings)
     has_more = len(rows) > norm["limit"]
     page = rows[:norm["limit"]]
-    covers = _provider_first_token_covers(con)
+    covers = _provider_first_token_cover_rules(con, use_cache=False)
     items = []
     any_fuzzy = False
     next_cursor = None
@@ -9490,7 +9634,7 @@ def _ud_view_models(con, norm, ctx, win, cur, warnings):
         "SELECT m.output_tokens, m.reasoning_tokens, m.model_id, m.provider_id,"
         " m.started_at, m.first_token_at, m.completed_at, m.time_to_first_token_ms"
         " FROM model_usage m WHERE " + where + " AND " + _UD_MAIN_TURN), params)
-    covers = _provider_first_token_covers(con)
+    covers = _provider_first_token_cover_rules(con, use_cache=False)
     rate_acc = {}   # (model_id, provider_id) → [rated_out, rated_gen]：有效样本的输出与生成窗口
     for r in rate_rows:
         st = _ud_row_rate(r, covers)
@@ -10324,7 +10468,7 @@ def _ud_view_percentiles(con, norm, ctx, win, cur, warnings):
                 " m.time_to_first_token_ms, m.query_source FROM model_usage m WHERE " + where)
     rows = _ud_rows(con, rows_sql, params)
     _ud_probe_fullscan(con, rows_sql, params, warnings)
-    covers = _provider_first_token_covers(con)
+    covers = _provider_first_token_cover_rules(con, use_cache=False)
     tps_vals = []
     ttft_vals = []
     dur_vals = []

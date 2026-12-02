@@ -358,7 +358,7 @@ for (const lang of ['zh', 'en']) {
     const p = makePane('sess_subagent_a');
     ctx.composer = p.composer;
     ctx.subRate.slots['sess_subagent_a'] = {
-      rate: 45.16, at: NOW - 500, calib: null,
+      rate: 45.16, at: NOW - 500, calib: 4,
       store: { getState: () => ({ snapshot: { activeTid: 't1' } }) },
       tracker: { get: id => (id === 't1' ? { startedAt: NOW - 95000, totalCharacters: 8800, complete: false } : null) },
     };
@@ -368,8 +368,12 @@ for (const lang of ['zh', 'en']) {
     assert.match(html, /Review 精简模式线/);                  // 行 title 兜底名
     assert.match(html, new RegExp('<b>' + (lang === 'en' ? 'Estimate' : '估速') + '</b><span>45.2 t/s'));
     assert.match(html, new RegExp((lang === 'en' ? 'Running for' : '已运行') + '</b><span>' + (lang === 'en' ? '1m 35s' : '1分35秒')));
-    assert.match(html, /≈2200 token/);                       // 8800 字符 ÷ 主桥 c2t 4
+    assert.match(html, /≈2200 token/);                       // 8800 字符 ÷ 子代理自身 calib 4
     assert.match(html, lang === 'en' ? /Text-delta estimate/ : /字符增量估算/);
+    // v540：子代理无自身校准时不无条件继承父会话 bridge.handle.charsPerToken(4)，退回默认 2（防跨模型污染）
+    ctx.subRate.slots['sess_subagent_a'].calib = null;
+    fn.render();
+    assert.match(fn.tip(chipOf(p.row).__zuT), /≈4400 token/);
   });
 
   test(`${lang}: real tooltip — task name, agent, output/requests/last; hostile task escaped`, () => {
@@ -420,7 +424,7 @@ test('source contracts: updateLive hook, scan cleanup, delegation listener, CSS 
   assert.match(source, /"\.zu-subrate\{flex:0 0 auto;white-space:nowrap;cursor:help/, 'chip 样式入注入块');
   // v179/v180 review P1：调用侧形状锁——showSubTip 以数据包调 buildTip（v178 回归即红）；
   // 历史版本演进台账见 src/overlay/06-instance-dom-and-styles.js 的 VERSION 台账注释块。
-  assert.match(source, /var VERSION = "v539";/);   // 随批次顺延（v505 批次漏更致套件长期红）；台账内容合法性由 ReleaseLedgerTests 守护，此处不覆盖
+  assert.match(source, /var VERSION = "v540";/);   // 随批次顺延（v505 批次漏更致套件长期红）；台账内容合法性由 ReleaseLedgerTests 守护，此处不覆盖
   assert.ok(source.includes('el.__zuT.buildTip(el.__zuT)'), 'tooltip 数据包调用约定');
   assert.ok(source.includes("runningSubagents.length - 1"), '截断从尾部取（最新派发优先）');
   assert.match(source, /__zusageAcquireConversationStore/, '桥 v2 acquire 访问器消费点');

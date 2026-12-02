@@ -474,7 +474,7 @@
         var row = pool[fi], fm = [];
         for (var fj = 0; fj < row.models.length; fj++) if (selSet[row.models[fj].key]) fm.push(row.models[fj]);
         if (!fm.length) continue;
-        if (fm.length === row.models.length) { fp.push(row); continue; }
+        if (fm.length === row.models.length && !row.capped) { fp.push(row); continue; }
         var fo = 0, fms = 0, fn = 0, ftok = 0, tokKnown = true;
         for (var fk = 0; fk < fm.length; fk++) {
           fo += fm[fk].o; fms += fm[fk].ms; fn += fm[fk].n;

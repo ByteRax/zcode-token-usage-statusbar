@@ -2,10 +2,16 @@
      * 低频（2s）能力检测：API 在 + diagnostics 里有本 pane 会话的 topic → 绑定 store；
      * 绑定后 tracker.ingest 由订阅推送驱动（实时），store 关闭/换代（getState null /
      * 快照 sessionId 变）→ off 释放，下轮 tick 重绑。全链路失败 = 降级 DB 路径。 */
-    /* 会话 sid → 最近一次校准出的字符/token 比例（issue #483，specs/live-rate-estimate-robustness.md）：
-     * 每次重挂都新建 handle，此前比例随之回到 null、估算改用默认 2——切会话回来英文或代码流会高出
-     * 约两倍，到本轮完成才恢复。模块级按会话记住，重挂沿用；没有记录才用默认值。 */
-    var ZU_C2T_MEMO = Object.create(null);   // 无原型：按任意会话 sid 取值不会撞上 constructor 之类的继承属性
+    /* v540：ZU_C2T_MEMO 已迁至 02 分片真正模块级有界内存 LRU（MAX=64，跨 pane/重挂共享，不落盘）。
+     * 本辅助仅读取本 pane 实时模型选择器 quotaSelection（绝不读取滞后的 lastView.session.last），
+     * 仅在 sid/provider/model 三者齐全时返回权威模型键，否则回退空串交由会话槽 s:${sid} 承接。 */
+    function paneLiveModelKey(sid) {
+      if (sid && typeof quotaSelection !== "undefined" && quotaSelection &&
+          quotaSelection.sid === sid && quotaSelection.providerId && quotaSelection.modelId) {
+        return quotaSelection.providerId + "\x1f" + quotaSelection.modelId;
+      }
+      return "";
+    }
     function bridgeDetach(handle) {
       if (!handle || handle.dead) return;
       if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();
@@ -78,12 +84,12 @@
       for (var sid in subRate.slots) subSlotDetach(sid);
       subRate.sum = { rate: null, at: 0, count: 0 };
     }
-    /* 合计视图：Σ 3 秒内有效的槽位速率；全部无效/过期时为 {rate:null}（chip 回退状态词）。 */
+    /* 合计视图：Σ 3 秒内有效的槽位速率；全部无效/过期（含时钟回拨）时为 {rate:null}（chip 回退状态词）。 */
     function subRateRecompute() {
       var now = Date.now(), sum = 0, at = 0, count = 0;
       for (var sid in subRate.slots) {
         var sl = subRate.slots[sid];
-        if (sl.rate != null && now - sl.at <= 3000) { sum += sl.rate; count++; if (sl.at > at) at = sl.at; }
+        if (sl.rate != null && now - sl.at >= 0 && now - sl.at <= 3000) { sum += sl.rate; count++; if (sl.at > at) at = sl.at; }
       }
       subRate.sum = count ? { rate: sum, at: at, count: count } : { rate: null, at: 0, count: 0 };
     }
@@ -93,7 +99,7 @@
       var sl = subRate.slots[sid];
       if (!sl) return "";
       var now = Date.now();
-      return sl.rate != null && now - sl.at <= 3000
+      return sl.rate != null && now - sl.at >= 0 && now - sl.at <= 3000
         ? L("估 ", "est ") + sl.rate.toFixed(1) + L(" t/s", " t/s")
         : L("估算中…", "estimating…");
     }
@@ -161,7 +167,7 @@
             var tid = zuActiveTurnId(snap), ts = (tid && sl.tracker) ? sl.tracker.get(tid) : null;
             if (ts && ts.startedAt) out += ttRow(L("已运行", "Running for"), subRowDurText(Date.now() - ts.startedAt));
             if (ts && ts.totalCharacters > 0) {
-              var c2t = sl.calib || (bridge.handle && bridge.handle.charsPerToken) || DEFAULT_CHARS_PER_TOKEN;
+              var c2t = sl.calib || (typeof zuC2tRead === "function" && zuC2tRead("", csid)) || DEFAULT_CHARS_PER_TOKEN;
               out += ttRow(L("累计输出", "Output"), "≈" + fmt(ts.totalCharacters / c2t) + L(" token", " tokens"));
             }
           } catch (e) { }
@@ -616,7 +622,9 @@
       SUBRATE_DIAG.t = Date.now();
     }
     function subTryBindSlot(sl) {
-      if (sl.handle || Date.now() < sl.retryAt) return;
+      var nowBind = Date.now();
+      if (sl.retryAt > nowBind + 2000) sl.retryAt = 0;   // v540：系统时钟回拨保护，防 retryAt 卡死
+      if (sl.handle || nowBind < sl.retryAt) return;
       var store = zuTryBindStore(sl.want);
       if (store) {
         sl.st = "bound";
@@ -648,16 +656,29 @@
         if (stats && !stats.complete) {
           if (stats.characterRate != null) {
             sl.rate = stats.characterRate /
-              (sl.calib || (bridge.handle && bridge.handle.charsPerToken) || DEFAULT_CHARS_PER_TOKEN);
+              (sl.calib || (typeof zuC2tRead === "function" && zuC2tRead("", sl.want)) || DEFAULT_CHARS_PER_TOKEN);
             sl.at = Date.now();
             sl.st = "rate";
           } else {
             sl.rate = null;   // 思考期无可测字符流：该槽位缺席合计
             sl.st = "thinking";
           }
-        } else if (stats && stats.complete && stats.outputTokens > 0 && stats.totalCharacters > 0) {
-          sl.calib = stats.totalCharacters / stats.outputTokens;   // c2t 自校准：该子代理完成轮的真实比例
-          sl.st = "calib";
+        } else if (stats && stats.complete) {
+          var subCal = typeof zuC2tCalibrate === "function"
+            ? zuC2tCalibrate(stats, sl.calib, "", sl.want, sl.calibTurnId, tid, Date.now())
+            : (stats.observedLive && stats.state === "completedSuccess" && !stats.isCompact && !stats.windowTruncated &&
+               !(tid && sl.calibTurnId === tid) && stats.outputTokens >= 40 && stats.totalCharacters >= 40 &&
+               (stats.totalCharacters / stats.outputTokens) >= 0.6 && (stats.totalCharacters / stats.outputTokens) <= 8.0
+               ? (function () {
+                   var c = Math.max(1.0, Math.min(6.0, stats.totalCharacters / stats.outputTokens));
+                   return (typeof sl.calib === "number" && isFinite(sl.calib) && sl.calib >= 1.0 && sl.calib <= 6.0)
+                     ? (0.35 * c + 0.65 * sl.calib) : c;
+                 })() : null);
+          if (subCal != null) {
+            sl.calib = subCal;   // v540：子代理 c2t 自校准过同款 8 项防污染门控
+            sl.calibTurnId = tid || "";
+            sl.st = "calib";
+          }
         }
         subRateRecompute();
         /* 回调跑在宿主 store 的通知分发里，异常会冒进宿主其它订阅者（泵入口对 render 同款包裹） */
@@ -716,7 +737,9 @@
       });
       if (!store) { updateLive(); return; }   // 无桥 / 无匹配 session：降级（DB 路径不变），下轮再探
       var tracker = TURN_STATS.createTracker();
-      var handle = { dead: false, sid: sid, sideKey: sideKey, store: store, tracker: tracker, alias: {}, off: null, charsPerToken: (typeof ZU_C2T_MEMO !== "undefined" && ZU_C2T_MEMO[sid]) || null, bornAt: Date.now(), snap: null, snapAt: null };
+      var initModelKey = paneLiveModelKey(sid);
+      var initC2t = typeof zuC2tRead === "function" ? zuC2tRead(initModelKey, sid) : null;
+      var handle = { dead: false, sid: sid, sideKey: sideKey, store: store, tracker: tracker, alias: {}, off: null, charsPerToken: initC2t, calibTurnId: "", turnIdSeen: "", turnModelKey: initModelKey, bornAt: Date.now(), snap: null, snapAt: null };
       var off = TURN_STATS.subscribeStore(store, tracker, function (st) {
         if (inactive() || handle.dead) return;
         if (typeof zuBridgeEvent === "function") zuBridgeEvent();   // F-01 rule 25: a store notification is bridge activity (heartbeat back to the fast gear)
@@ -790,9 +813,34 @@
           }
         } catch (e) { }
       }
-      if (h && stats && stats.complete && stats.outputTokens > 0 && stats.totalCharacters > 0) {
-        h.charsPerToken = stats.totalCharacters / stats.outputTokens;   // c2t 自校准：本轮真实比例供下一轮估算用
-        if (typeof ZU_C2T_MEMO !== "undefined") ZU_C2T_MEMO[h.sid] = h.charsPerToken;   // 重挂后沿用（issue #483）
+      if (h && stats && !stats.complete && bridge.turnId) {
+        if (h.turnIdSeen !== bridge.turnId) {
+          var liveMk = typeof paneLiveModelKey === "function" ? paneLiveModelKey(h.sid) : "";
+          h.turnIdSeen = bridge.turnId;
+          h.turnModelKey = liveMk;   // 新轮无条件重设，防止无模型身份时把新轮写坏上一轮模型槽
+          if (typeof zuC2tRead === "function") {
+            /* 新轮直接从模块级 LRU 重读：同模型在其它 pane 完成校准后，本 pane 下一轮立即可见 */
+            h.charsPerToken = zuC2tRead(liveMk, h.sid);
+          }
+        } else if (!h.turnModelKey && typeof paneLiveModelKey === "function") {
+          var lateMk = paneLiveModelKey(h.sid);
+          if (lateMk) {
+            h.turnModelKey = lateMk;
+            if (typeof zuC2tRead === "function") h.charsPerToken = zuC2tRead(lateMk, h.sid);
+          }
+        }
+      }
+      if (h && stats && stats.complete) {
+        /* 仅当本轮未完成期确实由本 pane 记录了权威模型键（turnIdSeen === bridge.turnId）时才写入模型槽，
+         * 防止运行中开关 rateLine 等路径把上一轮模型键错写到本轮（Reviewer 2 MAJOR 收口）。 */
+        var authMk = (bridge.turnId && h.turnIdSeen === bridge.turnId) ? (h.turnModelKey || "") : "";
+        var nextC2t = typeof zuC2tCalibrate === "function"
+          ? zuC2tCalibrate(stats, h.charsPerToken, authMk, h.sid, h.calibTurnId, bridge.turnId, Date.now())
+          : null;
+        if (nextC2t != null) {
+          h.charsPerToken = nextC2t;   // v540：8 项防污染门控 + 有界 EMA 校准，写入模块级 LRU
+          h.calibTurnId = bridge.turnId || "";
+        }
       }
       subBindingSync = true;
       try { subRateTick(subRunningList(stats)); }   // 运行中子代理逐个绑/解速率桥（v333：∪ backgroundWorks 补给，窗口滚出不丢）
@@ -844,7 +892,7 @@
            * 时回退整条渲染。 */
           if (!liveCell) { render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 }); return; }
           liveCell.innerHTML = zuSpeedIconHtml(phase) +
-            '<span class="zu-live ' + view.cls + (view.word ? " zu-shimmer" : "") + '">' + zuSpeedFaceHtml(view) + "</span>";
+            '<span class="zu-live ' + view.cls + (view.word ? " zu-shimmer" : "") + (view.kind === "estimate" ? " zu-est" : "") + '">' + zuSpeedFaceHtml(view) + "</span>";
           liveEl = liveCell.querySelector(".zu-live");
           livePhaseCur = phase;
           liveEl.__zuSpLabel = null;
@@ -867,7 +915,7 @@
         }
         liveIconCur = phase === "thinking" ? "think" : phase === "tool" ? "tool" : phase ? "generate" : "bolt";
         zuSpeedCellSync(liveCell, view.text, rview && rview.text);
-        var cls = "zu-live " + view.cls + (view.word ? " zu-shimmer" : "");
+        var cls = "zu-live " + view.cls + (view.word ? " zu-shimmer" : "") + (view.kind === "estimate" ? " zu-est" : "");
         if (liveEl.className !== cls) liveEl.className = cls;
         /* v97：子代理速率是渲染端实时状态（不在泵快照里），tooltip 里的逐子代理
          * 行随原地改字一起刷新——内容签名没变时 drawTip 幂等只调位置，不闪烁。
@@ -876,7 +924,8 @@
          * drawTip 打开瞬间经 liveTipRefresh 补建，兜底每 1s 保鲜一次；悬停本格仍每拍构建。
          * tooltip 一律读真实视图 rview（不受格面防抖/节流影响）。 */
         var hoverLive = !!liveCell && typeof tipFor !== "undefined" && tipFor === liveCell;
-        if (liveCell && !hoverLive && Date.now() - liveTipBuiltAt < 1000) {
+        var tipAge = Date.now() - liveTipBuiltAt;
+        if (liveCell && !hoverLive && tipAge >= 0 && tipAge < 1000) {
           liveCell.__zuTipView = rview;
           liveCell.__zuTipStale = true;
           return;
@@ -917,7 +966,8 @@
        * 未变时，100ms 心跳不重复整条 render——html() 急切构建全部 tooltip 串 + 五个 enhance* 全文档查询，
        * 单次约 8~20ms，v90「空转无性能顾虑」的前提（只比较不写 DOM）并不成立。数据帧变化、live↔非 live
        * 切换、设置/主题变化（直调 render）仍即时；500ms 兜底与 heavy(600ms) 同量级。 */
-      if (!view && !wasLive && idleRenderData === state.data && Date.now() - idleRenderAt < 500) return;
+      var idleAge = Date.now() - idleRenderAt;
+      if (!view && !wasLive && idleRenderData === state.data && idleAge >= 0 && idleAge < 500) return;
       idleRenderData = state.data;
       idleRenderAt = Date.now();
       render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 });
@@ -948,22 +998,26 @@
       if (shown && key === d.key && ident === d.ident && !final) {
         var throttled = view.kind === "estimate" || view.kind === "subagent";
         d.candKey = key;   // 真实状态回到已展示态：候选作废（A→B→A 抖动时 B 不得累积防抖时长）
-        if (throttled && now - d.numAt < T.num && !(shown.kind === "subagent" && shown.activeCount !== view.activeCount)) return shown;
+        var numAge = now - d.numAt;
+        if (throttled && numAge >= 0 && numAge < T.num && !(shown.kind === "subagent" && shown.activeCount !== view.activeCount)) return shown;
         if (throttled) d.numAt = now;
-        if (timed && typeof shown.elapsedMs === "number" && now - d.timeAt < T.time) return shown;
+        var timeAge = now - d.timeAt;
+        if (timed && typeof shown.elapsedMs === "number" && timeAge >= 0 && timeAge < T.time) return shown;
         if (timed) d.timeAt = now;
         d.view = view;
         return view;
       }
       if (shown && ident === d.ident && !final && shown.kind !== "avg" && shown.kind !== "real") {
-        if (d.candKey !== key) { d.candKey = key; d.candAt = now; }
-        if (shown.cls !== view.cls && now - d.colorAt < T.color) return shown;   // 变色且当前颜色不足 color 毫秒：保持
-        if (now - d.candAt < T.debounce ||
-            ((shown.kind === "thinking" || shown.kind === "estimate") && now - d.at < T.minShow)) return shown;
+        if (d.candKey !== key || now < d.candAt) { d.candKey = key; d.candAt = now; }
+        var colorAge = now - d.colorAt;
+        if (shown.cls !== view.cls && colorAge >= 0 && colorAge < T.color) return shown;   // 变色且当前颜色不足 color 毫秒：保持
+        var candAge = now - d.candAt, showAge = now - d.at;
+        if ((candAge >= 0 && candAge < T.debounce) ||
+            ((shown.kind === "thinking" || shown.kind === "estimate") && showAge >= 0 && showAge < T.minShow)) return shown;
       }
-      /* colorAt=当前颜色开始显示的时刻：与上一展示同色（含硬边界切换）则沿用，否则从现在起算 */
+      /* colorAt=当前颜色开始显示的时刻：与上一展示同色且未发生时钟回拨则沿用，否则从现在起算 */
       spdDisp = { ident: ident, key: key, view: view, at: now, candKey: key, candAt: now, numAt: now, timeAt: now,
-        colorAt: shown && shown.cls === view.cls ? d.colorAt : now };
+        colorAt: shown && shown.cls === view.cls && now >= d.colorAt ? d.colorAt : now };
       return view;
     }
     var liveTipBuiltAt = -Infinity, idleRenderData = null, idleRenderAt = -Infinity;   // 实例级节流状态（updateLive 切片内声明，VM 夹具同源；初值 -Infinity：首拍恒构建/渲染，不依赖时钟绝对值）

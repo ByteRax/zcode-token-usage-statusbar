@@ -10,9 +10,24 @@
 - 速率/窗口公式的**唯一事实源是 `usage_stats.py`**（门禁：速率与窗口聚合禁止在
   `zusage.py` / `token_rate.py` 私自复制公式分支）。`request_stats`（逐行字典）、
   `aggregate_requests`（聚合）、`row_gen_ms`、`query_first_token_covers`、`hides_reasoning`
-  的公开签名与返回形状冻结；`zusage.py` 只 import `MIN_GEN_MS`/`MAX_GEN_MS`/
-  `hides_reasoning`/`query_first_token_covers`/`row_gen_ms`，`token_rate.py` 另用
-  `request_stats`/`aggregate_requests`/`round1`。
+  的公开签名与返回形状冻结；**v540 扩展**：
+  - `query_first_token_covers(con)` 保持返回 `frozenset[str]` 不变，SQL 补齐
+    `status='completed' and time_to_first_token_ms >= 0 and provider_id != ''` 防异常行污染；
+  - 新增并行入口 `query_first_token_cover_rules(con)` 返回 `FirstTokenCoverRules`
+    （单条 `GROUP BY provider_id, model_id` 查询算出模型级三态 `True`/`False`/样本不足
+    与 provider 级汇总；`_uses_started_window(row, covers)` 同时兼容旧 `frozenset` 与新规则对象——
+    模型级命中时禁止回退 `provider_id`，异构中转站（同一 provider 同时含 `True` 与 `False`
+    模型）下样本 `<5` 的新模型 fail-closed 走 `started_at`）；
+  - `row_gen_ms` 补 `_number()` 守卫且 `ft`/`ct` 须 `> 0`，思考/Claude 非 `covers` 行缺少有效
+    `started_at` 或 `ct <= st` 时返回 `None`（对齐 `request_stats`/`scope_totals`，不再静默回退
+    `ct - ft` 虚高），同时严格保留 AGENTS.md §5 场景 4（思考行缺 `first_token_at`：`row_gen_ms`
+    仍拒、`request_stats`/`scope_totals` 仍用 `started_at`）；
+  - `zusage.py` 的 `_COVERS_CACHE` 按 `(dbkey, max_rowid)` 隔离并随水位失效（消除跨库污染与 80s
+    陈旧窗）；`_last_valid_rate` 与 `_session_snapshot` 本轮速率补 `query_source` 过滤且对子代理/
+    工作流子会话豁免（不误伤子代理只读分栏）。
+  `zusage.py` 只 import `MIN_GEN_MS`/`MAX_GEN_MS`/`hides_reasoning`/
+  `query_first_token_covers`/`query_first_token_cover_rules`/`row_gen_ms`，`token_rate.py`
+  另用 `request_stats`/`aggregate_requests`/`round1`。
 - 会话级单趟累计器（新增 `usage_stats.scope_totals`）：把一个 scope 的全部行一次遍历，
   同时算出原「独立 SUM 查询」的五组总量（count/output/reasoning/input/cache_read）与
   `aggregate_requests` 只需要的可评分分量（ratedOutput、ratedGenMs）。评分判定

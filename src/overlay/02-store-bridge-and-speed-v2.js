@@ -101,6 +101,67 @@
    * 完成的真实轮次自校准（bridge handle 级，session/store 换代即重置）；首轮尚无样本
    * 时退回 DEFAULT_CHARS_PER_TOKEN 粗略估计。完成态直接用 tracker 给出的真实 tok/s。 */
   var DEFAULT_CHARS_PER_TOKEN = 2;   // 校准前的粗略估计（中英混排粗略量级），有样本后立即被取代
+  /* v540 模块级有界内存 LRU 校准表（specs/live-rate-estimate-robustness.md 规则 4）：
+   * 迁出 spawnInstance（原 08 分片实例级误置），跨 pane/重挂共享，纯内存不落 localStorage；
+   * 键优先本轮权威模型身份 m:${provider}\x1f${model}，缺失退回 s:${sid}；容量上限 64。 */
+  var ZU_C2T_MAX = 64;
+  var ZU_C2T_MEMO = Object.create(null);
+  var ZU_C2T_ORDER = [];
+  function zuC2tGet(key) {
+    if (!key) return null;
+    var rec = ZU_C2T_MEMO[key];
+    if (!rec) return null;
+    var idx = ZU_C2T_ORDER.indexOf(key);
+    if (idx >= 0 && idx !== ZU_C2T_ORDER.length - 1) {
+      ZU_C2T_ORDER.splice(idx, 1);
+      ZU_C2T_ORDER.push(key);
+    }
+    return rec;
+  }
+  function zuC2tSet(key, rec) {
+    if (!key || !rec) return;
+    if (!ZU_C2T_MEMO[key]) {
+      ZU_C2T_ORDER.push(key);
+      while (ZU_C2T_ORDER.length > ZU_C2T_MAX) {
+        var drop = ZU_C2T_ORDER.shift();
+        if (drop) delete ZU_C2T_MEMO[drop];
+      }
+    } else {
+      var idx = ZU_C2T_ORDER.indexOf(key);
+      if (idx >= 0 && idx !== ZU_C2T_ORDER.length - 1) {
+        ZU_C2T_ORDER.splice(idx, 1);
+        ZU_C2T_ORDER.push(key);
+      }
+    }
+    ZU_C2T_MEMO[key] = rec;
+  }
+  function zuC2tRead(modelKey, sid) {
+    /* 有权威模型键时只读模型槽（未校准返回 null → 退默认 2，绝不借用同会话另一模型的 s:sid）；
+     * 无模型身份时才读会话槽 s:${sid}。 */
+    var rec = modelKey ? zuC2tGet("m:" + modelKey) : (sid ? zuC2tGet("s:" + sid) : null);
+    return rec && typeof rec.c2t === "number" && isFinite(rec.c2t) ? rec.c2t : null;
+  }
+  /* v540 8 项防污染校准门控：observedLive / completedSuccess / !isCompact / !windowTruncated /
+   * turnId 去重 / ≥40 token 且 ≥40 字符 / 原始比值落在 [0.6, 8.0] / 钳制 [1.0, 6.0] + 0.35 EMA。 */
+  function zuC2tCalibrate(stats, curVal, modelKey, sid, prevTurnId, turnId, nowMs) {
+    if (!stats || !stats.complete || !stats.observedLive) return null;
+    if (stats.state !== "completedSuccess" || stats.isCompact || stats.windowTruncated) return null;
+    if (turnId && prevTurnId && prevTurnId === turnId) return null;
+    if (!(typeof stats.outputTokens === "number" && stats.outputTokens >= 40 &&
+          typeof stats.totalCharacters === "number" && stats.totalCharacters >= 40)) return null;
+    var raw = stats.totalCharacters / stats.outputTokens;
+    if (!isFinite(raw) || raw < 0.6 || raw > 8.0) return null;
+    var clamped = Math.max(1.0, Math.min(6.0, raw));
+    var key = modelKey ? ("m:" + modelKey) : (sid ? ("s:" + sid) : "");
+    var prevRec = key ? zuC2tGet(key) : null;
+    /* 有目标键时首次校准直接采纳 clamped，绝不回退使用上一模型的 curVal 混入 65% EMA 基线 */
+    var base = key
+      ? (prevRec && isFinite(prevRec.c2t) ? prevRec.c2t : null)
+      : (typeof curVal === "number" && isFinite(curVal) && curVal >= 1.0 && curVal <= 6.0 ? curVal : null);
+    var next = base != null ? (0.35 * clamped + 0.65 * base) : clamped;
+    if (key) zuC2tSet(key, { c2t: next, n: (prevRec ? prevRec.n : 0) + 1, at: nowMs || 0 });
+    return next;
+  }
   /* v127 tok/s 十档色（用户规格）：按**原始速度值**分档（含下限、不含上限），本表是
    * 阈值/类名/文案的唯一事实源，CSS 只按类给色（.zu-light 组给浅色深化值）。
    * 150 以下沿用原三档类名与用户实测过的色值（hot/warm/ok，见 .zu-light 组注释），
@@ -493,7 +554,7 @@
           if (skName) verb = skName + L("·执行中", "·executing");
         }
         if (stats.runningTool.name === "Agent" && subSum && subSum.rate != null && subSum.count > 0 &&
-            typeof subSum.at === "number" && Date.now() - subSum.at <= 3000)
+            typeof subSum.at === "number" && Date.now() - subSum.at >= 0 && Date.now() - subSum.at <= 3000)
           return { cls: "dim",
                    text: verb + (subSum.count > 1 ? " ×" + subSum.count : "") +
                      L(" · 估 ", " · est ") + subSum.rate.toFixed(1) + L(" t/s", " t/s"),
@@ -575,9 +636,9 @@
                /* phase 兜底 thinking：新轮刚开始（最后活动行还是 userInput）时
                 * stats.phase 为 null，不兜底会让图标在这一瞬回闪电再切回脑（闪烁）。 */
                phase: stats.phase || "thinking",
-               kind: "estimate", statusText: L("生成中（估算）", "Generating (est.)"),
+               kind: "estimate", statusText: L("生成中（实时估算）", "Generating (live est.)"),
                speedValue: est, speedIsEstimated: true, speedSource: "estimate",
-               noteText: L("按进度估算", "Estimated from progress") };
+               noteText: L("实时字符估算（非已完成实测）", "Live char estimate (not final)") };
     }
     /* 切换/重新绑定到一个会话时，桥接首次订阅就可能直接捞到一个老早之前已完成的
      * 轮次（这次 ingest 从未见过它处于未完成状态）。这种"历史存量"不是我们亲历的

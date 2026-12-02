@@ -56,6 +56,10 @@ try:
 except ImportError:
     query_first_token_covers = None
 try:
+    from usage_stats import query_first_token_cover_rules
+except ImportError:
+    query_first_token_cover_rules = None
+try:
     import token_pricing as _pricing   # v376 本轮预估费用；可选，缺失时统计行不带费用段
 except ImportError:
     _pricing = None
@@ -317,12 +321,19 @@ def scope_for(db, sid, provider_col=None):
 
 
 def first_token_covers(db):
-    """「首块即落章」provider 集合（委派 usage_stats.query_first_token_covers，与
-    zusage._provider_first_token_covers 同源；若运行目录 usage_stats.py 因热修保留为
-    旧版则回退为空集合，绝不因 ImportError 中断逐问速率）。"""
+    """「首块即落章」provider 集合（公开签名与 frozenset 返回冻结；委派
+    usage_stats.query_first_token_covers，旧版 usage_stats 缺失时回退空集合）。"""
     if query_first_token_covers is None:
         return frozenset()
     return query_first_token_covers(db)
+
+
+def first_token_cover_rules(db):
+    """三态「首块即落章」规则（v540，模型级优先 + 异构 provider fail-closed）；
+    旧版运行目录缺该导出时回退 first_token_covers。"""
+    if query_first_token_cover_rules is not None:
+        return query_first_token_cover_rules(db)
+    return first_token_covers(db)
 
 
 def to_item(r, covers=frozenset()):
@@ -366,7 +377,7 @@ def query_latest(session_id=None):
         if db is None:
             items, rated, session = [], [], None
         else:
-            covers = first_token_covers(db)
+            covers = first_token_cover_rules(db)
             rows = db.execute(scope_sql + " order by completed_at desc limit ?", args + [N]).fetchall()
             items = [to_item(r, covers) for r in rows]
             rated = [i for i in items if i["tokPerSec"] is not None]
@@ -479,7 +490,7 @@ def query_turn(session_id=None, current=False, turn_id=None, turn_ref=None):
         scope_sql, args = scope_for(db, sid, provider_col="provider_id" in mu_cols)
         session = None
         if db is not None:
-            covers = first_token_covers(db)
+            covers = first_token_cover_rules(db)
             win = db.execute(scope_sql + " order by completed_at desc limit ?", args + [N]).fetchall()
             rated = [i for i in (to_item(r, covers) for r in win) if i["tokPerSec"] is not None]
             session = session_aggregate(db, scope_sql, args, rated, covers)

@@ -279,9 +279,9 @@ test('精简 chip（实时态）：面数值与档位色取同一个展示快照
     v: { kind: 'live', sv, face }, chip, L: (zh) => zh, tpsBand: (x) => ({ cls: 'band-' + x }),
     zuSpeedFaceHtml: m.zuSpeedFaceHtml,
   });
-  assert.equal(chip.innerHTML, '<span class="zu-live ok"><span class="zu-sp-label"></span><span class="zu-sp-val">28.8</span><span class="zu-sp-unit dim">t/s</span></span>', '数值与颜色同拍：都是展示快照（不出现 1286.5，也不出现 zu-ultra）');
+  assert.equal(chip.innerHTML, '<span class="zu-live ok zu-est"><span class="zu-sp-label"></span><span class="zu-sp-val">28.8</span><span class="zu-sp-unit dim">t/s</span></span>', '数值与颜色同拍：都是展示快照（不出现 1286.5，也不出现 zu-ultra），估算态挂 zu-est');
   assert.equal(chip['aria-label'], '生成速度 生成中… 估 1286.5 t/s', '无障碍全称读真实视图');
-  assert.equal(chip.__zuSig, 'live|zu-live ok|' + chip.innerHTML.slice('<span class="zu-live ok">'.length, -'</span>'.length), '签名=种类|类串|面');
+  assert.equal(chip.__zuSig, 'live|zu-live ok zu-est|' + chip.innerHTML.slice('<span class="zu-live ok zu-est">'.length, -'</span>'.length), '签名=种类|类串|面');
 });
 
 test('精简 chip（DB 回退态）：面数值与档位色都按最后一轮真实值，不取会话均的档', () => {
@@ -1113,4 +1113,23 @@ test('接线锁：tooltip 读真实视图、探针剥离、菜单读全称、折
   assert.ok(source.includes('var txt = v.kind === "live" ? v.sv.text :'), '精简 chip：全称读真实视图');
   assert.ok(!source.includes('backEl.dataset.zuSpeedMin'), '回展分支不处理极窄：同轮「解除后富余够」不可达（降极窄前提是完整宽溢出），靠每轮开头清空');
   assert.ok(!source.includes('zuLiveFaceHtml('), '旧面构建函数无残留');
+});
+
+test('v540: zuSpDispPick 时钟回拨保护不冻结估算态与状态切换，且 .zu-est 接入三处渲染与无裸色样式', () => {
+  const { pick } = coordinator();
+  const v1 = { kind: 'estimate', phase: 'writing', cls: 'ok', text: '110.0 t/s', speedValue: 110 };
+  const v2 = { kind: 'estimate', phase: 'writing', cls: 'ok', text: '125.0 t/s', speedValue: 125 };
+  assert.equal(pick(v1, 10000).speedValue, 110);
+  // 正常 100ms 内受 600ms num 节流保持
+  assert.equal(pick(v2, 10100).speedValue, 110);
+  // 系统时钟向后回拨 5000ms：差值为负时不得冻结，必须立即放行新视图，且同色切换重置 colorAt
+  assert.equal(pick(v2, 5000).speedValue, 125, '时钟回拨不得冻结展示协调器');
+  const v3 = { kind: 'tool', phase: 'tool', cls: 'dim', text: '读取 01s', toolName: 'Read' };
+  assert.equal(pick(v3, 5200).kind, 'estimate', '回拨重置 colorAt 后 200ms 仍受 400ms 颜色稳定保护');
+  assert.equal(pick(v3, 5450).kind, 'tool', '满 400ms 后正常放行变色');
+  assert.ok(source.includes('@keyframes zu-est-pulse'), '估算态透明度呼吸关键帧在场');
+  assert.ok(source.includes('.zu-live.zu-est.zu-ultra{text-decoration-color:currentColor}'), '估算态 reduced-motion 显式兼容 .zu-ultra');
+  assert.ok(source.includes('speedView.kind === "estimate" ? " zu-est" : ""'), '07 整条渲染挂载 .zu-est');
+  assert.ok(source.includes('view.kind === "estimate" ? " zu-est" : ""'), '08 原地更新挂载 .zu-est');
+  assert.ok(source.includes('fv.kind === "estimate" ? " zu-est" : ""'), '11 精简 chip 挂载 .zu-est');
 });

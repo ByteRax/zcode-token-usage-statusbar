@@ -30,8 +30,10 @@
   const SETTLE_MS = 300, MERGE_SETTLE_MS = 1200;
 
   /* 缩水保持窗沿用的下降前速率，只在末样本还很新时取（issue #483）：输出已经停了一阵再缩水，沿用旧速率
-   * 等于把一条早就该消失的读数再延长 2 秒。 */
+   * 等于把一条早就该消失的读数再延长 2 秒。v540：同一段保持的累计续期封顶 HOLD_MAX_SPAN_MS（自首次触发
+   * originAt 起算），防止周期性缩水让陈旧速率无限续命。 */
   const HOLD_FRESH_MS = 500;
+  const HOLD_MAX_SPAN_MS = 4500;
 
   /* 滑动窗速率：窗口首样本到采样时刻的字符增量 ÷ 跨度。跨度不足 200ms、或末样本已停更 2 秒 → null。 */
   function windowRate(samples, sampledAt) {
@@ -74,7 +76,7 @@
         let turn = turns.get(key);
         if (!turn) {
           turn = { sessionId: snapshot.sessionId, turnId: key, rows: new Map(), samples: [], observedAt: at, counts: new Map(),
-            hist: new Map(), maxRowId: null, allCharacters: 0, hold: null, prevChars: null, mergeSettled: false };
+            hist: new Map(), evictedIds: new Set(), maxRowId: null, allCharacters: 0, hold: null, prevChars: null, mergeSettled: false };
           turns.set(key, turn);
         }
         // 历史回填（issue #483）：此前没见过、行号又小于本轮已知最大行号的行，是宿主往前补拉的旧行（loadOlder、
@@ -83,6 +85,7 @@
         // hist 记的是「这一行不算新生成的字符数」：此前没见过的旧行按出现时的长度不算；出窗后回来的行，回来时
         // 行号仍小于最大行号的按回来时的长度不算（会盖掉出窗时记的长度，更保守），否则按出窗时记的长度不算。
         if (turn.maxRowId !== null && row.rowId < turn.maxRowId && !turn.rows.has(row.rowId)) turn.hist.set(row.rowId, -1);
+        turn.evictedIds.delete(row.rowId);   // 出窗后经 loadOlder 等回填回来：不再算作仍在窗外的驱逐行
         turn.rows.set(row.rowId, row);
         if (turn.maxRowId === null || row.rowId > turn.maxRowId) turn.maxRowId = row.rowId;
       }
@@ -90,8 +93,12 @@
         let characters = 0, allCharacters = 0;
         for (const id of turn.rows.keys()) {
           if (currentIds.has(id)) continue;
+          const goneRow = turn.rows.get(id);
           const gone = turn.counts.get(id);
           turn.rows.delete(id); turn.counts.delete(id);
+          if (goneRow && (goneRow.kind === 'assistantText' || goneRow.kind === 'reasoning' || goneRow.kind === 'toolCall') && gone && gone.n > 0) {
+            turn.evictedIds.add(id);
+          }
           if (gone) turn.hist.set(id, Math.max(turn.hist.get(id) || 0, gone.n));   // 出窗时记住长度：回来时这么多不算新生成
           if (id === turn.maxRowId) turn.maxRowId = null;
         }
@@ -125,13 +132,17 @@
         const cur = turn.samples[turn.samples.length - 1];
         if (turn.prevChars !== null && characters < turn.prevChars) {
           // 字符数比上一条快照少（行文本被替换得更短、行被移除、快照整体替换）：清样本，保持窗从这一条重新
-          // 计时，窗内不采样——窗内再次下降照样续期，它随后的回填也不会被采样。沿用的下降前速率取到末样本
-          // 时刻，末样本停更超过 HOLD_FRESH_MS 就不沿用；新基线还不满 200ms 时取不到，就沿用上一段保持的
-          // 速率。此前立即从新的低基线起算，文本随即回填时回填量被算成 200ms 内新生成（issue #483）。
+          // 计时，窗内不采样——窗内再次下降在累计时长未超 HOLD_MAX_SPAN_MS 时续期，超上限不再续期（v540）。
+          // 沿用的下降前速率取到末样本时刻，末样本停更超过 HOLD_FRESH_MS 就不沿用；新基线还不满 200ms 时
+          // 取不到，就沿用上一段保持的速率。此前立即从新的低基线起算，文本随即回填时回填量被算成 200ms 内新生成（issue #483）。
+          const prevHold = turn.hold && at - turn.hold.until < 400 ? turn.hold : null;
           let held = cur && at - cur.at <= HOLD_FRESH_MS ? windowRate(turn.samples, cur.at) : null;
-          if (held === null && turn.hold && at - turn.hold.until < 400) held = turn.hold.rate;
+          const renewed = held === null && prevHold !== null;
+          if (renewed) held = prevHold.rate;
           turn.samples.length = 0;
-          turn.hold = { rate: held, until: at + 2000 };
+          const originAt = renewed ? prevHold.originAt : at;
+          const until = renewed ? Math.min(at + 2000, originAt + HOLD_MAX_SPAN_MS) : at + 2000;
+          turn.hold = { rate: held, until, originAt };
         } else if (cur && characters > cur.characters &&
                    (at - bornAt < SETTLE_MS || (merged && !turn.mergeSettled && at - bornAt < MERGE_SETTLE_MS))) {
           // 重挂后的补齐突发：tracker 建立后 SETTLE_MS 内的每一帧增长都改作新基线，逐条入库与合并入库都一样；
@@ -233,6 +244,7 @@
         runningSubagents,   // 全部 running subagent 行的 childSessionId（v97 多槽位）；完成态恒 []
         phase,   // 'thinking' | 'tool' | 'writing' | null（完成态恒 null）
         totalCharacters: turn.allCharacters,   // 当前累计字符数（含回填的旧行）：供调用方做 c2t（字符→token）自校准
+        windowTruncated: turn.evictedIds.size > 0,   // v540：是否存在已滑出窗口且截至当前仍未回填的非 header 行（loadOlder 回填行不算截断）
         observedLive: !!turn.seenIncomplete,   // 是否亲历过"未完成→完成"：false=刚绑定/重绑时
           // 一步到位捞到的历史存量已完成轮次，而非这次订阅期间实时追踪到的完成
         tokenRate: complete && outputTokens !== null && modelMs >= 200 && modelMs < 3600000 ? outputTokens * 1000 / modelMs : null,
