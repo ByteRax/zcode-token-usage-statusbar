@@ -15,7 +15,7 @@ const MOBILE_DIR = path.join(__dirname, '..', 'src', 'mobile');
 
 const desktopSource = fs.readdirSync(OVERLAY_DIR).filter(name => /^\d\d-.*\.js$/.test(name)).sort()
   .map(name => fs.readFileSync(path.join(OVERLAY_DIR, name), 'utf8')).join('')
-  .replace(/\}\)\(\);\s*$/, () => 'window.__testQuotaFeature = function () { return { enabled: state.quotaEnabled, reset: state.resetBadge, sources: state.quotaSources }; }; window.__testQuotaRequest = pluginRequest; window.__testQuotaReport = reportQuotaSelections; window.__testEnhanceFeature = function () { return state.enhanceEnabled; }; window.__testSupportsPromptEnhance = function () { return zuFeatureEnabled("promptEnhance"); }; window.__testEnhanceRequest = pluginRequest; window.__testEnginePatch = function () { return state.enginePatch; }; window.__testFeatureState = function () { return { ctxEnh: state.ctxEnh, ctxBkd: state.ctxBkd, ctxCpt: state.ctxCpt }; }; window.__testRequestHostAction = requestHostAction; window.__testOpenHelpUrl = openHelpUrl; window.__testOpenProjectFolder = openProjFolder; window.__testSavePrefs = function (lang, theme) { state.lang = lang; persist(); setBarTheme(theme); }; window.__testRateLine = function () { return state.rateLine; }; window.__testFeatureClearHidden = function (id) { return zuFeatureClearHidden(id); }; })();');
+  .replace(/\}\)\(\);\s*$/, () => 'window.__testQuotaFeature = function () { return { enabled: state.quotaEnabled, reset: state.resetBadge, sources: state.quotaSources }; }; window.__testQuotaRequest = pluginRequest; window.__testQuotaReport = reportQuotaSelections; window.__testEnhanceFeature = function () { return state.enhanceEnabled; }; window.__testSuggestFeature = function () { return state.suggestEnabled; }; window.__testSupportsPromptEnhance = function () { return zuFeatureEnabled("promptEnhance"); }; window.__testEnhanceRequest = pluginRequest; window.__testEnginePatch = function () { return state.enginePatch; }; window.__testFeatureState = function () { return { ctxEnh: state.ctxEnh, ctxBkd: state.ctxBkd, ctxCpt: state.ctxCpt }; }; window.__testRequestHostAction = requestHostAction; window.__testOpenHelpUrl = openHelpUrl; window.__testOpenProjectFolder = openProjFolder; window.__testSavePrefs = function (lang, theme) { state.lang = lang; persist(); setBarTheme(theme); }; window.__testRateLine = function () { return state.rateLine; }; window.__testFeatureClearHidden = function (id) { return zuFeatureClearHidden(id); }; window.__testRestartNotice = function () { return state.restartNotice; }; window.__testMobileRelay = function () { return { enabled: state.mobileRelayEnabled, supported: state.mobileRelaySupported }; }; })();');
 /* 与 scripts/build_mobile_userscript.py 同语义的占位符替换。JS 的 String.replace 字符串
  * 替换会展开 $&/$' 等特殊序列，而桌面源码里就有 '$&' 字面量（07 分片速率提醒）——必须用
  * 函数式替换（Python str.replace 无 $ 语义，两端等价的前提是这里不用模式替换）。转义差异：
@@ -172,7 +172,7 @@ test('mobile closes prompt enhancement locally and blocks enhancement, history a
   assert.equal(win.__testEnhanceFeature(), false, 'enhancement is disabled before UI initialization');
   assert.deepEqual(JSON.parse(JSON.stringify(win.__testFeatureState())), { ctxEnh: 0, ctxBkd: 0, ctxCpt: 0 },
     'native context and compaction display preferences are closed before rendering');
-  /* v541 审查修复：nativeContext / compactAction 已有本地开关键（zusage3.ctxEnh/ctxBkd/ctxCpt），
+  /* v544/v545 审查修复：nativeContext / compactAction 已有本地开关键（zusage3.ctxEnh/ctxBkd/ctxCpt），
    * 隐藏只沿原键落盘，不再重复写 featureEnabled 专属键——否则恢复支持后专属键会把开关永久锁死。 */
   assert.equal(h.storage.get('zusage3.featureEnabled.nativeContext'), undefined,
     'native context keeps its own key and never writes the hidden-feature key');
@@ -208,7 +208,7 @@ test('mobile closes prompt enhancement locally and blocks enhancement, history a
 });
 
 test('a feature restored to support can be enabled again by the user (the hidden marker is cleared)', () => {
-  /* v541 审查修复：恢复支持后，用户在设置里打开开关必须清掉 featureEnabled 关闭标记，
+  /* v544/v545 审查修复：恢复支持后，用户在设置里打开开关必须清掉 featureEnabled 关闭标记，
    * 否则 UI 渲染（只看 supportsFeature）与事件处理（看 zuFeatureEnabled）不一致，开关永远点不开。 */
   const stored = {};
   for (const id of ['turnStatsLine', 'planQuota', 'promptEnhance', 'pluginUpdates']) stored['zusage3.featureEnabled.' + id] = '0';
@@ -227,12 +227,67 @@ test('a feature restored to support can be enabled again by the user (the hidden
     win.__testFeatureClearHidden(id);
     assert.equal(h.storage.has('zusage3.featureEnabled.' + id), false, id + ': clearing removes the marker key');
   }
-  /* 广播入口对「内容未变」的帧按引用去重早退，所以用一帧不同的真值验证门已放行
+  /* 广播入口对「内容未变」的帧按序列化去重早退，所以用一帧不同的真值验证门已放行
    * （产品路径上用户打开开关走 change 处理器的乐观更新，不依赖广播重放）。 */
   win.__zusagePluginUpdate({ rateLine: true, feedbackVersion: 1 });
   assert.equal(win.__testRateLine(), true, 'once the user has enabled it, the real value flows again');
   win.__testFeatureClearHidden('nativeContext');
   assert.equal(h.storage.has('zusage3.featureEnabled.nativeContext'), false, 'clearing an own-key feature is a no-op');
+});
+
+test('every marker-based feature can be unlocked after the platform restores support, and a same-shape broadcast is not swallowed', () => {
+  /* v545 审查修复：6 项专属键功能逐项覆盖「隐藏态收广播 → 清标记 → 再收同形广播真值必须流入」。
+   * 此前 zuStripHiddenPluginState 漏剥 rateLine/suggestEnabled/restartNotice/mobileRelay*，隐藏态缓存了
+   * 未收敛的投影，解锁后主进程再推同形帧会被 JSON 去重早退吞掉，状态永远回不来。 */
+  const base = { apiVersion: 1, functions: {
+    prepareFrame: d => d, selectView: () => null,
+    publishPaneDemand() {}, startLiveSpeed: () => () => {}, onDisplayPrefsChanged() {},
+  } };
+  const cases = [
+    { id: 'turnStatsLine', frame: { rateLine: true }, read: win => win.__testRateLine(), hidden: false, open: true },
+    { id: 'promptEnhance', frame: { enhanceEnabled: true, suggestEnabled: true },
+      read: win => ({ enhance: win.__testEnhanceFeature(), suggest: win.__testSuggestFeature() }),
+      hidden: { enhance: false, suggest: false }, open: { enhance: true, suggest: true } },
+    { id: 'pluginUpdates', frame: { supported: true, phase: 'current', restartNotice: true, auto: true }, read: win => win.__testRestartNotice(), hidden: false, open: true },
+    { id: 'planQuota', frame: { quotaEnabled: true, resetBadgeEnabled: true }, read: win => win.__testQuotaFeature().enabled, hidden: false, open: true },
+    { id: 'autoCompactThreshold', frame: { enginePatch: { enabled: true, state: 'applied' } }, read: win => !!win.__testEnginePatch(), hidden: false, open: true },
+    { id: 'manageRelayPush', frame: { mobileRelayEnabled: true, mobileRelaySupported: true }, read: win => win.__testMobileRelay().enabled, hidden: false, open: true },
+  ];
+  for (const c of cases) {
+    const stored = {}; stored['zusage3.featureEnabled.' + c.id] = '0';
+    const restored = { apiVersion: 1, functions: Object.assign({}, base.functions, {
+      supportsFeature: id => id === 'mobileScriptLink' || id === c.id }) };
+    const h = harness({ stored, overrideAdapter: restored });
+    const win = h.sandbox.window;
+    assert.equal(win.__zusageDiag.platBind, undefined, c.id + ': a restored adapter binds cleanly');
+    /* 隐藏态收广播：内存保持关，缓存投影必须是收敛后的 */
+    win.__zusagePluginUpdate(c.frame);
+    assert.deepEqual(JSON.parse(JSON.stringify(c.read(win))), c.hidden, c.id + ': the broadcast cannot bypass the read-back');
+    /* 解锁：清掉专属键 */
+    win.__testFeatureClearHidden(c.id);
+    assert.equal(h.storage.has('zusage3.featureEnabled.' + c.id), false, c.id + ': the marker key is removed');
+    /* 再收同形真值广播：必须流入，不能被去重早退吞掉 */
+    win.__zusagePluginUpdate(c.frame);
+    assert.deepEqual(JSON.parse(JSON.stringify(c.read(win))), c.open, c.id + ': the same-shape broadcast flows after unlocking');
+  }
+});
+
+test('unsupported platforms keep blocking marker-based requests while restored platforms pass them once unlocked', () => {
+  /* v545：pluginRequest 层保持 fail-closed——平台不支持一律拒；平台恢复支持但专属键未清仍拒；
+   * 用户点开主开关（清标记）后放行。 */
+  const base = { prepareFrame: d => d, selectView: () => null, publishPaneDemand() {}, startLiveSpeed: () => () => {}, onDisplayPrefsChanged() {} };
+  const actionOf = { planQuota: 'quota-refresh', pluginUpdates: 'check', promptEnhance: 'prompt-enhance',
+    autoCompactThreshold: 'autocompact-patch', turnStatsLine: 'rate-line', manageRelayPush: 'mobile-relay' };
+  for (const [id, action] of Object.entries(actionOf)) {
+    const unsupported = harness({ overrideAdapter: { apiVersion: 1, functions: Object.assign({}, base, { supportsFeature: sid => sid === 'mobileScriptLink' }) } });
+    assert.equal(unsupported.sandbox.window.__testQuotaRequest(action), '', id + ': unsupported platform rejects the request');
+    const stored = {}; stored['zusage3.featureEnabled.' + id] = '0';
+    const restored = harness({ stored, overrideAdapter: { apiVersion: 1, functions: Object.assign({}, base, { supportsFeature: sid => sid === 'mobileScriptLink' || sid === id }) } });
+    const win = restored.sandbox.window;
+    assert.equal(win.__testQuotaRequest(action), '', id + ': restored but still locked rejects the request');
+    win.__testFeatureClearHidden(id);
+    assert.ok(win.__testQuotaRequest(action, {}, () => {}), id + ': unlocked request reaches the queue');
+  }
 });
 
 test('only desktop queues engine threshold changes and accepts engine state', () => {

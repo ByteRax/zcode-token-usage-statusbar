@@ -217,25 +217,29 @@ test('persisted lastError shows outside the error phase and hides during it (iss
   assert.doesNotMatch(status.textContent, /上次更新失败：/);   // 无 lastError 不显示
 });
 
-test('closing only the plugin-updates feature keeps the unrelated setting rows in sync (no early return)', () => {
-  /* v541 审查修复：syncUpdate 同时承担额度/推送/回答统计/上下文洞察/阈值/多源列表等八块回填。
-   * 曾在函数开头 `if (!updatesEnabled) return`，只关 pluginUpdates 就让这些控件全部停止跟随真值。 */
+function closedUpdatesContext(platformSupported) {
   const syncSource = extract('    function updFingerprint(u) {', '    function syncPanel() {');
   const status = { textContent: 'untouched' }, controls = {}, relaunch = { disabled: false, hidden: false, classList: { toggle: () => {} } };
   const autoUpd = { checked: true, disabled: false }, restartNotice = { checked: true, disabled: false };
-  const rateLine = {}, quotaEnable = {}, rstEnable = {};
+  const check = { disabled: false }, update = { disabled: false }, banner = { hidden: false };
+  const rateLine = {}, quotaEnable = {}, rstEnable = {}, mobileBox = {};
   const context = {
     state: { pluginUpdate: { supported: true, auto: true, phase: 'current', relaunchSupported: true }, rateLine: false,
-      quotaEnabled: true, resetBadge: false, restartNotice: true },
+      quotaEnabled: true, resetBadge: false, restartNotice: true, mobileRelayEnabled: true, mobileRelaySupported: true, mobileRelayPending: null },
+    supportsFeature: () => platformSupported,
     zuFeatureEnabled: id => id !== 'pluginUpdates',   // 只关更新；其余功能本端都支持
     panel: { querySelector: selector => {
       if (selector === '.zu-update-status') return status;
       if (selector === '[data-update=relaunch]') return relaunch;
       if (selector === '.zu-auto-update') return autoUpd;
       if (selector === '.zu-restart-notice') return restartNotice;
+      if (selector === '[data-update=check]') return check;
+      if (selector === '[data-update=update]') return update;
+      if (selector === '.zu-upd-banner') return banner;
       if (selector === '.zu-rate-line') return rateLine;
       if (selector === '.zu-quota-enable') return quotaEnable;
       if (selector === '.zu-rst-enable') return rstEnable;
+      if (selector === '.zu-mobile-relay') return mobileBox;
       return (controls[selector] ||= { textContent: '', hidden: true, disabled: false, style: {}, classList: { toggle: () => {} } });
     }, querySelectorAll: selector => selector === '[data-update=relaunch]' ? [relaunch] : [] },
     gear: { querySelector: () => null },
@@ -244,14 +248,107 @@ test('closing only the plugin-updates feature keeps the unrelated setting rows i
     L: (zh, en) => zh,
   };
   vm.runInNewContext(syncSource + '\nsyncUpdate();', context);
-  /* 更新区块整体关门：状态行不写、自动更新置灰、不抛 TypeError（下方不再解引用 u.phase） */
-  assert.equal(status.textContent, 'untouched', 'the update status line is not written while the feature is closed');
-  assert.equal(autoUpd.disabled, true);
-  assert.equal(relaunch.disabled, true, 'the relaunch button stays disabled while updates are closed');
-  /* 其余八块同步照常执行——这才是本用例要锁住的行为 */
-  assert.equal(rateLine.checked, false, 'reply stats checkbox follows the real value');
-  assert.equal(quotaEnable.checked, true, 'quota checkbox follows the real value');
-  assert.equal(rstEnable.checked, false, 'reset badge checkbox follows the real value');
+  return { context, status, relaunch, autoUpd, restartNotice, check, update, banner, rateLine, quotaEnable, rstEnable, mobileBox };
+}
+
+test('closing only the plugin-updates feature keeps the unrelated setting rows in sync (no early return)', () => {
+  /* v544/v545 审查修复：syncUpdate 同时承担额度/推送/回答统计/上下文洞察/阈值/多源列表等八块回填。
+   * 曾在函数开头 `if (!updatesEnabled) return`，只关 pluginUpdates 就让这些控件全部停止跟随真值。 */
+  const r = closedUpdatesContext(true);
+  /* 更新区块整体关门：状态行不写、进度条清空、不抛 TypeError（下方不再解引用 u.phase） */
+  assert.equal(r.status.textContent, 'untouched', 'the update status line is not written while the feature is closed');
+  assert.equal(r.relaunch.disabled, true, 'the relaunch button stays disabled while updates are closed');
+  assert.equal(r.check.disabled, true); assert.equal(r.update.disabled, true);
+  /* 其余八块同步照常执行——这才是本用例要锁住的行为（含从更新分支移出的推送开关） */
+  assert.equal(r.rateLine.checked, false, 'reply stats checkbox follows the real value');
+  assert.equal(r.quotaEnable.checked, true, 'quota checkbox follows the real value');
+  assert.equal(r.rstEnable.checked, false, 'reset badge checkbox follows the real value');
+  assert.equal(r.mobileBox.checked, true, 'the relay switch keeps following the real value while updates are closed');
+  assert.equal(r.mobileBox.disabled, false);
+});
+
+test('a platform that does not support plugin updates greys the update switches; a restored platform leaves them clickable', () => {
+  /* v545：平台不支持 → 主开关置灰；平台已恢复支持但专属键未清 → 主开关渲染关闭态且可点（用户点开即解锁）。 */
+  const off = closedUpdatesContext(false);
+  assert.equal(off.autoUpd.disabled, true, 'unsupported platform greys the auto-update switch');
+  assert.equal(off.autoUpd.checked, false);
+  assert.equal(off.restartNotice.disabled, true, 'unsupported platform greys the restart-notice switch');
+  const restored = closedUpdatesContext(true);
+  assert.equal(restored.autoUpd.disabled, false, 'restored platform keeps the auto-update switch clickable');
+  assert.equal(restored.autoUpd.checked, false, 'the read-back closed state renders unchecked');
+  assert.equal(restored.restartNotice.disabled, false, 'restored platform keeps the restart-notice switch clickable');
+});
+
+test('re-enabling plugin updates after a closed spell restores the restart-notice switch (no stuck disabled state)', () => {
+  /* v545：关闭分支把 .zu-restart-notice 置 disabled 后，启用分支必须对称写回 disabled=false。 */
+  const syncSource = extract('    function updFingerprint(u) {', '    function syncPanel() {');
+  const restartNotice = { checked: true, disabled: true }, autoUpd = { checked: false, disabled: true };
+  const context = {
+    state: { pluginUpdate: { supported: true, auto: true, phase: 'current', relaunchSupported: true }, rateLine: false, restartNotice: true },
+    supportsFeature: () => true, zuFeatureEnabled: () => true,
+    panel: { querySelector: selector => {
+      if (selector === '.zu-restart-notice') return restartNotice;
+      if (selector === '.zu-auto-update') return autoUpd;
+      return (context.__controls ||= {})[selector] ||= { textContent: '', hidden: true, disabled: false, style: {}, classList: { toggle: () => {} } };
+    }, querySelectorAll: () => [] },
+    gear: { querySelector: () => null }, LS: { updSeen: 'zusage3.updSeen' },
+    localStorage: { getItem: () => null, setItem: () => {} }, L: (zh, en) => zh,
+  };
+  vm.runInNewContext(syncSource + '\nsyncUpdate();', context);
+  assert.equal(restartNotice.disabled, false, 'the enabled branch writes disabled=false back');
+  assert.equal(restartNotice.checked, true, 'the real value is shown');
+  assert.equal(autoUpd.disabled, false);
+});
+
+test('all six marker-based primary switches clear their hidden marker and enqueue requests when enabled on a restored platform', () => {
+  /* v545 审查修复：通过真实 00（归一化/清标记/pluginRequest）+ 09（change 委托）验证全部 6 项
+   * 专属键开关在恢复支持后都能点击打开、先清专属键再成功发请求，且重新归一化不会再打回关闭态。 */
+  const bootSource = extract('  var disposed = false, coordinatorTimer = 0, bootTimer = 0;', '  /* v268：粘性升级 window 级跨代际') +
+    '\nvar instances = [];\n' + sliceOverlay('  var pluginRequestSeq = 0', '\n  };\n', { file: 'src/overlay/00-boot-state-i18n.js', includeEnd: true });
+  const changeSource = extract('    panel.addEventListener("change",', '    listenGlobal(document, "mousedown",');
+  const cases = [
+    { id: 'planQuota', cls: 'zu-quota-enable', action: 'quota', section: 'quota' },
+    { id: 'pluginUpdates', cls: 'zu-auto-update', action: 'auto', section: 'update' },
+    { id: 'promptEnhance', cls: 'zu-enhance-toggle', action: 'enhance', section: 'enhance-provider' },
+    { id: 'autoCompactThreshold', cls: 'zu-ac-enable', action: 'autocompact-patch', section: 'general' },
+    { id: 'manageRelayPush', cls: 'zu-mobile-relay', action: 'mobile-relay', section: 'mobile' },
+    { id: 'turnStatsLine', cls: 'zu-rate-line', action: 'rate-line', section: 'stats' },
+  ];
+  for (const c of cases) {
+    const store = new Map([['zusage3.featureEnabled.' + c.id, '0']]);
+    let changeHandler = null;
+    const context = {
+      window: { __zusageMobileMode: true, __zusagePluginState: { mobileRelaySupported: true, mobileRelayEnabled: false }, __zusagePluginRequests: [] },
+      document: { currentScript: { __zusagePlatformApi: { apiVersion: 1, functions: {
+        supportsFeature: id => id === 'mobileScriptLink' || id === c.id,
+        prepareFrame: d => d, selectView: () => null, publishPaneDemand() {}, startLiveSpeed: () => () => {}, onDisplayPrefsChanged() {},
+      } } } },
+      MY_GEN: 1, FATAL: {},
+      localStorage: { getItem: k => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) },
+      stale: () => false, inactive: () => false,
+      panel: { addEventListener: (_, fn) => { changeHandler = fn; }, querySelector: () => null, querySelectorAll: () => [] },
+      syncUpdate() {}, syncPanel() {}, syncEnhanceControls() {}, syncAutoCompactInputs() {},
+      showSettingsFeedback() {}, renderAll() {}, scanRateLines() {}, scanDeterministicLines() {},
+      setTimeout: () => 1, clearTimeout() {},
+    };
+    vm.createContext(context);
+    vm.runInContext(bootSource + '\n' + changeSource, context);
+    context.state.mobileRelaySupported = true;
+    context.state.enginePatch = { enabled: false, state: 'off' };
+    assert.equal(context.zuFeatureEnabled(c.id), false, c.id + ': starts locked from stored off marker');
+    const target = {
+      type: 'checkbox', checked: true, dataset: {},
+      classList: { contains: name => name === c.cls },
+      closest: sel => sel === '[data-sec="' + c.section + '"]' ? {} : null,
+    };
+    changeHandler({ target });
+    assert.equal(store.has('zusage3.featureEnabled.' + c.id), false, c.id + ': checking the primary switch clears the hidden marker');
+    assert.equal(context.zuFeatureEnabled(c.id), true, c.id + ': feature gate opens immediately');
+    assert.equal(context.window.__zusagePluginRequests.some(r => r.action === c.action), true, c.id + ': main-process request "' + c.action + '" is enqueued');
+    /* 模拟刷新重读：不再把开关打回关闭态 */
+    context.zuNormalizeHiddenFeatures(false);
+    assert.equal(context.zuFeatureEnabled(c.id), true, c.id + ': stays unlocked across reload normalization');
+  }
 });
 
 test('restart-notice flows through the real plugin-update bridge into the toggle', () => {
@@ -1024,7 +1121,7 @@ test('mobile hides the Git, sysmon and reply-stat controls without changing unre
   assert.doesNotMatch(context.panel.innerHTML, /data-zu-layout-key="sysmon"/);
   assert.doesNotMatch(context.panel.innerHTML, /class="zu-rate-line"/);
   assert.doesNotMatch(context.panel.innerHTML, /class="zu-navitem"[^>]*data-sec="quota"/, 'quota section is absent from mobile navigation');
-  /* v541 审查修复：不支持的 quota 分区与 quotaDetail 同款整体不渲染（不留整套额度表单控件在 DOM 里） */
+  /* v544/v545 审查修复：不支持的 quota 分区与 quotaDetail 同款整体不渲染（不留整套额度表单控件在 DOM 里） */
   assert.doesNotMatch(context.panel.innerHTML, /data-sec="quota"/, 'the unsupported quota settings body is not rendered at all');
   assert.doesNotMatch(context.panel.innerHTML, /zu-quota-enable|zu-quota-display|zu-rst-enable/, 'quota controls are absent from the mobile page');
   assert.doesNotMatch(context.panel.innerHTML, /class="zu-navitem"[^>]*data-sec="update"/, 'update section is absent from mobile navigation');
@@ -1035,11 +1132,11 @@ test('mobile hides the Git, sysmon and reply-stat controls without changing unre
     'unsupported native context, manual compaction and engine threshold settings are not rendered');
   assert.match(context.panel.innerHTML, /data-sec="enhance-provider" hidden/, 'enhancement settings body is hidden');
   assert.match(context.panel.innerHTML, /data-k="subRate"/, 'unrelated sub-agent statistics remain available');
-  /* v541 审查修复：隐藏分区不得拼出重复的 `hidden hidden` 属性 */
+  /* v544/v545 审查修复：隐藏分区不得拼出重复的 `hidden hidden` 属性 */
   assert.doesNotMatch(context.panel.innerHTML, / hidden hidden/, 'hidden sections carry a single hidden attribute');
 });
 test('mobile mode hides desktop-only sections and general rows that depend on the desktop host', () => {
-  /* v541 审查修复：resmon / accountHub / mascot 依赖桌面主进程或输入卡，远控页按 mobileMode 收缩；
+  /* v544/v545 审查修复：resmon / accountHub / mascot 依赖桌面主进程或输入卡，远控页按 mobileMode 收缩；
    * 通用页的后台标识 / 平滑光标 / 自定义项目图标与「上下文洞察入口」同款不渲染。 */
   const buildSource = extract('  var ZU_BAR_KEYS =', '  var state = {') + '\n' +
     extract('    function settingRow(', '    function syncSettingsScroll() {');

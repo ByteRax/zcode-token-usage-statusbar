@@ -1174,7 +1174,8 @@
       state.quotaSources = [];
       state.quotaDetail = { supported: false };
     }
-    if (id === "promptEnhance") state.enhanceEnabled = false;
+    if (id === "promptEnhance") { state.enhanceEnabled = false; state.suggestEnabled = false; }
+    if (id === "pluginUpdates") state.restartNotice = false;
     /* 回答统计行：读回关闭态时同样关内存（隐藏本身由 supportsFeature 拦在扫描/请求入口，
      * 这里补「平台已恢复支持但标记未清」的窗口期——标记在则 state.rateLine 保持关）。 */
     if (id === "turnStatsLine") state.rateLine = false;
@@ -1208,10 +1209,9 @@
     } catch (ePersist) { FATAL.featurePersist = id; }   // 存储拒写：内存仍关并留诊断，下次启动重新归一化
   }
   /* 恢复支持时的读回（spec「平台将来恢复支持时先展示关闭态，由用户启用」）：本端专属键
-   * 记着隐藏导致的关闭值时，即使功能已重新登记支持，内存开关也保持关，等用户显式开启。
-   * 写方只有本端隐藏归一化，桌面从未写过该键，读回在桌面恒 no-op；恢复期（功能重新登记
-   * 进移动清单）「由用户启用」的广播收敛与启用入口由那一阶段一并定义——现行广播门只按
-   * supportsFeature 收敛（01 分片），不消费本端专属键。 */
+   * 记着隐藏导致的关闭值时，即使功能已重新登记支持，内存开关与广播门也保持关闭，直到用户在
+   * 设置面板主动勾选开启并调用 zuFeatureClearHidden(id) 清除专属键（写方只有本端隐藏归一化，
+   * 桌面从未写过该键，读回在桌面恒 no-op）。 */
   function zuFeatureHiddenState(id) {
     if (id === "mobileScriptLink" || id === "gitStatus" || id === "systemStatus" || id === "nativeContext" || id === "compactAction") return false;
     try { return localStorage.getItem(LS.featureEnabled + "." + id) === "0"; } catch (eRead) { return false; }
@@ -1240,13 +1240,41 @@
     var clean = zuStripQuotaProjection(pluginState);
     var stripEnhance = !zuFeatureEnabled("promptEnhance");
     var stripAc = !zuFeatureEnabled("autoCompactThreshold");
-    if (!stripEnhance && !stripAc) return clean;
+    var stripRate = !zuFeatureEnabled("turnStatsLine");
+    var stripRelay = !zuFeatureEnabled("manageRelayPush");
+    var stripUpdates = !zuFeatureEnabled("pluginUpdates");
+    if (!stripEnhance && !stripAc && !stripRate && !stripRelay && !stripUpdates) return clean;
     if (clean === pluginState) clean = Object.assign({}, pluginState);
     if (stripEnhance) {
       delete clean.enhanceEnabled;
       delete clean.enhanceProvider;
+      delete clean.suggestEnabled;
     }
     if (stripAc) delete clean.enginePatch;
+    if (stripRate) delete clean.rateLine;
+    if (stripRelay) {
+      /* 保留 mobileRelayEnabled=false 既有契约（不删键），且与后续解锁收到的 true 形成差异避免去重吞帧；
+       * 平台本身不支持时同步置 mobileRelaySupported=false，恢复支持待解锁态保留 supported 以便点击开启。 */
+      if (Object.prototype.hasOwnProperty.call(clean, "mobileRelayEnabled")) clean.mobileRelayEnabled = false;
+      if (typeof supportsFeature === "function" && !supportsFeature("manageRelayPush") &&
+          Object.prototype.hasOwnProperty.call(clean, "mobileRelaySupported")) clean.mobileRelaySupported = false;
+    }
+    if (stripUpdates) {
+      delete clean.restartNotice;
+      delete clean.supported;
+      delete clean.auto;
+      delete clean.phase;
+      delete clean.busy;
+      delete clean.installActive;
+      delete clean.restartRequired;
+      delete clean.relaunchSupported;
+      delete clean.markerVersion;
+      delete clean.currentVersion;
+      delete clean.latestVersion;
+      delete clean.pendingRelease;
+      delete clean.lastError;
+      delete clean.error;
+    }
     return clean;
   }
   function zuNormalizeHiddenFeatures(canPersist) {
@@ -1575,6 +1603,8 @@
   var accountHubCallbacks = {};
   window.__zuAhRequest = pluginRequest;
   function pluginRequest(action, extra, done) {
+    /* fail-closed：未启用（含恢复支持但专属键未清的待解锁态）前禁止入队；用户在设置页勾选开启主开关
+     * 时会先调 zuFeatureClearHidden(id) 再调 pluginRequest，此后立即放行（v545 审查修复）。 */
     if (typeof action === "string" && /^quota(?:-|$)/.test(action) && !zuFeatureEnabled("planQuota")) return "";
     if (["auto", "restart-notice", "check", "update", "relaunch", "release-notes", "release-notes-list"].indexOf(action) >= 0 &&
         !zuFeatureEnabled("pluginUpdates")) return "";
@@ -1582,6 +1612,8 @@
         !zuFeatureEnabled("promptEnhance")) return "";
     if (action === "open-ext-view" && !zuFeatureEnabled("nativeContext")) return "";
     if ((action === "autocompact-patch" || action === "autocompact-config") && !zuFeatureEnabled("autoCompactThreshold")) return "";
+    if (action === "rate-line" && !zuFeatureEnabled("turnStatsLine")) return "";
+    if (action === "mobile-relay" && !zuFeatureEnabled("manageRelayPush")) return "";
     if (typeof action === "string" && /^resmon-/.test(action) && typeof supportsFeature === "function" && !supportsFeature("systemStatus")) return "";
     var o = { action: action };
     if (extra !== undefined) {
