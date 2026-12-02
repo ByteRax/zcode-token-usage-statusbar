@@ -297,7 +297,9 @@ test('pet library: pollPluginRequests routes pet-lib-/pet-config- prefixes witho
     deliverPluginRequest: (w, id, result) => { deliveries.push({ id, result }); },
     LOG: () => {}, pluginRequestBusy: false, pluginUpdater: null, setTimeout, clearTimeout, Promise, Array, String, JSON,
   });
-  await new Promise((r) => setTimeout(r, 20));
+  // 分发经 executeJavaScript 的 Promise 链异步完成：等条件而不是掐固定 20ms（慢 runner 上 20ms 不够，
+  // 2026-12-02 Windows CI 实测为空数组）
+  for (let i = 0; i < 250 && petRouted.length < 3; i++) await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual(petRouted.map((r) => r.requestId), ['p-1', 'p-3', 'p-2'], 'pet actions route by requestId');
   assert.deepEqual(quotaRouted.map((r) => r.requestId), ['qd-1'], 'quota-detail routing does not regress');
   assert.deepEqual(deliveries.map((d) => [d.id, d.result.error]), [['np', 'unknown action: petlib-list']], 'look-alike prefix falls through to the generic unknown-action reply');

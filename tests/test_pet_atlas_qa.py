@@ -47,12 +47,14 @@ class PetAtlasQaBase(unittest.TestCase):
         os.makedirs(self.tmp)
         self.addCleanup(shutil.rmtree, base, True)
 
-    def run_qa(self, *args, env_extra=None):
+    def run_qa(self, *args, env_extra=None, no_site=False):
         env = {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
         if env_extra:
             env.update(env_extra)
-        cmd = [sys.executable, "-I", str(QA)]
-        if PIL_SITE:
+        # no_site：加 -S 不加载 site-packages，模拟「解释器里也没装 Pillow」（CI 与部分开发机全局装有 Pillow，
+        # 不加这一开关时「缺 Pillow」用例在那里的前提不成立——2026-12-02 CI 三平台红）
+        cmd = [sys.executable, "-I"] + (["-S"] if no_site else []) + [str(QA)]
+        if PIL_SITE and not no_site:
             cmd += ["--pil-path", PIL_SITE]
         cmd += list(args)
         return subprocess.run(cmd, capture_output=True, cwd=str(REPO), env=env,
@@ -242,7 +244,7 @@ class PetAtlasQaZipTests(PetAtlasQaBase):
 class PetAtlasQaCliTests(PetAtlasQaBase):
     def test_missing_pillow_clear_error_no_traceback(self):
         proc = self.run_qa(os.path.join(self.tmp, "whatever.zip"),
-                           "--pil-path", os.path.join(self.tmp, "no-site"))
+                           "--pil-path", os.path.join(self.tmp, "no-site"), no_site=True)
         self.assertEqual(proc.returncode, 2)
         err = proc.stderr.decode("utf-8", "replace")
         self.assertIn("Pillow", err)
