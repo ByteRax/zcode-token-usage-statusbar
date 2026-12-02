@@ -1475,5 +1475,125 @@ class Round2FixTests(UsageDetailBase):
         self.assertEqual(env3["items"][0]["reasoning"], 7)   # 有上报值：数值优先
 
 
+class DailyAudit20261203FixTests(UsageDetailBase):
+    """2026-12-03 Windows 巡检修复回归：WDA-57/58/59/60/61。"""
+
+    def test_projects_pagination_keyset_cursor_advances_cleanly(self):
+        """WDA-57：projects 视图超页（>20 组）分页不得抛 KeyError，两页合集无重复无遗漏。"""
+        con = fresh_con()
+        for i in range(25):
+            sid = "sp%02d" % i
+            add_session(con, sid, title="S%02d" % i, directory="/proj/p%02d" % i,
+                        project_id="proj_%02d" % i)
+            add_row(con, "rp%02d" % i, sid, completed=NOW - (i + 1) * 1000,
+                    inp=100 * (30 - i), out=50, total=100 * (30 - i) + 50)
+        con.commit()
+        p1 = run_query(con, {"view": "projects", "scope": {"kind": "all_projects"}, "limit": 20})
+        self.assertEqual((p1["ok"], p1["status"]), (True, "ready"))
+        self.assertEqual(len(p1["items"]), 20)
+        self.assertTrue(p1.get("nextCursor"))
+        p2 = run_query(con, {"view": "projects", "scope": {"kind": "all_projects"},
+                             "limit": 20, "cursor": p1["nextCursor"]})
+        self.assertEqual((p2["ok"], p2["status"]), (True, "ready"))
+        self.assertEqual(len(p2["items"]), 5)
+        self.assertIsNone(p2.get("nextCursor"))
+        seen = [it["projectKey"]["projectId"] for it in p1["items"] + p2["items"]]
+        self.assertEqual(len(seen), 25)
+        self.assertEqual(len(set(seen)), 25)
+
+    def test_project_scope_excludes_non_child_subagent_sessions_as_main(self):
+        """WDA-58：_UD_PROJ_MAIN_COND 须用 substr(id,1,?)，不得把非直系 sess_subagent_* 误当主会话。"""
+        con = fresh_con()
+        add_session(con, "s_main", directory="/proj/alpha", project_id="alpha")
+        add_session(con, "sess_subagent_child", directory="/proj/alpha", project_id="alpha",
+                    parent_id="s_main")
+        add_session(con, "sess_subagent_stray", directory="/proj/alpha", project_id="alpha",
+                    parent_id=None)
+        add_row(con, "r_main", "s_main", completed=NOW - 3000, inp=100, out=20, total=120)
+        add_row(con, "r_child", "sess_subagent_child", completed=NOW - 2000, inp=50, out=10, total=60)
+        add_row(con, "r_stray", "sess_subagent_stray", completed=NOW - 1000, inp=900, out=100, total=1000)
+        con.commit()
+        env = run_query(con, {"view": "overview",
+                              "scope": {"kind": "project", "directory": "/proj/alpha", "projectId": "alpha"}})
+        self.assertIn(env["status"], ("ready", "partial"))
+        self.assertEqual(env["items"][0]["total"], 180)
+        self.assertEqual(env["items"][0]["requests"], 2)
+
+    def test_windows_crt_extreme_ms_timestamps_do_not_crash(self):
+        """WDA-59：epoch 0 与公元 3000 年上界外毫秒值不触发 Windows CRT OSError(22)/OverflowError。"""
+        con = fresh_con()
+        add_session(con, "s1")
+        add_row(con, "r1", "s1", completed=NOW - 1000, inp=10, out=5, total=15)
+        con.commit()
+        for bad in (32503680000001, 10**14, 9 * 10**15):
+            res = run_query(con, {"view": "requests", "scope": {"kind": "today"},
+                                  "filters": {"toMs": bad}})
+            self.assertEqual((res["ok"], res["status"], res["reason"]),
+                             (False, "unavailable", "bad_request"), bad)
+        # epoch 0 本地午夜在 UTC+8 Windows 上为负 epoch，不得崩溃
+        m0 = zusage._ud_local_midnight_ms(0)
+        self.assertIsInstance(m0, int)
+        h0 = zusage._ud_hour_clock(0)
+        self.assertEqual(len(h0), 5)
+        lbl = zusage._ud_bucket_label(0, "day")
+        self.assertEqual(len(lbl), 10)
+        # _tool_trend_axis 在 epoch 0（Windows CRT 负偏移区）不崩溃，常规日界返回有效桶
+        ax0 = zusage._tool_trend_axis(0, 3600000, "hour")
+        self.assertIsInstance(ax0, list)
+        ax1 = zusage._tool_trend_axis(86400000, 86400000 + 3600000, "hour")
+        self.assertEqual(ax1, [(86400000, 86400000 + 3600000)])
+
+    def test_cost_pricing_coverage_aggregates_all_groups_not_only_current_page(self):
+        """WDA-60：cost 视图分页时 meta.pricingCoverage 统计全部未截断分组，不只计第 1 页。"""
+        con = fresh_con()
+        add_session(con, "s1")
+        # 20 组高用量已知牌价模型（落在第 1 页）+ 2 组低用量未知模型（落在第 2 页）
+        for i in range(20):
+            add_row(con, "cg%02d" % i, "s1", provider="p%02d" % i, model="glm-5.3",
+                    completed=NOW - (i + 1) * 1000, inp=10000 - i * 10, out=500, total=10500 - i * 10)
+        for j in range(2):
+            add_row(con, "cu%02d" % j, "s1", provider="unk%02d" % j, model="totally-unknown-xyz-%d" % j,
+                    completed=NOW - (30 + j) * 1000, inp=100, out=20, total=120)
+        con.commit()
+        p1 = run_query(con, {"view": "cost", "scope": {"kind": "all_projects"}, "limit": 20})
+        self.assertEqual(p1["status"], "ready")
+        self.assertEqual(len(p1["items"]), 20)
+        self.assertTrue(p1.get("nextCursor"))
+        cov1 = p1["meta"]["pricingCoverage"]
+        p2 = run_query(con, {"view": "cost", "scope": {"kind": "all_projects"},
+                             "limit": 20, "cursor": p1["nextCursor"]})
+        self.assertEqual(len(p2["items"]), 2)
+        cov2 = p2["meta"]["pricingCoverage"]
+        expected_total = sum(10500 - i * 10 for i in range(20)) + 240
+        self.assertEqual(cov1["totalTokens"], expected_total)
+        self.assertEqual(cov1["defaultGroups"], 2)
+        self.assertEqual(cov1["defaultTokens"], 240)
+        self.assertEqual(cov1, cov2, "第 1 页与第 2 页的覆盖率统计口径一致")
+
+    def test_ud_open_handles_hash_character_in_db_path(self):
+        """WDA-61：数据库路径含 # / 空格时 _ud_open 经 Path.as_uri() 正确只读打开。"""
+        with tempfile.TemporaryDirectory() as td:
+            sub = Path(td) / "proj #1 (test)"
+            sub.mkdir()
+            db_file = sub / "db #main.sqlite"
+            con0 = sqlite3.connect(str(db_file))
+            con0.executescript(_SCHEMA)
+            con0.commit()
+            con0.close()
+            orig_fn = zusage.zcode_db_path
+            zusage.zcode_db_path = lambda: db_file
+            try:
+                con_ro, err = zusage._ud_open()
+                self.assertIsNone(err)
+                self.assertIsNotNone(con_ro)
+                try:
+                    cnt = con_ro.execute("SELECT count(*) FROM model_usage").fetchone()[0]
+                    self.assertEqual(cnt, 0)
+                finally:
+                    con_ro.close()
+            finally:
+                zusage.zcode_db_path = orig_fn
+
+
 if __name__ == "__main__":
     unittest.main()
