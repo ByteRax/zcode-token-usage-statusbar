@@ -1067,6 +1067,9 @@ test("remote bridge and capsule preference writes clamp and default like the fra
   assert.deepEqual(plain(frame.remote), { enabled: false, accountId: "current", state: null });
   await h.eval('readCfgCached().ah_capsule_bars = 9; readCfgCached().ah_capsule_tier = false;');
   assert.deepEqual(plain(await h.eval('ahCapsulePrefs()')), { dot: true, name: true, tier: false, bars: 3 });
+  // 桥懒加载（切片内未 require）时不得把已开启的远控设置显示成关；state 为 null 走「尚未生效」
+  await h.eval('readCfgCached().remote_control_enabled = true; readCfgCached().remote_control_account_id = " acc9 ";');
+  assert.deepEqual(plain(await h.eval('ahFrame().remote')), { enabled: true, accountId: "acc9", state: null });
 });
 
 test("an unarmed switch is dropped by a plain quit: the first before-quit stage never writes", async (t) => {

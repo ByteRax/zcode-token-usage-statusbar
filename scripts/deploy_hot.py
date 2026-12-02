@@ -32,7 +32,7 @@ from runtime_lock import _discard_tmp, _replace_retrying, bounded_mkstemp   # �
 HOT_FILES = ("overlay.js", "turn-stats.js", "zusage.py", "token_rate.py", "usage_stats.py", "token_pricing.py",
              "quota-client.cjs", "model-puller.cjs", "plugin-updater.cjs", "plugin-release.cjs",
              "plugin-storage.cjs", "engine-patch.cjs", "sysmon-client.cjs", "mobile-relay.cjs")
-COLD_FILES = ("inject-main.cjs", "account-core.cjs", "account-quota.cjs")   # 后两个由 loader 顶层 require，随客户端重启生效
+COLD_FILES = ("inject-main.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs")   # 后三个由 loader 引入（account-remote 为首用懒加载），随客户端重启生效
 RENDERER_FILES = ("overlay.js", "turn-stats.js")
 PYTHON_DAEMON = "zusage.py"
 DEFAULT_RUNTIME = "~/.zcode/zcode-token-usage-statusbar"

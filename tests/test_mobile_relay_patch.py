@@ -356,7 +356,7 @@ class PinnedArchiveTests(ArchiveFixture):
         if has_mobile_markers:
             before = path.read_bytes()
             remove = self.run_command(path, "remove", exit_code=1)
-            self.assertIn(f"Cannot safely remove the mobile relay patch: {reason}", remove.splitlines())
+            self.assertIn(f"Cannot safely remove the mobile relay or identity-bridge patch: {reason}", remove.splitlines())
             self.assertEqual(path.read_bytes(), before)
         else:
             self.run_command(path, "remove")

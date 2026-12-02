@@ -3765,14 +3765,15 @@ function ahRemoteBridge() {
   return typeof accountRemote !== "undefined" && accountRemote ? accountRemote : null;
 }
 
-/** 远控身份桥投影（⚙ 设置分区展示）：开关与所选账号 + 最近一次桥接判定（不含 JWT 等敏感字段） */
+/** 远控身份桥投影（⚙ 设置分区展示）：开关与所选账号直接按配置算（桥懒加载，首次 getLogin
+ * 才 require——不能因桥未加载就把已开启的设置显示成关）；state 是最近一次桥接判定（不含
+ * JWT 等敏感字段），桥未加载时尚无判定，给 null 让设置分区显示「尚未生效」。 */
 function ahRemoteView() {
-  const bridge = ahRemoteBridge();
-  if (!bridge) return { enabled: false, accountId: "current", state: null };
   const cfg = readCfgCached();
   const id = typeof cfg.remote_control_account_id === "string" && cfg.remote_control_account_id.trim()
     ? cfg.remote_control_account_id.trim() : "current";
-  return { enabled: cfg.remote_control_enabled === true, accountId: id, state: bridge.remoteStatus() };
+  const bridge = ahRemoteBridge();
+  return { enabled: cfg.remote_control_enabled === true, accountId: id, state: bridge ? bridge.remoteStatus() : null };
 }
 
 /** 自动刷新与普通手动刷新共用单飞。凭据改动期间可预约下一轮。 */

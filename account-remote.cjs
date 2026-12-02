@@ -77,7 +77,7 @@ function stateProjection(state) {
   };
 }
 
-function writeState(state, now) {
+function writeState(state) {
   const file = initStatePath();
   if (!file) return;
   /* 节流按内容投影（不含 checkedAt，否则每次 getLogin 的时间戳都会让比对失效）：
@@ -105,7 +105,7 @@ async function remoteLogin() {
   }
   const hit = identityCache;
   if (hit && hit.accountId === cfg.accountId && now - hit.at < IDENTITY_TTL_MS) {
-    writeState(hit.state, now);
+    writeState(hit.state);
     return hit.state.ok ? { userId: hit.state.userId, jwt: hit.state.jwt } : undefined;
   }
   let state;
@@ -115,7 +115,7 @@ async function remoteLogin() {
     state = { ok: false, reason: "account_missing", label: "", error: String((e && e.message) || e).slice(0, 120) };
   }
   identityCache = { accountId: cfg.accountId, at: now, state };
-  writeState(state, now);
+  writeState(state);
   return state.ok ? { userId: state.userId, jwt: state.jwt } : undefined;
 }
 
