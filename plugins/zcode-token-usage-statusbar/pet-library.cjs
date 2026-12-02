@@ -744,8 +744,10 @@ function petZipRead(buf) {
 }
 /* 02-image.cjs（D）——图集头部解析与真实解码二次确认。零依赖（nativeImage 经参数注入）。
  * 合同 §8：WebP（RIFF/WEBP、VP8/VP8L/VP8X，VP8X 动画位拒绝）、PNG（IHDR，acTL/APNG 拒绝）；
- * 只认 1536×1872（V1）/ 1536×2288（V2）；魔数 ↔ 扩展名必须一致；Electron 下
- * nativeImage.createFromBuffer 二次确认尺寸（替身注入，普通 Node 测试可跑）。依赖 00-parse 的 petErr。 */
+ * 只认 1536×1872（V1）/ 1536×2288（V2）；魔数 ↔ 扩展名必须一致；PNG 由 Electron
+ * nativeImage.createFromBuffer 二次确认尺寸（替身注入，普通 Node 测试可跑）；WebP 不在 nativeImage 的
+ * 支持范围（只有 PNG/JPEG，v550 真机验收：对画廊图集直接抛错），真实解码走 petImageVerifyReal 交给
+ * 请求方可信渲染进程的 Chromium 解码器。依赖 00-parse 的 petErr。 */
 
 const PET_IMAGE_LIMITS = {
   maxBytes: 16 * 1024 * 1024,
@@ -850,6 +852,25 @@ function petImageVerify(buf, ext, dims, nativeImage) {
     if (!size || size.width !== head.width || size.height !== head.height) throw petImageBad("decoder dims mismatch");
   }
   return head;
+}
+
+/* 服务层用的真实解码入口（返回 Promise<head>）。WebP：头部与声明尺寸先在本进程过，再交
+ * decodeInRenderer(buf, "image/webp") → Promise<{width,height}>（Chromium 解码器）对账宽高；
+ * 解码器缺席（测试替身 / 无 executeJavaScript 的调用方）时退回 nativeImage——替身能解，真实
+ * Electron 会判 bad_image "decode"（fail-closed，不静默放行）。PNG 与其它情况沿用同步的
+ * petImageVerify。第 4 参可以是旧形状的 nativeImage，也可以是 {nativeImage, decodeInRenderer}。 */
+function petImageVerifyReal(buf, ext, dims, opts) {
+  const o = opts && typeof opts === "object" && typeof opts.createFromBuffer !== "function" ? opts : { nativeImage: opts || null };
+  const decode = typeof o.decodeInRenderer === "function" ? o.decodeInRenderer : null;
+  if (ext !== "webp" || !decode) {
+    return Promise.resolve().then(function () { return petImageVerify(buf, ext, dims, o.nativeImage); });
+  }
+  let head;
+  try { head = petImageVerify(buf, ext, dims, null); } catch (e) { return Promise.reject(e); }
+  return Promise.resolve().then(function () { return decode(buf, "image/webp"); }).then(function (r) {
+    if (!r || r.width !== head.width || r.height !== head.height) throw petImageBad("decoder dims mismatch");
+    return head;
+  }, function () { throw petImageBad("decode"); });
 }
 /* 03-fetch.cjs（D）——受限下载传输。合同 §8：Node https.get + 自定义 lookup（解析全部地址 →
  * 逐个过 isPublicIp → 只回合规地址给连接，防 DNS 重绑定），TLS 校验默认开，手动重定向 ≤3 跳
@@ -2190,6 +2211,7 @@ function createPetLibrary(deps) {
   const dialog = deps.dialog || null;
   const BrowserWindow = deps.BrowserWindow || null;
   const resolveHeadSha = deps.resolveHeadSha || petLibResolveHeadShaDefault;
+  const makeDecoder = deps.makeDecoder || petLibMakeRendererDecoder;   // WebP 真实解码：请求方可信渲染进程（见 petLibRendererDecode）
 
   const tokens = new Map();   // token → entry（绑定 wcId + 计划 + TTL；单次消费）
   const tasks = new Map();    // taskId → task
@@ -2387,10 +2409,20 @@ function createPetLibrary(deps) {
     });
   }
 
+  /* 发起窗口的渲染端解码器；窗口拿不到 executeJavaScript（测试替身 / 已销毁）→ null → 退回 nativeImage */
+  function decoderFor(wc) {
+    try { if (!wc || typeof wc.executeJavaScript !== "function" || (typeof wc.isDestroyed === "function" && wc.isDestroyed())) return null; } catch (e) { return null; }
+    return makeDecoder(wc);
+  }
+
   /* 校验链（合同 §8）：JSON → 图集头/解码 → manifest 对账 → id → 声明尺寸/哈希/字节。 */
-  function verifyAssets(entry, assets) {
+  function verifyAssets(entry, assets, wc) {
     const manifestObj = parsePetJson(assets.manifestBuf.toString("utf8"));
-    const head = petImageVerify(assets.atlasBuf, assets.atlasExt, null, nativeImage);
+    return petImageVerifyReal(assets.atlasBuf, assets.atlasExt, null, { nativeImage: nativeImage, decodeInRenderer: decoderFor(wc) }).then(function (head) {
+    return verifyAssetsWithHead(entry, assets, manifestObj, head);
+    });
+  }
+  function verifyAssetsWithHead(entry, assets, manifestObj, head) {
     const mout = validatePetManifest(manifestObj, { width: head.width, height: head.height }, { allowLegacyV2: entry.provider === "local" });
     if (mout.legacyV2Normalized && entry.warnings.indexOf("legacy_v2_normalized") < 0) entry.warnings.push("legacy_v2_normalized");
     /* spritesheetPath 与实际图集文件名（基名）一致；petdex 的 -v2 变体文件名（sprite-v2.webp）
@@ -2524,7 +2556,7 @@ function createPetLibrary(deps) {
       }).then(function (buf) {
         const zip = petZipRead(buf);   // bad_zip / 超限
         const manifestObj = parsePetJson(zip.manifestText);
-        const head = petImageVerify(zip.atlas, zip.atlasExt, null, nativeImage);
+        return petImageVerifyReal(zip.atlas, zip.atlasExt, null, { nativeImage: nativeImage, decodeInRenderer: decoderFor(wc) }).then(function (head) {
         const mout = validatePetManifest(manifestObj, { width: head.width, height: head.height }, { allowLegacyV2: true });
         const entry = {
           provider: "local", id: mout.id, key: petKeyOf("local", mout.id), ref: null, kind: "local",
@@ -2535,6 +2567,7 @@ function createPetLibrary(deps) {
         };
         const token = issueToken(wcId, entry);
         return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, plan: planFrame(entry, token) });
+        });
       }).catch(function (e) {
         return deliverOk(wc, req.requestId, petLibEnvelope(e, "verify"));
       });
@@ -2596,7 +2629,7 @@ function createPetLibrary(deps) {
       return p.then(function (res) {
         got = res;
         task.report("verify", got.manifestBuf.length + got.atlasBuf.length, got.manifestBuf.length + got.atlasBuf.length, true).catch(function () { });
-        return verifyAssets(entry, got);
+        return verifyAssets(entry, got, wc);
       }).then(function (verified) {
         task.report("save", got.manifestBuf.length + got.atlasBuf.length, got.manifestBuf.length + got.atlasBuf.length, true).catch(function () { });
         return persistPackage(entry, got, verified, replaceApproved, task.controller.signal).then(function (out) {
@@ -2748,6 +2781,39 @@ function createPetLibrary(deps) {
     status: status,
   };
 }
+
+/* ---------- WebP 真实解码（请求方可信渲染进程） ---------- */
+
+/* Electron nativeImage 只解 PNG/JPEG（v550 真机验收：对画廊 WebP 图集直接抛错，两画廊的宠物都装不进去）。
+ * 改由发起请求的可信窗口渲染进程用 Chromium 解码器确认：executeJavaScript 里只嵌 base64（字符集先校验）
+ * 与固定 MIME，解码用页面自带的 createImageBitmap，位图读完宽高即 close，不留引用。窗口中途销毁 / 导航 /
+ * 超时一律 reject → 调用方判 bad_image "decode"（fail-closed）。不新开窗口、不落盘、不走网络。 */
+function petLibRendererDecoder(wc, timeoutMs) {
+  const ms = timeoutMs || 15000;
+  return function (buf, mime) {
+    try {
+      if (!wc || typeof wc.executeJavaScript !== "function" || (typeof wc.isDestroyed === "function" && wc.isDestroyed())) return Promise.reject(new Error("no renderer"));
+      if (!Buffer.isBuffer(buf)) return Promise.reject(new Error("bad buffer"));
+      const b64 = buf.toString("base64");
+      if (!/^[A-Za-z0-9+/=]*$/.test(b64)) return Promise.reject(new Error("bad b64"));
+      const m = mime === "image/webp" ? "image/webp" : mime === "image/png" ? "image/png" : null;
+      if (!m) return Promise.reject(new Error("bad mime"));
+      const js = "(function(){var s=atob(" + JSON.stringify(b64) + ");var u=new Uint8Array(s.length);for(var i=0;i<s.length;i++)u[i]=s.charCodeAt(i);" +
+        "return createImageBitmap(new Blob([u],{type:" + JSON.stringify(m) + "})).then(function(x){var r={width:x.width,height:x.height};if(x.close)x.close();return r;});})()";
+      return new Promise(function (resolve, reject) {
+        let timer = null;
+        if (typeof setTimeout === "function") {
+          timer = setTimeout(function () { reject(new Error("decode timeout")); }, ms);
+          if (timer && typeof timer.unref === "function") timer.unref();
+        }
+        Promise.resolve().then(function () { return wc.executeJavaScript(js, false); }).then(function (r) {
+          resolve(r);
+        }, function (e) { reject(e); }).finally(function () { if (timer && typeof clearTimeout === "function") clearTimeout(timer); });
+      });
+    } catch (e) { return Promise.reject(e); }
+  };
+}
+function petLibMakeRendererDecoder(wc) { return petLibRendererDecoder(wc, 15000); }
 
 /* ---------- 默认组装（inject-main 用） ---------- */
 

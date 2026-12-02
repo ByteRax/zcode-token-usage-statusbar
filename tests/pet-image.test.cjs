@@ -135,3 +135,31 @@ test("verify with injected nativeImage confirms decode and dims", () => {
   const broken = { createFromBuffer: () => { throw new Error("decoder exploded"); } };
   assert.strictEqual(codeOf(() => verify(webpVp8x(1536, 1872), "webp", null, broken)), "bad_image");
 });
+
+/* v550 真机验收：Electron nativeImage 只解 PNG/JPEG，对画廊 WebP 图集直接抛错（两画廊的宠物都装不进去）。
+ * 真实解码改交请求方可信渲染进程的 Chromium 解码器；这里锁 verifyReal 的分流与 fail-closed 语义。 */
+const verifyReal = pet.petImageVerifyReal;
+test("verifyReal: WebP is confirmed by the renderer decoder and must agree with the header", async () => {
+  const dec = async (buf, mime) => { assert.strictEqual(mime, "image/webp"); assert.ok(Buffer.isBuffer(buf)); return { width: 1536, height: 2288 }; };
+  assert.strictEqual((await verifyReal(webpVp8x(1536, 2288), "webp", null, { decodeInRenderer: dec })).format, "webp");
+  await assert.rejects(verifyReal(webpVp8x(1536, 2288), "webp", null, { decodeInRenderer: async () => ({ width: 1536, height: 1872 }) }),
+    (e) => e.code === "bad_image" && e.detail === "decoder dims mismatch");
+  await assert.rejects(verifyReal(webpVp8x(1536, 2288), "webp", null, { decodeInRenderer: async () => { throw new Error("window gone"); } }), (e) => e.code === "bad_image");
+  await assert.rejects(verifyReal(webpVp8x(1536, 2288), "webp", null, { decodeInRenderer: async () => null }), (e) => e.code === "bad_image");
+  // 头部 / 声明尺寸先在本进程过：不过就不碰解码器
+  let called = 0;
+  await assert.rejects(verifyReal(webpVp8x(1536, 1872), "webp", { width: 1536, height: 2288 }, { decodeInRenderer: async () => { called++; return { width: 1536, height: 2288 }; } }),
+    (e) => e.code === "bad_image");
+  assert.strictEqual(called, 0);
+  await assert.rejects(verifyReal(webpVp8x(1536, 1000), "webp", null, { decodeInRenderer: async () => { called++; return { width: 1536, height: 1000 }; } }), (e) => e.code === "bad_image");
+  assert.strictEqual(called, 0, "non-contract size never reaches the renderer");
+  // 没有解码器 → 退回 nativeImage：真实 Electron 对 WebP 抛错即 bad_image（不静默放行）；替身能解则通过
+  await assert.rejects(verifyReal(webpVp8x(1536, 2288), "webp", null, { nativeImage: { createFromBuffer: () => { throw new Error("webp unsupported"); } } }), (e) => e.code === "bad_image");
+  assert.strictEqual((await verifyReal(webpVp8x(1536, 1872), "webp", null, { nativeImage: goodImage })).format, "webp");
+  // 旧形状的第 4 参（直接传 nativeImage）照旧
+  assert.strictEqual((await verifyReal(webpVp8x(1536, 1872), "webp", null, goodImage)).format, "webp");
+  // PNG 不走渲染端解码器
+  let pngCalled = 0;
+  assert.strictEqual((await verifyReal(png(1536, 1872), "png", null, { nativeImage: goodImage, decodeInRenderer: async () => { pngCalled++; return { width: 1, height: 1 }; } })).format, "png");
+  assert.strictEqual(pngCalled, 0);
+});

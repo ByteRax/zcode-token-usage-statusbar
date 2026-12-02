@@ -98,7 +98,8 @@
   - **fake-ip 兼容**（v550 真机验收发现）：本机 TUN 代理（Clash / Mihomo / sing-box）的 fake-ip 模式会把一切域名解析到 `198.18.0.0/15`，严格公网判定下画廊安装必然失败。守卫只对这一个段单独放行：它不是内网编址、公网不可路由，端到端安全仍由 TLS 主机名校验保证；其余私网 / 回环 / 链路本地 / 组播 / 其它保留段照旧拒绝，解析结果混入任何其它非公网地址整条拒绝。
 - 唯一联网目标：`api.github.com`（解析画廊 main 的提交号，钉住后续全部资源）、`raw.githubusercontent.com/legeling/awesome-codex-pet/<sha>/…`、`petdex.dev/install/<slug>`、`assets.petdex.dev`。请求头只有固定 UA 与 Petdex 资产的固定 `Referer` 常量。
 - 限额：总时限 20s、空闲 30s、index/manifest ≤256 KiB、脚本/HTML ≤2 MiB、图集 ≤16 MiB；流式累计超限即断；`content-length` 只作展示不作安全依据。并发：全局 2、每窗口 1。
-- 校验链：sha256、字节数、`pet.json.id` 与请求 id、声明版本、声明宽高逐项对账 → 头部解析（格式、尺寸、动画位：WebP 的 VP8X 动画位与 APNG 的 `acTL` 一律拒绝）→ Electron `nativeImage` 真实解码确认尺寸 → 落盘。失败保持旧宠物可用，不落盘。
+- 校验链：sha256、字节数、`pet.json.id` 与请求 id、声明版本、声明宽高逐项对账 → 头部解析（格式、尺寸、动画位：WebP 的 VP8X 动画位与 APNG 的 `acTL` 一律拒绝）→ 真实解码确认尺寸 → 落盘。失败保持旧宠物可用，不落盘。
+  - 真实解码的分工（v550 真机验收修正）：PNG 用 Electron `nativeImage`；**WebP 不在 `nativeImage` 的支持范围（只有 PNG/JPEG），改由发起请求的可信窗口渲染进程用 Chromium 解码器（`createImageBitmap`）对账宽高**——主进程先过头部与声明尺寸，再把字节以 base64 嵌进 `executeJavaScript`（只嵌 base64 与固定 MIME，`userGesture=false`，位图读完宽高即 `close`）；窗口中途销毁 / 导航 / 15s 超时 / 宽高不符一律 `bad_image`，不静默退回只查头部。不新开窗口、不落盘、不走网络。修正前两画廊的 WebP 图集全部被拒（`bad_image decode`），单元测试因替身「什么都能解」而全绿。
 - ZIP（本地导入只收 `.zip`）：只信 central directory；根目录两文件或单一顶层目录两文件布局；拒绝 zip64、加密位、条目 >128、多余条目（含 `__MACOSX/`）、重复名、大小写折叠冲突、危险路径、symlink/设备、CRC 不符、local/central 不一致、解压超限（单条 16 MiB、总量 32 MiB、压缩比 >100×）。
 - 不发画廊安装统计，不存凭据。
 

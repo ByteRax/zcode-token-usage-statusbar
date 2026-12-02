@@ -1,7 +1,9 @@
 /* 02-image.cjs（D）——图集头部解析与真实解码二次确认。零依赖（nativeImage 经参数注入）。
  * 合同 §8：WebP（RIFF/WEBP、VP8/VP8L/VP8X，VP8X 动画位拒绝）、PNG（IHDR，acTL/APNG 拒绝）；
- * 只认 1536×1872（V1）/ 1536×2288（V2）；魔数 ↔ 扩展名必须一致；Electron 下
- * nativeImage.createFromBuffer 二次确认尺寸（替身注入，普通 Node 测试可跑）。依赖 00-parse 的 petErr。 */
+ * 只认 1536×1872（V1）/ 1536×2288（V2）；魔数 ↔ 扩展名必须一致；PNG 由 Electron
+ * nativeImage.createFromBuffer 二次确认尺寸（替身注入，普通 Node 测试可跑）；WebP 不在 nativeImage 的
+ * 支持范围（只有 PNG/JPEG，v550 真机验收：对画廊图集直接抛错），真实解码走 petImageVerifyReal 交给
+ * 请求方可信渲染进程的 Chromium 解码器。依赖 00-parse 的 petErr。 */
 
 const PET_IMAGE_LIMITS = {
   maxBytes: 16 * 1024 * 1024,
@@ -106,4 +108,23 @@ function petImageVerify(buf, ext, dims, nativeImage) {
     if (!size || size.width !== head.width || size.height !== head.height) throw petImageBad("decoder dims mismatch");
   }
   return head;
+}
+
+/* 服务层用的真实解码入口（返回 Promise<head>）。WebP：头部与声明尺寸先在本进程过，再交
+ * decodeInRenderer(buf, "image/webp") → Promise<{width,height}>（Chromium 解码器）对账宽高；
+ * 解码器缺席（测试替身 / 无 executeJavaScript 的调用方）时退回 nativeImage——替身能解，真实
+ * Electron 会判 bad_image "decode"（fail-closed，不静默放行）。PNG 与其它情况沿用同步的
+ * petImageVerify。第 4 参可以是旧形状的 nativeImage，也可以是 {nativeImage, decodeInRenderer}。 */
+function petImageVerifyReal(buf, ext, dims, opts) {
+  const o = opts && typeof opts === "object" && typeof opts.createFromBuffer !== "function" ? opts : { nativeImage: opts || null };
+  const decode = typeof o.decodeInRenderer === "function" ? o.decodeInRenderer : null;
+  if (ext !== "webp" || !decode) {
+    return Promise.resolve().then(function () { return petImageVerify(buf, ext, dims, o.nativeImage); });
+  }
+  let head;
+  try { head = petImageVerify(buf, ext, dims, null); } catch (e) { return Promise.reject(e); }
+  return Promise.resolve().then(function () { return decode(buf, "image/webp"); }).then(function (r) {
+    if (!r || r.width !== head.width || r.height !== head.height) throw petImageBad("decoder dims mismatch");
+    return head;
+  }, function () { throw petImageBad("decode"); });
 }

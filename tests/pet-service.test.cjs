@@ -613,3 +613,45 @@ function makeZip(entries) {
   parts.push(eocd);
   return Buffer.concat(parts);
 }
+
+/* v550 真机验收：nativeImage 解不了 WebP，画廊图集的真实解码由发起窗口的渲染进程完成（createImageBitmap）。
+ * 锁：只对 WebP 调一次、userGesture=false、脚本里只嵌 base64 与固定 MIME、宽高不符或解码失败 → bad_image 且库不落包。 */
+test("WebP atlas is really decoded by the requesting renderer; mismatch or failure replies bad_image and persists nothing", async () => {
+  const seen = [];
+  const wc = { id: 1, isDestroyed: () => false, executeJavaScript: async (js, userGesture) => {
+    seen.push({ js, userGesture });
+    assert.ok(/\{type:"image\/webp"\}/.test(js), "fixed webp mime");
+    return { width: 1536, height: 1872 };
+  } };
+  const svc = makeService({ fetchMap: okAcpFetchMap() });
+  try {
+    const { reply } = await resolveAndInstall(svc, wc);
+    assert.strictEqual(reply.ok, true, JSON.stringify(reply));
+    assert.strictEqual(seen.length, 1, "decoder invoked exactly once");
+    assert.strictEqual(seen[0].userGesture, false);
+    assert.ok(seen[0].js.startsWith('(function(){var s=atob("'), "only base64 is embedded");
+    const b64 = /atob\("([A-Za-z0-9+/=]*)"\)/.exec(seen[0].js);
+    assert.ok(b64, "base64 payload present");
+    assert.deepStrictEqual(Buffer.from(b64[1], "base64"), ATLAS_BYTES, "payload is the downloaded atlas bytes");
+    assert.ok(seen[0].js.indexOf("x.close()") > 0, "bitmap is closed after reading its size");
+  } finally { svc.cleanup(); }
+
+  // 真实 Electron 的 nativeImage 对 WebP 直接抛错：窗口没了就没有任何解码器，必须 bad_image（不静默只查头部）
+  const electronLike = { createFromBuffer: () => { throw new Error("webp unsupported by nativeImage"); } };
+  for (const [label, wc2] of [
+    ["decoder returns other dims", { id: 2, isDestroyed: () => false, executeJavaScript: async () => ({ width: 1536, height: 2288 }) }],
+    ["decoder rejects", { id: 3, isDestroyed: () => false, executeJavaScript: async () => { throw new Error("Uncaught RangeError"); } }],
+    ["window destroyed before decode", { id: 4, isDestroyed: () => true, executeJavaScript: async () => ({ width: 1536, height: 1872 }) }],
+  ]) {
+    const svc2 = makeService({ fetchMap: okAcpFetchMap(), nativeImage: electronLike });
+    try {
+      const { reply } = await resolveAndInstall(svc2, wc2);
+      assert.strictEqual(reply.ok, false, label);
+      assert.strictEqual(reply.error, "bad_image", label);
+      assert.strictEqual(reply.stage, "verify", label);
+      const r = req("pet-lib-list");
+      await svc2.lib.handle(r, { id: 9 });
+      assert.deepStrictEqual(svc2.bus.replyOf(r.requestId).result.packages, [], label + ": nothing persisted");
+    } finally { svc2.cleanup(); }
+  }
+});
