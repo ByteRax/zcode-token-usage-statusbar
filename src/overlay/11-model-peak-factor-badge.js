@@ -148,6 +148,7 @@
     var ZU_PEAK_TITLE = "当前为高峰期 · 高峰时段：周一至五 14:00–18:00（北京时间），其余时段及周末为非高峰";
     var ZU_PEAK_TITLE_EXPIRED = "当前为高峰期 · 倒计时已到点，正在等待新快照更新";
     var ZU_PEAK_TITLE_NO_TIME = "当前为高峰期 · 倒计时时间暂不可用（高峰时段：周一至五 14:00–18:00 北京时间）";
+    var zuPeakBannerShown = false;   // 本实例建过/接手过横条：缺段降级路径只在 true 时查 DOM（旧页零查询）
     function zuPeakCountdown(nextChangeAtSec, nowMs) {
       /* 横条倒计时投影（specs/model-peak-factor-badge.md「横条倒计时状态机」）：只消费快照
        * next_change_at（epoch 秒）与调用方墙钟，按绝对目标时刻重算、不做 remaining-- 递减。
@@ -261,6 +262,7 @@
       } catch (e) { }
       if (!isPeak) {
         if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+        zuPeakBannerShown = false;
         return;
       }
       var docUrl = isV3 ? ZU_PEAK_V3_DOC_URL : ZU_PEAK_DOC_URL;
@@ -276,17 +278,28 @@
       if (banner.parentNode !== anchor.parent) {
         try { anchor.parent.insertBefore(banner, anchor.before); } catch (e) { }
       }
+      zuPeakBannerShown = true;
     }
     function syncModelPeakBadges() {
       if (inactive()) return;
       var seg = null;
       try { seg = state.data && state.data.peak && state.data.peak.glm_plan; } catch (e) { }
       if (!seg) {
-        /* 快照整体失去 peak 段（旧 Python / 段构造异常）：已挂横条降级为 S3「时间暂不可用」，
-         * 不让倒计时冻结在旧读数上误导用户；本来没有横条时不建节点，旧 Python 页面仍静默。 */
+        /* 快照整体失去 peak 段（旧 Python / 段构造异常）：已挂横条就地降级为 S3「时间暂不可用」，
+         * 不让倒计时冻结在旧读数上误导用户。降级只改展示：不动 __zuPeakDocUrl（V3 用户的来源
+         * 链接仍指现行文档）、不换节点；本实例从没建过横条时零查询直接退出。 */
+        if (!zuPeakBannerShown) return;
         var staleBanner = null;
         try { staleBanner = document.querySelector("[data-zusage-peak-banner]"); } catch (e) { }
-        if (staleBanner) syncModelPeakBanner(true, null, false, null);
+        if (!staleBanner) { zuPeakBannerShown = false; return; }   // 已被宿主/别处摘除
+        if (staleBanner.__zuPeakLead && staleBanner.__zuPeakRight) {
+          zuPeakBannerRender(staleBanner, null, Date.now());
+        } else {
+          /* 旧代节点缺子引用：走一次完整重建（anchor 用首条模型行兜底，不依赖列表容器） */
+          var fallbackRow = null;
+          try { var rr = document.querySelectorAll(ZU_PEAK_ROW_SEL); fallbackRow = rr && rr.length ? rr[0] : null; } catch (e) { }
+          syncModelPeakBanner(true, fallbackRow, false, null);
+        }
         return;
       }
       if ((!seg.factors || !seg.factors.length) && (!seg.factors_v3 || !seg.factors_v3.length)) return;   // 段内系数缺失：不猜版本、不动横条

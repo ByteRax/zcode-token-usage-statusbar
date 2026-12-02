@@ -467,6 +467,34 @@ test('快照整体失去 peak 段：已挂横条降级暂不可用不冻结旧�
   assert.equal(W.create, 0, '缺段且无横条时零建节点');
 });
 
+test('缺段降级不改来源链接、不加查询：V3 链接保留，旧页零 querySelector', () => {
+  // V3 用户：建条时 docUrl 指 V3 文档，降级后点击来源仍应是 V3 文档（不被 S3 覆盖成历史页）
+  const r54 = makeRow({ provider: PLAN, name: 'GLM-5.4' });
+  const { findInPanel } = bannerPanel([r54]);
+  const ctx = makeCtx([r54], { isPeak: true, querySelector: findInPanel,
+    factorsV3: [['glm-5.4', 0.5, 1.0]] });
+  const opened = [];
+  ctx.window = { zcode: { openExternal: u => opened.push(u) } };
+  const api = run(ctx);
+  api.syncModelPeakBadges();
+  const banner = findInPanel('[data-zusage-peak-banner]');
+  const link = banner.children[2].children[3];
+  link.listeners.click[0]({ stopPropagation() { }, preventDefault() { } });
+  assert.match(opened[0], /coding-plan\/overview/, 'V3 建条时指向积分文档');
+
+  ctx.state.data = { session: {} };   // 缺段降级
+  api.syncModelPeakBadges();
+  link.listeners.click[0]({ stopPropagation() { }, preventDefault() { } });
+  assert.match(opened[1], /coding-plan\/overview/, '降级不改来源链接');
+
+  // 旧 Python 页面（从未建过横条）：缺段帧不产生任何 DOM 查询
+  let queries = 0;
+  const p2 = bannerPanel([]);
+  const api2 = run(makeCtx([], { data: { session: {} }, querySelector: (sel) => { queries++; return p2.findInPanel(sel); } }));
+  api2.syncModelPeakBadges();
+  assert.equal(queries, 0, '没有横条时缺段路径零查询（保持旧页面每拍零成本）');
+});
+
 test('S2 到点转「时段更新中」：不翻 is_peak、不改行倍率，下一权威非峰帧照原逻辑摘条', () => {
   const r54 = makeRow({ provider: PLAN, name: 'GLM-5.4' });
   const { findInPanel } = bannerPanel([r54]);
