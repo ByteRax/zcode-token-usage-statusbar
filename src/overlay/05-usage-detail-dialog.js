@@ -75,6 +75,17 @@
     if (text !== undefined && text !== null) el.textContent = text;
     return el;
   }
+  /* §8.3：供应商标识在首个「:」后放一个可断点（wbr）。account:… 形态的长标识原先整段不可断，
+   * 把费用页签供应商列的最小宽度撑到一百多像素——默认弹框宽度下表格横向溢出约 30px（无头实测）。
+   * wbr 不进 textContent；无冒号的标识原样落为纯文本。 */
+  function zuUdIdText(host, id) {
+    var ci = id.indexOf(":");
+    if (ci < 0) { host.textContent = id; return host; }
+    host.appendChild(zuUdEl("span", null, id.slice(0, ci + 1)));
+    host.appendChild(zuUdEl("wbr"));
+    host.appendChild(zuUdEl("span", null, id.slice(ci + 1)));
+    return host;
+  }
   function zuUdIcon(name, size) {
     var wrap = zuUdEl("span");
     /* 统一图标工厂（specs/ui-design-system.md §5）：本分片不新增 inline-svg 指纹；
@@ -165,7 +176,7 @@
       view: view, st: "loading", reason: null, warnings: [], items: [],
       nextCursor: null, stack: [], totalCount: null, asOfMs: null,
       coverage: null, meta: null, rangeTotal: null,
-      q: "", sort: sorts[0] || "", range: "7d", customFrom: null, customTo: null, loading: false,
+      q: "", sort: sorts[0] || "", range: (zuUdKind === "today" ? "today" : "7d"), customFrom: null, customTo: null, loading: false,   /* §8.3：今日入口默认「今天」，其余范围默认最近 7 天 */
       fromMs: null, toMs: null,
       stale: false,            /* 在途请求被切离作废：页签里的数据相对当前控件（搜索 / 排序 / 范围）已过期，切回须重发 */
       rangeFallback: null      /* 自定义日期不完整 / 次序颠倒时的回退原因（"incomplete" | "order"），渲染端给注记 */
@@ -225,6 +236,14 @@
         t.toMs = t.customTo;
         return;
       }
+    }
+    if (t.range === "today") {   /* §8.3：「今天」= [今日当地零点, 明日零点)——与后端给昨日对比的判定窗逐字一致；按本地日历推导，不用 86400000 整除 */
+      var d0 = new Date();
+      d0.setHours(0, 0, 0, 0);
+      t.fromMs = d0.getTime();
+      d0.setDate(d0.getDate() + 1);
+      t.toMs = d0.getTime();
+      return;
     }
     var days = t.range === "30d" ? 30 : (t.range === "90d" ? 90 : 7);
     var to = Date.now();
@@ -451,11 +470,16 @@
     "@container (min-width:440px){.zu-ud-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}" +
     "@container (min-width:640px){.zu-ud-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}" +
     ".zu-ud-tbl{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}" +
-    ".zu-ud-tbl th{text-align:left;font-weight:600;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#adadad));padding:5px 8px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.12)));font-size:calc(var(--ui-font-size,14px) - 2px);white-space:nowrap}" +
-    ".zu-ud-tbl td{padding:5px 8px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.07)));font-size:calc(var(--ui-font-size,14px) - 1px);vertical-align:top}" +
+    ".zu-ud-tbl th{text-align:left;font-weight:600;color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#adadad));padding:5px 6px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.12)));font-size:calc(var(--ui-font-size,14px) - 2px);white-space:nowrap}" +
+    ".zu-ud-tbl td{padding:5px 6px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.07)));font-size:calc(var(--ui-font-size,14px) - 1px);vertical-align:top;white-space:nowrap}" +
+    ".zu-ud-tbl td.zu-ud-txt{white-space:normal}" +
+    ".zu-ud-tblwrap{max-width:100%;overflow-x:auto;scrollbar-width:thin}" +
     ".zu-ud-tbl tr:hover td{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.05)))}" +
-    ".zu-ud-cellsub{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#adadad));margin-top:2px;font-variant-numeric:tabular-nums}" +
-    "@container (max-width:439px){.zu-ud-opt{display:none}.zu-ud-tbl td,.zu-ud-tbl th{padding:5px 6px}}" +
+    ".zu-ud-cellsub{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#adadad));margin-top:2px;font-variant-numeric:tabular-nums;white-space:normal}" +
+    ".zu-ud-costparts{display:flex;flex-wrap:wrap;column-gap:8px}" +
+    ".zu-ud-costparts>span{white-space:nowrap}" +
+    ".zu-ud-nw{white-space:nowrap}" +
+    "@container (max-width:439px){.zu-ud-opt{display:none}}" +
     ".zu-ud-badge{display:inline-flex;align-items:center;padding:0 6px;border-radius:999px;font-size:calc(var(--ui-font-size,14px) - 3px);border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#adadad));white-space:nowrap}" +
     ".zu-ud-notebar{border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.16)));border-radius:8px;padding:6px 10px;margin-bottom:10px;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#adadad))}" +
     ".zu-ud-note{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#adadad));font-size:calc(var(--ui-font-size,14px) - 3px);margin-top:5px;line-height:1.5}" +
@@ -614,7 +638,7 @@
     if (!scoped) {
       var rsel = zuUdEl("select", "zu-ud-sel");
       rsel.setAttribute("aria-label", zuUdL("时间范围", "Time range"));
-      var ranges = [["7d", "最近 7 天", "Last 7 days"], ["30d", "最近 30 天", "Last 30 days"], ["90d", "最近 90 天", "Last 90 days"], ["custom", "自定义", "Custom"]];
+      var ranges = [["today", "今天", "Today"], ["7d", "最近 7 天", "Last 7 days"], ["30d", "最近 30 天", "Last 30 days"], ["90d", "最近 90 天", "Last 90 days"], ["custom", "自定义", "Custom"]];
       for (i = 0; i < ranges.length; i++) {
         var ro = zuUdEl("option", null, zuUdL(ranges[i][1], ranges[i][2]));
         ro.value = ranges[i][0];
@@ -734,7 +758,7 @@
       if (!txt) continue;                                                  /* 未知枚举不渲染（绝不复述任意文本） */
       if (w === "index_unknown_fullscan") zuUdIdxNoteShown = true;
       if (!bars) { bars = zuUdEl("div", "zu-ud-notebar"); if (doc0.firstChild) doc0.insertBefore(bars, doc0.firstChild); else doc0.appendChild(bars); }
-      else bars.appendChild(zuUdEl("div", null, "·"));
+      else bars.appendChild(zuUdEl("span", null, " · "));   /* §8.3：行内分隔符——块级元素会让「·」独占一行 */
       bars.appendChild(zuUdEl("span", null, txt));
     }
     return bars;
@@ -752,6 +776,7 @@
     for (i = 0; i < 6; i++) doc0.appendChild(zuUdEl("div", "zu-ud-skel"));
   }
   function zuUdMkTable(doc0, cols) {
+    var wrap = zuUdEl("div", "zu-ud-tblwrap");    /* §8.3：装不下时表内横向滚动，不撑破内容区 */
     var tbl = zuUdEl("table", "zu-ud-tbl");
     var thead = zuUdEl("thead");
     var trh = zuUdEl("tr");
@@ -765,7 +790,8 @@
     tbl.appendChild(thead);
     var tbody = zuUdEl("tbody");
     tbl.appendChild(tbody);
-    doc0.appendChild(tbl);
+    wrap.appendChild(tbl);
+    doc0.appendChild(wrap);
     return tbody;
   }
   function zuUdRenderOverview(doc0, t) {
@@ -1020,11 +1046,11 @@
         tr = zuUdEl("tr");
         td = zuUdEl("td", null, zuUdStamp(r.completedAt, false));
         tr.appendChild(td);
-        td = zuUdEl("td", null, zuUdTrim(r.modelId, 80) || "—");
+        td = zuUdEl("td", "zu-ud-txt", zuUdTrim(r.modelId, 80) || "—");
         if (r.providerId) td.appendChild(zuUdEl("div", "zu-ud-cellsub", zuUdTrim(r.providerId, 80)));
         tr.appendChild(td);
         td = zuUdEl("td", null, zuUdNum(r.input));
-        if (typeof r.cacheRead === "number" && isFinite(r.cacheRead)) td.appendChild(zuUdEl("div", "zu-ud-cellsub", zuUdL("缓存读 " + zuUdNum(r.cacheRead), "cache " + zuUdNum(r.cacheRead))));
+        if (typeof r.cacheRead === "number" && isFinite(r.cacheRead)) td.appendChild(zuUdEl("div", "zu-ud-cellsub zu-ud-nw", zuUdL("缓存读 " + zuUdNum(r.cacheRead), "cache " + zuUdNum(r.cacheRead))));
         tr.appendChild(td);
         td = zuUdEl("td", null, zuUdNum(r.output));
         tr.appendChild(td);
@@ -1069,7 +1095,7 @@
       for (i = 0; i < t.items.length; i++) {
         r = t.items[i] || {};
         tr = zuUdEl("tr");
-        td = zuUdEl("td");
+        td = zuUdEl("td", "zu-ud-txt");
         var subs = Array.isArray(r.providers) ? r.providers : (Array.isArray(r.subrows) ? r.subrows : []);
         if (subs.length) {
           var open = !!(zuUdExp && zuUdExp.key === String(r.modelId));
@@ -1106,7 +1132,7 @@
           for (j = 0; j < subs.length; j++) {
             var sr = subs[j] || {};
             tr = zuUdEl("tr");
-            td = zuUdEl("td", null, "· " + zuUdTrim(sr.providerId, 80));
+            td = zuUdEl("td", "zu-ud-txt", "· " + zuUdTrim(sr.providerId, 80));
             tr.appendChild(td);
             td = zuUdEl("td", null, zuUdNum(sr.total));
             tr.appendChild(td);
@@ -1136,7 +1162,7 @@
       for (i = 0; i < t.items.length; i++) {
         r = t.items[i] || {};
         tr = zuUdEl("tr");
-        td = zuUdEl("td");
+        td = zuUdEl("td", "zu-ud-txt");
         var isSub = !!(r.isSubagent === true || r.subagent === true || (typeof r.sessionId === "string" && r.sessionId.indexOf("sess_subagent_") === 0));   /* 后端标记键 isSubagent；会话号前缀兜底 */
         if (isSub) td.appendChild(zuUdEl("span", "zu-ud-badge", zuUdL("子代理", "sub")));
         var nb2 = zuUdEl("button", "zu-ud-linkbtn", zuUdRowLabel(r, "sessions"));
@@ -1161,7 +1187,7 @@
         stb.appendChild(tr);
         if (zuUdTurns && zuUdTurns.sid === String(r.sessionId || "")) {
           tr = zuUdEl("tr");
-          td = zuUdEl("td");
+          td = zuUdEl("td", "zu-ud-txt");
           td.colSpan = scols.length;
           td.appendChild(zuUdRenderTurns(td, zuUdTurns));
           tr.appendChild(td);
@@ -1181,7 +1207,7 @@
       for (i = 0; i < t.items.length; i++) {
         r = t.items[i] || {};
         tr = zuUdEl("tr");
-        td = zuUdEl("td", null, zuUdRowLabel(r, "projects"));
+        td = zuUdEl("td", "zu-ud-txt", zuUdRowLabel(r, "projects"));
         if (r.unattributed === true || r.unlinked === true) td.appendChild(zuUdEl("div", "zu-ud-cellsub", zuUdL("未归属桶：父链无法归到已知项目", "Unlinked bucket: no known project on the parent chain")));
         tr.appendChild(td);
         td = zuUdEl("td", null, zuUdNum(r.total));
@@ -1202,13 +1228,17 @@
         r = t.items[i] || {};
         if (r.state !== "missing" && typeof r.total === "number" && isFinite(r.total) && r.total > maxTotal) maxTotal = r.total;
       }
-      var tb2 = zuUdMkTable(doc0, [
+      /* §8.3 / history §1.4：「对比昨日」列只在后端提供昨日对比（范围恰为今日自然日）时渲染——
+       * 范围非今日时 compare 键缺席，逐行写「昨日无数据」会把「本范围不做对比」说成「昨天没有数据」 */
+      var hasCmp = !!(t.meta && t.meta.compare === "yesterday_hourly");
+      var trendCols = [
         { lab: zuUdL("时段", "Bucket") },
         { lab: zuUdL("Token", "Tokens") },
         { lab: zuUdL("分布", "Share"), opt: 1 },
-        { lab: zuUdL("请求", "Requests"), opt: 1 },
-        { lab: zuUdL("对比昨日", "vs yesterday"), opt: 1 }
-      ]);
+        { lab: zuUdL("请求", "Requests"), opt: 1 }
+      ];
+      if (hasCmp) trendCols.push({ lab: zuUdL("对比昨日", "vs yesterday"), opt: 1 });
+      var tb2 = zuUdMkTable(doc0, trendCols);
       for (i = 0; i < t.items.length; i++) {
         r = t.items[i] || {};
         tr = zuUdEl("tr");
@@ -1230,16 +1260,18 @@
         tr.appendChild(td);
         td = zuUdEl("td", "zu-ud-opt", zuUdRaw(r.requests));
         tr.appendChild(td);
-        td = zuUdEl("td", "zu-ud-opt");
-        var cmp;
-        if (r.compareTotal === undefined || r.compareTotal === null || r.compareState === "missing") cmp = zuUdL("昨日无数据", "no data yesterday");
-        else if (!(typeof r.total === "number" && isFinite(r.total) && r.total > 0) || !(typeof r.compareTotal === "number" && isFinite(r.compareTotal) && r.compareTotal > 0)) cmp = "—";
-        else {
-          var pctv = (r.total - r.compareTotal) / r.compareTotal * 100;
-          cmp = (pctv >= 0 ? "+" : "\u2212") + Math.abs(pctv).toFixed(0) + "%";
+        if (hasCmp) {
+          td = zuUdEl("td", "zu-ud-opt");
+          var cmp;
+          if (r.compareTotal === undefined || r.compareTotal === null || r.compareState === "missing") cmp = zuUdL("昨日无数据", "no data yesterday");
+          else if (!(typeof r.total === "number" && isFinite(r.total) && r.total > 0) || !(typeof r.compareTotal === "number" && isFinite(r.compareTotal) && r.compareTotal > 0)) cmp = "—";
+          else {
+            var pctv = (r.total - r.compareTotal) / r.compareTotal * 100;
+            cmp = (pctv >= 0 ? "+" : "\u2212") + Math.abs(pctv).toFixed(0) + "%";
+          }
+          td.textContent = cmp;
+          tr.appendChild(td);
         }
-        td.textContent = cmp;
-        tr.appendChild(td);
         tb2.appendChild(tr);
       }
       return;
@@ -1297,9 +1329,10 @@
     for (i = 0; i < t.items.length; i++) {
       r = t.items[i] || {};
       tr = zuUdEl("tr");
-      td = zuUdEl("td", null, zuUdTrim(r.modelId, 80) || "—");
+      td = zuUdEl("td", "zu-ud-txt", zuUdTrim(r.modelId, 80) || "—");
       tr.appendChild(td);
-      td = zuUdEl("td", null, zuUdTrim(r.providerId, 80) || "—");
+      td = zuUdEl("td", "zu-ud-txt");
+      zuUdIdText(td, zuUdTrim(r.providerId, 80) || "—");
       tr.appendChild(td);
       td = zuUdEl("td", "zu-ud-opt", zuUdNum(r.bareInput));
       tr.appendChild(td);
@@ -1322,9 +1355,18 @@
         costParts.push(zuUdL("缓存 ", "cache ") + zuUdMoney((typeof r.costCacheRead === "number" ? r.costCacheRead : 0) + (typeof r.costCacheWrite === "number" ? r.costCacheWrite : 0)));
       }
       if (typeof r.costOutput === "number" && isFinite(r.costOutput)) costParts.push(zuUdL("输出 ", "out ") + zuUdMoney(r.costOutput));
-      if (costParts.length) td.appendChild(zuUdEl("div", "zu-ud-cellsub", costParts.join(" · ")));
+      if (costParts.length) {   /* §8.3：分项各自整体不折行、分项间可换行 */
+        var cpWrap = zuUdEl("div", "zu-ud-cellsub zu-ud-costparts");
+        for (var cpi = 0; cpi < costParts.length; cpi++) cpWrap.appendChild(zuUdEl("span", null, costParts[cpi]));
+        td.appendChild(cpWrap);
+      }
       var tierTxt = zuUdTierText(r.tier);
-      if (tierTxt) td.appendChild(zuUdEl("div", "zu-ud-cellsub", tierTxt + (typeof r.priceVersion === "string" && r.priceVersion ? " · " + zuUdTrim(r.priceVersion, 24) : "")));
+      if (tierTxt) {   /* 层级与牌价版本各自整体不折行（同分项的排法） */
+        var tpWrap = zuUdEl("div", "zu-ud-cellsub zu-ud-costparts");
+        tpWrap.appendChild(zuUdEl("span", null, tierTxt));
+        if (typeof r.priceVersion === "string" && r.priceVersion) tpWrap.appendChild(zuUdEl("span", null, zuUdTrim(r.priceVersion, 24)));
+        td.appendChild(tpWrap);
+      }
       tr.appendChild(td);
       ctb.appendChild(tr);
     }
