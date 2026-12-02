@@ -589,11 +589,14 @@
     return zuMascotCustomAny();
   }
 
-  function zuMascotCapCheck() {
+  function zuMascotCapCheck(delta) {
     // 可见 actor 上限：原生 g/c/k/d/w 各 1、m 计 3 个 mini 变体，加已启用第三方宠物数（上限 8）。
+    // delta = 本次写入即将新增的宠物数（默认 0）：调用方在切换阵容/启用前预检（如第三方启用传 +1），
+    // 现状已满 8 时也按 count+delta 拒绝，杜绝 off-by-one 放行第 9 只（specs/pet-library.md §5.2）。
     var count = 0, r = typeof state === "object" && state && state.mascotRoster ? state.mascotRoster : null;
     if (r) count = (r.g ? 1 : 0) + (r.c ? 1 : 0) + (r.k ? 1 : 0) + (r.d ? 1 : 0) + (r.w ? 1 : 0) + (r.m ? 3 : 0);
     count += zuMascotEnabledCustom().length;
+    if (typeof delta === "number" && isFinite(delta) && delta > 0) count += delta;
     var max = 8, ok = count <= max, msg = "";
     if (!ok) {
       msg = typeof L === "function"
@@ -1015,6 +1018,8 @@
     var ev = opts && opts.ev;
     var now = Date.now();
     actor.dragging = false;
+    actor.dragLastCX = null;   // 增量基准随手势结束归零，下次 onDown 重起算
+    actor.dragLastCY = null;
     if (actor.captureId != null) {
       try { if (actor.el.releasePointerCapture) actor.el.releasePointerCapture(actor.captureId); } catch (eR) { }
       actor.captureId = null;
@@ -1173,7 +1178,23 @@
       return;
     }
     if (typeof window === "undefined" || !window || typeof window.addEventListener !== "function") return;
-    var onBlue = function () { zuMascotCancelAllDrags(true); };
+    var onBlue = function () {
+      zuMascotCancelAllDrags(true);
+      // 失焦同样退出悬停与环视：blur 后不挥手、环视帧清零（specs/pixel-mascot.md §9.4）
+      var nowB = Date.now();
+      var walkB = function (rec) {
+        if (!rec || !rec.actors) return;
+        for (var i = 0; i < rec.actors.length; i++) {
+          var ad = rec.actors[i] && rec.actors[i].adapter;
+          if (!ad) continue;
+          try { ad.hover(false, nowB); } catch (eB) { }
+          try { if (ad.animator && typeof ad.animator.clearGaze === "function") ad.animator.clearGaze(nowB); } catch (eB2) { }
+        }
+      };
+      if (zuMascotStages) zuMascotStages.forEach(walkB);
+      walkB(zuMascotFreeRec);
+      walkB(zuMascotPreviewRec);
+    };
     var onReduced = function () { zuMascotReducedBroadcast(); };
     var mq = null;
     try { mq = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null; } catch (e3) { }
@@ -1237,10 +1258,16 @@
           adapter.setEl(actor.el);
           zuPetLookSubscribe(adapter);
         }
-        // 在途挂载补同步当前姿态（success 不补庆祝：重挂不补，§9.3）
+        // 在途挂载补同步当前姿态（success 不补庆祝：重挂不补，§9.3）；旧 adapter 已庆祝过的轮记入
+        // 新 adapter 的账本，乱序重推的同 turn success 不再补播（specs/pixel-mascot.md §9.3）
         try {
-          var ph0 = rec.taskPose || "";
-          adapter.setStatus(rec.sentSpritePhase || (ph0 === "success" ? "" : ph0), rec.sentTurnKey || null, Date.now());
+          var ph0 = rec.sentSpritePhase || rec.taskPose || "";
+          if (ph0 === "success") ph0 = "";
+          adapter.setStatus(ph0, rec.sentTurnKey || null, Date.now());
+          if (rec.sentSpritePhase === "success" && rec.sentTurnKey && adapter.animator &&
+              typeof adapter.animator.turnRemember === "function") {
+            adapter.animator.turnRemember(rec.sentTurnKey);
+          }
         } catch (eP) { }
         actor.spriteDirty = true;
         zuMascotPetUiSync();
@@ -1337,6 +1364,17 @@
     };
   }
 
+  // 输入矩形避让（specs/pet-library.md §9.5）：目标点与活动输入卡相交时优先上移到卡顶之上，
+  // 放不下再贴卡底；纯函数，拖拽 onMove 与初始布局/缩放重钳位（FreeApplyPos）共用同一口径。
+  function zuMascotFreeAvoidInput(b, x, y, w, boxH) {
+    if (!b || !b.hr || !(b.hr.width > 0)) return y;
+    if (y + boxH > b.hr.top && y < b.hr.bottom && x + w > b.hr.left && x < b.hr.right) {
+      if (b.hr.top - boxH >= b.y0) y = b.hr.top - boxH;
+      else y = Math.min(b.y1, b.hr.bottom);
+    }
+    return y;
+  }
+
   function zuMascotFreeApplyPos(rec, actor) {
     var sz = zuMascotWinSize();
     var topSafe = zuMascotFreeTitleSafe();
@@ -1344,6 +1382,10 @@
     var maxY = Math.max(topSafe, sz.h - (actor.boxH || 56));
     var x = Math.round(Math.max(0, Math.min(1, actor.fx == null ? 0 : actor.fx)) * maxX);
     var y = Math.round(topSafe + Math.max(0, Math.min(1, actor.fy == null ? 0.85 : actor.fy)) * Math.max(1, maxY - topSafe));
+    // 初始布局/缩放重钳位与拖拽同一避让口径：不遮活动输入卡、不进标题栏拖拽区（specs/pet-library.md §9.5）
+    var fb = zuMascotFreeBounds(rec, actor);
+    y = zuMascotFreeAvoidInput(fb, x, y, actor.w || 72, actor.boxH || 56);
+    x = Math.max(fb.x0, Math.min(fb.x1, x));
     actor.x = x;
     actor.y = y;
     if (actor.el) actor.el.style.transform = "translate3d(" + x + "px," + y + "px,0)";
@@ -1421,7 +1463,7 @@
     stage.setAttribute("aria-hidden", "true");
     (document.body || document.documentElement).appendChild(stage);
     var rec = {
-      host: null, stage: stage, actors: [], cv: null, modeKey: "", stageKey: "",
+      host: zuMascotFreeHost, stage: stage, actors: [], cv: null, modeKey: "", stageKey: "",
       habWrap: null, habitat: null, habitatCtx: null, habitatCleanup: null,
       taskPose: "", taskPoseSince: 0, sentTurnKey: null, sentSpritePhase: null, isFree: true, liftHidden: false
     };
@@ -1572,6 +1614,9 @@
       actor.dragBaseY = actor.y + (move ? move.y : 0);
       actor.grabbedThinkingMove = !!move;
       actor.moveSamples = [{ t: Date.now(), x: actor.dragBaseX, y: actor.dragBaseY }];
+      // 增量基准从本手按下位置起算：上次拖拽的落点不得参与本次方向磁滞（首步丢增量/1px 误触发反向）
+      actor.dragLastCX = actor.dragStartX;
+      actor.dragLastCY = actor.dragStartY;
       zuMascotCollapseTowerOnDetach(rec.actors, actor, rec);
       actor.lastActiveAt = Date.now();
       if (actor.asleep) { actor.asleep = false; actor.wakeUntil = Date.now() + 960; }
@@ -1601,11 +1646,7 @@
         var fb = zuMascotFreeBounds(rec, actor);
         var fx2 = Math.max(fb.x0, Math.min(fb.x1, actor.dragBaseX + dx));
         var fy2 = Math.max(fb.y0, Math.min(fb.y1, actor.dragBaseY + dy));
-        var boxH = actor.boxH || 56;
-        if (fb.hr && fb.hr.width > 0 && fy2 + boxH > fb.hr.top && fy2 < fb.hr.bottom && fx2 + actor.w > fb.hr.left && fx2 < fb.hr.right) {
-          if (fb.hr.top - boxH >= fb.y0) fy2 = fb.hr.top - boxH;
-          else fy2 = Math.min(fb.y1, fb.hr.bottom);
-        }
+        fy2 = zuMascotFreeAvoidInput(fb, fx2, fy2, actor.w, actor.boxH || 56);
         actor.x = fx2;
         actor.y = fy2;
         var bw = Math.max(1, fb.x1 - fb.x0), bh = Math.max(1, fb.y1 - fb.y0);
@@ -2181,13 +2222,37 @@
     }
   }
 
+  function zuMascotSetAllHidden(hidden) {
+    // hidden/blur 收口：全部 sprite adapter 统一冻结（吞悬停 dwell、待播庆祝与环视帧），
+    // 收尾对账环视监听（不合格即摘 document pointermove / window resize，specs/pixel-mascot.md §9.4）。
+    var now = Date.now();
+    var walk = function (rec) {
+      if (!rec || !rec.actors) return;
+      for (var i = 0; i < rec.actors.length; i++) {
+        var ad = rec.actors[i] && rec.actors[i].adapter;
+        if (!ad) continue;
+        try { ad.setHidden(hidden, now); } catch (e) { }
+        if (hidden) {
+          try { if (ad.animator && typeof ad.animator.clearGaze === "function") ad.animator.clearGaze(now); } catch (e2) { }
+        }
+      }
+    };
+    if (zuMascotStages) zuMascotStages.forEach(walk);
+    walk(zuMascotFreeRec);
+    walk(zuMascotPreviewRec);
+    if (typeof zuPetLookSyncArm === "function") { try { zuPetLookSyncArm(); } catch (e3) { } }
+  }
+
   function zuMascotTick() {
     zuMascotTimer = 0;
     try {
     if (stale() || (!zuMascotIsEnabled() && !zuMascotPreviewRec)) return;
     if (zuDocHidden()) {
-      // 页面隐藏也是拖拽出口（specs/pet-library.md §9.4）：先收口再停拍
+      // 页面隐藏也是拖拽出口（specs/pet-library.md §9.4）：先收口再停拍。
+      // 隐藏期间全部 sprite adapter 冻结（吞悬停与待播庆祝），环视对账摘除 document pointermove
+      // 与 window resize 监听（specs/pixel-mascot.md §9.4）；恢复可见由 RenderStage 重设 setHidden。
       zuMascotCancelAllDrags(true);
+      zuMascotSetAllHidden(true);
       return;
     }
     zuMascotTickIdx++;
@@ -2233,7 +2298,7 @@
   }
 
   function zuMascotArm() {
-    var hasWork = (zuMascotIsEnabled() && zuMascotStages && zuMascotStages.size) || zuMascotPreviewRec;
+    var hasWork = (zuMascotIsEnabled() && ((zuMascotStages && zuMascotStages.size) || zuMascotFreeRec)) || zuMascotPreviewRec;
     if (zuMascotTimer || typeof setTimeout !== "function" || !hasWork) return;
     if (zuDocHidden()) return;   /* F-01：隐藏时不续约，切回可见由 onVisibilityResume 补拍重新 arm */
     var delay = zuMascotReducedMotion() ? 500 : (zuMascotWinBlurred() ? 400 : ZU_MASCOT_TICK_MS);
@@ -2421,30 +2486,43 @@
   }
 
   // 相位应用（composer 舞台与自由停放共用）：返回是否需要重渲。
+  // 自由停放多分栏/多 goal 共用一个窗口级舞台：按 sid 隔离前置状态（slot），跨会话的历史回报
+  // 不借别个 sid 亲历的活动态触发庆祝；最新应用的 slot 镜像回 rec 供渲染与挂载补同步读取（§9.3/§9.5）。
   function zuMascotApplyPhase(rec, phase, meta) {
     if (!rec) return false;
+    if (phase === undefined) return false;
     var turnKey = zuMascotTurnKeyOf(meta);
+    var slot = rec;
+    if (rec.isFree) {
+      var sidKey = (meta && meta.sid) ? String(meta.sid) : "";
+      if (!rec.bySid) rec.bySid = { };
+      slot = rec.bySid[sidKey] || (rec.bySid[sidKey] = { taskPose: "", taskPoseSince: 0, sentTurnKey: null, sentSpritePhase: null });
+    }
     // sprite 宠的相位：宿主原始相位里的取消/等待优先，否则同原生宠的 taskPose（specs/pet-library.md §9.3）
     var spritePhase = (meta && (meta.rawPhase === "completedInterrupted" || meta.rawPhase === "pendingApproval")) ? meta.rawPhase : phase;
-    if (phase === undefined) return false;
-    if (phase === rec.taskPose && turnKey === rec.sentTurnKey) {
+    if (phase === slot.taskPose && turnKey === slot.sentTurnKey) {
       // 原生宠的相位与轮都没变、只有 sprite 的原始相位变了（等待确认出现/解除、取消）：只更新 sprite，不重跑原生过渡
-      if (spritePhase === rec.sentSpritePhase) return false;
+      if (spritePhase === slot.sentSpritePhase) return false;
+      slot.sentSpritePhase = spritePhase;
       rec.sentSpritePhase = spritePhase;
       for (var q = 0; q < rec.actors.length; q++) {
         if (rec.actors[q].adapter) { try { rec.actors[q].adapter.setStatus(spritePhase, turnKey, Date.now()); } catch (eQ) { } }
       }
       return true;
     }
-    var prev = rec.taskPose, now = Date.now();
+    var prev = slot.taskPose, now = Date.now();
     var turnNew = !!turnKey && !zuMascotTurnWas(turnKey);
-    var canCelebrate = phase === "success" && prev && prev !== "error";
+    var canCelebrate = phase === "success" && prev && prev !== "error";   // 前置状态按 sid 记账：只有同 sid 亲历过非错误活动态才庆祝
     var celebrate = canCelebrate && (!turnKey || turnNew);   // 同 turnKey 只庆祝一次（账本有界 32）
     if (phase === "success" && turnKey) zuMascotTurnRemember(turnKey);
-    rec.taskPose = phase || "";
-    rec.taskPoseSince = now;
-    rec.sentTurnKey = turnKey;
-    rec.sentSpritePhase = spritePhase;
+    slot.taskPose = phase || "";
+    slot.taskPoseSince = now;
+    slot.sentTurnKey = turnKey;
+    slot.sentSpritePhase = spritePhase;
+    rec.taskPose = slot.taskPose;
+    rec.taskPoseSince = slot.taskPoseSince;
+    rec.sentTurnKey = slot.sentTurnKey;
+    rec.sentSpritePhase = slot.sentSpritePhase;
     for (var j = 0; j < rec.actors.length; j++) {
       var a = rec.actors[j];
       if (a.adapter) {
@@ -2510,12 +2588,14 @@
         if (ev.key === "zusage3.mascotRoster" || ev.key === "zusage3.mascotMode" || ev.key === "zusage3.mascotEnabled" || ev.key === "zusage3.mascotHabitat") {
           try {
             if (ev.key === "zusage3.mascotHabitat" && typeof state === "object" && state) state.mascotHabitat = ev.newValue === "0" ? 0 : 1;
-            if (ev.key === "zusage3.mascotEnabled" && typeof state === "object" && state) state.mascotEnabled = ev.newValue === "0" ? 0 : 1;
+            if (ev.key === "zusage3.mascotEnabled" && typeof state === "object" && state) {
+              state.mascotEnabled = zuMascotMasterOf() ? 1 : 0;   // master 派生唯一入口（§5.1）：第三方在场不被另一窗误杀
+            }
             if (ev.key === "zusage3.mascotRoster" && ev.newValue && typeof state === "object" && state) {
               var pr = JSON.parse(ev.newValue);
               if (pr && typeof pr === "object") {
                 state.mascotRoster = { c: pr.c ? 1 : 0, k: pr.k ? 1 : 0, d: pr.d ? 1 : 0, w: pr.w ? 1 : 0, m: pr.m ? 1 : 0, g: pr.g ? 1 : 0 };
-                state.mascotEnabled = (pr.c || pr.k || pr.d || pr.w || pr.m || pr.g) ? 1 : 0;
+                state.mascotEnabled = zuMascotMasterOf() ? 1 : 0;   // roster 更新后重算 master，含第三方（§5.1）
               }
             }
           } catch (e) { }
@@ -2566,7 +2646,7 @@
       });
       zuMascotStages.clear();
     }
-    zuMascotFreeRec = null;
+    zuMascotFreeRemove();   // 自由停放逐 actor cleanup（window 指针监听、adapter.dispose 释放位图引用）再摘舞台
     try {
       if (typeof document !== "undefined") {
         document.querySelectorAll("." + ZU_MASCOT_STAGE_CLS).forEach(function (el) {
@@ -2592,6 +2672,8 @@
     if (zuMascotIsEnabled()) {
       zuMascotBoot();
       if (zuMascotStages) zuMascotStages.forEach(function (rec) { zuMascotRenderStage(rec); });
+      zuMascotFreeTick();   // 自由停放舞台随开关即时挂载/重建（placement 切换不依赖下一次 Notify）
+      zuMascotArm();   // 主节拍即时武装：FreeRec 在场而 Stages 为空时也是可工作态（§9.5）
     } else {
       zuMascotDisposeCore(true);   // 配置订阅保留：关掉最后一 pet 后仍要能被「重新启用」推送唤醒
     }

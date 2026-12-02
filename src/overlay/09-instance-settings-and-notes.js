@@ -2823,16 +2823,28 @@
       var mPresetBtn = e.target.closest && e.target.closest(".zu-mascot-preset-btn");
       if (mPresetBtn) {
         var mp = mPresetBtn.getAttribute("data-mpreset") || "quad_crabs";
-        state.mascotRoster = mp === "duo" ? { c: 1, k: 1, d: 0, w: 0, m: 0 }
+        var prevRoster = state.mascotRoster;
+        var nextRoster = mp === "duo" ? { c: 1, k: 1, d: 0, w: 0, m: 0 }
           : mp === "quad" ? { c: 1, k: 1, d: 1, w: 1, m: 0 }
             : mp === "off" ? { c: 0, k: 0, d: 0, w: 0, m: 0 }
               : { c: 1, k: 1, d: 1, w: 1, m: 1 };
-        if (mp === "five_crabs") state.mascotRoster.g = 1;
+        if (mp === "five_crabs") nextRoster.g = 1;
+        state.mascotRoster = nextRoster;
+        if (mp !== "off" && typeof zuMascotCapCheck === "function") {
+          var capP = zuMascotCapCheck();
+          if (capP && !capP.ok) {
+            state.mascotRoster = prevRoster;
+            if (typeof zuPetLibNotice === "function") { try { zuPetLibNotice(capP.msg); } catch (eC) { } }
+            syncPanel();
+            return;
+          }
+        }
         state.mascotMode = mp;
         /* v550：「全员休息」同时清掉第三方宠物的启用选择（主进程配置 CAS 写入，回执后 master 重算；失败会在
-         * 「我的宠物」卡提示）。其它旧预设只改原生阵容，不动第三方宠物的启用状态（specs/pet-library.md §5.1）。 */
-        if (mp === "off" && typeof zuPetLibRestAll === "function") { try { zuPetLibRestAll(); } catch (e2) { } }
-        state.mascotEnabled = mp === "off" ? 0 : 1;
+         * 「我的宠物」卡提示且不提前关掉仍在场的第三方宠）。其它旧预设只改原生阵容，不动第三方宠物（specs/pet-library.md §5.1）。 */
+        var restSent = false;
+        if (mp === "off" && typeof zuPetLibRestAll === "function") { try { restSent = !!zuPetLibRestAll(); } catch (e2) { } }
+        state.mascotEnabled = mp === "off" ? (restSent && typeof zuMascotMasterOf === "function" && zuMascotMasterOf() ? 1 : 0) : 1;
         persist();
         if (typeof zuMascotSyncEnabled === "function") zuMascotSyncEnabled();
         if (state.mascotEnabled && typeof wantedEl !== "undefined" && wantedEl && typeof zuMascotNotify === "function") zuMascotNotify(wantedEl);
