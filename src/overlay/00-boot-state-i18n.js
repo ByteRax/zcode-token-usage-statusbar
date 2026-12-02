@@ -174,14 +174,12 @@
    * 确定性历史行（[data-zusage-deterministic]，挂在消息流 turn 容器末尾）一并自清。
    * v80：面板（.zusage-panel）挂 body 不随条走，清理选择器单列。 */
   try {
-    document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc,.zusage-rate-tip,.zusage-quota-tip,.zu-quota,.zu-git,.zu-tsb,.zu-compact-btn,.zu-ac-info,.zu-ac-hint,.zu-compact-dlg,.zu-ctx-bkd-tok,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-qd-entry,.zu-qd-entries,#zu-qd-style,.zusage-git-tip,.zusage-panel,.zu-mp-host,.zu-mp-ov,[data-zusage-deterministic],[data-zusage-loading-status],.zu-more-panel,.zu-subrate,.zu-wfrun,.zu-substat,.zu-enhance,.zu-sysm,.zusage-sysmon-tip,.zusage-upd-note-tip,.zu-pico-ov,#zu-pico-style,.zu-smooth-caret,style.zu-caret-style,.zu-ghost-overlay,style.zu-suggest-style,.zu-mascot-stage,style.zu-mascot-style").forEach(function (el) { el.remove(); });
+    document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc,.zusage-rate-tip,.zusage-quota-tip,.zu-quota,.zu-git,.zu-tsb,.zu-compact-btn,.zu-ac-info,.zu-ac-hint,.zu-compact-dlg,.zu-ctx-bkd-tok,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-qd-entry,.zu-qd-entries,#zu-qd-style,.zusage-git-tip,.zusage-panel,.zu-mp-host,.zu-mp-ov,[data-zusage-deterministic],[data-zusage-loading-status],.zu-more-panel,.zu-subrate,.zu-wfrun,.zu-substat,.zu-enhance,.zu-sysm,.zu-pet-lib-dlg,.zusage-sysmon-tip,.zusage-upd-note-tip,.zu-pico-ov,#zu-pico-style,.zu-smooth-caret,style.zu-caret-style,.zu-ghost-overlay,style.zu-suggest-style,.zu-mascot-stage,style.zu-mascot-style").forEach(function (el) { el.remove(); });
   } catch (e) { }
   /* v500：资源中心旧代顶栏 / Tooltip / 菜单 / 补丁样式自清（另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-rc-root,.zu-rc-tip,.zu-rc-menu,.zu-patch-style,.zu-perf-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
   /* v536：账号管家旧代节点自清（顶栏胶囊、轻面板、全局样式；外层单例正常热更新先走 zuAhDispose，这里是兜底） */
   try { document.querySelectorAll("#zu-ah-chip,#zu-ah-panel,style[data-zu-ah]").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
-  /* v549：宠物库「添加宠物」弹窗旧代自清（文档级单例 .zu-pet-lib-dlg，05-pet-library-ui；正常热更新先走 zuPetLibClose，这里是兜底） */
-  try { document.querySelectorAll(".zu-pet-lib-dlg,style[data-zu-pet-lib]").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
   /* v509：设计 Token 样式表旧代自清（specs/ui-design-system.md §3；另起新语句，不改写上方既有清理行） */
   try { document.querySelectorAll(".zu-ui-style").forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); }); } catch (e) { }
 

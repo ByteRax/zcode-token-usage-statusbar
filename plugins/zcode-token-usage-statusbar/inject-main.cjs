@@ -20,7 +20,7 @@ const path = require("path");
 const fs = require("fs");
 const { spawn, execFile } = require("child_process");
 const { createHash } = require("crypto");
-const { app, BrowserWindow, webContents, dialog } = require("electron");
+const { app, BrowserWindow, webContents, dialog, nativeImage } = require("electron");
 const { fileURLToPath } = require("url");
 /* 账号管家（多账号快照/切换/额度）数据面与额度面，vendored 自 jyhua/zcode-account-hub（MIT），见 THIRD_PARTY_NOTICES.md */
 let accountCore = null, accountQuota = null;
@@ -68,7 +68,7 @@ try {
 }
 catch (e) { LOG("cdp remote-debugging-port switch failed:", e.message); }
 const loadedHashes = { _loadedAt: Date.now() - process.uptime() * 1000 };
-for (const name of ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "overlay.js", "zusage.py"]) {
+for (const name of ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "overlay.js", "zusage.py"]) {
   try { loadedHashes[name] = createHash("sha256").update(fs.readFileSync(path.join(HERE, name))).digest("hex"); }
   catch (e) { LOG("startup fingerprint unavailable:", name, e.message); }
 }
@@ -1366,6 +1366,11 @@ function noteStatsError(payload) {
   for (const wc of webContents.getAllWebContents()) pushOnce(wc, notice);
 }
 let quotaClient = null;
+/* 宠物素材库（specs/pet-library.md，v549）：主进程热模块 pet-library.cjs 的模块级实例。
+ * 模块缺席/加载失败 = 能力不可用：插件状态旗标 petLibrary 为 false，渲染端据此不渲染入口、不发
+ * pet-* 请求；pet-* 请求回 kind:"unavailable"，不静默降级。声明放在 pushPluginState 之前：
+ * 那里读它组旗标（let 不提升初始值）。 */
+let petLibrary = null;
 function pushPluginState(wc, state) {
   if (!isMainWindowState(wc) || wc.isDestroyed() || !isLocalHostPage(wc)) return;
   /* v505：宿主（ZCode）版本随插件状态下发——资源中心宿主补丁的验收表按它查（键只有宿主版本一种）。
@@ -1384,7 +1389,11 @@ function pushPluginState(wc, state) {
     relaunchSupported: true,
     /* 套餐额度消耗明细：能力标记 + 偏好真值随插件状态下发；缺标记 = 旧主进程没有 quota-detail-* 分支 */
     quotaDetail: (typeof quotaDetailPrefs === "function" ? Object.assign({ v: 1, supported: true }, quotaDetailPrefs(), typeof quotaDetailLocateCaps === "function" ? quotaDetailLocateCaps() : { locate: false, locateReason: "extension_unavailable", grantSupported: false, sessionsGranted: null }) : undefined),
-    usageDetail: true };   // 统计详情中心能力标记（specs/usage-detail-center.md §1.2）：与 quotaDetail 同位，缺标记=旧主进程必然没有 usage-detail- 分支；v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main）
+    usageDetail: true,   // 统计详情中心能力标记（specs/usage-detail-center.md §1.2）：与 quotaDetail 同位，缺标记=旧主进程必然没有 usage-detail- 分支；v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main）
+    /* v549 宠物素材库能力标记（specs/pet-library.md §6）：仅 pet-library.cjs 已加载为 true；渲染端只认
+     * 显式 true——旧冷 loader 没有本键、模块缺席时为 false，两种情况都不渲染「我的宠物」入口。 */
+    /* typeof 守卫：VM 切片测试只取本函数求值，沙箱里没有模块级 petLibrary 绑定 */
+    petLibrary: typeof petLibrary !== "undefined" && !!petLibrary };
   wc.executeJavaScript(`window.__zusagePluginUpdate && window.__zusagePluginUpdate(${JSON.stringify(payload)})`, true).catch(() => { });
 }
 /* 最近一次成功快照的原样补推（含额度合并；quota 开关语义与 handlePayload / injectOverlay 的暖推同款）。
@@ -1545,6 +1554,47 @@ function initMobileRelay() {
 }
 initMobileRelay();
 initPythonRuntime();
+/* v549 宠物素材库装配（specs/pet-library.md）：pet-library.cjs 由 src/pet/*.cjs 拼接，是热模块——
+ * 首装与热换规则同 sysmon-client.cjs（v356）：inject-main.cjs 是冷文件，旧 loader 上没有本段，
+ * 需完全重启一次才有本能力；此后 pet-library.cjs 随 mtime 轮询热换（见 hotReloadMainModulesOnce）。
+ * 推送与回执只经 petPush / deliverPluginRequest，二者都过 isLocalHostPage 门：外部页面与移动远控页
+ * 收不到推送、发不出 pet-* 请求。Electron 能力（nativeImage/dialog/BrowserWindow）经 deps 注入，
+ * 测试环境里为 undefined 时模块自行降级（头部校验照做，只少一道真实解码确认）。 */
+function petPush(wc, msg) {
+  if (!wc || wc.isDestroyed() || !isMainWindowState(wc) || !isLocalHostPage(wc)) return Promise.resolve(false);
+  const js = "window.__zusagePetLib && window.__zusagePetLib(" + JSON.stringify(msg).replace(/[\u2028\u2029]/g, (c) => c === "\u2028" ? "\\u2028" : "\\u2029") + ")";
+  return wc.executeJavaScript(js, true).then(() => true).catch(() => false);
+}
+function initPetLibrary() {
+  if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.disposeAll(); } catch (e) { } }   // 热换：先取消在途任务、释放句柄，再重建
+  petLibrary = null;
+  try {
+    const { createPetLibraryDefault } = require("./pet-library.cjs");
+    if (typeof createPetLibraryDefault !== "function") throw new Error("pet-library exports missing");
+    petLibrary = createPetLibraryDefault({
+      electron: { nativeImage, dialog, BrowserWindow },
+      push: petPush, deliver: deliverPluginRequest, log: LOG,
+    });
+    return petLibrary;
+  } catch (e) {
+    petLibrary = null;
+    delete loadedHashes["pet-library.cjs"];   // 装配失败不留指纹：下次热换轮询会重试补齐
+    LOG("pet library unavailable:", (e && e.message) || e);
+    return null;
+  }
+}
+function handlePetLibraryRequest(req, wc) {
+  /* 模块缺席（文件未部署/加载失败/旧 loader 混载）：按合同回 kind:"unavailable"，渲染端提示需完全重启。 */
+  if (typeof petLibrary === "undefined" || !petLibrary || typeof petLibrary.handle !== "function") {
+    deliverPluginRequest(wc, req.requestId, { ok: false, kind: "unavailable", error: "restart required" });
+    return;
+  }
+  Promise.resolve().then(() => petLibrary.handle(req, wc)).catch((e) => {
+    LOG("pet library request failed:", (e && e.message) || e);
+    deliverPluginRequest(wc, req.requestId, { ok: false, error: "io_error" });
+  });
+}
+initPetLibrary();
 /* 目标发现独立于 DB 事件，重复目标的查询去重由 relay 负责。 */
 const MOBILE_VERIFY_JS = `(async () => {
   try {
@@ -2460,7 +2510,7 @@ initReleaseNotes();
  * （quotaWatchers 重复注册会翻倍）。engine-patch 热换后 syncStartup 幂等，
  * 已 applied 且引擎未变不重复写盘。inject-main.cjs 自身不在热换面内：
  * 它持有 ipcMain/web-contents-created 注册与常驻泵，只能随客户端完全重启生效。 */
-const HOT_MAIN_MODULES = ["plugin-storage.cjs", "plugin-release.cjs", "plugin-updater.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs"];
+const HOT_MAIN_MODULES = ["plugin-storage.cjs", "plugin-release.cjs", "plugin-updater.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs"];
 const hotModuleMtimes = {};
 for (const name of HOT_MAIN_MODULES) {
   try { hotModuleMtimes[name] = fs.statSync(path.join(HERE, name)).mtimeMs; } catch (e) { }
@@ -2544,6 +2594,10 @@ function hotReloadMainModulesOnce() {
   if (changed.includes("python-runtime.cjs")) {   // 解析器换入后立即重探（缓存随旧实例清空）
     purge("python-runtime.cjs");
     ok["python-runtime.cjs"] = !!initPythonRuntime();
+  }
+  if (changed.includes("pet-library.cjs")) {   // v549：取消在途任务并释放句柄 → 清缓存 → 重建（initPetLibrary 内已做 disposeAll）
+    purge("pet-library.cjs");
+    ok["pet-library.cjs"] = !!initPetLibrary();
   }
   const updaterGroup = changed.filter((n) => n === "plugin-updater.cjs" || n === "plugin-release.cjs" || n === "plugin-storage.cjs");
   if (updaterGroup.length) {
@@ -5292,6 +5346,8 @@ async function pollPluginRequests() {
               deliverPluginRequest(wc, req.requestId, { ok: false, error: (e && e.message) || "write failed" });
             }
           }
+        } else if (req && typeof req.action === "string" && (req.action.indexOf("pet-lib-") === 0 || req.action.indexOf("pet-config-") === 0) && typeof req.requestId === "string") {   // v549 宠物素材库：固定前缀，子动作、键集白名单与 fail-closed 语义在 pet-library.cjs 的 handle 内
+          handlePetLibraryRequest(req, wc);
         } else if (req && (req.action === "project-icons-read" || req.action === "project-icon-set" || req.action === "project-icon-reset" || req.action === "project-icons-enable")) {   // issue #549 项目自定义图标：载荷校验与 fail-closed 语义在 handleProjectIconsRequest 内
           handleProjectIconsRequest(req, wc);
         } else if (req && req.action === "relaunch") {   // v172：⚙ 更新页「重启 ZCode」按钮（浮层已二次确认）
@@ -5447,6 +5503,7 @@ const hook = (wc) => {
     scopeBindings.delete(wc.id);
     remoteEvidence.delete(wc.id);
     windowQuotaSelections.delete(wc.id);
+    if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.cancelByWc(wc.id); } catch (e) { } }   // v549：本窗在途的宠物安装任务与计划令牌随窗终止
     if (typeof quotaDetailLocalInflight !== "undefined") {   // 套餐额度明细：本窗全部在途的只读查询随窗终止，不留到超时
       const qdInflight = quotaDetailLocalInflight.get(wc.id);
       if (qdInflight) {
@@ -5514,6 +5571,7 @@ if (typeof module === "object" && module && module.exports) {
     parseGitPorcelain, parseNumstat, mergeNumstat, queryGitStatus, gitTick, discoverChildRepos, detectGitOp,
     ipcState: () => ({ activeSid, windowWorkspaces, windowTasks, scopeBindings, remoteEvidence }),
     hotReloadMainModules,   // v258：热替换循环测试入口
+    initPetLibrary, petLibraryState: () => (petLibrary ? petLibrary.status() : null),   // v549：宠物素材库装配与状态测试入口
     disposeQuotaSubsystem,   // v258：退出清理测试入口（watcher 关闭断言）
     quotaWatcherCount: () => quotaWatchers.length,
     hotModuleState: () => ({ mtimes: { ...hotModuleMtimes }, busy: hotMainBusy, hashes: { ...loadedHashes } }),
@@ -5545,6 +5603,7 @@ function disposePluginOnQuit() {
   clearTimeout(pendingZipDebounce);
   stopResident();
   disposeQuotaSubsystem();   // v258：连同凭据目录 watcher 一并释放（此前 watcher 从不关闭）
+  if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.disposeAll(); } catch (e) { } petLibrary = null; }   // v549：在途下载中止、锁与临时目录按模块自身规则收尾
   if (dbWatcher) { try { dbWatcher.close(); } catch (e) { } dbWatcher = null; }
   if (pendingZipWatcher) { try { pendingZipWatcher.close(); } catch (e) { } pendingZipWatcher = null; }
   if (pendingZipTimer) { clearInterval(pendingZipTimer); pendingZipTimer = null; }

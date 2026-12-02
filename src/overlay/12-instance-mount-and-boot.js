@@ -1538,6 +1538,14 @@
     /* 宠物库界面：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/pet-library.md）；
      * 旧冷主进程没有能力旗标 `petLibrary` 时分片自己不渲染入口、不发任何 pet-* 请求 */
     try { if (typeof zuPetLibBoot === "function") zuPetLibBoot(); } catch (e) { }
+    /* 宠物库主进程推送入口（window.__zusagePetLib，文档级一次挂载，幂等）与能力探测（单飞、每文档一次）。
+     * 能力旗标 petLibrary 只推给可信主窗口：别处的文档没有旗标，客户端自己不发任何 pet-* 请求 */
+    try {
+      if (typeof zuPetClient !== "undefined" && zuPetClient && typeof window !== "undefined" && !window.__zusagePetLib) {
+        window.__zusagePetLib = function (msg) { try { zuPetClient.onPush(msg); } catch (e2) { } };
+        if (!zuPetClient.get().probed) zuPetClient.probe(false);
+      }
+    } catch (e) { }
     applyBarTheme();
     publishPaneDemand();
     return api;

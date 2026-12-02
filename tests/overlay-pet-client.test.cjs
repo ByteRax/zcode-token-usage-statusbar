@@ -1,0 +1,275 @@
+'use strict';
+/* 渲染端宠物库客户端单例回归（specs/pet-library.md，实现合同 §10.1，E）：
+ * 仿 tests/overlay-project-icons-store.test.cjs 的 VM 夹具——探测单飞与 unknown-action
+ * 降级、能力旗标零请求、推送 revision 去重、config CAS 冲突上抛、分块重组与 sha256 复核、
+ * dispose/旧代（stale）后迟到回执丢弃、progress 续命与 tasks 记账。不联网、不触真实宿主。 */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const crypto = require('node:crypto');
+const { Blob } = require('node:buffer');
+const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
+
+const SRC = readOverlayPart('05-pet-client.js');
+
+const PKG = {
+  key: 'local-pika', provider: 'local', id: 'pika', displayName: 'Pika', author: null,
+  license: null, format: 1, width: 1536, height: 1872, createdAt: 1, rev: 1, sourceUrl: null,
+  manifest: { name: 'pet.json', sha256: 'aa'.repeat(32), bytes: 10 },
+  atlas: { name: 'spritesheet.webp', mime: 'image/webp', sha256: 'bb'.repeat(32), bytes: 12 },
+};
+
+function makeHarness(opts) {
+  opts = opts || {};
+  const state = { requests: [], handler: opts.handler || null, staleFlag: false, waits: 0 };
+  const sandbox = {
+    window: { __zusagePluginRequests: [], __zusagePluginState: opts.pluginState || null },
+    JSON, Object, Array, Number, String, Boolean, Date, Math, Set, Map, RegExp, Error, Promise,
+    pluginRequest: (action, extra, done) => {
+      const id = 'req-' + (state.requests.length + 1);
+      const req = { action, extra, done, id };
+      state.requests.push(req);
+      if (state.handler) setTimeout(() => state.handler(req), 0);   // 调度时快照各自请求，回调不串台
+      return id;
+    },
+    setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 30)),
+    clearTimeout,
+    stale: () => state.staleFlag,
+    FATAL: {},
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    Blob,
+    crypto: { subtle: crypto.webcrypto.subtle },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(SRC, sandbox, { filename: '05-pet-client.js' });
+  state.client = sandbox.zuPetClient;
+  state.sandbox = sandbox;
+  return state;
+}
+
+const b64 = (s) => Buffer.from(s, 'binary').toString('base64');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('client: probe 成功 -> supported+ready；旧 revision 推送丢弃；单飞', async () => {
+  let readyCount = 0;
+  const events = [];
+  const state = makeHarness({
+    handler: (req) => {
+      if (req.action === 'pet-lib-list') req.done({ ok: true, protocol: 1, revision: 5, packages: [PKG], totalBytes: 22, caps: { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 } });
+      else if (req.action === 'pet-config-get') req.done({ ok: true, protocol: 1, revision: 2, config: { schemaVersion: 1, revision: 2, enabledCustomIds: ['local-pika'], placement: 'composer', lookEnabled: true, hoverEnabled: true, radius: 220, scalePercent: 100, freePositions: {} } });
+    },
+  });
+  const unsub = state.client.subscribe((m) => { events.push(m); if (m.kind === 'ready') readyCount++; });
+  state.client.probe(false);
+  await sleep(10);
+  assert.equal(state.client.get().supported, true);
+  assert.equal(state.client.get().libRevision, 5);
+  assert.equal(state.client.get().packages.length, 1);
+  assert.equal(state.client.get().cfgRevision, 2);
+  assert.deepEqual(Array.from(state.client.enabledKeys()), ['local-pika']);
+  assert.equal(readyCount, 1, 'ready 只发一次');
+  // 旧 revision 推送不得回退
+  state.client.onPush({ protocol: 1, kind: 'view', revision: 4, packages: [], totalBytes: 0 });
+  assert.equal(state.client.get().packages.length, 1, '旧快照丢弃');
+  state.client.onPush({ protocol: 1, kind: 'view', revision: 6, packages: [PKG, Object.assign({}, PKG, { key: 'local-b', rev: 2 })], totalBytes: 24 });
+  assert.equal(state.client.get().packages.length, 2);
+  assert.ok(events.some((m) => m.kind === 'view'));
+  // 单飞：不再发探测
+  const n = state.requests.length;
+  state.client.probe(false);
+  await sleep(5);
+  assert.equal(state.requests.length, n);
+  state.client.probe(true);   // force 重探
+  await sleep(10);
+  assert.equal(state.requests.length, n + 2);
+  unsub();
+});
+
+test('client: 旧主进程 unknown action -> supported=false；旗标 petLibrary=false 零请求', async () => {
+  const state = makeHarness({ handler: (req) => req.done({ ok: false, error: 'unknown action: ' + req.action }) });
+  state.client.probe(false);
+  await sleep(10);
+  assert.equal(state.client.get().supported, false);
+  const n = state.requests.length;
+  state.client.probe(false);
+  await sleep(5);
+  assert.equal(state.requests.length, n, '已判定不支持：不再发');
+  state.client.probe(true);
+  await sleep(10);
+  assert.equal(state.requests.length, n + 2, 'force 允许重探');
+  // 旗标先行：全新实例，主进程明说没有 → 一次请求都不发
+  const state2 = makeHarness({ pluginState: { petLibrary: false } });
+  state2.client.probe(false);
+  await sleep(5);
+  assert.equal(state2.client.get().supported, false);
+  assert.equal(state2.requests.length, 0, '旗标否定：零请求');
+});
+
+test('client: setConfig 带 CAS expectedRevision；conflict 原样上抛不改能力判定', async () => {
+  const state = makeHarness();
+  const st = state.client.get();
+  st.supported = true; st.probed = true; st.cfgRevision = 3; st.config = { radius: 220 };
+  state.handler = (req) => {
+    assert.equal(req.action, 'pet-config-set');
+    assert.equal(req.extra.expectedRevision, 3);
+    assert.equal(req.extra.patch.radius, 300);
+    req.done({ ok: false, error: 'conflict' });
+  };
+  const out = await new Promise((res) => state.client.setConfig({ radius: 300 }, res));
+  assert.equal(out.ok, false);
+  assert.equal(out.error, 'conflict');
+  assert.equal(state.client.get().supported, true, '业务错误不降级能力');
+});
+
+test('client: 未知动作回执把 supported 拉成 false（动作路径同样降级）', async () => {
+  const state = makeHarness({ handler: (req) => req.done({ ok: false, error: 'unknown action: ' + req.action }) });
+  const st = state.client.get();
+  st.supported = true; st.probed = true;
+  const out = await new Promise((res) => state.client.remove('local-pika', 1, res));
+  assert.equal(out.ok, false);
+  assert.equal(state.client.get().supported, false);
+});
+
+test('client: 分块重组 -> Blob 缓存；有 WebCrypto 复核；哈希不符丢弃并回报', async () => {
+  const atlas = 'ATLAS-BYTES-0123456789';
+  const sha = crypto.createHash('sha256').update(atlas, 'binary').digest('hex');
+  const state = makeHarness({
+    handler: (req) => {
+      if (req.action !== 'pet-lib-get-asset') return;
+      assert.equal(req.extra.key, 'local-pika');
+      assert.equal(req.extra.sha256, sha);
+      req.done({ ok: true, protocol: 1, key: 'local-pika', kind: 'atlas', mime: 'image/webp', sha256: sha, bytes: atlas.length, chunkBytes: 8, chunks: 3 });
+    },
+  });
+  const st = state.client.get();
+  st.supported = true; st.probed = true;
+  const chunks = [];
+  for (let i = 0; i < atlas.length; i += 8) chunks.push(b64(atlas.slice(i, i + 8)));
+  const p1 = new Promise((res) => state.client.loadAsset('local-pika', sha, res));
+  await sleep(5);   // 生产链路：get-asset 回执（deliver）先于分块推送（同 wc executeJavaScript 有序）
+  state.client.onPush({ protocol: 1, kind: 'chunk', key: 'local-pika', sha256: sha, seq: 0, total: 3, b64: chunks[0] });
+  state.client.onPush({ protocol: 1, kind: 'chunk', key: 'local-pika', sha256: sha, seq: 2, total: 3, b64: chunks[2] });
+  state.client.onPush({ protocol: 1, kind: 'chunk', key: 'local-pika', sha256: sha, seq: 1, total: 3, b64: chunks[1] });
+  state.client.onPush({ protocol: 1, kind: 'chunk-end', key: 'local-pika', sha256: sha, bytes: atlas.length });
+  const r1 = await p1;
+  assert.equal(r1.ok, true);
+  assert.equal(r1.blob.size, atlas.length);
+  assert.equal(r1.blob.type, 'image/webp');
+  assert.equal(await r1.blob.text(), atlas, '乱序分块按 seq 重组');
+  const r2 = await new Promise((res) => state.client.loadAsset('local-pika', sha, res));
+  assert.equal(r2.ok, true);
+  assert.equal(r2.cached, true, '按 key:sha256 缓存命中');
+  // 哈希不符：内容 A、声称 sha(B) -> hash_mismatch 且不入缓存
+  const other = 'TAMPERED-CONTENT';
+  const shaB = crypto.createHash('sha256').update('OTHER', 'binary').digest('hex');
+  state.handler = (req) => {
+    req.done({ ok: true, protocol: 1, key: 'local-b', kind: 'atlas', mime: 'image/webp', sha256: shaB, bytes: other.length, chunkBytes: 8, chunks: 2 });
+  };
+  const p3 = new Promise((res) => state.client.loadAsset('local-b', shaB, res));
+  await sleep(5);   // 同上：回执先落，分块后到
+  const parts = [];
+  for (let i = 0; i < other.length; i += 8) parts.push(b64(other.slice(i, i + 8)));
+  state.client.onPush({ protocol: 1, kind: 'chunk', key: 'local-b', sha256: shaB, seq: 0, total: 2, b64: parts[0] });
+  state.client.onPush({ protocol: 1, kind: 'chunk', key: 'local-b', sha256: shaB, seq: 1, total: 2, b64: parts[1] });
+  state.client.onPush({ protocol: 1, kind: 'chunk-end', key: 'local-b', sha256: shaB, bytes: other.length });
+  const r3 = await p3;
+  assert.equal(r3.ok, false);
+  assert.equal(r3.error, 'hash_mismatch');
+  const r4bad = state.client.get();
+  assert.equal(r4bad.assetCache['local-b:' + shaB], undefined, '不符的资产不得进缓存');
+});
+
+test('client: dispose 后迟到回执/分块丢弃；在途分块以 cancelled 收尾且只收一次', async () => {
+  const atlas = 'ZZZZ';
+  const sha = crypto.createHash('sha256').update(atlas, 'binary').digest('hex');
+  const state = makeHarness({
+    handler: (req) => {
+      req.done({ ok: true, protocol: 1, key: 'local-pika', kind: 'atlas', mime: 'image/webp', sha256: sha, bytes: atlas.length, chunkBytes: 4, chunks: 1 });
+    },
+  });
+  const st = state.client.get();
+  st.supported = true; st.probed = true;
+  let doneCalls = 0, lastErr = null;
+  state.client.loadAsset('local-pika', sha, (r) => { doneCalls++; lastErr = r; });
+  await sleep(5);
+  assert.equal(doneCalls, 0, '等分块');
+  state.client.dispose();
+  assert.equal(doneCalls, 1);
+  assert.equal(lastErr.error, 'cancelled');
+  // 迟到的分块与回执不得再触发
+  state.client.onPush({ protocol: 1, kind: 'chunk', key: 'local-pika', sha256: sha, seq: 0, total: 1, b64: b64(atlas) });
+  state.client.onPush({ protocol: 1, kind: 'chunk-end', key: 'local-pika', sha256: sha, bytes: atlas.length });
+  await sleep(5);
+  assert.equal(doneCalls, 1, 'dispose 后不再回调');
+  // 在途普通请求：dispose 后其回执一律丢弃（done 不再被调）
+  const state2 = makeHarness({ handler: null });
+  const st2 = state2.client.get();
+  st2.supported = true; st2.probed = true;
+  let doneCalls2 = 0;
+  state2.client.remove('local-pika', 1, () => { doneCalls2++; });
+  state2.client.dispose();
+  const pending = state2.requests[state2.requests.length - 1];
+  pending.done({ ok: true, revision: 2 });   // 迟到回执
+  await sleep(5);
+  assert.equal(doneCalls2, 0, 'dispose 后普通回执丢弃（含超时看门已静默结算）');
+});
+
+test('client: stale()（旧代）后探测回执与推送一律丢弃', async () => {
+  const state = makeHarness({ handler: (req) => req.done({ ok: true, protocol: 1, revision: 5, packages: [PKG], totalBytes: 22 }) });
+  state.staleFlag = true;   // 旧代自卫
+  state.client.probe(false);
+  await sleep(10);
+  assert.equal(state.client.get().supported, null, '旧代回执不下任何结论');
+  assert.equal(state.client.get().packages.length, 0);
+  state.staleFlag = false;
+  state.client.onPush({ protocol: 1, kind: 'view', revision: 7, packages: [PKG], totalBytes: 22 });
+  state.staleFlag = true;
+  state.client.onPush({ protocol: 1, kind: 'view', revision: 8, packages: [], totalBytes: 0 });
+  assert.equal(state.client.get().packages.length, 1, '旧代推送丢弃');
+});
+
+test('client: 动作 30s 超时兜底；progress 推送续命并记 tasks', async () => {
+  const state = makeHarness({ handler: null });   // 永不回执
+  const st = state.client.get();
+  st.supported = true; st.probed = true;
+  const slow = new Promise((res) => state.client.install('tok', false, res));
+  await sleep(2);
+  state.client.onPush({ protocol: 1, kind: 'progress', taskId: 't1', phase: 'download', received: 512, total: null });
+  state.client.onPush({ protocol: 1, kind: 'progress', taskId: 't1', phase: 'download', received: 1024, total: 4096 });
+  await sleep(2);
+  state.client.onPush({ protocol: 1, kind: 'progress', taskId: 't1', phase: 'verify', received: 4096, total: 4096 });
+  await sleep(2);
+  const tasks = state.client.get().tasks;
+  assert.equal(tasks.t1.phase, 'verify');
+  assert.equal(tasks.t1.received, 4096);
+  assert.equal(tasks.t1.total, 4096);
+  // 续命后仍在途（未超时），主进程此时回执成功
+  const first = state.requests.find((r) => r.action === 'pet-lib-install');
+  first.done({ ok: true, protocol: 1, revision: 2, package: PKG, taskId: 't1' });
+  const r = await slow;
+  assert.equal(r.ok, true, 'progress 续命期间未超时，成功回执到达');
+  // 无 progress 的请求按兜底超时（夹具钳到 30ms）
+  state.handler = null;
+  const t0 = Date.now();
+  const dead = await new Promise((res) => state.client.cancel('nope', res));
+  assert.equal(dead.ok, false);
+  assert.equal(dead.error, 'timeout');
+  assert.ok(Date.now() - t0 >= 8, '超时兜底生效');
+});
+
+test('client: subscribe 返回退订函数；enabledKeys 过滤库里不存在的键', async () => {
+  const state = makeHarness({ handler: null });
+  let n = 0;
+  const unsub = state.client.subscribe(() => { n++; });
+  const st = state.client.get();
+  st.supported = true; st.probed = true;
+  st.config = { enabledCustomIds: ['local-pika', 'local-ghost'] };
+  st.packages = [PKG];
+  assert.deepEqual(Array.from(state.client.enabledKeys()), ['local-pika']);
+  st.libRevision = 3;
+  state.client.onPush({ protocol: 1, kind: 'view', revision: 3, packages: [PKG], totalBytes: 22 });
+  assert.equal(n, 1);
+  unsub();
+  state.client.onPush({ protocol: 1, kind: 'view', revision: 4, packages: [], totalBytes: 0 });
+  assert.equal(n, 1, '退订后不再通知');
+});

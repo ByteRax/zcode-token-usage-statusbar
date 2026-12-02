@@ -417,8 +417,9 @@
      * → v546 高峰横条右段改实时倒计时（specs/model-peak-factor-badge.md，v545 已由 PR #615 合入）：横条由「⚡ 当前为高峰期 · 高峰倍率生效中」改为单行「⚡ 当前为高峰期 + 倒计时胶囊 HH:MM:SS + 后进入错峰折扣」，旧右侧静态词永久移除。数据只消费快照 peak.glm_plan.next_change_at（epoch 秒）按绝对目标时刻重算（ceil 秒、上限 99:59:59），不递减计数、不新建峰谷时间表；到期仍是峰帧时显示「⚡ 时段更新中 / 等待更新」，不翻 is_peak、不改倍率、不发请求，等下一权威帧照原逻辑摘除或恢复；deadline 缺失/非法/毫秒误传降级为只留状态、隐藏右段（不渲染 NaN/负值）。复用分支同样走统一渲染并在同秒零写、仅秒变化时写同一数字节点；刷新继续复用 heavy 600ms 与 hcObserver，零新增 timer/observer/IPC/网络。样式新增胶囊与 em 容器查询窄宽降级（≤21em 换「后错峰」、≤17em 只留状态+时间，阈值按实测固有宽度定），横条高度不变；11 分片新增纯函数 zuPeakCountdown。
      * → v547 账号管家设置分区 v2 + 移动端远控身份桥（PR #617，paixx-gz；v546 已由 PR #616 合入）：⚙ 账号管家分区改行式语言（分组标题 + 两列行 + 预设卡组，样式对齐资源与性能中心，颜色/字号全走语义 Token）；新增「额度刷新方案」四预设（省流 10min/均衡 3min 默认/实时 1min/自定义，与间隔选择双向联动，间隔扩到 1-30 分钟七档）与「胶囊显示方案」三预设 + 四单项（状态点/账号名/套餐徽标/额度条 0-3 条，扁平键 ah_capsule_*，经 ahFrame.settings.capsule 下发，胶囊按偏好渲染，旧主进程无字段=全开向后兼容）；新增「移动端远程控制」分区（远控身份桥：手机登录所选快照账号即可远控本机，电脑任务仍走当前登录账号额度；patch_install.py 第三处主 bundle 定向补丁 getLogin 装配点 + account-remote.cjs 冷模块，未启用/不可用 fail-open 回官方，状态落 remote-control-state.json 仅作展示不含凭据；规格见 specs/account-hub.md 与 specs/asar-install.md）。审查收口：writeState 节流改按内容比对（checkedAt 不再参与，节流失效修复）、快照重捕后失效桥缓存、zuAhRow 死引用清理、config.example.json 登记新键。
      * → v548 跨端功能门事后审查收口（跟进 PR #612，原 v545 顺延）：补齐全部 6 项专属关闭键功能（planQuota / pluginUpdates / promptEnhance / autoCompactThreshold / manageRelayPush / turnStatsLine）在恢复支持后的点击解锁闭环与解锁态无弹回同步；将 syncQuotaDetailPrefs 与 mobileBox 移出 syncUpdate 的 updatesEnabled 分支并修复 restartNotice 的 disabled 对称性；补全 zuStripHiddenPluginState（含 enhanceContext 与更新次要字段）及广播/请求门控（含 suggest / sysmon-refresh）防解锁后去重吞帧；收紧 panel click 委托（去 label 泛化绕过）与 input 委托并消除 promptEnhance 处的 mobileMode 硬编码；统一 05-resmon-* 的 systemStatus 门控并移除 09-account-hub-settings 远控不可达死代码。
+     * → v549 宠物素材库（specs/pet-library.md）：设置「像素伙伴」新增「我的宠物」卡与「添加宠物」弹窗——在线安装 Awesome Codex Pet / Petdex 两画廊的宠物或本地导入 ZIP（主进程受限下载，SHA-256 / 尺寸 / 真实解码逐项校验；仓库不含任何宠物素材，全部由用户本机导入），Codex 图集 V1 / V2 接入既有 actor 舞台（新增悬停打招呼、拖拽方向、V2 十六向环视、窗口内自由停放），库与配置落在 ~/.zcode/zusage-pets/；主进程新增热模块 pet-library.cjs（src/pet/ 分片），首次启用需完全重启 ZCode。
      */
-    var VERSION = "v548";
+    var VERSION = "v549";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1379,6 +1380,70 @@
       ".zu-settings .zu-mascot-pose-grid{display:flex;flex-wrap:wrap;gap:8px;padding:0 12px 12px}" +
       ".zu-settings .zu-mascot-pose-btn{padding:6px 12px;border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer}" +
       ".zu-settings .zu-mascot-pose-btn[aria-pressed=\"true\"]{border-color:var(--zu-ui-c-primary,var(--color-primary,#fff));background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
+      /* v549 宠物库（05-pet-library-ui）：「我的宠物」卡（06 静态骨架回填）+「添加宠物」文档级单例弹框。
+       * 全部颜色/字号/层级/阴影走 Token；遮罩 rgba 位于 var 回退位（一致性棘轮不计，规格 §7 规则 1）。 */
+      ".zu-settings .zu-pet-card{margin:0 12px 12px;padding:12px;display:flex;flex-direction:column;gap:10px}" +
+      ".zu-settings .zu-pet-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}" +
+      ".zu-settings .zu-pet-title{font-weight:600;font-size:var(--zu-ui-fs-base,calc(var(--ui-font-size,14px) + 0px))}" +
+      ".zu-settings .zu-pet-count{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
+      ".zu-settings .zu-pet-status{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));min-height:1em;overflow-wrap:anywhere}" +
+      ".zu-settings .zu-pet-add{margin-left:auto;display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;border:1px solid transparent;background:var(--zu-ui-c-primary,var(--color-primary,#fff));color:var(--zu-ui-c-on-primary,var(--color-primary-foreground,#111));font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer;white-space:nowrap}" +
+      ".zu-settings .zu-pet-list{display:flex;flex-direction:column;gap:8px}" +
+      ".zu-settings .zu-pet-item{display:flex;align-items:center;gap:10px;padding:8px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-lg,var(--radius-lg,0.5rem));background:var(--zu-ui-c-surface-alt,var(--color-popover,#2b2b2b))}" +
+      ".zu-settings .zu-pet-item[aria-pressed=\"true\"]{border-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636))}" +
+      ".zu-settings .zu-pet-thumb{width:36px;height:39px;flex:0 0 auto;image-rendering:pixelated}" +
+      ".zu-settings .zu-pet-meta{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}" +
+      ".zu-settings .zu-pet-name{font-weight:600;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));overflow-wrap:anywhere}" +
+      ".zu-settings .zu-pet-sub{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
+      ".zu-settings .zu-pet-act,.zu-settings .zu-pet-seg-btn,.zu-settings .zu-pet-reset{padding:4px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));cursor:pointer;white-space:nowrap}" +
+      ".zu-settings .zu-pet-act[aria-pressed=\"true\"]{border-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636));font-weight:600}" +
+      ".zu-settings .zu-pet-act.zu-pet-danger{color:var(--zu-ui-c-danger,var(--color-destructive,#ff5c77));border-color:var(--zu-ui-c-danger,var(--color-destructive,#ff5c77))}" +
+      ".zu-settings .zu-pet-seg{display:inline-flex;gap:6px;flex-wrap:wrap}" +
+      ".zu-settings .zu-pet-seg-btn[aria-pressed=\"true\"]{border-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636));font-weight:600}" +
+      ".zu-settings .zu-pet-ctl{display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));padding-top:10px}" +
+      ".zu-settings .zu-pet-ctl-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+      ".zu-settings .zu-pet-ctl-row>span:first-child{flex:0 0 auto;min-width:60px}" +
+      ".zu-settings .zu-pet-range{flex:1 1 110px;min-width:0;accent-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff))}" +
+      ".zu-settings .zu-pet-val{flex:0 0 auto;min-width:52px;text-align:right;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
+      ".zu-settings .zu-pet-reset{align-self:flex-start}" +
+      ".zu-settings .zu-pet-empty,.zu-settings .zu-pet-note{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
+      ".zu-pet-lib-dlg{position:fixed;inset:0;z-index:var(--zu-ui-z-modal,2147483647);display:none;align-items:center;justify-content:center;padding:16px;background:var(--zu-pet-scrim,rgba(0,0,0,.45));font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:var(--ui-font-size,14px);color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));-webkit-app-region:no-drag}" +
+      ".zu-pet-lib-card{width:min(420px,calc(100vw - 24px));max-height:min(560px,calc(100vh - 32px));display:flex;flex-direction:column;gap:10px;box-sizing:border-box;padding:14px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-xl,var(--radius-xl,0.75rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));box-shadow:var(--zu-ui-sh-panel,inset 0 1px 0 rgba(255,255,255,.05),0 4px 14px rgba(0,0,0,.38))}" +
+      ".zu-pet-lib-head{display:flex;align-items:center;gap:8px}" +
+      ".zu-pet-lib-title{font-weight:600;font-size:var(--zu-ui-fs-lg,calc(var(--ui-font-size,14px) + 2px))}" +
+      ".zu-pet-lib-x{margin-left:auto;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));cursor:pointer}" +
+      ".zu-pet-lib-links{display:flex;gap:8px;flex-wrap:wrap}" +
+      ".zu-pet-lib-link,.zu-pet-lib-btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer;white-space:nowrap}" +
+      ".zu-pet-lib-btn:disabled{opacity:.5;cursor:default}" +
+      ".zu-pet-lib-btn:focus-visible,.zu-pet-lib-link:focus-visible,.zu-pet-lib-x:focus-visible,.zu-pet-lib-tab:focus-visible{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +
+      ".zu-pet-lib-btn.zu-pet-primary{background:var(--zu-ui-c-primary,var(--color-primary,#fff));color:var(--zu-ui-c-on-primary,var(--color-primary-foreground,#111));border-color:transparent}" +
+      ".zu-pet-lib-tabs{display:flex;gap:6px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a))}" +
+      ".zu-pet-lib-tab{padding:6px 12px;border:none;border-bottom:2px solid transparent;background:none;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer}" +
+      ".zu-pet-lib-tab[aria-selected=\"true\"]{color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));border-bottom-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));font-weight:600}" +
+      ".zu-pet-lib-pane{display:flex;flex-direction:column;gap:10px}" +
+      ".zu-pet-lib-inputrow{display:flex;gap:8px;align-items:center}" +
+      ".zu-pet-lib-in{flex:1 1 auto;min-width:0;padding:7px 10px;border:1px solid var(--zu-ui-c-input-border,var(--color-input-border,rgba(255,255,255,.14)));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-input,var(--color-input,rgba(255,255,255,.12)));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit}" +
+      ".zu-pet-lib-in:focus{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +
+      ".zu-pet-lib-status,.zu-pet-lib-hint,.zu-pet-lib-note,.zu-pet-lib-sub{min-height:1em;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
+      ".zu-pet-lib-status.zu-pet-ok{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
+      ".zu-pet-lib-status.zu-pet-err{color:var(--zu-ui-c-danger,var(--color-destructive,#ff5c77))}" +
+      ".zu-pet-lib-plan{display:flex;flex-direction:column;gap:8px;min-height:0;overflow:auto}" +
+      ".zu-pet-lib-kv{display:flex;gap:10px;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+      ".zu-pet-lib-kv b{flex:0 0 64px;font-weight:500;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999))}" +
+      ".zu-pet-lib-kv span{min-width:0;overflow-wrap:anywhere}" +
+      ".zu-pet-lib-warn{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
+      ".zu-pet-lib-errbox{color:var(--zu-ui-c-danger,var(--color-destructive,#ff5c77));font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));overflow-wrap:anywhere}" +
+      ".zu-pet-lib-okbox{color:var(--zu-ui-c-success,var(--color-success,#40bd83));font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+      ".zu-pet-lib-enrow{display:inline-flex;align-items:center;gap:6px;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer}" +
+      ".zu-pet-lib-provbtns{display:flex;gap:8px;flex-wrap:wrap}" +
+      ".zu-pet-lib-prog{height:6px;border-radius:999px;background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636));overflow:hidden}" +
+      ".zu-pet-lib-bar{height:100%;width:0;background:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));transition:width var(--zu-ui-dur-base,180ms) linear}" +
+      ".zu-pet-lib-bar.zu-pet-indet{width:40%;animation:zuPetIndet 1.2s ease-in-out infinite}" +
+      "@keyframes zuPetIndet{from{margin-left:-40%}to{margin-left:100%}}" +
+      ".zu-pet-lib-foot{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}" +
+      "@media (max-width:480px){.zu-pet-lib-card{padding:10px;gap:8px}.zu-pet-lib-foot .zu-pet-lib-btn{flex:1 1 auto}}" +
+      /* 减动效组必须排在本块全部受控规则之后（同特异性源序后者胜，06:2352 既有注释同规） */
+      "@media (prefers-reduced-motion:reduce){.zu-pet-lib-bar{animation:none;transition:none}.zu-pet-lib-dlg,.zu-pet-lib-card,.zu-pet-lib-btn,.zu-pet-lib-link,.zu-pet-lib-x{animation:none;transition:none}}" +
       ".zu-settings .zu-ec-grant{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}.zu-settings .zu-ec-grant-state{min-width:0;overflow-wrap:anywhere}" +
       /* 「管理或撤销授权」是状态行的伴随操作，不该用表单大按钮的方框：改成轻量文字链接，与 .zu-notes-lnk 同款 */
       /* 宿主 --color-brand 在部分主题是白色，链接会与旁边状态文字撞色；继承前景色，靠下划线与 hover 区分 */
@@ -2793,6 +2858,25 @@
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="five_crabs" aria-pressed="false">' + L("五宠+三蟹", "5 Pets + 3 Crabs") + '</button>' +
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="off" aria-pressed="true">' + L("全员休息", "All Off") + '</button>' +
       '</div>' +
+      /* v549 宠物库「我的宠物」卡：外壳静态、hidden 直到 05-pet-library-ui 的 zuPetLibSyncPanel 判 supported=true；
+       * 动态内容（计数/条目列表/控件值态/aria/状态区文本）全部由该分片回填，卡片文案随 buildPanel 语言重建 */
+      '<div class="zu-settings-card zu-pet-card" hidden>' +
+      '<div class="zu-pet-head"><span class="zu-pet-title">' + L("我的宠物", "My pets") + '</span>' +
+      '<span class="zu-pet-count"></span>' +
+      '<button type="button" class="zu-pet-add">' + (typeof zuIcon === "function" ? zuIcon("plus", 14) : "") + L("添加宠物", "Add a pet") + '</button></div>' +
+      '<div class="zu-pet-status" role="status" aria-live="polite"></div>' +
+      '<div class="zu-pet-list"></div>' +
+      '<div class="zu-pet-empty" hidden>' + L("还没有宠物。粘贴安装命令在线安装，或导入本地 ZIP。", "No pets yet. Install online with an install command, or import a local ZIP.") + '</div>' +
+      '<div class="zu-pet-ctl">' +
+      '<div class="zu-pet-ctl-row"><span>' + L("停放位置", "Placement") + '</span><span class="zu-pet-seg">' +
+      '<button type="button" class="zu-pet-seg-btn" data-placement="composer" aria-pressed="true">' + L("输入框舞台", "Composer stage") + '</button>' +
+      '<button type="button" class="zu-pet-seg-btn" data-placement="free" aria-pressed="false">' + L("窗口内自由停放", "Free roaming in window") + '</button></span></div>' +
+      '<label class="zu-pet-ctl-row"><span>' + L("尺寸", "Size") + '</span><input type="range" class="zu-pet-range" data-ctl="scale" min="50" max="150" step="5" value="100" aria-label="' + L("尺寸", "Size") + '"><span class="zu-pet-val">100%</span></label>' +
+      '<label class="zu-pet-ctl-row"><span>' + L("打招呼", "Greeting wave") + '</span><input type="checkbox" class="zu-pet-chk" data-ctl="hover" checked></label>' +
+      '<label class="zu-pet-ctl-row"><span>' + L("环视", "Look around") + '</span><input type="checkbox" class="zu-pet-chk" data-ctl="look" checked><input type="range" class="zu-pet-range" data-ctl="radius" min="100" max="500" step="10" value="220" aria-label="' + L("环视半径", "Look radius") + '"><span class="zu-pet-val">220px</span></label>' +
+      '<div class="zu-pet-looknote" hidden>' + L("环视仅 V2 图集可用。", "Look around needs a V2 spritesheet.") + '</div>' +
+      '<button type="button" class="zu-pet-reset">' + L("重置位置", "Reset placement") + '</button></div>' +
+      '<div class="zu-pet-note">' + L("素材只保存在本机，不会上传。", "Assets stay on this machine. Nothing is uploaded.") + '</div></div>' +
       settingRow('<input type="checkbox" class="zu-mascot-habitat-enable">', L("显示昼夜像素摆件", "Show day/night habitat prop"), L("在输入卡片顶缘最右侧随时间展示 11 款昼夜像素摆件（台灯、灯笼、烛火、篝火、水晶、星光罐、仙人掌、沙漏、热咖啡、书堆、黑胶唱片），单击摆件可切换款式。默认开启。", "Displays 11 time-of-day pixel habitat props on the right edge (lamp, lantern, candle, campfire, crystal, star jar, cactus, hourglass, coffee, books, vinyl). Click the prop to cycle styles. On by default.")) +
       '</div>' +
       '<div class="zu-settings-card">' +

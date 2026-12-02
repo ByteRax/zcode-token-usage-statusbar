@@ -78,3 +78,33 @@
 - 松手、抛掷落地及自动走动都按所在位置选择落地高度。叠塔沿用底层宠物所在区域的高度。拖拽或抛掷期间保持当前舞台坐标基准，结束后重新对账，不移动手动摆放的横向位置。
 - 宠物自动走到两种高度的交界时，上台先跃起再越过按钮边缘，下台先跳离按钮再下落。落地有短暂回弹，随后继续走动。跳跃中可直接抓住宠物。系统开启「减少动态效果」时不播放跨区跳跃。
 - 按钮隐藏、换行、移除或窗口几何变化后，按 250ms 节流重新测量当前输入框。上方空间不足时沿用隐藏策略，菜单和问答卡避让仍优先。预览舞台仍使用原有单一地面。药丸状态条按最后一个宿主子元素识别附件错误，跳过宠物舞台。
+
+## 第三方宠物与新增交互
+
+库存储、IPC 协议、配置 schema 与能力门的权威契约见 [pet-library](pet-library.md)；本章只写 `05-pixel-mascot.js` 的接线语义，以上各章既有契约全部保持不变。以下条款仅涉及 sprite 宠（`{kind:"sprite", key, pkg, format}` 条目）；原生六宠行为逐字不变。
+
+### 阵容、master 与上限
+
+- `zuMascotActiveList()` = 原生六键阵容（键名、顺序、预设语义不变）+ 已启用第三方宠物（按 `enabledCustomIds` 顺序追加在原阵容之后）。`zuMascotMode()` 返回字符串不变：含第三方即 `"custom"`，关闭即 `"off"`，否则为原阵容 join。
+- master = 原生阵容任一在场 || 第三方任一启用，全仓唯一派生入口 `zuMascotMasterOf()`；00 启动初值只看原生阵容，宠物配置到达后由配置订阅重算 `state.mascotEnabled` 并持久化。zuPetClient 分片缺席、未探测或旧冷主进程一律按「无第三方」降级。
+- 可见 actor 上限 8：`zuMascotCapCheck()` 按原生 g/c/k/d/w 各 1、m 计 3 个 mini 变体，加已启用第三方数；超限拒绝启用并给双语提示，不静默让其它宠物休息。
+- 预览舞台只展示原生阵容（空花名册回退 `quad_crabs` 语义不变），与真实宠物完全分离。
+
+### actor 接线（sprite）
+
+- 素材经 `zuPetClient.loadAsset(key, sha256, done)` → Blob → `zuPetCreateSpriteAdapter`；解码缓存 `petKey:sha256` 共享、引用计数。`scalePercent/radius/lookEnabled/hoverEnabled` 变化走舞台重建（`stageKey` 指纹），缓存命中零重解码。加载失败或 `onError(bad_atlas/bad_image)` 时移除该 actor 并提示，不留黑框。
+- 画布尺寸 = geo 宽高，脚底锚点对地面线（el 命中盒只到锚点，画布向脚底以下透明格溢出，不遮挡输入）；地面与叠塔只认锚点与不透明包围盒，不用整格。每拍 `frameAt`，帧或位置变化才重绘；拖拽/悬停/环视经 `dragStart/dragMove/dragEnd/hover` 进 animator，12px 方向磁滞与停 250ms 定格由 animator 承担。舞台 hidden（polite=hide、按钮区顶空不足）与减少动态实时映射 `setHidden/setReduced`。
+- `zuMascotNotify(composer, phase, meta)`：第三可选参 `{sid, turnId}`，`turnKey = sid + ":" + turnId`，缺 `turnId` 视为 null。成功庆祝按 turnKey 幂等（账本有界 32，原生与 sprite 共用）：重挂/重绑不补庆祝，缺 turnId 的成功对 sprite 不庆祝（原生保持既有过渡语义）；`completedInterrupted`、`pendingApproval` 两个宿主串原样透传给 sprite adapter（animator 内映射 abort/waiting）；同一 turn 的 thinking↔typing↔building 不重启 running。拖拽中的成功由 animator 待松手且同轮有效才播。
+- 悬停（el 级 pointerenter/leave，300ms dwell、4s 冷却、点击/拖拽前清、`hoverEnabled=false` 不喂 inside）、环视（`setEl + zuPetLookSubscribe`，`zuMascotTick` 拍末 `zuPetLookSyncArm()`，几何变化处 `zuPetLookInvalidateRect`）只作用于 sprite 宠。
+- 拖拽统一出口 `zuMascotEndDrag`：pointerup、pointercancel、lostpointercapture、window blur、页面 hidden、dispose、舞台销毁全部经此结束拖拽并释放 pointer capture；取消不抛掷不庆祝，落点安全着陆。窗口级 blur / reduced-motion 变化监听只在存在 sprite actor 期间挂载，清零即摘。
+
+### 自由停放
+
+- `placement:"free"` 对全部启用键统一生效：每个可见主窗口每键一个 actor，挂在窗口级舞台（`.zu-mascot-free`，fixed 全窗、不拦截指针、层级低于下拉/弹层）；composer 输入卡舞台保持空壳，切回 `composer` 即恢复。预览与移动远控页不挂。
+- 不做叠塔与抛掷物理：位置只在窗口安全边界内（顶部 48px 标题栏拖拽区之下、活动输入矩形之外；菜单与问答卡沿用 `data-polite` 舞台级避让）。位置以归一化 `{nx,ny}` 表示；sprite 键在拖拽结束时经 `zuPetClient.setConfig({freePositions})` 落盘（每次拖拽至多一次写），原生键的停放位置仅会话内有效（配置键集只收库键）。窗口缩放/分屏变化按归一化位置重新钳位。
+
+### 生命周期与性能
+
+- 配置订阅按能力门懒启动：仅当 `window.__zusagePluginState.petLibrary === true` 且 zuPetClient 可用才 `probe()`（幂等）并订阅；推送（ready/config/view）触发 master 重算 + 按需重建。master 关闭的关闭分支保留订阅（否则无法被「重新启用」推送唤醒）；代际 dispose 才退订。移动远控页一律不做。
+- 诊断：`window.__zusageDiag.pet.actorCount` 归本分片维护（原地更新）。未启用第三方宠物时零新增 window/document 监听、零定时器、零 rAF、零绘制；环视监听由共享追踪器保证至多 1 个。
+

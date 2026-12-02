@@ -19,6 +19,7 @@
 - 画廊 manifest 不含作者/许可证字段：作者取 id 的 `--<author>` 后缀，许可证显示「许可证未知」（UI 不假装已核实）。Petdex 无上游校验和，安装结果带 `no_upstream_checksum` 提示。
 - 测试只用程序化合成的图集夹具（`tests/helpers/pet_atlas_fixture.py`）与小体积文本 fixture（`tests/fixtures/pet-gallery/`）。
 - 参考实现 kimi-code-monitor（MIT）只迁移动画常量与帧表并重写，署名见 `THIRD_PARTY_NOTICES.md`。
+- 文本 fixture 里的第三方内容只保留 awesome-codex-pet（代码 MIT）的四个小文件并逐文件登记指纹；画廊逐宠物 manifest（CC BY-NC 4.0）、petdex 安装脚本与 openai/skills 合同文档（许可证未标注）**原文不入库**，对应测试读合成样本（`*-sample.*`、`openai-codex-pet-contract.facts.md`），署名见 `THIRD_PARTY_NOTICES.md`。
 
 ## 3. 身份与键
 
@@ -70,7 +71,7 @@
 - `plan` 不含 URL/路径；`token` 不透明，绑定发起窗口、既有包 revision、10 分钟 TTL、单次消费。
 - 失败信封 `{ok:false, error:<码>, stage?, httpStatus?, detail?}`；模块缺席 `{ok:false, kind:"unavailable", error:"restart required"}`；未知子动作 `kind:"unsupported"`。
 - 主进程 → 渲染端推送 `window.__zusagePetLib({protocol:1, kind, …})`：`view`（库快照，广播可信主窗口）、`config`（广播）、`progress`（只发发起窗口，≥200ms 节流，总量未知时 `total:null`）、`chunk`/`chunk-end`（只发请求窗口，每块原始 256 KiB，逐块等待送达）。
-- 能力旗标：`pushPluginState` 带 `petLibrary:true`（仅模块已加载时）。缺旗标 = 旧冷主进程 → 入口不渲染、不发任何 `pet-*` 请求。
+- 能力旗标：`pushPluginState` 带 `petLibrary:true`（仅模块已加载时）。旗标为 `false` → 零请求直接判不支持；没有旗标（旧冷主进程）→ 首次探测收到 `unknown action` / `kind:"unavailable"` 即判不支持，此后入口不渲染、不再发任何 `pet-*` 请求（不支持态下每文档只有这一次探测）。
 
 ### 6.1 错误码
 
@@ -120,6 +121,7 @@
 
 - adapter 只返回绘制结果与几何，不拥有移动、碰撞、拖拽、叠塔与生命周期（这些仍在共享 actor）。
 - 不自开 rAF/定时器：帧推进挂在既有 100ms 拍，帧或位置变化才重绘；解码缓存按 `petKey:sha256` 共享并引用计数，窗口关闭/销毁释放；换代后在途解码结果丢弃。
+- 素材回执：`zuPetClient.loadAsset(key, sha256, done)` 的 `done` 收结果对象 `{ok:true, blob, cached}` / `{ok:false, error}`；适配器解码异步完成时回调一次 `onReady(adapter)`（命中解码缓存时同步），缩略图靠它画首帧。
 - Animator 语义：悬停 300ms → 挥手（冷却 4s；点击或拖拽前清计时；仅 idle/running）；拖拽 12px 方向磁滞（右/左跑步、上挥手、下跳跃），停 250ms 定格；环视 16 向、半径 220（设置 100–500）、退出 +50、8px 死区；同一轮成功只庆祝一次（去重表有界）；拖拽中的成功待松手且同轮有效才播；隐藏/减少动态时不补播；帧截止按单调时间推进，不逐帧追赶。
 - 状态映射：`thinking/typing/building/compacting/subagent → running`、`waiting → waiting`、`failed/error/ratelimit → failed`、`success → review 一次`、`abort → idle`；**缺数据不等于失败**。
 
@@ -135,13 +137,13 @@
 
 ### 9.5 自由停放
 
-`placement:"free"` 对全部启用键统一生效：每个可见主窗口每键一个 actor，窗口级舞台，不做叠塔物理，只在安全边界内（避开 48px 标题栏拖拽区、活动输入矩形、菜单与互动卡）；位置按窗口/布局归一化持久化（不持久化窗口 ID），窗口缩放、DPI、分屏变化重新钳位；关闭后恢复输入卡舞台；预览与移动远控页不挂。
+`placement:"free"` 对全部启用的宠物统一生效：每个可见主窗口每只一个 actor，窗口级舞台，不做叠塔物理，只在安全边界内（避开 48px 标题栏拖拽区、活动输入矩形、菜单与互动卡）。**只有第三方宠物（库键）的停放位置持久化**（`freePositions`，按窗口/布局归一化、不持久化窗口 ID）；原生宠物没有库键，会话内拖到哪停在哪，重启后回默认铺开。窗口缩放、DPI、分屏变化重新钳位；关闭后恢复输入卡舞台；预览与移动远控页不挂。
 
 ## 10. 宿主能力矩阵与错配
 
 | 场景 | 行为 |
 |---|---|
-| 旧冷主进程 + 新渲染端 | 缺 `petLibrary` 旗标 → 入口不渲染、零请求；原生宠物照常 |
+| 旧冷主进程 + 新渲染端 | 没有旗标 → 首次探测即判不支持，入口不渲染、此后零请求；原生宠物照常 |
 | 新主进程 + 旧渲染端 | 主进程不主动推送（无订阅者无害） |
 | 模块文件缺席/加载失败 | 回执 `kind:"unavailable"`，UI 提示需完全重启 |
 | 旧 loader（无热换循环） | 首次安装/更新需完全重启（与既有热模块引入时的语义一致） |

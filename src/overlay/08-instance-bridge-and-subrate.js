@@ -859,7 +859,8 @@
         try {
           /* v549：第三参带会话与轮身份（specs/pet-library.md §9.3）——第三方宠物的成功庆祝按 sid+turnId 去重，
            * 缺 turnId 不庆祝；旧实现不读第三参，行为不变 */
-          zuMascotNotify(wantedEl, zuMascotTaskPose(stats), { sid: h ? h.sid : "", turnId: bridge.turnId || "" });
+          zuMascotNotify(wantedEl, zuMascotTaskPose(stats), { sid: h ? h.sid : "", turnId: bridge.turnId || "",
+            rawPhase: typeof zuMascotRawPhaseOf === "function" ? zuMascotRawPhaseOf(stats) : "" });
         } catch (e) { }
       }
       liveStatsCur = stats;

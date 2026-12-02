@@ -1566,7 +1566,7 @@ function petPush(wc, msg) {
   return wc.executeJavaScript(js, true).then(() => true).catch(() => false);
 }
 function initPetLibrary() {
-  if (petLibrary) { try { petLibrary.disposeAll(); } catch (e) { } }   // 热换：先取消在途任务、释放句柄，再重建
+  if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.disposeAll(); } catch (e) { } }   // 热换：先取消在途任务、释放句柄，再重建
   petLibrary = null;
   try {
     const { createPetLibraryDefault } = require("./pet-library.cjs");
