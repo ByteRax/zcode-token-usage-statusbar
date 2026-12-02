@@ -221,6 +221,12 @@ test("curl 管道形态指向非白名单主机或协议相对 URL：给出主�
   // 仍夹带其它命令或管道给非白名单解释器时，继续判 second_command
   throws(() => p.parsePetInput("curl -sSf https://example.com/install/x | sh; rm -rf /"), "second_command", "管道后夹带第二条命令");
   throws(() => p.parsePetInput("curl -sSf https://petdex.dev/install/boba | zsh"), "second_command", "非 sh/bash 解释器");
+  // 主机合法但参数/形状非官方（单条命令）：unsupported_input，而不是「一次只能装一只」
+  throws(() => p.parsePetInput("curl -sSL https://petdex.dev/install/boba | sh"), "unsupported_input", "非官方 -sSL 形态");
+  throws(() => p.parsePetInput("curl https://petdex.dev/install/boba | bash -s -- --force"), "unsupported_input", "petdex 链接带 acp 式尾参");
+  // 没有 URL 的管道 / 夹带第二条命令仍是 second_command
+  throws(() => p.parsePetInput("curl -sSf | sh"), "second_command", "管道前没有 URL");
+  throws(() => p.parsePetInput("curl -sSf https://petdex.dev/install/boba | sh && rm -rf /"), "second_command", "夹带第二条命令");
 });
 
 test("flag / id / 长度 / 空白负向", () => {
