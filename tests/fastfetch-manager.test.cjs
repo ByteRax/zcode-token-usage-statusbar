@@ -1070,7 +1070,9 @@ describe("createFastfetchManager end-to-end (offline)", () => {
       await mgr._waitForIdle();
 
       const p1 = mgr.probe();
-      await new Promise((r) => setTimeout(r, 20));
+      // 等第一次手动 probe 真正起进程（而不是睡固定 20ms：机器负载高时 getRuntime() 还没返回，卸载栅栏看不到它）
+      for (let i = 0; i < 400 && probeCalls < 2; i++) await new Promise((r) => setTimeout(r, 5));
+      assert.equal(probeCalls, 2, "manual probe must have spawned before uninstall starts");
       const unPromise = mgr.uninstall();
       await new Promise((r) => setTimeout(r, 20));
 
