@@ -8,8 +8,9 @@
  * 主进程动作白名单见 inject-main.cjs 的 account-hub 段；状态帧经 window.__zuAhStore 推送。
  * 拼接顺序：本文件按字典序排在 09-instance-settings-and-notes.js 之前，全部 function 声明
  * （闭包内提升，buildPanel/委托/activateSettingsSec 均可安全引用），顶层无副作用初始化。
- * 平台：纯 DOM 与请求转发，无任何平台分支；远控页面（mobileMode）显示只读提示。 */
+ * 平台：纯 DOM 与请求转发；远控页面（mobileMode）在 06 分片隐藏导航入口，此处返回空串不留死 DOM。 */
 function zuAccountHubSectionHtml(open) {
+  if (typeof mobileMode !== "undefined" && mobileMode) return "";
   var secStyle = [
     /* 分区专属布局；账号卡/徽标/额度条/按钮/状态色/展开区样式由 05-account-hub-capsule 分片全局注入（同类共用） */
     ".zu-ah .zu-ah-cap{font-weight:600;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-size:calc(var(--ui-font-size,14px) - 1px);margin:12px 0 4px}",
@@ -52,12 +53,6 @@ function zuAccountHubSectionHtml(open) {
     ".zu-ah .zu-ah-remotestate-ok{color:var(--zu-ui-c-success,var(--color-success,#40bd83))}",
     ".zu-ah .zu-ah-remotestate-warn{color:var(--zu-ui-c-warning,var(--color-warning,#e5b94e))}",
   ].join("");
-  if (typeof mobileMode !== "undefined" && mobileMode) {
-    return '<section class="zu-settings-section" data-sec="accountHub"' + (open ? "" : " hidden") + '><div class="cap">' +
-      L("账号管家", "Account hub") + '</div><div class="zu-settings-card"><div class="pnote">' +
-      L("请在桌面端 ZCode 中管理账号（多账号快照、一键切换、各账号套餐额度）。", "Manage accounts in the desktop ZCode app (multi-account snapshots, one-click switching, per-account plan quota).") +
-      "</div></div></section>";
-  }
   return '<section class="zu-settings-section" data-sec="accountHub"' + (open ? "" : " hidden") + '><style>' + secStyle + "</style>" +
     '<div class="cap">' + L("账号管家", "Account hub") + "</div>" +
     '<div class="zu-ah">' +
