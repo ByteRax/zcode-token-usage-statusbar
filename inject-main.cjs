@@ -2921,7 +2921,7 @@ async function hotReloadMainModulesOnce() {
   }
   if (changed.includes("fastfetch-manager.cjs") && typeof fastfetchManager !== "undefined") {   // Fastfetch 热换：dispose → purge → 重建 → 定向刷新 temp 组（保留已有样本）
     if (fastfetchManager && typeof fastfetchManager.dispose === "function") {
-      /* 等旧实例收尾再重建（async 起 v553）：dispose() 已立即中止在途探测的子进程，栅栏等它退出（有上限）——
+      /* 等旧实例收尾再重建（async 起 v559）：dispose() 已立即中止在途探测的子进程，栅栏等它退出（有上限）——
        * 新实例的首拍不会和正在退出的旧进程短暂并发（规格 §8）。上面的忙态门保证此刻没有安装/卸载/授权事务在途。 */
       try { await fastfetchManager.dispose(); } catch (e) { }
       // 等待期间应用开始退出：退出链已收走并置空旧实例，这里不再重建（否则退出清理之后又留下一个带定时器的新实例）

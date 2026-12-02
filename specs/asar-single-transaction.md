@@ -14,7 +14,7 @@
 - stage 的身份戳取在 `chown`/`chmod` 之后；此后身份戳对不上即按既有 `PendingTmpError` 语义失败，不替换归档。
 - stage 经同目录 rename 成为待替换包后，身份戳（体积、mtime、dev、ino）不变时沿用摘要，只换戳；对不上则回退整包回读。外部构建的桥 stage 没有写入期摘要，照旧整包回读，行为不变。
 - 完整安装与卸载在同一把目标锁内刚生成并完整校验过待替换包时，把 sidecar 登记进本进程的校验缓存；紧随其后的替换只核对身份戳与 sidecar，不再整包重读来源与待替换包。监控是另一个进程，照常完整验包。
-- 复用磁盘上已有待替换包（`_reusable_pending_install`）或走「已安装」早退时不登记缓存：前者不是本进程生成的包，替换前照旧完整验包。
+- 复用磁盘上已有待替换包（`_reusable_pending_install`）或走「已安装」早退时不登记缓存：前者不是本进程生成的包，替换前照旧完整验包。例外仅限**确认不执行替换**：Windows 上客户端运行中且复用待替换包时，若以 `CreateFileW(DELETE)` + 全共享方式探测 `app.asar` 返回 `ERROR_SHARING_VIOLATION (32)`，即物理证明 `os.replace` 必然失败，跳过注定碰壁的替换前双整包回读并照常保活收尾监控；客户端退出后或任何进入 `os.replace` 的路径仍 100% 完整验包（详见 [Hooks 启动与稳态延迟优化](hooks-startup-perf.md)）。
 
 ## 渲染桥并入
 
