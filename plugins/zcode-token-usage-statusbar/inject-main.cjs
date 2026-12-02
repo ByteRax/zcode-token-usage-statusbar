@@ -2853,7 +2853,7 @@ function hotReloadMainModulesOnce() {
     LOG("hot reload deferred: updater busy");   // 旧更新链还持有旧实例闭包，等 busy=false 再换
     return Promise.resolve(false);
   }
-  if (fastfetchManager && typeof fastfetchManager.isBusy === "function" && fastfetchManager.isBusy()) {
+  if (typeof fastfetchManager !== "undefined" && fastfetchManager && typeof fastfetchManager.isBusy === "function" && fastfetchManager.isBusy()) {
     LOG("hot reload deferred: fastfetch busy");   // Fastfetch 安装/卸载/授权事务进行中：整批顺延，防止双管理器并发写盘或破坏解析回调
     return Promise.resolve(false);
   }
@@ -2881,7 +2881,7 @@ function hotReloadMainModulesOnce() {
     ok["sysmon-client.cjs"] = !!createSysmonClientInstance();
     if (ok["sysmon-client.cjs"] && sysmonWantAny()) sysmonSyncSubscribed();
   }
-  if (changed.includes("fastfetch-manager.cjs")) {   // Fastfetch 热换：dispose → purge → 重建 → 定向刷新 temp 组（保留已有样本）
+  if (changed.includes("fastfetch-manager.cjs") && typeof fastfetchManager !== "undefined") {   // Fastfetch 热换：dispose → purge → 重建 → 定向刷新 temp 组（保留已有样本）
     if (fastfetchManager && typeof fastfetchManager.dispose === "function") {
       try { fastfetchManager.dispose(); } catch (e) { }
     }
@@ -5601,7 +5601,7 @@ async function pollPluginRequests() {
           const restartBlocked = () => {
             const status = pluginUpdater ? pluginUpdater.status() : null;
             if (status && (status.busy || status.installActive)) return true;
-            return !!(fastfetchManager && typeof fastfetchManager.isBusy === "function" && fastfetchManager.isBusy());
+            return !!(typeof fastfetchManager !== "undefined" && fastfetchManager && typeof fastfetchManager.isBusy === "function" && fastfetchManager.isBusy());
           };
           if (restartBlocked()) {
             deliverPluginRequest(wc, req.requestId, { ok: false, error: "update in progress" });
@@ -5818,7 +5818,7 @@ if (typeof module === "object" && module && module.exports) {
     disposeQuotaSubsystem,   // v258：退出清理测试入口（watcher 关闭断言）
     quotaWatcherCount: () => quotaWatchers.length,
     hotModuleState: () => ({ mtimes: { ...hotModuleMtimes }, busy: hotMainBusy, hashes: { ...loadedHashes } }),
-    fastfetchState: () => ({ manager: fastfetchManager, sysmon: sysmonClient }),
+    fastfetchState: () => ({ manager: typeof fastfetchManager !== "undefined" ? fastfetchManager : null, sysmon: sysmonClient }),
     createSysmonClientInstance, initFastfetchManager, disposePluginOnQuit,
     /* F-01（specs/perf-lag-reduction.md 规则 26–28）主进程侧测试入口 */
     pollPluginRequests, pushOnce, requestStatsWake, pushLastGoodFull, hotTickBody, onDbEvent, fireDbEvent,
@@ -5841,10 +5841,12 @@ function disposePluginOnQuit() {
   mobileDiscovery++;
   mobileTarget = null;
   if (mobileRelay) { try { mobileRelay.dispose(); } catch (e) { } mobileRelay = null; }
-  if (fastfetchManager && typeof fastfetchManager.dispose === "function") { try { fastfetchManager.dispose(); } catch (e) { } }
-  fastfetchManager = null;
-  if (sysmonClient && typeof sysmonClient.dispose === "function") { try { sysmonClient.dispose(); } catch (e) { } }
-  sysmonClient = null;
+  if (typeof fastfetchManager !== "undefined" && fastfetchManager && typeof fastfetchManager.dispose === "function") {   // 先停组件管理器（含在途事务），再停采样器
+    try { fastfetchManager.dispose(); } catch (e) { }
+    fastfetchManager = null;
+  }
+  if (typeof sysmonClient !== "undefined" && sysmonClient && typeof sysmonClient.dispose === "function") { try { sysmonClient.dispose(); } catch (e) { } }
+  if (typeof sysmonClient !== "undefined") sysmonClient = null;
   clearTimeout(retryTimer);
   clearTimeout(debounceTimer);
   debounceTimer = 0;
