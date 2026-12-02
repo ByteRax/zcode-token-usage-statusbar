@@ -1050,6 +1050,140 @@ class TestTurnLineV376(unittest.TestCase):
             except OSError: pass
 
 
+class TestTurnLineLanguage(unittest.TestCase):
+    """issue #607（specs/turn-text-cost-and-format.md 语言节）：回答末尾统计行跟随 ⚙ 语言。
+    lang="en" 时界面文案取英文；缺省与其余取值逐字保持中文；数字格式仍只由 cn / force_kmb 决定。"""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(PLUGIN))
+        import token_rate
+        cls.tr = token_rate
+
+    @staticmethod
+    def _result(**turn):
+        # lastAt = 2026-12-02 14:15:24 本地时间（与报告者截图同一时刻）
+        last_at = int(time.mktime((2026, 12, 2, 14, 15, 24, 0, 0, -1))) * 1000
+        t = {"tokPerSec": 256.9, "ttftMs": 3900, "totalOutput": 129200, "totalReasoning": 0,
+             "genMs": 464800, "requests": 2, "peak": 300, "lastAt": last_at, "models": ["GLM-5.3-FlashX"]}
+        t.update(turn)
+        return {"turn": t, "session": {"totalOutput": 1640000, "sessionAvg": 251.3}}
+
+    def test_en_line_renders_every_label_in_english(self):
+        with mock.patch.object(self.tr, "_money", side_effect=lambda usd: "¥87.61"):
+            line = self.tr.format_turn_line(self._result(totalReasoning=21000, cost_usd=12.34), cn=False, lang="en")
+        self.assertEqual(
+            line,
+            "⚡ GLM-5.3-FlashX 256.9 token/s(this turn) · TTFT 3.9s"
+            " · Output 129,200(incl. 21,000 thinking) token / Gen 7m 44.8s"
+            " · 2 segs / Peak 300 token/s · Session avg 251.3 token/s · Session total 1.6M token"
+            " · Est. cost ¥87.61 · ⏱ Dec 2, 2026 14:15:24")
+        self.assertNotRegex(line, r"[\u4e00-\u9fff]")   # 英文模式整行不再露出汉字
+
+    def test_en_reporter_screenshot_shape_keeps_number_format(self):
+        # 报告者截图：单段、生成耗时缺失、累计很小——数字格式仍由 cn 决定（缺省万/亿），语言只换文案
+        r = self._result(tokPerSec=3.1, ttftMs=3100, totalOutput=10, genMs=0, requests=1, peak=None,
+                         models=["deepseek-v4.1-flash"])
+        r["session"] = {"totalOutput": 10}
+        self.assertEqual(
+            self.tr.format_turn_line(r, lang="en"),
+            "⚡ deepseek-v4.1-flash 3.1 token/s(this turn) · TTFT 3.1s · Output 10 token / Gen -"
+            " · Session total 10 token · ⏱ Dec 2, 2026 14:15:24")
+        self.assertEqual(
+            self.tr.format_turn_line(r),
+            "⚡ deepseek-v4.1-flash 3.1 token/s(本轮) · 首字 3.1s · 输出 10 token / 生成 -"
+            " · 累计 10 token · ⏱ 2026 年 12 月 2 日 14 点 15 分 24 秒")
+
+    def test_en_duration_tiers(self):
+        f = self.tr._gen_duration
+        self.assertEqual([f(ms, "en") for ms in (3200, 59940, 59950, 464800, 119950, 3724800, 59995000, 0)],
+                         ["3.2s", "59.9s", "1m 0.0s", "7m 44.8s", "2m 0.0s", "1h 2m 4.8s", "16h 39m 55.0s", "0.0s"])
+        self.assertEqual(f(None, "en"), "-")
+
+    def test_default_and_unknown_lang_stay_chinese(self):
+        zh = self.tr.format_turn_line(self._result())
+        self.assertEqual(
+            zh,
+            "⚡ GLM-5.3-FlashX 256.9 token/s(本轮) · 首字 3.9s · 输出 12.92万 token / 生成 7分44.8秒"
+            " · 2 段 / 峰 300 token/s · 会话均 251.3 token/s · 累计 164万 token"
+            " · ⏱ 2026 年 12 月 2 日 14 点 15 分 24 秒")
+        for lang in (None, "zh", "", "en-US", "fr", "EN"):
+            self.assertEqual(self.tr.format_turn_line(self._result(), lang=lang), zh, repr(lang))
+        self.assertEqual(self.tr._gen_duration(464800), "7分44.8秒")
+        self.assertEqual(self.tr._gen_duration(464800, None), "7分44.8秒")
+        self.assertEqual(self.tr.format_turn_line({"turn": None}), "暂无本轮请求记录")
+        self.assertEqual(self.tr.format_turn_line({"turn": None}, lang="en"), "No request recorded for this turn")
+
+    def test_en_sample_time_is_locale_independent(self):
+        # 月缩写写死、日不补零、时分秒补零、24 小时制；不读进程 locale
+        for stamp, tail in [((2026, 1, 5, 9, 7, 3), "⏱ Jan 5, 2026 09:07:03"),
+                            ((2026, 12, 31, 23, 59, 59), "⏱ Dec 31, 2026 23:59:59")]:
+            last_at = int(time.mktime(stamp + (0, 0, -1))) * 1000
+            line = self.tr.format_turn_line(self._result(lastAt=last_at), lang="en")
+            self.assertTrue(line.endswith(tail), line)
+
+    def _cli_runner(self):
+        """真实子进程跑 --turn --current 的夹具库：返回 run(extra_args) → stdout。"""
+        from pathlib import Path
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db = str(Path(tmp.name) / "db.sqlite")
+        state = str(Path(tmp.name) / "state.json")
+        con = sqlite3.connect(db)
+        con.executescript(SCHEMA)
+        now = int(time.time() * 1000)
+        con.executemany("insert into model_usage values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
+            ("r1", SID, "turn_x", "main_turn", "test-model", "completed",
+             now - 10000, now - 9000, now - 1000, 1000, 2000, 4000, 0, 0, "account:fixture"),
+        ])
+        con.commit(); con.close()
+        Path(state).write_text(json.dumps({"sessionId": SID, "ts": now, "promptTs": now - 20000}),
+                               encoding="utf-8")
+        env = dict(os.environ, ZCODE_USAGE_DB=db, ZUSAGE_RATE_STATE_FILE=state,
+                   PYTHONDONTWRITEBYTECODE="1")
+        base = [sys.executable, "-B", str(RATE), "--turn", "--current", "--session", SID]
+
+        def run(extra):
+            proc = subprocess.run(base + extra, capture_output=True, encoding="utf-8", env=env, timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stderr)   # 子进程报错吐空输出时不得误过
+            return proc.stdout
+
+        return run
+
+    def test_cli_lang_flag(self):
+        """main() 的 argv→lang 映射：真实子进程跑 --turn --current，同一库/状态下只有 --lang 有无与取值之别。"""
+        run = self._cli_runner()
+        zh = run([])
+        self.assertIn("token/s(本轮)", zh, zh)
+        self.assertIn("首字", zh)
+        self.assertNotIn("(this turn)", zh)
+        en = run(["--lang", "en"])
+        self.assertIn("token/s(this turn)", en, en)
+        self.assertIn("TTFT", en, en)
+        self.assertNotRegex(en, r"[\u4e00-\u9fff]")
+        self.assertEqual(run(["--lang", "fr"]), zh)             # 未知值按缺省中文：整行逐字相同
+        self.assertIn("token/s(this turn)", run(["--lang=en"]))   # 等值写法同样生效
+
+    def test_cli_json_output_ignores_lang_flag(self):
+        """--json 是机器契约：加不加 --lang en，输出逐字段一致、不含 lang 键（语言分支只作用文本行）。"""
+        run = self._cli_runner()
+        plain = json.loads(run(["--json"]))
+        self.assertNotIn("lang", plain)
+        self.assertEqual(json.loads(run(["--json", "--lang", "en"])), plain)
+
+    def test_en_multi_segment_without_peak_keeps_the_dash_form(self):
+        # 多段但无可评分峰值：英文同中文一样保留「N 段 / 峰 -」的占位形态，不是整段省略
+        self.assertIn(" · 2 segs / Peak - · ", self.tr.format_turn_line(self._result(peak=None), lang="en"))
+        self.assertIn(" · 2 段 / 峰 - · ", self.tr.format_turn_line(self._result(peak=None)))
+
+    def test_en_sample_time_covers_every_month(self):
+        names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        for month, name in enumerate(names, 1):
+            last_at = int(time.mktime((2026, month, 15, 12, 0, 0, 0, 0, -1))) * 1000
+            line = self.tr.format_turn_line(self._result(lastAt=last_at), lang="en")
+            self.assertTrue(line.endswith(f"⏱ {name} 15, 2026 12:00:00"), line)
+
+
 class _RateCliMixin:
     """按子会话跑插件副本 token_rate.py（ZCODE_USAGE_DB 隔离库、独立状态文件）。"""
 

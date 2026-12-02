@@ -78,13 +78,15 @@
     }
     return "";
   }
-  /* 完成态摘要：与 Python 统计行同款标记「token/s(本轮)」——可被 isRateLine 识别并复用悬停解释 */
+  /* 完成态摘要：与 Python 统计行同款标记「token/s(本轮)」——可被 isRateLine 识别并复用悬停解释。
+     issue #607：文案与标记跟随 ⚙ 语言（TURN_STATS.format 第四参；英文标记「(this turn)」，isRateLine 双语认） */
+  function zuTurnMark() { return state.lang === "en" ? "(this turn)" : "(本轮)"; }
   function zuFinalText(stats) {
-    var text = TURN_STATS.format(stats, cnUnits(), !!state.forceKmb);
-    return text.indexOf("token/s") >= 0 ? text.replace("token/s", "token/s(本轮)") : text + "(本轮)";
+    var text = TURN_STATS.format(stats, cnUnits(), !!state.forceKmb, state.lang);
+    return text.indexOf("token/s") >= 0 ? text.replace("token/s", "token/s" + zuTurnMark()) : text + zuTurnMark();
   }
   function zuUnavailableText() {
-    return "⚡ " + L("本轮统计不可用", "turn stats unavailable") + "(本轮)";
+    return "⚡ " + L("本轮统计不可用", "turn stats unavailable") + zuTurnMark();
   }
   function zuIsUnavailableText(t) {   // 不比对整串：行可能是另一语言下插的
     t = String(t || "");
@@ -1046,8 +1048,10 @@
         pending = { key: w.key, tid: w.tid, owner: w.owner, unit: richTextUnitEpoch, epoch: MY_GEN + ":" + (++richTextRequestEpoch), legacy: !pending && richTextUnitEpoch === 0 };
         richTextRequestTids[sid] = pending;
       }
-      /* cn：万/亿开关当前值；为 0 时主进程给 token_rate.py 加 --no-cn-units */
-      var req = { action: "turn-text", sid: sid, cn: cnUnits() ? 1 : 0, forceKmb: !!state.forceKmb, cost: state.cost === 0 ? 0 : 1, unitEpoch: pending.epoch };
+      /* cn：万/亿开关当前值；为 0 时主进程给 token_rate.py 加 --no-cn-units。
+         lang（issue #607）：⚙ 语言当前值；主进程只在 "en" 时给 token_rate.py 加 --lang en（缺省中文）。
+         两者都只存在渲染端（localStorage），所以随请求转达 */
+      var req = { action: "turn-text", sid: sid, cn: cnUnits() ? 1 : 0, forceKmb: !!state.forceKmb, cost: state.cost === 0 ? 0 : 1, lang: state.lang, unitEpoch: pending.epoch };
       if (subOwner) req.turnRef = w.tid;   // v458：页面轮号随请求下发，主桥据此走 token_rate --turn-ref（只认这一轮、轮已结束才出数）
       if (window.__zusagePluginRequests) window.__zusagePluginRequests.push(req);
       else window.__zusagePluginRequests = [req];

@@ -219,3 +219,21 @@ test('R10: disabled startup and virtual-list recycling do not retain hover liste
   assert.equal(h.tip().style.display, 'none'); assert.equal(h.line.count('mouseenter'), 0);
   assert.equal(h.line.style.cursor, 'text');
 });
+
+/* issue #607（specs/turn-text-cost-and-format.md 规则 11）：英文模式的统计行标记是「token/s(this turn)」，
+   isRateLine 必须与中文标记「token/s(本轮)」、v85 前的旧标记「tok/s(…)」同等识别，悬停说明卡才弹得出来。 */
+test('issue #607: the English turn marker is recognized as a rate line; legacy markers still are; look-alikes are not', () => {
+  const h = harness('en');
+  const shows = text => { h.line.textContent = text; h.scan(); h.line.dispatch('mouseenter');
+    const shown = h.tip().style.display === 'block'; h.line.dispatch('mouseleave'); return shown; };
+  for (const text of ['⚡ 153.8 token/s(this turn) · TTFT 3.0s', '⚡ 200 tok/s(this turn)', '⚡ 200 tok/s(本轮)', '⚡ 200 token/s(本轮)']) {
+    assert.equal(shows(text), true, text);
+  }
+  for (const text of ['this turn is different', '⚡ 200 token/s', '⚡ 200 token/s(this turn', '⚡ 200 token/s(this turnx)',
+    '200 token/s(this turn)', '153.8 tok/s(本轮)']) {   // 后两条：标记齐全但没有 ⚡，不认
+    assert.equal(shows(text), false, text);
+  }
+  h.line.textContent = '⚡ 153.8 token/s(this turn) · TTFT 3.0s'; h.scan(); h.line.dispatch('mouseenter');
+  assert.match(h.tip().innerHTML, /Rate line · what each figure means/);   // 英文说明卡
+  assert.match(h.tip().innerHTML, /Session total/);                       // 与统计行标签同词
+});

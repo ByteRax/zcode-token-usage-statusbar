@@ -138,9 +138,73 @@ test('v458 主桥：子会话查空（轮没结束 / 库未追上）仍按 empty
 
 test('v458 主桥：处理器把渲染端的 turnRef 透传给 queryTurnText（非字符串按缺省处理）', () => {
   const src = readInjectSource();
-  assert.ok(src.includes('function queryTurnText(sid, wc, plainUnits, forceKmb, unitEpoch, noCost, turnRef) {'), '签名带 turnRef');
+  assert.ok(src.includes('function queryTurnText(sid, wc, plainUnits, forceKmb, unitEpoch, noCost, turnRef, lang) {'), '签名带 turnRef（issue #607 起第八参 lang）');
   const i = src.indexOf('req.action === "turn-text" && typeof req.sid === "string"');
   assert.ok(i > 0, 'turn-text 处理分支缺失');
   const call = src.slice(i, src.indexOf('} else if', i));
-  assert.ok(call.includes('req.cost === 0,\n            typeof req.turnRef === "string" ? req.turnRef : "")'), 'turnRef 透传');
+  assert.ok(call.includes('req.cost === 0,\n            typeof req.turnRef === "string" ? req.turnRef : "", req.lang)'), 'turnRef 与 lang 透传');
+});
+
+/* issue #607（specs/turn-text-cost-and-format.md 规则 8）：渲染端 ⚙ 语言经请求 lang 转达给 token_rate.py——
+   只有 lang === "en" 才加 --lang en；缺省（旧渲染端不带字段）、"zh" 与任何非法值都不加，Python 侧缺省中文。 */
+test('issue #607 主桥：lang === "en" → 参数带 --lang en；缺省 / "zh" / 非法值一律不带', () => {
+  for (const [lang, expected] of [['en', true], ['zh', false], [undefined, false], [null, false], ['', false],
+    ['en-US', false], ['EN', false], [42, false], [true, false], ['--json', false], [{ lang: 'en' }, false]]) {
+    const h = harness();
+    h.fn('sess_main_abc12', h.wc, false, false, '7:1', false, '', lang);
+    const args = argsOf(h);
+    assert.deepEqual(args.slice(0, 5), ['/pkg/token_rate.py', '--turn', '--current', '--session', 'sess_main_abc12'], 'lang=' + String(lang));
+    assert.equal(args.includes('--lang'), expected, 'lang=' + String(lang));
+  }
+  // 带上语言时 --lang en 是最后两个参数；子代理 --turn-ref 路径同样带
+  const main = harness();
+  main.fn('sess_main_abc12', main.wc, true, true, '7:1', true, '', 'en');
+  assert.deepEqual(argsOf(main), ['/pkg/token_rate.py', '--turn', '--current', '--session', 'sess_main_abc12',
+    '--no-cn-units', '--force-kmb', '--no-cost', '--lang', 'en']);
+  const sub = harness();
+  sub.fn('sess_subagent_abc12', sub.wc, false, false, '7:1', false, 'msg_mwt9w9x9_9', 'en');
+  assert.deepEqual(argsOf(sub), ['/pkg/token_rate.py', '--turn', '--turn-ref', 'msg_mwt9w9x9_9', '--session', 'sess_subagent_abc12',
+    '--lang', 'en']);
+});
+
+/* 行为桩（不靠源码字面量）：渲染端请求真的经 pollPluginRequests 分发到 queryTurnText 时，第八参就是 req.lang；
+   子代理窗格请求的 turnRef 与 lang 两个分量同时透传。切片与桩的写法同 tests/inject-autocompact.test.cjs。 */
+test('issue #607 主桥（行为桩）：pollPluginRequests 把 turn-text 请求的 lang / turnRef / cn / cost 按位传给 queryTurnText', async () => {
+  const path = require('path');
+  const HOST_URL = require('url').pathToFileURL(path.join(path.sep, 'client', 'resources', 'app', 'out', 'main', 'index.js')).href;
+  const dispatch = (request) => {
+    const wc = { isDestroyed: () => false, getURL: () => HOST_URL, executeJavaScript: async () => [request] };
+    const calls = [];
+    vm.runInNewContext(getInjectSlice('pollPluginRequests') + '\npollPluginRequests();', {
+      path, fileURLToPath: require('url').fileURLToPath,
+      process: { platform: process.platform, resourcesPath: path.join(path.sep, 'client', 'resources') },
+      webContents: { getAllWebContents: () => [wc] },
+      isMainWindowState: () => true, isLocalHostPage: () => true,
+      pluginRequestBusy: false,
+      pluginUpdater: null, quotaClient: null, enginePatcher: null, modelPuller: null, gitTick: async () => { },
+      setAnswerRateLine: () => { }, setRestartNotice: () => { }, setQuotaEnabled: () => { }, setResetBadgeEnabled: () => { },
+      handleQuotaProviders: () => { }, handleQuotaSourceRequest: () => { }, handleModelPullRequest: () => { },
+      queryTurnText: (...args) => { calls.push(args); }, quotaEnabled: () => true, enhanceEnabled: () => true,
+      deliverPluginRequest: () => { },
+      LOG: () => { }, setTimeout, clearTimeout, Promise,
+    });
+    return { calls, wc };
+  };
+  /* pollPluginRequests 是 async：等分发落账再断言。不硬等固定时长（慢环境会虚假红）——轮询到回执为止，上限 2s（同上文 empty 回执用例）*/
+  const settled = async (calls, n) => {
+    for (const deadline = Date.now() + 2000; calls.length < n && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+  };
+  const en = dispatch({ action: 'turn-text', sid: 'sess_main_abc12', cn: 0, forceKmb: true, cost: 1, lang: 'en', unitEpoch: '9:3' });
+  await settled(en.calls, 1);
+  assert.deepEqual(en.calls.map(a => Array.from(a, (v, i) => i === 1 ? v === en.wc : v)), [
+    ['sess_main_abc12', true, true, true, '9:3', false, '', 'en']]);
+  const sub = dispatch({ action: 'turn-text', sid: 'sess_subagent_abc12', cn: 1, forceKmb: false, cost: 0, lang: 'en', unitEpoch: '9:4', turnRef: 'msg_mwt9w9x9_9' });
+  await settled(sub.calls, 1);
+  assert.deepEqual(sub.calls.map(a => Array.from(a, (v, i) => i === 1 ? v === sub.wc : v)), [
+    ['sess_subagent_abc12', true, false, false, '9:4', true, 'msg_mwt9w9x9_9', 'en']]);
+  // 旧渲染端不带 lang：第八参是 undefined（queryTurnText 侧按缺省中文处理）
+  const legacy = dispatch({ action: 'turn-text', sid: 'sess_main_abc12', cn: 1, unitEpoch: '9:5' });
+  await settled(legacy.calls, 1);
+  assert.equal(legacy.calls.length, 1);
+  assert.equal(legacy.calls[0][7], undefined);
 });
