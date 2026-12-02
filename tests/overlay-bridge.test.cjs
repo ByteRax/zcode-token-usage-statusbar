@@ -321,21 +321,21 @@ test('⑫ completed turn shows the bridge placeholder and enqueues one DB rich-t
 });
 
 test('force K/M/B formats the placeholder and sends an independent boolean request field', () => {
-  for (const [stored, outputTokens, expected, cn, forceKmb] of [
-    [{}, 58250, '5.83万', 1, false],
-    [{ 'zusage3.forceKmb': '1' }, 999, '999', 1, true],
-    [{ 'zusage3.forceKmb': '1' }, 58250, '58.3K', 1, true],
-    [{ 'zusage3.forceKmb': '1' }, 1250000, '1.25M', 1, true],
-    [{ 'zusage3.forceKmb': '1' }, 1250000000, '1.25B', 1, true],
-    [{ 'zusage3.cnNum': '0' }, 58250, '58,250', 0, false],
-    [{ 'zusage3.lang': 'en' }, 58250, '58,250', 0, false],
-    [{ 'zusage3.cnNum': '0', 'zusage3.forceKmb': '1' }, 58250, '58.3K', 0, true],
-    [{ 'zusage3.lang': 'en', 'zusage3.forceKmb': '1' }, 58250, '58.3K', 0, true],
+  for (const [stored, outputTokens, expected, cn, forceKmb, label] of [
+    [{}, 58250, '5.83万', 1, false, '输出'],
+    [{ 'zusage3.forceKmb': '1' }, 999, '999', 1, true, '输出'],
+    [{ 'zusage3.forceKmb': '1' }, 58250, '58.3K', 1, true, '输出'],
+    [{ 'zusage3.forceKmb': '1' }, 1250000, '1.25M', 1, true, '输出'],
+    [{ 'zusage3.forceKmb': '1' }, 1250000000, '1.25B', 1, true, '输出'],
+    [{ 'zusage3.cnNum': '0' }, 58250, '58,250', 0, false, '输出'],
+    [{ 'zusage3.lang': 'en' }, 58250, '58,250', 0, false, 'Output'],
+    [{ 'zusage3.cnNum': '0', 'zusage3.forceKmb': '1' }, 58250, '58.3K', 0, true, '输出'],
+    [{ 'zusage3.lang': 'en', 'zusage3.forceKmb': '1' }, 58250, '58.3K', 0, true, 'Output'],
   ]) {
     const h = harness(true, stored);
     const store = driveLocalStreaming(h);
     const { line } = completeTurn(h, store, 'pt1', outputTokens);
-    assert.ok(line().textContent.includes(`输出 ${expected} token`), line().textContent);
+    assert.ok(line().textContent.includes(`${label} ${expected} token`), line().textContent);   // issue #607：英文模式占位行标签取英文，数字仍由 cn / forceKmb 决定
     const reqs = turnRequests(h);
     assert.equal(reqs.length, 1);
     assert.equal(reqs[0].cn, cn);
@@ -367,6 +367,47 @@ for (const initial of [false, true]) {
     assert.equal(line().textContent, 'fresh');
   });
 }
+
+/* issue #607（specs/turn-text-cost-and-format.md 语言节）：⚙ 语言 = 英文时，逐问统计行的占位形态、
+   「(this turn)」标记与 turn-text 请求的语言分量都跟随 state.lang；中文缺省逐字不变。 */
+const RICH_EN = '⚡ GLM-5.3-FlashX 256.9 token/s(this turn) · TTFT 3.9s · Output 129,200 token / Gen 7m 44.8s · 2 segs / Peak 300 token/s · Session total 129k token · ⏱ Oct 23, 2026 11:20:28';
+
+test('issue #607: English mode renders the placeholder, the turn marker and the request language; zh default is unchanged', () => {
+  const en = harness(true, { 'zusage3.lang': 'en' });
+  const { line } = completeTurn(en, driveLocalStreaming(en));
+  assert.equal(line().textContent, '⚡ 250.0 token/s(this turn) · Output 1,000 token · 5.0s');
+  const req = turnRequests(en)[0];
+  assert.equal(req.lang, 'en');   // 随请求转达给主桥（inject-main.cjs → token_rate.py --lang en）
+  assert.equal(req.cn, 0);        // 英文模式 cnUnits() 恒假：数字走千分位
+  en.window.__zusageDeliverTurnText('sid_a', RICH_EN, req.unitEpoch);
+  assert.equal(line().textContent, RICH_EN);
+  // 中文缺省：请求带 lang "zh"（主桥只在 "en" 时加 --lang），占位行逐字不变
+  const zh = harness();
+  completeTurn(zh, driveLocalStreaming(zh));
+  assert.equal(turnRequests(zh)[0].lang, 'zh');
+  assert.equal(zh.deterministic()[0].querySelector('p').textContent, '⚡ 250.0 token/s(本轮) · 输出 1,000 token · 耗时 5.0s');
+});
+
+test('issue #607: English unavailable line carries the English marker; a model line with the English marker suppresses a duplicate', () => {
+  const en = harness(true, { 'zusage3.lang': 'en' });
+  const store = driveStreaming(en);
+  store.set(snap(3, [header('completedSuccess', { outputTokens: 0, modelDurationMs: 1000, activeMs: 939000 })]));
+  const section = en.pane().appendChild(new Element('section'));
+  section.dataset.turnId = 'pt1';
+  en.runTimers(500);
+  assert.equal(en.deterministic().length, 1);
+  assert.equal(en.deterministic()[0].querySelector('p').textContent, '⚡ turn stats unavailable(this turn)');
+  // 模型自己贴进历史的英文统计行在位：同样被识别，不叠双行（isRateLine 双语认标记）
+  const h = harness();
+  const s2 = driveStreaming(h);
+  s2.set(snap(3, [header('completedSuccess', { outputTokens: 1000, modelDurationMs: 4000, activeMs: 5000 }), text('abcdef')]));
+  const section2 = h.pane().appendChild(new Element('section'));
+  section2.dataset.turnId = 'pt1';
+  const p = section2.appendChild(new Element('blockquote')).appendChild(new Element('p'));
+  p.textContent = '⚡ 153.8 token/s(this turn) · TTFT 3.0s · Output 2,000 tok';
+  h.runTimers(500);
+  assert.equal(h.deterministic().length, 0);
+});
 
 test('tagged response from a previous overlay generation is rejected after reinjection', () => {
   const h = harness();

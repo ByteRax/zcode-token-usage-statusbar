@@ -3585,7 +3585,8 @@
       if (t2.name === "zu-lang") {
         if (t2.value !== state.lang) {
           /* v177：cnUnits() 依赖 state.lang，zh↔en 翻转 turn-text 的 cn 分量——与 cnNum/
-           * forceKmb 同款在途竞态守卫，拒掉旧单位格式的在途回复 */
+           * forceKmb 同款在途竞态守卫，拒掉旧单位格式的在途回复。v542（issue #607）起请求还带
+           * lang 分量：同一守卫一并拒掉旧语言的在途回执；已缓存的富文本行按既有契约不重算 */
           richTextUnitEpoch++;
           richTextAttempts = {};
         }

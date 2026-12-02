@@ -425,16 +425,25 @@
   }
   function trimFixed(x) { return x.toFixed(2).replace(/\.?0+$/, ''); }
 
-  function format(stats, cn, forceKmb) {
+  // lang='en' 时界面文案取英文（issue #607：统计行跟随 ⚙ 语言，specs/turn-text-cost-and-format.md 语言节）；
+  // 缺省与其余取值保持中文。token 数格式不受 lang 影响，仍只由 cn / forceKmb 决定。
+  function format(stats, cn, forceKmb, lang) {
     if (!stats) return '';
+    const en = lang === 'en';
     if (!stats.complete) {
-      const speed = stats.characterRate === null ? '' : ` · ${stats.characterRate.toFixed(1)} 字符/s`;
-      return `⚡ 生成中 · 已观察 ${(stats.observedMs / 1000).toFixed(1)}s${speed}`;
+      const speed = stats.characterRate === null ? '' : ` · ${stats.characterRate.toFixed(1)} ${en ? 'chars/s' : '字符/s'}`;
+      return `⚡ ${en ? 'Generating' : '生成中'} · ${en ? 'observed' : '已观察'} ${(stats.observedMs / 1000).toFixed(1)}s${speed}`;
     }
-    const speed = stats.tokenRate == null || !Number.isFinite(stats.tokenRate) ? '生成时长缺失，暂不显示速率' : `${stats.tokenRate.toFixed(1)} token/s`;
-    const output = stats.outputTokens === null ? '输出未知' : `输出 ${formatTokens(stats.outputTokens, cn, forceKmb)} token`;
-    const duration = stats.durationMs === null ? '' : ` · 耗时 ${(stats.durationMs / 1000).toFixed(1)}s`;
-    const status = stats.state === 'failed' ? ' · 失败' : stats.state === 'completedInterrupted' ? ' · 已中断' : '';
+    const speed = stats.tokenRate == null || !Number.isFinite(stats.tokenRate)
+      ? (en ? 'Generation time missing, rate hidden' : '生成时长缺失，暂不显示速率')
+      : `${stats.tokenRate.toFixed(1)} token/s`;
+    const output = stats.outputTokens === null
+      ? (en ? 'Output unknown' : '输出未知')
+      : `${en ? 'Output' : '输出'} ${formatTokens(stats.outputTokens, cn, forceKmb)} token`;
+    // 英文省略「耗时」词干，同浮层词典 L(" · 耗时 ", " · ")
+    const duration = stats.durationMs === null ? '' : ` · ${en ? '' : '耗时 '}${(stats.durationMs / 1000).toFixed(1)}s`;
+    const status = stats.state === 'failed' ? ` · ${en ? 'failed' : '失败'}`
+      : stats.state === 'completedInterrupted' ? ` · ${en ? 'interrupted' : '已中断'}` : '';
     return `⚡ ${speed} · ${output}${duration}${status}`;
   }
 
