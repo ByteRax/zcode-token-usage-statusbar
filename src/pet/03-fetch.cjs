@@ -136,10 +136,10 @@ function petRawUrlProblem(raw) {
   if (raw.indexOf("\\") >= 0) return "backslash";
   if (/[\x00-\x20\x7f]/.test(raw)) return "control char";
   if (/%(?:2e|2f|5c|00|25)/i.test(raw)) return "encoded separator";
-  const rest = raw.replace(/^https?:\/\//i, "");
+  const rest = raw.replace(/^(?:https?:)?\/\/+/i, "");
   if (/(?:^|\/)\.{1,2}(?:\/|$|\?)/.test(rest)) return "dot segment";
   if (raw.indexOf("#") >= 0) return "fragment";
-  if (rest !== raw && rest.split(/[/?#]/, 1)[0].indexOf(":") >= 0) return "explicit port";   // 只对绝对形态查显式端口
+  if (rest !== raw && rest.split(/[/?#]/, 1)[0].indexOf(":") >= 0) return "explicit port";   // 绝对与协议相对（//）形态都查显式端口（J-R2F-02）
   return null;
 }
 

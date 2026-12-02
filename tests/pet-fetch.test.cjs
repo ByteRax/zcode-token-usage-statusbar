@@ -315,3 +315,28 @@ test("assertAllowedUrl checks the raw string before URL() normalizes it (dot seg
     assert.strictEqual(codeOf(() => assertAllowedUrl(u, ROUTE, false)), "unsafe_url", "root mode: " + u);
   }
 });
+
+test("protocol-relative redirect //host:443/path is rejected by raw precheck while clean relative and query locations still follow (J-R2F-02)", async () => {
+  const target = "https://raw.githubusercontent.com/legeling/awesome-codex-pet/main/pets/b/pet.json";
+  const rejected = {
+    "proto-rel-443": "//raw.githubusercontent.com:443/legeling/awesome-codex-pet/main/pets/b/pet.json",
+    "triple-slash-443": "///raw.githubusercontent.com:443/legeling/awesome-codex-pet/main/pets/b/pet.json",
+    "https-triple-slash-443": "https:///raw.githubusercontent.com:443/legeling/awesome-codex-pet/main/pets/b/pet.json",
+    "proto-rel-evil-host": "//evil.example.com/legeling/awesome-codex-pet/main/pets/b/pet.json",
+  };
+  for (const name of Object.keys(rejected)) {
+    const transport = stubTransport({ [URL_OK]: { statusCode: 302, headers: { location: rejected[name] } }, [target]: { body: Buffer.from("x") } });
+    assert.strictEqual(await codeOfAsync(() => fetchBounded(URL_OK, { route: ROUTE, limitBytes: 1024, transport })), "redirect_rejected", name);
+  }
+  const okRel = await fetchBounded(URL_OK, {
+    route: ROUTE, limitBytes: 1024,
+    transport: stubTransport({ [URL_OK]: { statusCode: 302, headers: { location: "/legeling/awesome-codex-pet/main/pets/b/pet.json" } }, [target]: { body: Buffer.from("rel") } }),
+  });
+  assert.strictEqual(Buffer.from(okRel.bytes).toString(), "rel");
+  const targetQ = target + "?v=1.2";
+  const okQuery = await fetchBounded(URL_OK, {
+    route: ROUTE, limitBytes: 1024,
+    transport: stubTransport({ [URL_OK]: { statusCode: 302, headers: { location: targetQ } }, [targetQ]: { body: Buffer.from("q") } }),
+  });
+  assert.strictEqual(Buffer.from(okQuery.bytes).toString(), "q");
+});

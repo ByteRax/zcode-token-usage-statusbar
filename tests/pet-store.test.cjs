@@ -142,6 +142,18 @@ test('store: 带着替换预期（expectedRev）安装时目标包已被删除 -
   assert.equal(store.view().packages.length, 1);
 });
 
+test('store: 全新包带 replaceApproved:true 与 expectedRev:0 正常安装；仅 expectedRev > 0 目标被删或包已存在时才报 conflict（J-R2F-01）', async (t) => {
+  const root = makeTmp(t);
+  const store = pet.createPetStore({ root });
+  const fresh = await store.install(pkgInput('local-new-zero', { tag: 'a', replaceApproved: true, expectedRev: 0 }));
+  assert.equal(fresh.ok, true);
+  assert.equal(fresh.replaced, false);
+  assert.equal(fresh.package.key, 'local-new-zero');
+  // 目标已存在（rev=1）时仍带 expectedRev:0（resolve 后被别的窗口装上）→ 仍须 conflict 防 ABA
+  assert.equal(await codeOf(store.install(pkgInput('local-new-zero', { tag: 'b', replaceApproved: true, expectedRev: 0 }))), 'conflict');
+  assert.deepEqual(store.readAsset('local-new-zero').bytes, atlasBuf('a'));
+});
+
 test('store: remove 的 not_found / conflict / 成功；enabledCustomIds 联动剔除', async (t) => {
   const root = makeTmp(t);
   const store = pet.createPetStore({ root });
