@@ -1142,8 +1142,13 @@ class TestTurnLineLanguage(unittest.TestCase):
         env = dict(os.environ, ZCODE_USAGE_DB=db, ZUSAGE_RATE_STATE_FILE=state,
                    PYTHONDONTWRITEBYTECODE="1")
         base = [sys.executable, "-B", str(RATE), "--turn", "--current", "--session", SID]
-        return lambda extra: subprocess.run(base + extra, capture_output=True, encoding="utf-8",
-                                             env=env, timeout=30).stdout
+
+        def run(extra):
+            proc = subprocess.run(base + extra, capture_output=True, encoding="utf-8", env=env, timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stderr)   # 子进程报错吐空输出时不得误过
+            return proc.stdout
+
+        return run
 
     def test_cli_lang_flag(self):
         """main() 的 argv→lang 映射：真实子进程跑 --turn --current，同一库/状态下只有 --lang 有无与取值之别。"""
@@ -1156,7 +1161,7 @@ class TestTurnLineLanguage(unittest.TestCase):
         self.assertIn("token/s(this turn)", en, en)
         self.assertIn("TTFT", en, en)
         self.assertNotRegex(en, r"[\u4e00-\u9fff]")
-        self.assertNotIn("(this turn)", run(["--lang", "fr"]))   # 未知值按缺省中文
+        self.assertEqual(run(["--lang", "fr"]), zh)             # 未知值按缺省中文：整行逐字相同
         self.assertIn("token/s(this turn)", run(["--lang=en"]))   # 等值写法同样生效
 
     def test_cli_json_output_ignores_lang_flag(self):
