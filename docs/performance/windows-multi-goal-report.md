@@ -94,6 +94,14 @@
 
 本项回滚范围为 `src/overlay/05-task-background-running.js` 的批次内 Set 身份集合和 v541 台账，并恢复三个代际锁测试；重建 `overlay.js`、同步插件副本与 UI Lab 后运行对应检查。此前 PR #605 的 v537 回滚说明只对应子代理展示合并，不涵盖本项。
 
+## PR #628 后续状态（2026-12-03）
+
+PR #628 创建后，PR #630 已先合入 `main`，基线从 `603111e8fbd185441255151d62fde9f88f2453db` 前进到 `57297792ecf885a5c06aa6b6c9490818727c42d5`。为保留现有 PR 历史且不强推，已将最新 `main` 作为 merge commit 合入 PR 分支；本修复的 `zusage.py`、WorkBuddy / ZCode 副本、规则、回归测试和本报告附录仍在合并树中。
+
+合并树上 `check_all.py --quick` 的语法、构建与副本一致性 16 项通过；`test_zusage_sublist_batch.py` 为 10 项通过；WorkBuddy 副本一致性通过；`overlay-project-icons-store.test.cjs` 单文件为 5 项通过。合并 main 前完成的全仓 Python 为 2070 项运行、69 项跳过、0 失败；合并后尚未重跑全仓 Python。Windows Node 全量隔离轮次为 4731 项、4660 通过、42 失败、29 跳过：41 项受当前环境 Windows ACL 限制，另 1 项项目图标 store 在全量高负载轮次不稳定但单文件复跑通过。隔离 Chrome 全文件 88 项复跑通过。上述记录不覆盖本报告前文注明的宿主实测禁令。
+
+更新后 PR #628 仍为 OPEN / Draft，目标 `main`，GitHub 最近回读 `mergeable: true` / `clean`，没有 Checks 或 Reviews。该小型速率映射分桶修复保留为候选；完整 Windows 多 Goal 专项仍缺真实宿主验收，不以本 PR 的合并准备状态替代专项门槛。
+
 ## 后续审计：子代理逐模型速率明细投影（2026-12-03）
 
 在 `fork/main` 提交 `603111e8fbd185441255151d62fde9f88f2453db` 上继续审查 Python 快照路径。费用明细的 `_scope_models_cost` 逐任务 SQL N+1 已由 WP5.2 批量查询修复；本次确认的是另一条独立路径：`_session_snapshot()` 已在一趟 SQL 行扫描中构造平面 `(session_id, lower_model) → [rated_output, gen_ms]` 映射，但原 `_sub_item()` 每次建模费用明细时都会过滤整张映射，只保留当前 SID。若有 `S` 个任务和 `K` 个有效任务/模型分组，该 Python 映射投影工作为 `O(S×K)`，此外费用明细速率附加随明细模型行数 `M` 增长；本问题不产生额外 SQL，也不改变费用查询数量。
