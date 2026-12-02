@@ -24,6 +24,7 @@ function makeHarness(opts) {
   const state = { requests: [], handler: opts.handler || null, staleFlag: false, waits: 0 };
   const sandbox = {
     window: { __zusagePluginRequests: [], __zusagePluginState: opts.pluginState || null },
+    document: opts.document,
     JSON, Object, Array, Number, String, Boolean, Date, Math, Set, Map, RegExp, Error, Promise,
     pluginRequest: (action, extra, done) => {
       const id = 'req-' + (state.requests.length + 1);
@@ -370,4 +371,140 @@ test('client: loadAsset 并发请求失败或 dispose 时全部 waiter 均收到
   assert.deepEqual(c1.map((x) => ({ ...x })), [{ ok: false, error: 'cancelled' }]);
   assert.deepEqual(c2.map((x) => ({ ...x })), [{ ok: false, error: 'cancelled' }]);
   assert.equal(activeTimers.size, 0, 'dispose 后零定时器残留');
+});
+
+// ---------- 第二轮对抗审查与真机预验修复回归（J-R2-RENDER-06、真机问题 4） ----------
+test('client: sha256 校验期间的重复 chunk-end 与野块一律丢弃，不把合并 waiter 判 bad-reply（J-R2-RENDER-06）', async () => {
+  const atlas = 'DIGEST-RACE-ATLAS';
+  const sha = crypto.createHash('sha256').update(atlas, 'binary').digest('hex');
+  let resolveDigest = null;
+  const state = makeHarness({
+    handler: (req) => {
+      if (req.action !== 'pet-lib-get-asset') return;
+      req.done({ ok: true, protocol: 1, key: 'local-pika', kind: 'atlas', mime: 'image/webp', sha256: sha, bytes: atlas.length, chunkBytes: 16, chunks: 2 });
+    },
+  });
+  const timers = new Set();
+  state.sandbox.setTimeout = (fn, ms) => { const t = setTimeout(fn, Math.min(ms, 30)); timers.add(t); return t; };
+  state.sandbox.clearTimeout = (t) => { timers.delete(t); clearTimeout(t); };
+  state.sandbox.crypto = { subtle: { digest: () => new Promise((res) => { resolveDigest = res; }) } };
+  const st = state.client.get();
+  st.supported = true; st.probed = true;
+  const r1 = [], r2 = [];
+  state.client.loadAsset('local-pika', sha, (res) => r1.push(res));
+  state.client.loadAsset('local-pika', sha, (res) => r2.push(res));
+  await sleep(5);
+  state.client.onPush({ protocol: 1, kind: 'chunk', key: 'local-pika', sha256: sha, seq: 0, total: 2, b64: b64(atlas.slice(0, 16)) });
+  state.client.onPush({ protocol: 1, kind: 'chunk', key: 'local-pika', sha256: sha, seq: 1, total: 2, b64: b64(atlas.slice(16)) });
+  state.client.onPush({ protocol: 1, kind: 'chunk-end', key: 'local-pika', sha256: sha, bytes: atlas.length });
+  assert.equal(timers.size, 0, '进入异步校验前看门已清');
+  // 校验在途：重复 chunk-end 与野块在入口被丢弃
+  state.client.onPush({ protocol: 1, kind: 'chunk-end', key: 'local-pika', sha256: sha, bytes: atlas.length });
+  state.client.onPush({ protocol: 1, kind: 'chunk', key: 'local-pika', sha256: sha, seq: 0, total: 2, b64: b64('xx') });
+  assert.equal(r1.length, 0, '重复 chunk-end 不把 waiter 判 bad-reply');
+  assert.equal(r2.length, 0);
+  resolveDigest(Uint8Array.from(Buffer.from(sha, 'hex')).buffer);
+  await sleep(10);
+  assert.equal(r1.length, 1);
+  assert.equal(r2.length, 1);
+  assert.equal(r1[0].ok, true);
+  assert.equal(await r1[0].blob.text(), atlas);
+  assert.equal(timers.size, 0, '完成后零残留定时器');
+});
+
+test('client: 迟到的 sha256 校验结果按 pendingAssets 身份核对丢弃——未 dispose 但槽已换代或已移除时不写缓存（J-R2-RENDER-06）', async () => {
+  const atlas = 'LATE-DIGEST';
+  const sha = crypto.createHash('sha256').update(atlas, 'binary').digest('hex');
+  let resolveDigest = null;
+  const state = makeHarness({
+    handler: (req) => req.done({ ok: true, protocol: 1, key: 'local-pika', kind: 'atlas', mime: 'image/webp', sha256: sha, bytes: atlas.length, chunkBytes: 16, chunks: 1 }),
+  });
+  state.sandbox.crypto = { subtle: { digest: () => new Promise((res) => { resolveDigest = res; }) } };
+  const st = state.client.get();
+  st.supported = true; st.probed = true;
+  const r1 = [];
+  state.client.loadAsset('local-pika', sha, (res) => r1.push(res));
+  await sleep(5);
+  state.client.onPush({ protocol: 1, kind: 'chunk', key: 'local-pika', sha256: sha, seq: 0, total: 1, b64: b64(atlas) });
+  state.client.onPush({ protocol: 1, kind: 'chunk-end', key: 'local-pika', sha256: sha, bytes: atlas.length });
+  assert.equal(r1.length, 0);
+  // 模拟未 dispose 但 pendingAssets[ck] 已被清出（例如超时/取消竞争后）
+  delete st.pendingAssets['local-pika:' + sha];
+  resolveDigest(Uint8Array.from(Buffer.from(sha, 'hex')).buffer);
+  await sleep(10);
+  assert.equal(r1.length, 0, '槽位身份已失效时迟到校验不再回调');
+  assert.equal(Object.keys(st.assetCache).length, 0, '槽位身份已失效时不写缓存');
+});
+
+test('client: 窗口隐藏时看门挂起不判失败并挂 visibilitychange，恢复可见重新计时并收 suspend 通知（真机问题 4）', async () => {
+  const docListeners = [];
+  const doc = {
+    hidden: true,
+    visibilityState: 'hidden',
+    addEventListener(t, f) { docListeners.push([t, f]); },
+    removeEventListener(t, f) { const i = docListeners.findIndex((r) => r[0] === t && r[1] === f); if (i >= 0) docListeners.splice(i, 1); },
+  };
+  const state = makeHarness({ document: doc, handler: null });
+  const st = state.client.get();
+  st.supported = true; st.probed = true;
+  const suspends = [];
+  const unsub = state.client.subscribe((m) => { if (m.kind === 'suspend') suspends.push(m.on); });
+  const outP = new Promise((res) => state.client.cancel('t-hidden', res));
+  await sleep(40);   // 原超时点早已过去：隐藏期间不判失败
+  assert.equal(docListeners.filter((r) => r[0] === 'visibilitychange').length, 1, '挂起期挂一次性 visibilitychange');
+  assert.deepEqual(suspends, [true], '挂起发 suspend on');
+  assert.equal(state.client.get().waits.length, 1, '请求仍在途');
+  doc.hidden = false;
+  doc.visibilityState = 'visible';
+  docListeners.find((r) => r[0] === 'visibilitychange')[1]();   // 恢复可见：重新计时（夹具钳 30ms）
+  const r = await outP;
+  assert.equal(r.ok, false);
+  assert.equal(r.error, 'timeout');
+  assert.equal(docListeners.length, 0, '结算后监听摘除');
+  assert.deepEqual(suspends, [true, false], '恢复发 suspend off');
+
+  // 场景 B：发起时可见，中途窗口被遮挡（visibilityState 变为 hidden），超时点不判失败；恢复可见后主进程回执成功
+  doc.hidden = false;
+  doc.visibilityState = 'visible';
+  suspends.length = 0;
+  let cfgRes = null;
+  state.client.setConfig({ enabledCustomIds: ['local-pika'] }, (res) => { cfgRes = res; });
+  const req = state.requests[state.requests.length - 1];
+  doc.visibilityState = 'hidden';   // 仅 visibilityState !== 'visible' 也视为隐藏
+  await sleep(45);   // 超时点已过但窗口隐藏 → 转为挂起，绝不误报失败
+  assert.equal(cfgRes, null, '中途隐藏到超时点不误报失败');
+  assert.deepEqual(suspends, [true], '中途隐藏到点进入挂起通知');
+  assert.equal(docListeners.length, 1);
+  doc.visibilityState = 'visible';
+  docListeners.find((r) => r[0] === 'visibilitychange')[1]();   // 恢复可见重新计时
+  assert.deepEqual(suspends, [true, false], '恢复可见通知结束挂起');
+  req.done({ ok: true, protocol: 1, revision: 9 });
+  assert.equal(cfgRes && cfgRes.ok, true, '恢复后主进程回执正常成功');
+  assert.equal(docListeners.length, 0, '成功结算后监听归零');
+  unsub();
+});
+
+test('client: 挂起期 dispose 摘监听零残留且静默不回调；无 document 的夹具照常超时', async () => {
+  const docListeners = [];
+  const doc = {
+    hidden: true,
+    addEventListener(t, f) { docListeners.push([t, f]); },
+    removeEventListener(t, f) { const i = docListeners.findIndex((r) => r[0] === t && r[1] === f); if (i >= 0) docListeners.splice(i, 1); },
+  };
+  const state = makeHarness({ document: doc, handler: null });
+  const st = state.client.get();
+  st.supported = true; st.probed = true;
+  let cb = 0;
+  state.client.cancel('t2', () => { cb++; });
+  assert.equal(docListeners.length, 1);
+  state.client.dispose();
+  assert.equal(docListeners.length, 0, 'dispose 摘除挂起监听');
+  await sleep(5);
+  assert.equal(cb, 0, 'dispose 静默结算不回调');
+  // 回归锚：无 document 的既有夹具不受挂起逻辑影响
+  const state2 = makeHarness({ handler: null });
+  const st2 = state2.client.get();
+  st2.supported = true; st2.probed = true;
+  const dead = await new Promise((res) => state2.client.cancel('nope', res));
+  assert.equal(dead.error, 'timeout');
 });

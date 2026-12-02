@@ -50,7 +50,7 @@
 - 六键 `mascotRoster`、`mascotMode`、`mascotEnabled`、`mascotHabitat` 的键名与形状不变，旧预设不含新宠物。
 - master = `rosterAny || customAny`，经单一纯函数 `zuMascotMasterOf()` 重算；任何一处都不许只凭六键重算 master。
 - 「全员休息」= 清原生阵容 + 清第三方宠物的启用选择 + master 关（沿用既有预设语义；第三方选择的清除经主进程配置 CAS 写入，失败在「我的宠物」卡提示并按实际状态回填）。应用其它旧预设只改原生阵容，不动第三方宠物的启用状态（第三方宠物继续在场）；启用第三方宠物 = master 开且不改六键；关闭最后一只可见宠物 = master 关。
-- 可见 actor（含 mini 变体）超过 8 时拒绝启用并提示，不静默让其它宠物休息。原生阵容卡与第三方启用开关走同一纯函数 `zuMascotCapCheck(delta)`（`delta` 缺省 0，原生按 g/c/k/d/w 各 1 个、m 计 3 个 mini 变体，加已启用的第三方宠物数与 `delta`；启用新第三方宠前传 `1`）。
+- 可见 actor（含 mini 变体）超过 8 时拒绝启用并提示，不静默让其它宠物休息。原生阵容卡与第三方启用开关走同一纯函数 `zuMascotCapCheck(delta)`（`delta` 缺省 0，原生按 g/c/k/d/w 各 1 个、m 计 3 个 mini 变体，加已启用的第三方宠物数与 `delta`；启用新第三方宠前传 `1`）。第三方启用 `setConfig` 在途期间，尚未落盘的在途待增键一并计入 `zuMascotCapCheck` 且同键防重入，避免异步回执前再点原生或其它第三方宠物超 8。
 
 ## 6. IPC 契约（信任门内）
 
@@ -73,7 +73,7 @@
 - 主进程 → 渲染端推送 `window.__zusagePetLib({protocol:1, kind, …})`：`view`（库快照，广播可信主窗口）、`config`（广播）、`progress`（只发发起窗口，≥200ms 节流，总量未知时 `total:null`）、`chunk`/`chunk-end`（只发请求窗口，每块原始 256 KiB，逐块等待送达）。
   - 广播的扇出在装配处由 `electron.webContents` 派生，每个目标各自过 `petPush` 的可信主窗口门（远端页收不到）；装配方既没给 webContents 也没给 broadcast 时只推发起窗口，`status().broadcast` 如实为 `false`。petdex 两文件都没有字节数记录，下载进度全程 `total:null`（不拿首文件的 `Content-Length` 当总量）。
 - 能力旗标：`pushPluginState` 带 `petLibrary:true`（仅模块已加载时）。旗标为 `false` → 零请求直接判不支持；没有旗标（旧冷主进程）→ 首次探测收到 `unknown action` / `kind:"unavailable"` 即判不支持，此后入口不渲染、不再发任何 `pet-*` 请求（不支持态下每文档只有这一次探测）。
-  - 探测**不带看门定时器**：客户端是文档级单例，浮层实例的 `__zusageDispose` 清不到它的定时器，带看门的开机探测会让「销毁后零残留」的生命周期契约破防（v550 实测 22 个生命周期用例转红）。代价是探测没有超时——主进程不回执时不下结论（`supported` 保持 `null`），被动探测每文档只发一次；回执丢失由设置卡打开时的一次强制重探与主进程推送（推送即能力证据）兜底。带 30s 看门的只有用户动作与图集加载。
+  - 探测**不带看门定时器**：客户端是文档级单例，浮层实例的 `__zusageDispose` 清不到它的定时器，带看门的开机探测会让「销毁后零残留」的生命周期契约破防（v550 实测 22 个生命周期用例转红）。代价是探测没有超时——主进程不回执时不下结论（`supported` 保持 `null`），被动探测每文档只发一次；回执丢失由设置卡打开时的一次强制重探与主进程推送（推送即能力证据）兜底。带 30s 看门的只有用户动作与图集加载；当窗口隐藏（`document.hidden === true` 或 `document.visibilityState !== "visible"`，主进程按规则 28 暂停请求泵）时，看门挂起不判超时失败，按需监听一次 `visibilitychange` 并向 UI 发送中性挂起通知（「等待窗口回到前台…」），恢复可见后重新计 30s，结算或 `dispose()` 立即清理监听与定时器。
 
 ### 6.1 错误码
 
@@ -125,7 +125,7 @@
 
 - adapter 只返回绘制结果与几何，不拥有移动、碰撞、拖拽、叠塔与生命周期（这些仍在共享 actor）。
 - 不自开 rAF/定时器：帧推进挂在既有 100ms 拍，帧或位置变化才重绘；解码缓存按 `petKey:sha256` 共享并引用计数，窗口关闭/销毁释放；换代后在途解码结果丢弃。
-- 素材回执：`zuPetClient.loadAsset(key, sha256, done)` 在发请求前即按 `key:sha256` 登记在途会话与 waiters 队列，合并同键并发请求，重组完成或失败后统一广播全部 waiter 且只清一次定时器；`done` 收结果对象 `{ok:true, blob, cached}` / `{ok:false, error}`。适配器解码完成时回调一次 `onReady(adapter)`（命中解码缓存时同步），失败时回调一次 `onError(code, adapter)`（带一次性与 dispose 守卫，同步/异步与共享槽多 waiter 均只通知存活方；`bad_atlas` 立即关闭异常位图）；缩略图在 `onReady`/`onError` 中用回调传入的适配器释放引用。解码落定时按实际图集高度钳制 `animator.version`（V1 位图不启用 V2 环视），`draw()` 兜底不越界。
+- 素材回执：`zuPetClient.loadAsset(key, sha256, done)` 在发请求前即按 `key:sha256` 登记在途会话与 waiters 队列，合并同键并发请求，重组完成或失败后统一广播全部 waiter 且只清一次定时器（`chunk-end` 进入异步 sha256 复核前先关闭分块接收并清掉看门，复核回调核对 `pendingAssets[ck] === pending` 槽位身份，防重复 `chunk-end` 或并发超时污染缓存与 waiter）；`done` 收结果对象 `{ok:true, blob, cached}` / `{ok:false, error}`。适配器解码完成时回调一次 `onReady(adapter)`（命中解码缓存时同步），失败时回调一次 `onError(code, adapter)`（带一次性与 dispose 守卫，同步/异步与共享槽多 waiter 均只通知存活方；`bad_atlas` 立即关闭异常位图）；缩略图在 `onReady`/`onError` 中用回调传入的适配器释放引用。解码落定时按实际图集高度钳制 `animator.version`（V1 位图不启用 V2 环视），`draw()` 兜底不越界。
 - Animator 语义：悬停 300ms → 挥手（冷却 4s；点击或拖拽前清计时；仅 idle/running）；拖拽 12px 方向磁滞（右/左跑步、上挥手、下跳跃），停 250ms 定格；环视 16 向、半径 220（设置 100–500）、退出 +50、8px 死区；同一轮成功只庆祝一次（去重表有界）；拖拽中的成功待松手且同轮有效才播；隐藏/减少动态时不补播；系统「减少动态效果」下不播循环帧但展示当前基底姿态的静态首帧（`failed`/`waiting`/`running`/`idle` 对应行 col 0，与 `specs/pixel-mascot.md` 口径一致；`hidden` 仍冻结待机首帧 `{row:0,col:0}`）；帧截止按单调时间推进，不逐帧追赶。
 - 状态映射：`thinking/typing/building/compacting/subagent → running`、`waiting → waiting`、`failed/error/ratelimit → failed`、`success → review 一次`、`abort → idle`；**缺数据不等于失败**。
 
@@ -141,7 +141,7 @@
 
 ### 9.5 自由停放
 
-`placement:"free"` 对全部启用的宠物统一生效：每个可见主窗口每只一个 actor，窗口级舞台，不做叠塔物理，只在安全边界内（避开 48px 标题栏拖拽区、活动输入矩形、菜单与互动卡）。**只有第三方宠物（库键）的停放位置持久化**（`freePositions`，按窗口/布局归一化、不持久化窗口 ID）；原生宠物没有库键，会话内拖到哪停在哪，重启后回默认铺开。窗口缩放、DPI、分屏变化重新钳位；关闭后恢复输入卡舞台；预览与移动远控页不挂。
+`placement:"free"` 对全部启用的宠物统一生效：每个可见主窗口每只一个 actor，窗口级舞台，不做叠塔物理，只在安全边界内（避开 48px 标题栏拖拽区、活动输入矩形、菜单与互动卡）。**只有第三方宠物（库键）的停放位置持久化**（`freePositions`，按窗口/布局归一化、不持久化窗口 ID）；原生宠物没有库键，会话内拖到哪停在哪，重启后回默认铺开；设置卡「重置位置」清空 `freePositions` 后若全局 `zuMascotFreeReset` 存在即同步调用复位当前舞台。窗口缩放、DPI、分屏变化重新钳位；关闭后恢复输入卡舞台；预览与移动远控页不挂。
 
 ## 10. 宿主能力矩阵与错配
 
