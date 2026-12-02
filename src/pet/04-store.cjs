@@ -372,8 +372,9 @@ function createPetStore(opts) {
           throw err;
         }
         if (input.expectedRev != null && input.expectedRev !== ex.rev) throw petErr("conflict", "package rev changed");
-      } else if (input.expectedRev != null) {
-        /* 调用方带着「替换既有包 rev=N」的预期来，包却不在了（异步下载期间被别的窗口删除）：不得静默复活（J-R2-MAIN-03） */
+      } else if (input.expectedRev != null && input.expectedRev > 0) {
+        /* 调用方带着「替换既有包 rev=N（N>0）」的预期来，包却不在了（异步下载期间被别的窗口删除）：不得静默复活（J-R2-MAIN-03）；
+         * expectedRev === 0 表示 resolve 时包本就不存在，带 replaceApproved:true 的新包正常安装（J-R2F-01）。 */
         throw petErr("conflict", "package removed since resolve");
       }
 

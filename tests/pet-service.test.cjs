@@ -1115,3 +1115,184 @@ test("WebP atlas is really decoded by the requesting renderer; mismatch or failu
     } finally { svc2.cleanup(); }
   }
 });
+
+test("brand-new package install with replaceApproved:true succeeds instead of false conflict (J-R2F-01)", async () => {
+  const svc = makeService({ fetchMap: okAcpFetchMap() });
+  try {
+    const { reply } = await resolveAndInstall(svc, { id: 1 }, { replaceApproved: true });
+    assert.strictEqual(reply.ok, true, JSON.stringify(reply));
+    assert.strictEqual(reply.package.key, PET_KEY);
+    assert.strictEqual(svc.lib.view().packages.length, 1);
+  } finally { svc.cleanup(); }
+});
+
+test("petdex manifest declaring spritesheet.png while fetched atlas is WebP is rejected with manifest_atlas_mismatch (J-R2F-03)", async () => {
+  for (const [label, version, sheetPath, expectOk] of [
+    ["V1 spritesheet.png vs webp", 1, "spritesheet.png", false],
+    ["V2 spritesheet.png vs webp", 2, "spritesheet.png", false],
+    ["V1 sprite.webp vs webp", 1, "sprite.webp", true],
+  ]) {
+    const script = "curl -e https://petdex.dev/ https://assets.petdex.dev/curated/boba/petjson" + (version === 2 ? "-v2" : "") + ".json\n" +
+      "curl -e https://petdex.dev/ https://assets.petdex.dev/curated/boba/" + (version === 2 ? "sprite-v2.webp" : "sprite.webp") + "\n";
+    const man = Buffer.from(JSON.stringify({ id: "boba", displayName: "Boba", spritesheetPath: sheetPath, spriteVersionNumber: version }), "utf8");
+    const svc = makeService({
+      fetchBounded: async (url) => {
+        if (url.includes("/install/")) return { bytes: Buffer.from(script) };
+        if (url.endsWith(".json")) return { bytes: man };
+        return { bytes: riffWebp(1536, version === 2 ? 2288 : 1872) };
+      },
+    });
+    try {
+      const r1 = req("pet-lib-resolve", { text: "npx petdex install boba" });
+      await svc.lib.handle(r1, { id: 1 });
+      const plan = svc.bus.replyOf(r1.requestId).result;
+      assert.strictEqual(plan.ok, true, label + ": " + JSON.stringify(plan));
+      const i1 = req("pet-lib-install", { token: plan.plan.token });
+      await svc.lib.handle(i1, { id: 1 });
+      const res = svc.bus.replyOf(i1.requestId).result;
+      if (expectOk) {
+        assert.strictEqual(res.ok, true, label + ": " + JSON.stringify(res));
+        assert.strictEqual(res.package.atlas.name, sheetPath);
+      } else {
+        assert.strictEqual(res.ok, false, label + ": " + JSON.stringify(res));
+        assert.strictEqual(res.error, "manifest_atlas_mismatch", label);
+        assert.strictEqual(res.stage, "verify", label);
+        assert.strictEqual(svc.lib.view().packages.length, 0, label + ": nothing persisted");
+      }
+    } finally { svc.cleanup(); }
+  }
+});
+
+test("import-local enforces per-window and global concurrency caps and releases its slot on cancel or dialog error (J-R2F-04)", { timeout: 10000 }, async () => {
+  const pendingDialogs = [];
+  let failNextDialog = false;
+  const svc = makeService({
+    fetchMap: okAcpFetchMap(),
+    dialog: {
+      showOpenDialog: () => {
+        if (failNextDialog) { failNextDialog = false; return Promise.reject(new Error("dialog boom")); }
+        return new Promise((resolve) => { pendingDialogs.push(resolve); });
+      },
+    },
+    BrowserWindow: { fromWebContents: (wc) => ({ id: wc.id }) },
+  });
+  try {
+    // 同窗并发 3 次 import-local：只打开 1 个对话框，其余直接回 busy(sender)
+    const r1 = req("pet-lib-import-local");
+    const r2 = req("pet-lib-import-local");
+    const r3 = req("pet-lib-import-local");
+    const p1 = svc.lib.handle(r1, { id: 1 });
+    const p2 = svc.lib.handle(r2, { id: 1 });
+    const p3 = svc.lib.handle(r3, { id: 1 });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(pendingDialogs.length, 1, "only one dialog opens per window");
+    await p2;
+    await p3;
+    assert.strictEqual(svc.bus.replyOf(r2.requestId).result.error, "busy");
+    assert.strictEqual(svc.bus.replyOf(r2.requestId).result.detail, "sender");
+    assert.strictEqual(svc.bus.replyOf(r3.requestId).result.error, "busy");
+    // 窗口 1 只占 1 个槽位，窗口 2 仍可走在线 resolve（不误报 busy:global）
+    const w2r = req("pet-lib-resolve", { text: "npx --yes @legeling/codex-pet install " + PET_ID });
+    await svc.lib.handle(w2r, { id: 2 });
+    assert.strictEqual(svc.bus.replyOf(w2r.requestId).result.ok, true, "window 2 is not blocked by window 1");
+    // 窗口 2 再占满第 2 槽 → 窗口 3 被全局并发闸拒为 busy(global)
+    const r4 = req("pet-lib-import-local");
+    const p4 = svc.lib.handle(r4, { id: 2 });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(pendingDialogs.length, 2);
+    const r5 = req("pet-lib-import-local");
+    await svc.lib.handle(r5, { id: 3 });
+    assert.strictEqual(svc.bus.replyOf(r5.requestId).result.error, "busy");
+    assert.strictEqual(svc.bus.replyOf(r5.requestId).result.detail, "global");
+    // 窗口 1 取消对话框 → 槽位释放 → 窗口 3 对话框抛错也必须释放槽位
+    pendingDialogs.shift()({ canceled: true });
+    await p1;
+    assert.strictEqual(svc.bus.replyOf(r1.requestId).result.cancelled, true);
+    failNextDialog = true;
+    const r6 = req("pet-lib-import-local");
+    await svc.lib.handle(r6, { id: 3 });
+    assert.strictEqual(svc.bus.replyOf(r6.requestId).result.ok, false);
+    assert.strictEqual(svc.bus.replyOf(r6.requestId).result.error, "io_error");
+    // 出错后槽位已释放，窗口 3 再次 import-local 不得卡死在 busy
+    const r7 = req("pet-lib-import-local");
+    const p7 = svc.lib.handle(r7, { id: 3 });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(pendingDialogs.length, 2, "slot released after dialog error");
+    while (pendingDialogs.length) pendingDialogs.shift()({ canceled: true });
+    await Promise.all([p4, p7]);
+  } finally { svc.cleanup(); }
+});
+
+test("import-local bounded zip reader loops through POSIX short reads and rejects files growing past 16 MiB as bad_zip (J-R2F-05)", { timeout: 15000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pet-shortread-"));
+  const zipPath = path.join(dir, "ok.zip");
+  const zipBuf = makeZip([
+    { name: "pet.json", data: makePetJson("shortread") },
+    { name: "spritesheet.webp", data: ATLAS_BYTES },
+  ]);
+  fs.writeFileSync(zipPath, zipBuf);
+  const growPath = path.join(dir, "grow.zip");
+  fs.writeFileSync(growPath, Buffer.alloc(64));
+
+  const realOpen = fs.promises.open;
+  let shortReadCalls = 0;
+  let growClosed = false;
+  fs.promises.open = async function (p, flags) {
+    const fh = await realOpen.call(fs.promises, p, flags);
+    if (p === zipPath) {
+      return {
+        stat: () => fh.stat(),
+        read: (buf, off, len, pos) => {
+          shortReadCalls += 1;
+          return fh.read(buf, off, Math.min(len, 19), pos);   // 强制每次短读 19 字节
+        },
+        close: () => fh.close(),
+      };
+    }
+    if (p === growPath) {
+      const targetSize = 16 * 1024 * 1024 + 1;
+      return {
+        stat: async () => ({ isFile: () => true, size: 64 }),
+        read: async (buf, off, len, pos) => {
+          if (pos >= targetSize) return { bytesRead: 0, buffer: buf };
+          const n = Math.min(len, targetSize - pos);
+          buf.fill(0, off, off + n);
+          return { bytesRead: n, buffer: buf };
+        },
+        close: async () => { growClosed = true; return fh.close(); },
+      };
+    }
+    return fh;
+  };
+  try {
+    const svc1 = makeService({
+      dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [zipPath] }) },
+      BrowserWindow: { fromWebContents: (wc) => ({ id: wc.id }) },
+    });
+    try {
+      const r1 = req("pet-lib-import-local");
+      await svc1.lib.handle(r1, { id: 1 });
+      const res1 = svc1.bus.replyOf(r1.requestId).result;
+      assert.strictEqual(res1.ok, true, JSON.stringify(res1));
+      assert.strictEqual(res1.plan.id, "shortread");
+      assert.ok(shortReadCalls >= 10, "reader looped over short reads: calls=" + shortReadCalls);
+    } finally { svc1.cleanup(); }
+
+    const svc2 = makeService({
+      dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [growPath] }) },
+      BrowserWindow: { fromWebContents: (wc) => ({ id: wc.id }) },
+    });
+    try {
+      const r2 = req("pet-lib-import-local");
+      await svc2.lib.handle(r2, { id: 1 });
+      const res2 = svc2.bus.replyOf(r2.requestId).result;
+      assert.strictEqual(res2.ok, false, JSON.stringify(res2));
+      assert.strictEqual(res2.error, "bad_zip");
+      assert.strictEqual(res2.detail, "zip too large");
+      assert.strictEqual(growClosed, true, "file handle closed after overflow");
+    } finally { svc2.cleanup(); }
+  } finally {
+    fs.promises.open = realOpen;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

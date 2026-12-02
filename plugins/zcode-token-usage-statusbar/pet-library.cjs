@@ -1049,10 +1049,10 @@ function petRawUrlProblem(raw) {
   if (raw.indexOf("\\") >= 0) return "backslash";
   if (/[\x00-\x20\x7f]/.test(raw)) return "control char";
   if (/%(?:2e|2f|5c|00|25)/i.test(raw)) return "encoded separator";
-  const rest = raw.replace(/^https?:\/\//i, "");
+  const rest = raw.replace(/^(?:https?:)?\/\/+/i, "");
   if (/(?:^|\/)\.{1,2}(?:\/|$|\?)/.test(rest)) return "dot segment";
   if (raw.indexOf("#") >= 0) return "fragment";
-  if (rest !== raw && rest.split(/[/?#]/, 1)[0].indexOf(":") >= 0) return "explicit port";   // 只对绝对形态查显式端口
+  if (rest !== raw && rest.split(/[/?#]/, 1)[0].indexOf(":") >= 0) return "explicit port";   // 绝对与协议相对（//）形态都查显式端口（J-R2F-02）
   return null;
 }
 
@@ -1682,8 +1682,9 @@ function createPetStore(opts) {
           throw err;
         }
         if (input.expectedRev != null && input.expectedRev !== ex.rev) throw petErr("conflict", "package rev changed");
-      } else if (input.expectedRev != null) {
-        /* 调用方带着「替换既有包 rev=N」的预期来，包却不在了（异步下载期间被别的窗口删除）：不得静默复活（J-R2-MAIN-03） */
+      } else if (input.expectedRev != null && input.expectedRev > 0) {
+        /* 调用方带着「替换既有包 rev=N（N>0）」的预期来，包却不在了（异步下载期间被别的窗口删除）：不得静默复活（J-R2-MAIN-03）；
+         * expectedRev === 0 表示 resolve 时包本就不存在，带 replaceApproved:true 的新包正常安装（J-R2F-01）。 */
         throw petErr("conflict", "package removed since resolve");
       }
 
@@ -2580,6 +2581,9 @@ function createPetLibrary(deps) {
      *   v552 真机验收：此前按「声明名 == 下载名」判，petdex 两种形态 100% 被误杀。 */
     const sheetName = petLibBasename(assets.atlasName);
     const declaredSheet = petLibBasename(mout.spritesheetPath);
+    if (!declaredSheet.endsWith("." + head.format)) {
+      throw petErr("manifest_atlas_mismatch", declaredSheet + " vs " + head.format);
+    }
     if (entry.provider === "petdex") {
       const petdexFile = mout.spriteVersionNumber === 2 ? "sprite-v2.webp" : "sprite.webp";
       if (sheetName !== petdexFile) throw petErr("manifest_atlas_mismatch", petdexFile + " vs " + sheetName);
@@ -2701,12 +2705,19 @@ function createPetLibrary(deps) {
     }
     const owner = BrowserWindow.fromWebContents(wc);
     if (!owner) return deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
-    /* 与 resolve 同款在途登记（J-R2-MAIN-05）：选文件 / 渲染端解码期间本窗销毁、主帧导航或模块热换 →
-     * cancelByWc / disposeAll 中止，之后不再为已死的窗口签发令牌（令牌可钉住 ≤16MiB 缓冲直到 TTL） */
+    try { checkConcurrency(wcId); } catch (e) {
+      return deliverOk(wc, req.requestId, petLibEnvelope(e));
+    }
+    /* 与 resolve 同款在途登记与并发限流（J-R2-MAIN-05 / J-R2F-04）：选文件 / 渲染端解码期间占 1 槽位；
+     * 本窗销毁、主帧导航或模块热换 → cancelByWc / disposeAll 中止，之后不再为已死的窗口签发令牌（令牌可钉住 ≤16MiB 缓冲直到 TTL） */
     const rid = ++resolveSeq;
     const ctx = { wcId: wcId, controller: new AbortController() };
     resolves.set(rid, ctx);
     const aborted = function () { return ctx.controller.signal.aborted; };
+    const finish = function (res) {
+      resolves.delete(rid);
+      return deliverOk(wc, req.requestId, res);
+    };
     const run = Promise.resolve().then(function () {
       return dialog.showOpenDialog(owner, {
         title: "import pet",
@@ -2714,9 +2725,9 @@ function createPetLibrary(deps) {
         properties: ["openFile"],
       });
     }).then(function (picked) {
-      if (aborted()) return deliverOk(wc, req.requestId, petLibEnvelope(petErr("cancelled"), "fetch"));   // 选文件期间被取消：直接回执，不进内层校验链
+      if (aborted()) return finish(petLibEnvelope(petErr("cancelled"), "fetch"));   // 选文件期间被取消：直接回执，不进内层校验链
       const file = picked && !picked.canceled && Array.isArray(picked.filePaths) && picked.filePaths.length === 1 ? picked.filePaths[0] : null;
-      if (!file) return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, cancelled: true });
+      if (!file) return finish({ ok: true, protocol: PET_PROTOCOL, cancelled: true });
       return petReadZipBounded(file).then(function (buf) {
         if (aborted()) throw petErr("cancelled");
         const zip = petZipRead(buf);   // bad_zip / 超限
@@ -2732,41 +2743,61 @@ function createPetLibrary(deps) {
           buffers: { manifestText: zip.manifestText, atlasBuf: zip.atlas, atlasExt: zip.atlasExt, atlasName: zip.atlasName },
         };
         const token = issueToken(wcId, entry);
-        return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, plan: planFrame(entry, token) });
+        return finish({ ok: true, protocol: PET_PROTOCOL, plan: planFrame(entry, token) });
         });
       }).catch(function (e) {
-        return deliverOk(wc, req.requestId, petLibEnvelope(e, "verify"));
+        return finish(petLibEnvelope(e, "verify"));
       });
     }).catch(function (e) {
-      return deliverOk(wc, req.requestId, petLibEnvelope(petErr("io_error", "dialog"), "store"));
+      return finish(petLibEnvelope(petErr("io_error", "dialog"), "store"));
     });
     return run.then(function (r) { resolves.delete(rid); return r; }, function (e) { resolves.delete(rid); throw e; });
   }
 
-  /* 本地 ZIP 读取（J-R2-MAIN-06）：先 stat 给出可读的拒绝原因（目录 / FIFO / 设备 / 超限都不读进内存），
-   * 再 open 拿句柄后按句柄 fstat 并有界读——stat 与 read 之间文件被替换（符号链接换目标、普通文件换成超大文件）
-   * 也最多读入「声明大小 + 1」字节，读满即判过大。FIFO 以非阻塞方式打开，免得没有写端时 open 永久挂起。 */
-  function petReadZipBounded(file) {
+  /* 本地 ZIP 读取（J-R2-MAIN-06 / J-R2F-05）：先 stat 给出可读的拒绝原因（目录 / FIFO / 设备 / 超限都不读进内存），
+   * 再非阻塞 open 拿句柄后按句柄 fstat 并循环有界读至 EOF 或超 max（扛 FUSE/SMB 短读与 stat 后文件增长，
+   * 累计超过 max 立即拒为 bad_zip）。FIFO 以非阻塞方式打开，免得没有写端时 open 永久挂起。 */
+  async function petReadZipBounded(file) {
     const max = PET_ZIP_LIMITS.maxZipBytes;
-    return petFs.promises.stat(file).then(function (st) {
+    const chunkCap = 256 * 1024;
+    try {
+      const st = await petFs.promises.stat(file);
       if (!st.isFile()) throw petErr("bad_zip", "not a regular file");
       if (st.size > max) throw petErr("bad_zip", "zip too large");
       const flags = petFs.constants.O_RDONLY | (petFs.constants.O_NONBLOCK || 0);
-      return petFs.promises.open(file, flags).then(function (fh) {
-        return fh.stat().then(function (st2) {
-          if (!st2.isFile()) throw petErr("bad_zip", "not a regular file");
-          if (st2.size > max) throw petErr("bad_zip", "zip too large");
-          const buf = Buffer.allocUnsafe(Math.min(st2.size, max) + 1);
-          return fh.read(buf, 0, buf.length, 0).then(function (r) {
-            if (r.bytesRead > max) throw petErr("bad_zip", "zip too large");
-            return buf.subarray(0, r.bytesRead);
-          });
-        }).finally(function () { return fh.close(); });
-      });
-    }).catch(function (e) {
+      const fh = await petFs.promises.open(file, flags);
+      try {
+        const st2 = await fh.stat();
+        if (!st2.isFile()) throw petErr("bad_zip", "not a regular file");
+        if (st2.size > max) throw petErr("bad_zip", "zip too large");
+        let cur = Buffer.allocUnsafe(Math.max(0, Math.min(st2.size, max)) + 1);
+        let curOff = 0;
+        let total = 0;
+        let chunks = null;
+        while (true) {
+          if (curOff === cur.length) {
+            if (!chunks) chunks = [];
+            chunks.push(cur);
+            const want = Math.min(chunkCap, max + 1 - total);
+            cur = Buffer.allocUnsafe(want);
+            curOff = 0;
+          }
+          const r = await fh.read(cur, curOff, cur.length - curOff, total);
+          if (!r || !(r.bytesRead > 0)) break;
+          curOff += r.bytesRead;
+          total += r.bytesRead;
+          if (total > max) throw petErr("bad_zip", "zip too large");
+        }
+        if (!chunks) return cur.subarray(0, curOff);
+        if (curOff > 0) chunks.push(cur.subarray(0, curOff));
+        return Buffer.concat(chunks, total);
+      } finally {
+        await fh.close();
+      }
+    } catch (e) {
       if (e && typeof e.code === "string" && Object.prototype.hasOwnProperty.call(PET_ERR, e.code)) throw e;   // petErr 原样
       throw petErr("io_error", "read zip");
-    });
+    }
   }
 
   function checkConcurrency(wcId) {
