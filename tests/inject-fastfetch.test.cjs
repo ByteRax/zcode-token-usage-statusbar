@@ -726,3 +726,27 @@ test("disposePluginOnQuit disposes fastfetchManager before sysmonClient", () => 
   assert.ok(sysIdx >= 0, "退出必须调用 sysmonClient.dispose()");
   assert.ok(ffIdx < sysIdx, "必须先停 fastfetchManager 再停 sysmonClient");
 });
+
+test("resmon-fastfetch-test: a successful re-test invalidates the temp group (clearSample:false) so the 600s no-sensor backoff cannot hold the tooltip; failures and a missing sysmon do not", async () => {
+  const invalidated = [];
+  const sysmonClient = { invalidateGroup: (group, o) => invalidated.push({ group, o }) };
+  let next = { ok: true, status: { component: "ready" }, sample: { ok: true, cpu: 58.4, gpus: [], reason: null, sensorState: "partial" } };
+  const mgr = { isBusy: () => false, status: () => ({ component: "ready" }), test: async () => next };
+  const wc = makeWc(1);
+
+  const okRun = makeSliceSandbox({ fastfetchManager: mgr, sysmonClient });
+  await okRun.sb.handleResmonRequest({ action: "resmon-fastfetch-test", requestId: "1" }, wc);
+  assert.deepEqual(JSON.parse(JSON.stringify(invalidated)), [{ group: "temp", o: { clearSample: false } }], "re-test success must make sysmon re-sample at once, keeping the existing sample");
+
+  next = { ok: false, errorCode: "integrity-failed" };
+  await okRun.sb.handleResmonRequest({ action: "resmon-fastfetch-test", requestId: "2" }, wc);
+  assert.equal(invalidated.length, 1, "a failed re-test must not invalidate");
+  assert.deepEqual(okRun.deliveries.find((d) => d.requestId === "2").result, { ok: false, errorCode: "integrity-failed" });
+
+  // sysmonClient 缺席（旧 loader / 采样器未就绪）：照常回执，不报错
+  next = { ok: true, status: { component: "ready" }, sample: { ok: true, cpu: 1, gpus: [], reason: null, sensorState: "available" } };
+  const bare = makeSliceSandbox({ fastfetchManager: mgr });
+  await bare.sb.handleResmonRequest({ action: "resmon-fastfetch-test", requestId: "3" }, wc);
+  assert.equal(bare.deliveries.find((d) => d.requestId === "3").result.ok, true);
+  assert.equal(bare.logs.some((l) => /re-test invalidate temp failed/.test(l)), false);
+});

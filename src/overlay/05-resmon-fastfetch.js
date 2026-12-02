@@ -166,6 +166,13 @@
     if (kind === "import") return ["导入", "import", "Importing"];
     return ["安装", "install", "Installing"];
   }
+  /* 失败播报 / 失败提示用的种类词：[中文名, 英文名（首字母大写）]。
+   * 已安装态下的失败只可能来自 update / reinstall / import；其它取值按更新处理（第四轮复核 R4-7：播报要与正文用同一套词） */
+  function zuRcFfFailedKindWord(kind) {
+    if (kind === "import") return ["导入", "Import"];
+    if (kind === "reinstall") return ["重装", "Reinstall"];
+    return ["更新", "Update"];
+  }
   function zuRcFfPhaseBadge(phase, kind) {
     var w = zuRcFfKindWord(kind);
     var map = {
@@ -426,7 +433,10 @@
     if (s.component === "authorizing") return zuRcFfT("正在验证外部 Fastfetch…（最长约 20 秒）", "Verifying external Fastfetch… (up to ~20s)");
     if (s.component === "ready") {
       var last = s.lastOperation && typeof s.lastOperation === "object" ? s.lastOperation : null;
-      if (last && last.phase === "failed") return zuRcFfT("更新未完成：", "Update did not complete: ") + zuRcFfErrText(last.errorCode);
+      if (last && last.phase === "failed") {
+        var fw = zuRcFfFailedKindWord(last.kind);
+        return zuRcFfT(fw[0] + "未完成：", fw[1] + " did not complete: ") + zuRcFfErrText(last.errorCode);
+      }
       if (last && last.phase === "cancelled") return zuRcFfT("已取消，仍使用当前版本", "Cancelled; still using the current version");
       return zuRcFfT("Fastfetch 已安装 · ", "Fastfetch installed · ") + zuRcFfSensorText(s.sensor);
     }
@@ -657,11 +667,10 @@
       rBody += '<div class="zu-rc-ff-meta">' + zuRcFfEsc(zuRcFfT("管理员权限下仅采集 GPU 温度（不加载驱动模块）。", "Under administrator rights only GPU temperatures are sampled (driver modules are avoided).")) + "</div>";
     }
     if (updateFailed) {
-      var kZh = last.kind === "import" ? "导入" : last.kind === "reinstall" ? "重装" : "更新";
-      var kEn = last.kind === "import" ? "Import" : last.kind === "reinstall" ? "Reinstall" : "Update";
+      var fk = zuRcFfFailedKindWord(last.kind);
       rBody += '<div class="zu-rc-ff-notice zu-rc-ff-notice-warn">' +
-        zuRcFfEsc(zuRcFfT(kZh + "未完成，仍使用 " + verStr + "（" + zuRcFfErrText(last.errorCode) + "）",
-          kEn + " did not complete; still using " + verStr + " (" + zuRcFfErrText(last.errorCode) + ")")) + "</div>";
+        zuRcFfEsc(zuRcFfT(fk[0] + "未完成，仍使用 " + verStr + "（" + zuRcFfErrText(last.errorCode) + "）",
+          fk[1] + " did not complete; still using " + verStr + " (" + zuRcFfErrText(last.errorCode) + ")")) + "</div>";
     }
     var enableTempBtn = "";
     if (tempOff) {

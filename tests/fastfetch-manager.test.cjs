@@ -1,6 +1,6 @@
 "use strict";
 
-const { describe, it } = require("node:test");
+const { describe, it, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const fsp = fs.promises;
@@ -16,6 +16,13 @@ const managerMod = require("../fastfetch-manager.cjs");
 const { createFastfetchManager, MANIFEST, API_VERSION, ERROR_CODES, _internals } = managerMod;
 
 const FIXTURES_DIR = path.join(__dirname, "fixtures", "fastfetch");
+
+/* 被测模块的兜底超时定时器一律 unref()（不许拖住宿主事件循环）。Node 22 的测试运行器在某个用例只剩
+ * unref 定时器在等待时会判定事件循环已空，把该文件剩余用例全部记为 cancelled——CI 的 Node 22 矩阵因此在
+ * 下载器那组用例处整文件中止（本机 Node 26 不复现）。测试期间持有一个常驻句柄把循环撑住，文件结束后释放。 */
+let testLoopKeepAlive = null;
+before(() => { testLoopKeepAlive = setInterval(() => {}, 1000); });
+after(() => { clearInterval(testLoopKeepAlive); });
 
 function sha256Buf(buf) {
   return crypto.createHash("sha256").update(buf).digest("hex");
@@ -2298,7 +2305,7 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
   });
 });
 
-describe("R3 lifecycle locks (functional review NF-1/NF-2/NF-6 + state edges)", () => {
+describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges; fourth-round R4-1/R4-2/R4-M1/R4-M2)", () => {
   const MAC_FIXTURE = path.join(FIXTURES_DIR, "fastfetch-macos-universal.zip");
   const mockPython = async () => ({ cmd: process.execPath, args: [] });
   function defaultParse(stdout) {
@@ -2339,9 +2346,10 @@ describe("R3 lifecycle locks (functional review NF-1/NF-2/NF-6 + state edges)", 
     };
   }
   function gateFactory() {
-    const g = { opened: false, open: null, entered: null };
+    const g = { opened: false, open: null, entered: null, count: 0 };
     g.entered = new Promise((r) => { g.notify = r; });
     g.make = () => {
+      g.count += 1;
       g.opened = false;
       g.notify();
       return new Promise((r) => { g.open = () => { if (!g.opened) { g.opened = true; r(true); } }; });
@@ -2442,28 +2450,35 @@ describe("R3 lifecycle locks (functional review NF-1/NF-2/NF-6 + state edges)", 
     let disposedAt = 0;
     let spawnsAfterDispose = 0;
     const versionGate = gateFactory();
+    let gateEnabled = false;   // 只拦第二次导入的版本验证；第一次导入必须顺畅装完
     const mgr = createFastfetchManager(mgrOpts(tmp, {
       onRuntimeChanged: (reason) => reasons.push({ reason, afterDispose: !!disposedAt }),
       _deps: { isolatedSlot: true, spawnImpl: (cmd, args) => {
         if (disposedAt && !(args && args.includes("--hold"))) spawnsAfterDispose += 1;
-        return hookedSpawn({ gate: (isVersion) => (isVersion ? versionGate.make() : null) })(cmd, args);
+        return hookedSpawn({ gate: (isVersion) => (isVersion && gateEnabled ? versionGate.make() : null) })(cmd, args);
       } },
     }));
     try {
-      const imp = await mgr.importZip();
+      // 先装好一版：销毁后的断言必须对着「磁盘上确实有可用运行时」的状态做，否则 getRuntime()===null / probe().ok===false 恒真
+      await importToReady(mgr);
+      const reasonsBefore = reasons.length;
+      const gatesBefore = versionGate.count;
+      gateEnabled = true;
+      const imp = await mgr.importZip();   // 第二次导入停在版本验证
       assert.equal(imp.ok, true);
-      await versionGate.entered;
+      await until(() => versionGate.count === gatesBefore + 1);
       const disposing = mgr.dispose();
       disposedAt = Date.now();
       versionGate.open();
       await disposing;
       await mgr._waitForIdle();
       await tick();
-      assert.equal(reasons.filter((r) => r.afterDispose).length, 0, `no onRuntimeChanged after dispose(), got ${JSON.stringify(reasons)}`);
-      assert.equal(await mgr.getRuntime(), null, "disposed instance never resolves a runtime");
+      assert.equal(reasons.slice(reasonsBefore).filter((r) => r.afterDispose).length, 0, `no onRuntimeChanged after dispose(), got ${JSON.stringify(reasons)}`);
+      assert.equal(await mgr.getRuntime(), null, "disposed instance never resolves a runtime although one is installed");
       assert.equal((await mgr.probe()).ok, false);
       assert.equal(spawnsAfterDispose, 0);
       assert.equal(mgr.isBusy(), false);
+      assert.equal(mgr.status().component, "ready", "the cancel keeps the previously committed runtime reported as ready");
     } finally {
       versionGate.open();
       await fsp.rm(tmp, { recursive: true, force: true });
@@ -2475,23 +2490,24 @@ describe("R3 lifecycle locks (functional review NF-1/NF-2/NF-6 + state edges)", 
     let netAttempts = 0;
     const httpsImpl = { get: () => { netAttempts += 1; const req = new EventEmitter(); req.destroy = () => {}; process.nextTick(() => req.emit("error", new Error("blocked"))); return req; } };
     const confirmGate = gateFactory();
+    let confirmCalls = 0;
+    let pickCalls = 0;
     const mgr = createFastfetchManager(mgrOpts(tmp, {
-      confirm: () => confirmGate.make(),
-      pickFile: async () => { await confirmGate.make(); return MAC_FIXTURE; },
+      confirm: () => { confirmCalls += 1; return confirmGate.make(); },
+      pickFile: async () => { pickCalls += 1; await confirmGate.make(); return MAC_FIXTURE; },
       _deps: { isolatedSlot: true, spawnImpl: hookedSpawn(), httpsImpl },
     }));
     try {
       const inst = mgr.install("install");
-      await confirmGate.entered;
+      await until(() => confirmCalls === 1);   // 原生确认框已打开
       await mgr.dispose();
       confirmGate.open();
       const r1 = await inst;
       assert.deepEqual(r1, { ok: false, errorCode: ERROR_CODES.CANCELLED });
-      const imp = mgr.importZip();
-      await tick(); await tick();
-      confirmGate.open();
-      const r2 = await imp;
-      assert.deepEqual(r2, { ok: false, errorCode: ERROR_CODES.CANCELLED });
+      const imp = await mgr.importZip();
+      assert.deepEqual(await imp, { ok: false, errorCode: ERROR_CODES.CANCELLED });
+      assert.equal(confirmCalls, 1, "no native confirm after dispose()");
+      assert.equal(pickCalls, 0, "no native file picker on a disposed instance");
       assert.equal(netAttempts, 0, "no download after dispose()");
       assert.equal(mgr.status().operation, null);
       assert.equal(mgr.isBusy(), false);
@@ -2520,13 +2536,15 @@ describe("R3 lifecycle locks (functional review NF-1/NF-2/NF-6 + state edges)", 
       const use = mgr.useExternal(det.status.external[0].candidateId);
       await versionGate.entered;
       const killsBefore = hookedSpawn.kills;
-      const disposing = mgr.dispose();
+      const t0 = Date.now();
+      const disposing = mgr.dispose();   // 闸门保持关闭：验证子进程只能靠 AbortController 的 kill 退出，这里不放行
       const killsDuringDispose = hookedSpawn.kills - killsBefore;
-      versionGate.open();
       await disposing;
       const res = await use;
+      assert.ok(Date.now() - t0 < 1500, "the authorization must return promptly, not after the verification timeout");
       assert.ok(killsDuringDispose >= 1, "dispose() must abort the verification child through the AbortController signal");
       assert.equal(res.ok, false, "authorization is refused once the instance is disposed");
+      assert.equal(res.errorCode, ERROR_CODES.CANCELLED);
       assert.equal(fs.existsSync(path.join(home, "tools", "fastfetch", "current.json")), false, "pointer must not be written");
       assert.deepEqual(reasons, [], `no onRuntimeChanged, got ${JSON.stringify(reasons)}`);
       assert.notEqual(mgr.status().component, "ready");
@@ -2598,16 +2616,23 @@ describe("R3 lifecycle locks (functional review NF-1/NF-2/NF-6 + state edges)", 
       assert.equal(after.error, before.error);
       assert.equal(after.source, before.source);
 
-      // revoke (external only deletes the pointer) → detect finds nothing → back to absent
-      const ptr = path.join(home, "tools", "fastfetch", "current.json");
-      assert.equal(fs.existsSync(ptr), true);
-      await fsp.unlink(ptr);
-      assert.equal(await mgr.getRuntime(), null);
-      assert.equal(mgr.status().component, "absent", "externally deleted pointer syncs the state face");
+      // revoke（external 模式只删指针、不动外部文件）。候选列表是上次 detect() 的快照，此刻已经过期（外部二进制早已不在）：
+      // 卸载后先停在 external-found，过冷却再 detect() 找不到任何候选才回到 absent
+      assert.equal((await mgr.uninstall()).ok, true);
+      assert.equal(fs.existsSync(path.join(home, "tools", "fastfetch", "current.json")), false);
+      assert.equal(mgr.status().component, "external-found", "the stale candidate list keeps external-found until the next detect()");
+      // detect() 有 5s 冷却：把时钟拨过去
+      t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+      t.mock.timers.tick(6000);
       const det2 = await mgr.detect();
-      assert.equal(det2.status.component, "absent");
+      t.mock.timers.reset();
+      assert.equal(det2.ok, true);
+      assert.equal(det2.status.external.length, 0);
+      assert.equal(det2.status.component, "absent", "a detect() that finds nothing moves external-found back to absent");
+      assert.equal(mgr.status().component, "absent");
     } finally {
       versionGate.open();
+      t.mock.timers.reset();
       await mgr.dispose();
       await fsp.rm(home, { recursive: true, force: true });
     }
@@ -2696,7 +2721,7 @@ describe("R3 lifecycle locks (functional review NF-1/NF-2/NF-6 + state edges)", 
     }
   });
 
-  it("NF-2d: dispose() while uninstall() waits in the sampling barrier — the uninstall still finishes, but no runtime-changed callback afterwards", { timeout: 20000 }, async () => {
+  it("NF-2d: dispose() while uninstall() waits in the sampling barrier — dispose() waits for the uninstall, which stops before the irreversible delete (pointer and version dir intact, cancelled, no runtime-changed callback)", { timeout: 20000 }, async () => {
     const tmp = await mkTmpDir("ff-nf2d-");
     const reasons = [];
     const sampleGate = gateFactory();
@@ -2707,18 +2732,23 @@ describe("R3 lifecycle locks (functional review NF-1/NF-2/NF-6 + state edges)", 
     }));
     try {
       await importToReady(mgr);
+      const ptr = path.join(tmp, "tools", "fastfetch", "current.json");
+      const versionsDir = path.join(tmp, "tools", "fastfetch", "versions");
       gateEnabled = true;
       const heldProbe = mgr.probe();       // this one hangs until released → uninstall waits in its barrier
       await sampleGate.entered;
       const un = mgr.uninstall();
+      let uninstallSettled = false;
+      un.then(() => { uninstallSettled = true; }, () => { uninstallSettled = true; });
       await until(() => mgr.status().component === "uninstalling");   // 确认框 + 取锁之后才进入瞬态
-      await tick(); await tick();
       const disposing = mgr.dispose();
-      sampleGate.open();
       await disposing;
+      assert.equal(uninstallSettled, true, "dispose() returns only after the in-flight uninstall has settled");
       const res = await un;
-      assert.equal(res.ok, true, "uninstall completes once the in-flight probe is gone");
-      assert.equal(fs.existsSync(path.join(tmp, "tools", "fastfetch", "current.json")), false);
+      assert.equal(res.ok, false, "an uninstall intercepted by dispose() inside its barrier must stop");
+      assert.equal(res.errorCode, ERROR_CODES.CANCELLED);
+      assert.equal(fs.existsSync(ptr), true, "pointer must survive: the irreversible delete never ran");
+      assert.equal(fs.readdirSync(versionsDir).length, 1, "version dir must survive");
       assert.deepEqual(reasons.filter((r) => r === "uninstall" || r === "op-failed"), [], `no runtime-changed callback from a disposed instance, got ${JSON.stringify(reasons)}`);
     } finally {
       sampleGate.open();
@@ -2814,5 +2844,738 @@ describe("R3 lifecycle locks (functional review NF-1/NF-2/NF-6 + state edges)", 
     } finally {
       fsp.rename = origRename;
     }
+  });
+
+  /* ---------- 第四轮复核（R4 functional / security）：销毁闭环、永久 busy 陷阱、路径规范化 ---------- */
+
+  /* 在用户目录下造一个「位置可信」的外部 Fastfetch 替身：临时目录下不行，/tmp 一族被前缀检查拒绝 */
+  async function mkExternalHome(prefix) {
+    const home = await fsp.mkdtemp(path.join(os.homedir(), prefix));
+    const bin = path.join(home, "fastfetch");
+    await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
+    await fsp.chmod(bin, 0o755);
+    return { home, bin };
+  }
+  const blockedHttps = () => ({ get: () => { const req = new EventEmitter(); req.destroy = () => {}; process.nextTick(() => req.emit("error", new Error("blocked"))); return req; } });
+  const cancelledResult = (r, label) => assert.deepEqual(r, { ok: false, errorCode: ERROR_CODES.CANCELLED }, label);
+
+  it("R4-1a: a disposed instance refuses every entry point — no native dialog, no lock helper, no process, nothing deleted", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-r4entry-");
+    let ext = null;
+    if (process.platform !== "win32") ext = await mkExternalHome(".ff-r4entry-ext-");
+    const calls = { confirm: 0, pick: 0, python: 0, spawn: 0 };
+    let disposedAt = 0;
+    const mgr = createFastfetchManager(mgrOpts(tmp, {
+      confirm: async () => { calls.confirm += 1; return true; },
+      pickFile: async () => { calls.pick += 1; return MAC_FIXTURE; },
+      python: async () => { calls.python += 1; return { cmd: process.execPath, args: [] }; },
+      _deps: {
+        isolatedSlot: true,
+        externalPaths: ext ? [{ path: ext.bin, label: "t" }] : [],
+        spawnImpl: (cmd, args) => { if (disposedAt) calls.spawn += 1; return hookedSpawn()(cmd, args); },
+      },
+    }));
+    try {
+      await importToReady(mgr);          // 磁盘上有已提交的运行时：销毁后的入口必须仍然全部拒绝
+      let cid = null;
+      if (ext) cid = (await mgr.detect()).status.external[0].candidateId;
+      await mgr.dispose();
+      disposedAt = Date.now();
+      const before = { ...calls };
+      cancelledResult(await mgr.install("install"), "install");
+      cancelledResult(await mgr.install("reinstall"), "reinstall");
+      cancelledResult(await mgr.importZip(), "importZip");
+      cancelledResult(await mgr.uninstall(), "uninstall");
+      if (cid) cancelledResult(await mgr.useExternal(cid), "useExternal with a real candidate");
+      cancelledResult(await mgr.detect(), "detect");
+      assert.equal((await mgr.probe()).ok, false, "probe");
+      assert.equal((await mgr.test()).ok, false, "test");
+      assert.equal(await mgr.getRuntime(), null, "getRuntime");
+      assert.deepEqual(calls, before, "no native dialog, no lock helper, no process after dispose()");
+      assert.equal(mgr.isBusy(), false);
+      assert.equal(fs.existsSync(path.join(tmp, "tools", "fastfetch", "current.json")), true, "pointer untouched");
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+      if (ext) await fsp.rm(ext.home, { recursive: true, force: true });
+    }
+  });
+
+  it("R4-1b: useExternal() parked at the native confirm box — dispose(), then the user confirms: no lock directory, no lock helper, no process", { timeout: 20000 }, async () => {
+    if (process.platform === "win32") return;
+    const ext = await mkExternalHome(".ff-r4conf-");
+    const confirmGate = gateFactory();
+    const calls = { confirm: 0, python: 0, spawn: 0 };
+    const mgr = createFastfetchManager(mgrOpts(ext.home, {
+      confirm: () => { calls.confirm += 1; return confirmGate.make(); },
+      python: async () => { calls.python += 1; return { cmd: process.execPath, args: [] }; },
+      _deps: {
+        isolatedSlot: true, externalPaths: [{ path: ext.bin, label: "t" }],
+        spawnImpl: (cmd, args) => { calls.spawn += 1; return hookedSpawn()(cmd, args); },
+      },
+    }));
+    try {
+      const det = await mgr.detect();
+      assert.equal(det.status.external.length, 1);
+      const use = mgr.useExternal(det.status.external[0].candidateId);
+      await until(() => calls.confirm === 1);   // 原生确认框已打开
+      await mgr.dispose();                       // 对话框阶段没有在途事务：dispose() 立即返回
+      confirmGate.open();                        // 用户在实例销毁之后才点了「确认」
+      cancelledResult(await use);
+      assert.equal(calls.python, 0, "the lock helper must never start after dispose()");
+      assert.equal(calls.spawn, 0, "no fastfetch process after dispose()");
+      assert.equal(fs.existsSync(path.join(ext.home, "tools", "fastfetch", "locks")), false, "no lock directory");
+      assert.equal(fs.existsSync(path.join(ext.home, "tools", "fastfetch", "current.json")), false, "no pointer");
+      assert.equal(mgr.isBusy(), false);
+    } finally {
+      confirmGate.open();
+      await fsp.rm(ext.home, { recursive: true, force: true });
+    }
+  });
+
+  it("R4-1c: uninstall() parked while reading current.json — dispose() waits for it; the uninstall stops and the pointer and version dir survive", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-r4unrd-");
+    const origReadFile = fsp.readFile;
+    let suspend = false;
+    let release = null;
+    let suspended = null;
+    let ptr = null;
+    fsp.readFile = async function (p, ...rest) {
+      if (suspend && String(p) === ptr) {
+        suspend = false;
+        if (suspended) suspended();
+        await new Promise((r) => { release = r; });
+      }
+      return origReadFile.call(this, p, ...rest);
+    };
+    try {
+      const reasons = [];
+      const mgr = createFastfetchManager(mgrOpts(tmp, { onRuntimeChanged: (reason) => reasons.push(reason) }));
+      await importToReady(mgr);
+      const reasonsBefore = reasons.length;   // 首次安装的 commit 通知是合法的，只看销毁之后的
+      ptr = path.join(tmp, "tools", "fastfetch", "current.json");
+      const versionsDir = path.join(tmp, "tools", "fastfetch", "versions");
+      suspend = true;
+      const entered = new Promise((r) => { suspended = r; });
+      const un = mgr.uninstall();
+      await until(() => mgr.status().component === "uninstalling");
+      await entered;
+      let disposeReturned = false;
+      const disposing = mgr.dispose().then(() => { disposeReturned = true; });
+      for (let i = 0; i < 20; i++) await tick();
+      assert.equal(disposeReturned, false, "dispose() must wait for the in-flight uninstall");
+      release();
+      await disposing;
+      cancelledResult(await un);
+      assert.equal(fs.existsSync(ptr), true, "pointer must survive: the irreversible delete never ran");
+      assert.equal(fs.readdirSync(versionsDir).length, 1, "version dir must survive");
+      assert.deepEqual(reasons.slice(reasonsBefore), [], `no runtime-changed callback after dispose(), got ${JSON.stringify(reasons)}`);
+    } finally {
+      fsp.readFile = origReadFile;
+      if (release) release();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("R4-1d: useExternal() re-authorization parked in the sampling barrier or in the verification sample run — dispose(): cancelled, the pointer is not re-committed, no process afterwards", { timeout: 20000 }, async () => {
+    if (process.platform === "win32") return;
+    const ext = await mkExternalHome(".ff-r4usex-");
+    const ptr = path.join(ext.home, "tools", "fastfetch", "current.json");
+    const sampleGate = gateFactory();
+    let gateEnabled = false;
+    let disposedAt = 0;
+    let spawnsAfterDispose = 0;
+    const reasons = [];
+    const spawnImpl = (cmd, args) => {
+      if (disposedAt && !(args && args.includes("--hold"))) spawnsAfterDispose += 1;
+      return hookedSpawn({ gate: (isVersion) => (!isVersion && gateEnabled ? sampleGate.make() : null) })(cmd, args);
+    };
+    const mk = () => createFastfetchManager(mgrOpts(ext.home, { onRuntimeChanged: (reason) => reasons.push(reason), _deps: { isolatedSlot: true, externalPaths: [{ path: ext.bin, label: "t" }], spawnImpl } }));
+    try {
+      // 先完成一次正常授权：磁盘上有可用运行时，probe() 才会真的起子进程
+      let mgr = mk();
+      let det = await mgr.detect();
+      assert.equal((await mgr.useExternal(det.status.external[0].candidateId)).ok, true);
+      const firstAuthorizedAt = JSON.parse(await fsp.readFile(ptr, "utf8")).authorizedAt;
+      const reasonsBefore = reasons.length;
+
+      /* --- 重新授权停在采样栅栏（一个探测挂在闸门上）--- */
+      gateEnabled = true;
+      const held = mgr.probe();
+      await until(() => sampleGate.count === 1);
+      const use = mgr.useExternal(det.status.external[0].candidateId);
+      let useSettled = false;
+      use.then(() => { useSettled = true; }, () => { useSettled = true; });
+      await until(() => mgr.status().component === "authorizing");
+      disposedAt = Date.now();
+      await mgr.dispose();                    // lifeAbort 杀掉挂着的探测 → 栅栏放行 → 执行体看到已销毁
+      assert.equal(useSettled, true, "dispose() returns only after the in-flight re-authorization has settled (barrier case)");
+      cancelledResult(await use);
+      assert.equal((await held).ok, false);
+      assert.equal(JSON.parse(await fsp.readFile(ptr, "utf8")).authorizedAt, firstAuthorizedAt, "pointer re-committed after dispose() (barrier case)");
+      sampleGate.open();
+      gateEnabled = false;
+      disposedAt = 0;
+
+      /* --- 重新授权停在验证的采样子进程上 --- */
+      mgr = mk();
+      det = await mgr.detect();
+      gateEnabled = true;
+      const use2 = mgr.useExternal(det.status.external[0].candidateId);
+      let use2Settled = false;
+      use2.then(() => { use2Settled = true; }, () => { use2Settled = true; });
+      await until(() => sampleGate.count === 2);   // 新的闸门：这次授权的采样子进程
+      disposedAt = Date.now();
+      await mgr.dispose();
+      assert.equal(use2Settled, true, "dispose() returns only after the in-flight re-authorization has settled (sample-run case)");
+      cancelledResult(await use2);
+      assert.equal(JSON.parse(await fsp.readFile(ptr, "utf8")).authorizedAt, firstAuthorizedAt, "pointer re-committed after dispose() (sample-run case)");
+      assert.equal(spawnsAfterDispose, 0, "no fastfetch process after dispose()");
+      assert.deepEqual(reasons.slice(reasonsBefore), [], `no runtime-changed callback after dispose(), got ${JSON.stringify(reasons)}`);
+    } finally {
+      sampleGate.open();
+      await fsp.rm(ext.home, { recursive: true, force: true });
+    }
+  });
+
+  it("R4-M2: the import copy honours the abort signal — nothing is read once cancelled, an interrupted copy stops, a cancel before the copy never starts it", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-r4copy-");
+    const origMkdir = fsp.mkdir;
+    let copyCalls = 0;
+    let mgr = null;
+    let opId = null;
+    try {
+      /* (a) 进入复制前 signal 已中止：一个字节都不读 */
+      const ac = new AbortController();
+      ac.abort();
+      const touched = { open: 0, read: 0 };
+      const spy = new Proxy({}, { get: (t, prop) => (Object.prototype.hasOwnProperty.call(touched, prop) ? async () => { touched[prop] += 1; throw new Error("must not touch the filesystem"); } : t[prop]) });
+      await assert.rejects(
+        _internals.copyRegularFileExclusive(MAC_FIXTURE, path.join(tmp, "a.zip"), fs.statSync(MAC_FIXTURE).size, process.platform, spy, ac.signal),
+        (err) => err && err.errorCode === ERROR_CODES.CANCELLED,
+      );
+      assert.deepEqual(touched, { open: 0, read: 0 });
+
+      /* (b) 复制中途中止：读完第一块就 abort，下一圈即停，目标文件只是残片 */
+      const mid = new AbortController();
+      const dst = path.join(tmp, "partial.zip");
+      const wrappedFsp = Object.assign(Object.create(null), fsp, {
+        open: async (...a) => {
+          const fh = await fsp.open(...a);
+          const origRead = fh.read.bind(fh);
+          fh.read = async (...r) => { const out = await origRead(...r); mid.abort(); return out; };
+          return fh;
+        },
+      });
+      await assert.rejects(
+        _internals.copyRegularFileExclusive(MAC_FIXTURE, dst, fs.statSync(MAC_FIXTURE).size, process.platform, wrappedFsp, mid.signal),
+        (err) => err && err.errorCode === ERROR_CODES.CANCELLED,
+      );
+      assert.ok(fs.statSync(dst).size < fs.statSync(MAC_FIXTURE).size, "the copy stopped early");
+
+      /* (c) 事务层：staging 建好之后、复制开始之前取消 → 复制从未被调用，事务以 cancelled 收尾 */
+      fsp.mkdir = async function (p, ...rest) {
+        const res = await origMkdir.call(this, p, ...rest);
+        if (typeof p === "string" && path.basename(p) === "payload") {
+          assert.equal((await mgr.cancel(opId)).ok, true);
+        }
+        return res;
+      };
+      mgr = createFastfetchManager(mgrOpts(tmp, { _deps: { isolatedSlot: true, spawnImpl: hookedSpawn(), copyImportImpl: async () => { copyCalls += 1; } } }));
+      const imp = await mgr.importZip();
+      opId = imp.operationId;
+      await mgr._waitForIdle();
+      assert.equal(copyCalls, 0, "the copy must never start after the cancel");
+      assert.equal(mgr.status().lastOperation.phase, "cancelled");
+      assert.equal(mgr.status().lastOperation.errorCode, ERROR_CODES.CANCELLED);
+      assert.equal(mgr.status().component, "absent");
+    } finally {
+      fsp.mkdir = origMkdir;
+      if (mgr) await mgr.dispose();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("R4-2: a pointer deleted while a reinstall is downloading — the failed transaction leaves no ready+source:null half state; sampling says no-runtime and the management entries do not lock up", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-r4p1-");
+    const macBytes = fs.readFileSync(MAC_FIXTURE);
+    let hang = false;
+    let dropDl = null;
+    const mgr = createFastfetchManager(mgrOpts(tmp, {
+      _deps: {
+        isolatedSlot: true, spawnImpl: hookedSpawn(),
+        httpsImpl: makeMockHttps((u, o, req, cb) => {
+          const res = new PassThrough();
+          res.statusCode = 200;
+          res.headers = { "content-length": String(macBytes.length) };
+          cb(res);
+          if (hang) {
+            dropDl = () => res.destroy(new Error("connection dropped"));
+            return;
+          }
+          res.end(macBytes);
+        }),
+      },
+    }));
+    const ptr = path.join(tmp, "tools", "fastfetch", "current.json");
+    try {
+      await importToReady(mgr);
+      hang = true;
+      assert.equal((await mgr.install("reinstall")).ok, true);
+      await until(() => typeof dropDl === "function");
+      assert.equal(mgr.status().operation.phase, "downloading");   // 下载期采样未暂停：一拍 getRuntime() 会看到指针已没了
+      await fsp.unlink(ptr);
+      assert.equal(await mgr.getRuntime(), null);
+      assert.equal(mgr.status().component, "absent");
+      dropDl();
+      await mgr._waitForIdle();
+      const s = mgr.status();
+      assert.equal(s.lastOperation.phase, "failed");
+      assert.equal(s.lastOperation.errorCode, ERROR_CODES.NETWORK_FAILED);
+      assert.equal(s.source, null);
+      assert.notEqual(s.component, "ready", "must not restore ready from the stale prevReady snapshot");
+      const pr = await mgr.probe();
+      assert.equal(pr.ok, false);
+      assert.equal(pr.errorCode, "no-runtime", `sampling must not be stuck on busy, got ${pr.errorCode}`);
+      assert.equal((await mgr.uninstall()).errorCode, ERROR_CODES.NOT_INSTALLED, "uninstall reflects the real state instead of being locked");
+      hang = false;
+      assert.equal((await mgr.install("install")).ok, true, "a fresh install is offered again");
+      await mgr._waitForIdle();
+      assert.equal(mgr.status().component, "ready");
+    } finally {
+      hang = false;
+      if (dropDl) dropDl();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("R4-2: a malformed pointer source and a permission error on current.json are integrity failures — never a silent null, never a cleared state face; both recover once the file is sound again", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-r4p2-");
+    const origLstat = fsp.lstat;
+    let ptr = null;
+    let denyPointer = false;
+    fsp.lstat = async function (p, ...rest) {
+      if (denyPointer && String(p) === ptr) {
+        const err = new Error("EACCES: permission denied");
+        err.code = "EACCES";
+        throw err;
+      }
+      return origLstat.call(this, p, ...rest);
+    };
+    try {
+      const mgr = createFastfetchManager(mgrOpts(tmp));
+      await importToReady(mgr);
+      ptr = path.join(tmp, "tools", "fastfetch", "current.json");
+      const good = await fsp.readFile(ptr);
+
+      /* source 非法 */
+      await fsp.writeFile(ptr, JSON.stringify({ schemaVersion: 1, source: "bogus" }));
+      mgr.invalidate();
+      assert.equal(await mgr.getRuntime(), null);
+      assert.equal(mgr.status().component, "failed");
+      assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
+      const pr = await mgr.probe();
+      assert.equal(pr.ok, false);
+      assert.equal(pr.errorCode, "integrity-failed", `not busy forever, got ${pr.errorCode}`);
+
+      /* 还原 → 自动恢复 ready */
+      await fsp.writeFile(ptr, good);
+      assert.ok(await mgr.getRuntime());
+      assert.equal(mgr.status().component, "ready");
+      assert.equal(mgr.status().error, null);
+
+      /* lstat(current.json) 报 EACCES：不是「指针不存在」，状态面不得被清空 */
+      denyPointer = true;
+      assert.equal(await mgr.getRuntime(), null);
+      assert.equal(mgr.status().component, "failed");
+      assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
+      assert.equal(mgr.status().source, "managed", "the state face must not be cleared by a permission error");
+      assert.equal((await mgr.probe()).errorCode, "integrity-failed");
+      denyPointer = false;
+      assert.ok(await mgr.getRuntime());
+      assert.equal(mgr.status().component, "ready");
+      assert.equal(mgr.status().error, null);
+    } finally {
+      fsp.lstat = origLstat;
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("R4-3: integrity-failed, then a failed offline retry, then the binary restored — the status face follows the sampling face back to ready and keeps the failure record", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-r4rec-");
+    const mgr = createFastfetchManager(mgrOpts(tmp, { _deps: { isolatedSlot: true, spawnImpl: hookedSpawn(), httpsImpl: blockedHttps() } }));
+    try {
+      await importToReady(mgr);
+      const versionsDir = path.join(tmp, "tools", "fastfetch", "versions");
+      const bin = path.join(versionsDir, fs.readdirSync(versionsDir)[0], "fastfetch");
+      const good = await fsp.readFile(bin);
+      await fsp.writeFile(bin, Buffer.concat([good, Buffer.from("tampered")]));
+      assert.equal(await mgr.getRuntime(), null);
+      assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
+
+      // 离线重试安装：下载被挡 → failed / network-failed（source 仍是 managed）
+      assert.equal((await mgr.install("install")).ok, true);
+      await mgr._waitForIdle();
+      assert.equal(mgr.status().component, "failed");
+      assert.equal(mgr.status().error, ERROR_CODES.NETWORK_FAILED);
+
+      // 磁盘上的旧版本被还原：采样面恢复出数，状态面必须跟上
+      await fsp.writeFile(bin, good);
+      assert.ok(await mgr.getRuntime());
+      assert.equal((await mgr.probe()).ok, true);
+      assert.equal(mgr.status().component, "ready", "status face must not stay on failed while sampling works");
+      assert.equal(mgr.status().error, null);
+      assert.equal(mgr.status().lastOperation.phase, "failed", "the failure record stays in lastOperation");
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("R4-m1: a runtime read that is disposed in the middle of validation leaves no half-written state face", { timeout: 20000 }, async () => {
+    if (process.platform === "win32") return;
+    const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-r4half-"));
+    const origRealpath = fsp.realpath;
+    let suspend = false;
+    let suspendPath = null;   // 伪造指针里的外部二进制路径
+    let release = null;
+    let suspended = null;
+    fsp.realpath = async function (p, ...rest) {
+      if (suspend && suspendPath && String(p) === suspendPath) {
+        suspend = false;
+        if (suspended) suspended();
+        await new Promise((r) => { release = r; });
+      }
+      return origRealpath.call(this, p, ...rest);
+    };
+    try {
+      const mgr = createFastfetchManager(mgrOpts(home, { _deps: { isolatedSlot: true, spawnImpl: hookedSpawn() } }));
+      assert.equal(mgr.status().component, "absent");
+      // absent 起步之后出现一份伪造指针：指向全局可写目录里的 0777 文件
+      const ww = path.join(home, "ww");
+      await fsp.mkdir(ww, { mode: 0o777 });
+      await fsp.chmod(ww, 0o777);
+      const badBin = path.join(ww, "fastfetch");
+      await fsp.writeFile(badBin, "#!/bin/sh\necho 2.72.0\n", { mode: 0o777 });
+      await fsp.chmod(badBin, 0o777);
+      const rootDir = path.join(home, "tools", "fastfetch");
+      await fsp.mkdir(rootDir, { recursive: true });
+      await fsp.writeFile(path.join(rootDir, "current.json"), JSON.stringify({
+        schemaVersion: 1, source: "external", version: MANIFEST.version, realpath: badBin, sha256: sha256File(badBin),
+      }));
+      suspend = true;
+      suspendPath = badBin;
+      const entered = new Promise((r) => { suspended = r; });
+      const rt = mgr.getRuntime();
+      await entered;
+      await mgr.dispose();
+      release();
+      assert.equal(await rt, null);
+      assert.equal(mgr.status().component, "absent", "a read that went stale mid-validation must not leave ready behind");
+      assert.equal(mgr.status().source, null);
+      assert.equal(mgr.status().error, null);
+    } finally {
+      fsp.realpath = origRealpath;
+      if (release) release();
+      await fsp.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("R4-M1: getRuntime() refuses non-canonical spellings of the external realpath (dot segment, relative, intermediate symlink) and world-writable ancestors; the canonical spelling recovers", { timeout: 20000 }, async () => {
+    if (process.platform === "win32") return;
+    const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-r4m1-"));
+    const mgr = createFastfetchManager(mgrOpts(home, {
+      _deps: { isolatedSlot: true, externalPaths: [{ path: path.join(home, "fastfetch"), label: "t" }], spawnImpl: hookedSpawn() },
+    }));
+    try {
+      const bin = path.join(home, "fastfetch");
+      await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
+      await fsp.chmod(bin, 0o755);
+      const link = path.join(home, "link");
+      await fsp.symlink(home, link);
+      const g777 = path.join(home, "g777");
+      await fsp.mkdir(g777, { mode: 0o777 });
+      await fsp.chmod(g777, 0o777);
+      const sub = path.join(g777, "sub");
+      await fsp.mkdir(sub, { mode: 0o755 });
+      const gbin = path.join(sub, "fastfetch");
+      await fsp.writeFile(gbin, "#!/bin/sh\necho 2.72.0\n");
+      await fsp.chmod(gbin, 0o755);
+
+      const det = await mgr.detect();
+      assert.equal(det.status.external.length, 1);
+      assert.equal((await mgr.useExternal(det.status.external[0].candidateId)).ok, true);
+      assert.ok(await mgr.getRuntime());
+      const ptr = path.join(home, "tools", "fastfetch", "current.json");
+      const good = JSON.parse(await fsp.readFile(ptr, "utf8"));
+      const variants = [
+        ["dot segment", home + "/./fastfetch", home + "/./fastfetch"],
+        ["relative", "fastfetch", bin],
+        ["intermediate symlink", path.join(link, "fastfetch"), path.join(link, "fastfetch")],
+        ["world-writable grandparent", gbin, gbin],
+      ];
+      for (const [label, realpath, hashSource] of variants) {
+        // 文件内容哈希给对：只让「路径写法」这一项不满足
+        await fsp.writeFile(ptr, JSON.stringify({ ...good, realpath, sha256: sha256File(hashSource) }));
+        mgr.invalidate();
+        assert.equal(await mgr.getRuntime(), null, label);
+        assert.equal(mgr.status().component, "failed", label);
+        assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED, label);
+      }
+      await fsp.writeFile(ptr, JSON.stringify(good));
+      mgr.invalidate();
+      assert.ok(await mgr.getRuntime());
+      assert.equal(mgr.status().component, "ready", "the canonical spelling is accepted again");
+      assert.equal(mgr.status().error, null);
+    } finally {
+      await mgr.dispose();
+      await fsp.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("R4-6: dispose() kills an in-flight probe child at once instead of waiting for the probe timeout", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-r4kill-");
+    const sampleGate = gateFactory();
+    let gateEnabled = false;
+    const mgr = createFastfetchManager(mgrOpts(tmp, {
+      _deps: { isolatedSlot: true, spawnImpl: hookedSpawn({ gate: (isVersion) => (!isVersion && gateEnabled ? sampleGate.make() : null) }) },
+    }));
+    try {
+      await importToReady(mgr);
+      gateEnabled = true;
+      const held = mgr.probe();
+      await sampleGate.entered;
+      const killsBefore = hookedSpawn.kills;
+      const t0 = Date.now();
+      await mgr.dispose();                 // 闸门不放行：探测子进程只能被 dispose() 杀掉
+      const elapsed = Date.now() - t0;
+      assert.ok(hookedSpawn.kills - killsBefore >= 1, "dispose() must kill the in-flight probe child");
+      assert.ok(elapsed < 1500, `dispose() must not wait for the probe timeout, took ${elapsed}ms`);
+      assert.equal((await held).ok, false);
+    } finally {
+      sampleGate.open();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+
+  it("R4-1e: uninstall() parked at the native confirm box — dispose(), then the user confirms: no lock, nothing deleted", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-r4unconf-");
+    const confirmGate = gateFactory();
+    const calls = { confirm: 0, python: 0 };
+    const mgr = createFastfetchManager(mgrOpts(tmp, {
+      confirm: () => { calls.confirm += 1; return confirmGate.make(); },
+      python: async () => { calls.python += 1; return { cmd: process.execPath, args: [] }; },
+    }));
+    try {
+      await importToReady(mgr);             // 导入不过确认框：confirm 只会被卸载调用；导入自己取过一次锁
+      const pythonBefore = calls.python;
+      const ptr = path.join(tmp, "tools", "fastfetch", "current.json");
+      const versionsDir = path.join(tmp, "tools", "fastfetch", "versions");
+      const un = mgr.uninstall();
+      await until(() => calls.confirm === 1);   // 原生确认框已打开
+      await mgr.dispose();                       // 对话框阶段没有在途事务：dispose() 立即返回
+      confirmGate.open();                        // 用户在实例销毁之后才点了「确认卸载」
+      cancelledResult(await un);
+      assert.equal(calls.python, pythonBefore, "the lock helper must never start after dispose()");
+      assert.equal(fs.existsSync(ptr), true, "pointer must survive");
+      assert.equal(fs.readdirSync(versionsDir).length, 1, "version dir must survive");
+      assert.equal(mgr.isBusy(), false);
+    } finally {
+      confirmGate.open();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("R4-1f: dispose() landing right before the pointer write of an external authorization — no pointer, cancelled", { timeout: 20000 }, async () => {
+    if (process.platform === "win32") return;
+    const ext = await mkExternalHome(".ff-r4last-");
+    let disposing = null;
+    const mgr = createFastfetchManager(mgrOpts(ext.home, {
+      // parse() 在验证采样成功之后、落指针之前被同步调用：在这里销毁，正好卡在「提交前最后一道闸」上
+      parse: (stdout) => { disposing = mgr.dispose(); return defaultParse(stdout); },
+      _deps: { isolatedSlot: true, externalPaths: [{ path: ext.bin, label: "t" }], spawnImpl: hookedSpawn() },
+    }));
+    try {
+      const det = await mgr.detect();
+      cancelledResult(await mgr.useExternal(det.status.external[0].candidateId));
+      await disposing;
+      assert.equal(fs.existsSync(path.join(ext.home, "tools", "fastfetch", "current.json")), false, "pointer must not be written once disposed");
+      assert.equal(mgr.isBusy(), false);
+    } finally {
+      if (disposing) await disposing;
+      await fsp.rm(ext.home, { recursive: true, force: true });
+    }
+  });
+
+  it("R4-M2: (d) transaction level — a cancel seen by the real import copy stops the transaction as cancelled before anything is committed", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-r4copytx-");
+    const origOpen = fsp.open;
+    let opId = null;
+    let mgr = null;
+    // 只包「导入源」那一个句柄：读完第一块就取消事务，复制循环必须在下一圈看到 abort
+    fsp.open = async function (p, ...rest) {
+      const fh = await origOpen.call(this, p, ...rest);
+      if (typeof p === "string" && p === MAC_FIXTURE) {
+        const origRead = fh.read.bind(fh);
+        fh.read = async (...r) => { const out = await origRead(...r); await mgr.cancel(opId); return out; };
+      }
+      return fh;
+    };
+    try {
+      mgr = createFastfetchManager(mgrOpts(tmp));   // 不注入 copyImportImpl：走真实的 copyRegularFileExclusive
+      const imp = await mgr.importZip();
+      opId = imp.operationId;
+      await mgr._waitForIdle();
+      assert.equal(mgr.status().lastOperation.phase, "cancelled");
+      assert.equal(mgr.status().lastOperation.errorCode, ERROR_CODES.CANCELLED);
+      assert.equal(mgr.status().component, "absent");
+      assert.equal(fs.existsSync(path.join(tmp, "tools", "fastfetch", "current.json")), false, "nothing committed");
+    } finally {
+      fsp.open = origOpen;
+      if (mgr) await mgr.dispose();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("R4-m1: the state face follows a runtime committed by another instance while this one is already running — and only after validation passes", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-r4face-");
+    const observer = createFastfetchManager(mgrOpts(tmp));
+    const actor = createFastfetchManager(mgrOpts(tmp));
+    try {
+      assert.equal(observer.status().component, "absent");
+      await importToReady(actor);
+      assert.equal(observer.status().component, "absent", "nothing is noticed before the next runtime read");
+      assert.ok(await observer.getRuntime());
+      assert.equal(observer.status().component, "ready");
+      assert.equal(observer.status().source, "managed");
+      assert.equal(observer.status().version, MANIFEST.version);
+    } finally {
+      await actor.dispose();
+      await observer.dispose();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("NF-3: the uninstall sampling barrier gives up after PROBE_BARRIER_TIMEOUT_MS even when the probe child ignores the kill", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-nf3-");
+    const base = hookedSpawn();
+    let sampleSpawns = 0;
+    // 无视 SIGTERM / SIGKILL 的采样替身：6s 后才自行退出（晚于栅栏超时）
+    const stubbornSample = () => {
+      const ee = new EventEmitter();
+      ee.stdout = new PassThrough();
+      ee.stderr = new PassThrough();
+      ee.stdin = new PassThrough();
+      ee.kill = () => {};
+      setTimeout(() => {
+        ee.stdout.end(JSON.stringify([{ type: "CPU", result: { temperature: 45 } }]));
+        ee.emit("close", 0, null);
+      }, 6000);
+      return ee;
+    };
+    const mgr = createFastfetchManager(mgrOpts(tmp, {
+      _deps: {
+        isolatedSlot: true,
+        spawnImpl: (cmd, args) => {
+          if (!(args && args.includes("--hold")) && !(args && args.includes("--version-raw"))) { sampleSpawns += 1; return stubbornSample(); }
+          return base(cmd, args);
+        },
+      },
+    }));
+    try {
+      await importToReady(mgr);
+      const ptr = path.join(tmp, "tools", "fastfetch", "current.json");
+      const held = mgr.probe();
+      await until(() => sampleSpawns === 2);   // 第 1 次采样来自提交前的验证；这次是挂在闸门上的探测
+      const t0 = Date.now();
+      const res = await mgr.uninstall();
+      const elapsed = Date.now() - t0;
+      assert.equal(res.ok, true);
+      assert.equal(fs.existsSync(ptr), false);
+      // 栅栏 4000ms 放行 → 卸载在 4s 出头完成；若干等子进程（6s）或栅栏被改短都会落在窗口之外
+      assert.ok(elapsed >= 3800, `barrier must wait up to its 4s budget, uninstall returned after ${elapsed}ms`);
+      assert.ok(elapsed < 5600, `barrier must give up before the stubborn child exits (6s), uninstall returned after ${elapsed}ms`);
+      assert.equal((await held).ok, false);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+// =============================================================================
+// 第四轮复核（安全 R4-M1 / R4-m2）：UNC 与设备路径的全部写法、候选路径预筛、空归档前置字节
+// =============================================================================
+describe("R4 path & archive hardening (security review R4-M1 / R4-m2)", () => {
+  const BS = String.fromCharCode(92);
+  const NUL = String.fromCharCode(0);
+  const NO_TOUCH = { open: 0, stat: 0, realpath: 0, lstat: 0, read: 0 };
+  // 一碰就抛的 fsPromises 替身：用来证明被测代码在拒绝之前没有触发任何文件系统调用（Windows 上一次 open 就可能触发出站 SMB 认证）
+  function spyFs() {
+    const calls = { ...NO_TOUCH };
+    const fsSpy = new Proxy({}, {
+      get(target, prop) {
+        if (Object.prototype.hasOwnProperty.call(calls, prop)) {
+          return async () => { calls[prop] += 1; throw new Error("must not touch the filesystem: " + String(prop)); };
+        }
+        return target[prop];
+      },
+    });
+    return { fsSpy, calls };
+  }
+
+  it("R4-M1: copyRegularFileExclusive refuses every UNC / device-path spelling (mixed slashes, NT prefixes, NUL) before touching the filesystem", async () => {
+    const bad = [
+      BS + BS + "evil" + BS + "share" + BS + "a.zip",
+      "//evil/share/a.zip",
+      BS + "/evil" + BS + "share" + BS + "a.zip",
+      "/" + BS + "evil" + BS + "share" + BS + "a.zip",
+      BS + BS + "?" + BS + "UNC" + BS + "evil" + BS + "share" + BS + "a.zip",
+      BS + "??" + BS + "UNC" + BS + "evil" + BS + "share" + BS + "a.zip",
+      BS + BS + "." + BS + "PhysicalDrive1",
+      "C:" + BS + "safe" + BS + "a" + NUL + ".zip",
+    ];
+    for (const src of bad) {
+      const { fsSpy, calls } = spyFs();
+      await assert.rejects(
+        _internals.copyRegularFileExclusive(src, path.join("dest", "a.zip"), 10, "win32", fsSpy),
+        (err) => err && err.errorCode === ERROR_CODES.ARCHIVE_INVALID,
+        `must refuse: ${JSON.stringify(src)}`,
+      );
+      assert.deepEqual(calls, NO_TOUCH, JSON.stringify(src));
+    }
+  });
+
+  it("R4-M1: detectExternal never stats a UNC / device-path / relative candidate — mixed slashes and NT prefixes included; a legitimate absolute candidate does reach stat", async () => {
+    const cases = [
+      { platform: "win32", env: { USERPROFILE: BS + BS + "evil" + BS + "share" } },
+      { platform: "win32", env: { USERPROFILE: BS + "/evil" + BS + "share" } },
+      { platform: "win32", env: { LOCALAPPDATA: "//evil/share" } },
+      { platform: "win32", env: { ProgramFiles: BS + "??" + BS + "evil" + BS + "share" } },
+      { platform: "darwin", externalPaths: [{ path: "relative/fastfetch", label: "rel" }] },
+      { platform: "darwin", externalPaths: [{ path: BS + BS + "evil" + BS + "share" + BS + "fastfetch", label: "unc" }] },
+    ];
+    for (const c of cases) {
+      const { fsSpy, calls } = spyFs();
+      const found = await _internals.detectExternal({ platform: c.platform, env: c.env || {}, externalPaths: c.externalPaths, fsPromises: fsSpy });
+      assert.deepEqual(found, [], JSON.stringify(c));
+      assert.deepEqual(calls, NO_TOUCH, JSON.stringify(c));
+    }
+    // 对照：合法的绝对路径候选会走到 stat（替身抛错 → 静默忽略，等价于文件不存在）
+    const legit = spyFs();
+    assert.deepEqual(await _internals.detectExternal({ platform: "darwin", externalPaths: [{ path: "/opt/homebrew/bin/fastfetch", label: "brew" }], fsPromises: legit.fsSpy }), []);
+    assert.equal(legit.calls.stat, 1, "a legitimate candidate is probed");
+  });
+
+  it("R4-m2: an empty archive must not carry leading bytes; a bare empty central directory is fine", () => {
+    const empty = buildZip([]);
+    const parsed = _internals.parseCentralDirectory(empty);
+    assert.equal(parsed.ok, true);
+    assert.deepEqual(parsed.entries, []);
+    const prefix = Buffer.alloc(64, 0x4d);
+    const withPrefix = Buffer.concat([prefix, empty]);
+    withPrefix.writeUInt32LE(prefix.length, withPrefix.length - 22 + 16);   // cdOffset 指向前置字节之后（中央目录本身为空）
+    const r = _internals.parseCentralDirectory(withPrefix);
+    assert.equal(r.ok, false);
+    assert.equal(r.errorCode, ERROR_CODES.ARCHIVE_INVALID);
+    assert.match(r.reason, /leading prefix/);
   });
 });

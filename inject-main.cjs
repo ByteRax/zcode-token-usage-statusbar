@@ -2677,7 +2677,14 @@ async function handleFastfetchRequest(req, wc) {
   if (a === "resmon-fastfetch-test") {
     try {
       const r = await mgr.test();
-      if (r && r.ok) reply({ ok: true, status: r.status || mgr.status(), sample: fastfetchCleanSample(r.sample) });
+      if (r && r.ok) {
+        // 「重新检测」拿到了真实读数：让 temp 组立刻重采。首拍 no-sensor 会给采样器留 600s 退避，
+        // 不主动作废的话 Tooltip 要等退避到期才看得到新读数（第四轮复核 R4-4）；与热换同款，保留已有样本
+        if (typeof sysmonClient !== "undefined" && sysmonClient && typeof sysmonClient.invalidateGroup === "function") {
+          try { sysmonClient.invalidateGroup("temp", { clearSample: false }); } catch (e) { fastfetchLog("re-test invalidate temp failed:", e); }
+        }
+        reply({ ok: true, status: r.status || mgr.status(), sample: fastfetchCleanSample(r.sample) });
+      }
       else reply({ ok: false, errorCode: fastfetchErrorCode(r) });
     } catch (e) { fastfetchLog("test failed:", e); reply({ ok: false, errorCode: "execution-failed" }); }
     return;

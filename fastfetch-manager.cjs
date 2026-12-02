@@ -691,7 +691,8 @@ function parseCentralDirectory(buf) {
 
   // 检查所有条目物理区间首尾相接：禁止前置 SFX/polyglot 字节、条目间夹带字节、末条目到中央目录之间夹带字节
   const sorted = entries.slice().sort((a, b) => a.localHeaderOffset - b.localHeaderOffset);
-  if (sorted.length > 0 && sorted[0].localHeaderOffset !== 0) {
+  // 0 条目的归档同样不许带前置字节：首条目必须是归档的第 0 字节（没有条目时就是中央目录自己）
+  if ((sorted.length > 0 ? sorted[0].localHeaderOffset : cdOffset) !== 0) {
     return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "leading prefix before first entry forbidden" };
   }
   for (let i = 1; i < sorted.length; i++) {
@@ -1431,24 +1432,71 @@ function isRosettaTranslated(opts = {}) {
   });
 }
 
-async function isSafeExternalTarget(realPath, platform = process.platform, fsPromises = fsp) {
-  if (platform === "win32") return true;
-  if (
-    realPath === "/tmp" || realPath.startsWith("/tmp/") ||
-    realPath === "/var/tmp" || realPath.startsWith("/var/tmp/") ||
-    realPath === "/private/tmp" || realPath.startsWith("/private/tmp/") ||
-    realPath === "/private/var/tmp" || realPath.startsWith("/private/var/tmp/")
-  ) {
-    return false;
+function samePath(a, b, platform = process.platform) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  return platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function isAbsoluteFor(p, platform = process.platform) {
+  return platform === "win32" ? path.win32.isAbsolute(p) : path.posix.isAbsolute(p);
+}
+
+/* 把调用方 signal 与实例生命周期 signal 合成一个：任一触发即中止。Node 20.3 起有 AbortSignal.any；
+ * 更老的运行时退化为手工转发，此时返回的 cleanup 必须在用完后调用，否则每次探测都会在两个源 signal 上各留一个监听器 */
+function linkSignals(a, b) {
+  if (!a) return { signal: b, cleanup() {} };
+  if (typeof AbortSignal.any === "function") return { signal: AbortSignal.any([a, b]), cleanup() {} };
+  const out = new AbortController();
+  const onAbort = () => out.abort();
+  if (a.aborted || b.aborted) {
+    out.abort();
+  } else {
+    a.addEventListener("abort", onAbort, { once: true });
+    b.addEventListener("abort", onAbort, { once: true });
   }
+  return {
+    signal: out.signal,
+    cleanup() {
+      a.removeEventListener("abort", onAbort);
+      b.removeEventListener("abort", onAbort);
+    },
+  };
+}
+
+/* POSIX 上不作为「可信外部安装位置」的临时目录（按规范化后的真路径比较） */
+const POSIX_UNSAFE_PREFIXES = Object.freeze(["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp"]);
+
+/* 外部二进制所在位置是否仍然可信。入参必须是规范路径本身（realpath(p) === p）：这里刻意不做「先规范化再比较」，
+ * 否则 /./tmp、相对段、中间目录符号链接这些变形写法会让下面的前缀与属主检查去校验一条和实际执行不同的路径
+ * （安全审查 R3-M1 / R4-M1） */
+async function isSafeExternalTarget(realPath, platform = process.platform, fsPromises = fsp) {
+  if (typeof realPath !== "string" || !realPath) return false;
+  // UNC / 设备路径 / 非绝对路径一律不接受，Windows 也不放过：远程共享上的二进制绝不能被当作本机外部版本执行
+  if (isUncOrDevicePath(realPath) || !isAbsoluteFor(realPath, platform)) return false;
+  const real = await fsPromises.realpath(realPath).catch(() => null);
+  if (!samePath(real, realPath, platform)) return false;
+
   const st = await fsPromises.lstat(realPath);
   if (!st.isFile() || st.isSymbolicLink()) return false;
-  if ((st.mode & 0o002) !== 0) return false;
+  if (platform === "win32") {
+    // Windows 的目录 ACL 不体现在 mode 位：这里只锁路径形态与文件类型，内容身份由指针里的 SHA256 逐拍核对
+    return true;
+  }
+  if (POSIX_UNSAFE_PREFIXES.some((p) => real === p || real.startsWith(p + "/"))) return false;
   const myUid = typeof process.getuid === "function" ? process.getuid() : null;
+  if ((st.mode & 0o002) !== 0) return false;
   if (myUid !== null && st.uid !== myUid && st.uid !== 0) return false;
-  const dirSt = await fsPromises.lstat(path.dirname(realPath));
-  if (!dirSt.isDirectory() || (dirSt.mode & 0o002) !== 0) return false;
-  if (myUid !== null && dirSt.uid !== myUid && dirSt.uid !== 0) return false;
+  // 自根逐级向下：每一级祖先都必须是真实目录、非符号链接、没有不带 sticky 位的全局可写位、属主为当前用户或 root。
+  // 只看直接父目录不够——祖父目录全局可写时间接可写
+  const segments = realPath.split("/").filter(Boolean);
+  let dir = "";
+  for (const seg of segments.slice(0, -1)) {
+    dir += "/" + seg;
+    const dirSt = await fsPromises.lstat(dir);
+    if (!dirSt.isDirectory() || dirSt.isSymbolicLink()) return false;
+    if ((dirSt.mode & 0o002) !== 0 && (dirSt.mode & 0o1000) === 0) return false;
+    if (myUid !== null && dirSt.uid !== myUid && dirSt.uid !== 0) return false;
+  }
   return true;
 }
 
@@ -1468,20 +1516,24 @@ async function detectExternal(opts = {}) {
       { path: "/opt/local/bin/fastfetch", label: "macports" },
     ];
   } else if (platform === "win32") {
+    // 按 Windows 规则拼接：UNC 形态必须原样保留到下面的合法性预筛（POSIX 宿主上的 path.join 会把 //host/share 折成 /host/share）
+    const joinWin = path.win32.join;
     if (env.ProgramFiles) {
-      candidatesSpec.push({ path: path.join(env.ProgramFiles, "fastfetch", "fastfetch.exe"), label: "program-files" });
+      candidatesSpec.push({ path: joinWin(env.ProgramFiles, "fastfetch", "fastfetch.exe"), label: "program-files" });
     }
     if (env.LOCALAPPDATA) {
-      candidatesSpec.push({ path: path.join(env.LOCALAPPDATA, "Microsoft", "WinGet", "Links", "fastfetch.exe"), label: "winget" });
+      candidatesSpec.push({ path: joinWin(env.LOCALAPPDATA, "Microsoft", "WinGet", "Links", "fastfetch.exe"), label: "winget" });
     }
     if (env.USERPROFILE) {
-      candidatesSpec.push({ path: path.join(env.USERPROFILE, "scoop", "shims", "fastfetch.exe"), label: "scoop" });
+      candidatesSpec.push({ path: joinWin(env.USERPROFILE, "scoop", "shims", "fastfetch.exe"), label: "scoop" });
     }
   }
 
   const found = [];
   const seenReal = new Set();
   for (const item of candidatesSpec) {
+    // 候选路径本身就不合法（UNC / 设备路径 / 相对路径）时不 stat、不解析：远程共享上的「候选」连碰都不碰
+    if (typeof item.path !== "string" || isUncOrDevicePath(item.path) || !isAbsoluteFor(item.path, platform)) continue;
     try {
       const st = await fsPromises.stat(item.path);
       if (!st.isFile()) continue;
@@ -1621,13 +1673,23 @@ async function writeExclusiveFile(filePath, data, mode = 0o644, platform = proce
   }
 }
 
-/* UNC 与设备路径一律不接受（导入源、外部二进制真路径共用） */
+/* UNC 与设备路径一律不接受（导入源、外部二进制真路径共用）。
+ * 逐字匹配两种分隔符：\\、//、\/、/\ 四种「双分隔符开头」都算 UNC（Win32 对正反斜杠一视同仁，只认字面 \\ 会漏），
+ * \\?\UNC\、\??\、\\.\ 三种 NT 路径前缀同样拒绝；含 NUL 的路径直接判非法 */
 function isUncOrDevicePath(p) {
   if (typeof p !== "string" || !p) return true;
-  return p.startsWith("\\\\") || p.startsWith("//") || /^\\\\\?\\UNC\\/i.test(p) || /^\\\\\.\\/.test(p);
+  if (p.includes("\0")) return true;
+  return /^[\\/]{2}/.test(p) || /^\\(\?\\UNC\\|\?\?\\|\.\\)/i.test(p);
 }
 
-async function copyRegularFileExclusive(srcPath, dstPath, expectedSize, platform = process.platform, fsPromises = fsp) {
+async function copyRegularFileExclusive(srcPath, dstPath, expectedSize, platform = process.platform, fsPromises = fsp, signal = null) {
+  // 中止即停：导入源可能很大，复制循环每一圈都要看得到 signal（取消 / 销毁），不能等整份拷完才回绝
+  const abortCopy = () => {
+    const err = new Error("import copy aborted");
+    err.errorCode = ERROR_CODES.CANCELLED;
+    throw err;
+  };
+  if (signal && signal.aborted) abortCopy();
   if (isUncOrDevicePath(srcPath)) {
     const err = new Error("import source UNC or device path forbidden");
     err.errorCode = ERROR_CODES.ARCHIVE_INVALID;
@@ -1670,6 +1732,7 @@ async function copyRegularFileExclusive(srcPath, dstPath, expectedSize, platform
     const buf = Buffer.allocUnsafe(65536);
     let total = 0;
     while (true) {
+      if (signal && signal.aborted) abortCopy();
       const { bytesRead } = await srcFh.read(buf, 0, buf.length, null);
       if (bytesRead === 0) break;
       total += bytesRead;
@@ -1777,6 +1840,7 @@ function createFastfetchManager(options) {
   let error = null;
 
   let disposed = false;
+  const lifeAbort = new AbortController();   // dispose() 时中止：在途探测的子进程立即被杀，而不是干等超时
   let opGuardBusy = false; // 同步闸门：任何 await 前置真
   let activeOpAbort = null;
   let activeOpPromise = null;
@@ -1811,6 +1875,10 @@ function createFastfetchManager(options) {
   function isCurrentGeneration() {
     return !disposed && slot.generation === myGeneration;
   }
+
+  /* 销毁与取消同义：事务执行体每次 await 恢复后都要再看一眼，任何一道闸命中都在下一次写盘 / 起进程之前退出
+   * （第四轮复核 R4-1 / R4-M2：dispose() 返回之后，旧实例不得再删盘、写盘、拉锁或弹框） */
+  const gone = (ac) => disposed || Boolean(ac && ac.signal.aborted);
 
   function buildSnapshot() {
     seq = (slot.seq = (slot.seq || 0) + 1);
@@ -2024,7 +2092,9 @@ function createFastfetchManager(options) {
       if (finalPhase === "done") {
         component = "ready";
         error = null;
-      } else if (prevReady) {
+      } else if (prevReady && source !== null) {
+        // 事务期间指针已被外部删除（getRuntime() 已把 source 同步为空）时不能凭进入时的快照恢复成 ready：
+        // 那会留下 component:"ready" + source:null 的半截状态，采样、卸载与重装全部锁死（第四轮复核 R4-2）
         component = "ready";
         error = null;
       } else if (finalPhase === "cancelled" && prevComponent === "failed") {
@@ -2086,13 +2156,20 @@ function createFastfetchManager(options) {
         emit(true);
         let copyRes = null;
         try {
+          // 建完 staging 先看一眼：导入源可能很大，复制开始前与复制过程中都要能被取消 / 销毁打断
+          if (disposed || ac.signal.aborted) {
+            const err = new Error("import copy aborted");
+            err.errorCode = ERROR_CODES.CANCELLED;
+            throw err;
+          }
           if (typeof deps.copyImportImpl === "function") {
-            await deps.copyImportImpl(importZipPath, archivePath, asset.size);
+            await deps.copyImportImpl(importZipPath, archivePath, asset.size, ac.signal);
           } else {
-            copyRes = await copyRegularFileExclusive(importZipPath, archivePath, asset.size, platform);
+            copyRes = await copyRegularFileExclusive(importZipPath, archivePath, asset.size, platform, fsp, ac.signal);
           }
         } catch (err) {
-          finishOp("failed", err && err.errorCode ? err.errorCode : mapFsError(err));
+          const copyCode = err && err.errorCode ? err.errorCode : mapFsError(err);
+          finishOp(copyCode === ERROR_CODES.CANCELLED ? "cancelled" : "failed", copyCode);
           return;
         }
         const stagedSt = await fsp.lstat(archivePath);
@@ -2291,6 +2368,8 @@ function createFastfetchManager(options) {
     if (!targetInfo.supported) {
       return { ok: false, errorCode: ERROR_CODES.UNSUPPORTED_PLATFORM };
     }
+    // 已销毁的实例（退出 / 热换后迟到的调用）不弹原生确认框
+    if (disposed) return { ok: false, errorCode: ERROR_CODES.CANCELLED };
     if (kind !== "install" && kind !== "update" && kind !== "reinstall") {
       return { ok: false, errorCode: ERROR_CODES.EXECUTION_FAILED };
     }
@@ -2331,6 +2410,8 @@ function createFastfetchManager(options) {
     if (!targetInfo.supported) {
       return { ok: false, errorCode: ERROR_CODES.UNSUPPORTED_PLATFORM };
     }
+    // 已销毁的实例（退出 / 热换后迟到的调用）不弹原生文件选择框
+    if (disposed) return { ok: false, errorCode: ERROR_CODES.CANCELLED };
     if (opGuardBusy || operation) {
       return { ok: false, errorCode: ERROR_CODES.BUSY };
     }
@@ -2373,6 +2454,8 @@ function createFastfetchManager(options) {
     if (!targetInfo.supported) {
       return { ok: false, errorCode: ERROR_CODES.UNSUPPORTED_PLATFORM };
     }
+    // 已销毁的实例（退出 / 热换后迟到的调用）不弹原生确认框
+    if (disposed) return { ok: false, errorCode: ERROR_CODES.CANCELLED };
     if (opGuardBusy || operation) {
       return { ok: false, errorCode: ERROR_CODES.BUSY };
     }
@@ -2380,10 +2463,50 @@ function createFastfetchManager(options) {
     if (!cand) {
       return { ok: false, errorCode: ERROR_CODES.STALE_OPERATION };
     }
-    if (disposed) return { ok: false, errorCode: ERROR_CODES.CANCELLED };
     opGuardBusy = true;
     const ac = new AbortController();
     activeOpAbort = ac;
+    // 对话框阶段还没有任何在途事务：从这个阶段离开时由这里放开同步闸门与中止句柄
+    const releaseEntry = () => {
+      if (activeOpAbort === ac) activeOpAbort = null;
+      opGuardBusy = false;
+    };
+    let confirmRealpath = "";
+    try {
+      // 候选路径本身就不合法（UNC / 设备路径 / 相对路径）时不进确认框、也不去解析它：远程共享上的二进制连问都不问
+      if (isUncOrDevicePath(cand._absPath)) {
+        releaseEntry();
+        return { ok: false, errorCode: ERROR_CODES.INTEGRITY_FAILED };
+      }
+      confirmRealpath = cand._realpath || await fsp.realpath(cand._absPath).catch(() => "");
+      if (isUncOrDevicePath(confirmRealpath)) {
+        releaseEntry();
+        return { ok: false, errorCode: ERROR_CODES.INTEGRITY_FAILED };
+      }
+      const ok = await confirm("use-external", { label: cand.label, realpath: confirmRealpath });
+      if (!ok) {
+        releaseEntry();
+        return { ok: false, errorCode: ERROR_CODES.USER_DECLINED };
+      }
+    } catch (err) {
+      releaseEntry();
+      return { ok: false, errorCode: disposed ? ERROR_CODES.CANCELLED : mapFsError(err) };
+    }
+    // 对话框期间实例被销毁（退出 / 热换）：即使收到确认也不取锁、不建目录、不起子进程
+    if (gone(ac)) {
+      releaseEntry();
+      return { ok: false, errorCode: ERROR_CODES.CANCELLED };
+    }
+    // 确认之后的执行体登记为在途事务：dispose() 等它收尾、放锁之后才返回，热换的忙态判定也能看见它
+    const p = runUseExternal(cand, confirmRealpath, ac).finally(() => {
+      if (activeOpPromise === p) activeOpPromise = null;
+    });
+    activeOpPromise = p;
+    return p;
+  }
+
+  async function runUseExternal(cand, confirmRealpath, ac) {
+    const cancelled = () => ({ ok: false, errorCode: ERROR_CODES.CANCELLED });
 
     let lock = null;
     const prevComponent = component;
@@ -2392,19 +2515,11 @@ function createFastfetchManager(options) {
     let notifiedRuntimeChange = false;
     let succeeded = false;
     try {
-      const confirmRealpath = cand._realpath || await fsp.realpath(cand._absPath).catch(() => "");
-      const ok = await confirm("use-external", { label: cand.label, realpath: confirmRealpath });
-      if (!ok) {
-        return { ok: false, errorCode: ERROR_CODES.USER_DECLINED };
-      }
       lock = await acquireInstallLock({ runtimeDir, lockPath, python, spawnImpl });
       if (!lock.ok) {
-        if (disposed) return { ok: false, errorCode: ERROR_CODES.CANCELLED };
-        return { ok: false, errorCode: lock.errorCode };
+        return gone(ac) ? cancelled() : { ok: false, errorCode: lock.errorCode };
       }
-      if (disposed || ac.signal.aborted) {
-        return { ok: false, errorCode: ERROR_CODES.CANCELLED };   // 对话框/取锁期间被销毁：不进入验证、不写盘
-      }
+      if (gone(ac)) return cancelled();   // 取锁期间被销毁：不进入验证、不写盘
 
       component = "authorizing";
       enteredAuthorizing = true;
@@ -2412,19 +2527,24 @@ function createFastfetchManager(options) {
 
       pausedSampling = true;
       await waitForProbeBarrier();
+      if (gone(ac)) return cancelled();   // 栅栏期间被销毁
 
       const real = await fsp.realpath(cand._absPath);
+      if (gone(ac)) return cancelled();
       // 用户确认的是 confirmRealpath：持锁后真路径必须与之一致，否则按完整性失败处理（安全审查 R3-m2）
-      if (confirmRealpath && real !== confirmRealpath) {
+      if (!samePath(real, confirmRealpath, platform)) {
         return { ok: false, errorCode: ERROR_CODES.INTEGRITY_FAILED };
       }
       const st = await fsp.stat(real);
       if (!st.isFile() || !(await isSafeExternalTarget(real, platform, fsp))) {
         return { ok: false, errorCode: ERROR_CODES.INTEGRITY_FAILED };
       }
+      if (gone(ac)) return cancelled();
       const sha = await sha256File(real);
+      if (gone(ac)) return cancelled();
       const cwd = path.dirname(real);
       const prefix = await ensurePrefixChecked();
+      if (gone(ac)) return cancelled();
       const envObj = safeEnv(platform, cwd, env);
 
       const verRes = await runExclusiveFastfetch({
@@ -2451,12 +2571,16 @@ function createFastfetchManager(options) {
 
       // 在受控目录原子写入外部配置（逐级防符号链接 + O_EXCL|O_NOFOLLOW）
       await ensureManagedDirChain(runtimeDir, ["tools", "fastfetch"], platform);
+      if (gone(ac)) return cancelled();
       const extCfgFull = path.join(rootDir, "external-sensor-config.json");
       const extCfgGpu = path.join(rootDir, "external-sensor-config-gpu.json");
       await atomicWriteText(extCfgFull, SENSOR_CONFIG_FULL, 0o644, platform, fsp);
+      if (gone(ac)) return cancelled();
       await atomicWriteText(extCfgGpu, SENSOR_CONFIG_GPU, 0o644, platform, fsp);
+      if (gone(ac)) return cancelled();
 
       const elev = await ensureElevatedChecked();
+      if (gone(ac)) return cancelled();
       const testCfg = (platform === "win32" && arch === "x64" && elev) ? extCfgGpu : extCfgFull;
       const sampleRes = await runExclusiveFastfetch({
         binary: real,
@@ -2494,6 +2618,8 @@ function createFastfetchManager(options) {
         sha256: sha,
         authorizedAt: new Date().toISOString(),
       };
+      // 落指针是这次授权的提交点：提交前最后一刻再看一眼
+      if (gone(ac)) return cancelled();
       await atomicWriteJson(currentJsonPath, pointer);
       runtimeEpoch += 1;
       cachedPointer = pointer;
@@ -2528,14 +2654,48 @@ function createFastfetchManager(options) {
   }
 
   async function uninstall() {
+    // 已销毁的实例（退出 / 热换后迟到的调用）不弹原生确认框
+    if (disposed) return { ok: false, errorCode: ERROR_CODES.CANCELLED };
     if (opGuardBusy || operation) {
       return { ok: false, errorCode: ERROR_CODES.BUSY };
     }
     if (!source && !fs.existsSync(currentJsonPath)) {
       return { ok: false, errorCode: ERROR_CODES.NOT_INSTALLED };
     }
-    if (disposed) return { ok: false, errorCode: ERROR_CODES.CANCELLED };
     opGuardBusy = true;
+    const ac = new AbortController();
+    activeOpAbort = ac;
+    // 对话框阶段还没有任何在途事务：从这个阶段离开时由这里放开同步闸门与中止句柄
+    const releaseEntry = () => {
+      if (activeOpAbort === ac) activeOpAbort = null;
+      opGuardBusy = false;
+    };
+    let confirmed = false;
+    try {
+      confirmed = (await confirm("uninstall", { source, version })) === true;
+    } catch (err) {
+      releaseEntry();
+      return { ok: false, errorCode: mapFsError(err) };
+    }
+    if (!confirmed) {
+      releaseEntry();
+      return { ok: false, errorCode: ERROR_CODES.USER_DECLINED };
+    }
+    // 对话框期间实例被销毁（退出 / 热换）：即使收到确认也不取锁、不删任何东西
+    if (gone(ac)) {
+      releaseEntry();
+      return { ok: false, errorCode: ERROR_CODES.CANCELLED };
+    }
+    // 确认之后的执行体登记为在途事务：dispose() 等它收尾、放锁之后才返回
+    const p = runUninstall(ac).finally(() => {
+      if (activeOpPromise === p) activeOpPromise = null;
+    });
+    activeOpPromise = p;
+    return p;
+  }
+
+  async function runUninstall(ac) {
+    const cancelled = () => ({ ok: false, errorCode: ERROR_CODES.CANCELLED });
 
     let lock = null;
     const prevComponent = component;
@@ -2544,16 +2704,11 @@ function createFastfetchManager(options) {
     let notifiedRuntimeChange = false;
     let succeeded = false;
     try {
-      const ok = await confirm("uninstall", { source, version });
-      if (!ok) {
-        return { ok: false, errorCode: ERROR_CODES.USER_DECLINED };
-      }
-      if (disposed) return { ok: false, errorCode: ERROR_CODES.CANCELLED };
       lock = await acquireInstallLock({ runtimeDir, lockPath, python, spawnImpl });
       if (!lock.ok) {
-        return { ok: false, errorCode: lock.errorCode };
+        return gone(ac) ? cancelled() : { ok: false, errorCode: lock.errorCode };
       }
-      if (disposed) return { ok: false, errorCode: ERROR_CODES.CANCELLED };
+      if (gone(ac)) return cancelled();
 
       component = "uninstalling";
       enteredUninstalling = true;
@@ -2561,6 +2716,7 @@ function createFastfetchManager(options) {
 
       pausedSampling = true;
       await waitForProbeBarrier();
+      if (gone(ac)) return cancelled();   // 栅栏期间被销毁：指针与版本目录原样保留
 
       let ptr = null;
       try {
@@ -2568,6 +2724,7 @@ function createFastfetchManager(options) {
       } catch {
         // ignore
       }
+      if (gone(ac)) return cancelled();   // 不可逆删除前的最后一道闸
 
       await fsp.unlink(currentJsonPath).catch(() => {});
       runtimeEpoch += 1;
@@ -2640,12 +2797,14 @@ function createFastfetchManager(options) {
     let ptrSt;
     try {
       ptrSt = await fsp.lstat(currentJsonPath);
-    } catch {
+    } catch (err) {
       if (stale()) return markStale();
+      // 只有「指针文件不存在」才是未安装；权限异常等其它文件系统错误按完整性失败处理，绝不清空状态面（第四轮复核 R4-2 / R4-m1）
+      if (!err || err.code !== "ENOENT") return markIntegrityFailed();
       cachedPointer = null;
       cachedPointerStat = null;
       cachedIdentityMeta = null;
-      if (source !== null) {
+      if (source !== null || component === "ready") {
         // 指针文件被外部删除：状态面跟上磁盘事实，不让卡片停在「已安装」而采样说未安装
         source = null;
         version = null;
@@ -2679,14 +2838,6 @@ function createFastfetchManager(options) {
       cachedPointer = parsedPointer;
       cachedPointerStat = { mtimeMs: ptrSt.mtimeMs, size: ptrSt.size, ino: ptrSt.ino };
       cachedIdentityMeta = null;
-      if (cachedPointer && cachedPointer.schemaVersion === 1 && (cachedPointer.source === "managed" || cachedPointer.source === "external")) {
-        source = cachedPointer.source;
-        version = cachedPointer.version || null;
-        if (component === "absent" || component === "external-found") {
-          component = "ready";
-          error = null;
-        }
-      }
     }
 
     const ptr = cachedPointer;
@@ -2694,11 +2845,22 @@ function createFastfetchManager(options) {
       return markIntegrityFailed();
     }
 
-    /* 运行时重新有效（文件被还原后元数据变化触发重算 SHA256 通过）：清掉完整性失败态，
-     * 状态面与采样面保持一致；只在确实处于该失败态时发一次事件。 */
+    /* 状态面只在运行时校验全部通过后才跟上指针：校验中途作废（stale）或失败的读取不得留下 source / ready 的半截状态
+     * （第四轮复核 R4-m1）。 */
+    const syncStateFace = () => {
+      source = ptr.source;
+      version = ptr.version || null;
+      if (component === "absent" || component === "external-found") {
+        component = "ready";
+        error = null;
+      }
+    };
+
+    /* 运行时重新有效（文件被还原；或上次安装 / 更新 / 重试的失败记录还挂着、但磁盘上的版本其实完好）：回到 ready，
+     * 失败记录留在 lastOperation；从未有过运行时（source 为空）的失败态不在这里恢复。只在确实处于失败态时发一次事件。 */
     const noteRuntimeRecovered = () => {
       if (stale()) return;
-      if (error !== ERROR_CODES.INTEGRITY_FAILED) return;
+      if (component !== "failed" || source === null) return;
       error = null;
       component = "ready";
       emit(true);
@@ -2812,6 +2974,7 @@ function createFastfetchManager(options) {
           const rfSha = await sha256File(path.join(verDir, rf.installName)).catch(() => null);
           if (rfSha !== rf.sha256) return markIntegrityFailed();
         }
+        if (stale()) return markStale();   // 算哈希期间运行时已被替换：不把这次旧读取写进缓存
         cachedIdentityMeta = {
           binary: binPath,
           size: st.size,
@@ -2822,8 +2985,10 @@ function createFastfetchManager(options) {
           sha256: actualSha,
         };
       }
+      syncStateFace();
       noteRuntimeRecovered();
 
+      if (stale()) return markStale();
       const elev = await ensureElevatedChecked();
       const prefix = await ensurePrefixChecked();
       if (stale()) return markStale();
@@ -2844,9 +3009,14 @@ function createFastfetchManager(options) {
       if (typeof ptr.realpath !== "string" || !SHA256_RE.test(ptr.sha256 || "")) {
         return markIntegrityFailed();
       }
-      // 授权时的条件每次采样都要继续成立：版本等于 pin、真路径不是 UNC/设备路径、仍在非全局可写且属主可信的位置（安全审查 R3-M1）
-      if (ptr.version !== manifest.version || isUncOrDevicePath(ptr.realpath)) return markIntegrityFailed();
-      if (!(await isSafeExternalTarget(ptr.realpath, platform, fsp).catch(() => false))) return markIntegrityFailed();
+      // 授权时的条件每次采样都要继续成立：版本等于 pin；真路径是规范的绝对路径——不是 UNC / 设备路径，不含 /./ 与相对段，
+      // 中间没有符号链接（先解析再与指针里的写法逐字比对，变形写法一律不接受）；仍在非临时、非全局可写且属主可信的位置
+      //（安全审查 R3-M1 / R4-M1）
+      if (ptr.version !== manifest.version || isUncOrDevicePath(ptr.realpath) || !isAbsoluteFor(ptr.realpath, platform)) return markIntegrityFailed();
+      const real = await fsp.realpath(ptr.realpath).catch(() => null);
+      if (stale()) return markStale();
+      if (!samePath(real, ptr.realpath, platform)) return markIntegrityFailed();
+      if (!(await isSafeExternalTarget(real, platform, fsp).catch(() => false))) return markIntegrityFailed();
       const extCfgFull = path.join(rootDir, "external-sensor-config.json");
       const extCfgGpu = path.join(rootDir, "external-sensor-config-gpu.json");
       for (const [cfgName, cfgPath, expectedSha] of [
@@ -2886,6 +3056,7 @@ function createFastfetchManager(options) {
       if (metaChanged) {
         const actualSha = await sha256File(ptr.realpath).catch(() => null);
         if (actualSha !== ptr.sha256) return markIntegrityFailed();
+        if (stale()) return markStale();   // 算哈希期间运行时已被替换：不把这次旧读取写进缓存
         cachedIdentityMeta = {
           binary: ptr.realpath,
           size: st.size,
@@ -2896,16 +3067,18 @@ function createFastfetchManager(options) {
           sha256: actualSha,
         };
       }
+      syncStateFace();
       noteRuntimeRecovered();
 
+      if (stale()) return markStale();
       const elev = await ensureElevatedChecked();
       const prefix = await ensurePrefixChecked();
       if (stale()) return markStale();
       return {
         version: ptr.version,
         source: "external",
-        binary: ptr.realpath,
-        cwd: path.dirname(ptr.realpath),
+        binary: real,
+        cwd: path.dirname(real),
         config: path.join(rootDir, "external-sensor-config.json"),
         configGpuOnly: path.join(rootDir, "external-sensor-config-gpu.json"),
         mode: (platform === "win32" && arch === "x64" && elev) ? "gpu-only" : "full",
@@ -2914,7 +3087,9 @@ function createFastfetchManager(options) {
       };
     }
 
-    return null;
+    // 走到这里只可能是 schemaVersion 为 1 但 source 不是 managed / external 的畸形指针：按完整性失败报告，
+    // 不能静默返回 null——那会让采样面停在「有运行时却永远 busy」（第四轮复核 R4-2 / R4-m1）
+    return markIntegrityFailed();
   }
 
   async function probe(opts = {}) {
@@ -2946,6 +3121,9 @@ function createFastfetchManager(options) {
 
     const cfgPath = rt.mode === "gpu-only" ? rt.configGpuOnly : rt.config;
     activeProbeIdentity = rt.identity;
+    // 调用方的 signal 与实例生命周期 signal 合并：dispose() 立即杀掉在途探测的子进程，
+    // 热换 / 退出时旧实例的探测不会和新实例的探测短暂并发（第四轮复核 R4-6 / R4-M2）
+    const linked = linkSignals(opts.signal, lifeAbort.signal);
     const p = runFastfetch({
       binary: rt.binary,
       args: ["--config", cfgPath, "--format", "json", "--pipe", "true"],
@@ -2953,10 +3131,11 @@ function createFastfetchManager(options) {
       env: safeEnv(platform, rt.cwd, env),
       prefix: rt.prefix,
       timeoutMs: opts.timeoutMs || DEFAULT_PROBE_TIMEOUT_MS,
-      signal: opts.signal,
+      signal: linked.signal,
       spawnImpl,
       platform,
     }).finally(() => {
+      linked.cleanup();
       // 只清自己的槽位：栅栏超时后事务的 runExclusiveFastfetch 可能已经接管，晚退出的旧探测不得把它清掉
       if (activeProbePromise === p) {
         activeProbePromise = null;
@@ -2981,6 +3160,7 @@ function createFastfetchManager(options) {
     disposed = true;
     runtimeEpoch += 1;
     samplingPaused = true;
+    lifeAbort.abort();   // 在途探测的子进程立即被杀：下面的栅栏不必等到探测超时
     if (activeOpAbort) {
       activeOpAbort.abort();
     }

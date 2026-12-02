@@ -156,19 +156,19 @@ test('19 种卡片状态矩阵渲染完整（含全部阶段、sensor 能力、�
     ['1-absent-win', makeSnap({ seq: 2, component: 'absent', platform: { os: 'win32', arch: 'x64', target: 'win32-x64', supported: true, reason: null }, asset: { id: 'win32-x64', name: 'fastfetch-windows-amd64.zip', bytes: 1515589 } }), ['ACPI', 'win32-x64 · 2.72.0 · 1.4 MB']],
     ['2-checking', makeSnap({ seq: 3, component: 'checking', sensor: 'checking' }), ['检测中', '正在检测已安装组件与传感器', 'zu-rc-ff-prog-ind', 'disabled']],
     ['3-external-found', makeSnap({ seq: 4, component: 'external-found', external: [{ candidateId: '0123456789abcdef0123456789abcdef', label: 'homebrew-arm' }] }), ['发现系统版本', '系统安装 · 非插件托管', 'Homebrew (Apple Silicon)', '授权使用系统版本', '安装插件托管版本', '导入官方 ZIP']],
-    ['4-resolving', makeSnap({ seq: 5, component: 'installing', operation: { id: 'op1', generation: 1, kind: 'install', phase: 'resolving', receivedBytes: 0, totalBytes: null, cancellable: true, startedAt: 1, errorCode: null } }), ['安装中', '正在解析官方发布信息', 'zu-rc-ff-prog-ind', '取消安装']],
-    ['5-downloading-det', makeSnap({ seq: 6, component: 'installing', operation: { id: 'op1', generation: 1, kind: 'install', phase: 'downloading', receivedBytes: 1060449, totalBytes: 2120897, cancellable: true, startedAt: 1, errorCode: null } }), ['安装中', '50%', '1 MB / 2 MB', '取消安装']],
-    ['6-verifying', makeSnap({ seq: 7, component: 'installing', operation: { id: 'op1', generation: 1, kind: 'install', phase: 'verifying', receivedBytes: 2120897, totalBytes: 2120897, cancellable: true, startedAt: 1, errorCode: null } }), ['校验中', 'SHA-256', 'zu-rc-ff-prog-ind']],
-    ['7-extracting', makeSnap({ seq: 8, component: 'installing', operation: { id: 'op1', generation: 1, kind: 'install', phase: 'extracting', receivedBytes: 2120897, totalBytes: 2120897, cancellable: true, startedAt: 1, errorCode: null } }), ['解压中', '正在安全解压运行文件', 'zu-rc-ff-prog-ind']],
-    ['8-testing', makeSnap({ seq: 9, component: 'installing', operation: { id: 'op1', generation: 1, kind: 'install', phase: 'testing', receivedBytes: 2120897, totalBytes: 2120897, cancellable: true, startedAt: 1, errorCode: null } }), ['验证中', '最小采样', 'zu-rc-ff-prog-ind']],
-    ['9-committing', makeSnap({ seq: 10, component: 'installing', operation: { id: 'op1', generation: 1, kind: 'install', phase: 'committing', receivedBytes: 2120897, totalBytes: 2120897, cancellable: false, startedAt: 1, errorCode: null } }), ['正在完成安装', '原子提交', '取消安装']],
+    ['4-resolving', makeSnap({ seq: 5, component: 'installing', operation: { id: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', generation: 1, kind: 'install', phase: 'resolving', receivedBytes: 0, totalBytes: null, cancellable: true, startedAt: 1, errorCode: null } }), ['安装中', '正在解析官方发布信息', 'zu-rc-ff-prog-ind', '取消安装']],
+    ['5-downloading-det', makeSnap({ seq: 6, component: 'installing', operation: { id: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', generation: 1, kind: 'install', phase: 'downloading', receivedBytes: 1060449, totalBytes: 2120897, cancellable: true, startedAt: 1, errorCode: null } }), ['安装中', '50%', '1 MB / 2 MB', '取消安装']],
+    ['6-verifying', makeSnap({ seq: 7, component: 'installing', operation: { id: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', generation: 1, kind: 'install', phase: 'verifying', receivedBytes: 2120897, totalBytes: 2120897, cancellable: true, startedAt: 1, errorCode: null } }), ['校验中', 'SHA-256', 'zu-rc-ff-prog-ind']],
+    ['7-extracting', makeSnap({ seq: 8, component: 'installing', operation: { id: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', generation: 1, kind: 'install', phase: 'extracting', receivedBytes: 2120897, totalBytes: 2120897, cancellable: true, startedAt: 1, errorCode: null } }), ['解压中', '正在安全解压运行文件', 'zu-rc-ff-prog-ind']],
+    ['8-testing', makeSnap({ seq: 9, component: 'installing', operation: { id: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', generation: 1, kind: 'install', phase: 'testing', receivedBytes: 2120897, totalBytes: 2120897, cancellable: true, startedAt: 1, errorCode: null } }), ['验证中', '最小采样', 'zu-rc-ff-prog-ind']],
+    ['9-committing', makeSnap({ seq: 10, component: 'installing', operation: { id: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', generation: 1, kind: 'install', phase: 'committing', receivedBytes: 2120897, totalBytes: 2120897, cancellable: false, startedAt: 1, errorCode: null } }), ['正在完成安装', '原子提交', '取消安装']],
     ['10-ready-available', makeSnap({ seq: 11, component: 'ready', sensor: 'available', source: 'managed', version: '2.72.0' }), ['已安装', '2.72.0', '插件托管', '传感器：全部可读', '重新检测', '重新安装', '卸载']],
     ['11-ready-partial', makeSnap({ seq: 12, component: 'ready', sensor: 'partial', source: 'managed', version: '2.72.0', elevated: true }), ['已安装', '部分可用（仅部分传感器可读）', '管理员权限下仅采集 GPU 温度']],
     ['12-ready-unknown-temp-off', makeSnap({ seq: 13, component: 'ready', sensor: 'unknown', source: 'managed', version: '2.72.0' }), ['已安装，开启温度监控后采样', '开启温度监控', '重新检测', '卸载']],
     ['13-ready-unavailable', makeSnap({ seq: 14, component: 'ready', sensor: 'unavailable', source: 'managed', version: '2.72.0' }), ['已安装', '硬件未提供可读温度传感器', '重新检测']],
     ['14-ready-permission-limited', makeSnap({ seq: 15, component: 'ready', sensor: 'permission-limited', source: 'managed', version: '2.72.0' }), ['已安装', 'zu-rc-ff-b-warn', '权限受限（未提权）']],
     ['15-ready-error', makeSnap({ seq: 16, component: 'ready', sensor: 'error', source: 'managed', version: '2.72.0', error: 'execution-failed' }), ['已安装', 'zu-rc-ff-b-warn', '采集异常', '组件运行失败']],
-    ['16-ready-update-failed', makeSnap({ seq: 17, component: 'ready', sensor: 'available', source: 'managed', version: '2.71.0', updateAvailable: true, lastOperation: { id: 'op2', kind: 'update', phase: 'failed', errorCode: 'network-timeout', endedAt: 10 } }), ['已安装', '更新未完成，仍使用 2.71.0', '网络超时', '重试更新', '导入官方 ZIP', '复制诊断', '卸载']],
+    ['16-ready-update-failed', makeSnap({ seq: 17, component: 'ready', sensor: 'available', source: 'managed', version: '2.71.0', updateAvailable: true, lastOperation: { id: '0f1e2d3c4b5a69788796a5b4c3d2e1f0', kind: 'update', phase: 'failed', errorCode: 'network-timeout', endedAt: 10 } }), ['已安装', '更新未完成，仍使用 2.71.0', '网络超时', '重试更新', '导入官方 ZIP', '复制诊断', '卸载']],
     ['17-failed-checksum', makeSnap({ seq: 18, component: 'failed', error: 'checksum-mismatch', lastOperation: { id: 'op3', kind: 'install', phase: 'failed', errorCode: 'checksum-mismatch', endedAt: 11 } }), ['安装失败', 'zu-rc-ff-b-danger', '校验失败，未运行下载文件', '重试安装', '导入官方 ZIP', '复制诊断']],
     ['17-failed-cancelled', makeSnap({ seq: 19, component: 'failed', error: 'cancelled', lastOperation: { id: 'op4', kind: 'install', phase: 'cancelled', errorCode: 'cancelled', endedAt: 12 } }), ['已取消', 'zu-rc-ff-b-subtle']],
     ['18-unsupported-linux', makeSnap({ seq: 20, component: 'unsupported', platform: { os: 'linux', arch: 'x64', target: null, supported: false, reason: 'linux-hwmon' }, asset: null }), ['平台说明', '系统使用内置 hwmon，无需安装']],
@@ -240,12 +240,12 @@ test('英文模式（lang === "en"）零裸中文泄露：全部 19 状态与全
     makeSnap({ seq: 2, component: 'absent', platform: { os: 'win32', arch: 'x64', target: 'win32-x64', supported: true, reason: null } }),
     makeSnap({ seq: 3, component: 'checking', sensor: 'checking' }),
     makeSnap({ seq: 4, component: 'external-found', external: [{ candidateId: 'fedcba9876543210fedcba9876543210', label: 'scoop' }] }),
-    makeSnap({ seq: 5, component: 'installing', operation: { id: 'o', generation: 1, kind: 'install', phase: 'resolving', receivedBytes: 0, totalBytes: null, cancellable: true, startedAt: 1, errorCode: null } }),
-    makeSnap({ seq: 6, component: 'installing', operation: { id: 'o', generation: 1, kind: 'install', phase: 'downloading', receivedBytes: 500000, totalBytes: 2000000, cancellable: true, startedAt: 1, errorCode: null } }),
-    makeSnap({ seq: 7, component: 'installing', operation: { id: 'o', generation: 1, kind: 'install', phase: 'verifying', receivedBytes: 2000000, totalBytes: 2000000, cancellable: true, startedAt: 1, errorCode: null } }),
-    makeSnap({ seq: 8, component: 'installing', operation: { id: 'o', generation: 1, kind: 'install', phase: 'extracting', receivedBytes: 2000000, totalBytes: 2000000, cancellable: true, startedAt: 1, errorCode: null } }),
-    makeSnap({ seq: 9, component: 'installing', operation: { id: 'o', generation: 1, kind: 'install', phase: 'testing', receivedBytes: 2000000, totalBytes: 2000000, cancellable: true, startedAt: 1, errorCode: null } }),
-    makeSnap({ seq: 10, component: 'installing', operation: { id: 'o', generation: 1, kind: 'install', phase: 'committing', receivedBytes: 2000000, totalBytes: 2000000, cancellable: false, startedAt: 1, errorCode: null } }),
+    makeSnap({ seq: 5, component: 'installing', operation: { id: 'c1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d6', generation: 1, kind: 'install', phase: 'resolving', receivedBytes: 0, totalBytes: null, cancellable: true, startedAt: 1, errorCode: null } }),
+    makeSnap({ seq: 6, component: 'installing', operation: { id: 'c1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d6', generation: 1, kind: 'install', phase: 'downloading', receivedBytes: 500000, totalBytes: 2000000, cancellable: true, startedAt: 1, errorCode: null } }),
+    makeSnap({ seq: 7, component: 'installing', operation: { id: 'c1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d6', generation: 1, kind: 'install', phase: 'verifying', receivedBytes: 2000000, totalBytes: 2000000, cancellable: true, startedAt: 1, errorCode: null } }),
+    makeSnap({ seq: 8, component: 'installing', operation: { id: 'c1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d6', generation: 1, kind: 'install', phase: 'extracting', receivedBytes: 2000000, totalBytes: 2000000, cancellable: true, startedAt: 1, errorCode: null } }),
+    makeSnap({ seq: 9, component: 'installing', operation: { id: 'c1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d6', generation: 1, kind: 'install', phase: 'testing', receivedBytes: 2000000, totalBytes: 2000000, cancellable: true, startedAt: 1, errorCode: null } }),
+    makeSnap({ seq: 10, component: 'installing', operation: { id: 'c1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d6', generation: 1, kind: 'install', phase: 'committing', receivedBytes: 2000000, totalBytes: 2000000, cancellable: false, startedAt: 1, errorCode: null } }),
     makeSnap({ seq: 11, component: 'ready', sensor: 'available', source: 'managed', version: '2.72.0' }),
     makeSnap({ seq: 12, component: 'ready', sensor: 'partial', source: 'managed', version: '2.72.0', elevated: true }),
     makeSnap({ seq: 13, component: 'ready', sensor: 'unknown', source: 'managed', version: '2.72.0' }),
@@ -271,7 +271,7 @@ test('committing 禁用取消、checksum-mismatch 无忽略校验、downloading 
   const env = loadEnv();
   env.push(makeSnap({
     seq: 1, component: 'installing',
-    operation: { id: 'op1', generation: 1, kind: 'install', phase: 'committing', receivedBytes: 2120897, totalBytes: 2120897, cancellable: false, startedAt: 1, errorCode: null },
+    operation: { id: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', generation: 1, kind: 'install', phase: 'committing', receivedBytes: 2120897, totalBytes: 2120897, cancellable: false, startedAt: 1, errorCode: null },
   }));
   const commitHtml = env.ctx.zuRcFfCardHtml();
   const cancelBtn = (commitHtml.match(/<button[^>]*data-zu-rc-ff-act="cancel"[^>]*>/) || [''])[0];
@@ -280,7 +280,7 @@ test('committing 禁用取消、checksum-mismatch 无忽略校验、downloading 
 
   env.push(makeSnap({
     seq: 2, component: 'installing',
-    operation: { id: 'op2', generation: 1, kind: 'install', phase: 'downloading', receivedBytes: 65536, totalBytes: null, cancellable: true, startedAt: 1, errorCode: null },
+    operation: { id: '0f1e2d3c4b5a69788796a5b4c3d2e1f0', generation: 1, kind: 'install', phase: 'downloading', receivedBytes: 65536, totalBytes: null, cancellable: true, startedAt: 1, errorCode: null },
   }));
   const indHtml = env.ctx.zuRcFfCardHtml();
   assert.ok(indHtml.includes('zu-rc-ff-prog-ind'), 'totalBytes=null 时必须使用不定进度条');
@@ -364,7 +364,7 @@ test('aria-live 节流（跨 10% 或换阶段才播报）与原地刷新不夺�
   env.dom.doc.activeElement = env.dom.externalInput;
   env.push(makeSnap({
     seq: 1, component: 'installing',
-    operation: { id: 'op1', generation: 1, kind: 'install', phase: 'downloading', receivedBytes: 410000, totalBytes: 1000000, cancellable: true, startedAt: 1, errorCode: null },
+    operation: { id: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', generation: 1, kind: 'install', phase: 'downloading', receivedBytes: 410000, totalBytes: 1000000, cancellable: true, startedAt: 1, errorCode: null },
   }));
   assert.equal(env.dom.doc.activeElement, env.dom.externalInput, '外部采样间隔输入框焦点不得被夺走');
   assert.equal(env.dom.liveEl.updates, 1);
@@ -373,11 +373,11 @@ test('aria-live 节流（跨 10% 或换阶段才播报）与原地刷新不夺�
   /* 44% 与 49% 同属 40% 档：视觉更新但 aria-live 不重复播报 */
   env.push(makeSnap({
     seq: 2, component: 'installing',
-    operation: { id: 'op1', generation: 1, kind: 'install', phase: 'downloading', receivedBytes: 440000, totalBytes: 1000000, cancellable: true, startedAt: 1, errorCode: null },
+    operation: { id: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', generation: 1, kind: 'install', phase: 'downloading', receivedBytes: 440000, totalBytes: 1000000, cancellable: true, startedAt: 1, errorCode: null },
   }));
   env.push(makeSnap({
     seq: 3, component: 'installing',
-    operation: { id: 'op1', generation: 1, kind: 'install', phase: 'downloading', receivedBytes: 490000, totalBytes: 1000000, cancellable: true, startedAt: 1, errorCode: null },
+    operation: { id: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', generation: 1, kind: 'install', phase: 'downloading', receivedBytes: 490000, totalBytes: 1000000, cancellable: true, startedAt: 1, errorCode: null },
   }));
   assert.ok(env.dom.contentEl.innerHTML.includes('49%'), '视觉进度已原地刷新');
   assert.equal(env.dom.liveEl.updates, 1, '同 10% 档内绝不逐字节播报');
@@ -387,7 +387,7 @@ test('aria-live 节流（跨 10% 或换阶段才播报）与原地刷新不夺�
   cancelBtn.focus();
   env.push(makeSnap({
     seq: 4, component: 'installing',
-    operation: { id: 'op1', generation: 1, kind: 'install', phase: 'downloading', receivedBytes: 510000, totalBytes: 1000000, cancellable: true, startedAt: 1, errorCode: null },
+    operation: { id: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', generation: 1, kind: 'install', phase: 'downloading', receivedBytes: 510000, totalBytes: 1000000, cancellable: true, startedAt: 1, errorCode: null },
   }));
   assert.equal(env.dom.liveEl.updates, 2, '跨 10% 档触发播报');
   assert.ok(env.dom.liveEl.textContent.includes('50%'));
@@ -396,7 +396,7 @@ test('aria-live 节流（跨 10% 或换阶段才播报）与原地刷新不夺�
   /* 切换到 verifying 阶段：播报一次 */
   env.push(makeSnap({
     seq: 5, component: 'installing',
-    operation: { id: 'op1', generation: 1, kind: 'install', phase: 'verifying', receivedBytes: 1000000, totalBytes: 1000000, cancellable: true, startedAt: 1, errorCode: null },
+    operation: { id: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', generation: 1, kind: 'install', phase: 'verifying', receivedBytes: 1000000, totalBytes: 1000000, cancellable: true, startedAt: 1, errorCode: null },
   }));
   assert.equal(env.dom.liveEl.updates, 3);
   assert.ok(env.dom.liveEl.textContent.includes('SHA-256'));
@@ -631,4 +631,31 @@ test('R3-UI（N-1/N-2/N-3/N-4）：已安装态取消反馈、文案按操作种
   const hChk = env.ctx.zuRcFfCardHtml();
   assert.equal(act(hChk, 'detect'), false, '普通安装失败态不渲染「检测已有 Fastfetch」');
   assert.ok(act(hChk, 'copy-diag'), '普通安装失败态保留「复制诊断」');
+});
+
+test('R4-7（N-8 残留）：已安装态的失败播报按 last.kind 区分——导入 / 重装 / 更新，中英各一套', () => {
+  const id = (c) => c.repeat(32);
+  const cases = [
+    ['import', '导入未完成：', 'Import did not complete: '],
+    ['reinstall', '重装未完成：', 'Reinstall did not complete: '],
+    ['update', '更新未完成：', 'Update did not complete: '],
+  ];
+  for (const lang of ['zh', 'en']) {
+    for (const [kind, zh, en] of cases) {
+      const env = loadEnv({ lang });
+      env.push(makeSnap({
+        seq: 1, component: 'ready', source: 'managed', version: '2.72.0', sensor: 'available',
+        lastOperation: { id: id('f'), kind, phase: 'failed', errorCode: 'network-failed', endedAt: 10 },
+      }));
+      const html = env.ctx.zuRcFfCardHtml();
+      const want = lang === 'en' ? en : zh;
+      assert.ok(html.includes(want), `${lang}/${kind}: aria-live 播报应为「${want}」`);
+      // 同一张卡片里不得再出现别的种类的播报词
+      for (const [k2, zh2, en2] of cases) {
+        if (k2 === kind) continue;
+        const other = lang === 'en' ? en2 : zh2;
+        assert.equal(html.includes(other), false, `${lang}/${kind}: 不应出现「${other}」`);
+      }
+    }
+  }
 });
