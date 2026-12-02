@@ -516,6 +516,7 @@ function fullHarness() {
   const deliveries = [];
   let ffBusy = false;
   let ffInstances = 0;
+  let ffDisposeGate = null;   // 只拦下一次 dispose()：模拟旧实例的在途探测要等一会儿才退出
   let lastFfOpts = null;
   let pyResolveResult = { executable: "/usr/bin/python3", prefixArgs: ["-3"], source: "managed", epoch: 1 };
   let parseFn = (stdout, plat) => ({ ok: true, cpu: 61.5, gpus: [], reason: null, sensorState: "available", rawLen: stdout.length, plat });
@@ -618,7 +619,12 @@ function fullHarness() {
             getRuntime: () => ({ identity: "id#" + idNum }),
             probe: async () => ({ ok: true, stdout: "[]", durationMs: 5 }),
             noteSensor: () => {},
-            dispose: () => { events.push("ff.dispose#" + idNum); },
+            dispose: () => {
+              events.push("ff.dispose#" + idNum);
+              const gate = ffDisposeGate;
+              ffDisposeGate = null;
+              return gate ? gate.then(() => { events.push("ff.dispose-settled#" + idNum); }) : undefined;
+            },
           };
         },
       };
@@ -642,6 +648,7 @@ function fullHarness() {
     get relaunchCalls() { return relaunchCalls; },
     get quitCalls() { return quitCalls; },
     setFfBusy: (v) => { ffBusy = v; },
+    setFfDisposeGate: (p) => { ffDisposeGate = p; },
     setPyResolveResult: (v) => { pyResolveResult = v; },
     setParseFn: (fn) => { parseFn = fn; },
   };
@@ -701,6 +708,30 @@ test("hotReloadMainModules defers whole batch while fastfetchManager is busy and
   assert.deepEqual(JSON.parse(JSON.stringify(h.sysmonInvalidates.at(-1))), { group: "temp", o: { clearSample: false } });
   assert.ok(h.events.indexOf("ff.dispose#1") < h.events.indexOf("ff.create#2"));
   assert.ok(h.acks.length >= 1, "全部热换成功后自动销账 restart marker");
+});
+
+test("hot reload waits for the old fastfetchManager's dispose() to settle before the new instance is built (no probe overlap across instances)", async () => {
+  const h = fullHarness();
+  h.api.createSysmonClientInstance();
+  let release = null;
+  h.setFfDisposeGate(new Promise((r) => { release = r; }));
+  h.mtimes["fastfetch-manager.cjs"] = 2000;
+  h.contents[path.join(h.runtimeDir, "fastfetch-manager.cjs")] = "/* fastfetch-manager.cjs v2 */";
+
+  let settled = false;
+  const swapping = h.api.hotReloadMainModules().then((v) => { settled = true; return v; });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(h.events.includes("ff.dispose#1"), "the old instance's dispose() was called");
+  assert.ok(!h.events.includes("ff.create#2"), "the new instance must not be built while the old one is still settling");
+  assert.equal(settled, false, "the hot-reload tick itself waits");
+  assert.equal(h.sysmonInvalidates.length, 0, "temp is not invalidated before the handover");
+
+  release();
+  assert.equal(await swapping, true);
+  assert.ok(h.events.indexOf("ff.dispose-settled#1") >= 0);
+  assert.ok(h.events.indexOf("ff.dispose-settled#1") < h.events.indexOf("ff.create#2"), "the new instance is built only after dispose() settled");
+  assert.equal(h.api.fastfetchState().manager.id, 2);
+  assert.equal(h.sysmonInvalidates.length, 1, "temp is invalidated once after the handover");
 });
 
 test("relaunch gate blocks restart while fastfetchManager is busy", async () => {

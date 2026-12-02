@@ -42,6 +42,20 @@ const target = FF.resolveTarget({
 const RUN = !!fixtureZip && target.supported && fs.existsSync(fixtureZip);
 const PY = process.env.ZUSAGE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
 
+/* 预热解释器（文件级钩子，两个 describe 共用；按用例名单独跑 A05 也会执行）：Windows runner 上 python.exe 的首次冷启动
+ * （Defender 扫描）偶发超过取锁超时——那量的是机器，不是被测代码；冷启动本身的时序由管理器单测的取锁超时用例锁住。
+ * 兜底定时器 unref()，不拖住事件循环。 */
+test.before(async () => {
+  await new Promise((resolve) => {
+    let child;
+    try { child = spawn(PY, ["-c", "import sys"], { stdio: "ignore", windowsHide: true }); } catch { resolve(); return; }
+    const timer = setTimeout(() => { try { child.kill(); } catch { } resolve(); }, 30000);
+    if (typeof timer.unref === "function") timer.unref();
+    child.once("error", () => { clearTimeout(timer); resolve(); });
+    child.once("close", () => { clearTimeout(timer); resolve(); });
+  });
+});
+
 const SYSMON_SLICE = getInjectSlice("sysmonBlock");
 const FF_INIT = getInjectSlice("fastfetchInitBlock");
 
@@ -165,14 +179,7 @@ test.describe("Fastfetch end-to-end: real manager + real sysmon + inject-main sl
 
   test.before(async () => {
     tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "ff-e2e-"));
-    // 预热解释器：Windows runner 上 python.exe 的首次冷启动（Defender 扫描）偶发超过取锁超时——那量的是机器，不是被测代码
-    await new Promise((resolve) => {
-      let child;
-      try { child = spawn(PY, ["-c", "import sys"], { stdio: "ignore", windowsHide: true }); } catch { resolve(); return; }
-      const timer = setTimeout(() => { try { child.kill(); } catch { } resolve(); }, 30000);
-      child.once("error", () => { clearTimeout(timer); resolve(); });
-      child.once("close", () => { clearTimeout(timer); resolve(); });
-    });
+    // 解释器预热在文件级 test.before（两个 describe 共用）
     runtimeDir = path.join(tmp, "runtime");
     await fsp.mkdir(runtimeDir, { recursive: true });
     await fsp.copyFile(path.join(REPO, "runtime_lock.py"), path.join(runtimeDir, "runtime_lock.py"));
@@ -553,7 +560,10 @@ test.describe("A05: a runtime root with spaces / CJK / accented letters / bracke
     assert.ok(typeof pr.stdout === "string" && pr.stdout.length > 2, "real Fastfetch output came back through that path");
     const checked = await mgr.test();
     assert.equal(checked.ok, true, JSON.stringify(checked));
-    assert.ok(["available", "partial", "unavailable", "error"].includes(checked.sample.sensorState), "sensor state is one of the documented values: " + checked.sample.sensorState);
+    /* 这条路径上真实二进制读到的配置必须能正常解析：sample.ok 恒为 true；sensorState 只接受 Fastfetch 正常运行时的三种结果
+     * （读全 / 读到一部分 / 本机没有可读传感器——CI 虚拟机常见）。「error」只在解析失败时出现，放行它等于把故障蒙成绿灯。 */
+    assert.equal(checked.sample.ok, true, JSON.stringify(checked.sample));
+    assert.ok(["available", "partial", "unavailable"].includes(checked.sample.sensorState), "sensor state is a normal-run value: " + checked.sample.sensorState);
     const snap = JSON.stringify(mgr.status());
     assert.equal(snap.includes(runtimeDir), false, "status snapshot carries no absolute path");
     assert.equal(snap.includes("长目录"), false);

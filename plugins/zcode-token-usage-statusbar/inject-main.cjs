@@ -2870,7 +2870,7 @@ function hotReloadMainModules() {
     .then(() => { hotMainBusy = false; });
   return finished;
 }
-function hotReloadMainModulesOnce() {
+async function hotReloadMainModulesOnce() {
   const changed = [], mtimes = {};
   for (const name of HOT_MAIN_MODULES) {
     let m = 0;
@@ -2926,7 +2926,9 @@ function hotReloadMainModulesOnce() {
   }
   if (changed.includes("fastfetch-manager.cjs") && typeof fastfetchManager !== "undefined") {   // Fastfetch 热换：dispose → purge → 重建 → 定向刷新 temp 组（保留已有样本）
     if (fastfetchManager && typeof fastfetchManager.dispose === "function") {
-      try { fastfetchManager.dispose(); } catch (e) { }
+      /* 等旧实例收尾再重建（async 起 v553）：dispose() 已立即中止在途探测的子进程，栅栏等它退出（有上限）——
+       * 新实例的首拍不会和正在退出的旧进程短暂并发（规格 §8）。上面的忙态门保证此刻没有安装/卸载/授权事务在途。 */
+      try { await fastfetchManager.dispose(); } catch (e) { }
     }
     fastfetchManager = null;
     purge("fastfetch-manager.cjs");

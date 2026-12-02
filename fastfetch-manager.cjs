@@ -1102,7 +1102,14 @@ async function acquireInstallLock(opts) {
     python,
     spawnImpl = spawn,
     timeoutMs = LOCK_ACQUIRE_TIMEOUT_MS,
+    signal,
   } = opts;
+  /* 事务的 AbortSignal（可选）：取消 / dispose() 能立即打断「等 helper 回就绪行」——清定时器、杀子进程、
+   * 解绑监听，按 cancelled 结算，不必等满 timeoutMs（等就绪行的上限已放宽到 10s，不接 signal 的话
+   * 取消最长要干等 10s）。拿到裁决那一刻监听即解绑：事务中途的取消走事务自己的放锁路径，不许从这里杀掉持锁进程。 */
+  const cancelled = () => ({ ok: false, errorCode: ERROR_CODES.CANCELLED });
+
+  if (signal && signal.aborted) return cancelled();
 
   if (typeof python !== "function") {
     return { ok: false, errorCode: ERROR_CODES.DEPENDENCY_UNAVAILABLE };
@@ -1136,6 +1143,7 @@ async function acquireInstallLock(opts) {
   } else {
     await fsp.mkdir(lockDir, { recursive: true });
   }
+  if (signal && signal.aborted) return cancelled();   // 上面跨了 await：起 helper 之前再核一次
 
   return new Promise((resolve) => {
     let child;
@@ -1153,11 +1161,28 @@ async function acquireInstallLock(opts) {
     let settled = false;
     let output = "";
 
+    const detach = () => {
+      if (!signal) return;
+      try { signal.removeEventListener("abort", onAbort); } catch {}
+    };
+    const killHelper = () => {
+      try { child.stdin.destroy(); } catch {}
+      try { child.kill(); } catch {}
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      detach();
+      clearTimeout(timer);
+      killHelper();
+      resolve({ ok: false, errorCode: ERROR_CODES.CANCELLED });
+    };
+
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      try { child.stdin.destroy(); } catch {}
-      try { child.kill(); } catch {}
+      detach();
+      killHelper();
       resolve({ ok: false, errorCode: ERROR_CODES.DEPENDENCY_UNAVAILABLE });
     }, timeoutMs);
     if (typeof timer.unref === "function") timer.unref();
@@ -1165,9 +1190,9 @@ async function acquireInstallLock(opts) {
     const failDep = () => {
       if (settled) return;
       settled = true;
+      detach();
       clearTimeout(timer);
-      try { child.stdin.destroy(); } catch {}
-      try { child.kill(); } catch {}
+      killHelper();
       resolve({ ok: false, errorCode: ERROR_CODES.DEPENDENCY_UNAVAILABLE });
     };
 
@@ -1181,6 +1206,9 @@ async function acquireInstallLock(opts) {
     child.once("close", () => {
       if (!settled) failDep();
     });
+    if (signal) {
+      try { signal.addEventListener("abort", onAbort, { once: true }); } catch { onAbort(); }
+    }
 
     child.stdout.on("data", (chunk) => {
       if (settled) return;
@@ -1203,6 +1231,7 @@ async function acquireInstallLock(opts) {
         return;
       }
       settled = true;
+      detach();
       clearTimeout(timer);
       if (!data.locked) {
         try { child.stdin.end(); } catch {}
@@ -2133,9 +2162,11 @@ function createFastfetchManager(options) {
 
     try {
       // 1. 取跨进程锁
-      lock = await acquireInstallLock({ runtimeDir, lockPath, python, spawnImpl });
+      lock = await acquireInstallLock({ runtimeDir, lockPath, python, spawnImpl, signal: ac.signal });
       if (!lock.ok) {
-        finishOp("failed", lock.errorCode);
+        // 取锁期间被取消 / 销毁（等锁的 helper 已被打断）：按 cancelled 收尾，不把用户取消记成「依赖不可用」——与授权、卸载两个入口同款
+        if (ac.signal.aborted || lock.errorCode === ERROR_CODES.CANCELLED) finishOp("cancelled", ERROR_CODES.CANCELLED);
+        else finishOp("failed", lock.errorCode);
         return;
       }
       if (ac.signal.aborted) {
@@ -2414,8 +2445,9 @@ function createFastfetchManager(options) {
       const opId = operation ? operation.id : null;
       return { ok: true, operationId: opId };
     } catch {
+      // 确认框抛异常时实例已销毁（退出 / 热换）：按 cancelled 回执，与卸载、授权两个入口同款（R5 收口的对称面）
       opGuardBusy = false;
-      return { ok: false, errorCode: ERROR_CODES.EXECUTION_FAILED };
+      return { ok: false, errorCode: disposed ? ERROR_CODES.CANCELLED : ERROR_CODES.EXECUTION_FAILED };
     }
   }
 
@@ -2445,8 +2477,9 @@ function createFastfetchManager(options) {
       const opId = operation ? operation.id : null;
       return { ok: true, operationId: opId };
     } catch {
+      // 文件选择框抛异常时实例已销毁（退出 / 热换）：按 cancelled 回执，与卸载、授权两个入口同款
       opGuardBusy = false;
-      return { ok: false, errorCode: ERROR_CODES.EXECUTION_FAILED };
+      return { ok: false, errorCode: disposed ? ERROR_CODES.CANCELLED : ERROR_CODES.EXECUTION_FAILED };
     }
   }
 
@@ -2528,7 +2561,7 @@ function createFastfetchManager(options) {
     let notifiedRuntimeChange = false;
     let succeeded = false;
     try {
-      lock = await acquireInstallLock({ runtimeDir, lockPath, python, spawnImpl });
+      lock = await acquireInstallLock({ runtimeDir, lockPath, python, spawnImpl, signal: ac.signal });
       if (!lock.ok) {
         return gone(ac) ? cancelled() : { ok: false, errorCode: lock.errorCode };
       }
@@ -2718,7 +2751,7 @@ function createFastfetchManager(options) {
     let notifiedRuntimeChange = false;
     let succeeded = false;
     try {
-      lock = await acquireInstallLock({ runtimeDir, lockPath, python, spawnImpl });
+      lock = await acquireInstallLock({ runtimeDir, lockPath, python, spawnImpl, signal: ac.signal });
       if (!lock.ok) {
         return gone(ac) ? cancelled() : { ok: false, errorCode: lock.errorCode };
       }
@@ -3168,6 +3201,10 @@ function createFastfetchManager(options) {
     }
     const parsed = parse(res.stdout, platform);
     noteSensor(parsed);
+    // 跑不起来或输出解析不了（Fastfetch 报错对象、非法 JSON）：如实报失败——主进程只在该动作 ok 时作废 temp 组（规格 §9「失败不触发」）
+    if (!parsed || parsed.ok !== true) {
+      return { ok: false, errorCode: ERROR_CODES.EXECUTION_FAILED };
+    }
     return { ok: true, status: buildSnapshot(), sample: parsed };
   }
 
@@ -3226,6 +3263,7 @@ const _internals = {
   writeExclusiveFile,
   copyRegularFileExclusive,
   isSafeExternalTarget,
+  LOCK_ACQUIRE_TIMEOUT_MS,   // 只读常量：测试据此锁住「等就绪行」的下限（Windows 上解释器冷启动偶发 >5s）
 };
 
 module.exports = {

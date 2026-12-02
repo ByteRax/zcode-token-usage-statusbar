@@ -36,6 +36,21 @@ async function mkTmpDir(prefix = "ff-test-") {
   return fsp.mkdtemp(path.join(os.tmpdir(), prefix));
 }
 
+/* 递归列出目录下所有文件名（只要文件名）：断言「没有残留临时文件」用 */
+async function listFilesUnder(dir) {
+  const out = [];
+  const walk = async (d) => {
+    let entries = [];
+    try { entries = await fsp.readdir(d, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (e.isDirectory()) await walk(path.join(d, e.name));
+      else out.push(e.name);
+    }
+  };
+  await walk(dir);
+  return out;
+}
+
 /* 真实文件系统 + 平台桩：桩要跟宿主一致。第四轮起外部二进制要求「规范绝对路径」，Windows 宿主上的 darwin 桩
  * 给出的是 C:\… 路径，过不了 POSIX 绝对路径检查（CI 的 Windows 两格曾因此红）；Linux 恒走 hwmon */
 const HOST_PLATFORM_OPTS = process.platform === "win32"
@@ -182,6 +197,16 @@ function makeFakeSpawn(responder) {
 }
 
 const mockPython = async () => ({ cmd: "python3", args: [] });
+
+/* 永不回就绪行的锁 helper：模拟解释器冷启动 / 挂死（fastfetch 二进制的其余调用照常应答） */
+function makeStalledLockSpawn(onHelper) {
+  const responder = (cmd, args, opts, child) => {
+    child.stdout.end("2.72.0\n");
+    child.emit("close", 0, null);
+  };
+  responder.onLock = (cmd, args, opts, child) => { if (onHelper) onHelper(child); };
+  return makeFakeSpawn(responder);
+}
 
 function defaultParse(stdout) {
   const arr = JSON.parse(stdout);
@@ -845,6 +870,169 @@ describe("createFastfetchManager end-to-end (offline)", () => {
       assert.equal(mgr.status().lastOperation.phase, "cancelled");
       assert.equal(mgr.status().component, "absent");
       await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  /* 第六轮（技能收口）：取锁等待接上事务的 AbortSignal。此前取消 / dispose() 要干等满取锁超时（已放宽到 10s），
+   * 且安装事务把「等锁期间被取消、随后 helper 超时」记成 failed / dependency-unavailable。用例超时给到 8s：
+   * 旧行为要等 10s 才收尾，必然超时变红。 */
+  function makeManagerWaitingForLock(tmp, onHelper) {
+    return createFastfetchManager({
+      runtimeDir: tmp,
+      platform: "darwin",
+      arch: "arm64",
+      osRelease: "24.3.0",
+      parse: defaultParse,
+      python: mockPython,
+      confirm: async () => true,
+      _deps: {
+        httpsImpl: makeDownloadMock(),
+        spawnImpl: makeStalledLockSpawn(onHelper),
+        isolatedSlot: true,
+      },
+    });
+  }
+
+  it("cancel while the lock helper is still starting settles as cancelled within a second — helper killed, nothing staged", { timeout: 8000 }, async () => {
+    const tmp = await mkTmpDir("ff-cancel-lock-");
+    let helper = null;
+    try {
+      const mgr = makeManagerWaitingForLock(tmp, (child) => { helper = child; });
+      const started = await mgr.install("install");
+      assert.equal(started.ok, true);
+      await new Promise((r) => setTimeout(r, 150));   // 让事务走到「等 helper 回就绪行」
+      assert.ok(helper, "the lock helper has been spawned");
+      assert.equal(mgr.status().operation && mgr.status().operation.phase, "resolving");
+
+      const t0 = Date.now();
+      const cancelled = await mgr.cancel(started.operationId);
+      assert.equal(cancelled.ok, true);
+      assert.equal(cancelled.cancelled, true);
+      await mgr._waitForIdle();
+      const elapsed = Date.now() - t0;
+      assert.ok(elapsed < 1500, "cancel must interrupt the lock wait at once (took " + elapsed + "ms)");
+      assert.equal(mgr.status().lastOperation.phase, "cancelled", "a user cancel is never reported as dependency-unavailable");
+      assert.equal(mgr.status().component, "absent");
+      assert.equal(helper.killed, true, "the stalled helper is killed");
+      assert.equal(fs.existsSync(path.join(tmp, "tools", "fastfetch", "staging")), false, "the transaction never entered the critical section");
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("dispose() while the lock helper is still starting interrupts it and returns within a second", { timeout: 8000 }, async () => {
+    const tmp = await mkTmpDir("ff-dispose-lock-");
+    let helper = null;
+    try {
+      const mgr = makeManagerWaitingForLock(tmp, (child) => { helper = child; });
+      const started = await mgr.install("install");
+      assert.equal(started.ok, true);
+      await new Promise((r) => setTimeout(r, 150));
+      assert.ok(helper, "the lock helper has been spawned");
+
+      const t0 = Date.now();
+      await mgr.dispose();
+      const elapsed = Date.now() - t0;
+      assert.ok(elapsed < 1500, "dispose() must not wait for the acquire timeout (took " + elapsed + "ms)");
+      assert.equal(helper.killed, true, "the stalled helper is killed");
+      assert.equal(mgr.status().lastOperation.phase, "cancelled");
+      assert.equal(mgr.status().component, "absent");
+      assert.equal((await mgr.install("install")).errorCode, ERROR_CODES.CANCELLED, "disposed instance stays fail-closed");
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("test(): output the parser rejects is a failure (execution-failed), never ok with an error sample", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-test-parse-");
+    let sampleOut = '[{"type":"CPU","result":{"temperature":52.5}},{"type":"GPU","result":[{"name":"Apple M3","temperature":48.0}]}]';
+    /* 生产里的 rcFastfetchParse 对任何输出都不抛、只回 {ok:false}：这里的简化解析器遇到非法 JSON 会抛，按生产契约兜住 */
+    const parseLikeProduction = (stdout) => {
+      try { return defaultParse(stdout); } catch { return { ok: false, cpu: null, gpus: [], reason: "broken-json", sensorState: "error" }; }
+    };
+    try {
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: parseLikeProduction,
+        python: mockPython,
+        confirm: async () => true,
+        _deps: {
+          httpsImpl: makeDownloadMock(),
+          spawnImpl: makeFakeSpawn((cmd, args, opts, child) => {
+            if (args.includes("--version-raw")) {
+              child.stdout.end("2.72.0\n");
+              child.emit("close", 0, null);
+              return;
+            }
+            child.stdout.end(sampleOut);
+            child.emit("close", 0, null);   // Fastfetch 报错时退出码仍可能为 0：只有输出形状能说明失败
+          }),
+          isolatedSlot: true,
+        },
+      });
+      await mgr.install("install");
+      await mgr._waitForIdle();
+      assert.equal(mgr.status().component, "ready");
+
+      const good = await mgr.test();
+      assert.equal(good.ok, true);
+      assert.equal(good.sample.ok, true);
+      assert.equal(good.sample.sensorState, "available");
+
+      sampleOut = '{"error":"failed to parse config"}';
+      const bad = await mgr.test();
+      assert.equal(bad.ok, false, "an unparseable sample must not be reported as a successful re-detect");
+      assert.equal(bad.errorCode, ERROR_CODES.EXECUTION_FAILED);
+      assert.equal(bad.sample, undefined);
+      assert.equal(mgr.status().sensor, "error", "the sensor state is still noted for the card");
+
+      sampleOut = "not json at all";
+      const worse = await mgr.test();
+      assert.equal(worse.ok, false);
+      assert.equal(worse.errorCode, ERROR_CODES.EXECUTION_FAILED);
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("install()/importZip(): a native dialog that throws after dispose() answers cancelled (same as uninstall/useExternal)", async () => {
+    const tmp = await mkTmpDir("ff-dialog-throw-");
+    try {
+      let rejectDialog = null;
+      const pendingDialog = () => new Promise((_, reject) => { rejectDialog = reject; });
+      const base = {
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        _deps: { spawnImpl: makeGoodSpawn(), isolatedSlot: true },
+      };
+
+      const a = createFastfetchManager(Object.assign({}, base, { confirm: pendingDialog }));
+      const pInstall = a.install("install");
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(typeof rejectDialog, "function");
+      await a.dispose();
+      rejectDialog(new Error("owner window destroyed"));
+      assert.deepEqual(await pInstall, { ok: false, errorCode: ERROR_CODES.CANCELLED });
+
+      rejectDialog = null;
+      const b = createFastfetchManager(Object.assign({}, base, { pickFile: pendingDialog }));
+      const pImport = b.importZip();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(typeof rejectDialog, "function");
+      await b.dispose();
+      rejectDialog(new Error("owner window destroyed"));
+      assert.deepEqual(await pImport, { ok: false, errorCode: ERROR_CODES.CANCELLED });
     } finally {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
@@ -1983,7 +2171,117 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
       });
       assert.equal(res.ok, false);
       assert.equal(res.errorCode, ERROR_CODES.DEPENDENCY_UNAVAILABLE);
-      assert.ok(Date.now() - t0 < 2500, "output overflow must fail fast instead of waiting for the 5s acquire timeout");
+      assert.ok(Date.now() - t0 < 2500, "output overflow must fail fast instead of waiting for the 10s acquire timeout");
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("acquireInstallLock: the default wait for the ready line is never below 10s (a Windows interpreter cold start can exceed 5s)", () => {
+    assert.equal(typeof _internals.LOCK_ACQUIRE_TIMEOUT_MS, "number");
+    assert.ok(_internals.LOCK_ACQUIRE_TIMEOUT_MS >= 10000, "LOCK_ACQUIRE_TIMEOUT_MS=" + _internals.LOCK_ACQUIRE_TIMEOUT_MS);
+  });
+
+  it("acquireInstallLock: a helper that never answers the ready line is killed at timeoutMs → dependency-unavailable", { timeout: 10000 }, async () => {
+    const tmp = await mkTmpDir("ff-lock-timeout-");
+    let helper = null;
+    try {
+      const t0 = Date.now();
+      const res = await _internals.acquireInstallLock({
+        runtimeDir: tmp,
+        lockPath: path.join(tmp, "tools", "fastfetch", "locks", "install.lock"),
+        python: mockPython,
+        spawnImpl: makeStalledLockSpawn((child) => { helper = child; }),
+        timeoutMs: 80,
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.errorCode, ERROR_CODES.DEPENDENCY_UNAVAILABLE);
+      assert.ok(helper && helper.killed === true, "the silent helper must be killed");
+      const elapsed = Date.now() - t0;
+      assert.ok(elapsed >= 70 && elapsed < 5000, "settles at timeoutMs, neither earlier nor at the default: " + elapsed + "ms");
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("acquireInstallLock: abort while the helper has not answered kills it at once and resolves cancelled", { timeout: 10000 }, async () => {
+    const tmp = await mkTmpDir("ff-lock-abort-");
+    let helper = null;
+    try {
+      const ac = new AbortController();
+      const pending = _internals.acquireInstallLock({
+        runtimeDir: tmp,
+        lockPath: path.join(tmp, "tools", "fastfetch", "locks", "install.lock"),
+        python: mockPython,
+        spawnImpl: makeStalledLockSpawn((child) => { helper = child; }),
+        signal: ac.signal,
+      });
+      await new Promise((r) => setTimeout(r, 60));
+      assert.ok(helper, "the helper is already spawned");
+      const t0 = Date.now();
+      ac.abort();
+      const res = await pending;
+      const elapsed = Date.now() - t0;
+      assert.equal(res.ok, false);
+      assert.equal(res.errorCode, ERROR_CODES.CANCELLED);
+      assert.ok(elapsed < 1000, "abort must not wait for the acquire timeout: " + elapsed + "ms");
+      assert.equal(helper.killed, true, "the stalled helper is killed");
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("acquireInstallLock: an already-aborted signal resolves cancelled without spawning the helper", async () => {
+    const tmp = await mkTmpDir("ff-lock-aborted-");
+      let spawns = 0;
+      try {
+        const ac = new AbortController();
+        ac.abort();
+        const stalled = makeStalledLockSpawn();
+        const res = await _internals.acquireInstallLock({
+          runtimeDir: tmp,
+          lockPath: path.join(tmp, "tools", "fastfetch", "locks", "install.lock"),
+          python: mockPython,
+          spawnImpl: (cmd, args, opts) => { spawns += 1; return stalled(cmd, args, opts); },
+          signal: ac.signal,
+        });
+      assert.equal(res.ok, false);
+      assert.equal(res.errorCode, ERROR_CODES.CANCELLED);
+      assert.equal(spawns, 0, "nothing is spawned for an aborted transaction");
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("acquireInstallLock: aborting after the verdict does not kill the lock holder; release still works", { timeout: 10000 }, async () => {
+    const tmp = await mkTmpDir("ff-lock-late-abort-");
+    let helper = null;
+    try {
+      const ac = new AbortController();
+      const spawnImpl = makeFakeSpawn({
+        onLock(cmd, args, opts, child) {
+          helper = child;
+          child.stdout.write('{"locked":true}\n');
+          child.stdin.on("end", () => {
+            child.exitCode = 0;
+            child.emit("close", 0, null);
+          });
+          child.stdin.resume();
+        },
+      });
+      const res = await _internals.acquireInstallLock({
+        runtimeDir: tmp,
+        lockPath: path.join(tmp, "tools", "fastfetch", "locks", "install.lock"),
+        python: mockPython,
+        spawnImpl,
+        signal: ac.signal,
+      });
+      assert.equal(res.ok, true);
+      ac.abort();   // 事务中途取消：由事务自己的放锁路径收尾
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(helper.killed, false, "an abort after the verdict must not kill the lock holder");
+      await res.release();
+      assert.equal(helper.exitCode, 0, "release closes stdin and the holder exits cleanly");
     } finally {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
@@ -3482,6 +3780,7 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
     const ptr = path.join(ff, "current.json");
     const versionsDir = path.join(ff, "versions");
     let failPointer = false;
+    let mgr = null;
     fsp.rename = async function (a, b, ...rest) {
       if (failPointer && b === ptr) {
         const err = new Error("simulated disk full");
@@ -3491,9 +3790,10 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
       return origRename.call(this, a, b, ...rest);
     };
     try {
-      const mgr = createFastfetchManager(mgrOpts(tmp));
+      mgr = createFastfetchManager(mgrOpts(tmp));
       await importToReady(mgr);
-      const first = JSON.parse(await fsp.readFile(ptr, "utf8"));
+      const firstText = await fsp.readFile(ptr, "utf8");
+      const first = JSON.parse(firstText);
       failPointer = true;
       assert.equal((await mgr.importZip()).ok, true);
       await mgr._waitForIdle();
@@ -3502,15 +3802,17 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
       assert.equal(mgr.status().lastOperation.errorCode, ERROR_CODES.DISK_SPACE);
       assert.equal(mgr.status().component, "ready", "the previous runtime is still the installed one");
       assert.equal(mgr.status().source, "managed");
-      assert.deepEqual(JSON.parse(await fsp.readFile(ptr, "utf8")), first, "pointer byte-identical: only the temp copy is unlinked");
+      assert.equal(await fsp.readFile(ptr, "utf8"), firstText, "pointer byte-identical (raw text): only the temp copy is unlinked");
       assert.equal((await fsp.readdir(versionsDir)).length, 2, "the renamed-but-uncommitted version dir stays until the next locked cleanup");
       assert.equal((await fsp.readdir(path.join(ff, "staging"))).length, 0, "staging is empty");
+      assert.deepEqual((await listFilesUnder(ff)).filter((n) => n.endsWith(".tmp")), [], "no temp file is left anywhere under tools/fastfetch");
       assert.ok(await mgr.getRuntime(), "the previous runtime still validates");
       assert.equal((await mgr.probe()).ok, true, "the previous runtime still samples");
       await importToReady(mgr);               // 下一次成功安装：持锁清理没有指针引用的版本目录
       assert.equal((await fsp.readdir(versionsDir)).length, 1, "only the newly committed version dir is left");
     } finally {
       fsp.rename = origRename;
+      if (mgr) await mgr.dispose();
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
@@ -3558,6 +3860,7 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
     const ptr = path.join(ff, "current.json");
     const versionsDir = path.join(ff, "versions");
     let busyBudget = 0;                     // > 0：版本目录的改名还能失败这么多次
+    let mgr = null;
     fsp.rename = async function (a, b, ...rest) {
       if (busyBudget > 0 && typeof b === "string" && b.startsWith(versionsDir + path.sep)) {
         busyBudget -= 1;
@@ -3568,14 +3871,16 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
       return origRename.call(this, a, b, ...rest);
     };
     try {
-      const mgr = createFastfetchManager(mgrOpts(tmp));
+      mgr = createFastfetchManager(mgrOpts(tmp));
       await importToReady(mgr);
       const first = JSON.parse(await fsp.readFile(ptr, "utf8"));
       busyBudget = 2;                        // 瞬时忙：重试后成功
       await importToReady(mgr);
+      assert.equal(busyBudget, 0, "both transient EPERM were absorbed by the retry ladder");
+      const second = JSON.parse(await fsp.readFile(ptr, "utf8"));
+      assert.notEqual(second.dir, first.dir, "the version dir was really replaced through the retried rename");
       assert.equal((await fsp.readdir(versionsDir)).length, 1, "the committed version dir replaced the previous one through the normal cleanup");
       busyBudget = 99;                       // 一直忙：重试耗尽后干净失败
-      const second = JSON.parse(await fsp.readFile(ptr, "utf8"));
       assert.equal((await mgr.importZip()).ok, true);
       await mgr._waitForIdle();
       busyBudget = 0;
@@ -3588,6 +3893,7 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
       assert.equal((await mgr.probe()).ok, true, "the previous runtime still samples");
     } finally {
       fsp.rename = origRename;
+      if (mgr) await mgr.dispose();
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
