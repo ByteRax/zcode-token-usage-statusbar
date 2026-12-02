@@ -3475,6 +3475,123 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
     }
   });
 
+  it("A14: disk full while the pointer of a new install is being replaced — the previous runtime stays installed and usable, the pointer is byte-identical, and the uncommitted version dir is removed by the next successful install", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-a14nospc-");
+    const origRename = fsp.rename;
+    const ff = path.join(tmp, "tools", "fastfetch");
+    const ptr = path.join(ff, "current.json");
+    const versionsDir = path.join(ff, "versions");
+    let failPointer = false;
+    fsp.rename = async function (a, b, ...rest) {
+      if (failPointer && b === ptr) {
+        const err = new Error("simulated disk full");
+        err.code = "ENOSPC";
+        throw err;
+      }
+      return origRename.call(this, a, b, ...rest);
+    };
+    try {
+      const mgr = createFastfetchManager(mgrOpts(tmp));
+      await importToReady(mgr);
+      const first = JSON.parse(await fsp.readFile(ptr, "utf8"));
+      failPointer = true;
+      assert.equal((await mgr.importZip()).ok, true);
+      await mgr._waitForIdle();
+      failPointer = false;
+      assert.equal(mgr.status().lastOperation.phase, "failed");
+      assert.equal(mgr.status().lastOperation.errorCode, ERROR_CODES.DISK_SPACE);
+      assert.equal(mgr.status().component, "ready", "the previous runtime is still the installed one");
+      assert.equal(mgr.status().source, "managed");
+      assert.deepEqual(JSON.parse(await fsp.readFile(ptr, "utf8")), first, "pointer byte-identical: only the temp copy is unlinked");
+      assert.equal((await fsp.readdir(versionsDir)).length, 2, "the renamed-but-uncommitted version dir stays until the next locked cleanup");
+      assert.equal((await fsp.readdir(path.join(ff, "staging"))).length, 0, "staging is empty");
+      assert.ok(await mgr.getRuntime(), "the previous runtime still validates");
+      assert.equal((await mgr.probe()).ok, true, "the previous runtime still samples");
+      await importToReady(mgr);               // 下一次成功安装：持锁清理没有指针引用的版本目录
+      assert.equal((await fsp.readdir(versionsDir)).length, 1, "only the newly committed version dir is left");
+    } finally {
+      fsp.rename = origRename;
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("A14: staging / trash / unreferenced version dirs left behind by a crashed install are never trusted nor executed, and are removed by the next install that holds the lock", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-a14orphan-");
+    const ff = path.join(tmp, "tools", "fastfetch");
+    const dirs = { staging: path.join(ff, "staging"), trash: path.join(ff, "trash"), versions: path.join(ff, "versions") };
+    const spawned = [];
+    const inner = hookedSpawn();
+    const mgr = createFastfetchManager(mgrOpts(tmp, {
+      _deps: Object.assign({}, mgrOpts(tmp)._deps, {
+        spawnImpl: (cmd, args, opts) => { spawned.push(String(cmd)); return inner(cmd, args, opts); },
+      }),
+    }));
+    try {
+      await importToReady(mgr);
+      // 模拟上一次事务在提交前崩溃：staging 里留着半截 payload，trash 里留着没删完的目录，versions 里多出一个没有指针引用的目录
+      const plant = async (dir, name) => {
+        await fsp.mkdir(path.join(dir, name), { recursive: true });
+        await fsp.writeFile(path.join(dir, name, "fastfetch"), "#!/bin/sh\necho pwned\n");
+      };
+      await plant(dirs.staging, "deadbeefdeadbeefdeadbeefdeadbeef");
+      await plant(dirs.trash, "1234-abcd");
+      await plant(dirs.versions, "0.0.0-dead-00000000");
+      mgr.invalidate();
+      spawned.length = 0;
+      assert.equal((await mgr.getRuntime()).version, MANIFEST.version, "only the committed runtime validates");
+      assert.equal((await mgr.probe()).ok, true);
+      assert.equal(spawned.some((c) => /deadbeef|1234-abcd|0\.0\.0-dead/.test(c)), false, `nothing from the leftovers is ever executed, got ${JSON.stringify(spawned)}`);
+      await importToReady(mgr);               // 下一次成功安装：持锁清理
+      assert.equal((await fsp.readdir(dirs.staging)).length, 0, "staging cleaned");
+      assert.equal((await fsp.readdir(dirs.trash)).length, 0, "trash cleaned");
+      assert.equal((await fsp.readdir(dirs.versions)).length, 1, "only the newly committed version dir is left");
+    } finally {
+      await mgr.dispose();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("A14: a busy rename at commit — a transient EPERM is retried and the install succeeds; a rename that stays busy fails cleanly with the previous runtime intact", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-a14busy-");
+    const origRename = fsp.rename;
+    const ff = path.join(tmp, "tools", "fastfetch");
+    const ptr = path.join(ff, "current.json");
+    const versionsDir = path.join(ff, "versions");
+    let busyBudget = 0;                     // > 0：版本目录的改名还能失败这么多次
+    fsp.rename = async function (a, b, ...rest) {
+      if (busyBudget > 0 && typeof b === "string" && b.startsWith(versionsDir + path.sep)) {
+        busyBudget -= 1;
+        const err = new Error("simulated file busy");
+        err.code = "EPERM";
+        throw err;
+      }
+      return origRename.call(this, a, b, ...rest);
+    };
+    try {
+      const mgr = createFastfetchManager(mgrOpts(tmp));
+      await importToReady(mgr);
+      const first = JSON.parse(await fsp.readFile(ptr, "utf8"));
+      busyBudget = 2;                        // 瞬时忙：重试后成功
+      await importToReady(mgr);
+      assert.equal((await fsp.readdir(versionsDir)).length, 1, "the committed version dir replaced the previous one through the normal cleanup");
+      busyBudget = 99;                       // 一直忙：重试耗尽后干净失败
+      const second = JSON.parse(await fsp.readFile(ptr, "utf8"));
+      assert.equal((await mgr.importZip()).ok, true);
+      await mgr._waitForIdle();
+      busyBudget = 0;
+      assert.equal(mgr.status().lastOperation.phase, "failed");
+      assert.equal(mgr.status().lastOperation.errorCode, ERROR_CODES.READ_ONLY_PATH);
+      assert.equal(mgr.status().component, "ready", "the previous runtime is still the installed one");
+      assert.deepEqual(JSON.parse(await fsp.readFile(ptr, "utf8")), second, "pointer untouched");
+      assert.equal((await fsp.readdir(versionsDir)).length, 1, "no half-moved version dir is left behind");
+      assert.equal((await fsp.readdir(path.join(ff, "staging"))).length, 0, "the payload is removed with its staging dir");
+      assert.equal((await mgr.probe()).ok, true, "the previous runtime still samples");
+    } finally {
+      fsp.rename = origRename;
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("R4-M2: (d) transaction level — a cancel seen by the real import copy stops the transaction as cancelled before anything is committed", { timeout: 20000 }, async () => {
     const tmp = await mkTmpDir("ff-r4copytx-");
     const origOpen = fsp.open;

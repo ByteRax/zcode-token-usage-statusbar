@@ -505,3 +505,49 @@ test.describe("Fastfetch end-to-end: real manager + real sysmon + inject-main sl
     assert.equal(probeCalls, before, "无订阅零进程");
   });
 });
+
+/* 验收 A05：运行根含空格 / 中文 / 重音字母 / 括号方括号，且路径较长——真实管理器 + 真实跨进程锁 + 真实二进制。
+ * 参数一律按 argv 数组传、不经 shell；状态快照与 IPC 回执不得出现任何绝对路径。 */
+test.describe("A05: a runtime root with spaces / CJK / accented letters / brackets (real binary)", { skip: RUN ? false : "需要本平台官方资产夹具且目标已启用（Linux 走 hwmon；ARM64 目标已启用）" }, () => {
+  let tmp, runtimeDir, h, mgr;
+  test.before(async () => {
+    tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "ff-e2e-a05-"));
+    runtimeDir = path.join(tmp, "空 格 ünïcödé ✓ (x) [y]", "长目录".repeat(12), "runtime");
+    await fsp.mkdir(runtimeDir, { recursive: true });
+    await fsp.copyFile(path.join(REPO, "runtime_lock.py"), path.join(runtimeDir, "runtime_lock.py"));
+    h = makeHarness(runtimeDir, () => fixtureZip);
+    mgr = h.sb.initFastfetchManager();
+  });
+  test.after(async () => {
+    try { if (mgr) await mgr.dispose(); } catch { }
+    try { if (h && h.sb.sysmonClient) h.sb.sysmonClient.dispose(); } catch { }
+    await fsp.rm(tmp, { recursive: true, force: true }).catch(() => { });
+    assert.equal(netAttempts, 0, "e2e 不得触达网络");
+  });
+  test("import, integrity check, real --version-raw and a real sample all run from that root; no path leaks into the snapshot", { timeout: 60000 }, async () => {
+    assert.ok(runtimeDir.includes(" ") && /[^\x00-\x7f]/.test(runtimeDir) && /[\[\]()]/.test(runtimeDir), "control: the root really carries special characters");
+    assert.ok(runtimeDir.length > 120, "control: the root is clearly longer than the default runtime root (" + runtimeDir.length + " chars)");
+    // 走生产同款的 IPC 通道：原生文件选择框挂在发起请求的本地窗口上（直接调 mgr.importZip() 没有 owner 窗口，会被当成用户取消）
+    const before = h.deliveries.length;
+    await h.sb.handleResmonRequest({ action: "resmon-fastfetch-import", requestId: "r-a05-import" }, h.wc);
+    const reply = h.deliveries.slice(before).find((x) => x.requestId === "r-a05-import");
+    assert.ok(reply && reply.result.ok, JSON.stringify(reply && reply.result));
+    await mgr._waitForIdle();
+    const st = mgr.status();
+    assert.equal(st.component, "ready", JSON.stringify(st.lastOperation));
+    assert.equal(st.source, "managed");
+    const ptr = JSON.parse(await fsp.readFile(path.join(runtimeDir, "tools", "fastfetch", "current.json"), "utf8"));
+    const binName = MANIFEST.assets[st.asset.id].binaryName;
+    assert.equal(fs.existsSync(path.join(runtimeDir, "tools", "fastfetch", ptr.dir, binName)), true, "the binary is installed under that root");
+    assert.ok(await mgr.getRuntime(), "integrity check passes under that root");
+    const pr = await mgr.probe();             // 真实二进制：版本核对 + 采样（有没有温度读数取决于机器）
+    assert.equal(pr.ok, true, JSON.stringify(pr));
+    assert.ok(typeof pr.stdout === "string" && pr.stdout.length > 2, "real Fastfetch output came back through that path");
+    const checked = await mgr.test();
+    assert.equal(checked.ok, true, JSON.stringify(checked));
+    assert.ok(["available", "unavailable"].includes(checked.sample.sensorState), "sensor state is reported honestly: " + checked.sample.sensorState);
+    const snap = JSON.stringify(mgr.status());
+    assert.equal(snap.includes(runtimeDir), false, "status snapshot carries no absolute path");
+    assert.equal(snap.includes("长目录"), false);
+  });
+});
