@@ -248,6 +248,7 @@ phase     = resolving | downloading | verifying | extracting | testing | committ
 - Tooltip 在 `source === "fastfetch" && reason === "no-sensor"` 时用「硬件未提供可读温度传感器（不提权）」，不用 hwmon 时代的「不提权、不装工具」。
 - 未安装引导：`reason === "fastfetch-not-installed"` 时显示轻量按钮「安装传感器组件」，只做 `zuRcTipOpenSettings("resources", "[data-zu-rc-ff-card]")`（打开设置、滚动、聚焦），**不触发下载**。已安装无读数给「重新检测」（`resmon-fastfetch-test`），不催重装。
 - 不修改 `zuRcRcBlock` 为设置页强开温度订阅；温度开关关闭时卡片显示「已安装，开启温度监控后采样」+ 一键开启既有指标开关。
+- 温度沿用资源中心既有的「仅 `system` 范围」指标规则（与电池同款）：顶栏只在监控范围为「整机系统」时渲染温度格；顶栏停在「ZCode 应用」或「插件自身」范围时不显示温度，也不为顶栏采样（`zuRcTopScopesFor` 只报当前展示范围）。读数在三处可见：卡片正文（设置页在场即订阅全部启用范围）、Tooltip「系统」页签、监控范围为「整机系统」时的顶栏温度格。开启温度监控不改用户的 `activeScope`；用户指南须写明这一点（2026-12-03 真机实证：顶栏停在「ZCode 应用」范围时开启温度监控，顶栏无变化属预期）。
 - 新增 CSS 一律走设计 Token（`var(--zu-ui-c-<T>,var(--color-<host>,回退))`、字号用 `calc(var(--ui-font-size,14px) ± Npx)`），图标复用 `ZU_ICONS`，`check_ui_consistency.py --check` 与 `overlay-ui-token-wraps.test.cjs` 必须保持通过。
 
 ## 12. 安全必测矩阵（每条对应一条回归测试）

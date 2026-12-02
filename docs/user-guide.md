@@ -425,7 +425,7 @@ token 数量单位默认跟随 **⚙ → 通用 →「中文单位（万/亿）�
 
 ### 硬件传感器增强（可选 Fastfetch 组件）
 
-在 **⚙ → 资源与性能中心 → 资源监控** 顶部，macOS（15+）与 Windows x64 用户可以按需启用可选的 **Fastfetch** 硬件传感器组件，用来补充采集本机 CPU / GPU 温度（接入系统范围 `temperature:system`；其余所有指标与既有采集保持不变；Linux 保持内置 `hwmon`，无需安装）。
+在 **⚙ → 资源与性能中心 → 资源监控** 顶部，macOS（15+）与 Windows x64 / ARM64（Windows 11 on ARM）用户可以按需启用可选的 **Fastfetch** 硬件传感器组件，用来补充采集本机 CPU / GPU 温度（接入系统范围 `temperature:system`；其余所有指标与既有采集保持不变；Linux 保持内置 `hwmon`，无需安装）。
 
 界面截图（隔离第二实例实拍，深色主题）：
 
@@ -442,6 +442,16 @@ token 数量单位默认跟随 **⚙ → 通用 →「中文单位（万/亿）�
 ![安装进行中（浅色主题，夹具渲染）](fastfetch/card-downloading-light-fixture.png)
 
 ![硬件没有提供可读温度传感器（夹具渲染）](fastfetch/tooltip-no-sensor-dark-fixture.png)
+
+真实用户客户端实拍（部署到本机后经卡片「一键安装」装好官方组件，深色主题）：未安装态、已安装并开启温度监控后的卡片读数、tooltip「系统」页签里的 CPU 与 GPU 温度。
+
+![真实客户端：未安装态的 Fastfetch 卡片](fastfetch/card-not-installed-real-client.png)
+
+![真实客户端：已安装并开启温度监控后的卡片读数](fastfetch/card-ready-real-client.png)
+
+![真实客户端：tooltip「系统」页签的 CPU 与 GPU 温度](fastfetch/tooltip-system-real-client.png)
+
+**在哪里看到读数**：温度与「电池」一样属于「整机系统」范围的指标。开启温度监控后，读数直接显示在本卡片的正文里；资源监控 tooltip 的「系统」页签列出 CPU 与各 GPU；顶栏的温度格只在监控范围为「整机系统」时出现——顶栏停在「ZCode 应用」或「插件自身」范围时不显示温度，也不为顶栏采样，用顶栏左侧的「切换监控范围」按钮（或「显示设置」里的「当前监控范围」）切到「整机系统」后才显示。开启温度监控不会改动你的顶栏监控范围。
 
 **安装前提与默认边界**
 
