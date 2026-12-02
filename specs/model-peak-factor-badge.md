@@ -11,17 +11,24 @@
     - `V3` → 使用 `factors_v3`（基础积分制：高峰 `1.00×`、非高峰 `0.50×`；`glm-5.3-flash` 11.24–12.24 限时 50% 活动期为 `0.25×/0.50×`）；
     - `V1` / `V2` → 使用 `factors`（历史套餐倍率：5.4 `0.67×/2.00×`、5.3 `1.00×/3.00×`、5.3-flash `0.40×/1.20×` 或限时 `0.20×/0.60×`、5.3-flashx `1.00×/3.00×`）；
     - 订阅版本暂缺（quota 未就绪/关闭/Z.ai 无订阅端点）→ 若快照含 `factors_v3` 默认按现行官网 V3 口径（`factors_v3`）展示，旧 Python 无 `factors_v3` 时兼容回退 `factors`；一旦 `quota` 拉取到 `V1`/`V2`，由 `heavy()` 对账原位更新。
-- **显示内容**：按当前时段单值（快照生成时 Python 判定的 `is_peak`，**恒两位小数**如 `2.00×`/`0.67×`/`1.00×`/`0.50×`——尾零裁剪会让各行宽窄不一、左缘参差，v484 真机反馈修正）；悬停 title 带双档全貌：`高峰 X× · 非高峰 Y×（<版本口径说明>，高峰：周一至五 14:00–18:00）`，双档同用两位小数格式化。弹层打开中跨 18:00 不实时变（维护者已拍板，2026-11-26）；快照泵刷新后由 heavy 对账更新。
+- **显示内容**：按当前时段单值（快照生成时 Python 判定的 `is_peak`，**恒两位小数**如 `2.00×`/`0.67×`/`1.00×`/`0.50×`——尾零裁剪会让各行宽窄不一、左缘参差，v484 真机反馈修正）；悬停 title 带双档全貌：`高峰 X× · 非高峰 Y×（<版本口径说明>，高峰：周一至五 14:00–18:00）`，双档同用两位小数格式化。弹层打开中跨 18:00 **倍率**不实时变（维护者已拍板，2026-11-26）；快照泵刷新后由 heavy 对账更新。v546 起横条内的倒计时是显示层实时量，与倍率翻档不是一回事：倒计时按绝对目标时刻重算，倍率仍只认权威快照。
 - **高峰期显著标明与时段提示**：
   - **行级倍率视觉区分**：`is_peak` 为真时，行右缘倍率改用醒目警告色（`var(--color-warning, #d97706)`、`font-weight: 500`）；非高峰期维持弱化灰（`var(--color-foreground-subtle, #8791a3)`、`font-weight: 400`）。
-  - **弹层顶部显著横条（`[data-zusage-peak-banner]`）**：当 `is_peak` 为真且当前弹层存在至少一行门控通过的 GLM 编码计划模型时，在 `[data-composer-model-list]` 正上方（无该容器时回退首条门控通过行的父容器前）插入 `.zu-peak-banner` 横条，显著标明「⚡ 当前为高峰期」及「高峰倍率生效中」；`is_peak` 为假时由门控通过实例摘除（非 GLM 实例仍整体 no-op）。
-  - **悬停高峰时段提示**：鼠标悬停（或键盘聚焦）`.zu-peak-banner` 时，通过纯 CSS 显隐的内部浮层 `.zu-peak-pop`（带 `::before` 悬停桥接防滑入断触、随弹层销毁、不挂 `document.body`、不新增全局监听器）及原生 `title` 提示高峰时段：**周一至周五 14:00–18:00（北京时间）**，其余时段及周末全天为非高峰。气泡内附可点击来源链接（`来源：BigModel 官方套餐用量说明 ↗`），点击优先走 `window.zcode.openExternal`（兜底 `window.open`）打开对应官方说明页（V3 打开 `https://docs.bigmodel.cn/cn/coding-plan/overview#%E7%A7%AF%E5%88%86%E6%8A%B5%E6%89%A3%E8%AE%A1%E7%AE%97%E6%96%B9%E5%BC%8F`，V1/V2/团队打开 `https://docs.bigmodel.cn/cn/coding-plan/notice/usage-revision#%E4%B8%89%E3%80%81%E5%8E%86%E5%8F%B2%E5%A5%97%E9%A4%90%E7%94%A8%E9%87%8F%E8%AF%B4%E6%98%8E%E5%A4%87%E6%9F%A5`）。
+  - **弹层顶部显著横条（`[data-zusage-peak-banner]`）**：当 `is_peak` 为真且当前弹层存在至少一行门控通过的 GLM 编码计划模型时，在 `[data-composer-model-list]` 正上方（无该容器时回退首条门控通过行的父容器前）插入 `.zu-peak-banner` 横条。单行两段：左侧状态 `⚡ 当前为高峰期`；右侧倒计时胶囊（等宽数字）+ 后缀 `后进入错峰折扣`。原「高峰倍率生效中」永久移除（v546），倍率信息只在行右缘与悬停气泡里。`is_peak` 为假时由门控通过实例摘除（非 GLM 实例仍整体 no-op）。
+  - **横条倒计时状态机（v546）**：只消费快照 `peak.glm_plan.next_change_at`（epoch 秒）与本机墙钟，按 `next_change_at * 1000 - Date.now()` **绝对重算**，不做 `remaining--` 递减。三种展示态：
+    - **S1 倒计时**：`next_change_at` 为合法整数秒且 `delta > 0` → 右段 `HH:MM:SS`（总小时数不取模 24，两位小时）+ `后进入错峰折扣`；剩余秒 `ceil(delta / 1000)`，最后不足 1 秒显示 `00:00:01`。显示上限 `99:59:59`，超出按「暂不可用」降级（防毫秒误传与无界文本）。
+    - **S2 时段更新中**：`is_peak` 仍为真但 `delta <= 0` → 左段改 `⚡ 时段更新中`，右段隐藏数字、显示 `等待更新`；**不**把 `is_peak` 翻成假、**不**改行倍率、**不**自己发请求。等下一帧权威快照：转非高峰则原逻辑摘条 + 行倍率回灰；转新峰段则按新 `next_change_at` 恢复 S1。
+    - **S3 倒计时暂不可用**：`next_change_at` 缺失/非整数/非正/非有限/数量级异常 → 左段保持 `⚡ 当前为高峰期`，右段整段隐藏；不渲染 `NaN`、负数或 `00:00:00`。悬停气泡与 `title` 说明时间暂不可用。
+  - **刷新链路**：倒计时由既有 `heavy()`（约 600ms 可见对账）与 `hcObserver` 驱动，**不新增 interval / timeout / observer / IPC / 网络请求 / 全局扫描**；同秒重复对账不产生 DOM 写，仅数字文本变化时写同一节点。倒计时到点后横条停留 S2，直到下一权威帧改写 `is_peak` 或 `next_change_at`。
+  - **悬停高峰时段提示**：鼠标悬停（或键盘聚焦）`.zu-peak-banner` 时，通过纯 CSS 显隐的内部浮层 `.zu-peak-pop`（带 `::before` 悬停桥接防滑入断触、随弹层销毁、不挂 `document.body`、不新增全局监听器）及原生 `title` 提示高峰时段：**周一至周五 14:00–18:00（北京时间）**，其余时段及周末全天为非高峰。S2 的 `title` 改述「倒计时已到点，正在等待新快照更新」，S3 改述「倒计时时间暂不可用」，避免与横条文案互相矛盾。气泡内附可点击来源链接（`来源：BigModel 官方套餐用量说明 ↗`），点击优先走 `window.zcode.openExternal`（兜底 `window.open`）打开对应官方说明页（V3 打开 `https://docs.bigmodel.cn/cn/coding-plan/overview#%E7%A7%AF%E5%88%86%E6%8A%B5%E6%89%A3%E8%AE%A1%E7%AE%97%E6%96%B9%E5%BC%8F`，V1/V2/团队打开 `https://docs.bigmodel.cn/cn/coding-plan/notice/usage-revision#%E4%B8%89%E3%80%81%E5%8E%86%E5%8F%B2%E5%A5%97%E9%A4%90%E7%94%A8%E9%87%8F%E8%AF%B4%E6%98%8E%E5%A4%87%E6%9F%A5`）。倒计时不写 `aria-live`，不每秒向屏幕阅读器播报。
+  - **窄宽降级（v546，纯 CSS 容器查询，无 JS 测量）**：横条自身为 `container-type:inline-size` 的查询容器。空间不足时依次：① 后缀由 `后进入错峰折扣` 换成 `后错峰`；② 后缀整段隐藏，只留状态 + 时间胶囊；③ 左段单行省略（`text-overflow:ellipsis`），完整语义留在原生 `title` / 悬停气泡。任何档位都不得换行、横向滚动、截断数字或加高横条（高度由原 padding/line-height 决定，胶囊只做水平内边距）。
 - **UI**（参考维护者提供的截图，v484 定稿）：行右缘成列对齐（`margin-left:auto` + 恒两位小数 + `font-variant-numeric:tabular-nums`）、字号**随行文本**（不缩小）、`var(--color-foreground-subtle)` 弱化灰、`padding-right:6px` 与选中 ✓（引擎为 `absolute right-2`，位于 `pr-8` padding 区）留呼吸空隙且零重叠；文档流内追加在行内徽标容器末尾。
 - **非对称多实例语义**：门控不过的实例对徽标**整体 no-op（绝不摘除）**——多个分栏多实例并发扫描同一弹层 DOM，防止非 GLM 窗格实例扯掉 GLM 窗格实例刚挂的徽标；摘除/更新只由门控通过的实例按数据失配驱动。
 
 ## 数据契约
 
 - 快照新增顶层 `peak` 段：`{"glm_plan": {"is_peak": bool, "next_change_at": int, "factors": [["glm-5.4",0.67,2.0],["glm-5.3",1.0,3.0],["glm-5.3-flash",0.2,0.6],["glm-5.3-flashx",1.0,3.0]], "factors_v3": [["glm-5.4",0.5,1.0],["glm-5.3",0.5,1.0],["glm-5.3-flash",0.25,0.5],["glm-5.3-flashx",0.5,1.0]], "flash_promo": bool}}`（11.24–12.24 限时活动期 `glm-5.3-flash` 在 `factors` 为 `[0.2, 0.6]`、在 `factors_v3` 为 `[0.25, 0.5]`，活动外分别为 `[0.4, 1.2]` 与 `[0.5, 1.0]`）。生产端 `token_pricing.peak_snapshot_segment()`（唯一事实源），经 `zusage.snapshot(include_peak=…)` 注入，`_peak_segment_safe` 宽捕获、异常省略字段不拖垮快照。
+- `next_change_at` 是 `next_peak_change(sec, 'glm-plan')` 返回的 **Unix epoch 秒**（`is_peak_time` 同口径，北京日历判定，`None` 表示非法输入）。前端只做 `×1000` 后与 `Date.now()` 求差，**不**复刻 14–18 窗口、不读本机小时/星期/时区、不据此推断官方新倍率；下游若传毫秒，按数量级异常降级 S3。
 - 门控边界与 `speed_history` 完全同旗：serve 路径 `include_peak=not lean`、桌面 JSON 路径 `include_peak=desktop`；CLI 报表/MCP 不走 `snapshot()`（另链查询，零影响）；手机中继 lean 链不带该段（`mobile-relay.cjs` lean 语义已证）。远端子查询投影无 `peak` 键（契约测试锁定）。
 - 兼容性：旧 Python + 新 overlay → 段缺失静默；新 Python + 旧 overlay → 未知键被忽略。段内无凭据、无身份信息。
 
@@ -31,11 +38,13 @@
 - 行级供应商：最近祖先 `[data-model-provider-key]`，值=`registry-provider:<providerId>`，剥前缀即 quota 链 id。祖先缺失时回退：行 testid value 的首个 `/` 前段 → 本 pane 身份（`quotaSelection.providerId`/`effectiveQuotaProvider`）。
 - 模型名：行 testid value 首个 `/` 后段（registry 模型 name=modelId），缺失时回退行内首个带 `title` 的 span（跳过倍率徽标自身，防其 title 被当模型名造成挂摘振荡），再回退整行文本。
 - 挂点：行内徽标容器 `span.flex.min-w-0.flex-1`（无则行末尾）末尾追加；带 `data-zusage-peak` 标记幂等。高峰期横条 `[data-zusage-peak-banner]` 优先插在 `[data-composer-model-list]` 之前（`PickerContent` 对非列表直系子元素自动 `shrink-0`，吸顶不随列表滚动），无该列表容器时回退插在首条门控通过行之前。
+- 横条结构（v546）：`.zu-peak-banner` 三个直系子节点，顺序固定 `[状态左段, 右段容器, .zu-peak-pop]`（气泡恒为末子，宿主与测试按此定位）。右段容器内为 `[倒计时胶囊, 长后缀, 短后缀, 等待文案]`，靠 `hidden` 属性与容器查询切换；文字用 `textContent`，不拼 `innerHTML`。
 - 接线：复用 12 分片 hcObserver rAF 回调 + `heavy()` 对账，**不新增监听器**；弹层关闭徽标随宿主 DOM 销毁，dispose 零新增。
 - 文案同步：徽标 title 与横条悬停提示内嵌「周一至五/周一至周五 14:00–18:00」展示文案，官方窗口变更时（只改 Python `PEAK_HOURS`）须同步 11 分片该字符串。
 
 ## 验收
 
-- Node：`tests/overlay-model-peak-badge.test.cjs`——行级门控三段回退、命中/未收录、幂等重挂、React 复用行原位更新、数据失配摘除、门控不过 no-op（不摘他人徽标）、两位小数格式化、快照缺段静默、div/button 双容器、高峰期横条挂载/悬停时段文案/非高峰摘除/翻档切换颜色与横条。
+- Node：`tests/overlay-model-peak-badge.test.cjs`——行级门控三段回退、命中/未收录、幂等重挂、React 复用行原位更新、数据失配摘除、门控不过 no-op（不摘他人徽标）、两位小数格式化、快照缺段静默、div/button 双容器、高峰期横条挂载/悬停时段文案/非高峰摘除/翻档切换颜色与横条；v546 起另锁倒计时纯函数（固定时钟、`ceil` 边界、`99:59:59` 上限、毫秒误传/NaN/负数降级）、S1/S2/S3 三态文案、复用分支逐秒原位更新同节点、同秒零重复写、旧代节点缺子引用就地重建一次。
+- 视觉：真实生成的 `overlay.js` 注入 QA 复刻页，构造模型选择器行与 `peak.glm_plan` 帧，截深/浅主题、正常与 320/280/240/200px 宽、S1/S2/S3 与非峰摘除；记录横条高度（同主题同字号与原版差 ≤2 CSS px）与数字是否等宽。
 - Python：`peak_snapshot_segment` 形状与异常安全；快照门控（桌面/serve 带、lean 不带）与远端投影无 `peak` 键。
 - 实机：BigModel 个人窗格开选择器，GLM-5.4/5.3/5.3-Flash/5.3-FlashX 四行右缘现当前时段倍率（FlashX 显体验版 1.00×/3.00×）、Highspeed 无；工作日 14–18 高峰实做、18:00 后重开验证非高峰值；providerMenu 浏览、普通下拉、非 GLM 窗格不串。

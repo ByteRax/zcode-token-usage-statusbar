@@ -145,34 +145,54 @@
       }
       return null;
     }
-    function syncModelPeakBanner(isPeak, firstOkRow, isV3) {
-      var existing = null;
-      try {
-        if (typeof document.querySelector === "function") existing = document.querySelector("[data-zusage-peak-banner]");
-      } catch (e) { }
-      if (!isPeak) {
-        if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
-        return;
-      }
-      var docUrl = isV3 ? ZU_PEAK_V3_DOC_URL : ZU_PEAK_DOC_URL;
-      var anchor = zuPeakBannerAnchor(firstOkRow);
-      if (!anchor || !anchor.parent || typeof anchor.parent.insertBefore !== "function") return;
-      if (existing && existing.isConnected && existing.parentNode === anchor.parent) {
-        existing.__zuPeakDocUrl = docUrl;
-        return;
-      }
-      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
-      var banner = document.createElement("div");
+    var ZU_PEAK_TITLE = "当前为高峰期 · 高峰时段：周一至五 14:00–18:00（北京时间），其余时段及周末为非高峰";
+    var ZU_PEAK_TITLE_EXPIRED = "当前为高峰期 · 倒计时已到点，正在等待新快照更新";
+    var ZU_PEAK_TITLE_NO_TIME = "当前为高峰期 · 倒计时时间暂不可用（高峰时段：周一至五 14:00–18:00 北京时间）";
+    function zuPeakCountdown(nextChangeAtSec, nowMs) {
+      /* 横条倒计时投影（specs/model-peak-factor-badge.md「横条倒计时状态机」）：只消费快照
+       * next_change_at（epoch 秒）与调用方墙钟，按绝对目标时刻重算、不做 remaining-- 递减。
+       * 非法 / 数量级异常（如误传毫秒）一律 unavailable——宁可隐藏数字，也不伪造「已进入
+       * 非高峰」或渲染 NaN / 负值。返回值只喂展示层，不改 is_peak、不改倍率。
+       *   countdown = 未到点（ceil 秒，上限 99:59:59）/ expired = 已到点等新帧 / unavailable */
+      if (typeof nextChangeAtSec !== "number" || !isFinite(nextChangeAtSec) ||
+          Math.floor(nextChangeAtSec) !== nextChangeAtSec || nextChangeAtSec <= 0 ||
+          typeof nowMs !== "number" || !isFinite(nowMs)) return { kind: "unavailable", text: "" };
+      var delta = nextChangeAtSec * 1000 - nowMs;
+      if (!isFinite(delta)) return { kind: "unavailable", text: "" };
+      if (delta <= 0) return { kind: "expired", text: "" };
+      var n = Math.ceil(delta / 1000);
+      if (!isFinite(n) || n > 359999) return { kind: "unavailable", text: "" };   // UI 上限 99:59:59
+      var pad = function (x) { return (x < 10 ? "0" : "") + x; };
+      return { kind: "countdown", text: pad(Math.floor(n / 3600)) + ":" + pad(Math.floor(n / 60) % 60) + ":" + pad(n % 60) };
+    }
+    function zuPeakBannerBuild(banner, docUrl) {
+      /* 建横条（只在这里建节点）：子序固定 [左段, 右段容器, .zu-peak-pop]，气泡恒为末子 */
       banner.__zuPeakDocUrl = docUrl;
       banner.setAttribute("data-zusage-peak-banner", "1");
       banner.setAttribute("tabindex", "0");
       banner.className = "zu-peak-banner";
-      banner.setAttribute("title", "当前为高峰期 · 高峰时段：周一至五 14:00–18:00（北京时间），其余时段及周末为非高峰");
+      banner.setAttribute("title", ZU_PEAK_TITLE);
       var lead = document.createElement("span");
+      lead.className = "zu-peak-banner-lead";
       lead.textContent = "⚡ 当前为高峰期";
-      var sub = document.createElement("span");
-      sub.className = "zu-peak-banner-sub";
-      sub.textContent = "高峰倍率生效中";
+      var right = document.createElement("span");
+      right.className = "zu-peak-banner-right";
+      var count = document.createElement("span");
+      count.className = "zu-peak-count";
+      var tail = document.createElement("span");
+      tail.className = "zu-peak-banner-sub";
+      tail.textContent = "后进入错峰折扣";
+      var tailShort = document.createElement("span");
+      tailShort.className = "zu-peak-banner-sub2";
+      tailShort.textContent = "后错峰";
+      var wait = document.createElement("span");
+      wait.className = "zu-peak-wait";
+      wait.textContent = "等待更新";
+      wait.hidden = true;
+      right.appendChild(count);
+      right.appendChild(tail);
+      right.appendChild(tailShort);
+      right.appendChild(wait);
       var pop = document.createElement("div");
       pop.className = "zu-peak-pop";
       var popT = document.createElement("div");
@@ -206,9 +226,56 @@
       pop.appendChild(popS);
       pop.appendChild(popLink);
       banner.appendChild(lead);
-      banner.appendChild(sub);
+      banner.appendChild(right);
       banner.appendChild(pop);
-      try { anchor.parent.insertBefore(banner, anchor.before); } catch (e) { }
+      banner.__zuPeakLead = lead;
+      banner.__zuPeakRight = right;
+      banner.__zuPeakCount = count;
+      banner.__zuPeakTail = tail;
+      banner.__zuPeakTailShort = tailShort;
+      banner.__zuPeakWait = wait;
+      return banner;
+    }
+    function zuPeakBannerRender(banner, nextChangeAt, nowMs) {
+      /* 每拍只改变化项：同秒同态零 DOM 写；数字只在秒变化时写同一节点（不重建） */
+      var st = zuPeakCountdown(nextChangeAt, nowMs);
+      var show = st.kind === "countdown";
+      var expired = st.kind === "expired";
+      var leadTxt = expired ? "⚡ 时段更新中" : "⚡ 当前为高峰期";
+      var countTxt = show ? st.text : "";
+      if (banner.__zuPeakLead.textContent !== leadTxt) banner.__zuPeakLead.textContent = leadTxt;
+      if (banner.__zuPeakCount.textContent !== countTxt) banner.__zuPeakCount.textContent = countTxt;
+      /* hidden 用 CSS !important 兜住（右段容器自带 display:inline-flex，UA 的 [hidden] 会被压掉） */
+      if (banner.__zuPeakCount.hidden !== !show) banner.__zuPeakCount.hidden = !show;
+      if (banner.__zuPeakTail.hidden !== !show) banner.__zuPeakTail.hidden = !show;
+      if (banner.__zuPeakTailShort.hidden !== !show) banner.__zuPeakTailShort.hidden = !show;
+      if (banner.__zuPeakWait.hidden !== !expired) banner.__zuPeakWait.hidden = !expired;
+      if (banner.__zuPeakRight.hidden !== (st.kind === "unavailable")) banner.__zuPeakRight.hidden = st.kind === "unavailable";
+      var title = expired ? ZU_PEAK_TITLE_EXPIRED : (st.kind === "unavailable" ? ZU_PEAK_TITLE_NO_TIME : ZU_PEAK_TITLE);
+      if (banner.getAttribute("title") !== title) banner.setAttribute("title", title);
+    }
+    function syncModelPeakBanner(isPeak, firstOkRow, isV3, nextChangeAt) {
+      var existing = null;
+      try {
+        if (typeof document.querySelector === "function") existing = document.querySelector("[data-zusage-peak-banner]");
+      } catch (e) { }
+      if (!isPeak) {
+        if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+        return;
+      }
+      var docUrl = isV3 ? ZU_PEAK_V3_DOC_URL : ZU_PEAK_DOC_URL;
+      var anchor = zuPeakBannerAnchor(firstOkRow);
+      if (!anchor || !anchor.parent || typeof anchor.parent.insertBefore !== "function") return;
+      /* 复用分支也必须走统一渲染——否则倒计时停在建条那一刻（v546 前这里只更新 docUrl 就 return） */
+      var banner = (existing && existing.isConnected && existing.parentNode === anchor.parent &&
+                    existing.__zuPeakCount && existing.__zuPeakRight) ? existing : null;
+      if (banner) banner.__zuPeakDocUrl = docUrl;
+      if (existing && existing !== banner && existing.parentNode) existing.parentNode.removeChild(existing);
+      if (!banner) banner = zuPeakBannerBuild(document.createElement("div"), docUrl);
+      zuPeakBannerRender(banner, nextChangeAt, Date.now());
+      if (banner.parentNode !== anchor.parent) {
+        try { anchor.parent.insertBefore(banner, anchor.before); } catch (e) { }
+      }
     }
     function syncModelPeakBadges() {
       if (inactive()) return;
@@ -283,6 +350,6 @@
         if (badge.textContent !== txt) badge.textContent = txt;
         if (badge.getAttribute("title") !== tip) badge.setAttribute("title", tip);
       }
-      if (firstOkRow) syncModelPeakBanner(!!seg.is_peak, firstOkRow, bannerV3);
-      else if (hasV1Skip) syncModelPeakBanner(false, null, false);
+      if (firstOkRow) syncModelPeakBanner(!!seg.is_peak, firstOkRow, bannerV3, seg.next_change_at);
+      else if (hasV1Skip) syncModelPeakBanner(false, null, false, null);
     }
