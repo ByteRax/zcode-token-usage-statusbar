@@ -3781,13 +3781,25 @@ def _speed_history_safe(con, sid=""):
         return None
 
 
-def _peak_segment_safe():
+def _peak_plan_version_cfg(cfg):
+    """config.json pricing.peak_plan_version（v545）：用户钉套餐代际（v2/v3），
+    缺省/空/非法值由 token_pricing 归一为自动（version_override 空串）。"""
+    try:
+        p = (cfg or {}).get("pricing")
+        v = p.get("peak_plan_version") if isinstance(p, dict) else None
+    except Exception:
+        return ""
+    return str(v or "").strip()
+
+
+def _peak_segment_safe(version_override=""):
     """peak 段（specs/model-peak-factor-badge.md）：纯函数现算，任何异常返回 None
-    （渲染端判空静默），不拖垮整帧快照；价表模块缺失（旧运行目录）同 None。"""
+    （渲染端判空静默），不拖垮整帧快照；价表模块缺失（旧运行目录）同 None。
+    version_override：配置钉套餐代际（pricing.peak_plan_version），透传纯函数归一。"""
     if _pricing is None:
         return None
     try:
-        return _pricing.peak_snapshot_segment()
+        return _pricing.peak_snapshot_segment(version_override=version_override)
     except Exception:
         return None
 
@@ -5387,7 +5399,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
             # v480 模型选择器峰谷倍率（specs/model-peak-factor-badge.md）：与 speed_history
             # 同门控；价表模块缺失/异常省略（None），渲染端判空静默。CLI/MCP 不走本函数，
             # 手机中继 lean 链与远端子查询不带，纯函数现算无缓存
-            **({"peak": _peak_segment_safe()} if include_peak else {}),
+            **({"peak": _peak_segment_safe(version_override=_peak_plan_version_cfg(cfg))} if include_peak else {}),
             # v331 全部项目聚合（specs/all-projects-usage.md）：桌面快照链顶层可选字段；
             # 无连接/缺列降级时省略，渲染端判空显「暂不可用」，不借当前项目数据冒充
             # 规则 27：同时带 all_projects_rev（与 speed_history_rev 同款；降级省略时 rev 一并省略）

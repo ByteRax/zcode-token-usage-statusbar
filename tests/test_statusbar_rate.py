@@ -917,6 +917,9 @@ class PeakSnapshotGateTests(unittest.TestCase):
     中继 lean 请求不带；价表模块缺失降级 None 不拖垮整帧。"""
 
     def snap(self, **kw):
+        cfg = kw.pop("cfg", None)
+        if cfg is None:
+            cfg = {"context_window": 200000}
         con = sqlite3.connect(":memory:")
         self.addCleanup(con.close)
         con.row_factory = sqlite3.Row
@@ -925,7 +928,7 @@ class PeakSnapshotGateTests(unittest.TestCase):
         proxy = mock.Mock(wraps=con)
         proxy.close = mock.Mock()
         with mock.patch.object(zusage, "connect", return_value=proxy), \
-             mock.patch.object(zusage, "load_config", return_value={"context_window": 200000}), \
+             mock.patch.object(zusage, "load_config", return_value=cfg), \
              mock.patch.object(zusage, "_AGG_CACHE", {}), \
              mock.patch.object(zusage, "_scan_session_ids", return_value=[]), \
              mock.patch.object(zusage, "_remote_setup", return_value=None):
@@ -954,6 +957,23 @@ class PeakSnapshotGateTests(unittest.TestCase):
         self.assertIsInstance(g["next_change_at"], int)
         self.assertEqual([f[0] for f in g["factors"]],
                          ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx"])
+
+    def test_config_pins_plan_version_into_snapshot(self):
+        # v545 配置钉代际管道：config.pricing.peak_plan_version → 快照 version_override
+        #（变异审查 H：整条管道曾被证零覆盖，配置侧断链全绿）
+        base = {"context_window": 200000}
+        cfg = dict(base, pricing={"peak_plan_version": " V3 "})
+        g = self.snap(include_peak=True, cfg=cfg)["peak"]["glm_plan"]
+        self.assertEqual(g["version_override"], "v3")
+        cfg = dict(base, pricing={"peak_plan_version": "v2"})
+        g = self.snap(include_peak=True, cfg=cfg)["peak"]["glm_plan"]
+        self.assertEqual(g["version_override"], "v2")
+        # 非法值与非 dict pricing 安全归一空串（pricing 段损坏不能让快照崩）
+        for pricing in ({"peak_plan_version": "max"}, {"peak_plan_version": "V1"},
+                        {"peak_plan_version": 7}, 7, None):
+            cfg = dict(base, pricing=pricing)
+            g = self.snap(include_peak=True, cfg=cfg)["peak"]["glm_plan"]
+            self.assertEqual(g["version_override"], "", "pricing=%r 应归一空串" % (pricing,))
 
     def test_pricing_module_missing_degrades_none(self):
         with mock.patch.object(zusage, "_pricing", None):
