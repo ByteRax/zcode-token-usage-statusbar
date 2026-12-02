@@ -111,16 +111,22 @@ class HookAgentDetectionTests(unittest.TestCase):
                         sys.modules["zusage"] = saved
 
     def test_missing_plugin_roots_delegates_to_zusage_detect_agent(self):
-        called = []
-        fake_zusage = types.SimpleNamespace(
-            AGENT_ZCODE="zcode",
-            detect_agent=lambda: (called.append("called") or "workbuddy"),
-        )
-        with mock.patch.dict(sys.modules, {"zusage": fake_zusage}), \
-                mock.patch.dict(os.environ, {}, clear=True):
-            self.assertFalse(self.prompt_hook._is_zcode_agent())
-            self.assertFalse(self.session_hook._is_zcode_agent())
-        self.assertEqual(len(called), 2)
+        # 不预置 sys.modules["zusage"]，确保真正命中缺失双根变量时的 import zusage 回退分支
+        with tempfile.TemporaryDirectory(prefix="zusage-missing-roots-") as home_tmp:
+            base_home = {"HOME": home_tmp, "USERPROFILE": home_tmp}
+            saved = sys.modules.pop("zusage", None)
+            try:
+                with mock.patch.dict(os.environ, base_home, clear=True), \
+                        mock.patch.object(sys, "path", list(sys.path)):
+                    self.assertTrue(self.prompt_hook._is_zcode_agent())
+                    self.assertIn("zusage", sys.modules)
+                    sys.modules.pop("zusage", None)
+                    self.assertTrue(self.session_hook._is_zcode_agent())
+                    self.assertIn("zusage", sys.modules)
+            finally:
+                sys.modules.pop("zusage", None)
+                if saved is not None:
+                    sys.modules["zusage"] = saved
 
     def test_preloaded_zusage_module_stub_still_takes_precedence(self):
         stub = types.SimpleNamespace(AGENT_ZCODE="zcode", detect_agent=lambda: "workbuddy")
@@ -158,17 +164,26 @@ class HookAgentDetectionTests(unittest.TestCase):
                  {"CODEBUDDY_PLUGIN_ROOT": str(PLUGIN), "ZCODE_PLUGIN_ROOT": str(PLUGIN)}),
                 ("session-workbuddy", SESSION_HOOK, '{"source":"startup"}', runtime_on,
                  {"CODEBUDDY_PLUGIN_ROOT": str(PLUGIN), "ZCODE_PLUGIN_ROOT": str(PLUGIN)}),
+                ("session-zcode", SESSION_HOOK, '{"source":"startup"}', runtime_on,
+                 {"ZCODE_PLUGIN_ROOT": str(PLUGIN), "ZCODE_SESSION_ID": "sess_start_perf",
+                  "ZUSAGE_RATE_STATE_FILE": str(root / "state_session.json"),
+                  "ZUSAGE_PLUGIN_ASAR": str(root / "missing.asar")}),
             )
             for label, script, stdin_data, rt, extra in scenarios:
                 with self.subTest(scenario=label):
+                    if label == "session-zcode":
+                        (rt / ".plugin-overlay-optout").write_text("1", encoding="utf-8")
                     env = _isolated_env(home, rt, **extra)
                     proc = subprocess.run(
                         [sys.executable, "-B", "-c", probe, str(script), stdin_data],
                         capture_output=True, encoding="utf-8", env=env, cwd=str(home), timeout=20)
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     out = json.loads(proc.stdout.strip())
-                    if "workbuddy" in label:
+                    if "workbuddy" in label or label == "session-zcode":
                         self.assertEqual(out, {"suppressOutput": True})
+                        if label == "session-zcode":
+                            state = json.loads((root / "state_session.json").read_text(encoding="utf-8"))
+                            self.assertEqual(state["sessionId"], "sess_start_perf")
                     elif label == "prompt-zcode-off":
                         self.assertEqual(out["hookSpecificOutput"]["additionalContext"], "")
                         state = json.loads((root / "state_off.json").read_text(encoding="utf-8"))

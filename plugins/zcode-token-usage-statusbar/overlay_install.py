@@ -362,12 +362,12 @@ def _asar_cache_key(pi, asar):
     if not isinstance(fields, (tuple, list)) or not fields:
         fields = _ASAR_STAMP_FIELDS
     try:
-        version = plugin_version()
-        if not isinstance(version, str) or not version:
-            return None
         resolved = Path(asar).resolve()
         stamp = file_stamp(resolved)
         if not _valid_asar_stamp(stamp, fields):
+            return None
+        version = plugin_version()
+        if not isinstance(version, str) or not version:
             return None
         patchers = {}
         for name in ("patch_install.py", "renderer_bridge.py"):
