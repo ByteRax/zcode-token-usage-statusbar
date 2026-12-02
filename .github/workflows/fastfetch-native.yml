@@ -106,7 +106,7 @@ jobs:
           - name: windows-arm64
             os: windows-11-arm
             is_win: true
-            extra_args: "--allow-unverified-targets"
+            extra_args: ""
           - name: macos-intel
             os: macos-15-intel
             is_win: false
@@ -128,7 +128,7 @@ jobs:
           node-version: "22"
 
       # 端到端用例在本平台用官方资产夹具走真实管理器 → 真实 sysmon → inject-main 切片 → 真实二进制；
-      # Linux 温度恒走 hwmon，该文件在 Linux 自行跳过；win32-arm64 未启用时同样跳过。
+      # Linux 温度恒走 hwmon，该文件在 Linux 自行跳过；四个原生格的目标在清单里都已启用。
       - name: Run Fastfetch & sysmon unit + end-to-end tests
         shell: bash
         run: node --test tests/fastfetch-manager.test.cjs tests/sysmon-fastfetch.test.cjs tests/inject-fastfetch.test.cjs tests/fastfetch-e2e.test.cjs

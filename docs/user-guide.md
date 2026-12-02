@@ -452,7 +452,7 @@ token 数量单位默认跟随 **⚙ → 通用 →「中文单位（万/亿）�
 - **平台支持与已知边界**：
   - **macOS**：需要 macOS 15+（使用官方通用二进制；Apple Silicon 上运行 x64 Electron/Rosetta 时自动经 `/usr/bin/arch -arm64` 走原生切片）；CPU 温度为 SMC 聚合读数而非逐核心。
   - **Windows x64**：支持按需安装；CPU 温度由 Fastfetch 报告（可能为 ACPI 温区，不承诺封装/核心温度），部分 AMD 等机型可能仅报 GPU 温度，详情卡会如实标注「GPU 温度」。
-  - **Windows ARM64**：入口默认禁用，待原生 ARM64 验证完成后开放（不会以 x64 模拟冒充原生支持）。
+  - **Windows ARM64**（Windows 11 on ARM）：使用官方 aarch64 包原生运行，不走 x64 模拟；已在 GitHub 的 ARM64 原生 runner 上实测下载、安装、校验与运行，物理机上的温度读数取决于机型传感器。
   - **Linux**：沿用系统 `/sys/class/hwmon`，不显示安装按钮。
 
 **操作方式**

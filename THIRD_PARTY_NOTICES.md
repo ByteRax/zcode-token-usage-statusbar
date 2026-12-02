@@ -117,7 +117,7 @@ SOFTWARE.
 
 ## Fastfetch（可选硬件传感器组件，MIT；Windows 官方包内嵌 PawnIO.Modules，LGPL-2.1-or-later）
 
-本插件「资源监控与性能优化中心」的可选硬件传感器增强功能（`fastfetch-manager.cjs`，规格见 `specs/fastfetch-sensor-enhancement.md`）允许 macOS 15+ 与 Windows x64 用户在设置面板中按需安装上游 [fastfetch-cli/fastfetch](https://github.com/fastfetch-cli/fastfetch) 的固定官方发行版，用于采集本机 CPU / GPU 温度。
+本插件「资源监控与性能优化中心」的可选硬件传感器增强功能（`fastfetch-manager.cjs`，规格见 `specs/fastfetch-sensor-enhancement.md`）允许 macOS 15+ 与 Windows x64 / ARM64（Windows 11 on ARM）用户在设置面板中按需安装上游 [fastfetch-cli/fastfetch](https://github.com/fastfetch-cli/fastfetch) 的固定官方发行版，用于采集本机 CPU / GPU 温度。
 
 - **本插件不分发任何二进制或驱动**：插件包与 Release ZIP 中不含 `fastfetch`、`fastfetch.exe` 或任何驱动文件；只有在用户显式点击安装并确认后，才由用户本机直接从上游官方 GitHub Release 下载固定版本并校验 SHA256，同时随运行文件保留上游 `LICENSE`。
 - **Fastfetch 上游许可（MIT）**：Fastfetch 以 MIT 许可发布（Copyright (c) 2021-2026 Linus Dierheimer & Carter Li，完整许可文本随官方发行包 `LICENSE` 提供并保留在 `<runtimeDir>/tools/fastfetch/versions/<version>-<assetId>/LICENSE`）。

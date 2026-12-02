@@ -144,7 +144,7 @@ function makeHarness(runtimeDir, pickSource) {
   return { sb, wc, pushes, deliveries, dialogs, logs };
 }
 
-test.describe("Fastfetch end-to-end: real manager + real sysmon + inject-main slices + real binary", { skip: RUN ? false : "需要本平台官方资产夹具且目标已启用（Linux 走 hwmon；win32-arm64 未启用）" }, () => {
+test.describe("Fastfetch end-to-end: real manager + real sysmon + inject-main slices + real binary", { skip: RUN ? false : "需要本平台官方资产夹具且目标已启用（Linux 走 hwmon；ARM64 目标已启用）" }, () => {
   let tmp, runtimeDir, h, mgr, asset, binName, pick;
   const lastTempFrames = () => h.pushes.map((js) => parsePush(js, "__zusageSysmon")).filter(Boolean).map((f) => f.v2 && f.v2.s && f.v2.s["temperature:system"]);
   const lastTemp = () => { const a = lastTempFrames(); return a[a.length - 1]; };

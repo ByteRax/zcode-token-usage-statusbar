@@ -214,7 +214,7 @@ describe("MANIFEST & platform resolution", () => {
     assert.equal(Object.isFrozen(MANIFEST), true);
     assert.equal(Object.isFrozen(MANIFEST.assets), true);
     assert.equal(Object.isFrozen(MANIFEST.assets["win32-x64"]), true);
-    assert.equal(MANIFEST.assets["win32-arm64"].enabled, false);
+    assert.equal(MANIFEST.assets["win32-arm64"].enabled, true);
     assert.equal(ERROR_CODES.MANIFEST_UNAPPROVED, "manifest-unapproved");
     assert.equal(ERROR_CODES.TOO_LATE, "too-late");
   });
@@ -233,12 +233,19 @@ describe("MANIFEST & platform resolution", () => {
     assert.equal(winX64.target, "win32-x64");
     assert.equal(winX64.asset.name, "fastfetch-windows-amd64.zip");
 
-    const winArmDisabled = _internals.resolveTarget({ platform: "win32", arch: "arm64", osRelease: "10.0.26100" });
+    // Windows ARM64 已在 GitHub windows-11-arm 原生 runner 上经本仓安装器真实下载、安装、校验并运行通过：清单 enabled 为真
+    const winArm = _internals.resolveTarget({ platform: "win32", arch: "arm64", osRelease: "10.0.26100" });
+    assert.equal(winArm.supported, true);
+    assert.equal(winArm.target, "win32-arm64");
+    assert.equal(winArm.asset.name, "fastfetch-windows-aarch64.zip");
+
+    // 清单把某个目标标成未验证（enabled:false）时默认关闭，只有带测试专用开关才放行
+    const armOff = { ...MANIFEST, assets: { ...MANIFEST.assets, "win32-arm64": { ...MANIFEST.assets["win32-arm64"], enabled: false } } };
+    const winArmDisabled = _internals.resolveTarget({ platform: "win32", arch: "arm64", osRelease: "10.0.26100", manifest: armOff });
     assert.equal(winArmDisabled.supported, false);
     assert.equal(winArmDisabled.reason, "target-disabled");
-
     const winArmAllowed = _internals.resolveTarget({
-      platform: "win32", arch: "arm64", osRelease: "10.0.26100", allowUnverifiedTargets: true,
+      platform: "win32", arch: "arm64", osRelease: "10.0.26100", manifest: armOff, allowUnverifiedTargets: true,
     });
     assert.equal(winArmAllowed.supported, true);
     assert.equal(winArmAllowed.target, "win32-arm64");

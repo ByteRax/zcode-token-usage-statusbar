@@ -143,7 +143,7 @@ ZCode 每次官方升级后，状态条可能会暂时消失。保持插件启�
 - 「系统」范围包含 ZCode 应用、应用可能包含插件，三范围**不可相加**；插件与宿主共享进程，归属不了的 CPU / 内存如实显示「不可用」，取不到的指标不显示假 0。
 - 「ZCode 应用」按整棵进程树统计（主进程、渲染、GPU、Agent、MCP 与它们拉起的任务进程）；macOS 上还能看到应用自己的网络收发、物理磁盘读写与 GPU 时间占比，Linux 只有进程树的磁盘 I/O，Windows 退回仅 Electron 自身进程。
 - 平台能力矩阵：macOS 已实测；Linux / Windows 按平台能力降级标注，**未逐一实机验证**。
-- 可选硬件传感器增强（Fastfetch）：macOS 15+ 与 Windows x64 可在「⚙ → 资源与性能中心 → 资源监控」按需一键安装官方 Fastfetch（校验 SHA256，默认不下载、不自动升级、不装驱动、不提权；Windows ARM64 入口待原生验证后开放；Linux 保持内置 hwmon 无需安装），用于采集本机 CPU/GPU 温度。
+- 可选硬件传感器增强（Fastfetch）：macOS 15+ 与 Windows x64 / ARM64（Windows 11 on ARM）可在「⚙ → 资源与性能中心 → 资源监控」按需一键安装官方 Fastfetch（校验 SHA256，默认不下载、不自动升级、不装驱动、不提权；Linux 保持内置 hwmon 无需安装），用于采集本机 CPU/GPU 温度。
 - 本功能不预设性能收益结论；要不要开保护补丁、效果如何，请按 `/resource-monitor benchmark` 打印的 A/B 协议在同一设备上自行实测。
 
 详细使用说明见[用户指南](docs/user-guide.md#资源与性能中心)。

@@ -95,7 +95,7 @@ const MANIFEST = deepFreeze({
     },
     "win32-arm64": {
       id: "win32-arm64",
-      enabled: false,
+      enabled: true,
       name: "fastfetch-windows-aarch64.zip",
       size: 1420886,
       sha256: "0ea242ab86978c0a8faab0e836160f86c1dee95eecd62596a374aae797815e1d",
