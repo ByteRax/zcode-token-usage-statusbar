@@ -345,8 +345,10 @@ async function rcSampleGpuSystem(ctx) {
   return out;
 }
 
-/* ---------- temperature:system（组 temp）。macOS 恒 unavailable（SMC 键不开放、powermetrics 需
- * root，实测无传感器可读）；Windows MSAcpi_ThermalZoneTemperature 多数机器不支持或需 admin →
+/* ---------- temperature:system（组 temp）。macOS：SMC 键对用户态 JS 不开放、powermetrics 需
+ * root，改为可选外部工具 osx-cpu-temp（原生二进制走 IOKit AppleSMC 用户态接口，普通用户即可读；
+ * brew install osx-cpu-temp；未安装保持 unavailable，不引入强依赖）。
+ * Windows MSAcpi_ThermalZoneTemperature 多数机器不支持或需 admin →
  * unavailable。Linux hwmon：milli-℃ ÷1000，优先 coretemp/k10temp/zenpower 的 Tctl/Tdie/Package。 */
 async function rcHwmonSensors(io) {
   let dirs;
@@ -376,9 +378,30 @@ async function rcHwmonSensors(io) {
   }
   return out;
 }
+var RC_DARWIN_TEMP_BINS = ["/usr/local/bin/osx-cpu-temp", "/opt/homebrew/bin/osx-cpu-temp"];
+async function rcSampleDarwinTemperature(io) {
+  for (const bin of RC_DARWIN_TEMP_BINS) {
+    let out = "";
+    try {
+      const res = await io.run(bin, [], 3000);
+      if (!res || res.error) continue;
+      out = String(res.stdout || "");
+    } catch (e) { continue; }
+    const c = parseFloat(out);
+    if (isFinite(c) && c > -50 && c < 150) {
+      return { state: "ok", quality: "measured", unit: "celsius", value: c, source: "smc-osx-cpu-temp" };
+    }
+  }
+  return null;
+}
 async function rcSampleTemperatureSystem(ctx) {
   const io = rcSysIo();
   const plat = io.platform || ctx.platform || process.platform;
+  if (plat === "darwin") {
+    const darwin = await rcSampleDarwinTemperature(io);
+    if (darwin) return darwin;
+    return { state: "unavailable", reason: "no-sensor", unit: "celsius", source: "none", retryMs: RC_SYS_RETRY_MS };
+  }
   if (plat !== "linux") return { state: "unavailable", reason: "no-sensor", unit: "celsius", source: "none", retryMs: RC_SYS_RETRY_MS };
   const sensors = await rcHwmonSensors(io);
   if (!sensors.length) return { state: "unavailable", reason: "no-sensor", unit: "celsius", retryMs: RC_SYS_RETRY_MS };

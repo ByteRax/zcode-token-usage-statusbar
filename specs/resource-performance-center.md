@@ -112,7 +112,7 @@ V1 信封逐字保留（[statusbar-system-status.md](statusbar-system-status.md)
 | `network` | 网络 | `bytes/s`（`rx` / `tx` 差分；附接口表与累计） | `partial`：ZCode 进程树每进程收发字节差分（macOS `nettop`；`coverage: process-tree-nettop`；其余平台 `unavailable` `no-process-traffic`） | `partial`：自有请求层字节 | system / electron / plugin | 是 | normal | 系统 `net`（5s，下限 2s；2026-11-30 默认对齐 `cpu` 拍）；应用 `pnet`（10s） |
 | `diskIo` | 磁盘 I/O | `bytes/s`（`read` / `write` 设备累计差分） | `partial`：ZCode 进程树每进程物理磁盘读写差分（macOS `proc_pid_rusage`、Linux `/proc/<pid>/io`；`coverage: process-tree`；Windows `unavailable` `no-process-io`） | `unavailable`（无可靠归属） | system / electron / plugin | 否 | low | `net`（5s，下限 2s） |
 | `gpu` | GPU | `percent`（逐设备；附显存，不相加） | `partial`：GPU 时间占比——进程树 GPU 时间 ÷ 全部进程 GPU 时间 × 设备利用率（macOS；`coverage: gpu-time-share`；其余平台 `unavailable` `no-attribution`） | `unavailable`（`no-attribution`） | system / electron / plugin | 否 | normal | `gpu`（5s） |
-| `temperature` | 温度 | `°C`（逐传感器，名称可见） | `notApplicable` | `notApplicable` | system | 否 | low | `temp`（10s） |
+| `temperature` | 温度 | `°C`：Linux 逐传感器（hwmon，名称可见）；macOS CPU 单值经可选工具 `osx-cpu-temp`（brew 安装，IOKit SMC 用户态读；未装 → `unavailable`，原生 SMC 对用户态 JS 不开放、powermetrics 需 root） | `notApplicable` | `notApplicable` | system | 否 | low | `temp`（10s） |
 | `battery` | 电池 | `percent`（供电 / 充放电；剩余时间可选；无电池 → `notApplicable`） | `notApplicable` | `notApplicable` | system | 否 | low | `batt`（30s） |
 | `processes` | 进程 | `count`（系统进程数） | `count` + 明细表（ZCode 进程树：类型 / PID / CPU / 内存 / 运行时长） | `count`（可归属独立进程） | system / electron / plugin | 否 | low | `cpu`（5s）；明细按需 |
 | `uptime` | 运行时间 | `seconds`（`os.uptime()`） | `seconds`（主应用真实启动时长） | `seconds`（插件本次加载时长） | system / electron / plugin | 否 | low | 单调时间派生 |
