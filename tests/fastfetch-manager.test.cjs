@@ -1,0 +1,1141 @@
+"use strict";
+
+const { describe, it } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const fsp = fs.promises;
+const path = require("node:path");
+const os = require("node:os");
+const crypto = require("node:crypto");
+const zlib = require("node:zlib");
+const { EventEmitter } = require("node:events");
+const { PassThrough } = require("node:stream");
+
+const managerMod = require("../fastfetch-manager.cjs");
+const { createFastfetchManager, MANIFEST, API_VERSION, ERROR_CODES, _internals } = managerMod;
+
+const FIXTURES_DIR = path.join(__dirname, "fixtures", "fastfetch");
+
+function sha256Buf(buf) {
+  return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
+function sha256File(filePath) {
+  return sha256Buf(fs.readFileSync(filePath));
+}
+
+async function mkTmpDir(prefix = "ff-test-") {
+  return fsp.mkdtemp(path.join(os.tmpdir(), prefix));
+}
+
+/**
+ * 构造自定义 ZIP Buffer，用于安全攻击矩阵测试。
+ * entries: [{ name, data, method=0, flags=0, extAttr=0, madeBy=3, crcOverride, compSizeOverride, uncompSizeOverride, localNameOverride, localMethodOverride, extraField, zip64Eocd }]
+ */
+function buildZip(entries, opts = {}) {
+  const localParts = [];
+  const cdParts = [];
+  let offset = 0;
+
+  for (const e of entries) {
+    const nameBuf = Buffer.from(e.name, "utf8");
+    const localNameBuf = Buffer.from(e.localNameOverride !== undefined ? e.localNameOverride : e.name, "utf8");
+    const rawData = Buffer.isBuffer(e.data) ? e.data : Buffer.from(e.data || "", "utf8");
+    const method = e.method !== undefined ? e.method : 0;
+    const localMethod = e.localMethodOverride !== undefined ? e.localMethodOverride : method;
+    const compData = method === 8 ? zlib.deflateRawSync(rawData) : rawData;
+    const crc = e.crcOverride !== undefined ? e.crcOverride : _internals.crc32(rawData);
+    const compSize = e.compSizeOverride !== undefined ? e.compSizeOverride : compData.length;
+    const uncompSize = e.uncompSizeOverride !== undefined ? e.uncompSizeOverride : rawData.length;
+    const flags = e.flags || 0;
+    const extra = e.extraField ? Buffer.from(e.extraField) : Buffer.alloc(0);
+
+    // Local file header (30 bytes)
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt16LE(flags, 6);
+    lh.writeUInt16LE(localMethod, 8);
+    lh.writeUInt16LE(0, 10);
+    lh.writeUInt16LE(0, 12);
+    lh.writeUInt32LE(crc >>> 0, 14);
+    lh.writeUInt32LE(compSize >>> 0, 18);
+    lh.writeUInt32LE(uncompSize >>> 0, 22);
+    lh.writeUInt16LE(localNameBuf.length, 26);
+    lh.writeUInt16LE(extra.length, 28);
+
+    const localChunk = Buffer.concat([lh, localNameBuf, extra, compData]);
+    localParts.push(localChunk);
+
+    // Central directory header (46 bytes)
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0);
+    const madeBy = e.madeBy !== undefined ? e.madeBy : 3;
+    cd.writeUInt16LE((madeBy << 8) | 20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(flags, 8);
+    cd.writeUInt16LE(method, 10);
+    cd.writeUInt16LE(0, 12);
+    cd.writeUInt16LE(0, 14);
+    cd.writeUInt32LE(crc >>> 0, 16);
+    cd.writeUInt32LE(compSize >>> 0, 20);
+    cd.writeUInt32LE(uncompSize >>> 0, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt16LE(extra.length, 30);
+    cd.writeUInt16LE(0, 32);
+    cd.writeUInt16LE(0, 34);
+    cd.writeUInt16LE(0, 36);
+    cd.writeUInt32LE((e.extAttr || 0) >>> 0, 38);
+    cd.writeUInt32LE(offset >>> 0, 42);
+
+    cdParts.push(Buffer.concat([cd, nameBuf, extra]));
+    offset += localChunk.length;
+  }
+
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  const count = opts.zip64Eocd ? 0xffff : entries.length;
+  eocd.writeUInt16LE(count, 8);
+  eocd.writeUInt16LE(count, 10);
+  eocd.writeUInt32LE(opts.zip64Eocd ? 0xffffffff : cdBuf.length, 12);
+  eocd.writeUInt32LE(opts.zip64Eocd ? 0xffffffff : offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
+function makeMockHttps(handler) {
+  return {
+    get(url, opts, cb) {
+      if (typeof opts === "function") {
+        cb = opts;
+        opts = {};
+      }
+      const req = new EventEmitter();
+      req.destroyed = false;
+      req.destroy = (err) => {
+        if (req.destroyed) return;
+        req.destroyed = true;
+        if (err) process.nextTick(() => req.emit("error", err));
+      };
+      process.nextTick(() => {
+        if (req.destroyed) return;
+        handler(url, opts, req, cb);
+      });
+      return req;
+    },
+  };
+}
+
+function makeFakeSpawn(responder) {
+  return (cmd, args, opts) => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.pid = 99999;
+    child.exitCode = null;
+    child.signalCode = null;
+    child.killed = false;
+    child.kill = (sig) => {
+      child.killed = true;
+      child.signalCode = sig || "SIGTERM";
+      if (responder.onKill) responder.onKill(child, sig);
+      else process.nextTick(() => child.emit("close", null, sig || "SIGTERM"));
+    };
+    process.nextTick(() => {
+      // 自动模拟 runtime_lock.py --hold 协议
+      if (Array.isArray(args) && args.includes("--hold")) {
+        if (responder.onLock) {
+          responder.onLock(cmd, args, opts, child);
+        } else {
+          child.stdout.write('{"locked":true}\n');
+          child.stdin.on("end", () => {
+            child.exitCode = 0;
+            child.emit("close", 0, null);
+          });
+          child.stdin.resume();
+        }
+        return;
+      }
+      responder(cmd, args, opts, child);
+    });
+    return child;
+  };
+}
+
+const mockPython = async () => ({ cmd: "python3", args: [] });
+
+function defaultParse(stdout) {
+  const arr = JSON.parse(stdout);
+  if (!Array.isArray(arr)) return { ok: false, cpu: null, gpus: [], reason: "parse-failed", sensorState: "error" };
+  let cpu = null;
+  const gpus = [];
+  for (const m of arr) {
+    if (!m || typeof m.type !== "string" || m.error) continue;
+    const t = m.type.toLowerCase();
+    if (t === "cpu" && m.result && typeof m.result.temperature === "number") cpu = m.result.temperature;
+    if (t === "gpu" && Array.isArray(m.result)) {
+      for (const g of m.result) {
+        if (g && typeof g.temperature === "number") gpus.push({ name: g.name || "GPU", c: g.temperature });
+      }
+    }
+  }
+  if (cpu !== null && gpus.length > 0) return { ok: true, cpu, gpus, reason: null, sensorState: "available" };
+  if (cpu !== null || gpus.length > 0) return { ok: true, cpu, gpus, reason: null, sensorState: "partial" };
+  return { ok: true, cpu: null, gpus: [], reason: "empty", sensorState: "unavailable" };
+}
+
+// =============================================================================
+// 1. 清单与平台映射
+// =============================================================================
+describe("MANIFEST & platform resolution", () => {
+  it("exports frozen MANIFEST, API_VERSION=1, ERROR_CODES", () => {
+    assert.equal(API_VERSION, 1);
+    assert.equal(MANIFEST.approved, true);
+    assert.equal(MANIFEST.version, "2.72.0");
+    assert.equal(Object.isFrozen(MANIFEST), true);
+    assert.equal(Object.isFrozen(MANIFEST.assets), true);
+    assert.equal(Object.isFrozen(MANIFEST.assets["win32-x64"]), true);
+    assert.equal(MANIFEST.assets["win32-arm64"].enabled, false);
+    assert.equal(ERROR_CODES.MANIFEST_UNAPPROVED, "manifest-unapproved");
+    assert.equal(ERROR_CODES.TOO_LATE, "too-late");
+  });
+
+  it("validateManifest rejects unapproved or null/placeholder manifest", () => {
+    assert.equal(_internals.validateManifest(MANIFEST).ok, true);
+    assert.equal(_internals.validateManifest({ ...MANIFEST, approved: false }).errorCode, "manifest-unapproved");
+    assert.equal(_internals.validateManifest({ ...MANIFEST, version: null }).errorCode, "manifest-unapproved");
+    const badAssets = { ...MANIFEST.assets, "win32-x64": { ...MANIFEST.assets["win32-x64"], sha256: "TBD" } };
+    assert.equal(_internals.validateManifest({ ...MANIFEST, assets: badAssets }).errorCode, "manifest-unapproved");
+  });
+
+  it("resolveTarget covers all platform/arch/osRelease cases", () => {
+    const winX64 = _internals.resolveTarget({ platform: "win32", arch: "x64", osRelease: "10.0.22631" });
+    assert.equal(winX64.supported, true);
+    assert.equal(winX64.target, "win32-x64");
+    assert.equal(winX64.asset.name, "fastfetch-windows-amd64.zip");
+
+    const winArmDisabled = _internals.resolveTarget({ platform: "win32", arch: "arm64", osRelease: "10.0.26100" });
+    assert.equal(winArmDisabled.supported, false);
+    assert.equal(winArmDisabled.reason, "target-disabled");
+
+    const winArmAllowed = _internals.resolveTarget({
+      platform: "win32", arch: "arm64", osRelease: "10.0.26100", allowUnverifiedTargets: true,
+    });
+    assert.equal(winArmAllowed.supported, true);
+    assert.equal(winArmAllowed.target, "win32-arm64");
+
+    const macArm = _internals.resolveTarget({ platform: "darwin", arch: "arm64", osRelease: "24.3.0" });
+    assert.equal(macArm.supported, true);
+    assert.equal(macArm.asset.name, "fastfetch-macos-universal.zip");
+
+    const macIntel = _internals.resolveTarget({ platform: "darwin", arch: "x64", osRelease: "24.0.0" });
+    assert.equal(macIntel.supported, true);
+    assert.equal(macIntel.target, "darwin-x64");
+
+    const macOld = _internals.resolveTarget({ platform: "darwin", arch: "arm64", osRelease: "23.6.0" });
+    assert.equal(macOld.supported, false);
+    assert.equal(macOld.reason, "os-too-old");
+
+    const linux = _internals.resolveTarget({ platform: "linux", arch: "x64", osRelease: "6.8.0" });
+    assert.equal(linux.supported, false);
+    assert.equal(linux.reason, "linux-hwmon");
+
+    const unknown = _internals.resolveTarget({ platform: "freebsd", arch: "x64", osRelease: "14.0" });
+    assert.equal(unknown.supported, false);
+    assert.equal(unknown.reason, "unknown-platform");
+  });
+});
+
+// =============================================================================
+// 2. 官方 ZIP 夹具校验与解析
+// =============================================================================
+describe("Official ZIP fixtures", () => {
+  const cases = [
+    ["win32-x64", "fastfetch-windows-amd64.zip"],
+    ["win32-arm64", "fastfetch-windows-aarch64.zip"],
+    ["darwin-universal", "fastfetch-macos-universal.zip"],
+  ];
+
+  for (const [assetId, fileName] of cases) {
+    it(`accepts and extracts official ${fileName} with exact SHA256`, async () => {
+      const zipPath = path.join(FIXTURES_DIR, fileName);
+      const asset = MANIFEST.assets[assetId];
+      assert.equal(fs.statSync(zipPath).size, asset.size);
+      assert.equal(sha256File(zipPath), asset.sha256);
+
+      const inspected = await _internals.inspectArchive(zipPath);
+      assert.equal(inspected.ok, true);
+      assert.ok(inspected.entries.length > 0);
+
+      const tmp = await mkTmpDir("ff-fixture-");
+      try {
+        const res = await _internals.extractFiles(zipPath, tmp, asset.runtimeFiles);
+        assert.equal(res.ok, true);
+        for (const rf of asset.runtimeFiles) {
+          const outPath = path.join(tmp, rf.installName);
+          assert.equal(fs.statSync(outPath).size, rf.size);
+          assert.equal(sha256File(outPath), rf.sha256);
+        }
+      } finally {
+        await fsp.rm(tmp, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+// =============================================================================
+// 3. 恶意 ZIP 攻击矩阵
+// =============================================================================
+describe("Malicious ZIP attack matrix", () => {
+  const badZips = [
+    ["Zip Slip ../", () => buildZip([{ name: "../evil.txt", data: "x" }])],
+    ["Nested ../", () => buildZip([{ name: "a/../../evil.txt", data: "x" }])],
+    ["Absolute path /", () => buildZip([{ name: "/etc/passwd", data: "x" }])],
+    ["UNC path", () => buildZip([{ name: "//server/share/a", data: "x" }])],
+    ["Drive prefix C:", () => buildZip([{ name: "C:evil.exe", data: "x" }])],
+    ["Backslash", () => buildZip([{ name: "dir\\evil.exe", data: "x" }])],
+    ["Windows ADS colon", () => buildZip([{ name: "fastfetch.exe:stream", data: "x" }])],
+    ["Windows reserved device CON", () => buildZip([{ name: "CON", data: "x" }])],
+    ["Windows reserved device NUL.txt", () => buildZip([{ name: "sub/nul.txt", data: "x" }])],
+    ["Trailing dot", () => buildZip([{ name: "fastfetch.", data: "x" }])],
+    ["Trailing space", () => buildZip([{ name: "fastfetch ", data: "x" }])],
+    ["NUL byte in name", () => buildZip([{ name: "fast\x00fetch", data: "x" }])],
+    ["NFC vs NFD collision", () => buildZip([
+      { name: "caf\u00e9.txt", data: "a" },
+      { name: "cafe\u0301.txt", data: "b" },
+    ])],
+    ["Case-fold collision", () => buildZip([
+      { name: "README.txt", data: "a" },
+      { name: "readme.txt", data: "b" },
+    ])],
+    ["File/directory prefix conflict", () => buildZip([
+      { name: "bin", data: "a" },
+      { name: "bin/fastfetch", data: "b" },
+    ])],
+    ["Duplicate entry", () => buildZip([
+      { name: "LICENSE", data: "a" },
+      { name: "LICENSE", data: "b" },
+    ])],
+    ["Unix symlink", () => buildZip([{ name: "link", data: "/etc/passwd", extAttr: (0o120777 << 16) }])],
+    ["Unix FIFO special file", () => buildZip([{ name: "fifo", data: "", extAttr: (0o010644 << 16) }])],
+    ["Windows reparse point bit", () => buildZip([{ name: "junc", data: "", madeBy: 0, extAttr: 0x0400 }])],
+    ["Encrypted entry bit", () => buildZip([{ name: "LICENSE", data: "secret", flags: 0x0001 }])],
+    ["ZIP64 EOCD marker", () => buildZip([{ name: "LICENSE", data: "ok" }], { zip64Eocd: true })],
+    ["Unsupported method 9", () => buildZip([{ name: "LICENSE", data: "ok", method: 9 }])],
+    ["Local header mismatch", () => buildZip([{ name: "LICENSE", data: "ok", localNameOverride: "OTHER" }])],
+    ["Bad CRC32", () => buildZip([{ name: "LICENSE", data: "hello", crcOverride: 0x12345678 }])],
+    ["Truncated archive", () => buildZip([{ name: "LICENSE", data: "hello" }]).subarray(0, 40)],
+    ["Compression bomb ratio > 200", () => {
+      const zeros = Buffer.alloc(1024 * 1024, 0);
+      return buildZip([{ name: "bomb.bin", data: zeros, method: 8 }]);
+    }],
+    ["Entry count > 512", () => {
+      const many = [];
+      for (let i = 0; i < 513; i++) many.push({ name: `f${i}.txt`, data: "x" });
+      return buildZip(many);
+    }],
+    ["Total uncompressed > 64 MiB", () => buildZip([
+      { name: "a.bin", data: "x", uncompSizeOverride: 33 * 1024 * 1024 },
+      { name: "b.bin", data: "x", uncompSizeOverride: 33 * 1024 * 1024 },
+    ])],
+    ["Trailing bytes after EOCD", () => Buffer.concat([
+      buildZip([{ name: "LICENSE", data: "hello" }]),
+      Buffer.from("TRAILING"),
+    ])],
+  ];
+
+  for (const [label, makeBuf] of badZips) {
+    it(`rejects ${label} with archive-invalid and zero writes`, async () => {
+      const tmp = await mkTmpDir("ff-malzip-");
+      const outDir = path.join(tmp, "out");
+      await fsp.mkdir(outDir, { recursive: true });
+      const zipPath = path.join(tmp, "bad.zip");
+      await fsp.writeFile(zipPath, makeBuf());
+      try {
+        const res = await _internals.extractFiles(zipPath, outDir, [
+          { archivePath: "LICENSE", installName: "LICENSE", size: 5, sha256: sha256Buf(Buffer.from("hello")), mode: 0o644 },
+        ]);
+        assert.equal(res.ok, false);
+        assert.equal(res.errorCode, ERROR_CODES.ARCHIVE_INVALID);
+        const remaining = await fsp.readdir(outDir);
+        assert.deepEqual(remaining, []);
+      } finally {
+        await fsp.rm(tmp, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+// =============================================================================
+// 4. 下载器安全与超时/中止测试
+// =============================================================================
+describe("downloadPinned security & resilience", () => {
+  const GOOD_BODY = Buffer.from("pinned-archive-bytes");
+  const GOOD_SHA = sha256Buf(GOOD_BODY);
+  const BASE_URL = "https://github.com/fastfetch-cli/fastfetch/releases/download/2.72.0/test.zip";
+
+  it("rejects redirect to untrusted host, HTTP, userinfo, and >5 redirects", async () => {
+    const cases = [
+      "https://evil.example.com/a.zip",
+      "http://github.com/a.zip",
+      "https://user:pass@github.com/a.zip",
+      "https://github.com:8443/a.zip",
+    ];
+    for (const loc of cases) {
+      const tmp = await mkTmpDir("ff-dl-");
+      const httpsImpl = makeMockHttps((url, opts, req, cb) => {
+        const res = new PassThrough();
+        res.statusCode = 302;
+        res.headers = { location: loc };
+        cb(res);
+        res.end();
+      });
+      try {
+        const r = await _internals.downloadPinned({
+          url: BASE_URL,
+          destPath: path.join(tmp, "a.zip"),
+          expectedSize: GOOD_BODY.length,
+          expectedSha256: GOOD_SHA,
+          httpsImpl,
+        });
+        assert.equal(r.ok, false);
+        assert.equal(r.errorCode, ERROR_CODES.NETWORK_FAILED);
+      } finally {
+        await fsp.rm(tmp, { recursive: true, force: true });
+      }
+    }
+
+    // 6th redirect rejected
+    const tmp = await mkTmpDir("ff-dl6-");
+    let hops = 0;
+    const httpsImpl = makeMockHttps((url, opts, req, cb) => {
+      hops++;
+      const res = new PassThrough();
+      res.statusCode = 302;
+      res.headers = { location: `https://objects.githubusercontent.com/hop${hops}` };
+      cb(res);
+      res.end();
+    });
+    try {
+      const r = await _internals.downloadPinned({
+        url: BASE_URL,
+        destPath: path.join(tmp, "a.zip"),
+        expectedSize: GOOD_BODY.length,
+        expectedSha256: GOOD_SHA,
+        httpsImpl,
+      });
+      assert.equal(r.ok, false);
+      assert.equal(r.errorCode, ERROR_CODES.NETWORK_FAILED);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects non-200, Content-Length mismatch, oversized stream, idle timeout, abort", async () => {
+    const tmp = await mkTmpDir("ff-dlerr-");
+    try {
+      // Non-200
+      let r = await _internals.downloadPinned({
+        url: BASE_URL,
+        destPath: path.join(tmp, "404.zip"),
+        expectedSize: GOOD_BODY.length,
+        expectedSha256: GOOD_SHA,
+        httpsImpl: makeMockHttps((u, o, req, cb) => {
+          const res = new PassThrough();
+          res.statusCode = 404;
+          res.headers = {};
+          cb(res);
+          res.end("not found");
+        }),
+      });
+      assert.equal(r.ok, false);
+      assert.equal(r.errorCode, ERROR_CODES.NETWORK_FAILED);
+
+      // Content-Length mismatch
+      r = await _internals.downloadPinned({
+        url: BASE_URL,
+        destPath: path.join(tmp, "cl.zip"),
+        expectedSize: GOOD_BODY.length,
+        expectedSha256: GOOD_SHA,
+        httpsImpl: makeMockHttps((u, o, req, cb) => {
+          const res = new PassThrough();
+          res.statusCode = 200;
+          res.headers = { "content-length": String(GOOD_BODY.length + 10) };
+          cb(res);
+          res.end(GOOD_BODY);
+        }),
+      });
+      assert.equal(r.ok, false);
+      assert.equal(r.errorCode, ERROR_CODES.NETWORK_FAILED);
+
+      // Oversized stream without Content-Length
+      r = await _internals.downloadPinned({
+        url: BASE_URL,
+        destPath: path.join(tmp, "over.zip"),
+        expectedSize: GOOD_BODY.length,
+        expectedSha256: GOOD_SHA,
+        httpsImpl: makeMockHttps((u, o, req, cb) => {
+          const res = new PassThrough();
+          res.statusCode = 200;
+          res.headers = {};
+          cb(res);
+          res.end(Buffer.concat([GOOD_BODY, Buffer.from("EXTRA")]));
+        }),
+      });
+      assert.equal(r.ok, false);
+      assert.equal(r.errorCode, ERROR_CODES.NETWORK_FAILED);
+
+      // Idle timeout
+      r = await _internals.downloadPinned({
+        url: BASE_URL,
+        destPath: path.join(tmp, "idle.zip"),
+        expectedSize: GOOD_BODY.length,
+        expectedSha256: GOOD_SHA,
+        idleTimeoutMs: 50,
+        httpsImpl: makeMockHttps((u, o, req, cb) => {
+          const res = new PassThrough();
+          res.statusCode = 200;
+          res.headers = {};
+          cb(res);
+          // never end
+        }),
+      });
+      assert.equal(r.ok, false);
+      assert.equal(r.errorCode, ERROR_CODES.NETWORK_TIMEOUT);
+
+      // Abort mid-stream
+      const ac = new AbortController();
+      r = await _internals.downloadPinned({
+        url: BASE_URL,
+        destPath: path.join(tmp, "abort.zip"),
+        expectedSize: GOOD_BODY.length,
+        expectedSha256: GOOD_SHA,
+        signal: ac.signal,
+        httpsImpl: makeMockHttps((u, o, req, cb) => {
+          const res = new PassThrough();
+          res.statusCode = 200;
+          res.headers = {};
+          cb(res);
+          res.write(Buffer.from("part"));
+          setTimeout(() => ac.abort(), 20);
+        }),
+      });
+      assert.equal(r.ok, false);
+      assert.equal(r.errorCode, ERROR_CODES.CANCELLED);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+// =============================================================================
+// 5. 跨进程锁（runtime_lock.py --hold 协议）与 Data Descriptor 校验
+// =============================================================================
+describe("acquireInstallLock & Data Descriptor", () => {
+  it("returns dependency-unavailable when python is missing", async () => {
+    const tmp = await mkTmpDir("ff-lock-dep-");
+    try {
+      const res = await _internals.acquireInstallLock({
+        runtimeDir: tmp,
+        lockPath: path.join(tmp, "install.lock"),
+        python: async () => null,
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.errorCode, ERROR_CODES.DEPENDENCY_UNAVAILABLE);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("returns busy when lock helper outputs locked:false", async () => {
+    const tmp = await mkTmpDir("ff-lock-busy-");
+    const spawnImpl = makeFakeSpawn(Object.assign(() => {}, {
+      onLock(cmd, args, opts, child) {
+        child.stdout.end('{"locked":false}\n');
+        child.exitCode = 0;
+        child.emit("close", 0, null);
+      },
+    }));
+    try {
+      const res = await _internals.acquireInstallLock({
+        runtimeDir: tmp,
+        lockPath: path.join(tmp, "install.lock"),
+        python: mockPython,
+        spawnImpl,
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.errorCode, ERROR_CODES.BUSY);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("acquires and releases lock cleanly via stdin.end()", async () => {
+    const tmp = await mkTmpDir("ff-lock-ok-");
+    const spawnImpl = makeFakeSpawn(() => {});
+    try {
+      const res = await _internals.acquireInstallLock({
+        runtimeDir: tmp,
+        lockPath: path.join(tmp, "install.lock"),
+        python: mockPython,
+        spawnImpl,
+      });
+      assert.equal(res.ok, true);
+      await res.release();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects Data Descriptor mismatch with central directory", () => {
+    // 构造带 flag_bits=0x08 和错误描述符 CRC 的 ZIP
+    const raw = Buffer.from("hello");
+    const goodCrc = _internals.crc32(raw);
+    const nameBuf = Buffer.from("LICENSE", "utf8");
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt16LE(0x0008, 6); // data descriptor flag
+    lh.writeUInt16LE(0, 8);
+    lh.writeUInt16LE(nameBuf.length, 26);
+    const dd = Buffer.alloc(16);
+    dd.writeUInt32LE(0x08074b50, 0);
+    dd.writeUInt32LE((goodCrc ^ 1) >>> 0, 4); // tampered CRC in descriptor
+    dd.writeUInt32LE(raw.length, 8);
+    dd.writeUInt32LE(raw.length, 12);
+    const localChunk = Buffer.concat([lh, nameBuf, raw, dd]);
+
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE((3 << 8) | 20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(0x0008, 8);
+    cd.writeUInt16LE(0, 10);
+    cd.writeUInt32LE(goodCrc >>> 0, 16);
+    cd.writeUInt32LE(raw.length, 20);
+    cd.writeUInt32LE(raw.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt32LE(0, 42);
+    const cdBuf = Buffer.concat([cd, nameBuf]);
+
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(1, 8);
+    eocd.writeUInt16LE(1, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(localChunk.length, 16);
+
+    const parsed = _internals.parseCentralDirectory(Buffer.concat([localChunk, cdBuf, eocd]));
+    assert.equal(parsed.ok, false);
+    assert.equal(parsed.errorCode, ERROR_CODES.ARCHIVE_INVALID);
+  });
+});
+
+// =============================================================================
+// 6. 状态机、事务、取消、更新保留旧版、身份核对、外部版本、提权
+// =============================================================================
+describe("createFastfetchManager end-to-end (offline)", () => {
+  const MAC_FIXTURE = path.join(FIXTURES_DIR, "fastfetch-macos-universal.zip");
+  const MAC_BYTES = fs.readFileSync(MAC_FIXTURE);
+
+  function makeGoodSpawn(ver = "2.72.0", jsonOut = '[{"type":"CPU","result":{"temperature":52.5}},{"type":"GPU","result":[{"name":"Apple M3","temperature":48.0}]}]') {
+    return makeFakeSpawn((cmd, args, opts, child) => {
+      if (args.includes("--version-raw")) {
+        child.stdout.end(`${ver}\n`);
+        child.emit("close", 0, null);
+      } else {
+        child.stdout.end(jsonOut);
+        child.emit("close", 0, null);
+      }
+    });
+  }
+
+  function makeDownloadMock(buf = MAC_BYTES) {
+    return makeMockHttps((url, opts, req, cb) => {
+      const res = new PassThrough();
+      res.statusCode = 200;
+      res.headers = { "content-length": String(buf.length) };
+      cb(res);
+      res.end(buf);
+    });
+  }
+
+  it("installs, verifies status shape (no abs paths), probes, and uninstalls", async () => {
+    const tmp = await mkTmpDir("ff-mgr-");
+    const events = [];
+    const runtimeChanges = [];
+    try {
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        confirm: async () => true,
+        onEvent: (s) => events.push(s),
+        onRuntimeChanged: (r) => runtimeChanges.push(r),
+        _deps: {
+          httpsImpl: makeDownloadMock(),
+          spawnImpl: makeGoodSpawn(),
+          isolatedSlot: true,
+        },
+      });
+
+      const s0 = mgr.status();
+      assert.equal(s0.component, "absent");
+      assert.equal(s0.apiVersion, 1);
+      assert.equal(JSON.stringify(s0).includes(tmp), false);
+
+      const inst = await mgr.install("install");
+      assert.equal(inst.ok, true);
+      assert.ok(inst.operationId);
+
+      // Wait until not busy
+      await mgr._waitForIdle();
+
+      const s1 = mgr.status();
+      assert.equal(s1.component, "ready");
+      assert.equal(s1.sensor, "available");
+      assert.equal(s1.version, "2.72.0");
+      assert.equal(s1.source, "managed");
+      assert.equal(runtimeChanges.includes("commit"), true);
+      assert.equal(JSON.stringify(s1).includes(tmp), false);
+
+      // Seq strictly monotonic
+      for (let i = 1; i < events.length; i++) {
+        assert.ok(events[i].seq > events[i - 1].seq);
+      }
+
+      // Runtime identity check passes
+      const rt = await mgr.getRuntime();
+      assert.ok(rt);
+      assert.equal(rt.version, "2.72.0");
+      assert.equal(rt.mode, "full");
+
+      // Tampering binary triggers integrity-failed
+      await fsp.appendFile(rt.binary, "tamper");
+      const rtBad = await mgr.getRuntime();
+      assert.equal(rtBad, null);
+      assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
+
+      // Uninstall removes managed files
+      const un = await mgr.uninstall();
+      assert.equal(un.ok, true);
+      assert.equal(mgr.status().component, "absent");
+      assert.equal(runtimeChanges.includes("uninstall"), true);
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps component=ready when update fails", async () => {
+    const tmp = await mkTmpDir("ff-upd-");
+    let failNet = false;
+    try {
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        confirm: async () => true,
+        _deps: {
+          httpsImpl: makeMockHttps((u, o, req, cb) => {
+            const res = new PassThrough();
+            if (failNet) {
+              res.statusCode = 500;
+              res.headers = {};
+              cb(res);
+              res.end();
+              return;
+            }
+            res.statusCode = 200;
+            res.headers = { "content-length": String(MAC_BYTES.length) };
+            cb(res);
+            res.end(MAC_BYTES);
+          }),
+          spawnImpl: makeGoodSpawn(),
+          isolatedSlot: true,
+        },
+      });
+
+      await mgr.install("install");
+      await mgr._waitForIdle();
+      assert.equal(mgr.status().component, "ready");
+
+      failNet = true;
+      await mgr.install("reinstall");
+      await mgr._waitForIdle();
+      const s = mgr.status();
+      assert.equal(s.component, "ready");
+      assert.equal(s.lastOperation.phase, "failed");
+      assert.equal(s.lastOperation.errorCode, ERROR_CODES.NETWORK_FAILED);
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("supports cancel during download and returns stale-operation for wrong id", async () => {
+    const tmp = await mkTmpDir("ff-cancel-");
+    try {
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        confirm: async () => true,
+        _deps: {
+          httpsImpl: makeMockHttps((u, o, req, cb) => {
+            const res = new PassThrough();
+            res.statusCode = 200;
+            res.headers = { "content-length": String(MAC_BYTES.length) };
+            cb(res);
+            res.write(MAC_BYTES.subarray(0, 1024));
+            // stall
+          }),
+          spawnImpl: makeGoodSpawn(),
+          isolatedSlot: true,
+        },
+      });
+
+      const started = await mgr.install("install");
+      assert.equal(started.ok, true);
+
+      const stale = await mgr.cancel("wrong-op-id");
+      assert.equal(stale.ok, false);
+      assert.equal(stale.errorCode, ERROR_CODES.STALE_OPERATION);
+
+      const cancelled = await mgr.cancel(started.operationId);
+      assert.equal(cancelled.ok, true);
+      assert.equal(cancelled.cancelled, true);
+
+      await mgr._waitForIdle();
+      assert.equal(mgr.status().lastOperation.phase, "cancelled");
+      assert.equal(mgr.status().component, "absent");
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("importZip installs from local pinned ZIP and rejects user-declined", async () => {
+    const tmp = await mkTmpDir("ff-imp-");
+    let pickResult = null;
+    try {
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        pickFile: async () => pickResult,
+        _deps: {
+          spawnImpl: makeGoodSpawn(),
+          isolatedSlot: true,
+        },
+      });
+
+      const r1 = await mgr.importZip();
+      assert.equal(r1.ok, false);
+      assert.equal(r1.errorCode, ERROR_CODES.USER_DECLINED);
+
+      pickResult = MAC_FIXTURE;
+      const r2 = await mgr.importZip();
+      assert.equal(r2.ok, true);
+      await mgr._waitForIdle();
+      assert.equal(mgr.status().component, "ready");
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("external fastfetch: never executes during detect, rejects version mismatch, uninstall preserves binary", async () => {
+    const tmp = await mkTmpDir("ff-ext-");
+    const extBin = path.join(tmp, "ext-fastfetch");
+    await fsp.writeFile(extBin, "fake-binary");
+    let spawnCount = 0;
+    let fakeVer = "2.71.0";
+    try {
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        confirm: async () => true,
+        _deps: {
+          externalPaths: [{ path: extBin, label: "homebrew-arm" }],
+          spawnImpl: makeFakeSpawn((cmd, args, opts, child) => {
+            spawnCount++;
+            if (args.includes("--version-raw")) {
+              child.stdout.end(`${fakeVer}\n`);
+            } else {
+              child.stdout.end('[{"type":"CPU","result":{"temperature":50}}]');
+            }
+            child.emit("close", 0, null);
+          }),
+          isolatedSlot: true,
+        },
+      });
+
+      const det = await mgr.detect();
+      assert.equal(det.ok, true);
+      assert.equal(spawnCount, 0);
+      assert.equal(det.status.external.length, 1);
+      const cid = det.status.external[0].candidateId;
+
+      // Version mismatch rejected
+      const badUse = await mgr.useExternal(cid);
+      assert.equal(badUse.ok, false);
+      assert.equal(badUse.errorCode, ERROR_CODES.VERSION_MISMATCH);
+
+      // Exact pin version accepted
+      fakeVer = "2.72.0";
+      const okUse = await mgr.useExternal(cid);
+      assert.equal(okUse.ok, true);
+      assert.equal(mgr.status().source, "external");
+      assert.equal(mgr.status().component, "ready");
+
+      // Uninstall does NOT delete external binary
+      const un = await mgr.uninstall();
+      assert.equal(un.ok, true);
+      assert.equal(fs.existsSync(extBin), true);
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("Windows x64 elevated uses gpu-only mode; non-elevated uses full", async () => {
+    const tmp = await mkTmpDir("ff-elev-");
+    const WIN_FIXTURE = path.join(FIXTURES_DIR, "fastfetch-windows-amd64.zip");
+    try {
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "win32",
+        arch: "x64",
+        osRelease: "10.0.22631",
+        parse: defaultParse,
+        python: mockPython,
+        pickFile: async () => WIN_FIXTURE,
+        _deps: {
+          spawnImpl: makeGoodSpawn(),
+          isElevatedImpl: async () => true,
+          isolatedSlot: true,
+        },
+      });
+      await mgr.importZip();
+      await mgr._waitForIdle();
+      const rt = await mgr.getRuntime();
+      assert.ok(rt);
+      assert.equal(rt.mode, "gpu-only");
+      assert.equal(mgr.status().elevated, true);
+
+      // 同目录旁落非清单文件 VERSION.dll → getRuntime() 返回 null + integrity-failed
+      await fsp.writeFile(path.join(rt.cwd, "VERSION.dll"), "evil-dll");
+      const rtPoisoned = await mgr.getRuntime();
+      assert.equal(rtPoisoned, null);
+      assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("concurrent install() invokes confirm() only once and rejects second with busy", async () => {
+    const tmp = await mkTmpDir("ff-conc-");
+    let confirmCalls = 0;
+    try {
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        confirm: async () => {
+          confirmCalls += 1;
+          await new Promise((r) => setTimeout(r, 30));
+          return false;
+        },
+        _deps: {
+          httpsImpl: makeDownloadMock(),
+          spawnImpl: makeGoodSpawn(),
+          isolatedSlot: true,
+        },
+      });
+      const [r1, r2] = await Promise.all([mgr.install("install"), mgr.install("install")]);
+      assert.equal(confirmCalls, 1);
+      assert.equal(r1.ok, false);
+      assert.equal(r1.errorCode, ERROR_CODES.USER_DECLINED);
+      assert.equal(r2.ok, false);
+      assert.equal(r2.errorCode, ERROR_CODES.BUSY);
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("importZip verifies staged copy (prevents TOCTOU) and fails with checksum-mismatch + zero extraction", async () => {
+    const tmp = await mkTmpDir("ff-toctou-");
+    let spawnCalled = false;
+    try {
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        pickFile: async () => MAC_FIXTURE,
+        _deps: {
+          // 模拟原文件在复制瞬间被替换为同大小篡改字节
+          copyImportImpl: async (src, dst) => {
+            const tampered = Buffer.from(MAC_BYTES);
+            tampered[0] ^= 0xff;
+            await fsp.writeFile(dst, tampered);
+          },
+          spawnImpl: makeFakeSpawn((cmd, args, opts, child) => {
+            spawnCalled = true;
+            child.stdout.end("2.72.0\n");
+            child.emit("close", 0, null);
+          }),
+          isolatedSlot: true,
+        },
+      });
+      const r = await mgr.importZip();
+      assert.equal(r.ok, true);
+      await mgr._waitForIdle();
+      assert.equal(mgr.status().error, ERROR_CODES.CHECKSUM_MISMATCH);
+      assert.equal(spawnCalled, false);
+      assert.equal(fs.existsSync(path.join(tmp, "tools", "fastfetch", "versions")), false);
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("probe() returns busy during uninstall sampling barrier instead of no-runtime", async () => {
+    const tmp = await mkTmpDir("ff-barrier-");
+    let releaseFirstProbe;
+    let probeCalls = 0;
+    try {
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        confirm: async () => true,
+        pickFile: async () => MAC_FIXTURE,
+        _deps: {
+          spawnImpl: makeFakeSpawn((cmd, args, opts, child) => {
+            if (args.includes("--version-raw")) {
+              child.stdout.end("2.72.0\n");
+              child.emit("close", 0, null);
+              return;
+            }
+            probeCalls += 1;
+            if (probeCalls === 2) {
+              // 第一次手动 probe 挂起，等待卸载屏障触发
+              releaseFirstProbe = () => {
+                child.stdout.end('[{"type":"CPU","result":{"temperature":50}}]');
+                child.emit("close", 0, null);
+              };
+              return;
+            }
+            child.stdout.end('[{"type":"CPU","result":{"temperature":50}}]');
+            child.emit("close", 0, null);
+          }),
+          isolatedSlot: true,
+        },
+      });
+      await mgr.importZip();
+      await mgr._waitForIdle();
+
+      const p1 = mgr.probe();
+      await new Promise((r) => setTimeout(r, 20));
+      const unPromise = mgr.uninstall();
+      await new Promise((r) => setTimeout(r, 20));
+
+      // 屏障期间再次 probe 应立即返回 busy
+      const pDuringBarrier = await mgr.probe();
+      assert.equal(pDuringBarrier.ok, false);
+      assert.equal(pDuringBarrier.errorCode, "busy");
+
+      releaseFirstProbe();
+      await p1;
+      const un = await unPromise;
+      assert.equal(un.ok, true);
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("getRuntime() detects current.json updates written by another instance without invalidate()", async () => {
+    const tmp = await mkTmpDir("ff-fresh-");
+    try {
+      const mgrA = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        _deps: { spawnImpl: makeGoodSpawn(), isolatedSlot: true },
+      });
+      // 初始未安装
+      assert.equal(await mgrA.getRuntime(), null);
+
+      // 另一实例安装完成写入 current.json
+      const mgrB = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        pickFile: async () => MAC_FIXTURE,
+        _deps: { spawnImpl: makeGoodSpawn(), isolatedSlot: true },
+      });
+      await mgrB.importZip();
+      await mgrB._waitForIdle();
+
+      // mgrA 无需 invalidate() 即刻发现新指针
+      const rt = await mgrA.getRuntime();
+      assert.ok(rt);
+      assert.equal(rt.version, "2.72.0");
+      await mgrA.dispose();
+      await mgrB.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("writeExclusiveFile rejects existing file (wx)", async () => {
+    const tmp = await mkTmpDir("ff-wx-");
+    const target = path.join(tmp, "sensor-config.json");
+    try {
+      await _internals.writeExclusiveFile(target, "{}", 0o644);
+      await assert.rejects(() => _internals.writeExclusiveFile(target, "{}", 0o644), { code: "EEXIST" });
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+});
