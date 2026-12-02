@@ -1415,3 +1415,110 @@ test('zuRcTipActiveTab 与切页签 force 重发：打开返回当前 Tab、关�
   ctx.zuRcTipHideNow();
   assert.equal(ctx.zuRcTipActiveTab(), 'overview', '关闭回到总览口径');
 });
+
+/* ---------- v543 Fastfetch 硬件传感器 Tooltip 契约（specs/fastfetch-sensor-enhancement.md §11） ---------- */
+test('v543 系统 Tab 温度：GPU-only 标签为 GPU 温度且不含 CPU 温度；ACPI/SMC 副注与逐设备 XSS 转义', () => {
+  const pushV2 = (c, seq, s) => {
+    c.sysFrame = v1Frame();
+    c.zuRcStoreOnFrame({ ts: NOW, v2: { v: 2, gen: 1, seq, s, caps: {} } });
+  };
+  /* GPU-only：绝不得出现 CPU 温度 */
+  const ctxGpu = load((c) => {
+    const s = v2Samples();
+    s['temperature:system'] = smpl({
+      quality: 'partial', unit: 'celsius', value: 46.2, coverage: 'gpu-only', source: 'fastfetch',
+      values: { primaryKind: 'gpu', sensorKind: 'elevated-gpu-only', sensors: [{ name: 'RTX <img onerror=1>', c: 46.2, cpu: false, kind: 'gpu' }] },
+    });
+    pushV2(c, 1, s);
+  });
+  ctxGpu.zuRcTipShow(ctxGpu.document.body, 'system', '', true);
+  const hGpu = body(ctxGpu).innerHTML;
+  assert.ok(hGpu.includes('GPU 温度'), 'gpu-only 必须标为 GPU 温度');
+  assert.ok(!hGpu.includes('CPU 温度'), 'gpu-only 严禁出现 CPU 温度');
+  assert.ok(hGpu.includes('管理员权限下仅采集 GPU'), '提权 GPU-only 副注');
+  assert.ok(hGpu.includes('RTX &lt;img onerror=1&gt;'), '设备名必须转义 XSS');
+  assert.ok(!hGpu.includes('<img onerror=1>'));
+
+  /* CPU + ACPI 副注 */
+  const ctxAcpi = load((c) => {
+    const s = v2Samples();
+    s['temperature:system'] = smpl({
+      quality: 'partial', unit: 'celsius', value: 58.4, coverage: 'cpu+gpu', source: 'fastfetch',
+      values: { primaryKind: 'cpu', sensorKind: 'acpi-or-unknown', sensors: [{ name: 'CPU', c: 58.4, cpu: true, kind: 'cpu' }, { name: 'GPU 1', c: 44.1, cpu: false, kind: 'gpu' }] },
+    });
+    pushV2(c, 1, s);
+  });
+  ctxAcpi.zuRcTipShow(ctxAcpi.document.body, 'system', '', true);
+  const hAcpi = body(ctxAcpi).innerHTML;
+  assert.ok(hAcpi.includes('CPU 温度'));
+  assert.ok(hAcpi.includes('Fastfetch 报告值（可能为 ACPI 温区）'), 'ACPI 副注');
+  assert.ok(hAcpi.includes('58.4°C') && hAcpi.includes('44.1°C'), '逐设备明细行');
+
+  /* macOS SMC 副注 */
+  const ctxSmc = load((c) => {
+    const s = v2Samples();
+    s['temperature:system'] = smpl({
+      unit: 'celsius', value: 51.0, coverage: 'cpu-only', source: 'fastfetch',
+      values: { primaryKind: 'cpu', sensorKind: 'smc', sensors: [{ name: 'Apple M4', c: 51.0, cpu: true, kind: 'cpu' }] },
+    });
+    pushV2(c, 1, s);
+  });
+  ctxSmc.zuRcTipShow(ctxSmc.document.body, 'system', '', true);
+  assert.ok(body(ctxSmc).innerHTML.includes('聚合读数，非逐核心'), 'SMC 副注');
+});
+
+test('v543 系统 Tab 温度引导：未安装按钮只跳设置滚动聚焦、绝不发 install；旧 loader/移动端隐藏；无传感器给重新检测', () => {
+  let scrolled = false, focused = false, openedSub = '';
+  const fakeCard = { scrollIntoView: () => { scrolled = true; }, focus: () => { focused = true; } };
+  const fakeNav = { hasAttribute: () => true, focus: () => { } };
+  const fakePanel = { querySelector: (sel) => (sel === '[data-zu-rc-ff-card]' ? fakeCard : sel.includes('data-sec="resmon"') ? fakeNav : null) };
+  const pushV2 = (c, seq, s) => {
+    c.sysFrame = v1Frame();
+    c.zuRcStoreOnFrame({ ts: NOW, v2: { v: 2, gen: 1, seq, s, caps: {} } });
+  };
+  const ctx = load((c) => {
+    const s = v2Samples();
+    s['temperature:system'] = smpl({ state: 'unavailable', reason: 'fastfetch-not-installed', unit: 'celsius', value: null, source: 'none' });
+    pushV2(c, 1, s);
+    c.zuRcSetOpenSub = (sub) => { openedSub = sub; return true; };
+    const origQs = c.document.querySelector.bind(c.document);
+    c.document.querySelector = (sel) => (sel === '.zusage-panel.zu-settings.open' ? fakePanel : origQs(sel));
+  });
+  ctx.zuRcTipShow(ctx.document.body, 'system', '', true);
+  const h = body(ctx).innerHTML;
+  assert.ok(h.includes('温度') && !h.includes('CPU 温度'), '非 ok 态显示通用标签「温度」');
+  assert.ok(h.includes('data-zu-rc-ff-setup') && h.includes('安装传感器组件'));
+  const tip = ctx.document.querySelector('.zu-rc-tip');
+  const setupBtn = tip.querySelector('[data-zu-rc-ff-setup]');
+  tip.fire('click', { target: setupBtn });
+  assert.equal(openedSub, 'resources', '点击引导打开 resources 子页');
+  assert.equal(scrolled, true, '滚动到 Fastfetch 卡片');
+  assert.equal(focused, true, '聚焦到 Fastfetch 卡片');
+  assert.equal(ctx.requests.some((r) => String(r[0]).includes('install')), false, 'Tooltip 引导按钮绝不发任何 install 请求');
+
+  /* 旧 loader：不显示安装按钮，展示重启提示 */
+  ctx.zuRcFfIsRestartRequired = () => true;
+  ctx.zuRcTipRender(true, true);
+  const hOld = body(ctx).innerHTML;
+  assert.ok(!hOld.includes('data-zu-rc-ff-setup'), '旧 loader 不显示安装按钮');
+  assert.ok(hOld.includes('请完全重启 ZCode'));
+
+  /* 移动端：不显示安装按钮 */
+  ctx.zuRcFfIsRestartRequired = () => false;
+  ctx.window.__zusageMobileMode = true;
+  const hMob = ctx.zuRcTipSystem();
+  assert.ok(!hMob.includes('data-zu-rc-ff-setup'), '移动端不显示安装按钮');
+  ctx.window.__zusageMobileMode = false;
+
+  /* 已安装无读数（no-sensor + source=fastfetch）：提供重新检测，点击发 resmon-fastfetch-test */
+  const s2 = v2Samples();
+  s2['temperature:system'] = smpl({ state: 'unavailable', reason: 'no-sensor', unit: 'celsius', value: null, source: 'fastfetch' });
+  pushV2(ctx, 2, s2);
+  ctx.zuRcTipRender(true, true);
+  const hNo = body(ctx).innerHTML;
+  assert.ok(hNo.includes('data-zu-rc-ff-test') && hNo.includes('重新检测'));
+  assert.ok(!hNo.includes('data-zu-rc-ff-setup'));
+  const testBtn = tip.querySelector('[data-zu-rc-ff-test]');
+  tip.fire('click', { target: testBtn });
+  assert.ok(ctx.requests.some((r) => r[0] === 'resmon-fastfetch-test'), '重新检测发 resmon-fastfetch-test');
+});
