@@ -152,6 +152,8 @@
 - **F-01 文件生效类型**：`overlay.js`（热重载）、`zusage.py`（常驻进程重启）、`mobile-relay.cjs` / `sysmon-client.cjs`（主进程子模块热换）；`inject-main.cjs`（规则 26 主进程侧、27、28）是冷文件，需完全重启才生效——未重启前旧主进程不发 `_ref`、不认 `stats-wake` / `need-full-snapshot`，新渲染端按字段缺失降级，行为与此前一致。
 - **规则 32 状态**：预过滤不持有跨回调状态（无标志、无定时器、无 rAF 句柄）；`quotaPaneRoot` / `quotaSelection` / `quotaMarkerSeen` 仍归实例闭包（06 分片声明、12 分片 `dispose` 清空）。只动热文件 `overlay.js`（`src/overlay/07-*.js` 分片），不涉及冷文件。
 
+34. **任务侧栏标识的批量归属对账**：`zuTbrSync()` 对全量标题与插件标识各扫描一次；标识归属使用当前拍内的 `Set` 引用集合完成，不能对每枚标识再线性扫描存活标识列表（后者在 T 个标题、M 个标识时退化为 `O(T×M)`，全数应亮时为 `O(N²)`）。集合不跨拍保留 DOM 或 Fiber 引用；显示判定、1.2s 对账周期、隐藏门控、标识挂载及孤儿回收语义不变。目标复杂度为 `O(T+M)`，每个标题的 Fiber 上溯仍受既有 48 层上限约束。
+
 ## 验收场景
 
 1. `ingest` 对含 emoji、孤立代理项、中英混排的文本得到与 `Array.from` 相同的字符数；同一行文本未变时命中缓存；文本变化时重算；行移出窗口后缓存释放；热路径不再对字符串调用 `Array.from`（变异：换回旧实现该守卫测试变红）。
@@ -189,6 +191,8 @@
     - **项目轻重复用**：`_PROJ_CACHE` 键恰为 `(project_id, 目录键)`；轻量行 `models` 恒 `[]`、其余字段与完整聚合逐字段一致；TTL 过期后详细行命中同一条缓存、不执行任何 `session_id in` 聚合 SQL（把 `with_models` 位加回键的变异变红）。
 25. **额度选择观察器预过滤（规则 32；`tests/overlay-quota-selection-observer.test.cjs`）**：连续投递 500 条流式记录（文本节点与不含标记的元素增删）→ 标记扫描 0 次；同一批里夹一条相关记录 → 恰好 1 次；标记 `data-provider` / `data-model` 变更、标记重建、标记移除、pane `data-session-id` 变更、嵌套 `v4-session-pane-*` 包住标记、输入框随祖先被移除或搬去别的 pane → 各恰好 1 次读取，选择与「改前全量读法」的参考实现逐值一致；非标记元素上的同名属性变更、不含标记的元素移除（输入框未动）→ 0 次；空记录列表 → 1 次；`dispose` 后迟到的相关记录 → 0 次；选择未变时不重复上报 `quota-providers`。
 26. **子代理通知合并（规则 33；`tests/overlay-bridge.test.cjs`）**：完整 `turn-stats.js` + `overlay.js` 夹具建立多 pane、多 child store；同一帧内推进 N 个 child store → 每份快照都进入对应 tracker、订阅仍在位，同 pane 在该帧最多一次展示刷新且读取最新各槽状态；普通主会话 store 推送在 rAF 前到达时同步刷新并消费待处理展示帧；不同 pane 独立排程；pane dispose 取消本 pane 待刷新、其它 pane 继续 flush，手工调用已取消的旧回调无副作用；rAF 缺席时回退同步刷新，且回退那次刷新读到的是已重算的槽位合计；`updateLive()` 内首次绑定触发的子代理同步首调不多排一帧。隐藏期通知仍同步 ingest，恢复可见后由现有 50ms 桥心跳立即读取最新槽状态并取消挂起显示帧。规模矩阵使用 1/2/4/8 个相互独立的 renderer VM（每个 renderer 一个 pane），每 renderer 8 个 child stores、每 store 两次通知；每一规模都断言所有快照进入各自 tracker、renderer 间的 child SID 与状态不串用、订阅保持有效，候选展示投影数恰为 renderer 数且不超过它，基线投影数为通知数。一个真实主 renderer 的 pane 协调器最多选择 4 个主 pane，因此不能在同一 renderer 夹具中声称覆盖 8 个 pane；跨 VM 矩阵只模拟多个独立 renderer 的生产 overlay/store 路径，不代表同数目的真实 Goal，也不代表真实 Electron 多进程负载。矩阵只以确定性操作次数作回归门槛，不把 VM wall time 或 CPU 计数当作真实宿主指标。另有同一 renderer 的 4 panes × 8 child stores × 2 notifications 生命周期对照：基线 64 次与候选 4 次展示投影，并核对每 pane 投影合计等于最新槽位速率和。变异检查：移除帧合并后投影次数断言变红；移除 tracker ingest 后逐槽最终字符数断言变红；移除主会话同步覆盖会令即时刷新断言变红；去掉首调去重标志会令「不多排一帧」断言变红；把槽位重算排到刷新之后会令回退路径的合计断言变红。
+
+27. **任务侧栏标识批量对账（规则 34；`tests/overlay-task-background-running.test.cjs`）**：使用实际 `05-task-background-running.js` 分片和 VM 域中的 1/100/1000 行夹具，重复对账后每个应亮行恰有一个本行标识、无孤儿；将部分标识移位后再次对账应清理旧节点并补齐原槽。计数 VM 域 `Array#indexOf` 对插件标识数组的引用比较与 `Set#has`：旧实现 100 行稳定拍实测 5050 次比较（`N(N+1)/2`），候选稳定拍对 100/1000 行均恰好各执行 N 次引用成员查询、0 次插件标识数组线性比较；部分移位场景查询数为现有标识数加新建数。测试不得以该操作数推导真实 DOM 时间、ZCode CPU 或整机输入延迟。变异检查：换回旧 `live.indexOf(mark)` 时，100 行用例因数组比较数非零而失败。
 
 ## 未做（已评估，留作后续）
 
