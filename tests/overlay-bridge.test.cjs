@@ -409,6 +409,21 @@ test('issue #607: English unavailable line carries the English marker; a model l
   assert.equal(h.deterministic().length, 0);
 });
 
+test('issue #607: rate-missing placeholder takes the no-token/s fallback and still ends with the English marker', () => {
+  // zuFinalText 的降级分支（文本里没有 token/s 时标记追加在整串末尾，与中文同形）：英文与中文各锁一条
+  const drive = (h) => {
+    const store = driveLocalStreaming(h);
+    h.clock.now = 1600;
+    store.set(snap(3, [header('completedSuccess', { outputTokens: 1000, modelDurationMs: 0, activeMs: 5000 }), text('abcdef')]));
+    const section = h.pane().appendChild(new Element('section'));
+    section.dataset.turnId = 'pt1';
+    h.runTimers(500);
+    return h.deterministic()[0].querySelector('p').textContent;
+  };
+  assert.equal(drive(harness(true, { 'zusage3.lang': 'en' })), '⚡ Generation time missing, rate hidden · Output 1,000 token · 5.0s(this turn)');
+  assert.equal(drive(harness()), '⚡ 生成时长缺失，暂不显示速率 · 输出 1,000 token · 耗时 5.0s(本轮)');
+});
+
 test('tagged response from a previous overlay generation is rejected after reinjection', () => {
   const h = harness();
   const store = driveLocalStreaming(h);

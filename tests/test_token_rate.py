@@ -1122,8 +1122,8 @@ class TestTurnLineLanguage(unittest.TestCase):
             line = self.tr.format_turn_line(self._result(lastAt=last_at), lang="en")
             self.assertTrue(line.endswith(tail), line)
 
-    def test_cli_lang_flag(self):
-        """main() 的 argv→lang 映射：真实子进程跑 --turn --current，同一库/状态下只有 --lang 有无与取值之别。"""
+    def _cli_runner(self):
+        """真实子进程跑 --turn --current 的夹具库：返回 run(extra_args) → stdout。"""
         from pathlib import Path
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -1142,10 +1142,12 @@ class TestTurnLineLanguage(unittest.TestCase):
         env = dict(os.environ, ZCODE_USAGE_DB=db, ZUSAGE_RATE_STATE_FILE=state,
                    PYTHONDONTWRITEBYTECODE="1")
         base = [sys.executable, "-B", str(RATE), "--turn", "--current", "--session", SID]
+        return lambda extra: subprocess.run(base + extra, capture_output=True, encoding="utf-8",
+                                             env=env, timeout=30).stdout
 
-        def run(extra):
-            return subprocess.run(base + extra, capture_output=True, encoding="utf-8", env=env, timeout=30).stdout
-
+    def test_cli_lang_flag(self):
+        """main() 的 argv→lang 映射：真实子进程跑 --turn --current，同一库/状态下只有 --lang 有无与取值之别。"""
+        run = self._cli_runner()
         zh = run([])
         self.assertIn("token/s(本轮)", zh, zh)
         self.assertIn("首字", zh)
@@ -1155,6 +1157,26 @@ class TestTurnLineLanguage(unittest.TestCase):
         self.assertIn("TTFT", en, en)
         self.assertNotRegex(en, r"[\u4e00-\u9fff]")
         self.assertNotIn("(this turn)", run(["--lang", "fr"]))   # 未知值按缺省中文
+        self.assertIn("token/s(this turn)", run(["--lang=en"]))   # 等值写法同样生效
+
+    def test_cli_json_output_ignores_lang_flag(self):
+        """--json 是机器契约：加不加 --lang en，输出逐字段一致、不含 lang 键（语言分支只作用文本行）。"""
+        run = self._cli_runner()
+        plain = json.loads(run(["--json"]))
+        self.assertNotIn("lang", plain)
+        self.assertEqual(json.loads(run(["--json", "--lang", "en"])), plain)
+
+    def test_en_multi_segment_without_peak_keeps_the_dash_form(self):
+        # 多段但无可评分峰值：英文同中文一样保留「N 段 / 峰 -」的占位形态，不是整段省略
+        self.assertIn(" · 2 segs / Peak - · ", self.tr.format_turn_line(self._result(peak=None), lang="en"))
+        self.assertIn(" · 2 段 / 峰 - · ", self.tr.format_turn_line(self._result(peak=None)))
+
+    def test_en_sample_time_covers_every_month(self):
+        names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        for month, name in enumerate(names, 1):
+            last_at = int(time.mktime((2026, month, 15, 12, 0, 0, 0, 0, -1))) * 1000
+            line = self.tr.format_turn_line(self._result(lastAt=last_at), lang="en")
+            self.assertTrue(line.endswith(f"⏱ {name} 15, 2026 12:00:00"), line)
 
 
 class _RateCliMixin:

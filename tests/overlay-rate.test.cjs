@@ -229,7 +229,8 @@ test('issue #607: the English turn marker is recognized as a rate line; legacy m
   for (const text of ['⚡ 153.8 token/s(this turn) · TTFT 3.0s', '⚡ 200 tok/s(this turn)', '⚡ 200 tok/s(本轮)', '⚡ 200 token/s(本轮)']) {
     assert.equal(shows(text), true, text);
   }
-  for (const text of ['this turn is different', '⚡ 200 token/s', '⚡ 200 token/s(this turn', '⚡ 200 token/s(this turnx)']) {
+  for (const text of ['this turn is different', '⚡ 200 token/s', '⚡ 200 token/s(this turn', '⚡ 200 token/s(this turnx)',
+    '200 token/s(this turn)', '153.8 tok/s(本轮)']) {   // 后两条：标记齐全但没有 ⚡，不认
     assert.equal(shows(text), false, text);
   }
   h.line.textContent = '⚡ 153.8 token/s(this turn) · TTFT 3.0s'; h.scan(); h.line.dispatch('mouseenter');

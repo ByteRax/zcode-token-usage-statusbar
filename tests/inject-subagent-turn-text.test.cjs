@@ -166,3 +166,41 @@ test('issue #607 主桥：lang === "en" → 参数带 --lang en；缺省 / "zh" 
   assert.deepEqual(argsOf(sub), ['/pkg/token_rate.py', '--turn', '--turn-ref', 'msg_mwt9w9x9_9', '--session', 'sess_subagent_abc12',
     '--lang', 'en']);
 });
+
+/* 行为桩（不靠源码字面量）：渲染端请求真的经 pollPluginRequests 分发到 queryTurnText 时，第八参就是 req.lang；
+   子代理窗格请求的 turnRef 与 lang 两个分量同时透传。切片与桩的写法同 tests/inject-autocompact.test.cjs。 */
+test('issue #607 主桥（行为桩）：pollPluginRequests 把 turn-text 请求的 lang / turnRef / cn / cost 按位传给 queryTurnText', async () => {
+  const path = require('path');
+  const HOST_URL = require('url').pathToFileURL(path.join(path.sep, 'client', 'resources', 'app', 'out', 'main', 'index.js')).href;
+  const dispatch = (request) => {
+    const wc = { isDestroyed: () => false, getURL: () => HOST_URL, executeJavaScript: async () => [request] };
+    const calls = [];
+    vm.runInNewContext(getInjectSlice('pollPluginRequests') + '\npollPluginRequests();', {
+      path, fileURLToPath: require('url').fileURLToPath,
+      process: { platform: process.platform, resourcesPath: path.join(path.sep, 'client', 'resources') },
+      webContents: { getAllWebContents: () => [wc] },
+      isMainWindowState: () => true, isLocalHostPage: () => true,
+      pluginRequestBusy: false,
+      pluginUpdater: null, quotaClient: null, enginePatcher: null, modelPuller: null, gitTick: async () => { },
+      setAnswerRateLine: () => { }, setRestartNotice: () => { }, setQuotaEnabled: () => { }, setResetBadgeEnabled: () => { },
+      handleQuotaProviders: () => { }, handleQuotaSourceRequest: () => { }, handleModelPullRequest: () => { },
+      queryTurnText: (...args) => { calls.push(args); }, quotaEnabled: () => true, enhanceEnabled: () => true,
+      deliverPluginRequest: () => { },
+      LOG: () => { }, setTimeout, clearTimeout, Promise,
+    });
+    return { calls, wc };
+  };
+  const en = dispatch({ action: 'turn-text', sid: 'sess_main_abc12', cn: 0, forceKmb: true, cost: 1, lang: 'en', unitEpoch: '9:3' });
+  await new Promise(resolve => setTimeout(resolve, 80));   // pollPluginRequests 是 async：等分发落账再断言
+  assert.deepEqual(en.calls.map(a => Array.from(a, (v, i) => i === 1 ? v === en.wc : v)), [
+    ['sess_main_abc12', true, true, true, '9:3', false, '', 'en']]);
+  const sub = dispatch({ action: 'turn-text', sid: 'sess_subagent_abc12', cn: 1, forceKmb: false, cost: 0, lang: 'en', unitEpoch: '9:4', turnRef: 'msg_mwt9w9x9_9' });
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.deepEqual(sub.calls.map(a => Array.from(a, (v, i) => i === 1 ? v === sub.wc : v)), [
+    ['sess_subagent_abc12', true, false, false, '9:4', true, 'msg_mwt9w9x9_9', 'en']]);
+  // 旧渲染端不带 lang：第八参是 undefined（queryTurnText 侧按缺省中文处理）
+  const legacy = dispatch({ action: 'turn-text', sid: 'sess_main_abc12', cn: 1, unitEpoch: '9:5' });
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(legacy.calls.length, 1);
+  assert.equal(legacy.calls[0][7], undefined);
+});
