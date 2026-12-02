@@ -857,7 +857,9 @@
          isFinite(lastView.session.avg_tps) && lastView.session.avg_tps > 0) ? lastView.session.avg_tps : 0) : null;
       if (typeof zuMascotNotify === "function" && typeof wantedEl !== "undefined" && wantedEl) {
         try {
-          zuMascotNotify(wantedEl, zuMascotTaskPose(stats));
+          /* v549：第三参带会话与轮身份（specs/pet-library.md §9.3）——第三方宠物的成功庆祝按 sid+turnId 去重，
+           * 缺 turnId 不庆祝；旧实现不读第三参，行为不变 */
+          zuMascotNotify(wantedEl, zuMascotTaskPose(stats), { sid: h ? h.sid : "", turnId: bridge.turnId || "" });
         } catch (e) { }
       }
       liveStatsCur = stats;
@@ -1991,7 +1993,7 @@
           fxTip.style.display !== "block" && spdLegendTip.style.display !== "block") return;
       if (!t || !t.closest) return;
       /* 各弹框与统一子代理浮层内部不算外点：各自已有 outside/关闭链，点弹框不联动收 */
-      if (t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-sub-pop,.zu-more-panel")) return;
+      if (t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-sub-pop,.zu-more-panel,.zu-pet-lib-dlg")) return;
       if (panel.classList.contains("open") && panel.contains(t)) return;   // 设置面板内部
       /* 悬停浮层本体内部按压是交互不是关闭（切 Tab/选维度/看图表）；
        * v362：sysmon 浮层（sysTip）同理——点 ⓘ 不联动收其它浮层 */

@@ -54,6 +54,16 @@ If the bar is still missing after restarting, run `/zusage-doctor` in a new sess
 Please investigate why the status bar or toolbar chips from https://github.com/ByteRax/zcode-token-usage-statusbar are missing. Check whether the plugin is enabled, installation succeeded, the actual loaded path is correct, and the relevant switches are on. Ask for my confirmation before modifying client files. If a report is needed, prepare redacted reproduction steps and a diagnostic summary, then wait for my approval before submitting to https://github.com/ByteRax/zcode-token-usage-statusbar/issues. Do not upload credentials or complete local logs.
 ```
 
+### One-sentence maintenance skill (pending release)
+
+A standalone user-level skill `zcode-statusbar-install` (installed under `~/.zcode/skills/`) is being prepared: once released, one sentence makes ZCode install, update, repair, diagnose or uninstall this plugin following the documented installer contract, verifying each step. The assets are not published yet — the release attachments and guide link mentioned below are post-release shapes and not usable now; keep using the three-step prompt above.
+
+After the release, send this to ZCode (the skill self-verifies first, stops and relays errors as is, and never restarts ZCode automatically):
+
+```text
+Please install or update the user-level skill zcode-statusbar-install: fetch zcode-statusbar-install-skill.zip and skill-bootstrap.py from an official ByteRax/zcode-token-usage-statusbar release, verify version and SHA256 per docs/SKILL-INSTALL.md, validate before installing into ~/.zcode/skills/; then have it install or update the local ZCode token usage statusbar plugin, verify against the actual installer output, do not restart ZCode automatically, do not skip errors.
+```
+
 ### Mobile remote control page
 
 In the browser you use for remote control, [install the regular userscript](https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.user.js) with a userscript manager such as Tampermonkey. In the desktop status bar, open **⚙ → Maintenance → Mobile remote control** and turn on **Push status bar data to Remote Control**, which is off by default. You can also copy the **Regular userscript URL** there. Then enable ZCode’s built-in **Mobile remote control** and open `https://zcode.z.ai/remote/`.

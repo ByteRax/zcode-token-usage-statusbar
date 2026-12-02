@@ -57,6 +57,16 @@ A community toolkit for ZCode desktop: generation speed, token usage, context tr
 请排查 https://github.com/ByteRax/zcode-token-usage-statusbar 插件的状态条或工具栏 chip 未显示的原因，先检查插件启用状态、安装结果、实际加载路径及相关开关。修改客户端文件前先征求我确认；需要反馈时，整理脱敏后的复现步骤与诊断摘要，待我确认后再提交到 https://github.com/ByteRax/zcode-token-usage-statusbar/issues，不要上传凭据或完整本地日志。
 ```
 
+### 一句话安装维护技能（待发布）
+
+我们正在准备一个独立的用户级技能 `zcode-statusbar-install`（安装到 `~/.zcode/skills/`）：装好后，一句话就能让 ZCode 按官方安装器契约安装、更新、修复、诊断或卸载本插件，并逐步核验结果。资产尚未发布，下面提到的 Release 附件与引导文档链接都是发布后的形态，现在不可用；请继续使用上方的三步安装文案。
+
+正式发布后，把这段话发给 ZCode 即可（技能会先自校验再动手，失败时原样转述并停止，不会自动重启）：
+
+```text
+请安装或更新用户级技能 zcode-statusbar-install：从 ByteRax/zcode-token-usage-statusbar 的正式 Release 获取 zcode-statusbar-install-skill.zip 与 skill-bootstrap.py，按 docs/SKILL-INSTALL.md 核对版本与 SHA256，先校验再安装到 ~/.zcode/skills/；确认技能可用后，让它帮我安装或更新本机 ZCode 用量状态栏插件，按实际安装器输出核验，不要自动重启 ZCode，不要跳过错误。
+```
+
 ### 移动端远程控制页面
 
 在打开远控页面的浏览器中，用 Tampermonkey 等脚本管理器[安装正式版油猴脚本](https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.user.js)。在桌面状态栏的 **⚙ → 维护 → 移动端远程控制** 开启「推送状态栏数据到远控页」（默认关闭）。同一分区也可复制「正式版脚本链接」。随后开启 ZCode 自带的「移动端远程控制」，打开 `https://zcode.z.ai/remote/`。

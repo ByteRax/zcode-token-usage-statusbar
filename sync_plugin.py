@@ -40,6 +40,7 @@ FILES = [
     "mobile-relay.cjs",
     "sysmon-client.cjs",
     "python-runtime.cjs",
+    "pet-library.cjs",
     "release_unpack.py",
     "runtime_lock.py", "usage_stats.py", "turn-stats.js",
     "overlay.js", "token_rate.py", "renderer_bridge.py", "token_pricing.py",
@@ -90,7 +91,7 @@ COLD_FILES = (
 )
 # - restart_notice.py 允许记录 hash 的文件集合（冷文件 + 禁用热重载时的热文件）
 RESTART_HASH_FILES = (*COLD_FILES, "overlay.js", "zusage.py",
-                     "mobile-relay.cjs")
+                     "mobile-relay.cjs", "pet-library.cjs")
 # - Release ZIP 内的插件文件与完整条目
 RELEASE_PLUGIN_FILES = (*FILES, *PLUGIN_ONLY_FILES)
 RELEASE_ZIP_FILES = tuple(sorted((
@@ -172,12 +173,13 @@ def check_manifests(root=ROOT):
 
 
 def _maybe_build_bundles(root=ROOT, check_only=False):
-    """构建桌面、额度、模型拉取与系统状态采样产物；油猴脚本产物不入库，由独立脚本在发版时构建。"""
+    """构建桌面、额度、模型拉取、系统状态采样与宠物素材库产物；油猴脚本产物不入库，由独立脚本在发版时构建。"""
     for script_name, mod_name in (
         ("build_overlay.py", "sync_build_overlay"),
         ("build_quota.py", "sync_build_quota"),
         ("build_puller.py", "sync_build_puller"),
         ("build_sysmon.py", "sync_build_sysmon"),
+        ("build_pet.py", "sync_build_pet"),
     ):
         builder = Path(root) / "scripts" / script_name
         if not builder.is_file():

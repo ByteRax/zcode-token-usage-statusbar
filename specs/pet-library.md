@@ -1,0 +1,179 @@
+# 宠物素材库（Pet Library）
+
+状态：实施中（ZCode Pet v2，overlay 代际 v549 起）。依据：仓库外开发包 `zcode-pet-upgrade-final`（设计、素材与参考原型，不入库）与 P0 取证报告（仓库外证据目录）。本文是宠物库、第三方宠物（Sprite）接入与新增交互的正式规格；原生六类像素伙伴的既有契约见 [像素伙伴](pixel-mascot.md)，本文不删旧契约。
+
+## 1. 范围
+
+本版交付：
+
+- 「设置 → 像素伙伴」新增「我的宠物」与「添加宠物」：在线安装（Awesome Codex Pet 画廊、Petdex 画廊）与本地导入 ZIP；库内宠物可启用、替换、移除。
+- Codex 宠物图集 V1（1536×1872，9 行）与 V2（1536×2288，11 行，含 16 向环视）的 Sprite 渲染，接入现有 actor 舞台、物理与生命周期。
+- 新交互：悬停打招呼、拖拽方向动画、V2 环视、窗口内自由停放。
+- 主进程长期库（用户级目录、崩溃安全、跨窗口一致）与受限下载链。
+
+明确不做：内置或随插件分发任何第三方/同人素材；执行任何安装命令（npx/curl/sh）；第三画廊 codex-pets.net 的下载；系统桌面悬浮窗；移动远控页/WorkBuddy 的宠物库 UI；per-pet 全局监听。
+
+## 2. 素材范围与许可
+
+- 仓库**不含任何宠物素材**：智谱娘像素稿是非官方同人草案（角色参考与衍生授权未确认）；画廊宠物素材为 CC BY-NC 4.0（逐宠物）。两者只支持用户本地导入/安装到本机库，不进公开仓库、不进插件 ZIP 与 Release 资产。
+- 画廊 manifest 不含作者/许可证字段：作者取 id 的 `--<author>` 后缀，许可证显示「许可证未知」（UI 不假装已核实）。Petdex 无上游校验和，安装结果带 `no_upstream_checksum` 提示。
+- 测试只用程序化合成的图集夹具（`tests/helpers/pet_atlas_fixture.py`）与小体积文本 fixture（`tests/fixtures/pet-gallery/`）。
+- 参考实现 kimi-code-monitor（MIT）只迁移动画常量与帧表并重写，署名见 `THIRD_PARTY_NOTICES.md`。
+
+## 3. 身份与键
+
+- 内部键 `petKeyOf(provider, id)`：`acp-<id>`（awesome-codex-pet）、`petdex-<id>`、`local-<id>`；id 做 NFKC + 小写折叠；键正则 `^(acp|petdex|local)-[a-z0-9][a-z0-9_-]{0,118}$`。键是索引主键与目录名，永不由不可信文件名拼出。
+- 同键同内容 = 幂等；同键不同内容 = `exists`，必须用户确认（`replaceApproved`）且既有包 revision 未变才覆盖。
+- Petdex 的资源目录名不是身份（可能带哈希后缀）；身份以下载到的 `pet.json.id` 为准，与请求 slug 不符即 `id_mismatch`。
+
+## 4. 存储（主进程唯一 owner）
+
+- 库根 `~/.zcode/zusage-pets/`（home 取 `ZCODE_DESKTOP_HOME_DIR || os.homedir()`，env `ZUSAGE_PETS_DIR` 供测试覆盖）。**不放运行目录**（独立卸载会整目录删除运行目录）、不放插件缓存、不放 app.asar；卸载插件不删除素材。
+- 布局：`index.json`（权威索引，原子替换）、`config.json`、`packages/<key>/gen-<n>/`（不可变代际：manifest + 图集）、`tmp/stage-*/`（带 `.owner` 标记）、`index.json.lock`。
+- 写序：校验完整 stage → rename 进代际目录 → 原子替换索引 → 通知 → 回收旧代际（索引无引用且超龄才删）。读者只会看到完整的旧索引或新索引。
+- 并发：主进程内串行队列 + 跨进程锁（O_EXCL；主人进程已死或锁龄超 30s 才接管；只释放内容核对本进程的锁）。崩溃恢复幂等：只清自己命名空间下带标记且超龄的 stage、索引无引用且超龄的代际；索引损坏一律 fail-closed（`corrupt`），保留原字节不重建。
+- 上限（caps，常量带测试）：可见 actor 8（含 mini 变体）、包 50、编码素材总量 128 MiB；超限拒绝新增，不静默驱逐。
+
+## 5. 配置
+
+```json
+{"schemaVersion":1,"revision":0,"enabledCustomIds":[],"placement":"composer","lookEnabled":true,"hoverEnabled":true,"radius":220,"scalePercent":100,"freePositions":{}}
+```
+
+- 权威在主进程 `config.json`，按 `revision` 做比较并交换（CAS）；跨窗口经推送同步。渲染端不写 localStorage 第二真值。
+- 校验：`enabledCustomIds` ≤8 个合法键且不重复；`placement` ∈ {`composer`,`free`}；`radius` 整数 100–500；`scalePercent` 整数 50–150；`freePositions` 键=合法键、值 `{nx,ny}` ∈ [0,1]、≤32 项；patch 出现其它键即 `invalid`。移除包时同步从 `enabledCustomIds` 剔除。
+- 迁移：无 `config.json` = 默认值（首次读取写入），幂等；旧构建忽略该文件不会破坏它。
+
+### 5.1 与原生阵容、master 的关系
+
+- 六键 `mascotRoster`、`mascotMode`、`mascotEnabled`、`mascotHabitat` 的键名与形状不变，旧预设不含新宠物。
+- master = `rosterAny || customAny`，经单一纯函数 `zuMascotMasterOf()` 重算；任何一处都不许只凭六键重算 master。
+- 「全员休息」= 清原生阵容 + 清第三方宠物的启用选择 + master 关（沿用既有预设语义；第三方选择的清除经主进程配置 CAS 写入，失败在「我的宠物」卡提示并按实际状态回填）。应用其它旧预设只改原生阵容，不动第三方宠物的启用状态（第三方宠物继续在场）；启用第三方宠物 = master 开且不改六键；关闭最后一只可见宠物 = master 关。
+- 可见 actor（含 mini 变体）超过 8 时拒绝启用并提示，不静默让其它宠物休息。原生阵容卡与第三方启用开关走同一纯函数 `zuMascotCapCheck()`（原生按 g/c/k/d/w 各 1 个、m 计 3 个 mini 变体，加已启用的第三方宠物数）。
+
+## 6. IPC 契约（信任门内）
+
+分发：`req.action` 以 `pet-lib-`/`pet-config-` 开头 → `handlePetLibraryRequest`。键集严格白名单（多余键 `invalid`）；渲染端永不提供 URL、文件路径、目标目录、请求头或凭据。
+
+| action | 入参 | 成功回执 |
+|---|---|---|
+| `pet-lib-list` | `{}` | `{ok, protocol:1, revision, packages, totalBytes, caps}` |
+| `pet-config-get` | `{}` | `{ok, protocol:1, revision, config}` |
+| `pet-config-set` | `{expectedRevision, patch}` | `{ok, protocol:1, revision, config}` |
+| `pet-lib-resolve` | `{text, provider?}` | `{ok, protocol:1, plan}`（裸 slug 需二次确认 provider） |
+| `pet-lib-import-local` | `{}` | 主进程弹原生文件选择器 → `{ok, protocol:1, plan}` 或 `{ok, cancelled:true}` |
+| `pet-lib-install` | `{token, replaceApproved?}` | `{ok, protocol:1, revision, package, taskId}` |
+| `pet-lib-cancel` | `{taskId}` | `{ok, cancelled}` |
+| `pet-lib-remove` | `{key, expectedRevision}` | `{ok, protocol:1, revision}` |
+| `pet-lib-get-asset` | `{key, sha256}` | `{ok, protocol:1, key, kind, mime, sha256, bytes, chunkBytes, chunks}` + 分块推送 |
+
+- `plan` 不含 URL/路径；`token` 不透明，绑定发起窗口、既有包 revision、10 分钟 TTL、单次消费。
+- 失败信封 `{ok:false, error:<码>, stage?, httpStatus?, detail?}`；模块缺席 `{ok:false, kind:"unavailable", error:"restart required"}`；未知子动作 `kind:"unsupported"`。
+- 主进程 → 渲染端推送 `window.__zusagePetLib({protocol:1, kind, …})`：`view`（库快照，广播可信主窗口）、`config`（广播）、`progress`（只发发起窗口，≥200ms 节流，总量未知时 `total:null`）、`chunk`/`chunk-end`（只发请求窗口，每块原始 256 KiB，逐块等待送达）。
+- 能力旗标：`pushPluginState` 带 `petLibrary:true`（仅模块已加载时）。缺旗标 = 旧冷主进程 → 入口不渲染、不发任何 `pet-*` 请求。
+
+### 6.1 错误码
+
+- parse：`empty` `too_long` `multiline` `control_char` `second_command` `unsupported_input` `bad_id` `unsupported_flag` `duplicate_flag` `bad_raw_base` `mixed_refs` `unsafe_url` `unsupported_host` `unsupported_provider` `ambiguous_pair` `script_too_large`
+- fetch：`network` `timeout` `http_error` `too_large` `redirect_rejected`
+- verify：`bad_json` `duplicate_json_key` `proto_key` `manifest_not_object` `manifest_conflict` `manifest_bad_field` `unknown_manifest_key` `unsafe_sheet_path` `bad_sprite_version` `manifest_atlas_mismatch` `bad_atlas` `id_mismatch` `hash_mismatch` `size_mismatch` `bad_image` `animated_image` `bad_zip`
+- store：`exists` `conflict` `limit` `not_found` `corrupt` `unsupported_schema` `io_error`
+- 任务/请求：`busy` `cancelled` `invalid` `token_expired` `token_invalid` `unsupported`
+
+## 7. 解析与 provider
+
+解析只在主进程做（渲染端只传 ≤4096 字符原文，入口另设 4 KB UTF-8 字节帽）。解析结果只是「typed plan」，**不含可执行语义**：任何输入都不会触发 shell、npx、npm、curl 或 eval。
+
+- Awesome Codex Pet：`npx --yes @legeling/codex-pet[@x.y.z] install <pet-slug--author-slug> [--force] [--no-stats] [--raw-base <url>]`；`--raw-base` 只认 `main` 或完整 40 位提交号的 `raw.githubusercontent.com/legeling/awesome-codex-pet/<ref>`；历史 shell 写法（含 `--proto '=https' --tlsv1.2`）作为惰性语法识别；详情页 `https://codexpet.top/pets/<id>`。
+- Petdex：`npx petdex[@x.y.z] install <slug>`、`petdex install <slug>`、`curl -sSf|-fsSL https://petdex.dev/install/<slug> | sh|bash`、详情页 `https://petdex.dev/[zh/]pets/<slug>`。安装脚本只当文本读（≤2 MiB），抽取 `assets.petdex.dev` 上同目录、同查询串、唯一一对资源；两种命名形态都认且后缀必须成对（`petjson.json`+`sprite.webp`、`petjson-v2.json`+`sprite-v2.webp`）。
+- 裸 slug → `requiresProviderConfirmation`，由用户在 UI 二选一后带 `provider` 重发。
+- 历史第三画廊与其它形态 → `unsupported_provider`（提示复制画廊当前命令）。
+- manifest：拒绝重复 JSON 键、原型污染键、NaN/Infinity、未知顶层键、控制字符与双向控制符；`spritesheetPath` 只允许三个固定文件名；声明版本必须与实际图集尺寸一致（在线来源不一致即拒绝；缺版本的历史 V2 仅本地导入可显式规范化并提示 `legacy_v2_normalized`）。
+
+## 8. 下载与校验
+
+- 传输：Node `https` + 自定义 `lookup`（解析出的全部地址逐个过公网判定，只把合规地址交给连接），TLS 校验默认开；重定向 ≤3 跳且每跳重验主机、路径与解析。不走系统代理（代理环境下下载失败属有意降级，与仓库既有联网链一致）。
+- 唯一联网目标：`api.github.com`（解析画廊 main 的提交号，钉住后续全部资源）、`raw.githubusercontent.com/legeling/awesome-codex-pet/<sha>/…`、`petdex.dev/install/<slug>`、`assets.petdex.dev`。请求头只有固定 UA 与 Petdex 资产的固定 `Referer` 常量。
+- 限额：总时限 20s、空闲 30s、index/manifest ≤256 KiB、脚本/HTML ≤2 MiB、图集 ≤16 MiB；流式累计超限即断；`content-length` 只作展示不作安全依据。并发：全局 2、每窗口 1。
+- 校验链：sha256、字节数、`pet.json.id` 与请求 id、声明版本、声明宽高逐项对账 → 头部解析（格式、尺寸、动画位：WebP 的 VP8X 动画位与 APNG 的 `acTL` 一律拒绝）→ Electron `nativeImage` 真实解码确认尺寸 → 落盘。失败保持旧宠物可用，不落盘。
+- ZIP（本地导入只收 `.zip`）：只信 central directory；根目录两文件或单一顶层目录两文件布局；拒绝 zip64、加密位、条目 >128、多余条目（含 `__MACOSX/`）、重复名、大小写折叠冲突、危险路径、symlink/设备、CRC 不符、local/central 不一致、解压超限（单条 16 MiB、总量 32 MiB、压缩比 >100×）。
+- 不发画廊安装统计，不存凭据。
+
+## 9. 渲染端架构
+
+分片（字典序加载，全部在 `06-instance-*` 之前，顶层零副作用）：
+
+| 分片 | 职责 |
+|---|---|
+| `05-pet-client.js` | 文档级客户端单例 `zuPetClient`：探测能力、请求封装与超时、快照缓存、推送去重、分块重组与哈希复核 |
+| `05-pet-library-ui.js` | 「我的宠物」卡、添加弹窗、文案映射 |
+| `05-pet-sprite.js` | Sprite adapter、Animator、解码缓存（引用计数）、共享指针追踪、几何 |
+| `05-pixel-mascot.js` | 既有 actor/物理/交互；新增 sprite 分支、悬停、拖拽方向、环视接线、自由停放 |
+
+### 9.1 几何
+
+- 格 192×208、8 列；`k = clamp(round(scalePercent×6/100), 3, 9)`，缩放 `k/16`，画布 `12k × 13k`（100% → 72×78，与原生 actor 同宽）。
+- 脚底锚点取源坐标 (100, 182)；地面与叠塔只认锚点，不用逐帧包围盒底边（失败帧故意下沉 6px、跳跃帧离地），也不用整格。不透明包围盒用于命中与地面间距（运行时对 idle 首帧做一次 alpha 扫描，失败回退静态值）。
+- 像素素材关闭平滑并整数定位；非像素素材保持平滑。解码后尺寸必须恰为两种合法图集之一。
+
+### 9.2 Sprite adapter
+
+- adapter 只返回绘制结果与几何，不拥有移动、碰撞、拖拽、叠塔与生命周期（这些仍在共享 actor）。
+- 不自开 rAF/定时器：帧推进挂在既有 100ms 拍，帧或位置变化才重绘；解码缓存按 `petKey:sha256` 共享并引用计数，窗口关闭/销毁释放；换代后在途解码结果丢弃。
+- Animator 语义：悬停 300ms → 挥手（冷却 4s；点击或拖拽前清计时；仅 idle/running）；拖拽 12px 方向磁滞（右/左跑步、上挥手、下跳跃），停 250ms 定格；环视 16 向、半径 220（设置 100–500）、退出 +50、8px 死区；同一轮成功只庆祝一次（去重表有界）；拖拽中的成功待松手且同轮有效才播；隐藏/减少动态时不补播；帧截止按单调时间推进，不逐帧追赶。
+- 状态映射：`thinking/typing/building/compacting/subagent → running`、`waiting → waiting`、`failed/error/ratelimit → failed`、`success → review 一次`、`abort → idle`；**缺数据不等于失败**。
+
+### 9.3 宿主信号
+
+- 轮身份 `turnKey = sessionId + ":" + turnId`（取渲染桥 tracker 的 turnId，与页面 `data-turn-id` 同源；不是数据库 `turn_id`）。成功庆祝按 turnKey 幂等，重挂/重绑不补庆祝；没有 turnId 的成功不庆祝。
+- 等待确认：宿主只有「最后一个活动工具行 `pendingApproval`」的近似投影（多工具并行可能漏），本版据此映射 `waiting` 并在文档标注局限；超时/限流无信号，不推断。
+- 取消（`completedInterrupted`）映射 `abort`：中性、不庆祝、不借失败姿态。
+
+### 9.4 交互仲裁
+
+优先级（高 → 低）：隐藏/销毁/减少动态 > 拖拽 > 错误/等待/一次性成功 > 悬停 > 任务姿态基底 > 环视 > idle/睡眠。拖拽期间底层状态照常更新，松手回落最新状态。`pointercancel`、`lostpointercapture`、窗口失焦、页面隐藏、销毁都走统一的结束拖拽出口并释放 capture。减少动态下悬停/环视/方向动画禁用，但拖放可用。
+
+### 9.5 自由停放
+
+`placement:"free"` 对全部启用键统一生效：每个可见主窗口每键一个 actor，窗口级舞台，不做叠塔物理，只在安全边界内（避开 48px 标题栏拖拽区、活动输入矩形、菜单与互动卡）；位置按窗口/布局归一化持久化（不持久化窗口 ID），窗口缩放、DPI、分屏变化重新钳位；关闭后恢复输入卡舞台；预览与移动远控页不挂。
+
+## 10. 宿主能力矩阵与错配
+
+| 场景 | 行为 |
+|---|---|
+| 旧冷主进程 + 新渲染端 | 缺 `petLibrary` 旗标 → 入口不渲染、零请求；原生宠物照常 |
+| 新主进程 + 旧渲染端 | 主进程不主动推送（无订阅者无害） |
+| 模块文件缺席/加载失败 | 回执 `kind:"unavailable"`，UI 提示需完全重启 |
+| 旧 loader（无热换循环） | 首次安装/更新需完全重启（与既有热模块引入时的语义一致） |
+
+## 11. 性能预算
+
+- 关闭宠物库或未启用自定义宠物时零新增监听、零定时器、零绘制。
+- 环视追踪器在 document 级最多 1 个监听，仅在存在「可见 + 启用环视 + V2 + idle」宠物时挂载；监听数不随宠物数增长。
+- 素材分块推送每块 256 KiB 且逐块等待送达，不在流式输出期间连发大脚本。
+- 诊断探针 `window.__zusageDiag.pet`（原地更新）：监听/定时器/rAF/tick/绘制计数、actor 数、环视激活、解码缓存字节。验收口径：同机同任务下空闲增量 CPU ≤1 个百分点（记录采样方法），隐藏时无动画计时器。
+
+## 12. 验收对账
+
+| 场景 | 必须结果 |
+|---|---|
+| V1/V2 图集（真实 gallery fixtures + 合成夹具） | 实际解码、尺寸、版本一致、动作不裁切、未用格透明；V1 不访问额外行 |
+| 现有六宠、旧配置、预设、移动远控 | 无数据丢失，默认与旧阵容不变，原生行为不退化 |
+| 两画廊当前命令、历史写法、链接、slug、本地 ZIP | 不执行命令；可信下载、进度、取消、重试、署名正确 |
+| 恶意命令、私网重定向、DNS 重绑定、伪 URL、ZIP 穿越/链接/重复/炸弹、假图、哈希不符 | 全部安全拒绝，无系统命令、无外发凭据、无落盘污染，旧宠物保留 |
+| 两窗口并发安装/删除、重复、替换、崩溃 | 串行、幂等、原子回滚、重启恢复、只删目标 |
+| 悬停、快路过、冷却、拖拽取消、16 扇区 | 无误触、无抖动、释放 capture；V1 正确降级 |
+| 思考/工具/生成/压缩/等待/成功/失败/取消/切会话/多任务 | 状态映射准确、不重复庆祝、不跨会话、不因对账打断 |
+| 输入卡按钮、队列、菜单、叠塔 5 层、自由位置、缩放/DPI | 不遮挡输入与宿主菜单，物理保留，停放/恢复正确 |
+| 开关/切窗/预览反复、hidden/blur/减少动态 | 无残留监听/定时器/rAF/DOM；解码缓存释放 |
+| 深浅主题、中英、窄屏、键盘焦点、50–150% | 与设计 Token 一致，无溢出，可操作 |
+| 首装/更新/已装、网络失败、卸载豁免 | 原安装器结果优先级不变，不自动重启 |
+
+## 13. 决策记录
+
+- 素材范围取「仅本地导入」：同人角色授权未确认、画廊素材 CC BY-NC，均不可公开分发。
+- 配置放主进程文件而不是 localStorage：需要跨窗口 CAS，且旧冷主进程必须能表达「不支持」。
+- master 保持由有效选择派生（`rosterAny || customAny`）：现有设置页没有独立总开关，「全员休息」即既有的全关语义；不为本功能新增总开关。
+- 传输选 Node https + 自定义解析绑定：Electron `net.request` 拿不到实际连接地址，无法满足防重绑定。
+- 图集经分块推送而不是 `file://` 直读：宿主页的 CSP 与 file 加载行为未取证，分块推送不依赖它们。
+- 破坏性确认（移除、替换）沿用既有 `zuConfirm`。

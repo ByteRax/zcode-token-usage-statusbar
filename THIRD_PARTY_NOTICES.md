@@ -115,6 +115,38 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## bfjnbvf/kimi-code-monitor（宠物动画与安装行为参考，MIT）
+
+「像素伙伴」的第三方宠物库（Codex 宠物图集 V1/V2 的精灵动画、悬停/拖拽/环视交互参数、画廊安装命令的解析分类；`src/overlay/05-pet-sprite.js`、`src/pet/00-parse.cjs`，规格 specs/pet-library.md）在 2026-12-02 参考 [bfjnbvf/kimi-code-monitor](https://github.com/bfjnbvf/kimi-code-monitor)（来源提交 `570c6860ca869970e6eb003c1060c0e0653647e0`）的以下内容：
+
+- `src/pet/sprites.js`：9 行动作帧时长表（idle [1680,660,660,840,840,1920]ms 等）、悬停 300ms 触发 + 4s 冷却、拖拽方向提交阈值 12px + 定格 250ms、V2 环视 80ms 节流尾帧补偿与退出滞后 +50px、`atan2(dx,-dy)` 16 方向量化、图集 1536×(9×208 / 11×208) 校验；
+- `src/pet/install.js`：画廊安装命令、slug、`--raw-base`、petdex 安装脚本文本与历史 ZIP 链接的语法分类；
+- `src/pet/store.js`、`src/popup/pets.js`、`src/content/pet-panel.js`：素材持久化与宠物管理面板的行为概念。
+
+上述内容在本项目中均为独立编写的代码，不是上游源码的拷贝：渲染重写为统一 Canvas 分片适配器并接入本项目既有 actor 物理（不移植其 DOM 背景图方案、每宠物全局监听与 chrome.* API）；存储改为主进程内容寻址代际库（不移植 IndexedDB）；下载改为主进程受限传输 + SHA-256/尺寸/真实解码逐项校验（不移植其仅 MIME 检查的浏览器 fetch）；画廊素材与本参考项目的任何美术资产均未随本项目分发。上游许可文本（MIT）：
+
+```
+Copyright (c) 2026 十叶
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## zcode-token-usage-statusbar
 
 Copyright (c) 2026 xhwx —— 本项目自身的 MIT 许可文本见仓库根 [LICENSE](LICENSE)，保持不变。

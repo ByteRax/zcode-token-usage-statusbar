@@ -57,7 +57,7 @@
 | `turn-stats.js` | 渲染进程统计行 tracker：历史轮记录、运行中子代理身份透传 |
 | `scripts/resmon_live_accept.cjs` / `scripts/resmon_fixture_accept.sh` / `scripts/resmon_fixture_feed.cjs` / `scripts/resmon_fixture_shots.py` | 资源中心验收工具（QA 用，非分发清单成员）：真机 42 场景验收（只截插件区域、真机不发任何按键、`restore()` 逐字节核对并重试）、无头夹具全量（同一脚本，`--allow-esc --allow-patches`）、分场景截图；补丁安装链只经 `--allow-patches` 在隔离实例 / 夹具上跑，不装进用户正在用的会话。另有只读探针 `resmon_live_probe.cjs` / `resmon_leak_probe.cjs` / `resmon_sampler_cost.cjs`（A/B、泄漏、采样器开销）；`scripts/resmon_live_actions.cjs` 在给定端口验主进程白名单动作（默认零副作用，`--allow-writes` 才跑会落盘的几个），`scripts/resmon_post_restart_watch.py` 守候 ZCode 重启后自动跑它（结果落 `dist/resmon-accept/main-process/`，`dist/` 不入库） |
 | `renderer_bridge.py` | 渲染桥：按客户端版本指纹（HOST_TARGETS 登记 + derive 推导）向 SessionPane 节点写 scope 身份属性 |
-| `inject-main.cjs` | 主进程加载、窗口/工作区 IPC、查询泵、文件监听、快照推送、受限写操作、八个子模块热换循环，以及账号管家的动作白名单、切换受理与退出接线（account-hub 段）；与 `account-core.cjs`、`account-quota.cjs` 同为冷文件 |
+| `inject-main.cjs` | 主进程加载、窗口/工作区 IPC、查询泵、文件监听、快照推送、受限写操作、十个子模块热换循环，以及账号管家的动作白名单、切换受理与退出接线（account-hub 段）；与 `account-core.cjs`、`account-quota.cjs` 同为冷文件 |
 | `account-core.cjs` / `account-quota.cjs` | 账号管家的数据面与额度面（多账号快照、身份指纹、登录通道、短时令牌缓存；按登录通道查各账号套餐额度并归一化），由 `inject-main.cjs` 顶层 `require`，冷文件；加载期零文件 I/O，解密与归一化复用 quota-client 的导出；规格 specs/account-hub.md |
 | `install.py` | 独立安装/卸载、运行文件、配置、独立 MCP 与 `/usage` 注册 |
 | `patch_install.py` | 统一 app.asar 安装/卸载；loader 与中继 stash/uplink 使用同一入口、同一 stage 和一次替换；提供 install/remove/check，自检、归档校验与待替换处理（specs/asar-install.md）；完整安装经可选 `extra_modify` 钩子把渲染桥并入同一次重打包，待替换包摘要边写边算、同一次持锁内复用校验（specs/asar-single-transaction.md） |
@@ -105,7 +105,7 @@ python3 sync_plugin.py --check
 - 上述命令只同步**仓库插件副本**，不更新宿主安装缓存或稳定运行目录。
 - 标准运行目录是 `~/.zcode/zcode-token-usage-statusbar/`；插件缓存由宿主管理且可能自定义。`--dev` 可让独立安装直接引用仓库，不能移动该仓库。
 - 本地市场仍依赖登记的来源目录，不自动 `git pull`；不要一概建议安装后删除 clone。
-- **插件到稳定运行目录的同步**有 hash 基线/mtime 热修保护；根 `install.py` 的运行文件复制是直接覆盖，不能承诺同等保护。首次注入、路径变化或 `inject-main.cjs`、`account-core.cjs`、`account-quota.cjs`（冷文件）变更需完全退出并重启；八个主进程子模块（quota/updater/release/storage/model-puller/engine-patch/sysmon/mobile-relay）自热换循环合入起随 mtime 轮询零重启生效（旧版 loader 上仍需重启）；可热更新文件也须确认实际加载路径。
+- **插件到稳定运行目录的同步**有 hash 基线/mtime 热修保护；根 `install.py` 的运行文件复制是直接覆盖，不能承诺同等保护。首次注入、路径变化或 `inject-main.cjs`、`account-core.cjs`、`account-quota.cjs`（冷文件）变更需完全退出并重启；十个主进程子模块（quota/updater/release/storage/model-puller/engine-patch/sysmon/mobile-relay/python-runtime/pet-library）自热换循环合入起随 mtime 轮询零重启生效（旧版 loader 上仍需重启）；可热更新文件也须确认实际加载路径。
 
 ### 每次改码后的自动热重载（必做）
 
@@ -119,7 +119,7 @@ python3 sync_plugin.py --check
 4. **按生效类型触发。**
    - `overlay.js`、`turn-stats.js`：部署到实际加载目录后，由主桥按 mtime 轮询检查（`hot_reload` 显式 `true` 时 2 秒、缺省 5 秒、显式 `false` 关闭），任一变化即整体重注入，不刷新页面或重启客户端冒充热重载。
    - `zusage.py`：同一轮询发现变化后自动重启已有常驻 Python（若单独修改被导入的 `usage_stats.py` 或 `token_pricing.py`，因主桥仅监听 `zusage.py` mtime，须连带更新运行目录 `zusage.py` mtime 或确认常驻进程已重启）；未启动常驻进程时，下一次启动读取新代码。
-   - 八个 .cjs 子模块 `quota-client.cjs`、`model-puller.cjs`、`plugin-updater.cjs`、`plugin-release.cjs`、`plugin-storage.cjs`、`engine-patch.cjs`、`sysmon-client.cjs`、`mobile-relay.cjs`：部署后由 loader `hotReloadMainModules` 在同一 mtime 轮询内热换（语法预检→dispose→清 require.cache→按依赖方向重建→`_hotLoadedAt`→ack 自动销账 marker），零重启生效；旧版 loader（未含热换循环）上仍需完全重启。`inject-main.cjs` 自身与首次注入、加载路径、asar 桥补丁变化：不能热重载，只记录并报告待完全重启，不自行退出或重启 ZCode。关闭热重载（`hot_reload:false`）时上述文件一律回退为重启生效。
+   - 十个 .cjs 子模块 `quota-client.cjs`、`model-puller.cjs`、`plugin-updater.cjs`、`plugin-release.cjs`、`plugin-storage.cjs`、`engine-patch.cjs`、`sysmon-client.cjs`、`mobile-relay.cjs`、`python-runtime.cjs`、`pet-library.cjs`：部署后由 loader `hotReloadMainModules` 在同一 mtime 轮询内热换（语法预检→dispose→清 require.cache→按依赖方向重建→`_hotLoadedAt`→ack 自动销账 marker），零重启生效；旧版 loader（未含热换循环）上仍需完全重启。`inject-main.cjs` 自身与首次注入、加载路径、asar 桥补丁变化：不能热重载，只记录并报告待完全重启，不自行退出或重启 ZCode。关闭热重载（`hot_reload:false`）时上述文件一律回退为重启生效。
    - 其它 Python 工具按下一次相关调用／新进程生效；MCP 已导入的模块需重启对应 MCP 进程，不能把文件同步或下一次工具调用当作重新载入。
 5. **验证确实生效。** 部署热文件前记录基线，部署后至少留出一个轮询周期，再检查运行证据：同一 renderer 未导航、未刷新时 `window.__zusageGen` 递增；Python 则核对常驻子进程更替及启动日志；主进程子模块热换的证据是 sync 链写入的 `.plugin-restart-required` 在一个热 tick 内被 `_hotLoadedAt` 路径自动销账（或该模块行为恢复），`__zusageGen` 只证明渲染端。**轮询本身可能被宿主窗口后台节流无限期延迟**（客户端被遮挡时部署可数十分钟不重注入，2026-11-07 实证）：部署后可 `touch` 运行目录热文件强制重触发，并以 `diag-0.json` 的 `FATAL.*` 计数字段归零/消失作为重注入证据（**前提是运行目录 `config.json` 的 `diag` 为 `true`**：缺省配置下 `diag-<n>.json` 只在启动首帧写一次，见 [specs/perf-lag-reduction.md](specs/perf-lag-reduction.md) 规则 26；拿不到 diag 时只用 `__zusageGen` 递增作证据。判定法与边界见 [.zcode/rules/install-release.md](.zcode/rules/install-release.md) §2）；未拿到归零证据前交付措辞保持「已部署、待重注入验证」。随后按 §6 验证本次目标行为，桌面 UI 优先用真机 CDP，并检查新增错误。文件 hash 一致、单条触发日志或可能滞后的 `diag-*.json` 均不能单独证明成功；客户端未运行、通道不可用或受保护而未部署时，如实标记「未触发／未验证」，不得声称热更完成。
 
