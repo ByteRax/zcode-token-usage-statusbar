@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
+const turnStats = require('../turn-stats.js');
 
 // G 的接线测试：05-pet-sprite.js + 05-pixel-mascot.js 载入同一沙箱，zuPetClient 用注入替身
 //（specs/pet-library.md §9/§11；zuMascotMasterOf/CapCheck/ActiveList/Notify meta/EndDrag/自由停放）。
@@ -374,7 +375,8 @@ test('endDrag: pointerup, pointercancel, lostpointercapture, blur, hidden and di
   assert.ok(!h.head.querySelector('style.zu-mascot-style'));
 });
 
-test('free placement: one window stage for all keys, clamped, one setConfig per drag, composer restores', () => {
+test('free placement: one window stage for all keys, clamped, avoids composer, arms tick, disposes cleanly in active free state', () => {
+  const composerRect = { left: 100, top: 300, right: 450, bottom: 390, width: 350, height: 90 };
   const h = createHarness({
     roster: { g: 1, c: 1 },
     packages: [DEMO_PKG],
@@ -382,6 +384,7 @@ test('free placement: one window stage for all keys, clamped, one setConfig per 
     winW: 500, winH: 400,
     mascotEnabled: 1,
   });
+  h.surface.getBoundingClientRect = () => composerRect;
   h.ctx.zuMascotBoot();
   h.ctx.zuMascotNotify(h.composer);
   const frec = h.ctx.zuMascotFreeRec;
@@ -390,11 +393,21 @@ test('free placement: one window stage for all keys, clamped, one setConfig per 
   assert.equal(frec.stage.getAttribute('data-zusage-free'), '1');
   assert.equal(frec.actors.length, 3, 'one actor per enabled key (2 native + 1 custom)');
   assert.ok(!h.surface.querySelector('.zu-mascot-stage'), 'composer stage stays empty in free mode');
+  assert.equal(h.ctx.zuMascotStages.size, 0, 'stages map empty in free mode');
+  // J-R1-RENDER-06：free 模式下 stages 为空时主节拍必须正常武装
+  assert.ok(h.ctx.zuMascotTimer, 'free mode arms main tick timer even when stages map is empty');
   const spriteActor = frec.actors.find((a) => a.entry);
   assert.ok(spriteActor, 'sprite actor present');
   assert.equal(spriteActor.x, 500 - spriteActor.w, 'nx=5 clamps to the right edge');
   assert.ok(spriteActor.y >= 48, 'ny=-3 clamps below the 48px title bar');
-  for (const a of frec.actors) assert.ok(a.y >= 48, 'every actor sits below the title-bar drag region');
+  for (const a of frec.actors) {
+    assert.ok(a.y >= 48, 'every actor sits below the title-bar drag region');
+    // J-R1-RENDER-16：初始布局不得与活动输入卡矩形重叠
+    const boxH = a.boxH || 56;
+    const overlaps = a.y + boxH > composerRect.top && a.y < composerRect.bottom &&
+      a.x + a.w > composerRect.left && a.x < composerRect.right;
+    assert.equal(overlaps, false, 'initial free placement avoids the active composer rect');
+  }
 
   h.ctx.zuMascotNotify(h.composer);
   assert.equal(h.ctx.zuMascotFreeRec.actors.length, 3, 'repeated notify does not duplicate actors');
@@ -414,7 +427,17 @@ test('free placement: one window stage for all keys, clamped, one setConfig per 
   assert.equal(patch.freePositions['local-demo'].nx >= 0 && patch.freePositions['local-demo'].nx <= 1, true);
   assert.ok(h.clientConfig.freePositions['local-demo'], 'merged into the live config snapshot');
 
-  // 切回 composer：恢复输入卡舞台并回收窗口级舞台
+  // J-R1-RENDER-03：free 激活态直接 dispose，必须走 zuMascotFreeRemove 释放全部 window 监听与 sprite adapter
+  const adBeforeDispose = spriteOf(spriteActor);
+  assert.equal(adBeforeDispose.disposed, false);
+  h.ctx.zuMascotDispose();
+  assert.equal(h.ctx.zuMascotFreeRec, null, 'free stage cleared on direct dispose');
+  assert.equal(adBeforeDispose.disposed, true, 'sprite adapter disposed on direct free-mode dispose');
+  assert.equal(h.winListeners.length, 0, 'zero window listeners leaked after direct free-mode dispose');
+
+  // 重新开启并切回 composer：恢复输入卡舞台并回收窗口级舞台
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
   h.clientConfig.placement = 'composer';
   h.ctx.zuMascotNotify(h.composer);
   const stage = h.surface.querySelector('.zu-mascot-stage');
@@ -542,9 +565,19 @@ test('integration: raw host phase reaches sprite actors (pendingApproval / compl
   assert.equal(ad.animator.phase, 'completedInterrupted');
   assert.equal(h.ctx.zuMascotApplyPhase(rec, 'success', Object.assign(meta(''), { turnId: 't2' })), true);
   assert.notEqual(ad.animator.name, 'review', 'success after an interrupt of the same turn does not celebrate');
-  // 助手本身：只认两个串，成功态即便带着 pendingApproval 的工具行也不算等待
+  // J-R1-RENDER-05：用真实 turn-stats.js createTracker 构造快照（非手写 stub），验证 pendingApproval 透出
+  const tr = turnStats.createTracker({ now: () => 2000 });
+  tr.ingest({
+    sessionId: 's1', logEpoch: 'e1', seq: 1,
+    rows: { window: [
+      { rowId: 1, turnId: 't1', kind: 'turnHeader', state: 'running', startedAt: 1000 },
+      { rowId: 2, turnId: 't1', kind: 'toolCall', toolName: 'Bash', status: 'pendingApproval', startedAt: 1100, inputText: '{}' },
+    ] },
+  });
+  const realSnap = tr.get('t1');
+  assert.equal(realSnap.runningTool.status, 'pendingApproval', 'turn-stats exposes act.status on runningTool');
+  assert.equal(h.ctx.zuMascotRawPhaseOf(realSnap), 'pendingApproval');
   assert.equal(h.ctx.zuMascotRawPhaseOf({ complete: true, state: 'completedInterrupted' }), 'completedInterrupted');
-  assert.equal(h.ctx.zuMascotRawPhaseOf({ complete: false, runningTool: { status: 'pendingApproval' } }), 'pendingApproval');
   assert.equal(h.ctx.zuMascotRawPhaseOf({ complete: true, state: 'completedSuccess', runningTool: { status: 'pendingApproval' } }), '');
   assert.equal(h.ctx.zuMascotRawPhaseOf(null), '');
   h.ctx.zuMascotDispose();
@@ -560,4 +593,137 @@ test('integration: a sprite attaching mid-turn starts from the phase the stage a
   h.ctx.zuMascotPopulateStage(rec);
   assert.equal(spriteOf(rec.actors[0]).animator.phase, 'pendingApproval');
   h.ctx.zuMascotDispose();
+});
+
+// ---------- R1 对抗审查回归用例（J-R1-RENDER-04/10/11/12/13/14/15/19） ----------
+test('R1-10a: zuMascotCapCheck(delta) rejects adding 9th pet when 8 are already visible', () => {
+  const h = createHarness({ roster: { c: 1, k: 1, d: 1, w: 1, m: 1 }, packages: [DEMO_PKG], config: { enabledCustomIds: ['local-demo'] } });
+  assert.deepEqual([h.ctx.zuMascotCapCheck().ok, h.ctx.zuMascotCapCheck().count], [true, 8]);
+  const cap = h.ctx.zuMascotCapCheck(1);
+  assert.equal(cap.ok, false);
+  assert.equal(cap.count, 9);
+  assert.ok(cap.msg.includes('8'));
+});
+
+test('R1-10b & R1-11b: preset click enforces cap and off-preset keeps master enabled while rest-all CAS is pending', () => {
+  const src09 = readOverlayPart('09-instance-settings-and-notes.js');
+  const start = src09.indexOf('var mPresetBtn = e.target.closest');
+  const end = src09.indexOf('var poseBtn = e.target.closest', start);
+  assert.ok(start > 0 && end > start, 'preset click block located in 09');
+  const block = src09.slice(start, end);
+  assert.ok(block.includes('zuMascotCapCheck'), 'preset click calls zuMascotCapCheck');
+  assert.ok(block.includes('zuPetLibNotice'), 'preset click notifies on cap reject');
+  assert.ok(block.includes('restSent'), 'off preset tracks whether rest-all CAS is in flight');
+});
+
+test('R1-11a: cross-window storage event keeps custom pet alive via zuMascotMasterOf', () => {
+  const h = createHarness({ roster: { c: 1 }, packages: [DEMO_PKG], config: { enabledCustomIds: ['local-demo'] }, mascotEnabled: 1 });
+  h.ctx.zuMascotBoot();
+  const onStorage = h.winListeners.find((e) => e.type === 'storage');
+  assert.ok(onStorage, 'storage listener mounted');
+  onStorage.fn({ key: 'zusage3.mascotRoster', newValue: JSON.stringify({ c: 0, k: 0, d: 0, w: 0, m: 0, g: 0 }) });
+  assert.equal(h.ctx.state.mascotEnabled, 1, 'custom pet keeps master enabled after native roster cleared');
+  assert.equal(h.ctx.zuMascotMode(), 'custom');
+  h.ctx.zuMascotDispose();
+});
+
+test('R1-12: dragLastCX/CY reset on pointerdown and endDrag prevents false reverse direction on 2nd drag', () => {
+  const h = createHarness({ roster: {}, packages: [DEMO_PKG], config: { enabledCustomIds: ['local-demo'] }, mascotEnabled: 1 });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const actor = rec.actors[0];
+  const ad = spriteOf(actor);
+  const down = actor.el._listeners.find((e) => e.type === 'pointerdown').fn;
+  const move = h.winListeners.find((e) => e.type === 'pointermove').fn;
+  const up = h.winListeners.find((e) => e.type === 'pointerup').fn;
+
+  down({ button: 0, pointerId: 1, clientX: 100, clientY: 100, preventDefault() {} });
+  move({ clientX: 500, clientY: 100 });
+  up({ clientX: 500, clientY: 100 });
+  assert.equal(actor.dragLastCX, null, 'dragLastCX cleared on endDrag');
+
+  // 第二次从 200 开始仅向右移动 1px：不得与上次 500 作差触发 running-left
+  down({ button: 0, pointerId: 2, clientX: 200, clientY: 100, preventDefault() {} });
+  assert.equal(actor.dragLastCX, 200);
+  move({ clientX: 201, clientY: 100 });
+  assert.notEqual(ad.animator.name, 'running-left');
+  up({ clientX: 201, clientY: 100 });
+  h.ctx.zuMascotDispose();
+});
+
+test('R1-13: hidden sets sprite adapters hidden & disarms look listener; blur clears hover & gaze', () => {
+  const h = createHarness({ roster: {}, packages: [DEMO_PKG], config: { enabledCustomIds: ['local-demo'] }, mascotEnabled: 1 });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const actor = rec.actors[0];
+  const ad = spriteOf(actor);
+
+  // blur 清除悬停与环视
+  h.setNow(20000);
+  ad.hover(true, 20000);
+  ad.setPointer(100, 0, 20000);
+  assert.ok(ad.animator.entered !== null);
+  assert.ok(ad.animator.gaze !== null);
+  const blur = h.winListeners.find((e) => e.type === 'blur');
+  blur.fn();
+  assert.equal(ad.animator.entered, null, 'blur clears hover entered');
+  assert.equal(ad.animator.gaze, null, 'blur clears gaze');
+
+  // document.hidden 时 tick 必须 setHidden(true) 并摘除 document pointermove
+  ad.hover(true, 21000);
+  assert.equal(h.docListeners.filter((e) => e.type === 'pointermove').length, 1);
+  h.setHidden(true);
+  h.ctx.zuMascotTick();
+  assert.equal(ad.animator.hidden, true, 'hidden tick marks adapter hidden');
+  assert.equal(ad.animator.entered, null, 'hidden tick clears hover entered');
+  assert.equal(h.docListeners.filter((e) => e.type === 'pointermove').length, 0, 'hidden tick disarms document pointermove');
+  h.ctx.zuMascotDispose();
+});
+
+test('R1-14: late sprite attach on completed turn does not retroactively celebrate and remembers turnKey', () => {
+  const h = createHarness({ roster: {}, packages: [DEMO_PKG], config: { enabledCustomIds: ['local-demo'] }, mascotEnabled: 1 });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer, 'thinking', { sid: 's1', turnId: 't1' });
+  h.ctx.zuMascotNotify(h.composer, 'success', { sid: 's1', turnId: 't1' });
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  assert.equal(rec.sentSpritePhase, 'success');
+  // 模拟缩放/延迟加载重建舞台
+  h.ctx.zuMascotPopulateStage(rec);
+  const ad2 = spriteOf(rec.actors[0]);
+  assert.notEqual(ad2.animator.name, 'review', 're-attached adapter does not retroactively celebrate');
+  assert.equal(ad2.animator.turnSeen('s1:t1'), true, 're-attached adapter remembers completed turnKey');
+  h.ctx.zuMascotDispose();
+});
+
+test('R1-15: free placement isolates prior phase per sid so another pane cannot trigger cross-session celebration', () => {
+  const h = createHarness({
+    roster: {}, packages: [DEMO_PKG],
+    config: { enabledCustomIds: ['local-demo'], placement: 'free' },
+    mascotEnabled: 1,
+  });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer, 'thinking', { sid: 'S1', turnId: 'T1' });
+  const ad = spriteOf(h.ctx.zuMascotFreeRec.actors[0]);
+  assert.equal(ad.animator.phase, 'thinking');
+  // 分栏 B（S2:T2）直接回报历史 success，未亲历 S2 活动态，不得借 S1 的 thinking 庆祝
+  h.ctx.zuMascotNotify(h.composer, 'success', { sid: 'S2', turnId: 'T2' });
+  assert.notEqual(ad.animator.name, 'review', 'cross-session history success must not celebrate');
+  // S1 自己完成才庆祝
+  h.ctx.zuMascotNotify(h.composer, 'success', { sid: 'S1', turnId: 'T1' });
+  assert.equal(ad.animator.name, 'review', 'same-session thinking->success still celebrates');
+  h.ctx.zuMascotDispose();
+});
+
+test('R1-04 & R1-19: hot-reload hands off window.__zusagePetLib by MY_GEN and mobileMode skips mount/probe', () => {
+  const src03 = readOverlayPart('03-deterministic-turns-and-verbs.js');
+  const src12 = readOverlayPart('12-instance-mount-and-boot.js');
+  assert.ok(src03.includes('zuPetClient.dispose()'), '03 disposeOverlay disposes zuPetClient');
+  assert.ok(src03.includes('window.__zusagePetLib._zuGen === MY_GEN'), '03 disposeOverlay only deletes own-gen __zusagePetLib');
+  const idx = src12.lastIndexOf('window.__zusagePetLib =');
+  assert.ok(idx > 0, '12 mounts window.__zusagePetLib');
+  const m12 = src12.slice(idx - 450, idx + 200);
+  assert.ok(m12.includes('mobileMode'), '12 guards pet client mount & probe against mobileMode');
+  assert.ok(m12.includes('_zuGen = MY_GEN'), '12 stamps MY_GEN on window.__zusagePetLib for hot-reload handoff');
 });
