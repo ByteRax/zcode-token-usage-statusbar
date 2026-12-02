@@ -98,7 +98,7 @@ createFastfetchManager({
 | `cancel(operationId)` | `Promise<{ok:true,cancelled:true}\|{ok:false,errorCode,cancelled:false}>` | 提交栅栏后 `too-late`；非当前事务 `stale-operation` |
 | `uninstall()` | `Promise<{ok:true,partialCleanup?}\|{ok:false,errorCode}>` | `confirm("uninstall")` → 持锁 → 暂停采样并等在途采样退出 → 仅删托管目录；外部授权只删指针 |
 | `test()` | `Promise<{ok:true,status,sample}\|{ok:false,errorCode}>` | 对当前运行时做一次有界探测（与周期采样共享单飞），解析后 `noteSensor` |
-| `getRuntime()` | `RuntimeDescriptor \| null` | sysmon 采样用；每次做 `lstat/stat` 级身份核对，首次或元数据变化时全量哈希 |
+| `getRuntime()` | `Promise<RuntimeDescriptor \| null>`（async：首次或元数据变化时全量哈希） | sysmon 采样用；每次做 `lstat/stat` 级身份核对与版本目录封闭性检查，按 `current.json` 的 mtime/size 重读指针 |
 | `probe({signal, timeoutMs})` | `Promise<ProbeResult>` | **执行 Fastfetch 的唯一入口**（§8）；同 identity 在途则并入，否则立即 `errorCode:"busy"` |
 | `noteSensor(parsed)` | `void` | 记录最近一次传感器能力（sysmon 采集器与 `test()` 都调）；运行时变更时复位为 `unknown` |
 | `isBusy()` / `invalidate()` / `dispose()` | — | 供热换忙态延后 / 强制重读指针并重算哈希 / 退出清理（中止在途下载、杀子进程并等退出、清定时器；不删已提交文件） |
@@ -194,7 +194,7 @@ phase     = resolving | downloading | verifying | extracting | testing | committ
 ## 10. sysmon 接入与 V2 样本契约
 
 - `createSysmonClient(opts)` 接受 `opts.fastfetch`（facade `{getRuntime, probe, noteSensor}`，由 inject-main 以动态 getter 提供，`sysmon-client.cjs` **不得** `require("./fastfetch-manager.cjs")`）；单测经 `_internals.rcFastfetchFacade` 注入。
-- `rcSampleTemperatureSystem`：`plat === "linux"` 保持 hwmon 原样；其它平台经 facade：无运行时 → `fastfetch-not-installed`（纯内存，无磁盘扫描）；有 → `probe({signal: ctx.signal, timeoutMs: 3000})` → `rcFastfetchParse` → 构造样本 → `noteSensor`。
+- `rcSampleTemperatureSystem`：`plat === "linux"` 保持 hwmon 原样；其它平台经 facade：`probe` 回 `no-runtime` → `fastfetch-not-installed`（组件未装，纯内存）；`integrity-failed`/`busy` → 同名 reason；有运行时 → `probe({signal: ctx.signal, timeoutMs: 3000})` → `ProbeResult.ok` 时 `rcFastfetchParse` → 构造样本 → `noteSensor`；失败按 `timeout`/`aborted` → 同名 reason、`spawn-failed`/`nonzero-exit`/`output-too-large` → `cmd-failed`、坏 JSON → `parse-failed`。
 - 新增 `invalidateGroup(group, {clearSample = true})`（仅 `RC_EXTRA_GROUPS`）：重置该组 `runState` 与 `collectorState`；`clearSample` 时删 `samples`；`stopGroup` 并递增 `extraGen[group]`；仅当已订阅且该组有需求时立即 `runExtra`，否则零定时器零进程。安装/授权/卸载成功传 `true`，热换重绑传 `false`，操作失败不调用。
 - **V2 样本**（`state` 只用既有枚举，`partial` 只进 `quality`；新元数据一律放 `values`，顶层只用既有 `coverage`）：
 
