@@ -1163,3 +1163,235 @@ test('重置位置联动：点击 .zu-pet-reset 发 setConfig 后调用 zuMascot
   resetBtn3.classList.add('zu-pet-reset');
   assert.doesNotThrow(() => ctx3.zuPetLibPanelClick({ target: resetBtn3 }, p3.panel));
 });
+
+/* ---------- 第三轮修复回归：petLibSetConfig 在途串行 + 末次意图队列（真机连点 conflict 缺陷） ---------- */
+function mkCasHarness(opts) {
+  const o = opts || {};
+  let serverRev = 1;
+  let nativeCount = o.nativeCount || 0;
+  let serverCfg = Object.assign(
+    { schemaVersion: 1, revision: 1, enabledCustomIds: [], placement: 'composer', lookEnabled: true, hoverEnabled: true, radius: 220, scalePercent: 100, freePositions: {} },
+    o.config ? plain(o.config) : {}
+  );
+  const sent = [];
+  const inflight = [];
+  const ctx = mkCtx({
+    FATAL: {},
+    window: { zcode: null, __zusagePluginState: { petLibrary: true } },
+    pluginRequest(action, extra, done) {
+      if (action === 'pet-config-set') {
+        const rec = { expectedRevision: extra.expectedRevision, patch: plain(extra.patch), done };
+        sent.push({ expectedRevision: rec.expectedRevision, patch: plain(rec.patch) });
+        inflight.push(rec);
+        return;
+      }
+      if (action === 'pet-lib-list') {
+        done({ ok: true, protocol: 1, revision: 1, packages: o.packages || [pkgOf('petdex-a'), pkgOf('petdex-b')], totalBytes: 0, caps: { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 } });
+        return;
+      }
+      if (action === 'pet-config-get') {
+        done({ ok: true, protocol: 1, revision: serverRev, config: plain(serverCfg) });
+        return;
+      }
+    },
+  });
+  delete ctx.zuPetClient;
+  vm.runInNewContext(CLIENT_SRC, ctx, { filename: '05-pet-client.js' });
+  ctx.zuMascotCapCheck = (delta) => {
+    const st = ctx.zuPetClient.get();
+    const en = st && st.config && Array.isArray(st.config.enabledCustomIds) ? st.config.enabledCustomIds.length : 0;
+    const n = nativeCount + en + (delta || 0);
+    return { ok: n <= 8, count: n, max: 8, msg: n > 8 ? '可见宠物已达上限（最多 8 只）' : '' };
+  };
+  boot(ctx);
+  const pkgs = o.packages || [pkgOf('petdex-a'), pkgOf('petdex-b')];
+  ctx.zuPetClient.onPush({ protocol: 1, kind: 'view', revision: 1, packages: pkgs, totalBytes: 0, caps: { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 } });
+  ctx.zuPetClient.onPush({ protocol: 1, kind: 'config', revision: serverRev, config: plain(serverCfg) });
+  const { panel, card } = mkPanelWithCard(ctx);
+  const ctl = seedCardCtls(card);
+  card.querySelector('.zu-pet-status');
+  ctx.zuPetLibSyncPanel(panel);
+
+  function mkToggleBtn(key) {
+    const item = mkEl('div'); item.setAttribute('data-key', key); item.classList.add('zu-pet-item');
+    const btn = mkEl('button'); btn.setAttribute('data-act', 'toggle'); btn.classList.add('zu-pet-act');
+    item.appendChild(btn);
+    return btn;
+  }
+  function flushNext(overrideErr) {
+    assert.ok(inflight.length > 0, '应有在途 pet-config-set 待结算');
+    const req = inflight.shift();
+    if (overrideErr) {
+      req.done({ ok: false, error: overrideErr });
+      return;
+    }
+    if (req.expectedRevision !== serverRev) {
+      req.done({ ok: false, error: 'conflict' });
+      return;
+    }
+    serverRev += 1;
+    serverCfg = Object.assign({}, serverCfg, req.patch, { revision: serverRev });
+    ctx.zuPetClient.onPush({ protocol: 1, kind: 'config', revision: serverRev, config: plain(serverCfg) });
+    req.done({ ok: true, protocol: 1, revision: serverRev, config: plain(serverCfg) });
+  }
+  return {
+    ctx, panel, card, ctl, sent, inflight, mkToggleBtn, flushNext,
+    getServerCfg: () => plain(serverCfg),
+    getServerRev: () => serverRev,
+    setNativeCount: (n) => { nativeCount = n; },
+    statusText: () => card._q['.zu-pet-status'].textContent,
+  };
+}
+
+test('R3-UI-01：同一键 1 拍内连点两次 → 只发 2 条请求、第 2 条带新 expectedRevision、最终态=第 2 次点击、无失败文案（含 3 连点奇偶一致）', () => {
+  const h = mkCasHarness();
+  const btnA = h.mkToggleBtn('petdex-a');
+
+  // 1 拍内对同一键连点两次（关 → 开 → 关）
+  h.ctx.zuPetLibPanelClick({ target: btnA }, h.panel);
+  h.ctx.zuPetLibPanelClick({ target: btnA }, h.panel);
+  assert.equal(h.sent.length, 1, '在途期间第 2 次点击先排队不并发发送');
+  assert.equal(h.sent[0].expectedRevision, 1);
+  assert.deepEqual(h.sent[0].patch, { enabledCustomIds: ['petdex-a'] });
+  assert.equal(h.statusText(), '', '排队期间无失败/冲突提示');
+
+  // 第 1 条结算后自动按最新 revision 与最新 config 发第 2 条
+  h.flushNext();
+  assert.equal(h.sent.length, 2, '第 1 条结算后拉起排队的第 2 次点击');
+  assert.equal(h.sent[1].expectedRevision, 2, '第 2 条携带更新后的 expectedRevision');
+  assert.deepEqual(h.sent[1].patch, { enabledCustomIds: [] }, '第 2 条求值为停用');
+  assert.equal(h.statusText(), '', '无失败提示');
+
+  h.flushNext();
+  assert.equal(h.sent.length, 2, '一共只发 2 条请求');
+  assert.deepEqual(h.getServerCfg().enabledCustomIds, [], '最终状态等于第 2 次点击结果');
+  assert.equal(h.statusText(), '', '全程无失败或 conflict 文案');
+
+  // 真机场景：1 拍内对同一键连点 3 次（关 → 开 → 关 → 开）
+  const h3 = mkCasHarness();
+  const btnA3 = h3.mkToggleBtn('petdex-a');
+  h3.ctx.zuPetLibPanelClick({ target: btnA3 }, h3.panel);
+  h3.ctx.zuPetLibPanelClick({ target: btnA3 }, h3.panel);
+  h3.ctx.zuPetLibPanelClick({ target: btnA3 }, h3.panel);
+  assert.equal(h3.sent.length, 1, '3 连点期间仅首条在途');
+  h3.flushNext();
+  assert.equal(h3.sent.length, 1, '第 3 次期望态已由首条满足，不发冗余写入');
+  assert.deepEqual(h3.getServerCfg().enabledCustomIds, ['petdex-a'], '3 连点最终保持启用');
+  assert.equal(h3.statusText(), '', '3 连点无 conflict 文案');
+});
+
+test('R3-UI-02：快速启用两只不同宠物 → 在途串行、第 2 条基于最新 config 求值、最终 enabledCustomIds 同时含两只', () => {
+  const h = mkCasHarness();
+  const btnA = h.mkToggleBtn('petdex-a');
+  const btnB = h.mkToggleBtn('petdex-b');
+
+  h.ctx.zuPetLibPanelClick({ target: btnA }, h.panel);
+  h.ctx.zuPetLibPanelClick({ target: btnB }, h.panel);
+  assert.equal(h.sent.length, 1, '启用 B 排队等 A 结算，不并发冲突');
+  assert.deepEqual(h.sent[0].patch, { enabledCustomIds: ['petdex-a'] });
+
+  h.flushNext();
+  assert.equal(h.sent.length, 2, 'A 结算后自动发出 B');
+  assert.equal(h.sent[1].expectedRevision, 2, 'B 带最新 expectedRevision');
+  assert.deepEqual(h.sent[1].patch, { enabledCustomIds: ['petdex-a', 'petdex-b'] }, 'B 基于最新 config 追加，不覆盖 A');
+
+  h.flushNext();
+  assert.deepEqual(h.getServerCfg().enabledCustomIds, ['petdex-a', 'petdex-b'], '最终同时包含两只宠物');
+  assert.equal(h.statusText(), '', '无失败提示');
+});
+
+test('R3-UI-03：停用宠物 + 切换停放位置连发 → 串行无 conflict、两者都落盘；控件连发末次生效', () => {
+  const h = mkCasHarness({ config: { enabledCustomIds: ['petdex-a'], placement: 'composer' } });
+  const btnA = h.mkToggleBtn('petdex-a');
+  const segFree = mkEl('button'); segFree.setAttribute('data-placement', 'free'); segFree.classList.add('zu-pet-seg-btn');
+
+  h.ctx.zuPetLibPanelClick({ target: btnA }, h.panel);
+  h.ctx.zuPetLibPanelClick({ target: segFree }, h.panel);
+  assert.equal(h.sent.length, 1, '停放位置排队等待停用请求结算');
+  assert.deepEqual(h.sent[0].patch, { enabledCustomIds: [] });
+
+  h.flushNext();
+  assert.equal(h.sent.length, 2, '停用结算后发出停放位置');
+  assert.equal(h.sent[1].expectedRevision, 2);
+  assert.deepEqual(h.sent[1].patch, { placement: 'free' });
+
+  h.flushNext();
+  assert.deepEqual(h.getServerCfg().enabledCustomIds, [], '停用已落盘');
+  assert.equal(h.getServerCfg().placement, 'free', '停放位置已落盘');
+  assert.equal(h.statusText(), '', '无 conflict 提示');
+
+  // 滑块 + 复选框 + 重置位置同拍连发：仅首条立即发，排队槽保留末次意图
+  const resetBtn = mkEl('button'); resetBtn.classList.add('zu-pet-reset');
+  h.ctl.scaleR.value = '120'; h.ctl.scaleR.dispatch('change');
+  h.ctl.hoverC.checked = false; h.ctl.hoverC.dispatch('change');
+  h.ctx.zuPetLibPanelClick({ target: resetBtn }, h.panel);
+  assert.equal(h.sent.length, 3, '同拍多次控件修改仅首条在途');
+  h.flushNext();
+  assert.equal(h.sent.length, 4, '首条结算后发送末次意图');
+  assert.equal(h.sent[3].expectedRevision, 4);
+  assert.deepEqual(h.sent[3].patch, { freePositions: {} });
+  h.flushNext();
+  assert.equal(h.getServerCfg().scalePercent, 120);
+  assert.equal(h.statusText(), '', '全程无 conflict 提示');
+});
+
+test('R3-UI-04：第一条请求失败时，排队的意图仍然发出并按最新配置求值', () => {
+  const h = mkCasHarness();
+  const btnA = h.mkToggleBtn('petdex-a');
+  const btnB = h.mkToggleBtn('petdex-b');
+
+  h.ctx.zuPetLibPanelClick({ target: btnA }, h.panel);
+  h.ctx.zuPetLibPanelClick({ target: btnB }, h.panel);
+  assert.equal(h.sent.length, 1, '第 2 条尚在排队');
+
+  // 第 1 条真正失败：提示失败，同时拉起排队的 B，且 B 基于最新空配置（不含失败的 A）求值
+  h.flushNext('io_error');
+  assert.match(h.statusText(), /保存失败/, '真正失败按既有逻辑提示');
+  assert.equal(h.sent.length, 2, '首条失败后排队的意图仍然发出');
+  assert.equal(h.sent[1].expectedRevision, 1, '首条未落盘，第 2 条沿用当前 revision');
+  assert.deepEqual(h.sent[1].patch, { enabledCustomIds: ['petdex-b'] }, '基于最新配置求值，不夹带失败的 A');
+
+  h.flushNext();
+  assert.deepEqual(h.getServerCfg().enabledCustomIds, ['petdex-b'], '排队意图成功落盘');
+  assert.equal(h.ctx.zuMascotCapCheck().count, 1, '在途待增计数结算后干净释放');
+});
+
+test('R3-UI-05：上限校验（在途 1 只待增时点另一只到第 9 只，及排队后原生增宠致发送时超 8）→ 拦截并提示上限、原生计数不失真', () => {
+  // 场景 A：6 原生 + A 在途（7）+ 点 B（点击时 8 放行排队），期间原生新增到 7 → A 落盘后总计 8，B 在发送时被拦截
+  const h = mkCasHarness({ nativeCount: 6 });
+  const btnA = h.mkToggleBtn('petdex-a');
+  const btnB = h.mkToggleBtn('petdex-b');
+
+  h.ctx.zuPetLibPanelClick({ target: btnA }, h.panel);
+  assert.equal(h.sent.length, 1);
+  h.ctx.zuPetLibPanelClick({ target: btnB }, h.panel);
+  assert.equal(h.sent.length, 1, 'B 排队等 A 结算');
+
+  // 原生花名册新增第 7 只：排队中的 B 不提前写进 petLibInFlightAdds，原生只看到 7+1(在途A)=8，不失真
+  h.setNativeCount(7);
+  const midCap = h.ctx.zuMascotCapCheck();
+  assert.equal(midCap.ok, true, '排队中的 B 不虚增原生花名册看到的在途计数');
+  assert.equal(midCap.count, 8);
+
+  // A 结算落盘（此时 7 原生 + 1 第三方 A = 8），拉起排队的 B → 发送时复核 zuMascotCapCheck(1) 为 9，拦截不发
+  h.flushNext();
+  assert.equal(h.sent.length, 1, '发送时拦截第 9 只，不发第 2 条 setConfig');
+  assert.match(h.statusText(), /上限/, '发送时拦截提示上限文案');
+  assert.deepEqual(h.getServerCfg().enabledCustomIds, ['petdex-a']);
+  const afterCap = h.ctx.zuMascotCapCheck();
+  assert.equal(afterCap.ok, true, '拦截后在途待增计数干净');
+  assert.equal(afterCap.count, 8);
+
+  // 场景 B：7 原生 + A 在途（已达 8）时再点 B（第 9 只）→ 立即拦截提示上限且结算后也不补发
+  const h2 = mkCasHarness({ nativeCount: 7 });
+  const btnA2 = h2.mkToggleBtn('petdex-a');
+  const btnB2 = h2.mkToggleBtn('petdex-b');
+  h2.ctx.zuPetLibPanelClick({ target: btnA2 }, h2.panel);
+  assert.equal(h2.sent.length, 1);
+  h2.ctx.zuPetLibPanelClick({ target: btnB2 }, h2.panel);
+  assert.equal(h2.sent.length, 1, '第 9 只被拦截');
+  assert.match(h2.statusText(), /上限/, '提示上限文案');
+  h2.flushNext();
+  assert.equal(h2.sent.length, 1, 'A 结算后仍不会发出被拒的 B');
+  assert.deepEqual(h2.getServerCfg().enabledCustomIds, ['petdex-a']);
+});
