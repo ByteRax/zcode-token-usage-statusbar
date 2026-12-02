@@ -2731,18 +2731,26 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
     }
   });
 
-  it("NF-2d: dispose() while uninstall() waits in the sampling barrier — dispose() waits for the uninstall, which stops before the irreversible delete (pointer and version dir intact, cancelled, no runtime-changed callback)", { timeout: 20000 }, async () => {
+  it("NF-2d: dispose() while uninstall() waits in the sampling barrier — dispose() waits for the uninstall, which stops right after the barrier (no further disk access, pointer and version dir intact, cancelled, no runtime-changed callback)", { timeout: 20000 }, async () => {
     const tmp = await mkTmpDir("ff-nf2d-");
     const reasons = [];
     const sampleGate = gateFactory();
     let gateEnabled = false;
+    const origReadFile = fsp.readFile;
+    let ptr = null;
+    let disposed = false;
+    let pointerReadsAfterDispose = 0;
+    fsp.readFile = async function (p, ...rest) {
+      if (disposed && String(p) === ptr) pointerReadsAfterDispose += 1;
+      return origReadFile.call(this, p, ...rest);
+    };
     const mgr = createFastfetchManager(mgrOpts(tmp, {
       onRuntimeChanged: (reason) => reasons.push(reason),
       _deps: { isolatedSlot: true, spawnImpl: hookedSpawn({ gate: (isVersion) => (!isVersion && gateEnabled ? sampleGate.make() : null) }) },
     }));
     try {
       await importToReady(mgr);
-      const ptr = path.join(tmp, "tools", "fastfetch", "current.json");
+      ptr = path.join(tmp, "tools", "fastfetch", "current.json");
       const versionsDir = path.join(tmp, "tools", "fastfetch", "versions");
       gateEnabled = true;
       const heldProbe = mgr.probe();       // this one hangs until released → uninstall waits in its barrier
@@ -2752,15 +2760,19 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
       un.then(() => { uninstallSettled = true; }, () => { uninstallSettled = true; });
       await until(() => mgr.status().component === "uninstalling");   // 确认框 + 取锁之后才进入瞬态
       const disposing = mgr.dispose();
+      disposed = true;
       await disposing;
       assert.equal(uninstallSettled, true, "dispose() returns only after the in-flight uninstall has settled");
       const res = await un;
+      // 栅栏之后那道闸必须先拦住：销毁后连指针都不再读（不可逆删除前的那道闸是第二层，不能只靠它）
+      assert.equal(pointerReadsAfterDispose, 0, "the pointer must not be read again after dispose()");
       assert.equal(res.ok, false, "an uninstall intercepted by dispose() inside its barrier must stop");
       assert.equal(res.errorCode, ERROR_CODES.CANCELLED);
       assert.equal(fs.existsSync(ptr), true, "pointer must survive: the irreversible delete never ran");
       assert.equal(fs.readdirSync(versionsDir).length, 1, "version dir must survive");
       assert.deepEqual(reasons.filter((r) => r === "uninstall" || r === "op-failed"), [], `no runtime-changed callback from a disposed instance, got ${JSON.stringify(reasons)}`);
     } finally {
+      fsp.readFile = origReadFile;
       sampleGate.open();
       await fsp.rm(tmp, { recursive: true, force: true });
     }
@@ -2994,6 +3006,12 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
     let gateEnabled = false;
     let disposedAt = 0;
     let spawnsAfterDispose = 0;
+    const origRealpath = fsp.realpath;
+    let realpathAfterDispose = 0;
+    fsp.realpath = async function (p, ...rest) {
+      if (disposedAt && String(p) === ext.bin) realpathAfterDispose += 1;
+      return origRealpath.call(this, p, ...rest);
+    };
     const reasons = [];
     const spawnImpl = (cmd, args) => {
       if (disposedAt && !(args && args.includes("--hold"))) spawnsAfterDispose += 1;
@@ -3019,6 +3037,9 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
       disposedAt = Date.now();
       await mgr.dispose();                    // lifeAbort 杀掉挂着的探测 → 栅栏放行 → 执行体看到已销毁
       assert.equal(useSettled, true, "dispose() returns only after the in-flight re-authorization has settled (barrier case)");
+      // 栅栏之后那道闸必须先拦住：销毁后连候选路径都不再解析（后面的闸是第二层，不能只靠它）
+      assert.equal(realpathAfterDispose, 0, "the candidate must not be resolved again after dispose() (barrier case)");
+      realpathAfterDispose = 0;
       cancelledResult(await use);
       assert.equal((await held).ok, false);
       assert.equal(JSON.parse(await fsp.readFile(ptr, "utf8")).authorizedAt, firstAuthorizedAt, "pointer re-committed after dispose() (barrier case)");
@@ -3042,6 +3063,7 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
       assert.equal(spawnsAfterDispose, 0, "no fastfetch process after dispose()");
       assert.deepEqual(reasons.slice(reasonsBefore), [], `no runtime-changed callback after dispose(), got ${JSON.stringify(reasons)}`);
     } finally {
+      fsp.realpath = origRealpath;
       sampleGate.open();
       await fsp.rm(ext.home, { recursive: true, force: true });
     }
@@ -3295,6 +3317,13 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
     const mgr = createFastfetchManager(mgrOpts(home, {
       _deps: { isolatedSlot: true, externalPaths: [{ path: path.join(home, "fastfetch"), label: "t" }], spawnImpl: hookedSpawn() },
     }));
+        const origRealpath = fsp.realpath;
+        let watchedPath = null;
+        let realpathCalls = 0;
+        fsp.realpath = async function (p, ...rest) {
+          if (watchedPath !== null && String(p) === watchedPath) realpathCalls += 1;
+          return origRealpath.call(this, p, ...rest);
+        };
     try {
       const bin = path.join(home, "fastfetch");
       await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
@@ -3326,7 +3355,15 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
         // 文件内容哈希给对：只让「路径写法」这一项不满足
         await fsp.writeFile(ptr, JSON.stringify({ ...good, realpath, sha256: sha256File(hashSource) }));
         mgr.invalidate();
+        watchedPath = realpath;
+        realpathCalls = 0;
         assert.equal(await mgr.getRuntime(), null, label);
+        watchedPath = null;
+        if (label === "relative") {
+          assert.equal(realpathCalls, 0, "a non-absolute pointer path is refused before any filesystem access");
+        } else {
+          assert.ok(realpathCalls >= 1, `${label}: the spelling is resolved first and then compared`);
+        }
         assert.equal(mgr.status().component, "failed", label);
         assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED, label);
       }
@@ -3336,6 +3373,7 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
       assert.equal(mgr.status().component, "ready", "the canonical spelling is accepted again");
       assert.equal(mgr.status().error, null);
     } finally {
+      fsp.realpath = origRealpath;
       await mgr.dispose();
       await fsp.rm(home, { recursive: true, force: true });
     }
@@ -3421,12 +3459,20 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
     const origOpen = fsp.open;
     let opId = null;
     let mgr = null;
+    let readsAfterCancel = 0;
     // 只包「导入源」那一个句柄：读完第一块就取消事务，复制循环必须在下一圈看到 abort
     fsp.open = async function (p, ...rest) {
       const fh = await origOpen.call(this, p, ...rest);
       if (typeof p === "string" && p === MAC_FIXTURE) {
         const origRead = fh.read.bind(fh);
-        fh.read = async (...r) => { const out = await origRead(...r); await mgr.cancel(opId); return out; };
+        let cancelledOnce = false;
+        fh.read = async (...r) => {
+          // 取消之后的每一圈读取都记一笔：signal 必须真的传进复制循环，不能等整份拷完才在后面的事务闸停下
+          if (cancelledOnce) readsAfterCancel += 1;
+          const out = await origRead(...r);
+          if (!cancelledOnce) { cancelledOnce = true; await mgr.cancel(opId); }
+          return out;
+        };
       }
       return fh;
     };
@@ -3438,6 +3484,7 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
       assert.equal(mgr.status().lastOperation.phase, "cancelled");
       assert.equal(mgr.status().lastOperation.errorCode, ERROR_CODES.CANCELLED);
       assert.equal(mgr.status().component, "absent");
+      assert.equal(readsAfterCancel, 0, "no further chunk is read from the import source after the cancel: the copy loop itself sees the abort");
       assert.equal(fs.existsSync(path.join(tmp, "tools", "fastfetch", "current.json")), false, "nothing committed");
     } finally {
       fsp.open = origOpen;
@@ -3462,6 +3509,88 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
       await actor.dispose();
       await observer.dispose();
       await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("R4-m2: the state face follows an external runtime authorized by another instance — external-found → ready/external only after validation passes", { timeout: 20000 }, async () => {
+    if (process.platform === "win32") return;
+    const ext = await mkExternalHome(".ff-r4faceext-");
+    const mk = () => createFastfetchManager(mgrOpts(ext.home, {
+      _deps: { isolatedSlot: true, externalPaths: [{ path: ext.bin, label: "t" }], spawnImpl: hookedSpawn() },
+    }));
+    const observer = mk();
+    const actor = mk();
+    try {
+      const det = await observer.detect();
+      assert.equal(observer.status().component, "external-found");
+      assert.equal(observer.status().source, null, "a detected candidate alone is not a runtime");
+      const detActor = await actor.detect();
+      assert.equal((await actor.useExternal(detActor.status.external[0].candidateId)).ok, true);
+      assert.equal(observer.status().component, "external-found", "nothing is noticed before the next runtime read");
+      assert.ok(await observer.getRuntime());
+      assert.equal(observer.status().component, "ready");
+      assert.equal(observer.status().source, "external");
+      assert.equal(observer.status().version, MANIFEST.version);
+    } finally {
+      await actor.dispose();
+      await observer.dispose();
+      await fsp.rm(ext.home, { recursive: true, force: true });
+    }
+  });
+
+  it("R4-6: a runtime read whose hash straddles a commit is discarded as stale; the re-committed pointer invalidates the identity cache (the next read hashes again) while an unchanged runtime is served from it", { timeout: 20000 }, async () => {
+    if (process.platform === "win32") return;
+    const ext = await mkExternalHome(".ff-r4cache-");
+    const mgr = createFastfetchManager(mgrOpts(ext.home, {
+      _deps: { isolatedSlot: true, externalPaths: [{ path: ext.bin, label: "t" }], spawnImpl: hookedSpawn() },
+    }));
+    const origOpen = fsp.open;
+    let armed = false;            // true：二进制的下一次哈希读取挂起，直到放行
+    let watching = false;         // true：统计二进制被打开的次数（每重新哈希一次打开一次）
+    let opensOfBinary = 0;
+    let releaseHash = null;
+    let enteredHash = null;
+    const hashEntered = new Promise((r) => { enteredHash = r; });
+    fsp.open = async function (p, ...rest) {
+      const fh = await origOpen.call(this, p, ...rest);
+      if (p !== ext.bin) return fh;
+      if (watching) opensOfBinary += 1;
+      if (armed) {
+        armed = false;
+        const released = new Promise((r) => { releaseHash = r; });
+        const origRead = fh.read.bind(fh);
+        let paused = false;
+        fh.read = async (...r) => {
+          if (!paused) { paused = true; enteredHash(); await released; }
+          return origRead(...r);
+        };
+      }
+      return fh;
+    };
+    try {
+      const det = await mgr.detect();
+      assert.equal((await mgr.useExternal(det.status.external[0].candidateId)).ok, true);
+      mgr.invalidate();                                   // 下一次读取必须重新哈希
+
+      armed = true;
+      const straddled = mgr.getRuntime();                 // 哈希挂在第一块读取上
+      await hashEntered;
+      assert.equal((await mgr.useExternal(det.status.external[0].candidateId)).ok, true, "re-authorization commits while the read is parked in its hash");
+      releaseHash();
+      assert.equal(await straddled, null, "the straddled read is discarded as stale");
+
+      watching = true;
+      assert.ok(await mgr.getRuntime());
+      // 指针被重新提交（mtime / inode 变了）：身份缓存随之作废，这一次读取必须重新哈希二进制
+      assert.equal(opensOfBinary, 1, "the pointer was re-committed: the identity cache is invalidated and the binary is hashed again");
+      opensOfBinary = 0;
+      assert.ok(await mgr.getRuntime());
+      assert.equal(opensOfBinary, 0, "control: with an unchanged runtime the identity cache does serve the next read");
+    } finally {
+      fsp.open = origOpen;
+      if (releaseHash) releaseHash();
+      await mgr.dispose();
+      await fsp.rm(ext.home, { recursive: true, force: true });
     }
   });
 
@@ -3588,4 +3717,38 @@ describe("R4 path & archive hardening (security review R4-M1 / R4-m2)", () => {
     assert.equal(r.errorCode, ERROR_CODES.ARCHIVE_INVALID);
     assert.match(r.reason, /leading prefix/);
   });
+  it("R4-M1: isSafeExternalTarget() is self-contained — relative and UNC / device spellings are refused without a single filesystem call, a non-canonical spelling is refused after exactly one realpath(); the canonical spelling of the same file is accepted", async () => {
+    if (process.platform === "win32") return;
+    const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-r4safe-"));
+    const safe = _internals.isSafeExternalTarget;
+    assert.equal(typeof safe, "function");
+    let fsCalls = 0;
+    const countingFs = new Proxy(fsp, {
+      get(target, key) {
+        const value = target[key];
+        if (typeof value !== "function") return value;
+        return (...args) => { fsCalls += 1; return value.apply(target, args); };
+      },
+    });
+    try {
+      await fsp.mkdir(path.join(home, "bin"));
+      const bin = path.join(home, "bin", "fastfetch");
+      await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
+      await fsp.chmod(bin, 0o755);
+
+      fsCalls = 0;
+      assert.equal(await safe("bin/fastfetch", "darwin", countingFs), false, "relative spelling");
+      assert.equal(await safe("//server/share/fastfetch", "darwin", countingFs), false, "UNC spelling with forward slashes");
+      assert.equal(await safe("\\\\.\\device\\path", "darwin", countingFs), false, "device-path spelling");
+      assert.equal(fsCalls, 0, "relative and UNC / device spellings are refused before any filesystem call");
+
+      fsCalls = 0;
+      assert.equal(await safe(home + "/bin/../bin/fastfetch", "darwin", countingFs), false, "non-canonical spelling (dot segment) of a safe file");
+      assert.equal(fsCalls, 1, "the non-canonical spelling costs exactly one realpath() and is then refused");
+      assert.equal(await safe(bin, "darwin", countingFs), true, "the canonical spelling of the same file is accepted");
+    } finally {
+      await fsp.rm(home, { recursive: true, force: true });
+    }
+  });
+
 });

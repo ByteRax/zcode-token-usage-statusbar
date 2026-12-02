@@ -615,7 +615,7 @@ test('R3-UI（N-1/N-2/N-3/N-4）：已安装态取消反馈、文案按操作种
   const hImpFail = env.ctx.zuRcFfCardHtml();
   assert.equal(act(hImpFail, 'update'), false, '导入失败后不出现「重试更新」');
   assert.ok(act(hImpFail, 'import') && act(hImpFail, 'copy-diag'), '导入失败后保留「导入官方 ZIP」与「复制诊断」');
-  assert.ok(hImpFail.includes('导入未完成'), '失败提示说明是导入未完成');
+  assert.ok(hImpFail.includes('导入未完成，仍使用 2.72.0'), '正文失败提示说明是导入未完成');
   env.push(makeSnap({
     seq: 7, component: 'ready', source: 'managed', version: '2.72.0', sensor: 'available',
     lastOperation: { id: id('9'), kind: 'update', phase: 'failed', errorCode: 'network-failed', endedAt: 20 },
@@ -636,12 +636,12 @@ test('R3-UI（N-1/N-2/N-3/N-4）：已安装态取消反馈、文案按操作种
 test('R4-7（N-8 残留）：已安装态的失败播报按 last.kind 区分——导入 / 重装 / 更新，中英各一套', () => {
   const id = (c) => c.repeat(32);
   const cases = [
-    ['import', '导入未完成：', 'Import did not complete: '],
-    ['reinstall', '重装未完成：', 'Reinstall did not complete: '],
-    ['update', '更新未完成：', 'Update did not complete: '],
+    ['import', '导入未完成：', 'Import did not complete: ', '导入未完成，仍使用 2.72.0', 'Import did not complete; still using 2.72.0'],
+    ['reinstall', '重装未完成：', 'Reinstall did not complete: ', '重装未完成，仍使用 2.72.0', 'Reinstall did not complete; still using 2.72.0'],
+    ['update', '更新未完成：', 'Update did not complete: ', '更新未完成，仍使用 2.72.0', 'Update did not complete; still using 2.72.0'],
   ];
   for (const lang of ['zh', 'en']) {
-    for (const [kind, zh, en] of cases) {
+    for (const [kind, zh, en, zhBody, enBody] of cases) {
       const env = loadEnv({ lang });
       env.push(makeSnap({
         seq: 1, component: 'ready', source: 'managed', version: '2.72.0', sensor: 'available',
@@ -650,11 +650,16 @@ test('R4-7（N-8 残留）：已安装态的失败播报按 last.kind 区分—�
       const html = env.ctx.zuRcFfCardHtml();
       const want = lang === 'en' ? en : zh;
       assert.ok(html.includes(want), `${lang}/${kind}: aria-live 播报应为「${want}」`);
-      // 同一张卡片里不得再出现别的种类的播报词
-      for (const [k2, zh2, en2] of cases) {
+      // 正文警示条是另一处独立渲染：必须紧跟提示块起始标签、按同一种类措辞（只查「导入未完成」会被同卡片的播报文字蒙混）
+      const bodyWant = lang === 'en' ? enBody : zhBody;
+      assert.ok(html.includes('<div class="zu-rc-ff-notice zu-rc-ff-notice-warn">' + bodyWant), `${lang}/${kind}: 正文提示应为「${bodyWant}…」`);
+      // 同一张卡片里不得再出现别的种类的播报词与正文措辞
+      for (const [k2, zh2, en2, zhBody2, enBody2] of cases) {
         if (k2 === kind) continue;
         const other = lang === 'en' ? en2 : zh2;
         assert.equal(html.includes(other), false, `${lang}/${kind}: 不应出现「${other}」`);
+        const otherBody = lang === 'en' ? enBody2 : zhBody2;
+        assert.equal(html.includes(otherBody), false, `${lang}/${kind}: 正文不应出现「${otherBody}」`);
       }
     }
   }

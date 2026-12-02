@@ -3210,6 +3210,7 @@ const _internals = {
   safeRemoveManagedTree,
   writeExclusiveFile,
   copyRegularFileExclusive,
+  isSafeExternalTarget,
 };
 
 module.exports = {
