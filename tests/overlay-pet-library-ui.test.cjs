@@ -974,3 +974,192 @@ test('界面细节：遮罩语义 Token、滑块 input 实时读数、英文界�
   assert.ok(enShell.includes('data-url="https://petdex.dev/docs"'), '英文界面 Petdex 指向 /docs');
   assert.ok(enShell.includes('data-url="https://codexpet.top/zh/install"'), 'CodexPet 无 /en/install，保持 /zh/install');
 });
+
+/* ---------- 第二轮对抗审查与真机预验修复回归（J-R2-RENDER-05/07、真机 3/4、重置联动） ---------- */
+test('J-R2-RENDER-05：7 原生在场 + 异步启用 1 只第三方在途时，再点第 8 只原生（或第 2 只第三方）被 zuMascotCapCheck 拦截；回执后恢复', () => {
+  const ctx = mkCtx();
+  let nativeCount = 7;
+  let pendingCb = null;
+  let pendingPatch = null;
+  ctx.__client.setConfig = (patch, done) => {
+    ctx.__calls.setConfig.push(patch);
+    pendingPatch = patch;
+    pendingCb = done;
+  };
+  ctx.zuMascotCapCheck = (delta) => {
+    const n = nativeCount + ctx.__client.config.enabledCustomIds.length + (delta || 0);
+    return { ok: n <= 8, count: n, max: 8, msg: n > 8 ? '可见宠物上限 8 只' : '' };
+  };
+  load(ctx);
+  const { panel, card } = mkPanelWithCard(ctx);
+  seedCardCtls(card);
+  ctx.__client.packages = [pkgOf('petdex-a'), pkgOf('petdex-b')];
+  ctx.zuPetLibSyncPanel(panel);
+
+  // 第 1 步：点击启用第三方 petdex-a（7+0+1=8 放行，但 setConfig 异步在途）
+  ctx.petLibToggleKey('petdex-a');
+  assert.equal(ctx.__calls.setConfig.length, 1);
+  assert.deepEqual(plain(pendingPatch), { enabledCustomIds: ['petdex-a'] });
+
+  // 第 2 步：在途期间再次点同一 key 防重入；点另一只第三方 petdex-b 被拒
+  ctx.petLibToggleKey('petdex-a');
+  assert.equal(ctx.__calls.setConfig.length, 1, '同一 key 在途防重入');
+  ctx.petLibToggleKey('petdex-b');
+  assert.equal(ctx.__calls.setConfig.length, 1, '第 2 只第三方在途超限被拒');
+
+  // 第 3 步：在途期间点原生花名册第 8 只（09 分片先将原生数置 8 再调 zuMascotCapCheck()）
+  nativeCount = 8;
+  const nativeCap = ctx.zuMascotCapCheck();
+  assert.equal(nativeCap.ok, false, '在途第三方计入上限，第 8 只原生被拒');
+  assert.equal(nativeCap.count, 9);
+
+  // 第 4 步：模拟 config 推送先于回执落地——不重复计双份
+  nativeCount = 7;
+  ctx.__client.config.enabledCustomIds = ['petdex-a'];
+  const afterPush = ctx.zuMascotCapCheck();
+  assert.equal(afterPush.ok, true, 'config 推送已落盘后不重复计算在途键');
+  assert.equal(afterPush.count, 8);
+
+  // 第 5 步：模拟回执失败后在途记录立即释放
+  ctx.__client.config.enabledCustomIds = [];
+  pendingCb({ ok: false, error: 'conflict' });
+  const afterFail = ctx.zuMascotCapCheck();
+  assert.equal(afterFail.ok, true, '回执结算后在途计数归零');
+  assert.equal(afterFail.count, 7);
+});
+
+test('J-R2-RENDER-07：parsing 阶段关闭/按 Esc 触发 petLibCancelTask 时不扫描 st.tasks 误取消历史任务', () => {
+  const ctx = mkCtx();
+  ctx.__client.tasks = {
+    'old-finished-task-99': { phase: 'save', received: 100, total: 100, at: 5000 },
+  };
+  const root = openModal(ctx);
+  const card = root.children[0];
+  card._q['.zu-pet-lib-in'].value = 'boba';
+  card.dispatch('click', { target: hit('.zu-pet-lib-resolve') });
+  assert.equal(ctx.__calls.resolve.length, 1);
+  // parsing 阶段按 Esc 关闭弹框：绝不能误取消 old-finished-task-99
+  ctx.__doc.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {}, target: card });
+  assert.deepEqual(ctx.__calls.cancel, [], 'parsing 阶段关闭不得扫描 st.tasks 取消无关历史任务');
+});
+
+test('真机问题 3：添加弹框各态文案在中英文下都只出现一次（无 status/plan 双行重复），且保留计划卡片信息行', () => {
+  const countOcc = (s, sub) => (sub ? s.split(sub).length - 1 : 0);
+  for (const lang of ['zh', 'en']) {
+    const ctx = mkCtx();
+    ctx.state.lang = lang;
+    const root = openModal(ctx);
+    const card = root.children[0];
+    const combined = () => String(card._q['.zu-pet-lib-status'].textContent || '') + '\n' + String(card._q['.zu-pet-lib-plan']._html || '');
+
+    // 1. parsing
+    card._q['.zu-pet-lib-in'].value = 'boba';
+    card.dispatch('click', { target: hit('.zu-pet-lib-resolve') });
+    const parseLabel = lang === 'en' ? 'Parsing…' : '解析中…';
+    assert.equal(countOcc(combined(), parseLabel), 1, lang + ' parsing 文案只出现一次');
+
+    // 2. parsed：保留全部信息行（来源/ID/格式/作者/许可/大小/警告）
+    const p = Object.assign(planOf('tok-3'), { author: 'alice', license: 'CC BY-NC 4.0', warnings: ['no_upstream_checksum'] });
+    ctx.__client.__resolveDone({ ok: true, plan: p });
+    const planHtml = card._q['.zu-pet-lib-plan']._html;
+    assert.ok(planHtml.includes('Petdex') && planHtml.includes('some-slug') && planHtml.includes('V2') && planHtml.includes('alice') && planHtml.includes('CC BY-NC 4.0') && planHtml.includes('MiB'), lang + ' 保留计划卡片信息行');
+    assert.ok(planHtml.includes('zu-pet-lib-warn'), lang + ' 保留警告行');
+    assert.equal(card._q['.zu-pet-lib-status'].textContent, '', lang + ' parsed 态 status 为空');
+
+    // 3. installing（无总量 total:null 时不得重复「下载中…」）
+    card.dispatch('click', { target: hit('.zu-pet-lib-install') });
+    const dlLabel = lang === 'en' ? 'Downloading…' : '下载中…';
+    assert.equal(countOcc(combined(), dlLabel), 1, lang + ' downloading 无总量时文案只出现一次');
+    assert.ok(card._q['.zu-pet-lib-plan']._html.includes('zu-pet-indet'), lang + ' 仍保留不定进度条');
+    // 有总量时 status 是阶段名、plan 是百分比与字节数，互不重复
+    ctx.__client.__subs.forEach((fn) => fn({ kind: 'progress', taskId: 't-p3', phase: 'download', received: 100, total: 200 }));
+    assert.equal(countOcc(combined(), dlLabel), 1, lang + ' downloading 有总量时阶段文案仍只出现一次');
+    assert.ok(card._q['.zu-pet-lib-plan']._html.includes('50%'), lang + ' 有总量时展示百分比');
+
+    // 4. error（清单与图集不一致只出现一次，且无 status 重复）
+    ctx.__client.__installDone({ ok: false, error: 'manifest_atlas_mismatch' });
+    const errLabel = lang === 'en' ? 'The manifest and the spritesheet disagree.' : '清单与图集不一致。';
+    assert.equal(countOcc(combined(), errLabel), 1, lang + ' error 文案只出现一次');
+    assert.equal(card._q['.zu-pet-lib-status'].textContent, '', lang + ' error 态 status 留空不重复');
+
+    // 5. done（安装成功 · 已加入我的宠物只出现一次，保留「立即启用」复选框）
+    card.dispatch('click', { target: hit('.zu-pet-lib-retry') });
+    ctx.__client.__installDone({ ok: true, revision: 6, package: { key: 'petdex-some-slug' }, taskId: 't-p4' });
+    const doneLabel = lang === 'en' ? 'Installed · Added to My pets' : '安装成功 · 已加入我的宠物';
+    assert.equal(countOcc(combined(), doneLabel), 1, lang + ' done 文案只出现一次');
+    assert.ok(card._q['.zu-pet-lib-plan']._html.includes('zu-pet-lib-ennow'), lang + ' done 保留立即启用复选框');
+    assert.ok(!card._q['.zu-pet-lib-plan']._html.includes('zu-pet-lib-okbox'), lang + ' done 不再渲染重复的 okbox');
+  }
+});
+
+test('真机问题 4（UI 侧）：收到 client suspend 事件时设置卡与弹窗显示中性「等待窗口回到前台…」文案，恢复可见后清空/还原（中英双语）', () => {
+  for (const lang of ['zh', 'en']) {
+    const ctx = mkCtx();
+    ctx.state.lang = lang;
+    boot(ctx);
+    const { panel, card } = mkPanelWithCard(ctx);
+    seedCardCtls(card);
+    card.querySelector('.zu-pet-status');
+    ctx.zuPetLibSyncPanel(panel);
+    const waitRe = lang === 'en' ? /Waiting for the window/ : /等待窗口回到前台/;
+
+    // 设置卡挂起 → 中性提示；恢复 → 清空
+    ctx.__client.__subs.forEach((fn) => fn({ kind: 'suspend', on: true }));
+    assert.match(card._q['.zu-pet-status'].textContent, waitRe, lang + ' 设置卡显示中性等待文案');
+    assert.ok(!/失败|failed/i.test(card._q['.zu-pet-status'].textContent), lang + ' 不报失败');
+    ctx.__client.__subs.forEach((fn) => fn({ kind: 'suspend', on: false }));
+    assert.equal(card._q['.zu-pet-status'].textContent, '', lang + ' 恢复后清空等待文案');
+
+    // 弹窗在 parsing 阶段挂起 → 显示中性等待文案；恢复 → 还原回解析中文案
+    const root = openModal(ctx);
+    const mcard = root.children[0];
+    mcard._q['.zu-pet-lib-in'].value = 'boba';
+    mcard.dispatch('click', { target: hit('.zu-pet-lib-resolve') });
+    ctx.__client.__subs.forEach((fn) => fn({ kind: 'suspend', on: true }));
+    assert.match(mcard._q['.zu-pet-lib-status'].textContent, waitRe, lang + ' 弹窗显示中性等待文案');
+    assert.equal(mcard._q['.zu-pet-lib-status'].className, 'zu-pet-lib-status', lang + ' 中性样式不标红');
+    ctx.__client.__subs.forEach((fn) => fn({ kind: 'suspend', on: false }));
+    assert.match(mcard._q['.zu-pet-lib-status'].textContent, lang === 'en' ? /Parsing/ : /解析中/, lang + ' 恢复后还原阶段文案');
+    ctx.zuPetLibClose('x');
+  }
+});
+
+test('重置位置联动：点击 .zu-pet-reset 发 setConfig 后调用 zuMascotFreeReset（存在时调用、不存在或抛错时均不抛）', () => {
+  // 1. 存在全局 zuMascotFreeReset：在 setConfig({ freePositions: {} }) 之后被调用
+  const order = [];
+  const ctx = mkCtx({ zuMascotFreeReset: () => { order.push('reset'); } });
+  const origSet = ctx.__client.setConfig;
+  ctx.__client.setConfig = (patch, done) => { order.push(['setConfig', patch]); return origSet(patch, done); };
+  load(ctx);
+  const { panel, card } = mkPanelWithCard(ctx);
+  seedCardCtls(card);
+  ctx.zuPetLibSyncPanel(panel);
+  const resetBtn = mkEl('button');
+  resetBtn.classList.add('zu-pet-reset');
+  assert.equal(ctx.zuPetLibPanelClick({ target: resetBtn }, panel), true);
+  assert.equal(order.length, 2);
+  assert.deepEqual(plain(order[0]), ['setConfig', { freePositions: {} }]);
+  assert.equal(order[1], 'reset', 'setConfig 之后立即调用 zuMascotFreeReset');
+
+  // 2. zuMascotFreeReset 不存在时也不抛
+  const ctx2 = mkCtx();
+  delete ctx2.zuMascotFreeReset;
+  load(ctx2);
+  const p2 = mkPanelWithCard(ctx2);
+  seedCardCtls(p2.card);
+  ctx2.zuPetLibSyncPanel(p2.panel);
+  const resetBtn2 = mkEl('button');
+  resetBtn2.classList.add('zu-pet-reset');
+  assert.doesNotThrow(() => ctx2.zuPetLibPanelClick({ target: resetBtn2 }, p2.panel));
+  assert.deepEqual(plain(ctx2.__calls.setConfig[0]), { freePositions: {} });
+
+  // 3. zuMascotFreeReset 内部抛错也不外泄
+  const ctx3 = mkCtx({ zuMascotFreeReset: () => { throw new Error('boom'); } });
+  load(ctx3);
+  const p3 = mkPanelWithCard(ctx3);
+  seedCardCtls(p3.card);
+  ctx3.zuPetLibSyncPanel(p3.panel);
+  const resetBtn3 = mkEl('button');
+  resetBtn3.classList.add('zu-pet-reset');
+  assert.doesNotThrow(() => ctx3.zuPetLibPanelClick({ target: resetBtn3 }, p3.panel));
+});

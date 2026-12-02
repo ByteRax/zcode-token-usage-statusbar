@@ -7,9 +7,9 @@
  * 收齐后重组为 Blob 并按 key:sha256 缓存（≤3 份 LRU）；有 WebCrypto 时复核 sha256，
  * 不符丢弃并回报 hash_mismatch。渲染端不解析命令、不生成 URL、不写 localStorage 第二真值。
  * 顶层零副作用（只有 var/function 声明与文档级单例赋值；推送挂载由 12 分片做）；
- * 动作 30s 超时兜底（resolve/install 由 progress 推送续命）；探测不带看门定时器（见 probe）；stale() 自卫；
- * 迟到回执、热重载旧代、dispose 后的一切回调一律丢弃。新定时器结算即清 + unref。
- * 订阅事件：fn({kind:"view"|"config"|"progress"|"ready", ...})。
+ * 动作 30s 超时兜底（resolve/install 由 progress 推送续命；窗口隐藏时挂起计时、恢复可见重计 30s）；探测不带看门定时器（见 probe）；stale() 自卫；
+ * 迟到回执、热重载旧代、dispose 后的一切回调一律丢弃。新定时器与临时监听结算即清 + unref。
+ * 订阅事件：fn({kind:"view"|"config"|"progress"|"ready"|"suspend", ...})。
  */
 var zuPetClient = (function () {
   var st = {
@@ -21,14 +21,74 @@ var zuPetClient = (function () {
     caps: null,             // {maxVisible,maxPackages,maxTotalBytes}
     tasks: {},              // taskId -> {phase, received, total, at}（≤16，最旧驱逐）
     subs: [], waits: [],    // waits: 在途请求的超时看门（progress 推送统一续命）
-    pendingAssets: {},      // "key:sha256" -> {ck, key, sha256, mime, total, received, parts, timer, waiters, ready}
+    pendingAssets: {},      // "key:sha256" -> {ck, key, sha256, mime, total, received, parts, timer, waiters, ready, paused}
     assetCache: {},         // "key:sha256" -> {blob, at}
-    disposed: false, readyNotified: false,
+    disposed: false, readyNotified: false, suspended: false,
   };
   var ASSET_CACHE_MAX = 3;
   var TASKS_MAX = 16;
+  var visHandler = null;
 
   function nowMs() { try { return Date.now(); } catch (e) { return 0; } }
+
+  function isHidden() {
+    try {
+      if (typeof document === "undefined" || !document) return false;
+      if (document.hidden === true) return true;
+      if (typeof document.visibilityState === "string" && document.visibilityState !== "visible") return true;
+    } catch (e) { }
+    return false;
+  }
+
+  function canWatchVis() {
+    return typeof document !== "undefined" && !!document &&
+      typeof document.addEventListener === "function" &&
+      typeof document.removeEventListener === "function";
+  }
+
+  function detachVis() {
+    if (!visHandler) return;
+    var fn = visHandler;
+    visHandler = null;
+    try { if (typeof document !== "undefined" && document && typeof document.removeEventListener === "function") document.removeEventListener("visibilitychange", fn); } catch (e) { }
+  }
+
+  function anyPaused() {
+    for (var i = 0; i < st.waits.length; i++) if (st.waits[i].paused && !st.waits[i].settled) return true;
+    var ids = Object.keys(st.pendingAssets);
+    for (var j = 0; j < ids.length; j++) if (st.pendingAssets[ids[j]].paused) return true;
+    return false;
+  }
+
+  function attachVis() {
+    if (visHandler || !canWatchVis()) return;
+    visHandler = function () {
+      if (dead()) { detachVis(); return; }
+      if (isHidden()) return;
+      detachVis();
+      var ws = st.waits.slice();
+      for (var i = 0; i < ws.length; i++) {
+        if (ws[i].paused && !ws[i].settled) { ws[i].paused = false; ws[i].bump(); }
+      }
+      var ids = Object.keys(st.pendingAssets);
+      for (var j = 0; j < ids.length; j++) {
+        var p = st.pendingAssets[ids[j]];
+        if (p && p.paused) { p.paused = false; armAssetTimer(p); }
+      }
+      syncSuspended();
+    };
+    try { document.addEventListener("visibilitychange", visHandler); } catch (e) { visHandler = null; }
+  }
+
+  function syncSuspended() {
+    var on = !st.disposed && anyPaused();
+    if (on) attachVis();
+    else detachVis();
+    if (on !== st.suspended) {
+      st.suspended = on;
+      if (!dead()) notify("suspend", { on: on });
+    }
+  }
 
   function notify(kind, extra) {
     var msg = { kind: kind };
@@ -40,22 +100,37 @@ var zuPetClient = (function () {
 
   function dead() { return st.disposed || (typeof stale === "function" && stale()); }
 
-  /* 超时看门：结算即清 timer；progress 推送对全部在途看门 bump（续命）。超时/回执只
-   * 结算一次，迟到的一方直接丢弃。 */
+  /* 超时看门：结算即清 timer；progress 推送对全部在途看门 bump（续命）。窗口隐藏时挂起不判
+   * 失败，监听一次 visibilitychange 并在恢复可见后重新计满 ms；超时/回执只结算一次。 */
   function startWait(done, ms) {
-    var w = { timer: null, settled: false };
+    var w = { timer: null, settled: false, paused: false };
     function detach() {
       var at = st.waits.indexOf(w);
       if (at >= 0) st.waits.splice(at, 1);
     }
     function arm() {
       if (w.timer && typeof clearTimeout === "function") clearTimeout(w.timer);
+      w.timer = null;
+      if (w.settled || dead()) return;
+      if (isHidden() && canWatchVis()) {
+        w.paused = true;
+        syncSuspended();
+        return;
+      }
+      w.paused = false;
       w.timer = setTimeout(function () {
         if (w.settled) return;
+        w.timer = null;
+        if (dead()) { w.settle(); return; }
+        if (isHidden() && canWatchVis()) {
+          w.paused = true;
+          syncSuspended();
+          return;
+        }
         w.settled = true;
+        w.paused = false;
         detach();
-        if (typeof clearTimeout === "function") clearTimeout(w.timer);
-        if (dead()) return;
+        syncSuspended();
         done({ ok: false, error: "timeout" });
       }, ms);
       if (w.timer && typeof w.timer.unref === "function") w.timer.unref();
@@ -63,11 +138,14 @@ var zuPetClient = (function () {
     w.settle = function () {
       if (w.settled) return false;
       w.settled = true;
+      w.paused = false;
       detach();
       if (w.timer && typeof clearTimeout === "function") clearTimeout(w.timer);
+      w.timer = null;
+      syncSuspended();
       return true;
     };
-    w.bump = function () { if (!w.settled) arm(); };
+    w.bump = function () { if (!w.settled) { arm(); syncSuspended(); } };
     st.waits.push(w);
     arm();
     return w;
@@ -270,11 +348,13 @@ var zuPetClient = (function () {
   }
 
   function finishAsset(pending, ok, res) {
+    pending.paused = false;
     if (pending.timer) {
       if (typeof clearTimeout === "function") clearTimeout(pending.timer);
       pending.timer = null;
     }
     if (st.pendingAssets[pending.ck] === pending) delete st.pendingAssets[pending.ck];
+    syncSuspended();
     var waiters = pending.waiters || [];
     pending.waiters = [];
     if (dead()) return;
@@ -286,7 +366,22 @@ var zuPetClient = (function () {
 
   function armAssetTimer(pending) {
     if (pending.timer && typeof clearTimeout === "function") clearTimeout(pending.timer);
+    pending.timer = null;
+    if (dead() || st.pendingAssets[pending.ck] !== pending) return;
+    if (isHidden() && canWatchVis()) {
+      pending.paused = true;
+      syncSuspended();
+      return;
+    }
+    pending.paused = false;
     pending.timer = setTimeout(function () {
+      pending.timer = null;
+      if (dead() || st.pendingAssets[pending.ck] !== pending) return;
+      if (isHidden() && canWatchVis()) {
+        pending.paused = true;
+        syncSuspended();
+        return;
+      }
       finishAsset(pending, false, { ok: false, error: "timeout" });
     }, 30000);
     if (pending.timer && typeof pending.timer.unref === "function") pending.timer.unref();
@@ -310,7 +405,7 @@ var zuPetClient = (function () {
       ck: ck, key: key, sha256: sha256,
       mime: "application/octet-stream",
       total: 0, received: 0, parts: {}, timer: null,
-      waiters: [done], ready: false,
+      waiters: [done], ready: false, paused: false,
     };
     st.pendingAssets[ck] = pending;
     request("pet-lib-get-asset", { key: key, sha256: sha256 }, function (res) {
@@ -357,17 +452,25 @@ var zuPetClient = (function () {
     var all = new Uint8Array(totalLen);
     var off = 0;
     for (var k = 0; k < chunks.length; k++) { all.set(chunks[k], off); off += chunks[k].length; }
+    /* 进入异步哈希复核前先关闭接收并清掉分块看门，避免重复 chunk-end 误杀 waiter 或看门并发超时。 */
+    pending.ready = false;
+    pending.paused = false;
+    if (pending.timer) {
+      if (typeof clearTimeout === "function") clearTimeout(pending.timer);
+      pending.timer = null;
+    }
+    syncSuspended();
     var verified = sha256Hex(all);
     if (!verified) {   // 无 WebCrypto：按主进程校验过的字节直接收
       cacheAsset(pending, all);
       return;
     }
     verified.then(function (hex) {
-      if (dead()) return;
+      if (dead() || st.pendingAssets[pending.ck] !== pending) return;
       if (hex !== pending.sha256) { finishAsset(pending, false, { ok: false, error: "hash_mismatch" }); return; }
       cacheAsset(pending, all);
     }, function () {
-      if (dead()) return;
+      if (dead() || st.pendingAssets[pending.ck] !== pending) return;
       cacheAsset(pending, all);   // 复核器异常不拦正常数据（主进程已校验过）
     });
   }
@@ -430,11 +533,15 @@ var zuPetClient = (function () {
     dispose: function () {
       st.disposed = true;
       st.subs.length = 0;
-      for (var i = 0; i < st.waits.length; i++) { try { st.waits[i].settle(); } catch (e) { } }
-      st.waits.length = 0;
+      while (st.waits.length) {
+        var curW = st.waits[0];
+        try { curW.settle(); } catch (e) { }
+        if (st.waits[0] === curW) st.waits.shift();
+      }
       var ids = Object.keys(st.pendingAssets);
       for (var j = 0; j < ids.length; j++) {
         var pending = st.pendingAssets[ids[j]];
+        pending.paused = false;
         if (pending.timer) {
           if (typeof clearTimeout === "function") clearTimeout(pending.timer);
           pending.timer = null;
@@ -447,6 +554,8 @@ var zuPetClient = (function () {
       }
       st.pendingAssets = {};
       st.assetCache = {};
+      detachVis();
+      st.suspended = false;
     },
   };
 })();

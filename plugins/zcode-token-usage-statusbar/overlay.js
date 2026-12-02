@@ -16500,9 +16500,9 @@ function zuPatchTeardownDispose() {
  * 收齐后重组为 Blob 并按 key:sha256 缓存（≤3 份 LRU）；有 WebCrypto 时复核 sha256，
  * 不符丢弃并回报 hash_mismatch。渲染端不解析命令、不生成 URL、不写 localStorage 第二真值。
  * 顶层零副作用（只有 var/function 声明与文档级单例赋值；推送挂载由 12 分片做）；
- * 动作 30s 超时兜底（resolve/install 由 progress 推送续命）；探测不带看门定时器（见 probe）；stale() 自卫；
- * 迟到回执、热重载旧代、dispose 后的一切回调一律丢弃。新定时器结算即清 + unref。
- * 订阅事件：fn({kind:"view"|"config"|"progress"|"ready", ...})。
+ * 动作 30s 超时兜底（resolve/install 由 progress 推送续命；窗口隐藏时挂起计时、恢复可见重计 30s）；探测不带看门定时器（见 probe）；stale() 自卫；
+ * 迟到回执、热重载旧代、dispose 后的一切回调一律丢弃。新定时器与临时监听结算即清 + unref。
+ * 订阅事件：fn({kind:"view"|"config"|"progress"|"ready"|"suspend", ...})。
  */
 var zuPetClient = (function () {
   var st = {
@@ -16514,14 +16514,74 @@ var zuPetClient = (function () {
     caps: null,             // {maxVisible,maxPackages,maxTotalBytes}
     tasks: {},              // taskId -> {phase, received, total, at}（≤16，最旧驱逐）
     subs: [], waits: [],    // waits: 在途请求的超时看门（progress 推送统一续命）
-    pendingAssets: {},      // "key:sha256" -> {ck, key, sha256, mime, total, received, parts, timer, waiters, ready}
+    pendingAssets: {},      // "key:sha256" -> {ck, key, sha256, mime, total, received, parts, timer, waiters, ready, paused}
     assetCache: {},         // "key:sha256" -> {blob, at}
-    disposed: false, readyNotified: false,
+    disposed: false, readyNotified: false, suspended: false,
   };
   var ASSET_CACHE_MAX = 3;
   var TASKS_MAX = 16;
+  var visHandler = null;
 
   function nowMs() { try { return Date.now(); } catch (e) { return 0; } }
+
+  function isHidden() {
+    try {
+      if (typeof document === "undefined" || !document) return false;
+      if (document.hidden === true) return true;
+      if (typeof document.visibilityState === "string" && document.visibilityState !== "visible") return true;
+    } catch (e) { }
+    return false;
+  }
+
+  function canWatchVis() {
+    return typeof document !== "undefined" && !!document &&
+      typeof document.addEventListener === "function" &&
+      typeof document.removeEventListener === "function";
+  }
+
+  function detachVis() {
+    if (!visHandler) return;
+    var fn = visHandler;
+    visHandler = null;
+    try { if (typeof document !== "undefined" && document && typeof document.removeEventListener === "function") document.removeEventListener("visibilitychange", fn); } catch (e) { }
+  }
+
+  function anyPaused() {
+    for (var i = 0; i < st.waits.length; i++) if (st.waits[i].paused && !st.waits[i].settled) return true;
+    var ids = Object.keys(st.pendingAssets);
+    for (var j = 0; j < ids.length; j++) if (st.pendingAssets[ids[j]].paused) return true;
+    return false;
+  }
+
+  function attachVis() {
+    if (visHandler || !canWatchVis()) return;
+    visHandler = function () {
+      if (dead()) { detachVis(); return; }
+      if (isHidden()) return;
+      detachVis();
+      var ws = st.waits.slice();
+      for (var i = 0; i < ws.length; i++) {
+        if (ws[i].paused && !ws[i].settled) { ws[i].paused = false; ws[i].bump(); }
+      }
+      var ids = Object.keys(st.pendingAssets);
+      for (var j = 0; j < ids.length; j++) {
+        var p = st.pendingAssets[ids[j]];
+        if (p && p.paused) { p.paused = false; armAssetTimer(p); }
+      }
+      syncSuspended();
+    };
+    try { document.addEventListener("visibilitychange", visHandler); } catch (e) { visHandler = null; }
+  }
+
+  function syncSuspended() {
+    var on = !st.disposed && anyPaused();
+    if (on) attachVis();
+    else detachVis();
+    if (on !== st.suspended) {
+      st.suspended = on;
+      if (!dead()) notify("suspend", { on: on });
+    }
+  }
 
   function notify(kind, extra) {
     var msg = { kind: kind };
@@ -16533,22 +16593,37 @@ var zuPetClient = (function () {
 
   function dead() { return st.disposed || (typeof stale === "function" && stale()); }
 
-  /* 超时看门：结算即清 timer；progress 推送对全部在途看门 bump（续命）。超时/回执只
-   * 结算一次，迟到的一方直接丢弃。 */
+  /* 超时看门：结算即清 timer；progress 推送对全部在途看门 bump（续命）。窗口隐藏时挂起不判
+   * 失败，监听一次 visibilitychange 并在恢复可见后重新计满 ms；超时/回执只结算一次。 */
   function startWait(done, ms) {
-    var w = { timer: null, settled: false };
+    var w = { timer: null, settled: false, paused: false };
     function detach() {
       var at = st.waits.indexOf(w);
       if (at >= 0) st.waits.splice(at, 1);
     }
     function arm() {
       if (w.timer && typeof clearTimeout === "function") clearTimeout(w.timer);
+      w.timer = null;
+      if (w.settled || dead()) return;
+      if (isHidden() && canWatchVis()) {
+        w.paused = true;
+        syncSuspended();
+        return;
+      }
+      w.paused = false;
       w.timer = setTimeout(function () {
         if (w.settled) return;
+        w.timer = null;
+        if (dead()) { w.settle(); return; }
+        if (isHidden() && canWatchVis()) {
+          w.paused = true;
+          syncSuspended();
+          return;
+        }
         w.settled = true;
+        w.paused = false;
         detach();
-        if (typeof clearTimeout === "function") clearTimeout(w.timer);
-        if (dead()) return;
+        syncSuspended();
         done({ ok: false, error: "timeout" });
       }, ms);
       if (w.timer && typeof w.timer.unref === "function") w.timer.unref();
@@ -16556,11 +16631,14 @@ var zuPetClient = (function () {
     w.settle = function () {
       if (w.settled) return false;
       w.settled = true;
+      w.paused = false;
       detach();
       if (w.timer && typeof clearTimeout === "function") clearTimeout(w.timer);
+      w.timer = null;
+      syncSuspended();
       return true;
     };
-    w.bump = function () { if (!w.settled) arm(); };
+    w.bump = function () { if (!w.settled) { arm(); syncSuspended(); } };
     st.waits.push(w);
     arm();
     return w;
@@ -16763,11 +16841,13 @@ var zuPetClient = (function () {
   }
 
   function finishAsset(pending, ok, res) {
+    pending.paused = false;
     if (pending.timer) {
       if (typeof clearTimeout === "function") clearTimeout(pending.timer);
       pending.timer = null;
     }
     if (st.pendingAssets[pending.ck] === pending) delete st.pendingAssets[pending.ck];
+    syncSuspended();
     var waiters = pending.waiters || [];
     pending.waiters = [];
     if (dead()) return;
@@ -16779,7 +16859,22 @@ var zuPetClient = (function () {
 
   function armAssetTimer(pending) {
     if (pending.timer && typeof clearTimeout === "function") clearTimeout(pending.timer);
+    pending.timer = null;
+    if (dead() || st.pendingAssets[pending.ck] !== pending) return;
+    if (isHidden() && canWatchVis()) {
+      pending.paused = true;
+      syncSuspended();
+      return;
+    }
+    pending.paused = false;
     pending.timer = setTimeout(function () {
+      pending.timer = null;
+      if (dead() || st.pendingAssets[pending.ck] !== pending) return;
+      if (isHidden() && canWatchVis()) {
+        pending.paused = true;
+        syncSuspended();
+        return;
+      }
       finishAsset(pending, false, { ok: false, error: "timeout" });
     }, 30000);
     if (pending.timer && typeof pending.timer.unref === "function") pending.timer.unref();
@@ -16803,7 +16898,7 @@ var zuPetClient = (function () {
       ck: ck, key: key, sha256: sha256,
       mime: "application/octet-stream",
       total: 0, received: 0, parts: {}, timer: null,
-      waiters: [done], ready: false,
+      waiters: [done], ready: false, paused: false,
     };
     st.pendingAssets[ck] = pending;
     request("pet-lib-get-asset", { key: key, sha256: sha256 }, function (res) {
@@ -16850,17 +16945,25 @@ var zuPetClient = (function () {
     var all = new Uint8Array(totalLen);
     var off = 0;
     for (var k = 0; k < chunks.length; k++) { all.set(chunks[k], off); off += chunks[k].length; }
+    /* 进入异步哈希复核前先关闭接收并清掉分块看门，避免重复 chunk-end 误杀 waiter 或看门并发超时。 */
+    pending.ready = false;
+    pending.paused = false;
+    if (pending.timer) {
+      if (typeof clearTimeout === "function") clearTimeout(pending.timer);
+      pending.timer = null;
+    }
+    syncSuspended();
     var verified = sha256Hex(all);
     if (!verified) {   // 无 WebCrypto：按主进程校验过的字节直接收
       cacheAsset(pending, all);
       return;
     }
     verified.then(function (hex) {
-      if (dead()) return;
+      if (dead() || st.pendingAssets[pending.ck] !== pending) return;
       if (hex !== pending.sha256) { finishAsset(pending, false, { ok: false, error: "hash_mismatch" }); return; }
       cacheAsset(pending, all);
     }, function () {
-      if (dead()) return;
+      if (dead() || st.pendingAssets[pending.ck] !== pending) return;
       cacheAsset(pending, all);   // 复核器异常不拦正常数据（主进程已校验过）
     });
   }
@@ -16923,11 +17026,15 @@ var zuPetClient = (function () {
     dispose: function () {
       st.disposed = true;
       st.subs.length = 0;
-      for (var i = 0; i < st.waits.length; i++) { try { st.waits[i].settle(); } catch (e) { } }
-      st.waits.length = 0;
+      while (st.waits.length) {
+        var curW = st.waits[0];
+        try { curW.settle(); } catch (e) { }
+        if (st.waits[0] === curW) st.waits.shift();
+      }
       var ids = Object.keys(st.pendingAssets);
       for (var j = 0; j < ids.length; j++) {
         var pending = st.pendingAssets[ids[j]];
+        pending.paused = false;
         if (pending.timer) {
           if (typeof clearTimeout === "function") clearTimeout(pending.timer);
           pending.timer = null;
@@ -16940,6 +17047,8 @@ var zuPetClient = (function () {
       }
       st.pendingAssets = {};
       st.assetCache = {};
+      detachVis();
+      st.suspended = false;
     },
   };
 })();
@@ -16968,6 +17077,8 @@ var petLibPanelRef = null;       /* 最近一次 sync 的设置面板（推送�
 var petLibListSig = "";          /* 宠物列表签名（lang+libRev+每项 key:format:enabled；门控整列表重绘） */
 var petLibProbed = false;        /* 每代只 probe 一次 */
 var petLibUnsub = null;
+var petLibInFlightAdds = [];     /* 在途启用第三方宠物的登记表（{ key }），纳入 zuMascotCapCheck 防并发超 8 */
+var petLibSuspendedNotice = false; /* 设置卡状态区当前是否展示着窗口挂起的中性提示 */
 var PET_LIB_DEFAULT_CAPS = { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 };
 var PET_LIB_FOCUS_SEL = "button,input,select,textarea,[tabindex]";
 /* 画廊落地页（只读外链，走 window.zcode.openExternal；以 A 的画廊取证为准）：
@@ -17126,13 +17237,13 @@ function petLibPlanHtml(m) {
   if (m.phase === "installing") {
     var total = m.prog ? m.prog.total : null;
     var pct = (m.prog && total != null && total > 0) ? Math.min(100, Math.round((m.prog.received || 0) * 100 / total)) : null;
-    var line = pct !== null ? pct + "% · " + petLibMib(m.prog.received) + "/" + petLibMib(total) + " MiB" : petLibPhaseText(m.taskPhase);
-    return '<div class="zu-pet-lib-prog"><div class="zu-pet-lib-bar' + (pct === null ? " zu-pet-indet" : "") + '"' + (pct === null ? "" : ' style="width:' + pct + '%"') + '></div></div>' +
-      '<div class="zu-pet-lib-sub">' + petLibEsc(line) + '</div>';
+    /* 阶段文案统一由 .zu-pet-lib-status 承载，此处仅在有总量时补充百分比与 MiB，避免双行重复 */
+    var sub = pct !== null ? '<div class="zu-pet-lib-sub">' + petLibEsc(pct + "% · " + petLibMib(m.prog.received) + "/" + petLibMib(total) + " MiB") + '</div>' : "";
+    return '<div class="zu-pet-lib-prog"><div class="zu-pet-lib-bar' + (pct === null ? " zu-pet-indet" : "") + '"' + (pct === null ? "" : ' style="width:' + pct + '%"') + '></div></div>' + sub;
   }
   if (m.phase === "done") {
-    return '<div class="zu-pet-lib-okbox">' + petLibEsc(L("安装成功 · 已加入我的宠物", "Installed · Added to My pets")) + '</div>' +
-      '<label class="zu-pet-lib-enrow"><input type="checkbox" class="zu-pet-lib-ennow"> ' + petLibEsc(L("立即启用", "Enable now")) + '</label>';
+    /* 成功文案由 .zu-pet-lib-status 承载，计划区只留「立即启用」复选框，避免双行重复 */
+    return '<label class="zu-pet-lib-enrow"><input type="checkbox" class="zu-pet-lib-ennow"> ' + petLibEsc(L("立即启用", "Enable now")) + '</label>';
   }
   if (m.phase === "error") return '<div class="zu-pet-lib-errbox">' + petLibEsc(petLibErrText(m.error && m.error.error, m.error)) + '</div>';
   return "";
@@ -17145,12 +17256,18 @@ function petLibFootHtml(m) {
   if (m.phase === "done") return '<button type="button" class="zu-pet-lib-btn zu-pet-primary zu-pet-lib-done">' + petLibEsc(L("完成", "Done")) + '</button>';
   return "";
 }
+function petLibWaitFrontText() {
+  return L("等待窗口回到前台…", "Waiting for the window to return to the foreground…");
+}
 function petLibStatusOf(m) {
   if (!m) return { text: "", cls: "" };
+  if (m.suspended === true && (m.phase === "parsing" || m.phase === "installing" || m.phase === "done")) {
+    return { text: petLibWaitFrontText(), cls: "" };
+  }
   if (m.phase === "parsing") return { text: L("解析中…", "Parsing…"), cls: "" };
   if (m.phase === "installing") return { text: petLibPhaseText(m.taskPhase) || petLibPhaseText("download"), cls: "" };
   if (m.phase === "done") return { text: L("安装成功 · 已加入我的宠物", "Installed · Added to My pets"), cls: "zu-pet-ok" };
-  if (m.phase === "error") return { text: petLibErrText(m.error && m.error.error, m.error), cls: "zu-pet-err" };
+  if (m.phase === "error") return { text: "", cls: "" };   /* 错误文案仅在 .zu-pet-lib-errbox 展示，避免双行重复 */
   if (m.phase === "cancelled") return { text: L("已取消", "Cancelled"), cls: "" };
   return { text: "", cls: "" };
 }
@@ -17251,20 +17368,95 @@ function zuPetLibNotice(msg) {
   var st = card && typeof card.querySelector === "function" ? card.querySelector(".zu-pet-status") : null;
   if (st) st.textContent = msg == null ? "" : String(msg);
 }
+function petLibClearSuspendedNotice() {
+  if (!petLibSuspendedNotice) return;
+  petLibSuspendedNotice = false;
+  var panel = petLibPanelRef;
+  var card = panel && typeof panel.querySelector === "function" ? panel.querySelector(".zu-pet-card") : null;
+  var st = card && typeof card.querySelector === "function" ? card.querySelector(".zu-pet-status") : null;
+  if (st && st.textContent === petLibWaitFrontText()) st.textContent = "";
+}
+function petLibPendingAddCount() {
+  if (!petLibInFlightAdds.length) return 0;
+  var st = petLibState();
+  var cur = st && st.config && Array.isArray(st.config.enabledCustomIds) ? st.config.enabledCustomIds : [];
+  var seen = {};
+  var n = 0;
+  for (var i = 0; i < petLibInFlightAdds.length; i++) {
+    var k = petLibInFlightAdds[i] && petLibInFlightAdds[i].key;
+    if (!k || seen[k] || cur.indexOf(k) >= 0) continue;   /* config 推送早于回执落地时不重复计 */
+    seen[k] = true;
+    n++;
+  }
+  return n;
+}
+function petLibHasInFlightAdd(key) {
+  for (var i = 0; i < petLibInFlightAdds.length; i++) {
+    if (petLibInFlightAdds[i] && petLibInFlightAdds[i].key === key) return true;
+  }
+  return false;
+}
+function petLibWrapCapCheck() {
+  if (typeof zuMascotCapCheck !== "function" || zuMascotCapCheck.__zuPetCapWrapped) return;
+  var base = zuMascotCapCheck;
+  var wrapped = function (delta) {
+    var extra = petLibPendingAddCount();
+    if (extra <= 0) return base(delta);
+    var d = (typeof delta === "number" && isFinite(delta) && delta > 0) ? delta : 0;
+    return base(d + extra);
+  };
+  wrapped.__zuPetCapWrapped = true;
+  zuMascotCapCheck = wrapped;
+}
 function petLibCapCheck(delta) {
   /* 上限口径唯一归 G 的 zuMascotCapCheck(delta)（第三方启用与原生花名册共用 8 上限）；G 未集成时
    * 不另造计数，放行交给主进程 config 校验兜底（invalid → setConfig 失败提示）。 */
   if (typeof zuMascotCapCheck !== "function") return null;
   try { return zuMascotCapCheck(delta || 0); } catch (e) { return null; }
 }
-function petLibSetConfig(patch) {
+function petLibSetConfig(patch, onSettled) {
   var c = petLibClient();
-  if (!c || typeof c.setConfig !== "function") return;
-  c.setConfig(patch, function (res) {
-    if (res && res.ok) return;                        /* 成功由 config 推送刷新卡 */
-    if (res && res.error === "conflict" && typeof c.probe === "function") { try { c.probe(true); } catch (e) { } }
-    zuPetLibNotice(L("保存失败，已刷新，请重试。", "Save failed. Refreshed; please retry."));
-  });
+  if (!c || typeof c.setConfig !== "function") return false;
+  try {
+    c.setConfig(patch, function (res) {
+      if (typeof onSettled === "function") { try { onSettled(res); } catch (e0) { } }
+      if (res && res.ok) {
+        petLibClearSuspendedNotice();
+        return;                        /* 成功由 config 推送刷新卡 */
+      }
+      petLibSuspendedNotice = false;
+      if (res && res.error === "conflict" && typeof c.probe === "function") { try { c.probe(true); } catch (e) { } }
+      zuPetLibNotice(L("保存失败，已刷新，请重试。", "Save failed. Refreshed; please retry."));
+    });
+    return true;
+  } catch (e1) {
+    return false;
+  }
+}
+function petLibEnableCustom(key, nextIds, onCapFail) {
+  if (petLibHasInFlightAdd(key)) return false;   /* 同键在途防重入 */
+  petLibWrapCapCheck();
+  var cap = petLibCapCheck(1);   /* 启用新宠前带 +1 增量校验，第三方与原生阵容共用 8 上限（含在途待增） */
+  if (cap && cap.ok === false) {
+    var msg = cap.msg || petLibCapText("count", cap.max || 8);
+    if (typeof onCapFail === "function") onCapFail(msg);
+    else zuPetLibNotice(msg);
+    return false;
+  }
+  var rec = { key: key };
+  petLibInFlightAdds.push(rec);
+  var released = false;
+  function release() {
+    if (released) return;
+    released = true;
+    var at = petLibInFlightAdds.indexOf(rec);
+    if (at >= 0) petLibInFlightAdds.splice(at, 1);
+  }
+  if (!petLibSetConfig({ enabledCustomIds: nextIds }, release)) {
+    release();
+    return false;
+  }
+  return true;
 }
 function petLibToggleKey(key) {
   var st = petLibState();
@@ -17273,9 +17465,7 @@ function petLibToggleKey(key) {
   var cur = cfg.enabledCustomIds || [];
   var has = cur.indexOf(key) >= 0;
   if (!has) {
-    var cap = petLibCapCheck(1);   /* 启用新宠前带 +1 增量校验，第三方与原生阵容共用 8 上限 */
-    if (cap && cap.ok === false) { zuPetLibNotice(cap.msg || petLibCapText("count", cap.max || 8)); return; }
-    petLibSetConfig({ enabledCustomIds: cur.concat([key]) });
+    petLibEnableCustom(key, cur.concat([key]));
   } else {
     petLibSetConfig({ enabledCustomIds: cur.filter(function (k) { return k !== key; }) });
   }
@@ -17319,7 +17509,11 @@ function zuPetLibPanelClick(e, panel) {
     if (pl === "composer" || pl === "free") petLibSetConfig({ placement: pl });
     return true;
   }
-  if (t.closest(".zu-pet-reset")) { petLibSetConfig({ freePositions: {} }); return true; }
+  if (t.closest(".zu-pet-reset")) {
+    petLibSetConfig({ freePositions: {} });
+    if (typeof zuMascotFreeReset === "function") { try { zuMascotFreeReset(); } catch (e) { } }
+    return true;
+  }
   return false;
 }
 /* ---------- 设置卡：sync（06 静态骨架回填） / 写回 / 点击 ---------- */
@@ -17573,14 +17767,14 @@ function petLibCancelTask() {
   var m = petLibM;
   if (!m) return;
   var tid = m.taskId;
-  if (!tid) {
+  if (!tid && m.phase === "installing" && typeof m.installStartedAt === "number") {
     /* 兜底扫描 05-pet-client 的 st.tasks（映射形状 { [taskId]: { phase, received, total, at } }）：
-     * 取本次安装发起后的最近活跃任务键，避免误取消更早的残留任务。 */
+     * 仅在安装阶段且记录了本次发起时刻时执行，避免 parsing 阶段 since 退化为 0 误取消无关旧任务。 */
     var st = petLibState();
     var tasks = st && st.tasks;
     if (tasks && typeof tasks === "object") {
       var bestAt = -1;
-      var since = typeof m.installStartedAt === "number" ? m.installStartedAt : 0;
+      var since = m.installStartedAt;
       for (var k in tasks) {
         if (!Object.prototype.hasOwnProperty.call(tasks, k)) continue;
         var t = tasks[k];
@@ -17606,7 +17800,7 @@ function petLibStartResolve(provider) {
     return;
   }
   m.phase = "parsing";
-  m.error = null; m.plan = null; m.token = null;
+  m.error = null; m.plan = null; m.token = null; m.installStartedAt = null; m.suspended = false;
   m.lastKind = "resolve"; m.lastProvider = provider || null; m.lastText = text;
   petLibRenderModal();
   var c = petLibClient();
@@ -17614,6 +17808,7 @@ function petLibStartResolve(provider) {
   var ep = m.epoch;
   c.resolve(text, provider || null, function (res) {
     if (!petLibM || petLibM.epoch !== ep) return;   /* 迟到回执：面板已关或已重开，一律丢弃不重开 */
+    m.suspended = false;
     if (res && res.ok && res.plan && res.plan.requiresProviderConfirmation === true) { m.phase = "provider"; m.plan = res.plan; petLibRenderModal(); return; }
     if (res && res.ok && res.plan) { m.phase = "parsed"; m.plan = res.plan; m.token = res.plan.token || null; m.warnings = res.plan.warnings || []; petLibRenderModal(); return; }
     m.phase = "error"; m.error = res || { error: "network" };
@@ -17625,11 +17820,12 @@ function petLibStartLocal() {
   var c = petLibClient();
   if (!m || !c || typeof c.importLocal !== "function" || m.phase === "parsing" || m.phase === "installing") return;
   m.phase = "parsing";
-  m.error = null; m.plan = null; m.token = null; m.lastKind = "local";
+  m.error = null; m.plan = null; m.token = null; m.installStartedAt = null; m.suspended = false; m.lastKind = "local";
   petLibRenderModal();
   var ep = m.epoch;
   c.importLocal(function (res) {
     if (!petLibM || petLibM.epoch !== ep) return;
+    m.suspended = false;
     if (res && res.ok && res.cancelled === true) { m.phase = "idle"; petLibRenderModal(); return; }
     if (res && res.ok && res.plan) { m.phase = "parsed"; m.plan = res.plan; m.token = res.plan.token || null; m.warnings = res.plan.warnings || []; petLibRenderModal(); return; }
     m.phase = "error"; m.error = res || { error: "bad_zip" };
@@ -17640,7 +17836,7 @@ function petLibStartInstall(approved) {
   var m = petLibM;
   if (!m || !m.token || m.phase === "parsing" || m.phase === "installing") return;
   m.phase = "installing";
-  m.taskPhase = "download"; m.prog = null; m.taskId = null;
+  m.taskPhase = "download"; m.prog = null; m.taskId = null; m.suspended = false;
   m.installStartedAt = typeof Date === "function" && typeof Date.now === "function" ? Date.now() : 0;
   m.lastKind = "install"; m.replaceApproved = approved === true;
   petLibRenderModal();
@@ -17649,6 +17845,7 @@ function petLibStartInstall(approved) {
   var ep = m.epoch;
   c.install(m.token, approved === true, function (res) {
     if (!petLibM || petLibM.epoch !== ep) return;
+    m.suspended = false;
     if (res && res.ok) { m.phase = "done"; m.installed = res.package || null; if (res.taskId) m.taskId = res.taskId; petLibRenderModal(); return; }
     if (res && res.error === "exists") {
       var ex = m.plan && m.plan.existing;
@@ -17711,13 +17908,11 @@ function petLibModalChange(e) {
   var key = m.installed.key;
   var has = cur.indexOf(key) >= 0;
   if (t.checked && !has) {
-    var cap = petLibCapCheck(1);   /* 启用新宠前带 +1 增量校验，第三方与原生阵容共用 8 上限 */
-    if (cap && cap.ok === false) {
+    petLibEnableCustom(key, cur.concat([key]), function (msg) {
       t.checked = false;
-      if (petLibRefs && petLibRefs.status) petLibRefs.status.textContent = cap.msg || petLibCapText("count", cap.max || 8);
-      return;
-    }
-    cur.push(key);
+      if (petLibRefs && petLibRefs.status) petLibRefs.status.textContent = msg;
+    });
+    return;
   } else if (!t.checked && has) {
     cur = cur.filter(function (k) { return k !== key; });
   } else return;
@@ -17731,7 +17926,8 @@ function zuPetLibOpenModal(triggerEl) {
   petLibM = {
     open: true, epoch: ++petLibEpoch, tab: "online", phase: "idle",
     plan: null, token: null, warnings: [], taskId: null, taskPhase: "download", prog: null,
-    error: null, installed: null, inputValue: "", lastKind: "", lastProvider: null, replaceApproved: false
+    error: null, installed: null, inputValue: "", lastKind: "", lastProvider: null, replaceApproved: false,
+    installStartedAt: null, suspended: false
   };
   petLibOpener = triggerEl || (doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : null);
   petLibRenderModal();
@@ -17781,6 +17977,18 @@ function petLibOnPush(msg) {
         petLibRenderStatus();
         petLibRenderPlan();
       }
+    }
+    return;
+  }
+  if (k === "suspend") {
+    var on = msg.on === true;
+    if (on) {
+      petLibSuspendedNotice = true;
+      zuPetLibNotice(petLibWaitFrontText());
+      if (petLibM) { petLibM.suspended = true; petLibRenderStatus(); }
+    } else {
+      petLibClearSuspendedNotice();
+      if (petLibM && petLibM.suspended) { petLibM.suspended = false; petLibRenderStatus(); }
     }
     return;
   }
