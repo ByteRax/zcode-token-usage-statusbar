@@ -14,7 +14,8 @@ from contextlib import ExitStack
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 from tests.helpers.py_test_support import load_module  # noqa: E402
 
 builder = load_module("build_skill_asset", ROOT / "scripts" / "build_skill_asset.py")
@@ -41,6 +42,7 @@ class SkillAssetTests(unittest.TestCase):
         # 单一事实源的另一半：构建器与安装器的条目集合必须逐字一致，漏改任一侧即红。
         self.assertEqual(set(builder.ALLOWED), boot.ALLOWED)
         self.assertEqual(set(builder.ALLOWED), boot.REQUIRED)
+        self.assertEqual(set(builder.ALLOWED_DIRS), boot.ALLOWED_DIRS)
 
     def test_collect_returns_whitelist_only(self):
         entries = builder.collect()
@@ -55,6 +57,44 @@ class SkillAssetTests(unittest.TestCase):
         (copy / "stray.txt").write_bytes(b"nope")
         with self.assertRaises(SystemExit):
             builder.collect(copy)
+
+    def test_collect_rejects_dangling_symlink_and_symlink_entries(self):
+        # ATK-3: 悬空符号链接与目录内任意符号链接都必须报错退出。
+        copy = self.base / ("src-sym-" + os.urandom(4).hex())
+        shutil.copytree(builder.SRC, copy)
+        try:
+            (copy / "dangling_link").symlink_to("/nonexistent-skill-target")
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink not available")
+        with self.assertRaises(SystemExit) as ctx:
+            builder.collect(copy)
+        self.assertIn("dangling_link", str(ctx.exception))
+        (copy / "dangling_link").unlink()
+        (copy / "references" / "valid_link").symlink_to(copy / "SKILL.md")
+        with self.assertRaises(SystemExit) as ctx2:
+            builder.collect(copy)
+        self.assertIn("references/valid_link", str(ctx2.exception))
+
+    def test_collect_rejects_extra_empty_directories(self):
+        # ATK-3: 白名单外的空目录（顶层或嵌套）都必须报错退出。
+        for rel_dir in ("extra_empty_dir", "references/empty_sub"):
+            copy = self.base / ("src-dir-" + os.urandom(4).hex())
+            shutil.copytree(builder.SRC, copy)
+            (copy / rel_dir).mkdir()
+            with self.assertRaises(SystemExit) as ctx:
+                builder.collect(copy)
+            self.assertIn(rel_dir, str(ctx.exception))
+
+    def test_skill_install_doc_matches_real_paths_and_assets(self):
+        # DOC-03: 本地安装指引必须使用真实脚本路径与 build_skill_asset 产物文件名。
+        doc = (ROOT / "docs" / "SKILL-INSTALL.md").read_text(encoding="utf-8")
+        self.assertIn("skill/bootstrap/skill-bootstrap.py", doc)
+        self.assertIn(builder.ZIP_NAME, doc)
+        self.assertIn(builder.MANIFEST_NAME, doc)
+        self.assertNotIn("python bootstrap/skill-bootstrap.py", doc)
+        self.assertNotIn("`skill.zip`", doc)
+        self.assertNotIn(" skill.zip ", doc)
+        self.assertNotIn("SHA256SUMS.txt", doc)
 
     def test_build_is_deterministic_and_manifest_is_accurate(self):
         entries = builder.collect()

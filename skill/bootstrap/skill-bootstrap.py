@@ -10,12 +10,23 @@ stdlib's mkdtemp swallows PermissionError behind os.access on Windows protected
 directories and retries TMP_MAX times; here a single os.mkdir attempt fails fast on
 PermissionError and only FileExistsError retries, at most 16 attempts.
 """
-import argparse, errno, hashlib, io, json, os, re, shutil, stat, zipfile
+import argparse, errno, hashlib, io, json, os, re, shutil, stat, sys, zipfile
 from pathlib import Path
 NAME='zcode-statusbar-install'; REPO='ByteRax/zcode-token-usage-statusbar'; MAX=1024*1024
 ATTEMPTS=16
 ALLOWED={'SKILL.md','agents/openai.yaml','references/install.md','references/maintenance.md','references/release.json'}
 REQUIRED=set(ALLOWED)
+ALLOWED_DIRS={p.as_posix() for n in ALLOWED for p in Path(n).parents if p.as_posix()!='.'}
+
+def _is_darwin_sys_alias(p):
+    return sys.platform=='darwin' and str(p) in ('/tmp','/var','/etc') and p.is_symlink() and os.readlink(str(p))=='private'+str(p)
+
+def _check_root_ancestors(root):
+    raw=root if root.is_absolute() else Path.cwd()/root
+    for a in (raw,)+tuple(raw.parents):
+        if a.is_symlink() and not (a!=raw and _is_darwin_sys_alias(a)):
+            raise ValueError('Skill directory symlink is not allowed')
+    return raw
 
 def bounded_dir(parent, prefix):
     """Race-safe scratch/backup directory name without tempfile.mkdtemp (see module doc)."""
@@ -64,8 +75,21 @@ def install(path,digest,root,apply=False,update=False):
     data,meta=validate(path,digest)
     result={'validated':True,'version':meta['version'],'sha256':digest.lower(),'applied':False}
     if not apply:return result
-    if root.is_symlink() or root.parent.is_symlink():raise ValueError('Skill directory symlink is not allowed')
-    root.mkdir(parents=True,exist_ok=True);root=root.resolve();dest=root/NAME;lock=root/('.'+NAME+'.lock')
+    # Reject symlinks anywhere along root's ancestor chain (not just root and root.parent).
+    # On Windows, rely on ancestor is_symlink() and skip string comparison against resolve()
+    # so drive/path casing and 8.3 short names do not false-positive (NTFS junctions in Py3.8 are not promised).
+    raw=_check_root_ancestors(root)
+    raw.mkdir(parents=True,exist_ok=True)
+    _check_root_ancestors(raw)
+    resolved=raw.resolve()
+    if os.name=='posix':
+        norm=os.path.normpath(str(raw));expected=norm
+        if sys.platform=='darwin':
+            for prefix in ('/tmp','/var','/etc'):
+                if norm.startswith(prefix+'/') and _is_darwin_sys_alias(Path(prefix)):
+                    expected='/private'+norm;break
+        if str(resolved)!=expected:raise ValueError('Skill directory symlink is not allowed')
+    root=resolved;dest=root/NAME;lock=root/('.'+NAME+'.lock')
     fd=os.open(str(lock),os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.close(fd)
     stage=backup=None
     try:
@@ -73,25 +97,32 @@ def install(path,digest,root,apply=False,update=False):
         if dest.is_symlink() or (dest.exists() and not dest.is_dir()):raise ValueError('Unsafe destination')
         if dest.exists():
             # Never overwrite unrelated trees. An explicit update may replace
-            # a known skill only if all installed entries are regular files, no extras; preserve the old tree as rollback.
+            # a known skill only if all installed entries are regular files/allowed dirs, no extras; preserve the old tree as rollback.
             paths=list(dest.rglob('*'))
             if any(p.is_symlink() or not (p.is_file() or p.is_dir()) for p in paths):raise ValueError('Unsafe installed skill')
+            installed_dirs={p.relative_to(dest).as_posix() for p in paths if p.is_dir()}
+            if installed_dirs - ALLOWED_DIRS:raise ValueError('Unmanaged existing skill; manual review required')
             installed={p.relative_to(dest).as_posix():p.read_bytes() for p in paths if p.is_file()}
             if installed==data:return {**result,'applied':True,'status':'already-current','path':str(dest)}
-            old=json.loads(installed.get('references/release.json',b'{}'))
-            if not isinstance(old,dict):raise ValueError('Unmanaged existing skill; manual review required')
-            if set(installed)!=REQUIRED or old.get('name')!=NAME or old.get('repository')!=REPO:raise ValueError('Unmanaged existing skill; manual review required')
+            if set(installed)!=REQUIRED:raise ValueError('Unmanaged existing skill; manual review required')
+            try:old=json.loads(installed['references/release.json'].decode('utf-8'))
+            except (UnicodeDecodeError,json.JSONDecodeError):raise ValueError('Unmanaged existing skill; manual review required') from None
+            if not isinstance(old,dict) or old.get('name')!=NAME or old.get('repository')!=REPO:raise ValueError('Unmanaged existing skill; manual review required')
+            old_ver=old.get('version')
+            if not isinstance(old_ver,str) or not re.fullmatch(r'\d+\.\d+\.\d+',old_ver):raise ValueError('Unmanaged existing skill; manual review required')
             if not update:raise ValueError('Update requires explicit --update')
             def version(v):return tuple(map(int,v.split('.')))
-            if version(old['version'])>=version(meta['version']):raise ValueError('No automatic downgrade or same-version overwrite')
+            if version(old_ver)>=version(meta['version']):raise ValueError('No automatic downgrade or same-version overwrite')
         stage=bounded_dir(root,'.'+NAME+'-stage-')
         for n,b in data.items():
             target=stage/n;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(b)
         if dest.exists():
             backup=bounded_dir(root,'.'+NAME+'-backup-');backup.rmdir();os.replace(str(dest),str(backup))
         try:os.replace(str(stage),str(dest))
-        except Exception:
-            if backup and backup.exists() and not dest.exists():os.replace(str(backup),str(dest))
+        except Exception as exc:
+            if backup and backup.exists() and not dest.exists():
+                try:os.replace(str(backup),str(dest))
+                except Exception as rb_exc:raise OSError(f'Install replace failed ({exc}) and rollback failed ({rb_exc}); rollback backup preserved at {backup}') from rb_exc
             raise
         # Keep old managed tree as rollback evidence on update. Recovery after hard crash
         # is deliberately manual: do not delete stale locks or backups automatically.
