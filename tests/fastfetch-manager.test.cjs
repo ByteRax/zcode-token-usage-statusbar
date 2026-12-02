@@ -36,6 +36,12 @@ async function mkTmpDir(prefix = "ff-test-") {
   return fsp.mkdtemp(path.join(os.tmpdir(), prefix));
 }
 
+/* 真实文件系统 + 平台桩：桩要跟宿主一致。第四轮起外部二进制要求「规范绝对路径」，Windows 宿主上的 darwin 桩
+ * 给出的是 C:\… 路径，过不了 POSIX 绝对路径检查（CI 的 Windows 两格曾因此红）；Linux 恒走 hwmon */
+const HOST_PLATFORM_OPTS = process.platform === "win32"
+  ? { platform: "win32", arch: "x64", osRelease: "10.0.22631" }
+  : { platform: "darwin", arch: "arm64", osRelease: "24.3.0" };
+
 /**
  * 构造自定义 ZIP Buffer，用于安全攻击矩阵测试。
  * entries: [{ name, data, method=0, flags=0, extAttr=0, madeBy=3, crcOverride, compSizeOverride, uncompSizeOverride, localNameOverride, localMethodOverride, extraField, zip64Eocd }]
@@ -871,6 +877,7 @@ describe("createFastfetchManager end-to-end (offline)", () => {
   });
 
   it("external fastfetch: never executes during detect, rejects version mismatch, uninstall preserves binary", async () => {
+    if (process.platform === "linux") return;   // Linux 恒走 hwmon：没有安装 / 外部授权入口
     const tmp = await mkTmpDir("ff-ext-");
     const extBin = path.join(tmp, "ext-fastfetch");
     await fsp.writeFile(extBin, "fake-binary");
@@ -879,9 +886,7 @@ describe("createFastfetchManager end-to-end (offline)", () => {
     try {
       const mgr = createFastfetchManager({
         runtimeDir: tmp,
-        platform: "darwin",
-        arch: "arm64",
-        osRelease: "24.3.0",
+        ...HOST_PLATFORM_OPTS,
         parse: defaultParse,
         python: mockPython,
         confirm: async () => true,
@@ -1225,9 +1230,7 @@ describe("createFastfetchManager end-to-end (offline)", () => {
       const extEvents = [];
       const mgr2 = createFastfetchManager({
         runtimeDir: tmp,
-        platform: "darwin",
-        arch: "arm64",
-        osRelease: "24.3.0",
+        ...HOST_PLATFORM_OPTS,
         parse: defaultParse,
         python: mockPython,
         confirm: async () => true,
