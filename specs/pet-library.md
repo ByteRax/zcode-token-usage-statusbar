@@ -1,6 +1,6 @@
 # 宠物素材库（Pet Library）
 
-状态：实施中（ZCode Pet v2，overlay 代际 v549 起）。依据：仓库外开发包 `zcode-pet-upgrade-final`（设计、素材与参考原型，不入库）与 P0 取证报告（仓库外证据目录）。本文是宠物库、第三方宠物（Sprite）接入与新增交互的正式规格；原生六类像素伙伴的既有契约见 [像素伙伴](pixel-mascot.md)，本文不删旧契约。
+状态：实施中（ZCode Pet v2，overlay 代际 v550 起）。依据：仓库外开发包 `zcode-pet-upgrade-final`（设计、素材与参考原型，不入库）与 P0 取证报告（仓库外证据目录）。本文是宠物库、第三方宠物（Sprite）接入与新增交互的正式规格；原生六类像素伙伴的既有契约见 [像素伙伴](pixel-mascot.md)，本文不删旧契约。
 
 ## 1. 范围
 
@@ -72,6 +72,7 @@
 - 失败信封 `{ok:false, error:<码>, stage?, httpStatus?, detail?}`；模块缺席 `{ok:false, kind:"unavailable", error:"restart required"}`；未知子动作 `kind:"unsupported"`。
 - 主进程 → 渲染端推送 `window.__zusagePetLib({protocol:1, kind, …})`：`view`（库快照，广播可信主窗口）、`config`（广播）、`progress`（只发发起窗口，≥200ms 节流，总量未知时 `total:null`）、`chunk`/`chunk-end`（只发请求窗口，每块原始 256 KiB，逐块等待送达）。
 - 能力旗标：`pushPluginState` 带 `petLibrary:true`（仅模块已加载时）。旗标为 `false` → 零请求直接判不支持；没有旗标（旧冷主进程）→ 首次探测收到 `unknown action` / `kind:"unavailable"` 即判不支持，此后入口不渲染、不再发任何 `pet-*` 请求（不支持态下每文档只有这一次探测）。
+  - 探测**不带看门定时器**：客户端是文档级单例，浮层实例的 `__zusageDispose` 清不到它的定时器，带看门的开机探测会让「销毁后零残留」的生命周期契约破防（v550 实测 22 个生命周期用例转红）。代价是探测没有超时——主进程不回执时不下结论（`supported` 保持 `null`），被动探测每文档只发一次；回执丢失由设置卡打开时的一次强制重探与主进程推送（推送即能力证据）兜底。带 30s 看门的只有用户动作与图集加载。
 
 ### 6.1 错误码
 

@@ -85,6 +85,26 @@ test('client: probe 成功 -> supported+ready；旧 revision 推送丢弃；单�
   unsub();
 });
 
+test('client: 探测不带看门定时器——发探测后定时器表为空，主进程不回也不留残留（v550 生命周期修复）', async () => {
+  /* 客户端是文档级单例，浮层实例的 __zusageDispose 清不到它的定时器：开机探测若带 8s 看门，
+   * 销毁后会留下 2 个定时器（overlay-lifecycle / overlay-bridge 等 22 个用例因此转红）。 */
+  const timers = new Set();
+  const state = makeHarness({});   // 没有 handler：主进程永不回执
+  state.sandbox.setTimeout = (fn) => { const id = setTimeout(fn, 60000); timers.add(id); return id; };
+  state.sandbox.clearTimeout = (id) => { timers.delete(id); clearTimeout(id); };
+  state.client.probe(false);
+  assert.equal(state.requests.length, 2, '两路探测照发');
+  assert.equal(timers.size, 0, '探测不注册任何定时器');
+  assert.equal(state.client.get().probed, true, '发出即记「已探」');
+  assert.equal(state.client.get().supported, null, '没有回执就不下结论');
+  state.client.probe(false);
+  assert.equal(state.requests.length, 2, '被动探测每文档只发一次（不因无回执而重发刷请求）');
+  state.client.probe(true);
+  assert.equal(state.requests.length, 2, '单飞：上一轮还没落定，8s 内强制重探也先不发');
+  state.client.dispose();
+  assert.equal(timers.size, 0);
+});
+
 test('client: 旧主进程 unknown action -> supported=false；旗标 petLibrary=false 零请求', async () => {
   const state = makeHarness({ handler: (req) => req.done({ ok: false, error: 'unknown action: ' + req.action }) });
   state.client.probe(false);

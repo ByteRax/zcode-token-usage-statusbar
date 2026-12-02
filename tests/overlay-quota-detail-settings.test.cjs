@@ -250,7 +250,7 @@ test('instance bridge object: identity gate, prefs fallback, request promise sem
 
 test('dialog class is registered in every whitelist, the no-drag rule and the hot-reload cleanup chain (U02/U08)', () => {
   /* v535：统计详情弹框根 .zu-ud-dlg 与 .zu-qd-dlg 同组登记（specs/usage-detail-center.md、ui-design-system.md §3），下列各列表同步
-   * v549：宠物库「添加宠物」弹窗根 .zu-pet-lib-dlg 同组登记（specs/pet-library.md），三处列表尾部同步 */
+   * v550：宠物库「添加宠物」弹窗根 .zu-pet-lib-dlg 同组登记（specs/pet-library.md），三处列表尾部同步 */
   assert.match(source, /\.zusage-panel,\.zu-more-panel,\.tip,\.zu-mp-ov,\.zu-compact-dlg,\.zu-rot-pk-dlg,\.zu-pico-ov,\.zu-qd-dlg,\.zu-ud-dlg\{-webkit-app-region:no-drag\}/);
   assert.match(source, /var OWN_LAYER_SEL = "\.zusage-panel,\.zu-mp-ov,\.zu-rot-pk-dlg,\.zu-compact-dlg,\.zu-pico-ov,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-pet-lib-dlg";/);
   assert.match(source, /inModal = !!\(t && t\.closest && t\.closest\("\.zu-rot-pk-dlg,\.zu-mp-ov,\.zu-compact-dlg,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-pet-lib-dlg"\)\)/);

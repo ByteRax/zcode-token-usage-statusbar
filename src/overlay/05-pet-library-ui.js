@@ -1,4 +1,4 @@
-/* src/overlay/05-pet-library-ui.js —— 像素伙伴「我的宠物」卡与「添加宠物」弹窗（宠物库 UI，v549）。
+/* src/overlay/05-pet-library-ui.js —— 像素伙伴「我的宠物」卡与「添加宠物」弹窗（宠物库 UI，v550）。
  * 归属 H（设置 UX / 文案 / 无障碍）。数据只来自 zuPetClient（05-pet-client.js，合同 §10.1）；
  * 缩略图经 zuPetCreateSpriteAdapter（05-pet-sprite.js）画 idle 首帧；破坏性确认走既有 zuConfirm。
  * 导出面：zuPetLibOpenModal / Close / SyncPanel / PanelClick / Boot + zuPetLibNotice（卡状态区，

@@ -653,15 +653,15 @@ test('九处登记点齐全：ZU_UI_ROOTS / 启动自清 / no-drag / tip 外点�
   const s08 = rd(path.join(SRC, '08-instance-bridge-and-subrate.js'));
   assert.ok(s08.includes('.zu-qd-dlg,.zu-ud-dlg,.zu-sub-pop'), '#4 tip 外点弹框豁免登记');
   const s09 = rd(path.join(SRC, '09-instance-settings-and-notes.js'));
-  assert.ok(s09.includes('.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg"))'), '#5 inModal 豁免登记（v549 起列表尾另有宠物库弹窗 .zu-pet-lib-dlg）');
+  assert.ok(s09.includes('.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg"))'), '#5 inModal 豁免登记（v550 起列表尾另有宠物库弹窗 .zu-pet-lib-dlg）');
   const s10 = rd(path.join(SRC, '10-instance-subpanel-and-composer.js'));
   assert.ok(s10.includes('.zu-qd-dlg,.zu-ud-dlg,.zusage-upd-note-tip'), '#6 isOwnOverlay 名单登记');
-  assert.ok(s10.includes('.zu-pico-ov,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg";'), '#7 OWN_LAYER_SEL 登记（v549 起列表尾另有宠物库弹窗）');
+  assert.ok(s10.includes('.zu-pico-ov,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg";'), '#7 OWN_LAYER_SEL 登记（v550 起列表尾另有宠物库弹窗）');
   const perf = rd(path.join(SRC, '05-perf-observe.js'));
   assert.ok(perf.includes('.zu-qd-dlg,.zu-ud-dlg,.zu-qd-entries'), '#8 性能观测自有 UI 归属登记');
   const spec = rd(path.join(ROOT, 'specs', 'ui-design-system.md'));
   assert.ok(spec.includes('统计详情弹框（`.zu-ud-dlg`'), '#9 §11 浮层表登记');
-  assert.ok(spec.includes('桌面浮层共 29 个'), '#9 §11 总数 27→28（本弹框），v549 宠物库弹窗后 29');
+  assert.ok(spec.includes('桌面浮层共 29 个'), '#9 §11 总数 27→28（本弹框），v550 宠物库弹窗后 29');
   const built = rd(path.join(ROOT, 'overlay.js'));
   assert.ok(built.includes('统计详情中心 · 弹框门面'), '构建产物含新分片头');
   assert.ok(built.includes('.zu-ud-dlg'), '构建产物含弹框根类');

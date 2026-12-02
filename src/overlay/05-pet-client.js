@@ -7,14 +7,14 @@
  * 收齐后重组为 Blob 并按 key:sha256 缓存（≤3 份 LRU）；有 WebCrypto 时复核 sha256，
  * 不符丢弃并回报 hash_mismatch。渲染端不解析命令、不生成 URL、不写 localStorage 第二真值。
  * 顶层零副作用（只有 var/function 声明与文档级单例赋值；推送挂载由 12 分片做）；
- * 探测 8s、动作 30s 超时兜底（resolve/install 由 progress 推送续命）；stale() 自卫；
+ * 动作 30s 超时兜底（resolve/install 由 progress 推送续命）；探测不带看门定时器（见 probe）；stale() 自卫；
  * 迟到回执、热重载旧代、dispose 后的一切回调一律丢弃。新定时器结算即清 + unref。
  * 订阅事件：fn({kind:"view"|"config"|"progress"|"ready", ...})。
  */
 var zuPetClient = (function () {
   var st = {
     supported: null,        // true/false/null（null=尚未探测成功或超时未定）
-    probed: false, probing: false,
+    probed: false, probing: false, probeAt: 0,
     packages: [],           // pkg 快照（合同 §5 形状，主进程权威）
     libRevision: 0, cfgRevision: 0, totalBytes: 0, libState: "ok",
     config: null,           // config 快照（合同 §5）
@@ -86,6 +86,22 @@ var zuPetClient = (function () {
     }
   }
 
+  /* 无看门请求：只给开机探测用。客户端是文档级单例，浮层实例的 __zusageDispose 不会清它的
+   * 定时器——开机探测若带 8s 看门，实例销毁后就留下 2 个定时器，违反「dispose 后零残留」的
+   * 生命周期契约（v550 实测 22 个生命周期用例转红）。代价是探测没有超时：主进程不回时
+   * 不下结论（supported 保持 null），被动探测每文档只发一次，由设置卡打开时的强制重探与
+   * 主进程推送兜底。 */
+  function requestNoWait(action, payload, done) {
+    try {
+      pluginRequest(action, payload, function (res) {
+        if (dead()) { st.probing = false; return; }
+        done(res || { ok: false, error: "bad-reply" });
+      });
+    } catch (e) {
+      done({ ok: false, error: "timeout" });
+    }
+  }
+
   /* 能力判定：ok=true → 支持；unknown action / unavailable → 不支持；其余（超时等）不
    * 下结论，保留 null 允许下次再探。 */
   function applySupport(res) {
@@ -145,15 +161,17 @@ var zuPetClient = (function () {
 
   /* 单飞探测：pet-lib-list + pet-config-get 并发；主进程旗标已明说没有 → 零请求直接降级。 */
   function probe(force) {
-    if (st.disposed || st.probing) return;
-    if (!force && (st.probed || st.supported !== null)) return;
+    if (st.disposed) return;
+    if (st.probing && nowMs() - st.probeAt < 8000) return;   // 单飞；只回了一路的探测 8s 后可再发
+    if (!force && (st.supported !== null || st.probed)) return;
     var ps = (typeof window !== "undefined" && window && window.__zusagePluginState) || null;
     if (!force && ps && ps.petLibrary === false) {
       st.supported = false; st.probed = true;
       if (!st.readyNotified) { st.readyNotified = true; notify("ready", {}); }
       return;
     }
-    st.probing = true;
+    st.probing = true; st.probeAt = nowMs();
+    st.probed = true;   // 发出即记：没有看门就没有「超时落定」这一刻，被动探测每文档只发一次
     var gotList = null, gotCfg = null;
     function finish() {
       st.probing = false;
@@ -168,13 +186,13 @@ var zuPetClient = (function () {
       }
       notify("view", { revision: st.libRevision });
     }
-    /* 两路探测各自有 8s 看门（超时必回调），两个都落定才判定，先到者不抢跑。 */
+    /* 两路探测都不带看门：两个都落定才判定，先到者不抢跑；旧代/dispose 后的回执直接丢。 */
     function settleOne() {
       if (gotList !== null && gotCfg !== null && !st.disposed && !stale()) finish();
-      else if (st.disposed) st.probing = false;
+      else if (st.disposed || stale()) st.probing = false;
     }
-    request("pet-lib-list", {}, function (res) { gotList = res || { ok: false, error: "bad-reply" }; settleOne(); }, 8000);
-    request("pet-config-get", {}, function (res) { gotCfg = res || { ok: false, error: "bad-reply" }; settleOne(); }, 8000);
+    requestNoWait("pet-lib-list", {}, function (res) { gotList = res || { ok: false, error: "bad-reply" }; settleOne(); });
+    requestNoWait("pet-config-get", {}, function (res) { gotCfg = res || { ok: false, error: "bad-reply" }; settleOne(); });
   }
 
   /* 动作回执共性：unknown action / unavailable 即降级；成功不增量改本地快照，

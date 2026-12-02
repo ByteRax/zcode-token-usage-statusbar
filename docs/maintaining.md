@@ -71,7 +71,7 @@ node --check overlay.js
 node --check inject-main.cjs
 ```
 
-不要通过直接删运行目录来更新文件；同步器用可信 hash 基线保护本地热修、协调并发更新。overlay、查询库与主进程插件模块（十个 .cjs 子模块：六个基础模块 + v356 起的 sysmon-client.cjs + mobile-relay.cjs + python-runtime.cjs + v549 起的 pet-library.cjs）可热更新（子模块经 loader 热换循环），`inject-main.cjs` 和 `app.asar` 内的持久中继钩子在完全重启后生效。中继钩子的写入与待替换流程见 [app.asar 安装规格](../specs/asar-install.md)。
+不要通过直接删运行目录来更新文件；同步器用可信 hash 基线保护本地热修、协调并发更新。overlay、查询库与主进程插件模块（十个 .cjs 子模块：六个基础模块 + v356 起的 sysmon-client.cjs + mobile-relay.cjs + python-runtime.cjs + v550 起的 pet-library.cjs）可热更新（子模块经 loader 热换循环），`inject-main.cjs` 和 `app.asar` 内的持久中继钩子在完全重启后生效。中继钩子的写入与待替换流程见 [app.asar 安装规格](../specs/asar-install.md)。
 
 ## 渲染端桥与客户端升级
 

@@ -1,4 +1,4 @@
-/* 宠物素材库主进程模块的测试加载助手（v549，specs/pet-library.md）。
+/* 宠物素材库主进程模块的测试加载助手（v550，specs/pet-library.md）。
  *
  * pet-library.cjs 由 scripts/build_pet.py 把 src/pet/[0-9][0-9]-*.cjs 按文件名序逐字节拼接而成，
  * 各分片共享同一作用域。并行开发期间根产物由主 Agent 统一构建，单个分片的测试不能依赖它——
