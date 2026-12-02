@@ -183,7 +183,12 @@ const PROGRESS_THROTTLE_MS = 250;
 const WIN_RENAME_DELAYS = [100, 200, 300, 500, 800];
 const VERSION_DIR_RE = /^versions\/[A-Za-z0-9._-]+$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
-const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
+const INSTALL_NAME_RE = /^[A-Za-z0-9._-]+$/;
+const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])(\.|$)/i;
+const WIN_ILLEGAL_CHARS_RE = /[<>"|?*]/;
+const WIN_SYSROOT_RE = /^[A-Za-z]:\\[^<>:"|?*]+$/;
+const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 // =============================================================================
 // 工具函数：CRC32（纯 JS，不依赖 zlib.crc32）、SHA256、随机 ID、重试
@@ -215,6 +220,9 @@ function crc32(buf) {
 function sha256Buffer(buf) {
   return crypto.createHash("sha256").update(buf).digest("hex");
 }
+
+const SENSOR_CONFIG_FULL_SHA256 = sha256Buffer(Buffer.from(SENSOR_CONFIG_FULL));
+const SENSOR_CONFIG_GPU_SHA256 = sha256Buffer(Buffer.from(SENSOR_CONFIG_GPU));
 
 async function sha256File(filePath, fsPromises = fsp) {
   const hash = crypto.createHash("sha256");
@@ -280,6 +288,9 @@ function validateManifest(manifest = MANIFEST) {
   if (typeof manifest.version !== "string" || !manifest.version || typeof manifest.tag !== "string" || !manifest.tag) {
     return { ok: false, errorCode: ERROR_CODES.MANIFEST_UNAPPROVED, detail: "missing version/tag" };
   }
+  if (typeof manifest.commit !== "string" || !COMMIT_SHA_RE.test(manifest.commit)) {
+    return { ok: false, errorCode: ERROR_CODES.MANIFEST_UNAPPROVED, detail: "invalid commit" };
+  }
   if (typeof manifest.downloadBaseUrl !== "string" || !manifest.downloadBaseUrl.startsWith("https://github.com/fastfetch-cli/fastfetch/releases/download/")) {
     return { ok: false, errorCode: ERROR_CODES.MANIFEST_UNAPPROVED, detail: "invalid base url" };
   }
@@ -303,6 +314,7 @@ function validateManifest(manifest = MANIFEST) {
       if (
         !rf || typeof rf.archivePath !== "string" || !rf.archivePath ||
         typeof rf.installName !== "string" || !rf.installName ||
+        !INSTALL_NAME_RE.test(rf.installName) || rf.installName === "." || rf.installName === ".." ||
         !Number.isInteger(rf.size) || rf.size <= 0 ||
         typeof rf.sha256 !== "string" || !SHA256_RE.test(rf.sha256)
       ) {
@@ -372,10 +384,10 @@ function validateEntryName(rawName) {
   if (typeof rawName !== "string" || rawName.length === 0) {
     return { ok: false, reason: "empty name" };
   }
-  // 拒绝 NUL 与控制字符
+  // 拒绝 NUL、C0/DEL 与 C1 控制字符
   for (let i = 0; i < rawName.length; i++) {
     const code = rawName.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
+    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
       return { ok: false, reason: "control char" };
     }
   }
@@ -387,6 +399,9 @@ function validateEntryName(rawName) {
   }
   if (rawName.includes(":")) {
     return { ok: false, reason: "colon (drive or ADS)" };
+  }
+  if (WIN_ILLEGAL_CHARS_RE.test(rawName)) {
+    return { ok: false, reason: "windows illegal char" };
   }
 
   const isDir = rawName.endsWith("/");
@@ -454,8 +469,8 @@ function parseCentralDirectory(buf) {
   if (totalEntries > MAX_ARCHIVE_ENTRIES) {
     return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "too many entries" };
   }
-  if (cdOffset + cdSize > eocdOffset) {
-    return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "central directory out of bounds" };
+  if (cdOffset + cdSize !== eocdOffset) {
+    return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "central directory out of bounds or gap before eocd" };
   }
 
   const entries = [];
@@ -489,8 +504,8 @@ function parseCentralDirectory(buf) {
       return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "entry overflows central directory" };
     }
 
-    if ((flags & 0x0001) !== 0 || (flags & 0x0040) !== 0) {
-      return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "encrypted entry forbidden" };
+    if ((flags & ~(0x0008 | 0x0800)) !== 0) {
+      return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "unsupported or encrypted flags forbidden" };
     }
     if (method !== 0 && method !== 8) {
       return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: `unsupported method ${method}` };
@@ -512,24 +527,32 @@ function parseCentralDirectory(buf) {
       ex += 4 + dataSize;
     }
 
-    const rawName = buf.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
+    let rawName;
+    try {
+      rawName = UTF8_FATAL_DECODER.decode(buf.subarray(pos + 46, pos + 46 + nameLen));
+    } catch {
+      return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "invalid utf-8 entry name" };
+    }
     const nameCheck = validateEntryName(rawName);
     if (!nameCheck.ok) {
       return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: `invalid name: ${nameCheck.reason}` };
     }
 
-    // 跨 create_system 判定文件类型：拒绝 symlink/特殊文件/SUID/SGID/reparse/DOS 目录位伪装
+    // 跨 create_system 判定文件类型：拒绝 symlink/特殊文件/SUID/SGID/Sticky/reparse/DOS 卷标与目录位伪装
     const unixMode = (extAttr >>> 16) & 0xffff;
     const dosAttr = extAttr & 0xffff;
     if ((dosAttr & 0x0400) !== 0) {
       return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "reparse point forbidden" };
     }
+    if ((dosAttr & 0x0008) !== 0) {
+      return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "dos volume label forbidden" };
+    }
     if (!nameCheck.isDir && (dosAttr & 0x0010) !== 0) {
       return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "dos directory attribute on file" };
     }
     if (unixMode !== 0) {
-      if ((unixMode & 0o6000) !== 0) {
-        return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "suid/sgid forbidden" };
+      if ((unixMode & 0o7000) !== 0) {
+        return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "suid/sgid/sticky forbidden" };
       }
       const ftype = unixMode & 0o170000;
       if (ftype !== 0) {
@@ -606,7 +629,12 @@ function parseCentralDirectory(buf) {
     if (dataStart + compSize > cdOffset) {
       return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "entry data out of bounds" };
     }
-    const lhName = buf.subarray(localHeaderOffset + 30, localHeaderOffset + 30 + lhNameLen).toString("utf8");
+    let lhName;
+    try {
+      lhName = UTF8_FATAL_DECODER.decode(buf.subarray(localHeaderOffset + 30, localHeaderOffset + 30 + lhNameLen));
+    } catch {
+      return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "invalid utf-8 local header name" };
+    }
     if (lhName !== rawName) {
       return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "local header name mismatch" };
     }
@@ -618,6 +646,9 @@ function parseCentralDirectory(buf) {
         return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "local header size/crc mismatch" };
       }
     } else {
+      if (lhCrc !== 0 || lhCompSize !== 0 || lhUncompSize !== 0) {
+        return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "non-zero local header fields with data descriptor" };
+      }
       // Data Descriptor (flags & 0x08)：支持 16 字节（带签名 0x08074b50）或 12 字节无签名，三方交叉校验
       let ddCrc, ddComp, ddUncomp, ddLen;
       if (dataEnd + 16 <= cdOffset && buf.readUInt32LE(dataEnd) === 0x08074b50) {
@@ -654,8 +685,15 @@ function parseCentralDirectory(buf) {
     pos = nextPos;
   }
 
-  // 检查所有条目物理区间不得重叠
+  if (pos !== cdOffset + cdSize) {
+    return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "central directory trailing bytes" };
+  }
+
+  // 检查所有条目物理区间不得重叠，且禁止前置 SFX/polyglot 字节
   const sorted = entries.slice().sort((a, b) => a.localHeaderOffset - b.localHeaderOffset);
+  if (sorted.length > 0 && sorted[0].localHeaderOffset !== 0) {
+    return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "leading prefix before first entry forbidden" };
+  }
   for (let i = 1; i < sorted.length; i++) {
     if (sorted[i].localHeaderOffset < sorted[i - 1].dataEnd) {
       return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "overlapping archive entries" };
@@ -1022,6 +1060,10 @@ function downloadPinned(opts) {
 
         res.on("end", () => {
           if (settled) return;
+          if (res.complete === false) {
+            fail(ERROR_CODES.NETWORK_FAILED);
+            return;
+          }
           ws.end(() => {
             if (settled) return;
             cleanup();
@@ -1071,15 +1113,23 @@ async function acquireInstallLock(opts) {
   }
 
   const helperPath = path.join(runtimeDir, "runtime_lock.py");
+  const pre = Array.isArray(pySpec.pre) && pySpec.pre.length
+    ? pySpec.pre
+    : (Array.isArray(pySpec.args) ? pySpec.args : []);
   const args = [
-    ...(Array.isArray(pySpec.pre) ? pySpec.pre : []),
-    ...(Array.isArray(pySpec.args) ? pySpec.args : []),
+    ...pre,
     helperPath,
     "--hold",
     lockPath,
   ];
 
-  await fsp.mkdir(path.dirname(lockPath), { recursive: true });
+  const lockDir = path.dirname(lockPath);
+  const relLockDir = path.relative(path.resolve(runtimeDir), path.resolve(lockDir));
+  if (relLockDir && !relLockDir.startsWith("..") && !path.isAbsolute(relLockDir)) {
+    await ensureManagedDirChain(runtimeDir, relLockDir.split(path.sep).filter(Boolean));
+  } else {
+    await fsp.mkdir(lockDir, { recursive: true });
+  }
 
   return new Promise((resolve) => {
     let child;
@@ -1116,6 +1166,11 @@ async function acquireInstallLock(opts) {
     };
 
     if (child.stdin) child.stdin.on("error", () => {});
+    if (child.stdout) child.stdout.on("error", () => {});
+    if (child.stderr) {
+      child.stderr.on("error", () => {});
+      child.stderr.resume();
+    }
     child.once("error", failDep);
     child.once("close", () => {
       if (!settled) failDep();
@@ -1272,6 +1327,8 @@ function runFastfetch(opts) {
     timeoutTimer = setTimeout(() => terminate("timeout"), timeoutMs);
     if (typeof timeoutTimer.unref === "function") timeoutTimer.unref();
 
+    if (child.stdin) child.stdin.on("error", () => {});
+    if (child.stdout) child.stdout.on("error", () => {});
     child.stdout.on("data", (chunk) => {
       if (killReason) return;
       totalBytes += chunk.length;
@@ -1282,7 +1339,10 @@ function runFastfetch(opts) {
       chunks.push(chunk);
     });
     // stderr 丢弃不外泄
-    if (child.stderr) child.stderr.resume();
+    if (child.stderr) {
+      child.stderr.on("error", () => {});
+      child.stderr.resume();
+    }
 
     child.once("error", () => {
       if (settled) return;
@@ -1324,17 +1384,27 @@ function runFastfetch(opts) {
 function isElevated(opts = {}) {
   const platform = opts.platform || process.platform;
   const execFileImpl = opts.execFileImpl || execFile;
+  const baseEnv = opts.env || process.env;
   if (platform !== "win32") return Promise.resolve(false);
+  const rawSysRoot = baseEnv.SystemRoot || baseEnv.WINDIR || "";
+  const sysRoot = WIN_SYSROOT_RE.test(rawSysRoot) ? rawSysRoot : "C:\\Windows";
+  const sys32 = path.win32.join(sysRoot, "System32");
+  const whoami = path.win32.join(sys32, "whoami.exe");
   return new Promise((resolve) => {
     try {
-      execFileImpl("whoami.exe", ["/groups"], { windowsHide: true, timeout: 3000 }, (err, stdout) => {
-        if (err) {
-          resolve(true); // fail-closed
-          return;
+      execFileImpl(
+        whoami,
+        ["/groups"],
+        { windowsHide: true, timeout: 3000, cwd: sys32, env: safeEnv("win32", sys32, baseEnv) },
+        (err, stdout) => {
+          if (err) {
+            resolve(true); // fail-closed
+            return;
+          }
+          const out = String(stdout || "");
+          resolve(out.includes("S-1-16-12288") || out.includes("S-1-16-16384"));
         }
-        const out = String(stdout || "");
-        resolve(out.includes("S-1-16-12288") || out.includes("S-1-16-16384"));
-      });
+      );
     } catch {
       resolve(true);
     }
@@ -1356,6 +1426,27 @@ function isRosettaTranslated(opts = {}) {
       resolve(false);
     }
   });
+}
+
+async function isSafeExternalTarget(realPath, platform = process.platform, fsPromises = fsp) {
+  if (platform === "win32") return true;
+  if (
+    realPath === "/tmp" || realPath.startsWith("/tmp/") ||
+    realPath === "/var/tmp" || realPath.startsWith("/var/tmp/") ||
+    realPath === "/private/tmp" || realPath.startsWith("/private/tmp/") ||
+    realPath === "/private/var/tmp" || realPath.startsWith("/private/var/tmp/")
+  ) {
+    return false;
+  }
+  const st = await fsPromises.lstat(realPath);
+  if (!st.isFile() || st.isSymbolicLink()) return false;
+  if ((st.mode & 0o002) !== 0) return false;
+  const myUid = typeof process.getuid === "function" ? process.getuid() : null;
+  if (myUid !== null && st.uid !== myUid && st.uid !== 0) return false;
+  const dirSt = await fsPromises.lstat(path.dirname(realPath));
+  if (!dirSt.isDirectory() || (dirSt.mode & 0o002) !== 0) return false;
+  if (myUid !== null && dirSt.uid !== myUid && dirSt.uid !== 0) return false;
+  return true;
 }
 
 async function detectExternal(opts = {}) {
@@ -1392,6 +1483,7 @@ async function detectExternal(opts = {}) {
       const st = await fsPromises.stat(item.path);
       if (!st.isFile()) continue;
       const real = await fsPromises.realpath(item.path);
+      if (!(await isSafeExternalTarget(real, platform, fsPromises))) continue;
       if (seenReal.has(real)) continue;
       seenReal.add(real);
       found.push({
@@ -1410,6 +1502,45 @@ async function detectExternal(opts = {}) {
 // =============================================================================
 // 路径安全：逐级 lstat 防符号链接、安全删除托管目录、原子写 JSON
 // =============================================================================
+function isRealPathInside(targetReal, baseReal, platform = process.platform) {
+  const normBase = platform === "win32" ? baseReal.toLowerCase() : baseReal;
+  const normTarget = platform === "win32" ? targetReal.toLowerCase() : targetReal;
+  const prefix = normBase.endsWith(path.sep) ? normBase : normBase + path.sep;
+  return normTarget.startsWith(prefix);
+}
+
+async function ensureManagedDirChain(baseDir, segments, platform = process.platform, fsPromises = fsp) {
+  const baseSt = await fsPromises.lstat(baseDir);
+  if (baseSt.isSymbolicLink() || !baseSt.isDirectory()) {
+    const err = new Error("managed baseDir is not a real directory");
+    err.errorCode = ERROR_CODES.INTEGRITY_FAILED;
+    throw err;
+  }
+  const baseReal = fs.realpathSync.native(baseDir);
+  let cur = baseDir;
+  for (const seg of segments) {
+    cur = path.join(cur, seg);
+    try {
+      await fsPromises.mkdir(cur, { recursive: false, mode: 0o700 });
+    } catch (err) {
+      if (!err || err.code !== "EEXIST") throw err;
+    }
+    const st = await fsPromises.lstat(cur);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      const err = new Error("managed directory segment is symlink or non-directory");
+      err.errorCode = ERROR_CODES.INTEGRITY_FAILED;
+      throw err;
+    }
+    const curReal = fs.realpathSync.native(cur);
+    if (!isRealPathInside(curReal, baseReal, platform)) {
+      const err = new Error("managed directory escaped baseDir");
+      err.errorCode = ERROR_CODES.INTEGRITY_FAILED;
+      throw err;
+    }
+  }
+  return cur;
+}
+
 async function assertNoSymlinkChain(baseDir, relParts, fsPromises = fsp) {
   let cur = baseDir;
   const baseStat = await fsPromises.lstat(cur);
@@ -1423,11 +1554,33 @@ async function assertNoSymlinkChain(baseDir, relParts, fsPromises = fsp) {
   return true;
 }
 
-async function safeRemoveManagedTree(targetPath, allowedParentDir, fsPromises = fsp) {
+async function safeRemoveManagedTree(targetPath, allowedParentDir, fsPromises = fsp, opts = {}) {
+  const platform = opts.platform || process.platform;
   const resolvedParent = path.resolve(allowedParentDir);
   const resolvedTarget = path.resolve(targetPath);
   if (!resolvedTarget.startsWith(resolvedParent + path.sep)) {
     throw new Error("refuse to remove outside managed parent");
+  }
+  if (opts.runtimeDir) {
+    const resolvedBase = path.resolve(opts.runtimeDir);
+    const relParent = path.relative(resolvedBase, resolvedParent);
+    if (!relParent || relParent.startsWith("..") || path.isAbsolute(relParent)) {
+      throw new Error("allowedParentDir outside runtimeDir");
+    }
+    const chainOk = await assertNoSymlinkChain(resolvedBase, relParent.split(path.sep).filter(Boolean), fsPromises).catch(() => false);
+    if (!chainOk) {
+      throw new Error("symlink detected in managed parent chain");
+    }
+    const baseReal = fs.realpathSync.native(resolvedBase);
+    const parentReal = fs.realpathSync.native(resolvedParent);
+    if (!isRealPathInside(parentReal, baseReal, platform)) {
+      throw new Error("allowedParentDir realpath escaped runtimeDir");
+    }
+  } else {
+    const parentSt = await fsPromises.lstat(resolvedParent);
+    if (parentSt.isSymbolicLink() || !parentSt.isDirectory()) {
+      throw new Error("allowedParentDir is symlink or non-directory");
+    }
   }
   let st;
   try {
@@ -1443,7 +1596,7 @@ async function safeRemoveManagedTree(targetPath, allowedParentDir, fsPromises = 
   if (st.isDirectory()) {
     const entries = await fsPromises.readdir(resolvedTarget);
     for (const name of entries) {
-      await safeRemoveManagedTree(path.join(resolvedTarget, name), resolvedTarget, fsPromises);
+      await safeRemoveManagedTree(path.join(resolvedTarget, name), resolvedTarget, fsPromises, { platform });
     }
     await retryWinBusy(() => fsPromises.rmdir(resolvedTarget));
   } else {
@@ -1465,62 +1618,105 @@ async function writeExclusiveFile(filePath, data, mode = 0o644, platform = proce
   }
 }
 
-async function copyRegularFileExclusive(srcPath, dstPath, maxBytes, platform = process.platform, fsPromises = fsp) {
-  const st = await fsPromises.lstat(srcPath);
-  if (!st.isFile() || st.isSymbolicLink()) {
-    const err = new Error("import source is not a regular file");
+async function copyRegularFileExclusive(srcPath, dstPath, expectedSize, platform = process.platform, fsPromises = fsp) {
+  if (
+    typeof srcPath !== "string" || !srcPath ||
+    srcPath.startsWith("\\\\") || srcPath.startsWith("//") ||
+    /^\\\\\?\\UNC\\/i.test(srcPath) || /^\\\\\.\\/.test(srcPath)
+  ) {
+    const err = new Error("import source UNC or device path forbidden");
     err.errorCode = ERROR_CODES.ARCHIVE_INVALID;
     throw err;
   }
-  if (st.size > maxBytes) {
-    const err = new Error("import source exceeds size limit");
-    err.errorCode = ERROR_CODES.CHECKSUM_MISMATCH;
+  let srcFlags = fs.constants.O_RDONLY;
+  if (platform !== "win32" && typeof fs.constants.O_NOFOLLOW === "number") {
+    srcFlags |= fs.constants.O_NOFOLLOW;
+  }
+  let dstFlags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
+  if (platform !== "win32" && typeof fs.constants.O_NOFOLLOW === "number") {
+    dstFlags |= fs.constants.O_NOFOLLOW;
+  }
+  let srcFh;
+  try {
+    srcFh = await fsPromises.open(srcPath, srcFlags);
+  } catch (err) {
+    if (err && (err.code === "ELOOP" || err.code === "EISDIR")) {
+      const e = new Error("import source is symlink or directory");
+      e.errorCode = ERROR_CODES.ARCHIVE_INVALID;
+      throw e;
+    }
     throw err;
   }
-  let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
-  if (platform !== "win32" && typeof fs.constants.O_NOFOLLOW === "number") {
-    flags |= fs.constants.O_NOFOLLOW;
-  }
-  const srcFh = await fsPromises.open(srcPath, "r");
   let dstFh = null;
   try {
-    dstFh = await fsPromises.open(dstPath, flags, 0o600);
+    const st = await srcFh.stat();
+    if (!st.isFile()) {
+      const err = new Error("import source is not a regular file");
+      err.errorCode = ERROR_CODES.ARCHIVE_INVALID;
+      throw err;
+    }
+    if (st.size !== expectedSize) {
+      const err = new Error("import source size mismatch");
+      err.errorCode = ERROR_CODES.CHECKSUM_MISMATCH;
+      throw err;
+    }
+    dstFh = await fsPromises.open(dstPath, dstFlags, 0o600);
+    const hash = crypto.createHash("sha256");
     const buf = Buffer.allocUnsafe(65536);
     let total = 0;
     while (true) {
       const { bytesRead } = await srcFh.read(buf, 0, buf.length, null);
       if (bytesRead === 0) break;
       total += bytesRead;
-      if (total > maxBytes) {
-        const err = new Error("import stream exceeds size limit");
+      if (total > expectedSize) {
+        const err = new Error("import stream exceeds expected size");
         err.errorCode = ERROR_CODES.CHECKSUM_MISMATCH;
         throw err;
       }
+      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
       await dstFh.write(buf, 0, bytesRead);
     }
+    if (total !== expectedSize) {
+      const err = new Error("import stream shorter than expected size");
+      err.errorCode = ERROR_CODES.CHECKSUM_MISMATCH;
+      throw err;
+    }
     await dstFh.sync();
+    return { bytes: total, sha256: hash.digest("hex") };
   } finally {
     if (dstFh) await dstFh.close();
     await srcFh.close();
   }
 }
 
-async function atomicWriteJson(filePath, data, fsPromises = fsp) {
+async function atomicWriteText(filePath, payload, mode = 0o600, platform = process.platform, fsPromises = fsp) {
   const tmpPath = `${filePath}.${process.pid}.${randomId().slice(0, 8)}.tmp`;
+  await writeExclusiveFile(tmpPath, payload, mode, platform, fsPromises);
+  try {
+    await retryWinBusy(() => fsPromises.rename(tmpPath, filePath));
+  } catch (err) {
+    await fsPromises.unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+}
+
+async function atomicWriteJson(filePath, data, fsPromises = fsp, platform = process.platform) {
   const payload = JSON.stringify(data, null, 2) + "\n";
-  await fsPromises.writeFile(tmpPath, payload, { mode: 0o600 });
-  await retryWinBusy(() => fsPromises.rename(tmpPath, filePath));
+  await atomicWriteText(filePath, payload, 0o600, platform, fsPromises);
 }
 
 // =============================================================================
 // 工厂：createFastfetchManager
 // =============================================================================
 function getSharedSlot(isolated) {
-  if (isolated) return { generation: 1 };
+  if (isolated) return { generation: 1, seq: 0 };
   if (!globalThis.__zusageFastfetchManagerSlot) {
-    globalThis.__zusageFastfetchManagerSlot = { generation: 0 };
+    globalThis.__zusageFastfetchManagerSlot = { generation: 0, seq: 0 };
   }
   globalThis.__zusageFastfetchManagerSlot.generation += 1;
+  if (typeof globalThis.__zusageFastfetchManagerSlot.seq !== "number") {
+    globalThis.__zusageFastfetchManagerSlot.seq = 0;
+  }
   return globalThis.__zusageFastfetchManagerSlot;
 }
 
@@ -1564,7 +1760,7 @@ function createFastfetchManager(options) {
 
   const targetInfo = resolveTarget({ platform, arch, osRelease, manifest, allowUnverifiedTargets });
 
-  let seq = 0;
+  let seq = slot.seq || 0;
   let component = targetInfo.supported ? "absent" : "unsupported";
   let sensor = "unknown";
   let source = null;
@@ -1611,7 +1807,7 @@ function createFastfetchManager(options) {
   }
 
   function buildSnapshot() {
-    seq += 1;
+    seq = (slot.seq = (slot.seq || 0) + 1);
     const pinnedVersion = manifest.version || null;
     return {
       apiVersion: API_VERSION,
@@ -1684,28 +1880,45 @@ function createFastfetchManager(options) {
     });
   }
 
+  function runExclusiveFastfetch(opts) {
+    activeProbeIdentity = "__op__";
+    const p = runFastfetch(opts).finally(() => {
+      if (activeProbePromise === p) {
+        activeProbePromise = null;
+        activeProbeIdentity = null;
+      }
+    });
+    activeProbePromise = p;
+    return p;
+  }
+
   async function cleanupOrphansUnderLock(keepDirName) {
     // 仅在持锁且无活跃事务时清理 staging/*, trash/* 与无指针引用的 versions/*
-    for (const dir of [stagingDir, trashDir]) {
+    for (const seg of ["staging", "trash"]) {
+      const dir = path.join(rootDir, seg);
       try {
+        const chainOk = await assertNoSymlinkChain(runtimeDir, ["tools", "fastfetch", seg]).catch(() => false);
+        if (!chainOk) continue;
         const items = await fsp.readdir(dir);
         for (const name of items) {
-          await safeRemoveManagedTree(path.join(dir, name), dir).catch(() => {});
+          await safeRemoveManagedTree(path.join(dir, name), dir, fsp, { runtimeDir, platform }).catch(() => {});
         }
       } catch {
         // ignore
       }
     }
     try {
+      const verChainOk = await assertNoSymlinkChain(runtimeDir, ["tools", "fastfetch", "versions"]).catch(() => false);
+      if (!verChainOk) return;
       const vers = await fsp.readdir(versionsDir);
       for (const name of vers) {
         if (keepDirName && name === keepDirName) continue;
         const srcPath = path.join(versionsDir, name);
         const dstPath = path.join(trashDir, `${Date.now()}-${randomId().slice(0, 6)}`);
         try {
-          await fsp.mkdir(trashDir, { recursive: true });
+          await ensureManagedDirChain(runtimeDir, ["tools", "fastfetch", "trash"], platform);
           await retryWinBusy(() => fsp.rename(srcPath, dstPath));
-          await safeRemoveManagedTree(dstPath, trashDir).catch(() => {});
+          await safeRemoveManagedTree(dstPath, trashDir, fsp, { runtimeDir, platform }).catch(() => {});
         } catch {
           // 留待下次持锁清理
         }
@@ -1810,7 +2023,13 @@ function createFastfetchManager(options) {
         component = "failed";
         error = errCode;
       }
+      samplingPaused = false;
       emit(true);
+      if (finalPhase === "failed") {
+        onRuntimeChanged("op-failed");
+      } else if (finalPhase === "cancelled") {
+        onRuntimeChanged("op-cancelled");
+      }
     };
 
     try {
@@ -1825,8 +2044,8 @@ function createFastfetchManager(options) {
         return;
       }
 
-      // 2. 创建私有 staging/<opId> 与 payload（叶子目录非 recursive 并 lstat 确认非符号链接）
-      await fsp.mkdir(stagingDir, { recursive: true, mode: 0o700 });
+      // 2. 创建私有 staging/<opId> 与 payload（自 runtimeDir 起逐级校验非符号链接与 realpath 归属）
+      await ensureManagedDirChain(runtimeDir, ["tools", "fastfetch", "staging"], platform);
       opStagingDir = path.join(stagingDir, opId);
       const payloadDir = path.join(opStagingDir, "payload");
       await fsp.mkdir(opStagingDir, { mode: 0o700 });
@@ -1845,15 +2064,16 @@ function createFastfetchManager(options) {
       const archivePath = path.join(opStagingDir, "archive.zip");
       const asset = targetInfo.asset;
 
-      // 3. 下载或导入（导入先复制到 staging 独占副本，再对 staging 副本做大小与 SHA256 复核，消除 TOCTOU）
+      // 3. 下载或导入（导入先复制到 staging 独占副本，单句柄校验大小并边拷边算 SHA256，消除 TOCTOU）
       if (importZipPath) {
         operation.phase = "verifying";
         emit(true);
+        let copyRes = null;
         try {
           if (typeof deps.copyImportImpl === "function") {
             await deps.copyImportImpl(importZipPath, archivePath, asset.size);
           } else {
-            await copyRegularFileExclusive(importZipPath, archivePath, Math.max(asset.size, MAX_SINGLE_FILE_BYTES), platform);
+            copyRes = await copyRegularFileExclusive(importZipPath, archivePath, asset.size, platform);
           }
         } catch (err) {
           finishOp("failed", err && err.errorCode ? err.errorCode : mapFsError(err));
@@ -1864,7 +2084,7 @@ function createFastfetchManager(options) {
           finishOp("failed", ERROR_CODES.CHECKSUM_MISMATCH);
           return;
         }
-        const stagedSha = await sha256File(archivePath);
+        const stagedSha = (copyRes && copyRes.sha256) ? copyRes.sha256 : await sha256File(archivePath);
         if (stagedSha !== asset.sha256) {
           finishOp("failed", ERROR_CODES.CHECKSUM_MISMATCH);
           return;
@@ -1923,15 +2143,20 @@ function createFastfetchManager(options) {
         "sensor-config-gpu.json": { size: Buffer.byteLength(SENSOR_CONFIG_GPU), sha256: sha256Buffer(Buffer.from(SENSOR_CONFIG_GPU)) },
       };
 
-      // 5. testing：--version-raw 与最小采样
+      // 5. testing：--version-raw 与最小采样（先过探测栅栏并纳入单飞，保证同一时刻最多一个 Fastfetch 进程）
       operation.phase = "testing";
       emit(true);
+      await waitForProbeBarrier();
+      if (ac.signal.aborted) {
+        finishOp("cancelled", ERROR_CODES.CANCELLED);
+        return;
+      }
       const binPath = path.join(payloadDir, asset.binaryName);
       const prefix = await ensurePrefixChecked();
       const elev = await ensureElevatedChecked();
       const envObj = safeEnv(platform, payloadDir, env);
 
-      const verRes = await runFastfetch({
+      const verRes = await runExclusiveFastfetch({
         binary: binPath,
         args: ["--version-raw"],
         cwd: payloadDir,
@@ -1954,7 +2179,7 @@ function createFastfetchManager(options) {
       }
 
       const testCfg = (platform === "win32" && arch === "x64" && elev) ? cfgGpuPath : cfgFullPath;
-      const sampleRes = await runFastfetch({
+      const sampleRes = await runExclusiveFastfetch({
         binary: binPath,
         args: ["--config", testCfg, "--format", "json", "--pipe", "true"],
         cwd: payloadDir,
@@ -2003,7 +2228,7 @@ function createFastfetchManager(options) {
       // 暂停采样并等在途探测退出
       await waitForProbeBarrier();
 
-      await fsp.mkdir(versionsDir, { recursive: true });
+      await ensureManagedDirChain(runtimeDir, ["tools", "fastfetch", "versions"], platform);
       const verDirName = `${manifest.version}-${asset.id}-${opId.slice(0, 8)}`;
       const finalVerDir = path.join(versionsDir, verDirName);
       await retryWinBusy(() => fsp.rename(payloadDir, finalVerDir));
@@ -2016,7 +2241,7 @@ function createFastfetchManager(options) {
         dir: `versions/${verDirName}`,
         installedAt,
       };
-      await atomicWriteJson(currentJsonPath, pointer);
+      await atomicWriteJson(currentJsonPath, pointer, fsp, platform);
 
       cachedPointer = pointer;
       cachedIdentityMeta = null;
@@ -2030,11 +2255,11 @@ function createFastfetchManager(options) {
       finishOp("done", null);
     } catch (err) {
       samplingPaused = false;
-      finishOp("failed", mapFsError(err));
+      finishOp("failed", err && err.errorCode ? err.errorCode : mapFsError(err));
     } finally {
       samplingPaused = false;
       if (opStagingDir) {
-        await safeRemoveManagedTree(opStagingDir, stagingDir).catch(() => {});
+        await safeRemoveManagedTree(opStagingDir, stagingDir, fsp, { runtimeDir, platform }).catch(() => {});
       }
       if (lock && lock.ok) {
         await lock.release().catch(() => {});
@@ -2052,6 +2277,9 @@ function createFastfetchManager(options) {
     if (kind !== "install" && kind !== "update" && kind !== "reinstall") {
       return { ok: false, errorCode: ERROR_CODES.EXECUTION_FAILED };
     }
+    if ((kind === "update" || kind === "reinstall") && (source !== "managed" || component !== "ready")) {
+      return { ok: false, errorCode: ERROR_CODES.NOT_INSTALLED };
+    }
     // 同步闸门：任何 await 之前置忙
     if (opGuardBusy || operation) {
       return { ok: false, errorCode: ERROR_CODES.BUSY };
@@ -2059,16 +2287,14 @@ function createFastfetchManager(options) {
     opGuardBusy = true;
 
     try {
-      if (kind === "install") {
-        const ok = await confirm("install", {
-          version: manifest.version,
-          assetName: targetInfo.asset.name,
-          bytes: targetInfo.asset.size,
-        });
-        if (!ok) {
-          opGuardBusy = false;
-          return { ok: false, errorCode: ERROR_CODES.USER_DECLINED };
-        }
+      const ok = await confirm(kind, {
+        version: manifest.version,
+        assetName: targetInfo.asset.name,
+        bytes: targetInfo.asset.size,
+      });
+      if (!ok) {
+        opGuardBusy = false;
+        return { ok: false, errorCode: ERROR_CODES.USER_DECLINED };
       }
       const p = runInstallTransaction({ kind, importZipPath: null });
       activeOpPromise = p;
@@ -2132,8 +2358,14 @@ function createFastfetchManager(options) {
     opGuardBusy = true;
 
     let lock = null;
+    const prevComponent = component;
+    let enteredAuthorizing = false;
+    let pausedSampling = false;
+    let notifiedRuntimeChange = false;
+    let succeeded = false;
     try {
-      const ok = await confirm("use-external", { label: cand.label });
+      const confirmRealpath = cand._realpath || await fsp.realpath(cand._absPath).catch(() => "");
+      const ok = await confirm("use-external", { label: cand.label, realpath: confirmRealpath });
       if (!ok) {
         return { ok: false, errorCode: ERROR_CODES.USER_DECLINED };
       }
@@ -2142,9 +2374,16 @@ function createFastfetchManager(options) {
         return { ok: false, errorCode: lock.errorCode };
       }
 
+      component = "authorizing";
+      enteredAuthorizing = true;
+      emit(true);
+
+      pausedSampling = true;
+      await waitForProbeBarrier();
+
       const real = await fsp.realpath(cand._absPath);
       const st = await fsp.stat(real);
-      if (!st.isFile()) {
+      if (!st.isFile() || !(await isSafeExternalTarget(real, platform, fsp))) {
         return { ok: false, errorCode: ERROR_CODES.INTEGRITY_FAILED };
       }
       const sha = await sha256File(real);
@@ -2152,7 +2391,7 @@ function createFastfetchManager(options) {
       const prefix = await ensurePrefixChecked();
       const envObj = safeEnv(platform, cwd, env);
 
-      const verRes = await runFastfetch({
+      const verRes = await runExclusiveFastfetch({
         binary: real,
         args: ["--version-raw"],
         cwd,
@@ -2170,16 +2409,16 @@ function createFastfetchManager(options) {
         return { ok: false, errorCode: ERROR_CODES.VERSION_MISMATCH };
       }
 
-      // 在受控目录写外部配置
-      await fsp.mkdir(rootDir, { recursive: true });
+      // 在受控目录原子写入外部配置（逐级防符号链接 + O_EXCL|O_NOFOLLOW）
+      await ensureManagedDirChain(runtimeDir, ["tools", "fastfetch"], platform);
       const extCfgFull = path.join(rootDir, "external-sensor-config.json");
       const extCfgGpu = path.join(rootDir, "external-sensor-config-gpu.json");
-      await fsp.writeFile(extCfgFull, SENSOR_CONFIG_FULL, { mode: 0o644 });
-      await fsp.writeFile(extCfgGpu, SENSOR_CONFIG_GPU, { mode: 0o644 });
+      await atomicWriteText(extCfgFull, SENSOR_CONFIG_FULL, 0o644, platform, fsp);
+      await atomicWriteText(extCfgGpu, SENSOR_CONFIG_GPU, 0o644, platform, fsp);
 
       const elev = await ensureElevatedChecked();
       const testCfg = (platform === "win32" && arch === "x64" && elev) ? extCfgGpu : extCfgFull;
-      const sampleRes = await runFastfetch({
+      const sampleRes = await runExclusiveFastfetch({
         binary: real,
         args: ["--config", testCfg, "--format", "json", "--pipe", "true"],
         cwd,
@@ -2219,13 +2458,24 @@ function createFastfetchManager(options) {
       component = "ready";
       sensor = parsed.sensorState || "unknown";
       error = null;
+      succeeded = true;
+      samplingPaused = false;
       onRuntimeChanged("external");
+      notifiedRuntimeChange = true;
       const snap = buildSnapshot();
       emit(true);
       return { ok: true, status: snap };
     } catch (err) {
       return { ok: false, errorCode: mapFsError(err) };
     } finally {
+      samplingPaused = false;
+      if (enteredAuthorizing && !succeeded) {
+        component = prevComponent;
+        emit(true);
+      }
+      if (pausedSampling && !notifiedRuntimeChange) {
+        onRuntimeChanged("op-failed");
+      }
       if (lock && lock.ok) await lock.release().catch(() => {});
       opGuardBusy = false;
     }
@@ -2241,6 +2491,11 @@ function createFastfetchManager(options) {
     opGuardBusy = true;
 
     let lock = null;
+    const prevComponent = component;
+    let enteredUninstalling = false;
+    let pausedSampling = false;
+    let notifiedRuntimeChange = false;
+    let succeeded = false;
     try {
       const ok = await confirm("uninstall", { source, version });
       if (!ok) {
@@ -2251,7 +2506,11 @@ function createFastfetchManager(options) {
         return { ok: false, errorCode: lock.errorCode };
       }
 
-      onRuntimeChanged("uninstall");
+      component = "uninstalling";
+      enteredUninstalling = true;
+      emit(true);
+
+      pausedSampling = true;
       await waitForProbeBarrier();
 
       let ptr = null;
@@ -2267,7 +2526,7 @@ function createFastfetchManager(options) {
       if (ptr && ptr.source === "managed" && typeof ptr.dir === "string" && VERSION_DIR_RE.test(ptr.dir)) {
         const targetVerDir = path.join(rootDir, ptr.dir);
         try {
-          await safeRemoveManagedTree(targetVerDir, versionsDir);
+          await safeRemoveManagedTree(targetVerDir, versionsDir, fsp, { runtimeDir, platform });
         } catch {
           partialCleanup = true;
         }
@@ -2281,14 +2540,24 @@ function createFastfetchManager(options) {
       sensor = "unknown";
       error = null;
       component = externalList.length > 0 ? "external-found" : "absent";
+      succeeded = true;
       samplingPaused = false;
 
+      onRuntimeChanged("uninstall");
+      notifiedRuntimeChange = true;
       emit(true);
       return partialCleanup ? { ok: true, partialCleanup: true } : { ok: true };
     } catch (err) {
       return { ok: false, errorCode: mapFsError(err) };
     } finally {
       samplingPaused = false;
+      if (enteredUninstalling && !succeeded) {
+        component = prevComponent;
+        emit(true);
+      }
+      if (pausedSampling && !notifiedRuntimeChange) {
+        onRuntimeChanged("op-failed");
+      }
       if (lock && lock.ok) await lock.release().catch(() => {});
       opGuardBusy = false;
     }
@@ -2303,11 +2572,20 @@ function createFastfetchManager(options) {
 
     let ptrSt;
     try {
-      ptrSt = await fsp.stat(currentJsonPath);
+      ptrSt = await fsp.lstat(currentJsonPath);
     } catch {
       cachedPointer = null;
       cachedPointerStat = null;
       cachedIdentityMeta = null;
+      return null;
+    }
+    if (!ptrSt.isFile() || ptrSt.isSymbolicLink()) {
+      cachedPointer = null;
+      cachedPointerStat = null;
+      cachedIdentityMeta = null;
+      component = "failed";
+      error = ERROR_CODES.INTEGRITY_FAILED;
+      emit(true);
       return null;
     }
 
@@ -2369,23 +2647,60 @@ function createFastfetchManager(options) {
       if (typeof ptr.dir !== "string" || !VERSION_DIR_RE.test(ptr.dir)) {
         return markIntegrityFailed();
       }
+      if (ptr.version !== manifest.version) {
+        return markIntegrityFailed();
+      }
       const verDirName = ptr.dir.slice("versions/".length);
       const asset = manifest.assets[ptr.assetId];
       if (!asset) return markIntegrityFailed();
 
-      // 逐级 lstat：tools/fastfetch -> versions -> <verDirName> -> binary
-      const chainOk = await assertNoSymlinkChain(rootDir, ["versions", verDirName, asset.binaryName]).catch(() => false);
+      // 自 runtimeDir 起逐级 lstat：tools -> fastfetch -> versions -> <verDirName> -> binary
+      const chainOk = await assertNoSymlinkChain(runtimeDir, ["tools", "fastfetch", "versions", verDirName, asset.binaryName]).catch(() => false);
       if (!chainOk) return markIntegrityFailed();
 
       const verDir = path.join(versionsDir, verDirName);
       const binPath = path.join(verDir, asset.binaryName);
       const installJsonPath = path.join(verDir, "install.json");
+      const cfgFullPath = path.join(verDir, "sensor-config.json");
+      const cfgGpuPath = path.join(verDir, "sensor-config-gpu.json");
+
+      // install.json 与两份受控配置文件必须为常规文件、非符号链接，且配置 SHA256 精确匹配硬编码常量
+      for (const p of [installJsonPath, cfgFullPath, cfgGpuPath]) {
+        let fSt;
+        try {
+          fSt = await fsp.lstat(p);
+        } catch {
+          return markIntegrityFailed();
+        }
+        if (!fSt.isFile() || fSt.isSymbolicLink()) return markIntegrityFailed();
+      }
+      const cfgFullSha = await sha256File(cfgFullPath).catch(() => null);
+      const cfgGpuSha = await sha256File(cfgGpuPath).catch(() => null);
+      if (cfgFullSha !== SENSOR_CONFIG_FULL_SHA256 || cfgGpuSha !== SENSOR_CONFIG_GPU_SHA256) {
+        return markIntegrityFailed();
+      }
 
       let installRec;
       try {
         installRec = JSON.parse(await fsp.readFile(installJsonPath, "utf8"));
       } catch {
         return markIntegrityFailed();
+      }
+
+      // 冻结 MANIFEST 交叉核对：install.json 中每个 runtimeFiles 哈希必须等于冻结值
+      for (const rf of asset.runtimeFiles) {
+        const rec = installRec && installRec.files && installRec.files[rf.installName];
+        if (!rec || rec.sha256 !== rf.sha256) return markIntegrityFailed();
+        if (rf.installName !== asset.binaryName) {
+          const rfPath = path.join(verDir, rf.installName);
+          let rfSt;
+          try {
+            rfSt = await fsp.lstat(rfPath);
+          } catch {
+            return markIntegrityFailed();
+          }
+          if (!rfSt.isFile() || rfSt.isSymbolicLink()) return markIntegrityFailed();
+        }
       }
 
       // 版本目录封闭性检查：禁止出现清单外文件（如旁落 VERSION.dll）
@@ -2415,8 +2730,8 @@ function createFastfetchManager(options) {
       }
       if (!st.isFile() || st.isSymbolicLink()) return markIntegrityFailed();
 
-      const expectedRec = installRec.files && installRec.files[asset.binaryName];
-      if (!expectedRec || !SHA256_RE.test(expectedRec.sha256)) return markIntegrityFailed();
+      const expectedBinRf = asset.runtimeFiles.find((rf) => rf.installName === asset.binaryName);
+      if (!expectedBinRf || !SHA256_RE.test(expectedBinRf.sha256)) return markIntegrityFailed();
 
       winSampleCount += 1;
       const metaChanged = !cachedIdentityMeta ||
@@ -2430,7 +2745,12 @@ function createFastfetchManager(options) {
 
       if (metaChanged) {
         const actualSha = await sha256File(binPath).catch(() => null);
-        if (actualSha !== expectedRec.sha256) return markIntegrityFailed();
+        if (actualSha !== expectedBinRf.sha256) return markIntegrityFailed();
+        for (const rf of asset.runtimeFiles) {
+          if (rf.installName === asset.binaryName) continue;
+          const rfSha = await sha256File(path.join(verDir, rf.installName)).catch(() => null);
+          if (rfSha !== rf.sha256) return markIntegrityFailed();
+        }
         cachedIdentityMeta = {
           binary: binPath,
           size: st.size,
@@ -2450,10 +2770,10 @@ function createFastfetchManager(options) {
         source: "managed",
         binary: binPath,
         cwd: verDir,
-        config: path.join(verDir, "sensor-config.json"),
-        configGpuOnly: path.join(verDir, "sensor-config-gpu.json"),
+        config: cfgFullPath,
+        configGpuOnly: cfgGpuPath,
         mode: (platform === "win32" && arch === "x64" && elev) ? "gpu-only" : "full",
-        identity: expectedRec.sha256.slice(0, 16),
+        identity: expectedBinRf.sha256.slice(0, 16),
         prefix,
       };
     }
@@ -2461,6 +2781,24 @@ function createFastfetchManager(options) {
     if (ptr.source === "external") {
       if (typeof ptr.realpath !== "string" || !SHA256_RE.test(ptr.sha256 || "")) {
         return markIntegrityFailed();
+      }
+      const extCfgFull = path.join(rootDir, "external-sensor-config.json");
+      const extCfgGpu = path.join(rootDir, "external-sensor-config-gpu.json");
+      for (const [cfgName, cfgPath, expectedSha] of [
+        ["external-sensor-config.json", extCfgFull, SENSOR_CONFIG_FULL_SHA256],
+        ["external-sensor-config-gpu.json", extCfgGpu, SENSOR_CONFIG_GPU_SHA256],
+      ]) {
+        const okChain = await assertNoSymlinkChain(runtimeDir, ["tools", "fastfetch", cfgName]).catch(() => false);
+        if (!okChain) return markIntegrityFailed();
+        let cSt;
+        try {
+          cSt = await fsp.lstat(cfgPath);
+        } catch {
+          return markIntegrityFailed();
+        }
+        if (!cSt.isFile() || cSt.isSymbolicLink()) return markIntegrityFailed();
+        const cSha = await sha256File(cfgPath).catch(() => null);
+        if (cSha !== expectedSha) return markIntegrityFailed();
       }
       let st;
       try {
