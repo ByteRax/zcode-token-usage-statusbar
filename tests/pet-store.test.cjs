@@ -98,7 +98,7 @@ test('store: 替换需 replaceApproved + expectedRevision（防 ABA）', async (
   const store = pet.createPetStore({ root });
   const first = await store.install(pkgInput('local-pika', { tag: 'a' }));
   // 批准但 expectedRev 已过期（先 remove 再重装制造 rev 变化）-> conflict
-  await store.remove('local-pika', first.package.rev);
+  await store.remove('local-pika', first.revision);
   const second = await store.install(pkgInput('local-pika', { tag: 'a' }));
   assert.equal(await codeOf(store.install(pkgInput('local-pika', { tag: 'b', replaceApproved: true, expectedRev: first.package.rev }))), 'conflict');
   const ok = await store.install(pkgInput('local-pika', { tag: 'b', replaceApproved: true, expectedRev: second.package.rev }));
@@ -133,7 +133,7 @@ test('store: 带着替换预期（expectedRev）安装时目标包已被删除 -
   const root = makeTmp(t);
   const store = pet.createPetStore({ root });
   const first = await store.install(pkgInput('local-ghost', { tag: 'a' }));
-  await store.remove('local-ghost', first.package.rev);
+  await store.remove('local-ghost', first.revision);
   assert.equal(await codeOf(store.install(pkgInput('local-ghost', { tag: 'b', replaceApproved: true, expectedRev: first.package.rev }))), 'conflict');
   assert.deepEqual(store.view().packages, []);
   // 没有替换预期的全新安装（expectedRev 未给）不受影响
@@ -148,9 +148,9 @@ test('store: remove 的 not_found / conflict / 成功；enabledCustomIds 联动�
   const config = pet.createPetConfig({ root });
   const installed = await store.install(pkgInput('local-pika'));
   await config.set(0, { enabledCustomIds: ['local-pika', 'local-b'] });
-  assert.equal(await codeOf(store.remove('local-none', 1)), 'not_found');
-  assert.equal(await codeOf(store.remove('local-pika', installed.package.rev + 5)), 'conflict');
-  const r = await store.remove('local-pika', installed.package.rev);
+  assert.equal(await codeOf(store.remove('local-none', installed.revision)), 'not_found');
+  assert.equal(await codeOf(store.remove('local-pika', installed.revision + 5)), 'conflict');
+  const r = await store.remove('local-pika', installed.revision);
   assert.equal(r.ok, true);
   assert.equal(r.revision, installed.revision + 1);
   assert.equal(store.readAsset('local-pika'), null);
@@ -159,6 +159,34 @@ test('store: remove 的 not_found / conflict / 成功；enabledCustomIds 联动�
   const cfg = config.get();
   assert.deepEqual(cfg.config.enabledCustomIds, ['local-b'], '§5：移除包同步剔除 enabledCustomIds');
   assert.equal(cfg.revision, 2, '剔除 bump config revision（set=1 → prune=2）');
+});
+
+test('store: remove 核对库 revision 而非包 rev（装两只后移除第一只成功，传错库 revision 仍 conflict）', async (t) => {
+  const root = makeTmp(t);
+  const store = pet.createPetStore({ root });
+  const first = await store.install(pkgInput('local-first', { tag: 'a' }));
+  const second = await store.install(pkgInput('local-second', { tag: 'b' }));
+  const v = store.view();
+  assert.equal(first.package.rev, 1);
+  assert.equal(second.package.rev, 2);
+  assert.equal(v.revision, 2, '两只入库后库 revision 推进到 2，第一只包 rev 仍为 1');
+  // 传第一只包自身的 rev（1）不等于库 revision（2）→ conflict
+  assert.equal(await codeOf(store.remove('local-first', first.package.rev)), 'conflict');
+  // 传当前库 revision（2）移除第一只 → 成功，且第二只不受影响
+  const removed = await store.remove('local-first', v.revision);
+  assert.equal(removed.ok, true);
+  assert.equal(removed.revision, 3);
+  const after = store.view();
+  assert.equal(after.revision, 3);
+  assert.deepEqual(after.packages.map((p) => p.key), ['local-second']);
+  assert.equal(store.readAsset('local-first'), null);
+  assert.deepEqual(store.readAsset('local-second').bytes, atlasBuf('b'));
+  // 传过期库 revision（2）移除第二只 → conflict；传最新库 revision（3）→ 成功
+  assert.equal(await codeOf(store.remove('local-second', v.revision)), 'conflict');
+  const removed2 = await store.remove('local-second', after.revision);
+  assert.equal(removed2.ok, true);
+  assert.equal(removed2.revision, 4);
+  assert.deepEqual(store.view().packages, []);
 });
 
 test('store: 两路并发 install 串行化，revision 单调、index 一致', async (t) => {

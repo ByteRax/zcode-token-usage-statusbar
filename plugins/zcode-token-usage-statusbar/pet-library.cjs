@@ -482,6 +482,23 @@ function parsePetInput(text) {
     }
     throw petErr("unsupported_input");
   }
+  /* 6.5) curl … <url> | sh|bash 形态（不含其它 shell 元字符）：在兜底前先对 URL 做
+   *      https 协议与主机白名单校验——非 https（含协议相对 //host）抛 unsafe_url，
+   *      主机不在允许列表抛 unsupported_host，避免落入第 7 步因含 '|' 误报 second_command。
+   *      主机合法但未命中步骤 3/4 时不截留，原样落回既有分支。 */
+  m = s.match(/^curl\s+([^;&|`<>()$]+?)\s*\|\s*(?:sh|bash)(?:\s+-s\s+--[^;&|`<>()$]*)?$/);
+  if (m) {
+    const parts = m[1].trim().split(/\s+/);
+    for (let i = 0; i < parts.length; i++) {
+      let tok = parts[i];
+      if (tok.length >= 2 && ((tok[0] === "'" && tok[tok.length - 1] === "'") || (tok[0] === '"' && tok[tok.length - 1] === '"'))) {
+        tok = tok.slice(1, -1);
+      }
+      if (/^(?:[a-z][a-z0-9+.-]*:\/\/|\/\/)/i.test(tok)) {
+        petParseHttpsUrl(tok, PROVIDERS.hosts);
+      }
+    }
+  }
   /* 7) 兜底分流：标识符形状（大小写错/下划线/超长/保留名等）→ bad_id；
    *    shell 元字符 → second_command；其余 → unsupported_input。 */
   if (/^[a-z0-9_-]+$/i.test(s)) throw petErr("bad_id");
@@ -1725,8 +1742,9 @@ function createPetStore(opts) {
   }
 
   /* 移除：unpublish（index 先去掉条目）→ 删目标包目录（失败留待 GC）→
-   * 从 config enabledCustomIds 剔除（§5）。expectedRev 不符 throw conflict；
-   * 键不存在 throw not_found。只删这一个键的目录。 */
+   * 从 config enabledCustomIds 剔除（§5）。expectedRev 是库 revision（st.revision，
+   * 与 view 帧/回执里的 revision 一致；包自身的 rev 只用于 install/replace 的 ABA 判定），
+   * 不符 throw conflict；键不存在 throw not_found。只删这一个键的目录。 */
   function removeOnce(key, expectedRev) {
     if (!isPetKey(key)) throw petErr("invalid", "key");
     const marker = lockMarker();
@@ -1738,7 +1756,7 @@ function createPetStore(opts) {
       let idx = -1;
       for (let i = 0; i < st.packages.length; i++) if (st.packages[i].key === key) { idx = i; break; }
       if (idx < 0) throw petErr("not_found", key);
-      if (st.packages[idx].rev !== expectedRev) throw petErr("conflict", "revision");
+      if (st.revision !== expectedRev) throw petErr("conflict", "revision");
       const packages = st.packages.slice();
       packages.splice(idx, 1);
       const rev = st.revision + 1;

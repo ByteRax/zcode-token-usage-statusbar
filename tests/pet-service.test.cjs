@@ -506,7 +506,7 @@ test("ABA: a package installed or removed by another window after resolve makes 
     await svc.lib.handle(rc, A);
     const planC = svc.bus.replyOf(rc.requestId).result.plan;
     assert.strictEqual(planC.existing.key, PET_KEY);
-    const rm = req("pet-lib-remove", { key: PET_KEY, expectedRevision: view.packages[0].rev });
+    const rm = req("pet-lib-remove", { key: PET_KEY, expectedRevision: view.revision });
     await svc.lib.handle(rm, B);
     assert.strictEqual(svc.bus.replyOf(rm.requestId).result.ok, true, JSON.stringify(svc.bus.replyOf(rm.requestId).result));
     const ic = req("pet-lib-install", { token: planC.token, replaceApproved: true });
@@ -800,7 +800,7 @@ test("a package removed by another window during the replace download makes the 
     const pending = svc.lib.handle(i1, { id: 1 });
     await new Promise((r) => setTimeout(r, 20));
     assert.strictEqual(typeof release, "function", "install is waiting on the manifest download");
-    const rev = svc.lib.view().packages[0].rev;
+    const rev = svc.lib.view().revision;
     const rm = req("pet-lib-remove", { key: PET_KEY, expectedRevision: rev });
     await svc.lib.handle(rm, { id: 2 });     // 另一窗口在下载期间删掉该包
     assert.strictEqual(svc.bus.replyOf(rm.requestId).result.ok, true);
@@ -832,6 +832,51 @@ test("remove enforces expectedRevision and replies not_found for unknown keys", 
     const views = svc.bus.pushes.filter((m) => m.kind === "view");
     assert.ok(views.length >= 2);
     assert.strictEqual(views[views.length - 1].packages.length, 0);
+  } finally { svc.cleanup(); }
+});
+
+test("remove succeeds with view.revision after installing two packages and broadcasts view and config", async () => {
+  const PET_ID_2 = "secondpet--bob";
+  const PET_KEY_2 = "acp-" + PET_ID_2;
+  const map = mapWithExtraAcp(okAcpFetchMap(), PET_ID_2);
+  map["https://raw.githubusercontent.com/legeling/awesome-codex-pet/" + HEAD_SHA + "/pets/" + PET_ID_2 + "/spritesheet.webp"] = { bytes: ATLAS_BYTES };
+  const svc = makeService({ fetchMap: map });
+  try {
+    const first = await resolveAndInstall(svc, { id: 1 });
+    assert.strictEqual(first.reply.ok, true);
+    const r2 = req("pet-lib-resolve", { text: "npx --yes @legeling/codex-pet install " + PET_ID_2 });
+    await svc.lib.handle(r2, { id: 1 });
+    const plan2 = svc.bus.replyOf(r2.requestId).result;
+    assert.strictEqual(plan2.ok, true, JSON.stringify(plan2));
+    const i2 = req("pet-lib-install", { token: plan2.plan.token });
+    await svc.lib.handle(i2, { id: 1 });
+    assert.strictEqual(svc.bus.replyOf(i2.requestId).result.ok, true);
+
+    const view = svc.lib.view();
+    assert.strictEqual(view.packages.length, 2);
+    assert.strictEqual(view.revision, 2);
+    const firstPkg = view.packages.find((p) => p.key === PET_KEY);
+    assert.strictEqual(firstPkg.rev, 1, "first package rev stays 1 while library revision advanced to 2");
+
+    // 传旧包 rev（1）而非库 view.revision（2）→ conflict
+    const bad = req("pet-lib-remove", { key: PET_KEY, expectedRevision: firstPkg.rev });
+    await svc.lib.handle(bad, { id: 1 });
+    assert.strictEqual(svc.bus.replyOf(bad.requestId).result.error, "conflict");
+
+    // 传 view.revision（2）移除第一只 → 成功并广播 view 与 config
+    const pushCountBefore = svc.bus.pushes.length;
+    const rm = req("pet-lib-remove", { key: PET_KEY, expectedRevision: view.revision });
+    await svc.lib.handle(rm, { id: 1 });
+    const reply = svc.bus.replyOf(rm.requestId).result;
+    assert.strictEqual(reply.ok, true, JSON.stringify(reply));
+    assert.strictEqual(reply.revision, 3);
+    const newPushes = svc.bus.pushes.slice(pushCountBefore);
+    const viewPush = newPushes.find((m) => m.kind === "view");
+    const cfgPush = newPushes.find((m) => m.kind === "config");
+    assert.ok(viewPush, "remove broadcasts view frame");
+    assert.ok(cfgPush, "remove broadcasts config frame");
+    assert.strictEqual(viewPush.revision, 3);
+    assert.deepStrictEqual(viewPush.packages.map((p) => p.key), [PET_KEY_2]);
   } finally { svc.cleanup(); }
 });
 
