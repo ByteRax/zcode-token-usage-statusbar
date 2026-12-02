@@ -20,6 +20,7 @@
 | `runtime_lock.py` / `release_unpack.py` | 跨进程锁、可信同步与受限安全解包 |
 | `marketplace.json` | 本地源码市场入口 |
 | `src/sysmon/` + `scripts/build_sysmon.py` | 系统资源采样器 `sysmon-client.cjs` 的分片源码与零依赖拼接脚本（`--check` 校验逐字节一致） |
+| `src/pet/` + `scripts/build_pet.py` | 宠物素材库 `pet-library.cjs` 的分片源码与零依赖拼接脚本（`--check` 校验逐字节一致；specs/pet-library.md） |
 | `resmon_tool.py` | 资源监控与性能优化中心的只读体检 CLI（`/resource-monitor` 命令背后） |
 | `plugins/zcode-token-usage-statusbar/` | 可独立分发的插件包、命令、技能、钩子与运行文件副本 |
 | `sync_plugin.py` | 从根运行文件同步插件副本（先构建桌面、额度、模型拉取与采样器产物），`--check` 检查漂移 |
@@ -95,6 +96,7 @@ python3 renderer_bridge.py derive /Applications/ZCode.app/Contents/Resources/app
 node --test tests/*.test.cjs
 python3 -B -m unittest discover -s tests -p 'test_*.py'
 python3 scripts/build_sysmon.py --check
+python3 scripts/build_pet.py --check
 python3 sync_plugin.py --check
 ```
 
