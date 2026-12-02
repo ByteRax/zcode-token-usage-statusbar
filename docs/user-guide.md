@@ -427,6 +427,22 @@ token 数量单位默认跟随 **⚙ → 通用 →「中文单位（万/亿）�
 
 在 **⚙ → 资源与性能中心 → 资源监控** 顶部，macOS（15+）与 Windows x64 用户可以按需启用可选的 **Fastfetch** 硬件传感器组件，用来补充采集本机 CPU / GPU 温度（接入系统范围 `temperature:system`；其余所有指标与既有采集保持不变；Linux 保持内置 `hwmon`，无需安装）。
 
+界面截图（隔离第二实例实拍，深色主题）：
+
+![资源监控顶部的 Fastfetch 卡片：已安装并开启温度监控](fastfetch/card-ready-dark.png)
+
+![顶栏的温度指标](fastfetch/topbar-temperature-dark.png)
+
+![资源监控 tooltip 的温度读数：CPU 与 GPU 分列，macOS 标注为聚合读数、非逐核心](fastfetch/tooltip-temperature-dark.png)
+
+浅色主题、安装进行中与「硬件未提供可读温度传感器」三种状态本机无法实机复现，下面三张是夹具渲染图（真实 `overlay.js` + 桩数据，`scripts/fastfetch_fixture_shots.py`）：
+
+![已安装（浅色主题，夹具渲染）](fastfetch/card-ready-light-fixture.png)
+
+![安装进行中（浅色主题，夹具渲染）](fastfetch/card-downloading-light-fixture.png)
+
+![硬件没有提供可读温度传感器（夹具渲染）](fastfetch/tooltip-no-sensor-dark-fixture.png)
+
 **安装前提与默认边界**
 
 - **默认不下载、不执行**：首次启动、打开设置或未订阅温度监控时，不会产生任何网络请求、不会执行外部程序、也不会新增周期定时器。
