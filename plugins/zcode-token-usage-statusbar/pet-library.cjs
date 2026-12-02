@@ -854,7 +854,8 @@ function petImageVerify(buf, ext, dims, nativeImage) {
 /* 03-fetch.cjs（D）——受限下载传输。合同 §8：Node https.get + 自定义 lookup（解析全部地址 →
  * 逐个过 isPublicIp → 只回合规地址给连接，防 DNS 重绑定），TLS 校验默认开，手动重定向 ≤3 跳
  * 且每跳重验主机/路径/解析；总时限 20s、空闲 30s；流式累计超限即断；请求头只许固定 UA 与
- * petdex 资产的常量 Referer；不走系统代理（fail-closed）。路由白名单由服务层（06）构造传入，
+ * petdex 资产的常量 Referer；不走系统代理（fail-closed；本机 TUN 的 fake-ip 段 198.18.0.0/15
+ * 单独放行，见 petIsFakeIpV4）。路由白名单由服务层（06）构造传入，
  * 本分片只做校验。零依赖 Node 内置；transport / lookupImpl 可注入打桩（测试零联网）。
  * 依赖 00-parse 的 petErr。 */
 const petHttps = require("https");
@@ -1013,10 +1014,22 @@ function petAssertAllowedUrl(raw, route, isRedirect) {
 
 /* ---------- DNS 守卫：解析结果与连接地址绑定 ---------- */
 
+/* fake-ip 兼容（v550 隔离实例真机验收发现）：Clash / Mihomo / sing-box 等本机 TUN 代理的 fake-ip 模式下，
+ * 系统解析器把**一切**域名都解析到 198.18.0.0/15（RFC 2544 基准测试段，公网不可路由），连接由本机
+ * TUN 设备按域名截走。严格按 isPublicIp 判，会让这类网络环境下画廊安装必然失败（EPETDNS）。
+ * 这里只对这一个段放行：它不是任何内网编址，普通网络下连过去也没有服务可达；端到端安全性仍由
+ * TLS 主机名校验保证（握手不过就不会发出任何请求）。其余私网 / 回环 / 链路本地 / 组播 / 其它
+ * 保留段照旧拒绝；解析结果里混进任何其它非公网地址也整条拒绝。isPublicIp 本身保持严格。 */
+function petIsFakeIpV4(addr) {
+  const v4 = petIpParseV4(addr);
+  return !!v4 && v4[0] === 198 && (v4[1] & 0xFE) === 18;   // 198.18.0.0/15
+}
+
 function petMakeGuardedLookup(lookupImpl) {
   const impl = lookupImpl || petDns.lookup;
   return function petGuardedLookup(host, opts, cb) {
     if (typeof opts === "function") { cb = opts; opts = {}; }
+    opts = opts || {};
     impl(host, { all: true, verbatim: true }, (err, addrs) => {
       if (err) { cb(err); return; }
       if (!Array.isArray(addrs) || addrs.length === 0) {
@@ -1027,14 +1040,23 @@ function petMakeGuardedLookup(lookupImpl) {
       }
       for (let i = 0; i < addrs.length; i++) {
         const addr = addrs[i] && addrs[i].address;
-        if (!petIsPublicIp(addr)) {
+        if (!petIsPublicIp(addr) && !petIsFakeIpV4(addr)) {
           const e = new Error("dns policy blocked " + String(addr || "?").slice(0, 40));
           e.code = "EPETDNS";
           cb(e);
           return;
         }
       }
-      cb(null, addrs[0].address, addrs[0].family);
+      /* 按调用方要的形状回：Node ≥20 的 autoSelectFamily 默认开，net 连接时带 all:true 来要整个数组
+       * （只回单个地址会得到 ERR_INVALID_IP_ADDRESS，v550 真机验收发现）；旧的二元形状照旧支持。 */
+      const list = [];
+      for (let j = 0; j < addrs.length; j++) {
+        const a = addrs[j] && typeof addrs[j].address === "string" ? addrs[j].address : "";
+        if (a) list.push({ address: a, family: addrs[j].family || (a.indexOf(":") >= 0 ? 6 : 4) });
+      }
+      if (!list.length) { const e = new Error("empty dns result"); e.code = "EPETDNS"; cb(e); return; }
+      if (opts.all === true) cb(null, list);
+      else cb(null, list[0].address, list[0].family);
     });
   };
 }

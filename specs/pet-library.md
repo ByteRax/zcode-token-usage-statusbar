@@ -95,6 +95,7 @@
 ## 8. 下载与校验
 
 - 传输：Node `https` + 自定义 `lookup`（解析出的全部地址逐个过公网判定，只把合规地址交给连接），TLS 校验默认开；重定向 ≤3 跳且每跳重验主机、路径与解析。不走系统代理（代理环境下下载失败属有意降级，与仓库既有联网链一致）。
+  - **fake-ip 兼容**（v550 真机验收发现）：本机 TUN 代理（Clash / Mihomo / sing-box）的 fake-ip 模式会把一切域名解析到 `198.18.0.0/15`，严格公网判定下画廊安装必然失败。守卫只对这一个段单独放行：它不是内网编址、公网不可路由，端到端安全仍由 TLS 主机名校验保证；其余私网 / 回环 / 链路本地 / 组播 / 其它保留段照旧拒绝，解析结果混入任何其它非公网地址整条拒绝。
 - 唯一联网目标：`api.github.com`（解析画廊 main 的提交号，钉住后续全部资源）、`raw.githubusercontent.com/legeling/awesome-codex-pet/<sha>/…`、`petdex.dev/install/<slug>`、`assets.petdex.dev`。请求头只有固定 UA 与 Petdex 资产的固定 `Referer` 常量。
 - 限额：总时限 20s、空闲 30s、index/manifest ≤256 KiB、脚本/HTML ≤2 MiB、图集 ≤16 MiB；流式累计超限即断；`content-length` 只作展示不作安全依据。并发：全局 2、每窗口 1。
 - 校验链：sha256、字节数、`pet.json.id` 与请求 id、声明版本、声明宽高逐项对账 → 头部解析（格式、尺寸、动画位：WebP 的 VP8X 动画位与 APNG 的 `acTL` 一律拒绝）→ Electron `nativeImage` 真实解码确认尺寸 → 落盘。失败保持旧宠物可用，不落盘。

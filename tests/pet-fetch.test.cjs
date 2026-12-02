@@ -95,6 +95,40 @@ test("redirect violations use redirect_rejected even when root cause is host/pat
   assert.strictEqual(codeOf(() => assertAllowedUrl("https://raw.githubusercontent.com/other/path", ROUTE, true)), "redirect_rejected");
 });
 
+test("guarded lookup admits only the fake-ip range 198.18.0.0/15 (local TUN proxies); neighbors, IPv6 ULA and mixed results stay blocked", async () => {
+  /* v550 真机验收：fake-ip 模式下系统解析器把一切域名解析到 198.18.x.x，严格公网判定会让画廊安装必然失败。
+   * 只放行这一个段；isPublicIp 本身保持严格（上面的私网用例表里 198.18.0.1 / 198.19.255.1 仍判非公网）。 */
+  assert.strictEqual(isPublicIp("198.18.4.116"), false, "predicate itself stays strict");
+  const run = (addrs) => new Promise((resolve) => makeGuardedLookup((host, opts, cb) => cb(null, addrs))("example.com", {}, (err, addr) => resolve({ err, addr })));
+  for (const ok of ["198.18.0.1", "198.18.4.116", "198.19.255.254"]) {
+    const r = await run([{ address: ok, family: 4 }]);
+    assert.strictEqual(r.err, null, "fake-ip admitted: " + ok);
+    assert.strictEqual(r.addr, ok);
+  }
+  for (const bad of ["198.51.100.9", "100.64.0.1", "203.0.113.9", "fc00::1", "::ffff:10.0.0.1", "::1"]) {
+    assert.strictEqual(isPublicIp(bad), false, "fixture really is non-public: " + bad);
+    const fam = bad.indexOf(":") >= 0 ? 6 : 4;
+    const r = await run([{ address: bad, family: fam }]);
+    assert.strictEqual(r.err && r.err.code, "EPETDNS", "still blocked: " + bad);
+  }
+  const mixed = await run([{ address: "198.18.0.30", family: 4 }, { address: "10.0.0.1", family: 4 }]);
+  assert.strictEqual(mixed.err && mixed.err.code, "EPETDNS", "a fake-ip answer mixed with a private address is rejected as a whole");
+});
+
+test("guarded lookup answers in the shape the caller asked for (all:true array for autoSelectFamily, 2-tuple otherwise)", async () => {
+  /* v550 真机验收：Node ≥20 默认 autoSelectFamily，net 连接时带 all:true 要数组；只回单个地址会 ERR_INVALID_IP_ADDRESS。 */
+  const impl = (host, opts, cb) => cb(null, [{ address: "93.184.216.34", family: 4 }, { address: "2606:2800:220:1:248:1893:25c8:1946", family: 6 }]);
+  const all = await new Promise((resolve) => makeGuardedLookup(impl)("example.com", { all: true }, (err, list) => resolve({ err, list })));
+  assert.strictEqual(all.err, null);
+  assert.deepStrictEqual(all.list, [{ address: "93.184.216.34", family: 4 }, { address: "2606:2800:220:1:248:1893:25c8:1946", family: 6 }]);
+  const one = await new Promise((resolve) => makeGuardedLookup(impl)("example.com", {}, (err, addr, fam) => resolve({ err, addr, fam })));
+  assert.deepStrictEqual(one, { err: null, addr: "93.184.216.34", fam: 4 });
+  const noOpts = await new Promise((resolve) => makeGuardedLookup(impl)("example.com", (err, addr) => resolve({ err, addr })));
+  assert.deepStrictEqual(noOpts, { err: null, addr: "93.184.216.34" });
+  const garbage = await new Promise((resolve) => makeGuardedLookup((h, o, cb) => cb(null, [{}, null]))("example.com", { all: true }, (err) => resolve(err)));
+  assert.strictEqual(garbage && garbage.code, "EPETDNS", "entries without an address are not handed to the connector");
+});
+
 test("guarded lookup binds connection to a fully public resolution", async () => {
   const good = makeGuardedLookup((host, opts, cb) => cb(null, [{ address: "93.184.216.34", family: 4 }]));
   await new Promise((resolve) => good("example.com", {}, (err, addr, family) => {
