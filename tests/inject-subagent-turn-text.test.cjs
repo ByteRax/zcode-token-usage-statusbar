@@ -190,17 +190,21 @@ test('issue #607 主桥（行为桩）：pollPluginRequests 把 turn-text 请求
     });
     return { calls, wc };
   };
+  /* pollPluginRequests 是 async：等分发落账再断言。不硬等固定时长（慢环境会虚假红）——轮询到回执为止，上限 2s（同上文 empty 回执用例）*/
+  const settled = async (calls, n) => {
+    for (const deadline = Date.now() + 2000; calls.length < n && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+  };
   const en = dispatch({ action: 'turn-text', sid: 'sess_main_abc12', cn: 0, forceKmb: true, cost: 1, lang: 'en', unitEpoch: '9:3' });
-  await new Promise(resolve => setTimeout(resolve, 80));   // pollPluginRequests 是 async：等分发落账再断言
+  await settled(en.calls, 1);
   assert.deepEqual(en.calls.map(a => Array.from(a, (v, i) => i === 1 ? v === en.wc : v)), [
     ['sess_main_abc12', true, true, true, '9:3', false, '', 'en']]);
   const sub = dispatch({ action: 'turn-text', sid: 'sess_subagent_abc12', cn: 1, forceKmb: false, cost: 0, lang: 'en', unitEpoch: '9:4', turnRef: 'msg_mwt9w9x9_9' });
-  await new Promise(resolve => setTimeout(resolve, 80));
+  await settled(sub.calls, 1);
   assert.deepEqual(sub.calls.map(a => Array.from(a, (v, i) => i === 1 ? v === sub.wc : v)), [
     ['sess_subagent_abc12', true, false, false, '9:4', true, 'msg_mwt9w9x9_9', 'en']]);
   // 旧渲染端不带 lang：第八参是 undefined（queryTurnText 侧按缺省中文处理）
   const legacy = dispatch({ action: 'turn-text', sid: 'sess_main_abc12', cn: 1, unitEpoch: '9:5' });
-  await new Promise(resolve => setTimeout(resolve, 80));
+  await settled(legacy.calls, 1);
   assert.equal(legacy.calls.length, 1);
   assert.equal(legacy.calls[0][7], undefined);
 });
