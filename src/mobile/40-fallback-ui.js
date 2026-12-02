@@ -40,11 +40,7 @@
     fragSweep(Date.now());
     ensureDebug();
     if (!overlayReady) deliverFrame();
-    var prefSnapshot = JSON.stringify(readOverlayPrefs());
-    relayStates.forEach(function (state, ws) {
-      if (state.sentPrefs !== prefSnapshot) sendConfig(0, ws);
-      else if (state.sent > state.ack && Date.now() - state.sentAt > 30000) sendConfig(state.sent, ws);
-    });
+    syncDisplayPrefs(true);
     renderDebug();
   }
   function onDomReady() {

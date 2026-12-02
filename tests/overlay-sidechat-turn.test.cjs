@@ -10,7 +10,7 @@ const ownerCode = source.slice(source.indexOf('  function detOwnerOf('), source.
 function setup() {
   const ctx = vm.createContext({
     window: {}, document: { body: {} }, instances: [], MY_GEN: 3, state: { forceKmb: false },
-    cnUnits: () => true, stale: () => false, scanDeterministicLines: () => {},
+    cnUnits: () => true, stale: () => false, zuDetFeatureEnabled: () => true, scanDeterministicLines: () => {},
     capPut: (obj, key, value) => { obj[key] = value; },
   });
   vm.runInContext(rich + ownerCode, ctx);

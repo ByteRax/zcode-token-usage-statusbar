@@ -853,7 +853,7 @@ test('sysmonWantRecalc：载荷排序去重 projectPaths、32 上限、签名去
   const calls = [];
   function makeRun(insts) {
     /* helpers 自带 var sysFrame/sysSevSnapshot/sysLevelState 声明：先跑切片再赋依赖（同 S1） */
-    const ctx = {};
+    const ctx = { window: {} };
     vm.runInNewContext(helpers, ctx);
     ctx.instances = insts;
     ctx.state = { sysmonCfg: Object.assign(JSON.parse(JSON.stringify(CFG)), { metrics: { cpu: true, mem: true, disk: false } }) };

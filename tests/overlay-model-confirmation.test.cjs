@@ -74,7 +74,7 @@ function harness(models, lang = "zh") {
   const timers = new Set(), records = [], snapshots = [];
   const sb = vm.createContext({
     document, window: { __zusagePluginRequests: [] }, themeDark:true, mpModalDispose:null, mpModalThemeSync:null,
-    disposed:false, inactive:() => sb.disposed,
+    disposed:false, inactive:() => sb.disposed, zuFeatureEnabled: () => true,
     L:(zh,en) => lang === "en" ? en : zh,
     FATAL:{}, MY_GEN:1,
     setTimeout:(fn, delay) => { const t={fn, delay, unrefCount:0, unref(){this.unrefCount++;}}; timers.add(t); return t; },

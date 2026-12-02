@@ -10,12 +10,18 @@ function sessionFixture(mainScope) {
     window: {}, stale: () => false, state: {}, instances: [], FATAL: {}, nativeCtxVal: 0 });
   if (mainScope !== undefined) context.mainScopeNow = mainScope;
   vm.runInContext(extract("  function sessionFor(", "  window.__zusagePluginRequests"), context);
+  /* C 阶段：今日量选取迁入 08 分片 selectView；view 组装段消费 sel.today。 */
+  vm.runInContext(extract("    function selectView(d) {", "    function render(d) {"), context);
   const pick = (d, sid = "sA", pid = "auto") => context.sessionFor(d, sid, pid);
   pick.ctx = context;
   pick.view = d => {
     context.window.__zusageUpdate(d);
     context.p = pick(d); context.d = d;
-    vm.runInContext(extract('      var myTarget = p.remote_target || "";', "      lastSub = view.sub;"), context);
+    context.instSid = "sA"; context.pid = "auto"; context.pickedSid = "";
+    context.pickCurrent = () => null; context.stubFor = sid => ({ sid });
+    context.sel = context.selectView(context.d);
+    context.mobile = null;
+    vm.runInContext(extract("      var myTarget = p.remote_target || \"\";\n      var view = {", "      lastSub = view.sub;"), context);
     return context.view;
   };
   return pick;
@@ -80,9 +86,16 @@ test("same identity target override cannot reuse old target session or today; ne
   assert.equal(missing.session.requests, undefined); assert.equal(missing.today.requests, undefined);
 });
 test("per-target today and errors never fall back to another host or local today", () => {
-  const code = extract('      var myTarget = p.remote_target || "";', "      lastSub = view.sub;");
-  function view(p, d) {
-    const ctx = { p, d, remoteTodayCache: {}, nativeCtxVal: 0 };
+  /* C 阶段：今日量选取在 08 分片 selectView（远端行经 sessionFor 匹配），view 组装段消费 sel.today。 */
+  const selCode = extract("    function selectView(d) {", "    function render(d) {");
+  const code = extract("      var myTarget = p.remote_target || \"\";\n      var view = {", "      lastSub = view.sub;");
+  function view(row, d) {
+    const ctx = { d: { ...d, recent: [row] }, remoteTodayCache: {}, nativeCtxVal: 0, mobile: null,
+      instSid: row.sid, pid: "auto", pickedSid: "",
+      sessionFor: (dd, sid) => (dd.recent || []).find(r => r.sid === sid) || null,
+      stubFor: sid => ({ sid }), pickCurrent: () => null };
+    vm.runInNewContext(selCode, ctx);
+    ctx.sel = ctx.selectView(ctx.d); ctx.p = ctx.sel.session;
     vm.runInNewContext(code, ctx); return ctx.view;
   }
   const d = { today: { requests: 99 }, remote_today: { a: { requests: 1 }, b: { requests: 2 } }, remote_errors: { b: "B failed" }, remote_error: "B failed" };
@@ -90,7 +103,7 @@ test("per-target today and errors never fall back to another host or local today
   assert.equal(view({ sid: "sA", remote: true, remote_target: "a" }, d).remote_error, "");
   assert.equal(view({ sid: "sB", remote: true, remote_target: "b" }, d).remote_error, "B failed");
   assert.equal(view({ sid: "sC", remote: true }, d).today.requests, undefined);
-  assert.equal(view({ sid: "sL" }, d).today.requests, 99);
+  assert.equal(view({ sid: "sL", requests: 0 }, d).today.requests, 99);
 });
 function scopeFixture(overrides = {}) {
   const attrs = {

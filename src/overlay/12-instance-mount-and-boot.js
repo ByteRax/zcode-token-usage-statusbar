@@ -245,9 +245,13 @@
       } catch (e) { }
       syncPillSurface();
     }
-    /* 空态只临时露出原条/齿轮，保留精简偏好；ready 后恢复工具行 chip。 */
+    /* 空态只临时露出原条/齿轮，保留精简偏好；ready 后恢复工具行 chip。
+     * v498 C 阶段：空态判定与 render 取数同源——走平台 selectView（手机实现由 loader
+     * 交付），state.data 缺席/畸形帧时手机实现按等待态返回，非 ready 即空态。 */
     function mobileEmpty() {
-      return typeof mobileMode !== "undefined" && mobileMode && mobileContext(state.data, instSid).state !== "ready";
+      if (!(typeof mobileMode !== "undefined" && mobileMode)) return false;
+      var sel = zuPlat && typeof zuPlat.selectView === "function" ? zuPlat.selectView(state.data, { sid: instSid, pid: pid }) : null;
+      return !sel || sel.state !== "ready";
     }
     function compactBarHidden() { return state.theme === "compact" && !mobileEmpty(); }
     function applyBarTheme() {
@@ -390,7 +394,7 @@
            * ——pickedSid/refreshWants（Git 首查路径上报）都依赖 render 跑一遍，旧行为靠
            * 被污染的 state.data（EMPTY 非 null）侥幸驱动，条件写后必须显式兜住。 */
           if (state.data || instSid) render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 });
-          refreshWants();
+          publishPaneDemand();
         }
       }
       if (!composer && slot === 0) collectDiag();   // 一直找不到输入框的窗口：周期性写环境诊断（everMounted 门防覆盖）
@@ -1304,6 +1308,10 @@
       if (typeof zuAhSettingsDispose === "function") zuAhSettingsDispose();
       try { if (zuQdIoObj && typeof ZuQuotaDetail !== "undefined" && ZuQuotaDetail) ZuQuotaDetail.release(zuQdIoObj); } catch (eQd) { }   // 套餐额度详情：实例销毁即撤销其弹框绑定
       clearInterval(heavyTimer);
+      /* v498：先走 startLiveSpeed 的 stop 路径（桌面=退订桥并清实例心跳，手机=空清理），下面
+       * 的 clearInterval 与 bridgeDetach 兜底字面量、均与之幂等（评审 r1 MINOR-2：stop 不再
+       * 悬空；复审修复：stop 本体即含 bridgeDetach，满足规格「stop 退订并清理实例计时器」）。 */
+      if (typeof stopLiveSpeed === "function") stopLiveSpeed();
       clearInterval(bridge.timer);   // v71：pane 销毁即停能力检测并释放 store 订阅
       clearInterval(subRateTimer);   // v97：子代理面板速率刷新定时器
       subRateTimer = 0;
@@ -1527,7 +1535,7 @@
     /* 像素伙伴：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/pixel-mascot.md） */
     try { if (typeof zuMascotBoot === "function") zuMascotBoot(); } catch (e) { }
     applyBarTheme();
-    refreshWants();
+    publishPaneDemand();
     return api;
   }
   /* F-01 规则 22（specs/perf-lag-reduction.md）：切回可见的错峰补拍——模块级单槽，每次 hidden→visible 各至多

@@ -13,7 +13,8 @@ function stickyCtx() {
   vm.runInContext(
     'var state={data:null},instances=[],lastSpeedHistory=null,FATAL={};' +
       'function stale(){return false}' +
-      source.slice(source.indexOf('  window.__zusageUpdate = function (d) {'),
+      /* C 阶段：桌面帧预处理抽为 zuDesktopPrepareFrame，切片随之覆盖其定义。 */
+      source.slice(source.indexOf('  function zuDesktopPrepareFrame(d) {'),
         source.indexOf('  window.__zusagePluginRequests = [];')) +
       'var remoteTodayCache={};',
     ctx,

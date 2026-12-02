@@ -71,7 +71,7 @@ class Element {
   getBoundingClientRect() { return { top: 600, bottom: 650, left: 20, right: 520, width: 500, height: 50 }; }
 }
 
-function harness({ lang = null } = {}) {
+function harness({ lang = null, mobile = false } = {}) {
   const window = new Element(), body = new Element('body'), root = new Element('html');
   Object.assign(window, { innerWidth: 1000, innerHeight: 800 });
   window.__zusagePluginState = {};
@@ -83,6 +83,20 @@ function harness({ lang = null } = {}) {
     getElementById: id => body.children.find(e => e.id === id),
     querySelectorAll: selector => selector.startsWith('textarea,') ? panes : [],
     elementFromPoint: () => panes[0] || body });
+  if (mobile) {
+    window.__zusageMobileMode = true;
+    document.currentScript = { __zusagePlatformApi: { apiVersion: 1, functions: {
+      supportsFeature: id => id === 'mobileScriptLink',
+      prepareFrame: frame => frame,
+      selectView: frame => frame?.mobile ? {
+        state: frame.mobile.state, scopeKey: frame.mobile.binding, session: frame.recent[0],
+        today: frame.today, mobile: frame.mobile, pickedSid: frame.mine,
+      } : null,
+      publishPaneDemand() { },
+      startLiveSpeed: () => () => { },
+      onDisplayPrefsChanged() { },
+    } } };
+  }
   const timers = new Map(), frames = new Map(); let id = 0;
   const sandbox = vm.createContext({ window, document, console, innerHeight: 800, innerWidth: 1000,
     location: { href: 'file:///fixture' },
@@ -206,7 +220,7 @@ test('a malformed stats_error is ignored', () => {
 });
 
 test('mobile mode never renders the failure badge, even on a ready mobile frame', () => {
-  const h = harness(); h.window.__zusageMobileMode = true; setup(h);
+  const h = harness({ mobile: true }); setup(h);
   const row = { sid: 'sid_main', requests: 3, total: 1200 };
   h.window.__zusageUpdate({ remote_evidence: false, mine: 'sid_main', session: { sid: 'sid_main', requests: 3 }, recent: [row],
     mobile: { taskId: 'sid_main', binding: 'b1', scopeKind: 'local', state: 'ready' },

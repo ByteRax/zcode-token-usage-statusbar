@@ -124,6 +124,51 @@
    * dispose 后残留冻结值（v180 review）；字段在最近一次 reconcile 的槽位分布，
    * acqFn=桥是否已提供 acquire 访问器（0=桥还是 v1，运行期估算必然缺席）。 */
   var SUBRATE_DIAG = FATAL.subRate = { want: 0, bound: 0, rate: 0, think: 0, calib: 0, noStore: 0, acqFn: 0, t: 0 };
+
+  /* ---------- v497 平台适配接线（specs/statusbar-cross-platform-architecture.md A 阶段） ----------
+   * 桌面与远控页运行同一份 overlay：平台函数由各端编号分片定义同名实现，启动时绑定一次。
+   * 桌面只绑定本地实现；移动 loader（src/mobile/20 分片 loadOverlay）在脚本节点上临时挂
+   * {apiVersion, functions}，appendChild 同步执行 overlay 时经 document.currentScript 取走
+   * 并保存到本代闭包，loader 在 finally 移除临时属性与节点。移动入口缺适配器、契约版本
+   * 不符或缺必需函数时 fail-closed：supportsFeature 一律按不支持处理（隐藏未迁移功能、
+   * 关内存、跳过偏好落盘——临时丢失实现不是产品隐藏配置），帧链按既有等待/不可用口径显示。
+   * 功能注册表只登记已迁移功能；mobileScriptLink 是脚本链接展示项，两端都支持，
+   * 为「全部分区子项隐藏」的空分区回退夹具提供独立开关。planQuota 仅桌面支持，手机整条额度链 fail-closed。 */
+  var ZU_FEATURES = ["manageRelayPush", "mobileScriptLink", "gitStatus", "systemStatus", "turnStatsLine", "planQuota", "pluginUpdates", "promptEnhance", "nativeContext", "compactAction", "autoCompactThreshold", "openProjectFolder"];
+  function zuDesktopSupportsFeature(id) { return ZU_FEATURES.indexOf(id) >= 0; }
+  function zuUnsupportedFeature() { return false; }
+  /* v498 C 阶段：必需函数清单扩展到取数与速度四接口（prepareFrame/selectView/
+   * publishPaneDemand/startLiveSpeed，20 分片同名实现交付）。缺失任一按同一条款 fail-closed：
+   * supportsFeature 全关 + 帧链等待态（selectView 缺席时 render 保留等待，prepareFrame 缺席
+   * 时帧原样分发）。桌面模式的槽位恒 null——桌面入口直接选本地函数（__zusageUpdate/render/
+   * spawnInstance 闭包内直调），不经本绑定。 */
+  var ZU_PLAT_REQUIRED = ["supportsFeature", "prepareFrame", "selectView", "publishPaneDemand", "startLiveSpeed", "onDisplayPrefsChanged"];
+  function zuPlatMiss(reason) {
+    FATAL.platBind = reason;
+    return { valid: false, supportsFeature: zuUnsupportedFeature,
+      prepareFrame: null, selectView: null, publishPaneDemand: null, startLiveSpeed: null, onDisplayPrefsChanged: null };
+  }
+  var zuPlat = (function () {
+    if (!(typeof mobileMode !== "undefined" && mobileMode)) {
+      return { valid: true, supportsFeature: zuDesktopSupportsFeature,
+        prepareFrame: null, selectView: null, publishPaneDemand: null, startLiveSpeed: null, onDisplayPrefsChanged: null };
+    }
+    var raw = null;
+    try { raw = document.currentScript; raw = raw && raw.__zusagePlatformApi; } catch (ePlat) { raw = null; }
+    if (!raw || typeof raw !== "object") return zuPlatMiss("no-adapter");
+    if (raw.apiVersion !== 1) return zuPlatMiss("api-version:" + raw.apiVersion);
+    var fns = raw.functions;
+    if (!fns || typeof fns !== "object") return zuPlatMiss("missing:supportsFeature");
+    for (var ri = 0; ri < ZU_PLAT_REQUIRED.length; ri++) {
+      if (typeof fns[ZU_PLAT_REQUIRED[ri]] !== "function") return zuPlatMiss("missing:" + ZU_PLAT_REQUIRED[ri]);
+    }
+    return { valid: true, supportsFeature: fns.supportsFeature,
+      prepareFrame: fns.prepareFrame, selectView: fns.selectView,
+      publishPaneDemand: fns.publishPaneDemand, startLiveSpeed: fns.startLiveSpeed,
+      onDisplayPrefsChanged: fns.onDisplayPrefsChanged };
+  })();
+  /* 唯一调用入口：统一收敛为布尔，平台实现返回非 true（含 undefined）都按不支持处理。 */
+  function supportsFeature(id) { return zuPlat.supportsFeature(id) === true; }
   /* 多实例（v61.1）：热更新时泵只按 id 清 0 号条，其余实例的 DOM（条/tip/气泡/面板）
    * 在新代码启动时按类名统一自清；旧实例闭包靠 stale() 罢工。
    * 确定性历史行（[data-zusage-deterministic]，挂在消息流 turn 容器末尾）一并自清。
@@ -152,7 +197,7 @@
 
   /* ---------- 共享状态（多实例一致）：显示项/语言/上下文覆盖/最近一次数据 ---------- */
   var LS = { show: "zusage3.show", devKeepTip: "zusage3.devKeepTip", ctxOv: "zusage3.ctxOv", lang: "zusage3.lang", cnNum: "zusage3.cnNum", sec: "zusage3.sec", rstCdh: "zusage3.rstCdh", projPath: "zusage3.projPath", theme: "zusage3.theme", ctxEnh: "zusage3.ctxEnh", ctxBkd: "zusage3.ctxBkd", cmdkW: "zusage3.cmdkW", cmpAnn: "zusage3.cmpAnn", updSeen: "zusage3.updSeen", forceKmb: "zusage3.forceKmb", ctxCpt: "zusage3.ctxCpt", cost: "zusage3.cost", density: "zusage3.density", barJust: "zusage3.barJust", barOrder: "zusage3.barOrder", barPriority: "zusage3.barPriority", autoCompact: "zusage3.autoCompact", tipClick: "zusage3.tipClick", tipHoverMs: "zusage3.tipHoverMs", quotaRemain: "zusage3.quotaRemain", sysmonCfg: "zusage3.sysmonCfg",
-    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset", taskBgBadge: "zusage3.taskBgBadge", smoothCaret: "zusage3.smoothCaret", mascotEnabled: "zusage3.mascotEnabled", mascotMode: "zusage3.mascotMode", mascotRoster: "zusage3.mascotRoster", mascotHabitat: "zusage3.mascotHabitat", mascotHabIdx: "zusage3.mascotHabIdx" };
+    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset", taskBgBadge: "zusage3.taskBgBadge", smoothCaret: "zusage3.smoothCaret", mascotEnabled: "zusage3.mascotEnabled", mascotMode: "zusage3.mascotMode", mascotRoster: "zusage3.mascotRoster", mascotHabitat: "zusage3.mascotHabitat", mascotHabIdx: "zusage3.mascotHabIdx", featureEnabled: "zusage3.featureEnabled" };
   /* 状态条排序与优先级只作用于条面八个项目，不改变工具行 Git/额度等宿主按钮。 */
   var ZU_BAR_KEYS = ["speed", "turn", "win", "today", "proj", "tools", "sub", "sysmon"];
   /* 缺省优先级按「状态栏显示升级」设计稿：速度/本轮=高、会话/今日/项目=普通、工具/子代理=低。
@@ -733,6 +778,14 @@
     return s + "</div>";
   }
   function sysmonWantRecalc(force) {
+    if (typeof supportsFeature === "function" && !supportsFeature("systemStatus")) {
+      if (window.__zusageSysmonWant === true && typeof pluginRequest === "function" && !stale()) {
+        pluginRequest("sysmon-sub", { want: false, cfg: state.sysmonCfg, projectPath: "" });
+      }
+      window.__zusageSysmonWant = false;
+      sysmonSubSent = "unsupported";
+      return;
+    }
     var want = false, projectPath = "", projectPaths = [], details = false;
     for (var i = 0; i < instances.length; i++) {
       try {
@@ -761,6 +814,7 @@
     if (sysFrame) sysSevSnapshot = sysSeveritySmoothed(state.sysmonCfg, sysFrame);
     sysmonScheduleExpiry();
     if (typeof pluginRequest === "function" && !stale()) {
+      window.__zusageSysmonWant = want;
       if (typeof zuRcRcBlock === "function" && state.sysmonCfg && state.sysmonCfg.schemaVersion === 2) {
         /* v500：V2 采集需求块挂在 cfg.rc（主进程按 metrics ∩ scopes 决定采集；details 控制是否带明细） */
         try { pluginRequest("sysmon-sub", { want: want, cfg: Object.assign({}, cfg, { rc: zuRcRcBlock(state.sysmonCfg, details) }), projectPath: projectPath, projectPaths: projectPaths.slice(0, 32) }); return; } catch (e) { }
@@ -881,7 +935,19 @@
   /* 万/亿单位是否生效：状态条 fmt()、占位统计行与 turn-text 请求共用同一判定 */
   function cnUnits() { return state.lang !== "en" && !!state.cnNum; }
   function ls(k, d) { try { return localStorage.getItem(k) ?? d; } catch (e) { return d; } }
-  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { } }
+  var displayPrefsNotifyPending = false;
+  function lsSet(k, v) {
+    try { localStorage.setItem(k, v); } catch (e) { return; }
+    if (typeof zuPlat === "undefined" || !zuPlat || !zuPlat.onDisplayPrefsChanged || displayPrefsNotifyPending) return;
+    if (k !== LS.show && k !== LS.theme && k !== LS.barJust && k !== LS.lang && k !== LS.cnNum && k !== LS.forceKmb) return;
+    // 合并同一事件内的显示格与自动切档，loader 只回读最终落盘的显示偏好。
+    displayPrefsNotifyPending = true;
+    Promise.resolve().then(function () {
+      displayPrefsNotifyPending = false;
+      if (stale()) return;
+      try { zuPlat.onDisplayPrefsChanged(); } catch (e) { FATAL.displayPrefsNotify = String(e); }
+    });
+  }
   function readQuotaFloatPrefs() {
     state.quotaDisplay = ls(LS.quotaDisplay, "") === "floating" ? "floating" : "inline";
     var style = ls(LS.quotaFloatStyle, "");
@@ -935,7 +1001,19 @@
       return /^[A-Za-z]:$/.test(s) ? s : encodeURIComponent(s);   // 盘符冒号不编码（file:///C:/…）
     }).join("/");
   }
+  function openHelpUrl(url) {
+    try {
+      var parsed = new URL(String(url));
+      if (parsed.protocol !== "https:") return false;
+      if (mobileMode) { window.open(parsed.href, "_blank", "noopener"); return true; }
+      var zc = window.zcode;
+      if (zc && typeof zc.openExternal === "function") zc.openExternal(parsed.href);
+      else window.open(parsed.href, "_blank", "noopener");
+      return true;
+    } catch (e) { return false; }
+  }
   function openProjFolder(p) {
+    if (!zuFeatureEnabled("openProjectFolder")) return;
     try {
       var zc = window.zcode;
       /* openInFileManager/openExternalFile 是 ipcRenderer.invoke：旧主进程无 handler 时
@@ -1077,6 +1155,115 @@
   /* ---------- 多实例注册表（v61.1）：每个分屏 pane 一个条实例 ---------- */
   var instances = [];   // spawnInstance 返回的 api：{pid, attach, render, ...}
   var nextSlot = 0;     // 实例序号；0 号保留兼容 id（#zusage-bar，泵热更新按它清理）
+  /* ---------- v497 功能隐藏归一化（specs/statusbar-cross-platform-architecture.md B 阶段） ----------
+   * 启动与重读配置时先处理隐藏项，再初始化功能（实例由 12 分片协调器之后才 spawn）。
+   * 原则：先关内存，再按既有格式写本地——已有开关键（state.show.*）的功能在 C/D 阶段
+   * 迁移时逐项接入原编码写回；桌面 config.json 才有的开关（如 manageRelayPush）另用本端
+   * 专属键保存关闭值，值有变化才写；该键不进 readOverlayPrefs 上报、不被广播覆盖。
+   * canPersist=false（适配器临时丢失/版本不符）只关内存跳过落盘，下次启动重新归一化。 */
+  function zuFeatureHiddenClose(id, canPersist) {
+    if (id === "manageRelayPush") {
+      /* 管理开关真值在桌面 config.json（state.mobileRelayEnabled）；本端隐藏或本地关闭值
+       * 未被用户清除时内存恒关，共享 pending 一并撤销（隐藏行没有交互路径，防御旧代残留）。 */
+      state.mobileRelayEnabled = false;
+      state.mobileRelayPending = null;
+    }
+    if (id === "planQuota") {
+      state.quotaEnabled = false;
+      state.resetBadge = false;
+      state.quotaSources = [];
+      state.quotaDetail = { supported: false };
+    }
+    if (id === "promptEnhance") state.enhanceEnabled = false;
+    /* 回答统计行：读回关闭态时同样关内存（隐藏本身由 supportsFeature 拦在扫描/请求入口，
+     * 这里补「平台已恢复支持但标记未清」的窗口期——标记在则 state.rateLine 保持关）。 */
+    if (id === "turnStatsLine") state.rateLine = false;
+    if (id === "nativeContext") {
+      state.ctxEnh = 0; state.ctxBkd = 0;
+      if (canPersist) { lsSet(LS.ctxEnh, "0"); lsSet(LS.ctxBkd, "0"); }
+      return;
+    }
+    if (id === "compactAction") { state.ctxCpt = 0; if (canPersist) lsSet(LS.ctxCpt, "0"); return; }
+    if (id === "autoCompactThreshold") state.enginePatch = null;
+    if (id === "gitStatus" || id === "systemStatus") {
+      var showKey = id === "gitStatus" ? "git" : "sysmon";
+      if (state.show[showKey]) {
+        state.show[showKey] = 0;
+        if (canPersist) {
+          try {
+            var saved = JSON.parse(localStorage.getItem(LS.show) || "{}");
+            if (!saved || typeof saved !== "object" || Array.isArray(saved)) saved = {};
+            saved[showKey] = 0;
+            localStorage.setItem(LS.show, JSON.stringify(saved));
+          } catch (eShow) { FATAL.featurePersist = id; }
+        }
+      }
+      return;
+    }
+    /* mobileScriptLink 是展示项：无开关、无关闭值落盘路径。 */
+    if (!canPersist || id === "mobileScriptLink") return;
+    var key = LS.featureEnabled + "." + id;
+    try {
+      if (localStorage.getItem(key) !== "0") localStorage.setItem(key, "0");
+    } catch (ePersist) { FATAL.featurePersist = id; }   // 存储拒写：内存仍关并留诊断，下次启动重新归一化
+  }
+  /* 恢复支持时的读回（spec「平台将来恢复支持时先展示关闭态，由用户启用」）：本端专属键
+   * 记着隐藏导致的关闭值时，即使功能已重新登记支持，内存开关也保持关，等用户显式开启。
+   * 写方只有本端隐藏归一化，桌面从未写过该键，读回在桌面恒 no-op；恢复期（功能重新登记
+   * 进移动清单）「由用户启用」的广播收敛与启用入口由那一阶段一并定义——现行广播门只按
+   * supportsFeature 收敛（01 分片），不消费本端专属键。 */
+  function zuFeatureHiddenState(id) {
+    if (id === "mobileScriptLink" || id === "gitStatus" || id === "systemStatus" || id === "nativeContext" || id === "compactAction") return false;
+    try { return localStorage.getItem(LS.featureEnabled + "." + id) === "0"; } catch (eRead) { return false; }
+  }
+  function zuFeatureClearHidden(id) {
+    if (!id || id === "mobileScriptLink" || id === "gitStatus" || id === "systemStatus" || id === "nativeContext" || id === "compactAction") return;
+    try {
+      if (typeof localStorage.removeItem === "function") localStorage.removeItem(LS.featureEnabled + "." + id);
+      else localStorage.setItem(LS.featureEnabled + "." + id, "1");
+    } catch (eClear) { }
+  }
+  function zuFeatureEnabled(id) {
+    return typeof supportsFeature !== "function" || (supportsFeature(id) && !zuFeatureHiddenState(id));
+  }
+  function zuStripQuotaProjection(pluginState) {
+    if (zuFeatureEnabled("planQuota") || !pluginState || typeof pluginState !== "object" || Array.isArray(pluginState)) return pluginState;
+    var clean = Object.assign({}, pluginState);
+    delete clean.quotaEnabled;
+    delete clean.resetBadgeEnabled;
+    delete clean.quotaSources;
+    delete clean.quotaDetail;
+    return clean;
+  }
+  function zuStripHiddenPluginState(pluginState) {
+    if (!pluginState || typeof pluginState !== "object" || Array.isArray(pluginState)) return pluginState;
+    var clean = zuStripQuotaProjection(pluginState);
+    var stripEnhance = !zuFeatureEnabled("promptEnhance");
+    var stripAc = !zuFeatureEnabled("autoCompactThreshold");
+    if (!stripEnhance && !stripAc) return clean;
+    if (clean === pluginState) clean = Object.assign({}, pluginState);
+    if (stripEnhance) {
+      delete clean.enhanceEnabled;
+      delete clean.enhanceProvider;
+    }
+    if (stripAc) delete clean.enginePatch;
+    return clean;
+  }
+  function zuNormalizeHiddenFeatures(canPersist) {
+    if (typeof supportsFeature !== "function") return;   // VM 切片夹具只取 00 局部源码时跳过
+    for (var fi = 0; fi < ZU_FEATURES.length; fi++) {
+      var fid = ZU_FEATURES[fi];
+      if (!supportsFeature(fid)) zuFeatureHiddenClose(fid, canPersist);
+      else if (zuFeatureHiddenState(fid)) zuFeatureHiddenClose(fid, false);   // 读回关闭态，不重写落盘
+    }
+  }
+  zuNormalizeHiddenFeatures(zuPlat.valid);   // 启动归一化（typeof 守卫兼容切片沙箱，见上）
+  if (typeof zuStripHiddenPluginState === "function" && state.pluginUpdate) {
+    var strippedInit = zuStripHiddenPluginState(state.pluginUpdate);
+    if (strippedInit !== state.pluginUpdate) {
+      window.__zusagePluginState = state.pluginUpdate = strippedInit;
+    }
+  }
   /* v268：粘性升级 window 级跨代际——热重载/重启后新实例直接继承上一代轮表。
    * v255 的代际内粘性在新代际首帧恰逢 serve 空闲回收/重启窗口（帧缺 speed_history）时
    * 为空，速度 Tooltip 闪回旧版整卡（用户实报「现在变成老版本了」；本地 json 链实测
@@ -1271,44 +1458,34 @@
     });
     return found || { sid: sid, workspace_identity: identity, remote: true, remote_missing: true };
   }
-  window.__zusageUpdate = function (d) {
-    var isMobile = typeof mobileMode !== "undefined" && mobileMode;
-    if (stale() || !d || (d.error && !isMobile)) return;
-    /* 移动帧按 target/binding/scopeKind 隔离：换目标时清远端缓存，不复用上一目标的快照。
-     * 轮表在移动启动时已置空且移动路径不会写入（setter 受 !isMobile 守卫），无需逐帧清。 */
-    if (isMobile) {
-      var mc = mobileContext(d, ""), keyMobile = JSON.stringify([mc.taskId, mc.binding, mc.scopeKind]);
-      if (keyMobile !== mobileBinding) {
-        mobileBinding = keyMobile;
-        Object.keys(remoteCache).forEach(function (k) { delete remoteCache[k]; });
-        Object.keys(remoteTodayCache).forEach(function (k) { delete remoteTodayCache[k]; });
-      }
-      FATAL.spdFrame = { t: Date.now(), has: mc.row && d.speed_history ? 1 : 0, sticky: 0, turns: 0 };
-    }
-    if (typeof zuSnapRef === "function") zuSnapRef(d, isMobile);   // F-01 规则 27：_ref 指纹帧先于粘性链还原成同一对象引用
+  /* v498 C 阶段：桌面帧级预处理（specs/statusbar-cross-platform-architecture.md）——
+   * speed_days/speed_history 粘性复用、按远端目标保存今日量、受管 worktree 与压缩边界表
+   * 捕获。每次收到快照、分发给各实例之前执行一次（__zusageUpdate 唯一调用点），返回同一
+   * 帧对象（原地增强，不复制）。手机实现由 loader 交付（20 分片 zuMobilePrepareFrame），
+   * 走 __zusageUpdate 的移动分支。 */
+  function zuDesktopPrepareFrame(d) {
+    if (typeof zuSnapRef === "function") zuSnapRef(d, false);   // Expand reference frames before updating the sticky data.
     /* v384（M3/S10 修复）：speed_days 粘性逐帧独立执行，不再挂在「缺轮表」分支——
      * 正常帧恒有 speed_history，原位会让捕获/回填在主路径死代码化（speed_days 单独
      * 瞬时失败时既不回填也不更新）。语义：新帧有 days 即捕获+写 window；缺 days
      * （None）回填粘性；days 在场但空/畸形不粘不回填（与轮表空帧不粘同口径）。 */
-    if (!isMobile) {
-      if (d.speed_days && d.speed_days.days && d.speed_days.days.length) {
-        lastSpeedDays = d.speed_days;
-        try { window.__zusageSpdDaysSticky = lastSpeedDays; } catch (_) { }
-      } else if (!d.speed_days && typeof lastSpeedDays !== "undefined" && lastSpeedDays) {
-        d.speed_days = lastSpeedDays;
-      }
+    if (d.speed_days && d.speed_days.days && d.speed_days.days.length) {
+      lastSpeedDays = d.speed_days;
+      try { window.__zusageSpdDaysSticky = lastSpeedDays; } catch (_) { }
+    } else if (!d.speed_days && typeof lastSpeedDays !== "undefined" && lastSpeedDays) {
+      d.speed_days = lastSpeedDays;
     }
     /* v255：粘性统一轮表。常驻 serve 重启/空闲回收时主进程会回退到一次性 json，
      * 那一帧可能缺 speed_history；沿用本代最近一份有界轮表，速度 Tooltip 不再
      * 在 V2 与旧版整卡之间闪回。首帧尚无轮表（旧 Python/查询失败）才回退旧布局。 */
-    if (!isMobile && d.speed_history && d.speed_history.turns && d.speed_history.turns.length) {
+    if (d.speed_history && d.speed_history.turns && d.speed_history.turns.length) {
       lastSpeedHistory = d.speed_history;
       try { window.__zusageSpdSticky = lastSpeedHistory; } catch (_) { }
       /* v257 帧级诊断 + v384 sd 分量：has/sticky/turns=轮表链，sd=本帧（含粘性回填后）
        * speed_days 在场与否——M3/S10 修复前该链无诊断分量，分支错位不可见。 */
       FATAL.spdFrame = { t: Date.now(), has: 1, sticky: 0, turns: d.speed_history.turns.length,
         sd: d.speed_days ? 1 : 0 };
-    } else if (!isMobile) {
+    } else {
       var stickyHit = !d.speed_history && typeof lastSpeedHistory !== "undefined" && lastSpeedHistory;
       if (stickyHit) d.speed_history = lastSpeedHistory;
       /* v257 帧级诊断：缺字段/None 帧记 0，粘性补帧记 1——再出现象时 diag 直接可定位是
@@ -1316,7 +1493,7 @@
       FATAL.spdFrame = { t: Date.now(), has: 0, sticky: stickyHit ? 1 : 0, turns: 0,
         sd: d.speed_days ? 1 : 0 };
     }
-    if (!isMobile && d.remote_today) for (var key in d.remote_today) {
+    if (d.remote_today) for (var key in d.remote_today) {
       if (d.remote_today[key] && typeof d.remote_today[key] === "object") {
         remoteTodayCache[key] = d.remote_today[key];
         var tks = Object.keys(remoteTodayCache);
@@ -1325,15 +1502,43 @@
     }
     /* 受管 worktree 事实（specs/worktree-branch.md）：先于尾部 render 循环捕获，同帧
      * refreshWants → publishGitPaths 即可用新映射覆写 Git chip 查询路径；缺帧沿用上一份。 */
-    if (!isMobile && d.worktrees && typeof d.worktrees === "object") {
+    if (d.worktrees && typeof d.worktrees === "object") {
       lastWorktrees = d.worktrees;
       try { window.__zusageWorktrees = d.worktrees; } catch (_) { }
     }
     /* v421 压缩边界表：同 worktrees 捕获位（尾部 render 循环之前），标注函数直接读
      * lastCompactions，不要求每帧都在场。 */
-    if (!isMobile && d.compactions && typeof d.compactions === "object") {
+    if (d.compactions && typeof d.compactions === "object") {
       lastCompactions = d.compactions;
       try { window.__zusageCmpSticky = lastCompactions; } catch (_) { }
+    }
+    return d;
+  }
+  window.__zusageUpdate = function (d) {
+    var isMobile = typeof mobileMode !== "undefined" && mobileMode;
+    if (stale() || !d || (d.error && !isMobile)) return;
+    /* v498 C 阶段：帧级预处理收敛到平台 prepareFrame（每次收到快照、分发给各实例之前）。
+     * 桌面调本端实现（粘性与今日量缓存）；手机调 loader 交付实现（交付前复检），返回假值
+     * =本端判定不可分发，本次终止。平台实现缺席（A 阶段 fail-closed）时帧原样分发，render
+     * 保留等待态。 */
+    if (isMobile) {
+      if (zuPlat && typeof zuPlat.prepareFrame === "function") {
+        var pf = zuPlat.prepareFrame(d);
+        if (!pf) return;
+        d = pf;
+      }
+      /* 移动帧按 target/binding/scopeKind 隔离：换目标时清远端缓存，不复用上一目标的快照。
+       * 轮表在移动启动时已置空且移动路径不会写入（setter 受 !isMobile 守卫），无需逐帧清。 */
+      var mc = mobileContext(d, ""), keyMobile = JSON.stringify([mc.taskId, mc.binding, mc.scopeKind]);
+      if (keyMobile !== mobileBinding) {
+        mobileBinding = keyMobile;
+        Object.keys(remoteCache).forEach(function (k) { delete remoteCache[k]; });
+        Object.keys(remoteTodayCache).forEach(function (k) { delete remoteTodayCache[k]; });
+      }
+      FATAL.spdFrame = { t: Date.now(), has: mc.row && d.speed_history ? 1 : 0, sticky: 0, turns: 0 };
+    } else {
+      d = zuDesktopPrepareFrame(d);
+      if (!d) return;
     }
     state.data = d;
     for (var i = 0; i < instances.length; i++) {
@@ -1370,6 +1575,14 @@
   var accountHubCallbacks = {};
   window.__zuAhRequest = pluginRequest;
   function pluginRequest(action, extra, done) {
+    if (typeof action === "string" && /^quota(?:-|$)/.test(action) && !zuFeatureEnabled("planQuota")) return "";
+    if (["auto", "restart-notice", "check", "update", "relaunch", "release-notes", "release-notes-list"].indexOf(action) >= 0 &&
+        !zuFeatureEnabled("pluginUpdates")) return "";
+    if (typeof action === "string" && /^(?:enhance|prompt-enhance|enhance-history|enhance-provider|model-pull-)/.test(action) &&
+        !zuFeatureEnabled("promptEnhance")) return "";
+    if (action === "open-ext-view" && !zuFeatureEnabled("nativeContext")) return "";
+    if ((action === "autocompact-patch" || action === "autocompact-config") && !zuFeatureEnabled("autoCompactThreshold")) return "";
+    if (typeof action === "string" && /^resmon-/.test(action) && typeof supportsFeature === "function" && !supportsFeature("systemStatus")) return "";
     var o = { action: action };
     if (extra !== undefined) {
       if (extra && typeof extra === "object") Object.assign(o, extra);
@@ -1385,6 +1598,15 @@
     window.__zusagePluginRequests.push(o);
     return o.requestId || "";
   }
+  function requestHostAction(feature, action, args, done) {
+    var allowed = !mobileMode && feature === "nativeContext" && action === "open-ext-view";
+    if (!allowed || !zuFeatureEnabled(feature)) {
+      if (typeof done === "function") done({ ok: false, kind: "unsupported" });
+      return "";
+    }
+    return pluginRequest(action, args, done);
+  }
+  if (typeof supportsFeature === "function" && !supportsFeature("systemStatus")) sysmonWantRecalc();
   function forgetPluginRequest(id) { if (id) { delete pluginRequestCallbacks[id]; delete accountHubCallbacks[id]; } }
   window.__zusagePluginResult = function (result) {
     if (!result || typeof result.id !== "string") return;

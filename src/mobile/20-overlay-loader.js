@@ -22,11 +22,15 @@
     /* 沿用既有 heartbeat，不额外注册计时器；公告与无效帧均不能续数据寿命。 */
     if (expireReady(now) && active && !disposed) deliverFrame();
   }
+  /* ready 帧过期降级与交付复检共用的不可用空帧：按目标三元组现算，换键清缓存与
+   * 空态渲染由 __zusageUpdate/render 的既有链承接。 */
+  function unavailableFrame(mobile) {
+    return emptyFrame("unavailable", { target: { taskId: mobile.taskId },
+      binding: mobile.binding, scopeKind: mobile.scopeKind });
+  }
   function expireReady(now) {
     if (pendingFrame.mobile.state !== "ready" || !readyUntil || now <= readyUntil) return false;
-    var mobile = pendingFrame.mobile;
-    pendingFrame = emptyFrame("unavailable", { target: { taskId: mobile.taskId },
-      binding: mobile.binding, scopeKind: mobile.scopeKind });
+    pendingFrame = unavailableFrame(pendingFrame.mobile);
     readyUntil = 0;
     return true;
   }
@@ -169,6 +173,94 @@
     return true;
   }
 
+  /* ---------- v497 平台适配交付（specs/statusbar-cross-platform-architecture.md A 阶段） ----------
+   * 远控页面已实现的功能清单；未登记的 ID 按 overlay 侧注册表判定后恒为不支持（隐藏）。
+   * 本端 functions 与桌面 overlay 经脚本节点临时属性交付：appendChild 同步执行 overlay，
+   * 启动时从 document.currentScript 取走并校验，本函数在 finally 移除临时属性与节点。
+   * 依赖脚本管理器的执行环境——真实远控页面验收前，该接线按待验证处理（构建回归只锁
+   * 源码形态）；若页面隔离导致节点属性不可读，回退方案见规格 A 阶段接线条款。 */
+  var ZU_MOBILE_FEATURES = ["mobileScriptLink"];   /* B 阶段：推送管理（manageRelayPush）未在本端实现 */
+  function zuMobileSupportsFeature(id) { return ZU_MOBILE_FEATURES.indexOf(id) >= 0; }
+
+  /* ---------- v498 C 阶段平台函数（specs/statusbar-cross-platform-architecture.md） ----------
+   * 四个接口的手机实现，与 supportsFeature 一起经 loadOverlay 的 functions 对象交付；
+   * 缺失任一按 A 阶段 fail-closed 处理（overlay 侧必需清单校验）。 */
+
+  /* prepareFrame(frame) → frame|null：交付前帧复检。只取中继接收器已验收且仍有效的帧——
+   * handleFrameBytes 已按 frameKind/acceptDataOrder/数据 TTL 验收并写入 pendingFrame，
+   * expireReady 到期即降级为不可用帧；这里防御非 deliverFrame 链路的畸形结构（无效返回
+   * null，overlay 丢弃本帧、保持既有等待/不可用口径），交付时已过有效窗口的 ready 帧
+   * 不再丢帧：先 expireReady(Date.now()) 同步登记态（真实链路里 pendingFrame 一并降级），
+   * 再置 readyUntil=0，按本帧 mobile 三元组现算 unavailable 空帧交付（与 expireReady 共用
+   * unavailableFrame；直注入链 pendingFrame 与入参可能不同步，故不读 pendingFrame）——
+   * __zusageUpdate 换键清上一目标缓存、render 走既有 scopeKey 清理，条面立即转不可用
+   * 空态。换目标（taskId/binding/scopeKind）的缓存清理分工：本端登记的接收资源（残片表、
+   * 桥水位、有效窗口）在帧验收链 acceptDataOrder/removeRelay 收敛；overlay 闭包内的远端
+   * 缓存由 __zusageUpdate 移动分支按 mobileContext 键自行执行，本函数不重复清理。历史
+   * 明细缺失时保持缺失：移动帧永不粘性回填 speed_history/speed_days（粘性变量在 overlay
+   * 启动时已按移动模式置空，移动路径不写），有效帧原样返回。 */
+  function zuMobilePrepareFrame(d) {
+    if (!record(d) || !record(d.mobile)) return null;
+    if (d.mobile.state === "ready") {
+      if (!record(d.session) || !Array.isArray(d.recent)) return null;
+      if (readyUntil && Date.now() > readyUntil) {
+        expireReady(Date.now());
+        readyUntil = 0;
+        return unavailableFrame(d.mobile);
+      }
+    }
+    return d;
+  }
+
+  /* selectView(frame, pane) → view：目标核对与选数。pane 是这条状态条当前所属的聊天上下文
+   * （{sid, pid}）。沿用原 mobileContext 的目标核对规则（taskId/binding/scopeKind 格式
+   * 校验、页面聊天已切换立即转等待、ready 帧唯一目标行完整性 fail-closed），从已验证的
+   * 中继帧选唯一目标行和投影里的今日量；同帧可供多次渲染。返回 {state, scopeKey, session,
+   * today, mobile, pickedSid}：空态 session/today 为 null（数值 0 原样保留在 session 内），
+   * scopeKey 供界面在换聊天或换绑定时清理旧明细，mobile 供既有空态/精简判断消费。 */
+  function zuMobileSelectView(d, pane) {
+    var sid = pane && typeof pane.sid === "string" ? pane.sid : "";
+    var m = d && d.mobile, out = { taskId: "", binding: "", scopeKind: "", state: "waiting", row: null };
+    function miss() {
+      return { state: out.state,
+        scopeKey: JSON.stringify([sid || out.taskId, out.taskId, out.binding, out.scopeKind, out.state]),
+        session: null, today: null, mobile: out, pickedSid: sid || out.taskId };
+    }
+    if (!m || typeof m !== "object" || Array.isArray(m)) return miss();
+    var id = /^[A-Za-z0-9_-]{1,128}$/;
+    out.taskId = typeof m.taskId === "string" && id.test(m.taskId) ? m.taskId : "";
+    out.binding = typeof m.binding === "string" && id.test(m.binding) ? m.binding : "";
+    out.scopeKind = m.scopeKind === "local" || m.scopeKind === "remote" ? m.scopeKind : "";
+    out.state = ["ready", "waiting", "unavailable", "upgrade"].indexOf(m.state) >= 0 ? m.state : "unavailable";
+    /* 页面聊天已切换：立即转等待，绝不借上一目标的数据。 */
+    if (sid && sid !== out.taskId && !(out.state === "upgrade" && m.taskId === "")) {
+      out.state = "waiting";
+      return miss();
+    }
+    if (out.state !== "ready") return miss();
+    var rows = d.recent, row = Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+    if (d.error || !out.taskId || !out.binding || !out.scopeKind || d.mine !== out.taskId ||
+        !d.session || d.session.sid !== out.taskId || !row || row.sid !== out.taskId ||
+        row.workspace_identity !== undefined || row.remote_target !== undefined ||
+        (out.scopeKind === "remote" ? row.remote !== true : !!row.remote) || row.remote_error || row.remote_missing) {
+      out.state = "unavailable";
+      return miss();
+    }
+    out.row = row;
+    var picked = sid || out.taskId;
+    return { state: "ready",
+      scopeKey: JSON.stringify([picked, out.taskId, out.binding, out.scopeKind, out.state]),
+      session: row, today: d.today, mobile: out, pickedSid: picked };
+  }
+
+  /* publishPaneDemand(panes)：手机实现留空——查询目标由可信桌面窗口和 live 桥决定，
+   * 聊天切换只影响本页对收到数据的选择，不向任何桌面泵发布关注集合。 */
+  function zuMobilePublishPaneDemand() {}
+
+  /* startLiveSpeed(pane, onChange) → stop：流式估速入口的手机实现。中继投影帧的 avg_tps
+   * 等可用数据走普通快照路径显示，本端不绑页面 store、不启动桌面心跳，返回空清理函数；
+   * 桌面桥绑定数与新增心跳数应为零（tests/overlay-mobile-context.test.cjs）。 */
+  function zuMobileStartLiveSpeed() { return function zuMobileStopLiveSpeed() {}; }
   /* 唯一 UI 的源码随油猴脚本构建固定；激活前显式启用远控快照上下文。 */
   function loadOverlay() {
     if (overlayReady || !active || disposed || !document.body) return;
@@ -182,6 +274,16 @@
         mobileRelayEnabled: false, mobileRelaySupported: false,
       });
       script.textContent = OVERLAY_CODE;
+      /* 本代平台函数先于执行挂载；overlay 取走后此处的引用即失效，改清单只影响新代。
+       * C 阶段起 functions 含四个取数/速度接口（overlay 侧必需清单校验，见 00 分片 zuPlat）。 */
+      script.__zusagePlatformApi = { apiVersion: 1, functions: {
+        supportsFeature: zuMobileSupportsFeature,
+        prepareFrame: zuMobilePrepareFrame,
+        selectView: zuMobileSelectView,
+        publishPaneDemand: zuMobilePublishPaneDemand,
+        startLiveSpeed: zuMobileStartLiveSpeed,
+        onDisplayPrefsChanged: zuMobileDisplayPrefsChanged,
+      } };
       host.appendChild(script);
       if (!(window.__zusageOverlay && typeof window.__zusageUpdate === "function")) throw new Error("overlay not active");
       overlayReady = true;
@@ -189,6 +291,7 @@
     } catch (e) {
       stats.errors++; stats.lastError = "overlay: " + e.message;
     } finally {
+      try { if (script.__zusagePlatformApi) delete script.__zusagePlatformApi; } catch (eDel) { }
       if (script.parentNode) script.parentNode.removeChild(script);
     }
   }
@@ -208,9 +311,23 @@
   }
   function readOverlayPrefs() {
     function get(key, fallback) { try { var value = localStorage.getItem(key); return value === null ? fallback : value; } catch (e) { return fallback; } }
-    return { show: get("zusage3.show", "{}"), theme: get("zusage3.theme", "default"), just: get("zusage3.barJust", "between"),
+    var show = {};
+    try { show = JSON.parse(get("zusage3.show", "{}")); } catch (eShow) { show = {}; }
+    if (!show || typeof show !== "object" || Array.isArray(show)) show = {};
+    if (!zuMobileSupportsFeature("gitStatus")) delete show.git;
+    if (!zuMobileSupportsFeature("systemStatus")) delete show.sysmon;
+    return { show: JSON.stringify(show), theme: get("zusage3.theme", "default"), just: get("zusage3.barJust", "between"),
       lang: get("zusage3.lang", "zh"), cnNum: get("zusage3.cnNum", "1"), forceKmb: get("zusage3.forceKmb", "0") };
   }
+  function syncDisplayPrefs(retry) {
+    if (!active || disposed || !relayStates.size) return;
+    var snapshot = JSON.stringify(readOverlayPrefs()), now = Date.now();
+    relayStates.forEach(function (state, ws) {
+      if (state.sentPrefs !== snapshot) sendConfig(0, ws);
+      else if (retry && state.sent > state.ack && now - state.sentAt > 30000) sendConfig(state.sent, ws);
+    });
+  }
+  function zuMobileDisplayPrefsChanged() { syncDisplayPrefs(false); }
   function noteDownlink(body, ws) {
     var state = relayStates.get(ws);
     if (!state) return;
