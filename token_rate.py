@@ -624,7 +624,7 @@ def _en_fulltime(ms):
             f"{t.tm_hour:02d}:{t.tm_min:02d}:{t.tm_sec:02d}")
 
 
-def _L(lang, zh, en):
+def _txt(lang, zh, en):
     """统计行文案分支（与浮层 L(zh, en) 同构，issue #607）：lang=="en" 取英文，其余（缺省/未知值）取中文。"""
     return en if lang == "en" else zh
 
@@ -742,7 +742,7 @@ def _turn_cost(db, sid, turn_id, provider_col=None, creation_col=None):
 def format_turn_line(r, cn=True, force_kmb=False, cost=True, lang="zh"):
     t = r.get("turn")
     if not t:
-        return _L(lang, "暂无本轮请求记录", "No request recorded for this turn")
+        return _txt(lang, "暂无本轮请求记录", "No request recorded for this turn")
     num = fmt_kmb if force_kmb else (fmt_cn if cn else fmt_num)
     big = fmt_kmb if force_kmb else (fmt_cn if cn else fmt_compact)
     # v376 本轮模型 id 去重前置（首次出现顺序，空 id 跳过；旧快照/无模型时不拼）
@@ -753,25 +753,25 @@ def format_turn_line(r, cn=True, force_kmb=False, cost=True, lang="zh"):
     model_prefix = "/".join(seen) + " " if seen else ""
     gen = _gen_duration(t['genMs'], lang) if t.get('genMs') > 0 else '-'
     parts = [
-        f"⚡ {model_prefix}{t['tokPerSec'] if t['tokPerSec'] is not None else '-'} token/s({_L(lang, '本轮', 'this turn')})",
-        f"{_L(lang, '首字', 'TTFT')} {_sec(t['ttftMs'])}s",
-        f"{_L(lang, '输出', 'Output')} {num(t['totalOutput'])}"
-        f"{_L(lang, '(含 ', '(incl. ') + num(t['totalReasoning']) + _L(lang, ' 思考)', ' thinking)') if t['totalReasoning'] else ''}"
-        f" token / {_L(lang, '生成', 'Gen')} {gen}",
+        f"⚡ {model_prefix}{t['tokPerSec'] if t['tokPerSec'] is not None else '-'} token/s({_txt(lang, '本轮', 'this turn')})",
+        f"{_txt(lang, '首字', 'TTFT')} {_sec(t['ttftMs'])}s",
+        f"{_txt(lang, '输出', 'Output')} {num(t['totalOutput'])}"
+        f"{_txt(lang, '(含 ', '(incl. ') + num(t['totalReasoning']) + _txt(lang, ' 思考)', ' thinking)') if t['totalReasoning'] else ''}"
+        f" token / {_txt(lang, '生成', 'Gen')} {gen}",
     ]
     if t["requests"] > 1:
-        seg = _L(lang, " 段 / 峰 ", " segs / Peak ")
+        seg = _txt(lang, " 段 / 峰 ", " segs / Peak ")
         parts.append(f"{t['requests']}{seg}{t['peak']} token/s" if t["peak"] is not None else f"{t['requests']}{seg}-")
     if r.get("session"):
         s = r["session"]
         if s.get("sessionAvg") is not None:
-            parts.append(f"{_L(lang, '会话均', 'Session avg')} {s['sessionAvg']} token/s")
-        parts.append(f"{_L(lang, '累计', 'Session total')} {big(s['totalOutput'])} token")
+            parts.append(f"{_txt(lang, '会话均', 'Session avg')} {s['sessionAvg']} token/s")
+        parts.append(f"{_txt(lang, '累计', 'Session total')} {big(s['totalOutput'])} token")
     # v376 本轮预估费用（受 --no-cost 门控）：价表/费用不可得整段省略，不显假 0
     if cost:
         money = _money(t.get("cost_usd"))
         if money is not None:
-            parts.append(f"{_L(lang, '预估费用', 'Est. cost')} {money}")
+            parts.append(f"{_txt(lang, '预估费用', 'Est. cost')} {money}")
     parts.append(f"⏱ {_en_fulltime(t['lastAt']) if lang == 'en' else _cn_fulltime(t['lastAt'])}")
     return " · ".join(parts)
 
