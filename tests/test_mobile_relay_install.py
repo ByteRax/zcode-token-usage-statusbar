@@ -432,7 +432,7 @@ class MobileInstallTests(unittest.TestCase):
 
         self.assertFalse(result)
         self.assertEqual(self.target.read_bytes(), before)
-        self.assertIn("Cannot safely remove the mobile relay patch", out.getvalue())
+        self.assertIn("Cannot safely remove the mobile relay or identity-bridge patch", out.getvalue())
         self.assertNotIn("Cannot acquire remove lock", out.getvalue())
 
     def test_mobile_only_repack_preserves_current_loader_and_reports_status(self):

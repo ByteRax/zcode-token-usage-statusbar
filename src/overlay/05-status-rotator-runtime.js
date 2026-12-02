@@ -1893,9 +1893,7 @@
     if (!t || !t.closest) return false;
     if (t.closest(".zu-rot-credit")) {
       /* 外链走客户端 openExternal 桥（系统默认浏览器），无桥环境 window.open 兜底（同 ⚙ 取 Key 链接）。 */
-      var zc = window.zcode;
-      if (zc && typeof zc.openExternal === "function") zc.openExternal(ZU_ROTATOR_UPSTREAM_URL);
-      else window.open(ZU_ROTATOR_UPSTREAM_URL, "_blank", "noopener");
+      openHelpUrl(ZU_ROTATOR_UPSTREAM_URL);
       return true;
     }
     if (t.closest(".zu-rot-packs-all")) {
@@ -2421,7 +2419,7 @@
          * 见它；页面可见且空闲时新开的窗格等不到「新轮完成 / 切回可见」这两个发现触发点。一次属性前缀查询
          * （真机实测约 0.04ms，不到本拍输入框查询的十六分之一），不另起定时器；非观察态在入口早退。 */
         if (typeof zuSubDetDiscover === "function") zuSubDetDiscover();
-        refreshWants();
+        publishPaneDemand();
         reportQuotaSelections();
         FATAL.insts = instances.map(function (a) { return a.pid + "=" + (a.getSid() ? a.getSid().slice(-8) : "-"); }).join(" | ");
       } catch (e) { FATAL.coordErr = String((e && e.stack) || e); }

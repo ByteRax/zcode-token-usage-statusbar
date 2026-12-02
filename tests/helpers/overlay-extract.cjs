@@ -63,7 +63,7 @@ const NAMED_SLICES = {
   deepFind: ['    function deepFind() {', '    /* 输入框是否真的露在屏幕上'],
   anchorCard: ['    /* 从 textarea 向上找视觉卡片容器', '    /* 读原生 UI 的上下文总量'],
   ctxBandOf: ['    var CTX_BANDS', '    function html(d) {'],
-  updateLive: ['    function updateLive() {', '    /* v90：心跳'],
+  updateLive: ['    function updateLive() {', '    var ZU_HB_FAST_MS ='],
   autoCompactHelpers: ['    /* ---------- v179 自动压缩阈值（⚙ 面板渲染与提交的单一出口） ---------- */', '    function srcStatusText(sv) {'],
   autoCompactInfoText: ['    /* v179 阈值行文案', '    /* v487 上下文容量弹层分项构成增强'],
   paneScopeHelpers: ['  function collectSidWs()', '  /* ---------- 回复末尾速率行'],
@@ -116,8 +116,9 @@ const INJECT_SLICES = {
   pollPluginRequests: ['async function pollPluginRequests() {', 'setInterval(pollPluginRequests, 1000);'],
   pushPluginState: ['function pushPluginState(wc, state) {', '/* ack 必须先于更新器初始化'],
   deliverPluginRequest: ['function deliverPluginRequest(wc, requestId, result) {', 'async function setAnswerRateLine('],
-  /* v458 子代理统计行：主桥逐问富文本查询段（--current 门与 sess_subagent_ 前缀分支） */
-  turnTextQuery: ['function queryTurnText(sid, wc, plainUnits, forceKmb, unitEpoch, noCost, turnRef) {', '/* ---------- Git 状态旁路查询（v96）'],
+  /* v458 子代理统计行：主桥逐问富文本查询段（--current 门与 sess_subagent_ 前缀分支）；
+     v543（issue #607）签名追加第八参 lang，锚点随签名同步 */
+  turnTextQuery: ['function queryTurnText(sid, wc, plainUnits, forceKmb, unitEpoch, noCost, turnRef, lang) {', '/* ---------- Git 状态旁路查询（v96）'],
   cdpSwitchBlock: ['/* CDP 调试口', 'catch (e) { LOG("cdp remote-debugging-port switch failed:", e.message); }', { includeEnd: true }],
   pendingZipBlock: ['/* ---------- v339 pending 更新包清理自愈', '/* ---------- v202 更新日志'],
   handleReleaseNotesRequest: ['async function handleReleaseNotesRequest(req, wc) {', '\n/* 逐问速率行开关'],

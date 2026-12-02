@@ -14,15 +14,17 @@
 
 无目标 ID 的旧格式帧可显示升级提示。旧帧显式目标与当前分栏不符时，仍显示当前会话的等待态。升级提示不提供会话统计。
 
-远控页面的中继开关保持只读。页面未收到桌面的开关状态，禁用的复选框不用于显示该状态。说明指向桌面用量状态栏的齿轮与「移动端远程控制」分区，在那里查看或修改。
+远控页面的中继开关按平台功能隐藏（specs/statusbar-cross-platform-architecture.md B 阶段）：`supportsFeature("manageRelayPush")` 在远控页面为否，「推送状态栏数据到远控页」设置行与只读说明整体不渲染，本端管理开关归一化为关闭并保存到本端专属键 `zusage3.featureEnabled.manageRelayPush`（值 `"0"`，不进入偏好上行；存储拒写时内存仍关并留诊断，下次启动重新归一化）。旧版「禁用复选框 + 只读说明」形态已退役；页面对 `mobile-relay` 的管理请求数恒为零，桌面端开关与配置写入不受影响。该分区仍保留「正式版脚本链接」（独立功能项 `mobileScriptLink`，两端都支持，可复制）。
+
+平台函数由各端编号分片定义同名实现，启动时绑定一次：桌面绑定本地实现；手机 `loadOverlay` 在插入的脚本节点上临时挂 `{apiVersion, functions}`（含 `supportsFeature`、`prepareFrame`、`selectView`、`publishPaneDemand`、`startLiveSpeed`、`onDisplayPrefsChanged` 的手机实现），overlay 启动同步取走并校验后存本代闭包，loader 在 `finally` 移除临时属性与节点。已有 `__zusageMobileMode` 继续标识页面模式。移动必需函数共六项，缺适配器、契约版本不符或缺任一必需函数时 fail-closed：按不支持处理（关内存、跳过偏好落盘——临时丢失实现不是产品隐藏配置），帧链保持等待/不可用口径。本地 `apiVersion` 只用于页面 loader 与同包 overlay，中继协议不变。取数与速度按 C 阶段收敛：帧级预处理走两端各自的 `prepareFrame`（桌面粘性与今日量缓存；手机交付前复检，交付时已过有效窗口的帧立即按 unavailable 空态交付），分栏渲染取数走 `selectView`（桌面 sessionFor/身份匹配 + 远端今日量按主机选取；手机承接原 mobileContext 的目标核对，空态 `session/today` 为 null，`scopeKey` 驱动换聊天/换绑定清理），分栏关注走 `publishPaneDemand`（手机留空，移动模式不写桌面泵全局），流式估速走 `startLiveSpeed`（手机空清理函数、零桌面心跳）；`00` 分片 `mobileContext` 仅剩 `__zusageUpdate` 移动分支的换目标清缓存键与 spdFrame 诊断消费，`12` 分片 `mobileEmpty` 空态判定与 render 取数同源（走平台 selectView）。共享设置写入显示偏好后合并通知 `onDisplayPrefsChanged`，由远控 loader 回读六个允许上行的显示字段，并按连接分别处理代际确认与重试。
 
 ## 状态所有者
 
 - 宿主 `mobileTaskView` 与唯一 live stash bridge：当前可见目标及桥代际的可信来源。
 - `inject-main.cjs`：桌面窗口、工作区及任务证据校验和实时目标复验；不得通过删除信任门绕过真实故障。
 - `mobile-relay.cjs`：真实 SID+identity 查询、数值投影、匿名 binding、目标专属下行；目标撤销保留宿主原有零查询规则。
-- `src/mobile/`：连接级配置/顺序/分片状态及帧校验；只调用桌面渲染接口。
-- `src/overlay/`：唯一的状态条/UI 与移动上下文空态；远控接收端复用该渲染代码。
+- `src/mobile/`：连接级配置/顺序/分片状态、帧校验与本端平台函数（功能清单、偏好握手、C 阶段四接口的手机实现）；只调用桌面渲染接口。
+- `src/overlay/`：唯一的状态条/UI、移动上下文空态与共享功能归一化（`supportsFeature` 消费端：设置行、导航分区、请求入口）；远控接收端复用该渲染代码，取数经平台 `selectView`/`prepareFrame` 消费手机实现。
 - `scripts/build_mobile_userscript.py`：嵌入与桌面构建逐字节相同的 overlay，产出两变体。
 
 ## 验收

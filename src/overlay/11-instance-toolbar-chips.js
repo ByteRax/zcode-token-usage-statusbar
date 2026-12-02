@@ -1956,6 +1956,7 @@
     }
     function onEnhanceClick() {
       if (inactive()) return;
+      if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) { restoreEnhanceBtn(true); return; }
       if (enhancePhase === "enhancing") {
         if (enhanceSettled) return;   // 写入已提交，等待编辑器状态确认，不再接受取消
         /* v344.1 增强中再点 = 取消：置 settled 丢弃迟到回包（不再应用结果），通知主进程
@@ -2048,6 +2049,11 @@
       var myId = "";
       var finish = function (fn) {
         if (enhanceSettled || inactive()) return;
+        if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) {
+          enhanceSettled = true; enhanceInFlightId = "";
+          if (enhanceWaitTimer) { clearTimeout(enhanceWaitTimer); enhanceWaitTimer = 0; }
+          return;
+        }
         /* 身份不匹配（R1 迟到回包落在 R2 在途之后）只丢弃本回包——enhanceSettled 闩的属主
          * 已是 R2，误置会把 R2 的回包与 75s 兜底一起闩死（第二轮复审探针实证的回归）。 */
         if (!myId || enhanceInFlightId !== myId) return;
@@ -2120,7 +2126,7 @@
               /* Lexical editor.update 异步提交；下一任务读取已提交状态，不能同步判失败。 */
               enhanceTimer = setTimeout(function () {
                 enhanceTimer = 0;
-                if (inactive() || state.enhanceEnabled === false) return;
+                if (inactive() || state.enhanceEnabled === false || (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance"))) return;
                 if (enhanceCurSid() !== enhanceSid || !enhanceScopeKey || enhanceCurrentScope() !== enhanceScopeKey) {
                   enhanceOriginal = ""; enhanceSid = "";
                   enhanceSetPhase("idle");
@@ -2188,7 +2194,7 @@
      * ReferenceError 被事件分发吞掉静默失效）。挂到入口按钮 __zuOpenEnhSettings 供壳层分发
      * （chip.__zuOpenSub 先例），增强按钮右键菜单同路径复用本函数。 */
     function openEnhSettings() {
-      if (inactive()) return;
+      if (inactive() || (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance"))) return;
       hideEnhanceTip();
       closeEnhanceHistoryFull();
       if (!panel.classList.contains("open")) gear.click();
@@ -2197,7 +2203,7 @@
       if (nav) nav.focus();
     }
     function enhancePromptBtn() {
-      if (inactive() || state.enhanceEnabled === false) { restoreEnhanceBtn(true); return; }
+      if (inactive() || state.enhanceEnabled === false || (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance"))) { restoreEnhanceBtn(true); return; }
       enhanceBridgeLive(composer);   // v480：对账点顺手记下绑定输入框就绪的桥（被宿主清理误摘后凭它找回，见 enhanceInputResolve）
       var btn = null;
       try { btn = (cardCache && cardCache.isConnected) ? cardCache.querySelector(ENHANCE_ANCHOR_SEL) : null; } catch (e) { }
@@ -2625,6 +2631,7 @@
     function onGitClick(e) {
       e.preventDefault();
       e.stopPropagation();
+      if (typeof supportsFeature === "function" && !supportsFeature("gitStatus")) return;
       var capsule = findNativeGitCapsule();
       if (capsule) { openNativeGitCapsule(capsule); return; }
       if (gitRefreshRequestId) return;
@@ -2864,10 +2871,12 @@
     }
     function onSysChipKeyup(e) { if (e && e.key === " ") { e.preventDefault(); if (this) this.click(); } }   // v356 review：Space 激活对齐 git chip 的 keydown+keyup 对（aria-keyshortcuts 已声明）
     function onSysChipClick() {
+      if (typeof supportsFeature === "function" && !supportsFeature("systemStatus")) return;
       try { pluginRequest("sysmon-refresh", {}); } catch (e) { }
       if (this && this.isConnected) showSysTip(this);
     }
     function syncSysmonChip() {
+      if (typeof supportsFeature === "function" && !supportsFeature("systemStatus")) { restoreSysmonChip(); return; }
       if (inactive()) { restoreSysmonChip(); return; }
       if (state.theme !== "compact" || !state.show.sysmon ||
         !(state.sysmonCfg.metrics.cpu || state.sysmonCfg.metrics.mem || state.sysmonCfg.metrics.disk)) {
@@ -3141,6 +3150,7 @@
        本行百分比与原生按钮三者同口径；解析不到总量时只给 token 绝对值；token 数
        v191 起走 fmt()（万/亿/K·M·B 与状态条、tooltip 同一转换链，含强制 KMB 开关）。 */
     function acInfoText(body) {
+      if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("nativeContext")) return "";
       var ep = state.enginePatch;
       if (!ep || ep.state !== "applied") return "";
       var mc = acModeOf(ep.config);
@@ -3519,6 +3529,8 @@
     }
     function syncCompactBtn() {
       if (inactive()) return;
+      var canCompact = !!state.ctxCpt && (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("compactAction"));
+      if (!canCompact && compactDlg) closeCompactDlg();
       var hcs = [];
       try { hcs = document.querySelectorAll(ZU_HC_SEL); } catch (e) { return; }
       for (var i = 0; i < hcs.length; i++) {
@@ -3550,7 +3562,10 @@
           else if (cls3.contains("zu-ac-info")) acInfo = body.children[k];
           else if (cls3.contains("zu-ac-hint")) acHint = body.children[k];
         }
-        if (!extBtn) {
+        if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("nativeContext")) {
+          if (extBtn) extBtn.remove();
+          extBtn = null;
+        } else if (!extBtn) {
           extBtn = document.createElement("button");
           extBtn.type = "button";
           extBtn.className = "zu-ext-ctx-btn";
@@ -3558,6 +3573,7 @@
           extBtn.appendChild(document.createTextNode(L("上下文明细", "Context details")));
           var lastExtOpenAt = 0;
           var onExtCtxOpen = function (e) {
+            if (inactive() || (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("nativeContext"))) return;
             e.stopPropagation();
             e.preventDefault();
             var now = Date.now();
@@ -3598,7 +3614,7 @@
               var fc = trig ? fiberContextOf(trig) : null;
               var rawSid = (fc && fc.snapshot && fc.snapshot.sessionId) || window.__zusageWantSid || "";
               var sid = String(rawSid).indexOf("sess_") === 0 ? String(rawSid) : "";
-              pluginRequest("open-ext-view", { viewId: "context", sessionId: sid });
+              requestHostAction("nativeContext", "open-ext-view", { viewId: "context", sessionId: sid });
             }
           };
           extBtn.addEventListener("pointerdown", onExtCtxOpen);
@@ -3612,7 +3628,7 @@
         }
         /* v200 压缩按钮开关（issue #174）：关闭=摘除已注入按钮（弹层还原原生形态，阈值
          * 行顶到按钮原位）；开启=幂等重挂 + 位置兜回（紧贴「剩余额度」段上方，无则容器尾） */
-        if (!state.ctxCpt) {
+        if (!canCompact) {
           if (exist) exist.remove();
           exist = null;
         } else if (exist) {   // 幂等 + 位置兜回：紧贴「剩余额度」段上方（无则容器尾），且紧跟在 extBtn 之后
@@ -3733,6 +3749,7 @@
       compactAnchor = null; compactFn = null;
     }
     function openCompactDlg(anchorBtn) {
+      if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("compactAction")) { closeCompactDlg(); return; }
       closeCompactDlg();
       compactAnchor = anchorBtn || null;
       /* fiber 提交函数只在打开瞬间解析（此刻弹层必存活、锚点几何可信）；确认时弹层可能
@@ -3823,6 +3840,7 @@
       try { ok.focus(); } catch (e) { }
     }
     function compactSend(anchorEl) {   // 返回 "" = 已提交；否则错误文案
+      if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("compactAction")) { closeCompactDlg(); return L("当前平台暂不支持压缩操作", "Compaction is not supported on this platform"); }
       /* 主通道（v109 用户指定「直接调发送会话的接口」；v110 改在打开瞬间解析缓存）：
        * fiber 上原生残留的 onSendCompressionCommand——SessionPane 自己的程序化压缩入口，
        * 直接 dispatchCommand("compact") 命令信封，不碰输入框/发送键，流式中也交给引擎
@@ -3852,6 +3870,7 @@
     }
     function onCompactClick(e) {
       if (inactive()) return;   // 停用实例的残留按钮（新代际清扫前的窗口期）无声失效
+      if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("compactAction")) { closeCompactDlg(); return; }
       e.preventDefault();
       e.stopPropagation();   // 弹层内点击不外泄（Radix/宿主不响应这次 click）
       openCompactDlg(e.currentTarget);

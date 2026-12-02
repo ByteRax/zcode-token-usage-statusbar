@@ -778,6 +778,7 @@
      * 服务端下发、自动跟随模型，优先级高于 catalog 查表和 config fallback。 */
     var nativeCtx = { val: 0, at: 0 };
     function readNativeCtx(card) {
+      if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("nativeContext")) { nativeCtx.val = 0; nativeCtx.at = Date.now(); return 0; }
       if (Date.now() - nativeCtx.at < 5000) return nativeCtx.val;
       nativeCtx.at = Date.now();
       var els = card.querySelectorAll("button, [aria-label], [title]");

@@ -1313,10 +1313,15 @@ function zuRcSetLogWant() {
 }
 /* 启停持久诊断日志：写配置走 zuRcSetCfg（diagnostics.log 已在 change 路径落），主进程侧经
  * resmon-log-config 同步开关/预算/保留；关闭、总开关关、stale、dispose 停转发并清定时器。 */
+/* 统一门控：远控页或本端未支持 systemStatus 时不发 resmon-* 主进程请求，避免先起兜底定时器干等超时。 */
+function zuRcSetBlocked() {
+  return (typeof window !== "undefined" && !!window.__zusageMobileMode) ||
+    (typeof supportsFeature === "function" && !supportsFeature("systemStatus"));
+}
 function zuRcSetLogConfig() {
   var c = zuRcSetCfgSafe(), dg = c.diagnostics || {};
   var on = zuRcSetLogWant();
-  if (typeof pluginRequest !== "function" || (typeof window !== "undefined" && window.__zusageMobileMode)) { if (!on) zuRcSetLogStop(); return; }
+  if (typeof pluginRequest !== "function" || zuRcSetBlocked()) { if (!on) zuRcSetLogStop(); return; }
   try {
     pluginRequest("resmon-log-config", {
       enabled: !!on,
@@ -1384,7 +1389,7 @@ function zuRcSetLogCollect() {
  * 最多重试 2 次；仍失败或 8s 未回 → 丢弃本批并计入本地丢弃计数（状态行「本地丢弃 N」），
  * 不静默消失。结算即清兜底定时器并 unref。 */
 function zuRcSetLogSend(lines) {
-  if (!lines.length || typeof pluginRequest !== "function") return;
+  if (!lines.length || typeof pluginRequest !== "function" || zuRcSetBlocked()) return;
   var settled = false, fb = null;
   function settle(outcome) {
     if (settled) return;
@@ -1431,7 +1436,7 @@ function zuRcSetLogStop() {
 }
 /* 状态行（节流 5s）：resmon-log-status → [data-zu-rc-logstat] 原地更新；中性呈现，无日志「未启用」。 */
 function zuRcSetLogStatusRefresh(force) {
-  if (typeof pluginRequest !== "function" || typeof document === "undefined" || !document.querySelector) return;
+  if (typeof pluginRequest !== "function" || zuRcSetBlocked() || typeof document === "undefined" || !document.querySelector) return;
   var now = Date.now();
   if (!force && now - zuRcLogStatAt < 5000) return;
   zuRcLogStatAt = now;
@@ -1456,7 +1461,7 @@ function zuRcSetLogStatusRefresh(force) {
 }
 /* 能力表并集（打开资源子页时节流拉一次）：旧主进程拒答保持现状（「需完全重启」提示不变）。 */
 function zuRcSetCapsRefresh(force) {
-  if (typeof pluginRequest !== "function" || (typeof window !== "undefined" && window.__zusageMobileMode)) return;
+  if (typeof pluginRequest !== "function" || zuRcSetBlocked()) return;
   if (typeof zuRcStoreHasV2 === "function" && !zuRcStoreHasV2()) return;
   var now = Date.now();
   if (!force && now - zuRcSetCapsReqAt < 60000) return;
@@ -1476,7 +1481,7 @@ function zuRcSetCapsRefresh(force) {
 /* 迁移预览来源兜底：渲染端 det.settings 为 null 时取主进程镜像（resmon-migrate-read，只读；
  * 两者都无 → 子页维持「未检测到」。绝不写 lagfix.settings.v1。 */
 function zuRcSetMigrateMirrorFetch() {
-  if (zuRcSetMigrateMirror || typeof pluginRequest !== "function" || (typeof window !== "undefined" && window.__zusageMobileMode)) return;
+  if (zuRcSetMigrateMirror || typeof pluginRequest !== "function" || zuRcSetBlocked()) return;
   try {
     pluginRequest("resmon-migrate-read", { source: "lagfix-settings" }, function (res) {
       if (typeof stale === "function" && stale()) return;
@@ -1533,7 +1538,7 @@ function zuRcSetProbeRun(el) {
     if (!zuRcSetProbeCancelAsked) zuRcSetProbeStat(el, L("探测进行中", "probe already running"));
     return;
   }
-  if (typeof pluginRequest !== "function" || (typeof window !== "undefined" && window.__zusageMobileMode)) { zuRcSetProbeStat(el, L("主进程桥不可用", "bridge unavailable")); return; }
+  if (typeof pluginRequest !== "function" || zuRcSetBlocked()) { zuRcSetProbeStat(el, L("主进程桥不可用", "bridge unavailable")); return; }
   var now = Date.now();
   if (now - zuRcSetProbeAt < 1000) { zuRcSetProbeStat(el, L("探测过于频繁，请稍候", "probe rate limited")); return; }
   zuRcSetProbeAt = now;
@@ -1572,7 +1577,7 @@ function zuRcSetProbeCancel(el) {
   zuRcSetProbeCancelAsked = true;
   zuRcSetProbeStat(el, L("正在取消…", "cancelling…"));
   if (zuRcSetProbeCx) { try { clearTimeout(zuRcSetProbeCx); } catch (e) { } zuRcSetProbeCx = 0; }
-  if (typeof pluginRequest !== "function" || (typeof window !== "undefined" && window.__zusageMobileMode)) { zuRcSetProbeFinish(el, seq, L("已取消", "cancelled"), true); return; }
+  if (typeof pluginRequest !== "function" || zuRcSetBlocked()) { zuRcSetProbeFinish(el, seq, L("已取消", "cancelled"), true); return; }
   zuRcSetProbeCx = setTimeout(function () { zuRcSetProbeCx = 0; zuRcSetProbeFinish(el, seq, L("已请求取消（主进程未应答）", "cancel requested (main process did not answer)"), true); }, 1500);
   if (zuRcSetProbeCx && typeof zuRcSetProbeCx.unref === "function") zuRcSetProbeCx.unref();
   try {
@@ -1628,7 +1633,7 @@ function zuRcSetDlReport(el) {
     zuRcSetDlReportBlob(txt, el);
   }
   try {
-    if (typeof pluginRequest !== "function" || (typeof window !== "undefined" && window.__zusageMobileMode)) { fallback(); return; }
+    if (typeof pluginRequest !== "function" || zuRcSetBlocked()) { fallback(); return; }
     fbTimer = setTimeout(fallback, 8000);
     pluginRequest("resmon-report-save", { text: txt }, function (res) {
       if (fbTimer !== null) { clearTimeout(fbTimer); fbTimer = null; }

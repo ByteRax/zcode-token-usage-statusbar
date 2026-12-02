@@ -15,6 +15,10 @@
                                          即用量行的 parent_user_message_id，只认该会话内对应的那一轮，
                                          且 turn_usage 已有该轮终态行（完成、取消或出错）才输出，否则为空
   python3 token_rate.py --json           JSON 输出
+  python3 token_rate.py --turn --current --lang en
+                                         本问统计行文案取英文（inject-main.cjs 按渲染端 ⚙ 语言转达，
+                                         仅 "en" 生效、其余取值与缺省都是中文；数字格式仍只由
+                                         --no-cn-units / --force-kmb 决定）
   python3 token_rate.py --session sess_xxx 显式指定会话（优先于下面两个环境变量；钩子下达
                                          的统计指令带此参数，防止模型迟迟才跑该命令时，
                                          并行会话抢先提问把"最近提问会话"状态覆盖掉）
@@ -609,14 +613,31 @@ def _cn_fulltime(ms):
             f"{t.tm_hour} 点 {t.tm_min} 分 {t.tm_sec} 秒")
 
 
+_EN_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _en_fulltime(ms):
+    """英文采样时刻（issue #607）：`Dec 2, 2026 14:15:24`——月缩写、日不补零、24 小时制、时分秒补零。
+    月名写死、不读 locale：Windows 中文系统的 Python 默认仍是 C locale，strftime 的 %b 不可靠。"""
+    t = time.localtime(ms / 1000)
+    return (f"{_EN_MONTHS[t.tm_mon - 1]} {t.tm_mday}, {t.tm_year} "
+            f"{t.tm_hour:02d}:{t.tm_min:02d}:{t.tm_sec:02d}")
+
+
+def _txt(lang, zh, en):
+    """统计行文案分支（与浮层 L(zh, en) 同构，issue #607）：lang=="en" 取英文，其余（缺省/未知值）取中文。"""
+    return en if lang == "en" else zh
+
+
 def _sec(ms):
     return f"{ms / 1000:.1f}" if isinstance(ms, (int, float)) else "-"
 
 
-def _gen_duration(ms):
+def _gen_duration(ms, lang="zh"):
     """本轮行「生成 <耗时>」：分级中文单位（overlay-ui.md 时间文案规范）。
     <60s 沿用 _sec 一位小数 `3.2s`；≥60s `7分44.8秒`；≥1h `1时2分4.8秒`。
-    秒保留一位小数、分/时取整不补零，数字与单位紧邻。非数值/≤0 返回 `-`/`0.0s`。"""
+    秒保留一位小数、分/时取整不补零，数字与单位紧邻。非数值/≤0 返回 `-`/`0.0s`。
+    lang=="en"（issue #607）：`7m 44.8s` / `1h 2m 4.8s`——数字与单位紧邻、时段间留空格。"""
     if not isinstance(ms, (int, float)):
         return "-"
     if ms <= 0:
@@ -629,6 +650,9 @@ def _gen_duration(ms):
         return f"{total_tenths / 10:.1f}s"
     minutes, sec10 = divmod(total_tenths, 600)   # 600 个 0.1s = 1 分；商=分钟、余=0.1s
     hours, minutes = divmod(minutes, 60)          # 60 分钟 = 1 时
+    if lang == "en":
+        sec_txt = f"{sec10 / 10:.1f}s"
+        return f"{hours}h {minutes}m {sec_txt}" if hours else f"{minutes}m {sec_txt}"
     sec_txt = f"{sec10 / 10:.1f}秒"
     if hours:
         return f"{hours}时{minutes}分{sec_txt}"
@@ -713,10 +737,12 @@ def _turn_cost(db, sid, turn_id, provider_col=None, creation_col=None):
 
 # 本问统计行（回复收尾自测用）。调用方判定 turn 为空时（含 --current 守卫）不显示任何行。
 # cn 缺省 True 与渲染端「中文单位」开关默认开启一致；只有开关关闭时 inject-main 才传 --no-cn-units。
-def format_turn_line(r, cn=True, force_kmb=False, cost=True):
+# lang（issue #607）：界面文案语言——渲染端 ⚙ 语言经 inject-main 以 --lang en 转达，缺省与其余取值
+# 中文；数字格式不随语言分支，仍只由 cn / force_kmb 决定。
+def format_turn_line(r, cn=True, force_kmb=False, cost=True, lang="zh"):
     t = r.get("turn")
     if not t:
-        return "暂无本轮请求记录"
+        return _txt(lang, "暂无本轮请求记录", "No request recorded for this turn")
     num = fmt_kmb if force_kmb else (fmt_cn if cn else fmt_num)
     big = fmt_kmb if force_kmb else (fmt_cn if cn else fmt_compact)
     # v376 本轮模型 id 去重前置（首次出现顺序，空 id 跳过；旧快照/无模型时不拼）
@@ -725,27 +751,28 @@ def format_turn_line(r, cn=True, force_kmb=False, cost=True):
         if m and m not in seen:
             seen.append(str(m))
     model_prefix = "/".join(seen) + " " if seen else ""
-    gen = _gen_duration(t['genMs']) if t.get('genMs') > 0 else '-'
+    gen = _gen_duration(t['genMs'], lang) if t.get('genMs') > 0 else '-'
     parts = [
-        f"⚡ {model_prefix}{t['tokPerSec'] if t['tokPerSec'] is not None else '-'} token/s(本轮)",
-        f"首字 {_sec(t['ttftMs'])}s",
-        f"输出 {num(t['totalOutput'])}"
-        f"{'(含 ' + num(t['totalReasoning']) + ' 思考)' if t['totalReasoning'] else ''}"
-        f" token / 生成 {gen}",
+        f"⚡ {model_prefix}{t['tokPerSec'] if t['tokPerSec'] is not None else '-'} token/s({_txt(lang, '本轮', 'this turn')})",
+        f"{_txt(lang, '首字', 'TTFT')} {_sec(t['ttftMs'])}s",
+        f"{_txt(lang, '输出', 'Output')} {num(t['totalOutput'])}"
+        f"{_txt(lang, '(含 ', '(incl. ') + num(t['totalReasoning']) + _txt(lang, ' 思考)', ' thinking)') if t['totalReasoning'] else ''}"
+        f" token / {_txt(lang, '生成', 'Gen')} {gen}",
     ]
     if t["requests"] > 1:
-        parts.append(f"{t['requests']} 段 / 峰 {t['peak']} token/s" if t["peak"] is not None else f"{t['requests']} 段 / 峰 -")
+        seg = _txt(lang, " 段 / 峰 ", " segs / Peak ")
+        parts.append(f"{t['requests']}{seg}{t['peak']} token/s" if t["peak"] is not None else f"{t['requests']}{seg}-")
     if r.get("session"):
         s = r["session"]
         if s.get("sessionAvg") is not None:
-            parts.append(f"会话均 {s['sessionAvg']} token/s")
-        parts.append(f"累计 {big(s['totalOutput'])} token")
+            parts.append(f"{_txt(lang, '会话均', 'Session avg')} {s['sessionAvg']} token/s")
+        parts.append(f"{_txt(lang, '累计', 'Session total')} {big(s['totalOutput'])} token")
     # v376 本轮预估费用（受 --no-cost 门控）：价表/费用不可得整段省略，不显假 0
     if cost:
         money = _money(t.get("cost_usd"))
         if money is not None:
-            parts.append(f"预估费用 {money}")
-    parts.append(f"⏱ {_cn_fulltime(t['lastAt'])}")
+            parts.append(f"{_txt(lang, '预估费用', 'Est. cost')} {money}")
+    parts.append(f"⏱ {_en_fulltime(t['lastAt']) if lang == 'en' else _cn_fulltime(t['lastAt'])}")
     return " · ".join(parts)
 
 
@@ -801,7 +828,8 @@ def main(argv):
         elif r.get("turn"):
             print(format_turn_line(r, cn="--no-cn-units" not in argv,
                                    force_kmb="--force-kmb" in argv,
-                                   cost="--no-cost" not in argv))
+                                   cost="--no-cost" not in argv,
+                                   lang=_value_arg(argv, "--lang")))
         # --current 且本问尚无数据：不输出任何行，调用方据此不显示统计（绝不回退到上一轮）
     else:
         r = query_latest(sid)

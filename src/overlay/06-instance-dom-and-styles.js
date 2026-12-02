@@ -411,9 +411,15 @@
      * → v538 像素伙伴新增 GLM 小智、代码星光及五宠预设；右键直达设置，标题右侧提供互动指南。状态按钮出现时分区落地，跨边缘巡逻自动跳跃，保留拖拽抛掷和叠塔。
      * → v539 像素伙伴随任务阶段切换姿态，长时间思考和执行任务时走动或跳跃；排队消息出现时按队列与状态按钮分区落地。
      * → v540 生成速度准确度与校准加固（2026-12-02 专项审计闭环）：① 实时估速校准迁至真正模块级有界内存 LRU（MAX=64，不落盘），主会话与子代理补齐 8 项防污染门控（observedLive / completedSuccess / 非压缩 / 仅拒未回填驱逐 / 轮次去重 / ≥40 token 且 ≥40 字符 / 0.6–8.0 离群拒收 / 1.0–6.0 钳制 + 0.35 EMA），权威模型身份取自本轮实时选择（禁读滞后 lastView），子代理不再无条件继承父模型 c2t；② turn-stats 保持窗累计续期封顶 4500ms，展示协调器与子代理相对计时加时钟回拨防护；③ 估算态三主题挂零占宽 .zu-est（轻透明度呼吸，reduced-motion 下点状下划线兼容 .zu-ultra，不破坏 6.6em 与十档色阶），V3 单轮提示加权均口径；④ Python 新增三态 query_first_token_cover_rules（保冻结签名、模型级负覆写 + 异构中转站 fail-closed）、_COVERS_CACHE 按水位隔离防跨库与 80s 陈旧、row_gen_ms 补有限数守卫并对齐场景 5（保留场景 4）、_last_valid_rate 与本轮速率过滤辅助源且豁免子代理子会话、V3 筛选在 capFlag=1 时不再泄漏被截断模型。
-     * → v543 硬件传感器增强（Fastfetch 可选组件，specs/fastfetch-sensor-enhancement.md）：新增 05-resmon-fastfetch 分片，在「资源监控」Tab 顶部原地渲染组件卡片（19 状态矩阵、原生确认框等待态、主进程推送 seq 去重、旧 loader 握手、真实下载进度与 committing 禁取消、aria-live 节流播报与焦点保持、窄屏 wrap 全走设计 Token）；系统 Tooltip 温度标签按 primaryKind 动态切换（GPU-only 绝不标 CPU）、增 ACPI/SMC/提权副注与逐设备明细、未安装轻量引导直达卡片且不触发下载；temperature:system 趋势 ring 按 source|primaryKind 签名切段；维护诊断报告增脱敏只读字段。
+     * → v543 逐问统计行跟随 ⚙ 语言（issue #607）：回答末尾统计行的富文本（token_rate.py format_turn_line）与占位行（turn-stats.js format）两形态此前写死中文，英文模式下仍露出「首字 / 输出 / 生成 / 累计 / 预估费用」与中文日期。语言经 turn-text 请求的 lang 分量转达，inject-main.cjs 仅在 "en" 时给 Python 加 --lang en，Python 走英文分支（与浮层英文词典、rateTipHTML 说明卡同词：TTFT / Output / Gen / segs / Peak / Session avg / Session total / Est. cost，标记 token/s(this turn)，采样时刻 Dec 2, 2026 14:15:24 不读 locale，生成耗时 7m 44.8s / 1h 2m 4.8s）；占位行 format 新增第四参 lang，「(本轮)」标记英文为「(this turn)」；isRateLine 双语认标记（悬停说明卡与防叠双行对英文行等效）；说明卡「累计」的英文标签对齐为 Session total。缺省与其余取值逐字保持中文，数字格式仍只由 cn / forceKmb 决定；inject-main.cjs 为冷文件，未完全重启时富文本仍中文属预期中间态。代际说明：v541、v542 已被在途分支占用，本条顺延为 v543。
+     * → v544 桌面与远控页共用状态条（PR #612，原 v541 顺延）：平台适配器隔离取数、分栏关注、实时速度和桌面专用功能，远控按同一连接同步六项显示偏好；审查收口修复 syncUpdate 早退、已有本地开关键重复落专属键与恢复支持解锁、广播门控及远控页残留桌面分区/重复 hidden 属性。规格见 specs/statusbar-cross-platform-architecture.md。
+     * → v545 模型选择器倍率徽标：版本未知默认改按 V2 历史套餐口径 + 配置钉代际（specs/model-peak-factor-badge.md）。V2 Max 用户在订阅元数据缺失（BigModel 额度源未启用/订阅接口未回 version 字段）时曾被按 V3 积分口径显示高峰全 1.00×（V2 实为 5.4 2.00×、5.3 3.00×、Flash 0.60×、FlashX 3.00×），低估真实消耗会误导用卡——未知版本改默认 factors（标签中性「额度消耗倍率」、来源链接 usage-revision，宁可高估不低估），段内无 factors 的残缺段才防御性回退 factors_v3（真实历史段恒含 factors）；新增 config.json pricing.peak_plan_version（v2/v3，大小写不敏感，非法值归空=自动）经快照 peak.glm_plan.version_override 下发、优先于订阅元数据（team 由 providerId 判定不被覆盖）。token_pricing.peak_snapshot_segment 增可选 version_override 参（归一化后落段内同名字段），zusage 快照从 load_config 读取传入。
+     * → v546 高峰横条右段改实时倒计时（specs/model-peak-factor-badge.md，v545 已由 PR #615 合入）：横条由「⚡ 当前为高峰期 · 高峰倍率生效中」改为单行「⚡ 当前为高峰期 + 倒计时胶囊 HH:MM:SS + 后进入错峰折扣」，旧右侧静态词永久移除。数据只消费快照 peak.glm_plan.next_change_at（epoch 秒）按绝对目标时刻重算（ceil 秒、上限 99:59:59），不递减计数、不新建峰谷时间表；到期仍是峰帧时显示「⚡ 时段更新中 / 等待更新」，不翻 is_peak、不改倍率、不发请求，等下一权威帧照原逻辑摘除或恢复；deadline 缺失/非法/毫秒误传降级为只留状态、隐藏右段（不渲染 NaN/负值）。复用分支同样走统一渲染并在同秒零写、仅秒变化时写同一数字节点；刷新继续复用 heavy 600ms 与 hcObserver，零新增 timer/observer/IPC/网络。样式新增胶囊与 em 容器查询窄宽降级（≤21em 换「后错峰」、≤17em 只留状态+时间，阈值按实测固有宽度定），横条高度不变；11 分片新增纯函数 zuPeakCountdown。
+     * → v547 账号管家设置分区 v2 + 移动端远控身份桥（PR #617，paixx-gz；v546 已由 PR #616 合入）：⚙ 账号管家分区改行式语言（分组标题 + 两列行 + 预设卡组，样式对齐资源与性能中心，颜色/字号全走语义 Token）；新增「额度刷新方案」四预设（省流 10min/均衡 3min 默认/实时 1min/自定义，与间隔选择双向联动，间隔扩到 1-30 分钟七档）与「胶囊显示方案」三预设 + 四单项（状态点/账号名/套餐徽标/额度条 0-3 条，扁平键 ah_capsule_*，经 ahFrame.settings.capsule 下发，胶囊按偏好渲染，旧主进程无字段=全开向后兼容）；新增「移动端远程控制」分区（远控身份桥：手机登录所选快照账号即可远控本机，电脑任务仍走当前登录账号额度；patch_install.py 第三处主 bundle 定向补丁 getLogin 装配点 + account-remote.cjs 冷模块，未启用/不可用 fail-open 回官方，状态落 remote-control-state.json 仅作展示不含凭据；规格见 specs/account-hub.md 与 specs/asar-install.md）。审查收口：writeState 节流改按内容比对（checkedAt 不再参与，节流失效修复）、快照重捕后失效桥缓存、zuAhRow 死引用清理、config.example.json 登记新键。
+     * → v548 跨端功能门事后审查收口（跟进 PR #612，原 v545 顺延）：补齐全部 6 项专属关闭键功能（planQuota / pluginUpdates / promptEnhance / autoCompactThreshold / manageRelayPush / turnStatsLine）在恢复支持后的点击解锁闭环与解锁态无弹回同步；将 syncQuotaDetailPrefs 与 mobileBox 移出 syncUpdate 的 updatesEnabled 分支并修复 restartNotice 的 disabled 对称性；补全 zuStripHiddenPluginState（含 enhanceContext 与更新次要字段）及广播/请求门控（含 suggest / sysmon-refresh）防解锁后去重吞帧；收紧 panel click 委托（去 label 泛化绕过）与 input 委托并消除 promptEnhance 处的 mobileMode 硬编码；统一 05-resmon-* 的 systemStatus 门控并移除 09-account-hub-settings 远控不可达死代码。
+     * → v549 硬件传感器增强（原 v543 顺延）（Fastfetch 可选组件，specs/fastfetch-sensor-enhancement.md）：新增 05-resmon-fastfetch 分片，在「资源监控」Tab 顶部原地渲染组件卡片（19 状态矩阵、原生确认框等待态、主进程推送 seq 去重、旧 loader 握手、真实下载进度与 committing 禁取消、aria-live 节流播报与焦点保持、窄屏 wrap 全走设计 Token）；系统 Tooltip 温度标签按 primaryKind 动态切换（GPU-only 绝不标 CPU）、增 ACPI/SMC/提权副注与逐设备明细、未安装轻量引导直达卡片且不触发下载；temperature:system 趋势 ring 按 source|primaryKind 签名切段；维护诊断报告增脱敏只读字段。
      */
-    var VERSION = "v543";
+    var VERSION = "v549";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1526,7 +1532,7 @@
       /* 底栏重启按钮的二次确认/发送中与更新区同款强调（.zu-rr-armed 由 syncUpdate 按 restartRequired 挂） */
       ".zu-settings .zu-settings-relaunch.zu-rr-armed{border-color:#ff6b57;color:#ff6b57}" +
       ".zu-settings .zu-settings-relaunch:disabled{opacity:.5;cursor:default}" +
-      /* v543 硬件传感器增强（Fastfetch 可选组件）卡片与 Tooltip 逐设备样式（全走设计 Token，窄屏自动折行无横向滚动） */
+      /* v549 硬件传感器增强（Fastfetch 可选组件）卡片与 Tooltip 逐设备样式（全走设计 Token，窄屏自动折行无横向滚动） */
       ".zu-rc .zu-rc-ff-card{position:relative;padding:10px 12px}" +
       ".zu-rc .zu-rc-ff-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;min-width:0}" +
       ".zu-rc .zu-rc-ff-title{display:inline-flex;align-items:center;gap:6px;min-width:0}" +
@@ -2315,13 +2321,30 @@
       "html:not(.dark) [data-zusage-bkd]:hover,html:not(.dark) [data-zusage-bkd-cache]:hover{background:rgba(0,0,0,.04)}" +
       ".zu-ctx-bkd-tok{margin-left:auto;flex-shrink:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));font-variant-numeric:tabular-nums;white-space:pre}" +
       ".zu-ctx-bkd-tok+span{margin-left:0!important;min-width:0!important}" +
-      /* 模型选择器高峰期横条与悬停时段说明浮层（specs/model-peak-factor-badge.md） */
+      /* 模型选择器高峰期横条与悬停时段说明浮层（specs/model-peak-factor-badge.md）
+       * v546：右侧改倒计时胶囊（绝对时刻重算，见 11 分片 zuPeakCountdown）；
+       * 容器查询只切后缀长短与隐藏，不做 JS 测量、不加高横条。 */
       ".zu-peak-banner{position:relative;display:flex;align-items:center;justify-content:space-between;gap:6px;margin:2px 4px 4px;padding:4px 8px;border-radius:6px;" +
       "color:var(--zu-ui-c-warning,var(--color-warning,#d97706));background:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#d97706)) 13%,transparent);" +
       "border:1px solid color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#d97706)) 32%,transparent);" +
-      "font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:500;line-height:1.35;cursor:help;outline:none}" +
+      "font-size:calc(var(--ui-font-size,14px) - 2px);font-weight:500;line-height:1.35;cursor:help;outline:none;" +
+      "container-type:inline-size;container-name:zupeak}" +
       ".zu-peak-banner:focus-visible{box-shadow:0 0 0 2px color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#d97706)) 45%,transparent)}" +
-      ".zu-peak-banner-sub{font-weight:400;opacity:.85;white-space:nowrap;font-size:calc(var(--ui-font-size,14px) - 3px)}" +
+      /* 右段容器自带 inline-flex，UA 的 [hidden]{display:none} 会被压掉，这里提权 */
+      ".zu-peak-banner [hidden]{display:none!important}" +
+      ".zu-peak-banner-lead{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-peak-banner-right{display:inline-flex;align-items:center;gap:2px;flex:0 0 auto;white-space:nowrap}" +
+      ".zu-peak-count{font-variant-numeric:tabular-nums;font-weight:600;line-height:inherit;padding:0 6px;border-radius:999px;" +
+      "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));" +
+      "background:color-mix(in srgb,var(--zu-ui-c-warning,var(--color-warning,#d97706)) 30%,transparent)}" +
+      ".zu-peak-banner-sub{font-weight:400;opacity:.9;white-space:nowrap}" +
+      ".zu-peak-banner-sub2{display:none;font-weight:400;opacity:.9;white-space:nowrap}" +
+      ".zu-peak-wait{font-weight:400;opacity:.9;white-space:nowrap}" +
+      /* 窄宽降级（em 随 --ui-font-size 缩放）：先换短后缀，再只留状态 + 时间 */
+      // 阈值按真实固有宽度实测（12px 字号）：长后缀整行需 249px 内容宽≈20.75em，短后缀「后错峰」需 201px≈16.75em；
+      // 留 ~1px 余量并上取整 em，故 21em 换短后缀、17em 只留状态+时间（真实默认弹层 288px 宽→内容 238px，走短后缀档）。
+      "@container zupeak (max-width:21em){.zu-peak-banner-sub{display:none}.zu-peak-banner-sub2{display:inline}}" +
+      "@container zupeak (max-width:17em){.zu-peak-banner-sub2{display:none}}" +
       ".zu-peak-pop{display:none;position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:20;cursor:default;" +
       "padding:8px 10px;border-radius:8px;background:var(--zu-ui-c-surface-alt,var(--color-popover,var(--color-menu,#1e2028)));" +
       "color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));" +
@@ -2463,10 +2486,39 @@
       { id: "about", group: "maint", zh: "关于数据", en: "About the data",
         icon: '<circle cx="12" cy="12" r="9"/><path d="M11 11h1v6m-1 0h3m-2-10v.1"/>' },
     ];
-    /* 手机复用同一设置 UI 并保留 mobile 分区；推送开关在手机端只读（主进程能力强制 false），提示到桌面操作。 */
+    /* v497 功能显示配置（specs/statusbar-cross-platform-architecture.md）：本端 supportsFeature
+     * 由 00 分片适配接线提供；切片沙箱缺该函数时按桌面语义视为支持（行为与旧夹具一致）。 */
+    function zuFeatOn(id) {
+      return typeof supportsFeature === "function" ? supportsFeature(id) === true : true;
+    }
+    /* v497 分区可见性（specs/statusbar-cross-platform-architecture.md B 阶段）：分区按本端
+     * supportsFeature 收缩，全部子项隐藏的分区不进导航；记住的选中分区被隐藏时回退首个
+     * 可见分区。mobile 分区的脚本链接是独立功能项（两端都支持），推送管理隐藏后仍有内容。
+     * resmon / accountHub / mascot 没有独立功能 ID：资源中心与账号管家依赖桌面主进程，像素伙伴
+     * 依赖桌面输入卡——三者同以 mobileMode 收缩（与各分片自身的移动端早退同一口径）。 */
+    function zuSectionMobileOnly(id) {
+      return (id === "resmon" || id === "accountHub" || id === "mascot") && typeof mobileMode !== "undefined" && mobileMode;
+    }
+    function zuSectionVisible(id) {
+      if (zuSectionMobileOnly(id)) return false;
+      if (id === "mobile") return zuFeatOn("manageRelayPush") || zuFeatOn("mobileScriptLink");
+      if (id === "quota" || id === "quotaDetail") return zuFeatOn("planQuota");
+      if (id === "update") return zuFeatOn("pluginUpdates");
+      if (id === "enhance-provider") return zuFeatOn("promptEnhance");
+      return true;
+    }
+    /* 隐藏分区的 opening tag 属性：不可见时恒 hidden（不被 secOpen 的「当前页」判定翻回可见），
+     * 且不与 secOpen 叠加成 `hidden hidden`。 */
+    function secHiddenAttr(id) {
+      return zuSectionVisible(id) ? secOpen(id) : " hidden";
+    }
     function activeSettingsSec() {
-      for (var i = 0; i < ZU_SECTIONS.length; i++) if (ZU_SECTIONS[i].id === state.settingsSec) return state.settingsSec;
-      return ZU_SECTIONS[0].id;
+      for (var i = 0; i < ZU_SECTIONS.length; i++) {
+        if (ZU_SECTIONS[i].id === state.settingsSec && zuSectionVisible(state.settingsSec)) return state.settingsSec;
+      }
+      /* 已选分区被隐藏时回退首个可见分区；全部隐藏的极端夹具返回空串，导航与分区正文一致全隐藏。 */
+      for (var j = 0; j < ZU_SECTIONS.length; j++) if (zuSectionVisible(ZU_SECTIONS[j].id)) return ZU_SECTIONS[j].id;
+      return "";
     }
     function secOpen(id) { return activeSettingsSec() === id ? "" : " hidden"; }
     function navHtml() {
@@ -2478,7 +2530,7 @@
           '<div class="zu-navcap" id="' + gid + '">' + L(grp.zh, grp.en) + '</div>';
         for (var s = 0; s < ZU_SECTIONS.length; s++) {
           var it = ZU_SECTIONS[s];
-          if (it.group !== grp.id) continue;
+          if (it.group !== grp.id || !zuSectionVisible(it.id)) continue;
           html += '<button type="button" class="zu-navitem" data-sec="' + it.id + '"' + (it.id === active ? ' aria-current="page"' : '') +
             ' title="' + L(it.zh, it.en) + '"><span class="zu-nav-ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' + it.icon + '</svg></span>' +
             '<span class="zu-nav-label">' + L(it.zh, it.en) + '</span>' +
@@ -2562,6 +2614,7 @@
       var order = Array.isArray(state.barOrder) ? state.barOrder : Object.keys(ZU_BAR_TITLES);
       var priorities = state.barPriority || {};
       order.forEach(function (key, i) {
+        if (key === "sysmon" && typeof supportsFeature === "function" && !supportsFeature("systemStatus")) return;
         var t = ZU_BAR_TITLES[key] || [key, key];
         var title = L(t[0], t[1]);
         var d = descs[key] || ["", ""];
@@ -2706,27 +2759,32 @@
       '<label><input type="radio" class="zu-just-choice" name="zu-just-' + slot + '" value="end"' + (state.barJust === "end" ? " checked" : "") + '><span>' + L("居右对齐", "Align right") + '</span></label></div>' +
       '<div class="pnote">' + L("仅默认样式生效：均分为格铺满整条，居左/居右时格靠一侧聚拢，⚙ 齿轮仍在最右。", "Applies to the Default style only: space between spreads the cells across the bar; left/right packs them to one side — the gear stays at the far right.") + '</div></div>' +
       barOrderSettingsHtml() +
-      sysmonSettingsHtml() +
+      ((typeof supportsFeature !== "function" || supportsFeature("systemStatus")) ? sysmonSettingsHtml() : "") +
       settingRow('<input type="checkbox" data-k="subRate">', L("子代理行内速率", "Sub-agent row rate"), L("在会话流的 Agent 工具行内实时显示各子代理 tok/s（运行期估算，完成后切换为真实平均速率；悬停看明细）。默认开启。", "Shows each sub-agent's live tok/s inside its Agent tool row (running estimate, actual average after completion; hover for details). On by default.")) +
       settingRow('<input type="checkbox" data-k="wfChip">', L("工作流卡汇总", "Workflow card summary"), L("在会话流的工作流卡片上显示 token 合计与聚合速率（完成态，每次执行结算后更新；悬停看各执行者明细）。默认开启。", "Shows token total and aggregate rate on workflow cards in the conversation (settled data, refreshed as each ask completes; hover for per-actor details). On by default.")) +
-      settingRow('<input type="checkbox" data-k="git">', L("Git 状态", "Git status"), L("工具行显示当前分支、↑领先 ↓落后与未提交改动（+插入行 -删除行 ?未跟踪）；优先挂在「电脑操作」右侧，缺失时留在左侧操作区末尾；仅本地仓库", "Branch, ↑ahead ↓behind and uncommitted changes (+ins -del ?untracked) in the toolbar; beside Computer Use, or at the end of the left action group when unavailable; local repositories only")) +
+      ((typeof supportsFeature !== "function" || supportsFeature("gitStatus")) ? settingRow('<input type="checkbox" data-k="git">', L("Git 状态", "Git status"), L("工具行显示当前分支、↑领先 ↓落后与未提交改动（+插入行 -删除行 ?未跟踪）；优先挂在「电脑操作」右侧，缺失时留在左侧操作区末尾；仅本地仓库", "Branch, ↑ahead ↓behind and uncommitted changes (+ins -del ?untracked) in the toolbar; beside Computer Use, or at the end of the left action group when unavailable; local repositories only")) : "") +
       '</div></section>' +
       '<section class="zu-settings-section" data-sec="general"' + secOpen("general") + '><div class="cap">' + L("通用", "General") + '</div><div class="zu-settings-card">' +
       settingRow('<input type="text" class="zu-ctxov" inputmode="numeric" aria-label="' + L("上下文窗口", "Context window") + '" placeholder="' + L("自动（按模型）", "Auto (model)") + '">', L("上下文窗口", "Context window"), L("留空自动识别，优先使用客户端数值；手动值以 token 为单位，按整数读取", "Leave empty for automatic detection, preferring the client value; manual values are read as integer tokens")) +
-      settingRow('<input type="checkbox" class="zu-ctx-enh">', L("上下文按钮增强", "Context button enhancement"), L("在输入框上下文按钮上显示环形用量填充、档位颜色与百分比；关闭即还原原生形态（重置卡徽标不受影响）。默认开启。", "Adds a ring fill, tier color and percentage to the context button; off restores the native look (reset card badge is unaffected). On by default.")) +
+      (zuFeatOn("nativeContext") ? settingRow('<input type="checkbox" class="zu-ctx-enh">', L("上下文按钮增强", "Context button enhancement"), L("在输入框上下文按钮上显示环形用量填充、档位颜色与百分比；关闭即还原原生形态（重置卡徽标不受影响）。默认开启。", "Adds a ring fill, tier color and percentage to the context button; off restores the native look (reset card badge is unaffected). On by default.")) : "") +
       /* v523（issue #587）：后台运行中标识显示开关。关闭后插件完全不注入标识、行首恢复宿主原生内容；
          纯渲染端偏好，下一个对账周期（≤1200ms）即生效，无需重启 */
-      settingRow('<input type="checkbox" class="zu-task-bg-badge">', L("后台运行中标识", "Background running badge"), L("任务本体已停但后台仍有工作（如常驻 dev server）时，在任务侧栏行首显示绿色呼吸圆点。关闭后行首保持宿主原生状态、不显示该标识。默认开启。", "Shows a green pulsing dot at the start of a task row when the task itself has stopped but background work (e.g. a persistent dev server) is still running. Off keeps the native row state and shows no badge. On by default.")) +
-      settingRow('<input type="checkbox" class="zu-ctx-bkd">', L("上下文构成明细增强", "Context breakdown details"), L("在「上下文容量」弹层的各构成项右侧补充估算 Token 数（如 24.28万 · 74.7%），悬停某一行时显示该项的大白话说明与减负建议；关闭即还原原生仅百分比展示。默认开启。", "Adds estimated token counts next to each item in the context-usage popup (e.g. 242.8K · 74.7%) and shows a plain-language explanation with space-saving tips on hover; off restores the native percentage-only rows. On by default.")) +
-      settingRow('<input type="checkbox" class="zu-smooth-caret-cfg">', L("平滑打字光标", "Smooth typing caret"), L("在输入框中使用 GPU 平滑跟随的打字光标替代原生硬跳光标；关闭即立即还原原生光标。默认开启。", "Replaces the native jumping caret in the composer with a GPU-smoothed typing caret; off immediately restores the native caret. On by default.")) +
-      settingRow('<input type="checkbox" class="zu-cpt-btn">', L("压缩上下文按钮", "Compact context button"), L("在「上下文容量」弹层内显示「压缩上下文」按钮（点击后需二次确认，把会话历史总结压缩以释放上下文窗口）。关闭即不再显示；自动压缩阈值行不受影响，位置上移补位。默认开启。", "Shows the Compact context button inside the context-usage popup (with a confirmation step that summarizes the conversation to free context window space). Off hides it; the auto-compact threshold row is unaffected and moves up into the button's place. On by default.")) +
+      /* 远控页面（mobileMode）没有桌面任务侧栏 / 输入卡 / 主进程，这三项与上方「上下文洞察入口」
+         同款不渲染（各分片自身已有移动端早退，这里只收掉设置行）。 */
+      (typeof mobileMode !== "undefined" && mobileMode ? "" :
+        settingRow('<input type="checkbox" class="zu-task-bg-badge">', L("后台运行中标识", "Background running badge"), L("任务本体已停但后台仍有工作（如常驻 dev server）时，在任务侧栏行首显示绿色呼吸圆点。关闭后行首保持宿主原生状态、不显示该标识。默认开启。", "Shows a green pulsing dot at the start of a task row when the task itself has stopped but background work (e.g. a persistent dev server) is still running. Off keeps the native row state and shows no badge. On by default."))) +
+      (zuFeatOn("nativeContext") ? settingRow('<input type="checkbox" class="zu-ctx-bkd">', L("上下文构成明细增强", "Context breakdown details"), L("在「上下文容量」弹层的各构成项右侧补充估算 Token 数（如 24.28万 · 74.7%），悬停某一行时显示该项的大白话说明与减负建议；关闭即还原原生仅百分比展示。默认开启。", "Adds estimated token counts next to each item in the context-usage popup (e.g. 242.8K · 74.7%) and shows a plain-language explanation with space-saving tips on hover; off restores the native percentage-only rows. On by default.")) : "") +
+      (typeof mobileMode !== "undefined" && mobileMode ? "" :
+        settingRow('<input type="checkbox" class="zu-smooth-caret-cfg">', L("平滑打字光标", "Smooth typing caret"), L("在输入框中使用 GPU 平滑跟随的打字光标替代原生硬跳光标；关闭即立即还原原生光标。默认开启。", "Replaces the native jumping caret in the composer with a GPU-smoothed typing caret; off immediately restores the native caret. On by default."))) +
+      (zuFeatOn("compactAction") ? settingRow('<input type="checkbox" class="zu-cpt-btn">', L("压缩上下文按钮", "Compact context button"), L("在「上下文容量」弹层内显示「压缩上下文」按钮（点击后需二次确认，把会话历史总结压缩以释放上下文窗口）。关闭即不再显示；自动压缩阈值行不受影响，位置上移补位。默认开启。", "Shows the Compact context button inside the context-usage popup (with a confirmation step that summarizes the conversation to free context window space). Off hides it; the auto-compact threshold row is unaffected and moves up into the button's place. On by default.")) : "") +
       /* v504（issue #541）：左侧导航「上下文洞察」入口的显隐开关。远控页面没有桌面主进程，不渲染这一行；
          下方状态行只在旧主进程（冷文件未重启）不推 insightsEntryEnabled 时显示重启提示（同移动端推送开关） */
       (typeof mobileMode !== "undefined" && mobileMode ? "" :
         settingRow('<input type="checkbox" class="zu-insights-entry">', L("显示「上下文洞察」入口", "Show Context Insights entry"), L("在左侧主导航「插件市场」下方显示「上下文洞察」入口（跨会话用量总览）。默认开启；关闭只隐藏这一个入口，「上下文组成」标签页、/context 命令与「上下文明细」按钮不受影响。切换后数秒内生效，无需重启 ZCode。", "Shows the Context Insights entry (cross-session usage overview) in the left navigation below the plugin market. On by default; turning it off hides only this entry. The Context tab, the /context command and the Context details button stay available. Takes effect within seconds, no restart needed.")) +
         '<div class="pnote zu-insights-entry-status" role="status" aria-live="polite"></div>') +
-      settingRow('<input type="checkbox" class="zu-pico-enable">', L("自定义项目图标", "Custom project icons"), L("为本机项目设置 Emoji 或内置图标（侧栏、编辑项目、Composer 与项目管理同步显示）；关闭不会删除已保存设置，重开即恢复。需要完全退出并重启 ZCode 后首次生效（主进程为冷文件）。", "Set Emoji or built-in icons for local projects (shown in the sidebar, project editor, Composer and project management); turning it off keeps saved settings. A full quit and restart of ZCode is needed once for the first activation (the main-process file is cold).")) +
-      '<div class="pnote zu-pico-status-line" role="status" aria-live="polite"></div>' +
+      (typeof mobileMode !== "undefined" && mobileMode ? "" :
+        settingRow('<input type="checkbox" class="zu-pico-enable">', L("自定义项目图标", "Custom project icons"), L("为本机项目设置 Emoji 或内置图标（侧栏、编辑项目、Composer 与项目管理同步显示）；关闭不会删除已保存设置，重开即恢复。需要完全退出并重启 ZCode 后首次生效（主进程为冷文件）。", "Set Emoji or built-in icons for local projects (shown in the sidebar, project editor, Composer and project management); turning it off keeps saved settings. A full quit and restart of ZCode is needed once for the first activation (the main-process file is cold).")) +
+        '<div class="pnote zu-pico-status-line" role="status" aria-live="polite"></div>') +
       settingRow('<input type="checkbox" class="zu-cost-enable">', L("预估费用", "Estimated cost"), L("悬停本轮/会话累计/项目累计/今日合计时显示按 models.dev 官方模型价格估算的费用（USD×汇率折 ¥；无汇率时显示 $ 原值；模型匹配不到价格按默认均价估算）。启动后每 12 小时静默同步一次价表与汇率，只下载不上传，可在配置文件关闭。默认开启。", "Shows estimated cost when hovering the stat cells, priced at official models.dev rates (USD × exchange rate as ¥; falls back to $ without a rate; unmatched models use a default average). The price table and FX rate sync silently every 12h after startup — download only, nothing uploaded; can be disabled in the config file. On by default.")) +
       settingRow('<input type="checkbox" class="zu-tip-click">', L("点击激活悬浮窗口", "Click to open popups"), L("开启后状态条统计卡与子代理面板改为点击才打开（再点同一格、按 Escape、点击空白处或移出条面收起）；关闭时按下方「悬停显示延迟」悬停显示。键盘 Tab 聚焦两种模式下都即时打开。默认关闭。", "On: bar stat cards and the sub-agent panel open on click only (click the same cell again, press Escape, click blank space or move off the bar to close); off: they show on hover after the delay set below. Keyboard Tab focus opens immediately in both modes. Off by default.")) +
       settingRow('<select class="zu-tip-hover-ms" aria-label="' + L("悬停显示延迟", "Hover popup delay") + '"><option value="100">' + L("100 毫秒", "100 ms") + '</option><option value="500">' + L("500 毫秒（默认）", "500 ms (default)") + '</option><option value="1000">' + L("1000 毫秒", "1000 ms") + '</option><option value="1500">' + L("1500 毫秒", "1500 ms") + '</option><option value="2000">' + L("2000 毫秒", "2000 ms") + '</option></select>', L("悬停显示延迟", "Hover popup delay"), L("鼠标停在格子上满该时长才弹出悬停明细，快速划过不再误触发。默认 500 毫秒，可选 100/500/1000/1500/2000。条面统计格与子代理预览、工具行的 Git/额度/重置卡/增强记录/系统状态/速率 chip、消息流内的子代理速率、工作流卡与状态面板行提示同受此门槛；键盘 Tab 聚焦不受影响。", "The tooltip opens only after the pointer rests this long, so sweeping past no longer triggers it. Default 500 ms; options are 100/500/1000/1500/2000. Covers the bar stat cells and sub-agent preview, the toolbar Git/quota/reset/enhance/system/speed chips, and the in-flow sub-agent rate, workflow-card and status-panel-row hints; keyboard Tab focus is unaffected.")) +
@@ -2734,9 +2792,10 @@
       settingRow('<input type="checkbox" class="zu-dev-keep-tip">', L("开发者：悬浮窗常驻", "Developer: keep tooltip visible"), L("开启后悬浮窗移出条面/移出窗口都不会自动关闭，用于截图与布局调试定位；按 Escape 或点击「关闭设置」等既有入口仍可关闭。仅调试用途，常开会影响日常使用。默认关闭。", "On: the tooltip stays open when the pointer leaves the bar or the window, for screenshot and layout debugging; Escape and the usual close paths still work. Debugging aid only — leaving it on gets in the way of daily use. Off by default.")) +
       /* v179 自动压缩阈值注入 → v188 按验收反馈简化：只留百分比（留空=跟随引擎默认），
          开关默认开（主进程 auto_compact_patch 缺省开）；标题带「上下文」限定。 */
+      (zuFeatOn("autoCompactThreshold") ?
       settingRow('<input type="checkbox" class="zu-ac-enable">', L("自动压缩上下文阈值注入", "Auto-compact context threshold injection"), L("给客户端引擎打补丁，把「到达阈值自动压缩上下文」的触发点改为可配置（引擎内置约在窗口 83% 处）。默认开启；补丁按引擎版本白名单注入，不支持的版本自动跳过并提示，关闭开关即还原引擎。开关对新会话生效；下方数值改完即生效（留空=跟随引擎默认）。只影响桌面客户端内置引擎，终端 CLI 不受影响。", "Patches the client engine so the auto-compact trigger point becomes configurable (the built-in engine fires around 83% of the window). On by default; patching is allow-listed per engine build, unsupported builds are skipped with a notice, and turning the switch off restores the engine. New sessions pick up the patch; the value below applies immediately (leave empty to follow the engine default). Only the desktop client's built-in engine is affected; the terminal CLI is not.")) +
       settingRow('<span class="zu-ac-pair"><select class="zu-ac-mode" aria-label="' + L("阈值模式", "Threshold mode") + '"><option value="percent">' + L("百分比（%）", "Percent (%)") + '</option><option value="tokens">' + L("Token 数", "Tokens") + '</option></select><input type="text" class="zu-ac-value" inputmode="numeric" aria-label="' + L("压缩上下文阈值数值", "Context compaction threshold value") + '" placeholder="' + L("留空=跟随引擎默认", "Empty = engine default") + '"></span>', L("压缩上下文阈值", "Context compaction threshold"), L("百分比取 30-99（占总窗口）；Token 数取 ≥100k，支持 k/M 后缀（如 300k=300,000 token，窗口更小的模型不会提前压缩）；留空=跟随引擎默认。任何形式都会被钳到不早于有效窗口的 1%，避免连环压缩。切换模式按当前会话窗口自动换算（未知按 100 万）。", "Percent: 30-99 of the full window. Tokens: at least 100k, k/M suffix allowed (e.g. 300k = 300,000 tokens; models with smaller windows won't compact early). Empty = engine default. Any form is clamped to no earlier than 1% of the effective window to prevent compaction loops. Switching modes converts the value using the current session window (1,000,000 if unknown).")) +
-      '<div class="zu-ac-status" role="status"></div>' +
+      '<div class="zu-ac-status" role="status"></div>' : "") +
       /* 万/亿开关只在中文界面出现（英文始终 K/M/B，见 fmt），因此文案不走 L() */
       (state.lang === "en" ? "" : settingRow('<input type="checkbox" class="zu-cn-num">', "中文单位（万/亿）", "token 数量以万/亿显示，默认开启")) +
       settingRow('<input type="checkbox" class="zu-force-kmb">', L("强制 K/M/B 单位", "Force K/M/B units"), L("token 数量使用 K/M/B，默认关闭；不影响请求数和 Git 计数。", "Use K/M/B for token amounts; off by default. Request and Git counts are unaffected.")) +
@@ -2744,7 +2803,7 @@
       settingRow('<input type="checkbox" class="zu-cmdk-widen">', L("命令中心加宽", "Wider command center"), L("把宿主 ⌘K 搜索弹框（命令中心、任务搜索等）放宽到窗口宽度的 80%、高度的 80%；小窗口保持原生尺寸。关闭后恢复原生尺寸。默认开启。", "Widens the host ⌘K search dialogs (command center, task search, …) to 80% of the window width and height; small windows keep the native size. Turning it off restores the native size. On by default.")) +
       '</div></section>' +
       (typeof zuRotatorSectionHtml === "function" ? zuRotatorSectionHtml(secOpen("rotator") === "") : "") +
-      '<section class="zu-settings-section" data-sec="mascot"' + secOpen("mascot") + '><div class="zu-mascot-heading"><div class="cap">' + L("像素伙伴", "Pixel mascot") + '</div>' +
+      '<section class="zu-settings-section" data-sec="mascot"' + secHiddenAttr("mascot") + '><div class="zu-mascot-heading"><div class="cap">' + L("像素伙伴", "Pixel mascot") + '</div>' +
       '<button type="button" class="zu-mascot-guide zu-mascot-preset-btn">' + L("怎么和宠物互动？ ↗", "How to interact with pets ↗") + '</button></div>' +
       '<div class="zu-settings-card">' +
       '<div class="zu-mascot-roster-grid">' +
@@ -2800,7 +2859,7 @@
       '<button type="button" class="zu-mascot-pose-btn" data-pose="drag" aria-pressed="false">' + L("拎起悬空晃", "Drag dangle") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="squash" aria-pressed="false">' + L("落地挤压回弹", "Landing squash") + '</button>' +
       '</div></div></section>' +
-      '<section class="zu-settings-section" data-sec="enhance-provider"' + secOpen("enhance-provider") + '><div class="cap">' + L("提示词增强", "Prompt enhancement") + '</div>' +
+      '<section class="zu-settings-section" data-sec="enhance-provider"' + secHiddenAttr("enhance-provider") + '><div class="cap">' + L("提示词增强", "Prompt enhancement") + '</div>' +
       '<div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-enhance-toggle">', L("增强提示词按钮", "Prompt enhance button"), typeof mobileMode !== "undefined" && mobileMode
         ? L("请在桌面端修改此开关并测试增强。", "Change this switch and test enhancement on the desktop.")
@@ -2840,10 +2899,10 @@
       '<div class="zu-ep-test"><strong>' + L("测试区域", "Test enhancement") + '</strong><p>' + L("自定义模式测试当前表单（无需保存）；跟随当前会话时使用会话模型。测试会发送草稿，可能消耗额度或产生费用。测试仅发送测试草稿，不读取会话历史。", "Custom mode tests the current form without saving; session mode uses the session model. Testing sends the draft and may use quota or incur charges. Tests send only the test draft; conversation history is never read.") + '</p><div class="zu-ep-test-grid"><label class="zu-ep-test-input">' + L("待增强的草稿提示词", "Draft prompt") + '<textarea class="zu-ep-test-draft" placeholder="' + L("输入需要增强的提示词…", "Enter a prompt to enhance…") + '"></textarea></label><div class="zu-ep-test-output"><span>' + L("增强结果", "Enhanced result") + '</span><pre class="zu-ep-test-result" aria-live="polite"></pre><small class="zu-ep-test-empty">' + L("增强后的提示词将在这里显示", "The enhanced prompt will appear here") + '</small></div></div><div class="zu-ep-test-actions"><span class="zu-ep-test-status" role="status" aria-live="polite"></span><button type="button" class="zu-ep-test-cancel zu-ep-secondary" hidden>' + L("取消测试", "Cancel test") + '</button><button type="button" class="zu-ep-test-run zu-ep-secondary">✦ ' + L("增强提示词", "Enhance prompt") + '</button></div></div>' +
       '<div class="zu-ep-footer"><span class="zu-ep-status" role="status"></span><button type="button" class="zu-ep-reload zu-ep-secondary" hidden>' + L("重新载入已保存配置", "Reload saved settings") + '</button><button type="button" class="zu-ep-save zu-ep-primary">' + L("保存配置", "Save settings") + '</button></div></div></section>' +
       '<section class="zu-settings-section" data-sec="stats"' + secOpen("stats") + '><div class="cap">' + L("回答统计", "Reply statistics") + '</div><div class="zu-settings-card">' +
-      settingRow('<input type="checkbox" class="zu-rate-line">', L("回答末尾追加统计行", "Append stats to each reply"), L("切换后立即重扫：关闭会撤下插件生成的统计行，开启会补回可用记录。下一次提问沿用该设置；历史正文和已缓存统计行不重算。", "Rescans immediately: off removes plugin-generated lines; on restores available records. Applies to the next prompt; historical text and cached statistics are not recalculated.")) +
+      ((typeof supportsFeature !== "function" || supportsFeature("turnStatsLine")) ? settingRow('<input type="checkbox" class="zu-rate-line">', L("回答末尾追加统计行", "Append stats to each reply"), L("切换后立即重扫：关闭会撤下插件生成的统计行，开启会补回可用记录。下一次提问沿用该设置；历史正文和已缓存统计行不重算。", "Rescans immediately: off removes plugin-generated lines; on restores available records. Applies to the next prompt; historical text and cached statistics are not recalculated.")) : "") +
       settingRow('<input type="checkbox" class="zu-cmp-ann">', L("压缩分隔线统计", "Compaction divider stats"), L("切换后立即生效：关闭会摘除时间线「上下文已压缩」分隔线上的统计标注，开启会按本地记录补回。下一次提问沿用该设置；历史分隔线与本地库不重算。", "Takes effect immediately: off removes the stats appended to the timeline's compaction dividers; on restores them from local records. Applies to the next prompt; historical dividers and the local database are not recalculated.")) +
       '</div></section>' +
-      '<section class="zu-settings-section" data-sec="quota"' + secOpen("quota") + '><div class="cap">' + L("套餐额度", "Plan quota") + '</div><div class="zu-settings-card">' +
+      (zuFeatOn("planQuota") ? '<section class="zu-settings-section" data-sec="quota"' + secOpen("quota") + '><div class="cap">' + L("套餐额度", "Plan quota") + '</div><div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-quota-enable">', L("显示套餐额度", "Show plan quota"), L("显示账号级套餐用量与重置时间。默认开启，关闭即停止查询。点击额度可立即刷新。", "Show account-level plan usage and reset times. On by default. Turning it off stops quota queries. Click the quota display to refresh.")) +
       settingRow('<select class="zu-quota-select zu-quota-display"><option value="inline">' + L("输入框工具栏", "Composer toolbar") + '</option><option value="floating">' + L("浮窗", "Floating panel") + '</option></select>', L("显示位置", "Placement"), L("浮窗默认在输入框右上方，可拖动。", "The floating panel starts above the top-right corner of the composer and can be dragged.")) +
       settingRow('<select class="zu-quota-select zu-quota-float-style"><option value="battery">' + L("电池", "Battery") + '</option><option value="bar">' + L("横向进度条", "Progress bar") + '</option><option value="segments">' + L("分段进度条", "Segmented bar") + '</option></select>', L("浮窗样式", "Floating style"), L("进度条显示各额度周期的剩余比例。", "Bars show the percentage remaining in each quota window.")) +
@@ -2854,11 +2913,11 @@
       '<div class="pnote">' + L("开启后主进程读取本机 ZCode 登录凭据（~/.zcode/v2/credentials.json；ZCode 3.18.0 起解密它所需的密钥取自系统钥匙串或宿主 managed secret，在 ZCode 进程内读取）查询官方套餐接口：凭据仅在内存使用、不落盘、不进日志与诊断：内置套餐发往 bigmodel.cn / api.z.ai 官方域，Start Plan 免费档发往 zcode.z.ai；自定义供应商余额用其自己的 key，只发其官方域（api.deepseek.com、openrouter.ai、api.siliconflow.cn、api.minimaxi.com、api.kimi.com、api.commandcode.ai、api.cline.bot、api.anthropic.com、platform.xiaomimimo.com、open.volcengineapi.com、opencode.ai、cli.qianwenai.com、cs-data.qianwenai.com 等）或你配置的中转站本域。套餐支持 BigModel / Z.ai 个人档与多家 Token Plan/余额（见下方数据源列表）；团队套餐暂不支持，识别不了余额形状的中转不显示。启用 Anthropic 源时会读取本机 Claude Code 的登录凭据（~/.claude/.credentials.json）查询其官方用量接口，同样仅在内存使用。千问 Token Plan 走官方设备码授权：点「登录」打开 t.qianwenai.com 授权页确认后，登录态仅存本机 quota-secrets.json，用量只查千问官方域。",
         "When on, credentials are read in memory to query plan/balance endpoints and never reach disk, logs or diagnostics (since ZCode 3.18.0 the key that decrypts the sign-in credentials is read from the OS keychain or the host's managed secret, inside the ZCode process): built-in plans go to bigmodel.cn / api.z.ai, the Start Plan free tier to zcode.z.ai; custom-provider lookups use that provider's own key and go only to its official domain (api.deepseek.com, openrouter.ai, api.siliconflow.cn, api.minimaxi.com, api.kimi.com, api.commandcode.ai, api.cline.bot, api.anthropic.com, platform.xiaomimimo.com, open.volcengineapi.com, opencode.ai, cli.qianwenai.com, cs-data.qianwenai.com, ...) or the relay base URL you configured — never anywhere else. Multiple Token Plan / balance vendors are supported (see the source list below); team plans are not. Enabling the Anthropic source additionally reads the local Claude Code credential (~/.claude/.credentials.json) for its official usage endpoint, in memory only. The Qianwen Token Plan uses the official device-code flow: clicking Sign in opens the t.qianwenai.com approval page; the session is stored only in the local quota-secrets.json and usage is read from Qianwen's own domains.") + '</div>' +
       '<div class="zu-src-list"></div>' +
-      '<div class="pnote">' + L("每个数据源独立启用、独立刷新；凭据只保存在本机 quota-secrets.json（0600），不进日志与诊断。标 * 的厂商为源码转写适配，未经真实账号实测。", "Each source has its own toggle and refresh; credentials stay in the local quota-secrets.json (0600), never in logs or diagnostics. Vendors marked * are ported from reference projects without live verification.") + '</div></div></section>' +
-      '<section class="zu-settings-section" data-sec="resmon"' + secOpen("resmon") + '><div class="cap">' + L("资源与性能中心", "Resources & performance") + '</div>' +
-      (typeof zuRcSettingsHtml === "function" ? zuRcSettingsHtml() : "") +   // v500：资源中心五分类设置（05-resmon-settings 分片；切片沙箱无该分片时为空）
+      '<div class="pnote">' + L("每个数据源独立启用、独立刷新；凭据只保存在本机 quota-secrets.json（0600），不进日志与诊断。标 * 的厂商为源码转写适配，未经真实账号实测。", "Each source has its own toggle and refresh; credentials stay in the local quota-secrets.json (0600), never in logs or diagnostics. Vendors marked * are ported from reference projects without live verification.") + '</div></div></section>' : "") +
+      '<section class="zu-settings-section" data-sec="resmon"' + secHiddenAttr("resmon") + '><div class="cap">' + L("资源与性能中心", "Resources & performance") + '</div>' +
+      (zuSectionVisible("resmon") && typeof zuRcSettingsHtml === "function" ? zuRcSettingsHtml() : "") +   // v500：资源中心五分类设置（05-resmon-settings 分片；切片沙箱无该分片时为空）
       '</section>' +
-      '<section class="zu-settings-section" data-sec="update"' + secOpen("update") + '><div class="cap">' + L("插件更新", "Plugin updates") + '</div><div class="zu-settings-card">' +
+      '<section class="zu-settings-section" data-sec="update"' + secHiddenAttr("update") + '><div class="cap">' + L("插件更新", "Plugin updates") + '</div><div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-auto-update">', L("自动更新", "Automatic updates"), L("每 1 小时检查并安装新版，默认开启", "Check and install every hour; on by default")) +
       settingRow('<input type="checkbox" class="zu-restart-notice">', L("更新后在状态条显示红点提醒", "Show a status bar badge after updates"), L("插件的更新包含需重启 ZCode 的文件时，状态条 ⚙ 与左侧「插件更新」项显示红点，点进「插件更新」分区后消失；关闭后不再显示。更新成功且无需重启（已自动热重载）不显示红点。", "When an update includes files that need a ZCode restart, the status bar gear and the Plugin updates entry show a red dot until you open that section; turn off to hide. No dot when an update finished without a restart (hot-reloaded automatically).")) +
       '<div class="pnote">' + L("更新器变更需完全退出并重开 ZCode 后生效；客户端关闭期间不检查。", "Updater changes take effect after fully quitting and reopening ZCode; no checks run while the app is closed.") + '</div>' +
@@ -2872,7 +2931,7 @@
       /* v202 更新日志卡片：骨架静态，内容由 syncNotes 按状态填充（幂等签名，不抢滚动/焦点） */
       notesCardHtml() + '</section>' +
       /* 套餐额度消耗明细（specs/quota-usage-details.md）：入口 / 本机统计 / 对照 / 快照记录的偏好；真值由主进程随插件状态下发（syncPanel 回填） */
-      '<section class="zu-settings-section" data-sec="quotaDetail"' + secOpen("quotaDetail") + '><div class="cap">' + L("套餐额度详情", "Quota details") + '</div><div class="zu-settings-card">' +
+      (zuFeatOn("planQuota") ? '<section class="zu-settings-section" data-sec="quotaDetail"' + secOpen("quotaDetail") + '><div class="cap">' + L("套餐额度详情", "Quota details") + '</div><div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-qd-pref" data-pref="tool">', L("工具调用详情入口", "Tool call details entry"), L("在「上下文容量」面板「剩余额度」下方显示「工具调用明细」入口。", "Shows the Tool call details entry under Usage remaining in the context panel.")) +
       settingRow('<input type="checkbox" class="zu-qd-pref" data-pref="mcp">', L("ZCode MCP 详情入口", "ZCode MCP details entry"), L("在「上下文容量」面板「剩余额度」下方显示「MCP 明细」入口。", "Shows the MCP details entry under Usage remaining in the context panel.")) +
       settingRow('<input type="checkbox" class="zu-qd-pref" data-pref="local">', L("本机调用统计", "Local call records"), L("只读查询本机用量库里的逐次工具调用。关闭后不再查询，也不导出明细；账号额度不受影响。", "Reads per-call tool records from the local usage database. When off, nothing is queried or exported; account quota is unaffected.")) +
@@ -2883,15 +2942,20 @@
       '<label><span>' + L("数据缓存时长", "Data cache duration") + '</span><select class="zu-qd-selcfg zu-qd-cache" aria-label="' + L("数据缓存时长", "Data cache duration") + '"><option value="5">' + L("5 分钟（更及时）", "5 min (fresher)") + '</option><option value="10">' + L("10 分钟（默认）", "10 min (default)") + '</option><option value="30">' + L("30 分钟（更省请求）", "30 min (fewer requests)") + '</option></select></label>' +
       '<div class="zu-qd-grant-row"><div class="zu-update-actions"><button type="button" class="zu-qd-grant">' + L("授权会话跳转", "Authorize session jump") + '</button></div><div class="pnote zu-qd-grant-note">' + L("用于明细抽屉「在 ZCode 中打开」功能；点击后由 ZCode 弹出官方授权确认框。", "Used by Open in ZCode in detail drawers; clicking triggers ZCode's official consent dialog.") + '</div></div>' +
       '<div class="pnote zu-qd-pref-status" role="status" aria-live="polite"></div>' +
-      '<div class="pnote">' + L("本机调用记录只说明这台电脑调用过哪些工具，不等于已扣额度；账号额度、ZCode MCP 额度与本机记录三个账本的数字不相加。「详情」入口需要完全退出并重启 ZCode 后才出现。", "Local call records show which tools this machine called; they are not deducted quota. Account quota, ZCode MCP quota and local records are three separate ledgers and are never added together. The Details entries appear after ZCode is fully restarted.") + '</div></div></section>' +
+      '<div class="pnote">' + L("本机调用记录只说明这台电脑调用过哪些工具，不等于已扣额度；账号额度、ZCode MCP 额度与本机记录三个账本的数字不相加。「详情」入口需要完全退出并重启 ZCode 后才出现。", "Local call records show which tools this machine called; they are not deducted quota. Account quota, ZCode MCP quota and local records are three separate ledgers and are never added together. The Details entries appear after ZCode is fully restarted.") + '</div></div></section>' : "") +
       /* 账号管家（多账号快照/切换/额度）：分区内容由 09-account-hub-settings 分片提供（typeof 守卫兼容切片沙箱）；
          数据面/动作白名单在主进程 inject-main 的 account-hub 段，状态帧经 window.__zuAhFrame 广播。 */
-      (typeof zuAccountHubSectionHtml === "function" ? zuAccountHubSectionHtml(secOpen("accountHub") === "") : "") +
-      /* 移动端推送独立分区：脚本链接仅供选择复制，配置真值由主进程回填；远控页面保留该分区，开关只读。 */
+      (typeof zuAccountHubSectionHtml === "function" ? zuAccountHubSectionHtml(zuSectionVisible("accountHub") && secOpen("accountHub") === "") : "") +
+      /* 移动端推送独立分区：脚本链接仅供选择复制，配置真值由主进程回填；远控页面按
+       * supportsFeature 收缩（v497，specs/statusbar-cross-platform-architecture.md）——
+       * 推送管理行与只读说明在远控页面隐藏（本端关闭值归一化落盘），脚本链接保留可复制。 */
       '<section class="zu-settings-section" data-sec="mobile"' + secOpen("mobile") + '><div class="cap">' + L("移动端远程控制", "Mobile remote control") + '</div><div class="zu-settings-card">' +
-      settingRow('<input type="checkbox" class="zu-mobile-relay">', L("推送状态栏数据到远控页", "Push status bar data to Remote Control"), L("默认关闭。仅控制插件统计推送，不影响宿主远控；安装下方脚本后仍需在此开启。", "Off by default. Controls only the plugin's statistics push; the host's remote control is unaffected. Installing the script below does not enable this switch.")) +
-      '<div class="pnote zu-mobile-relay-status" role="status" aria-live="polite"></div>' +
-      '<label><span>' + L("正式版脚本链接", "Regular userscript URL") + '</span><input type="url" class="zu-src-field zu-mobile-script" readonly aria-label="' + L("正式版脚本链接", "Regular userscript URL") + '" value="https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.user.js"></label><div class="pnote">' + L("选择并复制链接，在打开远控页的浏览器中通过脚本管理器安装；此处仅提供链接，不会自动安装或打开外链。", "Select and copy the URL, then install it with a userscript manager in the browser that opens Remote Control. This field only provides the URL; it does not install the script or open an external page.") + '</div></div></section>' +
+      (zuFeatOn("manageRelayPush") ?
+        settingRow('<input type="checkbox" class="zu-mobile-relay">', L("推送状态栏数据到远控页", "Push status bar data to Remote Control"), L("默认关闭。仅控制插件统计推送，不影响宿主远控；安装下方脚本后仍需在此开启。", "Off by default. Controls only the plugin's statistics push; the host's remote control is unaffected. Installing the script below does not enable this switch.")) +
+        '<div class="pnote zu-mobile-relay-status" role="status" aria-live="polite"></div>' : "") +
+      (zuFeatOn("mobileScriptLink") ?
+        '<label><span>' + L("正式版脚本链接", "Regular userscript URL") + '</span><input type="url" class="zu-src-field zu-mobile-script" readonly aria-label="' + L("正式版脚本链接", "Regular userscript URL") + '" value="https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.user.js"></label><div class="pnote">' + L("选择并复制链接，在打开远控页的浏览器中通过脚本管理器安装；此处仅提供链接，不会自动安装或打开外链。", "Select and copy the URL, then install it with a userscript manager in the browser that opens Remote Control. This field only provides the URL; it does not install the script or open an external page.") + '</div>' : "") +
+      '</div></section>' +
       '<section class="zu-settings-section" data-sec="about"' + secOpen("about") + '><div class="cap">' + L("关于数据", "About the data") + '</div><div class="pnote">' +
       L("数据库统计：只读本地用量库（默认 ~/.zcode/cli/db/db.sqlite，跟随宿主 dataBaseDir 迁移），请求完成后入库；总 token 为输入加输出，缓存已含在输入中，思考已含在输出中。", "Database statistics: read-only from the local usage database (default ~/.zcode/cli/db/db.sqlite; follows the host dataBaseDir migration), written after requests complete. Total tokens = input + output; cache is included in input and thinking in output.") + '</div><div class="pnote">' +
       L("生成速度：只读渲染器状态桥在生成时按字符增量估算，完成后切换为真实速度；桥不可用时回退数据库最近有效段。", "Generation speed: the read-only renderer bridge estimates from text deltas while running and uses actual speed after completion; without the bridge it falls back to the latest valid database segment.") + '</div><div class="pnote">' +
@@ -2907,7 +2971,7 @@
       '</div><details class="zu-credits-license"><summary>' + L("MIT 开源与署名许可", "MIT license & attribution") + '</summary><pre>' +
       L("ZCodeBox 以 MIT License 开源（Copyright (c) 2026 xhwx）。上述项目仅作设计参考或图标来源，本项目为独立实现，未复制其受保护源码；致谢卡片的信息架构与热更新提示措辞参考 RMvdesi/obsidian-prism（GPL-3.0-only），未带入其上游名单或 GPL 义务；像素伙伴（Claude 蟹）的 19 套双层精灵图动画、互动彩蛋与礼貌避让参考 0DNANCY/agy-claude-style。完整上游许可文本见仓库根 THIRD_PARTY_NOTICES.md。", "ZCodeBox is released under the MIT License (Copyright (c) 2026 xhwx). The projects above are referenced for design or icons only; this project is an independent implementation and copies no protected source. The credits layout and update-note wording reference RMvdesi/obsidian-prism (GPL-3.0-only) without adopting its upstream list or GPL obligations; the Pixel Mascot (Claude Crab) 19 dual-layer sprites, interactions and polite clearance reference 0DNANCY/agy-claude-style. Full upstream license texts are in THIRD_PARTY_NOTICES.md at the repository root.") +
       '</pre></details><div class="pnote">' + L("ZCodeBox 是社区维护的非官方增强插件，与 ZCode 官方无隶属、赞助或背书关系。", "ZCodeBox is a community-maintained, unofficial enhancement plugin and is not affiliated with, sponsored by, or endorsed by ZCode.") + '</div></section></div></div>' +
-      '<div class="zu-settings-foot"><button type="button" class="zu-settings-relaunch" data-update="relaunch">' + L("重启 ZCode", "Restart ZCode") + '</button>' +
+      '<div class="zu-settings-foot"><button type="button" class="zu-settings-relaunch" data-update="relaunch"' + (zuFeatOn("pluginUpdates") ? "" : " hidden") + '>' + L("重启 ZCode", "Restart ZCode") + '</button>' +
       '<button type="button" class="zu-settings-scroll"></button>' +
       '<span class="zu-settings-feedback-status" role="status" aria-live="polite"></span>' +
       '<button type="button" class="zu-settings-contact">' + L("联系我", "Contact me") + '</button>' +

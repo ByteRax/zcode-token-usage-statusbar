@@ -14,6 +14,7 @@
     return good ? { st: good, stale: true } : null;
   }
   function askGitRefresh(force, done, path) {
+    if (typeof supportsFeature === "function" && !supportsFeature("gitStatus")) return "";
     var paths = window.__zusageGitPaths;
     if (!paths || !paths.length) return "";
     var now = Date.now();
@@ -44,29 +45,53 @@
     /* 新旧主进程混载时 fail-closed；即使整帧等值，也要以广播覆盖回执前后的本地状态。 */
     var mobileEnabled = !!(s && s.mobileRelayEnabled === true);
     var mobileSupported = !!(s && s.mobileRelaySupported === true);
+    /* v497/v545 功能隐藏与恢复关闭态（specs/statusbar-cross-platform-architecture.md）：
+     * 本端不支持管理或仍处于待用户解锁的关闭态时，广播不能覆盖隐藏决定——内存开关恒关；
+     * 若平台已支持（恢复支持期），保留 mobileSupported 供设置开关展示可点关闭态，仅把 enabled 置 false。 */
+    var relaySupported = typeof supportsFeature !== "function" || supportsFeature("manageRelayPush");
+    var relayEnabledGate = typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("manageRelayPush");
+    if (!relaySupported) {
+      mobileEnabled = false; mobileSupported = false;
+    } else if (!relayEnabledGate) {
+      mobileEnabled = false;
+    }
     var mobileChanged = state.mobileRelayEnabled !== mobileEnabled || state.mobileRelaySupported !== mobileSupported;
     state.mobileRelayEnabled = mobileEnabled;
     state.mobileRelaySupported = mobileSupported;
     if (state.mobileRelayPending) state.mobileRelayPending.confirmed = true;
-    if (JSON.stringify(state.pluginUpdate) === JSON.stringify(s)) {
+    var projectedState = typeof zuStripHiddenPluginState === "function" ? zuStripHiddenPluginState(s)
+      : (typeof zuStripQuotaProjection === "function" ? zuStripQuotaProjection(s) : s);
+    if (JSON.stringify(state.pluginUpdate) === JSON.stringify(projectedState)) {
       if (mobileChanged) instances.forEach(function (inst) { inst.syncUpdate(); });
       return;
     }
-    window.__zusagePluginState = state.pluginUpdate = s;
-    if (s && typeof s.rateLine === "boolean") state.rateLine = s.rateLine;
-    if (s && typeof s.quotaEnabled === "boolean") state.quotaEnabled = s.quotaEnabled;
-    if (s && typeof s.resetBadgeEnabled === "boolean") state.resetBadge = s.resetBadgeEnabled;   // v135
-    if (s && typeof s.insightsEntryEnabled === "boolean") { state.insightsEntryEnabled = s.insightsEntryEnabled; state.insightsEntrySupported = true; }   // v504：旧主进程不推该字段，勾选框保持置灰
-    if (s && typeof s.enhanceEnabled === "boolean") state.enhanceEnabled = s.enhanceEnabled;   // v344：增强按钮显隐随主进程真值
-    if (s && typeof s.suggestEnabled === "boolean") {
-      state.suggestEnabled = s.suggestEnabled;
-      if (typeof zuSuggestSyncEnabled === "function") zuSuggestSyncEnabled();
+    window.__zusagePluginState = state.pluginUpdate = projectedState;
+    if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("turnStatsLine")) state.rateLine = false;
+    else if (s && typeof s.rateLine === "boolean") state.rateLine = s.rateLine;
+    if (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("planQuota")) {
+      if (s && typeof s.quotaEnabled === "boolean") state.quotaEnabled = s.quotaEnabled;
+      if (s && typeof s.resetBadgeEnabled === "boolean") state.resetBadge = s.resetBadgeEnabled;   // v135
+      if (s && Array.isArray(s.quotaSources)) state.quotaSources = s.quotaSources;   // v95：chip 门控随主进程真值（heavy 对账点内生效）
+    } else {
+      state.quotaEnabled = false; state.resetBadge = false; state.quotaSources = [];
     }
-    if (s && typeof s.restartNotice === "boolean") state.restartNotice = s.restartNotice;   // v159（issue #139）
-    if (s && s.enginePatch && typeof s.enginePatch === "object") state.enginePatch = s.enginePatch;   // v179：⚙ 状态行与 hover 阈值行的数据源
-    if (s && Array.isArray(s.quotaSources)) state.quotaSources = s.quotaSources;   // v95：chip 门控随主进程真值（heavy 对账点内生效）
+    if (s && typeof s.insightsEntryEnabled === "boolean") { state.insightsEntryEnabled = s.insightsEntryEnabled; state.insightsEntrySupported = true; }   // v504：旧主进程不推该字段，勾选框保持置灰
+    if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) {
+      state.enhanceEnabled = false;
+      state.suggestEnabled = false;
+    } else {
+      if (s && typeof s.enhanceEnabled === "boolean") state.enhanceEnabled = s.enhanceEnabled;   // v344：增强按钮显隐随主进程真值
+      if (s && typeof s.suggestEnabled === "boolean") {
+        state.suggestEnabled = s.suggestEnabled;
+        if (typeof zuSuggestSyncEnabled === "function") zuSuggestSyncEnabled();
+      }
+    }
+    if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("pluginUpdates")) state.restartNotice = false;
+    else if (s && typeof s.restartNotice === "boolean") state.restartNotice = s.restartNotice;   // v159（issue #139）
+    if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("autoCompactThreshold")) state.enginePatch = null;
+    else if (s && s.enginePatch && typeof s.enginePatch === "object") state.enginePatch = s.enginePatch;   // v179：⚙ 状态行与 hover 阈值行的数据源
     /* 套餐额度消耗明细：能力标记 + 偏好真值随插件状态下发；缺标记 = 旧主进程没有 quota-detail-* 分支 */
-    state.quotaDetail = s && s.quotaDetail && typeof s.quotaDetail === "object" && s.quotaDetail.supported === true
+    state.quotaDetail = (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("planQuota")) && s && s.quotaDetail && typeof s.quotaDetail === "object" && s.quotaDetail.supported === true
       ? s.quotaDetail : { supported: false };
     scanRateLines();
     instances.forEach(function (inst) { inst.syncUpdate(); });
@@ -154,7 +179,7 @@
   }
   var quotaSelectionsSig = "";
   function reportQuotaSelections() {
-    if (stale()) return;
+    if (stale() || (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("planQuota"))) return;
     var panes = {};
     for (var i = 0; i < instances.length; i++) {
       var selection = instances[i].getQuotaSelection && instances[i].getQuotaSelection();
@@ -169,6 +194,19 @@
     var queue = window.__zusagePluginRequests || [];
     for (var j = queue.length - 1; j >= 0; j--) if (queue[j].action === "quota-providers") queue.splice(j, 1);
     pluginRequest("quota-providers", req);
+  }
+  /* v498 C 阶段（specs/statusbar-cross-platform-architecture.md）：分栏关注发布的唯一入口
+   * 收敛到 publishPaneDemand（分栏集合或归属改变时）。桌面实现沿用 refreshWants：向桌面泵
+   * 发布本窗口关注的 SID 和工作区身份，Git 关注路径单独按 Git 的启用开关更新
+   * （publishGitPaths 内部按 state.show.git 门控）。手机实现由 loader 交付（留空）：查询
+   * 目标由可信桌面窗口和 live 桥决定，聊天切换只影响本页对收到数据的选择，因此移动模式
+   * 不再写 __zusageWantSids/__zusagePaneScopes 等桌面泵全局。 */
+  function publishPaneDemand(panes) {
+    if (typeof mobileMode !== "undefined" && mobileMode) {
+      if (zuPlat && typeof zuPlat.publishPaneDemand === "function") zuPlat.publishPaneDemand(panes);
+      return;
+    }
+    refreshWants();
   }
   function refreshWants() {
     try {
@@ -198,6 +236,10 @@
   function publishGitPaths() {
     try {
       var gitPaths = [];
+      if (typeof supportsFeature === "function" && !supportsFeature("gitStatus")) {
+        window.__zusageGitPaths = gitPaths;
+        return;
+      }
       if (state.show.git) for (var i = 0; i < instances.length; i++) {
         var inst = instances[i], sid = inst.getSid();
         var scope = sid && inst.getScope ? inst.getScope() : null;
@@ -249,13 +291,13 @@
       row(L("生成", "Gen"), L("各段生成窗口合计：含思考（含 Claude 这类不单独上报思考的模型）用 completed_at − started_at；思考随首字后流出的供应商（按历史数据自动识别）思考已在首字窗口内，用 completed_at − first_token_at；不含段间工具等待", "sum of segment generation windows: with thinking (including models such as Claude that don't report it separately) use completed_at − started_at; for providers whose thinking streams after the first token (auto-detected from history) thinking is already inside the first-token window, so completed_at − first_token_at applies; tool waits between segments excluded")) +
       row(L("段 / 峰", "Seg/Peak"), L("段＝模型请求次数；峰＝最快一段的速率", "segments = model requests; peak = fastest segment")) +
       row(L("会话均", "Session avg"), L("本会话全部已完成请求的加权平均：总输出 ÷ 总生成时长（各段生成窗口求和，工具等待不计入；不含子代理）", "weighted average over all completed requests of this session: total output ÷ total generation time (sum of segment windows, tool waits excluded; sub-agents excluded)")) +
-      row(L("累计", "Session"), L("本会话已完成请求的输出总量（不含子代理）", "cumulative output of completed requests (sub-agents excluded)")) +
+      row(L("累计", "Session total"), L("本会话已完成请求的输出总量（不含子代理）", "cumulative output of completed requests (sub-agents excluded)")) +
       row("⏱", L("采样时刻——写正文前自测，收尾正文段未计入", "sample time — self-tested before the final text, so that segment is excluded")) +
       '<div class="rt-note">' + L("状态条「生成速度」是最近一段的瞬时值，与本行的整问均值不同，数值有差异属正常。⚙ 设置可关。",
         "The bar's \"generation speed\" is the latest segment's instant value; this line is the whole-answer average — a difference is expected. Toggle in ⚙ settings.") + "</div>";
   }
   function showRateTip(el) {
-    if (stale() || !state.rateLine || !isRateLine(el)) { hideRateTip(); return; }
+    if (stale() || !state.rateLine || (typeof supportsFeature === "function" && !supportsFeature("turnStatsLine")) || !isRateLine(el)) { hideRateTip(); return; }
     rateTip.innerHTML = rateTipHTML();
     rateTip.style.display = "block";
     var r = el.getBoundingClientRect(), tw = rateTip.offsetWidth, th = rateTip.offsetHeight;
@@ -480,9 +522,7 @@
     var btn = e.target && e.target.closest && e.target.closest(".rst-howto");
     if (!btn) return;
     e.stopPropagation();
-    var zc = window.zcode;
-    if (zc && typeof zc.openExternal === "function") zc.openExternal(RST_HOWTO_URL);
-    else window.open(RST_HOWTO_URL, "_blank", "noopener");
+    openHelpUrl(RST_HOWTO_URL);
   });
   /* 徽标↔tooltip 悬停桥：徽标与 tooltip 之间有 8px 间隙，直接 mouseleave 即收会让指针
    * 移向 tooltip（点「如何重置」）途中浮层消失。离开任一侧延迟收起，进入另一侧取消。 */
@@ -1406,6 +1446,7 @@
       pair(L("是否裁剪", "Trimmed"), ehEsc(c.truncated ? L("是", "Yes") : L("否", "No")));
   }
   function enhanceHistoryAdd(record) {
+    if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) return;
     /* v521：record 由调用方（09/11 分片）构造，context 形状清洗在主进程 addEnhanceHistory
      * 白名单；本函数原样透传、不新增任何正文字段，渲染面只经 ehCtxOf 读白名单七字段。 */
     pluginRequest("enhance-history-add", { record: record });
@@ -1414,9 +1455,11 @@
   }
   function ehEsc(v) { return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
   function ehFetch(done) {
+    if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) return;
     ehLoading = true;
     pluginRequest("enhance-history-list", { limit: 3 }, function (res) {
       ehLoading = false;
+      if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) return;
       if (res && res.ok && Array.isArray(res.records)) { ehCache = res; ehCacheAt = Date.now(); ehError = false; }
       else ehError = true;
       done();
@@ -1506,7 +1549,7 @@
     }
   }
   function showEnhanceTip(el) {
-    if (stale() || !el || !el.isConnected) { hideEnhanceTip(); return; }
+    if (stale() || (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) || !el || !el.isConnected) { hideEnhanceTip(); return; }
     var dark = true;
     try { dark = document.documentElement.classList.contains("dark"); } catch (e) { }
     enhanceTip.classList.toggle("zu-light", !dark);
@@ -1652,9 +1695,7 @@
     if (!lnk) return;
     var url = lnk.getAttribute("data-href") || "";
     if (/^https:\/\//.test(url) && url.length <= 600) {   // 双重校验：渲染时已过滤，点击再验一次（与 ⚙ 面板同款）
-      var zn = window.zcode;
-      if (zn && typeof zn.openExternal === "function") zn.openExternal(url);
-      else window.open(url, "_blank", "noopener");
+      openHelpUrl(url);
     }
   });
   /* ---------- 自绘确认弹框（zu-compact-dlg 同款外壳）：overlay 内确认类交互统一走它，
@@ -1733,6 +1774,7 @@
     }, 150);
   }
   function openEnhanceHistoryFull() {
+    if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) return;
     if (!ehFull) {
       ehFull = document.createElement("div");
       ehFull.className = "tip zusage-quota-tip zusage-enhance-full";
@@ -1915,6 +1957,7 @@
     if (refetch || !ehFullCache) {
       if (!ehFullCache) ehFull.innerHTML = '<div class="zu-eh-empty" style="padding:40px 16px;text-align:center;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999))">' + L("正在读取历史…", "Loading history…") + '</div>';   // 首开占位，避免 IPC 往返前闪白
       pluginRequest("enhance-history-list", { limit: 100 }, function (res) {
+        if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) return;
         if (res && res.ok && Array.isArray(res.records)) ehFullCache = res;
         build();
       });
@@ -2041,9 +2084,7 @@
     e.stopPropagation();
     var url = a.getAttribute("data-url");
     if (!url) return;
-    var zc = window.zcode;
-    if (zc && typeof zc.openExternal === "function") zc.openExternal(url);
-    else window.open(url, "_blank", "noopener");
+    openHelpUrl(url);
   });
   function fxTipHTML(info) {
     function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
@@ -2540,8 +2581,11 @@
   var rateBindings = [];
   function isRateLine(el) {
     var t = el.textContent || "";
-    /* 「tok/s(本轮)」是 v85 前的旧标记：模型时代贴进历史的行与升级前已缓存的富文本仍带它 */
-    return document.body.contains(el) && (t.indexOf("token/s(本轮)") >= 0 || t.indexOf("tok/s(本轮)") >= 0) && t.indexOf("⚡") >= 0 &&
+    /* 「tok/s(本轮)」是 v85 前的旧标记：模型时代贴进历史的行与升级前已缓存的富文本仍带它；
+       「(this turn)」是英文模式的同义标记（issue #607）——两种语言都要认，否则英文行没有悬停说明卡、
+       模型贴进历史的英文行还会被叠一条插件自己的行 */
+    return document.body.contains(el) && (t.indexOf("token/s(本轮)") >= 0 || t.indexOf("tok/s(本轮)") >= 0 ||
+      t.indexOf("token/s(this turn)") >= 0 || t.indexOf("tok/s(this turn)") >= 0) && t.indexOf("⚡") >= 0 &&
       !(el.tagName === "BLOCKQUOTE" && el.querySelector("p"));
   }
   function unbindRateLine(binding) {
@@ -2566,9 +2610,12 @@
      * 才扫描，这个判断若只挂在扫描末尾，锚点失效而又没有新增节点时浮层会一直悬挂（基线 500ms 内收起）。 */
     if (rateTipFor && !isRateLine(rateTipFor)) hideRateTip();
   }
+  function zuRateLinesEnabled() {
+    return state.rateLine && (typeof supportsFeature !== "function" || supportsFeature("turnStatsLine"));
+  }
   function zuRatePrune() {
     rateBindings = rateBindings.filter(function (binding) {
-      if (state.rateLine && isRateLine(binding.el)) return true;
+      if (zuRateLinesEnabled() && isRateLine(binding.el)) return true;
       unbindRateLine(binding);
       return false;
     });
@@ -2585,7 +2632,7 @@
     zuNoticeScanIn(root);
     zuTipDetachCheck();
     zuTipHealthArm();
-    if (!state.rateLine) return;
+    if (!zuRateLinesEnabled()) return;
     /* 失效绑定的修剪不再在这里逐 root 执行（一次扫描新增 N 个节点＝N × 已绑定速率行）：每次扫描只剪一次，
      * 由调用方 03 分片 zuStreamRun 在限界扫描前调用；回退态周期扫描（scanRateLines）照旧。 */
     if (root.tagName === "P" || root.tagName === "BLOCKQUOTE") {
@@ -2621,7 +2668,7 @@
     zuTipDetachCheck();
     scanPluginNotices();
     zuRatePrune();
-    if (!state.rateLine) { hideRateTip(); return; }
+    if (!zuRateLinesEnabled()) { hideRateTip(); return; }
     var nodes = document.querySelectorAll("blockquote p, blockquote, p");
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];

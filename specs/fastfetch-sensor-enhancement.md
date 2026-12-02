@@ -48,7 +48,7 @@
 | `src/sysmon/05-sysmon-client.cjs` | 注入缝 `fastfetch` facade、`invalidateGroup(group, opts)` | A06 |
 | `src/overlay/05-resmon-fastfetch.js`（新分片） | 组件卡片状态、IPC 封装、推送接收入口 `window.__zusageFastfetch`、文案 | A07 |
 | `src/overlay/05-resmon-settings.js` / `-tooltip.js` / `-store.js` / `-registry.js` / `-report.js` | 卡片挂载与事件、Tooltip 动态标签与引导、趋势切段、reason 文案、诊断字段 | A07 |
-| `src/overlay/06-instance-dom-and-styles.js` | `VERSION` 顺延到 `v543` + 台账一行 + 必要样式（Token） | A07 |
+| `src/overlay/06-instance-dom-and-styles.js` | `VERSION` 顺延到 `v549`（原 v543 已被 issue #607 占用）+ 台账一行 + 必要样式（Token） | A07 |
 | `inject-main.cjs`（冷文件） | 动作白名单、原生确认/选文件适配、`pushFastfetchTo`、热换登记与忙态延后、退出清理、把 facade 与解析器接到 sysmon | A08 |
 | `sync_plugin.py` 及 13 处分发登记、`scripts/check_all.py`、CI 工作流、文档 | 分发/热换登记、语法目标、原生矩阵 CI、specs/README/用户指南/第三方声明 | A08 |
 | `sysmon-client.cjs`、`overlay.js`、插件副本、`docs/ui/ui-lab.html`（生成物） | 构建产物 | 集成阶段由主控重建，实现线不提交 |

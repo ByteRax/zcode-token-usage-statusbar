@@ -33,7 +33,7 @@ HOT_FILES = ("overlay.js", "turn-stats.js", "zusage.py", "token_rate.py", "usage
              "quota-client.cjs", "model-puller.cjs", "plugin-updater.cjs", "plugin-release.cjs",
              "plugin-storage.cjs", "engine-patch.cjs", "sysmon-client.cjs", "mobile-relay.cjs",
              "python-runtime.cjs", "fastfetch-manager.cjs")
-COLD_FILES = ("inject-main.cjs", "account-core.cjs", "account-quota.cjs")   # 后两个由 loader 顶层 require，随客户端重启生效
+COLD_FILES = ("inject-main.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs")   # 后三个由 loader 引入（account-remote 为首用懒加载），随客户端重启生效
 RENDERER_FILES = ("overlay.js", "turn-stats.js")
 PYTHON_DAEMON = "zusage.py"
 DEFAULT_RUNTIME = "~/.zcode/zcode-token-usage-statusbar"

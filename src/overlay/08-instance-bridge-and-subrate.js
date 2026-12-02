@@ -1021,9 +1021,6 @@
       return view;
     }
     var liveTipBuiltAt = -Infinity, idleRenderData = null, idleRenderAt = -Infinity;   // 实例级节流状态（updateLive 切片内声明，VM 夹具同源；初值 -Infinity：首拍恒构建/渲染，不依赖时钟绝对值）
-    /* v90：心跳 0.5s→0.1s——0.5s 秒数走字仍有可感卡顿；render 有 lastHtml 幂等守卫，
-     * 内容未变时仅字符串构建+比较、不写 DOM，10Hz 空转无性能顾虑。扫描 tick 保持 0.5s。 */
-    /* 移动端只消费中继投影帧，不桥接本页 store；不启动 10Hz 心跳（避免空转唤醒）。 */
     /* F-01（specs/perf-lag-reduction.md 规则 25，取代规则 18d 的「bridgeTick 不降频」）：桥心跳由固定 100ms
      * setInterval 改为自适应 setTimeout 链。距上一次桥状态变化（store 通知 zuBridgeEvent、快照帧 render 换帧、
      * 绑定变化）不足 ZU_HB_IDLE_MS 时 ZU_HB_FAST_MS 一拍，静止满 ZU_HB_IDLE_MS 退避到 ZU_HB_SLOW_MS；tooltip
@@ -1031,10 +1028,10 @@
      * document.hidden 的拍不执行也不重武装），切回可见由 50ms 槽（03 分片 zuResumeBridgeTick 经实例入口钩子
      * __zuBridgeWake）立即一拍并回快档；退避中来新事件立即唤醒（ZU_HB_FAST_MS 内执行一拍）。心跳体内的桥读取
      * 仍全部经 handleSnapshot（规则 10 至 12），本段不新增任何 getState 直读。在途定时器归本实例闭包
-     * （bridge.timer 存 timeout id，12 分片 dispose 的 clearInterval(bridge.timer) 一并清掉），实例销毁或旧代
-     * （inactive）后链自然终止。静止判定走 perfMs()（单调时钟，不受系统时钟回拨影响）。 */
+     * （bridge.timer 存 timeout id，startLiveSpeed 的 stop 经 hbStop 清掉），实例销毁或旧代
+     * （inactive）后链终止。静止判定走 perfMs()（单调时钟，不受系统时钟回拨影响）。 */
     var ZU_HB_FAST_MS = 100, ZU_HB_SLOW_MS = 1000, ZU_HB_IDLE_MS = 3000;
-    var hbEventAt = perfMs(), hbArmed = 0, hbSlow = false, hbDone = false, hbFrame = null, hbTurnKey = "", hbReg = false;
+    var hbEventAt = perfMs(), hbArmed = 0, hbSlow = false, hbDone = false, hbFrame = null, hbTurnKey = "", hbReg = false, hbStopped = false;
     function hbHidden() { try { return typeof document !== "undefined" && document.hidden === true; } catch (e) { return false; } }
     function hbTipOpen() {
       if (typeof tipFor !== "undefined" && tipFor) return true;
@@ -1053,17 +1050,17 @@
       bridge.timer = 0;
     }
     function zuHbReg() {   // 50ms 槽的实例入口钩子（03 分片 zuResumeBridgeTick / zuBridgeTouchAll 经它找回实例闭包）：首拍即登记、不论是否隐藏（移动端接收页没有心跳可唤，不登记——否则 render 首行的补登记会让 50ms 槽在手机页面上起链）。api 在 12 分片才赋值，spawn 首拍拿不到——mount 首渲染（render 首行）与每个心跳拍都会补登记；隐藏中启动的代际没有可见拍，缺了这一步恢复后 50ms 槽唤不醒
-      if (hbReg || inactive() || (typeof mobileMode !== "undefined" && mobileMode) || typeof api === "undefined" || !api) return;
+      if (hbReg || hbStopped || inactive() || (typeof mobileMode !== "undefined" && mobileMode) || typeof api === "undefined" || !api) return;
       hbReg = true; api.__zuBridgeWake = zuBridgeWake; api.__zuBridgeTouch = zuBridgeEvent;
     }
     function hbTick() {
       hbArmed = 0;
-      if (inactive()) return;   // 实例已销毁或旧代：链终止，不重武装
+      if (hbStopped || inactive()) return;   // 已停用、实例已销毁或旧代：链终止，不重武装
       zuHbReg();   // 先登记、后判隐藏：隐藏中的拍也登记入口钩子
       if (hbHidden()) { bridge.timer = 0; return; }   // 隐藏暂停：本拍不执行、不重武装
       var before = bridge.handle, err = null;
       try { bridgeTick(); } catch (e) { err = e; }   // 与 setInterval 时代同款：异常照常上抛，但链不断（先重武装再抛）
-      if (!inactive()) {
+      if (!hbStopped && !inactive()) {
         if (before !== bridge.handle) zuBridgeEvent();   // 绑定变化（绑上、脱离、换代）=桥状态变化
         var active = (perfMs() - hbEventAt) < ZU_HB_IDLE_MS || hbTipOpen();
         hbSlow = !active;
@@ -1072,14 +1069,14 @@
       if (err) throw err;
     }
     function zuBridgeEvent() {   // 桥状态变化：记活动时刻；退避中（在途慢拍）立即改回快档
-      if (typeof mobileMode !== "undefined" && mobileMode) return;   // 移动端接收页不桥接本页 store：帧到达、tooltip 打开都不武装心跳（与「不启动 10Hz 心跳」同一约定）
+      if (hbStopped || (typeof mobileMode !== "undefined" && mobileMode)) return;   // 停用后与移动端的帧到达、tooltip 打开均不武装心跳
       hbEventAt = perfMs();
       if (hbHidden()) return;   // 暂停中保持暂停（规则 21：隐藏期任务回调为 0），恢复由 50ms 槽负责
       if (!hbArmed) { if (inactive()) return; hbArm(ZU_HB_FAST_MS); return; }   // 暂停后已可见：事件即唤醒
       if (hbSlow) hbArm(ZU_HB_FAST_MS);
     }
     function zuBridgeWake() {   // 50ms 槽：立即执行一拍并回到快档
-      if (inactive()) return;
+      if (hbStopped || inactive()) return;
       hbEventAt = perfMs();
       if (hbHidden()) { hbStop(); return; }
       hbStop();   // 先清在途拍：慢档下隐藏不足一拍即恢复时旧慢拍仍在途，直接 hbTick 会分叉出第二条链（拍数翻倍）；任一时刻至多一个在途心跳定时器
@@ -1127,11 +1124,86 @@
       streamSid = sid; streamRoot = root; streamTl = root ? zuStreamContainer(root) : null;
       zuStreamAttach(api, sid, root, streamTl);
     }
-    if (!(typeof mobileMode !== "undefined" && mobileMode)) hbTick();
+    /* 速度入口（specs/statusbar-cross-platform-architecture.md）：桌面由现有心跳按需绑定
+     * store/tracker，手机从普通快照显示中继投影的速度，由平台交付空清理函数。 */
+    function startLiveSpeed(pane) {
+      if (typeof mobileMode !== "undefined" && mobileMode) {
+        var platStop = zuPlat && typeof zuPlat.startLiveSpeed === "function" ? zuPlat.startLiveSpeed(pane) : null;
+        return typeof platStop === "function" ? platStop : function () { };
+      }
+      hbTick();
+      return function stop() {
+        hbStopped = true;
+        hbStop();
+        bridgeDetach(bridge.handle);
+      };
+    }
+    var stopLiveSpeed = startLiveSpeed({ sid: instSid || "", pid: pid });
 
     var mobileViewKey = "";
+    /* v498 C 阶段（specs/statusbar-cross-platform-architecture.md）：实例选数收敛到平台
+     * selectView（每次某个分栏渲染时）。桌面实现在本实例闭包（sessionFor 匹配本分栏 +
+     * pickCurrent 启发式 + stub 空态 + 从所属主机选今日量）；手机实现由 loader 交付
+     * （mobileContext 复核页面当前聊天与唯一目标行）。返回 {state, scopeKey, session,
+     * today, mobile, pickedSid, want}——空态 session/today 为 null，有效统计中的数值 0
+     * 原样保留；render 只消费选好的视图，条面 DOM 更新、明细清理与销毁留在原调用点。
+     * 手机平台实现缺席（A 阶段 fail-closed）时返回 null，render 保留等待态。 */
+    function platSelectView(d) {
+      if (typeof mobileMode !== "undefined" && mobileMode) {
+        return zuPlat && typeof zuPlat.selectView === "function" ? zuPlat.selectView(d, { sid: instSid, pid: pid }) : null;
+      }
+      return selectView(d);
+    }
+    function selectView(d) {
+      var p = null, picked, want;
+      if (instSid) {
+        /* v61.1 分屏多实例：本条显示哪个会话由 composer 祖先链的 data-session-id 决定
+         * （客户端每个 pane 自带该标记，比窗口级 mine 更准，绝不串 pane）；
+         * 会话不在池里（还没拉取）就显示本会话 0 值 —— 绝不回退到别的会话（v34 原则）。 */
+        picked = instSid;
+        p = sessionFor(d, instSid, pid);
+        if (!p) p = stubFor(instSid);
+      } else if (String(pid).indexOf("selection-side-chat:") === 0) {
+        /* v174：辅助对话无可信 child sid（宿主缺 data-session-id 标记的窗口期）时，
+         * 绝不借窗口焦点（mine）或最近会话（pickCurrent）——身份未知显示空 stub，
+         * 等协调器补上会话标记后自然恢复。 */
+        picked = "";
+        p = stubFor("");
+      } else {
+        var mine = d.mine;   // 泵按窗口注入：string=本窗口焦点会话（空串=该窗口当前无会话），undefined=泵无该窗口信息
+        if (typeof mine === "string") {
+          picked = mine;
+          want = mine;
+          if (mine) {
+            p = sessionFor(d, mine, pid);
+            if (!p) p = stubFor(mine);
+          } else {
+            p = stubFor("");
+          }
+        } else {
+          var pc = pickCurrent(d);
+          p = pc ? pc.sess : null;
+          picked = p ? p.sid : "";
+          want = (pc && pc.want) || "";   // 泵读取后让 zusage.py 强制纳入该会话
+          if (!p) p = stubFor((pc && pc.want) || "");
+        }
+      }
+      /* v12 多服务器：remote_today/remote_errors 按目标键分组，取本会话所属主机的分片；
+       * 旧格式（单目标，顶层对象即 today）兜底兼容。远端会话的「今日合计」用远端机数据，
+       * 本地 today 只在显示本地会话时使用（v9）。 */
+      var myTarget = p.remote_target || "";
+      var remoteToday = null;
+      if (p.remote && d.remote_today && typeof d.remote_today === "object") {
+        remoteToday = typeof d.remote_today.requests === "number" ? d.remote_today
+          : (myTarget && (d.remote_today[myTarget] || remoteTodayCache[myTarget])) || null;
+      }
+      return { state: "ready",
+        scopeKey: picked + ":" + (p.workspace_identity || ""),
+        session: p, today: p.remote ? (remoteToday || {}) : d.today,
+        mobile: null, pickedSid: picked, want: want };
+    }
     function render(d) {
-      if (typeof zuHbReg === "function") zuHbReg();   // 首渲染即登记入口钩子（api 此时已赋值）：隐藏中启动的代际恢复后靠它被 50ms 槽唤醒（render 常被单独切片求值，缺函数即跳过）
+      if (typeof zuHbReg === "function") zuHbReg();   // 首渲染补登记隐藏启动时的唤醒钩子（api 此时已赋值）
       trackDirty = true;   // v444（规则 19）：条面重建后下一帧重判几何（宽度/溢出可能已变），不等 100ms 兜底
       /* v262：只有真实快照帧才更新共享数据。空对象兜底渲染（实例 spawn 首渲染/桥空窗的
        * `render(state.data || {session:{},...})`）若覆盖 state.data，会把统一轮表连同整帧
@@ -1140,13 +1212,25 @@
        * __zusageUpdate 外层写入，这里条件写只防回退，渲染本身仍按入参 d 照常执行。 */
       if (d && d.session && d.session.sid) state.data = d;
       if (d && d.session && d.session.sid && typeof zuFrameArrived === "function") zuFrameArrived(d);   // F-01 rules 23 and 25: new snapshot frame = bridge activity; a changed last turn = bounded rescan
+      var sel = platSelectView(d);
+      var mobile = sel && sel.mobile ? sel.mobile : null;
+      var p;
+      if (!sel) {
+        /* 手机平台 selectView 缺席（fail-closed）：保留等待态（spec A 阶段），会话行按
+         * 既有非 ready 口径给薄对象，字段缺失是常态不是错误。 */
+        pickedSid = instSid || "";
+        p = { sid: pickedSid };
+        mobile = { taskId: pickedSid, binding: "", scopeKind: "", state: "waiting", row: null };
+      } else {
+        pickedSid = sel.pickedSid || "";
+        p = sel.session || { sid: pickedSid };
+        if (typeof sel.want === "string") window.__zusageWantSid = sel.want;   // 泵读取后让 zusage.py 强制纳入该会话
+      }
       if (typeof zuStreamSyncInst === "function") zuStreamSyncInst();
-      var pc = null, p = null;
-      var mobile = typeof mobileMode !== "undefined" && mobileMode ? mobileContext(d, instSid) : null;
       if (mobile) {
-        pickedSid = instSid || mobile.taskId;
-        p = mobile.row || { sid: pickedSid };
-        var nextMobileKey = JSON.stringify([pickedSid, mobile.taskId, mobile.binding, mobile.scopeKind, mobile.state]);
+        /* v377：换聊天/换绑定/状态迁移即清上一目标的明细与缓存（键由手机 selectView 的
+         * scopeKey 承载；桌面 scopeKey 仅供未来消费，桌面清理由各组件自侦不在此处）。 */
+        var nextMobileKey = sel ? sel.scopeKey : "";
         if (mobileViewKey !== nextMobileKey) {
           mobileViewKey = nextMobileKey;
           liveStatsCur = null;
@@ -1156,37 +1240,6 @@
           if (tipStats) hideTip(true, "escape");
           if (subPanel) subPopClose(false, "mobile-binding");
           restoreTpsChip();
-        }
-      } else if (instSid) {
-        /* v61.1 分屏多实例：本条显示哪个会话由 composer 祖先链的 data-session-id 决定
-         * （客户端每个 pane 自带该标记，比窗口级 mine 更准，绝不串 pane）；
-         * 会话不在池里（还没拉取）就显示本会话 0 值 —— 绝不回退到别的会话（v34 原则）。 */
-        pickedSid = instSid;
-        p = sessionFor(d, instSid, pid);
-        if (!p) p = stubFor(instSid);
-      } else if (String(pid).indexOf("selection-side-chat:") === 0) {
-        /* v174：辅助对话无可信 child sid（宿主缺 data-session-id 标记的窗口期）时，
-         * 绝不借窗口焦点（mine）或最近会话（pickCurrent）——身份未知显示空 stub，
-         * 等协调器补上会话标记后自然恢复。 */
-        pickedSid = "";
-        p = stubFor("");
-      } else {
-        var mine = d.mine;   // 泵按窗口注入：string=本窗口焦点会话（空串=该窗口当前无会话），undefined=泵无该窗口信息
-        if (typeof mine === "string") {
-          pickedSid = mine;
-          window.__zusageWantSid = mine;
-          if (mine) {
-            p = sessionFor(d, mine, pid);
-            if (!p) p = stubFor(mine);
-          } else {
-            p = stubFor("");
-          }
-        } else {
-          pc = pickCurrent(d);
-          p = pc ? pc.sess : null;
-          pickedSid = p ? p.sid : "";
-          window.__zusageWantSid = (pc && pc.want) || "";   // 泵读取后让 zusage.py 强制纳入该会话
-          if (!p) p = stubFor((pc && pc.want) || "");
         }
       }
       excOn = excActive(p);   // 气泡的显示依据（track 每帧消费）
@@ -1223,15 +1276,12 @@
       /* v12 多服务器：remote_today/remote_errors 按目标键分组，取本会话所属主机的分片；
        * 旧格式（单目标，顶层对象即 today）兜底兼容。 */
       var myTarget = p.remote_target || "";
-      var remoteToday = null;
-      if (p.remote && d.remote_today && typeof d.remote_today === "object") {
-        remoteToday = typeof d.remote_today.requests === "number" ? d.remote_today
-          : (myTarget && (d.remote_today[myTarget] || remoteTodayCache[myTarget])) || null;
-      }
       var view = {
         session: p, last_turn: p.last_turn || {}, last: p.last || {},
-        /* v9：远端会话的「今日合计」用远端机数据，本地 today 只在显示本地会话时使用 */
-        today: (typeof mobile !== "undefined" && mobile) ? (mobile.row ? d.today : {}) : (p.remote ? (remoteToday || {}) : d.today),
+        /* v9/v498：今日量由平台 selectView 选好（桌面：远端会话用所属主机数据，本地
+         * today 只在显示本地会话时使用；手机：投影里的今日量，空态为 null——html()
+         * 对缺失 today 以空对象兜底，有效统计中的数值 0 原样保留）。 */
+        today: sel ? sel.today : null,
         native_ctx: nativeCtxVal,
         context_window: p.context_window, context_auto: p.context_auto,
         code: p.code, ctx_exc: p.ctx_exc, tools: p.tools,
@@ -1245,7 +1295,7 @@
         remote_empty: !!(p.remote && !p.requests && !p.remote_missing),
         sub: p.sub || {requests: 0, total: 0, input: 0, output: 0, cache_read: 0, active: false, list: []},
       };
-      if (typeof mobile !== "undefined" && mobile) {
+      if (mobile) {
         view.mobile = mobile;
         view.speed_history = mobile.row ? d.speed_history : null;
         view.sub = p.sub;
@@ -1261,7 +1311,7 @@
         applyBarTheme();
         return;
       }
-      refreshWants();
+      publishPaneDemand();
       if (state.theme === "compact" && !(mobile && mobile.state !== "ready") && main.children.length) {
         /* v146 精简模式：不重建条面（条已 display:none），但数据解析（lastBand/quota 选择/
          * reset 字段）照跑——它们是原生按钮增强与额度/重置卡 chip 的数据源；速率 chip 在

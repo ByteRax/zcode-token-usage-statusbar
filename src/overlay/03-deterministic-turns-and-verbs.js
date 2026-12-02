@@ -4,6 +4,10 @@
    * 同容器已有模型历史统计行（isRateLine）则跳过，避免双行。 */
   var ZU_DET_FONT_SIZE = "0.8125rem";   // v78：宿主正文号偏大，用户要求缩小（13px）
   var detTimer = 0;
+  function zuDetFeatureEnabled() {
+    return !(typeof supportsFeature === "function" && !supportsFeature("turnStatsLine")) &&
+      !(typeof zuFeatureHiddenState === "function" && zuFeatureHiddenState("turnStatsLine"));
+  }
   /* v79：统计行在 turn 容器内的落点——hover 工具条之前、data-state="closed" 弹出层
    * 之后（工具条类名 opacity-0 … group-hover/assistant-turn:opacity-100，Tailwind
    * 类名含 : / [ ] 特殊字符，querySelector 转义易碎 → 按子节点 className 子串匹配）。
@@ -236,7 +240,7 @@
     zuSubDetPanes = {};
   }
   function zuSubDetPaneTick() {   // sharedTick 便车：只巡注册表（零文档级查询）；发现走 detOwnerOf 无归属回退
-    if (stale()) return;
+    if (stale() || !zuDetFeatureEnabled()) return;
     for (var sid in zuSubDetPanes) {
       var w = zuSubDetPanes[sid];
       if (w.dead || !w.root.isConnected) { zuSubDetPaneDispose(sid); continue; }
@@ -244,6 +248,7 @@
     }
   }
   function zuSubDetEnsure(box) {   // detOwnerOf 无归属回退：最近会话根=sess_subagent_ 时建观察器（按 sid 幂等）
+    if (!zuDetFeatureEnabled()) return null;
     var p = box;
     while (p && p !== document.body) {
       if (p.hasAttribute && p.hasAttribute("data-session-id")) {
@@ -312,7 +317,7 @@
     return why;
   }
   function scanDeterministicLines() {
-    if (stale()) return;
+    if (stale() || !zuDetFeatureEnabled()) return;
     zuDetScanSeq++;
     if (typeof zuScanModeSync === "function") zuScanModeSync();   // F-01 规则 23：开关/容器模式变迁在此收敛（关闭态撤行与周期扫描、回退态保周期扫描、观察态保观察器）
     try {
@@ -573,12 +578,17 @@
    * 悬浮条合并 chip 在工具执行期仍显示同款动词+耗时（zuBarSpeedView），消息流内不再插节点。
    * 清理选择器保留（根清理 + dispose）：热更/重载后把旧版本可能残留的 span 清干净。 */
   function sharedTick() {
-    if (stale()) return;
+    if (stale() || !zuDetFeatureEnabled()) return;
     zuSubDetPaneTick();   // v458：观察器生命周期巡检搭 500ms 便车（零新增定时器/查询）
     scanDeterministicLines();
   }
-  detTimer = setInterval(sharedTick, 500);   // v88：2s→0.5s，与速率行扫描/心跳同节奏
-  sharedTick();
+  if (zuDetFeatureEnabled()) {
+    detTimer = setInterval(sharedTick, 500);   // v88：2s→0.5s，与速率行扫描/心跳同节奏
+    sharedTick();
+  } else {
+    zuSubDetDisposeAll();
+    try { document.querySelectorAll("[data-zusage-deterministic]").forEach(function (el) { el.remove(); }); } catch (e) { }
+  }
 
   /* ===== F-01（specs/perf-lag-reduction.md 规则 22、23）：两个 500ms 全文档扫描改消息流观察 =====
    * zuScanModeSync() 三态：
@@ -671,7 +681,7 @@
     if (!zuStreamReady) return "";
     if (stale()) return zuScanModeCur;
     var prev = zuScanModeCur, mode = "fallback", i, w;
-    if (!state.rateLine) mode = "off";
+    if (!state.rateLine || (typeof zuDetFeatureEnabled === "function" && !zuDetFeatureEnabled())) mode = "off";
     else if (instances.length && typeof MutationObserver === "function") {
       mode = "observer";
       for (i = 0; i < instances.length; i++) {

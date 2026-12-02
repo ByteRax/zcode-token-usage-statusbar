@@ -1296,7 +1296,9 @@
       return;
     }
     if (el.hasAttribute("data-zu-rc-retry")) {
-      if (typeof pluginRequest === "function") { try { pluginRequest("sysmon-refresh", {}); } catch (ePR) { } }
+      if ((typeof supportsFeature !== "function" || supportsFeature("systemStatus")) && typeof pluginRequest === "function") {
+        try { pluginRequest("sysmon-refresh", {}); } catch (ePR) { }
+      }
       return;
     }
     if (el.hasAttribute("data-zu-rc-period")) {

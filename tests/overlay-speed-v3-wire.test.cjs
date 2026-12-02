@@ -348,16 +348,18 @@ test('02 分片符号锁: V3 依赖的存活符号仍在；V2 专属函数定义
 });
 
 // ---------- ④ speed_days 粘性（v384，__zusageSpdDaysSticky） ----------
-// 切片同 overlay-speed-v255.test.cjs 的 stickyCtx（00 分片 __zusageUpdate 全函数），
-// 额外声明 mobileMode/lastSpeedDays 供 v384 分支与移动帧用例注入。
+// 切片同 overlay-speed-v255.test.cjs 的 stickyCtx（00 分片 zuDesktopPrepareFrame +
+// __zusageUpdate 全函数），额外声明 mobileMode/lastSpeedDays 供 v384 分支与移动帧用例注入。
 function stickyCtx(mobile = false) {
   const ctx = vm.createContext({ window: {} });
   vm.runInContext(
     'var state={data:null},instances=[],lastSpeedHistory=null,lastSpeedDays=null,FATAL={};' +
       'var mobileMode=' + mobile + ',mobileBinding="";' +
       'function stale(){return false}' +
+      /* C 阶段：移动分支读平台 prepareFrame；切片桩按 fail-closed 口径给空槽位（帧原样分发）。 */
+      'var zuPlat={prepareFrame:null,selectView:null,publishPaneDemand:null,startLiveSpeed:null};' +
       'function mobileContext(){return{taskId:"",binding:"",scopeKind:""}}' +
-      sliceOverlay('  window.__zusageUpdate = function (d) {',
+      sliceOverlay('  function zuDesktopPrepareFrame(d) {',
         '  window.__zusagePluginRequests = [];') +
       'var remoteTodayCache={},remoteCache={};',
     ctx,

@@ -4,7 +4,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const vm = require('node:vm');
 const test = require('node:test');
-const { readOverlaySource, readOverlayPart, getNamedSlice } = require('./helpers/overlay-extract.cjs');
+const { readOverlaySource, readOverlayPart, getNamedSlice, sliceOverlay } = require('./helpers/overlay-extract.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const source = readOverlaySource();
@@ -289,7 +289,8 @@ function makeRotatorEnv(lang = 'zh', savedCfg = null, legacyCfg = null, hooks = 
   }
   if (hooks.beforeEval) hooks.beforeEval({ body, document, storage, ctx });
   vm.runInContext(packDataSlice, ctx);
-  vm.runInContext(rotatorSlice, ctx);
+  Object.assign(ctx, { URL, mobileMode: false });
+  vm.runInContext(sliceOverlay('  function openHelpUrl(', '  function openProjFolder(') + rotatorSlice, ctx);
   return {
     ctx, window, document, body, storage, state, instances, timers, queryLog, observers, visCalls,
     advanceNow: ms => { NOW += ms; },
@@ -2034,7 +2035,7 @@ test('rule 30: the instance lifecycle coordinator is independent of the rotator 
     vm.runInContext('instances', ctx).push(inst);   // 真实 spawnInstance 会把实例推入模块级 instances
     return inst;
   };
-  ctx.refreshWants = () => { wants++; };
+  ctx.publishPaneDemand = () => { wants++; };
   ctx.reportQuotaSelections = () => { quotaReports++; };
   ctx.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
   ctx.innerHeight = 800; ctx.nextSlot = 0; ctx.perfMs = () => 0;
@@ -2064,7 +2065,7 @@ test('rule 30: the instance lifecycle coordinator is independent of the rotator 
   assert.equal(spawned[1].pid, 'pane-new');
   assert.equal(spawned[1].attaches[0].el, ta, 'instance attached to the new composer');
   assert.ok(spawned[1].attaches.every(a => a.sid === 'session_new'), 'attached under the pane session id');
-  assert.ok(wants >= 2 && quotaReports >= 2, 'refreshWants / quota pane reporting run on every tick');
+  assert.ok(wants >= 2 && quotaReports >= 2, 'pane demand and quota selection are reported on every tick');
   assert.equal(masterTicks, 0, 'coordinator ticks never call rotatorMasterTick');
   assert.deepEqual(rotatorQueries(env.queryLog), [], 'coordinator ticks run no rotator-selector query');
   assert.equal(vm.runInContext('rotatorTimer', ctx), null);

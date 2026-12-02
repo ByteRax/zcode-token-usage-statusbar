@@ -73,6 +73,30 @@ test('force KMB rounds half boundaries up at each scale', () => {
   assert.equal(formatTokens(1250, false), '1,250');
 });
 
+/* issue #607（specs/turn-text-cost-and-format.md 规则 10）：统计行跟随 ⚙ 语言——format 第四参 lang，
+   "en" 取英文文案；缺省 / "zh" / 未知值逐字保持中文。数字格式仍只由 cn / forceKmb 决定。 */
+test('issue #607: format takes a fourth lang argument; "en" renders English copy while defaults stay Chinese', () => {
+  const done = { complete: true, tokenRate: 5, outputTokens: 1000, durationMs: 5000, state: 'completedSuccess' };
+  assert.equal(format(done, false, false, 'en'), '⚡ 5.0 token/s · Output 1,000 token · 5.0s');
+  assert.equal(format({ ...done, outputTokens: 58200 }, false, false, 'en'), '⚡ 5.0 token/s · Output 58,200 token · 5.0s');
+  assert.equal(format({ ...done, outputTokens: 58200 }, true, false, 'en'), '⚡ 5.0 token/s · Output 5.82万 token · 5.0s');   // 数字只由 cn 决定，语言分支不碰
+  assert.equal(format({ ...done, outputTokens: 58200 }, true, true, 'en'), '⚡ 5.0 token/s · Output 58.2K token · 5.0s');
+  assert.equal(format({ ...done, durationMs: null }, false, false, 'en'), '⚡ 5.0 token/s · Output 1,000 token');
+  assert.equal(format({ ...done, state: 'failed' }, false, false, 'en'), '⚡ 5.0 token/s · Output 1,000 token · 5.0s · failed');
+  assert.equal(format({ ...done, state: 'completedInterrupted' }, false, false, 'en'), '⚡ 5.0 token/s · Output 1,000 token · 5.0s · interrupted');
+  assert.equal(format({ ...done, tokenRate: null }, false, false, 'en'), '⚡ Generation time missing, rate hidden · Output 1,000 token · 5.0s');
+  assert.equal(format({ ...done, outputTokens: null }, false, false, 'en'), '⚡ 5.0 token/s · Output unknown · 5.0s');
+  assert.equal(format({ complete: false, observedMs: 5000, characterRate: 12.3 }, false, false, 'en'), '⚡ Generating · observed 5.0s · 12.3 chars/s');
+  assert.equal(format({ complete: false, observedMs: 5000, characterRate: null }, false, false, 'en'), '⚡ Generating · observed 5.0s');
+  const zh = '⚡ 5.0 token/s · 输出 1,000 token · 耗时 5.0s';
+  for (const lang of [undefined, 'zh', '', 'en-US', null]) assert.equal(format(done, false, false, lang), zh, String(lang));
+  assert.equal(format({ complete: false, observedMs: 5000, characterRate: 12.3 }), '⚡ 生成中 · 已观察 5.0s · 12.3 字符/s');
+  assert.equal(format({ ...done, tokenRate: null }), '⚡ 生成时长缺失，暂不显示速率 · 输出 1,000 token · 耗时 5.0s');
+  assert.equal(format({ ...done, outputTokens: null }), '⚡ 5.0 token/s · 输出未知 · 耗时 5.0s');
+  assert.equal(format({ ...done, state: 'failed' }), '⚡ 5.0 token/s · 输出 1,000 token · 耗时 5.0s · 失败');
+  assert.equal(format({ ...done, state: 'completedInterrupted' }), '⚡ 5.0 token/s · 输出 1,000 token · 耗时 5.0s · 已中断');
+});
+
 test('missing or too short final summary is unknown rather than fabricated', () => {
   const tracker = createTracker({ now: () => 0 });
   tracker.ingest(snapshot(1, [header('failed')]));

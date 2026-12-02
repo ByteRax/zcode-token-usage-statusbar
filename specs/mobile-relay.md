@@ -29,7 +29,7 @@
 
 - 桌面 ⚙「维护」组新增独立 `mobile` 分区「移动端远程控制」，开关「推送状态栏数据到远控页」与正式版油猴脚本链接均放在此；链接从「关于数据」移除，URL 为最新正式 Release 的资产地址 `https://github.com/ByteRax/zcode-token-usage-statusbar/releases/latest/download/zusage-mobile.user.js`（产物不入库，见 [mobile-userscript-build.md](mobile-userscript-build.md)）。共享 overlay 拥有链接展示：沿用现有字段样式，以带中英文标签的只读、可聚焦和选择复制的 URL 输入框呈现，不禁用字段，不新增复制按钮；不自动安装、不打开外链，也不为此发送配置或主进程请求。用户自行复制到远控浏览器的脚本管理器安装。关于数据的「联网边界」说明官方中继、服务端可见载荷、当前会话标识与统计范围、正文/路径/凭据排除项及对宿主远控无影响。
 - 开关唯一真值来自运行目录 `config.json`，主进程状态下发 `mobileRelayEnabled`（严格布尔）和 `mobileRelaySupported: true`；旧主进程缺能力字段时控件禁用并提示需完全重启/更新桌面插件，不能显示已保存。前端固定动作 `mobile-relay` 只接受布尔开关值，按现有本地页面与窗口校验；锁内重读，仅合并 `mobile_relay.enabled`，保留其余嵌套/顶层未知键，损坏配置不重建；写后回读必须存在与请求一致的显式布尔值，旧事务助手忽略合并字段时返回失败。写成功后清配置缓存、关闭时撤销目标/递增代际丢弃在途响应并回收中继常驻查询，广播实际状态并回执；写失败回滚控件并提示。快速切换期间控件禁用直到回执，多窗口由状态广播收敛。新行为涉及冷文件 `inject-main.cjs`：旧 loader 必须先安全部署匹配的安装副本与实际加载运行文件，再完全退出并重启 ZCode，才能加载新增动作及模块装配；仅更新浮层或仅重启均不能替代部署。
-- 缺字段用户（含旧版缺省开启者）升级后关闭；已有显式 `true` 保持开启、显式 `false` 保持关闭。不开启时仍可访问脚本链接，安装脚本不自动授权推送。共享 overlay 在 `mobileMode` 下保留 `mobile` 导航项与分区 HTML（与桌面一致），但页面上的 `mobileRelayEnabled`/`mobileRelaySupported` 恒为 false：推送开关显示为未勾选且禁用，状态文案提示到桌面「设置 → 维护 → 移动端远程控制」修改，页面不显示桌面当前值；页面上的 change 事件早退，无配置请求或桌面配置写入。
+- 缺字段用户（含旧版缺省开启者）升级后关闭；已有显式 `true` 保持开启、显式 `false` 保持关闭。不开启时仍可访问脚本链接，安装脚本不自动授权推送。远控页面按平台功能隐藏管理入口（specs/statusbar-cross-platform-architecture.md B 阶段）：`supportsFeature("manageRelayPush")` 为否，「推送状态栏数据到远控页」设置行与只读说明整体不渲染（旧版「未勾选且禁用 + 页面只读提示」形态已退役），本端管理开关归一化为关闭并保存 `zusage3.featureEnabled.manageRelayPush="0"`（不进偏好上行，存储拒写时内存仍关）；`mobile` 导航项与分区保留（脚本链接仍可复制），页面上的 `mobileRelayEnabled`/`mobileRelaySupported` 恒为 false 且不被广播覆盖，`mobile-relay` 管理请求数恒为零。
 - 远控页面沿用统一桌面 overlay 的设置与移动模式，图标、CSS、控件和空态由共享分片拥有。桌面配置动作仅由可信本地窗口处理，远控页面的显示偏好继续走既有 `zuCfg.prefs`，不新增通用远端配置 RPC。状态轮播沿用共享 overlay 的 `zusage3.rotator2` 偏好，缺省关闭，已有启用状态与配置保留。
 - **新旧 loader 混载**：旧冷文件的 `isEnabled` 可能仍使用缺省开启语义，新 `mobile-relay.cjs` 不得仅凭该回调放行。`initMobileRelay()` 创建 relay 时传给 `createMobileRelay(options)` 的 `options.strictOptIn === true` 且 `isEnabled` 确认配置显式开启时才可启用；能力标志缺失或非法时，即使旧回调返回 true 也保持关闭。部署到完全重启前不发能力公告、统计快照或中继查询；先安全部署匹配的新冷文件与热模块，再完全重启，重启后仍只有配置显式 `true` 才启用。
 
@@ -41,6 +41,12 @@
 - 旧代队列项目是裸 `frame`，与新对象不兼容；旧热包裹也可能产生裸帧。消费者必须明确识别并安全处理无绑定旧帧，不能将裸帧按当前唯一桥盲目归属。升级顺序是先部署支持新旧队列形态的消费者，再部署持久钩子并完全退出、重启宿主；补丁文件、归档和运行中的进程是不同状态，单纯更新 Python 文件不等于持久钩子生效。
 - 持久 v2 在原包装调用外写入 `globalThis.__zusageRelayUplinkGeneration = 2`，早于 `announce` 与任何帧；消费者不必等第一帧即可确认持久钩子代际。该 marker 不替代桥/relay 对象身份校验。已安装的无 marker 旧 v2 仍可识别并移除；`check` 将未标记旧 v2 和可识别的半注入报告为「可升级或补齐」。布局通过校验后，`install` 从原始前缀重建为 marked v2。重复安装幂等；混代、重复 uplink、未知或重复代际 marker 拒绝；remove 对 v1、旧 v2 与 marked v2 均逐字节还原原始资产及安装器尾缀。
 - stash 注入机制：`patch_install.py` 的 `MOBILE_RELAY_TARGETS` 登记表（版本、剥去本项目注入后的原始 bundle SHA256、锚点）钉死已验证宿主；锚点形如 `relayProtocol=<relay>,<bridge>.disposeBridge`，在 `relayProtocol=<relay>,` 之后插入逗号表达式，把 `{p: <relay>.protocol, b: <bridge>}` push 进 `globalThis.__zusageRelayStash`，宿主 bundle 其余字节不动，`mobile-relay.cjs` 只消费。ZCode 3.18.1 的 `onRawTransportPayload` 闭包调用 `Fg(ye, ve)`；`Fg` 从 `ye.currentBridge` 取桥，并在桥存在且未降级时调用其 `relayProtocol.acceptPayload(ve)`，桥创建时同一对象及其 relay 被 stash 捕获。表外版本走正则推导（derive）并要求唯一性：必须同时唯一匹配此原始回调及其读取 `currentBridge` 的桥路由函数，不能仅凭回调参数猜测运行时结构；无法验证、歧义或漂移时拒绝打补丁。
+
+## 远控设备注册身份（getLogin 身份桥）
+
+- 官方 Web 远控以「当前登录账号」的 JWT 注册中继设备（Relay V2），手机须登录同一账号才能在设备列表看到本机。账号管家的远控身份桥（`account-remote.cjs`，契约见[账号管家规格](account-hub.md) §8）可把注册身份换成所选快照账号：手机登录该账号即可远控本机，桌面任务的模型调用仍走当前登录账号的额度，中继只认注册用 JWT，两条链互不影响。
+- 身份由 `patch_install.py` 的 getLogin 定向补丁优先调用 `globalThis.__zusageRemoteLogin` 提供，未启用或不可用一律 fail-open 回官方原逻辑；本插件的统计推送链（stash/uplink 钩子、目标信任契约）不读取也不依赖该身份。补丁与装卸细节见 [app.asar 安装规格](asar-install.md)。
+- 凭据只用于官方中继端点的设备配对；桥身份恒定，桌面切换登录账号不会把已配对手机踢下线（官方只在身份变化时撤销重注册）。快照凭据过期后切到该账号一次即可续期，改动设置后重开一次桌面「Web 远程控制」生效。
 
 ## 当前远控目标的信任契约
 
@@ -87,7 +93,7 @@
 - AC11 桌面 ⚙「维护 → 移动端远程控制」中英文均有正式脚本 URL 输入框，带本地化 aria-label、readonly 且不 disabled，开关关闭或主进程不支持开关时仍可聚焦选择复制；无安装/复制按钮，点击字段不调用 preload、window.open、剪贴板或主进程请求。关于数据不再有此字段，联网边界包含中继披露；正式/调试产物与元数据地址由构建回归校验。
 - AC12 缺配置、缺 enabled、false、null、字符串、数字、数组均不发公告/快照且无中继查询；显式 true 才公告，收到可信的页面偏好并确认目标后查询。关闭时在途响应丢弃；快速关开不能复活旧查询，关闭期间由持久 asar 钩子排入的偏好也必须在新启用代丢弃，重新握手后才能推送；同一宿主 bridge 跨模块 dispose/create 热换后，新实例接管已有安全上行钩子，不能被旧实例的关闭状态永久吞掉，重复热换不累计包装层。无新增发给远控页面的撤销帧，未标记宿主帧照常交还宿主。
 - AC13 本地面板通过固定动作保存布尔开关，锁内保留最新顶层及 mobile_relay 未知字段，失败保留原文件/回滚勾选；主进程广播使多窗口一致。缺能力字段的旧主进程上控件禁用提示重启/升级，远控页面不能修改桌面开关，伪造远端配置动作不能通过本地窗口校验。
-- AC14 新 relay 与旧冷 loader 混载：`strictOptIn` 缺失、false 或非布尔值时，即使 `isEnabled` 返回 true，也无能力公告、快照与中继统计查询；匹配新 loader 的 `strictOptIn: true` 加显式配置 true 才能握手。远控页面的 `mobileMode` 保留 mobile 导航与分区 HTML；enabled/supported 均为 false，开关未勾选且禁用，状态文案为页面只读提示而非「重启/升级桌面插件」，change 不产生配置请求。
+- AC14 新 relay 与旧冷 loader 混载：`strictOptIn` 缺失、false 或非布尔值时，即使 `isEnabled` 返回 true，也无能力公告、快照与中继统计查询；匹配新 loader 的 `strictOptIn: true` 加显式配置 true 才能握手。远控页面的 `mobileMode` 保留 mobile 导航与分区 HTML；推送管理行与只读说明按 `supportsFeature("manageRelayPush")` 隐藏（本端关闭值落 `zusage3.featureEnabled.manageRelayPush`），enabled/supported 均为 false 且不被广播覆盖，无 `mobile-relay` 管理请求。
 - AC15 整桥隔离回归 `tests/inject-mobile-bridge.test.cjs`：一个可信 app.asar 主窗与 `data:`、外部网页或 resources 外 `file:` 辅助窗共存时，不论枚举顺序，目标发现、实时 validate 与发送复验均成功且不执行辅助窗脚本；仅辅助窗时不发现目标。在途发现与发送复验期间新增辅助窗仍接受当前目标，新增第二个可信主窗则拒绝；既有多可信主窗拒绝测试继续通过。
 - AC16 本地目标空闲（无 DB 事件）时由 10s 数据心跳驱动 pump，配合 15s 内容去重，连续成功帧间隔始终 <30s（最坏 25s）；DB 事件紧邻 tick 的相位也不产生 >30s 间隔；dataTimer 只驱动本地目标（`workspaceIdentity` 为空），remoteTimer 按 `poll_ms` 处理远端周期刷新；`bridgeTimer` 的 30s 桥维护独立触发兜底查询，即使远端 `poll_ms=60000` 且尚未到期也能触发。两者都经过查询节流。回归 `tests/mobile-relay-remote.test.cjs`。
 - AC17 中继请求带 `lean: true`：默认 serve/桌面 json 仍带 `speed_history`、`all_projects`、`speed_days`、`worktrees`、`compactions` 和 `peak`，lean 请求省略这六个字段（仅显式布尔 true 生效）；`ZUSAGE_REMOTE_CHILD=1` 远端子查询契约不变。回归 `tests/mobile-relay-projection.test.cjs`、`tests/test_speed_history.py`、`tests/test_all_projects_usage.py`。

@@ -78,13 +78,15 @@
     }
     return "";
   }
-  /* 完成态摘要：与 Python 统计行同款标记「token/s(本轮)」——可被 isRateLine 识别并复用悬停解释 */
+  /* 完成态摘要：与 Python 统计行同款标记「token/s(本轮)」——可被 isRateLine 识别并复用悬停解释。
+     issue #607：文案与标记跟随 ⚙ 语言（TURN_STATS.format 第四参；英文标记「(this turn)」，isRateLine 双语认） */
+  function zuTurnMark() { return state.lang === "en" ? "(this turn)" : "(本轮)"; }
   function zuFinalText(stats) {
-    var text = TURN_STATS.format(stats, cnUnits(), !!state.forceKmb);
-    return text.indexOf("token/s") >= 0 ? text.replace("token/s", "token/s(本轮)") : text + "(本轮)";
+    var text = TURN_STATS.format(stats, cnUnits(), !!state.forceKmb, state.lang);
+    return text.indexOf("token/s") >= 0 ? text.replace("token/s", "token/s" + zuTurnMark()) : text + zuTurnMark();
   }
   function zuUnavailableText() {
-    return "⚡ " + L("本轮统计不可用", "turn stats unavailable") + "(本轮)";
+    return "⚡ " + L("本轮统计不可用", "turn stats unavailable") + zuTurnMark();
   }
   function zuIsUnavailableText(t) {   // 不比对整串：行可能是另一语言下插的
     t = String(t || "");
@@ -998,6 +1000,8 @@
   /* 返回是否真正入队（v467）：调用方（03 分片 backwait 标注）据此区分「等回执」与
    * 「已静默放弃」（缓存命中/尝试耗尽/身份拒绝），diag 不再恒显等回执。既有调用点忽略返回值。 */
   function zuRequestTurnText(owner, tid, stats) {
+    if (typeof supportsFeature === "function" && !supportsFeature("turnStatsLine")) return false;
+    if (typeof zuFeatureHiddenState === "function" && zuFeatureHiddenState("turnStatsLine")) return false;
     var key = zuRichKey(owner, tid);
     if (!tid || !key || richTextCache[key] || (richTextAttempts[key] || 0) >= RICH_TEXT_MAX_ATTEMPTS) {
       /* v360：!key 即零入队（rt.sent 不动）——占位每轮常驻且 rt 全 0 的头号静默落点。 */
@@ -1022,6 +1026,8 @@
     }
   }
   function zuFlushRichTextWants() {
+    if (typeof supportsFeature === "function" && !supportsFeature("turnStatsLine")) { richTextWants = {}; return; }
+    if (typeof zuFeatureHiddenState === "function" && zuFeatureHiddenState("turnStatsLine")) { richTextWants = {}; return; }
     zuSweepRichTextMiss();
     for (var sid in richTextWants) {
       var w = richTextWants[sid];
@@ -1042,8 +1048,10 @@
         pending = { key: w.key, tid: w.tid, owner: w.owner, unit: richTextUnitEpoch, epoch: MY_GEN + ":" + (++richTextRequestEpoch), legacy: !pending && richTextUnitEpoch === 0 };
         richTextRequestTids[sid] = pending;
       }
-      /* cn：万/亿开关当前值；为 0 时主进程给 token_rate.py 加 --no-cn-units */
-      var req = { action: "turn-text", sid: sid, cn: cnUnits() ? 1 : 0, forceKmb: !!state.forceKmb, cost: state.cost === 0 ? 0 : 1, unitEpoch: pending.epoch };
+      /* cn：万/亿开关当前值；为 0 时主进程给 token_rate.py 加 --no-cn-units。
+         lang（issue #607）：⚙ 语言当前值；主进程只在 "en" 时给 token_rate.py 加 --lang en（缺省中文）。
+         两者都只存在渲染端（localStorage），所以随请求转达 */
+      var req = { action: "turn-text", sid: sid, cn: cnUnits() ? 1 : 0, forceKmb: !!state.forceKmb, cost: state.cost === 0 ? 0 : 1, lang: state.lang, unitEpoch: pending.epoch };
       if (subOwner) req.turnRef = w.tid;   // v458：页面轮号随请求下发，主桥据此走 token_rate --turn-ref（只认这一轮、轮已结束才出数）
       if (window.__zusagePluginRequests) window.__zusagePluginRequests.push(req);
       else window.__zusagePluginRequests = [req];
@@ -1064,6 +1072,8 @@
    * 计数，ok 与空桶是回执批级的下界，够定位「每轮常驻」的失败层）。 */
   window.__zusageDeliverTurnText = function (sid, text, unitEpoch, reason) {
     if (stale() || typeof sid !== "string") return;
+    if (typeof supportsFeature === "function" && !supportsFeature("turnStatsLine")) return;
+    if (typeof zuFeatureHiddenState === "function" && zuFeatureHiddenState("turnStatsLine")) return;
     var pending = richTextRequestTids[sid];
     /* v458：子代理窗格观察器 owner 同 noInst 门放行（typeof 守卫，见 zuFlushRichTextWants） */
     if (!pending || pending.unit !== richTextUnitEpoch || instances.indexOf(pending.owner) < 0 && !(typeof zuSubDetHasOwner === "function" && zuSubDetHasOwner(pending.owner)) ||

@@ -806,11 +806,20 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     var f = frame();
     if (!f || f.enabled === false) return;
     var cur = f.current, q = f.currentQuota;
-    chip.querySelector(".zu-ah-name").textContent = cur ? (cur.label || cur.name || cur.email || L("账号", "Account")) : L("未登录", "Not signed in");
-    chip.querySelector(".zu-ah-tier").textContent = ahLevelText(q);
+    /* 显示偏好（⚙「胶囊显示方案」，frame.settings.capsule；旧主进程无此字段时全开=原行为） */
+    var cap = f.settings && f.settings.capsule;
+    var showDot = !cap || cap.dot !== false;
+    var showName = !cap || cap.name !== false;
+    var showTier = !cap || cap.tier !== false;
+    var maxBars = cap && typeof cap.bars === "number" ? Math.max(0, Math.min(3, Math.floor(cap.bars))) : 3;
+    chip.querySelector(".zu-ah-dot").style.display = showDot ? "" : "none";
+    chip.querySelector(".zu-ah-name").style.display = showName ? "" : "none";
+    chip.querySelector(".zu-ah-tier").style.display = showTier ? "" : "none";
+    if (showName) chip.querySelector(".zu-ah-name").textContent = cur ? (cur.label || cur.name || cur.email || L("账号", "Account")) : L("未登录", "Not signed in");
+    if (showTier) chip.querySelector(".zu-ah-tier").textContent = ahLevelText(q);
     chip.querySelector(".zu-ah-dot").className = "zu-ah-dot " + ahQuotaColor(q);
     var bars = chip.querySelector(".zu-ah-bars");
-    var limits = ((q && q.limits) || []).filter(function (l) { return l.percentage != null; }).slice(0, 3);
+    var limits = ((q && q.limits) || []).filter(function (l) { return l.percentage != null; }).slice(0, maxBars);
     bars.innerHTML = limits.map(function (l) {
       var pct = Math.max(0, Math.min(100, Math.round(l.percentage)));
       var cls = ahBarCls(pct);
