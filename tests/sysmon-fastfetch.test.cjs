@@ -912,3 +912,33 @@ test("采集器：Fastfetch 可运行但没有报出任何温度 → unavailable
     assert.strictEqual(noted && noted.sensorState, "unavailable");
   }
 });
+
+test("采集器：getRuntime() 返回 null 但 status 带 source / ready（读取跨越了提交或卸载栅栏）→ error/busy 短退避，绝不落 600s 的「未安装」", { timeout: 10000 }, async (t) => {
+  for (const st of [
+    { component: "ready", source: "managed", operation: null, error: null },
+    { component: "failed", source: "external", operation: null, error: null },
+  ]) {
+    let probeCalls = 0;
+    const { sample } = await sampleTemp(t, "darwin", {
+      getRuntime: async () => null,
+      status: () => st,
+      probe: async () => { probeCalls++; return { ok: true, stdout: "[]", durationMs: 1 }; },
+      noteSensor: () => { },
+    });
+    assert.strictEqual(sample.state, "error", JSON.stringify(st));
+    assert.strictEqual(sample.reason, "busy", JSON.stringify(st));
+    assert.strictEqual(sample.unit, "celsius");
+    assert.strictEqual(sample.source, "fastfetch");
+    assert.strictEqual(sample.retryMs, undefined, "busy 不带 600s 退避");
+    assert.strictEqual(probeCalls, 0, "没有运行时就不探测");
+  }
+  // 对照：从未有过运行时（source 为空）才是 fastfetch-not-installed
+  const { sample } = await sampleTemp(t, "darwin", {
+    getRuntime: async () => null,
+    status: () => ({ component: "absent", source: null, operation: null, error: null }),
+    probe: async () => { throw new Error("should not probe"); },
+  });
+  assert.strictEqual(sample.state, "unavailable");
+  assert.strictEqual(sample.reason, "fastfetch-not-installed");
+  assert.strictEqual(sample.retryMs, 600000);
+});
