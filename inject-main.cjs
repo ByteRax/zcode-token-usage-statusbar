@@ -3711,12 +3711,19 @@ function ahClock(ts) {
     return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
   } catch (e) { return "-"; }
 }
+/** 胶囊显示偏好（ahFrame.settings.capsule）：扁平键 ah_capsule_*，缺省全开 3 条（与旧版行为一致） */
+function ahCapsulePrefs() {
+  const cfg = readCfgCached();
+  const bool = (v) => v !== false;   // 缺省 true
+  const bars = typeof cfg.ah_capsule_bars === "number" && Number.isFinite(cfg.ah_capsule_bars) ? Math.max(0, Math.min(3, cfg.ah_capsule_bars | 0)) : 3;
+  return { dot: bool(cfg.ah_capsule_dot), name: bool(cfg.ah_capsule_name), tier: bool(cfg.ah_capsule_tier), bars };
+}
 function ahFrame() {
   if (!ahEnabled()) return { enabled: false, at: Date.now() };   // at：渲染端按它丢弃乱序到达的旧帧
   const state = {
     enabled: true,
     at: Date.now(),
-    settings: { refreshMinutes: ahRefreshMinutes() },
+    settings: { refreshMinutes: ahRefreshMinutes(), capsule: ahCapsulePrefs() },
     refreshing: ahRefreshing,
     switching: !!ahPendingSwitch,
     lastRefreshAt: ahLastRefreshAt,
@@ -4056,6 +4063,20 @@ async function handleAccountHubRequest(req, wc) {
     const bridge = ahRemoteBridge();
     if (bridge) bridge.invalidate();
     await setAccountHubConfig({ remote_control_account_id: v }, wc, req.requestId);
+    return;
+  }
+  if (req.action === "account-hub-set" && req.key === "capsuleScheme" && (req.value === "minimal" || req.value === "standard")) {
+    // 预设一键写全四个键；custom 不落键（只是前端高亮态，以逐项控件为准）
+    const patch = req.value === "minimal"
+      ? { ah_capsule_dot: true, ah_capsule_name: true, ah_capsule_tier: false, ah_capsule_bars: 0 }
+      : { ah_capsule_dot: true, ah_capsule_name: true, ah_capsule_tier: true, ah_capsule_bars: 3 };
+    await setAccountHubConfig(patch, wc, req.requestId);
+    return;
+  }
+  if (req.action === "account-hub-set" && /^capsule(Dot|Name|Tier|Bars)$/.test(String(req.key || ""))) {
+    const item = String(req.key).slice(7).toLowerCase();
+    const patch = item === "bars" ? { ah_capsule_bars: Math.max(0, Math.min(3, Number(req.value) | 0)) } : { ["ah_capsule_" + item]: req.value === true };
+    await setAccountHubConfig(patch, wc, req.requestId);
     return;
   }
   if (req.action === "account-hub-delete") {
