@@ -128,7 +128,8 @@ class PluginPackageTests(unittest.TestCase):
         # 48 = 47 + 05-usage-detail-dialog.js（统计详情中心纯逻辑层与弹框门面，specs/usage-detail-center.md）
         # 49 = 48 + 05-usage-detail-export.js（统计详情导出纯逻辑，specs/usage-detail-export-density.md，Issue #574 P4.4）
         # 51 = 49 + 账号管家两个分片（05-account-hub-capsule 顶栏胶囊、09-account-hub-settings ⚙ 数据与统计分区，specs/account-hub.md）
-        self.assertEqual(len(parts), 51)
+        # 52 = 51 + 05-resmon-fastfetch.js（Fastfetch 可选硬件传感器组件卡片，specs/fastfetch-sensor-enhancement.md）
+        self.assertEqual(len(parts), 52)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

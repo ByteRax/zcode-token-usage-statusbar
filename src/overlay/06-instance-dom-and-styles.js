@@ -420,8 +420,9 @@
      * → v550 统计详情弹框观感（Issue #574 真机验收回写，v549 已被在途 PR 占用；specs/usage-detail-center.md §8.3、usage-detail-history.md §1.4）：注记条分隔符由块级改行内（原先「·」独占一行）；表格数值 / 金额 / 时间单元格不折行、文本列与副行可折、每个表格包一层横向滚动容器（装不下时表内滚动，不撑破内容区）；费用页签「估价」分项各自整体不折行；趋势页签在后端不提供昨日对比的范围下不渲染「对比昨日」列（原先逐行写「昨日无数据」）；表格单元格内边距 8px→6px，费用页签供应商标识在首个「:」后放可断点（长标识不再把列撑宽）；时间范围新增「今天」预设，从「今日合计」卡进入默认选中（窗口 = 今日零点到明日零点，趋势自动按小时分桶并带昨日同期对比；其余范围默认仍为最近 7 天）；四卡标题行右侧范围胶囊里的「详情」图标与文字垂直居中（statGroupCore 规则，骨架字号行与工具卡样式串不变）
      * → v552 统计详情请求页签模型列的供应商标识截短（Issue #574 真机观察，specs/usage-detail-center.md §8.3）：account:… 形态的长标识有近四十个字符，默认弹框宽度（760px）下模型列只有约 100px，副行折成三行把整行撑高；现超过 14 个字符截到 14 个加省略号，全文放进副行的 title（费用页签的供应商标识不截短，那里有列宽预算与可断点）
      * → v553 任务侧栏后台标识批量归属对账改用拍内 Set 身份集合，消除多行标识二次扫描（specs/perf-lag-reduction.md 规则 34）。
+     * → v559 硬件传感器增强（原 v543 顺延）（Fastfetch 可选组件，specs/fastfetch-sensor-enhancement.md）：新增 05-resmon-fastfetch 分片，在「资源监控」Tab 顶部原地渲染组件卡片（19 状态矩阵、原生确认框等待态、主进程推送 seq 去重、旧 loader 握手、真实下载进度与 committing 禁取消、aria-live 节流播报与焦点保持、窄屏 wrap 全走设计 Token）；系统 Tooltip 温度标签按 primaryKind 动态切换（GPU-only 绝不标 CPU）、增 ACPI/SMC/提权副注与逐设备明细、未安装轻量引导直达卡片且不触发下载；temperature:system 趋势 ring 按 source|primaryKind 签名切段；维护诊断报告增脱敏只读字段。
      */
-    var VERSION = "v553";
+    var VERSION = "v559";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1534,6 +1535,35 @@
       /* 底栏重启按钮的二次确认/发送中与更新区同款强调（.zu-rr-armed 由 syncUpdate 按 restartRequired 挂） */
       ".zu-settings .zu-settings-relaunch.zu-rr-armed{border-color:#ff6b57;color:#ff6b57}" +
       ".zu-settings .zu-settings-relaunch:disabled{opacity:.5;cursor:default}" +
+      /* v559 硬件传感器增强（Fastfetch 可选组件）卡片与 Tooltip 逐设备样式（全走设计 Token，窄屏自动折行无横向滚动） */
+      ".zu-rc .zu-rc-ff-card{position:relative;padding:10px 12px}" +
+      ".zu-rc .zu-rc-ff-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;min-width:0}" +
+      ".zu-rc .zu-rc-ff-title{display:inline-flex;align-items:center;gap:6px;min-width:0}" +
+      ".zu-rc .zu-rc-ff-ico{display:inline-flex;align-items:center;width:14px;height:14px;flex:0 0 auto;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1))}" +
+      ".zu-rc .zu-rc-ff-ico svg{width:14px;height:14px}" +
+      ".zu-rc .zu-rc-ff-name{font-weight:600;font-size:var(--ui-font-size,14px);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));min-width:0;overflow-wrap:anywhere}" +
+      ".zu-rc .zu-rc-ff-badge{flex:0 0 auto;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:999px;padding:1px 8px;font-size:calc(var(--ui-font-size,14px) - 3px);line-height:1.5;white-space:nowrap}" +
+      ".zu-rc .zu-rc-ff-b-subtle{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1))}" +
+      ".zu-rc .zu-rc-ff-b-info{color:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff));border-color:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff))}" +
+      ".zu-rc .zu-rc-ff-b-ok{color:var(--zu-ui-c-success,var(--color-success,#40bd83));border-color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
+      ".zu-rc .zu-rc-ff-b-warn{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30));border-color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
+      ".zu-rc .zu-rc-ff-b-danger{color:var(--zu-ui-c-danger,var(--color-destructive,#ef4444));border-color:var(--zu-ui-c-danger,var(--color-destructive,#ef4444))}" +
+      ".zu-rc .zu-rc-ff-body{display:flex;flex-direction:column;gap:5px;margin-top:8px;min-width:0}" +
+      ".zu-rc .zu-rc-ff-line{font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.5;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));min-width:0;overflow-wrap:anywhere}" +
+      ".zu-rc .zu-rc-ff-meta{font-size:calc(var(--ui-font-size,14px) - 3px);line-height:1.45;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));min-width:0;overflow-wrap:anywhere}" +
+      ".zu-rc .zu-rc-ff-reading{font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.45;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-variant-numeric:tabular-nums;min-width:0;overflow-wrap:anywhere}" +
+      ".zu-rc .zu-rc-ff-notice{font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.45;padding:5px 8px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));min-width:0;overflow-wrap:anywhere}" +
+      ".zu-rc .zu-rc-ff-notice-warn{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30));border-color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
+      ".zu-rc .zu-rc-ff-cand{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:5px 8px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.12)));border-radius:7px;min-width:0}" +
+      ".zu-rc .zu-rc-ff-prog{position:relative;height:6px;border-radius:999px;overflow:hidden;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}" +
+      ".zu-rc .zu-rc-ff-prog i{display:block;height:100%;border-radius:999px;background:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff));transition:width .2s ease}" +
+      ".zu-rc .zu-rc-ff-prog-ind i{width:38%;animation:zuRcFfSlide 1.3s ease-in-out infinite}" +
+      "@keyframes zuRcFfSlide{0%{transform:translateX(-100%)}100%{transform:translateX(270%)}}" +
+      "@media (prefers-reduced-motion:reduce){.zu-rc .zu-rc-ff-prog-ind i{animation:none;width:45%}}" +
+      ".zu-rc .zu-rc-ff-btns{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:9px;min-width:0}" +
+      ".zu-rc .zu-rc-ff-btn{max-width:100%;white-space:normal;text-align:center;overflow-wrap:anywhere}" +
+      ".zu-rc .zu-rc-ff-live{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}" +
+      ".zu-rc-tip .zu-rc-ff-srow{padding-left:10px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));min-width:0;overflow-wrap:anywhere}" +
       /* v342 联系我弹窗：复用 .zu-mp-ov/.zu-mp-modal 外壳，收窄为二维码卡宽 */
       ".zu-ct-ov .zu-mp-modal{width:auto;max-width:min(360px,calc(100vw - 48px))}" +
       ".zu-ct-img{display:block;max-width:280px;max-height:60vh;width:auto;height:auto;margin:2px auto 0;border-radius:10px}" +
