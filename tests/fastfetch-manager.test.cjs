@@ -2751,4 +2751,68 @@ describe("R3 lifecycle locks (functional review NF-1/NF-2/NF-6 + state edges)", 
       await fsp.rm(home, { recursive: true, force: true });
     }
   });
+
+  it("NF-2e: dispose() landing on the pointer rename of a commit / an external authorization — no runtime-changed callback afterwards", { timeout: 20000 }, async () => {
+    if (process.platform === "win32") return;
+    const origRename = fsp.rename;
+    let suspendRename = false;
+    let releaseRename = null;
+    let renameSuspended = null;
+    fsp.rename = async function (from, to, ...rest) {
+      if (suspendRename && String(to).endsWith("current.json")) {
+        suspendRename = false;
+        if (renameSuspended) renameSuspended();
+        await new Promise((r) => { releaseRename = r; });
+      }
+      return origRename.call(this, from, to, ...rest);
+    };
+    try {
+      /* commit path */
+      const tmp = await mkTmpDir("ff-nf2e-");
+      const reasons = [];
+      const mgr = createFastfetchManager(mgrOpts(tmp, { onRuntimeChanged: (reason) => reasons.push(reason) }));
+      await importToReady(mgr);
+      suspendRename = true;
+      const entered = new Promise((r) => { renameSuspended = r; });
+      const imp = mgr.importZip();
+      await entered;
+      const disposing = mgr.dispose();
+      releaseRename();
+      await disposing;
+      await mgr._waitForIdle();
+      assert.equal((await imp).ok, true);
+      assert.deepEqual(reasons, ["commit"], `only the first install's commit notified, got ${JSON.stringify(reasons)}`);
+      await fsp.rm(tmp, { recursive: true, force: true });
+
+      /* external authorization path */
+      const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-nf2e-ext-"));
+      try {
+        const bin = path.join(home, "fastfetch");
+        await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
+        await fsp.chmod(bin, 0o755);
+        const extReasons = [];
+        const mgr2 = createFastfetchManager(mgrOpts(home, {
+          onRuntimeChanged: (reason) => extReasons.push(reason),
+          _deps: { isolatedSlot: true, externalPaths: [{ path: bin, label: "t" }], spawnImpl: hookedSpawn() },
+        }));
+        const det = await mgr2.detect();
+        suspendRename = true;
+        releaseRename = null;
+        const entered2 = new Promise((r) => { renameSuspended = r; });
+        const use = mgr2.useExternal(det.status.external[0].candidateId);
+        await entered2;
+        const disposing2 = mgr2.dispose();
+        releaseRename();
+        await disposing2;
+        const res = await use;
+        assert.deepEqual(extReasons, [], `no notification from a disposed instance, got ${JSON.stringify(extReasons)}`);
+        assert.ok(res.ok === false || res.ok === true);   // 指针写入已在途，结果不限定；要限定的是销毁后不再通知
+      } finally {
+        if (releaseRename) releaseRename();
+        await fsp.rm(home, { recursive: true, force: true });
+      }
+    } finally {
+      fsp.rename = origRename;
+    }
+  });
 });
