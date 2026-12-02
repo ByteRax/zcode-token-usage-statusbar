@@ -13,8 +13,15 @@ const slice = sliceOverlay('var ZU_PEAK_ROW_SEL', '/* ---------- v80 in-card 挂
 
 const PLAN = 'account:bigmodel-individual-coding-plan';
 const ROW_SEL = '[data-testid^="chat-model-select-item-"]';
+/* v546 倒计时用固定时钟：北京 2026-12-02 14:14:43 → 18:00 收峰，剩 03:45:17 */
+const NOW_MS = Date.parse('2026-12-02T14:14:43+08:00');
+const NEXT_AT = Date.parse('2026-12-02T18:00:00+08:00') / 1000;
+/* 节点/属性/文本写计数：性能门禁用（同秒零写、跨秒只写一个数字节点） */
+const W = { create: 0, text: 0, attr: 0 };
 
 function el(tag) {
+  W.create++;
+  let txt = '';
   const node = {
     tagName: tag.toUpperCase(),
     children: [],
@@ -24,9 +31,8 @@ function el(tag) {
     listeners: {},
     parentNode: null,
     isConnected: true,
-    textContent: '',
     addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
-    setAttribute(k, v) { this.attrs[k] = String(v); },
+    setAttribute(k, v) { v = String(v); if (this.attrs[k] !== v) W.attr++; this.attrs[k] = v; },
     getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
     appendChild(c) { c.parentNode = this; this.children.push(c); },
     insertBefore(c, ref) {
@@ -68,6 +74,11 @@ function el(tag) {
       return out;
     },
   };
+  Object.defineProperty(node, 'textContent', {
+    get() { return txt; },
+    set(v) { v = String(v); if (v !== txt) W.text++; txt = v; },
+    enumerable: true,
+  });
   return node;
 }
 
@@ -98,16 +109,24 @@ function findBadge(row) { return row.querySelector('[data-zusage-peak]'); }
 
 function makeCtx(rows, opts) {
   const o = opts || {};
-  const seg = { is_peak: !!o.isPeak, next_change_at: 1,
+  const seg = { is_peak: !!o.isPeak,
+    next_change_at: o.nextChangeAt === undefined ? NEXT_AT : o.nextChangeAt,
     factors: [['glm-5.4', 0.67, 2.0], ['glm-5.3', 1.0, 3.0], ['glm-5.3-flash', 0.4, 1.2],
       ['glm-5.3-flashx', 1.0, 3.0]] };
   if (o.factorsV3) seg.factors_v3 = o.factorsV3;
   const data = o.data === undefined ? { peak: { glm_plan: seg } } : o.data;
   if (data && o.quota !== undefined) data.quota = o.quota;
+  const clock = typeof o.clock === 'function' ? o.clock : () => (o.nowMs === undefined ? NOW_MS : o.nowMs);
+  const RealDate = Date;
+  class FixedDate extends RealDate {
+    constructor(...a) { super(...(a.length ? a : [clock()])); }
+    static now() { return clock(); }
+  }
   return {
     state: { data: data },
     inactive: () => false,
     effectiveQuotaProvider: () => (o.paneProvider === undefined ? '' : o.paneProvider),
+    Date: FixedDate,
     document: {
       querySelectorAll(sel) {
         if (sel !== ROW_SEL) throw new Error('unexpected ' + sel);
@@ -120,7 +139,7 @@ function makeCtx(rows, opts) {
 }
 
 function run(ctx) {
-  vm.runInNewContext(slice + '\nthis.__api = { syncModelPeakBadges, zuPeakFormat, zuPeakMatchFactor, zuPeakFamilyOk };', ctx);
+  vm.runInNewContext(slice + '\nthis.__api = { syncModelPeakBadges, zuPeakFormat, zuPeakMatchFactor, zuPeakFamilyOk, zuPeakCountdown };', ctx);
   return ctx.__api;
 }
 
@@ -322,6 +341,16 @@ test('高峰期在模型列表上方挂载显著横条并带时段提示，翻�
   assert.equal(panel.children[1], banner, '横条应紧邻插入在模型列表正上方');
   assert.equal(panel.children[2], list);
   assert.match(banner.children[0].textContent, /当前为高峰期/);
+  /* 右段：倒计时胶囊 + 后缀；旧静态词「高峰倍率生效中」永久移除 */
+  const right = banner.children[1];
+  assert.equal(right.className, 'zu-peak-banner-right');
+  assert.equal(right.children[0].className, 'zu-peak-count');
+  assert.equal(right.children[0].textContent, '03:45:17', '固定时钟下应为真实剩余 03:45:17');
+  assert.equal(right.children[0].hidden, false);
+  assert.equal(right.children[1].textContent, '后进入错峰折扣');
+  assert.equal(right.children[1].hidden, false);
+  assert.equal(right.children[3].hidden, true, 'S1 不显示等待文案');
+  assert.ok(!banner.children.some(c => /倍率生效中/.test(c.textContent)), '旧右侧文案不得再渲染');
   assert.match(banner.attrs['title'], /周一至五 14:00–18:00/);
   const pop = banner.children[2];
   assert.equal(pop.className, 'zu-peak-pop');
@@ -350,6 +379,260 @@ test('高峰期在模型列表上方挂载显著横条并带时段提示，翻�
   assert.equal(findInPanel('[data-zusage-peak-banner]'), null, '非高峰期应摘除横条');
   assert.match(badge.style.color, /--color-foreground-subtle/);
   assert.equal(badge.style.fontWeight, '400');
+});
+
+/* ---------- v546 横条倒计时：纯函数 / 三态 / 幂等 / 复用 ---------- */
+
+function bannerPanel(rows, opts) {
+  const panel = el('div');
+  const list = el('div');
+  list.setAttribute('data-composer-model-list', '');
+  rows.forEach(r => list.appendChild(r));
+  panel.appendChild(list);
+  const findInPanel = (sel) => {
+    const stack = [panel];
+    while (stack.length) {
+      const n = stack.pop();
+      for (const c of n.children) {
+        if (sel === '[data-composer-model-list]' && c.attrs['data-composer-model-list'] !== undefined) return c;
+        if (sel === '[data-zusage-peak-banner]' && c.attrs['data-zusage-peak-banner'] !== undefined) return c;
+        stack.push(c);
+      }
+    }
+    return null;
+  };
+  return { panel, list, findInPanel };
+}
+
+test('倒计时纯函数：固定时钟、ceil 边界、总小时不取模、非法值与毫秒误传降级', () => {
+  const api = run(makeCtx([], {}));
+  const t = (sec, now) => api.zuPeakCountdown(sec, now);
+  /* vm 沙箱对象跨 realm，deepStrictEqual 会比 Object.prototype，逐字段断言 */
+  const cd = t(NEXT_AT, NOW_MS);
+  assert.equal(cd.kind, 'countdown');
+  assert.equal(cd.text, '03:45:17');
+  // ceil：最后不足 1 秒仍显示 00:00:01；整秒与跨秒
+  assert.equal(t(NEXT_AT, NEXT_AT * 1000 - 1001).text, '00:00:02');
+  assert.equal(t(NEXT_AT, NEXT_AT * 1000 - 1000).text, '00:00:01');
+  assert.equal(t(NEXT_AT, NEXT_AT * 1000 - 999).text, '00:00:01');
+  assert.equal(t(NEXT_AT, NEXT_AT * 1000 - 1).text, '00:00:01');
+  // 到点与越界 → expired（不出现 00:00:00 死循环 / 负值）
+  assert.equal(t(NEXT_AT, NEXT_AT * 1000).kind, 'expired');
+  assert.equal(t(NEXT_AT, NEXT_AT * 1000 + 1).kind, 'expired');
+  assert.equal(t(NEXT_AT, NEXT_AT * 1000 + 3600000).kind, 'expired');
+  // 小时后缀不取模 24
+  assert.equal(t(NEXT_AT + 25 * 3600, NEXT_AT * 1000).text, '25:00:00');
+  // 99:59:59 上限；超出与毫秒误传一律 unavailable
+  assert.equal(t(NEXT_AT + 359999, NEXT_AT * 1000).text, '99:59:59');
+  assert.equal(t(NEXT_AT + 360000, NEXT_AT * 1000).kind, 'unavailable');
+  assert.equal(t(NOW_MS, NOW_MS).kind, 'unavailable', '毫秒当秒传 → 数量级异常');
+  // 非法 deadline：缺失 / null / 0 / 负数 / 字符串 / NaN / Infinity / 非整数
+  [undefined, null, 0, -1, '123', NaN, Infinity, -Infinity, 1.5, {}].forEach(v => {
+    assert.equal(t(v, NOW_MS).kind, 'unavailable', String(v));
+    assert.equal(t(v, NOW_MS).text, '');
+  });
+  // 非法 now
+  [undefined, null, NaN, Infinity, 'x'].forEach(v => assert.equal(t(NEXT_AT, v).kind, 'unavailable', String(v)));
+});
+
+test('快照整体失去 peak 段：已挂横条降级暂不可用不冻结旧读数，无横条时静默', () => {
+  const r54 = makeRow({ provider: PLAN, name: 'GLM-5.4' });
+  const { findInPanel } = bannerPanel([r54]);
+  const ctx = makeCtx([r54], { isPeak: true, querySelector: findInPanel });
+  const api = run(ctx);
+  api.syncModelPeakBadges();
+  const banner = findInPanel('[data-zusage-peak-banner]');
+  assert.equal(banner.children[1].children[0].textContent, '03:45:17');
+
+  ctx.state.data = { session: {} };   // 该帧没有 peak 段（旧 Python / 段构造瞬时异常）
+  api.syncModelPeakBadges();
+  assert.equal(findInPanel('[data-zusage-peak-banner]'), banner, '已挂横条保留');
+  assert.equal(banner.children[1].hidden, true, '右段整段隐藏，不显示冻结的旧读数');
+  assert.match(banner.attrs['title'], /暂不可用/);
+
+  // 新峰段到达 → 原位恢复 S1
+  ctx.state.data = { peak: { glm_plan: { is_peak: true, next_change_at: NEXT_AT,
+    factors: [['glm-5.4', 0.67, 2.0]] } } };
+  api.syncModelPeakBadges();
+  assert.equal(banner.children[1].hidden, false);
+  assert.equal(banner.children[1].children[0].textContent, '03:45:17');
+
+  // 本来没有横条：缺段帧不建节点
+  const r53 = makeRow({ provider: PLAN, name: 'GLM-5.3' });
+  const p2 = bannerPanel([r53]);
+  const api2 = run(makeCtx([r53], { data: { session: {} }, querySelector: p2.findInPanel }));
+  W.create = 0;
+  api2.syncModelPeakBadges();
+  assert.equal(p2.findInPanel('[data-zusage-peak-banner]'), null, '旧 Python 页面保持静默');
+  assert.equal(W.create, 0, '缺段且无横条时零建节点');
+});
+
+test('缺段降级不改来源链接、不加查询：V3 链接保留，旧页零 querySelector', () => {
+  // V3 用户：建条时 docUrl 指 V3 文档，降级后点击来源仍应是 V3 文档（不被 S3 覆盖成历史页）
+  const r54 = makeRow({ provider: PLAN, name: 'GLM-5.4' });
+  const { findInPanel } = bannerPanel([r54]);
+  const ctx = makeCtx([r54], { isPeak: true, querySelector: findInPanel,
+    factorsV3: [['glm-5.4', 0.5, 1.0]] });
+  const opened = [];
+  ctx.window = { zcode: { openExternal: u => opened.push(u) } };
+  // v545 起未知版本默认 V2，本用例显式钉 V3 才有积分文档链接
+  ctx.state.data.quota = { sources: { bigmodel: { plan: { version: 'V3' } } } };
+  const api = run(ctx);
+  api.syncModelPeakBadges();
+  const banner = findInPanel('[data-zusage-peak-banner]');
+  const link = banner.children[2].children[3];
+  link.listeners.click[0]({ stopPropagation() { }, preventDefault() { } });
+  assert.match(opened[0], /coding-plan\/overview/, 'V3 建条时指向积分文档');
+
+  ctx.state.data = { session: {} };   // 缺段降级
+  api.syncModelPeakBadges();
+  link.listeners.click[0]({ stopPropagation() { }, preventDefault() { } });
+  assert.match(opened[1], /coding-plan\/overview/, '降级不改来源链接');
+
+  // 旧 Python 页面（从未建过横条）：缺段帧不产生任何 DOM 查询
+  let queries = 0;
+  const p2 = bannerPanel([]);
+  const api2 = run(makeCtx([], { data: { session: {} }, querySelector: (sel) => { queries++; return p2.findInPanel(sel); } }));
+  api2.syncModelPeakBadges();
+  assert.equal(queries, 0, '没有横条时缺段路径零查询（保持旧页面每拍零成本）');
+});
+
+test('S2 到点转「时段更新中」：不翻 is_peak、不改行倍率，下一权威非峰帧照原逻辑摘条', () => {
+  const r54 = makeRow({ provider: PLAN, name: 'GLM-5.4' });
+  const { findInPanel } = bannerPanel([r54]);
+  let nowMs = NEXT_AT * 1000 - 1000;
+  const ctx = makeCtx([r54], { isPeak: true, querySelector: findInPanel, clock: () => nowMs });
+  const api = run(ctx);
+  api.syncModelPeakBadges();
+
+  let banner = findInPanel('[data-zusage-peak-banner]');
+  let right = banner.children[1];
+  assert.equal(right.children[0].textContent, '00:00:01');
+
+  nowMs = NEXT_AT * 1000;   // 到点，但仍是同一帧峰快照
+  api.syncModelPeakBadges();
+  banner = findInPanel('[data-zusage-peak-banner]');
+  right = banner.children[1];
+  assert.equal(banner.children[0].textContent, '⚡ 时段更新中');
+  assert.equal(right.children[0].textContent, '', '到点后不再显示 00:00:00');
+  assert.equal(right.children[0].hidden, true);
+  assert.equal(right.children[1].hidden, true, 'S2 隐藏长后缀');
+  assert.equal(right.children[3].hidden, false, 'S2 显示「等待更新」');
+  assert.equal(right.hidden, false, 'S2 右段整段保留');
+  assert.match(banner.attrs['title'], /等待新快照/);
+  assert.equal(ctx.state.data.peak.glm_plan.is_peak, true, '展示层过期不得改写权威 is_peak');
+  const badge = findBadge(r54);
+  assert.match(badge.style.color, /--color-warning/, '行倍率仍按权威峰档，不得自行翻低档');
+
+  // 下一权威帧：非峰 → 摘条 + 倍率回灰
+  ctx.state.data.peak.glm_plan.is_peak = false;
+  api.syncModelPeakBadges();
+  assert.equal(findInPanel('[data-zusage-peak-banner]'), null);
+  assert.match(badge.style.color, /--color-foreground-subtle/);
+});
+
+test('S3 deadline 缺失/非法：保留峰状态、隐藏整段右侧，不渲染 NaN 或负值', () => {
+  [0, null, 'x', NaN, -1, 1.5, NOW_MS].forEach(bad => {
+    const r54 = makeRow({ provider: PLAN, name: 'GLM-5.4' });
+    const { findInPanel } = bannerPanel([r54]);
+    const ctx = makeCtx([r54], { isPeak: true, querySelector: findInPanel, nextChangeAt: bad });
+    const api = run(ctx);
+    api.syncModelPeakBadges();
+    const banner = findInPanel('[data-zusage-peak-banner]');
+    assert.ok(banner, 'deadline 缺失也应保留峰状态横条：' + String(bad));
+    assert.match(banner.children[0].textContent, /当前为高峰期/);
+    assert.equal(banner.children[1].hidden, true, '右段整段隐藏：' + String(bad));
+    assert.ok(!/NaN|Infinity|-/.test(banner.children[1].children[0].textContent), '不渲染 NaN/负值');
+    assert.match(banner.attrs['title'], /暂不可用/);
+  });
+  // 字段整体缺失（旧/降级帧）
+  const r54 = makeRow({ provider: PLAN, name: 'GLM-5.4' });
+  const { findInPanel } = bannerPanel([r54]);
+  const ctx = makeCtx([r54], { isPeak: true, querySelector: findInPanel });
+  delete ctx.state.data.peak.glm_plan.next_change_at;
+  const api = run(ctx);
+  api.syncModelPeakBadges();
+  const banner = findInPanel('[data-zusage-peak-banner]');
+  assert.match(banner.children[0].textContent, /当前为高峰期/);
+  assert.equal(banner.children[1].hidden, true);
+});
+
+test('同秒 100 次对账零 DOM 写；跨秒只写同一数字节点，节点身份不变', () => {
+  const r54 = makeRow({ provider: PLAN, name: 'GLM-5.4' });
+  const { findInPanel } = bannerPanel([r54]);
+  let nowMs = NOW_MS;
+  const ctx = makeCtx([r54], { isPeak: true, querySelector: findInPanel, clock: () => nowMs });
+  const api = run(ctx);
+  api.syncModelPeakBadges();
+  const banner = findInPanel('[data-zusage-peak-banner]');
+  const count = banner.children[1].children[0];
+  assert.equal(count.textContent, '03:45:17');
+
+  W.text = 0; W.attr = 0; W.create = 0;
+  for (let i = 0; i < 100; i++) api.syncModelPeakBadges();
+  assert.equal(W.create, 0, '同秒不得重建节点');
+  assert.equal(W.text, 0, '同秒不得重复写文本');
+  assert.equal(W.attr, 0, '同秒不得重复写属性');
+  assert.equal(findInPanel('[data-zusage-peak-banner]'), banner, '横条节点身份不变');
+
+  nowMs += 1000;   // 跨一秒
+  W.text = 0; W.create = 0;
+  api.syncModelPeakBadges();
+  assert.equal(W.create, 0, '跨秒仍复用同一节点');
+  assert.equal(W.text, 1, '跨秒只写一个数字文本');
+  assert.equal(count.textContent, '03:45:16');
+  assert.equal(banner.children[1].children[0], count, '数字节点身份不变');
+});
+
+test('新权威峰帧换 deadline：复用同一横条按新时刻重算；旧代节点缺子引用就地重建一次', () => {
+  const r54 = makeRow({ provider: PLAN, name: 'GLM-5.4' });
+  const { panel, list, findInPanel } = bannerPanel([r54]);
+  let nowMs = NOW_MS;
+  const ctx = makeCtx([r54], { isPeak: true, querySelector: findInPanel, clock: () => nowMs });
+  const api = run(ctx);
+  api.syncModelPeakBadges();
+  const banner = findInPanel('[data-zusage-peak-banner]');
+  assert.equal(banner.children[1].children[0].textContent, '03:45:17');
+
+  // 新峰帧：切换点整体后移 1 小时
+  ctx.state.data.peak.glm_plan.next_change_at = NEXT_AT + 3600;
+  api.syncModelPeakBadges();
+  assert.equal(findInPanel('[data-zusage-peak-banner]'), banner, '复用同一横条');
+  assert.equal(banner.children[1].children[0].textContent, '04:45:17', '按新绝对时刻重算');
+
+  // 模拟旧代（热重载前建的）横条：缺子引用 → 只重建一次
+  panel.removeChild(banner);
+  const legacy = el('div');
+  legacy.setAttribute('data-zusage-peak-banner', '1');
+  legacy.className = 'zu-peak-banner';
+  const legacySub = el('span');
+  legacySub.className = 'zu-peak-banner-sub';
+  legacySub.textContent = '高峰倍率生效中';
+  legacy.appendChild(legacySub);
+  panel.insertBefore(legacy, list);
+
+  W.create = 0;
+  api.syncModelPeakBadges();
+  const rebuilt = findInPanel('[data-zusage-peak-banner]');
+  assert.notEqual(rebuilt, legacy, '缺子引用的旧节点被替换');
+  assert.equal(legacy.parentNode, null);
+  assert.match(rebuilt.children[0].textContent, /当前为高峰期/);
+  assert.equal(rebuilt.children[1].children[0].textContent, '04:45:17');
+  const created = W.create;
+  assert.ok(created > 0, '首拍重建');
+  W.create = 0;
+  api.syncModelPeakBadges();
+  assert.equal(W.create, 0, '重建后恢复幂等，不每拍重复建');
+});
+
+test('横条 anchor 回退：无 [data-composer-model-list] 时插在首条门控行之前', () => {
+  const r54 = makeRow({ provider: PLAN, name: 'GLM-5.4' });
+  const group = r54.parentNode;   // makeRow 建的分组容器（带 data-model-provider-key）
+  const api = run(makeCtx([r54], { isPeak: true, querySelector: () => null }));
+  api.syncModelPeakBadges();
+  const banner = group.children.find(c => c.attrs['data-zusage-peak-banner'] !== undefined);
+  assert.ok(banner, '回退挂到首条门控行父容器');
+  assert.equal(group.children.indexOf(banner), group.children.indexOf(r54) - 1, '插在首条门控行之前');
 });
 
 test('非 GLM 弹层门控不过时对已有高峰横条保持 no-op 不摘除', () => {
@@ -467,4 +750,25 @@ test('区分套餐版本：未知默认 V2 历史倍率，配置钉代际优先�
   apiOld.syncModelPeakBadges();
   assert.equal(findBadge(rOld).textContent, '1.00×');
   assert.match(findBadge(rOld).attrs.title, /V3 积分倍率/);
+});
+
+test('倒计时不引入任何新刷新源：11 分片无 timer / observer / rAF / 网络 / 全局监听', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = fs.readFileSync(path.join(__dirname, '../src/overlay/11-model-peak-factor-badge.js'), 'utf8');
+  const banned = ['setInterval', 'setTimeout', 'MutationObserver', 'requestAnimationFrame',
+    'fetch(', 'XMLHttpRequest', 'document.addEventListener', 'window.addEventListener'];
+  for (const api of banned) {
+    assert.equal(src.indexOf(api), -1, '11 分片不得出现 ' + api + '（倒计时只复用 heavy/hcObserver）');
+  }
+});
+
+test('窄宽降级阈值锁定为实测固有宽度（21em 换短后缀 / 17em 只留状态+时间）', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const css = fs.readFileSync(path.join(__dirname, '../src/overlay/06-instance-dom-and-styles.js'), 'utf8');
+  assert.ok(css.indexOf('@container zupeak (max-width:21em)') >= 0, '长后缀档阈值应为 21em（249px/20.75em 实测 + 余量）');
+  assert.ok(css.indexOf('@container zupeak (max-width:17em)') >= 0, '短后缀档阈值应为 17em（201px/16.75em 实测 + 余量）');
+  assert.equal(css.indexOf('max-width:23em'), -1, '23em 会在真实默认 288px 弹层之外过早降级');
+  assert.equal(css.indexOf('max-width:19em'), -1, '19em 会在短后缀仍可容纳时就整段隐藏');
 });
