@@ -56,7 +56,15 @@ class HookAgentDetectionTests(unittest.TestCase):
         self.session_hook = load_module("perf_session_hook", SESSION_HOOK)
 
     def test_lightweight_agent_detection_matches_zusage_detect_agent_matrix(self):
-        cases = [
+        fast_cases = [
+            {"CODEBUDDY_PLUGIN_ROOT": "/wb/plugin"},
+            {"CODEBUDDY_PLUGIN_ROOT": "/wb/plugin", "ZCODE_PLUGIN_ROOT": "/zcode/plugin"},
+            {"ZCODE_PLUGIN_ROOT": "/zcode/plugin"},
+            {"CODEBUDDY_PLUGIN_ROOT": "   ", "ZCODE_PLUGIN_ROOT": "/zcode/plugin"},
+            {"ZUSAGE_AGENT": "   ", "ZCODE_PLUGIN_ROOT": "/zcode/plugin"},
+            {"ZUSAGE_AGENT": "   ", "CODEBUDDY_PLUGIN_ROOT": "/wb/plugin"},
+        ]
+        fallback_cases = [
             {},
             {"ZUSAGE_AGENT": "zcode"},
             {"ZUSAGE_AGENT": "Z-Code"},
@@ -68,44 +76,51 @@ class HookAgentDetectionTests(unittest.TestCase):
             {"ZUSAGE_AGENT": "none"},
             {"ZUSAGE_AGENT": "headless"},
             {"ZUSAGE_AGENT": "workbuddy", "ZCODE_PLUGIN_ROOT": "/zcode/plugin"},
+            {"ZUSAGE_AGENT": "cli", "ZCODE_PLUGIN_ROOT": "/zcode/plugin"},
             {"ZUSAGE_AGENT": "zcode", "CODEBUDDY_PLUGIN_ROOT": "/wb/plugin"},
             {"ZUSAGE_AGENT": "unknown", "CODEBUDDY_PLUGIN_ROOT": "/wb/plugin"},
             {"ZUSAGE_AGENT": "unknown", "ZCODE_PLUGIN_ROOT": "/zcode/plugin"},
-            {"CODEBUDDY_PLUGIN_ROOT": "/wb/plugin"},
-            {"CODEBUDDY_PLUGIN_ROOT": "/wb/plugin", "ZCODE_PLUGIN_ROOT": "/zcode/plugin"},
-            {"ZCODE_PLUGIN_ROOT": "/zcode/plugin"},
-            {"CODEBUDDY_PLUGIN_ROOT": "   ", "ZCODE_PLUGIN_ROOT": "/zcode/plugin"},
             {"CLIENT_INFO_PLATFORM": "WorkBuddy"},
         ]
-        # 确保 sys.modules 不含 zusage，逼两个 hook 真正走轻量分支
-        with mock.patch.dict(sys.modules, {"zusage": None}):
-            for env in cases:
-                expected = self.zusage.detect_agent(env) == self.zusage.AGENT_ZCODE
-                with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
-                    self.assertEqual(self.prompt_hook._is_zcode_agent(), expected)
-                    self.assertEqual(self.session_hook._is_zcode_agent(), expected)
-
-    def test_manifest_directory_fallback_when_env_absent(self):
-        with tempfile.TemporaryDirectory(prefix="zusage-agent-dir-") as tmp:
-            root = Path(tmp)
-            layouts = (
-                (".codebuddy-plugin", False),
-                (".zcode-plugin", True),
-                (".claude-plugin", True),
-                (None, True),
-            )
-            with mock.patch.dict(sys.modules, {"zusage": None}), \
-                    mock.patch.dict(os.environ, {}, clear=True):
-                for folder, expected in layouts:
-                    case_dir = root / (folder or "empty")
-                    case_dir.mkdir(parents=True, exist_ok=True)
-                    if folder:
-                        (case_dir / folder).mkdir(exist_ok=True)
-                    with self.subTest(folder=folder), \
-                            mock.patch.object(self.prompt_hook, "PLUGIN_ROOT", case_dir), \
-                            mock.patch.object(self.session_hook, "PLUGIN_ROOT", case_dir):
+        # 快路径（无显式 ZUSAGE_AGENT 且命中插件根变量）不得触发 import zusage
+        for env in fast_cases:
+            expected = self.zusage.detect_agent(env) == self.zusage.AGENT_ZCODE
+            with self.subTest(fast_env=env), \
+                    mock.patch.dict(sys.modules, {"zusage": None}), \
+                    mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(self.prompt_hook._is_zcode_agent(), expected)
+                self.assertEqual(self.session_hook._is_zcode_agent(), expected)
+        # 回退路径（显式 ZUSAGE_AGENT 或两根变量均缺失）交由 zusage.detect_agent 单一事实源判定
+        # Windows 上 import zusage 时 Path.home() 依赖 USERPROFILE/HOME，净化环境必须带上临时家目录
+        with tempfile.TemporaryDirectory(prefix="zusage-agent-home-") as home_tmp:
+            base_home = {"HOME": home_tmp, "USERPROFILE": home_tmp}
+            for env in fallback_cases:
+                merged = dict(base_home, **env)
+                expected = self.zusage.detect_agent(merged) == self.zusage.AGENT_ZCODE
+                saved = sys.modules.pop("zusage", None)
+                try:
+                    with self.subTest(fallback_env=env), \
+                            mock.patch.dict(os.environ, merged, clear=True), \
+                            mock.patch.object(sys, "path", list(sys.path)):
                         self.assertEqual(self.prompt_hook._is_zcode_agent(), expected)
+                        sys.modules.pop("zusage", None)
                         self.assertEqual(self.session_hook._is_zcode_agent(), expected)
+                finally:
+                    sys.modules.pop("zusage", None)
+                    if saved is not None:
+                        sys.modules["zusage"] = saved
+
+    def test_missing_plugin_roots_delegates_to_zusage_detect_agent(self):
+        called = []
+        fake_zusage = types.SimpleNamespace(
+            AGENT_ZCODE="zcode",
+            detect_agent=lambda: (called.append("called") or "workbuddy"),
+        )
+        with mock.patch.dict(sys.modules, {"zusage": fake_zusage}), \
+                mock.patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(self.prompt_hook._is_zcode_agent())
+            self.assertFalse(self.session_hook._is_zcode_agent())
+        self.assertEqual(len(called), 2)
 
     def test_preloaded_zusage_module_stub_still_takes_precedence(self):
         stub = types.SimpleNamespace(AGENT_ZCODE="zcode", detect_agent=lambda: "workbuddy")
@@ -117,9 +132,11 @@ class HookAgentDetectionTests(unittest.TestCase):
     def test_real_hook_subprocesses_do_not_import_zusage_or_token_pricing(self):
         with tempfile.TemporaryDirectory(prefix="zusage-hook-import-") as tmp:
             root = Path(tmp).resolve()
-            home, runtime = root / "home", root / "runtime"
+            home, runtime_on, runtime_off = root / "home", root / "rt_on", root / "rt_off"
             home.mkdir()
-            runtime.mkdir()
+            runtime_on.mkdir()
+            runtime_off.mkdir()
+            (runtime_off / "config.json").write_text('{"answer_rate_line": false}', encoding="utf-8")
             probe = (
                 "import io, json, runpy, sys\n"
                 "sys.stdin = io.StringIO(sys.argv[2])\n"
@@ -129,17 +146,22 @@ class HookAgentDetectionTests(unittest.TestCase):
                 "'token_pricing': 'token_pricing' in sys.modules}) + '\\n')\n"
             )
             scenarios = (
-                ("prompt-zcode-on", PROMPT_HOOK, "{}",
-                 {"ZCODE_PLUGIN_ROOT": str(PLUGIN), "ZCODE_SESSION_ID": "sess_perf",
-                  "ZUSAGE_USAGE_DB": str(root / "missing.sqlite")}),
-                ("prompt-workbuddy", PROMPT_HOOK, "{}",
-                 {"ZUSAGE_AGENT": "workbuddy", "ZCODE_PLUGIN_ROOT": str(PLUGIN)}),
-                ("session-workbuddy", SESSION_HOOK, '{"source":"startup"}',
-                 {"ZUSAGE_AGENT": "workbuddy", "ZCODE_PLUGIN_ROOT": str(PLUGIN)}),
+                ("prompt-zcode-on", PROMPT_HOOK, "{}", runtime_on,
+                 {"ZCODE_PLUGIN_ROOT": str(PLUGIN), "ZCODE_SESSION_ID": "sess_on",
+                  "ZUSAGE_RATE_STATE_FILE": str(root / "state_on.json"),
+                  "ZCODE_USAGE_DB": str(root / "missing.sqlite")}),
+                ("prompt-zcode-off", PROMPT_HOOK, "{}", runtime_off,
+                 {"ZCODE_PLUGIN_ROOT": str(PLUGIN), "ZCODE_SESSION_ID": "sess_off",
+                  "ZUSAGE_RATE_STATE_FILE": str(root / "state_off.json"),
+                  "ZCODE_USAGE_DB": str(root / "missing.sqlite")}),
+                ("prompt-workbuddy", PROMPT_HOOK, "{}", runtime_on,
+                 {"CODEBUDDY_PLUGIN_ROOT": str(PLUGIN), "ZCODE_PLUGIN_ROOT": str(PLUGIN)}),
+                ("session-workbuddy", SESSION_HOOK, '{"source":"startup"}', runtime_on,
+                 {"CODEBUDDY_PLUGIN_ROOT": str(PLUGIN), "ZCODE_PLUGIN_ROOT": str(PLUGIN)}),
             )
-            for label, script, stdin_data, extra in scenarios:
+            for label, script, stdin_data, rt, extra in scenarios:
                 with self.subTest(scenario=label):
-                    env = _isolated_env(home, runtime, **extra)
+                    env = _isolated_env(home, rt, **extra)
                     proc = subprocess.run(
                         [sys.executable, "-B", "-c", probe, str(script), stdin_data],
                         capture_output=True, encoding="utf-8", env=env, cwd=str(home), timeout=20)
@@ -147,12 +169,45 @@ class HookAgentDetectionTests(unittest.TestCase):
                     out = json.loads(proc.stdout.strip())
                     if "workbuddy" in label:
                         self.assertEqual(out, {"suppressOutput": True})
+                    elif label == "prompt-zcode-off":
+                        self.assertEqual(out["hookSpecificOutput"]["additionalContext"], "")
+                        state = json.loads((root / "state_off.json").read_text(encoding="utf-8"))
+                        self.assertEqual(state["sessionId"], "sess_off")
                     else:
-                        self.assertIn("hookSpecificOutput", out)
+                        self.assertIn("【内部背景·勿展示】", out["hookSpecificOutput"]["additionalContext"])
+                        state = json.loads((root / "state_on.json").read_text(encoding="utf-8"))
+                        self.assertEqual(state["sessionId"], "sess_on")
                     marker = [line for line in proc.stderr.splitlines() if line.startswith("IMPORTS=")]
                     self.assertEqual(len(marker), 1, proc.stderr)
                     loaded = json.loads(marker[0].split("=", 1)[1])
                     self.assertEqual(loaded, {"zusage": False, "token_pricing": False}, label)
+
+    def test_real_hook_subprocesses_conflict_zusage_agent_overrides_plugin_root(self):
+        with tempfile.TemporaryDirectory(prefix="zusage-agent-conflict-") as tmp:
+            root = Path(tmp).resolve()
+            home, runtime = root / "home", root / "runtime"
+            home.mkdir()
+            runtime.mkdir()
+            state_file = root / "state.json"
+            for agent in ("workbuddy", "wb", "cli"):
+                for label, script, stdin_data in (
+                    ("prompt", PROMPT_HOOK, "{}"),
+                    ("session", SESSION_HOOK, '{"source":"startup"}'),
+                ):
+                    with self.subTest(agent=agent, hook=label):
+                        env = _isolated_env(
+                            home, runtime,
+                            ZUSAGE_AGENT=agent,
+                            ZCODE_PLUGIN_ROOT=str(PLUGIN),
+                            ZCODE_SESSION_ID="sess_conflict",
+                            ZUSAGE_RATE_STATE_FILE=str(state_file),
+                        )
+                        proc = subprocess.run(
+                            [sys.executable, "-B", str(script)], input=stdin_data,
+                            capture_output=True, encoding="utf-8", env=env, cwd=str(home), timeout=20)
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                        self.assertEqual(json.loads(proc.stdout.strip()), {"suppressOutput": True})
+                        self.assertFalse(state_file.exists(), "非 ZCode 宿主不得写提问状态")
 
 
 class TokenRateLazyPricingTests(unittest.TestCase):
@@ -332,6 +387,57 @@ class PatchInstallPerfTests(unittest.TestCase):
         self.assertFalse(self.pi._win_asar_in_use(self.asar))
         self.assertFalse(self.pi._win_asar_in_use(self.root / "nonexistent.asar"))
 
+    @unittest.skipUnless(sys.platform == "win32", "real open-handle end-to-end test only runs on Windows")
+    def test_real_windows_open_handle_e2e_skips_then_verifies_on_release(self):
+        # 不 mock _win_asar_in_use：用真实 OS 句柄验证持锁跳过整包哈希、释锁后仍完整双哈希验包并替换
+        with mock.patch.object(self.pi, "syntax_check", return_value=True):
+            self.pi.prepare_tmp({"/" + self.pi.ENTRY: self.body + self.pi.INJECT_LINE.encode()})
+        with open(self.asar, "rb"):
+            with mock.patch.object(self.pi, "client_running", return_value=True), \
+                    mock.patch.object(self.pi, "source_fingerprint", side_effect=AssertionError("must not full hash")), \
+                    mock.patch.object(self.pi, "repack", side_effect=AssertionError("must not repack")), \
+                    mock.patch.object(self.pi, "launch_monitor") as monitor, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(self.pi.install())
+            monitor.assert_called_once()
+        # 句柄释放后，即使 client_running 仍为 True，也必须走 _replace_pending 完整校验来源与 TMP 并完成替换
+        with mock.patch.object(self.pi, "client_running", return_value=True), \
+                mock.patch.object(self.pi, "source_fingerprint", wraps=self.pi.source_fingerprint) as hashes, \
+                mock.patch.object(self.pi, "repack", side_effect=AssertionError("must not repack")), \
+                mock.patch.object(self.pi, "launch_monitor"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(self.pi.install())
+        self.assertEqual([Path(call.args[0]) for call in hashes.call_args_list], [self.asar, self.pi.TMP])
+        self.assertIn(self.pi.INJECT_LINE.encode(), self.pi.entry_bytes_of(self.asar))
+
+    @unittest.skipUnless(sys.platform == "win32", "real open-handle invalidation test only runs on Windows")
+    def test_real_windows_open_handle_does_not_skip_when_pending_tmp_invalidated(self):
+        # 1. 待替换包已取消（或宿主升级导致旧包失效）：reuse_pending=False，绝不误走早退，必须重打包
+        with mock.patch.object(self.pi, "syntax_check", return_value=True):
+            self.pi.prepare_tmp({"/" + self.pi.ENTRY: self.body + self.pi.INJECT_LINE.encode()})
+        self.pi.cancel_pending_install()
+        with open(self.asar, "rb"):
+            with mock.patch.object(self.pi, "client_running", return_value=True), \
+                    mock.patch.object(self.pi, "syntax_check", return_value=True), \
+                    mock.patch.object(self.pi, "_win_asar_in_use", side_effect=AssertionError("reuse=False must not skip")), \
+                    mock.patch.object(self.pi, "repack", wraps=self.pi.repack) as repacked, \
+                    mock.patch.object(self.pi, "launch_monitor") as monitor, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(self.pi.install())
+        self.assertEqual(repacked.call_count, 1)
+        monitor.assert_called_once()
+        self.assertIn(self.pi.INJECT_LINE.encode(), self.pi.entry_bytes_of(self.pi.TMP))
+
+        # 2. 待替换包被外部篡改：reuse_pending=False，同样不得走占用早退，必须走 _owned_tmp_metadata 拒收
+        self.pi.TMP.write_bytes(b"corrupted pending")
+        with open(self.asar, "rb"):
+            with mock.patch.object(self.pi, "client_running", return_value=True), \
+                    mock.patch.object(self.pi, "_win_asar_in_use", side_effect=AssertionError("tampered must not skip")), \
+                    mock.patch.object(self.pi, "launch_monitor") as monitor_tampered, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(self.pi.install())
+        monitor_tampered.assert_not_called()
+
 
 class AsarReadOnlyCacheTests(unittest.TestCase):
     """overlay_install 只读归档缓存：稳态免重扫、副作用零跳过、逐维失效。"""
@@ -429,12 +535,23 @@ class AsarReadOnlyCacheTests(unittest.TestCase):
         self.installer.run_hook()
         self.assertEqual(self.snapshot.call_count, 4)
 
-        # 3. 插件版本变化
-        with mock.patch.object(self.installer, "_plugin_version", return_value="9.9.9"):
+        # 3. 插件版本变化（含空串禁用缓存）
+        with mock.patch.object(self.installer, "plugin_version", return_value="9.9.9"):
             self.installer.run_hook()
         self.assertEqual(self.snapshot.call_count, 5)
+        with mock.patch.object(self.installer, "plugin_version", return_value=""):
+            self.assertIsNone(self.installer._asar_cache_key(self.pi, self.asar))
         self.installer.run_hook()  # 恢复真实版本重填缓存
         self.assertEqual(self.snapshot.call_count, 6)
+
+        # 3b. patch_install.py / renderer_bridge.py 文件身份变化导致缓存失效
+        data = json.loads(self.cache_file().read_text(encoding="utf-8"))
+        self.assertIn("patchers", data["key"])
+        data["key"]["patchers"]["renderer_bridge.py"] = [0, 0]
+        self.cache_file().write_text(json.dumps(data), encoding="utf-8")
+        self.assertIsNone(self.installer._read_asar_cache(self.runtime, self.pi, self.asar))
+        self.installer.run_hook()
+        self.assertEqual(self.snapshot.call_count, 7)
 
         # 4. INJECT_LINE 变化
         original_line = self.pi.INJECT_LINE
@@ -445,17 +562,19 @@ class AsarReadOnlyCacheTests(unittest.TestCase):
         with mock.patch.object(self.pi, "UPLINK_GENERATION", 99):
             self.assertIsNone(self.installer._read_asar_cache(self.runtime, self.pi, self.asar))
 
-        # 6. TTL 超期与时钟回拨
+        # 6. TTL 超期、时钟回拨与手工篡改 isZcode=False
         data = json.loads(self.cache_file().read_text(encoding="utf-8"))
         for bad_at in (time.time() - self.installer.ASAR_CACHE_TTL_S - 10, time.time() + 60, True, "bad"):
-            data["at"] = bad_at
-            self.cache_file().write_text(json.dumps(data), encoding="utf-8")
+            bad = dict(data, at=bad_at)
+            self.cache_file().write_text(json.dumps(bad), encoding="utf-8")
             self.assertIsNone(self.installer._read_asar_cache(self.runtime, self.pi, self.asar))
+        self.cache_file().write_text(json.dumps(dict(data, isZcode=False)), encoding="utf-8")
+        self.assertIsNone(self.installer._read_asar_cache(self.runtime, self.pi, self.asar))
 
         # 7. 缓存文件损坏
         self.cache_file().write_text("{broken", encoding="utf-8")
         self.installer.run_hook()
-        self.assertEqual(self.snapshot.call_count, 7)
+        self.assertEqual(self.snapshot.call_count, 8)
 
     def test_non_present_patch_clears_stale_cache(self):
         self.installer.run_hook()
@@ -492,12 +611,21 @@ class AsarReadOnlyCacheTests(unittest.TestCase):
             self.installer.run_hook()
         install_mock.assert_called_once()
 
-        # 非 ZCode 假归档绝不写入 isZcode=True
+        # 非 ZCode 假归档绝不落盘缓存文件（specs/hooks-startup-perf.md：绝不缓存 isZcode=False）
         self.cache_file().unlink(missing_ok=True)
         self.write_asar(injected=True, zcode_pkg=False)
         self.installer.run_hook()
-        record = json.loads(self.cache_file().read_text(encoding="utf-8"))
-        self.assertFalse(record["isZcode"])
+        self.assertFalse(self.cache_file().exists())
+
+    def test_cache_write_and_clear_use_retrying_primitives(self):
+        import runtime_lock as rl
+        with mock.patch.object(rl, "_replace_retrying", wraps=rl._replace_retrying) as repl, \
+                mock.patch.object(rl, "_unlink_retrying", wraps=rl._unlink_retrying) as unlk:
+            self.installer.run_hook()
+            self.installer._clear_asar_cache(self.runtime)
+        repl.assert_called_once()
+        unlk.assert_called_once_with(self.cache_file())
+        self.assertFalse(self.cache_file().exists())
 
     def test_optout_does_not_create_cache_and_respects_early_exit(self):
         (self.runtime / ".plugin-overlay-optout").write_text("1", encoding="utf-8")

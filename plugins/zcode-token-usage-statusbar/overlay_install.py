@@ -362,17 +362,25 @@ def _asar_cache_key(pi, asar):
     if not isinstance(fields, (tuple, list)) or not fields:
         fields = _ASAR_STAMP_FIELDS
     try:
+        version = plugin_version()
+        if not isinstance(version, str) or not version:
+            return None
         resolved = Path(asar).resolve()
         stamp = file_stamp(resolved)
         if not _valid_asar_stamp(stamp, fields):
             return None
+        patchers = {}
+        for name in ("patch_install.py", "renderer_bridge.py"):
+            st = (PLUGIN_ROOT / name).stat()
+            patchers[name] = [st.st_size, st.st_mtime_ns]
         return {
             "asar": str(resolved),
             "stamp": stamp,
             "pluginRoot": str(PLUGIN_ROOT.resolve()),
-            "pluginVersion": _plugin_version(),
+            "pluginVersion": version,
             "injectLine": inject_line,
             "relayGen": relay_gen,
+            "patchers": patchers,
         }
     except Exception:
         return None
@@ -396,15 +404,16 @@ def _read_asar_cache(runtime, pi, asar):
         host_build = record.get("hostBuild")
         if host_build is not None and not isinstance(host_build, str):
             return None
-        if not isinstance(record.get("isZcode"), bool) or not isinstance(record.get("patchesPresent"), bool):
+        if record.get("isZcode") is not True or not isinstance(record.get("patchesPresent"), bool):
             return None
         return record
     except Exception:
         return None
 
 
-def _write_asar_cache(runtime, pi, asar, *, is_zcode, host_build, patches_present):
-    """原子落盘只读归档检验结论（bounded_mkstemp）；失败静默忽略，不影响 hook。"""
+def _write_asar_cache(runtime, pi, asar, *, host_build, patches_present):
+    """原子落盘已证实 ZCode 归档的只读检验结论（bounded_mkstemp + Windows 重试替换）；
+    失败静默忽略，不影响 hook。"""
     key = _asar_cache_key(pi, asar)
     if key is None:
         return
@@ -412,20 +421,35 @@ def _write_asar_cache(runtime, pi, asar, *, is_zcode, host_build, patches_presen
         "v": 1,
         "at": time.time(),
         "key": key,
-        "isZcode": bool(is_zcode),
+        "isZcode": True,
         "hostBuild": host_build if isinstance(host_build, str) else None,
         "patchesPresent": bool(patches_present),
     }
+    dst = Path(runtime) / ASAR_CACHE_FILE
+    temporary = None
     try:
-        _atomic_write(Path(runtime) / ASAR_CACHE_FILE,
-                      (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8"))
+        import runtime_lock as _rl
+        replace = getattr(_rl, "_replace_retrying", os.replace)
+        fd, name = bounded_mkstemp(prefix="." + dst.name + ".", dir=str(dst.parent))
+        temporary = Path(name)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write((json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8"))
+        replace(temporary, dst)
     except Exception:
         pass
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
 
 
 def _clear_asar_cache(runtime):
     try:
-        (Path(runtime) / ASAR_CACHE_FILE).unlink()
+        import runtime_lock as _rl
+        unlink = getattr(_rl, "_unlink_retrying", os.unlink)
+        unlink(Path(runtime) / ASAR_CACHE_FILE)
     except OSError:
         pass
 
@@ -1666,9 +1690,9 @@ def run_hook():
                 _revive_orphan_pending(pi)
             LAST_DIAG["bridge"] = bridge.get("status")
             LAST_DIAG["mobileRelay"] = mobile.get("status")
-            if (bridge.get("status") == "present" and mobile.get("status") == "present"
+            if (verified_zcode and bridge.get("status") == "present" and mobile.get("status") == "present"
                     and not _has_pending_artifacts(pi)):
-                _write_asar_cache(runtime, pi, pi.ASAR, is_zcode=verified_zcode,
+                _write_asar_cache(runtime, pi, pi.ASAR,
                                   host_build=host_version, patches_present=True)
             else:
                 _clear_asar_cache(runtime)
@@ -1700,7 +1724,7 @@ def run_hook():
                 _notify_compat_once(runtime, pi, out, host_version)   # 装上了也带不动此宿主：明确说明，不静默（issue #247）
             return _bridge_notice(out, bridge, pi, quiet_hook=True)   # 自动安装刚成功（注入行在位）：同上，桥缺席静默交给运行时兜底
         if verified_zcode:
-            _write_asar_cache(runtime, pi, pi.ASAR, is_zcode=True,
+            _write_asar_cache(runtime, pi, pi.ASAR,
                               host_build=host_version, patches_present=False)
         else:
             _clear_asar_cache(runtime)

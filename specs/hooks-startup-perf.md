@@ -22,18 +22,18 @@
 ### 1. Hook 轻量宿主判定（`hooks/session-start.py`、`hooks/prompt-submit.py`）
 
 - 状态所有者：各 hook 入口在 Python 3.8 版本门之后内联 `_is_zcode_agent()`（不新增共享模块，遵守 `specs/hook-interpreter-guard.md`）。
-- 判定顺序与 `zusage.detect_agent()` 严格等价：
+- 判定顺序与 `zusage.detect_agent()` 严格等价，且**不复制别名表**：
   1. 若 `"zusage"` 已加载于 `sys.modules`（非 `None`，兼容测试桩与已导入场景），直接返回 `sys.modules["zusage"].detect_agent() == sys.modules["zusage"].AGENT_ZCODE`。
-  2. `ZUSAGE_AGENT`（strip + lower）：`"zcode"` / `"z-code"` → `True`；`"workbuddy"` / `"work-buddy"` / `"wb"` / `"cli"` / `"terminal"` / `"none"` / `"headless"` → `False`；空值或未知值落入下一级（与 `zusage._agent_key` 一致）。
-  3. `CODEBUDDY_PLUGIN_ROOT`（strip 非空）→ `False`；`ZCODE_PLUGIN_ROOT`（strip 非空）→ `True`。
-  4. `(PLUGIN_ROOT / ".codebuddy-plugin").is_dir()` → `False`；`(PLUGIN_ROOT / ".zcode-plugin").is_dir()` 或 `(PLUGIN_ROOT / ".claude-plugin").is_dir()` → `True`。
-  5. 默认返回 `True`（`zcode`）。
+  2. 当 `ZUSAGE_AGENT` 为空（strip 后为空）时：
+     - `CODEBUDDY_PLUGIN_ROOT`（strip 非空）→ `False`（WorkBuddy）；
+     - `ZCODE_PLUGIN_ROOT`（strip 非空）→ `True`（ZCode）。
+  3. 当 `ZUSAGE_AGENT` 非空（涵盖全部别名、大小写、未知值回退与未来新宿主）或两个插件根变量都缺失时，沿用 `import zusage; zusage.detect_agent() == zusage.AGENT_ZCODE`。
 - 任何异常按 `True`（ZCode）回退，`session-start.py` 保留既有 stderr 诊断日志。
 
 ### 2. `token_rate.py` 懒加载 `token_pricing`
 
 - 状态所有者：`token_rate.py`（根正本，经 `sync_plugin.py` 同步插件副本）。
-- 模块级 `_pricing` 以内部哨兵 `_PRICING_UNSET` 初始化；仅在 `_format_cost_usd`、`_pricing_configure_for_cost`、`_turn_cost` 通过 `_load_pricing()` 按需首次 `import token_pricing` 并缓存结果（`ImportError` 缓存为 `None`）。
+- 模块级 `_pricing` 以内部哨兵 `_PRICING_UNSET` 初始化；仅在 `_money`、`_pricing_configure_for_cost`、`_turn_cost` 通过 `_load_pricing()` 按需首次 `import token_pricing` 并缓存结果（`ImportError` 缓存为 `None`）。
 - 外部直接覆盖/monkeypatch `token_rate._pricing`（含赋值为替身对象或 `None`）优先于懒加载，保持既有测试接缝不变。
 
 ### 3. Windows 占用早退与归档定向节点查找（`patch_install.py`）
@@ -48,22 +48,23 @@
 
 ### 4. 只读归档检验缓存（`plugins/zcode-token-usage-statusbar/overlay_install.py`）
 
-- 状态所有者：`overlay_install.py`，缓存文件落 `runtime / ".plugin-asar-cache.json"`，经既有 `_atomic_write`（底层 `runtime_lock.bounded_mkstemp`）原子写入，不进分发清单。
+- 状态所有者：`overlay_install.py`，缓存文件落 `runtime / ".plugin-asar-cache.json"`，经 `runtime_lock.bounded_mkstemp` 与 `_replace_retrying` / `_unlink_retrying`（带 `getattr` 回退 `os.replace` / `os.unlink`）原子写入与删除，防范 Windows 并发读者导致的替换/删除拒绝，不进分发清单。
 - 缓存键（全部逐值相等才算命中）：
   - `asar`：规范化绝对路径 `str(Path(asar).resolve())`
   - `stamp`：`pi.file_stamp(asar)`（必须是包含整数 `size`/`mtime_ns`/`dev`/`ino` 的 dict，POSIX 另含 `ctime_ns`；替身返回非合规形态或读失败时不读不写缓存）
   - `pluginRoot`：`str(PLUGIN_ROOT.resolve())`
-  - `pluginVersion`：`_plugin_version()`
+  - `pluginVersion`：`plugin_version()`（兼容仅含 `.claude-plugin` 副本；空串或读取失败时返回 `None` 禁用缓存）
   - `injectLine`：`pi.INJECT_LINE`（精确绑定运行目录与 loader 格式）
   - `relayGen`：`getattr(pi, "UPLINK_GENERATION", None)`
+  - `patchers`：`PLUGIN_ROOT` 下 `patch_install.py` 与 `renderer_bridge.py` 各自的 `[size, mtime_ns]`（本地目录市场或热修规则未升版本号时自动失效）
 - TTL：`0 <= time.time() - at <= 86400.0`（24 小时，时钟回拨或非有限数值均判未命中）。
-- 仅缓存两种确定的只读事实：
-  1. `isZcode: True` + `hostBuild`（`str` 或 `None`）：供 `resolve_paths()` 生产候选路径（非 `ZUSAGE_PLUGIN_ASAR`）在命中同路径同 `stamp` 时免重读 `package.json`；**绝不缓存 `isZcode: False`**。
-  2. `patchesPresent: True`：仅在 `run_hook()` 完整路径确认 `st is True`、`bridge.status == "present"`、`mobileRelay.status == "present"` 且磁盘无任何待替换产物（`TMP` / `TMP_META` 均不存在且非 symlink）时写入。
+- 仅对**已证实的 ZCode 归档**（`package.json` 的 `name` 含 `zcode`）写入缓存（`isZcode` 恒为 `True`，绝不缓存 `isZcode: False`），覆盖两种只读事实：
+  1. `isZcode: True` + `hostBuild`（`str` 或 `None`）：供 `resolve_paths()` 生产候选路径（非 `ZUSAGE_PLUGIN_ASAR`）在命中同路径同 `stamp` 时免重读 `package.json`。
+  2. `patchesPresent: True`：仅在 `run_hook()` 完整路径确认已证实为 ZCode 归档且 `st is True`、`bridge.status == "present"`、`mobileRelay.status == "present"` 且磁盘无任何待替换产物（`TMP` / `TMP_META` 均不存在且非 symlink）时写入。
 - 稳态命中守卫：`run_hook()` 仅在 `cached.patchesPresent is True` 且无任何待替换产物时跳过 `_archive_snapshot` 与 `ensure_archive_patches`；`sync_runtime`、`dedupe_legacy_mcp`、`start_auto_update`、`optout`、`save_runtime_config`、`_revive_orphan_pending` 与 `LAST_DIAG` 全部照常执行。
 - 清理与 Zero-Patch 边界：
   - `optout` 模式下不新写缓存文件（维持 Zero-Patch 零额外运行目录写入语义）；
-  - 完整路径判定非稳态全就绪（如 `st is None`、`bridge != "present"`、`mobile != "present"`、存在 pending 产物）且不是合法的 `st is False` 记录时清除旧缓存；CLI `install`/`remove` 成功改写归档后 `stamp` 自然失效并主动清除旧缓存；
+  - 完整路径判定非稳态全就绪（如 `st is None`、非 ZCode 归档、`bridge != "present"`、`mobile != "present"`、存在 pending 产物）且不是已证实 ZCode 归档的 `st is False` 记录时清除旧缓存；CLI `install`/`remove` 主动清除旧缓存；
   - 缓存读写任何异常静默忽略，自动退回完整路径。
 
 ## 验收
