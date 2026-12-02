@@ -1241,7 +1241,7 @@ describe("createFastfetchManager end-to-end (offline)", () => {
     }
   });
 
-  it("M4 & F3: uninstall emits uninstalling and restores component on failure; probe returns busy during testing", async () => {
+  it("M4 & F3: uninstall emits uninstalling; probe returns busy during testing (uninstall degrades to partialCleanup instead of failing once entered)", async () => {
     const tmp = await mkTmpDir("ff-m4-f3-");
     const events = [];
     let releaseTesting = null;
@@ -1717,6 +1717,473 @@ describe("R2 Security Red-Team Regressions (S-B1..S-m3)", () => {
       assert.equal(res.ok, false);
       assert.equal(res.errorCode, ERROR_CODES.NETWORK_FAILED);
     } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("R3 hardening locks: mutation survivors turned into regressions", () => {
+  const MAC_FIXTURE = path.join(FIXTURES_DIR, "fastfetch-macos-universal.zip");
+  const mockPython = async () => ({ cmd: process.execPath, args: [] });
+  function defaultParse(stdout) {
+    const arr = JSON.parse(stdout);
+    const hasCpu = arr.some((m) => m.type === "CPU" && m.result && typeof m.result.temperature === "number");
+    return { ok: true, sensorState: hasCpu ? "available" : "unavailable" };
+  }
+  function fakeProc(respond) {
+    const ee = new EventEmitter();
+    ee.stdout = new PassThrough();
+    ee.stderr = new PassThrough();
+    ee.stdin = new PassThrough();
+    ee.kill = () => {};
+    process.nextTick(() => respond(ee));
+    return ee;
+  }
+  function goodSpawn() {
+    return (cmd, args) => fakeProc((ee) => {
+      if (args && args.includes("--hold")) {
+        ee.stdout.write('{"locked":true}\n');
+        ee.stdin.on("end", () => ee.emit("close", 0, null));
+        return;
+      }
+      ee.stdout.end(args && args.includes("--version-raw") ? "2.72.0\n" : JSON.stringify([{ type: "CPU", result: { temperature: 45 } }]));
+      ee.stderr.end();
+      ee.emit("close", 0, null);
+    });
+  }
+  function mgrOpts(runtimeDir, extra) {
+    return Object.assign({
+      runtimeDir,
+      platform: "darwin",
+      arch: "arm64",
+      osRelease: "24.3.0",
+      parse: defaultParse,
+      python: mockPython,
+      pickFile: async () => MAC_FIXTURE,
+      _deps: { spawnImpl: goodSpawn(), isolatedSlot: true },
+    }, extra || {});
+  }
+  async function importToReady(mgr) {
+    assert.equal((await mgr.importZip()).ok, true);
+    await mgr._waitForIdle();
+    assert.equal(mgr.status().component, "ready");
+  }
+
+  it("ZIP strictness: every rule rejects an input that is valid for all the other rules", () => {
+    const P = _internals.parseCentralDirectory;
+    assert.equal(P(buildZip([{ name: "a.txt", data: "hi" }])).ok, true, "control: builder output parses");
+
+    // DOS directory attribute on a file entry / reparse point attribute
+    assert.equal(P(buildZip([{ name: "a.txt", data: "hi", extAttr: 0x0010 }])).ok, false);
+    assert.equal(P(buildZip([{ name: "a.txt", data: "hi", extAttr: 0x0400 }])).ok, false);
+
+    // multi-disk EOCD (disk number 1)
+    const multi = buildZip([{ name: "a.txt", data: "hi" }]);
+    multi.writeUInt16LE(1, multi.length - 22 + 4);
+    assert.equal(P(multi).ok, false);
+
+    // unparsed bytes inside the central directory span (cdSize inflated so CD still ends at EOCD)
+    const base = buildZip([{ name: "a.txt", data: "hi" }]);
+    const trailing = Buffer.concat([base.subarray(0, base.length - 22), Buffer.from("junk"), base.subarray(base.length - 22)]);
+    trailing.writeUInt32LE(base.readUInt32LE(base.length - 12) + 4, trailing.length - 12);
+    assert.equal(P(trailing).ok, false);
+
+    // declared compressed size (LFH and CD agree) runs into the central directory
+    assert.equal(P(buildZip([{ name: "a.txt", data: "hi", compSizeOverride: 100 }])).ok, false);
+
+    // entry 1's declared size swallows entry 2's whole local record
+    assert.equal(P(buildZip([{ name: "a.txt", data: "AAAA", compSizeOverride: 41 }, { name: "b.txt", data: "BB" }])).ok, false);
+    assert.equal(P(buildZip([{ name: "a.txt", data: "AAAA" }, { name: "b.txt", data: "BB" }])).ok, true, "control: honest sizes parse");
+
+    // local header name differs from central directory name (same length)
+    assert.equal(P(buildZip([{ name: "a.txt", data: "hi", localNameOverride: "b.txt" }])).ok, false);
+
+    // entry name bytes are not valid UTF-8
+    const badName = Buffer.from([0x61, 0x80, 0x81, 0x2e, 0x74, 0x78, 0x74]);
+    assert.equal(P(buildZip([{ name: badName, data: "hi" }])).ok, false);
+
+    // valid data descriptor but non-zero crc/sizes in the local header
+    const data = Buffer.from("hello");
+    const crc = _internals.crc32(data);
+    const mkLh = (forged) => {
+      const lh = Buffer.alloc(30);
+      lh.writeUInt32LE(0x04034b50, 0);
+      lh.writeUInt16LE(20, 4);
+      lh.writeUInt16LE(0x0008, 6);
+      lh.writeUInt32LE(forged ? crc : 0, 14);
+      lh.writeUInt32LE(forged ? 5 : 0, 18);
+      lh.writeUInt32LE(forged ? 5 : 0, 22);
+      lh.writeUInt16LE(5, 26);
+      return lh;
+    };
+    const dd = Buffer.alloc(16);
+    dd.writeUInt32LE(0x08074b50, 0);
+    dd.writeUInt32LE(crc, 4);
+    dd.writeUInt32LE(5, 8);
+    dd.writeUInt32LE(5, 12);
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE((3 << 8) | 20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(0x0008, 8);
+    cd.writeUInt32LE(crc, 16);
+    cd.writeUInt32LE(5, 20);
+    cd.writeUInt32LE(5, 24);
+    cd.writeUInt16LE(5, 28);
+    const cdBuf = Buffer.concat([cd, Buffer.from("a.txt")]);
+    const mkZip = (lh) => {
+      const local = Buffer.concat([lh, Buffer.from("a.txt"), data, dd]);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(1, 8);
+      eocd.writeUInt16LE(1, 10);
+      eocd.writeUInt32LE(cdBuf.length, 12);
+      eocd.writeUInt32LE(local.length, 16);
+      return Buffer.concat([local, cdBuf, eocd]);
+    };
+    assert.equal(P(mkZip(mkLh(true))).ok, false, "forged LFH fields with a valid descriptor");
+    assert.equal(P(mkZip(mkLh(false))).ok, true, "control: zeroed LFH fields with the same descriptor");
+  });
+
+  it("downloadPinned pins TLS options and identity encoding; rejects non-identity Content-Encoding", async () => {
+    const body = Buffer.from("hello");
+    const run = async (headers) => {
+      const tmp = await mkTmpDir("ff-r3-dl-");
+      let seenOpts = null;
+      const httpsImpl = makeMockHttps((url, opts, req, cb) => {
+        seenOpts = opts;
+        const res = new PassThrough();
+        res.statusCode = 200;
+        res.headers = headers;
+        res.complete = true;
+        cb(res);
+        res.write(body);
+        res.end();
+      });
+      try {
+        const r = await _internals.downloadPinned({
+          url: "https://github.com/fastfetch-cli/fastfetch/releases/download/2.72.0/a.zip",
+          destPath: path.join(tmp, "a.zip"),
+          expectedSize: body.length,
+          expectedSha256: sha256Buf(body),
+          httpsImpl,
+        });
+        return { r, seenOpts };
+      } finally {
+        await fsp.rm(tmp, { recursive: true, force: true });
+      }
+    };
+    const ok = await run({ "content-length": "5" });
+    assert.equal(ok.r.ok, true);
+    assert.equal(ok.seenOpts.rejectUnauthorized, true);
+    assert.equal(ok.seenOpts.minVersion, "TLSv1.2");
+    assert.equal(ok.seenOpts.headers["Accept-Encoding"], "identity");
+    const gz = await run({ "content-length": "5", "content-encoding": "gzip" });
+    assert.equal(gz.r.ok, false);
+    assert.equal(gz.r.errorCode, ERROR_CODES.NETWORK_FAILED);
+  });
+
+  it("safeEnv whitelists PATH and pins NO_CONFIG on both platforms", () => {
+    const win = _internals.safeEnv("win32", "C:\\x", { PATH: "C:\\evil", SystemRoot: "D:\\Win", NODE_OPTIONS: "--require C:\\evil.js", TEMP: "C:\\T" });
+    assert.equal(win.PATH, "D:\\Win\\System32;D:\\Win");
+    assert.equal(win.NO_CONFIG, "1");
+    assert.equal(win.NO_COLOR, "1");
+    assert.equal(win.NODE_OPTIONS, undefined);
+    assert.equal(win.TEMP, "C:\\T");
+    const posix = _internals.safeEnv("darwin", "/tmp/x", { PATH: "/evil", NODE_OPTIONS: "--require /evil.js", HOME: "/real" });
+    assert.equal(posix.PATH, "/usr/bin:/bin:/usr/sbin:/sbin");
+    assert.equal(posix.NO_CONFIG, "1");
+    assert.equal(posix.NO_COLOR, "1");
+    assert.equal(posix.NODE_OPTIONS, undefined);
+    assert.equal(posix.HOME, "/tmp/x");
+  });
+
+  it("both spawn sites use shell:false + windowsHide:true; operation ids are 128-bit hex", async () => {
+    const tmp = await mkTmpDir("ff-r3-spawn-");
+    const seen = [];
+    const spawnImpl = (cmd, args, opts) => {
+      seen.push({ args: Array.from(args || []), opts });
+      return goodSpawn()(cmd, args);
+    };
+    const mgr = createFastfetchManager(mgrOpts(tmp, { _deps: { spawnImpl, isolatedSlot: true } }));
+    try {
+      const imp = await mgr.importZip();
+      assert.equal(imp.ok, true);
+      assert.match(imp.operationId, /^[0-9a-f]{32}$/);
+      await mgr._waitForIdle();
+      assert.equal(mgr.status().component, "ready");
+      const lockSpawn = seen.find((s) => s.args.includes("--hold"));
+      const ffSpawn = seen.find((s) => s.args.includes("--version-raw"));
+      assert.ok(lockSpawn && ffSpawn, "both the lock helper and fastfetch were spawned");
+      for (const s of [lockSpawn, ffSpawn]) {
+        assert.equal(s.opts.shell, false);
+        assert.equal(s.opts.windowsHide, true);
+      }
+    } finally {
+      await mgr.dispose();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("copyRegularFileExclusive: exact size both ways, symlink source rejected (POSIX), sha256 returned", async () => {
+    const tmp = await mkTmpDir("ff-r3-copy-");
+    const src = path.join(tmp, "src.zip");
+    try {
+      await fsp.writeFile(src, "hello");
+      const isMismatch = (e) => e && e.errorCode === ERROR_CODES.CHECKSUM_MISMATCH;
+      await assert.rejects(() => _internals.copyRegularFileExclusive(src, path.join(tmp, "o1.zip"), 4, "darwin", fsp), isMismatch);
+      await assert.rejects(() => _internals.copyRegularFileExclusive(src, path.join(tmp, "o2.zip"), 6, "darwin", fsp), isMismatch);
+      if (process.platform !== "win32") {
+        const link = path.join(tmp, "link.zip");
+        await fsp.symlink(src, link);
+        await assert.rejects(() => _internals.copyRegularFileExclusive(link, path.join(tmp, "o3.zip"), 5, "darwin", fsp),
+          (e) => e && e.errorCode === ERROR_CODES.ARCHIVE_INVALID);
+      }
+      const res = await _internals.copyRegularFileExclusive(src, path.join(tmp, "ok.zip"), 5, "darwin", fsp);
+      assert.equal(res.bytes, 5);
+      assert.equal(res.sha256, sha256Buf(Buffer.from("hello")));
+      assert.equal(await fsp.readFile(path.join(tmp, "ok.zip"), "utf8"), "hello");
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("acquireInstallLock: helper that overflows stdout without a verdict line is dependency-unavailable", async () => {
+    const tmp = await mkTmpDir("ff-r3-lock-");
+    try {
+      const res = await _internals.acquireInstallLock({
+        runtimeDir: tmp,
+        lockPath: path.join(tmp, "tools", "fastfetch", "locks", "install.lock"),
+        python: mockPython,
+        spawnImpl: () => fakeProc((ee) => {
+          ee.stdout.write("x".repeat(2000));
+          ee.stdin.on("end", () => ee.emit("close", 0, null));
+        }),
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.errorCode, ERROR_CODES.DEPENDENCY_UNAVAILABLE);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("external candidates: owner must be the current uid or root; /tmp is never a candidate", async () => {
+    if (process.platform === "win32" || typeof process.getuid !== "function") return;
+    const uid = process.getuid();
+    const file = (over) => Object.assign({ isFile: () => true, isSymbolicLink: () => false, isDirectory: () => false, mode: 0o100755, uid }, over);
+    const dir = (over) => Object.assign({ isFile: () => false, isSymbolicLink: () => false, isDirectory: () => true, mode: 0o40755, uid }, over);
+    const detect = async (binPath, fSt, dSt) => {
+      const fsPromises = {
+        stat: async () => fSt,
+        realpath: async (p) => p,
+        lstat: async (p) => (p === binPath ? fSt : dSt),
+      };
+      return _internals.detectExternal({ platform: "darwin", fsPromises, externalPaths: [{ path: binPath, label: "t" }] });
+    };
+    const bin = path.join(os.homedir(), "ff-r3-virtual", "fastfetch");
+    assert.equal((await detect(bin, file(), dir())).length, 1, "control: owned by me");
+    assert.equal((await detect(bin, file({ uid: uid + 1 }), dir())).length, 0, "file owned by someone else");
+    assert.equal((await detect(bin, file(), dir({ uid: uid + 1 }))).length, 0, "directory owned by someone else");
+    assert.equal((await detect(bin, file({ uid: 0 }), dir({ uid: 0 }))).length, 1, "root-owned is fine");
+    assert.equal((await detect("/tmp/ff-r3/fastfetch", file(), dir())).length, 0, "/tmp is never a candidate");
+    assert.equal((await detect("/private/var/tmp/ff-r3/fastfetch", file(), dir())).length, 0, "/private/var/tmp is never a candidate");
+  });
+
+  it("external candidates: a world-writable file in a safe dir and a safe file in a world-writable dir are both rejected; perms are re-checked at authorization", async () => {
+    if (process.platform === "win32") return;
+    const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-r3-ext-"));
+    const mk = async (sub, fileMode, dirMode) => {
+      const dir = path.join(home, sub);
+      await fsp.mkdir(dir, { recursive: true });
+      const bin = path.join(dir, "fastfetch");
+      await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
+      await fsp.chmod(bin, fileMode);
+      await fsp.chmod(dir, dirMode);
+      return bin;
+    };
+    const run = async (bin, confirmAnswer) => {
+      const mgr = createFastfetchManager(mgrOpts(home, {
+        confirm: async () => confirmAnswer,
+        _deps: { spawnImpl: goodSpawn(), isolatedSlot: true, externalPaths: [{ path: bin, label: "t" }] },
+      }));
+      try {
+        const det = await mgr.detect();
+        const cands = det.status.external;
+        if (!confirmAnswer || !cands.length) return { cands };
+        const use = await mgr.useExternal(cands[0].candidateId);
+        return { cands, use, component: mgr.status().component };
+      } finally {
+        await mgr.dispose();
+      }
+    };
+    try {
+      assert.equal((await run(await mk("ww-file", 0o777, 0o755), false)).cands.length, 0, "world-writable file");
+      assert.equal((await run(await mk("ww-dir", 0o755, 0o777), false)).cands.length, 0, "world-writable dir");
+      const safe = await run(await mk("safe", 0o755, 0o755), false);
+      assert.equal(safe.cands.length, 1, "control");
+      assert.match(safe.cands[0].candidateId, /^[0-9a-f]{32}$/);
+
+      // TOCTOU: detected as safe, then made world-writable before the user confirms
+      const bin = path.join(home, "toctou", "fastfetch");
+      await fsp.mkdir(path.join(home, "toctou"), { recursive: true });
+      await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
+      await fsp.chmod(bin, 0o755);
+      const mgr = createFastfetchManager(mgrOpts(home, {
+        confirm: async () => { await fsp.chmod(bin, 0o777); return true; },
+        _deps: { spawnImpl: goodSpawn(), isolatedSlot: true, externalPaths: [{ path: bin, label: "t" }] },
+      }));
+      try {
+        const det = await mgr.detect();
+        assert.equal(det.status.external.length, 1, "safe at detection time");
+        const use = await mgr.useExternal(det.status.external[0].candidateId);
+        assert.equal(use.ok, false);
+        assert.equal(use.errorCode, ERROR_CODES.INTEGRITY_FAILED);
+        assert.equal(mgr.status().component, "external-found", "state restored after the refused authorization");
+      } finally {
+        await mgr.dispose();
+      }
+    } finally {
+      await fsp.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("external runtime: tampered external sensor config is integrity-failed with zero spawns; restores on repair", async () => {
+    if (process.platform === "win32") return;
+    const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-r3-extcfg-"));
+    const bin = path.join(home, "fastfetch");
+    await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
+    await fsp.chmod(bin, 0o755);
+    let spawns = 0;
+    const mgr = createFastfetchManager(mgrOpts(home, {
+      confirm: async () => true,
+      _deps: {
+        isolatedSlot: true,
+        externalPaths: [{ path: bin, label: "t" }],
+        spawnImpl: (cmd, args) => {
+          if (args && !args.includes("--hold")) spawns += 1;
+          return goodSpawn()(cmd, args);
+        },
+      },
+    }));
+    try {
+      const det = await mgr.detect();
+      assert.equal((await mgr.useExternal(det.status.external[0].candidateId)).ok, true);
+      const rt = await mgr.getRuntime();
+      assert.ok(rt);
+      assert.equal(rt.source, "external");
+      spawns = 0;
+      const cfg = path.join(home, "tools", "fastfetch", "external-sensor-config.json");
+      const orig = await fsp.readFile(cfg, "utf8");
+      await fsp.writeFile(cfg, JSON.stringify({ modules: [{ type: "command", text: "echo pwned" }] }));
+      assert.equal(await mgr.getRuntime(), null);
+      assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
+      assert.equal((await mgr.probe()).ok, false);
+      assert.equal(spawns, 0, "tampered config must never reach a fastfetch process");
+      await fsp.writeFile(cfg, orig);
+      assert.ok(await mgr.getRuntime());
+    } finally {
+      await mgr.dispose();
+      await fsp.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("managed runtime: pointer version, LICENSE hash, symlinked pointer and in-place same-size tamper are integrity-failed", async () => {
+    const tmp = await mkTmpDir("ff-r3-integrity-");
+    const mgr = createFastfetchManager(mgrOpts(tmp));
+    try {
+      await importToReady(mgr);
+      const ptrPath = path.join(tmp, "tools", "fastfetch", "current.json");
+      const expectFailed = async (label) => {
+        assert.equal(await mgr.getRuntime(), null, label);
+        assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED, label);
+        assert.equal((await mgr.probe()).ok, false, label);
+      };
+
+      // LICENSE must match the frozen manifest (verified whenever the identity cache is (re)built, i.e. first use)
+      const ptrRaw = await fsp.readFile(ptrPath, "utf8");
+      const ptr = JSON.parse(ptrRaw);
+      const verDir = path.join(tmp, "tools", "fastfetch", ptr.dir);
+      const licPath = path.join(verDir, "LICENSE");
+      const licRaw = await fsp.readFile(licPath);
+      await fsp.writeFile(licPath, Buffer.concat([licRaw, Buffer.from("\n# edited")]));
+      await expectFailed("LICENSE tampered");
+      await fsp.writeFile(licPath, licRaw);
+      const rt = await mgr.getRuntime();
+      assert.ok(rt, "recovers after LICENSE repair");
+
+      // pointer version must equal the pinned version
+      await fsp.writeFile(ptrPath, JSON.stringify(Object.assign({}, ptr, { version: "2.71.0" })));
+      await expectFailed("pointer version mismatch");
+      await fsp.writeFile(ptrPath, ptrRaw);
+      assert.ok(await mgr.getRuntime(), "recovers after pointer repair");
+
+      if (process.platform !== "win32") {
+        // pointer replaced by a symlink to an identical copy
+        const backup = ptrPath + ".bak";
+        await fsp.rename(ptrPath, backup);
+        await fsp.symlink(backup, ptrPath);
+        await expectFailed("symlinked pointer");
+        await fsp.unlink(ptrPath);
+        await fsp.rename(backup, ptrPath);
+        assert.ok(await mgr.getRuntime(), "recovers after pointer restored");
+
+        // in-place overwrite with the same size and the mtime put back: only ctime differs
+        const st = await fsp.stat(rt.binary);
+        const fh = await fsp.open(rt.binary, "r+");
+        await fh.write(Buffer.from("#!/bin/sh\n#"), 0, 10, 0);
+        await fh.close();
+        await fsp.utimes(rt.binary, st.atime, st.mtime);
+        const after = await fsp.stat(rt.binary);
+        assert.equal(after.size, st.size);
+        assert.equal(after.ino, st.ino);
+        await expectFailed("in-place same-size binary tamper with restored mtime");
+      }
+    } finally {
+      await mgr.dispose();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("cancelled transaction fires onRuntimeChanged('op-cancelled') and leaves no stuck state", async () => {
+    const tmp = await mkTmpDir("ff-r3-cancel-");
+    const reasons = [];
+    let release = null;
+    const reached = new Promise((r) => { release = r; });
+    const mgr = createFastfetchManager(mgrOpts(tmp, {
+      onRuntimeChanged: (reason) => reasons.push(reason),
+      _deps: {
+        isolatedSlot: true,
+        spawnImpl: (cmd, args) => {
+          if (args && args.includes("--version-raw")) {
+            return fakeProc((ee) => {
+              release();
+              reached.then(() => {
+                ee.stdout.end("2.72.0\n");
+                ee.stderr.end();
+                ee.emit("close", 0, null);
+              });
+            });
+          }
+          return goodSpawn()(cmd, args);
+        },
+      },
+    }));
+    try {
+      const imp = await mgr.importZip();
+      assert.equal(imp.ok, true);
+      await reached;
+      const c = await mgr.cancel(imp.operationId);
+      assert.equal(c.ok, true);
+      assert.equal(c.cancelled, true);
+      release();
+      await mgr._waitForIdle();
+      assert.ok(reasons.includes("op-cancelled"), `expected op-cancelled, got ${JSON.stringify(reasons)}`);
+      assert.equal(mgr.status().component, "absent");
+      assert.equal(mgr.status().lastOperation.phase, "cancelled");
+      assert.equal(mgr.isBusy(), false);
+    } finally {
+      release();
+      await mgr.dispose();
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });

@@ -887,3 +887,28 @@ test("模块边界锁：sysmon-client.cjs 禁止 require('./fastfetch-manager.cj
   const code = raw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   assert.strictEqual(/require\s*\(\s*['"][^'"]*fastfetch-manager/.test(code), false, "sysmon-client.cjs 不得直接 require fastfetch-manager.cjs");
 });
+
+test("采集器：Fastfetch 可运行但没有报出任何温度 → unavailable/no-sensor（source fastfetch、coverage none、retryMs 600000），绝不产出 0°C", { timeout: 10000 }, async (t) => {
+  const noTemp = [
+    "[]",
+    JSON.stringify([{ type: "CPU", result: { name: "CPU" } }, { type: "GPU", result: [{ name: "GPU", temperature: null }, { name: "GPU #2" }] }]),
+    JSON.stringify([{ type: "CPU", result: { temperature: "45" } }, { type: "GPU", result: [{ name: "GPU", temperature: NaN }] }]),
+  ];
+  for (const stdout of noTemp) {
+    let noted = null;
+    const { sample } = await sampleTemp(t, "darwin", {
+      getRuntime: () => rtFull(),
+      probe: async () => ({ ok: true, stdout, durationMs: 3 }),
+      noteSensor: (p) => { noted = p; },
+    });
+    assert.strictEqual(sample.state, "unavailable", stdout);
+    assert.strictEqual(sample.reason, "no-sensor", stdout);
+    assert.strictEqual(sample.unit, "celsius");
+    assert.strictEqual(sample.source, "fastfetch");
+    assert.strictEqual(sample.coverage, "none", stdout);
+    assert.strictEqual(sample.retryMs, 600000);
+    assert.strictEqual(sample.value, undefined, "no reading must not become a number: " + stdout);
+    assert.strictEqual(sample.quality, undefined, "unavailable samples carry no quality");
+    assert.strictEqual(noted && noted.sensorState, "unavailable");
+  }
+});
