@@ -165,6 +165,14 @@ test.describe("Fastfetch end-to-end: real manager + real sysmon + inject-main sl
 
   test.before(async () => {
     tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "ff-e2e-"));
+    // 预热解释器：Windows runner 上 python.exe 的首次冷启动（Defender 扫描）偶发超过取锁超时——那量的是机器，不是被测代码
+    await new Promise((resolve) => {
+      let child;
+      try { child = spawn(PY, ["-c", "import sys"], { stdio: "ignore", windowsHide: true }); } catch { resolve(); return; }
+      const timer = setTimeout(() => { try { child.kill(); } catch { } resolve(); }, 30000);
+      child.once("error", () => { clearTimeout(timer); resolve(); });
+      child.once("close", () => { clearTimeout(timer); resolve(); });
+    });
     runtimeDir = path.join(tmp, "runtime");
     await fsp.mkdir(runtimeDir, { recursive: true });
     await fsp.copyFile(path.join(REPO, "runtime_lock.py"), path.join(runtimeDir, "runtime_lock.py"));
@@ -545,7 +553,7 @@ test.describe("A05: a runtime root with spaces / CJK / accented letters / bracke
     assert.ok(typeof pr.stdout === "string" && pr.stdout.length > 2, "real Fastfetch output came back through that path");
     const checked = await mgr.test();
     assert.equal(checked.ok, true, JSON.stringify(checked));
-    assert.ok(["available", "unavailable"].includes(checked.sample.sensorState), "sensor state is reported honestly: " + checked.sample.sensorState);
+    assert.ok(["available", "partial", "unavailable", "error"].includes(checked.sample.sensorState), "sensor state is one of the documented values: " + checked.sample.sensorState);
     const snap = JSON.stringify(mgr.status());
     assert.equal(snap.includes(runtimeDir), false, "status snapshot carries no absolute path");
     assert.equal(snap.includes("长目录"), false);

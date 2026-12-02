@@ -175,7 +175,9 @@ const MAX_STDOUT_BYTES = 1024 * 1024;
 const DEFAULT_PROBE_TIMEOUT_MS = 3000;
 const INSTALL_VERSION_TIMEOUT_MS = 8000;
 const INSTALL_SAMPLE_TIMEOUT_MS = 15000;
-const LOCK_ACQUIRE_TIMEOUT_MS = 5000;
+// 等锁 helper 回就绪行的上限：与 plugin-updater.cjs 的更新锁一致取 10s。Windows 上解释器首次冷启动（Defender 扫描）
+// 在 CI 上实测 3.5s 以上、偶发超过 5s——取 5s 会把慢机器上的首次安装误判成 dependency-unavailable
+const LOCK_ACQUIRE_TIMEOUT_MS = 10000;
 const LOCK_RELEASE_TIMEOUT_MS = 3000;
 const PROBE_BARRIER_TIMEOUT_MS = 4000;   // 必须 > 探测寿命（DEFAULT_PROBE_TIMEOUT_MS + SIGKILL 宽限 500ms）
 const DETECT_COOLDOWN_MS = 5000;
