@@ -82,7 +82,7 @@
 
 ## 后续审计：任务侧栏批量归属扫描（2026-12-02）
 
-基于 `main` 的 `3041764e`（PR #606 合入后）进行的 renderer 侧审计确认一个独立算法放大点：`src/overlay/05-task-background-running.js` 中每 1.2 秒执行一次 `zuTbrSync()`，扫描任务标题后，把仍有效的标识加入 `live` 数组；孤儿清理阶段再对每枚标识调用 `live.indexOf(mark)`。N 个任务行都亮起时，成员检查执行 N(N+1)/2 次引用比较，随任务行规模二次增长。该确认只针对对账算法，不证明它是实际用户卡顿的主要来源。候选随后基于更新后的 `main` `296bad1b`（PR #609 合入后）重放，并将本改动版本顺延为 v541。
+基于 `main` 的 `3041764e`（PR #606 合入后）进行的 renderer 侧审计确认一个独立算法放大点：`src/overlay/05-task-background-running.js` 中每 1.2 秒执行一次 `zuTbrSync()`，扫描任务标题后，把仍有效的标识加入 `live` 数组；孤儿清理阶段再对每枚标识调用 `live.indexOf(mark)`。N 个任务行都亮起时，成员检查执行 N(N+1)/2 次引用比较，随任务行规模二次增长。该确认只针对对账算法，不证明它是实际用户卡顿的主要来源。候选先基于 `296bad1b`（PR #609 合入后）开发；PR #611 合入报告订正后，从 `23cb6f9d` 的 main 重放，并因开放 PR #612 已占用 v541，将实现版本顺延为 v542。
 
 修复改用单次对账局部的 `Set` 引用集合。每个有效标识加入集合一次，清理阶段每枚在册标识查询一次；集合不跨拍保存 DOM 或 React Fiber。显示判定、对账周期、隐藏门控、节点代际和孤儿回收均保持原有语义。产品规则与确定性验收记录在 `specs/perf-lag-reduction.md` 规则 34 / 验收 27，以及 `specs/task-background-running-badge.md` 验收 20。
 
@@ -92,4 +92,4 @@
 
 本项尚未部署到任何 ZCode 运行目录，也未热重载；真实任务侧栏和多 Goal 宿主数据未采集。CPU、renderer 帧 P95、Long Task、输入/滚动延迟、IPC、SQLite 与长期内存/句柄仍未测量。该算法优化是独立的可审查候选，不能据此声称原 Windows 多 Goal 卡顿目标已完成；Windows 实机 A/B 与隔离 profile 压力矩阵仍是整体专项的阻断项。
 
-本项回滚范围为 `src/overlay/05-task-background-running.js` 的批次内 Set 身份集合和 v541 台账，并恢复三个代际锁测试；重建 `overlay.js`、同步插件副本与 UI Lab 后运行对应检查。此前 PR #605 的 v537 回滚说明只对应子代理展示合并，不涵盖本项。
+本项回滚范围为 `src/overlay/05-task-background-running.js` 的批次内 Set 身份集合和 v542 台账，并恢复三个代际锁测试；重建 `overlay.js`、同步插件副本与 UI Lab 后运行对应检查。此前 PR #605 的 v537 回滚说明只对应子代理展示合并，不涵盖本项。

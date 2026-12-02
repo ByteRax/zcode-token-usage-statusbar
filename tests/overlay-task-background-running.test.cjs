@@ -230,6 +230,28 @@ function boot(rows, opts) {
     onVisibilityResume(fn, ms) { if (!vis.some((v) => v.fn === fn)) vis.push({ fn, ms }); },
   };
   vm.createContext(sb);
+  if (opts.membershipCounters) {
+    vm.runInContext(`
+      globalThis.__zuTbrMembershipCounters = { arrayComparisons: 0, setLookups: 0 };
+      const oldIndexOf = Array.prototype.indexOf;
+      Array.prototype.indexOf = function (needle, from) {
+        if (this.length && this[0] && this[0].className === "zu-tbr") {
+          let i = from == null ? 0 : Math.max(0, from);
+          for (; i < this.length; i++) {
+            globalThis.__zuTbrMembershipCounters.arrayComparisons++;
+            if (this[i] === needle) return i;
+          }
+          return -1;
+        }
+        return oldIndexOf.call(this, needle, from);
+      };
+      const oldSetHas = Set.prototype.has;
+      Set.prototype.has = function (needle) {
+        if (needle && needle.className === "zu-tbr") globalThis.__zuTbrMembershipCounters.setLookups++;
+        return oldSetHas.call(this, needle);
+      };
+    `, sb);
+  }
   vm.runInContext(SRC, sb, { filename: PART });
   if (opts.boot !== false) sb.zuTbrBoot();
   return { sb, doc, timeouts, cleared, vis, rows: built };
@@ -243,6 +265,38 @@ test('顶层零副作用：只求值分片不排定时器、不注入样式与�
   assert.equal(marksOf(doc).length, 0);
   assert.equal(sb.zuTbrTimer, 0);
   assert.equal(typeof sb.zuTbrBoot, 'function');
+});
+
+test('批量对账：1、100 与 1000 行的标识归属检查按引用集合线性执行，重挂载与移位标识仍可修复', () => {
+  for (const count of [1, 100, 1000]) {
+    const b = boot(Array.from({ length: count }, (_, i) => ({
+      task: TASK(act('completedSuccess', true), { taskId: 'session_' + i }),
+    })), { membershipCounters: true });
+    const counters = b.sb.__zuTbrMembershipCounters;
+    assert.equal(marksOf(b.doc).length, count, `${count} 行启动后各有一个标识`);
+
+    counters.arrayComparisons = 0;
+    counters.setLookups = 0;
+    b.sb.zuTbrSync();
+    assert.equal(counters.arrayComparisons, 0, '稳定对账不线性扫描已存活标识数组');
+    assert.equal(counters.setLookups, count, '每枚现有标识只做一次身份集合查询');
+    checkInvariants(b.doc, `${count} 行稳定对账后：`);
+
+    const moved = [];
+    for (let i = 0; i < count; i += 10) {
+      const mark = markInSlot(b.rows[i]);
+      assert.ok(mark, `第 ${i} 行初始标识存在`);
+      b.doc.body.appendChild(mark);
+      moved.push(mark);
+    }
+    counters.arrayComparisons = 0;
+    counters.setLookups = 0;
+    b.sb.zuTbrSync();
+    assert.equal(counters.arrayComparisons, 0, '修复被移位标识也不扫描存活数组');
+    assert.equal(counters.setLookups, count + moved.length,
+      '每个现存及新建标识均只检查一次归属');
+    checkInvariants(b.doc, `${count} 行修复后：`);
+  }
 });
 
 test('本体已停 + hasBackgroundWork=true：标识落在行首状态槽里（与默认 loading 同槽），标题前面不插任何节点', () => {
