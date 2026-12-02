@@ -8,6 +8,7 @@
     var ZU_C2T_MEMO = Object.create(null);   // 无原型：按任意会话 sid 取值不会撞上 constructor 之类的继承属性
     function bridgeDetach(handle) {
       if (!handle || handle.dead) return;
+      if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();
       if (typeof hbStop === "function" && inactive()) hbStop();   // F-01 rule 25: heartbeat chain timer is released with the instance (dispose-time detach)
       handle.dead = true;
       handle.snap = null;   // issue #309：整窗快照记录不随已死 handle 滞留
@@ -28,6 +29,34 @@
      * rowId 最大（最新派发）的前 8 个，其余不估算（turn-stats 已按 rowId 升序给出）。 */
     var MAX_SUB_SLOTS = 8;
     var subRate = { slots: {}, sum: { rate: null, at: 0, count: 0 } };
+    var subLiveFrame = null, subLiveFrameEpoch = 0, subBindingSync = false;
+    function cancelSubLiveUpdate() {
+      if (subLiveFrame === null) return;
+      var frame = subLiveFrame;
+      subLiveFrame = null;
+      subLiveFrameEpoch++;
+      try { if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame); } catch (e) { }
+    }
+    function scheduleSubLiveUpdate() {
+      if (inactive() || subBindingSync) return;   // 同步首绑回调由当前 updateLive 尾部自然投影
+      if (typeof requestAnimationFrame !== "function") {
+        try { updateLive(); } catch (e) { FATAL.subLiveErr = String((e && e.stack) || e); }
+        return;
+      }
+      if (subLiveFrame !== null) return;
+      var epoch = subLiveFrameEpoch;
+      try {
+        subLiveFrame = requestAnimationFrame(function () {
+          if (subLiveFrameEpoch !== epoch) return;   // 回调已经出队时，旧实例也不得刷新
+          subLiveFrame = null;
+          if (inactive()) return;
+          try { updateLive(); } catch (e) { FATAL.subLiveErr = String((e && e.stack) || e); }
+        });
+      } catch (e) {
+        subLiveFrame = null;
+        try { updateLive(); } catch (err) { FATAL.subLiveErr = String((err && err.stack) || err); }
+      }
+    }
     /* 释放槽位的绑定资源但保留槽位（want/retryAt）：绑定失败/首调 detach 时等待
      * 2s 后重试；对未绑定槽位（handle 为 null）调用也安全。 */
     function subSlotReset(sl) {
@@ -632,7 +661,7 @@
         }
         subRateRecompute();
         /* 回调跑在宿主 store 的通知分发里，异常会冒进宿主其它订阅者（泵入口对 render 同款包裹） */
-        try { updateLive(); } catch (e) { FATAL.subLiveErr = String((e && e.stack) || e); }
+        scheduleSubLiveUpdate();
       });
       sl.off = offFn;
       /* subscribeStore 会同步首调一次回调：首调即 reset（换代/sessionId 不匹配）时
@@ -725,6 +754,7 @@
     }
     if (typeof zuRcMarked === "function") bridgeTick = zuRcMarked("bridgeTick", bridgeTick);   // v500：资源中心任务插桩（墙钟耗时，非 CPU；观测关闭时原样返回）
     function updateLive() {
+      if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();   // 主会话及其它同步更新消费待执行的子代理展示刷新
       /* v73：合并「生成速度」chip 后，桥数据持续存在（生成中→完成，同一套
        * ico+'<span class="zu-live CLS">'+TEXT 结构）时只原地改 textContent/className，
        * 不重建条面（v33 原则）；桥「有/无」切换才会改变 chip 结构（图标出现/消失、
@@ -764,7 +794,9 @@
         h.charsPerToken = stats.totalCharacters / stats.outputTokens;   // c2t 自校准：本轮真实比例供下一轮估算用
         if (typeof ZU_C2T_MEMO !== "undefined") ZU_C2T_MEMO[h.sid] = h.charsPerToken;   // 重挂后沿用（issue #483）
       }
-      subRateTick(subRunningList(stats));   // 运行中子代理逐个绑/解速率桥（v333：∪ backgroundWorks 补给，窗口滚出不丢）
+      subBindingSync = true;
+      try { subRateTick(subRunningList(stats)); }   // 运行中子代理逐个绑/解速率桥（v333：∪ backgroundWorks 补给，窗口滚出不丢）
+      finally { subBindingSync = false; }
       stats = synthesizeBackgroundStats(stats);   // v336：主会话无实时轮而后台槽位在跑——合成子代理运行态（速度格不再静态）
       renderSubAgentRows();   // v176：Agent 行内速率 chip 对账（槽位估算/快照真实值两态）
       var wasLive = liveKindCur === "live";
