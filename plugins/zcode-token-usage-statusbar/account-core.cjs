@@ -166,9 +166,9 @@ function restrictWindowsAccess(file, directory) {
   try {
     execFileSync(program, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
       env: { ...process.env, ZUSAGE_ACCESS_CONTROL_PATH: file },
-      windowsHide: true, timeout: 5000, stdio: "ignore",
+      windowsHide: true, timeout: 15000, stdio: "ignore",
     });
-  } catch (e) { throw new Error("无法保护账号数据的 Windows 文件权限"); }
+  } catch (e) { throw new Error("无法保护账号数据的 Windows 文件权限", { cause: e }); }
 }
 
 function ensurePrivateDir(dir) {
@@ -194,7 +194,7 @@ function protectExistingFile(file) {
 
 function ensureDataDir() {
   if (privateReady) { ensurePrivateDir(DATA_DIR); return; }
-  const cacheFile = /^(?:last-switch|token-cache|quota-cache)\.json(?:\.tmp|\.zusage-[0-9a-f-]+\.tmp)?$/;
+  const cacheFile = /^(?:last-switch|token-cache|quota-cache|remote-control-state)\.json(?:\.tmp|\.zusage-[0-9a-f-]+\.tmp)?$/;
   try {
     if (fs.lstatSync(DATA_DIR).isSymbolicLink()) throw new Error("账号数据目录不能是链接");
     if (DATA_DIR !== DEFAULT_DATA_DIR && fs.readdirSync(DATA_DIR).some((name) => name !== "accounts" && name !== ".last" && !cacheFile.test(name))) {

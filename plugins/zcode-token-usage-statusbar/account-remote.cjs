@@ -16,12 +16,14 @@
  *  - JWT 只交给官方中继端点（zcode.z.ai /api/v1/remote/*），不进日志、遥测或任何第三方 */
 "use strict";
 
+const fs = require("fs");
 const path = require("path");
 
 /* 由 inject-main 注入的依赖：readCfg（含缓存失效语义）、log、core（account-core.cjs）。
  * 未 init 时 remoteLogin 直接返回 undefined（fail-open）。 */
 let deps = null;
 let accountCore = null;
+let epoch = 0;
 
 /* JWT 剩余寿命低于该值按不可用处理：中继 token 一次性消费 + WS 建连需余量 */
 const JWT_SAFETY_MS = 5 * 60 * 1000;
@@ -77,17 +79,19 @@ function stateProjection(state) {
   };
 }
 
-function writeState(state) {
+function writeState(state, accountId) {
   const file = initStatePath();
   if (!file) return;
-  /* 节流按内容投影（不含 checkedAt，否则每次 getLogin 的时间戳都会让比对失效）：
+  const aid = typeof accountId === "string" ? accountId : "";
+  /* 节流按内容投影（含非敏感 accountId、不含 checkedAt，否则每次 getLogin 的时间戳都会让比对失效）：
    * 内容没变且未到间隔不写；超间隔重写一次以刷新 checkedAt 供设置分区展示 */
   let content = "";
-  try { content = JSON.stringify(stateProjection(state)); } catch (e) { return; }
+  try { content = JSON.stringify(Object.assign({ accountId: aid }, stateProjection(state))); } catch (e) { return; }
   const now2 = Date.now();
   if (content === lastStateJson && now2 - lastStateAt < STATE_FLUSH_MS) return;
   try {
-    accountCore.atomicWrite(file, JSON.stringify(Object.assign({ checkedAt: now2 }, stateProjection(state))));
+    if (typeof accountCore.ensureDataDir === "function") accountCore.ensureDataDir();
+    accountCore.atomicWrite(file, JSON.stringify(Object.assign({ checkedAt: now2, accountId: aid }, stateProjection(state))));
     lastStateJson = content;
     lastStateAt = now2;
   } catch (e) {
@@ -105,35 +109,56 @@ async function remoteLogin() {
   }
   const hit = identityCache;
   if (hit && hit.accountId === cfg.accountId && now - hit.at < IDENTITY_TTL_MS) {
-    writeState(hit.state);
+    writeState(hit.state, cfg.accountId);
     return hit.state.ok ? { userId: hit.state.userId, jwt: hit.state.jwt } : undefined;
   }
+  const myEpoch = epoch;
+  try {
+    if (typeof accountCore.ensureV2KeyWarm === "function") await accountCore.ensureV2KeyWarm();
+  } catch (e) { }
+  if (epoch !== myEpoch) return undefined;   // 预热期间发生 invalidate/切换：丢弃本次结果，不回填过时状态
+  const cfgNow = readRemoteCfg();
+  if (!cfgNow.hubEnabled || !cfgNow.enabled || cfgNow.accountId !== cfg.accountId) return undefined;
+  const nowAfter = Date.now();
   let state;
   try {
-    state = identityOfSnapshot(cfg.accountId, now);
+    state = identityOfSnapshot(cfg.accountId, nowAfter);
   } catch (e) {
     state = { ok: false, reason: "account_missing", label: "", error: String((e && e.message) || e).slice(0, 120) };
   }
-  identityCache = { accountId: cfg.accountId, at: now, state };
-  writeState(state);
+  if (epoch !== myEpoch) return undefined;
+  identityCache = { accountId: cfg.accountId, at: nowAfter, state };
+  writeState(state, cfg.accountId);
   return state.ok ? { userId: state.userId, jwt: state.jwt } : undefined;
 }
 
-/** 设置分区展示用：最近一次桥接判定的投影（不含量敏感字段）。文件缺席返回 null。 */
-function remoteStatus() {
+/** 设置分区展示用：最近一次桥接判定的投影（不含量敏感字段）。文件缺席或账号不匹配返回 null。 */
+function remoteStatus(expectedAccountId) {
   if (!deps || !accountCore) return null;
   const file = initStatePath();
   if (!file) return null;
   let raw = null;
   try { raw = accountCore.readJsonFile(file); } catch (e) { return null; }
   if (!raw || typeof raw !== "object") return null;
+  if (typeof expectedAccountId === "string" && expectedAccountId && typeof raw.accountId === "string" && raw.accountId && raw.accountId !== expectedAccountId) {
+    return null;
+  }
   return Object.assign(stateProjection(raw), {
     checkedAt: typeof raw.checkedAt === "number" ? raw.checkedAt : null,
   });
 }
 
-/** 供 inject-main 在账号删除/切换后清缓存（identityCache 以 accountId 为键） */
-function invalidate() { identityCache = null; lastStateJson = ""; lastStateAt = 0; }
+/** 供 inject-main 在账号删除/切换后清缓存与过时状态文件（identityCache 以 accountId 为键） */
+function invalidate() {
+  epoch++;
+  identityCache = null;
+  lastStateJson = "";
+  lastStateAt = 0;
+  const file = initStatePath();
+  if (file) {
+    try { fs.unlinkSync(file); } catch (e) { }
+  }
+}
 
 /** inject-main 首次调用时装配依赖；重复调用只更新引用 */
 function init(options) {

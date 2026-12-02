@@ -421,8 +421,9 @@
      * → v552 统计详情请求页签模型列的供应商标识截短（Issue #574 真机观察，specs/usage-detail-center.md §8.3）：account:… 形态的长标识有近四十个字符，默认弹框宽度（760px）下模型列只有约 100px，副行折成三行把整行撑高；现超过 14 个字符截到 14 个加省略号，全文放进副行的 title（费用页签的供应商标识不截短，那里有列宽预算与可断点）
      * → v553 任务侧栏后台标识批量归属对账改用拍内 Set 身份集合，消除多行标识二次扫描（specs/perf-lag-reduction.md 规则 34）。
      * → v559 硬件传感器增强（原 v543 顺延）（Fastfetch 可选组件，specs/fastfetch-sensor-enhancement.md）：新增 05-resmon-fastfetch 分片，在「资源监控」Tab 顶部原地渲染组件卡片（19 状态矩阵、原生确认框等待态、主进程推送 seq 去重、旧 loader 握手、真实下载进度与 committing 禁取消、aria-live 节流播报与焦点保持、窄屏 wrap 全走设计 Token）；系统 Tooltip 温度标签按 primaryKind 动态切换（GPU-only 绝不标 CPU）、增 ACPI/SMC/提权副注与逐设备明细、未安装轻量引导直达卡片且不触发下载；temperature:system 趋势 ring 按 source|primaryKind 签名切段；维护诊断报告增脱敏只读字段。
+     * → v560 Windows 每日巡检修复（2026-12-03）：① 统计详情中心后端（zusage.py）修项目分页 KeyError、SQLite 双参 substr 漏滤孤立子代理、Windows CRT 1969-12-30..1970-01-02/3000+ 年时间边界崩溃、费用覆盖率改截断前全量组、SQLite URI 路径转义；② 统计详情前端/导出修 CSV cost_tier 恒空、自定义日期改本地午夜零点、搜索去抖重绘保焦点与中文 IME 组合态守卫、Escape 增 IME 守卫与 stopImmediatePropagation、窄屏 <440px 保留请求列并补费用/关键指标副行、恢复 Windows 原生下拉箭头与 color-scheme、移除 #zu-ud-style 上的 .zu-ud-dlg 类并入启动自清、趋势 explicit-zero 禁画 2% 假条与覆盖条对齐、补 aria-sort 与请求估价本地化 title、修正分页失败脏栈/定时器竞争与 pane 失效断观；③ 账号管家与远控身份桥修 remote-control-state 目录初始化与 ensureDataDir 白名单、remoteLogin 补 Windows enc:v2:os 密钥预热与 invalidate 竞态、状态文件带 accountId 且 invalidate 清理旧状态、连续失败保留 stale 摘要、fetchDetail 补 60s JWT 守卫、patch_install 卸载解耦 getLogin 补丁、inject-main remoteAccount 标识校验；④ 浮层收口：#zu-ah-panel 登记 00 启动自清/isOwnOverlay/OWN_LAYER_SEL、顶栏胶囊窄屏媒体查询收拢避让 Windows 标题栏控制区、.zu-ah-confirm 改 C.onPrimary 修浅/深色对比度、.zu-ah-select 补 color-scheme/option 配色、详情/创建确认补焦点回位与 Enter IME 守卫、turn-stats 缩水保持窗补时钟回拨守卫、.zu-ultra reduced-motion 下划线显式语义色。
      */
-    var VERSION = "v559";
+    var VERSION = "v560";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -638,7 +639,7 @@
        * 改用轻微透明度呼吸区分生成中字符估算；reduced-motion 退化为零占高点状下划线并显式兼容 .zu-ultra 透明字色。 */
       "@keyframes zu-est-pulse{0%,100%{opacity:1}50%{opacity:.72}}" +
       ".zu-live.zu-est{animation:1.8s ease-in-out infinite zu-est-pulse}" +
-      "@media (prefers-reduced-motion:reduce){.zu-live.zu-est{animation:none;text-decoration:underline dotted;text-underline-offset:2px}.zu-live.zu-est.zu-ultra{text-decoration-color:currentColor}}" +
+      "@media (prefers-reduced-motion:reduce){.zu-live.zu-est{animation:none;text-decoration:underline dotted;text-underline-offset:2px}.zu-live.zu-est.zu-ultra{text-decoration-color:var(--zu-ui-c-chart-3,var(--color-usage-chart-3,#7b5ce5))}}" +
       ".dim{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-weight:400}" +
       /* 三档状态色刻意不走客户端变量（v58.1）：terminal-bright-* 是语法高亮色板，
        * 绿档在条面小字号/细进度条上发白（用户实测）；改用高对比自调档，
