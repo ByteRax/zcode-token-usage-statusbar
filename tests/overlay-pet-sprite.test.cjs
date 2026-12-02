@@ -727,3 +727,33 @@ test('reducedMotion shows static first frame of current base pose (failed/waitin
   assert.deepEqual({ ...ad.frameAt(1900) }, { row: 0, col: 0 }, 'hidden freezes at {0,0}');
   ad.dispose();
 });
+
+test('R2-04: lookEligible and zuPetLookProcess reject gaze while document.hasFocus() is false and resume when refocused', () => {
+  const h = makeCtx();
+  let focused = true;
+  h.ctx.document.hasFocus = () => focused;
+  const { adapter } = readyAdapter(h);
+  adapter.setEl(makeEl({ left: 200, top: 200, width: 72, height: 68 }));
+  h.ctx.zuPetLookSubscribe(adapter);
+  const moveFn = h.docListeners.find((r) => r.type === 'pointermove').fn;
+
+  // 失焦后：lookEligible 返回 false，pointermove 拒绝新环视输入
+  focused = false;
+  assert.equal(adapter.lookEligible(), false, 'blurred window is not lookEligible');
+  h.clock.now = 2000;
+  moveFn({ clientX: 300, clientY: 234 });
+  assert.equal(adapter.animator.gaze, null, 'zuPetLookProcess rejects gaze while blurred');
+
+  // 对账摘除监听；恢复焦点后 lookEligible 恢复并重新响应环视
+  h.ctx.zuPetLookSyncArm();
+  assert.equal(h.docListeners.filter((r) => r.type === 'pointermove').length, 0, 'look listener disarms while blurred');
+  focused = true;
+  assert.equal(adapter.lookEligible(), true, 'refocused window becomes lookEligible again');
+  h.ctx.zuPetLookSyncArm();
+  const moveFn2 = h.docListeners.find((r) => r.type === 'pointermove').fn;
+  assert.ok(moveFn2, 'look listener re-arms after focus returns');
+  h.clock.now = 2200;
+  moveFn2({ clientX: 300, clientY: 234 });
+  assert.ok(adapter.animator.gaze !== null, 'gaze works normally once refocused');
+  adapter.dispose();
+});
