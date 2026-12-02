@@ -411,8 +411,9 @@
      * → v538 像素伙伴新增 GLM 小智、代码星光及五宠预设；右键直达设置，标题右侧提供互动指南。状态按钮出现时分区落地，跨边缘巡逻自动跳跃，保留拖拽抛掷和叠塔。
      * → v539 像素伙伴随任务阶段切换姿态，长时间思考和执行任务时走动或跳跃；排队消息出现时按队列与状态按钮分区落地。
      * → v540 生成速度准确度与校准加固（2026-12-02 专项审计闭环）：① 实时估速校准迁至真正模块级有界内存 LRU（MAX=64，不落盘），主会话与子代理补齐 8 项防污染门控（observedLive / completedSuccess / 非压缩 / 仅拒未回填驱逐 / 轮次去重 / ≥40 token 且 ≥40 字符 / 0.6–8.0 离群拒收 / 1.0–6.0 钳制 + 0.35 EMA），权威模型身份取自本轮实时选择（禁读滞后 lastView），子代理不再无条件继承父模型 c2t；② turn-stats 保持窗累计续期封顶 4500ms，展示协调器与子代理相对计时加时钟回拨防护；③ 估算态三主题挂零占宽 .zu-est（轻透明度呼吸，reduced-motion 下点状下划线兼容 .zu-ultra，不破坏 6.6em 与十档色阶），V3 单轮提示加权均口径；④ Python 新增三态 query_first_token_cover_rules（保冻结签名、模型级负覆写 + 异构中转站 fail-closed）、_COVERS_CACHE 按水位隔离防跨库与 80s 陈旧、row_gen_ms 补有限数守卫并对齐场景 5（保留场景 4）、_last_valid_rate 与本轮速率过滤辅助源且豁免子代理子会话、V3 筛选在 capFlag=1 时不再泄漏被截断模型。
+     * → v543 逐问统计行跟随 ⚙ 语言（issue #607）：回答末尾统计行的富文本（token_rate.py format_turn_line）与占位行（turn-stats.js format）两形态此前写死中文，英文模式下仍露出「首字 / 输出 / 生成 / 累计 / 预估费用」与中文日期。语言经 turn-text 请求的 lang 分量转达，inject-main.cjs 仅在 "en" 时给 Python 加 --lang en，Python 走英文分支（与浮层英文词典、rateTipHTML 说明卡同词：TTFT / Output / Gen / segs / Peak / Session avg / Session total / Est. cost，标记 token/s(this turn)，采样时刻 Dec 2, 2026 14:15:24 不读 locale，生成耗时 7m 44.8s / 1h 2m 4.8s）；占位行 format 新增第四参 lang，「(本轮)」标记英文为「(this turn)」；isRateLine 双语认标记（悬停说明卡与防叠双行对英文行等效）；说明卡「累计」的英文标签对齐为 Session total。缺省与其余取值逐字保持中文，数字格式仍只由 cn / forceKmb 决定；inject-main.cjs 为冷文件，未完全重启时富文本仍中文属预期中间态。代际说明：v541、v542 已被在途分支占用，本条顺延为 v543。
      */
-    var VERSION = "v540";
+    var VERSION = "v543";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
