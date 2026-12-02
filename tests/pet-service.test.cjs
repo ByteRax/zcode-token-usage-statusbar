@@ -1074,7 +1074,7 @@ function makeZip(entries) {
   return Buffer.concat(parts);
 }
 
-/* v552 真机验收：nativeImage 解不了 WebP，画廊图集的真实解码由发起窗口的渲染进程完成（createImageBitmap）。
+/* v554 真机验收：nativeImage 解不了 WebP，画廊图集的真实解码由发起窗口的渲染进程完成（createImageBitmap）。
  * 锁：只对 WebP 调一次、userGesture=false、脚本里只嵌 base64 与固定 MIME、宽高不符或解码失败 → bad_image 且库不落包。 */
 test("WebP atlas is really decoded by the requesting renderer; mismatch or failure replies bad_image and persists nothing", async () => {
   const seen = [];

@@ -2,7 +2,7 @@
  * 合同 §8：WebP（RIFF/WEBP、VP8/VP8L/VP8X，VP8X 动画位拒绝）、PNG（IHDR，acTL/APNG 拒绝）；
  * 只认 1536×1872（V1）/ 1536×2288（V2）；魔数 ↔ 扩展名必须一致；PNG 由 Electron
  * nativeImage.createFromBuffer 二次确认尺寸（替身注入，普通 Node 测试可跑）；WebP 不在 nativeImage 的
- * 支持范围（只有 PNG/JPEG，v552 真机验收：对画廊图集直接抛错），真实解码走 petImageVerifyReal 交给
+ * 支持范围（只有 PNG/JPEG，v554 真机验收：对画廊图集直接抛错），真实解码走 petImageVerifyReal 交给
  * 请求方可信渲染进程的 Chromium 解码器。依赖 00-parse 的 petErr。 */
 
 const PET_IMAGE_LIMITS = {

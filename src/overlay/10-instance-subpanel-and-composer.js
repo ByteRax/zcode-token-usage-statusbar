@@ -405,7 +405,7 @@
        * v445 补齿轮更新日志卡（.zusage-upd-note-tip，v413 文档级单例、不挂 .zusage-tip-root）：
        * 384px 卡在窄分栏里会整体盖住输入框，不豁免则 400ms 后收条→卡收起→条复显 循环闪烁
        * v495 补上下文明细气泡（.zusage-ctx-bkd-tip，v487 同为文档级单例、不挂 .zusage-tip-root）：同一形态
-       * v552 补宠物库「添加宠物」弹窗（.zu-pet-lib-dlg，文档级单例）：同一形态 */
+       * v554 补宠物库「添加宠物」弹窗（.zu-pet-lib-dlg，文档级单例）：同一形态 */
       try { return !!(el && el.closest && el.closest(".zusage-tip-root,.panel,.zusage-exc,.zu-mp-ov,.zu-rot-pk-dlg,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zusage-upd-note-tip,.zusage-ctx-bkd-tip,.zu-pico-ov,.zu-pet-lib-dlg")); } catch (e) { return false; }
     }
     /* 幽灵子树检测（v61，取代 v58/v59 的 coverLock + 穿透特判）：

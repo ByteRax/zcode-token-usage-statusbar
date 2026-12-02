@@ -1,4 +1,4 @@
-  // ---------- 宠物精灵 adapter（specs/pet-library.md；合同 §10.2，v552） ----------
+  // ---------- 宠物精灵 adapter（specs/pet-library.md；合同 §10.2，v554） ----------
   // 帧表与 16 向环视公式迁移自 kimi-code-monitor src/pet/sprites.js（MIT, Copyright (c) 2026 十叶）。
   // 职责：图集帧调度（Animator）、几何换算、解码缓存（引用计数）、共享 document 级环视指针追踪。
   // 边界：只绘制与给帧，不自开 rAF 或周期定时器，帧推进由 05-pixel-mascot 的 zuMascotTick 拍驱动；

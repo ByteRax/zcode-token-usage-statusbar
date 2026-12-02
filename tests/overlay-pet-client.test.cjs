@@ -86,7 +86,7 @@ test('client: probe 成功 -> supported+ready；旧 revision 推送丢弃；单�
   unsub();
 });
 
-test('client: 探测不带看门定时器——发探测后定时器表为空，主进程不回也不留残留（v552 生命周期修复）', async () => {
+test('client: 探测不带看门定时器——发探测后定时器表为空，主进程不回也不留残留（v554 生命周期修复）', async () => {
   /* 客户端是文档级单例，浮层实例的 __zusageDispose 清不到它的定时器：开机探测若带 8s 看门，
    * 销毁后会留下 2 个定时器（overlay-lifecycle / overlay-bridge 等 22 个用例因此转红）。 */
   const timers = new Set();

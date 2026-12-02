@@ -2487,13 +2487,13 @@
       var mPreset = (mr.g && mr.c && mr.k && mr.d && mr.w && mr.m) ? "five_crabs" : mr.g ? "custom" : (mr.c && mr.k && mr.d && mr.w && mr.m) ? "quad_crabs"
         : (mr.c && mr.k && mr.d && mr.w && !mr.m) ? "quad"
           : (mr.c && mr.k && !mr.d && !mr.w && !mr.m) ? "duo"
-            : (!mr.c && !mr.k && !mr.d && !mr.w && !mr.m) ? (typeof zuMascotMasterOf === "function" && zuMascotMasterOf() ? "custom" : "off") : "custom";   // v552：原生阵容全空但启用了第三方宠物 → 仍在场，不算「全员休息」（master 派生，specs/pet-library.md §5.1）
+            : (!mr.c && !mr.k && !mr.d && !mr.w && !mr.m) ? (typeof zuMascotMasterOf === "function" && zuMascotMasterOf() ? "custom" : "off") : "custom";   // v554：原生阵容全空但启用了第三方宠物 → 仍在场，不算「全员休息」（master 派生，specs/pet-library.md §5.1）
       panel.querySelectorAll(".zu-mascot-preset-btn").forEach(function (btn) {
         btn.setAttribute("aria-pressed", btn.getAttribute("data-mpreset") === mPreset ? "true" : "false");
       });
       var mascotHabBox = panel.querySelector(".zu-mascot-habitat-enable");
       if (mascotHabBox) mascotHabBox.checked = state.mascotHabitat !== 0;
-      if (typeof zuPetLibSyncPanel === "function") { try { zuPetLibSyncPanel(panel); } catch (e) { } }   // v552：「我的宠物」卡回填（05-pet-library-ui）
+      if (typeof zuPetLibSyncPanel === "function") { try { zuPetLibSyncPanel(panel); } catch (e) { } }   // v554：「我的宠物」卡回填（05-pet-library-ui）
       var cptBox = panel.querySelector(".zu-cpt-btn");
       if (cptBox) cptBox.checked = !!state.ctxCpt;
       var costBox = panel.querySelector(".zu-cost-enable");
@@ -2768,7 +2768,7 @@
         return;
       }
       if (typeof zuRotatorPanelClick === "function" && zuRotatorPanelClick(e, panel)) return;
-      if (typeof zuPetLibPanelClick === "function" && zuPetLibPanelClick(e, panel)) return;   // v552：「我的宠物」卡与控件（05-pet-library-ui）
+      if (typeof zuPetLibPanelClick === "function" && zuPetLibPanelClick(e, panel)) return;   // v554：「我的宠物」卡与控件（05-pet-library-ui）
       var navItem = e.target.closest && e.target.closest(".zu-navitem");
       if (navItem && navItem.getAttribute("data-sec") === "update" && typeof supportsFeature === "function" && !supportsFeature("pluginUpdates")) return;
       if (navItem && navItem.getAttribute("data-sec") === "update") ackUpdateDots();   // v172：含已停留时再点
@@ -2800,7 +2800,7 @@
         var rk = rosterCard.getAttribute("data-roster");
         if (!state.mascotRoster) state.mascotRoster = { c: 1, k: 1, d: 1, w: 1, m: 1 };
         if (rk) state.mascotRoster[rk] = state.mascotRoster[rk] ? 0 : 1;
-        /* v552：可见 actor 上限按「原生 + 已启用的第三方宠物」合计（specs/pet-library.md §5.1）——超限撤回本次
+        /* v554：可见 actor 上限按「原生 + 已启用的第三方宠物」合计（specs/pet-library.md §5.1）——超限撤回本次
          * 启用并在「我的宠物」卡提示，不静默让其它宠物休息。旧调用链（无宠物库分片的 VM 夹具）没有这两个函数，照旧放行。 */
         var capRes = typeof zuMascotCapCheck === "function" ? zuMascotCapCheck() : null;
         if (capRes && !capRes.ok) {
@@ -2811,7 +2811,7 @@
         }
         var mr1 = state.mascotRoster;
         state.mascotEnabled = (typeof zuMascotMasterOf === "function" ? zuMascotMasterOf() :
-          (mr1.c || mr1.k || mr1.d || mr1.w || mr1.m || mr1.g)) ? 1 : 0;   // v552：master = 原生阵容任一在场 || 第三方宠物任一启用
+          (mr1.c || mr1.k || mr1.d || mr1.w || mr1.m || mr1.g)) ? 1 : 0;   // v554：master = 原生阵容任一在场 || 第三方宠物任一启用
         state.mascotMode = !state.mascotEnabled ? "off" : (mr1.g && mr1.c && mr1.k && mr1.d && mr1.w && mr1.m) ? "five_crabs" : mr1.g ? "custom" : (mr1.c && mr1.k && mr1.d && mr1.w && mr1.m) ? "quad_crabs" : (mr1.c && mr1.k && mr1.d && mr1.w && !mr1.m) ? "quad" : (mr1.c && mr1.k && !mr1.d && !mr1.w && !mr1.m) ? "duo" : "custom";
         persist();
         if (typeof zuMascotSyncEnabled === "function") zuMascotSyncEnabled();
@@ -2840,7 +2840,7 @@
           }
         }
         state.mascotMode = mp;
-        /* v552：「全员休息」同时清掉第三方宠物的启用选择（主进程配置 CAS 写入，回执后 master 重算；失败会在
+        /* v554：「全员休息」同时清掉第三方宠物的启用选择（主进程配置 CAS 写入，回执后 master 重算；失败会在
          * 「我的宠物」卡提示且不提前关掉仍在场的第三方宠）。其它旧预设只改原生阵容，不动第三方宠物（specs/pet-library.md §5.1）。 */
         var restSent = false;
         if (mp === "off" && typeof zuPetLibRestAll === "function") { try { restSent = !!zuPetLibRestAll(); } catch (e2) { } }
@@ -3792,7 +3792,7 @@
        * target 阶段先执行并已把 rotPkDlg/mpModal 置 null——按 target 向上匹配弹框根类名，
        * 弹框已 detach 时 closest 仍沿残留子树命中（用户复报：点弹框外仍连关设置） */
       var t = e.target;
-      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg"));   // v342 补压缩弹框，与 OWN_LAYER_SEL 对齐；v552 补宠物库弹框
+      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg"));   // v342 补压缩弹框，与 OWN_LAYER_SEL 对齐；v554 补宠物库弹框
       if (!qdGrantBusy && panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {
         closeSettings(false);
         previousPanelFocus = null;

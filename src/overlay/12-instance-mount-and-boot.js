@@ -1306,7 +1306,7 @@
       instanceDisposed = true;
       if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();   // pane dispose cancels a queued child-store display projection
       if (typeof zuAhSettingsDispose === "function") zuAhSettingsDispose();
-      if (typeof zuPetLibClose === "function") { try { zuPetLibClose(true); } catch (e) { } }   // v552：宠物库弹窗随实例销毁收起（文档级单例，05-pet-library-ui）
+      if (typeof zuPetLibClose === "function") { try { zuPetLibClose(true); } catch (e) { } }   // v554：宠物库弹窗随实例销毁收起（文档级单例，05-pet-library-ui）
       try { if (zuQdIoObj && typeof ZuQuotaDetail !== "undefined" && ZuQuotaDetail) ZuQuotaDetail.release(zuQdIoObj); } catch (eQd) { }   // 套餐额度详情：实例销毁即撤销其弹框绑定
       clearInterval(heavyTimer);
       /* v498：先走 startLiveSpeed 的 stop 路径（桌面=退订桥并清实例心跳，手机=空清理），下面

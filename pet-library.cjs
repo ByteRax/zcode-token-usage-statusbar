@@ -773,7 +773,7 @@ function petZipRead(buf) {
  * 合同 §8：WebP（RIFF/WEBP、VP8/VP8L/VP8X，VP8X 动画位拒绝）、PNG（IHDR，acTL/APNG 拒绝）；
  * 只认 1536×1872（V1）/ 1536×2288（V2）；魔数 ↔ 扩展名必须一致；PNG 由 Electron
  * nativeImage.createFromBuffer 二次确认尺寸（替身注入，普通 Node 测试可跑）；WebP 不在 nativeImage 的
- * 支持范围（只有 PNG/JPEG，v552 真机验收：对画廊图集直接抛错），真实解码走 petImageVerifyReal 交给
+ * 支持范围（只有 PNG/JPEG，v554 真机验收：对画廊图集直接抛错），真实解码走 petImageVerifyReal 交给
  * 请求方可信渲染进程的 Chromium 解码器。依赖 00-parse 的 petErr。 */
 
 const PET_IMAGE_LIMITS = {
@@ -1087,7 +1087,7 @@ function petAssertAllowedUrl(raw, route, isRedirect) {
 
 /* ---------- DNS 守卫：解析结果与连接地址绑定 ---------- */
 
-/* fake-ip 兼容（v552 隔离实例真机验收发现）：Clash / Mihomo / sing-box 等本机 TUN 代理的 fake-ip 模式下，
+/* fake-ip 兼容（v554 隔离实例真机验收发现）：Clash / Mihomo / sing-box 等本机 TUN 代理的 fake-ip 模式下，
  * 系统解析器把**一切**域名都解析到 198.18.0.0/15（RFC 2544 基准测试段，公网不可路由），连接由本机
  * TUN 设备按域名截走。严格按 isPublicIp 判，会让这类网络环境下画廊安装必然失败（EPETDNS）。
  * 这里只对这一个段放行：它不是任何内网编址，普通网络下连过去也没有服务可达；端到端安全性仍由
@@ -1121,7 +1121,7 @@ function petMakeGuardedLookup(lookupImpl) {
         }
       }
       /* 按调用方要的形状回：Node ≥20 的 autoSelectFamily 默认开，net 连接时带 all:true 来要整个数组
-       * （只回单个地址会得到 ERR_INVALID_IP_ADDRESS，v552 真机验收发现）；旧的二元形状照旧支持。 */
+       * （只回单个地址会得到 ERR_INVALID_IP_ADDRESS，v554 真机验收发现）；旧的二元形状照旧支持。 */
       const list = [];
       for (let j = 0; j < addrs.length; j++) {
         const a = addrs[j] && typeof addrs[j].address === "string" ? addrs[j].address : "";
@@ -2578,7 +2578,7 @@ function createPetLibrary(deps) {
      * - petdex：资产文件名是 sprite.webp（V1）/ sprite-v2.webp（V2），清单声明的是安装后的逻辑名
      *   spritesheet.webp——官方安装脚本就是 `curl … sprite-v2.webp -o "$PET_DIR/spritesheet.webp"`
      *   （https://petdex.dev/install/boba，2026-12-02 实抓）。所以按版本配对核对下载文件名，入库用声明的逻辑名。
-     *   v552 真机验收：此前按「声明名 == 下载名」判，petdex 两种形态 100% 被误杀。 */
+     *   v554 真机验收：此前按「声明名 == 下载名」判，petdex 两种形态 100% 被误杀。 */
     const sheetName = petLibBasename(assets.atlasName);
     const declaredSheet = petLibBasename(mout.spritesheetPath);
     if (!declaredSheet.endsWith("." + head.format)) {
@@ -3025,7 +3025,7 @@ function createPetLibrary(deps) {
 
 /* ---------- WebP 真实解码（请求方可信渲染进程） ---------- */
 
-/* Electron nativeImage 只解 PNG/JPEG（v552 真机验收：对画廊 WebP 图集直接抛错，两画廊的宠物都装不进去）。
+/* Electron nativeImage 只解 PNG/JPEG（v554 真机验收：对画廊 WebP 图集直接抛错，两画廊的宠物都装不进去）。
  * 改由发起请求的可信窗口渲染进程用 Chromium 解码器确认：executeJavaScript 里只嵌 base64（字符集先校验）
  * 与固定 MIME，解码用页面自带的 createImageBitmap，位图读完宽高即 close，不留引用。窗口中途销毁 / 导航 /
  * 超时一律 reject → 调用方判 bad_image "decode"（fail-closed）。不新开窗口、不落盘、不走网络。 */

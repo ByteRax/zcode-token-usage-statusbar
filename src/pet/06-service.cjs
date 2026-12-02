@@ -406,7 +406,7 @@ function createPetLibrary(deps) {
      * - petdex：资产文件名是 sprite.webp（V1）/ sprite-v2.webp（V2），清单声明的是安装后的逻辑名
      *   spritesheet.webp——官方安装脚本就是 `curl … sprite-v2.webp -o "$PET_DIR/spritesheet.webp"`
      *   （https://petdex.dev/install/boba，2026-12-02 实抓）。所以按版本配对核对下载文件名，入库用声明的逻辑名。
-     *   v552 真机验收：此前按「声明名 == 下载名」判，petdex 两种形态 100% 被误杀。 */
+     *   v554 真机验收：此前按「声明名 == 下载名」判，petdex 两种形态 100% 被误杀。 */
     const sheetName = petLibBasename(assets.atlasName);
     const declaredSheet = petLibBasename(mout.spritesheetPath);
     if (!declaredSheet.endsWith("." + head.format)) {
@@ -853,7 +853,7 @@ function createPetLibrary(deps) {
 
 /* ---------- WebP 真实解码（请求方可信渲染进程） ---------- */
 
-/* Electron nativeImage 只解 PNG/JPEG（v552 真机验收：对画廊 WebP 图集直接抛错，两画廊的宠物都装不进去）。
+/* Electron nativeImage 只解 PNG/JPEG（v554 真机验收：对画廊 WebP 图集直接抛错，两画廊的宠物都装不进去）。
  * 改由发起请求的可信窗口渲染进程用 Chromium 解码器确认：executeJavaScript 里只嵌 base64（字符集先校验）
  * 与固定 MIME，解码用页面自带的 createImageBitmap，位图读完宽高即 close，不留引用。窗口中途销毁 / 导航 /
  * 超时一律 reject → 调用方判 bad_image "decode"（fail-closed）。不新开窗口、不落盘、不走网络。 */

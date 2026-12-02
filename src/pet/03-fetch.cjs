@@ -174,7 +174,7 @@ function petAssertAllowedUrl(raw, route, isRedirect) {
 
 /* ---------- DNS 守卫：解析结果与连接地址绑定 ---------- */
 
-/* fake-ip 兼容（v552 隔离实例真机验收发现）：Clash / Mihomo / sing-box 等本机 TUN 代理的 fake-ip 模式下，
+/* fake-ip 兼容（v554 隔离实例真机验收发现）：Clash / Mihomo / sing-box 等本机 TUN 代理的 fake-ip 模式下，
  * 系统解析器把**一切**域名都解析到 198.18.0.0/15（RFC 2544 基准测试段，公网不可路由），连接由本机
  * TUN 设备按域名截走。严格按 isPublicIp 判，会让这类网络环境下画廊安装必然失败（EPETDNS）。
  * 这里只对这一个段放行：它不是任何内网编址，普通网络下连过去也没有服务可达；端到端安全性仍由
@@ -208,7 +208,7 @@ function petMakeGuardedLookup(lookupImpl) {
         }
       }
       /* 按调用方要的形状回：Node ≥20 的 autoSelectFamily 默认开，net 连接时带 all:true 来要整个数组
-       * （只回单个地址会得到 ERR_INVALID_IP_ADDRESS，v552 真机验收发现）；旧的二元形状照旧支持。 */
+       * （只回单个地址会得到 ERR_INVALID_IP_ADDRESS，v554 真机验收发现）；旧的二元形状照旧支持。 */
       const list = [];
       for (let j = 0; j < addrs.length; j++) {
         const a = addrs[j] && typeof addrs[j].address === "string" ? addrs[j].address : "";
