@@ -2245,8 +2245,8 @@ test('U1 搜索词输入后 300ms 内（查询还没发出）切页签再切回�
 });
 
 /* ---------- v550 真机验收回写（specs/usage-detail-center.md §8.3、usage-detail-history.md §1.4）：
- * 注记条分隔符 / 表格不拆行不溢出 / 费用分项 / 趋势对比列。假 DOM 量不了几何——几何证据是无头 Chrome 探针
- * （tools/ud_geom.cjs）与真机截图；这里锁的是结构与样式串：撤掉对应修复必须变红。 ---------- */
+ * 注记条分隔符 / 表格不拆行不溢出 / 费用分项 / 趋势对比列。假 DOM 量不了几何——几何证据是无头 Chrome 几何探针
+ * 与真机截图；这里锁的是结构与样式串：撤掉对应修复必须变红。 ---------- */
 test('v550 注记条：分隔符是行内元素，两条注记之间不夹块级节点', async () => {
   const h = load();
   openDlg(h.ctx, h.doc, { kind: 'today' });
@@ -2272,6 +2272,8 @@ test('v550 表格：数值单元格不折行、文本列可折、每个表格包
   assert.match(css, /\.zu-ud-cellsub\{[^}]*white-space:normal\}/, '副行可折');
   assert.ok(css.indexOf('.zu-ud-cellsub{') < css.indexOf('.zu-ud-nw{white-space:nowrap}'), '「整体不折」工具类声明在 .zu-ud-cellsub 之后（同特异性靠源序覆盖）');
   assert.match(css, /\.zu-ud-tblwrap\{max-width:100%;overflow-x:auto/, '表格滚动容器');
+  assert.match(css, /\.zu-ud-costparts\{display:flex;flex-wrap:wrap;column-gap:8px\}/, '费用分项容器横排自动换行');
+  assert.match(css, /\.zu-ud-costparts>span\{white-space:nowrap\}/, '费用分项每段各自整体不折行');
   assert.match(css, /\.zu-ud-tbl td\{padding:5px 6px;/, '单元格内边距 5px 6px');
   assert.match(css, /\.zu-ud-tbl th\{[^}]*padding:5px 6px;/, '表头内边距 5px 6px');
   assert.doesNotMatch(css, /@container \(max-width:439px\)\{\.zu-ud-opt\{display:none\}\.zu-ud-tbl/, '窄屏规则只留隐藏可选列（内边距已并入基础规则）');
@@ -2306,6 +2308,36 @@ test('v550 表格：数值单元格不折行、文本列可折、每个表格包
   assert.equal(pv.children.map((c) => c.tagName).join(','), 'SPAN,WBR,SPAN', '标识里放了一个可断点');
   assert.equal(pv.children[0].textContent, 'account:', '可断点在首个冒号之后');
   assert.equal(pv.children[2].textContent, 'bigmodel-individual-coding-plan');
+  /* 模型页签：主行模型列与展开供应商子行均带 zu-ud-txt */
+  await clickTab(h.body, '模型');
+  h.req.deliver(h.req.sent.length - 1, okEnv(h.req, h.req.sent.length - 1, { view: 'models', scopeKey: 'local:today:', items: [{ modelId: 'glm-5.4', total: 100, requests: 2, providers: [{ providerId: 'account:bigmodel', total: 100, requests: 2 }] }] }));
+  await tick();
+  b = findBody(h.body);
+  assert.ok(b.querySelectorAll('tr')[1].querySelectorAll('td')[0].classList.contains('zu-ud-txt'), '模型主行文本列可折');
+  const expModelBtn = b.querySelectorAll('tr')[1].querySelector('button');
+  expModelBtn.dispatch('click');
+  await tick();
+  b = findBody(h.body);
+  assert.ok(b.querySelectorAll('tr')[2].querySelectorAll('td')[0].classList.contains('zu-ud-txt'), '模型展开子行文本列可折');
+  /* 会话页签：主行标题列与展开轮次单元格均带 zu-ud-txt */
+  await clickTab(h.body, '会话');
+  h.req.deliver(h.req.sent.length - 1, okEnv(h.req, h.req.sent.length - 1, { view: 'sessions', scopeKey: 'local:today:', items: [{ sessionId: 'sess_1', title: '长会话标题', total: 80, requests: 2, turns: 1, lastAt: 1700000000000 }] }));
+  await tick();
+  b = findBody(h.body);
+  assert.ok(b.querySelectorAll('tr')[1].querySelectorAll('td')[0].classList.contains('zu-ud-txt'), '会话主行文本列可折');
+  const expSessBtn = b.querySelectorAll('tr')[1].querySelectorAll('button').find((x) => x.textContent === '长会话标题');
+  expSessBtn.dispatch('click');
+  await tick();
+  h.req.deliver(h.req.sent.length - 1, okEnv(h.req, h.req.sent.length - 1, { view: 'turns', scopeKey: 'local:session:sess_1', items: [{ turnIndex: 1, completedAt: 1700000000000, total: 80, requests: 2 }] }));
+  await tick();
+  b = findBody(h.body);
+  assert.ok(b.querySelectorAll('tr')[2].querySelectorAll('td')[0].classList.contains('zu-ud-txt'), '会话轮次展开区带 zu-ud-txt');
+  /* 项目页签：主行项目列带 zu-ud-txt */
+  await clickTab(h.body, '项目');
+  h.req.deliver(h.req.sent.length - 1, okEnv(h.req, h.req.sent.length - 1, { view: 'projects', scopeKey: 'local:today:', items: [{ projectId: 'proj_a', directory: '/work/alpha', total: 90, requests: 3 }] }));
+  await tick();
+  b = findBody(h.body);
+  assert.ok(b.querySelectorAll('tr')[1].querySelectorAll('td')[0].classList.contains('zu-ud-txt'), '项目主行文本列可折');
   h.ctx.window.__zusageUsageDetail.close();
 });
 
@@ -2318,6 +2350,9 @@ test('v550 费用行：「估价」下的分项与牌价层级各自成段，不
   await tick();
   const b = findBody(h.body);
   const row = b.querySelectorAll('tr')[1];
+  const pv = row.querySelectorAll('td')[ths(b).indexOf('供应商')];
+  assert.equal(pv.textContent, 'oa', '无冒号供应商标识原样渲染');
+  assert.ok(!pv.children.some((c) => c.tagName === 'WBR'), '无冒号供应商标识不插 <wbr>');
   const est = row.querySelectorAll('td')[ths(b).indexOf('估价')];
   assert.equal(est.children.length, 2, '主值之下两组副行');
   const parts = est.children[0];
@@ -2369,6 +2404,17 @@ test('v550 趋势：「对比昨日」列只在后端提供昨日对比（meta.c
   assert.equal(rows[1].querySelectorAll('td')[ci].textContent, '+20%', '有昨日数据：渲染端算变化率');
   assert.equal(rows[2].querySelectorAll('td')[ci].textContent, '昨日无数据', '昨日桶缺键：才写「昨日无数据」');
   h2.ctx.window.__zusageUsageDetail.close();
+  /* 未知非 yesterday_hourly 的 truthy meta.compare：严格校验，不渲染对比列 */
+  const h3 = load();
+  openDlg(h3.ctx, h3.doc, { kind: 'today' });
+  await tick();
+  await clickTab(h3.body, '趋势');
+  h3.req.deliver(h3.req.sent.length - 1, okEnv(h3.req, h3.req.sent.length - 1, { view: 'trend', scopeKey: 'local:today:', meta: { bucket: 'day', tzName: 'CST', compare: 'daily' }, items: [
+    { startMs: 1, endMs: 2, label: '11-14', state: 'observed', requests: 2, total: 20 }
+  ] }));
+  await tick();
+  assert.ok(!ths(findBody(h3.body)).includes('对比昨日'), '未知 meta.compare 值不渲染「对比昨日」列');
+  h3.ctx.window.__zusageUsageDetail.close();
 });
 
 test('v550 「今天」预设：今日入口默认今天（窗口 = 今日零点 → 明日零点）；其它范围默认最近 7 天；预设顺序与中英文案', async () => {
@@ -2421,13 +2467,19 @@ test('v550 「今天」预设：今日入口默认今天（窗口 = 今日零点
   assert.equal(f.fromMs, d0.getTime(), '切回今天：起点 = 今日零点');
   assert.equal(f.toMs, d1.getTime(), '切回今天：终点 = 明日零点');
   h.ctx.window.__zusageUsageDetail.close();
-  /* 当前项目范围：默认仍是最近 7 天 */
+  /* 当前项目与全部项目范围：默认仍是最近 7 天 */
   const g = load();
   openDlg(g.ctx, g.doc, { kind: 'project', scope: { directory: '/proj/alpha', projectId: 'proj_alpha' } });
   await tick();
   f = g.req.sent[0].extra.filters;
   assert.equal(f.toMs - f.fromMs, 7 * 86400000, '项目范围默认最近 7 天（不变）');
   g.ctx.window.__zusageUsageDetail.close();
+  const gAll = load();
+  openDlg(gAll.ctx, gAll.doc, { kind: 'all_projects' });
+  await tick();
+  f = gAll.req.sent[0].extra.filters;
+  assert.equal(f.toMs - f.fromMs, 7 * 86400000, '全部项目范围默认最近 7 天（不变）');
+  gAll.ctx.window.__zusageUsageDetail.close();
   /* 英文文案 */
   const e = load({ L: (zh, en) => (en === undefined ? zh : en) });
   openDlg(e.ctx, e.doc, { kind: 'today' });
