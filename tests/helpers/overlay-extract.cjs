@@ -125,6 +125,9 @@ const INJECT_SLICES = {
   /* v497 sysmon 三 Map 的两处窗口销毁清理（变异 S6）：maybeSpawn 兜底清扫 + destroyed hook */
   sysmonPruneBlock: ['let sysmonPruned = false;', 'if (sysmonPruned) sysmonSyncSubscribed();', { includeEnd: true }],
   sysmonDestroyBlock: ['windowQuotaSelections.delete(wc.id);', 'if (sysmonSubs.delete(wc.id)) sysmonSyncSubscribed();', { includeEnd: true }],
+  /* Fastfetch 硬件传感器增强（specs/fastfetch-sensor-enhancement.md §9）：IPC/推送/对话适配 + 管理器初始化 */
+  fastfetchBlock: ['/* ---------- Fastfetch 硬件传感器增强 IPC / 推送 / 原生对话适配', 'async function handleResmonRequest(req, wc) {'],
+  fastfetchInitBlock: ['/* ---------- Fastfetch 硬件传感器组件管理器', '/* ---------- v258 主进程子模块热替换'],
 };
 
 function getNamedSlice(name, opts = {}) {

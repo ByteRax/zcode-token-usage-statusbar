@@ -56,7 +56,7 @@ def visible_context(label, detail, message):
 RESTART_HASH_FILES = (
     "inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs",
     "account-core.cjs", "account-quota.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs",
-    "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "overlay.js", "zusage.py",
+    "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py",
 
 )
 

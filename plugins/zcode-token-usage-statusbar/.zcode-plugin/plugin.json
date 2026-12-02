@@ -113,6 +113,7 @@
       "plugins/zcode-token-usage-statusbar/extension-main.cjs",
       "plugins/zcode-token-usage-statusbar/extension-view-context.js",
       "plugins/zcode-token-usage-statusbar/extension-view-insights.js",
+      "plugins/zcode-token-usage-statusbar/fastfetch-manager.cjs",
       "plugins/zcode-token-usage-statusbar/mobile-relay.cjs",
       "plugins/zcode-token-usage-statusbar/hooks/hooks.json",
       "plugins/zcode-token-usage-statusbar/hooks/prompt-submit.py",
