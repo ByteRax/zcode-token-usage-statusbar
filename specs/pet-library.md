@@ -15,7 +15,7 @@
 
 ## 2. 素材范围与许可
 
-- 仓库**不含任何宠物素材**：智谱娘像素稿是非官方同人草案（角色参考与衍生授权未确认）；画廊宠物素材为 CC BY-NC 4.0（逐宠物）。两者只支持用户本地导入/安装到本机库，不进公开仓库、不进插件 ZIP 与 Release 资产。
+- 素材边界（v558 起修订，原为「仓库不含任何宠物素材」）：唯一内置素材是维护者授权公开分发的「智谱娘 · 小谱」（无许可证文件的粉丝二创，授权与责任记录见 THIRD_PARTY_NOTICES.md「智谱娘 · 小谱」节）；画廊宠物素材为 CC BY-NC 4.0（逐宠物），依旧只由用户经安装命令下载到本机库。
 - 画廊 manifest 不含作者/许可证字段：作者取 id 的 `--<author>` 后缀，许可证显示「许可证未知」（UI 不假装已核实）。Petdex 无上游校验和，安装结果带 `no_upstream_checksum` 提示。
 - 测试只用程序化合成的图集夹具（`tests/helpers/pet_atlas_fixture.py`）与小体积文本 fixture（`tests/fixtures/pet-gallery/`）。
 - 参考实现 kimi-code-monitor（MIT）只迁移动画常量与帧表并重写，署名见 `THIRD_PARTY_NOTICES.md`。
@@ -33,7 +33,7 @@
 - 布局：`index.json`（权威索引，原子替换）、`config.json`、`packages/<key>/gen-<n>/`（不可变代际：manifest + 图集）、`tmp/stage-*/`（带 `.owner` 标记）、`index.json.lock`。
 - 写序：校验完整 stage → rename 进代际目录 → 原子替换索引 → 通知 → 回收旧代际（索引无引用且超龄才删）。读者只会看到完整的旧索引或新索引。
 - 并发：主进程内串行队列 + 跨进程锁（O_EXCL；主人进程已死或锁龄超 30s 才接管；只释放内容核对本进程的锁）。崩溃恢复幂等：只清自己命名空间下带标记且超龄的 stage、索引无引用且超龄的代际；索引损坏一律 fail-closed（`corrupt`），保留原字节不重建。
-- 上限（caps，常量带测试）：可见 actor 8（含 mini 变体）、包 50、编码素材总量 128 MiB；超限拒绝新增，不静默驱逐。
+- 上限（caps，常量带测试）：可见 actor 16（v557 起原 8，含 mini 变体）、包 50、编码素材总量 128 MiB；超限拒绝新增，不静默驱逐。
 
 ## 5. 配置
 
@@ -42,7 +42,7 @@
 ```
 
 - 权威在主进程 `config.json`，按 `revision` 做比较并交换（CAS）；跨窗口经推送同步。渲染端不写 localStorage 第二真值。
-- 校验：`enabledCustomIds` ≤8 个合法键且不重复；`placement` ∈ {`composer`,`free`}；`radius` 整数 100–500；`scalePercent` 整数 50–150；`freePositions` 键=合法键、值 `{nx,ny}` ∈ [0,1]、≤32 项；patch 出现其它键即 `invalid`。移除包时同步从 `enabledCustomIds` 剔除。
+- 校验：`enabledCustomIds` ≤16 个合法键且不重复（v557 起原 8）；`placement` ∈ {`composer`,`free`}；`radius` 整数 100–500；`scalePercent` 整数 50–150；`freePositions` 键=合法键、值 `{nx,ny}` ∈ [0,1]、≤32 项；patch 出现其它键即 `invalid`。移除包时同步从 `enabledCustomIds` 剔除。
 - 迁移：无 `config.json` = 默认值（首次读取写入），幂等；旧构建忽略该文件不会破坏它。
 
 ### 5.1 与原生阵容、master 的关系
@@ -191,3 +191,12 @@
 - 传输选 Node https + 自定义解析绑定：Electron `net.request` 拿不到实际连接地址，无法满足防重绑定。
 - 图集经分块推送而不是 `file://` 直读：宿主页的 CSP 与 file 加载行为未取证，分块推送不依赖它们。
 - 破坏性确认（移除、替换）沿用既有 `zuConfirm`。
+
+## 内置素材包（v558）
+
+- 分发：素材字节以 base64 内嵌于 `src/pet/07-builtin-asset.cjs`（拼接进 `pet-library.cjs`，随包分发；旧版解包器只放行 `.py/.cjs/.js` 顶层文件，内嵌不触碰分发清单与解包契约）。素材来源、授权决定与联系渠道见 `THIRD_PARTY_NOTICES.md`。
+- 种子安装：服务创建时（默认装配默认执行；测试与替代装配以 `builtinSeed: false` 显式关闭）幂等落库——
+  - 幂等键：库内已存在同 key（`local-glm-girl`）的包一律不覆盖（含用户自己导入的同内容/异内容）；
+  - 校验：先校验内嵌字节整体的 SHA-256（钉死常量），再比对 zip 内 manifest/atlas 的 SHA-256 与字节数（内容指纹即校验，不做渲染端真实解码——内置字节随发布链走、开发期已过全链验收）；
+  - 标记：用户主动移除该 key 后写 `<库根>/builtin-state.json` 的 `removedKeys`，此后不再重播；文件读写原子（tmp+rename），损坏按无标记处理。
+- 默认不启用：种子只落库不改 `enabledCustomIds`。横幅按 key 识别（store 不落来源字段）：用户自行导入同键包（内容相同键即相同）也会匹配横幅——行为等同启用该包，视为可接受边界。渲染端「我的宠物」卡在该 key 在库、未启用且未关闭提示时显示一键启用横幅（「内置宠物「…」已就绪」），启用走与列表开关完全相同的 toggle 路径（上限校验、在途防护同款）；关闭标记存 localStorage `zusage3.petBuiltinHint`，纯展示偏好。

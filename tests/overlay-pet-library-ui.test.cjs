@@ -827,6 +827,50 @@ test('集成：缩略图按 05-pet-client 的 {ok, blob} 回执取图，位图�
 });
 
 /* ---------- 第一轮对抗审查修复回归（J-R1-RENDER-10/18/20/21/23） ---------- */
+test('内置宠横幅（v558）：在库未启用且未关闭时展示，一键启用走 toggle 路径，关闭写 localStorage 并隐藏', () => {
+  const ctx = mkCtx(); load(ctx);
+  const { panel, card } = mkPanelWithCard(ctx);
+  seedCardCtls(card);
+  // 假 DOM：横幅外壳与三节点手工挂进注册表（与 06 骨架节点一一对应）
+  const banner = mkEl('div'); banner.setAttribute('class', 'zu-pet-builtin'); banner.hidden = true;
+  const bName = mkEl('span'); bName.setAttribute('class', 'zu-pet-builtin-name');
+  const bOn = mkEl('button'); bOn.setAttribute('class', 'zu-pet-builtin-on');
+  const bX = mkEl('button'); bX.setAttribute('class', 'zu-pet-builtin-x');
+  banner._q['.zu-pet-builtin-name'] = bName;
+  banner._q['.zu-pet-builtin-on'] = bOn;
+  banner._q['.zu-pet-builtin-x'] = bX;
+  card._q['.zu-pet-builtin'] = banner;
+  const builtin = pkgOf('petdex-x'); builtin.key = 'local-glm-girl'; builtin.displayName = '智谱娘 · 小谱'; builtin.format = 2;
+  ctx.__client.packages = [builtin];
+  ctx.zuPetLibSyncPanel(panel);
+  assert.equal(banner.hidden, false, 'seeded-but-disabled builtin shows the banner');
+  assert.equal(bName.textContent, '智谱娘 · 小谱', 'banner shows the display name');
+  const deltas = [];
+  ctx.zuMascotCapCheck = (d) => { deltas.push(d || 0); return { ok: true, count: 1, max: 16, msg: '' }; };
+  // 横幅按钮走面板级点击委托（与列表开关同通道）；目标节点的 closest 以 hit 桩直供命中
+  const onHit = hit('.zu-pet-builtin-on');
+  ctx.zuPetLibPanelClick({ target: onHit }, panel);
+  assert.deepEqual(deltas, [1], 'one-click enable goes through petLibToggleKey (cap-checked)');
+  assert.deepEqual(plain(ctx.__calls.setConfig), [{ enabledCustomIds: ['local-glm-girl'] }], 'enable writes the config');
+  ctx.__client.config.enabledCustomIds = ['local-glm-girl'];
+  ctx.zuPetLibSyncPanel(panel);
+  assert.equal(banner.hidden, true, 'enabled builtin hides the banner');
+
+  // 关闭：写 localStorage 且立即隐藏；关闭后再 sync 不再出现
+  const store2 = {};
+  const bannerX = mkEl('button'); bannerX.setAttribute('class', 'zu-pet-builtin-x');
+  banner.appendChild(bannerX);   // parentNode 链接通 closest('.zu-pet-builtin')
+  ctx.localStorage = { getItem: (k) => (k in store2 ? store2[k] : null), setItem: (k, v) => { store2[k] = String(v); } };
+  ctx.__client.config.enabledCustomIds = [];
+  ctx.zuPetLibSyncPanel(panel);
+  assert.equal(banner.hidden, false, 'disabled again shows the banner');
+  ctx.zuPetLibPanelClick({ target: bannerX }, panel);
+  assert.equal(store2['zusage3.petBuiltinHint'], '1', 'dismiss persists to localStorage');
+  assert.equal(banner.hidden, true, 'dismiss hides immediately');
+  ctx.zuPetLibSyncPanel(panel);
+  assert.equal(banner.hidden, true, 'dismissed stays hidden across syncs');
+});
+
 test('上限校验 delta=1：已有 16 只可见宠时启用新宠（列表与弹窗立即启用）均传 delta=1 拦截第 17 只', () => {
   const ctx = mkCtx(); load(ctx);
   const { panel, card } = mkPanelWithCard(ctx);

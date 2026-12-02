@@ -28,6 +28,10 @@ var petLibCfgInFlight = null;    /* 当前在途的 pet-config-set 条目（同�
 var petLibCfgPending = null;     /* 在途期间到来的最后一个待发意图（在途结算后按当时最新 st.config 求值并发送） */
 var petLibSuspendedNotice = false; /* 设置卡状态区当前是否展示着窗口挂起的中性提示 */
 var PET_LIB_DEFAULT_CAPS = { maxVisible: 16, maxPackages: 50, maxTotalBytes: 134217728 };   // v557 起 maxVisible 16（原 8）
+var PET_LIB_BUILTIN_KEY = "local-glm-girl";            /* v558 内置素材包（服务端 seedBuiltinPackage 落库；specs/pet-library.md「内置素材包」） */
+var PET_LIB_BUILTIN_HINT_LS = "zusage3.petBuiltinHint";   /* 横幅关闭标记：纯展示偏好，存 localStorage */
+function petLibLsGet(k, d) { try { return localStorage.getItem(k) ?? d; } catch (e) { return d; } }
+function petLibLsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { } }
 var PET_LIB_FOCUS_SEL = "button,input,select,textarea,[tabindex]";
 /* 画廊落地页（只读外链，走 window.zcode.openExternal；以 A 的画廊取证为准）：
  * v556 起 Petdex 统一指向 /collections/franchise-pokemon（用户指定）；codexpet 实测 /en/install 为 404，中英界面均保持 /zh/install。 */
@@ -555,6 +559,16 @@ function zuPetLibPanelClick(e, panel) {
     else if (a === "remove" && key) petLibRemoveAsk(key);
     return true;
   }
+  if (t.closest(".zu-pet-builtin-on")) {
+    petLibToggleKey(PET_LIB_BUILTIN_KEY);   // v558：内置宠一键启用（上限校验与在途防护走 petLibToggleKey 同一路径）
+    return true;
+  }
+  if (t.closest(".zu-pet-builtin-x")) {
+    petLibLsSet(PET_LIB_BUILTIN_HINT_LS, "1");
+    var bn2 = t.closest(".zu-pet-builtin");
+    if (bn2) bn2.hidden = true;
+    return true;
+  }
   var seg = t.closest(".zu-pet-seg-btn");
   if (seg) {
     var pl = seg.getAttribute("data-placement");
@@ -589,6 +603,22 @@ function zuPetLibSyncPanel(panel) {
   for (var i = 0; i < pkgs.length; i++) if (pkgs[i].format === 2 && enabled.indexOf(pkgs[i].key) >= 0) anyV2 = true;
   var empty = card.querySelector(".zu-pet-empty");
   if (empty) empty.hidden = pkgs.length > 0;
+  var banner = card.querySelector(".zu-pet-builtin");
+  if (banner) {
+    var bp = null;
+    for (var bi = 0; bi < pkgs.length; bi++) {
+      if (pkgs[bi].key === PET_LIB_BUILTIN_KEY) { bp = pkgs[bi]; break; }   // v558：store 不落 source，内置 key 专属即判
+    }
+    var dismissed = petLibLsGet(PET_LIB_BUILTIN_HINT_LS, "0") === "1";
+    var benabled = bp && enabled.indexOf(bp.key) >= 0;
+    if (bp && !benabled && !dismissed) {
+      var bn = banner.querySelector(".zu-pet-builtin-name");
+      if (bn) bn.textContent = bp.displayName || bp.id;
+      banner.hidden = false;
+    } else {
+      banner.hidden = true;
+    }
+  }
   var keys = [];
   for (var j = 0; j < pkgs.length; j++) keys.push(pkgs[j].key + ":" + pkgs[j].format + ":" + (enabled.indexOf(pkgs[j].key) >= 0 ? 1 : 0));
   var listSig = lang + "|" + (st && st.libRevision) + "|" + keys.join(",");

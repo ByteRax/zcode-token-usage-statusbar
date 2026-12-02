@@ -186,3 +186,11 @@ SOFTWARE.
 ## zcode-token-usage-statusbar
 
 Copyright (c) 2026 xhwx —— 本项目自身的 MIT 许可文本见仓库根 [LICENSE](LICENSE)，保持不变。
+
+## 智谱娘 · 小谱（内置像素宠物素材，随插件分发；无许可证文件）
+
+自 v558（2026-12-03）起，本插件内置像素宠物素材「智谱娘 · 小谱」（Codex 宠物图集 V2：`pet.json` + `spritesheet.webp`，1536×2288，18,478 字节）：以原生字节内嵌于主进程热模块 `pet-library.cjs`（`src/pet/07-builtin-asset.cjs`，旧版解包器只放行 `.py/.cjs/.js` 顶层文件，内嵌是不放宽分发契约的唯一形态）。源包 SHA-256 `0f2aaf9bbf696ccadc789af03dd6e076c2d52330aa1dae663789ccca4e5dbac9`（与开发包 assets/glm-girl-v2.zip 逐字节一致）。服务端落库前校验三层指纹并钉死为构建期常量：整包 `0f2aaf9b…`、`pet.json` `f3a37ca8…`（234 B）、`spritesheet.webp` `4af10adf…`（18,894 B）。任意一层不符即拒绝落库：
+
+- **来源**：维护者提供的粉丝二创像素素材，其 `pet.json` 自述为 "A fan-made pixel fox companion inspired by the supplied GLM character references"（受智谱 GLM 角色设定启发的同人创作）。**该素材无许可证文件**，角色归属与衍生授权未获权利方书面确认。
+- **授权决定**：仓库维护者（ByteRax）于 2026-12-03 在知悉上述状态后明确决定以现状随本项目公开分发，并由其承担相应责任。如你是权利人并反对该分发，请提 issue 联系移除，我们会尽快处理。
+- **交付形态**：默认**不启用**。首次启动时按内容指纹幂等落入本机宠物库（`~/.zcode/zusage-pets/`），需用户在 ⚙ → 像素伙伴 → 我的宠物 中手动「一键启用」；用户主动移除后记录于 `builtin-state.json`，不再重播。卸载插件不删除已落库素材。

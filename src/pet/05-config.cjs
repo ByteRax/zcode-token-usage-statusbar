@@ -41,7 +41,7 @@ const PET_CFG_PATCH_KEYS = {
 };
 
 /* patch 校验与归一：返回只含合法键的子集对象；违规 throw invalid（detail=键名）。
- * - enabledCustomIds：数组 ≤8、元素全是合法键（isPetKey）、不重复；
+ * - enabledCustomIds：数组 ≤16（v557 起原 8）、元素全是合法键（isPetKey）、不重复；
  * - placement ∈ {"composer","free"}；
  * - lookEnabled/hoverEnabled 严格布尔；
  * - radius 整数 100–500；scalePercent 整数 50–150；
@@ -55,7 +55,7 @@ function petConfigValidatePatch(patch) {
     if (!Object.prototype.hasOwnProperty.call(PET_CFG_PATCH_KEYS, k)) throw petErr("invalid", k);   // 含 schemaVersion/revision 与继承键名一并拒绝
     const v = patch[k];
     if (k === "enabledCustomIds") {
-      if (!Array.isArray(v) || v.length > 8) throw petErr("invalid", k);
+      if (!Array.isArray(v) || v.length > 16) throw petErr("invalid", k);   // v557 起上限 16（原 8）
       const seen = new Set();
       for (let j = 0; j < v.length; j++) {
         const id = v[j];
@@ -103,7 +103,7 @@ function petConfigValidatePatch(patch) {
 function petConfigCheckStored(st) {
   if (!st || typeof st !== "object" || Array.isArray(st)) return false;
   if (typeof st.revision !== "number" || st.revision < 0 || Math.floor(st.revision) !== st.revision) return false;
-  if (!Array.isArray(st.enabledCustomIds) || st.enabledCustomIds.length > 8) return false;
+  if (!Array.isArray(st.enabledCustomIds) || st.enabledCustomIds.length > 16) return false;
   for (let i = 0; i < st.enabledCustomIds.length; i++) if (!isPetKey(st.enabledCustomIds[i])) return false;
   if (st.placement !== "composer" && st.placement !== "free") return false;
   if (typeof st.lookEnabled !== "boolean" || typeof st.hoverEnabled !== "boolean") return false;

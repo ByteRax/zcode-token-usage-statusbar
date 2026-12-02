@@ -10,6 +10,7 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const { loadPetLibrary } = require("./helpers/pet_load.cjs");
+const REPO_ROOT = path.join(__dirname, "..");
 
 const pet = loadPetLibrary();
 
@@ -686,7 +687,8 @@ test("broadcast fallback and default fan-out: push-only pushes the initiating wi
   } finally { lib.disposeAll(); fs.rmSync(tmp1, { recursive: true, force: true }); }
   const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), "pet-bcast-"));
   const lib2 = pet.createPetLibraryDefault({
-    root: tmp2, electron: { webContents: { getAllWebContents: () => [wcA, wcB] } }, push, deliver,
+    // builtinSeed:false 关闭种子：本测试只关心广播扇出序列（种子行为有专测，specs/pet-library.md「内置素材包」）
+    root: tmp2, builtinSeed: false, electron: { webContents: { getAllWebContents: () => [wcA, wcB] } }, push, deliver,
   });
   try {
     assert.strictEqual(lib2.status().broadcast, true);
@@ -695,6 +697,62 @@ test("broadcast fallback and default fan-out: push-only pushes the initiating wi
     assert.strictEqual(replies[replies.length - 1].result.ok, true, JSON.stringify(replies[replies.length - 1].result));
     assert.deepStrictEqual(pushes, [[1, "config"], [2, "config"]], "default assembly fans out to every window via push");
   } finally { lib2.disposeAll(); fs.rmSync(tmp2, { recursive: true, force: true }); }
+});
+
+test("builtin seed (v558): installs the bundled package once, default disabled, idempotent by key", { timeout: 10000 }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pet-seed-"));
+  const lib = pet.createPetLibraryDefault({ root: tmp, electron: { webContents: { getAllWebContents: () => [] } }, push: () => Promise.resolve(false), deliver: () => Promise.resolve(false) });
+  try {
+    await new Promise((r) => setTimeout(r, 120));
+    const st = lib.view();
+    const seeded = st.packages.find((x) => x.key === "local-glm-girl");
+    assert.ok(seeded, "builtin package seeded into the library");
+    assert.equal(seeded.format, 2, "seeded as the V2 atlas");
+    assert.ok(!(st.state && st.state.enabled), "default config untouched (not enabled)");
+    const revision = st.revision;
+    lib.disposeAll();
+    const lib2 = pet.createPetLibraryDefault({ root: tmp, electron: { webContents: { getAllWebContents: () => [] } }, push: () => Promise.resolve(false), deliver: () => Promise.resolve(false) });
+    try {
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(lib2.view().revision, revision, "second start does not re-install (idempotent)");
+    } finally { lib2.disposeAll(); }
+  } finally { lib.disposeAll(); fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test("builtin seed (v558): user removal is remembered and never re-seeded; foreign same-key package is not overwritten", { timeout: 10000 }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pet-seed2-"));
+  fs.writeFileSync(path.join(tmp, "builtin-state.json"), JSON.stringify({ removedKeys: ["local-glm-girl"] }));
+  const lib = pet.createPetLibraryDefault({ root: tmp, electron: { webContents: { getAllWebContents: () => [] } }, push: () => Promise.resolve(false), deliver: () => Promise.resolve(false) });
+  try {
+    await new Promise((r) => setTimeout(r, 120));
+    assert.ok(!lib.view().packages.some((x) => x.key === "local-glm-girl"), "removed builtin is not re-seeded");
+  } finally { lib.disposeAll(); }
+  // 同键异内容：用户自己的同名包不被覆盖
+  // 预置一只用户自导的同键异内容包（V1 清单 + 本地 webp）：种子绝不能覆盖它
+  const store2 = pet.createPetStore({ root: tmp });
+  const mText = makePetJson("glm-girl");
+  const aBuf = ATLAS_BYTES;
+  await store2.install({
+    key: "local-glm-girl", provider: "local", id: "glm-girl", displayName: "自导同键", author: null, license: null,
+    sourceUrl: null, format: 1, width: 1536, height: 1872,
+    manifest: { name: "pet.json", bytes: mText, sha256: crypto.createHash("sha256").update(mText).digest("hex") },
+    atlas: { name: "spritesheet.webp", mime: "image/webp", bytes: aBuf, sha256: crypto.createHash("sha256").update(aBuf).digest("hex") },
+    replaceApproved: false, expectedRev: null, signal: null,
+  });
+  const idxBefore = JSON.parse(fs.readFileSync(path.join(tmp, "index.json"), "utf8"));
+  const foreign = idxBefore.packages.find((x) => x.key === "local-glm-girl");
+  assert.ok(foreign, "precondition: a foreign same-key package exists");
+  const lib3 = pet.createPetLibraryDefault({ root: tmp, electron: { webContents: { getAllWebContents: () => [] } }, push: () => Promise.resolve(false), deliver: () => Promise.resolve(false) });
+  try {
+    await new Promise((r) => setTimeout(r, 120));
+    const idxAfter = JSON.parse(fs.readFileSync(path.join(tmp, "index.json"), "utf8"));
+    const after = idxAfter.packages.find((x) => x.key === "local-glm-girl");
+    assert.ok(after, "foreign same-key package survives the restart");
+    assert.equal(after.manifest.sha256, foreign.manifest.sha256, "manifest bytes untouched");
+    assert.equal(after.atlas.sha256, foreign.atlas.sha256, "atlas bytes untouched");
+    assert.equal(idxAfter.revision, idxBefore.revision, "no write happened at all");
+  } finally { lib3.disposeAll(); }
+  fs.rmSync(tmp, { recursive: true, force: true });
 });
 
 test("import-local is registered as in-flight: a window destroyed while the dialog is open gets no token (J-R2-MAIN-05)", { timeout: 10000 }, async () => {

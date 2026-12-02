@@ -60,7 +60,7 @@ function bootPetSegment(tmp, opts = {}) {
     require: (id) => {
       if (id !== './pet-library.cjs') throw new Error('unexpected require: ' + id);
       if (opts.moduleMissing) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-      return { createPetLibraryDefault: (o) => real.createPetLibraryDefault(Object.assign({ root: tmp }, o)) };
+      return { createPetLibraryDefault: (o) => real.createPetLibraryDefault(Object.assign({ root: tmp, builtinSeed: false }, o)) };
     },
     __deliveries: deliveries, __pushes: pushes, __logs: logs, __wc: wc, __real: real,
   };

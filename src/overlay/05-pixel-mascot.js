@@ -1320,7 +1320,7 @@
     var pd = actor.patrol;
     if (!pd) pd = actor.patrol = { nextAt: now + 2500 + ((actor.idx * 1373) % 5000), until: 0, dir: (actor.idx & 1) ? 1 : -1 };
     var canWalk = !rec.isFree && !rec.isPreview && !reduced && polite !== "hide" && !rec.liftHidden &&
-      !actor.dragging && an.base === "idle" && !an.gaze &&
+      !actor.dragging && !actor.stackedOn && !actor.flying && an.base === "idle" && !an.gaze &&
       an.name !== "waving" && an.name !== "jumping" && an.name !== "review";
     if (!canWalk) {
       if (pd.until) {

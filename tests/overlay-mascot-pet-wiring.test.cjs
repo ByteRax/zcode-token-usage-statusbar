@@ -1010,6 +1010,12 @@ test('R2-06: 全状态实时预览在原生阵容之后追加已启用的第三�
   h.setNow(5000);
   sprites[0].adapter.frameAt(5000);
   assert.equal(sprites[0].adapter.animator.name, 'idle', 'preview sprites idle by default');
+  // v557 巡逻对预览舞台排除（specs/pixel-mascot.md「预览舞台」）：时钟推过 nextAt 也不得起走
+  h.setNow(20000);
+  h.ctx.zuMascotRenderPreview();
+  sprites[0].adapter.frameAt(20000);
+  assert.equal(sprites[0].adapter.animator.name, 'idle', 'preview never patrols (isPreview excluded)');
+  assert.ok(!sprites[0].patrol || sprites[0].patrol.until === 0, 'no patrol scheduled in preview');
 
   // 姿态按钮切到 thinking：sprite 走会话状态映射（thinking → running）
   h.ctx.zuMascotMountPreview(stage, 'thinking');

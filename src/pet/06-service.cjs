@@ -8,6 +8,8 @@
 
 const petCrypto = require("crypto");
 const petFs = require("fs");
+const petPath = require("path");
+const petOs = require("os");
 
 const PET_PROTOCOL = 1;
 const PET_LIB_CAPS = { maxVisible: 16, maxPackages: 50, maxTotalBytes: 134217728 };   // v557 起 maxVisible 16（原 8）
@@ -137,6 +139,7 @@ function createPetLibrary(deps) {
   const log = deps.log || function () { };
   const now = deps.now || Date.now;
   const caps = deps.caps || PET_LIB_CAPS;
+  // v558 种子只在默认装配显式开启时执行；直接构造内层工厂的测试与替代装配不种子
   const nativeImage = deps.nativeImage || null;
   const dialog = deps.dialog || null;
   const BrowserWindow = deps.BrowserWindow || null;
@@ -718,11 +721,102 @@ function createPetLibrary(deps) {
     return deliverOk(wc, req.requestId, { ok: true, cancelled: true });
   }
 
+  /* ---------- v558 内置素材包（specs/pet-library.md「内置素材包」） ----------
+   * 随插件分发的素材包在服务创建时幂等落库，默认不启用（用户经「我的宠物」一键启用）。
+   * 校验按内容指纹钉死（manifest/atlas 的 sha256 与字节数常量，随发布审计）；不做渲染端真实
+   * 解码——内置字节随发布链走、开发期已过全链验收，指纹对上即视为通过。用户主动移除后记入
+   * builtin-state.json 的 removedKeys，不再重播；同键存在（无论内容）一律不覆盖。素材字节内嵌于 07-builtin-asset.cjs。 */
+  const PET_BUILTIN = {
+    zipSha256: "0f2aaf9bbf696ccadc789af03dd6e076c2d52330aa1dae663789ccca4e5dbac9",   // 内嵌 zip 字节的 SHA-256（07-builtin-asset 解码后必须一致）
+    id: "glm-girl",
+    manifestSha256: "f3a37ca8a3683b7066da41d3d9352bf46e5bfcf55e566bd2211ae055d657e3a9",
+    manifestBytes: 234,
+    atlasSha256: "4af10adf01d2532ce6db37270793a07f50fbfa0a20eceb81b45d0250c1632771",
+    atlasBytes: 18894,
+    width: 1536, height: 2288,
+  };
+  function petBuiltinStateFile() {
+    // 优先 deps.root（与 store/config 同源，测试注入）；缺省与 04-store petStoreDefaultRoot 同款解析，两处需同步
+    if (deps.root && typeof deps.root === "string") return petPath.join(petPath.resolve(deps.root), "builtin-state.json");   // resolve 与 store 建库对称
+    const e = process.env || {};
+    const override = typeof e.ZUSAGE_PETS_DIR === "string" ? e.ZUSAGE_PETS_DIR.trim() : "";
+    const home = typeof e.ZCODE_DESKTOP_HOME_DIR === "string" && e.ZCODE_DESKTOP_HOME_DIR.trim()
+      ? e.ZCODE_DESKTOP_HOME_DIR : petOs.homedir();
+    const root = override
+      ? (override === "~" || override.indexOf("~/") === 0 ? petPath.join(home, override.slice(2)) : petPath.resolve(override))
+      : petPath.join(home, ".zcode", "zusage-pets");
+    return petPath.join(root, "builtin-state.json");
+  }
+  function petBuiltinState() {
+    try {
+      const j = JSON.parse(petFs.readFileSync(petBuiltinStateFile(), "utf8"));
+      return j && typeof j === "object" && !Array.isArray(j) ? j : {};
+    } catch (e) { return {}; }
+  }
+  function petBuiltinMarkRemoved(key) {
+    const st = petBuiltinState();
+    const removed = Array.isArray(st.removedKeys) ? st.removedKeys.slice() : [];
+    if (removed.indexOf(key) < 0) removed.push(key);
+    st.removedKeys = removed;
+    try {
+      const f = petBuiltinStateFile();
+      petFs.mkdirSync(petPath.dirname(f), { recursive: true });
+      petFs.writeFileSync(f + ".tmp", JSON.stringify(st, null, 2) + "\n", "utf8");
+      let done = false, last = null;   // Windows 上目标被瞬时占用：与 04-store 的有界重试同款
+      for (let i = 0; i < 10 && !done; i++) {
+        try { petFs.renameSync(f + ".tmp", f); done = true; }
+        catch (eR) { last = eR; petStoreSleepSync(50 + i * 25); }
+      }
+      if (!done) throw last || new Error("rename failed");
+    } catch (e) { log("pet builtin state write failed:", (e && e.message) || e); }
+  }
+  function seedBuiltinPackage() {
+    try {
+      const key = petKeyOf("local", PET_BUILTIN.id);
+      if ((petBuiltinState().removedKeys || []).indexOf(key) >= 0) return;
+      const view = store.view();
+      for (let i = 0; i < view.packages.length; i++) {
+        if (view.packages[i].key === key) return;   // 已在库：同内容（含用户自己导入）不重装，异内容更不覆盖
+      }
+      const buf = Buffer.from(PET_BUILTIN_ZIP_B64, "base64");   // v558：内嵌字节（07-builtin-asset），不落临时文件
+      if (petCrypto.createHash("sha256").update(buf).digest("hex") !== PET_BUILTIN.zipSha256) throw petErr("hash_mismatch", "builtin zip");
+      const zip = petZipRead(buf);
+      const mBuf = Buffer.from(zip.manifestText, "utf8");
+      if (petCrypto.createHash("sha256").update(mBuf).digest("hex") !== PET_BUILTIN.manifestSha256 ||
+          mBuf.length !== PET_BUILTIN.manifestBytes) throw petErr("hash_mismatch", "builtin manifest");
+      if (petCrypto.createHash("sha256").update(zip.atlas).digest("hex") !== PET_BUILTIN.atlasSha256 ||
+          zip.atlas.length !== PET_BUILTIN.atlasBytes) throw petErr("hash_mismatch", "builtin atlas");
+      const manifestObj = parsePetJson(zip.manifestText);
+      const mout = validatePetManifest(manifestObj, { width: PET_BUILTIN.width, height: PET_BUILTIN.height }, { allowLegacyV2: true });
+      const entry = {
+        provider: "local", id: mout.id, key: petKeyOf("local", mout.id), ref: null, kind: "local", source: "builtin",
+        warnings: [], displayName: mout.displayName, author: null, license: null, format: mout.spriteVersionNumber,
+        existingRev: null,
+        manifestRecord: { sha256: PET_BUILTIN.manifestSha256, bytes: PET_BUILTIN.manifestBytes },
+        atlasRecord: { sha256: PET_BUILTIN.atlasSha256, bytes: PET_BUILTIN.atlasBytes },
+        buffers: { manifestText: zip.manifestText, atlasBuf: zip.atlas, atlasExt: zip.atlasExt, atlasName: zip.atlasName },
+      };
+      const assets = { manifestBuf: mBuf, atlasBuf: zip.atlas, atlasName: zip.atlasName };
+      const verified = {
+        manifestObj: manifestObj,
+        head: { width: PET_BUILTIN.width, height: PET_BUILTIN.height, mime: zip.atlasExt === "png" ? "image/png" : "image/webp", format: mout.spriteVersionNumber },
+        manifestOut: mout,
+      };
+      persistPackage(entry, assets, verified, false, null).then(function (out) {
+        log("pet builtin seeded:", key, "revision", out && out.revision);
+        broadcastMsg(viewFrame(store.view()), null);
+      }).catch(function (e) { log("pet builtin seed install failed:", (e && e.message) || e); });
+    } catch (e) {
+      if (!e || e.code !== "ENOENT") log("pet builtin seed failed:", (e && e.message) || e);   // 素材文件缺席是正常态（如同步未达），静默跳过
+    }
+  }
+
   function handleRemove(req, wc) {
     if (!isPetKey(req.key) || !Number.isInteger(req.expectedRevision) || req.expectedRevision < 0) {
       return deliverOk(wc, req.requestId, { ok: false, error: "invalid" });
     }
     return store.remove(req.key, req.expectedRevision).then(function (out) {
+      if (req.key === petKeyOf("local", PET_BUILTIN.id)) petBuiltinMarkRemoved(req.key);   // v558：用户移除内置宠不再重播
       broadcastMsg(viewFrame(store.view()), wc);
       const cfg = config.get();
       broadcastMsg(cfgFrame(cfg), wc);
@@ -839,6 +933,8 @@ function createPetLibrary(deps) {
     return { protocol: PET_PROTOCOL, tasks: taskRows, tokens: tokens.size, broadcast: !!broadcast };
   }
 
+  if (deps.seedBuiltin === true) seedBuiltinPackage();   // v558：内置素材包幂等落库（默认不启用；仅默认装配传入 seedBuiltin 时执行）
+
   return {
     handle: handle,
     cancelByWc: cancelByWc,
@@ -903,6 +999,7 @@ function createPetLibraryDefault(opts) {
     : null);
   try { store.recover().catch(function (e) { log("pet store recover failed:", e && e.message); }); } catch (e) { log("pet store recover failed:", e && e.message); }
   return createPetLibrary({
+    root: root,   // v558：内置种子的 builtin-state.json 与库同目录（deps.root 此前无消费者）
     store: store,
     config: config,
     nativeImage: electron.nativeImage || null,
@@ -913,6 +1010,7 @@ function createPetLibraryDefault(opts) {
     broadcast: broadcast,
     log: log,
     now: o.now,
+    seedBuiltin: o.builtinSeed !== false,   // 测试与替代装配用 builtinSeed:false 显式关闭（specs/pet-library.md「内置素材包」）
   });
 }
 

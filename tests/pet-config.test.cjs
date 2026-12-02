@@ -77,7 +77,7 @@ test('config: patch 白名单与值域（多余键/坏值一律 invalid）', asy
     { lookEnabled: 1 },
     { enabledCustomIds: ['local-pika', 'local-pika'] },   // 重复
     { enabledCustomIds: ['NOT-A-KEY'] },
-    { enabledCustomIds: Array.from({ length: 9 }, (_, i) => 'local-p' + i) },
+    { enabledCustomIds: Array.from({ length: 17 }, (_, i) => 'local-p' + i) },   // v557 起上限 16：17 键才 invalid
     { freePositions: { 'local-pika': { nx: 1.5, ny: 0.2 } } },
     { freePositions: { 'local-pika': { nx: 0.1 } } },     // 缺 ny
     { freePositions: { 'local-pika': { nx: 0.1, ny: 0.2, extra: 1 } } },
