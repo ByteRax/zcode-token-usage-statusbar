@@ -2851,15 +2851,18 @@ for (const name of HOT_MAIN_MODULES) {
 let hotMainBusy = false;
 function hotReloadMainModules() {
   if (hotMainBusy) return Promise.resolve(false);   // 与在途热替换/销账互斥：顺延下一 tick
+  if (shuttingDown) return Promise.resolve(false);   // 应用已开始退出：退出链拆掉的模块不再重建（轮询定时器可能还在跳）
   if (readCfgCached().hot_reload === false) return Promise.resolve(false);
   // 显式关闭热重载时一律回退为重启生效：mtime 轮询与更新链 onRuntimeSynced 两条路径都必须被门挡住
   hotMainBusy = true;
   let done;
   const finished = new Promise((resolve) => { done = resolve; });
-  // hotReloadMainModulesOnce 是 async 函数：同步段的抛错同样落进下面的 rejection 分支，没有同步抛出这条路
-  hotReloadMainModulesOnce()
-    .then((v) => done(v), (e) => { LOG("hot reload failed:", (e && e.message) || e); done(false); })
-    .then(() => { hotMainBusy = false; });
+  // hotReloadMainModulesOnce 是 async 函数：同步段的抛错同样落进 rejection 分支，没有同步抛出这条路。
+  // 先放互斥再结算：调用方 await 恢复时互斥已经释放，可以立刻发起下一轮
+  hotReloadMainModulesOnce().then(
+    (v) => { hotMainBusy = false; done(v); },
+    (e) => { try { LOG("hot reload failed:", (e && e.message) || e); } catch { } hotMainBusy = false; done(false); },
+  );
   return finished;
 }
 async function hotReloadMainModulesOnce() {
@@ -2942,7 +2945,8 @@ async function hotReloadMainModulesOnce() {
   const updaterWanted = changed.filter((n) => n === "plugin-updater.cjs" || n === "plugin-release.cjs" || n === "plugin-storage.cjs");
   // 顶部的忙态门之后可能跨过 await（Fastfetch 热换等旧实例退出）：更新链若在这期间转入忙态，这一轮不换它，留到空闲
   const updaterGroup = updaterWanted.length && pluginUpdater && pluginUpdater.status().busy ? [] : updaterWanted;
-  if (updaterWanted.length && !updaterGroup.length) LOG("hot reload deferred: updater busy (turned busy while the batch was waiting)");
+  const deferred = updaterWanted.filter((n) => !updaterGroup.includes(n));   // 忙态推迟不是失败：不记 mtime、不销账，下一轮再换
+  if (deferred.length) LOG("hot reload deferred: updater busy (turned busy while the batch was waiting)");
   if (updaterGroup.length) {
     // updater 顶层解构捕获 release/storage 导出（CJS 加载期绑定）：单改依赖时也必须
     // 让 updater 自身重求值，否则新实例仍绑旧导出、ok 传播与销账都会说谎。
@@ -2952,9 +2956,11 @@ async function hotReloadMainModulesOnce() {
     if (updaterGroup.includes("plugin-storage.cjs")) ok["plugin-storage.cjs"] = ok["plugin-updater.cjs"];
   }
   const succeeded = changed.filter((name) => ok[name]);
-  const failed = changed.filter((name) => !ok[name]);
+  const failed = changed.filter((name) => !ok[name]);   // 含忙态推迟的更新器组：它们的 mtime 与 _hotLoadedAt 都不动
+  const failedReal = failed.filter((name) => !deferred.includes(name));
+  const deferredNote = deferred.length ? "（更新器忙，推迟到下一轮: " + deferred.join(", ") + "）" : "";
   if (!succeeded.length) {
-    LOG("hot reload failed, keeping old instances:", failed.join(", "));   // mtime 保留旧值：下轮重试
+    LOG("hot reload failed, keeping old instances:", failedReal.join(", ") + deferredNote);   // mtime 保留旧值：下轮重试
     return Promise.resolve(false);
   }
   const hotAt = Date.now();
@@ -2968,7 +2974,7 @@ async function hotReloadMainModulesOnce() {
     prevHot[name] = hotAt;
   }
   loadedHashes._hotLoadedAt = prevHot;
-  LOG("hot reloaded main modules:", succeeded.join(", ") + (failed.length ? "（失败保留待重启: " + failed.join(", ") + "）" : ""));
+  LOG("hot reloaded main modules:", succeeded.join(", ") + (failedReal.length ? "（失败保留待重启: " + failedReal.join(", ") + "）" : "") + deferredNote);
   if (failed.length) {
     // 部分失败：不销账（marker 原样保留，重启兜底仍在），只广播让 UI 用上已换入的模块
     broadcastPluginState();

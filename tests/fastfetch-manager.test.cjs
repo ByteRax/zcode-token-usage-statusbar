@@ -2491,6 +2491,43 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
     }
   });
 
+  it("acquireInstallLock: a helper that is already gone (exited on its own / never started) is neither killed nor force-killed", { timeout: 10000 }, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const tmp = await mkTmpDir("ff-lock-already-gone-");
+    const kills = [];
+    const base = { runtimeDir: tmp, lockPath: path.join(tmp, "tools", "fastfetch", "locks", "install.lock"), python: mockPython };
+    const spawnOnce = (onLock) => makeFakeSpawn({
+      onLock,
+      onKill(child, sig) { kills.push(sig || "SIGTERM"); },
+    });
+    try {
+      // 没等到就绪行就自己退出
+      const exited = await _internals.acquireInstallLock(Object.assign({}, base, {
+        spawnImpl: spawnOnce((cmd, args, opts, child) => {
+          child.exitCode = 1;
+          child.emit("close", 1, null);
+        }),
+      }));
+      assert.equal(exited.errorCode, ERROR_CODES.DEPENDENCY_UNAVAILABLE);
+      assert.deepEqual(kills, [], "nothing is sent to a process that has already exited");
+
+      // 根本没起来（解释器不存在等）
+      const neverStarted = await _internals.acquireInstallLock(Object.assign({}, base, {
+        spawnImpl: spawnOnce((cmd, args, opts, child) => {
+          child.emit("error", Object.assign(new Error("spawn py ENOENT"), { code: "ENOENT" }));
+        }),
+      }));
+      assert.equal(neverStarted.errorCode, ERROR_CODES.DEPENDENCY_UNAVAILABLE);
+      assert.deepEqual(kills, [], "nothing is sent to a process that never started");
+
+      t.mock.timers.tick(KILL_GRACE_MS);
+      assert.deepEqual(kills, [], "and no delayed SIGKILL either");
+    } finally {
+      t.mock.timers.reset();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("external candidates: owner must be the current uid or root; /tmp is never a candidate", async () => {
     if (process.platform === "win32" || typeof process.getuid !== "function") return;
     const uid = process.getuid();

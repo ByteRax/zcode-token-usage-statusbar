@@ -517,6 +517,7 @@ function fullHarness() {
   let ffBusy = false;
   let ffInstances = 0;
   let ffDisposeGate = null;   // 只拦下一次 dispose()：模拟旧实例的在途探测要等一会儿才退出
+  let ffDisposeCalled = null;   // 下一次 dispose() 被调用时兑现（测试用显式信号代替睡眠）
   let updaterBusy = false;    // 更新链忙态旋钮：热换等旧 Fastfetch 实例退出期间也能拨
   let updaterInstances = 0;
   let lastFfOpts = null;
@@ -623,6 +624,7 @@ function fullHarness() {
             noteSensor: () => {},
             dispose: () => {
               events.push("ff.dispose#" + idNum);
+              if (ffDisposeCalled) { const signalIt = ffDisposeCalled; ffDisposeCalled = null; signalIt(); }
               const gate = ffDisposeGate;
               ffDisposeGate = null;
               return gate ? gate.then(() => { events.push("ff.dispose-settled#" + idNum); }) : undefined;
@@ -644,10 +646,11 @@ function fullHarness() {
       throw new Error("unexpected require: " + id);
     },
   };
-  vm.runInNewContext(FULL_INJECT, sandbox);
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(FULL_INJECT, ctx);
   const api = sandbox.module.exports.__zusageTest;
   return {
-    api, app, events, acks, mtimes, contents, runtimeDir, pyResolves, queue, pushes, deliveries,
+    api, app, ctx, events, acks, mtimes, contents, runtimeDir, pyResolves, queue, pushes, deliveries,
     sysmonInvalidates,
     get lastFfOpts() { return lastFfOpts; },
     get relaunchCalls() { return relaunchCalls; },
@@ -655,6 +658,7 @@ function fullHarness() {
     get updaterInstances() { return updaterInstances; },
     setFfBusy: (v) => { ffBusy = v; },
     setFfDisposeGate: (p) => { ffDisposeGate = p; },
+    nextDisposeCall: () => new Promise((r) => { ffDisposeCalled = r; }),
     setUpdaterBusy: (v) => { updaterBusy = v; },
     setPyResolveResult: (v) => { pyResolveResult = v; },
     setParseFn: (fn) => { parseFn = fn; },
@@ -726,8 +730,9 @@ test("hot reload waits for the old fastfetchManager's dispose() to settle before
   h.contents[path.join(h.runtimeDir, "fastfetch-manager.cjs")] = "/* fastfetch-manager.cjs v2 */";
 
   let settled = false;
+  const disposeCalled = h.nextDisposeCall();
   const swapping = h.api.hotReloadMainModules().then((v) => { settled = true; return v; });
-  await new Promise((r) => setTimeout(r, 30));
+  await disposeCalled;   // 旧实例的 dispose() 已被调用（显式信号，不靠睡眠）
   assert.ok(h.events.includes("ff.dispose#1"), "the old instance's dispose() was called");
   assert.ok(!h.events.includes("ff.create#2"), "the new instance must not be built while the old one is still settling");
   assert.equal(settled, false, "the hot-reload tick itself waits");
@@ -750,8 +755,9 @@ test("hot reload: when the app starts quitting while the old fastfetchManager's 
   h.contents[path.join(h.runtimeDir, "fastfetch-manager.cjs")] = "/* fastfetch-manager.cjs v2 */";
 
   const acksAtBoot = h.acks.length;   // 测试台启动时 marker「已存在」，会先销一次账
+  const disposeCalled = h.nextDisposeCall();
   const swapping = h.api.hotReloadMainModules();
-  await new Promise((r) => setTimeout(r, 30));
+  await disposeCalled;
   assert.ok(h.events.includes("ff.dispose#1"), "the old instance's dispose() was called by the hot reload");
   // 等待期间应用开始退出（before-quit / quit → disposePluginOnQuit）：退出链收走旧实例
   h.api.disposePluginOnQuit();
@@ -777,8 +783,9 @@ test("hot reload: an updater that turns busy while the batch waits for the old f
   h.mtimes["plugin-updater.cjs"] = 2000;
   h.contents[path.join(h.runtimeDir, "plugin-updater.cjs")] = "/* plugin-updater.cjs v2 */";
 
+  const disposeCalled = h.nextDisposeCall();
   const swapping = h.api.hotReloadMainModules();
-  await new Promise((r) => setTimeout(r, 30));
+  await disposeCalled;
   assert.ok(h.events.includes("ff.dispose#1"));
   h.setUpdaterBusy(true);   // 更新链在等待期间开始下载：旧更新链还持有旧实例闭包
   release();
@@ -795,6 +802,38 @@ test("hot reload: an updater that turns busy while the batch waits for the old f
   assert.equal(h.updaterInstances, instancesAtBoot + 1);
   assert.equal(h.api.hotModuleState().mtimes["plugin-updater.cjs"], 2000);
   assert.ok(h.acks.length > acksAtBoot, "the marker is acknowledged once the whole batch is in");
+});
+
+test("hot reload does nothing once the app has started quitting: a later tick must not rebuild what the quit chain tore down", async () => {
+  const h = fullHarness();
+  h.api.createSysmonClientInstance();
+  h.api.disposePluginOnQuit();   // 退出链：shuttingDown = true，管理器已被收走
+  h.events.length = 0;
+  const acksAtBoot = h.acks.length;
+  h.mtimes["fastfetch-manager.cjs"] = 2000;
+  h.contents[path.join(h.runtimeDir, "fastfetch-manager.cjs")] = "/* fastfetch-manager.cjs v2 */";
+
+  // 退出链之后轮询定时器仍可能跳一拍（或更新链的回调进来）
+  assert.equal(await h.api.hotReloadMainModules(), false);
+  assert.ok(!h.events.includes("ff.create#2"), "no module may be rebuilt after the quit chain ran");
+  assert.equal(h.api.fastfetchState().manager, null);
+  assert.equal(h.api.hotModuleState().mtimes["fastfetch-manager.cjs"], 1000);
+  assert.equal(h.sysmonInvalidates.length, 0);
+  assert.equal(h.acks.length, acksAtBoot);
+  assert.equal(h.api.hotModuleState().busy, false);
+});
+
+test("hot reload releases its mutex before it resolves, so a same-realm caller can re-enter right after awaiting it", async () => {
+  const h = fullHarness();
+  h.api.createSysmonClientInstance();
+  h.mtimes["fastfetch-manager.cjs"] = 2000;
+  h.contents[path.join(h.runtimeDir, "fastfetch-manager.cjs")] = "/* fastfetch-manager.cjs v2 */";
+
+  // 在沙箱自己的 realm 里 await：跨 realm 的 await 会多一拍微任务，掩盖「先结算、后放锁」的顺序
+  const [value, busyRightAfter] = await vm.runInContext(
+    "(async () => { const v = await module.exports.__zusageTest.hotReloadMainModules(); return [v, module.exports.__zusageTest.hotModuleState().busy]; })()", h.ctx);
+  assert.equal(value, true);
+  assert.equal(busyRightAfter, false, "hotMainBusy must already be false when the awaited call resumes");
 });
 
 test("relaunch gate blocks restart while fastfetchManager is busy", async () => {

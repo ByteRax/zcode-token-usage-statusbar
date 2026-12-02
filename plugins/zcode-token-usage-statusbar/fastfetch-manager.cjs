@@ -1166,14 +1166,16 @@ async function acquireInstallLock(opts) {
       try { signal.removeEventListener("abort", onAbort); } catch {}
     };
     let killTimer = null;
+    let helperGone = false;   // helper 自己已退出，或根本没起来：没有进程可收拾，也不必挂 SIGKILL 兜底
     const killHelper = () => {
+      if (helperGone) return;
       try { child.stdin.destroy(); } catch {}
+      // SIGKILL 兜底（与放锁路径同款）：包装进程无视默认终止信号时也不留孤儿。先挂好再发信号；子进程一退出（close）就清
+      if (!killTimer) {
+        killTimer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, LOCK_RELEASE_TIMEOUT_MS);
+        if (typeof killTimer.unref === "function") killTimer.unref();
+      }
       try { child.kill(); } catch {}
-      // SIGKILL 兜底（与放锁路径同款）：包装进程无视默认终止信号时也不留孤儿；子进程一退出就清
-      if (killTimer) return;
-      killTimer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, LOCK_RELEASE_TIMEOUT_MS);
-      if (typeof killTimer.unref === "function") killTimer.unref();
-      child.once("close", () => { clearTimeout(killTimer); killTimer = null; });
     };
     const onAbort = () => {
       if (settled) return;
@@ -1208,8 +1210,11 @@ async function acquireInstallLock(opts) {
       child.stderr.on("error", () => {});
       child.stderr.resume();
     }
-    child.once("error", failDep);
+    child.once("error", () => { helperGone = true; failDep(); });   // 没起来（或终止信号发不出去）：同样按依赖不可用收尾
     child.once("close", () => {
+      helperGone = true;
+      clearTimeout(killTimer);
+      killTimer = null;
       if (!settled) failDep();
     });
     if (!child.stdout) {   // 没有输出管道就永远等不到就绪行：按依赖不可用收尾（已拉起的 helper 一并杀掉）
