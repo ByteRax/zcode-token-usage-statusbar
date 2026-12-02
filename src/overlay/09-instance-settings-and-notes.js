@@ -216,15 +216,32 @@
     }
     function syncUpdate() {
       var updatesEnabled = typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("pluginUpdates");
+      var enhanceOn = typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("promptEnhance");
       var u = state.pluginUpdate;
-      syncEnhanceControls();
-      if (typeof epReconcile === "function") epReconcile(u && u.enhanceProvider);
-      if (typeof enhanceCtxTick === "function") enhanceCtxTick();   // v521：策略代际变化时取消在途上下文请求（revoked/changed）
-      if (typeof epTest !== "undefined" && epTest && typeof epTestSignature === "function" && epTest.signature && epTest.signature !== epTestSignature()) {
-        if (epTest.id) epTestStop(L("配置已变化，请重新测试。", "Settings changed; test again."));
-        else if (epTest.result) { epTest.status = L("上次测试结果（配置已变化）", "Previous test result (settings changed)"); epTestRender(); }
+      /* 增强/建议的同步只在本端支持时执行（隐藏时增强控件不渲染，epReconcile 也不该吃广播数据） */
+      if (enhanceOn) {
+        syncEnhanceControls();
+        if (typeof epReconcile === "function") epReconcile(u && u.enhanceProvider);
+        if (typeof enhanceCtxTick === "function") enhanceCtxTick();   // v521：策略代际变化时取消在途上下文请求（revoked/changed）
+        if (typeof epTest !== "undefined" && epTest && typeof epTestSignature === "function" && epTest.signature && epTest.signature !== epTestSignature()) {
+          if (epTest.id) epTestStop(L("配置已变化，请重新测试。", "Settings changed; test again."));
+          else if (epTest.result) { epTest.status = L("上次测试结果（配置已变化）", "Previous test result (settings changed)"); epTestRender(); }
+        }
       }
-      if (!updatesEnabled) { syncUpdateDots(false); return; }
+      /* 更新区块的回填（自动更新勾选、重启按钮、红点、日志预取与状态行）整体受 pluginUpdates 门控；
+       * 函数不在此早退——下方额度/推送/回答统计/上下文洞察/阈值等同步与「插件更新」无关，
+       * 早退会让这些控件在单独关闭更新功能后停止跟随真值（v541 审查修复）。 */
+      if (!updatesEnabled) {
+        syncUpdateDots(false);
+        var cbOff = panel.querySelector(".zu-auto-update");
+        if (cbOff) { cbOff.checked = false; cbOff.disabled = true; }
+        var rnOff = panel.querySelector(".zu-restart-notice");
+        if (rnOff) rnOff.disabled = true;
+        /* 底栏与更新区的两枚「重启 ZCode」共用 data-update=relaunch：功能关闭时隐藏并禁用
+         * （点击委托另有功能门兜底，这里保证视觉与可点状态一致）。 */
+        var offBtns = panel.querySelectorAll ? panel.querySelectorAll('[data-update=relaunch]') : null;
+        if (offBtns && offBtns.length) for (var oi = 0; oi < offBtns.length; oi++) { offBtns[oi].hidden = true; offBtns[oi].disabled = true; }
+      } else {
       var active = !!(u && u.supported);
       var version = panel.querySelector(".zu-settings-version");
       version.textContent = active && u.currentVersion ? u.currentVersion : "";
@@ -258,7 +275,6 @@
         var soloBtn = panel.querySelector ? panel.querySelector('[data-update=relaunch]') : null;
         relaunchBtns = soloBtn ? [soloBtn] : [];
       }
-      var pluginUpdatesEnabled = typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("pluginUpdates");
       var relaunchDead = !!(u && u.relaunchSupported !== true);   // v180 issue #158：主进程缺能力标记（旧版）→ relaunch 指令必然无人接收
       var relaunchSent = false;   // v244：重启请求已发出，状态推送重建状态行时保持「正在重启」态
       for (var si = 0; si < relaunchBtns.length; si++) {
@@ -267,14 +283,14 @@
       }
       for (var ri = 0; ri < relaunchBtns.length; ri++) {
         var rBtn = relaunchBtns[ri];
-        rBtn.hidden = relaunchDead || !pluginUpdatesEnabled;   // 降级为下方提示文案：浮层热更/主进程冷加载错位窗口里按钮「点了没反应」
+        rBtn.hidden = relaunchDead;   // 降级为下方提示文案：浮层热更/主进程冷加载错位窗口里按钮「点了没反应」
         /* 重启不依赖更新器：仅更新进行中禁用（u 为 null 时仍可点）。issue #548：更新恢复阶段 busy 已清零，
          * 但上一个更新器实例留下的安装进程仍存活（installActive，更新器读取时现探）时同样禁用。 */
-        rBtn.disabled = relaunchSent || !!(u && (u.busy || u.installActive)) || relaunchDead || !pluginUpdatesEnabled;
+        rBtn.disabled = relaunchSent || !!(u && (u.busy || u.installActive)) || relaunchDead;
         rBtn.classList.toggle("zu-rr-armed", !!(u && u.restartRequired));
       }
       /* v172 待办红点 → v208 仅待重启：需重启且未查看时亮 ⚙ 与「插件更新」导航点；其他窗口经各自 syncUpdate 收敛 */
-      syncUpdateDots(updatesEnabled && updDotOn());
+      syncUpdateDots(updDotOn());
       /* v413：待重启红点亮起即后台预取日志（悬停零等待）。pluginRequest 参与判定是为了
        * VM 切片安全——不含 00 分片定义的切片沙箱里 typeof 为 undefined，整链跳过不抛错。
        * 预取链不参与实例存亡：异常只记诊断，绝不沿 buildPanel → spawnInstance 拖垮条挂载。 */
@@ -329,6 +345,7 @@
       text += "\n" + L("生效方式：状态条脚本、统计查询与主进程模块更新后自动热重载，无需刷新页面；客户端注入壳、加载路径或引擎补丁等变更需完全退出并重新打开 ZCode。", "How updates apply: status bar scripts, statistics queries and main-process modules hot-reload automatically with no page refresh; changes to the client injection shell, load paths or engine patches require quitting and reopening ZCode completely.");
       panel.querySelector(".zu-update-status").textContent = text;
       syncProgress(active ? u : null);
+      }   // end of updatesEnabled block
       /* 逐问速率行开关勾选态：state.rateLine 由主进程推送（或 change 时代乐观更新） */
       var rl = panel.querySelector(".zu-rate-line");
       if (rl) rl.checked = state.rateLine;
@@ -3053,6 +3070,8 @@
       if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("planQuota") && t2.classList &&
           (t2.classList.contains("zu-src-enable") || t2.classList.contains("zu-src-field") ||
            t2.classList.contains("zu-quota-enable") || t2.classList.contains("zu-quota-remain") ||
+           t2.classList.contains("zu-quota-select") || t2.classList.contains("zu-qd-pref") ||
+           t2.classList.contains("zu-qd-selcfg") || t2.classList.contains("zu-qd-grant") ||
            t2.classList.contains("zu-rst-enable") || t2.classList.contains("zu-rst-cdh"))) return;
       if (t2.classList && t2.classList.contains("zu-ep-test-draft")) return;
       /* v521 会话上下文卡：控件变更即时保存（pending → 确认/回滚，主开关同款） */
@@ -3325,6 +3344,7 @@
       }
       if (t2.classList.contains("zu-enhance-toggle")) {
         if ((typeof mobileMode !== "undefined" && mobileMode) || state.enhancePending) { syncEnhanceControls(); return; }
+        if (t2.checked && typeof zuFeatureClearHidden === "function" && typeof supportsFeature === "function" && supportsFeature("promptEnhance")) zuFeatureClearHidden("promptEnhance");
         /* 待保存的勾选态在同窗口共享，不提前改变真正的工具栏开关。 */
         var enhanceSave = state.enhancePending = { enabled: t2.checked, timer: 0, id: "" };
         function syncEnhancePanels() {
@@ -3447,6 +3467,7 @@
       }
       if (t2.classList.contains("zu-rate-line")) {
         if (typeof supportsFeature === "function" && !supportsFeature("turnStatsLine")) return;
+        if (t2.checked && typeof zuFeatureClearHidden === "function") zuFeatureClearHidden("turnStatsLine");
         /* 乐观更新勾选态，真值以主进程写 config.json 后回推的 rateLine 为准 */
         var requestedRateLine = t2.checked;
         var previousRateLine = state.rateLine;

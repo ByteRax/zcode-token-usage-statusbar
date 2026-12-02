@@ -1379,7 +1379,7 @@ function zuRcSetLogCollect() {
  * 最多重试 2 次；仍失败或 8s 未回 → 丢弃本批并计入本地丢弃计数（状态行「本地丢弃 N」），
  * 不静默消失。结算即清兜底定时器并 unref。 */
 function zuRcSetLogSend(lines) {
-  if (!lines.length || typeof pluginRequest !== "function") return;
+  if (!lines.length || typeof pluginRequest !== "function" || (typeof window !== "undefined" && window.__zusageMobileMode) || (typeof supportsFeature === "function" && !supportsFeature("systemStatus"))) return;
   var settled = false, fb = null;
   function settle(outcome) {
     if (settled) return;
@@ -1426,7 +1426,7 @@ function zuRcSetLogStop() {
 }
 /* 状态行（节流 5s）：resmon-log-status → [data-zu-rc-logstat] 原地更新；中性呈现，无日志「未启用」。 */
 function zuRcSetLogStatusRefresh(force) {
-  if (typeof pluginRequest !== "function" || typeof document === "undefined" || !document.querySelector) return;
+  if (typeof pluginRequest !== "function" || (typeof window !== "undefined" && window.__zusageMobileMode) || (typeof supportsFeature === "function" && !supportsFeature("systemStatus")) || typeof document === "undefined" || !document.querySelector) return;
   var now = Date.now();
   if (!force && now - zuRcLogStatAt < 5000) return;
   zuRcLogStatAt = now;

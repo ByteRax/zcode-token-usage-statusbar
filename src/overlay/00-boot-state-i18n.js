@@ -1175,11 +1175,15 @@
       state.quotaDetail = { supported: false };
     }
     if (id === "promptEnhance") state.enhanceEnabled = false;
+    /* 回答统计行：读回关闭态时同样关内存（隐藏本身由 supportsFeature 拦在扫描/请求入口，
+     * 这里补「平台已恢复支持但标记未清」的窗口期——标记在则 state.rateLine 保持关）。 */
+    if (id === "turnStatsLine") state.rateLine = false;
     if (id === "nativeContext") {
       state.ctxEnh = 0; state.ctxBkd = 0;
       if (canPersist) { lsSet(LS.ctxEnh, "0"); lsSet(LS.ctxBkd, "0"); }
+      return;
     }
-    if (id === "compactAction") { state.ctxCpt = 0; if (canPersist) lsSet(LS.ctxCpt, "0"); }
+    if (id === "compactAction") { state.ctxCpt = 0; if (canPersist) lsSet(LS.ctxCpt, "0"); return; }
     if (id === "autoCompactThreshold") state.enginePatch = null;
     if (id === "gitStatus" || id === "systemStatus") {
       var showKey = id === "gitStatus" ? "git" : "sysmon";
@@ -1209,8 +1213,15 @@
    * 进移动清单）「由用户启用」的广播收敛与启用入口由那一阶段一并定义——现行广播门只按
    * supportsFeature 收敛（01 分片），不消费本端专属键。 */
   function zuFeatureHiddenState(id) {
-    if (id === "mobileScriptLink" || id === "gitStatus" || id === "systemStatus") return false;
+    if (id === "mobileScriptLink" || id === "gitStatus" || id === "systemStatus" || id === "nativeContext" || id === "compactAction") return false;
     try { return localStorage.getItem(LS.featureEnabled + "." + id) === "0"; } catch (eRead) { return false; }
+  }
+  function zuFeatureClearHidden(id) {
+    if (!id || id === "mobileScriptLink" || id === "gitStatus" || id === "systemStatus" || id === "nativeContext" || id === "compactAction") return;
+    try {
+      if (typeof localStorage.removeItem === "function") localStorage.removeItem(LS.featureEnabled + "." + id);
+      else localStorage.setItem(LS.featureEnabled + "." + id, "1");
+    } catch (eClear) { }
   }
   function zuFeatureEnabled(id) {
     return typeof supportsFeature !== "function" || (supportsFeature(id) && !zuFeatureHiddenState(id));
@@ -1224,6 +1235,20 @@
     delete clean.quotaDetail;
     return clean;
   }
+  function zuStripHiddenPluginState(pluginState) {
+    if (!pluginState || typeof pluginState !== "object" || Array.isArray(pluginState)) return pluginState;
+    var clean = zuStripQuotaProjection(pluginState);
+    var stripEnhance = !zuFeatureEnabled("promptEnhance");
+    var stripAc = !zuFeatureEnabled("autoCompactThreshold");
+    if (!stripEnhance && !stripAc) return clean;
+    if (clean === pluginState) clean = Object.assign({}, pluginState);
+    if (stripEnhance) {
+      delete clean.enhanceEnabled;
+      delete clean.enhanceProvider;
+    }
+    if (stripAc) delete clean.enginePatch;
+    return clean;
+  }
   function zuNormalizeHiddenFeatures(canPersist) {
     if (typeof supportsFeature !== "function") return;   // VM 切片夹具只取 00 局部源码时跳过
     for (var fi = 0; fi < ZU_FEATURES.length; fi++) {
@@ -1233,8 +1258,11 @@
     }
   }
   zuNormalizeHiddenFeatures(zuPlat.valid);   // 启动归一化（typeof 守卫兼容切片沙箱，见上）
-  if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("planQuota")) {
-    window.__zusagePluginState = state.pluginUpdate = zuStripQuotaProjection(state.pluginUpdate);
+  if (typeof zuStripHiddenPluginState === "function" && state.pluginUpdate) {
+    var strippedInit = zuStripHiddenPluginState(state.pluginUpdate);
+    if (strippedInit !== state.pluginUpdate) {
+      window.__zusagePluginState = state.pluginUpdate = strippedInit;
+    }
   }
   /* v268：粘性升级 window 级跨代际——热重载/重启后新实例直接继承上一代轮表。
    * v255 的代际内粘性在新代际首帧恰逢 serve 空闲回收/重启窗口（帧缺 speed_history）时
@@ -1554,6 +1582,7 @@
         !zuFeatureEnabled("promptEnhance")) return "";
     if (action === "open-ext-view" && !zuFeatureEnabled("nativeContext")) return "";
     if ((action === "autocompact-patch" || action === "autocompact-config") && !zuFeatureEnabled("autoCompactThreshold")) return "";
+    if (typeof action === "string" && /^resmon-/.test(action) && typeof supportsFeature === "function" && !supportsFeature("systemStatus")) return "";
     var o = { action: action };
     if (extra !== undefined) {
       if (extra && typeof extra === "object") Object.assign(o, extra);

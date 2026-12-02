@@ -55,13 +55,15 @@
     state.mobileRelayEnabled = mobileEnabled;
     state.mobileRelaySupported = mobileSupported;
     if (state.mobileRelayPending) state.mobileRelayPending.confirmed = true;
-    var projectedState = typeof zuStripQuotaProjection === "function" ? zuStripQuotaProjection(s) : s;
+    var projectedState = typeof zuStripHiddenPluginState === "function" ? zuStripHiddenPluginState(s)
+      : (typeof zuStripQuotaProjection === "function" ? zuStripQuotaProjection(s) : s);
     if (JSON.stringify(state.pluginUpdate) === JSON.stringify(projectedState)) {
       if (mobileChanged) instances.forEach(function (inst) { inst.syncUpdate(); });
       return;
     }
     window.__zusagePluginState = state.pluginUpdate = projectedState;
-    if (s && typeof s.rateLine === "boolean") state.rateLine = s.rateLine;
+    if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("turnStatsLine")) state.rateLine = false;
+    else if (s && typeof s.rateLine === "boolean") state.rateLine = s.rateLine;
     if (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("planQuota")) {
       if (s && typeof s.quotaEnabled === "boolean") state.quotaEnabled = s.quotaEnabled;
       if (s && typeof s.resetBadgeEnabled === "boolean") state.resetBadge = s.resetBadgeEnabled;   // v135
@@ -70,10 +72,15 @@
       state.quotaEnabled = false; state.resetBadge = false; state.quotaSources = [];
     }
     if (s && typeof s.insightsEntryEnabled === "boolean") { state.insightsEntryEnabled = s.insightsEntryEnabled; state.insightsEntrySupported = true; }   // v504：旧主进程不推该字段，勾选框保持置灰
-    if (s && typeof s.enhanceEnabled === "boolean") state.enhanceEnabled = s.enhanceEnabled;   // v344：增强按钮显隐随主进程真值
-    if (s && typeof s.suggestEnabled === "boolean") {
-      state.suggestEnabled = s.suggestEnabled;
-      if (typeof zuSuggestSyncEnabled === "function") zuSuggestSyncEnabled();
+    if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance")) {
+      state.enhanceEnabled = false;
+      state.suggestEnabled = false;
+    } else {
+      if (s && typeof s.enhanceEnabled === "boolean") state.enhanceEnabled = s.enhanceEnabled;   // v344：增强按钮显隐随主进程真值
+      if (s && typeof s.suggestEnabled === "boolean") {
+        state.suggestEnabled = s.suggestEnabled;
+        if (typeof zuSuggestSyncEnabled === "function") zuSuggestSyncEnabled();
+      }
     }
     if (s && typeof s.restartNotice === "boolean") state.restartNotice = s.restartNotice;   // v159（issue #139）
     if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("autoCompactThreshold")) state.enginePatch = null;

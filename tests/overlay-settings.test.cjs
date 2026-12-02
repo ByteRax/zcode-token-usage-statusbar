@@ -217,6 +217,43 @@ test('persisted lastError shows outside the error phase and hides during it (iss
   assert.doesNotMatch(status.textContent, /上次更新失败：/);   // 无 lastError 不显示
 });
 
+test('closing only the plugin-updates feature keeps the unrelated setting rows in sync (no early return)', () => {
+  /* v541 审查修复：syncUpdate 同时承担额度/推送/回答统计/上下文洞察/阈值/多源列表等八块回填。
+   * 曾在函数开头 `if (!updatesEnabled) return`，只关 pluginUpdates 就让这些控件全部停止跟随真值。 */
+  const syncSource = extract('    function updFingerprint(u) {', '    function syncPanel() {');
+  const status = { textContent: 'untouched' }, controls = {}, relaunch = { disabled: false, hidden: false, classList: { toggle: () => {} } };
+  const autoUpd = { checked: true, disabled: false }, restartNotice = { checked: true, disabled: false };
+  const rateLine = {}, quotaEnable = {}, rstEnable = {};
+  const context = {
+    state: { pluginUpdate: { supported: true, auto: true, phase: 'current', relaunchSupported: true }, rateLine: false,
+      quotaEnabled: true, resetBadge: false, restartNotice: true },
+    zuFeatureEnabled: id => id !== 'pluginUpdates',   // 只关更新；其余功能本端都支持
+    panel: { querySelector: selector => {
+      if (selector === '.zu-update-status') return status;
+      if (selector === '[data-update=relaunch]') return relaunch;
+      if (selector === '.zu-auto-update') return autoUpd;
+      if (selector === '.zu-restart-notice') return restartNotice;
+      if (selector === '.zu-rate-line') return rateLine;
+      if (selector === '.zu-quota-enable') return quotaEnable;
+      if (selector === '.zu-rst-enable') return rstEnable;
+      return (controls[selector] ||= { textContent: '', hidden: true, disabled: false, style: {}, classList: { toggle: () => {} } });
+    }, querySelectorAll: selector => selector === '[data-update=relaunch]' ? [relaunch] : [] },
+    gear: { querySelector: () => null },
+    LS: { updSeen: 'zusage3.updSeen' },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    L: (zh, en) => zh,
+  };
+  vm.runInNewContext(syncSource + '\nsyncUpdate();', context);
+  /* 更新区块整体关门：状态行不写、自动更新置灰、不抛 TypeError（下方不再解引用 u.phase） */
+  assert.equal(status.textContent, 'untouched', 'the update status line is not written while the feature is closed');
+  assert.equal(autoUpd.disabled, true);
+  assert.equal(relaunch.disabled, true, 'the relaunch button stays disabled while updates are closed');
+  /* 其余八块同步照常执行——这才是本用例要锁住的行为 */
+  assert.equal(rateLine.checked, false, 'reply stats checkbox follows the real value');
+  assert.equal(quotaEnable.checked, true, 'quota checkbox follows the real value');
+  assert.equal(rstEnable.checked, false, 'reset badge checkbox follows the real value');
+});
+
 test('restart-notice flows through the real plugin-update bridge into the toggle', () => {
   const bridgeSource = extract('  window.__zusagePluginUpdate = function (s) {', '  /* 工作区身份来自当前会话节点');
   const syncSource = extract('    function updFingerprint(u) {', '    function syncPanel() {');
@@ -987,7 +1024,9 @@ test('mobile hides the Git, sysmon and reply-stat controls without changing unre
   assert.doesNotMatch(context.panel.innerHTML, /data-zu-layout-key="sysmon"/);
   assert.doesNotMatch(context.panel.innerHTML, /class="zu-rate-line"/);
   assert.doesNotMatch(context.panel.innerHTML, /class="zu-navitem"[^>]*data-sec="quota"/, 'quota section is absent from mobile navigation');
-  assert.match(context.panel.innerHTML, /data-sec="quota" hidden/, 'quota settings body stays hidden when the remembered section is unsupported');
+  /* v541 审查修复：不支持的 quota 分区与 quotaDetail 同款整体不渲染（不留整套额度表单控件在 DOM 里） */
+  assert.doesNotMatch(context.panel.innerHTML, /data-sec="quota"/, 'the unsupported quota settings body is not rendered at all');
+  assert.doesNotMatch(context.panel.innerHTML, /zu-quota-enable|zu-quota-display|zu-rst-enable/, 'quota controls are absent from the mobile page');
   assert.doesNotMatch(context.panel.innerHTML, /class="zu-navitem"[^>]*data-sec="update"/, 'update section is absent from mobile navigation');
   assert.match(context.panel.innerHTML, /data-sec="update" hidden/, 'update section body is hidden');
   assert.match(context.panel.innerHTML, /class="zu-settings-relaunch" data-update="relaunch" hidden/, 'footer relaunch entry is hidden');
@@ -996,6 +1035,55 @@ test('mobile hides the Git, sysmon and reply-stat controls without changing unre
     'unsupported native context, manual compaction and engine threshold settings are not rendered');
   assert.match(context.panel.innerHTML, /data-sec="enhance-provider" hidden/, 'enhancement settings body is hidden');
   assert.match(context.panel.innerHTML, /data-k="subRate"/, 'unrelated sub-agent statistics remain available');
+  /* v541 审查修复：隐藏分区不得拼出重复的 `hidden hidden` 属性 */
+  assert.doesNotMatch(context.panel.innerHTML, / hidden hidden/, 'hidden sections carry a single hidden attribute');
+});
+test('mobile mode hides desktop-only sections and general rows that depend on the desktop host', () => {
+  /* v541 审查修复：resmon / accountHub / mascot 依赖桌面主进程或输入卡，远控页按 mobileMode 收缩；
+   * 通用页的后台标识 / 平滑光标 / 自定义项目图标与「上下文洞察入口」同款不渲染。 */
+  const buildSource = extract('  var ZU_BAR_KEYS =', '  var state = {') + '\n' +
+    extract('    function settingRow(', '    function syncSettingsScroll() {');
+  const context = {
+    slot: 0, mobileMode: true, supportsFeature: id => id === 'mobileScriptLink',
+    state: { lang: 'zh', settingsSec: 'general', show: {}, ctxOv: '', mobileRelayEnabled: false, mobileRelaySupported: false },
+    panel: { innerHTML: '', querySelector: () => ({ scrollTop: 0 }), querySelectorAll: () => [] },
+    L: zh => zh, syncUpdate() {}, syncSettingsScroll() {},
+  };
+  vm.runInNewContext(buildSource + '\nbuildPanel();', context);
+  const html = context.panel.innerHTML;
+  /* accountHub 分区正文由 09-account-hub-settings 分片提供（本夹具未含），只断言它不进导航 */
+  for (const sec of ['resmon', 'accountHub', 'mascot']) {
+    assert.doesNotMatch(html, new RegExp('class="zu-navitem"[^>]*data-sec="' + sec + '"'), sec + ' is absent from mobile navigation');
+  }
+  for (const sec of ['resmon', 'mascot']) {
+    assert.match(html, new RegExp('<section class="zu-settings-section" data-sec="' + sec + '" hidden>'), sec + ' section body is hidden with a single attribute');
+  }
+  assert.doesNotMatch(html, /class="zu-task-bg-badge"|class="zu-smooth-caret-cfg"|class="zu-pico-enable"|class="zu-insights-entry"/,
+    'desktop-host-only general rows are not rendered on the mobile page');
+  assert.match(html, /data-k="subRate"/, 'unrelated rows stay available');
+  assert.equal(context.activeSettingsSec(), 'general', 'a visible remembered section stays active');
+  context.state.settingsSec = 'resmon';
+  assert.equal(context.activeSettingsSec(), 'display', 'the hidden remembered section falls back to the first visible one');
+});
+test('desktop keeps the resource center, account hub, mascot section and desktop-only general rows', () => {
+  const buildSource = extract('  var ZU_BAR_KEYS =', '  var state = {') + '\n' +
+    extract('    function settingRow(', '    function syncSettingsScroll() {');
+  const context = {
+    slot: 0, supportsFeature: () => true,
+    state: { lang: 'zh', settingsSec: 'general', show: {}, ctxOv: '', mobileRelayEnabled: false, mobileRelaySupported: false },
+    panel: { innerHTML: '', querySelector: () => ({ scrollTop: 0 }), querySelectorAll: () => [] },
+    L: zh => zh, syncUpdate() {}, syncSettingsScroll() {},
+  };
+  vm.runInNewContext(buildSource + '\nbuildPanel();', context);
+  const html = context.panel.innerHTML;
+  for (const sec of ['resmon', 'accountHub', 'mascot']) {
+    assert.match(html, new RegExp('class="zu-navitem"[^>]*data-sec="' + sec + '"'), sec + ' stays in the desktop navigation');
+  }
+  assert.match(html, /class="zu-task-bg-badge"/);
+  assert.match(html, /class="zu-smooth-caret-cfg"/);
+  assert.match(html, /class="zu-pico-enable"/);
+  assert.match(html, /<section class="zu-settings-section" data-sec="quota"(?: aria-current="page"| hidden)?>/, 'the quota section is rendered on desktop');
+  assert.doesNotMatch(html, / hidden hidden/, 'no duplicated hidden attribute on desktop either');
 });
 test('mobile platform gate closes the relay switch, persists the local off value and never queues desktop configuration', () => {
   for (const lang of ['zh', 'en']) {
@@ -1004,8 +1092,8 @@ test('mobile platform gate closes the relay switch, persists the local off value
     assert.equal(h.context.state.mobileRelayPending, null);
     assert.equal(h.store.get('zusage3.featureEnabled.manageRelayPush'), '0', 'the local off value is persisted');
     assert.deepEqual([...h.store.keys()].sort(), [
-      'zusage3.featureEnabled.autoCompactThreshold', 'zusage3.featureEnabled.compactAction', 'zusage3.featureEnabled.manageRelayPush', 'zusage3.featureEnabled.nativeContext', 'zusage3.featureEnabled.openProjectFolder', 'zusage3.featureEnabled.planQuota', 'zusage3.featureEnabled.pluginUpdates', 'zusage3.featureEnabled.promptEnhance', 'zusage3.featureEnabled.turnStatsLine', 'zusage3.ctxBkd', 'zusage3.ctxCpt', 'zusage3.ctxEnh', 'zusage3.show',
-    ].sort(), 'only the migrated local feature-off preferences are written');
+      'zusage3.featureEnabled.autoCompactThreshold', 'zusage3.featureEnabled.manageRelayPush', 'zusage3.featureEnabled.openProjectFolder', 'zusage3.featureEnabled.planQuota', 'zusage3.featureEnabled.pluginUpdates', 'zusage3.featureEnabled.promptEnhance', 'zusage3.featureEnabled.turnStatsLine', 'zusage3.ctxBkd', 'zusage3.ctxCpt', 'zusage3.ctxEnh', 'zusage3.show',
+    ].sort(), 'only the migrated local feature-off preferences are written (nativeContext/compactAction keep their own keys)');
     const p = h.panel();
     assert.doesNotMatch(p.el.innerHTML, /zu-mobile-relay/, 'the management row is not rendered');
     p.toggle(true);

@@ -15,7 +15,7 @@ const MOBILE_DIR = path.join(__dirname, '..', 'src', 'mobile');
 
 const desktopSource = fs.readdirSync(OVERLAY_DIR).filter(name => /^\d\d-.*\.js$/.test(name)).sort()
   .map(name => fs.readFileSync(path.join(OVERLAY_DIR, name), 'utf8')).join('')
-  .replace(/\}\)\(\);\s*$/, () => 'window.__testQuotaFeature = function () { return { enabled: state.quotaEnabled, reset: state.resetBadge, sources: state.quotaSources }; }; window.__testQuotaRequest = pluginRequest; window.__testQuotaReport = reportQuotaSelections; window.__testEnhanceFeature = function () { return state.enhanceEnabled; }; window.__testSupportsPromptEnhance = function () { return zuFeatureEnabled("promptEnhance"); }; window.__testEnhanceRequest = pluginRequest; window.__testEnginePatch = function () { return state.enginePatch; }; window.__testFeatureState = function () { return { ctxEnh: state.ctxEnh, ctxBkd: state.ctxBkd, ctxCpt: state.ctxCpt }; }; window.__testRequestHostAction = requestHostAction; window.__testOpenHelpUrl = openHelpUrl; window.__testOpenProjectFolder = openProjFolder; window.__testSavePrefs = function (lang, theme) { state.lang = lang; persist(); setBarTheme(theme); }; })();');
+  .replace(/\}\)\(\);\s*$/, () => 'window.__testQuotaFeature = function () { return { enabled: state.quotaEnabled, reset: state.resetBadge, sources: state.quotaSources }; }; window.__testQuotaRequest = pluginRequest; window.__testQuotaReport = reportQuotaSelections; window.__testEnhanceFeature = function () { return state.enhanceEnabled; }; window.__testSupportsPromptEnhance = function () { return zuFeatureEnabled("promptEnhance"); }; window.__testEnhanceRequest = pluginRequest; window.__testEnginePatch = function () { return state.enginePatch; }; window.__testFeatureState = function () { return { ctxEnh: state.ctxEnh, ctxBkd: state.ctxBkd, ctxCpt: state.ctxCpt }; }; window.__testRequestHostAction = requestHostAction; window.__testOpenHelpUrl = openHelpUrl; window.__testOpenProjectFolder = openProjFolder; window.__testSavePrefs = function (lang, theme) { state.lang = lang; persist(); setBarTheme(theme); }; window.__testRateLine = function () { return state.rateLine; }; window.__testFeatureClearHidden = function (id) { return zuFeatureClearHidden(id); }; })();');
 /* 与 scripts/build_mobile_userscript.py 同语义的占位符替换。JS 的 String.replace 字符串
  * 替换会展开 $&/$' 等特殊序列，而桌面源码里就有 '$&' 字面量（07 分片速率提醒）——必须用
  * 函数式替换（Python str.replace 无 $ 语义，两端等价的前提是这里不用模式替换）。转义差异：
@@ -93,7 +93,8 @@ function harness({ stored = {}, desktop = false, noBody = false, readyState = 'c
   const sandbox = {
     document, Element, console: { info() {}, warn() {}, error() {} },
     location: { href: desktop ? 'file:///fixture' : 'https://zcode.z.ai/remote/', reload() {} },
-    localStorage: { getItem: key => storage.has(key) ? storage.get(key) : null, setItem: (key, value) => storage.set(key, String(value)) },
+    localStorage: { getItem: key => storage.has(key) ? storage.get(key) : null, setItem: (key, value) => storage.set(key, String(value)),
+      removeItem: key => storage.delete(key) },
     addEventListener(type, fn) { const a = pageListeners.get(type) || []; a.push(fn); pageListeners.set(type, a); },
     removeEventListener(type, fn) { pageListeners.set(type, (pageListeners.get(type) || []).filter(f => f !== fn)); },
     emit(type, extra) { for (const fn of [...(pageListeners.get(type) || [])]) fn.call(this, { currentTarget: this, target: this, ...(extra || {}) }); },
@@ -171,12 +172,21 @@ test('mobile closes prompt enhancement locally and blocks enhancement, history a
   assert.equal(win.__testEnhanceFeature(), false, 'enhancement is disabled before UI initialization');
   assert.deepEqual(JSON.parse(JSON.stringify(win.__testFeatureState())), { ctxEnh: 0, ctxBkd: 0, ctxCpt: 0 },
     'native context and compaction display preferences are closed before rendering');
-  for (const id of ['nativeContext', 'compactAction', 'openProjectFolder']) {
-    assert.equal(h.storage.get('zusage3.featureEnabled.' + id), '0', id + ' records the local hidden-feature value');
-  }
+  /* v541 审查修复：nativeContext / compactAction 已有本地开关键（zusage3.ctxEnh/ctxBkd/ctxCpt），
+   * 隐藏只沿原键落盘，不再重复写 featureEnabled 专属键——否则恢复支持后专属键会把开关永久锁死。 */
+  assert.equal(h.storage.get('zusage3.featureEnabled.nativeContext'), undefined,
+    'native context keeps its own key and never writes the hidden-feature key');
+  assert.equal(h.storage.get('zusage3.featureEnabled.compactAction'), undefined,
+    'compaction keeps its own key and never writes the hidden-feature key');
+  assert.equal(h.storage.get('zusage3.featureEnabled.openProjectFolder'), '0', 'openProjectFolder records the local hidden-feature value');
   assert.equal(h.storage.get('zusage3.ctxEnh'), '0');
   assert.equal(h.storage.get('zusage3.ctxBkd'), '0');
   assert.equal(h.storage.get('zusage3.ctxCpt'), '0');
+  /* 旧/桌面插件状态广播不得覆盖本端隐藏决定：增强与建议提示词在本端关闭。 */
+  win.__zusagePluginUpdate({ enhanceEnabled: true, suggestEnabled: true, rateLine: true,
+    enhanceProvider: { available: true, mode: 'default' } });
+  assert.equal(win.__testEnhanceFeature(), false, 'a late desktop broadcast cannot re-enable enhancement');
+  assert.equal(win.__zusagePluginState.enhanceEnabled, undefined, 'enhancement fields are stripped from the cached plugin-state projection');
   assert.equal(win.__testRequestHostAction('nativeContext', 'open-ext-view', { viewId: 'context' }), '',
     'unsupported desktop action is not enqueued');
   let folderOpens = 0;
@@ -193,6 +203,36 @@ test('mobile closes prompt enhancement locally and blocks enhancement, history a
   for (const action of actions) assert.equal(win.__testEnhanceRequest(action), '', action + ' is rejected before enqueue');
   assert.equal(win.__zusagePluginRequests.some(request => actions.includes(request.action)), false,
     'no enhancement, history or model-pull action reaches the desktop queue');
+  /* 回答统计行：广播的 rateLine 不能把本端隐藏的决定翻回开。 */
+  assert.equal(win.__testRateLine(), false, 'a late desktop broadcast cannot re-enable the reply stats line');
+});
+
+test('a feature restored to support can be enabled again by the user (the hidden marker is cleared)', () => {
+  /* v541 审查修复：恢复支持后，用户在设置里打开开关必须清掉 featureEnabled 关闭标记，
+   * 否则 UI 渲染（只看 supportsFeature）与事件处理（看 zuFeatureEnabled）不一致，开关永远点不开。 */
+  const stored = {};
+  for (const id of ['turnStatsLine', 'planQuota', 'promptEnhance', 'pluginUpdates']) stored['zusage3.featureEnabled.' + id] = '0';
+  /* 平台已把 turnStatsLine 重新登记为支持：读回关闭态（rateLine 保持关），标记清除后才放行 */
+  const restored = { apiVersion: 1, functions: {
+    supportsFeature: id => id === 'mobileScriptLink' || id === 'turnStatsLine',
+    prepareFrame: d => d, selectView: () => null,
+    publishPaneDemand() {}, startLiveSpeed: () => () => {}, onDisplayPrefsChanged() {},
+  } };
+  const h = harness({ stored, overrideAdapter: restored });
+  const win = h.sandbox.window;
+  assert.equal(win.__testRateLine(), false, 'the read-back keeps the reply stats line closed on recovery');
+  win.__zusagePluginUpdate({ rateLine: true });
+  assert.equal(win.__testRateLine(), false, 'a broadcast cannot bypass the read-back while the marker is still set');
+  for (const id of ['turnStatsLine', 'planQuota', 'promptEnhance', 'pluginUpdates']) {
+    win.__testFeatureClearHidden(id);
+    assert.equal(h.storage.has('zusage3.featureEnabled.' + id), false, id + ': clearing removes the marker key');
+  }
+  /* 广播入口对「内容未变」的帧按引用去重早退，所以用一帧不同的真值验证门已放行
+   * （产品路径上用户打开开关走 change 处理器的乐观更新，不依赖广播重放）。 */
+  win.__zusagePluginUpdate({ rateLine: true, feedbackVersion: 1 });
+  assert.equal(win.__testRateLine(), true, 'once the user has enabled it, the real value flows again');
+  win.__testFeatureClearHidden('nativeContext');
+  assert.equal(h.storage.has('zusage3.featureEnabled.nativeContext'), false, 'clearing an own-key feature is a no-op');
 });
 
 test('only desktop queues engine threshold changes and accepts engine state', () => {
