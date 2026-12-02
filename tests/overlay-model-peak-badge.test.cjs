@@ -475,6 +475,8 @@ test('缺段降级不改来源链接、不加查询：V3 链接保留，旧页�
     factorsV3: [['glm-5.4', 0.5, 1.0]] });
   const opened = [];
   ctx.window = { zcode: { openExternal: u => opened.push(u) } };
+  // v545 起未知版本默认 V2，本用例显式钉 V3 才有积分文档链接
+  ctx.state.data.quota = { sources: { bigmodel: { plan: { version: 'V3' } } } };
   const api = run(ctx);
   api.syncModelPeakBadges();
   const banner = findInPanel('[data-zusage-peak-banner]');
@@ -748,4 +750,25 @@ test('区分套餐版本：未知默认 V2 历史倍率，配置钉代际优先�
   apiOld.syncModelPeakBadges();
   assert.equal(findBadge(rOld).textContent, '1.00×');
   assert.match(findBadge(rOld).attrs.title, /V3 积分倍率/);
+});
+
+test('倒计时不引入任何新刷新源：11 分片无 timer / observer / rAF / 网络 / 全局监听', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = fs.readFileSync(path.join(__dirname, '../src/overlay/11-model-peak-factor-badge.js'), 'utf8');
+  const banned = ['setInterval', 'setTimeout', 'MutationObserver', 'requestAnimationFrame',
+    'fetch(', 'XMLHttpRequest', 'document.addEventListener', 'window.addEventListener'];
+  for (const api of banned) {
+    assert.equal(src.indexOf(api), -1, '11 分片不得出现 ' + api + '（倒计时只复用 heavy/hcObserver）');
+  }
+});
+
+test('窄宽降级阈值锁定为实测固有宽度（21em 换短后缀 / 17em 只留状态+时间）', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const css = fs.readFileSync(path.join(__dirname, '../src/overlay/06-instance-dom-and-styles.js'), 'utf8');
+  assert.ok(css.indexOf('@container zupeak (max-width:21em)') >= 0, '长后缀档阈值应为 21em（249px/20.75em 实测 + 余量）');
+  assert.ok(css.indexOf('@container zupeak (max-width:17em)') >= 0, '短后缀档阈值应为 17em（201px/16.75em 实测 + 余量）');
+  assert.equal(css.indexOf('max-width:23em'), -1, '23em 会在真实默认 288px 弹层之外过早降级');
+  assert.equal(css.indexOf('max-width:19em'), -1, '19em 会在短后缀仍可容纳时就整段隐藏');
 });
