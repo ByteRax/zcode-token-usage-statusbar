@@ -2257,7 +2257,8 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
 
     // junk between entry 1 and entry 2 (entry 2 offset and cdOffset patched so every other rule still passes)
     const between = Buffer.concat([two.subarray(0, entry1Len), Buffer.from("HIDDEN_BETWEEN"), two.subarray(entry1Len)]);
-    between.writeUInt32LE(entry1Len + 14, entry1Len + 14 + 46 + 5 + 46 + 42);
+    // entry 2 的本地头在 junk 之后；它的中央目录记录从 CD 起点后移 51 字节（entry 1 的记录），localHeaderOffset 字段在记录内第 42 字节
+    between.writeUInt32LE(entry1Len + 14, entry1Len + 14 + (30 + 5 + 2) + 51 + 42);
     between.writeUInt32LE(cdOff + 14, between.length - 6);
     assert.equal(P(between).ok, false, "gap between entries");
 
@@ -2308,6 +2309,7 @@ describe("R3 lifecycle locks (functional review NF-1/NF-2/NF-6 + state edges)", 
   const BIN_RE = /[/\\]versions[/\\][^/\\]+[/\\]fastfetch$/;
   /* 可控 spawn：--hold 回锁；--version-raw 与采样是否挂起由 hooks 决定（release 后才给结果并 close，kill 无效） */
   function hookedSpawn(hooks) {
+    hookedSpawn.kills = hookedSpawn.kills || 0;
     return (cmd, args, opts) => {
       const ee = new EventEmitter();
       ee.stdout = new PassThrough();
@@ -2315,7 +2317,7 @@ describe("R3 lifecycle locks (functional review NF-1/NF-2/NF-6 + state edges)", 
       ee.stdin = new PassThrough();
       let closed = false;
       const closeWith = (code, sig) => { if (closed) return; closed = true; process.nextTick(() => ee.emit("close", code, sig || null)); };
-      ee.kill = (sig) => closeWith(null, sig || "SIGTERM");   // 与真实进程一致：kill 之后会 close
+      ee.kill = (sig) => { hookedSpawn.kills += 1; closeWith(null, sig || "SIGTERM"); };   // 与真实进程一致：kill 之后会 close
       process.nextTick(() => {
         if (args && args.includes("--hold")) {
           ee.stdout.write('{"locked":true}\n');
@@ -2517,10 +2519,13 @@ describe("R3 lifecycle locks (functional review NF-1/NF-2/NF-6 + state edges)", 
       assert.equal(det.status.external.length, 1);
       const use = mgr.useExternal(det.status.external[0].candidateId);
       await versionGate.entered;
+      const killsBefore = hookedSpawn.kills;
       const disposing = mgr.dispose();
+      const killsDuringDispose = hookedSpawn.kills - killsBefore;
       versionGate.open();
       await disposing;
       const res = await use;
+      assert.ok(killsDuringDispose >= 1, "dispose() must abort the verification child through the AbortController signal");
       assert.equal(res.ok, false, "authorization is refused once the instance is disposed");
       assert.equal(fs.existsSync(path.join(home, "tools", "fastfetch", "current.json")), false, "pointer must not be written");
       assert.deepEqual(reasons, [], `no onRuntimeChanged, got ${JSON.stringify(reasons)}`);
@@ -2603,6 +2608,145 @@ describe("R3 lifecycle locks (functional review NF-1/NF-2/NF-6 + state edges)", 
       assert.equal(det2.status.component, "absent");
     } finally {
       versionGate.open();
+      await mgr.dispose();
+      await fsp.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("NF-1 (commit / external authorization): a runtime read that straddles a successful commit is discarded — no integrity-failed, probe says busy", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-nf1-commit-");
+    const origLstat = fsp.lstat;
+    let suspend = false;
+    let release = null;
+    let suspended = null;
+    let suspendPath = null;   // 额外指定的挂起点（外部二进制的真路径）
+    fsp.lstat = async function (p, ...rest) {
+      const res = await origLstat.call(this, p, ...rest);
+      if (suspend && (BIN_RE.test(String(p)) || String(p) === suspendPath)) {
+        suspend = false;
+        if (suspended) suspended();
+        await new Promise((r) => { release = r; });
+      }
+      return res;
+    };
+    try {
+      /* --- successful re-import (commit + orphan cleanup) while a probe sits inside getRuntime() --- */
+      const events = [];
+      const mgr = createFastfetchManager(mgrOpts(tmp, { onEvent: (s) => events.push(s.component) }));
+      await importToReady(mgr);
+      const versionsDir = path.join(tmp, "tools", "fastfetch", "versions");
+      const dirBefore = new Set(fs.readdirSync(versionsDir));
+      suspend = true;
+      const enteredP = new Promise((r) => { suspended = r; });
+      const probeP = mgr.probe();
+      await enteredP;
+      await importToReady(mgr);   // 新版本目录提交，旧目录被清理
+      assert.equal(dirBefore.has(fs.readdirSync(versionsDir)[0]), false, "a new version dir was committed");
+      await until(() => typeof release === "function");
+      release();
+      const res = await probeP;
+      assert.equal(res.ok, false, "the straddling probe must not run");
+      assert.equal(res.errorCode, "busy", `a stale null with a live source is transient, got ${res.errorCode}`);
+      assert.equal(mgr.status().component, "ready", "late read must not overwrite the freshly committed state");
+      assert.equal(mgr.status().error, null);
+      assert.equal(events.includes("failed"), false, `no failed broadcast, got ${JSON.stringify(events)}`);
+      assert.equal((await mgr.probe()).ok, true, "sampling works right after");
+      await mgr.dispose();
+
+      /* --- successful external authorization while a probe sits inside getRuntime() --- */
+      if (process.platform !== "win32") {
+        const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-nf1-ext-"));
+        try {
+          const bin = path.join(home, "fastfetch");
+          await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
+          await fsp.chmod(bin, 0o755);
+          const extEvents = [];
+          const mgr2 = createFastfetchManager(mgrOpts(home, {
+            onEvent: (s) => extEvents.push(s.component),
+            _deps: { isolatedSlot: true, externalPaths: [{ path: bin, label: "t" }], spawnImpl: hookedSpawn() },
+          }));
+          const det = await mgr2.detect();
+          assert.equal((await mgr2.useExternal(det.status.external[0].candidateId)).ok, true);
+          suspend = true;
+          release = null;
+          suspendPath = bin;
+          const entered2 = new Promise((r) => { suspended = r; });
+          const probe2 = mgr2.probe();        // sits inside getRuntime() on the external binary
+          await entered2;
+          const use = await mgr2.useExternal(det.status.external[0].candidateId);   // re-authorization commits a fresh pointer
+          assert.equal(use.ok, true);
+          await until(() => typeof release === "function");
+          release();
+          const res2 = await probe2;
+          assert.equal(res2.ok, false);
+          assert.equal(res2.errorCode, "busy");
+          assert.equal(mgr2.status().component, "ready");
+          assert.equal(mgr2.status().error, null);
+          assert.equal(extEvents.includes("failed"), false, `no failed broadcast, got ${JSON.stringify(extEvents)}`);
+          assert.equal((await mgr2.probe()).ok, true);
+          await mgr2.dispose();
+        } finally {
+          await fsp.rm(home, { recursive: true, force: true });
+        }
+      }
+    } finally {
+      fsp.lstat = origLstat;
+      if (release) release();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("NF-2d: dispose() while uninstall() waits in the sampling barrier — the uninstall still finishes, but no runtime-changed callback afterwards", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-nf2d-");
+    const reasons = [];
+    const sampleGate = gateFactory();
+    let gateEnabled = false;
+    const mgr = createFastfetchManager(mgrOpts(tmp, {
+      onRuntimeChanged: (reason) => reasons.push(reason),
+      _deps: { isolatedSlot: true, spawnImpl: hookedSpawn({ gate: (isVersion) => (!isVersion && gateEnabled ? sampleGate.make() : null) }) },
+    }));
+    try {
+      await importToReady(mgr);
+      gateEnabled = true;
+      const heldProbe = mgr.probe();       // this one hangs until released → uninstall waits in its barrier
+      await sampleGate.entered;
+      const un = mgr.uninstall();
+      await until(() => mgr.status().component === "uninstalling");   // 确认框 + 取锁之后才进入瞬态
+      await tick(); await tick();
+      const disposing = mgr.dispose();
+      sampleGate.open();
+      await disposing;
+      const res = await un;
+      assert.equal(res.ok, true, "uninstall completes once the in-flight probe is gone");
+      assert.equal(fs.existsSync(path.join(tmp, "tools", "fastfetch", "current.json")), false);
+      assert.deepEqual(reasons.filter((r) => r === "uninstall" || r === "op-failed"), [], `no runtime-changed callback from a disposed instance, got ${JSON.stringify(reasons)}`);
+    } finally {
+      sampleGate.open();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("state edge: external-found falls back to absent when the next detect() finds nothing", { timeout: 20000 }, async (t) => {
+    if (process.platform === "win32") return;
+    const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-edge2-"));
+    const bin = path.join(home, "fastfetch");
+    await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
+    await fsp.chmod(bin, 0o755);
+    const mgr = createFastfetchManager(mgrOpts(home, { _deps: { isolatedSlot: true, externalPaths: [{ path: bin, label: "t" }], spawnImpl: hookedSpawn() } }));
+    try {
+      assert.equal((await mgr.detect()).status.component, "external-found");
+      await fsp.unlink(bin);
+      // detect() 有 5s 冷却：把时钟拨过去
+      t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+      t.mock.timers.tick(6000);
+      const det2 = await mgr.detect();
+      t.mock.timers.reset();
+      assert.equal(det2.ok, true);
+      assert.equal(det2.status.component, "absent");
+      assert.equal(det2.status.external.length, 0);
+      assert.equal(mgr.status().component, "absent");
+    } finally {
+      t.mock.timers.reset();
       await mgr.dispose();
       await fsp.rm(home, { recursive: true, force: true });
     }
