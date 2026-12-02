@@ -147,6 +147,42 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## legeling/awesome-codex-pet（Codex 宠物画廊契约与安装命令生成器参考，代码 MIT）
+
+宠物素材库（规格 specs/pet-library.md）要解析 Codex 宠物画廊的安装输入，2026-12-02 参考 [legeling/awesome-codex-pet](https://github.com/legeling/awesome-codex-pet)（来源提交 `f391d5a4b9f2217bdeaeee1b6e7b42b1e6c55007`）的以下内容：
+
+- `install-command.mjs`：安装命令生成器的输出形态（`npx --yes @legeling/codex-pet install <pet-slug--author-slug>`、`--raw-base` 钉提交、`--force` 是 CLI 开关）；
+- `install-pet-remote.mjs`：远端安装器的资源定位方式（`install-manifest.json` → `pets/<id>/pet.json` + `spritesheet.webp`，`ref` 只认 `main` 或 40 位提交）；
+- `install-manifest.json` 的记录字段、`pets/<id>/pet.json` 的 manifest 字段集合与 V2 契约文档（图集 1536×2288、8 列 × 11 行、单格 192×208）。
+
+本项目实现（`src/pet/00-parse.cjs` 等）均为独立编写的代码，不是上游源码的拷贝。仓库内与上游有关的文件只有 `tests/fixtures/pet-gallery/` 下的小体积**纯文本**测试夹具（不进任何分发包）：`install-command.mjs`、`install-pet-remote.mjs`、`codex-pet-contract-v2.md` 与从全量索引抽出的 `install-manifest.excerpt.json`；逐文件的来源与指纹见同目录 `MANIFEST.json`。
+
+**画廊的宠物素材（图集）及其逐宠物 manifest 为 CC BY-NC 4.0，本仓库不分发、不入库任何素材或 manifest**：用户经安装命令自行从画廊下载到本机库，素材许可以画廊页面标注为准。petdex 的安装脚本与 openai/skills 的合同文档未标注许可，原文同样不入库，测试改用本仓库自写的合成样本（只保留字段名、文件名与 URL 形态等事实）。上游许可文本（MIT）：
+
+```
+MIT License
+
+Copyright (c) 2026 Lingxiaotian
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## zcode-token-usage-statusbar
 
 Copyright (c) 2026 xhwx —— 本项目自身的 MIT 许可文本见仓库根 [LICENSE](LICENSE)，保持不变。

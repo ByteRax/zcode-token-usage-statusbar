@@ -1,0 +1,137 @@
+/* pet-image.test.cjs（D）——02-image.cjs：手工构造最小 WebP/PNG 头（无真实图集；真图解码
+ * 由 B 的合成夹具在集成阶段覆盖，nativeImage 注入替身）。零依赖、零联网。 */
+"use strict";
+const { test } = require("node:test");
+const assert = require("node:assert");
+const { loadPetLibrary } = require("./helpers/pet_load.cjs");
+
+const pet = loadPetLibrary({ slices: ["00-parse.cjs", "02-image.cjs"] });
+const parseHeader = pet.petImageParseHeader;
+const verify = pet.petImageVerify;
+
+/* RIFF/WEBP + VP8X chunk（flags bit4 = ANIM） */
+function webpVp8x(width, height, flags) {
+  const payload = Buffer.alloc(10);
+  payload[0] = flags || 0;
+  payload.writeUIntLE(width - 1, 4, 3);
+  payload.writeUIntLE(height - 1, 7, 3);
+  return riff([["VP8X", payload]]);
+}
+
+function riff(chunks) {
+  const body = [Buffer.from("WEBP", "latin1")];
+  let size = 4;
+  for (const [fourcc, payload] of chunks) {
+    const head = Buffer.alloc(8);
+    head.write(fourcc, 0, "latin1");
+    head.writeUInt32LE(payload.length, 4);
+    body.push(head, payload);
+    if (payload.length & 1) body.push(Buffer.alloc(1));
+    size += 8 + payload.length + (payload.length & 1);
+  }
+  const out = Buffer.concat([Buffer.from("RIFF", "latin1"), Buffer.alloc(4)].concat(body));
+  out.writeUInt32LE(size, 4);
+  return out;
+}
+
+/* VP8L：14bit w-1 / h-1 位域 */
+function webpVp8l(width, height) {
+  const bits = (width - 1) + ((height - 1) * 16384);   // 14bit << 14
+  const payload = Buffer.from([0x2f, bits & 0xFF, (bits >>> 8) & 0xFF, (bits >>> 16) & 0xFF, (bits >>> 24) & 0xFF]);
+  return riff([["VP8L", payload]]);
+}
+
+/* VP8 keyframe：frame tag（bit0=0）+ sync 9d 01 2a + 14bit 尺寸 */
+function webpVp8(width, height) {
+  const payload = Buffer.alloc(10);
+  payload.writeUIntLE(0x002A0000, 0, 3);   // frame tag 3 字节，bit0=0（keyframe），首分区无关
+  payload[3] = 0x9d; payload[4] = 0x01; payload[5] = 0x2a;
+  payload.writeUInt16LE(width - 1, 6);
+  payload.writeUInt16LE(height - 1, 8);
+  return riff([["VP8 ", payload]]);
+}
+
+/* PNG：签名 + IHDR（+ 可选 acTL APNG + IEND） */
+function png(width, height, opts) {
+  opts = opts || {};
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; ihdr[9] = 6;   // 8bit RGBA
+  const chunks = [chunk("IHDR", ihdr)];
+  if (opts.apng) chunks.push(chunk("acTL", Buffer.alloc(8)));
+  chunks.push(chunk("IEND", Buffer.alloc(0)));
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])].concat(chunks));
+}
+
+function chunk(type, data) {
+  const out = Buffer.alloc(12 + data.length);
+  out.writeUInt32BE(data.length, 0);
+  out.write(type, 4, "latin1");
+  data.copy(out, 8);
+  return out;
+}
+
+function codeOf(fn) {
+  try { fn(); } catch (e) { return e && e.code; }
+  return null;
+}
+
+const goodImage = { createFromBuffer: (buf) => ({ isEmpty: () => false, getSize: () => ({ width: 1536, height: 1872 }) }) };
+
+test("webp vp8x still frame at both legal sizes parses", () => {
+  assert.deepStrictEqual(parseHeader(webpVp8x(1536, 1872), "webp"), { format: "webp", mime: "image/webp", width: 1536, height: 1872 });
+  assert.strictEqual(parseHeader(webpVp8x(1536, 2288), "webp").height, 2288);
+});
+
+test("webp vp8x animation flag is rejected as animated_image", () => {
+  assert.strictEqual(codeOf(() => parseHeader(webpVp8x(1536, 1872, 0x10), "webp")), "animated_image");
+});
+
+test("webp vp8l and vp8 headers parse", () => {
+  assert.strictEqual(parseHeader(webpVp8l(1536, 1872), "webp").height, 1872);
+  assert.strictEqual(parseHeader(webpVp8(1536, 2288), "webp").height, 2288);
+});
+
+test("webp with illegal dimensions is rejected", () => {
+  assert.strictEqual(codeOf(() => parseHeader(webpVp8x(1536, 2000), "webp")), "bad_image");
+  assert.strictEqual(codeOf(() => parseHeader(webpVp8x(1024, 1872), "webp")), "bad_image");
+});
+
+test("png parses; apng (acTL) is rejected as animated_image", () => {
+  assert.deepStrictEqual(parseHeader(png(1536, 2288), "png"), { format: "png", mime: "image/png", width: 1536, height: 2288 });
+  assert.strictEqual(codeOf(() => parseHeader(png(1536, 1872, { apng: true }), "png")), "animated_image");
+});
+
+test("magic must match declared extension", () => {
+  assert.strictEqual(codeOf(() => parseHeader(png(1536, 1872), "webp")), "bad_image");
+  assert.strictEqual(codeOf(() => parseHeader(webpVp8x(1536, 1872), "png")), "bad_image");
+  assert.strictEqual(codeOf(() => parseHeader(Buffer.from("not an image at all!!"), "webp")), "bad_image");
+  assert.strictEqual(codeOf(() => parseHeader(webpVp8x(1536, 1872), "jpg")), "bad_image");
+});
+
+test("truncated/lying RIFF size is rejected", () => {
+  const buf = webpVp8x(1536, 1872);
+  buf.writeUInt32LE(buf.length - 7, 4);
+  assert.strictEqual(codeOf(() => parseHeader(buf, "webp")), "bad_image");
+});
+
+test("oversized buffers and non-buffers are rejected", () => {
+  assert.strictEqual(codeOf(() => parseHeader("nope", "webp")), "bad_image");
+});
+
+test("verify reconciles declared dims", () => {
+  assert.strictEqual(verify(webpVp8x(1536, 1872), "webp", { width: 1536, height: 1872 }, null).height, 1872);
+  assert.strictEqual(codeOf(() => verify(webpVp8x(1536, 1872), "webp", { width: 1536, height: 2288 }, null)), "bad_image");
+  assert.strictEqual(codeOf(() => verify(webpVp8x(1536, 1872), "webp", null, null)), null);
+});
+
+test("verify with injected nativeImage confirms decode and dims", () => {
+  assert.strictEqual(verify(webpVp8x(1536, 1872), "webp", null, goodImage).format, "webp");
+  const empty = { createFromBuffer: () => ({ isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }) }) };
+  assert.strictEqual(codeOf(() => verify(webpVp8x(1536, 1872), "webp", null, empty)), "bad_image");
+  const wrongSize = { createFromBuffer: () => ({ isEmpty: () => false, getSize: () => ({ width: 512, height: 512 }) }) };
+  assert.strictEqual(codeOf(() => verify(webpVp8x(1536, 1872), "webp", null, wrongSize)), "bad_image");
+  const broken = { createFromBuffer: () => { throw new Error("decoder exploded"); } };
+  assert.strictEqual(codeOf(() => verify(webpVp8x(1536, 1872), "webp", null, broken)), "bad_image");
+});

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Synthetic petdex-style installer written for this repository's tests (not an upstream script).
+# Detail page: https://petdex.dev/pets/sample-community
+set -e
+PET_DIR="$HOME/.codex/pets/sample-community"
+PETDEX_REFERER="https://petdex.dev/"
+mkdir -p "$PET_DIR"
+curl -fsSL -e "$PETDEX_REFERER" -o "$PET_DIR/pet.json" 'https://assets.petdex.dev/pets/sample-community-0123456789ab/petjson.json'
+curl -fsSL -e "$PETDEX_REFERER" -o "$PET_DIR/spritesheet.webp" 'https://assets.petdex.dev/pets/sample-community-0123456789ab/sprite.webp'
+echo "installed"

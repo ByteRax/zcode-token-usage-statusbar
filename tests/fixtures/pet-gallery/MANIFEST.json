@@ -1,0 +1,143 @@
+{
+  "description": "画廊契约 fixture 清单。全部为小体积纯文本；画廊素材（图集 WebP/PNG 二进制）绝不入库。测试 tests/pet-gallery-contract.test.cjs 逐文件核对 sha256/bytes。 2026-12-02 许可收口：CC BY-NC 4.0 的画廊 manifest、许可证未标注的 petdex 脚本与无 LICENSE 的 openai/skills 文档原文不入库，改为本仓库自写的合成样本（只保留字段名/文件名/URL 形态等事实）。",
+  "generatedAtUTC": "2026-12-02T11:05:00Z",
+  "pinnedCommits": {
+    "legeling/awesome-codex-pet": "f391d5a4b9f2217bdeaeee1b6e7b42b1e6c55007",
+    "openai/skills": "49f948faa9258a0c61caceaf225e179651397431"
+  },
+  "galleryDriftCheck": {
+    "checkedAtUTC": "2026-12-02T11:02:00Z",
+    "mainAtCheck": "f391d5a4b9f2217bdeaeee1b6e7b42b1e6c55007",
+    "matchesPin": true
+  },
+  "files": [
+    {
+      "name": "codex-pet-contract-v2.md",
+      "origin": "upstream",
+      "license": "MIT（legeling/awesome-codex-pet，Copyright (c) 2026 Lingxiaotian；署名见 THIRD_PARTY_NOTICES.md）",
+      "url": "https://raw.githubusercontent.com/legeling/awesome-codex-pet/f391d5a4b9f2217bdeaeee1b6e7b42b1e6c55007/.agents/skills/hatch-pet-v2/references/codex-pet-contract.md",
+      "fetchedAtUTC": "2026-12-02T10:27:57Z",
+      "http": 200,
+      "sha256": "8f9c271e0a8269e57cd27cedeff1317975ea5f772f2549572aeefa580d9d58d3",
+      "bytes": 1294,
+      "blobSha": "3215bd5d8a5d7594307ea454c43a7215969326ec",
+      "note": "上游 V2 契约；blob 与开发包引用一致"
+    },
+    {
+      "name": "install-command.mjs",
+      "origin": "upstream",
+      "license": "MIT（legeling/awesome-codex-pet，Copyright (c) 2026 Lingxiaotian；署名见 THIRD_PARTY_NOTICES.md）",
+      "url": "https://raw.githubusercontent.com/legeling/awesome-codex-pet/f391d5a4b9f2217bdeaeee1b6e7b42b1e6c55007/scripts/install-command.mjs",
+      "fetchedAtUTC": "2026-12-02T10:27:59Z",
+      "http": 200,
+      "sha256": "fa95b454942e7950d36cb387612847ad3cf99119d1ce8380a6705cbf0c1573c9",
+      "bytes": 633,
+      "blobSha": "f98bce4c883365d9687f43eab2f4805f49d652ee",
+      "note": "命令生成器（纯函数导出）；blob 与开发包引用一致。测试以动态 import 复核行为"
+    },
+    {
+      "name": "install-pet-remote.mjs",
+      "origin": "upstream",
+      "license": "MIT（legeling/awesome-codex-pet，Copyright (c) 2026 Lingxiaotian；署名见 THIRD_PARTY_NOTICES.md）",
+      "url": "https://raw.githubusercontent.com/legeling/awesome-codex-pet/f391d5a4b9f2217bdeaeee1b6e7b42b1e6c55007/scripts/install-pet-remote.mjs",
+      "fetchedAtUTC": "2026-12-02T10:28:02Z",
+      "http": 200,
+      "sha256": "5fd8fb5e4fc23d404e5c6467e63f4a25ae0b071b865f29f9628b46a22d20f2f3",
+      "bytes": 16276,
+      "blobSha": "aea7f6c42697d2eca62f0c85f60d5fa8d1acb4b4",
+      "note": "远端安装器参考实现（含顶层流程执行，测试只做文本锚点断言，绝不 import/执行）"
+    },
+    {
+      "name": "install-manifest.excerpt.json",
+      "origin": "derived",
+      "sha256": "a2f145ac57737709f4f28f8630c74cb24a3426cd252bd71560ae0995e7df2f25",
+      "bytes": 6179,
+      "note": "全量 index（173,683B）抽 12 条代表记录：V1/V2 各半、有/无 localizedNames 各半；顶部 _excerptMeta 记录全量指纹",
+      "license": "MIT（legeling/awesome-codex-pet，Copyright (c) 2026 Lingxiaotian；署名见 THIRD_PARTY_NOTICES.md）"
+    },
+    {
+      "name": "pages-summary.md",
+      "origin": "derived",
+      "sha256": "2b7ac6965d7c20b307d245435fa6dc808673e42c4e7e816b751cc60b48231f2f",
+      "bytes": 4366,
+      "note": "HTML 页面不整页入库，只存摘要（URL/状态码/关键事实/证据 sha256 指回 E 目录）"
+    },
+    {
+      "name": "parse-cases.json",
+      "origin": "derived",
+      "sha256": "7f5d120cbe03a46dfa86d54409d43b552617edceb006fd7aca59630c62b3d2b0",
+      "bytes": 3838,
+      "note": "给 C 的 12 例 fixture 驱动解析用例表（错误码用合同 §4 PET_ERR）；2026-12-02 起第 9/10 例改读合成 petdex 脚本样本（上游脚本文本许可证未标注，不入库）"
+    },
+    {
+      "name": "petjson-v1-acp-sample.json",
+      "origin": "synthetic",
+      "license": "本仓库自写（合成样本，无第三方内容）",
+      "fetchedAtUTC": "2026-12-02T11:05:00Z",
+      "sha256": "407fb151df3211c12b5a76e941b51bda1259930a0f4c1d938eb64259491128e0",
+      "bytes": 215,
+      "note": "合成：awesome-codex-pet 的 V1 manifest 形态（无版本字段）。上游真实 manifest 为 CC BY-NC 4.0 素材描述，不入库",
+      "mirrorsUrlShape": "https://raw.githubusercontent.com/legeling/awesome-codex-pet/<sha>/pets/<pet-slug--author-slug>/pet.json"
+    },
+    {
+      "name": "petjson-v2-acp-sample.json",
+      "origin": "synthetic",
+      "license": "本仓库自写（合成样本，无第三方内容）",
+      "fetchedAtUTC": "2026-12-02T11:05:00Z",
+      "sha256": "ee20521bd724b993816758b05b66bcd0cb3ca85d413c69e9ccbc1006a179b3e5",
+      "bytes": 243,
+      "note": "合成：awesome-codex-pet 的 V2 manifest 形态（spriteVersionNumber:2）",
+      "mirrorsUrlShape": "https://raw.githubusercontent.com/legeling/awesome-codex-pet/<sha>/pets/<pet-slug--author-slug>/pet.json"
+    },
+    {
+      "name": "petjson-petdex-v2-sample.json",
+      "origin": "synthetic",
+      "license": "本仓库自写（合成样本，无第三方内容）",
+      "fetchedAtUTC": "2026-12-02T11:05:00Z",
+      "sha256": "0d062c9a68b089742b8ec535d33b9dee7c40f298cce0c04c3c0db1847915c580",
+      "bytes": 255,
+      "note": "合成：petdex curated 路由的 V2 manifest 形态（id 为裸 slug）。上游未逐只标注许可证，不入库",
+      "mirrorsUrlShape": "https://assets.petdex.dev/curated/<slug>/petjson-v2.json"
+    },
+    {
+      "name": "petjson-petdex-v1-sample.json",
+      "origin": "synthetic",
+      "license": "本仓库自写（合成样本，无第三方内容）",
+      "fetchedAtUTC": "2026-12-02T11:05:00Z",
+      "sha256": "16f1784d29560a32e324d1f1c13710365638ff6cb0d97fb98e7d0426b01194e9",
+      "bytes": 233,
+      "note": "合成：petdex community 路由的 V1 manifest 形态（缺版本字段）",
+      "mirrorsUrlShape": "https://assets.petdex.dev/pets/<slug>-<hash12>/petjson.json"
+    },
+    {
+      "name": "petdex-install-sample-curated.txt",
+      "origin": "synthetic",
+      "license": "本仓库自写（合成样本，无第三方内容）",
+      "fetchedAtUTC": "2026-12-02T11:05:00Z",
+      "sha256": "3efc332f53018e397f92fecb1cb447ecf494239c28359f992f7788d36308d181",
+      "bytes": 536,
+      "note": "合成：petdex curated 路由安装脚本的结构（一 json 一 webp，同目录，-v2 后缀成对）。上游脚本文本许可证未标注，不入库",
+      "mirrorsUrlShape": "https://petdex.dev/install/<slug>"
+    },
+    {
+      "name": "petdex-install-sample-community.txt",
+      "origin": "synthetic",
+      "license": "本仓库自写（合成样本，无第三方内容）",
+      "fetchedAtUTC": "2026-12-02T11:05:00Z",
+      "sha256": "76d8529d5973feb8e1c84cce59afb280b4fb7b473005f95cf2b5f4122d85d889",
+      "bytes": 558,
+      "note": "合成：petdex community 路由安装脚本的结构（petjson.json + sprite.webp）",
+      "mirrorsUrlShape": "https://petdex.dev/install/<slug>"
+    },
+    {
+      "name": "openai-codex-pet-contract.facts.md",
+      "origin": "synthetic",
+      "license": "本仓库自写（合成样本，无第三方内容）",
+      "fetchedAtUTC": "2026-12-02T11:05:00Z",
+      "sha256": "ff6f39b0a2dff579d1378a9218b75e56c53424c5e8b61a531a328378505068dd",
+      "bytes": 738,
+      "note": "本仓库撰写的官方 V1 合同事实摘要（openai/skills 仓库无 LICENSE 文件，原文不入库）",
+      "mirrorsUrlShape": "https://github.com/openai/skills/blob/<sha>/skills/.curated/codex-pet/references/pet-contract.md"
+    }
+  ]
+}

@@ -1,0 +1,744 @@
+/* 06-service.cjs（D）——宠物素材库服务编排：协议动作、计划 token、并发闸、取消、
+ * 进度与分块推送。合同 §3/§7/§8。零 Electron require：nativeImage/dialog/BrowserWindow
+ * 经 deps 注入；wc 只用 wc.id；推送与回执一律经 deps.push / deps.deliver / deps.broadcast。
+ * 依赖：00-parse（PET_ERR/petErr/parsePetInput/parsePetInputAs/parsePetdexScript/parsePetJson/
+ * validatePetManifest/atlasVersion/petKeyOf/isPetKey/safePetId）、01-zip（petZipRead）、
+ * 02-image（petImageVerify）、03-fetch（petFetchBounded/petFetchLimitBytes/PET_FETCH_LIMITS）、
+ * 04-store（createPetStore）、05-config（createPetConfig）。 */
+
+const petCrypto = require("crypto");
+const petFs = require("fs");
+
+const PET_PROTOCOL = 1;
+const PET_LIB_CAPS = { maxVisible: 8, maxPackages: 50, maxTotalBytes: 134217728 };
+const PET_LIB_PLAN_TTL_MS = 10 * 60 * 1000;
+const PET_LIB_PROGRESS_MIN_MS = 200;
+const PET_LIB_CHUNK_BYTES = 262144;
+const PET_LIB_MAX_TASKS = 2;
+const PET_LIB_TASKS_PER_WC = 1;
+const PET_LIB_PROVIDERS = ["awesome-codex-pet", "petdex"];
+const PET_LIB_ACP_API_HOST = "api.github.com";
+const PET_LIB_SHA_RE = /^[0-9a-f]{64}$/;
+
+/* 主进程分发键集严格白名单（多余键 = invalid；action/requestId 是泵传输层字段） */
+const PET_LIB_REQ_KEYS = {
+  "pet-lib-list": ["action", "requestId"],
+  "pet-config-get": ["action", "requestId"],
+  "pet-config-set": ["action", "requestId", "expectedRevision", "patch"],
+  "pet-lib-resolve": ["action", "requestId", "text", "provider"],
+  "pet-lib-import-local": ["action", "requestId"],
+  "pet-lib-install": ["action", "requestId", "token", "replaceApproved"],
+  "pet-lib-cancel": ["action", "requestId", "taskId"],
+  "pet-lib-remove": ["action", "requestId", "key", "expectedRevision"],
+  "pet-lib-get-asset": ["action", "requestId", "key", "sha256"],
+};
+
+/* 错误码 → 失败信封 stage（合同 §4 分组） */
+const PET_LIB_STAGE_BY_CODE = {};
+["empty", "too_long", "multiline", "control_char", "second_command", "unsupported_input", "bad_id",
+  "unsupported_flag", "duplicate_flag", "bad_raw_base", "mixed_refs", "unsafe_url", "unsupported_host",
+  "unsupported_provider", "ambiguous_pair", "script_too_large"].forEach(function (c) { PET_LIB_STAGE_BY_CODE[c] = "parse"; });
+["network", "timeout", "http_error", "too_large", "redirect_rejected"].forEach(function (c) { PET_LIB_STAGE_BY_CODE[c] = "fetch"; });
+["bad_json", "duplicate_json_key", "proto_key", "manifest_not_object", "manifest_conflict", "manifest_bad_field",
+  "unknown_manifest_key", "unsafe_sheet_path", "bad_sprite_version", "manifest_atlas_mismatch", "bad_atlas",
+  "id_mismatch", "hash_mismatch", "size_mismatch", "bad_image", "animated_image", "bad_zip"].forEach(function (c) { PET_LIB_STAGE_BY_CODE[c] = "verify"; });
+["exists", "conflict", "limit", "not_found", "corrupt", "unsupported_schema", "io_error"].forEach(function (c) { PET_LIB_STAGE_BY_CODE[c] = "store"; });
+
+/* acp 的固定路由（合同 §8；URL 只在这里与服务层构造，渲染端永不见） */
+function petLibAcpRawRoute(ref) {
+  return { hosts: ["raw.githubusercontent.com"], pathRe: new RegExp("^/legeling/awesome-codex-pet/" + (ref === "main" ? "main" : String(ref)) + "/(?:install-manifest\\.json|pets/[a-z0-9][a-z0-9-]{0,127}/(?:pet\\.json|spritesheet\\.webp))$") };
+}
+const PET_LIB_ACP_API_ROUTE = { hosts: [PET_LIB_ACP_API_HOST], pathRe: /^\/repos\/legeling\/awesome-codex-pet\/commits\/main$/ };
+const PET_LIB_ACP_API_COMMIT_URL = "https://" + PET_LIB_ACP_API_HOST + "/repos/legeling/awesome-codex-pet/commits/main";
+const PET_LIB_PETDEX_SCRIPT_ROUTE = { hosts: ["petdex.dev"], pathRe: /^\/install\/[a-z0-9][a-z0-9-]{0,127}$/ };
+const PET_LIB_PETDEX_ASSET_ROUTE = { hosts: ["assets.petdex.dev"], pathRe: /^\// };
+
+function petLibNewToken() { return petCrypto.randomBytes(18).toString("base64url"); }
+function petLibNewTaskId() { return "t-" + petCrypto.randomBytes(9).toString("base64url"); }
+
+/* detail 安全化：字符串清洗截 120；exists 的对象 detail 原样透传给 UI（渲染端转义展示），
+ * 但进回执前经 JSON 序列化截断防超大对象。 */
+function petLibSafeDetail(v) {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v === "string") return v.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 120);
+  if (typeof v === "object") {
+    try { return JSON.stringify(v).replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 120); } catch (e) { return "[object]"; }
+  }
+  return String(v).replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 120);
+}
+
+function petLibEnvelope(e, fallbackStage) {
+  const code = e && typeof e.code === "string" && PET_ERR[e.code] ? e.code : "io_error";
+  const env = { ok: false, error: code };
+  const stage = PET_LIB_STAGE_BY_CODE[code] || fallbackStage;
+  if (stage) env.stage = stage;
+  if (e && e.httpStatus) env.httpStatus = e.httpStatus;
+  const d = petLibSafeDetail(e && e.detail);
+  if (d !== undefined) env.detail = d;
+  return env;
+}
+
+function petLibBasename(name) {
+  const i = String(name || "").lastIndexOf("/");
+  return i >= 0 ? String(name).slice(i + 1) : String(name || "");
+}
+
+/* ---------- 在线记录校验 ---------- */
+
+/* codexpet index 记录（合同 §8）：记录自有属性逐项对账。 */
+function petLibValidateAcpIndexRecord(obj, id) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw petErr("manifest_not_object", "index");
+  if (obj.schemaVersion !== 1) throw petErr("unsupported_schema", "index schemaVersion");
+  if (!obj.pets || typeof obj.pets !== "object" || Array.isArray(obj.pets)) throw petErr("manifest_bad_field", "pets");
+  const rec = obj.pets[id];
+  if (!rec || typeof rec !== "object" || Array.isArray(rec)) throw petErr("not_found", "index " + id);
+  const need = ["petJsonSha256", "petJsonBytes", "spritesheetSha256", "spritesheetBytes", "spriteVersionNumber", "spritesheetWidth", "spritesheetHeight"];
+  for (let i = 0; i < need.length; i++) {
+    if (rec[need[i]] === undefined) throw petErr("manifest_bad_field", need[i]);
+  }
+  if (!PET_LIB_SHA_RE.test(rec.petJsonSha256) || !PET_LIB_SHA_RE.test(rec.spritesheetSha256)) throw petErr("manifest_bad_field", "sha256");
+  if (!Number.isSafeInteger(rec.petJsonBytes) || rec.petJsonBytes <= 0 || rec.petJsonBytes > PET_FETCH_LIMITS.manifestBytes) throw petErr("manifest_bad_field", "petJsonBytes");
+  if (!Number.isSafeInteger(rec.spritesheetBytes) || rec.spritesheetBytes <= 0 || rec.spritesheetBytes > PET_FETCH_LIMITS.atlasBytes) throw petErr("manifest_bad_field", "spritesheetBytes");
+  if (rec.spriteVersionNumber !== 1 && rec.spriteVersionNumber !== 2) throw petErr("bad_sprite_version");
+  return rec;
+}
+
+function petLibValidatePetdexManifest(obj, id, dims) {
+  const out = validatePetManifest(obj, dims || undefined, { allowLegacyV2: false });
+  if (out.id !== id) throw petErr("id_mismatch");
+  return out;
+}
+
+/* 默认 head-sha 解析：GET commits/main → {sha:40hex}。测试可经 deps.resolveHeadSha 打桩。 */
+function petLibResolveHeadShaDefault(fetchBounded, signal, log) {
+  return fetchBounded(PET_LIB_ACP_API_COMMIT_URL, {
+    route: PET_LIB_ACP_API_ROUTE, limitBytes: petFetchLimitBytes("manifest"), signal: signal,
+  }).then(function (res) {
+    const obj = parsePetJson(res.bytes.toString("utf8"));
+    const sha = obj && obj.sha;
+    if (typeof sha !== "string" || !/^[0-9a-f]{40}$/.test(sha)) throw petErr("manifest_bad_field", "head sha");
+    return sha;
+  });
+}
+
+/* ---------- 服务实例 ---------- */
+
+function createPetLibrary(deps) {
+  const store = deps.store;
+  const config = deps.config;
+  const fetchBounded = deps.fetchBounded || petFetchBounded;
+  const push = deps.push || function () { return Promise.resolve(false); };
+  const deliver = deps.deliver || function () { return Promise.resolve(false); };
+  const broadcast = deps.broadcast || null;   // 可选：库/配置变更广播；缺省退化为只推发起窗
+  const log = deps.log || function () { };
+  const now = deps.now || Date.now;
+  const caps = deps.caps || PET_LIB_CAPS;
+  const nativeImage = deps.nativeImage || null;
+  const dialog = deps.dialog || null;
+  const BrowserWindow = deps.BrowserWindow || null;
+  const resolveHeadSha = deps.resolveHeadSha || petLibResolveHeadShaDefault;
+
+  const tokens = new Map();   // token → entry（绑定 wcId + 计划 + TTL；单次消费）
+  const tasks = new Map();    // taskId → task
+
+  function wcIdOf(wc) { return wc && typeof wc.id !== "undefined" ? wc.id : null; }
+
+  function deliverOk(wc, requestId, result) {
+    return Promise.resolve().then(function () { return deliver(wc, requestId, result); }).catch(function () { });
+  }
+
+  function pushMsg(wc, msg) {
+    return Promise.resolve().then(function () { return push(wc, msg); }).catch(function () { return false; });
+  }
+
+  function broadcastMsg(msg) {
+    if (broadcast) return Promise.resolve().then(function () { return broadcast(msg); }).catch(function () { });
+    return Promise.resolve();
+  }
+
+  function libView() { return store.view(); }
+
+  /* 广播帧严格按合同 §3 形状（state 只在 list/config-get 回执里增补，广播不带） */
+  function viewFrame(st) {
+    return { protocol: PET_PROTOCOL, kind: "view", revision: st.revision, packages: st.packages, totalBytes: st.totalBytes, caps: caps };
+  }
+
+  function cfgFrame(st) {
+    return { protocol: PET_PROTOCOL, kind: "config", revision: st.revision, config: st.config };
+  }
+
+  /* ---------- token ---------- */
+
+  function peekToken(token, wcId) {
+    const t = tokens.get(token);
+    if (!t) return { error: "token_invalid" };
+    if (t.expiresAt <= now()) { tokens.delete(token); return { error: "token_expired" }; }
+    if (t.wcId !== wcId) return { error: "token_invalid" };
+    return { entry: t };
+  }
+
+  function consumeToken(token) { tokens.delete(token); }
+
+  function issueToken(wcId, entry) {
+    const token = petLibNewToken();
+    entry.wcId = wcId;
+    entry.expiresAt = now() + PET_LIB_PLAN_TTL_MS;
+    tokens.set(token, entry);
+    return token;
+  }
+
+  /* ---------- 计划构造 ---------- */
+
+  function planFrame(entry, token) {
+    const st = store.view();
+    let existing = null;
+    if (entry.key) {
+      for (let i = 0; i < st.packages.length; i++) {
+        if (st.packages[i].key === entry.key) {
+          existing = { key: st.packages[i].key, displayName: st.packages[i].displayName, format: st.packages[i].format };
+          entry.existingRev = st.packages[i].rev;
+          break;
+        }
+      }
+    }
+    return {
+      token: token, provider: entry.provider || null, id: entry.id || null,
+      displayName: entry.displayName || null, author: entry.author || null, license: entry.license || null,
+      format: entry.format || null, source: entry.source || null,
+      bytes: entry.bytes || null, existing: existing,
+      replaceRequested: !!existing, requiresProviderConfirmation: !!entry.needsConfirm,
+      warnings: entry.warnings || [],
+    };
+  }
+
+  /* ---------- resolve（在线 provider） ---------- */
+
+  function resolveOnline(entry, signal, wc) {
+    if (entry.provider === "awesome-codex-pet") return resolveAcp(entry, signal, wc);
+    return resolvePetdex(entry, signal, wc);
+  }
+
+  function resolveAcp(entry, signal, wc) {
+    let shaPromise;
+    if (entry.ref === "main") {
+      shaPromise = Promise.resolve().then(function () { return resolveHeadSha(fetchBounded, signal, log); });
+    } else {
+      shaPromise = Promise.resolve(entry.ref);   // 40hex 已由 parse 钉死
+    }
+    return shaPromise.then(function (sha) {
+      entry.ref = sha;
+      const url = "https://raw.githubusercontent.com/legeling/awesome-codex-pet/" + sha + "/install-manifest.json";
+      return fetchBounded(url, { route: petLibAcpRawRoute(sha), limitBytes: petFetchLimitBytes("manifest"), signal: signal });
+    }).then(function (res) {
+      const index = parsePetJson(res.bytes.toString("utf8"));
+      const rec = petLibValidateAcpIndexRecord(index, entry.id);
+      entry.manifestRecord = { sha256: rec.petJsonSha256, bytes: rec.petJsonBytes };
+      entry.atlasRecord = { sha256: rec.spritesheetSha256, bytes: rec.spritesheetBytes, width: rec.spritesheetWidth, height: rec.spritesheetHeight };
+      entry.format = rec.spriteVersionNumber;
+      entry.bytes = { manifest: rec.petJsonBytes, atlas: rec.spritesheetBytes };
+      entry.displayName = null;
+      entry.author = entry.id.indexOf("--") > 0 ? entry.id.slice(entry.id.indexOf("--") + 2) : null;
+      entry.license = null;
+      entry.warnings = [];
+      return entry;
+    });
+  }
+
+  function resolvePetdex(entry, signal, wc) {
+    const scriptUrl = "https://petdex.dev/install/" + entry.id;
+    return fetchBounded(scriptUrl, {
+      route: PET_LIB_PETDEX_SCRIPT_ROUTE, limitBytes: petFetchLimitBytes("script"), signal: signal,
+    }).then(function (res) {
+      const pair = parsePetdexScript(res.bytes.toString("utf8"));
+      entry.manifestUrl = pair.manifestUrl;
+      entry.atlasUrl = pair.imageUrl;
+      const m = pair.manifestUrl.match(/\/([a-z0-9][a-z0-9-]*)\.json$/);
+      return fetchBounded(pair.manifestUrl, {
+        route: PET_LIB_PETDEX_ASSET_ROUTE, limitBytes: petFetchLimitBytes("manifest"), signal: signal,
+        referer: PROVIDERS.petdex.assetReferer,
+      }).then(function (mres) {
+        const obj = parsePetJson(mres.bytes.toString("utf8"));
+        const out = petLibValidatePetdexManifest(obj, entry.id, null);
+        entry.manifestRecord = null;
+        entry.atlasRecord = null;
+        entry.format = out.spriteVersionNumber;
+        entry.displayName = out.displayName;
+        entry.author = null;
+        entry.license = null;
+        entry.manifestBytes = mres.bytes.length;
+        entry.bytes = { manifest: mres.bytes.length, atlas: null };
+        entry.warnings = ["no_upstream_checksum"];
+        return entry;
+      });
+    });
+  }
+
+  /* ---------- install 资产获取 ---------- */
+
+  function makeProgressReporter(task, wc) {
+    let lastAt = 0;
+    return function report(phase, received, total, force) {
+      task.phase = phase;
+      const t = now();
+      if (!force && t - lastAt < PET_LIB_PROGRESS_MIN_MS) return Promise.resolve();
+      lastAt = t;
+      return pushMsg(wc, { protocol: PET_PROTOCOL, kind: "progress", taskId: task.taskId, phase: phase, received: received, total: total });
+    };
+  }
+
+  function fetchWithProgress(url, routeOpts, task, wc, baseReceived, totalKnown) {
+    let last = 0;
+    return fetchBounded(url, {
+      route: routeOpts.route, limitBytes: routeOpts.limitBytes, signal: task.controller.signal,
+      referer: routeOpts.referer,
+      onProgress: function (received, declared) {
+        if (task.totalKnown == null && declared) {
+          task.declaredSeen = (task.declaredSeen || 0) + declared;
+          if (task.declaredSeen >= (task.totalExpected || 0)) task.totalKnown = task.declaredSeen;
+        }
+        last = baseReceived + received;
+        task.report("download", last, task.totalKnown != null ? task.totalKnown : (totalKnown || null));
+      },
+    }).then(function (res) {
+      task.baseReceived = baseReceived + res.bytes.length;
+      return res;
+    });
+  }
+
+  function acquireOnlineAssets(entry, task, wc) {
+    if (entry.provider === "awesome-codex-pet") {
+      const base = "https://raw.githubusercontent.com/legeling/awesome-codex-pet/" + entry.ref + "/pets/" + entry.id + "/";
+      task.totalExpected = entry.bytes.manifest + entry.bytes.atlas;
+      task.totalKnown = task.totalExpected;
+      task.baseReceived = 0;
+      return fetchWithProgress(base + "pet.json", { route: petLibAcpRawRoute(entry.ref), limitBytes: petFetchLimitBytes("manifest") }, task, wc, 0, task.totalExpected)
+        .then(function (m) {
+          return fetchWithProgress(base + "spritesheet.webp", { route: petLibAcpRawRoute(entry.ref), limitBytes: petFetchLimitBytes("atlas") }, task, wc, m.bytes.length, task.totalExpected)
+            .then(function (a) { return { manifestBuf: m.bytes, atlasBuf: a.bytes, atlasExt: "webp", atlasName: "spritesheet.webp" }; });
+        });
+    }
+    /* petdex：manifestUrl/atlasUrl 由 resolve 时 parsePetdexScript 抽出（内存，不进 plan） */
+    task.totalKnown = null;
+    task.totalExpected = (entry.manifestBytes || 0) + (entry.bytes && entry.bytes.atlas ? entry.bytes.atlas : 0);
+    task.baseReceived = 0;
+    return fetchWithProgress(entry.manifestUrl, {
+      route: PET_LIB_PETDEX_ASSET_ROUTE, limitBytes: petFetchLimitBytes("manifest"), referer: PROVIDERS.petdex.assetReferer,
+    }, task, wc, 0, null).then(function (m) {
+      entry.manifestBytes = m.bytes.length;
+      return fetchWithProgress(entry.atlasUrl, {
+        route: PET_LIB_PETDEX_ASSET_ROUTE, limitBytes: petFetchLimitBytes("atlas"), referer: PROVIDERS.petdex.assetReferer,
+      }, task, wc, m.bytes.length, null).then(function (a) {
+        const name = petLibBasename(entry.atlasUrl.split("?")[0]);
+        return { manifestBuf: m.bytes, atlasBuf: a.bytes, atlasExt: name.slice(-5) === ".webp" ? "webp" : "png", atlasName: name };
+      });
+    });
+  }
+
+  /* 校验链（合同 §8）：JSON → 图集头/解码 → manifest 对账 → id → 声明尺寸/哈希/字节。 */
+  function verifyAssets(entry, assets) {
+    const manifestObj = parsePetJson(assets.manifestBuf.toString("utf8"));
+    const head = petImageVerify(assets.atlasBuf, assets.atlasExt, null, nativeImage);
+    const mout = validatePetManifest(manifestObj, { width: head.width, height: head.height }, { allowLegacyV2: entry.provider === "local" });
+    if (mout.legacyV2Normalized && entry.warnings.indexOf("legacy_v2_normalized") < 0) entry.warnings.push("legacy_v2_normalized");
+    /* spritesheetPath 与实际图集文件名（基名）一致；petdex 的 -v2 变体文件名（sprite-v2.webp）
+     * 与声明别名 sprite.webp 视为同物（parsePetdexScript 已保证 -v2 成对出现）。 */
+    const sheetName = petLibBasename(assets.atlasName);
+    const declaredSheet = petLibBasename(mout.spritesheetPath);
+    const sheetAliasOk = entry.provider === "petdex" && declaredSheet === "sprite.webp" && /^sprite[a-z0-9-]*\.webp$/.test(sheetName);
+    if (declaredSheet !== sheetName && !sheetAliasOk) {
+      throw petErr("manifest_atlas_mismatch", declaredSheet + " vs " + sheetName);
+    }
+    if (mout.id !== entry.id) throw petErr("id_mismatch");
+    /* 上游对账：仅 awesome-codex-pet 有记录（petdex 无校验和；local 无外部记录） */
+    if (entry.manifestRecord) {
+      const mSha = petCrypto.createHash("sha256").update(assets.manifestBuf).digest("hex");
+      const aSha = petCrypto.createHash("sha256").update(assets.atlasBuf).digest("hex");
+      if (mSha !== entry.manifestRecord.sha256) throw petErr("hash_mismatch", "manifest");
+      if (aSha !== entry.atlasRecord.sha256) throw petErr("hash_mismatch", "atlas");
+      if (assets.manifestBuf.length !== entry.manifestRecord.bytes) throw petErr("size_mismatch", "manifest");
+      if (assets.atlasBuf.length !== entry.atlasRecord.bytes) throw petErr("size_mismatch", "atlas");
+    }
+    if (entry.atlasRecord && (head.width !== entry.atlasRecord.width || head.height !== entry.atlasRecord.height)) {
+      throw petErr("manifest_atlas_mismatch", "record dims");
+    }
+    return { manifestObj: manifestObj, head: head, manifestOut: mout };
+  }
+
+  function persistPackage(entry, assets, verified, replaceApproved, signal) {
+    return store.install({
+      key: entry.key,
+      provider: entry.provider === "local" ? "local" : entry.provider,
+      id: entry.id,
+      displayName: verified.manifestOut.displayName,
+      author: entry.author || null,
+      license: entry.license || null,
+      sourceUrl: null,
+      format: verified.manifestOut.spriteVersionNumber,
+      width: verified.head.width,
+      height: verified.head.height,
+      manifest: { name: "pet.json", bytes: assets.manifestBuf, sha256: entry.manifestRecord ? entry.manifestRecord.sha256 : undefined },
+      atlas: { name: petLibBasename(assets.atlasName), mime: verified.head.mime, bytes: assets.atlasBuf, sha256: entry.atlasRecord ? entry.atlasRecord.sha256 : undefined },
+      replaceApproved: !!replaceApproved,
+      expectedRev: replaceApproved ? (entry.existingRev != null ? entry.existingRev : null) : null,
+      signal: signal,
+    });
+  }
+
+  /* ---------- 动作实现 ---------- */
+
+  function handleList(req, wc) {
+    const st = store.view();
+    return deliverOk(wc, req.requestId, {
+      ok: true, protocol: PET_PROTOCOL, revision: st.revision, packages: st.packages,
+      totalBytes: st.totalBytes, caps: caps, state: st.state,
+    });
+  }
+
+  function handleConfigGet(req, wc) {
+    const st = config.get();
+    return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, revision: st.revision, config: st.config, state: st.state });
+  }
+
+  function handleConfigSet(req, wc) {
+    if (!Number.isInteger(req.expectedRevision) || req.expectedRevision < 0) {
+      return deliverOk(wc, req.requestId, { ok: false, error: "invalid" });
+    }
+    if (!req.patch || typeof req.patch !== "object" || Array.isArray(req.patch)) {
+      return deliverOk(wc, req.requestId, { ok: false, error: "invalid" });
+    }
+    return config.set(req.expectedRevision, req.patch).then(function (out) {
+      broadcastMsg(cfgFrame({ revision: out.revision, config: out.config, state: "ok" }));
+      return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, revision: out.revision, config: out.config });
+    }).catch(function (e) {
+      return deliverOk(wc, req.requestId, petLibEnvelope(e));
+    });
+  }
+
+  function handleResolve(req, wc) {
+    const wcId = wcIdOf(wc);
+    let plan;
+    try {
+      if (typeof req.text !== "string" || !req.text.length) throw petErr("empty");
+      if (req.provider != null && PET_LIB_PROVIDERS.indexOf(req.provider) < 0) throw petErr("unsupported_provider", String(req.provider).slice(0, 40));
+      plan = req.provider ? parsePetInputAs(req.provider, req.text) : parsePetInput(req.text);
+    } catch (e) {
+      return deliverOk(wc, req.requestId, petLibEnvelope(e, "parse"));
+    }
+    const entry = {
+      provider: plan.provider, id: plan.id, ref: plan.ref || null, kind: plan.kind || null,
+      needsConfirm: !!plan.requiresProviderConfirmation,
+      source: plan.provider || null, warnings: [],
+    };
+    if (entry.needsConfirm) {
+      entry.key = null;
+      const token = issueToken(wcId, entry);
+      return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, plan: planFrame(entry, token) });
+    }
+    if (!plan.provider || !plan.id) {
+      return deliverOk(wc, req.requestId, petLibEnvelope(petErr("unsupported_input"), "parse"));
+    }
+    try { entry.key = petKeyOf(entry.provider, entry.id); } catch (e) {
+      return deliverOk(wc, req.requestId, petLibEnvelope(e, "parse"));
+    }
+    const taskCtx = { controller: new AbortController() };
+    return resolveOnline(entry, taskCtx.controller.signal, wc).then(function () {
+      const token = issueToken(wcId, entry);
+      return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, plan: planFrame(entry, token) });
+    }).catch(function (e) {
+      if (e && e.code === "cancelled") { /* resolve 不建任务，无 cancel 入口；保险分支 */ }
+      return deliverOk(wc, req.requestId, petLibEnvelope(e, "fetch"));
+    });
+  }
+
+  function handleImportLocal(req, wc) {
+    const wcId = wcIdOf(wc);
+    if (!dialog || !BrowserWindow || typeof dialog.showOpenDialog !== "function" || typeof BrowserWindow.fromWebContents !== "function") {
+      return deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
+    }
+    const owner = BrowserWindow.fromWebContents(wc);
+    if (!owner) return deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
+    return Promise.resolve().then(function () {
+      return dialog.showOpenDialog(owner, {
+        title: "import pet",
+        filters: [{ name: "Pet package", extensions: ["zip"] }],
+        properties: ["openFile"],
+      });
+    }).then(function (picked) {
+      const file = picked && !picked.canceled && Array.isArray(picked.filePaths) && picked.filePaths.length === 1 ? picked.filePaths[0] : null;
+      if (!file) return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, cancelled: true });
+      return petFs.promises.readFile(file).catch(function (e) {
+        throw petErr("io_error", "read zip");
+      }).then(function (buf) {
+        const zip = petZipRead(buf);   // bad_zip / 超限
+        const manifestObj = parsePetJson(zip.manifestText);
+        const head = petImageVerify(zip.atlas, zip.atlasExt, null, nativeImage);
+        const mout = validatePetManifest(manifestObj, { width: head.width, height: head.height }, { allowLegacyV2: true });
+        const entry = {
+          provider: "local", id: mout.id, key: petKeyOf("local", mout.id), ref: null, kind: "local",
+          source: "local", warnings: mout.legacyV2Normalized ? ["legacy_v2_normalized"] : [],
+          displayName: mout.displayName, author: null, license: null, format: mout.spriteVersionNumber,
+          bytes: { manifest: Buffer.byteLength(zip.manifestText, "utf8"), atlas: zip.atlas.length },
+          buffers: { manifestText: zip.manifestText, atlasBuf: zip.atlas, atlasExt: zip.atlasExt, atlasName: zip.atlasName },
+        };
+        const token = issueToken(wcId, entry);
+        return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, plan: planFrame(entry, token) });
+      }).catch(function (e) {
+        return deliverOk(wc, req.requestId, petLibEnvelope(e, "verify"));
+      });
+    }).catch(function (e) {
+      return deliverOk(wc, req.requestId, petLibEnvelope(petErr("io_error", "dialog"), "store"));
+    });
+  }
+
+  function checkConcurrency(wcId) {
+    if (tasks.size >= PET_LIB_MAX_TASKS) throw petErr("busy", "global");
+    let perWc = 0;
+    tasks.forEach(function (t) { if (t.wcId === wcId) perWc++; });
+    if (perWc >= PET_LIB_TASKS_PER_WC) throw petErr("busy", "sender");
+  }
+
+  function handleInstall(req, wc) {
+    const wcId = wcIdOf(wc);
+    const peek = peekToken(req.token, wcId);
+    if (peek.error) return deliverOk(wc, req.requestId, { ok: false, error: peek.error });
+    const entry = peek.entry;
+    if (entry.needsConfirm) return deliverOk(wc, req.requestId, { ok: false, error: "invalid", detail: "provider confirmation required" });
+    /* 替换判定（合同 §3）：既有包在且未带 replaceApproved → exists（token 保留，确认后重发） */
+    const st = store.view();
+    let existingRev = null;
+    if (entry.key) {
+      for (let i = 0; i < st.packages.length; i++) {
+        if (st.packages[i].key === entry.key) { existingRev = st.packages[i].rev; break; }
+      }
+    }
+    const replaceApproved = req.replaceApproved === true;
+    if (existingRev != null && !replaceApproved) {
+      const e = petErr("exists");
+      e.detail = { key: entry.key, displayName: entry.displayName || entry.id, format: entry.format };
+      return deliverOk(wc, req.requestId, petLibEnvelope(e, "store"));
+    }
+    if (existingRev != null && entry.existingRev != null && entry.existingRev !== existingRev) {
+      return deliverOk(wc, req.requestId, petLibEnvelope(petErr("conflict", "package changed since resolve"), "store"));
+    }
+    entry.existingRev = existingRev;
+    try { checkConcurrency(wcId); } catch (e) {
+      return deliverOk(wc, req.requestId, petLibEnvelope(e));
+    }
+    consumeToken(req.token);
+    const task = {
+      taskId: petLibNewTaskId(), wcId: wcId, phase: "download",
+      controller: new AbortController(), entry: entry, startedAt: now(),
+    };
+    tasks.set(task.taskId, task);
+    task.report = makeProgressReporter(task, wc);
+    const run = Promise.resolve().then(function () {
+      let assets;
+      if (entry.buffers) {
+        assets = { manifestBuf: Buffer.from(entry.buffers.manifestText, "utf8"), atlasBuf: entry.buffers.atlasBuf, atlasExt: entry.buffers.atlasExt, atlasName: entry.buffers.atlasName };
+      } else {
+        assets = null;
+      }
+      let got = assets;
+      const p = got ? Promise.resolve(got) : acquireOnlineAssets(entry, task, wc);
+      return p.then(function (res) {
+        got = res;
+        task.report("verify", got.manifestBuf.length + got.atlasBuf.length, got.manifestBuf.length + got.atlasBuf.length, true).catch(function () { });
+        return verifyAssets(entry, got);
+      }).then(function (verified) {
+        task.report("save", got.manifestBuf.length + got.atlasBuf.length, got.manifestBuf.length + got.atlasBuf.length, true).catch(function () { });
+        return persistPackage(entry, got, verified, replaceApproved, task.controller.signal).then(function (out) {
+          tasks.delete(task.taskId);
+          broadcastMsg(viewFrame(store.view()));
+          return deliverOk(wc, req.requestId, {
+            ok: true, protocol: PET_PROTOCOL, revision: out.revision, package: out.package, taskId: task.taskId,
+          });
+        });
+      });
+    }).catch(function (e) {
+      tasks.delete(task.taskId);
+      const env = petLibEnvelope(e, "fetch");
+      if (env.error === "cancelled") { env.stage = env.stage || "fetch"; }
+      log("pet install failed:", env.error, env.detail || "");
+      return deliverOk(wc, req.requestId, env);
+    });
+    return run;
+  }
+
+  function handleCancel(req, wc) {
+    const wcId = wcIdOf(wc);
+    const task = tasks.get(req.taskId);
+    if (!task || task.wcId !== wcId) return deliverOk(wc, req.requestId, { ok: true, cancelled: false });
+    task.controller.abort();
+    return deliverOk(wc, req.requestId, { ok: true, cancelled: true });
+  }
+
+  function handleRemove(req, wc) {
+    if (!isPetKey(req.key) || !Number.isInteger(req.expectedRevision) || req.expectedRevision < 0) {
+      return deliverOk(wc, req.requestId, { ok: false, error: "invalid" });
+    }
+    return store.remove(req.key, req.expectedRevision).then(function (out) {
+      broadcastMsg(viewFrame(store.view()));
+      const cfg = config.get();
+      broadcastMsg(cfgFrame(cfg));
+      return deliverOk(wc, req.requestId, { ok: true, protocol: PET_PROTOCOL, revision: out.revision });
+    }).catch(function (e) {
+      return deliverOk(wc, req.requestId, petLibEnvelope(e, "store"));
+    });
+  }
+
+  function handleGetAsset(req, wc) {
+    if (!isPetKey(req.key) || typeof req.sha256 !== "string" || !PET_LIB_SHA_RE.test(req.sha256)) {
+      return deliverOk(wc, req.requestId, { ok: false, error: "invalid" });
+    }
+    let asset;
+    try { asset = store.readAsset(req.key); } catch (e) {
+      return deliverOk(wc, req.requestId, petLibEnvelope(e, "store"));
+    }
+    if (!asset) return deliverOk(wc, req.requestId, { ok: false, error: "not_found", stage: "store" });
+    if (asset.sha256 !== req.sha256) return deliverOk(wc, req.requestId, { ok: false, error: "hash_mismatch", stage: "verify" });
+    const chunks = Math.ceil(asset.bytes.length / PET_LIB_CHUNK_BYTES);
+    return deliverOk(wc, req.requestId, {
+      ok: true, protocol: PET_PROTOCOL, key: req.key, kind: "atlas", mime: asset.mime,
+      sha256: asset.sha256, bytes: asset.bytes.length, chunkBytes: PET_LIB_CHUNK_BYTES, chunks: chunks,
+    }).then(function () {
+      let seq = 0;
+      function next() {
+        if (seq >= chunks) {
+          return pushMsg(wc, { protocol: PET_PROTOCOL, kind: "chunk-end", key: req.key, sha256: asset.sha256, bytes: asset.bytes.length });
+        }
+        const off = seq * PET_LIB_CHUNK_BYTES;
+        const b64 = asset.bytes.slice(off, off + PET_LIB_CHUNK_BYTES).toString("base64");
+        const cur = seq;
+        seq++;
+        return pushMsg(wc, { protocol: PET_PROTOCOL, kind: "chunk", key: req.key, sha256: asset.sha256, seq: cur, total: chunks, b64: b64 }).then(function (ok) {
+          if (ok === false) return false;   // 窗口已毁/导航：停止推送（渲染端超时兜底）
+          return next();
+        });
+      }
+      return next();
+    }).catch(function () { });
+  }
+
+  /* ---------- 分发 ---------- */
+
+  function handle(req, wc) {
+    if (!req || typeof req !== "object" || !wc || typeof wc.id === "undefined") return;
+    if (!store || !config) {
+      if (typeof req.requestId === "string" && req.requestId.length <= 120) {
+        deliverOk(wc, req.requestId, { ok: false, kind: "unavailable", error: "restart required" });
+      }
+      return;
+    }
+    if (typeof req.requestId !== "string" || !req.requestId || req.requestId.length > 120) return;   // 无法回执，静默丢弃
+    const action = typeof req.action === "string" ? req.action : "";
+    if (action.indexOf("pet-lib-") !== 0 && action.indexOf("pet-config-") !== 0) {
+      deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
+      return;
+    }
+    const allowed = PET_LIB_REQ_KEYS[action];
+    if (!allowed) {
+      deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
+      return;
+    }
+    const keys = Object.keys(req);
+    for (let i = 0; i < keys.length; i++) {
+      if (allowed.indexOf(keys[i]) < 0) { deliverOk(wc, req.requestId, { ok: false, error: "invalid" }); return; }
+    }
+    switch (action) {
+      case "pet-lib-list": return handleList(req, wc);
+      case "pet-config-get": return handleConfigGet(req, wc);
+      case "pet-config-set": return handleConfigSet(req, wc);
+      case "pet-lib-resolve": return handleResolve(req, wc);
+      case "pet-lib-import-local": return handleImportLocal(req, wc);
+      case "pet-lib-install": return handleInstall(req, wc);
+      case "pet-lib-cancel": return handleCancel(req, wc);
+      case "pet-lib-remove": return handleRemove(req, wc);
+      case "pet-lib-get-asset": return handleGetAsset(req, wc);
+      default:
+        deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
+    }
+  }
+
+  function cancelByWc(wcId) {
+    const doomed = [];
+    tasks.forEach(function (t, id) { if (t.wcId === wcId) doomed.push(id); });
+    doomed.forEach(function (id) {
+      const t = tasks.get(id);
+      tasks.delete(id);
+      try { t.controller.abort(); } catch (e) { }
+    });
+    const deadTokens = [];
+    tokens.forEach(function (t, tok) { if (t.wcId === wcId) deadTokens.push(tok); });
+    deadTokens.forEach(function (tok) { tokens.delete(tok); });
+  }
+
+  function disposeAll() {
+    tasks.forEach(function (t) { try { t.controller.abort(); } catch (e) { } });
+    tasks.clear();
+    tokens.clear();
+  }
+
+  function status() {
+    const taskRows = [];
+    tasks.forEach(function (t) { taskRows.push({ taskId: t.taskId, wcId: t.wcId, phase: t.phase }); });
+    return { protocol: PET_PROTOCOL, tasks: taskRows, tokens: tokens.size, broadcast: !!broadcast };
+  }
+
+  return {
+    handle: handle,
+    cancelByWc: cancelByWc,
+    disposeAll: disposeAll,
+    view: function () {
+      const st = store.view();
+      return { revision: st.revision, packages: st.packages, totalBytes: st.totalBytes, caps: caps, state: st.state };
+    },
+    status: status,
+  };
+}
+
+/* ---------- 默认组装（inject-main 用） ---------- */
+
+function createPetLibraryDefault(opts) {
+  const o = opts || {};
+  const root = o.root || undefined;   // 缺省走 store/config 自身默认（ZUSAGE_PETS_DIR env / 用户目录）
+  const electron = o.electron || {};
+  const store = createPetStore(root ? { root: root } : undefined);
+  const config = createPetConfig(root ? { root: root } : undefined);
+  const log = o.log || function () { };
+  try { store.recover().catch(function (e) { log("pet store recover failed:", e && e.message); }); } catch (e) { log("pet store recover failed:", e && e.message); }
+  return createPetLibrary({
+    store: store,
+    config: config,
+    nativeImage: electron.nativeImage || null,
+    dialog: electron.dialog || null,
+    BrowserWindow: electron.BrowserWindow || null,
+    push: o.push,
+    deliver: o.deliver,
+    broadcast: o.broadcast,
+    log: log,
+    now: o.now,
+  });
+}
+
+const PET_LIB_INTERNALS = {
+  REQ_KEYS: PET_LIB_REQ_KEYS,
+  CAPS: PET_LIB_CAPS,
+  PLAN_TTL_MS: PET_LIB_PLAN_TTL_MS,
+  CHUNK_BYTES: PET_LIB_CHUNK_BYTES,
+  PROGRESS_MIN_MS: PET_LIB_PROGRESS_MIN_MS,
+  MAX_TASKS: PET_LIB_MAX_TASKS,
+  TASKS_PER_WC: PET_LIB_TASKS_PER_WC,
+  ACP_API_ROUTE: PET_LIB_ACP_API_ROUTE,
+  ACP_API_COMMIT_URL: PET_LIB_ACP_API_COMMIT_URL,
+  PETDEX_SCRIPT_ROUTE: PET_LIB_PETDEX_SCRIPT_ROUTE,
+  PETDEX_ASSET_ROUTE: PET_LIB_PETDEX_ASSET_ROUTE,
+  acpRawRoute: petLibAcpRawRoute,
+  safeDetail: petLibSafeDetail,
+  envelope: petLibEnvelope,
+  basename: petLibBasename,
+  validateAcpIndexRecord: petLibValidateAcpIndexRecord,
+  isPublicIp: petIsPublicIp,
+  assertAllowedUrl: petAssertAllowedUrl,
+};
+
+module.exports = { createPetLibrary: createPetLibrary, createPetLibraryDefault: createPetLibraryDefault, PET_PROTOCOL: 1, _internals: PET_LIB_INTERNALS };

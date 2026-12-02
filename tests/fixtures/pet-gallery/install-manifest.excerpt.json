@@ -1,0 +1,170 @@
+{
+  "_excerptMeta": {
+    "counts": {
+      "v1": 142,
+      "v2": 246
+    },
+    "excerptNote": "12 条代表性记录（V1/V2 各半、有/无 localizedNames 各半）；173KB 全量索引不入库",
+    "fetchedAtUTC": "2026-12-02T10:28:05Z",
+    "fullBytes": 173683,
+    "fullSha256": "52a68488afc19f13e56e6a4594c01c9d7d4c6e8795d59ec3e4b220bc7b1bbc04",
+    "pinnedCommit": "f391d5a4b9f2217bdeaeee1b6e7b42b1e6c55007",
+    "ref": "main",
+    "repository": "legeling/awesome-codex-pet",
+    "sourceUrl": "https://raw.githubusercontent.com/legeling/awesome-codex-pet/f391d5a4b9f2217bdeaeee1b6e7b42b1e6c55007/install-manifest.json",
+    "topLevelKeys": [
+      "schemaVersion",
+      "repository",
+      "ref",
+      "pets"
+    ],
+    "totalEntries": 388
+  },
+  "pets": {
+    "ace-taffy--legeling": {
+      "localizedNames": {
+        "en": "Ace Taffy",
+        "zh": "永雏塔菲"
+      },
+      "name": "永雏塔菲",
+      "petJsonBytes": 255,
+      "petJsonSha256": "2722fa4479905d82e6dc839f1b8e0b5a22c7e08559f4ad03ebadd244be4b11aa",
+      "spriteVersionNumber": 2,
+      "spritesheetBytes": 2147728,
+      "spritesheetHeight": 2288,
+      "spritesheetSha256": "3be42a1770988b61e34bad4e0b2010277cf3e25a7d92b5d558d9ecef57a4e78f",
+      "spritesheetWidth": 1536
+    },
+    "acheron--lingxiaotian": {
+      "localizedNames": {
+        "en": "Acheron",
+        "zh": "黄泉"
+      },
+      "name": "Acheron",
+      "petJsonBytes": 276,
+      "petJsonSha256": "f6c7c941ca422408ff884bcc72de29571123f02b87bad9965d3d8cc22f6b91da",
+      "spriteVersionNumber": 1,
+      "spritesheetBytes": 2399244,
+      "spritesheetHeight": 1872,
+      "spritesheetSha256": "fc34319c614cebcfbd7efabb10b9bcebaef039bc487c243402b791f607c9cfda",
+      "spritesheetWidth": 1536
+    },
+    "aemeath-mini--cunuo": {
+      "name": "Aemeath Mini",
+      "petJsonBytes": 247,
+      "petJsonSha256": "c38525188a7d0b9505c7409b150dd12b9b0989493fb66e6e3f68518fce3144a7",
+      "spriteVersionNumber": 1,
+      "spritesheetBytes": 1091856,
+      "spritesheetHeight": 1872,
+      "spritesheetSha256": "f6b2677b8e16bf1b73b0425e60bb6439bac803e108e073ef9b9dc128a762a1dc",
+      "spritesheetWidth": 1536
+    },
+    "agamemnon--kazecreator": {
+      "name": "Agamemnon",
+      "petJsonBytes": 337,
+      "petJsonSha256": "83c1e936d8a56404192d815d7e34e66304f93895723ea97fb55c3be413493a21",
+      "spriteVersionNumber": 2,
+      "spritesheetBytes": 2173036,
+      "spritesheetHeight": 2288,
+      "spritesheetSha256": "e48c0d0d1f4c85c250d16846780d7759719523c42e246a4dc66328523b8d038c",
+      "spritesheetWidth": 1536
+    },
+    "agumon--legeling": {
+      "localizedNames": {
+        "en": "Agumon",
+        "zh": "亚古兽"
+      },
+      "name": "Agumon",
+      "petJsonBytes": 275,
+      "petJsonSha256": "8994ec2b3b2ad6cf08d8f65cd932e87303ded49d194a974b58501aac83b7b934",
+      "spriteVersionNumber": 2,
+      "spritesheetBytes": 1571906,
+      "spritesheetHeight": 2288,
+      "spritesheetSha256": "14f206b128152636ffd4d180dbe90db983af8f05d965987a289628d9ba00bf02",
+      "spritesheetWidth": 1536
+    },
+    "ai-hayasaka--zhou-jianwen": {
+      "localizedNames": {
+        "en": "Ai Hayasaka",
+        "zh": "早坂爱"
+      },
+      "name": "Ai Hayasaka",
+      "petJsonBytes": 271,
+      "petJsonSha256": "77e646accd3edd426e76b462a38e81884c90987e1cf089617ac04885ffcff295",
+      "spriteVersionNumber": 2,
+      "spritesheetBytes": 1538978,
+      "spritesheetHeight": 2288,
+      "spritesheetSha256": "f776e35e08794e04bcb7cdc6a8850f2cbd55d8a82d20e27630b163a313a906b5",
+      "spritesheetWidth": 1536
+    },
+    "aiko--chenxin-dlut": {
+      "localizedNames": {
+        "en": "Aiko",
+        "zh": "爱子"
+      },
+      "name": "Aiko",
+      "petJsonBytes": 255,
+      "petJsonSha256": "6ab63f9093209038ad1335aee94370276e5f42e7acfec15703d2fb7885e07c27",
+      "spriteVersionNumber": 1,
+      "spritesheetBytes": 1664574,
+      "spritesheetHeight": 1872,
+      "spritesheetSha256": "3ba8f22abc01614096d5a4638a917500ec39021a067fdd931578c529ce66af53",
+      "spritesheetWidth": 1536
+    },
+    "aimisi--legeling": {
+      "name": "爱弥斯",
+      "petJsonBytes": 259,
+      "petJsonSha256": "db8eafa0b50cf0114f48a71fa7b17c547f0a011f703e89be3b4e76a5c3a8fae9",
+      "spriteVersionNumber": 2,
+      "spritesheetBytes": 2884200,
+      "spritesheetHeight": 2288,
+      "spritesheetSha256": "eec5c8af36c9a4a521ec52d5c383e898fc772e7bc8d7e3a46b63015392a1825c",
+      "spritesheetWidth": 1536
+    },
+    "alphonse--legeling": {
+      "name": "阿尔冯斯",
+      "petJsonBytes": 271,
+      "petJsonSha256": "b4be9baacb4c1e1d9214e00b53912aca1ea8b24b59b48fc8d8775ac90d3a8802",
+      "spriteVersionNumber": 2,
+      "spritesheetBytes": 2736600,
+      "spritesheetHeight": 2288,
+      "spritesheetSha256": "087afc34e5db292149d6ed2bfdef93ef7618cf88c1866517422c9c82e201abdc",
+      "spritesheetWidth": 1536
+    },
+    "apu--xchangee": {
+      "name": "Apu",
+      "petJsonBytes": 244,
+      "petJsonSha256": "c33c4804bbb65d0445d791a3118acc3157d745acb1f311b7250da6da6bb27a0e",
+      "spriteVersionNumber": 1,
+      "spritesheetBytes": 1916672,
+      "spritesheetHeight": 1872,
+      "spritesheetSha256": "315868428da4962bc38bc9ce0c5e6c1ff7e52bd548b3e5ef1a527469b73f1ab6",
+      "spritesheetWidth": 1536
+    },
+    "azuma--tairazuma": {
+      "name": "Azuma",
+      "petJsonBytes": 441,
+      "petJsonSha256": "ca672d7a4a4cb998bec0127069ba56a615e4c341bb71916a08bc44c650c8227b",
+      "spriteVersionNumber": 1,
+      "spritesheetBytes": 1802912,
+      "spritesheetHeight": 1872,
+      "spritesheetSha256": "12a98bbecf15c2331121efeb0b43a66c7c9116b68d866c599b4f2d2bf1a2fe77",
+      "spritesheetWidth": 1536
+    },
+    "firefly--lingxiaotian": {
+      "localizedNames": {
+        "en": "Firefly",
+        "zh": "流萤"
+      },
+      "name": "Firefly",
+      "petJsonBytes": 240,
+      "petJsonSha256": "b4c0f329c086f22876a8a6074c1468ba00a1593a4f4ccb9427744525f4bc90da",
+      "spriteVersionNumber": 1,
+      "spritesheetBytes": 2214516,
+      "spritesheetHeight": 1872,
+      "spritesheetSha256": "bd0a0deea6bfac69cfd6ebbec02e254536a6276a3958e5794a1b256aed074583",
+      "spritesheetWidth": 1536
+    }
+  },
+  "schemaVersion": 1
+}
