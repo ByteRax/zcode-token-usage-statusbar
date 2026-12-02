@@ -88,7 +88,7 @@
 
 行为与复杂度验证使用实际 overlay 分片及 Windows Node VM：1 / 100 / 1000 行下每个标识仍唯一归属本行；移位的旧标识被清理并在正确槽位补建。对照实验中旧 100 行实现进行了 5050 次数组引用比较；候选 100 与 1000 行稳定对账各进行 N 次 `Set#has`，数组比较为 0。移除修复、恢复 `live.indexOf(mark)` 后，计数回归按预期失败。相关任务侧栏、生命周期、可见性、消息观察、代际锁定的七个 Node 测试文件共 223 项通过，0 失败、0 跳过；UI Lab 生成检查、`sync_plugin.py --check` 与 `build_overlay.py --check` 通过。最新 main 上的 `check_all.py --quick` 未通过：Node 语法预检访问被忽略的 `zusage-mobile.user.js` 路径时，在当时的受限环境访问短路径形式 `C:\Users\TANRAN~1\AppData` 报 `EPERM`；未见与本次改动文件相关的错误。
 
-完整 Windows 检查在 v541 阶段于 neutralized `GIT_CONFIG_*` 环境下完成：Node 4666 项中 4592 通过、41 失败、33 跳过；日志中的 41 个失败全部来自 `tests/account-hub.test.cjs`，在 `account-core.cjs:restrictWindowsAccess` 处因当前隔离运行权限无法设置临时目录 ACL 而报 `无法保护账号数据的 Windows 文件权限`。Python 2049 项通过、0 失败、69 项跳过。候选分支前一轮的 `test_release_tool` 初始化红灯随清除宿主注入的无效 Git 配置消失。干净 `main` 基线复跑同一账号管家用例也得到相同 ACL 错误；另一次基线全量日志中的 7 个 `overlay-pill-theme` 隔离浏览器场景因浏览器未启动而超时。后一现象属于那次基线运行的浏览器夹具限制，不是候选日志中 41 个失败的组成部分。以上是 v541 阶段历史全量结果，不代表 v549 全量测试通过。
+完整 Windows 检查在 v541 阶段于 neutralized `GIT_CONFIG_*` 环境下完成：Node 4666 项中 4592 通过、41 失败、33 跳过；日志中的 41 个失败全部来自 `tests/account-hub.test.cjs`，在 `account-core.cjs:restrictWindowsAccess` 处因当前隔离运行权限无法设置临时目录 ACL 而报 `无法保护账号数据的 Windows 文件权限`。Python 2049 项通过、0 失败、69 项跳过。候选分支前一轮的 `test_release_tool` 初始化红灯随清除宿主注入的无效 Git 配置消失。干净 `main` 基线复跑同一账号管家用例也得到相同 ACL 错误；另一次基线全量日志中的 7 个 `overlay-pill-theme` 隔离浏览器场景因浏览器未启动而超时。后一现象属于那次基线运行的浏览器夹具限制，不是候选日志中 41 个失败的组成部分。以上是 v541 阶段历史全量结果，不代表后续顺延版本（v549/v553）全量测试通过。
 
 该 v541 阶段尚未部署到任何 ZCode 运行目录，也未热重载；真实任务侧栏和多 Goal 宿主数据未采集。CPU、renderer 帧 P95、Long Task、输入/滚动延迟、IPC、SQLite 与长期内存/句柄仍未测量。该算法优化是独立的可审查候选，不能据此声称原 Windows 多 Goal 卡顿目标已完成；Windows 实机 A/B 与隔离 profile 压力矩阵仍是整体专项的阻断项。
 

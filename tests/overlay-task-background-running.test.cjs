@@ -25,8 +25,9 @@ class FakeEl {
   constructor(tag) {
     this.tag = tag;
     this.attrs = {};
-    this.children = [];
-    this.parentNode = null;
+    /* 回链字段设为不可枚举，避免断言失败时 Node util.inspect 沿整棵 1000 行树展开引发差分膨胀 */
+    Object.defineProperty(this, 'children', { value: [], writable: true, configurable: true });
+    Object.defineProperty(this, 'parentNode', { value: null, writable: true, configurable: true });
     this.className = '';
     this.textContent = '';
   }
@@ -202,7 +203,7 @@ function checkInvariants(doc, note) {
     const n = slot ? slot.querySelectorAll('[' + ATTR + ']').length : 0;
     if (shown) { wantN++; assert.equal(n, 1, (note || '') + '应亮的标题，其槽里应恰有一枚标识'); }
     else assert.equal(n, 0, (note || '') + '不应亮的标题，其槽里不得有标识');
-    assert.equal(title.previousElementSibling, null, (note || '') + '标题前面不得插入任何节点');
+    assert.ok(!title.previousElementSibling, (note || '') + '标题前面不得插入任何节点');
   }
   assert.equal(marks.length, wantN, (note || '') + '标识总数应等于应亮标题数');
   for (const m of marks) {
@@ -232,7 +233,7 @@ function boot(rows, opts) {
   vm.createContext(sb);
   if (opts.membershipCounters) {
     vm.runInContext(`
-      globalThis.__zuTbrMembershipCounters = { arrayComparisons: 0, setLookups: 0 };
+      globalThis.__zuTbrMembershipCounters = { arrayComparisons: 0, setLookups: 0, setConstructs: 0 };
       const oldIndexOf = Array.prototype.indexOf;
       Array.prototype.indexOf = function (needle, from) {
         if (this.length && this[0] && this[0].className === "zu-tbr") {
@@ -245,10 +246,17 @@ function boot(rows, opts) {
         }
         return oldIndexOf.call(this, needle, from);
       };
-      const oldSetHas = Set.prototype.has;
-      Set.prototype.has = function (needle) {
+      const OrigSet = globalThis.Set;
+      const oldSetHas = OrigSet.prototype.has;
+      OrigSet.prototype.has = function (needle) {
         if (needle && needle.className === "zu-tbr") globalThis.__zuTbrMembershipCounters.setLookups++;
         return oldSetHas.call(this, needle);
+      };
+      globalThis.Set = class TrackedSet extends OrigSet {
+        constructor(...args) {
+          super(...args);
+          globalThis.__zuTbrMembershipCounters.setConstructs++;
+        }
       };
     `, sb);
   }
@@ -277,9 +285,11 @@ test('批量对账：1、100 与 1000 行的标识归属检查按引用集合线
 
     counters.arrayComparisons = 0;
     counters.setLookups = 0;
+    counters.setConstructs = 0;
     b.sb.zuTbrSync();
     assert.equal(counters.arrayComparisons, 0, '稳定对账不线性扫描已存活标识数组');
     assert.equal(counters.setLookups, count, '每枚现有标识只做一次身份集合查询');
+    assert.equal(counters.setConstructs, 1, '稳定对账只在单拍内新建局部 Set，不跨拍持有');
     checkInvariants(b.doc, `${count} 行稳定对账后：`);
 
     const moved = [];
@@ -291,10 +301,12 @@ test('批量对账：1、100 与 1000 行的标识归属检查按引用集合线
     }
     counters.arrayComparisons = 0;
     counters.setLookups = 0;
+    counters.setConstructs = 0;
     b.sb.zuTbrSync();
     assert.equal(counters.arrayComparisons, 0, '修复被移位标识也不扫描存活数组');
     assert.equal(counters.setLookups, count + moved.length,
       '每个现存及新建标识均只检查一次归属');
+    assert.equal(counters.setConstructs, 1, '修复移位标识同样只在单拍内新建局部 Set');
     checkInvariants(b.doc, `${count} 行修复后：`);
   }
 });
