@@ -1952,6 +1952,7 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
   it("acquireInstallLock: helper that overflows stdout without a verdict line is dependency-unavailable", async () => {
     const tmp = await mkTmpDir("ff-r3-lock-");
     try {
+      const t0 = Date.now();
       const res = await _internals.acquireInstallLock({
         runtimeDir: tmp,
         lockPath: path.join(tmp, "tools", "fastfetch", "locks", "install.lock"),
@@ -1963,6 +1964,7 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
       });
       assert.equal(res.ok, false);
       assert.equal(res.errorCode, ERROR_CODES.DEPENDENCY_UNAVAILABLE);
+      assert.ok(Date.now() - t0 < 2500, "output overflow must fail fast instead of waiting for the 5s acquire timeout");
     } finally {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
