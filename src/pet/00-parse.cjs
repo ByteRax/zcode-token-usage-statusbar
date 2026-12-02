@@ -482,6 +482,23 @@ function parsePetInput(text) {
     }
     throw petErr("unsupported_input");
   }
+  /* 6.5) curl … <url> | sh|bash 形态（不含其它 shell 元字符）：在兜底前先对 URL 做
+   *      https 协议与主机白名单校验——非 https（含协议相对 //host）抛 unsafe_url，
+   *      主机不在允许列表抛 unsupported_host，避免落入第 7 步因含 '|' 误报 second_command。
+   *      主机合法但未命中步骤 3/4 时不截留，原样落回既有分支。 */
+  m = s.match(/^curl\s+([^;&|`<>()$]+?)\s*\|\s*(?:sh|bash)(?:\s+-s\s+--[^;&|`<>()$]*)?$/);
+  if (m) {
+    const parts = m[1].trim().split(/\s+/);
+    for (let i = 0; i < parts.length; i++) {
+      let tok = parts[i];
+      if (tok.length >= 2 && ((tok[0] === "'" && tok[tok.length - 1] === "'") || (tok[0] === '"' && tok[tok.length - 1] === '"'))) {
+        tok = tok.slice(1, -1);
+      }
+      if (/^(?:[a-z][a-z0-9+.-]*:\/\/|\/\/)/i.test(tok)) {
+        petParseHttpsUrl(tok, PROVIDERS.hosts);
+      }
+    }
+  }
   /* 7) 兜底分流：标识符形状（大小写错/下划线/超长/保留名等）→ bad_id；
    *    shell 元字符 → second_command；其余 → unsupported_input。 */
   if (/^[a-z0-9_-]+$/i.test(s)) throw petErr("bad_id");

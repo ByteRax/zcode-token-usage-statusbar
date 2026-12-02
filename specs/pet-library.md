@@ -65,10 +65,11 @@
 | `pet-lib-import-local` | `{}` | 主进程弹原生文件选择器 → 先 `stat`（非普通文件或超过 16 MiB 直接回 `bad_zip`，不读入内存）→ `{ok, protocol:1, plan}` 或 `{ok, cancelled:true}` |
 | `pet-lib-install` | `{token, replaceApproved?}` | `{ok, protocol:1, revision, package, taskId}` |
 | `pet-lib-cancel` | `{taskId}` | `{ok, cancelled}` |
-| `pet-lib-remove` | `{key, expectedRevision}` | `{ok, protocol:1, revision}` |
+| `pet-lib-remove` | `{key, expectedRevision}` | `{ok, protocol:1, revision}`（`expectedRevision` 为客户端最近一次 `view` 帧的**库 `revision`**） |
 | `pet-lib-get-asset` | `{key, sha256}` | `{ok, protocol:1, key, kind, mime, sha256, bytes, chunkBytes, chunks}` + 分块推送 |
 
 - `plan` 不含 URL/路径；`token` 不透明，绑定发起窗口、resolve 时记下的既有包 revision（不存在记 0）、10 分钟 TTL、单次消费。在途计划每窗口最多 4 个、全局 16 个，超出挤掉最早到期的那个（被挤掉的令牌再用 = `token_invalid`，重新 resolve 即可），签发时顺手清扫过期令牌。`plan.sameContent:true` 表示与既有包同内容（acp 以 index 记录的哈希/字节、本地导入以缓冲哈希判定；petdex 无校验和记录恒 `false`）：此时 `replaceRequested` 为 `false`，install 不下载、不写盘，直接幂等成功。install 时既有包 revision 与 resolve 记下的不同（含 resolve 后被别的窗口装上或删掉）一律 `conflict`。
+- `pet-lib-remove` 的 `expectedRevision` 核对的是客户端最近一次 `view` 帧的**库 `revision`**（`index.json` 整体修订号，与 `pet-lib-list`、`view` 推送和成功回执里的 `revision` 字段一致）；不符即 `conflict`。包条目自身的 `rev` 只用于安装/替换的 ABA 判定（`existingRev`），两者不是同一字段。
 - 失败信封 `{ok:false, error:<码>, stage?, httpStatus?, detail?}`；模块缺席 `{ok:false, kind:"unavailable", error:"restart required"}`；未知子动作 `kind:"unsupported"`。
 - 主进程 → 渲染端推送 `window.__zusagePetLib({protocol:1, kind, …})`：`view`（库快照，广播可信主窗口）、`config`（广播）、`progress`（只发发起窗口，≥200ms 节流，总量未知时 `total:null`）、`chunk`/`chunk-end`（只发请求窗口，每块原始 256 KiB，逐块等待送达）。
   - 广播的扇出在装配处由 `electron.webContents` 派生，每个目标各自过 `petPush` 的可信主窗口门（远端页收不到）；装配方既没给 webContents 也没给 broadcast 时只推发起窗口，`status().broadcast` 如实为 `false`。petdex 两文件都没有字节数记录，下载进度全程 `total:null`（不拿首文件的 `Content-Length` 当总量）。
@@ -90,7 +91,7 @@
 - Awesome Codex Pet：`npx --yes @legeling/codex-pet[@x.y.z] install <pet-slug--author-slug> [--force] [--no-stats] [--raw-base <url>]`；`--raw-base` 只认 `main` 或完整 40 位提交号的 `raw.githubusercontent.com/legeling/awesome-codex-pet/<ref>`；历史 shell 写法（含 `--proto '=https' --tlsv1.2`）作为惰性语法识别；详情页 `https://codexpet.top/pets/<id>`。
 - Petdex：`npx petdex[@x.y.z] install <slug>`、`petdex install <slug>`、`curl -sSf|-fsSL https://petdex.dev/install/<slug> | sh|bash`、详情页 `https://petdex.dev/[zh/]pets/<slug>`。安装脚本只当文本读（≤2 MiB），抽取 `assets.petdex.dev` 上同目录、同查询串、唯一一对资源；两种命名形态都认且后缀必须成对（`petjson.json`+`sprite.webp`、`petjson-v2.json`+`sprite-v2.webp`）。Petdex 清单声明的 `spritesheetPath` 是安装后的逻辑名（官方脚本 `curl … sprite-v2.webp -o "$PET_DIR/spritesheet.webp"`，2026-12-02 实抓 `https://petdex.dev/install/boba` 与 `/install/mochi`），所以校验按版本核对**下载文件名**（V2 ↔ `sprite-v2.webp`、V1 ↔ `sprite.webp`），入库统一用声明名；acp 与本地 ZIP 仍要求声明名 == 实际文件名。
 - 裸 slug → `requiresProviderConfirmation`，由用户在 UI 二选一后带 `provider` 重发。
-- 历史第三画廊与其它形态 → `unsupported_provider`（提示复制画廊当前命令）。
+- 历史第三画廊与其它形态 → `unsupported_provider`（提示复制画廊当前命令）；形如 `curl … <url> | sh|bash`（不含其它 shell 元字符）但 URL 主机不在允许列表时判 `unsupported_host`，缺少 `https://` 协议（含协议相对 `//host`）时判 `unsafe_url`，不落入 `second_command`。
 - manifest：拒绝重复 JSON 键、原型污染键、NaN/Infinity、未知顶层键、控制字符与双向控制符；`spritesheetPath` 只允许三个固定文件名；声明版本必须与实际图集尺寸一致（在线来源不一致即拒绝；缺版本的历史 V2 仅本地导入可显式规范化并提示 `legacy_v2_normalized`）。
 
 ## 8. 下载与校验

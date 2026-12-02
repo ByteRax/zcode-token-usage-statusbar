@@ -436,8 +436,9 @@ function createPetStore(opts) {
   }
 
   /* 移除：unpublish（index 先去掉条目）→ 删目标包目录（失败留待 GC）→
-   * 从 config enabledCustomIds 剔除（§5）。expectedRev 不符 throw conflict；
-   * 键不存在 throw not_found。只删这一个键的目录。 */
+   * 从 config enabledCustomIds 剔除（§5）。expectedRev 是库 revision（st.revision，
+   * 与 view 帧/回执里的 revision 一致；包自身的 rev 只用于 install/replace 的 ABA 判定），
+   * 不符 throw conflict；键不存在 throw not_found。只删这一个键的目录。 */
   function removeOnce(key, expectedRev) {
     if (!isPetKey(key)) throw petErr("invalid", "key");
     const marker = lockMarker();
@@ -449,7 +450,7 @@ function createPetStore(opts) {
       let idx = -1;
       for (let i = 0; i < st.packages.length; i++) if (st.packages[i].key === key) { idx = i; break; }
       if (idx < 0) throw petErr("not_found", key);
-      if (st.packages[idx].rev !== expectedRev) throw petErr("conflict", "revision");
+      if (st.revision !== expectedRev) throw petErr("conflict", "revision");
       const packages = st.packages.slice();
       packages.splice(idx, 1);
       const rev = st.revision + 1;
