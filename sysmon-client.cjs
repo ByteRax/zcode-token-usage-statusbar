@@ -1111,6 +1111,8 @@ async function rcSampleTemperatureFastfetch(ctx, plat) {
       if (st.operation && typeof st.operation === "object") return rcFfError("busy");
       if (st.component === "uninstalling" || st.component === "authorizing") return rcFfError("busy");
       if (st.error === "integrity-failed") return rcFfUnavailable("integrity-failed");
+      // 带着 source 的 null 是瞬态（读取跨越了提交/卸载栅栏，或实例正在销毁）：按 busy 短退避，不能落 600s 的「未安装」
+      if (st.source || st.component === "ready") return rcFfError("busy");
     }
     return rcFfUnavailable("fastfetch-not-installed");
   }

@@ -177,7 +177,7 @@ const INSTALL_VERSION_TIMEOUT_MS = 8000;
 const INSTALL_SAMPLE_TIMEOUT_MS = 15000;
 const LOCK_ACQUIRE_TIMEOUT_MS = 5000;
 const LOCK_RELEASE_TIMEOUT_MS = 3000;
-const PROBE_BARRIER_TIMEOUT_MS = 3000;
+const PROBE_BARRIER_TIMEOUT_MS = 4000;   // 必须 > 探测寿命（DEFAULT_PROBE_TIMEOUT_MS + SIGKILL 宽限 500ms）
 const DETECT_COOLDOWN_MS = 5000;
 const PROGRESS_THROTTLE_MS = 250;
 const WIN_RENAME_DELAYS = [100, 200, 300, 500, 800];
@@ -689,15 +689,18 @@ function parseCentralDirectory(buf) {
     return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "central directory trailing bytes" };
   }
 
-  // 检查所有条目物理区间不得重叠，且禁止前置 SFX/polyglot 字节
+  // 检查所有条目物理区间首尾相接：禁止前置 SFX/polyglot 字节、条目间夹带字节、末条目到中央目录之间夹带字节
   const sorted = entries.slice().sort((a, b) => a.localHeaderOffset - b.localHeaderOffset);
   if (sorted.length > 0 && sorted[0].localHeaderOffset !== 0) {
     return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "leading prefix before first entry forbidden" };
   }
   for (let i = 1; i < sorted.length; i++) {
-    if (sorted[i].localHeaderOffset < sorted[i - 1].dataEnd) {
-      return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "overlapping archive entries" };
+    if (sorted[i].localHeaderOffset !== sorted[i - 1].dataEnd) {
+      return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "overlapping archive entries or gap between entries" };
     }
+  }
+  if (sorted.length > 0 && sorted[sorted.length - 1].dataEnd !== cdOffset) {
+    return { ok: false, errorCode: ERROR_CODES.ARCHIVE_INVALID, reason: "gap between last entry and central directory" };
   }
 
   return { ok: true, entries };
@@ -1516,7 +1519,7 @@ async function ensureManagedDirChain(baseDir, segments, platform = process.platf
     err.errorCode = ERROR_CODES.INTEGRITY_FAILED;
     throw err;
   }
-  const baseReal = fs.realpathSync.native(baseDir);
+  const baseReal = await fsPromises.realpath(baseDir);
   let cur = baseDir;
   for (const seg of segments) {
     cur = path.join(cur, seg);
@@ -1531,7 +1534,7 @@ async function ensureManagedDirChain(baseDir, segments, platform = process.platf
       err.errorCode = ERROR_CODES.INTEGRITY_FAILED;
       throw err;
     }
-    const curReal = fs.realpathSync.native(cur);
+    const curReal = await fsPromises.realpath(cur);
     if (!isRealPathInside(curReal, baseReal, platform)) {
       const err = new Error("managed directory escaped baseDir");
       err.errorCode = ERROR_CODES.INTEGRITY_FAILED;
@@ -1571,8 +1574,8 @@ async function safeRemoveManagedTree(targetPath, allowedParentDir, fsPromises = 
     if (!chainOk) {
       throw new Error("symlink detected in managed parent chain");
     }
-    const baseReal = fs.realpathSync.native(resolvedBase);
-    const parentReal = fs.realpathSync.native(resolvedParent);
+    const baseReal = await fsPromises.realpath(resolvedBase);
+    const parentReal = await fsPromises.realpath(resolvedParent);
     if (!isRealPathInside(parentReal, baseReal, platform)) {
       throw new Error("allowedParentDir realpath escaped runtimeDir");
     }
@@ -1618,12 +1621,14 @@ async function writeExclusiveFile(filePath, data, mode = 0o644, platform = proce
   }
 }
 
+/* UNC 与设备路径一律不接受（导入源、外部二进制真路径共用） */
+function isUncOrDevicePath(p) {
+  if (typeof p !== "string" || !p) return true;
+  return p.startsWith("\\\\") || p.startsWith("//") || /^\\\\\?\\UNC\\/i.test(p) || /^\\\\\.\\/.test(p);
+}
+
 async function copyRegularFileExclusive(srcPath, dstPath, expectedSize, platform = process.platform, fsPromises = fsp) {
-  if (
-    typeof srcPath !== "string" || !srcPath ||
-    srcPath.startsWith("\\\\") || srcPath.startsWith("//") ||
-    /^\\\\\?\\UNC\\/i.test(srcPath) || /^\\\\\.\\/.test(srcPath)
-  ) {
+  if (isUncOrDevicePath(srcPath)) {
     const err = new Error("import source UNC or device path forbidden");
     err.errorCode = ERROR_CODES.ARCHIVE_INVALID;
     throw err;
@@ -1776,6 +1781,7 @@ function createFastfetchManager(options) {
   let activeOpAbort = null;
   let activeOpPromise = null;
   let samplingPaused = false;
+  let runtimeEpoch = 0;           // 磁盘上的运行时每次被替换/卸载、以及 dispose 时递增；跨越 await 的旧读取一律作废
   let activeProbePromise = null;
   let activeProbeIdentity = null;
   let lastDetectAt = 0;
@@ -1934,9 +1940,9 @@ function createFastfetchManager(options) {
 
   function noteSensor(parsed) {
     if (!isCurrentGeneration() || !parsed || typeof parsed !== "object") return;
-    if (typeof parsed.sensorState === "string") {
+    if (typeof parsed.sensorState === "string" && parsed.sensorState !== sensor) {
       sensor = parsed.sensorState;
-      emit(true);
+      emit(true);   // 只在状态变化时广播：每拍的相同状态不再向所有窗口推帧，也不再把卡片上的短时提示抹掉
     }
   }
 
@@ -1955,6 +1961,7 @@ function createFastfetchManager(options) {
     if (!targetInfo.supported) {
       return { ok: false, errorCode: ERROR_CODES.UNSUPPORTED_PLATFORM };
     }
+    if (disposed) return { ok: false, errorCode: ERROR_CODES.CANCELLED };
     if (activeDetectPromise) return activeDetectPromise;
     const now = Date.now();
     if (now - lastDetectAt < DETECT_COOLDOWN_MS && lastDetectAt > 0) {
@@ -1972,6 +1979,8 @@ function createFastfetchManager(options) {
         lastDetectAt = Date.now();
         if (component === "absent" && found.length > 0) {
           component = "external-found";
+        } else if (component === "external-found" && found.length === 0) {
+          component = "absent";   // 外部程序已被删：不能停在「发现系统版本」
         }
         const snap = buildSnapshot();
         emit(true);
@@ -1985,6 +1994,8 @@ function createFastfetchManager(options) {
 
   async function runInstallTransaction({ kind, importZipPath }) {
     const prevReady = component === "ready" && source !== null;
+    const prevComponent = component;
+    const prevError = error;
     const opId = randomId();
     const ac = new AbortController();
     activeOpAbort = ac;
@@ -2016,6 +2027,9 @@ function createFastfetchManager(options) {
       } else if (prevReady) {
         component = "ready";
         error = null;
+      } else if (finalPhase === "cancelled" && prevComponent === "failed") {
+        component = "failed";   // 取消不改写进入前的失败态（如完整性异常）：否则会得到挂着旧 source 的 absent
+        error = prevError;
       } else if (finalPhase === "cancelled") {
         component = externalList.length > 0 ? "external-found" : "absent";
         error = null;
@@ -2023,12 +2037,14 @@ function createFastfetchManager(options) {
         component = "failed";
         error = errCode;
       }
-      samplingPaused = false;
+      if (!disposed) samplingPaused = false;   // 已销毁的实例不再恢复采样
       emit(true);
-      if (finalPhase === "failed") {
-        onRuntimeChanged("op-failed");
-      } else if (finalPhase === "cancelled") {
-        onRuntimeChanged("op-cancelled");
+      if (isCurrentGeneration()) {
+        if (finalPhase === "failed") {
+          onRuntimeChanged("op-failed");
+        } else if (finalPhase === "cancelled") {
+          onRuntimeChanged("op-cancelled");
+        }
       }
     };
 
@@ -2243,21 +2259,22 @@ function createFastfetchManager(options) {
       };
       await atomicWriteJson(currentJsonPath, pointer, fsp, platform);
 
+      runtimeEpoch += 1;
       cachedPointer = pointer;
       cachedIdentityMeta = null;
       source = "managed";
       version = manifest.version;
       sensor = parsed.sensorState || "unknown";
-      samplingPaused = false;
+      if (!disposed) samplingPaused = false;
 
-      onRuntimeChanged("commit");
+      if (isCurrentGeneration()) onRuntimeChanged("commit");
       await cleanupOrphansUnderLock(verDirName);
       finishOp("done", null);
     } catch (err) {
-      samplingPaused = false;
+      if (!disposed) samplingPaused = false;
       finishOp("failed", err && err.errorCode ? err.errorCode : mapFsError(err));
     } finally {
-      samplingPaused = false;
+      if (!disposed) samplingPaused = false;
       if (opStagingDir) {
         await safeRemoveManagedTree(opStagingDir, stagingDir, fsp, { runtimeDir, platform }).catch(() => {});
       }
@@ -2296,6 +2313,10 @@ function createFastfetchManager(options) {
         opGuardBusy = false;
         return { ok: false, errorCode: ERROR_CODES.USER_DECLINED };
       }
+      if (disposed) {
+        opGuardBusy = false;
+        return { ok: false, errorCode: ERROR_CODES.CANCELLED };   // 对话框期间实例被销毁（退出/热换）：不再启动事务与下载
+      }
       const p = runInstallTransaction({ kind, importZipPath: null });
       activeOpPromise = p;
       const opId = operation ? operation.id : null;
@@ -2320,6 +2341,10 @@ function createFastfetchManager(options) {
       if (!picked || typeof picked !== "string") {
         opGuardBusy = false;
         return { ok: false, errorCode: ERROR_CODES.USER_DECLINED };
+      }
+      if (disposed) {
+        opGuardBusy = false;
+        return { ok: false, errorCode: ERROR_CODES.CANCELLED };
       }
       const p = runInstallTransaction({ kind: "import", importZipPath: picked });
       activeOpPromise = p;
@@ -2355,7 +2380,10 @@ function createFastfetchManager(options) {
     if (!cand) {
       return { ok: false, errorCode: ERROR_CODES.STALE_OPERATION };
     }
+    if (disposed) return { ok: false, errorCode: ERROR_CODES.CANCELLED };
     opGuardBusy = true;
+    const ac = new AbortController();
+    activeOpAbort = ac;
 
     let lock = null;
     const prevComponent = component;
@@ -2371,7 +2399,11 @@ function createFastfetchManager(options) {
       }
       lock = await acquireInstallLock({ runtimeDir, lockPath, python, spawnImpl });
       if (!lock.ok) {
+        if (disposed) return { ok: false, errorCode: ERROR_CODES.CANCELLED };
         return { ok: false, errorCode: lock.errorCode };
+      }
+      if (disposed || ac.signal.aborted) {
+        return { ok: false, errorCode: ERROR_CODES.CANCELLED };   // 对话框/取锁期间被销毁：不进入验证、不写盘
       }
 
       component = "authorizing";
@@ -2382,6 +2414,10 @@ function createFastfetchManager(options) {
       await waitForProbeBarrier();
 
       const real = await fsp.realpath(cand._absPath);
+      // 用户确认的是 confirmRealpath：持锁后真路径必须与之一致，否则按完整性失败处理（安全审查 R3-m2）
+      if (confirmRealpath && real !== confirmRealpath) {
+        return { ok: false, errorCode: ERROR_CODES.INTEGRITY_FAILED };
+      }
       const st = await fsp.stat(real);
       if (!st.isFile() || !(await isSafeExternalTarget(real, platform, fsp))) {
         return { ok: false, errorCode: ERROR_CODES.INTEGRITY_FAILED };
@@ -2398,13 +2434,17 @@ function createFastfetchManager(options) {
         env: envObj,
         prefix,
         timeoutMs: INSTALL_VERSION_TIMEOUT_MS,
+        signal: ac.signal,
         spawnImpl,
         platform,
       });
       if (!verRes.ok) {
-        return { ok: false, errorCode: ERROR_CODES.EXECUTION_FAILED };
+        return { ok: false, errorCode: disposed || ac.signal.aborted ? ERROR_CODES.CANCELLED : ERROR_CODES.EXECUTION_FAILED };
       }
       const actualVer = verRes.stdout.trim().split(/\s+/)[0];
+      if (disposed || ac.signal.aborted) {
+        return { ok: false, errorCode: ERROR_CODES.CANCELLED };   // 版本检查期间被销毁：不写外部配置、不落指针
+      }
       if (actualVer !== manifest.version) {
         return { ok: false, errorCode: ERROR_CODES.VERSION_MISMATCH };
       }
@@ -2425,11 +2465,15 @@ function createFastfetchManager(options) {
         env: envObj,
         prefix,
         timeoutMs: INSTALL_SAMPLE_TIMEOUT_MS,
+        signal: ac.signal,
         spawnImpl,
         platform,
       });
       if (!sampleRes.ok) {
-        return { ok: false, errorCode: ERROR_CODES.EXECUTION_FAILED };
+        return { ok: false, errorCode: disposed || ac.signal.aborted ? ERROR_CODES.CANCELLED : ERROR_CODES.EXECUTION_FAILED };
+      }
+      if (disposed || ac.signal.aborted) {
+        return { ok: false, errorCode: ERROR_CODES.CANCELLED };
       }
       const parsed = parse(sampleRes.stdout, platform);
       if (!parsed || !parsed.ok) {
@@ -2451,6 +2495,7 @@ function createFastfetchManager(options) {
         authorizedAt: new Date().toISOString(),
       };
       await atomicWriteJson(currentJsonPath, pointer);
+      runtimeEpoch += 1;
       cachedPointer = pointer;
       cachedIdentityMeta = null;
       source = "external";
@@ -2459,24 +2504,25 @@ function createFastfetchManager(options) {
       sensor = parsed.sensorState || "unknown";
       error = null;
       succeeded = true;
-      samplingPaused = false;
-      onRuntimeChanged("external");
+      if (!disposed) samplingPaused = false;
+      if (isCurrentGeneration()) onRuntimeChanged("external");
       notifiedRuntimeChange = true;
       const snap = buildSnapshot();
       emit(true);
       return { ok: true, status: snap };
     } catch (err) {
-      return { ok: false, errorCode: mapFsError(err) };
+      return { ok: false, errorCode: disposed ? ERROR_CODES.CANCELLED : mapFsError(err) };
     } finally {
-      samplingPaused = false;
+      if (!disposed) samplingPaused = false;
       if (enteredAuthorizing && !succeeded) {
         component = prevComponent;
         emit(true);
       }
-      if (pausedSampling && !notifiedRuntimeChange) {
+      if (pausedSampling && !notifiedRuntimeChange && isCurrentGeneration()) {
         onRuntimeChanged("op-failed");
       }
       if (lock && lock.ok) await lock.release().catch(() => {});
+      if (activeOpAbort === ac) activeOpAbort = null;
       opGuardBusy = false;
     }
   }
@@ -2488,6 +2534,7 @@ function createFastfetchManager(options) {
     if (!source && !fs.existsSync(currentJsonPath)) {
       return { ok: false, errorCode: ERROR_CODES.NOT_INSTALLED };
     }
+    if (disposed) return { ok: false, errorCode: ERROR_CODES.CANCELLED };
     opGuardBusy = true;
 
     let lock = null;
@@ -2501,10 +2548,12 @@ function createFastfetchManager(options) {
       if (!ok) {
         return { ok: false, errorCode: ERROR_CODES.USER_DECLINED };
       }
+      if (disposed) return { ok: false, errorCode: ERROR_CODES.CANCELLED };
       lock = await acquireInstallLock({ runtimeDir, lockPath, python, spawnImpl });
       if (!lock.ok) {
         return { ok: false, errorCode: lock.errorCode };
       }
+      if (disposed) return { ok: false, errorCode: ERROR_CODES.CANCELLED };
 
       component = "uninstalling";
       enteredUninstalling = true;
@@ -2521,6 +2570,7 @@ function createFastfetchManager(options) {
       }
 
       await fsp.unlink(currentJsonPath).catch(() => {});
+      runtimeEpoch += 1;
       let partialCleanup = false;
 
       if (ptr && ptr.source === "managed" && typeof ptr.dir === "string" && VERSION_DIR_RE.test(ptr.dir)) {
@@ -2541,21 +2591,21 @@ function createFastfetchManager(options) {
       error = null;
       component = externalList.length > 0 ? "external-found" : "absent";
       succeeded = true;
-      samplingPaused = false;
+      if (!disposed) samplingPaused = false;
 
-      onRuntimeChanged("uninstall");
+      if (isCurrentGeneration()) onRuntimeChanged("uninstall");
       notifiedRuntimeChange = true;
       emit(true);
       return partialCleanup ? { ok: true, partialCleanup: true } : { ok: true };
     } catch (err) {
-      return { ok: false, errorCode: mapFsError(err) };
+      return { ok: false, errorCode: disposed ? ERROR_CODES.CANCELLED : mapFsError(err) };
     } finally {
-      samplingPaused = false;
+      if (!disposed) samplingPaused = false;
       if (enteredUninstalling && !succeeded) {
         component = prevComponent;
         emit(true);
       }
-      if (pausedSampling && !notifiedRuntimeChange) {
+      if (pausedSampling && !notifiedRuntimeChange && isCurrentGeneration()) {
         onRuntimeChanged("op-failed");
       }
       if (lock && lock.ok) await lock.release().catch(() => {});
@@ -2568,18 +2618,16 @@ function createFastfetchManager(options) {
    * @returns {Promise<object|null>} RuntimeDescriptor 或 null
    */
   async function getRuntime() {
-    if (!targetInfo.supported || samplingPaused) return null;
+    if (!targetInfo.supported || samplingPaused || disposed) return null;
+    const myEpoch = runtimeEpoch;
+    /* 跨越 await 的一致性守卫（功能审查 R3 NF-1）：读取期间若运行时已被提交/授权/卸载替换、进入采样暂停，
+     * 或实例已销毁，这次读取观测到的是旧世界——静默返回 null，绝不把状态改写成「完整性异常」。 */
+    const stale = () => disposed || samplingPaused || runtimeEpoch !== myEpoch;
+    const markStale = () => null;
 
-    let ptrSt;
-    try {
-      ptrSt = await fsp.lstat(currentJsonPath);
-    } catch {
-      cachedPointer = null;
-      cachedPointerStat = null;
-      cachedIdentityMeta = null;
-      return null;
-    }
-    if (!ptrSt.isFile() || ptrSt.isSymbolicLink()) {
+    /* 完整性失败：只在读取仍然新鲜时落状态（进入 failed/integrity-failed 并清掉缓存），否则按过期读取静默返回 */
+    const markIntegrityFailed = () => {
+      if (stale()) return markStale();
       cachedPointer = null;
       cachedPointerStat = null;
       cachedIdentityMeta = null;
@@ -2587,6 +2635,32 @@ function createFastfetchManager(options) {
       error = ERROR_CODES.INTEGRITY_FAILED;
       emit(true);
       return null;
+    };
+
+    let ptrSt;
+    try {
+      ptrSt = await fsp.lstat(currentJsonPath);
+    } catch {
+      if (stale()) return markStale();
+      cachedPointer = null;
+      cachedPointerStat = null;
+      cachedIdentityMeta = null;
+      if (source !== null) {
+        // 指针文件被外部删除：状态面跟上磁盘事实，不让卡片停在「已安装」而采样说未安装
+        source = null;
+        version = null;
+        sensor = "unknown";
+        error = null;
+        // 候选列表是上次 detect() 的快照，可能同样过期：清空并回到 absent，下一次 detect() 再如实转移
+        externalList = [];
+        component = "absent";
+        emit(true);
+      }
+      return null;
+    }
+    if (stale()) return markStale();
+    if (!ptrSt.isFile() || ptrSt.isSymbolicLink()) {
+      return markIntegrityFailed();
     }
 
     const pointerChanged = !cachedPointer || !cachedPointerStat ||
@@ -2595,48 +2669,35 @@ function createFastfetchManager(options) {
       ptrSt.ino !== cachedPointerStat.ino;
 
     if (pointerChanged) {
+      let parsedPointer = null;
       try {
-        cachedPointer = JSON.parse(await fsp.readFile(currentJsonPath, "utf8"));
-        cachedPointerStat = { mtimeMs: ptrSt.mtimeMs, size: ptrSt.size, ino: ptrSt.ino };
-        cachedIdentityMeta = null;
-        if (cachedPointer && cachedPointer.schemaVersion === 1 && (cachedPointer.source === "managed" || cachedPointer.source === "external")) {
-          source = cachedPointer.source;
-          version = cachedPointer.version || null;
-          if (component === "absent" || component === "external-found") {
-            component = "ready";
-            error = null;
-          }
-        }
+        parsedPointer = JSON.parse(await fsp.readFile(currentJsonPath, "utf8"));
       } catch {
-        cachedPointer = null;
-        cachedPointerStat = null;
-        cachedIdentityMeta = null;
-        component = "failed";
-        error = ERROR_CODES.INTEGRITY_FAILED;
-        emit(true);
-        return null;
+        return markIntegrityFailed();
+      }
+      if (stale()) return markStale();
+      cachedPointer = parsedPointer;
+      cachedPointerStat = { mtimeMs: ptrSt.mtimeMs, size: ptrSt.size, ino: ptrSt.ino };
+      cachedIdentityMeta = null;
+      if (cachedPointer && cachedPointer.schemaVersion === 1 && (cachedPointer.source === "managed" || cachedPointer.source === "external")) {
+        source = cachedPointer.source;
+        version = cachedPointer.version || null;
+        if (component === "absent" || component === "external-found") {
+          component = "ready";
+          error = null;
+        }
       }
     }
 
     const ptr = cachedPointer;
     if (!ptr || ptr.schemaVersion !== 1) {
-      component = "failed";
-      error = ERROR_CODES.INTEGRITY_FAILED;
-      emit(true);
-      return null;
+      return markIntegrityFailed();
     }
-
-    const markIntegrityFailed = () => {
-      component = "failed";
-      error = ERROR_CODES.INTEGRITY_FAILED;
-      cachedIdentityMeta = null;
-      emit(true);
-      return null;
-    };
 
     /* 运行时重新有效（文件被还原后元数据变化触发重算 SHA256 通过）：清掉完整性失败态，
      * 状态面与采样面保持一致；只在确实处于该失败态时发一次事件。 */
     const noteRuntimeRecovered = () => {
+      if (stale()) return;
       if (error !== ERROR_CODES.INTEGRITY_FAILED) return;
       error = null;
       component = "ready";
@@ -2765,6 +2826,7 @@ function createFastfetchManager(options) {
 
       const elev = await ensureElevatedChecked();
       const prefix = await ensurePrefixChecked();
+      if (stale()) return markStale();
       return {
         version: ptr.version,
         source: "managed",
@@ -2782,6 +2844,9 @@ function createFastfetchManager(options) {
       if (typeof ptr.realpath !== "string" || !SHA256_RE.test(ptr.sha256 || "")) {
         return markIntegrityFailed();
       }
+      // 授权时的条件每次采样都要继续成立：版本等于 pin、真路径不是 UNC/设备路径、仍在非全局可写且属主可信的位置（安全审查 R3-M1）
+      if (ptr.version !== manifest.version || isUncOrDevicePath(ptr.realpath)) return markIntegrityFailed();
+      if (!(await isSafeExternalTarget(ptr.realpath, platform, fsp).catch(() => false))) return markIntegrityFailed();
       const extCfgFull = path.join(rootDir, "external-sensor-config.json");
       const extCfgGpu = path.join(rootDir, "external-sensor-config-gpu.json");
       for (const [cfgName, cfgPath, expectedSha] of [
@@ -2835,6 +2900,7 @@ function createFastfetchManager(options) {
 
       const elev = await ensureElevatedChecked();
       const prefix = await ensurePrefixChecked();
+      if (stale()) return markStale();
       return {
         version: ptr.version,
         source: "external",
@@ -2853,14 +2919,20 @@ function createFastfetchManager(options) {
 
   async function probe(opts = {}) {
     const start = Date.now();
-    if (samplingPaused) {
+    if (disposed || samplingPaused) {
       return { ok: false, errorCode: "busy", durationMs: Date.now() - start };
     }
     const rt = await getRuntime();
+    // getRuntime() 期间进入了采样暂停（卸载/授权/提交栅栏）或实例被销毁：这次探测作废，绝不在栅栏之后再起进程
+    if (disposed || samplingPaused) {
+      return { ok: false, errorCode: "busy", durationMs: Date.now() - start };
+    }
     if (!rt) {
+      // 只有「从未有过运行时」才是 no-runtime；带着 source 的 null 属于瞬态（过期读取/栅栏窗口），按 busy 走短退避
+      const transient = source !== null || component === "ready";
       return {
         ok: false,
-        errorCode: error === ERROR_CODES.INTEGRITY_FAILED ? "integrity-failed" : "no-runtime",
+        errorCode: error === ERROR_CODES.INTEGRITY_FAILED ? "integrity-failed" : transient ? "busy" : "no-runtime",
         durationMs: Date.now() - start,
       };
     }
@@ -2874,7 +2946,7 @@ function createFastfetchManager(options) {
 
     const cfgPath = rt.mode === "gpu-only" ? rt.configGpuOnly : rt.config;
     activeProbeIdentity = rt.identity;
-    activeProbePromise = runFastfetch({
+    const p = runFastfetch({
       binary: rt.binary,
       args: ["--config", cfgPath, "--format", "json", "--pipe", "true"],
       cwd: rt.cwd,
@@ -2885,11 +2957,14 @@ function createFastfetchManager(options) {
       spawnImpl,
       platform,
     }).finally(() => {
-      activeProbePromise = null;
-      activeProbeIdentity = null;
+      // 只清自己的槽位：栅栏超时后事务的 runExclusiveFastfetch 可能已经接管，晚退出的旧探测不得把它清掉
+      if (activeProbePromise === p) {
+        activeProbePromise = null;
+        activeProbeIdentity = null;
+      }
     });
-
-    return activeProbePromise;
+    activeProbePromise = p;
+    return p;
   }
 
   async function test() {
@@ -2904,6 +2979,7 @@ function createFastfetchManager(options) {
 
   async function dispose() {
     disposed = true;
+    runtimeEpoch += 1;
     samplingPaused = true;
     if (activeOpAbort) {
       activeOpAbort.abort();

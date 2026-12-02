@@ -1459,7 +1459,7 @@ test('v549 系统 Tab 温度：GPU-only 标签为 GPU 温度且不含 CPU 温度
     const s = v2Samples();
     s['temperature:system'] = smpl({
       unit: 'celsius', value: 51.0, coverage: 'cpu-only', source: 'fastfetch',
-      values: { primaryKind: 'cpu', sensorKind: 'smc', sensors: [{ name: 'Apple M4', c: 51.0, cpu: true, kind: 'cpu' }] },
+      values: { primaryKind: 'cpu', sensorKind: 'smc', sensors: [{ name: 'CPU', c: 51.0, cpu: true, kind: 'cpu' }] },
     });
     pushV2(c, 1, s);
   });

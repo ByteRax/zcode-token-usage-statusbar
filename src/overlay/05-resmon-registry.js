@@ -296,7 +296,7 @@
       "helper-mismatch": ["磁盘 I/O 助手与系统接口对不上，已停用", "Disk I/O helper mismatched the OS interface; disabled"],
       "no-gpu": ["本机没有可读的 GPU 上下文", "No readable GPU contexts on this machine"],
       "scope-not-applicable": ["该范围没有这项指标", "Not applicable to this scope"],
-      "no-sensor": ["本机无可用传感器（不提权、不装工具）", "No accessible sensor (no elevation, no extra tools)"],
+      "no-sensor": ["本机硬件没有提供可读的传感器（不提权）", "No readable sensor is exposed by this hardware (no elevation)"],
       "fastfetch-not-installed": ["尚未安装 Fastfetch 传感器组件", "Fastfetch sensor component is not installed"],
       "integrity-failed": ["传感器组件完整性校验失败", "Sensor component integrity check failed"],
       "busy": ["传感器探测正忙，请稍候", "Sensor probe is busy"],

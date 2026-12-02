@@ -158,17 +158,26 @@
     if (pair) return zuRcFfT(pair[0], pair[1]);
     return zuRcFfSafeCode(sensor) || zuRcFfT("未知", "Unknown");
   }
-  function zuRcFfPhaseBadge(phase) {
+  /* 操作种类词：活跃操作的徽标、取消按钮按 op.kind 区分（install / update / reinstall / import）；
+   * 返回 [中文名, 英文名(小写), 英文进行时] */
+  function zuRcFfKindWord(kind) {
+    if (kind === "update") return ["更新", "update", "Updating"];
+    if (kind === "reinstall") return ["重装", "reinstall", "Reinstalling"];
+    if (kind === "import") return ["导入", "import", "Importing"];
+    return ["安装", "install", "Installing"];
+  }
+  function zuRcFfPhaseBadge(phase, kind) {
+    var w = zuRcFfKindWord(kind);
     var map = {
-      resolving: ["安装中", "Installing"],
-      downloading: ["安装中", "Installing"],
+      resolving: [w[0] + "中", w[2]],
+      downloading: [w[0] + "中", w[2]],
       verifying: ["校验中", "Verifying"],
       extracting: ["解压中", "Extracting"],
       testing: ["验证中", "Testing"],
-      committing: ["正在完成安装", "Finishing install"]
+      committing: ["正在完成" + w[0], "Finishing " + w[1]]
     };
     var pair = map[phase];
-    return pair ? zuRcFfT(pair[0], pair[1]) : zuRcFfT("安装中", "Installing");
+    return pair ? zuRcFfT(pair[0], pair[1]) : zuRcFfT(w[0] + "中", w[2]);
   }
   function zuRcFfPhaseText(phase) {
     var map = {
@@ -418,6 +427,7 @@
     if (s.component === "ready") {
       var last = s.lastOperation && typeof s.lastOperation === "object" ? s.lastOperation : null;
       if (last && last.phase === "failed") return zuRcFfT("更新未完成：", "Update did not complete: ") + zuRcFfErrText(last.errorCode);
+      if (last && last.phase === "cancelled") return zuRcFfT("已取消，仍使用当前版本", "Cancelled; still using the current version");
       return zuRcFfT("Fastfetch 已安装 · ", "Fastfetch installed · ") + zuRcFfSensorText(s.sensor);
     }
     if (s.component === "failed") {
@@ -512,12 +522,13 @@
     /* #4-#9 活跃操作（任意 component，只要 operation 非空即渲染进度/阶段/取消并禁用互斥按钮） */
     if (hasOp) {
       var cDis = op.phase === "committing" || op.cancellable === false;
-      var cTitle = op.phase === "committing" ? zuRcFfT("正在完成安装，已不可取消", "Committing; cannot cancel now") : "";
-      return headPrefix + zuRcFfBadge(zuRcFfPhaseBadge(op.phase), "zu-rc-ff-b-info") + "</div>" +
+      var opW = zuRcFfKindWord(op.kind);
+      var cTitle = op.phase === "committing" ? zuRcFfT("正在完成" + opW[0] + "，已不可取消", "Committing; cannot cancel now") : "";
+      return headPrefix + zuRcFfBadge(zuRcFfPhaseBadge(op.phase, op.kind), "zu-rc-ff-b-info") + "</div>" +
         '<div class="zu-rc-ff-body"><div class="zu-rc-ff-line">' + zuRcFfEsc(zuRcFfPhaseText(op.phase)) + "</div>" +
         zuRcFfProgressHtml(op) + noticeHtml + "</div>" +
         '<div class="zu-rc-ff-btns">' +
-        btn("cancel", zuRcFfT("取消安装", "Cancel"), { disabled: cDis, title: cTitle, aria: zuRcFfT("取消安装", "Cancel install") }) +
+        btn("cancel", zuRcFfT("取消" + opW[0], "Cancel"), { disabled: cDis, title: cTitle, aria: zuRcFfT("取消" + opW[0], "Cancel " + opW[1]) }) +
         "</div>";
     }
 
@@ -584,8 +595,8 @@
       var fBtns = btn("retry-install", zuRcFfT("重试安装", "Retry install"), { pri: true }) +
         btn("import", zuRcFfT("导入官方 ZIP", "Import official ZIP")) +
         (s.source === "external" ? btn("revoke", zuRcFfT("取消授权", "Revoke authorization"), { title: zuRcFfT("只删除授权指针，不动外部文件", "Only removes the authorization pointer; external files are untouched") }) : "") +
-        (isCancel ? btn("detect", zuRcFfT("检测已有 Fastfetch", "Detect existing Fastfetch"))
-          : btn("copy-diag", zuRcFfT("复制诊断", "Copy diagnostics")));
+        (isCancel || isIntegrity ? btn("detect", zuRcFfT("检测已有 Fastfetch", "Detect existing Fastfetch")) : "") +
+        (isCancel ? "" : btn("copy-diag", zuRcFfT("复制诊断", "Copy diagnostics")));
       return headPrefix + zuRcFfBadge(bTxt, bCls) + "</div>" +
         '<div class="zu-rc-ff-body"><div class="zu-rc-ff-line">' + zuRcFfEsc(zuRcFfErrText(fCode)) + "</div>" + fCandHtml + noticeHtml + "</div>" +
         '<div class="zu-rc-ff-btns">' + fBtns + copyFeedback + "</div>";
@@ -663,9 +674,10 @@
         btn("revoke", zuRcFfT("取消授权", "Revoke authorization"), { title: zuRcFfT("只删除授权指针，不动外部文件", "Only removes the authorization pointer; external files are untouched") });
     } else {
       if (updateFailed) {
+        /* 导入失败不渲染「重试更新」：用户的动作是导入，旁边的「导入官方 ZIP」就是重试入口 */
         var retryAct = last.kind === "reinstall" ? "reinstall" : "update";
         var retryLbl = last.kind === "reinstall" ? zuRcFfT("重试重装", "Retry reinstall") : zuRcFfT("重试更新", "Retry update");
-        rBtns += btn(retryAct, retryLbl) + btn("import", zuRcFfT("导入官方 ZIP", "Import official ZIP")) + btn("copy-diag", zuRcFfT("复制诊断", "Copy diagnostics"));
+        rBtns += (last.kind === "import" ? "" : btn(retryAct, retryLbl)) + btn("import", zuRcFfT("导入官方 ZIP", "Import official ZIP")) + btn("copy-diag", zuRcFfT("复制诊断", "Copy diagnostics"));
       }
       if (!updateFailed || last.kind !== "reinstall") rBtns += btn("reinstall", zuRcFfT("重新安装", "Reinstall"));
       rBtns += btn("uninstall", zuRcFfT("卸载", "Uninstall"));
@@ -674,7 +686,7 @@
       }
     }
     return headPrefix + zuRcFfBadge(zuRcFfT("已安装", "Installed"), rBadgeCls) + "</div>" +
-      '<div class="zu-rc-ff-body">' + rBody + noticeHtml + "</div>" +
+      '<div class="zu-rc-ff-body">' + rBody + cancelNoticeHtml + noticeHtml + "</div>" +
       '<div class="zu-rc-ff-btns">' + rBtns + copyFeedback + "</div>";
   }
 

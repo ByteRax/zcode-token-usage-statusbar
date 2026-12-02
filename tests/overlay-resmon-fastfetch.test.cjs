@@ -155,7 +155,7 @@ test('19 种卡片状态矩阵渲染完整（含全部阶段、sensor 能力、�
     ['1-absent-mac', makeSnap({ seq: 1, component: 'absent' }), ['未安装', 'darwin-arm64 · 2.72.0 · 2 MB', '一键安装 Fastfetch', '导入官方 ZIP', '检测已有 Fastfetch']],
     ['1-absent-win', makeSnap({ seq: 2, component: 'absent', platform: { os: 'win32', arch: 'x64', target: 'win32-x64', supported: true, reason: null }, asset: { id: 'win32-x64', name: 'fastfetch-windows-amd64.zip', bytes: 1515589 } }), ['ACPI', 'win32-x64 · 2.72.0 · 1.4 MB']],
     ['2-checking', makeSnap({ seq: 3, component: 'checking', sensor: 'checking' }), ['检测中', '正在检测已安装组件与传感器', 'zu-rc-ff-prog-ind', 'disabled']],
-    ['3-external-found', makeSnap({ seq: 4, component: 'external-found', external: [{ candidateId: 'cand1', label: 'homebrew-arm' }] }), ['发现系统版本', '系统安装 · 非插件托管', 'Homebrew (Apple Silicon)', '授权使用系统版本', '安装插件托管版本', '导入官方 ZIP']],
+    ['3-external-found', makeSnap({ seq: 4, component: 'external-found', external: [{ candidateId: '0123456789abcdef0123456789abcdef', label: 'homebrew-arm' }] }), ['发现系统版本', '系统安装 · 非插件托管', 'Homebrew (Apple Silicon)', '授权使用系统版本', '安装插件托管版本', '导入官方 ZIP']],
     ['4-resolving', makeSnap({ seq: 5, component: 'installing', operation: { id: 'op1', generation: 1, kind: 'install', phase: 'resolving', receivedBytes: 0, totalBytes: null, cancellable: true, startedAt: 1, errorCode: null } }), ['安装中', '正在解析官方发布信息', 'zu-rc-ff-prog-ind', '取消安装']],
     ['5-downloading-det', makeSnap({ seq: 6, component: 'installing', operation: { id: 'op1', generation: 1, kind: 'install', phase: 'downloading', receivedBytes: 1060449, totalBytes: 2120897, cancellable: true, startedAt: 1, errorCode: null } }), ['安装中', '50%', '1 MB / 2 MB', '取消安装']],
     ['6-verifying', makeSnap({ seq: 7, component: 'installing', operation: { id: 'op1', generation: 1, kind: 'install', phase: 'verifying', receivedBytes: 2120897, totalBytes: 2120897, cancellable: true, startedAt: 1, errorCode: null } }), ['校验中', 'SHA-256', 'zu-rc-ff-prog-ind']],
@@ -239,7 +239,7 @@ test('英文模式（lang === "en"）零裸中文泄露：全部 19 状态与全
     makeSnap({ seq: 1, component: 'absent' }),
     makeSnap({ seq: 2, component: 'absent', platform: { os: 'win32', arch: 'x64', target: 'win32-x64', supported: true, reason: null } }),
     makeSnap({ seq: 3, component: 'checking', sensor: 'checking' }),
-    makeSnap({ seq: 4, component: 'external-found', external: [{ candidateId: 'c1', label: 'scoop' }] }),
+    makeSnap({ seq: 4, component: 'external-found', external: [{ candidateId: 'fedcba9876543210fedcba9876543210', label: 'scoop' }] }),
     makeSnap({ seq: 5, component: 'installing', operation: { id: 'o', generation: 1, kind: 'install', phase: 'resolving', receivedBytes: 0, totalBytes: null, cancellable: true, startedAt: 1, errorCode: null } }),
     makeSnap({ seq: 6, component: 'installing', operation: { id: 'o', generation: 1, kind: 'install', phase: 'downloading', receivedBytes: 500000, totalBytes: 2000000, cancellable: true, startedAt: 1, errorCode: null } }),
     makeSnap({ seq: 7, component: 'installing', operation: { id: 'o', generation: 1, kind: 'install', phase: 'verifying', receivedBytes: 2000000, totalBytes: 2000000, cancellable: true, startedAt: 1, errorCode: null } }),
@@ -564,3 +564,71 @@ test('R2-M5 & m6：热重载交接、预推送旧 loader、systemStatus 门控�
   assert.ok(!m6Html.includes('52.3°C'), '温度关不同时显示过期读数');
 });
 
+
+test('R3-UI（N-1/N-2/N-3/N-4）：已安装态取消反馈、文案按操作种类区分、导入失败不渲染重试更新、完整性异常可直接检测', () => {
+  const id = (c) => c.repeat(32);
+  const act = (html, a) => html.includes('data-zu-rc-ff-act="' + a + '"');
+
+  /* N-1：ready + lastOperation.phase=cancelled —— 正文与 aria-live 都要有「已取消」反馈 */
+  const env = loadEnv();
+  env.push(makeSnap({
+    seq: 1, component: 'ready', source: 'managed', version: '2.72.0', sensor: 'available',
+    lastOperation: { id: id('a'), kind: 'update', phase: 'cancelled', errorCode: 'cancelled', endedAt: 10 },
+  }));
+  const hCancel = env.ctx.zuRcFfCardHtml();
+  assert.ok(hCancel.includes('>已取消<'), 'ready 态取消更新后正文显示中性「已取消」提示');
+  assert.ok(hCancel.includes('已取消，仍使用当前版本'), 'aria-live 播报已取消');
+
+  /* N-3：徽标与取消按钮按 op.kind 区分；默认安装文案不变 */
+  env.push(makeSnap({
+    seq: 2, component: 'ready', source: 'managed', version: '2.72.0', sensor: 'available',
+    operation: { id: id('b'), generation: 1, kind: 'update', phase: 'downloading', receivedBytes: 100, totalBytes: 200, cancellable: true, startedAt: 1, errorCode: null },
+  }));
+  const hUpd = env.ctx.zuRcFfCardHtml();
+  assert.ok(hUpd.includes('>更新中<'), '更新期间徽标为「更新中」');
+  assert.ok(hUpd.includes('取消更新') && !hUpd.includes('取消安装'), '更新期间取消按钮为「取消更新」');
+  env.push(makeSnap({
+    seq: 3, component: 'installing',
+    operation: { id: id('c'), generation: 1, kind: 'reinstall', phase: 'downloading', receivedBytes: 0, totalBytes: 200, cancellable: true, startedAt: 1, errorCode: null },
+  }));
+  const hRe = env.ctx.zuRcFfCardHtml();
+  assert.ok(hRe.includes('>重装中<') && hRe.includes('取消重装'), '重装期间徽标与取消按钮为「重装中」「取消重装」');
+  env.push(makeSnap({
+    seq: 4, component: 'installing',
+    operation: { id: id('d'), generation: 1, kind: 'import', phase: 'committing', receivedBytes: 200, totalBytes: 200, cancellable: false, startedAt: 1, errorCode: null },
+  }));
+  const hImp = env.ctx.zuRcFfCardHtml();
+  assert.ok(hImp.includes('取消导入') && hImp.includes('正在完成导入，已不可取消'), '导入期间取消按钮与提交态提示按种类显示');
+  assert.ok(hImp.includes('>正在完成导入<'), '导入提交阶段徽标为「正在完成导入」');
+  env.push(makeSnap({
+    seq: 5, component: 'installing',
+    operation: { id: id('e'), generation: 1, kind: 'install', phase: 'resolving', receivedBytes: 0, totalBytes: 200, cancellable: true, startedAt: 1, errorCode: null },
+  }));
+  const hIns = env.ctx.zuRcFfCardHtml();
+  assert.ok(hIns.includes('>安装中<') && hIns.includes('取消安装'), '默认安装文案保持「安装中」「取消安装」');
+
+  /* N-2：已安装态导入失败 —— 不渲染「重试更新」，保留「导入官方 ZIP」 */
+  env.push(makeSnap({
+    seq: 6, component: 'ready', source: 'managed', version: '2.72.0', sensor: 'available',
+    lastOperation: { id: id('f'), kind: 'import', phase: 'failed', errorCode: 'checksum-mismatch', endedAt: 20 },
+  }));
+  const hImpFail = env.ctx.zuRcFfCardHtml();
+  assert.equal(act(hImpFail, 'update'), false, '导入失败后不出现「重试更新」');
+  assert.ok(act(hImpFail, 'import') && act(hImpFail, 'copy-diag'), '导入失败后保留「导入官方 ZIP」与「复制诊断」');
+  assert.ok(hImpFail.includes('导入未完成'), '失败提示说明是导入未完成');
+  env.push(makeSnap({
+    seq: 7, component: 'ready', source: 'managed', version: '2.72.0', sensor: 'available',
+    lastOperation: { id: id('9'), kind: 'update', phase: 'failed', errorCode: 'network-failed', endedAt: 20 },
+  }));
+  assert.ok(act(env.ctx.zuRcFfCardHtml(), 'update'), '更新失败后仍有「重试更新」');
+
+  /* N-4：完整性异常态可直接「检测已有 Fastfetch」，并保留「复制诊断」 */
+  env.push(makeSnap({ seq: 8, component: 'failed', source: 'external', error: 'integrity-failed' }));
+  const hInt = env.ctx.zuRcFfCardHtml();
+  assert.ok(act(hInt, 'detect'), '完整性异常态提供「检测已有 Fastfetch」');
+  assert.ok(act(hInt, 'copy-diag') && act(hInt, 'revoke'), '完整性异常态保留「复制诊断」与外部源「取消授权」');
+  env.push(makeSnap({ seq: 9, component: 'failed', source: 'managed', error: 'checksum-mismatch' }));
+  const hChk = env.ctx.zuRcFfCardHtml();
+  assert.equal(act(hChk, 'detect'), false, '普通安装失败态不渲染「检测已有 Fastfetch」');
+  assert.ok(act(hChk, 'copy-diag'), '普通安装失败态保留「复制诊断」');
+});

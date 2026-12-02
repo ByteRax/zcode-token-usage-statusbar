@@ -166,7 +166,7 @@ test('视图模型派生态：loading / error / unavailable / notApplicable / di
   assert.equal(view('memory', 'system').state, 'error');
   assert.equal(view('memory', 'system').reason, 'timeout');
   assert.equal(view('gpu', 'system').state, 'unavailable');
-  assert.equal(view('gpu', 'system').reasonText, '本机无可用传感器（不提权、不装工具）');
+  assert.equal(view('gpu', 'system').reasonText, '本机硬件没有提供可读的传感器（不提权）');
   assert.equal(view('battery', 'system').state, 'notApplicable');
   assert.equal(view('battery', 'system').text, '不适用');
   assert.equal(view('battery', 'plugin').state, 'notApplicable', '注册表层面不适用');

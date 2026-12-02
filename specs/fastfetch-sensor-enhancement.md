@@ -103,8 +103,8 @@ createFastfetchManager({
 | `test()` | `Promise<{ok:true,status,sample}\|{ok:false,errorCode}>` | 对当前运行时做一次有界探测（与周期采样共享单飞），解析后 `noteSensor` |
 | `getRuntime()` | `Promise<RuntimeDescriptor \| null>`（async：首次或元数据变化时全量哈希） | sysmon 采样用；每次做 `lstat` 链（自 `runtimeDir` 起）、受控配置 SHA256（必须等于模块内冻结常量）、版本目录封闭性与身份核对；二进制/LICENSE 的 SHA256 与**冻结 `MANIFEST`** 交叉核对（不只信磁盘 `install.json`），按 `current.json` 的 mtime/size 重读指针；事务进行中（采样暂停）返回 `null` |
 | `probe({signal, timeoutMs})` | `Promise<ProbeResult>` | **执行 Fastfetch 的唯一入口**（§8）；同 identity 在途则并入，否则立即 `errorCode:"busy"` |
-| `noteSensor(parsed)` | `void` | 记录最近一次传感器能力（sysmon 采集器与 `test()` 都调）；运行时变更时复位为 `unknown` |
-| `isBusy()` / `invalidate()` / `dispose()` | — | 供热换忙态延后 / 强制重读指针并重算哈希 / 退出清理（中止在途下载、杀子进程并等退出、清定时器；不删已提交文件） |
+| `noteSensor(parsed)` | `void` | 记录最近一次传感器能力（sysmon 采集器与 `test()` 都调）；**只在状态变化时**广播一次（相同状态的每拍不推帧，功能审查 R3 NF-6）；运行时变更时复位为 `unknown` |
+| `isBusy()` / `invalidate()` / `dispose()` | — | 供热换忙态延后 / 强制重读指针并重算哈希 / 退出清理（中止在途下载、杀子进程并等退出、清定时器；不删已提交文件）。**销毁后一律 fail-closed**（功能审查 R3 NF-2）：停在原生确认框 / 文件选择框 / 取锁的入口在被销毁后即使收到确认也返回 `cancelled`、不启动事务与下载；`useExternal` 挂 `AbortController`，销毁即中止验证且不落指针；销毁后不再触发 `onRuntimeChanged`、不恢复采样，`getRuntime()`/`probe()`/`detect()` 分别返回 `null` / 失败 / `cancelled` |
 
 ```js
 // RuntimeDescriptor（getRuntime）
@@ -144,7 +144,8 @@ phase     = resolving | downloading | verifying | extracting | testing | committ
 
 - `component` 与 `sensor` 正交：组件 `ready` + 传感器 `unavailable` 是正常结果；更新/重装失败且旧版可用 → `component:"ready"` + `lastOperation.phase:"failed"`，绝不退回 `absent`。
 - **已安装态执行 `update`/`reinstall`/`import` 期间 `component` 保持 `ready`**（旧版仍可采样），进度、阶段、字节与取消全部体现在 `operation` 对象上；渲染端把「`operation` 非空」视为活跃操作，与 `component` 取值无关。
-- 取消：事务被取消后 `component` 回 `absent`/`external-found`，`lastOperation.phase:"cancelled"`；界面据 `lastOperation.phase === "cancelled" && !operation` 给「已取消」反馈（多窗口都收得到）。
+- 取消：事务被取消后 `component` 回进入事务前的状态——已安装回 `ready`、从未安装回 `absent`/`external-found`、进入前是 `failed`（如完整性异常）则保持原失败态与错误码（否则会得到挂着旧 `source` 的 `absent`，功能审查 R3 状态边角）；`lastOperation.phase:"cancelled"`；界面据 `lastOperation.phase === "cancelled" && !operation` 给「已取消」反馈（多窗口都收得到）。
+- 其它状态边角：`external-found` 下再次 `detect()` 没有候选即回 `absent`；`current.json` 被外部删除时下一次 `getRuntime()` 把状态面同步为 `absent` 并清空候选快照（不让卡片停在「已安装」而采样说未安装）。
 - `detect()` 不产生全局 `checking`（避免多窗闪烁）：检测中的按钮禁用是发起窗口的本地态。
 - `updateAvailable = source 存在 && version !== pinnedVersion`。
 - 渲染端本地还有一个 `component:"restart-required"`（旧 loader，见 §9），主进程不产生它。
@@ -155,18 +156,19 @@ phase     = resolving | downloading | verifying | extracting | testing | committ
 顺序：授权（`install`/`update`/`reinstall`/`import` 都要原生确认，`update`/`reinstall` 还要先已安装）→ 取锁 → 校验受管目录链 → 读当前记录 → 建 `staging/<opId>` →（下载或导入）→ 校验整包大小与 SHA256 → 安全解压清单文件并逐文件复核 SHA256 → `--version-raw` 必须等于 pin 版本 → 最小采样（只要求进程成功且 JSON 结构合法；无温度 = `ready` + 传感器 `unavailable`）→ 写 `install.json` → **提交栅栏** → `rename(payload → versions/<ver>-<asset>)` → 原子写 `current.json` → `onRuntimeChanged("commit")` → 清 staging → 锁内把非当前版本目录移入 `trash/` 并尽力清理。
 
 - **相位显示**：在线下载把大小与 SHA256 校验做在下载流内，相位为 `downloading → extracting`，不单独经过 `verifying`；导入包先 `verifying`（复制到 staging 独占副本后再复核）再 `extracting`。
-- **事务结束**：`done` 走 `onRuntimeChanged("commit")`；`failed`/`cancelled` 同样各发一次 `onRuntimeChanged("op-failed"|"op-cancelled")`，保证栅栏窗口内被采到的那一拍「运行时暂不可用」样本立即被清掉（否则会以 600s 退避卡住，安全/功能审查 R2-F1）。
+- **事务结束**：`done` 走 `onRuntimeChanged("commit")`；`failed`/`cancelled` 同样各发一次 `onRuntimeChanged("op-failed"|"op-cancelled")`，保证栅栏窗口内被采到的那一拍「运行时暂不可用」样本立即被清掉（否则会以 600s 退避卡住，安全/功能审查 R2-F1）。已销毁的实例两者都不再发（`onRuntimeChanged` 经 `isCurrentGeneration()` 守卫）。
+- **跨 `await` 一致性（功能审查 R3 NF-1）**：模块内 `runtimeEpoch` 在 `commit`、外部授权成功、`uninstall` 与 `dispose()` 时递增。`getRuntime()` 入口记下当时的 epoch；任何一次 `await` 恢复后若 `disposed`、`samplingPaused` 或 epoch 已变，这次读取即视为过期——静默返回 `null`，**不写状态、不清缓存**（否则卸载后会把 `absent` 覆写成「完整性异常」）。`probe()` 在 `await getRuntime()` 之后复检 `disposed || samplingPaused`，命中即返回 `busy`，栅栏之后不再起进程。
 - **受管目录链**（安全审查 R2-B2）：任何写入、删除、执行之前，自 `runtimeDir` 起逐级校验 `tools`、`tools/fastfetch`、`staging`、`versions`、`trash`、`locks` 及外部配置所在目录——逐级 `lstat` 必须是真目录且不是符号链接/junction，并用 `realpathSync.native` 确认真路径落在 `runtimeDir` 之内（win32 忽略大小写）；任一级不符即拒绝操作且不删任何东西。`safeRemoveManagedTree` 删除前对 `runtimeDir → allowedParentDir` 做同样的整链校验。已知约束：`runtimeDir` 自身（`~/.zcode/zcode-token-usage-statusbar` 这最后一级）若是符号链接，安装/卸载/授权一律按 `integrity-failed` 拒绝——这是有意的保守失败，不做「跟到真路径再继续」的放行；其上级目录是否为符号链接不在此限（校验只看最后一级及其下级）。
 - **提交栅栏**：`install.json` 落盘后最后一次检查取消；未取消则同步置 `phase:"committing", cancellable:false` 并广播。此后 `cancel` 返回 `too-late`，UI 禁用取消并显示「正在完成安装」。
 - **取消**：`downloading` 中止请求并销毁 socket；`verifying/extracting` 每块/每条目检查；`testing` 杀子进程并**等待其 `close`**（最多 3s 宽限）后才删 staging、放锁。任何失败/取消都不改 `current.json`，旧版本照常可用。
 - **同步闸门**：`install`/`importZip`/`useExternal`/`uninstall` 在任何 `await`（含原生确认框）之前同步置忙；并发调用立即返回 `busy`，同一时刻最多一个原生确认框（`pollPluginRequests` 一拍可批取 8 条请求）。
 - **采样屏障**：进入 `committing` 与卸载前先暂停采样并等待在途探测退出（有界 3s），保证移动/删除版本目录时没有进程占用其中文件。
 - **下载器硬要求**：`https.get(url, { rejectUnauthorized: true, minVersion: "TLSv1.2" })`（免疫 `NODE_TLS_REJECT_UNAUTHORIZED=0`）；只接受单个纯数字 `Content-Length` 且必须等于清单字节数；`Content-Encoding` 存在且不是 `identity` 即拒绝；独立三域白名单，不复用 `plugin-release.cjs` 的含 GitCode/API 域清单。
-- **ZIP 解析器硬要求**：必须接受三个官方包（macOS 包含 44 条 `flag_bits=0x8` Data Descriptor 条目：须支持并做中央目录 ↔ 本地头 ↔ 描述符三方大小/CRC 交叉校验）；EOCD 之后零尾字节（拒绝拼接/注释）；拒绝 ZIP64、多卷、加密、非 0/8 method；条目物理区间不得重叠；文件类型判定不依赖 `create_system`（跨值拒绝 symlink/特殊文件/SUID/SGID/sticky/reparse 位/DOS 目录位与卷标伪装）；中央目录必须紧贴 EOCD（`cdOffset + cdSize === eocdOffset`）、首条目本地头偏移必须为 0（拒绝前置 SFX/polyglot）、循环结束位置必须等于 `cdOffset + cdSize`；flags 只允许 bit3（Data Descriptor）与 bit11（UTF-8），Data Descriptor 条目的本地头 crc/size 必须全 0；文件名拒绝 `<>"|?*`、C1 控制字符与 `COM/LPT`（含上标数字）设备名，并以严格 UTF-8 解码（安全审查 R2-M3）；零依赖 CRC32；异步 `createInflateRaw({ maxOutputLength })` + 流式累计双熔断；归档路径与清单逐字节精确匹配。
+- **ZIP 解析器硬要求**：必须接受三个官方包（macOS 包含 44 条 `flag_bits=0x8` Data Descriptor 条目：须支持并做中央目录 ↔ 本地头 ↔ 描述符三方大小/CRC 交叉校验）；EOCD 之后零尾字节（拒绝拼接/注释）；拒绝 ZIP64、多卷、加密、非 0/8 method；条目物理区间首尾相接（不重叠、条目之间与末条目到中央目录之间都不夹带字节，安全审查 R3-m1）；文件类型判定不依赖 `create_system`（跨值拒绝 symlink/特殊文件/SUID/SGID/sticky/reparse 位/DOS 目录位与卷标伪装）；中央目录必须紧贴 EOCD（`cdOffset + cdSize === eocdOffset`）、首条目本地头偏移必须为 0（拒绝前置 SFX/polyglot）、循环结束位置必须等于 `cdOffset + cdSize`；flags 只允许 bit3（Data Descriptor）与 bit11（UTF-8），Data Descriptor 条目的本地头 crc/size 必须全 0；文件名拒绝 `<>"|?*`、C1 控制字符与 `COM/LPT`（含上标数字）设备名，并以严格 UTF-8 解码（安全审查 R2-M3）；零依赖 CRC32；异步 `createInflateRaw({ maxOutputLength })` + 流式累计双熔断；归档路径与清单逐字节精确匹配。
 - **崩溃恢复**：唯一真相是 `current.json` + 其指向目录内的 `install.json`；`staging/` 永不信任、永不执行；仅持锁且无活跃事务时清理孤儿 `staging/*`、`trash/*` 与无指针引用的 `versions/*`。指针存在但目录/哈希不完整 → `component:"failed", error:"integrity-failed"`；文件被还原后（字节一致、元数据变化触发重算）`getRuntime()` 核对通过即清掉该失败态回 `ready`（只发一次状态事件），无需重装。
 - **跨进程锁**：复用仓库已审计的 `runtime_lock.py --hold <locks/install.lock>`（OS advisory 锁，进程崩溃由 OS 自动释放，锁文件永久保留、绝不删除），与 `plugin-updater.cjs` 的 `acquireUpdateLock` 同款：子进程首行回 `{"locked":true}` 才进入临界区，释放时关闭 stdin 并等其退出；解释器由主桥经 `python-runtime.cjs` 解析后以 `opts.python()` 注入。解释器映射为 `{cmd, args}`（只带一份前缀参数；`py -3` 等启动器形态不得重复展开）。解析不到 Python 即 `dependency-unavailable` fail-closed，不做纯 Node 兜底锁。helper 非阻塞取锁（`file_lock(timeout=0)`）：被其它进程持有立即回 `{"locked":false}` → `busy`；helper 5s 内无应答（解释器缺失或挂死）→ `dependency-unavailable` 并杀掉子进程。
 - **Windows 文件占用**：目录 `rename`、指针 `rename`、移入 `trash` 遇 `EPERM/EBUSY` 退避重试 5 次（100/200/300/500/800ms）；卸载清理失败返回 `partialCleanup:true`，下次持锁再清。
-- **外部 Fastfetch**：只检测受信任路径（darwin：`/opt/homebrew/bin`、`/usr/local/bin`、`/opt/local/bin`；win32：`%ProgramFiles%\fastfetch\`、`%LOCALAPPDATA%\Microsoft\WinGet\Links\`、`%USERPROFILE%\scoop\shims\`），不因 PATH 命中就执行；POSIX 下 realpath 文件及其父目录必须非全局可写（`mode & 0o002 === 0`）且属主为当前 uid 或 root，`/tmp`、`/var/tmp` 下的一律不进候选（安全审查 R2-M4）；`candidateId` 是 realpath 的 opaque 哈希；授权后才执行 `--version-raw`，版本必须**精确等于** pin 版本，否则 `version-mismatch`；每次采样做 `stat` 身份核对，变化即重算哈希，不符 → `integrity-failed` 要求重新授权。绝不更新/删除外部文件。
+- **外部 Fastfetch**：只检测受信任路径（darwin：`/opt/homebrew/bin`、`/usr/local/bin`、`/opt/local/bin`；win32：`%ProgramFiles%\fastfetch\`、`%LOCALAPPDATA%\Microsoft\WinGet\Links\`、`%USERPROFILE%\scoop\shims\`），不因 PATH 命中就执行；POSIX 下 realpath 文件及其父目录必须非全局可写（`mode & 0o002 === 0`）且属主为当前 uid 或 root，`/tmp`、`/var/tmp` 下的一律不进候选（安全审查 R2-M4）；`candidateId` 是 realpath 的 opaque 哈希；授权后才执行 `--version-raw`，版本必须**精确等于** pin 版本，否则 `version-mismatch`；持锁后重算的 realpath 必须等于确认框里展示的那一个（对话框期间候选被换成别的真路径 → `integrity-failed`，功能审查 R3 NF-5）；每次采样做 `stat` 身份核对，变化即重算哈希，不符 → `integrity-failed` 要求重新授权；授权时的条件每次采样都要继续成立——版本等于 pin、真路径不是 UNC/设备路径、`isSafeExternalTarget`（非全局可写、属主为当前 uid 或 root、不在 `/tmp`）仍为真，否则 `integrity-failed`（安全审查 R3-M1：伪造的 `current.json` 不能把临时目录里的任意二进制变成外部运行时）。绝不更新/删除外部文件。
 - **卸载**：仅当 `source:"managed"` 才移动/删除版本目录；`external` 只删指针。确认通过并持锁后置瞬态 `component:"uninstalling"` 并推送，先让 sysmon 停采并等在途探测退出，成功后再 `onRuntimeChanged("uninstall")`；失败/被拒恢复进入前的 `component`，已进入过采样暂停的补发一次 `onRuntimeChanged("op-failed")`。
 - **外部授权**：确认通过并持锁后置瞬态 `component:"authorizing"` 并推送（验证最长约 23s）；失败恢复进入前的 `component`，已进入过采样暂停的补发一次 `onRuntimeChanged("op-failed")`。
 
@@ -206,7 +208,7 @@ phase     = resolving | downloading | verifying | extracting | testing | committ
 ## 10. sysmon 接入与 V2 样本契约
 
 - `createSysmonClient(opts)` 接受 `opts.fastfetch`（facade `{getRuntime, probe, noteSensor, status?}`，由 inject-main 以动态 getter 提供，`sysmon-client.cjs` **不得** `require("./fastfetch-manager.cjs")`）；单测经 `_internals.rcFastfetchFacade` 注入。
-- `rcSampleTemperatureSystem`：`plat === "linux"` 保持 hwmon 原样；其它平台经 facade。无运行时（`getRuntime()` 为 null）时不调 `probe`：facade 有 `status()` 且 `status().operation` 非空（安装/卸载/授权事务进行中，运行时只是被暂停）→ `error/busy`（短指数退避，不带 600s `retryMs`）；`status().error === "integrity-failed"` → `unavailable/integrity-failed`；否则 `unavailable/fastfetch-not-installed`（纯内存）。有运行时 → `probe({signal: ctx.signal, timeoutMs: 3000})`：`ok` 时 `rcFastfetchParse` → 构造样本 → `noteSensor`；失败时 `no-runtime`/`integrity-failed` → 对应 `unavailable`，`timeout`/`aborted`/`busy` → `error` 同名 reason，`spawn-failed`/`nonzero-exit`/`output-too-large` 与未知码 → `cmd-failed`，根非数组 → `parse-failed`；根合法但无读数 → `unavailable/no-sensor`。`probe` 同步抛错按 `spawn-failed` 处理。
+- `rcSampleTemperatureSystem`：`plat === "linux"` 保持 hwmon 原样；其它平台经 facade。无运行时（`getRuntime()` 为 null）时不调 `probe`：facade 有 `status()` 且 `status().operation` 非空（安装/卸载/授权事务进行中，运行时只是被暂停）→ `error/busy`（短指数退避，不带 600s `retryMs`）；`status().source` 非空或 `component === "ready"` 时的 null 属于瞬态（读取跨越了提交/卸载栅栏）→ 同样 `error/busy`，只有从未有过运行时才是 `fastfetch-not-installed`（manager 的 `probe()` 同口径映射 `no-runtime`/`busy`）；`status().error === "integrity-failed"` → `unavailable/integrity-failed`；否则 `unavailable/fastfetch-not-installed`（纯内存）。有运行时 → `probe({signal: ctx.signal, timeoutMs: 3000})`：`ok` 时 `rcFastfetchParse` → 构造样本 → `noteSensor`；失败时 `no-runtime`/`integrity-failed` → 对应 `unavailable`，`timeout`/`aborted`/`busy` → `error` 同名 reason，`spawn-failed`/`nonzero-exit`/`output-too-large` 与未知码 → `cmd-failed`，根非数组 → `parse-failed`；根合法但无读数 → `unavailable/no-sensor`。`probe` 同步抛错按 `spawn-failed` 处理。
 - 新增 `invalidateGroup(group, {clearSample = true})`（仅 `RC_EXTRA_GROUPS`）：重置该组 `runState` 与 `collectorState`；`clearSample` 时删 `samples`；`stopGroup` 并递增 `extraGen[group]`；仅当已订阅且该组有需求时立即 `runExtra`，否则零定时器零进程。安装/授权/卸载成功传 `true`，热换重绑传 `false`，操作失败不调用。
 - **V2 样本**（`state` 只用既有枚举，`partial` 只进 `quality`；新元数据一律放 `values`，顶层只用既有 `coverage`）：
 
@@ -235,10 +237,11 @@ phase     = resolving | downloading | verifying | extracting | testing | committ
 - 卡片状态表、双语文案、按钮组与可取消性以 `A04` 设计为准（`$RUN/reports/A04-ui-protocol-design.md` A.1），约束：进度条只在 `phase === "downloading" && totalBytes > 0` 时显示真实百分比，其余阶段用不定进度 + 阶段文本；`committing` 禁用取消；更新失败保留 `component:"ready"` 并显示 `lastOperation.errorCode` 文案；`checksum-mismatch` 只给「重试/导入」，没有「忽略校验」；`absent` 态显示 `<平台> · <pinnedVersion> · <asset.bytes>`，不写死估算体积。
 - 卡片子树原地更新，不整块重建「资源监控」Tab、不夺走正在编辑的采样间隔输入框焦点；`aria-live="polite"` 只在阶段变化或百分比跨 10% 时播报。
 - 温度 Tooltip（系统页）：`values.primaryKind === "gpu"` → 「GPU 温度」；`"cpu"` → 「CPU 温度」（`sensorKind === "acpi-or-unknown"` 副注「Fastfetch 报告值（可能为 ACPI 温区）」；`"smc"` 副注「聚合读数，非逐核心」）；既有无 `primaryKind` 的 `ok` 样本（Linux hwmon）保持「CPU 温度」；非 `ok` → 「温度」。`values.sensors` 逐设备列出。
-- 已安装态更新/重装/导入：与安装一样先显示「等待确认」（三种动作都过原生确认框），收到 `operation` 后渲染活跃操作区（阶段、进度、字节、取消），互斥按钮禁用；`committing` 禁用取消。
+- 已安装态更新/重装/导入：与安装一样先显示「等待确认」（三种动作都过原生确认框），收到 `operation` 后渲染活跃操作区（阶段、进度、字节、取消），互斥按钮不渲染（以移除实现禁用，比禁用更严）；`committing` 禁用取消。徽标与取消按钮按 `operation.kind` 区分「安装中 / 更新中 / 重装中 / 导入中」「取消安装 / 取消更新 / …」。
 - `sensor:"partial"` 的文案按资源中心 store 里 `temperature:system` 的 `coverage` 区分：`gpu-only`「部分可用（仅 GPU，CPU 未提供）」、`cpu-only`「部分可用（仅 CPU，GPU 未提供）」、其余「部分可用（仅部分传感器可读）」；不得写死 GPU。
 - `component:"failed"` 时错误码以 `error` 为准（`lastOperation.errorCode` 只作补充）；`integrity-failed` 徽标为「完整性异常」；只要快照 `external` 非空就渲染外部候选的「授权使用」入口，`source:"external"` 的失败态提供「取消授权」。
 - `uninstalling`/`authorizing` 两个瞬态分别显示「正在卸载…」「正在验证外部 Fastfetch…（最长约 20 秒）」，不停留在「等待确认」。
+- 已安装态取消更新/重装/导入：`ready + lastOperation.phase === "cancelled"` 时正文显示中性「已取消」、`aria-live` 播报「已取消，仍使用当前版本」（界面审查 R3 N-1）。导入失败不渲染「重试更新」（旁边的「导入官方 ZIP」就是重试入口）；`integrity-failed` 态额外提供「检测已有 Fastfetch」，外部版被升级后可一步重新授权（R3 N-2/N-4）。
 - 热重载交接：最近一次快照与旧 loader 判定挂到 `window`（新代先接回）；`window.__zusagePluginState` 存在且 `fastfetch !== 1` 即直接判旧 loader；`!supportsFeature("systemStatus")` 时不渲染卡片也不发请求；在途请求的兜底定时器随 dispose 全部清掉，`pluginRequest` 未给出 `requestId` 时立即按失败处理。
 - Tooltip 在 `source === "fastfetch" && reason === "no-sensor"` 时用「硬件未提供可读温度传感器（不提权）」，不用 hwmon 时代的「不提权、不装工具」。
 - 未安装引导：`reason === "fastfetch-not-installed"` 时显示轻量按钮「安装传感器组件」，只做 `zuRcTipOpenSettings("resources", "[data-zu-rc-ff-card]")`（打开设置、滚动、聚焦），**不触发下载**。已安装无读数给「重新检测」（`resmon-fastfetch-test`），不催重装。
@@ -268,7 +271,7 @@ phase     = resolving | downloading | verifying | extracting | testing | committ
 ## 13. 性能约束
 
 - 采样只在 `temp` 组被订阅时发生（默认 10s，下限 5s）；组件未安装纯内存返回；无订阅/总开关关/面板关/旧代 dispose 后零周期命令。
-- 同一主进程同一时刻最多一个 Fastfetch 进程；周期采样与 `test` 共享单飞；安装事务与采样互斥（更新前等在途探测退出）。
+- 同一主进程同一时刻最多一个 Fastfetch 进程；周期采样与 `test` 共享单飞；安装事务与采样互斥（更新前等在途探测退出）。探测栅栏超时 4s，必须大于一次探测的最长寿命（3s 超时 + 0.5s SIGKILL 宽限）；单飞槽位只由持有它的那个 promise 自己清理，晚退出的旧探测不会清掉事务的验证进程（功能审查 R3 NF-3）。
 - 下载/哈希/解压全程异步流式，主进程无同步大 I/O；状态推送节流 ≥250ms。
 - 预算（非承诺）：单次采样 ≤3s、稳态 P95 ≤200ms（macOS arm64 实测 p50 20ms）、整机 CPU 增量 ≤0.2%。达不到时先降频/退避，不得阻塞主进程。
 - 多个独立 ZCode 主进程并存时各自单飞采样（如实记入限制，不做跨进程采样 lease）。

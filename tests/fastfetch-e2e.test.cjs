@@ -315,7 +315,8 @@ test.describe("Fastfetch end-to-end: real manager + real sysmon + inject-main sl
       for (const g of parsed.gpus) assert.ok(Math.abs(byName[g.name] - g.c) < 8, g.name + " 两次读数差异过大");
     } else {
       assert.equal(s.coverage, "none");
-      assert.equal(s.retryMs, 600000);
+      assert.equal(s.retryMs, undefined, "retryMs 是内部退避参数，不上 wire");
+      assert.equal(h.sb.sysmonClient.samples()["temperature:system"].retryMs, 600000);
       assert.equal(s.values, undefined);
       assert.equal(lastCaps()["temperature:system"], "unavailable");
     }
@@ -395,26 +396,59 @@ test.describe("Fastfetch end-to-end: real manager + real sysmon + inject-main sl
     assert.deepEqual(listDir(path.join(runtimeDir, "tools", "fastfetch", "versions")).length, 1, "重装后只剩一个版本目录");
   });
 
-  test("F1 e2e: failed import while ready never sticks at fastfetch-not-installed (600s) and recovers to valid sample", async () => {
-    const tampered = path.join(path.dirname(runtimeDir), "f1-tampered.zip");
-    const buf = fs.readFileSync(fixtureZip);
-    buf[Math.floor(buf.length / 2)] ^= 0xff;
-    fs.writeFileSync(tampered, buf);
+  test("F1 e2e: a failure inside the sampling-paused window while ready never sticks at fastfetch-not-installed (600s); the chain recovers by itself", async (t) => {
+    if (process.platform === "win32") {
+      t.skip("用只读目录让指针落盘失败来制造「采样暂停窗口内失败」，Windows 不认目录权限位；暂停窗口的 busy 归一由 sysmon/manager 单测覆盖");
+      return;
+    }
+    const fsp = fs.promises;
+    const ffRoot = path.join(runtimeDir, "tools", "fastfetch");
+    const versionsDir = path.join(ffRoot, "versions");
+    const sampleNow = () => h.sb.sysmonClient.samples()["temperature:system"];
     const origPick = h.sb.dialog.showOpenDialog;
-    h.sb.dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [tampered] });
+    h.sb.dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [fixtureZip] });
     try {
-      const r = await ipc("resmon-fastfetch-import");
-      assert.equal(r.ok, true);
-      // 事务进行中主动触发一次 temp 组重采，验证不会落入 fastfetch-not-installed + 600s retryMs
-      h.sb.sysmonClient.invalidateGroup("temp", { clearSample: false });
-      await mgr._waitForIdle();
-      assert.equal(mgr.status().component, "ready");
-      assert.equal(mgr.status().lastOperation.phase, "failed");
-      const s = await waitFor(lastTemp, (v) => v && (v.state === "ok" || (v.state === "unavailable" && v.reason === "no-sensor")), "失败事务后恢复真实样本");
-      assert.equal(s.source, "fastfetch");
-      assert.notEqual(s.reason, "fastfetch-not-installed");
+      let sawPausedBusy = false;
+      for (let attempt = 0; attempt < 3 && !sawPausedBusy; attempt++) {
+        // tools/fastfetch 只读：staging/ 与 versions/ 已存在，testing 的栅栏照常经过，到提交时指针的临时文件写不出来 → 必然失败
+        await fsp.chmod(ffRoot, 0o500);
+        const framesBefore = lastTempFrames().length;
+        const r = await ipc("resmon-fastfetch-import");
+        assert.equal(r.ok, true);
+        // 等事务进入 testing/committing（此时 samplingPaused === true），再清掉旧样本并触发一拍
+        const t0 = Date.now();
+        while (Date.now() - t0 < 20000) {
+          const op = mgr.status().operation;
+          if (!op || op.phase === "testing" || op.phase === "committing") break;
+          await new Promise((res) => setImmediate(res));
+        }
+        const inFlight = !!mgr.status().operation;
+        h.sb.sysmonClient.invalidateGroup("temp", { clearSample: true });
+        for (let i = 0; i < 50 && !sampleNow(); i++) await new Promise((res) => setImmediate(res));
+        const during = sampleNow();
+        if (inFlight && during && during.reason === "busy") sawPausedBusy = true;
+        await mgr._waitForIdle();
+        await fsp.chmod(ffRoot, 0o700);
+        assert.equal(mgr.status().component, "ready", "失败的事务不动已安装态");
+        assert.equal(mgr.status().lastOperation.phase, "failed");
+        const frames = lastTempFrames().slice(framesBefore);
+        assert.equal(frames.some((x) => x && x.reason === "fastfetch-not-installed"), false, "全程不得出现 fastfetch-not-installed");
+        // 旧样本已被清掉：这里等到的 ok 样本只能是 op-failed → invalidateGroup 之后新采的
+        const s = await waitFor(sampleNow, (v) => v && (v.state === "ok" || (v.state === "unavailable" && v.reason === "no-sensor")), "失败事务后自动恢复真实样本");
+        assert.equal(s.source, "fastfetch");
+        assert.notEqual(s.reason, "busy");
+      }
+      assert.equal(sawPausedBusy, true, "至少一次在采样暂停窗口内采到 busy 样本（而不是 600s 的未安装）");
     } finally {
+      await fsp.chmod(ffRoot, 0o700).catch(() => {});
       h.sb.dialog.showOpenDialog = origPick;
+      // 提交阶段失败会把新解压的版本目录留在 versions/（下次成功事务或卸载才清）：这里手动清掉，不污染后续用例
+      const ptrPath = path.join(ffRoot, "current.json");
+      let keep = null;
+      try { keep = JSON.parse(fs.readFileSync(ptrPath, "utf8")).dir; } catch { keep = null; }
+      for (const name of listDir(versionsDir) || []) {
+        if (keep !== "versions/" + name) fs.rmSync(path.join(versionsDir, name), { recursive: true, force: true });
+      }
     }
   });
 

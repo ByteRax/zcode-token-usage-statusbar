@@ -2085,6 +2085,38 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
       await fsp.writeFile(cfg, orig);
       assert.ok(await mgr.getRuntime());
 
+      // R3-M1: the authorization conditions must keep holding on every sample
+      const ptrPath = path.join(home, "tools", "fastfetch", "current.json");
+      const ptrRaw = await fsp.readFile(ptrPath, "utf8");
+      await fsp.writeFile(ptrPath, JSON.stringify(Object.assign({}, JSON.parse(ptrRaw), { version: "2.71.0" })));
+      assert.equal(await mgr.getRuntime(), null, "pointer version must still equal the pin");
+      assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
+      await fsp.writeFile(ptrPath, ptrRaw);
+      assert.ok(await mgr.getRuntime(), "recovers after pointer repair");
+      await fsp.chmod(bin, 0o777);
+      assert.equal(await mgr.getRuntime(), null, "external binary became world-writable after authorization");
+      assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
+      await fsp.chmod(bin, 0o755);
+      assert.ok(await mgr.getRuntime(), "recovers after permissions are tightened again");
+
+      // forged pointer: a 0777 binary in a world-writable directory must never be resolved as an external runtime
+      const evilDir = path.join(home, "evil-dir");
+      await fsp.mkdir(evilDir, { recursive: true });
+      const evil = path.join(evilDir, "evil-bin");
+      const evilBody = Buffer.from("#!/bin/sh\necho 2.72.0\n");
+      await fsp.writeFile(evil, evilBody);
+      await fsp.chmod(evil, 0o777);
+      await fsp.chmod(evilDir, 0o777);
+      const legit = JSON.parse(ptrRaw);
+      await fsp.writeFile(ptrPath, JSON.stringify(Object.assign({}, legit, {
+        binary: evil, realpath: evil, size: evilBody.length, mtimeMs: (await fsp.stat(evil)).mtimeMs, sha256: sha256Buf(evilBody),
+      })));
+      assert.equal(await mgr.getRuntime(), null, "forged external pointer to a world-writable binary");
+      assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
+      assert.equal((await mgr.probe()).ok, false);
+      await fsp.writeFile(ptrPath, ptrRaw);
+      assert.ok(await mgr.getRuntime());
+
       // external binary overwritten in place with the same size and the mtime restored at nanosecond precision
       const ref = bin + ".ref";
       await fsp.copyFile(bin, ref);
@@ -2211,6 +2243,366 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
       release();
       await mgr.dispose();
       await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("ZIP contiguity: bytes hidden between entries or between the last entry and the central directory are rejected", () => {
+    const P = _internals.parseCentralDirectory;
+    const two = buildZip([{ name: "a.txt", data: "hi" }, { name: "b.txt", data: "yo" }]);
+    const cdOff = two.readUInt32LE(two.length - 6);
+    const entry1Len = 30 + 5 + 2;
+    assert.equal(P(two).ok, true, "control");
+
+    // junk between entry 1 and entry 2 (entry 2 offset and cdOffset patched so every other rule still passes)
+    const between = Buffer.concat([two.subarray(0, entry1Len), Buffer.from("HIDDEN_BETWEEN"), two.subarray(entry1Len)]);
+    between.writeUInt32LE(entry1Len + 14, entry1Len + 14 + 46 + 5 + 46 + 42);
+    between.writeUInt32LE(cdOff + 14, between.length - 6);
+    assert.equal(P(between).ok, false, "gap between entries");
+
+    // junk between the last entry and the central directory
+    const before = Buffer.concat([two.subarray(0, cdOff), Buffer.from("HIDDEN_BEFORE_CD"), two.subarray(cdOff)]);
+    before.writeUInt32LE(cdOff + 16, before.length - 6);
+    assert.equal(P(before).ok, false, "gap before central directory");
+  });
+
+  it("useExternal: the realpath authorized under the lock must equal the one shown in the confirm dialog", async () => {
+    if (process.platform === "win32") return;
+    const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-r3-toctou-"));
+    const dir = path.join(home, "bin");
+    await fsp.mkdir(dir, { recursive: true });
+    const targetA = path.join(dir, "fastfetch-A");
+    const targetB = path.join(dir, "fastfetch-B");
+    await fsp.writeFile(targetA, "#!/bin/sh\necho 2.72.0\n");
+    await fsp.writeFile(targetB, "#!/bin/sh\necho 2.72.0\n");
+    const link = path.join(dir, "fastfetch");
+    await fsp.symlink(targetA, link);
+    const mgr = createFastfetchManager(mgrOpts(home, {
+      confirm: async () => { await fsp.unlink(link); await fsp.symlink(targetB, link); return true; },
+      _deps: { spawnImpl: goodSpawn(), isolatedSlot: true, externalPaths: [{ path: link, label: "t" }] },
+    }));
+    try {
+      const det = await mgr.detect();
+      assert.equal(det.status.external.length, 1);
+      const use = await mgr.useExternal(det.status.external[0].candidateId);
+      assert.equal(use.ok, false, "candidate re-pointed while the confirm dialog was open");
+      assert.equal(use.errorCode, ERROR_CODES.INTEGRITY_FAILED);
+      assert.equal(mgr.status().component, "external-found");
+      assert.equal(await mgr.getRuntime(), null, "nothing was authorized");
+    } finally {
+      await mgr.dispose();
+      await fsp.rm(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("R3 lifecycle locks (functional review NF-1/NF-2/NF-6 + state edges)", () => {
+  const MAC_FIXTURE = path.join(FIXTURES_DIR, "fastfetch-macos-universal.zip");
+  const mockPython = async () => ({ cmd: process.execPath, args: [] });
+  function defaultParse(stdout) {
+    const arr = JSON.parse(stdout);
+    const hasCpu = arr.some((m) => m.type === "CPU" && m.result && typeof m.result.temperature === "number");
+    return { ok: true, sensorState: hasCpu ? "available" : "unavailable" };
+  }
+  const BIN_RE = /[/\\]versions[/\\][^/\\]+[/\\]fastfetch$/;
+  /* 可控 spawn：--hold 回锁；--version-raw 与采样是否挂起由 hooks 决定（release 后才给结果并 close，kill 无效） */
+  function hookedSpawn(hooks) {
+    return (cmd, args, opts) => {
+      const ee = new EventEmitter();
+      ee.stdout = new PassThrough();
+      ee.stderr = new PassThrough();
+      ee.stdin = new PassThrough();
+      let closed = false;
+      const closeWith = (code, sig) => { if (closed) return; closed = true; process.nextTick(() => ee.emit("close", code, sig || null)); };
+      ee.kill = (sig) => closeWith(null, sig || "SIGTERM");   // 与真实进程一致：kill 之后会 close
+      process.nextTick(() => {
+        if (args && args.includes("--hold")) {
+          ee.stdout.write('{"locked":true}\n');
+          ee.stdin.on("end", () => ee.emit("close", 0, null));
+          return;
+        }
+        const isVersion = args && args.includes("--version-raw");
+        const finish = () => {
+          if (closed) return;
+          ee.stdout.end(isVersion ? "2.72.0\n" : JSON.stringify([{ type: "CPU", result: { temperature: 45 } }]));
+          ee.stderr.end();
+          closeWith(0, null);
+        };
+        const gate = hooks && hooks.gate && hooks.gate(isVersion, opts && opts.cwd);
+        if (gate) gate.then(finish);
+        else finish();
+      });
+      return ee;
+    };
+  }
+  function gateFactory() {
+    const g = { opened: false, open: null, entered: null };
+    g.entered = new Promise((r) => { g.notify = r; });
+    g.make = () => {
+      g.opened = false;
+      g.notify();
+      return new Promise((r) => { g.open = () => { if (!g.opened) { g.opened = true; r(true); } }; });
+    };
+    return g;
+  }
+  function mgrOpts(runtimeDir, extra) {
+    return Object.assign({
+      runtimeDir, platform: "darwin", arch: "arm64", osRelease: "24.3.0",
+      parse: defaultParse, python: mockPython, confirm: async () => true, pickFile: async () => MAC_FIXTURE,
+      _deps: { spawnImpl: hookedSpawn(), isolatedSlot: true },
+    }, extra || {});
+  }
+  async function importToReady(mgr) {
+    assert.equal((await mgr.importZip()).ok, true);
+    await mgr._waitForIdle();
+    assert.equal(mgr.status().component, "ready");
+  }
+  const tick = () => new Promise((r) => setImmediate(r));
+  async function until(pred, ms = 8000) {
+    const t0 = Date.now();
+    while (!pred()) {
+      if (Date.now() - t0 > ms) throw new Error("until() timeout");
+      await tick();
+    }
+  }
+
+  it("NF-1: a probe suspended inside getRuntime() is discarded when dispose() or uninstall() runs meanwhile (no spawn, no state overwrite)", async () => {
+    const tmp = await mkTmpDir("ff-nf1-");
+    const origLstat = fsp.lstat;
+    let suspend = false;
+    let release = null;
+    let suspended = null;
+    fsp.lstat = async function (p, ...rest) {
+      const res = await origLstat.call(this, p, ...rest);
+      if (suspend && BIN_RE.test(String(p))) {
+        suspend = false;
+        if (suspended) suspended();
+        await new Promise((r) => { release = r; });
+      }
+      return res;
+    };
+    try {
+      /* --- vs dispose() --- */
+      let disposedAt = 0;
+      let spawnsAfterDispose = 0;
+      const mgrA = createFastfetchManager(mgrOpts(tmp, {
+        _deps: { isolatedSlot: true, spawnImpl: (cmd, args) => {
+          if (disposedAt && !(args && args.includes("--hold"))) spawnsAfterDispose += 1;
+          return hookedSpawn()(cmd, args);
+        } },
+      }));
+      await importToReady(mgrA);
+      suspend = true;
+      let enteredP = new Promise((r) => { suspended = r; });
+      const probeA = mgrA.probe();
+      await enteredP;
+      await mgrA.dispose();
+      disposedAt = Date.now();
+      release();
+      const resA = await probeA;
+      assert.equal(resA.ok, false, "probe that crossed dispose() must not run");
+      assert.equal(spawnsAfterDispose, 0, "no fastfetch process after dispose()");
+      assert.equal(await mgrA.getRuntime(), null);
+      assert.equal((await mgrA.probe()).ok, false);
+
+      /* --- vs uninstall() --- */
+      const events = [];
+      const mgrB = createFastfetchManager(mgrOpts(tmp, { onEvent: (s) => events.push(s.component) }));
+      await importToReady(mgrB);
+      suspend = true;
+      enteredP = new Promise((r) => { suspended = r; });
+      const probeB = mgrB.probe();
+      await enteredP;
+      const un = mgrB.uninstall();
+      await until(() => typeof release === "function");
+      // 卸载先走完（栅栏看不到还在 getRuntime() 里的探测）
+      const unRes = await un;
+      assert.equal(unRes.ok, true);
+      assert.equal(mgrB.status().component, "absent");
+      release();
+      const resB = await probeB;
+      assert.equal(resB.ok, false);
+      assert.equal(mgrB.status().component, "absent", "late runtime read must not overwrite the uninstalled state");
+      assert.equal(mgrB.status().error, null, "… and must not raise integrity-failed");
+      assert.equal(events.includes("failed"), false, `no failed state broadcast, got ${JSON.stringify(events)}`);
+      await mgrB.dispose();
+    } finally {
+      fsp.lstat = origLstat;
+      if (release) release();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("NF-2a: dispose() during a transaction — no runtime-changed callback, no sampling, no process afterwards", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-nf2a-");
+    const reasons = [];
+    let disposedAt = 0;
+    let spawnsAfterDispose = 0;
+    const versionGate = gateFactory();
+    const mgr = createFastfetchManager(mgrOpts(tmp, {
+      onRuntimeChanged: (reason) => reasons.push({ reason, afterDispose: !!disposedAt }),
+      _deps: { isolatedSlot: true, spawnImpl: (cmd, args) => {
+        if (disposedAt && !(args && args.includes("--hold"))) spawnsAfterDispose += 1;
+        return hookedSpawn({ gate: (isVersion) => (isVersion ? versionGate.make() : null) })(cmd, args);
+      } },
+    }));
+    try {
+      const imp = await mgr.importZip();
+      assert.equal(imp.ok, true);
+      await versionGate.entered;
+      const disposing = mgr.dispose();
+      disposedAt = Date.now();
+      versionGate.open();
+      await disposing;
+      await mgr._waitForIdle();
+      await tick();
+      assert.equal(reasons.filter((r) => r.afterDispose).length, 0, `no onRuntimeChanged after dispose(), got ${JSON.stringify(reasons)}`);
+      assert.equal(await mgr.getRuntime(), null, "disposed instance never resolves a runtime");
+      assert.equal((await mgr.probe()).ok, false);
+      assert.equal(spawnsAfterDispose, 0);
+      assert.equal(mgr.isBusy(), false);
+    } finally {
+      versionGate.open();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("NF-2b: dispose() while the native confirm / file picker is open — a later confirmation starts nothing", { timeout: 20000 }, async () => {
+    const tmp = await mkTmpDir("ff-nf2b-");
+    let netAttempts = 0;
+    const httpsImpl = { get: () => { netAttempts += 1; const req = new EventEmitter(); req.destroy = () => {}; process.nextTick(() => req.emit("error", new Error("blocked"))); return req; } };
+    const confirmGate = gateFactory();
+    const mgr = createFastfetchManager(mgrOpts(tmp, {
+      confirm: () => confirmGate.make(),
+      pickFile: async () => { await confirmGate.make(); return MAC_FIXTURE; },
+      _deps: { isolatedSlot: true, spawnImpl: hookedSpawn(), httpsImpl },
+    }));
+    try {
+      const inst = mgr.install("install");
+      await confirmGate.entered;
+      await mgr.dispose();
+      confirmGate.open();
+      const r1 = await inst;
+      assert.deepEqual(r1, { ok: false, errorCode: ERROR_CODES.CANCELLED });
+      const imp = mgr.importZip();
+      await tick(); await tick();
+      confirmGate.open();
+      const r2 = await imp;
+      assert.deepEqual(r2, { ok: false, errorCode: ERROR_CODES.CANCELLED });
+      assert.equal(netAttempts, 0, "no download after dispose()");
+      assert.equal(mgr.status().operation, null);
+      assert.equal(mgr.isBusy(), false);
+      assert.equal((await mgr.detect()).ok, false, "detect on a disposed instance is refused");
+    } finally {
+      confirmGate.open();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("NF-2c: dispose() during useExternal() aborts the verification and never writes the pointer", { timeout: 20000 }, async () => {
+    if (process.platform === "win32") return;
+    const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-nf2c-"));
+    const bin = path.join(home, "fastfetch");
+    await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
+    await fsp.chmod(bin, 0o755);
+    const reasons = [];
+    const versionGate = gateFactory();
+    const mgr = createFastfetchManager(mgrOpts(home, {
+      onRuntimeChanged: (reason) => reasons.push(reason),
+      _deps: { isolatedSlot: true, externalPaths: [{ path: bin, label: "t" }], spawnImpl: hookedSpawn({ gate: (isVersion) => (isVersion ? versionGate.make() : null) }) },
+    }));
+    try {
+      const det = await mgr.detect();
+      assert.equal(det.status.external.length, 1);
+      const use = mgr.useExternal(det.status.external[0].candidateId);
+      await versionGate.entered;
+      const disposing = mgr.dispose();
+      versionGate.open();
+      await disposing;
+      const res = await use;
+      assert.equal(res.ok, false, "authorization is refused once the instance is disposed");
+      assert.equal(fs.existsSync(path.join(home, "tools", "fastfetch", "current.json")), false, "pointer must not be written");
+      assert.deepEqual(reasons, [], `no onRuntimeChanged, got ${JSON.stringify(reasons)}`);
+      assert.notEqual(mgr.status().component, "ready");
+    } finally {
+      versionGate.open();
+      await fsp.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("NF-6: noteSensor broadcasts only when the sensor state actually changes", async () => {
+    const tmp = await mkTmpDir("ff-nf6-");
+    const events = [];
+    const mgr = createFastfetchManager(mgrOpts(tmp, { onEvent: (s) => events.push(s.sensor) }));
+    try {
+      await importToReady(mgr);
+      const n0 = events.length;
+      mgr.noteSensor({ ok: true, sensorState: "available" });
+      await tick();
+      const n1 = events.length;
+      mgr.noteSensor({ ok: true, sensorState: "available" });
+      mgr.noteSensor({ ok: true, sensorState: "available" });
+      await tick();
+      assert.equal(events.length, n1, "identical sensor state must not re-broadcast");
+      mgr.noteSensor({ ok: true, sensorState: "partial" });
+      await tick();
+      assert.equal(events.length, n1 + 1, "a real change is broadcast once");
+      assert.ok(n1 >= n0);
+      assert.equal(mgr.status().sensor, "partial");
+    } finally {
+      await mgr.dispose();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("state edges: cancelling a retry install keeps the prior failed/integrity state; external-found falls back to absent once the external binary is gone", { timeout: 30000 }, async (t) => {
+    if (process.platform === "win32") return;
+    const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-edge-"));
+    const bin = path.join(home, "fastfetch");
+    await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
+    await fsp.chmod(bin, 0o755);
+    const versionGate = gateFactory();
+    const mgr = createFastfetchManager(mgrOpts(home, {
+      _deps: { isolatedSlot: true, externalPaths: [{ path: bin, label: "t" }], spawnImpl: hookedSpawn({ gate: (isVersion) => (isVersion ? versionGate.make() : null) }) },
+    }));
+    try {
+      const det = await mgr.detect();
+      assert.equal(det.status.component, "external-found");
+      const use = mgr.useExternal(det.status.external[0].candidateId);
+      await versionGate.entered;
+      versionGate.open();
+      assert.equal((await use).ok, true);
+      assert.ok(await mgr.getRuntime());
+
+      // external binary disappears → integrity-failed (still source:"external"); a cancelled retry must keep exactly that state
+      await fsp.unlink(bin);
+      assert.equal(await mgr.getRuntime(), null);
+      assert.equal(mgr.status().component, "failed");
+      assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
+      const before = mgr.status();
+      const imp = await mgr.importZip();
+      assert.equal(imp.ok, true);
+      await versionGate.entered;
+      const c = await mgr.cancel(imp.operationId);
+      assert.equal(c.ok, true);
+      await mgr._waitForIdle();
+      const after = mgr.status();
+      assert.equal(after.lastOperation.phase, "cancelled");
+      assert.equal(after.component, "failed", "cancel must not rewrite the prior failure into absent");
+      assert.equal(after.error, before.error);
+      assert.equal(after.source, before.source);
+
+      // revoke (external only deletes the pointer) → detect finds nothing → back to absent
+      const ptr = path.join(home, "tools", "fastfetch", "current.json");
+      assert.equal(fs.existsSync(ptr), true);
+      await fsp.unlink(ptr);
+      assert.equal(await mgr.getRuntime(), null);
+      assert.equal(mgr.status().component, "absent", "externally deleted pointer syncs the state face");
+      const det2 = await mgr.detect();
+      assert.equal(det2.status.component, "absent");
+    } finally {
+      versionGate.open();
+      await mgr.dispose();
+      await fsp.rm(home, { recursive: true, force: true });
     }
   });
 });
