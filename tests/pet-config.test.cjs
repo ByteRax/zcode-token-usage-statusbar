@@ -98,6 +98,12 @@ test('config: patch 白名单与值域（多余键/坏值一律 invalid）', asy
   assert.equal(good.ok, true);
   assert.equal(good.revision, 1);
   assert.deepEqual(good.config.enabledCustomIds, ['acp-pika-author', 'petdex-neko', 'local-x']);
+
+  // v557 起上限 16：恰好 16 键必须被接受（正例，杀「上限回退到 8」的变异；17 键 invalid 在上面 bads 里）
+  const keys16 = Array.from({ length: 16 }, (_, i) => 'local-k' + i);
+  const good16 = await config.set(good.revision, { enabledCustomIds: keys16 });
+  assert.equal(good16.ok, true, '16 enabled keys are accepted');
+  assert.deepEqual(good16.config.enabledCustomIds, keys16);
 });
 
 test('config: 损坏 fail-closed 不重建；未来 schema = unsupported-schema', async (t) => {

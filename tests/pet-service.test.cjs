@@ -728,6 +728,8 @@ test("builtin seed (v558): user removal is remembered and never re-seeded; forei
     assert.ok(!lib.view().packages.some((x) => x.key === "local-glm-girl"), "removed builtin is not re-seeded");
   } finally { lib.disposeAll(); }
   // 同键异内容：用户自己的同名包不被覆盖
+  // phase 3：清掉 removedKeys 遮蔽（让种子真跑到同键守卫），再预置用户自导的同键异内容包
+  fs.writeFileSync(path.join(tmp, "builtin-state.json"), JSON.stringify({}));
   // 预置一只用户自导的同键异内容包（V1 清单 + 本地 webp）：种子绝不能覆盖它
   const store2 = pet.createPetStore({ root: tmp });
   const mText = makePetJson("glm-girl");
@@ -749,6 +751,7 @@ test("builtin seed (v558): user removal is remembered and never re-seeded; forei
     const after = idxAfter.packages.find((x) => x.key === "local-glm-girl");
     assert.ok(after, "foreign same-key package survives the restart");
     assert.equal(after.manifest.sha256, foreign.manifest.sha256, "manifest bytes untouched");
+    assert.notEqual(after.manifest.sha256, "f3a37ca8a3683b7066da41d3d9352bf46e5bfcf55e566bd2211ae055d657e3a9", "still the foreign package, not the builtin");
     assert.equal(after.atlas.sha256, foreign.atlas.sha256, "atlas bytes untouched");
     assert.equal(idxAfter.revision, idxBefore.revision, "no write happened at all");
   } finally { lib3.disposeAll(); }
