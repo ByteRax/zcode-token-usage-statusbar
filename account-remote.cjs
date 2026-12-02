@@ -23,6 +23,7 @@ const path = require("path");
  * 未 init 时 remoteLogin 直接返回 undefined（fail-open）。 */
 let deps = null;
 let accountCore = null;
+let epoch = 0;
 
 /* JWT 剩余寿命低于该值按不可用处理：中继 token 一次性消费 + WS 建连需余量 */
 const JWT_SAFETY_MS = 5 * 60 * 1000;
@@ -111,16 +112,22 @@ async function remoteLogin() {
     writeState(hit.state, cfg.accountId);
     return hit.state.ok ? { userId: hit.state.userId, jwt: hit.state.jwt } : undefined;
   }
+  const myEpoch = epoch;
   try {
     if (typeof accountCore.ensureV2KeyWarm === "function") await accountCore.ensureV2KeyWarm();
   } catch (e) { }
+  if (epoch !== myEpoch) return undefined;   // 预热期间发生 invalidate/切换：丢弃本次结果，不回填过时状态
+  const cfgNow = readRemoteCfg();
+  if (!cfgNow.hubEnabled || !cfgNow.enabled || cfgNow.accountId !== cfg.accountId) return undefined;
+  const nowAfter = Date.now();
   let state;
   try {
-    state = identityOfSnapshot(cfg.accountId, now);
+    state = identityOfSnapshot(cfg.accountId, nowAfter);
   } catch (e) {
     state = { ok: false, reason: "account_missing", label: "", error: String((e && e.message) || e).slice(0, 120) };
   }
-  identityCache = { accountId: cfg.accountId, at: now, state };
+  if (epoch !== myEpoch) return undefined;
+  identityCache = { accountId: cfg.accountId, at: nowAfter, state };
   writeState(state, cfg.accountId);
   return state.ok ? { userId: state.userId, jwt: state.jwt } : undefined;
 }
@@ -143,6 +150,7 @@ function remoteStatus(expectedAccountId) {
 
 /** 供 inject-main 在账号删除/切换后清缓存与过时状态文件（identityCache 以 accountId 为键） */
 function invalidate() {
+  epoch++;
   identityCache = null;
   lastStateJson = "";
   lastStateAt = 0;

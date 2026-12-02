@@ -1537,7 +1537,10 @@ class DailyAudit20261203FixTests(UsageDetailBase):
         self.assertEqual(len(h0), 5)
         lbl = zusage._ud_bucket_label(0, "day")
         self.assertEqual(len(lbl), 10)
-        # _tool_trend_axis 在 epoch 0（Windows CRT 负偏移区）不崩溃，常规日界返回有效桶
+        # _tool_trend_axis 与 _tool_wall_to_ms 在 1969-12-31（负时区 Windows）与 1970-01-01/02 均不崩溃
+        from datetime import datetime as _dt
+        ms_1969 = zusage._tool_wall_to_ms(_dt(1969, 12, 31, 0, 0, 0))
+        self.assertIsInstance(ms_1969, int)
         ax0 = zusage._tool_trend_axis(0, 3600000, "hour")
         self.assertIsInstance(ax0, list)
         ax1 = zusage._tool_trend_axis(86400000, 86400000 + 3600000, "hour")

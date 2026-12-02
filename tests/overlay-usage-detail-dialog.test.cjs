@@ -2613,6 +2613,18 @@ test('WDA-63/64/65/67: focus/IME preservation, sync/null timer safety, failed pa
   const qinAfter = findRoot(h.body).querySelector('input.zu-ud-in');
   assert.equal(h.doc.activeElement, qinAfter, '重渲染后搜索框保持焦点');
 
+  // 组合态期间发生重绘/切页签：不得让 zuUdComposing 永久卡死后续输入
+  const qin2 = findRoot(h.body).querySelector('input.zu-ud-in');
+  qin2.dispatch('compositionstart');
+  await clickTab(h.body, '模型');
+  await clickTab(h.body, '请求');
+  const qin3 = findRoot(h.body).querySelector('input.zu-ud-in');
+  const beforeAfterImeSwitch = h.req.sent.length;
+  qin3.value = 'claude';
+  qin3.dispatch('input');
+  await new Promise((r) => setTimeout(r, 340));
+  assert.equal(h.req.sent.length, beforeAfterImeSwitch + 1, '组合态中切页签后新输入框正常触发搜索，不再卡死');
+
   // Escape 在 isComposing=true 时不关闭弹框；正常 Escape 调用 stopImmediatePropagation
   let immStopped = false;
   h.doc.dispatchDoc('keydown', { key: 'Escape', isComposing: true, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() { immStopped = true; } });
@@ -2635,20 +2647,37 @@ test('WDA-63/64/65/67: focus/IME preservation, sync/null timer safety, failed pa
   assert.equal(trendRows[1].querySelectorAll('td')[2].children.length, 0, '零桶不画 2% 假条');
   assert.equal(trendRows[1].querySelectorAll('td')[2].textContent, '—', '零桶显示 —');
 
-  // 同步回包与 pluginRequest 返回 null 不残留定时器
-  let syncCalls = 0;
+  // 同步回包与 async+null 返回：验证零定时器泄漏
+  const scheduled = [], cleared = [];
+  let tidSeq = 0;
+  const spySet = (fn, ms) => { const id = ++tidSeq; scheduled.push({ id, ms, fn }); return id; };
+  const spyClear = (id) => { cleared.push(id); };
   const h2 = load({
+    setTimeout: spySet, clearTimeout: spyClear,
     pluginRequest(action, extra, cb) {
-      syncCalls++;
       cb({ ok: false, status: 'error', reason: 'busy' });
       return null;
     },
   });
   openDlg(h2.ctx, h2.doc, { kind: 'today' });
   await tick();
-  assert.equal(syncCalls, 1);
+  assert.equal(scheduled.length, 0, '同步回包不登记任何 12s 兜底定时器');
   assert.equal(findBody(h2.body).getAttribute('data-state'), 'error');
   h2.ctx.window.__zusageUsageDetail.close();
+
+  // 异步回包且 pluginRequest 返回 null：走 _fb_* 兜底键并在结算后精确 clearTimeout
+  let pendingCb = null;
+  const h3 = load({
+    setTimeout: spySet, clearTimeout: spyClear,
+    pluginRequest(action, extra, cb) { pendingCb = cb; return null; },
+  });
+  openDlg(h3.ctx, h3.doc, { kind: 'today' });
+  await tick();
+  assert.equal(scheduled.length, 1, '异步且返回 null 登记 1 枚 _fb_* 兜底定时器');
+  pendingCb({ ok: false, status: 'error', reason: 'busy' });
+  await tick();
+  assert.deepEqual(cleared, [scheduled[0].id], '结算后 _fb_* 兜底定时器立即 clearTimeout');
+  h3.ctx.window.__zusageUsageDetail.close();
 
   // 正常 Escape 调用 stopImmediatePropagation 并关闭
   h.doc.dispatchDoc('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() { immStopped = true; } });

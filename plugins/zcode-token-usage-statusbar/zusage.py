@@ -8632,12 +8632,12 @@ def _tool_view_ranking(con, norm):
 
 
 def _tool_wall_to_ms(dt):
-    """墙钟 datetime 转毫秒时间戳；避开 Windows CRT 对 1970-01-01/02 的 OSError(22)。"""
+    """墙钟 datetime 转毫秒时间戳；避开 Windows CRT 对 1969-12-30..1970-01-02（含负时区 UTC-X）的 OSError(22)。"""
     try:
         return int(round(dt.timestamp() * 1000))
     except (OSError, OverflowError, ValueError):
-        if dt.year == 1970 and dt.month == 1 and dt.day <= 2:
-            return int(round((dt + timedelta(days=2)).timestamp() * 1000)) - 2 * 86400000
+        if datetime(1969, 12, 30) <= dt <= datetime(1970, 1, 2, 23, 59, 59, 999999):
+            return int(round((dt + timedelta(days=3)).timestamp() * 1000)) - 3 * 86400000
         raise
 
 
@@ -9161,13 +9161,16 @@ def _ud_open():
     try:
         try:
             db_uri = path.resolve().as_uri() + "?mode=ro"
-        except ValueError:
-            db_uri = "file:" + path.as_posix() + "?mode=ro"
+        except (OSError, RuntimeError, ValueError):
+            try:
+                db_uri = path.absolute().as_uri() + "?mode=ro"
+            except (OSError, ValueError):
+                return None, "db_missing"
         con = sqlite3.connect(db_uri, uri=True, timeout=3)
         con.execute("PRAGMA query_only=ON")
         con.execute("SELECT count(*) FROM sqlite_master").fetchone()   # 锁在此浮出
         return con, None
-    except sqlite3.Error:
+    except (sqlite3.Error, OSError):
         try:
             if con is not None:
                 con.close()

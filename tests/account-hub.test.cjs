@@ -1344,11 +1344,18 @@ test("the pending journal is on disk before the backup is written", (t) => {
 
 /* ---------- 巡检修复（WDA-68/71/75） ---------- */
 
-test("WDA-68: ensureDataDir allows remote-control-state.json alongside other account-hub cache files", (t) => {
+test("WDA-68: ensureDataDir allows remote-control-state.json on cold start and still rejects foreign files", (t) => {
   const { core } = fixture(t);
-  core.ensureDataDir();
+  // 必须在首次 ensureDataDir（privateReady===false）之前先写入文件，才能真正走到 cacheFile 白名单扫描
+  fs.mkdirSync(core.DATA_DIR, { recursive: true });
   fs.writeFileSync(path.join(core.DATA_DIR, "remote-control-state.json"), JSON.stringify({ ok: true }));
   assert.doesNotThrow(() => core.ensureDataDir());
+
+  // 负对照：全新夹具下未登记的陌生文件必须被 ensureDataDir 拒绝
+  const { core: core2 } = fixture(t);
+  fs.mkdirSync(core2.DATA_DIR, { recursive: true });
+  fs.writeFileSync(path.join(core2.DATA_DIR, "stranger.json"), "{}");
+  assert.throws(() => core2.ensureDataDir(), /独立的数据目录/);
 });
 
 test("WDA-71: quota cache retains stale summary across consecutive failures and fetchDetail rejects expiring family token", async (t) => {
@@ -1389,12 +1396,18 @@ test("WDA-71: quota cache retains stale summary across consecutive failures and 
   assert.equal(detail.customer, null);
 });
 
-test("WDA-75: remoteAccount rejects invalid account ids before writing config", async (t) => {
+test("WDA-75: remoteAccount rejects invalid account ids before writing config and accepts valid ids", async (t) => {
   const h = switchFixture(t);
   h.setEnabled(true);
   for (const bad of ["../escape", "a b", "bad/id", "x".repeat(81)]) {
-    await h.eval(`handleAccountHubRequest({action:"account-hub-remote-account",requestId:"r1",id:${JSON.stringify(bad)}}, {})`);
-    assert.equal(h.messages.at(-1).ok, false, "非法远控账号 ID 被拒: " + bad);
+    await h.eval(`handleAccountHubRequest({action:"account-hub-set",key:"remoteAccount",value:${JSON.stringify(bad)},requestId:"r1"}, {})`);
+    const msg = h.messages.at(-1);
+    assert.equal(msg.ok, false, "非法远控账号 ID 被拒: " + bad);
+    assert.equal(msg.error, "远控账号标识不合法", "命中的是 remoteAccount 白名单校验而非 unknown action");
+  }
+  for (const okId of ["acc_1-ok", "current"]) {
+    await h.eval(`handleAccountHubRequest({action:"account-hub-set",key:"remoteAccount",value:${JSON.stringify(okId)},requestId:"r2"}, {})`);
+    assert.equal(h.messages.at(-1).ok, true, "合法远控账号 ID 放行: " + okId);
   }
 });
 

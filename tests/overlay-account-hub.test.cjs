@@ -436,9 +436,11 @@ test("WDA-73/74: account hub registers #zu-ah-panel in overlay exemptions, uses 
   const setSrc = fs.readFileSync(path.join(rootDir, "src/overlay/09-account-hub-settings.js"), "utf8");
   assert.ok(bootSrc.includes("#zu-ah-panel"), "00 启动自清含 #zu-ah-panel");
   assert.ok(s10Src.includes("#zu-ah-panel"), "10 isOwnOverlay/OWN_LAYER_SEL 含 #zu-ah-panel");
-  assert.ok(!capSrc.includes(".zu-ah-confirm{background:\" + C.primary + \";border-color:\" + C.primary + \";color:\" + C.text"),
-    "确认按钮不再用 C.text 致低对比");
-  assert.ok(capSrc.includes("C.onPrimary"), "确认按钮使用 onPrimary 反色令牌");
+  assert.ok(capSrc.includes('#zu-ah-panel .fbtn.zu-ah-confirm{background:" + C.red + ";border-color:" + C.red + ";color:" + C.onPrimary'),
+    "轻面板确认按钮使用 C.onPrimary 反色令牌");
+  assert.ok(capSrc.includes('.zu-ah-acc button.zu-ah-confirm{background:" + C.red + ";color:" + C.onPrimary'),
+    "行内确认按钮使用 C.onPrimary 反色令牌");
+  assert.equal(/\.zu-ah-confirm\{[^}]*C\.text/.test(capSrc), false, "任何 .zu-ah-confirm 规则都不得用 C.text");
   assert.ok(capSrc.includes("@media (max-width:860px)") && capSrc.includes("@media (max-width:720px)"), "窄窗胶囊降级媒体查询就位");
   assert.ok(capSrc.includes("e.isComposing"), "输入确认守卫 IME 组合态");
   assert.ok(capSrc.includes("Math.max(120,"), "紧凑视口高度下限收紧至 120px");

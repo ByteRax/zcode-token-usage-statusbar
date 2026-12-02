@@ -170,5 +170,14 @@ test("WDA-68/69/70: warms v2 key before decrypting, ensures data dir on write, b
   mod.invalidate();
   assert.equal(fs.existsSync(path.join(nested, "remote-control-state.json")), false, "invalidate 同步移除旧状态文件");
   assert.equal(mod.remoteStatus("acc1"), null);
+
+  // 预热期间若发生 invalidate()：不得再把过时账号写入状态文件或返回旧 JWT
+  let releaseWarm;
+  core.ensureV2KeyWarm = () => new Promise((res) => { releaseWarm = res; });
+  const inFlight = mod.remoteLogin();
+  mod.invalidate();
+  releaseWarm();
+  assert.equal(await inFlight, undefined, "预热期间 invalidate 后本次结果被丢弃");
+  assert.equal(fs.existsSync(path.join(nested, "remote-control-state.json")), false, "不把已作废账号写回状态文件");
 });
 

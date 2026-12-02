@@ -608,6 +608,7 @@
       }
     } catch (eF0) { }
     while (zuUdCard.firstChild) zuUdCard.removeChild(zuUdCard.firstChild);
+    zuUdComposing = false;                                      /* 整卡重绘卸载旧输入节点：复位组合态，避免新节点收不到 compositionend 而永久卡死输入 */
     var refs = { tabBtns: [], tablist: null };
 
     /* 标题行：范围标题 + 关闭按钮 */
@@ -680,8 +681,8 @@
       qin.setAttribute("aria-label", zuUdL("搜索模型或供应商", "Search model or provider"));
       qin.addEventListener("compositionstart", function () { zuUdComposing = true; });
       qin.addEventListener("compositionend", function () { zuUdComposing = false; zuUdOnSearch(qin.value); });
-      qin.addEventListener("input", function () {
-        if (zuUdComposing) { zuUdTabState(zuUdTab).q = typeof qin.value === "string" ? qin.value : ""; return; }
+      qin.addEventListener("input", function (ev) {
+        if (zuUdComposing || (ev && ev.isComposing)) { zuUdTabState(zuUdTab).q = typeof qin.value === "string" ? qin.value : ""; return; }
         zuUdOnSearch(qin.value);
       });
       refs.qin = qin;
@@ -734,8 +735,9 @@
         var df = function (inp, isFrom) {
           zuUdApplyFilters(function (tt) {
             var v = zuUdParseLocalDate(inp.value, !isFrom);
-            if (isFrom) tt.customFrom = v;                                                /* 清空一格 = 置空（不留旧值）：交给 zuUdResolveRange 判不完整 */
-            else tt.customTo = v;                                                         /* 半开：截至本地次日零点（DST 安全） */
+            var clean = isFinite(v) ? v : null;
+            if (isFrom) tt.customFrom = clean;                                            /* 清空一格 = 置空（不留旧值）：交给 zuUdResolveRange 判不完整 */
+            else tt.customTo = clean;                                                     /* 半开：截至本地次日零点（DST 安全） */
             zuUdResolveRange(tt);                                 /* F1①：自定义日期变更即重解并冻结 */
           });
         };
