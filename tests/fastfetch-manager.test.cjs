@@ -989,4 +989,153 @@ describe("createFastfetchManager end-to-end (offline)", () => {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it("importZip verifies staged copy (prevents TOCTOU) and fails with checksum-mismatch + zero extraction", async () => {
+    const tmp = await mkTmpDir("ff-toctou-");
+    let spawnCalled = false;
+    try {
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        pickFile: async () => MAC_FIXTURE,
+        _deps: {
+          // 模拟原文件在复制瞬间被替换为同大小篡改字节
+          copyImportImpl: async (src, dst) => {
+            const tampered = Buffer.from(MAC_BYTES);
+            tampered[0] ^= 0xff;
+            await fsp.writeFile(dst, tampered);
+          },
+          spawnImpl: makeFakeSpawn((cmd, args, opts, child) => {
+            spawnCalled = true;
+            child.stdout.end("2.72.0\n");
+            child.emit("close", 0, null);
+          }),
+          isolatedSlot: true,
+        },
+      });
+      const r = await mgr.importZip();
+      assert.equal(r.ok, true);
+      await mgr._waitForIdle();
+      assert.equal(mgr.status().error, ERROR_CODES.CHECKSUM_MISMATCH);
+      assert.equal(spawnCalled, false);
+      assert.equal(fs.existsSync(path.join(tmp, "tools", "fastfetch", "versions")), false);
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("probe() returns busy during uninstall sampling barrier instead of no-runtime", async () => {
+    const tmp = await mkTmpDir("ff-barrier-");
+    let releaseFirstProbe;
+    let probeCalls = 0;
+    try {
+      const mgr = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        confirm: async () => true,
+        pickFile: async () => MAC_FIXTURE,
+        _deps: {
+          spawnImpl: makeFakeSpawn((cmd, args, opts, child) => {
+            if (args.includes("--version-raw")) {
+              child.stdout.end("2.72.0\n");
+              child.emit("close", 0, null);
+              return;
+            }
+            probeCalls += 1;
+            if (probeCalls === 2) {
+              // 第一次手动 probe 挂起，等待卸载屏障触发
+              releaseFirstProbe = () => {
+                child.stdout.end('[{"type":"CPU","result":{"temperature":50}}]');
+                child.emit("close", 0, null);
+              };
+              return;
+            }
+            child.stdout.end('[{"type":"CPU","result":{"temperature":50}}]');
+            child.emit("close", 0, null);
+          }),
+          isolatedSlot: true,
+        },
+      });
+      await mgr.importZip();
+      await mgr._waitForIdle();
+
+      const p1 = mgr.probe();
+      await new Promise((r) => setTimeout(r, 20));
+      const unPromise = mgr.uninstall();
+      await new Promise((r) => setTimeout(r, 20));
+
+      // 屏障期间再次 probe 应立即返回 busy
+      const pDuringBarrier = await mgr.probe();
+      assert.equal(pDuringBarrier.ok, false);
+      assert.equal(pDuringBarrier.errorCode, "busy");
+
+      releaseFirstProbe();
+      await p1;
+      const un = await unPromise;
+      assert.equal(un.ok, true);
+      await mgr.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("getRuntime() detects current.json updates written by another instance without invalidate()", async () => {
+    const tmp = await mkTmpDir("ff-fresh-");
+    try {
+      const mgrA = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        _deps: { spawnImpl: makeGoodSpawn(), isolatedSlot: true },
+      });
+      // 初始未安装
+      assert.equal(await mgrA.getRuntime(), null);
+
+      // 另一实例安装完成写入 current.json
+      const mgrB = createFastfetchManager({
+        runtimeDir: tmp,
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        parse: defaultParse,
+        python: mockPython,
+        pickFile: async () => MAC_FIXTURE,
+        _deps: { spawnImpl: makeGoodSpawn(), isolatedSlot: true },
+      });
+      await mgrB.importZip();
+      await mgrB._waitForIdle();
+
+      // mgrA 无需 invalidate() 即刻发现新指针
+      const rt = await mgrA.getRuntime();
+      assert.ok(rt);
+      assert.equal(rt.version, "2.72.0");
+      await mgrA.dispose();
+      await mgrB.dispose();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("writeExclusiveFile rejects existing file (wx)", async () => {
+    const tmp = await mkTmpDir("ff-wx-");
+    const target = path.join(tmp, "sensor-config.json");
+    try {
+      await _internals.writeExclusiveFile(target, "{}", 0o644);
+      await assert.rejects(() => _internals.writeExclusiveFile(target, "{}", 0o644), { code: "EEXIST" });
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -1451,6 +1451,60 @@ async function safeRemoveManagedTree(targetPath, allowedParentDir, fsPromises = 
   }
 }
 
+async function writeExclusiveFile(filePath, data, mode = 0o644, platform = process.platform, fsPromises = fsp) {
+  let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
+  if (platform !== "win32" && typeof fs.constants.O_NOFOLLOW === "number") {
+    flags |= fs.constants.O_NOFOLLOW;
+  }
+  const fh = await fsPromises.open(filePath, flags, mode);
+  try {
+    await fh.writeFile(data);
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+}
+
+async function copyRegularFileExclusive(srcPath, dstPath, maxBytes, platform = process.platform, fsPromises = fsp) {
+  const st = await fsPromises.lstat(srcPath);
+  if (!st.isFile() || st.isSymbolicLink()) {
+    const err = new Error("import source is not a regular file");
+    err.errorCode = ERROR_CODES.ARCHIVE_INVALID;
+    throw err;
+  }
+  if (st.size > maxBytes) {
+    const err = new Error("import source exceeds size limit");
+    err.errorCode = ERROR_CODES.CHECKSUM_MISMATCH;
+    throw err;
+  }
+  let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
+  if (platform !== "win32" && typeof fs.constants.O_NOFOLLOW === "number") {
+    flags |= fs.constants.O_NOFOLLOW;
+  }
+  const srcFh = await fsPromises.open(srcPath, "r");
+  let dstFh = null;
+  try {
+    dstFh = await fsPromises.open(dstPath, flags, 0o600);
+    const buf = Buffer.allocUnsafe(65536);
+    let total = 0;
+    while (true) {
+      const { bytesRead } = await srcFh.read(buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        const err = new Error("import stream exceeds size limit");
+        err.errorCode = ERROR_CODES.CHECKSUM_MISMATCH;
+        throw err;
+      }
+      await dstFh.write(buf, 0, bytesRead);
+    }
+    await dstFh.sync();
+  } finally {
+    if (dstFh) await dstFh.close();
+    await srcFh.close();
+  }
+}
+
 async function atomicWriteJson(filePath, data, fsPromises = fsp) {
   const tmpPath = `${filePath}.${process.pid}.${randomId().slice(0, 8)}.tmp`;
   const payload = JSON.stringify(data, null, 2) + "\n";
@@ -1531,6 +1585,7 @@ function createFastfetchManager(options) {
   let lastDetectAt = 0;
   let activeDetectPromise = null;
   let cachedPointer = null;
+  let cachedPointerStat = null;
   let cachedIdentityMeta = null;
   let winSampleCount = 0;
   let cachedPrefix = null;
@@ -1678,6 +1733,7 @@ function createFastfetchManager(options) {
 
   function invalidate() {
     cachedPointer = null;
+    cachedPointerStat = null;
     cachedIdentityMeta = null;
     winSampleCount = 0;
   }
@@ -1769,30 +1825,50 @@ function createFastfetchManager(options) {
         return;
       }
 
-      // 2. 创建私有 staging/<opId>
+      // 2. 创建私有 staging/<opId> 与 payload（叶子目录非 recursive 并 lstat 确认非符号链接）
       await fsp.mkdir(stagingDir, { recursive: true, mode: 0o700 });
       opStagingDir = path.join(stagingDir, opId);
       const payloadDir = path.join(opStagingDir, "payload");
-      await fsp.mkdir(payloadDir, { recursive: true, mode: 0o700 });
+      await fsp.mkdir(opStagingDir, { mode: 0o700 });
+      const opDirSt = await fsp.lstat(opStagingDir);
+      if (!opDirSt.isDirectory() || opDirSt.isSymbolicLink()) {
+        finishOp("failed", ERROR_CODES.ARCHIVE_INVALID);
+        return;
+      }
+      await fsp.mkdir(payloadDir, { mode: 0o700 });
+      const payDirSt = await fsp.lstat(payloadDir);
+      if (!payDirSt.isDirectory() || payDirSt.isSymbolicLink()) {
+        finishOp("failed", ERROR_CODES.ARCHIVE_INVALID);
+        return;
+      }
 
       const archivePath = path.join(opStagingDir, "archive.zip");
       const asset = targetInfo.asset;
 
-      // 3. 下载或导入
+      // 3. 下载或导入（导入先复制到 staging 独占副本，再对 staging 副本做大小与 SHA256 复核，消除 TOCTOU）
       if (importZipPath) {
         operation.phase = "verifying";
         emit(true);
-        const st = await fsp.stat(importZipPath);
-        if (st.size !== asset.size) {
+        try {
+          if (typeof deps.copyImportImpl === "function") {
+            await deps.copyImportImpl(importZipPath, archivePath, asset.size);
+          } else {
+            await copyRegularFileExclusive(importZipPath, archivePath, Math.max(asset.size, MAX_SINGLE_FILE_BYTES), platform);
+          }
+        } catch (err) {
+          finishOp("failed", err && err.errorCode ? err.errorCode : mapFsError(err));
+          return;
+        }
+        const stagedSt = await fsp.lstat(archivePath);
+        if (!stagedSt.isFile() || stagedSt.isSymbolicLink() || stagedSt.size !== asset.size) {
           finishOp("failed", ERROR_CODES.CHECKSUM_MISMATCH);
           return;
         }
-        const sha = await sha256File(importZipPath);
-        if (sha !== asset.sha256) {
+        const stagedSha = await sha256File(archivePath);
+        if (stagedSha !== asset.sha256) {
           finishOp("failed", ERROR_CODES.CHECKSUM_MISMATCH);
           return;
         }
-        await fsp.copyFile(importZipPath, archivePath);
       } else {
         operation.phase = "downloading";
         emit(true);
@@ -1835,11 +1911,11 @@ function createFastfetchManager(options) {
         return;
       }
 
-      // 写入受控配置文件并计算哈希
+      // 写入受控配置文件（独占写入）并计算哈希
       const cfgFullPath = path.join(payloadDir, "sensor-config.json");
       const cfgGpuPath = path.join(payloadDir, "sensor-config-gpu.json");
-      await fsp.writeFile(cfgFullPath, SENSOR_CONFIG_FULL, { mode: 0o644 });
-      await fsp.writeFile(cfgGpuPath, SENSOR_CONFIG_GPU, { mode: 0o644 });
+      await writeExclusiveFile(cfgFullPath, SENSOR_CONFIG_FULL, 0o644, platform);
+      await writeExclusiveFile(cfgGpuPath, SENSOR_CONFIG_GPU, 0o644, platform);
 
       const filesRecord = {
         ...exRes.files,
@@ -1913,7 +1989,7 @@ function createFastfetchManager(options) {
         files: filesRecord,
         installedAt,
       };
-      await fsp.writeFile(path.join(payloadDir, "install.json"), JSON.stringify(installRecord, null, 2) + "\n", { mode: 0o644 });
+      await writeExclusiveFile(path.join(payloadDir, "install.json"), JSON.stringify(installRecord, null, 2) + "\n", 0o644, platform);
 
       // 7. 提交栅栏：最后一次检查取消，未取消则同步置 committing + cancellable:false
       if (ac.signal.aborted) {
@@ -2218,18 +2294,53 @@ function createFastfetchManager(options) {
     }
   }
 
+  /**
+   * 异步获取并校验当前受控运行时描述符（逐级 lstat、版本目录封闭性、指针新鲜度与元数据/SHA256 核对）。
+   * @returns {Promise<object|null>} RuntimeDescriptor 或 null
+   */
   async function getRuntime() {
     if (!targetInfo.supported || samplingPaused) return null;
 
-    let ptr = cachedPointer;
-    if (!ptr) {
+    let ptrSt;
+    try {
+      ptrSt = await fsp.stat(currentJsonPath);
+    } catch {
+      cachedPointer = null;
+      cachedPointerStat = null;
+      cachedIdentityMeta = null;
+      return null;
+    }
+
+    const pointerChanged = !cachedPointer || !cachedPointerStat ||
+      ptrSt.mtimeMs !== cachedPointerStat.mtimeMs ||
+      ptrSt.size !== cachedPointerStat.size ||
+      ptrSt.ino !== cachedPointerStat.ino;
+
+    if (pointerChanged) {
       try {
-        ptr = JSON.parse(await fsp.readFile(currentJsonPath, "utf8"));
-        cachedPointer = ptr;
+        cachedPointer = JSON.parse(await fsp.readFile(currentJsonPath, "utf8"));
+        cachedPointerStat = { mtimeMs: ptrSt.mtimeMs, size: ptrSt.size, ino: ptrSt.ino };
+        cachedIdentityMeta = null;
+        if (cachedPointer && cachedPointer.schemaVersion === 1 && (cachedPointer.source === "managed" || cachedPointer.source === "external")) {
+          source = cachedPointer.source;
+          version = cachedPointer.version || null;
+          if (component === "absent" || component === "external-found") {
+            component = "ready";
+            error = null;
+          }
+        }
       } catch {
+        cachedPointer = null;
+        cachedPointerStat = null;
+        cachedIdentityMeta = null;
+        component = "failed";
+        error = ERROR_CODES.INTEGRITY_FAILED;
+        emit(true);
         return null;
       }
     }
+
+    const ptr = cachedPointer;
     if (!ptr || ptr.schemaVersion !== 1) {
       component = "failed";
       error = ERROR_CODES.INTEGRITY_FAILED;
@@ -2393,6 +2504,9 @@ function createFastfetchManager(options) {
 
   async function probe(opts = {}) {
     const start = Date.now();
+    if (samplingPaused) {
+      return { ok: false, errorCode: "busy", durationMs: Date.now() - start };
+    }
     const rt = await getRuntime();
     if (!rt) {
       return {
@@ -2489,6 +2603,8 @@ const _internals = {
   isRosettaTranslated,
   detectExternal,
   safeRemoveManagedTree,
+  writeExclusiveFile,
+  copyRegularFileExclusive,
 };
 
 module.exports = {
