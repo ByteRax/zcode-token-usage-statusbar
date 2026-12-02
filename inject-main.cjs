@@ -29,6 +29,24 @@ try {
   accountQuota = require("./account-quota.cjs");
 } catch (e) { console.error("[zusage] account hub unavailable"); }
 
+/* 远控身份桥（移动端远控，account-remote.cjs 冷模块）：官方 Web 远控以「当前登录账号」的
+ * JWT 注册中继设备，手机须同账号才能配对；patch_install.py 的 getLogin 定向补丁优先调用
+ * globalThis.__zusageRemoteLogin()，本钩子按设置（remote_control_enabled + remote_control_account_id）
+ * 返回指定快照账号身份，让手机登录的其他账号可以远控本机。未启用/身份不可用一律返回
+ * undefined fail-open 回官方原逻辑（以当前账号注册）。懒加载：首次调用才 require，
+ * 未启用时除一次 mtime 缓存的配置读取外零开销（启动安全契约：无定时器无监听）。 */
+let accountRemote = null;
+globalThis.__zusageRemoteLogin = async () => {
+  try {
+    if (readCfgCached().account_hub_enabled !== true) return undefined;
+    if (!accountRemote) {
+      accountRemote = require("./account-remote.cjs");
+      accountRemote.init({ readCfg: readCfgCached, log: LOG, core: accountCore });
+    }
+    return await accountRemote.remoteLogin();
+  } catch (e) { try { LOG("remote login bridge failed:", (e && e.message) || e); } catch (e2) { } return undefined; }
+};
+
 const HERE = __dirname;   // 本 loader 被 asar 注入行按绝对 file:// URL import，__dirname 即真实目录（克隆到任意路径无需改代码）
 const CONFIG = path.join(HERE, "config.json");
 const OVERLAY = path.join(HERE, "overlay.js");
@@ -55,7 +73,7 @@ for (const name of ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs
   catch (e) { LOG("startup fingerprint unavailable:", name, e.message); }
 }
 if (accountCore && accountQuota) {
-  for (const name of ["account-core.cjs", "account-quota.cjs"]) {
+  for (const name of ["account-core.cjs", "account-quota.cjs", "account-remote.cjs"]) {
     try { loadedHashes[name] = createHash("sha256").update(fs.readFileSync(path.join(HERE, name))).digest("hex"); }
     catch (e) { LOG("startup fingerprint unavailable:", name, e.message); }
   }
@@ -1374,7 +1392,8 @@ function pushPluginState(wc, state) {
     usageDetail: true,   // 统计详情中心能力标记（specs/usage-detail-center.md §1.2）：与 quotaDetail 同位，缺标记=旧主进程必然没有 usage-detail- 分支；v180 issue #158：能力标记与下方 relaunch 分支同文件（inject-main）
     /* v549 宠物素材库能力标记（specs/pet-library.md §6）：仅 pet-library.cjs 已加载为 true；渲染端只认
      * 显式 true——旧冷 loader 没有本键、模块缺席时为 false，两种情况都不渲染「我的宠物」入口。 */
-    petLibrary: !!petLibrary };
+    /* typeof 守卫：VM 切片测试只取本函数求值，沙箱里没有模块级 petLibrary 绑定 */
+    petLibrary: typeof petLibrary !== "undefined" && !!petLibrary };
   wc.executeJavaScript(`window.__zusagePluginUpdate && window.__zusagePluginUpdate(${JSON.stringify(payload)})`, true).catch(() => { });
 }
 /* 最近一次成功快照的原样补推（含额度合并；quota 开关语义与 handlePayload / injectOverlay 的暖推同款）。
@@ -1566,7 +1585,7 @@ function initPetLibrary() {
 }
 function handlePetLibraryRequest(req, wc) {
   /* 模块缺席（文件未部署/加载失败/旧 loader 混载）：按合同回 kind:"unavailable"，渲染端提示需完全重启。 */
-  if (!petLibrary || typeof petLibrary.handle !== "function") {
+  if (typeof petLibrary === "undefined" || !petLibrary || typeof petLibrary.handle !== "function") {
     deliverPluginRequest(wc, req.requestId, { ok: false, kind: "unavailable", error: "restart required" });
     return;
   }
@@ -3746,17 +3765,25 @@ function ahClock(ts) {
     return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
   } catch (e) { return "-"; }
 }
+/** 胶囊显示偏好（ahFrame.settings.capsule）：扁平键 ah_capsule_*，缺省全开 3 条（与旧版行为一致） */
+function ahCapsulePrefs() {
+  const cfg = readCfgCached();
+  const bool = (v) => v !== false;   // 缺省 true
+  const bars = typeof cfg.ah_capsule_bars === "number" && Number.isFinite(cfg.ah_capsule_bars) ? Math.max(0, Math.min(3, cfg.ah_capsule_bars | 0)) : 3;
+  return { dot: bool(cfg.ah_capsule_dot), name: bool(cfg.ah_capsule_name), tier: bool(cfg.ah_capsule_tier), bars };
+}
 function ahFrame() {
   if (!ahEnabled()) return { enabled: false, at: Date.now() };   // at：渲染端按它丢弃乱序到达的旧帧
   const state = {
     enabled: true,
     at: Date.now(),
-    settings: { refreshMinutes: ahRefreshMinutes() },
+    settings: { refreshMinutes: ahRefreshMinutes(), capsule: ahCapsulePrefs() },
     refreshing: ahRefreshing,
     switching: !!ahPendingSwitch,
     lastRefreshAt: ahLastRefreshAt,
     message: ahMessage,
     dataDir: accountCore.DATA_DIR,
+    remote: ahRemoteView(),
   };
   try {
     const current = accountCore.currentAccount();
@@ -3784,6 +3811,23 @@ function ahSavedAccount(id) {
   try { snapshot = accountCore.loadSnapshot(id); } catch (e) { }
   const fp = accountCore.extractFingerprint({ credentialsText: snapshot?.credentials });
   return { id, snapshot, planKey: fp?.planKey, apiKey: accountCore.getApiKey(id, fp?.planKey) };
+}
+
+/** 远控身份桥取用：桥声明在 loader 顶部（懒加载），account-hub 测试沙箱只切 ahPendingSwitch
+ * 起的账号段——必须 typeof 守卫，切片内未声明也不能炸（否则 ahFrame/首刷链路全体中断）。 */
+function ahRemoteBridge() {
+  return typeof accountRemote !== "undefined" && accountRemote ? accountRemote : null;
+}
+
+/** 远控身份桥投影（⚙ 设置分区展示）：开关与所选账号直接按配置算（桥懒加载，首次 getLogin
+ * 才 require——不能因桥未加载就把已开启的设置显示成关）；state 是最近一次桥接判定（不含
+ * JWT 等敏感字段），桥未加载时尚无判定，给 null 让设置分区显示「尚未生效」。 */
+function ahRemoteView() {
+  const cfg = readCfgCached();
+  const id = typeof cfg.remote_control_account_id === "string" && cfg.remote_control_account_id.trim()
+    ? cfg.remote_control_account_id.trim() : "current";
+  const bridge = ahRemoteBridge();
+  return { enabled: cfg.remote_control_enabled === true, accountId: id, state: bridge ? bridge.remoteStatus() : null };
 }
 
 /** 自动刷新与普通手动刷新共用单飞。凭据改动期间可预约下一轮。 */
@@ -4014,6 +4058,7 @@ async function handleAccountHubRequest(req, wc) {
     try {
       const r = accountCore.captureSnapshot({ label: name || undefined });
       accountQuota.invalidateDetail(r.id);
+      const remoteBridge = ahRemoteBridge(); if (remoteBridge) remoteBridge.invalidate();   // 重捕可能刷新该账号凭据，桥缓存按 id 失效
       ahMessage = (r.updated ? "已更新「" : "已保存「") + r.label + "」";
       respond({ ok: true, accountId: r.id, updated: r.updated, message: ahMessage, frame: ahFrame() });
       ahBroadcastFrame();
@@ -4064,11 +4109,37 @@ async function handleAccountHubRequest(req, wc) {
     await setAccountHubConfig({ account_hub_refresh_minutes: Math.round(n) }, wc, req.requestId);
     return;
   }
+  if (req.action === "account-hub-set" && req.key === "remoteControl") {
+    if (req.value !== true) { const bridge = ahRemoteBridge(); if (bridge) bridge.invalidate(); }
+    await setAccountHubConfig({ remote_control_enabled: req.value === true }, wc, req.requestId);
+    return;
+  }
+  if (req.action === "account-hub-set" && req.key === "remoteAccount") {
+    const v = String(req.value || "current").trim() || "current";
+    const bridge = ahRemoteBridge();
+    if (bridge) bridge.invalidate();
+    await setAccountHubConfig({ remote_control_account_id: v }, wc, req.requestId);
+    return;
+  }
+  if (req.action === "account-hub-set" && req.key === "capsuleScheme" && (req.value === "minimal" || req.value === "standard")) {
+    // 预设一键写全四个键；custom 不落键（只是前端高亮态，以逐项控件为准）
+    const patch = req.value === "minimal"
+      ? { ah_capsule_dot: true, ah_capsule_name: true, ah_capsule_tier: false, ah_capsule_bars: 0 }
+      : { ah_capsule_dot: true, ah_capsule_name: true, ah_capsule_tier: true, ah_capsule_bars: 3 };
+    await setAccountHubConfig(patch, wc, req.requestId);
+    return;
+  }
+  if (req.action === "account-hub-set" && /^capsule(Dot|Name|Tier|Bars)$/.test(String(req.key || ""))) {
+    const item = String(req.key).slice(7).toLowerCase();
+    const patch = item === "bars" ? { ah_capsule_bars: Math.max(0, Math.min(3, Number(req.value) | 0)) } : { ["ah_capsule_" + item]: req.value === true };
+    await setAccountHubConfig(patch, wc, req.requestId);
+    return;
+  }
   if (req.action === "account-hub-delete") {
     try {
       const removed = accountCore.removeSnapshot(String(req.id || ""));
       respond(removed ? { ok: true, frame: ahFrame() } : { ok: false, error: "account not found" });
-      if (removed) { accountQuota.invalidateDetail(String(req.id || "")); ahBroadcastFrame(); }
+      if (removed) { accountQuota.invalidateDetail(String(req.id || "")); const bridge = ahRemoteBridge(); if (bridge) bridge.invalidate(); ahBroadcastFrame(); }
     } catch (e) { respond({ ok: false, error: String((e && e.message) || e).slice(0, 200) }); }
     return;
   }
@@ -5432,7 +5503,7 @@ const hook = (wc) => {
     scopeBindings.delete(wc.id);
     remoteEvidence.delete(wc.id);
     windowQuotaSelections.delete(wc.id);
-    if (petLibrary) { try { petLibrary.cancelByWc(wc.id); } catch (e) { } }   // v549：本窗在途的宠物安装任务与计划令牌随窗终止
+    if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.cancelByWc(wc.id); } catch (e) { } }   // v549：本窗在途的宠物安装任务与计划令牌随窗终止
     if (typeof quotaDetailLocalInflight !== "undefined") {   // 套餐额度明细：本窗全部在途的只读查询随窗终止，不留到超时
       const qdInflight = quotaDetailLocalInflight.get(wc.id);
       if (qdInflight) {
@@ -5532,7 +5603,7 @@ function disposePluginOnQuit() {
   clearTimeout(pendingZipDebounce);
   stopResident();
   disposeQuotaSubsystem();   // v258：连同凭据目录 watcher 一并释放（此前 watcher 从不关闭）
-  if (petLibrary) { try { petLibrary.disposeAll(); } catch (e) { } petLibrary = null; }   // v549：在途下载中止、锁与临时目录按模块自身规则收尾
+  if (typeof petLibrary !== "undefined" && petLibrary) { try { petLibrary.disposeAll(); } catch (e) { } petLibrary = null; }   // v549：在途下载中止、锁与临时目录按模块自身规则收尾
   if (dbWatcher) { try { dbWatcher.close(); } catch (e) { } dbWatcher = null; }
   if (pendingZipWatcher) { try { pendingZipWatcher.close(); } catch (e) { } pendingZipWatcher = null; }
   if (pendingZipTimer) { clearInterval(pendingZipTimer); pendingZipTimer = null; }

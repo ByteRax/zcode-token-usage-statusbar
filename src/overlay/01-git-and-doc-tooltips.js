@@ -45,11 +45,15 @@
     /* 新旧主进程混载时 fail-closed；即使整帧等值，也要以广播覆盖回执前后的本地状态。 */
     var mobileEnabled = !!(s && s.mobileRelayEnabled === true);
     var mobileSupported = !!(s && s.mobileRelaySupported === true);
-    /* v497 功能隐藏（specs/statusbar-cross-platform-architecture.md）：本端不支持管理时，
-     * 广播不能覆盖隐藏决定——内存恒关；本地关闭值由启动归一化落盘，此处不重写。
-     * typeof 守卫兼容只取本块的切片沙箱（无 00 分片适配接线）。 */
-    if (typeof supportsFeature === "function" && !supportsFeature("manageRelayPush")) {
+    /* v497/v545 功能隐藏与恢复关闭态（specs/statusbar-cross-platform-architecture.md）：
+     * 本端不支持管理或仍处于待用户解锁的关闭态时，广播不能覆盖隐藏决定——内存开关恒关；
+     * 若平台已支持（恢复支持期），保留 mobileSupported 供设置开关展示可点关闭态，仅把 enabled 置 false。 */
+    var relaySupported = typeof supportsFeature !== "function" || supportsFeature("manageRelayPush");
+    var relayEnabledGate = typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("manageRelayPush");
+    if (!relaySupported) {
       mobileEnabled = false; mobileSupported = false;
+    } else if (!relayEnabledGate) {
+      mobileEnabled = false;
     }
     var mobileChanged = state.mobileRelayEnabled !== mobileEnabled || state.mobileRelaySupported !== mobileSupported;
     state.mobileRelayEnabled = mobileEnabled;
@@ -82,7 +86,8 @@
         if (typeof zuSuggestSyncEnabled === "function") zuSuggestSyncEnabled();
       }
     }
-    if (s && typeof s.restartNotice === "boolean") state.restartNotice = s.restartNotice;   // v159（issue #139）
+    if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("pluginUpdates")) state.restartNotice = false;
+    else if (s && typeof s.restartNotice === "boolean") state.restartNotice = s.restartNotice;   // v159（issue #139）
     if (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("autoCompactThreshold")) state.enginePatch = null;
     else if (s && s.enginePatch && typeof s.enginePatch === "object") state.enginePatch = s.enginePatch;   // v179：⚙ 状态行与 hover 阈值行的数据源
     /* 套餐额度消耗明细：能力标记 + 偏好真值随插件状态下发；缺标记 = 旧主进程没有 quota-detail-* 分支 */

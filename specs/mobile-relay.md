@@ -42,6 +42,12 @@
 - 持久 v2 在原包装调用外写入 `globalThis.__zusageRelayUplinkGeneration = 2`，早于 `announce` 与任何帧；消费者不必等第一帧即可确认持久钩子代际。该 marker 不替代桥/relay 对象身份校验。已安装的无 marker 旧 v2 仍可识别并移除；`check` 将未标记旧 v2 和可识别的半注入报告为「可升级或补齐」。布局通过校验后，`install` 从原始前缀重建为 marked v2。重复安装幂等；混代、重复 uplink、未知或重复代际 marker 拒绝；remove 对 v1、旧 v2 与 marked v2 均逐字节还原原始资产及安装器尾缀。
 - stash 注入机制：`patch_install.py` 的 `MOBILE_RELAY_TARGETS` 登记表（版本、剥去本项目注入后的原始 bundle SHA256、锚点）钉死已验证宿主；锚点形如 `relayProtocol=<relay>,<bridge>.disposeBridge`，在 `relayProtocol=<relay>,` 之后插入逗号表达式，把 `{p: <relay>.protocol, b: <bridge>}` push 进 `globalThis.__zusageRelayStash`，宿主 bundle 其余字节不动，`mobile-relay.cjs` 只消费。ZCode 3.18.1 的 `onRawTransportPayload` 闭包调用 `Fg(ye, ve)`；`Fg` 从 `ye.currentBridge` 取桥，并在桥存在且未降级时调用其 `relayProtocol.acceptPayload(ve)`，桥创建时同一对象及其 relay 被 stash 捕获。表外版本走正则推导（derive）并要求唯一性：必须同时唯一匹配此原始回调及其读取 `currentBridge` 的桥路由函数，不能仅凭回调参数猜测运行时结构；无法验证、歧义或漂移时拒绝打补丁。
 
+## 远控设备注册身份（getLogin 身份桥）
+
+- 官方 Web 远控以「当前登录账号」的 JWT 注册中继设备（Relay V2），手机须登录同一账号才能在设备列表看到本机。账号管家的远控身份桥（`account-remote.cjs`，契约见[账号管家规格](account-hub.md) §8）可把注册身份换成所选快照账号：手机登录该账号即可远控本机，桌面任务的模型调用仍走当前登录账号的额度，中继只认注册用 JWT，两条链互不影响。
+- 身份由 `patch_install.py` 的 getLogin 定向补丁优先调用 `globalThis.__zusageRemoteLogin` 提供，未启用或不可用一律 fail-open 回官方原逻辑；本插件的统计推送链（stash/uplink 钩子、目标信任契约）不读取也不依赖该身份。补丁与装卸细节见 [app.asar 安装规格](asar-install.md)。
+- 凭据只用于官方中继端点的设备配对；桥身份恒定，桌面切换登录账号不会把已配对手机踢下线（官方只在身份变化时撤销重注册）。快照凭据过期后切到该账号一次即可续期，改动设置后重开一次桌面「Web 远程控制」生效。
+
 ## 当前远控目标的信任契约
 
 - 状态所有者是宿主 `mobileTaskView` 与创建该视图的官方 live 桥。主进程发现目标及发送前复验均通过受信任主窗口的 preload `getWebRemoteControlStatus()` 读取状态，要求 `mobileConnected === true`；不再借用渲染端缓存的 DOM 目标。多窗口、外部页面、关闭/导航、禁用、读取失败或目标撤销时拒绝，迟到读取不得恢复已撤销目标。

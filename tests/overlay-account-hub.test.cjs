@@ -86,6 +86,7 @@ class Element {
     this._text = ""; this._html = ""; this.disabled = false; this.listeners = {};
   }
   get firstElementChild() { return this.children[0] || null; }
+  get lastElementChild() { return this.children[this.children.length - 1] || null; }
   get nextElementSibling() { if (!this.parentNode) return null; const s = this.parentNode.children; return s[s.indexOf(this) + 1] || null; }
   get parentElement() { return this.parentNode; }
   get isConnected() { for (let n = this; n; n = n.parentNode) if (n.isRoot) return true; return false; }
@@ -379,4 +380,48 @@ test("account names fall back from label to nickname before the email", () => {
   assert.equal(H.accName({ label: "备注", name: "nick", email: "a@b.c" }), "备注");
   assert.equal(H.accName({ name: "nick", email: "a@b.c" }), "nick");
   assert.equal(H.accName({ email: "a@b.c" }), "a@b.c");
+});
+
+/* ---------- 胶囊显示偏好（v547 ah_capsule_*，frame.settings.capsule） ---------- */
+
+test("capsule prefs hide the dot, name, tier and cap the quota bars; frames without the field keep everything on", () => {
+  const doc = makeDoc();
+  // 标题栏组：ahMount 找到组才渲染胶囊（无头窗口不挂，规格 §1）
+  const group = new Element("div");
+  group.appendChild(new Element("button"));
+  const row = new Element("div");
+  row.appendChild(group);
+  const header = new Element("header");
+  header.attrs["data-testid"] = "workspace-header";
+  header.appendChild(row);
+  header.isRoot = true;
+  doc.querySelector = () => header;
+  const h = boot({ document: doc });
+  const chip = () => doc.body.children.find((c) => c.id === "zu-ah-chip") || group.querySelector("#zu-ah-chip");   // 挂载后迁入标题栏组
+  const tick = () => { const hit = h.intervals.filter((i) => i.ms === 600).at(-1); hit.fn(); };   // 对账拍在 intervals 里，手动触发
+  const quota = { level: "Pro", limits: [{ percentage: 10, unit: "t", number: 1 }, { percentage: 20, unit: "t", number: 2 }, { percentage: 30, unit: "t", number: 3 }, { percentage: 40, unit: "t", number: 4 }] };
+  // 旧主进程（无 settings.capsule 字段）：全开、3 条——原行为向后兼容
+  h.frame(Object.assign(ENABLED(1), { currentQuota: quota }));
+  h.fire(0);
+  assert.equal(chip().querySelector(".zu-ah-dot").style.display, "");
+  assert.equal(chip().querySelector(".zu-ah-name").style.display, "");
+  assert.equal(chip().querySelector(".zu-ah-tier").style.display, "");
+  assert.equal(chip().querySelector(".zu-ah-bars").children.length, 3);
+  // 偏好帧：点/徽标隐藏、名字保留、额度条封顶 1 条
+  h.frame(Object.assign(ENABLED(2), { settings: { refreshMinutes: 3, capsule: { dot: false, name: true, tier: false, bars: 1 } }, currentQuota: quota }));
+  tick();
+  assert.equal(chip().querySelector(".zu-ah-dot").style.display, "none");
+  assert.equal(chip().querySelector(".zu-ah-name").style.display, "");
+  assert.equal(chip().querySelector(".zu-ah-name").textContent, "cur@example.com");
+  assert.equal(chip().querySelector(".zu-ah-tier").style.display, "none");
+  assert.equal(chip().querySelector(".zu-ah-bars").children.length, 1, "bars 封顶按偏好条数");
+  assert.equal(chip().querySelector(".zu-ah-bars").style.display, "");
+  // 非法 bars 负值与越界都夹取；全关时额度条容器隐藏
+  h.frame(Object.assign(ENABLED(3), { settings: { refreshMinutes: 3, capsule: { dot: true, name: false, tier: true, bars: 9 } }, currentQuota: quota }));
+  tick();
+  assert.equal(chip().querySelector(".zu-ah-bars").children.length, 3);
+  h.frame(Object.assign(ENABLED(4), { settings: { refreshMinutes: 3, capsule: { dot: true, name: false, tier: true, bars: 0 } }, currentQuota: quota }));
+  tick();
+  assert.equal(chip().querySelector(".zu-ah-bars").children.length, 0);
+  assert.equal(chip().querySelector(".zu-ah-bars").style.display, "none");
 });

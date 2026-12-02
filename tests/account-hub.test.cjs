@@ -1025,6 +1025,53 @@ test("account-hub requests validate their parameters before touching storage", a
   assert.deepEqual(h.order, ['config:{"account_hub_enabled":false}', 'config:{"account_hub_refresh_minutes":7}']);
 });
 
+test("remote bridge and capsule preference writes clamp and default like the frame reader", async (t) => {
+  const h = mainFixture(t);
+  h.setEnabled(true);
+  const last = () => h.messages.at(-1);
+  // 额度条夹取：0..3 之外按边界收，非法输入归 0；布尔项严格布尔
+  await h.eval('handleAccountHubRequest({action:"account-hub-set",requestId:"b1",key:"capsuleBars",value:9}, {})');
+  assert.equal(last().ok, true);
+  await h.eval('handleAccountHubRequest({action:"account-hub-set",requestId:"b2",key:"capsuleBars",value:"x"}, {})');
+  assert.equal(last().ok, true);
+  await h.eval('handleAccountHubRequest({action:"account-hub-set",requestId:"b3",key:"capsuleBars",value:-1}, {})');
+  assert.equal(last().ok, true);
+  await h.eval('handleAccountHubRequest({action:"account-hub-set",requestId:"b4",key:"capsuleDot",value:"yes"}, {})');
+  assert.equal(last().ok, true);
+  assert.deepEqual(h.order, ['config:{"ah_capsule_bars":3}', 'config:{"ah_capsule_bars":0}',
+    'config:{"ah_capsule_bars":0}', 'config:{"ah_capsule_dot":false}']);
+  // 预设一键写全四键；未知的方案值不落盘
+  h.order.length = 0;
+  await h.eval('handleAccountHubRequest({action:"account-hub-set",requestId:"p1",key:"capsuleScheme",value:"minimal"}, {})');
+  assert.equal(last().ok, true);
+  assert.deepEqual(h.order, ['config:{"ah_capsule_dot":true,"ah_capsule_name":true,"ah_capsule_tier":false,"ah_capsule_bars":0}']);
+  h.order.length = 0;
+  await h.eval('handleAccountHubRequest({action:"account-hub-set",requestId:"p2",key:"capsuleScheme",value:"fancy"}, {})');
+  assert.equal(last().ok, false);
+  assert.deepEqual(h.order, []);
+  // 远控开关严格布尔；账号缺省归 current、字符串去空白
+  h.order.length = 0;
+  await h.eval('handleAccountHubRequest({action:"account-hub-set",requestId:"r1",key:"remoteControl",value:"yes"}, {})');
+  assert.equal(last().ok, true);
+  await h.eval('handleAccountHubRequest({action:"account-hub-set",requestId:"r2",key:"remoteAccount",value:null}, {})');
+  assert.equal(last().ok, true);
+  await h.eval('handleAccountHubRequest({action:"account-hub-set",requestId:"r3",key:"remoteAccount",value:" acc1 "}, {})');
+  assert.equal(last().ok, true);
+  assert.deepEqual(h.order, ['config:{"remote_control_enabled":false}', 'config:{"remote_control_account_id":"current"}',
+    'config:{"remote_control_account_id":"acc1"}']);
+  // 帧读取端：缺省键=全开 3 条，非法 bars 夹取；沙箱切片内桥未声明也不能炸（ahFrame 不抛）
+  h.order.length = 0;
+  const plain = (v) => JSON.parse(JSON.stringify(v));   // 跨 VM realm 的对象先落回本 realm 再比
+  const frame = await h.eval('ahFrame()');
+  assert.deepEqual(plain(frame.settings.capsule), { dot: true, name: true, tier: true, bars: 3 });
+  assert.deepEqual(plain(frame.remote), { enabled: false, accountId: "current", state: null });
+  await h.eval('readCfgCached().ah_capsule_bars = 9; readCfgCached().ah_capsule_tier = false;');
+  assert.deepEqual(plain(await h.eval('ahCapsulePrefs()')), { dot: true, name: true, tier: false, bars: 3 });
+  // 桥懒加载（切片内未 require）时不得把已开启的远控设置显示成关；state 为 null 走「尚未生效」
+  await h.eval('readCfgCached().remote_control_enabled = true; readCfgCached().remote_control_account_id = " acc9 ";');
+  assert.deepEqual(plain(await h.eval('ahFrame().remote')), { enabled: true, accountId: "acc9", state: null });
+});
+
 test("an unarmed switch is dropped by a plain quit: the first before-quit stage never writes", async (t) => {
   const h = switchFixture(t);
   h.app.quit = () => {};   // 退出挂起：回执后的 30ms 定时器没到，pending 还没 armed
