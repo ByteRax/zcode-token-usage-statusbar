@@ -86,6 +86,11 @@
     host.appendChild(zuUdEl("span", null, id.slice(ci + 1)));
     return host;
   }
+  /* §8.3：请求页签模型列的供应商标识截短——account:… 形态的标识有近四十个字符，默认弹框宽度（760px）下这一列
+   * 只有约 100px，整段显示时副行折成三行、整行高度翻倍。超过 14 个字符截到 14 个加省略号，全文由调用处放进 title。 */
+  function zuUdShortId(id) {
+    return id.length > 14 ? id.slice(0, 14) + "…" : id;
+  }
   function zuUdIcon(name, size) {
     var wrap = zuUdEl("span");
     /* 统一图标工厂（specs/ui-design-system.md §5）：本分片不新增 inline-svg 指纹；
@@ -1047,7 +1052,12 @@
         td = zuUdEl("td", null, zuUdStamp(r.completedAt, false));
         tr.appendChild(td);
         td = zuUdEl("td", "zu-ud-txt", zuUdTrim(r.modelId, 80) || "—");
-        if (r.providerId) td.appendChild(zuUdEl("div", "zu-ud-cellsub", zuUdTrim(r.providerId, 80)));
+        if (r.providerId) {   /* §8.3：长标识截短，全文进 title（原先整段显示，默认弹框宽度下副行折成三行把整行撑高） */
+          var pid = zuUdTrim(r.providerId, 80);
+          var psub = zuUdEl("div", "zu-ud-cellsub", zuUdShortId(pid));
+          psub.title = pid;
+          td.appendChild(psub);
+        }
         tr.appendChild(td);
         td = zuUdEl("td", null, zuUdNum(r.input));
         if (typeof r.cacheRead === "number" && isFinite(r.cacheRead)) td.appendChild(zuUdEl("div", "zu-ud-cellsub zu-ud-nw", zuUdL("缓存读 " + zuUdNum(r.cacheRead), "cache " + zuUdNum(r.cacheRead))));

@@ -469,7 +469,10 @@ test('XSS payload：模型名/会话标题含 <img onerror> 时经 textContent �
   const tags = allTags(dlgBody).map((e) => e.tagName);
   assert.ok(!tags.includes('IMG') && !tags.includes('SCRIPT'), 'payload 未解析为元素');
   assert.ok(dlgBody.textContent.includes('<img src=x onerror=alert(1)>'), 'payload 以原文落入 textContent');
-  assert.ok(dlgBody.textContent.includes('"><script>bad()</script>'), 'script 串同样只是文本（textContent 安全语义）');
+  const psub = dlgBody.querySelector('.zu-ud-cellsub');
+  assert.ok(psub && psub.textContent === '"><script>bad(…', 'script 串同样只是文本：供应商标识副行按 v552 截到 14 个字符（textContent 安全语义）');
+  assert.equal(psub.title, '"><script>bad()</script>', '全文只进 title 属性（属性赋值，不经 HTML 解析）');
+  assert.ok(!tags.includes('IMG') && !tags.includes('SCRIPT'), '放进 title 后仍未解析为元素');
   ctx.window.__zusageUsageDetail.close();
 });
 
@@ -2339,6 +2342,25 @@ test('v550 表格：数值单元格不折行、文本列可折、每个表格包
   await tick();
   b = findBody(h.body);
   assert.ok(b.querySelectorAll('tr')[1].querySelectorAll('td')[0].classList.contains('zu-ud-txt'), '项目主行文本列可折');
+  h.ctx.window.__zusageUsageDetail.close();
+});
+
+test('v552 请求页签：模型列的供应商标识超过 14 个字符时截短（副行不再折成多行），全文放 title；14 个字符以内原样', async () => {
+  const h = load();
+  openDlg(h.ctx, h.doc, { kind: 'today' });
+  await tick();
+  await clickTab(h.body, '请求');
+  h.req.deliver(h.req.sent.length - 1, okEnv(h.req, h.req.sent.length - 1, { view: 'requests', scopeKey: 'local:today:', items: [
+    { modelId: 'glm-5.4', providerId: 'account:bigmodel-individual-coding-plan', input: 7, output: 3, total: 10, completedAt: 1700000000000 },
+    { modelId: 'glm-5.4', providerId: 'openrouter', input: 1, output: 1, total: 2, completedAt: 1700000000001 }
+  ] }));
+  await tick();
+  const rows = findBody(h.body).querySelectorAll('tr');
+  const subOf = (ri) => rows[ri].children[1].querySelector('.zu-ud-cellsub');
+  assert.equal(subOf(1).textContent, 'account:bigmod…', '长标识截到 14 个字符加省略号');
+  assert.equal(subOf(1).title, 'account:bigmodel-individual-coding-plan', '全文在 title 里');
+  assert.equal(subOf(2).textContent, 'openrouter', '短标识原样');
+  assert.equal(subOf(2).title, 'openrouter', '短标识也带 title');
   h.ctx.window.__zusageUsageDetail.close();
 });
 
