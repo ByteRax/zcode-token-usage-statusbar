@@ -2166,7 +2166,8 @@ test('T3-B 自定义日期：已选日期回填可见；只填一格 / 清空 / 
   assert.equal(dates()[0].value, '2026-11-01', '已选开始日期回填可见');
   assert.equal(dates()[1].value, '2026-11-10', '已选结束日期回填可见');
   f = req.sent[req.sent.length - 1].extra.filters;
-  assert.equal(f.toMs - f.fromMs, 10 * 86400000, '半开区间：11-01 00:00 到 11-11 00:00');
+  assert.equal(f.fromMs, new Date(2026, 10, 1).getTime(), '自定义开始日期按本地自然日 00:00');
+  assert.equal(f.toMs, new Date(2026, 10, 11).getTime(), '自定义结束日期按本地次日 00:00（半开区间，DST 安全）');
   dates()[0].value = '';                                             /* 清空已填过的开始日期 */
   dates()[0].dispatch('change');
   await tick();
@@ -2553,3 +2554,105 @@ test('N3 跨层：今日入口默认「今天」的请求窗口原样交给真�
     h.ctx.window.__zusageUsageDetail.close();
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test('WDA-63/64/65/67: focus/IME preservation, sync/null timer safety, failed page stack, narrow sublines, trend zero bar, export note & style cleanup', async () => {
+  const h = load();
+  openDlg(h.ctx, h.doc, { kind: 'today' });
+  await tick();
+  // #zu-ud-style 不带 .zu-ud-dlg 类（由 00 启动自清按 #zu-ud-style 清理）
+  const stEl = h.doc.getElementById('zu-ud-style');
+  assert.ok(stEl && !String(stEl.className || '').includes('zu-ud-dlg'), '#zu-ud-style 不携带 .zu-ud-dlg');
+  h.req.deliver(0, okEnv(h.req, 0, { scopeKey: 'local:today:', items: [{ total: 100, input: 60, output: 40, requests: 2 }] }));
+  await tick();
+
+  // 切到请求页签：验证 aria-sort、窄屏副行、localized tier title、surrogate-safe provider 截短
+  await clickTab(h.body, '请求');
+  const iReq = h.req.sent.length - 1;
+  const emojiProv = 'abcdefghijklm😀rest';
+  h.req.deliver(iReq, okEnv(h.req, iReq, {
+    view: 'requests', scopeKey: 'local:today:', nextCursor: 'c_p2',
+    items: [{
+      completedAt: 1700000000000, modelId: 'glm-5.3', providerId: emojiProv,
+      input: 100, output: 50, total: 150, rateTps: 42.5, costEstUsd: 0.12,
+      tier: 'exact', querySource: 'main_turn', sessionId: 'sess_x',
+    }],
+  }));
+  await tick();
+  const b = findBody(h.body);
+  const thList = b.querySelectorAll('th');
+  assert.equal(thList[0].getAttribute('aria-sort'), 'descending', '默认 time_desc 排序列标 aria-sort');
+  const narrowSub = b.querySelector('.zu-ud-narrow-sub');
+  assert.ok(narrowSub && narrowSub.textContent.includes('¥0.86') && narrowSub.textContent.includes('会话'), '窄屏副行保留估价与下钻: ' + (narrowSub && narrowSub.textContent));
+  assert.ok(b.textContent.includes('abcdefghijklm😀…'), '截短不拆断 UTF-16 代理对');
+  const costTd = b.querySelectorAll('tbody tr')[0].querySelectorAll('td')[8];
+  assert.equal(costTd.title, '精确牌价', '请求行估价 title 使用本地化文案');
+
+  // 翻页失败不压 t.stack（Prev 保持禁用）
+  const nextBtn = findRoot(h.body).querySelectorAll('button').find((x) => x.textContent === '下一页');
+  nextBtn.dispatch('click');
+  await tick();
+  const iNext = h.req.sent.length - 1;
+  h.req.deliver(iNext, { ok: false, status: 'error', reason: 'internal' });
+  await tick();
+  const prevBtn = findRoot(h.body).querySelectorAll('button').find((x) => x.textContent === '上一页');
+  assert.equal(prevBtn.disabled, true, '翻页失败不污染边界栈，Prev 保持禁用');
+
+  // 搜索框焦点与光标在重渲染后保留，且 IME compositionstart 期间不排去抖
+  const qin = findRoot(h.body).querySelector('input.zu-ud-in');
+  qin.selectionStart = 2; qin.selectionEnd = 2;
+  qin.focus();
+  const beforeIme = h.req.sent.length;
+  qin.dispatch('compositionstart');
+  qin.value = 'gl';
+  qin.dispatch('input');
+  await new Promise((r) => setTimeout(r, 340));
+  assert.equal(h.req.sent.length, beforeIme, 'IME 组合期间不触发去抖请求');
+  qin.dispatch('compositionend');
+  await new Promise((r) => setTimeout(r, 340));
+  assert.equal(h.req.sent.length, beforeIme + 1, 'compositionend 后触发一次查询');
+  const qinAfter = findRoot(h.body).querySelector('input.zu-ud-in');
+  assert.equal(h.doc.activeElement, qinAfter, '重渲染后搜索框保持焦点');
+
+  // Escape 在 isComposing=true 时不关闭弹框；正常 Escape 调用 stopImmediatePropagation
+  let immStopped = false;
+  h.doc.dispatchDoc('keydown', { key: 'Escape', isComposing: true, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() { immStopped = true; } });
+  assert.equal(h.ctx.window.__zusageUsageDetail.isOpen(), true, 'IME 组合期 Escape 不关弹框');
+  assert.equal(immStopped, false);
+
+  // 趋势页签：explicit-zero（total=0）不画 2% 假条，显示 —
+  await clickTab(h.body, '趋势');
+  const iTr = h.req.sent.length - 1;
+  h.req.deliver(iTr, okEnv(h.req, iTr, {
+    view: 'trend', scopeKey: 'local:today:', meta: { bucket: 'hour' },
+    items: [
+      { label: '09:00', state: 'observed', total: 500, requests: 2 },
+      { label: '10:00', state: 'explicit-zero', total: 0, requests: 0 },
+    ],
+  }));
+  await tick();
+  const trendRows = findBody(h.body).querySelectorAll('tbody tr');
+  assert.equal(trendRows[0].querySelectorAll('td')[2].children.length, 1, '非零桶画条');
+  assert.equal(trendRows[1].querySelectorAll('td')[2].children.length, 0, '零桶不画 2% 假条');
+  assert.equal(trendRows[1].querySelectorAll('td')[2].textContent, '—', '零桶显示 —');
+
+  // 同步回包与 pluginRequest 返回 null 不残留定时器
+  let syncCalls = 0;
+  const h2 = load({
+    pluginRequest(action, extra, cb) {
+      syncCalls++;
+      cb({ ok: false, status: 'error', reason: 'busy' });
+      return null;
+    },
+  });
+  openDlg(h2.ctx, h2.doc, { kind: 'today' });
+  await tick();
+  assert.equal(syncCalls, 1);
+  assert.equal(findBody(h2.body).getAttribute('data-state'), 'error');
+  h2.ctx.window.__zusageUsageDetail.close();
+
+  // 正常 Escape 调用 stopImmediatePropagation 并关闭
+  h.doc.dispatchDoc('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() { immStopped = true; } });
+  assert.equal(immStopped, true, 'Escape 调 stopImmediatePropagation 拦截同级监听');
+  assert.equal(h.ctx.window.__zusageUsageDetail.isOpen(), false);
+});
+

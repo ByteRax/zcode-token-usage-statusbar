@@ -59,6 +59,7 @@
    * projects 视图的 directory 列是 §2.2 的除外项：信封只产归一键 projectKey（路径原文不出导出，G6）。
    * 未列出的视图返回 []（fail-closed，不猜列）。 */
   function zuUdExportC(k, h, t) { return { k: k, h: h, t: t }; }
+  var ZU_UD_EXPORT_TEXT_COST_KEYS = { tier: true };   // 随费用开关剥离（type==="cost"）但单元格值为字符串枚举的列（导出走文本格式化与公式防御）
   var ZU_UD_EXPORT_COLS = {
     overview: [
       zuUdExportC("requests", "requests", "number"), zuUdExportC("input", "input_tokens", "number"), zuUdExportC("output", "output_tokens", "number"), zuUdExportC("total", "total_tokens", "number"),
@@ -134,16 +135,16 @@
     var s = typeof v === "object" ? JSON.stringify(v) : String(v);
     return s.replace(ZU_UD_EXPORT_CTRL_RE, "");
   }
-  function zuUdExportCell(v, type) {   // 按列类型出原始单元格文本（未转义、未加公式防御前缀）
+  function zuUdExportCell(v, type, asText) {   // 按列类型出原始单元格文本（未转义、未加公式防御前缀）
     if (type === "time") return zuUdExportTime(v);
-    if (type === "number" || type === "cost") return typeof v === "number" && isFinite(v) ? String(v) : "";   // 原始精度，无千分位/本地化小数点
+    if (!asText && (type === "number" || type === "cost")) return typeof v === "number" && isFinite(v) ? String(v) : "";   // 原始精度，无千分位/本地化小数点
     return zuUdExportCleanText(v);
   }
-  /* CSV 单元格终形（§2.3）：公式前缀防御只施加文本列（首字符 ∈ {=,+,-,@,TAB,CR} → 前置 '；数值列 -123 保持数字）；
+  /* CSV 单元格终形（§2.3）：公式前缀防御只施加文本列（含 cost_tier 这类字符串费用元数据列：首字符 ∈ {=,+,-,@,TAB,CR} → 前置 '；数值列 -123 保持数字）；
    * 含 , " CR LF 的字段双引号包裹 + 内部 " 翻倍（RFC 4180）。 */
-  function zuUdExportCsvCell(v, type) {
-    var s = zuUdExportCell(v, type);
-    if (type === "text" && s && /^[=+@\t\r-]/.test(s)) s = "'" + s;
+  function zuUdExportCsvCell(v, type, asText) {
+    var s = zuUdExportCell(v, type, asText);
+    if ((type === "text" || asText) && s && /^[=+@\t\r-]/.test(s)) s = "'" + s;
     if (/[",\r\n]/.test(s)) s = "\"" + s.replace(/"/g, "\"\"") + "\"";
     return s;
   }
@@ -174,7 +175,7 @@
     for (var r = 0; r < picked.length; r++) {
       var row = picked[r] && typeof picked[r] === "object" ? picked[r] : {};
       var cells = [];
-      for (var j = 0; j < cols.length; j++) cells.push(zuUdExportCsvCell(row[cols[j].key], cols[j].type));
+      for (var j = 0; j < cols.length; j++) cells.push(zuUdExportCsvCell(row[cols[j].key], cols[j].type, !!(cols[j] && ZU_UD_EXPORT_TEXT_COST_KEYS[cols[j].key])));
       lines.push(cells.join(","));
     }
     return { text: "\uFEFF" + lines.join("\r\n") + "\r\n", truncated: truncated, rowCount: picked.length };

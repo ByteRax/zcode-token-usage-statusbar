@@ -30,6 +30,8 @@
   var zuUdExp = null;           /* 模型页 provider 子行展开：{key}（进状态，防迟到回包重绘丢失） */
   var zuUdDebounce = 0, zuUdKeyBound = false, zuUdMo = null;
   var zuUdPending = {};         /* requestId -> 12s 兜底 timer（结算/关闭即 clearTimeout + unref） */
+  var zuUdFallbackSeq = 0;      /* pluginRequest 返回 null/undefined 时的局部兜底键序号 */
+  var zuUdComposing = false;    /* 搜索框 IME 组合态（防中文拼音输入过程触发去抖重绘打断选词） */
   var zuUdIdxNoteShown = false; /* index_unknown_fullscan 每打开周期至多显示一次 */
   var zuUdPct = null;           /* P4 百分位：overview「计算分布」按钮按需触发的小状态机 */
   var zuUdInvalid = false;     /* 切会话失效闸：scope_mismatch 之后零查询（筛选条禁用是 UI 层，各 fetch 入口是请求侧闸）；重新打开复位 */
@@ -87,9 +89,10 @@
     return host;
   }
   /* §8.3：请求页签模型列的供应商标识截短——account:… 形态的标识有近四十个字符，默认弹框宽度（760px）下这一列
-   * 只有约 100px，整段显示时副行折成三行、整行高度翻倍。超过 14 个字符截到 14 个加省略号，全文由调用处放进 title。 */
+   * 只有约 100px，整段显示时副行折成三行、整行高度翻倍。超过 14 个码点截到 14 个加省略号（避免拆断 UTF-16 代理对），全文由调用处放进 title。 */
   function zuUdShortId(id) {
-    return id.length > 14 ? id.slice(0, 14) + "…" : id;
+    var chars = Array.from(String(id || ""));
+    return chars.length > 14 ? chars.slice(0, 14).join("") + "…" : String(id || "");
   }
   function zuUdIcon(name, size) {
     var wrap = zuUdEl("span");
@@ -151,9 +154,23 @@
     /* 价表失败/缺键显 —（guard:"dash"），真实 0 照常显示 ¥0.00/$0.00（缺数据显示 —、真实 0 显 0） */
     return zuMoney(v, rate, { guard: "dash" });
   }
-  function zuUdDateInput(ms) {   /* 毫秒 → <input type=date> 的 YYYY-MM-DD（取 UTC 分量，与 Date.parse 的解析口径一致） */
+  function zuUdPad2(n) { return n < 10 ? "0" + n : String(n); }
+  function zuUdParseLocalDate(s, nextDay) {   /* YYYY-MM-DD → 本地自然日零点（nextDay=true 为次日零点；与「今天」预设同口径，避免 UTC+8 偏移 8 小时与 DST 错位） */
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || "").trim());
+    if (!m) return NaN;
+    var y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    var dt = new Date(y, mo - 1, d, 0, 0, 0, 0);
+    if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return NaN;
+    if (nextDay) dt.setDate(dt.getDate() + 1);
+    return dt.getTime();
+  }
+  function zuUdDateInput(ms, prevDay) {   /* 毫秒 → <input type=date> 的本地 YYYY-MM-DD（prevDay=true 用日历回退一日，免 DST 偏移） */
     if (!zuUdIsMs(ms)) return "";
-    try { return new Date(ms).toISOString().slice(0, 10); } catch (e) { return ""; }
+    try {
+      var dt = new Date(ms);
+      if (prevDay) dt.setDate(dt.getDate() - 1);
+      return dt.getFullYear() + "-" + zuUdPad2(dt.getMonth() + 1) + "-" + zuUdPad2(dt.getDate());
+    } catch (e) { return ""; }
   }
   function zuUdStamp(ms, timeOnly) {
     if (!(typeof ms === "number" && isFinite(ms) && ms > 0)) return "—";   /* 后端对缺失时刻归 0（缺失≠0）：显 —，不显 1970 */
@@ -318,7 +335,7 @@
     zuUdRender();
   }
   /* 发起一页：缓存命中直接采纳；未命中经 pluginRequest 入队（主进程 usage-detail-<view> 分支）。 */
-  function zuUdFetch(view, cursor, append, kindOverride, sidOverride, onOpen) {
+  function zuUdFetch(view, cursor, append, kindOverride, sidOverride, onOpen, pushCursor) {
     var t = zuUdTabState(view);
     if (typeof stale === "function" && stale()) { t.loading = false; return; }   /* 热更旧代：不再发请求 */
     if (zuUdInvalid) { t.loading = false; return; }                             /* 切会话失效后零查询 */
@@ -344,8 +361,12 @@
     } catch (e) { zuUdFail("build", e); }
     if (!req || typeof pluginRequest !== "function") { t.loading = false; zuUdSetErr(view, seq, "bad_request"); return; }
     var myRid = null;
+    var pendKey = null;
+    var settled = false;
     var settle = function (result) {
-      if (myRid !== null) { try { if (zuUdPending[myRid]) { clearTimeout(zuUdPending[myRid]); delete zuUdPending[myRid]; } } catch (e0) { } }
+      if (settled) return;
+      settled = true;
+      if (pendKey !== null) { try { if (zuUdPending[pendKey]) { clearTimeout(zuUdPending[pendKey]); delete zuUdPending[pendKey]; } } catch (e0) { } }
       if (!zuUdOpen) return;
       if (zuUdSess.stale(seq)) return;                                   /* 关闭/切页签/改筛选后的旧回包拒收 */
       if (view === "cost" && !zuUdCostOn()) {                            /* 在途期间费用被关：回包不采纳（页脚计数一并清，与取数入口的闸同口径） */
@@ -369,6 +390,7 @@
         return;
       }
       var d = env.data;
+      if (pushCursor) t.stack.push(pushCursor);                          /* 翻页成功才压边界栈，失败不留脏栈 */
       zuUdCachePut(view, filters, cursor, d);
       zuUdAdopt(view, d, append, seq);
       if (!append && cursor == null) t.stack = [null];           /* F1②：仅回首页（cursor==null）时锚定边界栈 */
@@ -376,12 +398,17 @@
     try {
       myRid = pluginRequest("usage-detail-" + view, req, settle);
     } catch (e2) { zuUdFail("req", e2); zuUdSetErr(view, seq, "spawn_failed"); return; }
-    var timer = setTimeout(function () {
-      try { if (myRid !== null) delete zuUdPending[myRid]; } catch (e3) { }
-      zuUdSetErr(view, seq, "timeout");                                  /* 渲染端 12s 兜底（短于主进程 20s kill） */
-    }, ZU_UD_REQ_MS);
-    zuUdUnref(timer);
-    try { if (myRid !== null) zuUdPending[myRid] = timer; } catch (e4) { }
+    if (!settled) {
+      pendKey = myRid !== null && myRid !== undefined ? myRid : ("_fb_" + (++zuUdFallbackSeq));
+      var timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        try { delete zuUdPending[pendKey]; } catch (e3) { }
+        zuUdSetErr(view, seq, "timeout");                                /* 渲染端 12s 兜底（短于主进程 20s kill） */
+      }, ZU_UD_REQ_MS);
+      zuUdUnref(timer);
+      try { zuUdPending[pendKey] = timer; } catch (e4) { }
+    }
   }
 
   /* ---------- 会话页签行内展开：历史轮次（usage-detail-turns，scope 仅 session；v2 查询契约） ---------- */
@@ -403,8 +430,12 @@
     } catch (e) { zuUdFail("build-turns", e); }
     if (!req) { zuUdTurns.st = "error"; zuUdTurns.reason = "bad_request"; zuUdTurns.loading = false; if (zuUdOpen) zuUdRender(); return; }
     var myRid = null;
+    var pendKey = null;
+    var settled = false;
     var settle = function (result) {
-      if (myRid !== null) { try { if (zuUdPending[myRid]) { clearTimeout(zuUdPending[myRid]); delete zuUdPending[myRid]; } } catch (e0) { } }
+      if (settled) return;
+      settled = true;
+      if (pendKey !== null) { try { if (zuUdPending[pendKey]) { clearTimeout(zuUdPending[pendKey]); delete zuUdPending[pendKey]; } } catch (e0) { } }
       if (!zuUdOpen || !zuUdTurns || zuUdTurns.sid !== sid) return;
       if (zuUdSess.stale(seq)) return;
       if (result && typeof result.id === "string" && myRid !== null && result.id !== myRid) return;
@@ -428,19 +459,25 @@
       if (zuUdOpen) zuUdRender();
     };
     try { myRid = pluginRequest("usage-detail-turns", req, settle); } catch (e2) { zuUdFail("req-turns", e2); zuUdTurns.st = "error"; zuUdTurns.reason = "spawn_failed"; zuUdTurns.loading = false; if (zuUdOpen) zuUdRender(); return; }
-    var timer = setTimeout(function () {
-      try { if (myRid !== null) delete zuUdPending[myRid]; } catch (e3) { }
-      if (!zuUdOpen || !zuUdTurns || zuUdTurns.sid !== sid || zuUdSess.stale(seq)) return;
-      zuUdTurns.st = "error"; zuUdTurns.reason = "timeout"; zuUdTurns.loading = false;
-      if (zuUdOpen) zuUdRender();
-    }, ZU_UD_REQ_MS);
-    zuUdUnref(timer);
-    try { if (myRid !== null) zuUdPending[myRid] = timer; } catch (e4) { }
+    if (!settled) {
+      pendKey = myRid !== null && myRid !== undefined ? myRid : ("_fb_" + (++zuUdFallbackSeq));
+      var timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        try { delete zuUdPending[pendKey]; } catch (e3) { }
+        if (!zuUdOpen || !zuUdTurns || zuUdTurns.sid !== sid || zuUdSess.stale(seq)) return;
+        zuUdTurns.st = "error"; zuUdTurns.reason = "timeout"; zuUdTurns.loading = false;
+        if (zuUdOpen) zuUdRender();
+      }, ZU_UD_REQ_MS);
+      zuUdUnref(timer);
+      try { zuUdPending[pendKey] = timer; } catch (e4) { }
+    }
   }
 
-  /* ---------- 样式表（宿主语义 Token + 包装回退位；一次注入；类名随启动自清 .zu-ud-dlg 清旧代） ---------- */
+  /* ---------- 样式表（宿主语义 Token + 包装回退位；一次注入；由启动自清 #zu-ud-style 清旧代） ---------- */
   var ZU_UD_CSS =
-    ".zu-ud-dlg{position:fixed;inset:0;z-index:var(--zu-ui-z-modal,2147483647);display:flex;align-items:center;justify-content:center;padding:16px;background:color-mix(in srgb,var(--zu-ui-c-bg,var(--color-background,#111)) 45%,transparent);-webkit-app-region:no-drag}" +
+    ".zu-ud-dlg{position:fixed;inset:0;z-index:var(--zu-ui-z-modal,2147483647);display:flex;align-items:center;justify-content:center;padding:16px;background:color-mix(in srgb,var(--zu-ui-c-bg,var(--color-background,#111)) 45%,transparent);-webkit-app-region:no-drag;color-scheme:light}" +
+    "html.dark .zu-ud-dlg{color-scheme:dark}" +
     ".zu-ud-card{position:relative;display:flex;flex-direction:column;width:min(760px,calc(100vw - 32px));max-height:min(720px,calc(100vh - 32px));background:var(--zu-ui-c-surface,var(--color-card,#1d1d1d));color:var(--zu-ui-c-text,var(--color-foreground,#fff));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:12px;box-shadow:var(--zu-ui-sh-popover,0 12px 36px rgba(0,0,0,.4));overflow:hidden;font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:var(--ui-font-size,14px);line-height:1.45}" +
     ".zu-ud-head{display:flex;align-items:center;gap:10px;padding:12px 14px 10px 16px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.12)));flex:none}" +
     ".zu-ud-ico{width:30px;height:30px;border-radius:9px;display:flex;align-items:center;justify-content:center;flex:none;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)));color:var(--zu-ui-c-primary,var(--color-primary,#669df6))}" +
@@ -456,9 +493,10 @@
     ".zu-ud-tab:hover{color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
     ".zu-ud-tab[aria-selected=true]{color:var(--zu-ui-c-text,var(--color-foreground,#fff));font-weight:600;border-bottom-color:var(--zu-ui-c-primary,var(--color-primary,#669df6))}" +
     ".zu-ud-fbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 16px 0;flex:none}" +
-    ".zu-ud-in,.zu-ud-sel{appearance:none;background:var(--zu-ui-c-surface,var(--color-card,rgba(255,255,255,.04)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:8px;color:var(--zu-ui-c-text,var(--color-foreground,#fff));font-size:calc(var(--ui-font-size,14px) - 2px);font-family:inherit;padding:5px 8px;min-width:0}" +
-    ".zu-ud-in{flex:1 1 150px;max-width:240px}" +
-    ".zu-ud-sel{max-width:150px}" +
+    ".zu-ud-in,.zu-ud-sel{background:var(--zu-ui-c-surface,var(--color-card,rgba(255,255,255,.04)));border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:8px;color:var(--zu-ui-c-text,var(--color-foreground,#fff));font-size:calc(var(--ui-font-size,14px) - 2px);font-family:inherit;padding:5px 8px;min-width:0;color-scheme:inherit}" +
+    ".zu-ud-in{appearance:none;flex:1 1 150px;max-width:240px}" +
+    ".zu-ud-sel{max-width:160px;cursor:pointer}" +
+    ".zu-ud-sel option{background:var(--zu-ui-c-surface,var(--color-card,#1d1d1d));color:var(--zu-ui-c-text,var(--color-foreground,#fff))}" +
     ".zu-ud-in:focus,.zu-ud-sel:focus,.zu-ud-btn:focus-visible,.zu-ud-hbtn:focus-visible,.zu-ud-tab:focus-visible,.zu-ud-linkbtn:focus-visible{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,var(--color-border,#888)));outline-offset:1px}" +
     ".zu-ud-body{flex:1 1 auto;min-height:0;overflow:auto;padding:12px 16px;container-type:inline-size;position:relative;scrollbar-width:thin}" +
     ".zu-ud-foot{flex:none;padding:7px 16px 9px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.12)));color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#adadad));font-size:calc(var(--ui-font-size,14px) - 3px)}" +
@@ -481,10 +519,16 @@
     ".zu-ud-tblwrap{max-width:100%;overflow-x:auto;scrollbar-width:thin}" +
     ".zu-ud-tbl tr:hover td{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.05)))}" +
     ".zu-ud-cellsub{font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#adadad));margin-top:2px;font-variant-numeric:tabular-nums;white-space:normal}" +
+    ".zu-ud-narrow-sub{display:none}" +
+    ".zu-ud-trend-share{min-width:72px}" +
+    ".zu-ud-cov-row{display:flex;align-items:center;gap:8px;margin-bottom:3px;font-variant-numeric:tabular-nums}" +
+    ".zu-ud-cov-lbl{flex:0 0 84px;white-space:nowrap}" +
+    ".zu-ud-cov-pct{flex:0 0 46px;text-align:right;white-space:nowrap}" +
     ".zu-ud-costparts{display:flex;flex-wrap:wrap;column-gap:8px}" +
     ".zu-ud-costparts>span{white-space:nowrap}" +
     ".zu-ud-nw{white-space:nowrap}" +
     "@container (max-width:439px){.zu-ud-opt{display:none}}" +
+    "@container (max-width:439px){.zu-ud-narrow-sub{display:block}}" +
     ".zu-ud-badge{display:inline-flex;align-items:center;padding:0 6px;border-radius:999px;font-size:calc(var(--ui-font-size,14px) - 3px);border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#adadad));white-space:nowrap}" +
     ".zu-ud-notebar{border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.16)));border-radius:8px;padding:6px 10px;margin-bottom:10px;font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#adadad))}" +
     ".zu-ud-note{color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#adadad));font-size:calc(var(--ui-font-size,14px) - 3px);margin-top:5px;line-height:1.5}" +
@@ -505,7 +549,6 @@
       el.id = "zu-ud-style";
       try { (doc.head || doc.body).appendChild(el); } catch (e2) { return; }
     }
-    el.className = "zu-ud-dlg";          /* 与弹框根同类：随启动自清 .zu-ud-dlg 选择器一并清旧代 */
     el.textContent = ZU_UD_CSS;
     zuUdStyleEl = el;
   }
@@ -553,6 +596,17 @@
     if (!doc || !zuUdCard) return;
     var keepScroll = 0;
     try { keepScroll = zuUdRefs && zuUdRefs.body ? zuUdRefs.body.scrollTop : 0; } catch (e0) { }
+    var keepFocusKey = null, keepSelStart = null, keepSelEnd = null;
+    try {
+      var ae0 = doc.activeElement;
+      if (ae0 && zuUdCard.contains && zuUdCard.contains(ae0) && typeof ae0.getAttribute === "function") {
+        keepFocusKey = ae0.getAttribute("data-zu-ud-focus");
+        if (keepFocusKey === "qin" && typeof ae0.selectionStart === "number") {
+          keepSelStart = ae0.selectionStart;
+          keepSelEnd = typeof ae0.selectionEnd === "number" ? ae0.selectionEnd : keepSelStart;
+        }
+      }
+    } catch (eF0) { }
     while (zuUdCard.firstChild) zuUdCard.removeChild(zuUdCard.firstChild);
     var refs = { tabBtns: [], tablist: null };
 
@@ -569,6 +623,7 @@
     head.appendChild(ttw);
     var xb = zuUdEl("button", "zu-ud-hbtn");
     xb.type = "button";
+    xb.setAttribute("data-zu-ud-focus", "close");
     xb.setAttribute("aria-label", zuUdL("关闭", "Close"));
     xb.setAttribute("title", zuUdL("关闭", "Close"));
     xb.appendChild(zuUdIcon("x", 14));
@@ -594,6 +649,7 @@
         b.type = "button";
         b.setAttribute("role", "tab");
         b.id = "zu-ud-tab-" + def.id;
+        b.setAttribute("data-zu-ud-focus", "tab-" + def.id);
         var on = zuUdTab === def.id;
         b.setAttribute("aria-selected", on ? "true" : "false");
         b.setAttribute("tabindex", on ? "0" : "-1");        /* roving tabindex：方向键在页签间移动 */
@@ -619,9 +675,15 @@
       var qin = zuUdEl("input", "zu-ud-in");
       qin.type = "text";
       qin.value = t.q;
+      qin.setAttribute("data-zu-ud-focus", "qin");
       qin.setAttribute("placeholder", zuUdL("搜索模型或供应商", "Search model or provider"));
       qin.setAttribute("aria-label", zuUdL("搜索模型或供应商", "Search model or provider"));
-      qin.addEventListener("input", function () { zuUdOnSearch(qin.value); });
+      qin.addEventListener("compositionstart", function () { zuUdComposing = true; });
+      qin.addEventListener("compositionend", function () { zuUdComposing = false; zuUdOnSearch(qin.value); });
+      qin.addEventListener("input", function () {
+        if (zuUdComposing) { zuUdTabState(zuUdTab).q = typeof qin.value === "string" ? qin.value : ""; return; }
+        zuUdOnSearch(qin.value);
+      });
       refs.qin = qin;
       fbar.appendChild(qin);
     }
@@ -629,6 +691,7 @@
     var sorts = ZU_UD_SORTS[zuUdTab] || [];
     if (sorts.length > 1) {
       var ssel = zuUdEl("select", "zu-ud-sel");
+      ssel.setAttribute("data-zu-ud-focus", "sort");
       ssel.setAttribute("aria-label", zuUdL("排序", "Sort"));
       var sortLab = { time_desc: ["最新优先", "Newest first"], token_desc: ["用量优先", "Top usage"], requests_desc: ["请求优先", "Top requests"], last_desc: ["最近完成", "Recently active"] };
       for (i = 0; i < sorts.length; i++) {
@@ -642,6 +705,7 @@
     }
     if (!scoped) {
       var rsel = zuUdEl("select", "zu-ud-sel");
+      rsel.setAttribute("data-zu-ud-focus", "range");
       rsel.setAttribute("aria-label", zuUdL("时间范围", "Time range"));
       var ranges = [["today", "今天", "Today"], ["7d", "最近 7 天", "Last 7 days"], ["30d", "最近 30 天", "Last 30 days"], ["90d", "最近 90 天", "Last 90 days"], ["custom", "自定义", "Custom"]];
       for (i = 0; i < ranges.length; i++) {
@@ -658,19 +722,20 @@
       if (t.range === "custom") {
         var from = zuUdEl("input", "zu-ud-in zu-ud-date");
         from.type = "date";
+        from.setAttribute("data-zu-ud-focus", "date-from");
         var to = zuUdEl("input", "zu-ud-in zu-ud-date");
         to.type = "date";
-        /* 回填已选日期（输入框每次渲染重建，不回填就看不到自己选了什么）。Date.parse("YYYY-MM-DD") 按 UTC 午夜，
-           回填也取 UTC 分量，两端一致 */
-        from.value = zuUdDateInput(t.customFrom);
-        to.value = zuUdDateInput(zuUdIsMs(t.customTo) ? t.customTo - 86400000 : null);
+        to.setAttribute("data-zu-ud-focus", "date-to");
+        /* 按本地自然日解析与回填（与「今天」和后端自然日桶一致；半开结束时间 customTo 回填前一日） */
+        from.value = zuUdDateInput(t.customFrom, false);
+        to.value = zuUdDateInput(t.customTo, true);
         var fb = t.rangeFallback;
         if (fb) fbar.appendChild(zuUdEl("span", "zu-ud-note", fb === "order" ? zuUdL("开始日期须早于结束日期，暂按最近 7 天统计", "Start date must be earlier than end date; showing the last 7 days for now") : zuUdL("自定义日期还没填完整，暂按最近 7 天统计", "Custom dates are incomplete; showing the last 7 days for now")));
         var df = function (inp, isFrom) {
           zuUdApplyFilters(function (tt) {
-            var v = Date.parse(inp.value);
-            if (isFrom) tt.customFrom = isFinite(v) ? v : null;                          /* 清空一格 = 置空（不留旧值）：交给 zuUdResolveRange 判不完整 */
-            else tt.customTo = isFinite(v) ? v + 86400000 : null;                          /* 半开：截至次日零点 */
+            var v = zuUdParseLocalDate(inp.value, !isFrom);
+            if (isFrom) tt.customFrom = v;                                                /* 清空一格 = 置空（不留旧值）：交给 zuUdResolveRange 判不完整 */
+            else tt.customTo = v;                                                         /* 半开：截至本地次日零点（DST 安全） */
             zuUdResolveRange(tt);                                 /* F1①：自定义日期变更即重解并冻结 */
           });
         };
@@ -750,6 +815,17 @@
 
     zuUdRefs = refs;
     try { panel.scrollTop = keepScroll; } catch (e1) { }
+    if (keepFocusKey && zuUdCard && typeof zuUdCard.querySelector === "function") {
+      try {
+        var rEl = zuUdCard.querySelector('[data-zu-ud-focus="' + keepFocusKey + '"]');
+        if (rEl && !rEl.disabled && typeof rEl.focus === "function") {
+          rEl.focus();
+          if (keepFocusKey === "qin" && keepSelStart !== null && typeof rEl.setSelectionRange === "function") {
+            rEl.setSelectionRange(keepSelStart, keepSelEnd);
+          }
+        }
+      } catch (eF1) { }
+    }
   }
 
   /* ---------- 六态内容 ---------- */
@@ -787,8 +863,10 @@
     var trh = zuUdEl("tr");
     var i;
     for (i = 0; i < cols.length; i++) {
-      var th = zuUdEl("th", cols[i].opt ? "zu-ud-opt" : null, cols[i].lab);
+      var cls = cols[i].cls || (cols[i].opt ? "zu-ud-opt" : null);
+      var th = zuUdEl("th", cls, cols[i].lab);
       th.setAttribute("scope", "col");
+      if (cols[i].sort) th.setAttribute("aria-sort", cols[i].sort);
       trh.appendChild(th);
     }
     thead.appendChild(trh);
@@ -944,8 +1022,12 @@
     } catch (e) { zuUdFail("build-pct", e); }
     if (!req || typeof pluginRequest !== "function") { zuUdPct.st = "error"; zuUdPct.reason = "bad_request"; zuUdPct.loading = false; if (zuUdOpen) zuUdRender(); return; }
     var myRid = null;
+    var pendKey = null;
+    var settled = false;
     var settle = function (result) {
-      if (myRid !== null) { try { if (zuUdPending[myRid]) { clearTimeout(zuUdPending[myRid]); delete zuUdPending[myRid]; } } catch (e0) { } }
+      if (settled) return;
+      settled = true;
+      if (pendKey !== null) { try { if (zuUdPending[pendKey]) { clearTimeout(zuUdPending[pendKey]); delete zuUdPending[pendKey]; } } catch (e0) { } }
       mine.loading = false;                                       /* 任何结算都复位在途：按钮不留永久禁用 */
       if (!zuUdOpen || zuUdPct !== mine) return;                 /* 作废路径（切离总览 / 改筛选 / 重试 / 下钻 / 失效）都已把 zuUdPct 置空或换新：迟到回包直接丢弃 */
       if (result && typeof result.id === "string" && myRid !== null && result.id !== myRid) return;
@@ -969,14 +1051,19 @@
       if (zuUdOpen) zuUdRender();
     };
     try { myRid = pluginRequest("usage-detail-percentiles", req, settle); } catch (e2) { zuUdFail("req-pct", e2); zuUdPct.st = "error"; zuUdPct.reason = "spawn_failed"; zuUdPct.loading = false; if (zuUdOpen) zuUdRender(); return; }
-    var timer = setTimeout(function () {
-      try { if (myRid !== null) delete zuUdPending[myRid]; } catch (e3) { }
-      if (!zuUdOpen || !zuUdPct || zuUdSess.stale(seq)) return;
-      zuUdPct.st = "error"; zuUdPct.reason = "timeout"; zuUdPct.loading = false;
-      if (zuUdOpen) zuUdRender();
-    }, ZU_UD_REQ_MS);
-    zuUdUnref(timer);
-    try { if (myRid !== null) zuUdPending[myRid] = timer; } catch (e4) { }
+    if (!settled) {
+      pendKey = myRid !== null && myRid !== undefined ? myRid : ("_fb_" + (++zuUdFallbackSeq));
+      var timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        try { delete zuUdPending[pendKey]; } catch (e3) { }
+        if (!zuUdOpen || zuUdPct !== mine || zuUdSess.stale(seq)) return;
+        zuUdPct.st = "error"; zuUdPct.reason = "timeout"; zuUdPct.loading = false;
+        if (zuUdOpen) zuUdRender();
+      }, ZU_UD_REQ_MS);
+      zuUdUnref(timer);
+      try { zuUdPending[pendKey] = timer; } catch (e4) { }
+    }
   }
   function zuUdRetryBtn(doc0, t) {
     var b = zuUdEl("button", "zu-ud-btn", zuUdL("重试", "Retry"));
@@ -1034,11 +1121,11 @@
     var i, r, tr, td, b;
     if (view === "requests") {
       var cols = [
-        { lab: zuUdL("完成时间", "Completed") },
+        { lab: zuUdL("完成时间", "Completed"), sort: t.sort === "time_desc" ? "descending" : null },
         { lab: zuUdL("模型", "Model") },
         { lab: zuUdL("输入", "In") },
         { lab: zuUdL("输出", "Out") },
-        { lab: zuUdL("合计", "Total") },
+        { lab: zuUdL("合计", "Total"), sort: t.sort === "token_desc" ? "descending" : null },
         { lab: zuUdL("TTFT", "TTFT"), opt: 1 },
         { lab: zuUdL("速度", "t/s"), opt: 1 },
         { lab: zuUdL("耗时", "Dur"), opt: 1 }
@@ -1058,6 +1145,20 @@
           psub.title = pid;
           td.appendChild(psub);
         }
+        var rNarrowParts = [];
+        if (cost) rNarrowParts.push(zuUdMoney(r.costEstUsd));
+        if (typeof r.rateTps === "number" && isFinite(r.rateTps) && r.rateTps > 0) rNarrowParts.push(r.rateTps.toFixed(1) + " t/s");
+        var src = r.querySource === "main_turn" ? zuUdL("主轮", "main") : (r.querySource === "aux" ? zuUdL("辅助", "aux") : zuUdL("子代理", "sub"));
+        rNarrowParts.push(src);
+        var rNsub = zuUdEl("div", "zu-ud-cellsub zu-ud-narrow-sub", rNarrowParts.join(" · "));
+        if (r.sessionId) {
+          rNsub.appendChild(zuUdEl("span", null, " "));
+          var njb = zuUdEl("button", "zu-ud-linkbtn", zuUdL("会话", "session"));
+          njb.type = "button";
+          (function (sid) { njb.addEventListener("click", function () { zuUdDrill(sid); }); })(String(r.sessionId));
+          rNsub.appendChild(njb);
+        }
+        td.appendChild(rNsub);
         tr.appendChild(td);
         td = zuUdEl("td", null, zuUdNum(r.input));
         if (typeof r.cacheRead === "number" && isFinite(r.cacheRead)) td.appendChild(zuUdEl("div", "zu-ud-cellsub zu-ud-nw", zuUdL("缓存读 " + zuUdNum(r.cacheRead), "cache " + zuUdNum(r.cacheRead))));
@@ -1074,11 +1175,10 @@
         tr.appendChild(td);
         if (cost) {
           td = zuUdEl("td", "zu-ud-opt", zuUdMoney(r.costEstUsd));
-          if (typeof r.tier === "string" && r.tier) td.title = zuUdTrim(r.tier, 20);
+          if (typeof r.tier === "string" && r.tier) td.title = zuUdTierText(r.tier) || zuUdTrim(r.tier, 20);
           tr.appendChild(td);
         }
         td = zuUdEl("td", "zu-ud-opt");
-        var src = r.querySource === "main_turn" ? zuUdL("主轮", "main") : (r.querySource === "aux" ? zuUdL("辅助", "aux") : zuUdL("子代理", "sub"));
         td.appendChild(zuUdEl("span", "zu-ud-badge", src));
         if (r.sessionId) {
           td.appendChild(zuUdEl("span", null, " "));
@@ -1095,8 +1195,8 @@
     if (view === "models") {
       var mcols = [
         { lab: zuUdL("模型", "Model") },
-        { lab: zuUdL("Token", "Tokens") },
-        { lab: zuUdL("请求", "Requests"), opt: 1 },
+        { lab: zuUdL("Token", "Tokens"), sort: t.sort === "token_desc" ? "descending" : null },
+        { lab: zuUdL("请求", "Requests"), sort: t.sort === "requests_desc" ? "descending" : null },
         { lab: zuUdL("均速", "t/s"), opt: 1 },
         { lab: zuUdL("占比", "Share"), opt: 1 }
       ];
@@ -1123,10 +1223,14 @@
         for (var tsi = 0; tsi < subs.length; tsi++) if (subs[tsi] && typeof subs[tsi].tier === "string" && subs[tsi].tier) tierSet[subs[tsi].tier] = true;
         var mixedTiers = subs.length > 1 && Object.keys(tierSet).length > 1;
         if (typeof r.tier === "string" && r.tier) td.appendChild(zuUdEl("div", "zu-ud-cellsub", mixedTiers ? zuUdL("多供应商合计 · 各自牌价层级见展开", "sum across providers · per-provider tier in the expanded rows") : (zuUdTierText(r.tier) || zuUdTrim(r.tier, 20))));
+        var mNarrowParts = [];
+        if (cost) mNarrowParts.push(zuUdMoney(r.costEstUsd));
+        if (typeof r.avgTps === "number" && isFinite(r.avgTps) && r.avgTps > 0) mNarrowParts.push(r.avgTps.toFixed(1) + " t/s");
+        if (mNarrowParts.length) td.appendChild(zuUdEl("div", "zu-ud-cellsub zu-ud-narrow-sub", mNarrowParts.join(" · ")));
         tr.appendChild(td);
         td = zuUdEl("td", null, zuUdNum(r.total));
         tr.appendChild(td);
-        td = zuUdEl("td", "zu-ud-opt", zuUdRaw(r.requests));
+        td = zuUdEl("td", null, zuUdRaw(r.requests));
         tr.appendChild(td);
         td = zuUdEl("td", "zu-ud-opt", typeof r.avgTps === "number" && isFinite(r.avgTps) && r.avgTps > 0 ? r.avgTps.toFixed(1) : "—");
         tr.appendChild(td);
@@ -1143,10 +1247,11 @@
             var sr = subs[j] || {};
             tr = zuUdEl("tr");
             td = zuUdEl("td", "zu-ud-txt", "· " + zuUdTrim(sr.providerId, 80));
+            if (cost) td.appendChild(zuUdEl("div", "zu-ud-cellsub zu-ud-narrow-sub", zuUdMoney(sr.costEstUsd)));
             tr.appendChild(td);
             td = zuUdEl("td", null, zuUdNum(sr.total));
             tr.appendChild(td);
-            td = zuUdEl("td", "zu-ud-opt", zuUdRaw(sr.requests));
+            td = zuUdEl("td", null, zuUdRaw(sr.requests));
             tr.appendChild(td);
             td = zuUdEl("td", "zu-ud-opt", "—");
             tr.appendChild(td);
@@ -1162,12 +1267,12 @@
     if (view === "sessions") {
       var scols = [
         { lab: zuUdL("会话", "Session") },
-        { lab: zuUdL("Token", "Tokens") },
-        { lab: zuUdL("请求", "Requests"), opt: 1 },
+        { lab: zuUdL("Token", "Tokens"), sort: t.sort === "token_desc" ? "descending" : null },
+        { lab: zuUdL("请求", "Requests"), sort: t.sort === "requests_desc" ? "descending" : null },
         { lab: zuUdL("轮数", "Turns"), opt: 1 }
       ];
       if (cost) scols.push({ lab: zuUdL("估价", "Est."), opt: 1 });
-      scols.push({ lab: zuUdL("最近完成", "Last done"), opt: 1 });
+      scols.push({ lab: zuUdL("最近完成", "Last done"), opt: 1, sort: t.sort === "last_desc" ? "descending" : null });
       var stb = zuUdMkTable(doc0, scols);
       for (i = 0; i < t.items.length; i++) {
         r = t.items[i] || {};
@@ -1184,10 +1289,11 @@
         (function (sid) { qbtn.addEventListener("click", function () { zuUdDrill(sid); }); })(String(r.sessionId || ""));
         td.appendChild(zuUdEl("span", null, " "));
         td.appendChild(qbtn);
+        if (cost) td.appendChild(zuUdEl("div", "zu-ud-cellsub zu-ud-narrow-sub", zuUdMoney(r.costEstUsd)));
         tr.appendChild(td);
         td = zuUdEl("td", null, zuUdNum(r.total));
         tr.appendChild(td);
-        td = zuUdEl("td", "zu-ud-opt", zuUdRaw(r.requests));
+        td = zuUdEl("td", null, zuUdRaw(r.requests));
         tr.appendChild(td);
         td = zuUdEl("td", "zu-ud-opt", zuUdRaw(r.turns));
         tr.appendChild(td);
@@ -1209,8 +1315,8 @@
     if (view === "projects") {
       var pcols = [
         { lab: zuUdL("项目", "Project") },
-        { lab: zuUdL("Token", "Tokens") },
-        { lab: zuUdL("请求", "Requests"), opt: 1 }
+        { lab: zuUdL("Token", "Tokens"), sort: t.sort === "token_desc" ? "descending" : null },
+        { lab: zuUdL("请求", "Requests"), sort: t.sort === "requests_desc" ? "descending" : null }
       ];
       if (cost) pcols.push({ lab: zuUdL("估价", "Est."), opt: 1 });
       var ptb = zuUdMkTable(doc0, pcols);
@@ -1219,10 +1325,11 @@
         tr = zuUdEl("tr");
         td = zuUdEl("td", "zu-ud-txt", zuUdRowLabel(r, "projects"));
         if (r.unattributed === true || r.unlinked === true) td.appendChild(zuUdEl("div", "zu-ud-cellsub", zuUdL("未归属桶：父链无法归到已知项目", "Unlinked bucket: no known project on the parent chain")));
+        if (cost) td.appendChild(zuUdEl("div", "zu-ud-cellsub zu-ud-narrow-sub", zuUdMoney(r.costEstUsd)));
         tr.appendChild(td);
         td = zuUdEl("td", null, zuUdNum(r.total));
         tr.appendChild(td);
-        td = zuUdEl("td", "zu-ud-opt", zuUdRaw(r.requests));
+        td = zuUdEl("td", null, zuUdRaw(r.requests));
         tr.appendChild(td);
         if (cost) { td = zuUdEl("td", "zu-ud-opt", zuUdMoney(r.costEstUsd)); tr.appendChild(td); }
         ptb.appendChild(tr);
@@ -1244,7 +1351,7 @@
       var trendCols = [
         { lab: zuUdL("时段", "Bucket") },
         { lab: zuUdL("Token", "Tokens") },
-        { lab: zuUdL("分布", "Share"), opt: 1 },
+        { lab: zuUdL("分布", "Share"), opt: 1, cls: "zu-ud-opt zu-ud-trend-share" },
         { lab: zuUdL("请求", "Requests"), opt: 1 }
       ];
       if (hasCmp) trendCols.push({ lab: zuUdL("对比昨日", "vs yesterday"), opt: 1 });
@@ -1258,8 +1365,8 @@
         tr.appendChild(td);
         td = zuUdEl("td", null, r.state === "missing" ? "—" : zuUdNum(r.total));
         tr.appendChild(td);
-        td = zuUdEl("td", "zu-ud-opt");
-        if (r.state !== "missing" && typeof r.total === "number" && isFinite(r.total) && maxTotal > 0) {
+        td = zuUdEl("td", "zu-ud-opt zu-ud-trend-share");
+        if (r.state !== "missing" && typeof r.total === "number" && isFinite(r.total) && r.total > 0 && maxTotal > 0) {
           var bar2 = zuUdEl("div");
           bar2.style.height = "8px";
           bar2.style.borderRadius = "999px";
@@ -1296,12 +1403,8 @@
         var tkv = cov[covNames[ci][0]];
         /* 数值门控：非有限 / 负值 / 缺键按 0，钳在 [0,1]，不落地 NaN% 或越界条 */
         var ratio = (typeof tkv === "number" && isFinite(tkv) && tkv >= 0) ? Math.min(tkv / cov.totalTokens, 1) : 0;
-        var line = zuUdEl("div");
-        line.style.display = "flex";
-        line.style.alignItems = "center";
-        line.style.gap = "8px";
-        line.style.marginBottom = "3px";
-        line.appendChild(zuUdEl("span", null, zuUdL(covNames[ci][1], covNames[ci][2])));
+        var line = zuUdEl("div", "zu-ud-cov-row");
+        line.appendChild(zuUdEl("span", "zu-ud-cov-lbl", zuUdL(covNames[ci][1], covNames[ci][2])));
         var track = zuUdEl("div");
         track.style.flex = "1 1 auto";
         track.style.height = "6px";
@@ -1314,7 +1417,7 @@
         fill.style.background = "var(--zu-ui-c-primary,var(--color-primary,#669df6))";
         track.appendChild(fill);
         line.appendChild(track);
-        line.appendChild(zuUdEl("span", null, (ratio * 100).toFixed(1) + "%"));
+        line.appendChild(zuUdEl("span", "zu-ud-cov-pct", (ratio * 100).toFixed(1) + "%"));
         covWrap.appendChild(line);
       }
       if (typeof cov.defaultGroups === "number" && cov.defaultGroups > 0) {
@@ -1332,7 +1435,7 @@
       { lab: zuUdL("缓存写", "Cache wr"), opt: 1 },
       { lab: zuUdL("非思考输出", "Output"), opt: 1 },
       { lab: zuUdL("思考", "Reasoning"), opt: 1 },
-      { lab: zuUdL("Token 合计", "Total") },
+      { lab: zuUdL("Token 合计", "Total"), sort: "descending" },
       { lab: zuUdL("估价", "Est.") }
     ];
     var ctb = zuUdMkTable(doc0, ccols);
@@ -1453,6 +1556,7 @@
     if (zuUdTab === "overview" && zuUdPct && zuUdPct.loading) zuUdPct = null;   /* 切离总览：在途的分布计算一并作废（切回恢复可点，不留「计算中」冻结） */
     zuUdTab = view;
     zuUdTurns = null;                                        /* 切页签拒旧：展开态一并作废 */
+    zuUdExportNote = "";                                     /* 切页签清上页签的导出提示 */
     zuUdSess.next();
     if (view === "cost") {
       var tc = zuUdTabState("cost");
@@ -1488,6 +1592,7 @@
     t.stack = [null];
     t.nextCursor = null;
     zuUdTurns = null;
+    zuUdExportNote = "";                                     /* 筛选变化清旧导出提示 */
     if (zuUdTab === "overview") zuUdPct = null;                /* 分布依赖总览的冻结时间窗：窗口 / 范围变了，旧分布随之作废 */
     zuUdSess.next();                                          /* 改筛选/排序：seq 递增拒旧 */
     zuUdFetch(zuUdTab, null, false);
@@ -1540,9 +1645,14 @@
       note: zuUdL("仅含当前已加载行；费用为当前牌价估算，非账单。", "Only currently loaded rows; costs are current-price estimates, not bills.")
     };
     var out = fmt === "json" ? zuUdExportJson(rows, cols, meta) : zuUdExportCsv(rows, cols, meta);
+    var ok = zuUdTriggerDownload(zuUdExportFilename(lv, exportScopeKey, Date.now(), fmt === "json" ? "json" : "csv"), out.text, fmt === "json" ? ZU_UD_EXPORT_MIME_JSON : ZU_UD_EXPORT_MIME_CSV);
+    if (ok === false) {
+      zuUdExportNote = zuUdL("导出失败，浏览器未允许下载", "Export failed; download was blocked");
+      if (zuUdOpen) zuUdRender();
+      return;
+    }
     zuUdExportNote = out && out.truncated ? zuUdL("已导出前 " + out.rowCount + " 行（共 " + rows.length + " 行，可缩小时间范围）", "Exported the first " + out.rowCount + " rows (of " + rows.length + " loaded); narrow the time range") : "";
-    zuUdTriggerDownload(zuUdExportFilename(lv, exportScopeKey, Date.now(), fmt === "json" ? "json" : "csv"), out.text, fmt === "json" ? ZU_UD_EXPORT_MIME_JSON : ZU_UD_EXPORT_MIME_CSV);
-    if (zuUdExportNote && zuUdOpen) zuUdRender();               /* 截断只在界面提示（文件内不注明） */
+    if (zuUdOpen) zuUdRender();                                 /* 截断只在界面提示（文件内不注明）；成功无截断则同步清旧提示 */
   }
   function zuUdPage(dir) {
     if (!zuUdOpen) return;
@@ -1550,10 +1660,10 @@
     if (!t.stack.length) t.stack = [null];                     /* 边界栈：stack[i] = 第 i+1 页的 keyset 边界（首页 null） */
     if (dir > 0) {
       if (!t.nextCursor || t.loading) return;
-      t.stack.push(t.nextCursor);
+      var nc = t.nextCursor;
       zuUdTurns = null;                                          /* 翻页作废在途的行内轮次展开（seq 递增后其回包被拒，不清则骨架永久卡死；同改筛选） */
       zuUdSess.next();
-      zuUdFetch(zuUdTab, t.nextCursor, true);
+      zuUdFetch(zuUdTab, nc, true, null, null, false, nc);       /* 成功回包才压边界栈，失败不留脏栈 */
     } else {
       if (t.stack.length <= 1) return;
       t.stack.pop();
@@ -1571,6 +1681,7 @@
     zuUdTurns = null;
     zuUdExp = null;
     zuUdPct = null;
+    zuUdExportNote = "";
     if (zuUdCache) zuUdCache.clear();
     if (zuUdTabs) { var k; for (k in zuUdTabs) { if (Object.prototype.hasOwnProperty.call(zuUdTabs, k)) { var t = zuUdTabs[k]; t.stack = [null]; t.nextCursor = null; t.items = []; t.st = "loading"; t.loading = false; t.stale = false; } } }
     zuUdTab = "requests";
@@ -1632,10 +1743,12 @@
       return;
     }
     if (!zuUdOpen) return;
+    if (e && (e.isComposing || e.keyCode === 229)) return;      /* IME 组合态不抢键 */
     var k = e && e.key;
     if (k === "Escape") {
       e.preventDefault();
       e.stopPropagation();                                     /* 打开期间 Escape 归弹框：先内层展开后弹框 */
+      if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
       if (zuUdTurns || zuUdExp) { zuUdTurns = null; zuUdExp = null; zuUdRender(); }
       else zuUdClose();
       return;
@@ -1693,6 +1806,7 @@
     zuUdPaneRoot = null;
   }
   function zuUdInvalidateScope() {
+    zuUdUnwatchPane();                                         /* 失效后断开观察器，避免兄弟节点增删反复触发重绘 */
     zuUdPaneKey = "__invalid__";
     zuUdInvalid = true;                                        /* 之后所有查询入口零请求（各 fetch 入口的闸） */
     zuUdSess.next();                                          /* 在途回包按 seq 拒旧（主进程侧随窗 ≤2 并发挤杀 + 20s kill 兜底，无 cancel 通道） */
@@ -1863,6 +1977,7 @@
     zuUdScopeKey = null;
     zuUdInvalid = false;
     zuUdExportNote = "";
+    zuUdComposing = false;
     var doc = zuUdDoc();
     try { if (zuUdRoot && zuUdRoot.parentElement) zuUdRoot.remove(); } catch (e) { }
     zuUdRoot = null; zuUdCard = null; zuUdRefs = null;
@@ -1882,6 +1997,7 @@
     zuUdExp = null;
     zuUdPct = null;
     zuUdScopeKey = null;
+    zuUdComposing = false;
     zuUdInvalid = false;
     zuUdExportNote = "";
     var doc = zuUdDoc();
