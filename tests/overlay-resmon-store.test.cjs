@@ -469,7 +469,7 @@ test('帧门补洞（2026-11-30 复审）：深层大帧、BigInt 帧、转义�
   assert.equal(api.zuRcStoreSample('cpu', 'system').value, 21);
 });
 
-test('v549 temperature:system 趋势 ring 按 source|primaryKind 签名切段；卸载清空；dispose 清理签名', () => {
+test('v551 temperature:system 趋势 ring 按 source|primaryKind 签名切段；卸载清空；dispose 清理签名', () => {
   const { api, ctx } = load();
   ctx.state.sysmonCfg = allOn(api);
   const t0 = NOW + 1000;

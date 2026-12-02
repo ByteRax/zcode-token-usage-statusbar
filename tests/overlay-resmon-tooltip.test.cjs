@@ -1416,8 +1416,8 @@ test('zuRcTipActiveTab 与切页签 force 重发：打开返回当前 Tab、关�
   assert.equal(ctx.zuRcTipActiveTab(), 'overview', '关闭回到总览口径');
 });
 
-/* ---------- v549 Fastfetch 硬件传感器 Tooltip 契约（specs/fastfetch-sensor-enhancement.md §11） ---------- */
-test('v549 系统 Tab 温度：GPU-only 标签为 GPU 温度且不含 CPU 温度；ACPI/SMC 副注与逐设备 XSS 转义', () => {
+/* ---------- v551 Fastfetch 硬件传感器 Tooltip 契约（specs/fastfetch-sensor-enhancement.md §11） ---------- */
+test('v551 系统 Tab 温度：GPU-only 标签为 GPU 温度且不含 CPU 温度；ACPI/SMC 副注与逐设备 XSS 转义', () => {
   const pushV2 = (c, seq, s) => {
     c.sysFrame = v1Frame();
     c.zuRcStoreOnFrame({ ts: NOW, v2: { v: 2, gen: 1, seq, s, caps: {} } });
@@ -1467,7 +1467,7 @@ test('v549 系统 Tab 温度：GPU-only 标签为 GPU 温度且不含 CPU 温度
   assert.ok(body(ctxSmc).innerHTML.includes('聚合读数，非逐核心'), 'SMC 副注');
 });
 
-test('v549 系统 Tab 温度引导：未安装按钮只跳设置滚动聚焦、绝不发 install；旧 loader/移动端隐藏；无传感器给重新检测', () => {
+test('v551 系统 Tab 温度引导：未安装按钮只跳设置滚动聚焦、绝不发 install；旧 loader/移动端隐藏；无传感器给重新检测', () => {
   let scrolled = false, focused = false, openedSub = '';
   const fakeCard = { scrollIntoView: () => { scrolled = true; }, focus: () => { focused = true; } };
   const fakeNav = { hasAttribute: () => true, focus: () => { } };
