@@ -108,7 +108,7 @@
     if (stale()) return;
     try {
       /* 以标题元素为准（每标题至多一枚） */
-      var tracks = document.querySelectorAll("[" + ZU_TBR_TRACK + "]"), live = [], i, title, slot, mark;
+      var tracks = document.querySelectorAll("[" + ZU_TBR_TRACK + "]"), live = new Set(), i, title, slot, mark;
       var enabled = zuTbrEnabled();
       for (i = 0; i < tracks.length; i++) {
         title = tracks[i].parentElement;
@@ -125,11 +125,11 @@
           slot.appendChild(mark);   // 槽内末尾：宿主自己的 svg 是 React 的条件单子元素，手动节点不进 diff
           if (zuTbrOwner) zuTbrOwner.set(title, mark);
         }
-        live.push(mark);
+        live.add(mark);
       }
       /* 孤儿：不属于任何在册标题的标识（宿主重挂载、被挪走、上一代残留）；集合是快照 */
       var marks = document.querySelectorAll("[" + ZU_TBR_ATTR + "]");
-      for (i = 0; i < marks.length; i++) if (live.indexOf(marks[i]) < 0) marks[i].remove();
+      for (i = 0; i < marks.length; i++) if (!live.has(marks[i])) marks[i].remove();
     } catch (e) { zuTbrFails(); }
   }
   /* 自续约对账拍：结算即清句柄；stale（换代）则链到此为止；隐藏窗口只续约不干活（规则 21 同款门控）。
