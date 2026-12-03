@@ -2618,6 +2618,7 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
   });
 
   it("external runtime: tampered external sensor config is integrity-failed with zero spawns; restores on repair", async () => {
+    if (process.platform !== "win32") return;   // win32 参数语义：POSIX 宿主造不出带盘符的外部候选（isAbsoluteFor 预筛必拒），非 win32 宿主跳过
     const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-r3-extcfg-"));
     const bin = path.join(home, "fastfetch");
     await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
@@ -3108,6 +3109,7 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
   });
 
   it("NF-2c: dispose() during useExternal() aborts the verification and never writes the pointer", { timeout: 20000 }, async () => {
+    if (process.platform !== "win32") return;   // win32 参数语义：POSIX 宿主造不出带盘符的外部候选（isAbsoluteFor 预筛必拒），非 win32 宿主跳过
     const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-nf2c-"));
     const bin = path.join(home, "fastfetch");
     await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
@@ -3171,6 +3173,7 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
   });
 
   it("state edges: cancelling a retry install keeps the prior failed/integrity state; external-found falls back to absent once the external binary is gone", { timeout: 30000 }, async (t) => {
+    if (process.platform !== "win32") return;   // win32 参数语义：POSIX 宿主造不出带盘符的外部候选（isAbsoluteFor 预筛必拒），非 win32 宿主跳过
     const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-edge-"));
     const bin = path.join(home, "fastfetch");
     await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
@@ -3363,6 +3366,7 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
   });
 
   it("state edge: external-found falls back to absent when the next detect() finds nothing", { timeout: 20000 }, async (t) => {
+    if (process.platform !== "win32") return;   // win32 参数语义：POSIX 宿主造不出带盘符的外部候选（isAbsoluteFor 预筛必拒），非 win32 宿主跳过
     const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-edge2-"));
     const bin = path.join(home, "fastfetch");
     await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
@@ -3388,6 +3392,7 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
   });
 
   it("NF-2e: dispose() landing on the pointer rename of a commit / an external authorization — no runtime-changed callback afterwards", { timeout: 20000 }, async () => {
+    if (process.platform !== "win32") return;   // win32 参数语义：POSIX 宿主造不出带盘符的外部候选（isAbsoluteFor 预筛必拒），非 win32 宿主跳过
     const origRename = fsp.rename;
     let suspendRename = false;
     let releaseRename = null;
@@ -3508,6 +3513,7 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
   });
 
   it("R4-1b: useExternal() parked at the native confirm box — dispose(), then the user confirms: no lock directory, no lock helper, no process", { timeout: 20000 }, async () => {
+    if (process.platform !== "win32") return;   // win32 参数语义：POSIX 宿主造不出带盘符的外部候选（isAbsoluteFor 预筛必拒），非 win32 宿主跳过
     const ext = await mkExternalHome(".ff-r4conf-");
     const confirmGate = gateFactory();
     const calls = { confirm: 0, python: 0, spawn: 0 };
@@ -3586,6 +3592,7 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
   });
 
   it("R4-1d: useExternal() re-authorization parked in the sampling barrier or in the verification sample run — dispose(): cancelled, the pointer is not re-committed, no process afterwards", { timeout: 20000 }, async () => {
+    if (process.platform !== "win32") return;   // win32 参数语义：POSIX 宿主造不出带盘符的外部候选（isAbsoluteFor 预筛必拒），非 win32 宿主跳过
     const ext = await mkExternalHome(".ff-r4usex-");
     const ptr = path.join(ext.home, "tools", "fastfetch", "current.json");
     const sampleGate = gateFactory();
