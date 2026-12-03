@@ -1830,7 +1830,10 @@ function zuRcSetDndGuard() {
 function zuRcSetOnDragStart(e) {
   if (zuRcSetDndGuard()) return;
   var row = e.target && e.target.closest && e.target.closest(".zu-rc-mrow");
-  if (!row || (e.target.closest && e.target.closest("input,select,button"))) { e.preventDefault(); return; }
+  /* 非本方指标行（宿主文件树→输入框等页面其它 HTML5 DnD）绝不拦截：document 级 capture
+   * 监听一旦在 dragstart 上 preventDefault，全局拖拽在起拖阶段即被取消，drop 永远不会发生。 */
+  if (!row) return;
+  if (e.target.closest && e.target.closest("input,select,button")) { e.preventDefault(); return; }
   zuRcSetDragKey = row.getAttribute("data-zu-rc-mid") || "";
   if (!zuRcSetDragKey) { e.preventDefault(); return; }
   if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; try { e.dataTransfer.setData("text/plain", zuRcSetDragKey); } catch (eD) { } }
