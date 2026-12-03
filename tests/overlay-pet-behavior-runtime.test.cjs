@@ -802,3 +802,92 @@ test('bubble flips below only when it would cross the viewport top (free-dock st
   assert.equal(run(100, 31), '83px', '自由停放位离视口顶远：100 + 20 − 31 − 6');
   assert.equal(run(100, 49), '65px', '两行气泡同样贴头顶：100 + 20 − 49 − 6');
 });
+
+/* ---------- 气泡被舞台重填摘掉后的自愈（v581 实机发现：热重载后配置帧到达触发重填，工作泡消失且同事件不再出现） ---------- */
+/* 模拟 zuMascotPopulateStage 的 rec.stage.innerHTML = ""：舞台全部子节点被摘掉（真实 DOM 语义：parentNode 置空） */
+function wipeStage(h) {
+  h.stage.children.slice().forEach((c) => { c.parentNode = null; });
+  h.stage.children.length = 0;
+}
+test('bubble survives a stage repopulation: the wiped element is rebuilt on the next tick, only once, TTL not reset', () => {
+  const h = makeHarness({ client: makeClient() });
+  loadWithDoc(h);
+  const r = placeCase(h, DOCK_STAGE, DOCK_ACTOR, 31);
+  const t0 = h.clock.value;
+  h.bhv.say(r, null, 'error', '出错了', { mergeKey: 'error:e1' });   // TTL 10s
+  assert.equal(h.bubbles().length, 1);
+  // 舞台重填：innerHTML = "" 清掉舞台全部子节点（含气泡），actor 换成一批新对象
+  wipeStage(h);
+  r.actors.length = 0; r.actors.push(h.actor('glm'));
+  r.actors[0].el._rect = DOCK_ACTOR;
+  h.clock.value = t0 + 9000; h.bhv.tick(h.clock.value);
+  assert.equal(h.bubbles().length, 1, '下一拍按原事件重建');
+  assert.equal(h.bubbles()[0].textContent, '出错了');
+  assert.equal(h.bubbles()[0].style.top, '-36px', '重建后仍贴头顶');
+  const rebuilt = h.bubbles()[0];
+  h.clock.value = t0 + 9100; h.bhv.tick(h.clock.value);
+  assert.equal(h.bubbles()[0], rebuilt, '元素没被摘掉时不重复重建');
+  h.clock.value = t0 + 10100; h.bhv.tick(h.clock.value);
+  assert.equal(h.bubbles().length, 0, 'TTL 从首次入队算起，不因重建续期');
+});
+test('bubble re-anchors to the live actor of the same pet after a repopulation (the event actor went stale)', () => {
+  const h = makeHarness({ client: makeClient() });
+  loadWithDoc(h);
+  const seen = [];
+  const r = placeCase(h, DOCK_STAGE, DOCK_ACTOR, 31, (actor) => { seen.push(actor); return actor.drawnTop || 0; }, 3);
+  r.actors[2].drawnTop = 20;
+  h.bhv.say(r, r.actors[2], 'work', '工作中', { mergeKey: 'work:s2' });
+  assert.equal(h.bubbles()[0].style.top, '-16px');
+  // 重填：旧 actor 全部失活；新一批里同键（whale）的 actor 在别的位置、头顶不同
+  r.actors.slice().forEach((a) => { a.el.isConnected = false; });
+  wipeStage(h);
+  r.actors.length = 0; r.actors.push(h.actor('glm'), h.actor('cat'), h.actor('whale'));
+  r.actors.forEach((a, i) => { a.el._rect = Object.assign({}, DOCK_ACTOR, { left: 814 + i * 48 }); a.drawnTop = 10 + i * 10; });
+  h.clock.value += 100; h.bhv.tick(h.clock.value);
+  assert.equal(h.bubbles().length, 1, '重建');
+  assert.deepEqual(seen.slice(-1), [r.actors[2]], '按 petKey 找现役的同键 actor，不是主伙伴也不是失活的旧对象');
+  // 头顶 30、left 910：top = 341 + 30 − 31 − 6 − 340 = −6；left = 910 + 36 − 100 − 381 = 465
+  assert.equal(h.bubbles()[0].style.top, '-6px');
+  assert.equal(h.bubbles()[0].style.left, '465px');
+  // 没有同键继任者时退到主伙伴（现役）
+  r.actors.length = 0; r.actors.push(h.actor('glm'), h.actor('cat'));
+  r.actors.forEach((a, i) => { a.el._rect = Object.assign({}, DOCK_ACTOR, { left: 814 + i * 48 }); a.drawnTop = 12; });
+  wipeStage(h);
+  h.clock.value += 100; h.bhv.tick(h.clock.value);
+  assert.deepEqual(seen.slice(-1), [r.actors[0]]);
+  assert.equal(h.bubbles()[0].style.top, '-24px', 'top = 341 + 12 − 31 − 6 − 340');
+  // 之后每拍都不再改写（锚点不动）
+  const still = h.bubbles()[0];
+  h.clock.value += 100; h.bhv.tick(h.clock.value);
+  assert.equal(h.bubbles()[0], still);
+  assert.equal(seen.length, 3, '定位只发生在首次与两次重建，锚点不动时不重复');   // 首次 + 两次重建
+});
+test('bubble successor lookup stays inside its own stage: the same pet on another stage is never used as the anchor', () => {
+  const h = makeHarness({ client: makeClient() });
+  loadWithDoc(h);
+  // 舞台 A（先登记，排在视图表前面）上也有 whale（left 400、头顶 10）
+  const rA = placeCase(h, DOCK_STAGE, DOCK_ACTOR, 31, (actor) => actor.drawnTop || 0);
+  rA.actors.length = 0; rA.actors.push(h.actor('whale'));
+  rA.actors[0].el._rect = Object.assign({}, DOCK_ACTOR, { left: 400 });
+  rA.actors[0].drawnTop = 10;
+  h.bhv.say(rA, null, 'work', 'A 舞台', { mergeKey: 'work:a' });
+  // 舞台 B：[glm, whale]，气泡属于 B 的 whale
+  const stageB = makeEl('div'); stageB._rect = DOCK_STAGE;
+  const rB = { host: makeEl('div'), stage: stageB, actors: [h.actor('glm'), h.actor('whale')], taskPose: '', stageKey: 'sk' };
+  rB.actors.forEach((a, i) => { a.el._rect = Object.assign({}, DOCK_ACTOR, { left: 900 + i * 48 }); a.drawnTop = 14 + i; });
+  const bubblesB = () => [...stageB.children].filter(c => c.className === 'zu-pet3-bubble');
+  h.bhv.say(rB, rB.actors[1], 'work', 'B 舞台', { mergeKey: 'work:b' });
+  assert.equal(bubblesB().length, 1);
+  // B 重填：B 的 actor 全部失活、换新对象（whale 挪到 1100、头顶 30）；A 不动
+  rB.actors.slice().forEach((a) => { a.el.isConnected = false; });
+  stageB.children.slice().forEach((c) => { c.parentNode = null; });
+  stageB.children.length = 0;
+  rB.actors.length = 0; rB.actors.push(h.actor('glm'), h.actor('whale'));
+  rB.actors.forEach((a, i) => { a.el._rect = Object.assign({}, DOCK_ACTOR, { left: 1052 + i * 48 }); a.drawnTop = 20 + i * 10; });   // glm：1052/20，whale：1100/30
+  h.clock.value += 100; h.bhv.tick(h.clock.value);
+  assert.equal(bubblesB().length, 1, 'B 的气泡重建');
+  // 只认 B 上现役的 whale（left 1100、头顶 30）：top = 341 + 30 − 31 − 6 − 340 = −6；left = 1100 + 36 − 100 − 381 = 655
+  assert.equal(bubblesB()[0].style.top, '-6px');
+  assert.equal(bubblesB()[0].style.left, '655px', '不是 A 舞台的 whale（left 400），也不是 B 的 glm（left 1052）');
+  assert.equal(h.bubbles().length, 1, 'A 舞台的气泡不受影响');
+});

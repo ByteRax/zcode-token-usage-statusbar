@@ -224,13 +224,26 @@
         "word-break:break-word;overflow-wrap:anywhere;white-space:normal;pointer-events:auto;cursor:default";
     }
 
-    function bhvPlaceBubble(view, ev, el) {
-      var stageEl = view.stageEl, actor = null, anchorEl = null;
-      var cands = [ev.actor, bhvPrimaryActor(view), view.rec.actors && view.rec.actors[0]];
-      for (var ci = 0; ci < cands.length && !anchorEl; ci++) {
-        actor = cands[ci] || null;
-        anchorEl = actor && actor.el ? actor.el : null;
+    // 气泡锚点 actor：事件自带的 actor 失活（el 已不在文档里——舞台重填会换一批 actor 对象）时在本舞台找
+    // 现役的同键继任者，再退到主伙伴 / 首个 actor；都没有活着的 el 返回 null。只在本舞台找：别的舞台
+    //（别的分栏/预览）有同键伙伴，拿它的 rect 会把气泡定位到舞台外
+    function bhvAnchorActor(view, ev) {
+      var live = function (a) { return !!(a && a.el && a.el.isConnected !== false && a.el.getBoundingClientRect); };
+      var a = ev && ev.actor;
+      if (live(a)) return a;
+      var actors = (view.rec && view.rec.actors) || [];
+      if (a && ev.petKey) {
+        for (var i = 0; i < actors.length; i++) {
+          if (live(actors[i]) && bhvActorKeyOf(actors[i]) === ev.petKey) return actors[i];
+        }
       }
+      var prim = bhvPrimaryActor(view);
+      if (live(prim)) return prim;
+      return live(actors[0]) ? actors[0] : null;
+    }
+
+    function bhvPlaceBubble(view, ev, el) {
+      var stageEl = view.stageEl, actor = bhvAnchorActor(view, ev), anchorEl = actor ? actor.el : null;
       if (!stageEl.getBoundingClientRect || !anchorEl || !anchorEl.getBoundingClientRect) return;
       var sr = stageEl.getBoundingClientRect();
       var ar = anchorEl.getBoundingClientRect();
@@ -254,10 +267,9 @@
 
     function bhvAnchorMoved(view) {
       if (!view.active || !view.active.el) return false;
-      var ev = view.active.ev;
-      var anchorEl = (ev.actor && ev.actor.el) || null;
-      if (!anchorEl || !anchorEl.getBoundingClientRect) return false;
-      var ar = anchorEl.getBoundingClientRect();
+      var anchor = bhvAnchorActor(view, view.active.ev);
+      if (!anchor) return false;
+      var ar = anchor.el.getBoundingClientRect();
       var a = view.anchor;
       if (!ar || !a) return true;
       return Math.abs(ar.left - a.left) > 8 || Math.abs(ar.top - a.top) > 8;
@@ -310,14 +322,19 @@
       if (!pick) { bhvRemoveActive(view); return; }
       if (view.active && view.active.ev === pick) {
         var el = view.active.el;
-        if (el && pick.text !== el.textContent) {
-          el.textContent = pick.text;
-          el.title = pick.text;
-          el.setAttribute("aria-label", pick.text);
-          view.active.textAt = now;
+        // 气泡元素被外部摘掉（舞台重填 zuMascotPopulateStage 的 innerHTML="" 会清掉舞台全部子节点）：
+        // 下一拍按原事件重建，TTL 不重置；否则同一个事件不会再画出来
+        if (el && el.parentNode !== view.stageEl) view.active = null;
+        else {
+          if (el && pick.text !== el.textContent) {
+            el.textContent = pick.text;
+            el.title = pick.text;
+            el.setAttribute("aria-label", pick.text);
+            view.active.textAt = now;
+          }
+          if (bhvAnchorMoved(view)) bhvPlaceBubble(view, pick, el);
+          return;
         }
-        if (bhvAnchorMoved(view)) bhvPlaceBubble(view, pick, el);
-        return;
       }
       bhvRemoveActive(view);
       bhvShowBubble(view, pick);
