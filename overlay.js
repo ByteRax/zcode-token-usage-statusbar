@@ -1590,6 +1590,9 @@
       if (!d) return;
     }
     state.data = d;
+    /* Pet 3.0（specs/smart-pet-quota-notify.md）：额度情绪只消费本帧已有的 quota 快照——零新增轮询、零新增请求；
+     * 运行时未启动（宠物关闭）或分片缺席（旧构建/移动端）时 onFrame 为 no-op，不改变帧分发与各实例渲染。 */
+    try { if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.onFrame === "function") zuPetQuota.onFrame(d.quota, d); } catch (e) { }
     for (var i = 0; i < instances.length; i++) {
       try { instances[i].render(d); } catch (e) { FATAL.updateErr = String((e && e.stack) || e); }
     }
@@ -17269,6 +17272,8 @@ function zuPatchTeardownDispose() {
  * 动作 30s 超时兜底（resolve/install 由 progress 推送续命；窗口隐藏时挂起计时、恢复可见重计 30s）；探测不带看门定时器（见 probe）；stale() 自卫；
  * 迟到回执、热重载旧代、dispose 后的一切回调一律丢弃。新定时器与临时监听结算即清 + unref。
  * 订阅事件：fn({kind:"view"|"config"|"progress"|"ready"|"suspend", ...})。
+ * Pet 3.0 追加：`request(action, payload, done, ms)` 供闭包内其它分片发起同前缀受限动作；
+ * 推送 kind "bhv"/"notify" 透传为 fn({kind, data})（specs/smart-pet-config.md §3）。
  */
 var zuPetClient = (function () {
   var st = {
@@ -17754,6 +17759,9 @@ var zuPetClient = (function () {
     if (msg.kind === "progress") { absorbProgress(msg); return; }
     if (msg.kind === "chunk") { absorbChunk(msg); return; }
     if (msg.kind === "chunk-end") { absorbChunkEnd(msg); return; }
+    /* Pet 3.0（specs/smart-pet-config.md、specs/smart-pet-behavior.md）：行为/通知帧只做透传——载荷原样交给
+     * 订阅者（{kind, data:msg}），字段解析与信任判定在各门面；其它未知 kind 仍静默丢弃。 */
+    if (msg.kind === "bhv" || msg.kind === "notify") { notify(msg.kind, { data: msg }); return; }
   }
 
   return {
@@ -17787,6 +17795,10 @@ var zuPetClient = (function () {
     remove: remove,
     loadAsset: loadAsset,
     onPush: onPush,
+    /* Pet 3.0：行为/额度/通知/环境/聊天子系统复用同一请求通道（同一看门、隐藏挂起、旧代丢弃与
+     * 迟到回执规则）。动作名与键集白名单在主进程 pet-library.cjs 的扩展分发器，这里不做语义解析；
+     * 调用方是闭包内的其它分片，不暴露到 window。 */
+    request: request,
     /* 内部卫生方法（合同 §10.1 之外的唯一额外方法，H/G 不调用）：窗口关闭/热重载旧代
      * 由 12 分片或 GC 触发；清订阅、看门与在途分块，已发请求的回执按 dead() 丢弃。 */
     dispose: function () {
