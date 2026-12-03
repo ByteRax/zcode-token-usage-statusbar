@@ -87,13 +87,13 @@ SinaSource.prototype.name = "sina";
 SinaSource.prototype.priority = 1;   // 免费源优先：行情与分钟线不消耗金十额度
 SinaSource.prototype.can = mktSourceCan;
 SinaSource.prototype.supportsCodes = function (code, method) {
-  return !!MARKET_SINA_MAP[code] && (method !== "kline" || !!MARKET_SINA_MIN_SYMBOL[code]);
+  return !!mktOwn(MARKET_SINA_MAP, code) && (method !== "kline" || !!mktOwn(MARKET_SINA_MIN_SYMBOL, code));
 };
 
 /* 当日分钟线：新浪返回 [时间, 现价, 0, 0, 均价, 完整时间戳]，没有 OHLC，
  * 统一用现价填开高低收（走势线够用，K 线级细节不可得）；量缺失为 null。 */
 SinaSource.prototype.kline = async function (code, count, _time, call) {
-  const sym = MARKET_SINA_MIN_SYMBOL[code];
+  const sym = mktOwn(MARKET_SINA_MIN_SYMBOL, code);
   if (!sym) throw mktErr("unsupported", "新浪分钟线不支持 " + code);
   count = mktNum(count) != null && count > 0 ? Math.floor(count) : 100;
   const url = "https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_" + sym + "=/" +
@@ -123,11 +123,12 @@ SinaSource.prototype.kline = async function (code, count, _time, call) {
     bars.push({ time: ts, open: price, high: price, low: price, close: price, volume: null });
   }
   bars.sort((a, b) => a.time - b.time);   // 升序（新浪本就升序，稳妥起见再排一次）+ 取最近 count 根
-  return { code, name: (MARKET_SINA_MAP[code] && MARKET_SINA_MAP[code].name) || code, klines: bars.slice(-count) };
+  const meta = mktOwn(MARKET_SINA_MAP, code);
+  return { code, name: (meta && meta.name) || code, klines: bars.slice(-count) };
 };
 
 SinaSource.prototype.quote = async function (code, call) {
-  const meta = MARKET_SINA_MAP[code];
+  const meta = mktOwn(MARKET_SINA_MAP, code);
   if (!meta) throw mktErr("unsupported", "新浪源不支持 " + code);
   let text;
   try {
@@ -194,7 +195,7 @@ function TencentSource(opts) {
 TencentSource.prototype.name = "tencent";
 TencentSource.prototype.priority = 2;   // 新浪(1)之后、金十(9)之前：A股/恒指/美指的免费行情与分时
 TencentSource.prototype.can = mktSourceCan;
-TencentSource.prototype.supportsCodes = function (code) { return !!MARKET_TENCENT_MAP[code]; };
+TencentSource.prototype.supportsCodes = function (code) { return !!mktOwn(MARKET_TENCENT_MAP, code); };
 
 TencentSource.prototype._qt = async function (codes, call) {
   let text;
@@ -225,7 +226,7 @@ TencentSource.prototype._qt = async function (codes, call) {
 };
 
 TencentSource.prototype.quote = async function (code, call) {
-  const t = MARKET_TENCENT_MAP[code];
+  const t = mktOwn(MARKET_TENCENT_MAP, code);
   if (!t) throw mktErr("unsupported", "腾讯源不支持 " + code);
   const qs = await this._qt([t], call);
   if (!qs[code]) throw mktErr("empty", "腾讯无 " + code + " 数据");
@@ -233,7 +234,7 @@ TencentSource.prototype.quote = async function (code, call) {
 };
 
 TencentSource.prototype.kline = async function (code, count, _time, call) {
-  const t = MARKET_TENCENT_MAP[code];
+  const t = mktOwn(MARKET_TENCENT_MAP, code);
   if (!t) throw mktErr("unsupported", "腾讯源不支持 " + code);
   count = mktNum(count) != null && count > 0 ? Math.floor(count) : 100;
   /* 当日分时：全部品种都有（美股盘中才有数据） */
@@ -311,9 +312,15 @@ EastmoneySource.prototype.can = mktSourceCan;
 EastmoneySource.prototype.supportsCodes = null;
 
 EastmoneySource.prototype.flash = async function (cursor, call) {
-  /* 东财用 sortEnd 游标翻页；首屏拿最新，往后翻用上页最后一条的 sortEnd */
+  /* 东财用 sortEnd 游标翻页；首屏拿最新，往后翻用上页最后一条的 sortEnd。
+   * 游标拼 URL 前先限字符集（fail-closed）：真实 sortEnd 是纯数字串（时间戳形态），
+   * 出现其它字符或超过 64 字符一律 unsupported，不发起请求。 */
+  const cur = cursor == null ? "" : String(cursor);
+  if (cur !== "" && !/^[0-9A-Za-z ._,:+-]{1,64}$/.test(cur)) {
+    throw mktErr("unsupported", "东财快讯游标字符非法");
+  }
   const url = "https://np-listapi.eastmoney.com/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=" +
-    encodeURIComponent(cursor == null ? "" : String(cursor)) + "&pageSize=20&req_trace=" + this._now();
+    encodeURIComponent(cur) + "&pageSize=20&req_trace=" + this._now();
   let body;
   try {
     const res = await mktFreeGet(this._net, url, call, MARKET_LIMITS.flashBytes);

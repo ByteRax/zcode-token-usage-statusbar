@@ -57,6 +57,9 @@ function mktMockKline(code, count, now) {
 const MARKET_MOCK_FLASH_TOPICS = ["美国至12月6日当周初请失业金人数", "美联储官员发表讲话", "现货黄金短线走高 5 美元",
   "欧洲央行公布货币政策会议纪要", "OPEC+ 重申减产节奏", "纳斯达克中国金龙指数收涨"];
 
+/* 快讯条数上限：翻页只增不删会让长会话内存无界增长；新的在前，超出丢弃最旧的 */
+const MARKET_FLASH_MAX_ITEMS = 200;
+
 function mktMockFlashItems(page, now) {
   const items = [];
   for (let i = 0; i < 20; i++) {
@@ -80,13 +83,13 @@ function mktCreateMockSources(mode, now) {
   const sina = {
     name: "sina", priority: 1, capabilities: ["quote", "kline"], klineTimeCursor: false,
     can: mktSourceCan,
-    supportsCodes(code, method) { return !!MARKET_SINA_MAP[code] && (method !== "kline" || !!MARKET_SINA_MIN_SYMBOL[code]); },
+    supportsCodes(code, method) { return !!mktOwn(MARKET_SINA_MAP, code) && (method !== "kline" || !!mktOwn(MARKET_SINA_MIN_SYMBOL, code)); },
     async quote(code) {
-      if (!MARKET_SINA_MAP[code]) throw mktErr("unsupported", "新浪源不支持 " + code);
+      if (!mktOwn(MARKET_SINA_MAP, code)) throw mktErr("unsupported", "新浪源不支持 " + code);
       return mktMockQuoteRow(code, "sina", now);
     },
     async kline(code, count) {
-      if (!MARKET_SINA_MIN_SYMBOL[code]) throw mktErr("unsupported", "新浪分钟线不支持 " + code);
+      if (!mktOwn(MARKET_SINA_MIN_SYMBOL, code)) throw mktErr("unsupported", "新浪分钟线不支持 " + code);
       const n = mktNum(count) != null && count > 0 ? Math.floor(count) : 100;
       return { code, name: mktNameOf(code), klines: mktMockKline(code, n, now) };
     },
@@ -95,13 +98,13 @@ function mktCreateMockSources(mode, now) {
   const tencent = {
     name: "tencent", priority: 2, capabilities: ["quote", "kline"], klineTimeCursor: false,
     can: mktSourceCan,
-    supportsCodes(code) { return !!MARKET_TENCENT_MAP[code]; },
+    supportsCodes(code) { return !!mktOwn(MARKET_TENCENT_MAP, code); },
     async quote(code) {
-      if (!MARKET_TENCENT_MAP[code]) throw mktErr("unsupported", "腾讯源不支持 " + code);
+      if (!mktOwn(MARKET_TENCENT_MAP, code)) throw mktErr("unsupported", "腾讯源不支持 " + code);
       return mktMockQuoteRow(code, "tencent", now);
     },
     async kline(code, count) {
-      if (!MARKET_TENCENT_MAP[code]) throw mktErr("unsupported", "腾讯源不支持 " + code);
+      if (!mktOwn(MARKET_TENCENT_MAP, code)) throw mktErr("unsupported", "腾讯源不支持 " + code);
       const n = mktNum(count) != null && count > 0 ? Math.floor(count) : 100;
       return { code, name: mktNameOf(code), klines: mktMockKline(code, n, now) };
     },
@@ -118,6 +121,17 @@ function mktCreateMockSources(mode, now) {
   };
 
   list.push(sina, tencent, east);
+  /* "down"：全部数据源不可用（测全失败降级与命令行退出码 2）；能力表原样保留，路由语义不变 */
+  if (mode === "down") {
+    const down = () => Promise.reject(mktErr("network", "mock: 数据源不可用"));
+    return list.map((src) => ({
+      name: src.name, priority: src.priority, capabilities: src.capabilities,
+      klineTimeCursor: src.klineTimeCursor === true,
+      can: src.can.bind(src),
+      quote: down, kline: down, calendar: down, flash: down, searchFlash: down,
+      close: () => Promise.resolve(),
+    }));
+  }
   return list;
 }
 
@@ -128,7 +142,7 @@ function createMarketClient(opts) {
   const now = typeof opts.now === "function" ? opts.now : Date.now;
   const log = typeof opts.log === "function" ? opts.log : function () {};
   const mockRaw = opts.mock == null || opts.mock === false ? "" : (opts.mock === true ? "ok" : String(opts.mock));
-  const mock = mockRaw === "ok" || mockRaw === "quota" || mockRaw === "badkey" ? mockRaw : (mockRaw ? "ok" : "");
+  const mock = mockRaw === "ok" || mockRaw === "quota" || mockRaw === "badkey" || mockRaw === "down" ? mockRaw : (mockRaw ? "ok" : "");
   let apiKey = typeof opts.apiKey === "string" ? opts.apiKey.trim() : "";
 
   let quota = { until: 0, caps: [], message: "" };
@@ -140,6 +154,9 @@ function createMarketClient(opts) {
   const inflight = new Map();   // key → Promise（并发同键合并为一次网络调用）
   const pendingCtrls = new Set();
   let stopped = false;
+  /* 数据代际：setApiKey / stop 各递增一次；旧代在途请求即使结算也不得写入新缓存 */
+  let generation = 0;
+  function isCurrent(gen) { return !stopped && gen === generation; }
 
   function onQuota(sourceName, cap, message) {
     const caps = quota.caps.slice();
@@ -173,14 +190,19 @@ function createMarketClient(opts) {
   function mergeInflight(key, fn) {
     if (inflight.has(key)) return inflight.get(key);
     const p = (async () => {
-      try { return await fn(); } finally { inflight.delete(key); }
+      try { return await fn(); } finally {
+        /* 只清自己：setApiKey/stop 清空映射后新请求的合并键不被旧代结算误删 */
+        if (inflight.get(key) === p) inflight.delete(key);
+      }
     })();
     inflight.set(key, p);
     return p;
   }
 
-  /* 报价：→ { ok, failed, error }；失败的品种保留最近成功值并标 stale（§5） */
+  /* 报价：→ { ok, failed, error }；失败的品种保留最近成功值并标 stale（§5）。
+   * 写回一律过代际守卫：setApiKey/stop 之后旧代在途的结算不得污染新缓存。 */
   async function refreshQuotes(codesArg) {
+    const gen = generation;
     const list = mktParseCodes(codesArg == null || codesArg === "" ? MARKET_DEFAULT_WATCHLIST : codesArg);
     const call = newCall();
     const results = [];
@@ -193,13 +215,14 @@ function createMarketClient(opts) {
         }
         await mergeInflight("q:" + code, async () => {
           const r = await manager.quote(code, call);
+          if (!isCurrent(gen)) return;   // 旧代在途：迟到结算丢弃，不写缓存
           const q = Object.assign({}, r.result, { source: r.source });
           quotes.set(code, { q, at: now(), source: r.source, stale: false });
         });
         results[idx] = { code, ok: true };
       } catch (e) {
         const hit = quotes.get(code);
-        if (hit) hit.stale = true;
+        if (isCurrent(gen) && hit) hit.stale = true;
         results[idx] = { code, ok: false, error: e && e.message ? e.message : String(e) };
       }
     }));
@@ -215,7 +238,7 @@ function createMarketClient(opts) {
         if (!firstErr) firstErr = r.error;
       }
     }
-    lastError = firstErr;
+    if (isCurrent(gen)) lastError = firstErr;
     return { ok, failed, error: firstErr || null };
   }
 
@@ -224,10 +247,11 @@ function createMarketClient(opts) {
    * 免费源无游标一次给全天，不被 100 截断）。缓存命中只看 TTL——盘中数据不足（bars < minutes）
    * 属正常，不得绕过 TTL 反复打行情源。并发合并键带 minutes，避免不同窗口并发时大窗口拿到小窗口结果。 */
   async function kline(codeArg, minutesArg) {
+    const gen = generation;
     const code = mktNormCode(codeArg);
     if (!code) throw mktErr("unsupported", "空品种代码");
     /* 入参非法仍抛：无金十凭据时代码必须落在已知代码表内，否则 unsupported（不发请求） */
-    if (!manager.hasSource("jin10") && !MARKET_SINA_MAP[code] && !MARKET_TENCENT_MAP[code]) {
+    if (!manager.hasSource("jin10") && !mktOwn(MARKET_SINA_MAP, code) && !mktOwn(MARKET_TENCENT_MAP, code)) {
       throw mktErr("unsupported", "未知品种代码 " + code);
     }
     const minutes = mktClampMinutes(minutesArg);
@@ -267,12 +291,12 @@ function createMarketClient(opts) {
         };
       });
       const at = now();
-      klines.set(code, { entry, at, stale: false });
+      if (isCurrent(gen)) klines.set(code, { entry, at, stale: false });   // 旧代在途不写回
       return { code, name: entry.name, minutes, bars: entry.bars.slice(-minutes), at, source: entry.source, stale: false, error: null };
     } catch (e) {
       if (e && e.code === "cancelled") throw e;   // 已 stop 的客户端仍抛
       const msg = e && e.message ? e.message : String(e);
-      const old = klines.get(code);
+      const old = isCurrent(gen) ? klines.get(code) : null;   // 旧代失败不复用新代缓存
       if (old) {
         return { code, name: old.entry.name, minutes, bars: old.entry.bars.slice(-minutes), at: old.at, source: old.entry.source, stale: true, error: msg };
       }
@@ -286,6 +310,7 @@ function createMarketClient(opts) {
   /* 日历：→ { events, at, today, stale, degraded, reason, error }；仅金十提供（§2）。
    * 无凭据时不发请求直接降级（§4.5）。 */
   async function calendar() {
+    const gen = generation;
     if (!manager.hasSource("jin10")) {
       return { events: [], at: 0, today: mktBjDay(now()), stale: false, degraded: true, reason: "no_credentials", error: null };
     }
@@ -298,16 +323,20 @@ function createMarketClient(opts) {
         const r = await manager.calendar(call);
         return r.result || [];
       });
-      calendarCache = { events, at: now() };
-      return { events, at: calendarCache.at, today: mktBjDay(now()), stale: false, degraded: false, reason: null, error: null };
+      const at = now();
+      if (isCurrent(gen)) calendarCache = { events, at };   // 旧代在途不写回
+      return { events, at, today: mktBjDay(now()), stale: false, degraded: false, reason: null, error: null };
     } catch (e) {
       if (e && e.code === "cancelled") throw e;   // 已 stop 的客户端仍抛
       const msg = e && e.message ? e.message : String(e);
       if (calendarCache) {
         return { events: calendarCache.events, at: calendarCache.at, today: mktBjDay(now()), stale: true, degraded: false, reason: null, error: msg };
       }
-      /* 失败且无缓存：安全降级不抛（统一口径） */
-      return { events: [], at: 0, today: mktBjDay(now()), stale: false, degraded: true, reason: e && e.code === "quota" ? "quota" : "error", error: msg };
+      /* 失败且无缓存：安全降级不抛（统一口径）。
+       * 熔断存续期收到的是 no_source（链为空）：日历熔断仍在生效时按额度归类。 */
+      const quotaLike = (e && e.code === "quota") ||
+        (e && e.code === "no_source" && quota.until > now() && quota.caps.indexOf("calendar") >= 0);
+      return { events: [], at: 0, today: mktBjDay(now()), stale: false, degraded: true, reason: quotaLike ? "quota" : "error", error: msg };
     } finally {
       endCall(call);
     }
@@ -321,8 +350,9 @@ function createMarketClient(opts) {
       error: errMsg || null,
     };
   }
-  async function fetchFlashPage(cursor, call) {
+  async function fetchFlashPage(cursor, call, gen) {
     const r = await manager.flash(cursor, call);
+    if (!isCurrent(gen)) return;   // 旧代在途：迟到翻页不写回
     const d = r.result || {};
     const seen = {};
     for (const f of flashStore.items) seen[f.time + "|" + f.content] = true;
@@ -333,6 +363,9 @@ function createMarketClient(opts) {
       flashStore.items.push(f);
     }
     flashStore.items.sort((a, b) => (a.time < b.time ? 1 : a.time > b.time ? -1 : 0));   // 新的在前
+    if (flashStore.items.length > MARKET_FLASH_MAX_ITEMS) {
+      flashStore.items.length = MARKET_FLASH_MAX_ITEMS;   // 截掉最旧的
+    }
     flashStore.cursor = d.next_cursor != null ? d.next_cursor : null;
     flashStore.hasMore = !!d.has_more;
     flashStore.source = r.source;
@@ -342,6 +375,7 @@ function createMarketClient(opts) {
 
   /* 快讯：→ { items, at, hasMore, nextCursor, source, stale, error }；keyword 走金十搜索（不缓存） */
   async function flash(optsArg) {
+    const gen = generation;
     const o = optsArg || {};
     const kw = typeof o.keyword === "string" ? o.keyword.trim() : "";
     if (kw) {
@@ -362,9 +396,9 @@ function createMarketClient(opts) {
     const call = newCall();
     try {
       if (o.more && flashStore.cursor) {
-        await fetchFlashPage(flashStore.cursor, call);
+        await fetchFlashPage(flashStore.cursor, call, gen);
       } else if (!(flashStore.at && now() - flashStore.at < MARKET_TTL.flashMs)) {
-        await fetchFlashPage(null, call);
+        await fetchFlashPage(null, call, gen);
       }
       return flashSnapshot(null);
     } catch (e) {
@@ -412,8 +446,16 @@ function createMarketClient(opts) {
     return manager.hasFreeKline(mktNormCode(code));
   }
 
-  /* 换 Key：重建金十源并清空熔断（§7）；缓存一并清空（数据归属随凭据变化） */
+  /* 换 Key：重建金十源并清空熔断（§7）；缓存一并清空（数据归属随凭据变化）。
+   * 先终结旧代：代际递增使旧代在途写回失效、中止在途请求、关闭旧 manager，再重建。 */
   function setApiKey(key) {
+    generation++;
+    for (const ctrl of [...pendingCtrls]) {
+      try { ctrl.abort(); } catch (e) { /* 已毁 */ }
+    }
+    pendingCtrls.clear();
+    inflight.clear();
+    const oldManager = manager;
     apiKey = typeof key === "string" ? key.trim() : "";
     manager = buildManager();
     quota = { until: 0, caps: [], message: "" };
@@ -426,13 +468,19 @@ function createMarketClient(opts) {
     flashStore.hasMore = false;
     flashStore.source = null;
     lastError = "";
+    try {
+      const closing = oldManager.closeAll();
+      if (closing && typeof closing.catch === "function") closing.catch(function () { /* 关闭自吞 */ });
+    } catch (e) { /* 关闭自吞 */ }
     return { hasJin10: manager.hasSource("jin10") };
   }
 
-  /* 中止在途请求，幂等（§7/M24）；等待在途 promise 全部结算，不留挂起句柄 */
+  /* 中止在途请求，幂等（§7/M24）；等待在途 promise 全部结算，不留挂起句柄。
+   * 代际一并递增：结算中的旧代写回（含失败标 stale）全部失效。 */
   async function stop() {
     if (stopped) return;
     stopped = true;
+    generation++;
     for (const ctrl of [...pendingCtrls]) {
       try { ctrl.abort(); } catch (e) { /* 已毁 */ }
     }
@@ -488,7 +536,7 @@ if (require.main === module) {
       return;
     }
     /* 环境变量只有命令行入口读取（§6.6） */
-    const envMock = process.env.JIN10_MOCK === "quota" || process.env.JIN10_MOCK === "badkey"
+    const envMock = process.env.JIN10_MOCK === "quota" || process.env.JIN10_MOCK === "badkey" || process.env.JIN10_MOCK === "down"
       ? process.env.JIN10_MOCK
       : (process.env.JIN10_MOCK ? "ok" : "");
     const mock = has("--mock") ? "ok" : envMock;

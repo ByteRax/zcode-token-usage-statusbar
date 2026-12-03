@@ -48,13 +48,42 @@ function codeOf(fn) {
 test("M03: codes normalize uppercase/whitespace and unknown codes are unsupported", async () => {
   assert.deepStrictEqual(I.mktParseCodes(" xauusd ， hsi ,\t000001 ,hsi "), ["XAUUSD", "HSI", "000001"]);
   const stub = stubTransport(() => ({ body: "should-not-be-called" }));
-  // 真实源语义：未知代码各源均 unsupported，经管理器聚合为 no_source，且零请求
+  // 管理器无凭据路径：链为空 → 精确 no_source，且零请求
+  const mgr = I.createSourceManager({ transport: stub });
+  await assert.rejects(mgr.quote("NOPE"), (e) => e.code === "no_source");
+  assert.strictEqual(stub.calls.length, 0, "未知代码不得发请求");
+  // 直接源级调用：精确 unsupported
+  const sina = I.mktCreateMockSources("ok", () => 0).find((s) => s.name === "sina");
+  await assert.rejects(sina.quote("NOPE"), (e) => e.code === "unsupported");
+  // 客户端 kline 入口对未知代码的守卫：unsupported 且零请求
   const client = mc.createMarketClient({ transport: stub });
-  await assert.rejects(client.kline("NOPE", 60), (e) => e.code === "no_source" || e.code === "unsupported");
+  await assert.rejects(client.kline("NOPE", 60), (e) => e.code === "unsupported");
   assert.strictEqual(stub.calls.length, 0, "未知代码不得发请求");
   const res = await client.refreshQuotes(["nope", "XAUUSD"]);
   assert.strictEqual(res.ok.length, 0);
   assert.strictEqual(res.failed.length, 2);
+});
+
+/* ---------- M03b 原型链属性名不是主机也不是品种 ---------- */
+
+test("M03b: inherited property names are not codes or hosts (no prototype-chain lookups)", async () => {
+  // 白名单层：__proto__ / constructor / toString 不能穿透主机白名单
+  for (const host of ["__proto__", "constructor", "toString"]) {
+    assert.strictEqual(codeOf(() => I.mktAssertAllowedUrl("https://" + host + "/x", false)), "unsupported_host", host);
+  }
+  const stub = stubTransport(() => ({ body: "ok" }));
+  for (const host of ["__proto__", "constructor", "toString"]) {
+    assert.strictEqual(await codeOfAsync(() => I.mktFetchBounded("https://" + host + "/x", { limitBytes: 1024, transport: stub })), "unsupported_host", host);
+  }
+  assert.strictEqual(stub.calls.length, 0, "原型属性名主机零请求");
+  // 名称表：继承属性名不当品种短名，原样大写返回
+  assert.strictEqual(I.mktNameOf("__proto__"), "__PROTO__");
+  assert.strictEqual(I.mktNameOf("constructor"), "CONSTRUCTOR");
+  // 管理器：constructor / __proto__ 不是已知品种 → no_source 且零请求
+  const mgr = I.createSourceManager({ transport: stub });
+  await assert.rejects(mgr.quote("constructor"), (e) => e.code === "no_source");
+  await assert.rejects(mgr.quote("__proto__"), (e) => e.code === "no_source");
+  assert.strictEqual(stub.calls.length, 0, "原型属性名品种零请求");
 });
 
 /* ---------- M04 新浪 hf_ 解析 ---------- */
@@ -302,9 +331,40 @@ test("M09: eastmoney flash code gate and sortEnd cursor", async () => {
   await mgr.flash("2026-12-04 09:29:00,77");
   assert.ok(urls[1].indexOf("sortEnd=2026-12-04%2009%3A29%3A00%2C77") >= 0, "翻页带上页 sortEnd 游标");
   // code !== "1" → 报错
-  const bad = stubTransport(() => ({ body: JSON.stringify({ code: "0", message: "busy" }) }));
+  // 其余字段齐全：确保报错来自 code 门，而不是 data 缺失
+  const badBody = JSON.stringify({
+    code: "0", message: "busy",
+    data: { fastNewsList: [{ showTime: "2026-12-04 09:30:00", summary: "x" }], sortEnd: "s" },
+  });
+  const bad = stubTransport(() => ({ body: badBody }));
   const mgr2 = I.createSourceManager({ transport: bad, now: () => 1700000000000 });
   assert.strictEqual(await codeOfAsync(() => mgr2.flash(null)), "parse");
+});
+
+/* ---------- M09b 东财游标字符集 ---------- */
+
+test("M09b: eastmoney cursor charset is restricted; unsafe cursors fail closed", async () => {
+  const good = JSON.stringify({
+    code: "1", message: "ok",
+    data: { fastNewsList: [{ showTime: "2026-12-04 09:30:00", summary: "x" }], sortEnd: "1796317030053210" },
+  });
+  const stub = stubTransport((url) => {
+    if (url.indexOf("np-listapi.eastmoney.com") >= 0) return { body: good };
+    return null;
+  });
+  const mgr = I.createSourceManager({ transport: stub, now: () => 1700000000000 });
+  // 真实形态的游标（纯数字串）放行
+  const page = await mgr.flash("1796317030053210");
+  assert.strictEqual(page.source, "eastmoney");
+  assert.ok(stub.calls[0].indexOf("sortEnd=1796317030053210") >= 0, "合法数字游标拼进 URL");
+  // 非法字符 / 超长 → unsupported 且零请求（fail-closed）
+  for (const badCursor of ["x/y", "a%b", "a?b", "a&b=1", "#f", "a\tb", "a".repeat(65)]) {
+    assert.strictEqual(await codeOfAsync(() => mgr.flash(badCursor)), "unsupported", JSON.stringify(badCursor.slice(0, 8)));
+  }
+  assert.strictEqual(stub.calls.length, 1, "非法游标零请求");
+  // 首屏空游标照常
+  assert.strictEqual(await codeOfAsync(() => mgr.flash(null)), null);
+  assert.strictEqual(stub.calls.length, 2);
 });
 
 /* ---------- M10 缺字段为 null，不伪造 0 ---------- */
@@ -350,6 +410,32 @@ test("M18: non-whitelisted host → unsupported_host with zero requests", async 
   assert.strictEqual(stub.calls.length, 0, "白名单外零请求");
 });
 
+/* ---------- M18b 重定向跳丢凭据、303 转 GET ---------- */
+
+test("M18b: redirect hops drop credentials and 303 switches to GET without body", async () => {
+  const seen = [];
+  const redirect = (status) => stubTransport((url, opts) => {
+    seen.push({ url, method: opts.method, headers: opts.headers || {}, body: opts.body });
+    if (seen.length === 1) return { statusCode: status, headers: { location: "https://qt.gtimg.cn/b" } };
+    return { body: "ok" };
+  });
+  const req = { method: "POST", headers: { "Authorization": "Bearer TOK", "Content-Type": "application/json" }, body: "secret=1" };
+  await I.mktFetchBounded("https://mcp.jin10.com/mcp", Object.assign({ limitBytes: 1024, transport: redirect(303) }, req));
+  assert.strictEqual(seen.length, 2);
+  assert.strictEqual(seen[0].method, "POST");
+  assert.strictEqual(seen[1].method, "GET", "303 转 GET");
+  assert.ok(seen[1].body == null, "303 丢 body");
+  assert.strictEqual(seen[1].headers.Authorization, undefined, "重定向跳不带 Authorization");
+  assert.strictEqual(seen[1].headers["Content-Type"], "application/json", "普通头保留");
+  // 307：保持 POST 与原 body，但仍不带 Authorization
+  seen.length = 0;
+  await I.mktFetchBounded("https://mcp.jin10.com/mcp", Object.assign({ limitBytes: 1024, transport: redirect(307) }, req));
+  assert.strictEqual(seen.length, 2);
+  assert.strictEqual(seen[1].method, "POST", "307 保持 POST");
+  assert.strictEqual(seen[1].body, "secret=1", "307 保持原 body");
+  assert.strictEqual(seen[1].headers.Authorization, undefined, "307 跳也不带 Authorization");
+});
+
 /* ---------- M19 重定向逐跳重验 ---------- */
 
 test("M19: whitelisted redirect allowed within 2 hops; off-whitelist hop rejected", async () => {
@@ -364,6 +450,7 @@ test("M19: whitelisted redirect allowed within 2 hops; off-whitelist hop rejecte
   // 跳到非白名单主机被拒
   const stub2 = stubTransport(() => ({ statusCode: 302, headers: { location: "https://evil.example.com/x" } }));
   assert.strictEqual(await codeOfAsync(() => I.mktFetchBounded("https://hq.sinajs.cn/a", { limitBytes: 1024, transport: stub2 })), "redirect_rejected");
+  assert.strictEqual(stub2.calls.length, 1, "跳到白名单外的地址从未发出请求");
   // 第 3 跳被拒（白名单内但超过 2 跳）
   const chain = stubTransport((url) => {
     const next = { "https://hq.sinajs.cn/a": "https://qt.gtimg.cn/b", "https://qt.gtimg.cn/b": "https://web.ifzq.gtimg.cn/c", "https://web.ifzq.gtimg.cn/c": "https://ifzq.gtimg.cn/d" }[url];
@@ -435,4 +522,21 @@ test("rpc extraction: JSON body and SSE data lines both work", () => {
   assert.strictEqual(codeOf(() => I.mktSseExtract("data: not-json")), "parse");
   assert.deepStrictEqual(I.mktRpcFromBytes(Buffer.from(JSON.stringify(msg))), msg);
   assert.deepStrictEqual(I.mktRpcFromBytes(Buffer.from("data: " + JSON.stringify(msg))), msg);
+});
+
+/* ---------- M07c 新浪请求必须带 Referer（实测不带返回 403） ---------- */
+
+test("M07c: sina quote and minute-line requests carry the sina Referer header", async () => {
+  const seen = [];
+  const stub = stubTransport((url, opts) => {
+    seen.push({ url, headers: opts.headers || {} });
+    if (url.indexOf("hq.sinajs.cn") >= 0) return { body: Buffer.from('var hq_str_hf_XAU="2650.35,,,,,,,2641.00,,2026-12-04,15:30:00",', "latin1") };
+    return { body: '=({"minLine_1d":[["15:30","2650.00",0,0,"2650.00","2026-12-04 15:30:00"]]})' };
+  });
+  const mgr = I.createSourceManager({ transport: stub, now: () => 1700000000000 });
+  await mgr.quote("XAUUSD");
+  await mgr.kline("XAUUSD", 60, null);
+  assert.strictEqual(seen.length, 2);
+  assert.strictEqual(seen[0].headers.Referer, "https://finance.sina.com.cn", "报价请求带 Referer");
+  assert.strictEqual(seen[1].headers.Referer, "https://finance.sina.com.cn", "分钟线请求带 Referer");
 });

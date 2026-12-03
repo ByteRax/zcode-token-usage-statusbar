@@ -1,6 +1,7 @@
 /* 01-market-codes.cjs —— 品种代码表与归一化。
  * CODES / SHORT 逐字对照金十参考 src/shared/jin10.mjs（MIT）；各源映射逐字对照
- * src/sources/{sina,tencent}.mjs 的字段映射（含坑点注释）。 */
+ * src/sources/{sina,tencent}.mjs 的字段映射（含坑点注释）。
+ * 「金十参考」= eacape/zcode-jin10-plugins（MIT，Copyright (c) 2026 yong）；署名见 specs/market-center.md §1。 */
 "use strict";
 
 /* 常用品种（自选候选）——金十参考原表 */
@@ -35,7 +36,7 @@ const MARKET_SHORT = {
 function mktNameOf(code) {
   const c = String(code == null ? "" : code).trim().toUpperCase();
   for (const row of MARKET_CODES) if (row.code === c) return row.name;
-  return MARKET_SHORT[c] || c;
+  return mktOwn(MARKET_SHORT, c) || c;   // 只认自有属性："constructor" 不是品种
 }
 
 /* 品种代码归一：大写去空白（§3）；未知代码原样大写返回，各源判 unsupported */

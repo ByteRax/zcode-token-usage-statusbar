@@ -8,11 +8,6 @@ const mktHttps = require("https");
 const mktDns = require("dns");
 const mktNet = require("net");
 
-/* transport 拒绝里允许原样上抛的既有 SourceError code（其余非 SourceError 归 network / cancelled） */
-const MARKET_FETCH_ERR_CODES = {};
-["network", "timeout", "http", "too_large", "redirect_rejected", "cancelled", "unsupported_host",
-  "unsafe_url"].forEach(function (c) { MARKET_FETCH_ERR_CODES[c] = true; });
-
 /* ---------- IP 分类（与 pet/03-fetch.cjs 同口径） ---------- */
 
 function mktIpParseV4(str) {
@@ -143,7 +138,7 @@ function mktAssertAllowedUrl(raw, isRedirect) {
   if (u.hash) throw bad("fragment");
   const host = u.hostname.toLowerCase();
   if (mktNet.isIP(host)) throw bad("ip literal");
-  if (!MARKET_HOST_SET[host]) throw mktErr(code, "host " + host.slice(0, 60));
+  if (!MARKET_HOST_SET[host]) throw mktErr(code, "host " + host.slice(0, 60));   // 无原型宿主，继承属性名穿透不了
   const segs = u.pathname.split("/");
   for (let i = 0; i < segs.length; i++) {
     let dec = segs[i];
@@ -282,6 +277,8 @@ function mktReadBody(res, limitBytes, bumpIdle, signal) {
 /* 有界请求：mktFetchBounded(url, {method?, headers?, body?, limitBytes, signal?, transport?,
  * lookupImpl?, maxHops?, totalMs?, idleMs?}) → Promise<{statusCode, headers, bytes, finalUrl, hops}>。
  * 每跳 assertAllowedUrl 重验；301/302/303/307/308 手动跟随 ≤maxHops（默认 2）跳；
+ * 303（及 POST 的 301/302）转 GET 并丢 body，307/308 保持原 method/body，
+ * 重定向之后的跳一律不携带 Authorization / Cookie；
  * 2xx 视为成功（MCP 通知返回 202），其余状态码 → http 错误（带 httpStatus）。
  * 定时器卫生：total/idle 兜底定时器在结算路径一律 clearTimeout 且 unref。 */
 function mktFetchBounded(urlStr, opts) {
@@ -314,6 +311,11 @@ function mktFetchBounded(urlStr, opts) {
     (async () => {
       try {
         let current = String(urlStr || "");
+        /* 每一跳的 method/headers/body：303 一律转 GET；301/302 按惯例只在 POST 时转 GET；
+         * 307/308 保持原 method 与 body。一旦重定向，后续跳不再携带 Authorization / Cookie。 */
+        let hopMethod = opts.method || "GET";
+        let hopHeaders = opts.headers || {};
+        let hopBody = opts.body;
         const hops = [];
         for (let hop = 0; ; hop++) {
           if (opts.signal && opts.signal.aborted) throw mktErr("cancelled");
@@ -324,9 +326,9 @@ function mktFetchBounded(urlStr, opts) {
           let res;
           try {
             res = await transport(u.href, {
-              method: opts.method || "GET",
-              headers: opts.headers || {},
-              body: opts.body,
+              method: hopMethod,
+              headers: hopHeaders,
+              body: hopBody,
               lookup: mktMakeGuardedLookup(opts.lookupImpl),
               signal: opts.signal,
               idleMs,
@@ -348,6 +350,20 @@ function mktFetchBounded(urlStr, opts) {
             const locProblem = mktRawUrlProblem(locRaw);   // 先查原始 Location，再做 URL 归一化
             if (locProblem) throw mktErr("redirect_rejected", locProblem);
             try { current = new URL(locRaw, u.href).href; } catch (e) { throw mktErr("redirect_rejected", "bad location"); }
+            /* RFC 7231：303 一律转 GET 并丢弃 body；301/302 惯例上对 POST 同样转 GET（307/308 保持原样） */
+            if (status === 303 || ((status === 301 || status === 302) && hopMethod === "POST")) {
+              hopMethod = "GET";
+              hopBody = null;
+            }
+            /* 重定向之后一律不带 Authorization / Cookie（无论目标是否同主机） */
+            if (hopHeaders && typeof hopHeaders === "object") {
+              const stripped = {};
+              for (const k of Object.keys(hopHeaders)) {
+                if (/^authorization$|^cookie$/i.test(k)) continue;
+                stripped[k] = hopHeaders[k];
+              }
+              hopHeaders = stripped;
+            }
             continue;
           }
           if (!(status >= 200 && status < 300)) {

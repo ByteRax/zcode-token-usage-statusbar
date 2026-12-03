@@ -4,7 +4,7 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert");
-const { execFileSync } = require("child_process");
+const { execFileSync, spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const { PassThrough } = require("stream");
@@ -280,4 +280,172 @@ test("setApiKey rebuilds jin10 source and clears circuits and caches", async () 
   assert.ok(mockClient.sourcesInfo.some((s) => s.name === "jin10"));
   mockClient.setApiKey("");
   assert.ok(mockClient.sourcesInfo.some((s) => s.name === "jin10"));
+});
+
+/* ---------- M22c 两层清洗各自独立生效 ---------- */
+
+test("M22c: raw jin10 client and Jin10Source each scrub an echoed token on their own", async () => {
+  const stub = stubTransport((url, opts) => {
+    const body = JSON.parse(opts.body);
+    if (body.method === "initialize") {
+      return { statusCode: 200, headers: { "mcp-session-id": "s" }, body: JSON.stringify({ jsonrpc: "2.0", id: body.id, error: { code: -32000, message: "auth failed for " + TOKEN } }) };
+    }
+    return { statusCode: 202, body: "" };
+  });
+  /* 第一层：裸客户端（不经 Jin10Source 的二次清洗） */
+  const raw = I.mktJin10Create({ apiKey: TOKEN, transport: stub });
+  const err = await raw.call("get_quote", { code: "COPPER" }).then(() => null, (e) => e);
+  assert.ok(err, "裸客户端拒绝");
+  assert.strictEqual(String(err.message).indexOf(TOKEN), -1, "第一层清洗后不含 Token 原文");
+  assert.ok(String(err.message).indexOf("sk-…") >= 0, "第一层清洗为 sk-…");
+  /* 第二层：Jin10Source 面对只会原样回显 Token 的客户端 */
+  const echoClient = { call() { return Promise.reject(new Error("upstream said " + TOKEN)); }, reset() {}, close: async () => {} };
+  const src = new I.Jin10Source({ apiKey: TOKEN, client: echoClient });
+  const err2 = await src.quote("COPPER").then(() => null, (e) => e);
+  assert.ok(err2, "Jin10Source 拒绝");
+  assert.strictEqual(String(err2.message).indexOf(TOKEN), -1, "第二层清洗后不含 Token 原文");
+  assert.ok(String(err2.message).indexOf("sk-…") >= 0, "第二层清洗为 sk-…");
+});
+
+/* ---------- M25c 全失败退出码 ---------- */
+
+test("M25c: --smoke exits 2 when every source fails (mock down)", () => {
+  const env = Object.assign({}, process.env, { JIN10_API_KEY: "", JIN10_MOCK: "down" });
+  const r = spawnSync(process.execPath, [ARTIFACT, "--smoke", "--json"], { encoding: "utf8", timeout: 30000, env });
+  assert.strictEqual(r.status, 2, "全失败退出码 2");
+  const parsed = JSON.parse(r.stdout);
+  assert.strictEqual(parsed.ok.length, 0);
+  assert.strictEqual(parsed.failed.length, 6);
+  assert.strictEqual(parsed.mock, true);
+});
+
+/* ---------- M26 setApiKey 的在途中止与代际守卫 ---------- */
+
+function hsiMinuteBody(rows) {
+  const data = [];
+  for (let i = 0; i < rows; i++) {
+    data.push("09" + String(30 + i).padStart(2, "0") + " " + (19800 + i * 0.1).toFixed(2) + " " + (100 + i));
+  }
+  return JSON.stringify({ code: 0, data: { hkHSI: { data: { date: "20261204", data }, qt: { hkHSI: [] } } } });
+}
+
+/* 挂起传输：park 模式把完整响应压到 abort 之后才交付（模拟「迟到」数据）；open 模式直接返回 */
+function lateTransport(getBody) {
+  const calls = [];
+  let mode = "park";
+  const deliver = () => {
+    const stream = new PassThrough();
+    stream.end(getBody());
+    return { statusCode: 200, headers: {}, stream, abort() {} };
+  };
+  const transport = (url, opts) => {
+    calls.push(url);
+    if (mode === "open" || !opts.signal) return Promise.resolve(deliver());
+    return new Promise((resolve) => {
+      const onAbort = () => resolve(deliver());
+      if (opts.signal.aborted) onAbort();
+      else opts.signal.addEventListener("abort", onAbort, { once: true });
+    });
+  };
+  transport.calls = calls;
+  transport.setMode = (m) => { mode = m; };
+  return transport;
+}
+
+test("M26: setApiKey aborts in-flight work (cancelled), closes the old manager and keeps the snapshot clean", { timeout: 10000 }, async () => {
+  const body = hsiMinuteBody(5);
+  const origClose = I.Jin10Source.prototype.close;
+  let closeCalls = 0;
+  I.Jin10Source.prototype.close = function () { closeCalls++; return origClose.call(this); };
+  try {
+    const transport = lateTransport(() => body);
+    const client = mc.createMarketClient({ apiKey: "sk-m26", transport });
+    const pending = client.kline("HSI", 60);          // 挂在 park 模式的传输上
+    await new Promise((r) => setImmediate(r));        // 让请求进入在途
+    assert.strictEqual(transport.calls.length, 1);
+    client.setApiKey("sk-m26-2");                     // 旧代作废：中止在途 + 失效写回 + 关旧 manager
+    await assert.rejects(pending, (e) => e.code === "cancelled", "旧在途请求以 cancelled 结束");
+    /* 迟到的完整响应虽已交付，但旧代写回被丢弃：快照里仍是 pending */
+    const snap = client.snapshot({ codes: ["HSI"] });
+    assert.deepStrictEqual(snap.quotes, [{ code: "HSI", name: "恒生指数", pending: true }]);
+    assert.ok(closeCalls >= 1, "旧 manager 的 closeAll 关闭了金十源");
+    // 新代正常工作：数据写入新缓存（TTL 内第二次调用命中缓存、不再发请求）
+    transport.setMode("open");
+    const fresh = await client.kline("HSI", 60);
+    assert.strictEqual(fresh.bars.length, 5);
+    assert.strictEqual(fresh.stale, false);
+    const callsBeforeTtl = transport.calls.length;
+    await client.kline("HSI", 60);
+    assert.strictEqual(transport.calls.length, callsBeforeTtl, "新代写回成功：TTL 内命中缓存");
+  } finally {
+    I.Jin10Source.prototype.close = origClose;
+  }
+});
+
+/* ---------- M26b 被 setApiKey 取消的旧一轮报价不污染新状态 ---------- */
+
+test("M26b: a refresh cancelled by setApiKey reports failure and leaves the new state untouched", { timeout: 10000 }, async () => {
+  const transport = lateTransport(() => 'var hq_str_hf_XAU="2650.35,,,,,,,2641.00,,2026-12-04,15:30:00",');
+  const client = mc.createMarketClient({ transport });
+  const pending = client.refreshQuotes(["XAUUSD"]);   // 挂在 park 模式的传输上
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(transport.calls.length, 1);
+  client.setApiKey("");                                // 中止在途：旧一轮以 cancelled 结束
+  const round = await pending;
+  assert.deepStrictEqual(round.ok, []);
+  assert.strictEqual(round.failed.length, 1);
+  const snap = client.snapshot({ codes: ["XAUUSD"] });
+  assert.strictEqual(snap.error, null, "旧一轮的取消错误不写入新状态");
+  assert.deepStrictEqual(snap.quotes, [{ code: "XAUUSD", name: "现货黄金", pending: true }]);
+  await client.stop();
+});
+
+/* ---------- M17g 旧代在途结算不误删新代的合并键 ---------- */
+
+test("M17g: a stale in-flight promise does not delete the new generation's merge key", { timeout: 10000 }, async () => {
+  const gates = [];
+  const calls = [];
+  const transport = (url) => {
+    calls.push(url);
+    return new Promise((resolve) => {
+      gates.push(() => {
+        const stream = new PassThrough();
+        stream.end('var hq_str_hf_XAU="2650.35,,,,,,,2641.00,,2026-12-04,15:30:00",');
+        resolve({ statusCode: 200, headers: {}, stream, abort() {} });
+      });
+    });
+  };
+  const client = mc.createMarketClient({ transport });
+  const tick = () => new Promise((r) => setImmediate(r));
+  const stale = client.refreshQuotes(["XAUUSD"]);   // 旧代：停在闸门上（传输不理会中止）
+  await tick();
+  client.setApiKey("");                              // 中止旧代并清空合并表
+  const fresh = client.refreshQuotes(["XAUUSD"]);   // 新代：同一合并键的新请求
+  await tick();
+  assert.strictEqual(calls.length, 2);
+  gates[0]();                                        // 旧代迟到结算：已被中止 → cancelled
+  const staleRound = await stale;
+  assert.strictEqual(staleRound.ok.length, 0);
+  const joined = client.refreshQuotes(["XAUUSD"]);  // 并入仍在途的新代请求，不另发请求
+  await tick();
+  assert.strictEqual(calls.length, 2, "新代的合并键没有被旧代结算误删");
+  gates[1]();
+  const freshRound = await fresh;
+  await joined;
+  assert.strictEqual(freshRound.ok.length, 1);
+  const snap = client.snapshot({ codes: ["XAUUSD"] });
+  assert.strictEqual(snap.quotes[0].price, 2650.35);
+  await client.stop();
+});
+
+/* ---------- M22d 响应体解析失败的消息同样清洗 ---------- */
+
+test("M22d: a malformed-JSON initialize response echoing the token is scrubbed by the raw client", { timeout: 10000 }, async () => {
+  /* 以 { 开头但不是合法 JSON：错误消息会带响应体前 120 字符，必须清洗 */
+  const stub = stubTransport(() => ({ statusCode: 200, headers: { "mcp-session-id": "s" }, body: '{"jsonrpc":"2.0","id":1,"echo":"' + TOKEN + '"' }));
+  const raw = I.mktJin10Create({ apiKey: TOKEN, transport: stub });
+  const err = await raw.call("get_quote", { code: "COPPER" }).then(() => null, (e) => e);
+  assert.ok(err, "裸客户端拒绝");
+  assert.strictEqual(String(err.message).indexOf(TOKEN), -1, "解析错误消息不含 Token 原文");
+  assert.ok(String(err.message).indexOf("sk-…") >= 0, "解析错误清洗为 sk-…");
 });

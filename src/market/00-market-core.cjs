@@ -35,8 +35,15 @@ const MARKET_HOSTS = [
   "np-listapi.eastmoney.com",
   "mcp.jin10.com",
 ];
-const MARKET_HOST_SET = {};
+/* 无原型宿主：主机查表只认自有属性，"__proto__"/"constructor" 等继承属性名不得穿透白名单 */
+const MARKET_HOST_SET = Object.create(null);
 for (const h of MARKET_HOSTS) MARKET_HOST_SET[h] = true;
+
+/* 只认自有属性的查表：品种表/短名表是普通对象字面量，查表必须过 hasOwnProperty，
+ * 否则 "constructor"、"toString" 会被当成已知品种。 */
+function mktOwn(table, key) {
+  return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+}
 
 /* 金十 MCP 端点（协议未验证，待真实账号校准） */
 const MARKET_JIN10_URL = "https://mcp.jin10.com/mcp";
@@ -51,7 +58,8 @@ const MARKET_MAX_CODES = 32;
 
 /* 统一错误类型：code ∈ unsupported / unsupported_host / unsafe_url / redirect_rejected /
  * network / timeout / http / too_large / parse / empty / quota / budget / auth /
- * no_source / all_failed / cancelled */
+ * no_source / all_failed / cancelled；另有 upstream 只在金十源内部出现（MCP 上游错误），
+ * 经 Jin10Source._mapErr 映射后不再外露。 */
 class SourceError extends Error {
   constructor(message, code) {
     super(message);

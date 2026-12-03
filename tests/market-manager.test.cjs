@@ -301,6 +301,42 @@ test("M14: jin10 quota trips per-capability circuit until next Beijing midnight;
   assert.ok(snap.quota.until >= I.mktNextBjMidnight(t));
 });
 
+/* ---------- M14b 熔断存续期 reason ---------- */
+
+test("M14b: calendar reason is quota while the calendar circuit is open", async () => {
+  const spy = stubTransport(() => { throw new Error("mock 模式不得联网"); });
+  const c = mc.createMarketClient({ mock: "quota", transport: spy });
+  const first = await c.calendar();   // 首次 quota 失败并熔断
+  assert.strictEqual(first.reason, "quota");
+  const second = await c.calendar();  // 熔断存续期：链空 no_source，reason 仍按额度归类
+  assert.strictEqual(second.degraded, true);
+  assert.strictEqual(second.reason, "quota");
+  assert.match(second.error, /没有可用的数据源/);
+  assert.ok(c.sourcesInfo.find((s) => s.name === "jin10").disabledCaps.indexOf("calendar") >= 0);
+});
+
+/* ---------- M14c 跨北京时间 0 点 ---------- */
+
+test("M14c: circuit clears and budget resets after Beijing midnight", async () => {
+  let t = 1767000000000;
+  const c = mc.createMarketClient({ mock: "quota", now: () => t });
+  await c.refreshQuotes(["COPPER"]);   // quote 额度失败：熔断 + 尝试计数
+  let info = c.sourcesInfo.find((s) => s.name === "jin10");
+  assert.ok(info.disabledCaps.indexOf("quote") >= 0);
+  assert.strictEqual(info.usage.find((u) => u.cap === "quote").n, 1, "发起即计：失败也计入预算");
+  await c.calendar();                   // calendar 一并熔断
+  assert.ok(c.sourcesInfo.find((s) => s.name === "jin10").disabledCaps.indexOf("calendar") >= 0);
+  // 跨过北京时间 0 点：熔断解除、预算换日归零
+  t = I.mktNextBjMidnight(t) + 1;
+  info = c.sourcesInfo.find((s) => s.name === "jin10");
+  assert.deepStrictEqual(info.disabledCaps, [], "熔断随北京时间 0 点解除");
+  assert.strictEqual(info.disabledUntil, null);
+  assert.strictEqual(info.usage.find((u) => u.cap === "quote").n, 0, "预算计数换日归零");
+  // 能力恢复：calendar 再次走到金十 mock（仍是额度错误「上限」，而不是 no_source）
+  const cal = await c.calendar();
+  assert.match(cal.error, /上限/);
+});
+
 /* ---------- M15 预算让位 ---------- */
 
 test("M15: daily budget exceeded → budget error, silent yield, not counted as quota", async () => {
@@ -335,6 +371,23 @@ test("M15: daily budget exceeded → budget error, silent yield, not counted as 
   assert.strictEqual(res.ok.length, 1);
   assert.strictEqual(client.snapshot().error, null);
   assert.strictEqual(client.snapshot().quota, null, "预算静默：不产生额度提示");
+});
+
+/* ---------- M15b 预算发起即计 ---------- */
+
+test("M15b: budget counts attempts, failed calls included (reference parity)", async () => {
+  let attempts = 0;
+  const stub = stubTransport((url) => {
+    if (url.indexOf("mcp.jin10.com") >= 0) { attempts++; return { statusCode: 500, body: "boom" }; }
+    return { statusCode: 500, body: "no" };
+  });
+  const mgr = I.createSourceManager({ apiKey: "sk-m15b", transport: stub });
+  for (let i = 0; i < 50; i++) {
+    await assert.rejects(mgr.quote("COPPER"), (e) => e.code === "http", "第 " + (i + 1) + " 次调用失败返回 http");
+  }
+  assert.strictEqual(attempts, 50, "50 次失败调用都真实发起了请求");
+  await assert.rejects(mgr.quote("COPPER"), (e) => e.code === "budget");
+  assert.strictEqual(attempts, 50, "第 51 次在发起前被预算拦下（发起即计，与金十参考一致）");
 });
 
 /* ---------- M16 无凭据 ---------- */
@@ -478,4 +531,105 @@ test("M17b: short minute data within TTL does not bypass cache", async () => {
   const k2 = await client.kline("HSI", 60);   // TTL 内：bars < minutes 也不得重发
   assert.strictEqual(stub.calls.length, calls, "TTL 内不重发请求");
   assert.strictEqual(k2.bars.length, 30);
+});
+
+/* ---------- M17c 快讯 TTL 门与翻页去重 ---------- */
+
+test("M17c: flash TTL gate and {more} pagination dedupe", async () => {
+  const BASE = 1767000000000;
+  let t = BASE;
+  const iso = (m) => new Date(BASE - m * 60000).toISOString().replace("T", " ").slice(0, 19);
+  const pageItems = (start, count) => {
+    const items = [];
+    for (let i = 0; i < count; i++) items.push({ showTime: iso(start + i), summary: "快讯 " + (start + i) });
+    return items;
+  };
+  const served = [];
+  const stub = stubTransport((url) => {
+    if (url.indexOf("np-listapi.eastmoney.com") < 0) return null;
+    const idx = served.length;
+    served.push(url);
+    /* 第 2 次请求（{more:true}）故意返回与首屏相同的 20 条 + 2 条更早的，验证去重 */
+    const items = idx === 1 ? pageItems(0, 20).concat(pageItems(22, 2)) : pageItems(idx * 40, 20);
+    return { body: JSON.stringify({ code: "1", message: "ok", data: { fastNewsList: items, sortEnd: String(idx + 1) } }) };
+  });
+  const client = mc.createMarketClient({ transport: stub, now: () => t });
+  const first = await client.flash();
+  assert.strictEqual(first.items.length, 20);
+  assert.strictEqual(first.hasMore, true);
+  const callsAfterFirst = stub.calls.length;
+  const again = await client.flash();   // 30 分钟 TTL 内：不发请求
+  assert.strictEqual(stub.calls.length, callsAfterFirst, "TTL 内第二次调用不发请求");
+  assert.strictEqual(again.items.length, 20);
+  // {more:true} 带游标翻页：重复的 20 条被 time|content 去重，只补 2 条新的
+  const more = await client.flash({ more: true });
+  assert.strictEqual(stub.calls.length, callsAfterFirst + 1, "翻页发出第二次请求");
+  assert.strictEqual(more.items.length, 22, "重复条目被去重，只补新的");
+  const keys = new Set(more.items.map((f) => f.time + "|" + f.content));
+  assert.strictEqual(keys.size, more.items.length, "按 time|content 去重后无重复");
+  assert.strictEqual(more.items[0].content, "快讯 0", "新的在前");
+  assert.strictEqual(more.nextCursor, "2", "游标来自上页 sortEnd");
+  // TTL 过期后重新拉取
+  t += 31 * 60 * 1000;
+  await client.flash();
+  assert.strictEqual(stub.calls.length, callsAfterFirst + 2, "TTL 过期后重新发请求");
+});
+
+/* ---------- M17d 并发不同窗口不共享合并键 ---------- */
+
+test("M17d: concurrent kline calls with different windows do not share a fetch", async () => {
+  const body = JSON.stringify({
+    code: 0,
+    data: { hkHSI: { data: { date: "20261204", data: minuteRows(930, 300, 19800) }, qt: { hkHSI: [] } } },
+  });
+  const stub = stubTransport((url) => {
+    if (url.indexOf("web.ifzq.gtimg.cn/appstock/app/minute/query?code=hkHSI") >= 0) return { body };
+    return null;
+  });
+  const client = mc.createMarketClient({ transport: stub });
+  const [shortK, longK] = await Promise.all([client.kline("HSI", 60), client.kline("HSI", 240)]);
+  assert.strictEqual(shortK.bars.length, 60);
+  assert.strictEqual(longK.bars.length, 240);
+  const minuteCalls = stub.calls.filter((u) => u.indexOf("web.ifzq.gtimg.cn") >= 0).length;
+  assert.strictEqual(minuteCalls, 2, "不同窗口各自发一次请求，不共享并发合并");
+});
+
+/* ---------- M17e 快讯上限 ---------- */
+
+test("M17e: flash store is capped and stays newest-first", async () => {
+  const BASE = 1767000000000;
+  let n = 0;
+  const stub = stubTransport((url) => {
+    if (url.indexOf("np-listapi.eastmoney.com") < 0) return null;
+    const items = [];
+    for (let i = 0; i < 20; i++) {
+      items.push({ showTime: new Date(BASE - n * 60000).toISOString().replace("T", " ").slice(0, 19), summary: "快讯 " + n });
+      n++;
+    }
+    return { body: JSON.stringify({ code: "1", message: "ok", data: { fastNewsList: items, sortEnd: String(n) } }) };
+  });
+  const client = mc.createMarketClient({ transport: stub, now: () => BASE });
+  const first = await client.flash();
+  assert.strictEqual(first.items.length, 20);
+  for (let i = 0; i < 10; i++) await client.flash({ more: true });   // 11 页 × 20 = 220 条
+  const fl = await client.flash();
+  assert.strictEqual(stub.calls.length, 11);
+  assert.strictEqual(fl.items.length, 200, "超出 200 条上限被截断");
+  assert.strictEqual(fl.items[0].content, "快讯 0", "最新一条保留在最前");
+  assert.strictEqual(fl.items[199].content, "快讯 199", "最旧的 20 条被丢弃");
+  for (let i = 1; i < fl.items.length; i++) {
+    assert.ok(fl.items[i - 1].time >= fl.items[i].time, "时间降序（新的在前）");
+  }
+  assert.strictEqual(fl.hasMore, true, "仍有更早数据可翻");
+});
+
+/* ---------- M17f 未取过的品种显示 pending ---------- */
+
+test("M17f: snapshot shows pending rows for codes never fetched", async () => {
+  const stub = stubTransport(() => ({ body: "x" }));
+  const client = mc.createMarketClient({ transport: stub });
+  const snap = client.snapshot({ codes: ["XAUUSD"] });
+  assert.strictEqual(stub.calls.length, 0, "snapshot 纯读不发请求");
+  assert.strictEqual(snap.quotes.length, 1);
+  assert.deepStrictEqual(snap.quotes[0], { code: "XAUUSD", name: "现货黄金", pending: true });
 });

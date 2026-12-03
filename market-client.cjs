@@ -35,8 +35,15 @@ const MARKET_HOSTS = [
   "np-listapi.eastmoney.com",
   "mcp.jin10.com",
 ];
-const MARKET_HOST_SET = {};
+/* 无原型宿主：主机查表只认自有属性，"__proto__"/"constructor" 等继承属性名不得穿透白名单 */
+const MARKET_HOST_SET = Object.create(null);
 for (const h of MARKET_HOSTS) MARKET_HOST_SET[h] = true;
+
+/* 只认自有属性的查表：品种表/短名表是普通对象字面量，查表必须过 hasOwnProperty，
+ * 否则 "constructor"、"toString" 会被当成已知品种。 */
+function mktOwn(table, key) {
+  return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+}
 
 /* 金十 MCP 端点（协议未验证，待真实账号校准） */
 const MARKET_JIN10_URL = "https://mcp.jin10.com/mcp";
@@ -51,7 +58,8 @@ const MARKET_MAX_CODES = 32;
 
 /* 统一错误类型：code ∈ unsupported / unsupported_host / unsafe_url / redirect_rejected /
  * network / timeout / http / too_large / parse / empty / quota / budget / auth /
- * no_source / all_failed / cancelled */
+ * no_source / all_failed / cancelled；另有 upstream 只在金十源内部出现（MCP 上游错误），
+ * 经 Jin10Source._mapErr 映射后不再外露。 */
 class SourceError extends Error {
   constructor(message, code) {
     super(message);
@@ -160,7 +168,8 @@ function mktParseJson(text, message) {
 }
 /* 01-market-codes.cjs —— 品种代码表与归一化。
  * CODES / SHORT 逐字对照金十参考 src/shared/jin10.mjs（MIT）；各源映射逐字对照
- * src/sources/{sina,tencent}.mjs 的字段映射（含坑点注释）。 */
+ * src/sources/{sina,tencent}.mjs 的字段映射（含坑点注释）。
+ * 「金十参考」= eacape/zcode-jin10-plugins（MIT，Copyright (c) 2026 yong）；署名见 specs/market-center.md §1。 */
 "use strict";
 
 /* 常用品种（自选候选）——金十参考原表 */
@@ -195,7 +204,7 @@ const MARKET_SHORT = {
 function mktNameOf(code) {
   const c = String(code == null ? "" : code).trim().toUpperCase();
   for (const row of MARKET_CODES) if (row.code === c) return row.name;
-  return MARKET_SHORT[c] || c;
+  return mktOwn(MARKET_SHORT, c) || c;   // 只认自有属性："constructor" 不是品种
 }
 
 /* 品种代码归一：大写去空白（§3）；未知代码原样大写返回，各源判 unsupported */
@@ -266,11 +275,6 @@ const MARKET_TENCENT_MAP = {
 const mktHttps = require("https");
 const mktDns = require("dns");
 const mktNet = require("net");
-
-/* transport 拒绝里允许原样上抛的既有 SourceError code（其余非 SourceError 归 network / cancelled） */
-const MARKET_FETCH_ERR_CODES = {};
-["network", "timeout", "http", "too_large", "redirect_rejected", "cancelled", "unsupported_host",
-  "unsafe_url"].forEach(function (c) { MARKET_FETCH_ERR_CODES[c] = true; });
 
 /* ---------- IP 分类（与 pet/03-fetch.cjs 同口径） ---------- */
 
@@ -402,7 +406,7 @@ function mktAssertAllowedUrl(raw, isRedirect) {
   if (u.hash) throw bad("fragment");
   const host = u.hostname.toLowerCase();
   if (mktNet.isIP(host)) throw bad("ip literal");
-  if (!MARKET_HOST_SET[host]) throw mktErr(code, "host " + host.slice(0, 60));
+  if (!MARKET_HOST_SET[host]) throw mktErr(code, "host " + host.slice(0, 60));   // 无原型宿主，继承属性名穿透不了
   const segs = u.pathname.split("/");
   for (let i = 0; i < segs.length; i++) {
     let dec = segs[i];
@@ -541,6 +545,8 @@ function mktReadBody(res, limitBytes, bumpIdle, signal) {
 /* 有界请求：mktFetchBounded(url, {method?, headers?, body?, limitBytes, signal?, transport?,
  * lookupImpl?, maxHops?, totalMs?, idleMs?}) → Promise<{statusCode, headers, bytes, finalUrl, hops}>。
  * 每跳 assertAllowedUrl 重验；301/302/303/307/308 手动跟随 ≤maxHops（默认 2）跳；
+ * 303（及 POST 的 301/302）转 GET 并丢 body，307/308 保持原 method/body，
+ * 重定向之后的跳一律不携带 Authorization / Cookie；
  * 2xx 视为成功（MCP 通知返回 202），其余状态码 → http 错误（带 httpStatus）。
  * 定时器卫生：total/idle 兜底定时器在结算路径一律 clearTimeout 且 unref。 */
 function mktFetchBounded(urlStr, opts) {
@@ -573,6 +579,11 @@ function mktFetchBounded(urlStr, opts) {
     (async () => {
       try {
         let current = String(urlStr || "");
+        /* 每一跳的 method/headers/body：303 一律转 GET；301/302 按惯例只在 POST 时转 GET；
+         * 307/308 保持原 method 与 body。一旦重定向，后续跳不再携带 Authorization / Cookie。 */
+        let hopMethod = opts.method || "GET";
+        let hopHeaders = opts.headers || {};
+        let hopBody = opts.body;
         const hops = [];
         for (let hop = 0; ; hop++) {
           if (opts.signal && opts.signal.aborted) throw mktErr("cancelled");
@@ -583,9 +594,9 @@ function mktFetchBounded(urlStr, opts) {
           let res;
           try {
             res = await transport(u.href, {
-              method: opts.method || "GET",
-              headers: opts.headers || {},
-              body: opts.body,
+              method: hopMethod,
+              headers: hopHeaders,
+              body: hopBody,
               lookup: mktMakeGuardedLookup(opts.lookupImpl),
               signal: opts.signal,
               idleMs,
@@ -607,6 +618,20 @@ function mktFetchBounded(urlStr, opts) {
             const locProblem = mktRawUrlProblem(locRaw);   // 先查原始 Location，再做 URL 归一化
             if (locProblem) throw mktErr("redirect_rejected", locProblem);
             try { current = new URL(locRaw, u.href).href; } catch (e) { throw mktErr("redirect_rejected", "bad location"); }
+            /* RFC 7231：303 一律转 GET 并丢弃 body；301/302 惯例上对 POST 同样转 GET（307/308 保持原样） */
+            if (status === 303 || ((status === 301 || status === 302) && hopMethod === "POST")) {
+              hopMethod = "GET";
+              hopBody = null;
+            }
+            /* 重定向之后一律不带 Authorization / Cookie（无论目标是否同主机） */
+            if (hopHeaders && typeof hopHeaders === "object") {
+              const stripped = {};
+              for (const k of Object.keys(hopHeaders)) {
+                if (/^authorization$|^cookie$/i.test(k)) continue;
+                stripped[k] = hopHeaders[k];
+              }
+              hopHeaders = stripped;
+            }
             continue;
           }
           if (!(status >= 200 && status < 300)) {
@@ -722,13 +747,13 @@ SinaSource.prototype.name = "sina";
 SinaSource.prototype.priority = 1;   // 免费源优先：行情与分钟线不消耗金十额度
 SinaSource.prototype.can = mktSourceCan;
 SinaSource.prototype.supportsCodes = function (code, method) {
-  return !!MARKET_SINA_MAP[code] && (method !== "kline" || !!MARKET_SINA_MIN_SYMBOL[code]);
+  return !!mktOwn(MARKET_SINA_MAP, code) && (method !== "kline" || !!mktOwn(MARKET_SINA_MIN_SYMBOL, code));
 };
 
 /* 当日分钟线：新浪返回 [时间, 现价, 0, 0, 均价, 完整时间戳]，没有 OHLC，
  * 统一用现价填开高低收（走势线够用，K 线级细节不可得）；量缺失为 null。 */
 SinaSource.prototype.kline = async function (code, count, _time, call) {
-  const sym = MARKET_SINA_MIN_SYMBOL[code];
+  const sym = mktOwn(MARKET_SINA_MIN_SYMBOL, code);
   if (!sym) throw mktErr("unsupported", "新浪分钟线不支持 " + code);
   count = mktNum(count) != null && count > 0 ? Math.floor(count) : 100;
   const url = "https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_" + sym + "=/" +
@@ -758,11 +783,12 @@ SinaSource.prototype.kline = async function (code, count, _time, call) {
     bars.push({ time: ts, open: price, high: price, low: price, close: price, volume: null });
   }
   bars.sort((a, b) => a.time - b.time);   // 升序（新浪本就升序，稳妥起见再排一次）+ 取最近 count 根
-  return { code, name: (MARKET_SINA_MAP[code] && MARKET_SINA_MAP[code].name) || code, klines: bars.slice(-count) };
+  const meta = mktOwn(MARKET_SINA_MAP, code);
+  return { code, name: (meta && meta.name) || code, klines: bars.slice(-count) };
 };
 
 SinaSource.prototype.quote = async function (code, call) {
-  const meta = MARKET_SINA_MAP[code];
+  const meta = mktOwn(MARKET_SINA_MAP, code);
   if (!meta) throw mktErr("unsupported", "新浪源不支持 " + code);
   let text;
   try {
@@ -829,7 +855,7 @@ function TencentSource(opts) {
 TencentSource.prototype.name = "tencent";
 TencentSource.prototype.priority = 2;   // 新浪(1)之后、金十(9)之前：A股/恒指/美指的免费行情与分时
 TencentSource.prototype.can = mktSourceCan;
-TencentSource.prototype.supportsCodes = function (code) { return !!MARKET_TENCENT_MAP[code]; };
+TencentSource.prototype.supportsCodes = function (code) { return !!mktOwn(MARKET_TENCENT_MAP, code); };
 
 TencentSource.prototype._qt = async function (codes, call) {
   let text;
@@ -860,7 +886,7 @@ TencentSource.prototype._qt = async function (codes, call) {
 };
 
 TencentSource.prototype.quote = async function (code, call) {
-  const t = MARKET_TENCENT_MAP[code];
+  const t = mktOwn(MARKET_TENCENT_MAP, code);
   if (!t) throw mktErr("unsupported", "腾讯源不支持 " + code);
   const qs = await this._qt([t], call);
   if (!qs[code]) throw mktErr("empty", "腾讯无 " + code + " 数据");
@@ -868,7 +894,7 @@ TencentSource.prototype.quote = async function (code, call) {
 };
 
 TencentSource.prototype.kline = async function (code, count, _time, call) {
-  const t = MARKET_TENCENT_MAP[code];
+  const t = mktOwn(MARKET_TENCENT_MAP, code);
   if (!t) throw mktErr("unsupported", "腾讯源不支持 " + code);
   count = mktNum(count) != null && count > 0 ? Math.floor(count) : 100;
   /* 当日分时：全部品种都有（美股盘中才有数据） */
@@ -946,9 +972,15 @@ EastmoneySource.prototype.can = mktSourceCan;
 EastmoneySource.prototype.supportsCodes = null;
 
 EastmoneySource.prototype.flash = async function (cursor, call) {
-  /* 东财用 sortEnd 游标翻页；首屏拿最新，往后翻用上页最后一条的 sortEnd */
+  /* 东财用 sortEnd 游标翻页；首屏拿最新，往后翻用上页最后一条的 sortEnd。
+   * 游标拼 URL 前先限字符集（fail-closed）：真实 sortEnd 是纯数字串（时间戳形态），
+   * 出现其它字符或超过 64 字符一律 unsupported，不发起请求。 */
+  const cur = cursor == null ? "" : String(cursor);
+  if (cur !== "" && !/^[0-9A-Za-z ._,:+-]{1,64}$/.test(cur)) {
+    throw mktErr("unsupported", "东财快讯游标字符非法");
+  }
   const url = "https://np-listapi.eastmoney.com/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=" +
-    encodeURIComponent(cursor == null ? "" : String(cursor)) + "&pageSize=20&req_trace=" + this._now();
+    encodeURIComponent(cur) + "&pageSize=20&req_trace=" + this._now();
   let body;
   try {
     const res = await mktFreeGet(this._net, url, call, MARKET_LIMITS.flashBytes);
@@ -1092,7 +1124,9 @@ function mktJin10Create(opts) {
             clientInfo: { name: "zcode-market-client", version: "0.1.0" },
           },
         }, call).catch((e) => { throw scrubErr(e); });
-        const msg = mktRpcFromBytes(res.bytes);
+        /* 解析错误同样过清洗：parse 消息带响应体前 120 字符，可能回显 Token */
+        let msg;
+        try { msg = mktRpcFromBytes(res.bytes); } catch (e) { throw scrubErr(e); }
         if (msg.error) throw mktErr("upstream", "jin10 initialize 失败: " + rpcErrMessage(msg.error));
         const sidHeader = res.headers && (res.headers["mcp-session-id"] != null ? res.headers["mcp-session-id"] : res.headers["Mcp-Session-Id"]);
         sid = sidHeader != null ? String(sidHeader) : null;
@@ -1189,7 +1223,6 @@ function mktJin10MockCreate(mode, nowFn) {
     }
     if (tool === "list_calendar") {
       const events = [];
-      const base = mktBjStamp(now()).slice(0, 10);
       for (let d = -2; d <= 4; d++) {
         for (let h = 0; h < 13; h++) {
           const dayStr = new Date(now() + d * 864e5).toISOString().slice(0, 10);
@@ -1544,6 +1577,9 @@ function mktMockKline(code, count, now) {
 const MARKET_MOCK_FLASH_TOPICS = ["美国至12月6日当周初请失业金人数", "美联储官员发表讲话", "现货黄金短线走高 5 美元",
   "欧洲央行公布货币政策会议纪要", "OPEC+ 重申减产节奏", "纳斯达克中国金龙指数收涨"];
 
+/* 快讯条数上限：翻页只增不删会让长会话内存无界增长；新的在前，超出丢弃最旧的 */
+const MARKET_FLASH_MAX_ITEMS = 200;
+
 function mktMockFlashItems(page, now) {
   const items = [];
   for (let i = 0; i < 20; i++) {
@@ -1567,13 +1603,13 @@ function mktCreateMockSources(mode, now) {
   const sina = {
     name: "sina", priority: 1, capabilities: ["quote", "kline"], klineTimeCursor: false,
     can: mktSourceCan,
-    supportsCodes(code, method) { return !!MARKET_SINA_MAP[code] && (method !== "kline" || !!MARKET_SINA_MIN_SYMBOL[code]); },
+    supportsCodes(code, method) { return !!mktOwn(MARKET_SINA_MAP, code) && (method !== "kline" || !!mktOwn(MARKET_SINA_MIN_SYMBOL, code)); },
     async quote(code) {
-      if (!MARKET_SINA_MAP[code]) throw mktErr("unsupported", "新浪源不支持 " + code);
+      if (!mktOwn(MARKET_SINA_MAP, code)) throw mktErr("unsupported", "新浪源不支持 " + code);
       return mktMockQuoteRow(code, "sina", now);
     },
     async kline(code, count) {
-      if (!MARKET_SINA_MIN_SYMBOL[code]) throw mktErr("unsupported", "新浪分钟线不支持 " + code);
+      if (!mktOwn(MARKET_SINA_MIN_SYMBOL, code)) throw mktErr("unsupported", "新浪分钟线不支持 " + code);
       const n = mktNum(count) != null && count > 0 ? Math.floor(count) : 100;
       return { code, name: mktNameOf(code), klines: mktMockKline(code, n, now) };
     },
@@ -1582,13 +1618,13 @@ function mktCreateMockSources(mode, now) {
   const tencent = {
     name: "tencent", priority: 2, capabilities: ["quote", "kline"], klineTimeCursor: false,
     can: mktSourceCan,
-    supportsCodes(code) { return !!MARKET_TENCENT_MAP[code]; },
+    supportsCodes(code) { return !!mktOwn(MARKET_TENCENT_MAP, code); },
     async quote(code) {
-      if (!MARKET_TENCENT_MAP[code]) throw mktErr("unsupported", "腾讯源不支持 " + code);
+      if (!mktOwn(MARKET_TENCENT_MAP, code)) throw mktErr("unsupported", "腾讯源不支持 " + code);
       return mktMockQuoteRow(code, "tencent", now);
     },
     async kline(code, count) {
-      if (!MARKET_TENCENT_MAP[code]) throw mktErr("unsupported", "腾讯源不支持 " + code);
+      if (!mktOwn(MARKET_TENCENT_MAP, code)) throw mktErr("unsupported", "腾讯源不支持 " + code);
       const n = mktNum(count) != null && count > 0 ? Math.floor(count) : 100;
       return { code, name: mktNameOf(code), klines: mktMockKline(code, n, now) };
     },
@@ -1605,6 +1641,17 @@ function mktCreateMockSources(mode, now) {
   };
 
   list.push(sina, tencent, east);
+  /* "down"：全部数据源不可用（测全失败降级与命令行退出码 2）；能力表原样保留，路由语义不变 */
+  if (mode === "down") {
+    const down = () => Promise.reject(mktErr("network", "mock: 数据源不可用"));
+    return list.map((src) => ({
+      name: src.name, priority: src.priority, capabilities: src.capabilities,
+      klineTimeCursor: src.klineTimeCursor === true,
+      can: src.can.bind(src),
+      quote: down, kline: down, calendar: down, flash: down, searchFlash: down,
+      close: () => Promise.resolve(),
+    }));
+  }
   return list;
 }
 
@@ -1615,7 +1662,7 @@ function createMarketClient(opts) {
   const now = typeof opts.now === "function" ? opts.now : Date.now;
   const log = typeof opts.log === "function" ? opts.log : function () {};
   const mockRaw = opts.mock == null || opts.mock === false ? "" : (opts.mock === true ? "ok" : String(opts.mock));
-  const mock = mockRaw === "ok" || mockRaw === "quota" || mockRaw === "badkey" ? mockRaw : (mockRaw ? "ok" : "");
+  const mock = mockRaw === "ok" || mockRaw === "quota" || mockRaw === "badkey" || mockRaw === "down" ? mockRaw : (mockRaw ? "ok" : "");
   let apiKey = typeof opts.apiKey === "string" ? opts.apiKey.trim() : "";
 
   let quota = { until: 0, caps: [], message: "" };
@@ -1627,6 +1674,9 @@ function createMarketClient(opts) {
   const inflight = new Map();   // key → Promise（并发同键合并为一次网络调用）
   const pendingCtrls = new Set();
   let stopped = false;
+  /* 数据代际：setApiKey / stop 各递增一次；旧代在途请求即使结算也不得写入新缓存 */
+  let generation = 0;
+  function isCurrent(gen) { return !stopped && gen === generation; }
 
   function onQuota(sourceName, cap, message) {
     const caps = quota.caps.slice();
@@ -1660,14 +1710,19 @@ function createMarketClient(opts) {
   function mergeInflight(key, fn) {
     if (inflight.has(key)) return inflight.get(key);
     const p = (async () => {
-      try { return await fn(); } finally { inflight.delete(key); }
+      try { return await fn(); } finally {
+        /* 只清自己：setApiKey/stop 清空映射后新请求的合并键不被旧代结算误删 */
+        if (inflight.get(key) === p) inflight.delete(key);
+      }
     })();
     inflight.set(key, p);
     return p;
   }
 
-  /* 报价：→ { ok, failed, error }；失败的品种保留最近成功值并标 stale（§5） */
+  /* 报价：→ { ok, failed, error }；失败的品种保留最近成功值并标 stale（§5）。
+   * 写回一律过代际守卫：setApiKey/stop 之后旧代在途的结算不得污染新缓存。 */
   async function refreshQuotes(codesArg) {
+    const gen = generation;
     const list = mktParseCodes(codesArg == null || codesArg === "" ? MARKET_DEFAULT_WATCHLIST : codesArg);
     const call = newCall();
     const results = [];
@@ -1680,13 +1735,14 @@ function createMarketClient(opts) {
         }
         await mergeInflight("q:" + code, async () => {
           const r = await manager.quote(code, call);
+          if (!isCurrent(gen)) return;   // 旧代在途：迟到结算丢弃，不写缓存
           const q = Object.assign({}, r.result, { source: r.source });
           quotes.set(code, { q, at: now(), source: r.source, stale: false });
         });
         results[idx] = { code, ok: true };
       } catch (e) {
         const hit = quotes.get(code);
-        if (hit) hit.stale = true;
+        if (isCurrent(gen) && hit) hit.stale = true;
         results[idx] = { code, ok: false, error: e && e.message ? e.message : String(e) };
       }
     }));
@@ -1702,7 +1758,7 @@ function createMarketClient(opts) {
         if (!firstErr) firstErr = r.error;
       }
     }
-    lastError = firstErr;
+    if (isCurrent(gen)) lastError = firstErr;
     return { ok, failed, error: firstErr || null };
   }
 
@@ -1711,10 +1767,11 @@ function createMarketClient(opts) {
    * 免费源无游标一次给全天，不被 100 截断）。缓存命中只看 TTL——盘中数据不足（bars < minutes）
    * 属正常，不得绕过 TTL 反复打行情源。并发合并键带 minutes，避免不同窗口并发时大窗口拿到小窗口结果。 */
   async function kline(codeArg, minutesArg) {
+    const gen = generation;
     const code = mktNormCode(codeArg);
     if (!code) throw mktErr("unsupported", "空品种代码");
     /* 入参非法仍抛：无金十凭据时代码必须落在已知代码表内，否则 unsupported（不发请求） */
-    if (!manager.hasSource("jin10") && !MARKET_SINA_MAP[code] && !MARKET_TENCENT_MAP[code]) {
+    if (!manager.hasSource("jin10") && !mktOwn(MARKET_SINA_MAP, code) && !mktOwn(MARKET_TENCENT_MAP, code)) {
       throw mktErr("unsupported", "未知品种代码 " + code);
     }
     const minutes = mktClampMinutes(minutesArg);
@@ -1754,12 +1811,12 @@ function createMarketClient(opts) {
         };
       });
       const at = now();
-      klines.set(code, { entry, at, stale: false });
+      if (isCurrent(gen)) klines.set(code, { entry, at, stale: false });   // 旧代在途不写回
       return { code, name: entry.name, minutes, bars: entry.bars.slice(-minutes), at, source: entry.source, stale: false, error: null };
     } catch (e) {
       if (e && e.code === "cancelled") throw e;   // 已 stop 的客户端仍抛
       const msg = e && e.message ? e.message : String(e);
-      const old = klines.get(code);
+      const old = isCurrent(gen) ? klines.get(code) : null;   // 旧代失败不复用新代缓存
       if (old) {
         return { code, name: old.entry.name, minutes, bars: old.entry.bars.slice(-minutes), at: old.at, source: old.entry.source, stale: true, error: msg };
       }
@@ -1773,6 +1830,7 @@ function createMarketClient(opts) {
   /* 日历：→ { events, at, today, stale, degraded, reason, error }；仅金十提供（§2）。
    * 无凭据时不发请求直接降级（§4.5）。 */
   async function calendar() {
+    const gen = generation;
     if (!manager.hasSource("jin10")) {
       return { events: [], at: 0, today: mktBjDay(now()), stale: false, degraded: true, reason: "no_credentials", error: null };
     }
@@ -1785,16 +1843,20 @@ function createMarketClient(opts) {
         const r = await manager.calendar(call);
         return r.result || [];
       });
-      calendarCache = { events, at: now() };
-      return { events, at: calendarCache.at, today: mktBjDay(now()), stale: false, degraded: false, reason: null, error: null };
+      const at = now();
+      if (isCurrent(gen)) calendarCache = { events, at };   // 旧代在途不写回
+      return { events, at, today: mktBjDay(now()), stale: false, degraded: false, reason: null, error: null };
     } catch (e) {
       if (e && e.code === "cancelled") throw e;   // 已 stop 的客户端仍抛
       const msg = e && e.message ? e.message : String(e);
       if (calendarCache) {
         return { events: calendarCache.events, at: calendarCache.at, today: mktBjDay(now()), stale: true, degraded: false, reason: null, error: msg };
       }
-      /* 失败且无缓存：安全降级不抛（统一口径） */
-      return { events: [], at: 0, today: mktBjDay(now()), stale: false, degraded: true, reason: e && e.code === "quota" ? "quota" : "error", error: msg };
+      /* 失败且无缓存：安全降级不抛（统一口径）。
+       * 熔断存续期收到的是 no_source（链为空）：日历熔断仍在生效时按额度归类。 */
+      const quotaLike = (e && e.code === "quota") ||
+        (e && e.code === "no_source" && quota.until > now() && quota.caps.indexOf("calendar") >= 0);
+      return { events: [], at: 0, today: mktBjDay(now()), stale: false, degraded: true, reason: quotaLike ? "quota" : "error", error: msg };
     } finally {
       endCall(call);
     }
@@ -1808,8 +1870,9 @@ function createMarketClient(opts) {
       error: errMsg || null,
     };
   }
-  async function fetchFlashPage(cursor, call) {
+  async function fetchFlashPage(cursor, call, gen) {
     const r = await manager.flash(cursor, call);
+    if (!isCurrent(gen)) return;   // 旧代在途：迟到翻页不写回
     const d = r.result || {};
     const seen = {};
     for (const f of flashStore.items) seen[f.time + "|" + f.content] = true;
@@ -1820,6 +1883,9 @@ function createMarketClient(opts) {
       flashStore.items.push(f);
     }
     flashStore.items.sort((a, b) => (a.time < b.time ? 1 : a.time > b.time ? -1 : 0));   // 新的在前
+    if (flashStore.items.length > MARKET_FLASH_MAX_ITEMS) {
+      flashStore.items.length = MARKET_FLASH_MAX_ITEMS;   // 截掉最旧的
+    }
     flashStore.cursor = d.next_cursor != null ? d.next_cursor : null;
     flashStore.hasMore = !!d.has_more;
     flashStore.source = r.source;
@@ -1829,6 +1895,7 @@ function createMarketClient(opts) {
 
   /* 快讯：→ { items, at, hasMore, nextCursor, source, stale, error }；keyword 走金十搜索（不缓存） */
   async function flash(optsArg) {
+    const gen = generation;
     const o = optsArg || {};
     const kw = typeof o.keyword === "string" ? o.keyword.trim() : "";
     if (kw) {
@@ -1849,9 +1916,9 @@ function createMarketClient(opts) {
     const call = newCall();
     try {
       if (o.more && flashStore.cursor) {
-        await fetchFlashPage(flashStore.cursor, call);
+        await fetchFlashPage(flashStore.cursor, call, gen);
       } else if (!(flashStore.at && now() - flashStore.at < MARKET_TTL.flashMs)) {
-        await fetchFlashPage(null, call);
+        await fetchFlashPage(null, call, gen);
       }
       return flashSnapshot(null);
     } catch (e) {
@@ -1899,8 +1966,16 @@ function createMarketClient(opts) {
     return manager.hasFreeKline(mktNormCode(code));
   }
 
-  /* 换 Key：重建金十源并清空熔断（§7）；缓存一并清空（数据归属随凭据变化） */
+  /* 换 Key：重建金十源并清空熔断（§7）；缓存一并清空（数据归属随凭据变化）。
+   * 先终结旧代：代际递增使旧代在途写回失效、中止在途请求、关闭旧 manager，再重建。 */
   function setApiKey(key) {
+    generation++;
+    for (const ctrl of [...pendingCtrls]) {
+      try { ctrl.abort(); } catch (e) { /* 已毁 */ }
+    }
+    pendingCtrls.clear();
+    inflight.clear();
+    const oldManager = manager;
     apiKey = typeof key === "string" ? key.trim() : "";
     manager = buildManager();
     quota = { until: 0, caps: [], message: "" };
@@ -1913,13 +1988,19 @@ function createMarketClient(opts) {
     flashStore.hasMore = false;
     flashStore.source = null;
     lastError = "";
+    try {
+      const closing = oldManager.closeAll();
+      if (closing && typeof closing.catch === "function") closing.catch(function () { /* 关闭自吞 */ });
+    } catch (e) { /* 关闭自吞 */ }
     return { hasJin10: manager.hasSource("jin10") };
   }
 
-  /* 中止在途请求，幂等（§7/M24）；等待在途 promise 全部结算，不留挂起句柄 */
+  /* 中止在途请求，幂等（§7/M24）；等待在途 promise 全部结算，不留挂起句柄。
+   * 代际一并递增：结算中的旧代写回（含失败标 stale）全部失效。 */
   async function stop() {
     if (stopped) return;
     stopped = true;
+    generation++;
     for (const ctrl of [...pendingCtrls]) {
       try { ctrl.abort(); } catch (e) { /* 已毁 */ }
     }
@@ -1975,7 +2056,7 @@ if (require.main === module) {
       return;
     }
     /* 环境变量只有命令行入口读取（§6.6） */
-    const envMock = process.env.JIN10_MOCK === "quota" || process.env.JIN10_MOCK === "badkey"
+    const envMock = process.env.JIN10_MOCK === "quota" || process.env.JIN10_MOCK === "badkey" || process.env.JIN10_MOCK === "down"
       ? process.env.JIN10_MOCK
       : (process.env.JIN10_MOCK ? "ok" : "");
     const mock = has("--mock") ? "ok" : envMock;

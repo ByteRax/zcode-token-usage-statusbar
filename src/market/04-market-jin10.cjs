@@ -121,7 +121,9 @@ function mktJin10Create(opts) {
             clientInfo: { name: "zcode-market-client", version: "0.1.0" },
           },
         }, call).catch((e) => { throw scrubErr(e); });
-        const msg = mktRpcFromBytes(res.bytes);
+        /* 解析错误同样过清洗：parse 消息带响应体前 120 字符，可能回显 Token */
+        let msg;
+        try { msg = mktRpcFromBytes(res.bytes); } catch (e) { throw scrubErr(e); }
         if (msg.error) throw mktErr("upstream", "jin10 initialize 失败: " + rpcErrMessage(msg.error));
         const sidHeader = res.headers && (res.headers["mcp-session-id"] != null ? res.headers["mcp-session-id"] : res.headers["Mcp-Session-Id"]);
         sid = sidHeader != null ? String(sidHeader) : null;
@@ -218,7 +220,6 @@ function mktJin10MockCreate(mode, nowFn) {
     }
     if (tool === "list_calendar") {
       const events = [];
-      const base = mktBjStamp(now()).slice(0, 10);
       for (let d = -2; d <= 4; d++) {
         for (let h = 0; h < 13; h++) {
           const dayStr = new Date(now() + d * 864e5).toISOString().slice(0, 10);
