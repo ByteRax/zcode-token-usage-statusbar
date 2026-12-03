@@ -1415,6 +1415,10 @@ function petStoreToBuffer(bytes) {
  * FullControl ACE；$ErrorActionPreference=Stop，5s 超时，stdio ignore，失败抛出由调用方
  * 记日志不阻塞——权限收紧失败不该让素材库不可用）。child_process 是 Node 内置模块，
  * 函数内惰性 require（普通 Node 测试在非 win32 平台不会走到）。 */
+/* 会话级记账（照 account-core）：首装首建只发生一次，但用户删库重建会再走到 !existed 分支——
+ * 异步失败也不重试，同一会话内至多冷启一次。 */
+var petStoreAclStarted = false;
+
 function petStoreRestrictWindowsAccess(dir, log) {
   let cp;
   try { cp = require("child_process"); } catch (e) { return; }
@@ -1428,12 +1432,17 @@ function petStoreRestrictWindowsAccess(dir, log) {
     "$acl.AddAccessRule($rule)",
     "Set-Acl -LiteralPath $env:ZUSAGE_PETS_ACL_PATH -AclObject $acl",
   ].join("\n");
+  /* 异步 execFile（照 account-core.cjs 的 issue #638 修法）：同步冷启 PowerShell 每次 1.5–2 秒，
+   * 会阻塞主进程——首建库发生在 inject-main 模块加载路径上，期间全部窗口无响应。失败只记日志
+   * 不阻塞（权限维持默认是既有语义，profile 下目录默认继承私有 ACL）；回调里不抛（记日志通道
+   * 自身出错也不能变成主线程未捕获异常）。 */
+  const fail = (e) => { try { if (log) log("pet store: Windows ACL 设置失败（继续，权限维持默认）:", e && e.message); } catch (e2) { } };
   try {
-    cp.execFileSync(program, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
+    cp.execFile(program, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
       env: Object.assign({}, process.env, { ZUSAGE_PETS_ACL_PATH: dir }),
       windowsHide: true, timeout: 5000, stdio: "ignore",
-    });
-  } catch (e) { if (log) log("pet store: Windows ACL 设置失败（继续，权限维持默认）:", e && e.message); }
+    }, (error) => { if (error) fail(error); });
+  } catch (e) { fail(e); }
 }
 
 /* 建库根：mkdir 0700；win32 设 ACL；非 win32 权限不符再 chmod（不逐文件收紧，
@@ -1444,7 +1453,10 @@ function petStoreEnsureRoot(fsMod, root, log) {
   const stat = fsMod.lstatSync(root);
   if (!stat.isDirectory()) throw petErr("io_error", "library root is not a directory");
   if (process.platform === "win32") {
-    if (!existed) petStoreRestrictWindowsAccess(root, log);
+    if (!existed && !petStoreAclStarted) {
+      petStoreAclStarted = true;   // 先记账（照 account-core）：异步失败也不重试
+      petStoreRestrictWindowsAccess(root, log);
+    }
   } else if ((stat.mode & 0o777) !== 0o700) {
     fsMod.chmodSync(root, 0o700);
   }
@@ -1506,7 +1518,22 @@ function petStoreReleaseLock(fsMod, lockPath, marker) {
 
 /* 同目录 tmp + rename 原子替换；Windows 上目标被瞬时占用（杀软/索引器/读者句柄）会
  * EPERM/EBUSY —— 有界重试（照 runtime_lock.py 的 os.replace 重试语义）。 */
+/* rename 前对来源文件 fsync：掉电窗口内「无 fsync 的 rename」可留下零字节/半截目标——
+ * index.json 损坏按规格 fail-closed 不重建，等价整个素材库变砖，值得一次 fsync。
+ * 尽力而为：来源是目录、stub 无 openSync/fsyncSync、文件系统不支持时一律忽略。 */
+function petStoreSyncFile(fsMod, file) {
+  let fd = -1;
+  try {
+    if (typeof fsMod.openSync === "function" && typeof fsMod.fsyncSync === "function") {
+      fd = fsMod.openSync(file, "r+");
+      fsMod.fsyncSync(fd);
+    }
+  } catch (e) { }
+  if (fd >= 0) { try { fsMod.closeSync(fd); } catch (e2) { } }
+}
+
 function petStoreReplaceFile(fsMod, from, to) {
+  petStoreSyncFile(fsMod, from);
   let last = null;
   for (let i = 0; i < PET_STORE_REPLACE_RETRIES; i++) {
     try { fsMod.renameSync(from, to); return; } catch (e) { last = e; }
@@ -1752,7 +1779,10 @@ function createPetStore(opts) {
       const pkgDir = petStorePath.join(root, "packages", input.key);
       fsMod.mkdirSync(pkgDir, { recursive: true });
       const genNum = petStoreNextGen(fsMod, pkgDir);
-      fsMod.renameSync(stageDir, petStorePath.join(pkgDir, "gen-" + genNum));
+      // 目录 rename 同样走有界重试（目标号唯一，无覆盖歧义）：Windows 上杀软/索引器瞬时持有
+      // 刚写完的 stage 目录会让无重试的 rename 直接 EPERM，整次安装 io_error（同文件
+      // petStoreReplaceFile 的既有纪律）。
+      petStoreReplaceFile(fsMod, stageDir, petStorePath.join(pkgDir, "gen-" + genNum));
       stageDir = null;   // 已发布；此后失败只留 index 无引用的 gen，交给 GC
       const entry = {
         key: input.key,
@@ -2043,6 +2073,7 @@ function petCfgSleepSync(ms) {
 
 /* 同目录 tmp + rename 原子替换；Windows EPERM/EBUSY 有界重试（照 runtime_lock 语义）。 */
 function petCfgReplaceFile(fsMod, from, to) {
+  petStoreSyncFile(fsMod, from);   // rename 前 fsync（WDA：掉电防半截 config；尽力而为）
   let last = null;
   for (let i = 0; i < PET_CFG_REPLACE_RETRIES; i++) {
     try { fsMod.renameSync(from, to); return; } catch (e) { last = e; }
@@ -3024,6 +3055,7 @@ function createPetLibrary(deps) {
       const f = petBuiltinStateFile();
       petFs.mkdirSync(petPath.dirname(f), { recursive: true });
       petFs.writeFileSync(f + ".tmp", JSON.stringify(st, null, 2) + "\n", "utf8");
+      petStoreSyncFile(petFs, f + ".tmp");   // rename 前 fsync：掉电窗口防半截 state（尽力而为）
       let done = false, last = null;   // Windows 上目标被瞬时占用：与 04-store 的有界重试同款
       for (let i = 0; i < 10 && !done; i++) {
         try { petFs.renameSync(f + ".tmp", f); done = true; }
