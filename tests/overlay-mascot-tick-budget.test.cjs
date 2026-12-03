@@ -1,5 +1,5 @@
 'use strict';
-// 调度预算与几何缓存验收（specs/pixel-mascot.md「调度预算与几何缓存（v579）」）：
+// 调度预算与几何缓存验收（specs/pixel-mascot.md「调度预算与几何缓存（v581）」）：
 // 物理 rAF 环按需拉起 + 30 步/秒预算、舞台几何缓存（RO/1s 兜底）、外层节拍对隐藏舞台降频、dispose 归零。
 const test = require('node:test');
 const assert = require('node:assert/strict');

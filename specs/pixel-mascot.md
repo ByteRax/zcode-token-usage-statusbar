@@ -45,10 +45,10 @@
   - **礼貌满分（自动避让）**：当输入卡上方出现 `/` 命令菜单、@ 提及弹窗（`[role="listbox"]`、`[role="option"]`、`[data-testid="slash-command-menu"]`）或问答确认卡片（`[data-testid="interaction-takeover-card"]`、`[data-testid="side-question-panel"]`）时，舞台自动平滑隐去避让，不遮挡按钮或菜单。
 - **性能与 UI 一致性约束**：
   - `05-pixel-mascot.js` 顶层零副作用，随 `spawnInstance` 末尾 `zuMascotBoot()` 启动，`disposeOverlay` 中调用 `zuMascotDispose()` 彻底回收；
-  - 帧循环仅使用单一 `setTimeout` 自续约（基拍 `100ms`，v579 起全体舞台几何隐藏且无预览时降为 `1000ms` 并按拍补齐 `zuMascotTickIdx`），**不使用 `setInterval(`**；`document.hidden` 时立即停拍，切回可见后自然恢复；
+  - 帧循环仅使用单一 `setTimeout` 自续约（基拍 `100ms`，v581 起全体舞台几何隐藏且无预览时降为 `1000ms` 并按拍补齐 `zuMascotTickIdx`），**不使用 `setInterval(`**；`document.hidden` 时立即停拍，切回可见后自然恢复；
   - 全部 CSS 与颜色遵循 `00-ui-a` 设计 Token，通过 `scripts/check_ui_consistency.py --check`。
 
-## 调度预算与几何缓存（v579）
+## 调度预算与几何缓存（v581）
 
 舞台调度把每帧成本花在「确实有可见变化」的时刻。观感红线是**动画帧推进的时序不变**：原生宠精灵图逐拍换帧（主宠尾/耳 `tickIdx%4`、迷你蟹 `tickIdx%2`、呼吸每 6 拍、摆件火光 `tickIdx%6`），因此**可见舞台保持 100ms 基拍整帧渲染，不跳拍**；降频空间在不产生可见变化的舞台（几何隐藏/菜单隐藏）与不产生位移的物理帧。
 
