@@ -33,7 +33,7 @@ v583 起本分区聚合原「通用」区的桌面宿主增强开关，行为键
 
 ## 诊断
 
-`__zusageDiag.qAutorunFired`（累计代点次数）、`__zusageDiag.qAutorunLastId`（最近一次的 queueItemId）、`__zusageDiag.qAutorunErr`（fiber 调用异常）。仅诊断，不参与逻辑。
+`__zusageDiag.qAutorunFired`（累计代点次数）、`__zusageDiag.qAutorunLastId`（最近一次的 queueItemId）、`__zusageDiag.qAutorunErr`（fiber 直调或 click 兜底通道的调用异常，v584 起两通道都取证）。仅诊断，不参与逻辑。
 
 ## 宿主依赖与升级缓解
 

@@ -279,6 +279,12 @@ test("v584: live snapshot shape missing vetoes, live read throw does not amplify
   assert.deepEqual(throwing.__fiber, ["q1"], "读取本身抛错不放大（主门已放行）");
 });
 
+test("v585: live snapshot missing control sub-object vetoes (partial shape fail-closed)", () => {
+  const partial = makeTickCtx({ live: { inputRouting: { mode: "startNow" } } });   // control 缺失
+  stuckTick(partial); stuckTick(partial);
+  assert.deepEqual(partial.__fiber, [], "局部形状缺失同样否决");
+});
+
 test("v584: one-tick panel disconnect keeps the per-id attempt budget", () => {
   const ctx = makeTickCtx();
   stuckTick(ctx);                                        // fire #1 (q1)

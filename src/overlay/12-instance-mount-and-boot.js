@@ -403,7 +403,9 @@
           var lsn = (h.store.getState() || {}).snapshot;
           var lph = lsn && lsn.control && lsn.control.phase;
           var lmode = lsn && lsn.inputRouting && lsn.inputRouting.mode;
-          veto = !(lmode === "startNow" && lph !== "running" && lph !== "prewarming");
+          /* v585：control/inputRouting 任一形状缺失同样否决（规格「形状缺失按否决」的完整语义） */
+          veto = !(lsn && lsn.control && lsn.inputRouting &&
+                   lmode === "startNow" && lph !== "running" && lph !== "prewarming");
         } catch (eLive) { veto = false; }
         if (veto) { qAutorunSince = 0; return; }
       }
