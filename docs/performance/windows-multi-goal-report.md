@@ -119,3 +119,15 @@ Windows Python 3.12 合成 SQLite 回归包含 52 个子任务（48 个新增任
 修复源码已同步至根目录、ZCode 插件副本及 WorkBuddy 独立副本；`sync_plugin.py --check`、`sync_workbuddy_plugin.py --check`、Python AST 语法解析与 `git diff --check` 通过。本改动以独立分支提交为 PR #628，并在早期阶段曾作为 Draft 跟踪合入 `57297792`（PR #630 后）时的沙箱及隔离轮次验证。
 
 回滚范围为撤销 `zusage.py`（及 ZCode / WorkBuddy 副本）中的 `_bucket_sub_model_gen()` 与 `sub.list` 按会话桶接线，恢复旧的平面映射按 SID 过滤，并同步撤回相关 SQLite 回归、规格条款与本节记录。Windows 隔离 ZCode 实测、真实 CPU、帧、Long Task、输入/滚动延迟、IPC、SQLite 查询/锁、内存/句柄长期趋势与宿主 A/B 均未测量；本项未部署运行目录或热重载。
+
+## PR #628 合并收口记录（2026-12-03）
+
+本轮接手收口时基于最新 `fork/main`（`64e2f912`，PR #634 后）合并解决本报告冲突，并根据两路独立对抗审查（正确性/契约 + 文档与副本一致性、变异式测试审查，均 0 BLOCKER / 0 MAJOR、结论可合并）的 MINOR 意见加固了 `tests/test_zusage_sublist_batch.py`（`capture_sub_item` 透传 `None`、参考等价断言覆盖全部 52 个子任务、新增混合大小写模型名与 `cost_rows` 异常回退带速率桶断言、补 `tearDownClass` 清理临时目录）。
+
+本机 Windows 11 合并树验证结果（相对 `fork/main` 基线 0 新增失败）：
+- `python -B scripts/check_all.py --quick --node <ZCode.exe>`：19/19 通过（语法检查 9 项、构建与副本一致性 9 项、油猴脚本构建 1 项）；`sync_workbuddy_plugin.py --check` 通过。
+- 定向 7 文件 Python 统计回归（`test_zusage_sublist_batch.py`、`test_statusbar_rate.py`、`test_statusbar_cost.py`、`test_token_rate.py`、`test_speed_history.py`、`test_incremental_agg.py`、`test_hosts_workbuddy.py`）：269 通过，0 失败；`zcode-python` 核心 6 文件 168 通过，0 失败；变异测试自证全部命中目标行为断言。
+- 全量 Python `unittest discover`（清除 `GIT_CONFIG_*`）：2,148 项运行，2,019 通过、128 跳过、1 项失败（`test_skill_bootstrap.py:249` 因本机 `TEMP` 为 Windows 8.3 短路径 `TANRAN~1` 与异常消息长路径形态不一致；已在干净 `fork/main` `64e2f912` 同环境复现，属基线环境失败）。
+- 隔离全量 Node 套件（222 文件，`--test-concurrency=3`；排除会连接本机 CDP 9229 视口的 `overlay-git-geometry.test.cjs` 与 `overlay-quota-geometry.test.cjs`）：5,220 项中 5,184 通过、35 跳过、1 项满载批内抖动（`tests/sysmon-electron.test.cjs:897`，单文件复跑 40 通过 / 0 失败 / 2 跳过）。
+
+真实宿主 Windows CPU、帧耗时、Long Task、输入/滚动延迟、IPC、SQLite 查询/锁及长期资源趋势仍未测量；本项未部署至运行目录或热重载。

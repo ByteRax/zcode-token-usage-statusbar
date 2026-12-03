@@ -71,6 +71,10 @@ class SubListBatchTests(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         token_pricing.configure({"pricing": {"fetch": False}}, cls.tmp.name)
 
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
     def setUp(self):
         self.con = sqlite3.connect(":memory:")
         self.con.row_factory = sqlite3.Row
@@ -181,12 +185,14 @@ class SubListBatchTests(unittest.TestCase):
             self.assertIn("cost_usd", item)
 
     def test_sub_item_falls_back_when_rows_defective(self):
-        # 后处理层回退：cost_rows 形状异常（短元组）→ 回退逐任务查询，照常出明细
+        # 后处理层回退：cost_rows 形状异常（短元组）→ 回退逐任务查询，照常出明细并保留单任务速率桶
         r = (SUB_A, "agent", "a", 3, 1500, 100, 1500, 0, 0, T + 5000, T, 0, T)
-        item = self.zs._sub_item(self.con, r, {}, {}, {}, None,
+        item = self.zs._sub_item(self.con, r, {}, {}, {}, {"glm-x": [500, 4000]},
                                  cost_rows=[("glm-x", "p1")])
         self.assertIn("cost_usd", item)
         self.assertIn("models", item)
+        glm = next(m for m in item["models"] if m["model"] == "glm-x")
+        self.assertEqual(glm["avg_tps"], 125.0)
 
     def test_models_cost_from_rows_matches_scope_models_cost(self):
         rows = [tuple(r) for r in self.con.execute(
@@ -239,7 +245,7 @@ class SubListBatchTests(unittest.TestCase):
                 " time_created, time_updated, parent_id) values (?,?,?,?,?,?,?,?,?)",
                 (sid, "p1", "rate-%02d" % i, "/w", "rate-%02d" % i,
                  "3.19.0", T + i, T + i, MAIN))
-            for model, output in (("shared-rate-model", 200 + i),
+            for model, output in (("Shared-Rate-Model", 200 + i),
                                   ("unique-rate-%02d" % i, 100 + i)):
                 self.con.execute(
                     "insert into model_usage (id, session_id, query_source, status, model_id,"
@@ -289,7 +295,7 @@ class SubListBatchTests(unittest.TestCase):
         def capture_sub_item(con, row, sub_tasks, sub_gen, sub_timing=None,
                              sid_model_gen=None, cost_rows=None):
             received[row[0]] = sid_model_gen
-            counted = CountedRateMap(sid_model_gen or {})
+            counted = None if sid_model_gen is None else CountedRateMap(sid_model_gen)
             item_visits.append(counted)
             cost_rows_by_sid[row[0]] = cost_rows or []
             return sub_item(con, row, sub_tasks, sub_gen, sub_timing,
@@ -305,10 +311,11 @@ class SubListBatchTests(unittest.TestCase):
             self.zs._sub_item = sub_item
 
         expected_groups = count * 2 + 4  # 48×2 plus the four original child/model groups
-        self.assertEqual((bucket_visits, [item.visited for item in item_visits]),
+        self.assertEqual((bucket_visits, [0 if item is None else item.visited for item in item_visits]),
                          ([expected_groups], [0] * (count + 4)))
         self.assertEqual(set(received),
                          set(sessions) | {SUB_A, SUB_B, SUB_C, unrated_sid})
+        self.assertEqual(received[unrated_sid], {})
         legacy_map = CountedRateMap({(sid, model): parts
                                      for sid, by_model in received.items()
                                      for model, parts in by_model.items()})
@@ -329,7 +336,7 @@ class SubListBatchTests(unittest.TestCase):
         self.assertTrue(all(all(isinstance(key, str) for key in mapping)
                             for mapping in received.values()))
 
-        # 完整条目仍与原平面映射按 SID 过滤后的逐模型明细逐字段相等。
+        # 全部 52 个子任务完整条目仍与原平面映射按 SID 过滤后的逐模型明细逐字段相等。
         legacy = {}
         for row in self.con.execute(
                 """select m.session_id, m.model_id, m.output_tokens, m.first_token_at,
@@ -345,7 +352,7 @@ class SubListBatchTests(unittest.TestCase):
                                            (row["model_id"] or "").lower()), [0, 0])
                 parts[0] += tokens
                 parts[1] += gen_ms
-        for sid in sessions:
+        for sid in received:
             reference_rates = {model: parts for (owner, model), parts in legacy.items()
                                if owner == sid}
             expected_models, _ = self.zs._models_cost_from_rows(
