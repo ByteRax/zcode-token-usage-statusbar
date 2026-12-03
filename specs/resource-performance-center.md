@@ -106,15 +106,15 @@ V1 信封逐字保留（[statusbar-system-status.md](statusbar-system-status.md)
 
 | id | 中文 / English | unit(system) | unit(electron) | unit(plugin) | 适用范围 | 默认开 | 默认优先级 | 采集组（默认周期） |
 |---|---|---|---|---|---|---|---|---|
-| `cpu` | CPU | `percent`（整机；附核数、1/5/15m 负载） | `percent`（归一化：ΣΔ累计 CPU ÷ (实际间隔 × 逻辑核数) × 100；范围 = ZCode 进程树，逐进程差分） | `unavailable`（`shared-process`） | system / electron / plugin | 是 | high | `cpu`（5s） |
-| `memory` | 内存 | `percent` + 字节（已用 / 总量 / 可用 / Wired / Swap） | `bytes`（ZCode 进程树的常驻内存之和；标注可能重复共享内存） | `unavailable`（`shared-process`） | system / electron / plugin | 是 | high | `cpu`（5s） |
+| `cpu` | CPU | `percent`（整机；附核数、1/5/15m 负载） | `percent`（归一化：ΣΔ累计 CPU ÷ (实际间隔 × 逻辑核数) × 100；范围 = ZCode 进程树，逐进程差分） | `partial`：可归属自有子进程合计（macOS `ps pcpu` 衰减均值、Linux `/proc` utime+stime tick 差分、Windows `GetProcessTimes` 内核+用户 100ns 计数差分——单核百分比不按核数归一；`coverage: attributable-processes`；与宿主共享进程内不可拆分的部分恒不计入） | system / electron / plugin | 是 | high | `cpu`（5s） |
+| `memory` | 内存 | `percent` + 字节（已用 / 总量 / 可用 / Wired / Swap） | `bytes`（ZCode 进程树的常驻内存之和；标注可能重复共享内存） | `partial`：可归属自有子进程工作集 Σ（macOS / Linux RSS；Windows `GetProcessMemoryInfo` 工作集，`values.privateBytes`＝PrivateUsage）；共享内存可能重复计 | system / electron / plugin | 是 | high | `cpu`（5s） |
 | `storage` | 存储 | `bytes`（卷表；APFS 共享容器去重） | `bytes`（安装 / 用户数据 / 缓存 / 日志目录） | `bytes`（库 / WAL / SHM、配置、缓存、日志、运行文件） | system / electron / plugin | 是 | normal | 系统 `disk`（60s）；目录 `dirs`（120s） |
 | `network` | 网络 | `bytes/s`（`rx` / `tx` 差分；附接口表与累计） | `partial`：ZCode 进程树每进程收发字节差分（macOS `nettop`；`coverage: process-tree-nettop`；其余平台 `unavailable` `no-process-traffic`） | `partial`：自有请求层字节 | system / electron / plugin | 是 | normal | 系统 `net`（5s，下限 2s；2026-11-30 默认对齐 `cpu` 拍）；应用 `pnet`（10s） |
-| `diskIo` | 磁盘 I/O | `bytes/s`（`read` / `write` 设备累计差分） | `partial`：ZCode 进程树每进程物理磁盘读写差分（macOS `proc_pid_rusage`、Linux `/proc/<pid>/io`；`coverage: process-tree`；Windows `unavailable` `no-process-io`） | `unavailable`（无可靠归属） | system / electron / plugin | 否 | low | `net`（5s，下限 2s） |
+| `diskIo` | 磁盘 I/O | `bytes/s`（`read` / `write` 设备累计差分） | `partial`：ZCode 进程树每进程物理磁盘读写差分（macOS `proc_pid_rusage`、Linux `/proc/<pid>/io`；`coverage: process-tree`；Windows `unavailable` `no-process-io`） | Linux `partial`（`/proc/<pid>/io`，物理磁盘读写）；Windows `partial`（`GetProcessIoCounters` 传输字节差分，`coverage: process-io-counters`——含命名管道 / 网络 / 设备 I/O，**不等于物理磁盘**，Tooltip 注明）；macOS `unavailable`（`no-process-io`） | system / electron / plugin | 否 | low | `net`（5s，下限 2s） |
 | `gpu` | GPU | `percent`（逐设备；附显存，不相加） | `partial`：GPU 时间占比——进程树 GPU 时间 ÷ 全部进程 GPU 时间 × 设备利用率（macOS；`coverage: gpu-time-share`；其余平台 `unavailable` `no-attribution`） | `unavailable`（`no-attribution`） | system / electron / plugin | 否 | normal | `gpu`（5s） |
 | `temperature` | 温度 | `°C`（逐传感器，名称可见；Linux 走 `hwmon`，macOS 15+ / Windows x64 / ARM64 可选按需安装 Fastfetch，见 [fastfetch-sensor-enhancement.md](fastfetch-sensor-enhancement.md)） | `notApplicable` | `notApplicable` | system | 否 | low | `temp`（10s） |
 | `battery` | 电池 | `percent`（供电 / 充放电；剩余时间可选；无电池 → `notApplicable`） | `notApplicable` | `notApplicable` | system | 否 | low | `batt`（30s） |
-| `processes` | 进程 | `count`（系统进程数） | `count` + 明细表（ZCode 进程树：类型 / PID / CPU / 内存 / 运行时长） | `count`（可归属独立进程） | system / electron / plugin | 否 | low | `cpu`（5s）；明细按需 |
+| `processes` | 进程 | `count`（系统进程数） | `count` + 明细表（ZCode 进程树：类型 / PID / CPU / 内存 / 运行时长） | `count`（可归属独立进程；三平台同源——中继登记 + 存活校验，Windows 无需助手） | system / electron / plugin | 否 | low | `cpu`（5s）；明细按需 |
 | `uptime` | 运行时间 | `seconds`（`os.uptime()`） | `seconds`（主应用真实启动时长） | `seconds`（插件本次加载时长） | system / electron / plugin | 否 | low | 单调时间派生 |
 | `performance` | 性能 | 整机值（平均负载） | **窗口帧 P95**（ms，标注「帧 P95」） | **可归属任务墙钟 P95**（ms，标注「任务」） | system / electron / plugin | 否 | high | 渲染端观测（帧独立 rAF） |
 

@@ -761,8 +761,13 @@
       stoRows = '<div class="zu-rc-note">' + zuRcEsc(sto.reasonText || L("采集中…", "sampling…")) + "</div>";
     }
     var net = zuRcTipView("network", "plugin", true), proc = zuRcTipView("processes", "plugin", true), upt = zuRcTipView("uptime", "plugin", true);
+    /* 插件磁盘 I/O：Windows 的 GetProcessIoCounters 含命名管道 / 网络 / 设备 I/O，不等于物理磁盘——
+     * coverage 为 process-io-counters 时注明口径（macOS unavailable / Linux 物理口径不标注）。 */
+    var pio = zuRcTipView("diskIo", "plugin", true), pioS = zuRcStoreSample("diskIo", "plugin");
+    var pioNote = pioS && pioS.coverage === "process-io-counters" && pio.partial ? " · " + zuRcEsc(L("含管道等非磁盘 I/O", "includes pipes and other non-disk I/O")) : "";
     var stoSec = zuRcTipSec(zuRcEsc(L("存储明细", "Storage detail"))) + stoRows +
       zuRcTipKv(zuRcEsc(L("网络下载 / 上传", "Network down / up")), zuRcTipVal(net) + (net.partial ? zuRcEsc(L("（请求层）", " (request layer)")) : "")) +
+      zuRcTipKv(zuRcEsc(L("磁盘 I/O", "Disk I/O")), zuRcTipVal(pio) + pioNote) +
       zuRcTipKv(zuRcEsc(L("可识别服务进程 / 运行时长", "Service processes / uptime")), zuRcTipVal(proc) + " · " + zuRcTipVal(upt));
     /* 任务耗时表：performance:plugin 样本 detail.tasks（插桩名单），按 P95 降序前 8 行 */
     var tsk = zuRcStoreSample("performance", "plugin");
