@@ -26,6 +26,7 @@
   │  04-speed-v3-wire.js                v384 速度 V3：spd3RebuildOr 装配桥（图表分发+状态烘入）
   │  04-status-rotator-data.js          内置语录库、在线热更缓存、自动轮换引擎与通知音效
   │  05-project-open-folder.js          v486 项目菜单「在 Finder 中打开」：宿主两类项目菜单注入项（specs/project-open-folder-menu.md）
+  │  05-sidebar-archive-button.js      v563 侧栏「归档管理」快捷按钮：宿主搜索按钮左侧注入与设置分区直达（specs/sidebar-archive-button.md）
   │  05-status-rotator-runtime.js       词包编辑器弹窗、多 pane 协调器与几何可见性判定
   │  05-task-background-running.js      v512 任务侧栏「后台运行中」动态标识（specs/task-background-running-badge.md）
   │  ┌─ 实例级闭包 `function spawnInstance(pid)`（06 开 → 12 闭）──────────────────┐ │
