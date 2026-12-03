@@ -407,7 +407,10 @@ function createPetLibrary(deps) {
         entry.manifestBytes = zres.bytes.length;
         const zip = petZipRead(zres.bytes);
         if (zip.atlasName !== "spritesheet.webp") throw petErr("bad_zip", zip.atlasName);
-        return { manifestBuf: Buffer.from(zip.manifestText, "utf8"), atlasBuf: zip.atlas, atlasExt: "webp", atlasName: "spritesheet.webp" };
+        /* 上游 pet.json 带画廊自有字段（实测 kind/description，2026-12-03）：渠道边界按合同七键
+         * 归一化后再进校验链——validator 的未知键拒绝语义不放宽，上游新增字段在此被剥除 */
+        const manifestBuf = Buffer.from(JSON.stringify(petNormalizeManifestKeys(parsePetJson(zip.manifestText))), "utf8");
+        return { manifestBuf: manifestBuf, atlasBuf: zip.atlas, atlasExt: "webp", atlasName: "spritesheet.webp" };
       });
     }
     if (entry.provider === "awesome-codex-pet") {

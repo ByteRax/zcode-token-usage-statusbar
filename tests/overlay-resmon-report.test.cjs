@@ -167,6 +167,28 @@ test('报告：段落齐全，指标行含状态/质量/样本年龄，无 undef
   assert.ok(!/undefined|NaN/.test(text), 'no undefined/NaN leakage');
 });
 
+test('报告：画面跳动 / 左栏 / 遮罩自检 / 自身回调 / 风暴期段落（v0.4.6）', () => {
+  const base = fullWorld();
+  const { ctx } = makeWorld(fullWorld({
+    pluginState: Object.assign({}, base.pluginState, { hostVersion: '4.1.2' }),
+    perf: Object.assign({}, base.perf, {
+      jump: { n: 3, max: 240, follow: 1, loadOlder: 1, bottom: 1, other: 0, detail: [{ t: BASE - 1000, px: 240, kind: 'follow' }] },
+      nav: { reorder: 2, moved: 3, scrollJump: 1, maxPx: 64, detail: [{ t: BASE - 2000, moved: 2, px: 64 }] },
+      self: { count: 2, max: 28, detail: [{ t: BASE - 3000, ms: 28, fn: 'throttledFlush' }] },
+      storm: { on: 1, active: 1, hits: 2 },
+      mask: 0,
+    }),
+  }));
+  const text = ctx.zuRcReportText();
+  assert.ok(text.indexOf('宿主版本：4.1.2') >= 0, 'host version line');
+  assert.ok(text.indexOf('画面跳动') >= 0 && text.indexOf('跟随输出 1') >= 0 && text.indexOf('最大 240ms') >= 0, 'jump line');
+  assert.ok(text.indexOf('左栏') >= 0 && text.indexOf('重排 2 次') >= 0 && text.indexOf('滚动跳变 1 次') >= 0, 'nav line');
+  assert.ok(text.indexOf('遮罩项自检') >= 0 && text.indexOf('自动停用') >= 0, 'mask self-check line');
+  assert.ok(text.indexOf('插件自身回调') >= 0 && text.indexOf('throttledFlush×1') >= 0, 'self callback line');
+  assert.ok(text.indexOf('连续卡顿风暴期') >= 0 && text.indexOf('进入 2 次') >= 0, 'storm line');
+  assert.ok(!/undefined|NaN/.test(text), 'no undefined/NaN leakage');
+});
+
 test('报告：观测关闭 / 无快照时逐段「未采集」，事件上限 8 条且只陈述时间相关', () => {
   const events = [];
   for (let i = 0; i < 10; i++) events.push({ kind: 'laf', t: BASE - i * 1000, values: { ms: 100 + i } });

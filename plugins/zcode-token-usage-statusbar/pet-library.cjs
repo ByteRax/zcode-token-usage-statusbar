@@ -272,12 +272,27 @@ function parsePetJson(text) {
 /* manifest 校验（合同 §5/§9）。dims={width,height} 缺省则跳过尺寸对账；在线来源
  * 声明与实际不一致一律拒绝（manifest_atlas_mismatch），缺版本的历史 V2 仅本地导入
  * 显式 allowLegacyV2 时规范化（返回带 legacyV2Normalized:true，服务层转 warnings）。 */
+/* 合同 §9 冻结七键（含 pet_id/display_name 旧别名）：校验与渠道边界归一化共用同一集合（单一事实源）。
+ * codex-pet-share 的上游 pet.json 带画廊自有字段（如 kind），在渠道适配层经 petNormalizeManifestKeys
+ * 重建为只含允许键的清单后再进校验链——validator 的未知键拒绝语义保持全 provider 一致，不放宽。 */
+const PET_MANIFEST_ALLOWED_KEYS = new Set(["id", "pet_id", "displayName", "display_name", "description", "spritesheetPath", "spriteVersionNumber"]);
+
+function petNormalizeManifestKeys(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw petErr("manifest_not_object");
+  const out = {};
+  const keys = Object.keys(obj);
+  for (let i = 0; i < keys.length; i++) {
+    if (PET_MANIFEST_ALLOWED_KEYS.has(keys[i])) out[keys[i]] = obj[keys[i]];
+  }
+  return out;
+}
+
 function validatePetManifest(obj, dims, opts) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw petErr("manifest_not_object");
   /* 未知顶层键拒绝（detail 带键名）；允许集 = 合同 §9 冻结七键（含 pet_id/display_name 旧别名） */
   /* 用 Set 而不是普通对象：普通对象查表会把 toString / hasOwnProperty / valueOf 这类继承来的键名当成「已知」
    * （第一轮审查 J-R1-MAIN-10） */
-  const allowed = new Set(["id", "pet_id", "displayName", "display_name", "description", "spritesheetPath", "spriteVersionNumber"]);
+  const allowed = PET_MANIFEST_ALLOWED_KEYS;
   const keys = Object.keys(obj);
   for (let i = 0; i < keys.length; i++) {
     if (!allowed.has(keys[i])) throw petErr("unknown_manifest_key", keys[i]);
@@ -2601,7 +2616,10 @@ function createPetLibrary(deps) {
         entry.manifestBytes = zres.bytes.length;
         const zip = petZipRead(zres.bytes);
         if (zip.atlasName !== "spritesheet.webp") throw petErr("bad_zip", zip.atlasName);
-        return { manifestBuf: Buffer.from(zip.manifestText, "utf8"), atlasBuf: zip.atlas, atlasExt: "webp", atlasName: "spritesheet.webp" };
+        /* 上游 pet.json 带画廊自有字段（实测 kind/description，2026-12-03）：渠道边界按合同七键
+         * 归一化后再进校验链——validator 的未知键拒绝语义不放宽，上游新增字段在此被剥除 */
+        const manifestBuf = Buffer.from(JSON.stringify(petNormalizeManifestKeys(parsePetJson(zip.manifestText))), "utf8");
+        return { manifestBuf: manifestBuf, atlasBuf: zip.atlas, atlasExt: "webp", atlasName: "spritesheet.webp" };
       });
     }
     if (entry.provider === "awesome-codex-pet") {

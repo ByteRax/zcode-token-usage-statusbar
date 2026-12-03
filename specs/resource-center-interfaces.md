@@ -184,9 +184,9 @@ function zuRcSevSmoothed(id, scope, sample, cfg, now)  // 预警连续 2 个不�
 | `thresholds.batteryLow` | 1–99 | 20 | |
 | `observe` | bool | true | 只读观测总开关 |
 | `collectSec` | 1 \| 3 \| 5 \| 10 \| 30 | 5 | 观测聚合周期 |
-| `observations` | 15 个 bool | `frame longtask laf lafCtx dom scroll input session older switch pane browser internal` 开；`timer` `anchor` 关 | |
+| `observations` | 16 个 bool | `frame longtask laf lafCtx dom scroll input session older switch pane browser internal jump` 开；`timer` `anchor` 关 | |
 | `protectionMode` | `observe` \| `balanced` \| `custom` | `observe` | `observe` 时强制 `patches` 全 false；每次传 `balanced` 都按 `zuPatchBalancedSet()` 重取 `patches` |
-| `patches` | `{ throttle adaptive switchGuard hidden bigSession mask paneSwitch paneHold refocus pace cv quiet backfill }` | 全 false | 9 常规 + 4 实验 |
+| `patches` | `{ throttle adaptive switchGuard hidden bigSession mask paneSwitch paneHold refocus pace cv quiet backfill stormGuard }` | 全 false | 9 常规 + 5 实验 |
 | `customPatchSnapshot` | 同 `patches` | 全 false | 离开 custom 前存快照（调用方显式带了快照对象时以它为准） |
 | `throttleMs` | 30–1000 | 120 | |
 | `diagnostics` | `{ log, logBudgetMB, retentionDays }` | `{ false, 50, 14 }` | `logBudgetMB` ∈ 20/50/100/200；`retentionDays` 1–30 |

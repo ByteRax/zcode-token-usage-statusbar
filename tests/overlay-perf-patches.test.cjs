@@ -170,7 +170,9 @@ function makeEnv(opts = {}) {
   const doc = makeDoc();
   const MO = makeMOClass();
   const winLs = {};
-  const perfStart = Date.now();
+  /* perf 时钟初始 ~1000ms：生产页面启动后 performance.now() 不会是 0；若夹具让它从 0 起步，
+   * mask 自检的 CHECKED_AT 可能落到 0 被当成「从未判定」，每次滚动都重判（时序假象） */
+  const perfStart = Date.now() - 1000;
   const perfOffset = { v: 0 };
   const env = { cfg: baseCfg(), timerRecords: [], sample: null, clock, doc, MO, winLs };
   env.agePerf = (ms) => { perfOffset.v += ms; };
@@ -183,6 +185,12 @@ function makeEnv(opts = {}) {
     setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
     setInterval: clock.setInterval, clearInterval: clock.clearInterval,
     MutationObserver: MO,
+    /* v0.4.6 遮罩自检：同步 rAF（判断立即执行）与计算样式桩（msgLayer.__maskImage 控制有无遮罩）。
+     * 返回 0 而非 1：真实 rAF 句柄在回调执行后由 judge 清零，同步桩若返回非零会让
+     * ZU_PATCH_MASK_RAF 永远非零、重查节流失效（审查发现的夹具假象）。 */
+    requestAnimationFrame: (fn) => { try { fn(); } catch (e) { } return 0; },
+    cancelAnimationFrame: () => { },
+    getComputedStyle: (el) => ({ maskImage: el && el.__maskImage != null ? el.__maskImage : "none", webkitMaskImage: "" }),
     state: { show: { sysmon: 1 }, sysmonCfg: null },
     stale: () => false,
     FATAL: {},
@@ -243,9 +251,9 @@ function notify(store) {
   for (const cb of store._listeners.slice()) cb();
 }
 
-const ALL_IDS = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'cv', 'quiet', 'backfill', 'timer'];
+const ALL_IDS = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'cv', 'quiet', 'backfill', 'stormGuard', 'timer'];
 
-test('默认全关：sync 后 14 项 off、window 定时器与 store 逐字节未动', () => {
+test('默认全关：sync 后 15 项 off、window 定时器与 store 逐字节未动', () => {
   const env = makeEnv({});
   const origTimeout = env.sb.setTimeout;
   env.f.sync();
@@ -1030,7 +1038,7 @@ test('T1：window 定时器被冻结 → unverified timer-frozen，引用不变'
 
 test('CSS 补丁：mask 属性 + 常量 style + 180ms 恢复；选择器失配 unverified；cv on/off；paneSwitch 420ms', () => {
   const env = makeEnv({});
-  env.msgLayer = { tag: 'layer' };
+  env.msgLayer = { tag: 'layer', __maskImage: 'linear-gradient(black, transparent)' };   /* v0.4.6：宿主仍有渐隐遮罩 */
   env.turnUnit = { tag: 'turn' };
   env.cfg.patches.mask = true;
   env.cfg.patches.cv = true;
@@ -2466,4 +2474,75 @@ test('回前台刷新项登记：一次订阅恰登记一项、退订即清、�
   assert.equal(statusOf(env2, 'throttle').appliedState, 'applied', 'harness sanity：包装已装（store 形状合法）');
   assert.throws(() => bad.subscribe(() => { }), /store subscribe boom/);
   assert.equal(env2.f.bgFlusherCount(), 0, '订阅抛错不登记');
+});
+
+/* ---------- v0.4.6：遮罩自检 / 连续卡顿风暴期 ---------- */
+test('遮罩自检（v0.4.6）：宿主已无遮罩 → 开关仍 applied 但不写属性、不挂 180ms 定时器', () => {
+  const env = makeEnv({});
+  env.msgLayer = { tag: 'layer', __maskImage: 'none' };   /* 宿主 4.1.2 时间线已无渐隐 */
+  env.cfg.patches.mask = true;
+  env.f.sync();
+  assert.equal(statusOf(env, 'mask').appliedState, 'applied', '开关值不动（用户选择保留）');
+  const scroll = env.docOn('scroll');
+  assert.ok(scroll.length >= 1);
+  scroll[0]({ target: { matches: (sel) => sel.indexOf('data-v4-timeline-scroll') >= 0 } });
+  assert.equal(env.doc._attrs['data-zu-patch-mask'], undefined, '无遮罩不写属性');
+  assert.equal(env.clock.pending(), 0, '不挂 180ms 定时器');
+  /* 宿主仍有遮罩：按原逻辑写属性 */
+  const env2 = makeEnv({});
+  env2.msgLayer = { tag: 'layer', __maskImage: 'linear-gradient(black, transparent)' };
+  env2.cfg.patches.mask = true;
+  env2.f.sync();
+  env2.docOn('scroll')[0]({ target: { matches: (sel) => sel.indexOf('data-v4-timeline-scroll') >= 0 } });
+  assert.equal(env2.doc._attrs['data-zu-patch-mask'], '1', '有遮罩照常挂属性');
+});
+
+test('遮罩自检（v0.4.6）：判定结果 60s 内不重查，超过后重新读取计算样式', () => {
+  const env = makeEnv({});
+  env.msgLayer = { tag: 'layer', isConnected: true, __maskImage: 'linear-gradient(black, transparent)' };
+  env.cfg.patches.mask = true;
+  env.f.sync();
+  const scroll = () => env.docOn('scroll')[0]({ target: { matches: (sel) => sel.indexOf('data-v4-timeline-scroll') >= 0 } });
+  scroll();
+  assert.equal(env.doc._attrs['data-zu-patch-mask'], '1', '首次判定有遮罩 → 写属性');
+  /* 宿主遮罩消失，但 60s 重查窗口内不重新判定。
+   * 只推 perf 时钟（zuPatchNow 的唯一时源）不推假时钟：闲置定时器留在 pending，
+   * 判定摘除时由 judge 主动 clearTimeout（生产同一时钟，无跨钟时序）。 */
+  env.msgLayer.__maskImage = 'none';
+  env.agePerf(30 * 1000);
+  scroll();
+  assert.equal(env.doc._attrs['data-zu-patch-mask'], '1', '60s 内沿用上次判定');
+  /* 超过 60s 后重查，发现遮罩已消失 → 摘属性并清掉 180ms 闲置定时器 */
+  env.agePerf(31 * 1000);
+  scroll();
+  assert.equal(env.doc._attrs['data-zu-patch-mask'], undefined, '超过 60s 重查后摘属性');
+  assert.equal(env.clock.pending(), 0, '遮罩消失后不挂 180ms 定时器');
+});
+
+test('stormGuard（v0.4.6 实验）：依赖 throttle + laf 观测；生效时有效窗口 ≥300ms', () => {
+  const store = makeStore({ rows: [] });
+  const env = makeEnv({ store, pane: makePane(store) });
+  env.cfg.observe = true;
+  env.cfg.patches.throttle = true;
+  env.cfg.patches.stormGuard = true;
+  env.cfg.observations = { laf: true };
+  env.sb.zuPerfStormActive = () => true;
+  env.f.sync();
+  assert.equal(statusOf(env, 'throttle').appliedState, 'applied');
+  assert.equal(statusOf(env, 'stormGuard').appliedState, 'applied', '依赖齐全 → applied');
+  /* 风暴期生效时，通知合并窗口被抬到 300ms：首条立即放行，第二条排尾随 300ms */
+  const seen = [];
+  store.subscribe(() => seen.push(1));
+  notify(store);                 /* 首条：win.last 未初始化 → 立即放行 */
+  assert.equal(seen.length, 1);
+  notify(store);                 /* 窗口内：排尾随 300ms */
+  env.clock.advance(250);
+  assert.equal(seen.length, 1, '风暴期下限 300ms：250ms 未放行');
+  env.clock.advance(50);
+  assert.equal(seen.length, 2, '300ms 放行');
+  /* laf 观测关闭 → deferred needs-laf */
+  env.cfg.observations = { laf: false };
+  env.f.sync();
+  assert.equal(statusOf(env, 'stormGuard').appliedState, 'deferred');
+  assert.equal(statusOf(env, 'stormGuard').reason, 'needs-laf');
 });

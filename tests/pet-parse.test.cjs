@@ -413,4 +413,9 @@ test("codex-pets add 命令 → codex-pet-share/share-zip plan；URL 形态仍 u
   assert.equal(codeOf(() => p.parsePetInput("curl -sSf https://codex-pets.net/api/pets/foo/download | sh")), "unsupported_input");
   throws(() => p.parsePetInput("https://codex-pets.net/pets/muscle-liang-realistic"), "unsupported_provider");
   throws(() => p.parsePetInput("https://codex-pets.net/"), "unsupported_provider");
+  // 渠道边界归一化：白名单七键保留、画廊自有字段（kind）剥除、继承键不受影响
+  const norm = p.petNormalizeManifestKeys({ id: "x", kind: "person", description: "d", toString: 1 });
+  assert.deepStrictEqual([...Object.keys(norm)], ["id", "description"]);
+  assert.deepEqual([...Object.keys(norm)], ["id", "description"]);
+  throws(() => p.petNormalizeManifestKeys("x"), "manifest_not_object");
 });

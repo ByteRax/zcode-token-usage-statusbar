@@ -129,6 +129,8 @@ function zuRcReportText() {
   zuRcRepTry(out, function () { zuRcRepScrollDom(out); });
   zuRcRepTry(out, function () { zuRcRepSessions(out); });
   zuRcRepTry(out, function () { zuRcRepTasks(out); });
+  zuRcRepTry(out, function () { zuRcRepJumpNav(out); });
+  zuRcRepTry(out, function () { zuRcRepStorm(out); });
   zuRcRepTry(out, function () { zuRcRepPatches(out); });
   zuRcRepTry(out, function () { zuRcRepEvents(out); });
   zuRcRepTry(out, function () { zuRcRepOverhead(out); });
@@ -157,6 +159,9 @@ function zuRcRepEnv(out) {
   try { ps = window.__zusagePluginState; } catch (e) { ps = null; }
   var ver = ps && typeof ps.version === "string" && ps.version.length <= 32 ? ps.version : null;
   out.push(L("插件版本：", "plugin version: ") + (ver || L("未取得", "unavailable")));
+  /* v0.4.6：宿主版本随插件状态推送（app.getVersion()）；旧主进程未推送时如实标注 */
+  var hostVer = ps && typeof ps.hostVersion === "string" && ps.hostVersion ? String(ps.hostVersion).slice(0, 32) : null;
+  out.push(L("宿主版本：", "host version: ") + (hostVer || L("未取得（旧主进程未推送）", "unavailable (older main process)")));
   var plat = null;
   try { plat = navigator.platform; } catch (e2) { plat = null; }
   out.push(L("宿主平台：", "host platform: ") + (plat ? String(plat).slice(0, 32) : L("未知", "unknown")));
@@ -299,8 +304,18 @@ function zuRcRepFrame(out) {
         L(" · 上下文计数 notify=", " · ctx notify=") + zuRcRepIntOr(ctx.notify, "0") + " flush=" + zuRcRepIntOr(ctx.flush, "0") +
         " scroll=" + zuRcRepIntOr(ctx.scroll, "0") + " other=" + zuRcRepIntOr(ctx.other, "0") +
         L(" · 保留明细 ", " · kept details ") + (Array.isArray(laf.detail) ? laf.detail.length : 0) + L(" 条", ""));
-      out.push(L("  LoAF 明细只含脚本 basename 与时长，不含路径；脚本来源为宿主 renderer，不能归因浏览器 guest 内部。",
-        "  LoAF details keep script basenames only; host renderer attribution cannot reach browser guests."));
+      out.push(L("  LoAF 明细只含脚本 basename、函数名、触发类型与时长（v0.4.6 起补 preMs/renderMs 两段），不含路径与行列；脚本来源为宿主 renderer，不能归因浏览器 guest 内部。",
+        "  LoAF details keep script basenames, function names, invoker types and durations (v0.4.6 adds preMs/renderMs), never paths or line/column; host renderer attribution cannot reach browser guests."));
+      var det = Array.isArray(laf.detail) ? laf.detail : [];
+      if (det.length) {
+        var top = det[det.length - 1] || {};
+        var fnTxt = top.fn ? String(top.fn).slice(0, 64) : L("（未记录）", "(not recorded)");
+        var typeTxt = top.type ? String(top.type).slice(0, 24) : L("（未记录）", "(not recorded)");
+        out.push(L("  最近一条长帧：最贵脚本 ", "  last long frame: costliest script ") + fnTxt +
+          L(" · 触发类型 ", " · invoker type ") + typeTxt +
+          L(" · 样式布局前 ", " · pre-layout ") + zuRcRepMsOr(top.preMs, L("未记录", "n/a")) +
+          L(" / 后 ", " / render ") + zuRcRepMsOr(top.renderMs, L("未记录", "n/a")));
+      }
     }
   } else {
     out.push(L("LoAF：未采集。", "LoAF: not collected."));
@@ -450,6 +465,71 @@ function zuRcRepTasks(out) {
   }
 }
 
+/* 段 6b：画面跳动 / 左栏 / 遮罩自检 / 自身回调（v0.4.6 只读归因） */
+function zuRcRepJumpNav(out) {
+  zuRcRepSec(out, L("画面跳动 / 左栏 / 遮罩自检 / 自身回调", "visual jumps / sidebar / mask self-check / own callbacks"));
+  if (!zuRcRepObserveOn()) { out.push(L("未采集（性能观测开关关闭）。", "not collected (observe switch off).")); return; }
+  var snap = zuRcRepPerfSnap();
+  if (!snap) { out.push(L("未采集（尚无观测快照）。", "not collected (no observation snapshot yet).")); return; }
+  var jp = snap.jump;
+  if (jp && typeof jp === "object") {
+    out.push(L("画面跳动（相邻 scroll 位移 ≥120px 且前 200ms 无输入）：", "visual jumps (adjacent scroll ≥120px, no input in prior 200ms): ") +
+      L("共 ", "total ") + zuRcRepIntOr(jp.n, "0") + L(" 次 · 最大 ", " · max ") + zuRcRepMsOr(jp.max, L("无样本", "n/a")) +
+      L(" · 跟随输出 ", " · follow ") + zuRcRepIntOr(jp.follow, "0") +
+      L(" / 紧跟补页 ", " / loadOlder ") + zuRcRepIntOr(jp.loadOlder, "0") +
+      L(" / 回到底部 ", " / bottom ") + zuRcRepIntOr(jp.bottom, "0") +
+      L(" / 其它 ", " / other ") + zuRcRepIntOr(jp.other, "0"));
+    out.push(L("  只读：不改滚动位置、不拦截按键，不记录任何输入内容。", "  read-only: never moves the scroll, never blocks keys, records no input content."));
+  } else {
+    out.push(L("画面跳动：未采集（开关关闭）。", "visual jumps: not collected (switch off)."));
+  }
+  var nv = snap.nav;
+  if (nv && typeof nv === "object") {
+    out.push(L("左栏（只读顺序与滚动位置，不读标题/项目名）：", "sidebar (order & scroll position only, no titles/project names): ") +
+      L("重排 ", "reorder ") + zuRcRepIntOr(nv.reorder, "0") + L(" 次 · 最少 ", " · min moved ") + zuRcRepIntOr(nv.moved, "0") +
+      L(" 条换位 · 滚动跳变 ", " · scroll jumps ") + zuRcRepIntOr(nv.scrollJump, "0") + L(" 次 · 最大 ", " · max ") + zuRcRepMsOr(nv.maxPx, L("无样本", "n/a")));
+  } else {
+    out.push(L("左栏：未采集（开关关闭）。", "sidebar: not collected (switch off)."));
+  }
+  var mk = snap.mask;
+  out.push(L("遮罩项自检：", "mask self-check: ") + (mk === 1 ? L("宿主仍有渐隐遮罩，按开关生效", "host still has the fade mask; follows the switch")
+    : mk === 0 ? L("宿主已无渐隐遮罩，自动停用（不写属性、不挂定时器）", "host has no fade mask; auto-disabled (no attribute, no timer)")
+      : L("未判断（还没有时间线或读不到样式）", "undetermined (no timeline yet or style unreadable)")));
+  var sf = snap.self;
+  if (sf && typeof sf === "object") {
+    out.push(L("插件自身回调（单次同步 ≥16ms）：", "own callbacks (sync ≥16ms): ") + zuRcRepIntOr(sf.count, "0") +
+      L(" 次 · 最长 ", " · max ") + zuRcRepMsOr(sf.max, L("无样本", "n/a")));
+    var det = Array.isArray(sf.detail) ? sf.detail : [];
+    if (det.length) {
+      var names = {};
+      for (var i = 0; i < det.length; i++) { var nm = det[i] && det[i].fn ? String(det[i].fn) : "anonymous"; names[nm] = (names[nm] || 0) + 1; }
+      var arr = [], k;
+      for (k in names) if (Object.prototype.hasOwnProperty.call(names, k)) arr.push([k, names[k]]);
+      arr.sort(function (a, b) { return b[1] - a[1]; });
+      var tops = [];
+      for (i = 0; i < arr.length && i < 3; i++) tops.push(arr[i][0] + "×" + arr[i][1]);
+      out.push(L("  回调名前 3：", "  top callbacks: ") + tops.join(", "));
+    }
+  } else {
+    out.push(L("插件自身回调：未采集。", "own callbacks: not collected."));
+  }
+}
+
+/* 段 6c：连续卡顿风暴期（实验） */
+function zuRcRepStorm(out) {
+  zuRcRepSec(out, L("连续卡顿风暴期（实验）", "storm-period throttle (experimental)"));
+  if (!zuRcRepObserveOn()) { out.push(L("未采集（性能观测开关关闭）。", "not collected (observe switch off).")); return; }
+  var snap = zuRcRepPerfSnap();
+  if (!snap) { out.push(L("未采集（尚无观测快照）。", "not collected (no observation snapshot yet).")); return; }
+  var st = snap.storm;
+  if (st && typeof st === "object") {
+    out.push(L("风暴期：开关开 · 采样时", "storm: on · at sample ") + (st.active === 1 ? L("处于连续卡顿", "in storm") : L("未处于连续卡顿", "not in storm")) +
+      L(" · 进入 ", " · entered ") + zuRcRepIntOr(st.hits, "0") + L(" 次（只合并不丢通知）", " times (coalesce only, never drop)"));
+  } else {
+    out.push(L("风暴期：未启用（实验默认关闭，或依赖的合并刷新 / 卡顿来源定位未开）。", "storm: off (experimental default off, or required coalescing / LoAF attribution off)."));
+  }
+}
+
 /* 段 7：补丁请求与生效状态 */
 function zuRcRepPatches(out) {
   zuRcRepSec(out, L("补丁请求与生效状态", "patch requests and applied state"));
@@ -489,6 +569,12 @@ function zuRcRepEvents(out) {
       "not collected (no events yet; events come from scroll / switch / loadOlder observations)."));
     return;
   }
+  /* v0.4.6：按事件时间稳定排序——时钟回拨或多窗交错时 push 顺序不等于发生顺序 */
+  evs = evs.slice().sort(function (a, b) {
+    var ta = a && zuRcRepIsN(a.t) ? a.t : (a && zuRcRepIsN(a.sampledAt) ? a.sampledAt : 0);
+    var tb = b && zuRcRepIsN(b.t) ? b.t : (b && zuRcRepIsN(b.sampledAt) ? b.sampledAt : 0);
+    return ta - tb;
+  });
   var start = Math.max(0, evs.length - ZU_RC_REP_MAX_EVENTS);
   for (var i = start; i < evs.length; i++) {
     var ev = evs[i] || {};

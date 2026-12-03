@@ -63,7 +63,7 @@ function makeMemFs() {
     const e = new Error("ENOENT"); e.code = "ENOENT"; throw e;
   };
   api.existsSync = (p) => { const fp = P(p); return files.has(fp) || dirs.has(fp) || links.has(fp); };
-  api.readdirSync = (p) => {
+  api.readdirSync = (p, opts) => {
     const fp = resolveTarget(P(p));
     if (!dirs.has(fp)) { const e = new Error("ENOENT"); e.code = "ENOENT"; throw e; }
     const prefix = fp === "/" ? "/" : fp + "/";
@@ -71,6 +71,18 @@ function makeMemFs() {
     for (const name of files.keys()) if (name.startsWith(prefix) && name.indexOf("/", prefix.length) < 0) out.push(name.slice(prefix.length));
     for (const name of dirs) if (name !== fp && name.startsWith(prefix) && name.indexOf("/", prefix.length) < 0) out.push(name.slice(prefix.length));
     for (const name of links.keys()) if (name.startsWith(prefix) && name.indexOf("/", prefix.length) < 0) out.push(name.slice(prefix.length));
+    /* v0.4.6：resmonLogMaxSeq 用 { withFileTypes: true } 读 Dirent；默认仍返回字符串名 */
+    if (opts && opts.withFileTypes) {
+      return out.map((name) => {
+        const full = prefix + name;
+        return {
+          name,
+          isFile: () => files.has(full) && !links.has(full),
+          isDirectory: () => dirs.has(full),
+          isSymbolicLink: () => links.has(full),
+        };
+      });
+    }
     return out;
   };
   api.mkdirSync = (p, opts) => {
@@ -1107,6 +1119,27 @@ test("log append skips a symlink occupying the active target name (m-5)", async 
   assert.equal(fs.readFileSync("/rt/resmon-log/resmon-" + day + ".jsonl.1", "utf8"), "safe\n", "轮转到下一序号文件");
   assert.equal(fs.lstatSync("/rt/resmon-log/resmon-" + day + ".jsonl").isSymbolicLink(), true, "占位符号链接原样保留");
   assert.equal(fs.readFileSync("/elsewhere/evil.txt", "utf8"), "do-not-touch", "链接目标绝不被写");
+});
+
+test("log rotation resumes from the highest existing archive sequence, never reuses .1 (v0.4.6)", async () => {
+  const { sb, deliveries, fs } = makeSandbox();
+  const day = localDay(sb);
+  /* 预算清理删掉最旧的 .1 之后，新归档不能回到 .1 覆盖仍在保留期内的旧档。
+   * .7 已写满（≥5MB 轮转阈值），下一次追加必须轮到 .8。 */
+  fs.addDir("/rt/resmon-log");
+  fs.addFile("/rt/resmon-log/resmon-" + day + ".jsonl.3", { data: "old3\n" });
+  fs.addFile("/rt/resmon-log/resmon-" + day + ".jsonl.7", { size: 5 * 1024 * 1024, data: "old7\n" });
+  /* 非整数序号（Number("1e999")=Infinity）必须被忽略，不能把游标推到 Infinity */
+  fs.addFile("/rt/resmon-log/resmon-" + day + ".jsonl.1e999", { data: "bogus\n" });
+  await enableLog(sb);
+  await sb.handleResmonRequest({ action: "resmon-log-append", lines: ["safe"] }, makeWc(1));
+  assert.equal(deliveries.at(-1).result.ok, true);
+  assert.equal(fs.readFileSync("/rt/resmon-log/resmon-" + day + ".jsonl.8", "utf8"), "safe\n", "从已有最大序号 +1 续写");
+  assert.equal(fs.readFileSync("/rt/resmon-log/resmon-" + day + ".jsonl.3", "utf8"), "old3\n", "旧归档原样保留");
+  assert.equal(fs.readFileSync("/rt/resmon-log/resmon-" + day + ".jsonl.7", "utf8"), "old7\n", "旧归档原样保留");
+  /* 同一天后续追加走内存游标，不重复扫描目录 */
+  await sb.handleResmonRequest({ action: "resmon-log-append", lines: ["second"] }, makeWc(1));
+  assert.equal(fs.readFileSync("/rt/resmon-log/resmon-" + day + ".jsonl.8", "utf8"), "safe\nsecond\n", "同一天续写同一文件");
 });
 
 /* ---------- 计量钩子异常隔离（review 04 m-1：rcRelay 桩抛错，既有链路行为不变） ---------- */

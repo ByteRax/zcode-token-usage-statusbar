@@ -1365,7 +1365,9 @@ const SHARE_KEY = "cxp-" + SHARE_ID;
 const SHARE_ATLAS = riffWebp(1536, 2288);   // V2
 
 function makePetJsonV2(id) {
-  return Buffer.from(JSON.stringify({ id, displayName: "Muscle Liang", spritesheetPath: "spritesheet.webp", spriteVersionNumber: 2 }), "utf8");
+  /* 真实载荷形状（2026-12-03 codex-pets.net 实测 ZIP）：带画廊自有字段 kind/description——
+   * 首版夹具漏抄导致假绿，真机安装报 unknown_manifest_key(kind) */
+  return Buffer.from(JSON.stringify({ id, displayName: "Muscle Liang（梁武锋）", description: "A fan-made meme pet.", kind: "person", spritesheetPath: "spritesheet.webp", spriteVersionNumber: 2 }), "utf8");
 }
 
 function okShareFetchMap(overrides) {
@@ -1402,6 +1404,11 @@ test("codex-pet-share: resolve(share-data) + install(download ZIP) 在线链全�
     assert.strictEqual(svc.state.calls.length, 2, "恰两跳：share-data + download");
     assert.ok(svc.state.calls[0].endsWith("/share-data"));
     assert.ok(svc.state.calls[1].endsWith("/download"));
+    /* 渠道边界归一化：落盘清单不含画廊自有字段（真机 unknown_manifest_key(kind) 回归） */
+    const saved = JSON.parse(fs.readFileSync(path.join(svc.tmp, "pets", "packages", SHARE_KEY, "gen-1", "pet.json"), "utf8"));
+    assert.strictEqual(saved.id, SHARE_ID);
+    assert.strictEqual(saved.description, "A fan-made meme pet.", "白名单字段保留");
+    assert.ok(!("kind" in saved), "kind 已在渠道边界剥除");
   } finally { svc.cleanup(); }
 });
 
