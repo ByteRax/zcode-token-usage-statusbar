@@ -5,7 +5,7 @@
 ## 1. 身份、键与配置
 
 - **petKey 有两套**：接口键 `native:g|c|k|d|w|m0|m1|m2`（原生六宠，迷你三只为 m0/m1/m2）与库包键 `<acp|petdex|cxp|local>-id`。校验正则两端同款：主进程 `petBhvPetKeyValid`、渲染端 `zuPetBhvPetKeyValid`，改一处同改另一处；库键 `isPetKey` 不含 `native:*`，不要拿它校验接口键。
-- actor → petKey 的映射表是 `05-pixel-mascot.js` 的 `ZU_MASCOT_PETKEY_NATIVE`；未知物种回空串。**绝不造 `native:<物种名>`**：过不了校验，睡眠/唤醒/菜单会静默失效（v576 集成期实证）。
+- actor → petKey 的映射表是 `05-pixel-mascot.js` 的 `ZU_MASCOT_PETKEY_NATIVE`；未知物种回空串。**绝不造 `native:<物种名>`**：过不了校验，睡眠/唤醒/菜单会静默失效（v579 集成期实证）。
 - **行为配置在 sidecar** `<petStoreDefaultRoot>/behavior-config.json`（schemaVersion 1，扁平点路径 patch，CAS 跨窗同步），不是插件 `config.json`。旧 `config.json` 链、键白名单与 `pet-config-*` 测试逐字保持，新键一律不进旧文件；损坏或未知 schemaVersion → 先备份再 fail-closed，不按默认值覆盖原文件。
 - **默认值即冻结值**：系统通知、IP 粗定位、天气查询授权、AI 自动碎碎念、自由停放甩抛/重力默认关；本地工作气泡、余额提醒、物理互动默认开。改默认值须同时改规格与 `pet-behavior-config` 测试。
 
