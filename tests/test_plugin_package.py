@@ -429,7 +429,9 @@ class AntiReworkContractTests(unittest.TestCase):
 
     def test_sync_plugin_check_never_skips_a_missing_builder(self):
         # 去重后 check_all 只经 sync_plugin.py --check 跑五个构建校验：缺构建脚本必须失败并点名，
-        # 不能静默跳过（原先的 continue 会让构建器缺失时 --check 假绿）
+        # 不能静默跳过（原先的 continue 会让构建器缺失时 --check 假绿）。严格性在 CLI（main 的
+        # check_only 路径，check_all 走的就是它）：_maybe_build_bundles 本身保持残缺树跳过语义
+        # （独立安装器夹具、局部检出会直接调它，test_mobile_userscript_build 以此为契约）
         from unittest import mock
         sync_spec = importlib.util.spec_from_file_location("sync_plugin_missing_builder_test", ROOT / "sync_plugin.py")
         sync_mod = importlib.util.module_from_spec(sync_spec)
@@ -441,10 +443,15 @@ class AntiReworkContractTests(unittest.TestCase):
             (tmp_root / "scripts").mkdir()
             (tmp_root / "scripts" / "build_overlay.py").write_text("# stub\n", encoding="utf-8")
             out = io.StringIO()
-            with mock.patch.object(sync_mod, "_load_module", return_value=stub), contextlib.redirect_stdout(out):
-                self.assertFalse(sync_mod._maybe_build_bundles(tmp_root, check_only=True))
+            with mock.patch.object(sync_mod, "ROOT", tmp_root), \
+                    mock.patch.object(sync_mod, "_load_module", return_value=stub), contextlib.redirect_stdout(out):
+                self.assertEqual(sync_mod.main(check_only=True), 1)
             self.assertEqual(out.getvalue().splitlines(), ["缺少构建脚本: scripts/build_quota.py"])
-            self.assertEqual(stub.main.call_count, 1, "第一个构建器照常校验，遇到缺失即停")
+            self.assertEqual(stub.main.call_count, 0, "CLI 层缺构建脚本即停，不起任何构建器")
+            # 助手层保持旧语义：残缺树（只有 overlay 构建器）check_only 跳过缺失构建器、照常通过
+            with mock.patch.object(sync_mod, "_load_module", return_value=stub), contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(sync_mod._maybe_build_bundles(tmp_root, check_only=True))
+            self.assertEqual(stub.main.call_count, 1, "助手层照常校验存在的构建器")
 
     def test_sync_plugin_names_the_builder_that_failed_its_check(self):
         # check_all 把五个构建校验都交给 sync_plugin.py --check 在进程内跑：哪个构建器没过必须由它点名
@@ -477,6 +484,7 @@ class AntiReworkContractTests(unittest.TestCase):
             out = io.StringIO()
             with mock.patch.object(sync_mod, "ROOT", tmp_root), mock.patch.object(sync_mod, "PLUGIN", plugin), \
                     mock.patch.object(sync_mod, "FILES", ("zusage.py",)), \
+                    mock.patch.object(sync_mod, "_BUNDLE_BUILDERS", ()), \
                     mock.patch.object(sync_mod, "_maybe_build_bundles", return_value=True), \
                     mock.patch.object(sync_mod, "check_manifests", return_value=[]), \
                     contextlib.redirect_stdout(out):

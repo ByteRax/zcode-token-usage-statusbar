@@ -739,11 +739,13 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         with mock.patch.object(sync, "_load_module", return_value=failing), contextlib.redirect_stdout(out):
             self.assertFalse(sync._maybe_build_bundles(ROOT, check_only=True))
         self.assertEqual(check_all._builder_failure_name("sync_plugin", out.getvalue()), "build_overlay.py --check")
+        # 残缺树（一个构建器都没有）：助手按旧语义静默跳过、返回成功——「缺构建脚本」的失败点名在 CLI 层，
+        # 由 test_plugin_package 的 test_sync_plugin_check_never_skips_a_missing_builder 守护
         with tempfile.TemporaryDirectory() as tmp:
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                self.assertFalse(sync._maybe_build_bundles(tmp, check_only=True))
-            self.assertEqual(check_all._builder_failure_name("sync_plugin", out.getvalue()), "build_overlay.py --check")
+                self.assertTrue(sync._maybe_build_bundles(tmp, check_only=True))
+            self.assertEqual(out.getvalue(), "")
         self.assertIsNone(check_all._builder_failure_name("node-check-overlay.js", out.getvalue()), "别的步骤不做这种归因")
 
     def test_sync_plugin_builder_failure_is_named_after_the_builder(self):
