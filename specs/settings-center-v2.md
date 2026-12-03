@@ -71,4 +71,4 @@
   - 「打开瞬间按内容自然高锁定高度」等几何读数都发生在挂回之后（`syncPanel` → `syncSettingsViewport` 链序不变）；遮罩由 `zuSettingsCoord.ensureBackdrop` 在已挂回的面板正前方插入，拓扑与 §2.1 一致。
   - 事件委托不变：全部监听在 `buildPanel` 期绑一次，挂回/摘除不重建节点、不重复绑定。
   - 全局 `.zusage-panel` 查询（05-perf-observe、05-resmon-tooltip、05-resmon-zz-boot、05-prompt-suggester）与 `00` 启动自清都只认 `.open` 态或在档节点，关闭态查不到面板不改变任何判定；面板挂回/摘除各是一次 `body` childList 变更，`hcObserver`（body 直属子节点）消费幂等，不形成自触发循环。
-  - 回归锁：`tests/overlay-panel-detach.test.cjs`（创建/打开/关闭/dispose 的文档归属与单次触发、`zusage3.sec` 持久化）。
+  - 回归锁：`tests/overlay-panel-detach.test.cjs`（创建/打开/关闭/dispose 的文档归属与单次触发、`zusage3.sec` 持久化）；真实浏览器侧由 `tests/overlay-pill-theme.test.cjs` 经公开路径取面板（夹具助手 `withSettings` / `readSettings` / `choose`：齿轮打开 → 操作/读取 → ✕ 关闭回关闭态基线），重注入、宿主 alertdialog 关面板、dispose 三条路径的「在档与否」按本契约断言（关闭态查不到面板，判关闭须凭打开时接住的节点引用）。

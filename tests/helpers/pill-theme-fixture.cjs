@@ -294,14 +294,40 @@ function liveGeo() {
     iconAriaHidden: ico ? ico.getAttribute('aria-hidden') : null, focusable: cell.tabIndex };   // 图标是装饰（aria-hidden），含义由 aria-label 承载
 }
 
-async function choose(browser, value, panelIndex = 0) {
+/* 面板关闭态不在文档（specs/settings-center-v2.md §4 挂载契约）：夹具一律经公开路径取面板，不读实例闭包、
+ * 不手改挂载关系——齿轮打开（面板挂回 body；单活协调器保证同时只有一片在档）→ 操作/读取（此时
+ * document.querySelector('.zu-settings') 就是被打开的这一片）→ ✕ 关闭（面板整树重新脱离文档）。收尾态与旧夹具
+ * 「关闭态面板常驻文档」等价：已构建、未打开；compact 档条隐藏时齿轮的程序化 click 照常打开面板（实测）。
+ * 打开前先关掉任何在档面板：齿轮是 toggle，同一片开着再点会关掉，每次都从确定态起步。 */
+const SETTINGS_OPEN = panelIndex => `(() => {
+  for (const p of document.querySelectorAll('.zu-settings.open')) p.querySelector('.zu-settings-close').click();
+  const bar = document.querySelectorAll('.zusage-root')[${panelIndex}];
+  if (!bar) throw new Error('settings: bar ${panelIndex} missing');
+  const gear = bar.querySelector('.zu-gear');
+  if (!gear) throw new Error('settings: gear ${panelIndex} missing');
+  gear.click();
+  if (document.querySelectorAll('.zu-settings.open').length !== 1) throw new Error('settings: panel ${panelIndex} did not open');
+})()`;
+const SETTINGS_CLOSE = `(() => {
+  for (const p of document.querySelectorAll('.zu-settings.open')) p.querySelector('.zu-settings-close').click();
+  if (document.querySelector('.zu-settings')) throw new Error('settings: a closed panel is still in the document');
+})()`;
+async function openSettingsPanel(browser, panelIndex = 0) { await browser.evaluate(SETTINGS_OPEN(panelIndex)); }
+async function withSettings(browser, panelIndex, body) {
+  await openSettingsPanel(browser, panelIndex);
+  try { return await body(); } finally { await browser.evaluate(SETTINGS_CLOSE); }
+}
+/* 打开第 panelIndex 片面板后在页面里执行 expression（面板在档），读完关闭；返回 expression 的值 */
+async function readSettings(browser, panelIndex, expression) {
+  return withSettings(browser, panelIndex, () => browser.evaluate(expression));
+}
 
-  await browser.evaluate(`(() => {
-    const panels = document.querySelectorAll('.zu-settings');
-    const input = panels[${panelIndex}].querySelector('.zu-theme-choice[value="${value}"]');
+async function choose(browser, value, panelIndex = 0) {
+  await withSettings(browser, panelIndex, () => browser.evaluate(`(() => {
+    const input = document.querySelector('.zu-settings .zu-theme-choice[value="${value}"]');
     if (!input) throw new Error('theme choice ${value} missing');
     input.click();
-  })()`);
+  })()`));
 }
 
 async function themes(browser) {
@@ -493,6 +519,9 @@ module.exports = {
   reset,
   liveProbeBoot,
   liveGeo,
+  openSettingsPanel,
+  withSettings,
+  readSettings,
   choose,
   themes,
   compareSurface,
