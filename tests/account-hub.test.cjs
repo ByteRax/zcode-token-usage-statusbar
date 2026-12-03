@@ -1342,6 +1342,76 @@ test("the pending journal is on disk before the backup is written", (t) => {
   assert.equal(core.readLastSwitch().state, "done");
 });
 
+/* ---------- 巡检修复（WDA-68/71/75） ---------- */
+
+test("WDA-68: ensureDataDir allows remote-control-state.json on cold start and still rejects foreign files", (t) => {
+  const { core } = fixture(t);
+  // 必须在首次 ensureDataDir（privateReady===false）之前先写入文件，才能真正走到 cacheFile 白名单扫描
+  fs.mkdirSync(core.DATA_DIR, { recursive: true });
+  fs.writeFileSync(path.join(core.DATA_DIR, "remote-control-state.json"), JSON.stringify({ ok: true }));
+  assert.doesNotThrow(() => core.ensureDataDir());
+
+  // 负对照：全新夹具下未登记的陌生文件必须被 ensureDataDir 拒绝
+  const { core: core2 } = fixture(t);
+  fs.mkdirSync(core2.DATA_DIR, { recursive: true });
+  fs.writeFileSync(path.join(core2.DATA_DIR, "stranger.json"), "{}");
+  assert.throws(() => core2.ensureDataDir(), /独立的数据目录/);
+});
+
+test("WDA-71: quota cache retains stale summary across consecutive failures and fetchDetail rejects expiring family token", async (t) => {
+  const { core, quota } = fixture(t);
+  const credentials = identity("bigmodel", "first");
+  fs.writeFileSync(core.CREDENTIALS_FILE, credentials);
+  let fail = false;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (!fail && url.endsWith("/usage/quota/limit")) return { ok: true, text: async () => JSON.stringify({ code: 0, data: { level: "Pro", limits: [{ type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 41 }] } }) };
+    throw new Error("fixture: offline");
+  });
+  const key = "a".repeat(32) + "." + "b".repeat(16);
+  const source = { id: "one", snapshot: { credentials }, apiKey: key };
+  await quota.queryAccountQuotas([source], { force: true });
+  fail = true;
+  await quota.queryAccountQuotas([source], { force: true });
+  const after1 = quota.getSavedQuota("one", source.snapshot, key);
+  assert.equal(after1.stale, true);
+  assert.equal(after1.limits.length, 1);
+  // 第二次连续失败仍必须保留上次成功摘要（不能因前一次 previous.error 存在而清空 limits）
+  await quota.queryAccountQuotas([source], { force: true });
+  const after2 = quota.getSavedQuota("one", source.snapshot, key);
+  assert.equal(after2.stale, true, "第二次连续失败仍保留上次成功摘要");
+  assert.equal(after2.limits.length, 1);
+  assert.ok(after2.error);
+
+  // fetchDetail：familyToken 临期（<60s）时，降级拉资料腿不得调用 getCustomerInfo
+  const hitUrls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    hitUrls.push(String(url));
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  });
+  const expSoon = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 10 })).toString("base64url");
+  const expiringJwt = `eyJhbGciOiJIUzI1NiJ9.${expSoon}.sig`;
+  const expCreds = identity("bigmodel", "exp", { "oauth:bigmodel:access_token": expiringJwt });
+  const detail = await quota.fetchDetail({ id: "exp", snapshot: { credentials: expCreds } });
+  assert.equal(hitUrls.some((u) => u.includes("getCustomerInfo")), false, "临期 familyToken 不得在详情降级腿外发 getCustomerInfo");
+  assert.equal(detail.customer, null);
+});
+
+test("WDA-75: remoteAccount rejects invalid account ids before writing config and accepts valid ids", async (t) => {
+  const h = switchFixture(t);
+  h.setEnabled(true);
+  for (const bad of ["../escape", "a b", "bad/id", "x".repeat(81)]) {
+    await h.eval(`handleAccountHubRequest({action:"account-hub-set",key:"remoteAccount",value:${JSON.stringify(bad)},requestId:"r1"}, {})`);
+    const msg = h.messages.at(-1);
+    assert.equal(msg.ok, false, "非法远控账号 ID 被拒: " + bad);
+    assert.equal(msg.error, "远控账号标识不合法", "命中的是 remoteAccount 白名单校验而非 unknown action");
+  }
+  for (const okId of ["acc_1-ok", "current"]) {
+    await h.eval(`handleAccountHubRequest({action:"account-hub-set",key:"remoteAccount",value:${JSON.stringify(okId)},requestId:"r2"}, {})`);
+    assert.equal(h.messages.at(-1).ok, true, "合法远控账号 ID 放行: " + okId);
+  }
+});
+
+
 test("a backup or settings file changed between read and write aborts the switch at that step", (t) => {
   const { core } = fixture(t);
   fs.writeFileSync(core.CREDENTIALS_FILE, identity("zai", "second"));

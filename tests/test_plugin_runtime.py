@@ -348,7 +348,7 @@ class PluginRuntimeTests(unittest.TestCase):
                 marker = json.loads(source.read_text(encoding="utf-8"))
                 # quota-client.cjs（v95）、model-puller.cjs（v129，主进程 require）、python-runtime.cjs
                 # （统一解析器热模块）与 account-remote.cjs（远控身份桥）同属需完全重启的冷文件
-                self.assertEqual(set(marker["hashes"]), {"inject-main.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "sysmon-client.cjs", "python-runtime.cjs"})
+                self.assertEqual(set(marker["hashes"]), {"inject-main.cjs", "account-core.cjs", "account-quota.cjs", "account-remote.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs"})
 
                 self.assertFalse(any((self.runtime / name).exists() for name in installer.RUNTIME_FILES))
             elif destination.name == "plugin-runtime-pending.json":
@@ -866,6 +866,30 @@ class PluginRuntimeTests(unittest.TestCase):
         self.assertNotIn("systemMessage", output)
         self.assertEqual(unchanged, {"suppressOutput": True})
         self.assertTrue(self.record()["restartRecorded"])
+
+    def test_fastfetch_manager_update_records_restart_only_when_hot_reload_disabled(self):
+        import runtime_lock
+        for setting in (None, True, False):
+            with self.subTest(hot_reload=setting):
+                self.sync()
+                marker_path = self.runtime / notice.MARKER
+                if marker_path.exists():
+                    marker_path.unlink()
+                config = {} if setting is None else {"hot_reload": setting}
+                (self.runtime / "config.json").write_text(json.dumps(config), encoding="utf-8")
+                name = "fastfetch-manager.cjs"
+                self.write_file(self.plugin / name, ("updated:" + str(setting)).encode())
+                result, _ = self.sync()
+                self.assertEqual(result["changed"], [name])
+                if setting is not False:
+                    self.assertFalse(marker_path.exists())
+                    continue
+                marker = json.loads(marker_path.read_text(encoding="utf-8"))
+                digest = self.digest(self.runtime / name)
+                self.assertEqual(marker["hashes"], {name: digest})
+                self.assertTrue(runtime_lock.ack_restart(self.runtime, {
+                    "_loadedAt": marker["createdAt"] * 1000 + 1, name: digest,
+                })["cleared"])
 
     def test_mobile_relay_update_records_restart_only_when_hot_reload_disabled(self):
         import runtime_lock

@@ -1,0 +1,4 @@
+interface:
+  display_name: "ZCode Statusbar Installer"
+  short_description: "Install, update, repair and diagnose the ZCode statusbar plugin."
+  default_prompt: "请帮我安装或维护 zcode-token-usage-statusbar，按官方安装器契约核验，不自动重启。"

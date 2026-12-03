@@ -128,7 +128,8 @@ class PluginPackageTests(unittest.TestCase):
         # 48 = 47 + 05-usage-detail-dialog.js（统计详情中心纯逻辑层与弹框门面，specs/usage-detail-center.md）
         # 49 = 48 + 05-usage-detail-export.js（统计详情导出纯逻辑，specs/usage-detail-export-density.md，Issue #574 P4.4）
         # 51 = 49 + 账号管家两个分片（05-account-hub-capsule 顶栏胶囊、09-account-hub-settings ⚙ 数据与统计分区，specs/account-hub.md）
-        self.assertEqual(len(parts), 51)
+        # 55 = 51 + 宠物素材库三个分片（05-pet-client/05-pet-library-ui/05-pet-sprite，specs/pet-library.md） + 05-resmon-fastfetch.js（Fastfetch 传感器卡，specs/fastfetch-sensor-enhancement.md）
+        self.assertEqual(len(parts), 55)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
@@ -164,6 +165,18 @@ class PluginPackageTests(unittest.TestCase):
         self.assertEqual(len(parts), 6)   # 00-core / 01-cpu-mem / 02-disk / 03-system / 04-electron / 05-client
         self.assertEqual(assembled, (ROOT / "sysmon-client.cjs").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "sysmon-client.cjs").read_bytes())
+        self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
+
+    def test_modular_pet_sources_assemble_byte_identically(self):
+        # 宠物素材库：pet-library.cjs 分片化（src/pet/ → scripts/build_pet.py，specs/pet-library.md），
+        # 拼接产物与根文件、插件副本逐字节一致。
+        build_spec = importlib.util.spec_from_file_location("build_pet_test", ROOT / "scripts" / "build_pet.py")
+        build_mod = importlib.util.module_from_spec(build_spec)
+        build_spec.loader.exec_module(build_mod)
+        assembled, parts = build_mod.assemble_bytes(ROOT / "src" / "pet")
+        self.assertEqual(len(parts), 8)   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）
+        self.assertEqual(assembled, (ROOT / "pet-library.cjs").read_bytes())
+        self.assertEqual(assembled, (PLUGIN / "pet-library.cjs").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
 
     def test_release_skill_requires_post_release_pr_merge_and_verification(self):
@@ -407,6 +420,7 @@ class AntiReworkContractTests(unittest.TestCase):
                 ("build_quota.py", ["--check"]),
                 ("build_puller.py", ["--check"]),
                 ("build_sysmon.py", ["--check"]),
+                ("build_pet.py", ["--check"]),
             ],
         )
 

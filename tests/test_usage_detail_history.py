@@ -868,5 +868,26 @@ class LatencyTests(HistoryBase):
         print("[usage-detail-history latency p50/p95 @100k] " + json.dumps(timings))
 
 
+class WindowsCrtTrendBoundaryTests(HistoryBase):
+    """WDA-59：trend 在 epoch 0（含真实行走到 cap=max(0, end-366d) 与本地日零点）与公元 3000 年上界外不触发 Windows CRT OSError(22)。"""
+
+    def test_trend_epoch_zero_and_upper_bound_safe(self):
+        con = fresh_con()
+        add_session(con, "s1")
+        # 在 epoch 0 附近插入一行，且窗口跨度 >48h 但 <366d，迫使走到 cap = max(0, end - _UD_RANGE_MAX_MS)
+        add_row(con, "e0", "s1", completed=100_000, started=99_000, first=99_500)
+        con.commit()
+        env0 = run_query(con, {"view": "trend", "scope": {"kind": "all_projects"},
+                               "filters": {"fromMs": 1, "toMs": 10 * DAY}})
+        self.assertEqual(env0["ok"], True, env0)
+        self.assertIn(env0["status"], ("ready", "partial"), env0)
+        # 超过公元 3000 年安全上界直接回 bad_request，不触发 CRT OverflowError/OSError
+        env_hi = run_query(con, {"view": "trend", "scope": {"kind": "all_projects"},
+                                 "filters": {"fromMs": 32503680000001,
+                                             "toMs": 32503680000001 + HOUR}})
+        self.assertEqual((env_hi["ok"], env_hi["status"], env_hi["reason"]),
+                         (False, "unavailable", "bad_request"), env_hi)
+
+
 if __name__ == "__main__":
     unittest.main()

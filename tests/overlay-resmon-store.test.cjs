@@ -166,7 +166,7 @@ test('视图模型派生态：loading / error / unavailable / notApplicable / di
   assert.equal(view('memory', 'system').state, 'error');
   assert.equal(view('memory', 'system').reason, 'timeout');
   assert.equal(view('gpu', 'system').state, 'unavailable');
-  assert.equal(view('gpu', 'system').reasonText, '本机无可用传感器（不提权、不装工具）');
+  assert.equal(view('gpu', 'system').reasonText, '本机硬件没有提供可读的传感器（不提权）');
   assert.equal(view('battery', 'system').state, 'notApplicable');
   assert.equal(view('battery', 'system').text, '不适用');
   assert.equal(view('battery', 'plugin').state, 'notApplicable', '注册表层面不适用');
@@ -467,4 +467,35 @@ test('帧门补洞（2026-11-30 复审）：深层大帧、BigInt 帧、转义�
   api.zuRcStoreOnFrame(escFrame);
   assert.equal(ctx.FATAL.rcV2.big, 3, '转义键超限帧丢弃（键 1× 长度计会漏放行）');
   assert.equal(api.zuRcStoreSample('cpu', 'system').value, 21);
+});
+
+test('v559 temperature:system 趋势 ring 按 source|primaryKind 签名切段；卸载清空；dispose 清理签名', () => {
+  const { api, ctx } = load();
+  ctx.state.sysmonCfg = allOn(api);
+  const t0 = NOW + 1000;
+  const tSmp = (v, source, primaryKind, at) => Object.assign(smp('ok', v, { primaryKind }, at, 10000), { unit: 'celsius', source });
+
+  api.zuRcStoreOnFrame(frame(1, 1, { 'temperature:system': tSmp(45, 'fastfetch', 'gpu', t0) }, t0));
+  api.zuRcStoreOnFrame(frame(1, 2, { 'temperature:system': tSmp(46, 'fastfetch', 'gpu', t0 + 10000) }, t0 + 10000));
+  assert.deepEqual(Array.from(api.zuRcStoreHistory('temperature', 'system'), (p) => p.v), [45, 46], '同签名累积');
+
+  /* GPU → CPU：签名变化即清空旧 ring 再压新点，不混线 */
+  api.zuRcStoreOnFrame(frame(1, 3, { 'temperature:system': tSmp(68, 'fastfetch', 'cpu', t0 + 20000) }, t0 + 20000));
+  assert.deepEqual(Array.from(api.zuRcStoreHistory('temperature', 'system'), (p) => p.v), [68], 'primaryKind 切换立即切段');
+
+  /* 换源 fastfetch → hwmon：再次切段 */
+  api.zuRcStoreOnFrame(frame(1, 4, { 'temperature:system': tSmp(52, 'hwmon', 'cpu', t0 + 30000) }, t0 + 30000));
+  assert.deepEqual(Array.from(api.zuRcStoreHistory('temperature', 'system'), (p) => p.v), [52], 'source 切换立即切段');
+
+  /* 卸载（unavailable + fastfetch-not-installed）：立即清空 ring */
+  api.zuRcStoreOnFrame(frame(1, 5, {
+    'temperature:system': { state: 'unavailable', reason: 'fastfetch-not-installed', source: 'none', unit: 'celsius', sampledAt: t0 + 40000 },
+  }, t0 + 40000));
+  assert.deepEqual(Array.from(api.zuRcStoreHistory('temperature', 'system')), [], '卸载后立即清空旧温度趋势');
+
+  /* dispose 后清空历史与签名 */
+  api.zuRcStoreOnFrame(frame(1, 6, { 'temperature:system': tSmp(50, 'fastfetch', 'cpu', t0 + 50000) }, t0 + 50000));
+  assert.equal(api.zuRcStoreHistory('temperature', 'system').length, 1);
+  api.zuRcStoreDispose();
+  assert.equal(api.zuRcStoreHistory('temperature', 'system').length, 0);
 });

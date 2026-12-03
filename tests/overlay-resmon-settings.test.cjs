@@ -1013,6 +1013,25 @@ test('拖拽排序：drop 换位写 metricOrder；交互控件上 dragstart 被�
   assert.equal(ctx2.ctx.__doc.removed.filter((r) => r[0] === 'dragstart').length, 1);
 });
 
+test('dragstart 非本方元素不拦截（issue #629：宿主文件树→输入框的 HTML5 DnD 不被 document 级捕获打断）', () => {
+  const { ctx, __doc } = mkctx();
+  ctx.zuRcSetDndBind();
+  const dragstart = ctx.__doc.listeners.find((l) => l[0] === 'dragstart')[1];
+  // 宿主文件树节点等非 .zu-rc-mrow 目标：绝不 preventDefault（capture 监听一旦在起拖阶段拦截，全局拖拽被取消）
+  const foreign = elStub({ cls: 'file-tree-node' });   // closest 恒 null，非本方行
+  let preventedForeign = false;
+  dragstart({ target: foreign, preventDefault() { preventedForeign = true; }, dataTransfer: { effectAllowed: '', setData() { } } });
+  assert.equal(preventedForeign, false, '非本方行的 dragstart 不得 preventDefault');
+  // 未进入拖拽态：紧随的 dragover 在本方行上不接管（不 preventDefault、不加高亮）
+  const dragover = ctx.__doc.listeners.find((l) => l[0] === 'dragover')[1];
+  const row = elStub({ cls: 'zu-rc-mrow', attrs: { 'data-zu-rc-mid': 'cpu' } });
+  row.closest = (sel) => (sel === '.zu-rc-mrow' ? row : null);
+  let preventedOver = false;
+  dragover({ target: row, preventDefault() { preventedOver = true; }, dataTransfer: { dropEffect: '' } });
+  assert.equal(preventedOver, false);
+  assert.ok(!row.classList.contains('zu-rc-drag-over'));
+});
+
 test('store 订阅：sync 挂载一次；stale 回调自摘；dispose 全清', () => {
   const { ctx, calls } = mkctx();
   const panel = panelStub({});
@@ -2052,4 +2071,37 @@ test('设置页消费者标志：面板开 → 重发订阅扩范围；同值幂
   assert.equal(c.ctx.zuRcSetPanelOpen(), false, '代际销毁 / stale 收尾一并收回');
   assert.equal(c.calls.wantRecalc, 4);
   assert.equal(c.calls.wantRecalcForce, 4, '四次翻转沿全部 force');
+});
+
+test('v559 Fastfetch 卡片集成：资源监控 Tab 顶部挂载、状态拉取排在 resmon-caps 之后、点击委托与 dispose 转发', () => {
+  const order = [];
+  let ffClicked = null, ffDisposed = 0;
+  const { ctx } = mkctx({
+    hasV2: true,
+    pluginRequest: (action, payload, cb) => {
+      order.push(action);
+      if (cb) cb({ ok: true, caps: {} });
+    },
+  });
+  ctx.zuRcFfCardHtml = () => '<div data-zu-rc-ff-card>FF_CARD</div>';
+  ctx.zuRcFfStatusRequest = () => { order.push('resmon-fastfetch-status'); };
+  ctx.zuRcFfCardSync = () => { order.push('ff-sync'); };
+  ctx.zuRcFfClick = (btn) => { ffClicked = btn.getAttribute('data-zu-rc-ff-act'); return true; };
+  ctx.zuRcFfDispose = () => { ffDisposed++; };
+
+  setTabLS(ctx, 'resources');
+  const html = ctx.zuRcSetHtml();
+  assert.ok(html.indexOf('data-zu-rc-ff-card') >= 0, '资源监控页渲染 Fastfetch 卡片');
+  assert.ok(html.indexOf('data-zu-rc-ff-card') < html.indexOf('采集间隔'), 'Fastfetch 卡片位于采集间隔之前');
+
+  ctx.zuRcSetSync({ querySelectorAll: () => [], querySelector: () => null });
+  assert.equal(order[0], 'resmon-caps', 'resmon-caps 必须仍在首位，不被挤占');
+  assert.ok(order.indexOf('resmon-fastfetch-status') > order.indexOf('resmon-caps'), 'Fastfetch 基线拉取排在 resmon-caps 之后');
+
+  const btn = elStub({ attrs: { 'data-zu-rc-ff-act': 'install' }, closestFn: (s) => (s === '[data-zu-rc-ff-act]' ? btn : null) });
+  assert.equal(ctx.zuRcSetClick(btn), true);
+  assert.equal(ffClicked, 'install', '卡片按钮点击转发给 zuRcFfClick');
+
+  ctx.zuRcSetDispose();
+  assert.equal(ffDisposed, 1, 'zuRcSetDispose 同步清理 Fastfetch 分片');
 });

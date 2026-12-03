@@ -1,0 +1,6 @@
+{
+  "id": "sample-community",
+  "displayName": "Sample Community",
+  "description": "Synthetic community-route manifest written in this repository for parser tests; not a real gallery pet.",
+  "spritesheetPath": "spritesheet.webp"
+}

@@ -954,3 +954,18 @@ test('a preview that fails while building the habitat prop removes the prop node
   assert.equal(h.ctx.zuMascotPreviewRec, null, 'no preview record was published');
   assert.ok(!h.head.querySelector('style.zu-mascot-style'), 'the borrowed style sheet is returned too');
 });
+
+test('R2-03: same-session success(T1) -> success(T2) does not re-trigger native happy celebration', (t) => {
+  const { ctx, composer } = createHarness({ mascotRoster: { g: 1 } });
+  t.after(() => ctx.zuMascotDispose());
+  let now = 10000;
+  ctx.Date = class extends Date { static now() { return now; } };
+  ctx.zuMascotNotify(composer, 'thinking', { sid: 'S1', turnId: 'T1' });
+  ctx.zuMascotNotify(composer, 'success', { sid: 'S1', turnId: 'T1' });
+  const [rec] = ctx.zuMascotStages.values();
+  const [glm] = rec.actors;
+  assert.equal(glm.happyUntil, 15200, 'T1 completion celebrates once');
+  now = 16000;
+  ctx.zuMascotNotify(composer, 'success', { sid: 'S1', turnId: 'T2' });
+  assert.equal(glm.happyUntil, 0, 'direct success(T2) after success(T1) must not trigger native happy');
+});

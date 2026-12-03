@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs")
+SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs", "pet-library.cjs", "fastfetch-manager.cjs")
 USERSCRIPTS = ("zusage-mobile.user.js", "zusage-mobile.debug.user.js")
 USERSCRIPT_SCRIPT = "scripts/build_mobile_userscript.py"
 USERSCRIPT_DIR = "userscripts"   # 工作目录下的构建子目录，快检查结束即删
@@ -83,6 +83,7 @@ def consistency_commands():
             ("一致性", "build_quota.py --check", [py, "-B", "scripts/build_quota.py", "--check"], "build_quota"),
             ("一致性", "build_puller.py --check", [py, "-B", "scripts/build_puller.py", "--check"], "build_puller"),
             ("一致性", "build_sysmon.py --check", [py, "-B", "scripts/build_sysmon.py", "--check"], "build_sysmon"),
+            ("一致性", "build_pet.py --check", [py, "-B", "scripts/build_pet.py", "--check"], "build_pet"),
             ("一致性", "sync_plugin.py --check", [py, "-B", "sync_plugin.py", "--check"], "sync_plugin"),
             # UI 一致性静态棘轮（specs/ui-design-system.md §7）：只读，对照 scripts/ui_consistency_baseline.json
             ("一致性", "check_ui_consistency.py --check", [py, "-B", "scripts/check_ui_consistency.py", "--check"], "check_ui_consistency"),

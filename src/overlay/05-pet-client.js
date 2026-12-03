@@ -1,0 +1,561 @@
+/* ZCode Pet v2 · 渲染端库客户端单例（specs/pet-library.md，实现合同 §10.1，E）
+ * 仿 05-project-icons-store.js：主进程是唯一真值，本单例经 pluginRequest 只做探测与受限动作，
+ * 快照经 window.__zusagePetLib 推送更新（12 分片挂载；revision 单调去重，旧代丢弃）。
+ * 能力判定：pushPluginState 缺 petLibrary 旗标、unknown action 回执或 kind:"unavailable"
+ * 都判 supported=false —— 入口隐藏、不再发请求（单飞 + 缓存，入口打开可 force 重探一次
+ * 覆盖「冷文件刚重启」）。图集走 pet-lib-get-asset + kind:"chunk"/"chunk-end" 分块推送，
+ * 收齐后重组为 Blob 并按 key:sha256 缓存（≤3 份 LRU）；有 WebCrypto 时复核 sha256，
+ * 不符丢弃并回报 hash_mismatch。渲染端不解析命令、不生成 URL、不写 localStorage 第二真值。
+ * 顶层零副作用（只有 var/function 声明与文档级单例赋值；推送挂载由 12 分片做）；
+ * 动作 30s 超时兜底（resolve/install 由 progress 推送续命；窗口隐藏时挂起计时、恢复可见重计 30s）；探测不带看门定时器（见 probe）；stale() 自卫；
+ * 迟到回执、热重载旧代、dispose 后的一切回调一律丢弃。新定时器与临时监听结算即清 + unref。
+ * 订阅事件：fn({kind:"view"|"config"|"progress"|"ready"|"suspend", ...})。
+ */
+var zuPetClient = (function () {
+  var st = {
+    supported: null,        // true/false/null（null=尚未探测成功或超时未定）
+    probed: false, probing: false, probeAt: 0,
+    packages: [],           // pkg 快照（合同 §5 形状，主进程权威）
+    libRevision: 0, cfgRevision: 0, totalBytes: 0, libState: "ok",
+    config: null,           // config 快照（合同 §5）
+    caps: null,             // {maxVisible,maxPackages,maxTotalBytes}
+    tasks: {},              // taskId -> {phase, received, total, at}（≤16，最旧驱逐）
+    subs: [], waits: [],    // waits: 在途请求的超时看门（progress 推送统一续命）
+    pendingAssets: {},      // "key:sha256" -> {ck, key, sha256, mime, total, received, parts, timer, waiters, ready, paused}
+    assetCache: {},         // "key:sha256" -> {blob, at}
+    disposed: false, readyNotified: false, suspended: false,
+  };
+  var ASSET_CACHE_MAX = 3;
+  var TASKS_MAX = 16;
+  var visHandler = null;
+
+  function nowMs() { try { return Date.now(); } catch (e) { return 0; } }
+
+  function isHidden() {
+    try {
+      if (typeof document === "undefined" || !document) return false;
+      if (document.hidden === true) return true;
+      if (typeof document.visibilityState === "string" && document.visibilityState !== "visible") return true;
+    } catch (e) { }
+    return false;
+  }
+
+  function canWatchVis() {
+    return typeof document !== "undefined" && !!document &&
+      typeof document.addEventListener === "function" &&
+      typeof document.removeEventListener === "function";
+  }
+
+  function detachVis() {
+    if (!visHandler) return;
+    var fn = visHandler;
+    visHandler = null;
+    try { if (typeof document !== "undefined" && document && typeof document.removeEventListener === "function") document.removeEventListener("visibilitychange", fn); } catch (e) { }
+  }
+
+  function anyPaused() {
+    for (var i = 0; i < st.waits.length; i++) if (st.waits[i].paused && !st.waits[i].settled) return true;
+    var ids = Object.keys(st.pendingAssets);
+    for (var j = 0; j < ids.length; j++) if (st.pendingAssets[ids[j]].paused) return true;
+    return false;
+  }
+
+  function attachVis() {
+    if (visHandler || !canWatchVis()) return;
+    visHandler = function () {
+      if (dead()) { detachVis(); return; }
+      if (isHidden()) return;
+      detachVis();
+      var ws = st.waits.slice();
+      for (var i = 0; i < ws.length; i++) {
+        if (ws[i].paused && !ws[i].settled) { ws[i].paused = false; ws[i].bump(); }
+      }
+      var ids = Object.keys(st.pendingAssets);
+      for (var j = 0; j < ids.length; j++) {
+        var p = st.pendingAssets[ids[j]];
+        if (p && p.paused) { p.paused = false; armAssetTimer(p); }
+      }
+      syncSuspended();
+    };
+    try { document.addEventListener("visibilitychange", visHandler); } catch (e) { visHandler = null; }
+  }
+
+  function syncSuspended() {
+    var on = !st.disposed && anyPaused();
+    if (on) attachVis();
+    else detachVis();
+    if (on !== st.suspended) {
+      st.suspended = on;
+      if (!dead()) notify("suspend", { on: on });
+    }
+  }
+
+  function notify(kind, extra) {
+    var msg = { kind: kind };
+    if (extra) for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) msg[k] = extra[k];
+    for (var i = 0; i < st.subs.length; i++) {
+      try { st.subs[i](msg); } catch (e) { try { FATAL.petClientErr = String((e && e.message) || e); } catch (e2) { } }
+    }
+  }
+
+  function dead() { return st.disposed || (typeof stale === "function" && stale()); }
+
+  /* 超时看门：结算即清 timer；progress 推送对全部在途看门 bump（续命）。窗口隐藏时挂起不判
+   * 失败，监听一次 visibilitychange 并在恢复可见后重新计满 ms；超时/回执只结算一次。 */
+  function startWait(done, ms) {
+    var w = { timer: null, settled: false, paused: false };
+    function detach() {
+      var at = st.waits.indexOf(w);
+      if (at >= 0) st.waits.splice(at, 1);
+    }
+    function arm() {
+      if (w.timer && typeof clearTimeout === "function") clearTimeout(w.timer);
+      w.timer = null;
+      if (w.settled || dead()) return;
+      if (isHidden() && canWatchVis()) {
+        w.paused = true;
+        syncSuspended();
+        return;
+      }
+      w.paused = false;
+      w.timer = setTimeout(function () {
+        if (w.settled) return;
+        w.timer = null;
+        if (dead()) { w.settle(); return; }
+        if (isHidden() && canWatchVis()) {
+          w.paused = true;
+          syncSuspended();
+          return;
+        }
+        w.settled = true;
+        w.paused = false;
+        detach();
+        syncSuspended();
+        done({ ok: false, error: "timeout" });
+      }, ms);
+      if (w.timer && typeof w.timer.unref === "function") w.timer.unref();
+    }
+    w.settle = function () {
+      if (w.settled) return false;
+      w.settled = true;
+      w.paused = false;
+      detach();
+      if (w.timer && typeof clearTimeout === "function") clearTimeout(w.timer);
+      w.timer = null;
+      syncSuspended();
+      return true;
+    };
+    w.bump = function () { if (!w.settled) { arm(); syncSuspended(); } };
+    st.waits.push(w);
+    arm();
+    return w;
+  }
+
+  function request(action, payload, done, ms) {
+    var w = startWait(done, ms || 30000);
+    try {
+      pluginRequest(action, payload, function (res) {
+        if (!w.settle()) return;   // 已超时/已结算/旧代/dispose：迟到回执丢弃
+        if (dead()) return;
+        done(res || { ok: false, error: "bad-reply" });
+      });
+    } catch (e) {
+      if (w.settle() && !dead()) done({ ok: false, error: "timeout" });
+    }
+  }
+
+  /* 无看门请求：只给开机探测用。客户端是文档级单例，浮层实例的 __zusageDispose 不会清它的
+   * 定时器——开机探测若带 8s 看门，实例销毁后就留下 2 个定时器，违反「dispose 后零残留」的
+   * 生命周期契约（v554 实测 22 个生命周期用例转红）。代价是探测没有超时：主进程不回时
+   * 不下结论（supported 保持 null），被动探测每文档只发一次，由设置卡打开时的强制重探与
+   * 主进程推送兜底。 */
+  function requestNoWait(action, payload, done) {
+    try {
+      pluginRequest(action, payload, function (res) {
+        if (dead()) { st.probing = false; return; }
+        done(res || { ok: false, error: "bad-reply" });
+      });
+    } catch (e) {
+      done({ ok: false, error: "timeout" });
+    }
+  }
+
+  /* 能力判定：ok=true → 支持；unknown action / unavailable → 不支持；其余（超时等）不
+   * 下结论，保留 null 允许下次再探。 */
+  function applySupport(res) {
+    if (!res || typeof res !== "object") return null;
+    if (res.ok === true) { st.supported = true; st.probed = true; return true; }
+    if (res.kind === "unavailable") { st.supported = false; st.probed = true; return false; }
+    if (typeof res.error === "string" && res.error.indexOf("unknown action") === 0) {
+      st.supported = false; st.probed = true; return false;
+    }
+    return null;
+  }
+
+  function absorbView(d) {
+    var rev = typeof d.revision === "number" ? d.revision : -1;
+    if (rev >= 0 && rev < st.libRevision) return;   // 旧代推送丢弃
+    st.libRevision = rev >= 0 ? rev : st.libRevision;
+    if (Array.isArray(d.packages)) st.packages = d.packages;
+    if (typeof d.totalBytes === "number") st.totalBytes = d.totalBytes;
+    if (d.caps && typeof d.caps === "object") st.caps = d.caps;
+    if (typeof d.state === "string") st.libState = d.state;
+    notify("view", { revision: st.libRevision });
+  }
+
+  function absorbConfig(d) {
+    var rev = typeof d.revision === "number" ? d.revision : -1;
+    if (rev >= 0 && rev < st.cfgRevision) return;
+    st.cfgRevision = rev >= 0 ? rev : st.cfgRevision;
+    if (d.config && typeof d.config === "object") st.config = d.config;
+    notify("config", { revision: st.cfgRevision });
+  }
+
+  function evictTasks() {
+    var ids = Object.keys(st.tasks);
+    while (ids.length > TASKS_MAX) {
+      var oldest = null;
+      for (var i = 0; i < ids.length; i++) {
+        if (oldest === null || st.tasks[ids[i]].at < st.tasks[oldest].at) oldest = ids[i];
+      }
+      if (oldest === null) break;
+      delete st.tasks[oldest];
+      ids = Object.keys(st.tasks);
+    }
+  }
+
+  function absorbProgress(d) {
+    if (typeof d.taskId !== "string" || !d.taskId) return;
+    st.tasks[d.taskId] = {
+      phase: typeof d.phase === "string" ? d.phase : "",
+      received: typeof d.received === "number" ? d.received : 0,
+      total: d.total === null || d.total === undefined ? null : d.total,
+      at: nowMs(),
+    };
+    evictTasks();
+    for (var i = 0; i < st.waits.length; i++) { try { st.waits[i].bump(); } catch (e) { } }   // progress 续命
+    notify("progress", { taskId: d.taskId, phase: st.tasks[d.taskId].phase, received: st.tasks[d.taskId].received, total: st.tasks[d.taskId].total });
+  }
+
+  /* 单飞探测：pet-lib-list + pet-config-get 并发；主进程旗标已明说没有 → 零请求直接降级。 */
+  function probe(force) {
+    if (st.disposed) return;
+    if (st.probing && nowMs() - st.probeAt < 8000) return;   // 单飞；只回了一路的探测 8s 后可再发
+    if (!force && (st.supported !== null || st.probed)) return;
+    var ps = (typeof window !== "undefined" && window && window.__zusagePluginState) || null;
+    if (!force && ps && ps.petLibrary === false) {
+      st.supported = false; st.probed = true;
+      if (!st.readyNotified) { st.readyNotified = true; notify("ready", {}); }
+      return;
+    }
+    st.probing = true; st.probeAt = nowMs();
+    st.probed = true;   // 发出即记：没有看门就没有「超时落定」这一刻，被动探测每文档只发一次
+    var gotList = null, gotCfg = null;
+    function finish() {
+      st.probing = false;
+      st.probed = true;
+      if (applySupport(gotList) === false || applySupport(gotCfg) === false) st.supported = false;
+      else if ((gotList && gotList.ok === true) || (gotCfg && gotCfg.ok === true)) st.supported = true;
+      /* 双超时（两个都不是 ok 也不是 unknown）：不下能力结论，保 null 允许下次再探。 */
+      if (st.supported === true) {
+        if (gotList && gotList.ok === true) absorbView(gotList);
+        if (gotCfg && gotCfg.ok === true) absorbConfig(gotCfg);
+        if (!st.readyNotified) { st.readyNotified = true; notify("ready", {}); }
+      }
+      notify("view", { revision: st.libRevision });
+    }
+    /* 两路探测都不带看门：两个都落定才判定，先到者不抢跑；旧代/dispose 后的回执直接丢。 */
+    function settleOne() {
+      if (gotList !== null && gotCfg !== null && !st.disposed && !stale()) finish();
+      else if (st.disposed || stale()) st.probing = false;
+    }
+    requestNoWait("pet-lib-list", {}, function (res) { gotList = res || { ok: false, error: "bad-reply" }; settleOne(); });
+    requestNoWait("pet-config-get", {}, function (res) { gotCfg = res || { ok: false, error: "bad-reply" }; settleOne(); });
+  }
+
+  /* 动作回执共性：unknown action / unavailable 即降级；成功不增量改本地快照，
+   * 等 __zusagePetLib 广播统一换代（多窗一致；广播丢失由下次探测带回真值）。 */
+  function applyReply(res, done) {
+    applySupport(res);
+    done(res);
+  }
+
+  function setConfig(patch, done) {
+    request("pet-config-set", { expectedRevision: st.cfgRevision, patch: patch || {} }, function (res) { applyReply(res, done); });
+  }
+
+  function resolve(text, provider, done) {
+    if (typeof text !== "string") { done({ ok: false, error: "invalid" }); return; }
+    var payload = { text: text };
+    if (typeof provider === "string" && provider) payload.provider = provider;   // 裸 slug 二次确认时带
+    request("pet-lib-resolve", payload, function (res) { applyReply(res, done); });
+  }
+
+  function importLocal(done) {
+    request("pet-lib-import-local", {}, function (res) { applyReply(res, done); });
+  }
+
+  function install(token, replaceApproved, done) {
+    if (typeof token !== "string" || !token) { done({ ok: false, error: "invalid" }); return; }
+    var payload = { token: token };
+    if (replaceApproved === true) payload.replaceApproved = true;
+    request("pet-lib-install", payload, function (res) { applyReply(res, done); });
+  }
+
+  function cancel(taskId, done) {
+    if (typeof taskId !== "string" || !taskId) { done({ ok: false, error: "invalid" }); return; }
+    request("pet-lib-cancel", { taskId: taskId }, function (res) { applyReply(res, done); });
+  }
+
+  function remove(key, expectedRevision, done) {
+    if (typeof key !== "string" || !key) { done({ ok: false, error: "invalid" }); return; }
+    request("pet-lib-remove", { key: key, expectedRevision: expectedRevision }, function (res) { applyReply(res, done); });
+  }
+
+  function evictAssetCache() {
+    var keys = Object.keys(st.assetCache);
+    while (keys.length > ASSET_CACHE_MAX) {
+      var oldest = null;
+      for (var i = 0; i < keys.length; i++) {
+        if (oldest === null || st.assetCache[keys[i]].at < st.assetCache[oldest].at) oldest = keys[i];
+      }
+      if (oldest === null) break;
+      delete st.assetCache[oldest];
+      keys = Object.keys(st.assetCache);
+    }
+  }
+
+  function b64Bytes(b64) {
+    if (typeof atob !== "function") return null;
+    try {
+      var raw = atob(b64);
+      var out = new Uint8Array(raw.length);
+      for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i) & 0xff;
+      return out;
+    } catch (e) { return null; }
+  }
+
+  function sha256Hex(u8) {
+    try {
+      var subtle = (typeof crypto !== "undefined" && crypto && crypto.subtle) ? crypto.subtle : null;
+      if (!subtle || typeof subtle.digest !== "function") return null;   // 无 WebCrypto：跳过复核
+      return subtle.digest("SHA-256", u8).then(function (dig) {
+        var arr = new Uint8Array(dig), out = "";
+        for (var i = 0; i < arr.length; i++) out += (arr[i] < 16 ? "0" : "") + arr[i].toString(16);
+        return out;
+      });
+    } catch (e) { return null; }
+  }
+
+  function finishAsset(pending, ok, res) {
+    pending.paused = false;
+    if (pending.timer) {
+      if (typeof clearTimeout === "function") clearTimeout(pending.timer);
+      pending.timer = null;
+    }
+    if (st.pendingAssets[pending.ck] === pending) delete st.pendingAssets[pending.ck];
+    syncSuspended();
+    var waiters = pending.waiters || [];
+    pending.waiters = [];
+    if (dead()) return;
+    var payload = ok ? { ok: true, blob: res.blob, sha256: pending.sha256 } : res;
+    for (var i = 0; i < waiters.length; i++) {
+      try { waiters[i](payload); } catch (e) { }
+    }
+  }
+
+  function armAssetTimer(pending) {
+    if (pending.timer && typeof clearTimeout === "function") clearTimeout(pending.timer);
+    pending.timer = null;
+    if (dead() || st.pendingAssets[pending.ck] !== pending) return;
+    if (isHidden() && canWatchVis()) {
+      pending.paused = true;
+      syncSuspended();
+      return;
+    }
+    pending.paused = false;
+    pending.timer = setTimeout(function () {
+      pending.timer = null;
+      if (dead() || st.pendingAssets[pending.ck] !== pending) return;
+      if (isHidden() && canWatchVis()) {
+        pending.paused = true;
+        syncSuspended();
+        return;
+      }
+      finishAsset(pending, false, { ok: false, error: "timeout" });
+    }, 30000);
+    if (pending.timer && typeof pending.timer.unref === "function") pending.timer.unref();
+  }
+
+  /* 图集加载：缓存命中直接回；否则发 IPC 前即按 key:sha256 登记 pending + waiters 队列合并并发，
+   * get-asset 回执启动分块会话，chunk/chunk-end 推送逐块累积，重组后统一广播全部 waiter。 */
+  function loadAsset(key, sha256, done) {
+    if (dead() || typeof done !== "function") return;
+    if (typeof key !== "string" || !key || typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) {
+      done({ ok: false, error: "invalid" });
+      return;
+    }
+    var ck = key + ":" + sha256;
+    var hit = st.assetCache[ck];
+    if (hit) { hit.at = nowMs(); done({ ok: true, blob: hit.blob, cached: true }); return; }
+    if (st.supported === false) { done({ ok: false, error: "unsupported" }); return; }
+    var existing = st.pendingAssets[ck];
+    if (existing) { existing.waiters.push(done); return; }
+    var pending = {
+      ck: ck, key: key, sha256: sha256,
+      mime: "application/octet-stream",
+      total: 0, received: 0, parts: {}, timer: null,
+      waiters: [done], ready: false, paused: false,
+    };
+    st.pendingAssets[ck] = pending;
+    request("pet-lib-get-asset", { key: key, sha256: sha256 }, function (res) {
+      if (dead() || st.pendingAssets[ck] !== pending) return;
+      applySupport(res);   // unknown action / unavailable → 降级（下次入口不再发）
+      if (!res || res.ok !== true || !res.protocol) {
+        finishAsset(pending, false, res || { ok: false, error: "bad-reply" });
+        return;
+      }
+      pending.mime = typeof res.mime === "string" && res.mime ? res.mime : "application/octet-stream";
+      pending.total = typeof res.chunks === "number" && res.chunks > 0 ? res.chunks : 0;
+      if (!pending.total) { finishAsset(pending, false, { ok: false, error: "bad-reply" }); return; }
+      pending.ready = true;
+      armAssetTimer(pending);
+    });
+  }
+
+  function absorbChunk(d) {
+    var pending = st.pendingAssets[d.key + ":" + d.sha256];
+    if (!pending || !pending.ready || pending.key !== d.key) return;   // 迟到/野块丢弃
+    var seq = typeof d.seq === "number" ? d.seq : -1;
+    if (seq < 0 || seq >= pending.total || typeof d.b64 !== "string") return;
+    if (pending.parts[seq]) return;
+    pending.parts[seq] = d.b64;
+    pending.received++;
+    armAssetTimer(pending);   // 分块续命
+  }
+
+  function absorbChunkEnd(d) {
+    var pending = st.pendingAssets[d.key + ":" + d.sha256];
+    if (!pending || !pending.ready || pending.key !== d.key) return;
+    if (pending.received < pending.total) { finishAsset(pending, false, { ok: false, error: "bad-reply" }); return; }
+    var chunks = [];
+    var bad = false;
+    for (var i = 0; i < pending.total; i++) {
+      var u8 = pending.parts[i] ? b64Bytes(pending.parts[i]) : null;
+      if (!u8) { bad = true; break; }
+      chunks.push(u8);
+    }
+    pending.parts = {};
+    if (bad) { finishAsset(pending, false, { ok: false, error: "bad-reply" }); return; }
+    var totalLen = 0;
+    for (var j = 0; j < chunks.length; j++) totalLen += chunks[j].length;
+    var all = new Uint8Array(totalLen);
+    var off = 0;
+    for (var k = 0; k < chunks.length; k++) { all.set(chunks[k], off); off += chunks[k].length; }
+    /* 进入异步哈希复核前先关闭接收并清掉分块看门，避免重复 chunk-end 误杀 waiter 或看门并发超时。 */
+    pending.ready = false;
+    pending.paused = false;
+    if (pending.timer) {
+      if (typeof clearTimeout === "function") clearTimeout(pending.timer);
+      pending.timer = null;
+    }
+    syncSuspended();
+    var verified = sha256Hex(all);
+    if (!verified) {   // 无 WebCrypto：按主进程校验过的字节直接收
+      cacheAsset(pending, all);
+      return;
+    }
+    verified.then(function (hex) {
+      if (dead() || st.pendingAssets[pending.ck] !== pending) return;
+      if (hex !== pending.sha256) { finishAsset(pending, false, { ok: false, error: "hash_mismatch" }); return; }
+      cacheAsset(pending, all);
+    }, function () {
+      if (dead() || st.pendingAssets[pending.ck] !== pending) return;
+      cacheAsset(pending, all);   // 复核器异常不拦正常数据（主进程已校验过）
+    });
+  }
+
+  function cacheAsset(pending, u8) {
+    try {
+      var blob = new Blob([u8], { type: pending.mime });
+      st.assetCache[pending.key + ":" + pending.sha256] = { blob: blob, at: nowMs() };
+      evictAssetCache();
+      finishAsset(pending, true, { blob: blob });
+    } catch (e) {
+      finishAsset(pending, false, { ok: false, error: "bad-reply" });
+    }
+  }
+
+  /* 主进程推送入口（12 分片挂 window.__zusagePetLib = zuPetClient.onPush）。 */
+  function onPush(msg) {
+    if (dead() || !msg || typeof msg !== "object" || msg.protocol !== 1) return;
+    if (st.supported !== true) { st.supported = true; st.probed = true; }   // 推送即能力证据
+    if (msg.kind === "view") { absorbView(msg); return; }
+    if (msg.kind === "config") { absorbConfig(msg); return; }
+    if (msg.kind === "progress") { absorbProgress(msg); return; }
+    if (msg.kind === "chunk") { absorbChunk(msg); return; }
+    if (msg.kind === "chunk-end") { absorbChunkEnd(msg); return; }
+  }
+
+  return {
+    probe: probe,
+    get: function () { return st; },
+    enabledKeys: function () {
+      var out = [];
+      var cfg = st.config;
+      if (!cfg || !Array.isArray(cfg.enabledCustomIds)) return out;
+      var have = {};
+      for (var i = 0; i < st.packages.length; i++) have[st.packages[i].key] = true;
+      for (var j = 0; j < cfg.enabledCustomIds.length; j++) {
+        var k = cfg.enabledCustomIds[j];
+        if (have[k] && out.indexOf(k) < 0) out.push(k);
+      }
+      return out;
+    },
+    subscribe: function (fn) {
+      if (typeof fn !== "function") return function () { };
+      st.subs.push(fn);
+      return function () {
+        var at = st.subs.indexOf(fn);
+        if (at >= 0) st.subs.splice(at, 1);
+      };
+    },
+    setConfig: setConfig,
+    resolve: resolve,
+    importLocal: importLocal,
+    install: install,
+    cancel: cancel,
+    remove: remove,
+    loadAsset: loadAsset,
+    onPush: onPush,
+    /* 内部卫生方法（合同 §10.1 之外的唯一额外方法，H/G 不调用）：窗口关闭/热重载旧代
+     * 由 12 分片或 GC 触发；清订阅、看门与在途分块，已发请求的回执按 dead() 丢弃。 */
+    dispose: function () {
+      st.disposed = true;
+      st.subs.length = 0;
+      while (st.waits.length) {
+        var curW = st.waits[0];
+        try { curW.settle(); } catch (e) { }
+        if (st.waits[0] === curW) st.waits.shift();
+      }
+      var ids = Object.keys(st.pendingAssets);
+      for (var j = 0; j < ids.length; j++) {
+        var pending = st.pendingAssets[ids[j]];
+        pending.paused = false;
+        if (pending.timer) {
+          if (typeof clearTimeout === "function") clearTimeout(pending.timer);
+          pending.timer = null;
+        }
+        var waiters = pending.waiters || [];
+        pending.waiters = [];
+        for (var k = 0; k < waiters.length; k++) {
+          try { waiters[k]({ ok: false, error: "cancelled" }); } catch (e) { }
+        }
+      }
+      st.pendingAssets = {};
+      st.assetCache = {};
+      detachVis();
+      st.suspended = false;
+    },
+  };
+})();

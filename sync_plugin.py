@@ -41,6 +41,8 @@ FILES = [
     "mobile-relay.cjs",
     "sysmon-client.cjs",
     "python-runtime.cjs",
+    "pet-library.cjs",
+    "fastfetch-manager.cjs",
     "release_unpack.py",
     "runtime_lock.py", "usage_stats.py", "turn-stats.js",
     "overlay.js", "token_rate.py", "renderer_bridge.py", "token_pricing.py",
@@ -76,7 +78,7 @@ PLUGIN_ONLY_FILES = (
 STANDALONE_RUNTIME_FILES = tuple(FILES)
 # - overlay_install.py 插件链运行目录：FILES 去掉从插件目录直跑的 usage_mcp.py
 PLUGIN_RUNTIME_FILES = tuple(f for f in FILES if f != "usage_mcp.py")
-# - 主进程冷文件（变更后需完全退出并重启客户端）
+# - 主进程冷文件（变更后需完全退出并重启客户端；热主模块也在内：旧 loader 上与 hot_reload:false 时都只能重启生效）
 COLD_FILES = (
     "inject-main.cjs",
     "account-core.cjs", "account-quota.cjs",
@@ -89,10 +91,13 @@ COLD_FILES = (
     "engine-patch.cjs",
     "sysmon-client.cjs",
     "python-runtime.cjs",
+    "pet-library.cjs",
 )
+# - 关闭热重载时同样只能重启生效的热文件（overlay_install.py 的 hot_reload:false 分支与
+#   plugin-updater.cjs recordRestart 的条件分支同款）
+HOT_RELOAD_OFF_COLD_FILES = ("overlay.js", "zusage.py", "mobile-relay.cjs", "fastfetch-manager.cjs")
 # - restart_notice.py 允许记录 hash 的文件集合（冷文件 + 禁用热重载时的热文件）
-RESTART_HASH_FILES = (*COLD_FILES, "overlay.js", "zusage.py",
-                     "mobile-relay.cjs")
+RESTART_HASH_FILES = (*COLD_FILES, *HOT_RELOAD_OFF_COLD_FILES)
 # - Release ZIP 内的插件文件与完整条目
 RELEASE_PLUGIN_FILES = (*FILES, *PLUGIN_ONLY_FILES)
 RELEASE_ZIP_FILES = tuple(sorted((
@@ -148,6 +153,13 @@ def check_manifests(root=ROOT):
         parsed_cold = ast.literal_eval(cold_matches[0])
         if set(parsed_cold) != set(COLD_FILES):
             errors.append("overlay_install.py cold_files 与 sync_plugin.COLD_FILES 不一致")
+    off_matches = re.findall(r"cold_files\.update\(\(([^)]*)\)\)", ov_src)
+    if len(off_matches) != 1:
+        errors.append(f"overlay_install.py 中 cold_files.update 数量异常（期望 1 处，实际 {len(off_matches)} 处）")
+    else:
+        parsed_off = ast.literal_eval("(" + off_matches[0] + ")")
+        if set(parsed_off) != set(HOT_RELOAD_OFF_COLD_FILES) or len(parsed_off) != len(HOT_RELOAD_OFF_COLD_FILES):
+            errors.append("overlay_install.py hot_reload:false 增补清单与 sync_plugin.HOT_RELOAD_OFF_COLD_FILES 不一致")
 
     # (5) restart_notice.py: RESTART_HASH_FILES
     rn = _load_module("sync_check_restart_notice", plugin_dir / "restart_notice.py")
@@ -161,6 +173,14 @@ def check_manifests(root=ROOT):
     legacy_cold = re.findall(r'f === "([^"]+)"', cold_expr.group(1)) if cold_expr else []
     if set(legacy_cold) != set(RESTART_HASH_FILES) or len(legacy_cold) != len(RESTART_HASH_FILES):
         errors.append("plugin-updater.cjs 旧 loader 兜底清单与 sync_plugin.RESTART_HASH_FILES 不一致")
+    # 常冷集与 hot_reload:false 增补集分开核对：只比并集会把「常冷清单漏列、条件分支兜底」的漂移拍平
+    split_at = cold_expr.group(1).find("hot_reload === false && (") if cold_expr else -1
+    legacy_always = re.findall(r'f === "([^"]+)"', cold_expr.group(1)[:split_at] if split_at >= 0 else "")
+    legacy_off = re.findall(r'f === "([^"]+)"', cold_expr.group(1)[split_at:] if split_at >= 0 else "")
+    if set(legacy_always) != set(COLD_FILES) or len(legacy_always) != len(COLD_FILES):
+        errors.append("plugin-updater.cjs 常冷清单与 sync_plugin.COLD_FILES 不一致")
+    if set(legacy_off) != set(HOT_RELOAD_OFF_COLD_FILES) or len(legacy_off) != len(HOT_RELOAD_OFF_COLD_FILES):
+        errors.append("plugin-updater.cjs hot_reload:false 增补清单与 sync_plugin.HOT_RELOAD_OFF_COLD_FILES 不一致")
 
     # (6) .zcode-plugin/plugin.json & .claude-plugin/plugin.json: packageLayout.files
     for rel in (".zcode-plugin/plugin.json", ".claude-plugin/plugin.json"):
@@ -174,12 +194,13 @@ def check_manifests(root=ROOT):
 
 
 def _maybe_build_bundles(root=ROOT, check_only=False):
-    """构建桌面、额度、模型拉取与系统状态采样产物；油猴脚本产物不入库，由独立脚本在发版时构建。"""
+    """构建桌面、额度、模型拉取、系统状态采样与宠物素材库产物；油猴脚本产物不入库，由独立脚本在发版时构建。"""
     for script_name, mod_name in (
         ("build_overlay.py", "sync_build_overlay"),
         ("build_quota.py", "sync_build_quota"),
         ("build_puller.py", "sync_build_puller"),
         ("build_sysmon.py", "sync_build_sysmon"),
+        ("build_pet.py", "sync_build_pet"),
     ):
         builder = Path(root) / "scripts" / script_name
         if not builder.is_file():

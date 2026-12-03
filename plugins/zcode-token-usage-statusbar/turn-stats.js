@@ -135,14 +135,19 @@
           // 计时，窗内不采样——窗内再次下降在累计时长未超 HOLD_MAX_SPAN_MS 时续期，超上限不再续期（v540）。
           // 沿用的下降前速率取到末样本时刻，末样本停更超过 HOLD_FRESH_MS 就不沿用；新基线还不满 200ms 时
           // 取不到，就沿用上一段保持的速率。此前立即从新的低基线起算，文本随即回填时回填量被算成 200ms 内新生成（issue #483）。
-          const prevHold = turn.hold && at - turn.hold.until < 400 ? turn.hold : null;
-          let held = cur && at - cur.at <= HOLD_FRESH_MS ? windowRate(turn.samples, cur.at) : null;
-          const renewed = held === null && prevHold !== null;
-          if (renewed) held = prevHold.rate;
-          turn.samples.length = 0;
-          const originAt = renewed ? prevHold.originAt : at;
-          const until = renewed ? Math.min(at + 2000, originAt + HOLD_MAX_SPAN_MS) : at + 2000;
-          turn.hold = { rate: held, until, originAt };
+          if (turn.hold && at < turn.hold.originAt) {
+            // 时钟回拨早于当前保持窗起点：保留既有 hold（不抹掉沿用速率，也不倒推 originAt 或延长保持窗）
+            turn.samples.length = 0;
+          } else {
+            const prevHold = turn.hold && at - turn.hold.until < 400 ? turn.hold : null;
+            let held = cur && at - cur.at <= HOLD_FRESH_MS ? windowRate(turn.samples, cur.at) : null;
+            const renewed = held === null && prevHold !== null;
+            if (renewed) held = prevHold.rate;
+            turn.samples.length = 0;
+            const originAt = renewed ? prevHold.originAt : at;
+            const until = renewed ? Math.min(at + 2000, originAt + HOLD_MAX_SPAN_MS) : at + 2000;
+            turn.hold = { rate: held, until, originAt };
+          }
         } else if (cur && characters > cur.characters &&
                    (at - bornAt < SETTLE_MS || (merged && !turn.mergeSettled && at - bornAt < MERGE_SETTLE_MS))) {
           // 重挂后的补齐突发：tracker 建立后 SETTLE_MS 内的每一帧增长都改作新基线，逐条入库与合并入库都一样；
@@ -192,6 +197,7 @@
       const runningTool = act && act.kind === 'toolCall' && typeof act.status === 'string' &&
         (act.status === 'inputStreaming' || act.status === 'pendingApproval' || act.status === 'running')
         ? { name: typeof act.toolName === 'string' ? act.toolName : '',
+            status: act.status,
             startedAt: Number.isFinite(act.startedAt) ? act.startedAt : null,
             // v7：Skill 工具透出截断的输入串——调用方（overlay）从中提取技能名显示
             // 「技能名·执行中」；仅内存投影，不落日志。160 字上限防超长输入。

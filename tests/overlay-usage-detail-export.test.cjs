@@ -325,3 +325,21 @@ test('column keys match the real usage-detail envelope (zusage.py on the synthet
     }
   }
 });
+
+test('WDA-62: cost_tier exports as text with CSV formula defense when cost is on and strips when cost is off', () => {
+  const ctx = makeCtx();
+  for (const view of ['requests', 'models', 'sessions', 'projects']) {
+    const colsOn = host(call('zuUdExportColumns', [view, { cost: true }], ctx));
+    const tierCol = colsOn.find((c) => c.header === 'cost_tier');
+    assert.ok(tierCol, view + ' 含 cost_tier 列');
+    assert.deepEqual(Object.keys(tierCol).sort(), ['header', 'key', 'type'], '保持固定三键列形状');
+    const colsOff = host(call('zuUdExportColumns', [view, { cost: false }], ctx));
+    assert.equal(colsOff.some((c) => c.header === 'cost_tier'), false, view + ' 费用关时剥 cost_tier');
+    const csv = host(call('zuUdExportCsv', [[{ tier: 'exact', costEstUsd: 0.12 }, { tier: '=1+1', costEstUsd: 0.5 }], colsOn, { view }], ctx));
+    const lines = csv.text.slice(1).trim().split('\r\n');
+    const idx = lines[0].split(',').indexOf('cost_tier');
+    assert.equal(lines[1].split(',')[idx], 'exact', view + ' cost_tier 不被数值列逻辑清空');
+    assert.equal(lines[2].split(',')[idx], "'=1+1", view + ' cost_tier 走文本公式防御');
+  }
+});
+

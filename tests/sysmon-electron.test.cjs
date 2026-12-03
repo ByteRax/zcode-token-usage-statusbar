@@ -348,7 +348,8 @@ test("宿主用量库路径：宿主给了同源解析就用它；独立运行�
     setEnv([["ZCODE_SESSION_DB_PATH", "relative/db.sqlite"]]);
     assert.deepEqual(normAll(await run()), [homeDb], "相对路径无法镜像 → 回落");
     setEnv([["ZCODE_SESSION_DB_PATH", "~/db.sqlite"], ["ZCODE_SESSION_DB", "relative/x.sqlite"]]);
-    assert.deepEqual(normAll(await run()), LAST === "ZCODE_SESSION_DB_PATH"
+    // 这里两别名的插入序与上面相反：期望同样按设置后的实际枚举序推导（LAST 是第 1 步之后算的）
+    assert.deepEqual(normAll(await run()), lastAlias() === "ZCODE_SESSION_DB_PATH"
       ? [path.join(os.homedir(), "db.sqlite")]
       : [homeDb], "靠后别名是 ~ 则展开生效；是相对路径则弃用整个 env 来源回落 HOME");
   } finally {

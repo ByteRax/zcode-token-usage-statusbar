@@ -497,7 +497,12 @@ function zuRcSetMetricOn(metrics, id) {
 /* ---------- 子 Tab：资源监控 ---------- */
 function zuRcSetResourcesHtml(c) {
   var master = zuRcSetMaster();
-  var h = zuRcSetCap(L("采集间隔", "Sampling intervals"));
+  var h = "";
+  if (typeof zuRcFfCardHtml === "function") {
+    var ff = zuRcFfCardHtml();
+    if (ff) h += zuRcSetCap(L("硬件传感器增强", "Hardware sensor enhancement")) + ff;
+  }
+  h += zuRcSetCap(L("采集间隔", "Sampling intervals"));
   h += '<div class="zu-settings-card zu-rc-card">';
   for (var i = 0; i < ZU_RC_INT_FIELDS.length; i++) {
     var f = ZU_RC_INT_FIELDS[i];
@@ -1706,6 +1711,10 @@ function zuRcSetOpenSub(sub) {
     var root = document.querySelector(ZU_RC_SECTION_SEL + " .zu-rc");
     if (!root) return false;
     if (page === "migrate") zuRcSetMigrateMirrorFetch();
+    if (tab === "resources") {
+      zuRcSetCapsRefresh(false);
+      if (typeof zuRcFfStatusRequest === "function") zuRcFfStatusRequest(false);
+    }
     if (root.__zuRcSig === tab + "|" + page) return true;   /* 幂等：分区内容已按该 Tab+子页渲染，不重写 DOM */
     zuRcSetTabSet(tab);
     zuRcSetSetPage(root, page);
@@ -1752,7 +1761,10 @@ function zuRcSetClick(el) {
       zuRcSetTabSet(tab);
       var rt = el && el.closest ? el.closest(".zu-rc") : null;
       if (rt && zuRcSetPageOf(rt)) { zuRcSetSetPage(rt, ""); zuRcSetEscUnbind(); }   /* 子页打开时切 Tab：一并关子页，防「高亮变内容不动」死键 */
-      if (tab === "resources") zuRcSetCapsRefresh(false);   /* 打开资源子页：拉一次主进程能力表并入 */
+      if (tab === "resources") {
+        zuRcSetCapsRefresh(false);   /* 打开资源子页：先拉主进程能力表并入，再拉 Fastfetch 状态基线 */
+        if (typeof zuRcFfStatusRequest === "function") zuRcFfStatusRequest(false);
+      }
       if (tab === "maintenance") zuRcSetLogStatusRefresh(true);   /* 打开维护诊断：立即刷日志状态行 */
       zuRcSetRerender(el);
     }
@@ -1783,6 +1795,8 @@ function zuRcSetClick(el) {
     zuRcSetRerender(el);
     return true;
   }
+  var ffAct = el.closest("[data-zu-rc-ff-act]");
+  if (ffAct && typeof zuRcFfClick === "function") return zuRcFfClick(ffAct);
   var act = el.closest("[data-zu-rc-act]");
   if (act) return zuRcSetAction(act.getAttribute("data-zu-rc-act"), act, el);
   return false;
@@ -1816,7 +1830,10 @@ function zuRcSetDndGuard() {
 function zuRcSetOnDragStart(e) {
   if (zuRcSetDndGuard()) return;
   var row = e.target && e.target.closest && e.target.closest(".zu-rc-mrow");
-  if (!row || (e.target.closest && e.target.closest("input,select,button"))) { e.preventDefault(); return; }
+  /* 非本方指标行（宿主文件树→输入框等页面其它 HTML5 DnD）绝不拦截：document 级 capture
+   * 监听一旦在 dragstart 上 preventDefault，全局拖拽在起拖阶段即被取消，drop 永远不会发生。 */
+  if (!row) return;
+  if (e.target.closest && e.target.closest("input,select,button")) { e.preventDefault(); return; }
   zuRcSetDragKey = row.getAttribute("data-zu-rc-mid") || "";
   if (!zuRcSetDragKey) { e.preventDefault(); return; }
   if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; try { e.dataTransfer.setData("text/plain", zuRcSetDragKey); } catch (eD) { } }
@@ -1908,6 +1925,7 @@ function zuRcSetPanelOnSet(on) {
   on = on === true;
   if (ZU_RC_SET_PANEL_ON === on) return;
   ZU_RC_SET_PANEL_ON = on;
+  if (!on && typeof zuRcFfFocusRestore === "function") { try { zuRcFfFocusRestore(); } catch (eFr) { } }
   /* 打开即扩、关闭即收。必须 force：00 分片的发送签名只含 want / cfg / 项目路径、不含 rc 块——顶栏消费中
    * （want=true、details=false、cfg 未变）非 force 的重发会被签名去重吞掉，扩与收都到不了主进程 */
   try { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(true); } catch (e) { }
@@ -1917,6 +1935,7 @@ function zuRcSetStoreBind() {
   zuRcSetStoreFn = function () {
     if (typeof stale === "function" && stale()) { zuRcSetDispose(); return; }
     try { zuRcSetRefreshPreviews(); } catch (eR) { zuRcSetFail("preview"); }
+    try { if (typeof zuRcFfCardSync === "function") zuRcFfCardSync(); } catch (eFf) { }
   };
   try { zuRcStoreSubscribe(zuRcSetStoreFn); } catch (eS) { zuRcSetStoreFn = null; }
 }
@@ -1925,6 +1944,7 @@ function zuRcSetDispose() {
   zuRcSetEscUnbind();
   zuRcSetDndUnbind();
   zuRcSetLogStop();   /* 诊断日志转发链随代际撤净 */
+  if (typeof zuRcFfDispose === "function") { try { zuRcFfDispose(); } catch (eFd) { } }
   if (zuRcSetStoreFn && typeof zuRcStoreUnsubscribe === "function") { try { zuRcStoreUnsubscribe(zuRcSetStoreFn); } catch (e) { } }
   zuRcSetStoreFn = null;
 }
@@ -2049,10 +2069,14 @@ function zuRcSetSync(panelEl) {
       if (!(typeof stale === "function" && stale()) && zuRcSetLogWant()) zuRcSetLogConfig();
     } catch (eLR) { }
   }
-  /* 主进程动作按需刷新（节流内聚在本函数）：维护诊断 → 日志状态行；资源 → 能力表并集 */
+  /* 主进程动作按需刷新（节流内聚在本函数）：维护诊断 → 日志状态行；资源 → 能力表并集（排前）+ Fastfetch 状态基线 */
   try {
     var tabNow = zuRcSetTabGet();
     if (tabNow === "maintenance") zuRcSetLogStatusRefresh(false);
-    if (tabNow === "resources") zuRcSetCapsRefresh(false);
+    if (tabNow === "resources") {
+      zuRcSetCapsRefresh(false);
+      if (typeof zuRcFfCardSync === "function") zuRcFfCardSync();
+      if (typeof zuRcFfStatusRequest === "function") zuRcFfStatusRequest(false);
+    }
   } catch (eT) { }
 }
