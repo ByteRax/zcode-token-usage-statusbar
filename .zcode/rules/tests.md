@@ -46,6 +46,8 @@
 - **窗口隐藏 ≠ 采样器停了**：页面 `visibilityState` 为 hidden 时渲染端暂停收帧，所有样本（含 system 范围）一起停更；热换后主进程跑的是哪一版要从系统侧取证——`ps -axo pid=,ppid=,comm=` 连续快照看主进程拉起的短命子进程。按进程号再去读命令行多半读不到（20 毫秒的进程等读的时候已经退出），「没抓到」不是证据。失败退避是 `interval × 2^failures`、封顶 300 秒，可据此推算下一次重试时刻。
 - **同组采集器并行启动、各自取 `now`**：把下一拍压在几十毫秒窗口上的速率断言，毫秒级偏差就会超出容差——先 `sleep` 把窗口拉开（≥250ms）再断言。
 - 变异清单里的 `old` 原文缩进或写法不对会判 `SPEC_ERROR`（既不是击杀也不是存活），必须修正后单独补跑；产品里够不着的防御分支（如子集和的占比上限钳位）是等价变异，从清单里移除并在结论里注明，不拿它充数。
+- **迷你 DOM 把 `children` / `querySelectorAll` 结果做成真数组，数组方法在夹具里能用、在真实 DOM 里抛 `TypeError`**：`el.children.slice()` 这类写法单测全绿，真机被外层 `try/catch` 静默吞掉，表现为「某个下拉恒空、后面的回填整段不执行」（2026-12-04 Pet 3.0「预览对象」下拉，隔离实例 53 项验收全过也没点到它）。涉及 DOM 集合的代码只写 `Array.prototype.slice.call(coll)` 或下标 `for`；分片静态纪律加一条「禁止对 `.children` 直接用数组方法」；会动集合的用例把元素的 `children` 换成 HTMLCollection 形状（只有 `length`/下标/迭代器/`item`）。查「被守卫吞掉的异常」用 CDP `Debugger.setPauseOnExceptions: {state: "all"}` 重走用户路径，只留栈里含本功能函数名的异常并随即 `Debugger.resume`——这是把迷你 DOM 测不出的真机 `TypeError` 一次列全的办法；真机验收要断言结果（下拉有选项、设置项有值），不能只断言面板能打开。
+
 ## 3. 假绿灯反模式
 
 - **跨行拼接要验拼接点之后的输出**：浮层 CSS 或 HTML 字符串在行末漏掉 `+`，下一行可能成为独立表达式；`node --check` 仍通过，而后续样式或节点已丢失。断言生成文本末段、实际 DOM 或样式；`tests/overlay-speed-v3-heat.test.cjs` 的相邻引号检查只守 heat 分片，不能当成整个 `overlay.js` 的保证。

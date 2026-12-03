@@ -71,7 +71,9 @@ function petCenterLibState() {
 }
 function petCenterClearChildren(el) {
   if (!el) return;
-  var cs = el.children ? el.children.slice() : [];
+  // el.children 是 HTMLCollection（有 length/下标，没有数组方法）：先转成静态数组再遍历。直接 .slice()
+  // 在真实 DOM 里抛 TypeError；迷你 DOM 夹具把 children 做成数组，测不出（v581 真机：「预览对象」下拉恒空）
+  var cs = el.children ? Array.prototype.slice.call(el.children) : [];
   for (var i = 0; i < cs.length; i++) { try { if (cs[i] && cs[i].remove) cs[i].remove(); } catch (e) { } }
   try { el.textContent = ""; } catch (e2) { }
 }
@@ -557,9 +559,24 @@ function petCenterSleepDlg(key, anchorEl) {
 }
 
 /* ---------- 预览 pane：solo 应用与 fixture ---------- */
+/* 舞台 actor 的 data-species：原生 = 种类名（glm/cat/cowboy…），第三方 = 库包键；下拉的值是身份键
+ * （native:g|c|k|d|w|m 或库包键）。两边不是同一套名字——拿阵容键直接比种类名，原生永远匹配不上
+ * （v581 真机缺陷）。种类名 ↔ 键只用 05-pixel-mascot.js 的唯一映射表，本分片不另抄一份。 */
+function petCenterNativeTable() {
+  return typeof ZU_MASCOT_PETKEY_NATIVE !== "undefined" ? ZU_MASCOT_PETKEY_NATIVE : null;
+}
 function petCenterSpeciesHit(sp, want) {
-  if (sp === want) return true;
-  return want === "m" && /^m[0-2]?$/.test(String(sp || ""));
+  if (sp === want) return true;   // 第三方：data-species 就是库包键
+  var tbl = petCenterNativeTable();
+  var key = tbl && Object.prototype.hasOwnProperty.call(tbl, String(sp || "")) ? tbl[sp] : "";
+  return !!key && (key === want || (want === "m" && /^m[0-2]?$/.test(key)));
+}
+/* 下拉里的原生键换成代表种类名（静态帧用它画；mini 组取表里排最前的一只）。 */
+function petCenterNativeSpecies(want) {
+  var tbl = petCenterNativeTable();
+  if (!tbl) return want;
+  for (var sp in tbl) if (Object.prototype.hasOwnProperty.call(tbl, sp) && petCenterSpeciesHit(sp, want)) return sp;
+  return want;
 }
 function petCenterClearStatic(stage) {
   var notes = stage.querySelectorAll(".zu-pet3-solo-note");
@@ -577,7 +594,9 @@ function petCenterObserveStage(stage) {
     zuPetCenterObs = new MutationObserver(function () {
       var st = zuPetCenterObsStage;
       if (!st || st.isConnected === false) { if (zuPetCenterObs) { try { zuPetCenterObs.disconnect(); } catch (e1) { } zuPetCenterObs = null; } return; }
-      petCenterSoloApply();
+      // 回调只走幂等的 petCenterSoloSync：不能清框再重建——那会改舞台子节点、再次触发本观察器，
+      // 页面陷入死循环（v581 真机：选中未上场素材后渲染进程 100%+ CPU 卡死）
+      petCenterSoloSync(st);
     });
     zuPetCenterObs.observe(stage, { childList: true });
   } catch (e2) { zuPetCenterObs = null; }
@@ -591,6 +610,7 @@ function petCenterStaticPreview(stage, solo, sec) {
   note.className = "zu-pet3-solo-note";
   note.textContent = L("静态帧预览 · 未上场素材", "Static-frame preview · not on stage");
   box.appendChild(note);
+  stage.appendChild(box);   // 先挂上再取素材：loadAsset 命中缓存时同步回执，画布此刻必须已经在舞台里，否则回执里按「画布已不在」直接放弃
   var pose = petCenterCurrentPose(sec);
   if (solo.indexOf("native:") === 0 && typeof zuMascotDraw === "function") {
     var cv = doc.createElement("canvas");
@@ -600,7 +620,7 @@ function petCenterStaticPreview(stage, solo, sec) {
     box.appendChild(cv);
     try {
       var g = cv.getContext ? cv.getContext("2d") : null;
-      if (g) zuMascotDraw(g, solo.slice(7), pose === "sleeping" ? "sleeping" : "idle", 0, {});
+      if (g) zuMascotDraw(g, petCenterNativeSpecies(solo.slice(7)), pose === "sleeping" ? "sleeping" : "idle", 0, {});
     } catch (eD) { }
   } else if (typeof zuPetCreateSpriteAdapter === "function") {
     var st = petCenterLibState();
@@ -637,7 +657,6 @@ function petCenterStaticPreview(stage, solo, sec) {
       } catch (eL) { }
     }
   }
-  stage.appendChild(box);
 }
 function petCenterCurrentPose(sec) {
   var root = petCenterRootOf(sec || zuPetCenterSec);
@@ -648,11 +667,10 @@ function petCenterCurrentPose(sec) {
   }
   return "idle";
 }
-function petCenterSoloApply() {
+/* solo 状态落到舞台：显隐过滤；目标不在阵容且还没有静态框时补建，目标已上场而静态框还在时撤掉。
+ * 观察器回调也走这里：只在上述两种「状态与结构不一致」时才改舞台子节点，改完下一轮回调就不再动结构，不会自激。 */
+function petCenterSoloSync(stage) {
   var sec = zuPetCenterSec;
-  var stage = sec && typeof sec.querySelector === "function" ? sec.querySelector(".zu-mascot-preview-stage") : null;
-  if (!stage) return;
-  petCenterClearStatic(stage);
   var want = zuPetCenterSolo ? (zuPetCenterSolo.indexOf("native:") === 0 ? zuPetCenterSolo.slice(7) : zuPetCenterSolo) : null;
   var actors = stage.querySelectorAll(".zu-mascot-actor");
   var found = false;
@@ -661,8 +679,18 @@ function petCenterSoloApply() {
     actors[i].hidden = want != null && !hit;
     if (hit) found = true;
   }
-  if (want != null && !found) petCenterStaticPreview(stage, zuPetCenterSolo, sec);
-  if (want != null) petCenterObserveStage(stage);
+  if (want == null) return false;
+  var hasBox = !!stage.querySelector(".zu-pet3-solostatic");
+  if (!found && !hasBox) petCenterStaticPreview(stage, zuPetCenterSolo, sec);
+  else if (found && hasBox) petCenterClearStatic(stage);
+  return true;
+}
+function petCenterSoloApply() {
+  var sec = zuPetCenterSec;
+  var stage = sec && typeof sec.querySelector === "function" ? sec.querySelector(".zu-mascot-preview-stage") : null;
+  if (!stage) return;
+  petCenterClearStatic(stage);   // 选择变了（或进入预览 / 面板重 sync）：先清旧静态框，再按当前目标落一遍
+  if (petCenterSoloSync(stage)) petCenterObserveStage(stage);
   else if (zuPetCenterObs) { try { zuPetCenterObs.disconnect(); } catch (e) { } zuPetCenterObs = null; zuPetCenterObsStage = null; }
 }
 function petCenterSyncPreview(sec) {

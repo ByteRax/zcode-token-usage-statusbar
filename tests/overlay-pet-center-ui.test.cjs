@@ -3,17 +3,34 @@
  * 覆盖：静态纪律、默认 manage / setTab/getTab、预览只在活动 Tab（切换启动/离开停止/语言重建保留 Tab
  * 不启动预览）、分页/搜索/筛选/钳页/过滤空态、缩略图只挂当前页（petLibDrawThumbs 包装）、
  * 行「更多」菜单（disabled+reason / 单宠预览接线 / 移除走 petLibRemoveAsk）、单宠 solo 应用与
- * 未上场静态回退、经典合计 /16（mini=3）、行为配置守卫与依赖禁用值保留、展示控件回填（搬入
+ * 未上场静态回退（含 loadAsset 同步回执）、原生 solo 按种类名对号（舞台 data-species 取自真代码）、观察器不自激、经典合计 /16（mini=3）、行为配置守卫与依赖禁用值保留、展示控件回填（搬入
  * 互动设置 Tab）、通知/天气/聊天门面守卫、boot 推送重 sync、dispose。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { ROOT, readOverlayPart } = require('./helpers/overlay-extract.cjs');
 const vm = require('node:vm');
 
 const SRC = readOverlayPart('05-pet-center-ui.js');
 
+/* 舞台 actor 的 data-species 与身份键的对应关系从 05-pixel-mascot.js 的真代码取，不手抄（v581 教训：
+ * 旧用例给 actor 种的是阵容键 'g'/'c'，真机是种类名 'glm'/'clawd'，原生 solo 永远对不上却全绿）。 */
+const MASCOT_SRC = readOverlayPart('05-pixel-mascot.js');
+const TABLE_SRC = /\n\s*var (ZU_MASCOT_PETKEY_NATIVE = \{[^}]*\});/.exec(MASCOT_SRC)[1];
+function mascotFnSrc(name) {
+  const a = MASCOT_SRC.indexOf('\n  function ' + name + '(');
+  assert.ok(a >= 0, '05-pixel-mascot.js 里有 ' + name);
+  return MASCOT_SRC.slice(a, MASCOT_SRC.indexOf('\n  function ', a + 1));
+}
+const REAL = vm.runInNewContext('var ' + TABLE_SRC + ';\n' + mascotFnSrc('zuMascotActorPetKey') +
+  '\n;({ table: ZU_MASCOT_PETKEY_NATIVE, actorPetKey: zuMascotActorPetKey })', {});
+/* 真机上舞台有哪些原生（即 data-species 的取值）：真代码 zuMascotNativeList 按阵容给出。它读自由变量 state，按次求值 */
+const realNativeList = (roster) => vm.runInNewContext('var state = { mascotRoster: roster };\n' + mascotFnSrc('zuMascotNativeList') + '\n;zuMascotNativeList()', { roster });
+
 /* ---------- 迷你 DOM（类选择器树扫描；与分片「只用 .cls 简单选择器」的约定互锁） ---------- */
 let seq = 0;
+let childListHook = null;   /* 子节点变化钩子（appendChild / remove / innerHTML=）：默认不挂，假 MutationObserver 用例才挂 */
 function mkEl(tag, cls, props) {
   const el = {
     tagName: String(tag).toUpperCase(), children: [], attrs: {}, listeners: {},
@@ -26,7 +43,7 @@ function mkEl(tag, cls, props) {
     className: { get() { return el.attrs['class'] || ''; }, set(v) { el.attrs['class'] = String(v); } },
     parentNode: { get() { return el._parent; } },
     isConnected: { get() { return true; } },
-    innerHTML: { get() { return ''; }, set() { el.children = []; } },
+    innerHTML: { get() { return ''; }, set() { el.children = []; if (childListHook) childListHook(el); } },
   });
   el.classList = {
     contains(c) { return (' ' + (el.attrs['class'] || '') + ' ').indexOf(' ' + c + ' ') >= 0; },
@@ -36,8 +53,9 @@ function mkEl(tag, cls, props) {
   el.setAttribute = (k, v) => { el.attrs[k] = String(v); };
   el.getAttribute = (k) => (k in el.attrs ? el.attrs[k] : null);
   el.removeAttribute = (k) => { delete el.attrs[k]; };
-  el.appendChild = (c) => { el.children.push(c); c._parent = el; return c; };
-  el.remove = () => { if (el._parent) { const i = el._parent.children.indexOf(el); if (i >= 0) el._parent.children.splice(i, 1); el._parent = null; } };
+  /* 子节点变化钩子：默认不挂；假 MutationObserver 用例靠它得知 childList 变化并投递回调（真实观察器只看 childList） */
+  el.appendChild = (c) => { el.children.push(c); c._parent = el; if (childListHook) childListHook(el); return c; };
+  el.remove = () => { if (el._parent) { const p = el._parent; const i = p.children.indexOf(el); if (i >= 0) p.children.splice(i, 1); el._parent = null; if (childListHook) childListHook(p); } };
   el.addEventListener = (t, f) => { (el.listeners[t] = el.listeners[t] || []).push(f); };
   el.removeEventListener = (t, f) => { const a = el.listeners[t] || []; const i = a.indexOf(f); if (i >= 0) a.splice(i, 1); };
   el.dispatch = (t, ev) => { ev = ev || {}; ev.target = ev.target || el; (el.listeners[t] || []).slice().forEach((f) => f(ev)); };
@@ -53,7 +71,7 @@ function mkEl(tag, cls, props) {
   el.querySelectorAll = (s) => {
     const out = [];
     const cls = s && s[0] === '.' ? s.slice(1) : null;
-    (function walk(n) { (n.children || []).forEach((c) => { if (cls != null && c.classList && c.classList.contains(cls)) out.push(c); walk(c); }); })(el);
+    (function walk(n) { Array.prototype.forEach.call(n.children || [], (c) => { if (cls != null && c.classList && c.classList.contains(cls)) out.push(c); walk(c); }); })(el);   // children 可能是 HTMLCollection 形状（withHtmlCollectionChildren），不能假定数组
     return out;
   };
   el.querySelector = (s) => el.querySelectorAll(s)[0] || null;
@@ -261,6 +279,7 @@ function mkCtx(over) {
     zuMascotMountPreview: (stage, pose) => { previewCalls.mount.push([stage, pose]); },
     zuMascotStopPreview: () => { previewCalls.stop += 1; },
     zuMascotMasterOf: () => true,
+    ZU_MASCOT_PETKEY_NATIVE: REAL.table,
     zuPetClient: client,
     zuPetMenu: { open(o) { menuCalls.push(o); return { close() {} }; }, close() {}, isOpen: () => false },
     zuPetQuota: { previewSet: (v) => { previewCalls.quota.push(v); } },
@@ -306,6 +325,15 @@ test('分片静态纪律：顶层零副作用、禁词、无内联 svg、形参�
   const sandbox = {};
   vm.runInNewContext(SRC, sandbox, { filename: '05-pet-center-ui.js' });
   for (const k of Object.keys(sandbox)) assert.ok(/^(petCenter|zuPetCenter|ZU_PET_CENTER)/.test(k), '顶层名带分片前缀: ' + k);
+});
+test('分片静态纪律：宠物各分片不得对 .children 直接用数组方法（HTMLCollection 没有 slice/map/forEach，真机抛错且被守卫吞掉）', () => {
+  const dir = path.join(ROOT, 'src', 'overlay');
+  const parts = fs.readdirSync(dir).filter((n) => /^05-pet-.*\.js$/.test(n) || n === '05-pixel-mascot.js').sort();
+  assert.ok(parts.length >= 10, '宠物分片清单要能被读到：' + parts.length);
+  for (const f of parts) {
+    const src = readOverlayPart(f);
+    assert.ok(!/\.children\.(slice|map|forEach|filter|find|some|every|reduce)\(/.test(src), f + ': el.children 是 HTMLCollection，先 Array.prototype.slice.call 再用');
+  }
 });
 
 /* ---------- Tab 状态机 ---------- */
@@ -477,7 +505,7 @@ test('solo 应用：在阵容内隐藏其它 actor；未上场素材回退静态
   const ctx = mkCtx(); load(ctx);
   const s = makeSection(ctx);
   const mkActor = (sp) => { const a = mkEl('div', 'zu-mascot-actor'); a.setAttribute('data-species', sp); s.stage.appendChild(a); return a; };
-  const g = mkActor('g'); const c = mkActor('c'); const px = mkActor('petdex-p1');
+  const g = mkActor('glm'); const c = mkActor('clawd'); const px = mkActor('petdex-p1');   // 真机 data-species：原生是种类名、第三方是库包键
   ctx.zuPetCenter.sync(s.sec);
   s.solo.value = 'native:g';
   s.solo.dispatch('change');
@@ -496,6 +524,56 @@ test('solo 应用：在阵容内隐藏其它 actor；未上场素材回退静态
   assert.ok(note.length >= 1, '静态预览标注出现');
   s.solo.value = '';
   s.solo.dispatch('change');
+  ctx.zuPetCenter.stopPreview();
+});
+
+/* ---------- 原生 solo 按种类名对号（v581 真机缺陷：拿阵容键比 data-species，原生永远匹配不上） ---------- */
+/* 期望集不重写分片的判断：每个 actor 的身份键取自真代码 zuMascotActorPetKey（种类名 → native:键），
+ * 「可见」= 身份键等于所选值，或选的是 mini 组（native:m）而身份键是 native:m0|m1|m2。 */
+test('原生 solo：舞台 data-species 是真机形态的种类名，六个原生选项各自只留对号伙伴；未上场的原生画对应种类的静态帧', () => {
+  const draws = [];
+  const ctx = mkCtx({ zuMascotDraw: (_g, kind, pose) => { draws.push([kind, pose]); } });
+  const mkEl0 = ctx.document.createElement;
+  ctx.document.createElement = (t) => { const el = mkEl0(t); if (String(t).toLowerCase() === 'canvas') el.getContext = () => ({}); return el; };   // 静态帧画布要能取 2d 上下文
+  load(ctx);
+  const s = makeSection(ctx);
+  const full = [...realNativeList({ g: 1, c: 1, k: 1, d: 1, w: 1, m: 1 })];
+  assert.deepEqual(full, ['glm', 'clawd', 'cat', 'dragon', 'whale', 'cowboy', 'shades', 'wizard'], '真代码全阵容的种类名（= 真机 data-species）');
+  for (const sp of full) { const a = mkEl('div', 'zu-mascot-actor'); a.setAttribute('data-species', sp); s.stage.appendChild(a); }
+  const px = mkEl('div', 'zu-mascot-actor'); px.setAttribute('data-species', 'petdex-p1'); s.stage.appendChild(px);
+  ctx.zuPetCenter.sync(s.sec);
+  ctx.zuPetCenter.setTab('preview');
+  const visible = () => s.stage.querySelectorAll('.zu-mascot-actor').filter((a) => !a.hidden).map((a) => a.getAttribute('data-species'));
+  const expectVisible = (key) => full.filter((sp) => {
+    const pk = REAL.actorPetKey({ kind: sp });
+    return pk === 'native:' + key || (key === 'm' && /^native:m[0-2]?$/.test(pk));
+  });
+  assert.deepEqual(expectVisible('m'), ['cowboy', 'shades', 'wizard'], '夹具自检：mini 组三只');
+  for (const key of ['g', 'c', 'k', 'd', 'w', 'm']) {
+    s.solo.value = 'native:' + key;
+    s.solo.dispatch('change');
+    assert.deepEqual(visible(), expectVisible(key), 'native:' + key + ' 只留对号伙伴');
+    assert.equal(s.stage.querySelectorAll('.zu-pet3-solostatic').length, 0, '目标在场：不出静态框');
+  }
+  assert.deepEqual(visible(), ['cowboy', 'shades', 'wizard']);
+  s.solo.value = 'petdex-p1';
+  s.solo.dispatch('change');
+  assert.deepEqual(visible(), ['petdex-p1'], '第三方：data-species 就是库包键');
+  /* 未上场的原生（阵容里没有它）：静态帧画的是该键对应的种类；以前把键当种类名传给 zuMascotDraw，画出来是空白 */
+  s.stage.innerHTML = '';
+  const drg = mkEl('div', 'zu-mascot-actor'); drg.setAttribute('data-species', 'dragon'); s.stage.appendChild(drg);   // 场上只剩白龙
+  for (const [key, species] of [['k', 'cat'], ['g', 'glm'], ['c', 'clawd'], ['w', 'whale'], ['m', 'cowboy']]) {
+    draws.length = 0;
+    s.solo.value = 'native:' + key;
+    s.solo.dispatch('change');
+    assert.deepEqual(visible(), [], 'native:' + key + ' 未上场：在场的都藏起来');
+    assert.equal(s.stage.querySelectorAll('.zu-pet3-solostatic').length, 1, '恰好一个静态框');
+    assert.ok(full.includes(species), '期望值是真机种类名');
+    assert.deepEqual(draws, [[species, 'idle']], 'zuMascotDraw 收到种类名而不是阵容键');
+  }
+  s.solo.value = '';
+  s.solo.dispatch('change');
+  assert.deepEqual(visible(), ['dragon'], '回到当前阵容全部可见');
   ctx.zuPetCenter.stopPreview();
 });
 
@@ -714,4 +792,219 @@ test('集成：模板骨架含天气面板挂载点、聊天背景授权开关�
   assert.ok(html.indexOf('data-bcfg="weather.chatContextConsent"') > 0, '聊天背景授权开关');
   assert.ok(/class="zu-pet3-text"[^>]*data-bcfg="chat\.providerId"/.test(html) && /class="zu-pet3-text"[^>]*data-bcfg="chat\.modelId"/.test(html), '固定模型文本行');
   assert.ok(html.indexOf('class="zu-pet3-env-host"') < html.indexOf('class="zu-pet3-env-fallback"'), '挂载点在回退容器之前');
+});
+
+/* ---------- 真实 DOM 形状：children 是 HTMLCollection（没有数组方法） ---------- */
+/* 迷你 DOM 把 children 做成数组，数组方法在夹具里能用、在浏览器里抛 TypeError 并被 sync 调用处的守卫吞掉
+ * （v581 真机：「预览对象」下拉 0 个选项、sync 自此中断、其后的互动设置回填不执行）。这里把元素的 children
+ * 换成 HTMLCollection 形状的对象，appendChild / removeChild / textContent="" 按真实语义改集合。 */
+function withHtmlCollectionChildren(el, ctx) {
+  const col = {
+    length: 0,
+    item(i) { return this[i] || null; },
+    [Symbol.iterator]() { let i = 0; const self = this; return { next() { return i < self.length ? { value: self[i++], done: false } : { value: undefined, done: true }; } }; },
+  };
+  el.children = col;
+  el.appendChild = (c) => { col[col.length++] = c; c._parent = el; return c; };
+  el.removeChild = (c) => {
+    for (let i = 0; i < col.length; i++) {
+      if (col[i] !== c) continue;
+      for (let j = i; j + 1 < col.length; j++) col[j] = col[j + 1];
+      delete col[col.length - 1]; col.length--; c._parent = null; return c;
+    }
+    return null;
+  };
+  el.remove = () => { if (el._parent && el._parent.removeChild) el._parent.removeChild(el); };
+  Object.defineProperty(el, 'textContent', { configurable: true, get: () => el._text || '', set(v) { el._text = v; if (v === '') while (col.length) el.removeChild(col[0]); } });
+  /* 之后经 document.createElement 新建的节点（option）：remove() 走父节点的 removeChild，同真实 DOM */
+  const mk = ctx.document.createElement;
+  ctx.document.createElement = (t) => { const e = mk(t); e.remove = () => { if (e._parent && e._parent.removeChild) e._parent.removeChild(e); }; return e; };
+  return el;
+}
+test('children 是 HTMLCollection 时：sync 不抛错，「预览对象」下拉 7 个选项、默认「当前阵容」；选择后再 sync 保持选中；互动设置回填不被中断', () => {
+  const bhvDoc = {
+    work: { enabled: false, bubble: true, showTaskDetails: false }, balance: { enabled: true, lowThreshold: 20 },
+    physics: { preset: 'bouncy', enabled: true, freeThrow: false }, sleep: { dreamEnabled: true },
+    notification: { enabled: false, whenFocused: false, completion: false, goal: true, waiting: true, error: true, exhausted: true },
+    whisper: { mode: 'normal', customMin: 8, autoAI: false, dailyMax: 20 }, chat: { mode: 'follow', providerId: null, modelId: null, historyRounds: 6, outputLimit: 512 },
+    weather: { mode: 'manual', city: null, lookupConsent: false, ipConsent: false, chatContextConsent: false }, pets: {},
+  };
+  const ctx = mkCtx({ zuPetBhv: { cfg: () => bhvDoc, setCfg: (patch, done) => { if (done) done({}); }, onCfg: () => () => {}, previewSet() {} } });
+  load(ctx);
+  const s = makeSection(ctx);
+  withHtmlCollectionChildren(s.solo, ctx);
+  s.solo.appendChild(mkEl('option'));   // 上一轮留下的旧选项：要先清掉
+  assert.doesNotThrow(() => ctx.zuPetCenter.sync(s.sec), 'v581 真机缺陷：petCenterClearChildren 里的 el.children.slice() 在这里抛 TypeError');
+  const opts = Array.prototype.slice.call(s.solo.children);
+  assert.deepEqual(opts.map((o) => [o.value, o.textContent]), [['', '当前阵容'], ['native:g', 'GLM 小智'], ['native:c', 'Claude 蟹'], ['native:k', 'Gemini 猫'], ['native:d', 'GPT 白龙'], ['native:w', 'DeepSeek 蓝鲸'], ['native:m', '迷你小蟹角']]);
+  assert.equal(s.solo.value, '', '默认 = 当前阵容');
+  const q = (cls, p) => s.settings.querySelectorAll(cls).filter((el) => el.getAttribute('data-bcfg') === p)[0];
+  assert.equal(q('.zu-pet3-chk', 'work.bubble').checked, true, 'sync 没在预览 pane 中断：互动设置照常回填');
+  assert.equal(q('.zu-pet3-chk', 'work.bubble').disabled, true, 'work.enabled=false → bubble 禁用');
+  s.solo.value = 'native:k';
+  s.solo.dispatch('change');
+  assert.equal(ctx.zuPetCenterSolo, 'native:k');
+  ctx.zuPetCenter.sync(s.sec);
+  assert.equal(s.solo.children.length, 7, '重 sync 重建选项');
+  assert.equal(s.solo.value, 'native:k', '保持选中');
+});
+test('第三方静态帧：素材已缓存时 loadAsset 同步回执，画框已先挂上舞台，首帧画得出来；异步回执同样画得出；回执到达前已切走则不建 adapter；离开即释放', async () => {
+  let s, mode = 'sync';   // sync = 缓存命中（用户先看过「宠物管理」页缩略图后的常态）：loadAsset 立刻回执、adapter 立刻就绪
+  const draws = [], asked = [];
+  let created = 0;
+  const topOf = (n) => { let x = n; while (x && x._parent) x = x._parent; return x; };
+  const ctx = mkCtx({
+    petLibClient: () => ctx.__client,
+    zuPetCreateSpriteAdapter: (opts) => {
+      created++;
+      const ad = { disposed: false, released: 0, animator: { enter() {} }, frameAt() {},
+        draw(g) { draws.push({ cv: g._cv, boxesOnStage: s.stage.querySelectorAll('.zu-pet3-solostatic').length }); },
+        dispose() { this.disposed = true; this.released++; } };
+      if (mode === 'sync') opts.onReady(ad);
+      else setTimeout(() => { if (!ad.disposed) opts.onReady(ad); }, 0);   // 异步：位图解码晚一步才就绪
+      return ad;
+    },
+  });
+  /* 画布的 isConnected 按真实语义：挂在 section 树里才算连着（迷你 DOM 缺省恒为 true，测不出「画框还没挂上/已撤掉」） */
+  const mkEl0 = ctx.document.createElement;
+  ctx.document.createElement = (t) => {
+    const el = mkEl0(t);
+    if (String(t).toLowerCase() !== 'canvas') return el;
+    const cv = Object.create(el);
+    Object.defineProperty(cv, 'isConnected', { get() { const t0 = topOf(cv); return !!t0 && t0.tagName === 'SECTION'; } });
+    el.getContext = () => ({ _cv: cv });
+    return cv;
+  };
+  load(ctx);
+  s = makeSection(ctx);
+  ctx.__client.packages = [pkg('petdex-p9', 2)];
+  ctx.__client.loadAsset = (key, sha, done) => {
+    asked.push([key, sha, mode]);
+    if (mode === 'sync') done({ ok: true, blob: { size: 9 }, cached: true });
+    else setTimeout(() => done({ ok: true, blob: { size: 9 }, cached: true }), 0);
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 10));
+  ctx.zuPetCenter.sync(s.sec);
+  ctx.zuPetCenter.setTab('preview');
+  /* 同步回执 */
+  s.solo.value = 'petdex-p9';
+  s.solo.dispatch('change');
+  assert.deepEqual(asked, [['petdex-p9', 'b'.repeat(64), 'sync']], '取素材一次');
+  assert.equal(created, 1);
+  assert.equal(draws.length, 1, '首帧画了（真机缺陷：画框在取素材之后才挂上舞台，同步回执里画布还没连上 → 直接放弃，静态帧永远空白）');
+  assert.equal(draws[0].boxesOnStage, 1, '画的时候画框已经在舞台里');
+  const boxes = s.stage.querySelectorAll('.zu-pet3-solostatic');
+  assert.equal(boxes.length, 1, '恰好一个静态框');
+  const cv = boxes[0].children.filter((c) => c.tagName === 'CANVAS')[0];   // 迷你 DOM 只认单类选择器
+  assert.equal(cv, draws[0].cv, '画的就是静态框里的画布');
+  assert.equal(cv.width, 72);
+  assert.equal(cv.height, 78);
+  const ad1 = ctx.zuPetCenterStaticAd;
+  assert.ok(ad1, '静态 adapter 记在案，离开时能释放');
+  s.solo.value = '';
+  s.solo.dispatch('change');
+  assert.equal(ad1.released, 1, '回到当前阵容释放静态 adapter');
+  assert.equal(ctx.zuPetCenterStaticAd, null);
+  /* 异步回执：到了再画 */
+  mode = 'async';
+  s.solo.value = 'petdex-p9';
+  s.solo.dispatch('change');
+  assert.equal(draws.length, 1, '异步回执还没到');
+  await tick();
+  assert.equal(draws.length, 2, '异步回执到了再画');
+  assert.equal(draws[1].boxesOnStage, 1);
+  const ad2 = ctx.zuPetCenterStaticAd;
+  /* 异步回执到达前用户已切走：画框已撤，回执里不建 adapter、不画 */
+  s.solo.value = 'petdex-p8';
+  ctx.__client.packages.push(pkg('petdex-p8', 2));
+  s.solo.dispatch('change');
+  assert.equal(created, 2, '回执未到，还没建 adapter');
+  s.solo.value = '';
+  s.solo.dispatch('change');
+  assert.equal(ad2.released, 1);
+  await tick();
+  assert.equal(created, 2, '画框已撤：迟到的回执不建 adapter');
+  assert.equal(draws.length, 2, '也不画');
+  assert.equal(s.stage.querySelectorAll('.zu-pet3-solostatic').length, 0);
+  ctx.zuPetCenter.stopPreview();
+  assert.equal(ctx.zuPetCenterStaticAd, null, 'stopPreview 后没有残留的静态 adapter');
+});
+test('petCenterClearChildren：HTMLCollection 形状的 children 不抛错、逐个摘除、文本清空', () => {
+  const ctx = mkCtx(); load(ctx);
+  const el = withHtmlCollectionChildren(mkEl('div'), ctx);
+  const a = ctx.document.createElement('option'), b = ctx.document.createElement('option');
+  el.appendChild(a); el.appendChild(b);
+  el._text = 'leftover';
+  assert.equal(el.children.length, 2);
+  assert.doesNotThrow(() => ctx.petCenterClearChildren(el));
+  assert.equal(el.children.length, 0);
+  assert.equal(el.textContent, '');
+  assert.equal(a._parent, null);
+  assert.equal(b._parent, null);
+});
+
+/* ---------- 假 MutationObserver：舞台 childList 变化后投递回调（v581 真机：回调里清框再重建，页面死循环） ---------- */
+/* 真实观察器在当前同步段结束后的微任务里投递；这里在 settle() 的每一轮把待投递的观察器各投一次。
+ * 正常流程几轮就收敛；回调每次都改舞台子节点的话投递会一直继续——超过上限记为风暴，用例失败而不是挂死。 */
+test('solo 观察器不会自激：目标不在阵容时静态框只建一次；阵容重建后过滤重应用；目标上场即撤框；回到当前阵容即断开', async () => {
+  const ctx = mkCtx(); load(ctx);
+  const observers = [];
+  ctx.MutationObserver = class {   // 分片在调用时才查 typeof MutationObserver，load 之后挂上也生效
+    constructor(cb) { this.cb = cb; this.active = false; this.target = null; observers.push(this); }
+    observe(t) { this.target = t; this.active = true; }
+    disconnect() { this.active = false; this.target = null; }
+  };
+  const s = makeSection(ctx);
+  const glm = mkEl('div', 'zu-mascot-actor'); glm.setAttribute('data-species', 'glm'); s.stage.appendChild(glm);
+  ctx.zuPetCenter.sync(s.sec);
+  ctx.zuPetCenter.setTab('preview');
+  const pending = new Set();
+  let deliveries = 0, storm = false;
+  childListHook = (el) => { for (const o of observers) if (o.active && o.target === el) pending.add(o); };
+  const settle = async () => {
+    for (let round = 0; round < 40; round++) {
+      if (pending.size) {
+        const list = [...pending]; pending.clear();
+        for (const o of list) {
+          deliveries++;
+          if (deliveries > 40) { storm = true; pending.clear(); break; }
+          o.cb([{ type: 'childList' }]);
+        }
+      }
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  };
+  const boxes = () => s.stage.querySelectorAll('.zu-pet3-solostatic').length;
+  try {
+    s.solo.value = 'native:k';   // Gemini 猫不在阵容里 → 静态框
+    s.solo.dispatch('change');
+    await settle();
+    assert.equal(storm, false, '观察器回调必须收敛（真机：渲染进程 100%+ CPU 卡死），投递 ' + deliveries + ' 次');
+    assert.equal(boxes(), 1, '静态框恰好一个');
+    assert.equal(glm.hidden, true, '在场的 GLM 隐藏');
+    assert.equal(observers.length, 1);
+    assert.ok(observers[0].active, 'solo 期间观察器在岗');
+    assert.ok(deliveries <= 3, '选择一次的投递次数很少：' + deliveries);
+    /* 阵容重建（舞台清空来了新 actor）：过滤重应用，静态框补回且只有一个 */
+    s.stage.innerHTML = '';
+    const glm2 = mkEl('div', 'zu-mascot-actor'); glm2.setAttribute('data-species', 'glm'); s.stage.appendChild(glm2);
+    await settle();
+    assert.equal(storm, false);
+    assert.equal(glm2.hidden, true, '新 actor 也被过滤');
+    assert.equal(boxes(), 1, '重建后静态框仍恰好一个');
+    /* 目标上了场：静态框撤掉，只留它 */
+    const cat = mkEl('div', 'zu-mascot-actor'); cat.setAttribute('data-species', 'cat'); s.stage.appendChild(cat);
+    await settle();
+    assert.equal(storm, false);
+    assert.equal(cat.hidden, false, '目标 actor 可见');
+    assert.equal(boxes(), 0, '目标已上场，静态框撤掉');
+    /* 回到当前阵容：全部可见、观察器断开 */
+    s.solo.value = '';
+    s.solo.dispatch('change');
+    await settle();
+    assert.equal(storm, false);
+    assert.equal(glm2.hidden, false);
+    assert.equal(cat.hidden, false);
+    assert.equal(observers[0].active, false, '离开 solo 断开观察器');
+  } finally { childListHook = null; }
 });
