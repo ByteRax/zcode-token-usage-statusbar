@@ -247,7 +247,7 @@ python3 scripts/build_pet.py --check
 python3 sync_plugin.py --check
 python3 -B scripts/check_ui_consistency.py --check   # UI 一致性静态棘轮（specs/ui-design-system.md §7），对照 scripts/ui_consistency_baseline.json
 python3 -B scripts/ui_lab_build.py --check            # UI Lab 生成物同源校验（specs/ui-design-system.md §13）：改了被 Lab 加载的文件就先去掉 --check 重新生成
-python3 -B scripts/check_all.py   # 上面全部的一键跑法：预检去重后有界并行，两套测试并行，汇总失败用例名，带进程树内存看门狗
+python3 -B scripts/check_all.py   # 上面全部的一键跑法：预检去重后有界并行，两套测试并行，汇总失败用例名，带进程树内存看门狗；不带真机防护——机器上有运行中的 ZCode 时先给 PATH 前置一个连不上 127.0.0.1:9229 的 curl 桩，否则两个真机几何套件会接管真实窗口（见 [.zcode/rules/tests.md](.zcode/rules/tests.md)）
 python3 -B scripts/check_all.py --changed   # 迭代用：按相对 fork/main 的变更保守选测；证明不了覆盖面就回退全量并打印原因（不是全量通过）
 python3 -B scripts/check_all.py --plan      # 只读预览选测计划与理由（不跑测试、不建目录、不拿锁）
 ```
