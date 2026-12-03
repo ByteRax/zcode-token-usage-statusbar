@@ -33,6 +33,7 @@
 - 布局：`index.json`（权威索引，原子替换）、`config.json`、`packages/<key>/gen-<n>/`（不可变代际：manifest + 图集）、`tmp/stage-*/`（带 `.owner` 标记）、`index.json.lock`。
 - 写序：校验完整 stage → rename 进代际目录 → 原子替换索引 → 通知 → 回收旧代际（索引无引用且超龄才删）。读者只会看到完整的旧索引或新索引。
 - 并发：主进程内串行队列 + 跨进程锁（O_EXCL；主人进程已死或锁龄超 30s 才接管；只释放内容核对本进程的锁）。崩溃恢复幂等：只清自己命名空间下带标记且超龄的 stage、索引无引用且超龄的代际；索引损坏一律 fail-closed（`corrupt`），保留原字节不重建。
+- Windows 权限与持久化（2026-12-04 每日巡检修订）：首建库根的 ACL 收紧走异步 PowerShell（照 account-core 的 issue #638 修法：同步冷启会冻结主进程；失败记日志继续、权限维持默认；每会话至多一次，同进程删库重建不重设）；stage→gen 目录 rename 与全部原子替换共用 EPERM/EBUSY/EACCES 有界重试；三条写链（索引/配置/内置状态）在 rename 前 fsync 源文件（尽力而为），防掉电留下半截索引触发永久 fail-closed。
 - 上限（caps，常量带测试）：可见 actor 16（v557 起原 8，含 mini 变体）、包 50、编码素材总量 128 MiB；超限拒绝新增，不静默驱逐。
 
 ## 5. 配置
