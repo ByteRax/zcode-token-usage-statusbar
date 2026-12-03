@@ -30,6 +30,12 @@ function zuPatchRawSetTimeout(fn, ms) {
 function zuPatchRawClearTimeout(t) {
   try { if (ZU_PATCH_RAW_CLEAR_TIMEOUT) ZU_PATCH_RAW_CLEAR_TIMEOUT(t); else if (typeof clearTimeout === "function") clearTimeout(t); } catch (e) { }
 }
+/* v0.4.6：插件自身定时回调计时——经观测分片的 zuPerfSelfWrap 包一层（单次同步耗时 ≥16ms 记一条 self），
+ * 不改时机、参数、返回值。观测分片缺席（切片沙箱）时原样直通。 */
+function zuPatchSelfTimeout(fn, ms) {
+  try { if (typeof zuPerfSelfWrap === "function") return zuPatchRawSetTimeout(zuPerfSelfWrap(fn), ms); } catch (e) { }
+  return zuPatchRawSetTimeout(fn, ms);
+}
 
 /* 场景下限常量（phase0/06 §1 原值）：throttle 基础窗口走 cfg.throttleMs（默认 120，clamp 30–1000） */
 var ZU_PATCH_FLOOR_SWITCH_MS = 250;      // 真实切会话 10s 冷静期
@@ -37,6 +43,7 @@ var ZU_PATCH_SWITCH_WINDOW_MS = 10000;
 var ZU_PATCH_FLOOR_HIDDEN_MS = 1000;     // 后台窗口（Chromium 后台定时器本就 1/min）
 var ZU_PATCH_FLOOR_PANEHOLD_MS = 300;    // 面板常开期
 var ZU_PATCH_FLOOR_QUIET_MS = 400;       // 面板期进一步合并（实验）
+var ZU_PATCH_STORM_FLOOR_MS = 300;       // 连续卡顿风暴期（实验，v0.4.6）：与自适应最高一档相同
 var ZU_PATCH_FLOOR_REFOCUS_MS = 400;     // 回前台 700ms 保护窗内
 var ZU_PATCH_ADAPT_HI_MS = 300, ZU_PATCH_ADAPT_LO_MS = 200;   // 帧 P95 ≥150 / ≥80
 var ZU_PATCH_FRAME_STALE_MS = 30000;     // 帧样本过期界（观测窗 30s）
@@ -585,6 +592,73 @@ function zuPatchFocusListeners(on) {
 var ZU_PATCH_SCROLL_AT = -1;
 var ZU_PATCH_MASK_TIMER = null, ZU_PATCH_MASK_DEADLINE = 0;
 var ZU_PATCH_SCROLL_BOUND = false;
+/* v0.4.6 遮罩自检：宿主 4.x 的消息层已经没有渐隐，开关开着也不再写 data-zu-patch-mask。
+ * 判断在下一帧里读一次计算样式（样式本来就要在那一帧重算，不额外强制布局），不在滚动事件处理里同步执行，
+ * 也不新增定时器。暂停观测期间不读文档、不写属性。判断结果只在内存，不写 localStorage。 */
+var ZU_PATCH_MASK_STATE = -1;          /* -1 未判断 / 0 无遮罩 / 1 有遮罩 */
+var ZU_PATCH_MASK_CHECKED_AT = 0;
+var ZU_PATCH_MASK_EL = null;
+var ZU_PATCH_MASK_RAF = 0;
+var ZU_PATCH_MASK_RECHECK_MS = 60000;  /* 判断结果的有效期；只在滚动/面板重建时顺带复核，不新增定时器 */
+var ZU_PATCH_MASK_RETRY_MS = 1000;     /* 判断不出时最多每秒重试一次，不锁满 60 秒 */
+var ZU_PATCH_MESSAGE_LAYER_SEL = '[data-v4-timeline-message-layer="true"]';
+
+function zuPatchMaskState() { return ZU_PATCH_MASK_STATE; }
+function zuPatchMaskProbeCancel() {
+  if (ZU_PATCH_MASK_RAF) { try { cancelAnimationFrame(ZU_PATCH_MASK_RAF); } catch (e) { } ZU_PATCH_MASK_RAF = 0; }
+}
+function zuPatchMaskProbeReset() {
+  zuPatchMaskProbeCancel();
+  ZU_PATCH_MASK_STATE = -1;
+  ZU_PATCH_MASK_CHECKED_AT = 0;
+  ZU_PATCH_MASK_EL = null;
+}
+function zuPatchMaskWanted() {
+  return !!(zuPatchWants("mask") && zuPatchAppliedState("mask") === "applied");
+}
+function zuPatchMaskProbeSchedule() {
+  if (!zuPatchMaskWanted() || ZU_PATCH_MASK_RAF) return;
+  var now = zuPatchNow();
+  var wait = ZU_PATCH_MASK_STATE === -1 ? ZU_PATCH_MASK_RETRY_MS : ZU_PATCH_MASK_RECHECK_MS;
+  var isStale = !ZU_PATCH_MASK_CHECKED_AT || now - ZU_PATCH_MASK_CHECKED_AT >= wait;
+  var gone = !!ZU_PATCH_MASK_EL && !ZU_PATCH_MASK_EL.isConnected;
+  if (!(isStale || gone)) return;
+  try { ZU_PATCH_MASK_RAF = requestAnimationFrame(zuPatchMaskJudge); } catch (e) { ZU_PATCH_MASK_RAF = 0; }
+}
+function zuPatchMaskJudge() {
+  ZU_PATCH_MASK_RAF = 0;
+  try {
+    if (stale()) return;
+    var el = null;
+    if (typeof document.querySelector === "function") el = document.querySelector(ZU_PATCH_MESSAGE_LAYER_SEL);
+    var next = -1;
+    if (el) {
+      var v = null;
+      if (typeof window.getComputedStyle === "function") {
+        var cs = window.getComputedStyle(el);
+        if (cs) v = String(cs.maskImage || cs.webkitMaskImage || "");
+      }
+      /* 读不到计算样式（或样式对象里没有这个属性）时保持「未判断」：不能把「没读到」说成「宿主已移除」 */
+      if (v !== null) { v = v.trim(); next = !v ? -1 : (/^none$/i.test(v) ? 0 : 1); }
+    }
+    ZU_PATCH_MASK_EL = el;
+    ZU_PATCH_MASK_CHECKED_AT = zuPatchNow();
+    ZU_PATCH_MASK_STATE = next;
+    /* v0.4.6：判定即生效——有遮罩就地补属性与 180ms 定时器（首个滚动手势不再漏优化），
+     * 没有则走 inactive 分支（幂等清理）。 */
+    if (next === 1) {
+      zuPatchRootAttr("mask", true);
+      ZU_PATCH_MASK_DEADLINE = zuPatchNow() + ZU_PATCH_MASK_IDLE_MS;
+      if (!ZU_PATCH_MASK_TIMER) ZU_PATCH_MASK_TIMER = zuPatchSelfTimeout(zuPatchMaskIdleCheck, ZU_PATCH_MASK_IDLE_MS);
+    } else {
+      zuPatchRootAttr("mask", false);
+      if (ZU_PATCH_MASK_TIMER) { zuPatchRawClearTimeout(ZU_PATCH_MASK_TIMER); ZU_PATCH_MASK_TIMER = null; }
+      ZU_PATCH_MASK_DEADLINE = 0;
+    }
+  } catch (e) {
+    ZU_PATCH_MASK_STATE = -1;
+  }
+}
 
 function zuPatchMaskIdleCheck() {
   ZU_PATCH_MASK_TIMER = null;
@@ -592,7 +666,7 @@ function zuPatchMaskIdleCheck() {
   var left = ZU_PATCH_MASK_DEADLINE - zuPatchNow();
   if (left > 0 && zuPatchAppliedState("mask") === "applied") {
     // deadline + 单定时器自重排：不给每个 scroll 事件 clearTimeout 制造抖动
-    ZU_PATCH_MASK_TIMER = zuPatchRawSetTimeout(zuPatchMaskIdleCheck, Math.ceil(left));
+    ZU_PATCH_MASK_TIMER = zuPatchSelfTimeout(zuPatchMaskIdleCheck, Math.ceil(left));
     return;
   }
   ZU_PATCH_MASK_DEADLINE = 0;
@@ -609,9 +683,12 @@ function zuPatchOnDocScroll(ev) {
     if (!hit) return;
     if (zuPatchAppliedState("pace") === "applied") ZU_PATCH_SCROLL_AT = zuPatchNow();
     if (zuPatchAppliedState("mask") !== "applied") return;
+    /* v0.4.6：首次滚动后的下一帧自检一次；宿主已无遮罩就不写属性、不挂定时器 */
+    zuPatchMaskProbeSchedule();
+    if (ZU_PATCH_MASK_STATE !== 1) return;
     zuPatchRootAttr("mask", true);
     ZU_PATCH_MASK_DEADLINE = zuPatchNow() + ZU_PATCH_MASK_IDLE_MS;
-    if (!ZU_PATCH_MASK_TIMER) ZU_PATCH_MASK_TIMER = zuPatchRawSetTimeout(zuPatchMaskIdleCheck, ZU_PATCH_MASK_IDLE_MS);
+    if (!ZU_PATCH_MASK_TIMER) ZU_PATCH_MASK_TIMER = zuPatchSelfTimeout(zuPatchMaskIdleCheck, ZU_PATCH_MASK_IDLE_MS);
   } catch (e) { }
 }
 
@@ -625,6 +702,7 @@ function zuPatchScrollListener(on) {
       ZU_PATCH_SCROLL_BOUND = false;
       if (ZU_PATCH_MASK_TIMER) { zuPatchRawClearTimeout(ZU_PATCH_MASK_TIMER); ZU_PATCH_MASK_TIMER = null; }
       ZU_PATCH_MASK_DEADLINE = 0;
+      zuPatchMaskProbeReset();   /* v0.4.6：暂停观测时一并收起自检（摘属性、清定时器、取消未执行的判断） */
       zuPatchRootAttr("mask", false);
     }
   } catch (e) { }
@@ -731,6 +809,15 @@ function zuPatchAdaptiveFloor() {
   } catch (e) { return 0; }
 }
 
+/* v0.4.6 5.8 风暴期：stormGuard 补丁 + 合并刷新（throttle）+ 卡顿来源定位（laf 观测）同时开着才启用。
+ * 数据只来自 LoAF 观察器回调（observe 分片），补丁侧只读它的 active 状态。 */
+function zuPatchStormWanted() {
+  try {
+    var cfg = zuRcCfg();
+    return !!(zuPatchWants("stormGuard") && cfg && cfg.observe && cfg.observations && cfg.observations.laf);
+  } catch (e) { return false; }
+}
+
 function zuPatchEffMs(now) {
   var ms = zuPatchThrottleBase();
   if (ZU_PATCH_BUDGET_MS > ms) ms = ZU_PATCH_BUDGET_MS;   // 成本预算间隔：max 合成，不串联
@@ -760,6 +847,11 @@ function zuPatchEffMs(now) {
   if (cached > ms) ms = cached;
   if (zuPatchAppliedState("quiet") === "applied" && zuPatchPaneOpenNow() && ZU_PATCH_FLOOR_QUIET_MS > ms) ms = ZU_PATCH_FLOOR_QUIET_MS;
   if (zuPatchAppliedState("refocus") === "applied" && ZU_PATCH_REFOCUS_UNTIL && now < ZU_PATCH_REFOCUS_UNTIL && ZU_PATCH_FLOOR_REFOCUS_MS > ms) ms = ZU_PATCH_FLOOR_REFOCUS_MS;
+  /* v0.4.6 5.8：风暴期下限同样不进缓存——进入/退出都要当拍生效，退出后不拖尾 */
+  if (zuPatchStormWanted()) {
+    if (typeof zuPerfStormPrune === "function") zuPerfStormPrune(now);
+    if (typeof zuPerfStormActive === "function" && zuPerfStormActive() && ZU_PATCH_STORM_FLOOR_MS > ms) ms = ZU_PATCH_STORM_FLOOR_MS;
+  }
   return ms;
 }
 
@@ -816,7 +908,7 @@ function zuPatchMakeThrottleSubscribe(origSubscribe) {
       if (zuPatchAppliedState("hidden") === "applied" && zuPatchDocHidden()) {
         if (!pending) {
           pending = true;
-          timer = zuPatchRawSetTimeout(function () { timer = null; pending = false; fire(); }, ZU_PATCH_FLOOR_HIDDEN_MS);
+          timer = zuPatchSelfTimeout(function throttledFlush() { timer = null; pending = false; fire(); }, ZU_PATCH_FLOOR_HIDDEN_MS);
         }
         return;
       }
@@ -829,7 +921,7 @@ function zuPatchMakeThrottleSubscribe(origSubscribe) {
       } else if (!pending) {
         // 只在 pending 空时排一个尾随定时器：持续流式不无限推迟，窗口届满必达
         pending = true;
-        timer = zuPatchRawSetTimeout(function () { timer = null; pending = false; fire(); }, wait);
+        timer = zuPatchSelfTimeout(function throttledFlush() { timer = null; pending = false; fire(); }, wait);
       }
     }
     var flushNow = function () {
@@ -1353,6 +1445,7 @@ function zuPatchTeardownAll(reason) {
   }
   ZU_PATCH_BIG_WAS_APPLIED = false;
   zuPatchStyleRemove();
+  zuPatchMaskProbeReset();   /* v0.4.6：撤自检（摘属性、清定时器、取消未执行的判断） */
   zuPatchRootAttr("mask", false);
   zuPatchRootAttr("cv", false);
   zuPatchStampAll("off", String(reason || ""));
@@ -1495,6 +1588,16 @@ function zuPatchSync() {
     zuPatchStatusState("quiet", "off", "");
   }
 
+  /* stormGuard：连续卡顿时放慢刷新（实验；依赖 throttle + laf 观测） */
+  if (zuPatchWants("stormGuard")) {
+    if (!zuPatchDirectGate("stormGuard")) { /* unverified：包装的风暴期分支只认 applied */ }
+    else if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("stormGuard", "deferred", "needs-throttle");
+    else if (!zuPatchStormWanted()) zuPatchStatusState("stormGuard", "deferred", "needs-laf");
+    else zuPatchStatusState("stormGuard", "applied", "");
+  } else {
+    zuPatchStatusState("stormGuard", "off", "");
+  }
+
   /* mask：滚动期关消息层遮罩（CSS 属性补丁；选择器失配 → unverified） */
   if (zuPatchWants("mask")) {
     if (!zuPatchDirectGate("mask")) {
@@ -1507,9 +1610,11 @@ function zuPatchSync() {
       zuPatchStyleEnsure();
       zuPatchScrollListener(true);
       zuPatchStatusState("mask", "applied", "");
+      zuPatchMaskProbeSchedule();   /* v0.4.6：首次同步 / 面板重建时自检一次消息层遮罩（状态先置 applied） */
     }
   } else {
     zuPatchScrollListener(zuPatchWants("pace"));
+    zuPatchMaskProbeReset();
     zuPatchRootAttr("mask", false);
     zuPatchStatusState("mask", "off", "");
   }

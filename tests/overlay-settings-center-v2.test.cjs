@@ -310,7 +310,7 @@ test('九处自有层登记点对称：.zu-settings-backdrop 完整登记且设�
 
   // 确认构建产物已同步包含 v566（设置中心代际）与协调器；版本钉只锁下限，后续代际顺延不回改
   const built = readOverlaySource();
-  assert.ok(/var VERSION = "v56[6-9]";/.test(built), 'overlay.js 已构建至 v566 或更高');
+  assert.ok(/var VERSION = "v5(6[6-9]|[7-9][0-9])";/.test(built), 'overlay.js 已构建至 v566 或更高');
   assert.ok(built.includes('var zuSettingsCoord ='), 'overlay.js 包含协调器');
 });
 

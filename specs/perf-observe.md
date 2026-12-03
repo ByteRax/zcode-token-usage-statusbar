@@ -5,13 +5,13 @@
 ## §A 总开关与观测键
 
 - 入口五函数照冻结接口 §B.5：
-  - `zuPerfStart(opts)`——幂等；`opts = { collectSec, warnMs, badMs, observations: {…15 键} }`；装 observer/rAF/监听/hook。
+  - `zuPerfStart(opts)`——幂等；`opts = { collectSec, warnMs, badMs, observations: {…16 键} }`；装 observer/rAF/监听/hook。
   - `zuPerfStop()`——幂等；disconnect observer、`rafGen++` 断链、解绑全部监听、清 ring；`zuPerfStop` 后无自续链。
   - `zuPerfSync()`——读 `zuRcCfg()` 与总开关决定 start/stop；由 `zuRcSyncModules()` 调用，触发点有两个：帧到达与 600ms 对账拍（配置签名未变即返回，见冻结接口 §B.2）——总开关一关就不再有帧，没有对账拍兜底时观测停不掉。
   - `zuPerfSnapshot()`——纯数据快照；明细环未变化发 `[]`（version key）；「不支持/未检测/异常」为 null 并带 `supported/lost/detected` 位，绝不伪造 0。
   - `zuPerfMark(name, ms)`——插件自身任务插桩；永不抛。
 - 总门：`cfg.enabled`（资源中心总开关，`zuRcMasterOn()`；2026-11-29 起与状态条「系统状态」格的开关 `state.show.sysmon` 分开）＋ `cfg.observe`（默认 true）；任一关闭即 `zuPerfStop`，依赖实时观测的保护（adaptive）随之暂停。聚合周期 `collectSec ∈ 1|3|5|10|30`（默认 5）；帧统计窗口恒为真实 30 秒，与聚合周期无关。
-- **15 个观测键**（`cfg.observations`，默认 `frame longtask laf lafCtx dom scroll input session older switch pane browser internal` 开、`timer` `anchor` 关）：`frame` 帧间隔、`longtask` 主线程长任务、`laf` 长帧来源、`lafCtx` 长帧上下文、`dom` DOM/Heap、`scroll` 滚动、`input` 输入、`session` 多会话、`older` 补页、`switch` 会话切换、`pane` 侧栏与回前台、`browser` 浏览器面板、`internal` 插件任务插桩、`timer` 第三方定时器（实验）、`anchor` 滚动锚点（实验）。
+- **16 个观测键**（`cfg.observations`，默认 `frame longtask laf lafCtx dom scroll input session older switch pane browser internal jump` 开、`timer` `anchor` 关）：`frame` 帧间隔、`longtask` 主线程长任务、`laf` 长帧来源、`lafCtx` 长帧上下文、`dom` DOM/Heap、`scroll` 滚动、`input` 输入、`session` 多会话、`older` 补页、`switch` 会话切换、`pane` 侧栏与回前台、`browser` 浏览器面板、`internal` 插件任务插桩、`jump` 画面跳动与左栏（v0.4.6，只读）、`timer` 第三方定时器（实验）、`anchor` 滚动锚点（实验）。
 - 结构约束：每 Renderer 至多**一条** PerformanceObserver（同实例两次 `observe`：`longtask` 与 `long-animation-frame`；capability 探测延迟首 observe＋try/catch，未知 type 抛错即 `supported=0`）、至多**一条** rAF 链（`rafGen` 代际防双链，旧回调 `gen` 失配自灭，防「隐藏窗口＋关/开观测」双链）。
 - 移动远控页（`window.__zusageMobileMode`）不起观测器；定时器/监听/observer 全部登记进 `zuPerfStop()`；异步回调入口一律 `stale()` 自卫。
 
@@ -30,7 +30,7 @@
   - 间隔 `0<iv<60000` 入环；输出 `commit{p50,p95,n}` 与 allTimeMax 单列；提交≠帧率。
 - **Long Task**（`longtask`）：`longtask` ≥50ms；仅周期计数＋最长＋总阻塞时长，无环；不支持则静默跳过，**不能用帧数据模拟**。
 - **LoAF 与上下文**（`laf`/`lafCtx`）：
-  - `long-animation-frame` ≥100ms；明细 FIFO ≤10 条 `{t, ms, styleMs, scripts[]}`——`styleMs`=各脚本 `forcedStyleAndLayoutDuration` 求和，scripts 取 `sourceURL` basename、invoker 截 120 字符、按耗时降序截前 5。
+  - `long-animation-frame` ≥100ms；明细 FIFO ≤10 条 `{t, ms, styleMs, scripts[], fn, type, preMs, renderMs}`——`styleMs`=各脚本 `forcedStyleAndLayoutDuration` 求和，scripts 取 `sourceURL` basename、invoker 截 120 字符、按耗时降序截前 5；v0.4.6 起补最贵脚本的函数名 `fn`（截 64）、触发类型 `type`（截 24），以及 `preMs`（帧起点→样式/布局开始）、`renderMs`（样式/布局→帧结束），`styleAndLayoutStart` 缺失/≤0/晚于帧结束时两段为 null（不猜）。
   - 上下文查表：`LAF_CTX_WINDOW_MS=1000`；对每条长帧取与最近 notify/flush/scroll/commit 的时差——信号在帧开始前=`round(start−ts)`、帧内（含帧首）=0、帧后/未发生=null；同 lag 取更早，完全同毫秒按 flush→notify→scroll。
   - 输出 `src`＋`since*` 字段与周期计数；时间相关分类，不等于因果。
 - **DOM/Heap**（`dom`）：
@@ -74,6 +74,11 @@
   - 自有栈与 `__zuOwnTask` 既不计次也不进明细；`timerSnapshot={supported, lost, epoch, count, max, detail}`。
   - 关/暂停/自禁用为 null；曾装后被宿主替换记 `lost`，与「没装上」（supported=0）分列；不把 0 条说成没有卡顿。包装语义与还原见 [perf-patches.md](perf-patches.md) §B。
 - **滚动锚点**（实验，`observations.anchor`，上游未实现）：可选只读 scrollTop 异常位移与补页前后锚点差；不读正文、不强制滚动、不伪造上游已实现。
+- **画面跳动与左栏**（v0.4.6，`observations.jump`，只读，默认开）：
+  - 画面跳动：时间线滚动容器相邻两次 scroll 事件的 `scrollTop` 相差 ≥120px（`JUMP_MIN_PX`），且前 200ms（`JUMP_INPUT_MS`）没有滚轮 / 触摸 / 指针 / 滚动键输入 → 记一次跳动。按顺序归入跟随输出（`data-following="true"`）、紧跟补页（距最近一次成功补页完成 ≤500ms）、回到底部（向下且距底部不足 8px）、其它；最近 10 次明细 `{t, px, kind}`。基线按容器各记一份（分屏两个时间线互不冲掉）。不改滚动位置、不拦截按键；`wheel`/`touchstart`/`pointerdown`/`keydown` 四个被动监听挂在捕获阶段，只在内存里写一个时间戳，不记录任何输入内容。
+  - 左栏只读观测（并入 `jump`）：每次采集读一次 `[data-task-item-key]` 的顺序与左栏滚动位置，输出 `nav={reorder, moved, scrollJump, maxPx, detail}`——顺序与上次不同的次数、最少有多少条目换了相对位置（相邻两条换位记 1，虚拟列表因滚动换掉的条目不计）、滚动位置跳变（≥32px，一行）的次数。明细 `{t, moved, px}` 不含条目标识；不读标题、项目名或任何文本，不新增监听器 / 定时器。
+- **插件自身回调计时**（v0.4.6，`self`，只读，随观测开）：经插件定时器通道调度的回调，单次同步耗时 ≥16ms（`SELF_MIN_MS`）记一条 `self={count, max, detail:[{t, ms, fn}]}`（环 10，只有函数名与毫秒数）；不改时机、参数、返回值，异常原样抛出。插件自己的定时回调改成具名函数（如合并刷新的补发回调 `throttledFlush`、遮罩自检的 `zuPatchMaskIdleCheck`），报告的「回调名前 3」才能按回调区分。
+- **宿主版本**（v0.4.6，`host`，只读）：样本带主进程 `app.getVersion()`（截 32；读失败为 null，不影响注入），报告据此打印宿主版本。
 
 ## §C FRAME_TIERS 六档与颜色阈值
 
@@ -101,6 +106,8 @@
 | 输入面 | composer 输入面选择器 | input 整段 null「输入延迟不可用」，不挂 keydown |
 | turn 单元 | turn 行块标记 | mountedTurns=null |
 | PerformanceObserver | longtask / long-animation-frame | `supported=0`，显「未支持」，不模拟 |
+| 消息层遮罩 | `[data-v4-timeline-message-layer="true"]` 的 `mask-image` | 宿主已无遮罩（`none`）→ 遮罩补丁自检停用，不写属性、不挂定时器 |
+| 左栏条目 | `[data-task-item-key]` + 滚动容器 `overflow-y` | 读不到顺序/滚动位置 → `nav` 明细为空，不猜 |
 | 全屏侧板 | `side-pane-full-view-host` 覆盖主区 | 顶栏观测该模式单列或暂停 |
 
 ## §E 事件记录形状
@@ -128,6 +135,8 @@
 | `browser` | `{focus, webview}` | `{sinceVisibleMs}`（webview ∈ 1/0/null） |
 | `timer` | `{ms, delay, kind}` | `{src, invoker}`（实验键） |
 | `task` | `{name, ms}` | `{}`（internal 插桩） |
+| `jump` | `{px, kind}` | `{}`（kind ∈ follow/loadOlder/bottom/other） |
+| `nav` | `{moved, px}` | `{}`（不含条目标识） |
 | `anchor` | `{deltaPx}` | `{phase:"pre"\|"post"}`（实验键） |
 
 ## §F 与既有治理的关系

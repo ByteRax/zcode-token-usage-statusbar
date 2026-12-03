@@ -52,7 +52,9 @@ var ZU_RC_PATCHES = [
   ["quiet", true, "面板进一步合并", "Deeper panel coalescing",
     "面板期通知参考下限 300→400ms；有额外显示延迟，不复制旧角标定位。", "Raises the panel-period notice floor from 300 to 400ms (reference); adds display latency, no legacy badge positioning."],
   ["backfill", true, "切换后大页补页", "Post-switch larger backfill",
-    "切换 30 秒内无参 loadOlder 且 ≤3000 行时参考 60→120 行；显式传参、草稿与超窗原样。", "Within 30s after a switch, argument-less loadOlder at ≤3000 rows requests 60→120 rows (reference); explicit arguments, drafts and oversized windows pass through."]
+    "切换 30 秒内无参 loadOlder 且 ≤3000 行时参考 60→120 行；显式传参、草稿与超窗原样。", "Within 30s after a switch, argument-less loadOlder at ≤3000 rows requests 60→120 rows (reference); explicit arguments, drafts and oversized windows pass through."],
+  ["stormGuard", true, "连续卡顿时放慢刷新", "Storm-period throttle",
+    "实验 · 最近 10 秒 ≥6 帧 ≥100ms 长帧时把通知窗口抬到 300ms；只合并不丢通知，需要合并刷新与卡顿来源定位同时开着。", "Experimental · raises the notice window to 300ms when ≥6 frames ≥100ms occur within 10s; coalesces only, never drops notices, needs notice coalescing and LoAF attribution on."]
 ];
 /* 15 项观测（timer/anchor 实验默认关） */
 var ZU_RC_OBS_ITEMS = [
@@ -69,6 +71,7 @@ var ZU_RC_OBS_ITEMS = [
   ["pane", false, "侧栏与回前台", "Sidebar & refocus", "侧栏开合与前后台切换归因。", "Attribution for sidebar toggles and foreground/background switches."],
   ["browser", false, "浏览器面板", "Browser panel", "仅选中的浏览器 guest 结构；不读 src、URL、标题或页面内容。", "Only the selected browser guest structure; never reads src, URLs, titles or page content."],
   ["internal", false, "插件任务插桩", "Plugin task tracing", "bridgeTick、track、flush 等自身任务墙钟耗时；不等同 CPU。", "Wall-clock of own tasks (bridgeTick, track, flush…); not CPU time."],
+  ["jump", false, "画面跳动与左栏", "Visual jumps & sidebar", "只读：卡顿时画面跳了几下/多远/归类，以及左栏条目顺序与滚动位置；不读标题、项目名或任何文本。", "Read-only: how far/why the view jumped during jank, plus sidebar item order and scroll position; never reads titles, project names or any text."],
   ["timer", true, "第三方定时器归因", "Third-party timer attribution", "实验 · ≥50ms 同步回调归因（回调名/间隔/位置脱敏）；默认关。", "Experimental · attributes ≥50ms synchronous timer callbacks (name/interval/redacted location); off by default."],
   ["anchor", true, "滚动锚点诊断", "Scroll-anchor diagnostics", "新增只读观测：scrollTop 异常位移与补页前后锚点差；默认关。", "New read-only probe: abnormal scrollTop shifts and anchor deltas around backfills; off by default."]
 ];
@@ -718,8 +721,9 @@ function zuRcSetOptimizeHtml(c) {
 function zuRcSetPatchDepReason(pid, patches, obs, modeOff, confOff) {
   if (confOff) return confOff;
   if (modeOff) return modeOff;
-  if ((pid === "adaptive" || pid === "switchGuard" || pid === "hidden" || pid === "quiet") && !zuRcSetOn(patches.throttle)) return L("依赖通知合并", "Needs notice coalescing");
+  if ((pid === "adaptive" || pid === "switchGuard" || pid === "hidden" || pid === "quiet" || pid === "stormGuard") && !zuRcSetOn(patches.throttle)) return L("依赖通知合并", "Needs notice coalescing");
   if (pid === "adaptive" && !obs) return L("依赖性能观测", "Needs live observation");
+  if (pid === "stormGuard" && !obs) return L("依赖卡顿来源定位", "Needs LoAF attribution");
   if (pid === "quiet" && !zuRcSetOn(patches.paneHold)) return L("依赖面板常开保护", "Needs panel hold");
   return "";
 }

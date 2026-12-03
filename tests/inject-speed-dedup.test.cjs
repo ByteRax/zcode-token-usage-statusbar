@@ -654,7 +654,7 @@ test("rule 28: hot tick and heartbeat pause while every window is hidden unless 
   assert.equal(h.lines.length, lines0, "隐藏时兜底心跳不查询");
   h.setOverlay("window.revision=2;", 2);
   hot.fn(); await flush();
-  assert.equal(h.injected.some((s) => s.endsWith("window.revision=2;")), false, "隐藏时热更节拍不重注入（mtime 轮询暂停）");
+  assert.equal(h.injected.some((s) => s.includes("window.revision=2;")), false, "隐藏时热更节拍不重注入（mtime 轮询暂停）");
   /* 常驻 Python 的启停守卫不受暂停影响 */
   assert.notEqual(h.evalCode("pyRes"), null);
   h.setCfg({ resident: false });
@@ -665,7 +665,7 @@ test("rule 28: hot tick and heartbeat pause while every window is hidden unless 
   wc.flags.visible = true;
   wc.win.emit("restore"); await flush();
   assert.equal(h.evalCode("mainPausedNow"), false);
-  assert.equal(h.injected.some((s) => s.endsWith("window.revision=2;")), true, "恢复可见立即执行一拍热更");
+  assert.equal(h.injected.some((s) => s.includes("window.revision=2;")), true, "恢复可见立即执行一拍热更");
   assert.equal(h.lines.length, lines0 + 1, "恢复可见立即补一拍心跳查询");
   /* 开发档 hot_reload === true：隐藏不影响 */
   const dev = harness({ cfg: { hot_reload: true } }); await flush(); await dev.settle(200);
@@ -673,7 +673,7 @@ test("rule 28: hot tick and heartbeat pause while every window is hidden unless 
   dwc.flags.visible = false;
   dev.setOverlay("window.revision=2;", 2);
   intervalOf(dev, 2000).fn(); await flush();
-  assert.equal(dev.injected.some((s) => s.endsWith("window.revision=2;")), true, "hot_reload === true：隐藏态照常热更");
+  assert.equal(dev.injected.some((s) => s.includes("window.revision=2;")), true, "hot_reload === true：隐藏态照常热更");
   const dl = dev.lines.length;
   dev.bumpDb(); dev.advance(100000);
   intervalOf(dev, 30000).fn(); await flush();

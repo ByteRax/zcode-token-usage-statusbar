@@ -25,7 +25,7 @@ var ZU_PATCH_VERIFIED_HOSTS = {
 
 var ZU_PATCH_MARKER_KEY = "__zuPatch_";          // 目标上的标记前缀：__zuPatch_<patchId>
 var ZU_PATCH_REGULAR_IDS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus"];
-var ZU_PATCH_EXPERIMENT_IDS = ["pace", "cv", "quiet", "backfill"];
+var ZU_PATCH_EXPERIMENT_IDS = ["pace", "cv", "quiet", "backfill", "stormGuard"];
 
 var ZU_PATCH_ORDER = [];            // 状态表输出顺序（首次登记顺序）
 var ZU_PATCH_STATUS = {};           // patchId → {patchId, requestedEnabled, appliedState, reason, appliedAt}

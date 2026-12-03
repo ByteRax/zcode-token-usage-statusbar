@@ -402,7 +402,7 @@ test('输入代理：只记时间戳、连按只记第一个、非输入框不�
   env2.doc.q1['[data-testid="v4-composer"]'] = null;
   env2.sandbox.zuPerfStart();
   env2.tick();
-  assert.ok(!env2.doc.listeners.keydown || env2.doc.listeners.keydown.length === 0, '失配不挂 keydown');
+  assert.equal(env2.doc.listeners.keydown.length, 1, '仅 jump 的滚动键监听（输入延迟不可用）');
   assert.equal(env2.snap().input.supported, 0);
   assert.equal(env2.snap().input.p95, null, '不伪造 0');
 });
@@ -778,7 +778,7 @@ test('启停幂等：stop 撤 observer/rAF/监听/MO/hook/timer，dispose 链先
   /* keydown 挂载后 dispose 一并撤除 */
   const env3 = makeEnv();
   boot(env3);
-  assert.ok(env3.doc.listeners.keydown && env3.doc.listeners.keydown.length === 1);
+  assert.ok(env3.doc.listeners.keydown && env3.doc.listeners.keydown.length === 2, '输入 + jump 滚动键两条 keydown');
   env3.sandbox.zuPerfStop();
   assert.ok(!env3.doc.listeners.keydown || env3.doc.listeners.keydown.length === 0, 'keydown 监听已撤');
 });
@@ -827,7 +827,7 @@ test('zuPerfSync：主开关/observe/全观测关/配置缺位 → stop；开关
   env.setCfg({ observe: false });
   env.sandbox.zuPerfSync();
   assert.equal(env.snap().started, false, 'observe 关 → stop');
-  env.setCfg({ observe: true, observations: { frame: false, longtask: false, laf: false, lafCtx: false, dom: false, scroll: false, input: false, session: false, older: false, switch: false, pane: false, browser: false, internal: false, timer: false, anchor: false } });
+  env.setCfg({ observe: true, observations: { frame: false, longtask: false, laf: false, lafCtx: false, dom: false, scroll: false, input: false, session: false, older: false, switch: false, pane: false, browser: false, internal: false, jump: false, timer: false, anchor: false } });
   env.sandbox.zuPerfSync();
   assert.equal(env.snap().started, false, '15 项全关 → stop');
   env.setCfg({ observe: true, observations: {}, collectSec: 1, thresholds: { warnMs: 30, badMs: 90 } });
@@ -1321,8 +1321,8 @@ test('LoAF 不归 guest（P08）：选中 guest 在场不读 src/标题/partitio
   const item = s.laf.detail[0];
   assert.deepEqual(
     Object.keys(item).sort(),
-    ['lag', 'ms', 'scripts', 'sinceCommit', 'sinceFlush', 'sinceNotify', 'sinceScroll', 'src', 'styleMs', 't'],
-    '明细 schema 固定：无 guest/webview 归因字段'
+    ['fn', 'lag', 'ms', 'preMs', 'renderMs', 'scripts', 'sinceCommit', 'sinceFlush', 'sinceNotify', 'sinceScroll', 'src', 'styleMs', 't', 'type'],
+    '明细 schema 固定：无 guest/webview 归因字段；v0.4.6 补 fn/type/preMs/renderMs'
   );
   assert.equal(item.scripts.length, 1, '脚本只留 basename+时长+invoker，URL 不入明细');
   assert.equal(item.scripts[0].n, 'app.bundle.js');
@@ -1616,4 +1616,150 @@ test('浏览器 guest：面板确认关闭时短路——按标记存在性回 0
   env.tick();
   assert.equal(env.snap().browser.webview, 1, '面板开时照常按可见性判 1');
   assert.ok(rects >= 1, '面板开时恢复布局读取');
+});
+
+/* ---------- v0.4.6：画面跳动 / 左栏 / 自身回调 / 宿主版本 / 风暴期 ---------- */
+test('画面跳动归因（v0.4.6）：相邻 scroll 位移 ≥120px 且前 200ms 无输入才记；跟随输出/补页/底部/其它分类', () => {
+  const env = makeEnv();
+  boot(env);
+  const tl = env.tl;
+  tl.scrollTop = 100;
+  env.dispatchDoc('scroll', { target: tl });
+  assert.equal(env.snap().jump.n, 0, '首拍只建基线');
+  tl.scrollTop = 300;   /* +200 */
+  env.dispatchDoc('scroll', { target: tl });
+  let s = env.snap();
+  assert.equal(s.jump.n, 1, '≥120px 记一次');
+  assert.equal(s.jump.other, 1, '无 follow / 补页 / 底部 → other');
+  assert.equal(s.jump.max, 200);
+
+  /* 200ms 输入抑制窗：wheel 后 100ms 内的滚动仍算输入（抑制），超过 200ms 才放行 */
+  env.dispatchDoc('wheel', {});
+  env.advance(100);
+  tl.scrollTop = 500;   /* +200 */
+  env.dispatchDoc('scroll', { target: tl });
+  assert.equal(env.snap().jump.n, 1, '输入窗内（100ms）抑制');
+  env.advance(150);     /* 距 wheel 250ms > 200ms */
+  tl.scrollTop = 700;   /* +200 */
+  env.dispatchDoc('scroll', { target: tl });
+  assert.equal(env.snap().jump.n, 2, '超过 200ms 后放行');
+
+  /* 紧跟补页：成功补页后 500ms 内的滚动归 loadOlder */
+  env.advance(300);
+  env.sandbox.zuPerfOlderWrapped({ ok: true, t: env.nowFn() });
+  tl.scrollTop = 900;   /* +200 */
+  env.dispatchDoc('scroll', { target: tl });
+  s = env.snap();
+  assert.equal(s.jump.n, 3);
+  assert.equal(s.jump.loadOlder, 1, '补页后 500ms 内 → loadOlder');
+
+  /* 回到底部：向下且距底部 <8px */
+  env.advance(600);   /* 超过 500ms 补页窗 */
+  tl.scrollHeight = 2000;
+  tl.clientHeight = 800;
+  tl.scrollTop = 1100;   /* +200，距底 2000-1100-800=100 */
+  env.dispatchDoc('scroll', { target: tl });
+  s = env.snap();
+  assert.equal(s.jump.n, 4);
+  assert.equal(s.jump.bottom, 0, '距底 100px 不算底部');
+  env.advance(300);
+  tl.scrollTop = 1300;   /* +200，距底 2000-1300-800=-100 → 贴底 */
+  env.dispatchDoc('scroll', { target: tl });
+  s = env.snap();
+  assert.equal(s.jump.n, 5);
+  assert.equal(s.jump.bottom, 1, '贴底 <8px → bottom');
+
+  /* 跟随输出优先于其它 */
+  env.advance(300);
+  tl.setAttribute('data-following', 'true');
+  tl.scrollTop = 1500;
+  env.dispatchDoc('scroll', { target: tl });
+  s = env.snap();
+  assert.equal(s.jump.n, 6);
+  assert.equal(s.jump.follow, 1, 'data-following="true" → follow');
+
+  /* 位移 <120px 不记 */
+  env.advance(300);
+  tl.scrollTop = 1550;
+  env.dispatchDoc('scroll', { target: tl });
+  assert.equal(env.snap().jump.n, 6, '小位移不记');
+  /* 事件时间线带 jump 类别 */
+  assert.ok(env.events.some((e) => e.k === 'jump'), 'jump 事件入时间线');
+});
+
+test('画面跳动归因独立于滚动诊断（v0.4.6）：scroll/older/anchor 全关、只开 jump 时仍收时间线滚动', () => {
+  /* 规格 §B：两者任一开着都要收时间线滚动事件——门控漏 jump 会让默认开的 jump 静默失效 */
+  const env = makeEnv();
+  boot(env, { observations: { jump: true, scroll: false, older: false, anchor: false } });
+  const tl = env.tl;
+  tl.scrollTop = 100;
+  env.dispatchDoc('scroll', { target: tl });
+  tl.scrollTop = 300;   /* +200 */
+  env.dispatchDoc('scroll', { target: tl });
+  const s = env.snap();
+  assert.equal(s.jump.n, 1, '只开 jump 也记画面跳动');
+  assert.equal(s.scroll.events, 0, 'scroll 观测关着时不记 scroll 事件');
+});
+
+test('左栏只读观测（v0.4.6）：条目顺序变化记重排，不读标题/项目名', () => {
+  const env = makeEnv();
+  boot(env);
+  const mk = (k) => makeEl({ attrs: { 'data-task-item-key': k } });
+  const a = mk('a'), b = mk('b'), c = mk('c');
+  env.doc.qa['[data-task-item-key]'] = [a, b, c];
+  env.tick();   /* 首拍建基线 */
+  assert.equal(env.snap().nav.reorder, 0);
+  env.doc.qa['[data-task-item-key]'] = [c, a, b];   /* c 换到最前 */
+  env.tick();
+  const s = env.snap();
+  assert.equal(s.nav.reorder, 1, '顺序变化记一次重排');
+  assert.ok(s.nav.moved >= 1, '至少一条换位');
+  assert.ok(Array.isArray(s.nav.detail) && s.nav.detail.length === 1);
+  assert.ok(!('key' in s.nav.detail[0]) && !('title' in s.nav.detail[0]), '明细不含条目 key / 标题');
+});
+
+test('插件自身回调计时（v0.4.6）：单次同步 ≥16ms 记一条 self，函数名沿用原回调', () => {
+  const env = makeEnv();
+  boot(env);
+  const fn = env.sandbox.zuPerfSelfWrap(function myCallback() { env.advance(20); });
+  fn();
+  const s = env.snap();
+  assert.equal(s.self.count, 1);
+  assert.equal(s.self.max, 20);
+  assert.equal(s.self.detail[0].fn, 'myCallback');
+  /* 幂等：同一回调重复包装不叠加计时 */
+  const again = env.sandbox.zuPerfSelfWrap(fn);
+  assert.equal(again, fn, '已包装的回调原样返回');
+  again();
+  assert.equal(env.snap().self.count, 2, '重复包装只记一次');
+  /* <16ms 不记 */
+  const fast = env.sandbox.zuPerfSelfWrap(function fastCallback() { env.advance(5); });
+  fast();
+  assert.equal(env.snap().self.count, 2, '不足 16ms 不记');
+});
+
+test('宿主版本（v0.4.6）：样本带 __zusagePluginState.hostVersion；读不到为 null', () => {
+  const env = makeEnv();
+  env.sandbox.__zusagePluginState = { hostVersion: '4.1.2' };
+  boot(env);
+  assert.equal(env.snap().host, '4.1.2');
+  const env2 = makeEnv();
+  boot(env2);
+  assert.equal(env2.snap().host, null, '旧主进程未推送 → null');
+});
+
+test('风暴期（v0.4.6 实验）：10 秒内 ≥6 帧 ≥100ms 进入、<3 退出；关闭为 null', () => {
+  const env = makeEnv();
+  env.sandbox.zuPatchStormWanted = () => true;   /* 补丁分片缺席时由 observe 侧兜底 */
+  boot(env);
+  assert.equal(env.snap().storm.active, 0);
+  const laf = () => env.laf({ entryType: 'long-animation-frame', startTime: env.nowFn() - 150, duration: 150, scripts: [] });
+  for (let i = 0; i < 5; i++) laf();
+  assert.equal(env.snap().storm.active, 0, '5 帧未进入');
+  laf();
+  assert.equal(env.snap().storm.active, 1, '6 帧进入风暴期');
+  assert.equal(env.snap().storm.hits, 1);
+  /* 关闭（补丁开关关）→ storm 为 null */
+  env.sandbox.zuPatchStormWanted = () => false;
+  assert.equal(env.snap().storm, null, '关闭为 null');
 });

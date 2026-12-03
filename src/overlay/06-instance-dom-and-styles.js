@@ -435,8 +435,9 @@
      * → v567 问询面板让位（specs/pixel-mascot.md）：问询/权限确认面板卡（data-elicitation-dialog-card，v408 锚点）弹出在输入卡上方时，像素伙伴舞台按既有 250ms 节流检查跳到面板顶上方 4px（bottom calc(100% + lift)，groundY 复用队列/胶囊让位同一套），宠物不再遮挡提问文字、面板消失回落；多分栏取与输入卡水平重叠的最低可见卡、水平不重叠不抬；面板顶逼近窗口顶（<56px，与队列同阈值）经 zuMascotCheckPolite 置 polite hide 隐藏。
      * → v568 摆件落地语义（specs/pixel-mascot.md）：昼夜摆件拖拽松手后与宠物同款落回舞台底（y 归 0，输入卡顶缘地面），220ms cubic-bezier 平滑下落（与宠物 EndDrag 落地同参数）、兜底摘 transition 恢复跟手；持久化只保留水平落点（habDragY 恒 0），恢复不再读取旧悬空 y 值——存量悬空摆件随恢复一并落回地面。
      * → v569 摆件拖拽出口统一收口（specs/pixel-mascot.md）：真实环境的截图/通知/切窗会抢走指针，pointerup 永不到达而摆件留在空中——pointerup / pointercancel / window blur 全部经 habFinish 收口（仿 zuMascotEndDrag），取消路径同样落地并持久化；habDown 清掉上次落地动画 transition 残留保证跟手；cleanup 链同步摘除新增监听。
+     * → v570 资源与性能中心同步上游 zcode-lagfix v0.4.6（specs/perf-observe.md、specs/perf-patches.md）：① 遮罩项自检停用——读真实 computed mask-image 判定宿主是否已原生支持遮罩，宿主 4.1.2 起自动停用 mask 补丁；② 画面跳动归因 jump（第 16 个观测键，默认开）——≥120px 滚动、前 200ms 无输入，分类 follow/loadOlder/bottom/other；③ 左栏 nav 观测（[data-task-item-key] 顺序/滚动，不读标题）；④ 归因可信化——LoAF 明细增 fn/type/preMs/renderMs、注入尾拼 //# sourceURL=zusage-overlay.js、self 回调 ≥16ms、报告带 host 版本；⑤ stormGuard 实验补丁（默认关）——10 秒内 ≥6 长帧进入风暴期、300ms 地板；⑥ 日志轮转不覆盖——resmonLogMaxSeq 取已有最大序号+1，只增不复用；报告按首条样本时间排序。补丁 9 常规 + 5 实验，观测 16 键。
      */
-    var VERSION = "v569";
+    var VERSION = "v570";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
