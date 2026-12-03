@@ -74,6 +74,15 @@ class LegacyMcpDedupeTests(unittest.TestCase):
         self.assertEqual(self.read_servers(), {"keep": {"command": "node", "args": ["keep.js"]}},
                          "历史名 token-usage/zusage 与插件目录副本都要清掉")
 
+    def test_removes_registration_declaring_workspace_isolation(self):
+        # install.py 在支持的宿主上会给条目加 isolation:workspace；白名单不认这个键时，
+        # 两条渠道并存就会回到每会话双份 usage_mcp.py 进程。
+        self.write_servers({"zcode-token-usage-statusbar": self.entry(isolation="workspace"),
+                            "other-tool": {"command": "node", "args": ["other.js"]}})
+        with mock.patch("sys.stderr"):
+            self.assertEqual(self.dedupe(), "removed")
+        self.assertEqual(self.read_servers(), {"other-tool": {"command": "node", "args": ["other.js"]}})
+
     def test_keeps_same_name_pointing_elsewhere(self):
         foreign = self.root / "some-other-project" / "usage_mcp.py"
         self.write_servers({"zusage": self.entry(foreign)})
