@@ -137,6 +137,17 @@ function zuPatchLooksRawStore(o) {
   } catch (e) { return false; }
 }
 
+/* 三份安装身份判定（zuPatchSync 的 identityCheck 与 zuPatchProbe 共用同一份，不抄第二份） */
+function zuPatchIdentitySubscribe(t) {
+  try { return typeof t.subscribe === "function" && t.subscribe.length === 1 && typeof t.getState === "function"; } catch (e) { return false; }
+}
+function zuPatchIdentityLoadAll(t) {
+  try { return typeof t.loadAllOlder === "function"; } catch (e) { return false; }
+}
+function zuPatchIdentityLoadOlder(t) {
+  try { return typeof t.loadOlder === "function"; } catch (e) { return false; }
+}
+
 function zuPatchSearchRaw(root, depth, box) {
   if (!root || (typeof root !== "object" && typeof root !== "function")) return null;
   if (depth > 3 || box.budget <= 0) return null;
@@ -412,13 +423,20 @@ var ZU_PATCH_PANE_OPEN = false, ZU_PATCH_PANE_KNOWN = false;
 var ZU_PATCH_PANE_MO = null, ZU_PATCH_PANE_GUARD_TIMER = null;
 var ZU_PATCH_PANE_LAST_SWITCH_AT = -1e9, ZU_PATCH_PANE_LAST_SIGNAL = "";
 
-function zuPatchPaneProbeSync() {
+/* 侧栏结构判定的只读部分（探测与 zuPatchPaneProbeSync 共用一份查询，不写任何模块态） */
+function zuPatchPaneProbeQuery() {
   var frame = zuPatchQueryOne('[data-workspace-side-frame="true"]');
-  ZU_PATCH_PANE_FRAME = frame || null;
-  ZU_PATCH_PANE_PANEL = null;
+  var panel = null;
   if (frame) {
-    try { ZU_PATCH_PANE_PANEL = frame.closest ? frame.closest("[data-panel]") : null; } catch (e) { ZU_PATCH_PANE_PANEL = null; }
+    try { panel = frame.closest ? frame.closest("[data-panel]") : null; } catch (e) { panel = null; }
   }
+  return { frame: frame, panel: panel };
+}
+
+function zuPatchPaneProbeSync() {
+  var q = zuPatchPaneProbeQuery();
+  ZU_PATCH_PANE_FRAME = q.frame || null;
+  ZU_PATCH_PANE_PANEL = q.panel || null;
   ZU_PATCH_PANE_KNOWN = !!ZU_PATCH_PANE_FRAME;
   return !!(ZU_PATCH_PANE_FRAME && ZU_PATCH_PANE_PANEL);
 }
@@ -625,23 +643,30 @@ function zuPatchMaskProbeSchedule() {
   if (!(isStale || gone)) return;
   try { ZU_PATCH_MASK_RAF = requestAnimationFrame(zuPatchMaskJudge); } catch (e) { ZU_PATCH_MASK_RAF = 0; }
 }
+/* 遮罩判定的只读部分（v0.4.6 自检与 zuPatchProbe 共用同一份判定，不写任何状态）：
+ * 返回 { state, el }；state -1 未判断（元素缺失或读不到计算样式）/ 0 无遮罩 / 1 有遮罩。
+ * 抛错上抛给调用方（自检路径保持整体 catch → STATE=-1 的既有语义）。 */
+function zuPatchMaskJudgeRead() {
+  var el = null;
+  if (typeof document.querySelector === "function") el = document.querySelector(ZU_PATCH_MESSAGE_LAYER_SEL);
+  var v = null;
+  if (el && typeof window.getComputedStyle === "function") {
+    var cs = window.getComputedStyle(el);
+    if (cs) v = String(cs.maskImage || cs.webkitMaskImage || "");
+  }
+  /* 读不到计算样式（或样式对象里没有这个属性）时保持「未判断」：不能把「没读到」说成「宿主已移除」 */
+  if (v === null) return { state: -1, el: el };
+  var t = String(v).trim();
+  return { state: !t ? -1 : (/^none$/i.test(t) ? 0 : 1), el: el };
+}
+
 function zuPatchMaskJudge() {
   ZU_PATCH_MASK_RAF = 0;
   try {
     if (stale()) return;
-    var el = null;
-    if (typeof document.querySelector === "function") el = document.querySelector(ZU_PATCH_MESSAGE_LAYER_SEL);
-    var next = -1;
-    if (el) {
-      var v = null;
-      if (typeof window.getComputedStyle === "function") {
-        var cs = window.getComputedStyle(el);
-        if (cs) v = String(cs.maskImage || cs.webkitMaskImage || "");
-      }
-      /* 读不到计算样式（或样式对象里没有这个属性）时保持「未判断」：不能把「没读到」说成「宿主已移除」 */
-      if (v !== null) { v = v.trim(); next = !v ? -1 : (/^none$/i.test(v) ? 0 : 1); }
-    }
-    ZU_PATCH_MASK_EL = el;
+    var r = zuPatchMaskJudgeRead();
+    var next = r.state;
+    ZU_PATCH_MASK_EL = r.el;
     ZU_PATCH_MASK_CHECKED_AT = zuPatchNow();
     ZU_PATCH_MASK_STATE = next;
     /* v0.4.6：判定即生效——有遮罩就地补属性与 180ms 定时器（首个滚动手势不再漏优化），
@@ -1461,6 +1486,132 @@ function zuPatchDirectGate(id) {
   return false;
 }
 
+/* ---- 只读适用性探测（specs/perf-patches.md §D）----
+ * zuPatchProbe(patchId) 只做目标发现与身份判断：绝不调用安装、不包装任何方法、不写目标属性、
+ * 不改配置、不挂 observer/定时器/监听。返回 { patchId, applicable, detail }：
+ *   true  = 目标结构在本宿主存在、身份校验会通过（装上即生效）；
+ *   false = 装上也是空操作或安装必然拒绝（结构缺失已证实 / 身份不过 / 目标被外部占用 / 能力不支持）；
+ *   null  = 无法只读判定（pane、消息层、回合单元等挂载点尚未出现属时机问题，或支持性判不了）。
+ * detail 是稳定原因码（ok / pane-not-mounted / store-not-found / identity-mismatch /
+ * external-wrap*:… / pane-not-found / mo-unsupported / loaf-unsupported / loaf-unknown /
+ * mask-image-none / message-layer-missing / mask-style-unreadable / turn-unit-missing /
+ * timer-frozen / unknown-id / probe-error）。
+ * 判定复用安装路径的同一批函数（zuPatchFindRawStore、三份 identity、注册表包装指纹硬门、
+ * 遮罩与侧栏判定的只读部分），不维护第二份判定。触发点只有两处：设置页补丁分区打开、
+ * 门面按需调用（__zusageRc.patchProbes / __zuPatchRegistry.probes）；不进 zuPatchSync，
+ * zuPatchStatus 不做 DOM 查询。 */
+var ZU_PATCH_TURN_UNIT_SEL = '[data-v4-turn-unit="true"]';
+
+function zuPatchLoafSupported() {
+  try {
+    if (typeof PerformanceObserver !== "function") return false;
+    var t = PerformanceObserver.supportedEntryTypes;
+    if (!t || typeof t.indexOf !== "function") return null;
+    return t.indexOf("long-animation-frame") >= 0;
+  } catch (e) { return null; }
+}
+
+/* store 类补丁的公共发现路径（返回 null = 已能给出结论之外的前置失败由调用方处理）；
+ * 返回 { raw, gateHit }：raw 为发现的 store（可能 null），gateHit 为包装指纹硬门命中串。 */
+function zuPatchProbeStoreFind() {
+  var pane = zuPatchPaneRootEl();
+  if (!pane) return { raw: null, miss: "pane-not-mounted" };
+  var raw = zuPatchFindRawStore(pane);
+  if (!raw) return { raw: null, miss: "store-not-found" };
+  var gateHit = zuPatchInstallWrapGate(raw, "subscribe");
+  if (gateHit) return { raw: null, miss: gateHit };
+  return { raw: raw, miss: "" };
+}
+
+function zuPatchProbe(patchId) {
+  var out = { patchId: typeof patchId === "string" ? patchId : "", applicable: null, detail: "unknown-id" };
+  try {
+    if (!out.patchId || ZU_PATCH_IDS.indexOf(patchId) < 0) return out;
+    /* stormGuard：先查 LoAF 能力（宿主不支持 = 装上也永远进不了风暴期），再走 store 结构 */
+    if (patchId === "stormGuard") {
+      var loaf = zuPatchLoafSupported();
+      if (loaf === false) { out.applicable = false; out.detail = "loaf-unsupported"; return out; }
+      if (loaf === null) { out.detail = "loaf-unknown"; return out; }
+    }
+    /* store 类与骑在 throttle 层上的状态类：同一个 store 发现路径 */
+    if (patchId === "throttle" || patchId === "bigSession" || patchId === "pace" || patchId === "backfill"
+      || patchId === "adaptive" || patchId === "switchGuard" || patchId === "hidden" || patchId === "quiet"
+      || patchId === "stormGuard") {
+      var f = zuPatchProbeStoreFind();
+      if (f.miss) { out.detail = f.miss; if (f.miss.indexOf("external-wrap") === 0) out.applicable = false; return out; }
+      if (patchId === "bigSession") {
+        out.applicable = zuPatchIdentityLoadAll(f.raw) === true;
+        out.detail = out.applicable ? "ok" : "identity-mismatch";
+        return out;
+      }
+      if (patchId === "pace" || patchId === "backfill") {
+        out.applicable = zuPatchIdentityLoadOlder(f.raw) === true;
+        out.detail = out.applicable ? "ok" : "identity-mismatch";
+        return out;
+      }
+      /* quiet 的生效还需要侧栏结构（面板常开判定）；缺失按时机问题 null */
+      if (patchId === "quiet") {
+        var q = zuPatchPaneProbeQuery();
+        if (!q.frame || !q.panel) { out.detail = "pane-not-found"; return out; }
+      }
+      out.applicable = zuPatchIdentitySubscribe(f.raw) === true;
+      out.detail = out.applicable ? "ok" : "identity-mismatch";
+      return out;
+    }
+    if (patchId === "paneHold" || patchId === "paneSwitch") {
+      var p = zuPatchPaneProbeQuery();
+      if (!p.frame || !p.panel) { out.detail = "pane-not-found"; return out; }
+      if (patchId === "paneSwitch" && typeof MutationObserver !== "function") {
+        out.applicable = false; out.detail = "mo-unsupported"; return out;
+      }
+      out.applicable = true; out.detail = "ok";
+      return out;
+    }
+    if (patchId === "refocus") {
+      out.applicable = typeof document !== "undefined";
+      out.detail = out.applicable ? "ok" : "doc-unavailable";
+      return out;
+    }
+    if (patchId === "mask") {
+      var m = zuPatchMaskJudgeRead();   /* 抛错由外层 catch 转 probe-error */
+      if (m.state === 1) { out.applicable = true; out.detail = "ok"; return out; }
+      if (m.state === 0) { out.applicable = false; out.detail = "mask-image-none"; return out; }
+      out.detail = m.el ? "mask-style-unreadable" : "message-layer-missing";
+      return out;
+    }
+    if (patchId === "cv") {
+      if (!zuPatchQueryOne(ZU_PATCH_TURN_UNIT_SEL)) { out.detail = "turn-unit-missing"; return out; }
+      out.applicable = true; out.detail = "ok";
+      return out;
+    }
+    if (patchId === "timer") {
+      var gS = zuPatchInstallWrapGate(window, "setTimeout");
+      if (gS) { out.applicable = false; out.detail = gS; return out; }
+      var gI = zuPatchInstallWrapGate(window, "setInterval");
+      if (gI) { out.applicable = false; out.detail = gI; return out; }
+      var dS = null, dI = null;
+      try { dS = Object.getOwnPropertyDescriptor(window, "setTimeout"); } catch (eD1) { dS = null; }
+      try { dI = Object.getOwnPropertyDescriptor(window, "setInterval"); } catch (eD2) { dI = null; }
+      var writable = function (d) { return !!d && (d.writable === true || typeof d.set === "function") && d.configurable !== false; };
+      if (dS === null || dI === null) { out.detail = "timer-desc-unreadable"; return out; }
+      if (!writable(dS) || !writable(dI)) { out.applicable = false; out.detail = "timer-frozen"; return out; }
+      out.applicable = true; out.detail = "ok";
+      return out;
+    }
+  } catch (eProbe) { out.applicable = null; out.detail = "probe-error"; }
+  return out;
+}
+
+function zuPatchProbesAll() {
+  var out = [];
+  for (var i = 0; i < ZU_PATCH_IDS.length; i++) {
+    var r = null;
+    try { r = zuPatchProbe(ZU_PATCH_IDS[i]); } catch (eP) { r = { patchId: ZU_PATCH_IDS[i], applicable: null, detail: "probe-error" }; }
+    out.push(r);
+  }
+  return out;
+}
+
 function zuPatchSync() {
   if (stale()) { zuPatchTeardownAll("stale"); return; }
   try { if (window.__zusageMobileMode === true) { zuPatchTeardownAll("mobile-mode"); return; } } catch (eM) { }
@@ -1489,7 +1640,7 @@ function zuPatchSync() {
     } else if (raw) {
       zuPatchInstall({
         patchId: "throttle", owner: "perf-patches", target: raw, method: "subscribe", kind: "storeSubscribe",
-        identityCheck: function (t) { return typeof t.subscribe === "function" && t.subscribe.length === 1 && typeof t.getState === "function"; },
+        identityCheck: zuPatchIdentitySubscribe,
         wrapperFactory: zuPatchMakeThrottleSubscribe,
       });
     } else {
@@ -1640,7 +1791,7 @@ function zuPatchSync() {
   if (zuPatchWants("cv")) {
     if (!zuPatchDirectGate("cv")) {
       zuPatchRootAttr("cv", false);
-    } else if (!zuPatchQueryOne('[data-v4-turn-unit="true"]')) {
+    } else if (!zuPatchQueryOne(ZU_PATCH_TURN_UNIT_SEL)) {
       zuPatchStatusState("cv", "unverified", "selector-missing");
       zuPatchRootAttr("cv", false);
     } else {
@@ -1662,7 +1813,7 @@ function zuPatchSync() {
     } else if (raw) {
       var stBig = zuPatchInstall({
         patchId: "bigSession", owner: "perf-patches", target: raw, method: "loadAllOlder", kind: "storeMethod",
-        identityCheck: function (t) { return typeof t.loadAllOlder === "function"; },
+        identityCheck: zuPatchIdentityLoadAll,
         wrapperFactory: zuPatchMakeLoadAllGuard,
       });
       /* v505：已在位的层被验收门卸下（旁路撤除 / ZCode 升到未登记版本）= 保护不再继续，补偿被拦的 store。
@@ -1697,7 +1848,7 @@ function zuPatchSync() {
     } else {
       var stPace = zuPatchInstall({
         patchId: "pace", owner: "perf-patches", target: raw, method: "loadOlder", kind: "storeMethod",
-        identityCheck: function (t) { return typeof t.loadOlder === "function"; },
+        identityCheck: zuPatchIdentityLoadOlder,
         wrapperFactory: zuPatchMakeLoadOlderWrap,
       });
       if (stPace.appliedState === "applied" && ZU_PATCH_STORE_PERF_AT < 0) ZU_PATCH_STORE_PERF_AT = zuPatchNow();

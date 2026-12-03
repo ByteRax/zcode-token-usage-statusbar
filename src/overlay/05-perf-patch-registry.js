@@ -154,9 +154,33 @@ function zuPatchStatusState(patchId, appliedState, reason) {
   return e;
 }
 
+/* ---- 未验收原因分类码（hint）：设置页与诊断用它把「同一句未验收」拆开说清 ----
+ * 稳定枚举（不是本地化文案，文案在消费方）：self-noop（mask 空操作自停用）/ self-disabled
+ * （连续异常运行态自禁用）/ host-version-missing（旧主进程没推送 hostVersion）/
+ * host-unregistered（当前 ZCode 版本整张表没登记）/ experimental（实验项，逐项显式开启）/
+ * patch-unverified（版本已登记但这一项没登记）；门开着（已验收，含 dev bypass 验收会话）为空串。
+ * 只回答「为什么不是已验收」，不替代 reason（安装路径的细粒度原因）。判定只读既有状态，
+ * 不做任何 DOM/宿主访问、不改变验证门语义。 */
+function zuPatchStatusHint(patchId) {
+  try {
+    var e = ZU_PATCH_STATUS[patchId];
+    /* 判定优先级即 specs/perf-patches.md §D 的枚举顺序：mask 空操作（更具体）先于运行态自禁用。 */
+    if (patchId === "mask" && typeof zuPatchMaskState === "function" && zuPatchMaskState() === 0) return "self-noop";
+    if (e && e.appliedState === "selfDisabled") return "self-disabled";
+    if (zuPatchHostVerified(patchId)) return "";
+    var v = zuPatchHostVersion();
+    if (!v) return "host-version-missing";
+    var list = ZU_PATCH_VERIFIED_HOSTS[v];
+    if (!list) return "host-unregistered";
+    if (ZU_PATCH_EXPERIMENT_IDS.indexOf(patchId) >= 0 || patchId === "timer") return "experimental";
+    return "patch-unverified";
+  } catch (eHint) { }
+  return "";
+}
+
 function zuPatchStatusSnapshot(patchId) {
   var e = zuPatchStatusEntry(patchId);
-  return { patchId: e.patchId, requestedEnabled: e.requestedEnabled, appliedState: e.appliedState, reason: e.reason, appliedAt: e.appliedAt };
+  return { patchId: e.patchId, requestedEnabled: e.requestedEnabled, appliedState: e.appliedState, reason: e.reason, appliedAt: e.appliedAt, hint: zuPatchStatusHint(patchId) };
 }
 
 function zuPatchAppliedState(patchId) {
@@ -491,6 +515,10 @@ function zuPatchBoot() {
       install: zuPatchInstall, restore: zuPatchRestore, restoreAll: zuPatchRestoreAll,
       status: zuPatchStatus, sync: function () { try { return zuPatchSync(); } catch (e) { zuPatchFault("facade:sync"); return null; } },
       external: zuPatchExternal, conflict: zuPatchConflict, dispose: zuPatchDispose,
+      /* 只读适用性探测（实现在补丁分片，探测与安装共用同一批判定；注册表单独装载时补丁分片
+       * 缺席 → null）：probe 单查、probes 全量。绝不安装、不包装、不写属性、不改配置。 */
+      probe: function (id) { try { return typeof zuPatchProbe === "function" ? zuPatchProbe(id) : null; } catch (eP) { return null; } },
+      probes: function () { try { return typeof zuPatchProbesAll === "function" ? zuPatchProbesAll() : null; } catch (ePs) { return null; } },
       balancedSet: zuPatchBalancedSet, balancedAvailable: zuPatchBalancedAvailable, hostVersion: zuPatchHostVersion,
       wrapSignals: function () { try { return zuPatchWrapSignals(); } catch (e) { return [{ kind: "probe-error" }]; } },
       timerProbeState: function () { try { return zuPatchTimerProbeState(); } catch (e) { return { installed: false, lost: true }; } },

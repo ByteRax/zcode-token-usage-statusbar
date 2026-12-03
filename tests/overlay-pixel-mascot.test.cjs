@@ -341,19 +341,20 @@ test('status capsules lift only their own stage and restore it safely', () => {
   rowTop = 446;
   h.ctx.zuMascotAdjustStage(rec, 1100); // throttled
   assert.equal(rec.stage.style.bottom, 'calc(100% + 52px)');
-  h.ctx.zuMascotAdjustStage(rec, 1300);
+  h.ctx.zuMascotAdjustStage(rec, 2100); // v587 调度预算：兜底对账间隔 1s（原 250ms 节流）
   assert.equal(rec.stage.style.bottom, 'calc(100% + 82px)');
   actor.dragging = true; visible = false;
-  h.ctx.zuMascotAdjustStage(rec, 1600);
+  h.ctx.zuMascotAdjustStage(rec, 2400);
   assert.equal(rec.stage.style.bottom, 'calc(100% + 82px)', 'dragging keeps the stage fixed');
   actor.dragging = false;
-  h.ctx.zuMascotAdjustStage(rec, 1601);
+  rec.geo.dirty = true;   // 行消失改变 composer 高度，ResizeObserver 置脏 → 立即重读
+  h.ctx.zuMascotAdjustStage(rec, 2401);
   assert.equal(rec.stage.style.bottom, '', 'hidden row restores the original anchor');
   assert.equal(rec.stage.style.left, undefined); assert.equal(rec.stage.style.right, undefined);
   visible = true; rowTop = 40; rowBottom = 524;
-  assert.equal(h.ctx.zuMascotAdjustStage(rec, 1900), true, 'insufficient room hides the stage');
+  assert.equal(h.ctx.zuMascotAdjustStage(rec, 3500), true, 'insufficient room hides the stage');
   buttonRect = { left: 1100, right: 1200, width: 100, height: 32 };
-  assert.equal(h.ctx.zuMascotAdjustStage(rec, 2200), false, 'unrelated horizontal area does not affect the stage');
+  assert.equal(h.ctx.zuMascotAdjustStage(rec, 4600), false, 'unrelated horizontal area does not affect the stage');
   assert.equal(rec.stage.style.bottom, '');
   assert.match(h.ctx.ZU_MASCOT_STYLE, /data-polite="hide"\] \.zu-mascot-actor[^}]*pointer-events:none/);
 });
@@ -374,11 +375,11 @@ test('queue raises the side floors while status capsules keep their own higher f
   assert.equal(h.ctx.zuMascotGroundY(rec, actor, 0), 50, 'side pet stands above the queue');
   assert.equal(h.ctx.zuMascotGroundY(rec, actor, 100), 0, 'middle pet stands above the status buttons');
   queueTop = 450;
-  h.ctx.zuMascotAdjustStage(rec, 1300);
+  h.ctx.zuMascotAdjustStage(rec, 2100); // v587：兜底对账间隔 1s
   assert.equal(rec.queueLift, 78, 'queue height changes move the side floor');
   assert.equal(h.ctx.zuMascotGroundY(rec, actor, 0), 30);
   queueVisible = false;
-  h.ctx.zuMascotAdjustStage(rec, 1600);
+  h.ctx.zuMascotAdjustStage(rec, 3200);
   assert.equal(rec.queueLift, 0);
   assert.equal(rec.lift, 0, 'a distant status row no longer moves the stage');
 });
@@ -1026,7 +1027,7 @@ test('v566: elicitation dialog lifts the stage above the question card and resto
     getBoundingClientRect: () => ({ top: 300, bottom: 520, left: 400, right: 1100, width: 700, height: 220 }),
   };
   cards = [card];
-  assert.equal(h.ctx.zuMascotAdjustStage(rec, 1300), false);
+  assert.equal(h.ctx.zuMascotAdjustStage(rec, 2100), false); // v587：兜底对账间隔 1s
   assert.equal(rec.lift, 228, 'lift equals composer top minus dialog top plus 4');
   assert.equal(rec.stage.style.bottom, 'calc(100% + 228px)');
 
@@ -1036,11 +1037,11 @@ test('v566: elicitation dialog lifts the stage above the question card and resto
     getBoundingClientRect: () => ({ top: 200, bottom: 400, left: 0, right: 100, width: 100, height: 200 }),
   };
   cards = [farCard];
-  assert.equal(h.ctx.zuMascotAdjustStage(rec, 1600), false, 'unrelated pane dialog does not lift');
+  assert.equal(h.ctx.zuMascotAdjustStage(rec, 3200), false, 'unrelated pane dialog does not lift');
   assert.equal(rec.stage.style.bottom || '', '', 'stage returns to the composer top when only unrelated dialogs exist');
   // 重叠卡恢复 → 再抬回面板上方
   cards = [card];
-  assert.equal(h.ctx.zuMascotAdjustStage(rec, 1900), false);
+  assert.equal(h.ctx.zuMascotAdjustStage(rec, 4300), false);
   assert.equal(rec.stage.style.bottom, 'calc(100% + 228px)', 'overlapping dialog lifts the stage again');
 
   // 多卡取最低（离输入卡最近）可见卡
@@ -1049,12 +1050,12 @@ test('v566: elicitation dialog lifts the stage above the question card and resto
     getBoundingClientRect: () => ({ top: 120, bottom: 500, left: 400, right: 1100, width: 700, height: 380 }),
   };
   cards = [higherCard, card];
-  assert.equal(h.ctx.zuMascotAdjustStage(rec, 1900), false);
+  assert.equal(h.ctx.zuMascotAdjustStage(rec, 5400), false);
   assert.equal(rec.lift, 228, 'lowest overlapping dialog wins');
 
   // 面板消失 → 回落
   cards = [];
-  assert.equal(h.ctx.zuMascotAdjustStage(rec, 2200), false);
+  assert.equal(h.ctx.zuMascotAdjustStage(rec, 6500), false);
   assert.equal(rec.lift, 0);
   assert.equal(rec.stage.style.bottom, '');
   h.ctx.document.querySelectorAll = realQSA;

@@ -477,6 +477,46 @@ test('安装硬门（M1）：目标方法带 __lagfix 标记 → conflict 不叠
   assert.equal(r3.reason, 'external-wrap:probe-error');
 });
 
+test('hint 分类码：版本缺失/版本未登记/项目未登记/实验项/已验收为空；旧字段形状不变', () => {
+  const { sb, f } = loadRegistry();
+  const store = mkStore();
+  f.install(mkSpec('throttle', store, 'subscribe'));   // 无宿主版本：门不过 → unverified，但条目已建
+  let st = f.status().find((e) => e.patchId === 'throttle');
+  assert.equal(st.appliedState, 'unverified');
+  assert.equal(st.reason, 'host-unverified');
+  assert.equal(st.hint, 'host-version-missing', '旧主进程没推送 hostVersion：hint=host-version-missing');
+  for (const k of ['patchId', 'requestedEnabled', 'appliedState', 'reason', 'appliedAt']) assert.ok(k in st, '旧字段 ' + k + ' 仍在');
+  // 版本未登记（登记表里没有这个 ZCode 版本）
+  sb.window.__zusagePluginState = { hostVersion: '9.9.9' };
+  assert.equal(f.status().find((e) => e.patchId === 'throttle').hint, 'host-unregistered');
+  // 版本已登记、这一项没登记（4.1.2 只登记七项常规：mask 与 bigSession 不在内）
+  sb.window.__zusagePluginState = { hostVersion: '4.1.2' };
+  f.install(mkSpec('mask', mkStore(), 'subscribe'));
+  f.install(mkSpec('bigSession', mkStore(), 'loadAllOlder'));
+  assert.equal(f.status().find((e) => e.patchId === 'mask').hint, 'patch-unverified');
+  assert.equal(f.status().find((e) => e.patchId === 'bigSession').hint, 'patch-unverified');
+  // 实验项与 T1：永远逐项显式开启
+  f.install(mkSpec('pace', mkStore(), 'subscribe'));
+  f.install(mkSpec('timer', mkStore(), 'subscribe'));
+  assert.equal(f.status().find((e) => e.patchId === 'pace').hint, 'experimental');
+  assert.equal(f.status().find((e) => e.patchId === 'timer').hint, 'experimental');
+  // 已验收项（dev bypass 验收会话）→ hint 为空
+  sb.window.__zuPatchDevBypass = true;
+  f.install(mkSpec('throttle', mkStore(), 'subscribe'));
+  f.install(mkSpec('refocus', mkStore(), 'subscribe'));
+  assert.equal(f.status().find((e) => e.patchId === 'throttle').hint, '', 'applied 项无 hint');
+  assert.equal(f.status().find((e) => e.patchId === 'refocus').hint, '');
+  assert.equal(f.status().find((e) => e.patchId === 'refocus').appliedState, 'applied');
+});
+
+test('facade 暴露只读探测入口：注册表单独装载时（无补丁分片）返回 null，不抛错', () => {
+  const { f } = loadRegistry();
+  assert.equal(typeof f.probe, 'function', 'facade.probe 存在');
+  assert.equal(typeof f.probes, 'function', 'facade.probes 存在');
+  assert.equal(f.probe('throttle'), null, '补丁分片缺席：单查 null');
+  assert.equal(f.probes(), null, '补丁分片缺席：全量 null');
+});
+
 test('hostsVerify 旁路门（MINOR 4）：无 dev bypass 时静默不生效，不成为公开登记入口', () => {
   const { sb, f } = loadRegistry();
   sb.window.__zusagePluginState = { currentVersion: '9.9.9' };

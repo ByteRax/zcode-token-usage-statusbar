@@ -739,12 +739,20 @@ def _rev_of(field, val):
     return _rev_new(field, val)
 
 
-def _with_rev(field, val):
-    """{field: val[, field_rev: rev}]；val 为 None（降级省略）时返回空映射，省略语义不变。"""
+def _with_rev(field, val, since_rev=None):
+    """{field: val[, field_rev: rev}]；val 为 None（降级省略）时返回空映射，省略语义不变。
+    since_rev（specs/snapshot-revision-delta.md，仅 serve 常驻链传入）：与当前 rev 相等时只返回
+    {field_rev: rev} 省略块体，主进程用上一帧缓存回填后再推送。判定成本=取值本身（块是
+    缓存对象，命中即查表）：rev 未变必然走的是缓存命中路径，不存在「为算修订先整块重算」。
+    since_rev=None（CLI/一次性 json/远端/旧请求）行为与旧实现逐字节一致。"""
     if val is None:
         return {}
     rev = _rev_of(field, val)
-    return {field: val} if rev is None else {field: val, field + "_rev": rev}
+    if rev is None:
+        return {field: val}
+    if since_rev is not None and rev == since_rev:
+        return {field + "_rev": rev}
+    return {field: val, field + "_rev": rev}
 
 
 _SESS_CACHE = {}
@@ -4933,6 +4941,30 @@ def _query_lean(line):
     return isinstance(data, dict) and data.get("lean") is True
 
 
+def _query_since(line):
+    """请求内 since 修订表（specs/snapshot-revision-delta.md，仅 serve 常驻链消费）：
+    主进程对请求集合未变的后续帧带上各块已知 rev，rev 未变的块只回 {field_rev} 省略块体。
+    只认三个已知 rev 字段的非空字符串值，其余形状（缺键/非对象/空表）一律按无 since 处理
+    ——一次性 json 子命令与旧版调用方不解析该键，行为不变（硬边界：无 since 输出逐字节同旧）。
+    单独解析而不改 _parse_query 的二元组签名（远端/测试按其返回形状断言），与 _query_lean 同款。"""
+    line = (line or "").lstrip()
+    if not line.startswith("{"):
+        return None
+    try:
+        data = json.loads(line)
+    except ValueError:
+        return None
+    raw = data.get("since") if isinstance(data, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for field in ("speed_history", "speed_days", "all_projects"):
+        rev = raw.get(field)
+        if isinstance(rev, str) and rev:
+            out[field] = rev
+    return out or None
+
+
 def _remote_exec(sids, rcfg, key):
     """执行通道返回 (by_sid, today, error)，远端子查询禁止再次访问远端。"""
     argv = ["env", "ZUSAGE_REMOTE_CHILD=1", rcfg["python"], rcfg["script"], "json", ",".join(sids)]
@@ -5138,7 +5170,7 @@ def _provider_fallback_uncached(con):
 
 def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=False,
              include_all_projects=False, include_speed_days=False, include_worktree=False,
-             include_compactions=False, include_peak=False):
+             include_compactions=False, include_peak=False, since=None):
     """单次快照：最新会话 + 最近 6+6 会话池 + 今日。
     force_sid：各窗口当前会话 id，逗号分隔（泵按窗口汇总上报：主进程 IPC 映射的焦点会话 +
     overlay localStorage 键兜底），全部强制纳入快照——不在 6+6 池里的会话（新开的、久远的）
@@ -5161,6 +5193,9 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
     include_peak（v480，specs/model-peak-factor-badge.md）：同门控产出峰谷时段段
     （挂顶层 peak，{glm_plan: {is_peak,next_change_at,factors}}，纯函数现算）；价表模块
     缺失/异常省略，模型选择器倍率徽标的数据源，口径单一来源 token_pricing。
+    since（specs/snapshot-revision-delta.md，仅 serve 常驻链传入）：{field: 已知 rev} 表，
+    三个 rev 字段修订未变时省略块体只回 field_rev，主进程回填后再推送；None（CLI/一次性
+    json/远端子查询）时输出与旧实现逐字节一致。
     连接所有权归调用方：serve 模式下查询期出错会就地 close（调用方下次探活重建），
     finally 不重复关闭。"""
     cfg = load_config()
@@ -5402,13 +5437,15 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
             # 契约不夹带这份 ~200KB 增强字段；旧远端/无本地连接/缺列降级时省略，渲染端判空回退。
             # 规则 27：同时带 speed_history_rev（对象身份绑定的不透明串，见 _rev_of），主进程据此
             # 把 rev 未变的后续帧改发 {_ref:"unchanged"}；降级省略时 rev 一并省略。
-            **(_with_rev("speed_history", _speed_history_safe(con, latest_sid)) if include_speed_history else {}),
+            **(_with_rev("speed_history", _speed_history_safe(con, latest_sid),
+                         (since or {}).get("speed_history")) if include_speed_history else {}),
             # v384 全历史按日聚合（specs/speed-tooltip-v3.md §1.2）：与 speed_history 同款
             # 门控/降级（None=失败，渲染端判空）；CLI / MCP / 远端子查询 stdout 不夹带
             # 规则 27（WP6 扩展）：同时带 speed_days_rev（与 speed_history_rev 同款，值对象
             # 身份绑定；_DAYS_CACHE 命中/水位续用返回同一对象即同一 rev，重算即换代；
             # 降级省略时 rev 一并省略，主进程按字段缺失作废记录，安全方向）
-            **(_with_rev("speed_days", _speed_days_safe(con)) if include_speed_days else {}),
+            **(_with_rev("speed_days", _speed_days_safe(con),
+                         (since or {}).get("speed_days")) if include_speed_days else {}),
             # v480 模型选择器峰谷倍率（specs/model-peak-factor-badge.md）：与 speed_history
             # 同门控；价表模块缺失/异常省略（None），渲染端判空静默。CLI/MCP 不走本函数，
             # 手机中继 lean 链与远端子查询不带，纯函数现算无缓存
@@ -5416,7 +5453,7 @@ def snapshot(force_sid="", routes=None, serve_con=None, include_speed_history=Fa
             # v331 全部项目聚合（specs/all-projects-usage.md）：桌面快照链顶层可选字段；
             # 无连接/缺列降级时省略，渲染端判空显「暂不可用」，不借当前项目数据冒充
             # 规则 27：同时带 all_projects_rev（与 speed_history_rev 同款；降级省略时 rev 一并省略）
-            **_with_rev("all_projects", all_proj),
+            **_with_rev("all_projects", all_proj, (since or {}).get("all_projects")),
             # 受管 worktree 会话路径与创建记录（specs/worktree-branch.md）：桌面链顶层可选
             # 字段；无命中/降级省略（不是 null），渲染端判空回退现状
             **({"worktrees": wt_facts} if wt_facts is not None else {}),
@@ -6162,6 +6199,10 @@ def serve():
             # 手机中继请求体显式 lean:true：跳过两个桌面增强字段（手机 projection 不消费），
             # 其余 CLI/MCP/桌面调用不带该键，行为不变。
             lean = _query_lean(line)
+            # 主进程 rev 缓存（specs/snapshot-revision-delta.md）：请求集合未变的后续帧带
+            # since，rev 未变的三个桌面块只回 field_rev，省 ~105KB 的序列化/管道/解析；
+            # 不带 since 的请求（CLI/MCP/旧主进程）与旧实现逐字节一致。
+            since = _query_since(line)
             # v384：紧凑分隔符（默认 ", " 每帧 ~2.5 万个多余空格；纯字节布局变化，
             # JSON 语义不变，speed_days 满帧实测 105→81KiB）
             out = json.dumps(snapshot(force_sid, routes, serve_con=con,
@@ -6170,7 +6211,7 @@ def serve():
                                       include_speed_days=not lean,
                                       include_worktree=not lean,
                                       include_compactions=not lean,
-                                      include_peak=not lean), separators=(",", ":"))
+                                      include_peak=not lean, since=since), separators=(",", ":"))
         except Exception as e:
             out = json.dumps({"error": str(e)[:200]})   # 单次查询失败不杀常驻进程
             _drop()   # 异常路径下连接状态未知：弃用，下轮重建

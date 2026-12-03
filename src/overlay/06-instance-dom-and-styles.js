@@ -450,8 +450,9 @@
      * → v583 ZCode 增强分区聚合搬迁（用户规格）：后台运行中标识、项目行运行转圈、会话行运行转圈、平滑打字光标、自定义项目图标（含状态行）、项目完整路径、命令中心加宽七行自「通用」区整体迁入「ZCode 增强」——行为键、行级 mobileMode 门与文案逐字节不变（分区整体在移动远控页隐藏，与各行原有移动端不渲染语义一致）；09 分片的 change 处理与 syncPanel 回填按类名认领、不区分分区，零改动。cmdk-widen 既有 panel 内相对顺序断言（pp→cmdk、langs→cmdk）在新位置天然成立。
      * → v584 队列卡住自动执行三修（PR #665 审查 MINOR-2/3/4）：①触发沿加实时快照复核——handleSnapshot 有 ≤2s 新鲜窗，陈旧缓存可能把用户刚发起的新轮判成空闲，而宿主 sendQueuedNow 语义是停当前轮再消费该项；live 读取本身抛错不放大（主门已按快照放行）、形状缺失按否决；②面板一拍断连不再清同 id 尝试预算（React 重渲染会重新获得 2 次配额，违反「同项至多 2 次」）；③fiber/click 双抛也计入 2 次封顶，不再无退避逐拍重试。testid 拼接（testId=base+"-"+suffix，packages/shared/src/test-ids.ts:885）与 asar 字面量核实随批记档（审查 MINOR-1 证据补全，零码改）。
      * → v585 队列卡住自动执行一修（PR #665 审查第 3 路 MINOR-1）：实时复核门的局部形状 fail-open 收紧——快照存在但 control/inputRouting 子对象缺失时原实现会放行（undefined !== "running" 恒真），与规格「形状缺失按否决」不符；现缺任一形状即否决。规格诊断行措辞随批（qAutorunErr 覆盖 fiber/click 两通道）。
+     * → v587 资源与性能中心诊断落地：渲染端开销治理与报告修正（specs/pixel-mascot.md「调度预算与几何缓存」、specs/perf-lag-reduction.md 规则 19、specs/quota-chip-responsive.md、specs/perf-observe.md、specs/resource-performance-center.md、specs/snapshot-revision-delta.md、specs/resource-metrics.md、specs/perf-patches.md §D、specs/settings-center-v2.md §4）。① track 几何段信号驱动：内嵌形态静止、宿主自改 DOM、模态打开期间零几何读取——脏标（条面重建 / 滚动 / 让位解除 / ResizeObserver 尺寸 / 视口）才读几何，溢出对账不超过 250ms，探针签名缓存 + 三克隆一次布局，崩塌守卫改无布局读取的结构探针。② 宠物调度预算：物理环按需（全体演员静止不拉环）、运动中至多 30 步/秒（拖拽豁免保持每帧）、舞台几何 rec.geo 缓存 + ResizeObserver 失效（强制布局由每 250ms 降到不低于 1s 兜底）、不可见舞台降频整帧。③ 额度 chip 测量签名缓存：同快照渲染零布局读取，容器尺寸变化经观察行锚的 ResizeObserver 失效并即时重测。④ 观测器自身开销：帧链消费面收窄（补丁全事件驱动后不再有帧环消费方）、排帧回调 4 槽预分配、侧栏宽度改 ResizeObserver 驱动、长任务与 LoAF 增「以来累计」口径。⑤ 诊断报告对齐真实快照形状（DOM / 内存、插件版本、可见性），超标任务单列、补丁条目带 hint；持久日志转发每拍 20→50 行并带归因字段、三类丢弃分列；resmon_tool 文本日志解析修正。⑥ 补丁「未验收」原因分类码（版本未登记 / 该项未登记 / 实验项）与只读适用性探测 zuPatchProbe（门面 patchProbes() 按需调用、不进同步拍），设置页据此说明；登记表与验证门不变。⑦ serve 请求可选 since：三项修订号未变只回修订号，主进程回填后帧与全量同形、渲染端零改动、无 since 时逐字节同旧；常驻空闲 30s→120s。⑧ Windows 插件范围指标补齐：内嵌 ctypes 助手按拍单次读取 GetProcessTimes / GetProcessMemoryInfo / GetProcessIoCounters，PID 复用按创建时间守卫，diskIo 标 process-io-counters（含管道等非磁盘 I/O）。⑨ ⚙ 面板关闭态整树脱离文档：创建不挂载、打开挂回、关闭全路径摘离，sync / tick 调用时机不变；17 个不带归属记号的裸类选择器（含 tooltip 根 `.tip` 自身）列为已接受债务（specs/ui-design-system.md §11.4）。⑩ 运维：deploy_hot --prune-backups 备份保留（每目标最新 10 个 + 24 小时地板，specs/dev-loop-speed.md）、doctor 备份积压中性行（specs/zusage-doctor.md）、Fastfetch 官方组件下载对瞬时失败有界重试（specs/fastfetch-sensor-enhancement.md）。v586 由在途的 PR #659 占用。
      */
-    var VERSION = "v585";
+    var VERSION = "v587";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -3260,6 +3261,7 @@
       if (typeof epTest !== "undefined" && epTest && epTest.id && typeof epTestStop === "function") epTestStop(L("测试已取消。", "Test cancelled."));
       panel.classList.remove("open");
       if (panel.style && panel.style.display === "none") panel.style.display = "";
+      if (panel.parentNode || panel.parentElement) panel.remove();   /* 关闭即整树脱离文档（specs/settings-center-v2.md §4）：打开时由 openSettings 挂回，监听与子树不重建 */
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序随面板重开按当下状态重排（09 分片；typeof 守卫兼容切片沙箱） */
       /* 轮播实时预览定时器随面板关闭即停（不靠 tick 的 hidden 跳过空转）；panelEl 归属守卫防跨实例误杀 */
       if (typeof rotPreview !== "undefined" && rotPreview.timer && rotPreview.panelEl === panel) { clearInterval(rotPreview.timer); rotPreview.timer = null; }
@@ -3318,7 +3320,8 @@
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "false");
     panel.setAttribute("aria-label", L("状态条设置", "Status bar settings"));
-    document.body.appendChild(panel);
+    /* 面板创建后保持脱离文档（关闭态不在 DOM，specs/settings-center-v2.md §4）：
+     * 每次打开由 09 分片 openSettings 在置 .open 前挂回 body，遮罩仍由 zuSettingsCoord 插在面板正前方。 */
     /* 子代理统一浮层（v217，原 v49 明细面板节点原位改造）：悬停预览/点击固定共用，
      * 与设置面板同款 .panel 机制 + zusage-panel 全局清理命中；非模态 dialog（同设置面板） */
     var subPanel = document.createElement("div");

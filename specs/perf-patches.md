@@ -120,6 +120,18 @@
   - **未纳入**：`mask`——4.0.0 的时间线滚动容器与消息层在顶部、中部、底部都没有 `mask-image`，补丁是空操作（机制本身正常：滚动时置位、停滚后约 180ms 撤除）；`bigSession` 永不进均衡且未验收；四项实验与 T1 未验收。
   - 登记只按 ZCode 版本号，不区分平台：同版本号的 Windows / Linux 共用登记，未在那些平台实机验收。
 - `bigSession` 永不进均衡（改变目录语义，须显式选择）；四实验与 T1 永远逐项显式开启。
+- **未验收原因分类码（`hint`）**：`zuPatchStatus()` 每行带可选 `hint` 字段（稳定枚举码，不是文案；旧消费方不读它不受影响，验证门语义不变）。取值与判定优先级：`self-noop`（mask 的 v0.4.6 自检判「消息层已无遮罩」，已知空操作自停用）→ `self-disabled`（运行态连续异常自禁用）→ `host-version-missing`（旧主进程没推送 `hostVersion`）→ `host-unregistered`（当前 ZCode 版本整张表没登记）→ `experimental`（实验项与 T1：永远逐项显式开启、不进均衡）→ `patch-unverified`（版本已登记但这一项没登记）→ 空串（门开着：已验收，含 `__zuPatchDevBypass` 验收会话）。`reason` 仍是安装路径的细粒度原因，`hint` 只回答「为什么不是已验收」。
+- **只读适用性探测（`zuPatchProbe(patchId)` / `zuPatchProbesAll()`）**：只做目标发现与身份判断，绝不安装、不包装方法、不写属性、不改配置、不挂 observer/定时器/监听；判定复用安装路径的同一批函数（`zuPatchFindRawStore`、三份 identity、注册表包装指纹硬门、遮罩与侧栏判定的只读部分），不维护第二份。返回 `{ patchId, applicable, detail }`：`true` = 目标结构在本宿主存在、身份校验会通过；`false` = 装上也是空操作或安装必然拒绝（结构缺失已证实、身份不过、目标被外部占用、能力不支持，`detail` 给原因码）；`null` = 无法只读判定（pane / 消息层 / 回合单元等挂载点尚未出现属时机问题，或支持性判不了）。触发点只有两处：设置页补丁分区渲染时（`05-resmon-settings` 的 `zuRcSetPatchProbes`）、门面按需调用（`__zusageRc.patchProbes()` / `__zuPatchRegistry.probes()`）；**不进同步拍**，`zuPatchStatus()` 本身不做 DOM 查询。真机只读探针表达式：`window.__zusageRc.patchProbes()`（配合 `window.__zusageRc.patches()` 的 `appliedState/reason/hint` 一起读）。
+- **未验收各项的验收路径**（登记动作统一为：真机验收通过 → 经 `__zuPatchRegistry.hostsVerify(version, [ids])`（仅 `__zuPatchDevBypass === true` 生效）或直接写文件内登记表 → 同步更新「文件内登记表」用例与 §D 本清单；验收一律先 `zuPatchProbe` 确认结构在场，再走 `scripts/resmon_live_accept.cjs --only P-patches --allow-patches` 的隔离实例配方）：
+  - `mask`：**不登记**（4.0.0/4.1.2 真实会话消息层 computed `mask-image` 均为 `none`，补丁是空操作）。仅当未来宿主恢复渐隐（探测 `applicable === true`）才重验：滚动中 `data-zu-patch-mask` 置位、停滚约 180ms 撤除、v0.4.6 自检不误停（场景参照 P10/P16 的开合与还原断言）。
+  - `bigSession`：P12 全场景（安全路径才拦、分享/导出/搜索/手动全载放行、`not-enough-queries` 形状、关闭后 2s 防抖补偿与 6 次退避）＋真机大历史会话（≥800 行、部分已载）。通过后可登记为「已验证」供自定义模式放行；**永不进均衡**。
+  - `pace`：P13——>3000 行自动补页 ≥600ms、首调与挂载初 5s 豁免、计数双口径、不永久丢分页；真机长会话滚动复核。
+  - `cv`：P13 启用/退出/冲突，另加真机手测：搜索、选择、复制、键盘导航、锚点跳转、生成中回合不跳变。
+  - `quiet`：P13/P16——面板常开期 400ms 下限、面板一关当拍恢复；真机与 paneHold/throttle 同开复核依赖链。
+  - `backfill`：P13——切换 30s 窗口内无参 `loadOlder` 以 120 行调原方法、显式传参/草稿/超窗直通、与 pace 共用包装不互抢。
+  - `stormGuard`：P13——10s ≥6 帧 ≥100ms 进入、降到 3 帧退出、只合并不丢通知；真机需 laf 观测同开并制造真实长帧。
+  - `timer`（T1）：P09 已全量 VM 锁定；真机补「真实第三方定时器归因不干扰宿主计时语义、三条还原路径」后登记。
+  - 跨平台：登记只按 ZCode 版本号（§D 既有规则），Windows / Linux 验收走同一配方（隔离第二实例、独立 HOME、验收端口），通过前不宣称那些平台已验收。
 - `protectionMode=observe` 时强制 `patches` 全 false；观测关闭则 adaptive 暂停；原插件自身性能预算不因关闭新增补丁而失效。
 - 验收脚本收尾先关补丁、等同步拍把包装卸下，再撤开发旁路；`scripts/resmon_live_accept.cjs` 的 `P-patches` 场景先等基线全 off 再逐项开，开启后读到 off 记失败。
 

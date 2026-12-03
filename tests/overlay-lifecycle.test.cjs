@@ -795,24 +795,38 @@ test('issue #452: in-card track reads geometry only on the idle cadence while no
   h.window.__zusageDispose();
 });
 
-test('issue #452: a rebuilt bar or a theme change re-evaluates geometry on the very next frame', () => {
+test('issue #452: a rebuilt bar re-evaluates geometry on the very next frame; an unchanged pump frame does not', () => {
   const h = harness(), [card] = h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
   const geo = countComposerRects(card);
   const now = fakeClock(h, Date.now());
   h.runFrame();
   h.runFrame(); h.runFrame();
   const inst = h.window.lifecycleTest.instances()[0];
-  inst.render({ session: {}, last_turn: {}, today: {}, context_window: 0 });
+  /* 信号驱动批（规则 19）：置脏移到 08 分片 render 的 didRebuild 分支——数据变化使条面 HTML
+   * 真正重建才触发下一帧几何段；today.tokens/context_window 已实证进入条面 HTML。 */
+  inst.render({ session: {}, last_turn: {}, today: { tokens: 222222, requests: 4 }, context_window: 222222 });
   const afterRender = geo.reads;
   h.runFrame();
   assert.ok(geo.reads > afterRender, 'render 重建条面后的下一帧立即重判几何（条面宽度/溢出可能已变）');
   const settled = geo.reads;
   h.runFrame();
   assert.equal(geo.reads, settled, '一次脏标只换一次几何段');
-  inst.applyBarTheme();
-  const afterTheme = geo.reads;
+  inst.render({ session: {}, last_turn: {}, today: { tokens: 222222, requests: 4 }, context_window: 222222 });
+  h.runFrame();   // 同数据泵帧：didRebuild 假 → 不置脏；时钟冻结下守卫/兜底均不到期 → 零读取
+  assert.equal(geo.reads, settled, '内容未变的泵帧不再触发几何段（置脏已条件化；RO 环境的更强断言在 overlay-track-geometry）');
+  // 切档：default → pill 摘掉内嵌挂载（below-card 无门逐帧跟随），切回 default 时 cardMode 翻真、首帧必读
+  const beforePill = geo.reads;
+  now.v += 100; h.runFrame();   // 先推进到兜底节奏之外，排除 floor 干扰
+  const afterIdle = geo.reads;
+  assert.ok(afterIdle > settled, 'harness sanity: 本夹具无 ResizeObserver，兜底节奏仍在');
+  h.window.lifecycleTest.setBarTheme('pill');
+  const afterPill = geo.reads;
   h.runFrame();
-  assert.ok(geo.reads > afterTheme, '切档（尾部重建条面）后的下一帧立即重判几何');
+  assert.ok(geo.reads > afterPill, '切到药丸（below-card 形态）后不设门逐帧跟随');
+  h.window.lifecycleTest.setBarTheme('default');
+  const beforeFlip = geo.reads;
+  h.runFrame();
+  assert.ok(geo.reads > beforeFlip, '切回内嵌（cardMode 翻转）后的首帧执行几何段');
   assertTrackClean(h);
   h.window.__zusageDispose();
 });
@@ -828,12 +842,15 @@ test('issue #452 / v563: open anchored followers (⋯ menu, sub-agent popover) k
   const busy = () => { const before = geo.reads; h.runFrame(); return geo.reads > before; };
   assert.equal(idle(), true, 'harness sanity: 全关且时钟不动时不读几何');
   // ⚙ 设置中心 V2（v563）：改为应用视口 CSS 居中，不再锚定状态条，打开态不解除 cardMode 空闲门
-  const settings = onBody(/zu-settings/);
-  assert.ok(settings, 'harness sanity: 设置面板挂在 body');
-  settings.classList.add('open');
+  const gearBar = card.children.find(e => /zusage-root/.test(e.className || ''));
+  const gearEl = gearBar.querySelector('.zu-gear');
+  for (const fn of gearEl.listeners.get('click') || []) fn({ stopPropagation() {} });
+  const settings = onBody(/zu-settings zusage-panel/);
+  assert.ok(settings && settings.classList.contains('open'), 'harness sanity: 打开路径后面板挂在 body');
   assert.equal(idle(), true, '设置中心打开：保持空闲门，不逐帧读几何');
   assert.equal(idle(), true, '设置中心稳定开启期间连续多帧均不读几何');
-  settings.classList.remove('open');
+  for (const fn of settings.listeners.get('keydown') || []) fn({ key: 'Escape', preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  assert.equal(onBody(/zu-settings zusage-panel/), undefined, 'harness sanity: 关闭后面板整树脱离文档');
   assert.equal(idle(), true, '设置中心关闭：维持空闲门');
   // ⋯ 折叠菜单只在窄宽档（shrink===2）存在——其余档每次几何段对账都会关它（syncBarOverflow 首支）。
   // 夹具给条面主容器补 clientWidth=100：250ms 节流的窄宽探针量得探针宽 500 装不下 → 落 narrow 档
@@ -1165,11 +1182,18 @@ function seededLs(seed) {
     dump: () => Object.fromEntries(store) };
 }
 const V2_SAVED = { schemaVersion: 2, location: 'header', skin: 'A', activeScope: 'plugin', metrics: { cpu: true, memory: true, storage: true, network: false, gpu: true } };
-function findSettingsPanel(root) {   // 设置面板：挂了 change 监听、类名含 zusage-panel 的那个节点
+function findSettingsPanel(root) {   // 设置面板：挂了 change 监听、类名含 zusage-panel 的那个节点（公开打开路径后才在文档里）
   const all = [];
   (function walk(e) { if (!e) return; all.push(e); (e.children || []).forEach(walk); })(root);
   const withChange = all.filter((e) => e.listeners && (e.listeners.get('change') || []).length);
   return withChange.find((e) => /zusage-panel/.test(e.className || '') || (e.classes && e.classes.has('zusage-panel'))) || null;
+}
+
+function findSettingsGear(root) {   // 状态条齿轮：打开设置面板的公开入口（面板关闭态不在文档）
+  const all = [];
+  (function walk(e) { if (!e) return; all.push(e); (e.children || []).forEach(walk); })(root);
+  const bar = all.find((e) => e.queries && e.queries.has('.zu-gear') && /zusage-root/.test(e.className || ''));
+  return bar ? bar.queries.get('.zu-gear') : null;
 }
 
 test('config survives injection: a v2 config saved before the switch existed migrates to on and keeps every V2 key', () => {
@@ -1248,8 +1272,11 @@ test('brand-new profile (default on): one observation rAF chain beyond the insta
 test('editing the status-bar System status card keeps the resource center V2 keys (the two switches stay independent)', () => {
   const ls = seededLs({ 'zusage3.sysmonCfg': JSON.stringify(Object.assign({}, V2_SAVED, { enabled: true, thresholds: { cpuWarn: 80, cpuCrit: 90 } })) });
   const h = harness(ls); h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const gear = findSettingsGear(h.document.body);
+  assert.ok(gear, 'gear mounted');
+  for (const fn of gear.listeners.get('click') || []) fn({ stopPropagation() {} });
   const panel = findSettingsPanel(h.document.body) || findSettingsPanel(h.document.documentElement);
-  assert.ok(panel, 'settings panel with its change listener is mounted');
+  assert.ok(panel, 'settings panel with its change listener mounts via the open path');
   const change = panel.listeners.get('change')[0];
   const target = (cls, extra) => Object.assign({ type: 'text', classList: { contains: (c) => c === cls, add() {}, remove() {} }, closest: () => null }, extra);
   change({ target: target('zu-syscfg-th', { value: '85', getAttribute: (k) => (k === 'data-th' ? 'cpuWarn' : null) }) });

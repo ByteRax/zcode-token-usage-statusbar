@@ -8,8 +8,15 @@ function openQuotaSettings(prefs = {}) {
   h.inject();
   h.boot();
   h.tick();
+  /* 面板关闭态不在文档（specs/settings-center-v2.md §4）：经齿轮公开打开路径拿到面板——真实打开带 .open 且已回填控件，
+   * 不再手工给一个关闭态面板加类 */
+  const bars = [];
+  (function walk(e) { (e.children || []).forEach(c => { if (/zusage-root/.test(c.className || '')) bars.push(c); walk(c); }); })(h.body);
+  const gear = bars.length ? bars[0].queries.get('.zu-gear') : null;
+  assert.ok(gear && gear.listeners.get('click'), 'settings gear mounted');
+  for (const fn of gear.listeners.get('click')) fn({ stopPropagation() {} });
   const panel = h.body.children.find(el => el.classList.contains('zu-settings'));
-  panel.classList.add('open');
+  assert.ok(panel && panel.classList.contains('open'), 'settings opened via gear');
   const state = h.window.quotaTest.state();
   const change = (selector, value, options) => {
     const control = panel.querySelector(`.${selector}`);

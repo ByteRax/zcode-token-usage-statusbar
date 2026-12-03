@@ -26,6 +26,7 @@
 - 渲染测试 harness（如 `overlay-cost-tip.test.cjs`）按**源码整行字符串**打补丁取内部状态（例：`for (var i = 0; i < els.length; i++) els[i].__tip = h.tips[i] || null;`），改写这类行会让 `replace` 静默失配、一批用例同时变红且报错毫无指向——需要在附近加逻辑时另起独立语句，不改原行。
 - 块注释内枚举选择器/通配项用顿号或破折号分隔（如 `.zu-src-field、.zu-mp-*、.zu-notes-*`），注释文字里不得出现 `*/` 序列——它会把块注释提前闭合，构建产物直接 SyntaxError，且 `node --check` 报错行常指向注释之后，难定位；写完含通配的注释立即对构建产物跑 `node --check`。
 - **帧级新字段必须同时登记进 08 分片 `render` 的视图对象**：条面生成器 `html(d)` 收到的不是快照原帧，而是 `render` 逐字段挑选出的 `view`（`session` / `today` / `not_local` / `stats_error` …）。只改 `html` 去读 `d.新字段` 而没在 `view` 里登记，条面永远读不到且不报错——2026-11-30 统计查询失败徽标（[规格](../../specs/stats-query-failure-visibility.md)）首版就是这样：既有回归全绿、徽标不出现，直到整源夹具喂带该字段的帧才暴露。新增帧级字段三处同改：08 的 `view`、07 `html` 的判空渲染、一个喂帧后断言条面的整源夹具用例（例 `tests/overlay-stats-error.test.cjs`）。
+- **新增样式规则的类选择器必须带归属根**（`.zusage-root` / `.zusage-panel` / `.tip` / `zu-*` 前缀类等），不得新写「无归属根前缀的裸类」选择器去命中插件元素；存量裸类（`.btn` `.dim` `.dot` `.it` `.panel` `.sep` 等 16 个；按「类名不带归属记号」的机械判据，tooltip 根 `.tip` 自身也计入，合计 17 个）是已接受债务——真机探测命中插件外元素 0 个，**不批量加前缀改写**。探测方法、结论与裁决见 specs/ui-design-system.md §11.4；设置面板的挂载契约（关闭态脱离文档、打开挂回）见 specs/settings-center-v2.md §4。
 
 ## 2. 挂载与几何
 
