@@ -1,5 +1,9 @@
 # 像素伙伴（Pixel Mascot）
 
+## 0. 相关规格
+
+智能伙伴 3.0（行为状态机、右键菜单与键盘 T/S、手动睡姿、统一物理、额度情绪、独立聊天、天气与系统通知）的契约在 [smart-pet-behavior.md](smart-pet-behavior.md)、[smart-pet-physics.md](smart-pet-physics.md)、[smart-pet-quota-notify.md](smart-pet-quota-notify.md)、[smart-pet-env-chat.md](smart-pet-env-chat.md)、[smart-pet-config.md](smart-pet-config.md)、[smart-pet-center-ui.md](smart-pet-center-ui.md)、[smart-pet-animations.md](smart-pet-animations.md)；长期约束与陷阱见 [.zcode/rules/smart-pet.md](../.zcode/rules/smart-pet.md)。本文只保留原生像素伙伴的既有契约，被 3.0 改写的部分（手动睡眠与自动打盹正交、拖拽弹簧与弹弓、设置中心三 Tab）以上述规格为准。
+
 ## 1. 功能定位
 
 在 ZCode 输入卡片顶缘渲染可交互的像素伙伴，支持 **单宠自由开关（GLM 小智 / Claude 蟹 / Gemini 猫 / GPT 白龙 / DeepSeek 蓝鲸 / 迷你小蟹角）** 与 **双宠经典 / 四宠同台 / 四宠+三蟹 / 五宠+三蟹 / 全员休息** 快捷预设（新用户默认仅开启 GLM 小智）：
