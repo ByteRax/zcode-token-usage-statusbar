@@ -9,6 +9,7 @@
   var zuRcSHistSig = {};         // temperature:system 趋势签名（source|primaryKind），变化即切段清 ring（§10）
   var zuRcSListeners = [];
   var zuRcSEvents = [];          // 性能事件时间线（有界，旧→新）
+  var zuRcSEvDropped = 0;        // 事件环溢出丢弃条数（2026-12-04）：累计只增，dispose 清零；日志状态行「事件环丢弃 N」
   var zuRcSHasV2 = false;
   var zuRcSPerfCache = null, zuRcSPerfAt = 0;
   var zuRcSDiag = { drop: 0, bad: 0, big: 0 };
@@ -219,9 +220,10 @@
   function zuRcStoreEventPush(rec) {
     if (!rec || typeof rec !== "object" || typeof rec.t !== "number" || !isFinite(rec.t) || typeof rec.k !== "string") return;
     zuRcSEvents.push(zuRcSCleanObj(rec, 0));
-    while (zuRcSEvents.length > ZU_RC_EVENT_MAX) zuRcSEvents.shift();
+    while (zuRcSEvents.length > ZU_RC_EVENT_MAX) { zuRcSEvents.shift(); zuRcSEvDropped++; }
   }
   function zuRcStoreEvents() { return zuRcSEvents.slice(); }
+  function zuRcStoreEventDropped() { return zuRcSEvDropped; }   // 环溢出丢弃（只读）；与转发失败丢弃、主进程丢弃是三种口径，不混用
   function zuRcStoreSubscribe(fn) {
     if (typeof fn === "function" && zuRcSListeners.indexOf(fn) < 0) zuRcSListeners.push(fn);
   }
@@ -242,6 +244,7 @@
     zuRcSHistSig = {};
     zuRcSListeners = [];
     zuRcSEvents = [];
+    zuRcSEvDropped = 0;
     zuRcSPerfCache = null;
     zuRcSHasV2 = false;
     zuRcSevReset();

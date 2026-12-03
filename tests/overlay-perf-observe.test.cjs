@@ -30,6 +30,15 @@ class PoStub {
 }
 PoStub.all = [];
 PoStub.supported = ['longtask', 'long-animation-frame'];
+/* A4（2026-12-04）：侧栏宽度 ResizeObserver 桩——按需在用例里挂 sandbox.ResizeObserver（缺省缺席 = 回退轮询路径） */
+class RoStub {
+  constructor(cb) { this.cb = cb; this.targets = []; this.disconnected = false; RoStub.all.push(this); }
+  observe(t) { this.targets.push(t); this.disconnected = false; }
+  unobserve(t) { this.targets = this.targets.filter((x) => x !== t); }
+  disconnect() { this.disconnected = true; this.targets = []; }
+  fire(w) { if (!this.disconnected) this.cb([{ borderBoxSize: [{ inlineSize: w }] }]); }
+}
+RoStub.all = [];
 
 function makeEl(opts = {}) {
   const el = {
@@ -1538,6 +1547,66 @@ test('消费面门：store 通知（Tooltip 打开 → 主进程补帧）立即�
   env.sandbox.zuRcTipIsOpen = () => false;
   env.sandbox.zuPerfStop();
   assert.equal(subs.length, 0, 'stop 解绑 store 订阅');
+});
+
+/* ---------- A4 空载治理（2026-12-04）：补丁不再是帧链消费方；侧栏采样 RO 驱动 ---------- */
+test('A4 消费面收窄：补丁全开不构成帧链消费方——静止期链停排，交互仍立即恢复', () => {
+  const env = makeEnv({
+    metrics: { cpu: true, memory: true, storage: true, network: true },
+    patches: { throttle: true, adaptive: true, switchGuard: true },
+  });
+  boot(env);
+  assert.equal(env.rafPending(), 0, '补丁开 + 指标关 + Tooltip/面板关：空载不排帧');
+  env.advance(30000);
+  assert.equal(env.rafPending(), 0, '静置 30s 链不自续（此前补丁用户白跑 60Hz，profile 0.57–0.69%）');
+  const idle = env.published.filter((p) => p.key === 'performance:electron');
+  assert.ok(idle.length > 0 && idle[idle.length - 1].sample.state === 'loading', '退避期帧样本如实 loading');
+  env.dispatchDoc('scroll', { target: env.tl });
+  assert.equal(env.rafPending(), 1, '交互立即恢复帧链（补丁的 LoAF/longtask 事件链经 PerformanceObserver，不受影响）');
+  env.sandbox.zuPerfStop();
+});
+
+test('A4 侧栏采样：ResizeObserver 驱动宽度样本与开合计数，采集拍不再逐拍 rect 轮询；元素更换重挂；stop 撤 RO', () => {
+  const env = makeEnv();
+  env.sandbox.ResizeObserver = RoStub;
+  let rects = 0;
+  const origRect = env.sidebar.getBoundingClientRect;
+  env.sidebar.getBoundingClientRect = function () { rects++; return origRect.apply(this, arguments); };
+  env.sandbox.zuPerfStart();
+  env.arm();
+  assert.equal(RoStub.all.length, 1, 'RO 归属观测器（单实例）');
+  const ro = RoStub.all[0];
+  assert.ok(ro.targets.indexOf(env.sidebar) >= 0, 'RO 盯当前侧栏元素');
+  env.tick(); env.tick();
+  assert.equal(rects, 0, '采集拍不读 rect（RO 驱动）');
+  assert.equal(env.snap().pane.panelPx, null, '未收到 RO 回调前无宽度样本');
+  ro.fire(320);
+  let s = env.snap();
+  assert.equal(s.pane.panelPx, 320, '宽度样本经 RO 更新');
+  assert.equal(s.pane.detected, 1);
+  env.advance(200);   // 越过 150ms 开合去重
+  ro.fire(200);
+  s = env.snap();
+  assert.equal(s.pane.switches, 1, '开合计数走 RO 宽度差分');
+  assert.equal(s.pane.open, 0, '收窄 = 关');
+  const nb = makeEl({ rect: { width: 300, height: 800 } });
+  env.sidebar.isConnected = false;   // 宿主重渲染：旧元素出树
+  env.doc.q1['aside[data-testid="sidebar"]'] = nb;
+  env.tick();
+  assert.equal(ro.disconnected, false, 'RO 复用同一实例');
+  assert.ok(ro.targets.indexOf(nb) >= 0 && ro.targets.indexOf(env.sidebar) < 0, '侧栏元素被换后 RO 重挂新元素');
+  env.sandbox.zuPerfStop();
+  assert.equal(ro.disconnected, true, 'stop disconnect RO');
+  assert.equal(env.rafPending(), 0);
+});
+
+test('A4 RO 缺席回退：250ms 轮询照常采样宽度（旧路径保留给无 RO 宿主 / 切片沙箱）', () => {
+  const env = makeEnv();   // 不挂 ResizeObserver
+  boot(env);
+  env.sidebar.rect = { width: 340, height: 800 };
+  env.pump(300);
+  env.tick();
+  assert.equal(env.snap().pane.panelPx, 340, '回退轮询仍更新样本');
 });
 
 test('帧环：Float64Array 双数组定长环形，30s 窗统计与降采样序列语义不变', () => {

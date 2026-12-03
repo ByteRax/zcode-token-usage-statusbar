@@ -19,7 +19,7 @@ function load(extra) {
     readOverlayPart('05-resmon-store.js') + '\n' +
     'globalThis.api = { zuRcNormalizeCfg: zuRcRegNormalize, zuRcDefaultCfg,' +
     ' zuRcStoreOnFrame, zuRcStoreGet, zuRcStoreSample, zuRcStoreView, zuRcStoreHistory, zuRcStorePublish, zuRcStoreSubscribe,' +
-    ' zuRcStoreUnsubscribe, zuRcStoreNotify, zuRcStoreEventPush, zuRcStoreEvents, zuRcStorePerf, zuRcStoreHasV2, zuRcStoreV1Frame,' +
+    ' zuRcStoreUnsubscribe, zuRcStoreNotify, zuRcStoreEventPush, zuRcStoreEvents, zuRcStoreEventDropped, zuRcStorePerf, zuRcStoreHasV2, zuRcStoreV1Frame,' +
     ' zuRcStoreDispose };', ctx);
   return { api: ctx.api, ctx };
 }
@@ -296,6 +296,21 @@ test('事件时间线：有界（200 条）、非法记录忽略、快照缓存 
   const p1 = api.zuRcStorePerf(), p2 = api.zuRcStorePerf();
   assert.equal(p1, p2);
   assert.equal(calls, 1);
+});
+
+test('A2 事件环溢出丢弃计数：逐条累计、非法记录不计、dispose 清零', () => {
+  const { api } = load();
+  assert.equal(api.zuRcStoreEventDropped(), 0, '初始 0');
+  for (let i = 0; i < 250; i++) api.zuRcStoreEventPush({ t: NOW + i, mt: i, k: 'laf', v: { ms: 120 }, q: 'measured' });
+  assert.equal(api.zuRcStoreEvents().length, 200);
+  assert.equal(api.zuRcStoreEventDropped(), 50, '溢出 50 条逐条计数');
+  api.zuRcStoreEventPush({ t: NaN, k: 'bad' });
+  api.zuRcStoreEventPush(null);
+  assert.equal(api.zuRcStoreEventDropped(), 50, '非法记录不进环也不计丢弃');
+  api.zuRcStoreEventPush({ t: NOW + 999, k: 'task', v: { ms: 1 } });
+  assert.equal(api.zuRcStoreEventDropped(), 51, '再溢出一条继续累计');
+  api.zuRcStoreDispose();
+  assert.equal(api.zuRcStoreEventDropped(), 0, 'dispose 清零（新代际重新计数）');
 });
 
 test('监听通知：入库 / 本地发布分别通知；抛异常的监听者不拖垮其它监听者；销毁后全部清空', () => {

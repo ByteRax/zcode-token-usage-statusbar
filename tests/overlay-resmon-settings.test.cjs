@@ -1491,6 +1491,62 @@ test('F1 诊断日志转发：批内容脱敏有界；游标推进不重发；di
   assert.ok(ctx.__timers.every((t) => t.cleared), 'dispose 清转发定时器');
 });
 
+/* A2 归因（2026-12-04）：task 行带 name（固定插桩名单枚举）、laf 行带 style/scripts 与明细级 fn/type；
+ * 标识只在 ^[A-Za-z_$][A-Za-z0-9_$]{0,63}$ 时写入；隐私红线不放松（ctx 的路径 / URL 仍不进行）。 */
+test('A2 日志归因：task/laf 行补归因短标识；不合规标识省略；行有界 ASCII', () => {
+  const { ctx } = mkctx({
+    events: [
+      { t: 1000, k: 'task', v: { ms: 8 }, q: 'measured', ctx: { name: 'track' } },
+      { t: 2000, k: 'laf', v: { ms: 186, styleMs: 42, scripts: 2 }, q: 'measured', ctx: { src: 'app.js', lag: 120, fn: 'zuPerfRafTick', type: 'USER_CALLBACK' } },
+      { t: 3000, k: 'laf', v: { ms: 90, styleMs: 3.4, scripts: 1 }, q: 'measured', ctx: { src: 'x.js', lag: 0 } },
+      { t: 4000, k: 'laf', v: { ms: 150, styleMs: 5, scripts: 1 }, q: 'measured', ctx: { fn: 'bad fn name!', type: 'ok$Type_2' } },
+      { t: 5000, k: 'pane', v: { open: 1, w: 260 }, q: 'measured', ctx: { name: '/Users/evil/path' } },
+    ],
+  });
+  const lines = ctx.zuRcSetLogCollect();
+  const lafs = lines.filter((l) => l.indexOf('evt laf') === 0);
+  const task = lines.find((l) => l.indexOf('evt task') === 0);
+  const pane = lines.find((l) => l.indexOf('evt pane') === 0);
+  assert.ok(task && / name=track( |$)/.test(task), 'task 行带 name=（固定插桩名单枚举）: ' + task);
+  assert.ok(lafs[0] && / style=42 /.test(lafs[0]) && / scripts=2 /.test(lafs[0]) &&
+    / fn=zuPerfRafTick /.test(lafs[0]) && / type=USER_CALLBACK/.test(lafs[0]), 'laf 归因: ' + lafs[0]);
+  assert.ok(lafs[1] && / style=3 /.test(lafs[1]) && !/ fn=/.test(lafs[1]) && !/ type=/.test(lafs[1]), '非明细级 laf 无 fn/type');
+  assert.ok(lafs[2] && !/ fn=/.test(lafs[2]) && / type=ok\$Type_2/.test(lafs[2]), '不合规 fn 省略、合规 type 保留');
+  assert.ok(pane && !/name=/.test(pane) && !/Users/.test(pane), 'pane 行不带 name（ctx 路径守卫）');
+  assert.ok(lines.every((l) => l.length <= 200 && /^[\x20-\x7e]*$/.test(l)), '单行可打印 ASCII ≤200');
+});
+
+/* A2 批量（2026-12-04）：单拍上限 50（与主进程 RESMON_LOG_MAX_LINES 对齐），余量下一拍续传、游标推进不重发 */
+test('A2 批量上限 50：单拍最多 50 行，剩余下一拍续传', () => {
+  const evs = [];
+  for (let i = 0; i < 60; i++) evs.push({ t: 1000 + i, k: 'task', v: { ms: 1 }, q: 'measured', ctx: { name: 'track' } });
+  const { ctx } = mkctx({ events: evs });
+  const first = ctx.zuRcSetLogCollect();
+  assert.equal(first.length, 50, '单拍上限 50');
+  const second = ctx.zuRcSetLogCollect();
+  assert.equal(second.length, 10, '余量下一拍续传');
+  assert.equal(ctx.zuRcSetLogCollect().length, 0, '游标推进后不重发');
+});
+
+/* A2 状态行（2026-12-04）：事件环溢出丢弃与主进程丢弃、转发本地丢弃三种口径并列分列 */
+test('A2 状态行：事件环丢弃计数如实显示，与主进程丢弃 / 本地丢弃分列', () => {
+  const box = { textContent: '' };
+  const { ctx } = mkctx({
+    pluginRequest: (action, payload, cb) => { if (action === 'resmon-log-status') cb({ ok: true, enabled: true, bytes: 10, files: 1, dropped: 2, budgetMB: 50, retentionDays: 14 }); }
+  });
+  ctx.document.querySelector = (sel) => (String(sel).indexOf('logstat') >= 0 ? box : null);
+  ctx.zuRcStoreEventDropped = () => 7;
+  ctx.zuRcLogDropped = 3;
+  ctx.zuRcSetLogStatusRefresh(true);
+  assert.ok(box.textContent.indexOf('丢弃 2') >= 0 && box.textContent.indexOf('本地丢弃 3') >= 0 &&
+    box.textContent.indexOf('事件环丢弃 7') >= 0, '三种丢弃分列: ' + box.textContent);
+  const box2 = { textContent: '' };
+  const c2 = mkctx({ pluginRequest: (a, p, cb) => { if (a === 'resmon-log-status') cb({ ok: true, enabled: true, bytes: 10, files: 1, dropped: 0, budgetMB: 50, retentionDays: 14 }); } }).ctx;
+  c2.document.querySelector = (sel) => (String(sel).indexOf('logstat') >= 0 ? box2 : null);
+  c2.zuRcSetLogStatusRefresh(true);
+  assert.ok(box2.textContent.indexOf('丢弃') < 0, '无丢弃不占位');
+});
+
 test('F1 8s 未回：本批作废不重试，链路下一拍继续', () => {
   const appends = [];
   const { ctx } = mkctx({

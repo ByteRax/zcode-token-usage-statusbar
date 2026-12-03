@@ -157,7 +157,12 @@ function zuRcRepEnv(out) {
   zuRcRepSec(out, L("环境与版本", "environment"));
   var ps = null;
   try { ps = window.__zusagePluginState; } catch (e) { ps = null; }
-  var ver = ps && typeof ps.version === "string" && ps.version.length <= 32 ? ps.version : null;
+  /* 插件版本：plugin-updater.cjs 推送键是 currentVersion；旧键 version 优先保留（2026-12-04 修正「未取得」） */
+  var ver = null;
+  if (ps && typeof ps === "object") {
+    if (typeof ps.version === "string" && ps.version.length <= 32) ver = ps.version;
+    else if (typeof ps.currentVersion === "string" && ps.currentVersion.length <= 32) ver = ps.currentVersion;
+  }
   out.push(L("插件版本：", "plugin version: ") + (ver || L("未取得", "unavailable")));
   /* v0.4.6：宿主版本随插件状态推送（app.getVersion()）；旧主进程未推送时如实标注 */
   var hostVer = ps && typeof ps.hostVersion === "string" && ps.hostVersion ? String(ps.hostVersion).slice(0, 32) : null;
@@ -290,7 +295,14 @@ function zuRcRepFrame(out) {
   }
   var lt = snap.longTask;
   if (lt && typeof lt === "object" && (zuRcRepIsN(lt.count) || zuRcRepIsN(lt.max))) {
-    out.push(L("Long Task（≥50ms）：", "long tasks (≥50ms): ") + zuRcRepIntOr(lt.count, "0") + L(" 次 · 最长 ", " · max ") + zuRcRepMsOr(lt.max, L("无样本", "n/a")));
+    /* 周期值每个采集拍清零；sinceStart（2026-12-04）是自挂载以来累计——两种口径并陈，不再自相矛盾 */
+    var ltAll = lt.sinceStart && typeof lt.sinceStart === "object" ? lt.sinceStart : null;
+    out.push(L("Long Task（≥50ms）：本周期 ", "long tasks (≥50ms): period ") + zuRcRepIntOr(lt.count, "0") + L(" 次 · 最长 ", " · max ") + zuRcRepMsOr(lt.max, L("无样本", "n/a")) +
+      (ltAll
+        ? L("；以来累计 ", "; since attach ") + zuRcRepIntOr(ltAll.count, "0") + L(" 次 · 累计最长 ", " · max ") + zuRcRepMsOr(ltAll.max, L("无样本", "n/a")) +
+          (zuRcRepIsN(ltAll.totalMs) ? L(" · 累计阻塞 ", " · blocked ") + zuRcFmtMs(ltAll.totalMs) : "")
+        : "") +
+      L("（周期值每个采集拍清零）", " (period counters reset each collect tick)"));
   } else {
     out.push(L("Long Task：不支持（宿主无 LongTask API）——不能用帧模拟，不填 0。", "long tasks: unsupported (no LongTask API); never faked from frames."));
   }
@@ -299,8 +311,12 @@ function zuRcRepFrame(out) {
     if (laf.supported === false) {
       out.push(L("LoAF：不支持（宿主无 long-animation-frame）。", "LoAF: unsupported."));
     } else {
-      var ctx = laf.ctx && typeof laf.ctx === "object" ? laf.ctx : {};
-      out.push(L("LoAF：周期 ", "LoAF: period count ") + zuRcRepIntOr(laf.count, "0") + L(" 次 · 最长 ", " · max ") + zuRcRepMsOr(laf.max, L("无样本", "n/a")) +
+      var ctx = laf.ctxCounts && typeof laf.ctxCounts === "object" ? laf.ctxCounts : (laf.ctx && typeof laf.ctx === "object" ? laf.ctx : {});
+      var lafAll = laf.sinceStart && typeof laf.sinceStart === "object" ? laf.sinceStart : null;
+      out.push(L("LoAF：本周期 ", "LoAF: period count ") + zuRcRepIntOr(laf.count, "0") + L(" 次 · 最长 ", " · max ") + zuRcRepMsOr(laf.max, L("无样本", "n/a")) +
+        (lafAll
+          ? L("；以来累计 ", "; since attach ") + zuRcRepIntOr(lafAll.count, "0") + L(" 次 · 累计最长 ", " · max ") + zuRcRepMsOr(lafAll.max, L("无样本", "n/a"))
+          : "") +
         L(" · 上下文计数 notify=", " · ctx notify=") + zuRcRepIntOr(ctx.notify, "0") + " flush=" + zuRcRepIntOr(ctx.flush, "0") +
         " scroll=" + zuRcRepIntOr(ctx.scroll, "0") + " other=" + zuRcRepIntOr(ctx.other, "0") +
         L(" · 保留明细 ", " · kept details ") + (Array.isArray(laf.detail) ? laf.detail.length : 0) + L(" 条", ""));
@@ -345,10 +361,14 @@ function zuRcRepScrollDom(out) {
   } else {
     out.push(L("输入延迟：不可用（输入框选择器失配或未采样）；代理值缺失不填 0。", "input latency: unavailable (selector mismatch or not sampled); never filled with 0."));
   }
-  out.push(L("DOM 节点：", "DOM nodes: ") + zuRcRepIntOr(snap.dom, L("无样本", "n/a")) +
-    L("（30s 峰值 ", " (30s peak ") + zuRcRepIntOr(snap.domPeak, L("无样本", "n/a")) + "）");
-  out.push(L("JS Heap：", "JS heap: ") + (zuRcRepIsN(snap.heapMB)
-    ? Math.round(snap.heapMB) + " MB" + L("（performance.memory 口径，非独占物理内存）", " (performance.memory, not exclusive physical memory)")
+  /* 快照的 dom 是对象 {count, peak, heapMB, turns}（2026-12-04 修正：此前读裸数字恒显「无样本/宿主不支持」）；
+   * 旧快照的裸数字形状保留兜底。 */
+  var dm = snap.dom && typeof snap.dom === "object" ? snap.dom
+    : (zuRcRepIsN(snap.dom) ? { count: snap.dom, peak: snap.domPeak, heapMB: snap.heapMB } : null);
+  out.push(L("DOM 节点：", "DOM nodes: ") + zuRcRepIntOr(dm ? dm.count : null, L("无样本", "n/a")) +
+    L("（30s 峰值 ", " (30s peak ") + zuRcRepIntOr(dm ? dm.peak : null, L("无样本", "n/a")) + "）");
+  out.push(L("JS Heap：", "JS heap: ") + (dm && zuRcRepIsN(dm.heapMB)
+    ? Math.round(dm.heapMB) + " MB" + L("（performance.memory 口径，非独占物理内存）", " (performance.memory, not exclusive physical memory)")
     : L("宿主不支持（performance.memory 缺失）。", "unsupported (performance.memory missing).")));
 }
 
@@ -363,8 +383,9 @@ function zuRcRepSessions(out) {
     var lines = [];
     for (var i = 0; i < ses.length && i < 5; i++) {
       var b = ses[i] || {};
+      /* 快照的 visible 是 1/0（未知为 null）；布尔只兼容旧形状（2026-12-04 修正恒「?」） */
       lines.push("sid=" + (typeof b.sid === "string" ? b.sid.slice(0, 8) : "?") +
-        L(" 可见=", " visible=") + (b.visible === true ? "Y" : b.visible === false ? "N" : "?") +
+        L(" 可见=", " visible=") + (b.visible === true || b.visible === 1 ? "Y" : b.visible === false || b.visible === 0 ? "N" : "?") +
         (zuRcRepIsN(b.frames) ? " frames=" + b.frames : "") +
         (zuRcRepIsN(b.dom) ? " DOM=" + zuRcFmtInt(b.dom) : "") +
         (zuRcRepIsN(b.scrollP95) ? " scrollP95=" + zuRcFmtMs(b.scrollP95) : ""));
@@ -375,16 +396,25 @@ function zuRcRepSessions(out) {
   } else {
     out.push(L("多会话：未采集（无会话桶样本）。", "sessions: not collected (no bucket samples)."));
   }
-  var old = Array.isArray(snap.loadOlder) ? snap.loadOlder : (snap.scroll && Array.isArray(snap.scroll.loadOlder) ? snap.scroll.loadOlder : []);
+  /* 补页历史在 snap.older.events（2026-12-04 修正：此前读 snap.loadOlder / snap.scroll.loadOlder 恒空）；
+   * 差分推断条目（prepend:1）没有耗时与行数，按推断口径单列。旧字段保留兜底。 */
+  var old = Array.isArray(snap.older && snap.older.events) ? snap.older.events
+    : (Array.isArray(snap.loadOlder) ? snap.loadOlder : (snap.scroll && Array.isArray(snap.scroll.loadOlder) ? snap.scroll.loadOlder : []));
   if (old.length) {
     var last = old[old.length - 1] || {};
-    out.push(L("历史补页（最近 ", "loadOlder (last ") + old.length + L(" 条）：最近一次 ", "): last call ") +
-      (zuRcRepIsN(last.ms) ? zuRcFmtMs(last.ms) : L("耗时未知", "duration n/a")) +
-      (zuRcRepIsN(last.rowsBefore) && zuRcRepIsN(last.rowsAfter)
-        ? L("，行数 ", ", rows ") + zuRcFmtInt(last.rowsBefore) + " → " + zuRcFmtInt(last.rowsAfter)
-        : L("，行数未知（store 形状失配）", ", rows unknown (store shape mismatch)")) +
-      (last.ok === false ? L(" · 未正常结算", " · not settled") : "") +
-      (last.trigger && typeof last.trigger === "string" ? L(" · 触发 ", " · trigger ") + last.trigger : ""));
+    if (last.prepend === 1 && !zuRcRepIsN(last.ms)) {
+      out.push(L("历史补页（最近 ", "loadOlder (last ") + old.length + L(" 条）：最近一次为差分推断", "): last is a diff estimate") +
+        (zuRcRepIsN(last.px) ? L("，插入高度约 ", ", inserted ≈ ") + zuRcFmtInt(Math.round(last.px)) + "px" : "") +
+        L("（推断值，非实测耗时）", " (estimated, not a measured duration)"));
+    } else {
+      out.push(L("历史补页（最近 ", "loadOlder (last ") + old.length + L(" 条）：最近一次 ", "): last call ") +
+        (zuRcRepIsN(last.ms) ? zuRcFmtMs(last.ms) : L("耗时未知", "duration n/a")) +
+        (zuRcRepIsN(last.rowsBefore) && zuRcRepIsN(last.rowsAfter)
+          ? L("，行数 ", ", rows ") + zuRcFmtInt(last.rowsBefore) + " → " + zuRcFmtInt(last.rowsAfter)
+          : L("，行数未知（store 形状失配）", ", rows unknown (store shape mismatch)")) +
+        (last.ok === false ? L(" · 未正常结算", " · not settled") : "") +
+        (last.trigger && typeof last.trigger === "string" ? L(" · 触发 ", " · trigger ") + last.trigger : ""));
+    }
   } else {
     out.push(L("历史补页：未采集（近期无调用或未包装）。", "loadOlder: not collected (no recent calls)."));
   }
@@ -393,19 +423,20 @@ function zuRcRepSessions(out) {
   if (swItems.length) {
     var lastSw = swItems[swItems.length - 1] || {};
     out.push(L("会话切换：最近 ", "session switches: last ") + swItems.length +
-      L(" 次（最近一次 ", " (last at ") + zuRcRepClock(lastSw.t || lastSw.at) +
-      (zuRcRepIsN(lastSw.p95) ? L("，2s 帧 P95 ", ", 2s frame P95 ") + zuRcFmtMs(lastSw.p95) : "") + "）");
+      L(" 次（最近一次 ", " (last at ") + zuRcRepClock(lastSw.t || lastSw.at || lastSw.mt) +
+      (zuRcRepIsN(lastSw.f2p95) ? L("，2s 帧 P95 ", ", 2s frame P95 ") + zuRcFmtMs(lastSw.f2p95) : "") + "）");
   } else {
     out.push(L("会话切换：近期无切换样本。", "session switches: no recent samples."));
   }
   var pn = snap.pane;
   if (pn && typeof pn === "object") {
-    if (pn.detected === false) {
+    if (pn.detected === false || pn.detected === 0) {
       out.push(L("侧栏：未检测到侧栏结构（detected=false，不猜测选择器）。", "pane: side frame not detected (detected=false)."));
     } else {
       out.push(L("侧栏：开合 ", "pane: switches ") + zuRcRepIntOr(pn.switches, "0") +
         L(" 次 · P95 ", " · P95 ") + zuRcRepMsOr(pn.switchP95, L("无样本", "n/a")) +
-        (pn.open === true || pn.open === false ? L(" · 当前", " · now ") + (pn.open ? L("开", "open") : L("关", "closed")) : ""));
+        (pn.open === true || pn.open === 1 ? L(" · 当前", " · now ") + L("开", "open")
+          : pn.open === false || pn.open === 0 ? L(" · 当前", " · now ") + L("关", "closed") : ""));
     }
   } else {
     out.push(L("侧栏：未采集。", "pane: not collected."));
@@ -426,7 +457,8 @@ function zuRcRepSessions(out) {
   } else {
     out.push(L("浏览器面板：未采集。", "browser pane: not collected."));
   }
-  function tri(v) { return v === true ? "Y" : v === false ? "N" : L("未知", "unknown"); }
+  /* 快照字段是 1/0/null 三态数字；布尔只兼容旧形状（2026-12-04 修正：1/0 曾恒显「未知」） */
+  function tri(v) { return v === true || v === 1 ? "Y" : v === false || v === 0 ? "N" : L("未知", "unknown"); }
 }
 
 /* 段 6：T1 / 自有慢任务 */
@@ -550,6 +582,8 @@ function zuRcRepPatches(out) {
       out.push("  " + String(r.patchId || "?") + L("：请求=", ": requested=") + (r.requestedEnabled ? "on" : "off") +
         L(" 实际=", " applied=") + String(r.appliedState || "off") +
         (r.reason ? L(" 原因=", " reason=") + String(r.reason).slice(0, 60) : "") +
+        /* 状态条目可带字符串 hint（2026-12-04；另一条线可能加）：typeof 守卫，不依赖该字段存在，截 80 */
+        (typeof r.hint === "string" && r.hint ? L(" 提示=", " hint=") + r.hint.slice(0, 80) : "") +
         (zuRcRepIsN(r.appliedAt) ? L(" 生效=", " at=") + zuRcRepClock(r.appliedAt) : ""));
     }
     out.push(L("  期望（配置）与实际（Registry）分开陈述；配置启用不代表已生效或有收益。",
@@ -614,6 +648,21 @@ function zuRcRepOverhead(out) {
     }
     out.push(L("自有插桩任务合计：", "own task marks total: ") + zuRcFmtInt(n) + L(" 次 · 墙钟累计 ", " calls · wall total ") + zuRcFmtMs(total) +
       L(" · 单次最大 ", " · single max ") + zuRcFmtMs(max));
+    /* A1-5：P95 与「普通 UI 更新 P95 <4ms」目标对照，超标的单列一行（只陈述数值，不归责） */
+    var over = [], i2;
+    for (i2 = 0; i2 < names.length; i2++) {
+      var tk = tasks[names[i2]] || {};
+      if (zuRcRepIsN(tk.p95) && tk.p95 > 4) over.push(names[i2]);
+    }
+    if (over.length) {
+      out.push(L("P95 超过普通 UI 更新目标（4ms）的任务（仅陈述数值，不归责）：", "tasks above the 4ms UI-update P95 target (figures only, no blame):"));
+      for (i2 = 0; i2 < over.length && i2 < 12; i2++) {
+        var ot = tasks[over[i2]] || {};
+        out.push("  " + over[i2] + " × " + zuRcRepIntOr(ot.count, "0") + " · P95 " + zuRcRepMsOr(ot.p95, "—"));
+      }
+    } else {
+      out.push(L("全部自有任务 30s 窗 P95 均 ≤4ms（普通 UI 更新目标）。", "all own tasks within the 4ms UI-update P95 target (30s window)."));
+    }
   } else {
     out.push(L("自有任务统计：未采集（观测未运行）。", "own task stats: not collected."));
   }
