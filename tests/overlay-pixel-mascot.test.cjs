@@ -996,3 +996,81 @@ test('R2-08: habitat drag machinery is present in the built slice (merge-loss gu
   assert.ok(habRules.every((r) => !r.includes('bottom:-1px')),
     'no hab-wrap rule regresses to bottom:-1px');
 });
+
+test('v566: elicitation dialog lifts the stage above the question card and restores on close', () => {
+  const h = createHarness();
+  const host = { closest: () => null, getBoundingClientRect: () => ({ top: 524, left: 500, right: 1000 }) };
+  const actor = { dragging: false, flying: false };
+  const rec = { host, stage: { style: {} }, actors: [actor] };
+  const realQSA = h.ctx.document.querySelectorAll;
+  let cards = [];
+  h.ctx.document.querySelectorAll = (sel) => sel === '[data-elicitation-dialog-card]' ? cards : realQSA(sel);
+
+  // 无面板：舞台保持贴输入卡顶缘
+  h.ctx.zuMascotAdjustStage(rec, 1000);
+  assert.equal(rec.stage.style.bottom || '', '', 'no dialog keeps the stage at the composer top');
+
+  // 面板出现（面板顶 300、输入卡顶 524）→ 舞台跳到面板顶上方 4px
+  const card = {
+    getClientRects: () => [{}],
+    getBoundingClientRect: () => ({ top: 300, bottom: 520, left: 400, right: 1100, width: 700, height: 220 }),
+  };
+  cards = [card];
+  assert.equal(h.ctx.zuMascotAdjustStage(rec, 1300), false);
+  assert.equal(rec.lift, 228, 'lift equals composer top minus dialog top plus 4');
+  assert.equal(rec.stage.style.bottom, 'calc(100% + 228px)');
+
+  // 水平不重叠的面板不影响舞台
+  const farCard = {
+    getClientRects: () => [{}],
+    getBoundingClientRect: () => ({ top: 200, bottom: 400, left: 0, right: 100, width: 100, height: 200 }),
+  };
+  cards = [farCard];
+  assert.equal(h.ctx.zuMascotAdjustStage(rec, 1600), false, 'unrelated pane dialog does not lift');
+  assert.equal(rec.stage.style.bottom || '', '', 'stage returns to the composer top when only unrelated dialogs exist');
+  // 重叠卡恢复 → 再抬回面板上方
+  cards = [card];
+  assert.equal(h.ctx.zuMascotAdjustStage(rec, 1900), false);
+  assert.equal(rec.stage.style.bottom, 'calc(100% + 228px)', 'overlapping dialog lifts the stage again');
+
+  // 多卡取最低（离输入卡最近）可见卡
+  const higherCard = {
+    getClientRects: () => [{}],
+    getBoundingClientRect: () => ({ top: 120, bottom: 500, left: 400, right: 1100, width: 700, height: 380 }),
+  };
+  cards = [higherCard, card];
+  assert.equal(h.ctx.zuMascotAdjustStage(rec, 1900), false);
+  assert.equal(rec.lift, 228, 'lowest overlapping dialog wins');
+
+  // 面板消失 → 回落
+  cards = [];
+  assert.equal(h.ctx.zuMascotAdjustStage(rec, 2200), false);
+  assert.equal(rec.lift, 0);
+  assert.equal(rec.stage.style.bottom, '');
+  h.ctx.document.querySelectorAll = realQSA;
+});
+
+test('v566: a dialog pinned near the window top hides the stage via polite', () => {
+  const h = createHarness();
+  const stage = makeEl('DIV');
+  const hostEl = makeEl('DIV', { className: 'chat-composer-input-surface' });
+  const realQSA = h.ctx.document.querySelectorAll;
+  let cards = [];
+  h.ctx.document.querySelectorAll = (sel) => sel === '[data-elicitation-dialog-card]' ? cards : realQSA(sel);
+
+  // 贴顶面板（top 40 < 56）→ hide
+  cards = [{ getClientRects: () => [{}], getBoundingClientRect: () => ({ top: 40, bottom: 700, left: 400, right: 1100, width: 700, height: 660 }) }];
+  h.ctx.zuMascotCheckPolite(hostEl, stage);
+  assert.equal(stage.getAttribute('data-polite'), 'hide', 'dialog near the window top hides the stage');
+
+  // 面板顶离开顶部区域 → polite 摘除
+  cards = [{ getClientRects: () => [{}], getBoundingClientRect: () => ({ top: 300, bottom: 700, left: 400, right: 1100, width: 700, height: 400 }) }];
+  h.ctx.zuMascotCheckPolite(hostEl, stage);
+  assert.equal(stage.getAttribute('data-polite'), null, 'comfortable dialog keeps the stage visible');
+
+  // 面板消失 → polite 摘除
+  cards = [];
+  h.ctx.zuMascotCheckPolite(hostEl, stage);
+  assert.equal(stage.getAttribute('data-polite'), null);
+  h.ctx.document.querySelectorAll = realQSA;
+});

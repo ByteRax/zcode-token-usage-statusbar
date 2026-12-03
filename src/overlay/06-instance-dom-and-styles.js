@@ -431,8 +431,9 @@
      * → v563 侧栏「归档管理」快捷按钮（specs/sidebar-archive-button.md）：宿主项目侧栏工具条「搜索」按钮左侧注入一枚同款 ghost 图标按钮（新图标 ZU_ICONS archive、根登记 .zu-arch），点击打开宿主设置页直达「归档管理」分区；项目行「…」下拉另注入「归档管理」菜单项（克隆宿主项外观、fiber 上溯取 project.id 与归档分组 data-project-id 同源），点击关菜单直达并按 id+host 锚定对应分组——收起态先点 toggle 展开再 scrollIntoView、项目无已归档会话超时静默放弃、id 缺失降级只开分区，补 body 直属 MutationObserver+rAF 驱动瞬时菜单扫描——设置页已开时在 window 派发宿主分区意图事件（不落存储）、未开时写 sessionStorage 意图键后点宿主侧栏底部设置按钮由挂载消费直达、宿主按钮缺席时合成 ⌘,/Ctrl+, 官方快捷键兜底；外观整串复用宿主搜索按钮 Tailwind 类，setTimeout 自续约对账、位置漂移自愈、移动远控不启动。
      * → v564 「归档管理」入口扩展到项目行右键 contextmenu（specs/sidebar-archive-button.md）：右键菜单无 labelledby，菜单扫描改两形态——「…」下拉走 labelledby 链、contextmenu 凭 context-files 项加 pointerdown 与 contextmenu 捕获记录的来源行（8 秒有效期，v486 同款窗口与两路记录时机），菜单内右键不动记录、记录后补排扫描幂等注入置顶之前；右键监听与记录随 03 代际清理链摘除。
      * → v565 像素伙伴昼夜摆件可拖拽 + 位置记忆 + 输入区约束（specs/pixel-mascot.md）：摆件统一 pointer 事件按 5px 阈值区分单击（循环切换款式）与拖拽（setPointerCapture 跟手、transform translate 实时跟随）；落点偏移存 state.habDragX/habDragY 并落 localStorage zusage3.mascotHabDrag（00 分片 persist/开机回读），重注入与重启后还原；摆件 wrap bottom 由 -1px 修为 0 去除底缘溢出；拖拽约束=从舞台向上 closest 找宿主 contenteditable/textarea/文本输入框，rect 相交时沿穿透最短轴推出，摆件不进输入区、不挡打字；拖拽与恢复均钳制在视口内（4px 边距，防止拖出窗口丢失，恢复偏移越界时拉回并回写）。
+     * → v567 问询面板让位（specs/pixel-mascot.md）：问询/权限确认面板卡（data-elicitation-dialog-card，v408 锚点）弹出在输入卡上方时，像素伙伴舞台按既有 250ms 节流检查跳到面板顶上方 4px（bottom calc(100% + lift)，groundY 复用队列/胶囊让位同一套），宠物不再遮挡提问文字、面板消失回落；多分栏取与输入卡水平重叠的最低可见卡、水平不重叠不抬；面板顶逼近窗口顶（<56px，与队列同阈值）经 zuMascotCheckPolite 置 polite hide 隐藏。
      */
-    var VERSION = "v565";
+    var VERSION = "v567";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

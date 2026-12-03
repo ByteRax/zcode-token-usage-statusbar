@@ -24,6 +24,7 @@
 - **挂载锚点与全高度拖拽 / 5 层叠叠乐**：
   - 锚定在输入卡片容器（`.chat-composer-input-surface` 或 `[data-composer-layout]`）顶部边缘（`position: absolute; bottom: 100%; left: 14px; right: 14px`），`pointer-events: none` 舞台容器 + `pointer-events: auto` 角色节点，确保不阻挡输入和滚动；
   - 舞台根 `.zu-mascot-stage` 显式标注 `-webkit-app-region: no-drag`；
+  - **问询面板让位（v566）**：问询/权限确认面板卡（`[data-elicitation-dialog-card]`，v408 锚点）弹出在输入卡上方时，舞台在 250ms 节流检查内跳到面板顶上方 4px（`bottom: calc(100% + lift)`，groundY 与既有队列/胶囊让位同一套），宠物站在问题上沿、不遮挡提问文字；面板消失回落。多分栏取与输入卡水平重叠的最低可见卡；水平不重叠的面板不影响舞台。面板顶逼近窗口顶（<56px，与队列让位同阈值）时经 `zuMascotCheckPolite` 置 `data-polite="hide"` 隐藏舞台；
   - 向上拖拽可达输入卡顶部至窗口顶缘（`minY = -(sr.bottom - 56)`），松手后检测下方是否有同水平范围伙伴：若目标塔高 `< 5` 层，则稳稳叠到目标头顶组成高塔（最多 **5 层**），下方伙伴被拖走时上方顺滑落回地面并触发挤压回弹（`squash`）。
 - **小紫猫彩虹极光（Chroma）与 11 款昼夜像素摆件**：
   - **彩虹极光**：当舞台叠成 **≥ 3 层高塔**、4 连击挠痒痒小紫猫或预览「彩虹极光」态时，Gemini 猫（小紫猫）披上流动彩虹极光色；

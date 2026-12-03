@@ -969,6 +969,28 @@
         targetRight = Math.ceil(maxRight - hr.left - 14);
       }
     }
+    /* v566 问询/权限确认面板让位：面板卡（data-elicitation-dialog-card，v408 锚点）弹出在输入卡上方时，
+     * 舞台跳到面板顶上方 4px——宠物站在问题上沿，不遮挡提问文字；面板顶逼近窗口顶（<56px，与队列同
+     * 阈值）时置 hidden（贴顶的视觉隐藏由 zuMascotCheckPolite 负责）。多分栏取与输入卡水平重叠的最低
+     * 可见卡（离输入卡最近者）；面板既挂在 composer 上方也覆盖面板内回答输入卡两种 host 形态统一适用。 */
+    var elCards = (typeof document !== "undefined" && document.querySelectorAll) ? document.querySelectorAll("[data-elicitation-dialog-card]") : null;
+    if (elCards && elCards.length && hr && hr.right > hr.left) {
+      var bestTop = -1;
+      for (var m = 0; m < elCards.length; m++) {
+        var ec = elCards[m];
+        if (!ec.getClientRects || !ec.getClientRects().length) continue;
+        var es = typeof getComputedStyle === "function" ? getComputedStyle(ec) : null;
+        if (es && (es.visibility === "hidden" || es.display === "none" || es.opacity === "0")) continue;
+        var er = ec.getBoundingClientRect();
+        if (er.width <= 0 || er.height <= 0 || er.top >= hr.top) continue;
+        if (er.right <= hr.left || er.left >= hr.right) continue;
+        if (er.top > bestTop) bestTop = er.top;
+      }
+      if (bestTop > 0) {
+        lift = Math.max(lift, Math.ceil(hr.top - bestTop + 4));
+        hidden = hidden || (bestTop - 4 < 56);
+      }
+    }
     rec.queueLift = queueLift;
     if (rec.lift !== lift) {
       rec.stage.style.bottom = lift ? "calc(100% + " + lift + "px)" : "";
@@ -1008,6 +1030,16 @@
       }
       if (!mode && hostEl.parentElement && hostEl.parentElement.querySelector) {
         if (hostEl.parentElement.querySelector("[data-testid=\"interaction-takeover-card\"],[data-testid=\"side-question-panel\"]")) mode = "peek";
+      }
+      if (!mode && typeof document !== "undefined" && document.querySelectorAll) {
+        /* v566 问询面板顶逼近窗口顶（<56px）时上方无处可跳，直接隐藏（正常让位由 zuMascotAdjustStage 负责） */
+        var elCards2 = document.querySelectorAll("[data-elicitation-dialog-card]");
+        for (var q = 0; q < elCards2.length; q++) {
+          var ec2 = elCards2[q];
+          if (!ec2.getClientRects || !ec2.getClientRects().length) continue;
+          var er2 = ec2.getBoundingClientRect();
+          if (er2.height > 0 && er2.top - 4 < 56) { mode = "hide"; break; }
+        }
       }
     } catch (e) { }
     if (mode) stage.setAttribute("data-polite", mode);
