@@ -18,7 +18,8 @@ function fixture(t) {
   const home = path.join(root, "desktop");
   const moved = path.join(root, "moved");
   const hostSettings = path.join(home, ".zcode", "v2", "setting.json");
-  const env = { ZCODE_DESKTOP_HOME_DIR: home, ZCODE_DATA_BASE_DIR: path.join(root, "ignored"), ZUSAGE_ACCOUNTS_DIR: path.join(root, "accounts") };
+  // 数据目录放在假 HOME 下：profile 内走异步 ACL（不冷启真实 PowerShell），Windows CI 也能跑
+  const env = { ZCODE_DESKTOP_HOME_DIR: home, ZCODE_DATA_BASE_DIR: path.join(root, "ignored"), ZUSAGE_ACCOUNTS_DIR: path.join(home, "zusage-accounts") };
   const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
   for (const dir of [path.dirname(hostSettings), path.join(moved, ".zcode", "v2")]) fs.mkdirSync(dir, { recursive: true });
