@@ -473,10 +473,19 @@ def _spawn(cmd, handle, popen=subprocess.Popen):
         else:
             kwargs["start_new_session"] = True
     pipes = {"stdout": handle, "stderr": subprocess.STDOUT} if handle is not None else {}
-    proc = popen(cmd, cwd=str(ROOT), env=child_env(), creationflags=flags, **pipes, **kwargs)
+    suspend_path = real and os.name == "nt" and job is not None and job.available
+    try:
+        proc = popen(cmd, cwd=str(ROOT), env=child_env(), creationflags=flags, **pipes, **kwargs)
+    except BaseException:
+        if suspend_path:
+            try:
+                job.terminate_and_close()   # 挂起态启动还没发生：没有子进程可杀，把 Job 句柄当场关掉
+            except BaseException:
+                pass
+        raise
     if real:
         if os.name == "nt":
-            if job is not None and job.available:
+            if suspend_path:
                 try:
                     handle = getattr(proc, "_handle", None)
                     if handle is None:
@@ -613,6 +622,8 @@ def watch_once(procs, mem_mb, deadline=0, jobs=None, agg_out=None, sleep=True):
 
 def run_guarded(cmd, mem_mb, timeout, popen=subprocess.Popen):
     """--guard：一条命令放进看门狗里跑，输出透传。返回退出码；被看门狗终止时先在 stderr 点名原因。"""
+    if os.name != "nt" and ps_table() is None:
+        print("[注意] 取不到进程表（ps 不可用），内存看门狗已按降级运行", file=sys.stderr)
     jobs = {}
     try:
         proc, job, note = _spawn(cmd, None, popen)
@@ -879,6 +890,11 @@ def _suite_seconds(parts):
     return max((part["seconds"] for part in parts), default=0.0)
 
 
+def suite_complete(stems, parts):
+    """一套测试是否完整跑完：有批次没执行（计划了却没有记录）就不完整，不能拿已跑的批次充数。"""
+    return bool(stems) and len(parts) == len(stems)
+
+
 def _plan(base_ref):
     return _impact.plan_impact(ROOT, base_ref=base_ref)
 
@@ -1009,10 +1025,14 @@ def main(argv=None, popen=subprocess.Popen):
 
     def finish(code):
         """收尾：看门狗能力与降级如实入报告并回显终端，落 JSON 报告，返回退出码。"""
-        degraded = sorted({record["note"] for record in all_records if record["note"]} | set(snapshot_notes))
+        degraded = set({record["note"] for record in all_records if record["note"]}) | set(snapshot_notes)
+        # 看门狗能力如实上报：取不到进程表的 POSIX、挂不上 Job 的 Windows 都是 degraded，不能声称「受保护」；
+        # 就算没有别的降级说明，缺进程表这件事本身也要给出原因文案，不能只写一个空的 degraded 加 degraded 状态
+        if os.name != "nt" and ps_table() is None:
+            degraded.add("取不到进程表（ps 不可用），内存看门狗已按降级运行")
+        degraded = sorted(degraded)
         report["resources"]["degraded"] = degraded
-        # 看门狗能力如实上报：取不到进程表的 POSIX、挂不上 Job 的 Windows 都是 degraded，不能声称「受保护」
-        report["resources"]["watchdog"] = "degraded" if (degraded or (os.name != "nt" and ps_table() is None)) else "full"
+        report["resources"]["watchdog"] = "degraded" if degraded else "full"
         for note in degraded:
             if note not in snapshot_notes:   # 指纹类的注意行在发现时已经打印过
                 print(f"[注意] {note}", file=sys.stderr)
@@ -1173,7 +1193,7 @@ def main(argv=None, popen=subprocess.Popen):
             parts = [record for record in records if record is not None and record["stem"] in stems]
             judged = [judge_suite(is_node, part["code"], decode_output(part["log"].read_bytes()), part["reason"])
                       for part in parts]
-            complete = bool(stems) and len(parts) == len(stems)
+            complete = suite_complete(stems, parts)
             ok = complete and all(item["ok"] for item in judged)
             clean = clean and ok
             total, bad = sum(item["total"] for item in judged), sum(item["bad"] for item in judged)

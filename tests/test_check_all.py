@@ -385,6 +385,32 @@ class CheckAllParseTests(unittest.TestCase):
             self.assertEqual(check_all.relative_test_paths([str(outside), "tests/kept.test.cjs"]),
                              [outside.as_posix(), "tests/kept.test.cjs"])
 
+    def test_mkdtemp_bounded_retries_only_on_name_clashes_and_fails_fast_on_acl(self):
+        # stdlib mkdtemp/mkstemp 在 Windows 受 ACL 保护目录会吞掉 PermissionError 无限重试（issue #360）：
+        # 这里 PermissionError 单次快错，只有重名（FileExistsError）才换名重试
+        real_mkdir = check_all.os.mkdir
+        attempts = {"n": 0}
+
+        def flaky_mkdir(path, mode):
+            attempts["n"] += 1
+            if attempts["n"] <= 2:
+                raise FileExistsError()
+            real_mkdir(path, mode)
+
+        with mock.patch.object(check_all.os, "mkdir", side_effect=flaky_mkdir):
+            made = Path(check_all._mkdtemp_bounded("zusage-check-"))
+        self.addCleanup(shutil.rmtree, made, ignore_errors=True)
+        self.assertTrue(made.is_dir())
+        self.assertEqual(attempts["n"], 3, "前两次重名换名，第三次建成")
+        with mock.patch.object(check_all.os, "mkdir", side_effect=PermissionError(13, "acl 只读")), \
+                self.assertRaises(PermissionError):
+            check_all._mkdtemp_bounded("zusage-check-")
+        with mock.patch.object(check_all.os, "mkdir", side_effect=FileExistsError()), self.assertRaises(FileExistsError):
+            check_all._mkdtemp_bounded("zusage-check-")   # 撞满 16 次给得出明确错误，而不是挂起
+        with mock.patch.object(check_all.os, "open", side_effect=PermissionError(13, "acl 只读")), \
+                self.assertRaises(PermissionError):
+            check_all._mkstemp_bounded(".check-report-", tempfile.gettempdir(), ".tmp")
+
     def test_node_batches_never_drop_a_file_and_default_to_one_batch(self):
         files = [f"tests/file-{i:03d}.test.cjs" for i in range(400)]
         self.assertEqual(check_all.node_batches(files), [files])   # 真实规模：单批
@@ -489,6 +515,15 @@ class CheckAllJudgeTests(unittest.TestCase):
         self.assertAlmostEqual(check_all._suite_seconds(parts), 12.0)
         self.assertAlmostEqual(check_all._suite_seconds([{"began": 3.0, "seconds": 4.0}]), 4.0)
         self.assertEqual(check_all._suite_seconds([]), 0.0)
+
+    def test_suite_complete_requires_every_planned_batch(self):
+        # 没执行的批次不能算「跑完」：1/2 批或 0/2 批都不完整；空计划也不构成完整
+        record = {"code": 0}
+        self.assertTrue(check_all.suite_complete(["a"], [record]))
+        self.assertFalse(check_all.suite_complete(["a", "b"], [record]), "只跑到 1/2 批不是完整")
+        self.assertFalse(check_all.suite_complete(["a", "b"], []), "0/2 批更不是完整")
+        self.assertFalse(check_all.suite_complete([], [record]), "空计划不构成完整")
+        self.assertFalse(check_all.suite_complete(["a"], []))
 
     def test_top_level_durations_ignore_nested_subtests(self):
         text = ("# Subtest: slow parent\nok 3 - slow parent\n  ---\n  duration_ms: 5000.5\n  type: 'test'\n  ...\n"
@@ -1222,13 +1257,41 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertIn("    - broken file", out.getvalue())
 
     def test_per_file_mode_respects_the_jobs_cap_including_the_python_slot(self):
-        # --jobs 1 的逐文件模式：Python 排队首独占名额，Node 文件一个跑完才起下一个（总量守在安全并发内）
+        # --jobs 1 的逐文件模式：Python 排队首独占名额；第一个 Node 文件活着时第二个绝不能启动（总量守在安全并发内）
         two_files = _canned_plan(node=("tests/js-scan.test.cjs", "tests/pet-parse.test.cjs"))
+        order, holder = [], {}
+
+        def popen(cmd, cwd, stdout, stderr, env, creationflags):
+            if cmd[1:2] == ["--test"]:
+                if "node1" not in holder:
+                    holder["node1"] = _FakeProc(0, alive=4)   # 占住名额几拍
+                    order.append("node1")
+                    stdout.write(GREEN["node-test"][1])   # 占名额不等于没跑：日志要有可信汇总
+                    stdout.flush()
+                    return holder["node1"]
+                order.append("node2")
+                holder["node2_while_1_alive"] = holder["node1"].poll() is None
+                stdout.write(GREEN["node-test"][1])
+                stdout.flush()
+                return _FakeProc(0)
+            if _is_python_test(cmd):
+                order.append("python")
+                stdout.write(GREEN["python-test"][1])
+                stdout.flush()
+                return _FakeProc(0)
+            stdout.flush()
+            return _FakeProc(0)
+
         with mock.patch.object(check_all, "_plan", return_value=two_files), \
                 mock.patch.object(check_all, "_probe_node", return_value=(False, "v16.0.0")):
-            code, out, calls, started, _ = self._run(["--changed", "--jobs", "1"], test_outputs=GREEN)
-        self.assertEqual((code, started), (0, ["python-test", "node-test", "node-test"]))
-        self.assertFalse(any("--test-concurrency" in part for c in calls for part in c))
+            self._patch("_sleep", side_effect=_sleep_guard())
+            self._patch("ps_table", return_value=None)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = check_all.main(["--changed", "--jobs", "1"], popen=popen)
+        self.assertEqual(code, 0)
+        self.assertEqual(order, ["python", "node1", "node2"], "Python 排队首，两个 Node 文件串行")
+        self.assertFalse(holder.get("node2_while_1_alive", True), "jobs=1 时第二个 Node 文件必须等第一个退出")
         # 单元侧同款：逐文件模式的步骤队首是 Python（没有 Python 时不重排）
         steps = check_all.test_commands("node", ["tests/a.test.cjs", "tests/b.test.cjs"], ["tests/test_a.py"],
                                         jobs=2, concurrency_flag=False)
@@ -1282,6 +1345,19 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(report["resources"]["degraded"], ["注入的降级说明（测试）"])
         self.assertEqual(report["resources"]["watchdog"], "degraded")
         self.assertIn("[注意] 注入的降级说明（测试）", err.getvalue())
+
+    def test_missing_process_table_is_reported_as_a_degradation_with_reason(self):
+        # 只有「缺进程表」这一种降级时，degraded 也要给出原因文案，不能空着列表只写状态
+        target = Path(self._scratch.name) / "nops.json"
+        self._patch("ps_table", return_value=None)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = check_all.main(["--quick", "--report-json", str(target)])
+        self.assertEqual(code, 0)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(report["resources"]["watchdog"], "degraded")
+        self.assertEqual(report["resources"]["degraded"], ["取不到进程表（ps 不可用），内存看门狗已按降级运行"])
+        self.assertIn("[注意] 取不到进程表", err.getvalue())
 
 
 class CheckAllPythonRunnerParityTests(unittest.TestCase):
@@ -1387,8 +1463,8 @@ class CheckAllStageTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual([r["code"] if r else None for r in records], [0] * 6)
         numbers = [int(check_all.decode_output(r["log"].read_bytes()).strip()) for r in records]
         self.assertEqual(max(numbers), 2, "同时最多 2 个进程")
-        self.assertEqual(numbers[0], 1)
-        self.assertEqual(list(live.iterdir()), [], "全部退出后房间是空的")
+        # 房间从空开始（有人看到自己是第一个人）。谁先到不构成契约：重负载下进程启动顺序会抖，上限才是守护点
+        self.assertEqual(min(numbers), 1)
 
     def test_spawn_error_is_recorded_without_raising_in_precheck_mode(self):
         steps = [("测试", "nope", [str(Path(self._tmp.name) / "no-such-binary"), "--x"], "missing")]

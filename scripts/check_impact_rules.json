@@ -111,6 +111,12 @@
         "tests/test_plugin_package.py"
       ],
       "reason": "test_plugin_package.py 对 test_token_rate_db_override.py 做三端覆盖交叉源码校验"
+    },
+    "tests/test_renderer_bridge.py": {
+      "python_patterns": [
+        "tests/test_bridge_pending.py"
+      ],
+      "reason": "test_bridge_pending.py 顶层导入 test_renderer_bridge.py 的夹具与断言助手"
     }
   },
   "rules": [
@@ -240,7 +246,8 @@
       ],
       "python_patterns": [
         "tests/test_plugin_package.py",
-        "tests/test_plugin_runtime.py"
+        "tests/test_plugin_runtime.py",
+        "tests/test_fixture_portability.py"
       ],
       "allow_empty_patterns": [],
       "reason": "自定义模型拉取与提示词增强分片/生成物/副本及其跨端消费者"
@@ -778,7 +785,9 @@
         "tests/overlay-usage-detail-export.test.cjs",
         "tests/usage-detail-e2e.test.cjs"
       ],
-      "python_patterns": [],
+      "python_patterns": [
+        "tests/test_fixture_portability.py"
+      ],
       "allow_empty_patterns": [],
       "reason": "统计详情端到端合成库夹具消费者闭包"
     },
@@ -880,7 +889,9 @@
         "tests/overlay-pill-theme-speed-slot.test.cjs",
         "tests/overlay-pill-theme-compact-speed-slot.test.cjs"
       ],
-      "python_patterns": [],
+      "python_patterns": [
+        "tests/test_fixture_portability.py"
+      ],
       "allow_empty_patterns": [],
       "reason": "pill-theme 三件套共用的隔离浏览器夹具与页面侧探针"
     }

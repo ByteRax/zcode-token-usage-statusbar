@@ -12,6 +12,7 @@
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -197,6 +198,33 @@ class ImpactRulesContractTests(unittest.TestCase):
         self.assertTrue(check_impact.match_glob("docs/guide.md", "docs/*.md"))
         self.assertTrue(check_impact.match_glob("src/pet/00-a.cjs", "src/pet/**"))
         self.assertFalse(check_impact.match_glob("src/pet2/00-a.cjs", "src/pet/**"))
+
+    def test_helper_rules_carry_the_portability_sentinel(self):
+        # test_fixture_portability.py 扫描 tests/*.test.cjs 与 tests/helpers/*.cjs：凡规则覆盖 tests/helpers/**，
+        # 就必须带上这个棘轮，否则改坏夹具会被 --changed 漏跑（可移植性棘轮红、选测却绿的假通过）
+        rules = check_impact.load_rules()
+        offenders = [rule["id"] for rule in rules["rules"]
+                     if any(g.startswith("tests/helpers/") for g in rule.get("source_globs", ()))
+                     and "tests/test_fixture_portability.py" not in rule.get("python_patterns", [])]
+        self.assertEqual(offenders, [], "覆盖 helpers 夹具的规则必须带可移植性棘轮")
+
+    def test_cross_test_imports_are_registered_as_specials(self):
+        # tests/test_*.py 之间的顶层导入：改被导入方必须带上导入方，否则 --changed 漏跑导入方（当前仓库
+        # 唯一一对是 test_bridge_pending -> test_renderer_bridge；出现第二对时这里会点名）
+        pattern = re.compile(r"^\s*(?:from|import)\s+(test_[A-Za-z0-9_]+)", re.M)
+        registered = {name: set(special.get("python_patterns", ()))
+                      for name, special in check_impact.load_rules()["single_test_specials"].items()}
+        missed = []
+        for path in sorted((ROOT / "tests").glob("test_*.py")):
+            importer = "tests/" + path.name
+            modules = set(pattern.findall(path.read_text(encoding="utf-8")))
+            modules.discard(path.stem)   # 自己 import 自己（典型：类型引用）不算联动
+            for module in sorted(modules):
+                imported = f"tests/{module}.py"
+                # 登记键是被导入方：改 tests/test_M.py 必须带上导入方 tests/<本文件>
+                if (ROOT / imported).is_file() and importer not in registered.get(imported, set()):
+                    missed.append((imported, importer))
+        self.assertEqual(missed, [], "以下「被导入方 → 导入方」联动未登记进 single_test_specials")
 
 
 class ImpactPlanGitFixtureTests(unittest.TestCase):
