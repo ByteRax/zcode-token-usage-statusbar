@@ -5,6 +5,8 @@ description: "面向 zcode-token-usage-statusbar 的日常增量巡检、专项�
 
 # 项目健康巡检
 
+涉及 Git 的任务，先执行[仓库同步与冲突处理流程](../../rules/repo-workflow.md#git-任务开始前同步)，确认任务基线后再执行下文。
+
 发现值得处理的问题，而不是制造改动。允许零发现；不以文件长度、问题数量、测试总耗时或使用某种架构模式给项目打健康分。职责与验收契约见 [spec](../../../specs/project-health-review.md)。
 
 ## 1. 确定本轮范围与授权

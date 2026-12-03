@@ -55,17 +55,17 @@ issue #372 有完整时间线；主进程退出快路径也仍可能输给「旧
 
 ### 产品规则
 
-1. **重启资格 = 本实例没有在途更新（`busy`）且没有可信的存活安装进程（`installActive`）。** 浮层按钮与主进程 `relaunch` 分支用同一判定；`busy` 的语义不变（主进程热替换顺延、检查与更新按钮的禁用仍只看它）。
+1. **重启资格 = 没有可信的存活安装进程（`installActive`），且没有处在下载/安装窗口的在途更新（`busy` 且 `phase ∈ {downloading, updating}`）。** v577 收窄：纯检查阶段的 `busy` 不再拦重启——检查不碰插件安装物（仅原子写更新器自身状态文件）、被重启打断无害（下轮 tick 重来），而慢网下检查可卡数分钟，旧口径让待重启横幅配一枚禁用按钮（2026-12-03 实机）。浮层按钮与主进程 `relaunch` 分支用同一判定；`busy` 的语义不变（主进程热替换顺延、检查与更新按钮的禁用仍只看它）。
 2. **`installActive` 是读取时现探的跨实例信号，不落盘。** 待同步意图存在（`pendingSync`）、意图里记录了安装进程 pid、该 pid 此刻存活、且意图足够新鲜四者同时成立才为 `true`。新鲜 = 自 `checkedAt` 与 `lastAttempt` 中较晚的时间起不到 `INSTALL_ACTIVE_MAX_AGE_MS`（15 分钟）：`checkedAt` 在下载与安装之前写入，最贴近安装进程启动，通常就是较晚的那个；`lastAttempt` 是检查开始，在 `checkedAt` 缺失或晚于当前时间（`readState` 置 0）时自然成为时间基准。探测与 `recoverPending()` 同口径：`ESRCH` 之外的结果（含 `EPERM`）按存活处理。
 3. **时效是有意的放行边界。** 机器重启后同一个 pid 可能被无关进程复用，孤儿安装也可能挂死；无条件采信会让「重启 ZCode」永久禁用。意图超过时效后 `installActive` 为 `false`（即修复前的行为）；`recoverPending()` 的等待语义不变。
 4. **待收尾 asar 的交接不受影响。** asar 替换本来就要退出才能完成，`installActive` 只看安装进程，不看 TMP 与 sidecar。
-5. **真正退出前再核验一次。** 受理回执到 `quitNow()` 之间（约 30ms，渲染端无响应时 800ms），定时 `tick` 可能刚开一轮检查或安装，或刚发现仍存活的安装进程；此时中止退出：不隐藏窗口、不写交接请求、不 `app.relaunch()`。
+5. **真正退出前再核验一次。** 受理回执到 `quitNow()` 之间（约 30ms，渲染端无响应时 800ms），定时 `tick` 可能刚开一轮安装、把检查推进到下载/安装，或刚发现仍存活的安装进程；此时中止退出：不隐藏窗口、不写交接请求、不 `app.relaunch()`。刚开一轮**检查**（`phase=checking`）不中止退出——检查被退出打断无害，v577 起与受理门同口径。
 
 ### 状态所有者与接口
 
 - `plugin-updater.cjs`：常量 `INSTALL_ACTIVE_MAX_AGE_MS`（模块内常量，不导出；测试按规格写死 15 分钟的字面量时长）；`installActive()`；`publish()` 与 `status()` 的载荷多一个布尔字段 `installActive`，随 `notify` 经 `pushPluginState` 的展开进入渲染端 `state.pluginUpdate`。旧更新器没有该字段时消费方按 `false` 处理，行为同修复前。
-- `src/overlay/09-instance-settings-and-notes.js` 的 `syncUpdate`：`rBtn.disabled = relaunchSent || !!(u && (u.busy || u.installActive)) || relaunchDead`。
-- `inject-main.cjs` 的 `pollPluginRequests` `relaunch` 分支：受理前与 `quitNow()` 开头各调一次 `restartBlocked()`，两次都读 `status().busy || status().installActive`。
+- `src/overlay/09-instance-settings-and-notes.js` 的 `syncUpdate`：`var updInstalling = !!(u && (u.installActive || u.phase === "downloading" || u.phase === "updating"));`，按钮禁用 `rBtn.disabled = relaunchSent || updInstalling || relaunchDead`（v577 起）。
+- `inject-main.cjs` 的 `pollPluginRequests` `relaunch` 分支：受理前与 `quitNow()` 开头各调一次 `restartBlocked()`，两次都读 `status().installActive || (status().busy && (status().phase === "downloading" || status().phase === "updating"))`（v577 起）。
 
 ### 验收场景
 
@@ -74,6 +74,7 @@ issue #372 有完整时间线；主进程退出快路径也仍可能输给「旧
 3. **浮层**：`pluginUpdate={busy:false, installActive:true}` 时重启按钮禁用。
 4. **主进程受理门**：`status()` 返回 `{busy:false, installActive:true}` 时重启请求回执 `{ok:false, error:"update in progress"}`，不 relaunch 不 quit。
 5. **主进程退出前核验**：受理时未阻塞、`quitNow()` 时 `busy` 或 `installActive` 变为 `true`，则已回执 `ok:true` 但不 quit、不 relaunch、不隐藏窗口；有合法待收尾 asar 时不写交接请求。
+6. **检查阶段放行（v577）**：`status()` 返回 `{busy:true, phase:"checking"}` 时受理放行（回执 `ok:true`、relaunch 与 quit 各 1 次）；浮层 `pluginUpdate={busy:true, phase:"checking"}` 时重启按钮不禁用；`phase` 推进到 `downloading` 后两道门恢复拦截。
 
 ### 限制
 

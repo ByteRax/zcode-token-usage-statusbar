@@ -19,7 +19,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
-const { execFileSync } = require("child_process");
+const { execFile, execFileSync } = require("child_process");
 
 const HOME = process.env.ZCODE_DESKTOP_HOME_DIR || os.homedir();
 const SETTING_FILE = path.join(HOME, ".zcode", "v2", "setting.json");
@@ -149,22 +149,52 @@ const TOKEN_SAFETY_MS = 5 * 60 * 1000;          // 剩余不足 5 分钟视为�
 let privateReady = false;
 let dataDirAclSet = false;
 
-// Node 的 mode 在 Windows 上不限制其他用户。
-function restrictWindowsAccess(file, directory) {
-  const program = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const acl = directory ? "DirectorySecurity" : "FileSecurity";
-  const inherit = directory ? "ContainerInherit,ObjectInherit" : "None";
-  const script = [
+// Node 的 mode 在 Windows 上不限制其他用户。脚本只生成目录 ACL（DirectorySecurity + 可继承 ACE）：
+// 账号管家只收紧数据目录根，文件靠继承，没有文件级 ACL 分支。
+function windowsAclScript() {
+  return [
     "$ErrorActionPreference = 'Stop'",
     "$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User",
-    `$acl = New-Object System.Security.AccessControl.${acl}`,
+    "$acl = New-Object System.Security.AccessControl.DirectorySecurity",
     "$acl.SetAccessRuleProtection($true,$false)",
-    `$rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid,'FullControl','${inherit}','None','Allow')`,
+    "$rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')",
     "$acl.AddAccessRule($rule)",
     "Set-Acl -LiteralPath $env:ZUSAGE_ACCESS_CONTROL_PATH -AclObject $acl",
   ].join("\n");
+}
+function windowsPowerShell() {
+  return path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+/** 数据目录是否落在用户 profile 下：是则目录默认继承 profile 的私有 ACL，收紧失败可以只记日志继续。
+ *  pathMod / home / dir 可注入：本机 path 是 POSIX，Windows 的大小写与盘符语义要靠 path.win32 单独验。 */
+function aclInheritsProfile(pathMod = path, home = HOME, dir = DATA_DIR) {
+  const rel = pathMod.relative(pathMod.resolve(home), pathMod.resolve(dir));
+  // 兄弟目录（..evil）不是上级：只有「..」本身或以「..<sep>」开头才算 profile 外
+  return rel === "" || (rel !== ".." && !rel.startsWith(".." + pathMod.sep) && !pathMod.isAbsolute(rel));
+}
+/* 异步执行（execFile）：同步冷启 PowerShell 每次 1.5–2 秒，会阻塞主线程——期间已发出的
+ * 凭据读句柄关不上，宿主 OAuth 写 credentials.json（renameWithRetry 总预算约 1.55 秒）
+ * 全部 EPERM（issue #638）。profile 下的数据目录失败只记日志（继承的私有 ACL 仍在，
+ * 与 pet-library 同款取舍）；自定义目录没有这层继承，走下面的同步 fail-closed 版本。 */
+function restrictWindowsAccess(file) {
+  const program = windowsPowerShell();
+  const script = windowsAclScript();
+  // 只记日志，且日志通道自身出错（stderr 已关闭等）也不能抛：execFile 回调里的异常不受 Promise 约束，
+  // 会直接成为主线程的未捕获异常
+  const fail = (error) => { try { console.error("[zusage] 无法保护账号数据的 Windows 文件权限:", (error && error.message) || error); } catch (e) { } };
+  return new Promise((resolve) => {
+    try {
+      execFile(program, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
+        env: { ...process.env, ZUSAGE_ACCESS_CONTROL_PATH: file },
+        windowsHide: true, timeout: 15000, stdio: "ignore",
+      }, (error) => { if (error) fail(error); resolve(); });
+    } catch (error) { fail(error); resolve(); }
+  });
+}
+/** 自定义数据目录（profile 外）没有可继承的私有 ACL：收紧失败必须拦下，不能静默写出可读数据 */
+function restrictWindowsAccessSync(file) {
   try {
-    execFileSync(program, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
+    execFileSync(windowsPowerShell(), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windowsAclScript()], {
       env: { ...process.env, ZUSAGE_ACCESS_CONTROL_PATH: file },
       windowsHide: true, timeout: 15000, stdio: "ignore",
     });
@@ -177,8 +207,17 @@ function ensurePrivateDir(dir) {
   if (!stat.isDirectory()) throw new Error("账号数据目录无效");
   if (process.platform === "win32") {
     /* 只保护数据目录根（每进程一次 PowerShell）：带继承标志的「仅当前用户」ACE 由系统自动传播到
-     * 已有的子目录与文件，新建的文件同样继承——不逐个文件另起子进程（N 个账号曾是 2N+6 次同步冷启）。 */
-    if (dir === DATA_DIR && !dataDirAclSet) { restrictWindowsAccess(DATA_DIR, true); dataDirAclSet = true; }
+     * 已有的子目录与文件，新建的文件同样继承——不逐个文件另起子进程（N 个账号曾是 2N+6 次同步冷启）。
+     * 异步执行：先记账再启动，失败也不重试（重试只会把 1.5–2 秒的主线程阻塞再放大一遍）。 */
+    if (dir === DATA_DIR && !dataDirAclSet) {
+      if (aclInheritsProfile()) {
+        dataDirAclSet = true;   // 先记账：异步失败也不重试（重试只会把主线程阻塞再放大一遍）
+        restrictWindowsAccess(DATA_DIR).catch(() => { });   // 失败已在内部记日志，这里只防未处理的 rejection
+      } else {
+        restrictWindowsAccessSync(DATA_DIR);   // 失败即抛：记账放在成功之后，后续每次调用仍会拦下
+        dataDirAclSet = true;
+      }
+    }
   } else if ((stat.mode & 0o777) !== 0o700) {
     fs.chmodSync(dir, 0o700);
   }
@@ -711,7 +750,7 @@ module.exports = {
   // 路径
   HOME, SETTING_FILE, DATA_DIR, STORE_DIR, BACKUP_DIR, BACKUP_FILE, LAST_SWITCH_FILE, TOKEN_CACHE_FILE, QUOTA_CACHE_FILE,
   // 解析与解密
-  parseJsonText, readJsonFile, ensureV2KeyWarm, safeDecrypt, decryptJson,
+  parseJsonText, readJsonFile, ensureV2KeyWarm, safeDecrypt, decryptJson, aclInheritsProfile,
   // 通道
   CHANNELS, FAMILY_HOST, channelOf, channelLabel, familyOfLoginProvider,
   readChannel, currentChannel,

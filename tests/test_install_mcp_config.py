@@ -6,6 +6,8 @@
 - 合法 JSON 非对象 → 拒绝改写（不裸崩 AttributeError、不默默重建）。
 - --dry-run 不创建 ~/.zcode/commands 目录（帮助文本承诺不写任何文件）。
 - 写入走同目录临时文件 + os.replace（截断写窗口消除）。
+- 宿主版本不低于 3.17.1 时注册条目声明 isolation:workspace（同工作区的会话共用一份进程）；
+  旧宿主与读不到版本时不声明，保住 MCP 注册（specs/standalone-mcp-workspace-isolation.md）。
 
 运行：python3 -B -m unittest discover -s tests -p 'test_install_mcp_config.py'
 """
@@ -16,6 +18,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from tests.helpers.py_test_support import make_asar
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("install_mcp_config_test", ROOT / "install.py")
@@ -113,6 +117,47 @@ class McpConfigTests(unittest.TestCase):
             with mock.patch("builtins.print"):
                 self.assertFalse(installer.register_mcp(dry=False, dev=False), body)
             self.assertEqual(json.loads(self.config.read_text(encoding="utf-8")), body, "异常段不重建不崩")
+
+    def register_with_host(self, version=None, asar=None):
+        """按给定宿主版本（asar 内 package.json）注册 MCP，返回写进 config.json 的条目。"""
+        if version is not None:
+            asar = self.root / "ZCode" / "resources" / "app.asar"
+            make_asar(asar, package={"name": "zcode", "version": version})
+        with mock.patch("builtins.print"):
+            self.assertTrue(installer.register_mcp(dry=False, dev=False, asar=asar))
+        return json.loads(self.config.read_text(encoding="utf-8"))["mcp"]["servers"][installer.MCP_NAME]
+
+    def test_supported_host_declares_workspace_isolation(self):
+        self.assertEqual(self.register_with_host("4.1.2"),
+                         {"command": installer.sys.executable, "args": [str(self.data / "usage_mcp.py")],
+                          "isolation": "workspace"})
+
+    def test_floor_host_declares_workspace_isolation(self):
+        # 下限本身放行：恰为 3.17.1 的宿主已接受 isolation 字段。
+        self.assertEqual(self.register_with_host("3.17.1").get("isolation"), "workspace")
+
+    def test_older_host_keeps_registration_without_isolation(self):
+        # 更旧的宿主按 strict 校验丢弃带未知键的整条注册：不得声明，但 MCP 照常注册。
+        entry = self.register_with_host("3.15.1")
+        self.assertNotIn("isolation", entry)
+        self.assertEqual(entry["args"], [str(self.data / "usage_mcp.py")])
+
+    def test_unknown_host_keeps_registration_without_isolation(self):
+        garbage = self.root / "not-an-asar.asar"
+        garbage.write_bytes(b"PK\x03\x04 not an asar")
+        for label, version, asar in (("未传 asar", None, None), ("文件不存在", None, self.root / "missing.asar"),
+                                     ("归档损坏", None, garbage), ("版本号不可解析", "4.1.2-beta.1", None)):
+            with self.subTest(label):
+                self.config.write_text(json.dumps({"mcp": {"servers": {}}}), encoding="utf-8")
+                entry = self.register_with_host(version, asar)
+                self.assertNotIn("isolation", entry, "读不到宿主版本时保住 MCP 注册本身")
+                self.assertIn("command", entry)
+
+    def test_reregistration_upgrades_entry_shape(self):
+        # 同名覆盖即更新：旧安装写出的条目没有 isolation，重跑安装器补上。
+        self.config.write_text(json.dumps({"mcp": {"servers": {
+            installer.MCP_NAME: {"command": "python", "args": ["old/usage_mcp.py"]}}}}), encoding="utf-8")
+        self.assertEqual(self.register_with_host("4.1.2").get("isolation"), "workspace")
 
 
 if __name__ == "__main__":
