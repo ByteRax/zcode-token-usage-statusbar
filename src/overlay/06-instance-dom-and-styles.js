@@ -441,8 +441,9 @@
      * → v573 宠物素材库第三渠道 Codex Pets（specs/pet-library.md §7，用户指定）：添加宠物弹窗新增渠道按钮（https://codex-pets.net/，用户指定页），支持其安装命令 npx [-y|--yes] codex-pets[@latest|@semver] add <slug>（npm codex-pets 0.3.0 源码实证）——provider codex-pet-share、键前缀 cxp、渠道边界按合同七键归一化上游清单（实测画廊自有字段 kind 会被 validator 拒，2026-12-03 真机实证后修复）；resolve 两跳 share-data（pet.id 严格对账、downloadUrl 只认同站）后取单 ZIP ≤20MiB（内恰 pet.json+spritesheet.webp）（petZipRead 成对校验复用本地导入链）；无上游校验和标 no_upstream_checksum；主机白名单收 codex-pets.net，URL/分享页写法仍 unsupported_provider（无 URL 结构证据）。
      * → v574 资源中心「均衡」预设放开 ZCode 4.1.2（specs/perf-patches.md §D）：验收表新增 4.1.2 条目（同 4.0.0 七项：throttle/adaptive/switchGuard/hidden/paneSwitch/paneHold/refocus）——隔离第二实例真机验收：逐项装上（依赖项与 throttle 同开）全 applied、卸下无残留、配置逐字节恢复、热重载单层接管；空闲 A/B 交替 3×20s 帧 P95 持平（关 21.9–22.3ms / 开 21.9–22.8ms、长任务 0）；mask 不登记（真实会话消息层 computed mask-image 为 none，v0.4.6 自检自动停用）。宿主升级到未登记版本时均衡自动回到禁用。
      * → v575 峰谷倍率徽标闲时任务弹窗静默（specs/model-peak-factor-badge.md「闲时任务弹窗静默」）：宿主 offPeak 建/编闲时任务弹窗（根 [data-testid="offpeak-edit-view"]，4.1.2 app.asar 取证）的模型选择器复用 chat-model-select-item 行 testid，全文档扫描把高峰横幅与当期倍率误挂进建/编任务现场——任务在闲时才运行，创建/编辑时刻的高峰信息对它不成立（用户实报）；行级新门 zuPeakOffPeakSuppressed 经弹层 role=menu 的 aria-labelledby 回查触发器、触发器落弹窗根内则整行跳过（不挂徽标、不入横条锚选），回查任一环失败按原行为注入（引擎改版静默失效原则不变）；抑制行上的上一代残留徽标与弹层内残留横条就地摘除，缺段降级兜底重建同样过门。
+     * → v576 估算态去掉 reduced-motion 点状下划线（用户实报截图「117.0 t/s 带虚线下划线，请去掉」；真机 CDP 定位：系统开「减弱动态效果」时 v540 估算态指示从呼吸动画回退成静态点线下划线，经 .zu-live 文本装饰传到数值与单位两段）：回退分支只保留 animation:none，.zu-est 在 reduced-motion 下与普通数值面同观感，估算/完成态区分留在 aria/tooltip 全称；同删依赖下划线存在的 .zu-ultra 兼容色规则，speed-slot 断言改锁新形状。
      */
-    var VERSION = "v575";
+    var VERSION = "v576";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -655,10 +656,10 @@
       ".zu-live.zu-shimmer{background-image:linear-gradient(90deg,var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3)) 35%,var(--zu-ui-c-text,var(--color-foreground,#e9edf4)) 50%,var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3)) 65%);color:#0000;-webkit-text-fill-color:transparent;background-position:200% 0;background-size:200% 100%;-webkit-background-clip:text;background-clip:text;font-weight:500;animation:1.4s linear infinite zu-loading-shimmer;display:inline-block}" +
       "@media (prefers-reduced-motion:reduce){.zu-live.zu-shimmer{animation:none;background-position:50% 0}}" +
       /* v540 估算态零占宽视觉信号（specs/speed-chip-stable-slot.md）：不复用 .zu-shimmer（会抹掉十档色阶与 .zu-ultra 渐变），
-       * 改用轻微透明度呼吸区分生成中字符估算；reduced-motion 退化为零占高点状下划线并显式兼容 .zu-ultra 透明字色。 */
+       * 改用轻微透明度呼吸区分生成中字符估算；v576 起 reduced-motion 只停动画，估算态与普通数值面同观感（用户实报去掉下划线）。 */
       "@keyframes zu-est-pulse{0%,100%{opacity:1}50%{opacity:.72}}" +
       ".zu-live.zu-est{animation:1.8s ease-in-out infinite zu-est-pulse}" +
-      "@media (prefers-reduced-motion:reduce){.zu-live.zu-est{animation:none;text-decoration:underline dotted;text-underline-offset:2px}.zu-live.zu-est.zu-ultra{text-decoration-color:var(--zu-ui-c-chart-3,var(--color-usage-chart-3,#7b5ce5))}}" +
+      "@media (prefers-reduced-motion:reduce){.zu-live.zu-est{animation:none}}" +
       ".dim{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-weight:400}" +
       /* 三档状态色刻意不走客户端变量（v58.1）：terminal-bright-* 是语法高亮色板，
        * 绿档在条面小字号/细进度条上发白（用户实测）；改用高对比自调档，
