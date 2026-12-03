@@ -532,3 +532,18 @@ test('client: bhv/notify pushes pass through to subscribers verbatim; unknown ki
   assert.deepEqual([reply.ok, reply.revision], [true, 3]);
   assert.deepEqual([state.requests.length, state.requests[0].action, state.requests[0].extra], [1, 'pet-lib-bhv-get', {}]);
 });
+
+/* 集成期补锁（主 Agent）：ms=0 是无看门请求——开机即发、无人等回执的被动读/上报用它，不留定时器
+ * （v554 开机探测同款先例：带看门的启动期请求会在浮层 dispose 后留下定时器）；缺省仍带 30s 看门。 */
+test('client: request(..., 0) is watchdog-free and still delivers the reply; default ms keeps the 30s watchdog', async () => {
+  const armed = [];
+  const state = makeHarness({
+    handler: (req) => { if (req.action === 'pet-lib-bhv-get') req.done({ ok: true, protocol: 1, revision: 1, doc: {}, caps: {} }); },
+  });
+  const orig = state.sandbox.setTimeout;
+  state.sandbox.setTimeout = (fn, ms) => { armed.push(ms); return orig(fn, ms); };
+  const passive = await new Promise((resolve) => state.client.request('pet-lib-bhv-get', {}, resolve, 0));
+  assert.deepEqual([passive.ok, passive.revision, armed], [true, 1, []], 'ms=0 不挂看门');
+  const watched = await new Promise((resolve) => state.client.request('pet-lib-bhv-get', {}, resolve));
+  assert.deepEqual([watched.ok, armed], [true, [30000]], '缺省仍带 30s 看门');
+});

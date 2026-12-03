@@ -1,6 +1,7 @@
 'use strict';
 /* 通知设置数据门面回归（specs/smart-pet-quota-notify.md §3，interfaces §2/§5）：
- * status/refresh/test/report 全走 zuPetClient.request（30s 看门内建），客户端缺席/非函数
+ * status/refresh/test/report 全走 zuPetClient.request（用户显式动作 refresh/test 用 30s 看门；被动首查与上报
+ * ms=0 无看门，集成期补锁），客户端缺席/非函数
  * 静默降级；notify 帧经 subscribe 消费；顶层零副作用。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -103,4 +104,24 @@ test('notify-ui: kind:"notify" 推送经 subscribe 消费为 lastEvent；坏形�
 test('notify-ui: 顶层零副作用（源码无顶层 window/document/定时器字样）', () => {
   assert.ok(!/\bset(Timeout|Interval)\(/.test(SRC.split('function ')[0]), '顶层段无定时器');
   assert.ok(!/^\s*window\./m.test(SRC), '顶层不触 window');
+});
+
+/* 集成期补锁（主 Agent）：被动首查与上报无看门（ms=0，v554 生命周期先例——启动期请求不留定时器，lifecycle
+ * 计时器棘轮不变）；用户显式动作 refresh/test 保留 30s 看门；无看门首查的回执丢失按时钟放行单飞。 */
+test('notify-ui: 被动首查/上报 ms=0 无看门；refresh/test 保留看门；在途丢失 15s 后放行重发', async () => {
+  const st = makeHarness({ withClient: true });   // 无 handler：回执永不到达
+  assert.equal(st.n.status(), null);
+  assert.deepEqual([st.requests.length, st.requests[0].action, st.requests[0].ms], [1, 'pet-lib-notify-status', 0], '首查无看门');
+  assert.equal(st.n.status(), null);
+  assert.equal(st.requests.length, 1, '在途不重发');
+  st.n.report('s1', 'msg_1', 'open');
+  assert.deepEqual([st.requests[1].action, st.requests[1].ms], ['pet-lib-notify-report', 0], '上报无看门');
+  const realNow = Date.now;
+  Date.now = () => realNow() + 16000;
+  try { st.n.status(); } finally { Date.now = realNow; }
+  assert.deepEqual([st.requests.length, st.requests[2].action, st.requests[2].ms], [3, 'pet-lib-notify-status', 0], '回执丢失超时 → 重发首查');
+  const refreshed = await new Promise((r) => { st.n.refresh(r); st.requests[3].done(STATUS_OK); });
+  assert.deepEqual([refreshed.ok, st.requests[3].ms], [true, undefined], '用户显式刷新保留看门');
+  const tested = await new Promise((r) => { st.n.test('goal', r); st.requests[4].done({ ok: true, protocol: 1, shown: true, supported: true }); });
+  assert.deepEqual([tested.shown, st.requests[4].ms], [true, undefined], '测试通知保留看门');
 });

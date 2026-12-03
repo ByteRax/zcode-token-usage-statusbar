@@ -8,7 +8,7 @@
     var S = {
       disposed: false,
       doc: null, revision: -1, caps: null,
-      loaded: false, loading: false, loadNextAt: 0,
+      loaded: false, loading: false, loadingAt: 0, loadNextAt: 0,
       cfgSubs: [],
       intents: {},            // path -> {value, dones:[{gid,fn}], prevmarker}
       groups: {},             // gid -> {fn, paths, settled}
@@ -27,7 +27,7 @@
     function bhvReset() {
       S.disposed = false;
       S.doc = null; S.revision = -1; S.caps = null;
-      S.loaded = false; S.loading = false; S.loadNextAt = 0;
+      S.loaded = false; S.loading = false; S.loadingAt = 0; S.loadNextAt = 0;
       S.cfgSubs = [];
       S.intents = {}; S.groups = {}; S.inflight = null;
       S.store = zuPetBhvNewStore();
@@ -433,10 +433,18 @@
       }
     }
 
+    /* 首读是无看门被动读（request ms=0，v554 生命周期先例：开机即发的请求不留定时器）：回执丢失时
+     * 没有 timeout 回执来复位 loading，靠 tick 的时钟判定重发（正常回执毫秒级，15s 仍未落定即视为丢失）。 */
+    var ZU_PET_BHV_LOAD_LOST_MS = 15000;
     function bhvEnsureLoaded() {
-      if (S.loaded || S.loading || S.disposed || !bhvClientOk()) return;
+      if (S.loaded || S.disposed || !bhvClientOk()) return;
+      if (S.loading) {
+        if (bhvNow() - S.loadingAt < ZU_PET_BHV_LOAD_LOST_MS) return;
+        S.loading = false;   // 迟到回执照常应用（幂等），不丢弃
+      }
       if (S.loadNextAt && bhvNow() < S.loadNextAt) return;
       S.loading = true;
+      S.loadingAt = bhvNow();
       zuPetClient.request("pet-lib-bhv-get", {}, function (res) {
         S.loading = false;
         if (S.disposed || bhvStale()) return;
@@ -454,7 +462,7 @@
         } else {
           S.loadNextAt = bhvNow() + 30000;   // io_error/corrupt：退避，由后续 tick/访问重试
         }
-      });
+      }, 0);
     }
 
     function bhvNotifyCfg() {
@@ -956,7 +964,7 @@
         bhvSleepAdvance(now);
         for (var i = 0; i < S.views.length; i++) bhvStageTick(S.views[i], now);
         bhvDreamTick(now);
-        if (!S.loaded && !S.loading) bhvEnsureLoaded();
+        if (!S.loaded) bhvEnsureLoaded();   // 在途/退避/回执丢失的判定都在 EnsureLoaded 内（无定时器）
         bhvDiag();
       },
       previewSet: function (o) {

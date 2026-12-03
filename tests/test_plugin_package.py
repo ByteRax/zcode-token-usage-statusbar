@@ -135,7 +135,8 @@ class PluginPackageTests(unittest.TestCase):
         # 61 = 60 + 05-pet-physics-core.js（智能伙伴 3.0 统一物理层纯核心，specs/smart-pet-physics.md）
         # 63 = 61 + 05-pet-behavior-core.js / 05-pet-behavior-runtime.js（智能伙伴 3.0 行为状态机纯逻辑与渲染端门面，
         # specs/smart-pet-behavior.md）
-        self.assertEqual(len(parts), 63)
+        # 65 = 63 + 宠物三 Tab 两个分片（05-pet-center-ui 三 Tab 设置中心、05-pet-menu-ui 右键菜单组件，specs/smart-pet-center-ui.md）
+        self.assertEqual(len(parts), 65)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

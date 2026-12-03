@@ -154,6 +154,10 @@ var zuPetClient = (function () {
   }
 
   function request(action, payload, done, ms) {
+    /* ms === 0：无看门——给「开机即发、无人等回执」的被动读/上报用（行为配置首读、通知状态首查、等待确认上报）。
+     * 带看门的请求会在浮层 dispose 后留下最长 30s 的定时器，违反「dispose 后零残留」的生命周期契约
+     * （v554 开机探测同款先例）；代价是主进程不回时不下结论，由各门面按自己的拍判定重发。 */
+    if (ms === 0) { requestNoWait(action, payload, done); return; }
     var w = startWait(done, ms || 30000);
     try {
       pluginRequest(action, payload, function (res) {

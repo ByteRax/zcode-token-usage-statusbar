@@ -75,8 +75,11 @@
         clearInterval(rotPreview.timer);
         rotPreview.timer = null;
       }
-      if (cur === "mascot" && panel.classList.contains("open")) {
-        if (typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
+      if (cur === "mascot") {
+        /* v574 Pet 3.0 三 Tab（specs/smart-pet-center-ui.md）：每次进入分区回「宠物管理」；预览只在
+         * 活动 Tab，切入/切出都不借道预览（样式表归还仍归 zuMascotStopPreview）。typeof 守卫兼容切片沙箱。 */
+        if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcTab) { } }
+        if (typeof zuMascotStopPreview === "function") zuMascotStopPreview();
       } else if (typeof zuMascotStopPreview === "function") {
         zuMascotStopPreview();
       }
@@ -2494,6 +2497,7 @@
       var mascotHabBox = panel.querySelector(".zu-mascot-habitat-enable");
       if (mascotHabBox) mascotHabBox.checked = state.mascotHabitat !== 0;
       if (typeof zuPetLibSyncPanel === "function") { try { zuPetLibSyncPanel(panel); } catch (e) { } }   // v554：「我的宠物」卡回填（05-pet-library-ui）
+      if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.sync(panel); } catch (ePcSync) { } }   // v574：三 Tab 接线/分页/回填（05-pet-center-ui，specs/smart-pet-center-ui.md）
       var cptBox = panel.querySelector(".zu-cpt-btn");
       if (cptBox) cptBox.checked = !!state.ctxCpt;
       var costBox = panel.querySelector(".zu-cost-enable");
@@ -2816,7 +2820,8 @@
         persist();
         if (typeof zuMascotSyncEnabled === "function") zuMascotSyncEnabled();
         if (state.mascotEnabled && typeof wantedEl !== "undefined" && wantedEl && typeof zuMascotNotify === "function") zuMascotNotify(wantedEl);
-        if (typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
+        /* v574：预览只在活动 Tab——管理 Tab 内改阵容只重挂预览舞台当且仅当预览 Tab 活跃（05-pet-center-ui） */
+        if (typeof zuMascotMountPreview === "function" && (!(typeof zuPetCenter !== "undefined" && zuPetCenter) || zuPetCenter.getTab() === "preview")) zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
         syncPanel();
         return;
       }
@@ -2848,7 +2853,7 @@
         persist();
         if (typeof zuMascotSyncEnabled === "function") zuMascotSyncEnabled();
         if (state.mascotEnabled && typeof wantedEl !== "undefined" && wantedEl && typeof zuMascotNotify === "function") zuMascotNotify(wantedEl);
-        if (typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
+        if (typeof zuMascotMountPreview === "function" && (!(typeof zuPetCenter !== "undefined" && zuPetCenter) || zuPetCenter.getTab() === "preview")) zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
         syncPanel();
         return;
       }
@@ -3092,6 +3097,7 @@
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序：开面板按当下状态重排（展示期间冻结，见 syncQuotaSources） */
       panel.classList.add("open");   /* 先置打开态再 syncPanel：预览引擎认领 panelEl 以 .open 为前提（顺序错配=首开预览空白） */
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356：设置页开着即订阅采样（预览用真实数据；签名不变零开销；typeof 守卫兼容切片沙箱）
+      if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcOpen) { } }   // v574：关闭再开回「宠物管理」（specs/smart-pet-center-ui.md §2）
       try { syncPanel(); } catch (eOpenSync) { closeSettings(false); throw eOpenSync; }   /* syncPanel 抛错走完整幂等清理，不残留半开面板或遮罩 */
       /* 显式指定 section 时直达目标分区（不误 ack 待重启红点）；普通打开保留待重启红点自动落 update */
       if (opts.section) {
@@ -3099,7 +3105,7 @@
       } else if (activeSettingsSec() === "update") ackUpdateDots();
       else if (updDotOn()) activateSettingsSec("update");
       else if (activeSettingsSec() === "accountHub" && typeof zuAccountHubSecActive === "function") zuAccountHubSecActive();
-      else if (activeSettingsSec() === "mascot" && typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
+      else if (activeSettingsSec() === "mascot" && typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcSec) { } }   // v574：直达 mascot 分区落管理 Tab，预览不自动启动（specs/smart-pet-center-ui.md）
       var isModal = !(typeof mobileMode !== "undefined" && mobileMode);
       panel.setAttribute("aria-modal", isModal ? "true" : "false");
       gear.setAttribute("aria-expanded", "true");
@@ -3834,7 +3840,7 @@
        * target 阶段先执行并已把 rotPkDlg/mpModal 置 null——按 target 向上匹配弹框根类名，
        * 弹框已 detach 时 closest 仍沿残留子树命中（用户复报：点弹框外仍连关设置） */
       var t = e.target;
-      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pico-ov,.zu-settings-backdrop"));   // v342 补压缩弹框，v554 补宠物库弹框，v566 补项目图标选择器与设置中心遮罩
+      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pico-ov,.zu-settings-backdrop"));   // v342 补压缩弹框，v554 补宠物库弹框，v566 补项目图标选择器与设置中心遮罩
       /* v566：桌面端设置中心为模态窗口，遮罩默认不通过背景点击关闭（防误丢凭据草稿/测试状态）；
        * 仅移动非模态模式保留外点关闭。子代理浮层外点关闭不变。 */
       if (typeof mobileMode !== "undefined" && mobileMode && !qdGrantBusy && panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {

@@ -3097,8 +3097,8 @@
    * 仅打开期挂载的 resize/ResizeObserver（rAF 合并，RO 仅刷断点/渐隐）与顶部标题栏安全区探测、
    * 宿主授权临时让位及热更/卸载全量清理。
    * 顶层零 DOM 副作用：首次打开桌面设置窗时才创建遮罩节点。 */
-  var ZU_SET_CHILD_MODAL_SEL = ".zu-compact-dlg,.zu-mp-ov,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pico-ov,.zusage-enhance-full";
-  var ZU_SET_OWN_DIALOG_SEL = ".zusage-panel,.zu-settings-backdrop,.zu-compact-dlg,.zu-mp-ov,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pico-ov,.zusage-enhance-full,#zu-ah-panel";
+  var ZU_SET_CHILD_MODAL_SEL = ".zu-compact-dlg,.zu-mp-ov,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pico-ov,.zusage-enhance-full";
+  var ZU_SET_OWN_DIALOG_SEL = ".zusage-panel,.zu-settings-backdrop,.zu-compact-dlg,.zu-mp-ov,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pico-ov,.zusage-enhance-full,#zu-ah-panel";
   var zuSettingsCoord = (function () {
     var active = null;
     var backdrop = null;

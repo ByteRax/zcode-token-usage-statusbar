@@ -37,7 +37,7 @@ function makeClient() {
   const pending = [];
   return {
     pending, subs,
-    request(action, payload, done) { pending.push({ action, payload, done }); },
+    request(action, payload, done, ms) { pending.push({ action, payload, done, ms }); },
     respond(res) { const p = pending.shift(); if (p) p.done(res); },
     respondAll(res) { while (pending.length) { const p = pending.shift(); p.done(typeof res === 'function' ? res(p) : res); } },
     pendingCount() { return pending.length; },
@@ -666,4 +666,30 @@ test('stage teardown: disconnected stage prunes view and removes bubble on next 
   h.stage.isConnected = false;
   h.bhv.tick(h.clock.value);
   assert.equal(h.bubbles().length, 0);
+});
+
+/* 集成期补锁（主 Agent）：行为配置首读是无看门被动读（request ms=0，v554 生命周期先例——启动期请求不留定时器，
+ * lifecycle 计时器棘轮 8 不变）；回执丢失没有 timeout 回执来复位 loading，靠 tick 的时钟判定重发。 */
+test('integration: first bhv-get is watchdog-free (ms=0); lost reply re-issued by tick after 15s; late replies still apply', () => {
+  const client = makeClient();
+  const h = makeHarness({ client });
+  assert.equal(h.bhv.cfg(), null, '未加载回 null');
+  assert.deepEqual([client.pending.length, client.pending[0].action, client.pending[0].ms], [1, 'pet-lib-bhv-get', 0], '被动读不带看门');
+  h.bhv.tick(h.clock.value);
+  h.clock.value += 10000;
+  h.bhv.tick(h.clock.value);
+  assert.equal(client.pending.length, 1, '15s 内视为在途，不重发');
+  h.clock.value += 5001;
+  h.bhv.tick(h.clock.value);
+  assert.deepEqual([client.pending.length, client.pending[1].ms], [2, 0], '超时判定丢失 → tick 重发（仍无看门）');
+  assert.equal(h.timerCount(), 0, '门面自身不为首读挂任何定时器');
+  const doc = defaultDoc();
+  client.respond({ ok: true, protocol: 1, revision: 2, doc: doc, caps: { protocol: 1 } });   // 迟到的首份回执
+  assert.equal(h.bhv.cfg().work.bubble, true, '迟到回执照常应用');
+  const doc3 = defaultDoc();
+  doc3.work.bubble = false;
+  client.respond({ ok: true, protocol: 1, revision: 3, doc: doc3, caps: { protocol: 1 } });   // 重发的那份
+  assert.equal(h.bhv.cfg().work.bubble, false, '重发回执按 revision 推进');
+  h.bhv.tick(h.clock.value);
+  assert.equal(client.pending.length, 0, '已加载后不再读');
 });

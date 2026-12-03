@@ -1,0 +1,67 @@
+# specs/smart-pet-center-ui.md —— 像素伙伴「三 Tab 紧凑设置中心」与右键菜单组件（Pet 3.0 · 角色 B）
+
+冻结接口：`zuPetCenter = { mount(sectionEl), sync(sectionEl), setTab("manage"|"preview"|"settings"), getTab(), stopPreview(), dispose() }`（05-pet-center-ui.js）与 `zuPetMenu = { open({anchorRect,title,subtitle,items,onSelect,opener}): {close()}, close(restoreFocus), isOpen() }`（05-pet-menu-ui.js）。归属与边界见 `specs/pet-library.md`、`specs/pixel-mascot.md` 与目标接口 §0/§5/§12；本文只写 B 交付的 UI 契约，不覆盖上述冻结接口。
+
+## 1. 分片与作用域
+
+- 两个新分片均在 overlay 外层 IIFE（字典序：`05-pet-center-ui.js` → `05-pet-client.js` → `05-pet-library-ui.js` → `05-pet-menu-ui.js` → `05-pet-sprite.js`），顶层零副作用（只 var/function）；跨分片引用一律调用时解析 + `typeof` 守卫。
+- 新类名前缀 `.zu-pet3-`；颜色/字号/字族/层级只写 Token 包装形态；文案一律 `L(zh,en)`；转义 `petLibEsc`/`zuEsc`；图标 `zuIcon`。右键菜单根 `.zu-pet3-menu` 是 **body 级根**：`ZU_UI_ROOTS`/no-drag/启动自清/`isOwnOverlay`/`OWN_LAYER_SEL`/tip 外点豁免/性能观测/§11 浮层表的登记由主 Agent 按 `roles/B-integration.md` 执行（JS 侧先带内联 `no-drag` 兜底，同 `.zu-pet-lib-dlg` 先例）。
+- Tab 状态是渲染端内存态（`var zuPet3Tab`），**不写 localStorage 第二真值**（裁决 B1/B11）。
+
+## 2. 三 Tab 结构与生命周期
+
+- mascot 分区（06 静态骨架）内是：标题行（标题 + 互动指南，保留 `.zu-mascot-heading/.zu-mascot-guide`）→ `.zu-pet3-tabs`（role=tablist，三个 `.zu-pet3-tab`：宠物管理/动画预览/互动设置，`aria-selected` + `aria-controls`）→ 三个 `.zu-pet3-pane`（`data-pane="manage|preview|settings"`，非活动 `hidden`）。
+- **默认管理**：`activateSettingsSec("mascot")`（09:54-104）与 `openSettings` 全新打开路径（09:3074-3133）都调 `zuPetCenter.setTab("manage")`（typeof 守卫，VM 切片沙箱无此分片时行为不变）。「关闭再开回管理」由 openSettings 的重置承载（closeSettings 在 06:3232，不在 B 可改区，见 B-report）。
+- **语言重建**（09:3789 `buildPanel()`）：`syncPanel → zuPetCenter.sync(panel)`（09:2496 后新增，typeof 守卫）在重建后的全新 DOM 上重新接线并按内存 Tab 恢复 pane 显隐，但**不启动预览**；旧预览舞台随 innerHTML 重建脱离，`zuMascotTick` 的预览对账（05-pixel-mascot:2558-2560 detached→StopPreview）一拍内归还样式表，sync 亦主动调 `zuMascotStopPreview` 兜底。
+- **setTab(t)**：写内存 Tab；从 preview 切走时执行「离开预览」清理（§5）；切到 preview 时经 `zuMascotMountPreview(stage)`（typeof 守卫）启动真实预览。**返回管理页不重启预览**。
+- **stopPreview()**：`zuMascotStopPreview()` + 单宠过滤 MutationObserver 断开 + 未上场静态预览 adapter 释放 + 额度/睡眠/气泡 fixture 复位（`zuPetQuota.previewSet(null)`、`zuPetBhv.previewSet({sleepPhase:null})`，均 typeof 守卫）。
+- **dispose()**：退订 `zuPetClient.subscribe`（boot 订阅，12:1568 旁 `zuPetCenterBoot()` 幂等启动；stale 代自清，同 `petLibOnPush` 纪律）、stopPreview、清 panel/section 引用。实例 dispose 链不在 B 可改区，依赖 closeSettings→StopPreview + sync 时换根自愈；跨代观察器残留为已知小限制（detach 后惰性、不持有活 DOM）。
+
+## 3. 宠物管理 Tab（默认）
+
+第一张卡 = 既有「我的宠物」卡（`.zu-pet-card`，06 骨架整体保留：标题/计数/添加/状态区/内置横幅/列表/空态/本机说明，全部锚点类名与 `zuPetLibSyncPanel` 回填契约不变）。卡片新增：
+
+- **工具行**：搜索框 `.zu-pet3-search`（名称/ID 子串，不区分大小写）+ 筛选 `.zu-pet3-filter`（select：全部/上场/休息/V1/V2）。变更即过滤并把页码重置为 0。
+- **分页**：过滤后 ≤6 只时隐藏分页；>6 只每页 6（按库返回顺序的稳定排序），`.zu-pet3-pager`（上一页/页码文本「x / y 页」/下一页，aria-label 完整）。库变化（签名变化触发重绘/移除）后**钳页**。
+- **过滤实现**：不重写列表 DOM——`zuPetLibSyncPanel` 按签名渲染全部条目后，sync 对 `.zu-pet-item` 按 `data-key` 计算「本页可见集」，非本页/不匹配条目置 `hidden`；过滤空集显示 `.zu-pet3-filtered-empty` 行（区别于库空态 `.zu-pet-empty`）。**缩略图只挂当前页**：本分片把 `petLibDrawThumbs` 包一层 `__zuPet3Paged` 包装（仅过滤 pkgs 到当前页后转调原实现；分片缺席时零影响），分页翻页时补调 `petLibDrawThumbs(card, allPkgs)`（包装内按页过滤）为新一页补图；adapter 由原函数画完即 dispose，本分片不持有引用（隐藏/翻页不滞留 adapter）。
+- **行尾**：保留开关 `.zu-pet-act[data-act=toggle]`（aria-pressed，`zuPetLibPanelClick` 原委托处理）；原常驻「移除」按钮收进「更多」`.zu-pet3-more` 菜单（`zuPetMenu.open`）：设为主伙伴 / 单宠预览 / 角色人设 / 睡姿配置 / 移除 / 详情。移除走既有 `petLibRemoveAsk`（zuConfirm 确认）；单宠预览 = 记住 solo 键并 `setTab("preview")`。设为主伙伴/人设/睡姿依赖 `zuPetBhv`（§6 守卫）；详情打开 `.zu-pet3-detail` 对话框（来源/格式/作者/许可证/大小/ID，复用 `.zu-pet-lib-kv` 行样式，textContent 转义）。
+- **状态可见性**：真实启用状态走既有 `data-enabled` 与 aria-pressed；主伙伴星标由 `.zu-pet3-star`（primaryPetKey 命中行）承载，带 accessible label（aria-label「当前主伙伴」）；睡觉中状态读 `zuPetBhv.sleepState`（守卫缺失则不显示）。不用纯颜色表达状态（文本/星标/aria）。
+- **经典伙伴卡**（第二张卡，素材库之后）：标题「经典伙伴」+ 合计 `.zu-pet3-actor-total`（原生 g..w 各 1、mini 组按 3 计 + 已启用第三方，上限 16）；紧凑行式整卡按钮保留 `.zu-mascot-card[data-roster]`/`.zu-mascot-dot`/`.zu-mascot-pill` 锚点与 `aria-pressed`（09 委托与 syncPanel 回填不改），新修饰类 `.zu-pet3-classic` 把卡压成 36px 高的行式布局（色点 + 名称可截断 + 末端 `.zu-mascot-pill` 文本状态）。列数用容器查询：≥900px 6 列、540–899 3 列、320–539 2 列、<320 1 列（范围查询写法，`minmax(0,1fr)`，无 5+1；长英文名 ellipsis + `title` 完整名）。预设五键 `.zu-mascot-preset-btn[data-mpreset]` 原样保留（一行可换行），选中推导仍在 09:2815/syncPanel:2487；「全员休息」仍走 `zuPetLibRestAll`；不自动选新宠、不自动移除已启用宠。昼夜摆件开关移至「互动设置」Tab（锚点类名 `.zu-mascot-habitat-enable` 不变，09:3683 委托不变）。
+
+## 4. 动画预览 Tab
+
+- **选择器** `.zu-pet3-solo-sel`：默认「当前阵容」；可单选原生六宠（`native:g|c|k|d|w|m`，mini 组按 m*）与全部已收藏素材（含未启用，value=petKey）。solo 应用规则：目标在预览舞台阵容内（`.zu-mascot-actor[data-species]`）→ 隐藏其余 actor（真实预览 actor、同一套动画/物理；childList MutationObserver 在阵容重建后重新应用，离开预览即断开）；不在阵容（未启用素材/未上场原生）→ 在舞台内渲染**静态首帧**画布（sprite 走 `zuPetCreateSpriteAdapter` 画映射行首帧，原生走 `zuMascotDraw`），并显示「静态帧预览 · 未上场素材」标注——不把静帧假称完整动画。
+- **舞台**：`.zu-mascot-preview-stage` 保留（五处 09 调用点查询锚点），预览 Tab 内宽度跟随容器、基础高 128–160px；姿态按钮 31 枚 `.zu-mascot-pose-btn[data-pose]` **全部保留原值**，按分类分组（`data-zu-pet3-cat`）：日常（idle/idle-look/idle-wave/idle-laptop/walk）、工作（thinking/typing/building/compacting）、互动（music/conducting/happy/peek/notification/poke-left/poke-right/tickle/angry/chaseDot/drag/squash）、睡眠（sleeping/waking）、专属（glmCode/chroma/dragonFlame/slashPlan/slashLearnBulb/slashTeam）、余额（fixture，无原生姿态）。点击仍由 09:2855-2863 委托处理（aria-pressed 互斥 + `zuMascotMountPreview(stage,pose)`）。
+- **余额六档 fixture**：滑块 `.zu-pet3-quota-slider`（0–100）→ `typeof zuPetQuota !== "undefined" && zuPetQuota.previewSet(usedPct)`，清除按钮 `previewSet(null)`。
+- **睡眠模拟**：入睡/睡中/醒来三钮 → `zuPetBhv.previewSet({sleepPhase:"enter"|"loop"|"exit"})`（守卫），与原生 sleeping/waking 姿态按钮并存。
+- **气泡样例**：下拉选气泡种类 + 固定样例文本，按钮触发 `zuPetBhv.previewSet({bubbleKind,bubbleText})`；样例区标注「模拟」，不发真实通知/天气/余额刷新/模型请求、不保存位置。
+- 预览只在活动 Tab：离开 Tab/关闭设置/隐藏/语言重建立即停止并释放（§2）；依赖门面缺失时显示中性提示「该能力需更新主进程后可用」，不报错。
+
+## 5. 互动设置 Tab
+
+沿用 `.zu-settings-card`/settingRow/宿主 Token/主题/焦点/no-drag；宽区（容器查询 ≥680px）双列、窄区单列的 setting rows。三分区：
+
+- **显示与位置**：停放位置（`.zu-pet-seg-btn`）、尺寸（`.zu-pet-range[data-ctl=scale]`+`.zu-pet-val`）、昼夜摆件（`.zu-mascot-habitat-enable`）、重置位置（`.zu-pet-reset`）。
+- **交互与提醒**：工作状态与气泡（`work.enabled/work.bubble`）、悬停打招呼（`.zu-pet-chk[data-ctl=hover]`）、靠近时环视 + 半径（`.zu-pet-chk[data-ctl=look]`+`.zu-pet-range[data-ctl=radius]`+`.zu-pet-looknote`）、点击反馈（`physics.enabled` 等行为配置）、物理效果（预设/甩抛/重力开关摘要，详项在高级配置）、余额跨档提醒（`balance.enabled/lowThreshold`）、系统通知（`notification.enabled` + 类别 + `zuPetNotify.status()/test(cat,done)` 测试按钮）、本地碎碎念（`whisper.mode/customMin/dailyMax`）。
+- **高级配置**（低频子项用可折叠 `<details>`）：物理预设 稳重/Q弹/欢乐（`physics.preset`）与精调（slingshot/collide/freeThrow/freeGravity，freeThrow/freeGravity 默认 off）、聊天与人设（`chat.mode/historyRounds/outputLimit`、自动 AI 开关与日上限；`zuPetChat.status()` 显示模型来源；不显示 Key）、天气隐私（`weather.mode/city`、`lookupConsent/ipConsent`；`zuPetEnv.status()/query/cancel`；查询按钮与状态行，默认不启动查询）、睡眠梦话（`sleep.dreamEnabled/dreamMin/dreamMax/poseSet`）、气泡频率。
+- **行为配置契约**：全部经 `zuPetBhv.cfg()/setCfg(patch,done)/onCfg(fn)`（flat 点路径，接口 §4）；`cfg()` 为 null（未加载）或门面缺失 → 控件 disabled 并显示「该能力需更新主进程后可用」/「等待行为配置加载…」中性提示，**保留控件值**。旧展示类配置（placement/scalePercent/hoverEnabled/lookEnabled/radius/freePositions）继续走 `petLibSetConfig`/`zuPetClient.setConfig`（沿用既有键与 CAS）；这些控件从 `.zu-pet-card` 移入本 Tab 后，`zuPetLibSyncPanel`（查询域限定 card）不再回填它们——由本分片 sync 以同款逻辑回填（值钳制、V1 禁用环视、`.zu-pet-ctl-row` 内 `.zu-pet-val` 实时读数），事件处理直接复用 `petLibCtlInput/petLibCtlChange`。`.zu-pet-seg-btn/.zu-pet-reset` 点击委托在 `zuPetLibPanelClick`（面板级），搬家不受影响。
+- **关闭依赖时 disable 子控件但保留值**（如工作开关关 → 气泡/任务详情禁用；通知总开关关 → 类别禁用；环视关 → 半径禁用）。说明一行；详细帮助经可访问按钮/`title` 完整可读，不只 hover。
+
+## 6. 能力守卫（门面缺席时的统一行为）
+
+`zuPetBhv`/`zuPetQuota`/`zuPetNotify`/`zuPetEnv`/`zuPetChat` 全部 `typeof x !== "undefined" && x` 守卫；缺失时：设置行为行禁用+中性提示、预览 fixture 按钮禁用+提示、菜单项 disabled+reason（`aria-disabled` + `title`），**不抛错、不伪造状态**。行为配置未加载（`cfg()` null）视同等待态，`onCfg` 回调到达后重启用。
+
+## 7. 右键菜单组件 `zuPetMenu`（05-pet-menu-ui.js）
+
+- 文档级单例（同时最多一个，`open` 先关旧的）；根 `.zu-pet3-menu` 挂 body，`role="menu"`，标题 `.zu-pet3-menu-title` + 副标题 `.zu-pet3-menu-sub`（宠物名/状态/主伙伴），条目区受限高度（max-height：视口 − 锚点安全边距，单一滚动区）。
+- items：`{ id, label, disabled?, reason?, danger?, sep?, children?: [{id,label,disabled?,reason?}] }`；disabled 条目 `role="menuitem"` + `aria-disabled="true"` + `title=reason`，选中忽略；`children` 为二级子菜单（播放动画分类），父项 `aria-haspopup="true"` + `aria-expanded`，子菜单 flyout 优先右侧、无空间左翻、仍钳窗口。
+- **定位**：按 `anchorRect`（指针事件传 `{left,top}` 即可）先右下，底部溢出上翻、右侧溢出左翻，四周 8px 安全钳制；窗口 resize 关闭。
+- **键盘**：打开即聚焦根；↑/↓ 在可启用条目间循环，Home/End 首尾，→ 打开子菜单、← 关回，Enter/Space 选择，Esc 逐级关闭并归还焦点到 `opener`（`close(restoreFocus)`，restoreFocus=false 不归还），Tab 关闭；`contextmenu` key/Shift+F10 的**打开侧**接线属角色 C（本组件只要求以 anchorRect+opener 形式可被键盘打开）。
+- **关闭路径**：选择、Esc、Tab、外部 pointerdown、window resize、`close()`；打开期间不丢失（不因面板重绘误关）；监听全部在 open 时挂、close 时摘，无定时器。
+- **不接线宠物 actor**：右键事件接到菜单是角色 C 第二轮的工作（本分片不触碰 `05-pixel-mascot.js`）；C 的调用方式见 `roles/B-integration.md`。
+
+## 8. CSS 与验收
+
+- 新样式并入 06 mascot CSS 块之后；菜单/对话框样式不挂 `.zu-settings` 作用域（body 级根）。容器查询只用于固定 `minmax(0,1fr)` 网格（经典卡列数、管理列表 1/2 列 ≥680px、互动设置双列），边界用范围查询互补写法（OUI:121 规则）。减动效组置于块尾。
+- `check_ui_consistency.py --check` 全过（无新增裸颜色/字号/字族/层级）；`ui_lab_build.py` 重新生成 `docs/ui/ui-lab.html`。
+- 行为验收（G01 UI 行）：管理 Tab 标题/添加按钮/空库提示首屏可见；分页/搜索/筛选作用于真实计数；无 5+1；全部旧预设与 data-pose 入口可达；预览只在活动 Tab；菜单定位/键盘/Esc/焦点还原；依赖关闭子控件禁用且值保留；能力缺失中性提示。
