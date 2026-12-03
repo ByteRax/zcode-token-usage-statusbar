@@ -1602,7 +1602,10 @@ describe("R2 Security Red-Team Regressions (S-B1..S-m3)", () => {
   });
 
   it("S-B2: symlinked versions/ or tools/ cannot write/wipe outside runtimeDir or bypass getRuntime", async () => {
-    if (process.platform === "win32") return;
+    // Windows：目录符号链接改用 junction（无需提权；libuv lstat 把挂载点报为 symlink），
+    // 守卫是宿主 fs 层的 lstat/realpath 链，与参数 platform 无关——规格 §12「符号链接或 junction」对齐
+    const dirLink = (target, link) =>
+      fsp.symlink(target, link, process.platform === "win32" ? "junction" : undefined);
     const tmp = await mkTmpDir("ff-sb2-");
     const victimDir = await mkTmpDir("ff-sb2-victim-");
     const preciousDir = path.join(victimDir, "precious-folder");
@@ -1612,7 +1615,7 @@ describe("R2 Security Red-Team Regressions (S-B1..S-m3)", () => {
       await fsp.writeFile(preciousFile, "keep-me");
       const ffRoot = path.join(tmp, "tools", "fastfetch");
       await fsp.mkdir(ffRoot, { recursive: true });
-      await fsp.symlink(victimDir, path.join(ffRoot, "versions"));
+      await dirLink(victimDir, path.join(ffRoot, "versions"));
 
       const mgr = createFastfetchManager({
         runtimeDir: tmp,
@@ -1660,7 +1663,7 @@ describe("R2 Security Red-Team Regressions (S-B1..S-m3)", () => {
         await mgr2._waitForIdle();
         assert.ok(await mgr2.getRuntime());
         await fsp.rename(path.join(tmp2, "tools"), path.join(outside, "tools"));
-        await fsp.symlink(path.join(outside, "tools"), path.join(tmp2, "tools"));
+        await dirLink(path.join(outside, "tools"), path.join(tmp2, "tools"));
         assert.equal(await mgr2.getRuntime(), null);
         assert.equal(mgr2.status().error, ERROR_CODES.INTEGRITY_FAILED);
         await mgr2.dispose();
@@ -1815,6 +1818,9 @@ describe("R2 Security Red-Team Regressions (S-B1..S-m3)", () => {
   });
 
   it("S-M4: detectExternal rejects world-writable binary/dir and /tmp targets; useExternal passes realpath to confirm", async () => {
+    // win32 宿主保留跳过：world-writable mode bit / uid / POSIX_UNSAFE_PREFIXES 属 darwin/linux 分支语义，
+    // Windows 文件恒 stat 0666、目录恒 0777，构造不出 darwin 信任门接受的夹具（宿主 fs 固有限制）；
+    // win32 信任分支（路径形态+realpath）由下方 NF-2c/R4-1b/R4-1d 的 win32 参数版本覆盖。
     if (process.platform === "win32") return;
     const homeBase = await fsp.mkdtemp(path.join(os.homedir(), ".ff-sm4-test-"));
     try {
@@ -2553,6 +2559,7 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
   });
 
   it("external candidates: a world-writable file in a safe dir and a safe file in a world-writable dir are both rejected; perms are re-checked at authorization", async () => {
+    // win32 宿主保留跳过：授权时重查 mode bit 是 POSIX 分支语义（同 S-M4 的宿主 fs 固有限制）。
     if (process.platform === "win32") return;
     const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-r3-ext-"));
     const mk = async (sub, fileMode, dirMode) => {
@@ -2611,16 +2618,19 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
   });
 
   it("external runtime: tampered external sensor config is integrity-failed with zero spawns; restores on repair", async () => {
-    if (process.platform === "win32") return;
     const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-r3-extcfg-"));
     const bin = path.join(home, "fastfetch");
     await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
     await fsp.chmod(bin, 0o755);
     let spawns = 0;
     const mgr = createFastfetchManager(mgrOpts(home, {
+      platform: "win32",
+      arch: "x64",
+      osRelease: "10.0.22631",
       confirm: async () => true,
       _deps: {
         isolatedSlot: true,
+        isElevatedImpl: async () => false,
         externalPaths: [{ path: bin, label: "t" }],
         spawnImpl: (cmd, args) => {
           if (args && !args.includes("--hold")) spawns += 1;
@@ -2653,45 +2663,71 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
       assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
       await fsp.writeFile(ptrPath, ptrRaw);
       assert.ok(await mgr.getRuntime(), "recovers after pointer repair");
-      await fsp.chmod(bin, 0o777);
-      assert.equal(await mgr.getRuntime(), null, "external binary became world-writable after authorization");
-      assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
-      await fsp.chmod(bin, 0o755);
-      assert.ok(await mgr.getRuntime(), "recovers after permissions are tightened again");
+      if (process.platform !== "win32") {
+        // POSIX 宿主：chmod 0o777 降信任。win32 宿主按设计不查 mode 位
+        //（isSafeExternalTarget 只锁路径形态，内容身份由指针 SHA256 逐拍核对）。
+        await fsp.chmod(bin, 0o777);
+        assert.equal(await mgr.getRuntime(), null, "external binary became world-writable after authorization");
+        assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
+        await fsp.chmod(bin, 0o755);
+        assert.ok(await mgr.getRuntime(), "recovers after permissions are tightened again");
+      } else {
+        assert.ok(await mgr.getRuntime(), "win32 host: mode bits are not a trust condition; runtime stays valid");
+      }
 
-      // forged pointer: a 0777 binary in a world-writable directory must never be resolved as an external runtime
-      const evilDir = path.join(home, "evil-dir");
-      await fsp.mkdir(evilDir, { recursive: true });
-      const evil = path.join(evilDir, "evil-bin");
-      const evilBody = Buffer.from("#!/bin/sh\necho 2.72.0\n");
-      await fsp.writeFile(evil, evilBody);
-      await fsp.chmod(evil, 0o777);
-      await fsp.chmod(evilDir, 0o777);
-      const legit = JSON.parse(ptrRaw);
-      await fsp.writeFile(ptrPath, JSON.stringify(Object.assign({}, legit, {
-        binary: evil, realpath: evil, size: evilBody.length, mtimeMs: (await fsp.stat(evil)).mtimeMs, sha256: sha256Buf(evilBody),
-      })));
-      assert.equal(await mgr.getRuntime(), null, "forged external pointer to a world-writable binary");
-      assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
-      assert.equal((await mgr.probe()).ok, false);
-      await fsp.writeFile(ptrPath, ptrRaw);
-      assert.ok(await mgr.getRuntime());
+      if (process.platform !== "win32") {
+        // forged pointer: a 0777 binary in a world-writable directory must never be resolved as an external runtime
+        const evilDir = path.join(home, "evil-dir");
+        await fsp.mkdir(evilDir, { recursive: true });
+        const evil = path.join(evilDir, "evil-bin");
+        const evilBody = Buffer.from("#!/bin/sh\necho 2.72.0\n");
+        await fsp.writeFile(evil, evilBody);
+        await fsp.chmod(evil, 0o777);
+        await fsp.chmod(evilDir, 0o777);
+        const legit = JSON.parse(ptrRaw);
+        await fsp.writeFile(ptrPath, JSON.stringify(Object.assign({}, legit, {
+          binary: evil, realpath: evil, size: evilBody.length, mtimeMs: (await fsp.stat(evil)).mtimeMs, sha256: sha256Buf(evilBody),
+        })));
+        assert.equal(await mgr.getRuntime(), null, "forged external pointer to a world-writable binary");
+        assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
+        assert.equal((await mgr.probe()).ok, false);
+        await fsp.writeFile(ptrPath, ptrRaw);
+        assert.ok(await mgr.getRuntime());
+      } else {
+        // win32 宿主：身份字段全部吻合的伪造指针按设计被接受（mode/目录 ACL 不构成信任条件，
+        // 见 isSafeExternalTarget 的 win32 分支注释）——断言「接受」防止未来无意收紧。
+        const evilDir = path.join(home, "evil-dir");
+        await fsp.mkdir(evilDir, { recursive: true });
+        const evil = path.join(evilDir, "evil-bin");
+        const evilBody = Buffer.from("#!/bin/sh\necho 2.72.0\n");
+        await fsp.writeFile(evil, evilBody);
+        const legit = JSON.parse(ptrRaw);
+        await fsp.writeFile(ptrPath, JSON.stringify(Object.assign({}, legit, {
+          binary: evil, realpath: evil, size: evilBody.length, mtimeMs: (await fsp.stat(evil)).mtimeMs, sha256: sha256Buf(evilBody),
+        })));
+        assert.ok(await mgr.getRuntime(), "win32 host: identity-matching forged pointer is accepted by design");
+        await fsp.writeFile(ptrPath, ptrRaw);
+        assert.ok(await mgr.getRuntime());
+      }
 
-      // external binary overwritten in place with the same size and the mtime restored at nanosecond precision
-      const ref = bin + ".ref";
-      await fsp.copyFile(bin, ref);
-      childProcess.execFileSync("touch", ["-r", bin, ref]);
-      const st = await fsp.stat(bin);
-      const fh = await fsp.open(bin, "r+");
-      await fh.write(Buffer.from("echx"), 0, 4, 7);
-      await fh.close();
-      childProcess.execFileSync("touch", ["-r", ref, bin]);
-      const after = await fsp.stat(bin);
-      assert.equal(after.size, st.size);
-      assert.equal(after.mtimeMs, st.mtimeMs);
-      assert.equal(await mgr.getRuntime(), null, "in-place tamper of the external binary");
-      assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
-      await fsp.unlink(ref);
+      if (process.platform !== "win32") {
+        // external binary overwritten in place with the same size and the mtime restored at nanosecond precision
+        //（win32 宿主跳过：touch/纳秒 mtime 是 POSIX 语义，同 managed 完整性用例的宿主守卫模式）
+        const ref = bin + ".ref";
+        await fsp.copyFile(bin, ref);
+        childProcess.execFileSync("touch", ["-r", bin, ref]);
+        const st = await fsp.stat(bin);
+        const fh = await fsp.open(bin, "r+");
+        await fh.write(Buffer.from("echx"), 0, 4, 7);
+        await fh.close();
+        childProcess.execFileSync("touch", ["-r", ref, bin]);
+        const after = await fsp.stat(bin);
+        assert.equal(after.size, st.size);
+        assert.equal(after.mtimeMs, st.mtimeMs);
+        assert.equal(await mgr.getRuntime(), null, "in-place tamper of the external binary");
+        assert.equal(mgr.status().error, ERROR_CODES.INTEGRITY_FAILED);
+        await fsp.unlink(ref);
+      }
     } finally {
       await mgr.dispose();
       await fsp.rm(home, { recursive: true, force: true });
@@ -2827,6 +2863,8 @@ describe("R3 hardening locks: mutation survivors turned into regressions", () =>
   });
 
   it("useExternal: the realpath authorized under the lock must equal the one shown in the confirm dialog", async () => {
+    // win32 宿主保留跳过：TOCTOU 复现依赖「确认框打开期间重指向文件符号链接」，
+    // Windows 无特权建不了文件符号链接（junction 仅限目录）。
     if (process.platform === "win32") return;
     const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-r3-toctou-"));
     const dir = path.join(home, "bin");
@@ -3070,7 +3108,6 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
   });
 
   it("NF-2c: dispose() during useExternal() aborts the verification and never writes the pointer", { timeout: 20000 }, async () => {
-    if (process.platform === "win32") return;
     const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-nf2c-"));
     const bin = path.join(home, "fastfetch");
     await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
@@ -3078,8 +3115,11 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
     const reasons = [];
     const versionGate = gateFactory();
     const mgr = createFastfetchManager(mgrOpts(home, {
+      platform: "win32",
+      arch: "x64",
+      osRelease: "10.0.22631",
       onRuntimeChanged: (reason) => reasons.push(reason),
-      _deps: { isolatedSlot: true, externalPaths: [{ path: bin, label: "t" }], spawnImpl: hookedSpawn({ gate: (isVersion) => (isVersion ? versionGate.make() : null) }) },
+      _deps: { isolatedSlot: true, isElevatedImpl: async () => false, externalPaths: [{ path: bin, label: "t" }], spawnImpl: hookedSpawn({ gate: (isVersion) => (isVersion ? versionGate.make() : null) }) },
     }));
     try {
       const det = await mgr.detect();
@@ -3131,14 +3171,17 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
   });
 
   it("state edges: cancelling a retry install keeps the prior failed/integrity state; external-found falls back to absent once the external binary is gone", { timeout: 30000 }, async (t) => {
-    if (process.platform === "win32") return;
     const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-edge-"));
     const bin = path.join(home, "fastfetch");
     await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
     await fsp.chmod(bin, 0o755);
     const versionGate = gateFactory();
     const mgr = createFastfetchManager(mgrOpts(home, {
-      _deps: { isolatedSlot: true, externalPaths: [{ path: bin, label: "t" }], spawnImpl: hookedSpawn({ gate: (isVersion) => (isVersion ? versionGate.make() : null) }) },
+      platform: "win32",
+      arch: "x64",
+      osRelease: "10.0.22631",
+      pickFile: async () => path.join(FIXTURES_DIR, "fastfetch-windows-amd64.zip"),
+      _deps: { isolatedSlot: true, isElevatedImpl: async () => false, externalPaths: [{ path: bin, label: "t" }], spawnImpl: hookedSpawn({ gate: (isVersion) => (isVersion ? versionGate.make() : null) }) },
     }));
     try {
       const det = await mgr.detect();
@@ -3320,12 +3363,11 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
   });
 
   it("state edge: external-found falls back to absent when the next detect() finds nothing", { timeout: 20000 }, async (t) => {
-    if (process.platform === "win32") return;
     const home = await fsp.mkdtemp(path.join(os.homedir(), ".ff-edge2-"));
     const bin = path.join(home, "fastfetch");
     await fsp.writeFile(bin, "#!/bin/sh\necho 2.72.0\n");
     await fsp.chmod(bin, 0o755);
-    const mgr = createFastfetchManager(mgrOpts(home, { _deps: { isolatedSlot: true, externalPaths: [{ path: bin, label: "t" }], spawnImpl: hookedSpawn() } }));
+    const mgr = createFastfetchManager(mgrOpts(home, { platform: "win32", arch: "x64", osRelease: "10.0.22631", _deps: { isolatedSlot: true, isElevatedImpl: async () => false, externalPaths: [{ path: bin, label: "t" }], spawnImpl: hookedSpawn() } }));
     try {
       assert.equal((await mgr.detect()).status.component, "external-found");
       await fsp.unlink(bin);
@@ -3346,7 +3388,6 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
   });
 
   it("NF-2e: dispose() landing on the pointer rename of a commit / an external authorization — no runtime-changed callback afterwards", { timeout: 20000 }, async () => {
-    if (process.platform === "win32") return;
     const origRename = fsp.rename;
     let suspendRename = false;
     let releaseRename = null;
@@ -3385,8 +3426,11 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
         await fsp.chmod(bin, 0o755);
         const extReasons = [];
         const mgr2 = createFastfetchManager(mgrOpts(home, {
+          platform: "win32",
+          arch: "x64",
+          osRelease: "10.0.22631",
           onRuntimeChanged: (reason) => extReasons.push(reason),
-          _deps: { isolatedSlot: true, externalPaths: [{ path: bin, label: "t" }], spawnImpl: hookedSpawn() },
+          _deps: { isolatedSlot: true, isElevatedImpl: async () => false, externalPaths: [{ path: bin, label: "t" }], spawnImpl: hookedSpawn() },
         }));
         const det = await mgr2.detect();
         suspendRename = true;
@@ -3464,15 +3508,17 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
   });
 
   it("R4-1b: useExternal() parked at the native confirm box — dispose(), then the user confirms: no lock directory, no lock helper, no process", { timeout: 20000 }, async () => {
-    if (process.platform === "win32") return;
     const ext = await mkExternalHome(".ff-r4conf-");
     const confirmGate = gateFactory();
     const calls = { confirm: 0, python: 0, spawn: 0 };
     const mgr = createFastfetchManager(mgrOpts(ext.home, {
+      platform: "win32",
+      arch: "x64",
+      osRelease: "10.0.22631",
       confirm: () => { calls.confirm += 1; return confirmGate.make(); },
       python: async () => { calls.python += 1; return { cmd: process.execPath, args: [] }; },
       _deps: {
-        isolatedSlot: true, externalPaths: [{ path: ext.bin, label: "t" }],
+        isolatedSlot: true, isElevatedImpl: async () => false, externalPaths: [{ path: ext.bin, label: "t" }],
         spawnImpl: (cmd, args) => { calls.spawn += 1; return hookedSpawn()(cmd, args); },
       },
     }));
@@ -3540,7 +3586,6 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
   });
 
   it("R4-1d: useExternal() re-authorization parked in the sampling barrier or in the verification sample run — dispose(): cancelled, the pointer is not re-committed, no process afterwards", { timeout: 20000 }, async () => {
-    if (process.platform === "win32") return;
     const ext = await mkExternalHome(".ff-r4usex-");
     const ptr = path.join(ext.home, "tools", "fastfetch", "current.json");
     const sampleGate = gateFactory();
@@ -3558,7 +3603,7 @@ describe("R3 / R4 lifecycle locks (functional review NF-1/NF-2/NF-6, state edges
       if (disposedAt && !(args && args.includes("--hold"))) spawnsAfterDispose += 1;
       return hookedSpawn({ gate: (isVersion) => (!isVersion && gateEnabled ? sampleGate.make() : null) })(cmd, args);
     };
-    const mk = () => createFastfetchManager(mgrOpts(ext.home, { onRuntimeChanged: (reason) => reasons.push(reason), _deps: { isolatedSlot: true, externalPaths: [{ path: ext.bin, label: "t" }], spawnImpl } }));
+    const mk = () => createFastfetchManager(mgrOpts(ext.home, { platform: "win32", arch: "x64", osRelease: "10.0.22631", onRuntimeChanged: (reason) => reasons.push(reason), _deps: { isolatedSlot: true, isElevatedImpl: async () => false, externalPaths: [{ path: ext.bin, label: "t" }], spawnImpl } }));
     try {
       // 先完成一次正常授权：磁盘上有可用运行时，probe() 才会真的起子进程
       let mgr = mk();
