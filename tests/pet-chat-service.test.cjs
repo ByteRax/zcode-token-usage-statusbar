@@ -390,6 +390,13 @@ test("dailyMax 0 → 一律 budget_exhausted；跨日清零（本地日期）", 
   assert.equal(r3.budget.used, 1);
 });
 
+test("dailyMax 上界 500（v588）：300 生效；超出 500 回退 20", () => {
+  const h = makeCtx({ cfgDoc: { whisper: { autoAI: true, dailyMax: 300 } } });
+  assert.equal(h.svc.reserveAuto().max, 300);
+  const h2 = makeCtx({ cfgDoc: { whisper: { autoAI: true, dailyMax: 501 } } });
+  assert.equal(h2.svc.reserveAuto().max, 20, "越界回退默认");
+});
+
 test("reserveAuto：autoAI 关 → consent_required；开 → 正常预留", async () => {
   const h = makeCtx({ cfgDoc: {} });
   assert.throws(function () { h.svc.reserveAuto(); }, /consent_required/);

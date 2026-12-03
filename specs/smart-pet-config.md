@@ -33,7 +33,7 @@ chat:         {mode:"follow", providerId:null, modelId:null, historyRounds:6, ou
 pets:         {}          // ≤64 键；每键 {persona:"", sleepSetId:"default"}
 ```
 
-- 枚举/范围：`balance.sourceMode follow|fixed`、`lowThreshold 1..95`、`cooldownMin 5..240`、`whisper.mode quiet|normal|lively|custom`、`customMin 2..120`、`dailyMax 0..100`、`weather.mode manual|ip`、`physics.preset steady|bouncy|playful`、`sleep.dreamMin 5..120`、`sleep.dreamMax 10..180` 且 **> dreamMin**（跨字段）、`sleep.poseSet random|crouch|prone`、`chat.mode follow|fixed`、`chat.historyRounds 0..20`、`chat.outputLimit 64..1024`、`pets.*.sleepSetId default|crouch|prone`。
+- 枚举/范围：`balance.sourceMode follow|fixed`、`lowThreshold 1..95`、`cooldownMin 5..240`、`whisper.mode quiet|normal|lively|custom`、`customMin 2..120`、`dailyMax 0..500`、`weather.mode manual|ip`、`physics.preset steady|bouncy|playful`、`sleep.dreamMin 5..120`、`sleep.dreamMax 10..180` 且 **> dreamMin**（跨字段）、`sleep.poseSet random|crouch|prone`、`chat.mode follow|fixed`、`chat.historyRounds 0..20`、`chat.outputLimit 64..1024`、`pets.*.sleepSetId default|crouch|prone`。
 - 布尔严格 `typeof === "boolean"`；整数必须 `Number.isInteger`；字符串长度按码点（`[...s].length`）；`revision` 负数/非整数拒绝。
 - 危险键：任何层级的 `__proto__`/`constructor`/`prototype` 一律拒绝；`pets` 键必须过 `petBhvPetKeyValid`（接口 §1 冻结正则 `/^(native:[a-z][0-2]?|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/`，与库键 `isPetKey` 是两套：库键不含 `native:*`）。
 - 形状值：`persona`（≤2000 码点、无控制字符）、`weather.city`（≤80）、`chat.providerId`（≤120）、`chat.modelId`（≤200）、`balance.fixedSourceKey`（≤120）可空字符串或 null，且拒绝 URL/路径形态（含 `://`、以 `/` 或 `\` 开头、盘符 `X:\`、含 `../` 或 `..\`）。

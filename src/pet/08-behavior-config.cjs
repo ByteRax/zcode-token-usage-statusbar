@@ -71,7 +71,7 @@ const PET_BHV_PATHS = {
   "notification.completion": PET_BHV_T_BOOL, "notification.goal": PET_BHV_T_BOOL,
   "notification.waiting": PET_BHV_T_BOOL, "notification.error": PET_BHV_T_BOOL, "notification.exhausted": PET_BHV_T_BOOL,
   "whisper.mode": petBhvTEnum(["quiet", "normal", "lively", "custom"]), "whisper.customMin": petBhvTInt(2, 120),
-  "whisper.autoAI": PET_BHV_T_BOOL, "whisper.dailyMax": petBhvTInt(0, 100), "whisper.aiDream": PET_BHV_T_BOOL,
+  "whisper.autoAI": PET_BHV_T_BOOL, "whisper.dailyMax": petBhvTInt(0, 500), "whisper.aiDream": PET_BHV_T_BOOL,
   "weather.mode": petBhvTEnum(["manual", "ip"]), "weather.city": petBhvTStrNull(80),
   "weather.lookupConsent": PET_BHV_T_BOOL, "weather.ipConsent": PET_BHV_T_BOOL, "weather.chatContextConsent": PET_BHV_T_BOOL,
   "physics.preset": petBhvTEnum(["steady", "bouncy", "playful"]),
@@ -205,7 +205,7 @@ function petBhvValidateDoc(doc) {
   })) return false;
   if (!petBhvSectionOk(doc.whisper, {
     mode: petBhvTEnum(["quiet", "normal", "lively", "custom"]), customMin: petBhvTInt(2, 120),
-    autoAI: PET_BHV_T_BOOL, dailyMax: petBhvTInt(0, 100), aiDream: PET_BHV_T_BOOL,
+    autoAI: PET_BHV_T_BOOL, dailyMax: petBhvTInt(0, 500), aiDream: PET_BHV_T_BOOL,
   })) return false;
   if (!petBhvSectionOk(doc.weather, {
     mode: petBhvTEnum(["manual", "ip"]), city: petBhvTStrNull(80),

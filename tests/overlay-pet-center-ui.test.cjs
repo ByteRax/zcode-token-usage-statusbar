@@ -4,7 +4,8 @@
  * 不启动预览）、分页/搜索/筛选/钳页/过滤空态、缩略图只挂当前页（petLibDrawThumbs 包装）、
  * 行「更多」菜单（disabled+reason / 单宠预览接线 / 移除走 petLibRemoveAsk）、单宠 solo 应用与
  * 未上场静态回退（含 loadAsset 同步回执）、原生 solo 按种类名对号（舞台 data-species 取自真代码）、观察器不自激、经典合计 /16（mini=3）、
- * 发送测试通知（结果反馈 / 伙伴演出同款气泡与动作 / 设置弹框临时让位与收场）、行为配置守卫与依赖禁用值保留、展示控件回填（搬入
+ * 发送测试通知（结果反馈 / 伙伴演出同款气泡与动作 / 设置弹框临时让位与收场）、
+ * 数值滑块跟 schema 上下界 + 实时读数 + AI 碎碎念日上限不受开关限制、行为配置守卫与依赖禁用值保留、展示控件回填（搬入
  * 互动设置 Tab）、通知/天气/聊天门面守卫、boot 推送重 sync、dispose。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -577,6 +578,74 @@ test('原生 solo：舞台 data-species 是真机形态的种类名，六个原�
   s.solo.dispatch('change');
   assert.deepEqual(visible(), ['dragon'], '回到当前阵容全部可见');
   ctx.zuPetCenter.stopPreview();
+});
+
+/* ---------- 数值滑块跟 schema + 实时读数；AI 碎碎念日上限不受开关限制（v588，specs/smart-pet-center-ui.md §5） ---------- */
+const CFG_UI_SRC = /(^|\n)var (ZU_PET_CFG_UI = \{[\s\S]*?\n\});/.exec(readOverlayPart('05-pet-config-core.js'))[2];
+const REAL_CFG_UI = vm.runInNewContext('(' + CFG_UI_SRC + ')', {});
+function withSliderRows(s, paths) {
+  /* 把夹具里的裸滑块换成真实行结构：label.zu-pet3-row > input + span > span.zu-pet3-t > b.zu-pet3-val（夹具没有的路径现建一个） */
+  const rows = {};
+  const anyBare = s.settings.querySelectorAll('.zu-pet3-range')[0];
+  const host = anyBare.parentNode;
+  for (const path of paths) {
+    const old = s.settings.querySelectorAll('.zu-pet3-range').filter((el) => el.getAttribute('data-bcfg') === path)[0];
+    if (old) old.remove();
+    const inp = mkEl('input', 'zu-pet3-range'); inp.setAttribute('data-bcfg', path);
+    /* 真实 <input type=range> 的 value 会被当前 min/max 钳制（缺省 0–100）：夹具按同款语义实现，才测得出「先界后值」 */
+    let raw = '';
+    Object.defineProperty(inp, 'value', { configurable: true, get() { return raw; }, set(v) {
+      const lo = inp.min === undefined || inp.min === '' ? 0 : Number(inp.min);
+      const hi = inp.max === undefined || inp.max === '' ? 100 : Number(inp.max);
+      const n = Number(v); raw = String(isFinite(n) ? Math.min(hi, Math.max(lo, n)) : v);
+    } });
+    const row = mkEl('label', 'zu-pet3-row'); row.appendChild(inp);
+    const sp = mkEl('span'); const t = mkEl('span', 'zu-pet3-t'); t.appendChild(mkEl('b', 'zu-pet3-val')); sp.appendChild(t); row.appendChild(sp);
+    host.appendChild(row);
+    rows[path] = row;
+  }
+  return rows;
+}
+test('数值滑块的 min/max 取自渲染端 schema（AI 碎碎念日上限 0–500）并带实时读数；该滑块不再受 AI 自动碎碎念开关限制', () => {
+  const calls = [];
+  const bhvDoc = { work: { enabled: false, bubble: true, showTaskDetails: false }, balance: { enabled: true, lowThreshold: 20 }, whisper: { mode: 'normal', customMin: 8, autoAI: false, dailyMax: 20 },
+    chat: { mode: 'follow', historyRounds: 6, outputLimit: 512 }, sleep: { dreamEnabled: false, dreamMin: 15, dreamMax: 30 } };
+  const ctx = mkCtx({ ZU_PET_CFG_UI: REAL_CFG_UI, zuPetBhv: { cfg: () => bhvDoc, setCfg: (patch, done) => { calls.push(patch); if (done) done({}); }, onCfg: () => () => {}, previewSet() {} } });
+  load(ctx);
+  const s = makeSection(ctx);
+  const rows = withSliderRows(s, ['whisper.dailyMax', 'chat.outputLimit', 'balance.lowThreshold']);
+  const q = (path) => s.settings.querySelectorAll('.zu-pet3-range').filter((el) => el.getAttribute('data-bcfg') === path)[0];
+  const qc = (path) => s.settings.querySelectorAll('.zu-pet3-chk').filter((el) => el.getAttribute('data-bcfg') === path)[0];
+  ctx.zuPetCenter.sync(s.sec);
+  assert.deepEqual([String(q('whisper.dailyMax').min), String(q('whisper.dailyMax').max)], ['0', '500'], 'AI 碎碎念日上限 0–500');
+  assert.deepEqual([String(q('chat.outputLimit').min), String(q('chat.outputLimit').max)], ['64', '1024'], '输出预算 64–1024（缺省 0–100 时 512 根本设不进去）');
+  assert.deepEqual([String(q('balance.lowThreshold').min), String(q('balance.lowThreshold').max)], ['1', '95']);
+  assert.equal(q('whisper.dailyMax').value, '20', '先界后值：回填值不被旧上界钳');
+  assert.equal(q('chat.outputLimit').value, '512');
+  assert.equal(q('whisper.dailyMax').disabled, false, 'AI 自动碎碎念关着也能拖（依赖禁用规则的例外）');
+  assert.equal(qc('work.bubble').disabled, true, '其它依赖禁用不变：work.enabled=false → work.bubble 禁用');
+  assert.equal(q('balance.lowThreshold').disabled, false);
+  assert.equal(rows['whisper.dailyMax'].querySelectorAll('.zu-pet3-val')[0].textContent, '20', '读数 = 当前值');
+  assert.equal(rows['chat.outputLimit'].querySelectorAll('.zu-pet3-val')[0].textContent, '512');
+  q('whisper.dailyMax').value = '300';
+  q('whisper.dailyMax').dispatch('input');
+  assert.equal(rows['whisper.dailyMax'].querySelectorAll('.zu-pet3-val')[0].textContent, '300', '拖动过程中实时读数');
+  assert.equal(calls.length, 0, '拖动中不落盘');
+  q('whisper.dailyMax').dispatch('change');
+  assert.deepEqual({ ...calls[0] }, { 'whisper.dailyMax': 300 }, '松手才落盘');
+  assert.match(SRC, /每天至多次数（0–500），开启「AI 自动碎碎念」后生效。/, '说明文案：范围 500 + 生效条件');
+  assert.doesNotMatch(SRC, /"whisper\.dailyMax": *"whisper\.autoAI"/, '依赖表里不再有日上限');
+});
+test('渲染端 schema 缺席时：滑块按浏览器缺省 0–100、读数照出、不抛错', () => {
+  const ctx = mkCtx({ zuPetBhv: { cfg: () => ({ whisper: { autoAI: false, dailyMax: 20 } }), setCfg() {}, onCfg: () => () => {}, previewSet() {} } });
+  load(ctx);
+  const s = makeSection(ctx);
+  const rows = withSliderRows(s, ['whisper.dailyMax']);
+  assert.doesNotThrow(() => ctx.zuPetCenter.sync(s.sec));
+  const el = s.settings.querySelectorAll('.zu-pet3-range').filter((x) => x.getAttribute('data-bcfg') === 'whisper.dailyMax')[0];
+  assert.deepEqual([el.min, el.max], ['0', '100'], '等于浏览器缺省范围');
+  assert.equal(el.disabled, false);
+  assert.equal(rows['whisper.dailyMax'].querySelectorAll('.zu-pet3-val')[0].textContent, '20');
 });
 
 /* ---------- 发送测试通知：结果反馈 + 伙伴演出 + 设置弹框临时让位（v587，specs/smart-pet-center-ui.md §5） ---------- */

@@ -102,7 +102,7 @@ var ZU_PET_CFG_UI = {
   "whisper.mode": { kind: "enum", section: "whisper", zh: "碎碎念频率", en: "Whisper mode", enum: ["quiet", "normal", "lively", "custom"] },
   "whisper.customMin": { kind: "int", section: "whisper", zh: "自定义间隔（分钟）", en: "Custom interval (min)", min: 2, max: 120 },
   "whisper.autoAI": { kind: "toggle", section: "whisper", zh: "AI 自动碎碎念", en: "AI whispers" },
-  "whisper.dailyMax": { kind: "int", section: "whisper", zh: "AI 每日上限", en: "AI daily max", min: 0, max: 100 },
+  "whisper.dailyMax": { kind: "int", section: "whisper", zh: "AI 每日上限", en: "AI daily max", min: 0, max: 500 },
   "whisper.aiDream": { kind: "toggle", section: "whisper", zh: "AI 梦话", en: "AI dream talk" },
   "weather.mode": { kind: "enum", section: "weather", zh: "天气定位方式", en: "Weather mode", enum: ["manual", "ip"] },
   "weather.city": { kind: "text", section: "weather", zh: "城市", en: "City" },

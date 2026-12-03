@@ -157,7 +157,7 @@ function petChatCreate(ctx) {
       historyRounds: typeof ch.historyRounds === "number" && Number.isInteger(ch.historyRounds) && ch.historyRounds >= 0 && ch.historyRounds <= 20 ? ch.historyRounds : PET_CHAT_ROUNDS_DEFAULT,
       outputLimit: typeof ch.outputLimit === "number" && Number.isInteger(ch.outputLimit) && ch.outputLimit >= PET_CHAT_OUTPUT_MIN && ch.outputLimit <= PET_CHAT_OUTPUT_MAX ? ch.outputLimit : PET_CHAT_OUTPUT_DEFAULT,
       autoAI: wh.autoAI === true,
-      dailyMax: typeof wh.dailyMax === "number" && Number.isInteger(wh.dailyMax) && wh.dailyMax >= 0 && wh.dailyMax <= 100 ? wh.dailyMax : 20,
+      dailyMax: typeof wh.dailyMax === "number" && Number.isInteger(wh.dailyMax) && wh.dailyMax >= 0 && wh.dailyMax <= 500 ? wh.dailyMax : 20,
       pets: pets,
     };
   }

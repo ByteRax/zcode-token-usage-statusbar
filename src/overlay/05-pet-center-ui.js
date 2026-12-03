@@ -36,7 +36,6 @@ var ZU_PET_CENTER_DEPS = {
   "notification.error": "notification.enabled", "notification.exhausted": "notification.enabled",
   "physics.preset": "physics.enabled", "physics.slingshot": "physics.enabled",
   "physics.collide": "physics.enabled", "physics.freeThrow": "physics.enabled", "physics.freeGravity": "physics.enabled",
-  "whisper.dailyMax": "whisper.autoAI",
   "sleep.dreamMin": "sleep.dreamEnabled", "sleep.dreamMax": "sleep.dreamEnabled", "sleep.poseSet": "sleep.dreamEnabled"
 };
 var ZU_PET_CENTER_POSE_ROWS = {
@@ -135,7 +134,7 @@ function zuPetCenterSettingsHtml() {
     '<span class="zu-pet3-notify-status zu-pet3-notify-result" role="status" aria-live="polite"></span></div>' +
     petCenterBhvRow("whisper.mode", "sel", L("本地碎碎念", "Local whispers"), L("安静/普通/活泼/自定义；不上网。", "Quiet/normal/lively/custom; offline."), "normal") +
     petCenterBhvRow("whisper.autoAI", "chk", L("AI 自动碎碎念", "AI auto whispers"), L("用模型生成碎碎念，默认关。", "Model-generated whispers; off by default."), false) +
-    petCenterBhvRow("whisper.dailyMax", "range", L("AI 碎碎念日上限", "Daily AI whisper cap"), L("每天至多次数（0–100）。", "Max per day (0–100)."), 20) +
+    petCenterBhvRow("whisper.dailyMax", "range", L("AI 碎碎念日上限", "Daily AI whisper cap"), L("每天至多次数（0–500），开启「AI 自动碎碎念」后生效。", "Max per day (0–500); applies once AI auto whispers is on."), 20) +
     '</div><div class="zu-pet3-hint" hidden></div></div>';
   /* 高级配置：低频子项折叠（details） */
   h += '<div class="zu-settings-card zu-pet3-scard">' +
@@ -185,7 +184,9 @@ function petCenterBhvRow(path, kind, title, note, dft) {
   else if (kind === "text") ctl = '<input type="text" class="zu-pet3-text" maxlength="120" autocomplete="off"' + attr + ' aria-label="' + petCenterEscAttr(title) + '">';
   else ctl = '<input type="range" class="zu-pet3-range"' + attr + ' aria-label="' + petCenterEscAttr(title) + '">';
   var n = note ? '<em>' + petCenterEscHtml(note) + '</em>' : "";
-  return '<label class="zu-pet3-row">' + ctl + '<span>' + petCenterEscHtml(title) + n + '</span></label>';
+  /* 数值滑块行带实时读数（拖动时就看得到现在是多少） */
+  var ttl = kind === "range" ? '<span class="zu-pet3-t"><b class="zu-pet3-val"></b>' + petCenterEscHtml(title) + '</span>' : petCenterEscHtml(title);
+  return '<label class="zu-pet3-row">' + ctl + '<span>' + ttl + n + '</span></label>';
 }
 /* 转义小 helper：petLibEsc 走 gt/quote；这里统一 gt+quote（属性位），纯文本位 gt 也无害 */
 function petCenterEscHtml(v) { return typeof petLibEsc === "function" ? petLibEsc(v, { gt: true }) : String(v == null ? "" : v); }
@@ -896,6 +897,24 @@ function petCenterSyncBhv(sec) {
     zuPetCenterCfgUn = null;
   }
 }
+/* 数值滑块的 min/max 跟渲染端 schema（05-pet-config-core 的 ZU_PET_CFG_UI），不手抄：<input type=range> 缺省 0–100，
+ * 「输出预算 64–1024」「AI 碎碎念日上限 0–500」这类滑块不设上下界就够不到合法值。schema 缺席时按浏览器缺省 0–100。 */
+function petCenterRangeBounds(el, path) {
+  var sc = typeof ZU_PET_CFG_UI !== "undefined" && ZU_PET_CFG_UI ? ZU_PET_CFG_UI[path] : null;
+  var lo = sc && typeof sc.min === "number" && isFinite(sc.min) ? sc.min : 0;
+  var hi = sc && typeof sc.max === "number" && isFinite(sc.max) ? sc.max : 100;
+  if (String(el.min) !== String(lo)) el.min = String(lo);
+  if (String(el.max) !== String(hi)) el.max = String(hi);
+}
+function petCenterRangeVal(el) {
+  if (!el || !el.parentNode || typeof el.parentNode.querySelector !== "function") return;
+  var v = el.parentNode.querySelector(".zu-pet3-val");
+  if (v) v.textContent = String(el.value);
+}
+function petCenterBhvInput(ev) {
+  var el = ev && ev.target ? ev.target : null;
+  if (el) petCenterRangeVal(el);
+}
 function petCenterSyncBhvCtl(el, docObj, kind) {
   if (!el) return;
   var path = el.getAttribute("data-bcfg");
@@ -922,7 +941,9 @@ function petCenterSyncBhvCtl(el, docObj, kind) {
     /* 正在输入的框不回填（否则每拍同步会吃掉用户刚敲的字） */
     if (el.value !== tv && !(typeof document !== "undefined" && document && document.activeElement === el)) el.value = tv;
   } else {
+    petCenterRangeBounds(el, path);   // 先界后值：value 超出 max 会被浏览器钳到旧上界
     if (typeof v === "number" && isFinite(v)) el.value = String(v);
+    petCenterRangeVal(el);
   }
 }
 var ZU_PET_CENTER_SEL_OPTS = {
@@ -1157,6 +1178,9 @@ function petCenterWire(root) {
   for (gi = 0; gi < bhText.length; gi++) allBhv.push(bhText[gi]);
   for (var b = 0; b < allBhv.length; b++) {
     try { allBhv[b].addEventListener("change", petCenterBhvChange); } catch (eB) { }
+  }
+  for (var br = 0; br < bhRange.length; br++) {   // 滑块拖动过程中实时读数（落盘仍在 change）
+    try { bhRange[br].addEventListener("input", petCenterBhvInput); } catch (eI) { }
   }
 }
 function petCenterSyncSettings(sec) {

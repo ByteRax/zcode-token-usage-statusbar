@@ -46,6 +46,15 @@ test('cfg-core: 默认值镜像与主进程冻结值逐键一致；克隆独立'
   assert.deepEqual(c.zuPetCfgClone(null), null);
 });
 
+test('cfg-core: UI schema 的整数上下界（设置页数值滑块据此设 min/max，v588）——AI 碎碎念日上限 0–500', () => {
+  const c = loadCore();
+  const want = {
+    'balance.lowThreshold': [1, 95], 'balance.cooldownMin': [5, 240], 'whisper.customMin': [2, 120], 'whisper.dailyMax': [0, 500],
+    'sleep.dreamMin': [5, 120], 'sleep.dreamMax': [10, 180], 'chat.historyRounds': [0, 20], 'chat.outputLimit': [64, 1024],
+  };
+  for (const [p, [lo, hi]] of Object.entries(want)) assert.deepEqual([c.ZU_PET_CFG_UI[p].min, c.ZU_PET_CFG_UI[p].max], [lo, hi], p);
+});
+
 test('cfg-core: 点路径读（逐段 own-property；危险段/缺失 → undefined）', () => {
   const c = loadCore();
   const doc = c.zuPetCfgClone(FROZEN_DEFAULTS);
