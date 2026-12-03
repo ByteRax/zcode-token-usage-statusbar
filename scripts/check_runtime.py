@@ -518,7 +518,10 @@ def resolve_git_common_dir(root):
         return None
     if not os.path.isabs(out):
         out = os.path.abspath(os.path.join(str(root), out))
-    path = Path(out)
+    # 主克隆里 git 回的是相对路径、linked worktree 里回的是绝对路径：路径含符号链接时（macOS 的 /var →
+    # /private/var、/tmp，或符号链接过的家目录）两种拼法得到不同字符串，同一个仓库的工作树就会锁到两个文件上。
+    # 一律取 realpath，所有工作树落到同一个规范路径
+    path = Path(os.path.realpath(out))
     if not path.is_dir():
         return None
     return path

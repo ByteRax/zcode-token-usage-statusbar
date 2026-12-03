@@ -427,7 +427,15 @@ class HeavyRunLockTests(unittest.TestCase):
 
         wt_common = check_runtime.resolve_git_common_dir(wt)
         self.assertIsNotNone(wt_common)
-        self.assertEqual(wt_common.resolve(), main_common.resolve())
+        # 必须逐字符相同，不能只比 resolve() 之后的：主克隆拿到相对路径、worktree 拿到绝对路径，
+        # 路径里有符号链接时（macOS 的 /var、/tmp）两种拼法是两个字符串——锁文件路径就跟着分家，互斥失效
+        self.assertEqual(wt_common, main_common)
+        self.assertEqual(check_runtime.default_lock_path(wt), check_runtime.default_lock_path(repo))
+        # 从符号链接后的路径进去，也落到同一个规范路径
+        link = Path(tmp.name) / "repo-link"
+        os.symlink(str(repo), str(link))
+        self.addCleanup(lambda: os.unlink(str(link)))
+        self.assertEqual(check_runtime.resolve_git_common_dir(link), main_common)
 
     def test_default_lock_path_primary_fallback_and_unavailable(self):
         """可写 common-dir 优先落 common-dir；不可写时回退 tempdir 稳定散列文件名；回退目录不存在抛错。"""
