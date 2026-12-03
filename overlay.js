@@ -19714,6 +19714,8 @@ function zuPetLibBoot() {
   var ZU_MASCOT_MINI_PX = 2;
   var ZU_MASCOT_MAX_TOWER = 5;
   var ZU_MASCOT_TICK_MS = 100;
+  var ZU_MASCOT_GEO_RECHECK_MS = 1000;   // 舞台几何缓存兜底对账间隔（v579 调度预算，specs/pixel-mascot.md）
+  var ZU_MASCOT_PHYS_MIN_STEP_MS = 33;   // 物理步进预算：运动中至多 30 步/秒（拖拽中豁免保持每帧）
   var ZU_MASCOT_SPECIES = ["glm", "clawd", "cat", "dragon", "whale", "minicrab"];
   var ZU_MASCOT_MODES = {
     duo: ["clawd", "cat"],
@@ -20235,6 +20237,8 @@ function zuPetLibBoot() {
   var zuMascotStyleEl = null;
   var zuMascotTimer = 0;
   var zuMascotTickIdx = 0;
+  var zuMascotTickDebt = 0;       // 静默长拍欠账：tick 入口一次性补进 TickIdx，mod30/呼吸/摆件相位与墙面时钟对齐
+  var zuMascotQuietNext = false;  // 上一拍全体舞台几何隐藏且无预览/自由舞台：下一次续约降为 1s 长拍
   var zuMascotStages = typeof Map === "function" ? new Map() : null;
   var zuMascotGlobalListeners = [];
   var zuMascotPreviewRec = null;
@@ -20627,18 +20631,60 @@ function zuPetLibBoot() {
     } catch (e) { return composer.parentElement || null; }
   }
 
+  // ---------- 舞台几何缓存（v579 调度预算，specs/pixel-mascot.md「调度预算与几何缓存」） ----------
+  // 每舞台一份 rec.geo：host/queue/row/按钮的矩形与计算样式只在缓存失效时重读。
+  // 失效源：ResizeObserver（舞台/宿主/composer scope 尺寸变化——队列与状态行的出现消失改变 scope 高度）
+  // 或 ≥ZU_MASCOT_GEO_RECHECK_MS 兜底对账。RO 回调只置 dirty 并提前唤醒节拍，绝不在回调里读布局。
+  function zuMascotGeoAttach(rec) {
+    if (!rec || rec.geo) return rec ? rec.geo : null;
+    var g = { dirty: true, hr: null, hrAt: 0, scopeEl: null, stageW: null, ro: null };
+    rec.geo = g;
+    try {
+      if (typeof ResizeObserver === "function") {
+        var ro = new ResizeObserver(function () {
+          if (!rec.geo) return;
+          rec.geo.dirty = true;
+          zuMascotNudgeTick();
+        });
+        g.ro = ro;
+        if (rec.stage) ro.observe(rec.stage);
+        if (rec.host) ro.observe(rec.host);
+      }
+    } catch (e) { }
+    return g;
+  }
+
+  function zuMascotRecGeoDispose(rec) {
+    if (!rec || !rec.geo) return;
+    try { if (rec.geo.ro && typeof rec.geo.ro.disconnect === "function") rec.geo.ro.disconnect(); } catch (e) { }
+    rec.geo = null;
+  }
+
   function zuMascotAdjustStage(rec, now) {
     if (rec && rec.isFree) { rec.liftHidden = false; return false; }   // 自由停放无队列/按钮地面概念
     if (!rec || !rec.host || !rec.stage) return false;
     for (var i = 0; i < rec.actors.length; i++) {
       if (rec.actors[i].dragging || rec.actors[i].flying) return !!rec.liftHidden;
     }
-    if (rec.liftCheckAt && now >= rec.liftCheckAt && now - rec.liftCheckAt < 250) return !!rec.liftHidden;
+    var g = zuMascotGeoAttach(rec);
+    if (!(g && g.dirty) && rec.liftCheckAt && now >= rec.liftCheckAt && now - rec.liftCheckAt < ZU_MASCOT_GEO_RECHECK_MS) {
+      return !!rec.liftHidden;
+    }
     rec.liftCheckAt = now;
+    if (g) g.dirty = false;
     var lift = 0, queueLift = 0, hidden = false, host = rec.host, targetLeft = null, targetRight = null;
     var scope = host.closest && host.closest('[data-testid="v4-composer"]');
     var row = scope && scope.querySelector('[data-testid="composer-status-row"]');
     var queue = scope && scope.querySelector('[data-testid="v4-queue"]');
+    if (g && g.scopeEl !== scope) {   // scope 换节点（React 重渲染）时换观察目标
+      try {
+        if (g.ro) {
+          if (g.scopeEl) g.ro.unobserve(g.scopeEl);
+          if (scope) g.ro.observe(scope);
+        }
+      } catch (eO) { }
+      g.scopeEl = scope;
+    }
     var hr = host.getBoundingClientRect && host.getBoundingClientRect();
     if (hr && queue && queue.getClientRects && queue.getClientRects().length) {
       var qr = queue.getBoundingClientRect();
@@ -20722,6 +20768,7 @@ function zuPetLibBoot() {
       rec.dockLeft = rec.dockRight = null;
     }
     rec.liftHidden = hidden;
+    if (g) g.stageW = rec.stage.clientWidth;   // 物理环按此消费舞台宽度，免每帧 clientWidth 强制布局
     return hidden;
   }
 
@@ -21144,10 +21191,16 @@ function zuPetLibBoot() {
 
   function zuMascotFreeBounds(rec, actor) {
     // 安全边界：窗口内、标题栏 48px 之下；菜单与互动卡走 CheckPolite 的舞台级避让。
+    // 宿主矩形按舞台缓存（v579 调度预算）：geo.dirty 或 ≥1s 兜底才重读，拖拽 onMove 不再每次强制布局。
     var sz = zuMascotWinSize();
     var topSafe = zuMascotFreeTitleSafe();
-    var hr = null;
-    try { hr = rec && rec.host && rec.host.getBoundingClientRect ? rec.host.getBoundingClientRect() : null; } catch (e) { }
+    var g = zuMascotGeoAttach(rec);
+    var now = Date.now();
+    var hr = (g && !g.dirty && g.hrAt && now - g.hrAt < ZU_MASCOT_GEO_RECHECK_MS) ? g.hr : null;
+    if (hr === null) {
+      try { hr = rec && rec.host && rec.host.getBoundingClientRect ? rec.host.getBoundingClientRect() : null; } catch (e) { hr = null; }
+      if (g) { g.hr = hr; g.hrAt = now; g.dirty = false; }
+    }
     return {
       x0: 0, y0: topSafe,
       x1: Math.max(0, sz.w - (actor.w || 72)),
@@ -21301,6 +21354,7 @@ function zuPetLibBoot() {
       if (rec.actors[i].dragging) zuMascotEndDrag(rec, rec.actors[i], { cancel: true });
       if (rec.actors[i].cleanup) rec.actors[i].cleanup();
     }
+    zuMascotRecGeoDispose(rec);   // 几何 observer 随自由舞台摘除归还（v579 调度预算）
     try { if (rec.stage && rec.stage.parentNode) rec.stage.parentNode.removeChild(rec.stage); } catch (e) { }
     zuMascotDiagActors();
     zuMascotPetUiSync();
@@ -21787,6 +21841,44 @@ function zuPetLibBoot() {
 
   var zuMascotPhysRaf = 0;
   var zuMascotPhysLastTs = 0;
+  var zuMascotPhysLastStepTs = 0;   // 上次实际步进的 rAF 时间戳：30 步/秒预算的间隔基准
+
+  // 是否有演员仍在运动（specs/pixel-mascot.md「调度预算与几何缓存」）：flying（抛掷/互跳空中）、
+  // floorJump（跨区跳跃）或 thinkingMove（长思考位移）。keep 返回语义与其一致：全静止时 StepPhysics 返回 false。
+  function zuMascotPhysPending() {
+    var pending = false;
+    var walk = function (rec) {
+      if (pending || !rec || !rec.actors) return;
+      for (var i = 0; i < rec.actors.length; i++) {
+        var a = rec.actors[i];
+        if (a && (a.flying || a.floorJump || a.thinkingMove)) { pending = true; return; }
+      }
+    };
+    if (zuMascotStages) zuMascotStages.forEach(walk);
+    walk(zuMascotFreeRec);
+    walk(zuMascotPreviewRec);
+    return pending;
+  }
+
+  function zuMascotAnyDragging() {
+    var drag = false;
+    var walk = function (rec) {
+      if (drag || !rec || !rec.actors) return;
+      for (var i = 0; i < rec.actors.length; i++) {
+        if (rec.actors[i] && rec.actors[i].dragging) { drag = true; return; }
+      }
+    };
+    if (zuMascotStages) zuMascotStages.forEach(walk);
+    walk(zuMascotFreeRec);
+    walk(zuMascotPreviewRec);
+    return drag;
+  }
+
+  function zuMascotStageW(rec) {
+    var g = rec && rec.geo;
+    if (g && !g.dirty && g.stageW != null) return g.stageW;
+    return (rec && rec.stage && rec.stage.clientWidth) || 320;   // 缓存失效/缺失时现读（下一次 AdjustStage 重缓存）
+  }
 
   function zuMascotStepPhysics(actors, stageW, now, dtScale, rec) {
     var maxStage = Math.max(60, (stageW || 320) - 36);
@@ -21872,34 +21964,46 @@ function zuPetLibBoot() {
     zuMascotPhysRaf = 0;
     try {
     if (stale() || (!zuMascotIsEnabled() && !zuMascotPreviewRec)) return;
+    // 30 步/秒预算（拖拽豁免）：未到拍点的帧只续约不步进；dt 按真实间隔封顶累积，落定时刻不变
+    if (!zuMascotAnyDragging() && zuMascotPhysLastStepTs && ts - zuMascotPhysLastStepTs < ZU_MASCOT_PHYS_MIN_STEP_MS) {
+      if (typeof requestAnimationFrame === "function") {
+        zuMascotPhysRaf = requestAnimationFrame(zuMascotPhysTick);
+        return;
+      }
+    }
     var dt = zuMascotPhysLastTs ? Math.min(40, Math.max(4, ts - zuMascotPhysLastTs)) : 16.6;
     zuMascotPhysLastTs = ts;
+    zuMascotPhysLastStepTs = ts;
     var sc = dt / 16.6, now = Date.now(), keep = false;
     if (zuMascotStages && zuMascotIsEnabled()) {
       zuMascotStages.forEach(function (rec) {
-        if (rec && rec.stage && zuMascotStepPhysics(rec.actors, rec.stage.clientWidth || 320, now, sc, rec)) keep = true;
+        if (rec && rec.stage && zuMascotStepPhysics(rec.actors, zuMascotStageW(rec), now, sc, rec)) keep = true;
       });
     }
     if (zuMascotPreviewRec && zuMascotPreviewRec.stage) {
-      if (zuMascotStepPhysics(zuMascotPreviewRec.actors, zuMascotPreviewRec.stage.clientWidth || 320, now, sc)) keep = true;
+      if (zuMascotStepPhysics(zuMascotPreviewRec.actors, zuMascotStageW(zuMascotPreviewRec), now, sc)) keep = true;
     }
     if (keep && typeof requestAnimationFrame === "function") {
       zuMascotPhysRaf = requestAnimationFrame(zuMascotPhysTick);
     } else {
       zuMascotPhysLastTs = 0;
+      zuMascotPhysLastStepTs = 0;
     }
     } finally {
       if (stale() && zuMascotPhysRaf && typeof cancelAnimationFrame === "function") {
         try { cancelAnimationFrame(zuMascotPhysRaf); } catch (e) { }
         zuMascotPhysRaf = 0;
         zuMascotPhysLastTs = 0;
+        zuMascotPhysLastStepTs = 0;
       }
     }
   }
 
   function zuMascotArmPhys() {
     if (zuMascotPhysRaf || typeof requestAnimationFrame !== "function") return;
+    if (!zuMascotPhysPending()) return;   // 全体演员静止：不拉空转环（验收 a）
     zuMascotPhysLastTs = 0;
+    zuMascotPhysLastStepTs = 0;
     zuMascotPhysRaf = requestAnimationFrame(zuMascotPhysTick);
   }
 
@@ -22236,12 +22340,16 @@ function zuPetLibBoot() {
       // 与 window resize 监听（specs/pixel-mascot.md §9.4）；恢复可见由 RenderStage 重设 setHidden。
       zuMascotCancelAllDrags(true);
       zuMascotSetAllHidden(true);
+      zuMascotQuietNext = false;   // 恢复可见由 OnVisible 重新按可见度调度，不沿用隐藏前的静默长拍
       return;
     }
-    zuMascotTickIdx++;
+    zuMascotTickIdx += 1 + zuMascotTickDebt;   // 静默长拍欠账一次补齐，动画相位与墙面时钟对齐
+    zuMascotTickDebt = 0;
+    var now = Date.now(), anyRender = false, anyMenuHidden = false;
     if (zuMascotStages && zuMascotIsEnabled()) {
       zuMascotPetWatchStart();   // 能力旗标可能在 Boot 之后到达，这里幂等补启
       zuMascotFreeTick();
+      if (zuMascotFreeRec) anyRender = true;
       zuMascotStages.forEach(function (rec, host) {
         if (!host || host.isConnected === false || !rec.stage || rec.stage.isConnected === false) {
           for (var i = 0; i < rec.actors.length; i++) {
@@ -22249,12 +22357,36 @@ function zuPetLibBoot() {
             if (rec.actors[i].cleanup) rec.actors[i].cleanup();
           }
           if (rec.habitatCleanup) rec.habitatCleanup();
+          zuMascotRecGeoDispose(rec);   // 几何 observer 随舞台销毁归还（v579 调度预算）
           try { if (rec.stage && rec.stage.parentNode) rec.stage.remove(); } catch (e) { }
           zuMascotStages.delete(host);
           zuMascotDiagActors();
           return;
         }
-        zuMascotRenderStage(rec);
+        // 不可见舞台不做整帧渲染（specs/pixel-mascot.md「外层节拍降频」）：可见舞台逐拍整帧不跳拍
+        var politeNow = rec.stage.getAttribute && rec.stage.getAttribute("data-polite") === "hide";
+        if (politeNow && rec.liftHidden) {
+          var gq = rec.geo;
+          if ((gq && gq.dirty) || !rec.lastRenderAt || now - rec.lastRenderAt >= ZU_MASCOT_GEO_RECHECK_MS) {
+            zuMascotRenderStage(rec);
+            rec.lastRenderAt = now;
+            anyRender = true;
+          }
+        } else if (politeNow) {
+          // 菜单/问答卡隐藏：每拍只做廉价礼貌复查（无强制布局），恢复可见同一拍整帧；
+          // 节拍保持基拍（菜单随时可能关闭），只是整帧渲染跳过
+          anyMenuHidden = true;
+          zuMascotCheckPolite(rec.host, rec.stage);
+          if (rec.stage.getAttribute("data-polite") !== "hide" || !rec.lastRenderAt || now - rec.lastRenderAt >= ZU_MASCOT_GEO_RECHECK_MS) {
+            zuMascotRenderStage(rec);
+            rec.lastRenderAt = now;
+            anyRender = true;
+          }
+        } else {
+          zuMascotRenderStage(rec);
+          rec.lastRenderAt = now;
+          anyRender = true;
+        }
       });
     } else {
       zuMascotFreeTick();   // master 关闭时确保窗口级舞台同步摘除
@@ -22264,10 +22396,12 @@ function zuPetLibBoot() {
         zuMascotStopPreview();
       } else {
         zuMascotRenderPreview();
+        anyRender = true;
       }
     }
     // 拍末对账共享环视追踪（合同 §10.3）：合格 pet 消失即摘监听，重新合格即挂回
     if (zuMascotIsEnabled() && typeof zuPetLookSyncArm === "function") zuPetLookSyncArm();
+    zuMascotQuietNext = !anyRender && !anyMenuHidden;   // 全舞台几何隐藏且无预览/自由舞台：下次续约降为 1s 长拍
     } finally {
       /* AGENTS §4：异常后续帧——体步进抛错也续约，代际更替时停摆 */
       if (!stale()) zuMascotArm();
@@ -22285,13 +22419,29 @@ function zuPetLibBoot() {
     if (zuMascotTimer || typeof setTimeout !== "function" || !hasWork) return;
     if (zuDocHidden()) return;   /* F-01：隐藏时不续约，切回可见由 onVisibilityResume 补拍重新 arm */
     var delay = zuMascotReducedMotion() ? 500 : (zuMascotWinBlurred() ? 400 : ZU_MASCOT_TICK_MS);
+    if (zuMascotQuietNext) {   // 全舞台几何隐藏：外层节拍降为 1s，欠账由下一拍入口补齐 TickIdx
+      delay = 10 * ZU_MASCOT_TICK_MS;
+      zuMascotTickDebt = 10 - 1;
+      zuMascotQuietNext = false;
+    }
     zuMascotTimer = setTimeout(zuMascotTick, delay);
     if (zuMascotTimer && typeof zuMascotTimer.unref === "function") zuMascotTimer.unref();
+  }
+
+  // 长拍在途时的提前唤醒（RO 失效/事件想让隐藏舞台下一拍就重读整帧）
+  function zuMascotNudgeTick() {
+    if (zuMascotTimer && zuMascotTickDebt > 0) {
+      try { clearTimeout(zuMascotTimer); } catch (eN) { }
+      zuMascotTimer = 0;
+      zuMascotTickDebt = 0;
+    }
+    zuMascotArm();
   }
 
   function zuMascotOnVisible() {
     if (stale() || !zuMascotIsEnabled() && !zuMascotPreviewRec) return;
     zuMascotArm();
+    zuMascotArmPhys();   // 切回可见：空中/位移中的演员下一帧续跑（ArmPhys 自带 pending 门）
   }
 
   function zuMascotPopulatePreview(p) {
@@ -22392,6 +22542,7 @@ function zuPetLibBoot() {
     }
     if (zuMascotPreviewRec.habitatCleanup) zuMascotPreviewRec.habitatCleanup();
     try { if (zuMascotPreviewRec.habWrap && zuMascotPreviewRec.habWrap.remove) zuMascotPreviewRec.habWrap.remove(); } catch (e) { }
+    zuMascotRecGeoDispose(zuMascotPreviewRec);   // 几何 observer 随预览终点归还（v579 调度预算）
     zuMascotPreviewRec = null;
     /* 预览是样式表的借用方：在分区里点「全员休息」后 09 会重新 MountPreview 把样式挂回（样例花名册仍要显示），
      * 面板关闭 / 切离分区走到这里才是预览的终点——功能已关就归还，否则残留一张 style（Windows 真机实证） */
@@ -22687,6 +22838,9 @@ function zuPetLibBoot() {
     if (zuMascotTimer) { try { clearTimeout(zuMascotTimer); } catch (e) { } zuMascotTimer = 0; }
     if (zuMascotPhysRaf && typeof cancelAnimationFrame === "function") { try { cancelAnimationFrame(zuMascotPhysRaf); } catch (e) { } zuMascotPhysRaf = 0; }
     zuMascotPhysLastTs = 0;
+    zuMascotPhysLastStepTs = 0;
+    zuMascotTickDebt = 0;
+    zuMascotQuietNext = false;
     zuMascotCancelAllDrags(true);   // dispose 也是拖拽出口：先统一收口并释放 capture
     zuMascotStopPreview();
     for (var i = 0; i < zuMascotGlobalListeners.length; i++) {
@@ -22700,6 +22854,7 @@ function zuPetLibBoot() {
           if (rec.actors[j].cleanup) rec.actors[j].cleanup();   // cleanup 内逐个 adapter.dispose()（解码引用计数释放）
         }
         if (rec.habitatCleanup) rec.habitatCleanup();
+        zuMascotRecGeoDispose(rec);   // 几何 observer 随代际归还（v579 调度预算）
         try { if (rec.stage && rec.stage.parentNode) rec.stage.remove(); } catch (e) { }
       });
       zuMascotStages.clear();
