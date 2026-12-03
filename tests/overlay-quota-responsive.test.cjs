@@ -395,12 +395,15 @@ test('MEASURE CACHE: dispose disconnects resize observers (no leftover observer)
   h.window.__zusageUpdate(h.payload({ quota: Q({ fiveHour: { percent: 26 } }) })); h.tick();
   assert.ok(h.chipOf(ui.wrap));
   assert.ok(h.resizeObservers.length > 0, 'resize observer created for measured anchors');
-  assert.ok(h.resizeObservers.every(ro => ro.targets.has(ui.row)), 'row anchor observed');
+  /* 夹具是整源求值：宠物舞台等进程级功能也会建自己的 ResizeObserver（不归属本实例、随代际归还），
+   * 这里只断言观察了行锚的额度观察器——额度测量缓存的归属与断开是本用例的对象 */
+  const quotaRos = () => h.resizeObservers.filter(ro => ro.targets.has(ui.row));
+  assert.ok(quotaRos().length > 0, 'row anchor observed');
   h.window.quotaTest.instances()[0].dispose();
-  assert.ok(h.resizeObservers.every(ro => !ro.connected), 'dispose disconnects every resize observer');
+  assert.ok(quotaRos().every(ro => !ro.connected), 'dispose disconnects every quota resize observer');
   const count = h.resizeObservers.length;
   h.fireResize(ui.row);   // dispose 后触发不得再有存活观察路径
-  assert.equal(h.resizeObservers.filter(ro => ro.connected).length, 0);
+  assert.equal(quotaRos().filter(ro => ro.connected).length, 0);
   assert.equal(h.resizeObservers.length, count);
 });
 
