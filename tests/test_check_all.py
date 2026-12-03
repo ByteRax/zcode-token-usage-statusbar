@@ -189,6 +189,17 @@ class _FakeJob:
         return []
 
 
+def _cleanup_tempdir(tmp):
+    """容错清理测试临时目录。Windows 上刚被整树终止的子进程可能还短暂持有日志句柄，
+    立即 cleanup 会抛 WinError 32 把已通过断言的用例打成 ERROR（CI 实证）：退避重试一次，
+    再不行就尽力删除——这些都是无状态 scratch 目录，清理失败不应压过测试结论。"""
+    try:
+        tmp.cleanup()
+    except OSError:
+        _sleep(0.5)
+        shutil.rmtree(tmp.name, ignore_errors=True)
+
+
 def _sleep_guard(limit=80):
     """替下 time.sleep：看门狗循环采样超过 limit 次还没收敛就让用例红掉，而不是挂住整个测试进程。"""
     calls = []
@@ -565,9 +576,9 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         # 两个目录都要在打桩之前建好：TemporaryDirectory() 内部也走 tempfile.mkdtemp，打桩之后再建的
         # 临时目录全都会变成同一个（工作目录），--quick 收尾清理时连测试自己的文件一起删掉
         self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
+        self.addCleanup(_cleanup_tempdir, self._tmp)
         self._scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(self._scratch.cleanup)
+        self.addCleanup(_cleanup_tempdir, self._scratch)
         patcher = mock.patch.object(check_all, "_mkdtemp_bounded", return_value=self._tmp.name)
         self.mkdtemp_mock = patcher.start()
         self.addCleanup(patcher.stop)
@@ -1440,7 +1451,7 @@ class CheckAllStageTests(_HandlerLeakGuard, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
+        self.addCleanup(_cleanup_tempdir, self._tmp)
         self._patch("_install_terminate_handlers")
 
     @staticmethod
