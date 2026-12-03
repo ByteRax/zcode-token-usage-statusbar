@@ -62,7 +62,7 @@
     ".zu-mascot-actor.is-mini{width:40px;height:36px}" +
     ".zu-mascot-canvas{position:absolute;left:0;bottom:0;width:72px;height:56px;image-rendering:pixelated;pointer-events:none}" +
     ".zu-mascot-actor.is-mini .zu-mascot-canvas{width:40px;height:36px}" +
-    ".zu-mascot-hab-wrap{position:absolute;right:2px;bottom:-1px;width:28px;height:28px;pointer-events:auto;cursor:pointer;-webkit-app-region:no-drag;z-index:12}" +
+    ".zu-mascot-hab-wrap{position:absolute;right:2px;bottom:0;width:28px;height:28px;pointer-events:auto;cursor:pointer;-webkit-app-region:no-drag;z-index:12}" +
     ".zu-mascot-hab-wrap[data-hab-light]::before{content:\"\";position:absolute;left:50%;top:45%;width:42px;height:42px;transform:translate(-50%,-50%);" +
     "border-radius:50%;pointer-events:none;z-index:-1;opacity:0.28;background:radial-gradient(circle,var(--zu-ui-c-accent,var(--color-brand,#fff)) 0%,transparent 72%);animation:zu-hab-glow 4.6s ease-in-out infinite}" +
     ".zu-mascot-hab-wrap[data-hab-light=\"warm\"]::before{background:radial-gradient(circle,var(--zu-ui-c-warning,var(--color-warning,#ff8a30)) 0%,transparent 72%)}" +
@@ -1828,8 +1828,9 @@
     if (lk) wrap.setAttribute("data-hab-light", lk);
     hab.setAttribute("data-habitat", habMode);
     wrap.setAttribute("title", zuMascotHabitatTitle(habMode));
-    var onClick = function (ev) {
-      ev.stopPropagation();
+    /* v562 拖拽 + 位置记忆：pointer 事件区分「点击切模式」与「拖拽改位置」（阈值 5px），
+     * 偏移存 state.habDragX/habDragY 随 persist 持久化，加载时恢复。 */
+    var habCycle = function () {
       var baseIdx = (typeof state === "object" && state && typeof state.mascotHabIdx === "number") ? state.mascotHabIdx : zuMascotHabitatIdx;
       var nextIdx = baseIdx < 0
         ? (ZU_MASCOT_HABITATS.indexOf(zuMascotResolveHabitatMode(-1)) + 1) % ZU_MASCOT_HABITATS.length
@@ -1845,14 +1846,109 @@
       wrap.setAttribute("title", zuMascotHabitatTitle(nextMode));
       zuMascotDrawHabitat(hab.getContext ? hab.getContext("2d") : null, nextMode, zuMascotTickIdx);
     };
-    wrap.addEventListener("click", onClick);
+    var habOff = { x: 0, y: 0 };
+    if (typeof state === "object" && state) {
+      if (typeof state.habDragX === "number") habOff.x = state.habDragX;
+      if (typeof state.habDragY === "number") habOff.y = state.habDragY;
+    }
+    if (habOff.x || habOff.y) wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
+    /* v565 视口钳制：拖拽与恢复都不出窗口（4px 边距），防止把摆件拖丢；基准位由调用方给——
+     * 拖拽中用 habDown 捕获的基准（rect 一旦被中途 transform 污染，反推会逐事件复利漂移）。 */
+    var habClamp = function (nx, ny, bx, by) {
+      try {
+        var r = wrap.getBoundingClientRect();
+        var w = (r && r.width) || 28, h = (r && r.height) || 28;
+        var vw = window.innerWidth || 0, vh = window.innerHeight || 0;
+        if (vw < w + 8 || vh < h + 8) return { x: nx, y: ny };
+        nx = Math.max(Math.min(nx, vw - bx - w - 4), 4 - bx);
+        ny = Math.max(Math.min(ny, vh - by - h - 4), 4 - by);
+      } catch (eC) { }
+      return { x: nx, y: ny };
+    };
+    var habClampTries = 0;
+    var habClampRestore = function () {
+      if (!wrap.isConnected) return;
+      var r = null;
+      try { r = wrap.getBoundingClientRect(); } catch (eR) { }
+      if (r && r.width) {
+        var cl = habClamp(habOff.x, habOff.y, r.left - habOff.x, r.top - habOff.y);
+        if (cl.x !== habOff.x || cl.y !== habOff.y) {
+          habOff.x = cl.x; habOff.y = cl.y;
+          wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
+          if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
+          if (typeof persist === "function") try { persist(); } catch (e) { }
+        }
+        return;
+      }
+      if (habClampTries++ < 10 && typeof requestAnimationFrame === "function") requestAnimationFrame(habClampRestore);
+    };
+    if ((habOff.x || habOff.y) && typeof requestAnimationFrame === "function") requestAnimationFrame(habClampRestore);
+    var dragSt = null;
+    var habDown = function (ev) {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      ev.stopPropagation();
+      dragSt = { x: ev.clientX, y: ev.clientY, ox: habOff.x, oy: habOff.y, moved: false, bx: 0, by: 0, bw: 28, bh: 28 };
+      try {
+        var r0 = wrap.getBoundingClientRect();
+        dragSt.bx = r0.left - habOff.x; dragSt.by = r0.top - habOff.y;
+        dragSt.bw = r0.width || 28; dragSt.bh = r0.height || 28;
+      } catch (eD) { }
+      try { wrap.setPointerCapture(ev.pointerId); } catch (e) { }
+      wrap.addEventListener("pointermove", habMove);
+      wrap.addEventListener("pointerup", habUp);
+    };
+    var habMove = function (ev) {
+      if (!dragSt) return;
+      var dx = ev.clientX - dragSt.x, dy = ev.clientY - dragSt.y;
+      if (!dragSt.moved && Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
+      dragSt.moved = true;
+      var nx = dragSt.ox + dx, ny = dragSt.oy + dy;
+      /* v563 约束：不能进输入框文字区（用起拖基准 + 固定尺寸算候选包围盒，免中途量 DOM 抖动） */
+      try {
+        var host = rec.stage ? rec.stage.parentElement : null;
+        var inputEl = null;
+        while (host && host !== document.body && !inputEl) {
+          inputEl = host.querySelector("[contenteditable='true'],textarea,input[type='text']");
+          if (!inputEl) host = host.parentElement;
+        }
+        if (inputEl) {
+          var ir = inputEl.getBoundingClientRect();
+          var hrL = dragSt.bx + nx, hrR = hrL + dragSt.bw, hrT = dragSt.by + ny, hrB = hrT + dragSt.bh;
+          if (hrR > ir.left && hrL < ir.right && hrB > ir.top && hrT < ir.bottom) {
+            var pL = hrR - ir.left, pR = ir.right - hrL, pU = hrB - ir.top, pD = ir.bottom - hrT;
+            var minP = Math.min(pL, pR, pU, pD);
+            if (minP === pL) nx -= pL; else if (minP === pR) nx += pR;
+            else if (minP === pU) ny -= pU; else ny += pD;
+          }
+        }
+      } catch (eH) { }
+      var clH = habClamp(nx, ny, dragSt.bx, dragSt.by);
+      nx = clH.x; ny = clH.y;
+      habOff.x = nx; habOff.y = ny;
+      wrap.style.transform = "translate(" + nx + "px," + ny + "px)";
+    };
+    var habUp = function (ev) {
+      try { wrap.releasePointerCapture(ev.pointerId); } catch (e) { }
+      wrap.removeEventListener("pointermove", habMove);
+      wrap.removeEventListener("pointerup", habUp);
+      if (dragSt && dragSt.moved) {
+        if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
+        if (typeof persist === "function") try { persist(); } catch (e) { }
+      } else {
+        habCycle();
+      }
+      dragSt = null;
+    };
+    wrap.addEventListener("pointerdown", habDown);
     wrap.appendChild(hab);
     stage.appendChild(wrap);
     rec.habWrap = wrap;
     rec.habitat = hab;
     rec.habitatCtx = hab.getContext ? hab.getContext("2d") : null;
     rec.habitatCleanup = function () {
-      try { wrap.removeEventListener("click", onClick); } catch (e) { }
+      try { wrap.removeEventListener("pointerdown", habDown); } catch (e) { }
+      try { wrap.removeEventListener("pointermove", habMove); } catch (e2) { }
+      try { wrap.removeEventListener("pointerup", habUp); } catch (e3) { }
     };
   }
 

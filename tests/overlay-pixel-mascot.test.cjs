@@ -969,3 +969,30 @@ test('R2-03: same-session success(T1) -> success(T2) does not re-trigger native 
   ctx.zuMascotNotify(composer, 'success', { sid: 'S1', turnId: 'T2' });
   assert.equal(glm.happyUntil, 0, 'direct success(T2) after success(T1) must not trigger native happy');
 });
+
+test('R2-08: habitat drag machinery is present in the built slice (merge-loss guard, v565)', () => {
+  // v563 摆件拖拽曾被并行会话的构建覆盖后静默丢失（2026-12-03 实证）——按源码原文钉住三段关键实现。
+  assert.ok(SRC.includes('state.habDragX') && SRC.includes('state.habDragY'),
+    'drag offset is persisted on the mascot state');
+  assert.ok(SRC.includes('habOff.x = state.habDragX') && SRC.includes('habOff.y = state.habDragY'),
+    'persisted offset is restored on load');
+  assert.ok(SRC.includes('setPointerCapture'), 'drag uses pointer capture for move tracking');
+  assert.ok(SRC.includes("[contenteditable='true'],textarea,input[type='text']"),
+    'drag constraint walks up to the host input element');
+  assert.ok(SRC.includes("Math.min(pL, pR, pU, pD)") || (SRC.includes('pL') && SRC.includes('pU')),
+    'push-out resolves along the axis of least penetration');
+  assert.ok(SRC.includes('var habClamp =') && SRC.includes('habClampRestore'),
+    'drag and restore clamp the prop inside the viewport (merge-loss guard, v565)');
+  assert.ok(SRC.includes('dragSt.bx = r0.left - habOff.x') && SRC.includes('habClamp(nx, ny, dragSt.bx, dragSt.by)'),
+    'clamp derives from the base captured at pointerdown, not a mid-drag polluted rect');
+  const bootSrc = readOverlayPart('00-boot-state-i18n.js');
+  assert.ok(bootSrc.includes('mascotHabDrag: "zusage3.mascotHabDrag"'),
+    'drag offset has a registered localStorage key');
+  assert.ok(bootSrc.includes('lsSet(LS.mascotHabDrag,') && bootSrc.includes('state.habDragX = mhd0.x'),
+    'persist() writes the offset and boot restores it (position memory across re-injection)');
+  const habRules = SRC.match(/\.zu-mascot-hab-wrap\{[^}]*\}/g) || [];
+  assert.ok(habRules.some((r) => r.includes('bottom:0')),
+    'habitat wrap sits at bottom:0 (overflow fix); native actors keep their own -1px');
+  assert.ok(habRules.every((r) => !r.includes('bottom:-1px')),
+    'no hab-wrap rule regresses to bottom:-1px');
+});

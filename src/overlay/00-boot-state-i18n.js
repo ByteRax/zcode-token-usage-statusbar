@@ -197,7 +197,7 @@
 
   /* ---------- 共享状态（多实例一致）：显示项/语言/上下文覆盖/最近一次数据 ---------- */
   var LS = { show: "zusage3.show", devKeepTip: "zusage3.devKeepTip", ctxOv: "zusage3.ctxOv", lang: "zusage3.lang", cnNum: "zusage3.cnNum", sec: "zusage3.sec", rstCdh: "zusage3.rstCdh", projPath: "zusage3.projPath", theme: "zusage3.theme", ctxEnh: "zusage3.ctxEnh", ctxBkd: "zusage3.ctxBkd", cmdkW: "zusage3.cmdkW", cmpAnn: "zusage3.cmpAnn", updSeen: "zusage3.updSeen", forceKmb: "zusage3.forceKmb", ctxCpt: "zusage3.ctxCpt", cost: "zusage3.cost", density: "zusage3.density", barJust: "zusage3.barJust", barOrder: "zusage3.barOrder", barPriority: "zusage3.barPriority", autoCompact: "zusage3.autoCompact", tipClick: "zusage3.tipClick", tipHoverMs: "zusage3.tipHoverMs", quotaRemain: "zusage3.quotaRemain", sysmonCfg: "zusage3.sysmonCfg",
-    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset", taskBgBadge: "zusage3.taskBgBadge", smoothCaret: "zusage3.smoothCaret", mascotEnabled: "zusage3.mascotEnabled", mascotMode: "zusage3.mascotMode", mascotRoster: "zusage3.mascotRoster", mascotHabitat: "zusage3.mascotHabitat", mascotHabIdx: "zusage3.mascotHabIdx", featureEnabled: "zusage3.featureEnabled" };
+    quotaDisplay: "zusage3.quotaDisplay", quotaFloatStyle: "zusage3.quotaFloatStyle", quotaFloatSource: "zusage3.quotaFloatSource", quotaFloatOffset: "zusage3.quotaFloatOffset", taskBgBadge: "zusage3.taskBgBadge", smoothCaret: "zusage3.smoothCaret", mascotEnabled: "zusage3.mascotEnabled", mascotMode: "zusage3.mascotMode", mascotRoster: "zusage3.mascotRoster", mascotHabitat: "zusage3.mascotHabitat", mascotHabIdx: "zusage3.mascotHabIdx", mascotHabDrag: "zusage3.mascotHabDrag", featureEnabled: "zusage3.featureEnabled" };
   /* 状态条排序与优先级只作用于条面八个项目，不改变工具行 Git/额度等宿主按钮。 */
   var ZU_BAR_KEYS = ["speed", "turn", "win", "today", "proj", "tools", "sub", "sysmon"];
   /* 缺省优先级按「状态栏显示升级」设计稿：速度/本轮=高、会话/今日/项目=普通、工具/子代理=低。
@@ -1059,6 +1059,11 @@
     if (ls(LS.mascotHabitat, "") === "0") state.mascotHabitat = 0;
     var mhi0 = parseInt(ls(LS.mascotHabIdx, ""), 10);
     if (!isNaN(mhi0) && mhi0 >= -1 && mhi0 < 11) state.mascotHabIdx = mhi0;
+    var mhd0 = null;
+    try { mhd0 = JSON.parse(ls(LS.mascotHabDrag, "") || "null"); } catch (eMhd) { }
+    if (mhd0 && typeof mhd0 === "object" && isFinite(mhd0.x) && isFinite(mhd0.y)) {
+      state.habDragX = mhd0.x; state.habDragY = mhd0.y;   // v565 摆件拖拽偏移持久化（越界由创建期钳制拉回）
+    }
     var mm0 = ls(LS.mascotMode, "");
     if (mm0 === "duo" || mm0 === "quad" || mm0 === "quad_crabs" || mm0 === "five_crabs" || mm0 === "off" || mm0 === "custom") state.mascotMode = mm0;
     var mr0 = ls(LS.mascotRoster, "");
@@ -1120,6 +1125,10 @@
     lsSet(LS.mascotRoster, JSON.stringify(state.mascotRoster || { c: 0, k: 0, d: 0, w: 0, m: 0 }));
     lsSet(LS.mascotHabitat, state.mascotHabitat ? "1" : "0");
     lsSet(LS.mascotHabIdx, String(typeof state.mascotHabIdx === "number" ? state.mascotHabIdx : -1));
+    lsSet(LS.mascotHabDrag, JSON.stringify({
+      x: typeof state.habDragX === "number" && isFinite(state.habDragX) ? state.habDragX : 0,
+      y: typeof state.habDragY === "number" && isFinite(state.habDragY) ? state.habDragY : 0
+    }));
     lsSet(LS.ctxCpt, state.ctxCpt ? "1" : "0");
     lsSet(LS.cost, state.cost ? "1" : "0");
     lsSet(LS.cmdkW, state.cmdkW ? "1" : "0");
