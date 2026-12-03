@@ -18,8 +18,10 @@
    * 外观插在置顶前，点击关菜单（Escape）后走同一条打开链并进入分组锚定——15s 待锚窗口内对账拍发现
    * 设置页与 data-project-id 匹配的 archive-group（优先 data-host-id 一致）即收起态先点 toggle 展开
    * （等 380ms 动画）再 scrollIntoView；项目无已归档会话时分组天然不存在，超时静默放弃属常态。
-   * id 取不到仍注入菜单项、只开分区不锚定（降级不猜测）。瞬时菜单靠 1200ms 拍会漏：补 body 直属
-   * 子节点 MutationObserver + rAF 去抖驱动同一条幂等 sync（Radix portal 都在 body 直属层）。
+   * id 取不到仍注入菜单项、只开分区不锚定（降级不猜测）。菜单有两形态：「…」下拉（labelledby
+   * → 触发按钮 → 行）与右键 contextmenu（无 labelledby，含 context-files 项，来源行靠
+   * pointerdown/contextmenu 捕获记录、8s 有效期，v486 同款）。瞬时菜单靠 1200ms 拍会漏：补 body
+   * 直属子节点 MutationObserver + rAF 去抖驱动同一条幂等 sync（Radix portal 都在 body 直属层）。
    * 外观整串复用宿主搜索按钮的 Tailwind 类（同一文档内命中宿主编译产物，尺寸/悬停态同款），
    * 不写任何自有颜色/字号；类尾 zu-arch 登记在 ZU_UI_ROOTS。按钮是宿主 React DOM 内的手动节点
    * （React 不清理非自建节点），侧栏重挂载（切设置页/折叠）后由对账拍补插、位置漂移自愈。
@@ -45,6 +47,9 @@
   var ZU_ARCH_PIN_SEL = '[data-testid="virtual-project-pin"]';
   var ZU_ARCH_GROUP_SEL = '[data-testid="archive-group"]';
   var ZU_ARCH_TOGGLE_SEL = '[data-testid="archive-group-toggle"]';
+  var ZU_ARCH_FILES_SEL = '[data-testid^="virtual-project-context-files-"]';
+  var ZU_ARCH_CTX_WINDOW_MS = 8000;   // 右键来源行记录有效期（v486 同款窗口）
+  var zuArchCtxRow = null, zuArchCtxAt = 0;   // 右键按下/菜单事件捕获的项目行（contextmenu 无 labelledby 只能靠记录）
   var ZU_ARCH_ANCHOR_MS = 15000;   // 待锚窗口：分组不存在（项目无已归档会话）或加载慢时静默放弃
   var ZU_ARCH_GRACE_MS = 8000;     // 首锚命中后的宽限窗：归档数据异步刷新会重挂分组并重置展开态，期间发现再收起就重新展开
   var ZU_ARCH_EXPAND_MS = 380;     // Collapsible 展开动画（300ms）后的滚动等待
@@ -198,7 +203,8 @@
     } catch (e) { }
     return item;
   }
-  /* 只认项目行「…」下拉（含 virtual-project-edit；右键 contextmenu 是另一形态，暂不注入） */
+  /* 项目菜单两形态：「…」下拉（labelledby + virtual-project-edit）与右键 contextmenu
+   * （无 labelledby + context-files 项 + 捕获记录行） */
   function zuArchScanMenus() {
     var menus;
     try { menus = document.querySelectorAll('[data-radix-menu-content][role="menu"]'); } catch (e) { return; }
@@ -206,12 +212,20 @@
       var menu = menus[i];
       try {
         if (menu.querySelector("[" + ZU_ARCH_MENU_ATTR + "]")) continue;   // 幂等
-        if (!menu.querySelector(ZU_ARCH_EDIT_SEL)) continue;
         var labelled = menu.getAttribute("aria-labelledby");
-        if (!labelled) continue;
-        var trig = document.getElementById(String(labelled).split(/\s+/)[0]);
-        var row = trig && trig.closest ? trig.closest(ZU_ARCH_ROW_SEL) : null;
-        if (!row) continue;   // 链断（宿主改版/瞬时态）不注入
+        var row;
+        if (labelled) {
+          /* 「…」下拉：aria-labelledby → 触发按钮 → 行 */
+          if (!menu.querySelector(ZU_ARCH_EDIT_SEL)) continue;
+          var trig = document.getElementById(String(labelled).split(/\s+/)[0]);
+          row = trig && trig.closest ? trig.closest(ZU_ARCH_ROW_SEL) : null;
+        } else {
+          /* 右键 contextmenu：无 labelledby，仅认含 context-files 项的项目菜单；来源行取
+           * pointerdown/contextmenu 捕获记录（8s 有效期，v486 同款） */
+          if (!menu.querySelector(ZU_ARCH_FILES_SEL)) continue;
+          row = (Date.now() - zuArchCtxAt < ZU_ARCH_CTX_WINDOW_MS) ? zuArchCtxRow : null;
+        }
+        if (!row) continue;   // 链断（宿主改版/记录缺失/过期）不注入
         var proj = zuArchProjectOf(row);
         var pid = proj && typeof proj.id === "string" && proj.id ? proj.id : "";
         var hostSec = row.closest ? row.closest("[data-project-host]") : null;
@@ -295,6 +309,25 @@
       if (zuArchScrollTimer && typeof zuArchScrollTimer.unref === "function") zuArchScrollTimer.unref();
     } else doScroll();
   }
+  /* 右键来源行记录（v486 同款两路）：① pointerdown——鼠标右键/触控/笔的按下，任何平台都早于
+   * 菜单挂载；② contextmenu——派发时机各平台不同（mac/Linux 按下、Windows 松开），记录后补排
+   * 一拍扫描（幂等）。落在已开菜单里的 contextmenu 不动记录。 */
+  function zuArchRecordCtx(target) {
+    try {
+      zuArchCtxRow = target && target.closest ? target.closest(ZU_ARCH_ROW_SEL) : null;
+      zuArchCtxAt = zuArchCtxRow ? Date.now() : 0;
+    } catch (e) { }
+  }
+  function zuArchOnPointerDown(e) {
+    try { if (e && (e.button === 2 || e.pointerType === "touch" || e.pointerType === "pen")) zuArchRecordCtx(e.target); } catch (e2) { }
+  }
+  function zuArchOnCtxMenu(e) {
+    try {
+      var t = e && e.target;
+      if (!(t && t.closest && t.closest('[data-radix-menu-content]'))) zuArchRecordCtx(t);
+      zuArchSchedule();
+    } catch (e2) { }
+  }
   /* 瞬时菜单靠 1200ms 拍会漏：菜单 portal 进出 body 直属层时 rAF 去抖补一拍（v486 同款理由） */
   function zuArchSchedule() {
     if (zuArchRaf) return;
@@ -321,6 +354,9 @@
     zuArchTimer = 0;
     try { if (zuArchObserver) { zuArchObserver.disconnect(); } } catch (e) { }
     zuArchObserver = null;
+    try { document.removeEventListener("pointerdown", zuArchOnPointerDown, true); } catch (e) { }
+    try { document.removeEventListener("contextmenu", zuArchOnCtxMenu, true); } catch (e) { }
+    zuArchCtxRow = null; zuArchCtxAt = 0;
     try { if (zuArchRaf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(zuArchRaf); } catch (e) { }
     zuArchRaf = 0;
     if (zuArchScrollTimer) { try { clearTimeout(zuArchScrollTimer); } catch (e) { } }
@@ -342,6 +378,8 @@
         zuArchObserver.observe(document.body, { childList: true });   // 仅直属：菜单 portal 进出 body 才触发
       }
     } catch (e) { zuArchObserver = null; }
+    try { document.addEventListener("pointerdown", zuArchOnPointerDown, true); } catch (e) { }
+    try { document.addEventListener("contextmenu", zuArchOnCtxMenu, true); } catch (e) { }
     zuArchSync();   // 首拍：热重载重注入后立即补一次
     zuArchArm();
   }
