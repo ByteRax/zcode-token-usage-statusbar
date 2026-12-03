@@ -81,11 +81,13 @@ __all__ = [
     "STARTUPINFOW",
     "PROCESS_INFORMATION",
     "MEMORYSTATUSEX",
+    "THREADENTRY32",
     "ULONG_PTR",
     "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE",
     "JobObjectExtendedLimitInformation",
     "JobObjectBasicProcessIdList",
     "WinJobObject",
+    "resume_suspended_process",
     "watchdog_capability",
     # D
     "compute_tree_rss_mb",
@@ -504,7 +506,8 @@ def resolve_git_common_dir(root):
     try:
         proc = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "--git-common-dir"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
+            creationflags=CREATE_NO_WINDOW if _IS_WINDOWS else 0,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -543,6 +546,8 @@ def default_lock_path(root):
         uid = 0
     parent = Path(tempfile.gettempdir())
     candidate = parent / ("zusage-check-heavy-%s-%s.lock" % (uid, digest))
+    # 这里不用 os.access 预判回退目录可不可写（Windows 上它看不见 ACL，会误判）：真写不进去时
+    # _open_lock_file 的 PermissionError 会转成 LockUnavailableError，照样不会静默放行
     if not parent.is_dir():
         raise LockUnavailableError("lock fallback directory missing: %s" % str(parent))
     return candidate
@@ -579,19 +584,23 @@ def resume_suspended_process(h_process, pid):
                 entry = THREADENTRY32()
                 entry.dwSize = ctypes.sizeof(entry)
                 owned = []
-                ok = k32.Thread32First(snap, ctypes.byref(entry))
-                while ok:
-                    if int(entry.th32OwnerProcessID) == int(pid):
-                        owned.append(int(entry.th32ThreadID))
-                    ok = k32.Thread32Next(snap, ctypes.byref(entry))
-                k32.CloseHandle(snap)
+                try:
+                    ok = k32.Thread32First(snap, ctypes.byref(entry))
+                    while ok:
+                        if int(entry.th32OwnerProcessID) == int(pid):
+                            owned.append(int(entry.th32ThreadID))
+                        ok = k32.Thread32Next(snap, ctypes.byref(entry))
+                finally:
+                    k32.CloseHandle(snap)   # 中途出错也不漏句柄
                 for tid in owned:
                     thread = k32.OpenThread(THREAD_SUSPEND_RESUME, 0, tid)
                     if not thread:
                         continue
-                    previous = k32.ResumeThread(thread)
-                    k32.CloseHandle(thread)
-                    if previous != 0xFFFFFFFF:
+                    try:
+                        previous = k32.ResumeThread(thread)
+                    finally:
+                        k32.CloseHandle(thread)
+                    if int(previous) & 0xFFFFFFFF != 0xFFFFFFFF:
                         resumed = True
                 notes.append("toolhelp threads=%d resumed=%s" % (len(owned), resumed))
             else:
@@ -716,6 +725,9 @@ class HeavyRunLock(object):
         fd = self._fd
         if fd < 0:
             return
+        # 持锁者信息要在放锁之前删：放锁之后新持锁方可能立刻写入自己的信息，那时再删就误删了别人的
+        if self._owner_written:
+            self._remove_owner_file()
         if self._lock_kind == "msvcrt" and _msvcrt is not None:
             try:
                 os.lseek(fd, 0, os.SEEK_SET)
@@ -729,8 +741,6 @@ class HeavyRunLock(object):
                 pass
         self._close_fd()
         self.acquired = False
-        if self._owner_written:
-            self._remove_owner_file()
 
     def __enter__(self):
         # type: () -> "HeavyRunLock"
@@ -1079,7 +1089,11 @@ def _resolve_get_process_memory_info(k32):
 
 def _build_env_block(env):
     # type: (Dict[str, str]) -> str
-    """Windows environment block: "K=V\\0K=V\\0\\0", case-deduplicated."""
+    """Windows environment block "K=V\\0K=V\\0\\0", case-deduplicated.
+
+    The returned string itself ends with the double NUL (an empty environment
+    is exactly "\\0\\0"): callers must not rely on an implicit C terminator to
+    complete the block."""
     pairs = []
     seen = set()
     for key, value in env.items():
@@ -1088,8 +1102,9 @@ def _build_env_block(env):
             continue
         seen.add(marker)
         pairs.append("%s=%s" % (key, value))
-    pairs.append("")  # trailing empty element -> double NUL terminator
-    return "\0".join(pairs)
+    if not pairs:
+        return "\0\0"
+    return "".join(pair + "\0" for pair in pairs) + "\0"
 
 
 def _unpack_two_dwords(buf):
@@ -1211,7 +1226,16 @@ class WinJobObject(object):
                     "process terminated before any work ran" % (pid, err)
                 )
                 return None
-            k32.ResumeThread(h_thread)
+            resumed = k32.ResumeThread(h_thread)
+            if int(resumed) & 0xFFFFFFFF == 0xFFFFFFFF:
+                # 没恢复成功：子进程会一直停在挂起态，必须当场终止，不能把它当成已经在跑的 pid 交出去
+                err = ctypes.get_last_error()
+                k32.TerminateProcess(h_process, 1)
+                self._degraded = (
+                    "ResumeThread failed for pid %d (winerror %s); process terminated"
+                    % (pid, err)
+                )
+                return None
         finally:
             if h_thread:
                 k32.CloseHandle(h_thread)
@@ -1275,8 +1299,12 @@ class WinJobObject(object):
                         pids.append(value)
                 return pids
             err = ctypes.get_last_error()
-            if err == ERROR_MORE_DATA and return_len.value > header_size:
-                count = (return_len.value - header_size) // ptr_size
+            if err == ERROR_MORE_DATA:
+                # 缓冲区太小时头部也已写入：NumberOfAssignedProcesses 是所需的进程数；头部读不出
+                # （为 0）再退回按返回长度推算。两种算法都保证 count 严格增大，循环不会原地打转
+                assigned, _in_list = _unpack_two_dwords(buf)
+                needed = assigned if assigned > 0 else (return_len.value - header_size) // ptr_size
+                count = max(count + 1, needed + 16)
                 continue
             return []
         return []
