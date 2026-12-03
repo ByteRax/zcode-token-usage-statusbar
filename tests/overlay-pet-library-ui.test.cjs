@@ -1011,12 +1011,12 @@ test('界面细节：遮罩语义 Token、滑块 input 实时读数、英文界�
   // (d) 英文界面 Petdex 切 /docs，中文保持 /zh/docs，CodexPet 保持 /zh/install
   ctx.state.lang = 'zh';
   const zhShell = ctx.petLibShellHtml();
-  assert.ok(zhShell.includes('data-url="https://petdex.dev/collections/franchise-pokemon"'), 'Petdex 指向合集页（v556 用户指定）');
-  assert.ok(zhShell.includes('data-url="https://codexpet.top/zh/install"'), 'CodexPet 指向 /zh/install');
+  assert.ok(zhShell.includes('data-url="https://petdex.dev/zh/collections"'), 'Petdex 指向中文合集页（v562 用户指定）');
+  assert.ok(zhShell.includes('data-url="https://codexpet.top/#gallery"'), 'CodexPet 指向画廊合集页（v561）');
   ctx.state.lang = 'en';
   const enShell = ctx.petLibShellHtml();
-  assert.ok(enShell.includes('data-url="https://petdex.dev/collections/franchise-pokemon"'), '英文界面同指合集页（v556 起不再分语言）');
-  assert.ok(enShell.includes('data-url="https://codexpet.top/zh/install"'), 'CodexPet 无 /en/install，保持 /zh/install');
+  assert.ok(enShell.includes('data-url="https://petdex.dev/zh/collections"'), '英文界面同指中文合集页（v562）');
+  assert.ok(enShell.includes('data-url="https://codexpet.top/#gallery"'), '英文界面同指画廊合集页（v561 起不分语言）');
 });
 
 /* ---------- 第二轮对抗审查与真机预验修复回归（J-R2-RENDER-05/07、真机 3/4、重置联动） ---------- */
