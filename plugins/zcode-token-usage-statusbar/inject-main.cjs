@@ -5780,10 +5780,13 @@ async function pollPluginRequests() {
         } else if (req && req.action === "relaunch") {   // v172：⚙ 更新页「重启 ZCode」按钮（浮层已二次确认）
           /* 更新进行中拒绝重启：quit 会打断下载/安装。issue #548：busy 只表示本更新器实例有操作在途，
            * 恢复阶段里上一个实例留下的安装进程仍存活时 busy 已清零——installActive 是更新器读取时
-           * 现探的跨实例信号，受理前与真正退出前（quitNow）各核验一次。 */
+           * 现探的跨实例信号，受理前与真正退出前（quitNow）各核验一次。
+           * v577：busy 只在下载/安装阶段（phase=downloading/updating，两条路径都先置 phase 再动文件）
+           * 拦重启；纯检查阶段放行——检查被重启打断无害（下轮 tick 重来），慢网下检查可卡数分钟，
+           * 待重启场景恰在重启后头几分钟，与浮层 syncUpdate 的按钮禁用门同款语义。 */
           const restartBlocked = () => {
             const status = pluginUpdater ? pluginUpdater.status() : null;
-            if (status && (status.busy || status.installActive)) return true;
+            if (status && (status.installActive || (status.busy && (status.phase === "downloading" || status.phase === "updating")))) return true;
             return !!(typeof fastfetchManager !== "undefined" && fastfetchManager && typeof fastfetchManager.isBusy === "function" && fastfetchManager.isBusy());
           };
           if (restartBlocked()) {
