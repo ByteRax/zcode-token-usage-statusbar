@@ -3099,6 +3099,7 @@
         zuSettingsCoord.beginOpen(settingsOwnerId);
       }
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序：开面板按当下状态重排（展示期间冻结，见 syncQuotaSources） */
+      if (!panel.parentNode && !panel.parentElement) document.body.appendChild(panel);   /* 关闭态面板不在文档：打开瞬间挂回 body（specs/settings-center-v2.md §4），高度锁定等几何读数都在挂回之后 */
       panel.classList.add("open");   /* 先置打开态再 syncPanel：预览引擎认领 panelEl 以 .open 为前提（顺序错配=首开预览空白） */
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356：设置页开着即订阅采样（预览用真实数据；签名不变零开销；typeof 守卫兼容切片沙箱）
       try { syncPanel(); } catch (eOpenSync) { closeSettings(false); throw eOpenSync; }   /* syncPanel 抛错走完整幂等清理，不残留半开面板或遮罩 */

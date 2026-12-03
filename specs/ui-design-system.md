@@ -253,6 +253,16 @@ Phase 3（v516）追加：
 - **宿主里不存在的变量名**：v516 时 8 个变量 23 处，恒取各自的回退字面量。v517 把语义明确的三种共 9 处迁到了 Token：`--color-fg` 1、`--color-fg-subtle` 3、`--color-muted-foreground` 5（资源中心报告类视图 `.zu-rc-repv` 与项目图标 picker 的文字色，改经 `c-text` / `c-text-subtle`；浅色主题下此前沿用深色回退值，Windows 巡检真机实测）。**仍恒取回退字面量的 14 处、5 个变量**：`--color-error` 5、`--color-background-secondary` 3、`--color-bg-subtle` 2、`--color-secondary-hover` 2、`--color-focus-ring` 2。`error` → danger、`focus-ring` → focus 可在逐处核对桌面对比度后迁到对应 Token；`background-secondary` / `bg-subtle` / `secondary-hover` 语义有歧义，先定口径。
 - **同一个 Token 的内层回退写法不统一**：157 对里 `--zu-ui-c-border` 一个 Token 就有 21 种回退字面量、`--zu-ui-c-text-subtle` 16 种。这是迁移前各面板各自兜底、浅色主题覆盖行各写一套的原样保留；统一回退会改桌面取值，需按面板逐个验收。规则测试的形态快照是这份债务的完整清单。
 
+### 11.4 已接受债务：无归属根前缀的裸类选择器（2026-12-04 实测，不批量改写）
+
+插件样式表里有一批不带插件归属根前缀（`.zusage-root` / `.zusage-panel` / `.tip` / `.zu-*` 等）的裸类选择器，如 `.btn .dim .dot .eb .exc .hot .it .k .ok .panel .sep .tbody .tip .ttab .ttabs .v .warm`。它们理论上可能与宿主或页面其它元素撞名，但真机只读探测的结论是**不构成实际冲突**：
+
+- **探测方法**：从桌面分片与扩展样式规则里枚举「选择器首段为无归属根前缀裸类」的清单（构建期脚本扫 `src/overlay/*.js` 的规则串即可复现）；再在真实宿主页面（注入完整 overlay 的会话窗口，只读 CDP）对每个裸类跑 `document.querySelectorAll`，把命中元素逐个按「是否在插件自有子树内」归类。
+- **结论**：上述裸类在真实页面上命中插件外元素 **0 个**；`[data-testid="chat-model-select-trigger"]` 的唯一非插件命中是宿主模型选择器触发按钮，属峰谷倍率徽标（specs/model-peak-factor-badge.md）的有意挂靠设计，不是撞名。
+- **裁决**：批量给存量裸类加前缀没有实测收益，却要改几十处选择器与一批测试断言，违背「不为统一风格大规模重构」的维护约定。存量裸类列入已接受债务，**不批量改写**。
+- **新增规则的约束**：新写的样式规则的类选择器必须带归属根（`.zusage-root` / `.zusage-panel` / `.tip` / `zu-*` 前缀类等），见 `.zcode/rules/overlay-ui.md` §1；只有整批存量清单按上法重新探测且出现真实撞名时，才允许按选择器逐条评估改写。
+
+
 ## 12. 数字格式化契约（Phase 2）
 
 各端的格式化函数不同名也不同义：桌面约 20 个、WorkBuddy 8 个、扩展两页 14 个。统一的是「同一语义在公共层只有一份实现，各端的既有输出被黄金样本锁住」，不是把各端输出改成一样。

@@ -637,6 +637,7 @@ function zuAhOpenCurrentSettings() {
       }
       if (!panel.classList.contains("open")) {
         previousPanelFocus = document.activeElement;
+        if (!panel.parentNode && !panel.parentElement) document.body.appendChild(panel);   /* 关闭态面板不在文档：回退打开分支同样先挂回（specs/settings-center-v2.md §4） */
         panel.classList.add("open");
         if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();
         try { syncPanel(); } catch (eOpen) { panel.classList.remove("open"); return; }
