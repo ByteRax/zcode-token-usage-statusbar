@@ -29,7 +29,7 @@
 - **自禁用**：只置运行态 `selfDisabled`＋`restoreAll`，**不改持久化用户配置**。
 - `appliedState ∈ off | applied | deferred | conflict | unverified | hostReplaced | selfDisabled`（冻结接口 §B.6；设计包另有 `restored` 与 disabled/conflict-paused 口径，未采）。
 
-## §B 十三个补丁逐项
+## §B 十四个补丁逐项（9 常规 + 5 实验）
 
 > 本节规则与常量移植自 ck-ys/zcode-lagfix（MIT，Copyright (c) 2026 ck-ys），实现为本项目独立代码；常量为上游参考值，非当前宿主已确认值，启用前须真机验证。
 
