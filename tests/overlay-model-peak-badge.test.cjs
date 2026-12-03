@@ -7,7 +7,8 @@ const { sliceOverlay } = require('./helpers/overlay-extract.cjs');
  * syncModelPeakBadges 的行级门控与徽标渲染。数据链（快照顶层 peak.glm_plan =
  * token_pricing.peak_snapshot_segment 生产、zusage include_peak 与 speed_history 同旗、
  * serve lean/远端子查询不带）由 tests/test_token_pricing.py 与
- * tests/test_statusbar_rate.py 锁定；本文件锁 DOM 语义。 */
+ * tests/test_statusbar_rate.py 锁定；本文件锁 DOM 语义。v575 起另锁闲时任务弹窗静默
+ * （offpeak-edit-view 触发器回查整层跳过、主输入框不受影响、回查失败降级原行为）。 */
 
 const slice = sliceOverlay('var ZU_PEAK_ROW_SEL', '/* ---------- v80 in-card 挂载');
 
@@ -18,6 +19,8 @@ const NOW_MS = Date.parse('2026-12-02T14:14:43+08:00');
 const NEXT_AT = Date.parse('2026-12-02T18:00:00+08:00') / 1000;
 /* 节点/属性/文本写计数：性能门禁用（同秒零写、跨秒只写一个数字节点） */
 const W = { create: 0, text: 0, attr: 0 };
+/* v575 弹层 aria-labelledby → 触发器回查用的 id 注册表（makeCtx 每例清空） */
+const idReg = new Map();
 
 function el(tag) {
   W.create++;
@@ -32,7 +35,7 @@ function el(tag) {
     parentNode: null,
     isConnected: true,
     addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
-    setAttribute(k, v) { v = String(v); if (this.attrs[k] !== v) W.attr++; this.attrs[k] = v; },
+    setAttribute(k, v) { v = String(v); if (this.attrs[k] !== v) W.attr++; this.attrs[k] = v; if (k === 'id') idReg.set(v, this); },
     getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
     appendChild(c) { c.parentNode = this; this.children.push(c); },
     insertBefore(c, ref) {
@@ -46,21 +49,32 @@ function el(tag) {
     remove() { if (this.parentNode) this.parentNode.removeChild(this); },
     /* 只认本特性用到的选择器，其余抛错——防止实现漂移后被宽松桩掩成假绿 */
     closest(sel) {
-      if (sel !== '[data-model-provider-key]') throw new Error('unexpected sel ' + sel);
+      const key = sel === '[data-model-provider-key]' ? 'data-model-provider-key'
+        : sel === '[role="menu"]' ? 'role'
+        : sel === '[data-testid="offpeak-edit-view"]' ? 'data-testid'
+        : null;
+      if (!key) throw new Error('unexpected sel ' + sel);
+      /* 属性选择器按「值相等」匹配（真实 closest 语义）；只判存在性会让
+       * role="dialog" 等其它角色也命中，未来加祖先节点就会误判 */
+      const want = key === 'role' ? 'menu' : key === 'data-testid' ? 'offpeak-edit-view' : null;
       let p = this.parentNode;
       while (p) {
-        if (p.attrs['data-model-provider-key'] !== undefined) return p;
+        if (want ? p.attrs[key] === want : p.attrs[key] !== undefined) return p;
         p = p.parentNode;
       }
       return null;
     },
     querySelector(sel) {
-      if (sel !== '[data-zusage-peak]') throw new Error('unexpected sel ' + sel);
+      /* v575 起还要按弹层查残留横条，故多认一个属性选择器 */
+      const attr = sel === '[data-zusage-peak]' ? 'data-zusage-peak'
+        : sel === '[data-zusage-peak-banner]' ? 'data-zusage-peak-banner'
+        : null;
+      if (!attr) throw new Error('unexpected sel ' + sel);
       const stack = [this];
       while (stack.length) {
         const n = stack.pop();
         for (const c of n.children) {
-          if (c.attrs['data-zusage-peak'] !== undefined) return c;
+          if (c.attrs[attr] !== undefined) return c;
           stack.push(c);
         }
       }
@@ -107,6 +121,42 @@ function makeRow(opts) {
 
 function findBadge(row) { return row.querySelector('[data-zusage-peak]'); }
 
+/* 在任意子树里按属性名找节点（横条断言用；document.querySelector 在本夹具里默认缺席） */
+function findIn(root, attr) {
+  const stack = [root];
+  while (stack.length) {
+    const n = stack.pop();
+    for (const c of n.children) {
+      if (c.attrs[attr] !== undefined) return c;
+      stack.push(c);
+    }
+  }
+  return null;
+}
+
+/* v575 闲时任务弹窗结构（app.asar 取证）：弹层 role=menu 被 Radix portal 到 body、行挂其中；
+ * 触发器（带 id）留在弹窗根 [data-testid="offpeak-edit-view"] 内，弹层经 aria-labelledby
+ * 指回它。inDialog=false 表示主输入框下拉——菜单结构同款、触发器不在弹窗内。带 provider
+ * 分组的行整组入弹层（closest 链与真实 DOM 一致）。须在 makeCtx 之后调用（注册表按例清空）。 */
+function makeMenu(rows, opts) {
+  const o = opts || {};
+  const menu = el('div');
+  menu.attrs['role'] = 'menu';
+  const trig = el('button');
+  /* 必须走 setAttribute：el() 只在 setAttribute 里登记 idReg，直接写 attrs 会让
+   * document.getElementById 查不到触发器，门控恒 false（v575 首版假绿的根因） */
+  trig.setAttribute('id', o.triggerId || 'radix-test-trigger');
+  menu.setAttribute('aria-labelledby', trig.attrs['id']);
+  rows.forEach(r => menu.appendChild(r.parentNode || r));
+  if (o.inDialog) {
+    const dialog = el('div');
+    dialog.attrs['data-testid'] = 'offpeak-edit-view';
+    dialog.appendChild(trig);
+    return { menu, trig, dialog };
+  }
+  return { menu, trig, dialog: null };
+}
+
 function makeCtx(rows, opts) {
   const o = opts || {};
   const seg = { is_peak: !!o.isPeak,
@@ -122,12 +172,14 @@ function makeCtx(rows, opts) {
     constructor(...a) { super(...(a.length ? a : [clock()])); }
     static now() { return clock(); }
   }
+  idReg.clear();
   return {
     state: { data: data },
     inactive: () => false,
     effectiveQuotaProvider: () => (o.paneProvider === undefined ? '' : o.paneProvider),
     Date: FixedDate,
     document: {
+      getElementById: (id) => idReg.get(id) || null,
       querySelectorAll(sel) {
         if (sel !== ROW_SEL) throw new Error('unexpected ' + sel);
         return rows;
@@ -771,4 +823,127 @@ test('窄宽降级阈值锁定为实测固有宽度（21em 换短后缀 / 17em �
   assert.ok(css.indexOf('@container zupeak (max-width:17em)') >= 0, '短后缀档阈值应为 17em（201px/16.75em 实测 + 余量）');
   assert.equal(css.indexOf('max-width:23em'), -1, '23em 会在真实默认 288px 弹层之外过早降级');
   assert.equal(css.indexOf('max-width:19em'), -1, '19em 会在短后缀仍可容纳时就整段隐藏');
+});
+
+/* ---------- v575 闲时任务弹窗静默 ---------- */
+
+test('v575 闲时任务弹窗：触发器在 offpeak-edit-view 内的弹层整层静默（不挂徽标、不建横条）', () => {
+  /* 行必须本身是门控通过者（带 provider 分组），否则「无徽标」会由 zuPeakFamilyOk 提前
+   * continue 造成，锁不住 zuPeakOffPeakSuppressed（v575 首版假绿的第二个根因） */
+  const r53 = makeRow({ provider: PLAN, name: 'GLM-5.3', tag: 'div' });
+  let root = null;
+  const ctx = makeCtx([r53], {
+    isPeak: true,
+    querySelector: (sel) => (sel === '[data-zusage-peak-banner]' && root) ? findIn(root, 'data-zusage-peak-banner') : null,
+  });
+  const { menu } = makeMenu([r53], { inDialog: true });
+  root = menu;
+  const api = run(ctx);
+  api.syncModelPeakBadges();
+  assert.equal(findBadge(r53), null, '闲时弹窗行不得挂徽标');
+  assert.equal(findIn(menu, 'data-zusage-peak-banner'), null, '闲时弹窗不得建高峰横条');
+});
+
+test('v575 主输入框下拉：菜单结构同款、触发器不在闲时弹窗内，徽标照常', () => {
+  const r53 = makeRow({ provider: PLAN, name: 'GLM-5.3', tag: 'div' });
+  const ctx = makeCtx([r53], { isPeak: true });
+  makeMenu([r53], { inDialog: false });
+  const api = run(ctx);
+  api.syncModelPeakBadges();
+  const badge = findBadge(r53);
+  assert.ok(badge, '主输入框下拉照常挂徽标');
+  assert.equal(badge.textContent, '3.00×');
+});
+
+test('v575 回查失败降级：无 aria-labelledby / 触发器查不到，按原行为注入（引擎改版静默失效）', () => {
+  const r1 = makeRow({ provider: PLAN, name: 'GLM-5.4', tag: 'div' });
+  const r2 = makeRow({ provider: PLAN, name: 'GLM-5.3', tag: 'div' });
+  const ctx = makeCtx([r1, r2], { isPeak: true });
+  const menu1 = el('div');
+  menu1.attrs['role'] = 'menu';
+  menu1.appendChild(r1.parentNode);   // 无 aria-labelledby
+  const menu2 = el('div');
+  menu2.attrs['role'] = 'menu';
+  menu2.setAttribute('aria-labelledby', 'radix-missing');   // getElementById 落空
+  menu2.appendChild(r2.parentNode);
+  const api = run(ctx);
+  api.syncModelPeakBadges();
+  assert.ok(findBadge(r1), '无 aria-labelledby 应按原行为注入');
+  assert.equal(findBadge(r1).textContent, '2.00×');
+  assert.ok(findBadge(r2), '触发器查不到应按原行为注入');
+  assert.equal(findBadge(r2).textContent, '3.00×');
+});
+
+test('v575 抑制行上的上一代残留徽标与弹层残留横条就地摘除（热重载恰逢弹窗打开）', () => {
+  const r = makeRow({ provider: PLAN, name: 'GLM-5.3', tag: 'div' });
+  const ctx = makeCtx([r], { isPeak: true });
+  const { menu } = makeMenu([r], { inDialog: true });
+  /* 造上一代残留：行内旧徽标 + 弹层内旧横条 */
+  const oldBadge = el('span');
+  oldBadge.setAttribute('data-zusage-peak', '1');
+  oldBadge.textContent = '3.00×';
+  r.children[0].appendChild(oldBadge);
+  const oldBar = el('div');
+  oldBar.setAttribute('data-zusage-peak-banner', '1');
+  menu.appendChild(oldBar);
+  assert.ok(findBadge(r), '前置：残留徽标存在');
+  const api = run(ctx);
+  api.syncModelPeakBadges();
+  assert.equal(findBadge(r), null, '抑制行上的残留徽标应被摘除');
+  assert.equal(findIn(menu, 'data-zusage-peak-banner'), null, '弹层内残留横条应被摘除');
+});
+
+test('v575 缺段降级重建不把横条重锚到被抑制行（兜底循环过门）', () => {
+  const r = makeRow({ provider: PLAN, name: 'GLM-5.3', tag: 'div' });
+  const group = r.parentNode;            // makeRow 的 provider 分组包装
+  const host = el('div');                // 主输入框侧容器：横条会被插到这里
+  host.appendChild(group);
+  let root = host;
+  const ctx = makeCtx([r], {
+    isPeak: true,
+    querySelector: (sel) => (sel === '[data-zusage-peak-banner]') ? findIn(root, 'data-zusage-peak-banner') : null,
+  });
+  const api = run(ctx);
+  /* 1) 行不在闲时弹层：正常建出徽标与横条 */
+  api.syncModelPeakBadges();
+  const bar = findIn(host, 'data-zusage-peak-banner');
+  assert.ok(findBadge(r), '前置：正常建徽标');
+  assert.ok(bar, '前置：正常建横条');
+  /* 2) 横条留在 host（不随行迁移），行挪进闲时弹层；删掉代际子引用逼出重建分支 */
+  if (bar.parentNode) bar.parentNode.removeChild(bar);
+  host.appendChild(bar);
+  host.removeChild(group);
+  const { menu } = makeMenu([group], { inDialog: true });
+  root = host;
+  delete bar.__zuPeakLead;
+  delete bar.__zuPeakRight;
+  /* 3) 快照失去 peak 段 → 走缺段降级重建（旧的缺失子引用横条不可复用） */
+  delete ctx.state.data.peak;
+  api.syncModelPeakBadges();
+  assert.equal(findIn(menu, 'data-zusage-peak-banner'), null, '兜底重建不得把横条插进闲时弹层');
+  assert.equal(findIn(host, 'data-zusage-peak-banner'), bar, '横条应留在原处、不被重锚');
+});
+
+test('v575 多 id aria-labelledby：任一枚触发器在弹窗内即抑制（ARIA 规范允许空格分隔）', () => {
+  const r = makeRow({ provider: PLAN, name: 'GLM-5.3', tag: 'div' });
+  const ctx = makeCtx([r], { isPeak: true });
+  const { menu } = makeMenu([r], { inDialog: true, triggerId: 'radix-real-trigger' });
+  /* Radix 只写单个 id；这里模拟宿主/引擎后续把它写成「无关 id + 真正触发器 id」 */
+  menu.setAttribute('aria-labelledby', 'radix-some-label radix-real-trigger');
+  const api = run(ctx);
+  api.syncModelPeakBadges();
+  assert.equal(findBadge(r), null, '多 id 中任一枚触发器在弹窗内都应抑制');
+});
+
+test('v575 回查抛错 fail-open：closest 异常时按原行为注入（catch 不得改判静默）', () => {
+  /* 变异 F 的杀手：catch 分支若返回 true，会把「回查失败」误判成「闲时弹窗」，
+   * 导致主输入框下拉整体静默。实现契约是任一环失败都回到原行为 */
+  const r = makeRow({ provider: PLAN, name: 'GLM-5.3', tag: 'div' });
+  const ctx = makeCtx([r], { isPeak: true });
+  r.closest = () => { throw new Error('boom'); };
+  const api = run(ctx);
+  api.syncModelPeakBadges();
+  const badge = findBadge(r);
+  assert.ok(badge, '回查异常应按原行为注入徽标');
+  assert.equal(badge.textContent, '3.00×');
 });
