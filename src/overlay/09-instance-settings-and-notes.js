@@ -2659,11 +2659,17 @@
         qdGrantBtn.disabled = true;
         qdGrantBtn.textContent = L("请在弹窗中确认…", "Confirm in dialog…");
         qdQdStatus(panel, "");
-        try { panel.style.display = "none"; } catch (eDisp) { }   // 临时让位：panel z-index 为顶层，避免盖住宿主确认框
+        try {
+          if (typeof zuSettingsCoord === "object" && zuSettingsCoord && typeof zuSettingsCoord.setSuspended === "function") zuSettingsCoord.setSuspended(settingsOwnerId, true);
+          else panel.style.display = "none";
+        } catch (eDisp) { }   // 临时让位：panel 与遮罩同藏，避免盖住宿主确认框
         pluginRequest("quota-detail-grant", {}, function (rGrant) {
           if (stale()) return;
           qdGrantBusy = false;
-          try { panel.style.display = ""; } catch (eDisp2) { }
+          try {
+            if (typeof zuSettingsCoord === "object" && zuSettingsCoord && typeof zuSettingsCoord.setSuspended === "function") zuSettingsCoord.setSuspended(settingsOwnerId, false);
+            else panel.style.display = "";
+          } catch (eDisp2) { }
           if (rGrant && rGrant.ok === true) {
             if (state.quotaDetail) state.quotaDetail.sessionsGranted = !!rGrant.granted;
             qdQdStatus(panel, rGrant.granted ? L("已授予会话跳转权限。", "Session jump permission granted.") : L("未授予权限（已取消）。", "Permission not granted (cancelled)."));
@@ -2778,12 +2784,6 @@
       }
       if (e.target.closest && e.target.closest(".zu-settings-close")) {
         closeSettings(true);
-        return;
-      }
-      if (e.target.closest && e.target.closest(".zu-settings-scroll")) {
-        var body = panel.querySelector(".zu-settings-body");
-        body.scrollTop += Math.max(1, Math.round(body.clientHeight * .8));
-        syncSettingsScroll();
         return;
       }
       if (e.target.closest && e.target.closest(".zu-mascot-guide")) {
@@ -3066,29 +3066,71 @@
     });
     gear.addEventListener("click", function (e) {
       e.stopPropagation();
-      var opening = !panel.classList.contains("open");
-      if (!opening) { closeSettings(true); return; }
-      previousPanelFocus = document.activeElement;
+      openSettings({ toggle: true, focusOrigin: document.activeElement });
+    });
+    /* v566 统一设置打开入口（specs/settings-center-v2.md）：全部 8 处入口收编于此，
+     * 负责 document 级单活切换、先 .open 后 syncPanel 与失败全量回滚、桌面模态遮罩与
+     * 焦点初始化，以及移动模式非模态兼容。 */
+    function openSettings(opts) {
+      if (inactive()) return false;
+      opts = opts && typeof opts === "object" ? opts : {};
+      var alreadyOpen = panel.classList.contains("open");
+      if (opts.toggle && alreadyOpen) { closeSettings(true); return false; }
+      if (alreadyOpen) {
+        if (opts.section) {
+          activateSettingsSec(opts.section);
+          var navCur = panel.querySelector('.zu-navitem[data-sec="' + opts.section + '"]');
+          if (navCur && navCur.focus) navCur.focus();
+        }
+        syncSettingsViewport();
+        return true;
+      }
+      previousPanelFocus = opts.focusOrigin !== undefined ? opts.focusOrigin : document.activeElement;
+      if (typeof zuSettingsCoord === "object" && zuSettingsCoord && typeof zuSettingsCoord.beginOpen === "function") {
+        zuSettingsCoord.beginOpen(settingsOwnerId);
+      }
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序：开面板按当下状态重排（展示期间冻结，见 syncQuotaSources） */
       panel.classList.add("open");   /* 先置打开态再 syncPanel：预览引擎认领 panelEl 以 .open 为前提（顺序错配=首开预览空白） */
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356：设置页开着即订阅采样（预览用真实数据；签名不变零开销；typeof 守卫兼容切片沙箱）
-      try { syncPanel(); } catch (eOpenSync) { panel.classList.remove("open"); throw eOpenSync; }   /* syncPanel 抛错不残留半开面板（与旧顺序失败语义一致） */
-      /* v172：持久化分区停在「插件更新」时打开面板即已查看；
-       * v208：有待重启红点且未查看时直接落到「插件更新」分区（激活即 ack，红点灭），确保立刻看到提示与重启按钮 */
-      if (activeSettingsSec() === "update") ackUpdateDots();
+      try { syncPanel(); } catch (eOpenSync) { closeSettings(false); throw eOpenSync; }   /* syncPanel 抛错走完整幂等清理，不残留半开面板或遮罩 */
+      /* 显式指定 section 时直达目标分区（不误 ack 待重启红点）；普通打开保留待重启红点自动落 update */
+      if (opts.section) {
+        activateSettingsSec(opts.section);
+      } else if (activeSettingsSec() === "update") ackUpdateDots();
       else if (updDotOn()) activateSettingsSec("update");
       else if (activeSettingsSec() === "accountHub" && typeof zuAccountHubSecActive === "function") zuAccountHubSecActive();
       else if (activeSettingsSec() === "mascot" && typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
-      panel.setAttribute("aria-modal", "false");
+      var isModal = !(typeof mobileMode !== "undefined" && mobileMode);
+      panel.setAttribute("aria-modal", isModal ? "true" : "false");
       gear.setAttribute("aria-expanded", "true");
-      panel.style.height = "";   // v101：重开时按当前分区内容重测高度（开着的期间高度锁死）
-      positionSettingsPanel();
+      clearSettingsLegacyInline();
+      if (typeof zuSettingsCoord === "object" && zuSettingsCoord && typeof zuSettingsCoord.activate === "function") {
+        zuSettingsCoord.activate({
+          ownerId: settingsOwnerId,
+          gen: typeof MY_GEN !== "undefined" ? MY_GEN : 0,
+          panel: panel,
+          gear: gear,
+          isModal: isModal,
+          isLight: !themeDark,
+          close: closeSettings,
+          syncViewport: syncSettingsViewport,
+          syncScroll: syncSettingsScroll,
+          isSuspended: function () { return !!qdGrantBusy; }
+        });
+      }
+      syncSettingsViewport();
       subPopClose(false, "gear-open");   // 与子代理统一浮层互斥（v49→v217）
       hideTip(true, "gear-open");   // 移向齿轮的路上可能触发过条目 tooltip，开面板时一并收掉
       if (typeof hideUpdNoteTip === "function") hideUpdNoteTip();   // v413：悬停日志卡与面板互斥
       var activeNav = panel.querySelector('.zu-navitem[aria-current="page"]');
-      if (activeNav) activeNav.focus();
-    });
+      if (activeNav && activeNav.focus) activeNav.focus();
+      else {
+        var closeBtn = panel.querySelector(".zu-settings-close");
+        if (closeBtn && closeBtn.focus) closeBtn.focus();
+      }
+      return true;
+    }
+    gear.__zuOpenSettings = openSettings;   /* v566：供外层分片（如 05-resmon-tooltip）走统一入口直达分区，不误 ack 待重启红点 */
     /* v413：待重启红点时悬停/聚焦 ⚙ 弹更新日志卡（壳与收放是 01 分片文档级单例）。
      * 绑定放在 click 注册之后——大量 VM 切片以「gear.addEventListener("click"」收尾，
      * 放前面会被一并切进无 gear 桩的沙箱求值而 ReferenceError。 */
@@ -3792,8 +3834,10 @@
        * target 阶段先执行并已把 rotPkDlg/mpModal 置 null——按 target 向上匹配弹框根类名，
        * 弹框已 detach 时 closest 仍沿残留子树命中（用户复报：点弹框外仍连关设置） */
       var t = e.target;
-      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg"));   // v342 补压缩弹框，与 OWN_LAYER_SEL 对齐；v554 补宠物库弹框
-      if (!qdGrantBusy && panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {
+      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pico-ov,.zu-settings-backdrop"));   // v342 补压缩弹框，v554 补宠物库弹框，v566 补项目图标选择器与设置中心遮罩
+      /* v566：桌面端设置中心为模态窗口，遮罩默认不通过背景点击关闭（防误丢凭据草稿/测试状态）；
+       * 仅移动非模态模式保留外点关闭。子代理浮层外点关闭不变。 */
+      if (typeof mobileMode !== "undefined" && mobileMode && !qdGrantBusy && panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {
         closeSettings(false);
         previousPanelFocus = null;
       }

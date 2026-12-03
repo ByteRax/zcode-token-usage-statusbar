@@ -1025,7 +1025,7 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     assert.equal(await b.evaluate(`document.querySelector('.zusage-root .zu-main').scrollLeft`), 0, 'later frames must not restore the old offset');
   });
 
-  await t.test('the left pane settings panel stays within its card and does not cover the right pane', async () => {
+  await t.test('the left pane settings panel centers in the application viewport independent of its card width', async () => {
     await reset(b, { stored: 'pill' });
     const initial = await b.evaluate(`(() => {
       const gear = document.querySelector('.zusage-root .zu-gear'), r = gear.getBoundingClientRect();
@@ -1034,19 +1034,25 @@ test('dual theme browser behaviour (isolated fixture)', { skip: skipReason, time
     await b.call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...initial });
     await b.call('Input.dispatchMouseEvent', { type: 'mousePressed', ...initial, button: 'left', clickCount: 1 });
     await b.call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...initial, button: 'left', clickCount: 1 });
-    await b.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    await new Promise(resolve => setTimeout(resolve, 180));
     const geometry = await b.evaluate(`(() => {
       const panel = document.querySelectorAll('.zu-settings')[0], card = document.querySelector('#card-a');
-      const rightPane = document.querySelector('#pane-b'), p = panel.getBoundingClientRect();
-      const c = card.getBoundingClientRect(), other = rightPane.getBoundingClientRect();
-      return { open: panel.classList.contains('open'), panelLeft: p.left, panelRight: p.right,
-        cardLeft: c.left, cardRight: c.right, rightPaneLeft: other.left, panelWidth: p.width };
+      const p = panel.getBoundingClientRect(), c = card.getBoundingClientRect();
+      const expectedW = Math.min(920, Math.max(0, innerWidth - (innerWidth >= 720 ? 48 : 24)));
+      return {
+        open: panel.classList.contains('open'),
+        openPanels: document.querySelectorAll('.zu-settings.open').length,
+        openBackdrops: document.querySelectorAll('.zu-settings-backdrop.open').length,
+        panelLeft: p.left, panelRight: p.right, panelWidth: p.width,
+        cardWidth: c.width, viewportWidth: innerWidth, expectedW
+      };
     })()`);
     assert.equal(geometry.open, true, 'first pane settings should open');
-    assert.ok(geometry.panelWidth > 0, JSON.stringify(geometry));
-    assert.ok(geometry.panelLeft >= geometry.cardLeft - 1, JSON.stringify(geometry));
-    assert.ok(geometry.panelRight <= geometry.cardRight + 1, JSON.stringify(geometry));
-    assert.ok(geometry.panelRight <= geometry.rightPaneLeft, JSON.stringify(geometry));
+    assert.equal(geometry.openPanels, 1, 'only one active settings window across panes');
+    assert.equal(geometry.openBackdrops, 1, 'only one active modal backdrop across panes');
+    assert.ok(Math.abs(geometry.panelWidth - geometry.expectedW) <= 2, JSON.stringify(geometry));
+    assert.ok(geometry.panelWidth > geometry.cardWidth, 'centered settings center is no longer cramped by the left pane card width');
+    assert.ok(Math.abs(geometry.panelLeft - (geometry.viewportWidth - geometry.panelRight)) <= 2, JSON.stringify(geometry));
   });
 
   await t.test('moving a surface out of an animating ancestor stops the sampling timer', async () => {

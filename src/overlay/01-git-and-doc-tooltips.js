@@ -3091,3 +3091,402 @@
     sysTip.remove();
   }
 
+  /* ---------- v566 状态条设置中心 V2：document 级单活协调器（specs/settings-center-v2.md） ----------
+   * 负责：每 document 单活 owner 仲裁、懒建单例全屏遮罩 .zu-settings-backdrop（桌面模态阻断背景、
+   * 移动保持非模态）、顶层插件子弹窗退让与宿主原生弹窗防死锁、Tab 焦点陷阱、Escape 不穿透宿主、
+   * 仅打开期挂载的 resize/ResizeObserver（rAF 合并，RO 仅刷断点/渐隐）与顶部标题栏安全区探测、
+   * 宿主授权临时让位及热更/卸载全量清理。
+   * 顶层零 DOM 副作用：首次打开桌面设置窗时才创建遮罩节点。 */
+  var ZU_SET_CHILD_MODAL_SEL = ".zu-compact-dlg,.zu-mp-ov,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pico-ov,.zusage-enhance-full";
+  var ZU_SET_OWN_DIALOG_SEL = ".zusage-panel,.zu-settings-backdrop,.zu-compact-dlg,.zu-mp-ov,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pico-ov,.zusage-enhance-full,#zu-ah-panel";
+  var zuSettingsCoord = (function () {
+    var active = null;
+    var backdrop = null;
+    var keyBound = false;
+    var resizeBound = false;
+    var resizeRaf = 0;
+    var resizePendingFull = false;
+    var panelObs = null;
+    var lastTitlebarSafe = 0;
+
+    function isElVisible(el) {
+      if (!el || el.hidden) return false;
+      try {
+        if (el.isConnected === false) return false;
+        var doc = typeof document !== "undefined" ? document : null;
+        for (var cur = el; cur && cur !== doc; cur = cur.parentElement) {
+          if (cur.hidden) return false;
+          if (cur.inert || (typeof cur.hasAttribute === "function" && cur.hasAttribute("inert"))) return false;
+          if (cur.style && (cur.style.display === "none" || cur.style.visibility === "hidden")) return false;
+          if (typeof getComputedStyle === "function") {
+            var cs = getComputedStyle(cur);
+            if (cs && (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity || "1") < 0.05)) return false;
+          }
+        }
+      } catch (e) { }
+      return true;
+    }
+
+    function hasOwnChildModal() {
+      var doc = typeof document !== "undefined" ? document : null;
+      if (!doc || typeof doc.querySelectorAll !== "function") return false;
+      try {
+        var childs = doc.querySelectorAll(ZU_SET_CHILD_MODAL_SEL);
+        for (var i = 0; i < childs.length; i++) {
+          if (isElVisible(childs[i])) return true;
+        }
+      } catch (e) { }
+      return false;
+    }
+
+    function hasHostModal() {
+      var doc = typeof document !== "undefined" ? document : null;
+      if (!doc || typeof doc.querySelectorAll !== "function") return false;
+      try {
+        var dlgs = doc.querySelectorAll('[role="dialog"],[role="alertdialog"]');
+        for (var j = 0; j < dlgs.length; j++) {
+          var d = dlgs[j];
+          if (d && d.closest && d.closest(ZU_SET_OWN_DIALOG_SEL)) continue;
+          if (isElVisible(d)) return true;
+        }
+      } catch (e) { }
+      return false;
+    }
+
+    function hasTopModal() {
+      return hasOwnChildModal() || hasHostModal();
+    }
+
+    function getFocusable(root) {
+      if (!root || typeof root.querySelectorAll !== "function") return [];
+      var raw = [];
+      try {
+        raw = root.querySelectorAll('button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]:not([tabindex="-1"])');
+      } catch (e) { return []; }
+      var out = [];
+      for (var i = 0; i < raw.length; i++) {
+        var el = raw[i];
+        if (!el || el.disabled || el.hidden) continue;
+        if (el.getAttribute && el.getAttribute("tabindex") === "-1") continue;
+        var blocked = false;
+        for (var p = el; p && p !== root; p = p.parentElement) {
+          if (p.hidden || p.inert || (typeof p.hasAttribute === "function" && p.hasAttribute("inert")) ||
+              (p.style && (p.style.display === "none" || p.style.visibility === "hidden"))) { blocked = true; break; }
+          if (typeof getComputedStyle === "function") {
+            try {
+              var cs = getComputedStyle(p);
+              if (cs && (cs.display === "none" || cs.visibility === "hidden")) { blocked = true; break; }
+            } catch (eCs) { }
+          }
+        }
+        if (!blocked) out.push(el);
+      }
+      return out;
+    }
+
+    function detectTitlebarSafe() {
+      var vh = typeof innerHeight === "number" ? innerHeight : (typeof window !== "undefined" && typeof window.innerHeight === "number" ? window.innerHeight : 900);
+      var vw = typeof innerWidth === "number" ? innerWidth : (typeof window !== "undefined" && typeof window.innerWidth === "number" ? window.innerWidth : 1440);
+      if (vh < 360) { lastTitlebarSafe = 0; return 0; }
+      var doc = typeof document !== "undefined" ? document : null;
+      if (!doc) { lastTitlebarSafe = 0; return 0; }
+      var found = 0;
+      var prevBackdropPe = null;
+      var prevPanelPe = null;
+      try {
+        if (backdrop && backdrop.style) { prevBackdropPe = backdrop.style.pointerEvents; backdrop.style.pointerEvents = "none"; }
+        if (active && active.panel && active.panel.style) { prevPanelPe = active.panel.style.pointerEvents; active.panel.style.pointerEvents = "none"; }
+        if (typeof doc.elementFromPoint === "function") {
+          var pts = [Math.floor(vw * 0.5), Math.floor(vw * 0.25), Math.floor(vw * 0.75)];
+          var ys = [12, 24];
+          for (var p = 0; p < pts.length; p++) {
+            for (var yi = 0; yi < ys.length; yi++) {
+              var hit = doc.elementFromPoint(pts[p], ys[yi]);
+              for (var cur = hit, depth = 0; cur && depth < 6; cur = cur.parentElement, depth++) {
+                if (cur === doc.documentElement || cur === doc.body) break;
+                if (cur.closest && cur.closest(ZU_SET_OWN_DIALOG_SEL)) break;
+                var cs = typeof getComputedStyle === "function" ? getComputedStyle(cur) : null;
+                var reg = cs ? (cs.webkitAppRegion || cs.appRegion || (typeof cs.getPropertyValue === "function" ? (cs.getPropertyValue("-webkit-app-region") || cs.getPropertyValue("app-region")) : "")) : "";
+                if (String(reg).trim() === "drag") {
+                  var r = typeof cur.getBoundingClientRect === "function" ? cur.getBoundingClientRect() : null;
+                  /* 实测 ZCode 4.1.2 主区 48px 拖拽标题栏带 5px 外框偏移（top=5, bottom=53），取多采样点最大值并钳 56px */
+                  if (r && r.top <= 12 && r.bottom >= 24 && r.bottom <= 68) {
+                    var cand = Math.min(56, Math.ceil(r.bottom));
+                    if (cand > found) found = cand;
+                    break;
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch (e) { found = 0; } finally {
+        try { if (backdrop && backdrop.style && prevBackdropPe !== null) backdrop.style.pointerEvents = prevBackdropPe; } catch (e1) { }
+        try { if (active && active.panel && active.panel.style && prevPanelPe !== null) active.panel.style.pointerEvents = prevPanelPe; } catch (e2) { }
+      }
+      lastTitlebarSafe = found;
+      return found;
+    }
+
+    function ensureBackdrop(panelEl) {
+      var doc = typeof document !== "undefined" ? document : null;
+      if (!doc || typeof doc.createElement !== "function") return null;
+      if (!backdrop) {
+        backdrop = doc.createElement("div");
+        backdrop.className = "zu-settings-backdrop";
+        backdrop.setAttribute("aria-hidden", "true");
+        /* 遮罩阻断背景点击穿透，默认不点击关闭以防误丢表单草稿/测试态（specs/settings-center-v2.md §3.2） */
+        backdrop.addEventListener("mousedown", function (e) { if (e && e.stopPropagation) e.stopPropagation(); });
+        backdrop.addEventListener("click", function (e) { if (e && e.stopPropagation) e.stopPropagation(); });
+      }
+      try {
+        if (panelEl && panelEl.parentNode && typeof panelEl.parentNode.insertBefore === "function") {
+          if (backdrop.nextSibling !== panelEl) panelEl.parentNode.insertBefore(backdrop, panelEl);
+        } else if (doc.body && !backdrop.parentNode && typeof doc.body.appendChild === "function") {
+          doc.body.appendChild(backdrop);
+        }
+      } catch (e) { }
+      return backdrop;
+    }
+
+    function hideBackdrop() {
+      if (!backdrop) return;
+      try {
+        backdrop.classList.remove("open");
+        backdrop.style.display = "";
+      } catch (e) { }
+    }
+
+    function stopObservers() {
+      if (resizeRaf && typeof cancelAnimationFrame === "function") {
+        try { cancelAnimationFrame(resizeRaf); } catch (e) { }
+      }
+      resizeRaf = 0;
+      resizePendingFull = false;
+      if (panelObs) {
+        try { panelObs.disconnect(); } catch (e) { }
+        panelObs = null;
+      }
+      if (resizeBound && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+        try { window.removeEventListener("resize", onResize); } catch (e) { }
+        resizeBound = false;
+      }
+    }
+
+    function unbindKey() {
+      if (!keyBound) return;
+      try {
+        if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+          document.removeEventListener("keydown", onKeydown, true);
+        }
+      } catch (e) { }
+      keyBound = false;
+    }
+
+    function runScheduledSync(full) {
+      if (!active || (typeof stale === "function" && stale())) return;
+      try {
+        if (full || typeof active.syncScroll !== "function") active.syncViewport();
+        else active.syncScroll();
+      } catch (e) { }
+    }
+
+    function scheduleViewportSync(full) {
+      if (!active) return;
+      if (full) resizePendingFull = true;
+      if (resizeRaf) return;
+      if (typeof requestAnimationFrame === "function") {
+        resizeRaf = requestAnimationFrame(function () {
+          var isFull = resizePendingFull;
+          resizeRaf = 0;
+          resizePendingFull = false;
+          runScheduledSync(isFull);
+        });
+      } else {
+        var isFullNow = resizePendingFull;
+        resizePendingFull = false;
+        runScheduledSync(isFullNow);
+      }
+    }
+
+    function onResize() {
+      if (typeof stale === "function" && stale()) { disposeAll(); return; }
+      if (!active) { stopObservers(); return; }
+      scheduleViewportSync(true);
+    }
+
+    function onKeydown(e) {
+      if (typeof stale === "function" && stale()) { disposeAll(); return; }
+      if (!active || !active.panel) { unbindKey(); return; }
+      if (active.isSuspended && active.isSuspended()) return;
+      if (!e || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      /* 插件自有子弹窗在 z-modal 层高于设置窗，键盘事件由其全权处理 */
+      if (hasOwnChildModal()) return;
+      /* 宿主原生弹窗通常低于插件遮罩：若在 track 收起前的极窄竞态内收到 Escape，主动收起设置窗解除遮罩死锁 */
+      if (hasHostModal()) {
+        if (e.key === "Escape") {
+          if (e.preventDefault) e.preventDefault();
+          if (e.stopPropagation) e.stopPropagation();
+          if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+          active.close(false, "host-modal");
+        }
+        return;
+      }
+      var k = e.key;
+      if (k === "Escape") {
+        if (e.preventDefault) e.preventDefault();
+        if (e.stopPropagation) e.stopPropagation();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        active.close(true, "escape");
+        return;
+      }
+      if (k === "Tab" && active.isModal) {
+        var list = getFocusable(active.panel);
+        if (!list.length) {
+          if (e.preventDefault) e.preventDefault();
+          if (e.stopPropagation) e.stopPropagation();
+          if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+          return;
+        }
+        var doc = typeof document !== "undefined" ? document : null;
+        var ae = doc ? doc.activeElement : null;
+        var idx = list.indexOf(ae);
+        var next;
+        if (idx < 0) next = e.shiftKey ? list.length - 1 : 0;
+        else next = e.shiftKey ? (idx <= 0 ? list.length - 1 : idx - 1) : (idx >= list.length - 1 ? 0 : idx + 1);
+        if (e.preventDefault) e.preventDefault();
+        if (e.stopPropagation) e.stopPropagation();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        try { list[next].focus(); } catch (er) { }
+        return;
+      }
+      if (k === "ArrowDown" || k === "ArrowUp" || k === "Home" || k === "End") {
+        var doc2 = typeof document !== "undefined" ? document : null;
+        var ae2 = doc2 ? doc2.activeElement : null;
+        var nav = active.panel.querySelector ? active.panel.querySelector(".zu-settings-nav") : null;
+        if (!nav || !ae2) return;
+        var rawButtons = nav.querySelectorAll ? nav.querySelectorAll(".zu-navitem") : [];
+        var buttons = [];
+        for (var bi = 0; bi < rawButtons.length; bi++) {
+          if (rawButtons[bi] && !rawButtons[bi].disabled && isElVisible(rawButtons[bi])) buttons.push(rawButtons[bi]);
+        }
+        var cur = buttons.indexOf(ae2);
+        if (cur < 0 || !buttons.length) return;
+        var nxt = cur;
+        if (k === "Home") nxt = 0;
+        else if (k === "End") nxt = buttons.length - 1;
+        else nxt = (cur + (k === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length;
+        if (e.preventDefault) e.preventDefault();
+        if (e.stopPropagation) e.stopPropagation();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        try { buttons[nxt].focus(); } catch (er2) { }
+      }
+    }
+
+    function bindOpenHooks() {
+      if (!keyBound && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        try { document.addEventListener("keydown", onKeydown, true); keyBound = true; } catch (e) { }
+      }
+      if (!resizeBound && typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        try { window.addEventListener("resize", onResize); resizeBound = true; } catch (e) { }
+      }
+      if (!panelObs && active && active.panel && typeof ResizeObserver === "function") {
+        try {
+          panelObs = new ResizeObserver(function () {
+            if (!active || (typeof stale === "function" && stale())) return;
+            /* ResizeObserver 只刷新三档断点与溢出渐隐，不重跑 detectTitlebarSafe 标题栏探测 */
+            scheduleViewportSync(false);
+          });
+          panelObs.observe(active.panel);
+        } catch (e) { panelObs = null; }
+      }
+    }
+
+    function beginOpen(ownerId) {
+      if (active && active.ownerId !== ownerId) {
+        var prev = active;
+        active = null;
+        try { prev.close(false, "owner-switch"); } catch (e) { }
+      }
+    }
+
+    function activate(desc) {
+      if (!desc) return;
+      if (active && active.ownerId !== desc.ownerId) {
+        var prev = active;
+        active = null;
+        try { prev.close(false, "owner-switch"); } catch (e) { }
+      }
+      stopObservers();
+      active = desc;
+      if (desc.isModal) {
+        var bd = ensureBackdrop(desc.panel);
+        if (bd) {
+          try {
+            bd.classList.toggle("zu-light", !!desc.isLight);
+            bd.style.display = desc.isSuspended && desc.isSuspended() ? "none" : "";
+            bd.classList.add("open");
+          } catch (e) { }
+        }
+      } else {
+        hideBackdrop();
+      }
+      bindOpenHooks();
+    }
+
+    function deactivate(ownerId) {
+      if (active && ownerId != null && active.ownerId !== ownerId) return false;
+      active = null;
+      hideBackdrop();
+      unbindKey();
+      stopObservers();
+      return true;
+    }
+
+    function setSuspended(ownerId, on) {
+      if (!active || (ownerId != null && active.ownerId !== ownerId)) return;
+      try {
+        if (active.panel && active.panel.style) active.panel.style.display = on ? "none" : "";
+        if (backdrop && backdrop.style && active.isModal) backdrop.style.display = on ? "none" : "";
+      } catch (e) { }
+    }
+
+    function syncTheme(isLight) {
+      if (active) active.isLight = !!isLight;
+      if (backdrop) {
+        try { backdrop.classList.toggle("zu-light", !!isLight); } catch (e) { }
+      }
+    }
+
+    function disposeAll() {
+      var prev = active;
+      active = null;
+      if (prev) {
+        try { prev.close(false, "dispose"); } catch (e) { }
+      }
+      unbindKey();
+      stopObservers();
+      if (backdrop) {
+        try { backdrop.remove(); } catch (e) { }
+        backdrop = null;
+      }
+    }
+
+    return {
+      beginOpen: beginOpen,
+      activate: activate,
+      deactivate: deactivate,
+      setSuspended: setSuspended,
+      syncTheme: syncTheme,
+      detectTitlebarSafe: detectTitlebarSafe,
+      getLastTitlebarSafe: function () { return lastTitlebarSafe; },
+      isElVisible: isElVisible,
+      hasOwnChildModal: hasOwnChildModal,
+      hasHostModal: hasHostModal,
+      hasTopModal: hasTopModal,
+      getActive: function () { return active; },
+      getBackdrop: function () { return backdrop; },
+      disposeAll: disposeAll
+    };
+  })();
+

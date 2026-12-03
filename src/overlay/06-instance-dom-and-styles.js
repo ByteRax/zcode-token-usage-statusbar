@@ -431,6 +431,7 @@
      * → v563 侧栏「归档管理」快捷按钮（specs/sidebar-archive-button.md）：宿主项目侧栏工具条「搜索」按钮左侧注入一枚同款 ghost 图标按钮（新图标 ZU_ICONS archive、根登记 .zu-arch），点击打开宿主设置页直达「归档管理」分区；项目行「…」下拉另注入「归档管理」菜单项（克隆宿主项外观、fiber 上溯取 project.id 与归档分组 data-project-id 同源），点击关菜单直达并按 id+host 锚定对应分组——收起态先点 toggle 展开再 scrollIntoView、项目无已归档会话超时静默放弃、id 缺失降级只开分区，补 body 直属 MutationObserver+rAF 驱动瞬时菜单扫描——设置页已开时在 window 派发宿主分区意图事件（不落存储）、未开时写 sessionStorage 意图键后点宿主侧栏底部设置按钮由挂载消费直达、宿主按钮缺席时合成 ⌘,/Ctrl+, 官方快捷键兜底；外观整串复用宿主搜索按钮 Tailwind 类，setTimeout 自续约对账、位置漂移自愈、移动远控不启动。
      * → v564 「归档管理」入口扩展到项目行右键 contextmenu（specs/sidebar-archive-button.md）：右键菜单无 labelledby，菜单扫描改两形态——「…」下拉走 labelledby 链、contextmenu 凭 context-files 项加 pointerdown 与 contextmenu 捕获记录的来源行（8 秒有效期，v486 同款窗口与两路记录时机），菜单内右键不动记录、记录后补排扫描幂等注入置顶之前；右键监听与记录随 03 代际清理链摘除。
      * → v565 像素伙伴昼夜摆件可拖拽 + 位置记忆 + 输入区约束（specs/pixel-mascot.md）：摆件统一 pointer 事件按 5px 阈值区分单击（循环切换款式）与拖拽（setPointerCapture 跟手、transform translate 实时跟随）；落点偏移存 state.habDragX/habDragY 并落 localStorage zusage3.mascotHabDrag（00 分片 persist/开机回读），重注入与重启后还原；摆件 wrap bottom 由 -1px 修为 0 去除底缘溢出；拖拽约束=从舞台向上 closest 找宿主 contenteditable/textarea/文本输入框，rect 相交时沿穿透最短轴推出，摆件不进输入区、不挡打字；拖拽与恢复均钳制在视口内（4px 边距，防止拖出窗口丢失，恢复偏移越界时拉回并回写）。
+     * → v566 状态条设置中心 V2（specs/settings-center-v2.md）：设置面板从锚定状态条改为应用视口内独立居中响应式窗口（最大 920×720 CSS px，按视口安全区与实际顶部标题栏高度自动居中，不读 bar/card 矩形，移除逐帧定位与 cardMode 空闲门放行）；三档导航宽度（208/180/52px 对应 760/540px 断点，取代旧 620px 阈值）；固定 48px 标题栏（≥36px 关闭热区）与底栏，移除常驻滚动文字按钮改用真实 overflow 渐隐；新增 document 级单活协调器 zuSettingsCoord 与单例无模糊遮罩 .zu-settings-backdrop（桌面模态 aria-modal=true、Tab 焦点陷阱、Esc 不穿透宿主、上层子弹窗退让与宿主原生弹窗防死锁、移动模式保持非模态居中），统一全部 8 处设置打开入口，分离 hideBar 临时隐藏与真实 dispose 清理，并补齐九处自有层登记对称。
      * → v567 问询面板让位（specs/pixel-mascot.md）：问询/权限确认面板卡（data-elicitation-dialog-card，v408 锚点）弹出在输入卡上方时，像素伙伴舞台按既有 250ms 节流检查跳到面板顶上方 4px（bottom calc(100% + lift)，groundY 复用队列/胶囊让位同一套），宠物不再遮挡提问文字、面板消失回落；多分栏取与输入卡水平重叠的最低可见卡、水平不重叠不抬；面板顶逼近窗口顶（<56px，与队列同阈值）经 zuMascotCheckPolite 置 polite hide 隐藏。
      */
     var VERSION = "v567";
@@ -1212,6 +1213,12 @@
       ".zusage-panel,.zu-more-panel,.tip,.zu-mp-ov,.zu-compact-dlg,.zu-rot-pk-dlg,.zu-pico-ov,.zu-qd-dlg,.zu-ud-dlg{-webkit-app-region:no-drag}" +
       /* v554：宠物库「添加宠物」弹窗（文档级单例 .zu-pet-lib-dlg，specs/pet-library.md）同款 no-drag，另起一条规则 */
       ".zu-pet-lib-dlg{-webkit-app-region:no-drag}" +
+      /* v566：设置中心 V2 单例模态遮罩（specs/settings-center-v2.md）独立 no-drag，不扰动上方既有联合规则锁；无 backdrop-filter blur */
+      ".zu-settings-backdrop{-webkit-app-region:no-drag;position:fixed;inset:0;display:none;z-index:var(--zu-ui-z-popover,2147483646);background:color-mix(in srgb,black 28%,transparent)}" +
+      ".zu-settings-backdrop.zu-light{background:color-mix(in srgb,black 16%,transparent)}" +
+      ".zu-settings-backdrop.open{display:block;animation:zuSetFadeIn var(--zu-ui-dur-fast,120ms) var(--zu-ui-ease,cubic-bezier(.2,0,0,1))}" +
+      "@keyframes zuSetFadeIn{from{opacity:0}to{opacity:1}}" +
+      "@keyframes zuSetPopIn{from{opacity:0;transform:translate(-50%,-50%) scale(.985)}to{opacity:1;transform:translate(-50%,-50%) scale(1)}}" +
       ".zu-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}" +
       ".panel::-webkit-scrollbar{width:8px}" +
       ".panel::-webkit-scrollbar-thumb{background:var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:999px}" +
@@ -1321,21 +1328,38 @@
       ".zusage-upd-note-tip .zu-un-body table{border-collapse:collapse;margin:6px 0;max-width:100%;display:block;overflow-x:auto}" +
       ".zusage-upd-note-tip .zu-un-body th,.zusage-upd-note-tip .zu-un-body td{border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));padding:3px 8px}" +
       ".zusage-upd-note-tip .zu-un-body th{font-weight:600;color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#fafafa));background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.05)))}" +
-      ".panel.zu-settings{box-sizing:border-box;min-width:0;max-width:none;" +
-      "max-height:min(90vh,var(--zu-settings-height,90vh));padding:0;gap:0;overflow:hidden;line-height:1.5}" +
-      ".zu-settings .zu-settings-head{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:12px;" +
-      "padding:14px 16px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
-      ".zu-settings .phead{margin:0;font-size:var(--ui-font-size,14px);font-weight:600}" +
-      ".zu-settings .zu-settings-close{position:relative;background:none;border:0;font:inherit;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));" +
-      "padding:2px 6px;border-radius:6px;cursor:pointer}" +
-      /* v223：命中区外扩——按钮本体仅约 20×24px，悬停点击常落在四周 head 空白上无反应
-         （用户反馈「不灵敏」）；::after 外扩 6px 扩大命中与 hover 反馈，不改布局。 */
-      ".zu-settings .zu-settings-close::after{content:\"\";position:absolute;inset:-6px;border-radius:9px}" +
+      /* v566 状态条设置中心 V2（specs/settings-center-v2.md）：应用视口内独立居中响应式窗口（最大 920×720），
+       * 显式关闭 backdrop-filter 并使用 z-popover（低于所有 z-modal 子弹窗），不修改通用 .panel 类。 */
+      ".panel.zu-settings{--zu-set-px:24px;--zu-set-pt:40px;--zu-set-pb:40px;--zu-set-titlebar:0px;" +
+      "--zu-set-top-safe:max(var(--zu-set-pt,40px),var(--zu-set-titlebar,0px));--zu-set-bottom-safe:var(--zu-set-pb,40px);" +
+      "box-sizing:border-box;left:50%;top:calc(var(--zu-set-top-safe) + (100vh - var(--zu-set-top-safe) - var(--zu-set-bottom-safe)) / 2);" +
+      "top:calc(var(--zu-set-top-safe) + (100dvh - var(--zu-set-top-safe) - var(--zu-set-bottom-safe)) / 2);" +
+      "transform:translate(-50%,-50%);" +
+      "width:min(920px,max(0px,calc(100vw - var(--zu-set-px) * 2)));" +
+      "height:min(720px,max(0px,calc(100vh - var(--zu-set-top-safe) - var(--zu-set-bottom-safe))));" +
+      "height:min(720px,max(0px,calc(100dvh - var(--zu-set-top-safe) - var(--zu-set-bottom-safe))));" +
+      "min-width:0;min-height:0;max-width:calc(100vw - var(--zu-set-px) * 2);" +
+      "max-height:calc(100vh - var(--zu-set-top-safe) - var(--zu-set-bottom-safe));" +
+      "max-height:calc(100dvh - var(--zu-set-top-safe) - var(--zu-set-bottom-safe));" +
+      "z-index:var(--zu-ui-z-popover,2147483646);backdrop-filter:none;-webkit-backdrop-filter:none;" +
+      "background:var(--zu-ui-c-surface,var(--color-card,#13161e));border-radius:12px;padding:0;gap:0;overflow:hidden;line-height:1.5}" +
+      ".panel.zu-settings.open{animation:zuSetPopIn var(--zu-ui-dur-fast,120ms) var(--zu-ui-ease,cubic-bezier(.2,0,0,1))}" +
+      "@media (max-width:719px){.panel.zu-settings{--zu-set-px:12px}}" +
+      "@media (max-height:599px){.panel.zu-settings{--zu-set-pt:32px;--zu-set-pb:32px}}" +
+      "@media (max-height:359px){.panel.zu-settings{--zu-set-pt:12px;--zu-set-pb:12px;--zu-set-top-safe:12px}.zu-settings .zu-settings-head,.zu-settings .zu-settings-foot{min-height:40px;padding-top:4px;padding-bottom:4px}}" +
+      "@media (prefers-reduced-motion:reduce){.zu-settings-backdrop.open,.panel.zu-settings.open{animation:none}}" +
+      ".zu-settings .zu-settings-head{flex:0 0 auto;min-height:48px;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:12px;" +
+      "padding:8px 12px 8px 16px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
+      ".zu-settings .phead{margin:0;font-size:var(--ui-font-size,14px);font-weight:600;min-width:0;flex-wrap:wrap}" +
+      ".zu-settings .zu-settings-close{position:relative;flex:0 0 auto;min-width:36px;min-height:36px;display:inline-flex;align-items:center;justify-content:center;background:none;border:0;font:inherit;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));" +
+      "padding:0;border-radius:8px;cursor:pointer}" +
+      /* v223→v566：36×36 基础命中区并保留 ::after 扩展，保证标题栏拖拽区边缘点击稳定命中 */
+      ".zu-settings .zu-settings-close::after{content:\"\";position:absolute;inset:-4px;border-radius:10px}" +
       ".zu-settings .zu-settings-close:hover::after{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)))}" +
       ".zu-settings .zu-settings-close:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.07)))}" +
-      /* 分区布局（v100）：左栏分组导航 + 右侧内容区（一次只显示一个分区），ZCode 设置页同款双栏 */
-      ".zu-settings .zu-settings-layout{flex:1;min-height:0;display:flex}" +
-      ".zu-settings .zu-settings-nav{flex:0 0 auto;width:164px;overflow-y:auto;padding:2px 8px 12px;scrollbar-width:thin;" +
+      /* 分区布局（v100→v566）：左栏三档响应式分组导航（208 / 180 / 52px）+ 右侧唯一常用滚动区 */
+      ".zu-settings .zu-settings-layout{flex:1;min-height:0;min-width:0;display:flex}" +
+      ".zu-settings .zu-settings-nav{box-sizing:border-box;flex:0 0 auto;width:208px;min-height:0;overflow-y:auto;padding:8px 8px 12px;scrollbar-width:thin;" +
       "scrollbar-color:var(--zu-ui-c-text-faint,var(--color-foreground-subtlest,#6b7484)) transparent;border-right:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
       ".zu-settings .zu-settings-nav::-webkit-scrollbar{width:8px}" +
       ".zu-settings .zu-settings-nav::-webkit-scrollbar-thumb{background:var(--zu-ui-c-text-faint,var(--color-foreground-subtlest,#6b7484));border:2px solid transparent;background-clip:padding-box;border-radius:999px}" +
@@ -1354,13 +1378,14 @@
       ".zu-settings .zu-nav-ic{flex:0 0 16px;display:inline-flex;align-items:center;justify-content:center;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
       ".zu-settings .zu-nav-ic svg{width:16px;height:16px;display:block}" +
       ".zu-settings .zu-nav-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
-      /* 窄条收成 icon rail（ZCode max-lg icon-only 同语义；阈值由 syncSettingsScroll 按面板实测宽切换） */
-      ".zu-settings.zu-nav-icons .zu-settings-nav{width:52px;padding:2px 6px 12px}" +
+      /* 三档导航断点（v566）：>=760px 为 208px，540..759px 为 180px 紧凑，<540px 为 52px 图标轨道 */
+      ".zu-settings.zu-nav-compact .zu-settings-nav{width:180px}" +
+      ".zu-settings.zu-nav-icons .zu-settings-nav{width:52px;padding:8px 6px 12px}" +
       ".zu-settings.zu-nav-icons .zu-navitem{justify-content:center;padding:0}" +
       ".zu-settings.zu-nav-icons .zu-nav-label,.zu-settings.zu-nav-icons .zu-navcap{" +
       "position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}" +
-      ".zu-settings .zu-settings-body{flex:1;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;" +
-      "padding:16px clamp(16px,2vw,28px) 20px;scrollbar-width:thin;scrollbar-color:var(--zu-ui-c-text-faint,var(--color-foreground-subtlest,#6b7484)) transparent}" +
+      ".zu-settings .zu-settings-body{flex:1;min-width:0;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-gutter:stable;" +
+      "padding:16px clamp(16px,2vw,24px) 20px;scrollbar-width:thin;scrollbar-color:var(--zu-ui-c-text-faint,var(--color-foreground-subtlest,#6b7484)) transparent}" +
       ".zu-settings .zu-settings-section{width:min(100%,960px);margin:0 auto}" +
       ".zu-settings .zu-settings-card{width:100%}" +
       ".zu-settings .zu-settings-section[data-sec=enhance-provider]{width:min(100%,880px)}.zu-settings .zu-ep{--ep-gap:16px;width:100%;display:grid;gap:var(--ep-gap);min-width:0;font-family:var(--font-sans,system-ui,sans-serif)}.zu-settings .zu-ep,.zu-settings .zu-ep *{box-sizing:border-box}.zu-settings .zu-ep [hidden]{display:none!important}" +
@@ -1539,7 +1564,7 @@
       ".zu-settings .zu-ep-test-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}.zu-settings .zu-ep-test-input,.zu-settings .zu-ep-test-output{display:flex;flex-direction:column;gap:8px;min-width:0;padding:0;margin:0}.zu-settings .zu-ep-test-draft,.zu-settings .zu-ep-test-result{width:100%;height:170px;min-width:0;margin:0;padding:10px;border:1px solid var(--zu-ui-c-border,var(--color-border,#666));border-radius:7px;background:var(--zu-ui-c-input,var(--color-input,transparent));color:var(--zu-ui-c-text,var(--color-foreground,inherit));font:inherit;line-height:1.5;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;resize:none}.zu-settings .zu-ep-test-output{position:relative}.zu-settings .zu-ep-test-empty{position:absolute;top:40px;left:11px;pointer-events:none}.zu-settings .zu-ep-test-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}.zu-settings .zu-ep-test-status{flex:1;min-width:100px;overflow-wrap:anywhere}.zu-settings .zu-ep-test-run{margin-left:auto}@container (max-width:520px){.zu-settings .zu-ep-test-grid{grid-template-columns:minmax(0,1fr)}}" +
       ".zu-settings-body::-webkit-scrollbar{width:8px}" +
       ".zu-settings-body::-webkit-scrollbar-thumb{background:var(--zu-ui-c-text-faint,var(--color-foreground-subtlest,#6b7484));border:2px solid var(--zu-ui-c-surface,var(--color-card,#13161e));border-radius:999px}" +
-      ".zu-settings.zu-settings-more .zu-settings-body{mask-image:linear-gradient(#000 calc(100% - 16px),transparent)}" +
+      ".zu-settings.zu-settings-more .zu-settings-body{-webkit-mask-image:linear-gradient(black calc(100% - 20px),transparent);mask-image:linear-gradient(black calc(100% - 20px),transparent)}" +
       /* 分区标题（v100）：单分区视图下 cap 即该页标题，提级为前景色 + 略大字号 */
       ".zu-settings .cap{margin:0 0 8px;letter-spacing:0;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-weight:600;" +
       "font-size:calc(var(--ui-font-size,14px) + 1px)}" +
@@ -1600,10 +1625,8 @@
       ".zu-settings .zu-credits-license{margin:0 12px 8px;padding-top:8px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)))}" +
       ".zu-settings .zu-credits-license summary{cursor:pointer;font-size:calc(var(--ui-font-size,14px) - 1px);font-weight:500;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4))}" +
       ".zu-settings .zu-credits-license pre{white-space:pre-wrap;word-break:break-word;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3))}" +
-      ".zu-settings .zu-settings-foot{flex:0 0 auto;display:flex;align-items:center;gap:10px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));padding:9px 12px}" +
-      ".zu-settings .zu-settings-scroll{display:block;flex:1;min-width:0;width:auto;border:0;background:none;font:inherit;" +
-      "font-size:calc(var(--ui-font-size,14px) - 2px);color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));padding:2px;cursor:pointer}" +
-      ".zu-settings .zu-settings-scroll:disabled{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#8791a3));cursor:default}" +
+      ".zu-settings .zu-settings-foot{flex:0 0 auto;min-height:48px;box-sizing:border-box;display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;border-top:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.09)));padding:8px 16px}" +
+      ".zu-settings .zu-settings-foot-spacer{flex:1 1 auto;min-width:0}" +
       /* 反馈按钮（v70）：常驻底栏右缘，点击经 window.open 交由系统默认浏览器打开 issues */
       ".zu-settings .zu-settings-feedback-status{flex:0 1 auto;min-width:0;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-size:calc(var(--ui-font-size,14px) - 2px);overflow-wrap:anywhere}" +
       ".zu-settings .zu-settings-feedback,.zu-settings .zu-settings-contact,.zu-settings .zu-settings-relaunch{flex:0 0 auto;font:inherit;font-size:calc(var(--ui-font-size,14px) - 2px);" +
@@ -2612,7 +2635,7 @@
           var it = ZU_SECTIONS[s];
           if (it.group !== grp.id || !zuSectionVisible(it.id)) continue;
           html += '<button type="button" class="zu-navitem" data-sec="' + it.id + '"' + (it.id === active ? ' aria-current="page"' : '') +
-            ' title="' + L(it.zh, it.en) + '"><span class="zu-nav-ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' + it.icon + '</svg></span>' +
+            ' title="' + L(it.zh, it.en) + '" aria-label="' + L(it.zh, it.en) + '"><span class="zu-nav-ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' + it.icon + '</svg></span>' +
             '<span class="zu-nav-label">' + L(it.zh, it.en) + '</span>' +
             (it.id === "update" ? '<span class="zu-nav-dot" aria-hidden="true"></span>' : '') + '</button>';
         }
@@ -3081,7 +3104,7 @@
       L("ZCodeBox 以 MIT License 开源（Copyright (c) 2026 xhwx）。上述项目仅作设计参考或图标来源，本项目为独立实现，未复制其受保护源码；致谢卡片的信息架构与热更新提示措辞参考 RMvdesi/obsidian-prism（GPL-3.0-only），未带入其上游名单或 GPL 义务；像素伙伴（Claude 蟹）的 19 套双层精灵图动画、互动彩蛋与礼貌避让参考 0DNANCY/agy-claude-style。完整上游许可文本见仓库根 THIRD_PARTY_NOTICES.md。", "ZCodeBox is released under the MIT License (Copyright (c) 2026 xhwx). The projects above are referenced for design or icons only; this project is an independent implementation and copies no protected source. The credits layout and update-note wording reference RMvdesi/obsidian-prism (GPL-3.0-only) without adopting its upstream list or GPL obligations; the Pixel Mascot (Claude Crab) 19 dual-layer sprites, interactions and polite clearance reference 0DNANCY/agy-claude-style. Full upstream license texts are in THIRD_PARTY_NOTICES.md at the repository root.") +
       '</pre></details><div class="pnote">' + L("ZCodeBox 是社区维护的非官方增强插件，与 ZCode 官方无隶属、赞助或背书关系。", "ZCodeBox is a community-maintained, unofficial enhancement plugin and is not affiliated with, sponsored by, or endorsed by ZCode.") + '</div></section></div></div>' +
       '<div class="zu-settings-foot"><button type="button" class="zu-settings-relaunch" data-update="relaunch"' + (zuFeatOn("pluginUpdates") ? "" : " hidden") + '>' + L("重启 ZCode", "Restart ZCode") + '</button>' +
-      '<button type="button" class="zu-settings-scroll"></button>' +
+      '<span class="zu-settings-foot-spacer" aria-hidden="true"></span>' +
       '<span class="zu-settings-feedback-status" role="status" aria-live="polite"></span>' +
       '<button type="button" class="zu-settings-contact">' + L("联系我", "Contact me") + '</button>' +
       '<button type="button" class="zu-settings-feedback">' + L("反馈问题", "Report an issue") + '</button></div>';
@@ -3139,62 +3162,84 @@
       syncSettingsScroll();
     }
     function syncSettingsScroll() {
-      var body = panel.querySelector(".zu-settings-body");
-      var button = panel.querySelector(".zu-settings-scroll");
-      if (!body || !button) return;
-      /* 窄面板（<620px）导航收成 icon rail：ZCode max-lg icon-only 同语义，按面板实测宽切换 */
-      panel.classList.toggle("zu-nav-icons", !!panel.offsetWidth && panel.offsetWidth < 620);
-      var overflow = body.scrollHeight > body.clientHeight + 2;
-      var more = overflow && body.scrollHeight - body.clientHeight - body.scrollTop > 2;
-      panel.classList.toggle("zu-settings-more", more);
-      button.disabled = !more;
-      var text = more ? L("↓ 下方还有设置 · 滚动或点击查看更多", "↓ More settings below · scroll or click to see more") :
-        overflow ? L("✓ 已到底部 · 所有设置已展示", "✓ End of settings") : L("所有设置已展示", "All settings are visible");
-      if (button.textContent !== text) button.textContent = text;
-    }
-    function positionSettingsPanel() {
-      if (!panel.classList.contains("open")) return;
-      var br = bar.getBoundingClientRect();
-      var panelCard = state.theme === "pill" ? (pillSurface || cardCache) : null;
-      if (state.theme === "compact" && !panelCard && cardCache && cardCache.isConnected) panelCard = cardCache;   // v146：条隐藏时对齐输入卡（几何/宽度锚）
-      var cardRect = panelCard ? panelCard.getBoundingClientRect() : null;
-      var anchorTop = cardRect ? cardRect.top : br.top;
-      var height = Math.max(0, Math.floor(anchorTop - 18));
-      /* 打开时以视口高度提供稳定阅读区域，切页不缩放；可用空间减少时只收紧。 */
-      if (!panel.style.height) {
-        var preferred = Math.floor((typeof innerHeight === "number" ? innerHeight : window.innerHeight) * .9);
-        panel.style.height = Math.max(0, Math.min(preferred, height)) + "px";
-      } else if ((parseInt(panel.style.height, 10) || 0) > height) {
-        panel.style.height = height + "px";
+      var scrollBox = panel.querySelector(".zu-settings-body");
+      if (!scrollBox) return;
+      /* v566 三档导航断点（specs/settings-center-v2.md）：按面板实测宽切换，仅变化时写类名。
+       * P >= 760 标准 208px；540 <= P < 760 紧凑 180px；P < 540 图标轨道 52px。 */
+      var w = typeof panel.offsetWidth === "number" && panel.offsetWidth > 0 ? panel.offsetWidth : 0;
+      if (!w && typeof panel.getBoundingClientRect === "function") {
+        try { w = Math.round(panel.getBoundingClientRect().width || 0); } catch (eW) { w = 0; }
       }
-      var value = height + "px";
-      if (panel.style.getPropertyValue("--zu-settings-height") !== value) panel.style.setProperty("--zu-settings-height", value);
-      var panelWidth = cardRect ? Math.min(cardRect.width, Math.max(0, innerWidth - 16))
-        : (br.width || Math.min(560, Math.max(0, innerWidth - 16)));   // v146：精简且无卡片时给可用宽兜底（条 rect 为 0）
-      value = panelWidth + "px";
-      if (panel.style.width !== value) panel.style.width = value;
-      /* v80：面板 fixed 挂 body——视口坐标贴条上沿（原 absolute 语义 bottom:100%+10px），
-       * 左缘随条、可视区内夹紧；top 用开启后的实测面板高，避免底部悬空/重叠。 */
-      var left = Math.max(8, Math.min(Math.round(cardRect ? cardRect.left : br.left), innerWidth - Math.round(panelWidth) - 8));
-      if (panel.style.left !== left + "px") panel.style.left = left + "px";
-      var top = Math.max(8, Math.round(anchorTop - panel.offsetHeight - 10));
-      if (panel.style.top !== top + "px") panel.style.top = top + "px";
+      var navIcons = w > 0 && w < 540;
+      var navCompact = w >= 540 && w < 760;
+      if (!panel.classList.contains || panel.classList.contains("zu-nav-icons") !== navIcons) panel.classList.toggle("zu-nav-icons", navIcons);
+      if (!panel.classList.contains || panel.classList.contains("zu-nav-compact") !== navCompact) panel.classList.toggle("zu-nav-compact", navCompact);
+      var overflow = scrollBox.scrollHeight > scrollBox.clientHeight + 2;
+      var more = overflow && scrollBox.scrollHeight - scrollBox.clientHeight - scrollBox.scrollTop > 2;
+      if (!panel.classList.contains || panel.classList.contains("zu-settings-more") !== more) panel.classList.toggle("zu-settings-more", more);
+    }
+    var settingsOwnerId = "set-" + slot + "-" + String(pid);
+    function clearSettingsLegacyInline() {
+      if (!panel || !panel.style) return;
+      if (panel.style.height) panel.style.height = "";
+      if (panel.style.width) panel.style.width = "";
+      if (panel.style.left) panel.style.left = "";
+      if (panel.style.top) panel.style.top = "";
+      if (typeof panel.style.removeProperty === "function") {
+        try { panel.style.removeProperty("--zu-settings-height"); } catch (eRm) { }
+      }
+    }
+    function syncSettingsViewport() {
+      if (!panel.classList.contains("open")) return;
+      clearSettingsLegacyInline();
+      var titlebar = (typeof zuSettingsCoord === "object" && zuSettingsCoord && typeof zuSettingsCoord.detectTitlebarSafe === "function")
+        ? zuSettingsCoord.detectTitlebarSafe() : 0;
+      if (panel.style) {
+        if (titlebar > 0 && typeof panel.style.setProperty === "function") {
+          var tbVal = titlebar + "px";
+          var curTb = typeof panel.style.getPropertyValue === "function" ? panel.style.getPropertyValue("--zu-set-titlebar") : "";
+          if (curTb !== tbVal) panel.style.setProperty("--zu-set-titlebar", tbVal);
+        } else if (typeof panel.style.removeProperty === "function") {
+          try { panel.style.removeProperty("--zu-set-titlebar"); } catch (eRmTb) { }
+        }
+      }
       syncSettingsScroll();
     }
     var previousPanelFocus = null;
+    function canFocusSettingsOrigin(el) {
+      if (!el || el.isConnected === false || el.disabled || el.hidden) return false;
+      var hasCs = typeof getComputedStyle === "function";
+      if (typeof zuSettingsCoord === "object" && zuSettingsCoord && typeof zuSettingsCoord.isElVisible === "function") {
+        if (!zuSettingsCoord.isElVisible(el)) return false;
+      }
+      if (el.offsetParent) return true;
+      /* position:fixed 元素的 offsetParent 规范恒为 null，但仍可安全归还焦点 */
+      if (el.style && el.style.position === "fixed") return true;
+      if (hasCs) {
+        try {
+          var cs = getComputedStyle(el);
+          if (cs && cs.position === "fixed" && cs.display !== "none" && cs.visibility !== "hidden") return true;
+        } catch (eCs) { }
+      }
+      return false;
+    }
     function closeSettings(restoreFocus) {
       if (typeof zuAccountHubSecStop === "function") zuAccountHubSecStop();
       if (typeof epTest !== "undefined" && epTest && epTest.id && typeof epTestStop === "function") epTestStop(L("测试已取消。", "Test cancelled."));
       panel.classList.remove("open");
+      if (panel.style && panel.style.display === "none") panel.style.display = "";
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序随面板重开按当下状态重排（09 分片；typeof 守卫兼容切片沙箱） */
       /* 轮播实时预览定时器随面板关闭即停（不靠 tick 的 hidden 跳过空转）；panelEl 归属守卫防跨实例误杀 */
       if (typeof rotPreview !== "undefined" && rotPreview.timer && rotPreview.panelEl === panel) { clearInterval(rotPreview.timer); rotPreview.timer = null; }
       if (typeof zuMascotStopPreview === "function") zuMascotStopPreview();
       panel.setAttribute("aria-modal", "false");
       gear.setAttribute("aria-expanded", "false");
+      if (typeof zuSettingsCoord === "object" && zuSettingsCoord && typeof zuSettingsCoord.deactivate === "function") {
+        zuSettingsCoord.deactivate(settingsOwnerId);
+      }
       if (restoreFocus !== false) {
-        var target = previousPanelFocus && previousPanelFocus.isConnected && previousPanelFocus.offsetParent ? previousPanelFocus : null;   // v155：归还目标不可见（如 compact 下的隐藏 gear）不强行 focus
-        if (!target && gear.offsetParent) target = gear;
+        var target = canFocusSettingsOrigin(previousPanelFocus) ? previousPanelFocus : null;   // v155→v566：归还目标不可见不强行 focus，同时支持 position:fixed 入口
+        if (!target && canFocusSettingsOrigin(gear)) target = gear;
         if (target) { try { target.focus(); } catch (e) { } }
       }
       previousPanelFocus = null;
@@ -3203,18 +3248,33 @@
     panel.addEventListener("scroll", syncSettingsScroll, true);
     panel.addEventListener("scroll", function () { if (typeof sysmonWantRecalc === "function") sysmonWantRecalc(); }, true);
     panel.addEventListener("keydown", function (e) {
+      if (!e || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (typeof zuSettingsCoord === "object" && zuSettingsCoord) {
+        if (typeof zuSettingsCoord.hasOwnChildModal === "function" && zuSettingsCoord.hasOwnChildModal()) return;
+      }
       if (e.key === "Escape") {
         closeSettings(true);
-        e.stopPropagation();
+        if (e.preventDefault) e.preventDefault();
+        if (e.stopPropagation) e.stopPropagation();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
       } else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
         var nav = panel.querySelector(".zu-settings-nav");
-        var buttons = nav ? nav.querySelectorAll(".zu-navitem") : [];
-        var current = Array.prototype.indexOf.call(buttons, document.activeElement);
+        var rawButtons = nav ? nav.querySelectorAll(".zu-navitem") : [];
+        var buttons = [];
+        for (var bi = 0; bi < rawButtons.length; bi++) {
+          var nb = rawButtons[bi];
+          if (!nb || nb.disabled || nb.hidden) continue;
+          if (nb.style && (nb.style.display === "none" || nb.style.visibility === "hidden")) continue;
+          buttons.push(nb);
+        }
+        var current = buttons.indexOf(document.activeElement);
         if (current < 0 || !buttons.length) return;
         if (e.key === "Home") current = 0;
         else if (e.key === "End") current = buttons.length - 1;
         else current = (current + (e.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length;
-        e.preventDefault();
+        if (e.preventDefault) e.preventDefault();
+        if (e.stopPropagation) e.stopPropagation();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
         buttons[current].focus();
       }
     });
@@ -3781,6 +3841,7 @@
       /* v80：面板挂 body 后不在 bar 的 zu-light 作用域内，自带类（.panel.zu-light） */
       panel.classList.toggle("zu-light", !themeDark);
       subPanel.classList.toggle("zu-light", !themeDark);
+      if (typeof zuSettingsCoord === "object" && zuSettingsCoord && typeof zuSettingsCoord.syncTheme === "function") zuSettingsCoord.syncTheme(!themeDark);   // v566：设置遮罩随主题实时切换
       if (mpModalThemeSync) mpModalThemeSync(!themeDark);   // v132：模型拉取弹窗随主题实时换装
     }
     try {
