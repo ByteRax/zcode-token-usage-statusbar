@@ -348,7 +348,7 @@ test('manual sleep: tap only wakes (setSleep) and never starts a drag or counts 
   const { down, up } = listeners(h, actor);
   down({ button: 0, pointerId: 1, clientX: 5, clientY: 5, preventDefault() {} });
   assert.equal(actor.dragging, false, 'manual-asleep press does not start a drag');
-  assert.deepEqual(sleepCalls, [['native:glm', false]], 'tap wakes via the behavior facade');
+  assert.deepEqual(sleepCalls, [['native:g', false]], 'tap wakes via the behavior facade（petKey 是接口字母键，不是物种名）');
   up({ clientX: 5, clientY: 5 });
   assert.equal(actor.clicks.length, 0, 'waking tap does not count');
   h.ctx.zuMascotDispose();

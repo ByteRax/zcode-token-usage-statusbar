@@ -2234,11 +2234,15 @@
     return !rec || !rec.isPreview;   // 预览只演示姿态：不起弹簧/飞行/碰撞
   }
 
-  /* §1 身份键：native:<kind> / 库包键原样（interfaces.md §1），供碰撞静止判定与 C2 使用 */
+  /* §1 身份键（interfaces.md §1）：原生 native:g|c|k|d|w|m0|m1|m2（迷你三只 cowboy/shades/wizard 各计 1）、
+     第三方 = 库包键原样。物种名不是 petKey（native:glm 过不了两端同款校验正则，主进程会按 invalid 拒绝
+     sleep-set）——集成期纠正为唯一映射表；未知物种回空串，调用方按「无身份」处理。 */
+  var ZU_MASCOT_PETKEY_NATIVE = { glm: "g", clawd: "c", cat: "k", dragon: "d", whale: "w", cowboy: "m0", shades: "m1", wizard: "m2", minicrab: "m" };
   function zuMascotActorPetKey(actor) {
     if (!actor) return "";
     if (actor.entry && zuMascotIsSpriteEntry(actor.entry)) return String(actor.entry.key || "");
-    return "native:" + String(actor.kind || "");
+    var pk = Object.prototype.hasOwnProperty.call(ZU_MASCOT_PETKEY_NATIVE, actor.kind) ? ZU_MASCOT_PETKEY_NATIVE[actor.kind] : "";
+    return pk ? "native:" + pk : "";
   }
 
   /* 诊断（合同 §10.2）：__zusageDiag.pet 原地更新；raf 原声明无写点，现在物理 rAF arm=1 / 静止=0，

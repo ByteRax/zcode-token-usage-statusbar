@@ -27,10 +27,12 @@
   var ZU_PET_BHV_SLEEP_EXIT_MS = 900;
   // petKey 校验（interfaces.md §1，主进程与渲染端同款）。
   var ZU_PET_BHV_KEY_RE = /^(native:[a-z][0-2]?|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
-  // 原生物种名 → petKey 兜底映射（zuMascotActorPetKey 缺席时的降级；mini 三只共享 native:m，见 spec §1）。
+  // 原生物种名 → petKey 兜底映射（zuMascotActorPetKey 缺席时的降级；与 05-pixel-mascot.js 的
+  // ZU_MASCOT_PETKEY_NATIVE 同款：mini 三只 cowboy/shades/wizard 各计 1，见 interfaces §1）。
   var ZU_PET_BHV_NATIVE_KINDS = {
     glm: "native:g", clawd: "native:c", cat: "native:k",
-    dragon: "native:d", whale: "native:w", minicrab: "native:m"
+    dragon: "native:d", whale: "native:w", cowboy: "native:m0", shades: "native:m1", wizard: "native:m2",
+    minicrab: "native:m"
   };
   // 意图路径的危险段（02-STATE §4 / G 白名单惯例；合并与 setCfg 共用）。
   // 用字符串比较而非查表对象：对象字面量写 `__proto__: 1` 会被当原型设置而非自有键。
