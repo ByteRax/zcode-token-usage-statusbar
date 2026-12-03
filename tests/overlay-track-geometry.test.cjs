@@ -412,6 +412,57 @@ test('rule 19 overflow reconciliation is capped at 250ms with a light catch-up f
   h.window.__zusageDispose();
 });
 
+/* ---------- 验收 e-b：两道 250ms 门共用帧时钟——补账不丢 ---------- */
+/* 对账门（trackOvAt）记的是帧首的 trackNow，档位探针门（narrowCheckAt）原自取 Date.now()——比帧首晚「几何段
+ * 走到探针之前花掉的时间」。夹具用 .zu-main 的 clientWidth 读取缝模拟这段耗时：指定帧内首次读宽把假时钟
+ * 拨快 1ms（真机实测 1~15ms）。随后收窄窗口（下一条对账应进窄档），让补账帧恰好落在 trackOvAt+250：
+ * 两个时间戳差 1ms 时，对账门放行而探针门判「未到期」，欠账却已销，档位从此停在宽档（WDA-96）。 */
+function oneClockHarness() {
+  const h = harness(seededLs(RC_MASTER_OFF_SEED)), [card] = h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const geo = countComposerRects(card);
+  const now = fakeClock(h, Date.now());
+  h.runFrame();
+  const bar = findBarInCard(card), main = findMain(bar);
+  let room = 900, workThisFrame = false, bumped = false;
+  Object.defineProperty(main, 'clientWidth', { get: () => {
+    if (workThisFrame && !bumped) { bumped = true; now.v += 1; }   // 几何段耗时：只在指定帧的首次读宽拨一次
+    return room;
+  }, configurable: true });
+  const frame = work => { workThisFrame = work; bumped = false; h.runFrame(); };
+  /* 一趟带「几何段耗时」的全量对账（可用宽 900 → 宽档）；返回该帧帧首的 trackNow（= 这趟对账的 trackOvAt） */
+  const settleWide = () => { now.v += 300; room = 900; h.fireResize(geo.ta); frame(true); assert.equal(bar.classes.has('zu-narrow'), false, 'harness sanity: 900px 可用宽不进窄档'); return now.v - 1; };
+  return { h, geo, now, bar, frame, settleWide, setRoom: w => { room = w; } };
+}
+
+test('rule 19 overflow reconciliation: a catch-up frame landing exactly on the 250ms boundary still runs the tier probe (one clock for both gates)', () => {
+  const { h, geo, now, bar, frame, settleWide, setRoom } = oneClockHarness();
+  const settledAt = settleWide();
+  // 收窄到 100px（下一条对账应进窄档）；RO 信号落在节流窗口内 → 本帧只记欠账，档位不变
+  setRoom(100); now.v = settledAt + 50; h.fireResize(geo.ta); frame(false);
+  assert.equal(bar.classes.has('zu-narrow'), false, '节流窗口内的信号帧不做溢出对账（欠账记账）');
+  // 届满轻量补账帧：帧首恰为 trackOvAt+250。旧实现在这一帧销账，却因探针门按晚 1ms 的时钟判未到期而跳过档位状态机
+  now.v = settledAt + 250; frame(false);
+  assert.equal(bar.classes.has('zu-narrow'), true, '落在 250ms 边界上的补账帧必须真正跑到档位状态机（对账门放行即探针门到期）');
+  assert.equal(bar.classes.has('zu-tight'), true, '紧凑档同拍写入');
+  // 落定后静止帧零几何读取（补账没有因重试而空转）
+  const after = { rects: geo.reads, hits: h.counts.hits };
+  for (let i = 0; i < 20; i++) { now.v += 16; frame(false); }
+  assert.equal(geo.reads, after.rects, '对账落定后的 20 个静止帧零 composer 读取');
+  assert.equal(h.counts.hits, after.hits, '对账落定后的静止帧零命中测试');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
+});
+
+test('rule 19 overflow reconciliation: a resize signal frame landing exactly on the 250ms boundary still runs the tier probe (one clock for both gates)', () => {
+  const { h, geo, now, bar, frame, settleWide, setRoom } = oneClockHarness();
+  const settledAt = settleWide();
+  // 第二次尺寸信号直接落在边界帧：脏标帧走全量几何段、不经欠账分支，对账门同样恰好在这一帧放行
+  setRoom(100); now.v = settledAt + 250; h.fireResize(geo.ta); frame(false);
+  assert.equal(bar.classes.has('zu-narrow'), true, '落在 250ms 边界上的信号帧必须真正跑到档位状态机（对账门放行即探针门到期）');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
+});
+
 /* ---------- 验收 f：dispose 后无残留 observer / rAF ---------- */
 test('rule 19 lifecycle: dispose tears down the resize observer and leaves no rAF chain', () => {
   const h = harness(seededLs(RC_MASTER_OFF_SEED)), [card] = h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();

@@ -1006,9 +1006,13 @@
        * 不推进——旧实现的窄宽块由 narrowCheckAt 自节流，此处保持同款「跑不了就下次照常跑」。 */
       if (state.theme !== "default" || main.clientWidth > 0) trackOvAt = trackNow;
       /* 用脱离布局的副本量完整/紧凑自然宽度，避免 space-between 或宿主 flex
-       * 把分配到的空白误算为内容宽度。文本或字体变化才重测，不改真实条面。 */
-      if (state.theme === "default" && main.clientWidth > 0 && Date.now() - narrowCheckAt >= 250) {
-        narrowCheckAt = Date.now();
+       * 把分配到的空白误算为内容宽度。文本或字体变化才重测，不改真实条面。
+       * 两道 250ms 门共用本帧的同一个时刻：narrowCheckAt 与上面的 trackOvAt 都记 trackNow，不另取
+       * Date.now()——几何段走到这里之前先花掉 1~15ms，两个时间戳一旦相差 δ，届满补账帧恰落在
+       * [trackOvAt+250, narrowCheckAt+250) 窗口时会被对账门放行、又被这道探针门判未到期而跳过档位
+       * 状态机，欠账却已销，这次尺寸信号就此丢失（specs/perf-lag-reduction.md 规则 19）。 */
+      if (state.theme === "default" && main.clientWidth > 0 && trackNow - narrowCheckAt >= 250) {
+        narrowCheckAt = trackNow;
         var mainStyle = getComputedStyle(main);
         /* 速度格稳定占位（specs/speed-chip-stable-slot.md）：速度格外宽固定、其面文字不影响自然宽，
          * 测量签名把 .zu-live 内容与格上的全称属性（aria-label / data-zu-full，随状态与计时变化）
