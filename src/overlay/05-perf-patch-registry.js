@@ -21,6 +21,13 @@ var ZU_PATCH_VERIFIED_HOSTS = {
    * 真实会话上逐项验过：装得上、行为与规格一致、关得净、热重载单层接管；开与关的帧指标持平。
    * mask 不登记：这个版本的时间线没有 mask-image，补丁是空操作。 */
   "4.0.0": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
+  /* 2026-12-03 真机验收通过（ZCode 4.1.2 / Electron 44.7.0 / Chromium 152.0.7977.130，macOS，Apple
+   * Silicon，隔离第二实例主窗口）。同七项：逐项装上（依赖项与 throttle 同开）全 applied、卸下后无
+   * 残留 applied、配置逐字节恢复、热重载新代单层接管仍生效；空闲 A/B 交替 3×20s 帧 P95 持平
+   * （关 21.9–22.3ms / 开 21.9–22.8ms，长任务均 0）。mask 不登记：真实会话消息层 computed
+   * mask-image 为 none（v0.4.6 自检同判，补丁自动停用）。细粒度时序地板未逐项重测，与 4.0.0
+   * 同代码路径、单元测试钉住。 */
+  "4.1.2": ["throttle", "adaptive", "switchGuard", "hidden", "paneSwitch", "paneHold", "refocus"],
 };
 
 var ZU_PATCH_MARKER_KEY = "__zuPatch_";          // 目标上的标记前缀：__zuPatch_<patchId>
