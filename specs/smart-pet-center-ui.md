@@ -57,7 +57,8 @@
 - items：`{ id, label, disabled?, reason?, danger?, sep?, children?: [{id,label,disabled?,reason?}] }`；disabled 条目 `role="menuitem"` + `aria-disabled="true"` + `title=reason`，选中忽略；`children` 为二级子菜单（播放动画分类），父项 `aria-haspopup="true"` + `aria-expanded`，子菜单 flyout 优先右侧、无空间左翻、仍钳窗口。
 - **定位**：按 `anchorRect`（指针事件传 `{left,top}` 即可）先右下，底部溢出上翻、右侧溢出左翻，四周 8px 安全钳制；窗口 resize 关闭。
 - **键盘**：打开即聚焦根；↑/↓ 在可启用条目间循环，Home/End 首尾，→ 打开子菜单、← 关回，Enter/Space 选择，Esc 逐级关闭并归还焦点到 `opener`（`close(restoreFocus)`，restoreFocus=false 不归还），Tab 关闭；`contextmenu` key/Shift+F10 的**打开侧**接线属角色 C（本组件只要求以 anchorRect+opener 形式可被键盘打开）。
-- **关闭路径**：选择、Esc、Tab、外部 pointerdown、window resize、`close()`；打开期间不丢失（不因面板重绘误关）；监听全部在 open 时挂、close 时摘，无定时器。
+- **关闭路径**：选择、Esc、Tab、外部 pointerdown、window resize、`close()`；打开期间不丢失（不因面板重绘误关）；监听全部在 open 时挂、close 时摘；唯一的定时器是滚动条空闲计时（见下条，只在滚动过之后存在，close 时清）。
+- **滚动条只在滚动时显示**（v581，用户反馈「滚动的时候出现，不滚动的时候隐藏」）：条目区 `.zu-pet3-menu-list` 与子菜单 `.zu-pet3-sub` 都是 `scrollbar-width:thin` 的单一滚动区，空闲时 `scrollbar-color: transparent transparent`（滑块与轨道全透明；轨道槽位与滚动/拖动行为不变）；滚动区收到 `scroll` 即给自己加 `.zu-pet3-scrolling`（滑块显示为 `--zu-ui-c-border`），最后一次 `scroll` 后 800ms 撤销；指针按在菜单内（拖滑块、按轨道）期间不因没有 `scroll` 而隐藏，`pointerup`/`pointercancel`（window 捕获）或窗口 `blur` 即视为松手并立即撤销；`close()` 清计时器与指针标记（根整棵摘除，滚动区随之释放）；旧代（`stale()`）的计时回调自行关闭菜单，不再操作 DOM。只写标准属性 `scrollbar-color`，**不写 `::-webkit-scrollbar`**（宿主 4.1.2 = Chromium 152 支持标准属性；一旦写了 webkit 伪元素，macOS 默认的悬浮滚动条会变成常驻占位条）。系统设为「始终显示滚动条」的机器（2026-12-04 实测：槽位 11px、常驻）上空闲不再有常驻条。
 - **`onClose` 钩子**（集成期补，C2 接线用）：每条关闭路径在菜单摘除、焦点归还之后同步调用一次该实例的 `onClose`（无菜单时 `close()` 不调用；重复 `close()` 不重复；`open()` 内部替换旧单例时先调旧实例的钩子）。调用方据此即时归还「菜单打开期间让出的状态」，不必轮询 `isOpen()`；非函数忽略，钩子抛错不影响关闭。调用方要让位新菜单时应先 `isOpen()` 为真则 `close(false)`、再登记新让位、最后 `open()`——否则旧实例的还原会晚于新让位（同舞台两只伙伴时正好冲掉新让位）。
 - **不接线宠物 actor**：右键事件接到菜单是角色 C 第二轮的工作（本分片不触碰 `05-pixel-mascot.js`）；C 的调用方式见 `roles/B-integration.md`。
 

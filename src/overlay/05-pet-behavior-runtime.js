@@ -225,22 +225,24 @@
     }
 
     function bhvPlaceBubble(view, ev, el) {
-      var stageEl = view.stageEl, anchorEl = null;
-      if (ev.actor && ev.actor.el) anchorEl = ev.actor.el;
-      if (!anchorEl) {
-        var prim = bhvPrimaryActor(view);
-        if (prim && prim.el) anchorEl = prim.el;
-      }
-      if (!anchorEl && view.rec.actors && view.rec.actors.length && view.rec.actors[0].el) {
-        anchorEl = view.rec.actors[0].el;
+      var stageEl = view.stageEl, actor = null, anchorEl = null;
+      var cands = [ev.actor, bhvPrimaryActor(view), view.rec.actors && view.rec.actors[0]];
+      for (var ci = 0; ci < cands.length && !anchorEl; ci++) {
+        actor = cands[ci] || null;
+        anchorEl = actor && actor.el ? actor.el : null;
       }
       if (!stageEl.getBoundingClientRect || !anchorEl || !anchorEl.getBoundingClientRect) return;
       var sr = stageEl.getBoundingClientRect();
       var ar = anchorEl.getBoundingClientRect();
       if (!sr || !ar) return;
       var bw = el.offsetWidth || 120, bh = el.offsetHeight || 30;
-      var top = ar.top - sr.top - bh - 6;
-      if (top < 2) top = ar.bottom - sr.top + 6;   // 上方放不下下翻
+      // 贴可见头顶（v581）：底边停在头顶上方 6px。停靠舞台只有伙伴盒子那么高，气泡要溢出到舞台上方
+      //（舞台 overflow:visible），所以上界看视口而不是舞台顶——只有连视口上沿都放不下才下翻到伙伴下方
+      var head = typeof zuMascotHeadTop === "function" ? +zuMascotHeadTop(actor) : 0;
+      if (!isFinite(head) || head < 0) head = 0;
+      var vy = ar.top + head - bh - 6;
+      if (vy < 8) vy = ar.bottom + 6;
+      var top = vy - sr.top;
       var left = ar.left - sr.left + ar.width / 2 - bw / 2;
       var pad = 4;
       if (left < pad) left = pad;

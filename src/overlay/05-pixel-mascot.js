@@ -507,13 +507,15 @@
     return layers.filter(Boolean);
   }
 
+  // 回传本帧实际绘制的最上行（画布 px；-1 = 什么都没画）：气泡贴可见头顶用，见 zuMascotHeadTop
   function zuMascotDraw(ctx, kind, pose, tickIdx, opts) {
-    if (!ctx) return;
+    if (!ctx) return -1;
     var pal = ZU_MASCOT_PALS[kind] || ZU_MASCOT_PALS.clawd;
     var layers = zuMascotBuildLayers(kind, pose, tickIdx, opts);
     var isMini = zuMascotIsMiniKind(kind);
     var ox = isMini ? 2 : 4, oy = isMini ? 6 : 7, px = isMini ? ZU_MASCOT_MINI_PX : ZU_MASCOT_PX, lf = "";
     var isChroma = kind === "cat" && (pose === "chroma" || (opts && opts.chroma));
+    var top = -1;
     for (var li = 0; li < layers.length; li++) {
       var part = layers[li];
       for (var ry = 0; ry < part.rows.length; ry++) {
@@ -529,16 +531,35 @@
             var rc = zuMascotHslRgb(hue, 88, light);
             if (rc !== lf) { ctx.fillStyle = rc; lf = rc; }
             ctx.fillRect((ox + part.ox + rx) * px, py, px, px);
+            if (top < 0 || py < top) top = py;
             continue;
           }
           var run = 1;
           while (rx + run < row.length && row[rx + run] !== "." && row[rx + run] !== " " && pal[row[rx + run]] === col) run++;
           if (col !== lf) { ctx.fillStyle = col; lf = col; }
           ctx.fillRect((ox + part.ox + rx) * px, py, px * run, px);
+          if (top < 0 || py < top) top = py;
           rx += run - 1;
         }
       }
     }
+    return top;
+  }
+
+  // 伙伴可见头顶（相对 actor 盒顶的 px；读不到按盒顶 0）：气泡贴头顶用（05-pet-behavior-runtime 的
+  // bhvPlaceBubble）。原生像素伙伴取最近一帧实际绘制的最上行——待机精灵只占 72×56 盒子的下半段，
+  // 按盒顶放气泡会飘在半空；第三方图集伙伴取 idle 首帧不透明包围盒顶（画布顶与盒顶同高）。
+  function zuMascotHeadTop(actor) {
+    var top = -1;
+    try {
+      if (actor && actor.adapter && typeof actor.adapter.geo === "function") {
+        var g = actor.adapter.geo();
+        if (g && isFinite(g.collisionOffsetY)) top = g.collisionOffsetY;
+      } else if (actor && isFinite(actor.drawnTop)) {
+        top = actor.drawnTop;
+      }
+    } catch (e) { return 0; }
+    return top > 0 ? top : 0;
   }
 
   function zuMascotDrawHabitat(ctx, habMode, tickIdx) {
@@ -3417,7 +3438,7 @@
     }
 
     actor.ctx.clearRect(0, 0, actor.cv.width, actor.cv.height);
-    zuMascotDraw(actor.ctx, actor.kind, pose, reduced && pose === workPose ? 0 : zuMascotTickIdx + actor.idx, opts);
+    actor.drawnTop = zuMascotDraw(actor.ctx, actor.kind, pose, reduced && pose === workPose ? 0 : zuMascotTickIdx + actor.idx, opts);
   }
 
   function zuMascotStepChromaFx(rec, actors, sw, now, reduced) {

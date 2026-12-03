@@ -5,6 +5,8 @@
  * 定位按 anchorRect（指针坐标或元素 rect）先右下、底部溢出上翻、右侧溢出左翻、四周 8px 钳制；
  * 键盘：↑/↓/Home/End 在当前层可启用条目间循环、→ 开子菜单、← 收回、Enter/Space 选择、
  * Esc 逐级关闭、Tab 关闭，焦点归还 opener；外点 pointerdown / window resize 关闭。
+ * 滚动条只在滚动时显示（v581）：空闲时滑块透明，滚动区收到 scroll 即加 .zu-pet3-scrolling，最后一次滚动
+ * 800ms 后撤销；指针按在菜单内（拖滑块/按轨道）期间不隐藏。
  * 根 .zu-pet3-menu 挂 body：ZU_UI_ROOTS/no-drag/启动自清/OWN_LAYER_SEL 等九处登记归主 Agent
  * （roles/B-integration.md）；JS 侧先带内联 no-drag 兜底（同 .zu-pet-lib-dlg 先例）。
  * 顶层零副作用：本分片顶层只有 var/function 声明；不读 document/window、不起定时器、不注册监听。
@@ -16,6 +18,8 @@ var zuPetMenuSub = null;     /* 当前展开的二级容器（无展开为 null�
 var zuPetMenuParentBtn = null; /* 展开子菜单的父条目 */
 var zuPetMenuState = null;   /* { items, onSelect, opener, onClose } */
 var petMenuOpener = null;    /* 打开时的焦点元素，关闭时归还 */
+var zuPetMenuScrollTimer = 0;    /* 滚动条空闲计时器句柄（0 = 无），见 petMenuScrollArm */
+var zuPetMenuScrollHeld = false; /* 指针按在菜单内（拖滑块/按轨道）期间滚动条不因无 scroll 而隐藏 */
 function petMenuDoc() { return typeof document !== "undefined" ? document : null; }
 function petMenuWin() { return typeof window !== "undefined" ? window : null; }
 function petMenuStale() { return typeof stale === "function" && stale(); }
@@ -91,6 +95,7 @@ function petMenuOpenSub(parentBtn) {
   sub.className = "zu-pet3-sub";
   sub.setAttribute("role", "menu");
   sub.setAttribute("tabindex", "-1");
+  sub.addEventListener("scroll", petMenuOnScroll, { passive: true });   /* 子菜单随根一起摘除，监听随之释放 */
   zuPetMenuEl.appendChild(sub);
   zuPetMenuSub = sub;
   zuPetMenuParentBtn = parentBtn;
@@ -182,7 +187,11 @@ function zuPetMenuOpen(opts) {
   zuPetMenuList.className = "zu-pet3-menu-list";
   petMenuRenderItems(zuPetMenuList, o.items || []);
   root.appendChild(zuPetMenuList);
-  root.addEventListener("pointerdown", function (e) { if (e && e.stopPropagation) e.stopPropagation(); });
+  zuPetMenuList.addEventListener("scroll", petMenuOnScroll, { passive: true });
+  root.addEventListener("pointerdown", function (e) {
+    if (e && e.stopPropagation) e.stopPropagation();
+    zuPetMenuScrollHeld = true;   /* 拖滑块/按轨道期间滚动条保持可见，松手见 petMenuOnPointerUp */
+  });
   root.addEventListener("click", function (e) {
     var target = e && e.target;
     var item = null;
@@ -204,7 +213,12 @@ function zuPetMenuOpen(opts) {
   doc.addEventListener("keydown", petMenuOnKey, true);
   doc.addEventListener("pointerdown", petMenuOutside, true);
   var win = petMenuWin();
-  if (win && typeof win.addEventListener === "function") win.addEventListener("resize", petMenuOnResize);
+  if (win && typeof win.addEventListener === "function") {
+    win.addEventListener("resize", petMenuOnResize);
+    win.addEventListener("pointerup", petMenuOnPointerUp, true);
+    win.addEventListener("pointercancel", petMenuOnPointerUp, true);
+    win.addEventListener("blur", petMenuOnPointerUp);
+  }
   return { close: function (restoreFocus) { return zuPetMenuClose(restoreFocus); } };
 }
 function zuPetMenuClose(restoreFocus) {
@@ -214,8 +228,15 @@ function zuPetMenuClose(restoreFocus) {
     doc.removeEventListener("keydown", petMenuOnKey, true);
     doc.removeEventListener("pointerdown", petMenuOutside, true);
   }
-  if (win && typeof win.removeEventListener === "function") win.removeEventListener("resize", petMenuOnResize);
+  if (win && typeof win.removeEventListener === "function") {
+    win.removeEventListener("resize", petMenuOnResize);
+    win.removeEventListener("pointerup", petMenuOnPointerUp, true);
+    win.removeEventListener("pointercancel", petMenuOnPointerUp, true);
+    win.removeEventListener("blur", petMenuOnPointerUp);
+  }
   petMenuCloseSub();
+  petMenuScrollClear();
+  zuPetMenuScrollHeld = false;
   var root = zuPetMenuEl;
   zuPetMenuEl = null; zuPetMenuList = null;
   var st = zuPetMenuState;
@@ -228,6 +249,43 @@ function zuPetMenuClose(restoreFocus) {
   }
   if (st && typeof st.onClose === "function") { try { st.onClose(); } catch (eC) { } }
   return !!(root || st);
+}
+/* ---------- 滚动条显隐（v581）：滚动时显示滑块，停手 800ms 隐藏 ---------- */
+function petMenuScrollClear() {
+  var win = petMenuWin();
+  if (zuPetMenuScrollTimer && win) { try { win.clearTimeout(zuPetMenuScrollTimer); } catch (e) { } }
+  zuPetMenuScrollTimer = 0;
+}
+function petMenuScrollHide() {
+  var root = zuPetMenuEl;
+  if (!root || typeof root.querySelectorAll !== "function") return;
+  var marked = root.querySelectorAll(".zu-pet3-scrolling");
+  for (var i = 0; i < marked.length; i++) marked[i].classList.remove("zu-pet3-scrolling");
+}
+function petMenuScrollArm() {
+  petMenuScrollClear();
+  var win = petMenuWin();
+  if (!win || typeof win.setTimeout !== "function") return;
+  zuPetMenuScrollTimer = win.setTimeout(function () {
+    zuPetMenuScrollTimer = 0;
+    if (!zuPetMenuState) return;
+    if (petMenuStale()) { zuPetMenuClose(false); return; }   /* 热更旧代：自己收尾，不再碰 DOM */
+    if (zuPetMenuScrollHeld) { petMenuScrollArm(); return; }   /* 还按着：等松手 */
+    petMenuScrollHide();
+  }, 800);
+}
+function petMenuOnScroll(e) {
+  if (petMenuStale() || !zuPetMenuState) return;
+  var t = e && e.target;
+  if (t && t.classList && !t.classList.contains("zu-pet3-scrolling")) t.classList.add("zu-pet3-scrolling");
+  petMenuScrollArm();
+}
+function petMenuOnPointerUp() {
+  if (!zuPetMenuState || !zuPetMenuScrollHeld) return;
+  zuPetMenuScrollHeld = false;
+  if (!zuPetMenuScrollTimer) return;
+  petMenuScrollClear();   /* 松手后位置不再变：不必再等空闲计时 */
+  petMenuScrollHide();
 }
 function petMenuOnKey(e) {
   if (petMenuStale()) { zuPetMenuClose(false); return; }   /* 热更旧代不再吞键 */

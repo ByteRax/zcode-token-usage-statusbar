@@ -1088,3 +1088,45 @@ test('v566: a dialog pinned near the window top hides the stage via polite', () 
   assert.equal(stage.getAttribute('data-polite'), null);
   h.ctx.document.querySelectorAll = realQSA;
 });
+
+test('zuMascotDraw returns the topmost painted row and zuMascotHeadTop feeds the bubble anchor (v581)', () => {
+  const h = createHarness({ mascotRoster: { g: 1 } });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0], actor = rec.actors[0];
+  const now = Date.now();
+  Object.assign(actor, { x: 100, y: 0, walkSteps: 0, lastActiveAt: now, nextExtraAt: now + 60000 });
+  h.ctx.zuMascotRenderActor(rec, actor, '', now, 1, false);
+  const idleTop = Math.min(...actor.cv._drawCalls.map(c => c.y));
+  assert.ok(actor.cv._drawCalls.length > 0, 'the idle frame paints');
+  assert.equal(actor.drawnTop, idleTop, 'drawnTop is the topmost painted row of this frame');
+  assert.ok(actor.drawnTop > 0 && actor.drawnTop < 40, 'the idle sprite starts below the box top (the bubble must not float): ' + actor.drawnTop);
+  assert.equal(h.ctx.zuMascotHeadTop(actor), actor.drawnTop, 'native pet: head top = last painted top');
+
+  // 换一帧（睡姿）：记录跟着本帧走，而不是停在上一帧
+  const before = actor.cv._drawCalls.length;
+  h.ctx.zuMascotRenderActor(rec, actor, '', now + 61000, 1, false);
+  const sleepTop = Math.min(...actor.cv._drawCalls.slice(before).map(c => c.y));
+  assert.ok(actor.cv._drawCalls.length > before, 'the sleeping frame paints');
+  assert.equal(actor.drawnTop, sleepTop, 'drawnTop tracks the latest frame');
+  assert.ok(actor.drawnTop !== idleTop, 'sleeping frame has its own top: ' + actor.drawnTop + ' vs idle ' + idleTop);
+
+  // 直接调用：回传值 = 本帧最上行；没有 ctx 回 -1
+  const calls = [];
+  const top = h.ctx.zuMascotDraw({ fillRect: (x, y, w, height) => calls.push({ y }) }, 'glm', 'idle', 1, {});
+  assert.ok(calls.length > 0);
+  assert.equal(top, Math.min(...calls.map(c => c.y)));
+  assert.equal(h.ctx.zuMascotDraw(null, 'glm', 'idle', 1, {}), -1);
+
+  // 头顶读取的回退：没有可用的绘制记录按盒顶 0；图集伙伴取不透明包围盒顶
+  const head = h.ctx.zuMascotHeadTop;
+  assert.equal(head(null), 0);
+  assert.equal(head({}), 0);
+  assert.equal(head({ drawnTop: -1 }), 0, 'nothing painted → box top');
+  assert.equal(head({ drawnTop: 20 }), 20);
+  assert.equal(head({ drawnTop: 20, adapter: { geo: () => ({ collisionOffsetY: 12 }) } }), 12, 'sprite atlas bounds win over drawnTop');
+  assert.equal(head({ adapter: { geo: () => ({ collisionOffsetY: -3 }) } }), 0, 'negative offset clamps to the box top');
+  assert.equal(head({ adapter: { geo: () => ({ collisionOffsetY: NaN }) } }), 0);
+  assert.equal(head({ adapter: { geo: () => ({}) }, drawnTop: 9 }), 0, 'an adapter without bounds does not fall back to drawnTop');
+  assert.equal(head({ adapter: { geo() { throw new Error('boom'); } } }), 0);
+});

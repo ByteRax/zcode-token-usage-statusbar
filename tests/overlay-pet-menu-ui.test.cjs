@@ -397,3 +397,111 @@ test('上游文本不进 HTML：标题/条目文本走 textContent；条目区�
   assert.ok(list, '存在条目滚动容器');
   ctx.zuPetMenu.close();
 });
+
+/* ---------- 滚动条只在滚动时显示（v581，specs/smart-pet-center-ui.md §7） ---------- */
+function fakeWinTimers(win) {
+  const T = { seq: 1, live: new Map() };
+  win.setTimeout = (fn, ms) => { const id = T.seq++; T.live.set(id, { fn, ms }); return id; };
+  win.clearTimeout = (id) => { T.live.delete(id); };
+  /* 触发全部在途计时器并回传各自的时长 */
+  T.fire = () => { const pend = [...T.live.values()]; T.live.clear(); return pend.map((t) => { t.fn(); return t.ms; }); };
+  return T;
+}
+function fireScroll(el) { (el.listeners.scroll || []).slice().forEach((f) => f({ type: 'scroll', target: el })); }
+function openScrollMenu(ctx) {
+  return ctx.zuPetMenu.open({
+    anchorRect: { left: 0, top: 0 },
+    title: 'T',
+    items: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B', children: [{ id: 'b1', label: 'B1' }] }],
+    onSelect() {},
+  });
+}
+test('滚动条样式：空闲透明、.zu-pet3-scrolling 才给滑块颜色、只写标准属性不写 webkit 伪元素', () => {
+  const dom = readOverlayPart('06-instance-dom-and-styles.js');
+  const listRule = dom.match(/"\.zu-pet3-menu-list\{[^}]*\}"/)[0];
+  assert.ok(/scrollbar-width:thin;scrollbar-color:transparent transparent/.test(listRule), listRule);
+  const subRule = dom.match(/"\.zu-pet3-sub\{[^}]*\}"/)[0];
+  assert.ok(/overflow:auto;scrollbar-width:thin;scrollbar-color:transparent transparent;/.test(subRule), '子菜单同样空闲透明');
+  assert.ok(dom.includes('".zu-pet3-scrolling{scrollbar-color:var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.45))) transparent}"'), '滚动时滑块走语义 Token 包装');
+  // 只扫以这三个选择器开头的样式字符串字面量（注释里会提到 ::-webkit-scrollbar，不算）
+  const literals = [...dom.matchAll(/"(\.zu-pet3-(?:menu|sub|scrolling)[^"]*)"/g)].map((m) => m[1]);
+  assert.ok(literals.length >= 4, '规则本身要能被上面的扫描读到：' + literals.length);
+  for (const lit of literals) assert.ok(!lit.includes('::-webkit-scrollbar'), '写了 webkit 伪元素会把 macOS 悬浮滚动条变成常驻占位条：' + lit.slice(0, 60));
+});
+test('滚动条显隐：空闲无标记无计时器；scroll 加标记并只挂一个 800ms 计时器，到点撤销', () => {
+  const ctx = mkCtx(); load(ctx);
+  const T = fakeWinTimers(ctx.__win);
+  const handle = openScrollMenu(ctx);
+  const root = ctx.zuPetMenuEl, list = root.querySelector('.zu-pet3-menu-list');
+  assert.ok(!list.classList.contains('zu-pet3-scrolling'), '打开时不显示滚动条');
+  assert.equal(T.live.size, 0, '没滚动过就不该有计时器');
+  fireScroll(list);
+  assert.ok(list.classList.contains('zu-pet3-scrolling'), '滚动即显示');
+  assert.equal(T.live.size, 1);
+  assert.deepEqual([...T.live.values()].map((t) => t.ms), [800]);
+  assert.deepEqual(T.fire(), [800]);
+  assert.ok(!list.classList.contains('zu-pet3-scrolling'), '停手 800ms 后隐藏');
+  assert.equal(T.live.size, 0);
+  fireScroll(list); fireScroll(list); fireScroll(list);
+  assert.equal(T.live.size, 1, '连续滚动只保留一个计时器');
+  handle.close();
+  assert.equal(T.live.size, 0, 'close 清计时器');
+});
+test('滚动条显隐：close 之后迟到的计时回调不动 DOM；window 的 pointerup/pointercancel/blur 监听随 close 摘除', () => {
+  const ctx = mkCtx(); load(ctx);
+  const T = fakeWinTimers(ctx.__win);
+  const handle = openScrollMenu(ctx);
+  const list = ctx.zuPetMenuEl.querySelector('.zu-pet3-menu-list');
+  fireScroll(list);
+  const late = [...T.live.values()][0].fn;
+  handle.close();
+  for (const t of ['pointerup', 'pointercancel', 'blur', 'resize']) assert.equal((ctx.__win.listeners[t] || []).length, 0, t + ' 监听摘除');
+  const root = ctx.zuPetMenuEl;
+  assert.doesNotThrow(() => late());
+  assert.equal(ctx.zuPetMenu.isOpen(), false);
+  assert.equal(root, null, 'close 已清根引用');
+});
+test('滚动条显隐：指针按在菜单内（拖滑块/按轨道）过了空闲时间也不隐藏，pointerup 立即隐藏', () => {
+  const ctx = mkCtx(); load(ctx);
+  const T = fakeWinTimers(ctx.__win);
+  openScrollMenu(ctx);
+  const root = ctx.zuPetMenuEl, list = root.querySelector('.zu-pet3-menu-list');
+  (root.listeners.pointerdown || []).forEach((f) => f({ stopPropagation() {} }));
+  fireScroll(list);
+  assert.deepEqual(T.fire(), [800]);
+  assert.equal(T.live.size, 1, '还按着：计时器重新挂上');
+  assert.ok(list.classList.contains('zu-pet3-scrolling'), '还按着：滚动条保持可见');
+  (ctx.__win.listeners.pointerup || []).slice().forEach((f) => f({}));
+  assert.equal(T.live.size, 0, '松手：位置不再变，清计时器');
+  assert.ok(!list.classList.contains('zu-pet3-scrolling'), '松手即隐藏');
+  assert.doesNotThrow(() => (ctx.__win.listeners.pointerup || []).slice().forEach((f) => f({})), '没有按着时 pointerup 是空操作');
+  assert.equal(ctx.zuPetMenu.isOpen(), true, 'pointerup 不关菜单');
+});
+test('滚动条显隐：子菜单滚动只标记子菜单自己，不标记一级条目区', () => {
+  const ctx = mkCtx(); load(ctx);
+  const T = fakeWinTimers(ctx.__win);
+  openScrollMenu(ctx);
+  const list = ctx.zuPetMenuEl.querySelector('.zu-pet3-menu-list');
+  ctx.petMenuOpenSub(itemByText(ctx, 'B'));
+  const sub = ctx.zuPetMenuSub;
+  assert.ok(sub && sub.listeners.scroll && sub.listeners.scroll.length === 1, '子菜单挂了 scroll 监听');
+  fireScroll(sub);
+  assert.ok(sub.classList.contains('zu-pet3-scrolling'));
+  assert.ok(!list.classList.contains('zu-pet3-scrolling'));
+  assert.equal(T.live.size, 1);
+  ctx.zuPetMenu.close();
+  assert.equal(T.live.size, 0);
+});
+test('滚动条显隐：热更旧代的计时回调自己关闭菜单，不再操作 DOM', () => {
+  const ctx = mkCtx(); load(ctx);
+  const T = fakeWinTimers(ctx.__win);
+  openScrollMenu(ctx);
+  const list = ctx.zuPetMenuEl.querySelector('.zu-pet3-menu-list');
+  fireScroll(list);
+  ctx.stale = () => true;
+  assert.deepEqual(T.fire(), [800]);
+  assert.equal(ctx.zuPetMenu.isOpen(), false, '旧代菜单已关');
+  assert.ok(!list.isConnected, '根已从 body 摘除');
+  fireScroll(list);
+  assert.equal(T.live.size, 0, '旧代不再挂计时器');
+});

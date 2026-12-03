@@ -730,3 +730,75 @@ test('integration: first bhv-get is watchdog-free (ms=0); lost reply re-issued b
   h.bhv.tick(h.clock.value);
   assert.equal(client.pending.length, 0, '已加载后不再读');
 });
+
+/* ---------- 气泡贴可见头顶（v581，specs/smart-pet-behavior.md §4） ---------- */
+/* 真机几何（2026-12-04，1490×958）：停靠舞台 [381,340,1043,56] 与伙伴盒子同高，待机精灵只占盒子下半段 */
+const DOCK_STAGE = { left: 381, top: 340, width: 1043, height: 56 };
+const DOCK_ACTOR = { left: 814, top: 341, width: 72, height: 56, bottom: 397, right: 886 };
+function placeCase(h, stageRect, actorRect, bubbleH, headStub, nActors) {
+  h.stage._rect = stageRect;
+  if (headStub) h.sandbox.zuMascotHeadTop = headStub;
+  const mk = h.docStub.createElement;
+  h.docStub.createElement = (t) => { const e = mk(t); e.offsetWidth = 200; e.offsetHeight = bubbleH; return e; };
+  const r = h.rec('glm');
+  for (let i = 1; i < (nActors || 1); i++) r.actors.push(h.actor(i % 2 ? 'cat' : 'whale'));
+  r.actors.forEach((a) => { a.el._rect = actorRect; });
+  return r;
+}
+test('bubble hugs the head: the docked stage is only as tall as the pet box, the bubble overflows above it', () => {
+  const h = makeHarness({ client: makeClient() });
+  loadWithDoc(h);
+  const r = placeCase(h, DOCK_STAGE, DOCK_ACTOR, 31);
+  h.bhv.say(r, null, 'work', '工作中', { mergeKey: 'work:s1' });
+  const el = h.bubbles()[0];
+  // 旧版以舞台顶为上界：341 − 340 − 31 − 6 < 2 → 下翻到 397 − 340 + 6 = 63（压住状态条）
+  assert.equal(el.style.top, '-36px', 'top = actorTop − bubbleH − 6 − stageTop（舞台内为负 = 溢出到舞台上方）');
+  assert.equal(el.style.left, '369px', 'left = actorLeft + 36 − 100 − stageLeft');
+  assert.equal(el.parentNode, h.stage, '仍是舞台内元素（不做 body 级登记）');
+});
+test('bubble hugs the visible head: zuMascotHeadTop lifts the anchor off the box top for the speaking actor', () => {
+  const h = makeHarness({ client: makeClient() });
+  loadWithDoc(h);
+  const seen = [];
+  const r = placeCase(h, DOCK_STAGE, DOCK_ACTOR, 31, (actor) => { seen.push(actor); return actor.drawnTop; }, 3);
+  r.actors[2].drawnTop = 20;
+  h.bhv.say(r, r.actors[2], 'whisper', '碎碎念', { mergeKey: 'whisper' });
+  assert.deepEqual(seen, [r.actors[2]], 'head lookup gets the anchor actor');
+  // 视口里气泡底 = 341 + 20 − 6 = 355；舞台内 top = 355 − 31 − 340 = −16
+  assert.equal(h.bubbles()[0].style.top, '-16px');
+  assert.equal(h.bubbles()[0].style.left, '369px');
+  // 锚点位移 >8px → 重排，仍按头顶
+  r.actors[2].drawnTop = 34;   // 例如睡下
+  r.actors[2].el._rect = Object.assign({}, DOCK_ACTOR, { left: 900, right: 972 });
+  h.bhv.tick(h.clock.value + 100);
+  // 视口里气泡底 = 341 + 34 − 6 = 369 → 舞台内 top = 369 − 31 − 340 = −2；left = 900 + 36 − 100 − 381 = 455
+  assert.equal(h.bubbles()[0].style.top, '-2px');
+  assert.equal(h.bubbles()[0].style.left, '455px');
+  assert.deepEqual(seen, [r.actors[2], r.actors[2]]);
+});
+test('bubble head top: non-finite or negative values fall back to the box top', () => {
+  for (const [bad, name] of [[NaN, 'NaN'], [-5, 'negative'], [undefined, 'undefined'], ['18', 'string']]) {
+    const h = makeHarness({ client: makeClient() });
+    loadWithDoc(h);
+    const r = placeCase(h, DOCK_STAGE, DOCK_ACTOR, 31, () => bad);
+    h.bhv.say(r, null, 'work', '工作中', { mergeKey: 'work:s1' });
+    const want = name === 'string' ? '-18px' : '-36px';   // "18" 是数字串 → 18；其余按盒顶
+    assert.equal(h.bubbles()[0].style.top, want, name);
+  }
+});
+test('bubble flips below only when it would cross the viewport top (free-dock stage: stage top = viewport top)', () => {
+  const FREE = { left: 0, top: 0, width: 1200, height: 800 };
+  const head = (actor) => actor.drawnTop || 0;
+  const run = (actorTop, bubbleH) => {
+    const h = makeHarness({ client: makeClient() });
+    loadWithDoc(h);
+    const r = placeCase(h, FREE, { left: 300, top: actorTop, width: 72, height: 56, bottom: actorTop + 56, right: 372 }, bubbleH, head);
+    r.actors[0].drawnTop = 20;
+    h.bhv.say(r, null, 'work', '工作中', { mergeKey: 'work:s1' });
+    return h.bubbles()[0].style.top;
+  };
+  assert.equal(run(25, 31), '8px', 'bubble top = 25 + 20 − 31 − 6 = 8：贴头顶');
+  assert.equal(run(20, 31), '82px', 'bubble top = 3 < 8 → 下翻到伙伴下方：76 + 6');
+  assert.equal(run(100, 31), '83px', '自由停放位离视口顶远：100 + 20 − 31 − 6');
+  assert.equal(run(100, 49), '65px', '两行气泡同样贴头顶：100 + 20 − 49 − 6');
+});
