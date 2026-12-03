@@ -1,6 +1,12 @@
-# ZCode 增强：队列卡住自动执行（v582）
+# ZCode 增强：队列卡住自动执行（v582）与分区聚合（v583）
 
 ⚙ 设置面板新增「ZCode 增强」分区（basics 组，提示词增强之后）；首个功能项「会话结束后自动执行排队问题」解决宿主 v4 队列的自动执行闸门卡死问题。
+
+## 分区构成（v583 聚合搬迁，用户规格）
+
+v583 起本分区聚合原「通用」区的桌面宿主增强开关，行为键（localStorage）、行级 mobileMode 门与文案逐字节不变，仅分区归属变化：
+
+后台运行中标识（`zu-task-bg-badge` / `zusage3.taskBgBadge`）、项目行运行转圈（`zu-proj-run-spin` / `projRunSpin`）、会话行运行转圈（`zu-sess-run-spin` / `sessRunSpin`）、平滑打字光标（`zu-smooth-caret-cfg` / `smoothCaret`）、自定义项目图标（`zu-pico-enable`，含 `zu-pico-status-line` 状态行）、项目完整路径（`zu-pp-enable` / `projPath`）、命令中心加宽（`zu-cmdk-widen` / `cmdkW`）。09 分片的 change 处理与 syncPanel 回填按类名认领、不分分区，零改动；整分区在移动远控页隐藏（`zuSectionMobileOnly`），与各行原有的「远控页不渲染」语义一致。
 
 ## 背景：宿主闸门语义（2026-12-04 实测定案）
 

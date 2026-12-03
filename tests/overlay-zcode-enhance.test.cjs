@@ -43,6 +43,22 @@ test("section body renders the toggle row before stats", () => {
   assert.ok(frag.includes("Auto-run stuck queue items"), "英文标题");
 });
 
+test("v583 moved rows live in ZCode 增强, not in 通用", () => {
+  const moved = [
+    'class="zu-task-bg-badge"', 'class="zu-proj-run-spin"', 'class="zu-sess-run-spin"',
+    'class="zu-smooth-caret-cfg"', 'class="zu-pico-enable"', 'class="zu-pp-enable"', 'class="zu-cmdk-widen"',
+  ];
+  const enh = sliceOverlay('data-sec="zcode-enhance"', 'data-sec="stats"');
+  for (const cls of moved) assert.ok(enh.includes(cls), cls + " 已迁入 ZCode 增强");
+  assert.ok(enh.includes('zu-pico-status-line'), "项目图标状态行随行迁入");
+  const general = sliceOverlay('data-sec="general"', 'data-sec="mascot"');
+  for (const cls of moved) assert.ok(!general.includes(cls), cls + " 已离开通用区");
+  /* 迁入行保留行级 mobileMode 门（远控页不渲染这些行，overlay-settings 有契约）；pp/cmdk 原本无门 */
+  assert.ok(enh.includes('mobileMode !== "undefined" && mobileMode ? "" :'), "行级移动端门保留");
+  /* pp→cmdk 相对顺序（overlay-cmdk-widen 的 panel 内断言依赖） */
+  assert.ok(enh.indexOf('zu-pp-enable') < enh.indexOf('zu-cmdk-widen'), "pp 在 cmdk 之前");
+});
+
 test("toggle defaults off; explicit LS '1' turns it on; persist writes both", () => {
   const loadSrc = sliceOverlay('if (ls(LS.qAutorun, "") === "1") state.qAutorun = 1;', "if (ls(LS.smoothCaret");
   const off = { state: {}, LS: { qAutorun: "zusage3.qAutorun" }, ls: () => "" };
