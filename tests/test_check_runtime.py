@@ -433,7 +433,13 @@ class HeavyRunLockTests(unittest.TestCase):
         self.assertEqual(check_runtime.default_lock_path(wt), check_runtime.default_lock_path(repo))
         # 从符号链接后的路径进去，也落到同一个规范路径
         link = Path(tmp.name) / "repo-link"
-        os.symlink(str(repo), str(link))
+        try:
+            os.symlink(str(repo), str(link))
+        except OSError as e:
+            # 同 test_renderer_bridge：建目录符号链接在 Windows 无特权时抛 WinError 1314，按环境跳过
+            if sys.platform == "win32" and (getattr(e, "winerror", None) == 1314 or e.errno == errno.EPERM):
+                self.skipTest("Windows 无符号链接特权（WinError 1314）")
+            raise
         self.addCleanup(lambda: os.unlink(str(link)))
         self.assertEqual(check_runtime.resolve_git_common_dir(link), main_common)
 

@@ -196,7 +196,7 @@ def _cleanup_tempdir(tmp):
     try:
         tmp.cleanup()
     except OSError:
-        _sleep(0.5)
+        time.sleep(0.5)   # v581 顺修：原写成 _sleep(0.5)，模块里并无此名——重试路径首次真触发即 NameError
         shutil.rmtree(tmp.name, ignore_errors=True)
 
 
@@ -318,6 +318,25 @@ class _FakeLock:
 
     def release(self):
         self.released += 1
+
+
+class CleanupTempdirTests(unittest.TestCase):
+    def test_retries_then_falls_back_to_best_effort_rmtree_on_oserror(self):
+        # Windows 上刚被整树终止的子进程可能仍持有日志句柄：cleanup 抛 OSError 时退避一次再尽力
+        # rmtree，清理失败不压过测试结论。重试路径曾因写成未定义的 _sleep 首次触发即 NameError
+        # （2026-12-04 实测），此用例把它锁进常规覆盖。
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        (base / "step-sleepy.log").write_text("x", encoding="utf-8")
+
+        class _HeldDir:
+            name = str(base)
+
+            def cleanup(self):
+                raise PermissionError(32, "另一个程序正在使用此文件")
+
+        _cleanup_tempdir(_HeldDir())   # 不应抛
+        self.assertFalse(base.exists(), "兜底 rmtree 应清掉残留目录")
 
 
 class CheckAllParseTests(unittest.TestCase):
@@ -1350,9 +1369,12 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
             return proc, job, note or "注入的降级说明（测试）"
 
         self._patch("_spawn", side_effect=spawn_with_note)
+        # 与同类 main() 用例一致用假进程桩：真 spawn 在预检里要起真 node，Windows 开发机 PATH 没有
+        # node 时只会走到「node 起不来」的失败路径（退出码 1），测不到降级说明这条不变量
+        popen, _, _, _ = _fake_popen({})
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = check_all.main(["--quick", "--report-json", str(target)])
+            code = check_all.main(["--quick", "--report-json", str(target)], popen=popen)
         self.assertEqual(code, 0)
         report = json.loads(target.read_text(encoding="utf-8"))
         self.assertEqual(report["resources"]["degraded"], ["注入的降级说明（测试）"])
@@ -1377,9 +1399,10 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
     def test_windows_without_a_process_table_is_not_counted_as_degraded(self):
         target = Path(self._scratch.name) / "win-nops.json"
         self._patch("ps_table", return_value=None)
+        popen, _, _, _ = _fake_popen({})   # 同上：预检里的 node 命令用假进程桩，不依赖 PATH 里有 node
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = check_all.main(["--quick", "--report-json", str(target)])
+            code = check_all.main(["--quick", "--report-json", str(target)], popen=popen)
         self.assertEqual(code, 0)
         report = json.loads(target.read_text(encoding="utf-8"))
         self.assertEqual(report["resources"]["watchdog"], "full", "Windows 没有进程表是常态，不算看门狗降级")

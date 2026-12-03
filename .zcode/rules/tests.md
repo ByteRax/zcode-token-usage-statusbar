@@ -15,6 +15,7 @@
 - 共享文件改动后先跑测试再 `sync_plugin.py`（副本同步断言在漂移时会红），`--check` 只验语法/漂移不验行为。
 - 全量基线不在活跃工作树后台串行跑：后跑的一段（启动晚几十秒）会读到中途已修改的中间态出假红（先例：「根已改、副本未 sync」窗口使 test_plugin_contract 假红，issue #248）；真基线另开干净临时检出单独跑，绿/红结论只对跑瞬间的树负责；基线进行中冻结对被测树的编辑（unittest discover 启动后仍逐模块 import，撞中间态文件报假失败）。
 - 挂死 / 失控用例的排查与运行护栏：`node --test` 运行器为每个测试文件另起一个子进程，只对运行器超时或 `SIGKILL`（`spawnSync` 的 `timeout`、`spawn().kill()`、`timeout` 命令）时，子进程会被过继给 launchd 继续跑——2026-11-28 四个这样的孤儿测试进程合计涨到约 408 GiB，把 48 GB 的机器吃到 watchdog panic。全量一律走 `scripts/check_all.py`（带进程树内存看门狗：任一进程常驻内存超过 2048 MB 即整树终止并记失败，`--mem-mb` 调整；POSIX 按进程表加独占进程组，Windows 用 Job Object，取不到时报告里如实标 degraded）；单文件排查用 `python3 -B scripts/check_all.py [--mem-mb N] [--timeout S] --guard -- node --test tests/x.test.cjs`，或直跑 `node --test-name-pattern=<用例> tests/x.test.cjs`（单进程，没有可成为孤儿的子进程）。已知会挂或会涨内存的用例，不在没有护栏的情况下直接跑。完整 / 选测检查拿不到跨 worktree 互斥锁是退出码 4（BLOCKED，什么都没跑），要与 1（FAILED，跑了且有失败）分开处理。
+- `scripts/check_all.py` 不带真机套件防护：`tests/overlay-git-geometry.test.cjs` 与 `tests/overlay-quota-geometry.test.cjs` 靠 `curl` 探测 `127.0.0.1:9229` 决定是否接管运行中的真实 ZCode 窗口（改视口、经 live-window-lock 互斥），一键跑不会替你挡。机器上有运行中的客户端时，全量/选测前给 PATH 前置一个连不上该端口的 curl 桩目录，或显式排除这两个文件；PATH 元素必须写 POSIX 形式 `/d/...`——`D:/...` 会被 MSYS 按冒号拆分静默丢弃，桩失效且无报错。单独跑几何套件则要求窗口可见、键鼠空闲。
 
 ## 2. 隔离接缝与替身陷阱
 
