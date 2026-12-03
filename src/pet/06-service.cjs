@@ -166,6 +166,13 @@ function createPetLibrary(deps) {
     return Promise.resolve().then(function () { return push(wc, msg); }).catch(function () { return false; });
   }
 
+  /* H 受信动画扩展（specs/smart-pet-animations.md；roles/H-integration.md §1.3）：装配送块 io——petAnimExtRoutePre
+   * 复用与 handleGetAsset 逐字节同款的回执 + chunk/chunk-end 协议送内置扩展图集。分片缺席（子集夹具）时
+   * typeof 守卫跳过；14 分片自带 io 不全 → 置空的降级（RoutePre 恒 false，落回原 get-asset 流程）。 */
+  if (typeof petAnimExtSetIo === "function") {
+    try { petAnimExtSetIo({ deliverOk: deliverOk, pushMsg: pushMsg, protocol: PET_PROTOCOL, chunkBytes: PET_LIB_CHUNK_BYTES }); } catch (e) { }
+  }
+
   /* 有 broadcast（inject-main 装配：petPush 扇出到全部可信主窗口）→ 广播；否则只推发起窗口，
    * 发起窗口至少自己一致（status().broadcast 仍为 false，不谎报跨窗能力）。 */
   function broadcastMsg(msg, wc) {
@@ -989,6 +996,7 @@ function createPetLibrary(deps) {
     if (extDispose) {
       try { extDispose(); } catch (e) { log("pet ext dispose failed:", e && e.message); }   // G 扩展子服务（bhv/notify/env/chat）统一回收
     }
+    if (typeof petAnimExtDisposeAll === "function") { try { petAnimExtDisposeAll(); } catch (e) { } }   // H 动画扩展（本期无在途资源，保契约）
   }
 
   function status() {

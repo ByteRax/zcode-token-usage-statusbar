@@ -275,6 +275,13 @@
       var id = miniIds[i], b = out.m[id];
       out.ma[id].walkB = { ox: b.ox, oy: b.oy, rows: b.rows.slice(0, -1).concat(["..s#.#....#.#s.."]) };
       out.ma[id].blink = zuMascotRecolor(b, { o: "s" });
+      // 趴睡压平帧（specs/smart-pet-animations.md §4）：去帽顶/收腿/闭眼，保留身份元素
+      // （牛仔帽檐 H、墨镜 Gg、巫师帽 MM），比站姿矮 1-4 行，配 blink 蹲睡可区分。
+      out.ma[id].sleepProne = id === "cowboy"
+        ? { ox: 0, oy: 0, rows: ["...HHHHHHHHHH...", "..RRRRRRRRRRRR..", "..############..", "..##s######s##..", "################", "..############..", "..ssssssssssss.."] }
+        : id === "shades"
+          ? { ox: 0, oy: 1, rows: ["..GGGGg##gGGGG..", "..GGGGGGGGGGGG..", "################", "..ssssssssssss.."] }
+          : { ox: 0, oy: 0, rows: ["......MyMM......", ".....MMMMMM.....", "..############..", "..##s######s##..", "################", "..ssssssssssss.."] };
     }
     return { clawd: c, cat: cat, glm: glm, dragon: dragon, whale: whale, minis: out.m, miniAnims: out.ma, props: out.p, syms: out.s };
   })();
@@ -308,6 +315,14 @@
       } else if (pose === "sleep" || pose === "sleeping") {
         mFr = anim.blink;
         mSym = Math.floor(tickIdx / 5) % 2 ? ZU_MASCOT_ATLAS.syms.z2 : ZU_MASCOT_ATLAS.syms.z1;
+      } else if (pose === "sleepCrouchStart" || pose === "sleepCrouch" || pose === "sleepCrouchEnd" ||
+                 pose === "sleepProneStart" || pose === "sleepProne" || pose === "sleepProneEnd") {
+        // Pet 3.0 睡姿三段（specs/smart-pet-animations.md §4，姿态名来自 zuPetAnim.sleepPose）：蹲睡=闭眼下蹲（blink 下沉）、
+        // 趴睡=压平帧 sleepProne；start 入睡无 Zzz、loop 熟睡 Zzz（同 sleeping 节拍）、end 醒转抬起
+        var slpPh = pose.indexOf("Start") > 0 ? "start" : (pose.indexOf("End") > 0 ? "end" : "loop");
+        var proneM = pose.indexOf("Prone") > 0;
+        mFr = zuMascotShift(proneM ? (anim.sleepProne || anim.blink) : anim.blink, 0, slpPh === "end" ? 0 : 1);
+        mSym = slpPh === "loop" ? (Math.floor(tickIdx / 5) % 2 ? ZU_MASCOT_ATLAS.syms.z2 : ZU_MASCOT_ATLAS.syms.z1) : null;
       } else if (pose === "idle-look" || pose === "idle-laptop" || pose === "poke-left" || pose === "poke-right" || pose === "music" || pose === "conducting" || pose === "chaseDot") {
         mFr = anim.trick;
       } else if (pose === "worry" || pose === "error" || pose === "scared") {
@@ -402,6 +417,37 @@
       if (kind === "cat" || kind === "glm" || isWhale) { s.ears = "loaf"; s.body = "loaf"; s.legs = null; s.eyes = "loafShut"; s.tail = "loaf"; if (isWhale) s.paws = "tuck"; }
       else { s.body = "squash"; s.ears = "loaf"; s.eyes = "shut"; s.legs = "tuck"; s.paws = "tuck"; s.tail = "curl"; }
       s.sym = Math.floor(tickIdx / 5) % 2 ? ZU_MASCOT_ATLAS.syms.z2 : ZU_MASCOT_ATLAS.syms.z1;
+    } else if (pose === "sleepCrouchStart" || pose === "sleepCrouch" || pose === "sleepCrouchEnd" ||
+               pose === "sleepProneStart" || pose === "sleepProne" || pose === "sleepProneEnd") {
+      // Pet 3.0 睡姿三段（specs/smart-pet-animations.md §4，姿态名来自 zuPetAnim.sleepPose；C2 接线时传入）：
+      // 蹲睡=蹲坐闭眼（stand+crouch 腿、眼 shut、尾卷、身体下沉）；趴睡=压平伏地（loaf/squash、
+      // 耳伏 airplane、前爪收拢 tuck、下沉）；start 入睡眼半闭无 Zzz、loop 熟睡闭眼 + Zzz（同 sleeping
+      // 的 floor(tickIdx/5) 节拍）、end 醒转眼半开 + 前爪伸展、不再下沉。
+      var slpPh = pose.indexOf("Start") > 0 ? "start" : (pose.indexOf("End") > 0 ? "end" : "loop");
+      var proneSlp = pose.indexOf("Prone") > 0;
+      s.shadow = "w14";
+      s.sink = slpPh === "end" ? 0 : 1;
+      if (isFeline) {
+        if (proneSlp) {
+          s.body = "loaf"; s.ears = slpPh === "loop" ? "airplane" : "loaf"; s.legs = null;
+          s.eyes = "loafShut"; s.tail = "curl";
+          if (kind === "dragon" || isWhale) s.paws = slpPh === "end" ? "cheer" : "tuck";
+        } else {
+          s.body = "stand"; s.legs = isWhale ? null : "crouch";
+          s.ears = "nod"; s.eyes = slpPh === "loop" ? "shut" : "half"; s.tail = "curl";
+          if (kind === "dragon" || isWhale) s.paws = slpPh === "loop" ? "tuck" : (slpPh === "end" ? "cheer" : "none");
+          else s.paws = slpPh === "end" ? "cheer" : null;
+        }
+      } else {
+        if (proneSlp) {
+          s.body = "squash"; s.legs = "tuck"; s.eyes = slpPh === "loop" ? "blink" : "half";
+          s.clawL = "stub"; s.clawR = "stub";
+        } else {
+          s.body = "stand"; s.legs = "crouch"; s.eyes = slpPh === "loop" ? "shut" : "half";
+          s.clawL = s.clawR = slpPh === "start" ? "stub" : (slpPh === "loop" ? "front" : "up");
+        }
+      }
+      if (slpPh === "loop") s.sym = Math.floor(tickIdx / 5) % 2 ? ZU_MASCOT_ATLAS.syms.z2 : ZU_MASCOT_ATLAS.syms.z1;
     } else if (pose === "worry" || pose === "error") {
       s.eyes = fMod ? "half" : "open"; s.legs = isWhale ? null : "tuck"; s.ears = isFeline ? "airplane" : null;
       s.sym = ZU_MASCOT_ATLAS.syms.sweat;
@@ -1346,6 +1392,11 @@
           onError: function () { if (!actor.torndown && !stale()) zuMascotSpriteFail(rec, actor); }
         });
         actor.adapter = adapter;
+        // 受信扩展动画位图挂载（specs/smart-pet-animations.md §8）：按 petKey 惰性取 pet-lib-anim-list
+        // → loadAsset 扩展图集 → adapter.attachExt；引用计数归 runtime，dispose 经 extHandle 释放
+        if (typeof zuPetAnimExtRuntimeAttach === "function") {
+          try { adapter.extHandle = zuPetAnimExtRuntimeAttach(adapter); } catch (eE) { }
+        }
         if (cfg.lookEnabled !== false && actor.entry.format !== 1 && typeof zuPetLookSubscribe === "function") {
           adapter.setEl(actor.el);
           zuPetLookSubscribe(adapter);

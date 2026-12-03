@@ -17257,6 +17257,357 @@ function zuPatchTeardownDispose() {
 }
 
 
+  /* ---------- 宠物动画能力核（specs/smart-pet-animations.md；Pet 3.0 · H） ----------
+   * 职责：动作 ID 全集与分类、每类宠物（原生六宠 / sprite V1 / V2 / 内置）的动作能力表、
+   * resolve 的受信扩展优先与规格 fallback（非专属素材注记）、睡姿三套×三段的姿态名映射。
+   * 顶层零副作用：只声明 var/function 与纯数据；跨分片（B 预览 Tab、C2 行为运行时）只在调用时解析。
+   * 扩展数据来自主进程 pet-lib-anim-list（经 zuPetClient 推送链传入 caps.extensions），本分片不做 I/O。 */
+  var ZU_PET_ANIM_PETKEY_RE = /^(native:[a-z][0-2]?|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
+  var ZU_PET_ANIM_NATIVE_KINDS = { g: "glm", c: "clawd", k: "cat", d: "dragon", w: "whale", m0: "cowboy", m1: "shades", m2: "wizard" };
+  var ZU_PET_ANIM_NOTE_FALLBACK = { zh: "使用标准动作回退，非专属素材", en: "Standard action fallback, not exclusive artwork" };
+  var ZU_PET_ANIM_CATEGORIES = {
+    dailyLife: ["idle", "idle-look", "idle-wave", "idle-laptop", "walk", "music", "conducting", "peek"],
+    work: ["thinking", "typing", "building", "compacting", "write", "subagent", "result", "waiting",
+      "success", "happy", "review", "error", "failed", "running", "interrupted"],
+    balance: ["balance-full", "balance-glow", "balance-ok", "balance-worry", "balance-low", "balance-empty"],
+    interact: ["poke-left", "poke-right", "tickle", "angry", "drag", "dangle", "leap", "squash", "chaseDot",
+      "notification", "click", "impact", "whisper", "dream", "weather",
+      "slashPlan", "slashGoal", "slashLearnBulb", "slashCompact", "slashTeam"],
+    sleep: ["sleeping", "waking", "sleepCrouchStart", "sleepCrouch", "sleepCrouchEnd",
+      "sleepProneStart", "sleepProne", "sleepProneEnd"],
+    exclusive: ["glmCode", "chroma", "dragonFlame"]
+  };
+  var ZU_PET_ANIM_IDS = (function () {
+    var out = [], seen = {}, keys = ["dailyLife", "work", "balance", "interact", "sleep", "exclusive"];
+    for (var i = 0; i < keys.length; i++) {
+      var arr = ZU_PET_ANIM_CATEGORIES[keys[i]];
+      for (var j = 0; j < arr.length; j++) {
+        if (!seen[arr[j]]) { seen[arr[j]] = true; out.push(arr[j]); }
+      }
+    }
+    return out;
+  })();
+  // sprite（V1/V2 标准九行）的规格 fallback：只收「有标准行可播」的目标；表外 id 一律静态 idle 兜底
+  var ZU_PET_ANIM_SPRITE_FALLBACK = {
+    thinking: "running", typing: "running", building: "running", compacting: "running",
+    subagent: "running", result: "running", write: "running", walk: "running",
+    waiting: "waiting", success: "review", error: "failed", failed: "failed",
+    review: "review", running: "running", idle: "idle", interrupted: "idle",
+    "balance-full": "waving", "balance-glow": "jumping", "balance-ok": "idle",
+    "balance-worry": "idle", "balance-low": "waiting", "balance-empty": "failed"
+  };
+  // 原生六宠的工作相位/余额/一次性映射（原生绘制即专属，无降级注记）
+  var ZU_PET_ANIM_NATIVE_FALLBACK = {
+    subagent: "building", result: "idle", waiting: "idle", success: "happy",
+    review: "happy", failed: "error", running: "walk", interrupted: "idle",
+    "balance-full": "idle-wave", "balance-glow": "leap", "balance-ok": "idle",
+    "balance-worry": "idle", "balance-low": "idle", "balance-empty": "error",
+    click: "poke-left", impact: "squash", weather: "idle"
+  };
+  var ZU_PET_ANIM_SPRITE_PROPS = { whisper: "thought", dream: "zzz", sleeping: "zzz",
+    sleepCrouchStart: "zzz", sleepCrouch: "zzz", sleepCrouchEnd: "zzz",
+    sleepProneStart: "zzz", sleepProne: "zzz", sleepProneEnd: "zzz" };
+  var ZU_PET_ANIM_SLEEP_SET_POSE = {
+    default: { start: "sleeping", loop: "sleeping", end: "waking" },
+    crouch: { start: "sleepCrouchStart", loop: "sleepCrouch", end: "sleepCrouchEnd" },
+    prone: { start: "sleepProneStart", loop: "sleepProne", end: "sleepProneEnd" }
+  };
+
+  function zuPetAnimIsNativeKey(petKey) {
+    return typeof petKey === "string" && petKey.indexOf("native:") === 0 && !!ZU_PET_ANIM_NATIVE_KINDS[petKey.slice(7)];
+  }
+
+  function zuPetAnimKeyKind(petKey, info) {
+    if (zuPetAnimIsNativeKey(petKey)) return "native";
+    if (typeof petKey === "string" && ZU_PET_ANIM_PETKEY_RE.test(petKey)) return "sprite";
+    return "none";
+  }
+
+  function zuPetAnimExtOf(caps, petKey) {
+    if (!caps || !caps.extensions || !caps.extensions.length) return null;
+    for (var i = 0; i < caps.extensions.length; i++) {
+      if (caps.extensions[i] && caps.extensions[i].petKey === petKey) return caps.extensions[i];
+    }
+    return null;
+  }
+
+  function zuPetAnimSleepSetOf(poseName) {
+    if (poseName === "sleeping") return "default";
+    if (poseName.indexOf("sleepCrouch") === 0) return "crouch";
+    if (poseName.indexOf("sleepProne") === 0) return "prone";
+    return null;
+  }
+
+  function zuPetAnimResolve(petKind, petKey, animId, caps) {
+    var native = petKind === "native" || zuPetAnimIsNativeKey(petKey);
+    var kindOk = petKind === "native" || petKind === "sprite-v1" || petKind === "sprite-v2" || petKind === "builtin";
+    var known = typeof animId === "string" && ZU_PET_ANIM_IDS.indexOf(animId) >= 0;
+    var ext = zuPetAnimExtOf(caps, petKey);
+    // 受信扩展优先：动作在扩展 actions 内（哈希匹配由主进程保证）→ 扩展图集帧
+    if (!native && ext && ext.actions && ext.actions.indexOf(animId) >= 0) {
+      return { type: "sprite", row: animId, ext: true, degraded: false };
+    }
+    if (!known || !kindOk) {
+      return { type: "static", pose: "idle", degraded: true, note: ZU_PET_ANIM_NOTE_FALLBACK };
+    }
+    if (native) {
+      // 睡姿三套与 waking 是原生姿态；碎碎念/梦话走原生道具（思考泡/Zzz），不换姿态
+      if (animId === "whisper") return { type: "prop", pose: "idle", prop: "thought", degraded: false };
+      if (animId === "dream") return { type: "prop", pose: "sleeping", prop: "zzz", degraded: false };
+      var natPose = ZU_PET_ANIM_NATIVE_FALLBACK[animId] || animId;
+      return { type: "native", pose: natPose, degraded: false };
+    }
+    // sprite / 内置包：先道具兜底（静态 idle + 原生绘制 Zzz/思考泡），再标准九行 fallback，其余静态 idle
+    if (ZU_PET_ANIM_SPRITE_PROPS[animId]) {
+      return { type: "prop", pose: "idle", prop: ZU_PET_ANIM_SPRITE_PROPS[animId], degraded: true, note: ZU_PET_ANIM_NOTE_FALLBACK };
+    }
+    var row = ZU_PET_ANIM_SPRITE_FALLBACK[animId];
+    if (row) {
+      return { type: "sprite", row: row, degraded: true, note: ZU_PET_ANIM_NOTE_FALLBACK };
+    }
+    return { type: "static", pose: "idle", degraded: true, note: ZU_PET_ANIM_NOTE_FALLBACK };
+  }
+
+  function zuPetAnimCapsFor(petKey, info) {
+    var kind = zuPetAnimKeyKind(petKey, info);
+    if (kind === "none") return { kind: "none", support: {} };
+    var ext = zuPetAnimExtOf(info, petKey);
+    var support = {};
+    for (var i = 0; i < ZU_PET_ANIM_IDS.length; i++) {
+      var id = ZU_PET_ANIM_IDS[i];
+      var r = zuPetAnimResolve(kind === "native" ? "native" : "sprite-v2", petKey, id, info);
+      if (r.type === "native") support[id] = "native";
+      else if (r.type === "sprite") support[id] = "sprite";
+      else if (r.type === "prop") support[id] = "prop";
+      else support[id] = "static";
+    }
+    if (!zuPetAnimIsNativeKey(petKey)) {
+      // 标准九行恒 sprite；未在 resolve 静态化前的标准行兜底校正
+      var rows = ["idle", "running", "waving", "jumping", "failed", "waiting", "review", "running-left", "running-right"];
+      for (var j = 0; j < rows.length; j++) support[rows[j]] = "sprite";
+      if (ext && ext.actions) {
+        for (var m = 0; m < ext.actions.length; m++) support[ext.actions[m]] = "sprite";
+      }
+      if (ext && ext.sleepSets) {
+        for (var n = 0; n < ZU_PET_ANIM_IDS.length; n++) {
+          var setId = zuPetAnimSleepSetOf(ZU_PET_ANIM_IDS[n]);
+          if (setId && ext.sleepSets.indexOf(setId) >= 0) support[ZU_PET_ANIM_IDS[n]] = "sprite";
+        }
+      }
+    }
+    return { kind: kind, support: support };
+  }
+
+  function zuPetAnimSleepPose(setId, phase) {
+    var set = ZU_PET_ANIM_SLEEP_SET_POSE[setId] || ZU_PET_ANIM_SLEEP_SET_POSE.default;
+    return set[phase] || set.loop;
+  }
+
+  var zuPetAnim = {
+    ids: ZU_PET_ANIM_IDS,
+    categories: ZU_PET_ANIM_CATEGORIES,
+    resolve: zuPetAnimResolve,
+    capsFor: zuPetAnimCapsFor,
+    sleepPose: zuPetAnimSleepPose
+  };
+  /* ---------- 受信扩展动画运行时（specs/smart-pet-animations.md §8；Pet 3.0 · H） ----------
+   * 职责：按 pet-lib-anim-list 惰性发现内置扩展（当前只有 local-glm-girl），经 zuPetClient.loadAsset
+   * 取扩展图集字节、createImageBitmap 解码后挂到 sprite adapter（attachExt）；同一位图引用计数共享，
+   * adapter.dispose 时释放（refs 归零 close）。
+   * 边界：顶层零副作用；失败不重试风暴（条目 60s 冷却）；迟到/旧代/释放按既有解码缓存纪律；
+   * 无 zuPetClient / 扩展列表 supported:false 时恒 no-op。跨分片只在调用时解析。 */
+  var ZU_PET_ANIM_RT_LIST_TTL_MS = 5 * 60 * 1000;
+  var ZU_PET_ANIM_RT_FAIL_RETRY_MS = 60 * 1000;
+  var zuPetAnimRtState = {
+    list: null, listAt: 0, listPending: false, listWaiters: [],
+    entries: { }   // petKey → { status: "pending"|"ready"|"failed", refs, bitmap, actions, sleep, ext, at, waiters: [adapterHandle] }
+  };
+
+  function zuPetAnimRtNow() {
+    if (typeof Date === "function" && Date.now) return Date.now();
+    return 0;
+  }
+
+  function zuPetAnimRtRequestList(done) {
+    var now = zuPetAnimRtNow();
+    if (zuPetAnimRtState.list && now - zuPetAnimRtState.listAt < ZU_PET_ANIM_RT_LIST_TTL_MS) {
+      done(zuPetAnimRtState.list);
+      return;
+    }
+    zuPetAnimRtState.listWaiters.push(done);
+    if (zuPetAnimRtState.listPending) return;
+    zuPetAnimRtState.listPending = true;
+    var finish = function (reply) {
+      zuPetAnimRtState.listPending = false;
+      var ok = reply && reply.ok === true && reply.protocol ? reply : null;
+      if (ok) { zuPetAnimRtState.list = ok; zuPetAnimRtState.listAt = zuPetAnimRtNow(); }
+      var waiters = zuPetAnimRtState.listWaiters.splice(0, zuPetAnimRtState.listWaiters.length);
+      for (var i = 0; i < waiters.length; i++) {
+        try { waiters[i](ok); } catch (e) { }
+      }
+    };
+    if (typeof zuPetClient === "undefined" || !zuPetClient || typeof zuPetClient.request !== "function") {
+      finish(null);
+      return;
+    }
+    try {
+      zuPetClient.request("pet-lib-anim-list", {}, function (reply) {
+        var support = reply && reply.kind === "unsupported";
+        finish(support ? null : reply);
+      });
+    } catch (e) {
+      finish(null);
+    }
+  }
+
+  function zuPetAnimRtExtFor(petKey) {
+    var list = zuPetAnimRtState.list;
+    if (!list || !list.extensions || !list.extensions.length) return null;
+    for (var i = 0; i < list.extensions.length; i++) {
+      if (list.extensions[i] && list.extensions[i].petKey === petKey) return list.extensions[i];
+    }
+    return null;
+  }
+
+  function zuPetAnimRtEntryOf(petKey) {
+    var entry = zuPetAnimRtState.entries[petKey];
+    if (!entry) {
+      entry = { status: "pending", refs: 0, bitmap: null, actions: null, sleepSets: null, ext: null, at: 0, waiters: [] };
+      zuPetAnimRtState.entries[petKey] = entry;
+    }
+    return entry;
+  }
+
+  function zuPetAnimRtSettle(entry, bitmap, ext) {
+    if (entry.status === "ready") return;
+    entry.status = "ready";
+    entry.bitmap = bitmap || null;
+    entry.actions = ext && ext.actions ? ext.actions : null;
+    entry.sleepSets = ext && ext.sleepSets ? ext.sleepSets : null;
+    entry.ext = ext || null;
+    var waiters = entry.waiters.splice(0, entry.waiters.length);
+    for (var i = 0; i < waiters.length; i++) {
+      try { waiters[i](entry); } catch (e) { }
+    }
+  }
+
+  function zuPetAnimRtFail(entry, petKey) {
+    entry.status = "failed";
+    entry.at = zuPetAnimRtNow();
+    var waiters = entry.waiters.splice(0, entry.waiters.length);
+    for (var i = 0; i < waiters.length; i++) {
+      try { waiters[i](null); } catch (e) { }
+    }
+    try {
+      if (typeof window !== "undefined" && window && window.__zusageDiag && typeof window.__zusageDiag.trackErr === "object" && window.__zusageDiag.trackErr) {
+        window.__zusageDiag.trackErr.push("pet-anim-ext: decode failed for " + String(petKey).replace(/[^a-z0-9.-]/g, ""));
+      }
+    } catch (e) { }
+  }
+
+  function zuPetAnimRtDecode(entry, petKey, ext) {
+    if (typeof zuPetClient === "undefined" || !zuPetClient || typeof zuPetClient.loadAsset !== "function") {
+      zuPetAnimRtFail(entry, petKey);
+      return;
+    }
+    var sha = ext && ext.atlas && typeof ext.atlas.sha256 === "string" ? ext.atlas.sha256 : "";
+    if (!/^[0-9a-f]{64}$/.test(sha)) {
+      zuPetAnimRtFail(entry, petKey);
+      return;
+    }
+    zuPetClient.loadAsset(petKey, sha, function (res) {
+      if (!res || res.ok !== true || !res.blob) {
+        zuPetAnimRtFail(entry, petKey);
+        return;
+      }
+      var direct = res.blob && typeof res.blob.width === "number" && typeof res.blob.height === "number" ? res.blob : null;
+      var settleBitmap = function (bitmap) {
+        if (bitmap.width !== (ext.atlas.width || 0) || bitmap.height !== (ext.atlas.height || 0)) {
+          if (bitmap.close) bitmap.close();
+          zuPetAnimRtFail(entry, petKey);
+          return;
+        }
+        zuPetAnimRtSettle(entry, bitmap, ext);
+      };
+      if (direct) {
+        settleBitmap(direct);   // 已解码位图直通（测试桩/宿主直供；同 zuPetDecodeStart 纪律）
+        return;
+      }
+      if (typeof createImageBitmap !== "function") {
+        zuPetAnimRtFail(entry, petKey);
+        return;
+      }
+      createImageBitmap(res.blob).then(settleBitmap).catch(function () {
+        zuPetAnimRtFail(entry, petKey);
+      });
+    });
+  }
+
+  /* mascot 挂载点（zuMascotAttachSprite 调用）：给 adapter 补扩展位图与动作表。
+   * 返回释放句柄 {release()}（adapter.dispose 时调用）；拿不到扩展/未就绪时 handle 仍返回，
+   * 就绪后由 entry waiter 再补挂（attach 幂等）。 */
+  function zuPetAnimExtRuntimeAttach(adapter) {
+    var handle = {
+      released: false,
+      petKey: adapter && adapter.petKey ? adapter.petKey : "",
+      entry: null,
+      release: function () {
+        if (handle.released) return;
+        handle.released = true;
+        var entry = handle.entry;
+        if (!entry) return;
+        entry.refs = Math.max(0, entry.refs - 1);
+        if (entry.refs === 0 && entry.bitmap && entry.bitmap.close) {
+          try { entry.bitmap.close(); } catch (e) { }
+          entry.bitmap = null;
+          entry.status = "pending";
+          entry.at = 0;
+        }
+      }
+    };
+    if (typeof adapter === "undefined" || !adapter || adapter.disposed) return handle;
+    // 自接线：adapter.dispose 经 extHandle 归还引用（mascot 侧无需再赋值，重复赋值无害）
+    try { adapter.extHandle = handle; } catch (eW) { }
+    var petKey = handle.petKey;
+    if (typeof petKey !== "string" || petKey.indexOf("local-") !== 0) return handle;
+    var entry = zuPetAnimRtEntryOf(petKey);
+    handle.entry = entry;
+    entry.refs++;
+    var apply = function (e) {
+      if (handle.released || adapter.disposed || !e || !e.bitmap) return;
+      var frames = e.ext && e.ext.actionFrames && typeof e.ext.actionFrames === "object" ? e.ext.actionFrames : null;
+      adapter.attachExt(e.bitmap, frames, e.sleepSets || null);
+    };
+    if (entry.status === "ready") {
+      apply(entry);
+    } else if (entry.status === "pending") {
+      entry.waiters.push(apply);
+      var now = zuPetAnimRtNow();
+      if (entry.at && now - entry.at < ZU_PET_ANIM_RT_FAIL_RETRY_MS) return handle;
+      entry.at = now;
+      zuPetAnimRtRequestList(function (list) {
+        if (handle.released || adapter.disposed) return;
+        var ext = zuPetAnimRtExtFor(petKey);
+        if (!ext || !list || list.caps && list.caps.supported === false) {
+          if (entry.status === "pending" && !entry.waiters.length) zuPetAnimRtFail(entry, petKey);
+          return;
+        }
+        zuPetAnimRtDecode(entry, petKey, ext);
+      });
+    }
+    return handle;
+  }
+
+  function zuPetAnimExtRuntimeRelease(handle) {
+    if (handle && typeof handle.release === "function") handle.release();
+  }
+
+  /* 渲染端能力消费（B 预览/C2）：拿 pet-lib-anim-list 的 extensions+caps（带 TTL 缓存）。 */
+  function zuPetAnimExtCaps(done) {
+    zuPetAnimRtRequestList(function (list) {
+      done(list || { ok: true, protocol: 1, extensions: [], caps: { supported: false, reason: "no-licensed-assets" } });
+    });
+  }
   // ---------- Pet 3.0 行为状态机 · 纯逻辑层（specs/smart-pet-behavior.md；interfaces.md §1/§2/§7，v1） ----------
   // 职责：身份校验、相位基底与终态策略、事件归约（LRU 去重）、气泡仲裁、主伙伴选择、
   // 台词库与间隔表、意图合并、一次性动画有效性。终态/气泡/主伙伴/合并语义照工作包
@@ -22631,6 +22982,10 @@ var zuPetQuota = (function () {
     this.hidden = false;
     this.successKeys = [];
     this.successMap = { };
+    // 受信扩展动作（specs/smart-pet-animations.md §8）：extActions 由 adapter.attachExt 注入；
+    // ext 非空表示正在播扩展帧（frameAt 返回 {row,col,ext:true}，adapter 从扩展位图取格）
+    this.extActions = null;
+    this.ext = null;
   }
 
   zuPetAnimator.prototype.turnValid = function (turn) {
@@ -22657,6 +23012,25 @@ var zuPetQuota = (function () {
     this.once = !!once;
     this.next = now + ZU_PET_ROWS[name].durations[0];
     this.gaze = null;
+    this.ext = null;   // 标准九行进入即打断扩展动作（状态机优先；扩展循环由调用方重新 enterExt）
+  };
+
+  // 扩展动作注入与播放（帧 = 源自扩展图集格 [row,col,ms]；loop 用于睡眠三段）
+  zuPetAnimator.prototype.attachExtActions = function (actions) {
+    this.extActions = actions && typeof actions === "object" ? actions : null;
+    if (!this.extActions) this.ext = null;
+  };
+
+  zuPetAnimator.prototype.enterExt = function (name, now, loop) {
+    var frames = this.extActions ? this.extActions[name] : null;
+    if (!frames || !frames.length) return false;
+    this.name = name;
+    this.idx = 0;
+    this.once = !loop;
+    this.next = now + frames[0][2];
+    this.gaze = null;
+    this.ext = { loop: !!loop };
+    return true;
   };
 
   // turn 是主 Agent 冻结的 sid:turnId 规范键，由 G 经 adapter.setStatus 传入；缺键的成功一律不庆祝。
@@ -22785,6 +23159,40 @@ var zuPetQuota = (function () {
 
   // 单调帧截止：落后按整循环快进、不逐帧追赶；一次性动作播完回基底；hidden 冻结待机首帧，reduced 展示当前基底静态首帧
   zuPetAnimator.prototype.tick = function (now) {
+    // 扩展动作分支：hidden/reduced 冻结扩展首帧；一次性播完回基底；loop 由调用方结束
+    if (this.ext && this.extActions) {
+      var eframes = this.extActions[this.name];
+      if (!eframes || !eframes.length) {
+        this.ext = null;
+      } else {
+        if (this.hidden || this.reduced) {
+          return { row: eframes[0][0], col: eframes[0][1], ext: true };
+        }
+        if (this.drag && now - this.lastMove >= 250) {
+          this.enter("idle", now);   // 拖拽停顿打断扩展动作（进入标准 idle）
+        } else {
+          if (!this.next) this.next = now + eframes[0][2];
+          if (now >= this.next) {
+            var esteps = 0;
+            while (now >= this.next && esteps++ <= eframes.length) {
+              if (this.idx + 1 >= eframes.length) {
+                if (!this.ext.loop) {
+                  this.ext = null;
+                  this.enter(this.base, now);
+                  return { row: ZU_PET_ROWS[this.base].row, col: 0 };
+                }
+                this.idx = 0;
+              } else {
+                this.idx++;
+              }
+              this.next += eframes[this.idx][2];
+            }
+          }
+          var ef = eframes[Math.min(this.idx, eframes.length - 1)];
+          return { row: ef[0], col: ef[1], ext: true };
+        }
+      }
+    }
     if (this.hidden) return { row: 0, col: 0 };
     if (this.reduced) return { row: ZU_PET_ROWS[this.base].row, col: 0 };
     if (!this.drag && this.entered !== null && now - this.entered >= 300 && now >= this.cooldown &&
@@ -23009,6 +23417,22 @@ var zuPetQuota = (function () {
       disposed: false,
       scalePercent: scalePercent,
       pixelated: pixelated,
+      // 受信扩展位图（specs/smart-pet-animations.md §8）：位图归 zuPetAnimExtRuntime 引用计数所有，
+      // dispose 只经 extHandle.release 归零释放；帧格几何与标准图集同款（192×208，锚点 (100,182)）
+      extBitmap: null,
+      extW: 0,
+      extH: 0,
+      extSleepSets: null,
+      extHandle: null,
+      attachExt: function (bitmap, actions, sleepSets) {
+        if (self.disposed || !bitmap || !bitmap.width || !bitmap.height) return false;
+        self.extBitmap = bitmap;
+        self.extW = bitmap.width;
+        self.extH = bitmap.height;
+        self.extSleepSets = sleepSets || null;
+        animator.attachExtActions(actions || null);
+        return true;
+      },
       setEl: function (el) {
         self.el = el;
         zuPetLookInvalidateRect(self);
@@ -23033,16 +23457,23 @@ var zuPetQuota = (function () {
       draw: function (ctx, x, y) {
         if (self.disposed || !ctx || slot.state !== "ready" || !slot.bitmap) return false;
         var f = lastFrame || { row: 0, col: 0 };
+        var srcBitmap = slot.bitmap;
+        var bw = slot.w, bh = slot.h;
         var sx = f.col * ZU_PET_CELL_W;
         var sy = f.row * ZU_PET_CELL_H;
-        if (sx < 0 || sy < 0 || sx + ZU_PET_CELL_W > slot.w || sy + ZU_PET_CELL_H > slot.h) {
+        if (f.ext && self.extBitmap) {
+          srcBitmap = self.extBitmap;
+          bw = self.extW;
+          bh = self.extH;
+        }
+        if (sx < 0 || sy < 0 || sx + ZU_PET_CELL_W > bw || sy + ZU_PET_CELL_H > bh) {
           sx = 0;
           sy = 0;
         }
         var g = zuPetSpriteGeometry(version, scalePercent, slot.bounds);
         try {
           ctx.imageSmoothingEnabled = !pixelated;
-          ctx.drawImage(slot.bitmap, sx, sy,
+          ctx.drawImage(srcBitmap, sx, sy,
             ZU_PET_CELL_W, ZU_PET_CELL_H, x, y, g.w, g.h);
         } catch (e) {
           return false;
@@ -23088,6 +23519,14 @@ var zuPetQuota = (function () {
         if (self.disposed) return;
         self.disposed = true;
         zuPetLookUnsubscribe(self);
+        // 扩展位图引用交还运行时（refs 归零 close）；位图本体不在这里 close
+        if (self.extHandle && typeof zuPetAnimExtRuntimeRelease === "function") {
+          try { zuPetAnimExtRuntimeRelease(self.extHandle); } catch (e) { }
+        }
+        self.extHandle = null;
+        self.extBitmap = null;
+        self.extSleepSets = null;
+        animator.attachExtActions(null);
         zuPetDecodeRelease(slot);
         zuPetDiagSync();
       }
@@ -23544,6 +23983,13 @@ var zuPetQuota = (function () {
       var id = miniIds[i], b = out.m[id];
       out.ma[id].walkB = { ox: b.ox, oy: b.oy, rows: b.rows.slice(0, -1).concat(["..s#.#....#.#s.."]) };
       out.ma[id].blink = zuMascotRecolor(b, { o: "s" });
+      // 趴睡压平帧（specs/smart-pet-animations.md §4）：去帽顶/收腿/闭眼，保留身份元素
+      // （牛仔帽檐 H、墨镜 Gg、巫师帽 MM），比站姿矮 1-4 行，配 blink 蹲睡可区分。
+      out.ma[id].sleepProne = id === "cowboy"
+        ? { ox: 0, oy: 0, rows: ["...HHHHHHHHHH...", "..RRRRRRRRRRRR..", "..############..", "..##s######s##..", "################", "..############..", "..ssssssssssss.."] }
+        : id === "shades"
+          ? { ox: 0, oy: 1, rows: ["..GGGGg##gGGGG..", "..GGGGGGGGGGGG..", "################", "..ssssssssssss.."] }
+          : { ox: 0, oy: 0, rows: ["......MyMM......", ".....MMMMMM.....", "..############..", "..##s######s##..", "################", "..ssssssssssss.."] };
     }
     return { clawd: c, cat: cat, glm: glm, dragon: dragon, whale: whale, minis: out.m, miniAnims: out.ma, props: out.p, syms: out.s };
   })();
@@ -23577,6 +24023,14 @@ var zuPetQuota = (function () {
       } else if (pose === "sleep" || pose === "sleeping") {
         mFr = anim.blink;
         mSym = Math.floor(tickIdx / 5) % 2 ? ZU_MASCOT_ATLAS.syms.z2 : ZU_MASCOT_ATLAS.syms.z1;
+      } else if (pose === "sleepCrouchStart" || pose === "sleepCrouch" || pose === "sleepCrouchEnd" ||
+                 pose === "sleepProneStart" || pose === "sleepProne" || pose === "sleepProneEnd") {
+        // Pet 3.0 睡姿三段（specs/smart-pet-animations.md §4，姿态名来自 zuPetAnim.sleepPose）：蹲睡=闭眼下蹲（blink 下沉）、
+        // 趴睡=压平帧 sleepProne；start 入睡无 Zzz、loop 熟睡 Zzz（同 sleeping 节拍）、end 醒转抬起
+        var slpPh = pose.indexOf("Start") > 0 ? "start" : (pose.indexOf("End") > 0 ? "end" : "loop");
+        var proneM = pose.indexOf("Prone") > 0;
+        mFr = zuMascotShift(proneM ? (anim.sleepProne || anim.blink) : anim.blink, 0, slpPh === "end" ? 0 : 1);
+        mSym = slpPh === "loop" ? (Math.floor(tickIdx / 5) % 2 ? ZU_MASCOT_ATLAS.syms.z2 : ZU_MASCOT_ATLAS.syms.z1) : null;
       } else if (pose === "idle-look" || pose === "idle-laptop" || pose === "poke-left" || pose === "poke-right" || pose === "music" || pose === "conducting" || pose === "chaseDot") {
         mFr = anim.trick;
       } else if (pose === "worry" || pose === "error" || pose === "scared") {
@@ -23671,6 +24125,37 @@ var zuPetQuota = (function () {
       if (kind === "cat" || kind === "glm" || isWhale) { s.ears = "loaf"; s.body = "loaf"; s.legs = null; s.eyes = "loafShut"; s.tail = "loaf"; if (isWhale) s.paws = "tuck"; }
       else { s.body = "squash"; s.ears = "loaf"; s.eyes = "shut"; s.legs = "tuck"; s.paws = "tuck"; s.tail = "curl"; }
       s.sym = Math.floor(tickIdx / 5) % 2 ? ZU_MASCOT_ATLAS.syms.z2 : ZU_MASCOT_ATLAS.syms.z1;
+    } else if (pose === "sleepCrouchStart" || pose === "sleepCrouch" || pose === "sleepCrouchEnd" ||
+               pose === "sleepProneStart" || pose === "sleepProne" || pose === "sleepProneEnd") {
+      // Pet 3.0 睡姿三段（specs/smart-pet-animations.md §4，姿态名来自 zuPetAnim.sleepPose；C2 接线时传入）：
+      // 蹲睡=蹲坐闭眼（stand+crouch 腿、眼 shut、尾卷、身体下沉）；趴睡=压平伏地（loaf/squash、
+      // 耳伏 airplane、前爪收拢 tuck、下沉）；start 入睡眼半闭无 Zzz、loop 熟睡闭眼 + Zzz（同 sleeping
+      // 的 floor(tickIdx/5) 节拍）、end 醒转眼半开 + 前爪伸展、不再下沉。
+      var slpPh = pose.indexOf("Start") > 0 ? "start" : (pose.indexOf("End") > 0 ? "end" : "loop");
+      var proneSlp = pose.indexOf("Prone") > 0;
+      s.shadow = "w14";
+      s.sink = slpPh === "end" ? 0 : 1;
+      if (isFeline) {
+        if (proneSlp) {
+          s.body = "loaf"; s.ears = slpPh === "loop" ? "airplane" : "loaf"; s.legs = null;
+          s.eyes = "loafShut"; s.tail = "curl";
+          if (kind === "dragon" || isWhale) s.paws = slpPh === "end" ? "cheer" : "tuck";
+        } else {
+          s.body = "stand"; s.legs = isWhale ? null : "crouch";
+          s.ears = "nod"; s.eyes = slpPh === "loop" ? "shut" : "half"; s.tail = "curl";
+          if (kind === "dragon" || isWhale) s.paws = slpPh === "loop" ? "tuck" : (slpPh === "end" ? "cheer" : "none");
+          else s.paws = slpPh === "end" ? "cheer" : null;
+        }
+      } else {
+        if (proneSlp) {
+          s.body = "squash"; s.legs = "tuck"; s.eyes = slpPh === "loop" ? "blink" : "half";
+          s.clawL = "stub"; s.clawR = "stub";
+        } else {
+          s.body = "stand"; s.legs = "crouch"; s.eyes = slpPh === "loop" ? "shut" : "half";
+          s.clawL = s.clawR = slpPh === "start" ? "stub" : (slpPh === "loop" ? "front" : "up");
+        }
+      }
+      if (slpPh === "loop") s.sym = Math.floor(tickIdx / 5) % 2 ? ZU_MASCOT_ATLAS.syms.z2 : ZU_MASCOT_ATLAS.syms.z1;
     } else if (pose === "worry" || pose === "error") {
       s.eyes = fMod ? "half" : "open"; s.legs = isWhale ? null : "tuck"; s.ears = isFeline ? "airplane" : null;
       s.sym = ZU_MASCOT_ATLAS.syms.sweat;
@@ -24615,6 +25100,11 @@ var zuPetQuota = (function () {
           onError: function () { if (!actor.torndown && !stale()) zuMascotSpriteFail(rec, actor); }
         });
         actor.adapter = adapter;
+        // 受信扩展动画位图挂载（specs/smart-pet-animations.md §8）：按 petKey 惰性取 pet-lib-anim-list
+        // → loadAsset 扩展图集 → adapter.attachExt；引用计数归 runtime，dispose 经 extHandle 释放
+        if (typeof zuPetAnimExtRuntimeAttach === "function") {
+          try { adapter.extHandle = zuPetAnimExtRuntimeAttach(adapter); } catch (eE) { }
+        }
         if (cfg.lookEnabled !== false && actor.entry.format !== 1 && typeof zuPetLookSubscribe === "function") {
           adapter.setEl(actor.el);
           zuPetLookSubscribe(adapter);

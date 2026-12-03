@@ -201,4 +201,5 @@ Copyright (c) 2026 xhwx —— 本项目自身的 MIT 许可文本见仓库根 [
 
 - **来源**：维护者提供的粉丝二创像素素材，其 `pet.json` 自述为 "A fan-made pixel fox companion inspired by the supplied GLM character references"（受智谱 GLM 角色设定启发的同人创作）。**该素材无许可证文件**，角色归属与衍生授权未获权利方书面确认。
 - **授权决定**：仓库维护者（ByteRax）于 2026-12-03 在知悉上述状态后明确决定以现状随本项目公开分发，并由其承担相应责任。如你是权利人并反对该分发，请提 issue 联系移除，我们会尽快处理。
+- **维护者说明（2026-12-03 追加）**：该素材为维护者本人的二创作品，维护者确认其拥有该二创及其衍生分发所需的授权；Pet 3.0 的扩展动画帧由 `scripts/build_pet_anim_ext.py` 基于该素材程序化派生（同一角色、同调色板、同脚底锚点 + 原创逐像素道具）并同样内嵌分发（`src/pet/15-anim-ext-asset.cjs`）。逐帧联系表是维护者本地的 QA 产物、不随仓库分发；对内嵌字节的复跑入口是 `python3 -B -m unittest tests.test_pet_atlas_qa`，派生脚本的重生成一致性由 `python3 scripts/build_pet_anim_ext.py --check` 守护。
 - **交付形态**：默认**不启用**。首次启动时按内容指纹幂等落入本机宠物库（`~/.zcode/zusage-pets/`），需用户在 ⚙ → 像素伙伴 → 我的宠物 中手动「一键启用」；用户主动移除后记录于 `builtin-state.json`，不再重播。卸载插件不删除已落库素材。

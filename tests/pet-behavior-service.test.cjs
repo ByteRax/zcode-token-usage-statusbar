@@ -306,8 +306,14 @@ test('bhv: 扩展动作键集精确校验；anim-list 兜底；旧 PET_LIB_REQ_K
     assert.deepEqual([badAnim.ok, badAnim.error], [false, 'invalid']);
     const anim = await h.call('pet-lib-anim-list', {});
     assert.equal(anim.ok, true);
-    assert.deepEqual(anim.extensions, typeof pet.petAnimList === 'function' ? anim.extensions : [], '缺 H 分片时兜底空列表');
-    assert.deepEqual(anim.caps, { supported: false });
+    if (typeof pet.petAnimList === 'function') {
+      /* 集成构建（H 分片在场）：经分发器返回 H 的真实能力表 */
+      assert.equal(anim.caps.supported, true, 'H 在场：caps.supported=true');
+      assert.ok(Array.isArray(anim.extensions) && anim.extensions.length >= 1, 'H 在场：扩展列表非空');
+    } else {
+      assert.deepEqual(anim.extensions, [], '缺 H 分片时兜底空列表');
+      assert.deepEqual(anim.caps, { supported: false });
+    }
     const unknown = await h.call('pet-lib-bhz-get', {});
     assert.deepEqual([unknown.ok, unknown.kind, unknown.error], [false, 'unsupported', 'unsupported']);
     const notify = await h.call('pet-lib-notify-status', {});
@@ -395,8 +401,11 @@ test('bhv: H 切片缺席（typeof 守卫）——get-asset 原流程不受影�
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pet-bhv-noroute-'));
   t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { } });
   const bus = makeBus();
-  const lib = pet.createPetLibraryDefault({ root: dir, builtinSeed: false, push: bus.push, deliver: bus.deliver, broadcast: bus.broadcast, log: function () { } });
-  assert.equal(typeof pet.petAnimExtRoutePre, 'undefined', '本分支无 H 分片');
+  /* 集成构建里 H 分片在场：按「剔除 14/15 分片」的子集加载来复现 H 缺席的旧构建形态 */
+  const noH = fs.readdirSync(path.join(__dirname, '..', 'src', 'pet')).filter((n) => /^[0-9]{2}-[A-Za-z0-9_-]+\.cjs$/.test(n) && !/^1[45]-/.test(n)).sort();
+  const petNoH = loadPetLibrary({ slices: noH });
+  const lib = petNoH.createPetLibraryDefault({ root: dir, builtinSeed: false, push: bus.push, deliver: bus.deliver, broadcast: bus.broadcast, log: function () { } });
+  assert.equal(typeof petNoH.petAnimExtRoutePre, 'undefined', '子集加载无 H 分片');
   lib.handle({ action: 'pet-lib-get-asset', requestId: 'rn-1', key: 'local-none', sha256: 'a'.repeat(64) }, { id: 7 });
   await settle();
   const r = bus.replyOf('rn-1');

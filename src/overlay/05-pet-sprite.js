@@ -123,6 +123,10 @@
     this.hidden = false;
     this.successKeys = [];
     this.successMap = { };
+    // 受信扩展动作（specs/smart-pet-animations.md §8）：extActions 由 adapter.attachExt 注入；
+    // ext 非空表示正在播扩展帧（frameAt 返回 {row,col,ext:true}，adapter 从扩展位图取格）
+    this.extActions = null;
+    this.ext = null;
   }
 
   zuPetAnimator.prototype.turnValid = function (turn) {
@@ -149,6 +153,25 @@
     this.once = !!once;
     this.next = now + ZU_PET_ROWS[name].durations[0];
     this.gaze = null;
+    this.ext = null;   // 标准九行进入即打断扩展动作（状态机优先；扩展循环由调用方重新 enterExt）
+  };
+
+  // 扩展动作注入与播放（帧 = 源自扩展图集格 [row,col,ms]；loop 用于睡眠三段）
+  zuPetAnimator.prototype.attachExtActions = function (actions) {
+    this.extActions = actions && typeof actions === "object" ? actions : null;
+    if (!this.extActions) this.ext = null;
+  };
+
+  zuPetAnimator.prototype.enterExt = function (name, now, loop) {
+    var frames = this.extActions ? this.extActions[name] : null;
+    if (!frames || !frames.length) return false;
+    this.name = name;
+    this.idx = 0;
+    this.once = !loop;
+    this.next = now + frames[0][2];
+    this.gaze = null;
+    this.ext = { loop: !!loop };
+    return true;
   };
 
   // turn 是主 Agent 冻结的 sid:turnId 规范键，由 G 经 adapter.setStatus 传入；缺键的成功一律不庆祝。
@@ -277,6 +300,40 @@
 
   // 单调帧截止：落后按整循环快进、不逐帧追赶；一次性动作播完回基底；hidden 冻结待机首帧，reduced 展示当前基底静态首帧
   zuPetAnimator.prototype.tick = function (now) {
+    // 扩展动作分支：hidden/reduced 冻结扩展首帧；一次性播完回基底；loop 由调用方结束
+    if (this.ext && this.extActions) {
+      var eframes = this.extActions[this.name];
+      if (!eframes || !eframes.length) {
+        this.ext = null;
+      } else {
+        if (this.hidden || this.reduced) {
+          return { row: eframes[0][0], col: eframes[0][1], ext: true };
+        }
+        if (this.drag && now - this.lastMove >= 250) {
+          this.enter("idle", now);   // 拖拽停顿打断扩展动作（进入标准 idle）
+        } else {
+          if (!this.next) this.next = now + eframes[0][2];
+          if (now >= this.next) {
+            var esteps = 0;
+            while (now >= this.next && esteps++ <= eframes.length) {
+              if (this.idx + 1 >= eframes.length) {
+                if (!this.ext.loop) {
+                  this.ext = null;
+                  this.enter(this.base, now);
+                  return { row: ZU_PET_ROWS[this.base].row, col: 0 };
+                }
+                this.idx = 0;
+              } else {
+                this.idx++;
+              }
+              this.next += eframes[this.idx][2];
+            }
+          }
+          var ef = eframes[Math.min(this.idx, eframes.length - 1)];
+          return { row: ef[0], col: ef[1], ext: true };
+        }
+      }
+    }
     if (this.hidden) return { row: 0, col: 0 };
     if (this.reduced) return { row: ZU_PET_ROWS[this.base].row, col: 0 };
     if (!this.drag && this.entered !== null && now - this.entered >= 300 && now >= this.cooldown &&
@@ -501,6 +558,22 @@
       disposed: false,
       scalePercent: scalePercent,
       pixelated: pixelated,
+      // 受信扩展位图（specs/smart-pet-animations.md §8）：位图归 zuPetAnimExtRuntime 引用计数所有，
+      // dispose 只经 extHandle.release 归零释放；帧格几何与标准图集同款（192×208，锚点 (100,182)）
+      extBitmap: null,
+      extW: 0,
+      extH: 0,
+      extSleepSets: null,
+      extHandle: null,
+      attachExt: function (bitmap, actions, sleepSets) {
+        if (self.disposed || !bitmap || !bitmap.width || !bitmap.height) return false;
+        self.extBitmap = bitmap;
+        self.extW = bitmap.width;
+        self.extH = bitmap.height;
+        self.extSleepSets = sleepSets || null;
+        animator.attachExtActions(actions || null);
+        return true;
+      },
       setEl: function (el) {
         self.el = el;
         zuPetLookInvalidateRect(self);
@@ -525,16 +598,23 @@
       draw: function (ctx, x, y) {
         if (self.disposed || !ctx || slot.state !== "ready" || !slot.bitmap) return false;
         var f = lastFrame || { row: 0, col: 0 };
+        var srcBitmap = slot.bitmap;
+        var bw = slot.w, bh = slot.h;
         var sx = f.col * ZU_PET_CELL_W;
         var sy = f.row * ZU_PET_CELL_H;
-        if (sx < 0 || sy < 0 || sx + ZU_PET_CELL_W > slot.w || sy + ZU_PET_CELL_H > slot.h) {
+        if (f.ext && self.extBitmap) {
+          srcBitmap = self.extBitmap;
+          bw = self.extW;
+          bh = self.extH;
+        }
+        if (sx < 0 || sy < 0 || sx + ZU_PET_CELL_W > bw || sy + ZU_PET_CELL_H > bh) {
           sx = 0;
           sy = 0;
         }
         var g = zuPetSpriteGeometry(version, scalePercent, slot.bounds);
         try {
           ctx.imageSmoothingEnabled = !pixelated;
-          ctx.drawImage(slot.bitmap, sx, sy,
+          ctx.drawImage(srcBitmap, sx, sy,
             ZU_PET_CELL_W, ZU_PET_CELL_H, x, y, g.w, g.h);
         } catch (e) {
           return false;
@@ -580,6 +660,14 @@
         if (self.disposed) return;
         self.disposed = true;
         zuPetLookUnsubscribe(self);
+        // 扩展位图引用交还运行时（refs 归零 close）；位图本体不在这里 close
+        if (self.extHandle && typeof zuPetAnimExtRuntimeRelease === "function") {
+          try { zuPetAnimExtRuntimeRelease(self.extHandle); } catch (e) { }
+        }
+        self.extHandle = null;
+        self.extBitmap = null;
+        self.extSleepSets = null;
+        animator.attachExtActions(null);
         zuPetDecodeRelease(slot);
         zuPetDiagSync();
       }
