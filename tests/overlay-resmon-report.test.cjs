@@ -290,6 +290,29 @@ test('报告：不可用指标不出现假 0，缺失指标写未采集，未启
   assert.ok(!/undefined|NaN/.test(text), 'no undefined/NaN leakage');
 });
 
+test('报告：指标行按样本真实形状取值——内存行用 values.pct 而不是把字节套百分比，存储卷表不写成值不可用', () => {
+  /* 形状照抄 2026-12-04 真机 store（sysmon 的 os.totalmem / statfs 采集器）：memory:system 的 value 是已用字节、
+   * unit 是 bytes，百分比在 values.pct；storage:system 是逐卷表，既没有 value 也没有 values（汇总无意义）。
+   * 旧实现按注册表的 percent 口径格式化 value，真机输出「11112947712%」与「值不可用（ok）」。 */
+  const { ctx } = makeWorld({
+    samples: {
+      'memory:system': { state: 'ok', unit: 'bytes', value: 11112947712, sampledAt: Date.now() - 3000, source: 'os.totalmem',
+        values: { total: 25724375040, used: 11112947712, avail: 14611427328, pct: 43.2, wired: null, swapTotal: null, swapUsed: null } },
+      'storage:system': { state: 'ok', sampledAt: Date.now() - 3000, sampleIntervalMs: 60000, unit: 'bytes', source: 'statfs' },
+    },
+    perf: { longTask: null, frame: null },
+  });
+  const text = ctx.zuRcReportText();
+  const memLine = lineOf(text, 'memory（memory）');
+  assert.ok(memLine && memLine.indexOf('43.2%') >= 0, 'memory percent comes from values.pct → ' + memLine);
+  assert.ok(memLine && memLine.indexOf('11112947712%') < 0, 'used bytes are never rendered with a percent sign → ' + memLine);
+  assert.ok(memLine && memLine.indexOf('已用') >= 0 && memLine.indexOf('总量') >= 0, 'memory row carries used / total → ' + memLine);
+  const stoLine = lineOf(text, 'storage（storage）');
+  assert.ok(stoLine && stoLine.indexOf('值不可用') < 0, 'a collected volume table is not "value unavailable" → ' + stoLine);
+  assert.ok(stoLine && stoLine.indexOf('卷表') >= 0, 'storage row says it is a volume table → ' + stoLine);
+  assert.ok(!/undefined|NaN/.test(text), 'no undefined/NaN leakage');
+});
+
 test('脱敏：路径 / URL / 密钥占位符替换，正常文本保留', () => {
   const { ctx } = makeWorld(fullWorld());
   const scrub = ctx.zuRcScrub;

@@ -251,6 +251,15 @@ function zuRcRepMetricCell(m, scope, cfg) {
 
 function zuRcRepSampleVal(m, s, scope) {
   var unit = (m.unit && m.unit[scope]) || m.unit || "";
+  /* memory:system 的真实样本（sysmon os.totalmem）：value 是已用字节、values.pct 才是百分比。注册表口径写 percent，
+   * 直接拿 value 套 percent 会输出「11112947712%」（2026-12-04 真机报告实证）——样本带 pct 就按 pct，并附已用 / 总量。 */
+  if (m.id === "memory" && s.values && typeof s.values === "object" && zuRcRepIsN(s.values.pct)) {
+    var memTxt = Math.round(s.values.pct * 10) / 10 + "%";
+    if (zuRcRepIsN(s.values.used) && zuRcRepIsN(s.values.total)) {
+      memTxt += L("（已用 ", " (used ") + zuRcFmtBytes(s.values.used) + L(" / 总量 ", " / total ") + zuRcFmtBytes(s.values.total) + L("）", ")");
+    }
+    return memTxt;
+  }
   if (zuRcRepIsN(s.value)) {
     var v = s.value;
     if (unit === "percent") return Math.round(v * 10) / 10 + "%";
@@ -267,7 +276,12 @@ function zuRcRepSampleVal(m, s, scope) {
     if (zuRcRepIsN(vals.rx) && zuRcRepIsN(vals.tx)) return "↓" + zuRcFmtRate(vals.rx) + " ↑" + zuRcFmtRate(vals.tx);
     if (zuRcRepIsN(vals.read) && zuRcRepIsN(vals.write)) return L("读 ", "R ") + zuRcFmtRate(vals.read) + L(" 写 ", " / W ") + zuRcFmtRate(vals.write);
   }
-  if (s.state === "ok") return null;
+  /* 采集成功但没有标量：storage:system 是逐卷表（statfs 按卷，跨卷汇总无意义，样本不带 value / values），
+   * 写「值不可用」会与括号里的 ok 自相矛盾（2026-12-04 真机报告实证）——如实说明是已采集的卷表 */
+  if (s.state === "ok") {
+    return m.id === "storage" ? L("已采集（卷表，无数值汇总）", "collected (volume table, no scalar)")
+      : L("已采集（无数值汇总）", "collected (no scalar)");
+  }
   return null;
 }
 
