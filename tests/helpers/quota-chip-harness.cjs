@@ -73,7 +73,7 @@ class Element {
   getBoundingClientRect() { return { top: 600, bottom: 650, left: 20, right: 520, width: 500, height: 50 }; }
 }
 
-function harness({ quotaOn = true, prefs = {} } = {}) {
+function harness({ quotaOn = true, prefs = {}, noResizeObserver = false } = {}) {
   const window = new Element(), body = new Element('body'), root = new Element('html');
   Object.assign(window, { innerWidth: 1000, innerHeight: 800 });
   /* 开关真值来自主进程推送的插件状态（config.json quota_enabled），不是 localStorage；
@@ -94,7 +94,7 @@ function harness({ quotaOn = true, prefs = {} } = {}) {
    * v440：默认种子 tipHoverMs=0（本夹具各用例直呼 mouseenter 验开门后行为；悬停门槛链
    * 本体由 overlay-tip-activation.test.cjs 锁定，显式传 prefs 可覆盖回生产默认）。 */
   const lsStore = new Map(Object.entries({ 'zusage3.tipHoverMs': '0', ...prefs }));
-  const sandbox = vm.createContext({ window, document, console, innerHeight: 800, innerWidth: 1000,
+  const sandboxObj = { window, document, console, innerHeight: 800, innerWidth: 1000,
     location: { href: 'file:///fixture' },
     /* v349 规则 18b：heavy() 的跳拍降频按 perfMs()（沙箱没有 performance 时回落 Date.now()）计单拍
      * 成本，≥16ms 就把之后 600ms 内的对账拍全部早退。冷进程启动阶段那一拍偶发超 16ms，紧接着的协调器
@@ -120,7 +120,10 @@ function harness({ quotaOn = true, prefs = {} } = {}) {
       unobserve(target) { this.targets.delete(target); }
       disconnect() { this.targets.clear(); this.connected = false; }
     },
-  });
+  };
+  /* noResizeObserver：模拟没有 ResizeObserver 的宿主（旧内核 / VM）——额度测量与 track 各走自己的降级路径 */
+  if (noResizeObserver) delete sandboxObj.ResizeObserver;
+  const sandbox = vm.createContext(sandboxObj);
   const executable = source.replace(/\}\)\(\);\s*$/, 'window.quotaTest = { instances: function() { return instances; }, state: function() { return state; } };})();');
   function inject() { window.__zusageOverlay = false; vm.runInContext(executable, sandbox); }
   function tick() { for (const t of [...timers.values()]) if (t.interval && (t.ms === 600 || t.ms === 500)) t.fn(); }

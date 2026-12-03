@@ -255,7 +255,7 @@ Phase 3（v516）追加：
 
 ### 11.4 已接受债务：无归属根前缀的裸类选择器（2026-12-04 实测，不批量改写）
 
-插件样式表里有一批不带插件归属根前缀（`.zusage-root` / `.zusage-panel` / `.tip` / `.zu-*` 等）的裸类选择器，如 `.btn .dim .dot .eb .exc .hot .it .k .ok .panel .sep .tbody .tip .ttab .ttabs .v .warm`。它们理论上可能与宿主或页面其它元素撞名，但真机只读探测的结论是**不构成实际冲突**：
+插件样式表里有一批不带归属记号（类名里没有 `zu-` / `zusage` / `data-zu` 任一记号）的类选择器。下面的探测按这一机械判据计数，所以清单里也含 tooltip 根 `.tip` 自身——它按约定是归属根之一（`.zcode/rules/overlay-ui.md` §1），不算撞名风险；其余 16 个才是真正的存量裸类：`.btn .dim .dot .eb .exc .hot .it .k .ok .panel .sep .tbody .ttab .ttabs .v .warm`。它们理论上可能与宿主或页面其它元素撞名，但真机只读探测的结论是**不构成实际冲突**：
 
 - **探测方法**：从桌面分片与扩展样式规则里枚举「选择器首段为无归属根前缀裸类」的清单（构建期脚本扫 `src/overlay/*.js` 的规则串即可复现）；再在真实宿主页面（注入完整 overlay 的会话窗口，只读 CDP）对每个裸类跑 `document.querySelectorAll`，把命中元素逐个按「是否在插件自有子树内」归类。
 - **结论**：上述裸类在真实页面上命中插件外元素 **0 个**；`[data-testid="chat-model-select-trigger"]` 的唯一非插件命中是宿主模型选择器触发按钮，属峰谷倍率徽标（specs/model-peak-factor-badge.md）的有意挂靠设计，不是撞名。

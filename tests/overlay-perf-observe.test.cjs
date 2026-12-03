@@ -347,9 +347,13 @@ test('LongTask 周期计数与 collect 清零；PerformanceObserver 不支持 �
   assert.equal(s.longTask.supported, 1);
   assert.equal(s.longTask.count, 2);
   assert.equal(s.longTask.max, 120);
+  assert.deepEqual(JSON.parse(JSON.stringify(s.longTask.sinceStart)), { count: 2, max: 120, totalMs: 200 }, 'sinceStart：自挂载以来累计（与周期值同源起算）');
   env.tick();
   s = env.snap();
   assert.equal(s.longTask.count, 0, '周期口径 collect 清零');
+  assert.equal(s.longTask.sinceStart.count, 2, 'sinceStart 不随采集拍清零：周期值已归零，累计值仍在');
+  assert.equal(s.longTask.sinceStart.max, 120);
+  assert.equal(s.longTask.sinceStart.totalMs, 200);
   /* 能力探测：observe 抛错 → supported=0，不建第二个实例 */
   PoStub.supported = [];
   const env2 = makeEnv();

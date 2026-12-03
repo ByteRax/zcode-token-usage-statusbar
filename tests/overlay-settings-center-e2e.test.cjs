@@ -483,6 +483,54 @@ test('P4 BLOCKER 回归：!composer 早退与 cardMode 空闲门期间宿主 ale
   h.window.__zusageDispose();
 });
 
+test('规则 19 守卫节拍：⚙ 面板打开期间只有属性变化（无 body 子层增删）时，宿主 alertdialog 在 250ms 结构探针内被发现并收起设置中心', () => {
+  const h = harness({ innerWidth: 1200, innerHeight: 800 });
+  const [composer] = h.setPanes(['a'], { toolbar: true });
+  // 支持 modalOpen 读取样式
+  h.ctx.getComputedStyle = el => ({
+    display: (el && el.style && el.style.display) || 'block',
+    visibility: (el && el.style && el.style.visibility) || 'visible',
+    opacity: (el && el.style && el.style.opacity !== undefined) ? String(el.style.opacity) : '1',
+    position: (el && el.style && el.style.position) || 'static',
+    zIndex: (el && el.style && el.style.zIndex) || '0',
+    backgroundColor: 'rgb(18,20,26)',
+  });
+  h.inject();
+  h.boot();
+  const now = { v: Date.now() };
+  vm.runInContext('Date.now = () => __now.v;', Object.assign(h.ctx, { __now: now }));
+  h.runFrame();
+
+  // 宿主遮罩与「将来会被标成对话框」的既有节点先于面板打开就位：之后只有属性变化，没有子层增删信号
+  const futureDlg = h.document.createElement('div');
+  const hostBd = h.document.createElement('div');
+  hostBd.style.position = 'fixed';
+  hostBd.style.zIndex = '100';
+  hostBd.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1200, bottom: 800, width: 1200, height: 800 });
+  h.body.appendChild(hostBd);
+  h.body.appendChild(futureDlg);
+  now.v += 500; // 让子层增删带来的守卫失效与 modalOpen 的 150ms TTL 都结算掉
+  h.runFrame();
+
+  const [gear] = getGears(h);
+  gear.listeners.get('click')[0]({ stopPropagation() {}, preventDefault() {} });
+  const [panel] = getSettingsPanels(h);   // 关闭态整树脱离文档：打开后才查得到
+  assert.ok(panel && panel.classList.contains('open'), '打开路径挂回 body');
+  now.v += 16; h.runFrame();   // 面板打开当帧：一次性 v566 检测已消费，宿主尚无对话框 → 保持打开
+  assert.equal(panel.classList.contains('open'), true, 'no host dialog yet: the panel stays open');
+
+  futureDlg.setAttribute('role', 'alertdialog');   // 仅属性变化
+  now.v += 100; h.runFrame();
+  assert.equal(panel.classList.contains('open'), true, 'before the 250ms probe cadence: not discovered yet');
+  now.v += 200; h.runFrame();  // 距面板打开帧 316ms ≥ 250ms：廉价结构探针（标记计数 0→1）→ 守卫为真 → v566 检测
+  assert.equal(panel.classList.contains('open'), false, 'the panel-open 250ms structural probe finds the host alertdialog and closes the settings center');
+  assert.equal(getBackdrops(h)[0].classList.contains('open'), false, 'backdrop hidden together');
+  hostBd.remove();
+  futureDlg.remove();
+
+  h.window.__zusageDispose();
+});
+
 test('P4 MAJOR2 回归：zuRcTipOpenSettings 收编到统一 openSettings({ section: "resmon" })，带未读待重启红点时不误 ack', () => {
   const h = harness();
   h.setPanes(['a'], { toolbar: true });

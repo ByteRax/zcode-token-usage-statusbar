@@ -329,6 +329,31 @@ test('geometry-hidden stages skip full renders and the whole tick drops to 1Hz w
   h.ctx.zuMascotDispose();
 });
 
+test('a quiet long beat interrupted by document hidden drops its debt: the first visible beat advances exactly one tick', () => {
+  const h = createHarness();
+  const host = makeEl('DIV');
+  const stage = makeEl('DIV', { clientWidth: 400 });
+  stage.setAttribute('data-polite', 'hide');
+  const rec = { host, stage, actors: [], liftHidden: true, lastRenderAt: h.clock() - 100, isFree: false };
+  h.ctx.zuMascotStages = new Map([[host, rec]]);
+  let hidden = false;
+  h.ctx.zuDocHidden = () => hidden;
+  h.ctx.zuMascotArm();
+  let guard = 0;
+  while (h.ctx.zuMascotTickDebt === 0 && guard++ < 20) h.advanceAndRun(500);
+  assert.equal(h.ctx.zuMascotTickDebt, 9, 'precondition: a quiet long beat is in flight (debt 9)');
+  const idxBefore = h.ctx.zuMascotTickIdx;
+  hidden = true;
+  h.advanceAndRun(1100);   // 长拍定时器在隐藏期间触发：走隐藏早退
+  assert.equal(h.ctx.zuMascotTickIdx, idxBefore, 'a hidden tick never advances the phase');
+  assert.equal(h.ctx.zuMascotTickDebt, 0, 'the hidden early-return drops the quiet-beat debt (visibility resume schedules afresh)');
+  hidden = false;
+  h.ctx.zuMascotArm();     // OnVisible 补拍重新 arm（基拍）
+  h.advanceAndRun(100);
+  assert.equal(h.ctx.zuMascotTickIdx, idxBefore + 1, 'the first visible beat advances exactly one tick (no 10-tick phase jump)');
+  h.ctx.zuMascotDispose();
+});
+
 test('menu-hidden stages keep the cheap politeness re-check every beat and restore within one beat', () => {
   const h = createHarness();
   const host = makeEl('DIV');

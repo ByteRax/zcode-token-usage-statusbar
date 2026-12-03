@@ -208,7 +208,7 @@ async function rcPluginProbe(now) {
     const res = await rcElRun(await rcPythonCmd(), ["-B", "-I", "-c", RC_PY_WINPROBE, pidsKey], 4000);
     if (res && res.error) {
       const code = res.error && res.error.code;
-      if (code === "ENOENT" || code === 3 || code === "3") probe.helperState = "no-helper";   // 起不来解释器 / 无 winapi：不是瞬时错误
+      if (code === "ENOENT" || code === 3 || code === "3" || code === 9009 || code === "9009") probe.helperState = "no-helper";   // 起不来解释器 / 无 winapi / Windows Store 存根（零输出退出 9009）：环境里没有解释器，不是瞬时错误
       else { probe.failed = true; probe.helperReason = "helper-failed"; }   // 非零退出 / 超时 / 崩溃
     } else {
       const rows = res ? rcParseWinProbe(res.stdout) : null;

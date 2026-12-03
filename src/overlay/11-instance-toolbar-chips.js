@@ -810,10 +810,10 @@
         chip.setAttribute("data-zusage-qlevel", r.level);
         return r.candidates[r.level];
       }
-      /* 结果级签名缓存命中：额度文案/档位/显隐与 chip 节点都没变、且上次 avail 为有效数值
-       * （cache 只在 avail!==null 时写入）→ 直接复用上次选级，零布局读取。容器尺寸变化由
-       * 实测锚上的 ResizeObserver 失效（quotaInvalidateMeasure），restore/重挂/setMeasureOverride
-       * 显式失效；节点身份变化（首次挂载/摘除重建）必未命中，当拍仍立即量。 */
+      /* 结果级签名缓存命中：额度文案/档位/显隐与 chip 节点都没变 → 直接复用上次选级，零布局读取。
+       * 缓存只在「本拍拿到有效实测（avail!==null）且环境有 ResizeObserver」时写入（见下）：
+       * 容器尺寸变化由实测锚上的 ResizeObserver 失效（quotaInvalidateMeasure），restore/重挂/
+       * setMeasureOverride 显式失效；节点身份变化（首次挂载/摘除重建）必未命中，当拍仍立即量。 */
       var sig = mode.kind + "|" + (mode.html || "") + "|" + (chip.isConnected ? 1 : 0);
       if (quotaLevelChip === chip && quotaLevelSig === sig && quotaLevelCand !== undefined) {
         chip.__zuQLevel = quotaLevelVal; quotaRespLevel = quotaLevelVal;
@@ -827,6 +827,11 @@
       try {
         var avail = quotaMeasureAvail(btn, chip);
         var level = "L0";
+        /* 结果缓存的前置条件：本拍是有效实测，且有 ResizeObserver 给实测锚兜底失效。
+         * 未标定行的 null 结果（fail-safe L0）不入缓存——行随后被标定、leading 锚稍后出现时下一拍
+         * 即重测；无 ResizeObserver（VM 桩缺失等）时 quotaWatchTargets 挂不上观察、缓存没有失效
+         * 源，退化为逐拍重测的旧行为。 */
+        var cacheable = avail !== null && typeof ResizeObserver === "function";
         if (avail !== null) {
           var measure = function (key) { return quotaMeasureWidth(cands[key].html, key); };
           /* current 取实例级持久等级：极限降级摘除节点后重建也不丢迟滞态，防 hidden↔L0 震荡。 */
@@ -838,7 +843,11 @@
           level = chosen;
           if (quotaAvailRow) quotaWatchTargets(quotaAvailRow, quotaAvailLead);   // 实测锚就位后挂尺寸观察
         }
-        quotaLevelChip = chip; quotaLevelSig = sig; quotaLevelVal = level; quotaLevelCand = cands[level];
+        if (cacheable) {
+          quotaLevelChip = chip; quotaLevelSig = sig; quotaLevelVal = level; quotaLevelCand = cands[level];
+        } else {
+          quotaLevelChip = null; quotaLevelSig = ""; quotaLevelCand = undefined;
+        }
         chip.__zuQLevel = level;
         quotaRespLevel = level;
         chip.setAttribute("data-zusage-qlevel", level);

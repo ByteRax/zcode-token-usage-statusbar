@@ -263,6 +263,31 @@ test('rule 19 signal-driven: resize observer / viewport / content change each re
   h2.window.__zusageDispose();
 });
 
+/* ---------- 验收 c-c：条面横向滚动 —— 事件只置脏标，下一帧执行一次几何段 ---------- */
+test('rule 19 signal-driven: a bar-surface scroll event marks geometry dirty and the next frame reconciles exactly once', () => {
+  const h = harness(seededLs(RC_MASTER_OFF_SEED)), [card] = h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const geo = countComposerRects(card);
+  const now = fakeClock(h, Date.now());
+  h.runFrame();
+  const bar = findBarInCard(card), main = findMain(bar);
+  now.v += 320; h.runFrame();   // 越过视口保持期，回到静止态
+  for (let i = 0; i < 10; i++) h.runFrame();
+  const base = { rects: geo.reads, hits: h.counts.hits };
+  for (let i = 0; i < 10; i++) h.runFrame();
+  assert.equal(geo.reads, base.rects, 'sanity: idle frames read nothing');
+  const scrollListeners = main.listeners.get('scroll');
+  assert.ok(scrollListeners && scrollListeners.length, 'harness sanity: the bar surface carries a scroll listener');
+  scrollListeners.forEach((fn) => fn({ type: 'scroll' }));
+  h.runFrame();
+  assert.ok(geo.reads > base.rects, 'a scroll event executes the geometry pass on the next frame');
+  const after = { rects: geo.reads, hits: h.counts.hits };
+  for (let i = 0; i < 10; i++) h.runFrame();
+  assert.equal(geo.reads, after.rects, 'one scroll signal = one geometry pass (no per-frame polling afterwards)');
+  assert.equal(h.counts.hits, after.hits, 'the pass is not repeated while idle');
+  assertTrackClean(h);
+  h.window.__zusageDispose();
+});
+
 /* ---------- 验收 d：宿主模态 / 原生设置页 —— 按原迟滞收起，关闭后恢复 ---------- */
 test('rule 19 collapse guard: host modal collapses the bar with the original hysteresis and restores on close', () => {
   const h = harness(seededLs(RC_MASTER_OFF_SEED)), [card] = h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();

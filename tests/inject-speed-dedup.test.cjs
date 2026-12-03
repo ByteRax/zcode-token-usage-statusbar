@@ -408,6 +408,9 @@ test("rule 28: a wants read issued while an injection is in flight is discarded 
    * 常驻 Python 的空闲停机定时器不是补拍——按常量排除（RESIDENT_IDLE_MS 随 specs/snapshot-revision-delta.md
    * 调整过，写死 30s 会让这里误取停机定时器当成补拍） */
   const idleMs = h.evalCode('RESIDENT_IDLE_MS');
+  /* 常驻空闲保留时长按规格钉区间（specs/snapshot-revision-delta.md §2：30s → 120s，冷启动 ~1.5–2s 不该落在
+   * 读回答间隙之后）：不得回退到 30s，也不得无限占驻 */
+  assert.ok(idleMs >= 120000 && idleMs <= 600000, "resident idle retention stays in the [120s, 10min] spec band, got " + idleMs);
   const delay = h.timerDelays().find((d) => d !== idleMs);
   assert.ok(delay > 0, "a retry is still scheduled");
   h.runTimer(delay); await flush();

@@ -622,6 +622,26 @@ test('snapshot since: changed request set does not reuse the cache', async () =>
   assert.equal(h.procs[0].request, '{"sids":["s2"],"scopes":[]}\n', '请求集合变化不附 since、不拼旧缓存');
 });
 
+test('snapshot since: an omitted block whose rev differs from the cache is not refilled (defense) and drops out of since', async () => {
+  const h = harness(); await flush(); drainBootQuery(h);
+  h.evalCode(REQ);
+  h.procs[0].stdout.emit('data', JSON.stringify(FULL_FRAME()) + '\n');
+  /* 防御帧：块体省略但 rev 与缓存不一致（协议上不该出现；出现时不得拿旧缓存冒充新值） */
+  h.evalCode(REQ);
+  h.procs[0].stdout.emit('data', JSON.stringify({ recent: [], speed_history_rev: 'R9', speed_days_rev: 'D1', all_projects_rev: 'A1' }) + '\n');
+  const [, pushed] = pushedFrames(h);
+  assert.equal(pushed.speed_history, undefined, 'rev 不一致的省略块不回填');
+  // rev 一致的块照常回填：填充后规则 27 把未变 rev 折成 _ref——这个 _ref 本身就是「发生过回填」的证据
+  assert.deepEqual(pushed.speed_days, { _ref: 'unchanged', rev: 'D1' }, 'rev 一致的块照常回填');
+  const cache = JSON.parse(JSON.stringify(h.evalCode('revCache')));
+  assert.equal(cache.blocks.speed_history, undefined, 'rev 不一致的块本轮不进缓存');
+  assert.equal(cache.blocks.speed_days.rev, 'D1');
+  h.evalCode(REQ);
+  const sent = JSON.parse(h.procs[0].request);
+  assert.equal(sent.since.speed_history, undefined, '下一帧不带该块的 since → 常驻进程重发全量自愈');
+  assert.equal(sent.since.speed_days, 'D1');
+});
+
 test('dom-ready injects the overlay and warm-pushes last snapshot after injection', async () => {
   const h = harness(); await flush();
   h.injected.length = 0;

@@ -215,6 +215,8 @@ function makeEnv(opts = {}) {
   const src = '(function () {\n' + readOverlayPart('05-perf-patch-registry.js') + '\n' + readOverlayPart('05-perf-patches.js')
     + (opts.bootParts ? opts.bootParts.map((p) => '\n' + readOverlayPart(p)).join('') : '')
     + (opts.bootParts ? '\nwindow.__zuBootTest = { syncModules: zuRcSyncModules, tick: zuRcTick, takeStoreDirty: zuPatchTakeStoreDirty, scanGet: function () { return zuRcBootScan; }, scanPending: function () { return zuRcBootScanPending; }, conflictAtSet: function (v) { zuRcBootConflictAt = v; }, genSigGet: function () { return zuRcBootGenSig; } };' : '')
+    /* opts.hooks：按需暴露闭包内的状态写入与 hint 判定（夹具里摆出产品当下到不了的组合态，例如 mask 同时 selfDisabled 与无遮罩） */
+    + (opts.hooks ? '\nwindow.__zuPatchTestHooks = { statusState: zuPatchStatusState, statusHint: zuPatchStatusHint };' : '')
     + '\n})();';
   new vm.Script(src, { filename: 'overlay-perf-patches-concat.js' }).runInContext(sandbox);
   env.sb = sandbox;
@@ -2667,4 +2669,22 @@ test('mask 自停用判定与 hint 联动：无遮罩 → hint self-noop；遮�
   env.f.sync();
   assert.equal(statusOf(env, 'mask').hint, '', '有遮罩：无 hint');
   assert.equal(env.doc._attrs['data-zu-patch-mask'], '1', '遮罩在场：属性按原逻辑生效');
+});
+
+test('hint 优先级按 specs/perf-patches.md §D（self-noop → self-disabled）：mask 同时处于 selfDisabled 与「无遮罩自检」时 hint 仍是 self-noop', () => {
+  const store = makeStore({ rows: [] });
+  const env = makeEnv({ store, pane: makePane(store), hooks: true });
+  env.msgLayer = { __maskImage: 'none', isConnected: true };
+  env.cfg.patches.mask = true;
+  env.f.sync();
+  assert.equal(statusOf(env, 'mask').hint, 'self-noop', '前置：无遮罩 → self-noop');
+  env.sb.__zuPatchTestHooks.statusState('mask', 'selfDisabled', 'self-fault');
+  assert.equal(statusOf(env, 'mask').appliedState, 'selfDisabled');
+  assert.equal(statusOf(env, 'mask').hint, 'self-noop', 'mask 的空操作是更具体的原因：先于 self-disabled');
+  // 对照：非 mask 的补丁处于 selfDisabled 时没有更具体的码 → self-disabled
+  env.sb.__zuPatchTestHooks.statusState('throttle', 'selfDisabled', 'self-fault');
+  assert.equal(statusOf(env, 'throttle').hint, 'self-disabled');
+  env.sb.__zuPatchTestHooks.statusState('mask', 'off', '');
+  assert.equal(statusOf(env, 'throttle').hint, 'self-disabled', 'mask 复位不影响其它补丁');
+  assert.equal(statusOf(env, 'mask').hint, 'self-noop', 'mask 请求关闭但自检仍判无遮罩：hint 只回答「为什么不是已验收」');
 });

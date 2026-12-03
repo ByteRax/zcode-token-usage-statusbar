@@ -2637,6 +2637,7 @@
       zuMascotCancelAllDrags(true);
       zuMascotSetAllHidden(true);
       zuMascotQuietNext = false;   // 恢复可见由 OnVisible 重新按可见度调度，不沿用隐藏前的静默长拍
+      zuMascotTickDebt = 0;        // 在途长拍的欠账一并作废：OnVisible 补拍从基拍起算，首拍不得一次 +10 跳相位
       return;
     }
     zuMascotTickIdx += 1 + zuMascotTickDebt;   // 静默长拍欠账一次补齐，动画相位与墙面时钟对齐

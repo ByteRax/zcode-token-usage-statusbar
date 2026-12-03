@@ -575,6 +575,12 @@ class DoctorTests(unittest.TestCase):
         report, _counts = self.run_doctor()
         self.assertLine(report, "INFO", "开发部署备份", "1 个")
 
+    def test_backup_hint_thresholds_are_pinned_to_the_spec(self):
+        # specs/zusage-doctor.md「开发部署备份」：数量 ≤ 30 且合计 ≤ 32 MiB 时不出这一行。
+        # 上面几条夹具都按常量推导阈值（常量被改小或改大它们照样绿）——这里钉住常量本身。
+        self.assertEqual(INSTALLER.DOCTOR_BACKUP_COUNT_HINT, 30)
+        self.assertEqual(INSTALLER.DOCTOR_BACKUP_BYTES_HINT, 32 * 1024 * 1024)
+
     def test_backup_scan_counts_only_strict_shapes(self):
         # 命名不合严格模式的一律不计：无时间戳、时间戳只有 HHMMSS、文件名不在运行清单、无文件名段、目录
         extras = [".pre-ack-hardening-023754-runtime_lock.py",

@@ -682,6 +682,21 @@ test("win32 助手异常：非零退出 → error helper-failed；退出 0 但�
   } finally { client2.dispose(); elReset(); }
 });
 
+test("win32 解释器是 Store 存根：退出码 9009（数值 / 字符串两形）→ unavailable no-helper（环境里没有解释器，60s 退避），不是 helper-failed", async () => {
+  for (const code of [9009, "9009"]) {
+    EL.platform = "win32";
+    EL.python = "python";
+    relay.children.set(process.pid, { born: Date.now(), id: "serve" });
+    EL.ps = async () => ({ error: { code }, stdout: "" });
+    const client = await runKeys(["cpu:plugin"]);
+    try {
+      const s = await waitSample(client, "cpu:plugin");
+      assert.equal(s.state, "unavailable", "code " + JSON.stringify(code) + "：存根不是瞬时故障");
+      assert.equal(s.reason, "no-helper", "code " + JSON.stringify(code));
+    } finally { client.dispose(); elReset(); }
+  }
+});
+
 test("win32 真跑：真实 Python 助手 + 忙循环子进程（仅 Windows，非 win32 显式跳过）", { skip: process.platform !== "win32" && "非 Windows：真跑用例按平台跳过" }, async () => {
   const { spawn } = require("node:child_process");
   EL.platform = "win32";

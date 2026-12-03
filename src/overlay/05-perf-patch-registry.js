@@ -164,8 +164,9 @@ function zuPatchStatusState(patchId, appliedState, reason) {
 function zuPatchStatusHint(patchId) {
   try {
     var e = ZU_PATCH_STATUS[patchId];
-    if (e && e.appliedState === "selfDisabled") return "self-disabled";
+    /* 判定优先级即 specs/perf-patches.md §D 的枚举顺序：mask 空操作（更具体）先于运行态自禁用。 */
     if (patchId === "mask" && typeof zuPatchMaskState === "function" && zuPatchMaskState() === 0) return "self-noop";
+    if (e && e.appliedState === "selfDisabled") return "self-disabled";
     if (zuPatchHostVerified(patchId)) return "";
     var v = zuPatchHostVersion();
     if (!v) return "host-version-missing";

@@ -5,8 +5,8 @@ const { harness } = require('./helpers/quota-chip-harness.cjs');
 /* v382 套餐额度芯片四级响应式：纯函数与 DOM 行为测试。
  * 复用 overlay-quota-chip.test.cjs 的成熟整 IIFE 夹具（含 instances 接缝）；纯函数经
  * window.__zusageQuotaFns 访问。真实 CSS 几何由 CDP/Chrome 套件覆盖，此处不冒充几何验收。 */
-function booted(prefs = {}) {
-  const h = harness({ prefs });
+function booted(prefs = {}, opts = {}) {
+  const h = harness({ prefs, ...opts });
   h.inject(); h.boot(); h.tick();
   return h;
 }
@@ -405,6 +405,116 @@ test('MEASURE CACHE: dispose disconnects resize observers (no leftover observer)
   h.fireResize(ui.row);   // dispose 后触发不得再有存活观察路径
   assert.equal(quotaRos().filter(ro => ro.connected).length, 0);
   assert.equal(h.resizeObservers.length, count);
+});
+
+test('MEASURE CACHE: an uncalibrated-row fail-safe (avail=null) result is never cached — the next render re-measures once the row is calibrated', () => {
+  const h = booted();
+  const ui = h.buildComposer('workspace-main', 'sid_main');
+  const payload = h.payload({ quota: Q({ fiveHour: { percent: 26 }, weekly: { percent: 12 } }) });
+  /* 行尚未标定（宿主还没给 trailing 行加 overflow-hidden + min-w-0）：quotaMeasureAvail → null → 兜底 L0（绝不隐藏） */
+  h.window.__zusageUpdate(payload); h.tick();
+  let chip = h.chipOf(ui.wrap);
+  assert.ok(chip, 'fail-safe form still mounts the chip');
+  assert.equal(chip.getAttribute('data-zusage-qlevel'), 'L0', 'avail=null → fail-safe L0');
+  assert.equal(h.body.children.find(c => c.className === 'zu-qmeasure'), undefined, 'precondition: nothing was measured (no probe created)');
+  /* 宿主随后标定该行、leading 锚就位（avail = 512 − 10 = 502）。尺寸观察只在有效实测之后才挂——
+   * 此刻没有任何失效信号，结果级缓存必须没存过那次 null 结果：下一拍是真实测量（观察器挂上行锚） */
+  const g = calibrated(h, ui);
+  h.window.__zusageUpdate(payload); h.tick();
+  chip = h.chipOf(ui.wrap);
+  assert.equal(chip.getAttribute('data-zusage-qlevel'), 'L0', 'probe stub 500 fits avail 502');
+  assert.ok(h.resizeObservers.some(ro => ro.connected && ro.targets.has(ui.row)), 'null result is not cached: the calibrated row is really measured on the very next render (observer attached)');
+  /* 从此进入正常信号驱动路径：容器收窄经 RO 失效即时收缩（avail 42：探针桩默认宽 500 连 L3I 都放不下 → hidden） */
+  g.setLead(470); h.fireResize(ui.row);
+  assert.equal(h.chipOf(ui.wrap), undefined, 'the now-calibrated row degrades normally (extreme narrow → hidden)');
+});
+
+test('MEASURE CACHE: without ResizeObserver the level cache is skipped — every render re-measures (old per-beat behavior)', () => {
+  const h = booted({}, { noResizeObserver: true });
+  const ui = h.buildComposer('workspace-main', 'sid_main');
+  const g = calibrated(h, ui);
+  const payload = h.payload({ quota: Q({ fiveHour: { percent: 26 }, weekly: { percent: 12 } }) });
+  h.window.__zusageUpdate(payload); h.tick();
+  const chip = h.chipOf(ui.wrap);
+  assert.ok(chip, 'chip mounts without ResizeObserver');
+  pinProbeWidths(h, { L0: 280, L1: 200, L2: 90, L3: 50, L3I: 16 });
+  h.window.__zusageUpdate(payload); h.tick();
+  assert.equal(chip.getAttribute('data-zusage-qlevel'), 'L0', 'avail 502 → L0 (280 fits)');
+  /* 容器变窄：没有 RO 可发信号，逐拍重测必须当拍收缩（旧逐拍重测行为的等价降级） */
+  g.setLead(460);   // avail 52
+  h.window.__zusageUpdate(payload); h.tick();
+  assert.equal(chip.getAttribute('data-zusage-qlevel'), 'L3', 'no RO → no cached level: the next render shrinks to L3 (50 ≤ 52)');
+  g.setLead(100);   // avail 412 ≥ 280 + 20 → 回展 L0
+  h.window.__zusageUpdate(payload); h.tick();
+  assert.equal(chip.getAttribute('data-zusage-qlevel'), 'L0', 'no RO → a widened container expands on the next render');
+});
+
+test('quotaMeasureAvail fail-safe: a trailing row with overflow-hidden but without min-w-0 is uncalibrated → L0, never shrinks or hides', () => {
+  const h = booted();
+  const ui = h.buildComposer('workspace-main', 'sid_main');
+  /* 只带 overflow-hidden（另一个宿主版本 / 未实测的结构）：不得当作已标定行启用收缩。
+   * 若被误当已标定：avail 仅 42，探针桩默认宽 500 连 L3I 都放不下 → hidden 摘除 chip */
+  ui.row.classList.add('overflow-hidden');
+  ui.row.clientWidth = 600;
+  const lead = ui.btn.querySelector('[data-composer-leading-content]');
+  lead.getBoundingClientRect = () => ({ left: 0, right: 470, width: 470, top: 0, bottom: 10, height: 10 });
+  h.window.__zusageUpdate(h.payload({ quota: Q({ fiveHour: { percent: 26 }, weekly: { percent: 12 } }) })); h.tick();
+  h.window.__zusageUpdate(h.payload({ quota: Q({ fiveHour: { percent: 27 }, weekly: { percent: 12 } }) })); h.tick();
+  const chip = h.chipOf(ui.wrap);
+  assert.ok(chip, 'fail-safe L0 keeps the chip (a misclassified row would have removed it: avail 42 < every candidate)');
+  assert.equal(chip.getAttribute('data-zusage-qlevel'), 'L0', 'uncalibrated row → L0 (fail-safe), not L3 / hidden');
+});
+
+test('MEASURE CACHE: the probe keeps its measured width while the candidate string is unchanged — a same-level re-measure reads no probe rect', () => {
+  const h = booted();
+  const ui = h.buildComposer('workspace-main', 'sid_main');
+  const g = calibrated(h, ui);
+  h.window.__zusageUpdate(h.payload({ quota: Q({ fiveHour: { percent: 26 }, weekly: { percent: 12 } }) })); h.tick();
+  const chip = h.chipOf(ui.wrap);
+  const probe = pinProbeWidths(h, { L0: 280, L1: 200, L2: 90, L3: 50, L3I: 16 });
+  g.setLead(460); h.fireResize(ui.row);   // avail 52 → L3
+  assert.equal(chip.getAttribute('data-zusage-qlevel'), 'L3');
+  g.setLead(100); h.fireResize(ui.row);   // avail 412 → L0（L0 候选串重新成为探针里上一个写入的串）
+  assert.equal(chip.getAttribute('data-zusage-qlevel'), 'L0');
+  let probeRects = 0;
+  const origProbeRect = probe.getBoundingClientRect;
+  probe.getBoundingClientRect = function (...a) { probeRects++; return origProbeRect.apply(this, a); };
+  let anchorRects = 0;
+  for (const el of [ui.btn, chip, g.lead]) {
+    const orig = el.getBoundingClientRect.bind(el);
+    el.getBoundingClientRect = (...a) => { anchorRects++; return orig(...a); };
+  }
+  g.setLead(90); h.fireResize(ui.row);    // avail 422：RO 失效两级结果缓存 → 重测锚点，仍是 L0
+  assert.ok(anchorRects > 0, 'the resize really re-measured the anchors');
+  assert.equal(probeRects, 0, 'candidate string unchanged → no probe rewrite, no probe rect read (probe width cache)');
+  assert.equal(chip.getAttribute('data-zusage-qlevel'), 'L0');
+});
+
+test('MEASURE CACHE: a ResizeObserver echo arriving during a measure is ignored (no re-entrant enhanceQuotaChip)', () => {
+  const h = booted();
+  const ui = h.buildComposer('workspace-main', 'sid_main');
+  const g = calibrated(h, ui);
+  h.window.__zusageUpdate(h.payload({ quota: Q({ fiveHour: { percent: 26 }, weekly: { percent: 12 } }) })); h.tick();
+  const chip = h.chipOf(ui.wrap);
+  let levelWrites = 0;
+  const origSetAttr = chip.setAttribute.bind(chip);
+  chip.setAttribute = function (k, v) { if (k === 'data-zusage-qlevel') levelWrites++; return origSetAttr(k, v); };
+  const ro = h.resizeObservers.find(o => o.connected && o.targets.has(ui.row));
+  assert.ok(ro, 'precondition: the measured row is observed');
+  /* 测量进行中（quotaApplyLevel 读测量锚矩形时——chip 在显则 ref=chip）同步到达一次 RO 回调 */
+  const origRect = chip.getBoundingClientRect.bind(chip);
+  let echoed = false, chipRects = 0;
+  chip.getBoundingClientRect = function (...a) {
+    chipRects++;
+    if (!echoed) { echoed = true; ro.fn([{ target: ui.row }], ro); }
+    return origRect(...a);
+  };
+  try {
+    g.setLead(90); h.fireResize(ui.row);
+    assert.ok(echoed, 'precondition: the re-measure read the chip rect');
+    assert.equal(chipRects, 1, 'exactly one measure pass: the in-measure echo does not re-enter quotaMeasureAvail');
+    assert.equal(levelWrites, 1, 'the in-measure echo does not re-enter (exactly one level write for the whole pass)');
+  } finally { chip.getBoundingClientRect = origRect; }
 });
 
 const fs = require('node:fs');

@@ -72,7 +72,7 @@
 - 可见舞台：每拍整帧渲染（含 `zuMascotCheckPolite`），动画帧推进不变。
 - 几何隐藏舞台（`rec.liftHidden` 且 `data-polite="hide"`）：静默——整帧渲染仅在 `geo.dirty` 或距上次整帧 ≥1s 时执行；RO 失效即下一拍恢复整帧。
 - 菜单/问答卡隐藏舞台（`data-polite="hide"` 且非 liftHidden）：每拍只跑廉价 `zuMascotCheckPolite`（无强制布局；仅贴顶问询卡在 DOM 时读矩形，保证菜单关闭 ≤1 拍恢复），≥1s 兜底整帧。
-- 全体舞台都处于几何隐藏且无预览/自由舞台时，外层 tick 降为 1000ms，并以 `zuMascotTickDebt` 把跳过的拍数一次性补进 `zuMascotTickIdx`（mod30/呼吸/摆件相位与墙面时钟对齐）；长拍在途时 `zuMascotNudgeTick` 清债提前唤醒。
+- 全体舞台都处于几何隐藏且无预览/自由舞台时，外层 tick 降为 1000ms，并以 `zuMascotTickDebt` 把跳过的拍数一次性补进 `zuMascotTickIdx`（mod30/呼吸/摆件相位与墙面时钟对齐）；长拍在途时 `zuMascotNudgeTick` 清债提前唤醒；长拍在途时页面转为隐藏则欠账一并作废（隐藏早退同时清 `zuMascotQuietNext` 与 `zuMascotTickDebt`，恢复可见由 OnVisible 从基拍重新调度，首拍不得一次 +10 跳相位）。
 
 ### 诊断与验收
 
