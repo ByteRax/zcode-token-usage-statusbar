@@ -32,7 +32,7 @@
 │ 00-sysmon-core.cjs       头部与 V1 归一  │     │ 05-resmon-store.js      V2 帧入库、共享 store、15min ring、过期派生
 │ 01-sysmon-cpu-mem.cjs    系统 CPU/内存   │     │ 05-perf-observe.js      只读观测器（每 Renderer 单例）
 │ 02-sysmon-disk.cjs       磁盘卷容量      │     │ 05-perf-patch-registry.js  补丁登记与还原
-│ 03-sysmon-system.cjs     网络/IO/设备    │     │ 05-perf-patches.js      9 常规 + 4 实验 + T1
+│ 03-sysmon-system.cjs     网络/IO/设备    │     │ 05-perf-patches.js      9 常规 + 5 实验 + T1
 │ 04-sysmon-electron.cjs   Electron/插件   │     │ 05-resmon-topbar.js     顶部 A/B/C 组件（窗口单例）
 │ 05-sysmon-client.cjs     采样器实例/帧   │     │ 05-resmon-tooltip.js    六 Tab Tooltip（窗口单例）
 └──────────────► sysmon-client.cjs（热模块）┘     │ 05-resmon-settings.js   五分类设置（字符串构建 + 事件处理）

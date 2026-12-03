@@ -164,6 +164,7 @@
     }
     try {
       item.setAttribute(ZU_ARCH_MENU_ATTR, "1");
+      item.setAttribute(ZU_ARCH_GEN_ATTR, String(MY_GEN));   // 与工具栏按钮同纪律：热重载后旧代项可被识别替换
       if (projectId) item.setAttribute(ZU_ARCH_PROJ_ATTR, projectId);
       if (projectHost) item.setAttribute(ZU_ARCH_HOST_ATTR, projectHost);
       item.setAttribute("tabindex", "-1");
@@ -211,7 +212,15 @@
     for (var i = 0; i < menus.length; i++) {
       var menu = menus[i];
       try {
-        if (menu.querySelector("[" + ZU_ARCH_MENU_ATTR + "]")) continue;   // 幂等
+        /* 幂等（WDA-91）：菜单项也记代际——热重载时菜单开着，dispose 不触达菜单，
+         * 旧代残留原位摘除后重注入，防点击走旧代闭包把锚定写进已停摆的 zuArchPending */
+        var olds = menu.querySelectorAll("[" + ZU_ARCH_MENU_ATTR + "]");
+        var mineItem = null;
+        for (var j = 0; j < olds.length; j++) {
+          if (olds[j].getAttribute(ZU_ARCH_GEN_ATTR) === String(MY_GEN)) mineItem = olds[j];
+          else olds[j].remove();
+        }
+        if (mineItem) continue;
         var labelled = menu.getAttribute("aria-labelledby");
         var row;
         if (labelled) {
@@ -363,9 +372,12 @@
     zuArchScrollTimer = 0;
     zuArchPending = null;
     try {
-      var ms = document.querySelectorAll("[" + ZU_ARCH_ATTR + "]"), i;
+      var ms = document.querySelectorAll("[" + ZU_ARCH_ATTR + "]"), mis = document.querySelectorAll("[" + ZU_ARCH_MENU_ATTR + "]"), i;
       for (i = 0; i < ms.length; i++) {   // 只摘本代按钮（节点上记着代际）
         if (ms[i].getAttribute(ZU_ARCH_GEN_ATTR) === String(MY_GEN)) ms[i].remove();
+      }
+      for (i = 0; i < mis.length; i++) {   // 本代菜单项一并摘（WDA-91；两次查询避免逗号复合选择器）
+        if (mis[i].getAttribute(ZU_ARCH_GEN_ATTR) === String(MY_GEN)) mis[i].remove();
       }
     } catch (e) { }
   }

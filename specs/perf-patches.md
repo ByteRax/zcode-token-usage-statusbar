@@ -29,7 +29,7 @@
 - **自禁用**：只置运行态 `selfDisabled`＋`restoreAll`，**不改持久化用户配置**。
 - `appliedState ∈ off | applied | deferred | conflict | unverified | hostReplaced | selfDisabled`（冻结接口 §B.6；设计包另有 `restored` 与 disabled/conflict-paused 口径，未采）。
 
-## §B 十三个补丁逐项
+## §B 十四个补丁逐项（9 常规 + 5 实验）
 
 > 本节规则与常量移植自 ck-ys/zcode-lagfix（MIT，Copyright (c) 2026 ck-ys），实现为本项目独立代码；常量为上游参考值，非当前宿主已确认值，启用前须真机验证。
 
@@ -54,7 +54,7 @@
 - `paneHold`（paneHoldOn）：面板常开（aria-hidden==="false"，缺失按「不知道」不加保护）期间通知下限 300ms；依赖 throttle；上游角标定位节流（1.8s）**不移植**；不拦 guest/终端/预览。
 - `refocus`（refocusGuardOn）：回前台 120ms 合并积压通知（单定时器统一冲刷）；700ms 内下限 400ms；500ms 双信号去重；依赖 throttle；不重复补发、不遮挡首屏、不丢焦点；再次 hidden 正确取消（guard 到期自然失效）。
 
-**四项实验（`patches.*`，默认 false）**
+**五项实验（`patches.*`，默认 false；stormGuard 为 v570 上游同步新增）**
 
 - `pace`（loadOlderPaceOn）：
   - >3000 行且距最近时间线滚动 ≤2s 的自动补页 ≥600ms 间隔；包装首调与挂载初 5s 豁免（冷快照修复补拉依赖豁免，豁免判定入口无条件自增防永久化）。
@@ -117,7 +117,7 @@
     - 不变慢：补丁全关与七项全开交替 3 轮、每轮 20 秒，空闲负载下帧 P95 关 21.9–22.3ms / 开 21.9–22.8ms、长任务均为 0、帧数（约 1800/20s）持平。**没有测出收益，按持平记录。**
     - 如实记录：各补丁的细粒度时序地板（250/300/400/1000ms）未在 4.1.2 逐项重测——与 4.0.0 验收走同一代码路径、单元测试钉住；通知负载下的 A/B 未做（隔离引导页无宿主通知源）。
     - `mask` 不登记：真实会话消息层（`[data-v4-timeline-message-layer="true"]` 在场）computed `mask-image` 为 `none`，补丁是空操作；v0.4.6 自检同判并自动停用。
-  - **未纳入**：`mask`——4.0.0 的时间线滚动容器与消息层在顶部、中部、底部都没有 `mask-image`，补丁是空操作（机制本身正常：滚动时置位、停滚后约 180ms 撤除）；`bigSession` 永不进均衡且未验收；四项实验与 T1 未验收。
+  - **未纳入**：`mask`——4.0.0 的时间线滚动容器与消息层在顶部、中部、底部都没有 `mask-image`，补丁是空操作（机制本身正常：滚动时置位、停滚后约 180ms 撤除）；`bigSession` 永不进均衡且未验收；五项实验与 T1 未验收。
   - 登记只按 ZCode 版本号，不区分平台：同版本号的 Windows / Linux 共用登记，未在那些平台实机验收。
 - `bigSession` 永不进均衡（改变目录语义，须显式选择）；四实验与 T1 永远逐项显式开启。
 - **未验收原因分类码（`hint`）**：`zuPatchStatus()` 每行带可选 `hint` 字段（稳定枚举码，不是文案；旧消费方不读它不受影响，验证门语义不变）。取值与判定优先级：`self-noop`（mask 的 v0.4.6 自检判「消息层已无遮罩」，已知空操作自停用）→ `self-disabled`（运行态连续异常自禁用）→ `host-version-missing`（旧主进程没推送 `hostVersion`）→ `host-unregistered`（当前 ZCode 版本整张表没登记）→ `experimental`（实验项与 T1：永远逐项显式开启、不进均衡）→ `patch-unverified`（版本已登记但这一项没登记）→ 空串（门开着：已验收，含 `__zuPatchDevBypass` 验收会话）。`reason` 仍是安装路径的细粒度原因，`hint` 只回答「为什么不是已验收」。
