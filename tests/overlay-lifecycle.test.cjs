@@ -795,24 +795,38 @@ test('issue #452: in-card track reads geometry only on the idle cadence while no
   h.window.__zusageDispose();
 });
 
-test('issue #452: a rebuilt bar or a theme change re-evaluates geometry on the very next frame', () => {
+test('issue #452: a rebuilt bar re-evaluates geometry on the very next frame; an unchanged pump frame does not', () => {
   const h = harness(), [card] = h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
   const geo = countComposerRects(card);
   const now = fakeClock(h, Date.now());
   h.runFrame();
   h.runFrame(); h.runFrame();
   const inst = h.window.lifecycleTest.instances()[0];
-  inst.render({ session: {}, last_turn: {}, today: {}, context_window: 0 });
+  /* 信号驱动批（规则 19）：置脏移到 08 分片 render 的 didRebuild 分支——数据变化使条面 HTML
+   * 真正重建才触发下一帧几何段；today.tokens/context_window 已实证进入条面 HTML。 */
+  inst.render({ session: {}, last_turn: {}, today: { tokens: 222222, requests: 4 }, context_window: 222222 });
   const afterRender = geo.reads;
   h.runFrame();
   assert.ok(geo.reads > afterRender, 'render 重建条面后的下一帧立即重判几何（条面宽度/溢出可能已变）');
   const settled = geo.reads;
   h.runFrame();
   assert.equal(geo.reads, settled, '一次脏标只换一次几何段');
-  inst.applyBarTheme();
-  const afterTheme = geo.reads;
+  inst.render({ session: {}, last_turn: {}, today: { tokens: 222222, requests: 4 }, context_window: 222222 });
+  h.runFrame();   // 同数据泵帧：didRebuild 假 → 不置脏；时钟冻结下守卫/兜底均不到期 → 零读取
+  assert.equal(geo.reads, settled, '内容未变的泵帧不再触发几何段（置脏已条件化；RO 环境的更强断言在 overlay-track-geometry）');
+  // 切档：default → pill 摘掉内嵌挂载（below-card 无门逐帧跟随），切回 default 时 cardMode 翻真、首帧必读
+  const beforePill = geo.reads;
+  now.v += 100; h.runFrame();   // 先推进到兜底节奏之外，排除 floor 干扰
+  const afterIdle = geo.reads;
+  assert.ok(afterIdle > settled, 'harness sanity: 本夹具无 ResizeObserver，兜底节奏仍在');
+  h.window.lifecycleTest.setBarTheme('pill');
+  const afterPill = geo.reads;
   h.runFrame();
-  assert.ok(geo.reads > afterTheme, '切档（尾部重建条面）后的下一帧立即重判几何');
+  assert.ok(geo.reads > afterPill, '切到药丸（below-card 形态）后不设门逐帧跟随');
+  h.window.lifecycleTest.setBarTheme('default');
+  const beforeFlip = geo.reads;
+  h.runFrame();
+  assert.ok(geo.reads > beforeFlip, '切回内嵌（cardMode 翻转）后的首帧执行几何段');
   assertTrackClean(h);
   h.window.__zusageDispose();
 });
