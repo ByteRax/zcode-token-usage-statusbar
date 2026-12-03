@@ -446,8 +446,9 @@
      * → v578 项目行「运行中」转圈（specs/project-row-running-spinner.md）：收起的项目行（fiber props.isOpen === false）任一会话实时 phase ∈ { running, prewarming } 时在名称 span 前注入 12px 开口旋转环（用户规格 2026-12-03：仅收起显示、名称 span 之前；展开不叠加——宿主已在会话行转圈，与 unread 点同语义）。状态源=行 fiber 上溯（≤48 层）取 memoizedProps.tasks 的 __zcodeSessionActivity.phase，与宿主会话行转圈同源、controller 帧流跨窗口全局；不读 DB（用量完成才入库，表达不了生成中）；hasBackgroundWork 不点亮（v512 任务侧栏标识管辖）。1500ms setTimeout 自续约对账拍（收起行 phase 变化无 DOM 变更、纯 DOM 镜像抓不到，隐藏窗口只续约不干活），WeakMap 行归属 + 孤儿清扫 + 代际标记，fail-closed（fiber、tasks、project、isOpen、锚任一形态不符该行不注入），顶层零副作用随 spawnInstance 幂等启动、移动远控不启动；.zu-proj-run 登记 ZU_UI_ROOTS；⚙ 通用新增两开关（用户规格，均缺省开、仅显式 "0" 关）：项目行运行转圈（zusage3.projRunSpin，关即对账走孤儿清理摘存量）、会话行运行转圈（zusage3.sessRunSpin，关即样式表追加宿主原生行首转圈抑制规则——项目侧栏会话行与任务侧栏行两面 LI>DIV>.animate-spin，样式表按「代际+开关」签名重建）。
      * → v580 重置卡镜像族去重（issue #658，specs/reset-card-mirror-families.md）：同一智谱账号在 bigmodel.cn 与 z.ai 两处登录态并存时，重置卡链的两族（RESET_FAMILIES）打的是同一个 reset/status（Bearer 同为 zcodejwttoken，仅 X-Bigmodel-Authorization 随族取键），返回同一份卡——徽标「重置 · 4+4」实为 4 张、悬停明细两组逐张相同。渲染端聚合层按未到期卡多重集合（5 小时/周桶 + 到期时刻）完全相同判为镜像族并入同组：只计一次、只展示一组，组头列出全部族名（BigModel / Z.ai）；展示条目取「未过期优先、新鲜度相同取带列表明细的一方」。两族卡不同照旧「2+3」分组，团队选择只认所选家族；主进程 reset 链与 quota.resets 协议不变（status 响应在宿主 schema 里没有账号标识，凭据里的身份字段无真实账号可核对，故按卡集合判、只有完全相同才合并）。v579 由并行的宠物素材线在途占用。
      * → v581 重置卡悬停明细补输出查询状态行（specs/reset-card-mirror-families.md「状态行」）：「查询中… / 更新于 / 部分数据已过期，等待刷新」自 v135 起一直只计算、从未拼进 tooltip 输出（issue #658 审查顺带发现的既有死代码）；现随 rst-note 首行渲染（esc 后输出，与额度 tooltip 状态行同位），只遍历展示中的组——被并入的镜像族忙/过期不冒泡。规格、用户指南与行为级用例（更新于/查询中/已过期三态 + 镜像族不冒泡）随批。
+     * → v582 ZCode 增强·队列卡住自动执行（specs/zcode-enhance-queue-autorun.md）：宿主 v4 队列的自动提升闸门要求 goal target 落为 complete，而验证器可能永远不被执行（运行时命令队列滞留让续跑循环静默退出，2026-12-04 实测 7 条排队项永久卡死）——⚙ 新增「ZCode 增强」分区（basics 组，提示词增强之后；移动远控页隐藏）与首项「会话结束后自动执行排队问题」（zusage3.qAutorun 缺省关仅显式开）：heavy 拍按窄口径代点队首「立即」——面板 autoDrain=true 且队首 queued 未锁且快照 phase 非 running/prewarming 且 inputRouting.mode==="startNow" 连续滞留 ≥8s（ZU_QAUTORUN_STUCK_MS）才动作，fiber onSendNow 直调优先、DOM click 兜底，同项至多 2 次；autoDrain=false 的错误/手动暂停队列、运行中、编辑锁、桥缺失一律 fail-closed 不动作。行为级用例 overlay-zcode-enhance.test.cjs 随批。
      */
-    var VERSION = "v581";
+    var VERSION = "v582";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -2585,6 +2586,8 @@
         icon: '<rect x="5" y="6" width="14" height="10" rx="2"/><circle cx="9.5" cy="11" r="1"/><circle cx="14.5" cy="11" r="1"/><path d="M8 16v3m8-3v3M3 10h2m14 0h2"/>' },
       { id: "enhance-provider", group: "basics", zh: "提示词增强", en: "Prompt enhancement",
         icon: '<path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/>' },
+      { id: "zcode-enhance", group: "basics", zh: "ZCode 增强", en: "ZCode enhancements",
+        icon: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>' },
       { id: "stats", group: "data", zh: "回答统计", en: "Reply statistics",
         icon: '<path d="M4 4v16h16M8 16v-4m5 4V7m5 9v-6"/>' },
       { id: "quota", group: "data", zh: "套餐额度", en: "Plan quota",
@@ -2611,9 +2614,11 @@
      * supportsFeature 收缩，全部子项隐藏的分区不进导航；记住的选中分区被隐藏时回退首个
      * 可见分区。mobile 分区的脚本链接是独立功能项（两端都支持），推送管理隐藏后仍有内容。
      * resmon / accountHub / mascot 没有独立功能 ID：资源中心与账号管家依赖桌面主进程，像素伙伴
-     * 依赖桌面输入卡——三者同以 mobileMode 收缩（与各分片自身的移动端早退同一口径）。 */
+     * 依赖桌面输入卡——三者同以 mobileMode 收缩（与各分片自身的移动端早退同一口径）。
+     * zcode-enhance 同此口径（v582，specs/zcode-enhance-queue-autorun.md）：功能依赖桌面
+     * 宿主的 v4 队列面板与渲染端 fiber，远控页没有这些宿主结构。 */
     function zuSectionMobileOnly(id) {
-      return (id === "resmon" || id === "accountHub" || id === "mascot") && typeof mobileMode !== "undefined" && mobileMode;
+      return (id === "resmon" || id === "accountHub" || id === "mascot" || id === "zcode-enhance") && typeof mobileMode !== "undefined" && mobileMode;
     }
     function zuSectionVisible(id) {
       if (zuSectionMobileOnly(id)) return false;
@@ -3046,6 +3051,10 @@
       '<label class="zu-ep-allow"><input type="checkbox" class="zu-ep-save-history"><span>' + L("在本机保存增强历史", "Save enhancement history on this machine") + '<em>' + L("默认开启。开启后，增强成功的原始与增强文本会保存在本机增强历史文件中（最多 100 条、30 天），可随时删除或清空；关闭或不支持落盘的平台（Windows）上仅本次运行内存可用、重启清空，此前已保存的历史文件会保留，重新开启后可在历史面板清空。开启「携带近期会话上下文」后，增强后的文本可能包含近期会话中的信息，同样受本开关控制。不含任何密钥。", "On by default. When on, the original and enhanced texts of successful enhancements are stored in the local history file (up to 100 records, 30 days) and can be deleted or cleared anytime; when off, or on platforms without on-disk support (Windows), they stay in memory only for this run, and previously saved history files are kept (re-enable to clear them from the history panel). With context enhancement on, the enhanced text may carry information from recent conversation turns and is governed by this same switch. Never contains keys.") + '</em></span></label>' +
       '<div class="zu-ep-test"><strong>' + L("测试区域", "Test enhancement") + '</strong><p>' + L("自定义模式测试当前表单（无需保存）；跟随当前会话时使用会话模型。测试会发送草稿，可能消耗额度或产生费用。测试仅发送测试草稿，不读取会话历史。", "Custom mode tests the current form without saving; session mode uses the session model. Testing sends the draft and may use quota or incur charges. Tests send only the test draft; conversation history is never read.") + '</p><div class="zu-ep-test-grid"><label class="zu-ep-test-input">' + L("待增强的草稿提示词", "Draft prompt") + '<textarea class="zu-ep-test-draft" placeholder="' + L("输入需要增强的提示词…", "Enter a prompt to enhance…") + '"></textarea></label><div class="zu-ep-test-output"><span>' + L("增强结果", "Enhanced result") + '</span><pre class="zu-ep-test-result" aria-live="polite"></pre><small class="zu-ep-test-empty">' + L("增强后的提示词将在这里显示", "The enhanced prompt will appear here") + '</small></div></div><div class="zu-ep-test-actions"><span class="zu-ep-test-status" role="status" aria-live="polite"></span><button type="button" class="zu-ep-test-cancel zu-ep-secondary" hidden>' + L("取消测试", "Cancel test") + '</button><button type="button" class="zu-ep-test-run zu-ep-secondary">✦ ' + L("增强提示词", "Enhance prompt") + '</button></div></div>' +
       '<div class="zu-ep-footer"><span class="zu-ep-status" role="status"></span><button type="button" class="zu-ep-reload zu-ep-secondary" hidden>' + L("重新载入已保存配置", "Reload saved settings") + '</button><button type="button" class="zu-ep-save zu-ep-primary">' + L("保存配置", "Save settings") + '</button></div></div></section>' +
+      /* v582 ZCode 增强（specs/zcode-enhance-queue-autorun.md）：容器分区，首个功能=队列卡住自动执行 */
+      '<section class="zu-settings-section" data-sec="zcode-enhance"' + secHiddenAttr("zcode-enhance") + '><div class="cap">' + L("ZCode 增强", "ZCode enhancements") + '</div><div class="zu-settings-card">' +
+      settingRow('<input type="checkbox" class="zu-q-autorun">', L("会话结束后自动执行排队问题", "Auto-run stuck queue items"), L("仅当 ZCode 自己的队列自动执行被卡住时接管：会话空闲后排队项仍长时间不动（例如 /goal 干完活但收尾验证没跑），代替你逐条点击「立即」。出错暂停、手动停止或你手动暂停的队列不会被触碰。默认关闭。", "Takes over only when ZCode's own queue auto-run is stuck: items stay queued long after the session goes idle (e.g. a /goal finished its work but never ran its completion check) — clicks Send now for you, one by one. Queues paused by errors, manual stops, or paused manually are never touched. Off by default.")) +
+      '</div></section>' +
       '<section class="zu-settings-section" data-sec="stats"' + secOpen("stats") + '><div class="cap">' + L("回答统计", "Reply statistics") + '</div><div class="zu-settings-card">' +
       ((typeof supportsFeature !== "function" || supportsFeature("turnStatsLine")) ? settingRow('<input type="checkbox" class="zu-rate-line">', L("回答末尾追加统计行", "Append stats to each reply"), L("切换后立即重扫：关闭会撤下插件生成的统计行，开启会补回可用记录。下一次提问沿用该设置；历史正文和已缓存统计行不重算。", "Rescans immediately: off removes plugin-generated lines; on restores available records. Applies to the next prompt; historical text and cached statistics are not recalculated.")) : "") +
       settingRow('<input type="checkbox" class="zu-cmp-ann">', L("压缩分隔线统计", "Compaction divider stats"), L("切换后立即生效：关闭会摘除时间线「上下文已压缩」分隔线上的统计标注，开启会按本地记录补回。下一次提问沿用该设置；历史分隔线与本地库不重算。", "Takes effect immediately: off removes the stats appended to the timeline's compaction dividers; on restores them from local records. Applies to the next prompt; historical dividers and the local database are not recalculated.")) +
