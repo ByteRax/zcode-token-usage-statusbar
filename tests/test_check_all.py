@@ -364,7 +364,11 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
     def test_quick_pass_exits_zero_without_tests(self):
         code, out, _, started, _ = self._run(["--quick"])
         self.assertEqual(code, 0)
-        self.assertIn("[通过] 语法检查 8 项，构建与副本一致性 9 项，油猴脚本构建 1 项", out)   # 主干 5+2+1 项语法（pet-library.cjs）；桌面一致性含 build_sysmon.py / build_pet.py --check、UI 一致性棘轮与 UI Lab 同源校验
+        self.assertIn("fastfetch-manager.cjs", check_all.SYNTAX_TARGETS)
+        self.assertIn("pet-library.cjs", check_all.SYNTAX_TARGETS)
+        self.assertEqual(len(check_all.SYNTAX_TARGETS), 7)
+        root_syntax = len(check_all.syntax_commands("node"))
+        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 9 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 9 条
         self.assertIn("全部通过", out)
         self.assertEqual(started, [])
 
@@ -409,10 +413,11 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertTrue((Path(self._tmp.name) / "node-test.log").is_file(), "测试日志保留在同一工作目录")
 
     def test_userscript_build_failure_stops_before_syntax_check_and_cleans_up(self):
-        # 前 14 条（6 条根产物语法（含 sysmon-client.cjs、pet-library.cjs）+ 8 条桌面一致性（含 build_sysmon.py / build_pet.py --check、UI 一致性棘轮与 UI Lab 同源校验））通过，第 15 条油猴脚本构建失败
-        code, out, calls, started, _ = self._run(["--quick"], quick_outputs=[(0, "")] * 14 + [(1, "mobile 分片命名须匹配\n")])
+        # 根产物语法（含 sysmon-client.cjs、fastfetch-manager.cjs）+ 桌面一致性（含 build_sysmon.py / build_pet.py --check、UI 一致性棘轮与 UI Lab 同源校验）通过后，下一条油猴脚本构建失败
+        prefix = len(check_all.syntax_commands("node")) + len(check_all.consistency_commands())
+        code, out, calls, started, _ = self._run(["--quick"], quick_outputs=[(0, "")] * prefix + [(1, "mobile 分片命名须匹配\n")])
         self.assertEqual(code, 1)
-        self.assertEqual(len(calls), 15)
+        self.assertEqual(len(calls), prefix + 1)
         self.assertIn("[失败] build_mobile_userscript.py --out-dir", out)
         self.assertIn("mobile 分片命名须匹配", out)
         self.assertEqual(started, [])

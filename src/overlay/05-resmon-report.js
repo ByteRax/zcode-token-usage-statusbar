@@ -184,6 +184,19 @@ function zuRcRepEnv(out) {
     out.push(L("能力（caps）：未采集（尚未收到资源帧）", "capabilities: not collected (no resource frame yet)"));
   }
   try { if (window.__zusageMobileMode) out.push(L("当前为移动远控页：无宿主主进程采样。", "mobile remote page: no host sampling here.")); } catch (e5) { }
+  if (typeof zuRcFfDiag === "function") {
+    try {
+      var ff = zuRcFfDiag();
+      if (ff && ff.component) {
+        var ffParts = [ff.component];
+        if (ff.version) ffParts.push("v" + ff.version);
+        if (ff.source) ffParts.push(ff.source);
+        if (ff.sensor) ffParts.push("sensor=" + ff.sensor);
+        if (ff.errorCode) ffParts.push("err=" + ff.errorCode);
+        out.push(L("硬件传感器组件（Fastfetch）：", "hardware sensor (Fastfetch): ") + ffParts.join(" · "));
+      }
+    } catch (eFf) { }
+  }
 }
 
 /* 段 2：11 指标及质量（逐项 state/quality/样本年龄，不可用写原因，绝不写假 0） */

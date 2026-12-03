@@ -53,7 +53,7 @@ rcRegisterCollectors([
 | `network:system` | `bytes/s` | — | `{ rx, tx, rxTotal, txTotal }` | `{ ifaces: [{ id, rx, tx, rxTotal, txTotal }] }` | measured / `physical-interfaces` |
 | `diskIo:system` | `bytes/s` | — | `{ read, write, readTotal, writeTotal }` | `{ devices: [{ id, readTotal, writeTotal }] }` | measured |
 | `gpu:system` | `percent` | 最高利用率设备的利用率（多设备不相加） | `{ devices: [{ id, model, util, memUsed, memTotal }] }` | 同 values | partial / `device-utilization` |
-| `temperature:system` | `celsius` | CPU 传感器（无则首个） | `{ sensors: [{ name, c }] }` | 同 values | measured；无源 → `unavailable` `no-sensor` |
+| `temperature:system` | `celsius` | CPU 传感器（仅 GPU 时取首块 GPU；Linux 无 CPU 标则首个） | `{ sensors: [{ name, c, cpu?, kind? }], primaryKind?, sensorKind? }` | `{ sensors }` | Linux `hwmon` measured；非 Linux 经可选 Fastfetch 采集（完整状态/覆盖/质量映射见 [fastfetch-sensor-enhancement.md](fastfetch-sensor-enhancement.md) §10） |
 | `battery:system` | `percent` | 电量 | `{ charging, external, fullyCharged, timeRemainingMin, cycleCount, powerW }`（未知为 `null`） | 同 values | measured；无电池 → `notApplicable` `no-battery` |
 | `processes:system` | `count` | 进程数 | — | — | measured |
 | `uptime:system` | `seconds` | 开机秒数 | `{ bootWallMs }` | — | measured |

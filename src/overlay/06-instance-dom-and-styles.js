@@ -419,13 +419,16 @@
      * → v548 跨端功能门事后审查收口（跟进 PR #612，原 v545 顺延）：补齐全部 6 项专属关闭键功能（planQuota / pluginUpdates / promptEnhance / autoCompactThreshold / manageRelayPush / turnStatsLine）在恢复支持后的点击解锁闭环与解锁态无弹回同步；将 syncQuotaDetailPrefs 与 mobileBox 移出 syncUpdate 的 updatesEnabled 分支并修复 restartNotice 的 disabled 对称性；补全 zuStripHiddenPluginState（含 enhanceContext 与更新次要字段）及广播/请求门控（含 suggest / sysmon-refresh）防解锁后去重吞帧；收紧 panel click 委托（去 label 泛化绕过）与 input 委托并消除 promptEnhance 处的 mobileMode 硬编码；统一 05-resmon-* 的 systemStatus 门控并移除 09-account-hub-settings 远控不可达死代码。
      * → v550 统计详情弹框观感（Issue #574 真机验收回写，v549 已被在途 PR 占用；specs/usage-detail-center.md §8.3、usage-detail-history.md §1.4）：注记条分隔符由块级改行内（原先「·」独占一行）；表格数值 / 金额 / 时间单元格不折行、文本列与副行可折、每个表格包一层横向滚动容器（装不下时表内滚动，不撑破内容区）；费用页签「估价」分项各自整体不折行；趋势页签在后端不提供昨日对比的范围下不渲染「对比昨日」列（原先逐行写「昨日无数据」）；表格单元格内边距 8px→6px，费用页签供应商标识在首个「:」后放可断点（长标识不再把列撑宽）；时间范围新增「今天」预设，从「今日合计」卡进入默认选中（窗口 = 今日零点到明日零点，趋势自动按小时分桶并带昨日同期对比；其余范围默认仍为最近 7 天）；四卡标题行右侧范围胶囊里的「详情」图标与文字垂直居中（statGroupCore 规则，骨架字号行与工具卡样式串不变）
      * → v552 统计详情请求页签模型列的供应商标识截短（Issue #574 真机观察，specs/usage-detail-center.md §8.3）：account:… 形态的长标识有近四十个字符，默认弹框宽度（760px）下模型列只有约 100px，副行折成三行把整行撑高；现超过 14 个字符截到 14 个加省略号，全文放进副行的 title（费用页签的供应商标识不截短，那里有列宽预算与可断点）
+     * → v553 任务侧栏后台标识批量归属对账改用拍内 Set 身份集合，消除多行标识二次扫描（specs/perf-lag-reduction.md 规则 34）。
      * → v554 宠物素材库（specs/pet-library.md；原选 v549、v550，首版改 v552，三者先后被硬件传感器增强线与统计详情线占用——v551、v553 为在途 PR 预留——最终顺延至 v554：设置「像素伙伴」新增「我的宠物」卡与「添加宠物」弹窗——在线安装 Awesome Codex Pet / Petdex 两画廊的宠物或本地导入 ZIP（主进程受限下载，SHA-256 / 尺寸 / 真实解码逐项校验；仓库不含任何宠物素材，全部由用户本机导入），Codex 图集 V1 / V2 接入既有 actor 舞台（新增悬停打招呼、拖拽方向、V2 十六向环视、窗口内自由停放），库与配置落在 ~/.zcode/zusage-pets/；主进程新增热模块 pet-library.cjs（src/pet/ 分片），首次启用需完全重启 ZCode。
      * → v555 设置「像素伙伴」的「我的宠物」卡移至「全状态实时预览」卡之后（用户指定顺序；与主卡、预览卡同级，不再嵌在主卡内）。
      * → v556 「添加宠物」弹窗 Petdex 外链统一指向 petdex.dev/collections/franchise-pokemon（用户指定，不再按语言分文档页）。
      * → v557 可见宠物上限由 8 提升到 16
      * → v558 内置「智谱娘 · 小谱」素材包（字节内嵌于 pet-library.cjs，默认不启用）：服务创建时按内容指纹幂等落库、移除后不重播（builtin-state.json）；「我的宠物」卡对在库未启用的内置宠显示一键启用横幅（关闭存 localStorage）。素材无许可证文件，公开分发的授权决定由维护者作出并记录于 THIRD_PARTY_NOTICES.md。（用户指定；zuMascotCapCheck / ActiveList 截断 / store·service caps 同步）；「全状态实时预览」在原生阵容之后追加已启用第三方宠物（复用素材接线与逐帧渲染，姿态按钮按会话状态映射）；第三方宠物空闲自主巡逻（图集 1/2 行走动帧，随机方向与间歇，会话相位与交互优先，仅输入框舞台）。
+     * → v559 硬件传感器增强（原 v543 顺延）（Fastfetch 可选组件，specs/fastfetch-sensor-enhancement.md）：新增 05-resmon-fastfetch 分片，在「资源监控」Tab 顶部原地渲染组件卡片（19 状态矩阵、原生确认框等待态、主进程推送 seq 去重、旧 loader 握手、真实下载进度与 committing 禁取消、aria-live 节流播报与焦点保持、窄屏 wrap 全走设计 Token）；系统 Tooltip 温度标签按 primaryKind 动态切换（GPU-only 绝不标 CPU）、增 ACPI/SMC/提权副注与逐设备明细、未安装轻量引导直达卡片且不触发下载；temperature:system 趋势 ring 按 source|primaryKind 签名切段；维护诊断报告增脱敏只读字段。
+     * → v560 Windows 每日巡检修复（2026-12-03）：① 统计详情中心后端（zusage.py）修项目分页 KeyError、SQLite 双参 substr 漏滤孤立子代理、Windows CRT 1969-12-30..1970-01-02/3000+ 年时间边界崩溃、费用覆盖率改截断前全量组、SQLite URI 路径转义；② 统计详情前端/导出修 CSV cost_tier 恒空、自定义日期改本地午夜零点、搜索去抖重绘保焦点与中文 IME 组合态守卫、Escape 增 IME 守卫与 stopImmediatePropagation、窄屏 <440px 保留请求列并补费用/关键指标副行、恢复 Windows 原生下拉箭头与 color-scheme、移除 #zu-ud-style 上的 .zu-ud-dlg 类并入启动自清、趋势 explicit-zero 禁画 2% 假条与覆盖条对齐、补 aria-sort 与请求估价本地化 title、修正分页失败脏栈/定时器竞争与 pane 失效断观；③ 账号管家与远控身份桥修 remote-control-state 目录初始化与 ensureDataDir 白名单、remoteLogin 补 Windows enc:v2:os 密钥预热与 invalidate 竞态、状态文件带 accountId 且 invalidate 清理旧状态、连续失败保留 stale 摘要、fetchDetail 补 60s JWT 守卫、patch_install 卸载解耦 getLogin 补丁、inject-main remoteAccount 标识校验；④ 浮层收口：#zu-ah-panel 登记 00 启动自清/isOwnOverlay/OWN_LAYER_SEL、顶栏胶囊窄屏媒体查询收拢避让 Windows 标题栏控制区、.zu-ah-confirm 改 C.onPrimary 修浅/深色对比度、.zu-ah-select 补 color-scheme/option 配色、详情/创建确认补焦点回位与 Enter IME 守卫、turn-stats 缩水保持窗补时钟回拨守卫、.zu-ultra reduced-motion 下划线显式语义色。
      */
-    var VERSION = "v558";
+    var VERSION = "v560";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -641,7 +644,7 @@
        * 改用轻微透明度呼吸区分生成中字符估算；reduced-motion 退化为零占高点状下划线并显式兼容 .zu-ultra 透明字色。 */
       "@keyframes zu-est-pulse{0%,100%{opacity:1}50%{opacity:.72}}" +
       ".zu-live.zu-est{animation:1.8s ease-in-out infinite zu-est-pulse}" +
-      "@media (prefers-reduced-motion:reduce){.zu-live.zu-est{animation:none;text-decoration:underline dotted;text-underline-offset:2px}.zu-live.zu-est.zu-ultra{text-decoration-color:currentColor}}" +
+      "@media (prefers-reduced-motion:reduce){.zu-live.zu-est{animation:none;text-decoration:underline dotted;text-underline-offset:2px}.zu-live.zu-est.zu-ultra{text-decoration-color:var(--zu-ui-c-chart-3,var(--color-usage-chart-3,#7b5ce5))}}" +
       ".dim{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));font-weight:400}" +
       /* 三档状态色刻意不走客户端变量（v58.1）：terminal-bright-* 是语法高亮色板，
        * 绿档在条面小字号/细进度条上发白（用户实测）；改用高对比自调档，
@@ -1604,6 +1607,35 @@
       /* 底栏重启按钮的二次确认/发送中与更新区同款强调（.zu-rr-armed 由 syncUpdate 按 restartRequired 挂） */
       ".zu-settings .zu-settings-relaunch.zu-rr-armed{border-color:#ff6b57;color:#ff6b57}" +
       ".zu-settings .zu-settings-relaunch:disabled{opacity:.5;cursor:default}" +
+      /* v559 硬件传感器增强（Fastfetch 可选组件）卡片与 Tooltip 逐设备样式（全走设计 Token，窄屏自动折行无横向滚动） */
+      ".zu-rc .zu-rc-ff-card{position:relative;padding:10px 12px}" +
+      ".zu-rc .zu-rc-ff-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;min-width:0}" +
+      ".zu-rc .zu-rc-ff-title{display:inline-flex;align-items:center;gap:6px;min-width:0}" +
+      ".zu-rc .zu-rc-ff-ico{display:inline-flex;align-items:center;width:14px;height:14px;flex:0 0 auto;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1))}" +
+      ".zu-rc .zu-rc-ff-ico svg{width:14px;height:14px}" +
+      ".zu-rc .zu-rc-ff-name{font-weight:600;font-size:var(--ui-font-size,14px);color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));min-width:0;overflow-wrap:anywhere}" +
+      ".zu-rc .zu-rc-ff-badge{flex:0 0 auto;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:999px;padding:1px 8px;font-size:calc(var(--ui-font-size,14px) - 3px);line-height:1.5;white-space:nowrap}" +
+      ".zu-rc .zu-rc-ff-b-subtle{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1))}" +
+      ".zu-rc .zu-rc-ff-b-info{color:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff));border-color:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff))}" +
+      ".zu-rc .zu-rc-ff-b-ok{color:var(--zu-ui-c-success,var(--color-success,#40bd83));border-color:var(--zu-ui-c-success,var(--color-success,#40bd83))}" +
+      ".zu-rc .zu-rc-ff-b-warn{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30));border-color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
+      ".zu-rc .zu-rc-ff-b-danger{color:var(--zu-ui-c-danger,var(--color-destructive,#ef4444));border-color:var(--zu-ui-c-danger,var(--color-destructive,#ef4444))}" +
+      ".zu-rc .zu-rc-ff-body{display:flex;flex-direction:column;gap:5px;margin-top:8px;min-width:0}" +
+      ".zu-rc .zu-rc-ff-line{font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.5;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));min-width:0;overflow-wrap:anywhere}" +
+      ".zu-rc .zu-rc-ff-meta{font-size:calc(var(--ui-font-size,14px) - 3px);line-height:1.45;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));min-width:0;overflow-wrap:anywhere}" +
+      ".zu-rc .zu-rc-ff-reading{font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.45;color:var(--zu-ui-c-text,var(--color-foreground,#e9edf4));font-variant-numeric:tabular-nums;min-width:0;overflow-wrap:anywhere}" +
+      ".zu-rc .zu-rc-ff-notice{font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.45;padding:5px 8px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.06)));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));min-width:0;overflow-wrap:anywhere}" +
+      ".zu-rc .zu-rc-ff-notice-warn{color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30));border-color:var(--zu-ui-c-warning,var(--color-warning,#ff8a30))}" +
+      ".zu-rc .zu-rc-ff-cand{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:5px 8px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.12)));border-radius:7px;min-width:0}" +
+      ".zu-rc .zu-rc-ff-prog{position:relative;height:6px;border-radius:999px;overflow:hidden;background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)))}" +
+      ".zu-rc .zu-rc-ff-prog i{display:block;height:100%;border-radius:999px;background:var(--zu-ui-c-chart-1,var(--color-usage-chart-1,#4099ff));transition:width .2s ease}" +
+      ".zu-rc .zu-rc-ff-prog-ind i{width:38%;animation:zuRcFfSlide 1.3s ease-in-out infinite}" +
+      "@keyframes zuRcFfSlide{0%{transform:translateX(-100%)}100%{transform:translateX(270%)}}" +
+      "@media (prefers-reduced-motion:reduce){.zu-rc .zu-rc-ff-prog-ind i{animation:none;width:45%}}" +
+      ".zu-rc .zu-rc-ff-btns{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:9px;min-width:0}" +
+      ".zu-rc .zu-rc-ff-btn{max-width:100%;white-space:normal;text-align:center;overflow-wrap:anywhere}" +
+      ".zu-rc .zu-rc-ff-live{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}" +
+      ".zu-rc-tip .zu-rc-ff-srow{padding-left:10px;font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#a1a1a1));min-width:0;overflow-wrap:anywhere}" +
       /* v342 联系我弹窗：复用 .zu-mp-ov/.zu-mp-modal 外壳，收窄为二维码卡宽 */
       ".zu-ct-ov .zu-mp-modal{width:auto;max-width:min(360px,calc(100vw - 48px))}" +
       ".zu-ct-img{display:block;max-width:280px;max-height:60vh;width:auto;height:auto;margin:2px auto 0;border-radius:10px}" +

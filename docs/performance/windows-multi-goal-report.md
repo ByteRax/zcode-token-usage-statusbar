@@ -80,16 +80,30 @@
 
 回滚时撤回 v537 对 `src/overlay/06-instance-dom-and-styles.js`、`src/overlay/08-instance-bridge-and-subrate.js`、`src/overlay/12-instance-mount-and-boot.js` 的更改，移除相应测试与规则，再运行 `python scripts/build_overlay.py` 更新产物。提交前仍须完成仓库规定的副本同步、部署甄别和运行证据核验；本报告本身不代表已部署或热重载。
 
-## 后续审计：任务侧栏批量归属扫描（2026-12-02）
+## 后续审计（v541 历史记录）：任务侧栏批量归属扫描（2026-12-02）
 
 基于 `main` 的 `3041764e`（PR #606 合入后）进行的 renderer 侧审计确认一个独立算法放大点：`src/overlay/05-task-background-running.js` 中每 1.2 秒执行一次 `zuTbrSync()`，扫描任务标题后，把仍有效的标识加入 `live` 数组；孤儿清理阶段再对每枚标识调用 `live.indexOf(mark)`。N 个任务行都亮起时，成员检查执行 N(N+1)/2 次引用比较，随任务行规模二次增长。该确认只针对对账算法，不证明它是实际用户卡顿的主要来源。候选随后基于更新后的 `main` `296bad1b`（PR #609 合入后）重放，并将本改动版本顺延为 v541。
 
-修复改用单次对账局部的 `Set` 引用集合。每个有效标识加入集合一次，清理阶段每枚在册标识查询一次；集合不跨拍保存 DOM 或 React Fiber。显示判定、对账周期、隐藏门控、节点代际和孤儿回收均保持原有语义。产品规则与确定性验收记录在 `specs/perf-lag-reduction.md` 规则 34 / 验收 27，以及 `specs/task-background-running-badge.md` 验收 20。
+修复改用单次对账局部的 `Set` 引用集合。每个有效标识加入集合一次，清理阶段每枚在册标识查询一次；集合不跨拍保存 DOM 或 React Fiber。显示判定、对账周期、隐藏门控、节点代际和孤儿回收均保持原有语义。产品规则与确定性验收记录在 `specs/perf-lag-reduction.md` 规则 34 / 验收 27，以及 `specs/task-background-running-badge.md` 验收 20。该历史阶段报告的版本为 v541；随后随主线 PR 合入顺延到 v547（PR #618，已关闭）与 v549（PR #621 首版），并在合入主线前顺延为 v553。
 
-行为与复杂度验证使用实际 overlay 分片及 Windows Node VM：1 / 100 / 1000 行下每个标识仍唯一归属本行；移位的旧标识被清理并在正确槽位补建。对照实验中旧 100 行实现进行了 5050 次数组引用比较；候选 100 与 1000 行稳定对账各进行 N 次 `Set#has`，数组比较为 0。移除修复、恢复 `live.indexOf(mark)` 后，计数回归按预期失败。相关任务侧栏、生命周期、可见性、消息观察、代际锁定的七个 Node 测试文件共 223 项通过，0 失败、0 跳过；UI Lab 生成检查、`sync_plugin.py --check` 与 `build_overlay.py --check` 通过。最新 main 上的 `check_all.py --quick` 未通过：Node 语法预检访问被忽略的 `zusage-mobile.user.js` 路径时，在当前受限环境访问短路径形式 `C:\Users\TANRAN~1\AppData` 报 `EPERM`；未见与本次改动文件相关的错误。
+行为与复杂度验证使用实际 overlay 分片及 Windows Node VM：1 / 100 / 1000 行下每个标识仍唯一归属本行；移位的旧标识被清理并在正确槽位补建。对照实验中旧 100 行实现进行了 5050 次数组引用比较；候选 100 与 1000 行稳定对账各进行 N 次 `Set#has`，数组比较为 0。移除修复、恢复 `live.indexOf(mark)` 后，计数回归按预期失败。相关任务侧栏、生命周期、可见性、消息观察、代际锁定的七个 Node 测试文件共 223 项通过，0 失败、0 跳过；UI Lab 生成检查、`sync_plugin.py --check` 与 `build_overlay.py --check` 通过。最新 main 上的 `check_all.py --quick` 未通过：Node 语法预检访问被忽略的 `zusage-mobile.user.js` 路径时，在当时的受限环境访问短路径形式 `C:\Users\TANRAN~1\AppData` 报 `EPERM`；未见与本次改动文件相关的错误。
 
-完整 Windows 检查在 neutralized `GIT_CONFIG_*` 环境下：Node 4666 项中 4592 通过、41 失败、33 跳过；日志中的 41 个失败全部来自 `tests/account-hub.test.cjs`，在 `account-core.cjs:restrictWindowsAccess` 处因当前隔离运行权限无法设置临时目录 ACL 而报 `无法保护账号数据的 Windows 文件权限`。Python 2049 项通过、0 失败、69 项跳过。候选分支前一轮的 `test_release_tool` 初始化红灯随清除宿主注入的无效 Git 配置消失。干净 `main` 基线复跑同一账号管家用例也得到相同 ACL 错误；另一次基线全量日志中的 7 个 `overlay-pill-theme` 隔离浏览器场景因浏览器未启动而超时。后一现象属于那次基线运行的浏览器夹具限制，不是候选日志中 41 个失败的组成部分。以上全量结果不是全绿，失败项不能归给本次 renderer 改动。
+完整 Windows 检查在 v541 阶段于 neutralized `GIT_CONFIG_*` 环境下完成：Node 4666 项中 4592 通过、41 失败、33 跳过；日志中的 41 个失败全部来自 `tests/account-hub.test.cjs`，在 `account-core.cjs:restrictWindowsAccess` 处因当前隔离运行权限无法设置临时目录 ACL 而报 `无法保护账号数据的 Windows 文件权限`。Python 2049 项通过、0 失败、69 项跳过。候选分支前一轮的 `test_release_tool` 初始化红灯随清除宿主注入的无效 Git 配置消失。干净 `main` 基线复跑同一账号管家用例也得到相同 ACL 错误；另一次基线全量日志中的 7 个 `overlay-pill-theme` 隔离浏览器场景因浏览器未启动而超时。后一现象属于那次基线运行的浏览器夹具限制，不是候选日志中 41 个失败的组成部分。以上是 v541 阶段历史全量结果，不代表后续顺延版本（v549/v553）全量测试通过。
 
-本项尚未部署到任何 ZCode 运行目录，也未热重载；真实任务侧栏和多 Goal 宿主数据未采集。CPU、renderer 帧 P95、Long Task、输入/滚动延迟、IPC、SQLite 与长期内存/句柄仍未测量。该算法优化是独立的可审查候选，不能据此声称原 Windows 多 Goal 卡顿目标已完成；Windows 实机 A/B 与隔离 profile 压力矩阵仍是整体专项的阻断项。
+该 v541 阶段尚未部署到任何 ZCode 运行目录，也未热重载；真实任务侧栏和多 Goal 宿主数据未采集。CPU、renderer 帧 P95、Long Task、输入/滚动延迟、IPC、SQLite 与长期内存/句柄仍未测量。该算法优化是独立的可审查候选，不能据此声称原 Windows 多 Goal 卡顿目标已完成；Windows 实机 A/B 与隔离 profile 压力矩阵仍是整体专项的阻断项。
 
-本项回滚范围为 `src/overlay/05-task-background-running.js` 的批次内 Set 身份集合和 v541 台账，并恢复三个代际锁测试；重建 `overlay.js`、同步插件副本与 UI Lab 后运行对应检查。此前 PR #605 的 v537 回滚说明只对应子代理展示合并，不涵盖本项。
+本项 v541 阶段回滚范围为 `src/overlay/05-task-background-running.js` 的批次内 Set 身份集合和 v541 台账，并恢复三个代际锁测试；重建 `overlay.js`、同步插件副本与 UI Lab 后运行对应检查。此前 PR #605 的 v537 回滚说明只对应子代理展示合并，不涵盖本项。
+
+## 合并收口记录（v553，2026-12-03）
+
+PR #621 最初基于 `f82ce02f`（PR #620 后）以 v549 提交（`3b6a01fa`），旧 Draft PR #618（v547）已关闭。本轮接手收口时将最新 `fork/main`（`57297792`，PR #630 后，主线代际已到 v552）合入 PR #621，将本改动代际号顺延至 v553，同时修正 `specs/perf-lag-reduction.md` 中规则 34 误置于「状态所有者与接口」段落下的排版问题并补录「规则 34 状态」说明；重建根 `overlay.js`、插件副本 `plugins/zcode-token-usage-statusbar/overlay.js` 与 `docs/ui/ui-lab.html`。
+
+本机 Windows 11 完整验证结果（合并树上实跑）：
+- `python -B scripts/check_all.py --quick --node <ZCode.exe>`：16/16 通过（语法检查 7 项、构建与副本一致性 8 项含 `build_overlay.py --check` / `sync_plugin.py --check` / `ui_lab_build.py --check` / `check_ui_consistency.py --check`、油猴脚本构建 1 项）。
+- 定向 7 个 Node 测试文件（`overlay-task-background-running`、`overlay-notes`、`overlay-subagent-row`、`overlay-substat`、`overlay-lifecycle`、`overlay-visibility-throttle`、`overlay-message-observer`）：223 通过，0 失败，0 跳过（其中 `overlay-task-background-running.test.cjs` 40/40 通过）。
+- 全量 Node 套件（203 个文件，`--test-concurrency=3`；因本机 CDP 9229 正在运行，为保护用户窗口排除 `overlay-git-geometry.test.cjs` 与 `overlay-quota-geometry.test.cjs`）：4,699 通过，0 失败，33 跳过（平台/真实采样/环境门控跳过）。
+- 全量 Python `unittest discover`：2,091 项运行（1,986 通过，0 失败，105 跳过）。
+
+本优化将亮起任务行的清理归属成员查找从数组逐项搜索改为拍内 `Set` 身份查询；当前证据为操作数与行为/变异回归，不是 ZCode CPU、DOM 耗时或输入延迟测量。Windows 空闲 / 1 / 4 / 8 Goal CPU、renderer 帧 P95、Long Task、输入与滚动延迟、IPC、SQLite、长期内存/句柄/观察器趋势、原生宿主 A/B，以及 Windows 10 / macOS / Linux 实机运行均未测量；本项未部署运行目录或热重载。
+
+回滚范围为撤回 `src/overlay/05-task-background-running.js` 的拍内 `Set` 身份集合与 v553 台账/测试钉、规格规则 34 / 验收 27 与 `task-background-running-badge.md` 验收 20，重建 `overlay.js`、同步插件副本与 UI Lab 后重跑对应回归。

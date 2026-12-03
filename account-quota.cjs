@@ -805,7 +805,7 @@ function setCachedQuota(key, overviewOrError, sourceTag) {
   if (overviewOrError instanceof Error) {
     /* 失败不清上次成功：同一凭据来源的成功摘要保留并标 stale / error（AGENTS.md §5「失败保留最近成功值并标 stale」）；
      * fetchedAt 不动，非强制读取过了 TTL 仍会重查。来源变了（换了 Key / 更新了快照）才清。 */
-    const kept = previous && !previous.error && Array.isArray(previous.limits) && previous.sourceTag === sourceTag ? previous : null;
+    const kept = previous && (!previous.error || previous.stale) && Array.isArray(previous.limits) && previous.sourceTag === sourceTag ? previous : null;
     cache[key] = kept
       ? Object.assign({}, previous, { error: String(overviewOrError.message || "额度查询失败"), stale: true, errorAt: Date.now() })
       : { fetchedAt: Date.now(), error: overviewOrError.message, sourceTag };
@@ -1138,7 +1138,7 @@ async function fetchDetail(source, opts = {}) {
     errors.push(cred.error);
     // 查询凭据拿不到时，资料还能用登录 token 单独拉一次（若仍有效）
     let customer = null;
-    if (channel.familyMaterial) {
+    if (channel.familyMaterial && !core.jwtExpiring(channel.familyToken, JWT_SAFETY_MS)) {
       try { customer = normalizeCustomer(await getJson(`${channel.host}/api/biz/customer/getCustomerInfo`, channel.familyToken)); }
       catch (e) { errors.push("资料: " + e.message); }
     }

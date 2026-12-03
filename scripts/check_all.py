@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs", "pet-library.cjs")
+SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs", "pet-library.cjs", "fastfetch-manager.cjs")
 USERSCRIPTS = ("zusage-mobile.user.js", "zusage-mobile.debug.user.js")
 USERSCRIPT_SCRIPT = "scripts/build_mobile_userscript.py"
 USERSCRIPT_DIR = "userscripts"   # 工作目录下的构建子目录，快检查结束即删

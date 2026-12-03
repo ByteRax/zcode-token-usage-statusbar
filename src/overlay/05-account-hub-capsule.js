@@ -469,12 +469,14 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     ".zu-ah-red{color:" + C.red + "}",
     ".zu-ah-dim{color:" + C.subtle + "}",
     /* 顶栏胶囊 */
-    "#zu-ah-chip{-webkit-app-region:no-drag;margin-left:8px;flex:0 0 auto;align-self:center;display:flex;align-items:center;",
+    "#zu-ah-chip{-webkit-app-region:no-drag;margin-left:8px;margin-right:4px;flex:0 0 auto;align-self:center;display:flex;align-items:center;",
     "  box-sizing:border-box;height:28px;padding:2px 8px;gap:6px;border-radius:8px;cursor:pointer;user-select:none;",
     "  border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.3)));background:" + C.bg + ";",
     "  font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif);color:" + C.text + ";",
     "  font-size:calc(var(--ui-font-size,14px) - 3px);line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap;max-width:100%;overflow:hidden;",
     "  transition:background .15s;}",
+    "@media (max-width:860px){#zu-ah-chip .zu-ah-bars{display:none!important}}",
+    "@media (max-width:720px){#zu-ah-chip{padding:2px 6px;gap:4px;margin-left:4px;max-width:96px}#zu-ah-chip .zu-ah-tier{display:none!important}#zu-ah-chip .zu-ah-name{max-width:54px}}",
     "#zu-ah-chip:hover{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.08)));}",
     "#zu-ah-chip .zu-ah-dot{width:6px;height:6px;border-radius:50%;background:" + C.green + ";flex:0 0 auto;}",
     "#zu-ah-chip .zu-ah-dot.warn{background:" + C.yellow + "}#zu-ah-chip .zu-ah-dot.bad{background:" + C.red + "}#zu-ah-chip .zu-ah-dot.err{background:" + C.subtle + "}",
@@ -519,7 +521,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     "#zu-ah-panel .fbtn:hover:not(:disabled){background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.1)));}",
     "#zu-ah-panel .fbtn:disabled{opacity:.55;cursor:default;}",
     "#zu-ah-panel .fbtn.primary{background:" + C.primary + ";border-color:" + C.primary + ";color:" + C.onPrimary + ";}",
-    "#zu-ah-panel .fbtn.zu-ah-confirm{background:" + C.red + ";border-color:" + C.red + ";color:" + C.text + ";}",
+    "#zu-ah-panel .fbtn.zu-ah-confirm{background:" + C.red + ";border-color:" + C.red + ";color:" + C.onPrimary + ";}",
     "#zu-ah-panel .fbtn.primary:hover:not(:disabled){background:" + C.primary + ";border-color:" + C.primary + ";filter:brightness(1.12);}",
     "#zu-ah-panel .fbtn.zu-ah-confirm:hover:not(:disabled){background:" + C.red + ";border-color:" + C.red + ";filter:brightness(1.12);}",
     /* 查询凭据页（账号管家 keyview 同款） */
@@ -550,7 +552,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     ".zu-ah-acc button.info{background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(128,128,128,.2)));color:" + C.text + ";}",
     ".zu-ah-acc button.info:hover:not(:disabled){background:var(--zu-ui-c-surface-hover,var(--color-hover,rgba(255,255,255,.09)));filter:none;}",
     ".zu-ah-acc button.info:disabled{color:" + C.subtle + ";}",
-    ".zu-ah-acc button.zu-ah-confirm{background:" + C.red + ";color:" + C.text + ";}",
+    ".zu-ah-acc button.zu-ah-confirm{background:" + C.red + ";color:" + C.onPrimary + ";}",
     /* 🔑 是彩色 emoji，color 管不到字形本身——状态色（黄=手填 key / 绿=自动有效 / 红=不可用 / 灰=未获取）画成一圈描边 */
     ".zu-ah-acc .zu-ah-key{background:transparent;color:" + C.subtle + ";padding:1px 5px;font-size:calc(var(--ui-font-size,14px) - 2px);line-height:1.25;border:1px solid currentColor;border-radius:6px;}",
     ".zu-ah-acc .zu-ah-key:hover{background:" + C.hover + ";filter:none;}",
@@ -760,6 +762,9 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
         if (Date.now() - pnl.createConfirmAt >= 3000) {   // 行内二次确认：对账号的写操作（POST api_keys）
           pnl.createConfirmAt = Date.now();
           renderKey();
+          var cb = el && el.key && el.key.querySelector(".zu-ah-keycreate");
+          if (cb && typeof cb.focus === "function") cb.focus({ preventScroll: true });
+          else if (panelEl && typeof panelEl.focus === "function") panelEl.focus({ preventScroll: true });
           ahDelay(function () { if (pnl.view === "key" && Date.now() - pnl.createConfirmAt >= 3000) renderKey(); }, 3100);
           return;
         }
@@ -770,9 +775,9 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
       if (cls.contains("zu-ah-keysave")) { keySave(); return; }
       if (cls.contains("zu-ah-keyclear")) { keyOp("account-hub-apikey", { clear: true }, L("正在清除…", "Clearing…")); return; }
     });
-    /* 凭据页回车 = 保存并验证 */
+    /* 凭据页回车 = 保存并验证（忽略中文 IME 组合态） */
     panelEl.addEventListener("keydown", function (e) {
-      if (e.key === "Enter" && e.target && e.target.classList && e.target.classList.contains("zu-ahp-keyinput")) {
+      if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && e.target && e.target.classList && e.target.classList.contains("zu-ahp-keyinput")) {
         e.preventDefault();
         keySave();
       }
@@ -905,6 +910,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
   function openDetail(id) {
     pnl.detailId = id; pnl.detail = null; pnl.detailError = "";
     showView("detail");
+    if (panelEl && typeof panelEl.focus === "function") panelEl.focus({ preventScroll: true });
     requestDetail(id, false);
   }
 
@@ -1072,7 +1078,7 @@ var zuAhDispose = null, zuAhSettingsEntrypoints = [];
     var belowTop = cr.bottom + gap;
     var belowAvail = vh - belowTop - margin;
     var top = Math.max(margin, belowTop);
-    var maxH = Math.max(200, Math.min(720, vh - top - margin));
+    var maxH = Math.max(120, Math.min(720, vh - top - margin));
     panelEl.style.left = left + "px";
     panelEl.style.top = top + "px";
     panelEl.style.right = "auto";

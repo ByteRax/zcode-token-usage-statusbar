@@ -8,6 +8,16 @@ function createSysmonClient(opts) {
   const diskFn = (opts && typeof opts.diskFn === "function") ? opts.diskFn : sampleDisk;
   /* V2 采集器注入缝：缺省取 03/04 分片登记的 RC_COLLECTORS（单测传替身，不触真实系统命令） */
   const collectors = (opts && Array.isArray(opts.collectors)) ? opts.collectors : RC_COLLECTORS;
+  /* 可选组件 Fastfetch facade（specs/fastfetch-sensor-enhancement.md §10）：由 inject-main 注入
+   * （{getRuntime, probe, noteSensor, status?} 对象或返回它的动态 getter）；本模块绝不 require("./fastfetch-manager.cjs") */
+  const fastfetchOpt = opts && (typeof opts.fastfetch === "object" || typeof opts.fastfetch === "function") ? opts.fastfetch : null;
+  const resolveFastfetch = () => {
+    if (!fastfetchOpt) return null;
+    if (typeof fastfetchOpt === "function") {
+      try { const v = fastfetchOpt(); return v && typeof v === "object" ? v : null; } catch (e) { return null; }
+    }
+    return fastfetchOpt;
+  };
   /* 宿主用量库路径来源：inject-main 传入的是与统计链同源的解析结果（resolveHostDbDir 四层宿主会话库镜像）；
    * 独立运行不传，04 分片回落内置的 env → HOME 镜像（2026-11-30 审查：不再让采样器自己抄第四份解析） */
   RC_EL.hostDbFile = opts && typeof opts.hostDbFile === "function" ? opts.hostDbFile : null;   // 每次建实例都定死：不沿用同模块里上一个实例的来源
@@ -42,7 +52,7 @@ function createSysmonClient(opts) {
   const collectorState = {};   // 采集器私有基线（差分 prev 等），按键隔离
   const runState = {};   // 采集器运行态：连续失败计数与退避截止
   let extraTickSeq = 0;  // 采集组拍号：同拍并发的采集器共享「按拍缓存」的键（GPU 设备利用率一拍只读一次）
-  const extraTimers = {}, extraBusy = {}, extraGen = {}, extraSig = {};
+  const extraTimers = {}, extraBusy = {}, extraGen = {}, extraSig = {}, extraAcs = {};
   let v2Gen = 0, v2Seq = 0, flushTimer = null, flushPending = false;
 
   const buildFrame = () => {
@@ -236,12 +246,14 @@ function createSysmonClient(opts) {
     let sample = null, timer = null, ac = null;
     try {
       if (typeof AbortController === "function") { try { ac = new AbortController(); } catch (e) { ac = null; } }
+      if (ac) (extraAcs[c.group] || (extraAcs[c.group] = new Set())).add(ac);
       const ctx = {
         key: c.key, group: c.group, intervalMs: groupInterval, log, cfg, rc, projectPath, projectPaths,
         platform: process.platform, now, details: !!(rc && rc.details),
         state: collectorState[c.key] || (collectorState[c.key] = {}),
         signal: ac ? ac.signal : null,
         tick: tickId,   // 同一拍（同组并发启动）的采集器拿到同一个拍号
+        fastfetch: resolveFastfetch(),
       };
       sample = await Promise.race([
         Promise.resolve().then(() => c.run(ctx)),
@@ -249,7 +261,10 @@ function createSysmonClient(opts) {
           timer = setTimeout(() => { if (ac) { try { ac.abort(); } catch (e) { } } resolve(RC_TIMEOUT); }, c.timeoutMs || 4000);
           if (timer && typeof timer.unref === "function") timer.unref();
         }),
-      ]).finally(() => { if (timer && typeof clearTimeout === "function") clearTimeout(timer); });
+      ]).finally(() => {
+        if (timer && typeof clearTimeout === "function") clearTimeout(timer);
+        if (ac && extraAcs[c.group]) extraAcs[c.group].delete(ac);
+      });
     } catch (e) {
       sample = { state: "error", reason: String((e && e.message) || e).slice(0, 40) };
     }
@@ -313,6 +328,34 @@ function createSysmonClient(opts) {
       stopGroup(group);
       extraGen[group] = (extraGen[group] || 0) + 1;
       runExtra(group);
+    }
+  };
+  /* 定向失效单个 V2 采集组（specs/fastfetch-sensor-enhancement.md §10 / A10 P1-5）：
+   * 仅放行 RC_EXTRA_GROUPS；清 runState（即时绕过 600s retryMs）与 collectorState；按 clearSample
+   * 决定是否删 samples（安装/授权/卸载传 true、热换重绑传 false）；停组定时器、递增 extraGen 并
+   * 中止在途控制器使旧代结果丢弃；仅在已订阅且该组有需求时立即 runExtra（在途忙则由 runExtra 尾部
+   * 代际失配接棒），无订阅/无需求零定时器零进程。其它采集组完全不受牵连。 */
+  const abortGroupAcs = (group) => {
+    if (!extraAcs[group]) return;
+    for (const ac of extraAcs[group]) { try { ac.abort(); } catch (e) { } }
+    extraAcs[group].clear();
+  };
+  const invalidateGroup = (group, invOpts) => {
+    if (disposed || typeof group !== "string" || RC_EXTRA_GROUPS.indexOf(group) < 0) return;
+    const clearSample = !(invOpts && invOpts.clearSample === false);
+    for (const c of collectors) {
+      if (!c || c.group !== group) continue;
+      runState[c.key] = { failures: 0, nextAt: 0 };
+      delete collectorState[c.key];
+      if (clearSample) delete samples[c.key];
+    }
+    stopGroup(group);
+    extraGen[group] = (extraGen[group] || 0) + 1;
+    abortGroupAcs(group);
+    if (subscribed && collectorsOf(group).length > 0) {
+      if (!extraBusy[group]) runExtra(group);
+    } else if (subscribed && rc && clearSample) {
+      markDirty();
     }
   };
   /* 事件循环直方图启停统一由订阅状态驱动（review 01 M-1）：任一订阅需要 cpu:electron 且 sys 组在跑
@@ -405,6 +448,7 @@ function createSysmonClient(opts) {
     refreshNow() {
       if (subscribed && !disposed) { kick(true); kickExtras(); }   // 规则 29：tooltip 打开时的按需刷新绕过 swap 缓存与隔拍
     },
+    invalidateGroup,
     view() { return lastFrame; },
     /* V2 只读诊断（/resource-monitor status 与单测用）：最近样本浅拷贝与能力表 */
     samples() { return Object.assign({}, samples); },
@@ -417,6 +461,7 @@ function createSysmonClient(opts) {
       subscribed = false;
       stopTimers();
       stopExtras();
+      for (const group of RC_EXTRA_GROUPS) abortGroupAcs(group);
       syncEvGate();   // 销毁即停直方图：热换后旧实例不得被 enabled 直方图的 uv 句柄持活（review M-1）
       if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
       flushPending = false;
@@ -439,6 +484,8 @@ module.exports = {
     /* 资源中心 V2（specs/resource-performance-center.md） */
     mkSample, rcClean, rcDelta, rcClock, rcNeeds, rcInterval, rcRcSig, rcRelay,
     RC_METRICS, RC_SCOPES, RC_GROUPS, RC_EXTRA_GROUPS,
+    /* 可选组件 Fastfetch 温度解析与单测注入缝（specs/fastfetch-sensor-enhancement.md §10） */
+    rcFastfetchParse, rcFastfetchFacade: undefined,
     /* ZCode 进程树（specs/app-scope-process-tree.md）：解析器与纯函数 */
     rcParsePsCpuSec, rcBaseName, rcTreeFromRows, rcParsePsTree, rcParseProcStatRow, rcTreeCpuBase, rcTreeCpuDelta,
     rcParseNettop, rcParseRusage, rcParseGpuUsage, rcPidCountersDiff, RC_PY_RUSAGE, RC_PY_RUSAGE_WORKER,

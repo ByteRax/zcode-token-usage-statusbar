@@ -425,3 +425,25 @@ test("capsule prefs hide the dot, name, tier and cap the quota bars; frames with
   assert.equal(chip().querySelector(".zu-ah-bars").children.length, 0);
   assert.equal(chip().querySelector(".zu-ah-bars").style.display, "none");
 });
+
+/* ---------- 巡检修复（WDA-73/74） ---------- */
+
+test("WDA-73/74: account hub registers #zu-ah-panel in overlay exemptions, uses onPrimary on confirm, has narrow rules, and guards IME Enter", () => {
+  const rootDir = path.join(__dirname, "..");
+  const bootSrc = fs.readFileSync(path.join(rootDir, "src/overlay/00-boot-state-i18n.js"), "utf8");
+  const s10Src = fs.readFileSync(path.join(rootDir, "src/overlay/10-instance-subpanel-and-composer.js"), "utf8");
+  const capSrc = fs.readFileSync(path.join(rootDir, "src/overlay/05-account-hub-capsule.js"), "utf8");
+  const setSrc = fs.readFileSync(path.join(rootDir, "src/overlay/09-account-hub-settings.js"), "utf8");
+  assert.ok(bootSrc.includes("#zu-ah-panel"), "00 启动自清含 #zu-ah-panel");
+  assert.ok(s10Src.includes("#zu-ah-panel"), "10 isOwnOverlay/OWN_LAYER_SEL 含 #zu-ah-panel");
+  assert.ok(capSrc.includes('#zu-ah-panel .fbtn.zu-ah-confirm{background:" + C.red + ";border-color:" + C.red + ";color:" + C.onPrimary'),
+    "轻面板确认按钮使用 C.onPrimary 反色令牌");
+  assert.ok(capSrc.includes('.zu-ah-acc button.zu-ah-confirm{background:" + C.red + ";color:" + C.onPrimary'),
+    "行内确认按钮使用 C.onPrimary 反色令牌");
+  assert.equal(/\.zu-ah-confirm\{[^}]*C\.text/.test(capSrc), false, "任何 .zu-ah-confirm 规则都不得用 C.text");
+  assert.ok(capSrc.includes("@media (max-width:860px)") && capSrc.includes("@media (max-width:720px)"), "窄窗胶囊降级媒体查询就位");
+  assert.ok(capSrc.includes("e.isComposing"), "输入确认守卫 IME 组合态");
+  assert.ok(capSrc.includes("Math.max(120,"), "紧凑视口高度下限收紧至 120px");
+  assert.ok(setSrc.includes("color-scheme:inherit") && setSrc.includes(".zu-ah .zu-ah-select option"), "设置页下拉含 color-scheme 与 option 令牌");
+});
+

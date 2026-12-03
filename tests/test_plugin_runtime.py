@@ -867,6 +867,30 @@ class PluginRuntimeTests(unittest.TestCase):
         self.assertEqual(unchanged, {"suppressOutput": True})
         self.assertTrue(self.record()["restartRecorded"])
 
+    def test_fastfetch_manager_update_records_restart_only_when_hot_reload_disabled(self):
+        import runtime_lock
+        for setting in (None, True, False):
+            with self.subTest(hot_reload=setting):
+                self.sync()
+                marker_path = self.runtime / notice.MARKER
+                if marker_path.exists():
+                    marker_path.unlink()
+                config = {} if setting is None else {"hot_reload": setting}
+                (self.runtime / "config.json").write_text(json.dumps(config), encoding="utf-8")
+                name = "fastfetch-manager.cjs"
+                self.write_file(self.plugin / name, ("updated:" + str(setting)).encode())
+                result, _ = self.sync()
+                self.assertEqual(result["changed"], [name])
+                if setting is not False:
+                    self.assertFalse(marker_path.exists())
+                    continue
+                marker = json.loads(marker_path.read_text(encoding="utf-8"))
+                digest = self.digest(self.runtime / name)
+                self.assertEqual(marker["hashes"], {name: digest})
+                self.assertTrue(runtime_lock.ack_restart(self.runtime, {
+                    "_loadedAt": marker["createdAt"] * 1000 + 1, name: digest,
+                })["cleared"])
+
     def test_mobile_relay_update_records_restart_only_when_hot_reload_disabled(self):
         import runtime_lock
         for setting in (None, True, False):

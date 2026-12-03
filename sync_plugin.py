@@ -42,6 +42,7 @@ FILES = [
     "sysmon-client.cjs",
     "python-runtime.cjs",
     "pet-library.cjs",
+    "fastfetch-manager.cjs",
     "release_unpack.py",
     "runtime_lock.py", "usage_stats.py", "turn-stats.js",
     "overlay.js", "token_rate.py", "renderer_bridge.py", "token_pricing.py",
@@ -94,7 +95,7 @@ COLD_FILES = (
 )
 # - 关闭热重载时同样只能重启生效的热文件（overlay_install.py 的 hot_reload:false 分支与
 #   plugin-updater.cjs recordRestart 的条件分支同款）
-HOT_RELOAD_OFF_COLD_FILES = ("overlay.js", "zusage.py", "mobile-relay.cjs")
+HOT_RELOAD_OFF_COLD_FILES = ("overlay.js", "zusage.py", "mobile-relay.cjs", "fastfetch-manager.cjs")
 # - restart_notice.py 允许记录 hash 的文件集合（冷文件 + 禁用热重载时的热文件）
 RESTART_HASH_FILES = (*COLD_FILES, *HOT_RELOAD_OFF_COLD_FILES)
 # - Release ZIP 内的插件文件与完整条目

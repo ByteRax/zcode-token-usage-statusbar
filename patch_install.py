@@ -196,6 +196,35 @@ def client_running():
         return True  # 查不到时按在跑处理，走安全路径
 
 
+def _win_asar_in_use(path):
+    """Windows 零写入共享占用探测（specs/hooks-startup-perf.md）：以 DELETE 权限与全共享
+    打开目标，仅在内核返回 ERROR_SHARING_VIOLATION (32) 时确认被运行中进程锁定
+    （os.replace 必然失败）。打开成功立即关闭句柄返回 False；非 Windows、其它错误码或
+    任何异常一律保守返回 False，交回原有 _replace_pending 路径。"""
+    if not IS_WIN:
+        return False
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.argtypes = [
+            ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+        ]
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        invalid = ctypes.c_void_p(-1).value
+        handle = kernel32.CreateFileW(
+            str(path), 0x00010000, 0x00000001 | 0x00000002 | 0x00000004,
+            None, 3, 0, None)
+        if handle in (None, invalid):
+            return ctypes.get_last_error() == 32   # ERROR_SHARING_VIOLATION
+        kernel32.CloseHandle(handle)
+        return False
+    except Exception:
+        return False
+
+
 def _spawn_detached(cmd, flags, fallback=True, **kwargs):
     """Windows：优先带 CREATE_BREAKAWAY_FROM_JOB 拉起，让监控脱离父进程的 Job 对象——
     从 agent/工具会话里跑安装时，会话清理会整树杀掉子进程，监控等不到客户端退出就被杀，
@@ -786,11 +815,24 @@ def repack(src_path: Path, modify: dict, dst_path: Path):
     return dst_path
 
 
+def _lookup_node(header, path):
+    """按绝对归档路径沿 header 目录树直接定位文件节点，避免为读单个条目而展开全表
+    node_modules（3 万余文件）。找不到或命中带 files 的目录节点返回 None。"""
+    node = header
+    for part in path.lstrip("/").split("/"):
+        files = node.get("files") if isinstance(node, dict) else None
+        if not isinstance(files, dict) or part not in files:
+            return None
+        node = files[part]
+    return node if isinstance(node, dict) and "files" not in node else None
+
+
 def entry_bytes_of(asar_path: Path) -> bytes:
     with open(asar_path, "rb") as f:
         header, base = read_header(f)
-        nodes = dict(iter_files(header))
-        node = nodes["/" + ENTRY]
+        node = _lookup_node(header, "/" + ENTRY)
+        if node is None:
+            raise KeyError("/" + ENTRY)
         f.seek(base + int(node["offset"]))
         return f.read(node["size"])
 
@@ -969,10 +1011,12 @@ def _archive_snapshot(path, *, with_hash=False):
         if _stat_stamp(os.fstat(stream.fileno())) != before:
             raise PendingTmpError("file changed before archive read")
         header, base = read_header(stream, digest=digest)
-        nodes = dict(iter_files(header))
-        entry_offset, entry_size = _archive_extent(nodes[entry_path], base, before["size"])
+        entry_node = _lookup_node(header, entry_path)
+        if entry_node is None:
+            raise KeyError(entry_path)
+        entry_offset, entry_size = _archive_extent(entry_node, base, before["size"])
         regions = [(entry_offset, entry_size, entry_path)]
-        package, package_node = None, nodes.get(package_path)
+        package, package_node = None, _lookup_node(header, package_path)
         if isinstance(package_node, dict) and not package_node.get("unpacked"):
             try:
                 offset, length = _archive_extent(package_node, base, before["size"])
@@ -1003,7 +1047,9 @@ def _archive_snapshot(path, *, with_hash=False):
         entry = payloads[entry_path]
         if package is None:
             try:
-                package = _read_relay_package(payloads.get(package_path), nodes, entry)
+                map_nodes = {p: n for p in (ASSET + ".map", ASSET[:-3] + ".map")
+                             for n in (_lookup_node(header, p),) if n is not None}
+                package = _read_relay_package(payloads.get(package_path), map_nodes, entry)
             except read_errors as error:
                 # Loader and bridge work can proceed when only relay metadata is unavailable.
                 package = str(error)
@@ -1883,6 +1929,20 @@ def _install(finalize=False, before_publish=None, extra_modify=None):
             print(L(f"待替换包生成失败，未替换：{e}", f"Pending package preparation failed; not replaced: {e}"))
             return False
     if client_running():
+        if IS_WIN and reuse_pending and _win_asar_in_use(ASAR):
+            # Windows 上运行中的客户端持有 app.asar（不带 FILE_SHARE_DELETE）：os.replace 必然
+            # 以共享冲突失败，此前会先在 _replace_pending 里对来源与待收尾包各做一次整包
+            # SHA-256（数百 MB 约数秒）再碰壁。CreateFileW(DELETE) 已物理确认占用，跳过注定
+            # 失败的替换尝试；sidecar 有效性已由 _reusable_pending_install 核对，仍保活收尾
+            # 监控。凡真正进入 os.replace 的路径（客户端退出后、未被占用、非 Windows）照旧
+            # 完整验包（specs/asar-single-transaction.md、specs/hooks-startup-perf.md）。
+            tool = RUNTIME / "patch_install.py"
+            print(L("\n客户端运行中正占用 app.asar，复用已排定的待收尾包。监控会在完全退出 ZCode 后自动完成替换，",
+                    "\napp.asar is held by the running ZCode; reusing the staged pending package. A monitor finishes the replacement once ZCode quits completely,"))
+            print(L(f"若弹出了监控窗口请勿关闭；没有窗口或已关闭时，可手动执行：\"{PYEXE}\" \"{tool}\" install --finalize --asar \"{ASAR}\" --runtime \"{RUNTIME}\"",
+                    f"keep any monitor window open; with no window or after closing it, run manually: \"{PYEXE}\" \"{tool}\" install --finalize --asar \"{ASAR}\" --runtime \"{RUNTIME}\""))
+            launch_monitor(time.time())
+            return False
         try:
             _replace_pending("install", verified=verified)
             print(L("\n客户端运行中，但 asar 原子替换成功（运行中进程仍读旧数据）。",
@@ -1971,13 +2031,17 @@ def _remove():
         inspection = _archive_snapshot(ASAR)
         stamp, original, package = inspection
         old = original
-        if (_STASH_MARKER in old or _UPLINK_MARKER in old or _UPLINK_GENERATION_MARKER in old
-                or _REMOTE_LOGIN_MARKER in old):
+        if _STASH_MARKER in old or _UPLINK_MARKER in old or _UPLINK_GENERATION_MARKER in old:
             try:
                 old = transform_mobile_entry(old, "remove", package=package)
             except RelayPatchError as e:
-                # transform_mobile_entry 的剥离链末尾连 getLogin 身份桥注入一起剥，失败可能出自任一补丁
-                print(L(f"无法安全移除远控中继/身份桥补丁：{e}", f"Cannot safely remove the mobile relay or identity-bridge patch: {e}"))
+                print(L(f"无法安全移除远控中继或身份桥补丁：{e}", f"Cannot safely remove the mobile relay or identity-bridge patch: {e}"))
+                return False
+        if _REMOTE_LOGIN_MARKER in old:
+            try:
+                old = transform_remote_login_entry(old, "remove")
+            except RelayPatchError as e:
+                print(L(f"无法安全移除远控中继或身份桥补丁：{e}", f"Cannot safely remove the mobile relay or identity-bridge patch: {e}"))
                 return False
         stripped = ZUSAGE_LINE_RE.sub(b"", old)
         _same_stamp(ASAR, stamp)

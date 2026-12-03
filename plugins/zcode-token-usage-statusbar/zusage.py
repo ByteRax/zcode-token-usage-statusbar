@@ -8631,21 +8631,46 @@ def _tool_view_ranking(con, norm):
         _tool_categories(norm["kind"]), (first, last), data, status=status)
 
 
+def _tool_wall_to_ms(dt):
+    """墙钟 datetime 转毫秒时间戳；避开 Windows CRT 对 1969-12-30..1970-01-02（含负时区 UTC-X）的 OSError(22)。"""
+    try:
+        return int(round(dt.timestamp() * 1000))
+    except (OSError, OverflowError, ValueError):
+        if datetime(1969, 12, 30) <= dt <= datetime(1970, 1, 2, 23, 59, 59, 999999):
+            return int(round((dt + timedelta(days=3)).timestamp() * 1000)) - 3 * 86400000
+        raise
+
+
 def _tool_trend_axis(fm, tm, bucket):
     """本机时区自然小时 / 自然日的全轴（墙钟推进，DST 23/25 小时自然折叠）。
     返回 [(startMs, endMs)]，墙钟相邻桶首尾相接；fm 对齐到含它的墙钟桶起点。"""
     fm = max(fm, 0)   # 防负时间戳：Windows 的 fromtimestamp 不接受负秒
+    if fm >= tm:
+        return []
     step = timedelta(hours=1) if bucket == "hour" else timedelta(days=1)
-    wall = datetime.fromtimestamp(fm // 1000)
+    try:
+        wall = datetime.fromtimestamp(fm // 1000)
+    except (OSError, OverflowError, ValueError):
+        if fm < 2 * 86400000:
+            wall = datetime.fromtimestamp((fm + 2 * 86400000) // 1000) - timedelta(days=2)
+        else:
+            return []
     wall = wall.replace(minute=0, second=0, microsecond=0) if bucket == "hour" else \
         wall.replace(hour=0, minute=0, second=0, microsecond=0)
     pts = []
     for _ in range(4000):   # 硬上限（轴由范围钳制保证 ≤ ~63 桶），防异常输入拖死
-        start_ms = int(round(wall.timestamp() * 1000))
+        try:
+            start_ms = _tool_wall_to_ms(wall)
+        except (OSError, OverflowError, ValueError):
+            break
         if start_ms >= tm:
             break
         nxt = wall + step
-        pts.append((start_ms, int(round(nxt.timestamp() * 1000))))
+        try:
+            end_ms = _tool_wall_to_ms(nxt)
+        except (OSError, OverflowError, ValueError):
+            break
+        pts.append((start_ms, end_ms))
         wall = nxt
     return pts
 
@@ -8872,7 +8897,7 @@ _UD_INTEGRITY_WARNINGS = frozenset(
 _UD_FULLSCAN_PLANS = {}      # SQL 文本 → bool（EXPLAIN 判定缓存，进程内）
 _UD_FULLSCAN_WARNED = [False]
 _UD_MAIN_TURN = "(m.query_source is null or m.query_source='main_turn')"
-_UD_PROJ_MAIN_COND = ("(parent_id IS NULL AND substr(id,?)!='sess_subagent'"
+_UD_PROJ_MAIN_COND = ("(parent_id IS NULL AND substr(id,1,?)!='sess_subagent'"
                       " AND (?='' OR project_id=?)"
                       " AND lower(rtrim(replace(coalesce(directory,''),'\\','/'),'/'))=?)")
 _UD_PROJ_IN_SQL = ("(SELECT id FROM session WHERE " + _UD_PROJ_MAIN_COND +
@@ -8881,7 +8906,7 @@ _UD_PROJ_IN_SQL = ("(SELECT id FROM session WHERE " + _UD_PROJ_MAIN_COND +
 # 绑定参数上限）；≤200 时按修订 v2 §5 用字面 IN 分块（单块=单条 SQL）。
 
 
-_UD_MS_MAX = 9 * 10**15   # 毫秒值安全整数上界（与游标 tv 同款，防 SQLite / localtime 溢出）
+_UD_MS_MAX = 32503680000000   # 毫秒值跨平台安全整数上界（3000-01-01T00:00:00Z，防 Windows CRT localtime/mktime 溢出）
 
 
 def _ud_is_int(v):
@@ -9134,11 +9159,18 @@ def _ud_open():
         return None, "db_missing"
     con = None
     try:
-        con = sqlite3.connect("file:" + path.as_posix() + "?mode=ro", uri=True, timeout=3)
+        try:
+            db_uri = path.resolve().as_uri() + "?mode=ro"
+        except (OSError, RuntimeError, ValueError):
+            try:
+                db_uri = path.absolute().as_uri() + "?mode=ro"
+            except (OSError, ValueError):
+                return None, "db_missing"
+        con = sqlite3.connect(db_uri, uri=True, timeout=3)
         con.execute("PRAGMA query_only=ON")
         con.execute("SELECT count(*) FROM sqlite_master").fetchone()   # 锁在此浮出
         return con, None
-    except sqlite3.Error:
+    except (sqlite3.Error, OSError):
         try:
             if con is not None:
                 con.close()
@@ -9190,8 +9222,7 @@ def _ud_window(norm, end_pin, warnings, now_ms):
         # 不是在 7 天缺省上再收窄——否则更早的 fromMs 永远到不了、clamp 不可达。
         start = norm["fromMs"]
     elif norm["kind"] == "today":
-        lt = time.localtime(end // 1000)
-        start = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))) * 1000
+        start = _ud_local_midnight_ms(end)
     else:
         start = end - _UD_DEFAULT_WINDOW_MS
     if norm["toMs"] is not None:
@@ -9990,8 +10021,7 @@ def _ud_view_projects(con, norm, ctx, win, cur, warnings):
         last = page[-1]
         tv = last["total"] if norm["sort"] == "token_desc" else last["requests"]
         next_cursor = _ud_make_cursor(norm, win, tv,
-                                      last["projectKey"]["projectId"] + "\x1f"
-                                      + last["projectKey"]["directoryKey"]
+                                      last["key"][0] + "\x1f" + last["key"][1]
                                       if not last.get("unattributed") else "\x1f")
     if norm["kind"] in ("turn", "session") and len(items) == 1:
         ctx["projectKey"] = items[0].get("projectKey")
@@ -10031,6 +10061,7 @@ def _ud_view_cost(con, norm, ctx, win, cur, warnings):
         canon[key] = g["modelId"]
         groups.append(g)
     groups.sort(key=lambda g: (-g["total"], g["modelId"], g["provider_id"] or ""))
+    all_groups = groups
     truncated = len(groups) > _UD_GROUP_MAX
     if truncated:
         groups = groups[:_UD_GROUP_MAX]
@@ -10091,7 +10122,7 @@ def _ud_view_cost(con, norm, ctx, win, cur, warnings):
                                       last["modelId"] + "\x1f" + (last["provider_id"] or ""),
                                       ctx["turnId"] if ctx["kind"] == "turn" else None)
     out_meta = {"rangeTotal": range_total}
-    cov = _ud_cost_pricing_coverage(groups, warnings)   # 截断前全量组（P4 §3.1，零新增 SQL）
+    cov = _ud_cost_pricing_coverage(all_groups, warnings)   # 截断前全量组（P4 §3.1，零新增 SQL）
     if cov:
         out_meta["pricingCoverage"] = cov
     return {"items": items, "nextCursor": next_cursor, "totalCount": None,
@@ -10290,18 +10321,28 @@ def _ud_trend_now():
 
 def _ud_hour_clock(ts_ms):
     """本地钟点标签（%H:00）——昨日对比按钟点对齐（P4 §1.4），不带日期。"""
-    return time.strftime("%H:00", time.localtime(ts_ms // 1000))
+    try:
+        return time.strftime("%H:00", time.localtime(max(0, ts_ms) // 1000))
+    except (OSError, OverflowError, ValueError):
+        return "00:00"
 
 
 def _ud_local_midnight_ms(ts_ms):
-    """ts 所在当地自然日零点（本地日历推导，禁 86400000 整除）。"""
-    lt = time.localtime(ts_ms // 1000)
-    return int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))) * 1000
+    """ts 所在当地自然日零点（本地日历推导，禁 86400000 整除；防护 Windows CRT 边界）。"""
+    sec = max(0, ts_ms) // 1000
+    try:
+        lt = time.localtime(sec)
+        return max(0, int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))) * 1000)
+    except (OSError, OverflowError, ValueError):
+        return 0
 
 
 def _ud_bucket_label(start_ms, bucket):
-    lt = time.localtime(start_ms // 1000)
-    return time.strftime("%m-%d %H:00", lt) if bucket == "hour" else time.strftime("%Y-%m-%d", lt)
+    try:
+        lt = time.localtime(max(0, start_ms) // 1000)
+        return time.strftime("%m-%d %H:00", lt) if bucket == "hour" else time.strftime("%Y-%m-%d", lt)
+    except (OSError, OverflowError, ValueError):
+        return "1970-01-01 00:00" if bucket == "hour" else "1970-01-01"
 
 
 def _ud_trend_states(axis, totals, first_ms, now_ms):
@@ -10356,7 +10397,7 @@ def _ud_view_trend(con, norm, ctx, win, cur, warnings):
         axis_start = win[0]   # today 维持今日轴；显式窄窗（≤48h）本身有界
     else:
         first = pre[1] or win[0]
-        cap = end - _UD_RANGE_MAX_MS   # 日桶上限 366 天（规格 §1.2）
+        cap = max(0, end - _UD_RANGE_MAX_MS)   # 日桶上限 366 天（规格 §1.2；非负钳制防 Windows CRT 报错）
         day_start = _ud_local_midnight_ms(first)
         clamped = day_start < cap
         # 两个分支都对齐本地日零点（规格公式 max(首行所在本地日零点, end−366d) 的
@@ -10366,6 +10407,8 @@ def _ud_view_trend(con, norm, ctx, win, cur, warnings):
             warnings.append("range_clamped")   # 早于 366 天帽的历史不进桶
     axis = _ud_hour_axis(axis_start, end) if bucket == "hour" \
         else _tool_trend_axis(axis_start, end, "day")
+    if not axis:
+        return {"items": [], "status": "empty", "totalCount": None}
     if len(axis) > 366:
         # DST 折叠日可令 366 天窗多出 1 个墙钟日桶：保尾截头（帽外行本就不进桶）
         axis = axis[-366:]

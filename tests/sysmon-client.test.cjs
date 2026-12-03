@@ -1155,3 +1155,123 @@ test("caps 不随订阅收窄（2026-11-30 复审，specs §4.2）：收窄范�
     client.dispose();
   }
 });
+
+/* ---------- Fastfetch 传感器接入契约：_internals 导出、opts.fastfetch 透传与 invalidateGroup ---------- */
+test("_internals 导出 rcFastfetchParse 与 rcFastfetchFacade（默认 undefined），实例暴露 invalidateGroup", () => {
+  assert.strictEqual(typeof I.rcFastfetchParse, "function");
+  assert.ok(Object.prototype.hasOwnProperty.call(I, "rcFastfetchFacade"));
+  assert.strictEqual(I.rcFastfetchFacade, undefined);
+  const client = rcClient([], () => { });
+  try {
+    assert.strictEqual(typeof client.invalidateGroup, "function");
+  } finally {
+    client.dispose();
+  }
+});
+
+test("invalidateGroup：定向绕过 600s retryMs、不牵连其它组、支持 clearSample:false 与白名单过滤", { timeout: 10000 }, async (t) => {
+  let tempCalls = 0, netCalls = 0, tempMode = "absent";
+  const seenFastfetch = [];
+  const facade = { id: "facade-instance" };
+  const collectors = [
+    {
+      key: "temperature:system", group: "temp", timeoutMs: 36000000,
+      run: async (ctx) => {
+        tempCalls++;
+        seenFastfetch.push(ctx.fastfetch);
+        if (tempMode === "absent") return { state: "unavailable", reason: "fastfetch-not-installed", unit: "celsius", source: "none", retryMs: 600000 };
+        return { state: "ok", unit: "celsius", source: "fastfetch", value: 58.2, coverage: "cpu-only", quality: "partial", values: { primaryKind: "cpu", sensorKind: "smc", sensors: [{ name: "CPU", c: 58.2, cpu: true, kind: "cpu" }] } };
+      },
+    },
+    {
+      key: "network:plugin", group: "net", timeoutMs: 36000000,
+      run: async () => { netCalls++; return { state: "ok", quality: "partial", unit: "bytes/s", value: 1 }; },
+    },
+  ];
+  const client = rcClient(collectors, () => { }, { fastfetch: facade });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  try {
+    client.applyConfig(Object.assign({}, RC_CFG_MIN, { rc: rcRc(["temperature", "network"], ["system", "plugin"], { temp: 10000, net: 2000 }) }));
+    client.setSubscribed(true);
+    await rcDrain();
+    assert.strictEqual(tempCalls, 1);
+    assert.strictEqual(netCalls, 1);
+    assert.strictEqual(seenFastfetch[0], facade, "opts.fastfetch 透传到 ctx.fastfetch");
+    assert.strictEqual(client.samples()["temperature:system"].reason, "fastfetch-not-installed");
+
+    // 600s 内常规拍跳过 temp；net 组照常按自己节奏续采（对照组）
+    await rcAdvance(t, 20000, 10000);
+    assert.strictEqual(tempCalls, 1, "600s retry 内 temp 跳过重采");
+    assert.ok(netCalls >= 2, "net 组不受 temp 的 retryMs 影响、照常续采");
+
+    // 非法组名 no-op
+    client.invalidateGroup("cpu");
+    client.invalidateGroup("disk");
+    client.invalidateGroup("unknown");
+    client.invalidateGroup(null);
+    await rcDrain();
+    assert.strictEqual(tempCalls, 1);
+    const netAtInvalidate = netCalls;
+
+    // 定向失效 temp：立刻重采，net 零额外调用
+    tempMode = "ready";
+    client.invalidateGroup("temp", { clearSample: true });
+    await rcDrain();
+    assert.strictEqual(tempCalls, 2, "invalidateGroup('temp') 立刻绕过 600s retry 重采");
+    assert.strictEqual(netCalls, netAtInvalidate, "其它组（net）不受牵连");
+    assert.strictEqual(client.samples()["temperature:system"].state, "ok");
+    assert.strictEqual(client.samples()["temperature:system"].value, 58.2);
+
+    // clearSample:false 在无订阅时保留旧样本，且零启动
+    client.setSubscribed(false);
+    client.invalidateGroup("temp", { clearSample: false });
+    await rcDrain();
+    assert.strictEqual(tempCalls, 2, "无订阅时不触发采样");
+    assert.strictEqual(client.samples()["temperature:system"].value, 58.2, "clearSample:false 保留原样本");
+
+    // clearSample:true（默认）在无订阅时清除样本，仍零启动
+    client.invalidateGroup("temp");
+    await rcDrain();
+    assert.strictEqual(tempCalls, 2, "无订阅时仍不触发采样");
+    assert.strictEqual(client.samples()["temperature:system"], undefined, "clearSample 默认 true 清除原样本");
+  } finally {
+    client.dispose();
+  }
+});
+
+test("invalidateGroup：在途旧代被中止并丢弃结果，随后新一代接棒写入", { timeout: 10000 }, async () => {
+  const pending = [];
+  const signals = [];
+  let seq = 0;
+  const collectors = [{
+    key: "temperature:system", group: "temp", timeoutMs: 36000000,
+    run: (ctx) => new Promise((resolve) => {
+      const id = ++seq;
+      signals.push(ctx.signal);
+      pending.push({ id, resolve });
+    }),
+  }];
+  const client = rcClient(collectors, () => { });
+  try {
+    client.applyConfig(Object.assign({}, RC_CFG_MIN, { rc: rcRc(["temperature"], ["system"], { temp: 10000 }) }));
+    client.setSubscribed(true);
+    await rcDrain(8);
+    assert.strictEqual(pending.length, 1);
+    assert.strictEqual(signals[0].aborted, false);
+
+    // 在途期间触发 invalidateGroup：旧代 signal 被立即 abort，且旧代稍后 resolve 的值被丢弃
+    client.invalidateGroup("temp", { clearSample: true });
+    assert.strictEqual(signals[0].aborted, true, "invalidateGroup 立即中止在途旧代 signal");
+    pending[0].resolve({ state: "ok", unit: "celsius", source: "fastfetch", value: 99.9 });
+    await rcDrain(16);
+
+    assert.strictEqual(pending.length, 2, "旧代结束后新一代自动接棒");
+    assert.strictEqual(client.samples()["temperature:system"], undefined, "旧代 99.9 被丢弃未落地");
+
+    pending[1].resolve({ state: "ok", unit: "celsius", source: "fastfetch", value: 51.4 });
+    await rcDrain(16);
+    assert.strictEqual(client.samples()["temperature:system"].value, 51.4, "新一代结果正常落地");
+  } finally {
+    client.dispose();
+  }
+});

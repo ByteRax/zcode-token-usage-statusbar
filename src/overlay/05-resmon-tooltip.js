@@ -88,7 +88,7 @@
     ".zu-rc-ev .zu-rc-emeta{display:block;font-size:calc(var(--ui-font-size,14px) - 4px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#8b8b8b))}" +
     ".zu-rc-ev .zu-rc-evv{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:calc(var(--ui-font-size,14px) - 3px)}" +
     ".zu-rc-evd{padding:8px;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));border-radius:6px;margin:4px 0 8px;background:var(--zu-ui-c-surface,var(--color-card,#222));font-size:calc(var(--ui-font-size,14px) - 3px);color:var(--zu-ui-c-tooltip-tag-text,var(--color-tooltip-tag-foreground,#a6a6a6));line-height:1.55}" +
-    ".zu-rc-rb{border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));background:transparent;border-radius:5px;padding:2px 7px;color:#82aaff;font-size:calc(var(--ui-font-size,14px) - 4px);cursor:pointer;font-family:inherit}" +
+    ".zu-rc-rb{display:inline-flex;align-items:center;gap:3px;white-space:nowrap;border:1px solid var(--zu-ui-c-border,var(--color-border,rgba(255,255,255,.14)));background:transparent;border-radius:5px;padding:2px 7px;color:#82aaff;font-size:calc(var(--ui-font-size,14px) - 4px);cursor:pointer;font-family:inherit}" +
     ".zu-rc-green{color:#40bd83}.zu-rc-yellow{color:#e5b94e}.zu-rc-red{color:#ed6666}" +
     ".zu-rc-blue{color:#82aaff}.zu-rc-purple{color:#c0a2ed}.zu-rc-dim{color:#8b8b8b}.zu-rc-muted{color:var(--zu-ui-c-tooltip-text,var(--color-tooltip-foreground,#e2e2e2))}" +
     ".zu-rc-tip[data-zusage-light] .zu-rc-green{color:#087a4c}.zu-rc-tip[data-zusage-light] .zu-rc-yellow{color:#916400}" +
@@ -619,9 +619,46 @@
         gpuMem = " · " + zuRcFmtBytesFull(d0.memUsed) + " / " + zuRcFmtBytesFull(d0.memTotal);
       }
     }
+    var ts = zuRcStoreSample("temperature", "system");
+    var tv = ts && ts.values && typeof ts.values === "object" ? ts.values : null;
+    var tempLbl = tv && tv.primaryKind === "gpu" ? L("GPU 温度", "GPU temperature")
+      : (tv && tv.primaryKind === "cpu") || temp.state === "ok" ? L("CPU 温度", "CPU temperature")
+      : L("温度", "Temperature");
+    var tempVal = zuRcTipVal(temp);
+    var oldLoader = typeof zuRcFfIsRestartRequired === "function" && zuRcFfIsRestartRequired();
+    var isRemote = false;
+    try { isRemote = typeof zuRcTopStatus === "function" && zuRcTopStatus().why === "remote"; } catch (eRm) { isRemote = false; }
+    if (temp.state === "ok" && tv && typeof tv.sensorKind === "string") {
+      var noteTxt = tv.sensorKind === "acpi-or-unknown" ? L("Fastfetch 报告值（可能为 ACPI 温区）", "Reported by Fastfetch (may be an ACPI thermal zone)")
+        : tv.sensorKind === "smc" ? L("聚合读数，非逐核心", "Aggregate reading, not per-core")
+        : tv.sensorKind === "elevated-gpu-only" ? L("管理员权限下仅采集 GPU", "GPU only under administrator rights") : "";
+      if (noteTxt) tempVal += '<span class="zu-rc-sub">' + zuRcEsc(noteTxt) + "</span>";
+    } else if (temp.state === "unavailable" && temp.reason === "fastfetch-not-installed") {
+      if (oldLoader) {
+        tempVal = '<span class="zu-rc-dim">—</span><span class="zu-rc-sub">' + zuRcEsc(L("请完全重启 ZCode 启用新组件接口", "Fully restart ZCode to enable the new component interface")) + "</span>";
+      } else if (!zuRcTipMobile() && !isRemote) {
+        tempVal += ' <button type="button" class="zu-rc-rb" data-zu-rc-ff-setup aria-label="' + zuRcEsc(L("安装传感器组件", "Install sensor component")) + '">' +
+          zuRcEsc(L("安装传感器组件", "Install sensor component")) + "</button>";
+      }
+    } else if (temp.state === "unavailable" && temp.reason === "no-sensor" && ts && ts.source === "fastfetch") {
+      tempVal = '<span class="zu-rc-dim">—</span><span class="zu-rc-sub">' + zuRcEsc(L("硬件未提供可读温度传感器（不提权）", "No readable temperature sensor is exposed (no elevation)")) + "</span>";
+      if (!zuRcTipMobile() && !oldLoader && !isRemote) {
+        tempVal += ' <button type="button" class="zu-rc-rb" data-zu-rc-ff-test aria-label="' + zuRcEsc(L("重新检测传感器", "Re-detect sensors")) + '">' +
+          zuRcIcon("refresh", "zu-rc-ico") + zuRcEsc(L(" 重新检测", " Re-detect")) + "</button>";
+      }
+    }
+    var tempRows = "";
+    if (temp.state === "ok" && tv && Array.isArray(tv.sensors) && tv.sensors.length) {
+      for (var ti = 0; ti < tv.sensors.length && ti < 16; ti++) {
+        var sen = tv.sensors[ti];
+        if (!sen || typeof sen !== "object" || typeof sen.c !== "number" || !isFinite(sen.c)) continue;
+        var sName = sen.name ? String(sen.name) : (sen.kind === "gpu" ? "GPU" : "CPU");
+        tempRows += '<div class="zu-rc-kv zu-rc-ff-srow"><span>' + zuRcEsc(sName) + "</span><b>" + zuRcEsc(Math.round(sen.c) + "°C") + "</b></div>";
+      }
+    }
     var devSys = zuRcTipSec(zuRcEsc(L("设备与系统", "Devices & system"))) +
       zuRcTipKv(zuRcEsc(L("GPU / 显存", "GPU / VRAM")), zuRcTipVal(gpu) + zuRcEsc(gpuMem)) +
-      zuRcTipKv(zuRcEsc(L("CPU 温度", "CPU temperature")), zuRcTipVal(temp)) +
+      zuRcTipKv(zuRcEsc(tempLbl), tempVal) + tempRows +
       zuRcTipKv(zuRcEsc(L("电池", "Battery")), zuRcTipVal(batt)) +
       zuRcTipKv(zuRcEsc(L("进程 / 开机时长", "Processes / uptime")), zuRcTipVal(proc) + " · " + zuRcTipVal(upt));
     return cards + cpuMem + diskSec + netIo + devSys + zuRcTipTrendBlock("cpu", "system", false);
@@ -976,6 +1013,7 @@
    *   （失焦后下一次刷新再落）；焦点在按钮这类控件上时照常重建——否则鼠标点过一次页签，数据就再也不刷新。
    * 重建后把焦点还给同一个控件（按 data-zu-rc-* 键归位），键盘用户不丢焦点。 */
   var ZU_RC_TIP_FOCUS_KEYS = ["data-zu-rc-tab", "data-zu-rc-pin", "data-zu-rc-period", "data-zu-rc-event", "data-zu-rc-retry",
+    "data-zu-rc-ff-setup", "data-zu-rc-ff-test",
     "data-zu-rc-report", "data-zu-rc-settings", "data-zu-rc-close", "data-zu-rc-trendmetric", "data-zu-rc-diagfilter", "data-zu-rc-sort"];
   function zuRcTipFocusKeyOf(el) {
     if (!el || typeof el.hasAttribute !== "function") return null;
@@ -1191,8 +1229,11 @@
   /* ---------- 设置入口：复用 09 分片既有开启链（gear.click 打开面板 → 导航项点击=activateSettingsSec），
    * 子页经 05-resmon-settings 的 zuRcSetOpenSub（幂等：写 Tab 键 + 置子页 + 重渲染分区；不再依赖
    * querySelector('[data-zu-rc-sub=…]) 的生产端）。子 Tab 键写裸字符串（读取端双编码兼容保留）。 */
-  function zuRcTipOpenSettings(sub) {
+  function zuRcTipOpenSettings(sub, focusSel) {
     try {
+      if (focusSel && typeof zuRcFfFocusRemember === "function") {
+        try { zuRcFfFocusRemember(document.activeElement); } catch (eFr) { }
+      }
       if (sub) { try { lsSet("zusage3.resTab", sub); } catch (eLS) { } }
       var panel = document.querySelector(".zusage-panel.zu-settings.open");
       if (!panel) {
@@ -1204,15 +1245,23 @@
       if (!panel) return;
       var nav = panel.querySelector('.zu-navitem[data-sec="resmon"]');
       if (nav && !nav.hasAttribute("aria-current")) nav.click();   /* 面板委托 → activateSettingsSec("resmon") */
-      else if (nav) nav.focus();
+      else if (nav && !focusSel) nav.focus();
       if (sub && typeof zuRcSetOpenSub === "function") zuRcSetOpenSub(sub);
+      if (focusSel && typeof panel.querySelector === "function") {
+        var target = null;
+        try { target = panel.querySelector(focusSel); } catch (eQs) { target = null; }
+        if (target) {
+          try { if (typeof target.scrollIntoView === "function") target.scrollIntoView({ block: "nearest" }); } catch (eSv) { }
+          try { if (typeof target.focus === "function") target.focus(); } catch (eFc) { }
+        }
+      }
     } catch (e) { try { FATAL.rcTipSettings = String((e && e.message) || e); } catch (e2) { } }
   }
 
   /* ---------- 交互委托：交互响应同步落地（不用 rAF 合并关键路径） ---------- */
   function zuRcTipOnTap(e) {
     if (stale() || !ZU_RC_TIP_OPEN) return;
-    var el = e.target && e.target.closest ? e.target.closest("[data-zu-rc-tab],[data-zu-rc-pin],[data-zu-rc-settings],[data-zu-rc-close],[data-zu-rc-report],[data-zu-rc-event],[data-zu-rc-retry],[data-zu-rc-period]") : null;
+    var el = e.target && e.target.closest ? e.target.closest("[data-zu-rc-tab],[data-zu-rc-pin],[data-zu-rc-settings],[data-zu-rc-close],[data-zu-rc-report],[data-zu-rc-event],[data-zu-rc-retry],[data-zu-rc-ff-setup],[data-zu-rc-ff-test],[data-zu-rc-period]") : null;
     if (!el) return;
     var d = el.getAttribute("data-zu-rc-tab");
     if (d) {
@@ -1234,6 +1283,15 @@
     if (el.hasAttribute("data-zu-rc-settings")) { zuRcTipOpenSettings(""); return; }
     if (el.hasAttribute("data-zu-rc-close")) { zuRcTipHideNow(); return; }
     if (el.hasAttribute("data-zu-rc-report")) { zuRcTipOpenSettings("maintenance"); return; }
+    if (el.hasAttribute("data-zu-rc-ff-setup")) {
+      zuRcTipOpenSettings("resources", "[data-zu-rc-ff-card]");
+      return;
+    }
+    if (el.hasAttribute("data-zu-rc-ff-test")) {
+      if (typeof zuRcFfTest === "function") { try { zuRcFfTest(); } catch (eFt) { } }
+      else if (typeof pluginRequest === "function") { try { pluginRequest("resmon-fastfetch-test", {}); } catch (eFt2) { } }
+      return;
+    }
     if (el.hasAttribute("data-zu-rc-event")) {
       var key = el.getAttribute("data-zu-rc-event");
       ZU_RC_TIP_EVTKEY = ZU_RC_TIP_EVTKEY === key ? "" : key;

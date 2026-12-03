@@ -497,6 +497,17 @@ class ArchiveCliTests(ArchiveFixture):
                 self.run_command(path, "remove", exit_code=1)
                 self.assertEqual(path.read_bytes(), before)
 
+    def test_remove_strips_remote_login_bridge_without_mobile_relay_markers(self):
+        """WDA-72：仅注入了远控身份桥（无 mobile relay 标记）时 remove 也必须剥离身份桥并还原字节。"""
+        base = LOGIN_ANCHOR + HOST_TAIL
+        patched = LOGIN_MARKED_ANCHOR + HOST_TAIL
+        path = self.archive(body=self.with_loader(patched))
+        self.assertIn("Remote login bridge patch: patched", self.run_command(path, "check"))
+        self.run_command(path, "remove")
+        self.assert_archive(path, base)
+        self.assertIn("Remote login bridge patch: " + UNPATCHED, self.run_command(path, "check"))
+        self.assert_no_pending()
+
 
 if __name__ == "__main__":
     unittest.main()
