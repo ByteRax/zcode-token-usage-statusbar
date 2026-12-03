@@ -394,6 +394,76 @@
       }
       if (bar.classList.contains("zu-in")) mountBelowCard();   // 换卡先回落兜底形态，heavy 同 tick 重判挂载
     }
+    /* ---------- v582 ZCode 增强：队列卡住自动执行（specs/zcode-enhance-queue-autorun.md） ----------
+     * 宿主 v4 队列的唯一自动提升闸门要求 goal target 落为 complete，而验证器可能永远不被
+     * 执行（运行时命令队列滞留让续跑循环静默退出，2026-12-04 实测），排队项就此卡死。
+     * 这里在 heavy 拍上按窄口径代点队首「立即」：宿主自己想自动执行（面板 autoDrain=true）
+     * 且会话空闲（快照 startNow 放行）但滞留 ≥8s 仍 queued。fiber onSendNow 直调优先
+     * （与 onSendCompressionCommand 同款先例），DOM click 兜底；autoDrain=false（错误/手动
+     * 暂停）、运行中、编辑锁、桥或快照缺失一律不动作（fail-closed），复用 heavy 无新增定时器。 */
+    var ZU_QAUTORUN_STUCK_MS = 8000;   // 宿主自身 auto-drain 空闲后 ~100ms 内就提升队首；滞留超过该窗仍 queued 才算卡住
+    var qAutorunSince = 0, qAutorunFired = null;
+    function zuQueueAutorunTick() {
+      if (!state.qAutorun) { qAutorunSince = 0; qAutorunFired = null; return; }
+      var panel = null, root = composer;
+      if (root && root.isConnected) {
+        var scope = root.closest ? root.closest("[data-pane-id]") : null;
+        if (scope) {
+          panel = scope.querySelector('[data-testid="v4-queue"]');
+        } else {   // 辅助对话等无 pane 标记：沿祖先有界爬升
+          var anc = root.parentElement, n = 0;
+          while (anc && n++ < 6) { if (!panel) panel = anc.querySelector('[data-testid="v4-queue"]'); anc = anc.parentElement; }
+        }
+      }
+      if (!panel || !panel.isConnected) { qAutorunSince = 0; return; }   // v584：React 重渲染一拍断连不清同 id 尝试预算（id 换自然重置）
+      if (panel.getAttribute("data-queue-auto-drain") !== "true") { qAutorunSince = 0; return; }   // 故意暂停：宿主要求用户显式裁决，不碰
+      var qCnt = parseInt(panel.getAttribute("data-queue-count"), 10);
+      if (!(qCnt > 0)) { qAutorunSince = 0; return; }
+      var head = panel.querySelector('li[data-queue-item-id]');
+      if (!head ||
+          head.getAttribute("data-dispatch-state") !== "queued" ||
+          head.getAttribute("data-edit-locked") === "true" ||
+          head.getAttribute("data-edit-pending") === "true") { qAutorunSince = 0; return; }
+      var h = bridge.handle, snap = null;
+      if (h && !h.dead && h.store) {
+        try { snap = handleSnapshot(h); } catch (eSnap) { snap = null; }
+      }
+      var ph = snap && snap.control && snap.control.phase;
+      var mode = snap && snap.inputRouting && snap.inputRouting.mode;
+      if (ph === "running" || ph === "prewarming" || mode !== "startNow") { qAutorunSince = 0; return; }   // 空闲门：运行中/验证中/队首冻结时宿主路由都是 enqueue 或 choice
+      var id = head.getAttribute("data-queue-item-id") || "";
+      if (!qAutorunSince) { qAutorunSince = Date.now(); return; }
+      if (Date.now() - qAutorunSince < ZU_QAUTORUN_STUCK_MS) return;
+      if (qAutorunFired && qAutorunFired.id === id && qAutorunFired.tries >= 2) return;   // 同项最多 2 次尝试（v584 起双通道抛错也计入）；宿主提升失败会自切 paused 让条件失配
+      /* v584：触发沿用实时快照复核（handleSnapshot 有 ≤2s 新鲜窗，陈旧缓存可能把用户刚发起的新轮
+       * 判成空闲——宿主 sendQueuedNow 语义是停当前轮再消费该项，不能拿旧缓存当放行依据）。
+       * 仅触发沿一次整窗深拷贝可承受；live 读取本身抛错不放大（主门已按快照放行），形状缺失按否决。 */
+      if (h && !h.dead && h.store) {
+        var veto = false;
+        try {
+          var lsn = (h.store.getState() || {}).snapshot;
+          var lph = lsn && lsn.control && lsn.control.phase;
+          var lmode = lsn && lsn.inputRouting && lsn.inputRouting.mode;
+          /* v585：control/inputRouting 任一形状缺失同样否决（规格「形状缺失按否决」的完整语义） */
+          veto = !(lsn && lsn.control && lsn.inputRouting &&
+                   lmode === "startNow" && lph !== "running" && lph !== "prewarming");
+        } catch (eLive) { veto = false; }
+        if (veto) { qAutorunSince = 0; return; }
+      }
+      var btn = head.querySelector('[data-testid^="v4-queue-item-send-now-"]');
+      if (!btn) { qAutorunSince = 0; return; }
+      var fn = fiberPropFrom(btn, "onSendNow"), sent = false;
+      if (typeof fn === "function") {
+        try { fn(id); sent = true; } catch (eFire) { FATAL.qAutorunErr = String(eFire && eFire.message || eFire); }
+      }
+      if (!sent) { try { btn.click(); sent = true; } catch (eClick) { FATAL.qAutorunErr = String(eClick && eClick.message || eClick); } }
+      qAutorunSince = 0;
+      qAutorunFired = (qAutorunFired && qAutorunFired.id === id) ? { id: id, tries: qAutorunFired.tries + 1 } : { id: id, tries: 1 };
+      if (sent) {
+        FATAL.qAutorunFired = (FATAL.qAutorunFired || 0) + 1;
+        FATAL.qAutorunLastId = id;
+      }
+    }
     /* v349（issue #342，specs/perf-lag-reduction.md 规则 18b）：单拍同步 ≥16ms（一帧预算）时
      * 跳拍降频（600ms→最长 2.4s），只在宿主主线程已被 guest 长帧/GC 占满时降低对账频率；
      * <16ms 立即回 600ms，健康机器逐字不变。setInterval 拓扑与 dispose 不变。 */
@@ -494,6 +564,7 @@
         }
         if (pSid !== pickedSid) render(state.data);   // 切换了会话：立即按缓存 payload 重渲染
       }
+      zuQueueAutorunTick();   // v582：队列卡住自动执行对账点（开关关/条件失配时内部即清零计时，specs/zcode-enhance-queue-autorun.md）
       var heavyCost = perfMs() - heavyT0;
       FATAL.heavyCost = Math.round(heavyCost);
       heavyLvl = heavyCost >= 16 ? Math.min(3, heavyLvl + 1) : 0;

@@ -2477,6 +2477,8 @@
       if (sessRunSpinBox) sessRunSpinBox.checked = !!state.sessRunSpin;
       var ctxBkdBox = panel.querySelector(".zu-ctx-bkd");
       if (ctxBkdBox) ctxBkdBox.checked = !!state.ctxBkd;
+      var qAutorunBox = panel.querySelector(".zu-q-autorun");
+      if (qAutorunBox) qAutorunBox.checked = !!state.qAutorun;   // v582：ZCode 增强·队列卡住自动执行
       var smoothCaretBox = panel.querySelector(".zu-smooth-caret-cfg");
       if (smoothCaretBox) smoothCaretBox.checked = !!state.smoothCaret;
       var mr = state.mascotRoster || { c: 1, k: 1, d: 1, w: 1, m: 1 };
@@ -3666,6 +3668,13 @@
         state.ctxEnh = t2.checked ? 1 : 0;
         persist();
         renderAll(false);
+        return;
+      }
+      if (t2.classList.contains("zu-q-autorun")) {
+        /* v582：队列卡住自动执行——纯渲染偏好；heavy 对账拍（600ms）按 8s 滞留门驱动
+         * zuQueueAutorunTick，关掉即停（specs/zcode-enhance-queue-autorun.md） */
+        state.qAutorun = t2.checked ? 1 : 0;
+        persist();
         return;
       }
       if (t2.classList.contains("zu-task-bg-badge")) {
