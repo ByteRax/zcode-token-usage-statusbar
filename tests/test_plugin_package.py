@@ -446,6 +446,24 @@ class AntiReworkContractTests(unittest.TestCase):
             self.assertEqual(out.getvalue().splitlines(), ["缺少构建脚本: scripts/build_quota.py"])
             self.assertEqual(stub.main.call_count, 1, "第一个构建器照常校验，遇到缺失即停")
 
+    def test_sync_plugin_names_the_builder_that_failed_its_check(self):
+        # check_all 把五个构建校验都交给 sync_plugin.py --check 在进程内跑：哪个构建器没过必须由它点名
+        # （check_all 靠这一行把失败归到具体构建器名下），否则失败只会显示成一条 sync_plugin.py --check
+        from unittest import mock
+        sync_spec = importlib.util.spec_from_file_location("sync_plugin_failed_builder_test", ROOT / "sync_plugin.py")
+        sync_mod = importlib.util.module_from_spec(sync_spec)
+        sync_spec.loader.exec_module(sync_mod)
+        failing = mock.MagicMock()
+        failing.main.return_value = 1
+        for check_only in (True, False):
+            out = io.StringIO()
+            with self.subTest(check_only=check_only), mock.patch.object(sync_mod, "_load_module", return_value=failing), \
+                    contextlib.redirect_stdout(out):
+                self.assertFalse(sync_mod._maybe_build_bundles(ROOT, check_only=check_only))
+            self.assertEqual(out.getvalue().splitlines(),
+                             ["构建校验失败: scripts/build_overlay.py" + (" --check" if check_only else "")])
+        self.assertEqual(failing.main.call_count, 2, "每个模式都在第一个没过的构建器处停下，不接着跑后面的")
+
     def test_sync_plugin_check_does_not_create_the_plugin_directory(self):
         # --check 是只读检查（预检、CI 都调它）：不能顺手建出 plugins/ 目录；不带 --check 才真同步
         from unittest import mock

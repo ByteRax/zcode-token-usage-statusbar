@@ -615,6 +615,23 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual([call for call in calls if any(part.startswith("build_") and "mobile" not in part for part in call)], [])
         self.assertEqual([c[3] for c in check_all.consistency_commands()], ["sync_plugin", "check_ui_consistency", "ui_lab_build"])
 
+    def test_builder_failure_markers_from_the_real_sync_plugin_are_recognised(self):
+        # 两个文件各自的用例都绿、合起来却不认得对方就会退回一条笼统的失败：钉住 check_all 的正则与
+        # sync_plugin 的真实输出（构建校验失败 / 缺构建脚本两种标记）
+        sync = load_module("sync_plugin_for_check_all_markers", ROOT / "sync_plugin.py")
+        failing = mock.MagicMock()
+        failing.main.return_value = 1
+        out = io.StringIO()
+        with mock.patch.object(sync, "_load_module", return_value=failing), contextlib.redirect_stdout(out):
+            self.assertFalse(sync._maybe_build_bundles(ROOT, check_only=True))
+        self.assertEqual(check_all._builder_failure_name("sync_plugin", out.getvalue()), "build_overlay.py --check")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertFalse(sync._maybe_build_bundles(tmp, check_only=True))
+            self.assertEqual(check_all._builder_failure_name("sync_plugin", out.getvalue()), "build_overlay.py --check")
+        self.assertIsNone(check_all._builder_failure_name("node-check-overlay.js", out.getvalue()), "别的步骤不做这种归因")
+
     def test_sync_plugin_builder_failure_is_named_after_the_builder(self):
         # sync_plugin.py --check 在进程内跑构建器：失败要归到具体构建器名下，诊断不混成一条
         # （第 8 个预检命令 = 7 个根产物语法之后的 sync_plugin.py --check）
