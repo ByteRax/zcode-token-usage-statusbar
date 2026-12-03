@@ -4146,7 +4146,8 @@ function ahPrimaryInstance() {
     return primary;
   } catch (e) { return true; }
 }
-function ahEnabled() { return ahPrimaryInstance() && !!(accountCore && accountQuota && readCfgCached().account_hub_enabled === true); }
+/* 先看开关、再看实例：账号管家本来就没启用时不算降级，不在每个短命实例的日志里留「因非主实例而关闭」的误导行 */
+function ahEnabled() { return !!(accountCore && accountQuota && readCfgCached().account_hub_enabled === true) && ahPrimaryInstance(); }
 function ahSignal() {
   if (!ahWork) ahWork = new AbortController();
   return ahWork.signal;

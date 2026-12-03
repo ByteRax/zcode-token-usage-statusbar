@@ -149,7 +149,8 @@ const TOKEN_SAFETY_MS = 5 * 60 * 1000;          // 剩余不足 5 分钟视为�
 let privateReady = false;
 let dataDirAclSet = false;
 
-// Node 的 mode 在 Windows 上不限制其他用户。
+// Node 的 mode 在 Windows 上不限制其他用户。脚本只生成目录 ACL（DirectorySecurity + 可继承 ACE）：
+// 账号管家只收紧数据目录根，文件靠继承，没有文件级 ACL 分支。
 function windowsAclScript() {
   return [
     "$ErrorActionPreference = 'Stop'",
@@ -178,7 +179,9 @@ function aclInheritsProfile(pathMod = path, home = HOME, dir = DATA_DIR) {
 function restrictWindowsAccess(file) {
   const program = windowsPowerShell();
   const script = windowsAclScript();
-  const fail = (error) => console.error("[zusage] 无法保护账号数据的 Windows 文件权限:", (error && error.message) || error);
+  // 只记日志，且日志通道自身出错（stderr 已关闭等）也不能抛：execFile 回调里的异常不受 Promise 约束，
+  // 会直接成为主线程的未捕获异常
+  const fail = (error) => { try { console.error("[zusage] 无法保护账号数据的 Windows 文件权限:", (error && error.message) || error); } catch (e) { } };
   return new Promise((resolve) => {
     try {
       execFile(program, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {

@@ -1,18 +1,43 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
+const { after } = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '..', 'inject-main.cjs'), 'utf8');
+/* 夹具真实加载账号管家引擎（见 harness 的 require 桩），引擎在加载期按环境变量缓存 HOME 与数据目录：
+ * 指到临时目录，测试不碰开发者真实的 ~/.zcode——退出接线会写 last-switch.json，启用态的加载期对账
+ * 会读 setting.json、建数据目录。必须在第一个 harness 建立之前设置，整个文件共用。
+ * 引擎解构的是真实的 child_process.execFile（Windows 上数据目录 ACL 的 PowerShell）：换成只记录调用
+ * 的替身，任何平台都不冷启真实进程，「非主实例零 ACL 子进程」才可断言。 */
+const SANDBOX_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'zusage-lifecycle-home-'));
+const sandboxEnv = { ZCODE_DESKTOP_HOME_DIR: SANDBOX_HOME, ZUSAGE_ACCOUNTS_DIR: path.join(SANDBOX_HOME, 'zusage-accounts') };
+const savedEnv = Object.fromEntries(Object.keys(sandboxEnv).map((key) => [key, process.env[key]]));
+Object.assign(process.env, sandboxEnv);
+const aclSpawns = [];
+const childProcess = require('node:child_process');
+const realExecFile = childProcess.execFile;
+childProcess.execFile = (program, args, options, done) => { aclSpawns.push([program, args, options]); done(); };
+after(() => {
+  childProcess.execFile = realExecFile;
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+  fs.rmSync(SANDBOX_HOME, { recursive: true, force: true });
+});
 /* 夹具根按平台取合法形态：win32 的 fileURLToPath 拒绝无盘符的 file:///fixture/...（ERR 没
  * 有「File URL path must be absolute」之外的分支——pollPluginRequests 逐 wc 用它核验宿主
  * 本地页，假 URL 一旦非法，整个 poll 每拍中止，turn-text 域全部空转）。真实宿主 URL 恒带
  * 盘符，产品行为无涉，这里只修夹具。 */
 const FIXTURE = process.platform === 'win32' ? 'C:\\fixture' : '/fixture';
-function harness(initialCfg) {
+/* primary=false 模拟深链拉起的第二实例：宿主已持有单实例锁，hasSingleInstanceLock() 为 false（issue #638）。
+ * 缺省不定义这个方法——「宿主没暴露判据」的形态，账号管家按主实例放行。 */
+function harness(initialCfg, { primary = true } = {}) {
   const timers = new Map(), intervals = [], procs = [], injected = [], deliveries = [];
   const app = new EventEmitter(); app.getPath = () => FIXTURE;
+  if (!primary) app.hasSingleInstanceLock = () => false;
   let id = 0, cfg = initialCfg || {}, overlay = 'window.revision=1;', mtime = 1, reads = 0, diagReply = 'null', remoteLoads = 0;
   const queue = [];   // 页面 __zusagePluginRequests 的替代：测试往这里推动作，poll 取走
   const wc = new EventEmitter(); Object.assign(wc, { id: 1, getType: () => 'window', isDestroyed: () => false,
@@ -32,7 +57,8 @@ function harness(initialCfg) {
     procs.push(p); return p;
   };
   const spawnRecording = (bin, args) => { const p = spawn(); p.bin = bin; p.args = args; return p; };
-  const sandbox = vm.createContext({ __dirname: FIXTURE, console: { error() {} },
+  const consoleErrors = [];   // loader 的 console.error（LOG）：诊断行在这里可断言
+  const sandbox = vm.createContext({ __dirname: FIXTURE, console: { error: (...a) => { consoleErrors.push(a.map(String).join(" ")); } },
     Buffer,   // 主进程全局（turn-text 子进程输出按 Buffer 收集后统一解码）
     process: { uptime: () => 1, platform: process.platform, resourcesPath: FIXTURE, execPath: process.execPath },
     setTimeout: (fn, ms) => { timers.set(++id, { fn, ms }); return id; }, clearTimeout: n => timers.delete(n),
@@ -67,12 +93,40 @@ function harness(initialCfg) {
     setCfg: c => { cfg = c; evalCode('cfgCache = null'); },
     setOverlay: (s, m) => { overlay = s; mtime = m; }, reads: () => reads,
     remoteLoads: () => remoteLoads,
+    aclSpawns: () => aclSpawns.length,
+    consoleErrors: () => consoleErrors,
     setDiagReply: (s) => { diagReply = s; },
     poll: () => intervals.find(t => t.ms === 1000).fn() };
 }
 /* v12 融合后收集链多一层 Promise.resolve().then（renderer 同步销毁防御），microtask 深度 +2；
  * 16 轮覆盖 maybeSpawn→wants 收集→runQuery→resident spawn 全链 */
 async function flush() { for (let i = 0; i < 16; i++) await Promise.resolve(); }
+
+/* 排在第一个启用账号管家的夹具之前：引擎模块级的「ACL 已设置」记账还没被别的用例占用，
+ * 「非主实例零 ACL 子进程」才是可观测的（主实例对照必须真的发出这一次）。 */
+test('a secondary instance never boots the account hub, while the same config boots it in the primary instance', async () => {
+  const spawnsBefore = aclSpawns.length;
+  const h = harness({ account_hub_enabled: true }, { primary: false }); await flush();
+  const degrade = (x) => x.consoleErrors().filter((line) => line.includes("account hub disabled: secondary instance")).length;
+  // 加载期的 ahApplyAutoRefresh() 在非主实例里按未启用返回：不建数据目录、不起 ACL 的 PowerShell
+  assert.equal(h.aclSpawns(), spawnsBefore);
+  assert.equal(h.evalCode('ahFrame().enabled'), false);
+  assert.equal(await h.evalCode('ahRefresh()'), false);
+  assert.equal(h.remoteLoads(), 0);
+  assert.equal(await h.evalCode('globalThis.__zusageRemoteLogin()'), undefined);
+  assert.equal(degrade(h), 1);   // 真降级留一行可排查的日志，多次检查不重复
+  // 对照：同一份配置、只差单实例锁的主实例照常启用（夹具不定义 hasSingleInstanceLock = 宿主没暴露判据时按主实例放行）
+  const p = harness({ account_hub_enabled: true }); await flush();
+  assert.equal(p.evalCode('ahFrame().enabled'), true);
+  assert.equal(p.aclSpawns() > spawnsBefore, true);
+  assert.equal(degrade(p), 0);
+  // 收尾：停掉主实例加载期起的在途刷新链，否则它会在文件级 after 清理之后重建数据目录
+  p.setCfg({}); p.evalCode('ahApplyAutoRefresh()'); await flush();
+  // 开关没开时不算降级：非主实例也不留「因非主实例而关闭」的日志（远控桥的门同样先看开关）
+  const d = harness({}, { primary: false }); await flush();
+  assert.equal(await d.evalCode('globalThis.__zusageRemoteLogin()'), undefined);
+  assert.equal(degrade(d), 0);
+});
 
 test('the remote login bridge stays off in a secondary instance', async () => {
   const h = harness({ account_hub_enabled: true }); await flush();
@@ -82,6 +136,7 @@ test('the remote login bridge stays off in a secondary instance', async () => {
   h.app.hasSingleInstanceLock = () => true;
   assert.equal(await h.evalCode('globalThis.__zusageRemoteLogin()'), undefined);   // 主实例：远控未启用，原样 fail-open
   assert.equal(h.remoteLoads(), 1);
+  h.setCfg({}); h.evalCode('ahApplyAutoRefresh()'); await flush();   // 收尾在途刷新链（同上一条）
 });
 
 test('hotreload stats before reading and accepts source only after syntax validation', async () => {
