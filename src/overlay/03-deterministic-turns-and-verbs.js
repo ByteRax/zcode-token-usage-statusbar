@@ -998,6 +998,7 @@
     if (typeof zuOpfDispose === "function") zuOpfDispose();   // v486：项目菜单「打开文件夹」观察器随代际摘除
     if (typeof zuPicoDispose === "function") zuPicoDispose();   // issue 549：项目图标观察器/入口/picker 随代际摘除（注释不写 #N——UI 棘轮把 #xyz 计为色字面量）
     if (typeof zuTbrDispose === "function") zuTbrDispose();   // v512：任务侧栏「后台运行中」标识的周期拍、标识节点与样式表随代际清理
+    if (typeof zuArchDispose === "function") zuArchDispose();   // v563：侧栏「归档管理」快捷按钮的对账拍与按钮节点随代际摘除
     if (typeof zuCaretDispose === "function") zuCaretDispose();   // 平滑打字光标：事件监听、定时器、光标节点与样式表随代际清理
     if (typeof zuSuggestDispose === "function") zuSuggestDispose();   // 建议下一条提示词：取消在途、事件监听与幽灵覆层随代际清理
     if (typeof zuMascotDispose === "function") zuMascotDispose();   // 像素伙伴：定时节拍、舞台 DOM、事件监听与样式表随代际清理
