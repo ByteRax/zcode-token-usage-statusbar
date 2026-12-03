@@ -36965,7 +36965,7 @@ function zuRcTopMenuKey(e) {
        * 上 offsetParent 恒为 null，会把每一拍都拦掉（实机 diag rotPrevGate 实证）。改用
        * getClientRects 空列表判 display:none；VM 桩无此方法时视为可见。 */
       var hiddenNow = !!(pv.secEl && pv.secEl.hidden);
-      if (!hiddenNow && el.classList && !el.classList.contains("open")) hiddenNow = true;   /* closeSettings 只摘 .open，面板节点常挂 body——isConnected 判不出关闭态 */
+      if (!hiddenNow && el.classList && !el.classList.contains("open")) hiddenNow = true;   /* closeSettings 摘 .open 且整树脱离文档，关闭判据沿用 .open（specs/settings-center-v2.md §4） */
       if (!hiddenNow && el.getClientRects) hiddenNow = el.getClientRects().length === 0;
       FATAL.rotPrevGate = [!!el, el && el.isConnected, hiddenNow].join(",");
       if (hiddenNow) return;   // 面板收起/切走分区时静默跳过
@@ -43867,6 +43867,7 @@ function zuRcTopMenuKey(e) {
       if (typeof epTest !== "undefined" && epTest && epTest.id && typeof epTestStop === "function") epTestStop(L("测试已取消。", "Test cancelled."));
       panel.classList.remove("open");
       if (panel.style && panel.style.display === "none") panel.style.display = "";
+      if (panel.parentNode || panel.parentElement) panel.remove();   /* 关闭即整树脱离文档（specs/settings-center-v2.md §4）：打开时由 openSettings 挂回，监听与子树不重建 */
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序随面板重开按当下状态重排（09 分片；typeof 守卫兼容切片沙箱） */
       /* 轮播实时预览定时器随面板关闭即停（不靠 tick 的 hidden 跳过空转）；panelEl 归属守卫防跨实例误杀 */
       if (typeof rotPreview !== "undefined" && rotPreview.timer && rotPreview.panelEl === panel) { clearInterval(rotPreview.timer); rotPreview.timer = null; }
@@ -43925,7 +43926,8 @@ function zuRcTopMenuKey(e) {
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "false");
     panel.setAttribute("aria-label", L("状态条设置", "Status bar settings"));
-    document.body.appendChild(panel);
+    /* 面板创建后保持脱离文档（关闭态不在 DOM，specs/settings-center-v2.md §4）：
+     * 每次打开由 09 分片 openSettings 在置 .open 前挂回 body，遮罩仍由 zuSettingsCoord 插在面板正前方。 */
     /* 子代理统一浮层（v217，原 v49 明细面板节点原位改造）：悬停预览/点击固定共用，
      * 与设置面板同款 .panel 机制 + zusage-panel 全局清理命中；非模态 dialog（同设置面板） */
     var subPanel = document.createElement("div");
@@ -49474,6 +49476,7 @@ function zuAhOpenCurrentSettings() {
       }
       if (!panel.classList.contains("open")) {
         previousPanelFocus = document.activeElement;
+        if (!panel.parentNode && !panel.parentElement) document.body.appendChild(panel);   /* 关闭态面板不在文档：回退打开分支同样先挂回（specs/settings-center-v2.md §4） */
         panel.classList.add("open");
         if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();
         try { syncPanel(); } catch (eOpen) { panel.classList.remove("open"); return; }
@@ -52591,6 +52594,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         zuSettingsCoord.beginOpen(settingsOwnerId);
       }
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序：开面板按当下状态重排（展示期间冻结，见 syncQuotaSources） */
+      if (!panel.parentNode && !panel.parentElement) document.body.appendChild(panel);   /* 关闭态面板不在文档：打开瞬间挂回 body（specs/settings-center-v2.md §4），高度锁定等几何读数都在挂回之后 */
       panel.classList.add("open");   /* 先置打开态再 syncPanel：预览引擎认领 panelEl 以 .open 为前提（顺序错配=首开预览空白） */
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356：设置页开着即订阅采样（预览用真实数据；签名不变零开销；typeof 守卫兼容切片沙箱）
       try { syncPanel(); } catch (eOpenSync) { closeSettings(false); throw eOpenSync; }   /* syncPanel 抛错走完整幂等清理，不残留半开面板或遮罩 */

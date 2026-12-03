@@ -5,6 +5,18 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'overlay.js'), 'utf8');
 
+/* 面板关闭态不在文档（specs/settings-center-v2.md §4）：经齿轮公开打开路径拿到面板引用，
+ * 再摘回关闭态基线（与既有用例「创建即在文档」时代等价：已挂载、无 .open）。 */
+function panelViaGear(h) {
+  const bars = [];
+  (function walk(e) { (e.children || []).forEach(c => { if (/zusage-root/.test(c.className || '')) bars.push(c); walk(c); }); })(h.body);
+  const gear = bars.length ? bars[0].queries.get('.zu-gear') : null;
+  for (const fn of (gear && gear.listeners.get('click')) || []) fn({ stopPropagation() {} });
+  const panel = h.body.children.find(e => e.classes.has('zu-settings'));
+  panel.classList.remove('open');
+  return panel;
+}
+
 /* v105 压缩上下文：整 IIFE 执行 + instances 接缝（overlay-quota-chip 同款夹具扩展）。
  * 夹具新增：body 直挂的 Radix hover-card portal（指纹 !w-80 + [data-slot=progress] +
  * div.space-y-3 容器，内含命中率行与「剩余额度」border-t 段）、可注册的 v4-composer-input
@@ -640,7 +652,7 @@ test('v189「调整」链接：点击打开 ⚙ 面板（复用 gear 路径）�
   const info = ui.body.children.find(e => e.classList.contains('zu-ac-info'));
   const link = info.children.find(e => e.classList.contains('zu-ac-link'));
   link.dispatch('click');
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = h.body.children.find(e => e.classes.has('zu-settings'));   // 链接点击本身走 gear 路径打开并挂回，直接从 body 取
   assert.ok(panel, '设置面板元素存在');
   assert.equal(panel.classList.contains('open'), true, '点击后面板打开（gear 路径）');
   link.dispatch('click');   // 面板已开时重复点击：不重复走打开分支，不应抛错
@@ -716,7 +728,7 @@ test('v200 ⚙ 开关全链路（真实面板 change）：关掉即摘按钮，�
   const ui = h.buildHoverCard({ withBorderT: true });
   h.inject(); h.boot(); h.tick();
   assert.ok(h.compactBtnOf(ui.body), '前置：按钮已挂载');
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = panelViaGear(h);
   const box = panel.querySelector('.zu-cpt-btn');
   box.classList.add('zu-cpt-btn');   // 惰性桩 classList 为空：补类名让 change 分支可命中
   box.checked = false;
@@ -844,7 +856,7 @@ test('v487 英文界面与独立开关（zusage3.ctxBkd）：关闭即摘除 Tok
   assert.match(tip.innerHTML, /Chat turns/);
 
   // 通过 ⚙ 通用面板关闭 .zu-ctx-bkd 开关
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = panelViaGear(h);
   const box = panel.querySelector('.zu-ctx-bkd');
   box.classList.add('zu-ctx-bkd');
   box.checked = false;
@@ -914,7 +926,7 @@ test('v487 结构化明细增强：从 React Fiber 读取 taskUsage 原始字符
   assert.match(tip.innerHTML, /6 次/, '显示统计主轮数');
 
   // 开关关闭时摘除缓存行标记与气泡
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = panelViaGear(h);
   const box = panel.querySelector('.zu-ctx-bkd');
   box.classList.add('zu-ctx-bkd');
   box.checked = false;
@@ -1178,7 +1190,7 @@ test('v487 开关持久化：⚙ 面板切换 .zu-ctx-bkd 后 localStorage 写�
   const comp = h.buildComposer('workspace-main', 'sid_main');
   comp.btn.setAttribute('aria-label', '上下文已用 100,000 / 总量 1,000,000');
   h.inject(); h.boot(); h.tick();
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = panelViaGear(h);
   const box = panel.querySelector('.zu-ctx-bkd');
   box.classList.add('zu-ctx-bkd');
   box.checked = false; panel.dispatch('change', { target: box });

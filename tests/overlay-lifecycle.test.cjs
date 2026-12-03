@@ -828,12 +828,15 @@ test('issue #452 / v563: open anchored followers (⋯ menu, sub-agent popover) k
   const busy = () => { const before = geo.reads; h.runFrame(); return geo.reads > before; };
   assert.equal(idle(), true, 'harness sanity: 全关且时钟不动时不读几何');
   // ⚙ 设置中心 V2（v563）：改为应用视口 CSS 居中，不再锚定状态条，打开态不解除 cardMode 空闲门
-  const settings = onBody(/zu-settings/);
-  assert.ok(settings, 'harness sanity: 设置面板挂在 body');
-  settings.classList.add('open');
+  const gearBar = card.children.find(e => /zusage-root/.test(e.className || ''));
+  const gearEl = gearBar.querySelector('.zu-gear');
+  for (const fn of gearEl.listeners.get('click') || []) fn({ stopPropagation() {} });
+  const settings = onBody(/zu-settings zusage-panel/);
+  assert.ok(settings && settings.classList.contains('open'), 'harness sanity: 打开路径后面板挂在 body');
   assert.equal(idle(), true, '设置中心打开：保持空闲门，不逐帧读几何');
   assert.equal(idle(), true, '设置中心稳定开启期间连续多帧均不读几何');
-  settings.classList.remove('open');
+  for (const fn of settings.listeners.get('keydown') || []) fn({ key: 'Escape', preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  assert.equal(onBody(/zu-settings zusage-panel/), undefined, 'harness sanity: 关闭后面板整树脱离文档');
   assert.equal(idle(), true, '设置中心关闭：维持空闲门');
   // ⋯ 折叠菜单只在窄宽档（shrink===2）存在——其余档每次几何段对账都会关它（syncBarOverflow 首支）。
   // 夹具给条面主容器补 clientWidth=100：250ms 节流的窄宽探针量得探针宽 500 装不下 → 落 narrow 档
@@ -1165,11 +1168,18 @@ function seededLs(seed) {
     dump: () => Object.fromEntries(store) };
 }
 const V2_SAVED = { schemaVersion: 2, location: 'header', skin: 'A', activeScope: 'plugin', metrics: { cpu: true, memory: true, storage: true, network: false, gpu: true } };
-function findSettingsPanel(root) {   // 设置面板：挂了 change 监听、类名含 zusage-panel 的那个节点
+function findSettingsPanel(root) {   // 设置面板：挂了 change 监听、类名含 zusage-panel 的那个节点（公开打开路径后才在文档里）
   const all = [];
   (function walk(e) { if (!e) return; all.push(e); (e.children || []).forEach(walk); })(root);
   const withChange = all.filter((e) => e.listeners && (e.listeners.get('change') || []).length);
   return withChange.find((e) => /zusage-panel/.test(e.className || '') || (e.classes && e.classes.has('zusage-panel'))) || null;
+}
+
+function findSettingsGear(root) {   // 状态条齿轮：打开设置面板的公开入口（面板关闭态不在文档）
+  const all = [];
+  (function walk(e) { if (!e) return; all.push(e); (e.children || []).forEach(walk); })(root);
+  const bar = all.find((e) => e.queries && e.queries.has('.zu-gear') && /zusage-root/.test(e.className || ''));
+  return bar ? bar.queries.get('.zu-gear') : null;
 }
 
 test('config survives injection: a v2 config saved before the switch existed migrates to on and keeps every V2 key', () => {
@@ -1248,8 +1258,11 @@ test('brand-new profile (default on): one observation rAF chain beyond the insta
 test('editing the status-bar System status card keeps the resource center V2 keys (the two switches stay independent)', () => {
   const ls = seededLs({ 'zusage3.sysmonCfg': JSON.stringify(Object.assign({}, V2_SAVED, { enabled: true, thresholds: { cpuWarn: 80, cpuCrit: 90 } })) });
   const h = harness(ls); h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
+  const gear = findSettingsGear(h.document.body);
+  assert.ok(gear, 'gear mounted');
+  for (const fn of gear.listeners.get('click') || []) fn({ stopPropagation() {} });
   const panel = findSettingsPanel(h.document.body) || findSettingsPanel(h.document.documentElement);
-  assert.ok(panel, 'settings panel with its change listener is mounted');
+  assert.ok(panel, 'settings panel with its change listener mounts via the open path');
   const change = panel.listeners.get('change')[0];
   const target = (cls, extra) => Object.assign({ type: 'text', classList: { contains: (c) => c === cls, add() {}, remove() {} }, closest: () => null }, extra);
   change({ target: target('zu-syscfg-th', { value: '85', getAttribute: (k) => (k === 'data-th' ? 'cpuWarn' : null) }) });

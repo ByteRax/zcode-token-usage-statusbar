@@ -1618,7 +1618,7 @@
        * 上 offsetParent 恒为 null，会把每一拍都拦掉（实机 diag rotPrevGate 实证）。改用
        * getClientRects 空列表判 display:none；VM 桩无此方法时视为可见。 */
       var hiddenNow = !!(pv.secEl && pv.secEl.hidden);
-      if (!hiddenNow && el.classList && !el.classList.contains("open")) hiddenNow = true;   /* closeSettings 只摘 .open，面板节点常挂 body——isConnected 判不出关闭态 */
+      if (!hiddenNow && el.classList && !el.classList.contains("open")) hiddenNow = true;   /* closeSettings 摘 .open 且整树脱离文档，关闭判据沿用 .open（specs/settings-center-v2.md §4） */
       if (!hiddenNow && el.getClientRects) hiddenNow = el.getClientRects().length === 0;
       FATAL.rotPrevGate = [!!el, el && el.isConnected, hiddenNow].join(",");
       if (hiddenNow) return;   // 面板收起/切走分区时静默跳过

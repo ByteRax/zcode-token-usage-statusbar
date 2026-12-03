@@ -1016,13 +1016,21 @@ test('mobile settings owns the localized script entry and relay disclosure stays
  * 这组走整 IIFE 夹具（quota-chip-harness，读构建产物 overlay.js）：验证真实链路——插件状态推送 →
  * syncQuotaSources 重建源列表 innerHTML → 面板点击委托发 quota-src-refresh。 */
 const { harness: quotaHarness, Element: QuotaElement } = require('./helpers/quota-chip-harness.cjs');
+/* 面板关闭态不在文档（specs/settings-center-v2.md §4）：经齿轮公开打开路径拿到面板引用 */
+function quotaPanelViaGear(h) {
+  const bars = [];
+  (function walk(e) { (e.children || []).forEach(c => { if (/zusage-root/.test(c.className || '')) bars.push(c); walk(c); }); })(h.body);
+  const gear = bars.length ? bars[0].queries.get('.zu-gear') : null;
+  for (const fn of (gear && gear.listeners.get('click')) || []) fn({ stopPropagation() {} });
+  return h.body.children.find(e => e.classList.contains('zu-settings'));
+}
 function renderQuotaSources(sources, lang) {
   const h = quotaHarness({ prefs: lang === 'en' ? { 'zusage3.lang': 'en' } : {} });
   const ui = h.buildComposer('workspace-main', 'sid_main');
   h.inject(); h.boot(); h.tick();
   h.window.__zusageUpdate(h.payload());
   h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: sources });
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = quotaPanelViaGear(h);
   void ui;
   return { h, panel, html: panel.queries.get('.zu-src-list').innerHTML || '' };
 }
@@ -1078,7 +1086,8 @@ test('quota source rows keep their positions only while the quota section is dis
   h.buildComposer('workspace-main', 'sid_main');
   h.inject(); h.boot(); h.tick();
   h.window.__zusageUpdate(h.payload());
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = quotaPanelViaGear(h);
+  panel.classList.remove('open');   // 摘回关闭态基线；后续 show() 直接拨 classList 模拟展示态（本用例测额度行序冻结，非挂载）
   const html = () => panel.queries.get('.zu-src-list').innerHTML || '';
   const order = () => Array.from(html().matchAll(/class="zu-src-row" data-src="([^"]+)"/g), m => m[1]);
   const rowChecked = id => new RegExp('class="zu-src-enable" data-src="' + id + '" checked').test(html());
@@ -1132,7 +1141,8 @@ test('the frozen quota row order is dropped by the real handlers: nav section sw
   const withTps = h.payload();
   withTps.recent[0].last.tps = 87.3;
   h.window.__zusageUpdate(withTps);
-  const panel = h.body.children.find(e => e.classList.contains('zu-settings'));
+  const panel = quotaPanelViaGear(h);
+  panel.classList.remove('open');   // 摘回关闭态基线；后续各清除点用例自行驱动真实入口重开
   const html = () => panel.queries.get('.zu-src-list').innerHTML || '';
   const order = () => Array.from(html().matchAll(/class="zu-src-row" data-src="([^"]+)"/g), m => m[1]);
   const push = sources => h.window.__zusagePluginUpdate({ quotaEnabled: true, quotaSources: sources });

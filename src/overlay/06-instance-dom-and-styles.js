@@ -3247,6 +3247,7 @@
       if (typeof epTest !== "undefined" && epTest && epTest.id && typeof epTestStop === "function") epTestStop(L("测试已取消。", "Test cancelled."));
       panel.classList.remove("open");
       if (panel.style && panel.style.display === "none") panel.style.display = "";
+      if (panel.parentNode || panel.parentElement) panel.remove();   /* 关闭即整树脱离文档（specs/settings-center-v2.md §4）：打开时由 openSettings 挂回，监听与子树不重建 */
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序随面板重开按当下状态重排（09 分片；typeof 守卫兼容切片沙箱） */
       /* 轮播实时预览定时器随面板关闭即停（不靠 tick 的 hidden 跳过空转）；panelEl 归属守卫防跨实例误杀 */
       if (typeof rotPreview !== "undefined" && rotPreview.timer && rotPreview.panelEl === panel) { clearInterval(rotPreview.timer); rotPreview.timer = null; }
@@ -3305,7 +3306,8 @@
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "false");
     panel.setAttribute("aria-label", L("状态条设置", "Status bar settings"));
-    document.body.appendChild(panel);
+    /* 面板创建后保持脱离文档（关闭态不在 DOM，specs/settings-center-v2.md §4）：
+     * 每次打开由 09 分片 openSettings 在置 .open 前挂回 body，遮罩仍由 zuSettingsCoord 插在面板正前方。 */
     /* 子代理统一浮层（v217，原 v49 明细面板节点原位改造）：悬停预览/点击固定共用，
      * 与设置面板同款 .panel 机制 + zusage-panel 全局清理命中；非模态 dialog（同设置面板） */
     var subPanel = document.createElement("div");
