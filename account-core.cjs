@@ -207,9 +207,13 @@ function ensurePrivateDir(dir) {
      * 已有的子目录与文件，新建的文件同样继承——不逐个文件另起子进程（N 个账号曾是 2N+6 次同步冷启）。
      * 异步执行：先记账再启动，失败也不重试（重试只会把 1.5–2 秒的主线程阻塞再放大一遍）。 */
     if (dir === DATA_DIR && !dataDirAclSet) {
-      dataDirAclSet = true;
-      if (aclInheritsProfile()) restrictWindowsAccess(DATA_DIR).catch(() => { });   // 失败已在内部记日志，这里只防未处理的 rejection
-      else restrictWindowsAccessSync(DATA_DIR);
+      if (aclInheritsProfile()) {
+        dataDirAclSet = true;   // 先记账：异步失败也不重试（重试只会把主线程阻塞再放大一遍）
+        restrictWindowsAccess(DATA_DIR).catch(() => { });   // 失败已在内部记日志，这里只防未处理的 rejection
+      } else {
+        restrictWindowsAccessSync(DATA_DIR);   // 失败即抛：记账放在成功之后，后续每次调用仍会拦下
+        dataDirAclSet = true;
+      }
     }
   } else if ((stat.mode & 0o777) !== 0o700) {
     fs.chmodSync(dir, 0o700);

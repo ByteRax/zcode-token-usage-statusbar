@@ -643,6 +643,9 @@ test("a custom data directory outside the profile keeps the Windows ACL fail-clo
   assert.equal(syncSpawns.length, 1);
   assert.equal(spawns.length, 0);
   assert.equal(syncSpawns[0][0].endsWith("powershell.exe"), true);
+  // 失败不记账：下一次调用仍然拦下（fail-closed 不是一次性的）
+  assert.throws(() => core.ensureDataDir(), /无法保护账号数据的 Windows 文件权限/);
+  assert.equal(syncSpawns.length, 2);
 });
 
 test("a synchronous spawn failure is logged like an async one", async (t) => {
