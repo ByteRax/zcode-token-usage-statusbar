@@ -450,8 +450,9 @@
      * → v583 ZCode 增强分区聚合搬迁（用户规格）：后台运行中标识、项目行运行转圈、会话行运行转圈、平滑打字光标、自定义项目图标（含状态行）、项目完整路径、命令中心加宽七行自「通用」区整体迁入「ZCode 增强」——行为键、行级 mobileMode 门与文案逐字节不变（分区整体在移动远控页隐藏，与各行原有移动端不渲染语义一致）；09 分片的 change 处理与 syncPanel 回填按类名认领、不区分分区，零改动。cmdk-widen 既有 panel 内相对顺序断言（pp→cmdk、langs→cmdk）在新位置天然成立。
      * → v584 队列卡住自动执行三修（PR #665 审查 MINOR-2/3/4）：①触发沿加实时快照复核——handleSnapshot 有 ≤2s 新鲜窗，陈旧缓存可能把用户刚发起的新轮判成空闲，而宿主 sendQueuedNow 语义是停当前轮再消费该项；live 读取本身抛错不放大（主门已按快照放行）、形状缺失按否决；②面板一拍断连不再清同 id 尝试预算（React 重渲染会重新获得 2 次配额，违反「同项至多 2 次」）；③fiber/click 双抛也计入 2 次封顶，不再无退避逐拍重试。testid 拼接（testId=base+"-"+suffix，packages/shared/src/test-ids.ts:885）与 asar 字面量核实随批记档（审查 MINOR-1 证据补全，零码改）。
      * → v585 队列卡住自动执行一修（PR #665 审查第 3 路 MINOR-1）：实时复核门的局部形状 fail-open 收紧——快照存在但 control/inputRouting 子对象缺失时原实现会放行（undefined !== "running" 恒真），与规格「形状缺失按否决」不符；现缺任一形状即否决。规格诊断行措辞随批（qAutorunErr 覆盖 fiber/click 两通道）。
+     * → v586 归档菜单项记代际（每日巡检 WDA-91）：菜单项原不带 data-zusage-arch-gen，热重载时菜单开着——dispose 只摘工具栏按钮、新代 scan 见旧属性即跳过——会留下旧代项，点击走旧代闭包把分组锚定写进已停摆的 zuArchPending，锚定静默失效（重开菜单才自愈）；现与工具栏按钮同纪律：节点记代际、scan 原位摘旧代重注入、dispose 连本代菜单项一起摘。
      */
-    var VERSION = "v585";
+    var VERSION = "v586";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
