@@ -193,6 +193,34 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("secret", out, "原始日志行不得回显")
         self.assertNotIn("note", out)
 
+    def test_report_counts_text_log_lines_evt_and_patch(self):
+        # 持久日志是文本行（evt/patch），此前按 JSON 解析恒输出 category not-json（issue：A3）
+        log_dir = self.runtime / "resmon-log"
+        log_dir.mkdir()
+        (log_dir / "observe-20261204.log").write_text(
+            "evt laf at=13:00:01 ms=186 style=42 scripts=2\n"
+            "evt task at=13:00:02 ms=8 name=track\n"
+            "evt laf at=13:00:03 ms=120 style=9 scripts=1 fn=track type=user-callback\n"
+            "patch throttle applied\n"
+            "not a log line at all\n"
+            '{"k":"frame","t":1}\n',
+            encoding="utf-8")
+        with mock.patch.object(resmon, "run_sampling", return_value=(None, "unavailable(skip)")):
+            code, out = run_cmd(["report"], env_runtime=self.runtime)
+        self.assertEqual(code, 0)
+        self.assertIn("log_lines_read: 6", out)
+        self.assertIn("category laf: 2", out)
+        self.assertIn("category task: 1", out)
+        self.assertIn("category patch: 1", out)
+        self.assertIn("category frame: 1", out, "JSON 行兼容保留")
+        self.assertIn("category other: 1", out, "非 evt/patch/JSON 记 other（替代误导的 not-json）")
+        self.assertNotIn("not-json", out)
+        # 只回显类别与计数，不回显原始行 / 归因细节
+        self.assertNotIn("at=13", out)
+        self.assertNotIn("name=track", out)
+        self.assertNotIn("fn=track", out)
+        self.assertNotIn("not a log line", out)
+
 
 class BenchmarkAndRestoreTests(unittest.TestCase):
     def test_benchmark_prints_protocol_without_measuring(self):

@@ -1354,17 +1354,37 @@ function zuRcSetLogClock(t) {
   var d = new Date(t), p2 = function (n) { return (n < 10 ? "0" : "") + n; };
   return p2(d.getHours()) + ":" + p2(d.getMinutes()) + ":" + p2(d.getSeconds());
 }
-/* 采集一批（≤20 行）：来源限于 store 性能事件时间线（时间/种类/数值/质量码）与补丁状态变化；
- * 不含路径 / URL / 标题 / 正文 / 按键。 */
+var ZU_RC_LOG_BATCH_MAX = 50;   /* 与主进程 RESMON_LOG_MAX_LINES 对齐（2026-12-04 起；此前 20 行/拍在持续事件流下贴上限被截断） */
+/* 归因短标识守卫：任务名来自固定插桩名单（枚举）、函数名取自 LoAF 明细；正则不合规一律省略，绝不写自由文本 */
+function zuRcSetLogIdent(s) {
+  return typeof s === "string" && /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(s) ? s : null;
+}
+/* 采集一批（≤50 行）：来源限于 store 性能事件时间线（时间/种类/数值/质量码 + 归因短标识）与补丁状态变化；
+ * 归因只取 task 事件 ctx.name（固定插桩名单枚举）与 laf 事件的 style/scripts（明细级长帧另带 fn/type，
+ * 由观测分片在 ≥100ms 时写入事件 ctx）；不含路径 / URL / 标题 / 正文 / 按键。 */
 function zuRcSetLogCollect() {
   var lines = [];
   try {
     var evs = (typeof zuRcStoreEvents === "function") ? zuRcStoreEvents() : [], i;
-    for (i = 0; i < evs.length && lines.length < 20; i++) {
+    for (i = 0; i < evs.length && lines.length < ZU_RC_LOG_BATCH_MAX; i++) {
       var e = evs[i];
       if (!e || typeof e.t !== "number" || e.t <= zuRcLogCursor) continue;
-      var ms = e.v && typeof e.v.ms === "number" ? Math.round(e.v.ms) : -1;
-      var ln = zuRcSetLogLine("evt " + String(e.k || "?") + " at=" + zuRcSetLogClock(e.t) + (ms >= 0 ? " ms=" + ms : "") + (e.q && e.q !== "measured" ? " q=" + e.q : ""));
+      var v = e.v && typeof e.v === "object" ? e.v : {};
+      var c = e.ctx && typeof e.ctx === "object" ? e.ctx : {};
+      var ms = typeof v.ms === "number" ? Math.round(v.ms) : -1;
+      var extra = "";
+      if (e.k === "task") {
+        var nm = zuRcSetLogIdent(c.name);
+        if (nm) extra += " name=" + nm;
+      } else if (e.k === "laf") {
+        if (typeof v.styleMs === "number" && isFinite(v.styleMs)) extra += " style=" + Math.round(v.styleMs);
+        if (typeof v.scripts === "number" && isFinite(v.scripts)) extra += " scripts=" + Math.round(v.scripts);
+        var fn = zuRcSetLogIdent(c.fn);
+        var ty = zuRcSetLogIdent(c.type);
+        if (fn) extra += " fn=" + fn;
+        if (ty) extra += " type=" + ty;
+      }
+      var ln = zuRcSetLogLine("evt " + String(e.k || "?") + " at=" + zuRcSetLogClock(e.t) + (ms >= 0 ? " ms=" + ms : "") + extra + (e.q && e.q !== "measured" ? " q=" + e.q : ""));
       if (ln) lines.push(ln);
       if (e.t > zuRcLogCursor) zuRcLogCursor = e.t;
     }
@@ -1376,7 +1396,7 @@ function zuRcSetLogCollect() {
       if (zuRcLogPatchSig) {
         var old = {}, parts = zuRcLogPatchSig ? zuRcLogPatchSig.split("|") : [];
         for (j = 0; j < parts.length; j++) { var kv0 = parts[j].split("="); old[kv0[0]] = kv0[1]; }
-        for (j = 0; j < sig.length && lines.length < 20; j++) {
+        for (j = 0; j < sig.length && lines.length < ZU_RC_LOG_BATCH_MAX; j++) {
           var kv = sig[j].split("=");
           if (old[kv[0]] !== undefined && old[kv[0]] !== kv[1]) {
             var pl = zuRcSetLogLine("patch " + kv[0] + " " + kv[1]);
@@ -1453,10 +1473,13 @@ function zuRcSetLogStatusRefresh(force) {
       try {
         if (res && res.ok === true && res.enabled) {
           var size = (typeof zuRcFmtBytes === "function") ? zuRcFmtBytes(res.bytes) : String(res.bytes);
+          var ringDrop = (typeof zuRcStoreEventDropped === "function") ? zuRcStoreEventDropped() : 0;
           el.textContent = L("启用 · ", "On · ") + size + " · " + zuRcSetFmtInt(res.files) + L(" 个文件", " files") +
             " · " + (res.retentionDays || "?") + L(" 天", "d") +
             (res.dropped ? " · " + L("丢弃 ", "dropped ") + zuRcSetFmtInt(res.dropped) : "") +
-            (zuRcLogDropped ? " · " + L("本地丢弃 ", "locally dropped ") + zuRcSetFmtInt(zuRcLogDropped) : "");
+            (zuRcLogDropped ? " · " + L("本地丢弃 ", "locally dropped ") + zuRcSetFmtInt(zuRcLogDropped) : "") +
+            /* 事件环 200 容量溢出（2026-12-04）：与主进程丢弃、转发失败丢弃是三种口径，分开陈述不混淆 */
+            (ringDrop ? " · " + L("事件环丢弃 ", "ring dropped ") + zuRcSetFmtInt(ringDrop) : "");
         } else if (res && res.ok === true) el.textContent = L("未启用", "Off");
         else el.textContent = L("状态未知（需完全重启加载采样器）", "unknown (fully restart to load the sampler)");
       } catch (eW) { }
