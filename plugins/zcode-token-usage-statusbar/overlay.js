@@ -27864,8 +27864,8 @@ function zuPetLibBoot() {
   /* 错误短码 → 双语文案（覆盖规格 §6 全部 20 个 ERROR_CODES + 渲染端 timeout） */
   function zuRcFfErrText(code) {
     var map = {
-      "network-timeout": ["网络超时，官方下载未完成", "Network timed out; the official download did not finish"],
-      "network-failed": ["网络请求失败，无法下载官方组件", "Network request failed; could not download the official component"],
+      "network-timeout": ["网络超时（已自动重试仍失败）；可改用「导入官方 ZIP」（同一 SHA256 校验）", "Network timed out (auto-retried, still failing); use \"Import official ZIP\" instead (same SHA256 check)"],
+      "network-failed": ["网络请求失败（已自动重试仍失败）；可改用「导入官方 ZIP」（同一 SHA256 校验）", "Network request failed (auto-retried, still failing); use \"Import official ZIP\" instead (same SHA256 check)"],
       "checksum-mismatch": ["校验失败，未运行下载文件", "Checksum mismatch; the downloaded file was never run"],
       "archive-invalid": ["压缩包无效或不符合安全校验规则", "Archive is invalid or failed safety checks"],
       "unsupported-platform": ["当前平台不支持此组件", "This component is not supported on the current platform"],
@@ -28169,7 +28169,7 @@ function zuPetLibBoot() {
   }
   function zuRcFfProgressHtml(op) {
     var det = op.phase === "downloading" && typeof op.totalBytes === "number" && isFinite(op.totalBytes) && op.totalBytes > 0;
-    var pctTxt = "", bytesTxt = "";
+    var pctTxt = "", bytesTxt = "", tryTxt = "";
     if (det) {
       var rec = typeof op.receivedBytes === "number" && isFinite(op.receivedBytes) && op.receivedBytes > 0 ? op.receivedBytes : 0;
       var pct = Math.min(100, Math.max(0, Math.round(rec / op.totalBytes * 100)));
@@ -28178,8 +28178,12 @@ function zuPetLibBoot() {
     } else if (op.phase === "downloading" && typeof op.receivedBytes === "number" && isFinite(op.receivedBytes) && op.receivedBytes > 0) {
       bytesTxt = zuRcFfFmtB(op.receivedBytes, true);
     }
+    /* attempts 是可选字段（旧主进程不推、热文件可能先于冷文件部署）：读不到或首试不显示 */
+    if (op.phase === "downloading" && typeof op.attempts === "number" && op.attempts > 1) {
+      tryTxt = (pctTxt || bytesTxt ? " · " : "") + zuRcFfT("第 " + op.attempts + " 次尝试", "attempt " + op.attempts);
+    }
     return '<div class="zu-rc-ff-prog' + (det ? "" : " zu-rc-ff-prog-ind") + '"><i' + (det ? ' style="width:' + pctTxt + '"' : "") + "></i></div>" +
-      (pctTxt || bytesTxt ? '<div class="zu-rc-ff-meta">' + zuRcFfEsc(pctTxt + (pctTxt && bytesTxt ? " · " : "") + bytesTxt) + "</div>" : "");
+      (pctTxt || bytesTxt ? '<div class="zu-rc-ff-meta">' + zuRcFfEsc(pctTxt + (pctTxt && bytesTxt ? " · " : "") + bytesTxt + tryTxt) + "</div>" : "");
   }
   /* 播报文本：仅在阶段/状态变化或下载百分比跨 10% 档位时改变，禁止逐字节播报（§11） */
   function zuRcFfComputeLiveMsg() {

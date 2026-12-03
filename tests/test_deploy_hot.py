@@ -423,5 +423,238 @@ class DeployHotCliTests(unittest.TestCase):
         self.assertNotIn("Traceback", err)
 
 
+def _prune_stamp(seconds):
+    """按 deploy_hot 的备份时间戳格式构造一个「现在 - seconds」的本地时间戳串。"""
+    return time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() - seconds))
+
+
+def _prune_old(hours_extra=0):
+    return _prune_stamp(seconds=25 * 3600 + 3600 * hours_extra)
+
+
+class DeployHotBackupNameTests(unittest.TestCase):
+    """严格匹配 `.pre-<原因>-<时间戳>-<文件名>`：只认本工具部署文件全集内的名字。"""
+
+    def test_strict_shapes(self):
+        parse = deploy_hot.parse_backup_name
+        self.assertEqual(parse(".pre-fix-20261118-085209-overlay.js"), ("overlay.js", "20261118-085209"))
+        # 原因本身可含点、数字与短横（真机实样：.pre-audit-20261201-20261201-044832-overlay.js）
+        self.assertEqual(parse(".pre-audit-20261201-20261201-044832-overlay.js"),
+                         ("overlay.js", "20261201-044832"))
+        # 冷文件也在本工具的文件全集里（同名模板的手工备份可被认领）
+        self.assertEqual(parse(".pre-merge-ba2561e-20261116-031719-inject-main.cjs"),
+                         ("inject-main.cjs", "20261116-031719"))
+        self.assertEqual(parse(".pre-host319-20261120-235710-fastfetch-manager.cjs"),
+                         ("fastfetch-manager.cjs", "20261120-235710"))
+
+    def test_rejects_non_tool_shapes(self):
+        parse = deploy_hot.parse_backup_name
+        # 时间戳不是 %Y%m%d-%H%M%S（真机实样：.pre-glr-162358-model-puller.cjs 只有 HHMMSS）
+        self.assertIsNone(parse(".pre-glr-162358-model-puller.cjs"))
+        # 日历上不存在的日期
+        self.assertIsNone(parse(".pre-x-20261301-000000-overlay.js"))
+        # 名字不在部署全集（真机实样：别的会话手工部署 renderer_bridge.py / runtime_lock.py 的备份）
+        self.assertIsNone(parse(".pre-ack-hardening-023754-runtime_lock.py"))
+        self.assertIsNone(parse(".pre-lockwin-180220-renderer_bridge.py"))
+        self.assertIsNone(parse(".pre-v416sync-124428-renderer_bridge.py"))
+        # 没有文件名段
+        self.assertIsNone(parse(".pre-issue255-syntax-check-20261107-144438"))
+        self.assertIsNone(parse(".pre-v319-ws4px-20261110-031854"))
+        # 裸前缀 / 空原因 / 原因超长 / 别的工具的前缀
+        self.assertIsNone(parse(".pre-x"))
+        self.assertIsNone(parse(".pre--20261118-085209-overlay.js"))
+        self.assertIsNone(parse(".pre-" + "a" * 41 + "-20261118-085209-overlay.js"))
+        self.assertIsNone(parse(".pre-acthreshold-2026-11-18T08-52-09-zcode.cjs"))
+        self.assertIsNone(parse("overlay.js"))
+
+
+class DeployHotBackupPruneTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.run = self.tmp / "run"
+        self.work = self.tmp / "work"
+        self.run.mkdir()
+        self.work.mkdir()
+
+    def _mk(self, name):
+        (self.run / name).write_bytes(b"backup\n")
+        return self.run / name
+
+    def _mk_backlog(self, target, stamps):
+        return [self._mk(f".pre-dev-{stamp}-{target}") for stamp in stamps]
+
+    def _plan(self, **kwargs):
+        return deploy_hot.plan_backup_prune(self.run, **kwargs)
+
+    def _main(self, argv, baselines=None):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = deploy_hot.main(list(argv), run_dir=self.run,
+                                   baseline_of=lambda name: (baselines or {}).get(name, []),
+                                   check=_ok_check, evidence=lambda node, port: (False, "x"),
+                                   pids=lambda: None)
+        return code, out.getvalue()
+
+    def test_keep_ten_newest_per_target_and_touch_nothing_else(self):
+        # 15 个超 24 小时的备份（升序 = 最旧在前）：只删最旧的 5 个，最新 10 个保留
+        stamps = [_prune_stamp(seconds=3600 * (24 * 40 - i)) for i in range(15)]
+        backlog = self._mk_backlog("overlay.js", stamps)
+        # 名字不在全集 / 时间戳解析不了 / 无文件名段 / 目录 / 子目录嵌套 / 临时文件：一律不碰
+        foreign = [self._mk(".pre-glr-162358-model-puller.cjs"),
+                   self._mk(".pre-ack-hardening-023754-runtime_lock.py"),
+                   self._mk(".pre-issue255-syntax-check-20261107-144438"),
+                   self._mk(".tmp-leftover")]
+        (self.run / ".pre-fix-20251201-000000-zusage.py").mkdir()
+        nested = self.run / "sub"
+        nested.mkdir()
+        (nested / f".pre-dev-{_prune_old()}-overlay.js").write_bytes(b"nested\n")
+        doomed, kept = self._plan()
+        self.assertEqual(sorted(p.name for p in doomed), sorted(p.name for p in backlog[:5]),
+                         "只删每个目标最旧的、超出保留数的备份")
+        self.assertEqual(kept, 10)
+        deleted, failed, kept_n = deploy_hot.run_backup_prune(self.run, log=lambda *_: None)
+        self.assertEqual(deleted, 5)
+        self.assertEqual(failed, [])
+        for path in backlog[5:] + foreign:
+            self.assertTrue(path.exists(), f"{path.name} 不该被删")
+        self.assertTrue((self.run / ".pre-fix-20251201-000000-zusage.py").exists(), "目录不该被碰")
+        self.assertTrue((nested / f".pre-dev-{_prune_old()}-overlay.js").exists(), "只扫运行目录顶层，子目录不碰")
+
+    def test_younger_than_24h_is_never_deleted(self):
+        # 12 个一小时内的新备份：哪怕超过保留数也全留（24 小时地板）
+        self._mk_backlog("overlay.js", [_prune_stamp(seconds=60 * (i + 1)) for i in range(12)])
+        doomed, kept = self._plan()
+        self.assertEqual(doomed, [])
+        self.assertEqual(kept, 12)
+
+    def test_floor_and_keep_compose(self):
+        # 12 个备份：最新 5 个在一小时内，其余超 24 小时——只删下标 0、1 的两个最旧超龄备份
+        old = sorted(_prune_old(hours_extra=i) for i in range(7))   # 升序 = 最旧在前
+        young = sorted(_prune_stamp(seconds=60 * (i + 1)) for i in range(5))
+        backlog = self._mk_backlog("zusage.py", old + young)
+        doomed, kept = self._plan()
+        self.assertEqual(sorted(p.name for p in doomed),
+                         sorted(p.name for p in backlog[:2]),
+                         "只删最旧的两个超 24 小时备份")
+        self.assertEqual(kept, 10)
+
+    def test_current_run_backups_are_protected_even_with_an_old_stamp(self):
+        # 11 个陈旧备份里最旧的一个若是本次运行刚创建的（时钟倒流时备份可带旧时间戳），也不删
+        backlog = self._mk_backlog("overlay.js", [f"202512{i:02d}-000000" for i in range(1, 12)])
+        fresh = self._mk(f".pre-dev-20251130-000000-overlay.js")
+        doomed, _kept = self._plan(protected={fresh.name})
+        self.assertNotIn(fresh, doomed, "本次运行刚创建的备份永不删")
+        self.assertEqual([p.name for p in doomed], [backlog[0].name])
+        doomed_all, _kept = self._plan()
+        self.assertIn(fresh, doomed_all, "没有保护名单时它本该入选（对照，证明保护名单真的起作用）")
+
+    def test_plan_is_read_only(self):
+        backlog = self._mk_backlog("overlay.js", [f"202512{i:02d}-000000" for i in range(1, 13)])
+        doomed, _kept = self._plan()
+        self.assertEqual(len(doomed), 2)
+        for path in backlog:
+            self.assertTrue(path.exists(), "计划阶段不删任何文件")
+
+    def test_standalone_mode_deletes_without_a_reason(self):
+        self._mk_backlog("overlay.js", [f"202512{i:02d}-000000" for i in range(1, 13)])
+        code, out = self._main(["--prune-backups"])
+        self.assertEqual(code, 0, out)
+        remaining = [p.name for p in self.run.iterdir()]
+        self.assertEqual(len(remaining), 10)
+        self.assertIn("备份清理", out)
+
+    def test_dry_run_flag_also_applies_to_prune(self):
+        backlog = self._mk_backlog("overlay.js", [f"202512{i:02d}-000000" for i in range(1, 13)])
+        code, out = self._main(["--prune-backups", "--dry-run"])
+        self.assertEqual(code, 0, out)
+        for path in backlog:
+            self.assertTrue(path.exists(), "--dry-run 下清理只打印计划")
+        self.assertIn("将删", out)
+
+    def test_prune_failure_is_reported_and_fails_standalone_mode(self):
+        backlog = self._mk_backlog("overlay.js", [f"202512{i:02d}-000000" for i in range(1, 13)])
+        real_unlink = deploy_hot.os.unlink
+
+        def failing_unlink(path, *args, **kwargs):
+            if str(path) == str(backlog[0]):
+                raise PermissionError(32, "另一个进程正在使用此文件")
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(deploy_hot.os, "unlink", failing_unlink):
+            code, out = self._main(["--prune-backups"])
+        self.assertEqual(code, 1, "单独清理模式有删失败必须非零退出")
+        self.assertIn(backlog[0].name, out, "删失败的文件要点名")
+        self.assertIn("删失败", out)
+
+    def test_deploy_mode_exit_code_survives_a_failed_prune(self):
+        _write(self.work, "zusage.py", NEW)
+        _write(self.run, "zusage.py", BASE)
+        self._mk_backlog("zusage.py", [f"202512{i:02d}-000000" for i in range(1, 13)])
+        real_unlink = deploy_hot.os.unlink
+
+        def failing_unlink(path, *args, **kwargs):
+            if str(path).endswith("-zusage.py"):
+                raise PermissionError(32, "另一个进程正在使用此文件")
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(deploy_hot.os, "unlink", failing_unlink), \
+                mock.patch.object(deploy_hot, "ROOT", self.work):
+            code, out = self._main(["--reason", "issue-1", "--wait", "0", "--prune-backups"],
+                                   baselines={"zusage.py": [BASE]})
+        self.assertEqual(code, 0, out)
+        self.assertIn("备份清理未完成", out, "摘要要能看出清理未完成")
+        self.assertIn("已部署", out)
+
+    def test_deploy_then_prune_keeps_the_backup_created_by_this_run(self):
+        _write(self.work, "zusage.py", NEW)
+        _write(self.run, "zusage.py", BASE)
+        backlog = self._mk_backlog("zusage.py", [f"202512{i:02d}-000000" for i in range(1, 13)])
+        with mock.patch.object(deploy_hot, "ROOT", self.work):
+            code, out = self._main(["--reason", "issue-1", "--wait", "0", "--prune-backups"],
+                                   baselines={"zusage.py": [BASE]})
+        self.assertEqual(code, 0, out)
+        created = [p for p in self.run.iterdir() if p.name.startswith(".pre-issue-1-")]
+        self.assertEqual(len(created), 1, "部署留下一份新备份")
+        self.assertTrue(created[0].exists(), "本次运行刚创建的备份不被清理")
+        # 12 个旧备份 + 本次新备份共 13 个：保留最新 10 个 = 新备份 + 最新的 9 个旧备份，删最旧 3 个
+        for path in backlog[3:]:
+            self.assertTrue(path.exists(), f"{path.name} 保留")
+        for path in backlog[:3]:
+            self.assertFalse(path.exists(), f"{path.name} 应已删除")
+        self.assertTrue((self.run / "zusage.py").exists())
+
+
+class DeployHotReparsePointSkipTests(unittest.TestCase):
+    """符号链接 / 重解析点跳过不跟随（重解析点只在 Windows 上可构造）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.run = Path(self._tmp.name)
+
+    @unittest.skipUnless(os.name == "nt", "junction（重解析点）只在 Windows 上可构造")
+    def test_windows_junction_named_like_a_backup_is_skipped(self):
+        import _winapi   # Windows 专属，junction 只在 win32 上创建
+        elsewhere = self.run / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "payload.txt").write_bytes(b"x")
+        junction = self.run / ".pre-dev-20251201-000000-overlay.js"
+        _winapi.CreateJunction(str(elsewhere), str(junction))
+        doomed, _kept = deploy_hot.plan_backup_prune(self.run)
+        self.assertEqual(doomed, [], "重解析点一律跳过，不跟随也不删")
+        self.assertTrue(junction.exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX 才默认允许创建文件符号链接")
+    def test_posix_symlink_named_like_a_backup_is_skipped(self):
+        target = self.run / "real.bin"
+        target.write_bytes(b"x")
+        link = self.run / ".pre-dev-20251201-000000-overlay.js"
+        os.symlink(target.name, link)
+        doomed, _kept = deploy_hot.plan_backup_prune(self.run)
+        self.assertEqual(doomed, [], "符号链接跳过不跟随")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -136,7 +136,8 @@ phase     = resolving | downloading | verifying | extracting | testing | committ
   asset: { id, name, bytes }|null,              // bytes = 清单字节数（UI 展示用，不写死估算）
   elevated: null|true|false,
   operation: null|{ id, generation, kind: "install"|"update"|"reinstall"|"import", phase,
-                    receivedBytes, totalBytes: number|null, cancellable: true|false, startedAt, errorCode: null|code },
+                    receivedBytes, totalBytes: number|null, cancellable: true|false, startedAt, errorCode: null|code,
+                    attempts?: number },                      // 下载阶段可选：当前尝试次数（≥1），旧浮层不读也不出错——热文件可能先于冷文件部署
   lastOperation: null|{ id, kind, phase: "done"|"cancelled"|"failed", errorCode: null|code, endedAt },
   external: [{ candidateId, label: "homebrew-arm"|"homebrew-intel"|"macports"|"program-files"|"winget"|"scoop" }],
   error: null|code }
@@ -165,6 +166,7 @@ phase     = resolving | downloading | verifying | extracting | testing | committ
 - **同步闸门**：`install`/`importZip`/`useExternal`/`uninstall` 在任何 `await`（含原生确认框）之前同步置忙；并发调用立即返回 `busy`，同一时刻最多一个原生确认框（`pollPluginRequests` 一拍可批取 8 条请求）。
 - **采样屏障**：进入 `committing`、卸载与外部授权前先暂停采样并等待在途探测退出（有界 `PROBE_BARRIER_TIMEOUT_MS = 4000ms`，必须大于探测寿命 3000ms + SIGKILL 宽限 500ms；探测子进程无视 kill 时也会按时放行，功能审查 R3 NF-3 / 第四轮复核 R4-5），保证移动/删除版本目录时没有进程占用其中文件。
 - **下载器硬要求**：`https.get(url, { rejectUnauthorized: true, minVersion: "TLSv1.2" })`（免疫 `NODE_TLS_REJECT_UNAUTHORIZED=0`）；只接受单个纯数字 `Content-Length` 且必须等于清单字节数；`Content-Encoding` 存在且不是 `identity` 即拒绝；独立三域白名单，不复用 `plugin-release.cjs` 的含 GitCode/API 域清单。
+- **下载有界重试（仅瞬时、幂等失败，2026-12-04）**：`downloadPinned` 内部只对**瞬时**失败重试——连接被重置 / 超时（idle / total）/ 连接被拒 / socket hang up / HTTP 5xx / 429 / 响应流中途截断（`res.complete === false`）；**确定性失败绝不重试**：`checksum-mismatch`、压缩包非法、404 等其它 4xx、重定向越界与 URL 校验失败、`Content-Length` 矛盾、`Content-Encoding` 违规、超量流、本地文件错误（`mapFsError`）、取消。最多再试 2 次（共 3 次尝试），退避 1s、3s（±30% 抖动），退避总预算 `DOWNLOAD_RETRY_BACKOFF_BUDGET_MS = 8000`——预算耗尽即不再等待重试（每次尝试自身仍受 `totalTimeoutMs`/`idleTimeoutMs` 约束，最坏等待有界，不把无界放大带进事务）。每次重试先丢弃残缺的临时文件（`unlink` 尽力而为，删不掉时下一次尝试按既有 `wx` 独占创建失败如实上报）再从头下载；尊重既有取消 / `AbortSignal`：退避等待中被取消立即按 `cancelled` 结算、不再发起新请求。结果对象带 `attempts`（实际尝试次数 ≥1），可选 `onAttempt(n)` 回调；事务把 `attempts` 写进 `operation.attempts`（§6 可选字段，旧浮层不读也不出错）。重试参数（`retryDelaysMs` 等）可经 opts 注入，离线测试据此加速，不真实等待退避。文案如实（§11）：说明已自动重试仍失败、并指向「导入官方 ZIP」（同 SHA256 校验）替代路径——本机实测失败场景（系统代理常关、Node 不读系统代理，直连 GitHub 被打断）属瞬时网络错误，重试有价值但不承诺治本。
 - **ZIP 解析器硬要求**：必须接受三个官方包（macOS 包含 44 条 `flag_bits=0x8` Data Descriptor 条目：须支持并做中央目录 ↔ 本地头 ↔ 描述符三方大小/CRC 交叉校验）；EOCD 之后零尾字节（拒绝拼接/注释）；拒绝 ZIP64、多卷、加密、非 0/8 method；条目物理区间首尾相接（不重叠、条目之间与末条目到中央目录之间都不夹带字节，安全审查 R3-m1）；文件类型判定不依赖 `create_system`（跨值拒绝 symlink/特殊文件/SUID/SGID/sticky/reparse 位/DOS 目录位与卷标伪装）；中央目录必须紧贴 EOCD（`cdOffset + cdSize === eocdOffset`）、首条目本地头偏移必须为 0（0 条目归档的中央目录偏移同样必须为 0——空归档也不许带前置字节，第四轮复核 R4-m2；拒绝前置 SFX/polyglot）、循环结束位置必须等于 `cdOffset + cdSize`；flags 只允许 bit3（Data Descriptor）与 bit11（UTF-8），Data Descriptor 条目的本地头 crc/size 必须全 0；文件名拒绝 `<>"|?*`、C1 控制字符与 `COM/LPT`（含上标数字）设备名，并以严格 UTF-8 解码（安全审查 R2-M3）；零依赖 CRC32；异步 `createInflateRaw({ maxOutputLength })` + 流式累计双熔断；归档路径与清单逐字节精确匹配。
 - **崩溃恢复**：唯一真相是 `current.json` + 其指向目录内的 `install.json`；`staging/` 永不信任、永不执行；仅持锁且无活跃事务时清理孤儿 `staging/*`、`trash/*` 与无指针引用的 `versions/*`。指针存在但目录/哈希不完整 → `component:"failed", error:"integrity-failed"`；文件被还原后（字节一致、元数据变化触发重算）`getRuntime()` 核对通过即清掉该失败态回 `ready`（只发一次状态事件），无需重装。失败态下只要磁盘上的运行时校验通过、且确实有过运行时（`source` 非空，「完整性异常 → 重试安装失败 → 文件被还原」这类失败记录还挂着的情况同理）同样回到 `ready`，失败记录留在 `lastOperation`——状态面不得与采样面长期分裂（第四轮复核 R4-3）。
 - **跨进程锁**：复用仓库已审计的 `runtime_lock.py --hold <locks/install.lock>`（OS advisory 锁，进程崩溃由 OS 自动释放，锁文件永久保留、绝不删除），与 `plugin-updater.cjs` 的 `acquireUpdateLock` 同款：子进程首行回 `{"locked":true}` 才进入临界区（等就绪行的上限 10s，与更新锁一致——Windows 上解释器首次冷启动实测 3.5s 以上），释放时关闭 stdin 并等其退出；解释器由主桥经 `python-runtime.cjs` 解析后以 `opts.python()` 注入。解释器映射为 `{cmd, args}`（只带一份前缀参数；`py -3` 等启动器形态不得重复展开）。解析不到 Python 即 `dependency-unavailable` fail-closed，不做纯 Node 兜底锁。helper 非阻塞取锁（`file_lock(timeout=0)`）：被其它进程持有立即回 `{"locked":false}` → `busy`；helper 10s 内无应答（解释器缺失或挂死）→ `dependency-unavailable` 并杀掉子进程；等就绪行期间事务被取消 / 实例被销毁 → 立即杀掉 helper（3s 内仍未退出补 `SIGKILL`，与放锁同款宽限；helper 自己已退出或根本没起来时不杀、不挂兜底）并按 `cancelled` 结算（取锁函数接事务的 `AbortSignal`；安装、授权、卸载三个入口同款，用户取消不记成 `dependency-unavailable`；拿到裁决后监听即解绑，事务中途的取消走事务自己的放锁路径）。
@@ -238,6 +240,7 @@ phase     = resolving | downloading | verifying | extracting | testing | committ
 - 入口只有一处：「资源监控」Tab 顶部卡片 `[data-zu-rc-ff-card]`。移动远控页（`zuRcMobile()`）不渲染；Linux 渲染单行只读「系统使用内置 hwmon，无需安装」；旧 loader 渲染「需重启」。
 - 卡片状态表、双语文案、按钮组与可取消性以 `A04` 设计为准（`$RUN/reports/A04-ui-protocol-design.md` A.1），约束：进度条只在 `phase === "downloading" && totalBytes > 0` 时显示真实百分比，其余阶段用不定进度 + 阶段文本；`committing` 禁用取消；更新失败保留 `component:"ready"` 并显示 `lastOperation.errorCode` 文案；`checksum-mismatch` 只给「重试/导入」，没有「忽略校验」；`absent` 态显示 `<平台> · <pinnedVersion> · <asset.bytes>`，不写死估算体积。
 - 卡片子树原地更新，不整块重建「资源监控」Tab、不夺走正在编辑的采样间隔输入框焦点；`aria-live="polite"` 只在阶段变化或百分比跨 10% 时播报。
+- 下载进行中 `operation.attempts > 1` 时，进度元信息行追加「第 N 次尝试」（可选字段：旧主进程不推它，缺省不显示；热文件可能先于冷文件部署，读不到就当 1）。`network-failed` / `network-timeout` 文案如实：说明已自动重试仍失败，替代路径是「导入官方 ZIP」（同 SHA256 校验），不承诺重试能治本。
 - 温度 Tooltip（系统页）：`values.primaryKind === "gpu"` → 「GPU 温度」；`"cpu"` → 「CPU 温度」（`sensorKind === "acpi-or-unknown"` 副注「Fastfetch 报告值（可能为 ACPI 温区）」；`"smc"` 副注「聚合读数，非逐核心」）；既有无 `primaryKind` 的 `ok` 样本（Linux hwmon）保持「CPU 温度」；非 `ok` → 「温度」。`values.sensors` 逐设备列出。
 - 已安装态更新/重装/导入：与安装一样先显示「等待确认」（三种动作都过原生确认框），收到 `operation` 后渲染活跃操作区（阶段、进度、字节、取消），互斥按钮不渲染（以移除实现禁用，比禁用更严）；`committing` 禁用取消。徽标与取消按钮按 `operation.kind` 区分「安装中 / 更新中 / 重装中 / 导入中」「取消安装 / 取消更新 / …」。
 - `sensor:"partial"` 的文案按资源中心 store 里 `temperature:system` 的 `coverage` 区分：`gpu-only`「部分可用（仅 GPU，CPU 未提供）」、`cpu-only`「部分可用（仅 CPU，GPU 未提供）」、其余「部分可用（仅部分传感器可读）」；不得写死 GPU。
@@ -257,6 +260,10 @@ phase     = resolving | downloading | verifying | extracting | testing | committ
 |---|---|
 | 哈希/大小不符、未批准清单（`approved !== true`、占位 null） | `checksum-mismatch`/`manifest-unapproved`；不解析不执行；指针不变 |
 | 重定向到外站/HTTP/带 userinfo/超 5 跳、非 200、Content-Length 矛盾、超量流、空闲超时 | `network-failed`/`network-timeout`；AbortController 贯通到 socket；staging 清空 |
+| 瞬时失败（连接重置 / 5xx / 429 / 流截断） | 自动重试（`attempts` 递增、`onAttempt` 回调），重试前丢弃残缺临时文件；全部尝试失败按最后一次的错误码结算 |
+| 确定性失败（404、Content-Length 矛盾、校验和不符、超量流、取消、本地文件错误） | 不重试：`attempts === 1`，取消立即结算 |
+| 重试上限 | 初次 + 2 次重试全失败 → `network-failed`，`attempts === 3`；退避总预算 8s 耗尽同样停止重试 |
+| 退避等待中被取消 / 销毁 | 立即 `cancelled`，不再发起新请求 |
 | Zip Slip 各变体、绝对/UNC/盘符/反斜杠/ADS/设备名/尾点尾空格、NFC+casefold 碰撞、文件目录前缀冲突、重复条目、symlink/特殊文件/reparse 位、加密、ZIP64、非 0/8 method、CRC/截断、条目/单文件/总量/压缩比超限 | 整体 `archive-invalid`，零越界写入（测试在真实临时目录断言无新文件） |
 | staging 内未复核文件被执行 | 逐文件 SHA256 复核通过后才允许 `--version-raw` |
 | 托管二进制/依赖被改、根或任一父级（`tools`/`fastfetch`/`versions`/`staging`/`trash`/`locks`）被换成符号链接或 junction | `getRuntime()` 返回 `null` + `integrity-failed`；安装清理/卸载不触碰外部目录任何文件（真实临时目录断言） |

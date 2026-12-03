@@ -38,6 +38,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -1796,6 +1797,52 @@ def _doctor_json(path):
     return (value, None) if isinstance(value, dict) else (None, "不是 JSON 对象")
 
 
+# 开发部署备份积压提示阈值（specs/zusage-doctor.md 检查项「开发部署备份」）：保留策略的稳态是
+# scripts/deploy_hot.py --prune-backups 的「每目标最新 10 个 + 24 小时地板」（specs/dev-loop-speed.md），
+# 健康开发节奏下顶层备份远低于此；2026-12-04 真机积压实测 168 个 / 约 137 MiB 属异常。
+# 这只是中性行的触发线，不是故障判定。
+DOCTOR_BACKUP_COUNT_HINT = 30
+DOCTOR_BACKUP_BYTES_HINT = 32 * 1024 * 1024
+_DOCTOR_BACKUP_NAME = re.compile(r"\.pre-([A-Za-z0-9._-]{1,40})-(\d{8}-\d{6})-(.+)$")
+
+
+def _doctor_dev_backups(runtime):
+    """只读统计运行目录顶层属于开发部署备份的文件：与 deploy_hot --prune-backups 的认领规则同口径
+    （正本在该脚本），严格匹配 `.pre-<原因>-<时间戳>-<文件名>`——文件名段在 RUNTIME_FILES 内、
+    时间戳能按 %Y%m%d-%H%M%S 解析才算；目录、符号链接、重解析点与其余形状一律不计。
+    返回 (数量, 合计字节)；任何 OSError（目录读不了、条目 stat 失败）静默降级为 None——提示行
+    不出现，也不拖慢体检。"""
+    try:
+        entries = list(os.scandir(os.fspath(runtime)))
+    except OSError:
+        return None
+    count = total = 0
+    for entry in entries:
+        try:
+            entry_stat = entry.stat(follow_symlinks=False)
+            if entry.is_symlink() or not stat.S_ISREG(entry_stat.st_mode):
+                continue
+            if os.name == "nt" and entry_stat.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                continue
+            match = _DOCTOR_BACKUP_NAME.fullmatch(entry.name)
+            if match is None or match.group(3) not in RUNTIME_FILES:
+                continue
+            time.strptime(match.group(2), "%Y%m%d-%H%M%S")
+        except (OSError, ValueError):
+            continue
+        count += 1
+        total += entry_stat.st_size
+    return count, total
+
+
+def _doctor_human_bytes(size):
+    if size >= 1024 * 1024:
+        return f"{size / (1024 * 1024):.1f} MiB"
+    if size >= 1024:
+        return f"{size / 1024:.1f} KiB"
+    return f"{size} 字节"
+
+
 def _doctor_storage():
     """宿主插件存储根（…/cli/plugins），取值顺序同宿主：ZCODE_STORAGE_DIR、宿主 CLI 配置的
     storage.dir、默认 ~/.zcode。项目级配置不参与，体检在任何工作目录下结果一致。"""
@@ -2096,6 +2143,15 @@ def doctor(runtime, pi):
                     f"插件 v{host.get('pluginVersion')}，注入 {host.get('injected')}，桥 {host.get('bridge')}")
         else:
             add("OK", "会话启动记录", "还没有（插件装好后第一次会话启动才写）")
+        # 开发部署备份积压（specs/zusage-doctor.md 检查项「开发部署备份」）：中性行，不计统计、
+        # 不进建议动作；只有开发机会装着仓库检出的机器才有 deploy_hot.py，普通 Release 安装没有
+        backups = _doctor_dev_backups(runtime)
+        if backups is not None and (backups[0] > DOCTOR_BACKUP_COUNT_HINT
+                                    or backups[1] > DOCTOR_BACKUP_BYTES_HINT):
+            info("开发部署备份",
+                 f"{backups[0]} 个、合计 {_doctor_human_bytes(backups[1])}。这是开发部署脚本 "
+                 "scripts/deploy_hot.py 留在运行目录顶层的备份（普通用户装的是 Release 包，没有这个"
+                 "脚本）；在仓库检出里可先预览清理：python -B scripts/deploy_hot.py --prune-backups --dry-run")
 
     def updates():
         config = load_runtime_config(runtime)

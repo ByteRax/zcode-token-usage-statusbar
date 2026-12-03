@@ -550,13 +550,15 @@ describe("downloadPinned security & resilience", () => {
       assert.equal(r.ok, false);
       assert.equal(r.errorCode, ERROR_CODES.NETWORK_FAILED);
 
-      // Idle timeout
+      // Idle timeout（网络超时属瞬时失败：按新契约会重试，测试注入零退避保持快速；终码不变）
       r = await _internals.downloadPinned({
         url: BASE_URL,
         destPath: path.join(tmp, "idle.zip"),
         expectedSize: GOOD_BODY.length,
         expectedSha256: GOOD_SHA,
         idleTimeoutMs: 50,
+        retryDelaysMs: [0, 0],
+        retryJitter: 0,
         httpsImpl: makeMockHttps((u, o, req, cb) => {
           const res = new PassThrough();
           res.statusCode = 200;
@@ -587,6 +589,212 @@ describe("downloadPinned security & resilience", () => {
       });
       assert.equal(r.ok, false);
       assert.equal(r.errorCode, ERROR_CODES.CANCELLED);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+// =============================================================================
+// 4b. 下载有界重试（specs/fastfetch-sensor-enhancement.md §7「下载有界重试」：仅瞬时幂等失败，
+// 最多再试 2 次、退避带抖动、退避总预算有界；确定性失败与取消不重试）
+// =============================================================================
+describe("downloadPinned bounded retry", () => {
+  const GOOD_BODY = Buffer.from("pinned-archive-bytes");
+  const GOOD_SHA = sha256Buf(GOOD_BODY);
+  const BASE_URL = "https://github.com/fastfetch-cli/fastfetch/releases/download/2.72.0/test.zip";
+  const FAST = { retryDelaysMs: [1, 1], retryJitter: 0 };   // 离线加速：不真实等待退避
+
+  it("retries transient failures (stream cut by reset, HTTP 503) then succeeds from scratch", async () => {
+    const tmp = await mkTmpDir("ff-retry-ok-");
+    let calls = 0;
+    const attemptsSeen = [];
+    const httpsImpl = makeMockHttps((url, opts, req, cb) => {
+      calls++;
+      const res = new PassThrough();
+      if (calls === 1) {
+        // 先落半截再连接被重置（瞬时形态：残缺临时文件必须被丢弃后从头下载）
+        res.statusCode = 200;
+        res.headers = { "content-length": String(GOOD_BODY.length) };
+        cb(res);
+        res.write(Buffer.from("partial"));
+        process.nextTick(() => res.destroy(Object.assign(new Error("connection reset"), { code: "ECONNRESET" })));
+        return;
+      }
+      if (calls === 2) {
+        res.statusCode = 503;
+        res.headers = {};
+        cb(res);
+        res.end();
+        return;
+      }
+      res.statusCode = 200;
+      res.headers = { "content-length": String(GOOD_BODY.length) };
+      cb(res);
+      res.end(GOOD_BODY);
+    });
+    try {
+      const r = await _internals.downloadPinned({
+        url: BASE_URL,
+        destPath: path.join(tmp, "a.zip"),
+        expectedSize: GOOD_BODY.length,
+        expectedSha256: GOOD_SHA,
+        httpsImpl,
+        ...FAST,
+        onAttempt: (n) => attemptsSeen.push(n),
+      });
+      assert.equal(r.ok, true);
+      assert.equal(r.attempts, 3, "初次 + 2 次重试");
+      assert.equal(calls, 3);
+      assert.deepEqual(attemptsSeen, [1, 2, 3]);
+      assert.equal((await fsp.readFile(path.join(tmp, "a.zip"))).length, GOOD_BODY.length,
+        "最终落盘的是完整包（残缺临时文件已被丢弃，否则 wx 独占创建会 EEXIST 失败）");
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("429 counts as transient; deterministic failures never retry", async () => {
+    const tmp = await mkTmpDir("ff-retry-no-");
+    try {
+      let calls = 0;
+      const r = await _internals.downloadPinned({
+        url: BASE_URL,
+        destPath: path.join(tmp, "a.zip"),
+        expectedSize: GOOD_BODY.length,
+        expectedSha256: GOOD_SHA,
+        httpsImpl: makeMockHttps((url, opts, req, cb) => {
+          calls++;
+          const res = new PassThrough();
+          if (calls === 1) {
+            res.statusCode = 429;
+            res.headers = {};
+            cb(res);
+            res.end();
+            return;
+          }
+          res.statusCode = 200;
+          res.headers = { "content-length": String(GOOD_BODY.length) };
+          cb(res);
+          res.end(GOOD_BODY);
+        }),
+        ...FAST,
+      });
+      assert.equal(r.ok, true);
+      assert.equal(r.attempts, 2, "429 属瞬时失败，重试一次后成功");
+
+      const notFound = await _internals.downloadPinned({
+        url: BASE_URL,
+        destPath: path.join(tmp, "b.zip"),
+        expectedSize: GOOD_BODY.length,
+        expectedSha256: GOOD_SHA,
+        httpsImpl: makeMockHttps((url, opts, req, cb) => {
+          const res = new PassThrough();
+          res.statusCode = 404;
+          res.headers = {};
+          cb(res);
+          res.end("nope");
+        }),
+        ...FAST,
+      });
+      assert.equal(notFound.ok, false);
+      assert.equal(notFound.errorCode, ERROR_CODES.NETWORK_FAILED);
+      assert.equal(notFound.attempts, 1, "404 是确定性失败，不重试");
+
+      const clBad = await _internals.downloadPinned({
+        url: BASE_URL,
+        destPath: path.join(tmp, "c.zip"),
+        expectedSize: GOOD_BODY.length,
+        expectedSha256: GOOD_SHA,
+        httpsImpl: makeMockHttps((url, opts, req, cb) => {
+          const res = new PassThrough();
+          res.statusCode = 200;
+          res.headers = { "content-length": String(GOOD_BODY.length + 7) };
+          cb(res);
+          res.end(GOOD_BODY);
+        }),
+        ...FAST,
+      });
+      assert.equal(clBad.ok, false);
+      assert.equal(clBad.attempts, 1, "Content-Length 矛盾不重试");
+
+      const shaBad = await _internals.downloadPinned({
+        url: BASE_URL,
+        destPath: path.join(tmp, "d.zip"),
+        expectedSize: GOOD_BODY.length,
+        expectedSha256: GOOD_SHA,
+        httpsImpl: makeMockHttps((url, opts, req, cb) => {
+          const res = new PassThrough();
+          res.statusCode = 200;
+          res.headers = { "content-length": String(GOOD_BODY.length) };
+          cb(res);
+          res.end(Buffer.from("totally-different"));
+        }),
+        ...FAST,
+      });
+      assert.equal(shaBad.ok, false);
+      assert.equal(shaBad.errorCode, ERROR_CODES.CHECKSUM_MISMATCH);
+      assert.equal(shaBad.attempts, 1, "校验和不符不重试");
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("stops after the retry cap (3 attempts total)", async () => {
+    const tmp = await mkTmpDir("ff-retry-cap-");
+    let calls = 0;
+    try {
+      const r = await _internals.downloadPinned({
+        url: BASE_URL,
+        destPath: path.join(tmp, "a.zip"),
+        expectedSize: GOOD_BODY.length,
+        expectedSha256: GOOD_SHA,
+        httpsImpl: makeMockHttps((url, opts, req, cb) => {
+          calls++;
+          const res = new PassThrough();
+          res.statusCode = 500;
+          res.headers = {};
+          cb(res);
+          res.end();
+        }),
+        ...FAST,
+      });
+      assert.equal(r.ok, false);
+      assert.equal(r.errorCode, ERROR_CODES.NETWORK_FAILED);
+      assert.equal(calls, 3);
+      assert.equal(r.attempts, 3);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("cancel during the backoff sleep settles cancelled without another request", async () => {
+    const tmp = await mkTmpDir("ff-retry-abort-");
+    let calls = 0;
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 10);   // 初次失败立即结算，10ms 后取消正落在 30ms 退避等待里
+    try {
+      const r = await _internals.downloadPinned({
+        url: BASE_URL,
+        destPath: path.join(tmp, "a.zip"),
+        expectedSize: GOOD_BODY.length,
+        expectedSha256: GOOD_SHA,
+        httpsImpl: makeMockHttps((url, opts, req, cb) => {
+          calls++;
+          const res = new PassThrough();
+          res.statusCode = 503;
+          res.headers = {};
+          cb(res);
+          res.end();
+        }),
+        retryDelaysMs: [30, 30],
+        retryJitter: 0,
+        signal: ac.signal,
+      });
+      assert.equal(r.ok, false);
+      assert.equal(r.errorCode, ERROR_CODES.CANCELLED);
+      assert.equal(r.attempts, 1);
+      assert.equal(calls, 1, "退避中被取消不再发起新请求");
     } finally {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
