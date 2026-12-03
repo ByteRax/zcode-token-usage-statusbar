@@ -108,7 +108,7 @@ var ZU_UI_ROOTS = [
   ".zu-rot-livetip", ".zu-peak-banner",
   "[data-zusage-deterministic]", "[data-zusage-open-folder]",
   ".zu-subrate", ".zu-wfrun", ".zu-substat",
-  ".zu-tbr", ".zu-arch", ".zu-smooth-caret", ".zu-ghost-overlay", ".zu-mascot-stage",
+  ".zu-tbr", ".zu-arch", ".zu-proj-run", ".zu-smooth-caret", ".zu-ghost-overlay", ".zu-mascot-stage",
   ".zu-ah-root"
 ];
 function zuUiDecl() {
