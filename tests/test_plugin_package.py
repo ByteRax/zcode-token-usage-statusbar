@@ -132,7 +132,8 @@ class PluginPackageTests(unittest.TestCase):
         # 56 = 55 + 05-sidebar-archive-button.js（侧栏「归档管理」快捷按钮，specs/sidebar-archive-button.md）
         # 57 = 56 + 05-pet-config-core.js（智能伙伴 3.0 行为配置渲染端纯核心，specs/smart-pet-config.md）
         # 60 = 57 + 智能伙伴 3.0 额度三片（05-pet-quota-core / 05-pet-quota-runtime / 05-pet-notify-ui，specs/smart-pet-quota-notify.md）
-        self.assertEqual(len(parts), 60)
+        # 61 = 60 + 05-pet-physics-core.js（智能伙伴 3.0 统一物理层纯核心，specs/smart-pet-physics.md）
+        self.assertEqual(len(parts), 61)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

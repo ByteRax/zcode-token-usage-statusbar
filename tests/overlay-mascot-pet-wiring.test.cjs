@@ -8,6 +8,8 @@ const turnStats = require('../turn-stats.js');
 // G 的接线测试：05-pet-sprite.js + 05-pixel-mascot.js 载入同一沙箱，zuPetClient 用注入替身
 //（specs/pet-library.md §9/§11；zuMascotMasterOf/CapCheck/ActiveList/Notify meta/EndDrag/自由停放）。
 const SPRITE = readOverlayPart('05-pet-sprite.js');
+// Pet 3.0：物理纯函数层在生产 overlay.js 里按字典序拼在 sprite/mascot 之间，沙箱按同序载入。
+const PHYS = readOverlayPart('05-pet-physics-core.js');
 const MASCOT = readOverlayPart('05-pixel-mascot.js');
 
 function makeEl(tag, opts = {}) {
@@ -227,6 +229,7 @@ function createHarness(opts = {}) {
   };
   vm.createContext(ctx);
   vm.runInContext(SPRITE, ctx);
+  vm.runInContext(PHYS, ctx);
   vm.runInContext(MASCOT, ctx);
   return {
     ctx, head, body, surface, composer, docListeners, winListeners,

@@ -6,6 +6,9 @@ const { readOverlayPart, readOverlaySource } = require('./helpers/overlay-extrac
 
 const PART = '05-pixel-mascot.js';
 const SRC = readOverlayPart(PART);
+// Pet 3.0：物理纯函数层与 mascot 同处一个生产闭包（overlay.js 字典序拼接在 mascot 之前），
+// 行为夹具须按真实拼接序一并载入，否则 onDown/onMove 里的 zuPetPhys* 调用在沙箱内无定义。
+const PHYS = readOverlayPart('05-pet-physics-core.js');
 
 function makeEl(tag, opts = {}) {
   const attrs = Object.assign({}, opts.attrs || {});
@@ -156,6 +159,7 @@ function createHarness(opts = {}) {
     getComputedStyle: () => ({ position: 'relative' }),
   };
   vm.createContext(ctx);
+  vm.runInContext(PHYS, ctx);
   vm.runInContext(SRC, ctx);
   return { ctx, head, surface, composer, listeners, winListeners };
 }
