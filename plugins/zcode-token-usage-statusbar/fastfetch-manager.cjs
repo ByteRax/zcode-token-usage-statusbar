@@ -912,7 +912,22 @@ function validateDownloadUrl(rawUrl, allowedHosts) {
   return { ok: true, url: u.toString() };
 }
 
-function downloadPinned(opts) {
+// 瞬时、幂等的失败做有界重试（specs/fastfetch-sensor-enhancement.md §7「下载有界重试」）：
+// 连接被重置/超时/被拒/socket hang up/HTTP 5xx/429/流截断最多再试 2 次（退避 1s、3s 带抖动，
+// 退避总预算有界，不把最坏等待无界放大）；校验和不符、404 等其它 4xx、重定向越界、
+// Content-Length 矛盾、超量流、本地文件错误与取消等确定性失败绝不重试。
+const DOWNLOAD_RETRY_DELAYS_MS = [1000, 3000];
+const DOWNLOAD_RETRY_JITTER = 0.3;
+const DOWNLOAD_RETRY_BACKOFF_BUDGET_MS = 8000;
+const RETRYABLE_NET_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ECONNABORTED", "EPIPE"]);
+
+function isRetryableNetError(err) {
+  if (!err) return false;
+  if (err.code && RETRYABLE_NET_CODES.has(err.code)) return true;
+  return /socket hang up|ECONNRESET|ECONNREFUSED|ETIMEDOUT/i.test(String(err.message || ""));
+}
+
+function downloadOnce(opts) {
   const {
     url,
     destPath,
@@ -946,14 +961,14 @@ function downloadPinned(opts) {
       if (signal) signal.removeEventListener("abort", onAbort);
     };
 
-    const fail = (errorCode) => {
+    const fail = (errorCode, retryable) => {
       if (settled) return;
       settled = true;
       cleanup();
       try { if (activeReq) activeReq.destroy(); } catch {}
       try { if (activeRes) activeRes.destroy(); } catch {}
       try { if (ws) ws.destroy(); } catch {}
-      resolve({ ok: false, errorCode });
+      resolve({ ok: false, errorCode, retryable: retryable === true });
     };
 
     const onAbort = () => fail(ERROR_CODES.CANCELLED);
@@ -961,11 +976,11 @@ function downloadPinned(opts) {
 
     const resetIdle = () => {
       if (idleTimer) clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => fail(ERROR_CODES.NETWORK_TIMEOUT), idleTimeoutMs);
+      idleTimer = setTimeout(() => fail(ERROR_CODES.NETWORK_TIMEOUT, true), idleTimeoutMs);
       if (typeof idleTimer.unref === "function") idleTimer.unref();
     };
 
-    totalTimer = setTimeout(() => fail(ERROR_CODES.NETWORK_TIMEOUT), totalTimeoutMs);
+    totalTimer = setTimeout(() => fail(ERROR_CODES.NETWORK_TIMEOUT, true), totalTimeoutMs);
     if (typeof totalTimer.unref === "function") totalTimer.unref();
 
     const doRequest = (currentUrl, hops) => {
@@ -1015,7 +1030,8 @@ function downloadPinned(opts) {
 
         if (status !== 200) {
           res.resume();
-          fail(ERROR_CODES.NETWORK_FAILED);
+          // 5xx / 429 是服务端瞬时形态，重试有价值；404 等其余 4xx 是确定性失败
+          fail(ERROR_CODES.NETWORK_FAILED, status >= 500 || status === 429);
           return;
         }
 
@@ -1042,7 +1058,7 @@ function downloadPinned(opts) {
         ws = fs.createWriteStream(destPath, { flags: "wx", mode: 0o600 });
 
         ws.on("error", (err) => fail(mapFsError(err)));
-        res.on("error", () => fail(ERROR_CODES.NETWORK_FAILED));
+        res.on("error", (err) => fail(ERROR_CODES.NETWORK_FAILED, isRetryableNetError(err)));
 
         res.on("data", (chunk) => {
           if (settled) return;
@@ -1067,7 +1083,8 @@ function downloadPinned(opts) {
         res.on("end", () => {
           if (settled) return;
           if (res.complete === false) {
-            fail(ERROR_CODES.NETWORK_FAILED);
+            // 响应流中途截断（连接被打断的常见形态）：瞬时失败，重试
+            fail(ERROR_CODES.NETWORK_FAILED, true);
             return;
           }
           ws.end(() => {
@@ -1085,11 +1102,62 @@ function downloadPinned(opts) {
       });
 
       activeReq = req;
-      req.on("error", () => fail(ERROR_CODES.NETWORK_FAILED));
+      req.on("error", (err) => fail(ERROR_CODES.NETWORK_FAILED, isRetryableNetError(err)));
     };
 
     doRequest(url, 0);
   });
+}
+
+function delayWithAbort(ms, signal) {
+  /* 退避等待：被取消立即返回 true（不再发起新请求）；定时器结算即清（事件循环卫生）。 */
+  return new Promise((resolve) => {
+    let timer = null;
+    const onAbort = () => done(true);
+    function done(aborted) {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolve(aborted);
+    }
+    if (signal && signal.aborted) {
+      resolve(true);
+      return;
+    }
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(() => done(false), ms);
+    if (typeof timer.unref === "function") timer.unref();
+  });
+}
+
+async function downloadPinned(opts) {
+  /* 公开入口：downloadOnce 的有界重试包装。结果带 attempts（实际尝试次数 ≥1）；
+   * 重试参数可经 opts 注入（retryDelaysMs / retryJitter），离线测试据此加速。 */
+  const delays = Array.isArray(opts.retryDelaysMs) && opts.retryDelaysMs.length
+    ? opts.retryDelaysMs
+    : DOWNLOAD_RETRY_DELAYS_MS;
+  const jitter = typeof opts.retryJitter === "number" ? opts.retryJitter : DOWNLOAD_RETRY_JITTER;
+  let waitedMs = 0;
+  let attempts = 0;
+  for (;;) {
+    attempts += 1;
+    if (typeof opts.onAttempt === "function") {
+      try { opts.onAttempt(attempts); } catch { /* 观测回调不挡下载 */ }
+    }
+    const res = await downloadOnce(opts);
+    if (res.ok || !res.retryable) return { ...res, attempts };
+    if (attempts > delays.length) return { ...res, attempts };   // 初次 + delays.length 次重试用尽
+    if (opts.signal && opts.signal.aborted) return { ...res, attempts };
+    // 丢弃残缺的临时文件再从头下载：删不掉时下一次尝试按既有 wx 独占创建失败如实上报
+    try { await fsp.unlink(opts.destPath); } catch { }
+    let delay = delays[Math.min(attempts - 1, delays.length - 1)];
+    delay = delay * (1 + (Math.random() * 2 - 1) * jitter);
+    delay = Math.max(0, Math.min(delay, DOWNLOAD_RETRY_BACKOFF_BUDGET_MS - waitedMs));
+    if (delay <= 0) return { ...res, attempts };   // 退避总预算耗尽，不再等待重试
+    waitedMs += delay;
+    if (await delayWithAbort(delay, opts.signal)) {
+      return { ok: false, errorCode: ERROR_CODES.CANCELLED, attempts };
+    }
+  }
 }
 
 // =============================================================================
@@ -2253,6 +2321,12 @@ function createFastfetchManager(options) {
           allowedHosts: manifest.allowedDownloadHosts,
           signal: ac.signal,
           httpsImpl,
+          onAttempt: (n) => {
+            // 重试可观测（specs §6 operation.attempts 可选字段）：旧浮层不读也不出错——热文件可能先于冷文件部署
+            if (!operation || operation.id !== opId) return;
+            operation.attempts = n;
+            emit(false);
+          },
           onProgress: (rec, tot) => {
             if (!operation || operation.id !== opId) return;
             operation.receivedBytes = rec;
@@ -2261,6 +2335,9 @@ function createFastfetchManager(options) {
           },
         });
         if (!dlRes.ok) {
+          if (operation && operation.id === opId && typeof dlRes.attempts === "number") {
+            operation.attempts = dlRes.attempts;
+          }
           finishOp(dlRes.errorCode === ERROR_CODES.CANCELLED ? "cancelled" : "failed", dlRes.errorCode);
           return;
         }

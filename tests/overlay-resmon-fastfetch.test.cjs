@@ -664,3 +664,32 @@ test('R4-7（N-8 残留）：已安装态的失败播报按 last.kind 区分—�
     }
   }
 });
+
+test('network-failed / network-timeout 文案如实：已自动重试仍失败 + 「导入官方 ZIP」替代路径', () => {
+  const zhEnv = loadEnv();
+  const zh = zhEnv.ctx.zuRcFfErrText('network-failed');
+  assert.ok(zh.includes('重试'), '中文文案要说明已自动重试: ' + zh);
+  assert.ok(zh.includes('导入官方 ZIP'), '中文文案要给出导入 ZIP 替代路径: ' + zh);
+  const zhTimeout = zhEnv.ctx.zuRcFfErrText('network-timeout');
+  assert.ok(zhTimeout.includes('重试') && zhTimeout.includes('导入官方 ZIP'), zhTimeout);
+  const en = loadEnv({ lang: 'en' }).ctx.zuRcFfErrText('network-failed');
+  assert.ok(/retr/i.test(en), '英文文案要说明已自动重试: ' + en);
+  assert.ok(en.includes('Import official ZIP'), en);
+  assert.ok(!CJK_OR_FULLWIDTH_RE.test(en), '英文文案不泄露中文: ' + en);
+});
+
+test('下载进行中 operation.attempts > 1 显示「第 N 次尝试」，缺省或首试不显示（可选字段，旧主进程不推）', () => {
+  const base = {
+    id: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', generation: 1, kind: 'install', phase: 'downloading',
+    receivedBytes: 1060449, totalBytes: 2120897, cancellable: true, startedAt: 1, errorCode: null,
+  };
+  const zh = loadEnv().ctx.zuRcFfProgressHtml({ ...base, attempts: 2 });
+  assert.ok(zh.includes('第 2 次尝试'), zh);
+  const en = loadEnv({ lang: 'en' }).ctx.zuRcFfProgressHtml({ ...base, attempts: 3 });
+  assert.ok(en.includes('attempt 3'), en);
+  assert.ok(!CJK_OR_FULLWIDTH_RE.test(en), '英文进度不泄露中文: ' + en);
+  for (const op of [base, { ...base, attempts: 1 }, { ...base, attempts: '2' }]) {
+    const html = loadEnv().ctx.zuRcFfProgressHtml(op);
+    assert.ok(!html.includes('次尝试') && !html.includes('attempt'), 'attempts 缺省/1/非法时不显示: ' + html);
+  }
+});
