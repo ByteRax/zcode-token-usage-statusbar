@@ -633,3 +633,40 @@ test("M17f: snapshot shows pending rows for codes never fetched", async () => {
   assert.strictEqual(snap.quotes.length, 1);
   assert.deepStrictEqual(snap.quotes[0], { code: "XAUUSD", name: "现货黄金", pending: true });
 });
+
+/* ---------- M17h 缓存条数上限 ---------- */
+
+test("M17h: quote and kline caches are capped; the longest-unrefreshed entries go first", async () => {
+  const T0 = 1767000000000;
+  let t = T0;
+  const client = mc.createMarketClient({ mock: "ok", now: () => t });
+  const code = (i) => "TEST" + String(i).padStart(2, "0");   // mock 金十源接受任意代码（免费 mock 源只认已知代码）
+  const budgetQuote = I.MARKET_DAILY_BUDGET.quote, budgetKline = I.MARKET_DAILY_BUDGET.kline;
+  I.MARKET_DAILY_BUDGET.quote = 1000;   // 夹具：放开日预算，否则灌不满缓存
+  I.MARKET_DAILY_BUDGET.kline = 1000;
+  try {
+    /* 报价：70 个品种分三批（单次上限 32），每批时钟前进 100ms（远小于 60s TTL） */
+    for (let i = 1; i <= 70; i += 32) {
+      t += 100;
+      const batch = [];
+      for (let j = i; j <= Math.min(i + 31, 70); j++) batch.push(code(j));
+      const r = await client.refreshQuotes(batch);
+      assert.strictEqual(r.failed.length, 0);
+    }
+    assert.strictEqual(client.snapshot().quotes.length, 64, "报价缓存最多 64 个品种");
+    assert.strictEqual(client.snapshot({ codes: [code(1)] }).quotes[0].pending, true, "最早一批里最先写入的被淘汰");
+    assert.strictEqual(client.snapshot({ codes: [code(6)] }).quotes[0].pending, true);
+    assert.ok(!client.snapshot({ codes: [code(7)] }).quotes[0].pending, "同批其余的保留");
+    assert.ok(!client.snapshot({ codes: [code(70)] }).quotes[0].pending, "最新一批保留");
+    /* 分钟线：40 个品种各取一次，每次时钟前进 100ms（远小于 30s TTL，命中与否只取决于淘汰） */
+    for (let i = 1; i <= 40; i++) { t += 100; await client.kline(code(i), 60); }
+    const kept = await client.kline(code(9), 60);      // 未被淘汰：命中缓存，at 仍是写入时刻
+    t += 100;
+    const evicted = await client.kline(code(1), 60);   // 已被淘汰：重新拉取，at 是当前时刻
+    assert.strictEqual(kept.at, T0 + 300 + 9 * 100, "分钟线缓存里的旧条目命中");
+    assert.strictEqual(evicted.at, T0 + 300 + 40 * 100 + 100, "最早的条目已被淘汰并重新拉取");
+  } finally {
+    I.MARKET_DAILY_BUDGET.quote = budgetQuote;
+    I.MARKET_DAILY_BUDGET.kline = budgetKline;
+  }
+});

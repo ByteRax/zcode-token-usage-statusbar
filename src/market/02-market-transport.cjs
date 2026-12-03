@@ -278,7 +278,7 @@ function mktReadBody(res, limitBytes, bumpIdle, signal) {
  * lookupImpl?, maxHops?, totalMs?, idleMs?}) → Promise<{statusCode, headers, bytes, finalUrl, hops}>。
  * 每跳 assertAllowedUrl 重验；301/302/303/307/308 手动跟随 ≤maxHops（默认 2）跳；
  * 303（及 POST 的 301/302）转 GET 并丢 body，307/308 保持原 method/body，
- * 重定向之后的跳一律不携带 Authorization / Cookie；
+ * 重定向之后的跳一律不携带凭据类请求头（Authorization / Cookie / Proxy-*）；
  * 2xx 视为成功（MCP 通知返回 202），其余状态码 → http 错误（带 httpStatus）。
  * 定时器卫生：total/idle 兜底定时器在结算路径一律 clearTimeout 且 unref。 */
 function mktFetchBounded(urlStr, opts) {
@@ -312,7 +312,7 @@ function mktFetchBounded(urlStr, opts) {
       try {
         let current = String(urlStr || "");
         /* 每一跳的 method/headers/body：303 一律转 GET；301/302 按惯例只在 POST 时转 GET；
-         * 307/308 保持原 method 与 body。一旦重定向，后续跳不再携带 Authorization / Cookie。 */
+         * 307/308 保持原 method 与 body。一旦重定向，后续跳不再携带凭据类请求头。 */
         let hopMethod = opts.method || "GET";
         let hopHeaders = opts.headers || {};
         let hopBody = opts.body;
@@ -355,11 +355,11 @@ function mktFetchBounded(urlStr, opts) {
               hopMethod = "GET";
               hopBody = null;
             }
-            /* 重定向之后一律不带 Authorization / Cookie（无论目标是否同主机） */
+            /* 重定向之后一律不带凭据类请求头（Authorization / Cookie / Proxy-*，无论目标是否同主机） */
             if (hopHeaders && typeof hopHeaders === "object") {
               const stripped = {};
               for (const k of Object.keys(hopHeaders)) {
-                if (/^authorization$|^cookie$/i.test(k)) continue;
+                if (/^authorization$|^cookie$|^proxy-authorization$|^proxy-cookie$/i.test(k)) continue;
                 stripped[k] = hopHeaders[k];
               }
               hopHeaders = stripped;

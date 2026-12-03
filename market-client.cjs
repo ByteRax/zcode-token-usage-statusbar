@@ -55,6 +55,8 @@ const MARKET_RANGES = [60, 120, 240];
 const MARKET_DAILY_BUDGET = { quote: 50, kline: 30, searchFlash: 30 };
 /* refreshQuotes 一次最多品种数 */
 const MARKET_MAX_CODES = 32;
+/* 缓存条数上限：有金十源时调用方可传任意品种代码，长会话里缓存不得无界增长；超出淘汰最久未刷新的条目 */
+const MARKET_CACHE_MAX = { quotes: 64, klines: 32 };
 
 /* 统一错误类型：code ∈ unsupported / unsupported_host / unsafe_url / redirect_rejected /
  * network / timeout / http / too_large / parse / empty / quota / budget / auth /
@@ -546,7 +548,7 @@ function mktReadBody(res, limitBytes, bumpIdle, signal) {
  * lookupImpl?, maxHops?, totalMs?, idleMs?}) → Promise<{statusCode, headers, bytes, finalUrl, hops}>。
  * 每跳 assertAllowedUrl 重验；301/302/303/307/308 手动跟随 ≤maxHops（默认 2）跳；
  * 303（及 POST 的 301/302）转 GET 并丢 body，307/308 保持原 method/body，
- * 重定向之后的跳一律不携带 Authorization / Cookie；
+ * 重定向之后的跳一律不携带凭据类请求头（Authorization / Cookie / Proxy-*）；
  * 2xx 视为成功（MCP 通知返回 202），其余状态码 → http 错误（带 httpStatus）。
  * 定时器卫生：total/idle 兜底定时器在结算路径一律 clearTimeout 且 unref。 */
 function mktFetchBounded(urlStr, opts) {
@@ -580,7 +582,7 @@ function mktFetchBounded(urlStr, opts) {
       try {
         let current = String(urlStr || "");
         /* 每一跳的 method/headers/body：303 一律转 GET；301/302 按惯例只在 POST 时转 GET；
-         * 307/308 保持原 method 与 body。一旦重定向，后续跳不再携带 Authorization / Cookie。 */
+         * 307/308 保持原 method 与 body。一旦重定向，后续跳不再携带凭据类请求头。 */
         let hopMethod = opts.method || "GET";
         let hopHeaders = opts.headers || {};
         let hopBody = opts.body;
@@ -623,11 +625,11 @@ function mktFetchBounded(urlStr, opts) {
               hopMethod = "GET";
               hopBody = null;
             }
-            /* 重定向之后一律不带 Authorization / Cookie（无论目标是否同主机） */
+            /* 重定向之后一律不带凭据类请求头（Authorization / Cookie / Proxy-*，无论目标是否同主机） */
             if (hopHeaders && typeof hopHeaders === "object") {
               const stripped = {};
               for (const k of Object.keys(hopHeaders)) {
-                if (/^authorization$|^cookie$/i.test(k)) continue;
+                if (/^authorization$|^cookie$|^proxy-authorization$|^proxy-cookie$/i.test(k)) continue;
                 stripped[k] = hopHeaders[k];
               }
               hopHeaders = stripped;
@@ -1309,7 +1311,7 @@ Jin10Source.prototype.usageInfo = function () {
   return out;
 };
 Jin10Source.prototype._overBudget = function (cap) {
-  const budget = MARKET_DAILY_BUDGET[cap];
+  const budget = mktOwn(MARKET_DAILY_BUDGET, cap);   // 只认自有属性，与其它表同一纪律
   if (budget == null) return false;
   return this.usage(cap).n >= budget;
 };
@@ -1686,13 +1688,15 @@ function createMarketClient(opts) {
   }
 
   function buildManager() {
+    const gen = generation;
     return createSourceManager({
       apiKey,
       mock: mock || undefined,
       now,
       transport: opts.transport,
       lookupImpl: opts.lookupImpl,
-      onQuota,
+      /* 管理器属于某一代：它迟到的额度通知只对本代有效，不挂回换 Key 之后的新状态 */
+      onQuota: (sourceName, cap, message) => { if (isCurrent(gen)) onQuota(sourceName, cap, message); },
     });
   }
   let manager = buildManager();
@@ -1719,6 +1723,13 @@ function createMarketClient(opts) {
     return p;
   }
 
+  /* 缓存条数上限：超出时淘汰最久未刷新的条目（at 最小） */
+  function evictOldest(map, max) {
+    if (map.size <= max) return;
+    const entries = [...map.entries()].sort((a, b) => a[1].at - b[1].at);
+    for (let i = 0; map.size > max; i++) map.delete(entries[i][0]);
+  }
+
   /* 报价：→ { ok, failed, error }；失败的品种保留最近成功值并标 stale（§5）。
    * 写回一律过代际守卫：setApiKey/stop 之后旧代在途的结算不得污染新缓存。 */
   async function refreshQuotes(codesArg) {
@@ -1735,9 +1746,10 @@ function createMarketClient(opts) {
         }
         await mergeInflight("q:" + code, async () => {
           const r = await manager.quote(code, call);
-          if (!isCurrent(gen)) return;   // 旧代在途：迟到结算丢弃，不写缓存
+          if (!isCurrent(gen)) throw mktErr("cancelled", "客户端状态已变更");   // 旧代在途：丢弃且不报成功
           const q = Object.assign({}, r.result, { source: r.source });
           quotes.set(code, { q, at: now(), source: r.source, stale: false });
+          evictOldest(quotes, MARKET_CACHE_MAX.quotes);
         });
         results[idx] = { code, ok: true };
       } catch (e) {
@@ -1811,7 +1823,7 @@ function createMarketClient(opts) {
         };
       });
       const at = now();
-      if (isCurrent(gen)) klines.set(code, { entry, at, stale: false });   // 旧代在途不写回
+      if (isCurrent(gen)) { klines.set(code, { entry, at, stale: false }); evictOldest(klines, MARKET_CACHE_MAX.klines); }   // 旧代在途不写回
       return { code, name: entry.name, minutes, bars: entry.bars.slice(-minutes), at, source: entry.source, stale: false, error: null };
     } catch (e) {
       if (e && e.code === "cancelled") throw e;   // 已 stop 的客户端仍抛
@@ -1849,8 +1861,9 @@ function createMarketClient(opts) {
     } catch (e) {
       if (e && e.code === "cancelled") throw e;   // 已 stop 的客户端仍抛
       const msg = e && e.message ? e.message : String(e);
-      if (calendarCache) {
-        return { events: calendarCache.events, at: calendarCache.at, today: mktBjDay(now()), stale: true, degraded: false, reason: null, error: msg };
+      const cached = isCurrent(gen) ? calendarCache : null;
+      if (cached) {
+        return { events: cached.events, at: cached.at, today: mktBjDay(now()), stale: true, degraded: false, reason: null, error: msg };
       }
       /* 失败且无缓存：安全降级不抛（统一口径）。
        * 熔断存续期收到的是 no_source（链为空）：日历熔断仍在生效时按额度归类。 */
@@ -1890,7 +1903,6 @@ function createMarketClient(opts) {
     flashStore.hasMore = !!d.has_more;
     flashStore.source = r.source;
     flashStore.at = now();
-    flashStore.stale = false;
   }
 
   /* 快讯：→ { items, at, hasMore, nextCursor, source, stale, error }；keyword 走金十搜索（不缓存） */
@@ -1924,7 +1936,7 @@ function createMarketClient(opts) {
     } catch (e) {
       if (e && e.code === "cancelled") throw e;   // 已 stop 的客户端仍抛
       const msg = e && e.message ? e.message : String(e);
-      if (flashStore.items.length) return flashSnapshot(msg);
+      if (isCurrent(gen) && flashStore.items.length) return flashSnapshot(msg);
       /* 失败且无缓存：安全降级不抛（统一口径） */
       return { items: [], at: 0, hasMore: false, nextCursor: null, source: null, stale: false, degraded: true, reason: e && e.code === "quota" ? "quota" : "error", error: msg };
     } finally {

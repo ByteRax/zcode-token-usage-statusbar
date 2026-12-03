@@ -449,3 +449,95 @@ test("M22d: a malformed-JSON initialize response echoing the token is scrubbed b
   assert.strictEqual(String(err.message).indexOf(TOKEN), -1, "解析错误消息不含 Token 原文");
   assert.ok(String(err.message).indexOf("sk-…") >= 0, "解析错误清洗为 sk-…");
 });
+
+/* ---------- M26c 旧代迟到的额度结算不挂回新状态 ---------- */
+
+const JIN10_QUOTA_TEXT = "MCP error -32000: 今日该工具调用次数已达上限，请明日再试";
+/* 金十桩：握手成功，tools/call 一律回「额度用尽」 */
+function jin10QuotaHandler(url, opts) {
+  const body = JSON.parse(opts.body);
+  if (body.method === "initialize") {
+    return { statusCode: 200, headers: { "mcp-session-id": "s" }, body: JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "jin10", version: "1" } } }) };
+  }
+  if (body.method === "notifications/initialized") return { statusCode: 202, body: "" };
+  return { statusCode: 200, body: JSON.stringify({ jsonrpc: "2.0", id: body.id, error: { code: -32000, message: JIN10_QUOTA_TEXT } }) };
+}
+
+test("M26c: a quota settlement that lands after setApiKey does not attach to the new state", { timeout: 10000 }, async () => {
+  let leaked = 0;
+  /* 微任务扫描：让 setApiKey 落在从发请求到额度结算之间的每一个微任务间隙，
+   * 任何一个间隙里换 Key，旧代的额度提示都不得留给新代 */
+  for (let hops = 0; hops < 120; hops++) {
+    const client = mc.createMarketClient({ apiKey: "sk-old", transport: stubTransport(jin10QuotaHandler) });
+    const pending = client.refreshQuotes(["COPPER"]);   // COPPER 只有金十支持
+    for (let i = 0; i < hops; i++) await Promise.resolve();
+    client.setApiKey("sk-new");
+    await pending;
+    if (client.snapshot().quota) leaked++;
+    await client.stop();
+  }
+  assert.strictEqual(leaked, 0, "旧代迟到的额度结算不得挂回新状态");
+});
+
+/* ---------- M26d 旧代的失败不把新代缓存当自己的旧缓存 ---------- */
+
+/* 首个请求停在「响应头已到、响应体未结束」且不理会中止（真实传输里中止可能落在响应体中途）；
+ * 之后的请求交给 respond 正常应答。failFirst() 让首个请求以非 cancelled 的网络错误结束。 */
+function parkedFirstTransport(respond) {
+  let first = true;
+  let failFirst = null;
+  const transport = async (url, opts) => {
+    if (first) {
+      first = false;
+      const stream = new PassThrough();
+      failFirst = () => stream.destroy();
+      return { statusCode: 200, headers: {}, stream, abort() {} };
+    }
+    const res = await respond(url, opts);
+    const stream = new PassThrough();
+    stream.end(res.body);
+    return { statusCode: res.statusCode || 200, headers: res.headers || {}, stream, abort() {} };
+  };
+  transport.failFirst = () => { if (failFirst) failFirst(); };
+  return transport;
+}
+
+test("M26d: a stale failure does not serve the new generation's calendar or flash cache", { timeout: 10000 }, async () => {
+  const tick = () => new Promise((r) => setImmediate(r));
+  /* 日历：旧代停在金十 initialize；新代完整取到一天的事件并写入缓存；旧代随后以网络错误失败 */
+  {
+    const transport = parkedFirstTransport((url, opts) => {
+      const body = JSON.parse(opts.body);
+      if (body.method === "initialize") return { headers: { "mcp-session-id": "s-new" }, body: JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "jin10", version: "1" } } }) };
+      if (body.method === "notifications/initialized") return { statusCode: 202, body: "" };
+      const inner = { status: 200, message: "ok", data: [{ pub_time: "2026-12-04 20:30", title: "新代事件", star: 4 }] };
+      return { body: JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify(inner) }], isError: false } }) };
+    });
+    const client = mc.createMarketClient({ apiKey: "sk-a", transport });
+    const stale = client.calendar();
+    await tick();
+    client.setApiKey("sk-b");
+    assert.strictEqual((await client.calendar()).events.length, 1, "新代日历写入缓存");
+    transport.failFirst();
+    const late = await stale;
+    assert.strictEqual(late.degraded, true, "旧代的失败按降级返回，不借用新代日历");
+    assert.strictEqual(late.events.length, 0);
+    assert.strictEqual((await client.calendar()).events.length, 1, "新代缓存不受影响");
+    await client.stop();
+  }
+  /* 快讯：旧代停在东方财富首屏；新代取到一页；旧代随后失败 */
+  {
+    const page = JSON.stringify({ code: "1", message: "ok", data: { fastNewsList: [{ showTime: "2026-12-04 09:30:00", summary: "新代快讯" }], sortEnd: "1" } });
+    const transport = parkedFirstTransport(() => ({ body: page }));
+    const client = mc.createMarketClient({ transport });
+    const stale = client.flash();
+    await tick();
+    client.setApiKey("");
+    assert.strictEqual((await client.flash()).items.length, 1, "新代快讯写入缓存");
+    transport.failFirst();
+    const late = await stale;
+    assert.strictEqual(late.degraded, true, "旧代的失败按降级返回，不借用新代快讯");
+    assert.strictEqual(late.items.length, 0);
+    await client.stop();
+  }
+});

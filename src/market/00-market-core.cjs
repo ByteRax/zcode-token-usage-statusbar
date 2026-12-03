@@ -55,6 +55,8 @@ const MARKET_RANGES = [60, 120, 240];
 const MARKET_DAILY_BUDGET = { quote: 50, kline: 30, searchFlash: 30 };
 /* refreshQuotes 一次最多品种数 */
 const MARKET_MAX_CODES = 32;
+/* 缓存条数上限：有金十源时调用方可传任意品种代码，长会话里缓存不得无界增长；超出淘汰最久未刷新的条目 */
+const MARKET_CACHE_MAX = { quotes: 64, klines: 32 };
 
 /* 统一错误类型：code ∈ unsupported / unsupported_host / unsafe_url / redirect_rejected /
  * network / timeout / http / too_large / parse / empty / quota / budget / auth /

@@ -306,7 +306,7 @@ Jin10Source.prototype.usageInfo = function () {
   return out;
 };
 Jin10Source.prototype._overBudget = function (cap) {
-  const budget = MARKET_DAILY_BUDGET[cap];
+  const budget = mktOwn(MARKET_DAILY_BUDGET, cap);   // 只认自有属性，与其它表同一纪律
   if (budget == null) return false;
   return this.usage(cap).n >= budget;
 };

@@ -434,6 +434,13 @@ test("M18b: redirect hops drop credentials and 303 switches to GET without body"
   assert.strictEqual(seen[1].method, "POST", "307 保持 POST");
   assert.strictEqual(seen[1].body, "secret=1", "307 保持原 body");
   assert.strictEqual(seen[1].headers.Authorization, undefined, "307 跳也不带 Authorization");
+  // 凭据类请求头一律剥除（含 Proxy-*），大小写不敏感；普通头原样保留
+  seen.length = 0;
+  await I.mktFetchBounded("https://mcp.jin10.com/mcp", {
+    limitBytes: 1024, transport: redirect(302), method: "POST", body: "x=1",
+    headers: { "authorization": "Bearer TOK", "COOKIE": "a=1", "Proxy-Authorization": "Basic x", "Proxy-Cookie": "b=2", "Accept": "application/json" },
+  });
+  assert.deepStrictEqual(Object.keys(seen[1].headers), ["Accept"], "重定向跳只剩普通头");
 });
 
 /* ---------- M19 重定向逐跳重验 ---------- */
