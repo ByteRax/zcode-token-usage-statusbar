@@ -15,7 +15,7 @@
 
 ## 项目菜单入口（「…」下拉）
 
-- 只注入项目行「…」dropdown（以菜单内含 `virtual-project-edit` 识别；右键 contextmenu 是另一形态，暂不注入）。链路沿用 v486 同款：菜单 `aria-labelledby` → 触发按钮 id → `closest('[data-testid="virtual-project-row"]')` → React fiber 上溯（≤48 层）取 `memoizedProps.project`，取 `project.id` 与行 section 的 `data-project-host`。
+- 两形态都注入：**「…」下拉**（含 `virtual-project-edit`）走 `aria-labelledby` → 触发按钮 id → `closest('[data-testid="virtual-project-row"]')`；**右键 contextmenu**（无 labelledby，含 `virtual-project-context-files-*`）的来源行靠 document 捕获记录——`pointerdown`（右键/触控/笔按下，任何平台都早于菜单挂载）与 `contextmenu`（派发时机各平台不同；落在已开菜单里的不动记录，记录后补排一拍扫描）双路记行，8 秒有效期（v486 同款窗口）。两形态都经 React fiber 上溯（≤48 层）取 `memoizedProps.project` 的 `project.id` 与行 section 的 `data-project-host`。
 - 菜单项克隆 `virtual-project-worktrees` 外观，剥 `data-testid`/`data-radix-collection-item`/`data-orientation`/`id`，图标 `zuIcon("archive", 16, "size-4")`，文案同按钮两语言词条；插在 `virtual-project-pin`（置顶）之前，缺锚则追加末尾。悬停走 `data-highlighted` 自挂/清残留（Radix 高亮只发给 collection 成员，v486 同款补齐）。
 - 点击：`stopPropagation` + 向菜单派发 Escape 关闭（v486 同款，非 collection 成员宿主不会因选中收菜单）→ 走「打开链」直达分区，并携带 `project.id`+host 进入**分组锚定**。
 - `project.id` 取不到（宿主改版/旧版）：仍注入菜单项，点击只开分区不锚定（降级明确、不猜测）；菜单打开期宿主重建 items 摘掉注入项则等下一拍补插。
@@ -44,7 +44,7 @@
 ## 已知边界
 
 - 宿主未来改 `sidebar-search-toolbar` / `sidebar-search-open` / `task-settings-button` 任一 testid 或结构：按钮不再出现或点击链降级到快捷键兜底，不报错（fail-closed）。
-- 菜单项依赖 `virtual-project-edit`/`virtual-project-worktrees`/`virtual-project-pin` 与行 fiber 形态：任一缺失不注入或降级不锚定。
+- 菜单项依赖 `virtual-project-edit`/`virtual-project-context-files-*`/`virtual-project-worktrees`/`virtual-project-pin` 与行 fiber 形态：任一缺失不注入或降级不锚定；右键记录过期（8 秒）或未捕获到项目行时该次菜单不注入（再次右键即重新记录）。
 - 设置页打开状态判定只认本窗口文档；宿主把设置页挪去独立窗口的版本会走分支 2（写意图 + 齿轮不可见 → 快捷键兜底聚焦已开窗口），届时再适配。
 - 按钮无独立开关（用户拍板默认显示）；移除需改码发版。
 
@@ -60,3 +60,4 @@
 8. 项目行「…」下拉出现「归档管理」项（置顶之前），悬停高亮与原生项一致；点击后菜单关闭、设置直达归档分区、对应项目分组展开并滚入视野；分组默认收起的项目同样先展开。
 9. 无已归档会话的项目：菜单项点击后归档分区打开、无锚定动作、无报错。
 10. 取不到 project.id（宿主改版模拟）：菜单项仍在、点击只开分区不锚定。
+11. 项目行右键 contextmenu：出现「归档管理」项（置顶之前），点击后菜单关闭、直达归档分区并锚定展开对应分组；右键后立即再右键另一项目行，记录随新右键更新。

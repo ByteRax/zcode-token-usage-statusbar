@@ -115,7 +115,7 @@ class FakeEl {
     if (am) {
       if (!Object.prototype.hasOwnProperty.call(this.attrs, am[1])) return false;
       if (am[2] === undefined) return true;
-      return this.attrs[am[1]] === am[3];
+      return am[2] === '^=' ? this.attrs[am[1]].indexOf(am[3]) === 0 : this.attrs[am[1]] === am[3];
     }
     const tm = sel.match(/^([a-z]+)\.([A-Za-z-]+)$/);
     if (tm) return this.tag === tm[1] && this.className.split(/\s+/).indexOf(tm[2]) >= 0;
@@ -138,14 +138,21 @@ function makeDoc() {
   const body = new FakeEl('body');
   root.appendChild(head);
   root.appendChild(body);
-  return {
+  const docListeners = {};
+  const onDoc = (t, fn) => { (docListeners[t] = docListeners[t] || []).push(fn); };
+  const offDoc = (t, fn) => { const a = docListeners[t] || []; const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); };
+  const doc = {
     documentElement: root, head, body,
+    _docListeners: docListeners,
     createElement: (t) => new FakeEl(t),
     querySelector: (sel) => root._queryAll(sel, true)[0] || null,
     querySelectorAll: (sel) => root._queryAll(sel, true),
     getElementById: (id) => root._queryAll('[id="' + id + '"]', true)[0] || null,
     createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+    addEventListener: onDoc,
+    removeEventListener: offDoc,
   };
+  return doc;
 }
 
 class FakeMO {
@@ -229,13 +236,16 @@ function makeMenu(doc, opts) {
   const menu = new FakeEl('div');
   menu.setAttribute('data-radix-menu-content', '');
   menu.setAttribute('role', 'menu');
-  menu.setAttribute('aria-labelledby', tid);
+  if (!opts.noLabelled) menu.setAttribute('aria-labelledby', tid);
   const edit = new FakeEl('div');
   edit.setAttribute('data-testid', 'virtual-project-edit');
   const tmpl = new FakeEl('div');
   tmpl.setAttribute('data-testid', 'virtual-project-worktrees');
   const pin = new FakeEl('div');
   pin.setAttribute('data-testid', 'virtual-project-pin');
+  const files = new FakeEl('div');
+  files.setAttribute('data-testid', 'virtual-project-context-files-0');
+  if (opts.files) menu.appendChild(files);
   menu.appendChild(edit);
   menu.appendChild(tmpl);
   menu.appendChild(pin);
@@ -444,6 +454,65 @@ test('对账拍：隐藏窗口只续约不干活；stale 换代停链', () => {
 
 test('分片不使用 setInterval（statusRotator 切片计数契约）', () => {
   assert.ok(SRC.indexOf('setInterval(') < 0, '周期工作一律 setTimeout 自续约');
+});
+
+test('右键 contextmenu：pointerdown 记录来源行后注入（置顶之前、id/host 同源）', () => {
+  const w = makeWorld();
+  makeToolbar(w.doc);
+  const m = makeMenu(w.doc, { id: 9, project: { id: 'proj-ctx' }, noLabelled: true, files: true });
+  w.sb.zuArchBoot();
+  assert.equal(m.menu.querySelectorAll('[' + MENU_ATTR + ']').length, 0, '未记录来源行不注入');
+  w.sb.zuArchOnPointerDown({ button: 2, target: m.row });   // 右键按下记录
+  w.sb.zuArchSync();
+  const item = menuItemOf(w);
+  assert.ok(item, '记录后应注入');
+  assert.equal(item.getAttribute(MENU_PROJ_ATTR), 'proj-ctx');
+  assert.equal(item.getAttribute('data-zusage-arch-host'), 'local');
+  assert.equal(item.nextElementSibling, m.pin, '应插在置顶之前');
+  w.sb.zuArchSync();
+  assert.equal(m.menu.querySelectorAll('[' + MENU_ATTR + ']').length, 1, '幂等');
+});
+
+test('右键 contextmenu：记录过期或缺失不注入', () => {
+  const w = makeWorld();
+  makeToolbar(w.doc);
+  const m = makeMenu(w.doc, { id: 10, project: { id: 'proj-ctx2' }, noLabelled: true, files: true });
+  w.sb.zuArchBoot();
+  w.sb.zuArchOnPointerDown({ button: 2, target: m.row });
+  w.sb.zuArchCtxAt = Date.now() - 9000;   // 拨过 8s 有效期
+  w.sb.zuArchSync();
+  assert.equal(menuItemOf(w), null, '记录过期不注入');
+});
+
+test('右键 contextmenu：非项目菜单（无 context-files 项）不注入', () => {
+  const w = makeWorld();
+  makeToolbar(w.doc);
+  const m = makeMenu(w.doc, { id: 11, project: { id: 'proj-ctx3' }, noLabelled: true });   // 无 files 项
+  w.sb.zuArchBoot();
+  w.sb.zuArchOnPointerDown({ button: 2, target: m.row });
+  w.sb.zuArchSync();
+  assert.equal(menuItemOf(w), null, '无 context-files 项的菜单不注入');
+});
+
+test('右键记录：菜单内 contextmenu 不动记录、菜单外重置；dispose 摘监听与记录', () => {
+  const w = makeWorld();
+  makeToolbar(w.doc);
+  const m = makeMenu(w.doc, { id: 12, project: { id: 'proj-ctx4' }, noLabelled: true, files: true });
+  w.sb.zuArchBoot();
+  w.sb.zuArchOnPointerDown({ button: 2, target: m.row });
+  const recorded = w.sb.zuArchCtxRow;
+  assert.equal(recorded, m.row);
+  w.sb.zuArchOnCtxMenu({ target: m.menu });   // 已开菜单内的右键：不动记录
+  assert.equal(w.sb.zuArchCtxRow, recorded, '菜单内右键不动记录');
+  w.sb.zuArchOnCtxMenu({ target: w.doc.body });   // 菜单外右键：重置
+  assert.equal(w.sb.zuArchCtxRow, null, '菜单外右键重置记录');
+  w.sb.zuArchOnPointerDown({ button: 2, target: m.row });
+  assert.ok((w.doc._docListeners.pointerdown || []).length >= 1, 'boot 应挂 pointerdown 捕获');
+  assert.ok((w.doc._docListeners.contextmenu || []).length >= 1, 'boot 应挂 contextmenu 捕获');
+  w.sb.zuArchDispose();
+  assert.equal((w.doc._docListeners.pointerdown || []).length, 0, 'pointerdown 随 dispose 摘除');
+  assert.equal((w.doc._docListeners.contextmenu || []).length, 0, 'contextmenu 随 dispose 摘除');
+  assert.equal(w.sb.zuArchCtxRow, null);
 });
 
 test('四处接线：12 启动 / 03 清理链 / ZU_UI_ROOTS / 图标注册表', () => {
