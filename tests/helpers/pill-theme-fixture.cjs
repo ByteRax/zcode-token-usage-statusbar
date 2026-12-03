@@ -53,6 +53,10 @@ async function startBrowser(t) {
     '--disable-background-networking', '--disable-component-update', '--disable-extensions',
     '--disable-sync', '--disable-features=OptimizationHints,MediaRouter', '--no-proxy-server',
     '--use-mock-keychain', '--password-store=basic',
+    // CI 的 Linux runner 上 Chrome 没有 SUID 沙箱帮手、/dev/shm 也小：不关沙箱/不用 shm 会在
+    // 启动阶段直接失败（「isolated Chrome did not start」的根因，见 PR #652 的 CI 归因）；本夹具
+    // 只开一个一次性 profile 的本地页，关沙箱不引入跨测试影响，macOS/Windows 对这两个旗标无感。
+    '--no-sandbox', '--disable-dev-shm-usage',
     '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost',
     '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
     '--user-data-dir=' + profile, pathToFileURL(fixture).href,
