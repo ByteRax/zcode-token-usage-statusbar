@@ -130,7 +130,9 @@ class PluginPackageTests(unittest.TestCase):
         # 51 = 49 + 账号管家两个分片（05-account-hub-capsule 顶栏胶囊、09-account-hub-settings ⚙ 数据与统计分区，specs/account-hub.md）
         # 55 = 51 + 宠物素材库三个分片（05-pet-client/05-pet-library-ui/05-pet-sprite，specs/pet-library.md） + 05-resmon-fastfetch.js（Fastfetch 传感器卡，specs/fastfetch-sensor-enhancement.md）
         # 56 = 55 + 05-sidebar-archive-button.js（侧栏「归档管理」快捷按钮，specs/sidebar-archive-button.md）
-        self.assertEqual(len(parts), 56)
+        # 57 = 56 + 05-pet-config-core.js（智能伙伴 3.0 行为配置渲染端纯核心，specs/smart-pet-config.md）
+        # 60 = 57 + 智能伙伴 3.0 额度三片（05-pet-quota-core / 05-pet-quota-runtime / 05-pet-notify-ui，specs/smart-pet-quota-notify.md）
+        self.assertEqual(len(parts), 60)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
@@ -175,7 +177,10 @@ class PluginPackageTests(unittest.TestCase):
         build_mod = importlib.util.module_from_spec(build_spec)
         build_spec.loader.exec_module(build_mod)
         assembled, parts = build_mod.assemble_bytes(ROOT / "src" / "pet")
-        self.assertEqual(len(parts), 8)   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）
+        # 11 = 8 + 智能伙伴 3.0 三分片（08-behavior-config / 09-behavior-store / 10-behavior-service，
+        # 冻结接口 §0.1「新增代码只进 src/pet/08-*.cjs 起分片」，specs/smart-pet-config.md）
+        # 12 = 11 + 11-notify-service.cjs（智能伙伴 3.0 系统通知服务，specs/smart-pet-quota-notify.md）
+        self.assertEqual(len(parts), 12)   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）/ 08-10 行为配置与扩展分发器 / 11 通知服务
         self.assertEqual(assembled, (ROOT / "pet-library.cjs").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "pet-library.cjs").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

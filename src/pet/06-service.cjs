@@ -148,6 +148,8 @@ function createPetLibrary(deps) {
   const BrowserWindow = deps.BrowserWindow || null;
   const resolveHeadSha = deps.resolveHeadSha || petLibResolveHeadShaDefault;
   const makeDecoder = deps.makeDecoder || petLibMakeRendererDecoder;   // WebP 真实解码：请求方可信渲染进程（见 petLibRendererDecode）
+  const extHandle = deps.extHandle || null;   // G 扩展分发器（createPetLibraryDefault 装配；直接构造内层工厂不接扩展，零行为变化）
+  const extDispose = deps.extDispose || null;
 
   const tokens = new Map();   // token → entry（绑定 wcId + 计划 + TTL；单次消费）
   const tasks = new Map();    // taskId → task
@@ -928,6 +930,9 @@ function createPetLibrary(deps) {
       deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
       return;
     }
+    if (extHandle && petBhvExtHasAction(action)) {
+      return extHandle(action, req, wc);   // G 扩展动作（bhv/sleep/anim/notify/env/chat）：键集校验在分发器内（接口 §11.2）
+    }
     const allowed = Object.prototype.hasOwnProperty.call(PET_LIB_REQ_KEYS, action) ? PET_LIB_REQ_KEYS[action] : null;
     if (!allowed) {
       deliverOk(wc, req.requestId, { ok: false, kind: "unsupported", error: "unsupported" });
@@ -937,6 +942,9 @@ function createPetLibrary(deps) {
     for (let i = 0; i < keys.length; i++) {
       if (allowed.indexOf(keys[i]) < 0) { deliverOk(wc, req.requestId, { ok: false, error: "invalid" }); return; }
     }
+    /* H 扩展图集送块管线（主 Agent addendum #2）：仅 pet-lib-get-asset 精确命中内置扩展哈希时
+     * 由 14-anim-ext 复用既有送块管线并返回 true；键集校验已在上方完成，多余键不会被这里绕过。 */
+    if (typeof petAnimExtRoutePre === "function" && petAnimExtRoutePre(action, req, wc)) return;
     switch (action) {
       case "pet-lib-list": return handleList(req, wc);
       case "pet-config-get": return handleConfigGet(req, wc);
@@ -978,6 +986,9 @@ function createPetLibrary(deps) {
     tasks.forEach(function (t) { try { t.controller.abort(); } catch (e) { } });
     tasks.clear();
     tokens.clear();
+    if (extDispose) {
+      try { extDispose(); } catch (e) { log("pet ext dispose failed:", e && e.message); }   // G 扩展子服务（bhv/notify/env/chat）统一回收
+    }
   }
 
   function status() {
@@ -1051,7 +1062,22 @@ function createPetLibraryDefault(opts) {
     ? function (msg) { return Promise.all(wcs.getAllWebContents().map(function (w) { return push(w, msg); })).then(function () { return true; }); }
     : null);
   try { store.recover().catch(function (e) { log("pet store recover failed:", e && e.message); }); } catch (e) { log("pet store recover failed:", e && e.message); }
-  return createPetLibrary({
+  /* G 扩展上下文（specs/smart-pet-config.md §5/§6）：bhv/sleep/anim 本分片处理，notify/env/chat
+   * 由各自分片的工厂惰性创建；o.deps 是 inject-main 注入的宿主能力（全部可选，旧 loader 缺失
+   * → caps supported:false + reason:"restart-required"）。子服务装配期零 I/O。 */
+  const ext = petBhvExtAssemble({
+    root: root,
+    store: null,   // 行为 sidecar 存储由分发器惰性建（与素材库 store 是两个事务域）
+    config: config,
+    push: push,
+    deliver: o.deliver,
+    broadcast: broadcast,
+    log: log,
+    now: o.now,
+    electron: electron,
+    deps: o.deps,
+  });
+  return Object.assign(createPetLibrary({
     root: root,   // v558：内置种子的 builtin-state.json 与库同目录（deps.root 此前无消费者）
     store: store,
     config: config,
@@ -1064,7 +1090,9 @@ function createPetLibraryDefault(opts) {
     log: log,
     now: o.now,
     seedBuiltin: o.builtinSeed !== false,   // 测试与替代装配用 builtinSeed:false 显式关闭（specs/pet-library.md「内置素材包」）
-  });
+    extHandle: ext.handle,
+    extDispose: ext.dispose,
+  }), { onDbEvent: ext.onDbEvent });   // addendum：inject-main fireDbEvent（watchDb 去抖）→ 通知服务转发管道
 }
 
 const PET_LIB_INTERNALS = {
