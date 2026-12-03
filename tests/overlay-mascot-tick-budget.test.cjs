@@ -354,6 +354,27 @@ test('a quiet long beat interrupted by document hidden drops its debt: the first
   h.ctx.zuMascotDispose();
 });
 
+test('a nudge during a quiet long beat drops its debt: the re-armed base beat advances exactly one tick', () => {
+  const h = createHarness();
+  const host = makeEl('DIV');
+  const stage = makeEl('DIV', { clientWidth: 400 });
+  stage.setAttribute('data-polite', 'hide');
+  const rec = { host, stage, actors: [], liftHidden: true, lastRenderAt: h.clock() - 100, isFree: false };
+  h.ctx.zuMascotStages = new Map([[host, rec]]);
+  h.ctx.zuMascotArm();
+  let guard = 0;
+  while (h.ctx.zuMascotTickDebt === 0 && guard++ < 20) h.advanceAndRun(500);
+  assert.equal(h.ctx.zuMascotTickDebt, 9, 'precondition: a quiet long beat is in flight (debt 9)');
+  const idxBefore = h.ctx.zuMascotTickIdx;
+  h.ctx.zuMascotNudgeTick();   // RO 失效 / 事件想让隐藏舞台下一拍就重读整帧
+  assert.equal(h.ctx.zuMascotTickDebt, 0, 'the nudge drops the quiet-beat debt');
+  const next = h.timers.filter((t) => !t.cancelled).slice(-1)[0];
+  assert.equal(next.delay, 100, 'the nudged tick is re-armed on the base beat');
+  h.advanceAndRun(100);
+  assert.equal(h.ctx.zuMascotTickIdx, idxBefore + 1, 'the nudged tick advances exactly one tick (no 10-tick phase jump)');
+  h.ctx.zuMascotDispose();
+});
+
 test('menu-hidden stages keep the cheap politeness re-check every beat and restore within one beat', () => {
   const h = createHarness();
   const host = makeEl('DIV');

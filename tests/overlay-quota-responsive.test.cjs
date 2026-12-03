@@ -517,6 +517,33 @@ test('MEASURE CACHE: a ResizeObserver echo arriving during a measure is ignored 
   } finally { chip.getBoundingClientRect = origRect; }
 });
 
+test('MEASURE CACHE: a non-cacheable pass resets the result cache — content returning to an earlier signature re-measures instead of replaying the stale level', () => {
+  const h = booted();
+  const ui = h.buildComposer('workspace-main', 'sid_main');
+  const g = calibrated(h, ui);
+  const payloadA = h.payload({ quota: Q({ fiveHour: { percent: 26 }, weekly: { percent: 12 } }) });
+  const payloadB = h.payload({ quota: Q({ fiveHour: { percent: 96 }, weekly: { percent: 10 } }) });
+  h.window.__zusageUpdate(payloadA); h.tick();
+  const chip = h.chipOf(ui.wrap);
+  pinProbeWidths(h, { L0: 280, L1: 200, L2: 90, L3: 50, L3I: 16 });
+  g.setLead(460); h.fireResize(ui.row);   // avail 52 → L3：有效实测，结果缓存以内容 A 的签名写入 L3
+  assert.equal(chip.getAttribute('data-zusage-qlevel'), 'L3', 'precondition: a cacheable level (L3) is cached for content A');
+  /* 行失去标定（宿主重建工具行换成未实测的结构）与额度内容变化落在同一拍：签名不同 → 缓存未命中 →
+   * 实测得 null → 不可缓存的一拍必须整体复位结果缓存（chip 节点身份不变） */
+  ui.row.classList.remove('min-w-0');
+  h.window.__zusageUpdate(payloadB); h.tick();
+  assert.equal(h.chipOf(ui.wrap).getAttribute('data-zusage-qlevel'), 'L0', 'uncalibrated row → fail-safe L0 for the new content');
+  /* 内容回到 A：签名与节点都和复位前那次缓存相同——缓存若没被复位，这一拍会命中旧的 L3 */
+  h.window.__zusageUpdate(payloadA); h.tick();
+  assert.equal(h.chipOf(ui.wrap).getAttribute('data-zusage-qlevel'), 'L0', 'the earlier signature re-measures (still uncalibrated) instead of replaying the stale cached L3');
+  /* 重新标定：回到信号驱动路径 */
+  ui.row.classList.add('min-w-0');
+  g.setLead(100); h.fireResize(ui.row);
+  assert.equal(h.chipOf(ui.wrap).getAttribute('data-zusage-qlevel'), 'L0', 'avail 412 → L0');
+  g.setLead(460); h.fireResize(ui.row);
+  assert.equal(h.chipOf(ui.wrap).getAttribute('data-zusage-qlevel'), 'L3', 'narrowing again shrinks to L3 (measure path intact after the reset)');
+});
+
 const fs = require('node:fs');
 const path = require('node:path');
 const { unwrapTokens } = require('./helpers/overlay-extract.cjs');   // Token 包装规范化

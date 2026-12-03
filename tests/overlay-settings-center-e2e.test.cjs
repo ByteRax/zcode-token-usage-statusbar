@@ -520,10 +520,11 @@ test('规则 19 守卫节拍：⚙ 面板打开期间只有属性变化（无 bo
   assert.equal(panel.classList.contains('open'), true, 'no host dialog yet: the panel stays open');
 
   futureDlg.setAttribute('role', 'alertdialog');   // 仅属性变化
-  now.v += 100; h.runFrame();
-  assert.equal(panel.classList.contains('open'), true, 'before the 250ms probe cadence: not discovered yet');
-  now.v += 200; h.runFrame();  // 距面板打开帧 316ms ≥ 250ms：廉价结构探针（标记计数 0→1）→ 守卫为真 → v566 检测
-  assert.equal(panel.classList.contains('open'), false, 'the panel-open 250ms structural probe finds the host alertdialog and closes the settings center');
+  /* 守卫节拍以面板打开当帧（守卫求值并记时的那一帧）为起点：前一帧 now.v += 16 之后就是打开帧 */
+  now.v += 249; h.runFrame();  // 打开帧后 249ms：未到 250ms 探针节拍 → 不发现
+  assert.equal(panel.classList.contains('open'), true, '249ms after the open frame: below the 250ms probe cadence, not discovered yet');
+  now.v += 1; h.runFrame();    // 打开帧后整 250ms：廉价结构探针（标记计数变化）→ 守卫为真 → v566 检测
+  assert.equal(panel.classList.contains('open'), false, 'at exactly 250ms the structural probe finds the host alertdialog and closes the settings center');
   assert.equal(getBackdrops(h)[0].classList.contains('open'), false, 'backdrop hidden together');
   hostBd.remove();
   futureDlg.remove();
