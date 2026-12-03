@@ -119,7 +119,7 @@ function makeTickCtx(opts = {}) {
   ctx.fiberPropFrom = () => ctx.__fiberFn;
   /* v584 触发沿实时复核读 bridge.handle.store.getState()（返回 {snapshot}）；默认与主门同态 */
   ctx.__live = opts.live === undefined ? { control: { phase: "completedSuccess" }, inputRouting: { mode: "startNow" } } : opts.live;
-  const btn = { isConnected: true, click() { if (ctx.__clickThrows) throw new Error("boom"); ctx.__clicks.push(1); } };
+  const btn = { isConnected: true, click() { ctx.__clickAttempts = (ctx.__clickAttempts || 0) + 1; if (ctx.__clickThrows) throw new Error("boom"); ctx.__clicks.push(1); } };
   const head = {
     isConnected: true,
     attrs: {
@@ -164,7 +164,7 @@ function stuckTick(ctx) {
 }
 
 test("tick: toggle off is a full no-op", () => {
-  const ctx = makeTickCtx({ on: false, now: 0 });
+  const ctx = makeTickCtx({ on: false });
   stuckTick(ctx); stuckTick(ctx);
   assert.deepEqual(ctx.__fiber, []);
   assert.deepEqual(ctx.__clicks, []);
@@ -174,8 +174,11 @@ test("tick: fires via fiber onSendNow after the stuck window, then paces per ite
   const ctx = makeTickCtx();
   ctx.zuQueueAutorunTick();                       // 首拍只起表
   assert.deepEqual(ctx.__fiber, []);
-  ctx.__now += ADVANCE;
-  ctx.zuQueueAutorunTick();                       // 滞留满 → 代点队首
+  ctx.__now += 7900;                              // 窗内（M07 下界：滞留未满 8s 不动作）
+  ctx.zuQueueAutorunTick();
+  assert.deepEqual(ctx.__fiber, []);
+  ctx.__now += 300;                               // 越窗（8200 ≥ 8000）
+  ctx.zuQueueAutorunTick();                       // 代点队首
   assert.deepEqual(ctx.__fiber, ["q1"]);
   assert.equal(ctx.FATAL.qAutorunFired, 1);
   assert.equal(ctx.FATAL.qAutorunLastId, "q1");
@@ -291,6 +294,7 @@ test("v584: double-throw counts as an attempt, capped at two without per-tick re
   stuckTick(ctx); stuckTick(ctx); stuckTick(ctx);
   assert.deepEqual(ctx.__clicks, []);
   assert.deepEqual(ctx.__fiber, []);
+  assert.equal(ctx.__clickAttempts, 2, "尝试次数被封顶在 2（M09：变异体为 3）");
   assert.equal(ctx.FATAL.qAutorunFired, undefined, "未送达不计入 fired 计数");
   assert.ok(String(ctx.FATAL.qAutorunErr || "").indexOf("boom") >= 0, "异常有取证");
 });
