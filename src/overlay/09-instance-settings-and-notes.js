@@ -296,12 +296,17 @@
         var sBtn = relaunchBtns[si];
         if (sBtn && sBtn.dataset && sBtn.dataset.sent === "1") { relaunchSent = true; break; }
       }
+      /* v577：仅下载/安装真正落盘时禁重启；纯检查阶段（慢网下检查可卡数分钟，待重启场景恰在
+       * 重启后头几分钟）不再禁用——重启打断检查无害（下轮 tick 重来），旧口径 busy 门让
+       * 「点击重启 ZCode」横幅配一枚点不动的按钮（2026-12-03 实机：启动 auto tick 慢网检查
+       * 期间两枚重启按钮 disabled）。 */
+      var updInstalling = !!(u && (u.installActive || u.phase === "downloading" || u.phase === "updating"));
       for (var ri = 0; ri < relaunchBtns.length; ri++) {
         var rBtn = relaunchBtns[ri];
         rBtn.hidden = relaunchDead;   // 降级为下方提示文案：浮层热更/主进程冷加载错位窗口里按钮「点了没反应」
-        /* 重启不依赖更新器：仅更新进行中禁用（u 为 null 时仍可点）。issue #548：更新恢复阶段 busy 已清零，
+        /* 重启不依赖更新器：仅下载/安装进行中禁用（u 为 null 时仍可点）。issue #548：更新恢复阶段 busy 已清零，
          * 但上一个更新器实例留下的安装进程仍存活（installActive，更新器读取时现探）时同样禁用。 */
-        rBtn.disabled = relaunchSent || !!(u && (u.busy || u.installActive)) || relaunchDead;
+        rBtn.disabled = relaunchSent || updInstalling || relaunchDead;
         rBtn.classList.toggle("zu-rr-armed", !!(u && u.restartRequired));
       }
       /* v172 待办红点 → v208 仅待重启：需重启且未查看时亮 ⚙ 与「插件更新」导航点；其他窗口经各自 syncUpdate 收敛 */
@@ -2469,6 +2474,10 @@
       if (ctxEnhBox) ctxEnhBox.checked = !!state.ctxEnh;
       var bgBadgeBox = panel.querySelector(".zu-task-bg-badge");
       if (bgBadgeBox) bgBadgeBox.checked = !!state.taskBgBadge;
+      var projRunSpinBox = panel.querySelector(".zu-proj-run-spin");
+      if (projRunSpinBox) projRunSpinBox.checked = !!state.projRunSpin;
+      var sessRunSpinBox = panel.querySelector(".zu-sess-run-spin");
+      if (sessRunSpinBox) sessRunSpinBox.checked = !!state.sessRunSpin;
       var ctxBkdBox = panel.querySelector(".zu-ctx-bkd");
       if (ctxBkdBox) ctxBkdBox.checked = !!state.ctxBkd;
       var smoothCaretBox = panel.querySelector(".zu-smooth-caret-cfg");
@@ -3668,6 +3677,18 @@
         /* v523：后台标识显示开关——纯渲染偏好；下一次对账（≤1200ms）自动摘除/补上，
          * 无需手工调 zuTbrSync（进程级文档对象，对账拍本就常驻） */
         state.taskBgBadge = t2.checked ? 1 : 0;
+        persist();
+        return;
+      }
+      if (t2.classList.contains("zu-proj-run-spin")) {
+        /* v578：项目行转圈开关——下一次对账（≤1500ms）自动摘除/补上，无需手工调 zuProjRunSync */
+        state.projRunSpin = t2.checked ? 1 : 0;
+        persist();
+        return;
+      }
+      if (t2.classList.contains("zu-sess-run-spin")) {
+        /* v578：会话行转圈开关——下一次对账（≤1500ms）换出/换回样式表里的行首抑制规则 */
+        state.sessRunSpin = t2.checked ? 1 : 0;
         persist();
         return;
       }

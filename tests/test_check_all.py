@@ -1,13 +1,17 @@
 # -*- coding: utf-8 -*-
-"""scripts/check_all.py 的行为测试：输出解析、通配展开、退出码汇总、看门狗。除一条真实失控进程外全部用替身。
+"""scripts/check_all.py 的行为测试：输出解析、通配展开、退出码汇总、看门狗、预检 DAG、选测模式、
+互斥锁、结构化报告与严格判定。除两条真实失控进程与几条真实轻量子进程外全部用替身。
 
-契约见 specs/dev-loop-speed.md：任一步失败即非零退出；--list 不起子进程；子进程起不来算那一条失败；
+契约见 specs/dev-loop-speed.md：任一步失败即非零退出；--list 不起子进程；子进程起不来算那一步失败；
 子进程输出按字节读、UTF-8 解不开再按区域代码页解；Node 子进程自带 ELECTRON_RUN_AS_NODE=1；
-看门狗按父子关系盯整棵进程树，任一进程超限即整树终止；--guard 透传退出码、被终止为 3。
+看门狗按父子关系盯整棵进程树，任一进程超限即整树终止；--guard 透传退出码、被终止为 3；
+默认/--full 恒为完整检查（没有 PASS 缓存），--changed 只在能证明覆盖面时选测，否则回退全量；
+退出码 0 但缺汇总 / 0 用例 / 被看门狗终止一律不判绿。
 """
 import contextlib
 import io
 import itertools
+import json
 import os
 import re
 import shutil
@@ -70,8 +74,8 @@ FAILED (failures=1, errors=1, skipped=2)
 """
 
 
-def _proc(code, out="", err=""):
-    return types.SimpleNamespace(returncode=code, stdout=out, stderr=err)
+def _is_python_test(cmd):
+    return any("unittest" in part for part in cmd)
 
 
 class _FakeProc:
@@ -137,7 +141,66 @@ class _StuckProc(_LiveProc):
         raise subprocess.TimeoutExpired("stuck", timeout or 0)
 
 
-def _sleep_guard(limit=50):
+class _CountingStuckProc(_StuckProc):
+    """会数自己 wait() 次数的杀不动进程：判停后的收尸只该发生一次，不能每拍轮询都重复等。"""
+
+    def __init__(self, pid):
+        super().__init__(pid)
+        self.waits = 0
+
+    def wait(self, timeout=None):
+        self.waits += 1
+        return super().wait(timeout)
+
+
+class _HandleProc:
+    """带 _handle 私有句柄的进程替身：Windows 受控启动分支（CREATE_SUSPENDED → 挂入 Job → 恢复）用。"""
+
+    def __init__(self, pid=4321, handle=99_000, with_handle=True):
+        self.pid, self.returncode, self.kills = pid, None, 0
+        if with_handle:
+            self._handle = handle
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+    def kill(self):
+        self.kills += 1
+        self.returncode = -9
+
+
+class _FakeJob:
+    """Windows Job Object 替身：记录挂入与终止事件，挂入可配置为被拒。"""
+
+    def __init__(self, available=True, assign_ok=True):
+        self.available, self.assign_ok, self.events = available, assign_ok, []
+
+    def assign_pid(self, pid):
+        self.events.append(("assign", pid))
+        return self.assign_ok
+
+    def terminate_and_close(self):
+        self.events.append(("terminate",))
+
+    def query_member_rss_kb(self):
+        return []
+
+
+def _cleanup_tempdir(tmp):
+    """容错清理测试临时目录。Windows 上刚被整树终止的子进程可能还短暂持有日志句柄，
+    立即 cleanup 会抛 WinError 32 把已通过断言的用例打成 ERROR（CI 实证）：退避重试一次，
+    再不行就尽力删除——这些都是无状态 scratch 目录，清理失败不应压过测试结论。"""
+    try:
+        tmp.cleanup()
+    except OSError:
+        _sleep(0.5)
+        shutil.rmtree(tmp.name, ignore_errors=True)
+
+
+def _sleep_guard(limit=80):
     """替下 time.sleep：看门狗循环采样超过 limit 次还没收敛就让用例红掉，而不是挂住整个测试进程。"""
     calls = []
 
@@ -147,24 +210,35 @@ def _sleep_guard(limit=50):
     return sleep
 
 
-def _fake_popen(outputs, raw=None, procs=None):
+def _fake_popen(outputs, raw=None, procs=None, quick=()):
     """outputs：{"node-test": (退出码, 文本), "python-test": (退出码, 文本)}，记录被启动的套件；
+    quick：预检步骤的 (退出码, 输出) 队列，按启动顺序取，缺省全过；
     raw：{"python-test": 字节} 时改按原始字节写（模拟按 GBK 写管道的子进程）；
     procs：{"node-test": 进程替身} 时该套件改用指定的替身。"""
-    started, envs = [], []
+    started, calls, envs = [], [], []
+    queue = list(quick)
 
     def popen(cmd, cwd, stdout, stderr, env, creationflags):
-        key = "node-test" if "--test" in cmd else "python-test"
+        calls.append(cmd)
         envs.append(env)
+        if "--test" in cmd:
+            key = "node-test"
+        elif _is_python_test(cmd):
+            key = "python-test"
+        else:
+            code, text = queue.pop(0) if queue else (0, "")
+            stdout.write(text)
+            stdout.flush()
+            return _FakeProc(code)
+        started.append(key)
         if raw and key in raw:
             stdout.flush()
             stdout.buffer.write(raw[key])
         else:
             stdout.write(outputs[key][1])
             stdout.flush()
-        started.append(key)
         return (procs or {}).get(key) or _FakeProc(outputs[key][0])
-    return popen, started, envs
+    return popen, started, calls, envs
 
 
 def _wait_for_child(ppid, suffix, timeout=10.0):
@@ -184,7 +258,22 @@ def _kill_recorder():
     return killed, mock.patch.object(check_all, "_kill", side_effect=killed.append)
 
 
-GREEN = {"node-test": (0, "# tests 1\n# pass 1\n# fail 0\n# skipped 0\n"),
+def _assert_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        raise AssertionError(f"pid {pid} 应当还活着")
+
+
+def _forget(pid_file):
+    """用例失败时的兜底清理：别把 60 秒的孙进程留成孤儿。"""
+    try:
+        os.kill(int(pid_file.read_text().strip()), 9)
+    except (OSError, ValueError):
+        pass
+
+
+GREEN = {"node-test": (0, "# tests 1\n# pass 1\n# fail 0\n# skipped 0\n# cancelled 0\n"),
          "python-test": (0, "Ran 1 test in 0.001s\n\nOK\n")}
 RUNNER, CHILD, GRANDCHILD, STRANGER, ORPHAN = 700001, 700002, 700003, 700004, 700005
 PY_ROOT, PY_CHILD = 800001, 800002
@@ -200,6 +289,35 @@ WATCH_TABLE = [
 PY_TABLE = WATCH_TABLE + [(PY_ROOT, 1, 120_000, "python -m unittest"), (PY_CHILD, PY_ROOT, 1_000, "python child")]
 # 同样两棵树，但都在上限以内
 LEAN_TABLE = [WATCH_TABLE[0], WATCH_TABLE[1], PY_TABLE[-2], PY_TABLE[-1]]
+
+
+def _canned_plan(decision="CHANGED", node=("tests/js-scan.test.cjs",), python=("tests/test_model_load.py",)):
+    """替身选测计划：形状与 scripts/check_impact.plan_impact 的返回一致。"""
+    all_node = ["tests/js-scan.test.cjs", "tests/live-window-lock.test.cjs", "tests/pet-parse.test.cjs"]
+    all_py = ["tests/test_model_load.py", "tests/test_deploy_hot.py"]
+    full = decision == "FULL_FALLBACK"
+    return {
+        "schema_version": 1, "decision": decision,
+        "fallback_reason": "high_risk_path:inject-main.cjs" if full else None,
+        "base_ref": "refs/remotes/fork/main", "base_sha": "b" * 40, "merge_base": "b" * 40, "head_sha": "c" * 40,
+        "changed_files": [{"path": "src/pet/00-pet.cjs", "statuses": ["M"]}], "matched_rules": [] if full else ["fam_pet"],
+        "dependency_groups": [], "required_quick_ids": [],
+        "discovered_node_files": all_node, "discovered_python_files": all_py,
+        "selected_node_files": all_node if full else list(node),
+        "selected_python_files": all_py if full else list(python),
+        "selection_skipped_node": 0, "selection_skipped_python": 0, "explain": [],
+    }
+
+
+class _FakeLock:
+    waited_seconds = 0.0
+    lock_path = Path("zusage-check-heavy.lock")
+
+    def __init__(self):
+        self.released = 0
+
+    def release(self):
+        self.released += 1
 
 
 class CheckAllParseTests(unittest.TestCase):
@@ -258,6 +376,59 @@ class CheckAllParseTests(unittest.TestCase):
             (root / "tests" / "only.test.cjs").write_text("// x\n", encoding="utf-8")
             self.assertEqual([Path(p).name for p in check_all.node_test_files(root)], ["only.test.cjs"])
 
+    def test_node_test_files_default_root_follows_the_module_variable_at_call_time(self):
+        # 借用别的工作树的脚本时把 ROOT 指过去：无参调用必须跟着走（原先默认参数在导入时就绑死了）
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(check_all, "ROOT", Path(tmp)):
+            (Path(tmp) / "tests").mkdir()
+            (Path(tmp) / "tests" / "only.test.cjs").write_text("// x\n", encoding="utf-8")
+            self.assertEqual([Path(p).name for p in check_all.node_test_files()], ["only.test.cjs"])
+
+    def test_relative_test_paths_are_repo_relative_posix(self):
+        files = check_all.relative_test_paths(check_all.node_test_files())
+        self.assertGreater(len(files), 100)
+        self.assertTrue(all(f.startswith("tests/") and f.endswith(".test.cjs") and "\\" not in f for f in files), files[:3])
+        # 相对路径原样保留、反斜杠归一成斜杠（Windows 上的调用方可以两种形式都给）
+        self.assertEqual(check_all.relative_test_paths(["tests/a.test.cjs", "tests\\b.test.cjs"]),
+                         ["tests/a.test.cjs", "tests/b.test.cjs"])
+        # 仓库外的绝对路径原样保留为 POSIX 绝对路径（不能变成空串混进命令行），仓库内的归一成相对
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = Path(tmp) / "elsewhere" / "x.test.cjs"
+            self.assertEqual(check_all.relative_test_paths([str(outside), "tests/kept.test.cjs"]),
+                             [outside.as_posix(), "tests/kept.test.cjs"])
+
+    def test_mkdtemp_bounded_retries_only_on_name_clashes_and_fails_fast_on_acl(self):
+        # stdlib mkdtemp/mkstemp 在 Windows 受 ACL 保护目录会吞掉 PermissionError 无限重试（issue #360）：
+        # 这里 PermissionError 单次快错，只有重名（FileExistsError）才换名重试
+        real_mkdir = check_all.os.mkdir
+        attempts = {"n": 0}
+
+        def flaky_mkdir(path, mode):
+            attempts["n"] += 1
+            if attempts["n"] <= 2:
+                raise FileExistsError()
+            real_mkdir(path, mode)
+
+        with mock.patch.object(check_all.os, "mkdir", side_effect=flaky_mkdir):
+            made = Path(check_all._mkdtemp_bounded("zusage-check-"))
+        self.addCleanup(shutil.rmtree, made, ignore_errors=True)
+        self.assertTrue(made.is_dir())
+        self.assertEqual(attempts["n"], 3, "前两次重名换名，第三次建成")
+        with mock.patch.object(check_all.os, "mkdir", side_effect=PermissionError(13, "acl 只读")), \
+                self.assertRaises(PermissionError):
+            check_all._mkdtemp_bounded("zusage-check-")
+        with mock.patch.object(check_all.os, "mkdir", side_effect=FileExistsError()), self.assertRaises(FileExistsError):
+            check_all._mkdtemp_bounded("zusage-check-")   # 撞满 16 次给得出明确错误，而不是挂起
+        with mock.patch.object(check_all.os, "open", side_effect=PermissionError(13, "acl 只读")), \
+                self.assertRaises(PermissionError):
+            check_all._mkstemp_bounded(".check-report-", tempfile.gettempdir(), ".tmp")
+
+    def test_node_batches_never_drop_a_file_and_default_to_one_batch(self):
+        files = [f"tests/file-{i:03d}.test.cjs" for i in range(400)]
+        self.assertEqual(check_all.node_batches(files), [files])   # 真实规模：单批
+        tiny = check_all.node_batches(files, soft_limit=2000)
+        self.assertGreater(len(tiny), 1)
+        self.assertEqual([f for batch in tiny for f in batch], files, "分批后的并集必须与输入逐项相同、顺序不变")
+
     def test_decode_output_reads_utf8_first_and_falls_back_to_the_locale_code_page(self):
         text = "失败：用例名\n"
         self.assertEqual(check_all.decode_output(text.encode("utf-8")), text)
@@ -276,9 +447,100 @@ class CheckAllParseTests(unittest.TestCase):
     def test_test_commands_carry_the_tap_reporter_and_the_current_interpreter(self):
         node, py = check_all.test_commands("node")
         self.assertIn("--test-reporter=tap", node[2])
-        self.assertTrue(all(arg.endswith(".test.cjs") for arg in node[2][4:]), "通配在脚本里展开成具体文件")
-        self.assertGreater(len(node[2]) - 4, 100, "应收集到仓库里的全部 Node 测试文件")
+        self.assertTrue(all(arg.endswith(".test.cjs") for arg in node[2][3:]), "通配在脚本里展开成具体文件")
+        self.assertGreater(len(node[2]) - 3, 100, "应收集到仓库里的全部 Node 测试文件")
         self.assertEqual(py[2][:5], [check_all.sys.executable, "-B", "-m", "unittest", "discover"])
+
+    def test_test_commands_bounded_concurrency_and_selection(self):
+        node, py = check_all.test_commands("node", jobs=4, concurrency_flag=True)
+        self.assertEqual(node[2][:4], ["node", "--test", "--test-concurrency=4", "--test-reporter=tap"])
+        node_sel, py_sel = check_all.test_commands("node", ["tests/a.test.cjs", "tests/b.test.cjs"],
+                                                   ["tests/test_a.py", "tests/test_b.py"], jobs=2)
+        self.assertEqual(node_sel[2][-2:], ["tests/a.test.cjs", "tests/b.test.cjs"])
+        self.assertIn("--test-concurrency=2", node_sel[2])
+        # 选测的 Python：经标准 unittest.main 加载选中模块，导入路径与 discover 一致（tests/ 入 sys.path、不带包前缀）
+        self.assertEqual(py_sel[2][:4], [check_all.sys.executable, "-B", "-c", check_all._PY_RUNNER])
+        self.assertEqual(py_sel[2][4:], ["tests/test_a.py", "tests/test_b.py"])
+        self.assertIn('sys.path.insert(0, os.path.abspath("tests"))', check_all._PY_RUNNER)
+        self.assertIn("unittest.main(module=None", check_all._PY_RUNNER)
+        # 某一语言一个文件都没选中：不生成该语言的命令，而不是跑一个空集合
+        only_py, = check_all.test_commands("node", [], ["tests/test_a.py"])
+        self.assertEqual(only_py[3], "python-test")
+
+    def test_test_commands_fall_back_to_one_controlled_process_per_file(self):
+        # 目标 Node 不支持 --test-concurrency（或命令行超长）：每个文件一个受控进程，不带该旗标，由本脚本限流
+        steps = check_all.test_commands("node", ["tests/a.test.cjs", "tests/b.test.cjs"], ["tests/test_a.py"], jobs=3,
+                                        concurrency_flag=False)
+        node_steps = [step for step in steps if step[3].startswith("node-test")]
+        self.assertEqual([step[3] for step in node_steps], ["node-test-001", "node-test-002"])
+        self.assertEqual(node_steps[0][2], ["node", "--test", "--test-reporter=tap", "tests/a.test.cjs"])
+        self.assertFalse(any("--test-concurrency" in part for step in steps for part in step[2]))
+        long_names = ["tests/" + "x" * 300 + f"{i}.test.cjs" for i in range(200)]
+        split = [step for step in check_all.test_commands("node", long_names, [], jobs=2, concurrency_flag=True)
+                 if step[3].startswith("node-test")]
+        self.assertGreater(len(split), 1)
+        self.assertEqual([step[2][-1] for step in split], long_names, "分批逐文件执行时文件一个不少、顺序不变")
+
+    def test_slow_files_are_scheduled_first_without_changing_the_set(self):
+        files = check_all.relative_test_paths(check_all.node_test_files())
+        ordered = check_all.order_node_files_lpt(files)
+        self.assertEqual(sorted(ordered), sorted(files), "重排只改顺序，不改集合")
+        self.assertEqual(ordered[:3], ["tests/overlay-pill-theme-compact-speed-slot.test.cjs",
+                                       "tests/overlay-pill-theme-speed-slot.test.cjs", "tests/overlay-pill-theme.test.cjs"],
+                         "实证最慢的三个文件排最前（原单文件按顶层用例拆出来的三个）")
+        rest = ordered[len(check_all._SLOW_NODE_PRIORITY):]
+        self.assertEqual(rest, sorted(rest), "其余文件维持字典序")
+        for name in check_all._SLOW_NODE_PRIORITY:
+            self.assertIn(name, files, f"优先表里的 {name} 必须是真实存在的测试文件")
+        node, _ = check_all.test_commands("node", lpt=True)
+        self.assertEqual(node[2][3], "tests/overlay-pill-theme-compact-speed-slot.test.cjs")
+
+
+class CheckAllJudgeTests(unittest.TestCase):
+    """严格判定：退出码 0 不足以判绿（没有可信的测试汇总就不能声称通过）。"""
+
+    def test_green_requires_summary_and_at_least_one_test(self):
+        self.assertTrue(check_all.judge_suite(True, 0, GREEN["node-test"][1], None)["ok"])
+        self.assertTrue(check_all.judge_suite(False, 0, GREEN["python-test"][1], None)["ok"])
+        self.assertEqual(check_all.judge_suite(True, 0, "# tests 0\n# pass 0\n# fail 0\n", None)["why"], "zero-tests")
+        self.assertEqual(check_all.judge_suite(False, 0, "Ran 0 tests in 0.000s\n\nOK\n", None)["why"], "zero-tests")
+        self.assertEqual(check_all.judge_suite(True, 0, "some crash text\n", None)["why"], "missing-summary")
+        self.assertEqual(check_all.judge_suite(False, 0, "OK\n", None)["why"], "missing-summary")
+
+    def test_watchdog_reason_wins_over_a_zero_exit_code(self):
+        judged = check_all.judge_suite(False, 0, GREEN["python-test"][1], "超过时限")
+        self.assertEqual((judged["ok"], judged["why"]), (False, "terminated:超过时限"))
+        judged = check_all.judge_suite(True, 0, GREEN["node-test"][1], "pid 1 常驻内存 9 MB 超过上限 1 MB")
+        self.assertFalse(judged["ok"])
+
+    def test_cancelled_tests_and_nonzero_exit_are_failures(self):
+        text = "# tests 2\n# pass 1\n# fail 0\n# cancelled 1\n"
+        self.assertEqual(check_all.judge_suite(True, 1, text, None)["why"], "nonzero-exit")
+        self.assertEqual(check_all.judge_suite(True, 0, text, None)["why"], "cancelled-tests:1")
+        self.assertEqual(check_all.judge_suite(True, 1, "boom\n", None)["why"], "nonzero-exit")
+        self.assertEqual(check_all.judge_suite(True, 0, TAP, None)["why"], "failed-tests:3")
+
+    def test_suite_seconds_spans_from_first_start_to_last_end(self):
+        # 多批受控执行：耗时是首启到末终的墙钟跨度，不是最长一批的耗时（串行批次会把它低报成单批时长）
+        parts = [{"began": 0.0, "seconds": 5.0}, {"began": 5.0, "seconds": 7.0}, {"began": 2.0, "seconds": 1.0}]
+        self.assertAlmostEqual(check_all._suite_seconds(parts), 12.0)
+        self.assertAlmostEqual(check_all._suite_seconds([{"began": 3.0, "seconds": 4.0}]), 4.0)
+        self.assertEqual(check_all._suite_seconds([]), 0.0)
+
+    def test_suite_complete_requires_every_planned_batch(self):
+        # 没执行的批次不能算「跑完」：1/2 批或 0/2 批都不完整；空计划也不构成完整
+        record = {"code": 0}
+        self.assertTrue(check_all.suite_complete(["a"], [record]))
+        self.assertFalse(check_all.suite_complete(["a", "b"], [record]), "只跑到 1/2 批不是完整")
+        self.assertFalse(check_all.suite_complete(["a", "b"], []), "0/2 批更不是完整")
+        self.assertFalse(check_all.suite_complete([], [record]), "空计划不构成完整")
+        self.assertFalse(check_all.suite_complete(["a"], []))
+
+    def test_top_level_durations_ignore_nested_subtests(self):
+        text = ("# Subtest: slow parent\nok 3 - slow parent\n  ---\n  duration_ms: 5000.5\n  type: 'test'\n  ...\n"
+                "    ok 1 - fast child\n      ---\n      duration_ms: 12\n      ...\n"
+                "ok 4 - quick\n  ---\n  duration_ms: 30\n  ...\n")
+        self.assertEqual(check_all.parse_tap_top_durations(text), [(5000.5, "slow parent", False), (30.0, "quick", False)])
 
 
 _TERMINATE_SIGNALS = tuple(getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name))
@@ -302,48 +564,69 @@ class _HandlerLeakGuard:
                 signal.signal(sig, handler)
         self.assertEqual(leaked, [], "本用例给测试进程装上了 SIGTERM / SIGHUP 处理器：直调 check_all.main() 要打 _install_terminate_handlers 的空桩")
 
+    def _patch(self, target, **kwargs):
+        patcher = mock.patch.object(check_all, target, **kwargs)
+        value = patcher.start()
+        self.addCleanup(patcher.stop)
+        return value
+
 
 class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
     def setUp(self):
+        # 两个目录都要在打桩之前建好：TemporaryDirectory() 内部也走 tempfile.mkdtemp，打桩之后再建的
+        # 临时目录全都会变成同一个（工作目录），--quick 收尾清理时连测试自己的文件一起删掉
         self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        patcher = mock.patch.object(check_all.tempfile, "mkdtemp", return_value=self._tmp.name)
-        patcher.start()
+        self.addCleanup(_cleanup_tempdir, self._tmp)
+        self._scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(_cleanup_tempdir, self._scratch)
+        patcher = mock.patch.object(check_all, "_mkdtemp_bounded", return_value=self._tmp.name)
+        self.mkdtemp_mock = patcher.start()
         self.addCleanup(patcher.stop)
         super().setUp()
+        # 完整/选测检查的三个外部接缝全部打桩：跨 worktree 互斥锁、运行前后快照、Node 并发旗标探测
+        self.lock = _FakeLock()
+        self.lock_mock = self._patch("_acquire_heavy_lock", return_value=self.lock)
+        self.snapshot_mock = self._patch("_snapshot", return_value={"ok": True, "digest": "d" * 64, "head_sha": "c" * 40})
+        self._patch("_probe_node", return_value=(True, "v0.0.0"))
+        self._patch("_install_terminate_handlers")   # 单测跑在测试进程里：不真给它装信号处理器
 
     def _run(self, argv, quick_outputs=(), test_outputs=None, raw=None, table=False, procs=None):
-        """quick_outputs：快检查各命令的 (退出码, 输出)，按调用顺序取；缺省全过。
-        table：喂给看门狗的进程表；False 表示不碰 ps_table（既有用例的进程替身 pid 取不到，等于没看门狗）。"""
+        """quick_outputs：预检各命令的 (退出码, 输出)，按启动顺序取；缺省全过。
+        table：喂给看门狗的进程表；False 表示不碰 ps_table（既有用例的进程替身 pid 取不到，等于没看门狗）。
+        返回 (退出码, 输出, 被启动的命令, 被启动的测试套件, 子进程环境)。"""
         out = io.StringIO()
-        queue = list(quick_outputs)
-        calls = []
-
-        def run(cmd, cwd, capture_output, env, creationflags):
-            calls.append(cmd)
-            code, text = queue.pop(0) if queue else (0, "")
-            return _proc(code, text, "")
-
-        popen, started, envs = _fake_popen(test_outputs or {}, raw, procs)
-        patches = [mock.patch.object(check_all, "_sleep", _sleep_guard()),
-                   mock.patch.object(check_all, "_install_terminate_handlers")]   # 单测跑在测试进程里：不真给它装信号处理器
-        if table is not False:
-            patches.append(mock.patch.object(check_all, "ps_table", return_value=table))
-        with contextlib.redirect_stdout(out), contextlib.ExitStack() as stack:
-            for patcher in patches:
-                stack.enter_context(patcher)
-            code = check_all.main(list(argv), run=run, popen=popen)
+        popen, started, calls, envs = _fake_popen(test_outputs or {}, raw, procs, quick_outputs)
+        self._patch("_sleep", side_effect=_sleep_guard())
+        self._patch("ps_table", return_value=None if table is False else table)   # None 等价于取不到进程表，也省掉每轮真实起 ps
+        with contextlib.redirect_stdout(out):
+            code = check_all.main(list(argv), popen=popen)
         return code, out.getvalue(), calls, started, envs
+
+    def _userscript_steps(self, calls):
+        """预检里与油猴脚本有关的 (构建, [语法检查…], 核对) 三组命令，按各自脚本名辨认。"""
+        script = "scripts/build_mobile_userscript.py"
+        build = [call for call in calls if script in call and "--check" not in call]
+        check = [call for call in calls if script in call and "--check" in call]
+        syntax = [call for call in calls if call[1:2] == ["--check"] and any(
+            call[-1].endswith(name) for name in check_all.USERSCRIPTS)]
+        return build, syntax, check
+
+    # ---- --list / --plan / 参数校验 ----
 
     def test_list_prints_commands_and_starts_nothing(self):
         def forbidden(*_args, **_kwargs):
             raise AssertionError("--list 不应起任何子进程")
-        code, out, calls, started, _ = self._run(["--list"])
-        self.assertEqual((code, calls, started), (0, [], []))
-        lines = out.splitlines()
+        out = io.StringIO()
+        self._patch("_mkdtemp_bounded", side_effect=AssertionError("--list 不建临时目录"))
+        self._patch("_probe_node", side_effect=AssertionError("--list 不探测 Node"))
+        self._patch("_plan", side_effect=AssertionError("--list 不读 Git 计划"))
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(check_all.main(["--list"], popen=forbidden), 0)
+        lines = out.getvalue().splitlines()
         self.assertEqual(sum(1 for line in lines if line.startswith("node --check ")),
                          len(check_all.SYNTAX_TARGETS) + len(check_all.USERSCRIPTS))
-        self.assertEqual(sum(1 for line in lines if "--check" in line and "node" not in line), 9)   # 主干 4 条 + build_sysmon.py --check + build_pet.py --check + UI 一致性棘轮 + UI Lab 同源校验
+        # 主干 3 条（sync_plugin 内含五个构建校验、UI 一致性棘轮、UI Lab 同源校验）+ 油猴只读核对
+        self.assertEqual(sum(1 for line in lines if "--check" in line and "node" not in line), 4)
         self.assertEqual(sum(1 for line in lines if "--test-reporter=tap" in line), 1)
         self.assertEqual(sum(1 for line in lines if "unittest discover" in line), 1)
         # 油猴脚本三步只列命令：目录用占位串，不为列命令建临时目录，也不指向仓库根的产物
@@ -351,35 +634,140 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(len(userscript), 2)
         self.assertTrue(all("<临时目录>" in line for line in userscript), userscript)
         self.assertTrue(any(line.startswith("node --check <临时目录>") for line in lines), lines)
-        self.assertNotIn(str(self._tmp.name), out, "--list 不建临时目录")
+        self.assertNotIn(str(self._tmp.name), out.getvalue(), "--list 不建临时目录")
+
+    def test_quick_list_only_lists_precheck_commands(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(check_all.main(["--quick", "--list"], popen=None), 0)
+        lines = out.getvalue().splitlines()
+        self.assertFalse(any("--test-reporter" in line or "unittest" in line for line in lines))
+        self.assertEqual(len(lines), len(check_all.SYNTAX_TARGETS) + len(check_all.consistency_commands()) + 4)
+
+    def test_plan_is_read_only_and_starts_nothing(self):
+        def forbidden(*_args, **_kwargs):
+            raise AssertionError("--plan 不应起任何子进程")
+        out = io.StringIO()
+        self._patch("tempfile", **{"mkdtemp.side_effect": AssertionError("--plan 不建临时目录")})
+        self.lock_mock.side_effect = AssertionError("--plan 不拿锁")
+        plan = self._patch("_plan", return_value=_canned_plan())
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(check_all.main(["--plan", "--base", "fork/main"], popen=forbidden), 0)
+        plan.assert_called_once_with("fork/main")
+        self.assertIn("[计划] CHANGED · BASE=bbbbbbbb (refs/remotes/fork/main)", out.getvalue())
+        self.assertIn("Node 1/3 · Python 1/2", out.getvalue())
+
+    def test_conflicting_or_invalid_arguments_are_usage_errors(self):
+        def forbidden(*_args, **_kwargs):
+            raise AssertionError("参数非法时不应启动任何子进程")
+        self._patch("_install_terminate_handlers")   # 用法错误也是直调 main()：同样不给测试进程装信号处理器
+        cases = [(["--changed", "--list"], "不能与 --list 同用"),
+                 (["--plan", "--list"], "不能与 --list 同用"),
+                 (["--quick", "--full"], "不能同时使用"),
+                 (["--quick", "--changed"], "不能同时使用"),
+                 (["--plan", "--changed"], "不能同时使用"),
+                 (["--base", "fork/main"], "--base 只配合"),
+                 (["--jobs", "0"], "必须是正整数"),
+                 (["--jobs", "abc"], "必须是正整数"),
+                 (["--run-timeout", "-5"], "非负的有限秒数"),
+                 (["--run-timeout", "nan"], "非负的有限秒数"),
+                 (["--run-timeout", "inf"], "非负的有限秒数"),
+                 (["--lock-timeout", "nan"], "非负的有限秒数")]
+        for argv, message in cases:
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()) as err:
+                try:
+                    code = check_all.main(argv, popen=forbidden)
+                except SystemExit as exc:
+                    code = exc.code   # argparse 的类型错误直接 SystemExit(2)；互斥 / 搭配错误由 _validate_args 返回 2
+                self.assertEqual(code, 2)
+                self.assertIn(message, err.getvalue())
+
+    def test_report_json_refuses_to_overwrite_a_tracked_file(self):
+        def forbidden(*_args, **_kwargs):
+            raise AssertionError("报告路径非法时不应启动任何子进程")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = check_all.main(["--quick", "--report-json", str(ROOT / "README.md")], popen=forbidden)
+        self.assertEqual(code, 2)
+        self.assertIn("拒绝覆盖仓库已跟踪的文件", err.getvalue())
+        self.assertTrue((ROOT / "README.md").is_file())
+        # 大小写不敏感文件系统（macOS APFS、Windows NTFS）上 readme.md 会真的盖掉 README.md：按 casefold 拒绝
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = check_all.main(["--quick", "--report-json", str(ROOT / "readme.md")], popen=forbidden)
+        self.assertEqual(code, 2)
+        self.assertIn("拒绝覆盖仓库已跟踪的文件：README.md", err.getvalue())
+        self.assertTrue((ROOT / "README.md").is_file())
+        # 目标是目录：不是报告能落的地方
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = check_all.main(["--quick", "--report-json", str(ROOT / "tests")], popen=forbidden)
+        self.assertEqual((code, "它是目录" in err.getvalue()), (2, True))
+        # git 异常拿不到跟踪集：宁可拒写也不能放行（fail-closed），并且不启动任何子进程
+        with mock.patch.object(check_all._impact, "_git_run", return_value=(128, b"", b"boom")), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code = check_all.main(["--quick", "--report-json", str(ROOT / "untracked-report.json")], popen=forbidden)
+        self.assertEqual((code, "拿不到仓库跟踪文件清单" in err.getvalue()), (2, True))
+
+    # ---- 预检 ----
 
     def test_quick_failure_stops_and_exits_non_zero(self):
         code, out, calls, started, _ = self._run(["--quick"], quick_outputs=[(0, ""), (1, "SyntaxError: boom\n")])
         self.assertEqual(code, 1)
         self.assertIn("[失败] node --check inject-main.cjs", out)
         self.assertIn("SyntaxError: boom", out)
-        self.assertEqual(len(calls), 2, "第一条失败之后不再跑后面的快检查")
+        self.assertEqual(len(calls), 2, "第一条失败之后不再跑后面的预检")
         self.assertEqual(started, [])
+        self.assertIn("[结果] FAILED（预检未通过）", out)
 
     def test_quick_pass_exits_zero_without_tests(self):
-        code, out, _, started, _ = self._run(["--quick"])
+        code, out, calls, started, _ = self._run(["--quick"])
         self.assertEqual(code, 0)
         self.assertIn("fastfetch-manager.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("pet-library.cjs", check_all.SYNTAX_TARGETS)
         self.assertEqual(len(check_all.SYNTAX_TARGETS), 7)
         root_syntax = len(check_all.syntax_commands("node"))
-        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 9 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 9 条
+        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 4 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 3 条 + 油猴核对 1 条
         self.assertIn("全部通过", out)
+        self.assertIn("[结果] QUICK PASS（只是预检，不是行为回归）", out)
         self.assertEqual(started, [])
+        self.assertFalse(Path(self._tmp.name).exists(), "--quick 跑完清掉工作目录")
+        self.lock_mock.assert_not_called()
 
-    def _userscript_steps(self, calls):
-        """快检查里与油猴脚本有关的 (构建, [语法检查…], 核对) 三组命令，按各自脚本名辨认。"""
-        script = "scripts/build_mobile_userscript.py"
-        build = [call for call in calls if script in call and "--check" not in call]
-        check = [call for call in calls if script in call and "--check" in call]
-        syntax = [call for call in calls if call[1:2] == ["--check"] and any(
-            call[-1].endswith(name) for name in check_all.USERSCRIPTS)]
-        return build, syntax, check
+    def test_each_builder_is_verified_exactly_once_through_sync_plugin(self):
+        # 去重契约：五个构建校验只在 sync_plugin.py --check 的进程内各跑一次，不再单独起五个 build_*.py --check
+        code, _, calls, _, _ = self._run(["--quick"])
+        self.assertEqual(code, 0)
+        sync, = [call for call in calls if "sync_plugin.py" in call]
+        self.assertEqual(sync[2:], ["sync_plugin.py", "--check"])
+        self.assertEqual([call for call in calls if any(part.startswith("build_") and "mobile" not in part for part in call)], [])
+        self.assertEqual([c[3] for c in check_all.consistency_commands()], ["sync_plugin", "check_ui_consistency", "ui_lab_build"])
+
+    def test_builder_failure_markers_from_the_real_sync_plugin_are_recognised(self):
+        # 两个文件各自的用例都绿、合起来却不认得对方就会退回一条笼统的失败：钉住 check_all 的正则与
+        # sync_plugin 的真实输出（构建校验失败 / 缺构建脚本两种标记）
+        sync = load_module("sync_plugin_for_check_all_markers", ROOT / "sync_plugin.py")
+        failing = mock.MagicMock()
+        failing.main.return_value = 1
+        out = io.StringIO()
+        with mock.patch.object(sync, "_load_module", return_value=failing), contextlib.redirect_stdout(out):
+            self.assertFalse(sync._maybe_build_bundles(ROOT, check_only=True))
+        self.assertEqual(check_all._builder_failure_name("sync_plugin", out.getvalue()), "build_overlay.py --check")
+        # 残缺树（一个构建器都没有）：助手按旧语义静默跳过、返回成功——「缺构建脚本」的失败点名在 CLI 层，
+        # 由 test_plugin_package 的 test_sync_plugin_check_never_skips_a_missing_builder 守护
+        with tempfile.TemporaryDirectory() as tmp:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertTrue(sync._maybe_build_bundles(tmp, check_only=True))
+            self.assertEqual(out.getvalue(), "")
+        self.assertIsNone(check_all._builder_failure_name("node-check-overlay.js", out.getvalue()), "别的步骤不做这种归因")
+
+    def test_sync_plugin_builder_failure_is_named_after_the_builder(self):
+        # sync_plugin.py --check 在进程内跑构建器：失败要归到具体构建器名下，诊断不混成一条
+        # （第 8 个预检命令 = 7 个根产物语法之后的 sync_plugin.py --check）
+        failing = (1, "model-puller.cjs 与 src/puller/ 模块源码不一致\n构建校验失败: scripts/build_puller.py --check\n")
+        code, out, _, started, _ = self._run(["--quick"], quick_outputs=[(0, "")] * 7 + [failing])
+        self.assertEqual(code, 1)
+        self.assertIn("[失败] build_puller.py --check（后面的检查没有跑）", out)
+        self.assertIn("model-puller.cjs 与 src/puller/ 模块源码不一致", out)
+        self.assertEqual(started, [])
 
     def test_userscripts_are_built_checked_and_verified_in_a_scratch_directory(self):
         # 油猴产物不入库：check_all 不读仓库根的 .user.js，而是按当前源码构建到临时目录，
@@ -405,15 +793,14 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         out = Path(self._tmp.name) / check_all.USERSCRIPT_DIR
         out.mkdir()
         (out / "zusage-mobile.user.js").write_bytes(b"// built\n")
-        outputs = {"node-test": (0, "# tests 0\n# pass 0\n# fail 0\n# skipped 0\n"),
-                   "python-test": (0, "Ran 0 tests in 0.001s\n\nOK\n")}
-        code, _, _, started, _ = self._run([], test_outputs=outputs)
+        code, _, _, started, _ = self._run([], test_outputs=GREEN)
         self.assertEqual((code, started), (0, ["node-test", "python-test"]))
         self.assertFalse(out.exists(), "构建产物用完即删")
         self.assertTrue((Path(self._tmp.name) / "node-test.log").is_file(), "测试日志保留在同一工作目录")
+        self.assertTrue((Path(self._tmp.name) / "python-test.log").is_file())
 
     def test_userscript_build_failure_stops_before_syntax_check_and_cleans_up(self):
-        # 根产物语法（含 sysmon-client.cjs、fastfetch-manager.cjs）+ 桌面一致性（含 build_sysmon.py / build_pet.py --check、UI 一致性棘轮与 UI Lab 同源校验）通过后，下一条油猴脚本构建失败
+        # 根产物语法 + 桌面一致性（sync_plugin / UI 棘轮 / UI Lab）通过后，下一条油猴脚本构建失败
         prefix = len(check_all.syntax_commands("node")) + len(check_all.consistency_commands())
         code, out, calls, started, _ = self._run(["--quick"], quick_outputs=[(0, "")] * prefix + [(1, "mobile 分片命名须匹配\n")])
         self.assertEqual(code, 1)
@@ -425,11 +812,11 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
 
     def test_missing_node_is_a_named_failure_with_a_hint(self):
         # Windows 开发机 PATH 里没有 node：默认 --node 起不来，要给指路而不是一段 WinError 2 的 traceback
-        def missing(cmd, cwd, capture_output, env, creationflags):
+        def missing(cmd, cwd, stdout, stderr, env, creationflags):
             raise FileNotFoundError(2, "系统找不到指定的文件。", "node")
         out = io.StringIO()
-        with mock.patch.object(check_all, "_install_terminate_handlers"), contextlib.redirect_stdout(out):   # 单测跑在测试进程里：不真给它装信号处理器
-            code = check_all.main(["--quick"], run=missing, popen=None)
+        with contextlib.redirect_stdout(out):
+            code = check_all.main(["--quick"], popen=missing)
         self.assertEqual(code, 1)
         self.assertIn("[失败] node --check overlay.js", out.getvalue())
         self.assertIn("--node", out.getvalue())
@@ -437,13 +824,14 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
 
     def test_children_get_electron_run_as_node(self):
         # --node 指向宿主的 ZCode.exe 时，子进程缺 ELECTRON_RUN_AS_NODE=1 会以客户端身份启动
-        outputs = {"node-test": (0, "TAP version 13\n# tests 0\n# pass 0\n# fail 0\n# skipped 0\n"),
-                   "python-test": (0, "Ran 0 tests in 0.001s\n\nOK\n")}
         with mock.patch.dict(check_all.os.environ, {"ELECTRON_RUN_AS_NODE": ""}):
-            code, _, _, started, envs = self._run([], test_outputs=outputs)
+            code, _, _, started, envs = self._run([], test_outputs=GREEN)
             self.assertEqual(check_all.os.environ["ELECTRON_RUN_AS_NODE"], "", "不改 os.environ，只改子进程的环境")
         self.assertEqual((code, started), (0, ["node-test", "python-test"]))
-        self.assertEqual([env["ELECTRON_RUN_AS_NODE"] for env in envs], ["1", "1"])
+        self.assertGreaterEqual(len(envs), 2)
+        self.assertEqual({env["ELECTRON_RUN_AS_NODE"] for env in envs}, {"1"}, "预检与两套测试的每个子进程都带")
+
+    # ---- 结果汇总与严格判定 ----
 
     def test_gbk_child_output_is_decoded_for_the_summary(self):
         # 默认代码页下的 Python 测试进程按 GBK 写日志：没解析到用例时打印的末尾输出必须是原文。
@@ -451,7 +839,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         # 都有区分力，不依赖跑它的机器恰是中文 Windows
         gbk = "导入失败：模块不存在\n".encode("gbk")
         with mock.patch.object(check_all.locale, "getpreferredencoding", lambda do_setlocale=False: "cp936"):
-            code, out, _, started, _ = self._run([], test_outputs={"node-test": (0, "# tests 0\n# fail 0\n"),
+            code, out, _, _, _ = self._run([], test_outputs={"node-test": (0, GREEN["node-test"][1]),
                                                                  "python-test": (1, "")}, raw={"python-test": gbk})
         self.assertEqual(code, 1)
         self.assertIn("导入失败：模块不存在", out)
@@ -479,6 +867,19 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertIn("[通过] node --test：共 8，失败 0，跳过 1，退出码 0", out)
         self.assertIn("[通过] python -m unittest：共 3，失败 0，跳过 1，退出码 0", out)
         self.assertIn("全部通过", out)
+        self.assertIn("[结果] FULL PASS", out)
+        self.lock_mock.assert_called_once_with("full", check_all.DEFAULT_LOCK_TIMEOUT_S)
+        self.assertEqual(self.lock.released, 1, "拿到的锁必须释放")
+
+    def test_zero_tests_with_a_zero_exit_code_is_not_a_pass(self):
+        # 测试进程正常退出却一个用例都没跑（收集失败、夹具出错后静默跳过）：不能判绿
+        code, out, _, _, _ = self._run([], test_outputs={"node-test": (0, "# tests 0\n# pass 0\n# fail 0\n"),
+                                                         "python-test": (0, "Ran 0 tests in 0.001s\n\nOK\n")})
+        self.assertEqual(code, 1)
+        self.assertIn("[失败] node --test：共 0，失败 0，跳过 0，退出码 0", out)
+        self.assertIn("没有可信的测试汇总（zero-tests）", out)
+        self.assertIn("[结果] FAILED", out)
+        self.assertNotIn("FULL PASS", out)
 
     def test_failing_tests_exit_non_zero_and_name_the_cases(self):
         outputs = {"node-test": (1, TAP), "python-test": (1, UNITTEST)}
@@ -501,10 +902,76 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
     def test_failure_names_are_capped(self):
         names = "".join(f"    not ok {i} - case {i}\n" for i in range(check_all.MAX_FAILURE_NAMES + 5))
         text = names + "# tests 25\n# fail 25\n"
-        code, out, _, _, _ = self._run([], test_outputs={"node-test": (1, text), "python-test": (0, "OK\n")})
+        code, out, _, _, _ = self._run([], test_outputs={"node-test": (1, text), "python-test": (0, "Ran 0 tests in 0.001s\n\nOK\n")})
         self.assertEqual(code, 1)
         self.assertEqual(out.count("    - case "), check_all.MAX_FAILURE_NAMES)
         self.assertIn(f"…另有 5 个", out)
+
+    def test_run_timeout_terminates_every_suite_and_fails(self):
+        # 普通运行的整体时限（monotonic）：到点整树终止、这次检查判失败，绝不因为进程被杀就放过
+        clock = [1000.0]
+        killed, recorder = _kill_recorder()
+        procs = {"node-test": _LiveProc(RUNNER), "python-test": _FakeProc(0, pid=PY_ROOT, alive=50)}
+        popen, started, _, _ = _fake_popen(GREEN, procs=procs)
+
+        def advancing(cmd, cwd, stdout, stderr, env, creationflags):
+            proc = popen(cmd, cwd, stdout, stderr, env, creationflags)
+            if _is_python_test(cmd):
+                clock[0] += 3600   # 两套测试都已启动之后，时限才到期
+            return proc
+
+        out = io.StringIO()
+        self._patch("_sleep", side_effect=_sleep_guard())
+        self._patch("ps_table", return_value=PY_TABLE)
+        self._patch("_monotonic", side_effect=lambda: clock[0])
+        with recorder, contextlib.redirect_stdout(out):
+            code = check_all.main(["--run-timeout", "600"], popen=advancing)
+        self.assertEqual((code, started), (1, ["node-test", "python-test"]))
+        self.assertIn("[失败] node --test：超过时限，已整树终止——疑似失控测试，本次没跑完，下面的计数不可信", out.getvalue())
+        self.assertIn("[结果] FAILED", out.getvalue())
+        self.assertEqual({CHILD, GRANDCHILD} - set(killed), set(), "两棵树都要收干净")
+
+    def test_stale_worktree_invalidates_an_otherwise_green_run(self):
+        # 测试期间工作树被改过：即使两套全绿也不能当作当前候选的凭证
+        self.snapshot_mock.side_effect = [{"ok": True, "digest": "1" * 64, "head_sha": "c" * 40},
+                                          {"ok": True, "digest": "2" * 64, "head_sha": "c" * 40}]
+        code, out, _, _, _ = self._run([], test_outputs=GREEN)
+        self.assertEqual(code, 1)
+        self.assertIn("检查期间工作树发生了变化", out)
+        self.assertIn("[结果] FAILED（检查期间工作树被修改）", out)
+        self.assertNotIn("FULL PASS", out)
+
+    def test_unavailable_fingerprint_is_reported_not_skipped(self):
+        # 取不到工作树指纹（不在 Git 仓库里、git 起不来）：没有「检查期间没被改过」的凭证，
+        # 要说出去并记为降级，而不是悄悄跳过这项校验
+        self.snapshot_mock.side_effect = None
+        self.snapshot_mock.return_value = {"ok": False, "digest": None, "head_sha": None, "error": "git_head_unavailable"}
+        target = Path(self._scratch.name) / "no-fingerprint.json"
+        code, out, _, started, _ = self._run(["--report-json", str(target)], test_outputs=GREEN)
+        self.assertEqual((code, started), (0, ["node-test", "python-test"]))
+        self.assertIn("[注意] 取不到工作树指纹（git_head_unavailable），无法检测检查期间工作树是否被改过", out)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual((report["verdict"], report["fingerprint_pre"], report["fingerprint_post"]), ("FULL_PASS", None, None))
+        self.assertTrue(any(note.startswith("取不到工作树指纹") for note in report["resources"]["degraded"]), report["resources"])
+        self.assertEqual(report["resources"]["watchdog"], "degraded")
+        self.assertEqual(self.snapshot_mock.call_count, 1)
+
+    def test_lock_timeout_is_blocked_and_runs_nothing(self):
+        # 另一个 worktree 的重型检查占着锁、等到上限还没放：明确阻塞（退出码 4），不偷偷并行跑
+        self.lock_mock.side_effect = check_all._runtime.LockTimeoutError("lock still busy after 600.0s (holder pid=7)")
+        out, err = io.StringIO(), io.StringIO()
+        popen, started, calls, _ = _fake_popen(GREEN)
+        self._patch("_sleep", side_effect=_sleep_guard())
+        self._patch("ps_table", return_value=None)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = check_all.main([], popen=popen)
+        self.assertEqual((code, started, calls), (check_all.BLOCKED_EXIT, [], []))
+        self.assertEqual(check_all.BLOCKED_EXIT, 4)
+        self.assertIn("[阻塞] 拿不到跨 worktree 重型检查互斥锁", err.getvalue())
+        self.assertIn("[结果] BLOCKED", out.getvalue())
+        self.mkdtemp_mock.assert_not_called()   # 拿不到锁就到此为止：不建工作目录
+
+    # ---- 看门狗 ----
 
     def test_kill_uses_a_portable_signal(self):
         """_kill 直呼路径的信号必须全平台存在：被改回裸 signal.SIGKILL 时，Windows 上
@@ -553,9 +1020,9 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertIn("[通过] python -m unittest：共 1，失败 0，跳过 0，退出码 0，用时 0 秒，内存峰值 117 MB", out)
 
     def test_a_second_interrupt_during_cleanup_does_not_abort_the_sweep(self):
-        # 收拾到一半又吃了一次 Ctrl-C：第一棵树没收成也要接着收第二棵，最初的中断照抛
+        # 看门狗正在整树终止时又吃了一次 Ctrl-C：第一棵树没收成也要接着收第二棵，最初的中断照抛
         killed, recorder = _kill_recorder()
-        procs = {"node-test": _InterruptedProc(RUNNER, raise_at=2), "python-test": _LiveProc(PY_ROOT)}
+        procs = {"node-test": _LiveProc(RUNNER), "python-test": _LiveProc(PY_ROOT)}
         real_kill_tree = check_all.kill_tree
         swept = []
 
@@ -567,8 +1034,9 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
 
         with recorder, mock.patch.object(check_all, "kill_tree", side_effect=kill_tree), self.assertRaises(KeyboardInterrupt):
             self._run([], test_outputs=GREEN, table=PY_TABLE, procs=procs)
-        self.assertEqual(swept, [RUNNER, PY_ROOT], "第一棵收拾失败也要接着收第二棵")
-        self.assertTrue(procs["python-test"].killed)
+        self.assertEqual(swept, [RUNNER, RUNNER, PY_ROOT])
+        self.assertEqual({CHILD, GRANDCHILD, PY_CHILD} - set(killed), set(), "两棵树的后代都要收干净")
+        self.assertTrue(procs["node-test"].killed and procs["python-test"].killed)
 
     def test_a_suite_that_fails_to_start_still_gets_the_started_one_cleaned_up(self):
         # 第二个套件起不来（资源型失败）时，已经起来的那一个不能留着没人看：整树收干净再把异常抛出去
@@ -577,16 +1045,17 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         started = []
 
         def popen(cmd, cwd, stdout, stderr, env, creationflags):
-            started.append(cmd)
-            if "--test" in cmd:
-                return first
-            raise OSError(24, "Too many open files")
+            if "--test" in cmd or _is_python_test(cmd):
+                started.append(cmd)
+                if "--test" in cmd:
+                    return first
+                raise OSError(24, "Too many open files")
+            return _FakeProc(0)   # 预检步骤照常通过
 
-        with recorder, mock.patch.object(check_all, "_sleep", _sleep_guard()), \
-                mock.patch.object(check_all, "ps_table", return_value=WATCH_TABLE), \
-                mock.patch.object(check_all, "_install_terminate_handlers"), \
-                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(OSError):
-            check_all.main([], run=lambda *args, **kwargs: _proc(0, ""), popen=popen)
+        self._patch("_sleep", side_effect=_sleep_guard())
+        self._patch("ps_table", return_value=WATCH_TABLE)
+        with recorder, contextlib.redirect_stdout(io.StringIO()), self.assertRaises(OSError):
+            check_all.main([], popen=popen)
         self.assertEqual(len(started), 2)
         self.assertEqual({CHILD, GRANDCHILD} - set(killed), set(), "已启动的那一套要整树收干净")
         self.assertTrue(first.killed)
@@ -598,6 +1067,30 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("pid 700003 常驻内存 2539 MB 超过上限 2048 MB", out)
         self.assertIn("[失败] node --test：共 1，失败 0，跳过 0，退出码 None", out)
+
+    def test_a_judged_stuck_process_is_reaped_once_not_every_poll_round(self):
+        # 预检的完成轮询（0.02s）比看门狗采样（0.25s）密：判停记录不按轮清空的话，
+        # 杀不动的进程会被每拍重复 wait(timeout=5)，把 5 秒阻塞放大成几十秒
+        stuck = _CountingStuckProc(RUNNER)
+        calls = []
+
+        def popen(cmd, cwd, stdout, stderr, env, creationflags):
+            calls.append(cmd)
+            if len(calls) == 1:
+                return stuck   # 第一个预检步骤：内存超限被看门狗判停且杀不动
+            if len(calls) == 2:
+                return _FakeProc(0, alive=40)   # 第二个还活着：让循环多转几拍
+            stdout.flush()
+            return _FakeProc(0)   # 其余预检步骤不会被启动（stop_on_fail 已停）
+
+        self._patch("_sleep", side_effect=_sleep_guard())
+        self._patch("ps_table", return_value=WATCH_TABLE)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = check_all.main(["--quick"], popen=popen)
+        self.assertEqual(code, 1)
+        self.assertGreaterEqual(len(calls), 2, "预检至少启动了前两个步骤")
+        self.assertLessEqual(stuck.waits, 1, f"判停进程的收尸 wait 只该发生一次，实际 {stuck.waits} 次")
 
     def test_suites_under_the_cap_finish_and_report_their_peak(self):
         killed, recorder = _kill_recorder()
@@ -626,6 +1119,509 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual({CHILD, GRANDCHILD, PY_CHILD} - set(killed), set(), "两套测试的进程树都要收干净")
         self.assertTrue(procs["node-test"].killed and procs["python-test"].killed)
 
+    # ---- --changed 选测模式 ----
+
+    def test_changed_runs_only_the_selected_tests_and_never_claims_full(self):
+        jobs = check_all._runtime.compute_safe_jobs(requested=None)["jobs"]
+        with mock.patch.object(check_all, "_plan", return_value=_canned_plan()):
+            code, out, calls, started, _ = self._run(["--changed", "--base", "fork/main"], test_outputs=GREEN)
+        self.assertEqual((code, started), (0, ["node-test", "python-test"]))
+        node_cmd, = [c for c in calls if "--test" in c]
+        self.assertEqual(node_cmd[1:], ["--test", f"--test-concurrency={jobs}", "--test-reporter=tap", "tests/js-scan.test.cjs"])
+        py_cmd, = [c for c in calls if _is_python_test(c)]
+        self.assertEqual((py_cmd[2], py_cmd[-1]), ("-c", "tests/test_model_load.py"))
+        # 分母是真实发现的测试文件数（随仓库增长），分子是计划选中的数
+        self.assertRegex(out, r"\[范围\] Node 选中 1/\d+、Python 选中 1/\d+；未选中的测试没有执行，不计为通过")
+        self.assertIn("未选中的测试没有执行，不计为通过", out)
+        self.assertIn("[结果] CHANGED PASS（非全量：只验证了选中的测试）", out)
+        self.assertIn("选测通过（非全量），总用时", out)
+        self.assertNotIn("FULL PASS", out)
+        self.assertNotIn("全部通过", out)
+        self.lock_mock.assert_called_once_with("changed", check_all.DEFAULT_LOCK_TIMEOUT_S)
+
+    def test_changed_falls_back_to_the_full_discovery_when_the_plan_cannot_prove_coverage(self):
+        with mock.patch.object(check_all, "_plan", return_value=_canned_plan("FULL_FALLBACK")):
+            code, out, calls, _, _ = self._run(["--changed"], test_outputs=GREEN)
+        self.assertEqual(code, 0)
+        self.assertIn("[回退] high_risk_path:inject-main.cjs", out)
+        self.assertIn("按完整检查执行", out)
+        node_cmd, = [c for c in calls if "--test" in c]
+        self.assertEqual(sorted(node_cmd[4:]), sorted(check_all.relative_test_paths(check_all.node_test_files())),
+                         "回退后与旧版发现同一个完整文件集合")
+        py_cmd, = [c for c in calls if _is_python_test(c)]
+        self.assertEqual(py_cmd[2:7], ["-m", "unittest", "discover", "-s", "tests"])
+        self.assertIn("[结果] FULL PASS", out)
+        self.lock_mock.assert_called_once_with("full", check_all.DEFAULT_LOCK_TIMEOUT_S)
+
+    def test_changed_with_no_changes_runs_nothing_and_is_not_a_pass(self):
+        with mock.patch.object(check_all, "_plan", return_value=_canned_plan("NO_CHANGES")):
+            code, out, calls, started, _ = self._run(["--changed"])
+        self.assertEqual((code, calls, started), (0, [], []))
+        self.assertIn("[结果] NO_CHANGES", out)
+        self.assertIn("这不是通过", out)
+        self.assertNotIn("PASS", out)
+        self.mkdtemp_mock.assert_not_called()   # 不建工作目录
+        self.lock_mock.assert_not_called()
+
+    def test_changed_docs_only_runs_precheck_only(self):
+        with mock.patch.object(check_all, "_plan", return_value=_canned_plan("DOCS_ONLY")):
+            code, out, calls, started, _ = self._run(["--changed"])
+        self.assertEqual((code, started), (0, []))
+        self.assertIn("[结果] DOCS_ONLY（纯文档改动，只跑了预检；不是全量通过）", out)
+        self.assertNotIn("FULL PASS", out)
+        self.assertEqual(len(calls), len(check_all.SYNTAX_TARGETS) + len(check_all.consistency_commands()) + 4)
+        self.lock_mock.assert_not_called()
+
+    def test_changed_with_only_one_language_selected_skips_the_other_runner(self):
+        with mock.patch.object(check_all, "_plan", return_value=_canned_plan(python=())):
+            code, _, calls, started, _ = self._run(["--changed"], test_outputs=GREEN)
+        self.assertEqual((code, started), (0, ["node-test"]))
+        self.assertFalse([c for c in calls if _is_python_test(c)], "没有选中任何 Python 测试就不起 Python 运行器")
+
+    # ---- 结构化报告 / profile ----
+
+    def test_report_json_is_written_atomically_on_success_and_failure(self):
+        tmp = self._scratch.name
+        target = Path(tmp) / "nested" / "report.json"
+        with mock.patch.object(check_all, "_plan", return_value=_canned_plan()):
+            code, out, _, _, _ = self._run(["--changed", "--report-json", str(target), "--profile"], test_outputs=GREEN)
+        self.assertEqual(code, 0)
+        self.assertIn("JSON 报告", out)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(report["schema_version"], 1)
+        self.assertEqual((report["verdict"], report["complete"], report["requested_mode"], report["effective_mode"]),
+                         ("CHANGED_PASS", True, "changed", "changed"))
+        self.assertEqual(report["selected"], {"node": 1, "python": 1})
+        self.assertEqual(report["selection"]["base_sha"], "b" * 40)
+        self.assertEqual(report["fingerprint_pre"], "d" * 64)
+        self.assertEqual([s["name"] for s in report["suites"]], ["node --test", "python -m unittest"])
+        self.assertEqual(report["suites"][0]["tests"], 1)
+        self.assertEqual(report["resources"]["lock_waited_seconds"], 0.0)
+        self.assertIn("watchdog", report["resources"])
+        # 预检每个步骤各有一条耗时记录
+        self.assertEqual(sorted(entry["id"] for entry in report["profile"]["quick"]),
+                         sorted(step[3] for stage in check_all.quick_stages("node", "<临时目录>") for step in stage))
+        self.assertEqual(sorted(p.name for p in target.parent.iterdir()), ["report.json"], "临时文件不残留")
+        # 失败路径也要给得出诊断
+        target2 = Path(tmp) / "failed.json"
+        code, _, _, _, _ = self._run(["--report-json", str(target2)], test_outputs={"node-test": (1, TAP), "python-test": (1, UNITTEST)})
+        self.assertEqual(code, 1)
+        failed = json.loads(target2.read_text(encoding="utf-8"))
+        self.assertEqual((failed["verdict"], failed["complete"]), ("FAILED", True))
+        self.assertEqual(failed["suites"][0]["failures"], 3)
+        self.assertEqual(failed["suites"][1]["failed_names"][0], "ERROR: test_err (tests.test_x.C.test_err)")
+        # 预检失败同样落报告
+        target3 = Path(tmp) / "precheck.json"
+        code, _, _, _, _ = self._run(["--report-json", str(target3)], quick_outputs=[(1, "bad syntax\n")])
+        self.assertEqual((code, json.loads(target3.read_text(encoding="utf-8"))["verdict"]), (1, "FAILED"))
+
+    def test_report_json_never_records_environment_or_secrets(self):
+        target = Path(self._scratch.name) / "report.json"
+        with mock.patch.dict(check_all.os.environ, {"ZUSAGE_SECRET_TOKEN": "s3cr3t"}):
+            self._run(["--quick", "--report-json", str(target)])
+            text = target.read_text(encoding="utf-8")
+        self.assertNotIn("s3cr3t", text)
+        report = json.loads(text)
+        self.assertNotIn("environ", report)
+        self.assertEqual(report["worktree"], check_all.ROOT.name, "工作树只记目录名，不记绝对路径")
+        self.assertNotIn(str(check_all.ROOT), text, "报告里不出现工作树的绝对路径")
+
+    def test_profile_reports_quick_step_and_slow_test_rankings(self):
+        slow = ("# Subtest: slow one\nok 1 - slow one\n  ---\n  duration_ms: 4321\n  type: 'test'\n  ...\n"
+                "# tests 1\n# pass 1\n# fail 0\n# skipped 0\n# cancelled 0\n")
+        code, out, calls, _, _ = self._run(["--profile"], test_outputs={"node-test": (0, slow), "python-test": GREEN["python-test"]})
+        self.assertEqual(code, 0)
+        self.assertIn("[耗时·预检]", out)
+        self.assertIn("sync_plugin.py --check", out)
+        self.assertIn("[耗时·最慢测试]", out)
+        self.assertIn("4.32s  node    slow one", out)
+        # 全量 + --profile 的 Python 也走计时运行器：discover 不写 python-profile.json，慢测排行会整个落空
+        py_cmd = next(c for c in calls if _is_python_test(c))
+        self.assertEqual(py_cmd[2], "-c", "全量的 --profile 也要 Python 计时（传显式发现集合，执行范围不变）")
+        self.assertEqual(len(py_cmd) - 4, len(check_all._impact.discover_test_files(check_all.ROOT)[1]),
+                         "计时运行器拿到的文件清单与 discover 的发现集合一致")
+        # --profile 不改变执行范围与判定
+        self.assertIn("[结果] FULL PASS", out)
+
+    def test_per_file_controlled_mode_when_node_lacks_the_concurrency_flag(self):
+        # 目标 Node 不支持 --test-concurrency：逐文件受控执行、汇总合并成一行，每个文件都要跑到
+        two_files = _canned_plan(node=("tests/js-scan.test.cjs", "tests/pet-parse.test.cjs"))
+        with mock.patch.object(check_all, "_plan", return_value=two_files), \
+                mock.patch.object(check_all, "_probe_node", return_value=(False, "v16.0.0")):
+            code, out, calls, started, _ = self._run(["--changed"], test_outputs=GREEN)
+        node_cmds = [c for c in calls if "--test" in c]
+        self.assertEqual(sorted(c[-1] for c in node_cmds), ["tests/js-scan.test.cjs", "tests/pet-parse.test.cjs"])
+        self.assertEqual((code, started), (0, ["python-test", "node-test", "node-test"]),
+                         "逐文件模式下 Python 运行器排队首，占住一个并发名额")
+        self.assertIn("Node 并发不受运行器控制：逐文件受控执行", out)
+        self.assertIn("[通过] node --test：共 2，失败 0，跳过 0，退出码 0", out)
+        self.assertIn("受控分 2/2 批执行", out)
+        # 逐文件模式下有批次失败：合并行判失败并点名失败用例
+        out = io.StringIO()
+        popen, started, _, _ = _fake_popen({"node-test": (1, "not ok 1 - broken file\n# tests 1\n# fail 1\n"),
+                                             "python-test": GREEN["python-test"]})
+        self._patch("_sleep", side_effect=_sleep_guard())
+        self._patch("ps_table", return_value=None)
+        self._patch("_probe_node", return_value=(False, ""))
+        self._patch("_plan", return_value=_canned_plan())
+        with contextlib.redirect_stdout(out):
+            code = check_all.main(["--changed"], popen=popen)
+        self.assertEqual(code, 1)
+        self.assertIn("    - broken file", out.getvalue())
+
+    def test_per_file_mode_respects_the_jobs_cap_including_the_python_slot(self):
+        # --jobs 1 的逐文件模式：Python 排队首独占名额；第一个 Node 文件活着时第二个绝不能启动（总量守在安全并发内）
+        two_files = _canned_plan(node=("tests/js-scan.test.cjs", "tests/pet-parse.test.cjs"))
+        order, holder = [], {}
+
+        def popen(cmd, cwd, stdout, stderr, env, creationflags):
+            if cmd[1:2] == ["--test"]:
+                if "node1" not in holder:
+                    holder["node1"] = _FakeProc(0, alive=4)   # 占住名额几拍
+                    order.append("node1")
+                    stdout.write(GREEN["node-test"][1])   # 占名额不等于没跑：日志要有可信汇总
+                    stdout.flush()
+                    return holder["node1"]
+                order.append("node2")
+                holder["node2_while_1_alive"] = holder["node1"].poll() is None
+                stdout.write(GREEN["node-test"][1])
+                stdout.flush()
+                return _FakeProc(0)
+            if _is_python_test(cmd):
+                order.append("python")
+                stdout.write(GREEN["python-test"][1])
+                stdout.flush()
+                return _FakeProc(0)
+            stdout.flush()
+            return _FakeProc(0)
+
+        with mock.patch.object(check_all, "_plan", return_value=two_files), \
+                mock.patch.object(check_all, "_probe_node", return_value=(False, "v16.0.0")):
+            self._patch("_sleep", side_effect=_sleep_guard())
+            self._patch("ps_table", return_value=None)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = check_all.main(["--changed", "--jobs", "1"], popen=popen)
+        self.assertEqual(code, 0)
+        self.assertEqual(order, ["python", "node1", "node2"], "Python 排队首，两个 Node 文件串行")
+        self.assertFalse(holder.get("node2_while_1_alive", True), "jobs=1 时第二个 Node 文件必须等第一个退出")
+        # 单元侧同款：逐文件模式的步骤队首是 Python（没有 Python 时不重排）
+        steps = check_all.test_commands("node", ["tests/a.test.cjs", "tests/b.test.cjs"], ["tests/test_a.py"],
+                                        jobs=2, concurrency_flag=False)
+        self.assertEqual(steps[0][3], "python-test")
+        node_only = check_all.test_commands("node", ["tests/a.test.cjs", "tests/b.test.cjs"], [], jobs=2,
+                                            concurrency_flag=False)
+        self.assertEqual([s[3] for s in node_only], ["node-test-001", "node-test-002"])
+
+    def test_batches_that_never_ran_are_not_a_pass(self):
+        # 逐文件模式跑到时限：没轮到的批次没有记录，这一套必须判「未全部执行」失败，不能拿已跑的批次充数
+        never = _LiveProc(PY_ROOT)
+
+        def popen(cmd, cwd, stdout, stderr, env, creationflags):
+            if cmd[1:2] == ["--test"]:
+                return _LiveProc(CHILD)
+            if _is_python_test(cmd):
+                stdout.write(GREEN["python-test"][1])
+                stdout.flush()
+                return never
+            stdout.flush()
+            return _FakeProc(0)   # 预检步骤照常秒过
+
+        clock = {"t": 1000.0}
+        self._patch("_monotonic", side_effect=lambda: clock["t"])
+        self._patch("_sleep", side_effect=lambda _s: clock.__setitem__("t", clock["t"] + 0.25))
+        self._patch("ps_table", return_value=None)
+        self._patch("_probe_node", return_value=(False, ""))
+        self._patch("_plan", return_value=_canned_plan(node=("tests/js-scan.test.cjs", "tests/pet-parse.test.cjs")))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = check_all.main(["--changed", "--jobs", "1", "--run-timeout", "1"], popen=popen)
+        self.assertEqual(code, 1)
+        self.assertIn("未全部执行", out.getvalue())
+        self.assertIn("[失败] node --test", out.getvalue())
+
+    def test_degradation_notes_reach_the_terminal_and_the_report_on_short_paths(self):
+        # 降级说明不能只活在完整运行的报告里：--quick 的报告同样带 watchdog/degraded，终端要点名
+        target = Path(self._scratch.name) / "quick-report.json"
+        real_spawn = check_all._spawn
+
+        def spawn_with_note(cmd, handle, popen=subprocess.Popen):
+            proc, job, note = real_spawn(cmd, handle, popen)
+            return proc, job, note or "注入的降级说明（测试）"
+
+        self._patch("_spawn", side_effect=spawn_with_note)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = check_all.main(["--quick", "--report-json", str(target)])
+        self.assertEqual(code, 0)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(report["resources"]["degraded"], ["注入的降级说明（测试）"])
+        self.assertEqual(report["resources"]["watchdog"], "degraded")
+        self.assertIn("[注意] 注入的降级说明（测试）", err.getvalue())
+
+    @unittest.skipIf(os.name == "nt", "缺进程表降级只在 POSIX 判定（真实 Popen 不吃 POSIX 专属参数，不能钉 os.name）")
+    def test_missing_process_table_is_reported_as_a_degradation_with_reason(self):
+        # 只有「缺进程表」这一种降级时，degraded 也要给出原因文案，不能空着列表只写状态
+        target = Path(self._scratch.name) / "nops.json"
+        self._patch("ps_table", return_value=None)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = check_all.main(["--quick", "--report-json", str(target)])
+        self.assertEqual(code, 0)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(report["resources"]["watchdog"], "degraded")
+        self.assertEqual(report["resources"]["degraded"], ["取不到进程表（ps 不可用），内存看门狗已按降级运行"])
+        self.assertIn("[注意] 取不到进程表", err.getvalue())
+
+    @unittest.skipIf(os.name != "nt", "Windows 上进程表本就不存在，不构成降级（守护 nt 侧的排除分支）")
+    def test_windows_without_a_process_table_is_not_counted_as_degraded(self):
+        target = Path(self._scratch.name) / "win-nops.json"
+        self._patch("ps_table", return_value=None)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = check_all.main(["--quick", "--report-json", str(target)])
+        self.assertEqual(code, 0)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(report["resources"]["watchdog"], "full", "Windows 没有进程表是常态，不算看门狗降级")
+        self.assertEqual(report["resources"]["degraded"], [])
+
+
+class CheckAllPythonRunnerParityTests(unittest.TestCase):
+    """选测用的 Python 运行器必须与全量 discover 同一条导入路径、同一套夹具语义。"""
+
+    @staticmethod
+    def _module_source(trace, mark):
+        return ("import pathlib, unittest\n"
+                "TRACE = pathlib.Path(" + repr(str(trace)) + ")\n"
+                "def setUpModule():\n"
+                "    TRACE.open('a').write('setup " + mark + ":' + __name__ + chr(10))\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_one(self):\n"
+                "        TRACE.open('a').write('case " + mark + "' + chr(10))\n"
+                "def tearDownModule():\n"
+                "    TRACE.open('a').write('teardown " + mark + "' + chr(10))\n")
+
+    def test_selected_runner_matches_discover_module_identity_and_fixtures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests").mkdir()
+            trace = root / "trace.txt"
+            for name, mark in (("test_alpha.py", "alpha"), ("test_beta.py", "beta")):
+                (root / "tests" / name).write_text(self._module_source(trace, mark), encoding="utf-8")
+            env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+            common = dict(cwd=str(root), env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, creationflags=NO_WINDOW)
+            full = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], **common)
+            full_trace = trace.read_text(encoding="utf-8").splitlines()
+            trace.write_text("", encoding="utf-8")
+            both = subprocess.run([sys.executable, "-B", "-c", check_all._PY_RUNNER, "tests/test_alpha.py", "tests/test_beta.py"], **common)
+            self.assertEqual((full.returncode, both.returncode), (0, 0), (full.stderr, both.stderr))
+            self.assertEqual(trace.read_text(encoding="utf-8").splitlines(), full_trace, "模块名、夹具与用例顺序必须与全量一致")
+            self.assertEqual(full_trace, ["setup alpha:test_alpha", "case alpha", "teardown alpha",
+                                          "setup beta:test_beta", "case beta", "teardown beta"])
+            ran = re.compile(r"^Ran (\d+) tests?", re.M)
+            self.assertEqual(ran.search(both.stderr.decode("utf-8")).group(1), ran.search(full.stderr.decode("utf-8")).group(1))
+            # 失败照常冒出来：退出码非零、失败名可被 parse_unittest 解析
+            (root / "tests" / "test_beta.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_bad(self):\n        self.fail('boom')\n", encoding="utf-8")
+            bad = subprocess.run([sys.executable, "-B", "-c", check_all._PY_RUNNER, "tests/test_beta.py"], **common)
+            self.assertEqual(bad.returncode, 1)
+            total, failed, _skipped, names = check_all.parse_unittest(bad.stderr.decode("utf-8"))
+            self.assertEqual((total, failed), (1, 1))
+            # 括号里的限定名各版本不同：3.8 只到类（test_beta.T），3.11 起带方法名
+            self.assertRegex(names[0], r"^FAIL: test_bad \(test_beta\.T(\.test_bad)?\)$")
+
+    def test_profile_runner_only_adds_timing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests").mkdir()
+            (root / "tests" / "test_alpha.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_one(self):\n        self.assertEqual(sorted([2, 1]), [1, 2])\n", encoding="utf-8")
+            out = root / "timings.json"
+            env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", ZUSAGE_PY_PROFILE_OUT=str(out))
+            timed = subprocess.run([sys.executable, "-B", "-c", check_all._PY_RUNNER, "tests/test_alpha.py"], cwd=str(root), env=env,
+                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=60, creationflags=NO_WINDOW)
+            self.assertEqual(timed.returncode, 0, timed.stderr)
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8")), [["test_alpha.T.test_one", mock.ANY]])
+            self.assertIn(b"Ran 1 test", timed.stderr)
+
+
+class CheckAllStageTests(_HandlerLeakGuard, unittest.TestCase):
+    """预检 DAG 的调度引擎（真实轻量子进程）：有界并发、失败后不再启动新步骤、已启动的等它结束。"""
+
+    def setUp(self):
+        super().setUp()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(_cleanup_tempdir, self._tmp)
+        self._patch("_install_terminate_handlers")
+
+    @staticmethod
+    def _step(tag, body):
+        return ("测试", tag, [sys.executable, "-B", "-c", body], "step-" + tag)
+
+    def test_a_failure_stops_launching_but_lets_started_steps_finish(self):
+        # 时序断言按「大余量」设计：CI runner 负载下 sleep 会被拉长数倍，绝对上限会随机翻红。
+        # 快步 0.1s、失败步与占槽步各 1.2s——失败落地前腾出的槽位被占槽步占住，never-3 才会被 halt 挡住。
+        steps = [self._step("quick-ok", "print('quick-ok')"),                                  # 0：先启动，秒完
+                 self._step("fails-late", "import time; time.sleep(1.2); raise SystemExit(3)"),  # 1：同时启动，晚失败
+                 self._step("slot-holder", "import time; time.sleep(1.2)"),                      # 2：0.1s 时接过快步的槽位
+                 self._step("never-3", "print('never-3')")]                                      # 3：失败后不该再启动
+        records = check_all._run_stage(steps, 2, subprocess.Popen, self._tmp.name)
+        self.assertEqual([r is not None for r in records], [True, True, True, False])
+        self.assertEqual((records[0]["code"], records[1]["code"]), (0, 3))
+        self.assertEqual(check_all.decode_output(records[0]["log"].read_bytes()).strip(), "quick-ok",
+                         "先失败的不打断已启动的步骤：快步跑到了自己的输出")
+        self.assertGreater(records[1]["seconds"], 1.0, "sleep 下限（sleep 只会超不会少）")
+        self.assertLess(records[0]["seconds"], records[1]["seconds"],
+                        "同批启动里 0.1s 与 1.2s 的差距远大于调度噪声：耗时是各自的起止")
+
+    def test_stage_never_exceeds_its_concurrency_limit(self):
+        # 每个进程进来时数一数房间里已经有几个人（live- 前缀的文件），把自己的号码留在日志里，走的时候带走自己的文件
+        live = Path(self._tmp.name) / "live"
+        live.mkdir()
+        body = ("import os, time\n"
+                "d = " + repr(str(live)) + "\n"
+                "n = len([f for f in os.listdir(d) if f.startswith('live-')]) + 1\n"
+                "mine = os.path.join(d, 'live-%d' % os.getpid())\n"
+                "open(mine, 'w').close()\n"
+                "try:\n"
+                "    time.sleep(0.25)\n"
+                "    print(n)\n"
+                "finally:\n"
+                "    os.remove(mine)\n")
+        steps = [self._step("c%d" % i, body) for i in range(6)]
+        records = check_all._run_stage(steps, 2, subprocess.Popen, self._tmp.name)
+        self.assertEqual([r["code"] if r else None for r in records], [0] * 6)
+        numbers = [int(check_all.decode_output(r["log"].read_bytes()).strip()) for r in records]
+        self.assertEqual(max(numbers), 2, "同时最多 2 个进程")
+        # 房间从空开始（有人看到自己是第一个人）。谁先到不构成契约：重负载下进程启动顺序会抖，上限才是守护点
+        self.assertEqual(min(numbers), 1)
+
+    def test_spawn_error_is_recorded_without_raising_in_precheck_mode(self):
+        steps = [("测试", "nope", [str(Path(self._tmp.name) / "no-such-binary"), "--x"], "missing")]
+        records = check_all._run_stage(steps, 1, subprocess.Popen, self._tmp.name, stop_on_fail=True)
+        self.assertEqual(records[0]["reason"], "spawn-error")
+        self.assertIsNone(records[0]["code"])
+        self.assertIn("子进程没能启动", records[0]["output"])
+        with self.assertRaises(OSError):
+            check_all._run_stage(steps, 1, subprocess.Popen, self._tmp.name, stop_on_fail=False)
+
+    def test_deadline_terminates_the_step_tree(self):
+        step = self._step("sleepy", "import time; time.sleep(30)")
+        began = time.monotonic()
+        records = check_all._run_stage([step], 1, subprocess.Popen, self._tmp.name, deadline=time.monotonic() + 0.3)
+        self.assertEqual(records[0]["reason"], "超过时限")
+        self.assertNotEqual(records[0]["code"], 0)
+        self.assertLess(time.monotonic() - began, 10, "到点即整树终止，不等 30 秒")
+
+    @unittest.skipIf(os.name == "nt", "受控进程组是 POSIX 专属")
+    def test_owned_process_group_is_killed_even_after_the_root_exits(self):
+        # 根自己先退出、孙进程被过继给 launchd：按进程表已认不出它，独占进程组仍能整组清掉
+        pid_file = Path(self._tmp.name) / "grandchild.pid"
+        script = ("import subprocess, sys\n"
+                  "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                  "open(" + repr(str(pid_file)) + ", 'w').write(str(p.pid))\n")
+        proc, job, note = check_all._spawn([sys.executable, "-B", "-c", script], None)
+        self.addCleanup(lambda: _forget(pid_file))
+        self.assertTrue(getattr(proc, "_zu_own_group", False), "真实子进程必须独占进程组")
+        self.assertEqual((job, note), (None, None))
+        self.assertEqual(proc.wait(timeout=15), 0, "根正常退出")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not (pid_file.exists() and pid_file.read_text().strip()):
+            time.sleep(0.05)
+        grandchild = int(pid_file.read_text().strip())
+        _assert_alive(grandchild)
+        check_all.kill_tree(proc, None)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(grandchild, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(grandchild, 0)
+        # 与本次启动无关的进程不受影响
+        bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+
+        def _reap(proc):
+            proc.kill()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        self.addCleanup(_reap, bystander)   # 只 kill 不 wait 会留下短命僵尸，ResourceWarning 刷屏
+        check_all.kill_tree(proc, None)
+        self.assertIsNone(bystander.poll(), "整组清理只碰本次专用进程组")
+
+
+class CheckAllWindowsSpawnTests(_HandlerLeakGuard, unittest.TestCase):
+    """Windows 受控启动分支（假对象驱动，本机是 macOS 真机未验证）：挂入/恢复失败要降级重启，
+    中途被打断要就地终止挂起进程并关掉 Job，不能漏下永远挂起的孤儿。"""
+
+    def _nt(self, job, resume=None):
+        patcher = mock.patch.object(check_all.os, "name", "nt")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for target, value in (("WinJobObject", lambda: job), ("CREATE_SUSPENDED", 0x4)):
+            patcher = mock.patch.object(check_all._runtime, target, value, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        if resume is not None:
+            patcher = mock.patch.object(check_all._runtime, "resume_suspended_process", resume)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _spawn_windows(self, procs):
+        """让 _spawn 走「真实」分支：注入的 popen 工厂顶替 subprocess.Popen（popen is subprocess.Popen 才算真实通道）。
+        返回 (事件, popen, 已建进程)。"""
+        events, created = [], []
+
+        def popen(cmd, cwd, env, creationflags, stdout=None, stderr=None):
+            events.append(("spawn", creationflags))
+            proc = procs.pop(0)
+            created.append(proc)
+            return proc
+        patcher = mock.patch.object(check_all.subprocess, "Popen", popen)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return events, popen, created
+
+    def test_resume_failure_restarts_plain_and_reports_the_note(self):
+        job = _FakeJob()
+        self._nt(job, resume=lambda handle, pid: (False, "resume-boom"))
+        events, popen, created = self._spawn_windows([_HandleProc(pid=4321), _HandleProc(pid=4322)])
+        proc, job_out, note = check_all._spawn(["node", "-v"], None, popen)
+        self.assertIs(proc, created[1], "恢复失败后按普通方式重启")
+        self.assertIsNone(job_out)
+        self.assertIn("恢复失败：resume-boom", note)
+        self.assertEqual(created[0].kills, 1, "还停在暂停态的进程被终止，不存在逃逸")
+        self.assertEqual(job.events, [("assign", 4321), ("terminate",)])
+        self.assertEqual([flags for _label, flags in events], [check_all._NO_WINDOW | 0x4, check_all._NO_WINDOW],
+                         "第一次挂起态启动，重启走普通通道")
+
+    def test_missing_process_handle_degrades_instead_of_crashing(self):
+        job = _FakeJob()
+        self._nt(job, resume=lambda handle, pid: (True, "unreachable"))
+        events, popen, created = self._spawn_windows([_HandleProc(with_handle=False), _HandleProc(pid=4322)])
+        proc, _job_out, note = check_all._spawn(["node", "-v"], None, popen)
+        self.assertIs(proc, created[1])
+        self.assertIn("拿不到进程句柄", note)
+        self.assertEqual(job.events, [("terminate",)], "没有句柄就恢复不了：根本不该去挂入")
+        self.assertEqual(created[0].kills, 1)
+
+    def test_interrupt_during_attach_terminates_the_suspended_process_and_closes_the_job(self):
+        job = _FakeJob()
+
+        def resume(_handle, _pid):
+            raise KeyboardInterrupt
+        self._nt(job, resume=resume)
+        events, popen, created = self._spawn_windows([_HandleProc(pid=4321)])
+        with self.assertRaises(KeyboardInterrupt):
+            check_all._spawn(["node", "-v"], None, popen)
+        self.assertEqual(len(created), 1, "中断后不再重启新进程")
+        self.assertEqual(created[0].kills, 1, "挂起进程就地终止，不留永远挂起的孤儿")
+        self.assertEqual(job.events, [("assign", 4321), ("terminate",)])
+
 
 class CheckAllWatchdogTests(_HandlerLeakGuard, unittest.TestCase):
     """看门狗的纯函数与 --guard：单条命令放进看门狗里跑，排查挂死 / 失控的测试文件。"""
@@ -637,17 +1633,13 @@ class CheckAllWatchdogTests(_HandlerLeakGuard, unittest.TestCase):
         def popen(cmd, cwd, env, creationflags):
             cmds.append((cmd, cwd))
             return proc
-        patches = [mock.patch.object(check_all, "_install_terminate_handlers")]   # 同上
         if table is not False:
-            patches += [mock.patch.object(check_all, "ps_table", return_value=table),
-                        mock.patch.object(check_all, "_sleep", _sleep_guard())]
+            self._patch("ps_table", return_value=table)
+            self._patch("_sleep", side_effect=_sleep_guard())
         if clock is not None:
-            patches.append(mock.patch.object(check_all.time, "time", side_effect=clock))
-        with contextlib.ExitStack() as stack:
-            stack.enter_context(contextlib.redirect_stdout(out))
-            stack.enter_context(contextlib.redirect_stderr(err))
-            for patcher in patches:
-                stack.enter_context(patcher)
+            self._patch("_monotonic", side_effect=clock)
+        self._patch("_install_terminate_handlers")   # 单测跑在测试进程里：不真给它装信号处理器
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = check_all.main(argv, **({"popen": popen} if proc is not None else {}))
         return code, out.getvalue(), err.getvalue(), cmds
 
@@ -697,10 +1689,19 @@ class CheckAllWatchdogTests(_HandlerLeakGuard, unittest.TestCase):
             rows = check_all.ps_table()
         self.assertEqual([(row[0], row[2]) for row in rows], [(RUNNER, 50), (CHILD, 300000)])
 
+    def test_guard_reports_spawn_degradation_on_stderr(self):
+        # --guard 的看门狗能力降级（如挂不上 Job Object）也要说出去，不能静默失去内存防护
+        proc = _FakeProc(0)
+        with mock.patch.object(check_all, "_spawn", return_value=(proc, None, "Windows Job Object 不可用（测试注入）")):
+            code, _, err, _ = self._guard(["--guard", "--", "echo", "hi"], proc=proc)
+        self.assertEqual(code, 0)
+        self.assertIn("[注意] Windows Job Object 不可用（测试注入）", err)
+
     def test_guard_rejects_a_non_positive_memory_cap_and_a_negative_timeout(self):
         # --mem-mb 0 或负数会让看门狗见谁都杀，--timeout 负数立即超时：都是误用，按用法错误拒绝，不起任何子进程
         def forbidden(*_args, **_kwargs):
             raise AssertionError("参数非法时不应启动被守护的命令")
+        self._patch("_install_terminate_handlers")   # 用法错误也是直调 main()：同样不给测试进程装信号处理器
         cases = [(["--mem-mb", "0", "--guard", "--", "node", "--test", "tests/x.test.cjs"], "必须是正整数"),
                  (["--mem-mb", "-5", "--guard", "--", "node", "--test", "tests/x.test.cjs"], "必须是正整数"),
                  (["--mem-mb", "abc", "--guard", "--", "node", "--test", "tests/x.test.cjs"], "必须是正整数"),
@@ -708,8 +1709,7 @@ class CheckAllWatchdogTests(_HandlerLeakGuard, unittest.TestCase):
                  (["--timeout", "nan", "--guard", "--", "node", "--test", "tests/x.test.cjs"], "非负的有限秒数"),
                  (["--timeout", "inf", "--guard", "--", "node", "--test", "tests/x.test.cjs"], "非负的有限秒数")]
         for argv, message in cases:
-            with self.subTest(argv=argv), mock.patch.object(check_all, "_install_terminate_handlers"), \
-                    contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as raised:   # 同上：不真装信号处理器
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as raised:
                 check_all.main(argv, popen=forbidden)
             self.assertEqual((raised.exception.code, "usage:" in err.getvalue(), message in err.getvalue()), (2, True, True))
         # 边界值照常接受：--timeout 0 表示不限
@@ -805,6 +1805,15 @@ class CheckAllWatchdogTests(_HandlerLeakGuard, unittest.TestCase):
                 mock.patch.object(check_all, "_sleep", _sleep_guard()):
             check_all.kill_tree(root2, WATCH_TABLE)
         self.assertEqual((killed2, root2.killed), ([CHILD, GRANDCHILD], True))
+
+    def test_kill_tree_refuses_to_signal_the_own_process_group(self):
+        # 独占进程组清理的护栏：组号等于本进程组时必须拒绝，绝不能 killpg 自己；0 也不是合法组号
+        if not hasattr(os, "getpgrp"):
+            self.skipTest("本平台没有进程组")
+        with self.assertRaises(ValueError):
+            check_all._runtime.kill_process_group_safe(os.getpgrp())
+        with self.assertRaises(ValueError):
+            check_all._runtime.kill_process_group_safe(0)
 
     def test_guard_without_a_command_is_a_usage_error(self):
         code, _, err, cmds = self._guard(["--guard", "--"], None)

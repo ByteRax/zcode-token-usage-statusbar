@@ -5,6 +5,8 @@ description: "仅为当前 zcode-token-usage-statusbar 项目发版：检查、�
 
 # 当前项目的 GitHub 正式 Release
 
+涉及 Git 的任务，先执行[仓库同步与冲突处理流程](../../rules/repo-workflow.md#git-任务开始前同步)，确认任务基线后再执行下文。
+
 ## 确认项目、仓库与授权
 
 - 本技能仅供所在仓库使用。以本技能目录向上三级得到项目根目录，验证该目录与 `git rev-parse --show-toplevel` 一致，且有 `marketplace.json`、`sync_plugin.py`、`release_tool.py`、`release_unpack.py` 和 `plugins/zcode-token-usage-statusbar/`。不要在其它项目或已安装插件缓存执行发布。

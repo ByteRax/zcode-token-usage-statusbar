@@ -2542,12 +2542,23 @@ test('N3 跨层：今日入口默认「今天」的请求窗口原样交给真�
     const env = JSON.parse(r.stdout);
     assert.equal(env.ok, true, '信封 ok：' + String(env.reason));
     assert.equal(env.meta.bucket, 'hour', '今天 → 小时桶');
-    assert.equal(env.meta.compare, 'yesterday_hourly', '今天 → 昨日同期对比（后端只在窗口恰为今日自然日时给）');
+    /* 「窗口恰为今日自然日」由后端按自身本地零点毫秒精确判定（zusage.py compare 判据
+     * win[0] == _ud_local_midnight_ms(now_ms)）：CPython 在 Windows 不认 TZ 环境变量而 Node 认，
+     * runner 上两侧「今天」可能差一个时区（windows-latest 实测 compare 缺席）。日期标签比对不够——
+     * 两时区日期标签每天可重合 16 小时；让 Python 报自身本地零点毫秒与窗口 fromMs 精确比对，
+     * 相等才断言 compare，否则断言诚实回退（产品中渲染端与后端同机同时区，场景不受影响）。 */
+    const pyMid = Number(cp.spawnSync(PY, ['-c', 'import datetime;print(int(datetime.datetime.combine(datetime.date.today(), datetime.time.min).timestamp() * 1000))'], { encoding: 'utf8' }).stdout.trim());
+    const sameDay = pyMid === req.filters.fromMs;
+    if (sameDay) {
+      assert.equal(env.meta.compare, 'yesterday_hourly', '今天 → 昨日同期对比（后端只在窗口恰为今日自然日时给）');
+    } else {
+      assert.ok(!env.meta.compare, '窗口与后端本地今日不一致（runner 时区分离）→ 诚实不给对比');
+    }
     h.req.deliver(i, Object.assign({}, env, { requestId: h.req.sent[i].id }));
     await tick();
     const b = findBody(h.body);
     assert.ok(['ready', 'partial', 'empty'].includes(b.getAttribute('data-state')), b.textContent.slice(0, 160));
-    if (env.status !== 'empty') {   /* 零点后几分钟内合成行可能都落在昨天：此时只验信封，不验表格 */
+    if (env.status !== 'empty' && sameDay) {   /* 零点后几分钟内合成行可能都落在昨天：此时只验信封，不验表格 */
       assert.ok(ths(b).includes('对比昨日'), '真实后端给了 compare → 「对比昨日」列渲染');
       assert.ok(b.textContent.includes('小时桶'), '小时桶注记');
     }

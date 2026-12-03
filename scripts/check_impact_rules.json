@@ -1,0 +1,899 @@
+{
+  "schema_version": 1,
+  "sync_manifest_source": "sync_plugin.py",
+  "full_fallback_thresholds": {
+    "max_selected_ratio": 0.72,
+    "max_node_ratio": 0.85,
+    "max_py_ratio": 0.8,
+    "note": "保守升级阈值：当选测文件占比过高时直接回退 FULL_FALLBACK，避免精细选测失去收益或漏跨族交互"
+  },
+  "docs_only_allowlist": [
+    "specs/**/*.md",
+    "docs/*.md",
+    "docs/tour/**",
+    "docs/contact/**",
+    "docs/fastfetch/**",
+    "docs/performance/**",
+    "docs/promo/**",
+    ".zcode/rules/*.md",
+    ".zcode/skills/**",
+    ".zcode/agents/**",
+    "AGENTS.md",
+    "tests/README.md",
+    ".github/SECURITY.md"
+  ],
+  "docs_only_denylist": [
+    "docs/ui/**",
+    "docs/rotator-packs/**",
+    "docs/promo/icon.webp",
+    ".zcode/rules/repo-workflow.md",
+    ".zcode/skills/zcode-github-release/**",
+    "docs/SKILL-INSTALL.md",
+    "specs/ui-design-system.md"
+  ],
+  "full_fallback_globs": [
+    "inject-main.cjs",
+    "plugins/zcode-token-usage-statusbar/inject-main.cjs",
+    "zusage.py",
+    "plugins/zcode-token-usage-statusbar/zusage.py",
+    "usage_stats.py",
+    "plugins/zcode-token-usage-statusbar/usage_stats.py",
+    "token_rate.py",
+    "plugins/zcode-token-usage-statusbar/token_rate.py",
+    "token_pricing.py",
+    "plugins/zcode-token-usage-statusbar/token_pricing.py",
+    "usage_mcp.py",
+    "plugins/zcode-token-usage-statusbar/usage_mcp.py",
+    "turn-stats.js",
+    "plugins/zcode-token-usage-statusbar/turn-stats.js",
+    "install.py",
+    "patch_install.py",
+    "plugins/zcode-token-usage-statusbar/patch_install.py",
+    "install_monitor.py",
+    "plugins/zcode-token-usage-statusbar/install_monitor.py",
+    "pending_zip_patch.py",
+    "plugins/zcode-token-usage-statusbar/pending_zip_patch.py",
+    "release_tool.py",
+    "release_unpack.py",
+    "plugins/zcode-token-usage-statusbar/release_unpack.py",
+    "runtime_lock.py",
+    "plugins/zcode-token-usage-statusbar/runtime_lock.py",
+    "sync_plugin.py",
+    "plugins/zcode-token-usage-statusbar/overlay_install.py",
+    "plugins/zcode-token-usage-statusbar/plugin_auto_update.py",
+    "plugins/zcode-token-usage-statusbar/restart_notice.py",
+    "plugins/zcode-token-usage-statusbar/.zcode-plugin/**",
+    "plugins/zcode-token-usage-statusbar/.claude-plugin/**",
+    "plugins/zcode-token-usage-statusbar/hooks/**",
+    "plugins/zcode-token-usage-statusbar/.mcp.json",
+    "marketplace.json",
+    "config.example.json",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    ".gitignore",
+    ".gitattributes",
+    "usage.command.md",
+    "scripts/check_all.py",
+    "scripts/check_impact.py",
+    "scripts/check_impact_rules.json",
+    "scripts/check_runtime.py",
+    "scripts/build_*.py",
+    "scripts/check_ui_consistency.py",
+    "scripts/ui_consistency_baseline.json",
+    "scripts/ui_lab_build.py",
+    "tests/helpers/overlay-extract.cjs",
+    "tests/helpers/py_test_support.py",
+    "tests/symlink_support.py",
+    ".github/workflows/**"
+  ],
+  "single_test_specials": {
+    "tests/test_statusbar_rate.py": {
+      "required_quick": [
+        "ui_lab_build"
+      ],
+      "node_patterns": [
+        "tests/ui-lab.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_ui_lab_build.py",
+        "tests/test_all_projects_usage.py",
+        "tests/test_remote_targets.py",
+        "tests/test_serve_stdio.py",
+        "tests/test_speed_history.py",
+        "tests/test_worktree_snapshot.py"
+      ],
+      "reason": "scripts/ui_lab_build.py 直接 AST 解析 SCHEMA；另有五个测试直接导入它的 SCHEMA 常量"
+    },
+    "tests/test_token_rate_db_override.py": {
+      "required_quick": [],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_plugin_package.py"
+      ],
+      "reason": "test_plugin_package.py 对 test_token_rate_db_override.py 做三端覆盖交叉源码校验"
+    },
+    "tests/test_renderer_bridge.py": {
+      "python_patterns": [
+        "tests/test_bridge_pending.py"
+      ],
+      "reason": "test_bridge_pending.py 顶层导入 test_renderer_bridge.py 的夹具与断言助手"
+    }
+  },
+  "rules": [
+    {
+      "id": "fam_overlay",
+      "dependency_group": "overlay",
+      "source_globs": [
+        "src/overlay/**",
+        "overlay.js",
+        "plugins/zcode-token-usage-statusbar/overlay.js"
+      ],
+      "required_quick": [
+        "node-check-overlay.js",
+        "build_overlay",
+        "sync_plugin",
+        "check_ui_consistency",
+        "ui_lab_build",
+        "build_mobile_userscript"
+      ],
+      "node_patterns": [
+        "tests/overlay-*.test.cjs",
+        "tests/inject-*.test.cjs",
+        "tests/mobile-userscript*.test.cjs",
+        "tests/plugin-hot-swap.test.cjs",
+        "tests/plugin-loader.test.cjs",
+        "tests/plugin-restart-boot.test.cjs",
+        "tests/plugin-updater.test.cjs",
+        "tests/plugin-updater-notes.test.cjs",
+        "tests/extension-ui-tokens.test.cjs",
+        "tests/wb-ui-tokens.test.cjs",
+        "tests/ui-lab.test.cjs",
+        "tests/usage-detail-e2e.test.cjs",
+        "tests/fastfetch-e2e.test.cjs",
+        "tests/enhance-context-security.test.cjs",
+        "tests/model-puller-enhance-context.test.cjs",
+        "tests/quota-detail.test.cjs",
+        "tests/sysmon-client.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_plugin_package.py",
+        "tests/test_plugin_runtime.py",
+        "tests/test_ui_consistency.py",
+        "tests/test_ui_lab_build.py",
+        "tests/test_mobile_userscript_build.py",
+        "tests/test_check_all.py",
+        "tests/test_deploy_hot.py",
+        "tests/test_restart_notice.py",
+        "tests/test_runtime_sync_guard.py",
+        "tests/test_plugin_contract.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "桌面浮层分片、生成物、插件副本及 UI/油猴/主桥跨族消费者"
+    },
+    {
+      "id": "fam_quota",
+      "dependency_group": "quota",
+      "source_globs": [
+        "src/quota/**",
+        "quota-client.cjs",
+        "plugins/zcode-token-usage-statusbar/quota-client.cjs",
+        "tests/helpers/quota-chip-harness.cjs"
+      ],
+      "required_quick": [
+        "node-check-quota-client.cjs",
+        "build_quota",
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/quota-*.test.cjs",
+        "tests/opencode-quota.test.cjs",
+        "tests/sub2api-protocol.test.cjs",
+        "tests/account-hub.test.cjs",
+        "tests/overlay-quota-*.test.cjs",
+        "tests/overlay-settings.test.cjs",
+        "tests/inject-quota-detail.test.cjs",
+        "tests/inject-quota-without-stats.test.cjs",
+        "tests/inject-speed-dedup.test.cjs",
+        "tests/inject-stats-failure.test.cjs",
+        "tests/inject-resmon.test.cjs",
+        "tests/inject-fastfetch.test.cjs",
+        "tests/model-puller*.test.cjs",
+        "tests/js-scan.test.cjs",
+        "tests/plugin-hot-swap.test.cjs",
+        "tests/plugin-loader.test.cjs",
+        "tests/plugin-updater.test.cjs",
+        "tests/runtime-lock.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_plugin_package.py",
+        "tests/test_plugin_runtime.py",
+        "tests/test_deploy_hot.py",
+        "tests/test_restart_notice.py",
+        "tests/test_statusbar_rate.py",
+        "tests/test_quota_tool_usage.py",
+        "tests/test_fixture_portability.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "套餐额度客户端分片/生成物/插件副本与协议、账号管家及浮层芯片消费者"
+    },
+    {
+      "id": "fam_puller",
+      "dependency_group": "puller",
+      "source_globs": [
+        "src/puller/**",
+        "model-puller.cjs",
+        "plugins/zcode-token-usage-statusbar/model-puller.cjs",
+        "tests/helpers/enhance-context-cases.json"
+      ],
+      "required_quick": [
+        "node-check-model-puller.cjs",
+        "build_puller",
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/model-pull*.test.cjs",
+        "tests/enhance-context-security.test.cjs",
+        "tests/inject-enhance-*.test.cjs",
+        "tests/inject-model-pull.test.cjs",
+        "tests/inject-fastfetch.test.cjs",
+        "tests/inject-resmon.test.cjs",
+        "tests/overlay-enhance-*.test.cjs",
+        "tests/overlay-prompt-*.test.cjs",
+        "tests/quota-paths.test.cjs",
+        "tests/plugin-hot-swap.test.cjs",
+        "tests/plugin-updater.test.cjs",
+        "tests/runtime-lock.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_plugin_package.py",
+        "tests/test_plugin_runtime.py",
+        "tests/test_fixture_portability.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "自定义模型拉取与提示词增强分片/生成物/副本及其跨端消费者"
+    },
+    {
+      "id": "fam_sysmon",
+      "dependency_group": "sysmon",
+      "source_globs": [
+        "src/sysmon/**",
+        "sysmon-client.cjs",
+        "plugins/zcode-token-usage-statusbar/sysmon-client.cjs",
+        "resmon_tool.py",
+        "plugins/zcode-token-usage-statusbar/resmon_tool.py"
+      ],
+      "required_quick": [
+        "node-check-sysmon-client.cjs",
+        "build_sysmon",
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/sysmon-*.test.cjs",
+        "tests/fastfetch-e2e.test.cjs",
+        "tests/inject-sysmon.test.cjs",
+        "tests/inject-resmon.test.cjs",
+        "tests/inject-fastfetch.test.cjs",
+        "tests/overlay-sysmon.test.cjs",
+        "tests/overlay-resmon-*.test.cjs",
+        "tests/overlay-perf-*.test.cjs",
+        "tests/overlay-lifecycle.test.cjs",
+        "tests/overlay-settings.test.cjs",
+        "tests/overlay-platform-adapter.test.cjs",
+        "tests/overlay-pet-library-ui.test.cjs",
+        "tests/overlay-subagent-row.test.cjs",
+        "tests/overlay-ui-charts-tokens.test.cjs",
+        "tests/overlay-ui-tokens.test.cjs",
+        "tests/overlay-usage-detail-dialog.test.cjs",
+        "tests/plugin-release.test.cjs",
+        "tests/plugin-updater.test.cjs",
+        "tests/plugin-hot-swap.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_resmon_tool.py",
+        "tests/test_plugin_package.py",
+        "tests/test_plugin_runtime.py",
+        "tests/test_deploy_hot.py",
+        "tests/test_check_all.py",
+        "tests/test_runtime_sync_guard.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "系统资源采样器分片/生成物/resmon CLI 及其资源中心与主进程消费者"
+    },
+    {
+      "id": "fam_fastfetch",
+      "dependency_group": "fastfetch",
+      "source_globs": [
+        "fastfetch-manager.cjs",
+        "plugins/zcode-token-usage-statusbar/fastfetch-manager.cjs",
+        "tests/fixtures/fastfetch/**",
+        "scripts/fastfetch_*"
+      ],
+      "required_quick": [
+        "node-check-fastfetch-manager.cjs",
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/fastfetch-*.test.cjs",
+        "tests/inject-fastfetch.test.cjs",
+        "tests/sysmon-client.test.cjs",
+        "tests/sysmon-fastfetch.test.cjs",
+        "tests/sysmon-system.test.cjs",
+        "tests/overlay-resmon-fastfetch.test.cjs",
+        "tests/overlay-resmon-scope.test.cjs",
+        "tests/overlay-resmon-settings.test.cjs",
+        "tests/overlay-resmon-store.test.cjs",
+        "tests/overlay-resmon-tooltip.test.cjs",
+        "tests/plugin-updater.test.cjs",
+        "tests/plugin-hot-swap.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_plugin_package.py",
+        "tests/test_plugin_runtime.py",
+        "tests/test_check_all.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "Fastfetch 硬件传感器管理器、官方夹具及 sysmon/主进程/界面消费者"
+    },
+    {
+      "id": "fam_pet",
+      "dependency_group": "pet",
+      "source_globs": [
+        "src/pet/**",
+        "pet-library.cjs",
+        "plugins/zcode-token-usage-statusbar/pet-library.cjs",
+        "scripts/pet_atlas_qa.py",
+        "tests/fixtures/pet-gallery/**",
+        "tests/helpers/pet_load.cjs",
+        "tests/helpers/pet_atlas_fixture.py"
+      ],
+      "required_quick": [
+        "node-check-pet-library.cjs",
+        "build_pet",
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/pet-*.test.cjs",
+        "tests/overlay-pet-*.test.cjs",
+        "tests/overlay-mascot-pet-wiring.test.cjs",
+        "tests/overlay-pixel-mascot.test.cjs",
+        "tests/inject-pet-library.test.cjs",
+        "tests/plugin-updater.test.cjs",
+        "tests/plugin-hot-swap.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_pet_atlas_qa.py",
+        "tests/test_plugin_package.py",
+        "tests/test_plugin_runtime.py",
+        "tests/test_check_all.py",
+        "tests/test_fixture_portability.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "宠物素材库分片/生成物/插件副本、图集 QA 与舞台接线闭包"
+    },
+    {
+      "id": "fam_mobile",
+      "dependency_group": "mobile",
+      "source_globs": [
+        "src/mobile/**",
+        "mobile-relay.cjs",
+        "plugins/zcode-token-usage-statusbar/mobile-relay.cjs"
+      ],
+      "required_quick": [
+        "build_mobile_userscript",
+        "check_ui_consistency",
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/mobile-*.test.cjs",
+        "tests/inject-mobile-bridge.test.cjs",
+        "tests/inject-fastfetch.test.cjs",
+        "tests/overlay-mobile-context.test.cjs",
+        "tests/overlay-platform-adapter.test.cjs",
+        "tests/overlay-settings.test.cjs",
+        "tests/plugin-release-assets.test.cjs",
+        "tests/plugin-updater.test.cjs",
+        "tests/plugin-hot-swap.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_mobile_userscript_build.py",
+        "tests/test_mobile_relay_install.py",
+        "tests/test_mobile_relay_patch.py",
+        "tests/test_ui_consistency.py",
+        "tests/test_plugin_package.py",
+        "tests/test_plugin_runtime.py",
+        "tests/test_release_tool.py",
+        "tests/test_release_integration.py",
+        "tests/test_check_all.py",
+        "tests/test_serve_stdio.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "移动端油猴脚本分片与主进程远程控制中继闭包"
+    },
+    {
+      "id": "fam_account",
+      "dependency_group": "account",
+      "source_globs": [
+        "account-core.cjs",
+        "account-quota.cjs",
+        "account-remote.cjs",
+        "plugins/zcode-token-usage-statusbar/account-core.cjs",
+        "plugins/zcode-token-usage-statusbar/account-quota.cjs",
+        "plugins/zcode-token-usage-statusbar/account-remote.cjs"
+      ],
+      "required_quick": [
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/account-*.test.cjs",
+        "tests/overlay-account-hub.test.cjs",
+        "tests/overlay-settings.test.cjs",
+        "tests/overlay-ui-token-wraps.test.cjs",
+        "tests/inject-main-lifecycle.test.cjs",
+        "tests/inject-mobile-bridge.test.cjs",
+        "tests/inject-quota-without-stats.test.cjs",
+        "tests/inject-remote-recovery.test.cjs",
+        "tests/inject-stats-failure.test.cjs",
+        "tests/inject-git-status.test.cjs",
+        "tests/inject-git-multi.test.cjs",
+        "tests/inject-fastfetch.test.cjs",
+        "tests/plugin-hot-swap.test.cjs",
+        "tests/plugin-loader.test.cjs",
+        "tests/plugin-restart-boot.test.cjs",
+        "tests/plugin-updater.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_plugin_package.py",
+        "tests/test_plugin_runtime.py",
+        "tests/test_restart_notice.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "账号管家冷文件数据面/额度面/远控身份桥及关联主进程/浮层测试"
+    },
+    {
+      "id": "fam_workbuddy",
+      "dependency_group": "workbuddy",
+      "source_globs": [
+        "wb_usage.py",
+        "wb-overlay.cjs",
+        "plugins/workbuddy-token-usage/**",
+        "scripts/*workbuddy*"
+      ],
+      "required_quick": [
+        "check_ui_consistency"
+      ],
+      "node_patterns": [
+        "tests/wb-overlay-injector.test.cjs",
+        "tests/wb-ui-tokens.test.cjs",
+        "tests/usage-detail-e2e.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_wb_usage.py",
+        "tests/test_hosts_workbuddy.py",
+        "tests/test_workbuddy_plugin.py",
+        "tests/test_workbuddy_install_validation.py",
+        "tests/test_agent_policy.py",
+        "tests/test_ui_consistency.py",
+        "tests/test_serve_stdio.py",
+        "tests/test_usage_detail.py",
+        "tests/test_zero_patch_mode.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "WorkBuddy 宿主适配、CDP 浮层（受 UI 棘轮覆盖）与插件链"
+    },
+    {
+      "id": "fam_extension",
+      "dependency_group": "extension",
+      "source_globs": [
+        "plugins/zcode-token-usage-statusbar/extension-main.cjs",
+        "plugins/zcode-token-usage-statusbar/extension-view-*.js"
+      ],
+      "required_quick": [
+        "check_ui_consistency",
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/extension-*.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_ui_consistency.py",
+        "tests/test_zero_patch_mode.py",
+        "tests/test_plugin_package.py",
+        "tests/test_release_tool.py",
+        "tests/test_context_queries.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "原生上下文洞察扩展入口、双沙箱视图（受 UI 棘轮与旧解包器契约覆盖）"
+    },
+    {
+      "id": "fam_engine_patch",
+      "dependency_group": "engine_patch",
+      "source_globs": [
+        "engine-patch.cjs",
+        "plugins/zcode-token-usage-statusbar/engine-patch.cjs"
+      ],
+      "required_quick": [
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/engine-patch.test.cjs",
+        "tests/inject-fastfetch.test.cjs",
+        "tests/plugin-hot-swap.test.cjs",
+        "tests/plugin-loader.test.cjs",
+        "tests/plugin-updater.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_plugin_package.py",
+        "tests/test_plugin_runtime.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "宿主引擎补丁模块及热换消费者"
+    },
+    {
+      "id": "fam_python_runtime",
+      "dependency_group": "python_runtime",
+      "source_globs": [
+        "python-runtime.cjs",
+        "plugins/zcode-token-usage-statusbar/python-runtime.cjs"
+      ],
+      "required_quick": [
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/python-runtime.test.cjs",
+        "tests/inject-fastfetch.test.cjs",
+        "tests/plugin-hot-swap.test.cjs",
+        "tests/plugin-updater.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_python_runtime_reconcile.py",
+        "tests/test_plugin_package.py",
+        "tests/test_plugin_runtime.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "托管 Python 运行时探测与协调模块"
+    },
+    {
+      "id": "fam_renderer_bridge",
+      "dependency_group": "renderer_bridge",
+      "source_globs": [
+        "renderer_bridge.py",
+        "plugins/zcode-token-usage-statusbar/renderer_bridge.py",
+        "renderer_live_check.cjs"
+      ],
+      "required_quick": [
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/overlay-git-chip.test.cjs",
+        "tests/overlay-git-multi.test.cjs",
+        "tests/overlay-git-responsive.test.cjs",
+        "tests/overlay-subagent-turn-line.test.cjs",
+        "tests/overlay-remote-scope.test.cjs",
+        "tests/turn-stats-runtime-bridge.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_renderer_bridge.py",
+        "tests/test_bridge_pending.py",
+        "tests/test_mobile_relay_install.py",
+        "tests/test_hooks_startup_perf.py",
+        "tests/test_plugin_package.py",
+        "tests/test_plugin_runtime.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "渲染桥指纹、SessionPane scope 注入及关联测试"
+    },
+    {
+      "id": "fam_plugin_updater",
+      "dependency_group": "plugin_updater",
+      "source_globs": [
+        "plugin-updater.cjs",
+        "plugin-release.cjs",
+        "plugin-storage.cjs",
+        "plugins/zcode-token-usage-statusbar/plugin-updater.cjs",
+        "plugins/zcode-token-usage-statusbar/plugin-release.cjs",
+        "plugins/zcode-token-usage-statusbar/plugin-storage.cjs"
+      ],
+      "required_quick": [
+        "sync_plugin"
+      ],
+      "node_patterns": [
+        "tests/plugin-*.test.cjs",
+        "tests/release-notes.test.cjs",
+        "tests/inject-release-notes.test.cjs",
+        "tests/overlay-settings.test.cjs",
+        "tests/runtime-lock.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_plugin_package.py",
+        "tests/test_plugin_runtime.py",
+        "tests/test_plugin_upgrade.py",
+        "tests/test_plugin_auto_update.py",
+        "tests/test_restart_notice.py",
+        "tests/test_runtime_sync_guard.py",
+        "tests/test_release_tool.py",
+        "tests/test_release_unpack.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "宿主插件更新器、Release 校验与存储解析模块"
+    },
+    {
+      "id": "fam_plugin_docs_commands",
+      "dependency_group": "plugin_commands",
+      "source_globs": [
+        "plugins/zcode-token-usage-statusbar/commands/*.md",
+        "plugins/zcode-token-usage-statusbar/skills/**",
+        "plugins/zcode-token-usage-statusbar/README*.md"
+      ],
+      "required_quick": [
+        "sync_plugin"
+      ],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_command_frontmatter.py",
+        "tests/test_plugin_contract.py",
+        "tests/test_plugin_package.py",
+        "tests/test_release_tool.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "插件命令 frontmatter、技能定义与分发说明契约"
+    },
+    {
+      "id": "fam_skill",
+      "dependency_group": "skill",
+      "source_globs": [
+        "docs/SKILL-INSTALL.md",
+        "skill/**",
+        "scripts/build_skill_asset.py"
+      ],
+      "required_quick": [],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_skill_asset.py",
+        "tests/test_skill_bootstrap.py",
+        "tests/test_install_prompt_contract.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "独立安装技能三件套及其打包/引导契约；SKILL-INSTALL.md 被测试源码级断言"
+    },
+    {
+      "id": "fam_readme_contract",
+      "dependency_group": "readme_contract",
+      "source_globs": [
+        "README.md",
+        "README.zh-CN.md",
+        "README.en.md"
+      ],
+      "required_quick": [],
+      "node_patterns": [
+        "tests/overlay-settings.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_install_prompt_contract.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "README 安装提示词与宠物互动文档锚点契约"
+    },
+    {
+      "id": "fam_docs_ui",
+      "dependency_group": "docs_ui",
+      "source_globs": [
+        "docs/ui/**",
+        "tests/speed-tooltip-host/**"
+      ],
+      "required_quick": [
+        "ui_lab_build"
+      ],
+      "node_patterns": [
+        "tests/ui-lab.test.cjs",
+        "tests/ui-visual-diff.test.cjs",
+        "tests/overlay-settings.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_ui_lab_build.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "UI Lab 复刻页、视觉回归与 host.html 夹具"
+    },
+    {
+      "id": "fam_rotator_extra_packs",
+      "dependency_group": "rotator_packs",
+      "source_globs": [
+        "docs/rotator-packs/**"
+      ],
+      "required_quick": [],
+      "node_patterns": [
+        "tests/overlay-status-rotator.test.cjs"
+      ],
+      "python_patterns": [],
+      "allow_empty_patterns": [],
+      "reason": "状态轮播扩展词包 JSON 契约"
+    },
+    {
+      "id": "fam_promo_icon",
+      "dependency_group": "promo_icon",
+      "source_globs": [
+        "docs/promo/icon.webp"
+      ],
+      "required_quick": [],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_plugin_contract.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "插件图标存在性契约"
+    },
+    {
+      "id": "fam_release_governance_docs",
+      "dependency_group": "release_governance",
+      "source_globs": [
+        ".zcode/rules/repo-workflow.md",
+        ".zcode/skills/zcode-github-release/**"
+      ],
+      "required_quick": [],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_plugin_package.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "发布技能与渠道分支快进规则受 test_plugin_package.py 守护"
+    },
+    {
+      "id": "fam_helper_js_scan",
+      "dependency_group": "helper_js_scan",
+      "source_globs": [
+        "tests/helpers/js-scan.cjs"
+      ],
+      "required_quick": [],
+      "node_patterns": [
+        "tests/js-scan.test.cjs",
+        "tests/model-puller.test.cjs",
+        "tests/quota-client.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_fixture_portability.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "JS 源码扫描 helper 消费者闭包"
+    },
+    {
+      "id": "fam_helper_live_window_lock",
+      "dependency_group": "helper_live_window_lock",
+      "source_globs": [
+        "tests/helpers/live-window-lock.cjs"
+      ],
+      "required_quick": [],
+      "node_patterns": [
+        "tests/live-window-lock.test.cjs",
+        "tests/overlay-git-geometry.test.cjs",
+        "tests/overlay-quota-geometry.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_fixture_portability.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "真机调试窗互斥锁 helper 消费者闭包"
+    },
+    {
+      "id": "fam_helper_usage_detail_e2e",
+      "dependency_group": "helper_usage_detail_e2e",
+      "source_globs": [
+        "tests/helpers/usage_detail_e2e_fixture.py"
+      ],
+      "required_quick": [],
+      "node_patterns": [
+        "tests/overlay-usage-detail-dialog.test.cjs",
+        "tests/overlay-usage-detail-export.test.cjs",
+        "tests/usage-detail-e2e.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_fixture_portability.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "统计详情端到端合成库夹具消费者闭包"
+    },
+    {
+      "id": "fam_single_script_deploy_hot",
+      "dependency_group": "script_deploy_hot",
+      "source_globs": [
+        "scripts/deploy_hot.py",
+        "scripts/hot_evidence.cjs"
+      ],
+      "required_quick": [],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_deploy_hot.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "选择性热部署工具及证据探针"
+    },
+    {
+      "id": "fam_single_script_model_load",
+      "dependency_group": "script_model_load",
+      "source_globs": [
+        "scripts/model_load.py"
+      ],
+      "required_quick": [],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_model_load.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "模型负载判据脚本"
+    },
+    {
+      "id": "fam_single_script_ui_visual",
+      "dependency_group": "script_ui_visual",
+      "source_globs": [
+        "scripts/ui_visual_accept.cjs"
+      ],
+      "required_quick": [],
+      "node_patterns": [
+        "tests/ui-visual-diff.test.cjs"
+      ],
+      "python_patterns": [],
+      "allow_empty_patterns": [],
+      "reason": "无头浏览器视觉回归脚本"
+    },
+    {
+      "id": "fam_single_script_sync_pricing",
+      "dependency_group": "script_sync_pricing",
+      "source_globs": [
+        "scripts/sync_token_pricing.py"
+      ],
+      "required_quick": [],
+      "node_patterns": [],
+      "python_patterns": [
+        "tests/test_token_pricing.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "单价表同步脚本"
+    },
+    {
+      "id": "fam_ui_design_spec",
+      "dependency_group": "ui_design_spec",
+      "source_globs": [
+        "specs/ui-design-system.md"
+      ],
+      "required_quick": [
+        "check_ui_consistency",
+        "ui_lab_build"
+      ],
+      "node_patterns": [
+        "tests/ui-lab.test.cjs",
+        "tests/ui-visual-diff.test.cjs",
+        "tests/overlay-ui-tokens.test.cjs",
+        "tests/overlay-ui-token-wraps.test.cjs",
+        "tests/overlay-formatters-golden.test.cjs",
+        "tests/overlay-quota-detail-settings.test.cjs",
+        "tests/overlay-pet-library-ui.test.cjs",
+        "tests/overlay-usage-detail-dialog.test.cjs",
+        "tests/wb-ui-tokens.test.cjs",
+        "tests/extension-ui-tokens.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_ui_consistency.py",
+        "tests/test_ui_lab_build.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "UI 设计系统规格：§9/§11 登记表被多个契约测试源码级断言"
+    },
+    {
+      "id": "fam_helper_pill_theme",
+      "dependency_group": "helper_pill_theme",
+      "source_globs": [
+        "tests/helpers/pill-theme-fixture.cjs"
+      ],
+      "required_quick": [],
+      "node_patterns": [
+        "tests/overlay-pill-theme.test.cjs",
+        "tests/overlay-pill-theme-speed-slot.test.cjs",
+        "tests/overlay-pill-theme-compact-speed-slot.test.cjs"
+      ],
+      "python_patterns": [
+        "tests/test_fixture_portability.py"
+      ],
+      "allow_empty_patterns": [],
+      "reason": "pill-theme 三件套共用的隔离浏览器夹具与页面侧探针"
+    }
+  ]
+}

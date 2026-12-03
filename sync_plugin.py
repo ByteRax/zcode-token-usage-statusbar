@@ -193,21 +193,28 @@ def check_manifests(root=ROOT):
     return errors
 
 
+_BUNDLE_BUILDERS = (
+    ("build_overlay.py", "sync_build_overlay"),
+    ("build_quota.py", "sync_build_quota"),
+    ("build_puller.py", "sync_build_puller"),
+    ("build_sysmon.py", "sync_build_sysmon"),
+    ("build_pet.py", "sync_build_pet"),
+)
+
+
 def _maybe_build_bundles(root=ROOT, check_only=False):
-    """构建桌面、额度、模型拉取、系统状态采样与宠物素材库产物；油猴脚本产物不入库，由独立脚本在发版时构建。"""
-    for script_name, mod_name in (
-        ("build_overlay.py", "sync_build_overlay"),
-        ("build_quota.py", "sync_build_quota"),
-        ("build_puller.py", "sync_build_puller"),
-        ("build_sysmon.py", "sync_build_sysmon"),
-        ("build_pet.py", "sync_build_pet"),
-    ):
+    """构建桌面、额度、模型拉取、系统状态采样与宠物素材库产物；油猴脚本产物不入库，由独立脚本在发版时构建。
+    缺构建脚本一律跳过（残缺树只构建存在的产物）；「--check 必须五构建器齐全」的严格性在 main() 的
+    check_only 路径上，不在这里——独立安装器夹具等局部检出会直接调本函数。"""
+    for script_name, mod_name in _BUNDLE_BUILDERS:
         builder = Path(root) / "scripts" / script_name
         if not builder.is_file():
             continue
         mod = _load_module(mod_name, builder)
         rc = mod.main(["--check"] if check_only else [], root=root)
         if rc != 0:
+            # 点名是哪个构建器没过：scripts/check_all.py 经本命令一次完成五个构建校验，靠这一行给出独立失败名
+            print(f"构建校验失败: scripts/{script_name}" + (" --check" if check_only else ""))
             return False
     return True
 
@@ -221,6 +228,13 @@ def main(check_only=False, verify_manifests=False):
             return 1
         print("6 处分发清单一致。")
         return 0
+    if check_only:
+        # check_all 的五个构建校验都经 sync_plugin.py --check 进程内跑：缺构建脚本必须失败并点名，
+        # 静默跳过会让校验在构建器缺失时假绿（普通同步不走这里，残缺树照旧只构建存在的产物）
+        missing = next((name for name, _ in _BUNDLE_BUILDERS if not (ROOT / "scripts" / name).is_file()), None)
+        if missing is not None:
+            print(f"缺少构建脚本: scripts/{missing}")
+            return 1
     if not _maybe_build_bundles(ROOT, check_only=check_only):
         return 1
     missing = [f for f in FILES if not (ROOT / f).is_file()]
@@ -232,7 +246,8 @@ def main(check_only=False, verify_manifests=False):
         for err in manifest_errors:
             print("清单漂移:", err)
         return 1
-    PLUGIN.mkdir(parents=True, exist_ok=True)
+    if not check_only:
+        PLUGIN.mkdir(parents=True, exist_ok=True)
     drift = []
     copies = [(name, name) for name in FILES]
     for name, destination in copies:
@@ -259,7 +274,7 @@ if __name__ == "__main__":
     unknown = [a for a in argv if a not in ("--check", "--verify-manifests")]
     if unknown:
         # 未知参数（含漏横线/多余位置参数）必须响：静默忽略会退化为写入同步
-        # （--verify-manifests 幽灵旗标事故的根因）
+        # （--verify-manifests 幽灵旗标事故的根因）。刻意不提供「跳过构建校验」之类的通道。
         print("未知参数: " + ", ".join(unknown)
               + "（支持：--check 只读检查、--verify-manifests 只校验 6 处分发清单；"
                 "与 --check 同传时仅校验清单）", file=sys.stderr)

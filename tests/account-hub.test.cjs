@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const vm = require("node:vm");
 const { EventEmitter } = require("node:events");
+const REAL_PLATFORM = process.platform;   // aclFixture 会临时把 process.platform 改成 win32，文件末尾核对已还原
 
 function identity(provider, userId, fields = {}) {
   return JSON.stringify({ "oauth:active_provider": provider,
@@ -18,7 +19,10 @@ function fixture(t) {
   const home = path.join(root, "desktop");
   const moved = path.join(root, "moved");
   const hostSettings = path.join(home, ".zcode", "v2", "setting.json");
-  const env = { ZCODE_DESKTOP_HOME_DIR: home, ZCODE_DATA_BASE_DIR: path.join(root, "ignored"), ZUSAGE_ACCOUNTS_DIR: path.join(root, "accounts") };
+  // 数据目录放在假 HOME 下（与真实形态一致）：profile 内走异步 ACL。execFile 在模块加载时被解构捕获，
+  // 这里一律换成替身：任何平台都不冷启真实 PowerShell（真实进程会和临时目录的清理赛跑，只在日志里刷
+  // Command failed）。ACL 契约本身由下面 aclFixture 的用例覆盖。
+  const env = { ZCODE_DESKTOP_HOME_DIR: home, ZCODE_DATA_BASE_DIR: path.join(root, "ignored"), ZUSAGE_ACCOUNTS_DIR: path.join(home, "zusage-accounts") };
   const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
   for (const dir of [path.dirname(hostSettings), path.join(moved, ".zcode", "v2")]) fs.mkdirSync(dir, { recursive: true });
@@ -27,7 +31,9 @@ function fixture(t) {
   fs.writeFileSync(oldCred, "{}");
   const modules = ["../account-core.cjs", "../account-quota.cjs"];
   for (const m of modules) delete require.cache[require.resolve(m)];
+  const aclSpy = t.mock.method(require("child_process"), "execFile", (_program, _args, _options, done) => { done(); });
   t.after(() => {
+    aclSpy.mock.restore();
     for (const [key, value] of Object.entries(before)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
@@ -233,13 +239,17 @@ function mainFixture(t) {
   const messages = [];
   const timers = new Map();
   const order = [];
+  const logs = [];   // loader 的 LOG：降级一类的诊断行在这里可断言
   let settings = { account_hub_enabled: false, account_hub_refresh_minutes: 1 };
   const app = new EventEmitter();
   app.relaunch = t.mock.fn();
+  let primary = true;   // 宿主对深链拉起的第二实例 app.quit()：hasSingleInstanceLock() 为 false（issue #638）
+  app.hasSingleInstanceLock = () => primary;
   const dialog = { showMessageBoxSync: () => 0 };
   let unrefed = 0;
   const ctx = vm.createContext({
-    accountCore: core, accountQuota: quota, app, dialog, pluginUpdater: null, LOG() {}, queueMicrotask, AbortController,
+    accountCore: core, accountQuota: quota, app, dialog, pluginUpdater: null, queueMicrotask, AbortController,
+    LOG: (...a) => { logs.push(a.map(String).join(" ")); },
     webContents: { getAllWebContents: () => [] }, BrowserWindow: { getAllWindows: () => [] },
     readCfgCached: () => settings, pendingAsarPath: () => null,
     isMainWindowState: () => true, isLocalHostPage: () => true,
@@ -263,7 +273,9 @@ function mainFixture(t) {
   // 落盘时机、先停监听再写盘、未 armed 不写，都由这两段真实接线决定，夹具不手工挂 quit。
   vm.runInContext(loader.slice(start, end) + "\n" + loader.slice(tailAt), ctx);
   return { ...paths, app, dialog, messages, timers, order, ctx, eval: (script) => vm.runInContext(script, ctx), unrefCount: () => unrefed,
+    logs: () => logs,
     setEnabled: (enabled) => { settings = { ...settings, account_hub_enabled: enabled }; },
+    setPrimary: (value) => { primary = value; },
     fire: (ms) => { const [id, timer] = [...timers].find(([, timer]) => timer.ms === ms); timers.delete(id); timer.fn(); },
   };
 }
@@ -312,6 +324,63 @@ test("retired key-warm callbacks cannot start timers, and configured interval by
   h.fire(60000);
   await new Promise(setImmediate);
   assert.equal(refresh.mock.calls.length, 2);
+});
+
+test("a secondary instance without the single-instance lock never initializes the account hub", async (t) => {
+  const h = mainFixture(t);
+  h.setPrimary(false);
+  const warm = t.mock.method(h.core, "ensureV2KeyWarm", () => Promise.resolve());
+  const reconcile = t.mock.method(h.core, "reconcileLastSwitch", () => null);
+  const refresh = t.mock.method(h.quota, "queryAccountQuotas", async () => []);
+  h.setEnabled(true);
+  h.eval("ahApplyAutoRefresh()");
+  await new Promise(setImmediate);
+  // 深链短命实例：不预热密钥、不对账、不起刷新、不登记定时器（issue #638）
+  assert.equal(warm.mock.calls.length, 0);
+  assert.equal(reconcile.mock.calls.length, 0);
+  assert.equal(refresh.mock.calls.length, 0);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.eval("ahFrame().enabled"), false);
+  assert.equal(await h.eval("ahRefresh()"), false);
+  // 主实例照常启用
+  h.setPrimary(true);
+  h.eval("ahApplyAutoRefresh()");
+  await new Promise(setImmediate);
+  assert.equal(warm.mock.calls.length, 1);
+  assert.equal(reconcile.mock.calls.length, 1);
+  assert.equal(refresh.mock.calls.length, 1);
+});
+
+test("a throwing or missing single-instance check keeps the hub enabled", (t) => {
+  const h = mainFixture(t);
+  // 宿主没暴露 hasSingleInstanceLock、或它抛错时按主实例放行：不能因判据不可用就静默关掉账号管家
+  h.app.hasSingleInstanceLock = () => { throw new Error("fixture: lock unavailable"); };
+  h.setEnabled(true);
+  assert.equal(h.eval("ahFrame().enabled"), true);
+  h.app.hasSingleInstanceLock = undefined;
+  assert.equal(h.eval("ahFrame().enabled"), true);
+});
+
+test("a missing account-core module keeps the hub off", (t) => {
+  const h = mainFixture(t);
+  // 引擎加载失败（inject-main 顶部的 require 抛错 → accountCore 为 null）：开关即使是 true 也不得报启用
+  h.ctx.accountCore = null;
+  h.setEnabled(true);
+  assert.equal(h.eval("ahFrame().enabled"), false);
+});
+
+test("a real downgrade to a secondary instance is logged once, not on every check", async (t) => {
+  const h = mainFixture(t);
+  h.setPrimary(false);
+  // 开关没开时不算降级，不记日志（先看开关、再看实例）
+  assert.equal(h.eval("ahFrame().enabled"), false);
+  assert.equal(h.logs().length, 0);
+  h.setEnabled(true);
+  // 「账号管家不显示」要能排查：真降级时留一行日志；ahEnabled() 每帧都查，日志不能跟着刷屏
+  assert.equal(h.eval("ahFrame().enabled"), false);
+  assert.equal(h.eval("ahFrame().enabled"), false);
+  assert.equal(await h.eval("ahRefresh()"), false);
+  assert.equal(h.logs().filter((line) => line.includes("account hub disabled: secondary instance")).length, 1);
 });
 
 test("storage failure still returns enabled state so the hub can be disabled", async (t) => {
@@ -547,18 +616,34 @@ test("atomicWrite opens its temp file exclusively and retries a transient Window
   assert.deepEqual(fs.readdirSync(core.DATA_DIR).filter((name) => name.endsWith(".tmp")), []);
 });
 
-/* Windows ACL：execFileSync 在模块加载时被解构捕获，替身要装在重新加载模块之前 */
-function aclFixture(t, exec) {
+/* Windows ACL：execFile / execFileSync 在模块加载时被解构捕获，替身要装在重新加载模块之前。
+ * 平台也临时改成 win32：ACL 分支只在 Windows 上走，但契约（profile 下异步、自定义目录 fail-closed、
+ * 只设一次）与平台无关，macOS / Linux 的 CI 也要能跑到。 */
+function aclFixture(t, exec, { customDir = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-account-acl-"));
-  const env = { ZCODE_DESKTOP_HOME_DIR: path.join(root, "home"), ZUSAGE_ACCOUNTS_DIR: path.join(root, "accounts") };
+  const home = path.join(root, "home");
+  // 默认目录在 profile 下（继承私有 ACL）；customDir 时指向 profile 外（没有可继承的 ACL）
+  const env = { ZCODE_DESKTOP_HOME_DIR: home, ZUSAGE_ACCOUNTS_DIR: customDir ? path.join(root, "custom-accounts") : path.join(home, "zusage-accounts") };
   const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
   const modules = ["../account-core.cjs", "../account-quota.cjs"];
   for (const m of modules) delete require.cache[require.resolve(m)];
   const spawns = [];
-  const spy = t.mock.method(require("child_process"), "execFileSync", (...args) => { spawns.push(args); return exec(...args); });
+  const syncSpawns = [];
+  const spy = t.mock.method(require("child_process"), "execFile", (program, args, options, done) => {
+    spawns.push([program, args, options]);
+    return exec(program, args, options, done);
+  });
+  const syncSpy = t.mock.method(require("child_process"), "execFileSync", (program, args, options) => {
+    syncSpawns.push([program, args, options]);
+    throw new Error("fixture: sync powershell blocked");
+  });
   t.after(() => {
     spy.mock.restore();
+    syncSpy.mock.restore();
+    Object.defineProperty(process, "platform", platform);
     for (const [key, value] of Object.entries(before)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
@@ -567,20 +652,103 @@ function aclFixture(t, exec) {
   });
   const core = require(modules[0]);
   fs.mkdirSync(path.dirname(core.CREDENTIALS_FILE), { recursive: true });
-  return { core, spawns, modules };
+  return { core, spawns, syncSpawns, modules };
 }
 
-test("a Windows ACL failure fails closed instead of leaving the data directory unprotected", { skip: process.platform !== "win32" }, (t) => {
-  const { core, spawns } = aclFixture(t, () => { throw new Error("fixture: powershell blocked"); });
-  assert.throws(() => core.ensureDataDir(), /无法保护账号数据的 Windows 文件权限/);
+test("a Windows ACL failure under the profile is logged instead of blocking the account hub", async (t) => {
+  const { core, spawns } = aclFixture(t, (_program, _args, _options, done) => { done(new Error("fixture: powershell blocked")); });
+  const errors = [];
+  t.mock.method(console, "error", (...args) => { errors.push(args); });
+  core.ensureDataDir();   // 同步返回：PowerShell 冷启不再占住主线程（issue #638）
   assert.equal(spawns.length, 1);
-  // 没有保护成功就不算就绪：下一次调用仍然先保护
-  assert.throws(() => core.ensureDataDir(), /无法保护账号数据的 Windows 文件权限/);
-  assert.equal(spawns.length, 2);
+  await new Promise(setImmediate);
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0][1] ?? ""), /powershell blocked/);
+  // 失败也不重试：重试只会把 1.5–2 秒的主线程阻塞再放大一遍
+  core.ensureDataDir();
+  assert.equal(spawns.length, 1);
 });
 
-test("the Windows data-directory ACL is set once per process, never per file and never on host files", { skip: process.platform !== "win32" }, (t) => {
-  const { core, spawns, modules } = aclFixture(t, () => {});
+test("a custom data directory outside the profile keeps the Windows ACL fail-closed", (t) => {
+  const { core, spawns, syncSpawns } = aclFixture(t, (_program, _args, _options, done) => { done(); }, { customDir: true });
+  // 自定义目录没有可继承的私有 ACL：收紧失败必须拦下，不能静默写出其他用户可读的数据
+  assert.throws(() => core.ensureDataDir(), /无法保护账号数据的 Windows 文件权限/);
+  assert.equal(syncSpawns.length, 1);
+  assert.equal(spawns.length, 0);
+  assert.equal(syncSpawns[0][0].endsWith("powershell.exe"), true);
+  // 自定义目录与默认目录用同一份脚本、同一条传路径的通道
+  assert.equal(syncSpawns[0][1].at(-1).includes("SetAccessRuleProtection($true,$false)"), true);
+  assert.equal(syncSpawns[0][2].env.ZUSAGE_ACCESS_CONTROL_PATH, core.DATA_DIR);
+  // 失败不记账：下一次调用仍然拦下（fail-closed 不是一次性的）
+  assert.throws(() => core.ensureDataDir(), /无法保护账号数据的 Windows 文件权限/);
+  assert.equal(syncSpawns.length, 2);
+});
+
+test("a synchronous spawn failure is logged like an async one", async (t) => {
+  const { core } = aclFixture(t, () => { throw new Error("fixture: spawn failed"); });
+  const errors = [];
+  t.mock.method(console, "error", (...args) => { errors.push(args); });
+  core.ensureDataDir();   // execFile 同步抛错（参数非法等）也走同一条日志路径，不产生未处理的 rejection
+  await new Promise(setImmediate);
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0][1] ?? ""), /spawn failed/);
+});
+
+test("a broken log sink cannot surface as an uncaught exception", async (t) => {
+  // 回调要真的异步到达（真实 execFile 总是这样）：同步桩会让异常落进 Promise 执行器的 try/catch，测不到这条路径
+  let callbackRan;
+  const callbackDone = new Promise((resolve) => { callbackRan = resolve; });
+  const { core } = aclFixture(t, (_program, _args, _options, done) => {
+    setImmediate(() => { try { done(new Error("fixture: powershell blocked")); } finally { callbackRan(); } });
+  });
+  const uncaught = [];
+  const onUncaught = (error) => { uncaught.push(error); };
+  process.on("uncaughtException", onUncaught);
+  t.after(() => { process.removeListener("uncaughtException", onUncaught); });
+  // 日志通道自身出错（stderr 已关闭等）：execFile 回调里的异常不受 Promise 约束，会直接成为主线程的未捕获异常
+  t.mock.method(console, "error", () => { throw new Error("fixture: log sink broken"); });
+  core.ensureDataDir();
+  // 等回调跑完、再让事件循环转一圈才断言。原先只等一个 0ms 定时器：它和上面的 setImmediate 谁先到不确定，
+  // 负载高时定时器先到，断言跑在回调前面——去掉 try/catch 的变异体就靠这个漏网（2026-12-03 变异批跑实证）
+  await callbackDone;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(uncaught.map((error) => error.message), []);
+});
+
+test("the ACL script takes the target only through the environment and keeps the private, inheritable protection", (t) => {
+  const { core, spawns } = aclFixture(t, (_program, _args, _options, done) => { done(); });
+  core.ensureDataDir();
+  const [program, args, options] = spawns[0];
+  const script = args[args.length - 1];   // -Command 的脚本正文
+  // 路径只经环境变量与 -LiteralPath 传入：脚本正文与整条命令行里都不出现数据目录路径
+  assert.equal(program.endsWith("powershell.exe"), true);
+  assert.equal(options.env.ZUSAGE_ACCESS_CONTROL_PATH, core.DATA_DIR);
+  assert.equal(args.join(" ").includes(core.DATA_DIR), false);
+  assert.match(script, /Set-Acl -LiteralPath \$env:ZUSAGE_ACCESS_CONTROL_PATH/);
+  // 仅当前用户：ACE 的主体取自当前进程令牌，切断继承后由目录根向子项传播
+  assert.match(script, /\$acl\.SetAccessRuleProtection\(\$true,\$false\)/);
+  assert.match(script, /FileSystemAccessRule\(\$sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'\)/);
+  assert.equal(options.windowsHide, true);   // 不弹控制台窗口
+  assert.equal(options.stdio, "ignore");
+});
+
+test("aclInheritsProfile follows the platform's path semantics", (t) => {
+  const { core } = fixture(t);
+  // 本机 path 是 POSIX：Windows 的大小写不敏感与盘符语义显式用 path.win32 验
+  const w = path.win32;
+  assert.equal(core.aclInheritsProfile(w, "C:\\Users\\me", "C:\\Users\\me\\.zcode\\zusage-accounts"), true);
+  assert.equal(core.aclInheritsProfile(w, "C:\\Users\\me", "c:\\users\\ME\\.zcode\\zusage-accounts"), true);   // 大小写不敏感
+  assert.equal(core.aclInheritsProfile(w, "C:\\Users\\me", "D:\\zusage-accounts"), false);                    // 跨盘
+  assert.equal(core.aclInheritsProfile(w, "C:\\Users\\me", "C:\\Users\\me\\..evil"), true);                   // 兄弟目录不是上级
+  assert.equal(core.aclInheritsProfile(w, "C:\\Users\\me", "C:\\Users\\me\\..\\other"), false);               // 真正的上级
+  assert.equal(core.aclInheritsProfile(path, "/home/me", "/home/me"), true);                                  // HOME 本身
+  assert.equal(core.aclInheritsProfile(path, "/home/me", "/home/me/.zcode/zusage-accounts"), true);
+  assert.equal(core.aclInheritsProfile(path, "/home/me", "/home"), false);                                    // 上级目录
+  assert.equal(core.aclInheritsProfile(path, "/home/me", "/home/me/../other"), false);
+});
+
+test("the Windows data-directory ACL is set once per process, never per file and never on host files", (t) => {
+  const { core, spawns, modules } = aclFixture(t, (_program, _args, _options, done) => { done(); });
   core.ensureDataDir();
   for (let i = 1; i <= 4; i++) {
     fs.writeFileSync(core.CREDENTIALS_FILE, identity("bigmodel", "user-" + i));
@@ -1527,4 +1695,10 @@ test("subscription detail passes the paid and renewal price through as numbers o
   const [entry] = await quota.fetchSubscriptionsDetail("https://bigmodel.cn", "key");
   // 单位是元，原样透传；非数值不透传
   assert.deepEqual([entry.initialPrice, entry.actualPrice, entry.renewPrice], [5628, 4999, null]);
+});
+
+test("the Windows ACL fixture leaves the real platform behind for the rest of the file", () => {
+  // aclFixture 把 process.platform 强制成 win32 才能走到 ACL 分支：收尾必须还原，否则 macOS / Linux 上
+  // 后面的用例都会按 Windows 分支跑（在 Windows 上本用例恒绿，由 POSIX 的 CI 兜底）
+  assert.equal(process.platform, REAL_PLATFORM);
 });

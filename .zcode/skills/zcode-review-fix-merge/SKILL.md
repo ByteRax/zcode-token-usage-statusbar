@@ -6,6 +6,8 @@ description: >
 
 # Review → Fix → Merge
 
+涉及 Git 的任务，先执行[仓库同步与冲突处理流程](../../rules/repo-workflow.md#git-任务开始前同步)，确认任务基线后再执行下文。
+
 对**当前会话产生的代码变更**按授权范围执行：多 subagent 审查 → 修复 → 循环验证；若明确授权完整收口，再提交 → 推送 → 创建或更新 PR → 等待检查 → 合并到 `main`。
 
 ## 授权边界
@@ -44,7 +46,7 @@ description: >
 3. **严格只读与临时克隆隔离**：
    - reviewer 在原工作树/候选工作树内**只使用只读 git 子命令**（`diff`、`log`、`show`、`rev-parse`、`--no-optional-locks status` 等），禁止 `checkout`、`reset`、`stash`、`commit` 或写文件。
    - 需要修改代码验证猜想或做变异测试（把实现改坏看测试是否变红）时，subagent 必须在各自独立的 `T=$(mktemp -d)` 下执行 `git clone --no-hardlinks <工作树路径> "$T/r" && git -C "$T/r" remote remove origin`（若包含未提交改动，先将目标文件拷入 `$T/r`），在私有副本内实验并在结束前清理 `$T`。跑 Python 一律加 `-B` 与 `PYTHONDONTWRITEBYTECODE=1`。
-4. **验证分流**：耗时检查交给 `review-runner`（最多 2 路同时跑，例如一路跑 `node --test tests/*.test.cjs` 与 `node --check`，另一路跑 `python3 -B -m unittest discover -s tests -p 'test_*.py'` 与 `python3 sync_plugin.py --check`），简报里直接写出要跑的命令，主 agent 汇总退出码与失败明细。
+4. **验证分流**：耗时检查交给 `review-runner`（最多 2 路同时跑），简报里直接写出要跑的命令，主 agent 汇总退出码与失败明细。完整 / 选测检查优先交一路跑 `python3 -B scripts/check_all.py --report-json <临时路径>`（两套测试已并行，带进程树看门狗与跨 worktree 互斥锁，报告里有逐套计数与失败名）；确需拆成两路裸跑 `node --test tests/*.test.cjs` 与 `python3 -B -m unittest discover -s tests -p 'test_*.py'` 时各自套 `python3 -B scripts/check_all.py --guard -- <命令>`。等不到互斥锁是退出码 4（BLOCKED，没跑），不要与失败混为一谈，也不要重复起第二份。
 5. **主 agent 统一收口修复**：主 agent 收集所有并行 subagent 的报告后去重、定级并统一修改代码（或仅在完全无交集的文件域让 subagent 产出补丁建议，由主 agent 审阅落盘并统一跑 `python3 sync_plugin.py`），避免多 agent 并发写同一文件或争抢插件副本同步。
 6. **等待与刹车**（规格见 [审查子代理并发 spec](../../../specs/review-agent-concurrency.md)「单路上限、等待与刹车」）：简报写明工具调用上限（判断类每路 12 次）与「前台跑完再回报」；主 agent 用 `TaskOutput` 阻塞等（`block: true`，`timeout` 不超过 600000 毫秒），不用 `sleep` 轮询；一路 30 分钟没有新的工具调用完成或总用时超过 60 分钟，先 `TaskStop`，再 `SendMessage` 下「不再调用任何工具，凭已有证据出报告」；子代理完成通知触发的新一轮只做汇总、修复、收尾，没有待修项就汇报并结束。本项目派发前先跑 `python3 -B scripts/model_load.py`，把预计用时告诉用户（通畅时判断类每路约 10~15 分钟，拥挤时 30~60 分钟）。
 
@@ -74,7 +76,7 @@ description: >
 ### 3. 修复、并行验证、复审循环
 
 1. **集中修复**：由主 agent 修复发现的 `BLOCKER`/`MAJOR` 及合理的 `MINOR` 问题（若涉及共享文件，修改根源码后执行 `python3 sync_plugin.py`）。
-2. **验证**：运行与改动相匹配的测试、类型检查、静态检查或构建——以项目文档约定的命令为准，不虚构项目不存在的命令。迭代期间只跑与改动相匹配的测试文件，全套回归只在收口前跑一遍（本项目用 `python3 -B scripts/check_all.py`，一次跑完语法、副本一致性与两套测试）。耗时的全套回归（Node 测试套件、Python 测试套件、语法与副本检查）可交给 `review-runner` 分流执行。
+2. **验证**：运行与改动相匹配的测试、类型检查、静态检查或构建——以项目文档约定的命令为准，不虚构项目不存在的命令。迭代期间只跑与改动相匹配的测试文件，或用 `python3 -B scripts/check_all.py --changed` 按变更保守选测（`--plan` 先看计划；证明不了覆盖面自动回退全量，选测的通过不是全量通过）；全套回归只在收口前跑一遍（本项目用 `python3 -B scripts/check_all.py`，一次跑完语法、副本一致性与两套测试）。耗时的全套回归（Node 测试套件、Python 测试套件、语法与副本检查）可交给 `review-runner` 分流执行。
 3. **新一轮复审**：对修复后的变更**新开一轮 reviewer subagent**（节奏同第 2 节；简报中附上上一轮发现的问题摘要，要求重点攻击本轮修复本身及相邻路径，检查是否引入新回归）。
 4. 若发现新的、属于本次任务范围的问题，回到第 1 步。
 5. 重复以上过程，直到某一轮所有 reviewer 均确认在实际审查范围内没有尚未解决的问题（无 `BLOCKER`/`MAJOR`，`MINOR` 已修或有明确不修理由），且相关必要检查全部通过。发现任务范围内可安全修复的阻断问题时继续修复、验证和复审，不能仅因发现阻断而结束任务；定期向用户报告进展。判断类审查满 2 轮后仍有 `BLOCKER`/`MAJOR`，就停下来请用户决定是否开第 3 轮。若修复来回震荡无法收敛、权限或外部依赖受阻、无法安全验证，或需要用户决策，停止合并并报告具体阻碍与现场，不绕过安全门。

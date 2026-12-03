@@ -1102,7 +1102,8 @@ class MobileInstallTests(unittest.TestCase):
                 mock.patch.object(sys, "argv", argv), \
                 contextlib.redirect_stdout(io.StringIO()) as stdout:
             self.assertEqual(standalone.main(), 1)
-        register_mcp.assert_called_once_with(False, False)
+        # 第三个实参是归一后的 asar：注册 MCP 时按它读宿主版本决定是否声明 isolation。
+        register_mcp.assert_called_once_with(False, False, Path(self.target))
         install_command.assert_called_once_with(False)
         reusable.assert_called_once()
         self.monitor_launch.assert_called_once()

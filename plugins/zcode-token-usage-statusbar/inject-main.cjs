@@ -38,7 +38,8 @@ try {
 let accountRemote = null;
 globalThis.__zusageRemoteLogin = async () => {
   try {
-    if (readCfgCached().account_hub_enabled !== true) return undefined;
+    // 非主实例（深链短命实例）同样不读凭据：账号管家整体按未启用降级（issue #638）
+    if (readCfgCached().account_hub_enabled !== true || !ahPrimaryInstance()) return undefined;
     if (!accountRemote) {
       accountRemote = require("./account-remote.cjs");
       accountRemote.init({ readCfg: readCfgCached, log: LOG, core: accountCore });
@@ -4228,7 +4229,25 @@ const ahKeyOps = new Set();
 let ahLastRefreshAt = 0;
 let ahMessage = "";
 
-function ahEnabled() { return !!(accountCore && accountQuota && readCfgCached().account_hub_enabled === true); }
+/* 深链（zcode://oauth/callback）会拉起一个拿不到单实例锁的短命实例：宿主在入口顶部
+ * requestSingleInstanceLock() 后对非主实例 app.quit()，但插件注入行在入口尾部，仍会跑完
+ * 账号管家初始化。Windows 上数据目录 ACL 的 PowerShell 冷启会占住主线程，期间
+ * credentials.json 的读句柄关不上，宿主 OAuth 写盘（renameWithRetry 总预算约 1.55 秒）
+ * 全部 EPERM（issue #638）。非主实例没有界面、几秒内退出，账号管家整体按未启用降级：
+ * 零定时器、零密钥预热、零凭据读取。
+ * 宿主没暴露判据、或判据抛错时按主实例放行（不能因判据不可用就静默关掉账号管家）；
+ * 真降级时记一次日志，避免「账号管家不显示」无从排查。 */
+let ahPrimaryWarned = false;
+function ahPrimaryInstance() {
+  try {
+    if (typeof app.hasSingleInstanceLock !== "function") return true;
+    const primary = app.hasSingleInstanceLock();
+    if (!primary && !ahPrimaryWarned) { ahPrimaryWarned = true; LOG("account hub disabled: secondary instance"); }
+    return primary;
+  } catch (e) { return true; }
+}
+/* 先看开关、再看实例：账号管家本来就没启用时不算降级，不在每个短命实例的日志里留「因非主实例而关闭」的误导行 */
+function ahEnabled() { return !!(accountCore && accountQuota && readCfgCached().account_hub_enabled === true) && ahPrimaryInstance(); }
 function ahSignal() {
   if (!ahWork) ahWork = new AbortController();
   return ahWork.signal;
@@ -4549,7 +4568,8 @@ async function handleAccountHubRequest(req, wc) {
     respond(Object.assign({ ok: true }, ahFrame()));
     return;
   }
-  // 开关自身不受 disabled 门拦截——它是唯一解锁入口（否则开了立即被门弹回，死循环）
+  // 开关自身不受 disabled 门拦截——它是唯一解锁入口（否则开了立即被门弹回，死循环）。
+  // 非主实例没有渲染端、不产生这条请求；真到达时写 config.json 也无害（下次主实例启动即生效）。
   if (req.action === "account-hub-set" && req.key === "enabled" && accountCore && accountQuota) {
     if (typeof req.value !== "boolean") { respond({ ok: false, error: "启用开关须为布尔值" }); return; }
     await setAccountHubConfig({ account_hub_enabled: req.value }, wc, req.requestId);
@@ -5862,10 +5882,13 @@ async function pollPluginRequests() {
         } else if (req && req.action === "relaunch") {   // v172：⚙ 更新页「重启 ZCode」按钮（浮层已二次确认）
           /* 更新进行中拒绝重启：quit 会打断下载/安装。issue #548：busy 只表示本更新器实例有操作在途，
            * 恢复阶段里上一个实例留下的安装进程仍存活时 busy 已清零——installActive 是更新器读取时
-           * 现探的跨实例信号，受理前与真正退出前（quitNow）各核验一次。 */
+           * 现探的跨实例信号，受理前与真正退出前（quitNow）各核验一次。
+           * v577：busy 只在下载/安装阶段（phase=downloading/updating，两条路径都先置 phase 再动文件）
+           * 拦重启；纯检查阶段放行——检查被重启打断无害（下轮 tick 重来），慢网下检查可卡数分钟，
+           * 待重启场景恰在重启后头几分钟，与浮层 syncUpdate 的按钮禁用门同款语义。 */
           const restartBlocked = () => {
             const status = pluginUpdater ? pluginUpdater.status() : null;
-            if (status && (status.busy || status.installActive)) return true;
+            if (status && (status.installActive || (status.busy && (status.phase === "downloading" || status.phase === "updating")))) return true;
             return !!(typeof fastfetchManager !== "undefined" && fastfetchManager && typeof fastfetchManager.isBusy === "function" && fastfetchManager.isBusy());
           };
           if (restartBlocked()) {
