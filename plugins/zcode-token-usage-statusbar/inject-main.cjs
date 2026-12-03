@@ -4128,7 +4128,16 @@ const ahKeyOps = new Set();
 let ahLastRefreshAt = 0;
 let ahMessage = "";
 
-function ahEnabled() { return !!(accountCore && accountQuota && readCfgCached().account_hub_enabled === true); }
+/* 深链（zcode://oauth/callback）会拉起一个拿不到单实例锁的短命实例：宿主在入口顶部
+ * requestSingleInstanceLock() 后对非主实例 app.quit()，但插件注入行在入口尾部，仍会跑完
+ * 账号管家初始化。Windows 上数据目录 ACL 的 PowerShell 冷启会占住主线程，期间
+ * credentials.json 的读句柄关不上，宿主 OAuth 写盘（renameWithRetry 总预算约 1.55 秒）
+ * 全部 EPERM（issue #638）。非主实例没有界面、几秒内退出，账号管家整体按未启用降级：
+ * 零定时器、零密钥预热、零凭据读取。 */
+function ahPrimaryInstance() {
+  try { return typeof app.hasSingleInstanceLock !== "function" || app.hasSingleInstanceLock(); } catch (e) { return true; }
+}
+function ahEnabled() { return ahPrimaryInstance() && !!(accountCore && accountQuota && readCfgCached().account_hub_enabled === true); }
 function ahSignal() {
   if (!ahWork) ahWork = new AbortController();
   return ahWork.signal;

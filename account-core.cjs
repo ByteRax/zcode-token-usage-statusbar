@@ -19,7 +19,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
-const { execFileSync } = require("child_process");
+const { execFile } = require("child_process");
 
 const HOME = process.env.ZCODE_DESKTOP_HOME_DIR || os.homedir();
 const SETTING_FILE = path.join(HOME, ".zcode", "v2", "setting.json");
@@ -150,6 +150,10 @@ let privateReady = false;
 let dataDirAclSet = false;
 
 // Node 的 mode 在 Windows 上不限制其他用户。
+/* 异步执行（execFile）：同步冷启 PowerShell 每次 1.5–2 秒，会阻塞主线程——期间已发出的
+ * 凭据读句柄关不上，宿主 OAuth 写 credentials.json（renameWithRetry 总预算约 1.55 秒）
+ * 全部 EPERM（issue #638）。失败只记日志：数据目录默认继承用户 profile 的私有 ACL，
+ * 收紧失败不应让账号管家整体不可用（与 pet-library 同款取舍）。 */
 function restrictWindowsAccess(file, directory) {
   const program = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const acl = directory ? "DirectorySecurity" : "FileSecurity";
@@ -163,12 +167,15 @@ function restrictWindowsAccess(file, directory) {
     "$acl.AddAccessRule($rule)",
     "Set-Acl -LiteralPath $env:ZUSAGE_ACCESS_CONTROL_PATH -AclObject $acl",
   ].join("\n");
-  try {
-    execFileSync(program, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
-      env: { ...process.env, ZUSAGE_ACCESS_CONTROL_PATH: file },
-      windowsHide: true, timeout: 15000, stdio: "ignore",
-    });
-  } catch (e) { throw new Error("无法保护账号数据的 Windows 文件权限", { cause: e }); }
+  const fail = (error) => console.error("[zusage] 无法保护账号数据的 Windows 文件权限:", (error && error.message) || error);
+  return new Promise((resolve) => {
+    try {
+      execFile(program, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
+        env: { ...process.env, ZUSAGE_ACCESS_CONTROL_PATH: file },
+        windowsHide: true, timeout: 15000, stdio: "ignore",
+      }, (error) => { if (error) fail(error); resolve(); });
+    } catch (error) { fail(error); resolve(); }
+  });
 }
 
 function ensurePrivateDir(dir) {
@@ -177,8 +184,9 @@ function ensurePrivateDir(dir) {
   if (!stat.isDirectory()) throw new Error("账号数据目录无效");
   if (process.platform === "win32") {
     /* 只保护数据目录根（每进程一次 PowerShell）：带继承标志的「仅当前用户」ACE 由系统自动传播到
-     * 已有的子目录与文件，新建的文件同样继承——不逐个文件另起子进程（N 个账号曾是 2N+6 次同步冷启）。 */
-    if (dir === DATA_DIR && !dataDirAclSet) { restrictWindowsAccess(DATA_DIR, true); dataDirAclSet = true; }
+     * 已有的子目录与文件，新建的文件同样继承——不逐个文件另起子进程（N 个账号曾是 2N+6 次同步冷启）。
+     * 异步执行：先记账再启动，失败也不重试（重试只会把 1.5–2 秒的主线程阻塞再放大一遍）。 */
+    if (dir === DATA_DIR && !dataDirAclSet) { dataDirAclSet = true; restrictWindowsAccess(DATA_DIR, true); }
   } else if ((stat.mode & 0o777) !== 0o700) {
     fs.chmodSync(dir, 0o700);
   }
