@@ -669,6 +669,7 @@ test("aclInheritsProfile follows the platform's path semantics", (t) => {
   assert.equal(core.aclInheritsProfile(w, "C:\\Users\\me", "C:\\Users\\me\\..\\other"), false);               // 真正的上级
   assert.equal(core.aclInheritsProfile(path, "/home/me", "/home/me"), true);                                  // HOME 本身
   assert.equal(core.aclInheritsProfile(path, "/home/me", "/home/me/.zcode/zusage-accounts"), true);
+  assert.equal(core.aclInheritsProfile(path, "/home/me", "/home"), false);                                    // 上级目录
   assert.equal(core.aclInheritsProfile(path, "/home/me", "/home/me/../other"), false);
 });
 

@@ -4134,9 +4134,17 @@ let ahMessage = "";
  * 账号管家初始化。Windows 上数据目录 ACL 的 PowerShell 冷启会占住主线程，期间
  * credentials.json 的读句柄关不上，宿主 OAuth 写盘（renameWithRetry 总预算约 1.55 秒）
  * 全部 EPERM（issue #638）。非主实例没有界面、几秒内退出，账号管家整体按未启用降级：
- * 零定时器、零密钥预热、零凭据读取。 */
+ * 零定时器、零密钥预热、零凭据读取。
+ * 宿主没暴露判据、或判据抛错时按主实例放行（不能因判据不可用就静默关掉账号管家）；
+ * 真降级时记一次日志，避免「账号管家不显示」无从排查。 */
+let ahPrimaryWarned = false;
 function ahPrimaryInstance() {
-  try { return typeof app.hasSingleInstanceLock !== "function" || app.hasSingleInstanceLock(); } catch (e) { return true; }
+  try {
+    if (typeof app.hasSingleInstanceLock !== "function") return true;
+    const primary = app.hasSingleInstanceLock();
+    if (!primary && !ahPrimaryWarned) { ahPrimaryWarned = true; LOG("account hub disabled: secondary instance"); }
+    return primary;
+  } catch (e) { return true; }
 }
 function ahEnabled() { return ahPrimaryInstance() && !!(accountCore && accountQuota && readCfgCached().account_hub_enabled === true); }
 function ahSignal() {
