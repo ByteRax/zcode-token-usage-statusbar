@@ -1350,11 +1350,13 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
 
     def test_missing_process_table_is_reported_as_a_degradation_with_reason(self):
         # 只有「缺进程表」这一种降级时，degraded 也要给出原因文案，不能空着列表只写状态
+        # （降级判定只在 POSIX 生效：Windows 上进程表本来就不存在，不算降级——所以这里把 os.name 钉成 posix）
         target = Path(self._scratch.name) / "nops.json"
         self._patch("ps_table", return_value=None)
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = check_all.main(["--quick", "--report-json", str(target)])
+        with mock.patch.object(check_all.os, "name", "posix"):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = check_all.main(["--quick", "--report-json", str(target)])
         self.assertEqual(code, 0)
         report = json.loads(target.read_text(encoding="utf-8"))
         self.assertEqual(report["resources"]["watchdog"], "degraded")
@@ -1435,16 +1437,20 @@ class CheckAllStageTests(_HandlerLeakGuard, unittest.TestCase):
         return ("测试", tag, [sys.executable, "-B", "-c", body], "step-" + tag)
 
     def test_a_failure_stops_launching_but_lets_started_steps_finish(self):
-        steps = [self._step("slow-ok", "import time; time.sleep(0.35); print('slow-ok')"),      # 0：先启动，慢
-                 self._step("fails", "import time; time.sleep(0.1); raise SystemExit(3)"),       # 1：先启动，先失败
-                 self._step("never-2", "print('never-2')"),                                      # 2：失败之后不该启动
-                 self._step("never-3", "print('never-3')")]
+        # 时序断言按「大余量」设计：CI runner 负载下 sleep 会被拉长数倍，绝对上限会随机翻红。
+        # 快步 0.1s、失败步与占槽步各 1.2s——失败落地前腾出的槽位被占槽步占住，never-3 才会被 halt 挡住。
+        steps = [self._step("quick-ok", "print('quick-ok')"),                                  # 0：先启动，秒完
+                 self._step("fails-late", "import time; time.sleep(1.2); raise SystemExit(3)"),  # 1：同时启动，晚失败
+                 self._step("slot-holder", "import time; time.sleep(1.2)"),                      # 2：0.1s 时接过快步的槽位
+                 self._step("never-3", "print('never-3')")]                                      # 3：失败后不该再启动
         records = check_all._run_stage(steps, 2, subprocess.Popen, self._tmp.name)
-        self.assertEqual([r is not None for r in records], [True, True, False, False])
+        self.assertEqual([r is not None for r in records], [True, True, True, False])
         self.assertEqual((records[0]["code"], records[1]["code"]), (0, 3))
-        self.assertEqual(check_all.decode_output(records[0]["log"].read_bytes()).strip(), "slow-ok")
-        self.assertGreater(records[0]["seconds"], 0.3, "耗时是该步骤自己的起止，不是从阶段开始算")
-        self.assertLess(records[1]["seconds"], 0.3)
+        self.assertEqual(check_all.decode_output(records[0]["log"].read_bytes()).strip(), "quick-ok",
+                         "先失败的不打断已启动的步骤：快步跑到了自己的输出")
+        self.assertGreater(records[1]["seconds"], 1.0, "sleep 下限（sleep 只会超不会少）")
+        self.assertLess(records[0]["seconds"], records[1]["seconds"],
+                        "同批启动里 0.1s 与 1.2s 的差距远大于调度噪声：耗时是各自的起止")
 
     def test_stage_never_exceeds_its_concurrency_limit(self):
         # 每个进程进来时数一数房间里已经有几个人（live- 前缀的文件），把自己的号码留在日志里，走的时候带走自己的文件
