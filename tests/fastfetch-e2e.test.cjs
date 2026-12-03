@@ -527,7 +527,14 @@ test.describe("A05: a runtime root with spaces / CJK / accented letters / bracke
   let tmp, runtimeDir, h, mgr;
   test.before(async () => {
     tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "ff-e2e-a05-"));
-    runtimeDir = path.join(tmp, "空 格 ünïcödé ✓ (x) [y]", "长目录".repeat(30), "runtime");
+    /* 「长目录」的重复次数按临时根的实际长度折算——写死次数会把夹具搭到 Windows MAX_PATH 边界上：
+     * Fastfetch（2.72.0 实测）打不开 ≥ 260 字符的 --config 路径（exit 414「couldn't find config」，相对写法同样受限），
+     * 而导入事务把配置写在 tools\fastfetch\staging\<32 位 opId>\payload\ 下，比运行根长 84 字符（GPU 配置再长 4）；
+     * 不同环境的 TEMP 可能是长写法（C:\Users\<name>）也可能是 8.3 短写法（C:\Users\NAME~1），只差几个字符结果就翻转。
+     * 目标：运行根约 160 字符——明显长于默认运行根，又给 Fastfetch 留足余量。本用例验的是特殊字符 + 较长路径，不是长路径支持。 */
+    const head = path.join(tmp, "空 格 ünïcödé ✓ (x) [y]");
+    const repeat = Math.max(1, Math.ceil((160 - head.length - 1 - "runtime".length) / 3));
+    runtimeDir = path.join(head, "长目录".repeat(repeat), "runtime");
     await fsp.mkdir(runtimeDir, { recursive: true });
     await fsp.copyFile(path.join(REPO, "runtime_lock.py"), path.join(runtimeDir, "runtime_lock.py"));
     h = makeHarness(runtimeDir, () => fixtureZip);
@@ -542,6 +549,10 @@ test.describe("A05: a runtime root with spaces / CJK / accented letters / bracke
   test("import, integrity check, real --version-raw and a real sample all run from that root; no path leaks into the snapshot", { timeout: 60000 }, async () => {
     assert.ok(runtimeDir.includes(" ") && /[^\x00-\x7f]/.test(runtimeDir) && /[\[\]()]/.test(runtimeDir), "control: the root really carries special characters");
     assert.ok(runtimeDir.length > 120, "control: the root is clearly longer than the default runtime root (" + runtimeDir.length + " chars)");
+    /* 导入事务里 Fastfetch 要自己打开的最长路径 = 配置文件（GPU 配置再长 4 字符）：必须留在 MAX_PATH 之内且两端都有余量——
+     * 离边界太近会随 TEMP 写法翻转（见 before 的说明），太短则这条用例失去「路径较长」的意义 */
+    const longestCfg = path.join(runtimeDir, "tools", "fastfetch", "staging", "0".repeat(32), "payload", "sensor-config-gpu.json");
+    assert.ok(longestCfg.length > 230 && longestCfg.length < 256, "control: the longest config path Fastfetch must open stays inside MAX_PATH with margin on both sides (" + longestCfg.length + " chars)");
     // 走生产同款的 IPC 通道：原生文件选择框挂在发起请求的本地窗口上（直接调 mgr.importZip() 没有 owner 窗口，会被当成用户取消）
     const before = h.deliveries.length;
     await h.sb.handleResmonRequest({ action: "resmon-fastfetch-import", requestId: "r-a05-import" }, h.wc);
