@@ -342,6 +342,14 @@ test("a secondary instance without the single-instance lock never initializes th
   assert.equal(refresh.mock.calls.length, 1);
 });
 
+test("a throwing single-instance check keeps the hub enabled", (t) => {
+  const h = mainFixture(t);
+  // 宿主没暴露 hasSingleInstanceLock、或它抛错时按主实例放行：不能因判据不可用就静默关掉账号管家
+  h.app.hasSingleInstanceLock = () => { throw new Error("fixture: lock unavailable"); };
+  h.setEnabled(true);
+  assert.equal(h.eval("ahFrame().enabled"), true);
+});
+
 test("storage failure still returns enabled state so the hub can be disabled", async (t) => {
   const h = mainFixture(t);
   h.setEnabled(true);
@@ -635,6 +643,30 @@ test("a custom data directory outside the profile keeps the Windows ACL fail-clo
   assert.equal(syncSpawns.length, 1);
   assert.equal(spawns.length, 0);
   assert.equal(syncSpawns[0][0].endsWith("powershell.exe"), true);
+});
+
+test("a synchronous spawn failure is logged like an async one", async (t) => {
+  const { core } = aclFixture(t, () => { throw new Error("fixture: spawn failed"); });
+  const errors = [];
+  t.mock.method(console, "error", (...args) => { errors.push(args); });
+  core.ensureDataDir();   // execFile 同步抛错（参数非法等）也走同一条日志路径，不产生未处理的 rejection
+  await new Promise(setImmediate);
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0][1] ?? ""), /spawn failed/);
+});
+
+test("aclInheritsProfile follows the platform's path semantics", (t) => {
+  const { core } = fixture(t);
+  // 本机 path 是 POSIX：Windows 的大小写不敏感与盘符语义显式用 path.win32 验
+  const w = path.win32;
+  assert.equal(core.aclInheritsProfile(w, "C:\\Users\\me", "C:\\Users\\me\\.zcode\\zusage-accounts"), true);
+  assert.equal(core.aclInheritsProfile(w, "C:\\Users\\me", "c:\\users\\ME\\.zcode\\zusage-accounts"), true);   // 大小写不敏感
+  assert.equal(core.aclInheritsProfile(w, "C:\\Users\\me", "D:\\zusage-accounts"), false);                    // 跨盘
+  assert.equal(core.aclInheritsProfile(w, "C:\\Users\\me", "C:\\Users\\me\\..evil"), true);                   // 兄弟目录不是上级
+  assert.equal(core.aclInheritsProfile(w, "C:\\Users\\me", "C:\\Users\\me\\..\\other"), false);               // 真正的上级
+  assert.equal(core.aclInheritsProfile(path, "/home/me", "/home/me"), true);                                  // HOME 本身
+  assert.equal(core.aclInheritsProfile(path, "/home/me", "/home/me/.zcode/zusage-accounts"), true);
+  assert.equal(core.aclInheritsProfile(path, "/home/me", "/home/me/../other"), false);
 });
 
 test("the Windows data-directory ACL is set once per process, never per file and never on host files", (t) => {
