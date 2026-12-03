@@ -1172,6 +1172,21 @@
    * GLOBAL=全局发放卡 / DIRECT=直发卡为实测推断，仅作区分展示不作计费语义宣称） */
   var RST_GRANT_LABELS = { GLOBAL: L("全局", "Global"), DIRECT: L("直发", "Direct") };
   function rstGrantText(v) { return RST_GRANT_LABELS[v] || v || ""; }
+  /* 镜像族（issue #658，specs/reset-card-mirror-families.md）：个人链两族查的是同一个 reset/status
+   * （Bearer 同为 zcodejwttoken，仅 X-Bigmodel-Authorization 随族取键），同一账号在两处登录态下
+   * 返回同一份卡；status 响应在宿主 schema 里没有账号标识，故按未到期卡（桶 + 到期时刻）的
+   * 多重集合完全相同判镜像，徽标与明细只算一份（判据在 resetBadgeView）。
+   * rstHasList：条目带列表端点的逐卡明细（grantType 行与上次重置时间只有列表给）。
+   * rstMirrorEntry：并入同一组的两份条目取哪一份展示——未过期优先于已过期，新鲜度相同取带明细的一方。 */
+  function rstHasList(e) {
+    return !!(e && e.list && typeof e.list === "object" &&
+      (Array.isArray(e.list.fiveHour) || Array.isArray(e.list.week)));
+  }
+  function rstMirrorEntry(cur, cand) {
+    var curStale = !!(cur && cur.stale), candStale = !!(cand && cand.stale);
+    if (curStale !== candStale) return curStale ? cand : cur;
+    return !rstHasList(cur) && rstHasList(cand) ? cand : cur;
+  }
   /* 徽标三档色阈值唯一事实源：resetBadgeView 判档、tooltip 图例与到期行着色共用，避免漂移。
    * dotCls 的色值定义在 rstTipHTML 注入的 <style>（含 .zu-light 浅色组） */
   var RST_BANDS = [
@@ -1219,14 +1234,16 @@
       '<div class="rst-h">' + L("额度重置卡", "Quota reset cards") + "</div>";
     for (var i = 0; i < v.fams.length; i++) {
       var e = v.fams[i].entry;
-      var label = RST_FAM_LABELS[v.fams[i].fam] || v.fams[i].fam;
+      /* 组头：并入同一组的镜像族全部列出（BigModel / Z.ai，issue #658）；单族仍只有一个账号名 */
+      var famNames = v.fams[i].names || [v.fams[i].fam], famLabels = [];
+      for (var ni = 0; ni < famNames.length; ni++) famLabels.push(RST_FAM_LABELS[famNames[ni]] || famNames[ni]);
+      var label = famLabels.join(" / ");
       var now = Date.now();
       /* 账号名只作组头出现一次，卡片行不再重复前缀（用户规格 2026-10-28） */
       out += '<div class="rst-group"><span class="rst-fam">' + esc(label) + "</span></div>";
       /* 行首展示 grantType（用户规格 2026-10-28）：列表端点每卡自带，status 端点没有——
        * 有列表数据（bigmodel 族 resetList 开启）时整组行改由列表渲染，否则回退 status 行（无前缀） */
-      var listData = e.list && typeof e.list === "object" &&
-        (Array.isArray(e.list.fiveHour) || Array.isArray(e.list.week)) ? e.list : null;
+      var listData = rstHasList(e) ? e.list : null;
       if (listData) {
         var rows = [];
         [["fiveHour", L("5小时卡", "5-hour card")], ["week", L("周卡", "Weekly card")]].forEach(function (group) {

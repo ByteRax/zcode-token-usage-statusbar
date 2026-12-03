@@ -73,7 +73,8 @@
     }
     /* ---------- v135 重置卡徽标（.zu-ctxrst，工具行内额度组左侧） ----------
      * 数据：快照 quota.resets（独立 reset 链，账号族级，与额度 chip 开关无关）。
-     * 内容：单族「重置 · N」，多族各账号张数 + 连接（重置 · 2+3）；剩余 < 阈值
+     * 内容：单族「重置 · N」，多族各账号张数 + 连接（重置 · 2+3）；两族未到期卡逐张相同即同一账号
+     * 的镜像族，只计一次、只展示一组（issue #658，specs/reset-card-mirror-families.md）；剩余 < 阈值
      * （state.resetCdh 小时，默认 24）追加倒计时（取全局最早到期卡）。三档色按剩余时间：
      * >3h 绿 / 3h–30min 黄 / <30min 红+呼吸。挂载点随用户规格两次迁移：按钮内 → wrapper 内
      * 按钮右侧 → 工具行内、wrapper（额度 chip+上下文按钮组）左侧（2026-10-28 定稿）。
@@ -94,18 +95,31 @@
       var now = Date.now(), earliest = 0, total = 0, fams = [], counts = [];
       ["bigmodel", "zai"].forEach(function (name) {
         if (teamFam && name !== teamFam) return;   // 团队模式：另一家族没有 TEAM 卡
-        var e = lastResets[name], count = 0;
+        var e = lastResets[name], count = 0, live = [];
         if (!e || typeof e !== "object") return;
-        [e.fiveHour, e.week].forEach(function (cards) {
+        [e.fiveHour, e.week].forEach(function (cards, bucket) {
           if (!Array.isArray(cards)) return;
           cards.forEach(function (card) {
             var t = card && card.expireAt;
             if (typeof t !== "number" || !isFinite(t) || t <= now) return;
             count++;
+            live.push((bucket ? "w" : "h") + t);
             if (!earliest || t < earliest) earliest = t;
           });
         });
-        if (count) { total += count; counts.push(String(count)); fams.push({ fam: name, entry: e }); }
+        if (!count) return;
+        /* 镜像族（issue #658）：未到期卡逐张相同（多重集合，含桶）即同一账号在两族登录态下的同一份卡，
+         * 并入已有组不重复计数。只有完全相同才合并——不同账号可共有同一时刻发放的活动卡，有交集不合并。 */
+        live.sort();
+        var key = live.join("|"), host = null;
+        for (var fi = 0; fi < fams.length; fi++) if (fams[fi].key === key) { host = fams[fi]; break; }
+        if (host) {
+          host.names.push(name);
+          host.entry = rstMirrorEntry(host.entry, e);
+          return;
+        }
+        total += count; counts.push(String(count));
+        fams.push({ fam: name, names: [name], key: key, entry: e });
       });
       if (!total) return null;
       var rem = earliest - now;

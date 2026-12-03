@@ -447,6 +447,158 @@ test('both families contribute to the badge and countdown', () => {
   assert.match(rst(ui.btn).innerHTML, /<\/svg>2$/);
 });
 
+/* ---------- issue #658 重置卡镜像族去重（specs/reset-card-mirror-families.md） ----------
+ * 同一账号在 bigmodel.cn 与 z.ai 两处都有登录态时，两族查到同一份卡：徽标与悬停明细只算一份。
+ * 条目一律用冻结时钟构造——rstEntry 取真实 Date.now，两次调用跨毫秒会让「相同」的卡不相等。 */
+const RST_NOW = 1800000000000;
+function rstMirror(fiveHour, week, extra) {
+  fiveHour = fiveHour || []; week = week || [];
+  const all = fiveHour.concat(week);
+  return Object.assign({ status: 'ok', count: all.length, expireAt: all.length ? Math.min(...all) : 0,
+    fiveHour: fiveHour.map((expireAt) => ({ expireAt })), week: week.map((expireAt) => ({ expireAt })),
+    fetchedAt: RST_NOW - 1000, stale: false, busy: false, error: '' }, extra || {});
+}
+const rstTipOf = (h) => h.body.children.find(e => e.className.indexOf('zusage-quota-tip') >= 0 && e.style.display === 'block');
+const rstGroups = (html) => (html.match(/<span class="rst-fam">[^<]*<\/span>/g) || []).map((s) => s.replace(/<[^>]+>/g, ''));
+function rstMirrorHarness(provider) {
+  const clock = { now: RST_NOW }, h = harness({ clock }), ui = resetComposer(h, provider);
+  h.inject(); h.boot(); h.tick();
+  return { h, ui, push: (bigmodel, zai) => h.window.__zusageUpdate(payloadWithResets(h.payload, { bigmodel, zai })) };
+}
+
+test('issue #658: two families holding the same account are counted and listed once', () => {
+  const { h, ui, push } = rstMirrorHarness();
+  const t1 = RST_NOW + 30 * 3600e3, t2 = RST_NOW + 40 * 3600e3, t3 = RST_NOW + 50 * 3600e3, t4 = RST_NOW + 60 * 3600e3;
+  /* zai 条目的卡故意逆序：判据是多重集合，与数组顺序无关 */
+  push(rstMirror([t1], [t2, t3, t4]), rstMirror([t1], [t4, t3, t2]));
+  const b = rst(ui.btn);
+  assert.match(b.innerHTML, /<\/svg>4$/, 'one account with 4 cards must not read 4+4');
+  assert.equal(b.__zuR.text, '4');
+  assert.equal(b.__zuR.total, 4);
+  assert.equal(b.__zuR.fams.length, 1);
+  assert.deepEqual([...b.__zuR.fams[0].names], ['bigmodel', 'zai']);
+  assert.equal(b.__zuR.earliest, t1);
+  b.listeners.get('mouseenter')[0].call(b);
+  const tip = rstTipOf(h);
+  assert.ok(tip, 'tooltip visible');
+  assert.deepEqual(rstGroups(tip.innerHTML), ['BigModel / Z.ai'], 'one group headed by both family names');
+  assert.equal((tip.innerHTML.match(/周卡/g) || []).length, 3, 'card rows are listed once');
+  assert.equal((tip.innerHTML.match(/5小时卡/g) || []).length, 1);
+  b.listeners.get('mouseleave')[0].call(b);
+});
+
+test('issue #658: the mirror key is a multiset — same expiry with a different card count stays two accounts', () => {
+  const { h, ui, push } = rstMirrorHarness();
+  const t1 = RST_NOW + 30 * 3600e3;
+  push(rstMirror([t1, t1], []), rstMirror([t1, t1, t1], []));
+  const b = rst(ui.btn);
+  assert.match(b.innerHTML, /<\/svg>2\+3$/);
+  assert.equal(b.__zuR.fams.length, 2);
+  b.listeners.get('mouseenter')[0].call(b);
+  assert.deepEqual(rstGroups(rstTipOf(h).innerHTML), ['BigModel', 'Z.ai']);
+  b.listeners.get('mouseleave')[0].call(b);
+});
+
+test('issue #658: one differing card keeps the families apart', () => {
+  const { ui, push } = rstMirrorHarness();
+  const t1 = RST_NOW + 30 * 3600e3, t2 = RST_NOW + 40 * 3600e3, t3 = RST_NOW + 50 * 3600e3;
+  push(rstMirror([t1, t2], []), rstMirror([t1, t3], []));
+  assert.match(rst(ui.btn).innerHTML, /<\/svg>2\+2$/);
+  assert.equal(rst(ui.btn).__zuR.fams.length, 2);
+});
+
+test('issue #658: the 5-hour / weekly bucket is part of the mirror key', () => {
+  const { ui, push } = rstMirrorHarness();
+  const t1 = RST_NOW + 30 * 3600e3;
+  push(rstMirror([t1], []), rstMirror([], [t1]));
+  assert.match(rst(ui.btn).innerHTML, /<\/svg>1\+1$/);
+  assert.equal(rst(ui.btn).__zuR.fams.length, 2);
+});
+
+test('issue #658: only unexpired cards are compared — a recently expired card in one family does not break the mirror', () => {
+  const { h, ui, push } = rstMirrorHarness();
+  const t1 = RST_NOW + 30 * 3600e3;
+  const big = rstMirror([t1, RST_NOW - 3600e3], []), zai = rstMirror([t1], []);
+  push(big, zai);
+  const b = rst(ui.btn);
+  assert.match(b.innerHTML, /<\/svg>1$/);
+  assert.equal(b.__zuR.fams.length, 1);
+  /* 两份都未过期、都无列表明细：保留先入组的那一份——它近 7 天的已过期卡照常出现在明细里 */
+  assert.ok(b.__zuR.fams[0].entry === big, 'the entry that formed the group is the one shown');
+  b.listeners.get('mouseenter')[0].call(b);
+  const html = rstTipOf(h).innerHTML;
+  assert.equal((html.match(/已过期 /g) || []).length, 1);
+  assert.equal((html.match(/5小时卡 · 到期/g) || []).length, 1);
+  b.listeners.get('mouseleave')[0].call(b);
+});
+
+test('issue #658: the merged group shows the list-bearing entry, unless it is stale', () => {
+  const t1 = RST_NOW + 30 * 3600e3;
+  const list = { fiveHour: [{ expireAt: t1, grantType: 'GLOBAL', available: true }], week: [] };
+  const withList = (extra) => rstMirror([t1], [], Object.assign({ list }, extra || {}));
+  /* 都未过期：带列表明细的一方胜出（逐卡 grantType 行只有列表端点给），哪怕另一族刷新得更晚 */
+  let m = rstMirrorHarness();
+  m.push(withList({ fetchedAt: RST_NOW - 5000 }), rstMirror([t1], [], { fetchedAt: RST_NOW - 1000 }));
+  rst(m.ui.btn).listeners.get('mouseenter')[0].call(rst(m.ui.btn));
+  assert.match(rstTipOf(m.h).innerHTML, /全局 5小时卡 · 到期/);
+  assert.deepEqual(rstGroups(rstTipOf(m.h).innerHTML), ['BigModel / Z.ai']);
+  rst(m.ui.btn).listeners.get('mouseleave')[0].call(rst(m.ui.btn));
+  /* 带明细的一方已过期：展示未过期的一方（status 行，无 grantType 前缀） */
+  m = rstMirrorHarness();
+  m.push(withList({ stale: true }), rstMirror([t1], []));
+  assert.equal(rst(m.ui.btn).__zuR.fams.length, 1, 'still one account');
+  rst(m.ui.btn).listeners.get('mouseenter')[0].call(rst(m.ui.btn));
+  let html = rstTipOf(m.h).innerHTML;
+  assert.match(html, /5小时卡 · 到期/);
+  assert.doesNotMatch(html, /全局/);
+  assert.deepEqual(rstGroups(html), ['BigModel / Z.ai']);
+  rst(m.ui.btn).listeners.get('mouseleave')[0].call(rst(m.ui.btn));
+  /* 两方都已过期：仍取带明细的一方 */
+  m = rstMirrorHarness();
+  m.push(withList({ stale: true }), rstMirror([t1], [], { stale: true }));
+  rst(m.ui.btn).listeners.get('mouseenter')[0].call(rst(m.ui.btn));
+  html = rstTipOf(m.h).innerHTML;
+  assert.match(html, /全局 5小时卡/);
+  rst(m.ui.btn).listeners.get('mouseleave')[0].call(rst(m.ui.btn));
+  /* 带明细的一方排在后面也一样（取舍与族序无关）；组头仍按族序 */
+  m = rstMirrorHarness();
+  m.push(rstMirror([t1], []), withList());
+  rst(m.ui.btn).listeners.get('mouseenter')[0].call(rst(m.ui.btn));
+  html = rstTipOf(m.h).innerHTML;
+  assert.match(html, /全局 5小时卡/);
+  assert.deepEqual(rstGroups(html), ['BigModel / Z.ai']);
+  rst(m.ui.btn).listeners.get('mouseleave')[0].call(rst(m.ui.btn));
+});
+
+test('issue #658: families that stop returning the same cards split back into two groups', () => {
+  const { h, ui, push } = rstMirrorHarness();
+  const t1 = RST_NOW + 30 * 3600e3;
+  push(rstMirror([t1], [t1 + 3600e3]), rstMirror([t1], [t1 + 3600e3]));
+  const b = rst(ui.btn);
+  assert.match(b.innerHTML, /<\/svg>2$/);
+  b.listeners.get('mouseenter')[0].call(b);
+  const tip = rstTipOf(h);
+  assert.ok(tip, 'tooltip visible');
+  assert.deepEqual(rstGroups(tip.innerHTML), ['BigModel / Z.ai']);
+  /* 两族不再逐张相同（另一处登录换成了别的账号，或刷新错拍）：恢复分组计数，悬停中的明细原地更新 */
+  push(rstMirror([t1], [t1 + 3600e3]), rstMirror([t1], [t1 + 7200e3]));
+  assert.match(b.innerHTML, /<\/svg>2\+2$/);
+  assert.equal(b.__zuR.total, 4);
+  assert.equal(rstTipOf(h), tip, 'the open tooltip is reused');
+  assert.deepEqual(rstGroups(tip.innerHTML), ['BigModel', 'Z.ai']);
+  b.listeners.get('mouseleave')[0].call(b);
+});
+
+test('issue #658: a team selection keeps showing the selected family alone', () => {
+  const { ui, push } = rstMirrorHarness('account:bigmodel-team-coding-plan');
+  const t1 = RST_NOW + 30 * 3600e3;
+  push(rstMirror([t1], []), rstMirror([t1], []));
+  const b = rst(ui.btn);
+  assert.match(b.innerHTML, /<\/svg>1$/);
+  assert.equal(b.__zuR.fams.length, 1);
+  assert.deepEqual([...b.__zuR.fams[0].names], ['bigmodel']);
+});
+
 test('urgency bands: >3h calm green, 3h-30min mid yellow, <30min crit red with pulse class', () => {
   const h = harness(), ui = resetComposer(h);
   h.inject(); h.boot(); h.tick();
