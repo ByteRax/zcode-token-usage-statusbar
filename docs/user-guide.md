@@ -473,7 +473,7 @@ token 数量单位默认跟随 **⚙ → 通用 →「中文单位（万/亿）�
 
 **`/resource-monitor` 命令**：四个只读子命令——`status`（版本 / 平台 / 真实采样能力矩阵 / diag 摘要）、`report`（status 全部内容 + 日志类别汇总）、`benchmark`（打印 A/B 性能验收协议与记录模板，**不执行测量**）、`restore`（只读检查外部 lagfix 标记并打印「一键还原」路径）。取不到的数据如实标「不可用」，绝不显示假 0。
 
-**已知限制**：ZCode 应用与插件和宿主共享进程，归属不了的 CPU / 内存如实显示「不可用」（`shared-process`），三范围不可相加；应用范围的进程级网络 / 磁盘 I/O / GPU 时间占比仅 macOS 有（Linux 只有进程树的磁盘 I/O，Windows 进程树不可用、退回仅 Electron 自身进程）；GPU / 温度 / 电池按平台能力探测，无对应硬件或接口时显示「不适用」并注明原因；平台能力矩阵 macOS 已实测，Linux / Windows 按能力降级、**未逐一实机验证**。本功能不预设性能收益；是否启用保护补丁、效果如何，请按 `/resource-monitor benchmark` 的 A/B 协议在同一设备上自行实测。
+**已知限制**：ZCode 应用与插件和宿主共享进程，归属不了的 CPU / 内存如实显示「不可用」（`shared-process`），三范围不可相加；应用范围的进程级网络 / 磁盘 I/O / GPU 时间占比仅 macOS 有（Linux 只有进程树的磁盘 I/O，Windows 进程树不可用、退回仅 Electron 自身进程）；插件范围的可归属 CPU / 内存 / 进程数三平台都有（Windows 走系统 API 助手，PID 复用按创建时间守卫），插件磁盘 I/O Linux 为物理磁盘口径、Windows 为进程 I/O 计数（含管道等非磁盘 I/O，标注「部分覆盖」）、macOS 不可用；GPU / 温度 / 电池按平台能力探测，无对应硬件或接口时显示「不适用」并注明原因；平台能力矩阵 macOS 已实测，Linux / Windows 按能力降级、**未逐一实机验证**。本功能不预设性能收益；是否启用保护补丁、效果如何，请按 `/resource-monitor benchmark` 的 A/B 协议在同一设备上自行实测。
 
 ### 硬件传感器增强（可选 Fastfetch 组件）
 

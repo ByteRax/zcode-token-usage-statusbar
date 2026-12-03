@@ -28511,10 +28511,11 @@ function zuPetLibBoot() {
       "shared-process": ["与宿主共享进程，无法拆分", "Shared with the host process; cannot be isolated"],
       "no-attribution": ["本平台没有按进程的 GPU 时间数据（macOS 才有）", "No per-process GPU time data on this platform (macOS only)"],
       "no-process-traffic": ["本平台没有按进程读流量的接口（macOS 才有）", "No per-process traffic API on this platform (macOS only)"],
-      "no-process-io": ["本平台没有按进程读磁盘 I/O 的接口（macOS / Linux 才有）", "No per-process disk I/O API on this platform (macOS / Linux only)"],
+      "no-process-io": ["当前平台或范围没有按进程读磁盘 I/O 的实现", "No per-process disk I/O implementation for this platform or scope"],
       "no-process-tree": ["取不到 ZCode 的进程树", "Could not read the ZCode process tree"],
-      "no-helper": ["读不到磁盘 I/O 助手（需要 Python 的 ctypes 与系统 libproc）", "No disk I/O helper (needs Python ctypes and the system libproc)"],
+      "no-helper": ["读不到采样助手（需要可用的 Python 解释器与 ctypes）", "No sampling helper (needs a working Python interpreter with ctypes)"],
       "helper-mismatch": ["磁盘 I/O 助手与系统接口对不上，已停用", "Disk I/O helper mismatched the OS interface; disabled"],
+      "helper-failed": ["采样助手异常退出", "Sampling helper exited abnormally"],
       "no-gpu": ["本机没有可读的 GPU 上下文", "No readable GPU contexts on this machine"],
       "scope-not-applicable": ["该范围没有这项指标", "Not applicable to this scope"],
       "no-sensor": ["本机硬件没有提供可读的传感器（不提权）", "No readable sensor is exposed by this hardware (no elevation)"],
@@ -33001,8 +33002,13 @@ function zuRcSetSync(panelEl) {
       stoRows = '<div class="zu-rc-note">' + zuRcEsc(sto.reasonText || L("采集中…", "sampling…")) + "</div>";
     }
     var net = zuRcTipView("network", "plugin", true), proc = zuRcTipView("processes", "plugin", true), upt = zuRcTipView("uptime", "plugin", true);
+    /* 插件磁盘 I/O：Windows 的 GetProcessIoCounters 含命名管道 / 网络 / 设备 I/O，不等于物理磁盘——
+     * coverage 为 process-io-counters 时注明口径（macOS unavailable / Linux 物理口径不标注）。 */
+    var pio = zuRcTipView("diskIo", "plugin", true), pioS = zuRcStoreSample("diskIo", "plugin");
+    var pioNote = pioS && pioS.coverage === "process-io-counters" && pio.partial ? " · " + zuRcEsc(L("含管道等非磁盘 I/O", "includes pipes and other non-disk I/O")) : "";
     var stoSec = zuRcTipSec(zuRcEsc(L("存储明细", "Storage detail"))) + stoRows +
       zuRcTipKv(zuRcEsc(L("网络下载 / 上传", "Network down / up")), zuRcTipVal(net) + (net.partial ? zuRcEsc(L("（请求层）", " (request layer)")) : "")) +
+      zuRcTipKv(zuRcEsc(L("磁盘 I/O", "Disk I/O")), zuRcTipVal(pio) + pioNote) +
       zuRcTipKv(zuRcEsc(L("可识别服务进程 / 运行时长", "Service processes / uptime")), zuRcTipVal(proc) + " · " + zuRcTipVal(upt));
     /* 任务耗时表：performance:plugin 样本 detail.tasks（插桩名单），按 P95 降序前 8 行 */
     var tsk = zuRcStoreSample("performance", "plugin");
