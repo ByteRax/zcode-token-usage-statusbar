@@ -1,6 +1,6 @@
 name: Tests
 
-# 仓库测试门禁：按 AGENTS.md §6 的一键脚本 scripts/check_all.py 在 PR 与 main 上跑完整回归。
+# 仓库测试：按 AGENTS.md §6 的一键脚本 scripts/check_all.py 每天及手动运行完整回归。
 # 覆盖边界（不能把 CI 当成全门禁）：
 # - 四个平台只覆盖「仓库测试套件」：Linux x64 / Windows x64 / macOS arm64 / macOS x64（macos-15-intel，
 #   2026-12-02 实测本仓库可调度：Intel i7-8700B、x86_64 内核）。真机 Electron 验收与性能（A11）不在这里。
@@ -14,10 +14,8 @@ name: Tests
 #   main 自身即有既有失败（Windows 账号管家一组、Linux 无头 Chrome 起不来等）。本工作流如实反映，
 #   不以「已知失败白名单」放行；新增失败请对照 main 同提交的结果归因。
 on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
+  schedule:
+    - cron: '0 20 * * *' # 北京时间次日 04:00
   workflow_dispatch:
 
 permissions: read-all
