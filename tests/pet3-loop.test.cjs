@@ -66,7 +66,8 @@ function mkWindow(bridge, id) {
   };
 }
 
-function fixture() {
+function fixture(opts) {
+  opts = opts || {};
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pet3-loop-'));
   const bridge = { lib: null, windows: [] };
   const pet = loadPetLibrary();
@@ -83,7 +84,7 @@ function fixture() {
       if (done) setTimeout(() => { try { done(plain(result)); } catch (e) { console.error('deliver threw', e); } }, 0);
       return Promise.resolve(true);
     },
-    deps: {},
+    deps: opts.deps || {},
   });
   const a = mkWindow(bridge, 1);
   bridge.windows.push(a);
@@ -144,4 +145,43 @@ test('loop: setCfg → pet-lib-bhv-set → sidecar + bhv frame; notify-status re
   h.a.bhv.setSleep('native:g', false);
   await settle();
   assert.equal(h.a.bhv.isManualAsleep(glm), false, '唤醒');
+});
+
+/* 直接经渲染端客户端发扩展动作（走真实 05-pet-client 的 request → 假通道 → 真实分发器 → 真实子服务）。 */
+function ask(w, action, payload) {
+  return new Promise((resolve) => w.sandbox.zuPetClient.request(action, payload || {}, resolve, 8000));
+}
+
+test('loop: env/chat sub-services read the sidecar through the dispatcher adapter (consent + model config), and a config change syncs them', { timeout: 20000 }, async (t) => {
+  const calls = [];
+  const h = fixture({ deps: {
+    chatComplete: (pid, mid, messages, o) => new Promise((resolve, reject) => { calls.push({ pid, mid, signal: o && o.signal }); if (o && o.signal) o.signal.addEventListener("abort", function () { reject(Object.assign(new Error("cancelled"), { name: "AbortError" })); }); }),
+    chatModels: () => [{ providerId: "plan:p1", modelId: "m1" }],
+  } });
+  t.after(h.cleanup);
+  const a = h.a;
+  a.bhv.cfg();
+  await settle();
+  const env0 = await ask(a, "pet-lib-env-get");
+  assert.deepEqual([env0.ok, env0.consent], [true, { lookup: false, ip: false, chatContext: false }], "环境服务读到 sidecar 默认值：全部未授权");
+  await new Promise((resolve) => a.bhv.setCfg({ "weather.lookupConsent": true, "weather.mode": "manual", "weather.city": "北京" }, resolve));
+  const env1 = await ask(a, "pet-lib-env-get");
+  assert.deepEqual([env1.ok, env1.consent.lookup], [true, true], "配置写入后环境服务读到同意（经分发器的 cfg() 适配）");
+  /* 不在本回路里发 pet-lib-env-query：它会真实访问 Open-Meteo（集成期实证返回了真实地名候选），违反本测试
+   * 「零联网」纪律；查询/消歧/退避路径由 tests/pet-env-service.test.cjs 用 fetchJson 桩覆盖。 */
+
+  /* 聊天：固定模型 + 在途请求；配置变更（bhv-set）须中止在途聊天（roles/F-integration.md §3.3） */
+  await new Promise((resolve) => a.bhv.setCfg({ "chat.mode": "fixed", "chat.providerId": "plan:p1", "chat.modelId": "m1" }, resolve));
+  const send = ask(a, "pet-lib-chat-send", { petKey: "native:g", text: "你好呀", model: { providerId: "plan:p1", modelId: "m1" } });
+  await settle(80);
+  assert.equal(calls.length, 1, "聊天请求到达注入的 chatComplete（真实分发器 → 真实聊天服务）");
+  assert.deepEqual([calls[0].pid, calls[0].mid], ["plan:p1", "m1"]);
+  await new Promise((resolve) => a.bhv.setCfg({ "chat.historyRounds": 4 }, resolve));
+  const reply = await Promise.race([send, settle(1500).then(() => null)]);
+  assert.ok(reply, "配置变更后在途聊天被中止并给出回执");
+  assert.equal(reply.ok, false);
+  const hist = await ask(a, "pet-lib-chat-history", { petKey: "native:g" });
+  assert.equal(hist.ok, true, "聊天历史可读（独立历史落库根 = ctx.root）");
+  const cancel = await ask(a, "pet-lib-chat-cancel", {});
+  assert.equal(cancel.ok, true);
 });

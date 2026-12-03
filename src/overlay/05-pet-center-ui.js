@@ -147,14 +147,21 @@ function zuPetCenterSettingsHtml() {
     petCenterBhvRow("chat.mode", "sel", L("聊天模型", "Chat model"), L("跟随当前可验证模型，或独立选择。", "Follow the current model, or pick one."), "follow") +
     petCenterBhvRow("chat.historyRounds", "range", L("携带历史轮数", "History rounds"), L("0–20 轮。", "0–20 rounds."), 6) +
     petCenterBhvRow("chat.outputLimit", "range", L("输出预算", "Output budget"), L("64–1024 token。", "64–1024 tokens."), 512) +
+    petCenterBhvRow("chat.providerId", "text", L("固定模型的供应商", "Fixed-model provider"), L("选「固定模型」时必填；须是可用模型白名单内的供应商 id。", "Required for Fixed model; must be a whitelisted provider id."), "") +
+    petCenterBhvRow("chat.modelId", "text", L("固定模型的模型名", "Fixed-model id"), L("须是可用模型白名单内的模型 id。", "Must be a whitelisted model id."), "") +
     '</div></details>' +
     '<details class="zu-pet3-det"><summary>' + L("天气与隐私", "Weather & privacy") + '</summary><div class="zu-pet3-detbody">' +
+    /* F 的 zuPetEnv.mountSettings 挂载点（集成裁决）：分片在场即挂完整天气隐私面板——城市输入、同名候选消歧、
+       Open-Meteo 署名（CC BY 4.0 要求）、撤销同意。下方回退行只在 F 缺席的旧构建/夹具里显示：同一组键不出两套控件 */
+    '<div class="zu-pet3-env-host"></div>' +
+    petCenterBhvRow("weather.chatContextConsent", "chk", L("聊天背景附带天气", "Weather as chat context"), L("仅在已查询且未过期时附带城市级天气；需先开启天气查询授权。", "Fresh city-level weather only; enable weather query consent first."), false) +
+    '<div class="zu-pet3-env-fallback">' +
     petCenterBhvRow("weather.mode", "sel", L("定位方式", "Location mode"), L("手动城市或 IP 粗定位（IP 默认关）。", "Manual city or coarse IP (IP off by default)."), "manual") +
     '<div class="zu-pet3-inline"><span class="zu-pet3-env-status" role="status"></span>' +
     '<button type="button" class="zu-pet3-env-query">' + L("查询天气", "Query weather") + '</button></div>' +
     petCenterBhvRow("weather.lookupConsent", "chk", L("天气查询授权", "Weather query consent"), L("撤销即清缓存并取消在途查询。", "Revoking clears cache and cancels in-flight queries."), false) +
     petCenterBhvRow("weather.ipConsent", "chk", L("IP 粗定位授权", "Coarse IP consent"), "", false) +
-    '</div></details>' +
+    '</div></div></details>' +
     '<details class="zu-pet3-det"><summary>' + L("睡眠与梦话", "Sleep & dreams") + '</summary><div class="zu-pet3-detbody">' +
     petCenterBhvRow("sleep.dreamEnabled", "chk", L("梦话", "Dream talk"), L("主动睡眠时的安静气泡，默认开。", "Quiet bubbles while sleeping; on by default."), true) +
     petCenterBhvRow("sleep.dreamMin", "range", L("梦话最短间隔", "Dream min interval"), L("分钟（5–120）。", "Minutes (5–120)."), 15) +
@@ -169,6 +176,7 @@ function petCenterBhvRow(path, kind, title, note, dft) {
   var ctl;
   if (kind === "chk") ctl = '<input type="checkbox" class="zu-pet3-chk"' + attr + (dft === true ? " checked" : "") + ' aria-label="' + petCenterEscAttr(title) + '">';
   else if (kind === "sel") ctl = '<select class="zu-pet3-sel"' + attr + ' aria-label="' + petCenterEscAttr(title) + '"></select>';
+  else if (kind === "text") ctl = '<input type="text" class="zu-pet3-text" maxlength="120" autocomplete="off"' + attr + ' aria-label="' + petCenterEscAttr(title) + '">';
   else ctl = '<input type="range" class="zu-pet3-range"' + attr + ' aria-label="' + petCenterEscAttr(title) + '">';
   var n = note ? '<em>' + petCenterEscHtml(note) + '</em>' : "";
   return '<label class="zu-pet3-row">' + ctl + '<span>' + petCenterEscHtml(title) + n + '</span></label>';
@@ -754,10 +762,12 @@ function petCenterSyncBhv(sec) {
   var chks = root.querySelectorAll(".zu-pet3-chk");
   var sels = root.querySelectorAll(".zu-pet3-sel");
   var ranges = root.querySelectorAll(".zu-pet3-range");
+  var texts = root.querySelectorAll(".zu-pet3-text");
   var i;
   for (i = 0; i < chks.length; i++) petCenterSyncBhvCtl(chks[i], docObj, "chk");
   for (i = 0; i < sels.length; i++) petCenterSyncBhvCtl(sels[i], docObj, "sel");
   for (i = 0; i < ranges.length; i++) petCenterSyncBhvCtl(ranges[i], docObj, "range");
+  for (i = 0; i < texts.length; i++) petCenterSyncBhvCtl(texts[i], docObj, "text");
   /* 门面缺失/等待加载的中性提示（每卡一条；夹具种子缺节点时就地补） */
   var pane = root.querySelector(".zu-pet3-paneset") || root;
   var missing = !bhv || docObj == null;
@@ -806,6 +816,10 @@ function petCenterSyncBhvCtl(el, docObj, kind) {
       }
       el.value = String(v);
     }
+  } else if (kind === "text") {
+    var tv = typeof v === "string" ? v : "";
+    /* 正在输入的框不回填（否则每拍同步会吃掉用户刚敲的字） */
+    if (el.value !== tv && !(typeof document !== "undefined" && document && document.activeElement === el)) el.value = tv;
   } else {
     if (typeof v === "number" && isFinite(v)) el.value = String(v);
   }
@@ -847,8 +861,9 @@ function petCenterSyncNotify(root, bhv) {
   }
 }
 function petCenterSyncEnv(root, bhv) {
-  var statusEl = root.querySelector(".zu-pet3-env-status");
-  var queryBtn = root.querySelector(".zu-pet3-env-query");
+  /* 只管本中心回退容器里的元素：F 的面板（.zu-pet3-env-host 内）有自己的 .zu-pet3-env-status，不能被这里覆写 */
+  var statusEl = root.querySelector(".zu-pet3-env-fallback .zu-pet3-env-status");
+  var queryBtn = root.querySelector(".zu-pet3-env-fallback .zu-pet3-env-query");
   var envOk = typeof zuPetEnv !== "undefined" && zuPetEnv && typeof zuPetEnv.status === "function";
   if (queryBtn) queryBtn.disabled = !envOk;
   if (statusEl) {
@@ -878,10 +893,15 @@ function petCenterBhvChange(e) {
   if (!path) return;
   var bhv = petCenterBhv();
   if (!bhv || typeof bhv.setCfg !== "function") return;
-  var kind = t.classList && t.classList.contains("zu-pet3-chk") ? "chk" : t.classList && t.classList.contains("zu-pet3-sel") ? "sel" : "range";
+  var kind = t.classList && t.classList.contains("zu-pet3-chk") ? "chk" : t.classList && t.classList.contains("zu-pet3-sel") ? "sel" : t.classList && t.classList.contains("zu-pet3-text") ? "text" : "range";
   var patch = {};
   if (kind === "chk") patch[path] = t.checked === true;
   else if (kind === "sel") patch[path] = String(t.value == null ? "" : t.value);
+  else if (kind === "text") {
+    /* 可空字符串路径：清空 = null（petBhvTStrNull 的空值语义），首尾空白不入库 */
+    var sv = String(t.value == null ? "" : t.value).trim();
+    patch[path] = sv || null;
+  }
   else {
     var n = parseInt(t.value, 10);
     if (!isFinite(n)) return;
@@ -985,7 +1005,18 @@ function petCenterWire(root) {
     var cat = catSel ? String(catSel.value || "goal") : "goal";
     try { zuPetNotify.test(cat, function () { if (zuPetCenterSec) petCenterSyncSettings(zuPetCenterSec); }); } catch (e) { }
   });
-  var envBtn = root.querySelector(".zu-pet3-env-query");
+  /* F 在场：挂完整天气隐私面板并收起回退行（面板重建时先摘旧盒与旧 cfg 订阅） */
+  var envHost = root.querySelector(".zu-pet3-env-host");
+  if (envHost && typeof zuPetEnv !== "undefined" && zuPetEnv && typeof zuPetEnv.mountSettings === "function") {
+    try {
+      zuPetEnv.unmountSettings();
+      petCenterClearChildren(envHost);
+      zuPetEnv.mountSettings(envHost);
+      var envFb = root.querySelector(".zu-pet3-env-fallback");
+      if (envFb) envFb.hidden = true;
+    } catch (eEnvMount) { }
+  }
+  var envBtn = root.querySelector(".zu-pet3-env-fallback .zu-pet3-env-query");
   if (envBtn) envBtn.addEventListener("click", function () {
     if (typeof zuPetEnv === "undefined" || !zuPetEnv || typeof zuPetEnv.query !== "function") return;
     try {
@@ -1005,11 +1036,13 @@ function petCenterWire(root) {
   var bhChk = root.querySelectorAll(".zu-pet3-chk");
   var bhSel = root.querySelectorAll(".zu-pet3-sel");
   var bhRange = root.querySelectorAll(".zu-pet3-range");
+  var bhText = root.querySelectorAll(".zu-pet3-text");
   var allBhv = [];
   var gi;
   for (gi = 0; gi < bhChk.length; gi++) allBhv.push(bhChk[gi]);
   for (gi = 0; gi < bhSel.length; gi++) allBhv.push(bhSel[gi]);
   for (gi = 0; gi < bhRange.length; gi++) allBhv.push(bhRange[gi]);
+  for (gi = 0; gi < bhText.length; gi++) allBhv.push(bhText[gi]);
   for (var b = 0; b < allBhv.length; b++) {
     try { allBhv[b].addEventListener("change", petCenterBhvChange); } catch (eB) { }
   }

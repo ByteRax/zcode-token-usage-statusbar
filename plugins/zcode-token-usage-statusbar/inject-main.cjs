@@ -1647,7 +1647,9 @@ function initPetLibrary() {
           quotaView: () => { try { return quotaClient ? quotaClient.view() : null; } catch (e) { return null; } },
           chatComplete: (providerId, modelId, messages, opts) => (modelPuller && typeof modelPuller.chatComplete === "function"
             ? modelPuller.chatComplete(providerId, modelId, messages, opts) : Promise.reject(new Error("unavailable"))),
-          chatModels: () => { try { return modelPuller && typeof modelPuller.listEnhanceModels === "function" ? modelPuller.listEnhanceModels() : []; } catch (e) { return []; } },
+          /* 宠物聊天的可用模型白名单（同步、零联网，specs/smart-pet-env-chat.md §4）：聊天服务对每次 follow/fixed 请求
+           * 都查它；缺 → 一律 model_unavailable（不猜模型、不给任意模型外发的口子） */
+          chatModels: () => { try { return modelPuller && typeof modelPuller.chatModelCandidates === "function" ? modelPuller.chatModelCandidates() : []; } catch (e) { return []; } },
           focusTrustedWindow: () => petFocusTrustedWindow(),
           /* 系统通知文案语言（roles/E-integration.md §2）：跟随运行目录 config.json 的 lang，缺省中文 */
           lang: () => { try { const c = readCfgCached() || {}; return c.lang === "en" ? "en" : "zh"; } catch (e) { return "zh"; } },

@@ -2359,6 +2359,7 @@ function createPetLibrary(deps) {
   const makeDecoder = deps.makeDecoder || petLibMakeRendererDecoder;   // WebP 真实解码：请求方可信渲染进程（见 petLibRendererDecode）
   const extHandle = deps.extHandle || null;   // G 扩展分发器（createPetLibraryDefault 装配；直接构造内层工厂不接扩展，零行为变化）
   const extDispose = deps.extDispose || null;
+  const extCancelByWc = deps.extCancelByWc || null;   // G 扩展分发器的窗口级收口（F：中止该窗在途聊天）
 
   const tokens = new Map();   // token → entry（绑定 wcId + 计划 + TTL；单次消费）
   const tasks = new Map();    // taskId → task
@@ -3177,6 +3178,7 @@ function createPetLibrary(deps) {
   }
 
   function cancelByWc(wcId) {
+    if (extCancelByWc) { try { extCancelByWc(wcId); } catch (e) { } }
     const doomedRes = [];
     resolves.forEach(function (r, id) { if (r.wcId === wcId) doomedRes.push(id); });
     doomedRes.forEach(function (id) {
@@ -3309,6 +3311,7 @@ function createPetLibraryDefault(opts) {
     seedBuiltin: o.builtinSeed !== false,   // 测试与替代装配用 builtinSeed:false 显式关闭（specs/pet-library.md「内置素材包」）
     extHandle: ext.handle,
     extDispose: ext.dispose,
+    extCancelByWc: ext.cancelByWc,
   }), { onDbEvent: ext.onDbEvent });   // addendum：inject-main fireDbEvent（watchDb 去抖）→ 通知服务转发管道
 }
 
@@ -3818,8 +3821,13 @@ function petBhvExtEnsure(ctx, key, create) {
 /* 子服务调用约定（集成裁决）：E/F 分片的 handle(action, req, wc, reply) 需要回执函数，reply(result) 单参、
  * 回执一律经本 ctx.deliver 送达发起窗（同一可信窗口门与失败吞没）；它们以 ctx.bhvStore.get() 读行为配置——
  * 惰性 store（首次需要即建）以只读视图暴露给子服务，两边不各存一份缓存。 */
-function petBhvExtSubCall(ctx, svc, action, req, wc) {
+function petBhvExtStore(ctx) {
   if (!ctx.store) ctx.store = petBhvStoreCreate({ root: ctx.root, log: ctx.log, now: ctx.now });
+  return ctx.store;
+}
+
+function petBhvExtSubCall(ctx, svc, action, req, wc) {
+  petBhvExtStore(ctx);
   ctx.bhvStore = petBhvExtStoreView(ctx);
   const requestId = req ? req.requestId : undefined;
   return svc.handle(action, req, wc, function (result) { return petBhvDeliver(ctx, wc, requestId, result); });
@@ -3833,6 +3841,42 @@ function petBhvExtStoreView(ctx) {
     ctx.storeViewOf = store;
   }
   return ctx.storeView;
+}
+
+/* F 子服务 ctx 契约（roles/F-integration.md §2）：环境/聊天服务以 cfg() 读 sidecar 文档（缺文件 = 默认值 =
+ * 全部未授权）、以 deps.chatComplete/chatModels 取聊天通道、聊天经 envSnapshot() 拿天气行。G 的 ctx 没有这些
+ * 字段——不适配的话两个服务永远读到 null，用户在设置里给出的同意、人设与模型选择从不生效（集成期实证）。 */
+function petBhvExtSubCtx(ctx, key) {
+  return {
+    cfg: function () {
+      try { const snap = petBhvExtStore(ctx).peek(); return snap && snap.doc ? snap.doc : null; }
+      catch (e) { return null; }   // 损坏/未知 schema：按未授权/默认处理（fail-closed），不外发
+    },
+    root: ctx.root, log: ctx.log, now: ctx.now, deps: ctx.deps,
+    envSnapshot: key === "chat" ? function () {
+      const env = ctx.services.env;
+      try { return env && typeof env.chatContextSnapshot === "function" ? env.chatContextSnapshot() : null; } catch (e) { return null; }
+    } : null,
+  };
+}
+
+/* sidecar 写入成功后让 F 服务重读同意/配置：撤销同意立即清缓存并中止在途（epoch），模型/人设变更中止在途聊天
+ * （roles/F-integration.md §3.3——不触发的话撤销要到下一次请求入口才生效）。未创建的服务无缓存无在途，跳过。 */
+function petBhvExtSync(ctx) {
+  const keys = ["env", "chat"];
+  for (let i = 0; i < keys.length; i++) {
+    const svc = ctx.services[keys[i]];
+    if (svc && typeof svc.sync === "function") {
+      try { svc.sync(); } catch (e) { if (typeof ctx.log === "function") ctx.log("pet ext sync failed:", e && e.message); }
+    }
+  }
+}
+
+/* 窗口销毁 / 主帧导航（06 的 cancelByWc 链转发）：中止该窗在途聊天。 */
+function petExtCancelByWc(ctx, wcId) {
+  if (!ctx || ctx.disposed) return;
+  const svc = ctx.services.chat;
+  if (svc && typeof svc.cancelByWc === "function") { try { svc.cancelByWc(wcId); } catch (e) { } }
 }
 
 /* ---------- 行为服务 ---------- */
@@ -3898,6 +3942,7 @@ function petBhvServiceCreate(ctx) {
     return store.set(er, req.patch).then(function (out) {
       if (!out.ok) return petBhvDeliver(ctx, wc, req.requestId, out);   // conflict(+revision,doc)/invalid(+invalidKeys)/corrupt/…
       cached = { revision: out.revision, doc: out.doc };
+      if (typeof ctx.onBhvSet === "function") { try { ctx.onBhvSet(); } catch (e) { } }   // F：同意撤销/配置变更即时生效
       return sendFrame(wc).then(function () {
         return petBhvDeliver(ctx, wc, req.requestId, { ok: true, protocol: 1, revision: out.revision, doc: out.doc });
       });
@@ -3965,10 +4010,8 @@ function petExtHandle(ctx, action, req, wc) {
       if (allowed.indexOf(keys[i]) < 0) return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
     }
     if (action === "pet-lib-bhv-get" || action === "pet-lib-bhv-set" || action === "pet-lib-sleep-set" || action === "pet-lib-anim-list") {
-      const svc = petBhvExtEnsure(ctx, "bhv", function () {
-        if (!ctx.store) ctx.store = petBhvStoreCreate({ root: ctx.root, log: ctx.log, now: ctx.now });
-        return petBhvServiceCreate(ctx);
-      });
+      petBhvExtStore(ctx);
+      const svc = petBhvExtEnsure(ctx, "bhv", function () { return petBhvServiceCreate(ctx); });
       return svc ? svc.handle(action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
     }
     if (action.indexOf("pet-lib-notify-") === 0) {
@@ -3976,11 +4019,11 @@ function petExtHandle(ctx, action, req, wc) {
       return svc && typeof svc.handle === "function" ? petBhvExtSubCall(ctx, svc, action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
     }
     if (action.indexOf("pet-lib-env-") === 0) {
-      const svc = petBhvExtEnsure(ctx, "env", function () { return typeof petEnvCreate === "function" ? petEnvCreate(ctx) : null; });
+      const svc = petBhvExtEnsure(ctx, "env", function () { return typeof petEnvCreate === "function" ? petEnvCreate(petBhvExtSubCtx(ctx, "env")) : null; });
       return svc && typeof svc.handle === "function" ? petBhvExtSubCall(ctx, svc, action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
     }
     if (action.indexOf("pet-lib-chat-") === 0) {
-      const svc = petBhvExtEnsure(ctx, "chat", function () { return typeof petChatCreate === "function" ? petChatCreate(ctx) : null; });
+      const svc = petBhvExtEnsure(ctx, "chat", function () { return typeof petChatCreate === "function" ? petChatCreate(petBhvExtSubCtx(ctx, "chat")) : null; });
       return svc && typeof svc.handle === "function" ? petBhvExtSubCall(ctx, svc, action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
     }
     return petBhvUnsupported(ctx, wc, req.requestId);
@@ -4018,7 +4061,7 @@ function petExtOnDbEvent(ctx, ev) {
   }
   if (!svc || typeof svc.onDbEvent !== "function") return;
   try {
-    if (!ctx.store) ctx.store = petBhvStoreCreate({ root: ctx.root, log: ctx.log, now: ctx.now });
+    petBhvExtStore(ctx);
     ctx.bhvStore = petBhvExtStoreView(ctx);   // 通知服务据此读 notification 开关：只读视图 + store 的 mtime 读缓存（关闭时每事件仅一次 statSync）
   } catch (e) { }
   try { svc.onDbEvent(ev); } catch (e) {
@@ -4042,10 +4085,12 @@ function petBhvExtAssemble(opts) {
     deps: o.deps || {},              // inject-main 注入（windowActivity/Notification/…全部可选）
     services: {},
     disposed: false,
+    onBhvSet: function () { petBhvExtSync(ctx); },
   };
   return {
     ctx: ctx,
     handle: function (action, req, wc) { return petExtHandle(ctx, action, req, wc); },
+    cancelByWc: function (wcId) { petExtCancelByWc(ctx, wcId); },
     dispose: function () { petExtDisposeAll(ctx); },
     onDbEvent: function (ev) { return petExtOnDbEvent(ctx, ev); },
   };
@@ -4530,6 +4575,1157 @@ function petNotifyCreate(ctx) {
     caps: caps,
   };
 }
+/* ---------------------------------------------------------------------------
+ * ZCode Pet 3.0 · 环境服务（specs/smart-pet-env-chat.md §2，F）
+ *
+ * Open-Meteo 地名/天气 + ipwho.is 出口 IP 粗定位。全部请求经既有 petFetchBounded
+ * （03-fetch：HTTPS 强制/host 精确白名单/DNS 防重绑定/手动重定向逐跳重验/体积上限/总时限），
+ * 本分片只做：同意门（sidecar weather.*，ctx.cfg() 现读）、内存缓存（IP 城市 6h、地名 7d/32、
+ * 天气 1h/32）、同 key 单飞、全局 ≤2 任务、手动刷新最短 60s、瞬态退避重试至多 1 次、
+ * 429 按限流处理（petFetchBounded 不透出响应头，Retry-After 读不到时用保守默认 60s，
+ * 见 specs「已知差异」）、撤销同意清缓存并取消在途（epoch）。缓存只在内存；不持久化
+ * 原始 IP/精确坐标；日志不含 IP/坐标/城市外正文。顶层只声明，零副作用；跨分片调用
+ * petErr（00-parse）与 petFetchBounded（03-fetch）。
+ * 参考移植：dsh-pet weather.ts/ip-city.ts 的缓存与归一化思路（MIT, Copyright (c) 2026
+ * PC2005-cloud, pin bea9f734），实现为独立编写代码；其明文 HTTP 定位、无 429/体积/
+ * 重定向/同意模型的形态一律未移植。
+ * ------------------------------------------------------------------------- */
+
+const PET_ENV_PROTOCOL = 1;
+const PET_ENV_LIMIT_BYTES = 256 * 1024;
+const PET_ENV_TOTAL_MS = 10000;
+const PET_ENV_GEO_TTL_MS = 7 * 24 * 3600 * 1000;
+const PET_ENV_GEO_MAX = 32;
+const PET_ENV_WEATHER_TTL_MS = 3600 * 1000;
+const PET_ENV_WEATHER_MAX = 32;
+const PET_ENV_IP_TTL_MS = 6 * 3600 * 1000;
+const PET_ENV_TASKS_MAX = 2;
+const PET_ENV_REFRESH_MIN_MS = 60000;
+const PET_ENV_RETRY_BACKOFF_MS = 400;
+const PET_ENV_RATE_LIMIT_DEFAULT_SEC = 60;
+
+const PET_ENV_REQ_KEYS = {
+  "pet-lib-env-get": ["action", "requestId"],
+  "pet-lib-env-query": ["action", "requestId", "mode", "city", "country"],
+  "pet-lib-env-cancel": ["action", "requestId"],
+};
+const PET_ENV_ACTIONS = ["pet-lib-env-get", "pet-lib-env-query", "pet-lib-env-cancel"];
+
+const PET_ENV_GEO_ROUTE = { hosts: ["geocoding-api.open-meteo.com"], pathRe: /^\/v1\/search$/ };
+const PET_ENV_FORECAST_ROUTE = { hosts: ["api.open-meteo.com"], pathRe: /^\/v1\/forecast$/ };
+const PET_ENV_IP_ROUTE = { hosts: ["ipwho.is"], pathRe: /^\/$/ };
+const PET_ENV_GEO_URL = "https://geocoding-api.open-meteo.com/v1/search?name=";
+const PET_ENV_FORECAST_URL = "https://api.open-meteo.com/v1/forecast?latitude=";
+const PET_ENV_FORECAST_QUERY = "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&temperature_unit=celsius&wind_speed_unit=kmh&timezone=auto";
+const PET_ENV_IP_URL = "https://ipwho.is/?fields=city,region,country,country_code,latitude,longitude,timezone.id";
+
+/* 服务侧错误：复用 petErr 的 code 集；consent_required / ambiguous / not_found / busy /
+ * rate_limited 不在 00-parse 表里，petErr 会原样带 code（envelope 由 G 的分发器整形）。 */
+function petEnvFail(code, extra) {
+  const e = petErr(code, code);
+  if (extra && typeof extra === "object") {
+    const ks = Object.keys(extra);
+    for (let i = 0; i < ks.length; i++) e[ks[i]] = extra[ks[i]];
+  }
+  return e;
+}
+
+function petEnvNumIn(v, lo, hi) {
+  if (typeof v !== "number" || !isFinite(v) || v < lo || v > hi) return null;
+  return v;
+}
+
+/* 城市名归一：小写、去空白、去一个「市/县/区/旗」后缀（去后不足 2 码点则保留原名）。
+ * 参考 dsh weather.ts 的备选名思路，独立实现。 */
+function petEnvNormCity(s) {
+  let t = String(s || "").trim().toLowerCase().replace(/\s+/g, "");
+  const stripped = t.replace(/(市|县|区|旗)$/, "");
+  if (stripped.length >= 2) t = stripped;
+  return t;
+}
+
+function petEnvClassify(e) {
+  const code = e && typeof e.code === "string" ? e.code : "";
+  if (code === "cancelled") return { error: "cancelled" };
+  if (code === "timeout") return { error: "timeout" };
+  if (code === "rate_limited") return { error: "rate_limited", retryAfterSec: e.retryAfterSec || PET_ENV_RATE_LIMIT_DEFAULT_SEC };
+  if (code === "http_error" && e.httpStatus === 429) return { error: "rate_limited", retryAfterSec: PET_ENV_RATE_LIMIT_DEFAULT_SEC };
+  if (code === "http_error" || code === "unsupported_host" || code === "unsafe_url" ||
+    code === "redirect_rejected" || code === "too_large" || code === "bad_json" || code === "manifest_bad_field") {
+    return { error: "unavailable" };
+  }
+  return { error: "network" };
+}
+
+function petEnvEnvFailFrom(e) {
+  const cls = petEnvClassify(e);
+  const err = petEnvFail(cls.error);
+  if (cls.retryAfterSec != null) err.retryAfterSec = cls.retryAfterSec;
+  return err;
+}
+
+/* 地名候选过滤：形状与范围逐项校验，非法候选剔除；最多 5 条。 */
+function petEnvCandidates(json) {
+  const raw = json && typeof json === "object" && Array.isArray(json.results) ? json.results : [];
+  const out = [];
+  for (let i = 0; i < raw.length && out.length < 5; i++) {
+    const r = raw[i];
+    if (!r || typeof r !== "object") continue;
+    const name = typeof r.name === "string" && r.name.trim() ? r.name.trim() : null;
+    const lat = petEnvNumIn(r.latitude, -90, 90);
+    const lon = petEnvNumIn(r.longitude, -180, 180);
+    if (!name || lat === null || lon === null) continue;
+    out.push({
+      name: name,
+      admin1: typeof r.admin1 === "string" && r.admin1 ? r.admin1 : null,
+      country: typeof r.country === "string" ? r.country : null,
+      countryCode: typeof r.country_code === "string" ? r.country_code.toUpperCase() : null,
+      latitude: lat, longitude: lon,
+    });
+  }
+  return out;
+}
+
+/* 严格同名 + 国家匹配：恰一条命中才采用；否则返回 null（调用方给 ambiguous/not_found）。 */
+function petEnvPickCandidate(cands, city, country) {
+  const norm = petEnvNormCity(city);
+  const wantCountry = typeof country === "string" && country ? country.toUpperCase() : null;
+  let hit = null;
+  let hits = 0;
+  for (let i = 0; i < cands.length; i++) {
+    const c = cands[i];
+    if (petEnvNormCity(c.name) !== norm) continue;
+    if (wantCountry && c.countryCode !== wantCountry) continue;
+    hit = c;
+    hits++;
+  }
+  return hits === 1 ? hit : null;
+}
+
+/* Open-Meteo forecast → 视图。缺字段 = null（不用 0 冒充）；整块缺失返回 null。 */
+function petEnvViewFromForecast(json, place, fetchedAt) {
+  const o = json && typeof json === "object" && !Array.isArray(json) ? json : null;
+  const cur = o && o.current && typeof o.current === "object" && !Array.isArray(o.current) ? o.current : null;
+  if (!cur) return null;
+  const wc = typeof cur.weather_code === "number" && Number.isInteger(cur.weather_code) && cur.weather_code >= 0 && cur.weather_code <= 99 ? cur.weather_code : null;
+  const oa = typeof cur.time === "string" && cur.time && !isNaN(Date.parse(cur.time)) ? cur.time : null;
+  return {
+    city: place.city || null,
+    admin1: place.admin1 || null,
+    country: place.country || null,
+    countryCode: place.countryCode || null,
+    temperatureC: petEnvNumIn(cur.temperature_2m, -90, 60),
+    apparentC: petEnvNumIn(cur.apparent_temperature, -90, 60),
+    humidityPercent: petEnvNumIn(cur.relative_humidity_2m, 0, 100),
+    windKph: petEnvNumIn(cur.wind_speed_10m, 0, 500),
+    weatherCode: wc,
+    observedAt: oa,
+    timezone: typeof o.timezone === "string" && o.timezone ? o.timezone : null,
+    fetchedAt: fetchedAt,
+    stale: false,
+  };
+}
+
+/* ipwho.is → 城市级定位（不保留 IP；坐标只在内存缓存与 weather cache key 里）。 */
+function petEnvIpCityFrom(json, at) {
+  const o = json && typeof json === "object" && !Array.isArray(json) ? json : null;
+  if (!o || o.success !== true) return null;
+  const city = typeof o.city === "string" && o.city.trim() ? o.city.trim() : null;
+  const lat = petEnvNumIn(o.latitude, -90, 90);
+  const lon = petEnvNumIn(o.longitude, -180, 180);
+  if (!city || lat === null || lon === null) return null;
+  return {
+    city: city,
+    region: typeof o.region === "string" && o.region ? o.region : null,
+    country: typeof o.country === "string" && o.country ? o.country : null,
+    countryCode: typeof o.country_code === "string" ? o.country_code.toUpperCase() : null,
+    latitude: lat, longitude: lon, at: at,
+  };
+}
+
+function petEnvDelay(ms) {
+  return new Promise(function (resolve) {
+    const t = setTimeout(function () { resolve(); }, ms);
+    if (t && typeof t.unref === "function") t.unref();
+  });
+}
+
+/* ---------- 服务实例 ---------- */
+
+function petEnvCreate(ctx) {
+  const c = ctx || {};
+  const cfgOf = typeof c.cfg === "function" ? c.cfg : function () { return null; };
+  const fetchJson = typeof c.fetchJson === "function" ? c.fetchJson : null;
+  const fetchBounded = typeof c.fetchBounded === "function" ? c.fetchBounded : petFetchBounded;
+  const now = typeof c.now === "function" ? c.now : Date.now;
+  const log = c.log || function () { };
+  let seq = 0;
+
+  const geoCache = new Map();      // key → { place, at }
+  const weatherCache = new Map();  // "lat,lon" → { view, at }
+  let ipCity = null;               // {city,region,country,countryCode,latitude,longitude,at} | null
+  const inflight = new Map();      // key → promise（同 key 单飞）
+  const tasks = new Map();         // id → { wcId, controller, key, epoch }
+  const lastFetchAt = new Map();   // 网络 key → 上次网络拉取时刻（60s 地板）
+  let epoch = 0;
+  let consentSig = null;
+
+  function weatherCfg() {
+    const d = cfgOf();
+    const w = d && typeof d === "object" && d.weather && typeof d.weather === "object" && !Array.isArray(d.weather) ? d.weather : {};
+    return {
+      mode: w.mode === "ip" ? "ip" : "manual",
+      city: typeof w.city === "string" && w.city ? w.city : null,
+      lookupConsent: w.lookupConsent === true,
+      ipConsent: w.ipConsent === true,
+      chatContextConsent: w.chatContextConsent === true,
+    };
+  }
+
+  /* 同意撤销检测：任一键 true→false → epoch+1、中止在途、清全部缓存（升位不清）。 */
+  function syncConsent() {
+    const w = weatherCfg();
+    const sig = (w.lookupConsent ? "1" : "0") + (w.ipConsent ? "1" : "0") + (w.chatContextConsent ? "1" : "0");
+    if (consentSig !== null && sig !== consentSig) {
+      let dropped = false;
+      for (let i = 0; i < 3; i++) if (sig.charAt(i) === "0" && consentSig.charAt(i) === "1") dropped = true;
+      if (dropped) {
+        epoch++;
+        abortAll();
+        geoCache.clear();
+        weatherCache.clear();
+        ipCity = null;
+        lastFetchAt.clear();
+        log("pet env consent revoked: caches cleared, in-flight cancelled, epoch", epoch);
+      }
+    }
+    consentSig = sig;
+  }
+
+  function abortAll() {
+    tasks.forEach(function (t) { try { t.controller.abort(); } catch (e) { } });
+    tasks.clear();
+    inflight.clear();
+  }
+
+  function wcIdOf(wc) { return wc && typeof wc.id !== "undefined" ? wc.id : null; }
+
+  function cachePut(map, key, value, max) {
+    map.set(key, value);
+    while (map.size > max) {
+      let oldest = null;
+      map.forEach(function (v, k) { if (!oldest || v.at < oldest.v.at) oldest = { k: k, v: v }; });
+      if (oldest) map.delete(oldest.k); else break;
+    }
+  }
+
+  /* 有界 JSON GET：测试注入 ctx.fetchJson（零联网）；生产走 petFetchBounded。 */
+  function jsonFetch(url, route, signal) {
+    if (fetchJson) return Promise.resolve().then(function () { return fetchJson(url, { route: route, signal: signal }); });
+    return fetchBounded(url, { route: route, limitBytes: PET_ENV_LIMIT_BYTES, totalMs: PET_ENV_TOTAL_MS, signal: signal })
+      .then(function (res) {
+        let obj;
+        try { obj = JSON.parse(res.bytes.toString("utf8")); } catch (e) { throw petErr("bad_json", "env"); }
+        return obj;
+      });
+  }
+
+  /* 瞬态（network/timeout）退避 400ms 重试至多 1 次；权限/限流/确定性失败不重试。 */
+  function jsonFetchRetry(url, route, signal) {
+    return jsonFetch(url, route, signal).catch(function (e) {
+      const cls = petEnvClassify(e);
+      if ((cls.error === "network" || cls.error === "timeout") && !(signal && signal.aborted)) {
+        return petEnvDelay(PET_ENV_RETRY_BACKOFF_MS).then(function () {
+          if (signal && signal.aborted) throw petErr("cancelled", "env");
+          return jsonFetch(url, route, signal);
+        });
+      }
+      throw e;
+    });
+  }
+
+  /* 全局 ≤2 任务 + 同 key 单飞。任务控制器是唯一取消源：fn 接收任务自己的 signal，
+   * cancel/撤销/dispose 中止任务即中止 fetch（单飞共享的任务被任一窗取消对全体生效）。 */
+  function runTask(key, wcId, fn) {
+    const ex = inflight.get(key);
+    if (ex) return ex;
+    if (tasks.size >= PET_ENV_TASKS_MAX) throw petEnvFail("busy", { detail: "global" });
+    const id = "t" + (++seq);
+    const controller = new AbortController();
+    const task = { wcId: wcId, controller: controller, key: key, epoch: epoch };
+    tasks.set(id, task);
+    let p;
+    p = Promise.resolve().then(function () { return fn(controller.signal); }).then(
+      function (v) { tasks.delete(id); if (inflight.get(key) === p) inflight.delete(key); return v; },
+      function (e) { tasks.delete(id); if (inflight.get(key) === p) inflight.delete(key); throw e; }
+    );
+    inflight.set(key, p);
+    return p;
+  }
+
+  function floorBlock(key) {
+    const t = lastFetchAt.get(key);
+    return t !== undefined && now() - t < PET_ENV_REFRESH_MIN_MS;
+  }
+
+  function geoUrl(city) { return PET_ENV_GEO_URL + encodeURIComponent(city) + "&count=5&language=zh&format=json"; }
+
+  function resolvePlace(mode, city, country, wcId) {
+    if (mode === "ip") {
+      if (ipCity && now() - ipCity.at <= PET_ENV_IP_TTL_MS) return Promise.resolve(ipCity);
+      const key = "ip";
+      return runTask(key, wcId, function (signal) {
+        lastFetchAt.set(key, now());
+        return jsonFetchRetry(PET_ENV_IP_URL, PET_ENV_IP_ROUTE, signal).then(function (json) {
+          const got = petEnvIpCityFrom(json, now());
+          if (!got) throw petEnvFail("unavailable", { detail: "ip locate" });
+          ipCity = got;
+          return got;
+        });
+      });
+    }
+    const geoKey = petEnvNormCity(city) + "|" + (country || "");
+    const hit = geoCache.get(geoKey);
+    if (hit && now() - hit.at <= PET_ENV_GEO_TTL_MS) return Promise.resolve(hit.place);
+    return runTask("geo:" + geoKey, wcId, function (signal) {
+      lastFetchAt.set("geo:" + geoKey, now());
+      return jsonFetchRetry(geoUrl(city), PET_ENV_GEO_ROUTE, signal).then(function (json) {
+        const cands = petEnvCandidates(json);
+        if (!cands.length) throw petEnvFail("not_found", { detail: "geocode" });
+        const picked = petEnvPickCandidate(cands, city, country);
+        if (!picked) {
+          const e = petEnvFail("ambiguous");
+          e.candidates = cands;
+          throw e;
+        }
+        const place = { city: picked.name, admin1: picked.admin1, country: picked.country, countryCode: picked.countryCode, latitude: picked.latitude, longitude: picked.longitude };
+        cachePut(geoCache, geoKey, { place: place, at: now() }, PET_ENV_GEO_MAX);
+        return place;
+      });
+    });
+  }
+
+  function forecastUrlFor(lat, lon) {
+    return PET_ENV_FORECAST_URL + encodeURIComponent(Number(lat.toFixed(4))) + "&longitude=" + encodeURIComponent(Number(lon.toFixed(4))) + PET_ENV_FORECAST_QUERY;
+  }
+
+  function viewWithMeta(view, cached, source) {
+    const age = now() - view.fetchedAt;
+    const stale = age > PET_ENV_WEATHER_TTL_MS;
+    return {
+      ok: true, protocol: PET_ENV_PROTOCOL,
+      view: stale ? Object.assign({}, view, { stale: true }) : view,
+      fetchedAt: view.fetchedAt,
+      stale: stale,
+      cached: cached === true,
+      source: source,
+      approximate: source === "ip",
+    };
+  }
+
+  function fetchWeather(place, source, wcId) {
+    const wkey = place.latitude.toFixed(4) + "," + place.longitude.toFixed(4);
+    const hit = weatherCache.get(wkey);
+    if (hit && now() - hit.view.fetchedAt <= PET_ENV_WEATHER_TTL_MS) return Promise.resolve(viewWithMeta(hit.view, true, source));
+    /* 60s 地板：同地点两次真实网络拉取的最短间隔（缓存新鲜时不触达；过期/逐出后立即重查被拦） */
+    if (floorBlock(wkey)) throw petEnvFail("busy", { retryAfterSec: Math.ceil((PET_ENV_REFRESH_MIN_MS - (now() - (lastFetchAt.get(wkey) || now()))) / 1000) });
+    return runTask("wx:" + wkey, wcId, function (signal) {
+      lastFetchAt.set(wkey, now());
+      return jsonFetchRetry(forecastUrlFor(place.latitude, place.longitude), PET_ENV_FORECAST_ROUTE, signal).then(function (json) {
+        const view = petEnvViewFromForecast(json, place, now());
+        if (!view) throw petEnvFail("unavailable", { detail: "forecast" });
+        cachePut(weatherCache, wkey, { view: view, at: now() }, PET_ENV_WEATHER_MAX);
+        return viewWithMeta(view, false, source);
+      });
+    });
+  }
+
+  function newestWeather() {
+    let best = null;
+    weatherCache.forEach(function (v) { if (!best || v.view.fetchedAt > best.view.fetchedAt) best = v; });
+    if (!best) return null;
+    const stale = now() - best.view.fetchedAt > PET_ENV_WEATHER_TTL_MS;
+    return { view: stale ? Object.assign({}, best.view, { stale: true }) : best.view, stale: stale };
+  }
+
+  /* ---------- 动作 ---------- */
+
+  function handleEnvGet(req, wc, reply) {
+    syncConsent();
+    const w = weatherCfg();
+    const fresh = newestWeather();
+    return Promise.resolve(reply({
+      ok: true, protocol: PET_ENV_PROTOCOL,
+      view: fresh ? fresh.view : null,
+      fetchedAt: fresh ? fresh.view.fetchedAt : null,
+      stale: fresh ? fresh.stale : false,
+      consent: { lookup: w.lookupConsent, ip: w.ipConsent, chatContext: w.chatContextConsent },
+    })).catch(function () { });
+  }
+
+  function handleEnvQuery(req, wc, reply) {
+    syncConsent();
+    const w = weatherCfg();
+    if (!w.lookupConsent) return failReply(reply, petEnvFail("consent_required"));
+    const mode = req.mode;
+    if (mode !== "ip" && mode !== "city") return failReply(reply, petEnvFail("invalid"));
+    let city = null, country = null;
+    if (mode === "city") {
+      if (typeof req.city !== "string") return failReply(reply, petEnvFail("invalid"));
+      city = req.city;
+      const cps = Array.from(city).length;
+      if (cps < 1 || cps > 80) return failReply(reply, petEnvFail("invalid"));
+      if (req.country != null) {
+        if (typeof req.country !== "string" || !/^[A-Za-z]{2}$/.test(req.country)) return failReply(reply, petEnvFail("invalid"));
+        country = req.country.toUpperCase();
+      }
+    } else if (!w.ipConsent) {
+      return failReply(reply, petEnvFail("consent_required"));
+    }
+    const wcId = wcIdOf(wc);
+    let p;
+    p = Promise.resolve().then(function () {
+      return resolvePlace(mode, city, country, wcId).then(function (place) {
+        return fetchWeather(place, mode, wcId);
+      });
+    }).then(function (out) {
+      return Promise.resolve(reply(out)).catch(function () { });
+    }, function (e) {
+      return failReply(reply, e);
+    });
+    return p;
+  }
+
+  function failReply(reply, e) {
+    const code = e && typeof e.code === "string" ? e.code : "";
+    /* 协议级错误码原样透传（busy/invalid/not_found/ambiguous/consent_required/unavailable）；
+     * 传输层错误经 petEnvClassify 归类。 */
+    if (code === "busy" || code === "invalid" || code === "not_found" || code === "ambiguous" ||
+      code === "consent_required" || code === "unavailable" || code === "rate_limited" || code === "cancelled" || code === "timeout") {
+      const err = { ok: false, error: code };
+      if (code === "ambiguous" && Array.isArray(e.candidates)) err.candidates = e.candidates;
+      if (e && e.retryAfterSec != null) err.retryAfterSec = e.retryAfterSec;
+      return Promise.resolve(reply(err)).catch(function () { });
+    }
+    const cls = petEnvClassify(e);
+    const err = { ok: false, error: cls.error };
+    if (cls.retryAfterSec != null) err.retryAfterSec = cls.retryAfterSec;
+    return Promise.resolve(reply(err)).catch(function () { });
+  }
+
+  function handleEnvCancel(req, wc, reply) {
+    const wcId = wcIdOf(wc);
+    let cancelled = false;
+    tasks.forEach(function (t) {
+      if (wcId === null || t.wcId === wcId) { try { t.controller.abort(); cancelled = true; } catch (e) { } }
+    });
+    return Promise.resolve(reply({ ok: true, cancelled: cancelled })).catch(function () { });
+  }
+
+  function handle(action, req, wc, reply) {
+    syncConsent();
+    if (action === "pet-lib-env-get") return handleEnvGet(req, wc, reply);
+    if (action === "pet-lib-env-query") return handleEnvQuery(req, wc, reply);
+    if (action === "pet-lib-env-cancel") return handleEnvCancel(req, wc, reply);
+    return Promise.resolve(reply({ ok: false, kind: "unsupported", error: "unsupported" })).catch(function () { });
+  }
+
+  function dispose() {
+    abortAll();
+    geoCache.clear();
+    weatherCache.clear();
+    ipCity = null;
+    lastFetchAt.clear();
+    consentSig = null;
+  }
+
+  /* 聊天上下文快照：仅在 chatContextConsent 且快照新鲜（≤1h、非 stale）时给出。 */
+  function chatContextSnapshot() {
+    syncConsent();
+    const w = weatherCfg();
+    if (!w.chatContextConsent) return null;
+    const fresh = newestWeather();
+    if (!fresh || fresh.stale) return null;
+    const v = fresh.view;
+    return {
+      approxCity: v.city || null,
+      temperatureC: v.temperatureC,
+      apparentC: v.apparentC,
+      humidityPercent: v.humidityPercent,
+      windKph: v.windKph,
+      weatherCode: v.weatherCode,
+      observedAt: v.observedAt,
+      approximate: true,
+    };
+  }
+
+  return {
+    handle: handle,
+    dispose: dispose,
+    caps: function () { return { supported: true }; },
+    sync: syncConsent,
+    chatContextSnapshot: chatContextSnapshot,
+  };
+}
+
+const PET_ENV_INTERNALS = {
+  REQ_KEYS: PET_ENV_REQ_KEYS,
+  ACTIONS: PET_ENV_ACTIONS,
+  GEO_ROUTE: PET_ENV_GEO_ROUTE,
+  FORECAST_ROUTE: PET_ENV_FORECAST_ROUTE,
+  IP_ROUTE: PET_ENV_IP_ROUTE,
+  GEO_URL: PET_ENV_GEO_URL,
+  FORECAST_URL: PET_ENV_FORECAST_URL,
+  IP_URL: PET_ENV_IP_URL,
+  LIMIT_BYTES: PET_ENV_LIMIT_BYTES,
+  TOTAL_MS: PET_ENV_TOTAL_MS,
+  normCity: petEnvNormCity,
+  candidates: petEnvCandidates,
+  pickCandidate: petEnvPickCandidate,
+  viewFromForecast: petEnvViewFromForecast,
+  ipCityFrom: petEnvIpCityFrom,
+  classify: petEnvClassify,
+};
+/* ---------------------------------------------------------------------------
+ * ZCode Pet 3.0 · 聊天服务（specs/smart-pet-env-chat.md §3，F）
+ *
+ * 主进程受限服务：独立历史（<root>/chat/<safePetKey>.json，原子写 0600，每宠 ≤200 轮/2MiB、
+ * 全局 ≤20MiB）、每日 AI 预算（<root>/chat-budget.json，当地日期原子预留、发起即计入含
+ * 超时/取消）、模型请求经 ctx.deps.chatComplete（src/puller/03 新增；缺 → caps
+ * supported:false + reason:"restart-required"）、超时 60s、并发全局 ≤2、每 pet/窗 1、
+ * 失败不自动重试、无隐式 fallback（模型不可用明确报 model_unavailable）、回复净化为纯文本
+ * （硬危险形态 unsafe_reply 拒绝）、迟到回执不落历史不回执。本地台词为独立来源（原创
+ * zh/en，source:"local"），只在用户显式选「本地」（哨兵 providerId:"local"）或 AI 不可用时
+ * 使用。统计隔离：直连 HTTPS，不经宿主 agent，不写宿主库。锁/原子替换复用 05-config 的
+ * petCfgAcquireLock/petCfgReplaceFile（同一拼接作用域）。顶层只声明，零副作用。
+ * 参考移植：dsh-pet chat.ts 的历史打点/动作剥离思路（MIT, Copyright (c) 2026 PC2005-cloud,
+ * pin bea9f734），实现为独立编写代码；其非原子写盘、无预算/并发上限/净化边界等未移植。
+ * ------------------------------------------------------------------------- */
+
+const petChatFs = require("fs");
+const petChatPath = require("path");
+
+const PET_CHAT_PROTOCOL = 1;
+const PET_CHAT_TEXT_MAX = 4000;
+const PET_CHAT_PERSONA_MAX = 2000;
+const PET_CHAT_CONTEXT_MAX_CHARS = 24000;
+const PET_CHAT_ROUNDS_STORE_MAX = 200;
+const PET_CHAT_FILE_MAX_BYTES = 2 * 1024 * 1024;
+const PET_CHAT_GLOBAL_MAX_BYTES = 20 * 1024 * 1024;
+const PET_CHAT_ROUNDS_DEFAULT = 6;
+const PET_CHAT_OUTPUT_MIN = 64;
+const PET_CHAT_OUTPUT_MAX = 1024;
+const PET_CHAT_OUTPUT_DEFAULT = 512;
+const PET_CHAT_TIMEOUT_MS = 60000;
+const PET_CHAT_TASKS_MAX = 2;
+const PET_CHAT_HISTORY_MSG_MAX = 400;   // 200 轮 × 2
+const PET_CHAT_LOCAL_LINES = [
+  { zh: "我一直在这儿，有什么想聊的吗？", en: "I'm right here — anything you'd like to chat about?" },
+  { zh: "今天也要慢慢来，不着急。", en: "Take it slow today, no rush." },
+  { zh: "累了就歇一会儿，我陪着你。", en: "Rest a bit if you're tired; I'll keep you company." },
+  { zh: "嗯嗯，我在听，继续说吧。", en: "Mm-hm, I'm listening, go on." },
+  { zh: "喝水了吗？记得照顾好自己。", en: "Had some water? Remember to take care of yourself." },
+  { zh: "小事别憋着，说出来会轻松一点。", en: "Don't bottle up small things; saying them helps." },
+  { zh: "深呼吸一下，我们一起再看看。", en: "Take a deep breath, let's look again together." },
+  { zh: "陪你盯屏幕是我的本职工作。", en: "Watching the screen with you is my job." },
+];
+
+const PET_CHAT_REQ_KEYS = {
+  "pet-lib-chat-history": ["action", "requestId", "petKey"],
+  "pet-lib-chat-send": ["action", "requestId", "petKey", "text", "model"],
+  "pet-lib-chat-cancel": ["action", "requestId"],
+  "pet-lib-chat-delete": ["action", "requestId", "petKey", "mode"],
+};
+const PET_CHAT_ACTIONS = ["pet-lib-chat-history", "pet-lib-chat-send", "pet-lib-chat-cancel", "pet-lib-chat-delete"];
+
+/* interfaces.md §1 冻结键正则（含 native: 原生键；00-parse 的 isPetKey 只认库包键，是另一套） */
+const PET_CHAT_KEY_RE = /^(native:[a-z][0-2]?|(acp|petdex|cxp|local)-[a-z0-9][a-z0-9._-]{0,95})$/;
+
+function petChatValidKey(s) { return typeof s === "string" && PET_CHAT_KEY_RE.test(s); }
+
+function petChatSafeKey(petKey) {
+  const safe = String(petKey).replace(/[^a-z0-9._-]/g, "_");
+  if (!/^[a-z0-9._][a-z0-9._-]{0,119}$/.test(safe)) throw petErr("invalid", "petKey");
+  return safe;
+}
+
+function petChatCodePoints(s) { return Array.from(s).length; }
+
+const PET_CHAT_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+
+/* 回复净化：剔除 Markdown 围栏/链接/图片/HTML 标签/动作图标记/裸 URL/强调标记后按纯文本保存。
+ * 与渲染端 05-pet-chat-core.js 的 zuPetChatSanitizeReply 同规则（文档为单一规则源，两侧各自
+ * 实现并各自测试）。硬危险形态（<script / javascript: / 控制字符）由 petChatReplyDanger 判定。 */
+function petChatSanitizeReply(text) {
+  let t = String(text || "");
+  t = t.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, "");
+  t = t.replace(/```[^\n]*\n?/g, "");
+  t = t.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
+  t = t.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+  t = t.replace(/\[(?:动作|图|action|image)[:：][^\]]*\]/gi, "");
+  t = t.replace(/<[^>\n]{1,200}>/g, "");
+  t = t.replace(/https?:\/\/\S+/g, "");
+  t = t.replace(/^#{1,6}\s+/gm, "");
+  t = t.replace(/^[\t ]*[-*•]\s+/gm, "");
+  t = t.replace(/\*\*([^*\n]+)\*\*/g, "$1");
+  t = t.replace(/`([^`\n]+)`/g, "$1");
+  return t;
+}
+
+function petChatReplyDanger(text) {
+  const t = String(text || "");
+  if (/<script/i.test(t) || /javascript:/i.test(t)) return true;
+  if (PET_CHAT_CONTROL_RE.test(t)) return true;
+  return false;
+}
+
+/* 本地台词：确定性挑选（文本哈希），按用户文本是否含 CJK 选 zh/en。原创文案。 */
+function petChatLocalLine(text) {
+  const s = String(text || "");
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  const line = PET_CHAT_LOCAL_LINES[h % PET_CHAT_LOCAL_LINES.length];
+  return /[\u4e00-\u9fff]/.test(s) ? line.zh : line.en;
+}
+
+function petChatLocalDate(ms) {
+  const d = new Date(ms);
+  const p = function (n) { return n < 10 ? "0" + n : String(n); };
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+}
+
+function petChatFail(code, extra) {
+  const e = petErr(code, code);
+  if (extra && typeof extra === "object") {
+    const ks = Object.keys(extra);
+    for (let i = 0; i < ks.length; i++) e[ks[i]] = extra[ks[i]];
+  }
+  return e;
+}
+
+/* chatComplete 结果 kind → 协议 error 枚举（specs §3.2）。 */
+function petChatErrorFromKind(kind) {
+  if (kind === "timeout") return "timeout";
+  if (kind === "cancelled") return "cancelled";
+  if (kind === "network") return "network";
+  if (kind === "auth" || kind === "plan_auth" || kind === "team_auth") return "unauthorized";
+  return "unavailable";
+}
+
+/* ---------- 服务实例 ---------- */
+
+function petChatCreate(ctx) {
+  const c = ctx || {};
+  const cfgOf = typeof c.cfg === "function" ? c.cfg : function () { return null; };
+  const root = c.root ? petChatPath.resolve(c.root) : null;
+  const now = typeof c.now === "function" ? c.now : Date.now;
+  const log = c.log || function () { };
+  const deps = c.deps && typeof c.deps === "object" ? c.deps : {};
+  const chatCompleteFn = typeof deps.chatComplete === "function" ? deps.chatComplete : null;
+  const chatModelsFn = typeof deps.chatModels === "function" ? deps.chatModels : null;
+  const envSnapshotFn = typeof c.envSnapshot === "function" ? c.envSnapshot : null;
+  let seq = 0;
+
+  const sends = new Map();   // id → { requestId, wcId, petKey, controller, timer }
+
+  function chatDir() {
+    const r = root || petCfgDefaultRoot(process.env);
+    return petChatPath.join(r, "chat");
+  }
+
+  function chatCfg() {
+    const d = cfgOf();
+    const ch = d && typeof d === "object" && d.chat && typeof d.chat === "object" && !Array.isArray(d.chat) ? d.chat : {};
+    const wh = d && typeof d === "object" && d.whisper && typeof d.whisper === "object" && !Array.isArray(d.whisper) ? d.whisper : {};
+    const pets = d && typeof d === "object" && d.pets && typeof d.pets === "object" && !Array.isArray(d.pets) ? d.pets : {};
+    return {
+      mode: ch.mode === "fixed" ? "fixed" : "follow",
+      providerId: typeof ch.providerId === "string" && ch.providerId ? ch.providerId : null,
+      modelId: typeof ch.modelId === "string" && ch.modelId ? ch.modelId : null,
+      historyRounds: typeof ch.historyRounds === "number" && Number.isInteger(ch.historyRounds) && ch.historyRounds >= 0 && ch.historyRounds <= 20 ? ch.historyRounds : PET_CHAT_ROUNDS_DEFAULT,
+      outputLimit: typeof ch.outputLimit === "number" && Number.isInteger(ch.outputLimit) && ch.outputLimit >= PET_CHAT_OUTPUT_MIN && ch.outputLimit <= PET_CHAT_OUTPUT_MAX ? ch.outputLimit : PET_CHAT_OUTPUT_DEFAULT,
+      autoAI: wh.autoAI === true,
+      dailyMax: typeof wh.dailyMax === "number" && Number.isInteger(wh.dailyMax) && wh.dailyMax >= 0 && wh.dailyMax <= 100 ? wh.dailyMax : 20,
+      pets: pets,
+    };
+  }
+
+  function personaOf(cfgC, petKey) {
+    let persona = null;
+    try {
+      const p = cfgC.pets ? cfgC.pets[petKey] : null;
+      if (p && typeof p === "object" && typeof p.persona === "string" && p.persona) persona = p.persona;
+    } catch (e) { persona = null; }
+    if (!persona) return "";
+    const noCtrl = persona.replace(PET_CHAT_CONTROL_RE, "");
+    const cps = Array.from(noCtrl);
+    return cps.length > PET_CHAT_PERSONA_MAX ? cps.slice(0, PET_CHAT_PERSONA_MAX).join("") : noCtrl;
+  }
+
+  /* ---------- 存储 ---------- */
+
+  function histFile(petKey) {
+    return petChatPath.join(chatDir(), petChatSafeKey(petKey) + ".json");
+  }
+
+  function readHistDoc(file) {
+    let text;
+    try { text = petChatFs.readFileSync(file, "utf8"); } catch (e) {
+      if (e && e.code === "ENOENT") return null;
+      throw petChatFail("io_error", "chat read");
+    }
+    let doc = null;
+    try { doc = JSON.parse(text); } catch (e) { doc = null; }
+    const okShape = doc && typeof doc === "object" && !Array.isArray(doc) && doc.schemaVersion === 1 && Array.isArray(doc.messages);
+    if (!okShape) {
+      /* 损坏：安全备份留证，从空开始（不静默覆盖原字节；specs §3.1） */
+      try { petChatFs.renameSync(file, file + ".corrupt-" + now()); } catch (e2) { }
+      log("pet chat history corrupt; backed up, starting fresh");
+      return null;
+    }
+    const msgs = [];
+    for (let i = 0; i < doc.messages.length && msgs.length < PET_CHAT_HISTORY_MSG_MAX; i++) {
+      const m = doc.messages[i];
+      if (!m || typeof m !== "object" || Array.isArray(m)) continue;
+      if ((m.role !== "user" && m.role !== "assistant") || typeof m.text !== "string" || !m.text) continue;
+      msgs.push({ role: m.role, text: m.text, at: typeof m.at === "number" ? m.at : 0, source: m.source === "local" ? "local" : m.source === "model" ? "model" : undefined, usage: validUsage(m.usage), model: typeof m.model === "string" ? m.model : undefined });
+    }
+    return { schemaVersion: 1, petKey: typeof doc.petKey === "string" ? doc.petKey : "", messages: msgs, rounds: countRounds(msgs), updatedAt: typeof doc.updatedAt === "number" ? doc.updatedAt : 0 };
+  }
+
+  function validUsage(u) {
+    if (!u || typeof u !== "object" || Array.isArray(u)) return undefined;
+    const ok = function (n) { return typeof n === "number" && Number.isFinite(n) && n >= 0; };
+    if (!ok(u.inputTokens) && !ok(u.outputTokens) && !ok(u.totalTokens)) return undefined;
+    return { inputTokens: ok(u.inputTokens) ? u.inputTokens : null, outputTokens: ok(u.outputTokens) ? u.outputTokens : null, totalTokens: ok(u.totalTokens) ? u.totalTokens : null };
+  }
+
+  function countRounds(msgs) {
+    let r = 0;
+    for (let i = 0; i < msgs.length; i++) if (msgs[i].role === "user") r++;
+    return r;
+  }
+
+  function writeHistDoc(dir, file, doc) {
+    petChatFs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmp = file + ".tmp." + process.pid + "." + now();
+    petChatFs.writeFileSync(tmp, JSON.stringify(doc), { encoding: "utf8", mode: 0o600 });
+    petCfgReplaceFile(petChatFs, tmp, file);
+    try {
+      const st = petChatFs.statSync(file);
+      if (process.platform !== "win32" && (st.mode & 0o777) !== 0o600) petChatFs.chmodSync(file, 0o600);
+    } catch (e) { }
+  }
+
+  /* 写盘前截轮：轮数 ≤200、字节 ≤2MiB（从最旧整轮丢弃）。 */
+  function trimDoc(doc) {
+    const msgs = doc.messages.slice();
+    while (countRounds(msgs) > PET_CHAT_ROUNDS_STORE_MAX) {
+      const idx = msgs.findIndex(function (m) { return m.role === "user"; });
+      if (idx < 0) break;
+      msgs.splice(idx, msgs[idx + 1] && msgs[idx + 1].role === "assistant" ? 2 : 1);
+    }
+    while (Buffer.byteLength(JSON.stringify(Object.assign({}, doc, { messages: msgs })), "utf8") > PET_CHAT_FILE_MAX_BYTES) {
+      const idx = msgs.findIndex(function (m) { return m.role === "user"; });
+      if (idx < 0) break;
+      msgs.splice(idx, msgs[idx + 1] && msgs[idx + 1].role === "assistant" ? 2 : 1);
+    }
+    doc.messages = msgs;
+    doc.rounds = countRounds(msgs);
+    return doc;
+  }
+
+  /* 全局 ≤20MiB：写完当前文件后，从最旧的非当前文件开始成对裁轮直至放下（容量淘汰，
+   * specs §3.1 写明；绝不触碰当前文件与其余更新文件）。 */
+  function enforceGlobalCap(dir, currentFile) {
+    let names;
+    try { names = petChatFs.readdirSync(dir); } catch (e) { return; }
+    const files = [];
+    let total = 0;
+    for (let i = 0; i < names.length; i++) {
+      const n = names[i];
+      if (!/^[a-z0-9._][a-z0-9._-]{0,119}\.json$/.test(n) || n === "chat-budget.json" || n.indexOf(".corrupt-") >= 0) continue;
+      const full = petChatPath.join(dir, n);
+      if (full === currentFile) continue;
+      try { const st = petChatFs.statSync(full); if (st.isFile()) { total += st.size; files.push({ name: n, full: full, mtime: st.mtimeMs }); } } catch (e) { }
+    }
+    try { total += petChatFs.statSync(currentFile).size; } catch (e) { }
+    if (total <= PET_CHAT_GLOBAL_MAX_BYTES) return;
+    files.sort(function (a, b) { return a.mtime - b.mtime; });
+    for (let f = 0; f < files.length && total > PET_CHAT_GLOBAL_MAX_BYTES; f++) {
+      for (let pass = 0; pass < 4 && total > PET_CHAT_GLOBAL_MAX_BYTES; pass++) {
+        let doc;
+        try { doc = readHistDoc(files[f].full); } catch (e) { break; }
+        if (!doc || !doc.messages.length) {
+          try { petChatFs.unlinkSync(files[f].full); total -= files[f].size || 0; } catch (e2) { }
+          break;
+        }
+        const before = Buffer.byteLength(JSON.stringify(doc), "utf8");
+        const msgs = doc.messages;
+        const drop = Math.max(2, Math.floor(msgs.length / 2) + (msgs.length % 2));
+        msgs.splice(0, drop);
+        doc.rounds = countRounds(msgs);
+        doc.updatedAt = now();
+        if (!msgs.length) {
+          try { petChatFs.unlinkSync(files[f].full); total -= before; } catch (e2) { }
+          break;
+        }
+        writeHistDoc(dir, files[f].full, doc);
+        let after = 0;
+        try { after = petChatFs.statSync(files[f].full).size; } catch (e3) { after = before; }
+        total += after - before;
+      }
+    }
+  }
+
+  function appendRound(petKey, userText, assistantMsg) {
+    const file = histFile(petKey);
+    const dir = petChatPath.dirname(file);
+    petChatFs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: "pet-chat" });
+    const lockPath = petCfgAcquireLock(petChatFs, file + ".lock", marker);
+    try {
+      const doc = readHistDoc(file) || { schemaVersion: 1, petKey: petKey, messages: [], rounds: 0, updatedAt: 0 };
+      doc.messages.push({ role: "user", text: userText, at: now() });
+      doc.messages.push(assistantMsg);
+      trimDoc(doc);
+      doc.updatedAt = now();
+      writeHistDoc(dir, file, doc);
+      enforceGlobalCap(dir, file);
+      return doc;
+    } finally {
+      petCfgReleaseLock(petChatFs, lockPath, marker);
+    }
+  }
+
+  function deleteHistory(petKey) {
+    const file = histFile(petKey);
+    try { petChatFs.unlinkSync(file); } catch (e) {
+      if (e && e.code !== "ENOENT") throw petChatFail("io_error", "chat delete");
+    }
+  }
+
+  /* ---------- 预算（chat-budget.json，当地日期，原子预留） ---------- */
+
+  function budgetFile() { return petChatPath.join(chatDir(), "chat-budget.json"); }
+
+  function budgetReserve(dailyMax) {
+    const file = budgetFile();
+    const dir = petChatPath.dirname(file);
+    petChatFs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: "pet-chat-budget" });
+    const lockPath = petCfgAcquireLock(petChatFs, file + ".lock", marker);
+    try {
+      const today = petChatLocalDate(now());
+      let doc = null;
+      try {
+        const j = JSON.parse(petChatFs.readFileSync(file, "utf8"));
+        if (j && typeof j === "object" && !Array.isArray(j) && j.schemaVersion === 1 && typeof j.used === "number" && Number.isInteger(j.used) && j.used >= 0) doc = j;
+      } catch (e) { doc = null; }
+      if (!doc) doc = { schemaVersion: 1, date: today, used: 0 };
+      if (doc.date !== today) { doc.date = today; doc.used = 0; }
+      doc.max = dailyMax;
+      if (doc.used >= dailyMax) {
+        const e = petChatFail("budget_exhausted", { date: doc.date, used: doc.used });
+        e.budget = { date: doc.date, used: doc.used, max: dailyMax };
+        throw e;
+      }
+      doc.used++;
+      const tmp = file + ".tmp." + process.pid + "." + now();
+      petChatFs.writeFileSync(tmp, JSON.stringify(doc), { encoding: "utf8", mode: 0o600 });
+      petCfgReplaceFile(petChatFs, tmp, file);
+      return { date: doc.date, used: doc.used, max: doc.max };
+    } finally {
+      petCfgReleaseLock(petChatFs, lockPath, marker);
+    }
+  }
+
+  function budgetPeek(dailyMax) {
+    const today = petChatLocalDate(now());
+    let used = 0;
+    try {
+      const j = JSON.parse(petChatFs.readFileSync(budgetFile(), "utf8"));
+      if (j && typeof j === "object" && !Array.isArray(j) && j.date === today && typeof j.used === "number" && Number.isInteger(j.used) && j.used >= 0) used = j.used;
+    } catch (e) { used = 0; }
+    return { date: today, used: used, max: dailyMax };
+  }
+
+  /* ---------- 模型解析与装配 ---------- */
+
+  function resolveModel(reqModel, cfgC) {
+    if (!chatModelsFn) throw petChatFail("model_unavailable");
+    if (cfgC.mode === "fixed") {
+      if (!cfgC.providerId || !cfgC.modelId) throw petChatFail("model_unavailable");
+      if (!modelListed(cfgC.providerId, cfgC.modelId)) throw petChatFail("model_unavailable");
+      return { providerId: cfgC.providerId, modelId: cfgC.modelId };
+    }
+    if (!reqModel || typeof reqModel !== "object" || Array.isArray(reqModel)) throw petChatFail("model_unavailable");
+    if (reqModel.providerId === "local") return { local: true };
+    if (typeof reqModel.providerId !== "string" || !reqModel.providerId || typeof reqModel.modelId !== "string" || !reqModel.modelId) throw petChatFail("model_unavailable");
+    if (!modelListed(reqModel.providerId, reqModel.modelId)) throw petChatFail("model_unavailable");
+    return { providerId: reqModel.providerId, modelId: reqModel.modelId };
+  }
+
+  function modelListed(providerId, modelId) {
+    let list = null;
+    try { list = chatModelsFn(); } catch (e) { list = null; }
+    if (!Array.isArray(list)) return false;
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      if (m && m.providerId === providerId && m.modelId === modelId) return true;
+    }
+    return false;
+  }
+
+  const PET_CHAT_SYS_BOUNDARY = "你是用户的桌面宠物伙伴，只能进行文字聊天；你没有工具，不能执行操作，不能读取主会话、文件或网络内容，不知道的事实就说不知道。" +
+    "You are the user's desktop pet companion: text chat only, no tools, no access to the main session, files, or network; say you don't know when you don't know a fact.";
+
+  function weatherLine(snap) {
+    if (!snap || typeof snap !== "object") return "";
+    const zh = [];
+    const en = [];
+    if (snap.approxCity) { zh.push("外面" + snap.approxCity); en.push("outside " + snap.approxCity); }
+    if (typeof snap.temperatureC === "number") { zh.push("气温" + Math.round(snap.temperatureC) + "°C"); en.push(snap.temperatureC + "°C"); }
+    if (typeof snap.apparentC === "number") { zh.push("体感" + Math.round(snap.apparentC) + "°C"); en.push("feels like " + snap.apparentC + "°C"); }
+    if (typeof snap.humidityPercent === "number") { zh.push("湿度" + Math.round(snap.humidityPercent) + "%"); en.push("humidity " + Math.round(snap.humidityPercent) + "%"); }
+    if (typeof snap.windKph === "number") { zh.push("风速" + Math.round(snap.windKph) + "km/h"); en.push("wind " + Math.round(snap.windKph) + " km/h"); }
+    if (!zh.length) return "";
+    return "【当下】" + zh.join("，") + "（粗估，可能不准；只是背景，不必主动提及）。 [Now: " + en.join(", ") + " — rough estimate, background only.]";
+  }
+
+  function assembleMessages(persona, historyMsgs, rounds, userText, envSnap) {
+    const sysParts = [];
+    if (persona) sysParts.push(persona);
+    sysParts.push(PET_CHAT_SYS_BOUNDARY);
+    const wl = weatherLine(envSnap);
+    if (wl) sysParts.push(wl);
+    const systemText = sysParts.join("\n");
+    const pairs = Math.max(0, Math.min(rounds, PET_CHAT_ROUNDS_STORE_MAX));
+    /* 历史严格按存储顺序成对取尾（user→assistant），0 轮 = 不带历史。 */
+    const startIdx = Math.max(0, historyMsgs.length - pairs * 2);
+    const tail = [];
+    for (let i = startIdx; i < historyMsgs.length; i++) {
+      const m = historyMsgs[i];
+      if (m && (m.role === "user" || m.role === "assistant")) tail.push({ role: m.role, content: m.text });
+    }
+    let total = systemText.length + userText.length;
+    for (let i = 0; i < tail.length; i++) total += tail[i].content.length;
+    while (total > PET_CHAT_CONTEXT_MAX_CHARS && tail.length >= 2) {
+      total -= tail[0].content.length + tail[1].content.length;
+      tail.splice(0, 2);
+    }
+    const messages = [{ role: "system", content: systemText }];
+    for (let i = 0; i < tail.length; i++) messages.push(tail[i]);
+    messages.push({ role: "user", content: userText });
+    return messages;
+  }
+
+  /* ---------- 在途管理 ---------- */
+
+  function wcIdOf(wc) { return wc && typeof wc.id !== "undefined" ? wc.id : null; }
+
+  function clearTimer(task) {
+    if (task.timer) { clearTimeout(task.timer); task.timer = null; }
+  }
+
+  function abortSends(filterWcId) {
+    sends.forEach(function (t) {
+      if (filterWcId === undefined || filterWcId === null || t.wcId === filterWcId) {
+        try { t.controller.abort(); } catch (e) { }
+      }
+    });
+  }
+
+  /* ---------- 动作 ---------- */
+
+  function failReply(reply, e) {
+    const err = { ok: false, error: e && typeof e.code === "string" ? e.code : "unavailable" };
+    if (e && e.retryAfterSec != null) err.retryAfterSec = e.retryAfterSec;
+    if (e && e.budget) err.budget = e.budget;
+    return Promise.resolve(reply(err)).catch(function () { });
+  }
+
+  function handleChatHistory(req, wc, reply) {
+    if (!petChatValidKey(req.petKey)) return failReply(reply, petChatFail("invalid"));
+    const cfgC = chatCfg();
+    let doc = null, bytes = 0;
+    const file = histFile(req.petKey);
+    try {
+      petChatFs.mkdirSync(petChatPath.dirname(file), { recursive: true, mode: 0o700 });
+      const marker = JSON.stringify({ pid: process.pid, ts: now(), ns: "pet-chat" });
+      const lockPath = petCfgAcquireLock(petChatFs, file + ".lock", marker);
+      try { doc = readHistDoc(file); } finally { petCfgReleaseLock(petChatFs, lockPath, marker); }
+      try { bytes = petChatFs.statSync(file).size; } catch (e) { bytes = 0; }
+    } catch (e) {
+      return failReply(reply, e);
+    }
+    return Promise.resolve(reply({
+      ok: true, protocol: PET_CHAT_PROTOCOL,
+      messages: doc ? doc.messages : [],
+      rounds: doc ? doc.rounds : 0,
+      bytes: bytes,
+      budget: budgetPeek(cfgC.dailyMax),
+    })).catch(function () { });
+  }
+
+  function sendLocalReply(petKey, text, cfgC, req, wc, reply) {
+    const line = petChatLocalLine(text);
+    const at = now();
+    let doc;
+    try { doc = appendRound(petKey, text, { role: "assistant", text: line, at: at, source: "local" }); } catch (e) {
+      return failReply(reply, e);
+    }
+    return Promise.resolve(reply({
+      ok: true, protocol: PET_CHAT_PROTOCOL,
+      reply: { text: line, at: at, source: "local", usage: null, model: null },
+      budget: budgetPeek(cfgC.dailyMax),
+      history: { rounds: doc.rounds },
+    })).catch(function () { });
+  }
+
+  function handleChatSend(req, wc, reply) {
+    const cfgC = chatCfg();
+    if (!chatCompleteFn) return failReply(reply, petChatFail("unavailable", { reason: "restart-required" }));
+    if (!petChatValidKey(req.petKey)) return failReply(reply, petChatFail("invalid"));
+    const text = typeof req.text === "string" ? req.text : "";
+    const cps = petChatCodePoints(text);
+    if (cps < 1 || cps > PET_CHAT_TEXT_MAX) return failReply(reply, petChatFail("invalid"));
+    if (PET_CHAT_CONTROL_RE.test(text)) return failReply(reply, petChatFail("invalid"));
+    let localOnly = false;
+    if (req.model != null) {
+      const m = req.model;
+      if (!m || typeof m !== "object" || Array.isArray(m)) return failReply(reply, petChatFail("invalid"));
+      if (m.providerId === "local") localOnly = true;
+      else if (typeof m.providerId !== "string" || !m.providerId || m.providerId.length > 120 || typeof m.modelId !== "string" || !m.modelId || m.modelId.length > 200) {
+        return failReply(reply, petChatFail("invalid"));
+      }
+    }
+    const wcId = wcIdOf(wc);
+    let perPair = 0;
+    sends.forEach(function (t) { if (t.petKey === req.petKey && t.wcId === wcId) perPair++; });
+    if (perPair >= 1) return failReply(reply, petChatFail("busy", { detail: "sender" }));
+    if (sends.size >= PET_CHAT_TASKS_MAX) return failReply(reply, petChatFail("busy", { detail: "global" }));
+
+    if (localOnly) return sendLocalReply(req.petKey, text, cfgC, req, wc, reply);
+
+    /* 无隐式 fallback：模型先解析（失败不烧预算），再原子预留预算，再发起请求。 */
+    let resolved;
+    try { resolved = resolveModel(req.model, cfgC); } catch (e) { return failReply(reply, e); }
+    let budget;
+    try { budget = budgetReserve(cfgC.dailyMax); } catch (e) { return failReply(reply, e); }
+
+    let historyMsgs = [];
+    try { historyMsgs = (readHistDoc(histFile(req.petKey)) || { messages: [] }).messages; } catch (e) { historyMsgs = []; }
+    let envSnap = null;
+    try { envSnap = envSnapshotFn ? envSnapshotFn() : null; } catch (e) { envSnap = null; }
+    const persona = personaOf(cfgC, req.petKey);
+    const messages = assembleMessages(persona, historyMsgs, cfgC.historyRounds, text, envSnap);
+
+    const id = "s" + (++seq);
+    const task = { requestId: req.requestId, wcId: wcId, petKey: req.petKey, controller: new AbortController(), timer: null };
+    sends.set(id, task);
+    task.timer = setTimeout(function () { try { task.controller.abort(); } catch (e) { } }, PET_CHAT_TIMEOUT_MS);
+    if (task.timer && typeof task.timer.unref === "function") task.timer.unref();
+
+    return Promise.resolve().then(function () {
+      return chatCompleteFn(resolved.providerId, resolved.modelId, messages, { maxTokens: cfgC.outputLimit, signal: task.controller.signal });
+    }).then(function (res) {
+      clearTimer(task);
+      const aborted = task.controller.signal.aborted;
+      sends.delete(id);
+      if (aborted) return failReply(reply, petChatFail("cancelled"));
+      if (!res || res.ok !== true) {
+        const kind = res && typeof res.kind === "string" ? res.kind : "unavailable";
+        return failReply(reply, petChatFail(petChatErrorFromKind(kind)));
+      }
+      const raw = typeof res.text === "string" ? res.text : "";
+      if (petChatReplyDanger(raw)) return failReply(reply, petChatFail("unsafe_reply"));
+      const clean = petChatSanitizeReply(raw).trim();
+      if (!clean) return failReply(reply, petChatFail("unavailable", { detail: "empty reply" }));
+      const at = now();
+      const usage = validUsage(res.usage) || null;
+      const model = typeof res.serverModel === "string" && res.serverModel ? res.serverModel : (typeof res.model === "string" ? res.model : null);
+      let doc;
+      try { doc = appendRound(req.petKey, text, { role: "assistant", text: clean, at: at, source: "model", usage: usage || undefined, model: model || undefined }); } catch (e) {
+        return failReply(reply, e);
+      }
+      return Promise.resolve(reply({
+        ok: true, protocol: PET_CHAT_PROTOCOL,
+        reply: { text: clean, at: at, source: "model", usage: usage, model: model },
+        budget: budget,
+        history: { rounds: doc.rounds },
+      })).catch(function () { });
+    }, function (e) {
+      clearTimer(task);
+      sends.delete(id);
+      if (task.controller.signal.aborted) return failReply(reply, petChatFail("cancelled"));
+      return failReply(reply, petChatFail("network"));
+    });
+  }
+
+  /* pet-lib-chat-cancel：requestId 语义按 interfaces §2（可选；既作传输回执 id 又作目标选择
+   * ——匹配不到在途请求时退化为取消本窗全部在途，渲染端 request() 每次新 requestId，
+   * 故实际生效语义 = 取消本窗全部）。 */
+  function handleChatCancel(req, wc, reply) {
+    const wcId = wcIdOf(wc);
+    let cancelled = false;
+    sends.forEach(function (t) {
+      if (wcId === null || t.wcId === wcId) { try { t.controller.abort(); cancelled = true; } catch (e) { } }
+    });
+    return Promise.resolve(reply({ ok: true, cancelled: cancelled })).catch(function () { });
+  }
+
+  function handleChatDelete(req, wc, reply) {
+    if (!petChatValidKey(req.petKey)) return failReply(reply, petChatFail("invalid"));
+    if (req.mode !== "all") return failReply(reply, petChatFail("invalid"));
+    try { deleteHistory(req.petKey); } catch (e) { return failReply(reply, e); }
+    return Promise.resolve(reply({ ok: true, protocol: PET_CHAT_PROTOCOL })).catch(function () { });
+  }
+
+  function handle(action, req, wc, reply) {
+    if (action === "pet-lib-chat-history") return handleChatHistory(req, wc, reply);
+    if (action === "pet-lib-chat-send") return handleChatSend(req, wc, reply);
+    if (action === "pet-lib-chat-cancel") return handleChatCancel(req, wc, reply);
+    if (action === "pet-lib-chat-delete") return handleChatDelete(req, wc, reply);
+    return Promise.resolve(reply({ ok: false, kind: "unsupported", error: "unsupported" })).catch(function () { });
+  }
+
+  function dispose() {
+    abortSends(undefined);
+    sends.forEach(function (t) { clearTimer(t); });
+    sends.clear();
+  }
+
+  /* 自动 AI 碎碎念预留口（C 的运行时经 G 调用）：autoAI 未开启 → consent_required。 */
+  function reserveAuto() {
+    const cfgC = chatCfg();
+    if (!cfgC.autoAI) throw petChatFail("consent_required");
+    return budgetReserve(cfgC.dailyMax);
+  }
+
+  return {
+    handle: handle,
+    dispose: dispose,
+    caps: function () {
+      if (!chatCompleteFn) return { supported: false, reason: "restart-required" };
+      return { supported: true };
+    },
+    cancelByWc: function (wcId) { abortSends(wcId); },
+    sync: function () { abortSends(undefined); },
+    reserveAuto: reserveAuto,
+  };
+}
+
+const PET_CHAT_INTERNALS = {
+  REQ_KEYS: PET_CHAT_REQ_KEYS,
+  ACTIONS: PET_CHAT_ACTIONS,
+  KEY_RE: PET_CHAT_KEY_RE,
+  TEXT_MAX: PET_CHAT_TEXT_MAX,
+  sanitizeReply: petChatSanitizeReply,
+  replyDanger: petChatReplyDanger,
+  localLine: petChatLocalLine,
+  LOCAL_LINES: PET_CHAT_LOCAL_LINES,
+};
 /* ZCode Pet v2 · 受信动画扩展分片（specs/smart-pet-animations.md §2/§8；Pet 3.0 · H）。
  *
  * 职责：pet-animations.json（schemaVersion 1）的严格校验、哈希钉死加载、

@@ -150,6 +150,7 @@ function createPetLibrary(deps) {
   const makeDecoder = deps.makeDecoder || petLibMakeRendererDecoder;   // WebP 真实解码：请求方可信渲染进程（见 petLibRendererDecode）
   const extHandle = deps.extHandle || null;   // G 扩展分发器（createPetLibraryDefault 装配；直接构造内层工厂不接扩展，零行为变化）
   const extDispose = deps.extDispose || null;
+  const extCancelByWc = deps.extCancelByWc || null;   // G 扩展分发器的窗口级收口（F：中止该窗在途聊天）
 
   const tokens = new Map();   // token → entry（绑定 wcId + 计划 + TTL；单次消费）
   const tasks = new Map();    // taskId → task
@@ -968,6 +969,7 @@ function createPetLibrary(deps) {
   }
 
   function cancelByWc(wcId) {
+    if (extCancelByWc) { try { extCancelByWc(wcId); } catch (e) { } }
     const doomedRes = [];
     resolves.forEach(function (r, id) { if (r.wcId === wcId) doomedRes.push(id); });
     doomedRes.forEach(function (id) {
@@ -1100,6 +1102,7 @@ function createPetLibraryDefault(opts) {
     seedBuiltin: o.builtinSeed !== false,   // 测试与替代装配用 builtinSeed:false 显式关闭（specs/pet-library.md「内置素材包」）
     extHandle: ext.handle,
     extDispose: ext.dispose,
+    extCancelByWc: ext.cancelByWc,
   }), { onDbEvent: ext.onDbEvent });   // addendum：inject-main fireDbEvent（watchDb 去抖）→ 通知服务转发管道
 }
 

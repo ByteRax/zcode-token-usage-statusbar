@@ -1555,6 +1555,7 @@
       ".zu-settings .zu-pet3-row>input[type=checkbox],.zu-settings .zu-pet3-row>select,.zu-settings .zu-pet3-row>input[type=range]{flex:0 0 auto}" +
       ".zu-settings .zu-pet3-row>select{max-width:200px;padding:4px 8px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit}" +
       ".zu-settings .zu-pet3-row>input[type=range]{flex:1 1 90px;min-width:0;accent-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff))}" +
+      ".zu-settings .zu-pet3-row>input[type=text]{flex:1 1 140px;min-width:0;max-width:260px;box-sizing:border-box;cursor:text;padding:4px 8px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit" +
       ".zu-settings .zu-pet3-row span{flex:1 1 auto;min-width:0;display:grid;gap:2px}" +
       ".zu-settings .zu-pet3-row em{font-style:normal;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
       ".zu-settings .zu-pet3-det{border-top:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));padding-top:8px}" +
@@ -1587,6 +1588,8 @@
       ".zu-pet3-dlgfoot{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}" +
       ".zu-pet3-dlgbtn{padding:6px 12px;border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;cursor:pointer}" +
       ".zu-pet3-dlgbtn.zu-pet3-primary{background:var(--zu-ui-c-primary,var(--color-primary,#fff));color:var(--zu-ui-c-on-primary,var(--color-primary-foreground,#111));border-color:transparent}" +
+      /* 宠物聊天浮窗（body 级单例根 .zu-pet3-chat，specs/smart-pet-env-chat.md）：与 body 级浮层组同权的 no-drag（分片自带内联兜底，这里是登记面的对称） */
+      ".zu-pet3-chat,.zu-pet3-chat *{-webkit-app-region:no-drag}" +
       ".zu-settings .zu-ec-grant{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}.zu-settings .zu-ec-grant-state{min-width:0;overflow-wrap:anywhere}" +
       /* 「管理或撤销授权」是状态行的伴随操作，不该用表单大按钮的方框：改成轻量文字链接，与 .zu-notes-lnk 同款 */
       /* 宿主 --color-brand 在部分主题是白色，链接会与旁边状态文字撞色；继承前景色，靠下划线与 hover 区分 */

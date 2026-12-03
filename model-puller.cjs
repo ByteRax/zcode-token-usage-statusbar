@@ -2705,6 +2705,208 @@ function createModelPuller(opts) {
     return { ok: true, suggestion: suggestion, model: res.model, serverModel: res.serverModel };
   }
 
+  /* 宠物聊天（Pet 3.0，specs/smart-pet-env-chat.md §4）：completePrompt 的多轮版本。凭据序
+   * （v2 条目 key→GLr 换发→zcode 会话 JWT/团队 PAT）、腿序与 open.bigmodel.cn 同账号端点降级
+   * （同一模型换端点，非跨模型/跨账号 fallback）、usage 解析、逐腿 AbortController+30s 超时、
+   * redirect:"error" 与凭据脱敏全部同源。差异只有三点：请求体 messages 由调用方给全（主进程
+   * 聊天服务已做长度与内容校验，这里再验形状）；回复按原文返回（聊天不是草稿增强，不走
+   * stripEnhanceFences）；anthropic 的 system 消息聚合进顶层 system 参数（协议要求）。
+   * 不改变 completePrompt 的既有语义与测试。 */
+  async function chatComplete(providerId, modelId, messages, opts) {
+    providerId = planAliasId(providerId);
+    const o = opts || {};
+    const mid = sanitizeModelIds([modelId])[0] || "";
+    if (!mid) return { ok: false, kind: "invalid_model", error: "invalid model id" };
+    if (!Array.isArray(messages) || !messages.length || messages.length > 64) return { ok: false, kind: "invalid_input", error: "messages" };
+    const clean = [];
+    for (let mi = 0; mi < messages.length; mi++) {
+      const m = messages[mi];
+      if (!m || typeof m !== "object" || Array.isArray(m)) return { ok: false, kind: "invalid_input", error: "messages" };
+      if ((m.role !== "system" && m.role !== "user" && m.role !== "assistant") || typeof m.content !== "string" || !m.content) {
+        return { ok: false, kind: "invalid_input", error: "messages" };
+      }
+      clean.push({ role: m.role, content: m.content });
+    }
+    if (!fetchImpl) return { ok: false, kind: "network", error: "no network stack" };
+    const maxTokens = Number.isFinite(o.maxTokens) && o.maxTokens > 0 ? Math.floor(o.maxTokens) : 512;
+    const data = readProviderCfg();
+    const rule = data ? findRule(data, providerId) : null;
+    const planSrc = PLAN_SOURCES[String(providerId || "")];
+    const v2Cfg = !planSrc && (!rule || !modelPullerRuleAllowed(rule)) ? v2ProviderCfgOf(providerId) : null;
+    if (!planSrc && !rule && !v2Cfg) return { ok: false, kind: "provider", error: "provider not found" };
+    const cfg = v2Cfg ? v2Cfg.cfg : effectiveRuleConfig(rule);
+    const access = cfg.access || {}, api = cfg.api || {};
+    if (!planSrc && access.type !== "api-key" && access.type !== "zhipu-coding-plan-api-key") return { ok: false, kind: "provider", error: "provider is not api-key type" };
+    const apiType = planSrc ? "anthropic-messages" : String(api.type || "");
+    if (!planSrc && apiType !== "openai-chat-completions" && apiType !== "openai-responses" && apiType !== "anthropic-messages") {
+      return { ok: false, kind: "unsupported", error: "unsupported api type: " + (apiType || "(empty)") };
+    }
+    const external = o.signal && typeof o.signal.addEventListener === "function" ? o.signal : null;
+    const isBigmodelPlan = !!planSrc && planSrc.fam === "bigmodel";
+    let baseUrl = String((planSrc ? planBaseUrl(providerId) : api.baseUrl) || "").trim().replace(/\/+$/, "");
+    const isZcodeSessionRoute = !!planSrc && /(^|\.)zcode\.z\.ai$/.test((() => { try { return new URL(baseUrl).hostname.toLowerCase(); } catch (e) { return ""; } })());
+    let apiKey = "", zcodeSession = null;
+    let teamFail = "", teamStatus = 0;
+    if (planSrc) {
+      if (isBigmodelPlan) {
+        if (planSrc.teamPat) {
+          const team = await planTeamPatOf(providerId, external);
+          apiKey = team.pat; teamFail = team.fail; teamStatus = team.status;
+        } else if (isZcodeSessionRoute) {
+          zcodeSession = readZcodeSessionCred();
+          if (zcodeSession) {
+            apiKey = zcodeSession.token;
+          } else {
+            const entryKey = planEntryKeyOf(providerId);
+            apiKey = entryKey || (await planGLrTokenOf(providerId, external));
+            if (apiKey) {
+              baseUrl = String((PLAN_SOURCES[String(providerId)] || {}).baseUrl || baseUrl).trim().replace(/\/+$/, "");
+              log("pet chat zcode session cred unavailable; riding table route with " + (entryKey ? "v2 entry key" : "GLr token"));
+            }
+          }
+        } else {
+          apiKey = planEntryKeyOf(providerId) || (await planGLrTokenOf(providerId, external));
+        }
+        if (!apiKey) {
+          if (external && external.aborted) return { ok: false, kind: "cancelled", error: "cancelled" };
+          if (teamFail) {
+            const failed = { ok: false, kind: "team_auth", reason: teamFail,
+              error: "team credential exchange failed (" + teamFail + (teamStatus ? ", HTTP " + teamStatus : "") + ")" };
+            if (teamStatus) failed.status = teamStatus;
+            return failed;
+          }
+          return { ok: false, kind: "plan_auth", error: "plan conversation key unavailable" };
+        }
+      } else {
+        apiKey = planKeyOf(providerId);
+      }
+    } else {
+      apiKey = String(access.apiKey || "").trim();
+      if (apiKey.indexOf("enc:") === 0) apiKey = "";
+    }
+    if (!baseUrl) return { ok: false, kind: "provider", error: "no base url" };
+    if (!apiKey) return { ok: false, kind: "auth", error: planSrc ? "plan token unavailable" : "no api key" };
+    /* anthropic-messages：system 角色不在 messages 里（协议要求顶层 system 参数） */
+    const sysText = clean.filter(m => m.role === "system").map(m => m.content).join("\n\n");
+    const dialog = clean.filter(m => m.role !== "system");
+    const buildRequest = (base, key, deviceMid) => {
+      const headers = { "Content-Type": "application/json", "User-Agent": "ZCode" };
+      if (deviceMid) headers["X-Device-Mid"] = deviceMid;
+      if (isOpenCodeGoBaseUrl(base)) headers["x-opencode-session"] = randomUUID();
+      const req = { headers: headers };
+      if (apiType === "openai-chat-completions") {
+        req.url = base + "/chat/completions";
+        headers["Authorization"] = "Bearer " + key;
+        req.body = { model: mid, messages: clean, max_tokens: maxTokens, stream: false };
+      } else if (apiType === "openai-responses") {
+        req.url = base + "/responses";
+        headers["Authorization"] = "Bearer " + key;
+        req.body = { model: mid, input: clean, max_output_tokens: maxTokens, stream: false };
+      } else {
+        req.url = anthropicBaseWithV1(base) + "/messages";
+        headers["x-api-key"] = key;
+        headers["anthropic-version"] = "2023-06-01";
+        headers["Authorization"] = "Bearer " + key;
+        req.body = { model: mid, max_tokens: maxTokens, messages: dialog.length ? dialog : [{ role: "user", content: "" }], stream: true };
+        if (sysText) req.body.system = sysText;
+      }
+      return req;
+    };
+    const runAttempts = async (req, legKey, maxAttempts, legTag) => {
+      let lastFail = null;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        if (external && external.aborted) return { ok: false, kind: "cancelled", error: "cancelled" };
+        if (attempt) {
+          const aborted = await new Promise((resolve) => {
+            const t = setTimeout(() => { clean(); resolve(false); }, 1200);
+            if (t && typeof t.unref === "function") t.unref();
+            const onAbort = () => { clean(); resolve(true); };
+            const clean = () => { clearTimeout(t); if (external) external.removeEventListener("abort", onAbort); };
+            if (external) external.addEventListener("abort", onAbort, { once: true });
+            if (external && external.aborted) onAbort();
+          });
+          if (aborted) return { ok: false, kind: "cancelled", error: "cancelled" };
+        }
+        const ctl = new AbortController();
+        let timedOut = false;
+        const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, ENHANCE_TIMEOUT_MS);
+        if (timer && typeof timer.unref === "function") timer.unref();
+        const onExternalAbort = () => ctl.abort();
+        if (external) external.addEventListener("abort", onExternalAbort, { once: true });
+        try {
+          if (external && external.aborted) return { ok: false, kind: "cancelled", error: "cancelled" };
+          const res = await fetchImpl(req.url, { headers: req.headers, body: JSON.stringify(req.body), method: "POST", redirect: "error", signal: ctl.signal });
+          if (res && res.ok) {
+            let value, serverModel, usage;
+            if (apiType === "anthropic-messages") {
+              const stream = await readAnthropicStream(res);
+              value = stream.text; serverModel = stream.serverModel; usage = stream.usage;
+            } else {
+              const raw = await readEnhanceBody(res);
+              let payload;
+              try { payload = JSON.parse(raw); } catch (e) { return { ok: false, kind: "parse", error: "invalid json response" }; }
+              if (!payload || (apiType === "openai-responses" ? payload.status !== "completed" : !(payload.choices && payload.choices[0] && payload.choices[0].finish_reason === "stop")) || (Array.isArray(payload.output) && payload.output.some(item => item && item.status && item.status !== "completed"))) {
+                return { ok: false, kind: "parse", error: "incomplete completion" };
+              }
+              value = enhanceUnwrapText(payload);
+              if (typeof payload.model === "string" && payload.model) serverModel = payload.model;
+              const u = payload.usage || {};
+              if (apiType === "openai-responses" && (Number.isFinite(u.input_tokens) || Number.isFinite(u.output_tokens))) usage = { inputTokens: u.input_tokens ?? null, outputTokens: u.output_tokens ?? null, totalTokens: Number.isFinite(u.total_tokens) ? u.total_tokens : (Number.isFinite(u.input_tokens) && Number.isFinite(u.output_tokens) ? u.input_tokens + u.output_tokens : null) };
+              else if (Number.isFinite(u.prompt_tokens) || Number.isFinite(u.completion_tokens)) usage = { inputTokens: Number.isFinite(u.prompt_tokens) ? u.prompt_tokens : null, outputTokens: Number.isFinite(u.completion_tokens) ? u.completion_tokens : null, totalTokens: Number.isFinite(u.total_tokens) ? u.total_tokens : (Number.isFinite(u.prompt_tokens) && Number.isFinite(u.completion_tokens) ? u.prompt_tokens + u.completion_tokens : null) };
+            }
+            if (external && external.aborted) return { ok: false, kind: "cancelled", error: "cancelled" };
+            if (timedOut) throw Object.assign(new Error("timeout"), { name: "AbortError" });
+            const text = typeof value === "string" ? value.trim() : "";
+            if (!text) return { ok: false, kind: "empty", error: "empty completion" };
+            return { ok: true, text: text, model: mid, serverModel: serverModel || mid, usage: usage || undefined };
+          }
+          if (!res.ok) {
+            let errorDetail = "";
+            try { errorDetail = maskSecrets(String(await readEnhanceBody(res)), legKey).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").slice(0, 500); } catch (e) { }
+            if (res && res.body && typeof res.body.cancel === "function") {
+              try { Promise.resolve(res.body.cancel()).catch(() => { }); } catch (e) { }
+            }
+            if (external && external.aborted) return { ok: false, kind: "cancelled", error: "cancelled" };
+            if (timedOut) throw Object.assign(new Error("timeout"), { name: "AbortError" });
+            lastFail = { ok: false, kind: classifyProbeStatus(res ? res.status : 0), status: res ? res.status : 0, error: "HTTP " + (res ? res.status : 0) };
+            if (balanceEnhanceError(errorDetail)) {
+              lastFail.kind = "balance";
+              delete lastFail.error;
+            }
+            if (errorDetail) lastFail.detail = errorDetail;
+            log("pet chat http " + lastFail.status + " leg=" + (legTag || "primary") + " (" + attempt + ")");
+            if (lastFail.kind !== "server") return lastFail;
+          }
+        } catch (e) {
+          if (external && external.aborted) return { ok: false, kind: "cancelled", error: "cancelled" };
+          if (e && e.enhanceParse) return { ok: false, kind: "parse", error: "invalid or incomplete stream" };
+          lastFail = { ok: false, kind: timedOut ? "timeout" : "network", error: timedOut ? "timeout" : "request failed" };
+        } finally {
+          clearTimeout(timer);
+          if (external) external.removeEventListener("abort", onExternalAbort);
+        }
+      }
+      return lastFail;
+    };
+    let result = await runAttempts(buildRequest(baseUrl, apiKey, zcodeSession ? zcodeSession.deviceMid : null), apiKey, 1, "primary");
+    if (planSrc && isBigmodelPlan && result && !result.ok && (result.kind === "path" || result.status === 401)) {
+      const primaryHost = (() => { try { return new URL(baseUrl).hostname.toLowerCase(); } catch (e) { return ""; } })();
+      if (/(^|\.)zcode\.z\.ai$/.test(primaryHost)) {
+        const altBase = String((PLAN_SOURCES[String(providerId)] || {}).baseUrl || "").trim().replace(/\/+$/, "");
+        if (altBase && altBase !== baseUrl && !(external && external.aborted)) {
+          const glr = await planGLrTokenOf(providerId, external);
+          if (glr) {
+            log("pet chat dual-route fallback engaged (primary " + result.status + ")");
+            const r2 = await runAttempts(buildRequest(altBase, glr, null), glr, 1, "fallback");
+            if (r2 && (r2.ok || r2.kind === "balance")) return r2;
+            return result;
+          }
+        }
+      }
+    }
+    return result;
+  }
+
   /* 增强 legs 解析（v521，合同 §4）：enhanceText 与 enhanceContextRoutes 共用的主/备 base
    * 解析，迁移语义与 enhanceText 行内逻辑同源——zcode.z.ai 路由无会话凭据时主腿迁表值
    * （entry key/GLr 都属 open.bigmodel.cn 端点）；备腿=主腿仍为 zcode.z.ai 且表值 base 不同
@@ -2878,7 +3080,32 @@ function createModelPuller(opts) {
     } catch (e) { return { ok: false, error: "model list unavailable" }; }
     finally { clearTimeout(timer); if (signal) signal.removeEventListener("abort", abort); }
   }
-  return { enhanceProviderVersion: 1, contextCapability: 1, listProviders: listProviders, fetchModels: fetchModels, applyModels: applyModels, probeModel: probeModel, enhanceText: enhanceText, suggestNextPrompt: suggestNextPrompt, listEnhanceModels: listEnhanceModels, listEnhanceHosts: listEnhanceHosts, resolveEnhanceHost: resolveEnhanceHost, enhanceContextRoutes: enhanceContextRoutes, dispose: () => { disposed = true; fetchCache.clear(); } };
+  /* 宠物聊天的同步「可用模型白名单」（Pet 3.0，specs/smart-pet-env-chat.md §4）：主进程聊天服务对 follow/fixed
+   * 的每次请求都查这张表——不查表等于任意模型都能经宠物聊天外发。来源零联网、便宜、可重复调：
+   *   自定义 api-key 供应商 = listProviders() 列出且带 key 的 × 规则里已声明的模型（personalModelIds/modelOrder）；
+   *   套餐源 = 凭据可用（planListable）才被列出 × 宿主官方 GLM 规范名单（规范大小写 + 小写两种写法都收，
+   *   会话快照里的写法不保证与规范一致）。端点是否真的开放该模型由 chatComplete 的失败回执表达，白名单不保证 200。 */
+  function chatModelCandidates() {
+    const out = [];
+    let providers = [];
+    try { const listed = listProviders(); providers = listed && Array.isArray(listed.providers) ? listed.providers : []; } catch (e) { providers = []; }
+    for (const pv of providers) {
+      if (!pv || typeof pv.id !== "string" || !pv.id) continue;
+      const pid = planAliasId(pv.id);
+      const isPlan = !!PLAN_SOURCES[pid];
+      if (!isPlan && !pv.hasKey) continue;
+      const ids = Array.isArray(pv.modelIds) ? pv.modelIds.filter((m) => typeof m === "string" && m) : [];
+      if (isPlan) for (const mid of OFFICIAL_GLM_MODEL_IDS) if (!ids.includes(mid)) ids.push(mid);
+      for (const mid of ids) {
+        if (!out.some((m) => m.providerId === pid && m.modelId === mid)) out.push({ providerId: pid, modelId: mid });
+        const lower = mid.toLowerCase();
+        if (isPlan && lower !== mid && !out.some((m) => m.providerId === pid && m.modelId === lower)) out.push({ providerId: pid, modelId: lower });
+      }
+    }
+    return out;
+  }
+
+  return { enhanceProviderVersion: 1, contextCapability: 1, listProviders: listProviders, fetchModels: fetchModels, applyModels: applyModels, probeModel: probeModel, enhanceText: enhanceText, suggestNextPrompt: suggestNextPrompt, chatComplete: chatComplete, chatModelCandidates: chatModelCandidates, listEnhanceModels: listEnhanceModels, listEnhanceHosts: listEnhanceHosts, resolveEnhanceHost: resolveEnhanceHost, enhanceContextRoutes: enhanceContextRoutes, dispose: () => { disposed = true; fetchCache.clear(); } };
 }
 
 /* 兼容导出：响应形状解析（OpenAI data / Ollama models / result / 顶层数组），供测试与

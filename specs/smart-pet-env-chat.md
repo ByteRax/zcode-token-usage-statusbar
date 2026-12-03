@@ -1,0 +1,133 @@
+# smart-pet-env-chat · Pet 3.0 环境与聊天（角色 F，v1 · 2026-12-03）
+
+规格基线：`interfaces.md` §2/§4/§5/§9/§11/§12（冻结）、工作包 `04-SERVICES.md` §3–§4、`05-CONFIG-SECURITY.md` §3、`01-UI.md` §2、`06-ACCEPTANCE.md` G07/G08、`review/REVIEW.md` R04/R05、`p0/terms-verification.md`。参考 dsh-pet（MIT, pin bea9f734）只借鉴纯逻辑；其明文 HTTP 定位、第三方 uapis 首选、无 429/体积/重定向/归因/预算/并发上限等点一律不移植。
+
+## 1. 文件归属
+
+| 文件 | 职责 |
+|---|---|
+| `src/pet/12-env-service.cjs` | 主进程环境服务：Open-Meteo 地名/天气 + ipwho.is 出口 IP 粗定位、同意门、缓存、并发与取消 |
+| `src/pet/13-chat-service.cjs` | 主进程聊天服务：独立历史、预算、模型请求、净化、取消与超时 |
+| `src/puller/03-prompt-enhance-and-exports.cjs` | 新增 `chatComplete(providerId, modelId, messages, opts)`（不改 `completePrompt`） |
+| `src/overlay/05-pet-env-core.js` | 纯逻辑：WMO 表、Open-Meteo 视图严格校验、消歧、本地晴雨建议、状态文案 |
+| `src/overlay/05-pet-env-ui.js` | 门面 `zuPetEnv`：同意流、查询、天气卡/气泡、署名 |
+| `src/overlay/05-pet-chat-core.js` | 纯逻辑：输入校验、装配边界、本地台词（原创 zh/en）、状态模型 |
+| `src/overlay/05-pet-chat-ui.js` | 门面 `zuPetChat`：文档级单例聊天浮窗 |
+
+主进程分发挂钩（`src/pet/06-service.cjs` 扩展分发器、动作白名单表、inject-main 依赖注入）由 G/主 Agent 完成，见 `roles/F-integration.md`。
+
+## 2. 环境服务（`petEnvCreate(ctx)` → `{handle(action,req,wc,reply), dispose(), caps(), sync(), chatContextSnapshot()}`）
+
+### 2.1 网络（全部经既有 `petFetchBounded`，HTTPS 强制/host 白名单/防重绑定/手动重定向逐跳重验/≤256KiB/总时限 10s）
+
+| 用途 | 固定 URL（GET） | route |
+|---|---|---|
+| 地名 | `https://geocoding-api.open-meteo.com/v1/search?name=<enc>&count=5&language=zh&format=json` | hosts `geocoding-api.open-meteo.com`，path `/v1/search` |
+| 天气 | `https://api.open-meteo.com/v1/forecast?latitude=&longitude=&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&temperature_unit=celsius&wind_speed_unit=kmh&timezone=auto` | hosts `api.open-meteo.com`，path `/v1/forecast` |
+| IP 粗定位 | `https://ipwho.is/?fields=city,region,country,country_code,latitude,longitude,timezone.id`（不带任何用户 IP 参数） | hosts `ipwho.is`，path `/` |
+
+用户只提供城市名/国家码；URL、headers、代理、cookie 一律不出渲染端。测试可注入 `ctx.fetchJson`（打桩零联网）或 `ctx.fetchBounded`。
+
+### 2.2 同意门（sidecar `weather.*`，`ctx.cfg()` 每次现读）
+
+- `lookupConsent`（天气查询，手动城市与 IP 模式都需要）与 `ipConsent`（出口 IP 粗定位）各自独立、默认 false。`chatContextConsent` 单独门控聊天天气背景。
+- 任一同意键从 true 变 false（每次 `handle()` 入口与 `sync()` 检测，G 在 bhv 帧时调 `sync()`）：`epoch` +1、中止全部在途、清空全部内存缓存。缓存只在内存；不持久化原始 IP/精确坐标；日志只记事件名与数字，不含 IP/坐标/城市外正文。
+- 默认不启动任何查询；`pet-lib-env-get` 只读缓存与同意状态，零网络。
+
+### 2.3 查询语义（`pet-lib-env-query`：`mode`("ip"|"city")、`city`(≤80 码点，city 模式必填)、`country`(≤2，可选)）
+
+- 同意缺失 → `consent_required`；键非法 → `invalid`；在途 ≥2 → `busy`。
+- city 模式：地名缓存（7d/32 条，键=归一化城市+国家）→ 未命中走网络。消歧**严格同名+国家匹配**（归一化去「市/县/区/旗」后缀比较，country 给定时比对 `country_code`）：恰一条命中才采用；零命中且无结果 → `not_found`；其余一律 `ambiguous` + `candidates`（≤5：name/admin1/country/countryCode/latitude/longitude），不盲取第一项。
+- ip 模式：IP 城市缓存（6h，单条，只存城市级）→ 未命中走 ipwho.is；`success===true` 且 city 非空才采信；响应 `source:"ip"`、`approximate:true`（VPN/代理影响由 UI 标注「按网络粗估」）。
+- 天气缓存 1h/32 条（键=纬经度 4 位小数+固定单位）。同 key 单飞共享；全局在途 ≤2。
+- 手动刷新最短 60s：同地点 60s 内已有网络拉取且无新鲜缓存 → 有缓存回缓存（`cached:true`），无缓存回 `busy`+`retryAfterSec`。
+- 失败分类：瞬态（network/timeout）退避 400ms 重试至多 1 次；权限/限流不重试——429 → `rate_limited`+`retryAfterSec`（`petFetchBounded` 不透出响应头，Retry-After 不可读时用保守默认 60s，见 report 已知差异）；HTTP 4xx/5xx/超限/重定向拒绝 → `unavailable`；DNS/传输 → `network`；总时限 → `timeout`。
+- 缺字段=null（不用 0 冒充）；温度 [-90,60]°C、湿度 [0,100]%、风速 [0,500]km/h、WMO 整数 0..99、观测时间须可解析，越界/形状不对按缺失。经纬度只做 [-90,90]/[-180,180] 校验且不回渲染端。
+
+### 2.4 回执（成功带 `protocol:1`）
+
+- `pet-lib-env-get` → `{ok, view|null, fetchedAt, stale, consent:{lookup,ip,chatContext}}`
+- `pet-lib-env-query` → `{ok, view, fetchedAt, stale, cached, source:"city"|"ip", approximate}`
+- view 形状（主进程与渲染端同契约）：`{city, admin1, country, countryCode, temperatureC, apparentC, humidityPercent, windKph, weatherCode, observedAt, timezone, fetchedAt, stale}`，不含经纬度/IP/原始响应。
+- `pet-lib-env-cancel` → 中止本窗全部在途，`{ok, cancelled}`。
+- `chatContextSnapshot()`：仅 `chatContextConsent===true` 且天气快照非 stale 且 1h 内 → `{approxCity, temperatureC, apparentC, humidityPercent, windKph, weatherCode, observedAt, approximate:true}`；否则 null。不触发刷新。
+
+## 3. 聊天服务（`petChatCreate(ctx)` → `{handle, dispose, caps, cancelByWc, sync(), reserveAuto()}`）
+
+### 3.1 存储（`<root>/chat/`，root=库根 `~/.zcode/zusage-pets/`；复用 05-config 的锁/原子替换惯例）
+
+- 历史 `<root>/chat/<safePetKey>.json`（`safePetKey` = petKey 中 `[a-z0-9._-]` 以外字符替为 `_`）：`{schemaVersion:1, petKey, messages:[{role,text,at,source?,usage?,model?}], rounds, updatedAt}`；同目录 tmp（mode 0600）+ rename 原子写，读回校验。损坏 → 改名 `.corrupt-<时间戳>` 留证后从空开始（记日志，不当默认值覆盖原字节）。
+- 上限：每宠 ≤200 轮（1 轮=1 问 1 答）/2MiB；全局 ≤20MiB——写盘前若全局超限，按文件 mtime 从最旧的非当前文件成对裁轮直至放下（容量淘汰语义，规格写明，非用户删除动作）。
+- 预算 `<root>/chat-budget.json`：`{schemaVersion:1, date:"YYYY-MM-DD"（本地日期）, used, max}`；同锁内读→跨日清零→`used<max` 才预留（`used++`）→原子写；发起即计入（含超时/取消/失败，重启不丢）。`max` 取 `whisper.dailyMax`（0–100，默认 20）；`dailyMax===0` 时 AI 请求一律 `budget_exhausted`。
+- 删除（`pet-lib-chat-delete`，`mode:"all"`）= 删文件并回执 `{ok}`；移除宠物不删历史（等待显式删除）。
+
+### 3.2 动作与限额
+
+- `pet-lib-chat-history`（petKey）→ `{ok, messages, rounds, bytes, budget}`。
+- `pet-lib-chat-send`（petKey, text 1–4000 码点无控制字符, model 可选）→ `{ok, reply:{text, at, source:"model"|"local", usage|null, model}, budget:{date, used, max}, history:{rounds}}`。
+- 人设 ≤2000 码点（G 侧已验，服务侧再截）；上下文（system+历史+user）总字符 ≤24000，超出从最旧成对丢历史，user 恒保留。
+- 模型来源（无隐式 fallback）：`chat.mode` follow=请求显式 `model`（渲染端取自会话快照）且必须是 `deps.chatModels()` 列表内的 provider/model；fixed=sidecar `chat.providerId/modelId`（未配置 → `model_unavailable`）。列表缺失或不命中 → `model_unavailable`。哨兵 `model:{providerId:"local"}` = 用户显式选择本地台词（独立来源，非 fallback）。`deps.chatComplete` 缺失 → `unavailable`（caps `supported:false, reason:"restart-required"`）。
+- 请求：超时 60s（AbortController+定时器，结算即清+unref）、失败不自动重试、`maxTokens=cfg.chat.outputLimit`（64–1024，默认 512）；并发全局 ≤2、每 pet/窗口 1（超出 → `busy`）；窗口销毁/`pet-lib-chat-cancel`/`dispose`/配置变更（`sync()`）取消；迟到回执不落历史不回执。
+- 净化：回复剔除 Markdown 围栏/链接/图片/HTML 标签/`[动作:x]`/`[图:x]`/裸 URL 后按纯文本保存与返回；仅含硬危险形态（`<script`、`javascript:`、控制字符 [\x00-\x08\x0b\x0c\x0e-\x1f\x7f]）→ `unsafe_reply` 拒绝（不落历史）。净化后为空 → `unavailable`。
+- `usage` 仅在 chatComplete 可信返回（数字字段）时透出，否则 null。本地回复来源：服务侧原创 zh/en 小台词池（按用户文本是否含 CJK 选语言，确定性挑选）；渲染端 `05-pet-chat-core.js` 的台词池供本地模式预览与 C 的本地碎碎念。
+- `consent_required`：保留给自动 AI 碎碎念的预留口（`reserveAuto()` 在 `whisper.autoAI!==true` 时返回），手动 `chat-send` 不经它（打字即明示授权）。
+- 统计隔离：直连 HTTPS，不经宿主 agent，不写宿主库；usage 只透渲染端。
+
+### 3.3 system 装配边界（数据边界声明，无工具）
+
+```
+<人设（≤2000 码点，可空）>
+你是用户的桌面宠物伙伴，只能进行文字聊天。你没有工具，不能执行操作，不能读取主会话、文件或网络内容；不知道的事实就说不知道。（You are the user's desktop pet companion...)
+【当下】外面<city><天气文案>，气温 x°C，体感 x°C，湿度 x%，风速 x km/h（粗估，可能不准）。这只是背景，不必主动提及。
+```
+
+天气行仅当 `chatContextSnapshot()` 返回非 null；不含 IP/坐标/路径/代码/凭据/设备身份。
+
+## 4. `chatComplete`（`src/puller/03`，`createModelPuller` 闭包内）
+
+- 签名 `chatComplete(providerId, modelId, messages, opts)`；`messages` 为 `{role:"system"|"user"|"assistant", content:string}[]`（主进程服务已校验；此处仅再验形状）；`opts.maxTokens`（默认 512）→ `max_tokens`；`opts.signal` 贯穿。
+- 复用 `completePrompt` 的凭据序（v2 条目 key→GLr→zcode 会话 JWT/团队 PAT）、腿序与 open.bigmodel.cn 同账号端点降级（同一模型换端点，非跨模型 fallback）、`classifyProbeStatus`/`maskSecrets`/`readAnthropicStream`/`readEnhanceBody`/`enhanceUnwrapText`、逐腿 AbortController+30s 超时、`redirect:"error"`、usage 解析。
+- 三协议请求体以 `messages` 数组替代固定两元素（openai `messages` / responses `input` / anthropic 去掉顶层 `system`、全量进 `messages`）；无 temperature。返回 `{ok, text, model, serverModel?, usage?}` / `{ok:false, kind, error?, status?}`，与 `completePrompt` 同形状。
+- 在 `createModelPuller()` 返回对象上导出（闭包依赖 `fetchImpl`/`readProviderCfg`，无法进 `module.exports`；见 report 接口异议节）。
+
+## 5. 渲染端
+
+### 5.1 `05-pet-env-core.js`（纯）
+
+- `ZU_PET_ENV_WMO`：0..99 中 28 个已知码 → `{zh,en,glyph}`（glyph 为纯文本字符，非 SVG/新图标）；未收录 → zh「未知天气」/en "Unknown"。
+- `zuPetEnvViewFromOpenMeteo(json, place, fetchedAt)`：严格校验 open-meteo `current` 块，缺字段=null，越界按缺失；返回 §2.4 view 或 null。
+- `zuPetEnvNormalizeCity(name)`、`zuPetEnvPickCandidate(results, city, country)`、`zuPetEnvCandidates(results)`（≤5）。
+- `zuPetEnvAdvice(view, lang)`：只对当下（雨/雪/风/高温/低温），不预测未来。
+- `zuPetEnvStatusText(state, lang)`：ok/loading/not_found/ambiguous/failed/consent/stale。
+- `zuPetEnvChatContextFromView(view, nowMs)`：1h 内非 stale → 快照对象。
+
+### 5.2 `05-pet-env-ui.js`（门面 `zuPetEnv`，模块级单例，顶层零副作用）
+
+- `status()` / `query(mode, city, done)` / `cancel(done)` / `cached()` / `showBubble(rec, petKey, view)` / `mountSettings(el)`。
+- 首次查询前 `mountSettings` 渲染：数据使用说明（查询哪些服务、发什么、不发什么）、网络权限单独勾选（`weather.lookupConsent`）、IP 粗定位单独勾选（`weather.ipConsent`）、模式选择（IP 粗定位/手动城市）、手动城市输入（无需 IP）、查询按钮与状态行、署名 "Weather data by Open-Meteo.com"（CC BY 4.0）、撤销同意（清缓存+取消在途）。
+- 同意写入经 `zuPetBhv.setCfg({"weather.lookupConsent":true}, done)`，`typeof zuPetBhv !== "undefined"` 守卫；默认不发起查询；查询经 `zuPetClient.request("pet-lib-env-query", …, done, 30000)`（`request` 方法由主 Agent 公开，缺 → 状态「需完全重启后可用」）。
+- `showBubble` 组装天气卡文本后经 `zuPetBhv.say(rec, actor, "weather", text, {ttlMs:10000, source:"weather"})` 守卫调用；IP 源附「按网络粗估，可能受 VPN 影响」。所有动态文本 `textContent`。
+
+### 5.3 `05-pet-chat-core.js`（纯）
+
+- `zuPetChatValidateText(text)`：1–4000 码点、无控制字符。
+- `zuPetChatPickModel(mode, cfg, sessModel)`：follow→sessModel、fixed→cfg.chat.{providerId,modelId}、`"local"` 哨兵透传；不可用返回 null。
+- `zuPetChatLocalReply(text, lang)`：原创台词池（≥6 组 zh/en 对，无营销/催付费）确定性挑选，`source:"local"`。
+- `zuPetChatSanitizeReply(text)` / `zuPetChatReplyDanger(text)`：与主进程同规则（文档为单一规则源，两侧各自实现并各自测试）。
+- `zuPetChatErrorText(error, lang)`、`zuPetChatRoundsOptions()`（0/2/6/10/20）。
+
+### 5.4 `05-pet-chat-ui.js`（门面 `zuPetChat`，文档级单例）
+
+- `status()` / `open(petKey, anchorRect)` / `close()` / `send(petKey, text, done)` / `cancel()` / `history(petKey, done)` / `remove(petKey, done)` / `isOpen()` / `dispose()`。
+- 浮窗：根节点 body 级、`position:fixed`（按 anchorRect 定位、视口钳制）、`z-index:var(--zu-ui-z-modal,…)`、`-webkit-app-region:no-drag`、`.zu-pet3-chat-*` 类名、自有 `<style>` 单例注入；**body 级根的三处登记（`ZU_UI_ROOTS`/no-drag 联合规则/启动自清）由主 Agent 在 `00-ui-a`/`06`/`00-boot` 完成**（见 F-integration.md）。
+- 结构：标题（宠物名+关闭钮）、模型来源行、历史滚动区（`overflow:auto`，屏幕缩小可滚）、输入区（textarea 常驻不被遮挡，Enter 发送/Shift+Enter 换行）、发送/停止、错误重试（用户主动再点发送）、历史轮数下拉（0/2/6/10/20，写 `chat.historyRounds`）、清理历史（确认后 `pet-lib-chat-delete`）、关闭恢复焦点并取消在途。
+- 文本一律 `textContent`；长消息默认钳高、点击展开完整；不读主会话、无工具/图片/语音/附件；手机远控不新增桌宠 UI（`document.body.classList.contains("zu-mobile")` 等既有形态不挂——以守卫简化为：仅桌面注入链调用时创建）。
+- 能力缺失（caps.chat.supported=false 或 `zuPetClient.request` 缺失）：输入禁用+「需完全重启后可用」状态行。
+
+## 6. 验收场景（对应 G07/G08 的自动化部分）
+
+- 环境：首次/撤销/不授权、IP/手动/同名消歧、VPN 标注、正常/失败/缺字段/超时/429/重定向/体积超限/非白名单 host/私网目标、缓存过期/切城/单飞/全局 ≤2/最短 60s、cancel/epoch、响应不含 IP/坐标。
+- 聊天：手动/本地、预算上限与重启（重新读文件）后仍计数、跨窗并发、模型来源与不可用、输出 cap 透传、多轮/0 轮、超长/注入、timeout/取消/切模（sync 中止）/删除、历史有界、原子写（tmp+rename 形状）、迟到回执丢弃、无隐式 fallback、`unsafe_reply`。
+- puller：messages 装配（三协议）、max_tokens、取消、同账号端点降级腿、`completePrompt` 既有用例全部不变。
+- 渲染端（vm 夹具）：同意门/默认不查询/状态与失败文案/署名/天气卡字段/浮窗转义与关闭取消/能力缺失守卫。
+- 实机（BLOCKED，本次不部署不重启）：真机浮窗观感、真实模型烟测、ipwho.is 真实请求（故意不做，避免外发真实 IP）。

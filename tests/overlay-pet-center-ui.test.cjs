@@ -203,8 +203,15 @@ function seedSettingsPane(settings) {
   const ncat = mkEl('select', 'zu-pet3-notify-cat');
   ctl2.appendChild(ncat);
   ctl2.appendChild(mkEl('button', 'zu-pet3-notify-test'));
-  ctl2.appendChild(mkEl('button', 'zu-pet3-env-query'));
-  ctl2.appendChild(mkEl('span', 'zu-pet3-env-status'));
+  /* 固定模型两行（text）与聊天背景授权开关（集成期补入模板） */
+  ['chat.providerId', 'chat.modelId'].forEach((p) => { const el = mkEl('input', 'zu-pet3-text'); el.setAttribute('data-bcfg', p); ctl2.appendChild(el); });
+  ctl2.appendChild(mkB('weather.chatContextConsent', 'chk'));
+  /* F 的 zuPetEnv 面板挂 .zu-pet3-env-host；天气回退行在 .zu-pet3-env-fallback 容器内（本夹具默认无 F 门面，走回退） */
+  ctl2.appendChild(mkEl('div', 'zu-pet3-env-host'));
+  const envFb = mkEl('div', 'zu-pet3-env-fallback');
+  envFb.appendChild(mkEl('button', 'zu-pet3-env-query'));
+  envFb.appendChild(mkEl('span', 'zu-pet3-env-status'));
+  ctl2.appendChild(envFb);
   sc2.appendChild(ctl2);
   settings.appendChild(sc2);
   const sc3 = mkEl('div', 'zu-settings-card');
@@ -636,4 +643,75 @@ test('boot：订阅 zuPetClient 推送（view/config）→ 重 sync；dispose �
   ctx.zuPetCenter.dispose();
   assert.equal(ctx.__client.subs.length, 0, '退订');
   assert.ok(ctx.__preview.stop >= 1, 'dispose 停预览');
+});
+
+/* ---------- 集成（主 Agent）：F 天气面板挂载、固定模型文本行、聊天背景授权 ---------- */
+test('集成：zuPetEnv 在场时挂完整天气面板并收起回退行；缺席时回退行可见', () => {
+  const mounted = [];
+  const ctx = mkCtx({
+    zuPetEnv: {
+      mountSettings(el) { mounted.push(el); el.appendChild(mkEl('div', 'zu-pet3-env')); return el.firstChild; },
+      unmountSettings() { ctx.__unmounted = (ctx.__unmounted || 0) + 1; },
+      status: () => ({ supported: true, ready: false, busy: false, state: 'idle', view: null }),
+      query() {},
+    },
+  });
+  load(ctx);
+  const s = makeSection(ctx);
+  ctx.zuPetCenter.sync(s.sec);
+  const host = s.settings.querySelectorAll('.zu-pet3-env-host')[0];
+  const fb = s.settings.querySelectorAll('.zu-pet3-env-fallback')[0];
+  assert.ok(host && fb, '挂载点与回退容器都在骨架里');
+  assert.equal(mounted.length, 1, 'F 面板挂到挂载点');
+  assert.strictEqual(mounted[0], host, '挂载点就是 .zu-pet3-env-host');
+  assert.equal(host.querySelectorAll('.zu-pet3-env').length, 1, '面板盒在挂载点内');
+  assert.equal(fb.hidden, true, 'F 在场：回退行收起（同一组键不出两套控件）');
+  const ctx0 = mkCtx();
+  load(ctx0);
+  const s0 = makeSection(ctx0);
+  ctx0.zuPetCenter.sync(s0.sec);
+  const fb0 = s0.settings.querySelectorAll('.zu-pet3-env-fallback')[0];
+  assert.ok(fb0 && !fb0.hidden, 'F 缺席：回退行可见');
+  assert.ok(s0.settings.querySelectorAll('.zu-pet3-env-host').length === 1 && s0.settings.querySelectorAll('.zu-pet3-env').length === 0, 'F 缺席：挂载点留空');
+});
+
+test('集成：固定模型文本行回填与提交（trim；清空 = null）；聊天背景授权开关在场', () => {
+  const bhvDoc = {
+    chat: { mode: 'fixed', providerId: 'account:bigmodel-individual-coding-plan', modelId: 'GLM-5.4', historyRounds: 6, outputLimit: 512 },
+    weather: { chatContextConsent: false },
+  };
+  const ctx = mkCtx({
+    zuPetBhv: {
+      cfg: () => bhvDoc,
+      setCfg: (patch, done) => { ctx.__setCfgCalls.push(patch); if (done) done({ ok: true }); },
+      onCfg: () => () => {},
+    },
+  });
+  load(ctx);
+  const s = makeSection(ctx);
+  ctx.zuPetCenter.sync(s.sec);
+  const q = (cls, path) => s.settings.querySelectorAll(cls).filter((el) => el.getAttribute && el.getAttribute('data-bcfg') === path)[0];
+  const prov = q('.zu-pet3-text', 'chat.providerId');
+  const mid = q('.zu-pet3-text', 'chat.modelId');
+  assert.ok(prov && mid, '固定模型的供应商/模型名两行在场（否则「固定模型」无处可选）');
+  assert.deepEqual([prov.value, mid.value, prov.disabled], ['account:bigmodel-individual-coding-plan', 'GLM-5.4', false], '文本回填');
+  mid.value = '  GLM-5.3-FlashX  ';
+  mid.dispatch('change');
+  assert.deepEqual({ ...ctx.__setCfgCalls[0] }, { 'chat.modelId': 'GLM-5.3-FlashX' }, '首尾空白不入库');
+  prov.value = '   ';
+  prov.dispatch('change');
+  assert.deepEqual({ ...ctx.__setCfgCalls[1] }, { 'chat.providerId': null }, '清空 = null（可空字符串路径）');
+  const cc = q('.zu-pet3-chk', 'weather.chatContextConsent');
+  assert.ok(cc, '聊天背景授权开关在场（F 的面板只有查询/IP 两项同意）');
+  assert.equal(cc.checked, false);
+});
+
+test('集成：模板骨架含天气面板挂载点、聊天背景授权开关与固定模型两行（文本行）', () => {
+  const ctx = mkCtx(); load(ctx);
+  const html = ctx.zuPetCenterSettingsHtml();
+  assert.ok(html.indexOf('class="zu-pet3-env-host"') > 0, '挂载点');
+  assert.ok(html.indexOf('class="zu-pet3-env-fallback"') > 0, '回退容器');
+  assert.ok(html.indexOf('data-bcfg="weather.chatContextConsent"') > 0, '聊天背景授权开关');
+  assert.ok(/class="zu-pet3-text"[^>]*data-bcfg="chat\.providerId"/.test(html) && /class="zu-pet3-text"[^>]*data-bcfg="chat\.modelId"/.test(html), '固定模型文本行');
+  assert.ok(html.indexOf('class="zu-pet3-env-host"') < html.indexOf('class="zu-pet3-env-fallback"'), '挂载点在回退容器之前');
 });

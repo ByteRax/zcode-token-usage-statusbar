@@ -62,8 +62,13 @@ function petBhvExtEnsure(ctx, key, create) {
 /* 子服务调用约定（集成裁决）：E/F 分片的 handle(action, req, wc, reply) 需要回执函数，reply(result) 单参、
  * 回执一律经本 ctx.deliver 送达发起窗（同一可信窗口门与失败吞没）；它们以 ctx.bhvStore.get() 读行为配置——
  * 惰性 store（首次需要即建）以只读视图暴露给子服务，两边不各存一份缓存。 */
-function petBhvExtSubCall(ctx, svc, action, req, wc) {
+function petBhvExtStore(ctx) {
   if (!ctx.store) ctx.store = petBhvStoreCreate({ root: ctx.root, log: ctx.log, now: ctx.now });
+  return ctx.store;
+}
+
+function petBhvExtSubCall(ctx, svc, action, req, wc) {
+  petBhvExtStore(ctx);
   ctx.bhvStore = petBhvExtStoreView(ctx);
   const requestId = req ? req.requestId : undefined;
   return svc.handle(action, req, wc, function (result) { return petBhvDeliver(ctx, wc, requestId, result); });
@@ -77,6 +82,42 @@ function petBhvExtStoreView(ctx) {
     ctx.storeViewOf = store;
   }
   return ctx.storeView;
+}
+
+/* F 子服务 ctx 契约（roles/F-integration.md §2）：环境/聊天服务以 cfg() 读 sidecar 文档（缺文件 = 默认值 =
+ * 全部未授权）、以 deps.chatComplete/chatModels 取聊天通道、聊天经 envSnapshot() 拿天气行。G 的 ctx 没有这些
+ * 字段——不适配的话两个服务永远读到 null，用户在设置里给出的同意、人设与模型选择从不生效（集成期实证）。 */
+function petBhvExtSubCtx(ctx, key) {
+  return {
+    cfg: function () {
+      try { const snap = petBhvExtStore(ctx).peek(); return snap && snap.doc ? snap.doc : null; }
+      catch (e) { return null; }   // 损坏/未知 schema：按未授权/默认处理（fail-closed），不外发
+    },
+    root: ctx.root, log: ctx.log, now: ctx.now, deps: ctx.deps,
+    envSnapshot: key === "chat" ? function () {
+      const env = ctx.services.env;
+      try { return env && typeof env.chatContextSnapshot === "function" ? env.chatContextSnapshot() : null; } catch (e) { return null; }
+    } : null,
+  };
+}
+
+/* sidecar 写入成功后让 F 服务重读同意/配置：撤销同意立即清缓存并中止在途（epoch），模型/人设变更中止在途聊天
+ * （roles/F-integration.md §3.3——不触发的话撤销要到下一次请求入口才生效）。未创建的服务无缓存无在途，跳过。 */
+function petBhvExtSync(ctx) {
+  const keys = ["env", "chat"];
+  for (let i = 0; i < keys.length; i++) {
+    const svc = ctx.services[keys[i]];
+    if (svc && typeof svc.sync === "function") {
+      try { svc.sync(); } catch (e) { if (typeof ctx.log === "function") ctx.log("pet ext sync failed:", e && e.message); }
+    }
+  }
+}
+
+/* 窗口销毁 / 主帧导航（06 的 cancelByWc 链转发）：中止该窗在途聊天。 */
+function petExtCancelByWc(ctx, wcId) {
+  if (!ctx || ctx.disposed) return;
+  const svc = ctx.services.chat;
+  if (svc && typeof svc.cancelByWc === "function") { try { svc.cancelByWc(wcId); } catch (e) { } }
 }
 
 /* ---------- 行为服务 ---------- */
@@ -142,6 +183,7 @@ function petBhvServiceCreate(ctx) {
     return store.set(er, req.patch).then(function (out) {
       if (!out.ok) return petBhvDeliver(ctx, wc, req.requestId, out);   // conflict(+revision,doc)/invalid(+invalidKeys)/corrupt/…
       cached = { revision: out.revision, doc: out.doc };
+      if (typeof ctx.onBhvSet === "function") { try { ctx.onBhvSet(); } catch (e) { } }   // F：同意撤销/配置变更即时生效
       return sendFrame(wc).then(function () {
         return petBhvDeliver(ctx, wc, req.requestId, { ok: true, protocol: 1, revision: out.revision, doc: out.doc });
       });
@@ -209,10 +251,8 @@ function petExtHandle(ctx, action, req, wc) {
       if (allowed.indexOf(keys[i]) < 0) return petBhvDeliver(ctx, wc, req.requestId, { ok: false, error: "invalid" });
     }
     if (action === "pet-lib-bhv-get" || action === "pet-lib-bhv-set" || action === "pet-lib-sleep-set" || action === "pet-lib-anim-list") {
-      const svc = petBhvExtEnsure(ctx, "bhv", function () {
-        if (!ctx.store) ctx.store = petBhvStoreCreate({ root: ctx.root, log: ctx.log, now: ctx.now });
-        return petBhvServiceCreate(ctx);
-      });
+      petBhvExtStore(ctx);
+      const svc = petBhvExtEnsure(ctx, "bhv", function () { return petBhvServiceCreate(ctx); });
       return svc ? svc.handle(action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
     }
     if (action.indexOf("pet-lib-notify-") === 0) {
@@ -220,11 +260,11 @@ function petExtHandle(ctx, action, req, wc) {
       return svc && typeof svc.handle === "function" ? petBhvExtSubCall(ctx, svc, action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
     }
     if (action.indexOf("pet-lib-env-") === 0) {
-      const svc = petBhvExtEnsure(ctx, "env", function () { return typeof petEnvCreate === "function" ? petEnvCreate(ctx) : null; });
+      const svc = petBhvExtEnsure(ctx, "env", function () { return typeof petEnvCreate === "function" ? petEnvCreate(petBhvExtSubCtx(ctx, "env")) : null; });
       return svc && typeof svc.handle === "function" ? petBhvExtSubCall(ctx, svc, action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
     }
     if (action.indexOf("pet-lib-chat-") === 0) {
-      const svc = petBhvExtEnsure(ctx, "chat", function () { return typeof petChatCreate === "function" ? petChatCreate(ctx) : null; });
+      const svc = petBhvExtEnsure(ctx, "chat", function () { return typeof petChatCreate === "function" ? petChatCreate(petBhvExtSubCtx(ctx, "chat")) : null; });
       return svc && typeof svc.handle === "function" ? petBhvExtSubCall(ctx, svc, action, req, wc) : petBhvUnsupported(ctx, wc, req.requestId);
     }
     return petBhvUnsupported(ctx, wc, req.requestId);
@@ -262,7 +302,7 @@ function petExtOnDbEvent(ctx, ev) {
   }
   if (!svc || typeof svc.onDbEvent !== "function") return;
   try {
-    if (!ctx.store) ctx.store = petBhvStoreCreate({ root: ctx.root, log: ctx.log, now: ctx.now });
+    petBhvExtStore(ctx);
     ctx.bhvStore = petBhvExtStoreView(ctx);   // 通知服务据此读 notification 开关：只读视图 + store 的 mtime 读缓存（关闭时每事件仅一次 statSync）
   } catch (e) { }
   try { svc.onDbEvent(ev); } catch (e) {
@@ -286,10 +326,12 @@ function petBhvExtAssemble(opts) {
     deps: o.deps || {},              // inject-main 注入（windowActivity/Notification/…全部可选）
     services: {},
     disposed: false,
+    onBhvSet: function () { petBhvExtSync(ctx); },
   };
   return {
     ctx: ctx,
     handle: function (action, req, wc) { return petExtHandle(ctx, action, req, wc); },
+    cancelByWc: function (wcId) { petExtCancelByWc(ctx, wcId); },
     dispose: function () { petExtDisposeAll(ctx); },
     onDbEvent: function (ev) { return petExtOnDbEvent(ctx, ev); },
   };
