@@ -1590,9 +1590,6 @@
       if (!d) return;
     }
     state.data = d;
-    /* Pet 3.0（specs/smart-pet-quota-notify.md）：额度情绪只消费本帧已有的 quota 快照——零新增轮询、零新增请求；
-     * 运行时未启动（宠物关闭）或分片缺席（旧构建/移动端）时 onFrame 为 no-op，不改变帧分发与各实例渲染。 */
-    try { if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.onFrame === "function") zuPetQuota.onFrame(d.quota, d); } catch (e) { }
     for (var i = 0; i < instances.length; i++) {
       try { instances[i].render(d); } catch (e) { FATAL.updateErr = String((e && e.stack) || e); }
     }
@@ -50125,6 +50122,28 @@ function zuRcTopMenuKey(e) {
             rawPhase: typeof zuMascotRawPhaseOf === "function" ? zuMascotRawPhaseOf(stats) : "" });
         } catch (e) { }
       }
+      /* Pet 3.0 额度情绪（specs/smart-pet-quota-notify.md §2）：只消费本实例闭包刚解析好的额度快照与 chip 主显源
+       * （quotaSourceId / effectiveQuotaProvider），零新增轮询、零新增请求；未 start（分片缺席/移动端）或旧构建
+       * 时 onFrame 自吞，不改变帧分发与各实例渲染。只挂这一处（00 分片分发处不重复挂，避免同帧双发事件）。 */
+      if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.onFrame === "function") {
+        try {
+          zuPetQuota.onFrame(lastQuotaAll, { sourceId: quotaSourceId, provider: effectiveQuotaProvider() });
+        } catch (eQ) { }
+      }
+      /* Pet 3.0 等待确认上报（specs/smart-pet-quota-notify.md §3）：同一 sid:turnId 只在出现/解除沿上报一次；
+       * 缺 sid/turnId 不上报（无身份不建键）。主进程再过焦点门与类别开关，渲染端 fire-and-forget。 */
+      if (typeof zuPetNotify !== "undefined" && zuPetNotify && typeof zuPetNotify.report === "function") {
+        try {
+          var qRaw = typeof zuMascotRawPhaseOf === "function" ? zuMascotRawPhaseOf(stats) : "";
+          var qWaitKey = (qRaw === "pendingApproval" && h && h.sid && bridge.turnId) ? (h.sid + ":" + bridge.turnId) : "";
+          if (qWaitKey !== updateLive.__zuPetWaitKey) {
+            var prevWaitKey = updateLive.__zuPetWaitKey;
+            updateLive.__zuPetWaitKey = qWaitKey;
+            if (qWaitKey) zuPetNotify.report(h.sid, bridge.turnId, "open");
+            else if (prevWaitKey) { var pp = prevWaitKey.split(":"); zuPetNotify.report(pp[0], pp.slice(1).join(":"), "resolved"); }
+          }
+        } catch (eR) { }
+      }
       liveStatsCur = stats;
       if (typeof zuSuggestNotify === "function" && typeof pickedSid !== "undefined" && typeof wantedEl !== "undefined") {
         try {
@@ -62429,6 +62448,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     /* 宠物库界面：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/pet-library.md）；
      * 旧冷主进程没有能力旗标 `petLibrary` 时分片自己不渲染入口、不发任何 pet-* 请求 */
     try { if (typeof zuPetLibBoot === "function") zuPetLibBoot(); } catch (e) { }
+    /* 智能伙伴 3.0 额度情绪：进程级分片，顶层零副作用——未 start 时 onFrame 自吞，故随首个实例创建在此幂等启动
+     *（specs/smart-pet-quota-notify.md；只置位、无定时器无监听器，热重载后由新代重新置位） */
+    try { if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.start === "function") zuPetQuota.start(); } catch (e) { }
     /* 宠物库主进程推送入口（window.__zusagePetLib，每代一次挂载并覆盖旧代，移动端远控页不挂不探）。
      * 能力旗标 petLibrary 只推给可信主窗口：别处的文档没有旗标，客户端自己不发任何 pet-* 请求 */
     try {

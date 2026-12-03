@@ -863,6 +863,28 @@
             rawPhase: typeof zuMascotRawPhaseOf === "function" ? zuMascotRawPhaseOf(stats) : "" });
         } catch (e) { }
       }
+      /* Pet 3.0 额度情绪（specs/smart-pet-quota-notify.md §2）：只消费本实例闭包刚解析好的额度快照与 chip 主显源
+       * （quotaSourceId / effectiveQuotaProvider），零新增轮询、零新增请求；未 start（分片缺席/移动端）或旧构建
+       * 时 onFrame 自吞，不改变帧分发与各实例渲染。只挂这一处（00 分片分发处不重复挂，避免同帧双发事件）。 */
+      if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.onFrame === "function") {
+        try {
+          zuPetQuota.onFrame(lastQuotaAll, { sourceId: quotaSourceId, provider: effectiveQuotaProvider() });
+        } catch (eQ) { }
+      }
+      /* Pet 3.0 等待确认上报（specs/smart-pet-quota-notify.md §3）：同一 sid:turnId 只在出现/解除沿上报一次；
+       * 缺 sid/turnId 不上报（无身份不建键）。主进程再过焦点门与类别开关，渲染端 fire-and-forget。 */
+      if (typeof zuPetNotify !== "undefined" && zuPetNotify && typeof zuPetNotify.report === "function") {
+        try {
+          var qRaw = typeof zuMascotRawPhaseOf === "function" ? zuMascotRawPhaseOf(stats) : "";
+          var qWaitKey = (qRaw === "pendingApproval" && h && h.sid && bridge.turnId) ? (h.sid + ":" + bridge.turnId) : "";
+          if (qWaitKey !== updateLive.__zuPetWaitKey) {
+            var prevWaitKey = updateLive.__zuPetWaitKey;
+            updateLive.__zuPetWaitKey = qWaitKey;
+            if (qWaitKey) zuPetNotify.report(h.sid, bridge.turnId, "open");
+            else if (prevWaitKey) { var pp = prevWaitKey.split(":"); zuPetNotify.report(pp[0], pp.slice(1).join(":"), "resolved"); }
+          }
+        } catch (eR) { }
+      }
       liveStatsCur = stats;
       if (typeof zuSuggestNotify === "function" && typeof pickedSid !== "undefined" && typeof wantedEl !== "undefined") {
         try {

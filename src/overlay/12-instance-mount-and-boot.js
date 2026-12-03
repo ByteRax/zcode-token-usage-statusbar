@@ -1566,6 +1566,9 @@
     /* 宠物库界面：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/pet-library.md）；
      * 旧冷主进程没有能力旗标 `petLibrary` 时分片自己不渲染入口、不发任何 pet-* 请求 */
     try { if (typeof zuPetLibBoot === "function") zuPetLibBoot(); } catch (e) { }
+    /* 智能伙伴 3.0 额度情绪：进程级分片，顶层零副作用——未 start 时 onFrame 自吞，故随首个实例创建在此幂等启动
+     *（specs/smart-pet-quota-notify.md；只置位、无定时器无监听器，热重载后由新代重新置位） */
+    try { if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.start === "function") zuPetQuota.start(); } catch (e) { }
     /* 宠物库主进程推送入口（window.__zusagePetLib，每代一次挂载并覆盖旧代，移动端远控页不挂不探）。
      * 能力旗标 petLibrary 只推给可信主窗口：别处的文档没有旗标，客户端自己不发任何 pet-* 请求 */
     try {

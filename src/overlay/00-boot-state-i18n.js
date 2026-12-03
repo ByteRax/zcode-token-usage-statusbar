@@ -1590,9 +1590,6 @@
       if (!d) return;
     }
     state.data = d;
-    /* Pet 3.0（specs/smart-pet-quota-notify.md）：额度情绪只消费本帧已有的 quota 快照——零新增轮询、零新增请求；
-     * 运行时未启动（宠物关闭）或分片缺席（旧构建/移动端）时 onFrame 为 no-op，不改变帧分发与各实例渲染。 */
-    try { if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.onFrame === "function") zuPetQuota.onFrame(d.quota, d); } catch (e) { }
     for (var i = 0; i < instances.length; i++) {
       try { instances[i].render(d); } catch (e) { FATAL.updateErr = String((e && e.stack) || e); }
     }

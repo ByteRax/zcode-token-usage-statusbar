@@ -508,3 +508,27 @@ test('client: 挂起期 dispose 摘监听零残留且静默不回调；无 docum
   const dead = await new Promise((res) => state2.client.cancel('nope', res));
   assert.equal(dead.error, 'timeout');
 });
+
+/* Pet 3.0 集成接缝（主 Agent；specs/smart-pet-config.md / specs/smart-pet-behavior.md / specs/smart-pet-quota-notify.md）：
+ * 行为/通知帧只透传给订阅者（{kind, data:原帧}），客户端不解析、不改自身库/配置状态；其它未知 kind 与
+ * 无 protocol:1 的帧仍静默丢弃；公开的 request() 走同一 pluginRequest + 看门通道（门面发 pet-lib-* 扩展动作用）。 */
+test('client: bhv/notify pushes pass through to subscribers verbatim; unknown kinds stay dropped; request() routes via pluginRequest', async () => {
+  const events = [];
+  const state = makeHarness({
+    handler: (req) => { if (req.action === 'pet-lib-bhv-get') req.done({ ok: true, protocol: 1, revision: 3, doc: {}, caps: { protocol: 1 } }); },
+  });
+  state.client.subscribe((m) => events.push(m));
+  const bhv = { protocol: 1, kind: 'bhv', bhvRevision: 3, sleep: { 'native:g': { state: 'asleep', epoch: 1, at: 1 } }, primarySpeaker: null };
+  const notify = { protocol: 1, kind: 'notify', event: 'goal', title: 't' };
+  state.client.onPush(bhv);
+  state.client.onPush(notify);
+  state.client.onPush({ protocol: 1, kind: 'mystery', x: 1 });
+  state.client.onPush({ kind: 'bhv' });
+  assert.deepEqual(events.map((e) => e.kind), ['bhv', 'notify'], '只透传 bhv/notify；未知 kind 与缺 protocol 的帧丢弃');
+  assert.strictEqual(events[0].data, bhv, '载荷原对象透传（字段解析与信任判定在各门面）');
+  assert.strictEqual(events[1].data, notify);
+  assert.equal(state.client.get().packages.length, 0, '透传帧不改客户端自身库状态');
+  const reply = await new Promise((resolve) => state.client.request('pet-lib-bhv-get', {}, resolve));
+  assert.deepEqual([reply.ok, reply.revision], [true, 3]);
+  assert.deepEqual([state.requests.length, state.requests[0].action, state.requests[0].extra], [1, 'pet-lib-bhv-get', {}]);
+});
