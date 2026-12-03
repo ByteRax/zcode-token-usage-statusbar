@@ -393,10 +393,11 @@ test('rule 19 lifecycle: dispose tears down the resize observer and leaves no rA
   const geo = countComposerRects(card);
   fakeClock(h, Date.now());
   h.runFrame();
-  const ro = h.ros[h.ros.length - 1];
-  assert.ok(ro && ro.targets.has(geo.ta), 'harness sanity: composer 已被 ResizeObserver 观察');
+  /* 整源夹具里宠物舞台、额度 chip 也各建自己的 ResizeObserver（进程级 / 各自归属）：track 的那一个按
+   * 「同时观察输入卡与其宿主」认领，不按创建顺序取最后一个 */
   const host = geo.ta.parentElement;
-  assert.ok(ro.targets.has(host), 'harness sanity: 卡片宿主已被观察');
+  const ro = h.ros.slice().reverse().find(r => r && r.targets.has(geo.ta) && r.targets.has(host));
+  assert.ok(ro, 'harness sanity: composer 与卡片宿主已被 track 的 ResizeObserver 观察');
   assert.equal(ro.disconnected, false);
   h.window.lifecycleTest.instances()[0].dispose();
   assert.equal(ro.disconnected, true, 'dispose 断开 track 的 ResizeObserver');
