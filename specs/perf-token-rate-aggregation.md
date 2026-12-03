@@ -74,6 +74,12 @@
   走临时 B 树排序），片内每会话行序 = 按 (model_id, provider_id) 升序，与原单会话查询一致；
   失败语义：某片查询抛错只记该片并回退逐任务路径，`_models_cost_from_rows` 异常同样回退，
   单任务隔离与「字段省略不显假 0」语义逐字保持。
+- 子代理逐模型速度映射也必须按 `session_id` 分桶一次再交给 `sub.list`。对 `S` 个子任务、
+  `K` 个有效速率分组和 `M` 个费用模型明细行，分桶、SID 取用及模型速率附加的总工作为
+  `O(S+K+M)`；不能让每个 `_sub_item` 重新扫描整张父级 `(session_id, lower_model)` 映射。
+  结果需与旧的按 SID 过滤参考映射逐字段一致，保留跨任务同模型的速率隔离与模型排序。
+  无效速率任务在父级映射非空时仍有费用模型行并带 `avg_tps: 0`；只有父级完全没有有效
+  速率时保持 `avg_tps` 字段省略。
 - **两处过滤条件核对结果：不一致，属既有口径，本批不统一、不改任何数字，留待维护者决策**
   （`tests/test_zusage_sublist_batch.py` 已把两侧现状各自钉住，将来要改必须是有意的）：
   - 单任务明细（`_sub_item`，原单任务查询与现批查询逐字同条件）：
@@ -91,6 +97,8 @@
   回退路径输出一致，`_turn_cost`/`scope_for` 不因缺列崩。
 - 0/1/12/48 任务矩阵：逐任务 SQL 数 12 → 9；模型、费用（含缺价模型 `wb-ghost-x` 走
   DEFAULT_RATES 兜底）、速率、排序逐项相等。
+- 48 个子任务共享同名模型并各有独立模型速率时，每个 `(session_id, model)` 分组仅投影
+  一次，`sub.list` 各任务的明细速率与逐 SID 参考计算一致，且不得串用别的任务速率。
 - 定向回归：test_token_rate、test_token_rate_db_override、test_statusbar_rate、
   test_statusbar_cost、test_speed_history、inject-subagent-turn-text、test_incremental_agg。
 - 性能预期（F3 主会话，合成基准）：`session_aggregate` ~65ms/14.6MB → 个位毫秒/百 KB 级；
