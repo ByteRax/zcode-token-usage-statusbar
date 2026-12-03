@@ -599,6 +599,46 @@ test('issue #658: a team selection keeps showing the selected family alone', () 
   assert.deepEqual([...b.__zuR.fams[0].names], ['bigmodel']);
 });
 
+test('reset tooltip renders the query status line (updated / querying / stale)', () => {
+  const t1 = RST_NOW + 30 * 3600e3;
+  /* 新鲜条目：显示「更新于」，不带查询中与已过期提示 */
+  let m = rstMirrorHarness();
+  m.push(rstMirror([t1], []));
+  rst(m.ui.btn).listeners.get('mouseenter')[0].call(rst(m.ui.btn));
+  let html = rstTipOf(m.h).innerHTML;
+  assert.match(html, /更新于 /);
+  assert.doesNotMatch(html, /查询中/);
+  assert.doesNotMatch(html, /部分数据已过期/);
+  rst(m.ui.btn).listeners.get('mouseleave')[0].call(rst(m.ui.btn));
+  /* busy 族：显示「查询中…」 */
+  m.push(rstMirror([t1], [], { busy: true }));
+  rst(m.ui.btn).listeners.get('mouseenter')[0].call(rst(m.ui.btn));
+  assert.match(rstTipOf(m.h).innerHTML, /查询中/);
+  rst(m.ui.btn).listeners.get('mouseleave')[0].call(rst(m.ui.btn));
+  /* stale 族：「更新于」之外追加「部分数据已过期，等待刷新」 */
+  m.push(rstMirror([t1], [], { stale: true }));
+  rst(m.ui.btn).listeners.get('mouseenter')[0].call(rst(m.ui.btn));
+  html = rstTipOf(m.h).innerHTML;
+  assert.match(html, /更新于 /);
+  assert.match(html, /部分数据已过期，等待刷新/);
+  rst(m.ui.btn).listeners.get('mouseleave')[0].call(rst(m.ui.btn));
+});
+
+test('issue #658: the status line describes the displayed group only', () => {
+  const { h, ui, push } = rstMirrorHarness();
+  const t1 = RST_NOW + 30 * 3600e3;
+  push(rstMirror([t1], [], { fetchedAt: RST_NOW - 1000 }),
+    rstMirror([t1], [], { fetchedAt: RST_NOW - 9 * 60000, stale: true, busy: true }));
+  const b = rst(ui.btn);
+  assert.equal(b.__zuR.fams.length, 1);
+  b.listeners.get('mouseenter')[0].call(b);
+  const html = rstTipOf(h).innerHTML;
+  assert.doesNotMatch(html, /查询中/);
+  assert.doesNotMatch(html, /部分数据已过期/);
+  assert.match(html, /更新于 /);
+  b.listeners.get('mouseleave')[0].call(b);
+});
+
 test('urgency bands: >3h calm green, 3h-30min mid yellow, <30min crit red with pulse class', () => {
   const h = harness(), ui = resetComposer(h);
   h.inject(); h.boot(); h.tick();

@@ -1311,6 +1311,8 @@
       });
       }
     }
+    /* 状态行 v581 起真正输出（v135 引入起一直只计算、从未拼进 tooltip，issue #658 审查顺带发现的
+     * 既有死代码）；只遍历展示中的组——被并入的镜像族忙/过期不冒泡到状态行。 */
     var footBusy = false, footStale = false, footAt = 0;
     for (var fi2 = 0; fi2 < v.fams.length; fi2++) {
       var fe = v.fams[fi2].entry;
@@ -1326,7 +1328,7 @@
       legend += '<span class="rst-lg"><i class="rst-dot ' + RST_BANDS[li].dotCls + '"></i>' + esc(RST_BANDS[li].text) + "</span>";
     }
     legend += "</div>";
-    out += '<div class="rst-note">' + legend +
+    out += '<div class="rst-note">' + (foot ? esc(foot) + "<br>" : "") + legend +
       L("徽标颜色按最快到期卡的剩余时间变化；每 2 分钟自动查询，有可用数据时切回窗口或悬停徽标立即拉新（30 秒防抖），倒计时按本机时钟推算。", "The badge color tracks the soonest card's time left; polled every 2 minutes, refreshed on window focus or hovering the badge when data is available (30s debounce); countdown computed locally.") + "<br>" +
       L("重置卡核销后立即把对应额度窗口恢复到 100%；到期未用自动作废。", "Using a card restores its quota window to 100% instantly; unused cards expire.") +
       ' <button type="button" class="rst-howto">' + L("如何重置", "How to reset") + "</button></div>";
