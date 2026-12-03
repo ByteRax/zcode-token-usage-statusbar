@@ -1348,20 +1348,31 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(report["resources"]["watchdog"], "degraded")
         self.assertIn("[注意] 注入的降级说明（测试）", err.getvalue())
 
+    @unittest.skipIf(os.name == "nt", "缺进程表降级只在 POSIX 判定（真实 Popen 不吃 POSIX 专属参数，不能钉 os.name）")
     def test_missing_process_table_is_reported_as_a_degradation_with_reason(self):
         # 只有「缺进程表」这一种降级时，degraded 也要给出原因文案，不能空着列表只写状态
-        # （降级判定只在 POSIX 生效：Windows 上进程表本来就不存在，不算降级——所以这里把 os.name 钉成 posix）
         target = Path(self._scratch.name) / "nops.json"
         self._patch("ps_table", return_value=None)
-        with mock.patch.object(check_all.os, "name", "posix"):
-            out, err = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = check_all.main(["--quick", "--report-json", str(target)])
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = check_all.main(["--quick", "--report-json", str(target)])
         self.assertEqual(code, 0)
         report = json.loads(target.read_text(encoding="utf-8"))
         self.assertEqual(report["resources"]["watchdog"], "degraded")
         self.assertEqual(report["resources"]["degraded"], ["取不到进程表（ps 不可用），内存看门狗已按降级运行"])
         self.assertIn("[注意] 取不到进程表", err.getvalue())
+
+    @unittest.skipIf(os.name != "nt", "Windows 上进程表本就不存在，不构成降级（守护 nt 侧的排除分支）")
+    def test_windows_without_a_process_table_is_not_counted_as_degraded(self):
+        target = Path(self._scratch.name) / "win-nops.json"
+        self._patch("ps_table", return_value=None)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = check_all.main(["--quick", "--report-json", str(target)])
+        self.assertEqual(code, 0)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(report["resources"]["watchdog"], "full", "Windows 没有进程表是常态，不算看门狗降级")
+        self.assertEqual(report["resources"]["degraded"], [])
 
 
 class CheckAllPythonRunnerParityTests(unittest.TestCase):
