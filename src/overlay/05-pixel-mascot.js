@@ -1852,6 +1852,35 @@
       if (typeof state.habDragY === "number") habOff.y = state.habDragY;
     }
     if (habOff.x || habOff.y) wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
+    /* v565 视口钳制：拖拽与恢复都不出窗口（4px 边距），防止把摆件拖丢；布局未就绪（rect 为 0）时限位延迟重试 */
+    var habClamp = function (nx, ny) {
+      try {
+        var r = wrap.getBoundingClientRect();
+        if (!r || !r.width || !r.height) return { x: nx, y: ny };
+        var vw = window.innerWidth || 0, vh = window.innerHeight || 0;
+        if (vw < r.width + 8 || vh < r.height + 8) return { x: nx, y: ny };
+        var bx = r.left - habOff.x, by = r.top - habOff.y;
+        nx = Math.max(Math.min(nx, vw - bx - r.width - 4), 4 - bx);
+        ny = Math.max(Math.min(ny, vh - by - r.height - 4), 4 - by);
+      } catch (eC) { }
+      return { x: nx, y: ny };
+    };
+    var habClampTries = 0;
+    var habClampRestore = function () {
+      if (!wrap.isConnected) return;
+      var cl = habClamp(habOff.x, habOff.y);
+      var r = null;
+      try { r = wrap.getBoundingClientRect(); } catch (eR) { }
+      if (r && r.width && (cl.x !== habOff.x || cl.y !== habOff.y)) {
+        habOff.x = cl.x; habOff.y = cl.y;
+        wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
+        if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
+        if (typeof persist === "function") try { persist(); } catch (e) { }
+        return;
+      }
+      if ((!r || !r.width) && habClampTries++ < 10 && typeof requestAnimationFrame === "function") requestAnimationFrame(habClampRestore);
+    };
+    if ((habOff.x || habOff.y) && typeof requestAnimationFrame === "function") requestAnimationFrame(habClampRestore);
     var dragSt = null;
     var habDown = function (ev) {
       if (ev.button !== undefined && ev.button !== 0) return;
@@ -1890,6 +1919,11 @@
           }
         }
       } catch (eH) { }
+      var clH = habClamp(nx, ny);
+      if (clH.x !== nx || clH.y !== ny) {
+        nx = clH.x; ny = clH.y;
+        wrap.style.transform = "translate(" + nx + "px," + ny + "px)";
+      }
       habOff.x = nx; habOff.y = ny;
     };
     var habUp = function (ev) {

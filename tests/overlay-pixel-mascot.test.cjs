@@ -981,6 +981,8 @@ test('R2-08: habitat drag machinery is present in the built slice (merge-loss gu
     'drag constraint walks up to the host input element');
   assert.ok(SRC.includes("Math.min(pL, pR, pU, pD)") || (SRC.includes('pL') && SRC.includes('pU')),
     'push-out resolves along the axis of least penetration');
+  assert.ok(SRC.includes('var habClamp =') && SRC.includes('habClampRestore'),
+    'drag and restore clamp the prop inside the viewport (merge-loss guard, v565)');
   const habRules = SRC.match(/\.zu-mascot-hab-wrap\{[^}]*\}/g) || [];
   assert.ok(habRules.some((r) => r.includes('bottom:0')),
     'habitat wrap sits at bottom:0 (overflow fix); native actors keep their own -1px');
