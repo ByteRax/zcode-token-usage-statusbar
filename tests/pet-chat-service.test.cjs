@@ -446,6 +446,31 @@ test("超大历史：读前按 PET_CHAT_FILE_MAX_BYTES 限界——不整读，�
   assert.equal(hist2.messages.length, 2);
 });
 
+test("历史文件恰等于 PET_CHAT_FILE_MAX_BYTES（2 MiB）照常读取；多 1 字节按超大处理", async () => {
+  const CAP = 2 * 1024 * 1024;   // 与 13-chat-service.cjs 的 PET_CHAT_FILE_MAX_BYTES 同值
+  const mk = (size) => {
+    const h = makeCtx({});
+    const file = histFile(h.root, KEY);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const doc = (t) => JSON.stringify({ schemaVersion: 1, petKey: KEY, messages: [{ role: "user", text: t, at: 1 }] });
+    let lo = 0, hi = size;
+    while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (Buffer.byteLength(doc("x".repeat(mid))) <= size) lo = mid; else hi = mid - 1; }
+    const body = doc("x".repeat(lo));
+    fs.writeFileSync(file, body + " ".repeat(size - Buffer.byteLength(body)));   // JSON 外空白补齐到精确字节数
+    assert.equal(fs.statSync(file).size, size);
+    return h;
+  };
+  const hEq = mk(CAP);
+  const r1 = await call(hEq.svc, "pet-lib-chat-history", { petKey: KEY });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.messages.length, 1, "恰等于上限：照常读取");
+  assert.ok(fs.existsSync(histFile(hEq.root, KEY)), "不备份");
+  const hOver = mk(CAP + 1);
+  const r2 = await call(hOver.svc, "pet-lib-chat-history", { petKey: KEY });
+  assert.equal(r2.messages.length, 0, "多 1 字节：按超大处理");
+  assert.ok(!fs.existsSync(histFile(hOver.root, KEY)), "超大文件被移走");
+});
+
 test("取消：窗口身份缺席按 invalid 拒绝，不退化成取消全部窗口在途（I-02）", async () => {
   let aborted = 0;
   const h = makeCtx({

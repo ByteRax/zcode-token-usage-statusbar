@@ -214,6 +214,8 @@ Copyright (c) 2026 xhwx —— 本项目自身的 MIT 许可文本见仓库根 [
 上述内容在本项目中均为独立编写的代码，不是上游源码的拷贝；物理参数按本项目舞台实测量纲重新标定。**未移植、也未随本项目分发**：该项目的任何 WebM、音频与品牌美术素材、独立桌宠窗口与第二套 Electron 进程链、明文 HTTP 定位与第三方接口首选等做法。上游许可文本（MIT）：
 
 ```
+MIT License
+
 Copyright (c) 2026 PC2005-cloud
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

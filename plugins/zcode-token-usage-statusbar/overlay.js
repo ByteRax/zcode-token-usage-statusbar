@@ -24064,14 +24064,16 @@ var zuPetQuota = (function () {
      * 动作（缓存优先、显式刷新走既有 TTL/熔断豁免），结果经下一帧 onFrame 回流并解除一次
      * 同档冷却。 */
     manualQuery: function (rec) {
-      if (sleeping(rec)) return;
+      // 回执：true = 已发出刷新；false = 睡眠 / 无来源 / 发送失败（调用方据此给中性提示）
+      if (sleeping(rec)) return false;
       var sid = st.sourceKey;
-      if (!sid) return;
+      if (!sid) return false;
       try {
         if (typeof pluginRequest === "function") pluginRequest("quota-refresh", { sourceId: sid }, null);
-      } catch (e) { return; }
+      } catch (e) { return false; }
       st.manualAt = nowMs();
       st.manualSource = sid;
+      return true;
     },
     previewSet: function (pct) {
       st.previewPct = typeof pct === "number" && isFinite(pct) && pct >= 0 ? pct : null;
@@ -27028,12 +27030,30 @@ var zuPetQuota = (function () {
                   zuPetBhv.say(rec, actor, "whisper", zuPetBhvLinePick(bhvPool, Math.floor(Math.random() * 997)), { mergeKey: "whisper" });
                 } else bhvNeutral();
               } else if (id === "quota") {
-                if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.manualQuery === "function") zuPetQuota.manualQuery(rec);
-                else bhvNeutral();
+                if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.manualQuery === "function") {
+                  // 没有可查的额度来源时给中性提示，不再静默无动作（真机验收实证）
+                  if (zuPetQuota.manualQuery(rec) === false) {
+                    zuPetBhv.say(rec, actor, "manual", bhvLangEn ? "No plan quota source is available yet." : "还没有可查看的套餐额度来源。", {});
+                  }
+                } else bhvNeutral();
               } else if (id === "weather") {
                 if (typeof zuPetEnv !== "undefined" && zuPetEnv) {
                   var bhvEnv = typeof zuPetEnv.cached === "function" ? zuPetEnv.cached() : null;
-                  if (bhvEnv && typeof zuPetEnv.showBubble === "function") zuPetEnv.showBubble(rec, bhvPk, bhvEnv);
+                  var bhvEnvSt = typeof zuPetEnv.status === "function" ? zuPetEnv.status() : null;
+                  if (bhvEnv && typeof zuPetEnv.showBubble === "function") {
+                    zuPetEnv.showBubble(rec, bhvPk, bhvEnv);   // 已有缓存：直接出天气泡
+                  } else if (bhvEnvSt && bhvEnvSt.ready && typeof zuPetEnv.query === "function") {
+                    // 已授权：按配置发起一次查询（用户显式点击），成功出天气泡、失败给中性提示
+                    var bhvWx = (typeof zuPetBhv.cfg === "function" && zuPetBhv.cfg() && zuPetBhv.cfg().weather) || {};
+                    zuPetEnv.query(bhvWx.mode === "ip" ? "ip" : "city", bhvWx.city || "", function (bhvWr) {
+                      var bhvWv = bhvWr && bhvWr.ok && typeof zuPetEnv.cached === "function" ? zuPetEnv.cached() : null;
+                      if (bhvWv && typeof zuPetEnv.showBubble === "function") zuPetEnv.showBubble(rec, bhvPk, bhvWv);
+                      else zuPetBhv.say(rec, actor, "manual", bhvLangEn ? "Weather is unavailable right now; try again later." : "天气暂时查不到，稍后再试。", {});
+                    });
+                  } else {
+                    // 未授权：指引到设置，不在菜单里隐式同意
+                    zuPetBhv.say(rec, actor, "manual", bhvLangEn ? "No weather yet: turn on weather query consent in Settings > Pixel mascot first." : "还没有天气数据：在 ⚙ → 像素伙伴 → 互动设置 里开启天气查询授权后再查。", {});
+                  }
                 } else bhvNeutral();
               } else if (typeof id === "string" && id.indexOf("anim:") === 0) {
                 if (bhvPk) zuPetBhv.requestAnim(rec, bhvPk, id.slice(5), 6000, { kind: "manual" });
@@ -28883,6 +28903,15 @@ var zuPetQuota = (function () {
           var bhvAwake = !(typeof zuPetBhv.isManualAsleep === "function" && zuPetBhv.isManualAsleep(zuMascotHoverActor));
           if (bhvAwake && typeof zuMascotCancelAllDrags === "function") { try { zuMascotCancelAllDrags(true); } catch (eCs) { } }
           zuPetBhv.setSleep(bhvPk2, bhvAwake);   // D §2：入睡先收口手势/飞行
+          return;
+        }
+        /* 和我聊天(T)：与菜单同名动作同义；睡着不聊天；聊天门面缺席才退回本地碎碎念 */
+        if (typeof zuPetBhv.isManualAsleep === "function" && zuPetBhv.isManualAsleep(zuMascotHoverActor)) return;
+        if (typeof zuPetChat !== "undefined" && zuPetChat && typeof zuPetChat.open === "function") {
+          var bhvAnchorT = null;
+          try { if (zuMascotHoverActor.el && zuMascotHoverActor.el.getBoundingClientRect) bhvAnchorT = zuMascotHoverActor.el.getBoundingClientRect(); } catch (eAt) { }
+          if (!bhvAnchorT) bhvAnchorT = { left: 0, top: 0, width: 0, height: 0 };
+          try { zuPetChat.open(bhvPk2, bhvAnchorT); } catch (eCh) { }
           return;
         }
         if (typeof ZU_PET_BHV_LINES !== "undefined" && ZU_PET_BHV_LINES && typeof zuPetBhvLinePick === "function") {

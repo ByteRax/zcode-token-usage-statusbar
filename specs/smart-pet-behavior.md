@@ -153,5 +153,5 @@ tick, previewSet, dispose }`。
 接线点按 A4a §14 行号：`zuMascotTick`（hidden 收口 + `tick(now)`）、`zuMascotApplyPhase` 末尾
 （`notifyPhase`）、`zuMascotRenderActor` 姿态级联顶部（睡眠 gating）、`onDown`（睡眠单击只唤醒、
 不计连击）、`onContextMenu`（换 `zuPetMenu`，菜单打开 `menuOpen(rec,true)` 并取消拖拽）、
-`zuMascotBindInput`（键盘 T/S）、`zuMascotDisposeCore`/`onVisibilityResume`（hidden/dispose）。
+`zuMascotBindInput`（键盘 T/S：T = 和我聊天，与菜单同名动作同义，睡着不响应，聊天门面缺席才退回本地碎碎念；S = 睡觉/醒来，与菜单共用 `setSleep`；真机验收实证 T 曾只出碎碎念，与菜单文案不符，v576 改为开聊天）、`zuMascotDisposeCore`/`onVisibilityResume`（hidden/dispose）。右键菜单的「查看额度」在无可查来源时、「查询天气」在未授权（指引去设置）/已授权但查询失败时都给中性提示泡，不静默无动作；菜单里的天气查询只在已授权时按配置发起。
 本轮不改这些文件；片段已按当前源码变量名写好，可直接落地。

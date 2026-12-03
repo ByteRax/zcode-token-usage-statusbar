@@ -193,14 +193,21 @@ test('runtime: previewSet 合成预览视图优先直至清除；真实帧事件
   assert.equal(st.q.view().windows[0].key, 'fiveHour');
 });
 
+test('runtime: manualQuery 无额度来源时回 false 且不发请求', () => {
+  const st = makeHarness({ withBhv: true });
+  st.q.start();                      // 从未收到额度帧：没有来源
+  assert.equal(st.q.manualQuery(null), false, '无来源：false（菜单给「还没有可查看的套餐额度来源」）');
+  assert.deepEqual(st.requests, []);
+});
+
 test('runtime: manualQuery 睡眠禁用；醒着经 quota-refresh 复用既有链并解除一次冷却', () => {
   const st = makeHarness({ withBhv: true, sleeping: true });
   st.q.start();
   st.onFrame(quotaFrame(50), FRAME);
-  st.q.manualQuery(null);
+  assert.equal(st.q.manualQuery(null), false, '睡眠中手动查询禁用（回执 false，菜单据此给中性提示）');
   assert.deepEqual(st.requests, [], '睡眠中手动查询禁用');
   st.sleeping = false;
-  st.q.manualQuery(null);
+  assert.equal(st.q.manualQuery(null), true, '醒着发出刷新（回执 true）');
   assert.equal(st.requests.length, 1);
   assert.equal(st.requests[0].action, 'quota-refresh');
   assert.equal(st.requests[0].extra.sourceId, 'bigmodel');

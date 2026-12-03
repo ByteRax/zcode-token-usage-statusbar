@@ -134,14 +134,16 @@ var zuPetQuota = (function () {
      * 动作（缓存优先、显式刷新走既有 TTL/熔断豁免），结果经下一帧 onFrame 回流并解除一次
      * 同档冷却。 */
     manualQuery: function (rec) {
-      if (sleeping(rec)) return;
+      // 回执：true = 已发出刷新；false = 睡眠 / 无来源 / 发送失败（调用方据此给中性提示）
+      if (sleeping(rec)) return false;
       var sid = st.sourceKey;
-      if (!sid) return;
+      if (!sid) return false;
       try {
         if (typeof pluginRequest === "function") pluginRequest("quota-refresh", { sourceId: sid }, null);
-      } catch (e) { return; }
+      } catch (e) { return false; }
       st.manualAt = nowMs();
       st.manualSource = sid;
+      return true;
     },
     previewSet: function (pct) {
       st.previewPct = typeof pct === "number" && isFinite(pct) && pct >= 0 ? pct : null;

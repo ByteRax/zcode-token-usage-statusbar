@@ -1149,3 +1149,98 @@ test('integration: 睡姿——映射命中但扩展动作尚未挂载（位图�
   assert.equal(actor.bhvSleepStatic, false);
   h.ctx.zuMascotDispose();
 });
+
+test('integration: 键盘 T 与菜单「和我聊天(T)」同义——打开聊天浮窗（带 actor 锚点），不出碎碎念；睡着不响应；门面缺席才退回碎碎念', () => {
+  const h = createHarness({ roster: { g: 1 } });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const actor = rec.actors.find((a) => !a.entry);
+  const bhv = h.ctx.zuPetBhv;
+  const enter = actor.el._listeners.find((e) => e.type === 'pointerenter').fn;
+  const kd = h.docListeners.find((e) => e.type === 'keydown').fn;
+  const press = (key) => kd(Object.assign({ key, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, isComposing: false, target: { tagName: 'BODY' }, preventDefault() { this.pd = true; } }));
+  const opens = [];
+  h.ctx.zuPetChat = { open(pk, anchor) { opens.push({ pk, anchor }); return {}; } };
+  enter();
+  press('t');
+  assert.deepEqual(opens.map((o) => o.pk), ['native:g'], 'T 打开聊天，petKey = 悬停 actor 的键');
+  assert.ok(opens[0].anchor && typeof opens[0].anchor === 'object', '带 actor 锚点矩形（与菜单路径同款）');
+  assert.equal(bhv.__calls.say.length, 0, '不再出碎碎念泡');
+  press('T');
+  assert.equal(opens.length, 2, '大写 T 同义');
+  // 睡着不响应（菜单里「和我聊天」在睡眠态同样禁用）
+  bhv.__setSleep('native:g', true, 'loop');
+  press('t');
+  assert.equal(opens.length, 2, '睡着不聊天');
+  assert.equal(bhv.__calls.say.length, 0);
+  // 门面缺席：退回本地碎碎念（零抛错）
+  bhv.__setSleep('native:g', false, 'awake');
+  h.ctx.zuPetChat = undefined;
+  press('t');
+  assert.equal(bhv.__calls.say.length, 1, '无聊天门面时 T 出碎碎念泡');
+  assert.equal(bhv.__calls.say[0].kind, 'whisper');
+  h.ctx.zuMascotDispose();
+});
+
+test('integration: 菜单「查看额度」无可查来源、「查询天气」未授权 / 已授权 —— 都有可见反馈，不静默无动作', () => {
+  const h = createHarness({ roster: { g: 1 } });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const actor = rec.actors.find((a) => !a.entry);
+  const bhv = h.ctx.zuPetBhv;
+  const menu = h.ctx.zuPetMenu;
+  const cm = actor.el._listeners.find((e) => e.type === 'contextmenu').fn;
+  cm({ preventDefault() {}, stopPropagation() {}, clientX: 5, clientY: 5 });
+  const onSelect = menu.__opens[menu.__opens.length - 1].onSelect;
+  const lastSay = () => bhv.__calls.say[bhv.__calls.say.length - 1];
+
+  // 查看额度：manualQuery 回 false → 中性提示；回 true → 不出泡
+  let qRet = false;
+  h.ctx.zuPetQuota = { manualQuery() { return qRet; } };
+  onSelect('quota');
+  assert.equal(bhv.__calls.say.length, 1, '无可查来源时给提示泡');
+  assert.ok(/额度来源/.test(lastSay().text), lastSay().text);
+  assert.equal(lastSay().rec, rec);
+  qRet = true;
+  onSelect('quota');
+  assert.equal(bhv.__calls.say.length, 1, '刷新已发出时不重复提示');
+
+  // 查询天气：未授权 → 指引去设置，零请求
+  const env = { calls: [], cached: () => null };
+  env.status = () => ({ ready: false });
+  env.query = (mode, city, cb) => { env.calls.push({ mode, city }); env.pend = cb; };
+  env.showBubble = (r, pk, view) => { env.calls.push({ bubble: pk, temp: view && view.temp }); };
+  h.ctx.zuPetEnv = env;
+  onSelect('weather');
+  assert.equal(env.calls.length, 0, '未授权不发起任何查询');
+  assert.ok(/天气查询授权/.test(lastSay().text), lastSay().text);
+
+  // 已授权 + 有缓存：直接出天气泡
+  env.cached = () => ({ temp: 21 });
+  onSelect('weather');
+  assert.deepEqual(env.calls, [{ bubble: 'native:g', temp: 21 }], '有缓存直接出泡');
+  assert.equal(bhv.__calls.say.length, 2, '有缓存不出提示泡');
+
+  // 已授权 + 无缓存：按配置发起一次查询；成功出天气泡，失败给中性提示
+  env.status = () => ({ ready: true });
+  let view = null;
+  env.cached = () => view;
+  bhv.__cfg.weather = { mode: 'city', city: '北京' };
+  onSelect('weather');
+  assert.deepEqual(env.calls[1], { mode: 'city', city: '北京' }, '按 sidecar 配置发起');
+  view = { temp: 8 };
+  env.pend({ ok: true });
+  assert.deepEqual(env.calls[2], { bubble: 'native:g', temp: 8 }, '成功后出天气泡');
+  assert.equal(bhv.__calls.say.length, 2, '查询成功不出提示');
+  view = null;
+  onSelect('weather');
+  env.pend({ ok: false });
+  assert.ok(/天气暂时查不到/.test(lastSay().text), lastSay().text);
+  bhv.__cfg.weather = { mode: 'ip', city: null };
+  onSelect('weather');
+  assert.deepEqual(env.calls[env.calls.length - 1], { mode: 'ip', city: '' }, 'ip 模式不带城市');
+  env.pend({ ok: false });
+  h.ctx.zuMascotDispose();
+});
