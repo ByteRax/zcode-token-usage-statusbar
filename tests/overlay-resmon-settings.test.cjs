@@ -1013,6 +1013,25 @@ test('拖拽排序：drop 换位写 metricOrder；交互控件上 dragstart 被�
   assert.equal(ctx2.ctx.__doc.removed.filter((r) => r[0] === 'dragstart').length, 1);
 });
 
+test('dragstart 非本方元素不拦截（issue #629：宿主文件树→输入框的 HTML5 DnD 不被 document 级捕获打断）', () => {
+  const { ctx, __doc } = mkctx();
+  ctx.zuRcSetDndBind();
+  const dragstart = ctx.__doc.listeners.find((l) => l[0] === 'dragstart')[1];
+  // 宿主文件树节点等非 .zu-rc-mrow 目标：绝不 preventDefault（capture 监听一旦在起拖阶段拦截，全局拖拽被取消）
+  const foreign = elStub({ cls: 'file-tree-node' });   // closest 恒 null，非本方行
+  let preventedForeign = false;
+  dragstart({ target: foreign, preventDefault() { preventedForeign = true; }, dataTransfer: { effectAllowed: '', setData() { } } });
+  assert.equal(preventedForeign, false, '非本方行的 dragstart 不得 preventDefault');
+  // 未进入拖拽态：紧随的 dragover 在本方行上不接管（不 preventDefault、不加高亮）
+  const dragover = ctx.__doc.listeners.find((l) => l[0] === 'dragover')[1];
+  const row = elStub({ cls: 'zu-rc-mrow', attrs: { 'data-zu-rc-mid': 'cpu' } });
+  row.closest = (sel) => (sel === '.zu-rc-mrow' ? row : null);
+  let preventedOver = false;
+  dragover({ target: row, preventDefault() { preventedOver = true; }, dataTransfer: { dropEffect: '' } });
+  assert.equal(preventedOver, false);
+  assert.ok(!row.classList.contains('zu-rc-drag-over'));
+});
+
 test('store 订阅：sync 挂载一次；stale 回调自摘；dispose 全清', () => {
   const { ctx, calls } = mkctx();
   const panel = panelStub({});
