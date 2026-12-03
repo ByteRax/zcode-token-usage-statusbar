@@ -20,7 +20,7 @@ const PET_LIB_MAX_TASKS = 2;
 const PET_LIB_TASKS_PER_WC = 1;
 const PET_LIB_TOKENS_PER_WC = 4;     /* 计划令牌每窗/全局上限：令牌可携带本地导入缓冲（≤16MiB），不能无限囤积 */
 const PET_LIB_TOKENS_MAX = 16;
-const PET_LIB_PROVIDERS = ["awesome-codex-pet", "petdex"];
+const PET_LIB_PROVIDERS = ["awesome-codex-pet", "petdex", "codex-pet-share"];
 const PET_LIB_ACP_API_HOST = "api.github.com";
 const PET_LIB_SHA_RE = /^[0-9a-f]{64}$/;
 
@@ -55,6 +55,9 @@ function petLibAcpRawRoute(ref) {
 const PET_LIB_ACP_API_ROUTE = { hosts: [PET_LIB_ACP_API_HOST], pathRe: /^\/repos\/legeling\/awesome-codex-pet\/commits\/main$/ };
 const PET_LIB_ACP_API_COMMIT_URL = "https://" + PET_LIB_ACP_API_HOST + "/repos/legeling/awesome-codex-pet/commits/main";
 const PET_LIB_PETDEX_SCRIPT_ROUTE = { hosts: ["petdex.dev"], pathRe: /^\/install\/[a-z0-9][a-z0-9-]{0,127}$/ };
+const PET_LIB_SHARE_API_ROUTE = { hosts: ["codex-pets.net"], pathRe: /^\/api\/pets\/[a-z0-9][a-z0-9-]{0,127}\/share-data$/ };
+const PET_LIB_SHARE_DL_ROUTE = { hosts: ["codex-pets.net"], pathRe: /^\/api\/pets\/[a-z0-9][a-z0-9-]{0,127}\/download$/ };
+const PET_LIB_SHARE_API_BASE = "https://codex-pets.net";   // 固定常量（PROVIDERS["codex-pet-share"].apiBase 同源）
 const PET_LIB_PETDEX_ASSET_ROUTE = { hosts: ["assets.petdex.dev"], pathRe: /^\// };
 
 function petLibNewToken() { return petCrypto.randomBytes(18).toString("base64url"); }
@@ -266,6 +269,7 @@ function createPetLibrary(deps) {
 
   function resolveOnline(entry, signal, wc) {
     if (entry.provider === "awesome-codex-pet") return resolveAcp(entry, signal, wc);
+    if (entry.provider === "codex-pet-share") return resolveShare(entry, signal);
     return resolvePetdex(entry, signal, wc);
   }
 
@@ -324,6 +328,38 @@ function createPetLibrary(deps) {
     });
   }
 
+  /* codex-pets.net（npm codex-pets 0.3.0 实证）：share-data → {pet:{id, downloadUrl?, displayName, ...}}；
+   * pet.id 必须与请求 slug 严格一致；downloadUrl 只认同站绝对 https URL 或 / 开头相对路径，
+   * 缺省回 /api/pets/<id>/download。无上游校验和 → warnings=["no_upstream_checksum"]（petdex 同款）。 */
+  function resolveShare(entry, signal) {
+    const shareUrl = PET_LIB_SHARE_API_BASE + "/api/pets/" + entry.id + "/share-data";
+    return fetchBounded(shareUrl, {
+      route: PET_LIB_SHARE_API_ROUTE, limitBytes: petFetchLimitBytes("manifest"), signal: signal,
+    }).then(function (res) {
+      const obj = parsePetJson(res.bytes.toString("utf8"));
+      const pet = obj && typeof obj === "object" && !Array.isArray(obj) ? obj.pet : null;
+      if (!pet || typeof pet !== "object" || typeof pet.id !== "string" || pet.id !== entry.id) throw petErr("bad_json", "pet.id");
+      let dl = typeof pet.downloadUrl === "string" && pet.downloadUrl ? pet.downloadUrl : "/api/pets/" + entry.id + "/download";
+      if (/^https:\/\/codex-pets\.net\//i.test(dl)) {
+        let du;
+        try { du = new URL(dl); } catch (e) { throw petErr("bad_json", "downloadUrl"); }
+        dl = du.pathname + (du.search || "");
+      } else if (dl.charCodeAt(0) !== 47) {
+        throw petErr("bad_json", "downloadUrl");
+      }
+      if (!/^\/api\/pets\/[a-z0-9][a-z0-9-]{0,127}\/download$/.test(dl.split("?")[0])) throw petErr("bad_json", "downloadUrl");
+      entry.manifestUrl = PET_LIB_SHARE_API_BASE + dl;
+      entry.format = typeof pet.spriteVersionNumber === "number" ? pet.spriteVersionNumber : null;
+      entry.displayName = typeof pet.displayName === "string" ? pet.displayName : null;
+      entry.author = typeof pet.ownerName === "string" ? pet.ownerName : null;
+      entry.license = null;
+      entry.manifestBytes = 0;
+      entry.bytes = { manifest: null, atlas: null };
+      entry.warnings = ["no_upstream_checksum"];
+      return entry;
+    });
+  }
+
   /* ---------- install 资产获取 ---------- */
 
   function makeProgressReporter(task, wc) {
@@ -360,6 +396,20 @@ function createPetLibrary(deps) {
   }
 
   function acquireOnlineAssets(entry, task, wc) {
+    if (entry.provider === "codex-pet-share") {
+      /* 单 ZIP 双件：pet.json + spritesheet.webp（petZipRead 复用本地导入的安全解包与成对校验） */
+      task.totalKnown = null;
+      task.totalExpected = null;
+      task.baseReceived = 0;
+      return fetchWithProgress(entry.manifestUrl, {
+        route: PET_LIB_SHARE_DL_ROUTE, limitBytes: petFetchLimitBytes("zip"),
+      }, task, wc, 0, null).then(function (zres) {
+        entry.manifestBytes = zres.bytes.length;
+        const zip = petZipRead(zres.bytes);
+        if (zip.atlasName !== "spritesheet.webp") throw petErr("bad_zip", zip.atlasName);
+        return { manifestBuf: Buffer.from(zip.manifestText, "utf8"), atlasBuf: zip.atlas, atlasExt: "webp", atlasName: "spritesheet.webp" };
+      });
+    }
     if (entry.provider === "awesome-codex-pet") {
       const base = "https://raw.githubusercontent.com/legeling/awesome-codex-pet/" + entry.ref + "/pets/" + entry.id + "/";
       task.totalExpected = entry.bytes.manifest + entry.bytes.atlas;

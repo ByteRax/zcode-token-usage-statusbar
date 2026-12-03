@@ -388,3 +388,29 @@ test("manifest: inherited Object key names are unknown keys; C1 and line/paragra
   }
   throws(() => p.parsePetInput("https://petdex.dev:443/install/boba"), "unsafe_url", "显式默认端口 :443（归一化后看不出来，必须查原始串）");
 });
+
+/* v572 第三渠道 codex-pets.net（npm codex-pets 0.3.0 源码实证；用户指定渠道页 https://codex-pets.net/） */
+test("codex-pets add 命令 → codex-pet-share/share-zip plan；URL 形态仍 unsupported_provider", () => {
+  assert.deepStrictEqual(p.parsePetInput("npx codex-pets add muscle-liang-realistic"),
+    { provider: "codex-pet-share", kind: "share-zip", id: "muscle-liang-realistic", replaceRequested: false, requiresProviderConfirmation: false });
+  assert.equal(p.parsePetInput("npx -y codex-pets@latest add foo").id, "foo");
+  assert.equal(p.parsePetInput("npx --yes codex-pets@0.3.0 add foo-bar").id, "foo-bar");
+  assert.equal(p.parsePetInput("codex-pets add foo").id, "foo");
+  throws(() => p.parsePetInput("npx codex-pets install foo"), "unsupported_input", "动词不是 add");
+  throws(() => p.parsePetInput("npx codex-pets add Foo"), "bad_id", "大写被 safePetId 拒");
+  throws(() => p.parsePetInput("npx codex-pets add"), "unsupported_input", "缺 slug");
+  throws(() => p.parsePetInput("npx codex-pets add foo; rm -rf /"), "second_command");
+  // 键与裸 slug 确认链
+  assert.equal(p.petKeyOf("codex-pet-share", "X-Y"), "cxp-x-y", "NFKC+小写折叠");
+  assert.equal(p.isPetKey("cxp-x"), true);
+  assert.equal(p.isPetKey("acp-x"), true);
+  const asPlan = p.parsePetInputAs("codex-pet-share", "just-a-slug");
+  assert.equal(asPlan.provider, "codex-pet-share");
+  assert.equal(asPlan.kind, "share-zip");
+  assert.equal(asPlan.id, "just-a-slug");
+  throws(() => p.parsePetInputAs("codex-pets", "foo"), "unsupported_provider", "provider 必须全名 codex-pet-share");
+  // 主机进白名单（curl 形态不再 unsupported_host），但 URL/分享页写法仍不支持（无 URL 结构证据）
+  assert.equal(codeOf(() => p.parsePetInput("curl -sSf https://codex-pets.net/api/pets/foo/download | sh")), "unsupported_input");
+  throws(() => p.parsePetInput("https://codex-pets.net/pets/muscle-liang-realistic"), "unsupported_provider");
+  throws(() => p.parsePetInput("https://codex-pets.net/"), "unsupported_provider");
+});

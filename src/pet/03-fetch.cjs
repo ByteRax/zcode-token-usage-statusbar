@@ -17,6 +17,7 @@ const PET_FETCH_LIMITS = {
   manifestBytes: 256 * 1024,
   scriptBytes: 2 * 1024 * 1024,
   atlasBytes: 16 * 1024 * 1024,
+  zipBytes: 20 * 1024 * 1024,   // codex-pet-share：单 ZIP 含 manifest+atlas（store 压缩=两者之和+开销）
 };
 const PET_FETCH_UA = "zcode-token-usage-statusbar-pet-library";
 const PETDEX_REFERER = "https://petdex.dev/";
@@ -29,6 +30,7 @@ function petFetchLimitBytes(kind) {
   if (kind === "manifest") return PET_FETCH_LIMITS.manifestBytes;
   if (kind === "script") return PET_FETCH_LIMITS.scriptBytes;
   if (kind === "atlas") return PET_FETCH_LIMITS.atlasBytes;
+  if (kind === "zip") return PET_FETCH_LIMITS.zipBytes;
   return 0;
 }
 
