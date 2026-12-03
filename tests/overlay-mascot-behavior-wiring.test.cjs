@@ -111,7 +111,7 @@ function matches(el, sel) {
     if (p === '.zu-mascot-free' && el.className.split(/\s+/).includes('zu-mascot-free')) return true;
     if (p === '.zu-mascot-actor' && el.className.split(/\s+/).includes('zu-mascot-actor')) return true;
     if (p === '.zu-mascot-canvas' && el.className.split(/\s+/).includes('zu-mascot-canvas')) return true;
-    if (p === '.zu-settings' && el.className.split(/\s+/).includes('zu-settings')) return true;
+    if (p === '.zusage-panel.zu-settings.open') return ['zusage-panel', 'zu-settings', 'open'].every((c) => el.className.split(/\s+/).includes(c));
     if (p === '.zu-compact-dlg' && el.className.split(/\s+/).includes('zu-compact-dlg')) return true;
     if (p === '.zu-pet3-dlg' && el.className.split(/\s+/).includes('zu-pet3-dlg')) return true;
     if (p === 'style.zu-mascot-style' && el.tagName === 'STYLE' && el.className.split(/\s+/).includes('zu-mascot-style')) return true;
@@ -841,49 +841,112 @@ test('wiring §6: 键盘门——悬停才生效、文本输入/修饰键/IME/mo
   kd(mk({ metaKey: true }));
   kd(mk({ shiftKey: true }));
   kd(mk({ isComposing: true }));
-  const dlg = makeEl('DIV', { className: 'zu-settings' });
+  // modal 门只认打开态：设置面板开过一次后节点常驻 DOM（关闭只摘 .open），关闭态不得挡 T/S（真机回归）
+  bhv.__setSleep('native:g', false, 'awake');
+  const closed = makeEl('DIV', { className: 'panel zu-settings zusage-panel' });
+  h.body.appendChild(closed);
+  kd(mk({}));
+  assert.deepEqual(bhv.__calls.setSleep[2], { pk: 'native:g', asleep: true }, '关闭态设置面板留在 DOM：S 照常生效');
+  bhv.__setSleep('native:g', false, 'awake');
+  kd(mk({ key: 't' }));
+  assert.equal(bhv.__calls.say.length, 2, '关闭态设置面板留在 DOM：T 照常出碎碎念泡');
+  const dlg = makeEl('DIV', { className: 'panel zu-settings zusage-panel open' });
   h.body.appendChild(dlg);
   kd(mk({}));
+  kd(mk({ key: 't' }));
   h.body.removeChild(dlg);
-  const dlg2 = makeEl('DIV', { className: 'zu-pet3-dlg' });
+  assert.equal(bhv.__calls.setSleep.length, 3, '打开态设置面板在场：S 不生效');
+  assert.equal(bhv.__calls.say.length, 2, '打开态设置面板在场：T 不生效');
+  h.body.removeChild(closed);
+  const dlg2 = makeEl('DIV', { className: 'zu-compact-dlg' });
   h.body.appendChild(dlg2);
   kd(mk({}));
+  kd(mk({ key: 't' }));
   h.body.removeChild(dlg2);
-  assert.equal(bhv.__calls.setSleep.length, 2, '以上门全部拦截');
+  const dlg3 = makeEl('DIV', { className: 'zu-pet3-dlg' });
+  h.body.appendChild(dlg3);
+  kd(mk({}));
+  kd(mk({ key: 't' }));
+  h.body.removeChild(dlg3);
+  assert.equal(bhv.__calls.setSleep.length, 3, '以上门全部拦截');
+  assert.equal(bhv.__calls.say.length, 2, '紧凑弹窗 / 宠物对话框在场：T 不生效');
 
   leave();
   assert.equal(h.ctx.zuMascotHoverActor, null, 'leave 清空悬停 actor');
   kd(mk({}));
-  assert.equal(bhv.__calls.setSleep.length, 2);
+  assert.equal(bhv.__calls.setSleep.length, 3);
+  assert.equal(bhv.__calls.say.length, 2, '离开后 T 不生效');
 
   // Enter 既有路径不受影响（onInput 消费斜杠姿态）
   kd(mk({ key: 'Enter', target: { tagName: 'BODY', textContent: '/compact' } }));
   h.ctx.zuMascotDispose();
 });
 
-test('wiring §6b: 键盘打开菜单（ContextMenu 键 / Shift+F10），opener 传打开前焦点元素', () => {
+test('wiring §6b: 键盘打开菜单（ContextMenu 键 / Shift+F10）走文档级、仅悬停时生效，opener 传打开前焦点元素', () => {
   const h = createHarness({ roster: { g: 1 } });
   h.ctx.zuMascotBoot();
   h.ctx.zuMascotNotify(h.composer);
   const rec = [...h.ctx.zuMascotStages.values()][0];
   const actor = rec.actors.find((a) => !a.entry);
   const menu = h.ctx.zuPetMenu;
-  const mkKey = actor.el._listeners.find((e) => e.type === 'keydown');
-  assert.ok(mkKey, 'actor 挂了键盘打开监听');
+  // 伙伴节点不可聚焦：不再把 keydown 绑在节点上（真机上永远收不到按键），改由文档级监听按悬停 actor 分发
+  assert.equal(actor.el._listeners.some((e) => e.type === 'keydown'), false, 'actor 不再自挂 keydown');
+  assert.equal(typeof actor.menuKeyOpen, 'function', 'actor 登记键盘开菜单入口');
+  const kd = h.docListeners.find((e) => e.type === 'keydown').fn;
+  const enter = actor.el._listeners.find((e) => e.type === 'pointerenter').fn;
+  const leave = actor.el._listeners.find((e) => e.type === 'pointerleave').fn;
+  const mk = (over) => Object.assign({ key: 'ContextMenu', shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, isComposing: false, target: { tagName: 'BODY' }, pd: false, sd: false, preventDefault() { this.pd = true; }, stopPropagation() { this.sd = true; } }, over);
   const openerEl = makeEl('DIV');
   h.ctx.document.body.appendChild(openerEl);
   h.setActiveElement(openerEl);
-  mkKey.fn({ key: 'ContextMenu', shiftKey: false, preventDefault() {}, stopPropagation() {} });
-  assert.equal(menu.__opens.length, 1, 'ContextMenu 键打开');
+
+  kd(mk({})); kd(mk({ key: 'F10', shiftKey: true }));
+  assert.equal(menu.__opens.length, 0, '未悬停：不打开、不消费');
+
+  enter();
+  const ev1 = mk({});
+  kd(ev1);
+  assert.equal(menu.__opens.length, 1, '悬停时 ContextMenu 键打开');
   assert.equal(menu.__opens[0].opener, openerEl, 'opener 是打开前焦点元素');
   assert.equal(rec.menuYield, true);
+  assert.equal(ev1.pd && ev1.sd, true, '命中才消费');
 
-  mkKey.fn({ key: 'F10', shiftKey: true, preventDefault() {}, stopPropagation() {} });
+  // 门：文本输入、修饰键、IME、modal 不开
+  kd(mk({ target: { tagName: 'TEXTAREA' } }));
+  kd(mk({ target: { isContentEditable: true } }));
+  kd(mk({ ctrlKey: true }));
+  kd(mk({ isComposing: true }));
+  const dlg = makeEl('DIV', { className: 'panel zu-settings zusage-panel open' });
+  h.body.appendChild(dlg);
+  kd(mk({ key: 'F10', shiftKey: true }));
+  h.body.removeChild(dlg);
+  assert.equal(menu.__opens.length, 1, '文本输入/修饰键/IME/设置面板在场：不开');
+
+  const ev2 = mk({ key: 'F10', shiftKey: true });
+  kd(ev2);
   assert.equal(menu.__opens.length, 2, 'Shift+F10 也打开（单例自动关旧）');
+  assert.equal(ev2.pd && ev2.sd, true);
 
-  mkKey.fn({ key: 'F10', shiftKey: false, preventDefault() {}, stopPropagation() {} });
+  const ev3 = mk({ key: 'F10', shiftKey: false });
+  kd(ev3);
   assert.equal(menu.__opens.length, 2, '裸 F10 不打开');
+  assert.equal(ev3.pd || ev3.sd, false, '非开菜单键不消费');
+
+  // 关闭态设置面板常驻 DOM：不挡
+  const closed = makeEl('DIV', { className: 'panel zu-settings zusage-panel' });
+  h.body.appendChild(closed);
+  kd(mk({}));
+  assert.equal(menu.__opens.length, 3, '关闭态设置面板留在 DOM：照常打开');
+  h.body.removeChild(closed);
+
+  leave();
+  kd(mk({}));
+  assert.equal(menu.__opens.length, 3, '离开后不再响应');
+
+  // 生命周期：actor cleanup 摘登记
+  enter();
   h.ctx.zuMascotDispose();
+  assert.equal(actor.menuKeyOpen, null, 'cleanup 清掉键盘开菜单登记');
 });
 
 /* ---------- §6c 悬停引用与 §7 生命周期 ---------- */

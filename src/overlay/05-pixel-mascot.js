@@ -1272,6 +1272,16 @@
     try { actor.adapter.hover(allow, Date.now()); } catch (e) { }
   }
 
+  function zuMascotBhvModalOpen() {
+    // Pet 3.0 键盘门的 modal 判定：设置面板只认打开态——它首次打开后节点常驻 DOM（关闭只摘 .open），
+    // 按节点在否判会让 T/S 在用户开过一次设置后永久失效（隔离实例实证）。
+    try {
+      return !!(typeof document !== "undefined" && document.querySelector &&
+        (document.querySelector(".zusage-panel.zu-settings.open") || document.querySelector(".zu-compact-dlg") ||
+         document.querySelector(".zu-pet3-dlg")));
+    } catch (e) { return false; }
+  }
+
   function zuMascotDiagActors() {
     // 诊断探针 actorCount 归本分片维护（合同 §10.2）：原地更新，不替换 __zusageDiag 引用。
     try {
@@ -2175,22 +2185,16 @@
       if (rec.isPreview) return;
       zuPetMenuOpenThis(null);
     };
-    // 键盘打开菜单（B-integration §6）：contextmenu 键 / Shift+F10，opener 传打开前焦点元素
-    var onMenuKey = function (ev) {
-      if (!ev) return;
-      var isOpenKey = ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey);
-      if (!isOpenKey) return;
-      if (ev.preventDefault) ev.preventDefault();
-      if (ev.stopPropagation) ev.stopPropagation();
-      var bhvOpener = null;
+    // 键盘打开菜单（B-integration §6，contextmenu 键 / Shift+F10）在文档级 onKeyDown 里按悬停 actor 分发：
+    // 伙伴节点不可聚焦，绑在节点上的 keydown 在真实宿主里收不到按键（隔离实例实证）。opener 传打开前焦点元素。
+    actor.menuKeyOpen = function () {
+      var bhvOpener = el;
       try {
-        bhvOpener = (typeof document !== "undefined" && document.activeElement &&
-          document.activeElement !== document.body) ? document.activeElement : el;
+        if (typeof document !== "undefined" && document.activeElement && document.activeElement !== document.body) bhvOpener = document.activeElement;
       } catch (eOe) { bhvOpener = el; }
       zuPetMenuOpenThis(bhvOpener);
     };
     el.addEventListener("contextmenu", onContextMenu);
-    el.addEventListener("keydown", onMenuKey);
     el.addEventListener("pointerdown", onDown);
     el.addEventListener("pointercancel", onDragCancel);
     el.addEventListener("lostpointercapture", onDragCancel);
@@ -2202,6 +2206,7 @@
       actor.cleanup = function () {
         zuMascotSlingUiRemove(actor);
         if (zuMascotHoverActor === actor) zuMascotHoverActor = null;   // 键盘 T/S 门：防悬空引用（C §6）
+        actor.menuKeyOpen = null;
         // 菜单打开期间 actor 被销毁：菜单不认识 actor 生命周期，这里代为关闭（B-integration §6 要点 4）
         if (zuMascotMenuActor === actor && typeof zuPetMenu !== "undefined" && zuPetMenu &&
             typeof zuPetMenu.close === "function") {
@@ -2211,7 +2216,6 @@
         }
         try { el.removeEventListener("pointerdown", onDown); } catch (e) { }
         try { el.removeEventListener("contextmenu", onContextMenu); } catch (e) { }
-        try { el.removeEventListener("keydown", onMenuKey); } catch (e) { }
         try { el.removeEventListener("pointercancel", onDragCancel); } catch (e) { }
         try { el.removeEventListener("lostpointercapture", onDragCancel); } catch (e) { }
         try { el.removeEventListener("pointerenter", onHoverEnter); } catch (e) { }
@@ -3954,6 +3958,19 @@
     var onKeyDown = function (ev) {
       if (stale() || !zuMascotIsEnabled() || !zuMascotStages || !ev) return;
       if (ev.key === "Enter" && !ev.shiftKey) { onInput(ev); return; }
+      // 键盘开菜单（B-integration §6）：contextmenu 键 / Shift+F10，仅宠物悬停时消费；门与 T/S 同款。
+      if ((ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey)) &&
+          !ev.ctrlKey && !ev.altKey && !ev.metaKey && ev.isComposing !== true) {
+        var bhvOpen = zuMascotHoverActor && typeof zuMascotHoverActor.menuKeyOpen === "function" ? zuMascotHoverActor.menuKeyOpen : null;
+        if (!bhvOpen) return;
+        var bhvTm = ev.target;
+        if (bhvTm && (bhvTm.tagName === "TEXTAREA" || bhvTm.tagName === "INPUT" || bhvTm.isContentEditable)) return;
+        if (zuMascotBhvModalOpen()) return;   // modal 门：设置面板/紧凑弹窗/宠物对话框在场不开
+        if (ev.preventDefault) ev.preventDefault();
+        if (ev.stopPropagation) ev.stopPropagation();
+        try { bhvOpen(); } catch (eMk) { }
+        return;
+      }
       // Pet 3.0 键盘 T/S（C-integration §6）：仅宠物悬停、非文本输入、无修饰键、非 IME、无 modal；
       // 命中才消费，不 preventDefault、不全局拦截——宿主快捷键与输入法零影响。
       if ((ev.key === "t" || ev.key === "T" || ev.key === "s" || ev.key === "S") &&
@@ -3961,11 +3978,7 @@
         if (typeof zuPetBhv === "undefined" || !zuPetBhv || !zuMascotHoverActor) return;
         var bhvT = ev.target;
         if (bhvT && (bhvT.tagName === "TEXTAREA" || bhvT.tagName === "INPUT" || bhvT.isContentEditable)) return;
-        try {
-          if (typeof document !== "undefined" && document.querySelector &&
-              (document.querySelector(".zu-settings") || document.querySelector(".zu-compact-dlg") ||
-               document.querySelector(".zu-pet3-dlg"))) return;   // modal 门：设置面板/紧凑弹窗/宠物对话框在场不拦
-        } catch (eBq) { }
+        if (zuMascotBhvModalOpen()) return;   // modal 门：设置面板/紧凑弹窗/宠物对话框在场不拦
         var bhvPk2 = typeof zuMascotActorPetKey === "function" ? zuMascotActorPetKey(zuMascotHoverActor) : "";
         if (!bhvPk2) return;
         if (ev.key === "s" || ev.key === "S") {
