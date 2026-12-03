@@ -109,7 +109,9 @@ def default_runtime():
 # 内存占用翻倍；运行目录里的副本还可能停在旧版本。
 # 插件渠道已经提供 MCP，这里只清指向本插件脚本的遗留条目，绝不改用户其它 MCP 服务。
 LEGACY_MCP_NAMES = ("zcode-token-usage-statusbar", "token-usage", "zusage")
-LEGACY_MCP_ENTRY_KEYS = frozenset(("command", "args", "type", "enabled"))
+# 与 install.py register_mcp 的条目形状同步（规格 specs/standalone-mcp-workspace-isolation.md）：
+# 注册形状新增键而这里不认，两条渠道并存时遗留条目就不会被清理。
+LEGACY_MCP_ENTRY_KEYS = frozenset(("command", "args", "type", "enabled", "isolation"))
 # 宿主里的插件与市场身份（与 plugin-updater.cjs 的 PLUGIN_ID、根 marketplace.json 的 name 同值）
 PLUGIN_ID = "zcode-token-usage-statusbar@zusage-marketplace"
 MARKETPLACE_ID = "zusage-marketplace"
@@ -141,7 +143,7 @@ def _mcp_string_values(value):
 def _owned_usage_mcp(entry, roots):
     """注册项是否指向本插件的 usage_mcp.py。
 
-    只认 command/args/type/enabled 这组形态（install.py 生成的正是它）；带 env 等自定义
+    只认 command/args/type/enabled/isolation 这组形态（install.py 生成的正是它）；带 env 等自定义
     键的条目可能是用户手改过的，保留不猜。路径父目录必须正好是运行目录或插件目录——
     同名服务指向别处（其它工具/别的仓库）一律不动。"""
     if not isinstance(entry, dict) or set(entry) - LEGACY_MCP_ENTRY_KEYS:
