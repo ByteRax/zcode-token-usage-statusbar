@@ -347,17 +347,8 @@
        * 子代理行复用统一浮层开关（positionSubPop 在精简下贴 chip 定位）。 */
       chip.__zuOpen = function () {
         if (panel.classList.contains("open")) return;
-        previousPanelFocus = chip;
         if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序：开面板按当下状态重排（与齿轮点击分支同款，见 syncQuotaSources） */
-        panel.classList.add("open");   /* 同齿轮路径：先 .open 后 syncPanel */
-        try { syncPanel(); } catch (eChipSync) { panel.classList.remove("open"); throw eChipSync; }
-        panel.setAttribute("aria-modal", "false");
-        gear.setAttribute("aria-expanded", "true");
-        panel.style.height = "";
-        positionSettingsPanel();
-        subPopClose(false, "chip-open");
-        var activeNav = panel.querySelector('.zu-navitem[aria-current="page"]');
-        if (activeNav && activeNav.focus) activeNav.focus();
+        openSettings({ focusOrigin: chip });
       };
       /* v217：精简入口同样开统一浮层（chip 自身已有速率 tooltip，只走 pinned 不做预览） */
       chip.__zuOpenSub = function () {
@@ -2197,6 +2188,10 @@
       if (inactive() || (typeof zuFeatureEnabled === "function" && !zuFeatureEnabled("promptEnhance"))) return;
       hideEnhanceTip();
       closeEnhanceHistoryFull();
+      if (typeof openSettings === "function") {
+        openSettings({ section: "enhance-provider", focusOrigin: document.activeElement });
+        return;
+      }
       if (!panel.classList.contains("open")) gear.click();
       activateSettingsSec("enhance-provider");
       var nav = panel.querySelector('.zu-navitem[data-sec="enhance-provider"]');
@@ -3506,15 +3501,13 @@
         openSettings: function () {
           if (instanceDisposed) return;
           try {
+            if (typeof openSettings === "function") {
+              openSettings({ section: "quotaDetail", focusOrigin: document.activeElement });
+              return;
+            }
             if (!panel.classList.contains("open")) gear.click();
             if (activeSettingsSec() !== "quotaDetail") {
-              state.settingsSec = "quotaDetail";
-              persist();
-              panel.querySelectorAll(".zu-settings-section[data-sec]").forEach(function (s) { s.hidden = s.getAttribute("data-sec") !== "quotaDetail"; });
-              panel.querySelectorAll(".zu-navitem").forEach(function (b) {
-                if (b.getAttribute("data-sec") === "quotaDetail") b.setAttribute("aria-current", "page");
-                else b.removeAttribute("aria-current");
-              });
+              activateSettingsSec("quotaDetail");
               try { syncPanel(); } catch (e) { }
             }
           } catch (e) { }
@@ -3714,20 +3707,11 @@
      * 的关键步骤；高亮计时器实例级归属（dispose 清理）。 */
     function openAcThresholdSettings() {
       if (instanceDisposed) return;
-      if (!panel.classList.contains("open")) gear.click();
-      if (activeSettingsSec() !== "general") {
-        state.settingsSec = "general";
-        persist();
-        panel.querySelectorAll(".zu-settings-section[data-sec]").forEach(function (s) {
-          s.hidden = s.getAttribute("data-sec") !== "general";
-        });
-        panel.querySelectorAll(".zu-navitem").forEach(function (b) {
-          if (b.getAttribute("data-sec") === "general") b.setAttribute("aria-current", "page");
-          else b.removeAttribute("aria-current");
-        });
-        var navBody = panel.querySelector(".zu-settings-body");
-        if (navBody) navBody.scrollTop = 0;
-        syncSettingsScroll();
+      if (typeof openSettings === "function") {
+        openSettings({ section: "general", focusOrigin: document.activeElement });
+      } else {
+        if (!panel.classList.contains("open")) gear.click();
+        if (activeSettingsSec() !== "general") activateSettingsSec("general");
       }
       var row = panel.querySelector(".zu-ac-value");
       row = row && row.closest ? row.closest("label") : null;

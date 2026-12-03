@@ -326,7 +326,7 @@
       narrowMeasureKey = ""; narrowWidths = null;
       main.classList.remove("zu-clip", "zu-clip-left");
       render(state.data || { session: {}, last_turn: {}, today: {}, context_window: 0 });
-      positionSettingsPanel();
+      if (panel.classList.contains("open")) syncSettingsScroll();
     }
 
     function findDetRoot() {
@@ -507,8 +507,8 @@
       if (curDisplay !== "none") { bar.style.display = "none"; curDisplay = "none"; }
       if (typeof quotaFloatCache !== "undefined" && quotaFloatCache) hideQuotaFloat();
       clearPillClip();   // 条整体隐藏时内容裁剪一并解除（复显由 track 下一拍重写）
-      /* v80：面板挂 body 不再随条隐藏，条隐时必须主动收起（否则面板悬空在已消失的条上方） */
-      if (panel.classList.contains("open")) closeSettings(false);
+      /* v566：设置中心已改为应用视口独立居中窗口，不再锚定状态条——条临时隐藏（流式遮挡/切档/让位）
+       * 不自动关闭设置窗；真实实例销毁由 dispose() 幂等关闭并释放遮罩与订阅。 */
       if (subPopOpen()) subPopClose(false, "bar-hidden");
       closeMore(false);   // v352：菜单挂 body 不随条隐藏，条隐时必须主动收（否则悬空在已消失的条上方）
       hideTip(true, "bar-hidden");   // 条面整体隐藏时 tooltip 必须跟着走（force 绕过总闸）
@@ -980,14 +980,31 @@
          * 顺带命中；hcObserver 收窄到 body 直属子节点后改由逐帧循环兜住——两次属性读取，非药丸档零开销，
          * 新祖先仍在其 highspeed 标记变化之前被 pillObserver 接管（不依赖 600ms 的 heavy）。 */
         if (pillSurface && pillSurface.parentElement !== pillParent) queuePillSurface();
+        /* v566：宿主打开原生设置页或高优先级原生模态/alertdialog（非插件 qdGrantBusy 临时让位）时
+         * 必须在 !composer 早退、compact 早退与 cardMode 空闲门之前立即收起设置中心，防止插件 z-popover
+         * 遮罩压住宿主 z-50 原生对话框造成死锁；关闭态短路零开销，且普通 hideBar 临时隐藏不关设置。 */
+        if (panel.classList.contains("open") && !(typeof qdGrantBusy !== "undefined" && qdGrantBusy)) {
+          var zuHostSettingsNow = (composer && composer.isConnected && inSettingsView(composer));
+          if (!zuHostSettingsNow) {
+            try {
+              /* 隐藏节点可能先于可见设置页出现，任一可见即命中（R2 复审 MINOR 收敛） */
+              var zuSpEls = document.querySelectorAll('[data-testid="settings-page"],[data-settings-content-frame],[data-settings-panel-frame]');
+              for (var zuSpI = 0; zuSpI < zuSpEls.length; zuSpI++) {
+                if (typeof zuSettingsCoord === "object" && zuSettingsCoord && typeof zuSettingsCoord.isElVisible === "function") {
+                  if (zuSettingsCoord.isElVisible(zuSpEls[zuSpI])) { zuHostSettingsNow = true; break; }
+                } else { zuHostSettingsNow = true; break; }
+              }
+            } catch (eSp) { }
+          }
+          if (zuHostSettingsNow || modalOpenCached()) closeSettings(false);
+        }
         if (!composer || !composer.isConnected) { hideSince = 0; hideBar(); return; }
         if (compactBarHidden()) {
           /* v146 精简模式：条已 display:none，几何/显隐/收缩全部停用（超限气泡由
            * syncExcBubble 的 curDisplay 门自兜隐藏）；面板周期跟随与诊断保留，帧循环自续。 */
           everMounted = true;
           if (typeof quotaFloatCache !== "undefined" && quotaFloatCache) trackCompactQuotaFloat();
-          positionSettingsPanel();   // v155：compact 早退前补两面板的逐帧跟随（内部 open 门，关闭零开销）
-          positionSubPop();
+          positionSubPop();   // v566：设置中心已改为视口 CSS 居中，compact 早退不再逐帧定位设置面板
           if (slot === 0 && mountDiagDue("compact")) {
             FATAL.mount = {
               version: VERSION, mode: "compact", theme: themeDark ? "dark" : "light", picked: pickedSid,
@@ -1025,7 +1042,7 @@
           trackDirty = true; trackFastUntil = trackNow + TRACK_FAST_MS;
         }
         trackFrames++;
-        if (cardMode && trackNow >= trackFastUntil && !panel.classList.contains("open") && !subPopOpen() && !morePanel.classList.contains("open") &&
+        if (cardMode && trackNow >= trackFastUntil && !subPopOpen() && !morePanel.classList.contains("open") &&
             cardMode === trackCard && !trackDirty) {
           var trackSince = trackNow - trackAt;
           if (trackSince >= 0 && trackSince < TRACK_IDLE_MS) return;   // 负差=系统时钟回拨，视为到期（与 heavy 降频门同口径）
@@ -1033,10 +1050,12 @@
         trackCard = cardMode; trackDirty = false; trackAt = trackNow; trackPasses++;
         if (typeof perfMs === "function") trackMarkT0 = perfMs();   // 实跑帧起点（空闲门早退的帧不置位，finally 不打点）
         var r = composer.getBoundingClientRect();
+        var hostSettingsOpen = inSettingsView(composer);
+        var hostModalOpen = modalOpenCached();
         var on = r.width > 60 && r.height > 14 && r.bottom > 0 && r.top < innerHeight &&
           !ghostOf(composer) &&          // 设置页等幽灵壳（opacity-0/inert）：视觉已隐藏（v61，v115 TTL 缓存）
-          !inSettingsView(composer) &&   // v91：设置页排除的第四处收口——已绑到设置页编辑框时不显示（防其它绑定路径漏排除）
-          !modalOpenCached() &&          // v62：模态弹窗（模型配置等）打开时整体收起，弹窗内容不归条管（issue #9；v115 TTL 缓存）
+          !hostSettingsOpen &&           // v91：设置页排除的第四处收口——已绑到设置页编辑框时不显示（防其它绑定路径漏排除）
+          !hostModalOpen &&              // v62：模态弹窗（模型配置等）打开时整体收起，弹窗内容不归条管（issue #9；v115 TTL 缓存）
           (reallyVisible(composer, true) || coverOK(composer));
         if (!on) {
           if (slot === 0) diagHidden(r);   // 隐藏现场周期转储（v61，节流 4s；仅 0 号实例写，槽位共享）
@@ -1195,7 +1214,6 @@
          * 接管——仅在 shrink===2（次要已藏）仍溢出时启用，宽了先经窄宽状态机恢复，折叠再
          * 按 FOLD_HYS 迟滞回展。全折仍装不下回到上面的横滚+渐隐兜底。 */
         syncBarOverflow();
-        positionSettingsPanel();
         positionSubPop();
         everMounted = true;
         if (slot === 0 && mountDiagDue(cardMode ? "in-card" : "below-card")) {
@@ -1302,6 +1320,10 @@
 
     function dispose() {
       if (instanceDisposed) return;
+      if (panel.classList.contains("open")) { try { closeSettings(false); } catch (eClose) { } }
+      else if (typeof zuSettingsCoord === "object" && zuSettingsCoord && typeof zuSettingsCoord.deactivate === "function") {
+        try { zuSettingsCoord.deactivate(settingsOwnerId); } catch (eDeact) { }
+      }
       if (typeof epTestStop === "function") epTestStop();
       instanceDisposed = true;
       if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();   // pane dispose cancels a queued child-store display projection
@@ -1386,6 +1408,10 @@
       ownsComposer: function (el) { return !inactive() && composer === el; },
       openMascotSettings: function (host) {
         if (inactive() || !host || typeof zuMascotHostOf !== "function" || zuMascotHostOf(wantedEl || composer) !== host) return false;
+        if (typeof openSettings === "function") {
+          openSettings({ section: "mascot", focusOrigin: document.activeElement });
+          return true;
+        }
         if (!panel.classList.contains("open")) gear.click();
         activateSettingsSec("mascot");
         var nav = panel.querySelector('.zu-navitem[data-sec="mascot"]');

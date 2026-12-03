@@ -1226,26 +1226,37 @@
     zuRcTipRender(false);
   }
 
-  /* ---------- 设置入口：复用 09 分片既有开启链（gear.click 打开面板 → 导航项点击=activateSettingsSec），
-   * 子页经 05-resmon-settings 的 zuRcSetOpenSub（幂等：写 Tab 键 + 置子页 + 重渲染分区；不再依赖
-   * querySelector('[data-zu-rc-sub=…]) 的生产端）。子 Tab 键写裸字符串（读取端双编码兼容保留）。 */
+  /* ---------- 设置入口：v566 统一收编到 openSettings({ section: "resmon" })（不经裸 gear.click 误 ack 待重启红点），
+   * 仅无 __zuOpenSettings 的切片桩回退既有 gear.click + nav.click；子页经 05-resmon-settings 的 zuRcSetOpenSub。 */
   function zuRcTipOpenSettings(sub, focusSel) {
     try {
       if (focusSel && typeof zuRcFfFocusRemember === "function") {
         try { zuRcFfFocusRemember(document.activeElement); } catch (eFr) { }
       }
       if (sub) { try { lsSet("zusage3.resTab", sub); } catch (eLS) { } }
+      var activeOwner = (typeof zuSettingsCoord === "object" && zuSettingsCoord && typeof zuSettingsCoord.getActive === "function")
+        ? zuSettingsCoord.getActive() : null;
+      var openGear = activeOwner && activeOwner.gear && activeOwner.gear.isConnected ? activeOwner.gear : null;
+      if (!openGear) {
+        var gears = document.querySelectorAll(".zu-gear"), i;
+        for (i = 0; i < gears.length; i++) if (gears[i].isConnected) { openGear = gears[i]; break; }
+      }
+      var openedViaUnified = false;
+      if (openGear && typeof openGear.__zuOpenSettings === "function") {
+        openGear.__zuOpenSettings({ section: "resmon", focusOrigin: document.activeElement });
+        openedViaUnified = true;
+      }
       var panel = document.querySelector(".zusage-panel.zu-settings.open");
-      if (!panel) {
-        var gears = document.querySelectorAll(".zu-gear"), i, gear = null;
-        for (i = 0; i < gears.length; i++) if (gears[i].isConnected) { gear = gears[i]; break; }
-        if (gear) gear.click();   /* 既有开启路径：syncPanel / 红点 ack / 定位全在原监听里 */
+      if (!panel && !openedViaUnified) {
+        if (openGear) openGear.click();
         panel = document.querySelector(".zusage-panel.zu-settings.open");
       }
       if (!panel) return;
-      var nav = panel.querySelector('.zu-navitem[data-sec="resmon"]');
-      if (nav && !nav.hasAttribute("aria-current")) nav.click();   /* 面板委托 → activateSettingsSec("resmon") */
-      else if (nav && !focusSel) nav.focus();
+      if (!openedViaUnified) {
+        var nav = panel.querySelector('.zu-navitem[data-sec="resmon"]');
+        if (nav && !nav.hasAttribute("aria-current")) nav.click();   /* 面板委托 → activateSettingsSec("resmon") */
+        else if (nav && !focusSel) nav.focus();
+      }
       if (sub && typeof zuRcSetOpenSub === "function") zuRcSetOpenSub(sub);
       if (focusSel && typeof panel.querySelector === "function") {
         var target = null;

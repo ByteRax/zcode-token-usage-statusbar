@@ -631,14 +631,17 @@ function zuAccountHubClick(e) {
 function zuAhOpenCurrentSettings() {
   if (instanceDisposed) return;
     try {
+      if (typeof openSettings === "function") {
+        openSettings({ section: "accountHub", focusOrigin: document.activeElement });
+        return;
+      }
       if (!panel.classList.contains("open")) {
         previousPanelFocus = document.activeElement;
         panel.classList.add("open");
         if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();
         try { syncPanel(); } catch (eOpen) { panel.classList.remove("open"); return; }
-        panel.setAttribute("aria-modal", "false");
-        panel.style.height = "";
-        if (typeof positionSettingsPanel === "function") positionSettingsPanel();
+        panel.setAttribute("aria-modal", "true");
+        if (typeof syncSettingsViewport === "function") syncSettingsViewport();
       }
       activateSettingsSec("accountHub");
     } catch (e) { }

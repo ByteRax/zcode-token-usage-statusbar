@@ -252,9 +252,9 @@ test('dialog class is registered in every whitelist, the no-drag rule and the ho
   /* v535：统计详情弹框根 .zu-ud-dlg 与 .zu-qd-dlg 同组登记（specs/usage-detail-center.md、ui-design-system.md §3），下列各列表同步
    * v554：宠物库「添加宠物」弹窗根 .zu-pet-lib-dlg 同组登记（specs/pet-library.md），三处列表尾部同步 */
   assert.match(source, /\.zusage-panel,\.zu-more-panel,\.tip,\.zu-mp-ov,\.zu-compact-dlg,\.zu-rot-pk-dlg,\.zu-pico-ov,\.zu-qd-dlg,\.zu-ud-dlg\{-webkit-app-region:no-drag\}/);
-  assert.match(source, /var OWN_LAYER_SEL = "\.zusage-panel,#zu-ah-panel,\.zu-mp-ov,\.zu-rot-pk-dlg,\.zu-compact-dlg,\.zu-pico-ov,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-pet-lib-dlg";/);
-  assert.match(source, /inModal = !!\(t && t\.closest && t\.closest\("\.zu-rot-pk-dlg,\.zu-mp-ov,\.zu-compact-dlg,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-pet-lib-dlg"\)\)/);
-  assert.match(source, /t\.closest\("\.zu-rot-pk-dlg,\.zu-mp-ov,\.zu-compact-dlg,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-sub-pop,\.zu-more-panel,\.zu-pet-lib-dlg"\)/);
+  assert.match(source, /var OWN_LAYER_SEL = "\.zusage-panel,#zu-ah-panel,\.zu-mp-ov,\.zu-rot-pk-dlg,\.zu-compact-dlg,\.zu-pico-ov,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-pet-lib-dlg,\.zu-settings-backdrop";/);
+  assert.match(source, /inModal = !!\(t && t\.closest && t\.closest\("\.zu-rot-pk-dlg,\.zu-mp-ov,\.zu-compact-dlg,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-pet-lib-dlg,\.zu-pico-ov,\.zu-settings-backdrop"\)\)/);
+  assert.match(source, /t\.closest\("\.zu-rot-pk-dlg,\.zu-mp-ov,\.zu-compact-dlg,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-sub-pop,\.zu-more-panel,\.zu-pet-lib-dlg,\.zu-pico-ov,\.zu-settings-backdrop"\)/);
   assert.match(source, /\.zu-rot-pk-dlg,\.zu-qd-dlg,\.zu-ud-dlg,\.zu-qd-entry,\.zu-qd-entries,#zu-qd-style,#zu-ud-style,#zu-ah-panel,\.zu-pet-lib-dlg,\.zusage-git-tip/);
   assert.match(source, /ZuQuotaDetail\.syncEntries\(anchor, zuQdIo\(\)\)/, '上下文对账点必须调用入口同步');
   assert.match(source, /ZuQuotaDetail\.release\(zuQdIoObj\)/, '实例 dispose 必须撤销弹框绑定');
