@@ -55521,7 +55521,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var rr = null;
       try { rr = ref.getBoundingClientRect(); } catch (e) { }
       if (!rr || !isFinite(rr.left)) return null;
-      /* 几何签名：ref 左缘/宽 + leading 右缘变化才重算，避免 render+heavy 高频路径反复读 rect。 */
+      /* 几何签名：走到这里 ref rect 与 leading 右缘都已读过（每次调用现读），签名只省掉后面的减法、钳位与
+       * 锚点记录——render+heavy 高频路径的「零布局读取」来自上层结果级缓存命中，不在这一层。 */
       var sig = Math.round(rr.left) + "|" + Math.round(rr.width) + "|" + Math.round(L) + "|" + (hasChip ? 1 : 0);
       if (sig === quotaAvailSig) return quotaAvailVal;
       var avail = (hasChip ? rr.width : 0) + (rr.left - L) - QUOTA_SAFE_GAP;
@@ -55533,9 +55534,14 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     /* 尺寸观察（挂实测锚）：行/leading 锚尺寸变化即失效两级缓存并即时重选级——不新增全局
      * resize 监听。实例级归属：restoreInlineQuotaChip/dispose 断开；换锚（React 重建工具行）
      * 幂等重挂；环境无 ResizeObserver（VM 桩缺失等）时退化为逐拍重测的旧行为。 */
+    /* 结果级缓存四字段的整体复位：命中要求 chip/sig 相等且 cand 有值，复位后不可能命中。
+     * 迟滞的持久等级是 quotaRespLevel——quotaLevelVal 只在缓存命中路径可达，复位时一并清空。 */
+    function quotaLevelCacheReset() {
+      quotaLevelSig = ""; quotaLevelChip = null; quotaLevelVal = ""; quotaLevelCand = undefined;
+    }
     function quotaInvalidateMeasure() {
       quotaAvailSig = "";
-      quotaLevelSig = ""; quotaLevelChip = null; quotaLevelCand = undefined;
+      quotaLevelCacheReset();
     }
     function quotaWatchTargets(row, lead) {
       if (typeof ResizeObserver !== "function") return;
@@ -55599,9 +55605,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         }
         if (cacheable) {
           quotaLevelChip = chip; quotaLevelSig = sig; quotaLevelVal = level; quotaLevelCand = cands[level];
-        } else {
-          quotaLevelChip = null; quotaLevelSig = ""; quotaLevelCand = undefined;
-        }
+        } else quotaLevelCacheReset();   // 不留「三清一留」的半失效态
         chip.__zuQLevel = level;
         quotaRespLevel = level;
         chip.setAttribute("data-zusage-qlevel", level);
