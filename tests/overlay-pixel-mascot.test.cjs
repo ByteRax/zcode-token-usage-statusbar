@@ -983,6 +983,8 @@ test('R2-08: habitat drag machinery is present in the built slice (merge-loss gu
     'push-out resolves along the axis of least penetration');
   assert.ok(SRC.includes('var habClamp =') && SRC.includes('habClampRestore'),
     'drag and restore clamp the prop inside the viewport (merge-loss guard, v565)');
+  assert.ok(SRC.includes('dragSt.bx = r0.left - habOff.x') && SRC.includes('habClamp(nx, ny, dragSt.bx, dragSt.by)'),
+    'clamp derives from the base captured at pointerdown, not a mid-drag polluted rect');
   const bootSrc = readOverlayPart('00-boot-state-i18n.js');
   assert.ok(bootSrc.includes('mascotHabDrag: "zusage3.mascotHabDrag"'),
     'drag offset has a registered localStorage key');

@@ -1852,40 +1852,47 @@
       if (typeof state.habDragY === "number") habOff.y = state.habDragY;
     }
     if (habOff.x || habOff.y) wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
-    /* v565 视口钳制：拖拽与恢复都不出窗口（4px 边距），防止把摆件拖丢；布局未就绪（rect 为 0）时限位延迟重试 */
-    var habClamp = function (nx, ny) {
+    /* v565 视口钳制：拖拽与恢复都不出窗口（4px 边距），防止把摆件拖丢；基准位由调用方给——
+     * 拖拽中用 habDown 捕获的基准（rect 一旦被中途 transform 污染，反推会逐事件复利漂移）。 */
+    var habClamp = function (nx, ny, bx, by) {
       try {
         var r = wrap.getBoundingClientRect();
-        if (!r || !r.width || !r.height) return { x: nx, y: ny };
+        var w = (r && r.width) || 28, h = (r && r.height) || 28;
         var vw = window.innerWidth || 0, vh = window.innerHeight || 0;
-        if (vw < r.width + 8 || vh < r.height + 8) return { x: nx, y: ny };
-        var bx = r.left - habOff.x, by = r.top - habOff.y;
-        nx = Math.max(Math.min(nx, vw - bx - r.width - 4), 4 - bx);
-        ny = Math.max(Math.min(ny, vh - by - r.height - 4), 4 - by);
+        if (vw < w + 8 || vh < h + 8) return { x: nx, y: ny };
+        nx = Math.max(Math.min(nx, vw - bx - w - 4), 4 - bx);
+        ny = Math.max(Math.min(ny, vh - by - h - 4), 4 - by);
       } catch (eC) { }
       return { x: nx, y: ny };
     };
     var habClampTries = 0;
     var habClampRestore = function () {
       if (!wrap.isConnected) return;
-      var cl = habClamp(habOff.x, habOff.y);
       var r = null;
       try { r = wrap.getBoundingClientRect(); } catch (eR) { }
-      if (r && r.width && (cl.x !== habOff.x || cl.y !== habOff.y)) {
-        habOff.x = cl.x; habOff.y = cl.y;
-        wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
-        if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
-        if (typeof persist === "function") try { persist(); } catch (e) { }
+      if (r && r.width) {
+        var cl = habClamp(habOff.x, habOff.y, r.left - habOff.x, r.top - habOff.y);
+        if (cl.x !== habOff.x || cl.y !== habOff.y) {
+          habOff.x = cl.x; habOff.y = cl.y;
+          wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
+          if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
+          if (typeof persist === "function") try { persist(); } catch (e) { }
+        }
         return;
       }
-      if ((!r || !r.width) && habClampTries++ < 10 && typeof requestAnimationFrame === "function") requestAnimationFrame(habClampRestore);
+      if (habClampTries++ < 10 && typeof requestAnimationFrame === "function") requestAnimationFrame(habClampRestore);
     };
     if ((habOff.x || habOff.y) && typeof requestAnimationFrame === "function") requestAnimationFrame(habClampRestore);
     var dragSt = null;
     var habDown = function (ev) {
       if (ev.button !== undefined && ev.button !== 0) return;
       ev.stopPropagation();
-      dragSt = { x: ev.clientX, y: ev.clientY, ox: habOff.x, oy: habOff.y, moved: false };
+      dragSt = { x: ev.clientX, y: ev.clientY, ox: habOff.x, oy: habOff.y, moved: false, bx: 0, by: 0, bw: 28, bh: 28 };
+      try {
+        var r0 = wrap.getBoundingClientRect();
+        dragSt.bx = r0.left - habOff.x; dragSt.by = r0.top - habOff.y;
+        dragSt.bw = r0.width || 28; dragSt.bh = r0.height || 28;
+      } catch (eD) { }
       try { wrap.setPointerCapture(ev.pointerId); } catch (e) { }
       wrap.addEventListener("pointermove", habMove);
       wrap.addEventListener("pointerup", habUp);
@@ -1896,8 +1903,7 @@
       if (!dragSt.moved && Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
       dragSt.moved = true;
       var nx = dragSt.ox + dx, ny = dragSt.oy + dy;
-      wrap.style.transform = "translate(" + nx + "px," + ny + "px)";
-      /* v563 约束：不能进输入框文字区（找到宿主 contenteditable/textarea 则推出去） */
+      /* v563 约束：不能进输入框文字区（用起拖基准 + 固定尺寸算候选包围盒，免中途量 DOM 抖动） */
       try {
         var host = rec.stage ? rec.stage.parentElement : null;
         var inputEl = null;
@@ -1906,25 +1912,20 @@
           if (!inputEl) host = host.parentElement;
         }
         if (inputEl) {
-          var hr = wrap.getBoundingClientRect(), ir = inputEl.getBoundingClientRect();
-          if (hr.right > ir.left && hr.left < ir.right && hr.bottom > ir.top && hr.top < ir.bottom) {
-            var pL = hr.right - ir.left, pR = ir.right - hr.left, pU = hr.bottom - ir.top, pD = ir.bottom - hr.top;
-            var minP = pL;
-            if (pR < minP) minP = pR;
-            if (pU < minP) minP = pU;
-            if (pD < minP) minP = pD;
+          var ir = inputEl.getBoundingClientRect();
+          var hrL = dragSt.bx + nx, hrR = hrL + dragSt.bw, hrT = dragSt.by + ny, hrB = hrT + dragSt.bh;
+          if (hrR > ir.left && hrL < ir.right && hrB > ir.top && hrT < ir.bottom) {
+            var pL = hrR - ir.left, pR = ir.right - hrL, pU = hrB - ir.top, pD = ir.bottom - hrT;
+            var minP = Math.min(pL, pR, pU, pD);
             if (minP === pL) nx -= pL; else if (minP === pR) nx += pR;
             else if (minP === pU) ny -= pU; else ny += pD;
-            wrap.style.transform = "translate(" + nx + "px," + ny + "px)";
           }
         }
       } catch (eH) { }
-      var clH = habClamp(nx, ny);
-      if (clH.x !== nx || clH.y !== ny) {
-        nx = clH.x; ny = clH.y;
-        wrap.style.transform = "translate(" + nx + "px," + ny + "px)";
-      }
+      var clH = habClamp(nx, ny, dragSt.bx, dragSt.by);
+      nx = clH.x; ny = clH.y;
       habOff.x = nx; habOff.y = ny;
+      wrap.style.transform = "translate(" + nx + "px," + ny + "px)";
     };
     var habUp = function (ev) {
       try { wrap.releasePointerCapture(ev.pointerId); } catch (e) { }
