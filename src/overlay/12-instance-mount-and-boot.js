@@ -1529,6 +1529,8 @@
     try { if (typeof zuUiEnsureStyle === "function") zuUiEnsureStyle(document); } catch (e) { }
     /* v512：任务侧栏「后台运行中」标识是进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/task-background-running-badge.md）；分片缺席的切片沙箱直接跳过 */
     try { if (typeof zuTbrBoot === "function") zuTbrBoot(); } catch (e) { }
+    /* v563：侧栏「归档管理」快捷按钮是进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/sidebar-archive-button.md）；分片缺席的切片沙箱直接跳过 */
+    try { if (typeof zuArchBoot === "function") zuArchBoot(); } catch (e) { }
     /* 平滑打字光标：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/smooth-caret.md） */
     try { if (typeof zuCaretBoot === "function") zuCaretBoot(); } catch (e) { }
     /* 建议下一条提示词：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/prompt-suggester.md） */
