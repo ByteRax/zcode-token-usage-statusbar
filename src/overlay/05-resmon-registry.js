@@ -38,12 +38,12 @@
       frame: { scopes: ["system", "electron"], sample: "electron", head: ["帧 P95", "Frame P95"] },
       head: { electron: ["帧 P95", "Frame P95"], plugin: ["任务", "Task"] } }
   ];
-  /* 观测项（15）：timer（T1）与 anchor（滚动锚点）是实验项，默认关。 */
-  var ZU_RC_OBS_KEYS = ["frame", "longtask", "laf", "lafCtx", "dom", "scroll", "input", "session", "older", "switch", "pane", "browser", "internal", "timer", "anchor"];
+  /* 观测项（16）：timer（T1）与 anchor（滚动锚点）是实验项，默认关；jump（画面跳动与左栏，v0.4.6）默认开。 */
+  var ZU_RC_OBS_KEYS = ["frame", "longtask", "laf", "lafCtx", "dom", "scroll", "input", "session", "older", "switch", "pane", "browser", "internal", "jump", "timer", "anchor"];
   var ZU_RC_OBS_OFF = { timer: true, anchor: true };
-  /* 宿主补丁：9 常规 + 4 实验，全部默认关。 */
-  var ZU_RC_PATCH_KEYS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus", "pace", "cv", "quiet", "backfill"];
-  var ZU_RC_PATCH_REGULAR = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus"];   // 前九项常规；其后四项实验永不进「均衡」
+  /* 宿主补丁：9 常规 + 5 实验，全部默认关。 */
+  var ZU_RC_PATCH_KEYS = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus", "pace", "cv", "quiet", "backfill", "stormGuard"];
+  var ZU_RC_PATCH_REGULAR = ["throttle", "adaptive", "switchGuard", "hidden", "bigSession", "mask", "paneSwitch", "paneHold", "refocus"];   // 前九项常规；其后五项实验永不进「均衡」
   var ZU_RC_COLLECT_SEC = [1, 3, 5, 10, 30];
   var ZU_RC_LOG_MB = [20, 50, 100, 200];
   /* 24×24 线性图标（stroke 1.7 currentColor），统一 viewBox，无 Emoji 无联网字体。 */

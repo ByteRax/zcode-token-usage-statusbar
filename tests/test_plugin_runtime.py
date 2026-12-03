@@ -1307,7 +1307,7 @@ process.stdout.write("ready\n");
 process.stdin.once("data", async () => {
   try {
     hot.fn(); await new Promise(resolve => setImmediate(resolve));
-    assert.ok(injected.some(src => src.endsWith("globalThis.overlayRevision = 2;") && src.includes("__zusageDispose")), "actual loader did not re-inject changed overlay after cleanup");
+    assert.ok(injected.some(src => src.includes("globalThis.overlayRevision = 2;") && src.includes("__zusageDispose")), "actual loader did not re-inject changed overlay after cleanup");
     assert.equal(killed, 1, "actual loader did not restart changed resident Python");
     console.log(JSON.stringify({ overlayReloaded: true, pythonRestarted: true }));
   } catch (e) { console.error(e); process.exitCode = 1; }

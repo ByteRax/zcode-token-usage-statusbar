@@ -79,9 +79,12 @@ test('hotreload stats before reading and accepts source only after syntax valida
   assert.equal(h.evalCode('overlayMtime'), 1);
   h.setOverlay('window.revision=2;', 2); h.evalCode('hotReloadIfChanged()'); await flush();
   assert.equal(h.evalCode('overlayMtime'), 2);
-  const injection = h.injected.find(s => s.endsWith('window.revision=2;'));
+  const injection = h.injected.find(s => s.includes('window.revision=2;'));   // v0.4.6：注入尾部追加 //# sourceURL，不再以 overlay 源结尾
   assert.ok(injection.includes('__zusageDispose'));
   assert.ok(injection.indexOf('__zusageDispose') < injection.indexOf('window.revision=2'));
+  /* v0.4.6：尾部 sourceURL 让 LoAF 明细能认出本插件；必须排在 overlay 源之后 */
+  assert.ok(injection.includes('//# sourceURL=zusage-overlay.js'), '注入尾带 sourceURL');
+  assert.ok(injection.indexOf('window.revision=2;') < injection.indexOf('//# sourceURL=zusage-overlay.js'), 'sourceURL 在 overlay 源之后');
 });
 
 test('resident child error and subsequent close settle once and back off only once', async () => {

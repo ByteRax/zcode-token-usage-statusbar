@@ -1,6 +1,6 @@
 # 宿主性能保护补丁（perf-patches）
 
-补丁分域规格。总规格见 [resource-performance-center.md](resource-performance-center.md)，冻结接口见 [resource-center-interfaces.md](resource-center-interfaces.md)（§B.6 的函数名、`appliedState` 枚举以它为准）；分域验收以本文 §H 与自动化回归为准。**9 常规＋4 实验＋T1 一律默认关闭（仅观测）**；期望（配置 `requestedEnabled`）与实际（Registry `appliedState`）分离，两者不等时状态行显示 reason。上游默认值只进迁移表，导入不自动开启任何补丁。
+补丁分域规格。总规格见 [resource-performance-center.md](resource-performance-center.md)，冻结接口见 [resource-center-interfaces.md](resource-center-interfaces.md)（§B.6 的函数名、`appliedState` 枚举以它为准）；分域验收以本文 §H 与自动化回归为准。**9 常规＋5 实验＋T1 一律默认关闭（仅观测）**；期望（配置 `requestedEnabled`）与实际（Registry `appliedState`）分离，两者不等时状态行显示 reason。上游默认值只进迁移表，导入不自动开启任何补丁。
 
 ## §A Patch Registry 契约
 
@@ -49,6 +49,7 @@
   - 分享（share 选择器组＋点击后 15s 意图位）/导出/搜索/明确手动全载放行。
   - 约束：触碰宿主终态/重试契约——默认关、真机验证后才可启用；**永不进均衡预设**；关闭后对真被拦的 store 2s 防抖补偿、退避 600ms×(n+1) 至多 6 次，不顶替其他会话。
 - `mask`（maskOffOnScroll）：滚动中仅对消息层关 `mask-image`（documentElement 属性＋CSS，只覆盖 mask-image 属性不覆盖简写）；停滚 180ms 恢复（deadline＋单定时器自重排，不用每事件 clearTimeout 制造抖动）；纯渲染层，不改布局/滚动位置；选择器失配单列不生效。
+  - **v0.4.6 自检停用（不加开关）**：开关开着时，首次时间线滚动后的下一帧（或打开设置面板时）读一次消息层的实际 `mask-image` 计算样式；宿主还有遮罩才按原逻辑加 `data-zu-patch-mask="1"`，已移除（`none`）就自动停用——不写属性、不挂 180ms 定时器，设置页说明改为「当前 ZCode 的消息层已经没有渐隐，这一项目前自动停用，不起作用」。每 60 秒（`MASK_RECHECK_MS`）或消息层被替换后复核；判断不出（那一刻还没有时间线、或读不到样式）时最多每秒（`MASK_RETRY_MS`）重试一次，不锁满 60 秒。暂停观测时一并收起：摘掉属性、清掉定时器、取消还没执行的判断，恢复后下一次滚动重新判断。不按宿主版本号判断，开关值不动，宿主以后恢复渐隐时仍按用户的选择生效。判断结果只在内存，不写 `localStorage`。
 - `paneSwitch`（paneSwitchGuardOn）：侧栏开合 420ms 保护窗（过渡 200ms＋settle 220ms）：抑制过渡动画与消息层 mask、失效 throttle 缓存；双信号 150ms 去重；可能无开合动画，不影响其他组件；依赖侧栏 DOM 契约。
 - `paneHold`（paneHoldOn）：面板常开（aria-hidden==="false"，缺失按「不知道」不加保护）期间通知下限 300ms；依赖 throttle；上游角标定位节流（1.8s）**不移植**；不拦 guest/终端/预览。
 - `refocus`（refocusGuardOn）：回前台 120ms 合并积压通知（单定时器统一冲刷）；700ms 内下限 400ms；500ms 双信号去重；依赖 throttle；不重复补发、不遮挡首屏、不丢焦点；再次 hidden 正确取消（guard 到期自然失效）。
@@ -65,6 +66,11 @@
   - 真实切换后 30s 内无参 `loadOlder` 且 ≤3000 行 → 以 120 行调原方法（协议默认 60、上限 200）；显式传参（含 undefined）/draft/超窗/超阈值原样直通且不计数。
   - 与 pace/观测**共用唯一 loadOlder 包装器**，先判 pace 放行再定页大小（pace 跳过的调用不消耗 120 行页）。
   - 约束：保留 this/原 Promise/同步异常/加载状态；不跳行、不合并、不缓存。
+- `stormGuard`（stormGuardOn，v0.4.6 实验，默认关）：
+  - 最近 10 秒（`STORM_WINDOW_MS`）内有 ≥6 帧（`STORM_ENTER`）≥100ms 长帧时进入「连续卡顿」，合并刷新的窗口至少 300ms（`STORM_FLOOR_MS`，与自适应最高一档相同，不新增更高档位）；降到 3 帧（`STORM_EXIT`）以下自动退出。两侧留缓冲避免边界抖动。
+  - 只合并通知，不跳过、不丢弃；退出后下一条通知立即按原窗口处理。需要「合并刷新」（throttle）与「卡顿来源定位」（laf）同时开着（前者关闭时面板里该行禁用）。
+  - 数据只来自 LoAF 观察器回调：不新增监听器、定时器、rAF 或 PerformanceObserver。进入/退出在三个时点评估：压入新时间戳、每次计算通知窗口、每次采集。
+  - 样本 `storm={on, active, hits}`（on=开关+父开关+观测+未自禁用合取；active=采样当时是否在风暴期；hits=进入次数），关闭为 `null`。
 
 **T1（`timerDiagOn`）**：不属 `patches`——配置键为 `observations.timer`，默认关。
 - 替换 `window.setTimeout/setInterval` 只包 handler：非函数（字符串等）原样直通；第三参起透传、返回原定时器 id；`clearTimeout/clearInterval` 不包装（原 id 直接可用）；回调异常先 finally 记录再原样抛出；不修改/延迟/取消定时器、不改调度语义。
@@ -74,7 +80,7 @@
 
 ## §C 合成统一下限
 
-- **有效间隔 ＝ max(成本预算间隔, 场景下限)**：所有常规项只在一个 wrapper 内对**同一个**窗口 `Math.max` 抬高（adaptive/switchGuard/paneHold 走 1s 缓存，缓存初值取远过去防页面启动误命中；panelQuiet/refocus 为即时项不进缓存）；**绝不串联多个 timeout、绝不多层包装**（单层由 Registry 保证）。
+- **有效间隔 ＝ max(成本预算间隔, 场景下限)**：所有常规项只在一个 wrapper 内对**同一个**窗口 `Math.max` 抬高（adaptive/switchGuard/paneHold 走 1s 缓存，缓存初值取远过去防页面启动误命中；panelQuiet/refocus/stormGuard 为即时项不进缓存）；**绝不串联多个 timeout、绝不多层包装**（单层由 Registry 保证）。
 - 既有规则 12 的成本自适应预算（`BUDGET_MIN_COST_MS=8` 等）逐字保持，不得被固定 120ms 叠加替代；规则 5/10/11/18/19 行为不变（[perf-lag-reduction.md](perf-lag-reduction.md)）。
 - **单尾部定时器、trailing 必达**（非 debounce）：
   - pending 必有唯一尾随定时器在窗口届满 fire 最新 `lastArgs`（保持宿主回调形状，如无参调用）；持续流式不会一直不刷新。
@@ -142,6 +148,7 @@
 | `bigSessionOn` | `patches.bigSession` | **导入为关**＋目录语义风险提示 |
 | `scrollDiagOn` / `sessionDiagOn` / `inputLagOn` / `lafDiagOn` / `lafCtxOn` / `paneDiagOn` / `switchDiagOn` | `observations.scroll/session/input/laf/lafCtx/pane/switch` | 按上游值导入 |
 | `loadOlderPaceOn` / `turnContentVisOn` / `panelQuietOn` / `switchBackfillPageOn` | `patches.pace/cv/quiet/backfill` | **导入为关**（实验） |
+| `stormGuardOn` | `patches.stormGuard` | **导入为关**（实验，v0.4.6） |
 | `timerDiagOn` | `observations.timer` | **保持关**（实验，不导入值） |
 | `logMaxMB` / `warnMs` / `badMs` / `collectSec` | `diagnostics.logBudgetMB` / `thresholds.warnMs` / `thresholds.badMs` / `observe.collectSec` | 导入（clamp＋枚举校验） |
 | `badgeText` / `badgeMode` | — | 不导入（旧角标语义由新 UI 承载，不覆盖 A/B/C 皮肤） |
@@ -165,7 +172,7 @@
 | P10 | 9 常规逐项开合与并发：单层包装（二次 install 复用不套两层）、依赖正确、多下限取 max 而非串联、关一项回落仅剩其余下限 | VM＋H |
 | P11 | selector 订阅直通、React 重订阅窗口不清零、最终帧/短轮终态最迟一个下限窗口必达、pending 期间退订不再回调、`__zuOwnListener` 零延迟旁路 | VM＋H |
 | P12 | 大历史：安全路径才拦、分享/导出/搜索/手动全载放行、`not-enough-queries` 形状、关闭后 2s 防抖补偿与 6 次退避、blockedStore 只补原 store | H＋真 |
-| P13 | 4 实验逐项启用/退出/冲突：默认关、退役项不复活、pace 豁免与计数双口径、backfill 显式参数直通、与 pace 同开顺序正确 | VM＋H |
+| P13 | 5 实验逐项启用/退出/冲突：默认关、退役项不复活、pace 豁免与计数双口径、backfill 显式参数直通、stormGuard 进入/退出阈值与只合并不丢通知、与 pace 同开顺序正确 | VM＋H |
 | P14 | 宿主替换/外部包装/热换：只还原自己的引用（hostReplaced 不覆盖宿主新实现）、generation 直通旧闭包、外部已包装 fail-closed、marker 写失败回滚 | VM＋真 |
 | P15 | 外部 lagfix 已装/运行/pending/卸载后导入：不双包、不擅自卸载、检测信号三态（真/假/异常）→ deferred/正常/fail-closed、断言不调外部 off 不改外部配置 | 单＋VM |
 | P16 | 仅观测/均衡/自定义/一键还原/自禁用：期望与实际分离（requestedEnabled vs appliedState）、自禁用不改持久配置、还原后目标引用全等＋CSS 属性移除、既有预算与自定义配置保留 | 单＋VM |

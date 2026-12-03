@@ -2134,11 +2134,28 @@ function resmonLogNameParse(name) {
   if (d.getUTCMonth() !== mo - 1 || d.getUTCDate() !== da) return null;
   return { dayMs };
 }
+/* v0.4.6：归档序号只增不复用——预算清理删掉最旧的 .1 之后，新的归档不会再占用 .1。
+ * 首次进入某天（或进程重启）时扫一次目录取已有最大序号；之后走内存游标。只读白名单文件名。 */
+function resmonLogMaxSeq(dir, day) {
+  let max = 0;
+  try {
+    const prefix = "resmon-" + day + ".jsonl";
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const e of entries) {
+      if (!e || !e.isFile || !e.isFile()) continue;
+      const name = e.name;
+      if (name === prefix || name.indexOf(prefix + ".") !== 0) continue;
+      const n = Number(name.slice(prefix.length + 1));
+      if (Number.isInteger(n) && n > max) max = n;
+    }
+  } catch (e) { }
+  return max;
+}
 /* 脱敏兜底（ledger §5）：日志行绝不出现 URL/用户路径/凭据痕迹——渲染端已脱敏，这里兜底：
  * 控制字符/URL/凭据痕迹整行丢弃，绝对路径（类 Unix/盘符/UNC/~/）替换为占位符 */
 function resmonLogTarget(dir, day, pendingBytes) {
   const s = resmonLogState;
-  let seq = s.day === day ? s.seq : 0;
+  let seq = s.day === day ? s.seq : resmonLogMaxSeq(dir, day);
   for (let i = 0; i < 100; i++) {
     const name = "resmon-" + day + ".jsonl" + (seq > 0 ? "." + seq : "");
     const fp = path.join(dir, name);
@@ -5874,7 +5891,9 @@ function injectOverlay(wc, reload = false) {
   const cleanup = '(function(){if(window.__zusageDispose)window.__zusageDispose();else{document.querySelectorAll(".zusage-root,.zusage-tip-root,.zusage-exc").forEach(function(e){e.remove()});if(window.__zusageRateCleanup)window.__zusageRateCleanup()}window.__zusageOverlay=false;})();\n';
   /* turn-stats.js 先于 overlay.js 注入（IIFE 幂等，重复执行只是重挂 ZUsageTurnStats）：
    * overlay 启动即读取该全局做实时/确定性统计；overlay 缺它时自动降级为 DB 轮询路径。 */
-  wc.executeJavaScript((reload ? cleanup : "") + turnStatsSrc + "\n" + overlaySrc, true).then(() => {
+  /* v0.4.6：注入代码尾部拼一行 //# sourceURL=zusage-overlay.js——LoAF 长帧明细的脚本来源里能直接认出
+   * 本插件（否则显示的是宿主页面 URL 的 basename，分不清 zusage、宿主注入片段还是本插件自己）。 */
+  wc.executeJavaScript((reload ? cleanup : "") + turnStatsSrc + "\n" + overlaySrc + "\n//# sourceURL=zusage-overlay.js\n", true).then(() => {
     /* 无条件推送：updater 不可用时也要让面板拿到 rateLine 真值（缺省开） */
     pushPluginState(wc, pluginUpdater ? pluginUpdater.status() : {});
     ahPushFrame(wc);   // 账号管家启用时补推首帧（未启用零开销）

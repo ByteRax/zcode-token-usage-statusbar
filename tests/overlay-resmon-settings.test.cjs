@@ -13,8 +13,8 @@ const { readOverlayPart } = require('./helpers/overlay-extract.cjs');
 const SRC = readOverlayPart('05-resmon-settings.js');
 
 const METRIC_IDS = ['cpu', 'memory', 'storage', 'network', 'diskIo', 'gpu', 'temperature', 'battery', 'processes', 'uptime', 'performance'];
-const PATCH_IDS = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'cv', 'quiet', 'backfill'];
-const OBS_KEYS = ['frame', 'longtask', 'laf', 'lafCtx', 'dom', 'scroll', 'input', 'session', 'older', 'switch', 'pane', 'browser', 'internal', 'timer', 'anchor'];
+const PATCH_IDS = ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'mask', 'paneSwitch', 'paneHold', 'refocus', 'pace', 'cv', 'quiet', 'backfill', 'stormGuard'];
+const OBS_KEYS = ['frame', 'longtask', 'laf', 'lafCtx', 'dom', 'scroll', 'input', 'session', 'older', 'switch', 'pane', 'browser', 'internal', 'jump', 'timer', 'anchor'];
 
 function defaultCfg() {
   const patches = {}, snapshot = {}, observations = {};
@@ -248,7 +248,7 @@ test('resources 子 Tab 控件齐全：9 间隔(秒, min/max 含 ioIntervalMs)/�
   assert.ok(html.includes('需要完全重启 ZCode 以加载新采样器'));
 });
 
-test('observe 子 Tab 控件齐全：只读总开关/周期 1-30/帧阈值/15 项观测(timer·anchor 实验默认关)', () => {
+test('observe 子 Tab 控件齐全：只读总开关/周期 1-30/帧阈值/16 项观测(timer·anchor 实验默认关)', () => {
   const { ctx } = mkctx();
   setTabLS(ctx, 'observe');
   const html = ctx.zuRcSetHtml();
@@ -257,7 +257,7 @@ test('observe 子 Tab 控件齐全：只读总开关/周期 1-30/帧阈值/15 �
   for (const v of ['1', '3', '5', '10', '30']) assert.ok(html.includes('value="' + v + '"'), 'collect ' + v);
   assert.ok(html.includes('data-zu-rc-th="warnMs"'));
   assert.ok(html.includes('data-zu-rc-th="badMs"'));
-  assert.equal((html.match(/zu-rc-obs"/g) || []).length, 15);
+  assert.equal((html.match(/zu-rc-obs"/g) || []).length, 16);
   for (const k of OBS_KEYS) assert.ok(html.includes('data-zu-rc-obs="' + k + '"'), 'obs ' + k);
   // timer/anchor：默认关 + 实验标签
   assert.ok(/data-zu-rc-obs="timer"[^>]*>/.test(html) && !/data-zu-rc-obs="timer"[^>]*checked/.test(html));
@@ -266,7 +266,7 @@ test('observe 子 Tab 控件齐全：只读总开关/周期 1-30/帧阈值/15 �
   assert.ok(html.includes('不读会话正文') || html.includes('只读'));
 });
 
-test('optimize 子 Tab 控件齐全：三预设(未验收宿主下 balanced 禁用并写明原因)/通知窗口/13 补丁/冲突横幅条件/一键还原', () => {
+test('optimize 子 Tab 控件齐全：三预设(未验收宿主下 balanced 禁用并写明原因)/通知窗口/14 补丁/冲突横幅条件/一键还原', () => {
   const { ctx } = mkctx();
   setTabLS(ctx, 'optimize');
   const html = ctx.zuRcSetHtml();

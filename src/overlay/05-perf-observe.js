@@ -35,9 +35,24 @@ var ZU_PERF_DOM_RING_MAX = 8;
 var ZU_PERF_TASK_RING_MAX = 1440;
 var ZU_PERF_ERR_LIMIT = 50;             /* 错误熔断：计满自停（上游 ERR_LIMIT 同款） */
 var ZU_PERF_ANCHOR_JUMP_PX = 96;        /* 锚点异常位移阈值（默认关） */
+/* v0.4.6 画面跳动 / 左栏 / 自身回调 / 风暴期（上游 lagfix v0.4.6 参考值） */
+var ZU_PERF_JUMP_MIN_PX = 120;          /* 相邻两次时间线 scroll 的 scrollTop 差 */
+var ZU_PERF_JUMP_INPUT_MS = 200;        /* 这段时间内有过输入就不算跳动 */
+var ZU_PERF_JUMP_LOADOLDER_MS = 500;    /* 距最近一次成功补页完成 */
+var ZU_PERF_JUMP_BOTTOM_PX = 8;         /* 落点距底部不足这个值算「回到底部」 */
+var ZU_PERF_JUMP_RING_MAX = 10;
+var ZU_PERF_NAV_ITEM_SEL = "[data-task-item-key]";
+var ZU_PERF_NAV_SCROLL_JUMP_PX = 32;    /* 左栏一行的高度 */
+var ZU_PERF_NAV_RING_MAX = 10;
+var ZU_PERF_SELF_MIN_MS = 16;           /* 插件自身回调单次同步耗时门 */
+var ZU_PERF_SELF_RING_MAX = 10;
+var ZU_PERF_STORM_WINDOW_MS = 10000;
+var ZU_PERF_STORM_ENTER = 6;            /* 10 秒环内长帧数达到它进入风暴期 */
+var ZU_PERF_STORM_EXIT = 3;             /* 降到它以下退出；两侧留缓冲避免边界抖动 */
+var ZU_PERF_STORM_FLOOR_MS = 300;       /* 与自适应最高一档相同，不新增更高档位 */
 var ZU_PERF_OWN_UI_SEL = ".zusage-root,.zusage-tip-root,.zusage-panel,.zu-settings-backdrop,.zu-mp-host,.zu-mp-ov,.zu-more-panel,.zu-rot-pk-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-qd-entries,.zu-pet-lib-dlg,[class*=\"zu-rc-\"]";
-var ZU_PERF_OBS_KEYS = ["frame", "longtask", "laf", "lafCtx", "dom", "scroll", "input", "session", "older", "switch", "pane", "browser", "internal", "timer", "anchor"];
-var ZU_PERF_OBS_DEFAULT = { frame: 1, longtask: 1, laf: 1, lafCtx: 1, dom: 1, scroll: 1, input: 1, session: 1, older: 1, switch: 1, pane: 1, browser: 1, internal: 1, timer: 0, anchor: 0 };
+var ZU_PERF_OBS_KEYS = ["frame", "longtask", "laf", "lafCtx", "dom", "scroll", "input", "session", "older", "switch", "pane", "browser", "internal", "jump", "timer", "anchor"];
+var ZU_PERF_OBS_DEFAULT = { frame: 1, longtask: 1, laf: 1, lafCtx: 1, dom: 1, scroll: 1, input: 1, session: 1, older: 1, switch: 1, pane: 1, browser: 1, internal: 1, jump: 1, timer: 0, anchor: 0 };
 /* FRAME_TIERS 六档文案（phase0/05 §1.2 原文阈值；档位只定文案，染色走 warnMs/badMs 统一阈值） */
 var ZU_PERF_FRAME_TIERS = [
   { max: 20, zh: "极流畅", en: "Silky", color: "#2ea043" },
@@ -262,6 +277,11 @@ function zuPerfStart(opts) {
     switchRecs: [], switchActive: null, switchDedupeAt: 0, lastSwitchAt: null, switchFp: 0,
     older: { detected: 0, scrollEl: null, sid: undefined, minNum: null, scrollTop: 0, anchorId: null, anchorRel: null, detail: { items: [], fp: 0 }, wrapped: 0 },
     anchor: { lastSt: null },
+    /* v0.4.6：画面跳动 / 左栏 / 自身回调 / 风暴期（只读，随 jump 观测与 laf 观测） */
+    jump: { lastByEl: new WeakMap(), lastInputAt: 0, lastLoadOlderOkAt: 0, stat: { n: 0, max: 0, follow: 0, loadOlder: 0, bottom: 0, other: 0 }, ring: [], fp: 0 },
+    nav: { order: null, scroller: null, scrollTop: null, stat: { reorder: 0, moved: 0, scrollJump: 0, maxPx: 0 }, ring: [], fp: 0 },
+    self: { count: 0, max: 0, ring: [], fp: 0 },
+    storm: { ring: [], active: false, hits: 0 },
     dom: { count: null, heapMB: null, turns: null, ring: zuPerfRingNew(ZU_PERF_DOM_RING_MAX), peak: null },
     domLastAt: 0,
     browser: { focus: null, webview: null, sentKey: null },
@@ -284,6 +304,7 @@ function zuPerfStart(opts) {
   zuPerfAddListener(window, "blur", zuPerfOnBlur, false);
   zuPerfAddListener(window, "focus", zuPerfOnFocus, false);
   zuPerfAddListener(window, "pagehide", zuPerfOnPagehide, false);
+  zuPerfJumpInputListeners(!!next.observations.jump);   /* v0.4.6：画面跳动归因的四个输入监听 */
   try {
     if (!FATAL.perf) FATAL.perf = { on: 0, t: 0, err: 0 };  /* 诊断原地更新，不替换共享引用 */
     FATAL.perf.on = 1;
@@ -312,6 +333,7 @@ function zuPerfStop() {  /* 幂等：撤 observer / rAF / 监听 / MO / 全局 h
     var li = s.listeners[i];
     try { li.tgt.removeEventListener(li.type, li.fn, li.cap); } catch (e) { }
   }
+  zuPerfJumpInputListeners(false);   /* v0.4.6：画面跳动归因的四个输入监听随 stop 摘除 */
   try { delete window.__zuPerfFlush; } catch (e) { window.__zuPerfFlush = undefined; }
   try { delete window.__zuPerfNotify; } catch (e) { window.__zuPerfNotify = undefined; }
   try { if (FATAL.perf) { FATAL.perf.on = 0; } } catch (e) { }
@@ -336,6 +358,7 @@ function zuPerfApplyOpts(next) {
     s.collectTimer = setTimeout(zuPerfCollectTick, next.collectSec * 1000);
   }
   zuPerfKeydownGate();
+  zuPerfJumpInputListeners(!!next.observations.jump);   /* v0.4.6：画面跳动归因的四个输入监听随开关装卸 */
   if (s.collectTimer) zuPerfSyncMoTargets();  /* 首拍之前 opts 即最终态，无需提前挂 */
   if (!zuPerfRafHandle) zuPerfRafKick();      /* 配置变化（如 performance 指标打开）后重查退避 */
 }
@@ -388,7 +411,8 @@ function zuPerfDocHidden() {
 /* ---------- 事件监听（scroll / keydown / visibility / focus）---------- */
 function zuPerfOnScroll(ev) {
   var s = zuPerfS;
-  if (!s || !s.opts.observations.scroll || (typeof stale === "function" && stale())) return;
+  /* v0.4.6：画面跳动归因独立于滚动诊断——两者任一开着都要收时间线滚动事件 */
+  if (!s || (!s.opts.observations.scroll && !s.opts.observations.jump) || (typeof stale === "function" && stale())) return;
   var el = null;
   try { el = ev && ev.target ? ev.target : null; } catch (e) { el = null; }
   if (!el || (el.nodeType !== 1 && el.nodeType !== 9)) return;
@@ -400,8 +424,9 @@ function zuPerfOnScroll(ev) {
   var t = perfMs();
   var isTl = !!(s.scrollEl && el === s.scrollEl);
   if (isTl) {
-    s.scroll.events++;
+    if (s.opts.observations.scroll) s.scroll.events++;
     s.lastScrollAt = t;  /* LoAF 上下文 scroll 信号只认时间线滚动 */
+    if (s.opts.observations.jump) zuPerfJumpTick(s, el);   /* v0.4.6：画面跳动归因（只读） */
     var sid = null;
     try {
       var root = el.closest ? el.closest("[data-session-pane-root]") : null;
@@ -421,6 +446,205 @@ function zuPerfOnScroll(ev) {
   }
   zuPerfRafKick();   /* 交互恢复帧链（时间线滚动在上一分支已更新 lastScrollAt，kick 的空载判定据此放行） */
 }
+
+/* ---------- v0.4.6 画面跳动归因（只读，默认开）----------
+ * 时间线滚动容器相邻两次 scroll 事件的 scrollTop 相差 ≥120px，且前 200ms 没有滚轮/触摸/指针/滚动键输入
+ * → 记一次跳动。四个输入监听只在内存里写一个时间戳，不记录、不上报任何输入内容。不改滚动位置、不拦截事件、
+ * 不新增 rAF 和定时器。监听挂在捕获阶段：宿主或别的脚本 stopPropagation() 时冒泡阶段到不了 document。 */
+var ZU_PERF_JUMP_KEYS = { ArrowUp: 1, ArrowDown: 1, PageUp: 1, PageDown: 1, Home: 1, End: 1, " ": 1 };
+var ZU_PERF_JUMP_INPUT_BOUND = false;
+function zuPerfJumpInput() { if (zuPerfS) zuPerfS.jump.lastInputAt = perfMs(); }
+function zuPerfJumpKeydown(ev) {
+  try {
+    if (!ev) return;
+    var k = ev.key != null ? String(ev.key) : "";
+    if (ZU_PERF_JUMP_KEYS[k] || ev.code === "Space") zuPerfJumpInput();
+  } catch (e) { }
+}
+function zuPerfJumpInputListeners(on) {
+  try {
+    if (on && !ZU_PERF_JUMP_INPUT_BOUND) {
+      document.addEventListener("wheel", zuPerfJumpInput, { passive: true, capture: true });
+      document.addEventListener("touchstart", zuPerfJumpInput, { passive: true, capture: true });
+      document.addEventListener("pointerdown", zuPerfJumpInput, { passive: true, capture: true });
+      document.addEventListener("keydown", zuPerfJumpKeydown, { passive: true, capture: true });
+      ZU_PERF_JUMP_INPUT_BOUND = true;
+    } else if (!on && ZU_PERF_JUMP_INPUT_BOUND) {
+      document.removeEventListener("wheel", zuPerfJumpInput, true);
+      document.removeEventListener("touchstart", zuPerfJumpInput, true);
+      document.removeEventListener("pointerdown", zuPerfJumpInput, true);
+      document.removeEventListener("keydown", zuPerfJumpKeydown, true);
+      ZU_PERF_JUMP_INPUT_BOUND = false;
+    }
+  } catch (e) { }
+}
+function zuPerfJumpTick(s, el) {
+  var st = null;
+  try { st = el.scrollTop; } catch (e) { st = null; }
+  if (typeof st !== "number" || !isFinite(st)) return;
+  var now = perfMs();
+  var prev = s.jump.lastByEl.get(el);
+  if (prev !== undefined) {
+    var delta = st - prev, px = Math.abs(delta);
+    if (px >= ZU_PERF_JUMP_MIN_PX && !(s.jump.lastInputAt > 0 && now - s.jump.lastInputAt <= ZU_PERF_JUMP_INPUT_MS)) {
+      /* 按顺序取第一个命中：跟随输出 → 刚补页 → 回到底部 → 其它 */
+      var kind = "other";
+      if (el.getAttribute("data-following") === "true") kind = "follow";
+      else if (s.jump.lastLoadOlderOkAt > 0 && now - s.jump.lastLoadOlderOkAt <= ZU_PERF_JUMP_LOADOLDER_MS) kind = "loadOlder";
+      else if (delta > 0 && typeof el.scrollHeight === "number" && typeof el.clientHeight === "number" && el.scrollHeight - st - el.clientHeight < ZU_PERF_JUMP_BOTTOM_PX) kind = "bottom";
+      s.jump.stat.n++;
+      if (px > s.jump.stat.max) s.jump.stat.max = Math.round(px);
+      s.jump.stat[kind]++;
+      s.jump.ring.push({ t: Date.now(), px: Math.round(px), kind: kind });
+      if (s.jump.ring.length > ZU_PERF_JUMP_RING_MAX) s.jump.ring.shift();
+      s.jump.fp++;
+      zuPerfEvent("jump", { px: Math.round(px), kind: kind }, "measured");
+    }
+  }
+  /* 基线只记在自己的容器上：容器换了元素自然没有基线，不跨容器比较 */
+  s.jump.lastByEl.set(el, st);
+}
+
+/* ---------- v0.4.6 左栏只读观测（并入 jump 观测）----------
+ * 每次采集读一次 [data-task-item-key] 的顺序与左栏滚动位置；顺序数组与 key 只在内存里比较，
+ * 样本里只有计数与位移。不读标题、项目名或任何文本，不新增监听器 / 定时器。 */
+function zuPerfNavDiff(prev, cur) {
+  var pos = Object.create(null), i;
+  for (i = 0; i < prev.length; i++) pos[prev[i]] = i;
+  var seq = [];
+  for (i = 0; i < cur.length; i++) {
+    var p = pos[cur[i]];
+    if (p !== undefined) seq.push(p);
+  }
+  if (seq.length < 2) return 0;
+  var tails = [];
+  for (i = 0; i < seq.length; i++) {
+    var lo = 0, hi = tails.length;
+    while (lo < hi) { var mid = (lo + hi) >> 1; if (tails[mid] <= seq[i]) lo = mid + 1; else hi = mid; }
+    if (lo === tails.length) tails.push(seq[i]); else tails[lo] = seq[i];
+  }
+  return seq.length - tails.length;
+}
+function zuPerfNavFindScroller(first) {
+  var p = first.parentNode;
+  while (p) {
+    var oy = "";
+    try { oy = String(window.getComputedStyle(p).overflowY || ""); } catch (e) { return null; }
+    if (oy === "auto" || oy === "scroll") return p;
+    p = p.parentNode;
+  }
+  return null;
+}
+function zuPerfNavTick(s, t) {
+  if (!s.opts.observations.jump) return;
+  try {
+    var items = document.querySelectorAll(ZU_PERF_NAV_ITEM_SEL);
+    var order = [], i;
+    for (i = 0; i < items.length; i++) order.push(items[i].getAttribute("data-task-item-key") || "");
+    var top = null;
+    if (order.length) {
+      var first = items[0];
+      if (!(s.nav.scroller && s.nav.scroller.isConnected && s.nav.scroller.contains && s.nav.scroller.contains(first))) s.nav.scroller = zuPerfNavFindScroller(first);
+      if (s.nav.scroller) { var st = s.nav.scroller.scrollTop; if (typeof st === "number" && isFinite(st)) top = st; }
+    } else {
+      s.nav.scroller = null;
+    }
+    var px = null;
+    if (top !== null && s.nav.scrollTop !== null) px = Math.abs(top - s.nav.scrollTop);
+    if (order.length && s.nav.order && s.nav.order.length) {
+      var moved = zuPerfNavDiff(s.nav.order, order);
+      if (moved > 0) {
+        s.nav.stat.reorder++;
+        s.nav.stat.moved += moved;
+        s.nav.ring.push({ t: Date.now(), moved: moved, px: px === null ? null : Math.round(px) });
+        if (s.nav.ring.length > ZU_PERF_NAV_RING_MAX) s.nav.ring.shift();
+        s.nav.fp++;
+        zuPerfEvent("nav", { moved: moved, px: px === null ? null : Math.round(px) }, "measured");
+      }
+    }
+    if (px !== null && px >= ZU_PERF_NAV_SCROLL_JUMP_PX) {
+      s.nav.stat.scrollJump++;
+      if (px > s.nav.stat.maxPx) s.nav.stat.maxPx = Math.round(px);
+    }
+    s.nav.order = order;
+    s.nav.scrollTop = top;
+  } catch (e) { }
+}
+
+/* ---------- v0.4.6 插件自身回调计时（只读，随观测开）----------
+ * 经插件定时器通道调度的回调，单次同步耗时 ≥16ms 记一条 self={count, max, detail:[{t, ms, fn}]}；
+ * 不改时机、参数、返回值，异常原样抛出。 */
+function zuPerfSelfRecord(fn, t0) {
+  try {
+    var s = zuPerfS;
+    if (!s || !s.opts.observations.internal || (typeof stale === "function" && stale())) return;
+    var ms = perfMs() - t0;
+    if (!(ms >= ZU_PERF_SELF_MIN_MS)) return;
+    var r = Math.round(ms);
+    s.self.count++;
+    if (r > s.self.max) s.self.max = r;
+    var nm = "";
+    try { nm = fn && fn.name ? String(fn.name) : ""; } catch (e) { }
+    s.self.ring.push({ t: Date.now(), ms: r, fn: zuPerfTrunc(nm, 64) });
+    if (s.self.ring.length > ZU_PERF_SELF_RING_MAX) s.self.ring.shift();
+    s.self.fp++;
+  } catch (e) { }
+}
+function zuPerfSelfWrap(fn) {
+  /* v0.4.6：幂等——同一回调重复包装只记一次，避免计时叠加 */
+  if (fn && fn.__zuSelfWrapped) return fn;
+  var wrapped = function () {
+    var s = zuPerfS;
+    if (!s || !s.opts.observations.internal) return fn.apply(this, arguments);
+    var t0 = perfMs();
+    try { return fn.apply(this, arguments); } finally { zuPerfSelfRecord(fn, t0); }
+  };
+  /* 函数名沿用原回调：长帧/定时器明细里的名字不因包装而变成包装函数名 */
+  try { Object.defineProperty(wrapped, "name", { value: fn && fn.name ? String(fn.name) : "", configurable: true }); } catch (e) { }
+  try { Object.defineProperty(wrapped, "__zuSelfWrapped", { value: true, configurable: true }); } catch (e) { }
+  return wrapped;
+}
+
+/* ---------- v0.4.6 风暴期节流（实验，默认关）----------
+ * 数据只来自 LoAF 观察器回调：不新增监听器、定时器、rAF 或 PerformanceObserver。
+ * 进入/退出在三个时点评估：压入新时间戳、每次计算通知窗口、每次采集。 */
+function zuPerfStormWanted() {
+  var s = zuPerfS;
+  if (!s || !s.opts.observations.laf) return false;
+  /* 风暴期是实验补丁 stormGuard 的一部分：补丁分片缺席（切片沙箱）或开关关时一律不启用 */
+  try { if (typeof zuPatchStormWanted === "function") return zuPatchStormWanted() === true; } catch (e) { }
+  return false;
+}
+function zuPerfStormPrune(now) {
+  var s = zuPerfS;
+  if (!s) return;
+  var cut = now - ZU_PERF_STORM_WINDOW_MS, n = 0;
+  while (n < s.storm.ring.length && s.storm.ring[n] < cut) n++;
+  if (n) s.storm.ring.splice(0, n);
+  /* 两侧留缓冲：≥6 帧进入、<3 帧退出，避免在边界上反复切换 */
+  if (!s.storm.active) {
+    if (s.storm.ring.length >= ZU_PERF_STORM_ENTER) { s.storm.active = true; s.storm.hits++; }
+  } else if (s.storm.ring.length < ZU_PERF_STORM_EXIT) {
+    s.storm.active = false;
+  }
+}
+function zuPerfStormNote() {
+  if (!zuPerfStormWanted()) return;
+  var s = zuPerfS;
+  s.storm.ring.push(perfMs());
+  zuPerfStormPrune(perfMs());
+}
+function zuPerfStormActive() { var s = zuPerfS; return !!(s && s.storm.active); }
+
+/* 宿主版本（主进程 app.getVersion() 随插件状态推送；读不到为 null，不影响注入） */
+function zuPerfHostVersion() {
+  try {
+    var st = window.__zusagePluginState;
+    if (st && typeof st === "object" && typeof st.hostVersion === "string" && st.hostVersion) return zuPerfTrunc(st.hostVersion, 32);
+  } catch (e) { }
+  return null;
+}
+
 function zuPerfOnKeydown(ev) {
   var s = zuPerfS;
   if (!s || !s.opts.observations.input || (typeof stale === "function" && stale())) return;
@@ -862,21 +1086,31 @@ function zuPerfOnPerfEntry(en) {
     s.lafCtxCounts[src] = (s.lafCtxCounts[src] || 0) + 1;
   }
   if (ms >= ZU_PERF_LAF_MIN_DETAIL_MS) {
-    var scripts = [];
+    var scripts = [], top = null;
     for (i = 0; i < scriptsRaw.length; i++) {
       sc = scriptsRaw[i] || {};
       var d = Number(sc.duration);
+      if (!top || (isFinite(d) ? d : 0) > (Number(top.duration) || 0)) top = sc;
       scripts.push({ n: zuPerfBaseName(sc.name), ms: isFinite(d) ? zuPerfRound(d) : 0, inv: zuPerfTrunc(sc.invoker, 120) });
     }
     scripts.sort(function (a, b) { return b.ms - a.ms; });
     scripts = scripts.slice(0, 5);
+    /* v0.4.6：最贵脚本的函数名/触发类型；来源为空时靠它们区分 zusage、宿主片段与本插件 */
+    var fnName = (top && top.sourceFunctionName != null) ? zuPerfTrunc(top.sourceFunctionName, 64) : null;
+    var invType = (top && top.invokerType != null) ? zuPerfTrunc(top.invokerType, 24) : null;
+    /* v0.4.6：帧起点→样式/布局开始、样式/布局开始→帧结束；缺失/≤0/晚于帧结束时两段为 null（不猜） */
+    var preMs = null, renderMs = null;
+    var sls = Number(en.styleAndLayoutStart);
+    if (isFinite(sls) && sls > 0 && sls <= st + ms + 1) { preMs = Math.max(0, Math.round(sls - st)); renderMs = Math.max(0, Math.round(st + ms - sls)); }
     s.laf.detail.items.push({
       t: Date.now(), ms: zuPerfRound(ms), styleMs: zuPerfRound(styleMs),
       src: src, lag: lag, sinceNotify: since.notify, sinceFlush: since.flush,
-      sinceScroll: since.scroll, sinceCommit: since.commit, scripts: scripts
+      sinceScroll: since.scroll, sinceCommit: since.commit, scripts: scripts,
+      fn: fnName, type: invType, preMs: preMs, renderMs: renderMs
     });
     if (s.laf.detail.items.length > ZU_PERF_LAF_DETAIL_MAX) s.laf.detail.items.shift();
     s.laf.detail.fp++;
+    if (zuPerfStormWanted()) zuPerfStormNote();   /* v0.4.6：风暴期节流只吃 ≥100ms 的 LoAF 长帧 */
   }
   if (s.opts.observations.switch && s.switchActive && Date.now() - s.switchActive.t <= ZU_PERF_SWITCH_TAIL_MS) {
     s.switchActive.lafN30s++;
@@ -966,7 +1200,7 @@ function zuPerfProbeHost() {
   var s = zuPerfS;
   if (!s) return;
   var o = s.opts.observations;
-  if (o.scroll || o.older || o.anchor) {
+  if (o.scroll || o.older || o.anchor || o.jump) {
     var el = null;
     try { el = document.querySelector('[data-testid="v4-timeline"]'); } catch (e) { el = null; }
     if (!el) { try { el = document.querySelector('[data-v4-timeline-scroll="true"]'); } catch (e) { el = null; } }
@@ -1074,6 +1308,7 @@ function zuPerfOlderWrapped(rec) {
     ms: zuPerfRound(num(rec.ms)), ok: rec.ok === true, rowsBefore: num(rec.rowsBefore), rowsAfter: num(rec.rowsAfter), trigger: trigger
   };
   s.older.wrapped++;
+  if (item.ok) s.jump.lastLoadOlderOkAt = perfMs();   /* v0.4.6：画面跳动「紧跟补页」归因基准 */
   s.older.detail.items.push(item);
   if (s.older.detail.items.length > ZU_PERF_LAF_DETAIL_MAX) s.older.detail.items.shift();
   s.older.detail.fp++;
@@ -1219,6 +1454,8 @@ function zuPerfCollectTickBody() {
   var commitIdle = s.opts.observations.frame ? (s.lastCommitAt != null && t - s.lastCommitAt > periodMs) : false;
   if (!(scrollIdle && commitIdle)) zuPerfOlderTick(t);
   zuPerfAnchorTick(t);
+  zuPerfNavTick(s, t);   /* v0.4.6：左栏只读观测（每次采集读一次顺序与滚动位置） */
+  if (zuPerfStormWanted()) zuPerfStormPrune(t);   /* v0.4.6：风暴期进入/退出在采集拍评估 */
   zuPerfDomTick(t);
   /* 提交速率（拍内计数 / 周期秒） */
   s.commitRate = zuPerfR1(s.commitCount / s.opts.collectSec);
@@ -1427,6 +1664,13 @@ function zuPerfSnapshot() {
     },
     timer: zuPerfTimerSnapshotOut(),
     tasks: tasksOut,
+    /* v0.4.6：画面跳动 / 左栏 / 自身回调 / 风暴期 / 遮罩自检 / 宿主版本（只读） */
+    jump: s.opts.observations.jump ? { n: s.jump.stat.n, max: s.jump.stat.max, follow: s.jump.stat.follow, loadOlder: s.jump.stat.loadOlder, bottom: s.jump.stat.bottom, other: s.jump.stat.other, detail: zuPerfDetailOut({ items: s.jump.ring, fp: s.jump.fp }, "jump") } : null,
+    nav: s.opts.observations.jump ? { reorder: s.nav.stat.reorder, moved: s.nav.stat.moved, scrollJump: s.nav.stat.scrollJump, maxPx: s.nav.stat.maxPx, detail: zuPerfDetailOut({ items: s.nav.ring, fp: s.nav.fp }, "nav") } : null,
+    self: s.opts.observations.internal ? { count: s.self.count, max: s.self.max, detail: zuPerfDetailOut({ items: s.self.ring, fp: s.self.fp }, "self") } : null,
+    storm: (typeof zuPatchStormWanted === "function" && zuPatchStormWanted()) ? { on: 1, active: s.storm.active ? 1 : 0, hits: s.storm.hits } : null,
+    mask: (typeof zuPatchMaskState === "function" ? zuPatchMaskState() : null),
+    host: zuPerfHostVersion(),
     notify: { count: s.notifyCount, lastAgoMs: s.lastNotifyAt != null ? Math.round(t - s.lastNotifyAt) : null }
   };
 }
