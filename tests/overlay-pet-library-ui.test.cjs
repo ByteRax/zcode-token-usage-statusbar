@@ -1032,6 +1032,11 @@ test('界面细节：遮罩语义 Token、滑块 input 实时读数、英文界�
   const zhShell = ctx.petLibShellHtml();
   assert.ok(zhShell.includes('data-url="https://petdex.dev/zh/collections"'), 'Petdex 指向中文合集页（v562 用户指定）');
   assert.ok(zhShell.includes('data-url="https://codexpet.top/#gallery"'), 'CodexPet 指向画廊合集页（v561）');
+  assert.ok(zhShell.includes('data-url="https://codex-pets.net/"'), 'Codex Pets 渠道指向 codex-pets.net（v572 用户指定）');
+  assert.ok(zhShell.includes('>Codex Pets <'), '渠道按钮文案 Codex Pets（v572）');
+  const petUiSrc = readOverlayPart('05-pet-library-ui.js');
+  assert.ok(petUiSrc.includes('if (provider === "codex-pet-share") return "Codex Pets";'), 'provider 标签映射在位（v572）');
+  assert.ok(petUiSrc.includes('三个画廊'), 'unsupported_input 文案升级为三画廊');
   ctx.state.lang = 'en';
   const enShell = ctx.petLibShellHtml();
   assert.ok(enShell.includes('data-url="https://petdex.dev/zh/collections"'), '英文界面同指中文合集页（v562）');

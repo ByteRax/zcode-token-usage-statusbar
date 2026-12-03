@@ -992,11 +992,13 @@
       }
     }
     rec.queueLift = queueLift;
-    if (rec.lift !== lift) {
+    var liftChanged = rec.lift !== lift;
+    if (liftChanged) {
       rec.stage.style.bottom = lift ? "calc(100% + " + lift + "px)" : "";
       rec.lift = lift;
     }
     rec.targetLeft = targetLeft; rec.targetRight = targetRight;
+    if (liftChanged && rec.habSyncGround) rec.habSyncGround();   // v571 摆件随新地面落位（数据就绪后）
     if (targetLeft !== null && (rec.dockLeft == null || Math.abs(rec.dockLeft - targetLeft) > 8 || Math.abs(rec.dockRight - targetRight) > 8)) {
       var stageWidth = rec.stage.clientWidth;
       if (stageWidth > 0) {
@@ -1881,7 +1883,8 @@
     var habOff = { x: 0, y: 0 };
     if (typeof state === "object" && state) {
       if (typeof state.habDragX === "number") habOff.x = state.habDragX;
-      /* v568 落地语义：y 恒 0（舞台底），不再恢复旧 habDragY——存量悬空位置随本次恢复一并落回地面。 */
+      if (typeof state.habDragY === "number") habOff.y = state.habDragY;
+      /* v571 y = habGroundY 的合法值（随胶囊/队列 lift 变化）；舞台高度变化时 habSyncGround 对齐，旧版悬空值一并拉回地面。 */
     }
     if (habOff.x || habOff.y) wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
     /* v565 视口钳制：拖拽与恢复都不出窗口（4px 边距），防止把摆件拖丢；基准位由调用方给——
@@ -1915,6 +1918,23 @@
       if (habClampTries++ < 10 && typeof requestAnimationFrame === "function") requestAnimationFrame(habClampRestore);
     };
     if ((habOff.x || habOff.y) && typeof requestAnimationFrame === "function") requestAnimationFrame(habClampRestore);
+    /* v571 摆件地面：transform x 以 wrap 右端为基准（恒负值），对 zuMascotGroundY 的区间判定而言
+     * 永远等于「dock 区间外」——地面即 lift − queueLift（贴输入卡顶缘），无 lift 时 0（舞台底=同一位置）。
+     * 不依赖 targetLeft：首轮 AdjustStage 时它尚未赋值，走 groundY 会错把合法存档 y 覆盖成 0（v570 回归）。 */
+    var habGroundY = function () {
+      return rec.lift ? rec.lift - (rec.queueLift || 0) : 0;
+    };
+    /* 舞台高度变化（胶囊/队列出现消失）时同步摆件到新地面；拖拽中不动 */
+    rec.habSyncGround = function () {
+      if (dragSt || !wrap.isConnected) return;
+      var gy = habGroundY();
+      if (gy !== habOff.y) {
+        habOff.y = gy;
+        wrap.style.transform = "translate(" + habOff.x + "px," + gy + "px)";
+        if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = gy; }
+        if (typeof persist === "function") try { persist(); } catch (e) { }
+      }
+    };
     var dragSt = null;
     var habDown = function (ev) {
       if (ev.button !== undefined && ev.button !== 0) return;
@@ -1978,21 +1998,22 @@
       wrap.removeEventListener("pointercancel", habCancel);
       window.removeEventListener("blur", habWinBlur);
       if (dragSt && dragSt.moved) {
-        /* v568 与宠物同款落地（zuMascotEndDrag 的 groundY 分支）：y 逻辑坐标立即归 0（舞台底=输入卡顶缘地面），
-         * 220ms cubic-bezier 平滑下落观感，兜底定时器摘除 transition 恢复跟手；x 保留落点，持久化 y 恒 0。 */
-        habOff.y = 0;
-        if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = 0; }
+        /* v568/v570 与宠物同款落地：y = zuMascotGroundY 同一地面函数——胶囊/队列抬高舞台（lift）时，
+         * 胶囊水平区间内贴舞台底、区间外补偿 lift 差值贴回输入卡顶缘，摆件与相邻宠物同一条地平线；
+         * 220ms cubic-bezier 平滑下落观感，兜底定时器摘除 transition 恢复跟手；x 保留落点。 */
+        habOff.y = habGroundY();
+        if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
         if (typeof persist === "function") try { persist(); } catch (e) { }
         if (typeof setTimeout === "function") {
           wrap.style.transition = "transform 220ms cubic-bezier(.3,0,.7,1)";
-          wrap.style.transform = "translate(" + habOff.x + "px,0)";
+          wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
           var habDropT = setTimeout(function () {
             wrap.style.transition = "";
             if (typeof clearTimeout === "function") clearTimeout(habDropT);
           }, 240);
           if (habDropT && typeof habDropT.unref === "function") habDropT.unref();
         } else {
-          wrap.style.transform = "translate(" + habOff.x + "px,0)";
+          wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
         }
       } else if (!cancelled) {
         habCycle();

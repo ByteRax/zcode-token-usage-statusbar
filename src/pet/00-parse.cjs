@@ -79,7 +79,7 @@ const PET_ERR = Object.freeze({
 /* 固定 provider 路由模板与主机白名单（合同 §8/§9）。这里只有常量与语法信息，
  * 不是可发请求的端点对象；03-fetch 按模板自行拼 URL 并逐跳重验。 */
 const PROVIDERS = Object.freeze({
-  hosts: Object.freeze(["raw.githubusercontent.com", "petdex.dev", "assets.petdex.dev", "codexpet.top"]),
+  hosts: Object.freeze(["raw.githubusercontent.com", "petdex.dev", "assets.petdex.dev", "codexpet.top", "codex-pets.net"]),
   "awesome-codex-pet": Object.freeze({
     keyPrefix: "acp",
     rawHost: "raw.githubusercontent.com",
@@ -100,6 +100,14 @@ const PROVIDERS = Object.freeze({
       Object.freeze(["petjson-v2.json", "sprite-v2.webp"]),
     ]),
   }),
+  /* codex-pets.net（npm codex-pets 0.3.0 源码实证，2026-12-03）：share-data 查 id/元数据，
+   * downloadUrl 缺省 /api/pets/<id>/download，ZIP 内恰 pet.json + spritesheet.webp（V1/V2 同尺寸判定）。 */
+  "codex-pet-share": Object.freeze({
+    keyPrefix: "cxp",
+    apiBase: "https://codex-pets.net",
+    shareTemplate: "https://codex-pets.net/api/pets/<id>/share-data",
+    downloadTemplate: "https://codex-pets.net/api/pets/<id>/download",
+  }),
 });
 
 /* 统一错误工厂：{code, detail?, message}。字符串 detail 去控制字符并截 120
@@ -116,10 +124,10 @@ function petErr(code, detail) {
 /* 内部键（合同 §5）：provider→前缀映射 + NFKC/小写折叠。键只作目录名与索引主键，
  * 永不由不可信路径拼出；不合键语法的输入一律 bad_id。 */
 function isPetKey(s) {
-  return typeof s === "string" && /^(?:acp|petdex|local)-[a-z0-9][a-z0-9_-]{0,118}$/.test(s);
+  return typeof s === "string" && /^(?:acp|petdex|local|cxp)-[a-z0-9][a-z0-9_-]{0,118}$/.test(s);
 }
 function petKeyOf(provider, id) {
-  const prefix = provider === "awesome-codex-pet" ? "acp" : provider === "petdex" ? "petdex" : provider === "local" ? "local" : null;
+  const prefix = provider === "awesome-codex-pet" ? "acp" : provider === "petdex" ? "petdex" : provider === "codex-pet-share" ? "cxp" : provider === "local" ? "local" : null;
   if (!prefix) throw petErr("bad_id", "provider");
   const key = prefix + "-" + (typeof id === "string" ? id.normalize("NFKC").toLowerCase() : "");
   if (!isPetKey(key)) throw petErr("bad_id");
@@ -264,12 +272,27 @@ function parsePetJson(text) {
 /* manifest 校验（合同 §5/§9）。dims={width,height} 缺省则跳过尺寸对账；在线来源
  * 声明与实际不一致一律拒绝（manifest_atlas_mismatch），缺版本的历史 V2 仅本地导入
  * 显式 allowLegacyV2 时规范化（返回带 legacyV2Normalized:true，服务层转 warnings）。 */
+/* 合同 §9 冻结七键（含 pet_id/display_name 旧别名）：校验与渠道边界归一化共用同一集合（单一事实源）。
+ * codex-pet-share 的上游 pet.json 带画廊自有字段（如 kind），在渠道适配层经 petNormalizeManifestKeys
+ * 重建为只含允许键的清单后再进校验链——validator 的未知键拒绝语义保持全 provider 一致，不放宽。 */
+const PET_MANIFEST_ALLOWED_KEYS = new Set(["id", "pet_id", "displayName", "display_name", "description", "spritesheetPath", "spriteVersionNumber"]);
+
+function petNormalizeManifestKeys(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw petErr("manifest_not_object");
+  const out = {};
+  const keys = Object.keys(obj);
+  for (let i = 0; i < keys.length; i++) {
+    if (PET_MANIFEST_ALLOWED_KEYS.has(keys[i])) out[keys[i]] = obj[keys[i]];
+  }
+  return out;
+}
+
 function validatePetManifest(obj, dims, opts) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw petErr("manifest_not_object");
   /* 未知顶层键拒绝（detail 带键名）；允许集 = 合同 §9 冻结七键（含 pet_id/display_name 旧别名） */
   /* 用 Set 而不是普通对象：普通对象查表会把 toString / hasOwnProperty / valueOf 这类继承来的键名当成「已知」
    * （第一轮审查 J-R1-MAIN-10） */
-  const allowed = new Set(["id", "pet_id", "displayName", "display_name", "description", "spritesheetPath", "spriteVersionNumber"]);
+  const allowed = PET_MANIFEST_ALLOWED_KEYS;
   const keys = Object.keys(obj);
   for (let i = 0; i < keys.length; i++) {
     if (!allowed.has(keys[i])) throw petErr("unknown_manifest_key", keys[i]);
@@ -382,6 +405,9 @@ function petParseAcpPlan(id, ref, replaceRequested) {
 function petParsePetdexPlan(id) {
   return { provider: "petdex", kind: "petdex-script", id: id, replaceRequested: false, requiresProviderConfirmation: false };
 }
+function petParseSharePlan(id) {
+  return { provider: "codex-pet-share", kind: "share-zip", id: id, replaceRequested: false, requiresProviderConfirmation: false };
+}
 function parsePetInput(text) {
   const s = petParsePrevalidate(text);
   /* 1) codex npm（@legeling/codex-pet[@semver] / cpet / codex-pet，官方生成器 install-command.mjs 形态）。
@@ -419,6 +445,13 @@ function parsePetInput(text) {
   if (m) {
     if (!safePetId(m[1])) throw petErr("bad_id");
     return petParsePetdexPlan(m[1]);
+  }
+  /* 2.5) codex-pets CLI（npm codex-pets 0.3.0 源码实证：npx [-y] [--yes] codex-pets[@latest|@semver] add <slug>；
+   *    上游 slug 语法 ^[a-z0-9]+(-[a-z0-9]+)*$，safePetId 恒等收紧） */
+  m = s.match(/^(?:npx(?: --yes| -y)? codex-pets(?:@latest|@[0-9]+\.[0-9]+\.[0-9]+)? add |codex-pets add )([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)$/);
+  if (m) {
+    if (!safePetId(m[1])) throw petErr("bad_id");
+    return petParseSharePlan(m[1]);
   }
   /* 3) petdex curl 一键脚本（文档实证：curl -sSf https://petdex.dev/install/<名> | sh；bash 同型） */
   m = s.match(/^curl (?:-sSf|-fsSL) (https:\/\/petdex\.dev\/(?:zh\/)?install\/([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)) \| (?:sh|bash)$/);
@@ -514,10 +547,12 @@ function parsePetInput(text) {
  * provider 枚举外 → unsupported_provider，非简单 slug → bad_id。acp 侧不要求双段
  * —— slug 结构由画廊 index 查找兜底，这里只锁定语法与身份。 */
 function parsePetInputAs(provider, text) {
-  if (provider !== "awesome-codex-pet" && provider !== "petdex") {
+  if (provider !== "awesome-codex-pet" && provider !== "petdex" && provider !== "codex-pet-share") {
     throw petErr("unsupported_provider", typeof provider === "string" ? provider : "");
   }
   const s = petParsePrevalidate(text);
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s) || !safePetId(s)) throw petErr("bad_id");
-  return provider === "awesome-codex-pet" ? petParseAcpPlan(s, "main", false) : petParsePetdexPlan(s);
+  if (provider === "awesome-codex-pet") return petParseAcpPlan(s, "main", false);
+  if (provider === "codex-pet-share") return petParseSharePlan(s);
+  return petParsePetdexPlan(s);
 }

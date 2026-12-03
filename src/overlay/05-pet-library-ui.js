@@ -37,6 +37,7 @@ var PET_LIB_FOCUS_SEL = "button,input,select,textarea,[tabindex]";
  * v562 起 Petdex 统一指向 /zh/collections（用户指定）；codexpet v561 起指向 /#gallery（用户指定）。 */
 var PET_LIB_URL_CODEXPET = "https://codexpet.top/#gallery";   /* v561：用户指定指向画廊合集页 */
 var PET_LIB_URL_PETDEX = "https://petdex.dev/zh/collections";
+var PET_LIB_URL_CODEXPETS = "https://codex-pets.net/";   /* v572：用户指定第三渠道（npm codex-pets 同源画廊） */
 
 /* ---------- 客户端与基础 ---------- */
 function petLibClient() {
@@ -66,6 +67,7 @@ function petLibMib(bytes) {
 function petLibProviderLabel(provider) {
   if (provider === "awesome-codex-pet") return "Awesome Codex Pet";
   if (provider === "petdex") return "Petdex";
+  if (provider === "codex-pet-share") return "Codex Pets";
   if (provider === "local") return L("本地导入", "Local import");
   return L("未知", "Unknown");
 }
@@ -93,7 +95,7 @@ function petLibErrText(code, res) {
   else if (code === "multiline") { zh = "请粘贴单行命令。"; en = "Paste a single-line command."; }
   else if (code === "control_char") { zh = "内容含有控制字符，已拒绝。"; en = "The input contains control characters."; }
   else if (code === "second_command") { zh = "一次只能装一只，请去掉多余的命令。"; en = "One pet at a time. Remove the extra command."; }
-  else if (code === "unsupported_input") { zh = "暂不支持这种写法。支持两个画廊的安装命令、详情链接或 slug。"; en = "Not supported. Use a gallery install command, a detail link, or a slug."; }
+  else if (code === "unsupported_input") { zh = "暂不支持这种写法。支持三个画廊的安装命令、详情链接或 slug。"; en = "Not supported. Use a gallery install command, a detail link, or a slug."; }
   else if (code === "bad_id") { zh = "宠物 ID 不合法。"; en = "The pet ID is not valid."; }
   else if (code === "unsupported_flag") { zh = "命令里有不支持的参数。"; en = "The command has an unsupported flag."; }
   else if (code === "duplicate_flag") { zh = "命令里有重复参数。"; en = "The command has a duplicate flag."; }
@@ -228,7 +230,8 @@ function petLibShellHtml() {
     '<button type="button" class="zu-pet-lib-x" aria-label="' + petLibEsc(L("关闭", "Close"), { quote: true, gt: true }) + '">' + zuIcon("x", 14) + '</button></div>' +
     '<div class="zu-pet-lib-links">' +
     '<button type="button" class="zu-pet-lib-link" data-url="' + PET_LIB_URL_CODEXPET + '">Awesome Codex Pet ' + zuIcon("external", 12) + '</button>' +
-    '<button type="button" class="zu-pet-lib-link" data-url="' + petdexUrl + '">Petdex ' + zuIcon("external", 12) + '</button></div>' +
+    '<button type="button" class="zu-pet-lib-link" data-url="' + petdexUrl + '">Petdex ' + zuIcon("external", 12) + '</button>' +
+    '<button type="button" class="zu-pet-lib-link" data-url="' + PET_LIB_URL_CODEXPETS + '">Codex Pets ' + zuIcon("external", 12) + '</button></div>' +
     '<div class="zu-pet-lib-tabs" role="tablist">' +
     '<button type="button" class="zu-pet-lib-tab" role="tab" data-tab="online" aria-selected="true">' + petLibEsc(L("在线安装", "Online install")) + '</button>' +
     '<button type="button" class="zu-pet-lib-tab" role="tab" data-tab="local" aria-selected="false">' + petLibEsc(L("本地导入", "Local import")) + '</button></div>' +

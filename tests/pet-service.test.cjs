@@ -1357,3 +1357,96 @@ test("import-local bounded zip reader loops through POSIX short reads and reject
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/* ---------- v572 第三渠道 codex-pets.net（share-data → download ZIP 双件） ---------- */
+
+const SHARE_ID = "muscle-liang-realistic";
+const SHARE_KEY = "cxp-" + SHARE_ID;
+const SHARE_ATLAS = riffWebp(1536, 2288);   // V2
+
+function makePetJsonV2(id) {
+  /* 真实载荷形状（2026-12-03 codex-pets.net 实测 ZIP）：带画廊自有字段 kind/description——
+   * 首版夹具漏抄导致假绿，真机安装报 unknown_manifest_key(kind) */
+  return Buffer.from(JSON.stringify({ id, displayName: "Muscle Liang（梁武锋）", description: "A fan-made meme pet.", kind: "person", spritesheetPath: "spritesheet.webp", spriteVersionNumber: 2 }), "utf8");
+}
+
+function okShareFetchMap(overrides) {
+  const mBytes = makePetJsonV2(SHARE_ID);
+  const zipBytes = makeZip([
+    { name: "pet.json", data: mBytes },
+    { name: "spritesheet.webp", data: SHARE_ATLAS },
+  ]);
+  const map = {
+    ["https://codex-pets.net/api/pets/" + SHARE_ID + "/share-data"]: {
+      bytes: Buffer.from(JSON.stringify({ pet: { id: SHARE_ID, displayName: "Muscle Liang", ownerName: "RaphaelXie", spriteVersionNumber: 2, kind: "person" } }), "utf8"),
+    },
+    ["https://codex-pets.net/api/pets/" + SHARE_ID + "/download"]: { bytes: zipBytes },
+  };
+  return overrides ? Object.assign(map, overrides) : map;
+}
+
+test("codex-pet-share: resolve(share-data) + install(download ZIP) 在线链全通", async () => {
+  const svc = makeService({ fetchMap: okShareFetchMap() });
+  try {
+    const r1 = req("pet-lib-resolve", { text: "npx codex-pets add " + SHARE_ID });
+    await svc.lib.handle(r1, { id: 1 });
+    const plan = svc.bus.replyOf(r1.requestId).result;
+    assert.strictEqual(plan.ok, true, JSON.stringify(plan));
+    assert.strictEqual(plan.plan.provider, "codex-pet-share");
+    assert.strictEqual(plan.plan.id, SHARE_ID);   // planFrame 不透出 kind（合同 §3 计划形状）
+    assert.deepStrictEqual(plan.plan.warnings, ["no_upstream_checksum"]);
+    const r2 = req("pet-lib-install", { token: plan.plan.token });
+    await svc.lib.handle(r2, { id: 1 });
+    const reply = svc.bus.replyOf(r2.requestId).result;
+    assert.strictEqual(reply.ok, true, JSON.stringify(reply));
+    assert.strictEqual(reply.package.key, SHARE_KEY);
+    assert.strictEqual(reply.package.format, 2);
+    assert.strictEqual(svc.state.calls.length, 2, "恰两跳：share-data + download");
+    assert.ok(svc.state.calls[0].endsWith("/share-data"));
+    assert.ok(svc.state.calls[1].endsWith("/download"));
+    /* 渠道边界归一化：落盘清单不含画廊自有字段（真机 unknown_manifest_key(kind) 回归） */
+    const saved = JSON.parse(fs.readFileSync(path.join(svc.tmp, "pets", "packages", SHARE_KEY, "gen-1", "pet.json"), "utf8"));
+    assert.strictEqual(saved.id, SHARE_ID);
+    assert.strictEqual(saved.description, "A fan-made meme pet.", "白名单字段保留");
+    assert.ok(!("kind" in saved), "kind 已在渠道边界剥除");
+  } finally { svc.cleanup(); }
+});
+
+test("codex-pet-share: pet.id 与 slug 不一致 / downloadUrl 跨主机 / 相对路径不规范 都拒绝", async () => {
+  // pet.id 不一致
+  const badId = okShareFetchMap();
+  badId["https://codex-pets.net/api/pets/" + SHARE_ID + "/share-data"] = {
+    bytes: Buffer.from(JSON.stringify({ pet: { id: "other-pet", displayName: "X" } }), "utf8"),
+  };
+  const svc1 = makeService({ fetchMap: badId });
+  try {
+    const r1 = req("pet-lib-resolve", { text: "npx codex-pets add " + SHARE_ID });
+    await svc1.lib.handle(r1, { id: 1 });
+    assert.strictEqual(svc1.bus.replyOf(r1.requestId).result.error, "bad_json");
+  } finally { svc1.cleanup(); }
+
+  // downloadUrl 指向其它主机
+  const evil = okShareFetchMap();
+  evil["https://codex-pets.net/api/pets/" + SHARE_ID + "/share-data"] = {
+    bytes: Buffer.from(JSON.stringify({ pet: { id: SHARE_ID, downloadUrl: "https://evil.example/x" } }), "utf8"),
+  };
+  const svc2 = makeService({ fetchMap: evil });
+  try {
+    const r = req("pet-lib-resolve", { text: "npx codex-pets add " + SHARE_ID });
+    await svc2.lib.handle(r, { id: 1 });
+    assert.strictEqual(svc2.bus.replyOf(r.requestId).result.error, "bad_json");
+    assert.deepStrictEqual(svc2.state.calls, ["https://codex-pets.net/api/pets/" + SHARE_ID + "/share-data"], "第二跳绝不发出");
+  } finally { svc2.cleanup(); }
+
+  // downloadUrl 非法形状（不以 / 开头）
+  const weird = okShareFetchMap();
+  weird["https://codex-pets.net/api/pets/" + SHARE_ID + "/share-data"] = {
+    bytes: Buffer.from(JSON.stringify({ pet: { id: SHARE_ID, downloadUrl: "api/pets/x/download" } }), "utf8"),
+  };
+  const svc3 = makeService({ fetchMap: weird });
+  try {
+    const r = req("pet-lib-resolve", { text: "npx codex-pets add " + SHARE_ID });
+    await svc3.lib.handle(r, { id: 1 });
+    assert.strictEqual(svc3.bus.replyOf(r.requestId).result.error, "bad_json");
+  } finally { svc3.cleanup(); }
+});
