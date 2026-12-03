@@ -230,7 +230,10 @@ def node_batches(rel_files, soft_limit=NODE_CMDLINE_SOFT_LIMIT):
 
 
 _SLOW_NODE_PRIORITY = (
-    # 实证长尾文件优先调度（LPT）：让最重文件从第 0 秒起跑，集合与覆盖率完全不变
+    # 实证长尾文件优先调度（LPT）：让最重文件从第 0 秒起跑，集合与覆盖率完全不变。
+    # 前三个是 overlay-pill-theme.test.cjs 按顶层用例机械拆出来的（原单文件约 200 秒串行，是全量的关键路径）
+    "tests/overlay-pill-theme-compact-speed-slot.test.cjs",
+    "tests/overlay-pill-theme-speed-slot.test.cjs",
     "tests/overlay-pill-theme.test.cjs",
     "tests/fastfetch-e2e.test.cjs",
     "tests/pet-store.test.cjs",

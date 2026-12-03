@@ -395,11 +395,15 @@ class CheckAllParseTests(unittest.TestCase):
         files = check_all.relative_test_paths(check_all.node_test_files())
         ordered = check_all.order_node_files_lpt(files)
         self.assertEqual(sorted(ordered), sorted(files), "重排只改顺序，不改集合")
-        self.assertEqual(ordered[0], "tests/overlay-pill-theme.test.cjs", "实证最慢的文件排第一个")
+        self.assertEqual(ordered[:3], ["tests/overlay-pill-theme-compact-speed-slot.test.cjs",
+                                       "tests/overlay-pill-theme-speed-slot.test.cjs", "tests/overlay-pill-theme.test.cjs"],
+                         "实证最慢的三个文件排最前（原单文件按顶层用例拆出来的三个）")
         rest = ordered[len(check_all._SLOW_NODE_PRIORITY):]
         self.assertEqual(rest, sorted(rest), "其余文件维持字典序")
+        for name in check_all._SLOW_NODE_PRIORITY:
+            self.assertIn(name, files, f"优先表里的 {name} 必须是真实存在的测试文件")
         node, _ = check_all.test_commands("node", lpt=True)
-        self.assertEqual(node[2][3], "tests/overlay-pill-theme.test.cjs")
+        self.assertEqual(node[2][3], "tests/overlay-pill-theme-compact-speed-slot.test.cjs")
 
 
 class CheckAllJudgeTests(unittest.TestCase):

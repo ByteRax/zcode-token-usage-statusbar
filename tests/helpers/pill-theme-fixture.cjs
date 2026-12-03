@@ -1,0 +1,497 @@
+/* tests/overlay-pill-theme*.test.cjs 共用的隔离浏览器夹具与页面侧探针。
+ * 从 tests/overlay-pill-theme.test.cjs 拆出：那个文件曾是全量里最慢的单个文件（约 198 秒、7 个顶层用例在
+ * 一个进程里串行），按用例拆成多个文件后 node --test 才能把它们并行跑。这里只有夹具与纯函数探针，
+ * 不含用例；夹具代码与各用例正文逐字未变。 */
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const { spawn } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
+
+
+/* Full renderer script in a real, isolated browser document. There is no Electron,
+ * database, host profile, network service, or source-code instrumentation here.
+ * On machines without Chromium or Node's WebSocket this suite explicitly skips. */
+const chromeCandidates = [
+  process.env.ZUSAGE_TEST_CHROME,
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome',
+  process.env.PROGRAMFILES && path.join(process.env.PROGRAMFILES, 'Google/Chrome/Application/chrome.exe'),
+  process.env['PROGRAMFILES(X86)'] && path.join(process.env['PROGRAMFILES(X86)'], 'Google/Chrome/Application/chrome.exe'),
+].filter(Boolean);
+const chrome = chromeCandidates.find(file => {
+  try { fs.accessSync(file, fs.constants.X_OK); return true; } catch { return false; }
+});
+const skipReason = !chrome ? 'Chromium/Chrome not available' : typeof WebSocket !== 'function' ? 'Node WebSocket not available' : false;
+const overlay = fs.readFileSync(path.join(__dirname, '..', '..', 'overlay.js'), 'utf8');
+const turnStats = fs.readFileSync(path.join(__dirname, '..', '..', 'turn-stats.js'), 'utf8');   // 统计内核（线上注入序：先于 overlay.js）
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function getJson(port, url) {
+  return new Promise((resolve, reject) => {
+    http.get({ hostname: '127.0.0.1', port, path: url }, res => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => { text += chunk; });
+      res.on('end', () => {
+        try { resolve(JSON.parse(text)); } catch (err) { reject(err); }
+      });
+    }).on('error', reject);
+  });
+}
+
+async function startBrowser(t) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'zusage-pill-test-'));
+  const profile = path.join(temp, 'profile');
+  const fixture = path.join(temp, 'fixture.html');
+  fs.writeFileSync(fixture, '<!doctype html><html><head><meta charset="utf-8"></head><body></body></html>');
+  const args = [
+    '--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--disable-background-networking', '--disable-component-update', '--disable-extensions',
+    '--disable-sync', '--disable-features=OptimizationHints,MediaRouter', '--no-proxy-server',
+    '--use-mock-keychain', '--password-store=basic',
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost',
+    '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
+    '--user-data-dir=' + profile, pathToFileURL(fixture).href,
+  ];
+  // Windows 上不覆写 HOME / USERPROFILE：Chrome 的「远程调试需要非默认数据目录」检查在
+  // 被改写的用户目录下会把这里显式给出的 --user-data-dir 判成默认目录，直接拒开调试口
+  // （读不到 DevToolsActivePort，整个文件在 Windows 上恒以「isolated Chrome did not start」
+  // 失败——真实浏览器几何锁因此在 Windows 上零覆盖）。隔离由 --user-data-dir 与下面几个
+  // 目录变量保证。
+  const isolatedEnv = {
+    ...process.env, TMPDIR: temp,
+    XDG_CONFIG_HOME: path.join(temp, 'config'), XDG_CACHE_HOME: path.join(temp, 'cache'),
+    APPDATA: path.join(temp, 'roaming'), LOCALAPPDATA: path.join(temp, 'local'),
+  };
+  if (process.platform !== 'win32') Object.assign(isolatedEnv, { HOME: temp, USERPROFILE: temp });
+  const proc = spawn(chrome, args, { stdio: 'ignore', env: isolatedEnv });
+  let spawnError;
+  proc.on('error', err => { spawnError = err; });
+  let socket;
+  t.after(async () => {
+    if (socket && socket.readyState < 2) socket.close();
+    if (proc.exitCode === null && !proc.signalCode) {
+      const exited = new Promise(resolve => proc.once('exit', resolve));
+      proc.kill();
+      await Promise.race([exited, delay(2000)]);
+      if (proc.exitCode === null && !proc.signalCode) {
+        proc.kill('SIGKILL');
+        await Promise.race([exited, delay(2000)]);
+      }
+      await delay(500);
+    }
+    fs.rmSync(temp, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 });
+  });
+  const portFile = path.join(profile, 'DevToolsActivePort');
+  let port;
+  for (let i = 0; i < 100; i++) {
+    if (spawnError) throw spawnError;
+    if (proc.exitCode !== null) throw new Error('Chrome exited before opening its debugging port');
+    try { port = Number(fs.readFileSync(portFile, 'utf8').split('\n')[0]); } catch {}
+    if (port) break;
+    await delay(50);
+  }
+  assert.ok(port, 'isolated Chrome did not start');
+  let target;
+  for (let i = 0; i < 100; i++) {
+    try { target = (await getJson(port, '/json/list')).find(x => x.type === 'page'); } catch {}
+    if (target) break;
+    await delay(50);
+  }
+  assert.ok(target && target.webSocketDebuggerUrl, 'fixture page not found');
+  socket = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    socket.addEventListener('open', resolve, { once: true });
+    socket.addEventListener('error', reject, { once: true });
+  });
+  let id = 0;
+  const pending = new Map();
+  socket.addEventListener('message', event => {
+    const msg = JSON.parse(String(event.data));
+    if (!msg.id || !pending.has(msg.id)) return;
+    const { resolve, reject } = pending.get(msg.id);
+    pending.delete(msg.id);
+    if (msg.error) reject(new Error(msg.error.message));
+    else resolve(msg.result);
+  });
+  function call(method, params = {}) {
+    return new Promise((resolve, reject) => {
+      const next = ++id;
+      pending.set(next, { resolve, reject });
+      socket.send(JSON.stringify({ id: next, method, params }));
+    });
+  }
+  async function evaluate(expression) {
+    const out = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (out.exceptionDetails) throw new Error(out.exceptionDetails.exception?.description || out.exceptionDetails.text);
+    return out.result.value;
+  }
+  async function waitFor(expression, message, budget = 160) {
+    /* v177：默认 5s→8s——冷启动+负载下 bars 挂载偶发超 5s（双向 flake 实测）；
+     * 个别慢等待可传更大 budget。 */
+    for (let i = 0; i < budget; i++) {
+      if (await evaluate(expression)) return;
+      await delay(50);
+    }
+    assert.fail(message || 'timed out waiting for ' + expression);
+  }
+  await call('Page.enable');
+  await call('Runtime.enable');
+  await call('Network.enable');
+  await call('Network.setBlockedURLs', { urls: ['http://*', 'https://*'] });
+  await waitFor('document.readyState === "complete" && location.protocol === "file:"', 'initial fixture page did not load');
+  return { call, evaluate, waitFor, url: pathToFileURL(fixture).href };
+}
+
+const fixtureHtml = `
+<style>
+  /* 配色取自安装版 app.asar 的 zai-light/zai-dark 构建令牌与 highspeed-activation.css：
+     浅卡 #ffffff + rgba(13,13,13,.1) 边、深卡 #2b2b2b + rgba(255,255,255,.1)、圆角 16px（rounded-2xl）、
+     Highspeed 稳定态紫边 #6041ff、深色 surface #151515；聚焦只变边框透明度（0.1→0.15），与宿主一致。
+     各状态保持可区分，供断言药丸样式跟随。 */
+  html, body { margin: 0; height: 100%; background: #f8f8f8 }
+  .pane { position: absolute; top: 500px; width: 440px }
+  #pane-a { left: 50px } #pane-b { left: 700px }
+  .card, .highspeed-composer-surface { box-sizing: border-box; border: 1px solid rgba(13, 13, 13, 0.1); border-radius: 16px; background: #ffffff; }
+  .card { display: flex; flex-direction: column; padding: 8px }
+  .card:focus-within { border-color: rgba(13, 13, 13, 0.15) }
+  html.dark .card { background: #2b2b2b; border-color: rgba(255, 255, 255, 0.1) }
+  html.dark .card:focus-within { border-color: rgba(255, 255, 255, 0.15) }
+  .highspeed-composer-surface { position: relative; background: #ffffff; border-color: transparent }
+  /* Unequal insets make the outer surface's center and bottom differ from the inner card. */
+  #switch-surface.highspeed-composer-surface { padding: 7px 50px 14px 10px }
+  .highspeed-composer-surface .card { background: transparent; border-color: transparent }
+  html.dark .highspeed-composer-surface { background: #151515 }
+  html.dark .highspeed-composer-surface:focus-within { border-color: rgba(255, 255, 255, 0.15) }
+  .highspeed-composer-surface:has([data-phase="stable"]) { border-color: #6041ff !important }
+  .highspeed-composer-surface:focus-within { border-color: rgba(13, 13, 13, 0.15) }
+  .highspeed-composer-surface:focus-within:has([data-phase="stable"]) { border-color: #6041ff !important }
+  .phase-marker { position: absolute; width: 0; height: 0 }
+  textarea { box-sizing: border-box; width: 100%; height: 58px; resize: none }
+  .group\\/toolbar { display: flex; height: 30px; align-items: center; justify-content: end }
+</style>
+<div id="pane-a" class="pane" data-pane-id="a" data-session-id="sid_a">
+  <div id="card-a" class="card"><textarea aria-label="Composer A"></textarea><div class="group/toolbar"><span><button data-testid="chat-context-usage-trigger" aria-label="上下文总量 200,000"><svg><circle></circle><circle></circle></svg></button></span></div></div>
+</div>
+<div id="pane-b" class="pane" data-pane-id="b" data-session-id="sid_b">
+  <div id="highspeed" class="highspeed-composer-surface" data-highspeed-composer="true"><i class="phase-marker" data-phase="starting"></i><div id="card-b" class="card"><textarea aria-label="Composer B"></textarea><div class="group/toolbar"><span><button data-testid="chat-context-usage-trigger" aria-label="上下文总量 200,000"><svg><circle></circle><circle></circle></svg></button></span></div></div></div>
+</div>`;
+
+const payload = {
+  remote_evidence: false, not_local: [], today: { total: 582500, input: 500000, output: 82500, requests: 9 },
+  recent: ['a', 'b'].map(id => ({
+    sid: 'sid_' + id, workspace_identity: '', total: 582500, input: 500000, output: 82500,
+    cache_read: 250000, requests: 9, turns: 3, ctx: 63400, context_window: 200000, last_at: 1,
+    last_turn: { total: 125000, input: 100000, output: 25000, cache_read: 50000, requests: 3, duration_ms: 9000, avg_duration_ms: 3500, avg_ttft_ms: 700 },
+    last: { tps: 92, duration_ms: 3500, ttft_ms: 700, provider_id: 'account:bigmodel-individual-coding-plan', model: 'GLM-test' },
+    tools: { total: 3, errors: 0, list: [] },
+  })),
+  quota: { status: 'ok', providerId: 'account:bigmodel-individual-coding-plan', stale: false, error: '',
+    windows: { fiveHour: { percent: 26, resetsAt: null, details: [] }, weekly: { percent: 12, resetsAt: null, details: [] } }, tools: { used: 48, total: 4000 } },
+};
+
+async function reset(browser, { stored, brokenRead = false, brokenWrite = false, width = 1200, narrow = false, freeze600 = false, withKernel = false, ls = {}, dsf = 1 } = {}) {
+  await browser.call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: dsf, mobile: false });
+  const token = Math.random().toString(36).slice(2);
+  await browser.call('Page.navigate', { url: browser.url + '?case=' + token });
+  await browser.waitFor(`document.readyState === "complete" && location.search === '?case=${token}'`, 'fixture page did not load');
+  await browser.evaluate(`(() => {
+    document.body.innerHTML = ${JSON.stringify(fixtureHtml)};
+    localStorage.clear();
+    ${stored === undefined ? '' : `localStorage.setItem('zusage3.theme', ${JSON.stringify(stored)});`}
+    ${Object.entries(ls).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('\n')}
+    window.__testWrites = [];
+    const originalSet = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(k, v) {
+      window.__testWrites.push([k, String(v)]);
+      if (${brokenWrite} && k === 'zusage3.theme') throw new Error('storage denied');
+      return originalSet.call(this, k, v);
+    };
+    ${brokenRead ? `const originalGet = Storage.prototype.getItem; Storage.prototype.getItem = function(k) { if (k === 'zusage3.theme') throw new Error('storage denied'); return originalGet.call(this, k); };` : ''}
+    ${freeze600 ? `const nativeInterval = window.setInterval; window.__blocked600 = 0; window.__ran600 = 0;
+      window.setInterval = function(fn, ms, ...args) { return nativeInterval.call(this, function() {
+        if (ms === 600 && window.__freeze600) { window.__blocked600++; return; }
+        if (ms === 600) window.__ran600++;
+        return fn(...args);
+      }, ms); };` : ''}
+    ${narrow ? `document.querySelector('#pane-b').remove(); Object.assign(document.querySelector('#pane-a').style, { left: '-50px', width: '600px' });` : ''}
+  })()`);
+  if (withKernel) {   // 走实时数据链的用例：先装桥接口与统计内核，再注入 overlay（注入序同线上）
+    await browser.evaluate(`(${liveProbeBoot.toString()})()`);
+    await browser.evaluate(turnStats);
+  }
+  await browser.evaluate(overlay);
+  const count = narrow ? 1 : 2;
+  await browser.waitFor(`document.querySelectorAll('.zusage-root').length === ${count} && [...document.querySelectorAll('.zusage-root')].every(b => getComputedStyle(b).display !== 'none')`, 'bars did not mount');
+  await browser.evaluate(`window.__zusageUpdate(${JSON.stringify(payload)})`);
+  await browser.waitFor(`document.querySelectorAll('.zu-quota').length === ${count}`, 'test quota chips did not mount');
+  // A payload changes the bar width; positioning follows on the next animation frame.
+  await browser.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+}
+
+/* ---------- 实时数据链（updateLive）用例的页面侧辅助，经 toString() 送进夹具页面 ---------- */
+/* 伪造 renderer 会话 store 桥（与 tests/overlay-bridge.test.cjs 的 harness 同语义）+ 快照构造器。
+ * 注入序与线上一致：桥接口 → turn-stats.js → overlay.js。 */
+function liveProbeBoot() {
+  const P = window.__liveProbe = { sessions: [] };
+  P.mkStore = snapshot => { const subs = new Set(); return { state: snapshot,
+    getState() { return this.state === null ? null : { snapshot: this.state, status: 'live' }; },
+    subscribe(fn) { subs.add(fn); return () => subs.delete(fn); }, off() {},
+    set(s) { this.state = s; for (const fn of [...subs]) fn(); } }; };
+  P.snap = (seq, rows) => ({ sessionId: 'sid_a', logEpoch: 'e1', seq, rows: { window: rows } });
+  P.header = (state, extra) => Object.assign({ rowId: 1, turnId: 't1', productTurnId: 'pt1', kind: 'turnHeader', state }, extra || {});
+  P.text = value => ({ rowId: 2, turnId: 't1', productTurnId: 'pt1', kind: 'assistantText', text: value });
+  P.tool = (status, extra) => Object.assign({ rowId: 5, turnId: 't1', productTurnId: 'pt1', kind: 'toolCall', toolName: 'Read', inputText: '{}', status }, extra || {});
+  window.__zusageConversationDiagnostics = () => ({ keys: P.sessions.map(s => s.key), sessions: P.sessions });
+  window.__zusageGetExistingConversationStore = scope => {
+    if (!scope || typeof scope.sessionId !== 'string') return null;
+    const ws = (typeof scope.workspaceIdentity === 'string' && scope.workspaceIdentity.trim()) || scope.workspacePath;
+    if (!ws) return null;
+    const remote = scope.remoteSessionId || '__base__';
+    const entry = P.sessions.find(s => s.topic === 'conversation/' + scope.sessionId && s.key === remote + ' ' + ws);
+    return entry && entry.store || null;
+  };
+  /* pane-a 的速度格：卡内形态的条在 #pane-a 里；药丸条挂在 body 级——按实例序取第一条（a 在前） */
+  P.cell = () => {
+    const bars = [...document.querySelectorAll('.zusage-root')];
+    const bar = bars.find(x => x.closest('#pane-a')) || bars[0];
+    return bar ? bar.querySelector('.zu-main > .it.zu-speed') : null;
+  };
+}
+/* 速度格与邻格的几何（CSS 像素，保留两位）与语义。图标按类名/路径区分：脑（思考）/ 扳手（工具）/ 闪电。 */
+function liveGeo() {
+  const cell = window.__liveProbe.cell();
+  if (!cell) return null;
+  const r = e => { if (!e) return null; const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(x => Math.round(x * 100) / 100); };
+  const ico = cell.querySelector('.ico'), live = cell.querySelector('.zu-live');
+  const lab = cell.querySelector('.zu-sp-label'), val = cell.querySelector('.zu-sp-val'), unit = cell.querySelector('.zu-sp-unit');
+  const main = cell.closest('.zu-main'), bar = cell.closest('.zusage-root'), card = document.querySelector('#card-a');
+  const iconKind = !ico ? null : ico.classList.contains('zu-think') ? 'think' : /M14\.5 2\.5a6 6/.test(ico.innerHTML) ? 'tool' : 'bolt';
+  const cells = [...main.querySelectorAll(':scope > .it')].filter(e => e.dataset.zuFolded !== '1').map(e => [e.dataset.zuKey, r(e)]);
+  const c = card.getBoundingClientRect(), br = bar.getBoundingClientRect();
+  return { label: lab ? lab.textContent : null, value: val ? val.textContent : null, unit: unit ? unit.textContent : null,
+    cls: live.className, iconKind, cell: r(cell), icon: r(ico), live: r(live), labelRect: r(lab), val: r(val), unitRect: r(unit),
+    labelClipped: lab && getComputedStyle(lab).display !== 'none' ? lab.scrollWidth > lab.clientWidth + 0.5 : null,   // v460：两字状态词在固定宽里必须完整
+    pill: bar.classList.contains('zu-pill'), iconOnly: cell.dataset.zuSpeedMin === '1',
+    padL: Math.round(parseFloat(getComputedStyle(cell).paddingLeft) * 100) / 100,   // v462：默认条左内边距 0（图标贴格左缘），药丸保留
+    cells, scrollLeft: main.scrollLeft, bar: r(bar), barCenter: br.left + br.width / 2, cardCenter: c.left + c.width / 2,
+    roomy: bar.classList.contains('zu-sp-roomy'), fontPx: parseFloat(getComputedStyle(cell).fontSize),
+    barCls: bar.className, tier: bar.classList.contains('zu-narrow') ? 'narrow' : bar.classList.contains('zu-tight') ? 'tight'
+      : bar.classList.contains('zu-speed-tight') ? 'pill-tight' : bar.classList.contains('zu-speed-mid') ? 'pill-mid' : 'wide',
+    aria: cell.getAttribute('aria-label'), full: cell.dataset.zuFull,
+    ariaLive: cell.getAttribute('aria-live') || (cell.closest('[aria-live]') ? 'ancestor' : null),
+    iconAriaHidden: ico ? ico.getAttribute('aria-hidden') : null, focusable: cell.tabIndex };   // 图标是装饰（aria-hidden），含义由 aria-label 承载
+}
+
+async function choose(browser, value, panelIndex = 0) {
+
+  await browser.evaluate(`(() => {
+    const panels = document.querySelectorAll('.zu-settings');
+    const input = panels[${panelIndex}].querySelector('.zu-theme-choice[value="${value}"]');
+    if (!input) throw new Error('theme choice ${value} missing');
+    input.click();
+  })()`);
+}
+
+async function themes(browser) {
+  return browser.evaluate(`[...document.querySelectorAll('.zusage-root')].map(b => b.getAttribute('data-zusage-theme'))`);
+}
+
+async function compareSurface(browser, barIndex, selector) {
+  return browser.evaluate(`(() => {
+    const bar = document.querySelectorAll('.zusage-root')[${barIndex}];
+    const surface = document.querySelector(${JSON.stringify(selector)});
+    const keys = ['backgroundColor', 'borderTopWidth', 'borderTopStyle', 'borderTopColor', 'borderRadius'];
+    const read = el => { const s = getComputedStyle(el); return Object.fromEntries(keys.map(k => [k, s[k]])); };
+    return { bar: read(bar), surface: read(surface) };
+  })()`);
+}
+
+/* 速度格稳定占位的真实布局探针（specs/speed-chip-stable-slot.md；在夹具页面里执行，自包含）：对真实
+   overlay 建出来的状态条，逐档（默认四档 + 药丸三档）逐状态面写入格面并量矩形。状态面与
+   zuSpeedFaceHtml 同构、不经数据链（展示时机由 overlay-speed-slot 锁）。越界判据=最后一个可见项
+   右缘超过速度格内容区右缘（亚像素）——scrollWidth/clientWidth 是取整整数，会掩盖 1~3px 的越界
+   （紧张档 6.4em 时期「思考 23:59:59」实测越界 1.5px 即被掩盖）。量完全部还原。带状态词的面与完成态（无状态词）分开记：前者用档位占位
+   （speedW/turnL），后者用紧凑占位（plainW/plainTurnL），同一类内宽度与邻格位置必须唯一。 */
+/* v459 速度格固定宽，与 CSS width:6.6em 同源（全部格面同宽，随格字号缩放）；其后分隔线间隙 10px */
+const ZU_SLOT_PX = fs => 6.6 * fs;
+const ZU_SPEED_GAP_PX = 10;
+
+function speedSlotProbe() {
+  const bar = document.querySelector('#pane-a .zusage-root'), main = bar.querySelector('.zu-main');
+  const speed = main.querySelector('.it.zu-speed');
+  if (!speed) return { error: 'speed cell missing' };
+  const F = (label, val, unit) => '<span class="zu-sp-label">' + label + '</span><span class="zu-sp-val">' + val + '</span>' + (unit ? '<span class="zu-sp-unit dim">' + unit + '</span>' : '');
+  const G = (label, val, unit) => '<span class="zu-sp-label zu-sp-glue">' + label + '</span><span class="zu-sp-val">' + val + '</span>' + (unit ? '<span class="zu-sp-unit dim zu-sp-unit-glue">' + unit + '</span>' : '');   // v461+v485 子代理面：标签与数值贴紧，放得下带贴紧单位（药丸档由 CSS 隐藏单位、维持 v461 面）
+  const faces = {
+    real201: F('', '201', 't/s'), hist: F('', '201.4', 't/s'), real99: F('', '9.9', 't/s'), real250: F('', '250.0', 't/s'),
+    est: F('生成', '128.6', 't/s'), estMax: F('生成', '9999.9', 't/s'), estK: F('生成', '12.9k', 't/s'),
+    thinkHalf: F('思考', '0.5s'), think: F('思考', '6:33'), thinkHour: F('思考', '1:05:00'), thinkDay: F('思考', '23:59:59'), thinkOver: F('思考', '1天3时'),
+    tool: F('读取', '01s'), group: F('查阅', '03s'), skill: F('代码审查与修复', '12s'),
+    sub1: G('子', '128.6', 't/s'), sub3: G('子·', '28.8', 't/s'), sub12: G('子', '1286.5'),
+    enThink: F('Think', '23:59:59'), enOver: F('Think', '1d 3h'), enAgt: G('A', '128.6', 't/s'), enAgt4: G('Ag·', '28.8', 't/s'), enAgtLong: G('A', '1286.5'), enGen: F('Gen', '9999.9', 't/s'), enSkill: F('code-review-and-fix', '12s'),
+    /* v463 无计时面：四字说法（与 zuSpeedFace 的 ZU_SPEED_NAKED 同文案；中文四字等宽，取表里最宽的英文说法；Thinking 等更宽的词实测在最紧的档放不下，不入表） */
+    nakedRun: F('正在执行', ''), nakedCtx: F('正在读取', ''), nakedEn: F('Running', ''), nakedEnWide: F('Sending', ''),
+  };
+  const tiers = [
+    ['默认 宽裕', [], null, ''], ['默认 中等', ['zu-tight'], null, ''], ['默认 紧张', ['zu-tight', 'zu-narrow'], null, ''], ['默认 极窄', ['zu-tight', 'zu-narrow'], '1', ''],
+    ['药丸 宽裕', ['zu-pill'], null, 'p'], ['药丸 中等', ['zu-pill', 'zu-speed-mid'], null, 'p'], ['药丸 紧张', ['zu-pill', 'zu-speed-tight'], null, 'p'],
+  ];
+  const first = speed.querySelector('.zu-live');
+  const origLive = first && first.outerHTML;
+  const save = { barStyle: bar.getAttribute('style'), barCls: bar.className, rootVar: document.documentElement.style.getPropertyValue('--ui-font-size') };
+  const R = e => e.getBoundingClientRect();
+  const setFace = html => {
+    const cur = speed.querySelector('.zu-live'), next = '<span class="zu-live zu-sky">' + html + '</span>';
+    if (cur) cur.outerHTML = next; else speed.insertAdjacentHTML('beforeend', next);
+  };
+  const setVar = v => { if (v) document.documentElement.style.setProperty('--ui-font-size', v); else document.documentElement.style.removeProperty('--ui-font-size'); };
+  const res = {};
+  try {
+    const lockBase = Math.round(R(bar.parentElement).width) + 'px';
+    for (const ui of ['', '11px', '20px']) {
+      setVar(ui || save.rootVar);
+      for (const [name, cls, min, mode] of tiers) {
+        bar.className = 'zusage-root' + (mode === 'p' ? ' zu-pill' : ' zu-in') + cls.map(c => ' ' + c).join('');
+        const lock = mode === 'p' ? '' : lockBase;
+        bar.style.minWidth = lock; bar.style.maxWidth = lock;
+        if (min) speed.dataset.zuSpeedMin = min; else delete speed.dataset.zuSpeedMin;
+        const turn = main.querySelector('.it[data-zu-key="turn"]');
+        const row = { fs: getComputedStyle(speed).fontSize, speedW: [], plainW: [], turnL: [], plainTurnL: [], overflow: [], minSlack: Infinity, minLead: Infinity, nakedClip: [] , glueVis: [] };
+        res[(ui || 'default') + ' ' + name] = row;
+        row.padL = Math.round(parseFloat(getComputedStyle(speed).paddingLeft) * 100) / 100;   // v462：默认条非仅图标档为 0（图标贴格左缘），药丸与仅图标档保留
+        row.iconInset = speed.querySelector('.ico') ? Math.round((R(speed.querySelector('.ico')).left - R(speed).left) * 100) / 100 : null;
+        const set = mode === 'min' ? { real201: faces.real201, hist: faces.hist } : faces;
+        for (const [key, html] of Object.entries(set)) {
+          setFace(html);
+          const cs = getComputedStyle(speed), box = R(speed);
+          const items = [...speed.querySelectorAll('.zu-live > *')].filter(e => getComputedStyle(e).display !== 'none');
+          const plain = /^<span class="zu-sp-label"><\/span>/.test(html);   // 完成态（无状态词）用紧凑占位，与带状态词的面分开记
+          (plain ? row.plainW : row.speedW).push(Math.round(box.width * 100) / 100);
+          if (turn) (plain ? row.plainTurnL : row.turnL).push(Math.round(R(turn).left * 100) / 100);
+          if (!items.length) continue;
+          /* v456 上限=速度态宽：数值本体（.zu-sp-val，flex 不收缩）必须完整；unit「t/s」是 dim 辅助，
+           * 在 9999.9/子代理长数值面允许随钳制裁尾几像素，不算越界 */
+          const valEl = speed.querySelector('.zu-live > .zu-sp-val');
+          const slack = (box.right - parseFloat(cs.paddingRight)) - R(valEl).right;   // 数值右缘余量（<0 即数字被裁）
+          const lead = R(items[0]).left - R(speed.querySelector('.zu-live')).left;    // 左侧余量：内容成组靠左，恒为 0（v448）
+          row.minSlack = Math.min(row.minSlack, Math.round(slack * 100) / 100);
+          row.minLead = Math.min(row.minLead, Math.round(lead * 100) / 100);
+          /* v463：无计时面的四字说法在标签可见的档位里不得被省略。v477 起固定宽速度格里空数值位 display:none，
+           * 标签可用宽就是 .zu-live 宽。判溢出用文本自然宽（Range 矩形，亚像素）对标签盒宽：scrollWidth /
+           * clientWidth 是取整值，半像素级的省略看不出来（zh-CN 雅黑下 Sending / Reading 各超盒约 0.55px，旧判据放过）。 */
+          const nakedLab = key.startsWith('naked') && speed.querySelector('.zu-live > .zu-sp-label');
+          if (nakedLab) {
+            const range = document.createRange();
+            range.selectNodeContents(nakedLab);
+            if (range.getBoundingClientRect().width > nakedLab.getBoundingClientRect().width + 0.25) row.nakedClip.push(key);
+          }
+          if (slack < -0.05) row.overflow.push(key);
+          /* v485：子代理贴紧单位在默认条可见、药丸三档（宽裕/中等/紧张）由 .zu-pill 规则隐藏；
+           * 行为级断言（审查 MINOR：仅有源码串锁时，删除/降级药丸规则只靠精确串兜底） */
+          if (html.includes('zu-sp-unit-glue')) {
+            const liveEl = speed.querySelector('.zu-live');
+            const liveShown = !!liveEl && getComputedStyle(liveEl).display !== 'none';
+            if (liveShown) {
+              const u = liveEl.querySelector('.zu-sp-unit');
+              const shownU = !!u && getComputedStyle(u).display !== 'none';
+              /* 期望矩阵：默认宽裕/中等可见；默认紧张档由既有 zu-narrow 规则隐藏；药丸三档全隐藏；极窄档 .zu-live 整体隐藏跳过 */
+              const expectShown = mode !== 'p' && !cls.includes('zu-narrow');
+              if (shownU !== expectShown) row.glueVis.push(key + (mode === 'p' ? '@pill' : '@bar') + (shownU ? ':shown' : ':hidden'));
+            }
+          }
+        }
+      }
+    }
+  } finally {
+    setVar(save.rootVar);
+    bar.setAttribute('style', save.barStyle || ''); bar.className = save.barCls;
+    if (origLive && speed.querySelector('.zu-live')) setFace(origLive.replace(/^<span class="zu-live[^"]*">/, '').replace(/<\/span>$/, ''));
+    delete speed.dataset.zuSpeedMin;
+  }
+  return res;
+}
+
+
+/* ---------- 精简主题工具栏速率 chip（.zu-tsb）走完整数据链（specs/speed-chip-stable-slot.md） ----------
+ * 宿主工具行同构（packages/ui/src/prompt-editor/ChatPromptEditor.tsx + useComposerToolbarFit.ts）：前导区可用宽度 =
+ * flex:1 的 [data-composer-leading-actions]；前导内容 = 宿主按钮（可压缩的 Plan、cua）+ 本插件 chip，不收缩；尾随区在右。
+ * 宿主压缩只模拟第一级：完整布局放不下时把 Plan 的文字收成图标（data-composer-compact），从完整布局量、状态粘滞，
+ * 由 ResizeObserver / MutationObserver 在本插件 chip 插入之后的后续帧触发——与真宿主同一时序。 */
+function tsbGeo() {
+  const chip = document.querySelector('#pane-a .zu-tsb');
+  if (!chip) return null;
+  const r = e => { if (!e) return null; const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(x => Math.round(x * 100) / 100); };
+  const r2 = x => Math.round(x * 100) / 100;
+  const lead = chip.closest('[data-composer-leading-actions]'), content = chip.closest('[data-composer-leading-content]'), root = lead && lead.parentElement;
+  const live = chip.querySelector('.zu-live'), lab = chip.querySelector('.zu-sp-label'), val = chip.querySelector('.zu-sp-val'), unit = chip.querySelector('.zu-sp-unit');
+  const shown = e => !!e && getComputedStyle(e).display !== 'none';
+  const items = live ? [...live.children].filter(shown) : [];
+  const cs = getComputedStyle(chip), box = chip.getBoundingClientRect();
+  return { chip: r(chip), cua: r(chip.previousElementSibling), git: r(chip.nextElementSibling), plan: r(root && root.querySelector('.hplan')),
+    room: lead ? r2(lead.getBoundingClientRect().width - (content.getBoundingClientRect().width - box.width)) : null,
+    hostCompact: !!(root && (root.querySelector('[data-composer-compact]') || root.dataset.composerModelIcon || root.dataset.composerProviderCompact)),
+    everCompact: !!window.__hostEverCompact,
+    tier: chip.classList.contains('zu-speed-tight') ? 'tight' : chip.classList.contains('zu-speed-mid') ? 'mid' : 'wide',
+    label: lab.textContent, value: val.textContent, unit: unit ? unit.textContent : null, unitShown: shown(unit), labelShown: shown(lab),
+    slack: items.length ? r2((box.right - parseFloat(cs.paddingRight)) - items[items.length - 1].getBoundingClientRect().right) : null,
+    labelClipped: shown(lab) && lab.scrollWidth > lab.clientWidth + 0.5,
+    contentLeft: r2(box.left + parseFloat(cs.paddingLeft)), valLeft: r2(val.getBoundingClientRect().left),
+    labelLeft: shown(lab) ? r2(lab.getBoundingClientRect().left) : null, labelRight: shown(lab) ? r2(lab.getBoundingClientRect().right) : null,
+    sameNode: chip === window.__tsbRef, aria: chip.getAttribute('aria-label'), icon: !!chip.querySelector('.ico'), focusable: chip.tabIndex };
+}
+/* 逐档 × 逐状态面量精简 chip：数值不越界、标签不被裁、有状态词而无数值的面不是空壳（v475）。例外只有顶到上限的长标签
+ * （中等档装不下的长技能名；v475 起含原始工具名的无计时面在中等/紧张档顶到上限——v461 起子代理面是「子·X」，
+ * 两个「×12 + 四位数」面不再需要豁免）——标签省略号是设计内的降级（完整文字在 tooltip 与 aria-label）。量完还原。 */
+function tsbFaceProbe(faces) {
+  const chip = document.querySelector('#pane-a .zu-tsb'), save = { html: chip.innerHTML, cls: chip.className }, bad = [];
+  const clipOk = { mid: ['技能 代码审查与修复 12s', '无计时 AskUserQuestion'], tight: ['无计时 AskUserQuestion'] };
+  const r2 = x => Math.round(x * 100) / 100;
+  try {
+    for (const [tier, cls] of [['wide', ''], ['mid', 'zu-speed-mid'], ['tight', 'zu-speed-tight']]) {
+      chip.className = 'zu-tsb' + (cls ? ' ' + cls : '');
+      for (const [key, html] of Object.entries(faces)) {
+        chip.innerHTML = '<span class="zu-live">' + html + '</span>';
+        const cs = getComputedStyle(chip), box = chip.getBoundingClientRect(), live = chip.querySelector('.zu-live'), lab = chip.querySelector('.zu-sp-label');
+        const shown = e => getComputedStyle(e).display !== 'none';
+        const items = [...live.children].filter(shown);
+        const slack = r2((box.right - parseFloat(cs.paddingRight)) - items[items.length - 1].getBoundingClientRect().right);
+        const clipped = shown(lab) && lab.scrollWidth > lab.clientWidth + 0.5;
+        /* v475：只有状态词、没有数值的面（后台智能体合成的「正在派发」、未开始计时的「正在执行」等）在紧张档去掉状态词后
+         * chip 只剩内边距——chip 没有图标承载状态，这就是用户看到的「速度 chip 被隐藏」。状态词必须可见。 */
+        const blank = !!lab.textContent && !chip.querySelector('.zu-sp-val').textContent && !shown(lab);
+        /* v476：会话均兜底面的「均」字（zu-sp-avg）在任何档位都不得去掉——紧张档去掉后，窄窗里的裸数字会冒充最后一轮真实速度 */
+        const markHidden = !!lab && lab.classList.contains('zu-sp-avg') && !shown(lab);
+        if (slack < -0.05 || blank || markHidden || (clipped && !(clipOk[tier] || []).includes(key))) bad.push([tier, key, slack, clipped, blank, markHidden]);
+      }
+    }
+  } finally { chip.className = save.cls; chip.innerHTML = save.html; }
+  return bad;
+}
+
+
+module.exports = {
+  skipReason,
+  overlay,
+  turnStats,
+  delay,
+  getJson,
+  startBrowser,
+  fixtureHtml,
+  payload,
+  reset,
+  liveProbeBoot,
+  liveGeo,
+  choose,
+  themes,
+  compareSurface,
+  ZU_SLOT_PX,
+  ZU_SPEED_GAP_PX,
+  speedSlotProbe,
+  tsbGeo,
+  tsbFaceProbe,
+};
