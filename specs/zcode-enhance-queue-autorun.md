@@ -21,7 +21,7 @@ v583 起本分区聚合原「通用」区的桌面宿主增强开关，行为键
   3. 队首行 `li[data-queue-item-id]` 的 `data-dispatch-state="queued"` 且未编辑锁定/待编辑（`data-edit-locked`/`data-edit-pending` 均 ≠ `"true"`）；
   4. 会话空闲：桥快照 `control.phase` 非 `running`/`prewarming`，且 `inputRouting.mode === "startNow"`（goal 验证中、运行中、队首编辑锁冻结时宿主路由均为 `enqueue`/`choice`，自然被此门挡住；快照/桥缺失一律跳过，fail-closed）；
   5. 上述条件**连续滞留 ≥8 秒**（宿主自身 auto-drain 空闲后约 100ms 内就会提升队首；8s 足够与正常路径区分，`ZU_QAUTORUN_STUCK_MS`）。
-- 执行：队首按钮 `[data-testid^="v4-queue-item-send-now-"]` 优先沿 fiber `memoizedProps.onSendNow` 直调（与 `onSendCompressionCommand` 同款先例，继承宿主 reserve→lease→start→remove 全链），不可达时回落 DOM `.click()`。**同一队首 id 最多代点 2 次**（宿主提升失败会把队列切成 paused，`autoDrain` 翻 false 后本功能自然停手；2 次上限兜住无效重试循环）。
+- 执行：队首按钮 `[data-testid^="v4-queue-item-send-now-"]` 优先沿 fiber `memoizedProps.onSendNow` 直调（与 `onSendCompressionCommand` 同款先例，继承宿主 reserve→lease→start→remove 全链），不可达时回落 DOM `.click()`。**同一队首 id 最多 2 次尝试（v584 起双通道抛错也计入，不做无退避的每拍重试）**；宿主提升失败会把队列切成 paused，`autoDrain` 翻 false 后本功能自然停手。触发沿追加**实时快照复核**（v584）：`handleSnapshot` 有 ≤2s 新鲜窗，陈旧缓存可能把用户刚发起的新轮判成空闲（宿主 `sendQueuedNow` 语义是停当前轮再消费该项）——live 读抛错不放大（主门已按快照放行）、形状缺失按否决。面板一拍断连只清滞留计时、不清同 id 尝试预算（v584）。
 - 动作后滞留计时清零：点击后队首进入 `reserved/promoting` 或被移除，本功能对下一条重新计时，节奏由「每条 ≥8s 滞留 + 该条自身轮次时长」自然形成，一次 heavy 拍（600ms）最多点一次。
 - **非目标**：不碰 `autoDrain=false` 的故意暂停队列（错误暂停 / 手动 Stop 保留 / 用户手动暂停——面板此时带 `v4-queue-paused-banner`）；不在生成中抢占；不越过编辑锁；不读凭据、不发网络请求、不写宿主数据库。
 - 移动端远控页不渲染该分区（依赖桌面队列面板与 fiber，按 `zuSectionMobileOnly` 收缩，同 resmon/accountHub/mascot 口径）。

@@ -110,14 +110,16 @@ test("settings change handler flips state and persists; backfill mirrors state",
 const tickSrc = sliceOverlay("/* ---------- v582 ZCode 增强：队列卡住自动执行", "/* v349（issue #342，specs/perf-lag-reduction.md 规则 18b）");
 
 function makeTickCtx(opts = {}) {
-  const ctx = { __now: 1000000, __fiber: [], __clicks: [] };
+  const ctx = { __now: 1000000, __fiber: [], __clicks: [], __clickThrows: opts.clickThrows === true };
   ctx.Date = { now: () => ctx.__now };
   ctx.state = { qAutorun: opts.on === false ? 0 : 1 };
   ctx.FATAL = {};
   ctx.handleSnapshot = () => ctx.__snap;
   ctx.__fiberFn = opts.fiberFn === undefined ? (id) => ctx.__fiber.push(id) : opts.fiberFn;
   ctx.fiberPropFrom = () => ctx.__fiberFn;
-  const btn = { isConnected: true, click() { ctx.__clicks.push(1); } };
+  /* v584 触发沿实时复核读 bridge.handle.store.getState()（返回 {snapshot}）；默认与主门同态 */
+  ctx.__live = opts.live === undefined ? { control: { phase: "completedSuccess" }, inputRouting: { mode: "startNow" } } : opts.live;
+  const btn = { isConnected: true, click() { if (ctx.__clickThrows) throw new Error("boom"); ctx.__clicks.push(1); } };
   const head = {
     isConnected: true,
     attrs: {
@@ -144,11 +146,12 @@ function makeTickCtx(opts = {}) {
     closest() { return opts.noPane ? null : pane; },
     parentElement: opts.noPane ? { querySelector() { return panel; }, parentElement: null } : null,
   };
-  ctx.bridge = { handle: opts.noBridge ? null : { dead: false, store: {} } };
+  ctx.bridge = { handle: opts.noBridge ? null : { dead: false, store: { getState: () => ({ snapshot: ctx.__live }) } } };
   ctx.__snap = opts.snap === undefined ? { control: { phase: "completedSuccess" }, inputRouting: { mode: "startNow" } } : opts.snap;
   ctx.__head = head;
   ctx.__panel = panel;
   ctx.___set = (k, v) => { head.attrs[k] = v; };
+  ctx.___setConnected = (v) => { ctx.composer.isConnected = v; };
   vm.runInNewContext(tickSrc, ctx);
   return ctx;
 }
@@ -251,4 +254,43 @@ test("tick: pane-less composer finds the panel via bounded ancestor climb", () =
   const ctx = makeTickCtx({ noPane: true });
   stuckTick(ctx);
   assert.deepEqual(ctx.__fiber, ["q1"]);
+});
+
+test("v584: live-snapshot veto at the fire edge prevents preempting a just-started turn", () => {
+  const ctx = makeTickCtx();
+  ctx.__live = { control: { phase: "running" }, inputRouting: { mode: "startNow" } };   // 缓存已判空闲、实时已开跑
+  stuckTick(ctx);
+  assert.deepEqual(ctx.__fiber, [], "实时 running 否决触发");
+  ctx.__live = { control: { phase: "completedSuccess" }, inputRouting: { mode: "startNow" } };
+  stuckTick(ctx);
+  assert.deepEqual(ctx.__fiber, ["q1"], "实时回到空闲后照常动作");
+});
+
+test("v584: live snapshot shape missing vetoes, live read throw does not amplify", () => {
+  const miss = makeTickCtx({ live: null });
+  stuckTick(miss); stuckTick(miss);
+  assert.deepEqual(miss.__fiber, [], "实时快照形状缺失按否决");
+  const throwing = makeTickCtx();
+  throwing.bridge.handle.store.getState = () => { throw new Error("x"); };
+  stuckTick(throwing);
+  assert.deepEqual(throwing.__fiber, ["q1"], "读取本身抛错不放大（主门已放行）");
+});
+
+test("v584: one-tick panel disconnect keeps the per-id attempt budget", () => {
+  const ctx = makeTickCtx();
+  stuckTick(ctx);                                        // fire #1 (q1)
+  ctx.___setConnected(false); ctx.zuQueueAutorunTick();  // React 重渲染断连一拍：只清计时
+  ctx.___setConnected(true);
+  stuckTick(ctx);                                        // 预算保留 → fire #2
+  stuckTick(ctx);                                        // 同 id 第三次：拦
+  assert.deepEqual(ctx.__fiber, ["q1", "q1"]);
+});
+
+test("v584: double-throw counts as an attempt, capped at two without per-tick retry", () => {
+  const ctx = makeTickCtx({ fiberFn: null, clickThrows: true });
+  stuckTick(ctx); stuckTick(ctx); stuckTick(ctx);
+  assert.deepEqual(ctx.__clicks, []);
+  assert.deepEqual(ctx.__fiber, []);
+  assert.equal(ctx.FATAL.qAutorunFired, undefined, "未送达不计入 fired 计数");
+  assert.ok(String(ctx.FATAL.qAutorunErr || "").indexOf("boom") >= 0, "异常有取证");
 });

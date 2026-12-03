@@ -374,7 +374,7 @@
           while (anc && n++ < 6) { if (!panel) panel = anc.querySelector('[data-testid="v4-queue"]'); anc = anc.parentElement; }
         }
       }
-      if (!panel || !panel.isConnected) { qAutorunSince = 0; qAutorunFired = null; return; }
+      if (!panel || !panel.isConnected) { qAutorunSince = 0; return; }   // v584：React 重渲染一拍断连不清同 id 尝试预算（id 换自然重置）
       if (panel.getAttribute("data-queue-auto-drain") !== "true") { qAutorunSince = 0; return; }   // 故意暂停：宿主要求用户显式裁决，不碰
       var qCnt = parseInt(panel.getAttribute("data-queue-count"), 10);
       if (!(qCnt > 0)) { qAutorunSince = 0; return; }
@@ -393,17 +393,30 @@
       var id = head.getAttribute("data-queue-item-id") || "";
       if (!qAutorunSince) { qAutorunSince = Date.now(); return; }
       if (Date.now() - qAutorunSince < ZU_QAUTORUN_STUCK_MS) return;
-      if (qAutorunFired && qAutorunFired.id === id && qAutorunFired.tries >= 2) return;   // 同项最多代点 2 次；宿主提升失败会自切 paused 让条件失配，此处只兜无效重试
+      if (qAutorunFired && qAutorunFired.id === id && qAutorunFired.tries >= 2) return;   // 同项最多 2 次尝试（v584 起双通道抛错也计入）；宿主提升失败会自切 paused 让条件失配
+      /* v584：触发沿用实时快照复核（handleSnapshot 有 ≤2s 新鲜窗，陈旧缓存可能把用户刚发起的新轮
+       * 判成空闲——宿主 sendQueuedNow 语义是停当前轮再消费该项，不能拿旧缓存当放行依据）。
+       * 仅触发沿一次整窗深拷贝可承受；live 读取本身抛错不放大（主门已按快照放行），形状缺失按否决。 */
+      if (h && !h.dead && h.store) {
+        var veto = false;
+        try {
+          var lsn = (h.store.getState() || {}).snapshot;
+          var lph = lsn && lsn.control && lsn.control.phase;
+          var lmode = lsn && lsn.inputRouting && lsn.inputRouting.mode;
+          veto = !(lmode === "startNow" && lph !== "running" && lph !== "prewarming");
+        } catch (eLive) { veto = false; }
+        if (veto) { qAutorunSince = 0; return; }
+      }
       var btn = head.querySelector('[data-testid^="v4-queue-item-send-now-"]');
       if (!btn) { qAutorunSince = 0; return; }
       var fn = fiberPropFrom(btn, "onSendNow"), sent = false;
       if (typeof fn === "function") {
         try { fn(id); sent = true; } catch (eFire) { FATAL.qAutorunErr = String(eFire && eFire.message || eFire); }
       }
-      if (!sent) { try { btn.click(); sent = true; } catch (eClick) { } }
+      if (!sent) { try { btn.click(); sent = true; } catch (eClick) { FATAL.qAutorunErr = String(eClick && eClick.message || eClick); } }
+      qAutorunSince = 0;
+      qAutorunFired = (qAutorunFired && qAutorunFired.id === id) ? { id: id, tries: qAutorunFired.tries + 1 } : { id: id, tries: 1 };
       if (sent) {
-        qAutorunSince = 0;
-        qAutorunFired = (qAutorunFired && qAutorunFired.id === id) ? { id: id, tries: qAutorunFired.tries + 1 } : { id: id, tries: 1 };
         FATAL.qAutorunFired = (FATAL.qAutorunFired || 0) + 1;
         FATAL.qAutorunLastId = id;
       }
