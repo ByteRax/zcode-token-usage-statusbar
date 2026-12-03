@@ -34,7 +34,7 @@ function petLibLsGet(k, d) { try { return localStorage.getItem(k) ?? d; } catch 
 function petLibLsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { } }
 var PET_LIB_FOCUS_SEL = "button,input,select,textarea,[tabindex]";
 /* 画廊落地页（只读外链，走 window.zcode.openExternal；以 A 的画廊取证为准）：
- * v556 起 Petdex 统一指向 /collections/franchise-pokemon（用户指定）；codexpet 实测 /en/install 为 404，中英界面均保持 /zh/install。 */
+ * v562 起 Petdex 统一指向 /zh/collections（用户指定）；codexpet v561 起指向 /#gallery（用户指定）。 */
 var PET_LIB_URL_CODEXPET = "https://codexpet.top/#gallery";   /* v561：用户指定指向画廊合集页 */
 var PET_LIB_URL_PETDEX = "https://petdex.dev/zh/collections";
 
@@ -587,6 +587,7 @@ function zuPetLibSyncPanel(panel) {
   if (!panel || typeof panel.querySelector !== "function") return false;
   var card = panel.querySelector(".zu-pet-card");
   if (!card) return false;
+  if (petLibPanelRef !== panel) petLibListSig = "";   /* v561：面板重建时强制列表重绘（debea442 在 0e314a38 合并解冲突时被 fork 侧覆盖，此处恢复） */
   petLibPanelRef = panel;
   if (!petLibSupported()) { card.hidden = true; petLibListSig = ""; return false; }   /* 旧冷主进程：入口不渲染不发请求 */
   card.hidden = false;

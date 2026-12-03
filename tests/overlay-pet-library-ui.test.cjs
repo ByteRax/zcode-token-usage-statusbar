@@ -827,6 +827,25 @@ test('集成：缩略图按 05-pet-client 的 {ok, blob} 回执取图，位图�
 });
 
 /* ---------- 第一轮对抗审查修复回归（J-R1-RENDER-10/18/20/21/23） ---------- */
+test('面板重建后列表签名门重置（v561 fix 回归防护：0e314a38 合并丢行事故）', () => {
+  const ctx = mkCtx(); load(ctx);
+  const { panel, card } = mkPanelWithCard(ctx);
+  seedCardCtls(card);
+  const pkg = pkgOf('petdex-x');
+  ctx.__client.packages = [pkg];
+  ctx.zuPetLibSyncPanel(panel);
+  const sets1 = card._q['.zu-pet-list']._htmlSets;
+  assert.ok(sets1 >= 1, 'first sync renders the list');
+  // 模拟面板重建：新建 panel + card（新 DOM），但 petLibPanelRef 需指向新 panel
+  const { panel: panel2, card: card2 } = mkPanelWithCard(ctx);
+  seedCardCtls(card2);
+  card2._q['.zu-pet-list'] = card2._q['.zu-pet-list'] || mkEl('div');
+  // 如果 listSig 没有因面板变化重置，card2 的列表不会被填充
+  ctx.zuPetLibSyncPanel(panel2);
+  assert.ok(card2._q['.zu-pet-list']._htmlSets >= 1 || card2._q['.zu-pet-list'].innerHTML.length > 0,
+    'new panel instance forces list re-render (petLibListSig was reset)');
+});
+
 test('内置宠横幅（v558）：在库未启用且未关闭时展示，一键启用走 toggle 路径，关闭写 localStorage 并隐藏', () => {
   const ctx = mkCtx(); load(ctx);
   const { panel, card } = mkPanelWithCard(ctx);
