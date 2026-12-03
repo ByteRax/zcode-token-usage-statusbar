@@ -1,7 +1,30 @@
 # 维护 / 诊断 / 卸载
 
-- Read-only first: use `/zusage-doctor` if the installed plugin exposes it in the current session; otherwise use the project's existing documented doctor entrypoint（`overlay_install.py doctor`，只读体检）or inspect installation metadata, actual installPath, overlay status and installer output. Discover commands via native help; never invent `doctor` flags. Confirm which client is active and whether it is the same one patched. Do not upload logs automatically.
-- When the user wants repair: explain that it modifies app.asar, respect explicit consent, then reuse install.md and the project's `/install-overlay` fallback if available. Respect pending monitor/lock and uninstall exemption (`.plugin-overlay-optout`). Client upgrade may require repair; historical usage is not erased by ordinary repair.
-- Update: compare installed version and official release/marketplace channel; use supported native CLI update/install pathway and actual result path. Report current and resulting versions separately, not just latest tag.
-- Uninstall only on explicit request: follow README: turn off auto-update via existing settings; execute `/uninstall-overlay` if available (keeps the exemption); use native plugin manager to uninstall; user fully quits and reopens. Do not manually delete asar backups, DB, configuration, user skills, or unrelated plugin dirs. If asked to remove this separately installed global skill, remove only its verified directory (`~/.zcode/skills/zcode-statusbar-install/`) after explicit permission.
-- Privacy: summarize local diagnostics with user path redaction; do not collect conversation bodies, API keys, authorization headers or external account credentials. Ask before sending issues/logs externally.
+## 1. 只读诊断（状态栏或工具栏不显示时优先）
+
+- 若当前会话已加载 `/zusage-doctor`，优先运行 `/zusage-doctor`。
+- 若当前会话没有该命令（或刚装好尚未重启），用原生 CLI `plugins list --json` 获取真实 `installPath`，然后直接执行只读体检：
+  `"$PY" "$INSTALL_PATH/overlay_install.py" doctor`
+- 核对要点：插件是否启用、与当前运行的 ZCode 客户端是否同一实例、注入状态、是否存在 pending 待替换包、是否存在 `.plugin-overlay-optout` 豁免。
+- **隐私脱敏**：对外汇报或整理 issue 摘要时对用户名路径脱敏；不读取、不上传凭据、Authorization 头、账号密钥、会话正文或全量本地日志。
+
+## 2. 修复与重装（ZCode 官方升级后常见）
+
+- 先向用户说明修复会修改桌面端 `app.asar`，获得明确许可后再动手（用户已明确请求修复时直接继续）。
+- 若当前会话可用 `/install-overlay`，可按项目契约执行；否则按 [install.md](install.md) 第 3 步直接运行 `overlay_install.py install`。
+- 尊重已有的 pending 收尾监控、锁文件与卸载豁免（`.plugin-overlay-optout`）；需要覆盖豁免时须先征得用户明确同意。普通修复不会删除历史 token 用量数据库。
+
+## 3. 更新插件与更新本技能
+
+- **更新插件**：对比当前已安装版本与官方 Release / 市场渠道版本，按原生 CLI 支持的更新/重装路径执行，再跑 `overlay_install.py install`；结束时分别报告「更新前版本」与「更新后版本」，不能只报最新 tag。
+- **更新本技能（`zcode-statusbar-install`）**：从 `ByteRax/zcode-token-usage-statusbar` 的官方 Release 获取 `zcode-statusbar-install-skill.zip`、`skill-bootstrap.py` 与 `zcode-statusbar-install-skill.manifest.json`，核对 SHA-256 后使用 `--apply --update` 更新到 `~/.zcode/skills/`（同内容幂等，自动保留旧目录备份，拒绝降级）。
+
+## 4. 彻底卸载（仅在用户明确要求时）
+
+严格按四步执行：
+1. 提醒或引导用户在状态栏 **⚙ 设置** 中关闭自动更新；
+2. 对话中执行 `/uninstall-overlay`（或运行 `"$PY" "$INSTALL_PATH/overlay_install.py" uninstall`，保留卸载豁免防止自动重注入）；
+3. 通过 ZCode 原生插件管理器（**设置 → 插件 → 已安装**）卸载 `zcode-token-usage-statusbar`；
+4. 提醒用户**完全退出并重开 ZCode**。
+
+不要擅自删除 `app.asar` 备份、用量数据库、全局配置、其它技能或无关插件目录。仅当用户明确要求连同本全局技能一起移除时，才在确认后删除已核验的 `~/.zcode/skills/zcode-statusbar-install/` 目录。
