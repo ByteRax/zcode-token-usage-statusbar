@@ -989,6 +989,8 @@ test('R2-08: habitat drag machinery is present in the built slice (merge-loss gu
     'release drops the prop back to the stage floor with the same easing as pets (v568)');
   assert.ok(!SRC.includes('habOff.y = state.habDragY'),
     'restore no longer applies the legacy airborne habDragY value');
+  assert.ok(SRC.includes('pointercancel') && SRC.includes('habWinBlur') && SRC.includes('habFinish'),
+    'pointerup/pointercancel/window blur all funnel into one landing exit (v569)');
   const bootSrc = readOverlayPart('00-boot-state-i18n.js');
   assert.ok(bootSrc.includes('mascotHabDrag: "zusage3.mascotHabDrag"'),
     'drag offset has a registered localStorage key');

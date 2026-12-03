@@ -434,8 +434,9 @@
      * → v566 状态条设置中心 V2（specs/settings-center-v2.md）：设置面板从锚定状态条改为应用视口内独立居中响应式窗口（最大 920×720 CSS px，按视口安全区与实际顶部标题栏高度自动居中，不读 bar/card 矩形，移除逐帧定位与 cardMode 空闲门放行）；三档导航宽度（208/180/52px 对应 760/540px 断点，取代旧 620px 阈值）；固定 48px 标题栏（≥36px 关闭热区）与底栏，移除常驻滚动文字按钮改用真实 overflow 渐隐；新增 document 级单活协调器 zuSettingsCoord 与单例无模糊遮罩 .zu-settings-backdrop（桌面模态 aria-modal=true、Tab 焦点陷阱、Esc 不穿透宿主、上层子弹窗退让与宿主原生弹窗防死锁、移动模式保持非模态居中），统一全部 8 处设置打开入口，分离 hideBar 临时隐藏与真实 dispose 清理，并补齐九处自有层登记对称。
      * → v567 问询面板让位（specs/pixel-mascot.md）：问询/权限确认面板卡（data-elicitation-dialog-card，v408 锚点）弹出在输入卡上方时，像素伙伴舞台按既有 250ms 节流检查跳到面板顶上方 4px（bottom calc(100% + lift)，groundY 复用队列/胶囊让位同一套），宠物不再遮挡提问文字、面板消失回落；多分栏取与输入卡水平重叠的最低可见卡、水平不重叠不抬；面板顶逼近窗口顶（<56px，与队列同阈值）经 zuMascotCheckPolite 置 polite hide 隐藏。
      * → v568 摆件落地语义（specs/pixel-mascot.md）：昼夜摆件拖拽松手后与宠物同款落回舞台底（y 归 0，输入卡顶缘地面），220ms cubic-bezier 平滑下落（与宠物 EndDrag 落地同参数）、兜底摘 transition 恢复跟手；持久化只保留水平落点（habDragY 恒 0），恢复不再读取旧悬空 y 值——存量悬空摆件随恢复一并落回地面。
+     * → v569 摆件拖拽出口统一收口（specs/pixel-mascot.md）：真实环境的截图/通知/切窗会抢走指针，pointerup 永不到达而摆件留在空中——pointerup / pointercancel / window blur 全部经 habFinish 收口（仿 zuMascotEndDrag），取消路径同样落地并持久化；habDown 清掉上次落地动画 transition 残留保证跟手；cleanup 链同步摘除新增监听。
      */
-    var VERSION = "v568";
+    var VERSION = "v569";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

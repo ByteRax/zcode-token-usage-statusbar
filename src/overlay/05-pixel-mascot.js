@@ -1919,7 +1919,8 @@
     var habDown = function (ev) {
       if (ev.button !== undefined && ev.button !== 0) return;
       ev.stopPropagation();
-      dragSt = { x: ev.clientX, y: ev.clientY, ox: habOff.x, oy: habOff.y, moved: false, bx: 0, by: 0, bw: 28, bh: 28 };
+      wrap.style.transition = "";   // v569 清掉上次落地动画残留，保证跟手
+      dragSt = { x: ev.clientX, y: ev.clientY, ox: habOff.x, oy: habOff.y, moved: false, bx: 0, by: 0, bw: 28, bh: 28, pid: ev.pointerId };
       try {
         var r0 = wrap.getBoundingClientRect();
         dragSt.bx = r0.left - habOff.x; dragSt.by = r0.top - habOff.y;
@@ -1928,6 +1929,13 @@
       try { wrap.setPointerCapture(ev.pointerId); } catch (e) { }
       wrap.addEventListener("pointermove", habMove);
       wrap.addEventListener("pointerup", habUp);
+      wrap.addEventListener("pointercancel", habCancel);
+      /* v569 真机缺口：截图/通知/切窗会抢走指针（pointerup 永不到达），blur 时照常落地收口 */
+      window.addEventListener("blur", habWinBlur);
+    };
+    var habWinBlur = function () {
+      if (!dragSt) return;
+      habFinish({ pointerId: dragSt.pid }, true);
     };
     var habMove = function (ev) {
       if (!dragSt) return;
@@ -1959,10 +1967,16 @@
       habOff.x = nx; habOff.y = ny;
       wrap.style.transform = "translate(" + nx + "px," + ny + "px)";
     };
-    var habUp = function (ev) {
-      try { wrap.releasePointerCapture(ev.pointerId); } catch (e) { }
+    var habUp = function (ev) { habFinish(ev, false); };
+    var habCancel = function (ev) { habFinish(ev, true); };
+    /* v569 统一出口（仿 zuMascotEndDrag）：pointerup / pointercancel / window blur 全部经此收口——
+     * 抢指针的场景（截图、通知、切窗）pointerup 永不到达，cancel/blur 也按同款落地，不留悬空。 */
+    var habFinish = function (ev, cancelled) {
+      try { wrap.releasePointerCapture(ev && ev.pointerId); } catch (e) { }
       wrap.removeEventListener("pointermove", habMove);
       wrap.removeEventListener("pointerup", habUp);
+      wrap.removeEventListener("pointercancel", habCancel);
+      window.removeEventListener("blur", habWinBlur);
       if (dragSt && dragSt.moved) {
         /* v568 与宠物同款落地（zuMascotEndDrag 的 groundY 分支）：y 逻辑坐标立即归 0（舞台底=输入卡顶缘地面），
          * 220ms cubic-bezier 平滑下落观感，兜底定时器摘除 transition 恢复跟手；x 保留落点，持久化 y 恒 0。 */
@@ -1980,7 +1994,7 @@
         } else {
           wrap.style.transform = "translate(" + habOff.x + "px,0)";
         }
-      } else {
+      } else if (!cancelled) {
         habCycle();
       }
       dragSt = null;
@@ -1995,6 +2009,8 @@
       try { wrap.removeEventListener("pointerdown", habDown); } catch (e) { }
       try { wrap.removeEventListener("pointermove", habMove); } catch (e2) { }
       try { wrap.removeEventListener("pointerup", habUp); } catch (e3) { }
+      try { wrap.removeEventListener("pointercancel", habCancel); } catch (e4) { }
+      try { window.removeEventListener("blur", habWinBlur); } catch (e5) { }
     };
   }
 
