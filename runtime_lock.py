@@ -5,6 +5,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -234,6 +235,55 @@ def _hashes(value):
     return {key: digest for key, digest in value.items()
             if isinstance(key, str) and not key.startswith("_")
             and isinstance(digest, str) and digest}
+
+
+# 运行中的 loader 启动时对固定清单做指纹，并把清单（`_tracked`）随 --ack-restart
+# 上报。旧 loader 只上报成功算出摘要的文件名，所以「缺 key」有两种可能：该文件不在
+# 这个 loader 的契约里，或者文件在契约里但本次读失败。新 loader 显式声明清单；旧
+# loader 则从 inject-main.cjs 里启动指纹数组的字面量还原。尽力而为：源码缺失或结构
+# 未知时，调用方回退到既有的「盘上有目标字节就保留」保守语义。
+_TRACKED_LIST_RE = re.compile(r"for\s*\(\s*const\s+name\s+of\s*\[(.*?)\]", re.S)
+_TRACKED_NAME_RE = re.compile(r'"([^"]{1,128})"')
+
+
+def _plain_runtime_name(name):
+    return (isinstance(name, str) and 0 < len(name) <= 128
+            and name.endswith((".cjs", ".js", ".py"))
+            and not name.startswith(".")
+            and "/" not in name and "\\" not in name and "\x00" not in name)
+
+
+def _loader_tracked_files(runtime):
+    """尽力还原运行中 loader 的启动指纹清单；读不到返回 None。"""
+    try:
+        source = (runtime / "inject-main.cjs").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    # 只扫描启动指纹块：新 loader 里还有大量同名 for-loop（quota/宠物/工具清单），
+    # 全文件扫描会把无关文件名混进契约，误剔盘上仍待重启的文件。
+    start = source.find("loadedHashes")
+    if start < 0:
+        return None
+    end = source.find("function acknowledgeRestart", start)
+    if end < 0:
+        # 夹具/极简 loader 可能没有 acknowledgeRestart：只取声明后的短窗口，
+        # 不把文件后半段的其它 for-loop 混进启动契约。
+        end = min(len(source), start + 4096)
+    names = set()
+    for block in _TRACKED_LIST_RE.findall(source[start:end]):
+        names.update(_TRACKED_NAME_RE.findall(block))
+    names = {name for name in names if _plain_runtime_name(name)}
+    return names or None
+
+
+def _ack_tracked_files(runtime, loaded):
+    """优先用 loader 的 _tracked 显式清单，旧 loader 回退源码解析。"""
+    declared = loaded.get("_tracked")
+    if isinstance(declared, list):
+        names = {name for name in declared if _plain_runtime_name(name)}
+        if names:
+            return names
+    return _loader_tracked_files(runtime)
 
 
 def _write_marker(marker, data, preserve=None):
@@ -704,6 +754,7 @@ def ack_restart(runtime, loaded):
                 return {"ok": True, "cleared": False}
         hashes = _hashes(data.get("hashes"))
         if hashes:
+            tracked = _ack_tracked_files(runtime, loaded)
             remaining = {}
             for key, digest in hashes.items():
                 if loaded.get(key) == digest:
@@ -716,6 +767,12 @@ def ack_restart(runtime, loaded):
                         or key in (os.curdir, os.pardir)
                         or os.sep in key or (os.altsep and os.altsep in key)):
                     continue   # 损坏 marker 的路径形键：正常写入方全白名单，拒读防拼路径逃逸
+                if tracked is not None and key not in tracked:
+                    # 运行中的 loader 启动时不认领这个文件：它的内存里没有旧副本可替换，
+                    # 再重启同一版本也永远不会 ack。磁盘字节已由同步写为目标版本，按已生效
+                    # 剔除，避免 marker 永驻（旧 loader 被 preserved 时 1.5.29+ 新增冷模块
+                    # 正是这种形态）。新 loader 用 _tracked 显式声明，旧 loader 靠源码解析。
+                    continue
                 try:
                     on_disk = hashlib.sha256((runtime / key).read_bytes()).hexdigest()
                 except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
