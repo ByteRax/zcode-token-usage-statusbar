@@ -34289,9 +34289,6 @@ function zuRcTopMenuKey(e) {
         }
       });
       base.knownPackIds = metaPackIds.slice();
-      if (merged) {
-        try { lsSet(ZU_ROTATOR_LS_KEY, JSON.stringify(base)); } catch (e) { }
-      }
       if (typeof raw.activePreset === "string" && raw.activePreset) base.activePreset = raw.activePreset;
       if (typeof raw.scheduleEnabled === "boolean") base.scheduleEnabled = raw.scheduleEnabled;
       if (Array.isArray(raw.schedule)) base.schedule = raw.schedule;
@@ -34342,6 +34339,12 @@ function zuRcTopMenuKey(e) {
         if (Array.isArray(wm.tpsTiers) && wm.tpsTiers.length) base.whaleTailMotion.tpsTiers = wm.tpsTiers;
       }
     } catch (e) { }
+    /* Persist only after all user fields are merged. Persisting in the middle of the
+     * merge (as v1.5.30 did once extra packs made `merged` true) wrote defaults over
+     * the user's customPhrases/appearance/whaleTail/schedule/activePreset. */
+    if (merged) {
+      try { lsSet(ZU_ROTATOR_LS_KEY, JSON.stringify(base)); } catch (e) { }
+    }
     return base;
   }
 
