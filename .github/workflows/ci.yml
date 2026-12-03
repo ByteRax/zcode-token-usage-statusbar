@@ -10,14 +10,18 @@ name: Tests
 # - Node 取 26：本仓测试依赖新版 node:test 行为（Node 22 上 main 基线即 162 例红），插件运行时用的是
 #   ZCode 自带 Node，与此无关。Python 兼容目标 3.8（AGENTS.md §1）不在矩阵里：GitHub 的 3.8 构建自带的 SQLite
 #   太旧（不认 SQL 数字下划线分隔符），两条既有用例会报错，3.8 档以开发机全量结果为证据。
-# - 现状说明（2026-12-02 首次在 main 上试跑）：本仓测试此前只在 macOS 开发机上跑过，Windows / Linux 上
-#   main 自身即有既有失败（Windows 账号管家一组、Linux 无头 Chrome 起不来等）。本工作流如实反映，
-#   不以「已知失败白名单」放行；新增失败请对照 main 同提交的结果归因。
+# - 现状说明（2026-12-02 首次在 main 上试跑；2026-12-03 基线修复与定时化）：本仓测试此前只在 macOS
+#   开发机上跑过，四平台 main 自身即有既有失败。本工作流如实反映，不以「已知失败白名单」放行；
+#   新增失败请对照 main 同提交的结果归因。2026-12-03 已修：浏览器夹具启动预算与 Linux 沙箱旗标、
+#   fastfetch A05 路径长度（runner 深 HOME）、quota cfg stamp 补 birthtime（Linux inode 复用）、
+#   性能基线 CI 宽档、图标 store 夹具定时器钳制、N3 时区分离断言；仍红：Windows account-hub 一组
+#   （ACL 域，PR #646 处理中）。CI 策略（2026-12-03 用户拍板）：不做 PR / push 门禁——PR 质量由
+#   本地 scripts/check_all.py 与审查流程承担，CI 只在每天凌晨定时全矩阵回归 + 手动 workflow_dispatch
+#   兜底（schedule 只跑默认分支 main）。重跑单条腿用
+#   `gh api -X POST repos/<owner>/<repo>/actions/jobs/<job_id>/rerun`（--failed 会陪跑全部失败腿）。
 on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
+  schedule:
+    - cron: "30 19 * * *"   # 每日 03:30 北京时间全矩阵（凌晨档 runner 空闲、排队最短）
   workflow_dispatch:
 
 permissions: read-all
@@ -55,6 +59,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
+          cache: pip
+          # 仓库没有 requirements 文件（只有 pillow 一项 dev 依赖）：以本工作流为缓存键，
+          # 工作流不变时 wheel 走缓存，省每腿重复下载。
+          cache-dependency-path: .github/workflows/ci.yml
           python-version: ${{ matrix.python }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:

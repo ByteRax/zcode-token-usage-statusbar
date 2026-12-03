@@ -53,6 +53,10 @@ async function startBrowser(t) {
     '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
     '--user-data-dir=' + profile, pathToFileURL(fixture).href,
   ];
+  // Linux runner 的沙箱限制（无 SUID 助手/受限 userns）会让 Chrome 起不来或调试口迟迟不开
+  // （ubuntu-latest 实证整批夹具「isolated Chrome did not start」）；旗标只降沙箱隔离、
+  // 不改变被测语义——夹具本就以 --user-data-dir 隔离宿主环境。
+  if (process.platform === "linux") args.push("--no-sandbox", "--disable-dev-shm-usage");
   // Windows 上不覆写 HOME / USERPROFILE：Chrome 的「远程调试需要非默认数据目录」检查在
   // 被改写的用户目录下会把这里显式给出的 --user-data-dir 判成默认目录，直接拒开调试口
   // （读不到 DevToolsActivePort，整个文件在 Windows 上恒以「isolated Chrome did not start」
@@ -84,7 +88,9 @@ async function startBrowser(t) {
   });
   const portFile = path.join(profile, 'DevToolsActivePort');
   let port;
-  for (let i = 0; i < 100; i++) {
+  /* 首启冷启动在 2 核共享 runner 上实测可超 9s（macos-x64 首个夹具 9.2s 才开、其余 5s 内）：
+   * 预算 5s 边际超时造成「部分平台部分夹具红」，放宽到 30s（600×50ms）。 */
+  for (let i = 0; i < 600; i++) {
     if (spawnError) throw spawnError;
     if (proc.exitCode !== null) throw new Error('Chrome exited before opening its debugging port');
     try { port = Number(fs.readFileSync(portFile, 'utf8').split('\n')[0]); } catch {}
