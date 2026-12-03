@@ -62,7 +62,7 @@
     ".zu-mascot-actor.is-mini{width:40px;height:36px}" +
     ".zu-mascot-canvas{position:absolute;left:0;bottom:0;width:72px;height:56px;image-rendering:pixelated;pointer-events:none}" +
     ".zu-mascot-actor.is-mini .zu-mascot-canvas{width:40px;height:36px}" +
-    ".zu-mascot-hab-wrap{position:absolute;right:2px;bottom:-1px;width:28px;height:28px;pointer-events:auto;cursor:pointer;-webkit-app-region:no-drag;z-index:12}" +
+    ".zu-mascot-hab-wrap{position:absolute;right:2px;bottom:0;width:28px;height:28px;pointer-events:auto;cursor:pointer;-webkit-app-region:no-drag;z-index:12}" +
     ".zu-mascot-hab-wrap[data-hab-light]::before{content:\"\";position:absolute;left:50%;top:45%;width:42px;height:42px;transform:translate(-50%,-50%);" +
     "border-radius:50%;pointer-events:none;z-index:-1;opacity:0.28;background:radial-gradient(circle,var(--zu-ui-c-accent,var(--color-brand,#fff)) 0%,transparent 72%);animation:zu-hab-glow 4.6s ease-in-out infinite}" +
     ".zu-mascot-hab-wrap[data-hab-light=\"warm\"]::before{background:radial-gradient(circle,var(--zu-ui-c-warning,var(--color-warning,#ff8a30)) 0%,transparent 72%)}" +
@@ -1828,8 +1828,9 @@
     if (lk) wrap.setAttribute("data-hab-light", lk);
     hab.setAttribute("data-habitat", habMode);
     wrap.setAttribute("title", zuMascotHabitatTitle(habMode));
-    var onClick = function (ev) {
-      ev.stopPropagation();
+    /* v562 拖拽 + 位置记忆：pointer 事件区分「点击切模式」与「拖拽改位置」（阈值 5px），
+     * 偏移存 state.habDragX/habDragY 随 persist 持久化，加载时恢复。 */
+    var habCycle = function () {
       var baseIdx = (typeof state === "object" && state && typeof state.mascotHabIdx === "number") ? state.mascotHabIdx : zuMascotHabitatIdx;
       var nextIdx = baseIdx < 0
         ? (ZU_MASCOT_HABITATS.indexOf(zuMascotResolveHabitatMode(-1)) + 1) % ZU_MASCOT_HABITATS.length
@@ -1845,14 +1846,51 @@
       wrap.setAttribute("title", zuMascotHabitatTitle(nextMode));
       zuMascotDrawHabitat(hab.getContext ? hab.getContext("2d") : null, nextMode, zuMascotTickIdx);
     };
-    wrap.addEventListener("click", onClick);
+    var habOff = { x: 0, y: 0 };
+    if (typeof state === "object" && state) {
+      if (typeof state.habDragX === "number") habOff.x = state.habDragX;
+      if (typeof state.habDragY === "number") habOff.y = state.habDragY;
+    }
+    if (habOff.x || habOff.y) wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
+    var dragSt = null;
+    var habDown = function (ev) {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      ev.stopPropagation();
+      dragSt = { x: ev.clientX, y: ev.clientY, ox: habOff.x, oy: habOff.y, moved: false };
+      try { wrap.setPointerCapture(ev.pointerId); } catch (e) { }
+      wrap.addEventListener("pointermove", habMove);
+      wrap.addEventListener("pointerup", habUp);
+    };
+    var habMove = function (ev) {
+      if (!dragSt) return;
+      var dx = ev.clientX - dragSt.x, dy = ev.clientY - dragSt.y;
+      if (!dragSt.moved && Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
+      dragSt.moved = true;
+      habOff.x = dragSt.ox + dx; habOff.y = dragSt.oy + dy;
+      wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
+    };
+    var habUp = function (ev) {
+      try { wrap.releasePointerCapture(ev.pointerId); } catch (e) { }
+      wrap.removeEventListener("pointermove", habMove);
+      wrap.removeEventListener("pointerup", habUp);
+      if (dragSt && dragSt.moved) {
+        if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
+        if (typeof persist === "function") try { persist(); } catch (e) { }
+      } else {
+        habCycle();
+      }
+      dragSt = null;
+    };
+    wrap.addEventListener("pointerdown", habDown);
     wrap.appendChild(hab);
     stage.appendChild(wrap);
     rec.habWrap = wrap;
     rec.habitat = hab;
     rec.habitatCtx = hab.getContext ? hab.getContext("2d") : null;
     rec.habitatCleanup = function () {
-      try { wrap.removeEventListener("click", onClick); } catch (e) { }
+      try { wrap.removeEventListener("pointerdown", habDown); } catch (e) { }
+      try { wrap.removeEventListener("pointermove", habMove); } catch (e2) { }
+      try { wrap.removeEventListener("pointerup", habUp); } catch (e3) { }
     };
   }
 
