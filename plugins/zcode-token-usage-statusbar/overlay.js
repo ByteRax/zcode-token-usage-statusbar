@@ -60246,7 +60246,12 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
          * 必须在 !composer 早退、compact 早退与 cardMode 空闲门之前立即收起设置中心，防止插件 z-popover
          * 遮罩压住宿主 z-50 原生对话框造成死锁；关闭态短路零开销，且普通 hideBar 临时隐藏不关设置。
          * 信号驱动批：检测随崩塌守卫走（Portal 挂卸/面板开合当帧、否则 ≤1s/面板开 250ms 廉价结构
-         * 探针）——真值判定（querySelectorAll + isElVisible）原样保留，只是不再逐帧空转。 */
+         * 探针）——真值判定（querySelectorAll + isElVisible）原样保留，只是不再逐帧空转。
+         * 守卫在 !composer / compact 早退**之前**求值（仅面板打开期间付这次廉价求值）：两条早退路径同样要能
+         * 安排并执行本检测——P4 回归（宿主 alertdialog 压住设置中心造成死锁）正是在这两条早退上守住的；
+         * 守卫若排在早退之后，这两条路径上永不求值、「面板打开当帧」的一次性标志也永不置位。 */
+        var trackNow = Date.now(), trackGuardEvaluated = false, trackGuarded = false;
+        if (panel.classList.contains("open")) { trackGuarded = trackGuardDue(trackNow); trackGuardEvaluated = true; }
         if ((trackGuarded || trackV566Once) && panel.classList.contains("open") && !(typeof qdGrantBusy !== "undefined" && qdGrantBusy)) {
           trackV566Once = false;   // 一次性：面板打开瞬间的 v566 检测（守卫帧照常重评）
           var zuHostSettingsNow = (composer && composer.isConnected && inSettingsView(composer));
@@ -60300,7 +60305,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
          * 立即读；视口保持期、⚙ 面板/子代理浮层/⋯ 菜单打开或收条迟滞（hideSince）未决期间逐帧；
          * 崩塌守卫到期（结构变化或 1s/250ms 廉价结构探针）读一次；溢出对账欠账到期走只读溢出段的轻量帧。
          * 其余帧零几何读取。药丸与 below-card 悬浮形态（cardMode 为假）不设门——条不随卡片排版，逐帧跟随。 */
-        var trackNow = Date.now();
+        /* trackNow 已在本帧开头的 v566 守卫处取过（同一帧只用一个时刻，时钟回拨判定与守卫共用） */
         /* 时钟回拨：保持期截止时刻只在此前的视口变化时写入，回拨后会落在「未来」，不作废则门被撑开、逐帧执行到
          * 时钟追上。先于视口判断作废——回拨与视口变化落在同一帧时，本帧的视口变化照常重新武装保持期。 */
         if (trackNow < trackAt) trackFastUntil = 0;
@@ -60309,7 +60314,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           trackDirty = true; trackFastUntil = trackNow + TRACK_FAST_MS;
         }
         trackFrames++;
-        var trackGuarded = trackGuardDue(trackNow);
+        if (!trackGuardEvaluated) trackGuarded = trackGuardDue(trackNow);   // 面板关着时守卫到几何段才求值（关闭态在早退段零开销）
         if (cardMode && trackNow >= trackFastUntil && !subPopOpen() && !morePanel.classList.contains("open") &&
             cardMode === trackCard && !trackDirty && !hideSince && !trackGuarded &&
             !(trackNoRo && (trackNow - trackAt < 0 || trackNow - trackAt >= TRACK_IDLE_MS))) {
