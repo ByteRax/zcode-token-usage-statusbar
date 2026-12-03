@@ -53,11 +53,12 @@
   - `quotaShortLabel(seg, lang)`：短标签映射。
   - `quotaCandidates(mode, lang, remain, bands, bandOfFn)`：生成 L0/L1/L2/L3/L3I 的 `{html,aria}` 候选；非窗口形态（余额/info/team/error）原样返回单段，不裁剪语义。
   - `pickQuotaDisplayLevel(order, avail, measure, current, hyst)`：`order` 为等级数组、`avail` 为可用宽度、`measure(key)` 返回候选自然宽、`current` 为持久等级（可为 `hidden`）、`hyst` 为展开迟滞；返回能容纳的最完整等级，连最简都放不下返回 `hidden`。
+  - `quotaApplyLevel` 结果级签名缓存（2026-12-04 性能收口）：以内容签名（形态 `kind` + 面串 `html` + chip 是否在显）与 chip 节点身份为键缓存上次选级结果；签名未变且上一次 `avail` 为有效数值时直接复用，**全程零布局读取**（额度文案/档位/显隐不变、容器没变、无失效信号即不重测，render/heavy 双 reapply 点同享）。容器尺寸变化由挂在实测锚（`quotaMeasureAvail` 本次实际读过的 trailing 行与 leading 锚节点）上的 **ResizeObserver** 失效两级缓存并即时重选级；`avail` 为 null（行未标定 / leading 锚缺失）不缓存、逐拍重测，保持既有 fail-safe 行为；显式失效信号：chip 节点重建/重挂（首次挂载当拍仍立即量）、restore（无数据/开关关/dispose，同时断开 observer）、`setMeasureOverride`。hidden（摘除态）每拍重建节点本就重测，不进结果缓存。观察器实例级归属：换锚（React 重建工具行）幂等重挂，测量过程内不重入。
   - `quotaMeasureAvail(btn, chip, leadingRight?)`：DOM 适配，返回额度 chip 的真实可用宽度。**不变式**：trailing 组右对齐（ml-auto），chip 增宽 Δ 时 chip 左缘左移 Δ、压缩与 leading 内容的空隙，故 `avail = refW + (ref.left − leadingRight) − SAFETY`（chip 在显 ref=chip、refW=chipW；chip 已摘除 ref=btn、refW=0）。该值与 chip 当前宽度无关（自指相消），不会因收缩/隐藏而坍缩为 0。`leadingRight` 取宿主 `[data-composer-leading-content]` 右缘（shrink-0 内容定宽），回退本插件 Git chip 右缘；找不到返回 null 走 fail-safe L0。注意**不能用** chip 所在 trailing 行自身的 `clientWidth` 作分母——该行右对齐贴内容，行宽≈内容宽，用它相减恒得 ≈0（自指测量，曾致 chip 摘除后永久隐藏）。带几何签名缓存避免热路径反复强制 layout；`clientWidth` 缺席（VM/脱离布局）或行结构未标定（非 `overflow-hidden`+`min-w-0`）返回 null 走 fail-safe L0。
   - `pickQuotaPrimary(segs)`：告警优先主窗口选择，见上节。
 - 选级依据 = **真实工具栏布局宽度**，不用 `window.innerWidth`、不用字符数估算、不用固定媒体查询。额度 chip 挂在原生上下文按钮 wrapper 内、处于宿主 trailing 区（`overflow:hidden` 行），实测该行而非 leading 区。
 - 候选宽度用离屏测量节点（`position:absolute;visibility:hidden;width:max-content`）实测并按候选串缓存，不隐藏在显 chip 再量；离屏节点 dispose 时清理。
-- 防震荡：合并到实例已有的 render/heavy 双 reapply 点；变宽展开加 20px 迟滞（`hidden`/各等级统一 rank 表），变窄立即收缩；迟滞不得造成不可恢复折叠；几何签名变化即重测。不新增全局 scroll/resize 监听，未引入 ResizeObserver（VM 夹具无布局时自然降级）。
+- 防震荡：合并到实例已有的 render/heavy 双 reapply 点；变宽展开加 20px 迟滞（`hidden`/各等级统一 rank 表），变窄立即收缩；迟滞不得造成不可恢复折叠；几何签名变化即重测。不新增全局 scroll/resize 监听；容器尺寸变化经挂实测锚的 ResizeObserver 失效并即时重测（实例级归属，摘 chip/dispose 断开；环境无 ResizeObserver 时降级为逐拍重测）。
 - 幂等：显示等级写入 `data-zusage-qlevel`（React 不动 data-*），内容签名 `__zuSig` 包含 level；等级变化不改变 `chip.__zuQ` 原始数据、不重建 Tooltip、不重复绑事件。
 
 ## 交互与无障碍（保持不变）
@@ -75,7 +76,7 @@
 
 ## 测试与验收
 
-- 纯函数与 DOM 行为（`tests/overlay-quota-responsive.test.cjs`，14 例）：主窗口优先级（默认/告警/同级稳定/口径解耦）、`+N` 计数、短标签（全档统一表逐键断言）、五级候选、`pickQuotaDisplayLevel` 迟滞/恢复/hidden 边界、`quotaMeasureAvail` 真实算术（含变异测试锁 `row.clientWidth` 防 `clientW` 回归）、`quotaLeadingRight` 解析链（祖先命中/坏 rect 跳过/双缺失 null→fail-safe）与 `QUOTA_HYST` 16–24px 接线、余额/info 非窗口形态图标化、CSS 档位色。
+- 纯函数与 DOM 行为（`tests/overlay-quota-responsive.test.cjs`）：主窗口优先级（默认/告警/同级稳定/口径解耦）、`+N` 计数、短标签（全档统一表逐键断言）、五级候选、`pickQuotaDisplayLevel` 迟滞/恢复/hidden 边界、`quotaMeasureAvail` 真实算术（含变异测试锁 `row.clientWidth` 防 `clientW` 回归）、`quotaLeadingRight` 解析链（祖先命中/坏 rect 跳过/双缺失 null→fail-safe）与 `QUOTA_HYST` 16–24px 接线、余额/info 非窗口形态图标化、CSS 档位色；测量签名缓存：同快照连续渲染零布局读取（首次除外）、额度数值/档位变化重测并切档、容器变窄/变宽经 ResizeObserver 重测且升降档迟滞与选级算法一致、无 RO 信号时不重测、fail-closed 形态（未配置/stale/错误）重复渲染不劣化不假 0、dispose 断开全部尺寸观察器。
 - DOM 行为：仍挂上下文按钮左侧、React 重排重挂幂等、等级切换不改 `__zuQ`、hover/focus aria 完整、关闭/dispose 清理、多 pane 不串。
 - 真实几何（`tests/overlay-quota-geometry.test.cjs`）：连本机真实 ZCode CDP 9229，量额度 chip 所在宿主行 `overflow:hidden` + `min-width:0` + 各宽度 `clientWidth` 可测 + 原生上下文按钮命中宽；无工具栏时显式 skip 而非假绿。早前 1358px 窗口实测：测量行 `clientWidth` 随 CSS 视口 900→480 从 316.6→141，chip 宽 87.6px、与按钮重叠 0，证实该行是随窗口收窄的真实裁剪行（不是 shrink-0 leading 区）。VM 测试只覆盖选级/算术，不冒充几何。
 - 未知容器 fail-safe：`quotaMeasureAvail` 只在实测过的宿主行（`overflow-hidden` + `min-w-0` 两类名）上启用收缩；其它宿主版本/测试夹具的未标定行直接保持 L0，避免在未知结构上误判隐藏。

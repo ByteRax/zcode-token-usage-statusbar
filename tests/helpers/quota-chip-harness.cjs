@@ -86,6 +86,9 @@ function harness({ quotaOn = true, prefs = {} } = {}) {
     querySelectorAll: selector => selector.startsWith('textarea,') ? panes : [],
     elementFromPoint: () => panes[0] || body });
   const timers = new Map(), frames = new Map(), observers = []; let id = 0;
+  /* ResizeObserver 桩（额度 chip 测量签名缓存验收用）：记录实例供测试手动触发/断言断开；
+   * 真浏览器回调按帧异步交付，这里由 fireResize 显式驱动。旧用例不构造它，行为不变。 */
+  const resizeObservers = [];
   /* v251：localStorage 桩改 map 承载，prefs 可预种子渲染端展示偏好（如 zusage3.quotaRemain）；
    * 空表行为与旧桩一致（getItem 缺失返回 null）。
    * v440：默认种子 tipHoverMs=0（本夹具各用例直呼 mouseenter 验开门后行为；悬停门槛链
@@ -110,6 +113,12 @@ function harness({ quotaOn = true, prefs = {} } = {}) {
       constructor(fn) { this.fn = fn; this.connected = false; observers.push(this); }
       observe(target, options) { this.target = target; this.options = options; this.connected = true; }
       disconnect() { this.connected = false; }
+    },
+    ResizeObserver: class {
+      constructor(fn) { this.fn = fn; this.targets = new Set(); this.connected = false; resizeObservers.push(this); }
+      observe(target) { this.targets.add(target); this.connected = true; }
+      unobserve(target) { this.targets.delete(target); }
+      disconnect() { this.targets.clear(); this.connected = false; }
     },
   });
   const executable = source.replace(/\}\)\(\);\s*$/, 'window.quotaTest = { instances: function() { return instances; }, state: function() { return state; } };})();');
@@ -163,7 +172,11 @@ function harness({ quotaOn = true, prefs = {} } = {}) {
   function frame() {
     for (const [id, fn] of [...frames]) { frames.delete(id); fn(); }
   }
+  function fireResize(target) {
+    for (const ro of [...resizeObservers]) if (ro.connected && ro.targets.has(target)) ro.fn([{ target }], ro);
+  }
   return { window, body, sandbox, inject, tick, boot, pumpTimers, buildComposer, payload, chipOf, liveOf, tipEl, mutate, observers, lsStore, frame,
+    resizeObservers, fireResize,
     setViewport(w, h) { sandbox.innerWidth = w; sandbox.innerHeight = h; window.innerWidth = w; window.innerHeight = h; } };
 }
 module.exports = { harness, Element, source };
