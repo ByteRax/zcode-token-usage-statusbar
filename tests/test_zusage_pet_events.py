@@ -107,7 +107,8 @@ class PetEventsCliTests(unittest.TestCase):
         self.assertEqual(data["goals"], [{"session_id": "s1", "status": "active", "time_updated": 1700000001000}])
 
     def test_empty_result(self):
-        self.make_db()
+        con = self.make_db()
+        self.addCleanup(con.close)   # Windows：连接不关会让临时库删不掉（WinError 32，CI 实证）
         code, line, err = zusage.pet_events_cli(["--db", str(self.db), "--since-turn-rowid", "5", "--since-target-ts", "9"])
         self.assertEqual((code, err), (0, None))
         self.assertEqual(json.loads(line), {"turns": [], "goals": []})

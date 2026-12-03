@@ -40,7 +40,8 @@ test('petRunPython: resolves the stdout string (notify service contract), not an
   const r = makeRunner(PY[0], PY.slice(1));
   const out = await r.run(['-c', 'import sys; sys.stdout.write(\'{"ok":1}\\n\'); sys.stderr.write("noise")'], 8000);
   assert.equal(typeof out, 'string', '回执是 stdout 字符串');
-  assert.equal(out, '{"ok":1}\n');
+  /* Windows 上 Python 文本模式 stdout 的行尾是 CRLF；消费方只做 JSON.parse，两种行尾等价 */
+  assert.equal(out.replace(/\r\n/g, '\n'), '{"ok":1}\n');
   assert.deepEqual(r.logs, [], 'stderr 不进回执也不刷日志（退出码 0）');
 });
 
