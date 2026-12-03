@@ -70,6 +70,10 @@ class PetAtlasQaBase(unittest.TestCase):
         with open(out, "r", encoding="utf-8") as fh:
             return proc, json.load(fh)
 
+    def run_ext(self, sidecar_path, extra=()):
+        """以 --ext 模式跑扩展 sidecar QA；返回 (proc, report_dict)。"""
+        return self.run_qa_json("--ext", sidecar_path, *extra)
+
 
 @unittest.skipUnless(HAS_PIL, "Pillow not available for atlas decoding")
 class PetAtlasQaDirTests(PetAtlasQaBase):
@@ -414,9 +418,6 @@ class PetAtlasQaExtTests(PetAtlasQaBase):
             fh.write(json.dumps(sidecar))
         return spath, png
 
-    def run_ext(self, sidecar_path, extra=()):
-        return self.run_qa_json("--ext", sidecar_path, *extra)
-
     def test_ext_package_ok(self):
         spath, _ = self._write_ext()
         proc, rep = self.run_ext(spath)
@@ -514,6 +515,39 @@ class PetAtlasQaExtTests(PetAtlasQaBase):
         proc2, rep2 = self.run_ext(spath, extra=("--ext-sha", "c" * 64))
         self.assertEqual(proc2.returncode, 1)
         self.assertIn("ext_sidecar_sha_mismatch", json.dumps(rep2["ext"]["errors"]))
+
+
+@unittest.skipUnless(HAS_PIL, "Pillow not available for atlas decoding")
+class PetAtlasQaRealExtTests(PetAtlasQaBase):
+    """真实受信扩展（src/pet/15-anim-ext-asset.cjs 内嵌）的整包 QA：解出字节跑 --ext 全检。"""
+
+    def test_real_builtin_extension_passes_ext_qa(self):
+        asset = REPO / "src" / "pet" / "15-anim-ext-asset.cjs"
+        if not asset.exists():
+            self.skipTest("15-anim-ext-asset.cjs 尚未产出")
+        import base64
+        import re
+        src = asset.read_text(encoding="utf-8")
+        m_b64 = re.search(r'const PET_ANIM_EXT_ASSET_B64 =\s*"([^"]+)"', src, re.S)
+        m_sc = re.search(r'const PET_ANIM_EXT_SIDECAR_JSON =\n  "((?:[^"\\]|\\.)*)"', src, re.S)
+        if not m_b64 or not m_sc:
+            self.skipTest("15 分片里找不到内嵌字节")
+        d = os.path.join(self.tmp, "real-ext")
+        os.makedirs(d)
+        with open(os.path.join(d, "anim-ext.webp"), "wb") as fh:
+            fh.write(base64.b64decode(m_b64.group(1)))
+        sc_raw = m_sc.group(1).replace('\\"', '"')
+        spath = os.path.join(d, "pet-animations.json")
+        with open(spath, "w", encoding="utf-8") as fh:
+            fh.write(sc_raw)
+        proc, rep = self.run_ext(spath)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-300:])
+        self.assertTrue(rep["ok"], json.dumps(rep["ext"]["errors"]))
+        self.assertEqual(rep["ext"]["petKey"], "local-glm-girl")
+        self.assertEqual(rep["ext"]["totals"], {"actions": 23, "frames": 72})
+        # 身份一致：无漂移硬错误；主色族占比（模式色 RGB 距离 <=40）全部高于阈值，无弱身份警告
+        self.assertNotIn("ext_identity_drift", json.dumps(rep["ext"]["errors"]))
+        self.assertEqual(rep["ext"]["warnings"], [])
 
 
 if __name__ == "__main__":

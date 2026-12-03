@@ -1340,6 +1340,11 @@
           onError: function () { if (!actor.torndown && !stale()) zuMascotSpriteFail(rec, actor); }
         });
         actor.adapter = adapter;
+        // 受信扩展动画位图挂载（specs/smart-pet-animations.md §8）：按 petKey 惰性取 pet-lib-anim-list
+        // → loadAsset 扩展图集 → adapter.attachExt；引用计数归 runtime，dispose 经 extHandle 释放
+        if (typeof zuPetAnimExtRuntimeAttach === "function") {
+          try { adapter.extHandle = zuPetAnimExtRuntimeAttach(adapter); } catch (eE) { }
+        }
         if (cfg.lookEnabled !== false && actor.entry.format !== 1 && typeof zuPetLookSubscribe === "function") {
           adapter.setEl(actor.el);
           zuPetLookSubscribe(adapter);

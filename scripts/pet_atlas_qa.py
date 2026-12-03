@@ -679,7 +679,7 @@ def inspect_ext(sidecar_path, pinned_sha=None):
 
 
 def _ext_analyze_pixels(rep, a_raw, actions, cw, ch):
-    """Pillow 真实解码后的逐帧判定：空白 / 相邻重复 / 裁切 / 身份漂移 / 主色占比。"""
+    """Pillow 真实解码后的逐帧判定：空白 / 相邻重复 / 裁切 / 身份漂移 / 主色族占比。"""
     from PIL import Image
     import io as _io
     try:
@@ -691,15 +691,14 @@ def _ext_analyze_pixels(rep, a_raw, actions, cw, ch):
         rep["errors"].append("ext_atlas_decode_failed: %s: %s" % (type(exc).__name__, exc))
         return
     rep["atlas"] = {"size": list(size), "sha256": _sha256_bytes(a_raw)}
-    crops = {}
     for aid, detail in sorted(rep["actions"].items()):
         prev_bytes = None
         dominants = []
+        family_shares = []
         for cell in detail["cells"]:
             r_, c_, ms = cell
             box = (c_ * cw, r_ * ch, (c_ + 1) * cw, (r_ + 1) * ch)
             crop = rgba.crop(box)
-            crops[(r_, c_)] = crop
             bb = crop.getbbox()
             info = {"cell": [r_, c_], "ms": ms, "bbox": list(bb) if bb else None}
             if bb is None:
@@ -725,6 +724,14 @@ def _ext_analyze_pixels(rep, a_raw, actions, cw, ch):
                 share = (counts[dom] / opaque) if (dom and opaque) else 0.0
                 info["dominant"] = list(dom) if dom else None
                 info["dominantShare"] = round(share, 4)
+                # 色族占比：与该帧主色 RGB 距离 ≤40 的像素占比（像素画的同族描色
+                # 会拆成多个相近深色，单色占比天然偏低，族占比才是身份信号）
+                if dom and opaque:
+                    near = sum(n for c, n in counts.items()
+                               if (c[0] - dom[0]) ** 2 + (c[1] - dom[1]) ** 2 + (c[2] - dom[2]) ** 2 <= 1600)
+                    family_shares.append(near / opaque)
+                else:
+                    family_shares.append(0.0)
                 dominants.append(tuple(dom) if dom else None)
             if prev_bytes is not None and bb is not None and crop.tobytes() == prev_bytes:
                 info["duplicateWithPrev"] = True
@@ -736,14 +743,14 @@ def _ext_analyze_pixels(rep, a_raw, actions, cw, ch):
             from collections import Counter
             mode_color, _n = Counter(dominants).most_common(1)[0]
             drift = [i for i, d in enumerate(dominants) if d != mode_color]
-            detail["identity"] = {"modeColor": list(mode_color), "driftFrames": drift}
+            detail["identity"] = {"modeColor": list(mode_color), "driftFrames": drift,
+                                  "familyShareMin": round(min(family_shares), 4) if family_shares else 0.0}
             if drift:
                 rep["errors"].append("ext_identity_drift: %s frames %s"
                                      % (aid, ",".join(str(i) for i in drift)))
-            shares = [f.get("dominantShare", 0.0) for f in detail["perFrame"]]
-            weakest = min(shares) if shares else 0.0
+            weakest = min(family_shares) if family_shares else 0.0
             if weakest < EXT_IDENTITY_MIN_SHARE:
-                rep["warnings"].append("ext_weak_identity: %s dominant share %.3f < %.2f"
+                rep["warnings"].append("ext_weak_identity: %s dominant family share %.3f < %.2f"
                                        % (aid, weakest, EXT_IDENTITY_MIN_SHARE))
 
 

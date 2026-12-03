@@ -175,11 +175,80 @@ test('rejections: sleep sets, balance arity, events shape, standard row names', 
   assert.equal(pet.petAnimExtValidate(stdRef, MANIFEST).error, 'anim_unknown_action', 'pools may not reference standard rows');
 });
 
-test('petAnimList: no licensed assets this period, caps report the reason', () => {
-  const r = pet.petAnimList();
+const petFull = loadPetLibrary();
+
+test('petAnimList without the asset slice degrades to no-licensed-assets', () => {
+  const r = pet.petAnimList();   // pet 只载入 00+14，无 15 内嵌字节
   assert.equal(r.ok, true);
   assert.deepEqual(r.extensions, []);
   assert.deepEqual(r.caps, { supported: false, reason: 'no-licensed-assets' });
+});
+
+test('petAnimList with the embedded extension reports the real action table', () => {
+  const r = petFull.petAnimList();
+  assert.equal(r.ok, true);
+  assert.equal(r.caps.supported, true);
+  assert.equal(r.extensions.length, 1);
+  const ext = r.extensions[0];
+  assert.equal(ext.petKey, 'local-glm-girl');
+  assert.equal(ext.schemaVersion, 1);
+  assert.ok(ext.actions.length === 23, '23 exclusive actions');
+  assert.deepEqual(ext.sleepSets, ['crouch', 'prone']);
+  assert.ok(ext.actionFrames && ext.actionFrames['ext-think'].length === 4, 'frames travel with the list');
+  assert.match(ext.atlas.sha256, /^[0-9a-f]{64}$/);
+  assert.deepEqual([ext.atlas.width, ext.atlas.height, ext.atlas.cols, ext.atlas.rows], [1536, 1872, 8, 9]);
+});
+
+test('embedded asset serves the atlas bytes with matching sha', () => {
+  const asset = petFull.petAnimExtAsset();
+  assert.ok(asset && asset.bytes.length > 10000, 'atlas bytes present');
+  assert.equal(asset.petKey, 'local-glm-girl');
+  assert.equal(asset.mime, 'image/webp');
+  const ext = petFull.petAnimList().extensions[0];
+  assert.equal(asset.sha256, ext.atlas.sha256, 'asset sha === declared atlas sha');
+});
+
+test('petAnimExtRoutePre: atlas hit streams chunks, miss falls through', () => {
+  const asset = petFull.petAnimExtAsset();
+  const frames = [];
+  const io = {
+    protocol: 1, chunkBytes: 65536,
+    deliverOk: (wc, rid, msg) => { frames.push(['reply', msg]); return Promise.resolve(); },
+    pushMsg: (wc, msg) => { frames.push([msg.kind, msg.seq, msg.total]); return Promise.resolve(true); }
+  };
+  petFull.petAnimExtSetIo(io);
+  const handled = petFull.petAnimExtRoutePre('pet-lib-get-asset', { key: asset.petKey, sha256: asset.sha256, requestId: 'r-9' }, {});
+  assert.equal(handled, true, 'atlas hit handled');
+  assert.equal(petFull.petAnimExtRoutePre('pet-lib-get-asset', { key: 'other-key', sha256: asset.sha256, requestId: 'r-8' }, {}), false, 'key miss falls through');
+  assert.equal(petFull.petAnimExtRoutePre('pet-lib-get-asset', { key: asset.petKey, sha256: 'd'.repeat(64), requestId: 'r-7' }, {}), false, 'sha mismatch falls through');
+  assert.equal(petFull.petAnimExtRoutePre('pet-lib-other', { key: asset.petKey, sha256: asset.sha256 }, {}), false, 'other action falls through');
+  return new Promise((resolve) => setTimeout(resolve, 10)).then(() => {
+    assert.equal(frames[0][0], 'reply');
+    const reply = frames[0][1];
+    assert.deepEqual({ ok: reply.ok, protocol: reply.protocol, kind: reply.kind, mime: reply.mime, chunkBytes: reply.chunkBytes },
+      { ok: true, protocol: 1, kind: 'atlas', mime: 'image/webp', chunkBytes: 65536 });
+    assert.ok(reply.bytes === asset.bytes.length && reply.chunks === Math.ceil(asset.bytes.length / 65536));
+    const chunks = frames.filter((f) => f[0] === 'chunk');
+    assert.equal(chunks.length, reply.chunks, 'chunk count matches');
+    assert.deepEqual(chunks.map((c) => c[1]), chunks.map((c, i) => i), 'chunk seq in order');
+    assert.equal(frames[frames.length - 1][0], 'chunk-end', 'ends with chunk-end');
+    petFull.petAnimExtSetIo(null);
+    assert.equal(petFull.petAnimExtRoutePre('pet-lib-get-asset', { key: asset.petKey, sha256: asset.sha256 }, {}), false, 'no io -> falls through');
+  });
+});
+
+test('real embedded sidecar re-validates and rejects same-key package swap', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(require('node:path').join(__dirname, '..', 'src', 'pet', '15-anim-ext-asset.cjs'), 'utf8');
+  const scRaw = src.match(/const PET_ANIM_EXT_SIDECAR_JSON =\n  "((?:[^"\\]|\\.)*)"/s)[1].replace(/\\"/g, '"');
+  const pkgSha = src.match(/const PET_ANIM_EXT_PACKAGE_SHA256 = "([0-9a-f]{64})"/)[1];
+  const scSha = src.match(/const PET_ANIM_EXT_SIDECAR_SHA256 = "([0-9a-f]{64})"/)[1];
+  const l = pet.petAnimExtLoad(scRaw, { petKey: 'local-glm-girl', packageSha256: pkgSha, sidecarSha256: scSha });
+  assert.equal(l.ok, true, JSON.stringify(l));
+  // 同键换包：包指纹变了 → 拒绝套用旧扩展
+  const swap = pet.petAnimExtLoad(scRaw, { petKey: 'local-glm-girl', packageSha256: 'e'.repeat(64), sidecarSha256: scSha });
+  assert.equal(swap.ok, false);
+  assert.equal(swap.error, 'anim_package_mismatch');
 });
 
 test('petAnimExtHandle: whitelist shape and protocol fields', () => {

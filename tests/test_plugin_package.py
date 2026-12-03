@@ -130,7 +130,9 @@ class PluginPackageTests(unittest.TestCase):
         # 51 = 49 + 账号管家两个分片（05-account-hub-capsule 顶栏胶囊、09-account-hub-settings ⚙ 数据与统计分区，specs/account-hub.md）
         # 55 = 51 + 宠物素材库三个分片（05-pet-client/05-pet-library-ui/05-pet-sprite，specs/pet-library.md） + 05-resmon-fastfetch.js（Fastfetch 传感器卡，specs/fastfetch-sensor-enhancement.md）
         # 56 = 55 + 05-sidebar-archive-button.js（侧栏「归档管理」快捷按钮，specs/sidebar-archive-button.md）
-        self.assertEqual(len(parts), 56)
+        # 58 = 56 + Pet 3.0 动画两分片（05-pet-anim-core 能力核、05-pet-anim-runtime 受信扩展运行时，
+        # specs/smart-pet-animations.md §3/§8；H 角色交付）
+        self.assertEqual(len(parts), 58)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
@@ -175,7 +177,10 @@ class PluginPackageTests(unittest.TestCase):
         build_mod = importlib.util.module_from_spec(build_spec)
         build_spec.loader.exec_module(build_mod)
         assembled, parts = build_mod.assemble_bytes(ROOT / "src" / "pet")
-        self.assertEqual(len(parts), 8)   # 00-parse / 01-zip / 02-image / 03-fetch / 04-store / 05-config / 06-service / 07-builtin-asset（v558 内置素材字节）
+        # 10 = 8（00-parse/01-zip/02-image/03-fetch/04-store/05-config/06-service/07-builtin-asset，
+        # v558 内置素材字节）+ Pet 3.0 两分片（14-anim-ext 受信扩展校验/分发、15-anim-ext-asset 内嵌扩展字节，
+        # specs/smart-pet-animations.md §2/§8；H 角色交付）
+        self.assertEqual(len(parts), 10)
         self.assertEqual(assembled, (ROOT / "pet-library.cjs").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "pet-library.cjs").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)

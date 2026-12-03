@@ -1,15 +1,16 @@
-/* ZCode Pet v2 · 受信动画扩展分片（specs/smart-pet-animations.md §2；Pet 3.0 · H）。
+/* ZCode Pet v2 · 受信动画扩展分片（specs/smart-pet-animations.md §2/§8；Pet 3.0 · H）。
  *
  * 职责：pet-animations.json（schemaVersion 1）的严格校验、哈希钉死加载、
- * `pet-lib-anim-list` 分发回执（extensions + caps）。只接受项目自带、哈希钉死的内置 sidecar
- * 常量表（PET_ANIM_BUILTIN_SIDECARS）；不开放第三方扩展 ZIP，标准 V1/V2 合同不放宽。
- * 与包指纹绑定（requirePackage.sha256）：同键换包后旧扩展一律拒绝。
+ * `pet-lib-anim-list` 分发回执（extensions + caps）与 `pet-lib-get-asset` 扩展图集前置路由
+ * （petAnimExtRoutePre，复用 06 的 chunk/chunk-end 协议，经 petAnimExtSetIo 注入 io）。
+ * 扩展素材字节内嵌于 15-anim-ext-asset.cjs（07 同款构建期常量，typeof 守卫引用）；不开放第三方
+ * 扩展 ZIP，标准 V1/V2 合同不放宽。与包指纹绑定（requirePackage.sha256）：同键换包后旧扩展一律拒绝。
  *
  * 边界：零依赖零网络零磁盘（不读包库、不解码图集——图集逐帧 QA 由 scripts/pet_atlas_qa.py --ext
  * 离线复核）；顶层只声明 const/function（interfaces §0.3），module.exports 仍只在 06-service 末尾；
- * G 的扩展分发器在 PET_LIB_REQ_KEYS 查表前先查 PET_ANIM_REQ_KEYS 并转 petAnimExtHandle。
- * 本期没有可分发的智谱娘扩展素材（衍生授权无可核实证据）：内置表为空，caps 如实报
- * supported:false + reason:"no-licensed-assets"，机制照常可测。 */
+ * G 的扩展分发器在 PET_LIB_REQ_KEYS 查表前先查 PET_ANIM_REQ_KEYS 并转 petAnimExtHandle，
+ * handle() 的 get-asset 分支前先试 petAnimExtRoutePre。无 15 分片（分片子集测试）时优雅降级为
+ * 「无扩展」：caps 如实报 supported:false + reason:"no-licensed-assets"。 */
 'use strict';
 
 const PET_ANIM_EXT_SCHEMA_VERSION = 1;
@@ -26,9 +27,13 @@ const PET_ANIM_EXT_MIN_FRAME_MS = 40;
 const PET_ANIM_EXT_MAX_FRAME_MS = 2000;
 const PET_ANIM_EXT_MAX_DECODE_BYTES = 32 * 1024 * 1024;
 const PET_ANIM_EXT_MAX_JSON_BYTES = 64 * 1024;
-/* 本期无受信内置扩展素材；后续补素材时按 { petKey, raw(UTF-8 文本), sidecarSha256, packageSha256 }
- * 登记，恒为构建期常量、绝不接受运行期传入。 */
-const PET_ANIM_BUILTIN_SIDECARS = [];
+/* 受信内置扩展素材：字节内嵌于 15-anim-ext-asset.cjs（07 同款形态，构建期常量，绝不接受运行期传入）。
+ * 本分片经 typeof 守卫引用（分片子集加载时优雅降级为「无扩展」）；字节完整性由加载时
+ * SHA-256 钉死（sidecar + 图集双层），与内置整包指纹绑定（同键换包不套用旧扩展）。 */
+
+let PET_ANIM_EXT_SIDECAR_MEMO = null;   // sidecar 校验结果 memo（字节恒定，永不替换引用语义）
+let PET_ANIM_EXT_ASSET_MEMO = null;      // 图集字节 memo {petKey,sha256,bytes,mime}
+let PET_ANIM_EXT_IO = null;              // 分发 io（deliverOk/pushMsg/protocol/chunkBytes），由工厂装配
 
 /* 主进程分发挂钩（G 分发器消费）：键集与动作名，形状同 06-service 的 PET_LIB_REQ_KEYS。 */
 const PET_ANIM_REQ_KEYS = {
@@ -222,29 +227,133 @@ function petAnimExtLoad(rawText, manifest) {
 }
 
 /* pet-lib-anim-list 的分发处理（G 挂钩转调）。req 已按 PET_ANIM_REQ_KEYS 白名单键校验。
- * 无失败分支：内置表恒只读，坏条目跳过计数，不把错误细节外泄给渲染端。 */
+ * 无失败分支：内置扩展恒只读，坏条目跳过计数，不把错误细节外泄给渲染端。 */
+function petAnimExtEmbeddedRaw() {
+  if (typeof PET_ANIM_EXT_SIDECAR_JSON !== "string" || !PET_ANIM_EXT_SIDECAR_JSON.length) return null;
+  return {
+    json: PET_ANIM_EXT_SIDECAR_JSON,
+    b64: typeof PET_ANIM_EXT_ASSET_B64 === "string" ? PET_ANIM_EXT_ASSET_B64 : null,
+    atlasSha256: typeof PET_ANIM_EXT_ASSET_SHA256 === "string" ? PET_ANIM_EXT_ASSET_SHA256 : null,
+    sidecarSha256: typeof PET_ANIM_EXT_SIDECAR_SHA256 === "string" ? PET_ANIM_EXT_SIDECAR_SHA256 : null,
+    packageSha256: typeof PET_ANIM_EXT_PACKAGE_SHA256 === "string" ? PET_ANIM_EXT_PACKAGE_SHA256 : null,
+    petKey: typeof PET_ANIM_EXT_PETKEY === "string" ? PET_ANIM_EXT_PETKEY : null
+  };
+}
+
+function petAnimExtSidecar() {
+  if (PET_ANIM_EXT_SIDECAR_MEMO) return PET_ANIM_EXT_SIDECAR_MEMO;
+  const raw = petAnimExtEmbeddedRaw();
+  if (!raw || !raw.petKey) {
+    PET_ANIM_EXT_SIDECAR_MEMO = { ok: false, error: "absent" };
+    return PET_ANIM_EXT_SIDECAR_MEMO;
+  }
+  PET_ANIM_EXT_SIDECAR_MEMO = petAnimExtLoad(raw.json, {
+    petKey: raw.petKey,
+    packageSha256: raw.packageSha256,
+    sidecarSha256: raw.sidecarSha256
+  });
+  return PET_ANIM_EXT_SIDECAR_MEMO;
+}
+
 function petAnimList() {
   const extensions = [];
   let skipped = 0;
-  for (const entry of PET_ANIM_BUILTIN_SIDECARS) {
-    const r = petAnimExtLoad(entry.raw, {
-      petKey: entry.petKey,
-      packageSha256: entry.packageSha256,
-      sidecarSha256: entry.sidecarSha256
-    });
-    if (!r.ok) { skipped++; continue; }
+  const sc = petAnimExtSidecar();
+  if (sc && sc.ok) {
+    const atlas = sc.ext.atlas;
+    const framesMap = { };
+    const actions = sc.ext.actions;
+    for (const id of sc.ext.actionsList) {
+      if (actions[id] && actions[id].frames) framesMap[id] = actions[id].frames;
+    }
     extensions.push({
-      petKey: r.ext.petKey,
-      schemaVersion: r.ext.schemaVersion,
-      actions: r.ext.actionsList,
-      sleepSets: r.ext.sleepSets
+      petKey: sc.ext.petKey,
+      schemaVersion: sc.ext.schemaVersion,
+      actions: sc.ext.actionsList,
+      actionFrames: framesMap,
+      sleepSets: sc.ext.sleepSets,
+      atlas: {
+        path: atlas.path, sha256: atlas.sha256, width: atlas.width, height: atlas.height,
+        cellWidth: atlas.cellWidth, cellHeight: atlas.cellHeight, cols: atlas.cols, rows: atlas.rows
+      }
     });
+  } else if (sc && sc.error && sc.error !== "absent") {
+    skipped++;
   }
   const supported = extensions.length > 0;
   const caps = supported
     ? { supported: true }
     : { supported: false, reason: "no-licensed-assets" };
   return { ok: true, protocol: 1, extensions: extensions, caps: caps, skipped: skipped };
+}
+
+/* 内置扩展图集字节（pet-lib-get-asset 路由用）：sha 双层核对，解码失败/哈希不符一律 null。 */
+function petAnimExtAsset() {
+  if (PET_ANIM_EXT_ASSET_MEMO) return PET_ANIM_EXT_ASSET_MEMO;
+  const sc = petAnimExtSidecar();
+  if (!sc || !sc.ok) return null;
+  const raw = petAnimExtEmbeddedRaw();
+  if (!raw || !raw.b64) return null;
+  let bytes = null;
+  try {
+    bytes = Buffer.from(raw.b64, "base64");
+  } catch (e) {
+    return null;
+  }
+  let sha = "";
+  try {
+    sha = require("crypto").createHash("sha256").update(bytes).digest("hex");
+  } catch (e) {
+    return null;
+  }
+  if (sha !== sc.ext.atlas.sha256 || (raw.atlasSha256 && raw.atlasSha256 !== sha)) return null;
+  PET_ANIM_EXT_ASSET_MEMO = {
+    petKey: sc.ext.petKey,
+    sha256: sha,
+    bytes: bytes,
+    mime: /\.png$/i.test(String(sc.ext.atlas.path)) ? "image/png" : "image/webp"
+  };
+  return PET_ANIM_EXT_ASSET_MEMO;
+}
+
+/* 装配分发 io（G/主 Agent 在 createPetLibrary 内调用；deliverOk/pushMsg 在 06 工厂闭包内，
+ * 扩展分片拿不到引用，只能经此注入）。传 null/缺 push 即视为未装配。 */
+function petAnimExtSetIo(io) {
+  PET_ANIM_EXT_IO = io && typeof io.pushMsg === "function" && typeof io.deliverOk === "function" ? io : null;
+}
+
+/* pet-lib-get-asset 前置路由：req.key/req.sha256 精确命中内置扩展图集时复用 06 的分块送块协议
+ * （回执 {ok,protocol,kind:"atlas",mime,sha256,bytes,chunkBytes,chunks} + chunk/chunk-end 帧），
+ * 返回 true 表示已处理；其它情况返回 false 让原 handleGetAsset 继续。任何错误静默降级。 */
+function petAnimExtRoutePre(action, req, wc) {
+  if (action !== "pet-lib-get-asset" || !PET_ANIM_EXT_IO) return false;
+  if (!req || typeof req.key !== "string" || typeof req.sha256 !== "string") return false;
+  const asset = petAnimExtAsset();
+  if (!asset || req.key !== asset.petKey || req.sha256 !== asset.sha256) return false;
+  const io = PET_ANIM_EXT_IO;
+  const chunkBytes = typeof io.chunkBytes === "number" && io.chunkBytes > 0 ? io.chunkBytes : 262144;
+  const chunks = Math.ceil(asset.bytes.length / chunkBytes);
+  io.deliverOk(wc, req.requestId, {
+    ok: true, protocol: io.protocol, key: asset.petKey, kind: "atlas", mime: asset.mime,
+    sha256: asset.sha256, bytes: asset.bytes.length, chunkBytes: chunkBytes, chunks: chunks
+  }).then(function () {
+    let seq = 0;
+    function next() {
+      if (seq >= chunks) {
+        return io.pushMsg(wc, { protocol: io.protocol, kind: "chunk-end", key: asset.petKey, sha256: asset.sha256, bytes: asset.bytes.length });
+      }
+      const off = seq * chunkBytes;
+      const b64 = asset.bytes.slice(off, off + chunkBytes).toString("base64");
+      const cur = seq;
+      seq++;
+      return io.pushMsg(wc, { protocol: io.protocol, kind: "chunk", key: asset.petKey, sha256: asset.sha256, seq: cur, total: chunks, b64: b64 }).then(function (ok) {
+        if (ok === false) return false;
+        return next();
+      });
+    }
+    return next();
+  }).catch(function () { });
+  return true;
 }
 
 function petAnimExtHandle(req) {

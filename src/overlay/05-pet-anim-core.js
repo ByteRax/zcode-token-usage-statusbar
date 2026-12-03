@@ -7,7 +7,7 @@
   var ZU_PET_ANIM_NATIVE_KINDS = { g: "glm", c: "clawd", k: "cat", d: "dragon", w: "whale", m0: "cowboy", m1: "shades", m2: "wizard" };
   var ZU_PET_ANIM_NOTE_FALLBACK = { zh: "使用标准动作回退，非专属素材", en: "Standard action fallback, not exclusive artwork" };
   var ZU_PET_ANIM_CATEGORIES = {
-    daily: ["idle", "idle-look", "idle-wave", "idle-laptop", "walk", "music", "conducting", "peek"],
+    dailyLife: ["idle", "idle-look", "idle-wave", "idle-laptop", "walk", "music", "conducting", "peek"],
     work: ["thinking", "typing", "building", "compacting", "write", "subagent", "result", "waiting",
       "success", "happy", "review", "error", "failed", "running", "interrupted"],
     balance: ["balance-full", "balance-glow", "balance-ok", "balance-worry", "balance-low", "balance-empty"],
@@ -19,7 +19,7 @@
     exclusive: ["glmCode", "chroma", "dragonFlame"]
   };
   var ZU_PET_ANIM_IDS = (function () {
-    var out = [], seen = {}, keys = ["daily", "work", "balance", "interact", "sleep", "exclusive"];
+    var out = [], seen = {}, keys = ["dailyLife", "work", "balance", "interact", "sleep", "exclusive"];
     for (var i = 0; i < keys.length; i++) {
       var arr = ZU_PET_ANIM_CATEGORIES[keys[i]];
       for (var j = 0; j < arr.length; j++) {

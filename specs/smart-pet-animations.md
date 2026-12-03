@@ -9,11 +9,13 @@
 - 原生六宠（glm/clawd/cat/dragon/whale + 三只 mini，roster 键 g/c/k/d/w/m）各新增两套程序绘制睡姿：
   蹲睡 `sleepCrouch`、趴睡 `sleepProne`，各含 start/loop/end 三段。原创原生绘制，允许入库。
 - 标准图集合同**不改**（V1 1536×1872 / V2 1536×2288、192×208、8 列、57+16 帧；`src/pet/00-parse.cjs`/`01-zip.cjs`/`02-image.cjs` 不动）。
-- **授权结论（如实）**：内置包「智谱娘 · 小谱」按 `THIRD_PARTY_NOTICES.md` 记录由维护者决定以现状分发，
-  但该素材**无许可证文件**、角色归属与**衍生授权未获权利方书面确认**——制作并分发智谱娘的衍生新帧
-  没有可核实的公开授权证据 → **本期不打包任何衍生帧**；扩展机制、fallback、原生绘制道具与预览照做。
-  工作包 06-ACCEPTANCE G10 的「智谱娘动作专属素材」子项 = **BLOCKED**（原因：授权与实际素材缺失），
-  不伪称完成。
+- **授权结论（如实，2026-12-03 维护者更新后）**：内置包「智谱娘 · 小谱」为维护者本人的二创作品；
+  维护者确认其拥有该二创及其衍生分发所需的授权（`THIRD_PARTY_NOTICES.md`「智谱娘 · 小谱」节
+  2026-12-03 追加的维护者说明）。基于该素材**程序化派生的专属扩展帧随本期交付并内嵌分发**
+  （`src/pet/15-anim-ext-asset.cjs`，§8）；机制、fallback、原生绘制道具与预览照做。工作包
+  06-ACCEPTANCE G10 的「智谱娘动作专属素材」子项按 §8 的实际交付与 QA 结论评估，不再标 BLOCKED；
+  「正式授权文件」仍以维护者说明为据（素材本体无独立许可证文件的现状不变，原「权利人异议提 issue
+  联系移除」条款保留）。
 - 不开放第三方扩展 ZIP；不新增根运行模块、不新增分发清单条目（零登记）。
 
 ## 2. 主进程受信扩展（`src/pet/14-anim-ext.cjs`）
@@ -92,8 +94,8 @@ animations: {
 
 ### 3.1 动作 ID 全集与分类
 
-`zuPetAnim.ids`：字符串数组（全集，去重）。`zuPetAnim.categories`：`{daily, work, balance, interact,
-sleep, exclusive}` → id 数组（并集 = ids，两表互相可校验）。分类沿用规格「日常/工作/余额/互动/睡眠/专属」。
+`zuPetAnim.ids`：字符串数组（全集，去重）。`zuPetAnim.categories`：`{dailyLife, work, balance, interact,
+sleep, exclusive}`（键名 dailyLife：避碰 statusRotator 退役词包 id "daily" 的切片级守护） → id 数组（并集 = ids，两表互相可校验）。分类沿用规格「日常/工作/余额/互动/睡眠/专属」。
 
 - **现有全部 `data-pose` 值（06 分片预览格 30 个）必须都在 ids 内**，保证预览每项可达：
   idle, idle-look, idle-wave, idle-laptop, walk, thinking, typing, building, compacting, music,
@@ -199,3 +201,66 @@ sleep, exclusive}` → id 数组（并集 = ids，两表互相可校验）。分
   一次性动画经 `zuPetAnim.pickAnim`（C 职责）→ `resolve`。
 - 渲染端新增分片 `05-pet-anim-core.js` 与主进程 `14-anim-ext.cjs` 由既有构建脚本按字典序自动拼接，
   零清单登记；`sync_plugin.py` 重建两产物并同步副本。
+
+## 8. 智谱娘专属扩展动画（2026-12-03 维护者授权后交付）
+
+授权：维护者本人的二创并确认衍生分发授权（THIRD_PARTY_NOTICES.md「智谱娘 · 小谱」节 2026-12-03
+追加说明）；本节全部帧由 `scripts/build_pet_anim_ext.py` 从 07-builtin-asset 内嵌图集**程序化派生**
+（同一角色、同调色板、同脚底锚点 (100,182)），叠加**原创逐像素道具**（思考泡/Zzz/汗滴/心形/星星/
+钱袋六态/扳手/时钟/纸箱/音符），不是拷贝 dsh 素材。
+
+### 8.1 交付物
+
+- `scripts/build_pet_anim_ext.py`（开发专用，Pillow）：派生 + 无损 WebP 图集（8×9×192×208，
+  19,860 B）+ `pet-animations.json` 描述符 + 内嵌写入 `src/pet/15-anim-ext-asset.cjs`（07 同款
+  base64 形态，SHA-256 双层钉死 + 内置整包指纹绑定）；产物入库，脚本只按需重跑（`--check`
+  核对已提交分片与重生成一致）。
+- 逐帧联系表与 `preview.html`：goal 运行目录 `roles/H-anim/`（视觉 QA 证据）。
+
+### 8.2 动作清单（23 动作 / 72 帧，帧表 = `actions.<id>.frames`）
+
+| 动作 ID | 帧数 | 派生 |
+|---|---|---|
+| ext-think / ext-gen / ext-tool / ext-tidy / ext-wait / ext-win / ext-lose | 各 4 | idle0/idle1/wait0/failed0/review0 底帧 + 道具（思考泡浮动/星光轮闪/扳手两向/纸箱轻顿/时钟+下沉/星心交替/汗滴渐现） |
+| bag-full / bag-ring / bag-ok / bag-frown / bag-hollow / bag-gone | 各 2 | idle0/idle1/wait0/failed0 底帧 + 钱袋六态（满溢/叮当/如常/皱眉/空袋/翻倒，头右上方空位，unit=2） |
+| ext-click / ext-lift / ext-bump / ext-dream | 各 4 | 心形小跳（0/-3/-1/0px）、纵向拉伸 1.0–1.12、行剪切倾斜 ±0.09、闭眼轻压+音符交替 |
+| sleep-crouch-start / -loop / -end | 2/4/2 | 闭眼压扁 0.93；loop 叠大小 Zzz 交替；end 半闭眼+伸展+星 |
+| sleep-prone-start / -loop / -end | 2/4/2 | 闭眼压扁 0.78 横向 1.08（明显矮于蹲睡）；loop 叠 Zzz；end 半闭眼+星 |
+
+`animations` 映射：sleep 两套 `crouch|prone`（start/loop/end）；balance 六档 bag-*；events 九相位
+（thinking→ext-think、typing→ext-gen、building→ext-tool、compacting/subagent/result→ext-tidy、
+waiting→ext-wait、success→ext-win、error→ext-lose）；click→ext-click、impact→ext-bump、
+whisper→ext-think；ext-lift/ext-dream 为 unreferenced 动作，供 C2 pickAnim 与预览直达。
+
+### 8.3 分发与播放链
+
+- `petAnimList()` 校验内嵌 sidecar 后返回真实扩展条目（petKey=`local-glm-girl`、actions ID 表、
+  **actionFrames 帧表**、sleepSets、atlas 描述符），caps `supported:true`。
+- `petAnimExtAsset()` 解码内嵌 base64 并双层核对 SHA-256；`petAnimExtSetIo(io)` 由工厂装配
+  deliverOk/pushMsg/protocol/chunkBytes；`petAnimExtRoutePre(action, req, wc)` 在
+  `pet-lib-get-asset` 且 key/sha 精确命中时复用 06 的回执+chunk/chunk-end 协议送出字节并返回
+  true，否则返回 false 让原 `handleGetAsset` 继续（渲染端零改动复用 `zuPetClient.loadAsset`）。
+- 渲染端 `05-pet-anim-runtime.js`（`zuPetAnimExtRuntimeAttach/Release/Caps`）：挂载时惰性
+  list→loadAsset→位图直通或 createImageBitmap→尺寸对账→`adapter.attachExt(bitmap, actionFrames,
+  sleepSets)`；同 petKey 位图引用计数共享，`adapter.dispose` 经 `extHandle` 归零 close；失败 60s
+  冷却防重试风暴；无 client/request（旧 loader）恒 no-op。
+- `05-pet-sprite.js`（本规格期内归 H）：animator `attachExtActions/enterExt`（`ext:true` 帧）+
+  tick 扩展分支（hidden/reduced 冻结扩展首帧、一次性播完回基底、loop 由调用方结束、enter 标准行
+  即打断）；adapter `attachExt` + draw 按 `f.ext` 从扩展位图取格（几何/锚点与标准同款）+ dispose
+  释放。`ZU_PET_ROWS`、标准九行、`syncSlotVersion` 钳制、环视规则全部不变；V1 位图不挂扩展
+  （扩展只绑 `local-glm-girl`，内置包为 V2）。
+- `05-pixel-mascot.js` 的 `zuMascotAttachSprite` 在 adapter 建立后调
+  `zuPetAnimExtRuntimeAttach(adapter)`（typeof 守卫）；物理/手势区、RenderActor、ApplyPhase、
+  Tick、BindInput、onContextMenu 不动。何时播哪些扩展动作（工作相位/余额/睡姿映射到
+  enterExt）由 C2 第二轮接线与 B 预览消费，本规格只保证机制与能力表可达。
+
+### 8.4 QA 结论（真实内嵌字节，非夹具）
+
+- `pet_atlas_qa.py --ext`（Pillow 真实解码）：0 error；23 动作 72 帧逐帧非空白、无相邻重复、
+  无透明边界裁切、无身份漂移；主色**族**占比（模式色 RGB 距离 ≤40）最低 0.628，无弱身份警告。
+  阈值口径：像素画同族描色拆多个相近深色，单色占比失真，故用色族占比（`EXT_IDENTITY_MIN_SHARE=0.34`）。
+- 无损 WebP 往返逐字节一致（构建器内断言）；Node 校验器与 Python QA 双侧独立复核帧数/时长/
+  预算/引用一致；`petAnimExtLoad` 对内嵌 sidecar 的哈希钉死与同键换包拒绝均有用例锁定
+  （`tests/pet-anim-ext.test.cjs`、`tests/test_pet_atlas_qa.py::PetAtlasQaRealExtTests`）。
+- 视觉 QA：`roles/H-anim/` 逐动作联系表 + preview.html 经人工目检——闭眼线/压扁/道具可辨、
+  脚底一致、身份可辨；蹲睡（保持坐高 0.93）与趴睡（0.78+横向 1.08）帧差可辨。
