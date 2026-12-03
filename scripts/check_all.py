@@ -961,11 +961,16 @@ def main(argv=None, popen=subprocess.Popen):
     deadline = exec_began + args.run_timeout if args.run_timeout else 0
     work_dir = Path(tempfile.mkdtemp(prefix="zusage-check-"))   # 前缀是 CI 失败产物上传路径的契约，不要改
     keep_logs = False
+    snapshot_notes = []
     try:
         if effective in ("full", "changed"):
             before = _snapshot()
             report["fingerprint_pre"] = before.get("digest")
             report["head_sha"] = report["head_sha"] or before.get("head_sha")
+            if not before.get("ok"):
+                # 取不到指纹就没有「检查期间工作树没被改过」的凭证：如实说出去并记为降级，不悄悄跳过
+                snapshot_notes.append(f"取不到工作树指纹（{before.get('error')}），无法检测检查期间工作树是否被改过")
+                print(f"[注意] {snapshot_notes[-1]}")
 
         # 预检 DAG：先语法，再构建/副本一致性，最后油猴脚本；任一步失败就不再启动新步骤、不进测试
         stages = quick_stages(args.node, work_dir / USERSCRIPT_DIR)
@@ -1125,7 +1130,8 @@ def main(argv=None, popen=subprocess.Popen):
             stale = report["fingerprint_post"] != report["fingerprint_pre"]
             if stale:
                 print("[失败] 检查期间工作树发生了变化（运行前后的指纹不一致），本次结果作废，不能作为提交凭证")
-        degraded = sorted({record["note"] for record in quick_records + records if record and record["note"]})
+        degraded = sorted({record["note"] for record in quick_records + records if record and record["note"]}
+                          | set(snapshot_notes))
         report["resources"]["degraded"] = degraded
         # 看门狗能力如实上报：取不到进程表的 POSIX、挂不上 Job 的 Windows 都是 degraded，不能声称「受保护」
         report["resources"]["watchdog"] = "degraded" if (degraded or (os.name != "nt" and ps_table() is None)) else "full"

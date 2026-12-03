@@ -797,6 +797,21 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertIn("[结果] FAILED（检查期间工作树被修改）", out)
         self.assertNotIn("FULL PASS", out)
 
+    def test_unavailable_fingerprint_is_reported_not_skipped(self):
+        # 取不到工作树指纹（不在 Git 仓库里、git 起不来）：没有「检查期间没被改过」的凭证，
+        # 要说出去并记为降级，而不是悄悄跳过这项校验
+        self.snapshot_mock.side_effect = None
+        self.snapshot_mock.return_value = {"ok": False, "digest": None, "head_sha": None, "error": "git_head_unavailable"}
+        target = Path(self._scratch.name) / "no-fingerprint.json"
+        code, out, _, started, _ = self._run(["--report-json", str(target)], test_outputs=GREEN)
+        self.assertEqual((code, started), (0, ["node-test", "python-test"]))
+        self.assertIn("[注意] 取不到工作树指纹（git_head_unavailable），无法检测检查期间工作树是否被改过", out)
+        report = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual((report["verdict"], report["fingerprint_pre"], report["fingerprint_post"]), ("FULL_PASS", None, None))
+        self.assertTrue(any(note.startswith("取不到工作树指纹") for note in report["resources"]["degraded"]), report["resources"])
+        self.assertEqual(report["resources"]["watchdog"], "degraded")
+        self.assertEqual(self.snapshot_mock.call_count, 1)
+
     def test_lock_timeout_is_blocked_and_runs_nothing(self):
         # 另一个 worktree 的重型检查占着锁、等到上限还没放：明确阻塞（退出码 4），不偷偷并行跑
         self.lock_mock.side_effect = check_all._runtime.LockTimeoutError("lock still busy after 600.0s (holder pid=7)")
