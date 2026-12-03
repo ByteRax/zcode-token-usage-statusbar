@@ -118,7 +118,8 @@ test('a secondary instance never boots the account hub, while the same config bo
   // 对照：同一份配置、只差单实例锁的主实例照常启用（夹具不定义 hasSingleInstanceLock = 宿主没暴露判据时按主实例放行）
   const p = harness({ account_hub_enabled: true }); await flush();
   assert.equal(p.evalCode('ahFrame().enabled'), true);
-  assert.equal(p.aclSpawns() > spawnsBefore, true);
+  // ACL 的 PowerShell 只在 Windows 上发（其它平台的数据目录靠 0700，没有子进程）：主实例对照按平台取期望
+  assert.equal(p.aclSpawns() > spawnsBefore, process.platform === "win32");
   assert.equal(degrade(p), 0);
   // 收尾：停掉主实例加载期起的在途刷新链，否则它会在文件级 after 清理之后重建数据目录
   p.setCfg({}); p.evalCode('ahApplyAutoRefresh()'); await flush();
