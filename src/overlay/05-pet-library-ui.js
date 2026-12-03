@@ -36,7 +36,7 @@ var PET_LIB_FOCUS_SEL = "button,input,select,textarea,[tabindex]";
 /* 画廊落地页（只读外链，走 window.zcode.openExternal；以 A 的画廊取证为准）：
  * v556 起 Petdex 统一指向 /collections/franchise-pokemon（用户指定）；codexpet 实测 /en/install 为 404，中英界面均保持 /zh/install。 */
 var PET_LIB_URL_CODEXPET = "https://codexpet.top/#gallery";   /* v561：用户指定指向画廊合集页 */
-var PET_LIB_URL_PETDEX = "https://petdex.dev/collections/franchise-pokemon";
+var PET_LIB_URL_PETDEX = "https://petdex.dev/zh/collections";
 
 /* ---------- 客户端与基础 ---------- */
 function petLibClient() {
