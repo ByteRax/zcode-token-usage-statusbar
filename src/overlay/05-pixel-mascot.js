@@ -969,6 +969,28 @@
         targetRight = Math.ceil(maxRight - hr.left - 14);
       }
     }
+    /* v566 问询/权限确认面板让位：面板卡（data-elicitation-dialog-card，v408 锚点）弹出在输入卡上方时，
+     * 舞台跳到面板顶上方 4px——宠物站在问题上沿，不遮挡提问文字；面板顶逼近窗口顶（<56px，与队列同
+     * 阈值）时置 hidden（贴顶的视觉隐藏由 zuMascotCheckPolite 负责）。多分栏取与输入卡水平重叠的最低
+     * 可见卡（离输入卡最近者）；面板既挂在 composer 上方也覆盖面板内回答输入卡两种 host 形态统一适用。 */
+    var elCards = (typeof document !== "undefined" && document.querySelectorAll) ? document.querySelectorAll("[data-elicitation-dialog-card]") : null;
+    if (elCards && elCards.length && hr && hr.right > hr.left) {
+      var bestTop = -1;
+      for (var m = 0; m < elCards.length; m++) {
+        var ec = elCards[m];
+        if (!ec.getClientRects || !ec.getClientRects().length) continue;
+        var es = typeof getComputedStyle === "function" ? getComputedStyle(ec) : null;
+        if (es && (es.visibility === "hidden" || es.display === "none" || es.opacity === "0")) continue;
+        var er = ec.getBoundingClientRect();
+        if (er.width <= 0 || er.height <= 0 || er.top >= hr.top) continue;
+        if (er.right <= hr.left || er.left >= hr.right) continue;
+        if (er.top > bestTop) bestTop = er.top;
+      }
+      if (bestTop > 0) {
+        lift = Math.max(lift, Math.ceil(hr.top - bestTop + 4));
+        hidden = hidden || (bestTop - 4 < 56);
+      }
+    }
     rec.queueLift = queueLift;
     if (rec.lift !== lift) {
       rec.stage.style.bottom = lift ? "calc(100% + " + lift + "px)" : "";
@@ -1008,6 +1030,16 @@
       }
       if (!mode && hostEl.parentElement && hostEl.parentElement.querySelector) {
         if (hostEl.parentElement.querySelector("[data-testid=\"interaction-takeover-card\"],[data-testid=\"side-question-panel\"]")) mode = "peek";
+      }
+      if (!mode && typeof document !== "undefined" && document.querySelectorAll) {
+        /* v566 问询面板顶逼近窗口顶（<56px）时上方无处可跳，直接隐藏（正常让位由 zuMascotAdjustStage 负责） */
+        var elCards2 = document.querySelectorAll("[data-elicitation-dialog-card]");
+        for (var q = 0; q < elCards2.length; q++) {
+          var ec2 = elCards2[q];
+          if (!ec2.getClientRects || !ec2.getClientRects().length) continue;
+          var er2 = ec2.getBoundingClientRect();
+          if (er2.height > 0 && er2.top - 4 < 56) { mode = "hide"; break; }
+        }
       }
     } catch (e) { }
     if (mode) stage.setAttribute("data-polite", mode);
@@ -1849,7 +1881,7 @@
     var habOff = { x: 0, y: 0 };
     if (typeof state === "object" && state) {
       if (typeof state.habDragX === "number") habOff.x = state.habDragX;
-      if (typeof state.habDragY === "number") habOff.y = state.habDragY;
+      /* v568 落地语义：y 恒 0（舞台底），不再恢复旧 habDragY——存量悬空位置随本次恢复一并落回地面。 */
     }
     if (habOff.x || habOff.y) wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
     /* v565 视口钳制：拖拽与恢复都不出窗口（4px 边距），防止把摆件拖丢；基准位由调用方给——
@@ -1887,7 +1919,8 @@
     var habDown = function (ev) {
       if (ev.button !== undefined && ev.button !== 0) return;
       ev.stopPropagation();
-      dragSt = { x: ev.clientX, y: ev.clientY, ox: habOff.x, oy: habOff.y, moved: false, bx: 0, by: 0, bw: 28, bh: 28 };
+      wrap.style.transition = "";   // v569 清掉上次落地动画残留，保证跟手
+      dragSt = { x: ev.clientX, y: ev.clientY, ox: habOff.x, oy: habOff.y, moved: false, bx: 0, by: 0, bw: 28, bh: 28, pid: ev.pointerId };
       try {
         var r0 = wrap.getBoundingClientRect();
         dragSt.bx = r0.left - habOff.x; dragSt.by = r0.top - habOff.y;
@@ -1896,6 +1929,13 @@
       try { wrap.setPointerCapture(ev.pointerId); } catch (e) { }
       wrap.addEventListener("pointermove", habMove);
       wrap.addEventListener("pointerup", habUp);
+      wrap.addEventListener("pointercancel", habCancel);
+      /* v569 真机缺口：截图/通知/切窗会抢走指针（pointerup 永不到达），blur 时照常落地收口 */
+      window.addEventListener("blur", habWinBlur);
+    };
+    var habWinBlur = function () {
+      if (!dragSt) return;
+      habFinish({ pointerId: dragSt.pid }, true);
     };
     var habMove = function (ev) {
       if (!dragSt) return;
@@ -1927,14 +1967,34 @@
       habOff.x = nx; habOff.y = ny;
       wrap.style.transform = "translate(" + nx + "px," + ny + "px)";
     };
-    var habUp = function (ev) {
-      try { wrap.releasePointerCapture(ev.pointerId); } catch (e) { }
+    var habUp = function (ev) { habFinish(ev, false); };
+    var habCancel = function (ev) { habFinish(ev, true); };
+    /* v569 统一出口（仿 zuMascotEndDrag）：pointerup / pointercancel / window blur 全部经此收口——
+     * 抢指针的场景（截图、通知、切窗）pointerup 永不到达，cancel/blur 也按同款落地，不留悬空。 */
+    var habFinish = function (ev, cancelled) {
+      try { wrap.releasePointerCapture(ev && ev.pointerId); } catch (e) { }
       wrap.removeEventListener("pointermove", habMove);
       wrap.removeEventListener("pointerup", habUp);
+      wrap.removeEventListener("pointercancel", habCancel);
+      window.removeEventListener("blur", habWinBlur);
       if (dragSt && dragSt.moved) {
-        if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
+        /* v568 与宠物同款落地（zuMascotEndDrag 的 groundY 分支）：y 逻辑坐标立即归 0（舞台底=输入卡顶缘地面），
+         * 220ms cubic-bezier 平滑下落观感，兜底定时器摘除 transition 恢复跟手；x 保留落点，持久化 y 恒 0。 */
+        habOff.y = 0;
+        if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = 0; }
         if (typeof persist === "function") try { persist(); } catch (e) { }
-      } else {
+        if (typeof setTimeout === "function") {
+          wrap.style.transition = "transform 220ms cubic-bezier(.3,0,.7,1)";
+          wrap.style.transform = "translate(" + habOff.x + "px,0)";
+          var habDropT = setTimeout(function () {
+            wrap.style.transition = "";
+            if (typeof clearTimeout === "function") clearTimeout(habDropT);
+          }, 240);
+          if (habDropT && typeof habDropT.unref === "function") habDropT.unref();
+        } else {
+          wrap.style.transform = "translate(" + habOff.x + "px,0)";
+        }
+      } else if (!cancelled) {
         habCycle();
       }
       dragSt = null;
@@ -1949,6 +2009,8 @@
       try { wrap.removeEventListener("pointerdown", habDown); } catch (e) { }
       try { wrap.removeEventListener("pointermove", habMove); } catch (e2) { }
       try { wrap.removeEventListener("pointerup", habUp); } catch (e3) { }
+      try { wrap.removeEventListener("pointercancel", habCancel); } catch (e4) { }
+      try { window.removeEventListener("blur", habWinBlur); } catch (e5) { }
     };
   }
 

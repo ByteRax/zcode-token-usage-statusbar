@@ -13,75 +13,77 @@ function extract(start, end) {
   assert.ok(part, `未找到源码分片: ${start}`);
   return sliceOverlay(start, end, { file: 'src/overlay/' + part });
 }
-const scrollSource = extract('    function syncSettingsScroll() {', '    function positionSettingsPanel() {');
-const positionSource = extract('    function positionSettingsPanel() {', '    panel.addEventListener("scroll"');
+const scrollSource = extract('    function syncSettingsScroll() {', '    var settingsOwnerId =');
+const viewportSource = extract('    function clearSettingsLegacyInline() {', '    var previousPanelFocus = null;');
 
-function scroll(height, client, top, lang = 'zh') {
+function scroll(height, client, top, offsetWidth = 920, initialMore = false) {
   const body = { scrollHeight: height, clientHeight: client, scrollTop: top };
-  const button = { textContent: '', disabled: false };
-  const classes = {};
+  const classes = { 'zu-settings-more': initialMore };
   const panel = {
-    querySelector: selector => selector === '.zu-settings-body' ? body : button,
-    classList: { toggle: (name, on) => { classes[name] = on; } },
+    offsetWidth,
+    querySelector: selector => selector === '.zu-settings-body' ? body : null,
+    classList: {
+      contains: name => !!classes[name],
+      toggle: (name, on) => { classes[name] = !!on; },
+    },
   };
-  vm.runInNewContext(scrollSource + '\nsyncSettingsScroll();', { panel, L: (zh, en) => lang === 'en' ? en : zh });
-  return { body, button, classes };
+  vm.runInNewContext(scrollSource + '\nsyncSettingsScroll();', { panel });
+  return { body, classes };
 }
 
-test('scroll hint is actionable only while real content remains below', () => {
-  const r = scroll(900, 400, 0);
-  assert.equal(r.button.disabled, false);
-  assert.match(r.button.textContent, /下方还有设置/);
+test('overflow fade cue (.zu-settings-more) activates only while real content remains below', () => {
+  const r = scroll(900, 400, 0, 920, false);
   assert.equal(r.classes['zu-settings-more'], true);
 });
-test('bottom removes fading and disables paging with a truthful end label', () => {
+test('bottom removes the overflow fade cue accurately', () => {
   for (const top of [500, 499, 510]) {
-    const r = scroll(900, 400, top);
-    assert.equal(r.button.disabled, true);
-    assert.match(r.button.textContent, /已到底部/);
+    const r = scroll(900, 400, top, 920, true);
     assert.equal(r.classes['zu-settings-more'], false);
   }
 });
-test('no overflow does not pretend more settings exist', () => {
-  const r = scroll(400, 400, 0);
-  assert.equal(r.button.textContent, '所有设置已展示');
-  assert.equal(r.button.disabled, true);
+test('no overflow does not show the fade cue', () => {
+  const r = scroll(400, 400, 0, 920, true);
   assert.equal(r.classes['zu-settings-more'], false);
 });
-test('scroll hint is localized', () => {
-  assert.match(scroll(900, 400, 0, 'en').button.textContent, /More settings below/);
-  assert.match(scroll(900, 400, 500, 'en').button.textContent, /End of settings/);
+test('v563 removes the persistent footer scroll-text button DOM and click handler', () => {
+  assert.equal(source.includes('class="zu-settings-scroll"'), false, '不再渲染常驻滚动文案按钮');
+  assert.equal(source.includes('e.target.closest(".zu-settings-scroll")'), false, '不再绑定滚动按钮点击处理');
 });
-test('settings geometry matches the bar outer width and edges only when open', () => {
-  const values = {};
-  let syncs = 0;
+test('v563 viewport sync never reads bar/card rects, clears legacy inline anchors, and updates titlebar safe area only when open', () => {
+  const values = { '--zu-settings-height': '400px' };
+  let syncs = 0, barReads = 0, titlebar = 48;
   const panel = {
-    offsetWidth: 420, offsetHeight: 300,
+    offsetWidth: 920,
     classList: { contains: () => true },
-    style: { getPropertyValue: k => values[k], setProperty: (k, v) => { values[k] = v; } },
+    style: {
+      height: '400px', width: '500px', left: '12px', top: '8px',
+      getPropertyValue: k => values[k] || '',
+      setProperty: (k, v) => { values[k] = v; },
+      removeProperty: k => { delete values[k]; },
+    },
   };
-  let rect = { left: 250, top: 600, width: 800.5 };
   const context = {
-    panel, bar: { getBoundingClientRect: () => rect }, innerWidth: 1400, innerHeight: 900,
-    state: { theme: 'default' }, syncSettingsScroll: () => { syncs++; },
+    panel,
+    bar: { getBoundingClientRect: () => { barReads++; return { left: 250, top: 600, width: 800 }; } },
+    zuSettingsCoord: { detectTitlebarSafe: () => titlebar },
+    syncSettingsScroll: () => { syncs++; },
   };
-  vm.runInNewContext(positionSource + '\npositionSettingsPanel();', context);
-  assert.equal(values['--zu-settings-height'], '582px');
-  assert.equal(panel.style.height, '582px');   // v101：打开时按内容自然高锁定（stub 无 scrollHeight 退 offsetHeight）
-  assert.equal(panel.style.width, '800.5px');
-  assert.equal(panel.style.left, '250px');   // v80 面板挂 body：视口坐标左缘随条
-  assert.equal(panel.style.top, '290px');    // 条上沿 600 − 面板高 300 − 10px 缝
+  vm.runInNewContext(viewportSource + '\nsyncSettingsViewport();', context);
+  assert.equal(barReads, 0, '绝不读取 bar 矩形');
+  assert.equal(panel.style.height, '', '清除旧内联 height');
+  assert.equal(panel.style.width, '', '清除旧内联 width');
+  assert.equal(panel.style.left, '', '清除旧内联 left');
+  assert.equal(panel.style.top, '', '清除旧内联 top');
+  assert.equal(values['--zu-settings-height'], undefined, '清除旧 --zu-settings-height');
+  assert.equal(values['--zu-set-titlebar'], '48px', '写入顶部标题栏安全区高度');
   assert.equal(syncs, 1);
-  rect = { left: 10, top: 350, width: 320 };
-  vm.runInNewContext('positionSettingsPanel();', context);
-  assert.equal(panel.style.width, '320px');
-  assert.equal(panel.style.left, '10px');
-  assert.equal(panel.style.top, '40px');
-  assert.equal(panel.style.height, '332px');   // 已锁高度 < 收紧后的上限：保持不动
-  assert.equal(values['--zu-settings-height'], '332px');
-  panel.classList.contains = () => false;
-  vm.runInNewContext('positionSettingsPanel();', context);
+  titlebar = 0;
+  vm.runInNewContext('syncSettingsViewport();', context);
+  assert.equal(values['--zu-set-titlebar'], undefined, '无标题栏或极矮视口移除内联 --zu-set-titlebar 避免压制媒体查询');
   assert.equal(syncs, 2);
+  panel.classList.contains = () => false;
+  vm.runInNewContext('syncSettingsViewport();', context);
+  assert.equal(syncs, 2, '关闭态不执行');
 });
 test('buildPanel initializes and rebuilds controls without losing state or scroll position', () => {
   const buildSource = getNamedSlice('barOrderHelpers') + '\n' +
@@ -804,8 +806,8 @@ test('panel retains all controls, scroll position and settings-only styling', ()
   assert.match(source, /\.zu-settings \.zu-rst-cdh\{order:2/);   // 倒计时阈值输入框同款
   assert.match(source, /t2\.classList\.contains\("zu-cn-num"\)/);
   assert.match(source, /panel\.addEventListener\("scroll", syncSettingsScroll, true\)/);
-  assert.match(source, /body\.scrollTop \+= Math\.max\(1, Math\.round\(body\.clientHeight \* \.8\)\)/);
-  assert.match(source, /positionSettingsPanel\(\);\s*positionSubPop\(\);\s*everMounted = true/);
+  assert.doesNotMatch(source, /positionSettingsPanel\(/, 'v563 已移除逐帧锚定定位调用');
+  assert.match(source, /syncBarOverflow\(\);\s*positionSubPop\(\);\s*everMounted = true/);
 });
 
 function relaySettingsHarness(initial = {}, lang = 'zh', options = {}) {
@@ -1194,7 +1196,8 @@ test('the frozen quota row order is dropped on section switch, panel open (gear 
   assert.match(fnSource('    function closeSettings(restoreFocus) {'), hook);
   const gearOpen = source.indexOf('gear.addEventListener("click", function (e) {');
   assert.ok(gearOpen >= 0, '未找到齿轮点击分支');
-  assert.match(source.slice(gearOpen, gearOpen + 700), hook);
+  assert.match(source.slice(gearOpen, gearOpen + 160), /openSettings\(/, '齿轮点击走统一 openSettings 入口');
+  assert.match(fnSource('    function openSettings(opts) {'), hook, '统一 openSettings 入口调用 srcOrderReset');
   const chipOpen = source.indexOf('chip.__zuOpen = function () {');
   assert.ok(chipOpen >= 0, '未找到精简模式 chip 的打开分支');
   assert.match(source.slice(chipOpen, chipOpen + 420), hook);
@@ -1480,12 +1483,12 @@ test('feedback button sits in the footer with localized copy', () => {
   };
   vm.runInNewContext(buildSource + '\nbuildPanel();', context);
   assert.match(context.panel.innerHTML, /class="zu-settings-feedback">反馈问题<\/button>/);
-  assert.ok(context.panel.innerHTML.indexOf('zu-settings-feedback') > context.panel.innerHTML.indexOf('zu-settings-scroll'));
+  assert.ok(context.panel.innerHTML.indexOf('zu-settings-feedback') > context.panel.innerHTML.indexOf('zu-settings-foot-spacer'));
   context.state.lang = 'en';
   vm.runInNewContext('buildPanel();', context);
   assert.match(context.panel.innerHTML, /class="zu-settings-feedback">Report an issue<\/button>/);
 });
-test('v379 footer restart button sits left of the scroll hint with localized copy and the relaunch action', () => {
+test('v379/v563 footer restart button sits left of the flex spacer with localized copy and the relaunch action', () => {
   const buildSource = getNamedSlice('barOrderHelpers') + '\n' +
     extract('    function settingRow(', '    function syncSettingsScroll() {');
   const body = { scrollTop: 0 };
@@ -1499,7 +1502,8 @@ test('v379 footer restart button sits left of the scroll hint with localized cop
   vm.runInNewContext(buildSource + '\nbuildPanel();', context);
   const html = context.panel.innerHTML;
   assert.match(html, /class="zu-settings-relaunch" data-update="relaunch">重启 ZCode<\/button>/);
-  assert.ok(html.indexOf('zu-settings-relaunch') < html.indexOf('zu-settings-scroll'), '重启按钮在滚动提示左侧');
+  assert.ok(html.indexOf('zu-settings-relaunch') < html.indexOf('zu-settings-foot-spacer'), '重启按钮在弹性占位左侧');
+  assert.equal(html.includes('zu-settings-scroll'), false, '底栏不再渲染常驻滚动文案按钮');
   context.state.lang = 'en';
   vm.runInNewContext('buildPanel();', context);
   assert.match(context.panel.innerHTML, /class="zu-settings-relaunch" data-update="relaunch">Restart ZCode<\/button>/);
@@ -1634,7 +1638,7 @@ test('v342 contact button sits left of feedback with localized copy', () => {
   };
   vm.runInNewContext(buildSource + '\nbuildPanel();', context);
   assert.match(context.panel.innerHTML, /class="zu-settings-contact">联系我<\/button>/);
-  assert.ok(context.panel.innerHTML.indexOf('zu-settings-contact') > context.panel.innerHTML.indexOf('zu-settings-scroll'));
+  assert.ok(context.panel.innerHTML.indexOf('zu-settings-contact') > context.panel.innerHTML.indexOf('zu-settings-foot-spacer'));
   assert.ok(context.panel.innerHTML.indexOf('zu-settings-contact') < context.panel.innerHTML.indexOf('class="zu-settings-feedback"'));
   context.state.lang = 'en';
   vm.runInNewContext('buildPanel();', context);
@@ -2262,26 +2266,32 @@ test('active section persists through LS and restores on boot', () => {
   assert.equal(store['zusage3.sec'], 'update');
 });
 
-test('narrow panels collapse the nav to an icon rail by measured width', () => {
-  function rail(width) {
+test('v563 three-tier nav breakpoints switch accurately at 540px and 760px (replacing old 620px threshold)', () => {
+  function navState(width) {
     const body = { scrollHeight: 900, clientHeight: 400, scrollTop: 0 };
-    const button = { textContent: '', disabled: false };
     const classes = {};
     const panel = {
       offsetWidth: width,
-      querySelector: selector => selector === '.zu-settings-body' ? body : button,
-      classList: { toggle: (name, on) => { classes[name] = on; } },
+      querySelector: selector => selector === '.zu-settings-body' ? body : null,
+      classList: {
+        contains: name => !!classes[name],
+        toggle: (name, on) => { classes[name] = !!on; },
+      },
     };
-    vm.runInNewContext(scrollSource + '\nsyncSettingsScroll();', { panel, L: (zh, en) => zh });
-    return classes['zu-nav-icons'];
+    vm.runInNewContext(scrollSource + '\nsyncSettingsScroll();', { panel });
+    return { icons: !!classes['zu-nav-icons'], compact: !!classes['zu-nav-compact'] };
   }
-  assert.equal(rail(520), true);
-  assert.equal(rail(620), false);
-  assert.equal(rail(undefined), false);   // 未挂载/存根环境：保持展开，不误收
+  assert.deepEqual(navState(539), { icons: true, compact: false }, 'P=539 → 52px icon rail');
+  assert.deepEqual(navState(540), { icons: false, compact: true }, 'P=540 → 180px compact nav');
+  assert.deepEqual(navState(620), { icons: false, compact: true }, 'P=620 → compact nav (old 620px icon threshold gone)');
+  assert.deepEqual(navState(759), { icons: false, compact: true }, 'P=759 → 180px compact nav');
+  assert.deepEqual(navState(760), { icons: false, compact: false }, 'P=760 → 208px standard nav');
+  assert.deepEqual(navState(920), { icons: false, compact: false }, 'P=920 → 208px standard nav');
+  assert.deepEqual(navState(undefined), { icons: false, compact: false }, '未挂载/存根环境：保持展开，不误收');
 });
 
-test('settings keyboard handling supports Escape and nav arrow movement without trapping Tab', () => {
-  const source = extract('    var previousPanelFocus = null;', '    buildPanel();');
+test('settings keyboard handling supports Escape and nav arrow movement', () => {
+  const kbSource = extract('    var previousPanelFocus = null;', '    buildPanel();');
   const buttons = [{ focus() { active = this; } }, { focus() { active = this; } }];
   let active = buttons[0], keydown, opened = true, modal = 'true', expanded = 'true';
   let focusTarget = null;
@@ -2296,7 +2306,7 @@ test('settings keyboard handling supports Escape and nav arrow movement without 
   const document = { activeElement: active };
   const context = { panel, gear, document, previousPanelFocus, closeSettings: undefined, Array, inactive: () => false,
     syncSettingsScroll() {} };
-  vm.runInNewContext(source + '\n', context);
+  vm.runInNewContext(kbSource + '\n', context);
   keydown({ key: 'ArrowDown', preventDefault() {}, stopPropagation() {} });
   assert.equal(active, buttons[1]);
   keydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
@@ -2305,27 +2315,29 @@ test('settings keyboard handling supports Escape and nav arrow movement without 
   assert.equal(expanded, 'false');
 });
 
-test('settings height uses the increased viewport cap, locks on open and only tightens', () => {
-  const values = { };
+test('v563 settings panel never locks inline height when resized from narrow/short back to full viewport', () => {
+  const values = {};
+  let syncs = 0;
   const panel = {
-    offsetWidth: 420, offsetHeight: 300, scrollHeight: 850,
+    offsetWidth: 480,
     classList: { contains: () => true },
-    style: { getPropertyValue: k => values[k], setProperty: (k, v) => { values[k] = v; } },
+    style: {
+      height: '332px', width: '480px', left: '10px', top: '40px',
+      getPropertyValue: k => values[k] || '',
+      setProperty: (k, v) => { values[k] = v; },
+      removeProperty: k => { delete values[k]; },
+    },
   };
-  let rect = { left: 250, top: 1000, width: 800.5 };
   const context = {
-    panel, bar: { getBoundingClientRect: () => rect }, innerWidth: 1400, innerHeight: 900,
-    state: { theme: 'default' }, syncSettingsScroll: () => { },
+    panel,
+    zuSettingsCoord: { detectTitlebarSafe: () => 48 },
+    syncSettingsScroll: () => { syncs++; },
   };
-  vm.runInNewContext(positionSource + '\npositionSettingsPanel();', context);
-  assert.equal(values['--zu-settings-height'], '982px');
-  assert.equal(panel.style.height, '810px');   // 视口与状态条上沿共同限制面板最大高度
-  rect = { left: 10, top: 350, width: 320 };   // 可用上限收紧到 332
-  vm.runInNewContext('positionSettingsPanel();', context);
-  assert.equal(panel.style.height, '332px');
-  rect = { left: 10, top: 1000, width: 320 };  // 上限放宽：保持已锁高度，不放大
-  vm.runInNewContext('positionSettingsPanel();', context);
-  assert.equal(panel.style.height, '332px');
+  vm.runInNewContext(viewportSource + '\nsyncSettingsViewport();', context);
+  assert.equal(panel.style.height, '', '缩小后再扩大不保留旧内联高度锁');
+  assert.equal(panel.style.width, '', '不保留旧内联宽度');
+  assert.equal(values['--zu-set-titlebar'], '48px');
+  assert.equal(syncs, 1);
 });
 
 /* ---------- v136 编辑项目弹窗完整路径（项目完整路径开关） ---------- */
@@ -3385,49 +3397,57 @@ test('overlay roots opt out of the host titlebar drag region (v259: settings ✕
 });
 
 
-test('面板上层 body 级弹框内按下不联动关面板（词包查看遮罩/✕、模型选择弹窗，含同事件先关闭的时序）', () => {
-  // 用户实报：⚙ 轮播分区点词包「查看」弹框后，点遮罩/✕ 关弹框时设置面板被同一 mousedown
-  // 联动关闭——弹框挂 body，目标既不在 bar 也不在 panel，外点关闭误判。修复：面板外点
-  // 判定按 e.target 向上匹配弹框根类名（.zu-rot-pk-dlg/.zu-mp-ov）。复报修补时序洞：遮罩
-  // 关闭监听与面板判定同在 mousedown，target 阶段先执行并置空 rotPkDlg/mpModal——变量
-  // contains 守卫对其失效，closest 沿已 detach 的残留子树仍命中。
+test('v563 桌面模态外点不误关设置窗；移动非模态模式下子弹窗（含词包/模型选择/压缩确认/项目图标）内按下不联动关设置、点空白才关', () => {
   const mdownSource = extract(
     '    listenGlobal(document, "mousedown", function (e) {',
     '    if (typeof zuFeatureEnabled !== "function" || zuFeatureEnabled("openProjectFolder")) {',
   );
-  const closed = [];
-  let handler = null;
-  const makeCtx = () => ({
-    document: {},
-    panel: { classList: { contains: () => true }, contains: () => false },
-    bar: { contains: () => false },
-    previousPanelFocus: null,
-    qdGrantBusy: false,   // 并行额度明细线在 09 分片引用；本切片不测授权态，给常量桩保持外点关闭语义
-    subPopOpen: () => false,
-    subPopClose: () => {},
-    closeSettings: why => closed.push(why),
-    listenGlobal: (_, __, fn) => { handler = fn; },
-  });
-  const pkRoot = { pk: true }, mpRoot = { mp: true }, cdRoot = { cd: true };
-  // hit: 'pk'/'mp'/'cd'=target 在对应弹框子树内（closest 命中对应根），null=弹框外
+  const pkRoot = { pk: true }, mpRoot = { mp: true }, cdRoot = { cd: true }, piRoot = { pi: true };
   const mkTarget = hit => ({
     closest: sel => hit === 'pk' && sel.indexOf('.zu-rot-pk-dlg') >= 0 ? pkRoot
       : hit === 'mp' && sel.indexOf('.zu-mp-ov') >= 0 ? mpRoot
-      : hit === 'cd' && sel.indexOf('.zu-compact-dlg') >= 0 ? cdRoot : null,
+      : hit === 'cd' && sel.indexOf('.zu-compact-dlg') >= 0 ? cdRoot
+      : hit === 'pi' && sel.indexOf('.zu-pico-ov') >= 0 ? piRoot : null,
   });
-  const ctx = makeCtx();
-  vm.runInNewContext(mdownSource, ctx);
-  assert.equal(typeof handler, 'function', 'mousedown 处理器可切片求值');
-  handler({ target: mkTarget('pk') });    // 词包弹框遮罩/卡片/✕（含 detach 残留子树）
-  assert.deepEqual(closed, [], '词包弹框内按下不得关闭设置面板');
-  handler({ target: mkTarget('mp') });    // 模型选择弹窗遮罩（同样先关后判的时序洞）
-  assert.deepEqual(closed, [], '模型选择弹窗内按下不得关闭设置面板');
-  handler({ target: mkTarget('cd') });    // v342 补压缩确认弹框（与 OWN_LAYER_SEL 对齐）
-  assert.deepEqual(closed, [], '压缩确认弹框内按下不得关闭设置面板');
-  handler({ target: mkTarget(null) });    // 弹框外：外点关闭语义保持
-  assert.deepEqual(closed, [false]);
-  handler({ target: {} });                // 无 closest 的极端 target：按弹框外处理
-  assert.deepEqual(closed, [false, false]);
+  function runMode(mobileMode) {
+    const closed = [];
+    let handler = null;
+    const ctx = {
+      mobileMode,
+      document: {},
+      panel: { classList: { contains: () => true }, contains: () => false },
+      bar: { contains: () => false },
+      previousPanelFocus: null,
+      qdGrantBusy: false,
+      subPopOpen: () => false,
+      subPopClose: () => {},
+      closeSettings: why => closed.push(why),
+      listenGlobal: (_, __, fn) => { handler = fn; },
+    };
+    vm.runInNewContext(mdownSource, ctx);
+    assert.equal(typeof handler, 'function', 'mousedown 处理器可切片求值');
+    return { handler, closed };
+  }
+  // 桌面模态模式：背景点击默认不关闭设置中心（防误丢凭据草稿/测试状态）
+  const desktop = runMode(false);
+  desktop.handler({ target: mkTarget('pk') });
+  desktop.handler({ target: mkTarget('mp') });
+  desktop.handler({ target: mkTarget('cd') });
+  desktop.handler({ target: mkTarget('pi') });
+  desktop.handler({ target: mkTarget(null) });
+  desktop.handler({ target: {} });
+  assert.deepEqual(desktop.closed, [], '桌面模态下背景 mousedown 不关闭设置窗');
+  // 移动非模态模式：子弹窗内不误关，空白处外点关闭保留
+  const mobile = runMode(true);
+  mobile.handler({ target: mkTarget('pk') });
+  mobile.handler({ target: mkTarget('mp') });
+  mobile.handler({ target: mkTarget('cd') });
+  mobile.handler({ target: mkTarget('pi') });
+  assert.deepEqual(mobile.closed, [], '移动非模态下子弹窗内按下不得关闭设置面板');
+  mobile.handler({ target: mkTarget(null) });
+  assert.deepEqual(mobile.closed, [false], '移动非模态下点空白关闭设置');
+  mobile.handler({ target: {} });
+  assert.deepEqual(mobile.closed, [false, false], '无 closest 的极端 target 按弹框外处理');
 });
 
 /* v504（issue #541）：⚙「通用」→「显示『上下文洞察』入口」开关。真值在 config.json 的 insights_entry_enabled，

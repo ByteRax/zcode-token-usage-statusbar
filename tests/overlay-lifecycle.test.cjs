@@ -817,7 +817,7 @@ test('issue #452: a rebuilt bar or a theme change re-evaluates geometry on the v
   h.window.__zusageDispose();
 });
 
-test('issue #452: open followers (settings panel, ⋯ menu, sub-agent popover) keep track per-frame; closing returns to the idle cadence', () => {
+test('issue #452 / v563: open anchored followers (⋯ menu, sub-agent popover) keep track per-frame; viewport-centered settings keeps the idle cadence', () => {
   const h = harness(), [card] = h.setPanes(['a'], { toolbar: true }); h.inject(); h.boot();
   const geo = countComposerRects(card);
   const now = fakeClock(h, Date.now());
@@ -827,13 +827,14 @@ test('issue #452: open followers (settings panel, ⋯ menu, sub-agent popover) k
   const idle = () => { const before = geo.reads; h.runFrame(); return geo.reads === before; };
   const busy = () => { const before = geo.reads; h.runFrame(); return geo.reads > before; };
   assert.equal(idle(), true, 'harness sanity: 全关且时钟不动时不读几何');
-  // ⚙ 设置面板（v155 逐帧跟随）
+  // ⚙ 设置中心 V2（v563）：改为应用视口 CSS 居中，不再锚定状态条，打开态不解除 cardMode 空闲门
   const settings = onBody(/zu-settings/);
   assert.ok(settings, 'harness sanity: 设置面板挂在 body');
   settings.classList.add('open');
-  assert.equal(busy(), true, '设置面板打开：逐帧读几何'); assert.equal(busy(), true, '面板开着每一帧都读');
+  assert.equal(idle(), true, '设置中心打开：保持空闲门，不逐帧读几何');
+  assert.equal(idle(), true, '设置中心稳定开启期间连续多帧均不读几何');
   settings.classList.remove('open');
-  assert.equal(idle(), true, '设置面板关闭：回到空闲门');
+  assert.equal(idle(), true, '设置中心关闭：维持空闲门');
   // ⋯ 折叠菜单只在窄宽档（shrink===2）存在——其余档每次几何段对账都会关它（syncBarOverflow 首支）。
   // 夹具给条面主容器补 clientWidth=100：250ms 节流的窄宽探针量得探针宽 500 装不下 → 落 narrow 档
   const bar = card.children.find(e => /zusage-root/.test(e.className || ''));
