@@ -415,7 +415,7 @@ function parsePetInput(text) {
     return petParseAcpPlan(m[1], ref, replaceRequested);
   }
   /* 2) petdex CLI（petdex-docs.html 实证：petdex install <名> / npx [-y] [--yes] petdex[@semver] install <名>） */
-  m = s.match(/^(?:npx(?: --yes| -y)? petdex(?:@[0-9]+\.[0-9]+\.[0-9]+)? install |petdex install )([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)$/);
+  m = s.match(/^(?:npx(?: --yes| -y)? petdex(?:@latest|@[0-9]+\.[0-9]+\.[0-9]+)? install |petdex install )([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)$/);
   if (m) {
     if (!safePetId(m[1])) throw petErr("bad_id");
     return petParsePetdexPlan(m[1]);

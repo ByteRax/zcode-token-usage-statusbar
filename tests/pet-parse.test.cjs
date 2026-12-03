@@ -96,6 +96,8 @@ test("正向：codex npm 官方命令（含版本钉 / --raw-base / --force / --
 test("正向：petdex 命令与链接（文档/脚本实证形态）", () => {
   assert.deepEqual(p.parsePetInput("npx petdex install boba"), { provider: "petdex", kind: "petdex-script", id: "boba", replaceRequested: false, requiresProviderConfirmation: false });
   assert.equal(p.parsePetInput("npx -y petdex@1.2.3 install boba").id, "boba");
+  assert.equal(p.parsePetInput("npx petdex@latest install glm").id, "glm");   // v562 @latest
+  assert.equal(p.parsePetInput("https://petdex.dev/zh/pets/glm").id, "glm");   // v562 详情页链接
   assert.equal(p.parsePetInput("petdex install boba-2").id, "boba-2");
   assert.equal(p.parsePetInput("curl -sSf https://petdex.dev/install/boba | sh").id, "boba");
   assert.equal(p.parsePetInput("curl -fsSL https://petdex.dev/install/boba | bash").id, "boba");
