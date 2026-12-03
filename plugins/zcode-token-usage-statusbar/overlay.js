@@ -20078,8 +20078,9 @@ function zuPetCenterBoot() {
  * 动作 30s 超时兜底（resolve/install 由 progress 推送续命；窗口隐藏时挂起计时、恢复可见重计 30s）；探测不带看门定时器（见 probe）；stale() 自卫；
  * 迟到回执、热重载旧代、dispose 后的一切回调一律丢弃。新定时器与临时监听结算即清 + unref。
  * 订阅事件：fn({kind:"view"|"config"|"progress"|"ready"|"suspend", ...})。
- * Pet 3.0 追加：`request(action, payload, done, ms)` 供闭包内其它分片发起同前缀受限动作；
- * 推送 kind "bhv"/"notify" 透传为 fn({kind, data})（specs/smart-pet-config.md §3）。
+ * Pet 3.0 追加：`request(action, payload, done, ms)` 供闭包内其它分片发起同前缀受限动作（ms=0 无看门，仅限
+ * 开机即发的被动读/上报）；推送 kind "bhv"/"notify" 原样透传为 fn({kind, protocol, …帧内字段})——字段平铺在
+ * 顶层、与本客户端其它推送同约定（specs/smart-pet-config.md §3、specs/smart-pet-quota-notify.md §3）。
  */
 var zuPetClient = (function () {
   var st = {
@@ -20569,9 +20570,11 @@ var zuPetClient = (function () {
     if (msg.kind === "progress") { absorbProgress(msg); return; }
     if (msg.kind === "chunk") { absorbChunk(msg); return; }
     if (msg.kind === "chunk-end") { absorbChunkEnd(msg); return; }
-    /* Pet 3.0（specs/smart-pet-config.md、specs/smart-pet-behavior.md）：行为/通知帧只做透传——载荷原样交给
-     * 订阅者（{kind, data:msg}），字段解析与信任判定在各门面；其它未知 kind 仍静默丢弃。 */
-    if (msg.kind === "bhv" || msg.kind === "notify") { notify(msg.kind, { data: msg }); return; }
+    /* Pet 3.0（specs/smart-pet-config.md、specs/smart-pet-behavior.md）：行为/通知帧只做透传——帧的字段平铺在
+     * 订阅消息顶层（{kind, protocol, bhvRevision, sleep, primarySpeaker} / {kind, protocol, event, at}），与本客户端
+     * 其它推送同一约定；字段解析与信任判定在各门面（zuPetBhv / zuPetNotify 按顶层字段读，包 {kind,data} 外壳
+     * 它们会整帧丢弃——集成期回路测试实证）。其它未知 kind 仍静默丢弃。 */
+    if (msg.kind === "bhv" || msg.kind === "notify") { notify(msg.kind, msg); return; }
   }
 
   return {

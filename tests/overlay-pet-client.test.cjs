@@ -49,6 +49,7 @@ function makeHarness(opts) {
 }
 
 const b64 = (s) => Buffer.from(s, 'binary').toString('base64');
+const clone = (v) => JSON.parse(JSON.stringify(v));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test('client: probe 成功 -> supported+ready；旧 revision 推送丢弃；单飞', async () => {
@@ -510,8 +511,9 @@ test('client: 挂起期 dispose 摘监听零残留且静默不回调；无 docum
 });
 
 /* Pet 3.0 集成接缝（主 Agent；specs/smart-pet-config.md / specs/smart-pet-behavior.md / specs/smart-pet-quota-notify.md）：
- * 行为/通知帧只透传给订阅者（{kind, data:原帧}），客户端不解析、不改自身库/配置状态；其它未知 kind 与
- * 无 protocol:1 的帧仍静默丢弃；公开的 request() 走同一 pluginRequest + 看门通道（门面发 pet-lib-* 扩展动作用）。 */
+ * 行为/通知帧只透传给订阅者（帧字段平铺在订阅消息顶层，与本客户端其它推送同约定；zuPetBhv / zuPetNotify
+ * 按顶层字段读），客户端不解析、不改自身库/配置状态；其它未知 kind 与无 protocol:1 的帧仍静默丢弃；
+ * 公开的 request() 走同一 pluginRequest + 看门通道（门面发 pet-lib-* 扩展动作用）。 */
 test('client: bhv/notify pushes pass through to subscribers verbatim; unknown kinds stay dropped; request() routes via pluginRequest', async () => {
   const events = [];
   const state = makeHarness({
@@ -525,8 +527,9 @@ test('client: bhv/notify pushes pass through to subscribers verbatim; unknown ki
   state.client.onPush({ protocol: 1, kind: 'mystery', x: 1 });
   state.client.onPush({ kind: 'bhv' });
   assert.deepEqual(events.map((e) => e.kind), ['bhv', 'notify'], '只透传 bhv/notify；未知 kind 与缺 protocol 的帧丢弃');
-  assert.strictEqual(events[0].data, bhv, '载荷原对象透传（字段解析与信任判定在各门面）');
-  assert.strictEqual(events[1].data, notify);
+  assert.deepEqual(clone(events[0]), { kind: 'bhv', protocol: 1, bhvRevision: 3, sleep: bhv.sleep, primarySpeaker: null }, '行为帧字段平铺在顶层（门面读 msg.bhvRevision / msg.sleep）');
+  assert.deepEqual(clone(events[1]), { kind: 'notify', protocol: 1, event: notify.event, title: 't' }, '通知帧字段平铺在顶层（门面读 msg.event / msg.at）');
+  assert.equal(events.some((e) => 'data' in e), false, '不包 {kind,data} 外壳');
   assert.equal(state.client.get().packages.length, 0, '透传帧不改客户端自身库状态');
   const reply = await new Promise((resolve) => state.client.request('pet-lib-bhv-get', {}, resolve));
   assert.deepEqual([reply.ok, reply.revision], [true, 3]);
