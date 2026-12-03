@@ -85,6 +85,6 @@ jobs:
         with:
           name: check-all-logs-${{ matrix.label }}
           path: |
-            ${{ runner.temp }}/zusage-check-*/node-test.log
+            ${{ runner.temp }}/zusage-check-*/node-test*.log
             ${{ runner.temp }}/zusage-check-*/python-test.log
           if-no-files-found: ignore

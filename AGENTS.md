@@ -247,7 +247,9 @@ python3 scripts/build_pet.py --check
 python3 sync_plugin.py --check
 python3 -B scripts/check_ui_consistency.py --check   # UI 一致性静态棘轮（specs/ui-design-system.md §7），对照 scripts/ui_consistency_baseline.json
 python3 -B scripts/ui_lab_build.py --check            # UI Lab 生成物同源校验（specs/ui-design-system.md §13）：改了被 Lab 加载的文件就先去掉 --check 重新生成
-python3 -B scripts/check_all.py   # 上面全部的一键跑法：两套测试并行，汇总失败用例名，带进程树内存看门狗
+python3 -B scripts/check_all.py   # 上面全部的一键跑法：预检去重后有界并行，两套测试并行，汇总失败用例名，带进程树内存看门狗
+python3 -B scripts/check_all.py --changed   # 迭代用：按相对 fork/main 的变更保守选测；证明不了覆盖面就回退全量并打印原因（不是全量通过）
+python3 -B scripts/check_all.py --plan      # 只读预览选测计划与理由（不跑测试、不建目录、不拿锁）
 ```
 
 - 油猴脚本产物不在仓库根：`scripts/check_all.py` 每次在临时目录按当前源码构建并做语法与 `--check` 校验；发版前或显式预览时用 `python3 scripts/build_mobile_userscript.py` 构建到 `dist/`，再加 `--check` 核对该目录产物与当前源码逐字节一致。
@@ -255,7 +257,7 @@ python3 -B scripts/check_all.py   # 上面全部的一键跑法：两套测试�
 - `ZCODE_USAGE_DB` 只隔离插件逐问脚本，不能当根 `zusage.py` 的通用数据库隔离开关；新测试沿用夹具替换数据库入口，默认不执行真实查询。
 - 首两条是自动化回归，`--check` 是语法/分片拼接一致性/副本同步与 6 处分发清单漂移检查，不等于行为验证；无需因仅修改文档而跑安装/发布。
 - Node 测试通配符命令适用于会展开 glob 的 shell；Windows PowerShell 请显式列出匹配文件，不能假设 Unix shell 展开行为。部分进程/平台测试会按环境跳过，必须报告。
-- 定向 Python 示例：`python3 -B -m unittest discover -s tests -p 'test_token_rate.py'`；Node 示例：`node --test tests/overlay-rate.test.cjs`。迭代期间只跑受影响的文件，提交或收口前再跑一遍全套。`python3 -B scripts/check_all.py` 是全套的一键跑法：自己展开通配（Windows PowerShell 也可用），先语法与一致性、再并行跑两套测试，汇总失败用例名；`--quick` 只跑前两段，`--list` 只列命令。两套测试带进程树内存看门狗：任一进程常驻内存超过 2048 MB 即整树 SIGKILL 并记失败（`--mem-mb` 调整，只在 macOS / Linux 生效）。排查疑似挂死或失控的单个测试文件用 `python3 -B scripts/check_all.py --guard -- node --test tests/x.test.cjs`（`--timeout` 可选）：`node --test` 运行器被单独杀掉时，它为各测试文件起的子进程会被过继给 launchd 继续跑，不要用 `spawnSync` 超时、`spawn().kill()` 或 `timeout` 命令只包运行器（先例与失败断言的差分炸弹见 [tests.md](.zcode/rules/tests.md) §1、§2）。
+- 定向 Python 示例：`python3 -B -m unittest discover -s tests -p 'test_token_rate.py'`；Node 示例：`node --test tests/overlay-rate.test.cjs`。迭代期间只跑受影响的文件（或用 `--changed` 按变更保守选测），提交或收口前再跑一遍全套。`python3 -B scripts/check_all.py` 是全套的一键跑法：自己展开通配（Windows PowerShell 也可用），先预检（根产物语法、构建与副本一致性、油猴脚本构建；同一阶段内有界并行，五个构建校验只在 `sync_plugin.py --check` 的进程内各跑一次，失败点名到具体构建器）、再并行跑两套测试，汇总失败用例名；`--quick` 只跑预检，`--list` 只列命令，`--plan` 只读预览选测计划与理由。`--changed` 按相对基线（缺省 `fork/main`，不自动 fetch）的变更保守选测：证明不了覆盖面（未知路径、检查链或统计核心、规则模式落空、选中占比过高等）就回退全量并打印原因，`CHANGED PASS`、`DOCS_ONLY`、`NO_CHANGES` 与 `--quick` 的通过都不是全量通过；`--profile` 输出预检逐步耗时与最慢测试排行，`--report-json PATH` 写结构化报告。完整与选测检查跨 worktree 互斥：同一仓库另一个 worktree 的重型检查在跑时等锁（默认 600 秒，`--lock-timeout`），等不到是退出码 4（BLOCKED），不是测试失败。退出码 0 但没有可信汇总、0 个用例、有被取消的用例或被看门狗终止，一律不判绿；整体时限 `--run-timeout`（默认 1200 秒）到点整树终止并判失败，运行前后工作树指纹不一致同样判失败。两套测试带进程树内存看门狗：任一进程常驻内存超过 2048 MB 即整树终止并记失败（`--mem-mb` 调整；POSIX 按进程表加独占进程组，Windows 用 Job Object，取不到时如实报告降级）。排查疑似挂死或失控的单个测试文件用 `python3 -B scripts/check_all.py --guard -- node --test tests/x.test.cjs`（`--timeout` 可选）：`node --test` 运行器被单独杀掉时，它为各测试文件起的子进程会被过继给 launchd 继续跑，不要用 `spawnSync` 超时、`spawn().kill()` 或 `timeout` 命令只包运行器（先例与失败断言的差分炸弹见 [tests.md](.zcode/rules/tests.md) §1、§2）。完整契约见 [specs/dev-loop-speed.md](specs/dev-loop-speed.md)。
 
 | 改动范围 | 验证选择（文件位于 `tests/`） |
 |---|---|
@@ -267,7 +269,7 @@ python3 -B scripts/check_all.py   # 上面全部的一键跑法：两套测试�
 | 浮层/主桥 | `overlay-*.test.cjs`、`inject-*.test.cjs`、`plugin-loader.test.cjs`、`plugin-restart-boot.test.cjs`；语法检查，布局/多窗口需桌面验收 |
 | 桥/SSH 路由 | `test_renderer_bridge.py`、`test_bridge_pending.py`、`test_remote_targets.py`、`test_serve_stdio.py`、`inject-remote-recovery.test.cjs`、`overlay-remote-scope.test.cjs`；实机身份/重连与认证另验 |
 | 宠物素材库（`src/pet/`、`pet-library.cjs`、`src/overlay/05-pet-*.js`、`05-pixel-mascot.js` 的第三方宠物接线、`scripts/pet_atlas_qa.py`） | `pet-parse.test.cjs`、`pet-zip.test.cjs`、`pet-image.test.cjs`、`pet-fetch.test.cjs`、`pet-store.test.cjs`、`pet-config.test.cjs`、`pet-service.test.cjs`、`pet-gallery-contract.test.cjs`、`overlay-pet-client.test.cjs`、`overlay-pet-sprite.test.cjs`、`overlay-pet-library-ui.test.cjs`、`overlay-mascot-pet-wiring.test.cjs`、`inject-pet-library.test.cjs`、`overlay-pixel-mascot.test.cjs`、`test_pet_atlas_qa.py`；真实画廊下载、原生文件选择器与舞台观感需桌面验收（隔离实例） |
-| 安装/更新/锁/解包 | `test_install_discovery.py`、`test_plugin_sudo_install.py`、`test_pending_asar.py`、`test_quiet_monitor.py`、`test_pending_zip_patch.py`、`test_config_transactions.py`、`test_plugin_upgrade.py`、`test_runtime_sync_guard.py`、`test_release*.py` 及 `plugin-*.test.cjs`、`runtime-lock.test.cjs`、`test_runtime_lock_windows.py`、`test_cli_stdio_utf8.py`（安装链命令行的管道输出编码）；改 `scripts/check_all.py`、`scripts/deploy_hot.py`、`scripts/model_load.py` 时跑 `test_check_all.py`、`test_deploy_hot.py`、`test_model_load.py` |
+| 安装/更新/锁/解包 | `test_install_discovery.py`、`test_plugin_sudo_install.py`、`test_pending_asar.py`、`test_quiet_monitor.py`、`test_pending_zip_patch.py`、`test_config_transactions.py`、`test_plugin_upgrade.py`、`test_runtime_sync_guard.py`、`test_release*.py` 及 `plugin-*.test.cjs`、`runtime-lock.test.cjs`、`test_runtime_lock_windows.py`、`test_cli_stdio_utf8.py`（安装链命令行的管道输出编码）；改 `scripts/check_all.py`、`scripts/check_impact.py`、`scripts/check_impact_rules.json`、`scripts/check_runtime.py`、`scripts/deploy_hot.py`、`scripts/model_load.py` 时跑 `test_check_all.py`、`test_impact_rules_contract.py`、`test_check_runtime.py`、`test_deploy_hot.py`、`test_model_load.py` |
 | 插件命令/hooks/MCP | `test_command_frontmatter.py`、`test_plugin_contract.py`、`test_usage_mcp_stdio.py`（MCP 直启的 stdio 帧契约）、`test_plugin_package.py`、`test_plugin_runtime.py`、`test_session_start_channels.py`、`test_restart_notice.py`、`test_zusage_doctor.py`（体检命令）、`test_test_file_layout.py`（测试文件布局契约，新增测试文件后必跑）；共享文件同时同步并检查漂移 |
 | 上下文扩展（`extension-main.cjs`、`extension-view-*.js`、`zusage.py` 上下文查询、抓包 hook） | `extension-phase1.test.cjs`、`extension-views.test.cjs`、`test_context_queries.py`、`engine-patch.test.cjs`；新增包内文件必跑 `test_release_tool.py`（旧版解包器契约）；宿主加载入口/页面、工具与唤起链需桌面验收 |
 | 账号管家（`account-core.cjs`、`account-quota.cjs`、`inject-main.cjs` account-hub 段、`05-account-hub-capsule.js`、`09-account-hub-settings.js`） | `account-hub.test.cjs`（引擎与带真实退出接线的主进程段；Windows ACL 用例只在 win32 运行）、`overlay-account-hub.test.cjs`（零足迹、转义、双语、帧时序、焦点）、`inject-main-lifecycle.test.cjs`（before-quit 与 armed 延后清理）、`overlay-status-rotator.test.cjs`（区间计数）、`overlay-prompt-enhance.test.cjs`（热重载交接）；真实账号的切换重启、顶栏胶囊挂载与宿主退出确认框需桌面验收 |
@@ -315,11 +317,11 @@ python3 -B scripts/check_all.py   # 上面全部的一键跑法：两套测试�
 
 ## 10. 并发与耗时纪律
 
-依据是 2026-11-23~26 的会话耗时拆解：主会话的时间模型生成占 43%、限流重试 15%、等子代理 12%，近一半的轮次由后台通知或 goal 续跑触发。数据、根因与审查调度的完整规则见 [specs/review-agent-concurrency.md](specs/review-agent-concurrency.md)，三件配套工具的契约见 [specs/dev-loop-speed.md](specs/dev-loop-speed.md)。
+依据是 2026-11-23~26 的会话耗时拆解：主会话的时间模型生成占 43%、限流重试 15%、等子代理 12%，近一半的轮次由后台通知或 goal 续跑触发。数据、根因与审查调度的完整规则见 [specs/review-agent-concurrency.md](specs/review-agent-concurrency.md)，配套工具（一键检查、保守选测、运行时辅助、负载判据、选择性部署）的契约见 [specs/dev-loop-speed.md](specs/dev-loop-speed.md)。
 
 - **子代理**：默认模型的 subagent 一次只跑一路，机械活（跑测试、批跑变异、清单比对）交 `review-runner`（固定 GLM-5.3-FlashX）；每路写死工具调用上限，报告只回结论；派发前跑 `python3 -B scripts/model_load.py`，把预计用时告诉用户。
 - **合并工具调用**：互不依赖的读、查、跑放进同一步，多条命令并进一次 Bash。只调一个工具的步骤占那一周的 72%，每一步都固定多一次等首字和一次推理。
-- **回归先定向**：迭代期间只跑 §6 对照表里受影响的测试文件，提交或收口前跑一遍全套（`python3 -B scripts/check_all.py`）。全套每遍约 3~5 分钟，同一个任务里不重复跑；基线对照只在排查既有红灯时做。
+- **回归先定向**：迭代期间只跑 §6 对照表里受影响的测试文件，或用 `python3 -B scripts/check_all.py --changed`（先 `--plan` 看它会选什么；选测的通过不是全量通过），提交或收口前跑一遍全套（`python3 -B scripts/check_all.py`）。全套每遍约 3~5 分钟，同一个任务里不重复跑；基线对照只在排查既有红灯时做。同一仓库的多个 worktree 同时要跑全量时由 `check_all.py` 的互斥锁自动串行，后到的等锁（默认 600 秒）；无人值守脚本要把退出码 4（BLOCKED，没跑）与 1（FAILED，跑了有失败）分开处理。
 - **上下文**：一个任务一个会话。在已有会话里开新任务前查一次 `token_usage(scope="current")`，「上下文容量」达到 20 万 token 就提醒用户新开会话或 `/compact`（自动压缩要到约 56.5 万 token 才触发，超过 30 万后每步多花约 7 秒）。子代理的长输出落文件，主会话只读结论。
 - **限流后续跑**：上一轮因 `rate_limited` 重试耗尽而失败时，先 `TaskStop` 在途的默认模型 subagent，再跑 `python3 -B scripts/model_load.py`；结论为「拥挤」就告诉用户并建议错峰，等用户决定。
 - **后台通知**：subagent 完成通知触发的新一轮只做汇总、修复、收尾；没有待修项就汇报并结束，不自动再派一轮。

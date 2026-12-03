@@ -154,13 +154,15 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn("other", out)
 
     def test_status_reports_log_directory_state(self):
-        code, out = run_cmd(["status"], env_runtime=self.runtime)
-        self.assertIn("enabled: false", out)
-        log_dir = self.runtime / "resmon-log"
-        log_dir.mkdir()
-        (log_dir / "observe-20261128.jsonl").write_text("x", encoding="utf-8")
-        code, out = run_cmd(["status"], env_runtime=self.runtime)
-        self.assertRegex(out, r"enabled: files=1 bytes=1")
+        # 只验证日志目录状态，不验证采样：run_sampling 打桩，省掉两次 8 秒真实采样窗口（P2 实证慢项）
+        with mock.patch.object(resmon, "run_sampling", return_value=(None, "unavailable(skip)")):
+            code, out = run_cmd(["status"], env_runtime=self.runtime)
+            self.assertIn("enabled: false", out)
+            log_dir = self.runtime / "resmon-log"
+            log_dir.mkdir()
+            (log_dir / "observe-20261128.jsonl").write_text("x", encoding="utf-8")
+            code, out = run_cmd(["status"], env_runtime=self.runtime)
+            self.assertRegex(out, r"enabled: files=1 bytes=1")
 
 
 class ReportTests(unittest.TestCase):
@@ -310,6 +312,8 @@ class NodeScriptFailureTests(unittest.TestCase):
         self.assertLess(elapsed, resmon.SAMPLE_MS / 1000.0, "失败分支不再等采样窗口结束才退出")
 
     def test_sampling_failure_emits_single_json(self):
+        # capabilities()/samples() 在采样窗口结束时才调用（resmon_tool.py NODE_SCRIPT）：这里的 8 秒是产品真实
+        # 采样时序，不能靠打桩或提前退出压缩（那要改产品行为）。故意不断言耗时。
         payload, error, _elapsed = self._run_with_fake(
             "var disposed = 0;\n"
             "exports.createSysmonClient = function () { return {\n"

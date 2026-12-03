@@ -1,0 +1,551 @@
+# -*- coding: utf-8 -*-
+"""scripts/check_impact.py 与 scripts/check_impact_rules.json 的行为与契约测试。
+
+覆盖：
+- 规则自检契约（sync_plugin.FILES 100% 覆盖、非空模式命中、docs_only 白名单与消费者不交集）
+- 临时 Git 仓库对抗测试（干净 HEAD、committed、staged、unstaged、untracked、rename/copy/delete、
+  空格/中文/方括号、非法/缺失 base ref、unmerged 冲突、高风险路径、未知路径、纯文档与 README 消费者、
+  运行中改文件指纹探测）
+- 回退矩阵其余分支（三个占比阈值、规则模式落空、换行路径、子模块、默认基线缺失、删除与新增测试、
+  计划的确定性与可序列化、指纹覆盖未跟踪内容但不含忽略文件）
+"""
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tests.helpers.py_test_support import load_module  # noqa: E402
+
+check_impact = load_module("check_impact_under_test", ROOT / "scripts" / "check_impact.py")
+sync_plugin = load_module("sync_plugin_for_impact", ROOT / "sync_plugin.py")
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+def _git(repo, *args):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+    proc = subprocess.run(
+        ["git", "-C", str(repo)] + list(args),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        env=env,
+        creationflags=NO_WINDOW,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr.decode('utf-8', 'replace')}")
+    return proc.stdout.decode("utf-8", "replace").strip()
+
+
+def _init_mini_repo(base_dir):
+    """创建带最小源码/测试结构与 refs/remotes/fork/main 的隔离临时 Git 仓库。"""
+    repo = Path(base_dir) / "repo"
+    repo.mkdir()
+    _git(repo, "init", "--quiet")
+    _git(repo, "config", "user.name", "Impact Test")
+    _git(repo, "config", "user.email", "impact@example.invalid")
+    _git(repo, "config", "core.autocrlf", "false")
+    _git(repo, "config", "core.quotepath", "false")
+
+    # 写入规则依赖的最小骨架文件，保证规则展开非空
+    files = {
+        "README.md": "# readme\n",
+        "specs/sample.md": "# spec\n",
+        "docs/guide.md": "# guide\n",
+        "docs/ui/ui-lab.html": "<html></html>\n",
+        "docs/rotator-packs/extra-packs.json": "{}\n",
+        "src/pet/00-pet.cjs": "// pet\n",
+        "pet-library.cjs": "// pet\n",
+        "plugins/zcode-token-usage-statusbar/pet-library.cjs": "// pet\n",
+        "inject-main.cjs": "// main\n",
+        "scripts/deploy_hot.py": "# deploy\n",
+        "tests/pet-parse.test.cjs": "// t\n",
+        "tests/overlay-pet-client.test.cjs": "// t\n",
+        "tests/overlay-mascot-pet-wiring.test.cjs": "// t\n",
+        "tests/overlay-pixel-mascot.test.cjs": "// t\n",
+        "tests/inject-pet-library.test.cjs": "// t\n",
+        "tests/plugin-updater.test.cjs": "// t\n",
+        "tests/plugin-hot-swap.test.cjs": "// t\n",
+        "tests/overlay-settings.test.cjs": "// t\n",
+        "tests/overlay-status-rotator.test.cjs": "// t\n",
+        "tests/ui-lab.test.cjs": "// t\n",
+        "tests/ui-visual-diff.test.cjs": "// t\n",
+        "tests/js-scan.test.cjs": "// t\n",
+        "tests/test_pet_atlas_qa.py": "# t\n",
+        "tests/test_plugin_package.py": "# t\n",
+        "tests/test_plugin_runtime.py": "# t\n",
+        "tests/test_check_all.py": "# t\n",
+        "tests/test_fixture_portability.py": "# t\n",
+        "tests/test_test_file_layout.py": "# t\n",
+        "tests/test_install_prompt_contract.py": "# t\n",
+        "tests/test_ui_lab_build.py": "# t\n",
+        "tests/test_statusbar_rate.py": "# t\n",
+        "tests/test_deploy_hot.py": "# t\n",
+        # fam_skill（docs/SKILL-INSTALL.md）与 fam_ui_design_spec（specs/ui-design-system.md）的消费者桩：
+        # 这两个文档在 denylist，规则展开在这些迷你仓库用例里必须非空
+        "tests/test_skill_asset.py": "# t\n",
+        "tests/test_skill_bootstrap.py": "# t\n",
+        # test_statusbar_rate.py 的 SCHEMA 下游消费者桩
+        "tests/test_all_projects_usage.py": "# t\n",
+        "tests/test_remote_targets.py": "# t\n",
+        "tests/test_serve_stdio.py": "# t\n",
+        "tests/test_speed_history.py": "# t\n",
+        "tests/test_worktree_snapshot.py": "# t\n",
+        "tests/overlay-ui-tokens.test.cjs": "// t\n",
+        "tests/overlay-ui-token-wraps.test.cjs": "// t\n",
+        "tests/overlay-formatters-golden.test.cjs": "// t\n",
+        "tests/overlay-quota-detail-settings.test.cjs": "// t\n",
+        "tests/overlay-pet-library-ui.test.cjs": "// t\n",
+        "tests/overlay-usage-detail-dialog.test.cjs": "// t\n",
+        "tests/wb-ui-tokens.test.cjs": "// t\n",
+        "tests/extension-ui-tokens.test.cjs": "// t\n",
+        "tests/test_ui_consistency.py": "# t\n",
+        # 填充若干其他测试文件，避免小仓库触发比例阈值回退
+        **{f"tests/overlay-pad-{i:02d}.test.cjs": "// pad\n" for i in range(30)},
+        **{f"tests/test_pad_{i:02d}.py": "# pad\n" for i in range(15)},
+    }
+    for rel, content in files.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+
+    _git(repo, "add", ".")
+    _git(repo, "commit", "--quiet", "-m", "base")
+    head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/fork/main", head)
+    return repo, head
+
+
+class ImpactRulesContractTests(unittest.TestCase):
+    """不依赖具体 Git 历史的规则声明静态契约测试。"""
+
+    def test_all_sync_plugin_files_and_copies_are_explicitly_covered(self):
+        rules = check_impact.load_rules()
+        uncovered = []
+        for name in sync_plugin.FILES:
+            for rel in (name, sync_plugin.PLUGIN_PREFIX + name):
+                in_full = any(check_impact.match_glob(rel, g) for g in rules["full_fallback_globs"])
+                in_rule = any(
+                    check_impact.match_glob(rel, g)
+                    for r in rules["rules"]
+                    for g in r["source_globs"]
+                )
+                if not (in_full or in_rule):
+                    uncovered.append(rel)
+        self.assertEqual(uncovered, [], f"以下分发文件未被影响规则或回退表覆盖：{uncovered}")
+
+    def test_all_rule_patterns_match_real_tests_in_repo(self):
+        rules = check_impact.load_rules()
+        dn, dp = check_impact.discover_test_files(ROOT)
+        self.assertGreater(len(dn), 150)
+        self.assertGreater(len(dp), 60)
+        empty_hits = []
+        for rule in rules["rules"]:
+            _, ne = check_impact._expand_patterns(
+                rule.get("node_patterns", ()), dn, rule.get("allow_empty_patterns")
+            )
+            _, pe = check_impact._expand_patterns(
+                rule.get("python_patterns", ()), dp, rule.get("allow_empty_patterns")
+            )
+            if ne or pe:
+                empty_hits.append((rule["id"], ne, pe))
+        self.assertEqual(empty_hits, [], f"规则内存在未命中真实测试的模式：{empty_hits}")
+
+    def test_protected_docs_are_excluded_from_docs_only(self):
+        rules = check_impact.load_rules()
+        must_not_be_docs_only = (
+            "README.md",
+            "README.zh-CN.md",
+            "README.en.md",
+            "docs/ui/ui-lab.html",
+            "docs/ui/DESIGN.md",
+            "docs/rotator-packs/extra-packs.json",
+            "docs/promo/icon.webp",
+            ".zcode/rules/repo-workflow.md",
+            ".zcode/skills/zcode-github-release/SKILL.md",
+            "marketplace.json",
+            "skill/zcode-statusbar-install/SKILL.md",
+            "docs/SKILL-INSTALL.md",
+            "specs/ui-design-system.md",
+        )
+        for path in must_not_be_docs_only:
+            self.assertFalse(
+                check_impact._is_docs_only_path(path, rules),
+                f"{path} 存在测试消费者，绝不能进入 docs_only 白名单",
+            )
+        must_be_docs_only = (
+            "specs/dev-loop-speed.md",
+            "docs/user-guide.md",
+            "AGENTS.md",
+            "tests/README.md",
+            ".zcode/rules/tests.md",
+            ".zcode/agents/review-runner.md",
+        )
+        for path in must_be_docs_only:
+            self.assertTrue(check_impact._is_docs_only_path(path, rules), f"{path} 应属于纯文档白名单")
+
+    def test_match_glob_handles_double_star_and_brackets(self):
+        self.assertTrue(check_impact.match_glob("specs/a/b/c.md", "specs/**/*.md"))
+        self.assertTrue(check_impact.match_glob("specs/top.md", "specs/**/*.md"))
+        self.assertFalse(check_impact.match_glob("docs/ui/a.md", "docs/*.md"))
+        self.assertTrue(check_impact.match_glob("docs/guide.md", "docs/*.md"))
+        self.assertTrue(check_impact.match_glob("src/pet/00-a.cjs", "src/pet/**"))
+        self.assertFalse(check_impact.match_glob("src/pet2/00-a.cjs", "src/pet/**"))
+
+    def test_helper_rules_carry_the_portability_sentinel(self):
+        # test_fixture_portability.py 扫描 tests/*.test.cjs 与 tests/helpers/*.cjs：凡规则覆盖 tests/helpers/**，
+        # 就必须带上这个棘轮，否则改坏夹具会被 --changed 漏跑（可移植性棘轮红、选测却绿的假通过）
+        rules = check_impact.load_rules()
+        offenders = [rule["id"] for rule in rules["rules"]
+                     if any(g.startswith("tests/helpers/") for g in rule.get("source_globs", ()))
+                     and "tests/test_fixture_portability.py" not in rule.get("python_patterns", [])]
+        self.assertEqual(offenders, [], "覆盖 helpers 夹具的规则必须带可移植性棘轮")
+
+    def test_cross_test_imports_are_registered_as_specials(self):
+        # tests/test_*.py 之间的顶层导入：改被导入方必须带上导入方，否则 --changed 漏跑导入方（当前仓库
+        # 唯一一对是 test_bridge_pending -> test_renderer_bridge；出现第二对时这里会点名）
+        pattern = re.compile(r"^\s*(?:from|import)\s+(test_[A-Za-z0-9_]+)", re.M)
+        registered = {name: set(special.get("python_patterns", ()))
+                      for name, special in check_impact.load_rules()["single_test_specials"].items()}
+        missed = []
+        for path in sorted((ROOT / "tests").glob("test_*.py")):
+            importer = "tests/" + path.name
+            modules = set(pattern.findall(path.read_text(encoding="utf-8")))
+            modules.discard(path.stem)   # 自己 import 自己（典型：类型引用）不算联动
+            for module in sorted(modules):
+                imported = f"tests/{module}.py"
+                # 登记键是被导入方：改 tests/test_M.py 必须带上导入方 tests/<本文件>
+                if (ROOT / imported).is_file() and importer not in registered.get(imported, set()):
+                    missed.append((imported, importer))
+        self.assertEqual(missed, [], "以下「被导入方 → 导入方」联动未登记进 single_test_specials")
+
+
+class ImpactPlanGitFixtureTests(unittest.TestCase):
+    """临时 Git 仓库上的全场景选测与保守回退行为测试。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo, self.base_sha = _init_mini_repo(self._tmp.name)
+
+    def test_clean_tree_reports_no_changes(self):
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "NO_CHANGES")
+        self.assertEqual(plan["selected_node_files"], [])
+        self.assertEqual(plan["selected_python_files"], [])
+        self.assertEqual(plan["changed_files"], [])
+
+    def test_committed_pet_change_selects_pet_family(self):
+        (self.repo / "src/pet/00-pet.cjs").write_text("// changed\n", encoding="utf-8")
+        _git(self.repo, "add", "src/pet/00-pet.cjs")
+        _git(self.repo, "commit", "--quiet", "-m", "edit pet")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "CHANGED")
+        self.assertIn("fam_pet", plan["matched_rules"])
+        self.assertIn("tests/pet-parse.test.cjs", plan["selected_node_files"])
+        self.assertIn("tests/test_pet_atlas_qa.py", plan["selected_python_files"])
+        self.assertIn("build_pet", plan["required_quick_ids"])
+        self.assertIn("sync_plugin", plan["required_quick_ids"])
+        self.assertGreater(plan["selection_skipped_node"], 0)
+
+    def test_staged_unstaged_and_untracked_union(self):
+        (self.repo / "scripts/deploy_hot.py").write_text("# staged\n", encoding="utf-8")
+        _git(self.repo, "add", "scripts/deploy_hot.py")
+        (self.repo / "README.md").write_text("# unstaged\n", encoding="utf-8")
+        (self.repo / "specs/new-note.md").write_text("# untracked spec\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "CHANGED")
+        self.assertIn("tests/test_deploy_hot.py", plan["selected_python_files"])
+        self.assertIn("tests/test_install_prompt_contract.py", plan["selected_python_files"])
+        self.assertIn("tests/overlay-settings.test.cjs", plan["selected_node_files"])
+
+    def test_docs_only_change_returns_docs_only_not_full(self):
+        (self.repo / "specs/sample.md").write_text("# updated\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "DOCS_ONLY")
+        self.assertEqual(plan["selected_node_files"], [])
+        self.assertEqual(plan["selected_python_files"], [])
+
+    def test_readme_or_rotator_pack_is_never_docs_only(self):
+        (self.repo / "docs/rotator-packs/extra-packs.json").write_text('{"v":2}\n', encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "CHANGED")
+        self.assertIn("tests/overlay-status-rotator.test.cjs", plan["selected_node_files"])
+
+    def test_high_risk_path_triggers_full_fallback(self):
+        (self.repo / "inject-main.cjs").write_text("// mod\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "FULL_FALLBACK")
+        self.assertIn("high_risk_path:inject-main.cjs", plan["fallback_reason"])
+        self.assertEqual(len(plan["selected_node_files"]), len(plan["discovered_node_files"]))
+        self.assertEqual(len(plan["selected_python_files"]), len(plan["discovered_python_files"]))
+
+    def test_unknown_untracked_file_triggers_full_fallback(self):
+        (self.repo / "rogue_module.cjs").write_text("// rogue\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "FULL_FALLBACK")
+        self.assertIn("unmapped_path:rogue_module.cjs", plan["fallback_reason"])
+
+    def test_special_filename_with_spaces_brackets_unicode_is_handled_safely(self):
+        # 未知带空格/方括号/中文路径必须完整解析并保守回退，绝不能被截断或崩溃
+        weird = "misc [1] 中文 文件.txt"
+        (self.repo / weird).write_text("hi\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "FULL_FALLBACK")
+        self.assertIn(weird, [f["path"] for f in plan["changed_files"]])
+        self.assertIn(weird, plan["fallback_reason"])
+
+    def test_single_test_file_triggers_itself_and_sentinel(self):
+        (self.repo / "tests/js-scan.test.cjs").write_text("// edited\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "CHANGED")
+        self.assertEqual(plan["selected_node_files"], ["tests/js-scan.test.cjs"])
+        self.assertEqual(plan["selected_python_files"], ["tests/test_fixture_portability.py"])
+
+    def test_single_test_statusbar_rate_links_ui_lab_hidden_dependency(self):
+        (self.repo / "tests/test_statusbar_rate.py").write_text("# edited\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "CHANGED")
+        self.assertIn("ui_lab_build", plan["required_quick_ids"])
+        self.assertIn("tests/ui-lab.test.cjs", plan["selected_node_files"])
+        self.assertIn("tests/test_ui_lab_build.py", plan["selected_python_files"])
+        self.assertIn("tests/test_test_file_layout.py", plan["selected_python_files"])
+        # SCHEMA 常量被五个下游测试直接导入：改坏共享 SCHEMA 时不能漏跑它们
+        for name in ("tests/test_all_projects_usage.py", "tests/test_remote_targets.py", "tests/test_serve_stdio.py",
+                     "tests/test_speed_history.py", "tests/test_worktree_snapshot.py"):
+            self.assertIn(name, plan["selected_python_files"])
+
+    def test_skill_install_doc_change_selects_the_skill_family(self):
+        # docs/SKILL-INSTALL.md 被测试源码级断言（破坏脚本路径/资产名会让 test_skill_asset.py 红），
+        # 绝不能判成 DOCS_ONLY 假通过
+        (self.repo / "docs/SKILL-INSTALL.md").write_text("# broken path\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "CHANGED")
+        self.assertIn("fam_skill", plan["matched_rules"])
+        self.assertIn("tests/test_skill_asset.py", plan["selected_python_files"])
+
+    def test_ui_design_spec_change_selects_its_contract_tests(self):
+        # specs/ui-design-system.md 的 §9/§11 登记表被多个契约测试源码级断言：改坏登记同样不是纯文档改动
+        (self.repo / "specs/ui-design-system.md").write_text("# broken registry\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "CHANGED")
+        self.assertIn("fam_ui_design_spec", plan["matched_rules"])
+        for name in ("tests/overlay-pet-library-ui.test.cjs", "tests/overlay-usage-detail-dialog.test.cjs"):
+            self.assertIn(name, plan["selected_node_files"])
+        for name in ("tests/test_ui_consistency.py", "tests/test_ui_lab_build.py"):
+            self.assertIn(name, plan["selected_python_files"])
+        self.assertIn("check_ui_consistency", plan["required_quick_ids"])
+
+    def test_new_untracked_python_test_also_carries_the_portability_sentinel(self):
+        # 与 Node 侧同款：新增 Python 测试也要带上可移植性哨兵（test_fixture_portability 扫全部测试文件）
+        (self.repo / "tests/test_brand_new.py").write_text("# t\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "CHANGED")
+        self.assertEqual(plan["selected_python_files"],
+                         ["tests/test_brand_new.py", "tests/test_fixture_portability.py", "tests/test_test_file_layout.py"])
+        self.assertEqual(plan["selected_node_files"], [])
+
+    def test_name_status_parser_keeps_rename_and_copy_pairs(self):
+        # R/C 各占两个路径（old, new）；漏掉 C 会让后续 token 流错位，rename 与普通路径全被读歪
+        entries, err = check_impact._parse_name_status_z(b"C\0src/old.cjs\0src/new.cjs\0R\0a.cjs\0b.cjs\0M\0keep.cjs\0")
+        self.assertIsNone(err)
+        self.assertEqual(entries, [("C", "src/new.cjs", "src/old.cjs"), ("R", "b.cjs", "a.cjs"), ("M", "keep.cjs", None)])
+
+    def test_rename_old_and_new_both_considered_and_deleted_test_falls_back(self):
+        _git(self.repo, "mv", "tests/js-scan.test.cjs", "tests/js-scan-renamed.test.cjs")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "FULL_FALLBACK")
+        self.assertIn("deleted_or_renamed_test:tests/js-scan.test.cjs", plan["fallback_reason"])
+
+    def test_missing_or_invalid_base_ref_falls_back_safely(self):
+        plan_bad = check_impact.plan_impact(self.repo, base_ref="--exec=evil")
+        self.assertEqual(plan_bad["decision"], "FULL_FALLBACK")
+        self.assertIn("invalid_base_ref", plan_bad["fallback_reason"])
+
+        plan_missing = check_impact.plan_impact(self.repo, base_ref="refs/heads/no-such-branch")
+        self.assertEqual(plan_missing["decision"], "FULL_FALLBACK")
+        self.assertIn("base_ref_missing", plan_missing["fallback_reason"])
+
+    def test_unmerged_conflict_falls_back(self):
+        # 构造真实合并冲突
+        _git(self.repo, "checkout", "--quiet", "-b", "branch-a")
+        (self.repo / "specs/sample.md").write_text("from a\n", encoding="utf-8")
+        _git(self.repo, "commit", "--quiet", "-am", "a")
+        _git(self.repo, "checkout", "--quiet", self.base_sha)
+        _git(self.repo, "checkout", "--quiet", "-b", "branch-b")
+        (self.repo / "specs/sample.md").write_text("from b\n", encoding="utf-8")
+        _git(self.repo, "commit", "--quiet", "-am", "b")
+        proc = subprocess.run(
+            ["git", "-C", str(self.repo), "merge", "branch-a"],
+            capture_output=True,
+            creationflags=NO_WINDOW,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "FULL_FALLBACK")
+        self.assertEqual(plan["fallback_reason"], "git_unmerged_conflict")
+
+    def test_snapshot_fingerprint_detects_mid_run_modification(self):
+        fp1 = check_impact.snapshot_fingerprint(self.repo)
+        self.assertTrue(fp1["ok"])
+        self.assertFalse(fp1["dirty"])
+        (self.repo / "specs/sample.md").write_text("# modified mid-run\n", encoding="utf-8")
+        fp2 = check_impact.snapshot_fingerprint(self.repo)
+        self.assertTrue(fp2["ok"])
+        self.assertTrue(fp2["dirty"])
+        self.assertNotEqual(fp1["digest"], fp2["digest"])
+
+
+class ImpactPlanFallbackMatrixTests(unittest.TestCase):
+    """回退矩阵的其余分支：三个阈值、规则模式落空、换行路径、子模块、默认基线缺失、删除与新增、确定性与指纹范围。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo, self.base_sha = _init_mini_repo(self._tmp.name)
+
+    def _rules_with(self, **thresholds):
+        """基于真实规则文件只改阈值，写到临时文件；规则本身照旧。"""
+        rules = json.loads((ROOT / "scripts" / "check_impact_rules.json").read_text(encoding="utf-8"))
+        rules["full_fallback_thresholds"].update(thresholds)
+        path = Path(self._tmp.name) / "rules.json"
+        path.write_text(json.dumps(rules), encoding="utf-8")
+        return path
+
+    def _touch_pet(self):
+        (self.repo / "src/pet/00-pet.cjs").write_text("// changed\n", encoding="utf-8")
+
+    def test_each_threshold_ratio_falls_back_on_its_own(self):
+        self._touch_pet()
+        for threshold, reason in (("max_selected_ratio", "threshold_total_ratio"),
+                                  ("max_node_ratio", "threshold_node_ratio"),
+                                  ("max_py_ratio", "threshold_python_ratio")):
+            with self.subTest(threshold=threshold):
+                plan = check_impact.plan_impact(self.repo, rules_path=self._rules_with(**{threshold: 0.001}))
+                self.assertEqual((plan["decision"], plan["fallback_reason"].split(":")[0]), ("FULL_FALLBACK", reason))
+                self.assertEqual((len(plan["selected_node_files"]), len(plan["selected_python_files"])),
+                                 (len(plan["discovered_node_files"]), len(plan["discovered_python_files"])),
+                                 "回退后选中的就是全部已发现的测试")
+        # 占比恰好等于阈值不回退：判定是严格大于
+        exact = check_impact.plan_impact(self.repo)
+        self.assertEqual(exact["decision"], "CHANGED")
+        node, python = len(exact["selected_node_files"]), len(exact["selected_python_files"])
+        disc_node, disc_python = len(exact["discovered_node_files"]), len(exact["discovered_python_files"])
+        edge = check_impact.plan_impact(self.repo, rules_path=self._rules_with(
+            max_selected_ratio=(node + python) / (disc_node + disc_python),
+            max_node_ratio=node / disc_node, max_py_ratio=python / disc_python))
+        self.assertEqual(edge["decision"], "CHANGED")
+        # 真实规则文件自带的阈值就是规格里的三个数
+        thresholds = check_impact.load_rules()["full_fallback_thresholds"]
+        self.assertEqual({key: thresholds[key] for key in ("max_selected_ratio", "max_node_ratio", "max_py_ratio")},
+                         {"max_selected_ratio": 0.72, "max_node_ratio": 0.85, "max_py_ratio": 0.80})
+
+    def test_a_rule_whose_patterns_match_no_test_falls_back(self):
+        # 规则过期（声明的测试文件已不存在）不能静默少跑：命中该规则就回退全量
+        (self.repo / "src/quota/00-quota.cjs").parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / "src/quota/00-quota.cjs").write_text("// changed\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "FULL_FALLBACK")
+        self.assertTrue(plan["fallback_reason"].startswith("empty_rule_pattern:fam_quota:"), plan["fallback_reason"])
+
+    @unittest.skipIf(os.name == "nt", "Windows 文件名不能含换行")
+    def test_a_path_with_a_newline_falls_back(self):
+        weird = "line\nbreak.txt"
+        (self.repo / weird).write_text("x\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "FULL_FALLBACK")
+        self.assertTrue(plan["fallback_reason"].startswith("newline_in_path:"), plan["fallback_reason"])
+
+    def test_submodule_change_falls_back(self):
+        # 子模块改动（gitlink 160000）没有文件内容可比：回退。用假的 git 输出造出来，不依赖真实子模块
+        real_git_run = check_impact._git_run
+
+        def fake_git_run(root, args, timeout=30):
+            if "--raw" in args:
+                return 0, b":160000 160000 1111111 2222222 M\0vendor/lib\0", b""
+            return real_git_run(root, args, timeout)
+
+        self._touch_pet()
+        with mock.patch.object(check_impact, "_git_run", side_effect=fake_git_run):
+            plan = check_impact.plan_impact(self.repo)
+        self.assertEqual((plan["decision"], plan["fallback_reason"]), ("FULL_FALLBACK", "git_submodule_change"))
+
+    def test_missing_default_base_ref_falls_back(self):
+        _git(self.repo, "update-ref", "-d", "refs/remotes/fork/main")
+        self._touch_pet()
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual((plan["decision"], plan["base_ref"]), ("FULL_FALLBACK", "refs/remotes/fork/main"))
+        self.assertIn("base_ref_missing", plan["fallback_reason"])
+
+    def test_explicit_base_ref_is_honoured(self):
+        self._touch_pet()
+        _git(self.repo, "add", "src/pet/00-pet.cjs")
+        _git(self.repo, "commit", "--quiet", "-m", "pet")
+        self.assertEqual(check_impact.plan_impact(self.repo)["decision"], "CHANGED")
+        same = check_impact.plan_impact(self.repo, base_ref="HEAD")
+        self.assertEqual((same["decision"], same["base_ref"], same["base_sha"]), ("NO_CHANGES", "HEAD", same["head_sha"]))
+
+    def test_deleted_source_selects_its_family_but_deleted_test_falls_back(self):
+        _git(self.repo, "rm", "--quiet", "src/pet/00-pet.cjs")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual((plan["decision"], plan["changed_files"][0]["statuses"]), ("CHANGED", ["D"]))
+        self.assertIn("tests/pet-parse.test.cjs", plan["selected_node_files"])
+        _git(self.repo, "rm", "--quiet", "tests/overlay-pad-03.test.cjs")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual((plan["decision"], plan["changed_files"][-1]["statuses"]), ("FULL_FALLBACK", ["D"]))
+        self.assertIn("deleted_or_renamed_test:tests/overlay-pad-03.test.cjs", plan["fallback_reason"])
+
+    def test_new_untracked_test_file_selects_itself_and_both_sentinels(self):
+        (self.repo / "tests/brand-new.test.cjs").write_text("// t\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "CHANGED")
+        self.assertEqual(plan["selected_node_files"], ["tests/brand-new.test.cjs"])
+        self.assertEqual(plan["selected_python_files"], ["tests/test_fixture_portability.py", "tests/test_test_file_layout.py"])
+
+    def test_plan_is_deterministic_and_json_serializable(self):
+        self._touch_pet()
+        first = check_impact.plan_impact(self.repo)
+        self.assertEqual(first, check_impact.plan_impact(self.repo))
+        self.assertEqual(json.loads(json.dumps(first)), first)
+        summary = check_impact.format_plan_summary(first)
+        self.assertIn("[计划] CHANGED", summary)
+        self.assertIn("[规则] fam_pet", summary)
+        self.assertIn("[范围] src/pet/00-pet.cjs -> fam_pet", summary)
+        fallback = check_impact.format_plan_summary(check_impact.plan_impact(self.repo, base_ref="refs/heads/nope"))
+        self.assertIn("[计划] FULL_FALLBACK", fallback)
+        self.assertIn("[回退] ", fallback)
+
+    def test_fingerprint_tracks_untracked_content_but_not_ignored_files(self):
+        (self.repo / ".gitignore").write_text("ignored-dir/\n", encoding="utf-8")
+        _git(self.repo, "add", ".gitignore")
+        _git(self.repo, "commit", "--quiet", "-m", "ignore")
+        clean = check_impact.snapshot_fingerprint(self.repo)
+        self.assertEqual((clean["ok"], clean["dirty"], clean["untracked_count"]), (True, False, 0))
+        (self.repo / "ignored-dir").mkdir()
+        (self.repo / "ignored-dir" / "x.bin").write_bytes(b"\x00" * 16)
+        self.assertEqual(check_impact.snapshot_fingerprint(self.repo)["digest"], clean["digest"], "忽略文件不进指纹")
+        (self.repo / "untracked.txt").write_text("a\n", encoding="utf-8")
+        added = check_impact.snapshot_fingerprint(self.repo)
+        self.assertEqual((added["dirty"], added["untracked_count"]), (True, 1))
+        (self.repo / "untracked.txt").write_text("b\n", encoding="utf-8")
+        self.assertNotEqual(check_impact.snapshot_fingerprint(self.repo)["digest"], added["digest"], "未跟踪文件的内容也计入")
+        # 调用方显式指定的额外路径同样计入
+        self.assertNotEqual(check_impact.snapshot_fingerprint(self.repo, ["src/pet/00-pet.cjs"])["digest"],
+                            check_impact.snapshot_fingerprint(self.repo)["digest"])
+
+    def test_fingerprint_outside_a_repository_is_unavailable_not_invented(self):
+        empty = Path(self._tmp.name) / "not-a-repo"
+        empty.mkdir()
+        broken = check_impact.snapshot_fingerprint(empty)
+        self.assertEqual((broken["ok"], broken["digest"], broken["error"]), (False, None, "git_head_unavailable"))
+
+
+if __name__ == "__main__":
+    unittest.main()

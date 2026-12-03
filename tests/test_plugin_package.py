@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -425,6 +427,73 @@ class AntiReworkContractTests(unittest.TestCase):
                 ("build_pet.py", ["--check"]),
             ],
         )
+
+    def test_sync_plugin_check_never_skips_a_missing_builder(self):
+        # 去重后 check_all 只经 sync_plugin.py --check 跑五个构建校验：缺构建脚本必须失败并点名，
+        # 不能静默跳过（原先的 continue 会让构建器缺失时 --check 假绿）。严格性在 CLI（main 的
+        # check_only 路径，check_all 走的就是它）：_maybe_build_bundles 本身保持残缺树跳过语义
+        # （独立安装器夹具、局部检出会直接调它，test_mobile_userscript_build 以此为契约）
+        from unittest import mock
+        sync_spec = importlib.util.spec_from_file_location("sync_plugin_missing_builder_test", ROOT / "sync_plugin.py")
+        sync_mod = importlib.util.module_from_spec(sync_spec)
+        sync_spec.loader.exec_module(sync_mod)
+        stub = mock.MagicMock()
+        stub.main.return_value = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            (tmp_root / "scripts").mkdir()
+            (tmp_root / "scripts" / "build_overlay.py").write_text("# stub\n", encoding="utf-8")
+            out = io.StringIO()
+            with mock.patch.object(sync_mod, "ROOT", tmp_root), \
+                    mock.patch.object(sync_mod, "_load_module", return_value=stub), contextlib.redirect_stdout(out):
+                self.assertEqual(sync_mod.main(check_only=True), 1)
+            self.assertEqual(out.getvalue().splitlines(), ["缺少构建脚本: scripts/build_quota.py"])
+            self.assertEqual(stub.main.call_count, 0, "CLI 层缺构建脚本即停，不起任何构建器")
+            # 助手层保持旧语义：残缺树（只有 overlay 构建器）check_only 跳过缺失构建器、照常通过
+            with mock.patch.object(sync_mod, "_load_module", return_value=stub), contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(sync_mod._maybe_build_bundles(tmp_root, check_only=True))
+            self.assertEqual(stub.main.call_count, 1, "助手层照常校验存在的构建器")
+
+    def test_sync_plugin_names_the_builder_that_failed_its_check(self):
+        # check_all 把五个构建校验都交给 sync_plugin.py --check 在进程内跑：哪个构建器没过必须由它点名
+        # （check_all 靠这一行把失败归到具体构建器名下），否则失败只会显示成一条 sync_plugin.py --check
+        from unittest import mock
+        sync_spec = importlib.util.spec_from_file_location("sync_plugin_failed_builder_test", ROOT / "sync_plugin.py")
+        sync_mod = importlib.util.module_from_spec(sync_spec)
+        sync_spec.loader.exec_module(sync_mod)
+        failing = mock.MagicMock()
+        failing.main.return_value = 1
+        for check_only in (True, False):
+            out = io.StringIO()
+            with self.subTest(check_only=check_only), mock.patch.object(sync_mod, "_load_module", return_value=failing), \
+                    contextlib.redirect_stdout(out):
+                self.assertFalse(sync_mod._maybe_build_bundles(ROOT, check_only=check_only))
+            self.assertEqual(out.getvalue().splitlines(),
+                             ["构建校验失败: scripts/build_overlay.py" + (" --check" if check_only else "")])
+        self.assertEqual(failing.main.call_count, 2, "每个模式都在第一个没过的构建器处停下，不接着跑后面的")
+
+    def test_sync_plugin_check_does_not_create_the_plugin_directory(self):
+        # --check 是只读检查（预检、CI 都调它）：不能顺手建出 plugins/ 目录；不带 --check 才真同步
+        from unittest import mock
+        sync_spec = importlib.util.spec_from_file_location("sync_plugin_read_only_check_test", ROOT / "sync_plugin.py")
+        sync_mod = importlib.util.module_from_spec(sync_spec)
+        sync_spec.loader.exec_module(sync_mod)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            plugin = tmp_root / "plugins" / sync_mod.PLUGIN_NAME
+            (tmp_root / "zusage.py").write_text("# x\n", encoding="utf-8")
+            out = io.StringIO()
+            with mock.patch.object(sync_mod, "ROOT", tmp_root), mock.patch.object(sync_mod, "PLUGIN", plugin), \
+                    mock.patch.object(sync_mod, "FILES", ("zusage.py",)), \
+                    mock.patch.object(sync_mod, "_BUNDLE_BUILDERS", ()), \
+                    mock.patch.object(sync_mod, "_maybe_build_bundles", return_value=True), \
+                    mock.patch.object(sync_mod, "check_manifests", return_value=[]), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(sync_mod.main(check_only=True), 1, "副本缺失如实报过期")
+                self.assertFalse(plugin.exists(), "--check 不得创建插件目录")
+                self.assertIn("插件副本过期: zusage.py", out.getvalue())
+                self.assertEqual(sync_mod.main(check_only=False), 0)
+            self.assertTrue((plugin / "zusage.py").is_file(), "不带 --check 才真同步")
 
     def test_build_puller_rejects_unknown_flags_stray_files_and_drift(self):
         # 行为级守卫：锁定新增 build_puller.py 的未知参数拒绝、杂散文件防丢片与漂移检测。
