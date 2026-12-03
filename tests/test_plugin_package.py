@@ -130,7 +130,8 @@ class PluginPackageTests(unittest.TestCase):
         # 51 = 49 + 账号管家两个分片（05-account-hub-capsule 顶栏胶囊、09-account-hub-settings ⚙ 数据与统计分区，specs/account-hub.md）
         # 55 = 51 + 宠物素材库三个分片（05-pet-client/05-pet-library-ui/05-pet-sprite，specs/pet-library.md） + 05-resmon-fastfetch.js（Fastfetch 传感器卡，specs/fastfetch-sensor-enhancement.md）
         # 56 = 55 + 05-sidebar-archive-button.js（侧栏「归档管理」快捷按钮，specs/sidebar-archive-button.md）
-        self.assertEqual(len(parts), 56)
+        # 58 = 56 + Pet 3.0 行为状态机两个分片（05-pet-behavior-core 纯逻辑层、05-pet-behavior-runtime zuPetBhv 门面，specs/smart-pet-behavior.md）
+        self.assertEqual(len(parts), 58)
         self.assertEqual(assembled, (ROOT / "overlay.js").read_bytes())
         self.assertEqual(assembled, (PLUGIN / "overlay.js").read_bytes())
         self.assertEqual(build_mod.main(["--check"], root=ROOT), 0)
