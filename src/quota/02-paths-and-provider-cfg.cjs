@@ -25,9 +25,11 @@ let providerCfgCache = null;
 function loadProviderCfg(readFile2, cfgPath, builtinCfgPath) {
   const paths = [builtinCfgPath, cfgPath].filter(Boolean);
   let stamp = null;
-  /* ino/dev 进 stamp：Windows 文件隧道化下 15 秒内同名重建复用原 birthtime、同 mtime/size
-   * 重建时旧 stamp 可逐位相同，文件实例 ID 重建必变（同 model-puller.readTemplateRules 纪律）。 */
-  try { stamp = JSON.stringify(paths.map((p) => { const s = fs.statSync(p); return [p, s.mtimeMs, s.size, s.ino, s.dev]; })); }
+  /* ino/dev + birthtime 进 stamp：Windows 文件隧道化下 15 秒内同名重建复用原 birthtime、同 mtime/size
+   * 重建时旧 stamp 可逐位相同，文件实例 ID（ino/dev）重建必变；Linux（ext4 等）反向——刚释放的 inode
+   * 会被立即复用，ino/dev 逐位相同，此时只有重建文件的 birthtime 能判别（Windows 隧道化 btime 复用、
+   * Linux 复用 inode 时 btime 必新，两组正交互补；同 model-puller.readTemplateRules 纪律）。 */
+  try { stamp = JSON.stringify(paths.map((p) => { const s = fs.statSync(p); return [p, s.mtimeMs, s.size, s.ino, s.dev, s.birthtimeMs]; })); }
   catch (e) { providerCfgCache = null; /* stat 失败仍现读，并撤销旧缓存，避免同时间戳重建后复活旧 key */ }
   if (stamp !== null && providerCfgCache && providerCfgCache.stamp === stamp && providerCfgCache.readFile === readFile2) {
     return providerCfgCache.byId;

@@ -23,7 +23,10 @@ function makeHarness() {
       if (state.handler) setTimeout(() => state.handler(state.requests[state.requests.length - 1]), 0);
       return id;
     },
-    setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 5)),
+    /* store 的 8s 请求超时被钳成小值时，必须与 handler 派发（0ms）保持充分时距：Windows 计时器
+     * 粒度约 15.6ms，5ms 超时与 1ms 派发同拍就绪时可能乱序（runner 实测回执被超时抢先，
+     * 'conflict' 变 'timeout'）。50ms 档下派发恒先结算，也无用例依赖超时路径。 */
+    setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 50)),
     clearTimeout,
     stale: () => false,
     FATAL: {},
