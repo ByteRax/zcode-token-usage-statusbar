@@ -62,13 +62,13 @@ def run_cli(args, home):
 class PetEventsCliTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="zusage-pet-events-")
+        # 临时目录走 addCleanup（后进先出）：后登记的「关连接」先执行，再删目录。
+        # Windows 上开着连接的库文件删不掉（WinError 32）；tearDown 会早于 addCleanup 执行，不能用。
+        self.addCleanup(self.tmp.cleanup)
         home = Path(self.tmp.name)
         home.mkdir(parents=True, exist_ok=True)
         self.home = home
         self.db = home / "db.sqlite"
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def make_db(self, schema=SCHEMA):
         con = sqlite3.connect(self.db)
