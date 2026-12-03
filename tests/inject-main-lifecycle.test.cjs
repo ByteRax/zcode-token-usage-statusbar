@@ -13,7 +13,7 @@ const FIXTURE = process.platform === 'win32' ? 'C:\\fixture' : '/fixture';
 function harness(initialCfg) {
   const timers = new Map(), intervals = [], procs = [], injected = [], deliveries = [];
   const app = new EventEmitter(); app.getPath = () => FIXTURE;
-  let id = 0, cfg = initialCfg || {}, overlay = 'window.revision=1;', mtime = 1, reads = 0, diagReply = 'null';
+  let id = 0, cfg = initialCfg || {}, overlay = 'window.revision=1;', mtime = 1, reads = 0, diagReply = 'null', remoteLoads = 0;
   const queue = [];   // 页面 __zusagePluginRequests 的替代：测试往这里推动作，poll 取走
   const wc = new EventEmitter(); Object.assign(wc, { id: 1, getType: () => 'window', isDestroyed: () => false,
     getURL: () => (process.platform === 'win32' ? 'file:///C:/fixture/index.html' : 'file:///fixture/index.html'), isLoading: () => false,
@@ -48,6 +48,7 @@ function harness(initialCfg) {
       if (name === 'electron') return { app, webContents: { getAllWebContents: () => windows }, ipcMain: new EventEmitter() };
       if (name === './plugin-updater.cjs') return { createUpdater: () => ({ status: () => ({}), tick: async () => {}, request: async () => {} }) };
       if (name === './account-core.cjs' || name === './account-quota.cjs') return require(path.join(__dirname, '..', name));   // 账号管家引擎（真实加载：顶层无 Electron 依赖、keychain 读取惰性）
+      if (name === './account-remote.cjs') { remoteLoads++; return require(path.join(__dirname, '..', name)); }   // 远控桥懒加载计数（issue #638 主实例门）
       return require(name);
     },
   });
@@ -65,12 +66,23 @@ function harness(initialCfg) {
   return { timers, intervals, procs, windows, wc, app, injected, deliveries, queue, evalCode, runTimer, runLastTimer, timersAt,
     setCfg: c => { cfg = c; evalCode('cfgCache = null'); },
     setOverlay: (s, m) => { overlay = s; mtime = m; }, reads: () => reads,
+    remoteLoads: () => remoteLoads,
     setDiagReply: (s) => { diagReply = s; },
     poll: () => intervals.find(t => t.ms === 1000).fn() };
 }
 /* v12 融合后收集链多一层 Promise.resolve().then（renderer 同步销毁防御），microtask 深度 +2；
  * 16 轮覆盖 maybeSpawn→wants 收集→runQuery→resident spawn 全链 */
 async function flush() { for (let i = 0; i < 16; i++) await Promise.resolve(); }
+
+test('the remote login bridge stays off in a secondary instance', async () => {
+  const h = harness({ account_hub_enabled: true }); await flush();
+  h.app.hasSingleInstanceLock = () => false;
+  assert.equal(await h.evalCode('globalThis.__zusageRemoteLogin()'), undefined);
+  assert.equal(h.remoteLoads(), 0);   // 深链短命实例：连远控桥都不加载（issue #638）
+  h.app.hasSingleInstanceLock = () => true;
+  assert.equal(await h.evalCode('globalThis.__zusageRemoteLogin()'), undefined);   // 主实例：远控未启用，原样 fail-open
+  assert.equal(h.remoteLoads(), 1);
+});
 
 test('hotreload stats before reading and accepts source only after syntax validation', async () => {
   const h = harness(); await flush();
