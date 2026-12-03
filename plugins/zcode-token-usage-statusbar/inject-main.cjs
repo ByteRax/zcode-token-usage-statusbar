@@ -38,7 +38,8 @@ try {
 let accountRemote = null;
 globalThis.__zusageRemoteLogin = async () => {
   try {
-    if (readCfgCached().account_hub_enabled !== true) return undefined;
+    // 非主实例（深链短命实例）同样不读凭据：账号管家整体按未启用降级（issue #638）
+    if (readCfgCached().account_hub_enabled !== true || !ahPrimaryInstance()) return undefined;
     if (!accountRemote) {
       accountRemote = require("./account-remote.cjs");
       accountRemote.init({ readCfg: readCfgCached, log: LOG, core: accountCore });
@@ -4146,7 +4147,25 @@ const ahKeyOps = new Set();
 let ahLastRefreshAt = 0;
 let ahMessage = "";
 
-function ahEnabled() { return !!(accountCore && accountQuota && readCfgCached().account_hub_enabled === true); }
+/* 深链（zcode://oauth/callback）会拉起一个拿不到单实例锁的短命实例：宿主在入口顶部
+ * requestSingleInstanceLock() 后对非主实例 app.quit()，但插件注入行在入口尾部，仍会跑完
+ * 账号管家初始化。Windows 上数据目录 ACL 的 PowerShell 冷启会占住主线程，期间
+ * credentials.json 的读句柄关不上，宿主 OAuth 写盘（renameWithRetry 总预算约 1.55 秒）
+ * 全部 EPERM（issue #638）。非主实例没有界面、几秒内退出，账号管家整体按未启用降级：
+ * 零定时器、零密钥预热、零凭据读取。
+ * 宿主没暴露判据、或判据抛错时按主实例放行（不能因判据不可用就静默关掉账号管家）；
+ * 真降级时记一次日志，避免「账号管家不显示」无从排查。 */
+let ahPrimaryWarned = false;
+function ahPrimaryInstance() {
+  try {
+    if (typeof app.hasSingleInstanceLock !== "function") return true;
+    const primary = app.hasSingleInstanceLock();
+    if (!primary && !ahPrimaryWarned) { ahPrimaryWarned = true; LOG("account hub disabled: secondary instance"); }
+    return primary;
+  } catch (e) { return true; }
+}
+/* 先看开关、再看实例：账号管家本来就没启用时不算降级，不在每个短命实例的日志里留「因非主实例而关闭」的误导行 */
+function ahEnabled() { return !!(accountCore && accountQuota && readCfgCached().account_hub_enabled === true) && ahPrimaryInstance(); }
 function ahSignal() {
   if (!ahWork) ahWork = new AbortController();
   return ahWork.signal;
@@ -4467,7 +4486,8 @@ async function handleAccountHubRequest(req, wc) {
     respond(Object.assign({ ok: true }, ahFrame()));
     return;
   }
-  // 开关自身不受 disabled 门拦截——它是唯一解锁入口（否则开了立即被门弹回，死循环）
+  // 开关自身不受 disabled 门拦截——它是唯一解锁入口（否则开了立即被门弹回，死循环）。
+  // 非主实例没有渲染端、不产生这条请求；真到达时写 config.json 也无害（下次主实例启动即生效）。
   if (req.action === "account-hub-set" && req.key === "enabled" && accountCore && accountQuota) {
     if (typeof req.value !== "boolean") { respond({ ok: false, error: "启用开关须为布尔值" }); return; }
     await setAccountHubConfig({ account_hub_enabled: req.value }, wc, req.requestId);
