@@ -815,7 +815,11 @@ test('panel retains all controls, scroll position and settings-only styling', ()
   assert.match(source, /t2\.classList\.contains\("zu-cn-num"\)/);
   assert.match(source, /panel\.addEventListener\("scroll", syncSettingsScroll, true\)/);
   assert.doesNotMatch(source, /positionSettingsPanel\(/, 'v563 已移除逐帧锚定定位调用');
-  assert.match(source, /syncBarOverflow\(\);\s*positionSubPop\(\);\s*everMounted = true/);
+  /* 首次挂载尾段顺序不变：溢出对账 → 定位子面板 → 置 everMounted。溢出对账自规则 19 信号驱动批起经合并对账段
+   * trackOverflowPass 调用（内部仍以 syncBarOverflow() 收尾）——调用点与对账段收尾两处一起锁 */
+  assert.match(source, /trackOverflowPass\(trackNow\);[\s\S]{0,200}?\n\s*positionSubPop\(\);\s*\n\s*everMounted = true;/);   // 两者之间只隔节流的 else 分支
+  assert.match(extract('    function trackOverflowPass(trackNow) {', '    function mountDiagDue(mode) {'),
+    /\n\s{6}syncBarOverflow\(\);\s*\n\s{4}\}/, '合并对账段以 syncBarOverflow() 收尾');
 });
 
 function relaySettingsHarness(initial = {}, lang = 'zh', options = {}) {
