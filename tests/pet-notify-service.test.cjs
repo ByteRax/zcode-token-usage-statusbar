@@ -368,6 +368,27 @@ test('svc: 点击只唤窗（focusTrustedWindow，无会话导航）', async () 
   assert.equal(h.st.focusCalls, 2);
 });
 
+test('svc: 去重键是节流窗外重放的唯一防线——同一轮再次查到只通知一次并发 suppressed/duplicate 帧', async () => {
+  const h = makeCtx({
+    notif: { enabled: true, error: true },
+    query: { turns: [turnRow(1, 's1', 't1', 'error')], goals: [] },
+  });
+  const inst = svc.petNotifyCreate(h.ctx);
+  await inst.onDbEvent();
+  assert.equal(h.st.toasts.length, 1, '首次通知');
+  assert.equal(h.st.queries.length, 1);
+  h.setNow(T + 2100);                       // 越过 ≥2s 节流：第二次真的查库、真的走到 emit
+  await inst.onDbEvent();
+  assert.equal(h.st.queries.length, 2, '第二次查询发生（不是被节流挡住）');
+  assert.equal(h.st.toasts.length, 1, '同一轮重放不重发');
+  const dup = h.st.frames.filter((f) => f.kind === 'notify' && f.event.type === 'suppressed' && f.event.reason === 'duplicate');
+  assert.equal(dup.length, 1, '去重命中发 suppressed/duplicate 帧');
+  assert.equal(dup[0].event.category, 'error');
+  h.setNow(T + 2100 + 24 * 3600 * 1000 + 1);   // 去重 TTL 24h 过期后再放行
+  await inst.onDbEvent();
+  assert.equal(h.st.toasts.length, 2, 'TTL 过期后同一轮可再通知');
+});
+
 test('svc: 去重表有界（LRU 2048）与 TTL 24h', () => {
   const d = svc.petNotifyDedupCreate({ max: 4, ttlMs: 1000, now: () => 0 });
   for (let i = 0; i < 10; i++) assert.equal(d.check('k' + i, 0), false);

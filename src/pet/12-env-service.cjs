@@ -438,6 +438,8 @@ function petEnvCreate(ctx) {
 
   function handleEnvCancel(req, wc, reply) {
     const wcId = wcIdOf(wc);
+    /* 窗口身份缺席不退化成「取消全部窗口在途」：按非法请求拒绝（真实桥恒带 wc.id） */
+    if (wcId === null || wcId === "") return failReply(reply, petEnvFail("invalid"));
     let cancelled = false;
     tasks.forEach(function (t) {
       if (wcId === null || t.wcId === wcId) { try { t.controller.abort(); cancelled = true; } catch (e) { } }

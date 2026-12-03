@@ -515,6 +515,31 @@ test("cancel：中止本窗在途查询并回执 cancelled", async () => {
   release();
 });
 
+test("取消：窗口身份缺席按 invalid 拒绝，不退化成取消全部窗口在途（I-02）", async () => {
+  let geoAborted = 0;
+  const h = makeSvc({
+    cfgDoc: { weather: { lookupConsent: true } },
+    respond: function (url, fopts) {
+      if (url.indexOf("geocoding") >= 0) {
+        return new Promise(function (resolve) {
+          fopts.signal.addEventListener("abort", function () { geoAborted++; resolve({ ok: false }); });
+          resolve(geoResults([["北京", null, "中国", "CN", 39.9, 116.4]]));
+        });
+      }
+      return forecastJson();
+    },
+  });
+  const p = callQuery(h, { mode: "city", city: "北京" });
+  await new Promise(function (r) { setTimeout(r, 10); });
+  const bad = await new Promise(function (resolve) {
+    h.svc.handle("pet-lib-env-cancel", { action: "pet-lib-env-cancel", requestId: "c0" }, {}, resolve);   // wc 无 id
+  });
+  assert.deepEqual({ ok: bad.ok, error: bad.error }, { ok: false, error: "invalid" });
+  assert.equal(geoAborted, 0, "在途请求未被中止");
+  const res = await p;
+  assert.equal(res.ok, true, "在途查询不受无身份取消影响，照常完成");
+});
+
 test("撤销同意：sync() 后 epoch 生效——在途中止、缓存清空、下次重查", async () => {
   let release;
   const gate = new Promise(function (r) { release = r; });

@@ -426,6 +426,49 @@ test("损坏历史：.corrupt-<ts> 备份留证并从空开始", async () => {
   assert.ok(dir.some(function (n) { return n.indexOf(".corrupt-") >= 0; }), "损坏文件备份留证");
 });
 
+test("超大历史：读前按 PET_CHAT_FILE_MAX_BYTES 限界——不整读，按损坏备份后从空开始（I-01）", async () => {
+  const h = makeCtx({});
+  const file = histFile(h.root, KEY);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ schemaVersion: 1, petKey: KEY, messages: [{ role: "user", text: "x".repeat(2 * 1024 * 1024 + 16), at: 1 }] }));
+  const hist = await call(h.svc, "pet-lib-chat-history", { petKey: KEY });
+  assert.equal(hist.ok, true);
+  assert.equal(hist.messages.length, 0, "超大文件不采信");
+  assert.ok(!fs.existsSync(file), "原文件已被移走");
+  const dir = fs.readdirSync(path.dirname(file));
+  assert.ok(dir.some(function (n) { return n.indexOf(".corrupt-") >= 0; }), "超大文件备份留证");
+  // 恰到上限内的文件照常读取
+  const h2 = makeCtx({});
+  const f2 = histFile(h2.root, KEY);
+  fs.mkdirSync(path.dirname(f2), { recursive: true });
+  fs.writeFileSync(f2, JSON.stringify({ schemaVersion: 1, petKey: KEY, messages: [{ role: "user", text: "你好", at: 1 }, { role: "assistant", text: "嗨", at: 2 }] }));
+  const hist2 = await call(h2.svc, "pet-lib-chat-history", { petKey: KEY });
+  assert.equal(hist2.messages.length, 2);
+});
+
+test("取消：窗口身份缺席按 invalid 拒绝，不退化成取消全部窗口在途（I-02）", async () => {
+  let aborted = 0;
+  const h = makeCtx({
+    chatComplete: function (pid, mid, messages, opts) {
+      return new Promise(function (resolve) {
+        opts.signal.addEventListener("abort", function () { aborted++; resolve({ ok: false, kind: "cancelled" }); });
+      });
+    },
+  });
+  const p = call(h.svc, "pet-lib-chat-send", { petKey: KEY, text: "hi", model: { providerId: "plan:p1", modelId: "glm-x" } });
+  await new Promise(function (r) { setTimeout(r, 10); });
+  const bad = await new Promise(function (resolve) {
+    h.svc.handle("pet-lib-chat-cancel", { action: "pet-lib-chat-cancel", requestId: "c0" }, {}, resolve);   // wc 无 id
+  });
+  assert.deepEqual({ ok: bad.ok, error: bad.error }, { ok: false, error: "invalid" });
+  assert.equal(aborted, 0, "在途请求不受影响");
+  const good = await call(h.svc, "pet-lib-chat-cancel", {});
+  assert.equal(good.cancelled, true);
+  assert.equal(aborted, 1, "带窗口身份的取消只中止本窗在途");
+  const res = await p;
+  assert.equal(res.error, "cancelled");
+});
+
 test("删除：文件移除并回执；invalid petKey/mode 拒绝", async () => {
   const h = makeCtx({});
   await call(h.svc, "pet-lib-chat-send", { petKey: KEY, text: "hi", model: { providerId: "local" } });

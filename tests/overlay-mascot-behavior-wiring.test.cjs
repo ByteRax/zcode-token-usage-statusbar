@@ -1114,3 +1114,38 @@ test('integration: 门面只有 pickAnim（无 pickAnimReq）时退回按 animId
   assert.deepEqual({ id: actor.bhvAnimSeen.id, anim: actor.bhvAnimSeen.anim }, { id: 'thinking', anim: 'thinking' }, '无请求身份时按 animId 记忆');
   h.ctx.zuMascotDispose();
 });
+
+test('integration: 睡姿——映射命中但扩展动作尚未挂载（位图未就绪）时钉静态 idle，不调 enterExt；挂载后下一拍切到扩展睡姿', () => {
+  const pkg = Object.assign({}, DEMO_PKG, { key: 'local-glm-girl', id: 'glm-girl', displayName: '智谱娘' });
+  const h = createHarness({ roster: {}, packages: [pkg], config: { enabledCustomIds: ['local-glm-girl'] } });
+  h.ctx.zuPetAnimRtExtFor = (pk) => (pk === 'local-glm-girl' ? GLM_EXT : null);
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const actor = rec.actors.find((a) => a.entry);
+  const ad = spriteOf(actor);
+  const an = ad.animator;
+  const bhv = h.ctx.zuPetBhv;
+  h.setNow(20000);
+  let extCalls = 0;
+  const enterExt0 = an.enterExt.bind(an);
+  an.enterExt = function () { extCalls++; return enterExt0.apply(null, arguments); };
+  bhv.__cfg.sleep.poseSet = 'crouch';
+  bhv.__setSleep('local-glm-girl', true, 'loop');
+  an.enter('running', 1000, true);   // 先让动画处于非 idle，确认静态分支确实把它钉回 idle
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(extCalls, 0, '映射到了 sleep-crouch-loop 但扩展动作未挂载：不调 enterExt');
+  assert.equal(an.name, 'idle', '钉静态 idle');
+  assert.equal(actor.bhvSleepStatic, true, '静态标记置位（醒来归还的依据）');
+  assert.ok(!actor.bhvSleepExt, '未占用扩展睡姿');
+  an.attachExtActions(GLM_EXT.actionFrames);   // 位图就绪
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(extCalls, 1, '挂载后下一拍切到扩展睡姿');
+  assert.equal(an.name, 'sleep-crouch-loop');
+  assert.equal(actor.bhvSleepExt, 'sleep-crouch-loop');
+  bhv.__setSleep('local-glm-girl', false, 'awake');
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(actor.bhvSleepExt, '');
+  assert.equal(actor.bhvSleepStatic, false);
+  h.ctx.zuMascotDispose();
+});

@@ -181,6 +181,19 @@ function petChatCreate(ctx) {
   }
 
   function readHistDoc(file) {
+    /* 读前限界：写侧恒按 PET_CHAT_FILE_MAX_BYTES 截断，磁盘上更大的文件只可能是异常遗留——
+     * 不整读进内存，按损坏处理（备份留证、从空开始） */
+    let st;
+    try { st = petChatFs.statSync(file); } catch (e0) {
+      if (e0 && e0.code === "ENOENT") return null;
+      throw petChatFail("io_error", "chat read");
+    }
+    if (!st.isFile()) throw petChatFail("io_error", "chat read");
+    if (st.size > PET_CHAT_FILE_MAX_BYTES) {
+      try { petChatFs.renameSync(file, file + ".corrupt-" + now()); } catch (e1) { }
+      log("pet chat history oversized; backed up, starting fresh");
+      return null;
+    }
     let text;
     try { text = petChatFs.readFileSync(file, "utf8"); } catch (e) {
       if (e && e.code === "ENOENT") return null;
@@ -580,6 +593,8 @@ function petChatCreate(ctx) {
    * 故实际生效语义 = 取消本窗全部）。 */
   function handleChatCancel(req, wc, reply) {
     const wcId = wcIdOf(wc);
+    /* 窗口身份缺席不退化成「取消全部窗口在途」：按非法请求拒绝（真实桥恒带 wc.id） */
+    if (wcId === null || wcId === "") return failReply(reply, petChatFail("invalid"));
     let cancelled = false;
     sends.forEach(function (t) {
       if (wcId === null || t.wcId === wcId) { try { t.controller.abort(); cancelled = true; } catch (e) { } }
