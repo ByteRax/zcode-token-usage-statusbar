@@ -31,7 +31,7 @@
 
 - 数据目录独立：`~/.zcode/zusage-accounts/`（`ZUSAGE_ACCOUNTS_DIR` 可覆盖，须为专用目录），与 zcode-account-hub 插件的数据互不读写。
 - 只允许当前用户访问。Windows 上只在数据目录根设一次「仅当前用户」的可继承 ACL（每进程一次 PowerShell，路径经环境变量与 `-LiteralPath` 传入，脚本不含任何外部字符串），子目录与文件靠继承，已有的快照、手填 Key、备份和缓存随之纳入保护；POSIX 目录 0700、文件 0600。
-- ACL 的 PowerShell 异步执行（`execFile`），不阻塞主线程：同步冷启每次 1.5–2 秒，期间已发出的凭据读句柄关不上，宿主 OAuth 写 `credentials.json`（`renameWithRetry` 总预算约 1.55 秒）会全部 `EPERM`（issue #638）。收紧失败只记日志并继续（数据目录默认继承用户 profile 的私有 ACL，与 pet-library 同款取舍），也不在同一进程内重试——重试只会把主线程阻塞再放大一遍。
+- ACL 的 PowerShell 在 profile 下的数据目录（默认 `~/.zcode/zusage-accounts`）异步执行（`execFile`），不阻塞主线程：同步冷启每次 1.5–2 秒，期间已发出的凭据读句柄关不上，宿主 OAuth 写 `credentials.json`（`renameWithRetry` 总预算约 1.55 秒）会全部 `EPERM`（issue #638）。这类目录默认继承用户 profile 的私有 ACL，收紧失败只记日志并继续（与 pet-library 同款取舍），也不在同一进程内重试——重试只会把主线程阻塞再放大一遍。`ZUSAGE_ACCOUNTS_DIR` 指向 profile 外时没有可继承的 ACL，仍走同步 fail-closed（收紧失败即拒绝使用账号管家），自定义目录须预置「仅当前用户」权限。
 - 非主实例不初始化账号管家：宿主在入口顶部 `requestSingleInstanceLock()` 后对深链（`zcode://oauth/callback`）拉起的第二实例 `app.quit()`，但插件注入行在入口尾部仍会执行；`app.hasSingleInstanceLock()` 为 false 时所有账号管家路径按未启用降级（零定时器、零密钥预热、零凭据读取、零 ACL 子进程）。
 - 不改动宿主文件（`credentials.json`、`setting.json`）的 ACL：替换它们的临时文件建在宿主目录内、继承宿主目录的权限，与宿主自己写出的文件同级保护。取舍：用户曾手工把某个宿主文件的权限收得比所在目录更严时，替换后回到目录默认权限（宿主自己重写该文件也是同样结果）。
 - 对账补齐套餐家族前对 `setting.json` 做写前读回比对，宿主恰在此刻写设置就放弃本次补齐，下次启用再试。

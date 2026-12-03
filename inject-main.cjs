@@ -38,7 +38,8 @@ try {
 let accountRemote = null;
 globalThis.__zusageRemoteLogin = async () => {
   try {
-    if (readCfgCached().account_hub_enabled !== true) return undefined;
+    // 非主实例（深链短命实例）同样不读凭据：账号管家整体按未启用降级（issue #638）
+    if (readCfgCached().account_hub_enabled !== true || !ahPrimaryInstance()) return undefined;
     if (!accountRemote) {
       accountRemote = require("./account-remote.cjs");
       accountRemote.init({ readCfg: readCfgCached, log: LOG, core: accountCore });
@@ -4458,7 +4459,8 @@ async function handleAccountHubRequest(req, wc) {
     respond(Object.assign({ ok: true }, ahFrame()));
     return;
   }
-  // 开关自身不受 disabled 门拦截——它是唯一解锁入口（否则开了立即被门弹回，死循环）
+  // 开关自身不受 disabled 门拦截——它是唯一解锁入口（否则开了立即被门弹回，死循环）。
+  // 非主实例没有渲染端、不产生这条请求；真到达时写 config.json 也无害（下次主实例启动即生效）。
   if (req.action === "account-hub-set" && req.key === "enabled" && accountCore && accountQuota) {
     if (typeof req.value !== "boolean") { respond({ ok: false, error: "启用开关须为布尔值" }); return; }
     await setAccountHubConfig({ account_hub_enabled: req.value }, wc, req.requestId);

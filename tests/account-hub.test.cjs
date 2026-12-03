@@ -575,12 +575,14 @@ test("atomicWrite opens its temp file exclusively and retries a transient Window
   assert.deepEqual(fs.readdirSync(core.DATA_DIR).filter((name) => name.endsWith(".tmp")), []);
 });
 
-/* Windows ACL：execFile 在模块加载时被解构捕获，替身要装在重新加载模块之前。
- * 平台也临时改成 win32：ACL 分支只在 Windows 上走，但契约（异步、只设一次、失败不阻塞）
- * 与平台无关，macOS / Linux 的 CI 也要能跑到。 */
-function aclFixture(t, exec) {
+/* Windows ACL：execFile / execFileSync 在模块加载时被解构捕获，替身要装在重新加载模块之前。
+ * 平台也临时改成 win32：ACL 分支只在 Windows 上走，但契约（profile 下异步、自定义目录 fail-closed、
+ * 只设一次）与平台无关，macOS / Linux 的 CI 也要能跑到。 */
+function aclFixture(t, exec, { customDir = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-account-acl-"));
-  const env = { ZCODE_DESKTOP_HOME_DIR: path.join(root, "home"), ZUSAGE_ACCOUNTS_DIR: path.join(root, "accounts") };
+  const home = path.join(root, "home");
+  // 默认目录在 profile 下（继承私有 ACL）；customDir 时指向 profile 外（没有可继承的 ACL）
+  const env = { ZCODE_DESKTOP_HOME_DIR: home, ZUSAGE_ACCOUNTS_DIR: customDir ? path.join(root, "custom-accounts") : path.join(home, "zusage-accounts") };
   const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
   const platform = Object.getOwnPropertyDescriptor(process, "platform");
@@ -588,12 +590,18 @@ function aclFixture(t, exec) {
   const modules = ["../account-core.cjs", "../account-quota.cjs"];
   for (const m of modules) delete require.cache[require.resolve(m)];
   const spawns = [];
+  const syncSpawns = [];
   const spy = t.mock.method(require("child_process"), "execFile", (program, args, options, done) => {
     spawns.push([program, args, options]);
     return exec(program, args, options, done);
   });
+  const syncSpy = t.mock.method(require("child_process"), "execFileSync", (program, args, options) => {
+    syncSpawns.push([program, args, options]);
+    throw new Error("fixture: sync powershell blocked");
+  });
   t.after(() => {
     spy.mock.restore();
+    syncSpy.mock.restore();
     Object.defineProperty(process, "platform", platform);
     for (const [key, value] of Object.entries(before)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
@@ -603,10 +611,10 @@ function aclFixture(t, exec) {
   });
   const core = require(modules[0]);
   fs.mkdirSync(path.dirname(core.CREDENTIALS_FILE), { recursive: true });
-  return { core, spawns, modules };
+  return { core, spawns, syncSpawns, modules };
 }
 
-test("a Windows ACL failure is logged instead of blocking the account hub", async (t) => {
+test("a Windows ACL failure under the profile is logged instead of blocking the account hub", async (t) => {
   const { core, spawns } = aclFixture(t, (_program, _args, _options, done) => { done(new Error("fixture: powershell blocked")); });
   const errors = [];
   t.mock.method(console, "error", (...args) => { errors.push(args); });
@@ -618,6 +626,15 @@ test("a Windows ACL failure is logged instead of blocking the account hub", asyn
   // 失败也不重试：重试只会把 1.5–2 秒的主线程阻塞再放大一遍
   core.ensureDataDir();
   assert.equal(spawns.length, 1);
+});
+
+test("a custom data directory outside the profile keeps the Windows ACL fail-closed", (t) => {
+  const { core, spawns, syncSpawns } = aclFixture(t, (_program, _args, _options, done) => { done(); }, { customDir: true });
+  // 自定义目录没有可继承的私有 ACL：收紧失败必须拦下，不能静默写出其他用户可读的数据
+  assert.throws(() => core.ensureDataDir(), /无法保护账号数据的 Windows 文件权限/);
+  assert.equal(syncSpawns.length, 1);
+  assert.equal(spawns.length, 0);
+  assert.equal(syncSpawns[0][0].endsWith("powershell.exe"), true);
 });
 
 test("the Windows data-directory ACL is set once per process, never per file and never on host files", (t) => {
