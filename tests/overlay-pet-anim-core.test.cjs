@@ -42,7 +42,7 @@ test('ids cover every data-pose button in the mascot settings preview', () => {
 test('categories partition ids exactly', () => {
   const ctx = loadCtx();
   const cats = { ...ctx.zuPetAnim.categories };
-  for (const key of ['daily', 'work', 'balance', 'interact', 'sleep', 'exclusive']) {
+  for (const key of ['dailyLife', 'work', 'balance', 'interact', 'sleep', 'exclusive']) {
     assert.ok(Array.isArray(cats[key]) && cats[key].length > 0, 'category ' + key + ' present');
   }
   const union = [...new Set([].concat(...Object.values(cats)))].sort();
