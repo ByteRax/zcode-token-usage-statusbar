@@ -72,7 +72,7 @@ function petCenterLibState() {
 function petCenterClearChildren(el) {
   if (!el) return;
   // el.children 是 HTMLCollection（有 length/下标，没有数组方法）：先转成静态数组再遍历。直接 .slice()
-  // 在真实 DOM 里抛 TypeError；迷你 DOM 夹具把 children 做成数组，测不出（v581 真机：「预览对象」下拉恒空）
+  // 在真实 DOM 里抛 TypeError；迷你 DOM 夹具把 children 做成数组，测不出（v586 真机：「预览对象」下拉恒空）
   var cs = el.children ? Array.prototype.slice.call(el.children) : [];
   for (var i = 0; i < cs.length; i++) { try { if (cs[i] && cs[i].remove) cs[i].remove(); } catch (e) { } }
   try { el.textContent = ""; } catch (e2) { }
@@ -561,7 +561,7 @@ function petCenterSleepDlg(key, anchorEl) {
 /* ---------- 预览 pane：solo 应用与 fixture ---------- */
 /* 舞台 actor 的 data-species：原生 = 种类名（glm/cat/cowboy…），第三方 = 库包键；下拉的值是身份键
  * （native:g|c|k|d|w|m 或库包键）。两边不是同一套名字——拿阵容键直接比种类名，原生永远匹配不上
- * （v581 真机缺陷）。种类名 ↔ 键只用 05-pixel-mascot.js 的唯一映射表，本分片不另抄一份。 */
+ * （v586 真机缺陷）。种类名 ↔ 键只用 05-pixel-mascot.js 的唯一映射表，本分片不另抄一份。 */
 function petCenterNativeTable() {
   return typeof ZU_MASCOT_PETKEY_NATIVE !== "undefined" ? ZU_MASCOT_PETKEY_NATIVE : null;
 }
@@ -595,7 +595,7 @@ function petCenterObserveStage(stage) {
       var st = zuPetCenterObsStage;
       if (!st || st.isConnected === false) { if (zuPetCenterObs) { try { zuPetCenterObs.disconnect(); } catch (e1) { } zuPetCenterObs = null; } return; }
       // 回调只走幂等的 petCenterSoloSync：不能清框再重建——那会改舞台子节点、再次触发本观察器，
-      // 页面陷入死循环（v581 真机：选中未上场素材后渲染进程 100%+ CPU 卡死）
+      // 页面陷入死循环（v586 真机：选中未上场素材后渲染进程 100%+ CPU 卡死）
       petCenterSoloSync(st);
     });
     zuPetCenterObs.observe(stage, { childList: true });

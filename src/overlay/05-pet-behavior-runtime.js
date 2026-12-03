@@ -249,7 +249,7 @@
       var ar = anchorEl.getBoundingClientRect();
       if (!sr || !ar) return;
       var bw = el.offsetWidth || 120, bh = el.offsetHeight || 30;
-      // 贴可见头顶（v581）：底边停在头顶上方 6px。停靠舞台只有伙伴盒子那么高，气泡要溢出到舞台上方
+      // 贴可见头顶（v586）：底边停在头顶上方 6px。停靠舞台只有伙伴盒子那么高，气泡要溢出到舞台上方
       //（舞台 overflow:visible），所以上界看视口而不是舞台顶——只有连视口上沿都放不下才下翻到伙伴下方
       var head = typeof zuMascotHeadTop === "function" ? +zuMascotHeadTop(actor) : 0;
       if (!isFinite(head) || head < 0) head = 0;

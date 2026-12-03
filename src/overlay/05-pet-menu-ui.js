@@ -5,7 +5,7 @@
  * 定位按 anchorRect（指针坐标或元素 rect）先右下、底部溢出上翻、右侧溢出左翻、四周 8px 钳制；
  * 键盘：↑/↓/Home/End 在当前层可启用条目间循环、→ 开子菜单、← 收回、Enter/Space 选择、
  * Esc 逐级关闭、Tab 关闭，焦点归还 opener；外点 pointerdown / window resize 关闭。
- * 滚动条只在滚动时显示（v581）：空闲时滑块透明，滚动区收到 scroll 即加 .zu-pet3-scrolling，最后一次滚动
+ * 滚动条只在滚动时显示（v586）：空闲时滑块透明，滚动区收到 scroll 即加 .zu-pet3-scrolling，最后一次滚动
  * 800ms 后撤销；指针按在菜单内（拖滑块/按轨道）期间不隐藏。
  * 根 .zu-pet3-menu 挂 body：ZU_UI_ROOTS/no-drag/启动自清/OWN_LAYER_SEL 等九处登记归主 Agent
  * （roles/B-integration.md）；JS 侧先带内联 no-drag 兜底（同 .zu-pet-lib-dlg 先例）。
@@ -250,7 +250,7 @@ function zuPetMenuClose(restoreFocus) {
   if (st && typeof st.onClose === "function") { try { st.onClose(); } catch (eC) { } }
   return !!(root || st);
 }
-/* ---------- 滚动条显隐（v581）：滚动时显示滑块，停手 800ms 隐藏 ---------- */
+/* ---------- 滚动条显隐（v586）：滚动时显示滑块，停手 800ms 隐藏 ---------- */
 function petMenuScrollClear() {
   var win = petMenuWin();
   if (zuPetMenuScrollTimer && win) { try { win.clearTimeout(zuPetMenuScrollTimer); } catch (e) { } }

@@ -731,7 +731,7 @@ test('integration: first bhv-get is watchdog-free (ms=0); lost reply re-issued b
   assert.equal(client.pending.length, 0, '已加载后不再读');
 });
 
-/* ---------- 气泡贴可见头顶（v581，specs/smart-pet-behavior.md §4） ---------- */
+/* ---------- 气泡贴可见头顶（v586，specs/smart-pet-behavior.md §4） ---------- */
 /* 真机几何（2026-12-04，1490×958）：停靠舞台 [381,340,1043,56] 与伙伴盒子同高，待机精灵只占盒子下半段 */
 const DOCK_STAGE = { left: 381, top: 340, width: 1043, height: 56 };
 const DOCK_ACTOR = { left: 814, top: 341, width: 72, height: 56, bottom: 397, right: 886 };
@@ -803,7 +803,7 @@ test('bubble flips below only when it would cross the viewport top (free-dock st
   assert.equal(run(100, 49), '65px', '两行气泡同样贴头顶：100 + 20 − 49 − 6');
 });
 
-/* ---------- 气泡被舞台重填摘掉后的自愈（v581 实机发现：热重载后配置帧到达触发重填，工作泡消失且同事件不再出现） ---------- */
+/* ---------- 气泡被舞台重填摘掉后的自愈（v586 实机发现：热重载后配置帧到达触发重填，工作泡消失且同事件不再出现） ---------- */
 /* 模拟 zuMascotPopulateStage 的 rec.stage.innerHTML = ""：舞台全部子节点被摘掉（真实 DOM 语义：parentNode 置空） */
 function wipeStage(h) {
   h.stage.children.slice().forEach((c) => { c.parentNode = null; });

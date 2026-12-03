@@ -1089,7 +1089,7 @@ test('v566: a dialog pinned near the window top hides the stage via polite', () 
   h.ctx.document.querySelectorAll = realQSA;
 });
 
-test('zuMascotDraw returns the topmost painted row and zuMascotHeadTop feeds the bubble anchor (v581)', () => {
+test('zuMascotDraw returns the topmost painted row and zuMascotHeadTop feeds the bubble anchor (v586)', () => {
   const h = createHarness({ mascotRoster: { g: 1 } });
   h.ctx.zuMascotBoot();
   h.ctx.zuMascotNotify(h.composer);
