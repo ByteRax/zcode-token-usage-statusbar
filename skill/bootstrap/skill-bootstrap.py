@@ -90,7 +90,10 @@ def install(path,digest,root,apply=False,update=False):
                     expected='/private'+norm;break
         if str(resolved)!=expected:raise ValueError('Skill directory symlink is not allowed')
     root=resolved;dest=root/NAME;lock=root/('.'+NAME+'.lock')
-    fd=os.open(str(lock),os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.close(fd)
+    # 上次安装被硬杀（断电/SIGKILL）会留下锁：点名词路径给可行动诊断；不自动删除是既有纪律
+    try:fd=os.open(str(lock),os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+    except FileExistsError:raise SystemExit('install lock exists (previous install was killed?): '+str(lock)+' - confirm no concurrent install, delete it manually, retry')
+    os.close(fd)
     stage=backup=None
     try:
         if any(x.name.casefold()==NAME.casefold() and x.name!=NAME for x in root.iterdir()):raise ValueError('Case collision')
