@@ -1866,8 +1866,31 @@
       var dx = ev.clientX - dragSt.x, dy = ev.clientY - dragSt.y;
       if (!dragSt.moved && Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
       dragSt.moved = true;
-      habOff.x = dragSt.ox + dx; habOff.y = dragSt.oy + dy;
-      wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
+      var nx = dragSt.ox + dx, ny = dragSt.oy + dy;
+      wrap.style.transform = "translate(" + nx + "px," + ny + "px)";
+      /* v563 约束：不能进输入框文字区（找到宿主 contenteditable/textarea 则推出去） */
+      try {
+        var host = rec.stage ? rec.stage.parentElement : null;
+        var inputEl = null;
+        while (host && host !== document.body && !inputEl) {
+          inputEl = host.querySelector("[contenteditable='true'],textarea,input[type='text']");
+          if (!inputEl) host = host.parentElement;
+        }
+        if (inputEl) {
+          var hr = wrap.getBoundingClientRect(), ir = inputEl.getBoundingClientRect();
+          if (hr.right > ir.left && hr.left < ir.right && hr.bottom > ir.top && hr.top < ir.bottom) {
+            var pL = hr.right - ir.left, pR = ir.right - hr.left, pU = hr.bottom - ir.top, pD = ir.bottom - hr.top;
+            var minP = pL;
+            if (pR < minP) minP = pR;
+            if (pU < minP) minP = pU;
+            if (pD < minP) minP = pD;
+            if (minP === pL) nx -= pL; else if (minP === pR) nx += pR;
+            else if (minP === pU) ny -= pU; else ny += pD;
+            wrap.style.transform = "translate(" + nx + "px," + ny + "px)";
+          }
+        }
+      } catch (eH) { }
+      habOff.x = nx; habOff.y = ny;
     };
     var habUp = function (ev) {
       try { wrap.releasePointerCapture(ev.pointerId); } catch (e) { }
