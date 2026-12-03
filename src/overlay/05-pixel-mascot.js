@@ -2068,6 +2068,11 @@
             : (isSprite && typeof petLibToggleKey !== "function") ? (bhvLangEn ? "Needs a newer host build" : "该能力需更新主进程后可用") : ""
         }
       ];
+      // 先收旧菜单再让位：旧实例的 onClose 还原它自己的 rec；若留给 open() 内部做单例替换，这次还原会晚于
+      // 新实例的让位——同舞台两只伙伴时正好把新让位冲掉（菜单开着却恢复巡逻、行为侧以为菜单已关）
+      if (typeof zuPetMenu !== "undefined" && zuPetMenu && typeof zuPetMenu.isOpen === "function" && typeof zuPetMenu.close === "function") {
+        try { if (zuPetMenu.isOpen()) zuPetMenu.close(false); } catch (eMc0) { }
+      }
       rec.menuYield = true;   // D §2：巡逻/碰撞静止障碍让位门
       if (typeof zuMascotCancelAllDrags === "function") { try { zuMascotCancelAllDrags(true); } catch (eCd) { } }
       try { zuPetBhv.menuOpen(rec, true); } catch (eBh0) { }
@@ -2081,6 +2086,7 @@
           subtitle: bhvAsleep ? (bhvLangEn ? "Sleeping" : "睡觉中") : bhvPk,
           items: bhvItems,
           opener: openerEl || null,
+          onClose: function () { zuMascotMenuYieldRestore(rec, actor); },   // Esc/外点/resize/选中/单例替换都即时还原
           onSelect: function (id) {
             try {
               if (id === "chat") {
@@ -2137,15 +2143,10 @@
         });
       } catch (eOp) { }
       if (bhvMenu && typeof bhvMenu.close === "function") {
-        // 包装 handle.close 立即还原（选中/Esc 内部路径不经这里，由 MenuYieldSync 每拍对账兜底）
+        // 包装 handle.close 立即还原（菜单内部路径由 onClose 钩子即时还原；MenuYieldSync 每拍对账只做兜底）
         var bhvClose0 = bhvMenu.close;
         bhvMenu.close = function (restoreFocus) {
-          if (zuMascotMenuRec === rec) {
-            try { zuPetBhv.menuOpen(rec, false); } catch (eBh2) { }
-            rec.menuYield = false;
-            zuMascotMenuRec = null;
-            if (zuMascotMenuActor === actor) zuMascotMenuActor = null;
-          }
+          zuMascotMenuYieldRestore(rec, actor);
           return bhvClose0.call(bhvMenu, restoreFocus);
         };
       }
@@ -2186,15 +2187,9 @@
         // 菜单打开期间 actor 被销毁：菜单不认识 actor 生命周期，这里代为关闭（B-integration §6 要点 4）
         if (zuMascotMenuActor === actor && typeof zuPetMenu !== "undefined" && zuPetMenu &&
             typeof zuPetMenu.close === "function") {
+          var menuRec = zuMascotMenuRec;
           try { zuPetMenu.close(false); } catch (eMc) { }
-          if (zuMascotMenuRec) {
-            if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.menuOpen === "function") {
-              try { zuPetBhv.menuOpen(zuMascotMenuRec, false); } catch (eBm) { }
-            }
-            zuMascotMenuRec.menuYield = false;
-            zuMascotMenuRec = null;
-          }
-          zuMascotMenuActor = null;
+          zuMascotMenuYieldRestore(menuRec, actor);   // 菜单缺席/关闭抛错时仍还原（onClose 已还原过则这里空转）
         }
         try { el.removeEventListener("pointerdown", onDown); } catch (e) { }
         try { el.removeEventListener("contextmenu", onContextMenu); } catch (e) { }
@@ -2606,17 +2601,27 @@
 
   function zuMascotBhvSpriteAnim(rec, actor, now) {
     // 一次性动画消费（H §3，sprite 侧）：扩展动作走 animator.enterExt，标准行走 resolve 规格回退行；
-    // enter/enterExt 会重置帧序号，按 animId 记忆避免每拍重入场（同 id 连点在 TTL 内不重播，接口缺口见 report）。
+    // enter/enterExt 会重置帧序号，按请求身份记忆避免每拍重入场——同一请求只入场一次，
+    // 同 animId 的新请求（TTL 内连点同一动作、额度同档连发）照常重播。
     if (rec.isPreview || actor.dragging || actor.flying) return;
     var an = actor.adapter && actor.adapter.animator;
     if (!an) return;
     var id = null;
+    var seenKey = null;
     try {
-      if (typeof zuPetBhv === "undefined" || !zuPetBhv || typeof zuPetBhv.pickAnim !== "function") return;
-      id = zuPetBhv.pickAnim(rec, actor, now);
+      if (typeof zuPetBhv === "undefined" || !zuPetBhv) return;
+      if (typeof zuPetBhv.pickAnimReq === "function") {
+        var preq = zuPetBhv.pickAnimReq(rec, actor, now);
+        if (!preq || typeof preq.animId !== "string") return;
+        id = preq.animId;
+        seenKey = typeof preq.id === "number" ? "r" + preq.id : preq.animId;
+      } else if (typeof zuPetBhv.pickAnim === "function") {
+        id = zuPetBhv.pickAnim(rec, actor, now);
+        seenKey = id;
+      } else return;
     } catch (ePk2) { return; }
     if (!id) return;
-    if (actor.bhvAnimSeen && actor.bhvAnimSeen.id === id) return;
+    if (actor.bhvAnimSeen && actor.bhvAnimSeen.id === seenKey) return;
     var fired = false;
     try {
       if (an.extActions && an.extActions[id]) fired = !!an.enterExt(id, now, false);
@@ -2628,7 +2633,7 @@
         else if (rn && typeof ZU_PET_ROWS === "object" && ZU_PET_ROWS[rn]) { an.enter(rn, now, true); fired = true; }
       }
     } catch (eAe) { }
-    if (fired) actor.bhvAnimSeen = { id: id, at: now };
+    if (fired) actor.bhvAnimSeen = { id: seenKey, anim: id, at: now };
   }
 
   function zuMascotBhvSpriteSleep(rec, actor, now) {
@@ -2665,9 +2670,19 @@
     }
   }
 
+  function zuMascotMenuYieldRestore(rec, actor) {
+    // 菜单关闭还原（§5）：该次打开让出的行为门与让位标记即时归还。按打开实例的 rec/actor 还原，
+    // 不依赖全局引用仍指向它（单例替换时新菜单已就位，旧实例的 onClose 仍要还原旧 rec）。
+    if (!rec) return;
+    try { if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.menuOpen === "function") zuPetBhv.menuOpen(rec, false); } catch (eMr) { }
+    rec.menuYield = false;
+    if (zuMascotMenuRec === rec) zuMascotMenuRec = null;
+    if (zuMascotMenuActor === actor) zuMascotMenuActor = null;
+  }
+
   function zuMascotMenuYieldSync() {
-    // 菜单让位对账（§5）：B 的内部关闭路径（Esc/外点/resize/选中）不经 open() 返回的 handle，
-    // 这里每拍核对 isOpen()，菜单已关则还原 menuOpen(false) 与全部 rec.menuYield。
+    // 菜单让位对账（§5）兜底：正常关闭已由 onClose 钩子即时还原；菜单门面缺席、打开失败或钩子抛错时，
+    // 这里每拍核对 isOpen()，菜单已关则还原 menuOpen(false) 与残留的 rec.menuYield。
     if (typeof zuPetMenu !== "undefined" && zuPetMenu && typeof zuPetMenu.isOpen === "function") {
       var open = false;
       try { open = !!zuPetMenu.isOpen(); } catch (eIo) { }
@@ -3516,7 +3531,7 @@
     if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.tick === "function") {
       try { zuPetBhv.tick(Date.now()); } catch (eBh) { }   // 行为总拍：气泡仲裁/TTL/碎碎念/梦话/睡眠相位推进（C §1b）
     }
-    zuMascotMenuYieldSync();   // 菜单让位对账：B 的内部关闭路径不经 handle.close（C §5）
+    zuMascotMenuYieldSync();   // 菜单让位对账兜底：onClose 钩子未还原的残留（C §5）
     if (zuMascotStages && zuMascotIsEnabled()) {
       zuMascotPetWatchStart();   // 能力旗标可能在 Boot 之后到达，这里幂等补启
       zuMascotFreeTick();

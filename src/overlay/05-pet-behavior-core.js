@@ -263,7 +263,8 @@
     return true;
   }
 
-  function zuPetBhvAnimPick(reqs, ctx, now) {
+  // 选中请求整体返回（带 id/createdAt 请求身份）：消费方按请求 id 记忆「已入场」，同 animId 的新请求仍可重播
+  function zuPetBhvAnimPickReq(reqs, ctx, now) {
     var best = null, bestRank = 0;
     for (var i = 0; i < reqs.length; i++) {
       var r = reqs[i];
@@ -274,6 +275,11 @@
         best = r; bestRank = rank;
       }
     }
+    return best;
+  }
+
+  function zuPetBhvAnimPick(reqs, ctx, now) {
+    var best = zuPetBhvAnimPickReq(reqs, ctx, now);
     return best ? best.animId : null;
   }
 

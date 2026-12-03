@@ -283,6 +283,72 @@ test('外点 pointerdown 与 window resize 关闭；关闭后监听摘除', () =
   ctx.zuPetMenu.close();
 });
 
+/* ---------- onClose 钩子 ---------- */
+test('onClose：handle.close / Esc / Tab / 外点 / resize / 选中 / 单例替换 每条关闭路径同步通知一次；无菜单不通知、重复 close 不重复', () => {
+  const ctx = mkCtx(); load(ctx);
+  const fired = [];
+  const opener = mkEl('button');
+  const mk = (tag) => ({ anchorRect: { left: 0, top: 0 }, title: 'T', opener, items: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], onSelect() {}, onClose() { fired.push(tag); } });
+  const outside = () => (ctx.__doc.listeners.pointerdown || []).slice().forEach((f) => f({ target: mkEl('div') }));
+  const resize = () => (ctx.__win.listeners.resize || []).slice().forEach((f) => f({}));
+
+  assert.equal(ctx.zuPetMenu.close(), false, '无菜单：close 返回 false');
+  assert.deepEqual(fired, [], '无菜单不通知');
+
+  ctx.zuPetMenu.open(mk('handle')).close();
+  assert.deepEqual(fired, ['handle'], 'handle.close');
+  ctx.zuPetMenu.open(mk('facade'));
+  ctx.zuPetMenu.close();
+  assert.deepEqual(fired, ['handle', 'facade'], '门面 close');
+  ctx.zuPetMenu.open(mk('esc'));
+  dispatchDocKey(ctx, 'Escape');
+  assert.deepEqual(fired, ['handle', 'facade', 'esc'], 'Esc');
+  ctx.zuPetMenu.open(mk('tab'));
+  dispatchDocKey(ctx, 'Tab');
+  assert.deepEqual(fired, ['handle', 'facade', 'esc', 'tab'], 'Tab');
+  ctx.zuPetMenu.open(mk('outside'));
+  outside();
+  assert.deepEqual(fired, ['handle', 'facade', 'esc', 'tab', 'outside'], '外点');
+  ctx.zuPetMenu.open(mk('resize'));
+  resize();
+  assert.deepEqual(fired, ['handle', 'facade', 'esc', 'tab', 'outside', 'resize'], 'resize');
+  ctx.zuPetMenu.open(mk('select'));
+  dispatchDocKey(ctx, 'ArrowDown');
+  dispatchDocKey(ctx, 'Enter');
+  assert.deepEqual(fired, ['handle', 'facade', 'esc', 'tab', 'outside', 'resize', 'select'], '选中条目');
+  ctx.zuPetMenu.close();
+  assert.equal(fired.length, 7, '已关后再 close 不重复通知');
+
+  // 单例替换：open() 内部先关旧实例 → 旧实例的 onClose 先通知，新实例的留到它自己关闭
+  ctx.zuPetMenu.open(mk('old'));
+  ctx.zuPetMenu.open(mk('new'));
+  assert.equal(ctx.zuPetMenu.isOpen(), true, '新菜单开着');
+  assert.deepEqual(fired.slice(-1), ['old'], '替换时只通知旧实例');
+  ctx.zuPetMenu.close();
+  assert.deepEqual(fired.slice(-2), ['old', 'new']);
+});
+
+test('onClose：非函数忽略；抛错不影响关闭与焦点归还；钩子在菜单已摘除后调用', () => {
+  const ctx = mkCtx(); load(ctx);
+  const opener = mkEl('button');
+  ctx.zuPetMenu.open({ anchorRect: { left: 0, top: 0 }, title: 'T', opener, items: [{ id: 'a', label: 'A' }], onSelect() {}, onClose: 'nope' });
+  assert.equal(ctx.zuPetMenu.close(), true, '非函数 onClose 照常关闭');
+  let sawOpen = null, calls = 0;
+  const h = ctx.zuPetMenu.open({
+    anchorRect: { left: 0, top: 0 }, title: 'T', opener, items: [{ id: 'a', label: 'A' }], onSelect() {},
+    onClose() { calls++; sawOpen = ctx.zuPetMenu.isOpen(); throw new Error('hook boom'); },
+  });
+  assert.doesNotThrow(() => h.close());
+  assert.equal(calls, 1);
+  assert.equal(sawOpen, false, '钩子调用时 isOpen 已为 false（调用方在钩子里重新 open 不会被随后的清理误伤）');
+  assert.equal(ctx.zuPetMenu.isOpen(), false);
+  assert.equal(ctx.__doc.activeElement, opener, '抛错的钩子不影响焦点归还');
+  assert.equal((ctx.__doc.listeners.keydown || []).length, 0, 'keydown 监听已摘');
+  assert.equal((ctx.__doc.listeners.pointerdown || []).length, 0, 'pointerdown 监听已摘');
+  assert.equal((ctx.__win.listeners.resize || []).length, 0, 'resize 监听已摘');
+  assert.equal(ctx.zuPetMenuEl, null, '菜单根已摘');
+});
+
 /* ---------- 定位：翻转与钳制 ---------- */
 test('定位：右下溢出上翻/左翻，越界钳 8px', () => {
   const ctx = mkCtx(); load(ctx);   // win 400x420，root 120x100（桩默认）

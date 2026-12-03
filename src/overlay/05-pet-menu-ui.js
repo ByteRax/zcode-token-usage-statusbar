@@ -14,7 +14,7 @@ var zuPetMenuEl = null;      /* 菜单根 .zu-pet3-menu（打开期间挂 body�
 var zuPetMenuList = null;    /* 一级条目滚动容器 */
 var zuPetMenuSub = null;     /* 当前展开的二级容器（无展开为 null） */
 var zuPetMenuParentBtn = null; /* 展开子菜单的父条目 */
-var zuPetMenuState = null;   /* { items, onSelect, opener } */
+var zuPetMenuState = null;   /* { items, onSelect, opener, onClose } */
 var petMenuOpener = null;    /* 打开时的焦点元素，关闭时归还 */
 function petMenuDoc() { return typeof document !== "undefined" ? document : null; }
 function petMenuWin() { return typeof window !== "undefined" ? window : null; }
@@ -195,7 +195,9 @@ function zuPetMenuOpen(opts) {
   });
   doc.body.appendChild(root);
   zuPetMenuEl = root;
-  zuPetMenuState = { items: o.items || [], onSelect: o.onSelect, opener: o.opener || null };
+  /* onClose：菜单任何路径关闭（handle.close / Esc / 外点 / Tab / resize / 选中 / 单例替换 / 旧代收尾）都同步通知一次，
+   * 调用方不必再靠轮询 isOpen() 对账；抛错不影响关闭 */
+  zuPetMenuState = { items: o.items || [], onSelect: o.onSelect, opener: o.opener || null, onClose: typeof o.onClose === "function" ? o.onClose : null };
   petMenuOpener = o.opener || (doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : null);
   petMenuPosition(o.anchorRect);
   try { root.focus(); } catch (eF) { }
@@ -224,6 +226,7 @@ function zuPetMenuClose(restoreFocus) {
   if (restoreFocus !== false && opener && typeof opener.focus === "function") {
     try { opener.focus(); } catch (e2) { }
   }
+  if (st && typeof st.onClose === "function") { try { st.onClose(); } catch (eC) { } }
   return !!(root || st);
 }
 function petMenuOnKey(e) {

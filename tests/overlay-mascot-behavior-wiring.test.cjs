@@ -132,11 +132,13 @@ function makeFakeBhv(ctx) {
   const sleeps = {};   // petKey -> { asleep, phase }
   const cfgDoc = { sleep: { poseSet: 'default' }, pets: {} };
   let pickAnimId = null;
+  let pickAnimSeq = 0;   // 每次设置 = 一次新请求（真实运行时 requestAnim 每次发新的 req.id）
   const bhv = {
     __calls: calls,
     __sleeps: sleeps,
     __cfg: cfgDoc,
-    __setPickAnim(v) { pickAnimId = v; },
+    __setPickAnim(v) { pickAnimId = v; pickAnimSeq++; },
+    __reRequestAnim() { pickAnimSeq++; },   // 同 animId 再请求一次
     __setSleep(pk, asleep, phase) { sleeps[pk] = { asleep, phase: phase || (asleep ? 'loop' : 'awake') }; },
     cfg() { return cfgDoc; },
     onCfg() { return () => {}; },
@@ -158,6 +160,7 @@ function makeFakeBhv(ctx) {
     say(rec, actor, kind, text, opts) { calls.say.push({ rec, actor, kind, text, opts }); return {}; },
     requestAnim(rec, pk, animId, ttlMs, opts) { calls.requestAnim.push({ rec, pk, animId, ttlMs, opts }); return { cancel() {} }; },
     pickAnim(rec, actor, now) { return pickAnimId; },
+    pickAnimReq(rec, actor, now) { return pickAnimId ? { id: pickAnimSeq, animId: pickAnimId, kind: 'manual', createdAt: 0, expiresAt: Infinity } : null; },
     tick(now) { calls.tick.push(now); },
     dispose() { calls.dispose++; },
     previewSet() {},
@@ -165,21 +168,31 @@ function makeFakeBhv(ctx) {
   return bhv;
 }
 
-/* 假 zuPetMenu：记录 open 参数；simulateInternalClose 走「非 handle」内部路径（模拟 B 的 Esc/外点关闭） */
+/* 假 zuPetMenu：记录 open 参数；按真实契约（05-pet-menu-ui zuPetMenuClose）每条关闭路径都同步调一次
+ * 该实例的 opts.onClose。simulateInternalClose 走「非 handle」内部路径（模拟 B 的 Esc/外点关闭）。 */
 function makeFakeMenu() {
   const opens = [];
   let openNow = false;
+  let cur = null;
+  const shut = () => {
+    openNow = false;
+    const cb = cur && typeof cur.onClose === 'function' ? cur.onClose : null;
+    cur = null;
+    if (cb) cb();
+  };
   const menu = {
     __opens: opens,
     __isOpen: () => openNow,
     open(opts) {
       opens.push(opts);
+      shut();   // 单例：先关旧的（同真实 zuPetMenuOpen）
       openNow = true;
-      return { close() { openNow = false; } };
+      cur = opts;
+      return { close() { shut(); } };
     },
-    close() { openNow = false; },
+    close() { shut(); },
     isOpen() { return openNow; },
-    simulateInternalClose() { openNow = false; },
+    simulateInternalClose() { shut(); },
   };
   return menu;
 }
@@ -653,11 +666,57 @@ test('wiring §5b: 菜单分发——sleep/home/anim/primary/reload/settings 与
   onSelect('reload');
   assert.equal(bhv.__calls.dispose, 1, '重载配置 = dispose + 复活拉配置');
 
-  // 内部关闭路径（Esc/外点/选中都走 B 内部 close）→ 下一拍对账还原让位
+  // 内部关闭路径（Esc/外点/选中都走 B 内部 close）→ onClose 钩子即时还原让位，不必等下一拍对账
+  const openCallsBefore = bhv.__calls.menuOpen.length;
   menu.simulateInternalClose();
-  h.ctx.zuMascotTick();
-  assert.equal(rec.menuYield, false, '菜单已关 → 让位还原（对账）');
+  assert.equal(rec.menuYield, false, '菜单已关 → 让位即时还原（onClose）');
+  assert.equal(bhv.__calls.menuOpen.length, openCallsBefore + 1, '恰好一次 menuOpen(rec,false)');
   assert.equal(bhv.__calls.menuOpen[bhv.__calls.menuOpen.length - 1].open, false, 'menuOpen(rec,false) 还原');
+  h.ctx.zuMascotTick();
+  assert.equal(bhv.__calls.menuOpen.length, openCallsBefore + 1, '对账拍不重复发 menuOpen(false)');
+  h.ctx.zuMascotDispose();
+});
+
+test('wiring §5e: 菜单 onClose——单例替换时旧实例的 rec 也还原；门面 close 与 handle.close 各通知一次；对账兜底仍在', () => {
+  const h = createHarness({ roster: { g: 1, c: 1 } });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const [gActor, cActor] = rec.actors;   // 两只都在场：g 与 c
+  assert.ok(gActor && cActor && gActor !== cActor, '前置：两只伙伴各一个 actor');
+  const bhv = h.ctx.zuPetBhv;
+  const menu = h.ctx.zuPetMenu;
+  const cmOf = (a) => a.el._listeners.find((e) => e.type === 'contextmenu').fn;
+  const openEv = { preventDefault() {}, stopPropagation() {}, clientX: 5, clientY: 5 };
+  assert.equal(menu.__opens.length, 0, '前置：尚未打开');
+
+  cmOf(gActor)(openEv);
+  assert.equal(typeof menu.__opens[0].onClose, 'function', '打开时登记 onClose');
+  assert.equal(rec.menuYield, true);
+  let n = bhv.__calls.menuOpen.length;
+  cmOf(cActor)(openEv);   // 换一只伙伴开菜单：先把旧菜单关掉（旧实例 onClose 还原），新实例随后才让位
+  assert.equal(menu.__isOpen(), true, '新菜单开着');
+  assert.deepEqual(bhv.__calls.menuOpen.slice(n).map((c) => c.open), [false, true], '先 旧 false 再 新 true（反过来会把新让位冲掉）');
+  assert.equal(rec.menuYield, true, '新菜单仍让位');
+  n = bhv.__calls.menuOpen.length;
+  h.ctx.zuMascotTick();
+  assert.equal(bhv.__calls.menuOpen.length, n, '菜单开着：对账拍不发 menuOpen(false)');
+  menu.close(false);
+  assert.equal(rec.menuYield, false, '门面 close → onClose 还原');
+  assert.deepEqual(bhv.__calls.menuOpen.slice(n).map((c) => c.open), [false]);
+
+  // 无 onClose 的门面（旧代/假门面）：对账兜底仍然还原
+  const realOpen = menu.open;
+  menu.open = (o) => { const oo = Object.assign({}, o); delete oo.onClose; return realOpen(oo); };
+  cmOf(gActor)(openEv);
+  assert.equal(rec.menuYield, true);
+  n = bhv.__calls.menuOpen.length;
+  menu.simulateInternalClose();
+  assert.equal(rec.menuYield, true, '没有钩子：关闭当下未还原');
+  h.ctx.zuMascotTick();
+  assert.equal(rec.menuYield, false, '下一拍对账兜底还原');
+  assert.deepEqual(bhv.__calls.menuOpen.slice(n).map((c) => c.open), [false]);
+  menu.open = realOpen;
   h.ctx.zuMascotDispose();
 });
 
@@ -999,5 +1058,59 @@ test('integration: 智谱娘专属睡姿——sleepCrouch 三段 → sleep-crouc
   bhv.__setSleep('local-glm-girl', false, 'awake');
   h.ctx.zuMascotRenderStage(rec);
   assert.equal(actor.bhvSleepExt, '', '醒来归还');
+  h.ctx.zuMascotDispose();
+});
+
+test('integration: 同一动画再次请求（TTL 内连点）照常重播——按请求身份记忆，不按 animId', () => {
+  const h = createHarness({ roster: {}, packages: [DEMO_PKG], config: { enabledCustomIds: ['local-demo'] } });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const actor = rec.actors.find((a) => a.entry);
+  const an = spriteOf(actor).animator;
+  const bhv = h.ctx.zuPetBhv;
+  let enters = 0, extEnters = 0;
+  const enter0 = an.enter.bind(an), enterExt0 = an.enterExt.bind(an);
+  an.enter = function () { enters++; return enter0.apply(null, arguments); };
+  an.enterExt = function () { extEnters++; return enterExt0.apply(null, arguments); };
+  an.attachExtActions({ 'wave-hello': [[0, 0, 120], [1, 0, 120]] });
+
+  bhv.__setPickAnim('wave-hello');
+  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(extEnters, 1, '同一请求只入场一次（不每拍重入场）');
+  bhv.__reRequestAnim();   // 菜单里再点一次同一动作 = 同 animId 的新请求
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(extEnters, 2, '同 animId 的新请求重播扩展动作');
+  assert.equal(an.name, 'wave-hello');
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(extEnters, 2, '新请求同样只入场一次');
+
+  bhv.__setPickAnim('thinking');
+  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(enters, 1, '标准行：同一请求只入场一次');
+  bhv.__reRequestAnim();
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(enters, 2, '标准行：同 animId 的新请求重播');
+  assert.equal(an.name, 'running');
+  assert.equal(actor.bhvAnimSeen.anim, 'thinking', '记忆里保留 animId 便于诊断');
+  h.ctx.zuMascotDispose();
+});
+
+test('integration: 门面只有 pickAnim（无 pickAnimReq）时退回按 animId 记忆，不抛错', () => {
+  const h = createHarness({ roster: {}, packages: [DEMO_PKG], config: { enabledCustomIds: ['local-demo'] } });
+  h.ctx.zuMascotBoot();
+  h.ctx.zuMascotNotify(h.composer);
+  const rec = [...h.ctx.zuMascotStages.values()][0];
+  const actor = rec.actors.find((a) => a.entry);
+  const an = spriteOf(actor).animator;
+  const bhv = h.ctx.zuPetBhv;
+  delete bhv.pickAnimReq;
+  bhv.__setPickAnim('thinking');
+  h.ctx.zuMascotRenderStage(rec);
+  h.ctx.zuMascotRenderStage(rec);
+  assert.equal(an.name, 'running');
+  assert.deepEqual({ id: actor.bhvAnimSeen.id, anim: actor.bhvAnimSeen.anim }, { id: 'thinking', anim: 'thinking' }, '无请求身份时按 animId 记忆');
   h.ctx.zuMascotDispose();
 });

@@ -102,6 +102,10 @@
 
 - `requestAnim(rec, petKey|null, animId, ttlMs)` 每舞台有界 8 条；`pickAnim(rec, actor, now)` 按
   优先级表（`error > success > waiting > manual > click > lowQuota`，同类取新）返回可用 animId|null。
+- `pickAnimReq(rec, actor, now)` 同一选择，但返回请求对象 `{id, animId, kind, createdAt, expiresAt}`（无则 null）。
+  每条请求带运行时自增的 `id`：消费方（C2 的 sprite 一次性动画）按 **请求 id** 记忆「已入场」，
+  同一请求不每拍重入场，而同 animId 的新请求（TTL 内连点同一动作、额度同档连发）照常重播；
+  `requestAnim` 对同 `(petKey, animId)` 的旧请求先出队再入新请求，同一时刻同动作至多一条在队。
 - 一次性终态有效性 `zuPetBhvAnimUsable(req, ctx, now)`：过期丢弃；hidden/手动睡眠丢弃；
   终态请求 `turnKey` 与当前不一致丢弃；恢复窗 ≤10000ms（压制解除后 10s 内可恢复，过期丢弃）。
 
@@ -120,7 +124,7 @@
 ## 10. 门面与生命周期（§5 冻结签名）
 
 `zuPetBhv = { cfg, onCfg, setCfg, caps, sleepState, isManualAsleep, setSleep, setPrimary,
-primarySpeaker, menuOpen, chatOpen, hidden, reduced, notifyPhase, say, requestAnim, pickAnim,
+primarySpeaker, menuOpen, chatOpen, hidden, reduced, notifyPhase, say, requestAnim, pickAnim, pickAnimReq,
 tick, previewSet, dispose }`。
 
 - 模块级单例，顶层零副作用（IIFE 只闭包声明；`window.__zusageDiag` 只在函数体内原地追加

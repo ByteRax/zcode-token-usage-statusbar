@@ -198,7 +198,12 @@ sleep, exclusive}`（键名 dailyLife：避碰 statusRotator 退役词包 id "da
 - B 预览 Tab：`zuPetAnim.ids/categories/capsFor/resolve` 消费示例；余额 fixture slider → `resolve` 的档位 id；
   V1/V2 缺扩展动作时按 note 标注降级，不把静帧假称完整动画。
 - C2 接线：睡眠三段经 `zuPetAnim.sleepPose(setId, phase)` 取姿态名后传 `zuMascotDraw`；
-  一次性动画经 `zuPetAnim.pickAnim`（C 职责）→ `resolve`。
+  一次性动画经 `zuPetBhv.pickAnimReq`（C 职责，带请求身份）→ `resolve`（带扩展信息）。
+  sprite 侧：`resolve` 回 `ext:true` 则 `animator.enterExt(row)`，否则标准行 `enter`；按请求 id
+  记忆入场（同 animId 的新请求重播）。睡姿侧：`extActionFor(petKey, sleepPose(setId, phase), 扩展信息)`
+  命中已挂载的扩展动作才 `enterExt`（loop 段循环、end 段一次），否则钉静态 idle。菜单「播放动画」的
+  可用性经 `capsFor(petKey, 扩展信息)`。扩展信息来自 `05-pet-anim-runtime.js` 的列表缓存
+  （`zuPetAnimRtExtFor(petKey)` → `{extensions:[ext]}`），位图未就绪时 `extActions` 为空、自然回落标准行。
 - 渲染端新增分片 `05-pet-anim-core.js` 与主进程 `14-anim-ext.cjs` 由既有构建脚本按字典序自动拼接，
   零清单登记；`sync_plugin.py` 重建两产物并同步副本。
 
@@ -232,6 +237,14 @@ sleep, exclusive}`（键名 dailyLife：避碰 statusRotator 退役词包 id "da
 waiting→ext-wait、success→ext-win、error→ext-lose）；click→ext-click、impact→ext-bump、
 whisper→ext-think；ext-lift/ext-dream 为 unreferenced 动作，供 C2 pickAnim 与预览直达。
 
+映射表随 `pet-lib-anim-list` 的扩展条目一并下发（`extensions[].animations`）。渲染端
+`zuPetAnim.extActionFor(petKey, animId, caps)` 把语义动作翻成扩展动作 id：raw 扩展 id 直通；events
+直查；balance 六档按 `balance-full/glow/ok/worry/low/empty` 档序；睡姿按套 + 段（`sleepCrouchStart`
+→start、`sleepCrouch` 无后缀=loop、`sleepCrouchEnd`→end，prone 同）；click/impact/whisper/weather
+池取首个。**只回 `actions` 内的 id**（映射到未下发动作、表缺失/畸形、长度不符一律 null），调用方
+回落标准行。`resolve` 命中扩展时回 `{type:"sprite", row:<扩展动作 id>, ext:true, degraded:false,
+semantic:<原语义 id>}`；未列入映射的语义动作仍走标准九行/道具兜底链。
+
 ### 8.3 分发与播放链
 
 - `petAnimList()` 校验内嵌 sidecar 后返回真实扩展条目（petKey=`local-glm-girl`、actions ID 表、
@@ -252,7 +265,7 @@ whisper→ext-think；ext-lift/ext-dream 为 unreferenced 动作，供 C2 pickAn
 - `05-pixel-mascot.js` 的 `zuMascotAttachSprite` 在 adapter 建立后调
   `zuPetAnimExtRuntimeAttach(adapter)`（typeof 守卫）；物理/手势区、RenderActor、ApplyPhase、
   Tick、BindInput、onContextMenu 不动。何时播哪些扩展动作（工作相位/余额/睡姿映射到
-  enterExt）由 C2 第二轮接线与 B 预览消费，本规格只保证机制与能力表可达。
+  enterExt）由 C2 接线（见上条）与 B 预览消费，本规格只保证机制与能力表可达。
 
 ### 8.4 QA 结论（真实内嵌字节，非夹具）
 

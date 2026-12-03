@@ -1,6 +1,6 @@
 # specs/smart-pet-center-ui.md —— 像素伙伴「三 Tab 紧凑设置中心」与右键菜单组件（Pet 3.0 · 角色 B）
 
-冻结接口：`zuPetCenter = { mount(sectionEl), sync(sectionEl), setTab("manage"|"preview"|"settings"), getTab(), stopPreview(), dispose() }`（05-pet-center-ui.js）与 `zuPetMenu = { open({anchorRect,title,subtitle,items,onSelect,opener}): {close()}, close(restoreFocus), isOpen() }`（05-pet-menu-ui.js）。归属与边界见 `specs/pet-library.md`、`specs/pixel-mascot.md` 与目标接口 §0/§5/§12；本文只写 B 交付的 UI 契约，不覆盖上述冻结接口。
+冻结接口：`zuPetCenter = { mount(sectionEl), sync(sectionEl), setTab("manage"|"preview"|"settings"), getTab(), stopPreview(), dispose() }`（05-pet-center-ui.js）与 `zuPetMenu = { open({anchorRect,title,subtitle,items,onSelect,opener,onClose?}): {close()}, close(restoreFocus), isOpen() }`（05-pet-menu-ui.js）。归属与边界见 `specs/pet-library.md`、`specs/pixel-mascot.md` 与目标接口 §0/§5/§12；本文只写 B 交付的 UI 契约，不覆盖上述冻结接口。
 
 ## 1. 分片与作用域
 
@@ -58,6 +58,7 @@
 - **定位**：按 `anchorRect`（指针事件传 `{left,top}` 即可）先右下，底部溢出上翻、右侧溢出左翻，四周 8px 安全钳制；窗口 resize 关闭。
 - **键盘**：打开即聚焦根；↑/↓ 在可启用条目间循环，Home/End 首尾，→ 打开子菜单、← 关回，Enter/Space 选择，Esc 逐级关闭并归还焦点到 `opener`（`close(restoreFocus)`，restoreFocus=false 不归还），Tab 关闭；`contextmenu` key/Shift+F10 的**打开侧**接线属角色 C（本组件只要求以 anchorRect+opener 形式可被键盘打开）。
 - **关闭路径**：选择、Esc、Tab、外部 pointerdown、window resize、`close()`；打开期间不丢失（不因面板重绘误关）；监听全部在 open 时挂、close 时摘，无定时器。
+- **`onClose` 钩子**（集成期补，C2 接线用）：每条关闭路径在菜单摘除、焦点归还之后同步调用一次该实例的 `onClose`（无菜单时 `close()` 不调用；重复 `close()` 不重复；`open()` 内部替换旧单例时先调旧实例的钩子）。调用方据此即时归还「菜单打开期间让出的状态」，不必轮询 `isOpen()`；非函数忽略，钩子抛错不影响关闭。调用方要让位新菜单时应先 `isOpen()` 为真则 `close(false)`、再登记新让位、最后 `open()`——否则旧实例的还原会晚于新让位（同舞台两只伙伴时正好冲掉新让位）。
 - **不接线宠物 actor**：右键事件接到菜单是角色 C 第二轮的工作（本分片不触碰 `05-pixel-mascot.js`）；C 的调用方式见 `roles/B-integration.md`。
 
 ## 8. CSS 与验收

@@ -561,6 +561,43 @@ test('requestAnim/pickAnim: returns id while valid; sleeping pet gets none; expi
   h.bhv.tick(h.clock.value);
   assert.equal(h.bhv.pickAnim(r, a, h.clock.value), null);
 });
+test('requestAnim/pickAnimReq: same animId re-request carries a new request id; pickAnim stays the id string', () => {
+  const h = makeHarness({ client: makeClient() });
+  loadWithDoc(h);
+  const r = h.rec('glm');
+  const a = r.actors[0];
+  h.bhv.requestAnim(r, 'native:g', 'jump', 5000, { kind: 'manual' });
+  const first = h.bhv.pickAnimReq(r, a, h.clock.value);
+  assert.equal(first.animId, 'jump');
+  assert.equal(first.kind, 'manual');
+  assert.ok(typeof first.id === 'number', '请求身份是数字 id');
+  assert.equal(h.bhv.pickAnim(r, a, h.clock.value), 'jump', 'pickAnim 仍返回 animId 字符串');
+  assert.equal(h.bhv.pickAnimReq(r, a, h.clock.value).id, first.id, '未再请求：同一请求对象被选中');
+  h.clock.value += 10;
+  h.bhv.requestAnim(r, 'native:g', 'jump', 5000, { kind: 'manual' });
+  const second = h.bhv.pickAnimReq(r, a, h.clock.value);
+  assert.equal(second.animId, 'jump');
+  assert.notEqual(second.id, first.id, '同 animId 再请求 = 新请求身份（消费方据此重播）');
+  assert.equal(second.createdAt, first.createdAt + 10);
+  h.clock.value += 6000;   // 过期
+  h.bhv.tick(h.clock.value);
+  assert.equal(h.bhv.pickAnimReq(r, a, h.clock.value), null, '过期后无请求');
+  h.bhv.setSleep('native:g', true);
+  assert.equal(h.bhv.pickAnimReq(r, a, h.clock.value), null);
+});
+
+test('pickAnimReq: view absent → null; petKey filter applies; sleeping pet gets none', () => {
+  const h = makeHarness({ client: makeClient() });
+  loadWithDoc(h);
+  assert.equal(h.bhv.pickAnimReq({ stage: null }, {}, 0), null, '未注册舞台返回 null');
+  const r = h.rec('glm');
+  h.bhv.requestAnim(r, 'native:c', 'wave', 5000, { kind: 'click' });
+  const a = r.actors[0];
+  assert.equal(h.bhv.pickAnimReq(r, a, h.clock.value), null, '别的宠物的请求不选');
+  h.bhv.requestAnim(r, null, 'jump', 5000, { kind: 'click' });
+  assert.equal(h.bhv.pickAnimReq(r, a, h.clock.value).animId, 'jump', '无 petKey 的请求任何宠物可用');
+});
+
 test('requestAnim: bounded at 8 per stage, newest wins on equal rank', () => {
   const h = makeHarness({ client: makeClient() });
   loadWithDoc(h);

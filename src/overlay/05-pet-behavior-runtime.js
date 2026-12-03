@@ -108,6 +108,22 @@
       return rec.phase === "exit" ? "exit" : "awake";
     }
 
+    function bhvPickAnimReq(rec, actor, now) {
+      if (S.disposed) bhvReset();
+      var view = bhvView(rec, false);
+      if (!view) return null;
+      if (typeof now !== "number" || !isFinite(now)) now = bhvNow();
+      var pk = bhvActorKeyOf(actor);
+      var ctx = { turnKey: view.turnKey, hidden: S.hidden, sleeping: pk ? bhvIsAsleep(pk) : false };
+      var reqs = [];
+      for (var i = 0; i < view.anims.length; i++) {
+        var r = view.anims[i];
+        if (r.petKey && r.petKey !== pk) continue;
+        reqs.push(r);
+      }
+      return zuPetBhvAnimPickReq(reqs, ctx, now);
+    }
+
     // ---------- 舞台视图 ----------
     function bhvView(rec, create) {
       if (!rec) return null;
@@ -942,20 +958,12 @@
         };
       },
       pickAnim: function (rec, actor, now) {
-        if (S.disposed) bhvReset();
-        var view = bhvView(rec, false);
-        if (!view) return null;
-        if (typeof now !== "number" || !isFinite(now)) now = bhvNow();
-        var pk = bhvActorKeyOf(actor);
-        var ctx = { turnKey: view.turnKey, hidden: S.hidden, sleeping: pk ? bhvIsAsleep(pk) : false };
-        var reqs = [];
-        for (var i = 0; i < view.anims.length; i++) {
-          var r = view.anims[i];
-          if (r.petKey && r.petKey !== pk) continue;
-          reqs.push(r);
-        }
-        return zuPetBhvAnimPick(reqs, ctx, now);
+        var req = bhvPickAnimReq(rec, actor, now);
+        return req ? req.animId : null;
       },
+      /* 同 pickAnim，但返回请求对象 {id, animId, kind, createdAt, expiresAt}（或 null）：消费方用 req.id 区分
+         「仍在播的同一请求」与「同 animId 的新请求」（TTL 内连点同一动作要重播） */
+      pickAnimReq: function (rec, actor, now) { return bhvPickAnimReq(rec, actor, now); },
       tick: function (now) {
         if (S.disposed) bhvReset();
         if (typeof now !== "number" || !isFinite(now)) now = bhvNow();
