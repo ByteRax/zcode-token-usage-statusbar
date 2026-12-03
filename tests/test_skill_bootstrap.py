@@ -254,6 +254,16 @@ class SkillBootstrapTests(unittest.TestCase):
         self.assertFalse(list(root.glob(".zcode-statusbar-install-stage-*")))
         self.assertFalse((root / ".zcode-statusbar-install.lock").exists())
 
+    def test_13_stale_lock_fails_with_actionable_path(self):
+        # ATK-5b: 上次被硬杀留下的锁必须以可行动诊断退出并点名词路径（不自动删除）。
+        root = self.fresh_root()
+        lock = root / ".zcode-statusbar-install.lock"
+        lock.write_text("{}", encoding="utf-8")
+        with self.assertRaises(SystemExit) as ctx:
+            self.install("good.zip", root, apply=True)
+        self.assertIn(str(lock.resolve()), str(ctx.exception))
+        self.assertTrue(lock.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
