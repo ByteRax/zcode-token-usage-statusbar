@@ -974,8 +974,8 @@ test('R2-08: habitat drag machinery is present in the built slice (merge-loss gu
   // v563 摆件拖拽曾被并行会话的构建覆盖后静默丢失（2026-12-03 实证）——按源码原文钉住三段关键实现。
   assert.ok(SRC.includes('state.habDragX') && SRC.includes('state.habDragY'),
     'drag offset is persisted on the mascot state');
-  assert.ok(SRC.includes('habOff.x = state.habDragX') && SRC.includes('habOff.y = state.habDragY'),
-    'persisted offset is restored on load');
+  assert.ok(SRC.includes('habOff.x = state.habDragX'),
+    'persisted horizontal offset is restored on load (y stays on the floor since v568)');
   assert.ok(SRC.includes('setPointerCapture'), 'drag uses pointer capture for move tracking');
   assert.ok(SRC.includes("[contenteditable='true'],textarea,input[type='text']"),
     'drag constraint walks up to the host input element');
@@ -985,6 +985,10 @@ test('R2-08: habitat drag machinery is present in the built slice (merge-loss gu
     'drag and restore clamp the prop inside the viewport (merge-loss guard, v565)');
   assert.ok(SRC.includes('dragSt.bx = r0.left - habOff.x') && SRC.includes('habClamp(nx, ny, dragSt.bx, dragSt.by)'),
     'clamp derives from the base captured at pointerdown, not a mid-drag polluted rect');
+  assert.ok(SRC.includes('habOff.y = 0;') && SRC.includes('transform 220ms cubic-bezier(.3,0,.7,1)'),
+    'release drops the prop back to the stage floor with the same easing as pets (v568)');
+  assert.ok(!SRC.includes('habOff.y = state.habDragY'),
+    'restore no longer applies the legacy airborne habDragY value');
   const bootSrc = readOverlayPart('00-boot-state-i18n.js');
   assert.ok(bootSrc.includes('mascotHabDrag: "zusage3.mascotHabDrag"'),
     'drag offset has a registered localStorage key');

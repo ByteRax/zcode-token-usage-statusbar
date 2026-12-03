@@ -29,7 +29,7 @@
 - **小紫猫彩虹极光（Chroma）与 11 款昼夜像素摆件**：
   - **彩虹极光**：当舞台叠成 **≥ 3 层高塔**、4 连击挠痒痒小紫猫或预览「彩虹极光」态时，Gemini 猫（小紫猫）披上流动彩虹极光色；
   - **11 款昼夜像素摆件**：在舞台右侧自动按当前时段呈现 11 款昼夜像素摆件之一（`lamp` 台灯、`lantern` 灯笼、`candle` 蜡烛、`campfire` 篝火、`crystal` 水晶、`starjar` 星光罐、`cactus` 仙人掌、`hourglass` 沙漏、`coffee` 咖啡、`books` 书堆、`vinyl` 黑胶唱片），支持单击摆件循环切换款式；
-  - **摆件拖拽与位置记忆**：摆件 wrap 统一 pointer 事件，按 5px 位移阈值区分单击（循环切换款式）与拖拽（`setPointerCapture` 跟手、transform translate 实时跟随）；落点偏移存像素伙伴 state 的 `habDragX`/`habDragY`，经 00 分片 persist 落 localStorage `zusage3.mascotHabDrag`（JSON `{x,y}`，开机回读做有限数校验），重注入与重启后还原；摆件 wrap `bottom` 固定 `0`，不溢出舞台底缘；
+  - **摆件拖拽与位置记忆**：摆件 wrap 统一 pointer 事件，按 5px 位移阈值区分单击（循环切换款式）与拖拽（`setPointerCapture` 跟手、transform translate 实时跟随）；松手后与宠物同款落地——y 逻辑坐标立即归 0（舞台底=输入卡顶缘地面），220ms cubic-bezier 平滑下落观感（与宠物 EndDrag 落地同一参数），兜底定时器摘除 transition 恢复跟手；落点偏移存像素伙伴 state 的 `habDragX`（`habDragY` 恒 0 仅保留字段形状），经 00 分片 persist 落 localStorage `zusage3.mascotHabDrag`（JSON `{x,y}`，开机回读做有限数校验；恢复只读 x——旧版悬空的 y 值随恢复一并落回地面），重注入与重启后还原水平位置；摆件 wrap `bottom` 固定 `0`，不溢出舞台底缘；
   - **拖拽区域约束**：拖拽过程中从摆件舞台向上 `closest` 查找宿主 `contenteditable`/`textarea`/文本输入框，包围盒相交时沿穿透最短轴把摆件推出输入区——摆件落点自由，但不遮挡打字区域；拖拽与恢复偏移均钳制在视口内（4px 边距），防止拖出窗口丢失——恢复时越界的既有偏移会被拉回并回写 state。
 - **Clawd 19 套双层精灵图与全互动状态机**：
   - **双层精灵（Canvas 实现）**：每角色为统一像素画布（`.zu-mascot-canvas`），主体色层与描边层在同一栅格内分道绘制，随暗色/亮色主题换色；未使用 PNG/mask 资产；

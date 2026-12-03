@@ -1881,7 +1881,7 @@
     var habOff = { x: 0, y: 0 };
     if (typeof state === "object" && state) {
       if (typeof state.habDragX === "number") habOff.x = state.habDragX;
-      if (typeof state.habDragY === "number") habOff.y = state.habDragY;
+      /* v568 落地语义：y 恒 0（舞台底），不再恢复旧 habDragY——存量悬空位置随本次恢复一并落回地面。 */
     }
     if (habOff.x || habOff.y) wrap.style.transform = "translate(" + habOff.x + "px," + habOff.y + "px)";
     /* v565 视口钳制：拖拽与恢复都不出窗口（4px 边距），防止把摆件拖丢；基准位由调用方给——
@@ -1964,8 +1964,22 @@
       wrap.removeEventListener("pointermove", habMove);
       wrap.removeEventListener("pointerup", habUp);
       if (dragSt && dragSt.moved) {
-        if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = habOff.y; }
+        /* v568 与宠物同款落地（zuMascotEndDrag 的 groundY 分支）：y 逻辑坐标立即归 0（舞台底=输入卡顶缘地面），
+         * 220ms cubic-bezier 平滑下落观感，兜底定时器摘除 transition 恢复跟手；x 保留落点，持久化 y 恒 0。 */
+        habOff.y = 0;
+        if (typeof state === "object" && state) { state.habDragX = habOff.x; state.habDragY = 0; }
         if (typeof persist === "function") try { persist(); } catch (e) { }
+        if (typeof setTimeout === "function") {
+          wrap.style.transition = "transform 220ms cubic-bezier(.3,0,.7,1)";
+          wrap.style.transform = "translate(" + habOff.x + "px,0)";
+          var habDropT = setTimeout(function () {
+            wrap.style.transition = "";
+            if (typeof clearTimeout === "function") clearTimeout(habDropT);
+          }, 240);
+          if (habDropT && typeof habDropT.unref === "function") habDropT.unref();
+        } else {
+          wrap.style.transform = "translate(" + habOff.x + "px,0)";
+        }
       } else {
         habCycle();
       }
