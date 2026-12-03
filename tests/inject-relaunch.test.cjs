@@ -289,13 +289,24 @@ test("relaunch is ignored for URLs outside the host resources tree or non-main w
 });
 
 test("relaunch is rejected with ok:false while an update is in progress (v177 coverage gap)", async () => {
-  // 更新进行中 quit 会打断下载/安装：必须只回执拒绝，不 relaunch 不 quit
+  // 下载/安装进行中 quit 会打断落盘：必须只回执拒绝，不 relaunch 不 quit
   const { calls, settle } = runPoll([{ action: "relaunch", requestId: "zusage-relaunch-busy" }], HOST_URL, true, {
-    status: () => ({ busy: true }),
+    status: () => ({ busy: true, phase: "downloading" }),
   });
   await settle();
   assert.deepEqual(calls.deliveries, [{ requestId: "zusage-relaunch-busy", result: { ok: false, error: "update in progress" } }]);
   assert.deepEqual([calls.relaunch, calls.quit], [0, 0]);
+});
+
+test("v577 relaunch is allowed while only a version check is running (busy during checking)", async () => {
+  // 纯检查阶段不落盘，busy 不再拒绝重启——慢网检查可卡数分钟，待重启场景恰在重启后头几分钟，
+  // 旧口径让「点击重启 ZCode」横幅配两枚点不动的按钮（2026-12-03 实机）。
+  const { calls, settle } = runPoll([{ action: "relaunch", requestId: "zusage-relaunch-checking" }], HOST_URL, true, {
+    status: () => ({ busy: true, phase: "checking" }),
+  });
+  await settle();
+  assert.deepEqual(calls.deliveries, [{ requestId: "zusage-relaunch-checking", result: { ok: true } }]);
+  assert.deepEqual([calls.relaunch, calls.quit], [1, 1]);
 });
 
 test("issue #548 relaunch is rejected while a recovered install process is still alive (busy cleared, installActive set)", async () => {
@@ -310,12 +321,17 @@ test("issue #548 relaunch is rejected while a recovered install process is still
 });
 
 test("issue #548 quitNow re-verifies: an update that starts after acceptance aborts the restart", async () => {
-  // 受理回执到真正退出之间（30ms）定时 tick 可能刚开一轮更新、或刚发现仍存活的安装进程：此刻退出同样打断它。
+  // 受理回执到真正退出之间（30ms）定时 tick 可能刚开一轮安装、或刚发现仍存活的安装进程：此刻退出同样打断它。
+  // v577：纯检查阶段不再拦退出（检查被重启打断无害），race 场景改为「检查转入下载/安装」与 installActive 两路。
   // 有合法待收尾 asar 也不得写交接请求（写了 monitor 会在收尾后拉起，等于换一种方式提前重启）。
-  for (const field of ["busy", "installActive"]) {
+  const races = {
+    installActive: (reads) => ({ busy: false, installActive: reads > 1 }),
+    installingPhase: (reads) => ({ busy: true, installActive: false, phase: reads > 1 ? "downloading" : "checking" }),
+  };
+  for (const [field, statusOf] of Object.entries(races)) {
     let reads = 0; const written = [];
     const { calls, settle } = runPoll([{ action: "relaunch", requestId: "zusage-relaunch-race-" + field }], HOST_URL, true, {
-      status: () => ({ busy: false, installActive: false, [field]: ++reads > 1 }),   // 受理时未阻塞，退出前变阻塞
+      status: () => statusOf(++reads),   // 受理时未阻塞，退出前变阻塞
     }, { pendingAsarPath: () => "C:\\client\\resources\\app.asar", writeRelaunchRequest: () => { written.push(1); return 77; } });
     await settle();
     assert.deepEqual(calls.deliveries, [{ requestId: "zusage-relaunch-race-" + field, result: { ok: true } }], field + "：受理时未阻塞，已回执");

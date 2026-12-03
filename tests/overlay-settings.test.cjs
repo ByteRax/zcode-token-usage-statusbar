@@ -744,9 +744,17 @@ test('update badge dots follow fingerprints, the seen marker and the notice swit
   assert.equal(relaunch.disabled, true);
   // issue #548：更新恢复阶段 busy 已清零、但上一个更新器实例留下的安装进程仍存活（installActive）时同样禁用
   relaunch.disabled = false;
-  state.pluginUpdate = { supported: true, busy: false, installActive: true, phase: 'updating', restartRequired: false, relaunchSupported: true };
+  state.pluginUpdate = { supported: true, busy: false, installActive: true, restartRequired: false, relaunchSupported: true };   // v577 review：无 phase——installActive 分量单独承重，防被 phase 门顶住成假绿
   vm.runInNewContext('syncUpdate();', context);
   assert.equal(relaunch.disabled, true, '安装进程仍存活时重启按钮必须禁用');
+  // v577：纯检查阶段（慢网可卡数分钟）不再禁用重启按钮——重启打断检查无害
+  relaunch.disabled = true;
+  state.pluginUpdate = { supported: true, busy: true, phase: 'checking', restartRequired: false, relaunchSupported: true };
+  vm.runInNewContext('syncUpdate();', context);
+  assert.equal(relaunch.disabled, false, 'v577: 检查阶段不禁用重启按钮');
+  state.pluginUpdate = { supported: true, busy: true, phase: 'downloading', restartRequired: false, relaunchSupported: true };
+  vm.runInNewContext('syncUpdate();', context);
+  assert.equal(relaunch.disabled, true, 'v577: 下载进行中仍禁用重启按钮');
   state.pluginUpdate = null;
   vm.runInNewContext('syncUpdate();', context);
   assert.equal(relaunch.disabled, false);
