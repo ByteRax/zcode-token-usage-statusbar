@@ -114,6 +114,7 @@ function mkctx(over = {}) {
     zuRcStoreEvents: () => (over.events || []),
     zuRcStoreV1Frame: () => (over.v1Frame || null),
     zuPatchStatus: () => (over.patchStatus || []),
+    zuPatchProbe: over.patchProbe,   /* 只读适用性探测（补丁分片提供；缺省=缺席，行内不写探测文案） */
     zuPatchConflict: () => (over.conflict || null),
     zuPatchRebaseline: over.rebaseline,   /* §F 第 4 步出口（补丁注册表分片提供；缺省=缺席） */
     zuPatchBalancedAvailable: over.balancedAvailable === undefined ? undefined
@@ -2160,4 +2161,68 @@ test('v559 Fastfetch 卡片集成：资源监控 Tab 顶部挂载、状态拉取
 
   ctx.zuRcSetDispose();
   assert.equal(ffDisposed, 1, 'zuRcSetDispose 同步清理 Fastfetch 分片');
+});
+
+/* ---------- H 线：补丁行 hint 分类文案与只读探测文案 ---------- */
+
+test('补丁行 hint 与探测文案（中文）：未验收分类、实验项、探测 false 写明「当前 ZCode 没有这项优化作用的目标」', () => {
+  const cfg = defaultCfg();
+  cfg.protectionMode = 'custom';
+  const status = [
+    { patchId: 'mask', requestedEnabled: true, appliedState: 'unverified', reason: 'host-unverified', appliedAt: 0, hint: 'patch-unverified' },
+    { patchId: 'pace', requestedEnabled: true, appliedState: 'unverified', reason: 'host-unverified', appliedAt: 0, hint: 'experimental' },
+    { patchId: 'throttle', requestedEnabled: false, appliedState: 'off', reason: '', appliedAt: 0, hint: '' },
+  ];
+  const probes = { mask: { patchId: 'mask', applicable: false, detail: 'mask-image-none' } };
+  const { ctx } = mkctx({ cfg, patchStatus: status, patchProbe: (id) => probes[id] || null });
+  setTabLS(ctx, 'optimize');
+  const html = ctx.zuRcSetHtml();
+  assert.ok(html.includes('此优化未在当前 ZCode 版本验收'), 'hint=patch-unverified 中文文案');
+  assert.ok(html.includes('实验项：需逐项显式开启'), 'hint=experimental 中文文案');
+  assert.ok(html.includes('当前 ZCode 没有这项优化作用的目标'), '探测 false 的行内说明');
+});
+
+test('补丁行 hint 与探测文案（英文）：同一映射的英文分支', () => {
+  const cfg = defaultCfg();
+  cfg.protectionMode = 'custom';
+  const status = [
+    { patchId: 'mask', requestedEnabled: true, appliedState: 'unverified', reason: 'host-unverified', appliedAt: 0, hint: 'patch-unverified' },
+    { patchId: 'pace', requestedEnabled: true, appliedState: 'unverified', reason: 'host-unverified', appliedAt: 0, hint: 'experimental' },
+  ];
+  const probes = { mask: { patchId: 'mask', applicable: false, detail: 'mask-image-none' } };
+  const { ctx } = mkctx({ cfg, state: { lang: 'en' }, patchStatus: status, patchProbe: (id) => probes[id] || null });
+  setTabLS(ctx, 'optimize');
+  const html = ctx.zuRcSetHtml();
+  assert.ok(html.includes('Not accepted on this ZCode build'), 'hint 英文文案');
+  assert.ok(html.includes('Experimental: enable explicitly per item'), 'experimental 英文文案');
+  assert.ok(html.includes('This ZCode build has no target for this optimization'), '探测 false 英文文案');
+});
+
+test('旧形状状态条目（无 hint 字段）与探测缺席：不写新文案、不出错', () => {
+  const cfg = defaultCfg();
+  cfg.protectionMode = 'custom';
+  const { ctx } = mkctx({ cfg, patchStatus: [{ patchId: 'throttle', requestedEnabled: false, appliedState: 'off', reason: '', appliedAt: 0 }] });
+  setTabLS(ctx, 'optimize');
+  const html = ctx.zuRcSetHtml();
+  assert.ok(html.includes('未启用'), '旧行为标签原样');
+  assert.ok(!html.includes('当前 ZCode 没有这项优化作用的目标'), '探测缺席：无探测文案');
+  // hint 码未知/异常值：不显示、不抛
+  const ctx2 = mkctx({ cfg, patchStatus: [{ patchId: 'throttle', requestedEnabled: false, appliedState: 'off', reason: '', appliedAt: 0, hint: 'mystery-code' }], patchProbe: () => ({ patchId: 'throttle', applicable: null, detail: 'x' }) });
+  setTabLS(ctx2.ctx, 'optimize');
+  const html2 = ctx2.ctx.zuRcSetHtml();
+  assert.ok(html2.includes('未启用'));
+  assert.ok(!html2.includes('mystery-code'), '未知 hint 码不外泄');
+});
+
+test('补丁探测文案全档位：true / null 不写「没有作用目标」，仅 false 写', () => {
+  const cfg = defaultCfg();
+  cfg.protectionMode = 'custom';
+  const probes = {
+    throttle: { patchId: 'throttle', applicable: true, detail: 'ok' },
+    bigSession: { patchId: 'bigSession', applicable: null, detail: 'pane-not-mounted' },
+  };
+  const { ctx } = mkctx({ cfg, patchProbe: (id) => probes[id] || null });
+  setTabLS(ctx, 'optimize');
+  const html = ctx.zuRcSetHtml();
+  assert.ok(!html.includes('当前 ZCode 没有这项优化作用的目标'), 'true/null 不写探测否定文案');
 });

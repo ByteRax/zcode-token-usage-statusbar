@@ -643,6 +643,7 @@ function zuRcSetOptimizeHtml(c) {
   var mode = c.protectionMode || "observe";
   var patches = c.patches || {};
   var statusMap = zuRcSetPatchStatusMap();
+  var probeMap = zuRcSetPatchProbes();   /* 只读探测：仅本分区渲染时执行一次 */
   var modeOff = mode === "observe" ? L("仅观测模式下停用", "Disabled in Observe-only mode") : "";
   var confOff = conflict ? L("冲突暂停", "Conflict paused") : "";
   var h = "";
@@ -693,7 +694,7 @@ function zuRcSetOptimizeHtml(c) {
       name: L(it[2], it[3]), desc: "",
       ctrl: zuRcSetSwitch("zu-rc-patch", 'data-zu-rc-patch="' + pid + '"', zuRcSetOn(patches[pid]), !master || !!dep, "patch:" + pid),
       help: "patch:" + pid,
-      state: zuRcSetStateLabel(pid, patches, st),
+      state: zuRcSetStateLabel(pid, patches, st, probeMap[pid]),
       offReason: master ? dep : zuRcSetOffMaster()
     });
   }
@@ -709,7 +710,7 @@ function zuRcSetOptimizeHtml(c) {
       desc: L(eit[4], eit[5]),
       ctrl: zuRcSetSwitch("zu-rc-patch", 'data-zu-rc-patch="' + eit[0] + '"', zuRcSetOn(patches[eit[0]]), !master || !!edep, "patch:" + eit[0]),
       help: "patch:" + eit[0],
-      state: '<span class="zu-rc-exp">' + L("实验", "Experimental") + "</span> " + zuRcSetStateLabel(eit[0], patches, statusMap[eit[0]]),
+      state: '<span class="zu-rc-exp">' + L("实验", "Experimental") + "</span> " + zuRcSetStateLabel(eit[0], patches, statusMap[eit[0]], probeMap[eit[0]]),
       offReason: master ? edep : zuRcSetOffMaster()
     });
   }
@@ -727,11 +728,49 @@ function zuRcSetPatchDepReason(pid, patches, obs, modeOff, confOff) {
   if (pid === "quiet" && !zuRcSetOn(patches.paneHold)) return L("依赖面板常开保护", "Needs panel hold");
   return "";
 }
-function zuRcSetStateLabel(pid, patches, st) {
+/* 补丁只读适用性探测（specs/perf-patches.md §D；zuPatchProbe 实现在补丁分片，注册表分片缺席
+ * 或单项抛错 → 该项无探测结果，行内不写探测文案）。只在补丁分区渲染（本函数被
+ * zuRcSetOptimizeHtml 调用）时触发，不进同步拍。 */
+function zuRcSetPatchProbes() {
+  var out = {};
+  if (typeof zuPatchProbe !== "function") return out;
+  for (var i = 0; i < ZU_RC_PATCHES.length; i++) {
+    var r = null;
+    try { r = zuPatchProbe(ZU_RC_PATCHES[i][0]); } catch (eP) { r = null; }
+    if (r && typeof r === "object" && r.patchId) out[r.patchId] = r;
+  }
+  return out;
+}
+/* hint 分类码 → 本地化短文案（码的枚举与优先级见注册表 zuPatchStatusHint；未知码不显示） */
+function zuRcSetHintLabel(hint) {
+  var map = {
+    "host-version-missing": ["未拿到 ZCode 版本号（主进程未推送）", "ZCode version unknown (main process did not report)"],
+    "host-unregistered": ["当前 ZCode 版本没有验收记录", "No acceptance record for this ZCode build"],
+    "patch-unverified": ["此优化未在当前 ZCode 版本验收", "Not accepted on this ZCode build"],
+    "experimental": ["实验项：需逐项显式开启", "Experimental: enable explicitly per item"],
+    "self-noop": ["已知空操作：已自动停用", "Known no-op: auto-disabled"],
+    "self-disabled": ["连续异常：已自动停用", "Repeated faults: auto-disabled"]
+  };
+  var m = map[hint];
+  return m ? m[zuRcSetLangEn()] : "";
+}
+/* 探测结论 → 行内说明；只有 applicable === false（装上也是空操作/安装必然拒绝）才写 */
+function zuRcSetProbeLabel(probe) {
+  if (probe && typeof probe === "object" && probe.applicable === false) {
+    return zuRcSetLangEn() ? "This ZCode build has no target for this optimization" : "当前 ZCode 没有这项优化作用的目标";
+  }
+  return "";
+}
+function zuRcSetStateLabel(pid, patches, st, probe) {
   var en = zuRcSetLangEn();
   if (st && st.appliedState === "conflict") return '<span class="zu-rc-yellow">' + L("冲突暂停", "Conflict paused") + "</span>";
-  if (st) return zuRcSetEsc(zuRcSetStatus(st));
-  return zuRcSetOn(patches[pid]) ? (en ? "Configured" : "已配置") : (en ? "Off" : "未启用");
+  var extra = "";
+  var pl = zuRcSetProbeLabel(probe);
+  if (pl) extra += zuRcSetEsc(pl);
+  var hint = (st && typeof st.hint === "string") ? zuRcSetHintLabel(st.hint) : "";
+  if (hint) extra += (extra ? L("；", "; ") : "") + zuRcSetEsc(hint);
+  var base = st ? zuRcSetStatus(st) : (zuRcSetOn(patches[pid]) ? (en ? "Configured" : "已配置") : (en ? "Off" : "未启用"));
+  return zuRcSetEsc(base) + (extra ? ' <span class="zu-rc-dim">· ' + extra + "</span>" : "");
 }
 /* ---------- 子 Tab：维护诊断 ---------- */
 function zuRcSetLogStat(c) {
