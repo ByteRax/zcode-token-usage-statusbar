@@ -87,6 +87,25 @@ def _init_mini_repo(base_dir):
         "tests/test_ui_lab_build.py": "# t\n",
         "tests/test_statusbar_rate.py": "# t\n",
         "tests/test_deploy_hot.py": "# t\n",
+        # fam_skill（docs/SKILL-INSTALL.md）与 fam_ui_design_spec（specs/ui-design-system.md）的消费者桩：
+        # 这两个文档在 denylist，规则展开在这些迷你仓库用例里必须非空
+        "tests/test_skill_asset.py": "# t\n",
+        "tests/test_skill_bootstrap.py": "# t\n",
+        # test_statusbar_rate.py 的 SCHEMA 下游消费者桩
+        "tests/test_all_projects_usage.py": "# t\n",
+        "tests/test_remote_targets.py": "# t\n",
+        "tests/test_serve_stdio.py": "# t\n",
+        "tests/test_speed_history.py": "# t\n",
+        "tests/test_worktree_snapshot.py": "# t\n",
+        "tests/overlay-ui-tokens.test.cjs": "// t\n",
+        "tests/overlay-ui-token-wraps.test.cjs": "// t\n",
+        "tests/overlay-formatters-golden.test.cjs": "// t\n",
+        "tests/overlay-quota-detail-settings.test.cjs": "// t\n",
+        "tests/overlay-pet-library-ui.test.cjs": "// t\n",
+        "tests/overlay-usage-detail-dialog.test.cjs": "// t\n",
+        "tests/wb-ui-tokens.test.cjs": "// t\n",
+        "tests/extension-ui-tokens.test.cjs": "// t\n",
+        "tests/test_ui_consistency.py": "# t\n",
         # 填充若干其他测试文件，避免小仓库触发比例阈值回退
         **{f"tests/overlay-pad-{i:02d}.test.cjs": "// pad\n" for i in range(30)},
         **{f"tests/test_pad_{i:02d}.py": "# pad\n" for i in range(15)},
@@ -152,6 +171,8 @@ class ImpactRulesContractTests(unittest.TestCase):
             ".zcode/skills/zcode-github-release/SKILL.md",
             "marketplace.json",
             "skill/zcode-statusbar-install/SKILL.md",
+            "docs/SKILL-INSTALL.md",
+            "specs/ui-design-system.md",
         )
         for path in must_not_be_docs_only:
             self.assertFalse(
@@ -268,6 +289,46 @@ class ImpactPlanGitFixtureTests(unittest.TestCase):
         self.assertIn("tests/ui-lab.test.cjs", plan["selected_node_files"])
         self.assertIn("tests/test_ui_lab_build.py", plan["selected_python_files"])
         self.assertIn("tests/test_test_file_layout.py", plan["selected_python_files"])
+        # SCHEMA 常量被五个下游测试直接导入：改坏共享 SCHEMA 时不能漏跑它们
+        for name in ("tests/test_all_projects_usage.py", "tests/test_remote_targets.py", "tests/test_serve_stdio.py",
+                     "tests/test_speed_history.py", "tests/test_worktree_snapshot.py"):
+            self.assertIn(name, plan["selected_python_files"])
+
+    def test_skill_install_doc_change_selects_the_skill_family(self):
+        # docs/SKILL-INSTALL.md 被测试源码级断言（破坏脚本路径/资产名会让 test_skill_asset.py 红），
+        # 绝不能判成 DOCS_ONLY 假通过
+        (self.repo / "docs/SKILL-INSTALL.md").write_text("# broken path\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "CHANGED")
+        self.assertIn("fam_skill", plan["matched_rules"])
+        self.assertIn("tests/test_skill_asset.py", plan["selected_python_files"])
+
+    def test_ui_design_spec_change_selects_its_contract_tests(self):
+        # specs/ui-design-system.md 的 §9/§11 登记表被多个契约测试源码级断言：改坏登记同样不是纯文档改动
+        (self.repo / "specs/ui-design-system.md").write_text("# broken registry\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "CHANGED")
+        self.assertIn("fam_ui_design_spec", plan["matched_rules"])
+        for name in ("tests/overlay-pet-library-ui.test.cjs", "tests/overlay-usage-detail-dialog.test.cjs"):
+            self.assertIn(name, plan["selected_node_files"])
+        for name in ("tests/test_ui_consistency.py", "tests/test_ui_lab_build.py"):
+            self.assertIn(name, plan["selected_python_files"])
+        self.assertIn("check_ui_consistency", plan["required_quick_ids"])
+
+    def test_new_untracked_python_test_also_carries_the_portability_sentinel(self):
+        # 与 Node 侧同款：新增 Python 测试也要带上可移植性哨兵（test_fixture_portability 扫全部测试文件）
+        (self.repo / "tests/test_brand_new.py").write_text("# t\n", encoding="utf-8")
+        plan = check_impact.plan_impact(self.repo)
+        self.assertEqual(plan["decision"], "CHANGED")
+        self.assertEqual(plan["selected_python_files"],
+                         ["tests/test_brand_new.py", "tests/test_fixture_portability.py", "tests/test_test_file_layout.py"])
+        self.assertEqual(plan["selected_node_files"], [])
+
+    def test_name_status_parser_keeps_rename_and_copy_pairs(self):
+        # R/C 各占两个路径（old, new）；漏掉 C 会让后续 token 流错位，rename 与普通路径全被读歪
+        entries, err = check_impact._parse_name_status_z(b"C\0src/old.cjs\0src/new.cjs\0R\0a.cjs\0b.cjs\0M\0keep.cjs\0")
+        self.assertIsNone(err)
+        self.assertEqual(entries, [("C", "src/new.cjs", "src/old.cjs"), ("R", "b.cjs", "a.cjs"), ("M", "keep.cjs", None)])
 
     def test_rename_old_and_new_both_considered_and_deleted_test_falls_back(self):
         _git(self.repo, "mv", "tests/js-scan.test.cjs", "tests/js-scan-renamed.test.cjs")

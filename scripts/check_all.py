@@ -23,6 +23,7 @@
                                                            # 单条命令放进看门狗里跑（排查挂死 / 失控测试）
 """
 import argparse
+import errno
 import glob
 import importlib.util
 import json
@@ -260,9 +261,10 @@ def test_commands(node, node_files=None, python_files=None, jobs=None, concurren
     py_files = relative_test_paths(python_files if python_files is not None
                                    else _impact.discover_test_files(ROOT)[1])
     batches = node_batches(rel_node)
+    per_file = bool(batches) and not (concurrency_flag and len(batches) == 1)
     steps = []
     if batches:
-        if concurrency_flag and len(batches) == 1:
+        if not per_file:
             cmd = [node, "--test", "--test-reporter=tap"]
             if jobs is not None:
                 cmd.insert(2, f"--test-concurrency={jobs}")
@@ -277,6 +279,9 @@ def test_commands(node, node_files=None, python_files=None, jobs=None, concurren
                       "python-test"))
     elif py_files:
         steps.append(("测试", "python -m unittest", [sys.executable, "-B", "-c", _PY_RUNNER, *py_files], "python-test"))
+    if per_file and steps and steps[-1][3] == "python-test":
+        # 逐文件受控模式：Python 运行器排到队首占住一个并发名额，Node 的同时数才守得住 jobs 上限（见 main 的 limit）
+        steps.insert(0, steps.pop())
     return steps
 
 
@@ -428,6 +433,25 @@ def _kill(pid):
         pass   # 已经退出，或者不是当前用户的进程
 
 
+def _abort_suspended(proc, job):
+    """Windows 受控启动中途被打断时的就地收拾：终止一行代码都没跑过的挂起进程并关掉 Job。
+    收拾本身再出错也不能掩盖原始异常，吞掉即可。"""
+    try:
+        if proc.poll() is None:
+            proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+    except BaseException:
+        pass
+    try:
+        if job is not None:
+            job.terminate_and_close()
+    except BaseException:
+        pass
+
+
 def _spawn(cmd, handle, popen=subprocess.Popen):
     """受控启动一个子进程，返回 (proc, Windows Job 或 None, 能力降级说明或 None)。
 
@@ -453,19 +477,29 @@ def _spawn(cmd, handle, popen=subprocess.Popen):
     if real:
         if os.name == "nt":
             if job is not None and job.available:
-                attached = job.assign_pid(proc.pid)
-                if attached:
-                    resumed, how = _runtime.resume_suspended_process(int(proc._handle), proc.pid)
-                else:
-                    resumed, how = False, "assign-refused"
-                if not attached or not resumed:
-                    # 还停在暂停态：它一行代码都没跑，终止它不存在逃逸；然后按普通方式重启并如实报告降级
-                    proc.kill()
-                    proc.wait(timeout=5)
-                    job.terminate_and_close()
-                    job = None
-                    note = f"Windows Job Object 不可用（{'挂入被拒' if not attached else '恢复失败：' + how}），本进程树不受 Job 监控"
-                    proc = popen(cmd, cwd=str(ROOT), env=child_env(), creationflags=_NO_WINDOW, **pipes)
+                try:
+                    handle = getattr(proc, "_handle", None)
+                    if handle is None:
+                        # 非 CPython 解释器拿不到这个私有句柄：恢复不了挂起进程，按降级重启处理
+                        attached, resumed, why = False, False, "拿不到进程句柄（非 CPython？）"
+                    else:
+                        attached = job.assign_pid(proc.pid)
+                        if attached:
+                            resumed, resume_how = _runtime.resume_suspended_process(int(handle), proc.pid)
+                            why = "恢复失败：" + resume_how
+                        else:
+                            resumed, why = False, "挂入被拒"
+                    if not attached or not resumed:
+                        # 还停在暂停态：它一行代码都没跑，终止它不存在逃逸；然后按普通方式重启并如实报告降级
+                        proc.kill()
+                        proc.wait(timeout=5)
+                        job.terminate_and_close()
+                        job = None
+                        note = f"Windows Job Object 不可用（{why}），本进程树不受 Job 监控"
+                        proc = popen(cmd, cwd=str(ROOT), env=child_env(), creationflags=_NO_WINDOW, **pipes)
+                except BaseException:
+                    _abort_suspended(proc, job)   # 别把永远挂起的进程和 Job 句柄漏成孤儿
+                    raise
             else:
                 note = "Windows Job Object 不可用（CreateJobObject 失败），本进程树不受 Job 监控"
         else:
@@ -581,7 +615,9 @@ def run_guarded(cmd, mem_mb, timeout, popen=subprocess.Popen):
     """--guard：一条命令放进看门狗里跑，输出透传。返回退出码；被看门狗终止时先在 stderr 点名原因。"""
     jobs = {}
     try:
-        proc, job, _ = _spawn(cmd, None, popen)
+        proc, job, note = _spawn(cmd, None, popen)
+        if note:
+            print(f"[注意] {note}", file=sys.stderr)
         if job is not None:
             jobs[proc] = job
     except OSError as exc:
@@ -618,7 +654,7 @@ def run_guarded(cmd, mem_mb, timeout, popen=subprocess.Popen):
 def _run_stage(steps, limit, popen, log_dir, mem_mb=WATCH_DEFAULT_MB, deadline=0, stop_on_fail=True):
     """按 steps 顺序启动子进程，最多同时 limit 个，其余排队；输出落日志文件，看门狗盯着每棵进程树。
     返回与 steps 等长的列表，每项是一条记录或 None（没轮到启动）。记录字段：
-    name / stem / code / log / seconds / reason / peak / agg / note / output。
+    name / stem / code / log / seconds / began（相对阶段开始的启动偏移）/ reason / peak / agg / note / output。
     stop_on_fail：任一步失败（非零退出、被终止、起不来）后不再启动新步骤；超时后一律不再启动新步骤。
     测试阶段不设 stop_on_fail：一批失败不影响其余批次照常跑完，失败才报得全。
     完成轮询与看门狗采样解耦：预检步骤几十毫秒就跑完，按 WATCH_INTERVAL 轮询会把时间全花在等待上；
@@ -658,6 +694,7 @@ def _run_stage(steps, limit, popen, log_dir, mem_mb=WATCH_DEFAULT_MB, deadline=0
             if not running:
                 break
             _sleep(poll)
+            stopped = {}   # 只归本轮：上一轮判停的进程已经收过尸；预检的 poll 比采样密，不重置就会对杀不动的进程每拍重复等 5 秒
             now = _monotonic()
             if now >= next_sample:
                 agg_now = {}
@@ -669,6 +706,12 @@ def _run_stage(steps, limit, popen, log_dir, mem_mb=WATCH_DEFAULT_MB, deadline=0
                     peak[proc] = max(peak.get(proc, 0), mega)
                 for proc, agg in agg_now.items():
                     agg_peak[proc] = max(agg_peak.get(proc, 0), agg)
+            # 先收尸再读退出码：真实进程被整树终止后，要 wait() 一下 returncode 才不是 None
+            for proc in stopped:
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
             alive = []
             for index, name, item_stem, proc, handle, log, note, started in running:
                 if proc not in stopped_all and proc.poll() is None:
@@ -680,16 +723,11 @@ def _run_stage(steps, limit, popen, log_dir, mem_mb=WATCH_DEFAULT_MB, deadline=0
                     job.terminate_and_close()
                 reason = stopped_all.get(proc)
                 records[index] = {"name": name, "stem": item_stem, "code": proc.returncode, "log": log,
-                                  "seconds": _monotonic() - started, "reason": reason, "peak": peak.get(proc),
-                                  "agg": agg_peak.get(proc), "note": note, "output": None}
+                                  "seconds": _monotonic() - started, "began": started - began, "reason": reason,
+                                  "peak": peak.get(proc), "agg": agg_peak.get(proc), "note": note, "output": None}
                 if reason == "超过时限" or (stop_on_fail and proc.returncode != 0):
                     halt = True
             running = alive
-            for proc in stopped:   # 等它落定再收尾；五秒还没死（杀不动）也照样记为已终止，不让循环空转
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    pass
     except BaseException:
         _sweep(running, jobs)   # Ctrl-C 之外的中断到不了子进程：整树收干净再把异常抛出去
         raise
@@ -759,8 +797,19 @@ def _validate_args(args):
     return None
 
 
+def _tracked_repo_files():
+    """git ls-files 的全部跟踪文件（NUL 分隔）；git 异常时返回 None，调用方 fail-closed。"""
+    code, out, _ = _impact._git_run(ROOT, ["ls-files", "-z"])
+    if code != 0:
+        return None
+    return [name for name in decode_output(out).split("\0") if name]
+
+
 def _validate_report_path(report_path):
-    """报告可以写到任何位置，唯独不能覆盖仓库里已跟踪的文件。返回 (绝对路径, 错误或 None)。"""
+    """报告可以写到任何位置，唯独不能覆盖仓库里已跟踪的文件。返回 (绝对路径, 错误或 None)。
+    macOS 默认 APFS 与 Windows NTFS 的文件名比较不区分大小写：`--report-json readme.md` 会真的
+    盖掉 `README.md`，所以比较一律按 casefold 做（大小写敏感文件系统上误拒一次是可接受的代价）；
+    git 拿不到跟踪集时宁可拒写，也不给覆写开口子。"""
     target = Path(report_path).expanduser().resolve()
     if target.is_dir():
         return target, f"它是目录，不是文件：{target}"
@@ -768,17 +817,48 @@ def _validate_report_path(report_path):
         rel = target.relative_to(ROOT.resolve()).as_posix()
     except ValueError:
         return target, None
-    code, _, _ = _impact._git_run(ROOT, ["ls-files", "--error-unmatch", "--", rel])
-    if code == 0:
-        return target, f"拒绝覆盖仓库已跟踪的文件：{rel}"
+    tracked = _tracked_repo_files()
+    if tracked is None:
+        return target, "拿不到仓库跟踪文件清单（git ls-files 失败），拒绝把报告写进仓库"
+    folded = rel.casefold()
+    hit = next((name for name in tracked if name.casefold() == folded), None)
+    if hit is not None:
+        return target, f"拒绝覆盖仓库已跟踪的文件：{hit}"
     return target, None
+
+
+def _mkdtemp_bounded(prefix):
+    """受限次数的临时目录创建。stdlib 的 mkdtemp 在 Windows 旧形态上会被 ACL 只读目录坑死：
+    os.access 看不见 ACL 恒报可写，PermissionError 被吞掉换随机名重试 TMP_MAX（2^31-1）次，
+    等于无限挂起（issue #360，与 runtime_lock.bounded_tempdir 同源）；这里 PermissionError
+    单次即抛，仅重名换名重试至多 16 次。"""
+    base = tempfile.gettempdir()
+    for _ in range(16):
+        candidate = os.path.join(base, prefix + os.urandom(8).hex())
+        try:
+            os.mkdir(candidate, 0o700)
+            return candidate
+        except FileExistsError:
+            continue
+    raise FileExistsError(errno.EEXIST, "No usable temporary directory name found")
+
+
+def _mkstemp_bounded(prefix, directory, suffix=""):
+    """_mkdtemp_bounded 的文件版（JSON 报告的同目录临时文件用）：PermissionError 单次即抛。"""
+    for _ in range(16):
+        candidate = os.path.join(directory, prefix + os.urandom(8).hex() + suffix)
+        try:
+            return os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600), candidate
+        except FileExistsError:
+            continue
+    raise FileExistsError(errno.EEXIST, "No usable temporary file name found")
 
 
 def _write_json_atomic(path, payload):
     """同目录临时文件 + os.replace：读报告的一方要么看到完整的旧文件，要么看到完整的新文件。"""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".check-report-", suffix=".tmp", dir=str(target.parent))
+    fd, tmp = _mkstemp_bounded(".check-report-", str(target.parent), ".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=2)
@@ -790,6 +870,13 @@ def _write_json_atomic(path, payload):
         except OSError:
             pass
         raise
+
+
+def _suite_seconds(parts):
+    """一套测试的耗时：多批受控执行取首启到末终的墙钟跨度（不是最长一批的耗时）；单批就是它自己的耗时。"""
+    if len(parts) > 1:
+        return max(part["began"] + part["seconds"] for part in parts) - min(part["began"] for part in parts)
+    return max((part["seconds"] for part in parts), default=0.0)
 
 
 def _plan(base_ref):
@@ -866,8 +953,11 @@ def main(argv=None, popen=subprocess.Popen):
         plan = _plan(args.base)
         print(_impact.format_plan_summary(plan))
         if report_path is not None:
-            _write_json_atomic(report_path, {"schema_version": 1, "run_id": run_id, "mode": "plan",
-                                             "plan": plan, "complete": True, "verdict": "PLAN_ONLY"})
+            try:
+                _write_json_atomic(report_path, {"schema_version": 1, "run_id": run_id, "mode": "plan",
+                                                 "plan": plan, "complete": True, "verdict": "PLAN_ONLY"})
+            except OSError as exc:
+                print(f"[报告] JSON 报告没能写出（{exc}），结论以上面的终端输出为准", file=sys.stderr)
         return 0
 
     try:
@@ -914,9 +1004,18 @@ def main(argv=None, popen=subprocess.Popen):
         "total_seconds": 0.0,
     }
     exec_began = began
+    all_records = []   # 预检与测试的全部步骤记录：收尾时统一归并降级说明（--quick 等短路路径也要上报）
+    snapshot_notes = []   # 取不到指纹这类如实上报的注意事项：定义在 finish 之前，NO_CHANGES 等短路路径也能收尾
 
     def finish(code):
-        """收尾：落报告（路径由调用方指定）、返回退出码。"""
+        """收尾：看门狗能力与降级如实入报告并回显终端，落 JSON 报告，返回退出码。"""
+        degraded = sorted({record["note"] for record in all_records if record["note"]} | set(snapshot_notes))
+        report["resources"]["degraded"] = degraded
+        # 看门狗能力如实上报：取不到进程表的 POSIX、挂不上 Job 的 Windows 都是 degraded，不能声称「受保护」
+        report["resources"]["watchdog"] = "degraded" if (degraded or (os.name != "nt" and ps_table() is None)) else "full"
+        for note in degraded:
+            if note not in snapshot_notes:   # 指纹类的注意行在发现时已经打印过
+                print(f"[注意] {note}", file=sys.stderr)
         report["total_seconds"] = round(_monotonic() - exec_began, 3)
         if report_path is not None:
             try:
@@ -962,9 +1061,8 @@ def main(argv=None, popen=subprocess.Popen):
     # 等锁时间不计入执行时限：执行超时从拿到锁之后起算
     exec_began = _monotonic()
     deadline = exec_began + args.run_timeout if args.run_timeout else 0
-    work_dir = Path(tempfile.mkdtemp(prefix="zusage-check-"))   # 前缀是 CI 失败产物上传路径的契约，不要改
+    work_dir = Path(_mkdtemp_bounded("zusage-check-"))   # 前缀是 CI 失败产物上传路径的契约，不要改
     keep_logs = False
-    snapshot_notes = []
     try:
         if effective in ("full", "changed"):
             before = _snapshot()
@@ -980,7 +1078,9 @@ def main(argv=None, popen=subprocess.Popen):
         quick_records = []
         for stage in stages:
             got = _run_stage(stage, QUICK_MAX_PARALLEL, popen, work_dir, args.mem_mb, deadline, stop_on_fail=True)
-            quick_records.extend(record for record in got if record is not None)
+            fresh = [record for record in got if record is not None]
+            quick_records.extend(fresh)
+            all_records.extend(fresh)
             if any(record["code"] != 0 or record["reason"] is not None for record in quick_records):
                 break
         report["steps"] = [{
@@ -1030,18 +1130,23 @@ def main(argv=None, popen=subprocess.Popen):
         supports_flag, node_version = _probe_node(args.node)
         report["resources"]["node_version"] = node_version or None
         report["resources"]["node_concurrency_flag"] = supports_flag
+        if args.profile and python_files is None:
+            # 全量的 --profile 也要 Python 慢测排行：计时只被 _PY_RUNNER 写出（discover 不写），
+            # 传入与 discover 完全相同的发现集合，执行范围与判定不变
+            python_files = discovered_python
         steps = test_commands(args.node, node_files, python_files, budget["jobs"],
                               concurrency_flag=supports_flag, lpt=True)
         node_steps = [step for step in steps if step[3] != "python-test"]
         py_steps = [step for step in steps if step[3] == "python-test"]
-        # 单个 node 运行器时两套并行启动；逐文件受控执行时 Node 最多同时 jobs 个（Python 另占 1 个名额）
-        limit = max(1, len(steps) if len(node_steps) <= 1 else budget["jobs"] + (1 if py_steps else 0))
+        # 单个 node 运行器时两套并行启动；逐文件受控执行时总量守在安全并发内（Python 排队首也占一个名额）
+        per_file_node = any(step[3].startswith("node-test-") for step in steps)
+        limit = max(1, budget["jobs"] if per_file_node else len(steps))
 
         print(f"[资源] node jobs={budget['jobs']}（安全上限 {budget['hard_cap']}）· python=1 · CPU "
               f"{budget['cpu_available']}（{budget['cpu_source']}）· 可用内存 "
               + (f"{budget['ram_available_mb']} MB" if budget["ram_available_mb"] is not None else "未知")
               + f" · 等锁 {report['resources']['lock_waited_seconds']}s"
-              + ("" if len(node_steps) == 1 else
+              + ("" if not per_file_node else
                  f" · Node 并发不受运行器控制：逐文件受控执行，最多同时 {budget['jobs']} 个"))
         if effective == "changed":
             print(f"[范围] Node 选中 {report['selected']['node']}/{report['discovered']['node']}、Python 选中 "
@@ -1055,6 +1160,7 @@ def main(argv=None, popen=subprocess.Popen):
             records = _run_stage(steps, limit, popen, work_dir, args.mem_mb, deadline, stop_on_fail=False)
         finally:
             _EXTRA_CHILD_ENV.pop("ZUSAGE_PY_PROFILE_OUT", None)
+        all_records.extend(record for record in records if record is not None)
 
         # 逐套汇总：Node 受控分批时把各批合并成一行并逐批点名失败；有批次没执行，这一套就不完整、不通过
         clean = True
@@ -1073,7 +1179,7 @@ def main(argv=None, popen=subprocess.Popen):
             total, bad = sum(item["total"] for item in judged), sum(item["bad"] for item in judged)
             skipped = sum(item["skipped"] for item in judged)
             names = [name for item in judged for name in item["names"]]
-            seconds = max((part["seconds"] for part in parts), default=0.0)
+            seconds = _suite_seconds(parts)
             peak = max((part["peak"] for part in parts if part["peak"] is not None), default=None)
             aggregate = max((part["agg"] for part in parts if part["agg"] is not None), default=None)
             single = len(stems) == 1
@@ -1133,11 +1239,6 @@ def main(argv=None, popen=subprocess.Popen):
             stale = report["fingerprint_post"] != report["fingerprint_pre"]
             if stale:
                 print("[失败] 检查期间工作树发生了变化（运行前后的指纹不一致），本次结果作废，不能作为提交凭证")
-        degraded = sorted({record["note"] for record in quick_records + records if record and record["note"]}
-                          | set(snapshot_notes))
-        report["resources"]["degraded"] = degraded
-        # 看门狗能力如实上报：取不到进程表的 POSIX、挂不上 Job 的 Windows 都是 degraded，不能声称「受保护」
-        report["resources"]["watchdog"] = "degraded" if (degraded or (os.name != "nt" and ps_table() is None)) else "full"
         report["complete"] = all(suite["complete"] for suite in report["suites"]) and not stale
         if stale:
             report["verdict"] = "FAILED"
