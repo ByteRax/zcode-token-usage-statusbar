@@ -6428,6 +6428,134 @@ def _mask_export_path(path):
     return str(path).replace("\\", "/").rsplit("/", 1)[-1][:80]
 
 
+# =========================================================================
+# 智能伙伴 3.0 通知事件源（specs/smart-pet-quota-notify.md §5）：只读子命令
+# `python3 zusage.py pet-events --db <path> --since-turn-rowid <n> --since-target-ts <t>`。
+# stdout 恒一个 JSON 对象（UTF-8、紧凑、ensure_ascii=False；不夹任何日志/提示）；坏参数走
+# stderr + 退出码 2 且不产契约。库缺文件/被锁/schema 不符 → {"unsupported": "<原因>"}
+# （退出码 0 = 已输出契约，含 unsupported 形）。PRAGMA table_info 严格核对列集（宿主升级
+# 改列即 unsupported，由调用方停用观察器）；多余列不拒绝；每次至多 64 行（LIMIT 硬上限）。
+# 只读连接（mode=ro + query_only）绝不写库；由主进程宠物通知服务经 runPython 调用，
+# Python 3.8 兼容、标准库 sqlite3/json。
+# =========================================================================
+
+_PET_EVENTS_TURN_COLS = ("session_id", "turn_id", "user_message_id", "status", "started_at",
+                         "first_token_at", "completed_at", "cancelled_by_user", "error_type")
+_PET_EVENTS_GOAL_COLS = ("session_id", "status", "time_updated")
+_PET_EVENTS_LIMIT = 64
+
+
+def _pet_events_line(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _pet_events_open_ro(path):
+    """只读打开。mode=ro 失败不回落普通连接——普通连接可能触发 WAL 恢复写库，
+    违反「绝不写库」契约；缺文件/锁/损坏映射成枚举 reason。"""
+    p = Path(path)
+    if not p.is_file():
+        return None, "db_missing"
+    con = None
+    try:
+        con = sqlite3.connect("file:" + p.as_posix() + "?mode=ro", uri=True, timeout=3)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA query_only=ON")
+        con.execute("SELECT count(*) FROM sqlite_master").fetchone()   # 锁在此浮出
+        return con, None
+    except sqlite3.OperationalError:
+        try:
+            if con is not None:
+                con.close()
+        except Exception:
+            pass
+        return None, "db_locked"
+    except sqlite3.DatabaseError:
+        try:
+            if con is not None:
+                con.close()
+        except Exception:
+            pass
+        return None, "db_error"
+
+
+def _pet_events_table_cols(con, table):
+    try:
+        return [r[1] for r in con.execute("PRAGMA table_info(%s)" % table)]
+    except sqlite3.Error:
+        return []
+
+
+def pet_events_cli(argv):
+    """CLI 入口：返回 (exit_code, stdout_line 或 None, stderr_hint 或 None)。
+    坏参数/不可解析 → 非 0 且不产契约；库级问题 → 契约 {"unsupported": ...} 退出码 0。"""
+    db = ""
+    since_turn = 0
+    since_target = 0
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--db" and i + 1 < len(argv):
+            db = argv[i + 1]
+            i += 2
+            continue
+        if a == "--since-turn-rowid" and i + 1 < len(argv):
+            try:
+                since_turn = int(argv[i + 1])
+            except ValueError:
+                return 2, None, "pet-events: --since-turn-rowid 需要整数"
+            if since_turn < 0:
+                return 2, None, "pet-events: --since-turn-rowid 不能为负"
+            i += 2
+            continue
+        if a == "--since-target-ts" and i + 1 < len(argv):
+            try:
+                since_target = int(argv[i + 1])
+            except ValueError:
+                return 2, None, "pet-events: --since-target-ts 需要整数"
+            if since_target < 0:
+                return 2, None, "pet-events: --since-target-ts 不能为负"
+            i += 2
+            continue
+        return 2, None, "pet-events: 未知参数 %s" % a
+    if not db:
+        return 2, None, "pet-events: 缺少 --db <path>"
+    con, err = _pet_events_open_ro(db)
+    if err is not None:
+        return 0, _pet_events_line({"unsupported": err}), None
+    try:
+        turn_cols = _pet_events_table_cols(con, "turn_usage")
+        for col in _PET_EVENTS_TURN_COLS:
+            if col not in turn_cols:
+                return 0, _pet_events_line({"unsupported": "schema:turn_usage:%s" % col}), None
+        goal_cols = _pet_events_table_cols(con, "session_target")
+        for col in _PET_EVENTS_GOAL_COLS:
+            if col not in goal_cols:
+                return 0, _pet_events_line({"unsupported": "schema:session_target:%s" % col}), None
+        turns = []
+        for r in con.execute(
+                "select rowid, session_id, turn_id, user_message_id, status, started_at, "
+                "first_token_at, completed_at, cancelled_by_user, error_type from turn_usage "
+                "where rowid > ? order by rowid limit ?", (since_turn, _PET_EVENTS_LIMIT)):
+            turns.append({
+                "rowid": r[0], "session_id": r[1], "turn_id": r[2], "user_message_id": r[3],
+                "status": r[4], "started_at": r[5], "first_token_at": r[6], "completed_at": r[7],
+                "cancelled_by_user": r[8], "error_type": r[9],
+            })
+        goals = []
+        for r in con.execute(
+                "select session_id, status, time_updated from session_target "
+                "where time_updated > ? order by time_updated limit ?", (since_target, _PET_EVENTS_LIMIT)):
+            goals.append({"session_id": r[0], "status": r[1], "time_updated": r[2]})
+        return 0, _pet_events_line({"turns": turns, "goals": goals}), None
+    except sqlite3.Error:
+        return 0, _pet_events_line({"unsupported": "db_error"}), None
+    finally:
+        try:
+            con.close()
+        except Exception:
+            pass
+
+
 def main(argv):
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -6489,6 +6617,16 @@ def main(argv):
             if err:
                 print(err, file=sys.stderr)
             else:
+                print(line)
+            return code
+        elif cmd == "pet-events":
+            # 智能伙伴 3.0 通知事件源（specs/smart-pet-quota-notify.md §5）：自带只读
+            # 连接与失败映射，必须在 connect() 之前接手——库缺失/被锁走 unsupported
+            # 契约而非报错；坏参数走 stderr + 退出码 2（无 stdout 契约）。
+            code, line, err = pet_events_cli(argv[1:])
+            if err:
+                print(err, file=sys.stderr)
+            if line is not None:
                 print(line)
             return code
         con = connect()
