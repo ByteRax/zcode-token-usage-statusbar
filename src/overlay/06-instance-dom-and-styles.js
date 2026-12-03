@@ -442,8 +442,10 @@
      * → v574 资源中心「均衡」预设放开 ZCode 4.1.2（specs/perf-patches.md §D）：验收表新增 4.1.2 条目（同 4.0.0 七项：throttle/adaptive/switchGuard/hidden/paneSwitch/paneHold/refocus）——隔离第二实例真机验收：逐项装上（依赖项与 throttle 同开）全 applied、卸下无残留、配置逐字节恢复、热重载单层接管；空闲 A/B 交替 3×20s 帧 P95 持平（关 21.9–22.3ms / 开 21.9–22.8ms、长任务 0）；mask 不登记（真实会话消息层 computed mask-image 为 none，v0.4.6 自检自动停用）。宿主升级到未登记版本时均衡自动回到禁用。
      * → v575 峰谷倍率徽标闲时任务弹窗静默（specs/model-peak-factor-badge.md「闲时任务弹窗静默」）：宿主 offPeak 建/编闲时任务弹窗（根 [data-testid="offpeak-edit-view"]，4.1.2 app.asar 取证）的模型选择器复用 chat-model-select-item 行 testid，全文档扫描把高峰横幅与当期倍率误挂进建/编任务现场——任务在闲时才运行，创建/编辑时刻的高峰信息对它不成立（用户实报）；行级新门 zuPeakOffPeakSuppressed 经弹层 role=menu 的 aria-labelledby 回查触发器、触发器落弹窗根内则整行跳过（不挂徽标、不入横条锚选），回查任一环失败按原行为注入（引擎改版静默失效原则不变）；抑制行上的上一代残留徽标与弹层内残留横条就地摘除，缺段降级兜底重建同样过门。
      * → v576 估算态去掉 reduced-motion 点状下划线（用户实报截图「117.0 t/s 带虚线下划线，请去掉」；真机 CDP 定位：系统开「减弱动态效果」时 v540 估算态指示从呼吸动画回退成静态点线下划线，经 .zu-live 文本装饰传到数值与单位两段）：回退分支只保留 animation:none，.zu-est 在 reduced-motion 下与普通数值面同观感，估算/完成态区分留在 aria/tooltip 全称；同删依赖下划线存在的 .zu-ultra 兼容色规则，speed-slot 断言改锁新形状。
+     * → v577 更新检查期间「重启 ZCode」按钮保持可点（用户实报按钮无法点击，2026-12-03 实机：启动 auto tick 的版本检查在慢网下卡「正在检查更新…」约 2–4 分钟，待重启横幅配着两枚 disabled 重启按钮）：旧口径按更新器 busy（+issue #548 installActive）禁用/拒绝 relaunch，但 busy 覆盖整个检查+安装管线，而纯检查阶段不落盘、被重启打断无害（下轮 tick 重来）——改为仅 installActive 或 phase=downloading/updating（下载/安装窗口，release 下载前置 downloading、market 安装 CLI 前置 updating，先置 phase 再动文件）禁用；渲染端 syncUpdate 按钮门（09 分片）与主进程 pollPluginRequests restartBlocked（inject-main.cjs，受理与 quitNow 双核验点同步收窄，冷文件需完全重启）同款语义；v576 空号由并行会话估算态下划线批（.worktrees/fix-est-underline，已部署运行目录）预留。
+     * → v578 项目行「运行中」转圈（specs/project-row-running-spinner.md）：收起的项目行（fiber props.isOpen === false）任一会话实时 phase ∈ { running, prewarming } 时在名称 span 前注入 12px 开口旋转环（用户规格 2026-12-03：仅收起显示、名称 span 之前；展开不叠加——宿主已在会话行转圈，与 unread 点同语义）。状态源=行 fiber 上溯（≤48 层）取 memoizedProps.tasks 的 __zcodeSessionActivity.phase，与宿主会话行转圈同源、controller 帧流跨窗口全局；不读 DB（用量完成才入库，表达不了生成中）；hasBackgroundWork 不点亮（v512 任务侧栏标识管辖）。1500ms setTimeout 自续约对账拍（收起行 phase 变化无 DOM 变更、纯 DOM 镜像抓不到，隐藏窗口只续约不干活），WeakMap 行归属 + 孤儿清扫 + 代际标记，fail-closed（fiber、tasks、project、isOpen、锚任一形态不符该行不注入），顶层零副作用随 spawnInstance 幂等启动、移动远控不启动；.zu-proj-run 登记 ZU_UI_ROOTS；⚙ 通用新增两开关（用户规格，均缺省开、仅显式 "0" 关）：项目行运行转圈（zusage3.projRunSpin，关即对账走孤儿清理摘存量）、会话行运行转圈（zusage3.sessRunSpin，关即样式表追加宿主原生行首转圈抑制规则——项目侧栏会话行与任务侧栏行两面 LI>DIV>.animate-spin，样式表按「代际+开关」签名重建）。
      */
-    var VERSION = "v576";
+    var VERSION = "v578";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -2885,6 +2887,9 @@
          同款不渲染（各分片自身已有移动端早退，这里只收掉设置行）。 */
       (typeof mobileMode !== "undefined" && mobileMode ? "" :
         settingRow('<input type="checkbox" class="zu-task-bg-badge">', L("后台运行中标识", "Background running badge"), L("任务本体已停但后台仍有工作（如常驻 dev server）时，在任务侧栏行首显示绿色呼吸圆点。关闭后行首保持宿主原生状态、不显示该标识。默认开启。", "Shows a green pulsing dot at the start of a task row when the task itself has stopped but background work (e.g. a persistent dev server) is still running. Off keeps the native row state and shows no badge. On by default."))) +
+      (typeof mobileMode !== "undefined" && mobileMode ? "" :
+        settingRow('<input type="checkbox" class="zu-proj-run-spin">', L("项目行运行转圈", "Project running spinner"), L("项目收起且项目内有会话正在生成时，在项目名称前显示一枚旋转圈。默认开启。", "Shows a spinner before the project name when a collapsed project has a running session. On by default.")) +
+        settingRow('<input type="checkbox" class="zu-sess-run-spin">', L("会话行运行转圈", "Session running spinner"), L("会话正在生成时，行首显示宿主原生旋转圈（项目侧栏与任务侧栏）。默认开启。", "Shows the native spinner at the start of generating session rows in the project and task sidebars. On by default."))) +
       (zuFeatOn("nativeContext") ? settingRow('<input type="checkbox" class="zu-ctx-bkd">', L("上下文构成明细增强", "Context breakdown details"), L("在「上下文容量」弹层的各构成项右侧补充估算 Token 数（如 24.28万 · 74.7%），悬停某一行时显示该项的大白话说明与减负建议；关闭即还原原生仅百分比展示。默认开启。", "Adds estimated token counts next to each item in the context-usage popup (e.g. 242.8K · 74.7%) and shows a plain-language explanation with space-saving tips on hover; off restores the native percentage-only rows. On by default.")) : "") +
       (typeof mobileMode !== "undefined" && mobileMode ? "" :
         settingRow('<input type="checkbox" class="zu-smooth-caret-cfg">', L("平滑打字光标", "Smooth typing caret"), L("在输入框中使用 GPU 平滑跟随的打字光标替代原生硬跳光标；关闭即立即还原原生光标。默认开启。", "Replaces the native jumping caret in the composer with a GPU-smoothed typing caret; off immediately restores the native caret. On by default."))) +
@@ -3146,6 +3151,10 @@
       if (ctxEnhBox) ctxEnhBox.checked = !!state.ctxEnh;
       var bgBadgeBox = panel.querySelector(".zu-task-bg-badge");
       if (bgBadgeBox) bgBadgeBox.checked = !!state.taskBgBadge;
+      var projRunSpinBox = panel.querySelector(".zu-proj-run-spin");
+      if (projRunSpinBox) projRunSpinBox.checked = !!state.projRunSpin;
+      var sessRunSpinBox = panel.querySelector(".zu-sess-run-spin");
+      if (sessRunSpinBox) sessRunSpinBox.checked = !!state.sessRunSpin;
       var ctxBkdBox = panel.querySelector(".zu-ctx-bkd");
       if (ctxBkdBox) ctxBkdBox.checked = !!state.ctxBkd;
       var cptBox = panel.querySelector(".zu-cpt-btn");
