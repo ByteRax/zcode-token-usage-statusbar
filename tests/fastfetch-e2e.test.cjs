@@ -527,7 +527,7 @@ test.describe("A05: a runtime root with spaces / CJK / accented letters / bracke
   let tmp, runtimeDir, h, mgr;
   test.before(async () => {
     tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "ff-e2e-a05-"));
-    runtimeDir = path.join(tmp, "空 格 ünïcödé ✓ (x) [y]", "长目录".repeat(12), "runtime");
+    runtimeDir = path.join(tmp, "空 格 ünïcödé ✓ (x) [y]", "长目录".repeat(30), "runtime");
     await fsp.mkdir(runtimeDir, { recursive: true });
     await fsp.copyFile(path.join(REPO, "runtime_lock.py"), path.join(runtimeDir, "runtime_lock.py"));
     h = makeHarness(runtimeDir, () => fixtureZip);

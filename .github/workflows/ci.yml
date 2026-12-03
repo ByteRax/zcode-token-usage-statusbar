@@ -1,6 +1,6 @@
 name: Tests
 
-# 仓库测试门禁：按 AGENTS.md §6 的一键脚本 scripts/check_all.py 在 PR 与 main 上跑完整回归。
+# 仓库测试：按 AGENTS.md §6 的一键脚本 scripts/check_all.py 每天及手动运行完整回归。
 # 覆盖边界（不能把 CI 当成全门禁）：
 # - 四个平台只覆盖「仓库测试套件」：Linux x64 / Windows x64 / macOS arm64 / macOS x64（macos-15-intel，
 #   2026-12-02 实测本仓库可调度：Intel i7-8700B、x86_64 内核）。真机 Electron 验收与性能（A11）不在这里。
@@ -10,14 +10,15 @@ name: Tests
 # - Node 取 26：本仓测试依赖新版 node:test 行为（Node 22 上 main 基线即 162 例红），插件运行时用的是
 #   ZCode 自带 Node，与此无关。Python 兼容目标 3.8（AGENTS.md §1）不在矩阵里：GitHub 的 3.8 构建自带的 SQLite
 #   太旧（不认 SQL 数字下划线分隔符），两条既有用例会报错，3.8 档以开发机全量结果为证据。
-# - 现状说明（2026-12-02 首次在 main 上试跑）：本仓测试此前只在 macOS 开发机上跑过，Windows / Linux 上
-#   main 自身即有既有失败（Windows 账号管家一组、Linux 无头 Chrome 起不来等）。本工作流如实反映，
-#   不以「已知失败白名单」放行；新增失败请对照 main 同提交的结果归因。
+# - 现状说明（2026-12-02 首次在 main 上试跑；2026-12-03 平台基线修复批）：此前 Windows / Linux 上
+#   main 自身即有既有失败，已按逐腿取证修复：浏览器夹具启动预算与 Linux 沙箱旗标、fastfetch A05
+#   路径长度（runner 深 HOME）、quota cfg stamp 补 birthtime（Linux inode 复用）、性能基线 CI 宽档、
+#   图标 store 夹具定时器钳制、N3 时区分离断言；Windows account-hub 一组（ACL 域）由 PR #646 处理。
+#   本工作流如实反映，不以「已知失败白名单」放行；新增失败请对照 main 同提交的结果归因。
+#   四平台回绿的最终实证以每天 04:00 定时全矩阵为准。
 on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
+  schedule:
+    - cron: '0 20 * * *' # 北京时间次日 04:00
   workflow_dispatch:
 
 permissions: read-all
@@ -55,6 +56,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
+          cache: pip
+          # 仓库没有 requirements 文件（只有 pillow 一项 dev 依赖）：以本工作流为缓存键，
+          # 工作流不变时 wheel 走缓存，省每腿重复下载。
+          cache-dependency-path: .github/workflows/ci.yml
           python-version: ${{ matrix.python }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:

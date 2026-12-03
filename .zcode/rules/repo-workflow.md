@@ -2,6 +2,12 @@
 
 适用范围：本仓库的一切 git 操作（提交、分支、worktree、推送、PR、issue/PR 处理）与并行会话协作。远程拓扑：`fork` = ByteRax（GitHub，活跃开发，双 push URL 同时推 GitCode 镜像 `gitcode.com/tanranran/zcode-token-usage-statusbar`）、`gitcode` 仅核对/恢复、`origin` = xhwxt 上游**只读**。PR 一律经 fork 提交。fork 的 main 已设最小分支保护：禁 force push、禁删除、enforce_admins（管理员同样受限）；普通快进推送与自合并 PR 不受影响，重置 main 须先经用户授权临时删保护（`gh api -X DELETE repos/ByteRax/zcode-token-usage-statusbar/branches/main/protection`）。两个渠道分支 `plugin-releases`、`plugin-releases-gitcode` 在 GitHub 上有同样的保护；GitCode 镜像整仓禁止强制推送（仓库推送规则 `deny_force_push`，仓库所有者不豁免）。因此对功能分支强推时 GitHub 段成功、GitCode 段被拒属预期，镜像上该分支停在旧历史直到删除；不要为此关规则或改用别的推送方式绕过。
 
+## Git 任务开始前同步
+
+1. 主会话先用 `git status` 核对工作树、暂存区、未跟踪文件及进行中的合并或变基，并确认任务的目标远程与分支。仅检查本地状态、离线分析或审查指定快照时，直接读取该对象；需要和远程最新代码比较时再 fetch，不移动被审查的 HEAD。本仓源码开发默认执行 `git fetch fork`，以刚取到的 `fork/main` 为基线。指定其它目标时取对应远程和引用。拉取失败须先重试或报告阻塞，不能沿用旧引用继续依赖最新代码的任务。
+2. 新任务从刚取到的目标提交建独立工作树。续做已有任务时，在该任务的工作树核对目标提交是否已是 `HEAD` 的祖先；已包含即可继续，仅落后则 `git merge --ff-only <目标引用>`。两侧均有提交时按分支策略整合双方改动，贡献者或共享分支使用 merge，仅在允许改写的私有分支上 rebase。保留本次尚未提交的工作，遇到其它会话的改动或进行中的 Git 操作时隔离处理。
+3. 若整合产生冲突，逐文件核对双方意图，暂存已解决的路径并完成 merge 或 rebase。确认 `git ls-files -u` 输出为空、`git status` 无进行中的整合，且 `git merge-base --is-ancestor <目标引用> HEAD` 成功，再验证受影响内容并继续原任务。无法判断冲突意图时报告具体路径与分歧，保留现场。提交、推送与合并前仍按各阶段规则刷新远程引用，若目标已前进，对新基线重新整合和验证。
+
 ## 1. 并行会话纪律（最高优先）
 
 - 本仓库常被多个 AI 会话长期并行使用。并行活跃期**不在主工作树落任何改动**：一开始就 `git worktree add .worktrees/<名> -b <分支> fork/main`（基于最新远端而非旧 HEAD），做完 remove + 清分支（发版的 `release/vX.Y.Z` 发布分支例外：不自动删除，是否清理由用户决定，见发布技能）。

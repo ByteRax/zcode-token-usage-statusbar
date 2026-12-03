@@ -83,6 +83,9 @@ ZCODE_CONFIG = real_home() / ".zcode" / "cli" / "config.json"
 COMMANDS_DIR = real_home() / ".zcode" / "commands"
 MCP_NAME = "zcode-token-usage-statusbar"   # MCP server 注册名（与仓库名一致；老安装叫 token-usage/zusage，自动迁移）
 MCP_NAME_OLD = ("token-usage", "zusage")   # 历史注册名
+# 用户级 mcp.servers 条目的 isolation 字段自宿主 3.17.1 起进配置 schema；更旧的宿主按 strict
+# 校验丢弃带未知键的整条注册。规格见 specs/standalone-mcp-workspace-isolation.md
+MCP_ISOLATION_MIN_HOST = (3, 17, 1)
 # Linux 兜底扫描前缀（目录名含 zcode 的候选仍须过 is_zcode_app 身份门）
 LINUX_FALLBACK_BASES = ("/opt", "/usr/lib", "/usr/local/lib")
 # patch_install.py / install_monitor.py 一并进运行目录：待替换包的手动收尾命令
@@ -140,6 +143,23 @@ def asar_package_name(asar_path):
     import patch_install as pi
     pkg = pi.read_asar_package(asar_path)
     return pkg.get("name") if pkg else None
+
+
+def mcp_isolation_for_host(asar_path):
+    """宿主支持时返回 "workspace"（同工作区的会话共用一份 usage_mcp.py），否则返回 None。
+
+    宿主版本以 asar 内 package.json 为准；取不到或版本号不可解析一律按不支持处理，
+    保住 MCP 注册本身可用。"""
+    if not asar_path:
+        return None
+    import patch_install as pi
+    pkg = pi.read_asar_package(asar_path)
+    version = str(pkg.get("version") or "") if pkg else ""
+    parts = version.split(".")[:3]
+    if not parts or not all(piece.isdigit() for piece in parts):
+        return None
+    parts += [0] * (3 - len(parts))
+    return "workspace" if tuple(int(piece) for piece in parts) >= MCP_ISOLATION_MIN_HOST else None
 
 
 def is_zcode_app(asar_path):
@@ -375,11 +395,15 @@ def _string_values(obj):
         yield obj
 
 
-def register_mcp(dry, dev):
+def register_mcp(dry, dev, asar=None):
     """向 ~/.zcode/cli/config.json 注册 MCP server（同名覆盖即更新指向；
-    旧名 token-usage/zusage 仅当指向本工具（仓库或数据目录）时迁移删除）。"""
+    旧名 token-usage/zusage 仅当指向本工具（仓库或数据目录）时迁移删除）。
+    宿主支持时声明 isolation:workspace，同工作区的会话共用一份进程。"""
     usage_mcp = HERE / "usage_mcp.py" if dev else DATA_DIR / "usage_mcp.py"
     entry = {"command": sys.executable, "args": [str(usage_mcp)]}
+    isolation = mcp_isolation_for_host(asar)
+    if isolation:
+        entry["isolation"] = isolation
     if not ZCODE_CONFIG.is_file():
         data = {"mcp": {"servers": {}}}
     else:
@@ -591,7 +615,7 @@ def main():
         print(L(f'asar 注入未完成，MCP/命令部分仍会继续（可稍后重跑：python "{tool}" install --asar "{asar}"）。',
                 f'asar injection did not finish; MCP/command parts will continue (re-run later: python "{tool}" install --asar "{asar}").'))
     if not args.no_mcp:
-        register_mcp(args.dry_run, args.dev)
+        register_mcp(args.dry_run, args.dev, asar)
         install_command(args.dry_run)
     if not ok:
         print("\n" + L("安装未完成：asar 注入未能收尾。请按上方提示完成待替换操作或重试；"

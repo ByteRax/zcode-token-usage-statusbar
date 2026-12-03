@@ -1128,8 +1128,9 @@ test('v540: zuSpDispPick 时钟回拨保护不冻结估算态与状态切换，�
   assert.equal(pick(v3, 5200).kind, 'estimate', '回拨重置 colorAt 后 200ms 仍受 400ms 颜色稳定保护');
   assert.equal(pick(v3, 5450).kind, 'tool', '满 400ms 后正常放行变色');
   assert.ok(source.includes('@keyframes zu-est-pulse'), '估算态透明度呼吸关键帧在场');
-  assert.ok(source.includes('.zu-live.zu-est.zu-ultra{text-decoration-color:var(--zu-ui-c-chart-3,var(--color-usage-chart-3,#7b5ce5))}'), '估算态 reduced-motion 显式兼容 .zu-ultra（非 transparent 语义色）');
+  assert.ok(source.includes('@media (prefers-reduced-motion:reduce){.zu-live.zu-est{animation:none}}'), '估算态 reduced-motion 只停动画');
+  assert.ok(!/\.zu-live\.zu-est[^{]*\{[^}]*text-decoration/.test(source), '估算态不挂下划线（v576 用户实报移除）');
   assert.ok(source.includes('speedView.kind === "estimate" ? " zu-est" : ""'), '07 整条渲染挂载 .zu-est');
-  assert.ok(source.includes('view.kind === "estimate" ? " zu-est" : ""'), '08 原地更新挂载 .zu-est');
+  assert.equal(source.split('view.kind === "estimate" ? " zu-est" : ""').length - 1, 2, '08 两处挂载 .zu-est（整条重建与原地更新各一，缺一即红，v576 变异 M7 补锁）');
   assert.ok(source.includes('fv.kind === "estimate" ? " zu-est" : ""'), '11 精简 chip 挂载 .zu-est');
 });
