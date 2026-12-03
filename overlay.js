@@ -18908,6 +18908,298 @@ function zuPetLibBoot() {
     try { window.__zusagePetLibUi = { open: zuPetLibOpenModal, close: zuPetLibClose, sync: zuPetLibSyncPanel }; } catch (e2) { }
   }
 }
+  // ---------- Pet 3.0 统一物理纯函数层（specs/smart-pet-physics.md） ----------
+  // 算法概念（半隐式弹簧、释放速度基准/峰值/加速度软钳、弹弓拉距力度、互撞冲量与半程分离、
+  // 挤压恢复曲线）参考 dsh-pet src/shared/physics/{spring,release,collide,squash}.ts
+  // （MIT, Copyright (c) 2026 PC2005-cloud, pin bea9f734），按小舞台重新校准并独立编写实现。
+  // 边界：顶层零副作用，只声明常量与函数；单位一律 px / px/s / 秒 / 毫秒时间戳，
+  // 运行时的 px/tick 旧飞行单位在 05-pixel-mascot 接线层换算（1 px/tick = 1000/16.6 px/s）。
+  var ZU_PET_PHYS_PRESETS = {
+    steady: { k: 140, c: 34, restitution: 0.55, power: 0.85, squash: 0.35 },
+    bouncy: { k: 200, c: 26, restitution: 0.68, power: 1.0, squash: 0.45 },
+    playful: { k: 300, c: 20, restitution: 0.80, power: 1.2, squash: 0.55 }
+  };
+  var ZU_PET_PHYS_TRAIL_MS = 200;          // 轨迹保留窗
+  var ZU_PET_PHYS_RELEASE_MS = 150;        // 释放估计窗
+  var ZU_PET_PHYS_RELEASE_STALE_MS = 150;  // 最后样本距释放超过即视为放下
+  var ZU_PET_PHYS_MIN_SPAN_MS = 20;        // 窗口最小跨度
+  var ZU_PET_PHYS_SEG_MIN_MS = 8;          // 分段速度最小 dt（合并过密采样）
+  var ZU_PET_PHYS_DEAD_ZONE = 350;         // px/s，低于不抛
+  var ZU_PET_PHYS_MAX_SPEED = 1600;        // px/s 软上限 cap*(1-e^(-s/cap))
+  var ZU_PET_PHYS_PEAK_WEIGHT = 0.5;       // 初速=端点均*(1-w)+窗口峰值*w
+  var ZU_PET_PHYS_ACCEL_REF = 8000;        // px/s² 参考加速度
+  var ZU_PET_PHYS_ACCEL_GAIN = 0.6;        // 加速度增益上限
+  var ZU_PET_PHYS_SLING_WIN_MS = 280;      // 双按候选窗（裁决：不按 dsh 200ms）
+  var ZU_PET_PHYS_SLING_DIST_PX = 12;      // 双按位置容差
+  var ZU_PET_PHYS_SLING_REF_RATIO = 0.6;   // 一倍力度参考拉距 = actor 宽 × 0.6
+  var ZU_PET_PHYS_SLING_ANCHOR_SPEED = 900; // px/s，power=1 的力度锚点（小舞台校准）
+  var ZU_PET_PHYS_SLING_POWER_CAP = 2.2;   // 力度软限幅
+  var ZU_PET_PHYS_SQUASH_MS = 220;         // Q 弹恢复时长
+  var ZU_PET_PHYS_SQUASH_SOFT_SPEED = 300; // px/s 轻落下限
+  var ZU_PET_PHYS_SQUASH_HARD_SPEED = 1500; // px/s 重砸上限
+  var ZU_PET_PHYS_COLLIDE_ITER_MAX = 8;    // 迭代/子步上限
+  var ZU_PET_PHYS_PAIR_COOL_MS = 260;      // 接触反馈 per-pair 冷却
+
+  function zuPetPhysPreset(name) {
+    return (ZU_PET_PHYS_PRESETS[name]) || ZU_PET_PHYS_PRESETS.bouncy;
+  }
+
+  function zuPetPhysSoftClampSpeed(speed, cap) {
+    if (!(speed > 0)) return 0;
+    return cap * (1 - Math.exp(-speed / cap));
+  }
+
+  /* 半隐式欧拉弹簧：v += (k*(t-x)-c*v)*dt（k/c 同乘 power，形态不变收敛变快），调用方随后 x += v*dt。
+     就地更新该物理体并返回；dt 负值按 0、>0.05 钳 0.05；非有限入参原样返回不动。 */
+  function zuPetPhysStepSpring(phys, targetX, targetY, preset, dtSec) {
+    if (!phys || !preset) return phys;
+    var dt = dtSec;
+    if (!isFinite(dt) || dt < 0) dt = 0;
+    if (dt > 0.05) dt = 0.05;
+    if (!isFinite(phys.x) || !isFinite(phys.y) || !isFinite(phys.vx) || !isFinite(phys.vy) ||
+        !isFinite(targetX) || !isFinite(targetY)) return phys;
+    var p = preset.power && isFinite(preset.power) && preset.power > 0 ? preset.power : 1;
+    var k = preset.k, c = preset.c;
+    phys.vx += ((targetX - phys.x) * k - phys.vx * c) * p * dt;
+    phys.vy += ((targetY - phys.y) * k - phys.vy * c) * p * dt;
+    phys.x += phys.vx * dt;
+    phys.y += phys.vy * dt;
+    return phys;
+  }
+
+  /* 轨迹采样：非有限分量与时间倒序丢弃，裁 200ms 窗外旧样本，长度 ≤24。 */
+  function zuPetPhysTrailPush(trail, sample, now) {
+    if (!trail || !sample) return trail || [];
+    var t = sample.t, x = sample.x, y = sample.y;
+    if (isFinite(t) && isFinite(x) && isFinite(y)) {
+      var last = trail[trail.length - 1];
+      if (!last || t >= last.t) trail.push({ t: t, x: x, y: y });
+    }
+    var cutoff = now - ZU_PET_PHYS_TRAIL_MS;
+    while (trail.length && trail[0].t < cutoff) trail.shift();
+    while (trail.length > 24) trail.shift();
+    return trail;
+  }
+
+  /* 释放速度（px/s）：最近 150ms 窗；停滞/短跨度/纯抖动→{0,0}；段<8ms 合并；端点方向 + 峰值混合 +
+     加速度增益，软钳后低于死区同样视为放下。方向取端点位移（抗抖）。 */
+  function zuPetPhysReleaseVelocity(trail, now) {
+    if (!trail || !trail.length) return { vx: 0, vy: 0 };
+    var last = trail[trail.length - 1];
+    if (!last || !isFinite(last.t) || now - last.t > ZU_PET_PHYS_RELEASE_STALE_MS) return { vx: 0, vy: 0 };
+    var win = [];
+    for (var i = 0; i < trail.length; i++) {
+      var s = trail[i];
+      if (s && isFinite(s.t) && isFinite(s.x) && isFinite(s.y) && now - s.t <= ZU_PET_PHYS_RELEASE_MS) win.push(s);
+    }
+    if (win.length < 2) return { vx: 0, vy: 0 };
+    var s0 = win[0], s1 = win[win.length - 1];
+    var spanMs = s1.t - s0.t;
+    if (spanMs < ZU_PET_PHYS_MIN_SPAN_MS) return { vx: 0, vy: 0 };
+    var baseVx = (s1.x - s0.x) / spanMs * 1000;
+    var baseVy = (s1.y - s0.y) / spanMs * 1000;
+    var baseSpeed = Math.hypot(baseVx, baseVy);
+    if (!(baseSpeed > 1e-6)) return { vx: 0, vy: 0 };
+    // 分段速度：dt ≥ 8ms 才记一段（过密样本并入当前段基点），峰值与首末段加速度给快挥加成。
+    var segs = [];
+    var segBase = win[0];
+    for (var j = 1; j < win.length; j++) {
+      var b = win[j];
+      var dt = b.t - segBase.t;
+      if (dt >= ZU_PET_PHYS_SEG_MIN_MS) {
+        segs.push({ t: b.t, v: Math.hypot(b.x - segBase.x, b.y - segBase.y) / dt * 1000 });
+        segBase = b;
+      }
+    }
+    var peak = baseSpeed;
+    for (var q = 0; q < segs.length; q++) if (segs[q].v > peak) peak = segs[q].v;
+    var accel = 0;
+    if (segs.length >= 2) {
+      var dtA = (segs[segs.length - 1].t - segs[0].t) / 1000;
+      if (dtA > 0) accel = (segs[segs.length - 1].v - segs[0].v) / dtA;
+    }
+    var mixed = ((1 - ZU_PET_PHYS_PEAK_WEIGHT) * baseSpeed + ZU_PET_PHYS_PEAK_WEIGHT * peak) *
+      (1 + Math.min(Math.max(accel, 0) / ZU_PET_PHYS_ACCEL_REF, 1) * ZU_PET_PHYS_ACCEL_GAIN);
+    var speed = zuPetPhysSoftClampSpeed(mixed, ZU_PET_PHYS_MAX_SPEED);
+    if (speed < ZU_PET_PHYS_DEAD_ZONE) return { vx: 0, vy: 0 };
+    return { vx: baseVx / baseSpeed * speed, vy: baseVy / baseSpeed * speed };
+  }
+
+  /* 弹弓候选：两次按下 Δt<280ms 且距离 ≤12px（同 actor 由调用方按每 actor 字段保证）。 */
+  function zuPetPhysSlingCandidate(prevDown, down) {
+    if (!prevDown || !down) return false;
+    if (!isFinite(prevDown.t) || !isFinite(down.t) || down.t < prevDown.t) return false;
+    if (down.t - prevDown.t >= ZU_PET_PHYS_SLING_WIN_MS) return false;
+    if (!isFinite(prevDown.x) || !isFinite(prevDown.y) || !isFinite(down.x) || !isFinite(down.y)) return false;
+    return Math.hypot(down.x - prevDown.x, down.y - prevDown.y) <= ZU_PET_PHYS_SLING_DIST_PX;
+  }
+
+  /* 弹弓力度：拉距/(0.6×actorW) 软限幅，速度=锚速×力度软值×preset.power 再软钳；反向发射；零拉距全零。 */
+  function zuPetPhysSlingPower(anchor, pointer, actorW, preset) {
+    var w = actorW && isFinite(actorW) && actorW > 0 ? actorW : 72;
+    var pw = 1;
+    if (preset && preset.power && isFinite(preset.power) && preset.power > 0) pw = preset.power;
+    if (!anchor || !pointer || !isFinite(anchor.x) || !isFinite(anchor.y) ||
+        !isFinite(pointer.x) || !isFinite(pointer.y)) return { power: 0, speed: 0, vx: 0, vy: 0, dist: 0 };
+    var pullX = pointer.x - anchor.x, pullY = pointer.y - anchor.y;
+    var dist = Math.hypot(pullX, pullY);
+    if (dist < 1e-3) return { power: 0, speed: 0, vx: 0, vy: 0, dist: dist };
+    var power = dist / (w * ZU_PET_PHYS_SLING_REF_RATIO);
+    var powerSoft = zuPetPhysSoftClampSpeed(power, ZU_PET_PHYS_SLING_POWER_CAP);
+    var speed = zuPetPhysSoftClampSpeed(ZU_PET_PHYS_SLING_ANCHOR_SPEED * powerSoft * pw, ZU_PET_PHYS_MAX_SPEED);
+    return {
+      power: powerSoft,
+      speed: speed,
+      vx: -pullX / dist * speed,
+      vy: -pullY / dist * speed,
+      dist: dist
+    };
+  }
+
+  /* 互撞：AABB 严格重叠；冲量按动量守恒（质量∝w*h、恢复系数、vrel≤0 跳过防增能），
+     分离按重叠更浅轴半程推（零距离取确定轴 X、按 id 定符号）；movable:false 是静止障碍；
+     exempt(a,b) 豁免（叠塔 pair）；迭代≤8、bodies>16 原样返回；逐对跳过非有限值。
+     不改入参；impacts 经 opts.pairs 冷却门控（物理照解，只门控上报）。 */
+  function zuPetPhysCollide(bodies, opts) {
+    var list = bodies && bodies.length ? bodies : [];
+    var out = [];
+    for (var r = 0; r < list.length; r++) {
+      var src = list[r];
+      out.push(src ? {
+        id: src.id, x: src.x, y: src.y, w: src.w, h: src.h,
+        vx: src.movable === false ? 0 : src.vx,   // 静止障碍输出速度恒零（不受冲量，specs §2）
+        vy: src.movable === false ? 0 : src.vy,
+        movable: src.movable !== false, mass: src.mass
+      } : src);
+    }
+    var result = { bodies: out, impacts: [] };
+    if (out.length < 2 || out.length > 16) return result;
+    var e = 0.68;
+    var iterations = 8;
+    var cool = 260;
+    var exempt = null;
+    var pairCool = null;
+    var nowMs = 0;
+    if (opts) {
+      if (opts.restitution && isFinite(opts.restitution)) e = Math.min(0.9, Math.max(0.55, opts.restitution));
+      if (opts.iterations && isFinite(opts.iterations)) iterations = Math.min(ZU_PET_PHYS_COLLIDE_ITER_MAX, Math.max(1, Math.floor(opts.iterations)));
+      if (typeof opts.exempt === "function") exempt = opts.exempt;
+      if (opts.pairs && typeof opts.pairs === "object") pairCool = opts.pairs;
+      if (isFinite(opts.now)) nowMs = opts.now;
+      if (isFinite(opts.cooldownMs)) cool = Math.max(0, opts.cooldownMs);
+    }
+    var impacts = [];
+    for (var it = 0; it < iterations; it++) {
+      var moved = false;
+      for (var i = 0; i < out.length; i++) {
+        var a = out[i];
+        if (!a || !isFinite(a.x) || !isFinite(a.y)) continue;
+        for (var j = i + 1; j < out.length; j++) {
+          var b = out[j];
+          if (!b || !isFinite(b.x) || !isFinite(b.y)) continue;
+          if (exempt && exempt(a, b)) continue;
+          var ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+          var oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+          if (!(ox > 0) || !(oy > 0)) continue;   // 严格不等：贴边不算
+          // 分离轴：重叠更浅者（完全重合时 ox===oy → 恒取确定轴 X），符号按中心、重合按 id 定
+          var alongX = ox <= oy;
+          var sign;
+          if (alongX) sign = a.x + a.w / 2 !== b.x + b.w / 2 ? (a.x + a.w / 2 > b.x + b.w / 2 ? 1 : -1) : (String(a.id) <= String(b.id) ? 1 : -1);
+          else sign = a.y + a.h / 2 !== b.y + b.h / 2 ? (a.y + a.h / 2 > b.y + b.h / 2 ? 1 : -1) : (String(a.id) <= String(b.id) ? 1 : -1);
+          if (a.movable) { a.x += (alongX ? ox : 0) * sign / 2; a.y += (alongX ? 0 : oy) * sign / 2; moved = true; }
+          if (b.movable) { b.x -= (alongX ? ox : 0) * sign / 2; b.y -= (alongX ? 0 : oy) * sign / 2; moved = true; }
+          // 冲量：只对接近的法向相对速度解（分离中不再弹）；n 是 a→b 的单位法向
+          var ma = a.movable ? (a.mass && isFinite(a.mass) && a.mass > 0 ? a.mass : a.w * a.h) : 1e9;
+          var mb = b.movable ? (b.mass && isFinite(b.mass) && b.mass > 0 ? b.mass : b.w * b.h) : 1e9;
+          var nx = alongX ? -sign : 0;
+          var ny = alongX ? 0 : -sign;
+          var vrel = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
+          if (vrel > 0 && isFinite(vrel)) {
+            var v1n = a.vx * nx + a.vy * ny, v2n = b.vx * nx + b.vy * ny;
+            var m1 = ma, m2 = mb;
+            var v1n2 = ((m1 - e * m2) * v1n + (1 + e) * m2 * v2n) / (m1 + m2);
+            var v2n2 = ((m2 - e * m1) * v2n + (1 + e) * m1 * v1n) / (m1 + m2);
+            if (a.movable) {
+              a.vx += (v1n2 - v1n) * nx;
+              a.vy += (v1n2 - v1n) * ny;
+            }
+            if (b.movable) {
+              b.vx += (v2n2 - v2n) * nx;
+              b.vy += (v2n2 - v2n) * ny;
+            }
+            moved = true;
+            var key = String(a.id) < String(b.id) ? String(a.id) + "|" + String(b.id) : String(b.id) + "|" + String(a.id);
+            if (!pairCool || !(pairCool[key] >= 0) || nowMs - pairCool[key] >= cool) {
+              impacts.push({ a: a.id, b: b.id, speed: vrel, key: key });
+              if (pairCool) pairCool[key] = nowMs;
+            }
+          }
+        }
+      }
+      if (!moved) break;
+    }
+    result.impacts = impacts;
+    return result;
+  }
+
+  /* 冲击速度 → 挤压幅度（0=轻落不压）与 220ms 恢复时长。 */
+  function zuPetPhysSquashFor(speed, preset) {
+    var sq = preset && preset.squash && isFinite(preset.squash) ? Math.max(0, Math.min(0.9, preset.squash)) : 0.45;
+    var v = Math.abs(speed);
+    if (!isFinite(v) || v <= ZU_PET_PHYS_SQUASH_SOFT_SPEED) return { amount: 0, durationMs: ZU_PET_PHYS_SQUASH_MS };
+    var t = (v - ZU_PET_PHYS_SQUASH_SOFT_SPEED) / (ZU_PET_PHYS_SQUASH_HARD_SPEED - ZU_PET_PHYS_SQUASH_SOFT_SPEED);
+    t = Math.max(0, Math.min(1, t));
+    return { amount: sq * (0.35 + 0.65 * t), durationMs: ZU_PET_PHYS_SQUASH_MS };
+  }
+
+  /* 挤压恢复曲线：u∈[0,1]，下压段 ease-in 到 sy=1-amount，回弹 ease-out-back 过冲 ≤1.08；
+     sx=1/sy（钳 [0.5,1.35]）面积近似保持。 */
+  function zuPetPhysSquashScale(amount, u) {
+    var amt = isFinite(amount) ? Math.max(0, Math.min(0.9, amount)) : 0;
+    var t = isFinite(u) ? Math.max(0, Math.min(1, u)) : 1;
+    var sy;
+    if (amt <= 0 || t >= 1) sy = 1;
+    else if (t < 0.4) {
+      var p = t / 0.4;
+      sy = 1 - amt * p * p;
+    } else {
+      var q = (t - 0.4) / 0.6;
+      var c1 = 1.70158, c3 = c1 + 1;
+      var f = 1 + c3 * Math.pow(q - 1, 3) + c1 * Math.pow(q - 1, 2);
+      sy = 1 - amt + amt * Math.max(0, Math.min(1.2, f));
+      sy = Math.max(0.5, Math.min(1.08, sy));
+    }
+    var sx = 1 / Math.max(0.45, sy);   // 体积保持（面积近似恒等，钳位只作非有限/极端安全网）
+    sx = Math.max(0.5, Math.min(2.3, sx));
+    return { sx: sx, sy: sy };
+  }
+
+  /* 区域钳制：位置钳进 region（空间小于身体钳到 x0/y0），撞边按 bounce 反弹法向速度（缺省贴住）。
+     不改入参，返回新 phys；hit 列出撞到的边。 */
+  function zuPetPhysClampRegion(phys, region) {
+    var b = {
+      x: phys && isFinite(phys.x) ? phys.x : 0,
+      y: phys && isFinite(phys.y) ? phys.y : 0,
+      w: phys && isFinite(phys.w) && phys.w > 0 ? phys.w : 0,
+      h: phys && isFinite(phys.h) && phys.h > 0 ? phys.h : 0,
+      vx: phys && isFinite(phys.vx) ? phys.vx : 0,
+      vy: phys && isFinite(phys.vy) ? phys.vy : 0,
+      bounce: phys && isFinite(phys.bounce) ? phys.bounce : 0
+    };
+    var hit = [];
+    var x0 = region && isFinite(region.x0) ? region.x0 : -Infinity;
+    var y0 = region && isFinite(region.y0) ? region.y0 : -Infinity;
+    var x1 = region && isFinite(region.x1) ? region.x1 : Infinity;
+    var y1 = region && isFinite(region.y1) ? region.y1 : Infinity;
+    if (x1 < x0 + b.w) x1 = x0 + b.w;
+    if (y1 < y0 + b.h) y1 = y0 + b.h;
+    if (b.x < x0) { b.x = x0; if (b.vx < 0) b.vx = -b.vx * b.bounce; hit.push("left"); }
+    else if (b.x > x1 - b.w) { b.x = x1 - b.w; if (b.vx > 0) b.vx = -b.vx * b.bounce; hit.push("right"); }
+    if (b.y < y0) { b.y = y0; if (b.vy < 0) b.vy = -b.vy * b.bounce; hit.push("top"); }
+    else if (b.y > y1 - b.h) { b.y = y1 - b.h; if (b.vy > 0) b.vy = -b.vy * b.bounce; hit.push("bottom"); }
+    b.hit = hit;
+    return b;
+  }
   // ---------- 宠物精灵 adapter（specs/pet-library.md；合同 §10.2，v554） ----------
   // 帧表与 16 向环视公式迁移自 kimi-code-monitor src/pet/sprites.js（MIT, Copyright (c) 2026 十叶）。
   // 职责：图集帧调度（Animator）、几何换算、解码缓存（引用计数）、共享 document 级环视指针追踪。
@@ -20727,8 +21019,16 @@ function zuPetLibBoot() {
     var ev = opts && opts.ev;
     var now = Date.now();
     actor.dragging = false;
+    actor.springMode = false;
     actor.dragLastCX = null;   // 增量基准随手势结束归零，下次 onDown 重起算
     actor.dragLastCY = null;
+    // 弹弓在途态：先留档再清（拖动分支判 sling），取消出口一并拆 UI、清候选（§10）
+    var slingWas = actor.slingPull === true && actor.slingAnchor ? true : false;
+    var slingAnchorSaved = actor.slingAnchor;
+    actor.slingCandidate = false;
+    actor.slingPull = false;
+    actor.slingAnchor = null;
+    zuMascotSlingUiRemove(actor);
     if (actor.captureId != null) {
       try { if (actor.el.releasePointerCapture) actor.el.releasePointerCapture(actor.captureId); } catch (eR) { }
       actor.captureId = null;
@@ -20769,19 +21069,58 @@ function zuPetLibBoot() {
       if (actor.grabbedThinkingMove) el.style.transform = "translate3d(" + actor.x + "px," + actor.y + "px,0)";
     } else {
       actor.userPlaced = true;
+      var thrown = false;
+      var zphys = zuMascotPhysCfg();
+      // 新物理甩抛/弹弓（specs/smart-pet-physics.md §5/§6）：速度一律轨迹模型 px/s，边界换算 px/tick
+      if (!cancelled && zuMascotPhysOn(rec) && zphys.enabled !== false && !zuMascotReducedMotion()) {
+        var vel = null;
+        if (slingWas) {
+          var pw = zuPetPhysSlingPower(slingAnchorSaved,
+            { x: actor.x + actor.w / 2, y: actor.y + (actor.boxH || 56) / 2 },
+            actor.w, zuPetPhysPreset(zphys.preset));
+          if (zphys.slingshot !== false) vel = { vx: pw.vx, vy: pw.vy };
+        } else {
+          var rv = zuPetPhysReleaseVelocity(actor.moveSamples, zuMascotPhysNow());
+          if (rv.vx || rv.vy) vel = rv;
+        }
+        if (vel && Math.hypot(vel.vx, vel.vy) >= ZU_PET_PHYS_DEAD_ZONE) {
+          var vxT = Math.max(-27, Math.min(27, vel.vx * 16.6 / 1000));
+          var vyT = Math.max(-30, Math.min(10, vel.vy * 16.6 / 1000));
+          if (rec.isFree) {
+            // free 默认不甩抛（B5 裁决）：显式 freeThrow 且可用空间足够才起飞
+            if (zphys.freeThrow === true && zuMascotFreeSpaceOk(rec, actor)) {
+              zuMascotStartFlight(rec, actor, vxT, vyT, now, true);
+              thrown = true;
+            }
+          } else {
+            zuMascotStartFlight(rec, actor, vxT, vyT, now, false);
+            thrown = true;
+          }
+        }
+      }
+      if (!thrown && !cancelled && !rec.isFree && !zuMascotReducedMotion() && (rec.isPreview || zphys.enabled === false)) {
+        // 旧甩抛（px/tick 模型）仅在预览或 physics.enabled=false 时保留（§4）
+        var s0 = actor.moveSamples[0], s1 = actor.moveSamples[actor.moveSamples.length - 1];
+        var dt = s0 && s1 ? Math.max(16, s1.t - s0.t) : 100;
+        var vx = s0 && s1 ? ((s1.x - s0.x) / dt) * 16 : 0;
+        var vy = s0 && s1 ? ((s1.y - s0.y) / dt) * 16 : 0;
+        if (actor.y < zuMascotGroundY(rec, actor) - 12 || Math.abs(vx) > 1.8 || vy < -1.8) {
+          actor.flying = true;
+          actor.vx = Math.max(-14, Math.min(14, vx));
+          actor.vy = Math.max(-12, Math.min(4, vy));
+          actor.rot = Math.max(-22, Math.min(22, Math.round(actor.vx * 1.4)));
+          el.style.transition = "none";
+          zuMascotArmPhys();
+          thrown = true;
+        }
+      }
+      if (thrown) {
+        if (rec.isPreview) zuMascotRenderPreview();
+        else zuMascotRenderStage(rec);
+        return;
+      }
       actor.homeX = actor.x;
-      var s0 = actor.moveSamples[0], s1 = actor.moveSamples[actor.moveSamples.length - 1];
-      var dt = s0 && s1 ? Math.max(16, s1.t - s0.t) : 100;
-      var vx = s0 && s1 ? ((s1.x - s0.x) / dt) * 16 : 0;
-      var vy = s0 && s1 ? ((s1.y - s0.y) / dt) * 16 : 0;
-      if (!cancelled && !rec.isFree && (actor.y < zuMascotGroundY(rec, actor) - 12 || Math.abs(vx) > 1.8 || vy < -1.8) && !zuMascotReducedMotion()) {
-        actor.flying = true;
-        actor.vx = Math.max(-14, Math.min(14, vx));
-        actor.vy = Math.max(-12, Math.min(4, vy));
-        actor.rot = Math.max(-22, Math.min(22, Math.round(actor.vx * 1.4)));
-        el.style.transition = "none";
-        zuMascotArmPhys();
-      } else if (rec.isFree) {
+      if (rec.isFree) {
         // 自由停放不做叠塔与抛掷（§9.5）：落点即当前位置（已在安全边界内钳位），每次拖拽至多一次配置写入；
         // 被 blur/pointercancel/lostpointercapture/hidden/dispose 取消时不落盘。
         actor.stackedOn = null;
@@ -20815,16 +21154,21 @@ function zuPetLibBoot() {
   }
 
   function zuMascotCancelAllDrags(cancelled) {
-    // window blur / 页面 hidden / dispose 的全量收口：逐舞台结束在拖拽的 actor。
+    // window blur / 页面 hidden / dispose / 菜单打开 的全量收口：逐舞台结束在拖拽的 actor，
+    // 并把飞行中的 actor 一律安全落定（不落盘）、拆弹弓 UI、清弹弓候选（specs/smart-pet-physics.md §10）。
     var sweep = function (rec) {
       if (!rec || !rec.actors) return;
       for (var i = rec.actors.length - 1; i >= 0; i--) {
-        if (rec.actors[i] && rec.actors[i].dragging) zuMascotEndDrag(rec, rec.actors[i], { cancel: cancelled !== false });
+        var a = rec.actors[i];
+        if (a && a.dragging) zuMascotEndDrag(rec, a, { cancel: cancelled !== false });
+        if (a && a.flying && !a.dragging) zuMascotSettleFlight(rec, a, true);
+        if (a) zuMascotSlingUiRemove(a);
       }
     };
     if (zuMascotStages) zuMascotStages.forEach(sweep);
     sweep(zuMascotFreeRec);
     sweep(zuMascotPreviewRec);
+    zuMascotPhysDiag(0, 0);
   }
 
   function zuMascotActorHover(actor, inside) {
@@ -21024,7 +21368,7 @@ function zuPetLibBoot() {
     if (!an) return;
     var pd = actor.patrol;
     if (!pd) pd = actor.patrol = { nextAt: now + 2500 + ((actor.idx * 1373) % 5000), until: 0, dir: (actor.idx & 1) ? 1 : -1 };
-    var canWalk = !rec.isFree && !rec.isPreview && !reduced && polite !== "hide" && !rec.liftHidden &&
+    var canWalk = !rec.isFree && !rec.isPreview && !reduced && polite !== "hide" && !rec.liftHidden && !rec.menuYield &&
       !actor.dragging && !actor.stackedOn && !actor.flying && an.base === "idle" && !an.gaze &&
       an.name !== "waving" && an.name !== "jumping" && an.name !== "review";
     if (!canWalk) {
@@ -21401,6 +21745,11 @@ function zuPetLibBoot() {
       adapter: null, slotState: "", spriteDirty: true, lastDrawKey: "", lastRectKey: "",
       spriteFeet: 0, spriteW: 0, spriteH: 0, boxH: isMini ? 36 : 56,
       captureId: null, dragLastCX: null, dragLastCY: null, fx: null, fy: null,
+      physId: ++zuMascotPhysSeq,
+      springMode: false, springTX: 0, springTY: 0, svx: 0, svy: 0,
+      slingCandidate: false, slingPull: false, slingAnchor: null, slingUi: null, lastDown: null,
+      physBusyUntil: 0, squashAt: 0, squashAmp: 0, squashDur: 0, impactSpeed: 0,
+      flightStart: 0, flightSave: false, flightQuietMs: 0,
       placement: null, torndown: false
     };
     el.style.transform = "translate3d(" + actor.x + "px,0,0)";
@@ -21408,6 +21757,16 @@ function zuPetLibBoot() {
     var onDown = function (ev) {
       if (ev.button !== undefined && ev.button !== 0) return;
       ev.preventDefault();
+      // 手动睡眠：单击只唤醒，不计数不拖拽不弹弓（specs/smart-pet-physics.md §4）
+      if (zuMascotPhysManualAsleep(actor)) {
+        var pkSleep = zuMascotActorPetKey(actor);
+        if (pkSleep && typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.setSleep === "function") {
+          try { zuPetBhv.setSleep(pkSleep, false); } catch (eSm) { }
+        }
+        actor.asleep = false;
+        actor.wakeUntil = Date.now() + 960;
+        return;
+      }
       var move = actor.thinkingMove;
       actor.dragging = true;
       actor.flying = false;
@@ -21418,7 +21777,28 @@ function zuPetLibBoot() {
       actor.dragBaseX = actor.x + (move ? move.x : 0);
       actor.dragBaseY = actor.y + (move ? move.y : 0);
       actor.grabbedThinkingMove = !!move;
-      actor.moveSamples = [{ t: Date.now(), x: actor.dragBaseX, y: actor.dragBaseY }];
+      var pnowD = zuMascotPhysNow();
+      // 弹弓候选：第二次按下 280ms 内、同 actor、距上次按下 ≤12px（§6；同 actor 由每 actor 字段保证）
+      var zcfgD = zuMascotPhysCfg();
+      actor.slingCandidate = !!(actor.lastDown && zuMascotPhysOn(rec) && zcfgD.slingshot !== false &&
+        zcfgD.enabled !== false && !zuMascotReducedMotion() &&
+        zuPetPhysSlingCandidate(actor.lastDown, { t: pnowD, x: actor.dragStartX, y: actor.dragStartY }));
+      actor.slingAnchor = actor.slingCandidate
+        ? { x: actor.x + actor.w / 2, y: actor.y + (actor.boxH || 56) / 2 }
+        : null;
+      actor.slingPull = false;
+      actor.lastDown = { t: pnowD, x: actor.dragStartX, y: actor.dragStartY };
+      // 弹簧拖拽（默认开）：仅 composer + rAF + enabled + 非 reduced；free/预览/无 rAF/减少动态保持旧直跟
+      actor.springMode = !!(zuMascotPhysOn(rec) && zcfgD.enabled !== false && !zuMascotReducedMotion() &&
+        !rec.isFree && typeof requestAnimationFrame === "function");
+      if (actor.springMode) {
+        actor.vx = 0; actor.vy = 0;
+        actor.svx = 0; actor.svy = 0;
+        actor.springTX = actor.x;
+        actor.springTY = actor.y;
+        zuMascotArmPhys();
+      }
+      actor.moveSamples = [{ t: pnowD, x: actor.dragBaseX, y: actor.dragBaseY }];
       // 增量基准从本手按下位置起算：上次拖拽的落点不得参与本次方向磁滞（首步丢增量/1px 误触发反向）
       actor.dragLastCX = actor.dragStartX;
       actor.dragLastCY = actor.dragStartY;
@@ -21443,17 +21823,32 @@ function zuPetLibBoot() {
       if (!actor.dragging) return;
       var dx = (ev.clientX || 0) - actor.dragStartX;
       var dy = (ev.clientY || 0) - actor.dragStartY;
-      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) actor.dragMoved = true;
+      if (Math.abs(dx) > 5 || Math.abs(dy) > 5) actor.dragMoved = true;   // 拖拽阈值统一 5 CSS px（裁决 §13）
       if (actor.grabbedThinkingMove && !actor.dragMoved) return;
       var nowM = Date.now();
+      var pnowM = zuMascotPhysNow();
+      // 弹弓转正：候选 + 越过拖拽阈值 → 清本次连击串（不触发 tickle/angry），拉线开始（§6）
+      if (actor.slingCandidate && actor.dragMoved && !actor.slingPull) {
+        if (zuMascotPhysOn(rec) && zuMascotPhysCfg().enabled !== false && !zuMascotReducedMotion()) {
+          actor.slingPull = true;
+          actor.springMode = false;   // sling 直跟指针，弹簧让位
+          actor.clicks = [];
+          actor.pokeStreak = 0;
+          zuMascotSlingUiEnsure(actor, stage);
+        } else {
+          actor.slingCandidate = false;
+          actor.slingAnchor = null;
+        }
+      }
+      var nx, ny;
       if (rec.isFree) {
         // 自由停放：只在窗口安全边界内移动，并避开活动输入矩形（specs/pet-library.md §9.5）
         var fb = zuMascotFreeBounds(rec, actor);
         var fx2 = Math.max(fb.x0, Math.min(fb.x1, actor.dragBaseX + dx));
         var fy2 = Math.max(fb.y0, Math.min(fb.y1, actor.dragBaseY + dy));
         fy2 = zuMascotFreeAvoidInput(fb, fx2, fy2, actor.w, actor.boxH || 56);
-        actor.x = fx2;
-        actor.y = fy2;
+        nx = fx2;
+        ny = fy2;
         var bw = Math.max(1, fb.x1 - fb.x0), bh = Math.max(1, fb.y1 - fb.y0);
         actor.fx = (fx2 - fb.x0) / bw;
         actor.fy = (fy2 - fb.y0) / bh;
@@ -21461,13 +21856,20 @@ function zuPetLibBoot() {
         var maxX = Math.max(40, (stage.clientWidth || 240) - actor.w);
         var sr = stage.getBoundingClientRect ? stage.getBoundingClientRect() : null;
         var minY = sr && sr.bottom > 64 ? -(sr.bottom - 56) : -600;
-        actor.x = Math.max(0, Math.min(maxX, actor.dragBaseX + dx));
+        nx = Math.max(0, Math.min(maxX, actor.dragBaseX + dx));
         var floor = zuMascotGroundY(rec, actor);
         var dragBelowFloor = rec.lift && floor === 0 ? 3 : 8;
-        actor.y = Math.max(minY, Math.min(floor + dragBelowFloor, actor.dragBaseY + dy));
+        ny = Math.max(minY, Math.min(floor + dragBelowFloor, actor.dragBaseY + dy));
       }
-      actor.moveSamples.push({ t: nowM, x: actor.x, y: actor.y });
-      if (actor.moveSamples.length > 5) actor.moveSamples.shift();
+      if (actor.springMode) {
+        // 弹簧拖拽：指针事件只定目标，rAF 单点写位置（§1）
+        actor.springTX = nx;
+        actor.springTY = ny;
+      } else {
+        actor.x = nx;
+        actor.y = ny;
+      }
+      zuPetPhysTrailPush(actor.moveSamples, { t: pnowM, x: nx, y: ny }, pnowM);
       if (actor.adapter) {
         // 12px 方向磁滞在 animator 内部按事件增量累积（specs/pet-library.md §9.2）
         var ndx = (ev.clientX || 0) - (actor.dragLastCX == null ? (ev.clientX || 0) : actor.dragLastCX);
@@ -21476,7 +21878,8 @@ function zuPetLibBoot() {
         actor.dragLastCY = ev.clientY || 0;
         try { actor.adapter.dragMove(ndx, ndy, nowM); } catch (eF) { }
       }
-      el.style.transform = "translate3d(" + actor.x + "px," + actor.y + "px,0)";
+      if (actor.slingPull) zuMascotSlingUiUpdate(rec, actor, stage, zuPetPhysPreset(zuMascotPhysCfg().preset));
+      if (!actor.springMode) el.style.transform = "translate3d(" + nx + "px," + ny + "px,0)";
     };
     var onUp = function (ev) {
       if (!actor.dragging) return;
@@ -21504,6 +21907,7 @@ function zuPetLibBoot() {
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
       actor.cleanup = function () {
+        zuMascotSlingUiRemove(actor);
         try { el.removeEventListener("pointerdown", onDown); } catch (e) { }
         try { el.removeEventListener("contextmenu", onContextMenu); } catch (e) { }
         try { el.removeEventListener("pointercancel", onDragCancel); } catch (e) { }
@@ -21754,11 +22158,233 @@ function zuPetLibBoot() {
 
   var zuMascotPhysRaf = 0;
   var zuMascotPhysLastTs = 0;
+  var zuMascotPhysSeq = 0;   // 稳定 actor ID（碰撞 pair 去重，specs/smart-pet-physics.md §7）
+
+  /* 物理/轨迹时钟：perfMs/performance.now 优先，回退 Date.now（夹具可控）。
+     轨迹样本必须全程同一时钟，不得与 Date.now 混用（两套纪元会破坏释放窗口过滤）。 */
+  function zuMascotPhysNow() {
+    if (typeof perfMs === "function") { try { return perfMs(); } catch (ePn) { } }
+    if (typeof performance !== "undefined" && performance && typeof performance.now === "function") {
+      try { return performance.now(); } catch (ePf) { }
+    }
+    return Date.now();
+  }
+
+  /* physics 配置段：zuPetBhv.cfg()（可能 null）→ ZU_PET_CFG_DEFAULTS.physics → 字面量兜底；字段逐项回退。 */
+  function zuMascotPhysCfg() {
+    var doc = null;
+    try {
+      if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.cfg === "function") doc = zuPetBhv.cfg();
+    } catch (eC) { }
+    var p = doc && doc.physics;
+    if (!p || typeof p !== "object") {
+      p = (typeof ZU_PET_CFG_DEFAULTS !== "undefined" && ZU_PET_CFG_DEFAULTS && ZU_PET_CFG_DEFAULTS.physics) || null;
+    }
+    if (p && typeof p === "object") {
+      return {
+        preset: typeof p.preset === "string" ? p.preset : "bouncy",
+        enabled: p.enabled !== false,
+        slingshot: p.slingshot !== false,
+        collide: p.collide !== false,
+        freeThrow: p.freeThrow === true,
+        freeGravity: p.freeGravity === true
+      };
+    }
+    return { preset: "bouncy", enabled: true, slingshot: true, collide: true, freeThrow: false, freeGravity: false };
+  }
+
+  function zuMascotPhysOn(rec) {
+    return !rec || !rec.isPreview;   // 预览只演示姿态：不起弹簧/飞行/碰撞
+  }
+
+  /* §1 身份键：native:<kind> / 库包键原样（interfaces.md §1），供碰撞静止判定与 C2 使用 */
+  function zuMascotActorPetKey(actor) {
+    if (!actor) return "";
+    if (actor.entry && zuMascotIsSpriteEntry(actor.entry)) return String(actor.entry.key || "");
+    return "native:" + String(actor.kind || "");
+  }
+
+  /* 诊断（合同 §10.2）：__zusageDiag.pet 原地更新；raf 原声明无写点，现在物理 rAF arm=1 / 静止=0，
+     physActive=当前动态体数。探针对象缺席（sprite 分片不在场）时跳过，绝不替换引用。 */
+  function zuMascotPhysDiag(rafState, activeCount) {
+    try {
+      if (typeof zuPetDiagEnsure === "function") zuPetDiagEnsure();
+      if (typeof window !== "undefined" && window && window.__zusageDiag && window.__zusageDiag.pet) {
+        if (rafState === 1 || rafState === 0) window.__zusageDiag.pet.raf = rafState;
+        if (typeof activeCount === "number") window.__zusageDiag.pet.physActive = activeCount;
+      }
+    } catch (eDg) { }
+  }
+
+  function zuMascotPhysManualAsleep(actor) {
+    try {
+      if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.isManualAsleep === "function") {
+        return !!zuPetBhv.isManualAsleep(actor);
+      }
+    } catch (eMa) { }
+    return false;
+  }
+
+  function zuMascotSquashStart(actor, impactPxPerSec, preset, now) {
+    var sq = zuPetPhysSquashFor(impactPxPerSec, preset);
+    if (!sq || sq.amount <= 0) return;
+    actor.squashAt = now;
+    actor.squashAmp = sq.amount;
+    actor.squashDur = sq.durationMs;
+    actor.impactSpeed = impactPxPerSec;
+    try { actor.el.style.transformOrigin = "50% 100%"; } catch (eTo) { }   // 脚底 origin（§8）
+  }
+
+  /* 弹弓拉线与预测点：只 sling 活跃期间存在于舞台内；样式只用 currentColor/opacity/几何内联值，
+     不引入新颜色/字号/层级字面量；pointer-events:none；插到舞台头部自然垫在 actor 下层，不写 z-index。 */
+  function zuMascotSlingUiEnsure(actor, stage) {
+    if (actor.slingUi || typeof document === "undefined" || !document.createElement) return;
+    var line = document.createElement("div");
+    line.className = "zu-pet3-sling-line";
+    line.style.position = "absolute";
+    line.style.height = "2px";
+    line.style.width = "0px";
+    line.style.transformOrigin = "0 50%";
+    line.style.background = "currentColor";
+    line.style.opacity = "0.45";
+    line.style.pointerEvents = "none";
+    line.style.display = "none";
+    var dots = [];
+    for (var i = 0; i < 12; i++) {
+      var d = document.createElement("div");
+      d.className = "zu-pet3-sling-dot";
+      d.style.position = "absolute";
+      d.style.width = "4px";
+      d.style.height = "4px";
+      d.style.borderRadius = "2px";
+      d.style.background = "currentColor";
+      d.style.opacity = String(Math.max(0.1, 0.35 - i * 0.02));
+      d.style.pointerEvents = "none";
+      d.style.display = "none";
+      dots.push(d);
+    }
+    if (stage) {
+      try {
+        var first = stage.firstChild;
+        if (first && stage.insertBefore) stage.insertBefore(line, first);
+        else stage.appendChild(line);
+        for (var j = 0; j < dots.length; j++) {
+          var f2 = stage.firstChild;
+          if (f2 && stage.insertBefore) stage.insertBefore(dots[j], f2);
+          else stage.appendChild(dots[j]);
+        }
+      } catch (eAp) { }
+    }
+    actor.slingUi = { line: line, dots: dots };
+  }
+
+  function zuMascotSlingUiRemove(actor) {
+    var ui = actor && actor.slingUi;
+    if (!ui) return;
+    var els = [ui.line].concat(ui.dots || []);
+    for (var i = 0; i < els.length; i++) {
+      try { if (els[i] && els[i].parentNode && els[i].parentNode.removeChild) els[i].parentNode.removeChild(els[i]); } catch (eRm) { }
+    }
+    actor.slingUi = null;
+  }
+
+  function zuMascotSlingUiUpdate(rec, actor, stage, preset) {
+    var ui = actor && actor.slingUi, anchor = actor && actor.slingAnchor;
+    if (!ui || !anchor) { if (actor) zuMascotSlingUiRemove(actor); return; }
+    var cx = actor.x + actor.w / 2, cy = actor.y + (actor.boxH || 56) / 2;
+    var px = cx - anchor.x, py = cy - anchor.y;
+    var dist = Math.hypot(px, py);
+    try {
+      ui.line.style.left = anchor.x + "px";
+      ui.line.style.top = anchor.y + "px";
+      ui.line.style.width = dist + "px";
+      ui.line.style.transform = "rotate(" + (Math.atan2(py, px) * 180 / Math.PI) + "deg)";
+      ui.line.style.display = dist > 2 ? "block" : "none";
+    } catch (eL) { }
+    // 预测点用与飞行完全相同的积分常量（px/tick、重力 0.62、预设恢复系数），不误导方向（§6）
+    var pw = zuPetPhysSlingPower(anchor, { x: cx, y: cy }, actor.w, preset);
+    var simX = cx, simY = cy, vx = pw.vx * 16.6 / 1000, vy = pw.vy * 16.6 / 1000;
+    var maxX = Math.max(40, (stage && stage.clientWidth || 240) - actor.w);
+    var floor = zuMascotGroundY(rec, actor, Math.max(0, Math.min(maxX, cx - actor.w / 2)));
+    for (var i = 0; i < ui.dots.length; i++) {
+      for (var s = 0; s < 2; s++) {   // 每点 40ms≈2.4 tick，半步拆分子步防跳过地面
+        var half = 1.2;
+        simX += vx * half; simY += vy * half; vy += 0.62 * half;
+        if (simX < 0) { simX = 0; vx = Math.abs(vx) * preset.restitution; }
+        else if (simX > maxX - actor.w) { simX = maxX - actor.w; vx = -Math.abs(vx) * preset.restitution; }
+      }
+      if (simY >= floor) { simY = floor; vy = 0; vx = 0; }
+      try {
+        ui.dots[i].style.display = "block";
+        ui.dots[i].style.left = (simX - 2) + "px";
+        ui.dots[i].style.top = (simY - 2) + "px";
+      } catch (eD) { }
+    }
+  }
+
+  function zuMascotStartFlight(rec, actor, vxTick, vyTick, now, isFreeThrow) {
+    actor.flying = true;
+    actor.vx = vxTick;
+    actor.vy = vyTick;
+    actor.flightStart = now;
+    actor.flightSave = !!isFreeThrow;
+    actor.flightQuietMs = 0;
+    actor.svx = 0; actor.svy = 0;
+    actor.stackedOn = null;
+    actor.el.style.transition = "none";
+    actor.el.style.zIndex = "30";
+    zuMascotArmPhys();
+  }
+
+  /* 安全落定：取消（不落盘）与寿命到点共用；free 落定在取消时不同步 fx/fy、不保存。 */
+  function zuMascotSettleFlight(rec, actor, cancelled) {
+    var now = Date.now();
+    actor.flying = false;
+    actor.vx = 0; actor.vy = 0; actor.rot = 0;
+    actor.flightStart = 0;
+    actor.flightQuietMs = 0;
+    if (actor.placement === "free") {
+      var fb = zuMascotFreeBounds(rec, actor);
+      var cb = zuPetPhysClampRegion({ x: actor.x, y: actor.y, w: actor.w, h: actor.boxH || 56, vx: 0, vy: 0 },
+        { x0: fb.x0, y0: fb.y0, x1: fb.x1, y1: fb.y1 });
+      actor.x = Math.round(cb.x);
+      actor.y = Math.round(cb.y);
+      if (!cancelled) {
+        var bw = Math.max(1, fb.x1 - fb.x0), bh = Math.max(1, fb.y1 - fb.y0);
+        actor.fx = (actor.x - fb.x0) / bw;
+        actor.fy = (actor.y - fb.y0) / bh;
+        if (actor.flightSave) zuMascotFreeSave(rec, actor);
+      }
+    } else {
+      actor.y = zuMascotGroundY(rec, actor);
+      if (actor.userPlaced) actor.homeX = actor.x;
+    }
+    actor.flightSave = false;
+    actor.squashUntil = now + 450;
+    actor.el.style.transition = "transform 220ms cubic-bezier(.3,0,.7,1)";
+    actor.el.style.transform = "translate3d(" + Math.round(actor.x) + "px," + Math.round(actor.y) + "px,0)";
+  }
+
+  function zuMascotFreeSpaceOk(rec, actor) {
+    var fb = zuMascotFreeBounds(rec, actor);
+    return (fb.x1 - fb.x0) >= actor.w * 1.5 && (fb.y1 - fb.y0) >= (actor.boxH || 56) * 1.5;
+  }
+
+  function zuMascotPhysDynamicCount(rec) {
+    var n = 0;
+    if (!rec || !rec.actors) return 0;
+    for (var i = 0; i < rec.actors.length; i++) {
+      var a = rec.actors[i];
+      if (a && (a.flying || (a.dragging && a.springMode) || a.squashAt || Math.abs(a.vx) + Math.abs(a.vy) > 0.05)) n++;
+    }
+    return n;
+  }
 
   function zuMascotStepPhysics(actors, stageW, now, dtScale, rec) {
     var maxStage = Math.max(60, (stageW || 320) - 36);
     var sc = dtScale || 1;
-    var keep = false, reduced;
+    var dtSec = sc * 16.6 / 1000;
+    var keep = false, reduced, cfg, preset;
     for (var i = 0; i < actors.length; i++) {
       var a = actors[i];
       if (!a) continue;
@@ -21776,6 +22402,23 @@ function zuPetLibBoot() {
           a.el.style.translate = move.x + "px " + move.y + "px";
           keep = true;
         }
+      }
+      if (a.dragging && a.springMode && !a.flying) {
+        // 弹簧拖拽：transform 单点写（§1）；目标越远收敛越快，跟手不抖
+        if (cfg === undefined) cfg = zuMascotPhysCfg();
+        if (cfg.enabled !== false && zuMascotPhysOn(rec)) {
+          if (preset === undefined) preset = zuPetPhysPreset(cfg.preset);
+          var springB = { x: a.x, y: a.y, vx: a.svx || 0, vy: a.svy || 0 };
+          zuPetPhysStepSpring(springB, a.springTX, a.springTY, preset, dtSec);
+          a.x = springB.x;
+          a.y = springB.y;
+          a.svx = springB.vx;
+          a.svy = springB.vy;
+          a.el.style.transform = "translate3d(" + Math.round(a.x) + "px," + Math.round(a.y) + "px,0)";
+          keep = true;
+          continue;
+        }
+        a.springMode = false;
       }
       if (!a.flying) continue;
       var jump = a.floorJump;
@@ -21804,32 +22447,182 @@ function zuPetLibBoot() {
         }
         continue;
       }
-      a.x += a.vx * sc;
-      a.y += a.vy * sc;
-      a.vy += 0.62 * sc;
-      if (a.x <= 0) { a.x = 0; a.vx = Math.abs(a.vx) * 0.65; }
-      else if (a.x >= maxStage - a.w) { a.x = maxStage - a.w; a.vx = -Math.abs(a.vx) * 0.65; }
-      var target = a.vy > 0 ? zuMascotFindStackTarget(actors, a, rec) : null;
-      var landY = target ? (target.y - zuMascotStepH(target, a)) : zuMascotGroundY(rec, a);
-      if (a.y >= landY) {
-        a.flying = false;
-        a.vx = 0; a.vy = 0; a.rot = 0;
-        if (target) {
-          zuMascotStopThinkingMove(target);
-          a.stackedOn = target;
-          a.x = Math.max(0, Math.min(maxStage - a.w, Math.round(target.x + (target.w - a.w) / 2)));
+      if (cfg === undefined) cfg = zuMascotPhysCfg();
+      if (preset === undefined) preset = zuPetPhysPreset(cfg.preset);
+      if (!a.flightStart) a.flightStart = now;
+      if (now - a.flightStart > 3000) {
+        // 飞行寿命上限（§3）：到点强制安全落定
+        zuMascotSettleFlight(rec, a, false);
+        keep = true;
+        continue;
+      }
+      if (a.placement === "free") {
+        // free 有界飞行（§9）：窗口安全区、输入矩形沿安全轴推开；freeGravity 默认关=惯性滑行衰减
+        keep = true;
+        var fb = zuMascotFreeBounds(rec, a);
+        var boxH = a.boxH || 56;
+        var grav = cfg.freeGravity === true ? 0.62 : 0;
+        var travelF = Math.hypot(a.vx, a.vy) * sc;
+        var nF = Math.min(8, Math.max(1, Math.ceil(travelF / 12)));
+        var reg = { x0: fb.x0, y0: fb.y0, x1: Math.max(fb.x0, fb.x1), y1: Math.max(fb.y0, fb.y1) };
+        for (var sf = 0; sf < nF; sf++) {
+          var subF = sc / nF;
+          a.x += a.vx * subF;
+          a.y += a.vy * subF;
+          a.vy += grav * subF;
+          if (grav === 0) { a.vx *= (1 - 0.04 * subF); a.vy *= (1 - 0.04 * subF); }
+          var cbF = zuPetPhysClampRegion({ x: a.x, y: a.y, w: a.w, h: boxH, vx: a.vx, vy: a.vy, bounce: preset.restitution }, reg);
+          a.x = cbF.x; a.y = cbF.y; a.vx = cbF.vx; a.vy = cbF.vy;
+          if (fb.hr && fb.hr.width > 0 && a.y + boxH > fb.hr.top && a.y < fb.hr.bottom && a.x + a.w > fb.hr.left && a.x < fb.hr.right) {
+            // 与活动输入卡相交：优先上移到卡顶之上，放不下贴卡底；法向速度置零防抖（§9）
+            if (fb.hr.top - boxH >= reg.y0) { a.y = fb.hr.top - boxH; if (a.vy > 0) a.vy = 0; }
+            else { a.y = Math.min(reg.y1, fb.hr.bottom); if (a.vy < 0) a.vy = 0; }
+          }
         }
-        a.y = landY;
-        if (a.userPlaced) a.homeX = a.x;
-        a.squashUntil = now + 450;
-        a.el.style.transition = "transform 120ms cubic-bezier(.3,0,.7,1)";
-        a.el.style.transform = "translate3d(" + Math.round(a.x) + "px," + a.y + "px,0)";
-      } else {
+        var speedPx = Math.hypot(a.vx, a.vy) * (1000 / 16.6);
+        if (speedPx < 25) a.flightQuietMs = (a.flightQuietMs || 0) + sc * 16.6;
+        else a.flightQuietMs = 0;
+        var hitWall = cbF.hit && cbF.hit.length && speedPx < 60;
+        if (hitWall || a.flightQuietMs >= 300) {
+          a.squashUntil = now + 260;
+          zuMascotSettleFlight(rec, a, false);
+          continue;
+        }
+        a.rot = Math.max(-24, Math.min(24, Math.round(a.vx * 1.4)));
+        a.el.style.transform = a.rot
+          ? "translate3d(" + Math.round(a.x) + "px," + Math.round(a.y) + "px,0) rotate(" + a.rot + "deg)"
+          : "translate3d(" + Math.round(a.x) + "px," + Math.round(a.y) + "px,0)";
+        continue;
+      }
+      // composer 飞行：旧积分常量原样迁移（重力 0.62 px/tick²），子步防高速跳过叠塔检测窗（§1）
+      var travel = Math.hypot(a.vx, a.vy) * sc;
+      var n = Math.min(8, Math.max(1, Math.ceil(travel / 12)));
+      var landed = false;
+      for (var s2 = 0; s2 < n; s2++) {
+        var sub = sc / n;
+        a.x += a.vx * sub;
+        a.y += a.vy * sub;
+        a.vy += 0.62 * sub;
+        if (a.x <= 0) { a.x = 0; a.vx = Math.abs(a.vx) * preset.restitution; }
+        else if (a.x >= maxStage - a.w) { a.x = maxStage - a.w; a.vx = -Math.abs(a.vx) * preset.restitution; }
+        var target = a.vy > 0 ? zuMascotFindStackTarget(actors, a, rec) : null;
+        var landY = target ? (target.y - zuMascotStepH(target, a)) : zuMascotGroundY(rec, a);
+        if (a.y >= landY) {
+          var impactPx = Math.abs(a.vy) * (1000 / 16.6);
+          a.flying = false;
+          a.vx = 0; a.vy = 0; a.rot = 0;
+          a.flightStart = 0;
+          if (target) {
+            zuMascotStopThinkingMove(target);
+            a.stackedOn = target;
+            a.x = Math.max(0, Math.min(maxStage - a.w, Math.round(target.x + (target.w - a.w) / 2)));
+          }
+          a.y = landY;
+          if (a.userPlaced) a.homeX = a.x;
+          a.squashUntil = now + 450;
+          zuMascotSquashStart(a, impactPx, preset, now);
+          a.el.style.transition = "transform 120ms cubic-bezier(.3,0,.7,1)";
+          a.el.style.transform = "translate3d(" + Math.round(a.x) + "px," + a.y + "px,0)";
+          landed = true;
+          break;
+        }
+      }
+      if (!landed) {
         keep = true;
         a.rot = Math.max(-24, Math.min(24, Math.round(a.vx * 1.4)));
         a.el.style.transform = a.rot
           ? "translate3d(" + Math.round(a.x) + "px," + Math.round(a.y) + "px,0) rotate(" + a.rot + "deg)"
           : "translate3d(" + Math.round(a.x) + "px," + Math.round(a.y) + "px,0)";
+      }
+    }
+    // ---------- 互撞（§7）：broad phase 无 active 动态体不扫；预览/关开关跳过 ----------
+    if (cfg === undefined) cfg = zuMascotPhysCfg();
+    var collideOk = !!rec && !rec.isPreview && cfg.collide !== false && actors.length >= 2 && actors.length <= 16;
+    if (collideOk) {
+      var dyn = false;
+      for (var ci = 0; ci < actors.length; ci++) {
+        var ca = actors[ci];
+        if (ca && (ca.flying || Math.abs(ca.vx) + Math.abs(ca.vy) > 0.05)) { dyn = true; break; }
+      }
+      if (dyn) {
+        if (reduced === undefined) reduced = zuMascotReducedMotion();
+        if (preset === undefined) preset = zuPetPhysPreset(cfg.preset);
+        if (!rec.pairCool) rec.pairCool = { };
+        var bodies = [], byId = { };
+        for (var bi = 0; bi < actors.length; bi++) {
+          var ba = actors[bi];
+          if (!ba || ba.dragging) continue;   // 拖拽中 actor 由指针权威，不参与
+          var statik = ba.asleep || zuMascotPhysManualAsleep(ba) || rec.menuYield;   // 睡眠/菜单 actor=静止障碍
+          var bid = ba.physId || bi;
+          byId[bid] = ba;
+          bodies.push({
+            id: bid,
+            x: ba.x, y: ba.y, w: ba.w, h: ba.boxH || 56,
+            vx: statik ? 0 : ba.vx * (1000 / 16.6),
+            vy: statik ? 0 : ba.vy * (1000 / 16.6),
+            movable: !statik
+          });
+        }
+        if (bodies.length >= 2) {
+          var resC = zuPetPhysCollide(bodies, {
+            restitution: preset.restitution,
+            iterations: 2,
+            exempt: function (u, v) {
+              var ua = byId[u.id], va = byId[v.id];
+              if (!ua || !va) return true;
+              return ua.stackedOn === va || va.stackedOn === ua ||
+                zuMascotIsDescendant(ua, va) || zuMascotIsDescendant(va, ua);   // 叠塔支持关系豁免
+            },
+            pairs: rec.pairCool,
+            now: now,
+            cooldownMs: ZU_PET_PHYS_PAIR_COOL_MS
+          });
+          var outB = resC.bodies;
+          for (var ri = 0; ri < outB.length && ri < bodies.length; ri++) {
+            var oa = byId[outB[ri].id];
+            if (!oa) continue;
+            oa.x = outB[ri].x;
+            oa.y = outB[ri].y;
+            oa.vx = outB[ri].movable ? outB[ri].vx * 16.6 / 1000 : 0;
+            oa.vy = outB[ri].movable ? outB[ri].vy * 16.6 / 1000 : 0;
+            if (Math.abs(oa.vx) + Math.abs(oa.vy) < 0.05) { oa.vx = 0; oa.vy = 0; }   // 低于 3px/s 归零防常转
+            if (oa.movable !== false && (oa.vx || oa.vy)) {
+              oa.physBusyUntil = now + 600;
+              keep = true;
+            }
+          }
+          for (var ii = 0; ii < resC.impacts.length; ii++) {
+            var imp = resC.impacts[ii];
+            var fa = byId[imp.a], fbA = byId[imp.b];
+            if (fa && fa.asleep !== true && !zuMascotPhysManualAsleep(fa)) {
+              zuMascotSquashStart(fa, imp.speed, preset, now);
+              keep = true;
+            }
+            if (fbA && fbA.asleep !== true && !zuMascotPhysManualAsleep(fbA)) {
+              zuMascotSquashStart(fbA, imp.speed, preset, now);
+            }
+          }
+        }
+      }
+    }
+    // ---------- Q 弹缩放分层（§8）：独立 style.scale 属性，不写 transform、不动碰撞框 ----------
+    for (var qi = 0; qi < actors.length; qi++) {
+      var qa = actors[qi];
+      if (!qa || !qa.squashAt) continue;
+      if (now < qa.squashAt + (qa.squashDur || 220)) {
+        if (reduced === undefined) reduced = zuMascotReducedMotion();
+        if (!reduced) {
+          var scQ = zuPetPhysSquashScale(qa.squashAmp, (now - qa.squashAt) / (qa.squashDur || 220));
+          try { qa.el.style.scale = scQ.sx.toFixed(3) + " " + scQ.sy.toFixed(3); } catch (eS) { }
+          keep = true;
+        } else {
+          qa.squashAt = 0;
+          try { qa.el.style.scale = ""; } catch (eS2) { }
+        }
+      } else {
+        qa.squashAt = 0;
+        qa.squashAmp = 0;
+        try { qa.el.style.scale = ""; } catch (eS3) { }
       }
     }
     return keep;
@@ -21839,17 +22632,20 @@ function zuPetLibBoot() {
     zuMascotPhysRaf = 0;
     try {
     if (stale() || (!zuMascotIsEnabled() && !zuMascotPreviewRec)) return;
-    var dt = zuMascotPhysLastTs ? Math.min(40, Math.max(4, ts - zuMascotPhysLastTs)) : 16.6;
+    var dt = zuMascotPhysLastTs ? Math.min(50, Math.max(4, ts - zuMascotPhysLastTs)) : 16.6;
     zuMascotPhysLastTs = ts;
-    var sc = dt / 16.6, now = Date.now(), keep = false;
+    var sc = dt / 16.6, now = Date.now(), keep = false, active = 0;
     if (zuMascotStages && zuMascotIsEnabled()) {
       zuMascotStages.forEach(function (rec) {
         if (rec && rec.stage && zuMascotStepPhysics(rec.actors, rec.stage.clientWidth || 320, now, sc, rec)) keep = true;
+        active += zuMascotPhysDynamicCount(rec);
       });
     }
     if (zuMascotPreviewRec && zuMascotPreviewRec.stage) {
       if (zuMascotStepPhysics(zuMascotPreviewRec.actors, zuMascotPreviewRec.stage.clientWidth || 320, now, sc)) keep = true;
+      active += zuMascotPhysDynamicCount(zuMascotPreviewRec);
     }
+    zuMascotPhysDiag(keep ? 1 : 0, active);
     if (keep && typeof requestAnimationFrame === "function") {
       zuMascotPhysRaf = requestAnimationFrame(zuMascotPhysTick);
     } else {
@@ -21860,6 +22656,7 @@ function zuPetLibBoot() {
         try { cancelAnimationFrame(zuMascotPhysRaf); } catch (e) { }
         zuMascotPhysRaf = 0;
         zuMascotPhysLastTs = 0;
+        zuMascotPhysDiag(0, 0);
       }
     }
   }
@@ -21867,6 +22664,7 @@ function zuPetLibBoot() {
   function zuMascotArmPhys() {
     if (zuMascotPhysRaf || typeof requestAnimationFrame !== "function") return;
     zuMascotPhysLastTs = 0;
+    zuMascotPhysDiag(1, null);
     zuMascotPhysRaf = requestAnimationFrame(zuMascotPhysTick);
   }
 
@@ -22016,7 +22814,10 @@ function zuPetLibBoot() {
         else if (nextX <= 0) actor.dir = "right";
         actor.x = Math.round(nextX * 10) / 10;
         actor.y = zuMascotGroundY(rec, actor);
-        actor.el.style.transform = "translate3d(" + actor.x + "px," + actor.y + "px,0)";
+        // 100ms 主循环不写动态体位置（§1）：碰撞/弹簧在途时物理步是唯一写者
+        if (now >= actor.physBusyUntil) {
+          actor.el.style.transform = "translate3d(" + actor.x + "px," + actor.y + "px,0)";
+        }
       }
       actor.walkSteps--;
     } else if (now - actor.lastActiveAt > 60000) {
@@ -22203,6 +23004,7 @@ function zuPetLibBoot() {
       // 与 window resize 监听（specs/pixel-mascot.md §9.4）；恢复可见由 RenderStage 重设 setHidden。
       zuMascotCancelAllDrags(true);
       zuMascotSetAllHidden(true);
+      zuMascotPhysDiag(0, 0);   // 隐藏停全部物理：raf/physActive 归零（specs/smart-pet-physics.md §11）
       return;
     }
     zuMascotTickIdx++;
@@ -22654,7 +23456,8 @@ function zuPetLibBoot() {
     if (zuMascotTimer) { try { clearTimeout(zuMascotTimer); } catch (e) { } zuMascotTimer = 0; }
     if (zuMascotPhysRaf && typeof cancelAnimationFrame === "function") { try { cancelAnimationFrame(zuMascotPhysRaf); } catch (e) { } zuMascotPhysRaf = 0; }
     zuMascotPhysLastTs = 0;
-    zuMascotCancelAllDrags(true);   // dispose 也是拖拽出口：先统一收口并释放 capture
+    zuMascotCancelAllDrags(true);   // dispose 也是拖拽出口：先统一收口并释放 capture（含飞行落定与弹弓 UI）
+    zuMascotPhysDiag(0, 0);
     zuMascotStopPreview();
     for (var i = 0; i < zuMascotGlobalListeners.length; i++) {
       var l = zuMascotGlobalListeners[i];
