@@ -1,0 +1,68 @@
+{
+  "description": "给 C（00-parse.cjs）的 fixture 驱动解析用例表。input 为原始粘贴文本；inputFile 相对本目录。expect.error 用合同 §4 的 PET_ERR 码；expect.plan 字段对应合同 §3 的 plan 投影（parse 阶段产出），不出现的字段表示不该被设置。",
+  "version": 1,
+  "cases": [
+    {
+      "name": "acp modern command, ref main",
+      "input": "npx --yes @legeling/codex-pet install firefly--lingxiaotian",
+      "expect": { "provider": "awesome-codex-pet", "kind": "command", "id": "firefly--lingxiaotian", "ref": "main", "requiresProviderConfirmation": false }
+    },
+    {
+      "name": "acp modern command with --raw-base full sha",
+      "input": "npx --yes @legeling/codex-pet install agamemnon--kazecreator --raw-base https://raw.githubusercontent.com/legeling/awesome-codex-pet/f391d5a4b9f2217bdeaeee1b6e7b42b1e6c55007",
+      "expect": { "provider": "awesome-codex-pet", "kind": "command", "id": "agamemnon--kazecreator", "ref": "f391d5a4b9f2217bdeaeee1b6e7b42b1e6c55007", "requiresProviderConfirmation": false }
+    },
+    {
+      "name": "bare slug requires provider confirmation",
+      "input": "firefly--lingxiaotian",
+      "expect": { "kind": "slug", "id": "firefly--lingxiaotian", "requiresProviderConfirmation": true }
+    },
+    {
+      "name": "codexpet detail url (no locale prefix, P0 实测 200)",
+      "input": "https://codexpet.top/pets/firefly--lingxiaotian",
+      "expect": { "provider": "awesome-codex-pet", "kind": "detail-url", "id": "firefly--lingxiaotian", "requiresProviderConfirmation": false }
+    },
+    {
+      "name": "codexpet detail url with zh prefix (P0 实测 404，不接受)",
+      "input": "https://codexpet.top/zh/pets/firefly--lingxiaotian",
+      "expect": { "error": "unsupported_input" }
+    },
+    {
+      "name": "petdex detail url with zh prefix (合同 §9 允许 zh/)",
+      "input": "https://petdex.dev/zh/pets/boba",
+      "expect": { "provider": "petdex", "kind": "detail-url", "id": "boba", "requiresProviderConfirmation": false }
+    },
+    {
+      "name": "petdex modern command",
+      "input": "npx petdex install boba",
+      "expect": { "provider": "petdex", "kind": "command", "id": "boba", "requiresProviderConfirmation": false }
+    },
+    {
+      "name": "petdex historical curl|sh (惰性语法接受，不执行)",
+      "input": "curl -sSf https://petdex.dev/install/boba | sh",
+      "expect": { "provider": "petdex", "kind": "command", "id": "boba", "requiresProviderConfirmation": false }
+    },
+    {
+      "name": "petdex script text, curated route (v2 pair)",
+      "inputFile": "petdex-install-sample-curated.txt",
+      "expect": { "provider": "petdex", "kind": "petdex-script", "id": "boba", "pair": { "dir": "curated/sample-curated",
+      "json": "curated/sample-curated/petjson-v2.json",
+      "sprite": "curated/sample-curated/sprite-v2.webp" } }
+    },
+    {
+      "name": "petdex script text, community route (v1 pair)",
+      "inputFile": "petdex-install-sample-community.txt",
+      "expect": { "provider": "petdex", "kind": "petdex-script", "id": "sample-community", "pair": { "dir": "pets/sample-community-0123456789ab", "json": "pets/sample-community-0123456789ab/petjson.json", "sprite": "pets/sample-community-0123456789ab/sprite.webp" } }
+    },
+    {
+      "name": "codex-pets.net zip url (历史 provider，识别为不支持)",
+      "input": "curl -L \"https://codex-pets.net/api/pets/tanjiro-kamado/download?v=2\" -o pet.zip",
+      "expect": { "error": "unsupported_provider" }
+    },
+    {
+      "name": "--raw-base with non-allowlisted host (只认 main 或 40 位 SHA)",
+      "input": "npx --yes @legeling/codex-pet install firefly--lingxiaotian --raw-base https://evil.example.com/legeling/awesome-codex-pet/main",
+      "expect": { "error": "bad_raw_base" }
+    }
+  ]
+}

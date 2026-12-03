@@ -115,6 +115,74 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## bfjnbvf/kimi-code-monitor（宠物动画与安装行为参考，MIT）
+
+「像素伙伴」的第三方宠物库（Codex 宠物图集 V1/V2 的精灵动画、悬停/拖拽/环视交互参数、画廊安装命令的解析分类；`src/overlay/05-pet-sprite.js`、`src/pet/00-parse.cjs`，规格 specs/pet-library.md）在 2026-12-02 参考 [bfjnbvf/kimi-code-monitor](https://github.com/bfjnbvf/kimi-code-monitor)（来源提交 `570c6860ca869970e6eb003c1060c0e0653647e0`）的以下内容：
+
+- `src/pet/sprites.js`：9 行动作帧时长表（idle [1680,660,660,840,840,1920]ms 等）、悬停 300ms 触发 + 4s 冷却、拖拽方向提交阈值 12px + 定格 250ms、V2 环视 80ms 节流尾帧补偿与退出滞后 +50px、`atan2(dx,-dy)` 16 方向量化、图集 1536×(9×208 / 11×208) 校验；
+- `src/pet/install.js`：画廊安装命令、slug、`--raw-base`、petdex 安装脚本文本与历史 ZIP 链接的语法分类；
+- `src/pet/store.js`、`src/popup/pets.js`、`src/content/pet-panel.js`：素材持久化与宠物管理面板的行为概念。
+
+上述内容在本项目中均为独立编写的代码，不是上游源码的拷贝：渲染重写为统一 Canvas 分片适配器并接入本项目既有 actor 物理（不移植其 DOM 背景图方案、每宠物全局监听与 chrome.* API）；存储改为主进程内容寻址代际库（不移植 IndexedDB）；下载改为主进程受限传输 + SHA-256/尺寸/真实解码逐项校验（不移植其仅 MIME 检查的浏览器 fetch）；画廊素材与本参考项目的任何美术资产均未随本项目分发。上游许可文本（MIT）：
+
+```
+Copyright (c) 2026 十叶
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## legeling/awesome-codex-pet（Codex 宠物画廊契约与安装命令生成器参考，代码 MIT）
+
+宠物素材库（规格 specs/pet-library.md）要解析 Codex 宠物画廊的安装输入，2026-12-02 参考 [legeling/awesome-codex-pet](https://github.com/legeling/awesome-codex-pet)（来源提交 `f391d5a4b9f2217bdeaeee1b6e7b42b1e6c55007`）的以下内容：
+
+- `install-command.mjs`：安装命令生成器的输出形态（`npx --yes @legeling/codex-pet install <pet-slug--author-slug>`、`--raw-base` 钉提交、`--force` 是 CLI 开关）；
+- `install-pet-remote.mjs`：远端安装器的资源定位方式（`install-manifest.json` → `pets/<id>/pet.json` + `spritesheet.webp`，`ref` 只认 `main` 或 40 位提交）；
+- `install-manifest.json` 的记录字段、`pets/<id>/pet.json` 的 manifest 字段集合与 V2 契约文档（图集 1536×2288、8 列 × 11 行、单格 192×208）。
+
+本项目实现（`src/pet/00-parse.cjs` 等）均为独立编写的代码，不是上游源码的拷贝。仓库内与上游有关的文件只有 `tests/fixtures/pet-gallery/` 下的小体积**纯文本**测试夹具（不进任何分发包）：`install-command.mjs`、`install-pet-remote.mjs`、`codex-pet-contract-v2.md` 与从全量索引抽出的 `install-manifest.excerpt.json`；逐文件的来源与指纹见同目录 `MANIFEST.json`。
+
+**画廊的宠物素材（图集）及其逐宠物 manifest 为 CC BY-NC 4.0，本仓库不分发、不入库任何素材或 manifest**：用户经安装命令自行从画廊下载到本机库，素材许可以画廊页面标注为准。petdex 的安装脚本与 openai/skills 的合同文档未标注许可，原文同样不入库，测试改用本仓库自写的合成样本（只保留字段名、文件名与 URL 形态等事实）。上游许可文本（MIT）：
+
+```
+MIT License
+
+Copyright (c) 2026 Lingxiaotian
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Fastfetch（可选硬件传感器组件，MIT；Windows 官方包内嵌 PawnIO.Modules，LGPL-2.1-or-later）
 
 本插件「资源监控与性能优化中心」的可选硬件传感器增强功能（`fastfetch-manager.cjs`，规格见 `specs/fastfetch-sensor-enhancement.md`）允许 macOS 15+ 与 Windows x64 / ARM64（Windows 11 on ARM）用户在设置面板中按需安装上游 [fastfetch-cli/fastfetch](https://github.com/fastfetch-cli/fastfetch) 的固定官方发行版，用于采集本机 CPU / GPU 温度。
@@ -126,3 +194,11 @@ SOFTWARE.
 ## zcode-token-usage-statusbar
 
 Copyright (c) 2026 xhwx —— 本项目自身的 MIT 许可文本见仓库根 [LICENSE](LICENSE)，保持不变。
+
+## 智谱娘 · 小谱（内置像素宠物素材，随插件分发；无许可证文件）
+
+自 v558（2026-12-03）起，本插件内置像素宠物素材「智谱娘 · 小谱」（Codex 宠物图集 V2：`pet.json` + `spritesheet.webp`，1536×2288，18,478 字节）：以原生字节内嵌于主进程热模块 `pet-library.cjs`（`src/pet/07-builtin-asset.cjs`，旧版解包器只放行 `.py/.cjs/.js` 顶层文件，内嵌是不放宽分发契约的唯一形态）。源包 SHA-256 `0f2aaf9bbf696ccadc789af03dd6e076c2d52330aa1dae663789ccca4e5dbac9`（与开发包 assets/glm-girl-v2.zip 逐字节一致）。服务端落库前校验三层指纹并钉死为构建期常量：整包 `0f2aaf9b…`、`pet.json` `f3a37ca8…`（234 B）、`spritesheet.webp` `4af10adf…`（18,894 B）。任意一层不符即拒绝落库：
+
+- **来源**：维护者提供的粉丝二创像素素材，其 `pet.json` 自述为 "A fan-made pixel fox companion inspired by the supplied GLM character references"（受智谱 GLM 角色设定启发的同人创作）。**该素材无许可证文件**，角色归属与衍生授权未获权利方书面确认。
+- **授权决定**：仓库维护者（ByteRax）于 2026-12-03 在知悉上述状态后明确决定以现状随本项目公开分发，并由其承担相应责任。如你是权利人并反对该分发，请提 issue 联系移除，我们会尽快处理。
+- **交付形态**：默认**不启用**。首次启动时按内容指纹幂等落入本机宠物库（`~/.zcode/zusage-pets/`），需用户在 ⚙ → 像素伙伴 → 我的宠物 中手动「一键启用」；用户主动移除后记录于 `builtin-state.json`，不再重播。卸载插件不删除已落库素材。

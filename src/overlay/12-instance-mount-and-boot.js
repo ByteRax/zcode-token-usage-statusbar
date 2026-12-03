@@ -1306,6 +1306,7 @@
       instanceDisposed = true;
       if (typeof cancelSubLiveUpdate === "function") cancelSubLiveUpdate();   // pane dispose cancels a queued child-store display projection
       if (typeof zuAhSettingsDispose === "function") zuAhSettingsDispose();
+      if (typeof zuPetLibClose === "function") { try { zuPetLibClose(true); } catch (e) { } }   // v554：宠物库弹窗随实例销毁收起（文档级单例，05-pet-library-ui）
       try { if (zuQdIoObj && typeof ZuQuotaDetail !== "undefined" && ZuQuotaDetail) ZuQuotaDetail.release(zuQdIoObj); } catch (eQd) { }   // 套餐额度详情：实例销毁即撤销其弹框绑定
       clearInterval(heavyTimer);
       /* v498：先走 startLiveSpeed 的 stop 路径（桌面=退订桥并清实例心跳，手机=空清理），下面
@@ -1534,6 +1535,21 @@
     try { if (typeof zuSuggestBoot === "function") zuSuggestBoot(); } catch (e) { }
     /* 像素伙伴：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/pixel-mascot.md） */
     try { if (typeof zuMascotBoot === "function") zuMascotBoot(); } catch (e) { }
+    /* 宠物库界面：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/pet-library.md）；
+     * 旧冷主进程没有能力旗标 `petLibrary` 时分片自己不渲染入口、不发任何 pet-* 请求 */
+    try { if (typeof zuPetLibBoot === "function") zuPetLibBoot(); } catch (e) { }
+    /* 宠物库主进程推送入口（window.__zusagePetLib，每代一次挂载并覆盖旧代，移动端远控页不挂不探）。
+     * 能力旗标 petLibrary 只推给可信主窗口：别处的文档没有旗标，客户端自己不发任何 pet-* 请求 */
+    try {
+      if (!(typeof mobileMode !== "undefined" && mobileMode) &&
+          typeof zuPetClient !== "undefined" && zuPetClient && typeof window !== "undefined" &&
+          !(window.__zusagePetLib && window.__zusagePetLib._zuGen === MY_GEN)) {
+        var petPushFn = function (msg) { try { zuPetClient.onPush(msg); } catch (e2) { } };
+        petPushFn._zuGen = MY_GEN;
+        window.__zusagePetLib = petPushFn;
+        if (!zuPetClient.get().probed) zuPetClient.probe(false);
+      }
+    } catch (e) { }
     applyBarTheme();
     publishPaneDemand();
     return api;

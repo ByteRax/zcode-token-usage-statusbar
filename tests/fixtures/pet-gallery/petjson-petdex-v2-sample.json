@@ -1,0 +1,7 @@
+{
+  "id": "sample-curated",
+  "displayName": "Sample Curated",
+  "description": "Synthetic curated-route manifest written in this repository for parser tests; not a real gallery pet.",
+  "spriteVersionNumber": 2,
+  "spritesheetPath": "spritesheet.webp"
+}

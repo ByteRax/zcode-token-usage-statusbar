@@ -197,6 +197,7 @@
       const runningTool = act && act.kind === 'toolCall' && typeof act.status === 'string' &&
         (act.status === 'inputStreaming' || act.status === 'pendingApproval' || act.status === 'running')
         ? { name: typeof act.toolName === 'string' ? act.toolName : '',
+            status: act.status,
             startedAt: Number.isFinite(act.startedAt) ? act.startedAt : null,
             // v7：Skill 工具透出截断的输入串——调用方（overlay）从中提取技能名显示
             // 「技能名·执行中」；仅内存投影，不落日志。160 字上限防超长输入。

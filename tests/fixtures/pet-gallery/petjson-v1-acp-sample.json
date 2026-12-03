@@ -1,0 +1,6 @@
+{
+  "id": "sample-v1--someone",
+  "displayName": "Sample V1",
+  "description": "Synthetic V1 manifest written in this repository for parser tests; not a real gallery pet.",
+  "spritesheetPath": "spritesheet.webp"
+}

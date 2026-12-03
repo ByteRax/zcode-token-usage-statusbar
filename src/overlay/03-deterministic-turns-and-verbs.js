@@ -1001,6 +1001,11 @@
     if (typeof zuCaretDispose === "function") zuCaretDispose();   // 平滑打字光标：事件监听、定时器、光标节点与样式表随代际清理
     if (typeof zuSuggestDispose === "function") zuSuggestDispose();   // 建议下一条提示词：取消在途、事件监听与幽灵覆层随代际清理
     if (typeof zuMascotDispose === "function") zuMascotDispose();   // 像素伙伴：定时节拍、舞台 DOM、事件监听与样式表随代际清理
+    if (typeof zuPetLibClose === "function") zuPetLibClose(true);   // 宠物库弹框随代际关闭
+    if (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.dispose === "function") zuPetClient.dispose();   // 宠物库客户端：取消在途请求与分块定时器
+    if (typeof window !== "undefined" && window.__zusagePetLib && window.__zusagePetLib._zuGen === MY_GEN) {
+      delete window.__zusagePetLib;   // 仅删本代入口：旧代 dispose 晚于新代 boot 时绝不误删新代
+    }
     window.__zusageWantSids = [];
     window.__zusageWantSid = "";
     window.__zusageGitPaths = [];   // v96：主进程下轮 tick 读到空集即停查

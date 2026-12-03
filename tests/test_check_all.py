@@ -343,7 +343,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         lines = out.splitlines()
         self.assertEqual(sum(1 for line in lines if line.startswith("node --check ")),
                          len(check_all.SYNTAX_TARGETS) + len(check_all.USERSCRIPTS))
-        self.assertEqual(sum(1 for line in lines if "--check" in line and "node" not in line), 8)   # 主干 4 条 + build_sysmon.py --check + UI 一致性棘轮 + UI Lab 同源校验
+        self.assertEqual(sum(1 for line in lines if "--check" in line and "node" not in line), 9)   # 主干 4 条 + build_sysmon.py --check + build_pet.py --check + UI 一致性棘轮 + UI Lab 同源校验
         self.assertEqual(sum(1 for line in lines if "--test-reporter=tap" in line), 1)
         self.assertEqual(sum(1 for line in lines if "unittest discover" in line), 1)
         # 油猴脚本三步只列命令：目录用占位串，不为列命令建临时目录，也不指向仓库根的产物
@@ -365,9 +365,10 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         code, out, _, started, _ = self._run(["--quick"])
         self.assertEqual(code, 0)
         self.assertIn("fastfetch-manager.cjs", check_all.SYNTAX_TARGETS)
-        self.assertEqual(len(check_all.SYNTAX_TARGETS), 6)
+        self.assertIn("pet-library.cjs", check_all.SYNTAX_TARGETS)
+        self.assertEqual(len(check_all.SYNTAX_TARGETS), 7)
         root_syntax = len(check_all.syntax_commands("node"))
-        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 8 项，油猴脚本构建 1 项", out)   # 主干语法项（含 sysmon-client.cjs、fastfetch-manager.cjs）+ 2 油猴脚本；桌面一致性含 build_sysmon.py --check、UI 一致性棘轮与 UI Lab 同源校验
+        self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 9 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 9 条
         self.assertIn("全部通过", out)
         self.assertEqual(started, [])
 
@@ -412,8 +413,8 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertTrue((Path(self._tmp.name) / "node-test.log").is_file(), "测试日志保留在同一工作目录")
 
     def test_userscript_build_failure_stops_before_syntax_check_and_cleans_up(self):
-        # 根产物语法（含 sysmon-client.cjs、fastfetch-manager.cjs）+ 7 条桌面一致性（含 build_sysmon.py --check、UI 一致性棘轮与 UI Lab 同源校验）通过后，下一条油猴脚本构建失败
-        prefix = len(check_all.syntax_commands("node")) + 7
+        # 根产物语法（含 sysmon-client.cjs、fastfetch-manager.cjs）+ 桌面一致性（含 build_sysmon.py / build_pet.py --check、UI 一致性棘轮与 UI Lab 同源校验）通过后，下一条油猴脚本构建失败
+        prefix = len(check_all.syntax_commands("node")) + len(check_all.consistency_commands())
         code, out, calls, started, _ = self._run(["--quick"], quick_outputs=[(0, "")] * prefix + [(1, "mobile 分片命名须匹配\n")])
         self.assertEqual(code, 1)
         self.assertEqual(len(calls), prefix + 1)
