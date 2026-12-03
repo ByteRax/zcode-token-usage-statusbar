@@ -34289,9 +34289,6 @@ function zuRcTopMenuKey(e) {
         }
       });
       base.knownPackIds = metaPackIds.slice();
-      if (merged) {
-        try { lsSet(ZU_ROTATOR_LS_KEY, JSON.stringify(base)); } catch (e) { }
-      }
       if (typeof raw.activePreset === "string" && raw.activePreset) base.activePreset = raw.activePreset;
       if (typeof raw.scheduleEnabled === "boolean") base.scheduleEnabled = raw.scheduleEnabled;
       if (Array.isArray(raw.schedule)) base.schedule = raw.schedule;
@@ -34340,6 +34337,13 @@ function zuRcTopMenuKey(e) {
         if (typeof wm.toolSwitchEnabled === "boolean") base.whaleTailMotion.toolSwitchEnabled = wm.toolSwitchEnabled;
         base.whaleTailMotion.toolSwitchChance = clampNum(wm.toolSwitchChance, 0, 1, base.whaleTailMotion.toolSwitchChance);
         if (Array.isArray(wm.tpsTiers) && wm.tpsTiers.length) base.whaleTailMotion.tpsTiers = wm.tpsTiers;
+      }
+      /* 补开落盘必须放在全部用户字段合并之后：v1.5.30 起 META 含远程扩展包，存量配置首次见到新包即
+       * merged=true，若在合并中途落盘，customPhrases/appearance/whaleTail/schedule/activePreset 仍是
+       * 默认值，会被永久写掉（内存返回值当次正常，下次重载才暴露）。放在 try 内末尾还能保证合并中途
+       * 抛异常时不落盘。 */
+      if (merged) {
+        try { lsSet(ZU_ROTATOR_LS_KEY, JSON.stringify(base)); } catch (e) { }
       }
     } catch (e) { }
     return base;

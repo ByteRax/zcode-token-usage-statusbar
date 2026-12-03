@@ -455,6 +455,42 @@ test('new builtin packs are force-enabled for existing configs once, then respec
   assert.equal(optedOut.storage['zusage3.rotator2'], rawBefore, 'nothing re-enabled, nothing persisted');
 });
 
+test('merging newly added packs persists only after user fields are merged (regression: defaults overwrite customPhrases/appearance)', () => {
+  // 存量配置：knownPackIds 缺新包 id（触发一次性补开 merged=true），同时带全部用户自定义字段。
+  // v1.5.30 起 META 含远程扩展包，补开落盘若发生在字段合并中途，这些字段会被默认值永久写掉。
+  const legacy = makeRotatorEnv('zh', {
+    enabledPacks: ['coding'],
+    knownPackIds: ['coding'],
+    activePreset: 'work-focus',
+    scheduleEnabled: true,
+    schedule: [{ days: [1], hours: '10-12', preset: 'late-night' }],
+    customPhrases: {
+      zh: { thinking: ['自定义思考'], running: ['自定义运行'], long: [] },
+      en: { thinking: [], running: [], long: [] }
+    },
+    appearance: { theme: 'candy', fontSizePx: 18, fontWeight: '700', glow: true, glowColor: 'rgba(1, 2, 3, 0.5)', animation: 'breathe' },
+    whaleTail: false,
+    whaleTailMotion: { enabled: false, action: 'twist', speedMode: 'fixed', fixedSpeedHz: 1.5 }
+  });
+  const FUTURE = 'ZU_ROTATOR_PACK_META.push({ id: "future-pack", zh: "f", en: "f" });' +
+    'ZU_ROTATOR_PACK_BY_ID["future-pack"] = { id: "future-pack", phrases: { zh: { running: ["x"] } } };';
+  vm.runInContext(FUTURE, legacy.ctx);
+  vm.runInContext('rotatorCfg = loadRotatorConfig()', legacy.ctx);
+
+  const saved = JSON.parse(legacy.storage['zusage3.rotator2']);
+  assert.deepEqual(saved.enabledPacks, ['coding', 'future-pack'], 'new pack still merged into enabledPacks');
+  assert.deepEqual(saved.knownPackIds, ['coding', 'future-pack'], 'seen set still persisted');
+  assert.deepEqual(saved.customPhrases.zh.thinking, ['自定义思考'], 'customPhrases survive the merge persist');
+  assert.deepEqual(saved.customPhrases.zh.running, ['自定义运行'], 'customPhrases.running survives');
+  assert.equal(saved.appearance.theme, 'candy', 'appearance.theme survives');
+  assert.equal(saved.appearance.fontSizePx, 18, 'appearance.fontSizePx survives');
+  assert.equal(saved.whaleTail, false, 'whaleTail survives');
+  assert.equal(saved.whaleTailMotion.action, 'twist', 'whaleTailMotion.action survives');
+  assert.equal(saved.activePreset, 'work-focus', 'activePreset survives');
+  assert.equal(saved.scheduleEnabled, true, 'scheduleEnabled survives');
+  assert.deepEqual(saved.schedule, [{ days: [1], hours: '10-12', preset: 'late-night' }], 'schedule survives');
+});
+
 test('65ms rotator timer drives the typewriter past the first character (regression: stuck at 「长」)', () => {
   const env = makeRotatorEnv('zh');
   const { ctx, window, body, timers, advanceNow, visCalls } = env;
