@@ -60,6 +60,10 @@ test("loader consumes only fixed update actions from trusted local windows and p
   const loaded = JSON.parse(ack.args[3]);
   assert.ok(loaded._loadedAt > 0);
   for (const name of ["inject-main.cjs", "plugin-updater.cjs", "engine-patch.cjs", "overlay.js", "zusage.py"]) assert.match(loaded[name], /^[a-f0-9]{64}$/);
+  assert.ok(Array.isArray(loaded._tracked), "loader declares its restart contract");
+  for (const name of ["inject-main.cjs", "overlay.js", "account-core.cjs", "pet-library.cjs"]) {
+    assert.ok(loaded._tracked.includes(name), name + " must be in the declared contract");
+  }
   assert.equal(ack.options.windowsHide, true);
   assert.deepEqual(requests.map((r) => r.action), ["check", "auto"]);
   assert.ok(scripts.some((s) => s.includes("window.__zusagePluginUpdate")));

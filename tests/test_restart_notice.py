@@ -34,6 +34,14 @@ def notice_context(runtime=None, **kwargs):
     return got["context"] if got else ""
 
 
+def loader_source(*names):
+    """构造带启动指纹数组的最小 runtime inject-main.cjs。"""
+    return ("const loadedHashes = { _loadedAt: Date.now(), _tracked: [] };\n"
+            "for (const name of [" + ", ".join(json.dumps(name) for name in names) + "]) {\n"
+            "  loadedHashes._tracked.push(name);\n"
+            "}\n").encode("utf-8")
+
+
 class RestartNoticeTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -354,6 +362,69 @@ class RestartNoticeTests(unittest.TestCase):
         self.assertTrue((self.runtime / notice.MARKER).exists())
         self.assertEqual(json.loads((self.runtime / notice.MARKER).read_text(encoding="utf-8"))["hashes"],
                          {"inject-main.cjs": hashlib.sha256(b"new loader").hexdigest()})
+
+    def test_untracked_disk_backed_digest_is_dropped_and_marker_clears(self):
+        """运行中的旧 loader 不认领的冷模块（如被 preserved 的 1.5.27 loader 上的
+        account-core.cjs）：字节虽在盘上，但同一 loader 重启永远不会 ack，须从待办剔除，
+        否则「已更新成功，点击重启」永驻。"""
+        runtime_lock = root_runtime_lock()
+        digest = hashlib.sha256(b"new cold module").hexdigest()
+        notice.record_restart(self.runtime, {"state": "pending-sync",
+                                             "hashes": {"account-core.cjs": digest}})
+        (self.runtime / "account-core.cjs").write_bytes(b"new cold module")
+        (self.runtime / "inject-main.cjs").write_bytes(loader_source("inject-main.cjs", "overlay.js"))
+        created_ms = json.loads((self.runtime / notice.MARKER).read_text(encoding="utf-8"))["createdAt"] * 1000
+        ack = runtime_lock.ack_restart(self.runtime, {"_loadedAt": created_ms + 1})
+        self.assertTrue(ack["cleared"])
+        self.assertFalse((self.runtime / notice.MARKER).exists())
+
+    def test_tracked_but_unhashed_digest_survives_with_valid_loader_source(self):
+        """对照侧：loader 认领该文件但启动时没算出摘要（读失败/权限），盘上目标字节仍有效
+        ——不能把「loader 源码可解析」误当成「文件未被跟踪」，marker 必须保留。"""
+        runtime_lock = root_runtime_lock()
+        digest = hashlib.sha256(b"new cold module").hexdigest()
+        notice.record_restart(self.runtime, {"state": "pending-sync",
+                                             "hashes": {"account-core.cjs": digest}})
+        (self.runtime / "account-core.cjs").write_bytes(b"new cold module")
+        (self.runtime / "inject-main.cjs").write_bytes(loader_source("inject-main.cjs", "account-core.cjs"))
+        created_ms = json.loads((self.runtime / notice.MARKER).read_text(encoding="utf-8"))["createdAt"] * 1000
+        ack = runtime_lock.ack_restart(self.runtime, {"_loadedAt": created_ms + 1})
+        self.assertFalse(ack["cleared"])
+        self.assertEqual(json.loads((self.runtime / notice.MARKER).read_text(encoding="utf-8"))["hashes"],
+                         {"account-core.cjs": digest})
+
+    def test_declared_tracked_list_takes_precedence_over_loader_source(self):
+        """新 loader 的 _tracked 是权威契约：源码里没有该文件名（未来换结构）也不得误剔。"""
+        runtime_lock = root_runtime_lock()
+        digest = hashlib.sha256(b"new cold module").hexdigest()
+        notice.record_restart(self.runtime, {"state": "pending-sync",
+                                             "hashes": {"account-core.cjs": digest}})
+        (self.runtime / "account-core.cjs").write_bytes(b"new cold module")
+        (self.runtime / "inject-main.cjs").write_bytes(loader_source("inject-main.cjs"))
+        created_ms = json.loads((self.runtime / notice.MARKER).read_text(encoding="utf-8"))["createdAt"] * 1000
+        ack = runtime_lock.ack_restart(self.runtime, {
+            "_loadedAt": created_ms + 1,
+            "_tracked": ["inject-main.cjs", "account-core.cjs"]})
+        self.assertFalse(ack["cleared"])
+        self.assertEqual(json.loads((self.runtime / notice.MARKER).read_text(encoding="utf-8"))["hashes"],
+                         {"account-core.cjs": digest})
+
+    def test_partial_ack_drops_untracked_and_keeps_tracked_pending(self):
+        """混合单：未跟踪条目剔除、loader 认领但未加载的条目保留，marker 部分销账。"""
+        runtime_lock = root_runtime_lock()
+        cold = hashlib.sha256(b"new cold module").hexdigest()
+        tracked = hashlib.sha256(b"pending tracked module").hexdigest()
+        notice.record_restart(self.runtime, {"state": "pending-sync",
+                                             "hashes": {"account-core.cjs": cold,
+                                                        "quota-client.cjs": tracked}})
+        (self.runtime / "account-core.cjs").write_bytes(b"new cold module")
+        (self.runtime / "quota-client.cjs").write_bytes(b"pending tracked module")
+        (self.runtime / "inject-main.cjs").write_bytes(loader_source("inject-main.cjs", "quota-client.cjs"))
+        created_ms = json.loads((self.runtime / notice.MARKER).read_text(encoding="utf-8"))["createdAt"] * 1000
+        ack = runtime_lock.ack_restart(self.runtime, {"_loadedAt": created_ms + 1})
+        self.assertFalse(ack["cleared"])
+        self.assertEqual(json.loads((self.runtime / notice.MARKER).read_text(encoding="utf-8"))["hashes"],
+                         {"quota-client.cjs": tracked})
 
     def test_missing_file_supersedes_recorded_digest_and_clears_marker(self):
         """覆盖的极端形态：记录后运行文件被删除（读侧 FileNotFoundError）同样永加载

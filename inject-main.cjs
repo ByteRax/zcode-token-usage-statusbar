@@ -67,16 +67,17 @@ try {
   if (!cdpSkip) app.commandLine.appendSwitch("remote-debugging-port", "9229");
 }
 catch (e) { LOG("cdp remote-debugging-port switch failed:", e.message); }
-const loadedHashes = { _loadedAt: Date.now() - process.uptime() * 1000 };
-for (const name of ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py"]) {
+/* `_tracked` 是 loader 的重启契约，与本次是否算出摘要解耦：ack_restart 对
+ * 「在契约里但读失败」的文件必须保留 marker，只剔除这个 loader 根本不会加载的
+ * 文件（如旧 runtime inject-main.cjs 被 preserved 时新增的冷模块）。这里保留完整
+ * 意图清单；loadedHashes 只放真正算出 digest 的文件。 */
+const LOADER_TRACKED = ["inject-main.cjs", "plugin-updater.cjs", "plugin-release.cjs", "plugin-storage.cjs", "quota-client.cjs", "model-puller.cjs", "engine-patch.cjs", "mobile-relay.cjs", "sysmon-client.cjs", "python-runtime.cjs", "pet-library.cjs", "fastfetch-manager.cjs", "overlay.js", "zusage.py", "account-core.cjs", "account-quota.cjs", "account-remote.cjs"];
+const ACCOUNT_TRACKED = new Set(["account-core.cjs", "account-quota.cjs", "account-remote.cjs"]);
+const loadedHashes = { _loadedAt: Date.now() - process.uptime() * 1000, _tracked: LOADER_TRACKED.slice() };
+for (const name of LOADER_TRACKED) {
+  if (ACCOUNT_TRACKED.has(name) && !(accountCore && accountQuota)) continue;
   try { loadedHashes[name] = createHash("sha256").update(fs.readFileSync(path.join(HERE, name))).digest("hex"); }
   catch (e) { LOG("startup fingerprint unavailable:", name, e.message); }
-}
-if (accountCore && accountQuota) {
-  for (const name of ["account-core.cjs", "account-quota.cjs", "account-remote.cjs"]) {
-    try { loadedHashes[name] = createHash("sha256").update(fs.readFileSync(path.join(HERE, name))).digest("hex"); }
-    catch (e) { LOG("startup fingerprint unavailable:", name, e.message); }
-  }
 }
 /* ---------- 统一 Python 运行时解析（python-runtime.cjs 热模块，specs/managed-python-runtime.md）----------
  * config python_path 过期/托管资源轮换后，旧口径（只读这一个值）会 ENOENT 永久卡死；解析器按
