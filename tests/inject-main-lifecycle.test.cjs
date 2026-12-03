@@ -183,7 +183,7 @@ test('idle/config-off/no-window/quit stop resident and never schedule unconditio
   for (const mode of ['idle', 'config', 'window', 'quit', 'armed-quit']) {
     const h = harness(); await flush(); const p = h.procs[0];
     p.stdout.emit('data', '{"recent":[]}\n');
-    if (mode === 'idle') h.runTimer(30000);
+    if (mode === 'idle') h.runTimer(h.evalCode('RESIDENT_IDLE_MS'));   // 120s 空闲阈值（specs/snapshot-revision-delta.md）
     if (mode === 'config') { h.setCfg({ resident: false, hot_reload: false }); h.intervals.find(t => t.ms === 5000).fn(); }
     if (mode === 'window') { h.windows.length = 0; h.wc.emit('destroyed'); assert.equal(h.evalCode('lastStamp'), 0); }
     if (mode === 'quit' || mode === 'armed-quit') {
@@ -495,14 +495,131 @@ test('hot tick interval defaults to 5s; explicit hot_reload keeps the 2s dev cad
 });
 
 /* v14 收编回归：首个主窗出现即预热常驻 python（与其后 ≤1s 的 wants-eval 重叠），无查询时
- * 由 30s 空闲自停回收——空闲零进程契约不变。 */
+ * 由 120s 空闲自停回收（specs/snapshot-revision-delta.md §2：30s→120s，冷启动 ~2.1s 不该
+ * 落在每个读回答间隙后）——空闲零进程契约不变。 */
 test('first main window warm-starts resident python and idle reclaims it', async () => {
   const h = harness();
   assert.equal(h.procs.length, 1, 'warm-up spawns the resident at module load (hook path)');
   assert.equal(h.evalCode('busy'), false, 'warm-up does not occupy the query slot');
-  h.runTimer(30000);
+  h.runTimer(h.evalCode('RESIDENT_IDLE_MS'));
   assert.equal(h.evalCode('pyRes'), null);
-  assert.equal(h.procs[0].kills, 1, 'warm-up resident reclaimed by the 30s idle guard');
+  assert.equal(h.procs[0].kills, 1, 'warm-up resident reclaimed by the 120s idle guard');
+});
+
+/* ---------- 快照按修订下发（specs/snapshot-revision-delta.md）：since 附着 / 回填 / 降级 / 新旧组合 ---------- */
+
+/* pushOnce 注入串里的 __zusageUpdate(...) 载荷（mine/scope_bindings/remote_evidence 合并后） */
+const pushedFrames = (h) => h.injected
+  .filter((s) => s.includes('window.__zusageUpdate('))
+  .map((s) => JSON.parse(s.slice(s.indexOf('window.__zusageUpdate(') + 'window.__zusageUpdate('.length, -1)));
+
+const FULL_FRAME = () => ({
+  recent: [],
+  speed_history: { turns: ['t1'], pids: [], sids: [], snames: [], mkeys: [], mnames: [], source: 'x', truncated: false },
+  speed_history_rev: 'R1',
+  speed_days: { days: [1], mkeys: [], mnames: [], start: 0, source: 'x', v: 1, truncated: 0 },
+  speed_days_rev: 'D1',
+  all_projects: { projects: {}, totals: {} },
+  all_projects_rev: 'A1',
+});
+/* 修订未变帧：三个块体省略、只留 _rev（新 zusage.py 对 since 命中帧的输出形状） */
+const OMITTED_FRAME = () => ({ recent: [], speed_history_rev: 'R1', speed_days_rev: 'D1', all_projects_rev: 'A1' });
+const REQ = 'runQuery({ sids: ["s1"], scopes: [] })';
+/* maybeSpawn 在模块加载即跑一次（inject-main 尾部「启动先拉一次」）：先结算这笔幽灵查询
+ * 并清掉它触发的推送，后续用例的「发起 runQuery → 喂一行应答」才一一对应。 */
+const drainBootQuery = (h) => { h.procs[0].stdout.emit('data', '{"recent":[]}\n'); h.injected.length = 0; };
+
+test('snapshot since: omitted blocks are refilled and the pushed frame equals a full frame', async () => {
+  const h = harness(); await flush(); drainBootQuery(h);
+  h.evalCode(REQ);
+  h.procs[0].stdout.emit('data', JSON.stringify(FULL_FRAME()) + '\n');
+  h.evalCode(REQ);   // 同一请求集合的第二帧：请求行必须带 since
+  const sent = JSON.parse(h.procs[0].request);
+  assert.deepEqual(sent.since, { speed_history: 'R1', all_projects: 'A1', speed_days: 'D1' });
+  h.procs[0].stdout.emit('data', JSON.stringify(OMITTED_FRAME()) + '\n');
+  // 对照组：同一第二帧按全量喂（旧 Python 行为），推给渲染端的结果必须与回填路径一致
+  const h2 = harness(); await flush(); drainBootQuery(h2);
+  h2.evalCode(REQ);
+  h2.procs[0].stdout.emit('data', JSON.stringify(FULL_FRAME()) + '\n');
+  h2.evalCode(REQ);
+  h2.procs[0].stdout.emit('data', JSON.stringify(FULL_FRAME()) + '\n');
+  const [firstFull, refilled] = pushedFrames(h);
+  const [, fullAgain] = pushedFrames(h2);
+  assert.deepEqual(firstFull.speed_history, FULL_FRAME().speed_history, '首帧全量上帧');
+  assert.deepEqual(refilled, fullAgain, '回填后的推送帧与全量帧深度相等（规则 27 已把未变 rev 折成 _ref）');
+  // 回填只发生在推送前：lastGoodPayload 存的也是完整帧（need-full-snapshot 补推不缺块）。
+  // vm 夹具返回的是另一重对象，JSON 往返归一到测试侧再比。
+  const last = JSON.parse(JSON.stringify(h.evalCode('lastGoodPayload')));
+  assert.deepEqual(last.speed_history, FULL_FRAME().speed_history);
+  assert.equal(last.speed_history_rev, 'R1');
+});
+
+test('snapshot since: changed revision sends the full body and updates the cached rev', async () => {
+  const h = harness(); await flush(); drainBootQuery(h);
+  h.evalCode(REQ);
+  h.procs[0].stdout.emit('data', JSON.stringify(FULL_FRAME()) + '\n');
+  const changed = FULL_FRAME();
+  changed.speed_history = { ...changed.speed_history, turns: ['t2'] };
+  changed.speed_history_rev = 'R2';
+  h.evalCode(REQ);
+  h.procs[0].stdout.emit('data', JSON.stringify(changed) + '\n');
+  h.evalCode(REQ);
+  const sent = JSON.parse(h.procs[0].request);
+  assert.equal(sent.since.speed_history, 'R2', '下一帧 since 携带新 rev');
+  assert.equal(sent.since.all_projects, 'A1');
+  const [, pushedChanged] = pushedFrames(h);
+  assert.deepEqual(pushedChanged.speed_history, changed.speed_history, '修订变化帧全量上帧');
+});
+
+test('snapshot since: degraded frame (body and rev both absent) is not refilled and drops out of since', async () => {
+  const h = harness(); await flush(); drainBootQuery(h);
+  h.evalCode(REQ);
+  h.procs[0].stdout.emit('data', JSON.stringify(FULL_FRAME()) + '\n');
+  // 降级帧：三个字段整键缺席（查询失败/缺列语义），不得拿旧缓存冒充
+  h.evalCode(REQ);
+  h.procs[0].stdout.emit('data', '{"recent":[]}\n');
+  const [, degraded] = pushedFrames(h);
+  assert.equal(degraded.speed_history, undefined, '降级字段不回填');
+  assert.equal(degraded.speed_history_rev, undefined);
+  h.evalCode(REQ);
+  assert.equal(h.procs[0].request, '{"sids":["s1"],"scopes":[]}\n', '降级后整帧不再附 since');
+  h.procs[0].stdout.emit('data', JSON.stringify(FULL_FRAME()) + '\n');   // 先结算上一问并重建缓存
+  // 部分降级：speed_history 缺席、另两块 rev 未变——健康的块照常回填
+  h.evalCode(REQ);
+  h.procs[0].stdout.emit('data', '{"recent":[],"speed_days_rev":"D1","all_projects_rev":"A1"}\n');
+  const [, , , partial] = pushedFrames(h);
+  assert.equal(partial.speed_history, undefined);
+  // 未降级块照常回填：填充后规则 27 把未变 rev 折成 _ref——这个 _ref 本身就是「发生过回填」
+  // 的证据（省略帧里没有块体，不经回填不可能出现在推送里）。
+  assert.deepEqual(partial.speed_days, { _ref: 'unchanged', rev: 'D1' });
+  assert.deepEqual(partial.all_projects, { _ref: 'unchanged', rev: 'A1' });
+  h.evalCode(REQ);
+  const sent = JSON.parse(h.procs[0].request);
+  assert.equal(sent.since.speed_history, undefined, '降级字段退出 since');
+  assert.equal(sent.since.speed_days, 'D1');
+});
+
+test('snapshot since: old python (no rev fields) keeps request lines byte-identical and never fills', async () => {
+  const h = harness(); await flush(); drainBootQuery(h);
+  const oldFrame = { recent: [], speed_history: { turns: ['t1'] } };
+  h.evalCode(REQ);
+  h.procs[0].stdout.emit('data', JSON.stringify(oldFrame) + '\n');
+  h.evalCode(REQ);
+  assert.equal(h.procs[0].request, '{"sids":["s1"],"scopes":[]}\n', '无 rev 可缓存时不附 since（旧 Python）');
+  h.procs[0].stdout.emit('data', JSON.stringify(oldFrame) + '\n');
+  const [first, second] = pushedFrames(h);
+  // remote_evidence：启动首拉（模块加载的 maybeSpawn）已按「无远端证据」落为 false
+  assert.deepEqual(first, { ...oldFrame, scope_bindings: {}, remote_evidence: false });
+  assert.deepEqual(second, first, '旧 Python 帧原样透传，无回填改写');
+  assert.equal(h.evalCode('revCache'), null);
+});
+
+test('snapshot since: changed request set does not reuse the cache', async () => {
+  const h = harness(); await flush(); drainBootQuery(h);
+  h.evalCode(REQ);
+  h.procs[0].stdout.emit('data', JSON.stringify(FULL_FRAME()) + '\n');
+  h.evalCode('runQuery({ sids: ["s2"], scopes: [] })');
+  assert.equal(h.procs[0].request, '{"sids":["s2"],"scopes":[]}\n', '请求集合变化不附 since、不拼旧缓存');
 });
 
 test('dom-ready injects the overlay and warm-pushes last snapshot after injection', async () => {
