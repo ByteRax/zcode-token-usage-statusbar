@@ -13,7 +13,11 @@
      * 为 Radix div，故不用元素限定）；分组容器带 data-model-provider-key=
      * "registry-provider:<providerId>"（编码套餐账号的 providerId 即 quota 链 account: id）；
      * 选中 ✓ 为 absolute right-2（pr-8 padding 区），徽标以文档流追加在行内徽标容器
-     * （span.flex-1）末尾、margin-left:auto，右缘止于内容区与之零重叠。 */
+     * （span.flex-1）末尾、margin-left:auto，右缘止于内容区与之零重叠。
+     * v575 闲时任务弹窗静默：宿主 offPeak 建/编任务弹窗（[data-testid="offpeak-edit-view"]，
+     * 4.1.2 app.asar 取证）的模型选择器复用同批行 testid，但任务在闲时才运行、建/编时刻的
+     * 高峰横幅与当期倍率不成立——行级新门 zuPeakOffPeakSuppressed 经弹层 aria-labelledby
+     * 回查触发器判定；回查失败按原行为注入（引擎改版静默失效原则不变）。 */
     var ZU_PEAK_ROW_SEL = '[data-testid^="chat-model-select-item-"]';
     var ZU_PEAK_DOC_URL = "https://docs.bigmodel.cn/cn/coding-plan/notice/usage-revision#%E4%B8%89%E3%80%81%E5%8E%86%E5%8F%B2%E5%A5%97%E9%A4%90%E7%94%A8%E9%87%8F%E8%AF%B4%E6%98%8E%E5%A4%87%E6%9F%A5";
     var ZU_PEAK_V3_DOC_URL = "https://docs.bigmodel.cn/cn/coding-plan/overview#%E7%A7%AF%E5%88%86%E6%8A%B5%E6%89%A3%E8%AE%A1%E7%AE%97%E6%96%B9%E5%BC%8F";
@@ -94,6 +98,32 @@
       pid = String(pid).toLowerCase();
       return pid.indexOf("account:") === 0 && pid.indexOf("-coding-plan") !== -1 &&
              (pid.indexOf("bigmodel") !== -1 || pid.indexOf("zai") !== -1);
+    }
+    function zuPeakOffPeakSuppressed(row) {
+      /* v575 闲时任务弹窗静默（specs/model-peak-factor-badge.md「闲时任务弹窗静默」）：
+       * offPeak 建/编弹窗的模型选择器复用同一批行 testid，但任务在闲时才运行，建/编时刻的
+       * 高峰横幅与当期倍率不成立——行所在弹层（role=menu）经 Radix aria-labelledby 回查
+       * 触发器节点，触发器落在弹窗根 [data-testid="offpeak-edit-view"] 内则整行跳过（不挂
+       * 徽标、不入 firstOkRow 横条锚选）。弹层本体被 portal 到 body、不在弹窗子树内，触发器
+       * 回查是唯一区分链；任一环失败（引擎改版/非 Radix 菜单/无 aria-labelledby）按原行为
+       * 注入，与引擎锚点同一「改版则静默失效」原则。 */
+      try {
+        if (!row || typeof row.closest !== "function") return false;
+        var menu = row.closest('[role="menu"]');
+        if (!menu || typeof menu.getAttribute !== "function") return false;
+        var labelId = menu.getAttribute("aria-labelledby");
+        if (!labelId || typeof document.getElementById !== "function") return false;
+        /* ARIA 允许 aria-labelledby 空格分隔多个 id（Radix 只写一个，这里按规范全查）；
+         * 任一枚触发器落在弹窗根内即抑制 */
+        var ids = String(labelId).split(/\s+/);
+        for (var i = 0; i < ids.length; i++) {
+          if (!ids[i]) continue;
+          var trig = document.getElementById(ids[i]);
+          if (!trig || typeof trig.closest !== "function") continue;
+          if (trig.closest('[data-testid="offpeak-edit-view"]')) return true;
+        }
+        return false;
+      } catch (e) { return false; }
     }
     function zuPeakModelName(row) {
       /* 模型名：testid value 首个 / 后段（结构化，registry 模型 name=modelId）→ 首 span
@@ -301,9 +331,15 @@
         if (staleBanner.__zuPeakLead && staleBanner.__zuPeakRight) {
           zuPeakBannerRender(staleBanner, null, Date.now());
         } else {
-          /* 旧代节点缺子引用：走一次完整重建（anchor 用首条模型行兜底，不依赖列表容器） */
+          /* 旧代节点缺子引用：走一次完整重建（anchor 用首条模型行兜底，不依赖列表容器）；
+           * 兜底行同样过闲时弹窗门，避免把横条重锚到被抑制的 offPeak 行 */
           var fallbackRow = null;
-          try { var rr = document.querySelectorAll(ZU_PEAK_ROW_SEL); fallbackRow = rr && rr.length ? rr[0] : null; } catch (e) { }
+          try {
+            var rr = document.querySelectorAll(ZU_PEAK_ROW_SEL);
+            for (var ri = 0; rr && ri < rr.length; ri++) {
+              if (!zuPeakOffPeakSuppressed(rr[ri])) { fallbackRow = rr[ri]; break; }
+            }
+          } catch (e) { }
           syncModelPeakBanner(true, fallbackRow, false, null);
         }
         return;
@@ -319,6 +355,22 @@
       var hasV1Skip = false;
       for (var i = 0; i < rows.length; i++) {
         var row = rows[i];
+        if (zuPeakOffPeakSuppressed(row)) {
+          /* 闲时任务弹窗：当期高峰信息不成立（v575）。本行/本弹层里若有上一代（热重载发生在
+           * 弹窗打开中）残留的徽标与横条，就地摘除——被抑制的行归全体实例一致判定，摘除不违背
+           * 「非对称多实例」规则（那条只约束门控不过的实例不去动别人的行） */
+          try {
+            var staleBadge = row.querySelector("[data-zusage-peak]");
+            if (staleBadge && staleBadge.parentNode) staleBadge.parentNode.removeChild(staleBadge);
+          } catch (e) { }
+          try {
+            var staleMenu = row.closest('[role="menu"]');
+            var staleBar = (staleMenu && typeof staleMenu.querySelector === "function")
+              ? staleMenu.querySelector("[data-zusage-peak-banner]") : null;
+            if (staleBar && staleBar.parentNode) staleBar.parentNode.removeChild(staleBar);
+          } catch (e) { }
+          continue;
+        }
         var pid = zuPeakProviderOf(row);
         var ok = zuPeakFamilyOk(pid);
         if (!ok && pid == null) {

@@ -111,6 +111,12 @@
     - `adaptive`：帧 P95 样本抬到 80ms 以上时下限升到 200ms（实测 200ms），样本回落到健康值后回到 120ms；没有新鲜帧样本（窗口隐藏）时按 `deferred(frame-obs-unavailable)` 暂停。
     - 还原：每项关闭后 `store.subscribe` 回到原引用、无 `data-zu-patch-*` 属性残留、宿主监听器数不变；补丁开着时浮层热重载，新代接管为单层且仍生效。
     - 不变慢：补丁全关与七项全开交替各 3 轮、每轮 20 秒，空闲与每 50ms 一次通知两种负载下帧 P95 均为 17.6ms、长任务均为 0、慢帧率中位持平；开启组每 20 秒多 1–3 帧 33ms 级的掉帧。**没有测出收益，按持平记录。**
+  - `4.1.2`（Electron 44.7.0 / Chromium 152.0.7977.130，macOS，Apple Silicon，2026-12-03）：`throttle`、`adaptive`、`switchGuard`、`hidden`、`paneSwitch`、`paneHold`、`refocus`（同 4.0.0 七项）。
+    - 安装链：隔离第二实例（APFS 克隆 app、独立 HOME、9339 端口）主窗口经开发旁路逐项装上再卸下，基线先稳定到全 off；`throttle` 单开 applied，`adaptive`/`switchGuard`/`hidden` 与 `throttle` 同开 applied，`paneSwitch`/`paneHold`/`refocus` 单开 applied；全部卸下后无残留 applied，用户配置逐字节恢复（`resmon_live_accept.cjs --only P-patches --allow-patches` PASS）。
+    - 热重载：`throttle` 开着时浮层热重载，新代单层接管仍 applied、无外部冲突。
+    - 不变慢：补丁全关与七项全开交替 3 轮、每轮 20 秒，空闲负载下帧 P95 关 21.9–22.3ms / 开 21.9–22.8ms、长任务均为 0、帧数（约 1800/20s）持平。**没有测出收益，按持平记录。**
+    - 如实记录：各补丁的细粒度时序地板（250/300/400/1000ms）未在 4.1.2 逐项重测——与 4.0.0 验收走同一代码路径、单元测试钉住；通知负载下的 A/B 未做（隔离引导页无宿主通知源）。
+    - `mask` 不登记：真实会话消息层（`[data-v4-timeline-message-layer="true"]` 在场）computed `mask-image` 为 `none`，补丁是空操作；v0.4.6 自检同判并自动停用。
   - **未纳入**：`mask`——4.0.0 的时间线滚动容器与消息层在顶部、中部、底部都没有 `mask-image`，补丁是空操作（机制本身正常：滚动时置位、停滚后约 180ms 撤除）；`bigSession` 永不进均衡且未验收；四项实验与 T1 未验收。
   - 登记只按 ZCode 版本号，不区分平台：同版本号的 Windows / Linux 共用登记，未在那些平台实机验收。
 - `bigSession` 永不进均衡（改变目录语义，须显式选择）；四实验与 T1 永远逐项显式开启。
