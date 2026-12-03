@@ -54844,6 +54844,15 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     var QUOTA_SAFE_GAP = 8;   // 与 leading 内容保持的最小安全间距
     var quotaMeasureOverride = null;   // 测试注入点（VM 无真实布局）；生产恒 null
     var quotaAvailSig = "", quotaAvailVal = 0;   // avail 测量签名缓存：render+heavy 双调用点同几何零强制 layout
+    /* 结果级签名缓存（specs/quota-chip-responsive.md「quotaApplyLevel 结果级签名缓存」）：
+     * 内容签名（形态 kind + 面串 html + chip 在显）与 chip 节点身份不变、且上次 avail 为有效
+     * 数值时，quotaApplyLevel 直接复用上次选级，全程零布局读取（每帧重复测量曾占渲染进程
+     * 主线程 2.26%）；容器尺寸变化由实测锚上的 ResizeObserver（quotaWatchTargets）失效并即时
+     * 重选级。avail=null（行未标定/leading 锚缺失）不缓存，保持逐拍重测的 fail-safe 行为。 */
+    var quotaLevelSig = "", quotaLevelChip = null, quotaLevelVal = "", quotaLevelCand;
+    var quotaAvailRow = null, quotaAvailLead = null;   // 最近一次成功实测的行/leading 锚（供尺寸观察订阅）
+    var quotaRowObs = null, quotaWatchRow = null, quotaWatchLead = null, quotaMeasureBusy = false;
+    var quotaLeadFound = null;   // quotaLeadingRight 最近命中的 leading 锚节点（随每次解析重置）
     if (typeof window !== "undefined") {
       var quotaSeamInst = {};   // 实例级令牌：缝按实例创建覆盖赋值，dispose 据此只删本实例（最后创建者）的缝
       window.__zusageQuotaFns = {
@@ -54858,7 +54867,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           quotaLeadingRight: quotaLeadingRight,
           QUOTA_BANDS: QUOTA_BANDS, QUOTA_ORDER: QUOTA_ORDER, QUOTA_HYST: QUOTA_HYST
         }; },
-        setMeasureOverride: function (fn) { quotaMeasureOverride = fn; }
+        setMeasureOverride: function (fn) { quotaMeasureOverride = fn; quotaInvalidateMeasure(); }
       };
     }
     function quotaMeasureProbe() {
@@ -54887,20 +54896,21 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     /* leading 内容右缘：优先宿主 [data-composer-leading-content]（shrink-0 内容定宽，不随
      * trailing 增宽移动），回退本插件 Git chip 右缘；找不到返回 null → fail-safe 保持 L0。 */
     function quotaLeadingRight(btn) {
+      quotaLeadFound = null;
       var node = btn;
       for (var depth = 0; node && depth < 8; depth++, node = node.parentElement) {
         var lead = null;
         try { lead = node.querySelector ? node.querySelector("[data-composer-leading-content]") : null; } catch (e) { }
         if (lead && typeof lead.getBoundingClientRect === "function") {
           var r = lead.getBoundingClientRect();
-          if (r && r.width > 0 && isFinite(r.right)) return r.right;
+          if (r && r.width > 0 && isFinite(r.right)) { quotaLeadFound = lead; return r.right; }
         }
       }
       try {
         var git = gitChipCache && gitChipCache.isConnected ? gitChipCache : null;
         if (git) {
           var g = git.getBoundingClientRect();
-          if (g && g.width > 0 && isFinite(g.right)) return g.right;
+          if (g && g.width > 0 && isFinite(g.right)) { quotaLeadFound = git; return g.right; }
         }
       } catch (e) { }
       return null;
@@ -54935,7 +54945,35 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var avail = (hasChip ? rr.width : 0) + (rr.left - L) - QUOTA_SAFE_GAP;
       quotaAvailSig = sig;
       quotaAvailVal = isFinite(avail) ? Math.max(0, Math.round(avail)) : 0;
+      quotaAvailRow = row; quotaAvailLead = quotaLeadFound;   // 记录本次实测锚，供尺寸观察订阅（quotaWatchTargets）
       return quotaAvailVal;
+    }
+    /* 尺寸观察（挂实测锚）：行/leading 锚尺寸变化即失效两级缓存并即时重选级——不新增全局
+     * resize 监听。实例级归属：restoreInlineQuotaChip/dispose 断开；换锚（React 重建工具行）
+     * 幂等重挂；环境无 ResizeObserver（VM 桩缺失等）时退化为逐拍重测的旧行为。 */
+    function quotaInvalidateMeasure() {
+      quotaAvailSig = "";
+      quotaLevelSig = ""; quotaLevelChip = null; quotaLevelCand = undefined;
+    }
+    function quotaWatchTargets(row, lead) {
+      if (typeof ResizeObserver !== "function") return;
+      if (!quotaRowObs) {
+        quotaRowObs = new ResizeObserver(function () {
+          if (quotaMeasureBusy) return;   // 测量过程内的尺寸回波不重入
+          quotaInvalidateMeasure();
+          try { enhanceQuotaChip(); } catch (e) { }   // 尺寸变化即时重选级（对齐旧逐拍重测的响应面）
+        });
+      }
+      if (quotaWatchRow === row && quotaWatchLead === (lead || null)) return;
+      try { quotaRowObs.disconnect(); } catch (e) { }
+      try { quotaRowObs.observe(row); } catch (e) { }
+      if (lead) { try { quotaRowObs.observe(lead); } catch (e) { } }
+      quotaWatchRow = row; quotaWatchLead = lead || null;
+    }
+    function quotaUnwatchTargets() {
+      if (quotaRowObs) { try { quotaRowObs.disconnect(); } catch (e) { } }
+      quotaWatchRow = null; quotaWatchLead = null;
+      quotaInvalidateMeasure();
     }
     function quotaApplyLevel(chip, mode, btn) {
       if (quotaMeasureOverride) {
@@ -54944,24 +54982,40 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         chip.setAttribute("data-zusage-qlevel", r.level);
         return r.candidates[r.level];
       }
+      /* 结果级签名缓存命中：额度文案/档位/显隐与 chip 节点都没变、且上次 avail 为有效数值
+       * （cache 只在 avail!==null 时写入）→ 直接复用上次选级，零布局读取。容器尺寸变化由
+       * 实测锚上的 ResizeObserver 失效（quotaInvalidateMeasure），restore/重挂/setMeasureOverride
+       * 显式失效；节点身份变化（首次挂载/摘除重建）必未命中，当拍仍立即量。 */
+      var sig = mode.kind + "|" + (mode.html || "") + "|" + (chip.isConnected ? 1 : 0);
+      if (quotaLevelChip === chip && quotaLevelSig === sig && quotaLevelCand !== undefined) {
+        chip.__zuQLevel = quotaLevelVal; quotaRespLevel = quotaLevelVal;
+        chip.setAttribute("data-zusage-qlevel", quotaLevelVal);
+        return quotaLevelCand;
+      }
       var cands = quotaCandidates(mode, state.lang, state.quotaRemain === 1, QUOTA_BANDS, bandOf);
       /* 非窗口形态（余额/info/team/error/quota）保持单行原样，只走 L0/L3I 两态，不做多窗口压缩。 */
       var order = mode.kind === "value" ? QUOTA_ORDER : ["L0", "L3I"];
-      var avail = quotaMeasureAvail(btn, chip);
-      var level = "L0";
-      if (avail !== null) {
-        var measure = function (key) { return quotaMeasureWidth(cands[key].html, key); };
-        /* current 取实例级持久等级：极限降级摘除节点后重建也不丢迟滞态，防 hidden↔L0 震荡。 */
-        var chosen = pickQuotaDisplayLevel(order, avail, measure, quotaRespLevel, QUOTA_HYST);
-        /* pick 返回 "hidden"=连纯图标都放不下：极限降级隐藏 chip（不遮挡原生控件），
-         * 恢复宽度后 pick 按 hidden 的 rank 迟滞回展；避免临界抖动反复建销节点。 */
-        if (chosen === "hidden") { chip.__zuQLevel = "hidden"; quotaRespLevel = "hidden"; chip.setAttribute("data-zusage-qlevel", "hidden"); return null; }
-        level = chosen;
-      }
-      chip.__zuQLevel = level;
-      quotaRespLevel = level;
-      chip.setAttribute("data-zusage-qlevel", level);
-      return cands[level];
+      quotaMeasureBusy = true;   // 测量过程内 RO 回波不重入（enhanceQuotaChip 不得重入本函数）
+      try {
+        var avail = quotaMeasureAvail(btn, chip);
+        var level = "L0";
+        if (avail !== null) {
+          var measure = function (key) { return quotaMeasureWidth(cands[key].html, key); };
+          /* current 取实例级持久等级：极限降级摘除节点后重建也不丢迟滞态，防 hidden↔L0 震荡。 */
+          var chosen = pickQuotaDisplayLevel(order, avail, measure, quotaRespLevel, QUOTA_HYST);
+          /* pick 返回 "hidden"=连纯图标都放不下：极限降级隐藏 chip（不遮挡原生控件），
+           * 恢复宽度后 pick 按 hidden 的 rank 迟滞回展；避免临界抖动反复建销节点。
+           * hidden 不写结果缓存：摘除态每拍重建 chip 节点（身份必变）本就逐拍重测。 */
+          if (chosen === "hidden") { chip.__zuQLevel = "hidden"; quotaRespLevel = "hidden"; chip.setAttribute("data-zusage-qlevel", "hidden"); return null; }
+          level = chosen;
+          if (quotaAvailRow) quotaWatchTargets(quotaAvailRow, quotaAvailLead);   // 实测锚就位后挂尺寸观察
+        }
+        quotaLevelChip = chip; quotaLevelSig = sig; quotaLevelVal = level; quotaLevelCand = cands[level];
+        chip.__zuQLevel = level;
+        quotaRespLevel = level;
+        chip.setAttribute("data-zusage-qlevel", level);
+        return cands[level];
+      } finally { quotaMeasureBusy = false; }
     }
     function quotaChipMode() {
       if (!state.quotaEnabled) return null;
@@ -55093,6 +55147,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (quotaFloatCache) restoreQuotaFloat();
     }
     function restoreInlineQuotaChip() {
+      quotaUnwatchTargets();   // 尺寸观察与结果缓存随 chip 摘除一并失效/断开（无数据/关开关/dispose 全覆盖，不留残留 observer）
       if (!quotaChipCache) return;
       if (quotaTipFor === quotaChipCache) hideQuotaTip();
       try { quotaChipCache.remove(); } catch (e) { }
