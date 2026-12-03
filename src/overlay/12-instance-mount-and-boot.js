@@ -1408,6 +1408,7 @@
       ownsComposer: function (el) { return !inactive() && composer === el; },
       openMascotSettings: function (host) {
         if (inactive() || !host || typeof zuMascotHostOf !== "function" || zuMascotHostOf(wantedEl || composer) !== host) return false;
+        if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcM) { } }   // v574：右键直达落「宠物管理」Tab（specs/smart-pet-center-ui.md）
         if (typeof openSettings === "function") {
           openSettings({ section: "mascot", focusOrigin: document.activeElement });
           return true;
@@ -1566,6 +1567,9 @@
     /* 宠物库界面：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/pet-library.md）；
      * 旧冷主进程没有能力旗标 `petLibrary` 时分片自己不渲染入口、不发任何 pet-* 请求 */
     try { if (typeof zuPetLibBoot === "function") zuPetLibBoot(); } catch (e) { }
+    /* 宠物三 Tab 设置中心与推送重 sync：进程级分片，顶层零副作用——随首个实例创建在此幂等启动
+     * （specs/smart-pet-center-ui.md；右键菜单 zuPetMenu 无需 boot，按需打开） */
+    try { if (typeof zuPetCenterBoot === "function") zuPetCenterBoot(); } catch (e) { }
     /* 宠物库主进程推送入口（window.__zusagePetLib，每代一次挂载并覆盖旧代，移动端远控页不挂不探）。
      * 能力旗标 petLibrary 只推给可信主窗口：别处的文档没有旗标，客户端自己不发任何 pet-* 请求 */
     try {

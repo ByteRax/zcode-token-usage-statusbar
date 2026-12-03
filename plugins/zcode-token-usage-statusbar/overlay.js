@@ -17257,6 +17257,1092 @@ function zuPatchTeardownDispose() {
 }
 
 
+/* src/overlay/05-pet-center-ui.js —— 像素伙伴「三 Tab 紧凑设置中心」zuPetCenter（Pet 3.0 角色 B，specs/smart-pet-center-ui.md）。
+ * 门面（冻结接口 §5）：mount(sectionEl) / sync(sectionEl) / setTab("manage"|"preview"|"settings") / getTab() /
+ * stopPreview() / dispose()。分区静态骨架在 06 分片（Tab 条、管理 pane 的「我的宠物」卡与经典伙伴卡、
+ * 预览 pane 的舞台与姿态按钮）；本分片提供互动设置 pane 的 HTML（zuPetCenterSettingsHtml，06 经 typeof
+ * 守卫调用）与全部行为：Tab 状态机（渲染端内存态，不写 localStorage）、列表搜索/筛选/分页（缩略图只挂
+ * 当前页——petLibDrawThumbs 经 __zuPet3Paged 包装按页过滤 pkgs）、行尾「更多」菜单（zuPetMenu）、
+ * 单宠预览（阵容内隐藏其余 actor；未上场素材静态首帧 + 标注）、互动设置的展示控件回填（控件搬出
+ * .zu-pet-card 后 zuPetLibSyncPanel 不再覆盖，这里按同款逻辑回填并复用 petLibCtlInput/Change）与
+ * 行为配置行（zuPetBhv cfg/setCfg/onCfg，flat 点路径；门面缺失一律禁用 + 「该能力需更新主进程后可用」）。
+ * 顶层零副作用：只 var/function；跨分片引用调用时解析 + typeof 守卫（VM 切片沙箱缺兄弟分片不报错）。
+ * boot（zuPetCenterBoot，12 分片随首个实例幂等启动）订阅 zuPetClient 推送重 sync；stale 代自清。
+ * 宿主颜色一律语义 Token 包装；文案经 L()；转义经 petLibEsc；本分片不触碰 05-pixel-mascot.js（右键
+ * 事件接菜单是角色 C 第二轮的工作）。 */
+var zuPetCenterTab = "manage";     /* 渲染端内存态（裁决 B1）：默认 manage；进入分区/全新打开重置（09） */
+var zuPetCenterPage = 0;           /* 列表当前页（0 起） */
+var zuPetCenterQuery = "";         /* 搜索词（名称/ID 子串，不区分大小写） */
+var zuPetCenterFilter = "all";     /* all|active|rest|v1|v2 */
+var zuPetCenterSolo = "";          /* 预览 solo：""=当前阵容；"native:g…" 或库包键 */
+var zuPetCenterSec = null;         /* 最近一次 sync 的 mascot 分区元素 */
+var zuPetCenterUnsub = null;       /* zuPetClient 订阅退订 */
+var zuPetCenterObs = null;         /* solo 期间预览舞台 childList 观察器（阵容重建后重应用过滤） */
+var zuPetCenterObsStage = null;
+var zuPetCenterCfgUn = null;       /* zuPetBhv.onCfg 退订 */
+var zuPetCenterStaticAd = null;    /* 未上场素材静态预览 adapter（离开即 dispose） */
+var ZU_PET_CENTER_PER_PAGE = 6;
+/* 依赖关闭即禁用子控件（值保留，specs/smart-pet-center-ui.md §5）：子路径 → 依赖父路径 */
+var ZU_PET_CENTER_DEPS = {
+  "work.bubble": "work.enabled", "work.showTaskDetails": "work.enabled",
+  "balance.lowThreshold": "balance.enabled", "balance.cooldownMin": "balance.enabled",
+  "balance.sourceMode": "balance.enabled", "balance.fixedSourceKey": "balance.enabled",
+  "notification.whenFocused": "notification.enabled", "notification.completion": "notification.enabled",
+  "notification.goal": "notification.enabled", "notification.waiting": "notification.enabled",
+  "notification.error": "notification.enabled", "notification.exhausted": "notification.enabled",
+  "physics.preset": "physics.enabled", "physics.slingshot": "physics.enabled",
+  "physics.collide": "physics.enabled", "physics.freeThrow": "physics.enabled", "physics.freeGravity": "physics.enabled",
+  "whisper.dailyMax": "whisper.autoAI",
+  "sleep.dreamMin": "sleep.dreamEnabled", "sleep.dreamMax": "sleep.dreamEnabled", "sleep.poseSet": "sleep.dreamEnabled"
+};
+var ZU_PET_CENTER_POSE_ROWS = {
+  idle: "idle", "idle-look": "idle", "idle-wave": "waving", "idle-laptop": "running",
+  walk: "running-right", thinking: "running", typing: "running", building: "running", compacting: "running",
+  music: "waving", conducting: "waving", happy: "review", peek: "waiting", notification: "waiting",
+  error: "failed", sleeping: "idle", waking: "idle",
+  "poke-left": "idle", "poke-right": "idle", tickle: "waving", angry: "failed",
+  "drag": "waiting", squash: "idle", chaseDot: "running",
+  glmCode: "running", chroma: "waving", dragonFlame: "failed",
+  slashPlan: "running", slashLearnBulb: "waving", slashTeam: "waving"
+};
+
+/* ---------- 基础与守卫 ---------- */
+function petCenterSecOf(el) {
+  if (!el) return null;
+  if (el.getAttribute && el.getAttribute("data-sec") === "mascot") return el;
+  if (typeof el.querySelector === "function") { try { return el.querySelector(".zu-pet3-root") ? el : null; } catch (e) { return null; } }
+  return null;
+}
+function petCenterRootOf(sec) {
+  if (!sec || typeof sec.querySelector !== "function") return null;
+  try { return sec.querySelector(".zu-pet3-root"); } catch (e) { return null; }
+}
+function petCenterBhv() { return typeof zuPetBhv !== "undefined" && zuPetBhv ? zuPetBhv : null; }
+function petCenterFacadeMissing() {
+  return L("该能力需更新主进程后可用", "This capability needs a newer ZCode main process.");
+}
+function petCenterCfgWait() {
+  return L("等待行为配置加载…", "Waiting for the behavior config…");
+}
+function petCenterLibState() {
+  if (typeof petLibState !== "function") return null;
+  try { return petLibState(); } catch (e) { return null; }
+}
+function petCenterClearChildren(el) {
+  if (!el) return;
+  var cs = el.children ? el.children.slice() : [];
+  for (var i = 0; i < cs.length; i++) { try { if (cs[i] && cs[i].remove) cs[i].remove(); } catch (e) { } }
+  try { el.textContent = ""; } catch (e2) { }
+}
+function petCenterPkgName(st, key) {
+  var pkgs = (st && st.packages) || [];
+  for (var i = 0; i < pkgs.length; i++) {
+    if (pkgs[i] && pkgs[i].key === key) return pkgs[i].displayName || pkgs[i].id || key;
+  }
+  return key;
+}
+function petCenterPathGet(docObj, path) {
+  var cur = docObj;
+  if (!cur || !path) return undefined;
+  var parts = String(path).split(".");
+  for (var i = 0; i < parts.length; i++) {
+    if (cur == null || typeof cur !== "object") return undefined;
+    cur = cur[parts[i]];
+  }
+  return cur;
+}
+
+/* ---------- 互动设置 pane 的 HTML（06 分片 buildPanel 经 typeof 守卫调用；文案随语言重建） ---------- */
+function zuPetCenterSettingsHtml() {
+  var h = "";
+  /* 显示与位置：控件类名保持旧锚点（.zu-pet-seg-btn/.zu-pet-range/.zu-pet-val/.zu-pet-chk/.zu-pet-reset/
+   * .zu-mascot-habitat-enable），petLibPanelClick 的面板级委托与 petLibCtlInput/Change 原样生效 */
+  h += '<div class="zu-settings-card zu-pet3-scard">' +
+    '<div class="zu-pet3-sec"><strong>' + L("显示与位置", "Display & placement") + '</strong></div><div class="zu-pet-ctl">' +
+    '<div class="zu-pet-ctl-row"><span>' + L("停放位置", "Placement") + '</span><span class="zu-pet-seg">' +
+    '<button type="button" class="zu-pet-seg-btn" data-placement="composer" aria-pressed="true">' + L("输入框舞台", "Composer stage") + '</button>' +
+    '<button type="button" class="zu-pet-seg-btn" data-placement="free" aria-pressed="false">' + L("窗口内自由停放", "Free roaming in window") + '</button></span></div>' +
+    '<label class="zu-pet-ctl-row"><span>' + L("尺寸", "Size") + '</span><input type="range" class="zu-pet-range" data-ctl="scale" min="50" max="150" step="5" value="100" aria-label="' + L("尺寸", "Size") + '"><span class="zu-pet-val">100%</span></label>' +
+    '<label class="zu-pet-ctl-row"><span>' + L("显示昼夜像素摆件", "Day/night habitat prop") + '</span><input type="checkbox" class="zu-mascot-habitat-enable" checked></label>' +
+    '<div class="zu-pet-ctl-row"><button type="button" class="zu-pet-reset">' + L("重置位置", "Reset placement") + '</button></div>' +
+    '</div><div class="zu-pet3-hint" hidden></div></div>';
+  /* 交互与提醒 */
+  h += '<div class="zu-settings-card zu-pet3-scard">' +
+    '<div class="zu-pet3-sec"><strong>' + L("交互与提醒", "Interaction & reminders") + '</strong></div><div class="zu-pet-ctl zu-pet3-rows">' +
+    '<label class="zu-pet-ctl-row"><span>' + L("打招呼", "Greeting wave") + '</span><input type="checkbox" class="zu-pet-chk" data-ctl="hover" checked></label>' +
+    '<label class="zu-pet-ctl-row"><span>' + L("环视", "Look around") + '</span><input type="checkbox" class="zu-pet-chk" data-ctl="look" checked><input type="range" class="zu-pet-range" data-ctl="radius" min="100" max="500" step="10" value="220" aria-label="' + L("环视半径", "Look radius") + '"><span class="zu-pet-val">220px</span></label>' +
+    '<div class="zu-pet-looknote" hidden>' + L("环视仅 V2 图集可用。", "Look around needs a V2 spritesheet.") + '</div>' +
+    petCenterBhvRow("work.enabled", "chk", L("工作状态与气泡", "Work status & bubbles"), L("跟随当前任务在伙伴头顶显示状态气泡。", "Show a status bubble above the pet during tasks."), true) +
+    petCenterBhvRow("work.bubble", "chk", L("任务细节进气泡", "Task details in bubble"), L("气泡内附带当前任务的简短细节。", "Include brief task details in the bubble."), true) +
+    petCenterBhvRow("balance.enabled", "chk", L("余额变化提醒", "Balance change alerts"), L("额度跨档时由伙伴提醒（不改额度来源）。", "Pets alert on quota tier changes (source unchanged)."), true) +
+    petCenterBhvRow("balance.lowThreshold", "range", L("低余额阈值", "Low-balance threshold"), L("低于该百分比（1–95）按低余额处理。", "Percent (1–95) treated as low balance."), 20) +
+    petCenterBhvRow("notification.enabled", "chk", L("系统通知", "System notifications"), L("任务完成/等待/异常时发系统通知，默认关。", "OS notifications for tasks; off by default."), false) +
+    petCenterBhvRow("notification.goal", "chk", L("通知：Goal 状态", "Notify: goal updates"), "", true) +
+    petCenterBhvRow("notification.waiting", "chk", L("通知：等待确认", "Notify: waiting"), "", true) +
+    petCenterBhvRow("notification.error", "chk", L("通知：出错", "Notify: errors"), "", true) +
+    petCenterBhvRow("notification.exhausted", "chk", L("通知：额度耗尽", "Notify: quota exhausted"), "", true) +
+    '<div class="zu-pet3-inline"><span class="zu-pet3-notify-status" role="status"></span>' +
+    '<select class="zu-pet3-notify-cat" aria-label="' + L("测试通知类别", "Test notification category") + '">' +
+    '<option value="goal">' + L("Goal 状态", "Goal") + '</option><option value="waiting">' + L("等待确认", "Waiting") + '</option>' +
+    '<option value="error">' + L("出错", "Error") + '</option><option value="exhausted">' + L("额度耗尽", "Exhausted") + '</option></select>' +
+    '<button type="button" class="zu-pet3-notify-test">' + L("发送测试通知", "Send test notification") + '</button></div>' +
+    petCenterBhvRow("whisper.mode", "sel", L("本地碎碎念", "Local whispers"), L("安静/普通/活泼/自定义；不上网。", "Quiet/normal/lively/custom; offline."), "normal") +
+    petCenterBhvRow("whisper.autoAI", "chk", L("AI 自动碎碎念", "AI auto whispers"), L("用模型生成碎碎念，默认关。", "Model-generated whispers; off by default."), false) +
+    petCenterBhvRow("whisper.dailyMax", "range", L("AI 碎碎念日上限", "Daily AI whisper cap"), L("每天至多次数（0–100）。", "Max per day (0–100)."), 20) +
+    '</div><div class="zu-pet3-hint" hidden></div></div>';
+  /* 高级配置：低频子项折叠（details） */
+  h += '<div class="zu-settings-card zu-pet3-scard">' +
+    '<div class="zu-pet3-sec"><strong>' + L("高级配置", "Advanced") + '</strong></div>' +
+    '<details class="zu-pet3-det"><summary>' + L("物理手感与碰撞", "Physics feel & collisions") + '</summary><div class="zu-pet3-detbody">' +
+    petCenterBhvRow("physics.enabled", "chk", L("物理互动效果", "Physics effects"), L("弹簧拖拽、碰撞与挤压（弹幕/弹弓）。", "Springy drag, collisions and squash."), true) +
+    petCenterBhvRow("physics.preset", "sel", L("物理预设", "Physics preset"), L("稳重 / Q弹 / 欢乐。", "Steady / bouncy / playful."), "bouncy") +
+    petCenterBhvRow("physics.slingshot", "chk", L("弹弓甩出", "Slingshot flick"), "", true) +
+    petCenterBhvRow("physics.collide", "chk", L("伙伴间碰撞", "Pet collisions"), "", true) +
+    petCenterBhvRow("physics.freeThrow", "chk", L("自由停放甩抛", "Free-mode throw"), L("默认关：自由停放默认不甩抛。", "Off by default: free placement does not throw."), false) +
+    petCenterBhvRow("physics.freeGravity", "chk", L("自由停放重力", "Free-mode gravity"), L("默认关。", "Off by default."), false) +
+    '</div></details>' +
+    '<details class="zu-pet3-det"><summary>' + L("聊天与人设", "Chat & persona") + '</summary><div class="zu-pet3-detbody">' +
+    '<div class="zu-pet3-chat-status" role="status"></div>' +
+    petCenterBhvRow("chat.mode", "sel", L("聊天模型", "Chat model"), L("跟随当前可验证模型，或独立选择。", "Follow the current model, or pick one."), "follow") +
+    petCenterBhvRow("chat.historyRounds", "range", L("携带历史轮数", "History rounds"), L("0–20 轮。", "0–20 rounds."), 6) +
+    petCenterBhvRow("chat.outputLimit", "range", L("输出预算", "Output budget"), L("64–1024 token。", "64–1024 tokens."), 512) +
+    '</div></details>' +
+    '<details class="zu-pet3-det"><summary>' + L("天气与隐私", "Weather & privacy") + '</summary><div class="zu-pet3-detbody">' +
+    petCenterBhvRow("weather.mode", "sel", L("定位方式", "Location mode"), L("手动城市或 IP 粗定位（IP 默认关）。", "Manual city or coarse IP (IP off by default)."), "manual") +
+    '<div class="zu-pet3-inline"><span class="zu-pet3-env-status" role="status"></span>' +
+    '<button type="button" class="zu-pet3-env-query">' + L("查询天气", "Query weather") + '</button></div>' +
+    petCenterBhvRow("weather.lookupConsent", "chk", L("天气查询授权", "Weather query consent"), L("撤销即清缓存并取消在途查询。", "Revoking clears cache and cancels in-flight queries."), false) +
+    petCenterBhvRow("weather.ipConsent", "chk", L("IP 粗定位授权", "Coarse IP consent"), "", false) +
+    '</div></details>' +
+    '<details class="zu-pet3-det"><summary>' + L("睡眠与梦话", "Sleep & dreams") + '</summary><div class="zu-pet3-detbody">' +
+    petCenterBhvRow("sleep.dreamEnabled", "chk", L("梦话", "Dream talk"), L("主动睡眠时的安静气泡，默认开。", "Quiet bubbles while sleeping; on by default."), true) +
+    petCenterBhvRow("sleep.dreamMin", "range", L("梦话最短间隔", "Dream min interval"), L("分钟（5–120）。", "Minutes (5–120)."), 15) +
+    petCenterBhvRow("sleep.dreamMax", "range", L("梦话最长间隔", "Dream max interval"), L("分钟（10–180）。", "Minutes (10–180)."), 30) +
+    petCenterBhvRow("sleep.poseSet", "sel", L("睡姿组", "Sleep pose set"), L("随机 / 蹲睡 / 趴睡。", "Random / crouch / prone."), "random") +
+    '</div></details>' +
+    '<div class="zu-pet3-hint" hidden></div></div>';
+  return h;
+}
+function petCenterBhvRow(path, kind, title, note, dft) {
+  var attr = ' data-bcfg="' + petCenterEscAttr(path) + '"';
+  var ctl;
+  if (kind === "chk") ctl = '<input type="checkbox" class="zu-pet3-chk"' + attr + (dft === true ? " checked" : "") + ' aria-label="' + petCenterEscAttr(title) + '">';
+  else if (kind === "sel") ctl = '<select class="zu-pet3-sel"' + attr + ' aria-label="' + petCenterEscAttr(title) + '"></select>';
+  else ctl = '<input type="range" class="zu-pet3-range"' + attr + ' aria-label="' + petCenterEscAttr(title) + '">';
+  var n = note ? '<em>' + petCenterEscHtml(note) + '</em>' : "";
+  return '<label class="zu-pet3-row">' + ctl + '<span>' + petCenterEscHtml(title) + n + '</span></label>';
+}
+/* 转义小 helper：petLibEsc 走 gt/quote；这里统一 gt+quote（属性位），纯文本位 gt 也无害 */
+function petCenterEscHtml(v) { return typeof petLibEsc === "function" ? petLibEsc(v, { gt: true }) : String(v == null ? "" : v); }
+function petCenterEscAttr(v) { return typeof petLibEsc === "function" ? petLibEsc(v, { gt: true, quote: true }) : String(v == null ? "" : v); }
+
+/* ---------- Tab 状态机 ---------- */
+function petCenterApplyTab() {
+  var sec = zuPetCenterSec;
+  var root = petCenterRootOf(sec);
+  if (!root) return;
+  var panes = root.querySelectorAll(".zu-pet3-pane");
+  for (var i = 0; i < panes.length; i++) {
+    panes[i].hidden = panes[i].getAttribute("data-pane") !== zuPetCenterTab;
+  }
+  var tabs = root.querySelectorAll(".zu-pet3-tab");
+  for (var t = 0; t < tabs.length; t++) {
+    tabs[t].setAttribute("aria-selected", tabs[t].getAttribute("data-pane") === zuPetCenterTab ? "true" : "false");
+  }
+}
+function petCenterStartPreview() {
+  var sec = zuPetCenterSec;
+  var stage = sec && typeof sec.querySelector === "function" ? sec.querySelector(".zu-mascot-preview-stage") : null;
+  if (stage && typeof zuMascotMountPreview === "function") {
+    try { zuMascotMountPreview(stage); } catch (e) { }
+  }
+  petCenterSoloApply();
+}
+/* 离开预览/关闭设置/隐藏/语言重建/销毁的统一释放点：真实预览 + solo 观察器 + 静态 adapter + fixture 复位 */
+function zuPetCenterStopPreview() {
+  if (zuPetCenterObs) { try { zuPetCenterObs.disconnect(); } catch (e0) { } zuPetCenterObs = null; zuPetCenterObsStage = null; }
+  if (zuPetCenterStaticAd) { try { if (zuPetCenterStaticAd.dispose) zuPetCenterStaticAd.dispose(); } catch (e1) { } zuPetCenterStaticAd = null; }
+  if (typeof zuMascotStopPreview === "function") { try { zuMascotStopPreview(); } catch (e2) { } }
+  if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.previewSet === "function") {
+    try { zuPetQuota.previewSet(null); } catch (e3) { }
+  }
+  var bhv = petCenterBhv();
+  if (bhv && typeof bhv.previewSet === "function") {
+    try { bhv.previewSet({ sleepPhase: null, bubbleKind: null, bubbleText: null }); } catch (e4) { }
+  }
+}
+
+/* ---------- 列表：搜索/筛选/分页（缩略图只挂当前页） ---------- */
+function petCenterPkgsFiltered(st) {
+  var pkgs = (st && st.packages) || [];
+  var cfg = st && st.config;
+  var enabled = (cfg && cfg.enabledCustomIds) || [];
+  var q = zuPetCenterQuery.toLowerCase();
+  var out = [];
+  for (var i = 0; i < pkgs.length; i++) {
+    var p = pkgs[i];
+    if (!p || !p.key) continue;
+    var on = enabled.indexOf(p.key) >= 0;
+    if (zuPetCenterFilter === "active" && !on) continue;
+    if (zuPetCenterFilter === "rest" && on) continue;
+    if (zuPetCenterFilter === "v1" && p.format !== 1) continue;
+    if (zuPetCenterFilter === "v2" && p.format !== 2) continue;
+    if (q) {
+      var name = String(p.displayName || p.id || "").toLowerCase();
+      var key = String(p.key || "").toLowerCase();
+      if (name.indexOf(q) < 0 && key.indexOf(q) < 0) continue;
+    }
+    out.push(p);
+  }
+  return out;
+}
+function petCenterPagePkgs(pkgs) {
+  var filtered = petCenterPkgsFiltered(petCenterLibState());
+  var start = zuPetCenterPage * ZU_PET_CENTER_PER_PAGE;
+  var keys = {};
+  for (var i = start; i < filtered.length && i < start + ZU_PET_CENTER_PER_PAGE; i++) keys[filtered[i].key] = true;
+  var out = [];
+  var src = pkgs || [];
+  for (var j = 0; j < src.length; j++) {
+    if (src[j] && keys[src[j].key]) out.push(src[j]);
+  }
+  return out;
+}
+/* 包装 petLibDrawThumbs（05-pet-library-ui，未在本分片可改区）：pkgs 先按当前页过滤再转调原实现，
+ * 让「50 包也只挂当前页缩略图」成立；本分片缺席（旧代/切片沙箱）时原函数行为不变。 */
+function petCenterWrapDrawThumbs() {
+  if (typeof petLibDrawThumbs !== "function" || petLibDrawThumbs.__zuPet3Paged) return;
+  var base = petLibDrawThumbs;
+  var wrapped = function (card, pkgs) { return base(card, petCenterPagePkgs(pkgs)); };
+  wrapped.__zuPet3Paged = true;
+  petLibDrawThumbs = wrapped;
+}
+function petCenterRowDecorate(it, st) {
+  var key = it.getAttribute("data-key");
+  var acts = it.querySelectorAll(".zu-pet-act");
+  for (var i = 0; i < acts.length; i++) {
+    if (acts[i].getAttribute("data-act") === "remove") acts[i].hidden = true;   /* 移除收进「更多」菜单 */
+  }
+  var meta = it.querySelector(".zu-pet-meta");
+  if (!meta) return;
+  var name = meta.querySelector(".zu-pet-name");
+  var disp = petCenterPkgName(st, key);
+  if (name && typeof name.setAttribute === "function") name.setAttribute("title", disp);   /* 截断也保留完整可访问名 */
+  var bhv = petCenterBhv();
+  var primary = bhv && typeof bhv.cfg === "function" ? bhv.cfg() : null;
+  primary = primary ? primary.primaryPetKey : null;
+  var star = meta.querySelector(".zu-pet3-star");
+  if (!star) {
+    var doc = typeof document !== "undefined" ? document : null;
+    if (!doc || !doc.createElement) return;
+    star = doc.createElement("span");
+    star.className = "zu-pet3-star";
+    star.textContent = "★";
+    star.setAttribute("aria-label", L("当前主伙伴", "Current primary pet"));
+    meta.appendChild(star);
+  }
+  star.hidden = primary !== key;
+  var more = it.querySelector(".zu-pet3-more");
+  if (!more) {
+    var doc2 = typeof document !== "undefined" ? document : null;
+    if (!doc2 || !doc2.createElement) return;
+    more = doc2.createElement("button");
+    more.type = "button";
+    more.className = "zu-pet3-more";
+    more.textContent = "⋯";
+    more.setAttribute("aria-label", L("更多操作", "More actions"));
+    more.setAttribute("aria-haspopup", "true");
+    it.appendChild(more);
+    more.addEventListener("click", function (ev) {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      petCenterRowMenu(key, more);
+    });
+  }
+}
+function petCenterApplyList(sec) {
+  var card = sec && typeof sec.querySelector === "function" ? sec.querySelector(".zu-pet-card") : null;
+  if (!card) return;
+  var st = petCenterLibState();
+  var list = card.querySelector(".zu-pet-list");
+  if (!list || !st) return;
+  list.classList.add("zu-pet3-listmode");
+  var filtered = petCenterPkgsFiltered(st);
+  var total = filtered.length;
+  var maxPage = Math.max(0, Math.ceil(total / ZU_PET_CENTER_PER_PAGE) - 1);
+  if (zuPetCenterPage > maxPage) zuPetCenterPage = maxPage;   /* 删除/过滤后钳页 */
+  if (zuPetCenterPage < 0) zuPetCenterPage = 0;
+  var start = zuPetCenterPage * ZU_PET_CENTER_PER_PAGE;
+  var pageKeys = {};
+  for (var i = start; i < total && i < start + ZU_PET_CENTER_PER_PAGE; i++) pageKeys[filtered[i].key] = true;
+  var items = list.querySelectorAll(".zu-pet-item");
+  for (var v = 0; v < items.length; v++) {
+    var it = items[v];
+    var vis = !!pageKeys[it.getAttribute("data-key")];
+    it.hidden = !vis;
+    if (vis) petCenterRowDecorate(it, st);
+  }
+  var fe = card.querySelector(".zu-pet3-filtered-empty");
+  if (fe) fe.hidden = !(((st.packages || []).length > 0) && total === 0);
+  var pager = card.querySelector(".zu-pet3-pager");
+  if (pager) {
+    var pages = maxPage + 1;
+    pager.hidden = pages <= 1;
+    var info = pager.querySelector(".zu-pet3-pageinfo");
+    if (info) info.textContent = L("第 " + (zuPetCenterPage + 1) + " / " + pages + " 页 · 共 " + total + " 只", "Page " + (zuPetCenterPage + 1) + " / " + pages + " · " + total + " pets");
+    var prev = pager.querySelector(".zu-pet3-pg-prev");
+    var next = pager.querySelector(".zu-pet3-pg-next");
+    if (prev) prev.disabled = zuPetCenterPage <= 0;
+    if (next) next.disabled = zuPetCenterPage >= maxPage;
+  }
+  if (typeof petLibDrawThumbs === "function") {
+    try { petLibDrawThumbs(card, st.packages || []); } catch (eT) { }   /* 包装内按当前页过滤：只为可见页取素材 */
+  }
+}
+
+/* ---------- 行「更多」菜单（zuPetMenu） ---------- */
+function petCenterRowSubtitle(key) {
+  var bhv = petCenterBhv();
+  var st = petCenterLibState();
+  var on = false;
+  var cfg = st && st.config;
+  var enabled = (cfg && cfg.enabledCustomIds) || [];
+  on = enabled.indexOf(key) >= 0;
+  var state = on ? L("上场中", "Active") : L("休息中", "Resting");
+  if (bhv && typeof bhv.sleepState === "function") {
+    try { if (bhv.sleepState(key) !== "awake") state = L("睡觉中", "Sleeping"); } catch (e) { }
+  }
+  var primary = bhv && typeof bhv.cfg === "function" ? bhv.cfg() : null;
+  if (primary && primary.primaryPetKey === key) state = L("主伙伴 · ", "Primary · ") + state;
+  return state;
+}
+function petCenterRowMenu(key, anchorEl) {
+  if (typeof zuPetMenu === "undefined" || !zuPetMenu || typeof zuPetMenu.open !== "function") return;
+  var st = petCenterLibState();
+  var bhv = petCenterBhv();
+  var missing = petCenterFacadeMissing();
+  var rect = null;
+  if (anchorEl && typeof anchorEl.getBoundingClientRect === "function") {
+    try { rect = anchorEl.getBoundingClientRect(); } catch (eR) { rect = null; }
+  }
+  zuPetMenu.open({
+    anchorRect: rect || { left: 8, top: 8, width: 0, height: 0 },
+    title: petCenterPkgName(st, key),
+    subtitle: petCenterRowSubtitle(key),
+    items: [
+      { id: "primary", label: L("设为主伙伴", "Set as primary pet"), disabled: !bhv, reason: missing },
+      { id: "preview", label: L("单宠预览", "Preview this pet") },
+      { id: "persona", label: L("角色人设", "Persona…"), disabled: !bhv, reason: missing },
+      { id: "sleepset", label: L("睡姿配置", "Sleep pose…"), disabled: !bhv, reason: missing },
+      { sep: true },
+      { id: "detail", label: L("详情", "Details") },
+      { id: "remove", label: L("移除", "Remove"), danger: true }
+    ],
+    onSelect: function (id) { petCenterRowAction(id, key, anchorEl); },
+    opener: anchorEl || null
+  });
+}
+function petCenterRowAction(id, key, anchorEl) {
+  var bhv = petCenterBhv();
+  if (id === "primary" && bhv && typeof bhv.setCfg === "function") {
+    bhv.setCfg({ "primaryPetKey": key }, function () { petCenterResync(); });
+  } else if (id === "preview") {
+    zuPetCenterSolo = key;
+    zuPetCenter.setTab("preview");
+  } else if (id === "persona" && bhv) {
+    petCenterPersonaDlg(key, anchorEl);
+  } else if (id === "sleepset" && bhv) {
+    petCenterSleepDlg(key, anchorEl);
+  } else if (id === "detail") {
+    petCenterDetailDlg(key, anchorEl);
+  } else if (id === "remove" && typeof petLibRemoveAsk === "function") {
+    petLibRemoveAsk(key);   /* 破坏操作复用既有 zuConfirm 通道 */
+  }
+}
+
+/* ---------- 轻量对话框（详情 / 人设 / 睡姿）：body 级单例，关闭即摘 ---------- */
+var petCenterDlgEl = null;
+function petCenterCloseDlg() {
+  var el = petCenterDlgEl;
+  petCenterDlgEl = null;
+  if (el) { try { if (el.parentElement) el.remove(); } catch (e) { } }
+}
+function petCenterOpenDlg(build) {
+  var doc = typeof document !== "undefined" ? document : null;
+  if (!doc || !doc.body) return;
+  petCenterCloseDlg();
+  var root = doc.createElement("div");
+  root.className = "zu-pet3-dlg";
+  try { root.style.setProperty("-webkit-app-region", "no-drag"); } catch (eNd) { }
+  var card = doc.createElement("div");
+  card.className = "zu-pet3-dlgcard";
+  root.appendChild(card);
+  root.addEventListener("mousedown", function (ev) { if (ev.target === root) petCenterCloseDlg(); });
+  build(card, petCenterCloseDlg);
+  doc.body.appendChild(root);
+  petCenterDlgEl = root;
+}
+function petCenterKvRow(label, value) {
+  var doc = typeof document !== "undefined" ? document : null;
+  var kv = doc.createElement("div");
+  kv.className = "zu-pet-lib-kv";
+  var b = doc.createElement("b");
+  b.textContent = label;
+  var s = doc.createElement("span");
+  s.textContent = value == null ? "" : String(value);
+  kv.appendChild(b);
+  kv.appendChild(s);
+  return kv;
+}
+function petCenterDetailDlg(key, anchorEl) {
+  petCenterOpenDlg(function (card, close) {
+    var doc = typeof document !== "undefined" ? document : null;
+    var st = petCenterLibState();
+    var pkg = null;
+    var pkgs = (st && st.packages) || [];
+    for (var i = 0; i < pkgs.length; i++) if (pkgs[i] && pkgs[i].key === key) pkg = pkgs[i];
+    var head = doc.createElement("div");
+    head.className = "zu-pet3-dlghead";
+    var t = doc.createElement("strong");
+    t.textContent = L("宠物详情", "Pet details");
+    var x = doc.createElement("button");
+    x.type = "button";
+    x.className = "zu-pet3-dlgx";
+    x.setAttribute("aria-label", L("关闭", "Close"));
+    x.textContent = "✕";
+    x.addEventListener("click", close);
+    head.appendChild(t);
+    head.appendChild(x);
+    card.appendChild(head);
+    card.appendChild(petCenterKvRow("ID", key));
+    if (pkg) {
+      if (typeof petLibProviderLabel === "function") card.appendChild(petCenterKvRow(L("来源站点", "Provider"), petLibProviderLabel(pkg.provider)));
+      card.appendChild(petCenterKvRow(L("名称", "Name"), pkg.displayName || pkg.id));
+      if (pkg.author) card.appendChild(petCenterKvRow(L("作者", "Author"), pkg.author));
+      if (typeof petLibFormatText === "function") card.appendChild(petCenterKvRow(L("格式", "Format"), petLibFormatText(pkg.format)));
+      card.appendChild(petCenterKvRow(L("许可证", "License"), pkg.license || L("许可证未知", "License unknown")));
+      if (pkg.atlas && pkg.atlas.bytes) card.appendChild(petCenterKvRow(L("大小", "Size"), (typeof petLibMib === "function" ? petLibMib(pkg.atlas.bytes) : "?") + " MiB"));
+    }
+    if (anchorEl && typeof anchorEl.focus === "function") { try { x.focus(); } catch (eF) { } }
+  });
+}
+function petCenterPersonaDlg(key, anchorEl) {
+  var bhv = petCenterBhv();
+  if (!bhv || typeof bhv.cfg !== "function" || typeof bhv.setCfg !== "function") return;
+  petCenterOpenDlg(function (card, close) {
+    var doc = typeof document !== "undefined" ? document : null;
+    var st = petCenterLibState();
+    var head = doc.createElement("div");
+    head.className = "zu-pet3-dlghead";
+    var t = doc.createElement("strong");
+    t.textContent = L("角色人设 · ", "Persona · ") + petCenterPkgName(st, key);
+    head.appendChild(t);
+    card.appendChild(head);
+    var note = doc.createElement("div");
+    note.className = "zu-pet3-dlgnote";
+    note.textContent = L("人设只随聊天请求发送（≤2000 字），不上传、不进日志。", "Sent only with chat requests (≤2000 chars); never uploaded or logged.");
+    card.appendChild(note);
+    var ta = doc.createElement("textarea");
+    ta.className = "zu-pet3-dlgta";
+    ta.maxLength = 2000;
+    ta.setAttribute("aria-label", L("角色人设", "Persona"));
+    try { ta.value = String(petCenterPathGet(bhv.cfg(), "pets." + key + ".persona") || ""); } catch (eV) { }
+    card.appendChild(ta);
+    var foot = doc.createElement("div");
+    foot.className = "zu-pet3-dlgfoot";
+    var clear = doc.createElement("button");
+    clear.type = "button";
+    clear.className = "zu-pet3-dlgbtn";
+    clear.textContent = L("清除", "Clear");
+    var save = doc.createElement("button");
+    save.type = "button";
+    save.className = "zu-pet3-dlgbtn zu-pet3-primary";
+    save.textContent = L("保存", "Save");
+    foot.appendChild(clear);
+    foot.appendChild(save);
+    card.appendChild(foot);
+    save.addEventListener("click", function () {
+      var patch = {};
+      patch["pets." + key + ".persona"] = String(ta.value || "");
+      bhv.setCfg(patch, function () { petCenterResync(); });
+      close();
+    });
+    clear.addEventListener("click", function () {
+      var patch0 = {};
+      patch0["pets." + key + ".persona"] = "";
+      bhv.setCfg(patch0, function () { petCenterResync(); });
+      close();
+    });
+    try { ta.focus(); } catch (eF) { }
+  });
+}
+function petCenterSleepDlg(key, anchorEl) {
+  var bhv = petCenterBhv();
+  if (!bhv || typeof bhv.cfg !== "function" || typeof bhv.setCfg !== "function") return;
+  petCenterOpenDlg(function (card, close) {
+    var doc = typeof document !== "undefined" ? document : null;
+    var st = petCenterLibState();
+    var head = doc.createElement("div");
+    head.className = "zu-pet3-dlghead";
+    var t = doc.createElement("strong");
+    t.textContent = L("睡姿配置 · ", "Sleep pose · ") + petCenterPkgName(st, key);
+    head.appendChild(t);
+    card.appendChild(head);
+    var opts = [["default", L("默认", "Default")], ["crouch", L("蹲睡", "Crouch")], ["prone", L("趴睡", "Prone")]];
+    for (var i = 0; i < opts.length; i++) {
+      (function (o) {
+        var b = doc.createElement("button");
+        b.type = "button";
+        b.className = "zu-pet3-dlgbtn";
+        b.textContent = o[1];
+        b.setAttribute("aria-pressed", String(petCenterPathGet(bhv.cfg(), "pets." + key + ".sleepSetId") || "default") === o[0] ? "true" : "false");
+        b.addEventListener("click", function () {
+          var patch = {};
+          patch["pets." + key + ".sleepSetId"] = o[0];
+          bhv.setCfg(patch, function () { petCenterResync(); });
+          close();
+        });
+        card.appendChild(b);
+      })(opts[i]);
+    }
+  });
+}
+
+/* ---------- 预览 pane：solo 应用与 fixture ---------- */
+function petCenterSpeciesHit(sp, want) {
+  if (sp === want) return true;
+  return want === "m" && /^m[0-2]?$/.test(String(sp || ""));
+}
+function petCenterClearStatic(stage) {
+  var notes = stage.querySelectorAll(".zu-pet3-solo-note");
+  for (var i = 0; i < notes.length; i++) { try { notes[i].remove(); } catch (e) { } }
+  var boxes = stage.querySelectorAll(".zu-pet3-solostatic");
+  for (var j = 0; j < boxes.length; j++) { try { boxes[j].remove(); } catch (e2) { } }
+  if (zuPetCenterStaticAd) { try { if (zuPetCenterStaticAd.dispose) zuPetCenterStaticAd.dispose(); } catch (e3) { } zuPetCenterStaticAd = null; }
+}
+function petCenterObserveStage(stage) {
+  if (zuPetCenterObsStage === stage && zuPetCenterObs) return;
+  if (zuPetCenterObs) { try { zuPetCenterObs.disconnect(); } catch (e0) { } zuPetCenterObs = null; }
+  if (typeof MutationObserver !== "function") return;
+  zuPetCenterObsStage = stage;
+  try {
+    zuPetCenterObs = new MutationObserver(function () {
+      var st = zuPetCenterObsStage;
+      if (!st || st.isConnected === false) { if (zuPetCenterObs) { try { zuPetCenterObs.disconnect(); } catch (e1) { } zuPetCenterObs = null; } return; }
+      petCenterSoloApply();
+    });
+    zuPetCenterObs.observe(stage, { childList: true });
+  } catch (e2) { zuPetCenterObs = null; }
+}
+function petCenterStaticPreview(stage, solo, sec) {
+  var doc = typeof document !== "undefined" ? document : null;
+  if (!doc || !doc.createElement) return;
+  var box = doc.createElement("div");
+  box.className = "zu-pet3-solostatic";
+  var note = doc.createElement("div");
+  note.className = "zu-pet3-solo-note";
+  note.textContent = L("静态帧预览 · 未上场素材", "Static-frame preview · not on stage");
+  box.appendChild(note);
+  var pose = petCenterCurrentPose(sec);
+  if (solo.indexOf("native:") === 0 && typeof zuMascotDraw === "function") {
+    var cv = doc.createElement("canvas");
+    cv.width = 72;
+    cv.height = 56;
+    cv.className = "zu-pet3-solocv";
+    box.appendChild(cv);
+    try {
+      var g = cv.getContext ? cv.getContext("2d") : null;
+      if (g) zuMascotDraw(g, solo.slice(7), pose === "sleeping" ? "sleeping" : "idle", 0, {});
+    } catch (eD) { }
+  } else if (typeof zuPetCreateSpriteAdapter === "function") {
+    var st = petCenterLibState();
+    var pkgs = (st && st.packages) || [];
+    var pkg = null;
+    for (var i = 0; i < pkgs.length; i++) if (pkgs[i] && pkgs[i].key === solo) pkg = pkgs[i];
+    var client = typeof petLibClient === "function" ? petLibClient() : null;
+    if (pkg && pkg.atlas && pkg.atlas.sha256 && client && typeof client.loadAsset === "function") {
+      var cv2 = doc.createElement("canvas");
+      cv2.width = 72;
+      cv2.height = 78;
+      cv2.className = "zu-pet3-solocv";
+      box.appendChild(cv2);
+      try {
+        client.loadAsset(solo, pkg.atlas.sha256, function (res) {
+          var blob = res && typeof res === "object" && typeof res.ok === "boolean" ? (res.ok ? res.blob : null) : res;
+          if (!blob || !cv2.isConnected) return;
+          try {
+            var ad = zuPetCreateSpriteAdapter({ petKey: solo, sha256: pkg.atlas.sha256, asset: blob, version: pkg.format === 1 ? 1 : 2, pixelated: true,
+              onReady: function (adp) {
+                adp = adp || zuPetCenterStaticAd;
+                if (!adp) return;
+                if (zuPetCenterStaticAd !== adp && !zuPetCenterStaticAd) zuPetCenterStaticAd = adp;
+                if (!cv2.isConnected || adp.disposed) { try { if (adp.dispose) adp.dispose(); } catch (eR) { } return; }
+                var row = ZU_PET_CENTER_POSE_ROWS[pose] || "idle";
+                try { if (adp.animator && adp.animator.enter) adp.animator.enter(row, 0, true); if (adp.frameAt) adp.frameAt(0); } catch (eF) { }
+                var g2 = cv2.getContext ? cv2.getContext("2d") : null;
+                try { if (g2 && adp.draw) adp.draw(g2, 0, 0); } catch (eDr) { }
+              },
+              onError: function (_c, adp2) { try { if (adp2 && adp2.dispose) adp2.dispose(); } catch (eE) { } if (zuPetCenterStaticAd === adp2) zuPetCenterStaticAd = null; } });
+            if (ad) zuPetCenterStaticAd = ad;
+          } catch (eA) { }
+        });
+      } catch (eL) { }
+    }
+  }
+  stage.appendChild(box);
+}
+function petCenterCurrentPose(sec) {
+  var root = petCenterRootOf(sec || zuPetCenterSec);
+  if (!root) return "idle";
+  var btns = root.querySelectorAll(".zu-mascot-pose-btn");
+  for (var i = 0; i < btns.length; i++) {
+    if (btns[i].getAttribute("aria-pressed") === "true") return btns[i].getAttribute("data-pose") || "idle";
+  }
+  return "idle";
+}
+function petCenterSoloApply() {
+  var sec = zuPetCenterSec;
+  var stage = sec && typeof sec.querySelector === "function" ? sec.querySelector(".zu-mascot-preview-stage") : null;
+  if (!stage) return;
+  petCenterClearStatic(stage);
+  var want = zuPetCenterSolo ? (zuPetCenterSolo.indexOf("native:") === 0 ? zuPetCenterSolo.slice(7) : zuPetCenterSolo) : null;
+  var actors = stage.querySelectorAll(".zu-mascot-actor");
+  var found = false;
+  for (var i = 0; i < actors.length; i++) {
+    var hit = want != null && petCenterSpeciesHit(actors[i].getAttribute("data-species"), want);
+    actors[i].hidden = want != null && !hit;
+    if (hit) found = true;
+  }
+  if (want != null && !found) petCenterStaticPreview(stage, zuPetCenterSolo, sec);
+  if (want != null) petCenterObserveStage(stage);
+  else if (zuPetCenterObs) { try { zuPetCenterObs.disconnect(); } catch (e) { } zuPetCenterObs = null; zuPetCenterObsStage = null; }
+}
+function petCenterSyncPreview(sec) {
+  var root = petCenterRootOf(sec);
+  var sel = root ? root.querySelector(".zu-pet3-solo-sel") : null;
+  if (sel) {
+    petCenterClearChildren(sel);
+    var doc = typeof document !== "undefined" ? document : null;
+    if (doc && doc.createElement) {
+      var mk = function (value, label) {
+        var o = doc.createElement("option");
+        o.value = value;
+        o.textContent = label;
+        return o;
+      };
+      sel.appendChild(mk("", L("当前阵容", "Current lineup")));
+      var natives = [["native:g", L("GLM 小智", "GLM Xiaozhi")], ["native:c", "Claude 蟹"], ["native:k", L("Gemini 猫", "Gemini Cat")], ["native:d", L("GPT 白龙", "GPT White Dragon")], ["native:w", L("DeepSeek 蓝鲸", "DeepSeek Whale")], ["native:m", L("迷你小蟹角", "Mini Crabs")]];
+      for (var ni = 0; ni < natives.length; ni++) sel.appendChild(mk(natives[ni][0], natives[ni][1]));
+      var st = petCenterLibState();
+      var pkgs = (st && st.packages) || [];
+      for (var pi = 0; pi < pkgs.length; pi++) {
+        if (pkgs[pi] && pkgs[pi].key) sel.appendChild(mk(pkgs[pi].key, pkgs[pi].displayName || pkgs[pi].id));
+      }
+    }
+    try { sel.value = zuPetCenterSolo; } catch (eV) { }
+  }
+  var bhv = petCenterBhv();
+  var quotaOk = typeof zuPetQuota !== "undefined" && zuPetQuota;
+  var fixtures = root ? root.querySelectorAll(".zu-pet3-sleep-btn") : [];
+  for (var s = 0; s < fixtures.length; s++) fixtures[s].disabled = !bhv;
+  var qRange = root ? root.querySelector(".zu-pet3-quota-range") : null;
+  var qClear = root ? root.querySelector(".zu-pet3-quota-clear") : null;
+  if (qRange) qRange.disabled = !quotaOk;
+  if (qClear) qClear.disabled = !quotaOk;
+  var bPlay = root ? root.querySelector(".zu-pet3-bubble-play") : null;
+  var bSel = root ? root.querySelector(".zu-pet3-bubble-sel") : null;
+  if (bPlay) bPlay.disabled = !bhv;
+  if (bSel) bSel.disabled = !bhv;
+  if (zuPetCenterTab === "preview") petCenterSoloApply();
+}
+
+/* ---------- 互动设置 pane：展示控件回填 + 行为配置 ---------- */
+function petCenterSyncDisplay(sec) {
+  var root = petCenterRootOf(sec);
+  if (!root) return;
+  var st = petCenterLibState();
+  var cfg = (st && st.config) || {};
+  var pkgs = (st && st.packages) || [];
+  var enabled = cfg.enabledCustomIds || [];
+  var anyV2 = false;
+  for (var i = 0; i < pkgs.length; i++) if (pkgs[i] && pkgs[i].format === 2 && enabled.indexOf(pkgs[i].key) >= 0) anyV2 = true;
+  var segs = root.querySelectorAll(".zu-pet-seg-btn");
+  var curPl = cfg.placement === "free" ? "free" : "composer";
+  for (var s = 0; s < segs.length; s++) {
+    segs[s].setAttribute("aria-pressed", segs[s].getAttribute("data-placement") === curPl ? "true" : "false");
+  }
+  var scale = cfg.scalePercent;
+  if (!(scale >= 50 && scale <= 150)) scale = 100;
+  var radius = cfg.radius;
+  if (!(radius >= 100 && radius <= 500)) radius = 220;
+  var ranges = root.querySelectorAll(".zu-pet-range");
+  var vals = root.querySelectorAll(".zu-pet-val");
+  var scaleVal = vals.length ? vals[0] : null;
+  var radiusVal = vals.length > 1 ? vals[1] : null;
+  for (var r = 0; r < ranges.length; r++) {
+    var ctl = ranges[r].getAttribute("data-ctl");
+    if (ctl === "scale") {
+      if (ranges[r].value !== String(scale)) ranges[r].value = String(scale);
+      if (scaleVal) scaleVal.textContent = scale + "%";
+    } else if (ctl === "radius") {
+      if (ranges[r].value !== String(radius)) ranges[r].value = String(radius);
+      ranges[r].disabled = !anyV2;
+      if (radiusVal) radiusVal.textContent = radius + "px";
+    }
+  }
+  var chks = root.querySelectorAll(".zu-pet-chk");
+  for (var h = 0; h < chks.length; h++) {
+    var ck = chks[h].getAttribute("data-ctl");
+    if (ck === "hover") chks[h].checked = cfg.hoverEnabled !== false;
+    else if (ck === "look") { chks[h].checked = cfg.lookEnabled !== false; chks[h].disabled = !anyV2; }
+  }
+  var looknote = root.querySelector(".zu-pet-looknote");
+  if (looknote) looknote.hidden = anyV2;
+  var hab = root.querySelector(".zu-mascot-habitat-enable");
+  if (hab) hab.checked = (typeof state === "object" && state && state.mascotHabitat !== 0);
+}
+function petCenterPathOn(docObj, path) {
+  var v = petCenterPathGet(docObj, path);
+  return v === true;
+}
+function petCenterSyncBhv(sec) {
+  var root = petCenterRootOf(sec);
+  if (!root) return;
+  var bhv = petCenterBhv();
+  var docObj = null;
+  if (bhv && typeof bhv.cfg === "function") { try { docObj = bhv.cfg(); } catch (eC) { docObj = null; } }
+  var chks = root.querySelectorAll(".zu-pet3-chk");
+  var sels = root.querySelectorAll(".zu-pet3-sel");
+  var ranges = root.querySelectorAll(".zu-pet3-range");
+  var i;
+  for (i = 0; i < chks.length; i++) petCenterSyncBhvCtl(chks[i], docObj, "chk");
+  for (i = 0; i < sels.length; i++) petCenterSyncBhvCtl(sels[i], docObj, "sel");
+  for (i = 0; i < ranges.length; i++) petCenterSyncBhvCtl(ranges[i], docObj, "range");
+  /* 门面缺失/等待加载的中性提示（每卡一条；夹具种子缺节点时就地补） */
+  var pane = root.querySelector(".zu-pet3-paneset") || root;
+  var missing = !bhv || docObj == null;
+  var hints = pane.querySelectorAll(".zu-pet3-hint");
+  if (!hints.length && typeof document !== "undefined" && document && document.createElement) {
+    var hint = document.createElement("div");
+    hint.className = "zu-pet3-hint";
+    pane.appendChild(hint);
+    hints = pane.querySelectorAll(".zu-pet3-hint");
+  }
+  for (var h = 0; h < hints.length; h++) {
+    hints[h].textContent = !bhv ? petCenterFacadeMissing() : (missing ? petCenterCfgWait() : "");
+    hints[h].hidden = !missing;
+  }
+  petCenterSyncNotify(root, bhv);
+  petCenterSyncEnv(root, bhv);
+  petCenterSyncChat(root, bhv);
+  /* onCfg 订阅（每代一条）：主进程 bhv 帧到达后重回填 */
+  if (bhv && typeof bhv.onCfg === "function" && !zuPetCenterCfgUn) {
+    try {
+      zuPetCenterCfgUn = bhv.onCfg(function () { petCenterResync(); });
+    } catch (eO) { zuPetCenterCfgUn = null; }
+  } else if (!bhv && zuPetCenterCfgUn) {
+    try { zuPetCenterCfgUn(); } catch (eU) { }
+    zuPetCenterCfgUn = null;
+  }
+}
+function petCenterSyncBhvCtl(el, docObj, kind) {
+  if (!el) return;
+  var path = el.getAttribute("data-bcfg");
+  if (!path) return;
+  var bhv = petCenterBhv();
+  var dep = ZU_PET_CENTER_DEPS[path];
+  var depOff = dep ? !petCenterPathOn(docObj, dep) : false;
+  var unavailable = !bhv || docObj == null;
+  el.disabled = unavailable || depOff;   /* 关闭依赖：禁用子控件，值保留 */
+  if (docObj == null) return;
+  var v = petCenterPathGet(docObj, path);
+  if (kind === "chk") {
+    el.checked = v === true;
+  } else if (kind === "sel") {
+    if (v != null && el.value !== String(v)) {
+      /* 选项未渲染（静态 HTML 留空）时按需补 option */
+      if (!el.children.length && typeof document !== "undefined" && document && document.createElement) {
+        petCenterFillSel(el, path);
+      }
+      el.value = String(v);
+    }
+  } else {
+    if (typeof v === "number" && isFinite(v)) el.value = String(v);
+  }
+}
+var ZU_PET_CENTER_SEL_OPTS = {
+  "whisper.mode": [["quiet", "安静", "Quiet"], ["normal", "普通", "Normal"], ["lively", "活泼", "Lively"], ["custom", "自定义", "Custom"]],
+  "physics.preset": [["steady", "稳重", "Steady"], ["bouncy", "Q弹", "Bouncy"], ["playful", "欢乐", "Playful"]],
+  "chat.mode": [["follow", "跟随当前模型", "Follow current model"], ["fixed", "固定模型", "Fixed model"]],
+  "weather.mode": [["manual", "手动城市", "Manual city"], ["ip", "IP 粗定位", "Coarse IP"]],
+  "sleep.poseSet": [["random", "随机", "Random"], ["crouch", "蹲睡", "Crouch"], ["prone", "趴睡", "Prone"]]
+};
+function petCenterFillSel(el, path) {
+  var opts = ZU_PET_CENTER_SEL_OPTS[path];
+  if (!opts) return;
+  var doc = typeof document !== "undefined" ? document : null;
+  if (!doc || !doc.createElement) return;
+  for (var i = 0; i < opts.length; i++) {
+    var o = doc.createElement("option");
+    o.value = opts[i][0];
+    o.textContent = L(opts[i][1], opts[i][2]);
+    el.appendChild(o);
+  }
+}
+function petCenterSyncNotify(root, bhv) {
+  var statusEl = root.querySelector(".zu-pet3-notify-status");
+  var testBtn = root.querySelector(".zu-pet3-notify-test");
+  var catSel = root.querySelector(".zu-pet3-notify-cat");
+  var notifyOk = typeof zuPetNotify !== "undefined" && zuPetNotify && typeof zuPetNotify.status === "function";
+  if (testBtn) testBtn.disabled = !notifyOk;
+  if (catSel) catSel.disabled = !notifyOk;
+  if (statusEl) {
+    if (!notifyOk) statusEl.textContent = petCenterFacadeMissing();
+    else {
+      try {
+        var s = zuPetNotify.status();
+        statusEl.textContent = s && s.supported ? (s.permission === "granted" ? L("通知许可：已授权", "Permission: granted") : L("通知许可：未授权", "Permission: not granted")) : L("此环境不支持系统通知", "System notifications are not supported here");
+      } catch (eS) { statusEl.textContent = ""; }
+    }
+  }
+}
+function petCenterSyncEnv(root, bhv) {
+  var statusEl = root.querySelector(".zu-pet3-env-status");
+  var queryBtn = root.querySelector(".zu-pet3-env-query");
+  var envOk = typeof zuPetEnv !== "undefined" && zuPetEnv && typeof zuPetEnv.status === "function";
+  if (queryBtn) queryBtn.disabled = !envOk;
+  if (statusEl) {
+    if (!envOk) statusEl.textContent = petCenterFacadeMissing();
+    else {
+      try {
+        var s = zuPetEnv.status();
+        statusEl.textContent = s && s.view && s.view.text ? s.view.text : L("尚未查询天气", "Weather not queried yet");
+      } catch (eS) { statusEl.textContent = ""; }
+    }
+  }
+}
+function petCenterSyncChat(root, bhv) {
+  var el = root.querySelector(".zu-pet3-chat-status");
+  if (!el) return;
+  var chatOk = typeof zuPetChat !== "undefined" && zuPetChat && typeof zuPetChat.status === "function";
+  if (!chatOk) { el.textContent = petCenterFacadeMissing(); return; }
+  try {
+    var s = zuPetChat.status();
+    el.textContent = s && s.model ? (L("聊天模型：", "Chat model: ") + s.model) : L("聊天模型：跟随当前会话", "Chat model: follow the session");
+  } catch (eS) { el.textContent = ""; }
+}
+function petCenterBhvChange(e) {
+  var t = e && e.target;
+  if (!t || !t.getAttribute) return;
+  var path = t.getAttribute("data-bcfg");
+  if (!path) return;
+  var bhv = petCenterBhv();
+  if (!bhv || typeof bhv.setCfg !== "function") return;
+  var kind = t.classList && t.classList.contains("zu-pet3-chk") ? "chk" : t.classList && t.classList.contains("zu-pet3-sel") ? "sel" : "range";
+  var patch = {};
+  if (kind === "chk") patch[path] = t.checked === true;
+  else if (kind === "sel") patch[path] = String(t.value == null ? "" : t.value);
+  else {
+    var n = parseInt(t.value, 10);
+    if (!isFinite(n)) return;
+    patch[path] = n;
+  }
+  bhv.setCfg(patch, function (res) {
+    if (res && res.ok === false) petCenterResync();   /* 校验失败按权威文档回填（不静默保留越界值） */
+  });
+}
+
+/* ---------- 经典伙伴合计 ---------- */
+function petCenterSyncClassic(sec) {
+  var root = petCenterRootOf(sec);
+  var el = root ? root.querySelector(".zu-pet3-actor-total") : null;
+  if (!el) return;
+  var roster = (typeof state === "object" && state && state.mascotRoster) || {};
+  var n = 0;
+  var keys = ["g", "c", "k", "d", "w"];
+  for (var i = 0; i < keys.length; i++) if (roster[keys[i]]) n++;
+  if (roster.m) n += 3;   /* mini 组按 3 只 actor 计（上限口径，非 3 卡） */
+  var st = petCenterLibState();
+  var cfg = st && st.config;
+  var enabled = (cfg && cfg.enabledCustomIds) || [];
+  n += enabled.length;
+  if (typeof petLibPendingAddCount === "function") {
+    try { n += petLibPendingAddCount(); } catch (eP) { }
+  }
+  if (n > 16) n = 16;
+  el.textContent = L("全阵容 " + n + "/16 只上场", n + "/16 actors on stage");
+}
+
+/* ---------- 接线（root 每次重建后一次） ---------- */
+function petCenterWire(root) {
+  var tabs = root.querySelectorAll(".zu-pet3-tab");
+  for (var i = 0; i < tabs.length; i++) {
+    (function (btn) {
+      btn.addEventListener("click", function (ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        zuPetCenter.setTab(btn.getAttribute("data-pane"));
+      });
+    })(tabs[i]);
+  }
+  var search = root.querySelector(".zu-pet3-search");
+  if (search) search.addEventListener("input", function () {
+    zuPetCenterQuery = String(search.value == null ? "" : search.value);
+    zuPetCenterPage = 0;   /* 过滤后重置页码 */
+    if (zuPetCenterSec) petCenterApplyList(zuPetCenterSec);
+  });
+  var filter = root.querySelector(".zu-pet3-filter");
+  if (filter) filter.addEventListener("change", function () {
+    zuPetCenterFilter = String(filter.value || "all");
+    zuPetCenterPage = 0;
+    if (zuPetCenterSec) petCenterApplyList(zuPetCenterSec);
+  });
+  var prev = root.querySelector(".zu-pet3-pg-prev");
+  if (prev) prev.addEventListener("click", function () { zuPetCenterPage--; if (zuPetCenterSec) petCenterApplyList(zuPetCenterSec); });
+  var next = root.querySelector(".zu-pet3-pg-next");
+  if (next) next.addEventListener("click", function () { zuPetCenterPage++; if (zuPetCenterSec) petCenterApplyList(zuPetCenterSec); });
+  var solo = root.querySelector(".zu-pet3-solo-sel");
+  if (solo) solo.addEventListener("change", function () {
+    zuPetCenterSolo = String(solo.value || "");
+    petCenterSoloApply();
+  });
+  var sleeps = root.querySelectorAll(".zu-pet3-sleep-btn");
+  for (var s = 0; s < sleeps.length; s++) {
+    (function (btn) {
+      btn.addEventListener("click", function () {
+        var bhv = petCenterBhv();
+        if (bhv && typeof bhv.previewSet === "function") {
+          try { bhv.previewSet({ sleepPhase: btn.getAttribute("data-sleep") || "enter" }); } catch (e) { }
+        }
+      });
+    })(sleeps[s]);
+  }
+  var qRange = root.querySelector(".zu-pet3-quota-range");
+  if (qRange) qRange.addEventListener("input", function () {
+    if (typeof zuPetQuota === "undefined" || !zuPetQuota || typeof zuPetQuota.previewSet !== "function") return;
+    var v = parseInt(qRange.value, 10);
+    if (isFinite(v)) { try { zuPetQuota.previewSet(v); } catch (e) { } }
+  });
+  var qClear = root.querySelector(".zu-pet3-quota-clear");
+  if (qClear) qClear.addEventListener("click", function () {
+    if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.previewSet === "function") {
+      try { zuPetQuota.previewSet(null); } catch (e) { }
+    }
+  });
+  var bPlay = root.querySelector(".zu-pet3-bubble-play");
+  if (bPlay) bPlay.addEventListener("click", function () {
+    var bhv = petCenterBhv();
+    var bSel = root.querySelector(".zu-pet3-bubble-sel");
+    if (bhv && typeof bhv.previewSet === "function") {
+      try {
+        bhv.previewSet({ bubbleKind: bSel ? String(bSel.value || "manual") : "manual", bubbleText: L("（模拟）气泡样例", "(simulated) sample bubble") });
+      } catch (e) { }
+    }
+  });
+  var nTest = root.querySelector(".zu-pet3-notify-test");
+  if (nTest) nTest.addEventListener("click", function () {
+    if (typeof zuPetNotify === "undefined" || !zuPetNotify || typeof zuPetNotify.test !== "function") return;
+    var catSel = root.querySelector(".zu-pet3-notify-cat");
+    var cat = catSel ? String(catSel.value || "goal") : "goal";
+    try { zuPetNotify.test(cat, function () { if (zuPetCenterSec) petCenterSyncSettings(zuPetCenterSec); }); } catch (e) { }
+  });
+  var envBtn = root.querySelector(".zu-pet3-env-query");
+  if (envBtn) envBtn.addEventListener("click", function () {
+    if (typeof zuPetEnv === "undefined" || !zuPetEnv || typeof zuPetEnv.query !== "function") return;
+    try {
+      zuPetEnv.query("manual", "", function () { if (zuPetCenterSec) petCenterSyncSettings(zuPetCenterSec); });
+    } catch (e) { }
+  });
+  /* 展示控件（搬入互动设置 pane 的旧锚点类）复用 petLib 的 input/change 处理 */
+  var ranges = root.querySelectorAll(".zu-pet-range");
+  for (var r = 0; r < ranges.length; r++) {
+    if (typeof petLibCtlInput === "function") { try { ranges[r].addEventListener("input", petLibCtlInput); } catch (eR) { } }
+    if (typeof petLibCtlChange === "function") { try { ranges[r].addEventListener("change", petLibCtlChange); } catch (eR2) { } }
+  }
+  var chks = root.querySelectorAll(".zu-pet-chk");
+  for (var c = 0; c < chks.length; c++) {
+    if (typeof petLibCtlChange === "function") { try { chks[c].addEventListener("change", petLibCtlChange); } catch (eC) { } }
+  }
+  var bhChk = root.querySelectorAll(".zu-pet3-chk");
+  var bhSel = root.querySelectorAll(".zu-pet3-sel");
+  var bhRange = root.querySelectorAll(".zu-pet3-range");
+  var allBhv = [];
+  var gi;
+  for (gi = 0; gi < bhChk.length; gi++) allBhv.push(bhChk[gi]);
+  for (gi = 0; gi < bhSel.length; gi++) allBhv.push(bhSel[gi]);
+  for (gi = 0; gi < bhRange.length; gi++) allBhv.push(bhRange[gi]);
+  for (var b = 0; b < allBhv.length; b++) {
+    try { allBhv[b].addEventListener("change", petCenterBhvChange); } catch (eB) { }
+  }
+}
+function petCenterSyncSettings(sec) {
+  petCenterSyncDisplay(sec);
+  petCenterSyncBhv(sec);
+}
+function petCenterResync() {
+  var sec = zuPetCenterSec;
+  if (sec && sec.isConnected !== false && typeof zuPetCenter.sync === "function") {
+    try { zuPetCenter.sync(sec); } catch (e) { }
+  }
+}
+
+/* ---------- 门面（冻结接口 §5） ---------- */
+var zuPetCenter = {
+  mount: function (sectionEl) { return this.sync(sectionEl); },
+  sync: function (el) {
+    var sec = petCenterSecOf(el);
+    if (!sec) return false;
+    var root = petCenterRootOf(sec);
+    if (!root) return false;
+    zuPetCenterSec = sec;
+    var fresh = root.getAttribute("data-zu-pet3-wired") !== "1";
+    if (fresh) {
+      /* 语言重建/开面板的新 DOM：旧预览舞台已随 innerHTML 重建脱离，立即释放（tick 对账兜底） */
+      if (zuPetCenterTab === "preview") zuPetCenterStopPreview();
+      petCenterWrapDrawThumbs();
+      petCenterWire(root);
+      try { root.setAttribute("data-zu-pet3-wired", "1"); } catch (eW) { }
+    }
+    petCenterApplyTab();
+    petCenterApplyList(sec);
+    petCenterSyncClassic(sec);
+    petCenterSyncPreview(sec);
+    petCenterSyncSettings(sec);
+    return true;
+  },
+  setTab: function (t) {
+    if (t !== "manage" && t !== "preview" && t !== "settings") return;
+    var prev = zuPetCenterTab;
+    zuPetCenterTab = t;
+    if (prev === "preview" && t !== "preview") zuPetCenterStopPreview();   /* 离开预览立即停止 */
+    if (t === "preview" && prev !== "preview") petCenterStartPreview();
+    petCenterApplyTab();
+  },
+  getTab: function () { return zuPetCenterTab; },
+  stopPreview: function () { zuPetCenterStopPreview(); },
+  dispose: function () {
+    if (zuPetCenterUnsub) { try { zuPetCenterUnsub(); } catch (e0) { } zuPetCenterUnsub = null; }
+    if (zuPetCenterCfgUn) { try { zuPetCenterCfgUn(); } catch (e1) { } zuPetCenterCfgUn = null; }
+    zuPetCenterStopPreview();
+    petCenterCloseDlg();
+    zuPetCenterSec = null;
+  }
+};
+
+/* ---------- boot（12 分片随首个实例幂等启动）：订阅推送重 sync，让分页/过滤跟住库变化 ---------- */
+function petCenterOnPush(msg) {
+  if (typeof stale === "function" && stale()) { zuPetCenter.dispose(); return; }   /* 热更旧代自清 */
+  if (!msg || typeof msg !== "object") return;
+  var k = msg.kind;
+  if (k === "view" || k === "config" || k === "ready") petCenterResync();
+}
+function zuPetCenterBoot() {
+  if (zuPetCenterUnsub) return;   /* 本代已启动（幂等） */
+  if (typeof stale === "function" && stale()) return;
+  petCenterWrapDrawThumbs();
+  if (typeof zuPetClient !== "undefined" && zuPetClient && typeof zuPetClient.subscribe === "function") {
+    try { zuPetCenterUnsub = zuPetClient.subscribe(petCenterOnPush); } catch (e) { zuPetCenterUnsub = null; }
+  }
+}
+
 /* ZCode Pet v2 · 渲染端库客户端单例（specs/pet-library.md，实现合同 §10.1，E）
  * 仿 05-project-icons-store.js：主进程是唯一真值，本单例经 pluginRequest 只做探测与受限动作，
  * 快照经 window.__zusagePetLib 推送更新（12 分片挂载；revision 单调去重，旧代丢弃）。
@@ -18908,6 +19994,310 @@ function zuPetLibBoot() {
     try { window.__zusagePetLibUi = { open: zuPetLibOpenModal, close: zuPetLibClose, sync: zuPetLibSyncPanel }; } catch (e2) { }
   }
 }
+/* src/overlay/05-pet-menu-ui.js —— 宠物右键菜单组件 zuPetMenu（Pet 3.0 角色 B，specs/smart-pet-center-ui.md §7）。
+ * 文档级单例：open({anchorRect,title,subtitle,items,onSelect,opener}) → {close()}；close(restoreFocus)；isOpen()。
+ * items：{id,label,disabled,reason,danger,sep,children:[{id,label,disabled,reason}]}；disabled 条目
+ * aria-disabled + title=reason，选中忽略；children 为二级子菜单（播放动画分类）。
+ * 定位按 anchorRect（指针坐标或元素 rect）先右下、底部溢出上翻、右侧溢出左翻、四周 8px 钳制；
+ * 键盘：↑/↓/Home/End 在当前层可启用条目间循环、→ 开子菜单、← 收回、Enter/Space 选择、
+ * Esc 逐级关闭、Tab 关闭，焦点归还 opener；外点 pointerdown / window resize 关闭。
+ * 根 .zu-pet3-menu 挂 body：ZU_UI_ROOTS/no-drag/启动自清/OWN_LAYER_SEL 等九处登记归主 Agent
+ * （roles/B-integration.md）；JS 侧先带内联 no-drag 兜底（同 .zu-pet-lib-dlg 先例）。
+ * 顶层零副作用：本分片顶层只有 var/function 声明；不读 document/window、不起定时器、不注册监听。
+ * 注意：宠物 actor 的右键事件接线是角色 C 第二轮的工作（05-pixel-mascot.js 不归 B 改），本组件
+ * 只提供「被打开」的能力；anchorRect 可来自键盘打开（opener 元素 rect）。 */
+var zuPetMenuEl = null;      /* 菜单根 .zu-pet3-menu（打开期间挂 body，关闭即摘除重建） */
+var zuPetMenuList = null;    /* 一级条目滚动容器 */
+var zuPetMenuSub = null;     /* 当前展开的二级容器（无展开为 null） */
+var zuPetMenuParentBtn = null; /* 展开子菜单的父条目 */
+var zuPetMenuState = null;   /* { items, onSelect, opener } */
+var petMenuOpener = null;    /* 打开时的焦点元素，关闭时归还 */
+function petMenuDoc() { return typeof document !== "undefined" ? document : null; }
+function petMenuWin() { return typeof window !== "undefined" ? window : null; }
+function petMenuStale() { return typeof stale === "function" && stale(); }
+
+/* ---------- 渲染 ---------- */
+function petMenuItemEl(it) {
+  var doc = petMenuDoc();
+  var b = doc.createElement("button");
+  b.type = "button";
+  b.className = "zu-pet3-menu-item" + (it.danger ? " zu-pet3-danger" : "");
+  b.setAttribute("role", "menuitem");
+  b.setAttribute("tabindex", "-1");
+  b.setAttribute("data-id", String(it.id));
+  b.textContent = it.label == null ? "" : String(it.label);
+  if (it.disabled) {
+    b.setAttribute("aria-disabled", "true");
+    if (it.reason) b.setAttribute("title", String(it.reason));
+  }
+  if (it.children && it.children.length) {
+    b.setAttribute("aria-haspopup", "true");
+    b.setAttribute("aria-expanded", "false");
+    b.classList.add("zu-pet3-haschild");
+  }
+  return b;
+}
+function petMenuRenderItems(container, items) {
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i];
+    if (it && it.sep) {
+      var sp = petMenuDoc().createElement("div");
+      sp.className = "zu-pet3-menu-sep";
+      sp.setAttribute("role", "separator");
+      container.appendChild(sp);
+      continue;
+    }
+    container.appendChild(petMenuItemEl(it || {}));
+  }
+}
+function petMenuRender() {
+  if (!zuPetMenuEl || !zuPetMenuState) return;
+  var st = zuPetMenuState;
+  var sub = zuPetMenuSub, parent = zuPetMenuParentBtn;
+  if (sub && parent) {   /* 只重绘子菜单层（父条目 children 不变） */
+    var it = null;
+    var list = st.items || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && parent.getAttribute("data-id") === String(list[i].id)) { it = list[i]; break; }
+    }
+    sub.innerHTML = "";
+    petMenuRenderItems(sub, (it && it.children) || []);
+  }
+}
+/* 当前导航层（子菜单展开时为其条目，否则一级条目）中可启用的条目 */
+function petMenuNavItems() {
+  var root = zuPetMenuEl;
+  if (!root) return [];
+  var scope = zuPetMenuSub || zuPetMenuList;
+  var all = scope ? scope.querySelectorAll(".zu-pet3-menu-item") : [];
+  var out = [];
+  for (var i = 0; i < all.length; i++) {
+    if (all[i].getAttribute("aria-disabled") !== "true") out.push(all[i]);
+  }
+  return out;
+}
+function petMenuFocusItem(el) { try { if (el && el.focus) el.focus(); } catch (e) { } }
+
+/* ---------- 激活 ---------- */
+function petMenuOpenSub(parentBtn) {
+  if (!zuPetMenuEl || !parentBtn || parentBtn.getAttribute("aria-haspopup") !== "true") return;
+  petMenuCloseSub();
+  var doc = petMenuDoc();
+  var sub = doc.createElement("div");
+  sub.className = "zu-pet3-sub";
+  sub.setAttribute("role", "menu");
+  sub.setAttribute("tabindex", "-1");
+  zuPetMenuEl.appendChild(sub);
+  zuPetMenuSub = sub;
+  zuPetMenuParentBtn = parentBtn;
+  parentBtn.setAttribute("aria-expanded", "true");
+  petMenuRender();
+  petMenuPositionSub(parentBtn, sub);
+  var nav = petMenuNavItems();
+  petMenuFocusItem(nav[0]);
+}
+function petMenuCloseSub() {
+  if (zuPetMenuParentBtn) { try { zuPetMenuParentBtn.setAttribute("aria-expanded", "false"); } catch (e) { } }
+  if (zuPetMenuSub) { try { if (zuPetMenuSub.parentElement) zuPetMenuSub.remove(); } catch (e2) { } }
+  zuPetMenuSub = null;
+  zuPetMenuParentBtn = null;
+}
+function petMenuPositionSub(parentBtn, sub) {
+  var win = petMenuWin();
+  if (!win || typeof parentBtn.getBoundingClientRect !== "function") return;
+  var r = null;
+  try { r = parentBtn.getBoundingClientRect(); } catch (e) { return; }
+  if (!r) return;
+  var vw = win.innerWidth || 1024, vh = win.innerHeight || 768;
+  var w = sub.offsetWidth || 140, h = sub.offsetHeight || 80;
+  var left = r.right != null ? r.right : (r.left || 0) + (r.width || 0);
+  if (left + w > vw - 8) left = (r.left || 0) - w;   /* 右侧放不下 → 左翻 */
+  var top = r.top || 0;
+  if (top + h > vh - 8) top = Math.max(8, vh - h - 8);
+  left = Math.max(8, Math.min(left, vw - w - 8));
+  top = Math.max(8, Math.min(top, vh - h - 8));
+  sub.style.left = left + "px";
+  sub.style.top = top + "px";
+}
+function petMenuActivate(el) {
+  if (!el || !zuPetMenuState) return;
+  if (el.getAttribute("aria-disabled") === "true") return;   /* disabled+reason：忽略选择 */
+  if (el.getAttribute("aria-haspopup") === "true") { petMenuOpenSub(el); return; }
+  var id = el.getAttribute("data-id");
+  var cb = zuPetMenuState.onSelect;
+  zuPetMenuClose(true);
+  if (typeof cb === "function") { try { cb(id); } catch (e) { } }
+}
+
+/* ---------- 定位 ---------- */
+function petMenuPosition(ar) {
+  var root = zuPetMenuEl, win = petMenuWin();
+  if (!root || !win) return;
+  var vw = win.innerWidth || 1024, vh = win.innerHeight || 768;
+  var w = root.offsetWidth || 180, h = root.offsetHeight || 220;
+  var a = ar && typeof ar === "object" ? ar : {};
+  var left = typeof a.left === "number" ? a.left : 0;
+  var top = typeof a.top === "number" ? a.top : 0;
+  if (typeof a.bottom === "number" && (a.height || 0) > 0) top = a.bottom;   /* 元素锚点：贴下缘 */
+  if (left + w > vw - 8) left = left - w;   /* 右侧溢出 → 左翻 */
+  if (top + h > vh - 8) top = top - h;      /* 底部溢出 → 上翻 */
+  left = Math.max(8, Math.min(left, vw - w - 8));
+  top = Math.max(8, Math.min(top, vh - h - 8));
+  root.style.left = left + "px";
+  root.style.top = top + "px";
+}
+
+/* ---------- 打开 / 关闭 ---------- */
+function zuPetMenuOpen(opts) {
+  var doc = petMenuDoc();
+  if (!doc || !doc.body) return { close: function () { } };
+  var o = opts && typeof opts === "object" ? opts : {};
+  zuPetMenuClose(false);   /* 单例：先关旧的（不归还焦点，焦点即将转新菜单） */
+  var root = doc.createElement("div");
+  root.className = "zu-pet3-menu";
+  root.setAttribute("role", "menu");
+  root.setAttribute("tabindex", "-1");
+  try { root.style.setProperty("-webkit-app-region", "no-drag"); } catch (eNd) { }
+  var label = o.title == null ? "" : String(o.title);
+  if (o.subtitle != null) label += "，" + String(o.subtitle);
+  if (label) root.setAttribute("aria-label", label);
+  var head = doc.createElement("div");
+  head.className = "zu-pet3-menu-head";
+  var t = doc.createElement("span");
+  t.className = "zu-pet3-menu-title";
+  t.textContent = o.title == null ? "" : String(o.title);
+  head.appendChild(t);
+  if (o.subtitle != null && o.subtitle !== "") {
+    var sub = doc.createElement("span");
+    sub.className = "zu-pet3-menu-sub";
+    sub.textContent = String(o.subtitle);
+    head.appendChild(sub);
+  }
+  root.appendChild(head);
+  zuPetMenuList = doc.createElement("div");
+  zuPetMenuList.className = "zu-pet3-menu-list";
+  petMenuRenderItems(zuPetMenuList, o.items || []);
+  root.appendChild(zuPetMenuList);
+  root.addEventListener("pointerdown", function (e) { if (e && e.stopPropagation) e.stopPropagation(); });
+  root.addEventListener("click", function (e) {
+    var target = e && e.target;
+    var item = null;
+    var n = target;
+    while (n) { if (n.classList && n.classList.contains("zu-pet3-menu-item")) { item = n; break; } if (n === root) break; n = n.parentNode || (n._parent || null); }
+    if (!item) return;
+    if (e && e.preventDefault) e.preventDefault();
+    if (e && e.stopPropagation) e.stopPropagation();
+    petMenuActivate(item);
+  });
+  doc.body.appendChild(root);
+  zuPetMenuEl = root;
+  zuPetMenuState = { items: o.items || [], onSelect: o.onSelect, opener: o.opener || null };
+  petMenuOpener = o.opener || (doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : null);
+  petMenuPosition(o.anchorRect);
+  try { root.focus(); } catch (eF) { }
+  doc.addEventListener("keydown", petMenuOnKey, true);
+  doc.addEventListener("pointerdown", petMenuOutside, true);
+  var win = petMenuWin();
+  if (win && typeof win.addEventListener === "function") win.addEventListener("resize", petMenuOnResize);
+  return { close: function (restoreFocus) { return zuPetMenuClose(restoreFocus); } };
+}
+function zuPetMenuClose(restoreFocus) {
+  var doc = petMenuDoc();
+  var win = petMenuWin();
+  if (doc) {
+    doc.removeEventListener("keydown", petMenuOnKey, true);
+    doc.removeEventListener("pointerdown", petMenuOutside, true);
+  }
+  if (win && typeof win.removeEventListener === "function") win.removeEventListener("resize", petMenuOnResize);
+  petMenuCloseSub();
+  var root = zuPetMenuEl;
+  zuPetMenuEl = null; zuPetMenuList = null;
+  var st = zuPetMenuState;
+  zuPetMenuState = null;
+  var opener = petMenuOpener;
+  petMenuOpener = null;
+  if (root) { try { if (root.parentElement) root.remove(); } catch (e) { } }
+  if (restoreFocus !== false && opener && typeof opener.focus === "function") {
+    try { opener.focus(); } catch (e2) { }
+  }
+  return !!(root || st);
+}
+function petMenuOnKey(e) {
+  if (petMenuStale()) { zuPetMenuClose(false); return; }   /* 热更旧代不再吞键 */
+  if (!zuPetMenuState) return;
+  var k = e && e.key;
+  if (k === "Escape") {
+    if (e.preventDefault) e.preventDefault();
+    if (e.stopPropagation) e.stopPropagation();
+    if (zuPetMenuSub) petMenuCloseSub();   /* 先收子菜单，再关菜单 */
+    else zuPetMenuClose(true);
+    return;
+  }
+  if (k === "Tab") {
+    if (e.preventDefault) e.preventDefault();
+    if (e.stopPropagation) e.stopPropagation();
+    zuPetMenuClose(true);
+    return;
+  }
+  var nav = petMenuNavItems();
+  if (!nav.length) return;
+  var cur = null;
+  var doc = petMenuDoc();
+  try { cur = doc ? doc.activeElement : null; } catch (eA) { }
+  var idx = nav.indexOf(cur);
+  function moveAt(i) {
+    if (e.preventDefault) e.preventDefault();
+    if (e.stopPropagation) e.stopPropagation();
+    petMenuFocusItem(nav[((i % nav.length) + nav.length) % nav.length]);
+  }
+  if (k === "ArrowDown") { moveAt(idx < 0 ? 0 : idx + 1); return; }
+  if (k === "ArrowUp") { moveAt(idx < 0 ? nav.length - 1 : idx - 1); return; }
+  if (k === "Home") { moveAt(0); return; }
+  if (k === "End") { moveAt(nav.length - 1); return; }
+  if (k === "ArrowRight") {
+    if (cur && cur.getAttribute && cur.getAttribute("aria-haspopup") === "true") {
+      if (e.preventDefault) e.preventDefault();
+      petMenuOpenSub(cur);
+    }
+    return;
+  }
+  if (k === "ArrowLeft") {
+    if (zuPetMenuSub) {
+      if (e.preventDefault) e.preventDefault();
+      var pb = zuPetMenuParentBtn;
+      petMenuCloseSub();
+      petMenuFocusItem(pb);
+    }
+    return;
+  }
+  if (k === "Enter" || k === " ") {
+    var target = (cur && cur.classList && cur.classList.contains("zu-pet3-menu-item")) ? cur : nav[0];
+    if (e.preventDefault) e.preventDefault();
+    if (e.stopPropagation) e.stopPropagation();
+    petMenuActivate(target);
+  }
+}
+function petMenuOutside(e) {
+  if (petMenuStale()) { zuPetMenuClose(false); return; }
+  if (!zuPetMenuState) return;
+  var t = e && e.target;
+  var root = zuPetMenuEl;
+  if (!root || !t) return;
+  var inside = false;
+  try { inside = root.contains(t); } catch (eC) { inside = false; }
+  if (!inside) zuPetMenuClose(true);
+}
+function petMenuOnResize() {
+  if (!zuPetMenuState) return;
+  zuPetMenuClose(true);
+}
+
+/* ---------- 门面（冻结接口 §5） ---------- */
+var zuPetMenu = {
+  open: function (opts) { return zuPetMenuOpen(opts); },
+  close: function (restoreFocus) { return zuPetMenuClose(restoreFocus); },
+  isOpen: function () { return !!zuPetMenuState; }
+};
   // ---------- 宠物精灵 adapter（specs/pet-library.md；合同 §10.2，v554） ----------
   // 帧表与 16 向环视公式迁移自 kimi-code-monitor src/pet/sprites.js（MIT, Copyright (c) 2026 十叶）。
   // 职责：图集帧调度（Animator）、几何换算、解码缓存（引用计数）、共享 document 级环视指针追踪。
@@ -41874,6 +43264,102 @@ function zuRcTopMenuKey(e) {
       "@media (max-width:480px){.zu-pet-lib-card{padding:10px;gap:8px}.zu-pet-lib-foot .zu-pet-lib-btn{flex:1 1 auto}}" +
       /* 减动效组必须排在本块全部受控规则之后（同特异性源序后者胜，06:2352 既有注释同规） */
       "@media (prefers-reduced-motion:reduce){.zu-pet-lib-bar{animation:none;transition:none}.zu-pet-lib-dlg,.zu-pet-lib-card,.zu-pet-lib-btn,.zu-pet-lib-link,.zu-pet-lib-x{animation:none;transition:none}}" +
+      /* v574 Pet 3.0 三 Tab 设置中心（specs/smart-pet-center-ui.md）：Tab 条/搜索筛选分页/紧凑经典卡
+       * （容器查询列数）/单宠预览行/互动设置行；右键菜单与轻对话框是 body 级根（.zu-pet3-menu/
+       * .zu-pet3-dlg），九处登记（ZU_UI_ROOTS/启动自清/isOwnOverlay/OWN_LAYER_SEL/tip 外点豁免/
+       * inModal 豁免/性能观测/规格浮层表）由主 Agent 按 roles/B-integration.md 执行，JS 侧已带内联
+       * no-drag 兜底。颜色/字号/字族/层级一律 Token 包装；颜色字面量只在 var 回退位（棘轮豁免位）。 */
+      ".zu-settings .zu-pet3-tabs{display:flex;gap:6px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));margin:0 0 10px}" +
+      ".zu-settings .zu-pet3-tab{padding:6px 12px;border:none;border-bottom:2px solid transparent;background:none;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer}" +
+      ".zu-settings .zu-pet3-tab[aria-selected=\"true\"]{color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));border-bottom-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));font-weight:600}" +
+      ".zu-settings .zu-pet3-tab:focus-visible{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +
+      ".zu-settings .zu-pet3-pane{min-width:0}.zu-settings .zu-pet3-pane[hidden]{display:none}" +
+      ".zu-settings .zu-pet3-petcard{container-type:inline-size;container-name:zu-pet3card}" +
+      ".zu-settings .zu-pet3-toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}" +
+      ".zu-settings .zu-pet3-search{flex:1 1 160px;min-width:0;padding:6px 10px;border:1px solid var(--zu-ui-c-input-border,var(--color-input-border,rgba(255,255,255,.14)));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-input,var(--color-input,rgba(255,255,255,.12)));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit}" +
+      ".zu-settings .zu-pet3-search:focus{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +
+      ".zu-settings .zu-pet3-filter{flex:0 0 auto;max-width:180px;padding:5px 8px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit}" +
+      ".zu-settings .zu-pet3-listmode{container-type:inline-size}.zu-settings .zu-pet3-listmode .zu-pet-item{min-height:46px;padding:5px 8px;gap:8px}" +
+      ".zu-settings .zu-pet3-listmode .zu-pet-thumb{width:32px;height:35px}" +
+      ".zu-settings .zu-pet3-listmode .zu-pet-name,.zu-settings .zu-pet3-listmode .zu-pet-sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-settings .zu-pet3-listmode .zu-pet-danger{display:none}" +
+      ".zu-settings .zu-pet3-more{flex:0 0 auto;min-width:30px;min-height:30px;padding:2px 8px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;cursor:pointer}" +
+      ".zu-settings .zu-pet3-star{flex:0 0 auto;color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}.zu-settings .zu-pet3-star[hidden]{display:none}" +
+      ".zu-settings .zu-pet3-filtered-empty{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
+      ".zu-settings .zu-pet3-pager{display:flex;align-items:center;gap:8px;justify-content:center}.zu-settings .zu-pet3-pager[hidden]{display:none}" +
+      ".zu-settings .zu-pet3-pg-prev,.zu-settings .zu-pet3-pg-next{min-width:30px;min-height:30px;padding:2px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;cursor:pointer}" +
+      ".zu-settings .zu-pet3-pg-prev:disabled,.zu-settings .zu-pet3-pg-next:disabled{opacity:.5;cursor:default}" +
+      ".zu-settings .zu-pet3-pageinfo{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
+      /* 管理列表 ≥680px 两列、<680px 一列（范围查询，specs/smart-pet-center-ui.md §3） */
+      "@container (min-width:680px){.zu-settings .zu-pet3-listmode{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}}" +
+      ".zu-settings .zu-pet3-classic-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:8px}" +
+      ".zu-settings .zu-pet3-actor-total{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
+      ".zu-settings .zu-pet3-classic-card{container-type:inline-size;container-name:zu-pet3classic}" +
+      ".zu-settings .zu-pet3-classic-grid{grid-template-columns:1fr;gap:6px;margin-bottom:10px;padding:0}" +
+      ".zu-settings .zu-pet3-classic{flex-direction:row;justify-content:flex-start;gap:8px;padding:5px 10px;min-height:36px;text-align:left}" +
+      ".zu-settings .zu-pet3-classic .zu-mascot-card-title{flex:1 1 auto;min-width:0}" +
+      ".zu-settings .zu-pet3-classic .zu-pet3-cname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+      ".zu-settings .zu-pet3-classic .zu-mascot-pill{flex:0 0 auto}" +
+      /* 经典伙伴列数：≥900px 6 列 / 540–899 3 列 / 320–539 2 列 / <320 1 列（无 5+1） */
+      "@container (min-width:320px){.zu-settings .zu-pet3-classic-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}" +
+      "@container (min-width:540px){.zu-settings .zu-pet3-classic-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}" +
+      "@container (min-width:900px){.zu-settings .zu-pet3-classic-grid{grid-template-columns:repeat(6,minmax(0,1fr))}}" +
+      /* 预览 pane：舞台基础高 128–160（覆盖上方 96px 旧值，同特异性源序后者胜）；solo 静态框与 fixture 行 */
+      ".zu-settings .zu-mascot-preview-stage{height:140px}" +
+      ".zu-settings .zu-pet3-prevrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 12px 8px}" +
+      ".zu-settings .zu-pet3-prevlab,.zu-settings .zu-pet3-fixlab{display:inline-flex;align-items:center;gap:6px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));white-space:nowrap}" +
+      ".zu-settings .zu-pet3-solo-sel,.zu-settings .zu-pet3-bubble-sel{max-width:260px;padding:5px 8px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit}" +
+      ".zu-settings .zu-pet3-simnote{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
+      ".zu-settings .zu-pet3-quota-range{flex:1 1 140px;min-width:0;accent-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff))}" +
+      ".zu-settings .zu-pet3-sleep-btn,.zu-settings .zu-pet3-bubble-play,.zu-settings .zu-pet3-quota-clear{padding:4px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));cursor:pointer;white-space:nowrap}" +
+      ".zu-settings .zu-pet3-sleep-btn:disabled,.zu-settings .zu-pet3-bubble-play:disabled,.zu-settings .zu-pet3-quota-clear:disabled,.zu-settings .zu-pet3-quota-range:disabled,.zu-settings .zu-pet3-bubble-sel:disabled,.zu-settings .zu-pet3-notify-test:disabled,.zu-settings .zu-pet3-env-query:disabled{opacity:.5;cursor:default}" +
+      ".zu-settings .zu-pet3-solostatic{position:absolute;left:12px;bottom:8px;display:flex;align-items:flex-end;gap:8px;pointer-events:none}" +
+      ".zu-settings .zu-pet3-solocv{image-rendering:pixelated}" +
+      ".zu-settings .zu-pet3-solo-note{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
+      ".zu-settings .zu-pet3-cat{display:flex;flex-wrap:wrap;gap:6px;align-items:center;flex:1 1 100%;padding:2px 0}" +
+      ".zu-settings .zu-pet3-catname{flex:0 0 52px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
+      /* 互动设置 pane：宽区（容器 ≥680px）双列、窄区单列；低频子项 details 折叠 */
+      ".zu-settings .zu-pet3-paneset{container-type:inline-size;container-name:zu-pet3set}" +
+      ".zu-settings .zu-pet3-scard{margin:0 0 12px;padding:12px;display:flex;flex-direction:column;gap:10px}" +
+      ".zu-settings .zu-pet3-sec{display:flex;align-items:baseline;gap:8px}" +
+      ".zu-settings .zu-pet3-rows{border-top:0;padding-top:0}" +
+      "@container (min-width:680px){.zu-settings .zu-pet3-rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 16px;align-items:start}}" +
+      ".zu-settings .zu-pet3-row{display:flex;align-items:flex-start;gap:8px;padding:4px 0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer}" +
+      ".zu-settings .zu-pet3-row>input[type=checkbox],.zu-settings .zu-pet3-row>select,.zu-settings .zu-pet3-row>input[type=range]{flex:0 0 auto}" +
+      ".zu-settings .zu-pet3-row>select{max-width:200px;padding:4px 8px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit}" +
+      ".zu-settings .zu-pet3-row>input[type=range]{flex:1 1 90px;min-width:0;accent-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff))}" +
+      ".zu-settings .zu-pet3-row span{flex:1 1 auto;min-width:0;display:grid;gap:2px}" +
+      ".zu-settings .zu-pet3-row em{font-style:normal;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
+      ".zu-settings .zu-pet3-det{border-top:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));padding-top:8px}" +
+      ".zu-settings .zu-pet3-det summary{cursor:pointer;padding:4px 0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+      ".zu-settings .zu-pet3-detbody{display:flex;flex-direction:column;gap:2px;padding:4px 0 8px;min-width:0}" +
+      ".zu-settings .zu-pet3-inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));min-width:0}" +
+      ".zu-settings .zu-pet3-inline select{max-width:180px;padding:4px 8px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit}" +
+      ".zu-settings .zu-pet3-notify-test,.zu-settings .zu-pet3-env-query{padding:4px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));cursor:pointer;white-space:nowrap}" +
+      ".zu-settings .zu-pet3-hint,.zu-settings .zu-pet3-notify-status,.zu-settings .zu-pet3-env-status,.zu-settings .zu-pet3-chat-status{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}.zu-settings .zu-pet3-hint[hidden]{display:none}" +
+      /* 右键菜单（body 级单例根 .zu-pet3-menu）：标题+副标题、单一滚动区、disabled+reason、子菜单 flyout */
+      ".zu-pet3-menu{position:fixed;z-index:var(--zu-ui-z-modal,2147483647);display:flex;flex-direction:column;min-width:180px;max-width:320px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-lg,var(--radius-lg,0.5rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));box-shadow:var(--zu-ui-sh-panel,inset 0 1px 0 rgba(255,255,255,.05),0 4px 14px rgba(0,0,0,.38));font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:var(--ui-font-size,14px);-webkit-app-region:no-drag}" +
+      ".zu-pet3-menu-head{display:flex;flex-direction:column;gap:2px;padding:8px 12px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a))}" +
+      ".zu-pet3-menu-title{font-weight:600;overflow-wrap:anywhere}" +
+      ".zu-pet3-menu-sub{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
+      ".zu-pet3-menu-list{display:flex;flex-direction:column;gap:1px;padding:4px;max-height:min(320px,calc(100vh - 64px));overflow:auto;scrollbar-width:thin}" +
+      ".zu-pet3-menu-item{display:flex;align-items:center;gap:8px;padding:6px 10px;border:none;border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:transparent;color:inherit;font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));text-align:left;cursor:pointer;white-space:nowrap}" +
+      ".zu-pet3-menu-item:hover,.zu-pet3-menu-item:focus-visible{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636));outline:none}" +
+      ".zu-pet3-menu-item[aria-disabled=\"true\"]{opacity:.45;cursor:default}.zu-pet3-menu-item[aria-disabled=\"true\"]:hover{background:transparent}" +
+      ".zu-pet3-menu-item.zu-pet3-danger{color:var(--zu-ui-c-danger,var(--color-destructive,#ff5c77))}" +
+      ".zu-pet3-menu-item.zu-pet3-haschild::after{content:\"›\";margin-left:auto;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999))}" +
+      ".zu-pet3-menu-sep{height:1px;margin:4px 8px;background:var(--zu-ui-c-border,var(--color-border,#ffffff1a))}" +
+      ".zu-pet3-sub{position:fixed;z-index:var(--zu-ui-z-modal,2147483647);display:flex;flex-direction:column;gap:1px;padding:4px;min-width:150px;max-width:280px;max-height:min(280px,calc(100vh - 64px));overflow:auto;scrollbar-width:thin;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-lg,var(--radius-lg,0.5rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));box-shadow:var(--zu-ui-sh-panel,inset 0 1px 0 rgba(255,255,255,.05),0 4px 14px rgba(0,0,0,.38));font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:var(--ui-font-size,14px);-webkit-app-region:no-drag}" +
+      /* 轻对话框（详情/人设/睡姿，body 级单例根 .zu-pet3-dlg） */
+      ".zu-pet3-dlg{position:fixed;inset:0;z-index:var(--zu-ui-z-modal,2147483647);display:flex;align-items:center;justify-content:center;padding:16px;background:color-mix(in srgb,var(--zu-ui-c-bg,var(--color-background,#111)) 45%,transparent);font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:var(--ui-font-size,14px);color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));-webkit-app-region:no-drag}" +
+      ".zu-pet3-dlgcard{width:min(380px,calc(100vw - 24px));max-height:min(520px,calc(100vh - 32px));display:flex;flex-direction:column;gap:10px;box-sizing:border-box;padding:14px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-xl,var(--radius-xl,0.75rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));box-shadow:var(--zu-ui-sh-panel,inset 0 1px 0 rgba(255,255,255,.05),0 4px 14px rgba(0,0,0,.38));overflow:auto}" +
+      ".zu-pet3-dlghead{display:flex;align-items:center;gap:8px}" +
+      ".zu-pet3-dlgx{margin-left:auto;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));cursor:pointer}" +
+      ".zu-pet3-dlgnote{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
+      ".zu-pet3-dlgta{min-height:90px;resize:vertical;padding:8px 10px;border:1px solid var(--zu-ui-c-input-border,var(--color-input-border,rgba(255,255,255,.14)));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-input,var(--color-input,rgba(255,255,255,.12)));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit}" +
+      ".zu-pet3-dlgfoot{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}" +
+      ".zu-pet3-dlgbtn{padding:6px 12px;border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;cursor:pointer}" +
+      ".zu-pet3-dlgbtn.zu-pet3-primary{background:var(--zu-ui-c-primary,var(--color-primary,#fff));color:var(--zu-ui-c-on-primary,var(--color-primary-foreground,#111));border-color:transparent}" +
       ".zu-settings .zu-ec-grant{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}.zu-settings .zu-ec-grant-state{min-width:0;overflow-wrap:anywhere}" +
       /* 「管理或撤销授权」是状态行的伴随操作，不该用表单大按钮的方框：改成轻量文字链接，与 .zu-notes-lnk 同款 */
       /* 宿主 --color-brand 在部分主题是白色，链接会与旁边状态文字撞色；继承前景色，靠下划线与 hover 区分 */
@@ -43299,14 +44785,56 @@ function zuRcTopMenuKey(e) {
       (typeof zuRotatorSectionHtml === "function" ? zuRotatorSectionHtml(secOpen("rotator") === "") : "") +
       '<section class="zu-settings-section" data-sec="mascot"' + secHiddenAttr("mascot") + '><div class="zu-mascot-heading"><div class="cap">' + L("像素伙伴", "Pixel mascot") + '</div>' +
       '<button type="button" class="zu-mascot-guide zu-mascot-preset-btn">' + L("怎么和宠物互动？ ↗", "How to interact with pets ↗") + '</button></div>' +
-      '<div class="zu-settings-card">' +
-      '<div class="zu-mascot-roster-grid">' +
-      '<button type="button" class="zu-mascot-card" data-roster="g" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="g"></span>' + L("GLM 小智", "GLM Xiaozhi") + '</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
-      '<button type="button" class="zu-mascot-card" data-roster="c" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="c"></span>Claude 蟹</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
-      '<button type="button" class="zu-mascot-card" data-roster="k" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="k"></span>Gemini 猫</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
-      '<button type="button" class="zu-mascot-card" data-roster="d" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="d"></span>GPT 白龙</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
-      '<button type="button" class="zu-mascot-card" data-roster="w" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="w"></span>DeepSeek 蓝鲸</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
-      '<button type="button" class="zu-mascot-card" data-roster="m" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="m"></span>' + L("迷你小蟹角", "Mini Crabs") + '</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      /* v574 Pet 3.0 三 Tab 紧凑设置中心（specs/smart-pet-center-ui.md）：Tab 条 + 管理/预览/互动设置三 pane。
+       * 行为全在 05-pet-center-ui.js（zuPetCenter：Tab 内存态、列表搜索/筛选/分页、单宠预览、行为配置回填）；
+       * 本分片承载静态骨架与文案（随语言重建）。预览只在活动 Tab（离开/关闭/语言重建立即释放，
+       * zuMascotStopPreview 归还样式表）；「我的宠物」按新规格置顶（原 v555 顺序随之调整）。
+       * 旧锚点类名（.zu-pet-* / .zu-mascot-*）全部保留，09 委托与 05-pet-library-ui 回填契约不变。 */
+      '<div class="zu-pet3-root">' +
+      '<div class="zu-pet3-tabs" role="tablist">' +
+      '<button type="button" class="zu-pet3-tab" data-pane="manage" aria-selected="true" aria-controls="zu-pet3-pane-manage">' + L("宠物管理", "Manage pets") + '</button>' +
+      '<button type="button" class="zu-pet3-tab" data-pane="preview" aria-selected="false" aria-controls="zu-pet3-pane-preview">' + L("动画预览", "Animations") + '</button>' +
+      '<button type="button" class="zu-pet3-tab" data-pane="settings" aria-selected="false" aria-controls="zu-pet3-pane-settings">' + L("互动设置", "Interaction") + '</button></div>' +
+      '<div class="zu-pet3-pane" data-pane="manage" id="zu-pet3-pane-manage">' +
+      '<div class="zu-settings-card zu-pet-card zu-pet3-petcard" hidden>' +
+      '<div class="zu-pet-head"><span class="zu-pet-title">' + L("我的宠物", "My pets") + '</span>' +
+      '<span class="zu-pet-count"></span>' +
+      '<button type="button" class="zu-pet-add">' + (typeof zuIcon === "function" ? zuIcon("plus", 14) : "") + L("添加宠物", "Add a pet") + '</button></div>' +
+      '<div class="zu-pet-status" role="status" aria-live="polite"></div>' +
+      /* v558 内置宠横幅：外壳静态 hidden，由 05-pet-library-ui 按「在库未启用且未关闭」回填（种子幂等/关闭语义不变） */
+      '<div class="zu-pet-builtin" hidden><span class="zu-pet-builtin-text">' +
+      L("内置宠物「", "Built-in pet \u201c") + '<span class="zu-pet-builtin-name"></span>' +
+      L("」已就绪，一键启用。", "\u201d is ready \u2014 enable it with one click.") + '</span>' +
+      '<button type="button" class="zu-pet-builtin-on">' + L("一键启用", "Enable") + '</button>' +
+      '<button type="button" class="zu-pet-builtin-x" aria-label="' + L("知道了", "Dismiss") + '">' +
+      (typeof zuIcon === "function" ? zuIcon("x", 12) : "") + '</button></div>' +
+      '<div class="zu-pet3-toolbar">' +
+      '<input type="text" class="zu-pet3-search" spellcheck="false" placeholder="' + L("搜索宠物名或 ID", "Search pets by name or ID") + '" aria-label="' + L("搜索宠物名或 ID", "Search pets by name or ID") + '">' +
+      '<select class="zu-pet3-filter" aria-label="' + L("筛选宠物", "Filter pets") + '">' +
+      '<option value="all">' + L("全部", "All") + '</option>' +
+      '<option value="active">' + L("上场", "Active") + '</option>' +
+      '<option value="rest">' + L("休息", "Resting") + '</option>' +
+      '<option value="v1">V1</option>' +
+      '<option value="v2">V2</option></select></div>' +
+      '<div class="zu-pet-list"></div>' +
+      '<div class="zu-pet3-filtered-empty" hidden>' + L("没有匹配的宠物。", "No pets match the filter.") + '</div>' +
+      '<div class="zu-pet3-pager" hidden>' +
+      '<button type="button" class="zu-pet3-pg-prev" aria-label="' + L("上一页", "Previous page") + '">‹</button>' +
+      '<span class="zu-pet3-pageinfo"></span>' +
+      '<button type="button" class="zu-pet3-pg-next" aria-label="' + L("下一页", "Next page") + '">›</button></div>' +
+      '<div class="zu-pet-empty" hidden>' + L("还没有宠物。粘贴安装命令在线安装，或导入本地 ZIP。", "No pets yet. Install online with an install command, or import a local ZIP.") + '</div>' +
+      '<div class="zu-pet-note">' + L("素材只保存在本机，不会上传。", "Assets stay on this machine. Nothing is uploaded.") + '</div></div>' +
+      /* 经典伙伴：素材库之后的紧凑行式整卡按钮（34–38px，色点+名称+末端状态），锚点与 aria 契约不变；
+       * 列数按内容宽容器查询（≥900px 6 列 / 540–899 3 列 / 320–539 2 列 / <320 1 列），无 5+1 */
+      '<div class="zu-settings-card zu-pet3-classic-card">' +
+      '<div class="zu-pet3-classic-head"><strong>' + L("经典伙伴", "Classic pets") + '</strong><span class="zu-pet3-actor-total"></span></div>' +
+      '<div class="zu-mascot-roster-grid zu-pet3-classic-grid">' +
+      '<button type="button" class="zu-mascot-card zu-pet3-classic" data-roster="g" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="g"></span><span class="zu-pet3-cname">' + L("GLM 小智", "GLM Xiaozhi") + '</span></span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      '<button type="button" class="zu-mascot-card zu-pet3-classic" data-roster="c" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="c"></span><span class="zu-pet3-cname">Claude 蟹</span></span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      '<button type="button" class="zu-mascot-card zu-pet3-classic" data-roster="k" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="k"></span><span class="zu-pet3-cname">' + L("Gemini 猫", "Gemini Cat") + '</span></span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      '<button type="button" class="zu-mascot-card zu-pet3-classic" data-roster="d" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="d"></span><span class="zu-pet3-cname">' + L("GPT 白龙", "GPT White Dragon") + '</span></span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      '<button type="button" class="zu-mascot-card zu-pet3-classic" data-roster="w" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="w"></span><span class="zu-pet3-cname">' + L("DeepSeek 蓝鲸", "DeepSeek Whale") + '</span></span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      '<button type="button" class="zu-mascot-card zu-pet3-classic" data-roster="m" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="m"></span><span class="zu-pet3-cname">' + L("迷你小蟹角", "Mini Crabs") + '</span></span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
       '</div>' +
       '<div class="zu-mascot-presets">' +
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="duo" aria-pressed="false">' + L("双宠经典", "Duo") + '</button>' +
@@ -43314,74 +44842,73 @@ function zuRcTopMenuKey(e) {
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="quad_crabs" aria-pressed="false">' + L("四宠+三蟹", "4 Pets + 3 Crabs") + '</button>' +
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="five_crabs" aria-pressed="false">' + L("五宠+三蟹", "5 Pets + 3 Crabs") + '</button>' +
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="off" aria-pressed="true">' + L("全员休息", "All Off") + '</button>' +
-      '</div>' +
-      settingRow('<input type="checkbox" class="zu-mascot-habitat-enable">', L("显示昼夜像素摆件", "Show day/night habitat prop"), L("在输入卡片顶缘最右侧随时间展示 11 款昼夜像素摆件（台灯、灯笼、烛火、篝火、水晶、星光罐、仙人掌、沙漏、热咖啡、书堆、黑胶唱片），单击摆件可切换款式。默认开启。", "Displays 11 time-of-day pixel habitat props on the right edge (lamp, lantern, candle, campfire, crystal, star jar, cactus, hourglass, coffee, books, vinyl). Click the prop to cycle styles. On by default.")) +
-      '</div>' +
+      '</div></div></div>' +
+      '<div class="zu-pet3-pane" data-pane="preview" id="zu-pet3-pane-preview" hidden>' +
       '<div class="zu-settings-card">' +
-      '<div class="zu-layout-head"><strong>' + L("全状态实时预览", "Live state preview") + '</strong></div>' +
-      '<div class="pnote">' + L("点击下方按钮预览当前宠物配置的所有状态动画，也可在预览框中轻戳左右、快速 4 连击挠痒痒（6 连击会生气）、拖拽叠成 5 层高塔（≥3 层触发 Gemini 猫专属彩虹极光；快速 4 连击 GLM 小智触发专属代码星光）。专属按钮只展示对应宠物的效果；白龙喷火为白龙的随机彩蛋。输入 /plan /goal /learn /compact /team 可触发道具。", "Click any state below to preview, or poke left/right, 4-click tickle (6-click angry), drag to stack up to 5 tiers (3+ triggers Gemini Cat’s exclusive aura; 4-click GLM Xiaozhi for its exclusive code sparkles). Exclusive buttons show effects for the named pet; Dragon flame is a random Dragon easter egg. Type /plan /goal /learn /compact /team for props.") + '</div>' +
+      '<div class="zu-layout-head"><strong>' + L("动画预览", "Animation preview") + '</strong></div>' +
+      '<div class="pnote">' + L("点击姿态按钮预览当前配置的状态动画；可轻戳左右、4 连击挠痒痒（6 连击生气）、拖拽叠 5 层塔（≥3 层触发 Gemini 猫彩虹极光；4 连击 GLM 小智代码星光）。专属按钮只展示对应宠物效果。", "Click a pose to preview it; poke left/right, 4-click to tickle (6-click angry), drag to stack up to 5 tiers (3+ triggers the Gemini aura; 4 clicks give GLM its code sparkles). Exclusive buttons show that pet only.") + '</div>' +
+      '<div class="zu-pet3-prevrow"><span class="zu-pet3-simnote">' + L("以下均为模拟：预览不发真实通知/天气/余额刷新/模型请求，也不保存位置。", "Everything below is simulated: no real notifications, weather, quota refresh, or model calls; nothing is saved.") + '</span></div>' +
+      '<div class="zu-pet3-prevrow"><label class="zu-pet3-prevlab"><span>' + L("预览对象", "Preview target") + '</span><select class="zu-pet3-solo-sel" aria-label="' + L("预览对象", "Preview target") + '"></select></label></div>' +
       '<div class="zu-mascot-preview-stage" aria-label="' + L("像素伙伴预览舞台", "Pixel mascot preview stage") + '"></div>' +
+      '<div class="zu-pet3-prevrow"><span class="zu-pet3-fixlab">' + L("余额六档", "Quota tiers") + '</span>' +
+      '<input type="range" class="zu-pet3-quota-range" min="0" max="100" step="5" value="0" aria-label="' + L("余额已用百分比（模拟）", "Used quota percent (simulated)") + '">' +
+      '<button type="button" class="zu-pet3-quota-clear">' + L("清除", "Clear") + '</button>' +
+      '<span class="zu-pet3-fixlab">' + L("睡眠模拟", "Sleep simulate") + '</span>' +
+      '<button type="button" class="zu-pet3-sleep-btn" data-sleep="enter">' + L("入睡", "Fall asleep") + '</button>' +
+      '<button type="button" class="zu-pet3-sleep-btn" data-sleep="loop">' + L("睡中", "Asleep") + '</button>' +
+      '<button type="button" class="zu-pet3-sleep-btn" data-sleep="exit">' + L("醒来", "Wake") + '</button></div>' +
+      '<div class="zu-pet3-prevrow"><span class="zu-pet3-fixlab">' + L("气泡样例", "Bubble sample") + '</span>' +
+      '<select class="zu-pet3-bubble-sel" aria-label="' + L("气泡种类（模拟）", "Bubble kind (simulated)") + '">' +
+      '<option value="work">' + L("工作", "Work") + '</option>' +
+      '<option value="waiting">' + L("等待", "Waiting") + '</option>' +
+      '<option value="success">' + L("成功", "Success") + '</option>' +
+      '<option value="error">' + L("出错", "Error") + '</option>' +
+      '<option value="manual">' + L("碎碎念", "Whisper") + '</option>' +
+      '<option value="lowQuota">' + L("低余额", "Low quota") + '</option>' +
+      '<option value="weather">' + L("天气", "Weather") + '</option>' +
+      '<option value="click">' + L("点击", "Click") + '</option></select>' +
+      '<button type="button" class="zu-pet3-bubble-play">' + L("冒个泡（模拟）", "Show bubble (simulated)") + '</button></div>' +
       '<div class="zu-mascot-pose-grid">' +
+      /* 姿态按分类分组（data-pose 值逐字保留，每个旧动作都可达）；余额为 fixture 行（上方滑块），无原生姿态 */
+      '<div class="zu-pet3-cat" data-zu-pet3-cat="daily"><span class="zu-pet3-catname">' + L("日常", "Daily") + '</span>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="idle" aria-pressed="true">' + L("待机呼吸", "Idle") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="idle-look" aria-pressed="false">' + L("左顾右盼", "Look around") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="idle-wave" aria-pressed="false">' + L("举钳打招呼", "Wave") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="idle-laptop" aria-pressed="false">' + L("抱本本敲代码", "Laptop") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="walk" aria-pressed="false">' + L("水平漫步巡逻", "Walk patrol") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="walk" aria-pressed="false">' + L("水平漫步巡逻", "Walk patrol") + '</button></div>' +
+      '<div class="zu-pet3-cat" data-zu-pet3-cat="work"><span class="zu-pet3-catname">' + L("工作", "Work") + '</span>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="thinking" aria-pressed="false">' + L("托腮思考", "Thinking") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="typing" aria-pressed="false">' + L("飞速打字", "Typing") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="building" aria-pressed="false">' + L("搞建设", "Building") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="compacting" aria-pressed="false">' + L("打包整理", "Compacting") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="compacting" aria-pressed="false">' + L("打包整理", "Compacting") + '</button></div>' +
+      '<div class="zu-pet3-cat" data-zu-pet3-cat="interactive"><span class="zu-pet3-catname">' + L("互动", "Play") + '</span>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="music" aria-pressed="false">' + L("戴耳机听歌", "Music") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="conducting" aria-pressed="false">' + L("挥指挥棒", "Conducting") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="happy" aria-pressed="false">' + L("撒花庆祝", "Happy") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="glmCode" aria-pressed="false">' + L("代码星光（GLM 小智专属）", "Code sparkles (GLM Xiaozhi only)") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="chroma" aria-pressed="false">' + L("彩虹极光（Gemini 猫专属）", "Chroma aura (Gemini Cat only)") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="dragonFlame" aria-pressed="false">' + L("喷火（GPT 白龙专属）", "Flame (GPT White Dragon only)") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="chaseDot" aria-pressed="false">' + L("追激光红点", "Chase laser dot") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="angry" aria-pressed="false">' + L("连续戳生气", "Angry") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="slashPlan" aria-pressed="false">' + L("蓝图 (/plan)", "Blueprint (/plan)") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="slashLearnBulb" aria-pressed="false">' + L("亮灯泡 (/learn)", "Idea bulb (/learn)") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="slashTeam" aria-pressed="false">' + L("举旗 (/team)", "Team flag (/team)") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="peek" aria-pressed="false">' + L("探头偷看", "Peek") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="notification" aria-pressed="false">' + L("来新消息", "Notification") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="error" aria-pressed="false">' + L("报错慌张", "Error") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="sleeping" aria-pressed="false">' + L("60s 空闲打盹", "Sleeping (Zzz)") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="waking" aria-pressed="false">' + L("睡醒伸懒腰", "Waking") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="poke-left" aria-pressed="false">' + L("轻戳左边", "Poke left") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="poke-right" aria-pressed="false">' + L("轻戳右边", "Poke right") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="tickle" aria-pressed="false">' + L("疯狂挠痒痒", "Tickle") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="angry" aria-pressed="false">' + L("连续戳生气", "Angry") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="chaseDot" aria-pressed="false">' + L("追激光红点", "Chase laser dot") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="drag" aria-pressed="false">' + L("拎起悬空晃", "Drag dangle") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="squash" aria-pressed="false">' + L("落地挤压回弹", "Landing squash") + '</button>' +
-      '</div></div>' +
-      /* v555 起「我的宠物」卡移至「全状态实时预览」卡之后（用户指定顺序）：与主卡、预览卡同级，
-       * 外壳静态、hidden 直到 05-pet-library-ui 的 zuPetLibSyncPanel 判 supported=true；动态内容全部由该分片回填 */
-      /* v554 宠物库「我的宠物」卡：外壳静态、hidden 直到 05-pet-library-ui 的 zuPetLibSyncPanel 判 supported=true；
-       * 动态内容（计数/条目列表/控件值态/aria/状态区文本）全部由该分片回填，卡片文案随 buildPanel 语言重建 */
-      '<div class="zu-settings-card zu-pet-card" hidden>' +
-      '<div class="zu-pet-head"><span class="zu-pet-title">' + L("我的宠物", "My pets") + '</span>' +
-      '<span class="zu-pet-count"></span>' +
-      '<button type="button" class="zu-pet-add">' + (typeof zuIcon === "function" ? zuIcon("plus", 14) : "") + L("添加宠物", "Add a pet") + '</button></div>' +
-      '<div class="zu-pet-status" role="status" aria-live="polite"></div>' +
-      /* v558 内置宠横幅：外壳静态 hidden，由 05-pet-library-ui 按「在库未启用且未关闭」回填 */
-      '<div class="zu-pet-builtin" hidden><span class="zu-pet-builtin-text">' +
-      L("内置宠物「", "Built-in pet \u201c") + '<span class="zu-pet-builtin-name"></span>' +
-      L("」已就绪，一键启用。", "\u201d is ready \u2014 enable it with one click.") + '</span>' +
-      '<button type="button" class="zu-pet-builtin-on">' + L("一键启用", "Enable") + '</button>' +
-      '<button type="button" class="zu-pet-builtin-x" aria-label="' + L("知道了", "Dismiss") + '">' +
-      (typeof zuIcon === "function" ? zuIcon("x", 12) : "") + '</button></div>' +
-      '<div class="zu-pet-list"></div>' +
-      '<div class="zu-pet-empty" hidden>' + L("还没有宠物。粘贴安装命令在线安装，或导入本地 ZIP。", "No pets yet. Install online with an install command, or import a local ZIP.") + '</div>' +
-      '<div class="zu-pet-ctl">' +
-      '<div class="zu-pet-ctl-row"><span>' + L("停放位置", "Placement") + '</span><span class="zu-pet-seg">' +
-      '<button type="button" class="zu-pet-seg-btn" data-placement="composer" aria-pressed="true">' + L("输入框舞台", "Composer stage") + '</button>' +
-      '<button type="button" class="zu-pet-seg-btn" data-placement="free" aria-pressed="false">' + L("窗口内自由停放", "Free roaming in window") + '</button></span></div>' +
-      '<label class="zu-pet-ctl-row"><span>' + L("尺寸", "Size") + '</span><input type="range" class="zu-pet-range" data-ctl="scale" min="50" max="150" step="5" value="100" aria-label="' + L("尺寸", "Size") + '"><span class="zu-pet-val">100%</span></label>' +
-      '<label class="zu-pet-ctl-row"><span>' + L("打招呼", "Greeting wave") + '</span><input type="checkbox" class="zu-pet-chk" data-ctl="hover" checked></label>' +
-      '<label class="zu-pet-ctl-row"><span>' + L("环视", "Look around") + '</span><input type="checkbox" class="zu-pet-chk" data-ctl="look" checked><input type="range" class="zu-pet-range" data-ctl="radius" min="100" max="500" step="10" value="220" aria-label="' + L("环视半径", "Look radius") + '"><span class="zu-pet-val">220px</span></label>' +
-      '<div class="zu-pet-looknote" hidden>' + L("环视仅 V2 图集可用。", "Look around needs a V2 spritesheet.") + '</div>' +
-      '<button type="button" class="zu-pet-reset">' + L("重置位置", "Reset placement") + '</button></div>' +
-      '<div class="zu-pet-note">' + L("素材只保存在本机，不会上传。", "Assets stay on this machine. Nothing is uploaded.") + '</div></div>' +
-      '</section>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="squash" aria-pressed="false">' + L("落地挤压回弹", "Landing squash") + '</button></div>' +
+      '<div class="zu-pet3-cat" data-zu-pet3-cat="sleep"><span class="zu-pet3-catname">' + L("睡眠", "Sleep") + '</span>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="sleeping" aria-pressed="false">' + L("60s 空闲打盹", "Sleeping (Zzz)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="waking" aria-pressed="false">' + L("睡醒伸懒腰", "Waking") + '</button></div>' +
+      '<div class="zu-pet3-cat" data-zu-pet3-cat="exclusive"><span class="zu-pet3-catname">' + L("专属", "Exclusive") + '</span>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="glmCode" aria-pressed="false">' + L("代码星光（GLM 小智专属）", "Code sparkles (GLM Xiaozhi only)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="chroma" aria-pressed="false">' + L("彩虹极光（Gemini 猫专属）", "Chroma aura (Gemini Cat only)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="dragonFlame" aria-pressed="false">' + L("喷火（GPT 白龙专属）", "Flame (GPT White Dragon only)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="slashPlan" aria-pressed="false">' + L("蓝图 (/plan)", "Blueprint (/plan)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="slashLearnBulb" aria-pressed="false">' + L("亮灯泡 (/learn)", "Idea bulb (/learn)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="slashTeam" aria-pressed="false">' + L("举旗 (/team)", "Team flag (/team)") + '</button></div>' +
+      '</div></div></div>' +
+      '<div class="zu-pet3-pane zu-pet3-paneset" data-pane="settings" id="zu-pet3-pane-settings" hidden>' +
+      (typeof zuPetCenterSettingsHtml === "function" ? zuPetCenterSettingsHtml() : "") +
+      '</div></div></section>' +
       '<section class="zu-settings-section" data-sec="enhance-provider"' + secHiddenAttr("enhance-provider") + '><div class="cap">' + L("提示词增强", "Prompt enhancement") + '</div>' +
       '<div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-enhance-toggle">', L("增强提示词按钮", "Prompt enhance button"), typeof mobileMode !== "undefined" && mobileMode
@@ -49319,8 +50846,11 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         clearInterval(rotPreview.timer);
         rotPreview.timer = null;
       }
-      if (cur === "mascot" && panel.classList.contains("open")) {
-        if (typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
+      if (cur === "mascot") {
+        /* v574 Pet 3.0 三 Tab（specs/smart-pet-center-ui.md）：每次进入分区回「宠物管理」；预览只在
+         * 活动 Tab，切入/切出都不借道预览（样式表归还仍归 zuMascotStopPreview）。typeof 守卫兼容切片沙箱。 */
+        if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcTab) { } }
+        if (typeof zuMascotStopPreview === "function") zuMascotStopPreview();
       } else if (typeof zuMascotStopPreview === "function") {
         zuMascotStopPreview();
       }
@@ -51738,6 +53268,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       var mascotHabBox = panel.querySelector(".zu-mascot-habitat-enable");
       if (mascotHabBox) mascotHabBox.checked = state.mascotHabitat !== 0;
       if (typeof zuPetLibSyncPanel === "function") { try { zuPetLibSyncPanel(panel); } catch (e) { } }   // v554：「我的宠物」卡回填（05-pet-library-ui）
+      if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.sync(panel); } catch (ePcSync) { } }   // v574：三 Tab 接线/分页/回填（05-pet-center-ui，specs/smart-pet-center-ui.md）
       var cptBox = panel.querySelector(".zu-cpt-btn");
       if (cptBox) cptBox.checked = !!state.ctxCpt;
       var costBox = panel.querySelector(".zu-cost-enable");
@@ -52060,7 +53591,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         persist();
         if (typeof zuMascotSyncEnabled === "function") zuMascotSyncEnabled();
         if (state.mascotEnabled && typeof wantedEl !== "undefined" && wantedEl && typeof zuMascotNotify === "function") zuMascotNotify(wantedEl);
-        if (typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
+        /* v574：预览只在活动 Tab——管理 Tab 内改阵容只重挂预览舞台当且仅当预览 Tab 活跃（05-pet-center-ui） */
+        if (typeof zuMascotMountPreview === "function" && (!(typeof zuPetCenter !== "undefined" && zuPetCenter) || zuPetCenter.getTab() === "preview")) zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
         syncPanel();
         return;
       }
@@ -52092,7 +53624,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         persist();
         if (typeof zuMascotSyncEnabled === "function") zuMascotSyncEnabled();
         if (state.mascotEnabled && typeof wantedEl !== "undefined" && wantedEl && typeof zuMascotNotify === "function") zuMascotNotify(wantedEl);
-        if (typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
+        if (typeof zuMascotMountPreview === "function" && (!(typeof zuPetCenter !== "undefined" && zuPetCenter) || zuPetCenter.getTab() === "preview")) zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
         syncPanel();
         return;
       }
@@ -52336,6 +53868,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       if (typeof srcOrderReset === "function") srcOrderReset();   /* 套餐额度行序：开面板按当下状态重排（展示期间冻结，见 syncQuotaSources） */
       panel.classList.add("open");   /* 先置打开态再 syncPanel：预览引擎认领 panelEl 以 .open 为前提（顺序错配=首开预览空白） */
       if (typeof sysmonWantRecalc === "function") sysmonWantRecalc();   // v356：设置页开着即订阅采样（预览用真实数据；签名不变零开销；typeof 守卫兼容切片沙箱）
+      if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcOpen) { } }   // v574：关闭再开回「宠物管理」（specs/smart-pet-center-ui.md §2）
       try { syncPanel(); } catch (eOpenSync) { closeSettings(false); throw eOpenSync; }   /* syncPanel 抛错走完整幂等清理，不残留半开面板或遮罩 */
       /* 显式指定 section 时直达目标分区（不误 ack 待重启红点）；普通打开保留待重启红点自动落 update */
       if (opts.section) {
@@ -52343,7 +53876,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       } else if (activeSettingsSec() === "update") ackUpdateDots();
       else if (updDotOn()) activateSettingsSec("update");
       else if (activeSettingsSec() === "accountHub" && typeof zuAccountHubSecActive === "function") zuAccountHubSecActive();
-      else if (activeSettingsSec() === "mascot" && typeof zuMascotMountPreview === "function") zuMascotMountPreview(panel.querySelector(".zu-mascot-preview-stage"));
+      else if (activeSettingsSec() === "mascot" && typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcSec) { } }   // v574：直达 mascot 分区落管理 Tab，预览不自动启动（specs/smart-pet-center-ui.md）
       var isModal = !(typeof mobileMode !== "undefined" && mobileMode);
       panel.setAttribute("aria-modal", isModal ? "true" : "false");
       gear.setAttribute("aria-expanded", "true");
@@ -59563,6 +61096,7 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
       ownsComposer: function (el) { return !inactive() && composer === el; },
       openMascotSettings: function (host) {
         if (inactive() || !host || typeof zuMascotHostOf !== "function" || zuMascotHostOf(wantedEl || composer) !== host) return false;
+        if (typeof zuPetCenter !== "undefined" && zuPetCenter) { try { zuPetCenter.setTab("manage"); } catch (ePcM) { } }   // v574：右键直达落「宠物管理」Tab（specs/smart-pet-center-ui.md）
         if (typeof openSettings === "function") {
           openSettings({ section: "mascot", focusOrigin: document.activeElement });
           return true;
@@ -59721,6 +61255,9 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
     /* 宠物库界面：进程级分片，顶层零副作用——随首个实例创建在此幂等启动（specs/pet-library.md）；
      * 旧冷主进程没有能力旗标 `petLibrary` 时分片自己不渲染入口、不发任何 pet-* 请求 */
     try { if (typeof zuPetLibBoot === "function") zuPetLibBoot(); } catch (e) { }
+    /* 宠物三 Tab 设置中心与推送重 sync：进程级分片，顶层零副作用——随首个实例创建在此幂等启动
+     * （specs/smart-pet-center-ui.md；右键菜单 zuPetMenu 无需 boot，按需打开） */
+    try { if (typeof zuPetCenterBoot === "function") zuPetCenterBoot(); } catch (e) { }
     /* 宠物库主进程推送入口（window.__zusagePetLib，每代一次挂载并覆盖旧代，移动端远控页不挂不探）。
      * 能力旗标 petLibrary 只推给可信主窗口：别处的文档没有旗标，客户端自己不发任何 pet-* 请求 */
     try {
