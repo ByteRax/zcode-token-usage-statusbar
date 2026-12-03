@@ -696,7 +696,11 @@ test("a synchronous spawn failure is logged like an async one", async (t) => {
 
 test("a broken log sink cannot surface as an uncaught exception", async (t) => {
   // 回调要真的异步到达（真实 execFile 总是这样）：同步桩会让异常落进 Promise 执行器的 try/catch，测不到这条路径
-  const { core } = aclFixture(t, (_program, _args, _options, done) => { setImmediate(() => done(new Error("fixture: powershell blocked"))); });
+  let callbackRan;
+  const callbackDone = new Promise((resolve) => { callbackRan = resolve; });
+  const { core } = aclFixture(t, (_program, _args, _options, done) => {
+    setImmediate(() => { try { done(new Error("fixture: powershell blocked")); } finally { callbackRan(); } });
+  });
   const uncaught = [];
   const onUncaught = (error) => { uncaught.push(error); };
   process.on("uncaughtException", onUncaught);
@@ -704,7 +708,10 @@ test("a broken log sink cannot surface as an uncaught exception", async (t) => {
   // 日志通道自身出错（stderr 已关闭等）：execFile 回调里的异常不受 Promise 约束，会直接成为主线程的未捕获异常
   t.mock.method(console, "error", () => { throw new Error("fixture: log sink broken"); });
   core.ensureDataDir();
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  // 等回调跑完、再让事件循环转一圈才断言。原先只等一个 0ms 定时器：它和上面的 setImmediate 谁先到不确定，
+  // 负载高时定时器先到，断言跑在回调前面——去掉 try/catch 的变异体就靠这个漏网（2026-12-03 变异批跑实证）
+  await callbackDone;
+  await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(uncaught.map((error) => error.message), []);
 });
 
