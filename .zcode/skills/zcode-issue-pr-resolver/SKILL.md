@@ -5,6 +5,8 @@ description: "处理本项目（ByteRax/zcode-token-usage-statusbar）的 GitHub
 
 # 处理本项目的 issue / PR
 
+涉及 Git 的任务，先执行[仓库同步与冲突处理流程](../../rules/repo-workflow.md#git-任务开始前同步)，确认任务基线后再执行下文。
+
 用户只贴出本仓库的 issues/pulls 链接或编号，或明说「处理」「修复」「解决」，就是授权你走完整条链：修复、合并到 `main`、回复致谢、关闭。带疑问或查看语气（有没有新的、看看、怎么回事、什么情况）时，只做 §1 并汇报分类与建议，等用户点名再动手。授权**止于**源码合并：不发版、不打 tag、不推 `plugin-releases` 渠道、不部署到本机运行目录或插件缓存，这些各需单独授权（见 `zcode-github-release`）。
 
 先读项目 `AGENTS.md`（行为契约、同步清单、测试矩阵），再动手。下面只写这条链上不显而易见的部分。采集脚本是 `${ZCODE_SKILL_DIR}/scripts/triage.py`，它不改文件内容与远端状态；命令里整条路径要加引号（可能含空格），含 `#`、`?`、`&` 的参数也要加引号，否则 shell 会把它们当注释或通配符。改动这个脚本之后先跑同目录的离线测试 `python3 -B "${ZCODE_SKILL_DIR}/scripts/test_triage.py"`（不联网，应输出「结果: N 通过, 0 失败」）。
