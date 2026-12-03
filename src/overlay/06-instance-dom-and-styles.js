@@ -439,8 +439,9 @@
      * → v571 摆件地面与宠物统一（specs/pixel-mascot.md）：真机取证发现胶囊行/队列抬高舞台（lift）时，宠物地面函数对水平区间外的宠物补偿 lift 差值贴回输入卡顶缘，而摆件落地恒贴舞台底——在胶囊区间外松手即悬在 lift 高度（用户实报「停留在半空中」的真正根因）。摆件落地改用 zuMascotGroundY 同一函数（区间内贴胶囊、区间外贴输入框），AdjustStage 更新 lift 时经 rec.habSyncGround 同步落位，持久化恢复真实 y 并在首次地面计算后对齐。
      * → v572 切会话后摆件重回空中修复（specs/pixel-mascot.md）：切换会话重建舞台后首轮 AdjustStage 的 habSyncGround 调用点在 rec.targetLeft 赋值之前，zuMascotGroundY 因区间数据未就绪早退 0，把合法存档 y=52 覆盖成 0 并持久化（真机复现：拖到输入框上沿→切会话→蜡烛悬空）。摆件地面改用独立 habGroundY 公式（lift − queueLift / 无 lift 为 0）——摆件 transform x 以右端为基准恒负，对区间判定而言永远等价于 dock 区间外，天然不依赖 targetLeft；sync 调用移至数据就绪之后。
      * → v573 宠物素材库第三渠道 Codex Pets（specs/pet-library.md §7，用户指定）：添加宠物弹窗新增渠道按钮（https://codex-pets.net/，用户指定页），支持其安装命令 npx [-y|--yes] codex-pets[@latest|@semver] add <slug>（npm codex-pets 0.3.0 源码实证）——provider codex-pet-share、键前缀 cxp、渠道边界按合同七键归一化上游清单（实测画廊自有字段 kind 会被 validator 拒，2026-12-03 真机实证后修复）；resolve 两跳 share-data（pet.id 严格对账、downloadUrl 只认同站）后取单 ZIP ≤20MiB（内恰 pet.json+spritesheet.webp）（petZipRead 成对校验复用本地导入链）；无上游校验和标 no_upstream_checksum；主机白名单收 codex-pets.net，URL/分享页写法仍 unsupported_provider（无 URL 结构证据）。
+     * → v574 资源中心「均衡」预设放开 ZCode 4.1.2（specs/perf-patches.md §D）：验收表新增 4.1.2 条目（同 4.0.0 七项：throttle/adaptive/switchGuard/hidden/paneSwitch/paneHold/refocus）——隔离第二实例真机验收：逐项装上（依赖项与 throttle 同开）全 applied、卸下无残留、配置逐字节恢复、热重载单层接管；空闲 A/B 交替 3×20s 帧 P95 持平（关 21.9–22.3ms / 开 21.9–22.8ms、长任务 0）；mask 不登记（真实会话消息层 computed mask-image 为 none，v0.4.6 自检自动停用）。宿主升级到未登记版本时均衡自动回到禁用。
      */
-    var VERSION = "v573";
+    var VERSION = "v574";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
