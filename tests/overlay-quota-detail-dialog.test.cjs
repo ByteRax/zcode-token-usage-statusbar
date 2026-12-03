@@ -1168,12 +1168,13 @@ test('epoch：账号代际变化后重取，上一轮迟到的回包不渲染（
   assert.ok(!txt.includes('987,654') && !txt.includes('987654'), '迟到回包的数据不渲染');
 });
 
-/* 跨语言契约：真实的 zusage.py tool-usage 输出直接喂给渲染端（合成库；无 python3 时跳过） */
+/* 跨语言契约：真实的 zusage.py tool-usage 输出直接喂给渲染端（合成库；无 Python 时跳过）。
+ * 解释器按 Windows 夹具约定取（tests.md §1）：Windows 没有 python3 别名，写死 python3 会让这条契约在本平台恒跳过。 */
 const { spawnSync } = require('node:child_process');
 const os = require('node:os');
 const fs = require('node:fs');
 const path = require('node:path');
-const PY = process.env.PYTHON || process.env.PYTHON3 || 'python3';
+const PY = process.env.ZUSAGE_TEST_PYTHON || process.env.PYTHON || process.env.PYTHON3 || (process.platform === 'win32' ? 'python' : 'python3');
 const ZUSAGE_PY = path.join(__dirname, '..', 'zusage.py');
 const PY_DDL = `
 import sqlite3, sys, time
@@ -1216,7 +1217,7 @@ function pyAvailable() {
   const probe = spawnSync(PY, ['-c', 'import sqlite3, sys; sys.exit(0 if sys.version_info >= (3, 8) else 3)'], { encoding: 'utf8' });
   return !probe.error && probe.status === 0;
 }
-test('跨语言契约：真实 zusage.py tool-usage 回包喂给渲染端——概览本机分类、会话分析、记录页都出数', { skip: pyAvailable() ? false : 'python3 不可用' }, async () => {
+test('跨语言契约：真实 zusage.py tool-usage 回包喂给渲染端——概览本机分类、会话分析、记录页都出数', { skip: pyAvailable() ? false : 'Python 不可用' }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zusage-qd-contract-'));
   const db = path.join(tmp, 'db.sqlite');
   const created = spawnSync(PY, ['-B', '-I', '-c', PY_DDL, db], { encoding: 'utf8' });
