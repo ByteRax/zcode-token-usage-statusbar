@@ -291,12 +291,13 @@ test('I05 齿轮打开设置中心：单例遮罩就位、aria-modal=true、hide
   h.inject();
   h.boot();
   h.runFrame();
-  const [panel] = getSettingsPanels(h);
   const [gear] = getGears(h);
-  assert.ok(panel && gear, 'harness sanity: 面板与齿轮就绪');
+  assert.ok(gear, 'harness sanity: 齿轮就绪');
 
   gear.focus();
   gear.listeners.get('click')[0]({ stopPropagation() {}, preventDefault() {} });
+  const [panel] = getSettingsPanels(h);
+  assert.ok(panel, '齿轮点击后面板挂回 body（关闭态不在文档）');
   assert.equal(panel.classList.contains('open'), true, '齿轮点击打开设置中心');
   assert.equal(panel.getAttribute('aria-modal'), 'true', '桌面模式设置中心为模态');
   const bds = getBackdrops(h);
@@ -328,26 +329,27 @@ test('I06 同 document 双 pane：仅一个活动 owner 与一份遮罩；跨分
   h.setPanes(['a', 'b'], { toolbar: true });
   h.inject();
   h.boot();
-  const panels = getSettingsPanels(h);
   const gears = getGears(h);
-  assert.equal(panels.length, 2, '双分栏各有实例面板');
   assert.equal(gears.length, 2, '双分栏各有齿轮');
+  assert.equal(getSettingsPanels(h).length, 0, '关闭态面板不在文档');
 
   gears[0].listeners.get('click')[0]({ stopPropagation() {}, preventDefault() {} });
+  let panels = getSettingsPanels(h);
+  assert.equal(panels.length, 1, '打开的 owner 面板挂回文档');
   assert.equal(panels[0].classList.contains('open'), true);
-  assert.equal(panels[1].classList.contains('open'), false);
   assert.equal(getBackdrops(h).length, 1);
   assert.ok(getBackdrops(h)[0].nextSibling === panels[0]);
 
   gears[1].listeners.get('click')[0]({ stopPropagation() {}, preventDefault() {} });
-  assert.equal(panels[0].classList.contains('open'), false, '切分栏打开时旧 owner 自动关闭');
-  assert.equal(panels[1].classList.contains('open'), true, '新 owner 打开');
+  panels = getSettingsPanels(h);
+  assert.equal(panels.length, 1, '切分栏打开时旧 owner 自动关闭并脱离文档');
+  assert.equal(panels[0].classList.contains('open'), true, '新 owner 打开');
   assert.equal(getBackdrops(h).length, 1, '全 document 始终仅一份单例遮罩');
-  assert.ok(getBackdrops(h)[0].nextSibling === panels[1], '单例遮罩重排至新 owner 前方');
+  assert.ok(getBackdrops(h)[0].nextSibling === panels[0], '单例遮罩重排至新 owner 前方');
 
   // 真实 dispose 关闭并停用遮罩
   h.window.v2Test.instances()[1].dispose();
-  assert.equal(panels[1].classList.contains('open'), false, 'dispose 关闭活动设置');
+  assert.equal(getSettingsPanels(h).length, 0, 'dispose 关闭活动设置并摘离文档');
   assert.equal(getBackdrops(h)[0].classList.contains('open'), false, 'dispose 隐藏遮罩');
   assert.equal(h.window.v2Test.coord().getActive(), null, 'dispose 清空活动 owner');
 
@@ -360,11 +362,12 @@ test('I09 mobileMode 整源行为：打开设置保持非模态居中（无桌�
   h.setPanes(['m'], { toolbar: true });
   h.inject();
   h.boot();
-  const [panel] = getSettingsPanels(h);
   const [gear] = getGears(h);
-  assert.ok(panel && gear, '移动模式实例与齿轮挂载成功');
+  assert.ok(gear, '移动模式实例与齿轮挂载成功');
 
   gear.listeners.get('click')[0]({ stopPropagation() {}, preventDefault() {} });
+  const [panel] = getSettingsPanels(h);
+  assert.ok(panel, '移动模式打开后面板挂回 body');
   assert.equal(panel.classList.contains('open'), true, '移动模式打开设置面板');
   assert.equal(panel.getAttribute('aria-modal'), 'false', '移动模式保持非模态');
   assert.equal(getBackdrops(h).length, 0, '移动模式不挂载桌面阻断遮罩');
@@ -395,7 +398,6 @@ test('P02 300 帧几何计数门禁：关闭态与设置打开稳定态各跑 30
   assert.equal(composerRectReads - closedBase, 0, '关闭态 300 帧新增几何读取 = 0');
 
   // 打开设置中心：再跑 300 帧（时钟冻结），设置中心不解除 cardMode 空闲门，新增几何读取仍 = 0
-  const [panel] = getSettingsPanels(h);
   const [gear] = getGears(h);
   let barRectReads = 0;
   const bar = composer.parentElement.children.find(c => /zusage-root/.test(c.className || ''));
@@ -404,7 +406,8 @@ test('P02 300 帧几何计数门禁：关闭态与设置打开稳定态各跑 30
   bar.getBoundingClientRect = () => { barRectReads++; return origBarRect(); };
 
   gear.listeners.get('click')[0]({ stopPropagation() {}, preventDefault() {} });
-  assert.equal(panel.classList.contains('open'), true, '设置中心已打开');
+  const [panel] = getSettingsPanels(h);
+  assert.ok(panel && panel.classList.contains('open'), '设置中心已打开（打开路径挂回 body）');
   assert.equal(barRectReads, 0, '打开设置中心本身不读 bar.getBoundingClientRect');
 
   const openComposerBase = composerRectReads;
@@ -438,12 +441,12 @@ test('P4 BLOCKER 回归：!composer 早退与 cardMode 空闲门期间宿主 ale
   vm.runInContext('Date.now = () => __now.v;', Object.assign(h.ctx, { __now: now }));
   h.runFrame();
 
-  const [panel] = getSettingsPanels(h);
   const [gear] = getGears(h);
 
   // 场景 A：composer 断连（!composer 早退路径）+ 宿主弹出 alertdialog + 遮罩
   gear.listeners.get('click')[0]({ stopPropagation() {}, preventDefault() {} });
-  assert.equal(panel.classList.contains('open'), true);
+  const [panel] = getSettingsPanels(h);
+  assert.ok(panel && panel.classList.contains('open'), '打开路径挂回 body');
   assert.equal(getBackdrops(h)[0].classList.contains('open'), true);
 
   composer.isConnected = false;
@@ -480,6 +483,55 @@ test('P4 BLOCKER 回归：!composer 早退与 cardMode 空闲门期间宿主 ale
   h.window.__zusageDispose();
 });
 
+test('规则 19 守卫节拍：⚙ 面板打开期间只有属性变化（无 body 子层增删）时，宿主 alertdialog 在 250ms 结构探针内被发现并收起设置中心', () => {
+  const h = harness({ innerWidth: 1200, innerHeight: 800 });
+  const [composer] = h.setPanes(['a'], { toolbar: true });
+  // 支持 modalOpen 读取样式
+  h.ctx.getComputedStyle = el => ({
+    display: (el && el.style && el.style.display) || 'block',
+    visibility: (el && el.style && el.style.visibility) || 'visible',
+    opacity: (el && el.style && el.style.opacity !== undefined) ? String(el.style.opacity) : '1',
+    position: (el && el.style && el.style.position) || 'static',
+    zIndex: (el && el.style && el.style.zIndex) || '0',
+    backgroundColor: 'rgb(18,20,26)',
+  });
+  h.inject();
+  h.boot();
+  const now = { v: Date.now() };
+  vm.runInContext('Date.now = () => __now.v;', Object.assign(h.ctx, { __now: now }));
+  h.runFrame();
+
+  // 宿主遮罩与「将来会被标成对话框」的既有节点先于面板打开就位：之后只有属性变化，没有子层增删信号
+  const futureDlg = h.document.createElement('div');
+  const hostBd = h.document.createElement('div');
+  hostBd.style.position = 'fixed';
+  hostBd.style.zIndex = '100';
+  hostBd.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1200, bottom: 800, width: 1200, height: 800 });
+  h.body.appendChild(hostBd);
+  h.body.appendChild(futureDlg);
+  now.v += 500; // 让子层增删带来的守卫失效与 modalOpen 的 150ms TTL 都结算掉
+  h.runFrame();
+
+  const [gear] = getGears(h);
+  gear.listeners.get('click')[0]({ stopPropagation() {}, preventDefault() {} });
+  const [panel] = getSettingsPanels(h);   // 关闭态整树脱离文档：打开后才查得到
+  assert.ok(panel && panel.classList.contains('open'), '打开路径挂回 body');
+  now.v += 16; h.runFrame();   // 面板打开当帧：一次性 v566 检测已消费，宿主尚无对话框 → 保持打开
+  assert.equal(panel.classList.contains('open'), true, 'no host dialog yet: the panel stays open');
+
+  futureDlg.setAttribute('role', 'alertdialog');   // 仅属性变化
+  /* 守卫节拍以面板打开当帧（守卫求值并记时的那一帧）为起点：前一帧 now.v += 16 之后就是打开帧 */
+  now.v += 249; h.runFrame();  // 打开帧后 249ms：未到 250ms 探针节拍 → 不发现
+  assert.equal(panel.classList.contains('open'), true, '249ms after the open frame: below the 250ms probe cadence, not discovered yet');
+  now.v += 1; h.runFrame();    // 打开帧后整 250ms：廉价结构探针（标记计数变化）→ 守卫为真 → v566 检测
+  assert.equal(panel.classList.contains('open'), false, 'at exactly 250ms the structural probe finds the host alertdialog and closes the settings center');
+  assert.equal(getBackdrops(h)[0].classList.contains('open'), false, 'backdrop hidden together');
+  hostBd.remove();
+  futureDlg.remove();
+
+  h.window.__zusageDispose();
+});
+
 test('P4 MAJOR2 回归：zuRcTipOpenSettings 收编到统一 openSettings({ section: "resmon" })，带未读待重启红点时不误 ack', () => {
   const h = harness();
   h.setPanes(['a'], { toolbar: true });
@@ -487,7 +539,6 @@ test('P4 MAJOR2 回归：zuRcTipOpenSettings 收编到统一 openSettings({ sect
   h.boot();
   h.runFrame();
 
-  const [panel] = getSettingsPanels(h);
   const [gear] = getGears(h);
   assert.equal(typeof gear.__zuOpenSettings, 'function', 'gear 挂载统一 __zuOpenSettings 供外层分片调用');
 
@@ -500,7 +551,8 @@ test('P4 MAJOR2 回归：zuRcTipOpenSettings 收编到统一 openSettings({ sect
 
   // 经资源监控入口打开设置：应直达 resmon 且不误 ack 待重启红点
   h.window.v2Test.openResmon('perf');
-  assert.equal(panel.classList.contains('open'), true, 'zuRcTipOpenSettings 经统一入口打开设置中心');
+  const [panel] = getSettingsPanels(h);
+  assert.ok(panel && panel.classList.contains('open'), 'zuRcTipOpenSettings 经统一入口打开设置中心（打开路径挂回 body）');
   assert.equal(h.window.v2Test.state().settingsSec, 'resmon', '直达 resmon 分区而非 update');
   assert.equal(h.ctx.localStorage.getItem(updSeenKey), null, '直达 resmon 分区不得误 ack 待重启红点');
   assert.equal(gearDot.style.display, 'block', '齿轮待重启红点保持亮起');

@@ -21,8 +21,9 @@
 
 - **帧间隔**（`frame`）：
   - 单条 rAF 自续链；`document.hidden` 时不采样并清 `rafLast`（后台/睡眠不算长帧，恢复重建基线）。
-  - **空载退避**（2026-11-30 空载治理）：帧链没有消费者且最近 `ZU_PERF_RAF_IDLE_MS`（5s）无任何交互时不排帧——退避条件 = 观测到的交互信号全静默（滚动 `lastScrollAt`、投影提交 `lastCommitAt`、会话切换 `lastSwitchAt` 均超过 5s，无输入待结算 `input.pendingAt`、无面板/回前台/切换帧窗在途）**且** `zuPerfFramesWanted()` 为假（顶栏未启用 `performance` 指标、Tooltip 未打开（`zuRcTipIsOpen`）、⚙ 设置面板未打开（`.zusage-panel.zu-settings.open` 在场）、`cfg.patches` 全关；配置读不到 `metrics` 键的切片沙箱按「有人消费」处理）。交互（scroll / keydown / MO 的 seq 或 sid 变化）、切回可见、Tooltip 开合（帧到达的 store 通知最快下一帧；门面 600ms 对账拍盯 `zuRcTipIsOpen` 翻转沿，打开后 ≤600ms 恢复帧链）或采集拍兜底都会重查退避条件并在不成立时立即恢复；恢复首帧只重建基线（`rafLast=0`），退避时长绝不冒充长帧。退避期无人消费帧统计，`performance:electron` 样本按采集拍如实发布 `loading`；快照判定沿用「无帧 + 无提交 = 空闲」。rAF 回调因此从常驻 60/120Hz 降到空载趋近 0（每个采集周期至多一次兜底唤醒）。
+  - **空载退避**（2026-11-30 空载治理；2026-12-04 消费面收窄）：帧链没有消费者且最近 `ZU_PERF_RAF_IDLE_MS`（5s）无任何交互时不排帧——退避条件 = 观测到的交互信号全静默（滚动 `lastScrollAt`、投影提交 `lastCommitAt`、会话切换 `lastSwitchAt` 均超过 5s，无输入待结算 `input.pendingAt`、无面板/回前台/切换帧窗在途）**且** `zuPerfFramesWanted()` 为假。逐帧数据的真实消费面（2026-12-04 起）：顶栏启用 `performance` 指标、Tooltip 打开（`zuRcTipIsOpen`）、⚙ 设置面板打开（`.zusage-panel.zu-settings.open` 在场）；**`cfg.patches` 不再算消费方**——补丁全部吃 LoAF/longtask 事件（storm/adaptive/T1 均经 PerformanceObserver 回调）与自有插桩，没有一个读帧环或逐帧序列（2026-12-04 全量核对 `05-perf-patches.js` 的 `zuPerf*` 触点），把「任一补丁开」当消费方会让补丁用户在静止期白跑 60Hz 帧链（真机 profile 0.57–0.69% 主线程）。配置读不到 `metrics` 键的切片沙箱仍按「有人消费」处理，不因读不到而停摆。交互（scroll / keydown / MO 的 seq 或 sid 变化）、切回可见、Tooltip 开合（帧到达的 store 通知最快下一帧；门面 600ms 对账拍盯 `zuRcTipIsOpen` 翻转沿，打开后 ≤600ms 恢复帧链）或采集拍兜底都会重查退避条件并在不成立时立即恢复；恢复首帧只重建基线（`rafLast=0`），退避时长绝不冒充长帧。退避期无人消费帧统计，`performance:electron` 样本按采集拍如实发布 `loading`；快照判定沿用「无帧 + 无提交 = 空闲」。rAF 回调因此从常驻 60/120Hz 降到空载趋近 0（每个采集周期至多一次兜底唤醒）。
   - 真实 30s 时间窗（`now−t ≤ 30000`）过滤，帧环为**双 `Float64Array` 定长环形**（`frameT`/`frameMs`，2026-11-30 起零每帧对象分配），上限 7200 样本（30s×240Hz，覆盖 plans/05 P01 的 240Hz；滚动 / 输入 / 提交环 3600、桶环 512 仍为对象环）；不用固定帧数伪装 30s。
+  - **排帧回调零每帧分配**（2026-12-04）：`requestAnimationFrame` 的回调是模块级稳定函数（`zuPerfRafFire`），不再每帧新建闭包；排帧代际记在模块级 `zuPerfRafScheduledGen`，回调先比代际再清句柄——旧代迟到回调不动新链句柄，语义与原「句柄比对」一致。
   - 输出 P50/P95/mean/max/n 与「attach/切会话以来最长帧」单列；停顿 >500ms 单列判定（§C）。
 - **投影提交**（并入 `frame` 口径呈现）：
   - 主信号是 store 通知——`turn-stats.js` 的 `subscribeStore` 的 `update()` 顶部调用 `window.__zuPerfNotify`（集成者添加，冻结接口 §B.5；设计包曾提 `options.onNotify` 注入缝，未采）。
@@ -31,6 +32,7 @@
 - **Long Task**（`longtask`）：`longtask` ≥50ms；仅周期计数＋最长＋总阻塞时长，无环；不支持则静默跳过，**不能用帧数据模拟**。
 - **LoAF 与上下文**（`laf`/`lafCtx`）：
   - `long-animation-frame` ≥100ms；明细 FIFO ≤10 条 `{t, ms, styleMs, scripts[], fn, type, preMs, renderMs}`——`styleMs`=各脚本 `forcedStyleAndLayoutDuration` 求和，scripts 取 `sourceURL` basename、invoker 截 120 字符、按耗时降序截前 5；v0.4.6 起补最贵脚本的函数名 `fn`（截 64）、触发类型 `type`（截 24），以及 `preMs`（帧起点→样式/布局开始）、`renderMs`（样式/布局→帧结束），`styleAndLayoutStart` 缺失/≤0/晚于帧结束时两段为 null（不猜）。
+  - **周期计数是采集拍口径**（2026-12-04 起 snapshot 带累计）：`laf.count`/`laf.max`（同 `longtask.count/max/totalMs`）每个采集拍清零；快照新增 `laf.sinceStart` / `longTask.sinceStart` = 自本次 `zuPerfStart` 挂载以来的累计 `{count, max}`（longtask 另含 `totalMs`），只增不清、随 stop/start 重置。报告同时呈现「本周期」与「以来累计」两种口径，不再让「Long Task 0 次」与事件时间线自相矛盾。
   - 上下文查表：`LAF_CTX_WINDOW_MS=1000`；对每条长帧取与最近 notify/flush/scroll/commit 的时差——信号在帧开始前=`round(start−ts)`、帧内（含帧首）=0、帧后/未发生=null；同 lag 取更早，完全同毫秒按 flush→notify→scroll。
   - 输出 `src`＋`since*` 字段与周期计数；时间相关分类，不等于因果。
 - **DOM/Heap**（`dom`）：
@@ -56,6 +58,7 @@
   - 两种记录计入「切换后 30 秒补页次数」（`loN30s`）都按单调时钟判窗：差分记推断出的补页、包装只记 ok=true 的。
 - **侧栏与回前台**（`pane`）：
   - 侧栏信号＝`aside[data-testid="sidebar"]` 宽度差分；上游 `[data-workspace-side-frame="true"]`＋aria-hidden 契约在当前宿主已失配，标记缺失即 `detected=false`，不猜选择器。
+  - **宽度采样由 ResizeObserver 驱动**（2026-12-04 空载治理，此前每 250ms 轮询 `getBoundingClientRect().width`，真机 profile 0.43–0.57% 强制布局）：观测分片持有**一个** RO 实例（`s.paneRO`，归属观测器、`zuPerfStop` disconnect），盯当前侧栏元素；元素被宿主换掉（`!isConnected`）时下一采集拍重查选择器并重挂。宽度取 `entry.borderBoxSize[0].inlineSize`（与 `getBoundingClientRect().width` 同为 border-box 口径），缺席回退一次 rect 读取；差分阈值（>2px）、150ms 去重、800ms 帧窗语义不变。宿主无 `ResizeObserver`（切片沙箱 / 旧内核）时回退原 250ms 轮询（rAF 帧内 + 采集拍）。不新增全局 `resize` 监听。面板开合按钮（`terminal-toggle` / `side-pane-toggle`）按元素缓存（`isConnected` 失效才重查），每拍只读 `data-state` 属性（`getAttribute` 不触发布局）。
   - 开合双信号 150ms 去重、开合后 800ms 帧窗；输出 open/panelPx/switches/switchP95/guardHits。
   - 回前台＝`visibilitychange`＋window blur/focus，500ms 去重；`hiddenMs` 在 visible 时结算；800ms 帧窗；首次 focus（无前置 blur）不算回前台。
   - `hasFocus()` 与 `visibilityState` 分开呈现；他窗/他 app/guest 不可区分即三态化，未知样本丢弃、不视为 false。
@@ -123,7 +126,7 @@
 |---|---|---|
 | `frame` | `{p50, p95, max, n}`（周期聚合） | `{windowMax, allTimeMax, hidden}` |
 | `longtask` | `{count, maxMs, totalMs}` | `{}` |
-| `laf` | `{ms}` | `{styleMs, scripts, invoker, src, sinceNotify/sinceFlush/sinceScroll/sinceCommit}` |
+| `laf` | `{ms}` | `{styleMs, scripts, invoker, src, sinceNotify/sinceFlush/sinceScroll/sinceCommit}`；2026-12-04 起明细级长帧（≥100ms）的 ctx 另带 `fn` / `type`（最贵脚本函数名 / 触发类型，持久日志归因用；正则不合规时缺席） |
 | `dom` | `{domCount, domPeak, heapMB}` | `{}`（heapMB 不支持为 null） |
 | `scroll` | `{p95, max, events}` | `{mismatch, duringLoadOlder}` |
 | `input` | `{lag}` | `{}`（不携带任何按键信息） |
@@ -158,13 +161,13 @@
 
 | ID | 通过条件 | 级别 |
 |---|---|---|
-| P01 | 30s 真实时间窗在 60/120/144/240Hz 下正确；ring 有界 7200（30s×240Hz）；hidden/睡眠暂停不计长帧、恢复重建基线；stop 后无自续链（双 rAF 检出）；空载退避：无消费者且 5s 无交互时 rAF 停排、交互/面板打开/采集拍兜底立即恢复且恢复首帧不记伪长帧 | VM＋真 |
+| P01 | 30s 真实时间窗在 60/120/144/240Hz 下正确；ring 有界 7200（30s×240Hz）；hidden/睡眠暂停不计长帧、恢复重建基线；stop 后无自续链（双 rAF 检出）；空载退避：无消费者且 5s 无交互时 rAF 停排、交互/面板打开/采集拍兜底立即恢复且恢复首帧不记伪长帧；**补丁开启不构成帧链消费方**（2026-12-04：patches 全开 + 指标关 + Tooltip/面板关 → 链停排）；快照带 `longTask.sinceStart` / `laf.sinceStart` 累计且不随采集拍清零 | VM＋真 |
 | P02 | 提交序号同值不计、跨 pane 身份隔离、draft 占位不占桶、多窗不串计数 | VM |
 | P03 | longtask≥50 与 LoAF≥100 真实 EntryType 归因；未知 type → supported=0 显「未支持」，缺失显未知不显 0 | VM＋真 |
 | P04 | 滚动 200ms 窗、插件自身 UI 排除、选择器失配单列；输入 IME 只计时间不读字符、非输入面不计、不干扰交互 | VM＋真 |
 | P05 | 多会话 LRU 5 桶、DOM 低频与成本闸、切换 2s/30s 真实窗口、冻结零 DOM 扫描、A→B→A 合并 | VM |
 | P06 | 差分只认「更小的行 id + 锚行下移」，向上滚动与切会话不误记；包装记录 resolve 无变化 / reject / 首次 / 显式参数分类正确，且保留 this / Promise / 异常 | H＋真（差分的滚动 / 补页真机场景未验） |
-| P07 | 侧栏开合与回前台双信号去重、420/700ms 策略独立、focus 与 hidden 分歧三态、标记缺失 detected=false | VM |
+| P07 | 侧栏开合与回前台双信号去重、420/700ms 策略独立、focus 与 hidden 分歧三态、标记缺失 detected=false；RO 在场时宽度变化经 ResizeObserver 入样本且采集拍不再逐拍 rect 轮询、RO 缺席回退轮询、stop disconnect RO、按钮按缓存读属性 | VM＋真 |
 | P08 | 浏览器选中/隐藏 tab/其他 webview/无焦点四态；稳定组排除 3s 回前台与 30s 同窗切换；旧样本 null；LoAF 不归 guest | VM＋真 |
 | P09 | T1 字段 schema、自有任务不入明细不计数、0 条不冒充无卡顿（`supported`/`lost` 分列）；包装语义面归 perf-patches §H | VM |
 

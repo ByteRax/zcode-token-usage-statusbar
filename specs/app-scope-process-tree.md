@@ -65,7 +65,7 @@
 - 不用 nstat 私有接口或原生模块替代 nettop；不借用宿主包里其它插件自带的 FFI 原生模块。
 - 不在请求层包宿主 `session.webRequest` / 全局 `fetch` 估字节（§2 不变量 6；Chromium 的 webRequest 也不给字节数）。
 - Windows / Linux 的进程级网络与 GPU 不实现。
-- 插件范围（`*:plugin`）的口径不变：网络仍是自有请求层字节，磁盘 I/O 在 macOS 上仍 `unavailable`（本批只做应用范围）。
+- 插件范围（`*:plugin`）的口径不变：网络仍是自有请求层字节，磁盘 I/O 在 macOS 上仍 `unavailable`（本批只做应用范围）。**Windows 插件范围**（CPU / 内存 / 进程数 / 磁盘 I/O）已于 2026-12-04 批补齐——`GetProcessTimes` / `GetProcessMemoryInfo` / `GetProcessIoCounters` 内嵌 Python 助手，口径与平台能力见 [resource-metrics.md](resource-metrics.md) §4「插件范围平台差异」；本文的应用范围 Windows 结论不变（§5：进程树不可用、磁盘 I/O `no-process-io`、GPU `no-attribution`，本文不因插件范围的进展改判）。
 
 ## 7. 验收
 

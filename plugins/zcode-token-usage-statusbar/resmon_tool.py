@@ -271,7 +271,11 @@ def log_summary(runtime):
 
 
 def log_category_counts(runtime):
-    """最近 N 行按类别计数；只回显类别名与计数，不回显原始行。"""
+    """最近 N 行按类别计数；只回显类别名与计数，不回显原始行。
+
+    持久日志是文本行（2026-12-04 前 JSON 解析恒落 not-json）：`evt <kind> at=HH:MM:SS …` 类别取
+    kind（mask 后回显），`patch <id> <state>` 记为 patch；JSON 行（旧格式）兼容读 k/cat/category；
+    两者都不是记 other。"""
     log_dir = runtime / "resmon-log"
     try:
         files = sorted((p for p in log_dir.iterdir() if p.is_file()),
@@ -292,16 +296,25 @@ def log_category_counts(runtime):
             if total >= LOG_TAIL_LINES:
                 break
             total += 1
-            category = "unknown"
-            try:
-                record = json.loads(line)
-                if isinstance(record, dict):
-                    for key in ("k", "cat", "category"):
-                        if isinstance(record.get(key), str) and record[key]:
-                            category = mask(record[key])
-                            break
-            except ValueError:
-                category = "not-json"
+            category = None
+            stripped = line.strip()
+            if stripped.startswith("evt "):
+                kind = stripped[4:].split(" ")[0]
+                category = mask(kind) if kind else "unknown"
+            elif stripped.startswith("patch "):
+                category = "patch"
+            else:
+                try:
+                    record = json.loads(line)
+                    if isinstance(record, dict):
+                        for key in ("k", "cat", "category"):
+                            if isinstance(record.get(key), str) and record[key]:
+                                category = mask(record[key])
+                                break
+                except ValueError:
+                    category = None
+                if category is None:
+                    category = "other"
             counts[category] = counts.get(category, 0) + 1
     return total, counts
 

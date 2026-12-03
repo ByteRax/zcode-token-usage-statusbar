@@ -466,7 +466,7 @@ test('状态呈现：— / 不适用 / 共享进程 / 过期灰显 / ≈估算 /
   ctx.zuRcTipShow(ctx.document.querySelector('.zu-rc-root'), 'electron', '', true);
   h = body(ctx).innerHTML;
   assert.ok(h.indexOf('（部分）') >= 0, '网络 partial 标注');
-  assert.ok(h.indexOf('本平台没有按进程读磁盘 I/O 的接口') >= 0, '不可用显原因');
+  assert.ok(h.indexOf('没有按进程读磁盘 I/O 的实现') >= 0, '不可用显原因');
   assert.ok(h.indexOf('部分覆盖') >= 0, 'partial 子行标注');
 });
 

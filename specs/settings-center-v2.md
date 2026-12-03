@@ -13,7 +13,7 @@
 ### 2.1 居中容器与视口安全区
 - DOM 拓扑：document 级单例遮罩 `.zu-settings-backdrop` 与当前活动实例的 `.panel.zu-settings.zusage-panel` 同级直挂 `document.body`，打开时将遮罩插入活动 `panel` 正前方（`panel.parentNode.insertBefore(backdrop, panel)`）。
   - 两者共享层级 `z-index: var(--zu-ui-z-popover, 2147483646)`，确保 `panel` 恒在遮罩之上，且两者恒在所有 `z-modal`（`2147483647`）插件自有子弹窗（`zuConfirm`/`.zu-compact-dlg`、`.zu-mp-ov`、`.zu-rot-pk-dlg`、`.zu-qd-dlg`、`.zu-ud-dlg`、`.zu-pet-lib-dlg`、`.zu-pico-ov`、`.zusage-enhance-full`）之下。
-  - `panel` 维持 `document.body` 直接子元素身份，不破坏依赖 `body.children` 查找 `.zusage-panel` 的既有契约。
+  - `panel` 维持 `document.body` 直接子元素身份，不破坏依赖 `body.children` 查找 `.zusage-panel` 的既有契约；但**只在打开期间在文档里**——关闭态整树脱离文档（§4「关闭态脱离文档」）。
 - 尺寸与边距公式（全部由 CSS 计算，不读状态条或输入框矩形）：
   - 横向边距：`W >= 720` 时每侧 `24px`；`W < 720` 时每侧 `12px`。面板宽 `P = min(920px, max(0px, W - 2 * padX))`。
   - 纵向基础边距：`H >= 600` 时上下各 `40px`；`360 <= H < 600` 时上下各 `32px`；极矮视口 `H < 360` 时收敛为上下各 `12px` 并直接将 `--zu-set-top-safe` 固定为 `12px`，确保标题栏关闭按钮与底栏始终可达、不设置导致视口溢出的固定 `min-height`。
@@ -44,7 +44,7 @@
 - 作用域：外层 IIFE 内的 document 级单例，维护 `{ ownerId, gen, panel, gear, close, syncViewport, syncTheme, isSuspended, isModal }`，每 renderer/document 至多一套活动设置窗与遮罩。
 - 跨分栏切换：其他分栏请求打开时，先对旧 owner 执行完整的 `close(false, "owner-switch")` 清理事务，再激活新 owner；不在实例间复制私有状态，不因新数据帧抢占 owner。
 - 统一打开入口 `openSettings(opts)`：收编全部 8 处入口（齿轮点击、`chip.__zuOpen`/右键、`zuAhOpenCurrentSettings`、`openEnhSettings`、`openMascotSettings`、`zuQdIoObj.openSettings`、`openAcThresholdSettings`、`zuRcTipOpenSettings`）：
-  - 维持「先 `.open` → `sysmonWantRecalc()` → `try syncPanel()`」顺序；若 `syncPanel()` 抛错，走完整 `closeSettings(false, "open-error")` 回滚，不留半开面板、遮罩或孤儿监听。
+  - 维持「先挂回 `body`（关闭态面板不在文档，`!panel.parentNode && !panel.parentElement` 才补挂）→ 先 `.open` → `sysmonWantRecalc()` → `try syncPanel()`」顺序；若 `syncPanel()` 抛错，走完整 `closeSettings(false, "open-error")` 回滚，不留半开面板、遮罩或孤儿监听。
   - 普通打开（未指定 `section`）保留待重启红点自动落 `"update"` 并 `ackUpdateDots()`；显式指定 `section`（如账号管家、宠物、提示词增强、自动压缩阈值、额度明细）直接落目标分区。
 
 ### 3.2 模态交互、焦点与子弹窗优先级
@@ -58,7 +58,7 @@
   - **导航方向键（`ArrowUp`/`ArrowDown`/`Home`/`End`）**：仅当焦点在 `.zu-settings-nav` 内可见 `.zu-navitem` 上时在可见导航项间循环，不干扰表单输入与 IME。
   - **宿主授权临时让位（`qdGrantBusy`）**：调用 `zuSettingsCoord.setSuspended(ownerId, true)` 同时隐藏遮罩与面板并暂停焦点陷阱，授权回执后恢复。
 - 移动远控模式（`mobileMode === true`）：复用同一居中响应式布局，但不强制挂桌面模态遮罩（`aria-modal="false"`），保留原非模态外点关闭与 `supportsFeature` 能力门控。
-- 关闭与焦点恢复：`closeSettings(restoreFocus, reason)` 幂等执行全部资源清理（账号管家退订、提示词测试取消、额度排序复位、轮播/宠物预览停止、采样重算、移除 `.open`、通知协调器隐藏遮罩并解绑键盘/resize/ResizeObserver），仅当 `restoreFocus !== false` 且 `previousPanelFocus`（回退 `gear`）仍连接且可见（兼容 `position: fixed` 入口）时恢复焦点。
+- 关闭与焦点恢复：`closeSettings(restoreFocus, reason)` 幂等执行全部资源清理（账号管家退订、提示词测试取消、额度排序复位、轮播/宠物预览停止、采样重算、移除 `.open`、复位 `qdGrantBusy` 让位期的 `display:none`、把面板整树从文档摘除、通知协调器隐藏遮罩并解绑键盘/resize/ResizeObserver），仅当 `restoreFocus !== false` 且 `previousPanelFocus`（回退 `gear`）仍连接且可见（兼容 `position: fixed` 入口）时恢复焦点。
 
 ## 4. 生命周期、性能与清理登记
 
@@ -66,3 +66,9 @@
 - **零逐帧几何**：从 `12-instance-mount-and-boot.js` 的 `track()`（含 compact 早退分支与正常帧尾）彻底移除设置定位调用，并从 `cardMode` 空闲门放行条件中移除 `!panel.classList.contains("open")`（保留 `!subPopOpen() && !morePanel.classList.contains("open")`）。
 - **事件驱动测量**：仅在打开与 `window.resize` 时执行标题栏探测与视口同步，`ResizeObserver`（rAF 合并）与内容 `scroll` 仅更新三档断点与溢出渐隐（不重跑 `detectTitlebarSafe`）；关闭后移除 `resize` 监听、`ResizeObserver` 与在途 `rAF`，100 次开关净增资源为 0。
 - **自有遮罩九处登记对称**：`.zu-settings-backdrop` 同步登记到 `00-ui-a` `ZU_UI_ROOTS`、`00-boot` 启动自清、`06` 独立 `no-drag` 规则、`10` `isOwnOverlay`、`10` `OWN_LAYER_SEL`、`08` `tipOutsideDown`、`05-perf-observe` `ZU_PERF_OWN_UI_SEL`、`12` `dispose`/`disposeOverlay` 以及本规格；同时补齐 `09` 外点白名单与 `08` 中遗漏的 `.zu-pico-ov`。
+- **关闭态脱离文档（挂载契约）**：面板子树只在打开期间是文档节点——`spawnInstance` 创建后不挂载；打开瞬间由 `openSettings`（`!panel.parentNode` 时 `document.body.appendChild(panel)`）挂回 `body` 末尾再置 `.open`；关闭（`closeSettings` 全部调用路径：齿轮 toggle、✕、Esc、owner-switch、宿主模态/原生设置页、dispose）在移除 `.open` 的同一处把面板整树摘离文档。约束：
+  - 只改挂载关系，不改任何 sync / tick 函数的调用时机——关闭态下它们照常对脱离子树跑（`querySelector` / `classList` / 属性读写对脱离节点同样成立；`syncUpdate` 关闭态副作用如红点亮起后预取更新日志保持原样）；关闭态面板 `display:none` 与脱离文档对外部测量同为 0 尺寸，读数行为不变。
+  - 「打开瞬间按内容自然高锁定高度」等几何读数都发生在挂回之后（`syncPanel` → `syncSettingsViewport` 链序不变）；遮罩由 `zuSettingsCoord.ensureBackdrop` 在已挂回的面板正前方插入，拓扑与 §2.1 一致。
+  - 事件委托不变：全部监听在 `buildPanel` 期绑一次，挂回/摘除不重建节点、不重复绑定。
+  - 全局 `.zusage-panel` 查询（05-perf-observe、05-resmon-tooltip、05-resmon-zz-boot、05-prompt-suggester）与 `00` 启动自清都只认 `.open` 态或在档节点，关闭态查不到面板不改变任何判定；面板挂回/摘除各是一次 `body` childList 变更，`hcObserver`（body 直属子节点）消费幂等，不形成自触发循环。
+  - 回归锁：`tests/overlay-panel-detach.test.cjs`（创建/打开/关闭/dispose 的文档归属与单次触发、`zusage3.sec` 持久化）。

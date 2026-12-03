@@ -73,7 +73,7 @@ class Element {
   getBoundingClientRect() { return { top: 600, bottom: 650, left: 20, right: 520, width: 500, height: 50 }; }
 }
 
-function harness({ quotaOn = true, prefs = {} } = {}) {
+function harness({ quotaOn = true, prefs = {}, noResizeObserver = false } = {}) {
   const window = new Element(), body = new Element('body'), root = new Element('html');
   Object.assign(window, { innerWidth: 1000, innerHeight: 800 });
   /* 开关真值来自主进程推送的插件状态（config.json quota_enabled），不是 localStorage；
@@ -86,12 +86,15 @@ function harness({ quotaOn = true, prefs = {} } = {}) {
     querySelectorAll: selector => selector.startsWith('textarea,') ? panes : [],
     elementFromPoint: () => panes[0] || body });
   const timers = new Map(), frames = new Map(), observers = []; let id = 0;
+  /* ResizeObserver 桩（额度 chip 测量签名缓存验收用）：记录实例供测试手动触发/断言断开；
+   * 真浏览器回调按帧异步交付，这里由 fireResize 显式驱动。旧用例不构造它，行为不变。 */
+  const resizeObservers = [];
   /* v251：localStorage 桩改 map 承载，prefs 可预种子渲染端展示偏好（如 zusage3.quotaRemain）；
    * 空表行为与旧桩一致（getItem 缺失返回 null）。
    * v440：默认种子 tipHoverMs=0（本夹具各用例直呼 mouseenter 验开门后行为；悬停门槛链
    * 本体由 overlay-tip-activation.test.cjs 锁定，显式传 prefs 可覆盖回生产默认）。 */
   const lsStore = new Map(Object.entries({ 'zusage3.tipHoverMs': '0', ...prefs }));
-  const sandbox = vm.createContext({ window, document, console, innerHeight: 800, innerWidth: 1000,
+  const sandboxObj = { window, document, console, innerHeight: 800, innerWidth: 1000,
     location: { href: 'file:///fixture' },
     /* v349 规则 18b：heavy() 的跳拍降频按 perfMs()（沙箱没有 performance 时回落 Date.now()）计单拍
      * 成本，≥16ms 就把之后 600ms 内的对账拍全部早退。冷进程启动阶段那一拍偶发超 16ms，紧接着的协调器
@@ -111,7 +114,16 @@ function harness({ quotaOn = true, prefs = {} } = {}) {
       observe(target, options) { this.target = target; this.options = options; this.connected = true; }
       disconnect() { this.connected = false; }
     },
-  });
+    ResizeObserver: class {
+      constructor(fn) { this.fn = fn; this.targets = new Set(); this.connected = false; resizeObservers.push(this); }
+      observe(target) { this.targets.add(target); this.connected = true; }
+      unobserve(target) { this.targets.delete(target); }
+      disconnect() { this.targets.clear(); this.connected = false; }
+    },
+  };
+  /* noResizeObserver：模拟没有 ResizeObserver 的宿主（旧内核 / VM）——额度测量与 track 各走自己的降级路径 */
+  if (noResizeObserver) delete sandboxObj.ResizeObserver;
+  const sandbox = vm.createContext(sandboxObj);
   const executable = source.replace(/\}\)\(\);\s*$/, 'window.quotaTest = { instances: function() { return instances; }, state: function() { return state; } };})();');
   function inject() { window.__zusageOverlay = false; vm.runInContext(executable, sandbox); }
   function tick() { for (const t of [...timers.values()]) if (t.interval && (t.ms === 600 || t.ms === 500)) t.fn(); }
@@ -163,7 +175,11 @@ function harness({ quotaOn = true, prefs = {} } = {}) {
   function frame() {
     for (const [id, fn] of [...frames]) { frames.delete(id); fn(); }
   }
+  function fireResize(target) {
+    for (const ro of [...resizeObservers]) if (ro.connected && ro.targets.has(target)) ro.fn([{ target }], ro);
+  }
   return { window, body, sandbox, inject, tick, boot, pumpTimers, buildComposer, payload, chipOf, liveOf, tipEl, mutate, observers, lsStore, frame,
+    resizeObservers, fireResize,
     setViewport(w, h) { sandbox.innerWidth = w; sandbox.innerHeight = h; window.innerWidth = w; window.innerHeight = h; } };
 }
 module.exports = { harness, Element, source };

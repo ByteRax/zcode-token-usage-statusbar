@@ -531,6 +531,80 @@ class DoctorTests(unittest.TestCase):
         tool = load_module("doctor_release_tool", ROOT / "release_tool.py")
         self.assertIn("plugins/zcode-token-usage-statusbar/commands/zusage-doctor.md", tool.NAMES)
 
+    # ---------- 开发部署备份积压提示（specs/zusage-doctor.md 检查项「开发部署备份」）----------
+
+    def _mk_backup(self, name, size=1024):
+        path = self.runtime / name
+        with path.open("wb") as handle:
+            handle.truncate(size)   # 稀疏即可，测试只关心 stat 出的 size
+            handle.write(b"\0")
+        return path
+
+    def _dev_backup_name(self, i):
+        # 严格形状：.pre-<原因>-<YYYYMMDD>-<HHMMSS>-<运行清单内的文件名>（时间取 2025 年，恒超 24 小时）
+        return f".pre-dev-20251201-{i:06d}-overlay.js"
+
+    def test_backup_backlog_hint_appears_above_threshold_and_keeps_counts_neutral(self):
+        for i in range(INSTALLER.DOCTOR_BACKUP_COUNT_HINT + 1):
+            self._mk_backup(self._dev_backup_name(i))
+        report, counts = self.run_doctor()
+        line = self.assertLine(report, "INFO", "开发部署备份")
+        self.assertIn(str(INSTALLER.DOCTOR_BACKUP_COUNT_HINT + 1) + " 个", line)
+        self.assertIn("--prune-backups", line, "给出清理预览命令")
+        self.assertIn("--dry-run", line)
+        self.assertIn("deploy_hot.py", line, "注明这是开发部署用的仓库脚本")
+        self.assertIn("Release", line, "说明普通用户装的是 Release 包没有这个脚本")
+        self.assertNotIn("开发部署备份", "".join(self.actions(report)), "[INFO] 不进建议动作")
+
+    def test_backup_info_line_does_not_count_into_ok_warn_fail(self):
+        for i in range(INSTALLER.DOCTOR_BACKUP_COUNT_HINT + 1):
+            self._mk_backup(self._dev_backup_name(i))
+        _report, with_hint = self.run_doctor()
+        (self.runtime / self._dev_backup_name(0)).unlink()   # 回到阈值内：提示行消失
+        _report, without_hint = self.run_doctor()
+        self.assertEqual(with_hint, without_hint, "[INFO] 不进统计字典：有无提示行计数完全一致")
+
+    def test_backup_backlog_within_threshold_has_no_line(self):
+        for i in range(INSTALLER.DOCTOR_BACKUP_COUNT_HINT):
+            self._mk_backup(self._dev_backup_name(i))
+        report, _counts = self.run_doctor()
+        self.assertNotIn("[INFO]", report, "阈值内不出这一行")
+
+    def test_backup_size_alone_can_trigger_the_hint(self):
+        self._mk_backup(self._dev_backup_name(0), size=INSTALLER.DOCTOR_BACKUP_BYTES_HINT + 1024)
+        report, _counts = self.run_doctor()
+        self.assertLine(report, "INFO", "开发部署备份", "1 个")
+
+    def test_backup_hint_thresholds_are_pinned_to_the_spec(self):
+        # specs/zusage-doctor.md「开发部署备份」：数量 ≤ 30 且合计 ≤ 32 MiB 时不出这一行。
+        # 上面几条夹具都按常量推导阈值（常量被改小或改大它们照样绿）——这里钉住常量本身。
+        self.assertEqual(INSTALLER.DOCTOR_BACKUP_COUNT_HINT, 30)
+        self.assertEqual(INSTALLER.DOCTOR_BACKUP_BYTES_HINT, 32 * 1024 * 1024)
+
+    def test_backup_scan_counts_only_strict_shapes(self):
+        # 命名不合严格模式的一律不计：无时间戳、时间戳只有 HHMMSS、文件名不在运行清单、无文件名段、目录
+        extras = [".pre-ack-hardening-023754-runtime_lock.py",
+                  ".pre-glr-162358-model-puller.cjs",
+                  ".pre-lockwin-180220-renderer_bridge.py",
+                  ".pre-issue255-syntax-check-20261107-144438",
+                  ".tmp-leftover"]
+        for name in extras:
+            self._mk_backup(name)
+        (self.runtime / ".pre-dev-20251201-000000-zusage.py").mkdir()
+        report, _counts = self.run_doctor()
+        self.assertNotIn("[INFO]", report, "只有严格命名的备份才计入，5+1 个都不超阈值也不计")
+
+    def test_backup_scan_degrades_silently_on_oserror(self):
+        for i in range(INSTALLER.DOCTOR_BACKUP_COUNT_HINT + 5):
+            self._mk_backup(self._dev_backup_name(i))
+        report, counts = self.run_doctor()
+        self.assertIn("[INFO] 开发部署备份", report)
+        with mock.patch.object(INSTALLER.os, "scandir", side_effect=PermissionError(13, "no access")), \
+                mock.patch.object(INSTALLER.os, "listdir", side_effect=PermissionError(13, "no access")):
+            report, after = self.run_doctor()
+        self.assertNotIn("开发部署备份", report, "任何 OSError 静默降级：不出这一行")
+        self.assertEqual(counts, after, "降级不影响其余体检项")
+
 
 if __name__ == "__main__":
     unittest.main()

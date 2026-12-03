@@ -207,8 +207,9 @@ function zuRcStorePublish(key, sample)  // 渲染端本地发布（观测模块�
 function zuRcStoreSubscribe(fn)         // 每次入库 / 发布 / 配置变化后回调（无参，须廉价）
 function zuRcStoreUnsubscribe(fn)
 function zuRcStoreNotify(kind)          // kind ∈ frame | local | cfg
-function zuRcStoreEventPush(rec)        // 有界事件时间线（旧→新），rec 见 perf-observe.md
+function zuRcStoreEventPush(rec)        // 有界事件时间线（旧→新），rec 见 perf-observe.md；容量（ZU_RC_EVENT_MAX=200）溢出逐条计数
 function zuRcStoreEvents()              // 时间线只读视图
+function zuRcStoreEventDropped()        // 本代际事件环溢出丢弃条数（累计只增；dispose 清零）；日志状态行「事件环丢弃 N」
 function zuRcStorePerf()                // 最近一次 zuPerfSnapshot() 的缓存 | null
 function zuRcStoreHasV2()               // 是否收到过 V2 帧
 function zuRcStoreV1Frame()             // V1 sysFrame（顶栏 / Tooltip 读卷表用）
@@ -242,12 +243,13 @@ function zuRcStoreDispose()
 function zuPerfStart(opts)     // 幂等；opts = { collectSec, warnMs, badMs, observations: {…15 键} }
 function zuPerfStop()          // 幂等；撤 observer / rAF / 监听 / hook，清 ring
 function zuPerfSync()          // 读 zuRcCfg() 与总开关决定 start/stop（配置变化、帧到达时调用）
-function zuPerfSnapshot()      // 纯数据快照（perf-observe.md §E）
+function zuPerfSnapshot()      // 纯数据快照（perf-observe.md §E）；2026-12-04 起 longTask/laf 带 sinceStart 累计
 function zuPerfMark(name, ms)  // 插件自身任务插桩；永不抛
 function zuPerfTimerRecord(rec) // T1 定时器归因记录（补丁模块调用）：rec = { t, mt, ms, interval, name, loc, kind? }，存最近 10 条进 snapshot.timer.detail；interval / name / loc 映射到明细的 delay / src / invoker（interval 非有限数记 null，不落 0）；kind ∈ timeout | interval（缺席按 timeout）
 ```
 
 - 快照 `timer`：T1 未启用或观测关闭为 `null`；启用时 `{ supported, lost, epoch, count, max, detail }`——`supported` 取自补丁分片的只读 `zuPatchTimerProbeState()`（已装 true / 没装上 false；探测缺席或抛错按 false），`lost` = 包装曾被宿主替换。
+- 快照累计口径（2026-12-04）：`longTask.count/max/totalMs` 与 `laf.count/max` 是**采集拍周期值**（每拍清零）；同对象新增 `longTask.sinceStart = { count, max, totalMs }` 与 `laf.sinceStart = { count, max }` = 自本次挂载以来的累计，只增不清、stop/start 重置；消费方（报告 / 日志）写「本周期」与「以来累计」两种口径，不混用。
 
 - 每 Renderer 至多一条 PerformanceObserver（同实例两次 `observe`：`longtask` 与 `long-animation-frame`）、至多一条 rAF 链。
 - 每个 `collectSec` 经 `zuRcStorePublish` 发布 `performance:electron` 与 `performance:plugin` 样本，事件经 `zuRcStoreEventPush` 入时间线。
@@ -259,7 +261,9 @@ function zuPerfTimerRecord(rec) // T1 定时器归因记录（补丁模块调用
 function zuPatchInstall(spec)      // { patchId, owner, target, method, wrapperFactory, identityCheck, dependencies }
 function zuPatchRestore(patchId)   // 仅 target[method] === 自己的包装时还原
 function zuPatchRestoreAll(reason) // dispose / 热重载 / 关总开关 / 一键还原
-function zuPatchStatus()           // [{ patchId, requestedEnabled, appliedState, reason, appliedAt }]
+function zuPatchStatus()           // [{ patchId, requestedEnabled, appliedState, reason, appliedAt, hint? }]
+function zuPatchProbe(patchId)     // → { patchId, applicable: true|false|null, detail }：只读适用性探测（不安装、不包装、不写属性、不改配置）
+function zuPatchProbesAll()        // → [{ patchId, applicable, detail }]：全部补丁 id 逐项探测；触发点仅设置页补丁分区渲染与门面按需调用
 function zuPatchSync()             // 读 zuRcCfg() 与冲突态，逐项安装 / 还原
 function zuPatchExternal(signals)  // 外部 lagfix 检测结果 → 冲突态（fail-closed）
 function zuPatchConflict()         // → null | { since, signals:[…] }
@@ -272,7 +276,7 @@ function zuPatchTimerProbeState() // → { installed, lost }：T1 包装当前�
 function zuPatchTakeStoreDirty() // 读并清「store 可能已换代」脏标记；门面据此强制重跑 zuPatchSync
 ```
 
-`appliedState` ∈ `off | applied | deferred | conflict | unverified | hostReplaced | selfDisabled`。期望（配置）与实际（Registry）分离。
+`appliedState` ∈ `off | applied | deferred | conflict | unverified | hostReplaced | selfDisabled`。期望（配置）与实际（Registry）分离。`zuPatchStatus()` 每行另带可选 `hint` 分类码（`self-noop | self-disabled | host-version-missing | host-unregistered | experimental | patch-unverified | ""`，门开着为空串；判定优先级与验收路径见 perf-patches §D），是稳定枚举不是文案——设置页负责经 `L()` 映射，旧消费方不读该字段不受影响。`applicable === false` 的补丁在设置页写明「当前 ZCode 没有这项优化作用的目标」；真机只读探针走 `window.__zusageRc.patchProbes()`。
 
 **外部包装的 fail-closed**：安装链每次包装目标前自检——目标对象或当前函数值上带 `__lagfix*` 自有属性（上游 lagfix 的包装标记）、或 `window.setTimeout/setInterval` 非原生且不是本插件 T1 的包装 → 该补丁 `conflict`、不叠加，并把信号喂 `zuPatchExternal`。本插件自己创建的每个包装都记入 `ZU_PATCH_OWN_WRAPS`（WeakSet）：快照漂移判定只对「快照与当前值都不是本插件包装且不相等」报 `wrap-replaced`，本插件正常退场（restore）只刷新快照、不报信号，冲突态随信号消失自愈。
 
@@ -309,6 +313,8 @@ function zuRcLagfixDetect()          // 外部 lagfix 信号并集 → null | { 
 function zuRcConflictHtml(signals)
 ```
 
+**报告只读快照的真实形状**（2026-12-04 起，锁定用例 `tests/overlay-resmon-report.test.cjs` 夹具即此形状）：`snap.dom` 是对象 `{ count, peak, heapMB, turns }`（不再是裸数字）；LoAF 上下文计数在 `laf.ctxCounts`；补页历史在 `snap.older.events`（明细条目 `{ t, mt, ms?, ok?, rowsBefore?, rowsAfter?, trigger?, prepend?, px? }`）；会话桶 `visible`、浏览器 `focus`/`webview`、面板 `open`/`detected` 是 `1/0/null` 三态数字，报告端按三态渲染（1↔Y、0↔N、null↔未知），不做 `=== true` 比对。插件版本读 `__zusagePluginState.version`、缺席回退 `currentVersion`（plugin-updater.cjs 推送键），两者都截 32 字符。Long Task / LoAF 行同时写「本周期」（采集拍清零）与「以来累计」（`sinceStart`，缺席时如实只写本周期）。资源监控自身开销段在合计之外，把 P95 超过「普通 UI 更新 P95 <4ms」目标的自有任务逐个单列（只陈述数值，不归责）。补丁行在 `reason` 之后附条目自带 `hint` 字符串（`typeof === "string"` 守卫、截 80，字段缺席不占位）。
+
 **「恢复默认设置」的重置范围**（2026-11-30 修复）：`zuRcSetResetPatch()` 只把资源中心自己的 V2 配置写回默认；总开关 `enabled` 与状态条「系统状态」格共用的 V1 键（00 分片 `normalizeSysmonCfg` 归一的那一组：`format`、`intervalMs`、`diskIntervalMs`、`warnColors`、`projectVol`、`systemVol`、六个资源阈值，以及 `metrics` 的 CPU / 内存 / 存储三个显示开关）沿用当前生效值。补丁快照 `customPatchSnapshot` 属于资源中心自己的 V2 配置，随重置回到默认（全关）——`zuRcSetCfg` 在离开 custom 时，调用方显式带了快照对象就以它为准；没带才把当前补丁选择存进快照（此前无条件存，重置与「一键还原新增宿主补丁」显式带来的全关快照被它盖掉，切回自定义会把已清掉的补丁选择恢复出来）。此前把整份 `zuRcDefaultCfg()` 原样写入——重置一次就把总开关关掉、把状态条那一格的间隔与阈值一并打回默认，与设置行的文案相反。回归锁在 `tests/overlay-resmon-settings.test.cjs`（用 00 分片的真实 `normalizeSysmonCfg`，同名替身会把这条链盖住）。
 
 **挂载态对账已删除**（2026-11-29）：原先的 `zuRcMountSync()` 在顶部组件挂载态变化时调 `syncSysmonChip()`，保证「顶部组件与旧位置系统状态格恒恰好一个在显示」。两套改成各自独立开关、并行显示之后，状态条那一格不再看顶栏有没有挂上，这段整体删除；`zuRcOnFrame` / `zuRcTick` 也不再调它。
@@ -338,7 +344,7 @@ function zuRcConflictHtml(signals)
 | `resmon-probe-cancel` | `{}`（其它字段一律忽略） | `{ ok, cancelled:true }` 或 `{ ok:false, error:"no probe in flight" }` | 手动取消（`plans/03`「有超时/取消」）。只作用于**发起请求的来源窗自己**的在途探针（按窗口 id 隔离，取消不到别的窗）：杀子进程，并让在途的 `resmon-probe` 立即回 `cancelled`；之后才到的子进程回调丢弃。在途表每窗至多一项、结算即删。杀失败不回滚取消结论：子进程最晚在总预算内自行结束 |
 | `resmon-caps` | `{}` | `{ ok, caps, log }`；采样器未加载时 `{ ok:false, error }` | 渲染端如实提示需完全重启 |
 
-渲染端调用纪律：每个调用带超时兜底（结算即清 + `unref`）、`stale()` 与移动模式下不发、dispose 后无在途回调残留；`resmon-log-append` 只转发数值 / 短原因码 / 匿名短名，批次有界。
+渲染端调用纪律：每个调用带超时兜底（结算即清 + `unref`）、`stale()` 与移动模式下不发、dispose 后无在途回调残留；`resmon-log-append` 只转发数值 / 短原因码 / 匿名短名，批次有界——渲染端每批上限 50 行（2026-12-04 起与主进程 `RESMON_LOG_MAX_LINES=50` 对齐，此前 20 行/拍），事件行带归因（`task` 的 `name`、`laf` 的 `style`/`scripts` 与明细级 `fn`/`type`；标识只在匹配 `^[A-Za-z_$][A-Za-z0-9_$]{0,63}$` 时写入），单行仍是可打印 ASCII ≤200 字符。
 
 探针的渲染端口径（设置「维护诊断 → 外部响应探针」）：忙态是模块级状态（`zuRcSetProbeBusy`），面板重渲染不丢——忙时「运行探测」禁用、「取消探测」可见，结算后复原；每次探测带序号，由取消或兜底结算的探测会作废自己的在途回执，迟到的结果不得覆盖「已取消 / 超时」。兜底时长由请求参数推导：`min(60s, 12 × timeoutMs + 20s) + 3s`（1000ms 档是 35 秒；原先写死 8 秒，会在窗口真卡顿时先于主进程报「超时」，恰好丢掉最该看的数）；主进程总预算先到期的回执（`probe timed out`）与渲染端兜底显示同一句「探测超时」。结果带本地时刻前缀，面板关了再开不会把旧读数当成现在的。取消：发出 `resmon-probe-cancel` 后**不回写结果**——探针回 `cancelled`、取消回 `cancelled:true`、或主进程答「没有在途探针」（已自行结束）三种都结为「已取消」；取消 1.5 秒无应答结为「已请求取消（主进程未应答）」；其它错误只提示「取消未生效」、保持忙态等探针自己结算。
 

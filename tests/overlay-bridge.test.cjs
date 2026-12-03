@@ -281,18 +281,36 @@ function instanceOf(h) { return h.window.bridgeTest.instances()[0]; }
 function turnRequests(h) {
   return (h.window.__zusagePluginRequests || []).filter(r => r && r.action === 'turn-text');
 }
-function toggleForceKmb(h, checked) {
-  const panels = [];
-  function visit(el) {
-    if (el.listeners.has('change')) panels.push(el);
-    for (const child of el.children) visit(child);
+/* ⚙ 面板关闭态不在文档（specs/settings-center-v2.md §4）：change 委托挂在面板上，先经统一打开入口把面板挂回 body 再派发。
+ * 本夹具的 querySelector 对未建树的子节点惰性返回合成节点（_lazy），状态条的宿主与齿轮都在这类合成节点下、不在
+ * children 树里——沿 children 与 _lazy 两条边递归找齿轮，再调它挂的 __zuOpenSettings（齿轮 click 处理器转调的同一函数；
+ * toggle:false 恒为「打开」）。面板在本夹具里不带 class 名，按它独有的 change 委托认领；已打开则直接复用（幂等）。 */
+function openSettingsViaGear(h) {
+  const opened = () => h.body.children.find(el => el.listeners && el.listeners.has('change'));
+  if (opened()) return opened();
+  const seen = new Set();
+  let gear = null;
+  function walk(el) {
+    if (!el || gear || typeof el !== 'object' || seen.has(el)) return;
+    seen.add(el);
+    if (el._lazy && el._lazy.has('.zu-gear')) { gear = el._lazy.get('.zu-gear'); return; }
+    (el.children || []).forEach(walk);
+    if (el._lazy) el._lazy.forEach(walk);
   }
-  visit(h.body);
+  [h.body, h.pane(), h.document && h.document.documentElement].forEach(walk);
+  assert.ok(gear && typeof gear.__zuOpenSettings === 'function', 'settings gear exposes the unified open entry');
+  assert.equal(gear.__zuOpenSettings({ toggle: false, focusOrigin: null }), true, 'unified open entry opens the settings center');
+  const panel = opened();
+  assert.ok(panel, 'opened settings panel is attached to body');
+  return panel;
+}
+function toggleForceKmb(h, checked) {
+  const panel = openSettingsViaGear(h);
   const target = new Element('input');
   target.classList.add('zu-force-kmb');
   target.checked = checked;
-  for (const panel of panels) for (const fn of panel.listeners.get('change')) fn({ target });
-  assert.ok(panels.length, 'settings change listener is mounted');
+  assert.ok(panel.listeners.get('change').length, 'settings change listener is mounted');
+  for (const fn of panel.listeners.get('change')) fn({ target });
 }
 /* 完成一轮 + 挂上 turn 容器 + 跑一次 0.5s 扫描：返回该容器的统计行 <p> */
 function completeTurn(h, store, tid = 'pt1', outputTokens = 1000) {
