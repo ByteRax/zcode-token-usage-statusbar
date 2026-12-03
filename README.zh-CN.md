@@ -32,42 +32,30 @@ A community toolkit for ZCode desktop: generation speed, token usage, context tr
 
 ### 安装方法
 
-复制下面这段话，直接发给 ZCode 就能自动完成安装或更新（GitHub 连不上时，它会自动改用国内源重试）：
+本项目通过独立的用户级全局技能 `zcode-statusbar-install`（安装到 `~/.zcode/skills/zcode-statusbar-install/`，Windows 为 `%USERPROFILE%\.zcode\skills\zcode-statusbar-install\`）完成安装与维护：它会先做 SHA256 自校验，再按官方安装器契约完成本机插件的安装、更新、修复、诊断或卸载，失败时原样转述并停止，不会自动重启 ZCode。
+
+复制下面这段话，直接发给 ZCode 即可安装技能并自动安装或更新插件：
 
 ```text
-请安装或更新 ZCode 插件 zcode-token-usage-statusbar，严格按下面三步做，不要另找安装方式：
+请安装或更新用户级技能 zcode-statusbar-install：从 ByteRax/zcode-token-usage-statusbar 的正式 Release 获取 zcode-statusbar-install-skill.zip、skill-bootstrap.py 与 zcode-statusbar-install-skill.manifest.json，按 docs/SKILL-INSTALL.md 核对版本与 SHA256，先校验再安装到 ~/.zcode/skills/；确认技能可用后，让它帮我安装或更新本机 ZCode 用量状态栏插件，按实际安装器输出核验，不要自动重启 ZCode，不要跳过错误。
+```
 
-1. 用 ZCode 自带的命令行添加市场并安装插件。调用方法：先设置环境变量 ELECTRON_RUN_AS_NODE=1，再运行 ZCode 的可执行文件，把安装目录里的 resources/glm/zcode.cjs 作为第一个参数。macOS 默认是 /Applications/ZCode.app/Contents/MacOS/ZCode 和 /Applications/ZCode.app/Contents/Resources/glm/zcode.cjs；Windows 上 ZCode.exe 与 resources\glm\zcode.cjs 在同一个安装目录，位置不固定时用 PowerShell 的 (Get-Process ZCode).Path 查到正在运行的 ZCode.exe。在这个命令行里依次执行：
-   plugins marketplace add "https://github.com/ByteRax/zcode-token-usage-statusbar#plugin-releases" --json
-   plugins install "zcode-token-usage-statusbar@zusage-marketplace" --scope user --json
-   第一条失败时（多半是 GitHub 连不上），把地址换成 https://gitcode.com/tanranran/zcode-token-usage-statusbar.git#plugin-releases-gitcode 重试，不用再问我。
-2. 运行 python3 "<第 1 步第二条命令输出里的 installPath>/overlay_install.py" install（解释器依次尝试 zcode-python、python3、python、py -3；机器没有独立安装 Python 时——Windows 上 python3/python 是静默失败、退出码 9009 的 Microsoft Store 存根且没有 py 启动器——只有宿主自带的 zcode-python 能跑通，此时直接运行 zcode-python "<installPath>/overlay_install.py" install）。
-3. 按第 2 步的输出提醒我：出现重启提醒时，提醒我完全退出 ZCode（从菜单或托盘退出，只关窗口不算）再重新打开；不要自动重启。
+如果本机已经装好 `zcode-statusbar-install` 技能，后续直接发送这句即可：
 
-任何一步失败都原样转述错误，不要跳过，也不要声称安装成功。
+```text
+请使用 zcode-statusbar-install 技能帮我安装或更新本机 ZCode 用量状态栏插件，按实际安装器输出核验，不要自动重启 ZCode，不要跳过错误。
 ```
 
 > **提示**：
-> - 国内源需要本机装有 [Git](https://git-scm.com/downloads)，且地址里的 `#plugin-releases` / `.git#plugin-releases-gitcode` 不能删。
+> - 国内镜像（GitCode）需要本机装有 [Git](https://git-scm.com/downloads)。
 > - 安装状态条会修改 ZCode 程序文件（`app.asar`），请确认信任本项目。**首次安装后必须完全退出 ZCode**（从菜单或托盘退出，只关窗口不算）再重开，才能看到状态条。
+> - 离线校验安装步骤、安全边界与命令行明细见[独立安装维护技能指引](docs/SKILL-INSTALL.md)与[用户指南](docs/user-guide.md#独立安装维护技能)。
 
 装完重启后如果没看到状态条，新开一个会话输入 `/zusage-doctor` 做只读体检，按提示修复即可；需要让 ZCode 帮忙排查时，可发送：
 
 ```text
 请排查 https://github.com/ByteRax/zcode-token-usage-statusbar 插件的状态条或工具栏 chip 未显示的原因，先检查插件启用状态、安装结果、实际加载路径及相关开关。修改客户端文件前先征求我确认；需要反馈时，整理脱敏后的复现步骤与诊断摘要，待我确认后再提交到 https://github.com/ByteRax/zcode-token-usage-statusbar/issues，不要上传凭据或完整本地日志。
 ```
-
-### 一句话安装维护技能（待发布）
-
-我们正在准备一个独立的用户级技能 `zcode-statusbar-install`（安装到 `~/.zcode/skills/`）：装好后，一句话就能让 ZCode 按官方安装器契约安装、更新、修复、诊断或卸载本插件，并逐步核验结果。资产尚未发布，下面提到的 Release 附件与引导文档链接都是发布后的形态，现在不可用；请继续使用上方的三步安装文案。
-
-正式发布后，把这段话发给 ZCode 即可（技能会先自校验再动手，失败时原样转述并停止，不会自动重启）：
-
-```text
-请安装或更新用户级技能 zcode-statusbar-install：从 ByteRax/zcode-token-usage-statusbar 的正式 Release 获取 zcode-statusbar-install-skill.zip 与 skill-bootstrap.py，按 docs/SKILL-INSTALL.md 核对版本与 SHA256，先校验再安装到 ~/.zcode/skills/；确认技能可用后，让它帮我安装或更新本机 ZCode 用量状态栏插件，按实际安装器输出核验，不要自动重启 ZCode，不要跳过错误。
-```
-
-离线校验安装步骤与边界说明见[独立安装维护技能指引](docs/SKILL-INSTALL.md)与[用户指南](docs/user-guide.md#独立安装维护技能)。
 
 ### 移动端远程控制页面
 

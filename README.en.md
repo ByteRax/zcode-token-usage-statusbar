@@ -29,42 +29,30 @@ The cover uses cropped screenshots from ZCode desktop. Interface labels in the l
 
 ### Installation
 
-Send this message directly to ZCode to install or update the plugin (if GitHub is unreachable, it retries automatically via the mirror):
+This project uses a standalone user-level skill `zcode-statusbar-install` (installed under `~/.zcode/skills/zcode-statusbar-install/`, or `%USERPROFILE%\.zcode\skills\zcode-statusbar-install\` on Windows): it verifies its own archive SHA256 first, then installs, updates, repairs, diagnoses, or uninstalls the plugin following the official installer contract, relaying errors as is without ever restarting ZCode automatically.
+
+Send this message directly to ZCode to install the skill and install or update the plugin:
 
 ```text
-Please install or update the ZCode plugin zcode-token-usage-statusbar. Follow the three steps below exactly and do not look for another installation method:
+Please install or update the user-level skill zcode-statusbar-install: fetch zcode-statusbar-install-skill.zip, skill-bootstrap.py, and zcode-statusbar-install-skill.manifest.json from an official ByteRax/zcode-token-usage-statusbar release, verify version and SHA256 per docs/SKILL-INSTALL.md, validate before installing into ~/.zcode/skills/; then have it install or update the local ZCode token usage statusbar plugin, verify against the actual installer output, do not restart ZCode automatically, do not skip errors.
+```
 
-1. Add the marketplace and install the plugin with ZCode's own command line. There is no separate zcode command: set the environment variable ELECTRON_RUN_AS_NODE=1, run the ZCode executable, and pass resources/glm/zcode.cjs from the installation directory as its first argument. On macOS the defaults are /Applications/ZCode.app/Contents/MacOS/ZCode and /Applications/ZCode.app/Contents/Resources/glm/zcode.cjs. On Windows ZCode.exe and resources\glm\zcode.cjs sit in the same installation directory; when it is not in the default location, find the running ZCode.exe with (Get-Process ZCode).Path in PowerShell. Run these two commands in that command line, in order:
-   plugins marketplace add "https://github.com/ByteRax/zcode-token-usage-statusbar#plugin-releases" --json
-   plugins install "zcode-token-usage-statusbar@zusage-marketplace" --scope user --json
-   If the first one fails (usually because GitHub is unreachable), retry with the address https://gitcode.com/tanranran/zcode-token-usage-statusbar.git#plugin-releases-gitcode instead; do not ask me again.
-2. Run python3 "<installPath from the second command's output in step 1>/overlay_install.py" install (fall back in order: zcode-python, python3, python, py -3; on machines without a standalone Python install — e.g. Windows where python3/python are silent Microsoft Store stubs that exit with code 9009 and there is no py launcher — only ZCode's bundled zcode-python entry works, and you should then run zcode-python "<installPath>/overlay_install.py" install instead).
-3. Report step 2's output to me: when it asks for a restart, remind me to quit ZCode completely (from the menu or the tray; closing the window is not enough) and reopen it; do not restart it automatically.
+If `zcode-statusbar-install` is already installed on your machine, simply send:
 
-If any step fails, relay the error as is; do not skip it and do not claim installation succeeded.
+```text
+Please use the zcode-statusbar-install skill to install or update the local ZCode token usage statusbar plugin, verify against the actual installer output, do not restart ZCode automatically, do not skip errors.
 ```
 
 > **Note**:
-> - The mirror route requires local [Git](https://git-scm.com/downloads), and `#plugin-releases` / `.git#plugin-releases-gitcode` must stay in the URLs.
+> - The GitCode mirror route requires local [Git](https://git-scm.com/downloads).
 > - Installing the bar modifies ZCode's `app.asar`, so proceed only if you trust this project. **Quit ZCode completely** (from the menu or tray, not just closing the window) and reopen it after installation.
+> - For offline verification steps, security boundaries, and CLI details, see the [standalone skill guide](docs/SKILL-INSTALL.md) and [user guide](docs/user-guide.md#独立安装维护技能) (Chinese).
 
 If the bar is still missing after restarting, run `/zusage-doctor` in a new session for a read-only check-up; to ask ZCode to investigate further, send:
 
 ```text
 Please investigate why the status bar or toolbar chips from https://github.com/ByteRax/zcode-token-usage-statusbar are missing. Check whether the plugin is enabled, installation succeeded, the actual loaded path is correct, and the relevant switches are on. Ask for my confirmation before modifying client files. If a report is needed, prepare redacted reproduction steps and a diagnostic summary, then wait for my approval before submitting to https://github.com/ByteRax/zcode-token-usage-statusbar/issues. Do not upload credentials or complete local logs.
 ```
-
-### One-sentence maintenance skill (pending release)
-
-A standalone user-level skill `zcode-statusbar-install` (installed under `~/.zcode/skills/`) is being prepared: once released, one sentence makes ZCode install, update, repair, diagnose or uninstall this plugin following the documented installer contract, verifying each step. The assets are not published yet — the release attachments and guide link mentioned below are post-release shapes and not usable now; keep using the three-step prompt above.
-
-After the release, send this to ZCode (the skill self-verifies first, stops and relays errors as is, and never restarts ZCode automatically):
-
-```text
-Please install or update the user-level skill zcode-statusbar-install: fetch zcode-statusbar-install-skill.zip and skill-bootstrap.py from an official ByteRax/zcode-token-usage-statusbar release, verify version and SHA256 per docs/SKILL-INSTALL.md, validate before installing into ~/.zcode/skills/; then have it install or update the local ZCode token usage statusbar plugin, verify against the actual installer output, do not restart ZCode automatically, do not skip errors.
-```
-
-For offline verification steps and boundaries, see the [standalone skill guide](docs/SKILL-INSTALL.md) and [user guide](docs/user-guide.md#独立安装维护技能) (Chinese).
 
 ### Mobile remote control page
 
