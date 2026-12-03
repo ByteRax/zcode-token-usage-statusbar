@@ -9,6 +9,9 @@
  *   const pet = loadPetLibrary();                              // 全部分片
  *   const parse = loadPetLibrary({ slices: ["00-parse.cjs"] }); // 只要解析分片
  *
+ * opts.extra：把一段测试专用源码追加到全部分片之后、收尾导出之前编译（用于向模块作用域注入
+ * 尚未合并分片的替身，如 14-anim-ext 的 petAnimExtRoutePre 桩）。不影响既有调用方。
+ *
  * 约束：分片的顶层声明只允许 `function NAME(`、`async function NAME(`、`class NAME`、
  * `const|let|var NAME =`（顶层不许解构声明），否则不会被导出。
  * 根产物与分片拼接是否逐字节一致由 `python3 scripts/build_pet.py --check` 守护，不在这里重复。 */
@@ -47,6 +50,7 @@ function topLevelNames(src) {
 function loadPetLibrary(opts = {}) {
   const root = opts.root ? path.resolve(opts.root) : ROOT;
   const parts = readSlices(opts.slices, root);
+  if (opts.extra) parts.push(String(opts.extra));   // 测试替身注入（见文件头注释）
   const body = parts.join("\n");
   const names = topLevelNames(body);
   const epilogue = "\n/* pet_load.cjs 测试收尾：导出全部顶层绑定 */\nmodule.exports = {\n" +
