@@ -292,5 +292,6 @@ test('source contracts: substat wiring (style, delegation, call sites, union fee
   assert.match(source, /function synthesizeBackgroundStats\(stats\)/, '合成函数在切片内');
   assert.match(source, /stats = synthesizeBackgroundStats\(stats\);/, 'updateLive 接线');
   assert.match(source, /if \(stats && !stats\.complete\) return stats;/, '主会话实时轮优先不合成');
+  assert.equal((source.match(/var VERSION = "v[0-9]+";/g) || []).length, 1, "VERSION 恰一处（防重复声明在运行时改写代际）");
   assert.match(source, /var VERSION = "v581";/);   // 只锁代际顺延；台账内容合法性由 ReleaseLedgerTests 守护
 });

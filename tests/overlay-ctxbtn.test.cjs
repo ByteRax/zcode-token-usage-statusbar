@@ -601,12 +601,18 @@ test('issue #658: a team selection keeps showing the selected family alone', () 
 
 test('reset tooltip renders the query status line (updated / querying / stale)', () => {
   const t1 = RST_NOW + 30 * 3600e3;
-  /* 新鲜条目：显示「更新于」，不带查询中与已过期提示 */
+  /* 新鲜条目：显示「更新于 <fetchedAt 的 qTime 格式化时刻>」，不带查询中与已过期提示 */
   let m = rstMirrorHarness();
   m.push(rstMirror([t1], []));
   rst(m.ui.btn).listeners.get('mouseenter')[0].call(rst(m.ui.btn));
   let html = rstTipOf(m.h).innerHTML;
-  assert.match(html, /更新于 /);
+  const pad2 = (n) => (n < 10 ? "0" : "") + n;
+  const upd = new Date(RST_NOW - 1000);   // rstMirror 缺省 fetchedAt
+  const expectedUpdated = "更新于 " + upd.getFullYear() + "-" + pad2(upd.getMonth() + 1) + "-" + pad2(upd.getDate()) +
+    " " + pad2(upd.getHours()) + ":" + pad2(upd.getMinutes());   // qTime 同口径 yyyy-MM-dd HH:mm（本地时区）
+  assert.ok(html.indexOf(expectedUpdated) >= 0, "状态行显示 fetchedAt 的格式化时刻（钉住取值，防 qTime(0) 类回归）");
+  assert.match(html, /更新于 [^<]*<br>/);   // 状态行独立成行（esc 后直接跟 <br>）
+  assert.ok(html.indexOf("更新于 ") < html.indexOf('<div class="rst-legend">'), "状态行在图例之前（rst-note 首行）");
   assert.doesNotMatch(html, /查询中/);
   assert.doesNotMatch(html, /部分数据已过期/);
   rst(m.ui.btn).listeners.get('mouseleave')[0].call(rst(m.ui.btn));

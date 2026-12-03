@@ -320,6 +320,25 @@ class _FakeLock:
         self.released += 1
 
 
+class CleanupTempdirTests(unittest.TestCase):
+    def test_retries_then_falls_back_to_best_effort_rmtree_on_oserror(self):
+        # Windows 上刚被整树终止的子进程可能仍持有日志句柄：cleanup 抛 OSError 时退避一次再尽力
+        # rmtree，清理失败不压过测试结论。重试路径曾因写成未定义的 _sleep 首次触发即 NameError
+        # （2026-12-04 实测），此用例把它锁进常规覆盖。
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        (base / "step-sleepy.log").write_text("x", encoding="utf-8")
+
+        class _HeldDir:
+            name = str(base)
+
+            def cleanup(self):
+                raise PermissionError(32, "另一个程序正在使用此文件")
+
+        _cleanup_tempdir(_HeldDir())   # 不应抛
+        self.assertFalse(base.exists(), "兜底 rmtree 应清掉残留目录")
+
+
 class CheckAllParseTests(unittest.TestCase):
     def test_tap_counts_and_inner_failure_names(self):
         # Node 自己报 fail 4（两个子用例、一个没有子用例的文件、一个父套件）；这里只数 3 个最具体的失败
