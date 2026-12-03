@@ -985,10 +985,12 @@ test('R2-08: habitat drag machinery is present in the built slice (merge-loss gu
     'drag and restore clamp the prop inside the viewport (merge-loss guard, v565)');
   assert.ok(SRC.includes('dragSt.bx = r0.left - habOff.x') && SRC.includes('habClamp(nx, ny, dragSt.bx, dragSt.by)'),
     'clamp derives from the base captured at pointerdown, not a mid-drag polluted rect');
-  assert.ok(SRC.includes('habOff.y = 0;') && SRC.includes('transform 220ms cubic-bezier(.3,0,.7,1)'),
-    'release drops the prop back to the stage floor with the same easing as pets (v568)');
-  assert.ok(!SRC.includes('habOff.y = state.habDragY'),
-    'restore no longer applies the legacy airborne habDragY value');
+  assert.ok(SRC.includes('habOff.y = zuMascotGroundY(rec, { w: 28 }, habOff.x)') && SRC.includes('transform 220ms cubic-bezier(.3,0,.7,1)'),
+    'release lands on the same ground function as pets with the same easing (v568/v570)');
+  assert.ok(SRC.includes('rec.habSyncGround = function') && SRC.includes('if (rec.habSyncGround) rec.habSyncGround();'),
+    'lift changes re-sync the prop onto the new ground (v570)');
+  assert.ok(SRC.includes('if (typeof state.habDragY === "number") habOff.y = state.habDragY'),
+    'restore applies the stored ground-aligned y (synced to the floor after first lift computation)');
   assert.ok(SRC.includes('pointercancel') && SRC.includes('habWinBlur') && SRC.includes('habFinish'),
     'pointerup/pointercancel/window blur all funnel into one landing exit (v569)');
   const bootSrc = readOverlayPart('00-boot-state-i18n.js');

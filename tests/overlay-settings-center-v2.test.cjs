@@ -308,9 +308,10 @@ test('九处自有层登记点对称：.zu-settings-backdrop 完整登记且设�
   assert.ok(s06.includes('@media (max-height:359px){.panel.zu-settings{--zu-set-pt:12px;--zu-set-pb:12px;--zu-set-top-safe:12px}'));
   assert.ok(s06.includes('@media (prefers-reduced-motion:reduce){.zu-settings-backdrop.open,.panel.zu-settings.open{animation:none}}'));
 
-  // 确认构建产物已同步包含 v566（设置中心代际）与协调器；版本钉只锁下限，后续代际顺延不回改
+  // 确认构建产物已同步包含 v566（设置中心代际）与协调器；版本钉只锁数值下限，后续代际顺延不回改
   const built = readOverlaySource();
-  assert.ok(/var VERSION = "v56[6-9]";/.test(built), 'overlay.js 已构建至 v566 或更高');
+  const verM = built.match(/var VERSION = "v(\d+)";/);
+  assert.ok(verM && parseInt(verM[1], 10) >= 566, 'overlay.js 已构建至 v566 或更高');
   assert.ok(built.includes('var zuSettingsCoord ='), 'overlay.js 包含协调器');
 });
 
