@@ -1,0 +1,201 @@
+'use strict';
+/* pet-anim-ext.test.cjs（H）——受信动画扩展校验器/加载器/分发器：
+ * 合法夹具通过；重复键、未知 actionId、越界格、时长越界、>32 帧、预算超限、恶意路径、
+ * JS/SVG/外链、原型污染键、schemaVersion、sidecar 哈希、同键换包 → 全部拒绝。
+ * 规格 specs/smart-pet-animations.md §2；加载走 tests/helpers/pet_load.cjs 分片子集。 */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const { loadPetLibrary } = require('./helpers/pet_load.cjs');
+
+const pet = loadPetLibrary({ slices: ['00-parse.cjs', '14-anim-ext.cjs'] });
+const shaHex = (s) => crypto.createHash('sha256').update(s).digest('hex');
+
+const PKG_SHA = shaHex('pkg-bytes');
+const ATLAS_SHA = shaHex('atlas-bytes');
+const MANIFEST = { petKey: 'local-anim-qa', packageSha256: PKG_SHA };
+
+function goodSidecar(overrides) {
+  const actions = {
+    'doze-in': { frames: [[0, 0, 120], [0, 1, 160]] },
+    'doze-loop-a': { frames: [[1, 0, 640]] },
+    'doze-loop-b': { frames: [[1, 1, 640]] },
+    'doze-out': { frames: [[2, 0, 180]] },
+    'work-think': { frames: [[2, 1, 300]] },
+    'work-type': { frames: [[3, 0, 200]] },
+    'work-build': { frames: [[3, 1, 200]] },
+    'work-compact': { frames: [[0, 0, 220], [2, 1, 220]] },
+    'work-crew': { frames: [[3, 0, 240]] },
+    'work-result': { frames: [[1, 0, 260]] },
+    'work-wait': { frames: [[2, 0, 300]] },
+    'work-win': { frames: [[0, 1, 280]] },
+    'work-lose': { frames: [[1, 1, 280]] },
+    'bag-full': { frames: [[0, 0, 400]] },
+    'bag-ring': { frames: [[0, 1, 400]] },
+    'bag-ok': { frames: [[1, 0, 400]] },
+    'bag-frown': { frames: [[1, 1, 400]] },
+    'bag-hollow': { frames: [[2, 0, 400]] },
+    'bag-gone': { frames: [[2, 1, 400]] }
+  };
+  const base = {
+    schemaVersion: 1,
+    petKey: 'local-anim-qa',
+    requirePackage: { sha256: PKG_SHA },
+    atlas: { path: 'anim-atlas.png', sha256: ATLAS_SHA, width: 768, height: 832, cellWidth: 192, cellHeight: 208, cols: 4, rows: 4 },
+    actions,
+    animations: {
+      sleep: [{ id: 'crouch', start: ['doze-in'], loop: ['doze-loop-a', 'doze-loop-b'], end: ['doze-out'] }],
+      balance: ['bag-full', 'bag-ring', 'bag-ok', 'bag-frown', 'bag-hollow', 'bag-gone'],
+      events: {
+        thinking: 'work-think', typing: 'work-type', building: 'work-build', compacting: 'work-compact',
+        subagent: 'work-crew', result: 'work-result', waiting: 'work-wait', success: 'work-win', error: 'work-lose'
+      }
+    }
+  };
+  return deepMerge(base, overrides || {});
+}
+
+function deepMerge(base, patch) {
+  const out = JSON.parse(JSON.stringify(base));
+  for (const [k, v] of Object.entries(patch)) {
+    if (v && typeof v === 'object' && !Array.isArray(v) && out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])) {
+      out[k] = deepMerge(out[k], v);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+const clone = (o) => JSON.parse(JSON.stringify(o));
+
+test('valid fixture passes validation and load', () => {
+  const obj = goodSidecar();
+  const v = pet.petAnimExtValidate(obj, MANIFEST);
+  assert.equal(v.ok, true, JSON.stringify(v));
+  assert.equal(v.ext.petKey, 'local-anim-qa');
+  assert.ok(Array.isArray(v.ext.actionsList) && v.ext.actionsList.length === 19, 'action id list derived');
+  const raw = JSON.stringify(obj);
+  const l = pet.petAnimExtLoad(raw, { ...MANIFEST, sidecarSha256: shaHex(raw) });
+  assert.equal(l.ok, true, JSON.stringify(l));
+  assert.deepEqual(l.ext.sleepSets, ['crouch']);
+});
+
+test('rejections: schema version, pet key, unknown keys, proto keys', () => {
+  let v = pet.petAnimExtValidate(goodSidecar({ schemaVersion: 2 }), MANIFEST);
+  assert.equal(v.ok, false);
+  assert.equal(v.error, 'anim_schema_version');
+  v = pet.petAnimExtValidate(goodSidecar({ petKey: 'Bad Key!' }), MANIFEST);
+  assert.equal(v.error, 'anim_bad_pet_key');
+  v = pet.petAnimExtValidate(goodSidecar({ evilExtra: {} }), MANIFEST);
+  assert.equal(v.error, 'anim_unknown_key');
+  const polluted = goodSidecar();
+  Object.defineProperty(polluted, '__proto__', { value: { x: 1 }, enumerable: true, configurable: true });
+  v = pet.petAnimExtValidate(polluted, MANIFEST);
+  assert.equal(v.ok, false);
+  assert.equal(v.error, 'anim_proto_key');
+  v = pet.petAnimExtValidate(goodSidecar({ atlas: { path: 'a.png', sha256: ATLAS_SHA, width: 768, height: 832, cellWidth: 192, cellHeight: 208, cols: 4, rows: 4, sneaky: 1 } }), MANIFEST);
+  assert.equal(v.error, 'anim_unknown_key', 'deep unknown key rejected');
+});
+
+test('rejections: package binding (same key, swapped package)', () => {
+  const v = pet.petAnimExtValidate(goodSidecar(), { petKey: 'local-anim-qa', packageSha256: shaHex('other-pkg') });
+  assert.equal(v.ok, false);
+  assert.equal(v.error, 'anim_package_mismatch');
+  const vk = pet.petAnimExtValidate(goodSidecar(), { petKey: 'local-other', packageSha256: PKG_SHA });
+  assert.equal(vk.error, 'anim_package_mismatch', 'petKey must match too');
+});
+
+test('rejections: atlas geometry, budget and asset path attacks', () => {
+  const badGeom = goodSidecar({ atlas: { path: 'anim-atlas.png', sha256: ATLAS_SHA, width: 770, height: 832, cellWidth: 192, cellHeight: 208, cols: 4, rows: 4 } });
+  assert.equal(pet.petAnimExtValidate(badGeom, MANIFEST).error, 'anim_bad_atlas');
+  const big = goodSidecar({ atlas: { path: 'anim-atlas.png', sha256: ATLAS_SHA, width: 12288, height: 13312, cellWidth: 192, cellHeight: 208, cols: 64, rows: 64 } });
+  assert.equal(pet.petAnimExtValidate(big, MANIFEST).error, 'anim_budget_exceeded');
+  for (const p of ['../evil.png', 'a/b.png', './x.png', 'evil.js', 'evil.svg', 'evil.html', 'http://x/y.png', 'https://x/y.png', '.png', 'x.gif']) {
+    const v = pet.petAnimExtValidate(goodSidecar({ atlas: { path: p, sha256: ATLAS_SHA, width: 768, height: 832, cellWidth: 192, cellHeight: 208, cols: 4, rows: 4 } }), MANIFEST);
+    assert.equal(v.error, 'anim_bad_asset_path', 'path ' + p + ' rejected');
+  }
+});
+
+test('rejections: unknown action refs, cell range, frame ms, frame counts', () => {
+  const sc = goodSidecar();
+  sc.animations.sleep[0].loop.push('ghost-id');
+  assert.equal(pet.petAnimExtValidate(sc, MANIFEST).error, 'anim_unknown_action');
+  const oob = goodSidecar({ actions: { 'way-out': { frames: [[9, 0, 100]] } } });
+  assert.equal(pet.petAnimExtValidate(oob, MANIFEST).error, 'anim_cell_out_of_range');
+  const oobCol = goodSidecar({ actions: { 'way-out': { frames: [[0, 4, 100]] } } });
+  assert.equal(pet.petAnimExtValidate(oobCol, MANIFEST).error, 'anim_cell_out_of_range');
+  for (const ms of [30, 39, 2001, 0, -5, 100.5, NaN]) {
+    const v = pet.petAnimExtValidate(goodSidecar({ actions: { 'tiny-slp': { frames: [[0, 0, ms]] } } }), MANIFEST);
+    assert.equal(v.error, 'anim_frame_ms', 'ms ' + ms + ' rejected');
+  }
+  const many = { frames: [] };
+  for (let i = 0; i < 33; i++) many.frames.push([i % 4, Math.floor(i / 4) % 4, 40]);
+  const v = pet.petAnimExtValidate(goodSidecar({ actions: { 'long-run': many } }), MANIFEST);
+  assert.equal(v.error, 'anim_too_many_frames');
+  const emptyFrames = pet.petAnimExtValidate(goodSidecar({ actions: { 'hollow': { frames: [] } } }), MANIFEST);
+  assert.equal(emptyFrames.error, 'anim_bad_actions');
+});
+
+test('rejections: strict json (duplicate keys), sidecar hash pin', () => {
+  const dup = '{"schemaVersion":1,"schemaVersion":2,"petKey":"local-anim-qa"}';
+  const l = pet.petAnimExtLoad(dup, MANIFEST);
+  assert.equal(l.ok, false);
+  assert.equal(l.error, 'anim_bad_json');
+  assert.match(String(l.detail), /duplicate/);
+  const protoRaw = '{"schemaVersion":1,"__proto__":{},"petKey":"local-anim-qa"}';
+  const lp = pet.petAnimExtLoad(protoRaw, MANIFEST);
+  assert.equal(lp.ok, false);
+  assert.match(String(lp.detail), /proto/);
+  const raw = JSON.stringify(goodSidecar());
+  const lh = pet.petAnimExtLoad(raw, { ...MANIFEST, sidecarSha256: shaHex('mismatch') });
+  assert.equal(lh.ok, false);
+  assert.equal(lh.error, 'anim_sidecar_hash');
+});
+
+test('rejections: sleep sets, balance arity, events shape, standard row names', () => {
+  const emptyLoop = goodSidecar();
+  emptyLoop.animations.sleep[0].loop = [];
+  assert.equal(pet.petAnimExtValidate(emptyLoop, MANIFEST).error, 'anim_bad_sleep');
+  const badSetId = goodSidecar();
+  badSetId.animations.sleep[0].id = 'Crouch!';
+  assert.equal(pet.petAnimExtValidate(badSetId, MANIFEST).error, 'anim_bad_sleep');
+  const five = goodSidecar({ animations: { balance: ['bag-full', 'bag-ring', 'bag-ok', 'bag-frown', 'bag-hollow'] } });
+  assert.equal(pet.petAnimExtValidate(five, MANIFEST).error, 'anim_bad_balance');
+  const missingEvent = goodSidecar();
+  delete missingEvent.animations.events.waiting;
+  assert.equal(pet.petAnimExtValidate(missingEvent, MANIFEST).error, 'anim_bad_events');
+  const extraEvent = goodSidecar();
+  extraEvent.animations.events.mood = 'work-win';
+  assert.equal(pet.petAnimExtValidate(extraEvent, MANIFEST).error, 'anim_bad_events');
+  const stdRow = goodSidecar({ actions: { idle: { frames: [[0, 0, 120]] } } });
+  assert.equal(pet.petAnimExtValidate(stdRow, MANIFEST).error, 'anim_bad_actions', 'standard row names refused in actions');
+  const stdRef = goodSidecar();
+  stdRef.animations.click = ['idle'];
+  assert.equal(pet.petAnimExtValidate(stdRef, MANIFEST).error, 'anim_unknown_action', 'pools may not reference standard rows');
+});
+
+test('petAnimList: no licensed assets this period, caps report the reason', () => {
+  const r = pet.petAnimList();
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.extensions, []);
+  assert.deepEqual(r.caps, { supported: false, reason: 'no-licensed-assets' });
+});
+
+test('petAnimExtHandle: whitelist shape and protocol fields', () => {
+  const okReply = pet.petAnimExtHandle({ action: 'pet-lib-anim-list', requestId: 'r-1' });
+  assert.equal(okReply.ok, true);
+  assert.equal(okReply.protocol, 1);
+  assert.deepEqual(okReply.extensions, []);
+  assert.deepEqual(okReply.caps, { supported: false, reason: 'no-licensed-assets' });
+  const extra = pet.petAnimExtHandle({ action: 'pet-lib-anim-list', requestId: 'r-2', sneaky: 1 });
+  assert.deepEqual({ ok: extra.ok, error: extra.error }, { ok: false, error: 'invalid' });
+  const unknown = pet.petAnimExtHandle({ action: 'pet-lib-anim-other', requestId: 'r-3' });
+  assert.deepEqual({ ok: unknown.ok, kind: unknown.kind, error: unknown.error }, { ok: false, kind: 'unsupported', error: 'unsupported' });
+  assert.deepEqual(pet.PET_ANIM_REQ_KEYS, { 'pet-lib-anim-list': ['action', 'requestId'] });
+  assert.deepEqual(pet.PET_ANIM_ACTIONS, ['pet-lib-anim-list']);
+});
+
+test('petAnimExtDisposeAll is a safe no-op placeholder', () => {
+  assert.doesNotThrow(() => pet.petAnimExtDisposeAll());
+});

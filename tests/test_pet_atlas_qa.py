@@ -10,6 +10,8 @@
 import json
 import os
 import shutil
+import hashlib
+import io
 import subprocess
 import sys
 import tempfile
@@ -316,6 +318,202 @@ class RealPackageOptionalTests(PetAtlasQaBase):
         self.assertTrue(rep["pair"]["first9RowsIdentical"])
         self.assertEqual(a2["anchor"]["bottomModeY1"], 182)
         self.assertEqual(a2["anchor"]["centerMeanX"], 100.2)
+
+
+# ------------------------------------------------------------- 扩展 sidecar QA（--ext）
+# 规格 specs/smart-pet-animations.md §5：受信动画扩展夹具（无角色素材，全合成色块）。
+# 夹具不变量：所有在用格共享同一底色 + 格内唯一位置白标记 → 逐字节互异、主色可投票、
+# 单动作跨帧主色一致（想制造漂移/重复/空白由用例显式破坏）。
+
+EXT_CW, EXT_CH = 192, 208
+EXT_GRID = (2, 2)
+EXT_BASE_FILL = (52, 120, 190)
+
+
+def _sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _ext_rows(blocks, grid=EXT_GRID):
+    """blocks: {(col,row): {"box": (x0,y0,x1,y1), "fill": (r,g,b), "tag": (tx,ty)}}
+    未列出的格全透明；白色 4px 标记让同底色格仍逐字节互异。返回 (width, height, rows)。"""
+    cols, rws = grid
+    width, height = cols * EXT_CW, rws * EXT_CH
+    blank = bytes(width * 4)
+    rows = [bytearray(blank) for _ in range(height)]
+    for (c, r), spec in blocks.items():
+        gx, gy = c * EXT_CW, r * EXT_CH
+        x0, y0, x1, y1 = spec["box"]
+        fill = bytes(tuple(spec["fill"]) + (255,))
+        for yy in range(y0, y1):
+            rows[gy + yy][gx * 4 + x0 * 4: gx * 4 + x1 * 4] = fill * (x1 - x0)
+        tx, ty = spec["tag"]
+        tag = bytes((255, 255, 255, 255)) * 4
+        for yy in range(ty, ty + 4):
+            rows[gy + yy][gx * 4 + tx * 4: gx * 4 + tx * 4 + 16] = tag
+    return width, height, rows
+
+
+def _ext_default_blocks(grid=EXT_GRID, box=(40, 60, 150, 170)):
+    """每格同底色 + 唯一标记位：默认字节互异、主色占比极高（不触发弱身份）。"""
+    cols, rws = grid
+    out = {}
+    for c in range(cols):
+        for r in range(rws):
+            out[(c, r)] = {"box": box, "fill": EXT_BASE_FILL,
+                           "tag": (20 + (c * 24) % 140, 30 + (r * 16) % 90)}
+    return out
+
+
+def _ext_sidecar(atlas_sha, grid=EXT_GRID, action_frames=None, width=None, height=None):
+    """构造受信扩展 sidecar：actions 覆盖 9 事件 + 6 余额 + 睡眠一套；可覆写单动作帧表。"""
+    cols, rws = grid
+    actions = {
+        "bob-in": {"frames": [[0, 0, 120], [1, 0, 160]]},
+        "bob-loop": {"frames": [[0, 1, 640]]},
+        "bob-out": {"frames": [[1, 1, 180]]},
+    }
+    if action_frames:
+        actions.update(action_frames)
+    names = ["thinking", "typing", "building", "compacting", "subagent", "result",
+             "waiting", "success", "error"]
+    events = dict(zip(names, ["bob-in", "bob-loop", "bob-out"] + ["bob-in"] * 6))
+    balance = ["bob-in", "bob-loop", "bob-out"] + ["bob-loop"] * 3
+    return {
+        "schemaVersion": 1,
+        "petKey": "local-anim-qa",
+        "requirePackage": {"sha256": "a" * 64},
+        "atlas": {"path": "anim-atlas.png", "sha256": atlas_sha,
+                  "width": width if width is not None else cols * EXT_CW,
+                  "height": height if height is not None else rws * EXT_CH,
+                  "cellWidth": EXT_CW, "cellHeight": EXT_CH, "cols": cols, "rows": rws},
+        "actions": actions,
+        "animations": {
+            "sleep": [{"id": "crouch", "start": ["bob-in"], "loop": ["bob-loop"], "end": ["bob-out"]}],
+            "balance": balance,
+            "events": events
+        }
+    }
+
+
+@unittest.skipUnless(HAS_PIL, "Pillow not available for atlas decoding")
+class PetAtlasQaExtTests(PetAtlasQaBase):
+    def _write_ext(self, blocks=None, grid=EXT_GRID, action_frames=None,
+                   width=None, height=None, atlas_sha=None):
+        d = os.path.join(self.tmp, "ext-pkg")
+        os.makedirs(d, exist_ok=True)
+        if blocks is None:
+            blocks = _ext_default_blocks(grid)
+        w, h, rows = _ext_rows(blocks, grid)
+        png = fx.save_png(os.path.join(d, "anim-atlas.png"), w, h, rows)
+        sidecar = _ext_sidecar(atlas_sha if atlas_sha is not None else _sha(png),
+                               grid=grid, action_frames=action_frames,
+                               width=width, height=height)
+        spath = os.path.join(d, "pet-animations.json")
+        with open(spath, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(sidecar))
+        return spath, png
+
+    def run_ext(self, sidecar_path, extra=()):
+        return self.run_qa_json("--ext", sidecar_path, *extra)
+
+    def test_ext_package_ok(self):
+        spath, _ = self._write_ext()
+        proc, rep = self.run_ext(spath)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-300:])
+        self.assertTrue(rep["ok"], json.dumps(rep["ext"]["errors"]))
+        self.assertEqual(rep["mode"], "ext")
+        self.assertEqual(rep["ext"]["petKey"], "local-anim-qa")
+        self.assertEqual(rep["ext"]["totals"]["frames"], 4)
+        self.assertEqual(rep["ext"]["actions"]["bob-in"]["frames"], 2)
+        ident = rep["ext"]["actions"]["bob-in"]["identity"]
+        self.assertIsNotNone(ident)
+        self.assertEqual(ident["driftFrames"], [])
+
+    def test_ext_blank_frame_detected(self):
+        blocks = _ext_default_blocks()
+        blocks.pop((0, 0))          # bob-in 第一帧引用空格
+        spath, _ = self._write_ext(blocks=blocks)
+        proc, rep = self.run_ext(spath)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("ext_blank_frame", json.dumps(rep["ext"]["errors"]))
+
+    def test_ext_duplicate_adjacent_frames_detected(self):
+        blocks = _ext_default_blocks()
+        # bob-in 帧引用 = (row0,col0) + (row1,col0)；让 (col0,row1) 与 (col0,row0) 逐字节相同
+        blocks[(0, 1)] = dict(blocks[(0, 0)])
+        spath, _ = self._write_ext(blocks=blocks)
+        proc, rep = self.run_ext(spath)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("ext_duplicate_frames", json.dumps(rep["ext"]["errors"]))
+
+    def test_ext_clipped_frame_detected(self):
+        blocks = _ext_default_blocks()
+        blocks[(0, 1)]["box"] = (0, 60, 150, 170)   # 左触边 → 裁切
+        spath, _ = self._write_ext(blocks=blocks)
+        proc, rep = self.run_ext(spath)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("ext_clipped_frame", json.dumps(rep["ext"]["errors"]))
+
+    def test_ext_identity_drift_detected(self):
+        blocks = _ext_default_blocks()
+        blocks[(0, 1)]["fill"] = (250, 40, 40)      # bob-in 第二帧（col0,row1）换主色 → 漂移
+        spath, _ = self._write_ext(blocks=blocks)
+        proc, rep = self.run_ext(spath)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("ext_identity_drift", json.dumps(rep["ext"]["errors"]))
+        self.assertEqual(rep["ext"]["actions"]["bob-in"]["identity"]["driftFrames"], [1])
+
+    def test_ext_weak_identity_warning_only(self):
+        # bob-loop 引用 (row0,col1)：覆写成四条竖条纹（各约 25% 不透明像素）
+        # → 主色占比 < 0.34：只发 ext_weak_identity 警告，整体仍 ok（单帧动作无漂移）。
+        spath, _ = self._write_ext()
+        atlas_path = os.path.join(os.path.dirname(spath), "anim-atlas.png")
+        with open(atlas_path, "rb") as fh:
+            png = fh.read()
+        from PIL import Image
+        with Image.open(io.BytesIO(png)) as im:
+            rgba = im.convert("RGBA")
+        gx = EXT_CW   # col1 起点
+        stripes = [((200, 30, 30), 40, 62), ((30, 200, 30), 62, 92),
+                   ((30, 30, 200), 92, 122), ((200, 200, 30), 122, 150)]
+        for rgb, x0, x1 in stripes:
+            for yy in range(60, 170):
+                for xx in range(x0, x1):
+                    rgba.putpixel((gx + xx, yy), rgb + (255,))
+        buf = io.BytesIO()
+        rgba.save(buf, "PNG")
+        png2 = buf.getvalue()
+        with open(atlas_path, "wb") as fh:
+            fh.write(png2)
+        with open(spath, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(_ext_sidecar(_sha(png2))))
+        proc, rep = self.run_ext(spath)
+        joined = json.dumps(rep)
+        self.assertNotIn("ext_identity_drift", joined)
+        self.assertIn("ext_weak_identity", joined)
+        self.assertEqual(proc.returncode, 0, joined[:300])
+
+    def test_ext_geometry_and_atlas_sha_mismatch(self):
+        spath, _ = self._write_ext(width=770)
+        proc, rep = self.run_ext(spath)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("ext_bad_atlas", json.dumps(rep["ext"]["errors"]))
+        spath2, _ = self._write_ext(atlas_sha="b" * 64)
+        proc2, rep2 = self.run_ext(spath2)
+        self.assertEqual(proc2.returncode, 1)
+        self.assertIn("ext_atlas_sha_mismatch", json.dumps(rep2["ext"]["errors"]))
+
+    def test_ext_sidecar_sha_pin(self):
+        spath, _ = self._write_ext()
+        with open(spath, "rb") as fh:
+            good = _sha(fh.read())
+        proc, rep = self.run_ext(spath, extra=("--ext-sha", good))
+        self.assertEqual(proc.returncode, 0, proc.stderr[-300:])
+        self.assertEqual(rep["ext"]["sidecarSha256"], good)
+        proc2, rep2 = self.run_ext(spath, extra=("--ext-sha", "c" * 64))
+        self.assertEqual(proc2.returncode, 1)
+        self.assertIn("ext_sidecar_sha_mismatch", json.dumps(rep2["ext"]["errors"]))
 
 
 if __name__ == "__main__":
