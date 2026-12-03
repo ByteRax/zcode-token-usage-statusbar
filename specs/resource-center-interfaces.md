@@ -259,7 +259,9 @@ function zuPerfTimerRecord(rec) // T1 定时器归因记录（补丁模块调用
 function zuPatchInstall(spec)      // { patchId, owner, target, method, wrapperFactory, identityCheck, dependencies }
 function zuPatchRestore(patchId)   // 仅 target[method] === 自己的包装时还原
 function zuPatchRestoreAll(reason) // dispose / 热重载 / 关总开关 / 一键还原
-function zuPatchStatus()           // [{ patchId, requestedEnabled, appliedState, reason, appliedAt }]
+function zuPatchStatus()           // [{ patchId, requestedEnabled, appliedState, reason, appliedAt, hint? }]
+function zuPatchProbe(patchId)     // → { patchId, applicable: true|false|null, detail }：只读适用性探测（不安装、不包装、不写属性、不改配置）
+function zuPatchProbesAll()        // → [{ patchId, applicable, detail }]：全部补丁 id 逐项探测；触发点仅设置页补丁分区渲染与门面按需调用
 function zuPatchSync()             // 读 zuRcCfg() 与冲突态，逐项安装 / 还原
 function zuPatchExternal(signals)  // 外部 lagfix 检测结果 → 冲突态（fail-closed）
 function zuPatchConflict()         // → null | { since, signals:[…] }
@@ -272,7 +274,7 @@ function zuPatchTimerProbeState() // → { installed, lost }：T1 包装当前�
 function zuPatchTakeStoreDirty() // 读并清「store 可能已换代」脏标记；门面据此强制重跑 zuPatchSync
 ```
 
-`appliedState` ∈ `off | applied | deferred | conflict | unverified | hostReplaced | selfDisabled`。期望（配置）与实际（Registry）分离。
+`appliedState` ∈ `off | applied | deferred | conflict | unverified | hostReplaced | selfDisabled`。期望（配置）与实际（Registry）分离。`zuPatchStatus()` 每行另带可选 `hint` 分类码（`self-noop | self-disabled | host-version-missing | host-unregistered | experimental | patch-unverified | ""`，门开着为空串；判定优先级与验收路径见 perf-patches §D），是稳定枚举不是文案——设置页负责经 `L()` 映射，旧消费方不读该字段不受影响。`applicable === false` 的补丁在设置页写明「当前 ZCode 没有这项优化作用的目标」；真机只读探针走 `window.__zusageRc.patchProbes()`。
 
 **外部包装的 fail-closed**：安装链每次包装目标前自检——目标对象或当前函数值上带 `__lagfix*` 自有属性（上游 lagfix 的包装标记）、或 `window.setTimeout/setInterval` 非原生且不是本插件 T1 的包装 → 该补丁 `conflict`、不叠加，并把信号喂 `zuPatchExternal`。本插件自己创建的每个包装都记入 `ZU_PATCH_OWN_WRAPS`（WeakSet）：快照漂移判定只对「快照与当前值都不是本插件包装且不相等」报 `wrap-replaced`，本插件正常退场（restore）只刷新快照、不报信号，冲突态随信号消失自愈。
 

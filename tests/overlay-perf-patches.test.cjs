@@ -2546,3 +2546,125 @@ test('stormGuard（v0.4.6 实验）：依赖 throttle + laf 观测；生效时�
   assert.equal(statusOf(env, 'stormGuard').appliedState, 'deferred');
   assert.equal(statusOf(env, 'stormGuard').reason, 'needs-laf');
 });
+
+/* ---------- H 线：只读适用性探测（specs/perf-patches.md §D；不安装、不包装、不写属性） ---------- */
+
+test('probe 全量矩阵：结构在场时各项 applicable=true；全量形状 {patchId, applicable, detail}', () => {
+  const store = makeStore({ rows: [] });
+  const env = makeEnv({ store, pane: makePane(store) });
+  env.msgLayer = { __maskImage: 'linear-gradient(black, transparent)', isConnected: true };
+  env.frame = { closest: () => ({}) };
+  env.turnUnit = {};
+  env.sb.PerformanceObserver = function PO() {}; 
+  env.sb.PerformanceObserver.supportedEntryTypes = ['long-animation-frame'];
+  const probes = env.f.probes();
+  assert.equal(probes.length, ALL_IDS.length, '覆盖全部补丁 id（含 T1）');
+  const byId = {};
+  for (const r of probes) {
+    assert.deepEqual(Object.keys(r).sort(), ['applicable', 'detail', 'patchId'], '返回形状固定三字段');
+    assert.ok(r.applicable === true || r.applicable === false || r.applicable === null, r.patchId + ' applicable 三态');
+    byId[r.patchId] = r;
+  }
+  for (const id of ['throttle', 'adaptive', 'switchGuard', 'hidden', 'bigSession', 'pace', 'backfill', 'quiet', 'refocus', 'paneHold', 'paneSwitch', 'cv', 'timer', 'stormGuard', 'mask']) {
+    assert.equal(byId[id].applicable, true, id + ' 结构在场 → true（实得 ' + JSON.stringify(byId[id]) + '）');
+    assert.equal(byId[id].detail, 'ok', id + ' detail=ok');
+  }
+  // 单查与全量一致
+  assert.deepEqual(env.f.probe('throttle'), byId.throttle);
+});
+
+test('probe 逐项两态：store 缺失/挂载点缺失 → null；身份不过/空操作/能力不支持/被外部占用 → false', () => {
+  // 挂载点缺失：无 pane → store 族 null pane-not-mounted
+  const envNone = makeEnv({ pane: null });
+  for (const id of ['throttle', 'bigSession', 'pace', 'backfill', 'adaptive', 'switchGuard', 'hidden']) {
+    const r = envNone.f.probe(id);
+    assert.equal(r.applicable, null, id + ' 无 pane → null');
+    assert.equal(r.detail, 'pane-not-mounted', id + ' detail');
+  }
+  // pane 在但 fiber 里没有 store → null store-not-found
+  const envNoStore = makeEnv({ pane: makePane(null) });
+  assert.deepEqual([envNoStore.f.probe('throttle').applicable, envNoStore.f.probe('throttle').detail], [null, 'store-not-found']);
+  // 订阅签名不符（两参 subscribe）：发现的形状校验（looksLikeStore 要求一参）先挡下 → 根本发现不了
+  const badSub = makeStore({ rows: [] });
+  badSub.subscribe = function (a, b) { };
+  const envBad = makeEnv({ store: badSub, pane: makePane(badSub) });
+  assert.deepEqual([envBad.f.probe('throttle').applicable, envBad.f.probe('throttle').detail], [null, 'store-not-found'], '订阅签名不符：发现即拒绝');
+  // 身份不过 → false identity-mismatch（bigSession 的 loadAllOlder 不在发现形状里，可达）
+  const noAll = makeStore({ rows: [] });
+  delete noAll.loadAllOlder;
+  const envNoAll = makeEnv({ store: noAll, pane: makePane(noAll) });
+  assert.deepEqual([envNoAll.f.probe('bigSession').applicable, envNoAll.f.probe('bigSession').detail], [false, 'identity-mismatch'], '宿主 store 没有 loadAllOlder（4.x 桥缺口形态）→ false');
+  // mask：消息层缺失 → null；无遮罩 → false mask-image-none
+  const envMask = makeEnv({});
+  assert.deepEqual([envMask.f.probe('mask').applicable, envMask.f.probe('mask').detail], [null, 'message-layer-missing']);
+  envMask.msgLayer = { __maskImage: 'none', isConnected: true };
+  assert.deepEqual([envMask.f.probe('mask').applicable, envMask.f.probe('mask').detail], [false, 'mask-image-none'], '已知空操作');
+  envMask.sb.getComputedStyle = () => ({});
+  assert.deepEqual([envMask.f.probe('mask').applicable, envMask.f.probe('mask').detail], [null, 'mask-style-unreadable'], '读不到计算样式 → null');
+  // cv：回合单元缺失 → null
+  assert.deepEqual([envMask.f.probe('cv').applicable, envMask.f.probe('cv').detail], [null, 'turn-unit-missing']);
+  // paneHold/paneSwitch：侧栏结构缺失 → null pane-not-found
+  for (const id of ['paneHold', 'paneSwitch']) {
+    const r = envMask.f.probe(id);
+    assert.equal(r.applicable, null, id + ' 侧栏缺失 → null');
+    assert.equal(r.detail, 'pane-not-found', id + ' detail');
+  }
+  // quiet 先走 store 路径：envMask 无 store → store-not-found（结构链第一缺项）
+  assert.deepEqual([envMask.f.probe('quiet').applicable, envMask.f.probe('quiet').detail], [null, 'store-not-found']);
+  // stormGuard：LoAF 不支持 → false；支持性判不了 → null
+  assert.deepEqual([envMask.f.probe('stormGuard').applicable, envMask.f.probe('stormGuard').detail], [false, 'loaf-unsupported']);
+  envMask.sb.PerformanceObserver = function PO2() { };
+  envMask.sb.PerformanceObserver.supportedEntryTypes = ['longtask'];
+  assert.deepEqual([envMask.f.probe('stormGuard').applicable, envMask.f.probe('stormGuard').detail], [false, 'loaf-unsupported'], '能力表存在但没有 LoAF：确定不支持');
+  envMask.sb.PerformanceObserver.supportedEntryTypes = undefined;
+  assert.deepEqual([envMask.f.probe('stormGuard').applicable, envMask.f.probe('stormGuard').detail], [null, 'loaf-unknown'], '能力表判不了 → null');
+  // timer：window 定时器被非本插件函数替换 → false external-wrap-timer
+  const envT = makeEnv({});
+  envT.sb.setTimeout = function myWrap() { };
+  const rt = envT.f.probe('timer');
+  assert.equal(rt.applicable, false, '外部定时器包装 → false（实得 ' + JSON.stringify(rt) + '）');
+  assert.ok(rt.detail.indexOf('external-wrap-timer') === 0, 'detail: ' + rt.detail);
+  // 未知 id → null unknown-id
+  assert.deepEqual([envT.f.probe('nope').applicable, envT.f.probe('nope').detail], [null, 'unknown-id']);
+});
+
+test('probe 零副作用：目标引用/documentElement 属性/监听/observer/定时器/配置/状态表全不变', () => {
+  const store = makeStore({ rows: [] });
+  const env = makeEnv({ store, pane: makePane(store) });
+  env.msgLayer = { __maskImage: 'none', isConnected: true };
+  env.frame = { closest: () => ({}) };
+  env.turnUnit = {};
+  const sb = env.sb;
+  const refs = () => [store.subscribe, store.loadOlder, store.loadAllOlder, sb.setTimeout, sb.setInterval];
+  const beforeRefs = refs();
+  const snap = () => JSON.stringify({
+    attrs: env.doc._attrs, listeners: Object.keys(env.doc._ls), winLs: Object.keys(env.winLs),
+    mo: env.MO.all.length, timers: env.clock.created(), pending: env.clock.pending(),
+    cfg: env.cfg, status: env.f.status(),
+  });
+  const before = snap();
+  env.f.probes();
+  env.f.probe('throttle');
+  env.f.probe('mask');
+  env.f.probe('timer');
+  assert.equal(snap(), before, '探测前后逐字段全等（属性/监听/observer/定时器/配置/状态表）');
+  // store.subscribe 等目标引用逐一相等（=== 级断言）
+  assert.deepEqual(refs().map((r, i) => r === beforeRefs[i]), [true, true, true, true, true], '五个目标引用逐一相等');
+});
+
+test('mask 自停用判定与 hint 联动：无遮罩 → hint self-noop；遮罩恢复 → hint 清空', () => {
+  const store = makeStore({ rows: [] });
+  const env = makeEnv({ store, pane: makePane(store) });
+  env.msgLayer = { __maskImage: 'none', isConnected: true };
+  env.cfg.patches.mask = true;
+  env.f.sync();
+  assert.equal(statusOf(env, 'mask').appliedState, 'applied');
+  assert.equal(statusOf(env, 'mask').hint, 'self-noop', 'v0.4.6 自检判无遮罩：hint=self-noop');
+  assert.equal(env.doc._attrs['data-zu-patch-mask'], undefined, '不写属性');
+  // 60s 后宿主恢复渐隐：复核判定有遮罩 → hint 清空、属性按开关生效
+  env.msgLayer.__maskImage = 'linear-gradient(black, transparent)';
+  env.agePerf(61000);
+  env.f.sync();
+  assert.equal(statusOf(env, 'mask').hint, '', '有遮罩：无 hint');
+  assert.equal(env.doc._attrs['data-zu-patch-mask'], '1', '遮罩在场：属性按原逻辑生效');
+});
