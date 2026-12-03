@@ -6000,6 +6000,10 @@ function petAnimList() {
       actions: sc.ext.actionsList,
       actionFrames: framesMap,
       sleepSets: sc.ext.sleepSets,
+      /* animations 映射（specs/smart-pet-animations.md §8.2：events 九相位 / balance 六档 / sleep 两套 /
+       * click·impact·whisper·weather 池）随列表下发——渲染端 resolve 据此把语义动作翻译成专属动作 id。
+       * 不下发则 23 个专属动作只有睡姿段可达（语义 id 永远对不上 actions 表，集成期实证）。 */
+      animations: sc.ext.animations,
       atlas: {
         path: atlas.path, sha256: atlas.sha256, width: atlas.width, height: atlas.height,
         cellWidth: atlas.cellWidth, cellHeight: atlas.cellHeight, cols: atlas.cols, rows: atlas.rows

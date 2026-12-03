@@ -79,14 +79,54 @@
     return null;
   }
 
+  /* 语义动作 → 扩展动作 id（specs/smart-pet-animations.md §8.2 的 animations 映射，随 pet-lib-anim-list 下发）：
+   * raw 扩展 id 直通；events 九相位直查；balance 六档按档序取；click/impact/whisper/weather 池取首个；
+   * 睡眠类按 setId + 段取。只回该扩展 actions 表内的 id（坏形状 / 越界引用一律 null → 走规格 fallback）。 */
+  var ZU_PET_ANIM_BALANCE_ORDER = ["balance-full", "balance-glow", "balance-ok", "balance-worry", "balance-low", "balance-empty"];
+  function zuPetAnimExtActionOf(ext, animId) {
+    if (!ext || !ext.actions || !ext.actions.length || typeof animId !== "string" || !animId) return null;
+    var has = function (id) { return typeof id === "string" && ext.actions.indexOf(id) >= 0 ? id : null; };
+    var direct = has(animId);
+    if (direct) return direct;
+    var m = ext.animations;
+    if (!m || typeof m !== "object" || Array.isArray(m)) return null;
+    var out = null;
+    var bi = ZU_PET_ANIM_BALANCE_ORDER.indexOf(animId);
+    if (bi >= 0) {
+      out = Array.isArray(m.balance) && m.balance.length === ZU_PET_ANIM_BALANCE_ORDER.length ? m.balance[bi] : null;
+    } else if (animId.indexOf("sleepCrouch") === 0 || animId.indexOf("sleepProne") === 0) {
+      var setId = animId.indexOf("sleepCrouch") === 0 ? "crouch" : "prone";
+      var rest = animId.slice(setId.length + 5).toLowerCase();   // sleepCrouchStart → start、sleepCrouchEnd → end、sleepCrouch → 空=loop 段
+      var phase = rest === "start" || rest === "end" ? rest : "loop";
+      var sets = Array.isArray(m.sleep) ? m.sleep : [];
+      for (var si = 0; si < sets.length; si++) {
+        var set = sets[si];
+        if (set && typeof set === "object" && set.id === setId) {
+          var seg = set[phase];
+          out = Array.isArray(seg) && seg.length ? seg[0] : null;
+          break;
+        }
+      }
+    } else if (m.events && typeof m.events === "object" && Object.prototype.hasOwnProperty.call(m.events, animId)) {
+      out = m.events[animId];
+    }
+    if (!out && (animId === "click" || animId === "impact" || animId === "whisper" || animId === "weather")) {
+      var pool = m[animId];
+      out = Array.isArray(pool) && pool.length ? pool[0] : null;
+    }
+    return has(out);
+  }
+
   function zuPetAnimResolve(petKind, petKey, animId, caps) {
     var native = petKind === "native" || zuPetAnimIsNativeKey(petKey);
     var kindOk = petKind === "native" || petKind === "sprite-v1" || petKind === "sprite-v2" || petKind === "builtin";
     var known = typeof animId === "string" && ZU_PET_ANIM_IDS.indexOf(animId) >= 0;
     var ext = zuPetAnimExtOf(caps, petKey);
-    // 受信扩展优先：动作在扩展 actions 内（哈希匹配由主进程保证）→ 扩展图集帧
-    if (!native && ext && ext.actions && ext.actions.indexOf(animId) >= 0) {
-      return { type: "sprite", row: animId, ext: true, degraded: false };
+    // 受信扩展优先：语义动作经 animations 映射（或本身是 raw 扩展 id）落在扩展 actions 内（哈希匹配由主进程
+    // 保证）→ 扩展图集帧；row 是扩展动作 id，semantic 回带原语义 id 供调用方辨认
+    var extId = native ? null : zuPetAnimExtActionOf(ext, animId);
+    if (extId) {
+      return { type: "sprite", row: extId, ext: true, degraded: false, semantic: animId };
     }
     if (!known || !kindOk) {
       return { type: "static", pose: "idle", degraded: true, note: ZU_PET_ANIM_NOTE_FALLBACK };
@@ -149,5 +189,7 @@
     categories: ZU_PET_ANIM_CATEGORIES,
     resolve: zuPetAnimResolve,
     capsFor: zuPetAnimCapsFor,
-    sleepPose: zuPetAnimSleepPose
+    sleepPose: zuPetAnimSleepPose,
+    /* 语义动作在该宠物受信扩展里对应的扩展动作 id（无扩展/未映射 = null） */
+    extActionFor: function (petKey, animId, caps) { return zuPetAnimExtActionOf(zuPetAnimExtOf(caps, petKey), animId); }
   };

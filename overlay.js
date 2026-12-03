@@ -17351,14 +17351,54 @@ function zuPatchTeardownDispose() {
     return null;
   }
 
+  /* 语义动作 → 扩展动作 id（specs/smart-pet-animations.md §8.2 的 animations 映射，随 pet-lib-anim-list 下发）：
+   * raw 扩展 id 直通；events 九相位直查；balance 六档按档序取；click/impact/whisper/weather 池取首个；
+   * 睡眠类按 setId + 段取。只回该扩展 actions 表内的 id（坏形状 / 越界引用一律 null → 走规格 fallback）。 */
+  var ZU_PET_ANIM_BALANCE_ORDER = ["balance-full", "balance-glow", "balance-ok", "balance-worry", "balance-low", "balance-empty"];
+  function zuPetAnimExtActionOf(ext, animId) {
+    if (!ext || !ext.actions || !ext.actions.length || typeof animId !== "string" || !animId) return null;
+    var has = function (id) { return typeof id === "string" && ext.actions.indexOf(id) >= 0 ? id : null; };
+    var direct = has(animId);
+    if (direct) return direct;
+    var m = ext.animations;
+    if (!m || typeof m !== "object" || Array.isArray(m)) return null;
+    var out = null;
+    var bi = ZU_PET_ANIM_BALANCE_ORDER.indexOf(animId);
+    if (bi >= 0) {
+      out = Array.isArray(m.balance) && m.balance.length === ZU_PET_ANIM_BALANCE_ORDER.length ? m.balance[bi] : null;
+    } else if (animId.indexOf("sleepCrouch") === 0 || animId.indexOf("sleepProne") === 0) {
+      var setId = animId.indexOf("sleepCrouch") === 0 ? "crouch" : "prone";
+      var rest = animId.slice(setId.length + 5).toLowerCase();   // sleepCrouchStart → start、sleepCrouchEnd → end、sleepCrouch → 空=loop 段
+      var phase = rest === "start" || rest === "end" ? rest : "loop";
+      var sets = Array.isArray(m.sleep) ? m.sleep : [];
+      for (var si = 0; si < sets.length; si++) {
+        var set = sets[si];
+        if (set && typeof set === "object" && set.id === setId) {
+          var seg = set[phase];
+          out = Array.isArray(seg) && seg.length ? seg[0] : null;
+          break;
+        }
+      }
+    } else if (m.events && typeof m.events === "object" && Object.prototype.hasOwnProperty.call(m.events, animId)) {
+      out = m.events[animId];
+    }
+    if (!out && (animId === "click" || animId === "impact" || animId === "whisper" || animId === "weather")) {
+      var pool = m[animId];
+      out = Array.isArray(pool) && pool.length ? pool[0] : null;
+    }
+    return has(out);
+  }
+
   function zuPetAnimResolve(petKind, petKey, animId, caps) {
     var native = petKind === "native" || zuPetAnimIsNativeKey(petKey);
     var kindOk = petKind === "native" || petKind === "sprite-v1" || petKind === "sprite-v2" || petKind === "builtin";
     var known = typeof animId === "string" && ZU_PET_ANIM_IDS.indexOf(animId) >= 0;
     var ext = zuPetAnimExtOf(caps, petKey);
-    // 受信扩展优先：动作在扩展 actions 内（哈希匹配由主进程保证）→ 扩展图集帧
-    if (!native && ext && ext.actions && ext.actions.indexOf(animId) >= 0) {
-      return { type: "sprite", row: animId, ext: true, degraded: false };
+    // 受信扩展优先：语义动作经 animations 映射（或本身是 raw 扩展 id）落在扩展 actions 内（哈希匹配由主进程
+    // 保证）→ 扩展图集帧；row 是扩展动作 id，semantic 回带原语义 id 供调用方辨认
+    var extId = native ? null : zuPetAnimExtActionOf(ext, animId);
+    if (extId) {
+      return { type: "sprite", row: extId, ext: true, degraded: false, semantic: animId };
     }
     if (!known || !kindOk) {
       return { type: "static", pose: "idle", degraded: true, note: ZU_PET_ANIM_NOTE_FALLBACK };
@@ -17421,7 +17461,9 @@ function zuPatchTeardownDispose() {
     categories: ZU_PET_ANIM_CATEGORIES,
     resolve: zuPetAnimResolve,
     capsFor: zuPetAnimCapsFor,
-    sleepPose: zuPetAnimSleepPose
+    sleepPose: zuPetAnimSleepPose,
+    /* 语义动作在该宠物受信扩展里对应的扩展动作 id（无扩展/未映射 = null） */
+    extActionFor: function (petKey, animId, caps) { return zuPetAnimExtActionOf(zuPetAnimExtOf(caps, petKey), animId); }
   };
   /* ---------- 受信扩展动画运行时（specs/smart-pet-animations.md §8；Pet 3.0 · H） ----------
    * 职责：按 pet-lib-anim-list 惰性发现内置扩展（当前只有 local-glm-girl），经 zuPetClient.loadAsset
@@ -25466,6 +25508,12 @@ var zuPetQuota = (function () {
   var zuMascotFreePosCount = 0;        // 上一次观测到的 freePositions 键数（检测跨窗 >0 -> 0 重置）
   var zuMascotWinW = 0;
   var zuMascotWinH = 0;
+  /* Pet 3.0 行为接线状态（C-integration §6/§5/§7）：键盘 T/S 的悬停 actor、本次代际打开的右键菜单
+   * 归属（actor 销毁时关菜单）与让位中的舞台 rec；均为引用/布尔，顶层零副作用。 */
+  var zuMascotHoverActor = null;
+  var zuMascotMenuActor = null;
+  var zuMascotMenuRec = null;
+  var zuMascotQuotaHookOwn = false;
 
   function zuMascotNativeList() {
     // 原六键阵容（键名、顺序、预设语义逐字不变）；预览舞台也只使用原生阵容。
@@ -26126,7 +26174,11 @@ var zuPetQuota = (function () {
 
   function zuMascotActorHover(actor, inside) {
     // 悬停只喂给 sprite adapter（原生宠物的随机 idle-wave 保持原样）；hoverEnabled=false 或窗口失焦不喂 inside。
-    if (!actor || !actor.adapter) return;
+    // Pet 3.0：悬停 actor 是键盘 T/S 的门（C-integration §6），enter/leave 在此维护，cleanup 同步清空。
+    if (!actor) return;
+    if (inside) zuMascotHoverActor = actor;
+    else if (zuMascotHoverActor === actor) zuMascotHoverActor = null;
+    if (!actor.adapter) return;
     var cfg = zuMascotPetConfig();
     var allow = !!inside && !(cfg && cfg.hoverEnabled === false) && !zuMascotWinBlurred();
     try { actor.adapter.hover(allow, Date.now()); } catch (e) { }
@@ -26327,7 +26379,8 @@ var zuPetQuota = (function () {
     var pd = actor.patrol;
     if (!pd) pd = actor.patrol = { nextAt: now + 2500 + ((actor.idx * 1373) % 5000), until: 0, dir: (actor.idx & 1) ? 1 : -1 };
     var canWalk = !rec.isFree && !rec.isPreview && !reduced && polite !== "hide" && !rec.liftHidden && !rec.menuYield &&
-      !actor.dragging && !actor.stackedOn && !actor.flying && an.base === "idle" && !an.gaze &&
+      !actor.dragging && !actor.stackedOn && !actor.flying && !zuMascotPhysManualAsleep(actor) &&
+      an.base === "idle" && !an.gaze &&
       an.name !== "waving" && an.name !== "jumping" && an.name !== "review";
     if (!canWalk) {
       if (pd.until) {
@@ -26371,6 +26424,11 @@ var zuPetQuota = (function () {
     var hidden = polite === "hide" || !!rec.liftHidden;
     try { actor.adapter.setHidden(hidden, now); } catch (e) { }
     try { actor.adapter.setReduced(reduced, now); } catch (e2) { }
+    /* Pet 3.0 行为接线（H §3/C §3）：一次性动画与手动睡眠视觉先于巡逻落帧；睡着不巡逻由 patrol 门控 */
+    if (!hidden) {
+      try { zuMascotBhvSpriteSleep(rec, actor, now); } catch (eBh0) { }
+      if (!zuMascotPhysManualAsleep(actor)) { try { zuMascotBhvSpriteAnim(rec, actor, now); } catch (eBh1) { } }
+    }
     zuMascotSyncSpriteBox(rec, actor);
     zuMascotSpritePatrol(rec, actor, now, reduced, polite);
     var st = actor.adapter.slot ? actor.adapter.slot.state : "";
@@ -26602,6 +26660,7 @@ var zuPetQuota = (function () {
     if (resized) {
       for (var i = 0; i < rec.actors.length; i++) {
         if (rec.actors[i].dragging) continue;
+        if (rec.actors[i].flying) continue;   // 飞行体位置由物理步按最新 WinSize 钳制，FreeApplyPos 会双写/闪跳（D §1）
         if (rec.actors[i].adapter) zuMascotSyncSpriteBox(rec, rec.actors[i]);
         zuMascotFreeApplyPos(rec, rec.actors[i]);
       }
@@ -26846,16 +26905,185 @@ var zuPetQuota = (function () {
     var onDragCancel = function () { zuMascotEndDrag(rec, actor, { cancel: true }); };
     var onHoverEnter = function () { zuMascotActorHover(actor, true); };
     var onHoverLeave = function () { zuMascotActorHover(actor, false); };
-    var onContextMenu = function (ev) {
-      if (rec.isPreview) { ev.preventDefault(); ev.stopPropagation(); return; }
-      if (typeof instances === "undefined") return;
-      for (var n = 0; n < instances.length; n++) {
-        if (instances[n].openMascotSettings && instances[n].openMascotSettings(rec.host)) {
-          ev.preventDefault(); ev.stopPropagation(); return;
+    /* Pet 3.0 右键菜单（C-integration §5，specs/smart-pet-center-ui.md §7 全集）：正式舞台换 zuPetMenu，
+     * 预览舞台保持只吞事件。打开即让位（menuYield + CancelAllDrags + bhv.menuOpen），关闭还原由
+     * handle.close 包装与 zuMascotMenuYieldSync 每拍对账双保险（B 的内部关闭不经 handle）。 */
+    var zuPetMenuOpenThis = function (openerEl) {
+      if (rec.isPreview) return;
+      if (typeof zuPetMenu === "undefined" || !zuPetMenu || typeof zuPetMenu.open !== "function" ||
+          typeof zuPetBhv === "undefined" || !zuPetBhv) {
+        if (typeof instances !== "undefined") {
+          for (var nf = 0; nf < instances.length; nf++) {
+            if (instances[nf].openMascotSettings && instances[nf].openMascotSettings(rec.host)) return;
+          }
         }
+        return;
+      }
+      var bhvPk = typeof zuMascotActorPetKey === "function" ? zuMascotActorPetKey(actor) : "";
+      var bhvAsleep = zuMascotPhysManualAsleep(actor);
+      var bhvLangEn = typeof state === "object" && state && state.lang === "en";
+      var bhvSleepTxt = bhvLangEn ? "I'm sleeping" : "我在睡觉";
+      var bhvDis = function () { return { disabled: true, reason: bhvSleepTxt }; };
+      var bhvTitle = (isSprite && entry && entry.pkg && entry.pkg.displayName) ? String(entry.pkg.displayName) : zuMascotDisplayName(actor.kind);
+      var bhvMini = !isSprite && zuMascotIsMiniKind(actor.kind);
+      var bhvAnimChildren = null;
+      if (!bhvAsleep && typeof zuPetAnim !== "undefined" && zuPetAnim && zuPetAnim.categories) {
+        bhvAnimChildren = [];
+        var bhvCaps = null;
+        if (typeof zuPetAnim.capsFor === "function") { try { bhvCaps = zuPetAnim.capsFor(bhvPk, zuMascotBhvExtInfoOf(actor)); } catch (eCf) { } }
+        var bhvCatKeys = ["dailyLife", "work", "balance", "interact", "sleep", "exclusive"];
+        for (var ci = 0; ci < bhvCatKeys.length; ci++) {
+          var bhvCat = zuPetAnim.categories[bhvCatKeys[ci]];
+          if (!bhvCat || !bhvCat.length) continue;
+          if (bhvAnimChildren.length) bhvAnimChildren.push({ sep: true });
+          for (var ai = 0; ai < bhvCat.length; ai++) {
+            var bhvAid = bhvCat[ai];
+            var bhvSup = bhvCaps && bhvCaps.support ? bhvCaps.support[bhvAid] : "";
+            var bhvBad = bhvSup === "static";
+            bhvAnimChildren.push({
+              id: "anim:" + bhvAid, label: bhvAid,
+              disabled: bhvBad,
+              reason: bhvBad ? (bhvLangEn ? "Unavailable for this pet" : "该伙伴当前素材不可用") : ""
+            });
+          }
+        }
+        if (!bhvAnimChildren.length) bhvAnimChildren = null;
+      }
+      var bhvAnchor = null;
+      try { if (el.getBoundingClientRect) bhvAnchor = el.getBoundingClientRect(); } catch (eRc) { }
+      if (!bhvAnchor) bhvAnchor = { left: 0, top: 0, width: 0, height: 0 };
+      var bhvNeutral = function () {
+        try {
+          zuPetBhv.say(rec, actor, "manual",
+            bhvLangEn ? "This needs a newer host build to use." : "该能力需更新主进程后可用。", {});
+        } catch (eNt) { }
+      };
+      var bhvItems = [
+        { id: "chat", label: bhvLangEn ? "Chat with me (T)" : "和我聊天(T)", disabled: bhvAsleep, reason: bhvAsleep ? bhvSleepTxt : "" },
+        { id: "whisper", label: bhvLangEn ? "Whisper" : "碎碎念", disabled: bhvAsleep, reason: bhvAsleep ? bhvSleepTxt : "" },
+        { id: "quota", label: bhvLangEn ? "Quota details" : "查看额度", disabled: bhvAsleep, reason: bhvAsleep ? bhvSleepTxt : "" },
+        { id: "weather", label: bhvLangEn ? "Weather" : "查询天气", disabled: bhvAsleep, reason: bhvAsleep ? bhvSleepTxt : "" },
+        {
+          id: "anim", label: bhvLangEn ? "Play animation ▸" : "播放动画 ▸",
+          disabled: bhvAsleep || !bhvAnimChildren, reason: bhvAsleep ? bhvSleepTxt : (bhvAnimChildren ? "" : (bhvLangEn ? "No playable animations" : "暂无可播放的动画")),
+          children: bhvAnimChildren || undefined
+        },
+        { id: "sleep", label: bhvAsleep ? (bhvLangEn ? "Wake up (S)" : "起来(S)") : (bhvLangEn ? "Sleep (S)" : "睡觉(S)") },
+        { id: "home", label: bhvLangEn ? "Back to spot" : "回到原位" },
+        { id: "reload", label: bhvLangEn ? "Reload config" : "重载配置", disabled: bhvAsleep, reason: bhvAsleep ? bhvSleepTxt : "" },
+        { id: "settings", label: bhvLangEn ? "Pet settings" : "宠物设置" },
+        { id: "primary", label: bhvLangEn ? "Set as primary" : "设为主伙伴", disabled: bhvAsleep, reason: bhvAsleep ? bhvSleepTxt : "" },
+        {
+          id: "exit", label: bhvLangEn ? "Send off" : "下场",
+          disabled: bhvMini || (isSprite && typeof petLibToggleKey !== "function"),
+          reason: bhvMini ? (bhvLangEn ? "The three mini crabs join and leave together" : "迷你小蟹角三只同进退")
+            : (isSprite && typeof petLibToggleKey !== "function") ? (bhvLangEn ? "Needs a newer host build" : "该能力需更新主进程后可用") : ""
+        }
+      ];
+      rec.menuYield = true;   // D §2：巡逻/碰撞静止障碍让位门
+      if (typeof zuMascotCancelAllDrags === "function") { try { zuMascotCancelAllDrags(true); } catch (eCd) { } }
+      try { zuPetBhv.menuOpen(rec, true); } catch (eBh0) { }
+      zuMascotMenuActor = actor;
+      zuMascotMenuRec = rec;
+      var bhvMenu = null;
+      try {
+        bhvMenu = zuPetMenu.open({
+          anchorRect: bhvAnchor,
+          title: bhvTitle,
+          subtitle: bhvAsleep ? (bhvLangEn ? "Sleeping" : "睡觉中") : bhvPk,
+          items: bhvItems,
+          opener: openerEl || null,
+          onSelect: function (id) {
+            try {
+              if (id === "chat") {
+                if (typeof zuPetChat !== "undefined" && zuPetChat && typeof zuPetChat.open === "function") {
+                  zuPetChat.open(bhvPk, bhvAnchor);
+                } else bhvNeutral();
+              } else if (id === "whisper") {
+                if (typeof ZU_PET_BHV_LINES !== "undefined" && ZU_PET_BHV_LINES && typeof zuPetBhvLinePick === "function") {
+                  var bhvPool = bhvLangEn ? ZU_PET_BHV_LINES.idle.en : ZU_PET_BHV_LINES.idle.zh;
+                  zuPetBhv.say(rec, actor, "whisper", zuPetBhvLinePick(bhvPool, Math.floor(Math.random() * 997)), { mergeKey: "whisper" });
+                } else bhvNeutral();
+              } else if (id === "quota") {
+                if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.manualQuery === "function") zuPetQuota.manualQuery(rec);
+                else bhvNeutral();
+              } else if (id === "weather") {
+                if (typeof zuPetEnv !== "undefined" && zuPetEnv) {
+                  var bhvEnv = typeof zuPetEnv.cached === "function" ? zuPetEnv.cached() : null;
+                  if (bhvEnv && typeof zuPetEnv.showBubble === "function") zuPetEnv.showBubble(rec, bhvPk, bhvEnv);
+                } else bhvNeutral();
+              } else if (typeof id === "string" && id.indexOf("anim:") === 0) {
+                if (bhvPk) zuPetBhv.requestAnim(rec, bhvPk, id.slice(5), 6000, { kind: "manual" });
+              } else if (id === "sleep" && bhvPk) {
+                if (!bhvAsleep && typeof zuMascotCancelAllDrags === "function") { try { zuMascotCancelAllDrags(true); } catch (eCs1) { } }
+                zuPetBhv.setSleep(bhvPk, !bhvAsleep);
+              } else if (id === "home") {
+                if (rec.isFree) {
+                  if (typeof zuMascotFreePlace === "function") { try { zuMascotFreePlace(rec, actor, actor.idx, rec.actors.length); } catch (eHm0) { } }
+                } else {
+                  actor.x = actor.homeX;
+                  actor.userPlaced = false;
+                  actor.y = zuMascotGroundY(rec, actor);
+                  try {
+                    el.style.transition = "";
+                    el.style.transform = "translate3d(" + actor.x + "px," + actor.y + "px,0)";
+                  } catch (eHm1) { }
+                }
+              } else if (id === "reload") {
+                try { if (typeof zuPetBhv.dispose === "function") zuPetBhv.dispose(); } finally {
+                  if (typeof zuPetBhv.cfg === "function") { try { zuPetBhv.cfg(); } catch (eRl) { } }
+                }
+              } else if (id === "settings") {
+                if (typeof instances !== "undefined") {
+                  for (var n2 = 0; n2 < instances.length; n2++) {
+                    if (instances[n2].openMascotSettings && instances[n2].openMascotSettings(rec.host)) break;
+                  }
+                }
+              } else if (id === "primary" && bhvPk) {
+                if (typeof zuPetBhv.setPrimary === "function") zuPetBhv.setPrimary(bhvPk);
+              } else if (id === "exit") {
+                zuMascotBhvExitActor(rec, actor);
+              }
+            } catch (eBs) { }
+          }
+        });
+      } catch (eOp) { }
+      if (bhvMenu && typeof bhvMenu.close === "function") {
+        // 包装 handle.close 立即还原（选中/Esc 内部路径不经这里，由 MenuYieldSync 每拍对账兜底）
+        var bhvClose0 = bhvMenu.close;
+        bhvMenu.close = function (restoreFocus) {
+          if (zuMascotMenuRec === rec) {
+            try { zuPetBhv.menuOpen(rec, false); } catch (eBh2) { }
+            rec.menuYield = false;
+            zuMascotMenuRec = null;
+            if (zuMascotMenuActor === actor) zuMascotMenuActor = null;
+          }
+          return bhvClose0.call(bhvMenu, restoreFocus);
+        };
       }
     };
+    var onContextMenu = function (ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      if (rec.isPreview) return;
+      zuPetMenuOpenThis(null);
+    };
+    // 键盘打开菜单（B-integration §6）：contextmenu 键 / Shift+F10，opener 传打开前焦点元素
+    var onMenuKey = function (ev) {
+      if (!ev) return;
+      var isOpenKey = ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey);
+      if (!isOpenKey) return;
+      if (ev.preventDefault) ev.preventDefault();
+      if (ev.stopPropagation) ev.stopPropagation();
+      var bhvOpener = null;
+      try {
+        bhvOpener = (typeof document !== "undefined" && document.activeElement &&
+          document.activeElement !== document.body) ? document.activeElement : el;
+      } catch (eOe) { bhvOpener = el; }
+      zuPetMenuOpenThis(bhvOpener);
+    };
     el.addEventListener("contextmenu", onContextMenu);
+    el.addEventListener("keydown", onMenuKey);
     el.addEventListener("pointerdown", onDown);
     el.addEventListener("pointercancel", onDragCancel);
     el.addEventListener("lostpointercapture", onDragCancel);
@@ -26866,8 +27094,23 @@ var zuPetQuota = (function () {
       window.addEventListener("pointerup", onUp);
       actor.cleanup = function () {
         zuMascotSlingUiRemove(actor);
+        if (zuMascotHoverActor === actor) zuMascotHoverActor = null;   // 键盘 T/S 门：防悬空引用（C §6）
+        // 菜单打开期间 actor 被销毁：菜单不认识 actor 生命周期，这里代为关闭（B-integration §6 要点 4）
+        if (zuMascotMenuActor === actor && typeof zuPetMenu !== "undefined" && zuPetMenu &&
+            typeof zuPetMenu.close === "function") {
+          try { zuPetMenu.close(false); } catch (eMc) { }
+          if (zuMascotMenuRec) {
+            if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.menuOpen === "function") {
+              try { zuPetBhv.menuOpen(zuMascotMenuRec, false); } catch (eBm) { }
+            }
+            zuMascotMenuRec.menuYield = false;
+            zuMascotMenuRec = null;
+          }
+          zuMascotMenuActor = null;
+        }
         try { el.removeEventListener("pointerdown", onDown); } catch (e) { }
         try { el.removeEventListener("contextmenu", onContextMenu); } catch (e) { }
+        try { el.removeEventListener("keydown", onMenuKey); } catch (e) { }
         try { el.removeEventListener("pointercancel", onDragCancel); } catch (e) { }
         try { el.removeEventListener("lostpointercapture", onDragCancel); } catch (e) { }
         try { el.removeEventListener("pointerenter", onHoverEnter); } catch (e) { }
@@ -27185,6 +27428,205 @@ var zuPetQuota = (function () {
       }
     } catch (eMa) { }
     return false;
+  }
+
+  /* ---------- Pet 3.0 行为接线辅助（C-integration §1-§8；门面缺席全部 typeof 守卫、异常吞掉） ---------- */
+
+  function zuMascotBhvPhase(rec, phase, meta) {
+    // 相位投影（§2）：工作/等待/终态事件投给行为状态机；meta 只透传 sid/turnId/rawPhase/goal DTO。
+    if (typeof zuPetBhv === "undefined" || !zuPetBhv || typeof zuPetBhv.notifyPhase !== "function") return;
+    try {
+      var m = meta || {};
+      zuPetBhv.notifyPhase(rec, phase, {
+        sid: m.sid || "", turnId: m.turnId || "", rawPhase: m.rawPhase || "",
+        goal: m.goal || null, goalId: m.goalId || null
+      });
+    } catch (eBh) { }
+  }
+
+  function zuMascotBhvRegister(rec) {
+    // 舞台注册视图（§2 挂载语义）：仅每 rec 首次；phase=undefined 由门面按 idle+注册处理，绝不踢活跃泡。
+    if (!rec || rec.bhvRegistered) return;
+    rec.bhvRegistered = true;
+    zuMascotBhvPhase(rec, undefined, null);
+  }
+
+  function zuMascotBhvSleepStateOf(actor) {
+    // 手动睡眠相位（enter/loop/exit/awake）：缺门面按 awake，绝不把自动打盹（actor.asleep）混进来。
+    try {
+      if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.sleepState === "function") {
+        var pk = typeof zuMascotActorPetKey === "function" ? zuMascotActorPetKey(actor) : "";
+        return zuPetBhv.sleepState(pk) || "awake";
+      }
+    } catch (eSs) { }
+    return "awake";
+  }
+
+  function zuMascotBhvSleepPoseOf(actor, phase) {
+    // 睡姿视觉（H §10）：原生六宠走 zuPetAnim.sleepPose 三套三段（default/crouch/prone）；
+    // 配置读 zuPetBhv.cfg() 的 pets.<key>.sleepSetId → sleep.poseSet，random 按键稳定散列二选一；
+    // 门面缺席回落 sleeping/waking（§3 的回落路径）。
+    var setId = "default";
+    try {
+      var doc = (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.cfg === "function") ? zuPetBhv.cfg() : null;
+      var pk = (typeof zuMascotActorPetKey === "function" && actor) ? zuMascotActorPetKey(actor) : "";
+      var per = doc && doc.pets && Object.prototype.hasOwnProperty.call(doc.pets, pk) ? doc.pets[pk] : null;
+      if (per && (per.sleepSetId === "crouch" || per.sleepSetId === "prone")) setId = per.sleepSetId;
+      else if (doc && doc.sleep && (doc.sleep.poseSet === "crouch" || doc.sleep.poseSet === "prone")) setId = doc.sleep.poseSet;
+      else if (doc && doc.sleep && doc.sleep.poseSet === "random" && pk) {
+        var hsh = 0;
+        for (var i = 0; i < pk.length; i++) hsh = (hsh * 31 + pk.charCodeAt(i)) >>> 0;
+        setId = (hsh & 1) ? "crouch" : "prone";
+      }
+    } catch (eCs) { }
+    if (typeof zuPetAnim !== "undefined" && zuPetAnim && typeof zuPetAnim.sleepPose === "function") {
+      try {
+        var nm = zuPetAnim.sleepPose(setId, phase);
+        if (nm) return nm;
+      } catch (eSp) { }
+    }
+    return phase === "end" ? "waking" : "sleeping";
+  }
+
+  /* 该宠物的受信扩展能力信息（H 运行时 pet-lib-anim-list 的 TTL 缓存；spec §3.3 的 caps 形态）：
+   * 智谱娘等扩展包的 work/balance/sleep 语义动作要经它才解析得到专属动作 id——不带 info 一律按「无扩展」
+   * 判成静态/通用行（集成期实证：23 个专属动作此前只有睡姿段名义可达，实际连睡姿也对不上 id）。 */
+  function zuMascotBhvExtInfoOf(actor) {
+    try {
+      if (typeof zuPetAnimRtExtFor !== "function" || typeof zuMascotActorPetKey !== "function") return null;
+      var pk = zuMascotActorPetKey(actor);
+      var ext = pk ? zuPetAnimRtExtFor(pk) : null;
+      return ext && typeof ext === "object" ? { extensions: [ext] } : null;
+    } catch (eEi) { return null; }
+  }
+
+  function zuMascotBhvAnimPoseOf(rec, actor, now) {
+    // 一次性动画消费（H §3，原生侧）：pickAnim 命中 → resolve 到原生姿态（prop 的 pose 亦原生可画）；
+    // sprite/static 结果对原生 actor 无消费路径返回 ""。姿态级联是声明式的，TTL 过期自然回落。
+    var id = null;
+    try {
+      if (typeof zuPetBhv === "undefined" || !zuPetBhv || typeof zuPetBhv.pickAnim !== "function") return "";
+      id = zuPetBhv.pickAnim(rec, actor, now);
+    } catch (ePk) { return ""; }
+    if (!id) return "";
+    try {
+      if (typeof zuPetAnim === "undefined" || !zuPetAnim || typeof zuPetAnim.resolve !== "function") return "";
+      var r = zuPetAnim.resolve("native", zuMascotActorPetKey(actor), id, null);
+      return r && (r.type === "native" || r.type === "prop") && r.pose ? r.pose : "";
+    } catch (eRs) { return ""; }
+  }
+
+  function zuMascotBhvSpriteAnim(rec, actor, now) {
+    // 一次性动画消费（H §3，sprite 侧）：扩展动作走 animator.enterExt，标准行走 resolve 规格回退行；
+    // enter/enterExt 会重置帧序号，按 animId 记忆避免每拍重入场（同 id 连点在 TTL 内不重播，接口缺口见 report）。
+    if (rec.isPreview || actor.dragging || actor.flying) return;
+    var an = actor.adapter && actor.adapter.animator;
+    if (!an) return;
+    var id = null;
+    try {
+      if (typeof zuPetBhv === "undefined" || !zuPetBhv || typeof zuPetBhv.pickAnim !== "function") return;
+      id = zuPetBhv.pickAnim(rec, actor, now);
+    } catch (ePk2) { return; }
+    if (!id) return;
+    if (actor.bhvAnimSeen && actor.bhvAnimSeen.id === id) return;
+    var fired = false;
+    try {
+      if (an.extActions && an.extActions[id]) fired = !!an.enterExt(id, now, false);
+      else if (typeof zuPetAnim !== "undefined" && zuPetAnim && typeof zuPetAnim.resolve === "function") {
+        /* 带扩展信息解析：语义动作命中受信扩展 → 扩展帧（row = 扩展动作 id）；否则规格 fallback 的标准行 */
+        var r2 = zuPetAnim.resolve("sprite-v2", zuMascotActorPetKey(actor), id, zuMascotBhvExtInfoOf(actor));
+        var rn = r2 && r2.type === "sprite" ? r2.row : "";
+        if (rn && r2.ext && an.extActions && an.extActions[rn]) fired = !!an.enterExt(rn, now, false);
+        else if (rn && typeof ZU_PET_ROWS === "object" && ZU_PET_ROWS[rn]) { an.enter(rn, now, true); fired = true; }
+      }
+    } catch (eAe) { }
+    if (fired) actor.bhvAnimSeen = { id: id, at: now };
+  }
+
+  function zuMascotBhvSpriteSleep(rec, actor, now) {
+    // 手动睡眠视觉（§3 sprite 侧）：优先 H 扩展睡姿（同名动作 enterExt，loop 循环/end 一次），
+    // 无扩展钉静态 idle（泡只 dream/wake，由 zuPetBhv 门控）；醒来归还 animator 状态机。
+    var asleep = zuMascotPhysManualAsleep(actor);
+    var an = actor.adapter ? actor.adapter.animator : null;
+    if (asleep && an) {
+      var ph = zuMascotBhvSleepStateOf(actor);
+      var poseName = zuMascotBhvSleepPoseOf(actor, ph === "exit" ? "end" : (ph === "enter" ? "start" : "loop"));
+      /* 姿态名是原生睡姿名（sleepCrouchStart 等）；扩展动作 id 是 sleep-crouch-start 这类——经 animations.sleep 映射 */
+      var extId = null;
+      if (poseName && typeof zuPetAnim !== "undefined" && zuPetAnim && typeof zuPetAnim.extActionFor === "function") {
+        try { extId = zuPetAnim.extActionFor(zuMascotActorPetKey(actor), poseName, zuMascotBhvExtInfoOf(actor)); } catch (eEa) { extId = null; }
+      }
+      if (!(extId && an.extActions && an.extActions[extId])) extId = an.extActions && poseName && an.extActions[poseName] ? poseName : null;   // 无映射信息：姿态名直接当动作 id
+      if (extId) {
+        if (actor.bhvSleepExt !== extId) {
+          try {
+            if (an.enterExt(extId, now, ph !== "exit")) { actor.bhvSleepExt = extId; actor.bhvSleepStatic = true; }
+          } catch (eEx) { }
+        }
+        return;
+      }
+      if (!actor.bhvSleepStatic) {
+        try { an.enter("idle", now); } catch (eId) { }
+        actor.bhvSleepStatic = true;
+      }
+      return;
+    }
+    if (!asleep && (actor.bhvSleepStatic || actor.bhvSleepExt)) {
+      actor.bhvSleepStatic = false;
+      actor.bhvSleepExt = "";
+    }
+  }
+
+  function zuMascotMenuYieldSync() {
+    // 菜单让位对账（§5）：B 的内部关闭路径（Esc/外点/resize/选中）不经 open() 返回的 handle，
+    // 这里每拍核对 isOpen()，菜单已关则还原 menuOpen(false) 与全部 rec.menuYield。
+    if (typeof zuPetMenu !== "undefined" && zuPetMenu && typeof zuPetMenu.isOpen === "function") {
+      var open = false;
+      try { open = !!zuPetMenu.isOpen(); } catch (eIo) { }
+      if (open) return;
+    }
+    if (zuMascotMenuRec && typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.menuOpen === "function") {
+      try { zuPetBhv.menuOpen(zuMascotMenuRec, false); } catch (eMo) { }
+    }
+    var sweep = function (rec) { if (rec && rec.menuYield) rec.menuYield = false; };
+    if (zuMascotStages) zuMascotStages.forEach(sweep);
+    sweep(zuMascotFreeRec);
+    zuMascotMenuRec = null;
+    zuMascotMenuActor = null;
+  }
+
+  function zuMascotQuotaStageOfImpl() {
+    // E 额度钩子（E-integration §7）：自由停放是窗口唯一舞台；否则取首个已连接的 composer 舞台；解析不到传 null。
+    if (zuMascotFreeRec && zuMascotFreeRec.stage && zuMascotFreeRec.stage.isConnected !== false) return zuMascotFreeRec;
+    var out = null;
+    if (zuMascotStages) {
+      zuMascotStages.forEach(function (rec) {
+        if (!out && rec && rec.stage && rec.stage.isConnected !== false) out = rec;
+      });
+    }
+    return out;
+  }
+
+  function zuMascotBhvExitActor(rec, actor) {
+    // 「下场」（B14/G03）：走既有阵容关闭链，不混同睡觉——原生改 mascotRoster 后走 master/mode 派生、
+    // persist、SyncEnabled（与 09 阵容卡同一条持久化路径，不新造持久化）；第三方走 petLibToggleKey（同一
+    // CAS/上限/在途防护链）。迷你三只一组由菜单项禁用承载，不进本函数。
+    if (!actor || rec.isPreview) return;
+    if (actor.entry && zuMascotIsSpriteEntry(actor.entry)) {
+      if (typeof petLibToggleKey === "function") { try { petLibToggleKey(actor.entry.key); } catch (eTe) { } }
+      return;
+    }
+    var rk = Object.prototype.hasOwnProperty.call(ZU_MASCOT_PETKEY_NATIVE, actor.kind) ? ZU_MASCOT_PETKEY_NATIVE[actor.kind] : "";
+    if (rk !== "g" && rk !== "c" && rk !== "k" && rk !== "d" && rk !== "w") return;
+    if (typeof state !== "object" || !state) return;
+    if (!state.mascotRoster) state.mascotRoster = { c: 1, k: 1, d: 1, w: 1, m: 1 };
+    state.mascotRoster[rk] = 0;
+    state.mascotEnabled = (typeof zuMascotMasterOf === "function" && zuMascotMasterOf()) ? 1 : 0;
+    var mr1 = state.mascotRoster;
+    /* 与 09 阵容卡同一推导式（specs/pet-library.md §5.1 master 唯一派生入口） */
+    state.mascotMode = !state.mascotEnabled ? "off" : (mr1.g && mr1.c && mr1.k && mr1.d && mr1.w && mr1.m) ? "five_crabs" : mr1.g ? "custom" : (mr1.c && mr1.k && mr1.d && mr1.w && mr1.m) ? "quad_crabs" : (mr1.c && mr1.k && mr1.d && mr1.w && !mr1.m) ? "quad" : (mr1.c && mr1.k && !mr1.d && !mr1.w && !mr1.m) ? "duo" : "custom";
+    if (typeof persist === "function") { try { persist(); } catch (ePe) { } }
+    if (typeof zuMascotSyncEnabled === "function") zuMascotSyncEnabled();
   }
 
   function zuMascotSquashStart(actor, impactPxPerSec, preset, now) {
@@ -27692,11 +28134,21 @@ var zuPetQuota = (function () {
     if (actor.kind === "cat" && (maxTowerDepth >= 3 || now < actor.chromaUntil)) {
       opts.chroma = true;
     }
+    /* Pet 3.0 姿态级联（C-integration §3/H §3）：手动睡眠与一次性动画夹在拖拽/飞行之下、peek 之上；
+     * 睡姿三套三段走 zuPetAnim.sleepPose（缺门面回落 sleeping/waking）；睡眠门在读数层，不写 actor 状态。 */
+    var bhvSleepPhase = zuMascotBhvSleepStateOf(actor);
+    var bhvAnimPose = (bhvSleepPhase === "enter" || bhvSleepPhase === "loop") ? "" : zuMascotBhvAnimPoseOf(rec, actor, now);
     if (actor.floorJump) {
       pose = "leap";
       opts.dir = actor.dir;
     } else if (actor.dragging || actor.flying) {
       pose = "drag";
+    } else if (bhvSleepPhase === "enter" || bhvSleepPhase === "loop") {
+      pose = zuMascotBhvSleepPoseOf(actor, bhvSleepPhase === "enter" ? "start" : "loop");   // 手动睡眠压过工作/until 链
+    } else if (bhvSleepPhase === "exit") {
+      pose = zuMascotBhvSleepPoseOf(actor, "end");
+    } else if (bhvAnimPose) {
+      pose = bhvAnimPose;
     } else if (polite === "peek") {
       pose = "peek";
     } else if (now < actor.angryUntil) {
@@ -27964,12 +28416,19 @@ var zuPetQuota = (function () {
       // 页面隐藏也是拖拽出口（specs/pet-library.md §9.4）：先收口再停拍。
       // 隐藏期间全部 sprite adapter 冻结（吞悬停与待播庆祝），环视对账摘除 document pointermove
       // 与 window resize 监听（specs/pixel-mascot.md §9.4）；恢复可见由 RenderStage 重设 setHidden。
+      if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.hidden === "function") {
+        try { zuPetBhv.hidden(true); } catch (eBh) { }   // 立即收全部泡并暂停碎碎念/梦话排期（C §1a）
+      }
       zuMascotCancelAllDrags(true);
       zuMascotSetAllHidden(true);
       zuMascotPhysDiag(0, 0);   // 隐藏停全部物理：raf/physActive 归零（specs/smart-pet-physics.md §11）
       return;
     }
     zuMascotTickIdx++;
+    if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.tick === "function") {
+      try { zuPetBhv.tick(Date.now()); } catch (eBh) { }   // 行为总拍：气泡仲裁/TTL/碎碎念/梦话/睡眠相位推进（C §1b）
+    }
+    zuMascotMenuYieldSync();   // 菜单让位对账：B 的内部关闭路径不经 handle.close（C §5）
     if (zuMascotStages && zuMascotIsEnabled()) {
       zuMascotPetWatchStart();   // 能力旗标可能在 Boot 之后到达，这里幂等补启
       zuMascotFreeTick();
@@ -28022,6 +28481,9 @@ var zuPetQuota = (function () {
 
   function zuMascotOnVisible() {
     if (stale() || !zuMascotIsEnabled() && !zuMascotPreviewRec) return;
+    if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.hidden === "function") {
+      try { zuPetBhv.hidden(false); } catch (eBh) { }   // 恢复可见：不补播过期事件（C §1c）
+    }
     zuMascotArm();
   }
 
@@ -28238,6 +28700,7 @@ var zuPetQuota = (function () {
       }
       var frec = zuMascotFreeEnsure();
       if (frec) {
+        zuMascotBhvRegister(frec);   // 舞台注册视图（C §2 挂载语义：碎碎念排期依赖）
         var isAnchor = !zuMascotFreeHost || (!!host && host === zuMascotFreeHost);
         var changed = zuMascotApplyPhase(frec, phase, meta, isAnchor);
         if ((changed || isAnchor) && !zuDocHidden()) zuMascotRenderStage(frec);
@@ -28258,6 +28721,7 @@ var zuPetQuota = (function () {
       }
       rec = zuMascotCreateStage(host);
       zuMascotStages.set(host, rec);
+      zuMascotBhvRegister(rec);   // 舞台注册视图（C §2 挂载语义：zuMascotNotify(rec, undefined) 也进行为视图表）
       // CreateStage 内部跑 PopulateStage 时 rec 尚未入表，登记后补一次对账（actorCount/UI 监听才数得全）
       zuMascotDiagActors();
       zuMascotPetUiSync();
@@ -28305,6 +28769,7 @@ var zuPetQuota = (function () {
       for (var q = 0; q < rec.actors.length; q++) {
         if (rec.actors[q].adapter) { try { rec.actors[q].adapter.setStatus(spritePhase, turnKey, now); } catch (eQ) { } }
       }
+      zuMascotBhvPhase(rec, phase, meta);   // 行为相位投影（C §2）：pendingApproval 的等待泡依赖此路
       return true;
     }
     rec.taskPose = slot.taskPose;
@@ -28335,6 +28800,7 @@ var zuPetQuota = (function () {
         a.sym = "heart";
       }
     }
+    zuMascotBhvPhase(rec, phase, meta);   // 行为相位投影（C §2）：泡/终态庆祝/Goal 上下文的实际消费在 zuPetBhv.tick
     return true;
   }
 
@@ -28365,8 +28831,37 @@ var zuPetQuota = (function () {
     document.addEventListener("input", onInput, true);
     zuMascotGlobalListeners.push([document, "input", onInput, true]);
     var onKeyDown = function (ev) {
-      if (stale() || !zuMascotIsEnabled() || !zuMascotStages || !ev || ev.key !== "Enter" || ev.shiftKey) return;
-      onInput(ev);
+      if (stale() || !zuMascotIsEnabled() || !zuMascotStages || !ev) return;
+      if (ev.key === "Enter" && !ev.shiftKey) { onInput(ev); return; }
+      // Pet 3.0 键盘 T/S（C-integration §6）：仅宠物悬停、非文本输入、无修饰键、非 IME、无 modal；
+      // 命中才消费，不 preventDefault、不全局拦截——宿主快捷键与输入法零影响。
+      if ((ev.key === "t" || ev.key === "T" || ev.key === "s" || ev.key === "S") &&
+          !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey && ev.isComposing !== true) {
+        if (typeof zuPetBhv === "undefined" || !zuPetBhv || !zuMascotHoverActor) return;
+        var bhvT = ev.target;
+        if (bhvT && (bhvT.tagName === "TEXTAREA" || bhvT.tagName === "INPUT" || bhvT.isContentEditable)) return;
+        try {
+          if (typeof document !== "undefined" && document.querySelector &&
+              (document.querySelector(".zu-settings") || document.querySelector(".zu-compact-dlg") ||
+               document.querySelector(".zu-pet3-dlg"))) return;   // modal 门：设置面板/紧凑弹窗/宠物对话框在场不拦
+        } catch (eBq) { }
+        var bhvPk2 = typeof zuMascotActorPetKey === "function" ? zuMascotActorPetKey(zuMascotHoverActor) : "";
+        if (!bhvPk2) return;
+        if (ev.key === "s" || ev.key === "S") {
+          var bhvAwake = !(typeof zuPetBhv.isManualAsleep === "function" && zuPetBhv.isManualAsleep(zuMascotHoverActor));
+          if (bhvAwake && typeof zuMascotCancelAllDrags === "function") { try { zuMascotCancelAllDrags(true); } catch (eCs) { } }
+          zuPetBhv.setSleep(bhvPk2, bhvAwake);   // D §2：入睡先收口手势/飞行
+          return;
+        }
+        if (typeof ZU_PET_BHV_LINES !== "undefined" && ZU_PET_BHV_LINES && typeof zuPetBhvLinePick === "function") {
+          var bhvEn2 = typeof state === "object" && state && state.lang === "en";
+          var bhvPool2 = bhvEn2 ? ZU_PET_BHV_LINES.idle.en : ZU_PET_BHV_LINES.idle.zh;
+          var bhvRec2 = null;
+          if (zuMascotStages) zuMascotStages.forEach(function (rc) { if (!bhvRec2 && rc.actors && rc.actors.indexOf(zuMascotHoverActor) >= 0) bhvRec2 = rc; });
+          if (!bhvRec2 && zuMascotFreeRec && zuMascotFreeRec.actors && zuMascotFreeRec.actors.indexOf(zuMascotHoverActor) >= 0) bhvRec2 = zuMascotFreeRec;
+          if (bhvRec2) zuPetBhv.say(bhvRec2, zuMascotHoverActor, "whisper", zuPetBhvLinePick(bhvPool2, Math.floor(Math.random() * 997)), { mergeKey: "whisper" });
+        }
+      }
     };
     document.addEventListener("keydown", onKeyDown, true);
     zuMascotGlobalListeners.push([document, "keydown", onKeyDown, true]);
@@ -28406,6 +28901,10 @@ var zuPetQuota = (function () {
   function zuMascotBoot() {
     // 配置订阅先于总开关门控：master 关闭时也要能收到「启用第三方宠物」的推送并重算 master
     zuMascotPetWatchStart();
+    // E 额度钩子登记（E-integration §7，可选）：主舞台解析交给本分片，E 缺席时零操作
+    if (!zuMascotQuotaHookOwn && typeof zuPetQuotaStageOf !== "undefined" && !zuPetQuotaStageOf) {
+      try { zuPetQuotaStageOf = zuMascotQuotaStageOfImpl; zuMascotQuotaHookOwn = true; } catch (eQb) { }
+    }
     if (!zuMascotIsEnabled() || typeof document === "undefined") return;
     try { zuMascotEnsureStyle(); } catch (e) { }
     zuMascotBindInput();
@@ -28455,6 +28954,21 @@ var zuPetQuota = (function () {
     }
     zuMascotDiagActors();
     zuMascotPetUiSync();
+    // Pet 3.0 生命周期收口（C §7）：行为门面幂等 dispose（泡 DOM/订阅/睡眠态清空，门面自动复活语义使
+    // keepWatch 路径同样安全）；悬停/菜单/让位引用一并归还；E 额度钩子由本代-owned 时置回 null。
+    zuMascotHoverActor = null;
+    if (zuMascotMenuActor && typeof zuPetMenu !== "undefined" && zuPetMenu && typeof zuPetMenu.close === "function") {
+      try { zuPetMenu.close(false); } catch (eMd) { }
+    }
+    zuMascotMenuActor = null;
+    zuMascotMenuRec = null;
+    if (zuMascotQuotaHookOwn && typeof zuPetQuotaStageOf !== "undefined") {
+      try { zuPetQuotaStageOf = null; } catch (eQh) { }
+      zuMascotQuotaHookOwn = false;
+    }
+    if (typeof zuPetBhv !== "undefined" && zuPetBhv && typeof zuPetBhv.dispose === "function") {
+      try { zuPetBhv.dispose(); } catch (eBh) { }
+    }
     zuMascotRemoveStyle();
   }
 

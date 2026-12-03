@@ -197,6 +197,19 @@ test('petAnimList with the embedded extension reports the real action table', ()
   assert.ok(ext.actionFrames && ext.actionFrames['ext-think'].length === 4, 'frames travel with the list');
   assert.match(ext.atlas.sha256, /^[0-9a-f]{64}$/);
   assert.deepEqual([ext.atlas.width, ext.atlas.height, ext.atlas.cols, ext.atlas.rows], [1536, 1872, 8, 9]);
+  // 语义动作 → 扩展动作的映射表随列表下发：渲染端 extActionFor 靠它把 thinking / balance-low / sleepCrouch 翻成专属动作
+  const anim = JSON.parse(JSON.stringify(ext.animations));
+  assert.deepEqual(Object.keys(anim).sort(), ['balance', 'click', 'events', 'impact', 'sleep', 'whisper']);
+  assert.deepEqual(anim.sleep.map((s) => s.id), ['crouch', 'prone']);
+  assert.deepEqual(anim.sleep[0], { id: 'crouch', start: ['sleep-crouch-start'], loop: ['sleep-crouch-loop'], end: ['sleep-crouch-end'] });
+  assert.deepEqual(anim.balance, ['bag-full', 'bag-ring', 'bag-ok', 'bag-frown', 'bag-hollow', 'bag-gone']);
+  assert.equal(anim.events.thinking, 'ext-think');
+  assert.equal(anim.events.error, 'ext-lose');
+  assert.deepEqual(anim.click, ['ext-click']);
+  // 映射只指向已下发的动作
+  const flat = [].concat(...anim.sleep.map((s) => [].concat(s.start, s.loop, s.end)), anim.balance, Object.values(anim.events), anim.click, anim.impact, anim.whisper);
+  for (const id of flat) assert.ok(ext.actions.includes(id), 'mapped action listed: ' + id);
+  assert.equal(new Set(flat).size, 21, '21 个动作被映射引用；ext-lift / ext-dream 留给 pickAnim 直达');
 });
 
 test('embedded asset serves the atlas bytes with matching sha', () => {
@@ -305,6 +318,7 @@ test('integration: createPetLibraryDefault wires the stream io itself — public
       assert.ok(ext && ext.atlas && ext.atlas.sha256 === asset.sha256, '返回真实扩展：atlas 哈希与内嵌图集一致');
       assert.equal(ext.actions.length, 23, '23 个专属动作');
       assert.ok(ext.actionFrames && typeof ext.actionFrames === 'object' && ext.actionFrames[ext.actions[0]], '逐动作帧表随列表下发');
+      assert.ok(ext.animations && ext.animations.events && ext.animations.events.thinking === 'ext-think', '语义→专属动作映射表随公共入口的列表下发');
       const miss = replies.find((x) => x.rid === 'a3');
       assert.ok(miss && miss.res.ok === false, '未命中落回原 get-asset 流程（既有错误回执），不被前置路由吞掉');
       assert.equal(pushes.filter((m) => m.kind === 'chunk' && m.key === 'other-key').length, 0);

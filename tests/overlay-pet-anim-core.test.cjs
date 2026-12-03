@@ -109,6 +109,109 @@ test('resolve uses trusted extension actions when caps carry them', () => {
   assert.equal(plain.ext, undefined);
 });
 
+/* 智谱娘专属扩展的真实映射表（与 src/pet/15-anim-ext-asset.cjs 内嵌 sidecar 的 animations 同构；夹具取自 H 规格 §8.2）。
+ * 动作 id（ext-think / bag-* / sleep-crouch-start）与语义 id（thinking / balance-low / sleepCrouchStart）不同名，
+ * 映射随 pet-lib-anim-list 的 animations 下发，渲染端经 extActionFor 翻译——这层断了，23 个专属动作只剩名义可达。 */
+const GLM_ACTIONS = ['bag-frown', 'bag-full', 'bag-gone', 'bag-hollow', 'bag-ok', 'bag-ring', 'ext-bump', 'ext-click', 'ext-dream', 'ext-gen',
+  'ext-lift', 'ext-lose', 'ext-think', 'ext-tidy', 'ext-tool', 'ext-wait', 'ext-win', 'sleep-crouch-end', 'sleep-crouch-loop', 'sleep-crouch-start',
+  'sleep-prone-end', 'sleep-prone-loop', 'sleep-prone-start'];
+const GLM_ANIMATIONS = {
+  sleep: [
+    { id: 'crouch', start: ['sleep-crouch-start'], loop: ['sleep-crouch-loop'], end: ['sleep-crouch-end'] },
+    { id: 'prone', start: ['sleep-prone-start'], loop: ['sleep-prone-loop'], end: ['sleep-prone-end'] },
+  ],
+  balance: ['bag-full', 'bag-ring', 'bag-ok', 'bag-frown', 'bag-hollow', 'bag-gone'],
+  events: { thinking: 'ext-think', typing: 'ext-gen', building: 'ext-tool', compacting: 'ext-tidy', subagent: 'ext-tidy', result: 'ext-tidy', waiting: 'ext-wait', success: 'ext-win', error: 'ext-lose' },
+  click: ['ext-click'], impact: ['ext-bump'], whisper: ['ext-think'],
+};
+const glmCaps = (animations) => ({ extensions: [Object.assign({ petKey: 'local-glm-girl', actions: GLM_ACTIONS, sleepSets: ['crouch', 'prone'] }, animations === undefined ? {} : { animations })] });
+
+test('integration: resolve maps semantic ids through the extension animations table (events / balance / sleep / pools)', () => {
+  const ctx = loadCtx();
+  const caps = glmCaps(GLM_ANIMATIONS);
+  const pick = (id, pk) => {
+    const r = ctx.zuPetAnim.resolve('sprite-v2', pk || 'local-glm-girl', id, caps);
+    return { type: r.type, pose: r.pose, row: r.row, ext: r.ext, degraded: r.degraded, semantic: r.semantic, prop: r.prop };
+  };
+  for (const [sem, act] of Object.entries(GLM_ANIMATIONS.events)) {
+    assert.deepEqual(pick(sem), { type: 'sprite', pose: undefined, row: act, ext: true, degraded: false, semantic: sem, prop: undefined }, sem + ' → ' + act);
+  }
+  // 余额六档按档序：此前 balance-* 只能回落 idle/error 通用行
+  ['balance-full', 'balance-glow', 'balance-ok', 'balance-worry', 'balance-low', 'balance-empty'].forEach((sem, i) => {
+    assert.deepEqual(pick(sem), { type: 'sprite', pose: undefined, row: GLM_ANIMATIONS.balance[i], ext: true, degraded: false, semantic: sem, prop: undefined }, sem + ' → ' + GLM_ANIMATIONS.balance[i]);
+  });
+  // 睡姿三套三段里的 crouch/prone 两套：带 Start/End 后缀是起止段，无后缀（sleepCrouch / sleepProne）是循环段
+  for (const set of ['Crouch', 'Prone']) {
+    const sid = set.toLowerCase();
+    assert.deepEqual(pick('sleep' + set + 'Start'), { type: 'sprite', pose: undefined, row: 'sleep-' + sid + '-start', ext: true, degraded: false, semantic: 'sleep' + set + 'Start', prop: undefined });
+    assert.deepEqual(pick('sleep' + set), { type: 'sprite', pose: undefined, row: 'sleep-' + sid + '-loop', ext: true, degraded: false, semantic: 'sleep' + set, prop: undefined }, '无后缀=loop 段');
+    assert.deepEqual(pick('sleep' + set + 'End'), { type: 'sprite', pose: undefined, row: 'sleep-' + sid + '-end', ext: true, degraded: false, semantic: 'sleep' + set + 'End', prop: undefined });
+  }
+  // 池取首个；whisper 不再回落思考泡道具
+  assert.equal(pick('click').row, 'ext-click');
+  assert.equal(pick('impact').row, 'ext-bump');
+  assert.equal(pick('whisper').row, 'ext-think');
+  // 未列入映射的语义动作仍走标准九行兜底链（不变）
+  assert.deepEqual(pick('review'), { type: 'sprite', pose: undefined, row: 'review', ext: undefined, degraded: true, semantic: undefined, prop: undefined });
+  assert.deepEqual(pick('happy'), { type: 'static', pose: 'idle', row: undefined, ext: undefined, degraded: true, semantic: undefined, prop: undefined }, '标准九行里没有的仍是静态 idle');
+  // raw 扩展 id 直通：ext-lift / ext-dream 是 unreferenced 动作，供 pickAnim 与预览直达
+  assert.equal(pick('ext-lift').row, 'ext-lift');
+  assert.equal(pick('ext-dream').row, 'ext-dream');
+  // 同键绑定：别的宠物套不上这套映射
+  assert.equal(pick('thinking', 'local-other').ext, undefined);
+  assert.equal(pick('balance-low', 'local-other').ext, undefined);
+  // 能力表（菜单可用性）同步：语义 id 记为 sprite
+  const support = ctx.zuPetAnim.capsFor('local-glm-girl', caps).support;
+  for (const sem of ['thinking', 'success', 'error', 'balance-low', 'sleepCrouchStart', 'sleepCrouch', 'sleepCrouchEnd', 'click', 'ext-lift']) {
+    assert.equal(support[sem], 'sprite', 'capsFor ' + sem);
+  }
+  assert.equal(ctx.zuPetAnim.capsFor('local-other', caps).support.thinking, 'sprite', '别的宠物仍是标准行');
+});
+
+test('integration: extActionFor never trusts ids outside actions and degrades on malformed animations', () => {
+  const ctx = loadCtx();
+  const fn = (id, caps, pk) => ctx.zuPetAnim.extActionFor(pk || 'local-glm-girl', id, caps);
+  assert.equal(fn('thinking', glmCaps(GLM_ANIMATIONS)), 'ext-think');
+  assert.equal(fn('sleepCrouch', glmCaps(GLM_ANIMATIONS)), 'sleep-crouch-loop');
+  // animations 缺失 / 非对象 / 数组 → 只剩 raw id 直通
+  for (const bad of [undefined, 'x', [], 7, null]) {
+    const caps = glmCaps(bad);
+    assert.equal(fn('thinking', caps), null, 'animations=' + JSON.stringify(bad));
+    assert.equal(fn('sleepCrouchStart', caps), null, 'sleepCrouchStart animations=' + JSON.stringify(bad));
+    assert.equal(fn('ext-lift', caps), 'ext-lift', 'raw id 直通 animations=' + JSON.stringify(bad));
+  }
+  // 映射到 actions 之外的 id 不采信；balance 长度不符不按序错位
+  const ghost = glmCaps({ events: { thinking: 'not-installed' }, balance: ['bag-full'] });
+  assert.equal(fn('thinking', ghost), null);
+  assert.equal(fn('balance-empty', ghost), null);
+  assert.equal(fn('balance-empty', glmCaps({ balance: GLM_ANIMATIONS.balance.slice(0, 5) })), null, '五档表不按序取');
+  // 池：空池 → null；多取首
+  const pool = glmCaps({ click: [], impact: ['ext-bump', 'ext-click'], whisper: 'ext-think', weather: ['ext-lift', 'ext-click'] });
+  assert.equal(fn('click', pool), null);
+  assert.equal(fn('impact', pool), 'ext-bump');
+  assert.equal(fn('whisper', pool), null, '标量不是池：不采信');
+  assert.equal(fn('weather', pool), 'ext-lift', 'weather 池取首个');
+  assert.equal(fn('dream', pool), null, 'dream 不走池（sprite 仍是 Zzz 道具兜底）');
+  // sleep：缺段 / 空段 / 未知套 / 套 id 非法 → null
+  const sl = glmCaps({ sleep: [{ id: 'crouch', start: ['sleep-crouch-start'], loop: [] }, { id: 'prone!', start: ['sleep-prone-start'] }] });
+  assert.equal(fn('sleepCrouchStart', sl), 'sleep-crouch-start');
+  assert.equal(fn('sleepCrouch', sl), null);
+  assert.equal(fn('sleepCrouchEnd', sl), null);
+  assert.equal(fn('sleepProneStart', sl), null);
+  assert.equal(fn('sleeping', sl), null, 'default 套不在扩展内');
+  // 原生伙伴 / 无 caps / 无扩展 / 非字符串 → null
+  assert.equal(fn('thinking', glmCaps(GLM_ANIMATIONS), 'native:g'), null);
+  assert.equal(fn('thinking', null), null);
+  assert.equal(fn('thinking', {}), null);
+  assert.equal(fn('thinking', { extensions: [{ petKey: 'local-glm-girl', actions: [] }] }), null, '空 actions');
+  assert.equal(fn(0, glmCaps(GLM_ANIMATIONS)), null);
+  // C2 原约定（无 animations、姿态名/同名即动作 id）仍然成立
+  const legacy = { extensions: [{ petKey: 'local-demo', actions: ['sleepCrouch', 'sleepCrouchEnd', 'wave-hello'] }] };
+  assert.equal(fn('sleepCrouch', legacy, 'local-demo'), 'sleepCrouch');
+  assert.equal(fn('sleepCrouchStart', legacy, 'local-demo'), null);
+  assert.equal(fn('wave-hello', legacy, 'local-demo'), 'wave-hello');
+});
+
 test('resolve degrades sprite sleep to static idle + native Zzz prop', () => {
   const ctx = loadCtx();
   for (const animId of ['sleeping', 'sleepCrouch', 'sleepCrouchStart', 'sleepCrouchEnd', 'sleepProne', 'sleepProneStart', 'sleepProneEnd', 'dream']) {
