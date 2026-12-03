@@ -10,7 +10,7 @@
   var ZU_MASCOT_MINI_PX = 2;
   var ZU_MASCOT_MAX_TOWER = 5;
   var ZU_MASCOT_TICK_MS = 100;
-  var ZU_MASCOT_GEO_RECHECK_MS = 1000;   // 舞台几何缓存兜底对账间隔（v581 调度预算，specs/pixel-mascot.md）
+  var ZU_MASCOT_GEO_RECHECK_MS = 1000;   // 舞台几何缓存兜底对账间隔（v582 调度预算，specs/pixel-mascot.md）
   var ZU_MASCOT_PHYS_MIN_STEP_MS = 33;   // 物理步进预算：运动中至多 30 步/秒（拖拽中豁免保持每帧）
   var ZU_MASCOT_SPECIES = ["glm", "clawd", "cat", "dragon", "whale", "minicrab"];
   var ZU_MASCOT_MODES = {
@@ -927,7 +927,7 @@
     } catch (e) { return composer.parentElement || null; }
   }
 
-  // ---------- 舞台几何缓存（v581 调度预算，specs/pixel-mascot.md「调度预算与几何缓存」） ----------
+  // ---------- 舞台几何缓存（v582 调度预算，specs/pixel-mascot.md「调度预算与几何缓存」） ----------
   // 每舞台一份 rec.geo：host/queue/row/按钮的矩形与计算样式只在缓存失效时重读。
   // 失效源：ResizeObserver（舞台/宿主/composer scope 尺寸变化——队列与状态行的出现消失改变 scope 高度）
   // 或 ≥ZU_MASCOT_GEO_RECHECK_MS 兜底对账。RO 回调只置 dirty 并提前唤醒节拍，绝不在回调里读布局。
@@ -1487,7 +1487,7 @@
 
   function zuMascotFreeBounds(rec, actor) {
     // 安全边界：窗口内、标题栏 48px 之下；菜单与互动卡走 CheckPolite 的舞台级避让。
-    // 宿主矩形按舞台缓存（v581 调度预算）：geo.dirty 或 ≥1s 兜底才重读，拖拽 onMove 不再每次强制布局。
+    // 宿主矩形按舞台缓存（v582 调度预算）：geo.dirty 或 ≥1s 兜底才重读，拖拽 onMove 不再每次强制布局。
     var sz = zuMascotWinSize();
     var topSafe = zuMascotFreeTitleSafe();
     var g = zuMascotGeoAttach(rec);
@@ -1650,7 +1650,7 @@
       if (rec.actors[i].dragging) zuMascotEndDrag(rec, rec.actors[i], { cancel: true });
       if (rec.actors[i].cleanup) rec.actors[i].cleanup();
     }
-    zuMascotRecGeoDispose(rec);   // 几何 observer 随自由舞台摘除归还（v581 调度预算）
+    zuMascotRecGeoDispose(rec);   // 几何 observer 随自由舞台摘除归还（v582 调度预算）
     try { if (rec.stage && rec.stage.parentNode) rec.stage.parentNode.removeChild(rec.stage); } catch (e) { }
     zuMascotDiagActors();
     zuMascotPetUiSync();
@@ -2653,7 +2653,7 @@
             if (rec.actors[i].cleanup) rec.actors[i].cleanup();
           }
           if (rec.habitatCleanup) rec.habitatCleanup();
-          zuMascotRecGeoDispose(rec);   // 几何 observer 随舞台销毁归还（v581 调度预算）
+          zuMascotRecGeoDispose(rec);   // 几何 observer 随舞台销毁归还（v582 调度预算）
           try { if (rec.stage && rec.stage.parentNode) rec.stage.remove(); } catch (e) { }
           zuMascotStages.delete(host);
           zuMascotDiagActors();
@@ -2838,7 +2838,7 @@
     }
     if (zuMascotPreviewRec.habitatCleanup) zuMascotPreviewRec.habitatCleanup();
     try { if (zuMascotPreviewRec.habWrap && zuMascotPreviewRec.habWrap.remove) zuMascotPreviewRec.habWrap.remove(); } catch (e) { }
-    zuMascotRecGeoDispose(zuMascotPreviewRec);   // 几何 observer 随预览终点归还（v581 调度预算）
+    zuMascotRecGeoDispose(zuMascotPreviewRec);   // 几何 observer 随预览终点归还（v582 调度预算）
     zuMascotPreviewRec = null;
     /* 预览是样式表的借用方：在分区里点「全员休息」后 09 会重新 MountPreview 把样式挂回（样例花名册仍要显示），
      * 面板关闭 / 切离分区走到这里才是预览的终点——功能已关就归还，否则残留一张 style（Windows 真机实证） */
@@ -3150,7 +3150,7 @@
           if (rec.actors[j].cleanup) rec.actors[j].cleanup();   // cleanup 内逐个 adapter.dispose()（解码引用计数释放）
         }
         if (rec.habitatCleanup) rec.habitatCleanup();
-        zuMascotRecGeoDispose(rec);   // 几何 observer 随代际归还（v581 调度预算）
+        zuMascotRecGeoDispose(rec);   // 几何 observer 随代际归还（v582 调度预算）
         try { if (rec.stage && rec.stage.parentNode) rec.stage.remove(); } catch (e) { }
       });
       zuMascotStages.clear();

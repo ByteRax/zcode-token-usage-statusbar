@@ -341,7 +341,7 @@ test('status capsules lift only their own stage and restore it safely', () => {
   rowTop = 446;
   h.ctx.zuMascotAdjustStage(rec, 1100); // throttled
   assert.equal(rec.stage.style.bottom, 'calc(100% + 52px)');
-  h.ctx.zuMascotAdjustStage(rec, 2100); // v581 调度预算：兜底对账间隔 1s（原 250ms 节流）
+  h.ctx.zuMascotAdjustStage(rec, 2100); // v582 调度预算：兜底对账间隔 1s（原 250ms 节流）
   assert.equal(rec.stage.style.bottom, 'calc(100% + 82px)');
   actor.dragging = true; visible = false;
   h.ctx.zuMascotAdjustStage(rec, 2400);
@@ -375,7 +375,7 @@ test('queue raises the side floors while status capsules keep their own higher f
   assert.equal(h.ctx.zuMascotGroundY(rec, actor, 0), 50, 'side pet stands above the queue');
   assert.equal(h.ctx.zuMascotGroundY(rec, actor, 100), 0, 'middle pet stands above the status buttons');
   queueTop = 450;
-  h.ctx.zuMascotAdjustStage(rec, 2100); // v581：兜底对账间隔 1s
+  h.ctx.zuMascotAdjustStage(rec, 2100); // v582：兜底对账间隔 1s
   assert.equal(rec.queueLift, 78, 'queue height changes move the side floor');
   assert.equal(h.ctx.zuMascotGroundY(rec, actor, 0), 30);
   queueVisible = false;
@@ -1027,7 +1027,7 @@ test('v566: elicitation dialog lifts the stage above the question card and resto
     getBoundingClientRect: () => ({ top: 300, bottom: 520, left: 400, right: 1100, width: 700, height: 220 }),
   };
   cards = [card];
-  assert.equal(h.ctx.zuMascotAdjustStage(rec, 2100), false); // v581：兜底对账间隔 1s
+  assert.equal(h.ctx.zuMascotAdjustStage(rec, 2100), false); // v582：兜底对账间隔 1s
   assert.equal(rec.lift, 228, 'lift equals composer top minus dialog top plus 4');
   assert.equal(rec.stage.style.bottom, 'calc(100% + 228px)');
 
