@@ -1602,18 +1602,22 @@ function petRunPython(args, timeoutMs) {
     py.stderr.setEncoding("utf8");
     py.stderr.on("data", (d) => { err += d; if (err.length > 8192) err = err.slice(0, 8192); });
     py.on("close", (code) => {
-      if (code === 0) finish(resolve, { stdout: out, stderr: err });
-      else finish(reject, new Error("exit_" + code));
+      /* 成功回执 = stdout 字符串（通知服务的消费契约：typeof out !== "string" 即按失败保留水位）；
+       * stderr 只进日志，不进回执。 */
+      if (code === 0) finish(resolve, out);
+      else { if (err) LOG("pet python stderr:", err.slice(0, 512)); finish(reject, new Error("exit_" + code)); }
     });
   });
 }
 /* Pet 3.0：通知点击只恢复可信主窗口——宿主没有经核实的「按会话导航」接口，不做任何跳转（specs/smart-pet-quota-notify.md）。 */
+/* 通知点击只恢复**第一个**可信主窗口（还原/显示/置前即返回）：多主窗口时逐个置前会把用户正在用的
+ * 其它窗口也抢到前台（roles/E-integration.md §2）。无会话导航接口，不做跳转。 */
 function petFocusTrustedWindow() {
   for (const wc of webContents.getAllWebContents()) {
     if (!isMainWindowState(wc) || wc.isDestroyed()) continue;
     const win = hostWindowOf(wc);
     if (!win) continue;
-    try { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } catch (e) { }
+    try { if (win.isMinimized()) win.restore(); if (!win.isVisible()) win.show(); win.focus(); return; } catch (e) { }
   }
 }
 function initPetLibrary() {
@@ -1645,6 +1649,9 @@ function initPetLibrary() {
             ? modelPuller.chatComplete(providerId, modelId, messages, opts) : Promise.reject(new Error("unavailable"))),
           chatModels: () => { try { return modelPuller && typeof modelPuller.listEnhanceModels === "function" ? modelPuller.listEnhanceModels() : []; } catch (e) { return []; } },
           focusTrustedWindow: () => petFocusTrustedWindow(),
+          /* 系统通知文案语言（roles/E-integration.md §2）：跟随运行目录 config.json 的 lang，缺省中文 */
+          lang: () => { try { const c = readCfgCached() || {}; return c.lang === "en" ? "en" : "zh"; } catch (e) { return "zh"; } },
+          now: Date.now,
         };
         try { if (typeof Notification === "function") d.Notification = Notification; } catch (e) { }
         try { if (typeof path !== "undefined" && typeof HERE !== "undefined") d.zusagePy = path.join(HERE, "zusage.py"); } catch (e) { }
