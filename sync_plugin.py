@@ -216,7 +216,7 @@ def _maybe_build_bundles(root=ROOT, check_only=False):
     return True
 
 
-def main(check_only=False, verify_manifests=False, skip_builders=False):
+def main(check_only=False, verify_manifests=False):
     if verify_manifests:
         errors = check_manifests(ROOT)
         for err in errors:
@@ -225,9 +225,7 @@ def main(check_only=False, verify_manifests=False, skip_builders=False):
             return 1
         print("6 处分发清单一致。")
         return 0
-    # --skip-builders 仅供 scripts/check_all.py 去重：五个构建器已由它逐个独立校验过（各有独立失败名），
-    # 这里只补六处分发清单与副本逐字节一致性。check_only 下绝不写盘（不建目录）。
-    if not skip_builders and not _maybe_build_bundles(ROOT, check_only=check_only):
+    if not _maybe_build_bundles(ROOT, check_only=check_only):
         return 1
     missing = [f for f in FILES if not (ROOT / f).is_file()]
     if missing:
@@ -263,14 +261,12 @@ def main(check_only=False, verify_manifests=False, skip_builders=False):
 
 if __name__ == "__main__":
     argv = sys.argv[1:]
-    unknown = [a for a in argv if a not in ("--check", "--verify-manifests", "--skip-builders")]
+    unknown = [a for a in argv if a not in ("--check", "--verify-manifests")]
     if unknown:
         # 未知参数（含漏横线/多余位置参数）必须响：静默忽略会退化为写入同步
-        # （--verify-manifests 幽灵旗标事故的根因）
+        # （--verify-manifests 幽灵旗标事故的根因）。刻意不提供「跳过构建校验」之类的通道。
         print("未知参数: " + ", ".join(unknown)
-              + "（支持：--check 只读检查、--verify-manifests 只校验 6 处分发清单、"
-                "--skip-builders 仅配合 --check 使用（构建器已由调用方单独校验）；"
+              + "（支持：--check 只读检查、--verify-manifests 只校验 6 处分发清单；"
                 "与 --check 同传时仅校验清单）", file=sys.stderr)
         sys.exit(2)
-    sys.exit(main(check_only="--check" in argv, verify_manifests="--verify-manifests" in argv,
-                  skip_builders="--skip-builders" in argv))
+    sys.exit(main(check_only="--check" in argv, verify_manifests="--verify-manifests" in argv))
