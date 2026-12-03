@@ -3,7 +3,8 @@
  * 覆盖：静态纪律、默认 manage / setTab/getTab、预览只在活动 Tab（切换启动/离开停止/语言重建保留 Tab
  * 不启动预览）、分页/搜索/筛选/钳页/过滤空态、缩略图只挂当前页（petLibDrawThumbs 包装）、
  * 行「更多」菜单（disabled+reason / 单宠预览接线 / 移除走 petLibRemoveAsk）、单宠 solo 应用与
- * 未上场静态回退（含 loadAsset 同步回执）、原生 solo 按种类名对号（舞台 data-species 取自真代码）、观察器不自激、经典合计 /16（mini=3）、行为配置守卫与依赖禁用值保留、展示控件回填（搬入
+ * 未上场静态回退（含 loadAsset 同步回执）、原生 solo 按种类名对号（舞台 data-species 取自真代码）、观察器不自激、经典合计 /16（mini=3）、
+ * 发送测试通知（结果反馈 / 伙伴演出同款气泡与动作 / 设置弹框临时让位与收场）、行为配置守卫与依赖禁用值保留、展示控件回填（搬入
  * 互动设置 Tab）、通知/天气/聊天门面守卫、boot 推送重 sync、dispose。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -221,6 +222,7 @@ function seedSettingsPane(settings) {
   const ncat = mkEl('select', 'zu-pet3-notify-cat');
   ctl2.appendChild(ncat);
   ctl2.appendChild(mkEl('button', 'zu-pet3-notify-test'));
+  ctl2.appendChild(mkEl('span', 'zu-pet3-notify-status zu-pet3-notify-result'));   // v587：发送结果反馈位
   /* 固定模型两行（text）与聊天背景授权开关（集成期补入模板） */
   ['chat.providerId', 'chat.modelId'].forEach((p) => { const el = mkEl('input', 'zu-pet3-text'); el.setAttribute('data-bcfg', p); ctl2.appendChild(el); });
   ctl2.appendChild(mkB('weather.chatContextConsent', 'chk'));
@@ -575,6 +577,138 @@ test('原生 solo：舞台 data-species 是真机形态的种类名，六个原�
   s.solo.dispatch('change');
   assert.deepEqual(visible(), ['dragon'], '回到当前阵容全部可见');
   ctx.zuPetCenter.stopPreview();
+});
+
+/* ---------- 发送测试通知：结果反馈 + 伙伴演出 + 设置弹框临时让位（v587，specs/smart-pet-center-ui.md §5） ---------- */
+function notifyHarness(over) {
+  const timers = new Map(), cleared = [], says = [], anims = [], tests = [];
+  let tid = 0, reply = null;
+  const stageRec = { stage: { isConnected: true } };
+  const ctx = mkCtx(Object.assign({
+    setTimeout: (fn, ms) => { timers.set(++tid, { fn, ms }); return tid; },
+    clearTimeout: (id) => { cleared.push(id); timers.delete(id); },
+    zuPetQuotaStageOf: () => stageRec,
+    zuPetBhv: {
+      cfg: () => null, setCfg() {}, onCfg: () => () => {}, previewSet() {},
+      say: (...a) => { says.push(a); return { cancel() {} }; },
+      requestAnim: (...a) => { anims.push(a); },
+    },
+    zuPetNotify: { status: () => null, test: (cat, done) => { tests.push(cat); reply = done; } },
+  }, over || {}));
+  load(ctx);
+  const s = makeSection(ctx);
+  const panel = mkEl('div', 'panel zu-settings'); panel.classList.add('open');
+  const bd = mkEl('div', 'zu-settings-backdrop'); bd.classList.add('open');
+  ctx.document.appendChild(bd);
+  panel.appendChild(s.sec);
+  ctx.zuPetCenter.sync(s.sec);
+  ctx.zuPetCenter.setTab('settings');
+  const result = () => s.settings.querySelectorAll('.zu-pet3-notify-result')[0].textContent;
+  const btn = s.settings.querySelectorAll('.zu-pet3-notify-test')[0];
+  const cat = s.settings.querySelectorAll('.zu-pet3-notify-cat')[0];
+  const peeking = () => [panel.classList.contains('zu-pet3-peek'), bd.classList.contains('zu-pet3-peek')];
+  const fireAll = () => { const list = [...timers.values()]; timers.clear(); list.forEach((t) => t.fn()); };
+  return { ctx, s, panel, bd, timers, cleared, says, anims, tests, stageRec, result, btn, cat, peeking, fireAll, reply: (r) => reply(r) };
+}
+test('发送测试通知：点击即「正在发送…」，主舞台伙伴演出同款气泡与动作，设置面板与遮罩临时隐藏 4 秒后原样回来并把焦点还给按钮', () => {
+  const h = notifyHarness();
+  assert.match(SRC, /class="zu-pet3-notify-status zu-pet3-notify-result" role="status" aria-live="polite"/, '结果反馈位在骨架里');
+  h.btn.focusCount = 0;
+  h.btn.dispatch('click');
+  assert.equal(h.result(), '正在发送…');
+  assert.deepEqual(h.tests, ['goal'], '按所选类别发给主进程（默认 goal）');
+  assert.deepEqual(h.peeking(), [true, true], '面板与遮罩进入让位');
+  assert.ok(h.panel.classList.contains('open'), '面板保持打开态（分区/Tab/滚动都不动）');
+  /* vm 沙箱里建的对象/数组跨 realm，strict deepEqual 会假失败：逐字段比（本仓第 5 次踩，见记忆） */
+  const flatSay = (a) => [a[0] === h.stageRec, a[1], a[2], a[3], a[4].ttlMs, Object.keys(a[4]).join()];
+  const flatAnim = (a) => [a[0] === h.stageRec, a[1], a[2], a[3], a[4].kind, Object.keys(a[4]).join()];
+  assert.deepEqual([h.says.length, flatSay(h.says[0])], [1, [true, null, 'success', '搞定！', 10000, 'ttlMs,mergeKey']], 'success 气泡：主舞台、显式 TTL、独立合并键');
+  assert.deepEqual([h.anims.length, flatAnim(h.anims[0])], [1, [true, null, 'success', 4000, 'success', 'kind']], '语义动作 success');
+  assert.deepEqual([...h.timers.values()].map((t) => t.ms), [4000]);
+  assert.equal(h.btn.focusCount, 0);
+  h.fireAll();
+  assert.deepEqual(h.peeking(), [false, false], '到点摘类');
+  assert.equal(h.btn.focusCount, 1, '焦点还给测试按钮');
+  /* 回执到达（面板已回来）：结果文案落在按钮旁 */
+  h.reply({ ok: true, protocol: 1, shown: true, supported: true });
+  assert.equal(h.result(), '已发送 · 请看屏幕右上角的系统通知');
+  /* 四个类别各对应真实事件同款的气泡种类与语义动作 */
+  const want = { goal: ['success', '搞定！', 'success'], waiting: ['waiting', '在等你确认…', 'waiting'], error: ['error', '这轮出错了', 'error'], exhausted: ['lowQuota', '额度耗尽了', 'balance-empty'] };
+  for (const [c, [kind, text, anim]] of Object.entries(want)) {
+    h.cat.value = c;
+    h.btn.dispatch('click');
+    const say = h.says[h.says.length - 1], an = h.anims[h.anims.length - 1];
+    assert.deepEqual([say[0] === h.stageRec, say[2], say[3], say[4].mergeKey, an[0] === h.stageRec, an[2], an[3], an[4].kind], [true, kind, text, 'notify-test:' + c, true, anim, 4000, kind], c);
+    assert.ok(h.says[h.says.length - 1][4].ttlMs > 0, c + '：waiting 种类缺省不过期，这里必须带 TTL');
+    assert.deepEqual(h.peeking(), [true, true]);
+  }
+  assert.deepEqual(h.tests, ['goal', 'goal', 'waiting', 'error', 'exhausted']);
+  h.ctx.zuPetCenter.stopPreview();
+});
+test('发送测试通知的回执文案：只按回执形状说话，不把 ok:true 冒充「已显示」；英文分支同样', () => {
+  const h = notifyHarness();
+  const cases = [
+    [{ ok: true, shown: true }, '已发送 · 请看屏幕右上角的系统通知'],
+    [{ ok: true, shown: false, reason: 'show-failed' }, '系统没有显示这条通知：请到「系统设置 › 通知」检查 ZCode 的通知样式，并确认没有开专注模式。'],
+    [{ ok: false, error: 'unsupported' }, '当前环境不支持系统通知。'],
+    [{ ok: false, error: 'unavailable' }, '该能力需更新主进程后可用'],
+    [{ ok: false, error: 'timeout' }, '没有收到回执，请重试。'],
+    [null, '没有收到回执，请重试。'],
+  ];
+  for (const [res, text] of cases) { h.btn.dispatch('click'); h.reply(res); assert.equal(h.result(), text); }
+  h.fireAll();
+  h.ctx.state.lang = 'en';
+  h.btn.dispatch('click');
+  assert.equal(h.result(), 'Sending…');
+  h.reply({ ok: true, shown: false });
+  assert.equal(h.result(), 'The system did not display it: check ZCode under System Settings › Notifications, and make sure Focus is off.');
+  h.reply({ ok: true, shown: true });
+  assert.equal(h.result(), 'Sent · check the system notification at the top-right of your screen');
+  h.ctx.zuPetCenter.stopPreview();
+});
+test('发送测试通知：没有主舞台 / 气泡没排上时不让位（避免 4 秒空白），结果反馈照给', () => {
+  for (const over of [{ zuPetQuotaStageOf: () => null }, { zuPetBhv: { cfg: () => null, say: () => null } }]) {
+    const h = notifyHarness(over);
+    h.btn.dispatch('click');
+    assert.deepEqual(h.peeking(), [false, false]);
+    assert.equal(h.timers.size, 0, '没有让位计时');
+    assert.equal(h.result(), '正在发送…');
+    h.reply({ ok: true, shown: true });
+    assert.equal(h.result(), '已发送 · 请看屏幕右上角的系统通知');
+  }
+});
+test('发送测试通知的让位收场：关设置即恢复并清计时；让位期间重复点击只重置计时；面板已关闭时不抢焦点', () => {
+  const h = notifyHarness();
+  h.btn.dispatch('click');
+  const first = [...h.timers.keys()][0];
+  h.btn.dispatch('click');
+  assert.deepEqual(h.cleared, [first], '旧计时被清');
+  assert.equal(h.timers.size, 1, '始终只有一个让位计时');
+  assert.equal(h.says.length, 2);
+  h.ctx.zuPetCenter.endPeek();   // closeSettings 的钩子
+  assert.deepEqual(h.peeking(), [false, false]);
+  assert.equal(h.timers.size, 0);
+  h.btn.dispatch('click');
+  assert.deepEqual(h.peeking(), [true, true]);
+  h.panel.classList.remove('open');   // 用户在让位期间关了设置
+  h.fireAll();
+  assert.equal(h.btn.focusCount, 0, '面板已关闭：不把焦点抢回去');
+  h.ctx.zuPetCenter.stopPreview();
+  /* sync 遇到重建的新 DOM：让位状态清零 */
+  const h2 = notifyHarness();
+  h2.btn.dispatch('click');
+  h2.s.root.setAttribute('data-zu-pet3-wired', '0');
+  h2.ctx.zuPetCenter.sync(h2.s.sec);
+  assert.deepEqual(h2.peeking(), [false, false]);
+  assert.equal(h2.timers.size, 0);
+  h2.ctx.zuPetCenter.stopPreview();
+});
+
+test('契约：closeSettings 调 zuPetCenter.endPeek()；让位样式只隐藏可见性（06 骨架）', () => {
+  const M = readOverlayPart('06-instance-dom-and-styles.js');
+  const fn = M.slice(M.indexOf('function closeSettings(restoreFocus) {'), M.indexOf('function closeSettings(restoreFocus) {') + 700);
+  assert.match(fn, /typeof zuPetCenter !== "undefined" && zuPetCenter && typeof zuPetCenter\.endPeek === "function"[^\n]*zuPetCenter\.endPeek\(\)/, '关设置即结束让位（否则 4 秒内重开面板会不可见）');
+  assert.ok(M.includes('".zu-settings.zu-pet3-peek,.zu-settings-backdrop.zu-pet3-peek{visibility:hidden}"'), '面板与遮罩的让位样式：只隐藏可见性，保持打开态');
 });
 
 /* ---------- 经典合计 ---------- */

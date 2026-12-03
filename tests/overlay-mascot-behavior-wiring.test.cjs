@@ -11,6 +11,9 @@ const ANIM = readOverlayPart('05-pet-anim-core.js');
 const SPRITE = readOverlayPart('05-pet-sprite.js');
 const PHYS = readOverlayPart('05-pet-physics-core.js');
 const MASCOT = readOverlayPart('05-pixel-mascot.js');
+/* 主舞台钩子的声明来自额度分片真代码（产物形态：闭包里只有这一个 var，夹具不预置） */
+const HOOK_DECL = /^var zuPetQuotaStageOf = null;$/m.exec(readOverlayPart('05-pet-quota-runtime.js'));
+assert.ok(HOOK_DECL, '05-pet-quota-runtime.js 须声明 var zuPetQuotaStageOf = null;（否则 zuMascotBoot 的 typeof 守卫永远不成立）');
 
 function makeEl(tag, opts = {}) {
   const attrs = Object.assign({}, opts.attrs || {});
@@ -304,11 +307,13 @@ function createHarness(opts = {}) {
     zuPetBhvLinePick: (pool, salt) => (pool && pool.length ? pool[Math.abs(salt) % pool.length] : null),
   };
   ctx.zuPetBhv && (ctx.zuPetBhv.__ctx = ctx);
+  if (opts.noStageHook) { /* 产物形态：钩子只由额度分片声明（下面按真代码补），夹具不预置 */ delete ctx.zuPetQuotaStageOf; }
   if (ctx.zuPetBhv) { /* isManualAsleep 需要读 ctx 里的 zuMascotActorPetKey，加载后再补桩 */ }
   vm.createContext(ctx);
   vm.runInContext(ANIM, ctx);
   vm.runInContext(SPRITE, ctx);
   vm.runInContext(PHYS, ctx);
+  if (opts.noStageHook && !opts.noHookDecl) vm.runInContext(HOOK_DECL[0], ctx);
   vm.runInContext(MASCOT, ctx);
   if (ctx.zuPetBhv) {
     // 加载后 zuMascotActorPetKey 可用：把假门面的 actor→key 解析接到真实实现
@@ -950,6 +955,21 @@ test('wiring §6b: 键盘打开菜单（ContextMenu 键 / Shift+F10）走文档�
 });
 
 /* ---------- §6c 悬停引用与 §7 生命周期 ---------- */
+test('主舞台钩子登记不靠夹具预置（v587 实机缺陷：额度分片没声明 zuPetQuotaStageOf，Boot 的 typeof 守卫永远不成立）', () => {
+  const on = createHarness({ roster: { g: 1 }, noStageHook: true });
+  assert.equal(on.ctx.zuPetQuotaStageOf, null, '只有额度分片的声明：尚未登记');
+  on.ctx.zuMascotBoot();
+  assert.equal(on.ctx.zuPetQuotaStageOf, on.ctx.zuMascotQuotaStageOfImpl, '只靠额度分片的 var 声明就能登记');
+  on.ctx.zuMascotNotify(on.composer);
+  assert.equal(on.ctx.zuPetQuotaStageOf(), [...on.ctx.zuMascotStages.values()][0], '解析为 composer 舞台 rec');
+  on.ctx.zuMascotDispose();
+  assert.equal(on.ctx.zuPetQuotaStageOf, null, '归还');
+  /* 对照：连声明都没有（修复前的产物形态）→ 登记不上，这就是余额气泡与通知演出找不到舞台的机制 */
+  const off = createHarness({ roster: { g: 1 }, noStageHook: true, noHookDecl: true });
+  off.ctx.zuMascotBoot();
+  assert.equal(off.ctx.zuPetQuotaStageOf, undefined, '对照：未声明时 Boot 不登记');
+  off.ctx.zuMascotDispose();
+});
 test('wiring §7: dispose 调 zuPetBhv.dispose、摘键盘监听、清悬停/菜单引用、还额 E 钩子', () => {
   const h = createHarness({ roster: { g: 1 } });
   h.ctx.zuMascotBoot();

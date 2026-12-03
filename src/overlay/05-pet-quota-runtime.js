@@ -8,6 +8,10 @@
  * （睡眠期间只 dream/wake，interfaces §7），本分片在 isManualAsleep 可确认时再自查一道。
  * 手动查询复用既有 quota-refresh 动作（不新增 API），睡眠中禁用；previewSet 供预览 Tab 合成
  * 档位视图，事件不外发（预览 scope 隔离，interfaces §0/§2）。 */
+/* 主舞台解析钩子：由 05-pixel-mascot 的 zuMascotBoot 登记为 zuMascotQuotaStageOfImpl、dispose 归还 null。
+ * 必须在这里声明——Boot 的登记条件带 typeof 守卫（变量得先存在），以前没人声明，真机上永远登记不上：
+ * 余额气泡与「发送测试通知」的伙伴演出都找不到舞台（单测夹具预置了 null，所以一直是绿的；v587 实机发现）。 */
+var zuPetQuotaStageOf = null;
 var zuPetQuota = (function () {
   var st = {
     started: false,

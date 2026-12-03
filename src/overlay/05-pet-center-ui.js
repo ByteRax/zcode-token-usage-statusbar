@@ -22,6 +22,9 @@ var zuPetCenterObs = null;         /* solo 期间预览舞台 childList 观察�
 var zuPetCenterObsStage = null;
 var zuPetCenterCfgUn = null;       /* zuPetBhv.onCfg 退订 */
 var zuPetCenterStaticAd = null;    /* 未上场素材静态预览 adapter（离开即 dispose） */
+var zuPetCenterPeekTimer = 0;      /* 「发送测试通知」让位计时（0=没在让位） */
+var zuPetCenterPeekPanel = null;   /* 让位期间被临时隐藏的设置面板 / 遮罩 */
+var zuPetCenterPeekBackdrop = null;
 var ZU_PET_CENTER_PER_PAGE = 6;
 /* 依赖关闭即禁用子控件（值保留，specs/smart-pet-center-ui.md §5）：子路径 → 依赖父路径 */
 var ZU_PET_CENTER_DEPS = {
@@ -128,7 +131,8 @@ function zuPetCenterSettingsHtml() {
     '<select class="zu-pet3-notify-cat" aria-label="' + L("测试通知类别", "Test notification category") + '">' +
     '<option value="goal">' + L("Goal 状态", "Goal") + '</option><option value="waiting">' + L("等待确认", "Waiting") + '</option>' +
     '<option value="error">' + L("出错", "Error") + '</option><option value="exhausted">' + L("额度耗尽", "Exhausted") + '</option></select>' +
-    '<button type="button" class="zu-pet3-notify-test">' + L("发送测试通知", "Send test notification") + '</button></div>' +
+    '<button type="button" class="zu-pet3-notify-test">' + L("发送测试通知", "Send test notification") + '</button>' +
+    '<span class="zu-pet3-notify-status zu-pet3-notify-result" role="status" aria-live="polite"></span></div>' +
     petCenterBhvRow("whisper.mode", "sel", L("本地碎碎念", "Local whispers"), L("安静/普通/活泼/自定义；不上网。", "Quiet/normal/lively/custom; offline."), "normal") +
     petCenterBhvRow("whisper.autoAI", "chk", L("AI 自动碎碎念", "AI auto whispers"), L("用模型生成碎碎念，默认关。", "Model-generated whispers; off by default."), false) +
     petCenterBhvRow("whisper.dailyMax", "range", L("AI 碎碎念日上限", "Daily AI whisper cap"), L("每天至多次数（0–100）。", "Max per day (0–100)."), 20) +
@@ -221,6 +225,75 @@ function zuPetCenterStopPreview() {
   if (bhv && typeof bhv.previewSet === "function") {
     try { bhv.previewSet({ sleepPhase: null, bubbleKind: null, bubbleText: null }); } catch (e4) { }
   }
+  zuPetCenterPeekEnd(false);
+}
+
+/* ---------- 发送测试通知：结果反馈 + 伙伴演出 + 设置弹框临时让位（specs/smart-pet-center-ui.md §5，v587） ---------- */
+/* 测试通知是主进程直发的系统通知（屏幕右上角）；设置页这侧要让用户「看得见、知道结果」。 */
+var ZU_PET_CENTER_NOTIFY_SAMPLE = {   // 类别 → 与真实事件同款的气泡种类 / 文案 / 语义动作
+  goal: { kind: "success", zh: "搞定！", en: "Done!", anim: "success", animKind: "success", ttlMs: 10000 },
+  waiting: { kind: "waiting", zh: "在等你确认…", en: "Waiting for your approval…", anim: "waiting", animKind: "waiting", ttlMs: 8000 },
+  error: { kind: "error", zh: "这轮出错了", en: "This turn failed", anim: "error", animKind: "error", ttlMs: 10000 },
+  exhausted: { kind: "lowQuota", zh: "额度耗尽了", en: "Quota exhausted", anim: "balance-empty", animKind: "lowQuota", ttlMs: 8000 }
+};
+function petCenterNotifySample(cat) {
+  return Object.prototype.hasOwnProperty.call(ZU_PET_CENTER_NOTIFY_SAMPLE, cat) ? ZU_PET_CENTER_NOTIFY_SAMPLE[cat] : ZU_PET_CENTER_NOTIFY_SAMPLE.goal;
+}
+function petCenterNotifyResult(root, text) {
+  var el = root ? root.querySelector(".zu-pet3-notify-result") : null;
+  if (el) el.textContent = text || "";
+}
+/* 主舞台的伙伴演出同款气泡与动作；气泡一律带显式 TTL（waiting 种类缺省不过期）与独立合并键，不与真实事件的气泡合并 */
+function petCenterNotifyPerform(cat) {
+  var bhv = petCenterBhv();
+  var rec = null;
+  try { if (typeof zuPetQuotaStageOf === "function") rec = zuPetQuotaStageOf(); } catch (e) { }
+  if (!bhv || !rec || typeof bhv.say !== "function") return false;
+  var smp = petCenterNotifySample(cat);
+  var handle = null;
+  try { handle = bhv.say(rec, null, smp.kind, L(smp.zh, smp.en), { ttlMs: smp.ttlMs, mergeKey: "notify-test:" + cat }); } catch (eS) { }
+  if (handle && typeof bhv.requestAnim === "function") {
+    try { bhv.requestAnim(rec, null, smp.anim, 4000, { kind: smp.animKind }); } catch (eA) { }
+  }
+  return !!handle;
+}
+/* 结束让位：清计时、摘类；focusBack=到点收场时把焦点还给测试按钮（visibility:hidden 期间浏览器会把焦点丢给 body） */
+function zuPetCenterPeekEnd(focusBack) {
+  if (zuPetCenterPeekTimer) { try { clearTimeout(zuPetCenterPeekTimer); } catch (e) { } zuPetCenterPeekTimer = 0; }
+  var panel = zuPetCenterPeekPanel, bd = zuPetCenterPeekBackdrop;
+  zuPetCenterPeekPanel = null;
+  zuPetCenterPeekBackdrop = null;
+  if (!panel && !bd) return;
+  if (typeof stale === "function" && stale()) return;
+  if (panel) { try { panel.classList.remove("zu-pet3-peek"); } catch (e2) { } }
+  if (bd) { try { bd.classList.remove("zu-pet3-peek"); } catch (e3) { } }
+  if (focusBack && panel && panel.classList.contains("open")) {
+    var btn = panel.querySelector(".zu-pet3-notify-test");
+    if (btn && !btn.disabled) { try { btn.focus(); } catch (e4) { } }
+  }
+}
+/* 面板保持打开态、只加 visibility:hidden 的 .zu-pet3-peek：分区 / Tab / 滚动位置都不动，摘类即原样回来 */
+function petCenterPeekStart(panel) {
+  zuPetCenterPeekEnd(false);
+  var bd = null;
+  try {
+    var bds = document.querySelectorAll(".zu-settings-backdrop");   // 遮罩是每 document 一个的懒建单例（zuSettingsCoord）
+    for (var i = 0; i < bds.length; i++) if (bds[i].classList && bds[i].classList.contains("open")) { bd = bds[i]; break; }
+  } catch (e) { }
+  zuPetCenterPeekPanel = panel;
+  zuPetCenterPeekBackdrop = bd;
+  try { panel.classList.add("zu-pet3-peek"); if (bd) bd.classList.add("zu-pet3-peek"); } catch (e2) { }
+  zuPetCenterPeekTimer = setTimeout(function () { zuPetCenterPeekTimer = 0; zuPetCenterPeekEnd(true); }, 4000);
+}
+/* 回执 → 文案。只按回执形状说话：ok:true 且 shown:true 才算发出去了；shown:false 是系统没显示（通知样式 / 专注模式） */
+function petCenterNotifyReplyText(res) {
+  if (res && typeof res === "object" && res.ok === true) {
+    if (res.shown === true) return L("已发送 · 请看屏幕右上角的系统通知", "Sent · check the system notification at the top-right of your screen");
+    return L("系统没有显示这条通知：请到「系统设置 › 通知」检查 ZCode 的通知样式，并确认没有开专注模式。", "The system did not display it: check ZCode under System Settings › Notifications, and make sure Focus is off.");
+  }
+  if (res && res.error === "unsupported") return L("当前环境不支持系统通知。", "System notifications are not supported here.");
+  if (res && res.error === "unavailable") return petCenterFacadeMissing();
+  return L("没有收到回执，请重试。", "No reply came back; please try again.");
 }
 
 /* ---------- 列表：搜索/筛选/分页（缩略图只挂当前页） ---------- */
@@ -871,6 +944,7 @@ function petCenterFillSel(el, path) {
     el.appendChild(o);
   }
 }
+function petCenterNotifyReply(res, root) { petCenterNotifyResult(root, petCenterNotifyReplyText(res)); }
 function petCenterSyncNotify(root, bhv) {
   var statusEl = root.querySelector(".zu-pet3-notify-status");
   var testBtn = root.querySelector(".zu-pet3-notify-test");
@@ -1031,7 +1105,17 @@ function petCenterWire(root) {
     if (typeof zuPetNotify === "undefined" || !zuPetNotify || typeof zuPetNotify.test !== "function") return;
     var catSel = root.querySelector(".zu-pet3-notify-cat");
     var cat = catSel ? String(catSel.value || "goal") : "goal";
-    try { zuPetNotify.test(cat, function () { if (zuPetCenterSec) petCenterSyncSettings(zuPetCenterSec); }); } catch (e) { }
+    petCenterNotifyResult(root, L("正在发送…", "Sending…"));
+    /* 伙伴演出确实排上才让设置弹框临时让位；没有舞台 / 门面缺席时只给结果反馈（不让用户看 4 秒空白） */
+    var panel = root.closest(".zu-settings");
+    if (panel && petCenterNotifyPerform(cat)) petCenterPeekStart(panel);
+    try {
+      zuPetNotify.test(cat, function (res) {
+        if (!zuPetCenterSec) return;
+        petCenterNotifyReply(res, petCenterRootOf(zuPetCenterSec));
+        petCenterSyncSettings(zuPetCenterSec);
+      });
+    } catch (e) { }
   });
   /* F 在场：挂完整天气隐私面板并收起回退行（面板重建时先摘旧盒与旧 cfg 订阅） */
   var envHost = root.querySelector(".zu-pet3-env-host");
@@ -1099,6 +1183,7 @@ var zuPetCenter = {
     if (fresh) {
       /* 语言重建/开面板的新 DOM：旧预览舞台已随 innerHTML 重建脱离，立即释放（tick 对账兜底） */
       if (zuPetCenterTab === "preview") zuPetCenterStopPreview();
+      zuPetCenterPeekEnd(false);
       petCenterWrapDrawThumbs();
       petCenterWire(root);
       try { root.setAttribute("data-zu-pet3-wired", "1"); } catch (eW) { }
@@ -1120,6 +1205,7 @@ var zuPetCenter = {
   },
   getTab: function () { return zuPetCenterTab; },
   stopPreview: function () { zuPetCenterStopPreview(); },
+  endPeek: function () { zuPetCenterPeekEnd(false); },   /* closeSettings 调：关设置即结束「发送测试通知」的临时让位 */
   dispose: function () {
     if (zuPetCenterUnsub) { try { zuPetCenterUnsub(); } catch (e0) { } zuPetCenterUnsub = null; }
     if (zuPetCenterCfgUn) { try { zuPetCenterCfgUn(); } catch (e1) { } zuPetCenterCfgUn = null; }
