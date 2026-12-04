@@ -134,3 +134,59 @@ function zuPetQuotaTransition(prev, view, now, opts) {
   }
   return { events: events, state: st };
 }
+
+/* ---------- 「查看额度」明细文案（v596） ---------- */
+/* 窗口键 → 句子里用的名字与顺序（顺序同 chip：今日 / 5 小时 / 7 天 / 月 / 套餐）；未知键排在最后、键名原样。 */
+var ZU_PET_QUOTA_WIN_ORDER = ["daily", "fiveHour", "weekly", "monthly", "plan"];
+var ZU_PET_QUOTA_WIN_NAMES = {
+  daily: { zh: "今日", en: "today" }, fiveHour: { zh: "5 小时窗", en: "5-hour" }, weekly: { zh: "7 天窗", en: "weekly" },
+  monthly: { zh: "本月", en: "monthly" }, plan: { zh: "套餐", en: "plan" }
+};
+var ZU_PET_QUOTA_DETAIL_MAX_WINDOWS = 3;
+
+function zuPetQuotaWinRank(key) {
+  var i = ZU_PET_QUOTA_WIN_ORDER.indexOf(key);
+  return i < 0 ? ZU_PET_QUOTA_WIN_ORDER.length : i;
+}
+
+/* 已用% → 文案里的数字：最多一位小数（23 → "23"，40.34 → "40.3"） */
+function zuPetQuotaPctLabel(pct) {
+  return String(Math.round(pct * 10) / 10);
+}
+
+/* 归一视图 → 「查看额度」明细文案 { zh, en }（specs/smart-pet-quota-notify.md §1.6）。
+ * 窗口类型：「<最高档短语>：<方案名> · <窗口>已用 x%，<窗口>已用 y%…。」，最多列 3 个窗口；stale 加标注。
+ * 余额类型：「<方案名> 余额 <币种> <金额>。」（负数标「已透支」）。视图不可用 / 未知类型 / 没有窗口或金额 → null。 */
+function zuPetQuotaDetailText(view) {
+  if (!view || typeof view !== "object" || view.usable !== true) return null;
+  var label = typeof view.label === "string" ? view.label : "";
+  if (view.kind === "balance") {
+    if (typeof view.amount !== "number" || !isFinite(view.amount)) return null;
+    var money = (typeof view.currency === "string" && view.currency ? view.currency + " " : "") + view.amount.toFixed(2);
+    return {
+      zh: (label ? label + " " : "") + (view.overdrawn === true ? "余额已透支 " : "余额 ") + money + "。",
+      en: (label ? label + " " : "") + (view.overdrawn === true ? "balance overdrawn " : "balance ") + money + ".",
+    };
+  }
+  if (view.kind !== "windows" || !Array.isArray(view.windows) || !view.windows.length) return null;
+  var ws = view.windows.slice().sort(function (a, b) { return zuPetQuotaWinRank(a.key) - zuPetQuotaWinRank(b.key); });
+  var maxTier = 0, zh = [], en = [];
+  var n = Math.min(ws.length, ZU_PET_QUOTA_DETAIL_MAX_WINDOWS);
+  for (var i = 0; i < n; i++) {
+    var w = ws[i];
+    var nm = Object.prototype.hasOwnProperty.call(ZU_PET_QUOTA_WIN_NAMES, w.key) ? ZU_PET_QUOTA_WIN_NAMES[w.key] : null;
+    var key = String(w.key);
+    var pct = zuPetQuotaPctLabel(w.usedPct);
+    zh.push((nm ? nm.zh + "已用 " : key + " 已用 ") + pct + "%");
+    en.push((nm ? nm.en : key) + " " + pct + "% used");
+    var t = zuPetQuotaTier(w.usedPct);
+    if (t !== null && t > maxTier) maxTier = t;
+  }
+  var meta = ZU_PET_QUOTA_TIERS[maxTier];
+  var more = ws.length > n ? "…" : "";
+  var staleZh = view.stale === true ? "（数据可能过期）" : "", staleEn = view.stale === true ? " (may be stale)" : "";
+  return {
+    zh: meta.zh + "：" + (label ? label + " · " : "") + zh.join("，") + more + staleZh + "。",
+    en: meta.en + ": " + (label ? label + " · " : "") + en.join(", ") + more + staleEn + ".",
+  };
+}

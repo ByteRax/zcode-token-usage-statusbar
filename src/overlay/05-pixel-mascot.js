@@ -2185,8 +2185,9 @@
                 } else bhvNeutral();
               } else if (id === "quota") {
                 if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.manualQuery === "function") {
-                  // 没有可查的额度来源时给中性提示，不再静默无动作（真机验收实证）
-                  if (zuPetQuota.manualQuery(rec) === false) {
+                  // 没有可查的额度来源时给中性提示，不再静默无动作（真机验收实证）；
+                  // 有来源时明细泡由 zuPetQuota 自己出（v596），带上点击的 actor 让泡出在这只宠物头上
+                  if (zuPetQuota.manualQuery(rec, actor) === false) {
                     zuPetBhv.say(rec, actor, "manual", bhvLangEn ? "No plan quota source is available yet." : "还没有可查看的套餐额度来源。", {});
                   }
                 } else bhvNeutral();

@@ -1279,16 +1279,19 @@ test('integration: 菜单「查看额度」无可查来源、「查询天气」�
   const onSelect = menu.__opens[menu.__opens.length - 1].onSelect;
   const lastSay = () => bhv.__calls.say[bhv.__calls.say.length - 1];
 
-  // 查看额度：manualQuery 回 false → 中性提示；回 true → 不出泡
+  // 查看额度：manualQuery 回 false → 中性提示；回 true → 明细泡由 zuPetQuota 自己出（v596：点了就要看得到），菜单不叠第二条
   let qRet = false;
-  h.ctx.zuPetQuota = { manualQuery() { return qRet; } };
+  let qArgs = null;
+  h.ctx.zuPetQuota = { manualQuery(r, a) { qArgs = { rec: r, actor: a }; return qRet; } };
   onSelect('quota');
   assert.equal(bhv.__calls.say.length, 1, '无可查来源时给提示泡');
   assert.ok(/额度来源/.test(lastSay().text), lastSay().text);
   assert.equal(lastSay().rec, rec);
+  assert.equal(qArgs.rec, rec, '把点击的舞台传给 manualQuery');
+  assert.equal(qArgs.actor, actor, '把点击的宠物传给 manualQuery（明细泡出在它头上）');
   qRet = true;
   onSelect('quota');
-  assert.equal(bhv.__calls.say.length, 1, '刷新已发出时不重复提示');
+  assert.equal(bhv.__calls.say.length, 1, '有来源时明细泡由 zuPetQuota 出，菜单不叠第二条');
 
   // 查询天气：未授权 → 指引去设置，零请求
   const env = { calls: [], cached: () => null };

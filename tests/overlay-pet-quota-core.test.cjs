@@ -324,3 +324,41 @@ test('transition: 不可用视图（usable=false）不动基线不产事件；�
   r2 = c.zuPetQuotaTransition(r2.state, v6, NOW + 240000, Opts());
   assert.equal(r2.events.length, 1, '跨入未告警过的新档（3）不受同档冷却');
 });
+
+test('core: 明细文案 zuPetQuotaDetailText（v596）——窗口按 chip 顺序、百分数最多一位小数、取最高档短语、带方案名、stale 标注', () => {
+  const c = loadCore();
+  const v = c.zuPetQuotaView(SRC_OK({ monthly: WIN(40.34), fiveHour: WIN(23) }, { label: 'GLM Coding Plan' }), { now: NOW });
+  let t = c.zuPetQuotaDetailText(v);
+  assert.equal(t.zh, '钱袋如常：GLM Coding Plan · 5 小时窗已用 23%，本月已用 40.3%。');
+  assert.equal(t.en, 'Purse as usual: GLM Coding Plan · 5-hour 23% used, monthly 40.3% used.');
+  t = c.zuPetQuotaDetailText(c.zuPetQuotaView(SRC_OK({ fiveHour: WIN(5) }), { now: NOW }));
+  assert.equal(t.zh, '钱袋满溢：5 小时窗已用 5%。', '没有方案名就不带');
+  t = c.zuPetQuotaDetailText(c.zuPetQuotaView(SRC_OK({ fiveHour: WIN(100) }), { now: NOW }));
+  assert.equal(t.zh, '分文不剩：5 小时窗已用 100%。', '耗尽档');
+  t = c.zuPetQuotaDetailText(c.zuPetQuotaView(SRC_OK({ fiveHour: WIN(65) }, { stale: true }), { now: NOW }));
+  assert.equal(t.zh, '数金皱眉：5 小时窗已用 65%（数据可能过期）。');
+  assert.equal(t.en, 'Frowning at coins: 5-hour 65% used (may be stale).');
+  // 超过 3 个窗口只列前 3 个并加省略号；顺序 daily / fiveHour / weekly / monthly / plan，未知键排最后、键名原样
+  t = c.zuPetQuotaDetailText(c.zuPetQuotaView(SRC_OK({ zzz: WIN(10), weekly: WIN(5), daily: WIN(3), fiveHour: WIN(1), monthly: WIN(2) }), { now: NOW }));
+  assert.equal(t.zh, '钱袋满溢：今日已用 3%，5 小时窗已用 1%，7 天窗已用 5%…。');
+  t = c.zuPetQuotaDetailText(c.zuPetQuotaView(SRC_OK({ tokens: WIN(55) }), { now: NOW }));
+  assert.equal(t.zh, '钱袋如常：tokens 已用 55%。');
+  assert.equal(t.en, 'Purse as usual: tokens 55% used.');
+});
+
+test('core: 明细文案 zuPetQuotaDetailText（v596）——余额类型 / 币种 / 透支；不可用、未知类型、空视图回 null', () => {
+  const c = loadCore();
+  const bal = (amount, currency, label) => c.zuPetQuotaView(SRC_OK({}, { status: 'ok', fetchedAt: NOW, label, balance: { amount, currency } }), { now: NOW });
+  let t = c.zuPetQuotaDetailText(bal(12.346, 'USD', 'OpenCode Go'));
+  assert.equal(t.zh, 'OpenCode Go 余额 USD 12.35。');
+  assert.equal(t.en, 'OpenCode Go balance USD 12.35.');
+  t = c.zuPetQuotaDetailText(bal(-3.5, 'CNY', ''));
+  assert.equal(t.zh, '余额已透支 CNY -3.50。');
+  assert.equal(t.en, 'balance overdrawn CNY -3.50.');
+  assert.equal(c.zuPetQuotaDetailText(null), null);
+  assert.equal(c.zuPetQuotaDetailText({ kind: 'windows', usable: true, windows: [] }), null, '没有窗口');
+  assert.equal(c.zuPetQuotaDetailText({ kind: 'unknown', usable: false }), null);
+  // 状态坏 / 已过期 → usable=false → null（调用方给「暂时查不到」）
+  assert.equal(c.zuPetQuotaDetailText(c.zuPetQuotaView(SRC_OK({ fiveHour: WIN(23) }, { status: 'auth_failed' }), { now: NOW })), null);
+  assert.equal(c.zuPetQuotaDetailText(c.zuPetQuotaView(SRC_OK({ fiveHour: WIN(23) }, { status: 'not_configured' }), { now: NOW })), null);
+});

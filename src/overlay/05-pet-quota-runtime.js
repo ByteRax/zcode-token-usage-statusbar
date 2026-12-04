@@ -6,8 +6,9 @@
  * （zuPetBhv.cfg() 守卫，缺席用冻结默认 follow），不替用户切账号。事件经 zuPetBhv.say/requestAnim
  * 守卫外发（对方分片未合并时静默）；睡眠禁自动泡/动画的最终裁决在 C 的 say/requestAnim gating
  * （睡眠期间只 dream/wake，interfaces §7），本分片在 isManualAsleep 可确认时再自查一道。
- * 手动查询复用既有 quota-refresh 动作（不新增 API），睡眠中禁用；previewSet 供预览 Tab 合成
- * 档位视图，事件不外发（预览 scope 隔离，interfaces §0/§2）。 */
+ * 手动查询复用既有 quota-refresh 动作（不新增 API），睡眠中禁用；v596 起点了就看得到——明细泡从缓存
+ * 立刻出，缓存不可用则说「暂时查不到」并等刷新后的那一帧补一次（明细文案是 core 的 zuPetQuotaDetailText）；
+ * previewSet 供预览 Tab 合成档位视图，事件不外发（预览 scope 隔离，interfaces §0/§2）。 */
 /* 主舞台解析钩子：由 05-pixel-mascot 的 zuMascotBoot 登记为 zuMascotQuotaStageOfImpl、dispose 归还 null。
  * 必须在这里声明——Boot 的登记条件带 typeof 守卫（变量得先存在），以前没人声明，真机上永远登记不上：
  * 余额气泡与「发送测试通知」的伙伴演出都找不到舞台（单测夹具预置了 null，所以一直是绿的；v591 实机发现）。 */
@@ -20,9 +21,12 @@ var zuPetQuota = (function () {
     tstate: null,        // zuPetQuotaTransition 的 state（切源/换纪元由 core 静默重建）
     manualAt: 0,         // 手动查询时刻；下一次同源帧消费 manual:true 后清零
     manualSource: "",
+    manualPending: false, // 手动查询时缓存不可用：等刷新后的那一帧补一次明细（v596）
+    manualPendingAt: 0,   // 挂 pending 的那次点击时刻（manualAt 会被下一帧消费清零，补泡判定不能依赖它）
     previewPct: null,
   };
   var DEFAULT_COOLDOWN_MS = 30 * 60 * 1000;
+  var MANUAL_PENDING_MS = 60 * 1000;   // 超过这么久才来的帧不再补明细（判定在 onFrame 内，零定时器）
 
   function nowMs() { try { return Date.now(); } catch (e) { return 0; } }
 
@@ -80,6 +84,24 @@ var zuPetQuota = (function () {
     }
   }
 
+  /* 「查看额度」的明细泡（v596）：manual 类（C 侧默认 10 秒、睡眠 gating 照常）；点在谁头上就出在谁头上 */
+  function sayManual(rec, actor, text) {
+    if (!text || typeof zuPetBhv === "undefined" || !zuPetBhv || typeof zuPetBhv.say !== "function") return;
+    var s = typeof L === "function" ? L(text.zh, text.en) : text.zh;
+    try { zuPetBhv.say(rec || null, actor || null, "manual", s, {}); } catch (e) { }
+  }
+
+  /* 点击时缓存不可用 → 挂 pending：等刷新之后的那一帧（fetchedAt ≥ 点击时刻）补一次明细；刷新后仍不可用
+   * 就不再叠泡；换源或超过 MANUAL_PENDING_MS 作废。全部在 onFrame 内判定。 */
+  function manualFollowUp(view, sid, now) {
+    if (!st.manualPending) return;
+    st.manualPending = false;
+    if (sid !== st.manualSource || now - st.manualPendingAt > MANUAL_PENDING_MS) return;
+    var fetchedAt = view && typeof view.fetchedAt === "number" && isFinite(view.fetchedAt) ? view.fetchedAt : null;
+    if (fetchedAt === null || fetchedAt < st.manualPendingAt) { st.manualPending = true; return; }   // 还没刷新到：继续等
+    sayManual(stageRec(), null, zuPetQuotaDetailText(view));
+  }
+
   function pickSource(quota, frame) {
     var sources = quota.sources;
     var bal = cfgBalance();
@@ -99,19 +121,24 @@ var zuPetQuota = (function () {
     if (!st.started || !quota || typeof quota !== "object") return;
     var sources = quota.sources && typeof quota.sources === "object" && !Array.isArray(quota.sources)
       ? quota.sources : null;
-    if (!sources) { st.view = null; return; }
+    if (!sources) { st.view = null; st.sourceKey = ""; return; }
     var sid = pickSource(quota, frame);
     var src = sid ? sources[sid] : null;
-    if (!src || typeof src !== "object") { st.view = null; return; }
+    if (!src || typeof src !== "object") {
+      // 来源消失：连记住的主显源一起清掉，否则「查看额度」会对着不存在的源发刷新、报「查不到」而不是「没有来源」（v596）
+      st.view = null; st.sourceKey = ""; return;
+    }
     var manual = false;
     if (st.manualAt) {
       manual = sid === st.manualSource;   // 换源后手动标记作废
       st.manualAt = 0;
     }
-    var view = zuPetQuotaView(src, { now: nowMs(), sourceKey: sid });
+    var now = nowMs();
+    var view = zuPetQuotaView(src, { now: now, sourceKey: sid });
     st.view = view;
     st.sourceKey = sid;
-    var r = zuPetQuotaTransition(st.tstate, view, nowMs(),
+    manualFollowUp(view, sid, now);
+    var r = zuPetQuotaTransition(st.tstate, view, now,
       { sourceKey: sid, cooldownMs: cooldownMs(), manual: manual });
     st.tstate = r.state;
     emit(r.events);
@@ -128,17 +155,18 @@ var zuPetQuota = (function () {
 
   return {
     start: function () { st.started = true; },
-    stop: function () { st.started = false; st.tstate = null; },   // view 保留只读
+    stop: function () { st.started = false; st.tstate = null; st.manualPending = false; },   // view 保留只读
     onFrame: onFrame,
     view: function () {
       if (st.previewPct !== null) return previewView(st.previewPct);
       return st.view;
     },
-    /* 手动查询：睡眠中禁用（specs/smart-pet-quota-notify.md §2）；复用既有 quota-refresh
-     * 动作（缓存优先、显式刷新走既有 TTL/熔断豁免），结果经下一帧 onFrame 回流并解除一次
-     * 同档冷却。 */
-    manualQuery: function (rec) {
-      // 回执：true = 已发出刷新；false = 睡眠 / 无来源 / 发送失败（调用方据此给中性提示）
+    /* 手动查询（specs/smart-pet-quota-notify.md §2）：睡眠中禁用；复用既有 quota-refresh 动作（缓存优先、
+     * 显式刷新走既有 TTL/熔断豁免），结果经下一帧 onFrame 回流并解除一次同档冷却。
+     * v596：点了就要看得到——以前只发刷新、不出泡（只有档位刚好变差才说话），用户侧就是「点了没反应」。
+     * 缓存里有可用明细就立刻出泡（actor = 点击的宠物）；没有就说「暂时查不到」并挂 pending 等刷新后的那一帧。 */
+    manualQuery: function (rec, actor) {
+      // 回执：true = 已发出刷新（明细泡已出或已挂 pending）；false = 睡眠 / 无来源 / 发送失败（调用方据此给中性提示）
       if (sleeping(rec)) return false;
       var sid = st.sourceKey;
       if (!sid) return false;
@@ -147,6 +175,14 @@ var zuPetQuota = (function () {
       } catch (e) { return false; }
       st.manualAt = nowMs();
       st.manualSource = sid;
+      var text = zuPetQuotaDetailText(st.view);
+      st.manualPending = false;
+      if (text) sayManual(rec, actor, text);
+      else {
+        st.manualPending = true;
+        st.manualPendingAt = st.manualAt;
+        sayManual(rec, actor, { zh: "额度暂时查不到，稍后再试。", en: "Plan quota is unavailable right now; try again later." });
+      }
       return true;
     },
     previewSet: function (pct) {

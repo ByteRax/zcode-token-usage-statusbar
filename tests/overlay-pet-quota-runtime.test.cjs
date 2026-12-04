@@ -17,9 +17,10 @@ function makeHarness(opts) {
   const st = {
     requests: [], says: [], anims: [], timers: 0, intervals: 0,
     sleeping: opts.sleeping === true, started: false,
+    now: opts.now === undefined ? null : opts.now,   // 传了就是假时钟（只用到 Date.now）
   };
   const sandbox = {
-    JSON, Object, Array, Number, String, Boolean, Date, Math, RegExp, Error, Promise, isNaN,
+    JSON, Object, Array, Number, String, Boolean, Date: st.now === null ? Date : { now: () => st.now }, Math, RegExp, Error, Promise, isNaN,
     pluginRequest: (action, extra, done) => { st.requests.push({ action, extra, done }); return 'r' + st.requests.length; },
     setTimeout: () => { st.timers++; return 0; },
     clearTimeout: () => { },
@@ -31,7 +32,7 @@ function makeHarness(opts) {
     sandbox.zuPetBhv = {
       cfg: opts.cfg ? () => opts.cfg : () => null,
       isManualAsleep: (rec) => st.sleeping === true,
-      say: (rec, actor, kind, text, sayOpts) => { st.says.push({ kind, text, opts: sayOpts, rec: rec === undefined ? 'undef' : rec }); return {}; },
+      say: (rec, actor, kind, text, sayOpts) => { st.says.push({ kind, text, opts: sayOpts, rec: rec === undefined ? 'undef' : rec, actor: actor === undefined ? 'undef' : actor }); return {}; },
       requestAnim: (rec, petKey, animId, ttlMs) => { st.anims.push({ animId, ttlMs }); return { cancel() { } }; },
     };
   }
@@ -212,20 +213,119 @@ test('runtime: manualQuery 睡眠禁用；醒着经 quota-refresh 复用既有�
   assert.equal(st.requests[0].action, 'quota-refresh');
   assert.equal(st.requests[0].extra.sourceId, 'bigmodel');
   // 冷却解除一次：50→85（档4 事件）→30（回落）→85（冷却内自动抑制 / manual 放行）
+  //（v596 起 manualQuery 自己会出一条 manual 类明细泡，这里只数 lowQuota 类的自动事件）
+  const lowSays = (s) => s.says.filter((x) => x.kind === 'lowQuota').length;
   const st2 = makeHarness({ withBhv: true });
   st2.q.start();
   st2.onFrame(quotaFrame(50), FRAME);
   st2.onFrame(quotaFrame(85), FRAME);   // 事件#1
   st2.onFrame(quotaFrame(30), FRAME);   // 回落基线 1
   st2.onFrame(quotaFrame(85), FRAME);   // 冷却内自动抑制
-  assert.equal(st2.says.length, 1);
+  assert.equal(lowSays(st2), 1);
   st2.q.manualQuery(null);
   assert.equal(st2.requests.length, 1);
   st2.onFrame(quotaFrame(85), FRAME);   // manual 标记被该帧消费
-  assert.equal(st2.says.length, 2, '手动解除一次');
+  assert.equal(lowSays(st2), 2, '手动解除一次');
   st2.onFrame(quotaFrame(30), FRAME);
   st2.onFrame(quotaFrame(85), FRAME);   // manual 已消费 → 再次抑制
-  assert.equal(st2.says.length, 2);
+  assert.equal(lowSays(st2), 2);
+});
+
+test('runtime: manualQuery（v596）缓存可用 → 立刻出明细泡（manual 类，带点击的舞台与宠物）并照发刷新；后续帧不重复出', () => {
+  const st = makeHarness({ withBhv: true });
+  st.q.start();
+  st.onFrame(quotaFrame(23), FRAME);
+  const rec = { id: 'stage-1' }, actor = { key: 'native:g' };
+  assert.equal(st.says.length, 0);
+  assert.equal(st.q.manualQuery(rec, actor), true);
+  assert.equal(st.requests.length, 1, '刷新照发');
+  assert.equal(st.requests[0].action, 'quota-refresh');
+  assert.equal(st.says.length, 1, '点了就要看得到');
+  assert.equal(st.says[0].kind, 'manual');
+  assert.equal(st.says[0].text, '金袋叮当：5 小时窗已用 23%。');
+  assert.equal(st.says[0].rec, rec);
+  assert.equal(st.says[0].actor, actor, '泡出在点击的宠物头上');
+  st.onFrame(quotaFrame(25), FRAME);
+  assert.equal(st.says.length, 1, '刷新后的帧不重复出明细（tier 没变也不出自动泡）');
+});
+
+test('runtime: manualQuery（v596）缓存不可用 → 立刻说「暂时查不到」并挂 pending；刷新后的新帧（fetchedAt ≥ 点击）可用才再出一次明细；旧帧不消费；只消费一次', () => {
+  const T0 = 1800000000000;
+  const st = makeHarness({ withBhv: true, now: T0 });
+  st.q.start();
+  const src = (status, fetchedAt, pct) => ({ status, stale: status !== 'ok', fetchedAt, windows: { fiveHour: { percent: pct, resetsAt: T0 + 3600000 } } });
+  st.onFrame(quotaFrame(50, { sources: { bigmodel: src('network_error', T0 - 60000, 50) } }), FRAME);
+  assert.equal(st.q.manualQuery({ id: 's' }, null), true);
+  assert.equal(st.requests.length, 1);
+  assert.equal(st.says.length, 1);
+  assert.equal(st.says[0].text, '额度暂时查不到，稍后再试。');
+  st.onFrame(quotaFrame(50, { sources: { bigmodel: src('ok', T0 - 5000, 50) } }), FRAME);   // 刷新前的旧帧（哪怕可用）
+  assert.equal(st.says.length, 1, 'fetchedAt 早于点击的帧不消费 pending');
+  st.onFrame(quotaFrame(23, { sources: { bigmodel: src('ok', T0 + 800, 23) } }), FRAME);     // 刷新成功的那一帧
+  assert.equal(st.says.length, 2, '刷新成功后补一次明细');
+  assert.equal(st.says[1].kind, 'manual');
+  assert.equal(st.says[1].text, '金袋叮当：5 小时窗已用 23%。');
+  st.onFrame(quotaFrame(24, { sources: { bigmodel: src('ok', T0 + 2000, 24) } }), FRAME);
+  assert.equal(st.says.length, 2, 'pending 只消费一次');
+});
+
+test('runtime: manualQuery（v596）pending 的作废——刷新后仍不可用不再叠泡；换源作废；超过 60 秒作废；stop 清掉；来源消失后回 false', () => {
+  const T0 = 1800000000000;
+  const src = (status, fetchedAt, pct) => ({ status, stale: status !== 'ok', fetchedAt, windows: { fiveHour: { percent: pct, resetsAt: T0 + 3600000 } } });
+  const bad = () => quotaFrame(50, { sources: { bigmodel: src('network_error', T0 - 60000, 50) } });
+  const freshOk = (t) => quotaFrame(23, { sources: { bigmodel: src('ok', t, 23) } });
+  const manualSays = (s) => s.says.filter((x) => x.kind === 'manual').map((x) => x.text);
+  // 刷新后仍不可用：不再叠第二条
+  let st = makeHarness({ withBhv: true, now: T0 });
+  st.q.start(); st.onFrame(bad(), FRAME); st.q.manualQuery(null);
+  st.onFrame(quotaFrame(50, { sources: { bigmodel: src('auth_failed', T0 + 900, 50) } }), FRAME);
+  assert.deepEqual(manualSays(st), ['额度暂时查不到，稍后再试。'], '刷新后仍不可用不叠泡，但 pending 已清');
+  st.onFrame(freshOk(T0 + 5000), FRAME);
+  assert.equal(manualSays(st).length, 1, 'pending 清了之后迟到的可用帧不再补泡');
+  // 换源作废
+  st = makeHarness({ withBhv: true, now: T0 });
+  st.q.start(); st.onFrame(bad(), FRAME); st.q.manualQuery(null);
+  st.onFrame(quotaFrame(60, { sources: { bigmodel: src('ok', T0 + 900, 60), 'zcode-start': src('ok', T0 + 900, 60) } }), { sourceId: 'zcode-start', provider: 'account:bigmodel-start-plan' });
+  st.onFrame(freshOk(T0 + 5000), FRAME);
+  assert.equal(manualSays(st).length, 1, '换源后 pending 作废');
+  // 连点两次：第一次缓存不可用（挂 pending）→ 来了一帧可用但没刷新到的旧帧 → 第二次点击时缓存已可用：
+  // 出明细并清掉 pending，刷新后的那一帧不再叠一条
+  st = makeHarness({ withBhv: true, now: T0 });
+  st.q.start(); st.onFrame(bad(), FRAME); st.q.manualQuery(null);
+  st.onFrame(quotaFrame(50, { sources: { bigmodel: src('ok', T0 - 5000, 50) } }), FRAME);
+  st.q.manualQuery(null);
+  assert.deepEqual(manualSays(st), ['额度暂时查不到，稍后再试。', '钱袋如常：5 小时窗已用 50%。'], '第二次点击直接出缓存明细');
+  st.onFrame(freshOk(T0 + 900), FRAME);
+  assert.equal(manualSays(st).length, 2, '第二次点击已清 pending，刷新后的帧不再叠一条');
+  // 超过 60 秒作废
+  st = makeHarness({ withBhv: true, now: T0 });
+  st.q.start(); st.onFrame(bad(), FRAME); st.q.manualQuery(null);
+  st.now = T0 + 61000;
+  st.onFrame(freshOk(T0 + 61000), FRAME);
+  assert.equal(manualSays(st).length, 1, '60 秒后来的帧不补泡');
+  // stop 清掉
+  st = makeHarness({ withBhv: true, now: T0 });
+  st.q.start(); st.onFrame(bad(), FRAME); st.q.manualQuery(null);
+  st.q.stop(); st.q.start();
+  st.onFrame(freshOk(T0 + 900), FRAME);
+  assert.equal(manualSays(st).length, 1, 'stop 后 pending 不再生效');
+  // 来源消失：sourceKey 清空 → 回 false（菜单给「还没有可查看的套餐额度来源」），不发刷新
+  st = makeHarness({ withBhv: true, now: T0 });
+  st.q.start(); st.onFrame(quotaFrame(50), FRAME);
+  st.onFrame({ active: '', byProvider: {}, sources: {} }, { sourceId: 'nope', provider: '' });   // 来源整个没了
+  assert.equal(st.q.manualQuery(null), false);
+  assert.deepEqual(st.requests, [], '来源没了就不发刷新');
+});
+
+test('runtime: manualQuery（v596）英文界面出英文明细；zuPetBhv 缺席时不炸、仍回 true', () => {
+  let st = makeHarness({ withBhv: true, lang: 'en' });
+  st.q.start(); st.onFrame(quotaFrame(23), FRAME);
+  assert.equal(st.q.manualQuery(null), true);
+  assert.equal(st.says[0].text, 'Coins jingling: 5-hour 23% used.');
+  st = makeHarness({});
+  st.q.start(); st.onFrame(quotaFrame(23), FRAME);
+  assert.equal(st.q.manualQuery(null), true);
+  assert.equal(st.requests.length, 1);
 });
 
 test('runtime: 额度帧缺席/坏形状不炸（sources 缺失 → view=null）', () => {
