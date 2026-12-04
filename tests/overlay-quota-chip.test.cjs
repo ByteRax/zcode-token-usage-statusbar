@@ -81,6 +81,29 @@ test('display gates: toggle off, unknown provider (new session), custom provider
   assert.equal(h.chipOf(ui.wrap), undefined, 'disabled (source explicitly off in ⚙) → hidden');
 });
 
+test('v616: hovering the quota chip pokes with reason hover (viewing pulls fresh quota data)', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  h.inject(); h.boot(); h.tick();
+  h.window.__zusageUpdate(h.payload({ quota: QUOTA_OK }));
+  const chip = h.chipOf(ui.wrap);
+  const pokes = () => h.window.__zusagePluginRequests.filter((r) => r.action === 'quota-poke');
+  assert.equal(pokes().length, 0);
+  chip.listeners.get('mouseenter')[0].call(chip);
+  assert.equal(pokes().length, 1, 'viewing the tooltip pulls fresh quota data');
+  assert.equal(pokes()[0].reason, 'hover', '主进程按 reason 分流 pokeHover（60s 事件防抖；旧主进程忽略 reason 降级 reset poke）');
+});
+
+test('v616: stale generation does not poke from the chip tooltip (poke sits after the stale guard)', () => {
+  const h = harness(), ui = h.buildComposer('workspace-main', 'sid_main');
+  h.inject(); h.boot(); h.tick();
+  h.window.__zusageUpdate(h.payload({ quota: QUOTA_OK }));
+  const chip = h.chipOf(ui.wrap);
+  const pokes = () => h.window.__zusagePluginRequests.filter((r) => r.action === 'quota-poke');
+  h.window.__zusageGen += 1000;   // 模拟热重载：旧实例 stale 但尚未 dispose（变异 M13 在此转红）
+  chip.listeners.get('mouseenter')[0].call(chip);
+  assert.equal(pokes().length, 0, 'poke 在 stale()/连接性守卫之后：旧代悬停不发');
+});
+
 test('issue #261: info-mode tooltip still lists other ok sources; composite source id falls back to vendor label', () => {
   const h = harness({ prefs: { 'zusage3.quotaRemain': '1' } }), ui = h.buildComposer('workspace-main', 'sid_main');
   h.inject(); h.boot(); h.tick();

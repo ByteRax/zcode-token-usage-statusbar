@@ -24,8 +24,8 @@ const path = require("path");
 
 const ENC_PREFIX = "enc:v1:";
 const QUOTA_PATH = "/api/monitor/usage/quota/limit";
-const TTL_MS = 10 * 60 * 1000;            // 套餐窗默认（对齐宿主 usageEntitlementCache）
-const TTL_BALANCE_MS = 15 * 60 * 1000;    // 余额默认（dsh 同款）
+const TTL_MS = 5 * 60 * 1000;             // 套餐窗默认（2026-12-05 用户规格 10min→5min 提鲜；原值对齐宿主 usageEntitlementCache）
+const TTL_BALANCE_MS = 5 * 60 * 1000;     // 余额默认（2026-12-05 用户规格 15min→5min 与套餐窗同节奏；原 dsh 同款）
 const FETCH_TIMEOUT_MS = 10 * 1000;
 const BODY_LIMIT = 256 * 1024;
 const BACKOFF_MS = [30 * 1000, 2 * 60 * 1000, 10 * 60 * 1000, 10 * 60 * 1000];
@@ -39,6 +39,7 @@ const RESET_PATH = "/api/v1/coding-plan/reset/status";
 const RESET_TTL_MS = 2 * 60 * 1000;       // 稳态轮询（v361 提速：5min→2min，status 是只读查询）
 const RESET_LIST_TTL_MS = RESET_TTL_MS;   // 网页列表增强子链与 status 同节奏（specs/reset-card-refresh.md）：徽标张数读 status、tooltip 明细读 list，同轮刷新才对得上；结算同一时刻写 nextAt 与 listFetchedAt 保证 status 到期即 list 到期
 const RESET_POKE_GAP_MS = 30 * 1000;      // pokeReset 软强刷最小间隔（visibility/hover 触发防抖）
+const HOVER_POKE_GAP_MS = 60 * 1000;      // pokeHover 悬停查看即拉新的事件节流（v616 用户规格：1 分钟内只允许一次；与数据龄无关）
 const RESET_PARSE_BACKOFF_MS = 15 * 60 * 1000;
 
 /* ---------- 基础工具 ---------- */
@@ -4171,7 +4172,7 @@ function createQuotaClient(opts) {
       st.inFlight = p;
     }
   }
-  /* v361 事件触发的软强刷：渲染端在窗口恢复可见/悬停重置卡徽标时发 quota-poke。
+  /* v361 事件触发的软强刷：渲染端在窗口恢复可见时发 quota-poke（v616 起新渲染端悬停走下方 pokeHover，旧端降级仍落入本链）。
    * 与 force（chip 点击 refresh()）不同——只唤醒处于 ok 态且数据已旧于 RESET_POKE_GAP_MS
    * 的族（置 nextAt=0 借 tickReset 既有守卫拉新）：失败态（网络退避/rate retry-after/
    * parse 15min）与 auth 冻结族一律不唤醒，退避与冻结语义完全不被事件越过；未首发族
@@ -4188,6 +4189,36 @@ function createQuotaClient(opts) {
       poked += 1;
     }
     if (poked) tickReset(false);
+    return poked;
+  }
+  /* v616 悬停查看即拉新（用户规格：额度 chip 或重置卡徽标的 tooltip 弹出时立即更新一次，1 分钟防抖）。
+   * 渲染端两处 tooltip 入口发 quota-poke 带 reason:"hover"，主桥分流到本函数。与 pokeReset 的差异：
+   * ①60 秒「事件」节流（HOVER_POKE_GAP_MS，与数据龄无关）——节流先行：门关早退不消耗窗口，
+   *   无可唤醒源（门开）消耗窗口；悬停重复触发（tooltip 开着时泵推送反复走到 show 入口）
+   *   与两 chip 交替悬停共用同一窗口；
+   * ②同时唤醒额度适配器源（activeSet 内 ok 态）与重置卡族，置 nextAt=0 后立即 tick(false) 拉新。
+   * 唤醒纪律与 pokeReset 完全一致：失败态（网络退避/rate retry-after/parse）、auth 冻结、在途、
+   * disabled 一律不唤醒——事件不越过退避与冻结；点击 chip 的 force 语义不变。
+   * lastHoverPokeAt 是 createQuotaClient 闭包级状态：热换重建归零（首个悬停可立即拉新，无害）。返回实际唤醒数（节流内=0）。 */
+  let lastHoverPokeAt = 0;
+  function pokeHover() {
+    const qOn = quotaOn(), rOn = resetGateOpen();
+    if (!qOn && !rOn) return 0;
+    const t = now();
+    if (t - lastHoverPokeAt < HOVER_POKE_GAP_MS) return 0;
+    lastHoverPokeAt = t;
+    let poked = 0;
+    if (qOn) for (const { st } of activeSet().values()) {
+      if (st.status !== "ok" || !st.fingerprint || st.inFlight) continue;   // 与 pokeReset 同款纵深防御
+      st.nextAt = 0;
+      poked += 1;
+    }
+    if (rOn) for (const st of resetStates.values()) {
+      if (st.status !== "ok" || !st.fingerprint || st.inFlight) continue;
+      st.nextAt = 0;
+      poked += 1;
+    }
+    if (poked) tick(false);
     return poked;
   }
 
@@ -4464,6 +4495,7 @@ function createQuotaClient(opts) {
     detailRequest(req, io) { return qd.detailRequest(req, io); },
     detailEpoch() { return qd.epochValue(); },   // 本机查询（主桥起 Python）回包用的账号代际
     pokeReset,
+    pokeHover,   // v616 悬停 tooltip 查看即拉新（60s 事件防抖；主桥 quota-poke reason:"hover" 分流到这里）
     /* 千问设备码登录（issue #399）：saveSecrets 由注入侧传入（writeQuotaSecrets），
      * 登录完成持久化并触发 credentialsChanged 解冻；未传（旧装配/测试）时 start 报不可用。 */
     qianwenSignInStart: () => Promise.resolve({ ok: false, error: "sign-in unavailable" }),
@@ -4711,9 +4743,11 @@ module.exports = {
     return null;
   },
   TTL_MS,
+  TTL_BALANCE_MS,
   CIRCUIT_THRESHOLD,
   CIRCUIT_MS,
   RESET_TTL_MS,
   RESET_LIST_TTL_MS,
   RESET_POKE_GAP_MS,
+  HOVER_POKE_GAP_MS,
 };

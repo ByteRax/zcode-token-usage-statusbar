@@ -58,7 +58,7 @@
 - **过期**：任一窗口 `expires===true` 且 `resetsAt` 为数字且 `resetsAt < now` → `usable=false`
   且视图附 `expired:true`（one_time 池到期是「到期」不是重置，`.zcode/rules/quota.md` 套餐段）。
 - `stale = source.stale === true`；stale 不改 usable（旧数据只标注，档位事件照常按基线判定——
-  上游 TTL 10/15min 内的 stale 快照仍是最近成功值）。
+  上游 TTL（随额度链常量，2026-12-05 起套餐/余额各 5 分钟）内的 stale 快照仍是最近成功值）。
 - `unlimited`：协议无可靠「无限」证据字段，恒 `false`（规格 04 §1 的 unlimited 态在本版协议下
   无生产者，不为它发明字段；UNVERIFIED 项见 roles/E-report.md）。
 

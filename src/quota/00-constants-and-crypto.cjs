@@ -24,8 +24,8 @@ const path = require("path");
 
 const ENC_PREFIX = "enc:v1:";
 const QUOTA_PATH = "/api/monitor/usage/quota/limit";
-const TTL_MS = 10 * 60 * 1000;            // 套餐窗默认（对齐宿主 usageEntitlementCache）
-const TTL_BALANCE_MS = 15 * 60 * 1000;    // 余额默认（dsh 同款）
+const TTL_MS = 5 * 60 * 1000;             // 套餐窗默认（2026-12-05 用户规格 10min→5min 提鲜；原值对齐宿主 usageEntitlementCache）
+const TTL_BALANCE_MS = 5 * 60 * 1000;     // 余额默认（2026-12-05 用户规格 15min→5min 与套餐窗同节奏；原 dsh 同款）
 const FETCH_TIMEOUT_MS = 10 * 1000;
 const BODY_LIMIT = 256 * 1024;
 const BACKOFF_MS = [30 * 1000, 2 * 60 * 1000, 10 * 60 * 1000, 10 * 60 * 1000];
@@ -39,6 +39,7 @@ const RESET_PATH = "/api/v1/coding-plan/reset/status";
 const RESET_TTL_MS = 2 * 60 * 1000;       // 稳态轮询（v361 提速：5min→2min，status 是只读查询）
 const RESET_LIST_TTL_MS = RESET_TTL_MS;   // 网页列表增强子链与 status 同节奏（specs/reset-card-refresh.md）：徽标张数读 status、tooltip 明细读 list，同轮刷新才对得上；结算同一时刻写 nextAt 与 listFetchedAt 保证 status 到期即 list 到期
 const RESET_POKE_GAP_MS = 30 * 1000;      // pokeReset 软强刷最小间隔（visibility/hover 触发防抖）
+const HOVER_POKE_GAP_MS = 60 * 1000;      // pokeHover 悬停查看即拉新的事件节流（v616 用户规格：1 分钟内只允许一次；与数据龄无关）
 const RESET_PARSE_BACKOFF_MS = 15 * 60 * 1000;
 
 /* ---------- 基础工具 ---------- */

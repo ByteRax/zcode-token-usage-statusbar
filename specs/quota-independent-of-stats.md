@@ -14,7 +14,7 @@
 
 1. 主进程 `handlePayload` 只在统计帧不带 `error` 时才保存 `lastGoodPayload` 并合并额度；统计失败帧不走这条路径。
 2. 额度补推的四个入口都以 `lastGoodPayload` 非空为前提：额度结算回调 `onUpdate`、渲染端上报供应商选择 `handleQuotaProviders`、写入额度凭据 `writeQuotaSecrets`、注入与重注入暖推 `injectOverlay`。统计一帧未成功，四处全部短路。
-3. 统计失败通告落地后仍有**时序缺口**：通告帧会成为 `lastGoodPayload`，之后的额度重推能带上额度；但额度若先于第一次失败通告结算，那次 `onUpdate` 照旧被拦下，而通告帧自身不带 `quota`——chip 要等下一次额度结算（套餐源 TTL 为 10 分钟）才出现。此后每条新的失败通告也都会把已经在界面上的 chip 摘掉，直到下一次额度结算。
+3. 统计失败通告落地后仍有**时序缺口**：通告帧会成为 `lastGoodPayload`，之后的额度重推能带上额度；但额度若先于第一次失败通告结算，那次 `onUpdate` 照旧被拦下，而通告帧自身不带 `quota`——chip 要等下一次额度结算（套餐源 TTL 为 5 分钟）才出现。此后每条新的失败通告也都会把已经在界面上的 chip 摘掉，直到下一次额度结算。
 4. 渲染端 `render` 读不到帧的 `quota` 字段时 `lastQuotaAll` 为空，`quotaChipMode()` 返回 null，`enhanceQuotaChip()` 摘除 chip。「帧无 `quota` 字段即隐藏」是既有显示门控（[quota.md](../.zcode/rules/quota.md) §5），本规格不改它。
 5. ⚙ 面板的源状态走插件状态通道（`quotaSources`），与统计快照无关，所以仍显示「查询成功」。
 

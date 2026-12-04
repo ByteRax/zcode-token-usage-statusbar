@@ -152,7 +152,7 @@ test("auto-reset high water: only near threshold with usable card, clamped, bloc
   assert.equal(Q.autoHighWaterPollMs(cfg, T0, 99, [], false, false), 0);       // 无卡
   assert.equal(Q.autoHighWaterPollMs(cfg, T0, 99, cards, true, false), 0);     // 冻结/在途
   assert.equal(Q.autoHighWaterPollMs(cfg, T0, 99, cards, false, true), 0);     // 冷却
-  assert.equal(Q.autoHighWaterPollMs(Q.normalizeAutoResetCfg({ enabled: true, high_water_poll_sec: 600 }), T0, 99, cards, false, false), 600000);
+  assert.equal(Q.autoHighWaterPollMs(Q.normalizeAutoResetCfg({ enabled: true, high_water_poll_sec: 600 }), T0, 99, cards, false, false), Q.TTL_MS);   // 600s 超过套餐窗 TTL：封顶到 TTL_MS（2026-12-05 起 5 分钟；随 TTL 常量走，不写死数值）
   assert.equal(Q.autoHighWaterPollMs(Q.normalizeAutoResetCfg({ enabled: true }), T0, 99, [{ expireAt: T0 + 400 * 60000 }], false, false), 0);   // 卡不在到期窗口附近
   /* v621：快查间隔下限 60→30，提频地板必须同步——地板若仍写死 60s，填 30 就是假开关 */
   const p30 = Q.normalizeAutoResetCfg({ enabled: true, high_water_poll_sec: 30 });
