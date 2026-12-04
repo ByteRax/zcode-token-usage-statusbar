@@ -71,7 +71,7 @@
 ## 7. 右键菜单组件 `zuPetMenu`（05-pet-menu-ui.js）
 
 - 文档级单例（同时最多一个，`open` 先关旧的）；根 `.zu-pet3-menu` 挂 body，`role="menu"`，标题 `.zu-pet3-menu-title` + 副标题 `.zu-pet3-menu-sub`（宠物名/状态/主伙伴），条目区受限高度（max-height：视口 − 锚点安全边距，单一滚动区）。
-- items：`{ id, label, disabled?, reason?, danger?, sep?, children?: [{id,label,disabled?,reason?}] }`；disabled 条目 `role="menuitem"` + `aria-disabled="true"` + `title=reason`，选中忽略；`children` 为二级子菜单（播放动画分类），父项 `aria-haspopup="true"` + `aria-expanded`，子菜单 flyout 优先右侧、无空间左翻、仍钳窗口。
+- items：`{ id, label, disabled?, reason?, danger?, sep?, children?: [{id,label,disabled?,reason?}] }`；disabled 条目 `role="menuitem"` + `aria-disabled="true"` + `title=reason`，选中忽略；`children` 为二级子菜单（播放动画分类），父项 `aria-haspopup="true"` + `aria-expanded`，子菜单 flyout 优先右侧、无空间左翻、仍钳窗口。「播放动画 ▸」子条目的 `label` 是动作显示名 `zuPetAnim.name(animId, langEn)`——按界面语言取中 / 英文名，不再显示内部 id；`id` 仍是 `anim:<动作 id>`（v601，specs/smart-pet-animations.md §9）。
 - **定位**：按 `anchorRect`（指针事件传 `{left,top}` 即可）先右下，底部溢出上翻、右侧溢出左翻，四周 8px 安全钳制；窗口 resize 关闭。
 - **键盘**：打开即聚焦根；↑/↓ 在可启用条目间循环，Home/End 首尾，→ 打开子菜单、← 关回，Enter/Space 选择，Esc 逐级关闭并归还焦点到 `opener`（`close(restoreFocus)`，restoreFocus=false 不归还），Tab 关闭；`contextmenu` key/Shift+F10 的**打开侧**接线属角色 C（本组件只要求以 anchorRect+opener 形式可被键盘打开）。
 - **关闭路径**：选择、Esc、Tab、外部 pointerdown、window resize、`close()`；打开期间不丢失（不因面板重绘误关）；监听全部在 open 时挂、close 时摘；唯一的定时器是滚动条空闲计时（见下条，只在滚动过之后存在，close 时清）。

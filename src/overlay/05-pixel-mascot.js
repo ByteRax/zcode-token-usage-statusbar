@@ -2114,7 +2114,7 @@
             var bhvSup = bhvCaps && bhvCaps.support ? bhvCaps.support[bhvAid] : "";
             var bhvBad = bhvSup === "static";
             bhvAnimChildren.push({
-              id: "anim:" + bhvAid, label: bhvAid,
+              id: "anim:" + bhvAid, label: zuPetAnim.name(bhvAid, bhvLangEn),   // 动作显示名（specs/smart-pet-animations.md §9），不再显示内部 id
               disabled: bhvBad,
               reason: bhvBad ? (bhvLangEn ? "Unavailable for this pet" : "该伙伴当前素材不可用") : ""
             });
