@@ -521,7 +521,8 @@ function runZusageCli(pluginPath, args, hooks) {
   });
 }
 
-async function activate(ctx) {
+/* deps 是可选的测试注入面（如 { marketEngine }），透传给市场挂载模块；生产路径不传。 */
+async function activate(ctx, deps = {}) {
   const disposables = [];
   const contextViews = new Map();
   const insightsViews = new Set();
@@ -901,6 +902,19 @@ async function activate(ctx) {
     }),
   );
 
+  /* 市场行情中心挂载模块（specs/market-center.md §3）：同一激活事务内惰性 require 并激活，
+   * 失败吞掉只记日志——市场模块任何异常都不得影响 insights / context / usage 的注册与停用。
+   * market-engine.cjs 由挂载模块在首次需要时自己加载；这里不触碰引擎。 */
+  let marketMount = null;
+  try {
+    const { createMarketMount } = require("./extension-market.cjs");
+    marketMount = createMarketMount(ctx, deps);
+    await marketMount.activate();
+  } catch (e) {
+    try { ctx.log.error("market mount disabled:", e && e.message ? e.message : String(e)); } catch { /* ignore */ }
+    marketMount = null;
+  }
+
   function writeRuntimeJsonAtomic(fileName, data) {
     try {
       const dst = path.join(OPEN_REQ_DIR, fileName);
@@ -1074,6 +1088,11 @@ async function activate(ctx) {
 
   return {
     dispose() {
+      /* 停用路径先收市场挂载模块（同步、≤300ms、自身吞错），再走原有清理。 */
+      if (marketMount) {
+        try { marketMount.deactivate(); } catch { /* ignore */ }
+        marketMount = null;
+      }
       disposed = true;
       if (wroteExtStatus) {
         try { fs.unlinkSync(path.join(OPEN_REQ_DIR, EXT_STATUS_FILE)); } catch { /* ignore */ }

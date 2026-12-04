@@ -236,3 +236,39 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## eacape/zcode-jin10-plugins 与 ZhuLinsen/daily_stock_analysis（市场行情中心的参考实现，均为 MIT）
+
+本插件「市场行情中心」（`market-engine.cjs`，规格见 `specs/market-center.md` 与 `specs/market-data-contract.md`）在实现时参考了下面两个开源项目，并在本仓按零 npm 依赖重写（没有复制任何文件，也没有引入它们的依赖）：
+
+- [eacape/zcode-jin10-plugins](https://github.com/eacape/zcode-jin10-plugins)（`jin10-market`，MIT，Copyright (c) 2026 yong；参考提交 `c8e2f0bd`）：品种代码表、各数据源的字段顺序与坑点说明、金十 MCP 服务的上游语义、原生扩展视图的挂载写法。该项目的 LICENSE 另附数据版权声明：行情数据版权归金十数据所有，插件只是其 MCP 服务的客户端，不包含也不再次分发金十的任何数据——本插件同样遵循这一边界。
+- [ZhuLinsen/daily_stock_analysis](https://github.com/ZhuLinsen/daily_stock_analysis)（MIT，Copyright (c) 2026 ZhuLinsen；参考提交 `603c6efd`）：`data_provider/realtime_types.py` 的三态熔断骨架（键在本仓扩展为「数据源 × 能力 × 市场 × 凭据档」）、`data_provider/base.py` 的代码归一化思路、「缺失字段不伪造 0」的原则、`data_provider/tencent_fetcher.py` 里成交量单位的说明。
+
+两个项目的 MIT 许可文本如下（两条版权声明各自对应其项目）：
+
+```
+MIT License
+
+Copyright (c) 2026 yong
+Copyright (c) 2026 ZhuLinsen
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+**代码许可不等于数据权利。** 上面两个项目以 MIT 许可的是它们的代码；腾讯、新浪、东方财富、金十各自的行情与资讯数据，其使用权以各数据源的条款为准。本插件对四个候选数据源的准入记录在 `specs/market-data-contract.md` §6，当前全部为 BLOCKED：登记表改成 APPROVED 之前，模块不会向任何数据源发请求。

@@ -644,7 +644,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         lines = out.getvalue().splitlines()
         self.assertEqual(sum(1 for line in lines if line.startswith("node --check ")),
                          len(check_all.SYNTAX_TARGETS) + len(check_all.USERSCRIPTS))
-        # 主干 3 条（sync_plugin 内含五个构建校验、UI 一致性棘轮、UI Lab 同源校验）+ 油猴只读核对
+        # 主干 3 条（sync_plugin 内含六个构建校验、UI 一致性棘轮、UI Lab 同源校验）+ 油猴只读核对
         self.assertEqual(sum(1 for line in lines if "--check" in line and "node" not in line), 4)
         self.assertEqual(sum(1 for line in lines if "--test-reporter=tap" in line), 1)
         self.assertEqual(sum(1 for line in lines if "unittest discover" in line), 1)
@@ -741,7 +741,9 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("fastfetch-manager.cjs", check_all.SYNTAX_TARGETS)
         self.assertIn("pet-library.cjs", check_all.SYNTAX_TARGETS)
-        self.assertEqual(len(check_all.SYNTAX_TARGETS), 7)
+        self.assertEqual(len(check_all.SYNTAX_TARGETS), 9)
+        self.assertIn("plugins/zcode-token-usage-statusbar/market-engine.cjs", check_all.SYNTAX_TARGETS)
+        self.assertIn("plugins/zcode-token-usage-statusbar/extension-market.cjs", check_all.SYNTAX_TARGETS)
         root_syntax = len(check_all.syntax_commands("node"))
         self.assertIn(f"[通过] 语法检查 {root_syntax + 2} 项，构建与副本一致性 4 项，油猴脚本构建 1 项", out)   # 7 个根产物语法 + 2 油猴脚本；桌面一致性 3 条 + 油猴核对 1 条
         self.assertIn("全部通过", out)
@@ -751,7 +753,7 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
         self.lock_mock.assert_not_called()
 
     def test_each_builder_is_verified_exactly_once_through_sync_plugin(self):
-        # 去重契约：五个构建校验只在 sync_plugin.py --check 的进程内各跑一次，不再单独起五个 build_*.py --check
+        # 去重契约：六个构建校验只在 sync_plugin.py --check 的进程内各跑一次，不再单独起六个 build_*.py --check
         code, _, calls, _, _ = self._run(["--quick"])
         self.assertEqual(code, 0)
         sync, = [call for call in calls if "sync_plugin.py" in call]
@@ -780,9 +782,9 @@ class CheckAllMainTests(_HandlerLeakGuard, unittest.TestCase):
 
     def test_sync_plugin_builder_failure_is_named_after_the_builder(self):
         # sync_plugin.py --check 在进程内跑构建器：失败要归到具体构建器名下，诊断不混成一条
-        # （第 8 个预检命令 = 7 个根产物语法之后的 sync_plugin.py --check）
+        # （语法检查全部通过之后的 sync_plugin.py --check）
         failing = (1, "model-puller.cjs 与 src/puller/ 模块源码不一致\n构建校验失败: scripts/build_puller.py --check\n")
-        code, out, _, started, _ = self._run(["--quick"], quick_outputs=[(0, "")] * 7 + [failing])
+        code, out, _, started, _ = self._run(["--quick"], quick_outputs=[(0, "")] * len(check_all.syntax_commands("node")) + [failing])
         self.assertEqual(code, 1)
         self.assertIn("[失败] build_puller.py --check（后面的检查没有跑）", out)
         self.assertIn("model-puller.cjs 与 src/puller/ 模块源码不一致", out)

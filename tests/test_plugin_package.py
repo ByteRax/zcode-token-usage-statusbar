@@ -444,11 +444,12 @@ class AntiReworkContractTests(unittest.TestCase):
                 ("build_puller.py", ["--check"]),
                 ("build_sysmon.py", ["--check"]),
                 ("build_pet.py", ["--check"]),
+                ("build_market.py", ["--check"]),
             ],
         )
 
     def test_sync_plugin_check_never_skips_a_missing_builder(self):
-        # 去重后 check_all 只经 sync_plugin.py --check 跑五个构建校验：缺构建脚本必须失败并点名，
+        # 去重后 check_all 只经 sync_plugin.py --check 跑六个构建校验：缺构建脚本必须失败并点名，
         # 不能静默跳过（原先的 continue 会让构建器缺失时 --check 假绿）。严格性在 CLI（main 的
         # check_only 路径，check_all 走的就是它）：_maybe_build_bundles 本身保持残缺树跳过语义
         # （独立安装器夹具、局部检出会直接调它，test_mobile_userscript_build 以此为契约）
@@ -474,7 +475,7 @@ class AntiReworkContractTests(unittest.TestCase):
             self.assertEqual(stub.main.call_count, 1, "助手层照常校验存在的构建器")
 
     def test_sync_plugin_names_the_builder_that_failed_its_check(self):
-        # check_all 把五个构建校验都交给 sync_plugin.py --check 在进程内跑：哪个构建器没过必须由它点名
+        # check_all 把六个构建校验都交给 sync_plugin.py --check 在进程内跑：哪个构建器没过必须由它点名
         # （check_all 靠这一行把失败归到具体构建器名下），否则失败只会显示成一条 sync_plugin.py --check
         from unittest import mock
         sync_spec = importlib.util.spec_from_file_location("sync_plugin_failed_builder_test", ROOT / "sync_plugin.py")

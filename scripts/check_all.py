@@ -43,7 +43,9 @@ from collections import deque
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs", "pet-library.cjs", "fastfetch-manager.cjs")
+SYNTAX_TARGETS = ("overlay.js", "inject-main.cjs", "quota-client.cjs", "model-puller.cjs", "sysmon-client.cjs", "pet-library.cjs", "fastfetch-manager.cjs",
+               "plugins/zcode-token-usage-statusbar/market-engine.cjs",
+               "plugins/zcode-token-usage-statusbar/extension-market.cjs")
 USERSCRIPTS = ("zusage-mobile.user.js", "zusage-mobile.debug.user.js")
 USERSCRIPT_SCRIPT = "scripts/build_mobile_userscript.py"
 USERSCRIPT_DIR = "userscripts"   # 工作目录下的构建子目录，快检查结束即删
@@ -140,15 +142,18 @@ def decode_output(data):
 
 
 def syntax_commands(node):
-    return [
-        ("语法", "node --check " + name, [node, "--check", name], "node-check-" + name)
-        for name in SYNTAX_TARGETS
-        if (ROOT / name).is_file()
-    ]
+    steps = []
+    for name in SYNTAX_TARGETS:
+        if not (ROOT / name).is_file():
+            continue
+        # 带目录的目标（插件目录下的文件）把日志名压平：日志目录只建一层，stem 里不能有路径分隔符
+        stem = "node-check-" + name.replace("/", "__")
+        steps.append(("语法", "node --check " + name, [node, "--check", name], stem))
+    return steps
 
 
 def consistency_commands():
-    """构建与副本一致性。五个 build_*.py 的构建校验由 sync_plugin.py --check 在进程内各跑一次（同一个
+    """构建与副本一致性。六个 build_*.py 的构建校验由 sync_plugin.py --check 在进程内各跑一次（同一个
     main(["--check"])），它同时核对根文件、6 处分发清单与全部插件副本；失败时点名是哪个构建器，这里据此
     给出独立的失败名。standalone 的 build_*.py --check 原始 CLI 不变。"""
     py = sys.executable
@@ -929,7 +934,7 @@ def _acquire_heavy_lock(mode, wait_s):
 
 
 def _builder_failure_name(step_id, output):
-    """sync_plugin.py --check 在进程内跑五个构建器：把失败归到具体构建器名下，诊断不混在一条里。"""
+    """sync_plugin.py --check 在进程内跑六个构建器：把失败归到具体构建器名下，诊断不混在一条里。"""
     if step_id != "sync_plugin":
         return None
     found = _SYNC_BUILDER_FAILED.search(output or "")

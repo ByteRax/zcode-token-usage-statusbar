@@ -1,0 +1,119 @@
+/* services/02-budget.cjs —— 本地日预算：发起即计（进入候选链的每一次 execute，失败也计；数据源内部翻页算一次）；
+ * 键 = (provider × capability × UTC+8 日)；换日锚点 UTC+8 自然日 0 点（旧实现语义保留；
+ * 金十真实 reset 规则取得后以准入记录更新）。超限静默让位（budget 错误不外显为失败）。
+ * 换凭据不清零；持久化 deps.budgetStore 可选 {load, save}（A 阶段默认内存，不落盘）。
+ * 不查询服务端余额。 */
+"use strict";
+
+function mktCreateBudget(opts) {
+  const now = opts && typeof opts.now === "function" ? opts.now : Date.now;
+  const store = opts && opts.budgetStore && typeof opts.budgetStore === "object" ? opts.budgetStore : null;
+  const counts = new Map();   // "provider|capability|day" → n
+  let globalDay = null;
+  let globalCount = 0;
+  let loaded = false;
+
+  function bjDayOf(ms) {
+    return new Date((ms == null ? Date.now() : ms) + 8 * 3600e3).toISOString().slice(0, 10);
+  }
+
+  /* 换日锚点只前进不后退：系统时钟回拨到前一天时继续按已记的那一天计数，否则当日预算会被清零重计。 */
+  function day() {
+    const d = bjDayOf(now());
+    if (globalDay != null && d < globalDay) return globalDay;
+    if (d !== globalDay) { globalDay = d; globalCount = 0; prune(d); }
+    return d;
+  }
+
+  function prune(today) {
+    if (counts.size < 256) return;
+    for (const k of Array.from(counts.keys())) {
+      if (k.slice(k.length - 10) !== today) counts.delete(k);
+    }
+  }
+
+  /* 金十按工具日额度（报价 50 / 分时 30 / 搜索 30；日历与快讯无可替代能力不设预算）；
+   * 免费源每能力 3000。返回 null 表示该能力不设本地预算。 */
+  function limitOf(providerId, capability) {
+    if (providerId === "jin10") return mktIsOwn(MKT_DAILY_BUDGET.jin10, capability);
+    return MKT_DAILY_BUDGET.freePerCapability;
+  }
+
+  function hasHeadroom(providerId, capability) {
+    const d = day();
+    if (globalCount >= MKT_DAILY_BUDGET.global) return false;
+    const limit = limitOf(providerId, capability);
+    if (limit == null) return true;
+    return (counts.get(providerId + "|" + capability + "|" + d) || 0) < limit;
+  }
+
+  /* 发起即计：进入候选链的实际请求（含注定失败的）。 */
+  function count(providerId, capability) {
+    const d = day();
+    globalCount++;
+    const limit = limitOf(providerId, capability);
+    if (limit != null) {
+      const k = providerId + "|" + capability + "|" + d;
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    persist();
+    return { day: d };
+  }
+
+  function usageOf(providerId) {
+    const d = day();
+    const out = {};
+    let used = 0;
+    for (const [k, n] of counts) {
+      const parts = k.split("|");
+      if (parts[0] === providerId && parts[2] === d) { out[parts[1]] = n; used += n; }
+    }
+    return { day: d, counts: out, used };
+  }
+
+  function totalUsed() {
+    day();
+    return globalCount;
+  }
+
+  function snapshot() {
+    const providers = {};
+    for (const [k, n] of counts) providers[k] = n;
+    return { day: globalDay, global: globalCount, providers };
+  }
+
+  function apply(s) {
+    if (!s || typeof s !== "object") return;
+    if (typeof s.day !== "string" || s.day !== bjDayOf(now())) return;   // 旧日计数直接作废
+    globalDay = s.day;
+    globalCount = typeof s.global === "number" && Number.isSafeInteger(s.global) && s.global >= 0 ? s.global : 0;
+    if (s.providers && typeof s.providers === "object") {
+      for (const k of Object.keys(s.providers)) {
+        const n = Number(s.providers[k]);
+        if (Number.isSafeInteger(n) && n >= 0 && /^[A-Za-z0-9_.:-]+\|[A-Za-z0-9_.:-]+\|\d{4}-\d{2}-\d{2}$/.test(k)) {
+          counts.set(k, n);
+        }
+      }
+    }
+  }
+
+  function load() {
+    if (loaded || !store || typeof store.load !== "function") return;
+    loaded = true;
+    try {
+      const r = store.load();
+      if (r && typeof r.then === "function") r.then(apply).catch(() => { /* 持久化失败不阻塞 */ });
+      else apply(r);
+    } catch (e) { /* 自吞 */ }
+  }
+
+  function persist() {
+    if (!store || typeof store.save !== "function") return;
+    try {
+      const r = store.save(snapshot());
+      if (r && typeof r.catch === "function") r.catch(() => { /* 自吞 */ });
+    } catch (e) { /* 自吞 */ }
+  }
+
+  return { limitOf, hasHeadroom, count, usageOf, totalUsed, load, snapshot };
+}

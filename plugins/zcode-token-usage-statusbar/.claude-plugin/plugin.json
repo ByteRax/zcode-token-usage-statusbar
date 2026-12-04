@@ -43,6 +43,13 @@
             "zh-CN": "打开上下文组成",
             "en-US": "Open context dashboard"
           }
+        },
+        {
+          "id": "open-market",
+          "title": {
+            "zh-CN": "打开市场行情",
+            "en-US": "Open Market"
+          }
         }
       ],
       "views": [
@@ -62,6 +69,15 @@
             "en-US": "Context"
           },
           "icon": "pie-chart"
+        },
+        {
+          "id": "market",
+          "title": {
+            "zh-CN": "市场行情",
+            "en-US": "Market"
+          },
+          "icon": "activity",
+          "scope": "app"
         }
       ]
     }
@@ -91,8 +107,107 @@
         "target": {
           "view": "context"
         }
+      },
+      {
+        "id": "market",
+        "icon": "activity",
+        "title": {
+          "zh-CN": "市场行情",
+          "en-US": "Market"
+        },
+        "target": {
+          "view": "market"
+        }
+      }
+    ],
+    "composer.status": [
+      {
+        "id": "market-chip",
+        "icon": "activity",
+        "title": {
+          "zh-CN": "行情",
+          "en-US": "Market"
+        },
+        "target": {
+          "command": "open-market"
+        }
       }
     ]
+  },
+  "userConfig": {
+    "market_enabled": {
+      "type": "boolean",
+      "default": false,
+      "title": "市场行情总开关",
+      "description": "启用市场行情中心（引擎、视图数据、输入框芯片与可选 MCP 的总门）。默认关闭；关闭时不发任何网络请求，自选与偏好保留。"
+    },
+    "market_nav_enabled": {
+      "type": "boolean",
+      "default": true,
+      "title": "侧栏入口",
+      "description": "是否在侧栏启动页显示「市场行情」入口（总开关关闭时入口始终隐藏）。"
+    },
+    "market_chip_enabled": {
+      "type": "boolean",
+      "default": true,
+      "title": "输入框行情芯片",
+      "description": "是否在输入框工具栏显示行情芯片（总开关关闭时不显示）。"
+    },
+    "market_chip_instrument": {
+      "type": "string",
+      "default": "commodity:spot:XAUUSD",
+      "title": "芯片品种",
+      "description": "芯片显示的资产 id（如 commodity:spot:XAUUSD、fx:USD:JPY、index:HKEX:HSI），须在资产目录内。"
+    },
+    "market_chip_mode": {
+      "type": "string",
+      "default": "fixed",
+      "title": "芯片样式",
+      "description": "取值 fixed（名称 价格 涨跌）、compact（符号 价格）、hidden（隐藏芯片）；其它取值按 fixed 处理。"
+    },
+    "market_watchlist": {
+      "type": "string",
+      "default": "{\"version\":1,\"items\":[],\"highFreq\":[],\"groups\":{}}",
+      "title": "自选列表",
+      "description": "JSON 文本：{\"version\":1,\"items\":[资产id，最多50],\"highFreq\":[资产id，最多12],\"groups\":{}}。解析失败时该键按默认值处理。"
+    },
+    "market_providers": {
+      "type": "string",
+      "default": "{\"sina\":{\"enabled\":false},\"tencent\":{\"enabled\":false},\"eastmoney\":{\"enabled\":false},\"jin10\":{\"enabled\":false}}",
+      "title": "数据源启用开关",
+      "description": "JSON 文本：每个候选数据源 {\"enabled\":布尔}。这只是启用开关；数据源能否使用还取决于准入登记（当前四个数据源全部未获准入，用户不能覆盖）。"
+    },
+    "market_routes": {
+      "type": "string",
+      "default": "{}",
+      "title": "路由顺序",
+      "description": "JSON 文本：{能力名:[数据源id…]}，只能排列已准入且声明了该能力的数据源；非法能力名忽略，结构损坏按默认值处理。"
+    },
+    "market_refresh_base_seconds": {
+      "type": "number",
+      "default": 30,
+      "title": "芯片刷新间隔（秒）",
+      "description": "30–120 秒，越界自动钳位；其余数据的缓存时长按它派生。"
+    },
+    "market_color_mode": {
+      "type": "string",
+      "default": "cn",
+      "title": "涨跌配色",
+      "description": "取值 cn（红涨绿跌）或 intl（绿涨红跌）；健康状态色不随它交换。"
+    },
+    "market_mcp_enabled": {
+      "type": "boolean",
+      "default": false,
+      "title": "MCP 第二道门",
+      "description": "market_mcp.py 七个只读工具的引擎侧门禁。还需把插件目录 .mcp.json 里 market 服务的 enabled 改为 true（宿主侧第一道门）并新开会话才生效。"
+    },
+    "market_jin10_token": {
+      "type": "string",
+      "default": "",
+      "sensitive": true,
+      "title": "金十数据 Token",
+      "description": "金十（jin10）MCP 数据源的访问令牌。写入宿主敏感存储；表单只显示「已设置 / 未设置」，不会回显。"
+    }
   },
   "packageLayout": {
     "schemaVersion": 1,
@@ -111,8 +226,12 @@
       "plugins/zcode-token-usage-statusbar/commands/usage.md",
       "plugins/zcode-token-usage-statusbar/engine-patch.cjs",
       "plugins/zcode-token-usage-statusbar/extension-main.cjs",
+      "plugins/zcode-token-usage-statusbar/extension-market.cjs",
       "plugins/zcode-token-usage-statusbar/extension-view-context.js",
       "plugins/zcode-token-usage-statusbar/extension-view-insights.js",
+      "plugins/zcode-token-usage-statusbar/extension-view-market.js",
+      "plugins/zcode-token-usage-statusbar/market-engine.cjs",
+      "plugins/zcode-token-usage-statusbar/market_mcp.py",
       "plugins/zcode-token-usage-statusbar/fastfetch-manager.cjs",
       "plugins/zcode-token-usage-statusbar/mobile-relay.cjs",
       "plugins/zcode-token-usage-statusbar/hooks/hooks.json",
