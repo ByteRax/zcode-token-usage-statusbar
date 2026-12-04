@@ -4844,7 +4844,7 @@ async function setResetBadgeEnabled(enabled, wc, requestId) {
   }
 }
 /* v613 自动使用 5 小时重置卡（⚙ ZCode 增强·设置 UI，specs/auto-reset-card.md §6b）：渲染端提交
- * auto_reset_card 增量补丁。键白名单 7 个（未知键静默丢弃，防渲染端先行加键被旧主进程卡死）+ 类型/范围
+ * auto_reset_card 增量补丁。键白名单 6 个（未知键静默丢弃，防渲染端先行加键被旧主进程卡死）+ 类型/范围
  * 校验（非法值整包拒绝、不部分落盘——与 quota-client 读侧 fail-closed 同向），与现有对象合并后
  * updateConfig 整键替换；cfgCache 失效、广播、tick 立即重评。读路径零改动（quota-client 自读 config.json，
  * updateConfig 原子替换即 mtime 失效）。 */

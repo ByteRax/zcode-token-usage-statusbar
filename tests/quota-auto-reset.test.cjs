@@ -196,7 +196,7 @@ function resetStatusBody(cardsMin, lastUsedSec) {
 }
 const USE_OK = JSON.stringify({ code: 0, msg: "操作成功", data: { used: true }, success: true });
 
-function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, useRes = USE_OK, useStatus = 200, recheckPercent = null, quotaGate = true, useFailFirst = false } = {}) {
+function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, useRes = USE_OK, useStatus = 200, recheckPercent = null, quotaGate = true, useFailFirst = false, onUpdate = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zusage-auto-reset-"));
   const writeCfg = (obj) => {
     const doc = { auto_reset_card: obj, other_key: 1, pad: ".".repeat(JSON.stringify(obj).length % 7) };   // pad 在 JSON 内部：长度必变且仍可解析
@@ -228,6 +228,7 @@ function makeAutoClient({ cfgObj, quotaPercent = 98, cardMin = 90, useRes = USE_
     quotaEnabled: () => quotaGate,
     resetEnabled: () => true,
     runtimeDir: dir,
+    ...(onUpdate ? { onUpdate: () => onUpdate(client) } : {}),   // 推帧探针：收到的就是推给渲染端的那一帧
     fetchImpl: (url, init) => {
       if (url.indexOf("/api/biz/subscription/list") >= 0) return Promise.resolve({ status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ success: true, data: [] }) });
       if (url.indexOf("/api/monitor/usage/quota/limit") >= 0) {
@@ -313,6 +314,50 @@ test("auto-reset integration: A-class 401 freezes; credentialsChanged thaws", as
   assert.ok(h.client.view().autoReset.frozenReason);
   h.client.credentialsChanged();
   assert.equal(h.client.view().autoReset.frozen, false);
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset v623: toggling enabled off then on thaws a freeze even with no successful settle in between", async () => {
+  // R2 审查 MINOR 的回归：「开关重开解冻」的边沿曾只在 maybeAutoReset 里认——该函数只在结算成功后被调；
+  // 关闭期间保活失效、bigmodel 源不再轮询时，「关过」没人观察到，重开后边沿丢失，冻结一直留着。
+  const h = makeAutoClient({ cfgObj: { enabled: true }, useStatus: 401, useRes: JSON.stringify({ code: 401, msg: "unauthorized" }) });
+  h.client.tick();
+  assert.ok(await waitFor(() => h.client.view().autoReset.frozen === true), "先冻结");
+  await new Promise((r) => setTimeout(r, 30));   // 让冻结后的在途请求落定，避免干扰下面的拍
+  const q0 = h.calls.filter((c) => c.kind === "quota").length;
+  // 关闭：写配置后照常 tick（保存动作的同一拍），但不拨钟——没有源到期，整拍不产生结算
+  h.writeCfg({ enabled: false });
+  h.client.tick();
+  assert.equal(h.client.view().autoReset.frozen, true, "关闭本身只记「关过」，不动止损态");
+  // 重开：同样不经过任何成功结算
+  h.writeCfg({ enabled: true });
+  h.client.tick();
+  assert.equal(h.calls.filter((c) => c.kind === "quota").length, q0, "对照组前提：这两拍确实没有新结算");
+  assert.equal(h.client.view().autoReset.frozen, false, "开关重开应解冻，不依赖中间有过成功结算");
+  assert.equal(h.client.view().autoReset.frozenReason, "");
+  assert.ok(h.client.view().autoReset.log.some((e) => e.k === "thaw"), "解冻记入记录日志");
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 1, "解冻本身不核销");
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+test("auto-reset v623: config turning broken during a retry backoff window still surfaces in the view", async () => {
+  // R2 审查 MINOR 的回归：nextRetryAt 早退曾排在配置健康检查之前——B/C 类退避窗（最长 10 分钟）内
+  // 配置变坏，即便有源结算这段也走不到：「最近决策」停在上一拍的结果，翻转帧也不推。
+  const frames = [];
+  const h = makeAutoClient({ cfgObj: { enabled: true }, onUpdate: (c) => frames.push(c.view().autoReset),
+    useRes: JSON.stringify({ code: 400, msg: "指定的重置次数不可用，请刷新后重试", data: null, success: false }) });   // B 类：短退避
+  h.client.tick();
+  assert.ok(await waitFor(() => h.client.view().autoReset.lastResult && h.client.view().autoReset.lastResult.reason === "card_unavailable"), "先进 B 类退避");
+  await new Promise((r) => setTimeout(r, 30));   // 让 B 类的强刷结算落定
+  assert.equal(h.client.view().autoReset.frozen, false, "未冻结（仍在退避窗内）");
+  assert.equal(h.client.view().autoReset.configError, "", "对照组前提：配置此刻健康");
+  // 退避窗内把配置改坏，再强制一次结算（用户点刷新 / 任一源到期）：不拨钟，仍在退避窗内
+  h.writeCfg({ enabled: true, max_card_expire_min: 0 });
+  frames.length = 0;
+  h.client.tick(true);
+  const bad = (f) => !!f && f.configError === "threshold invalid" && !!f.lastDecision && f.lastDecision.reason === "config_error";
+  assert.ok(await waitFor(() => frames.some(bad)), "退避窗内配置变坏：推到渲染端的帧应带上 configError 与「配置无效」决策");
+  assert.equal(h.calls.filter((c) => c.kind === "use").length, 1, "损坏后绝不再发核销");
   fs.rmSync(h.dir, { recursive: true, force: true });
 });
 

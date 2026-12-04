@@ -664,7 +664,7 @@ test('九处登记点齐全：ZU_UI_ROOTS / 启动自清 / no-drag / tip 外点�
   assert.ok(perf.includes('.zu-qd-dlg,.zu-ud-dlg,.zu-qd-entries'), '#8 性能观测自有 UI 归属登记');
   const spec = rd(path.join(ROOT, 'specs', 'ui-design-system.md'));
   assert.ok(spec.includes('统计详情弹框（`.zu-ud-dlg`'), '#9 §11 浮层表登记');
-  assert.ok(spec.includes('桌面浮层共 29 个'), '#9 §11 总数 27→28（本弹框），v554 宠物库弹窗后 29');
+  assert.ok(spec.includes('桌面浮层共 30 个'), '#9 §11 总数 27→28（本弹框），v554 宠物库弹窗后 29，v623 自动核销记录弹框后 30');
   const built = rd(path.join(ROOT, 'overlay.js'));
   assert.ok(built.includes('统计详情中心 · 弹框门面'), '构建产物含新分片头');
   assert.ok(built.includes('.zu-ud-dlg'), '构建产物含弹框根类');

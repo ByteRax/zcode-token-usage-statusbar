@@ -763,7 +763,8 @@ function createQuotaClient(opts) {
   const autoCfgRead = createAutoResetConfigReader(() => (o.runtimeDir || ""), readFile);   // 直接读 o：j 上无 runtimeDir（切片沙箱/旧装配缺省禁用，fail-closed）
   const autoSt = { inFlight: 0, inFlightSeq: 0, ctl: null, disposed: false, cooldownUntil: 0,
     frozen: false, frozenReason: "", consecFails: 0, nextRetryAt: 0, idemKey: "",
-    lastDecision: null, lastResult: null, log: [], pendingOk: null, lastConfigError: "" };
+    lastDecision: null, lastResult: null, log: [], pendingOk: null,
+    cfgEnabled: false, reopenArmed: false };   // v623：开关翻转解冻的边沿状态（cfgEnabled=上一拍是否开启；reopenArmed=关过待解冻）
   const ARC_LOG_CAP = 30;
   /* v613 记录日志（设置弹框排查用）：内存环 30 条，仅事件种类/当时 percent/短说明——无凭据、无幂等键、
    * 无服务端 id（同 view 隐私边界）；v619 降噪：只记使用前后与异常（命中/成功/复核凭据否决/失败/冻结解冻），
@@ -825,6 +826,7 @@ function createQuotaClient(opts) {
   function autoKeepAliveBigmodel() {
     if (autoSt.disposed) return false;
     const cfg = autoCfgRead();
+    autoCfgEdge(cfg);   // v623：开关翻转的边沿处理（见该函数注释——必须挂这个不依赖结算成功的入口）
     if (cfg.enabled !== true || !quotaOn() || !resetOn()) return false;
     const cred = resolveResetCred(RESET_FAMILIES[0]);
     return !!(cred && !cred.decryptFailed && cred.oauth && cred.jwt && !cred.team);
@@ -834,11 +836,31 @@ function createQuotaClient(opts) {
     autoSt.frozen = false; autoSt.frozenReason = ""; autoSt.consecFails = 0;
     autoSt.nextRetryAt = 0; autoSt.idemKey = "";
   }
+  /* v623：开关翻转的边沿处理——只做状态维护，不推帧、不触发执行。观察到「开启→关闭」只记一笔（reopenArmed），
+   * 下一次观察到「关闭→开启」才解冻：spec §4「开关重开解冻」的无条件版（关闭期间若有在途核销补写了冻结，也一并解掉）。
+   * 必须挂在 autoKeepAliveBigmodel：它在 activeSet() 里，tick() 与 view() 每拍必经，不依赖任何源结算成功。
+   * 只挂在 maybeAutoReset 上不够：那个函数只在结算成功后被调，开关关闭期间保活失效、bigmodel 源不再轮询时，
+   * 「关过」这个状态根本没机会被观察到，重开后边沿丢失，冻结就一直留着（R2 审查 MINOR）。幂等：重复调用无副作用。 */
+  function autoCfgEdge(cfg) {
+    if (autoSt.disposed) return;
+    if (autoSt.cfgEnabled && cfg.enabled !== true) autoSt.reopenArmed = true;   // 记下「关过」
+    if (autoSt.reopenArmed && cfg.enabled === true) { autoSt.reopenArmed = false; autoThaw(); }   // 开关重开：解冻（spec §4）
+    autoSt.cfgEnabled = cfg.enabled === true;
+  }
   function maybeAutoReset(trigger) {
-    if (autoSt.disposed || autoSt.inFlight || now() < autoSt.nextRetryAt) return;
+    if (autoSt.disposed || autoSt.inFlight) return;
     const cfg = autoCfgRead();
-    if (cfg.enabled !== true && (autoSt.frozen || autoSt.consecFails || autoSt.nextRetryAt)) autoThaw();
     const t = now();
+    /* 配置损坏（阈值越界/不可读）也是一次判定：照常落 lastDecision（reason=config_error）并停下——不落的话
+     * 视图里「最近决策」会停在上一拍的结果（存量 max=0 真机实证）。v623：排在退避早退之前，B/C 类退避窗
+     * （最长 10 分钟）内配置变坏时这段也走得到。帧不在这里另推：两个调用点结算后各有一次常规推帧
+     * （settleOk / tickReset 的 finally），视图字段都是现算的。 */
+    if (cfg.configError) {
+      autoSt.lastDecision = { at: t, trigger: trigger || "", ok: false, reason: "config_error",
+        percent: null, resetRemainMs: null, cardRemainMs: null };
+      return;
+    }
+    if (now() < autoSt.nextRetryAt) return;
     const input = { cfg, nowMs: t, quotaOn: quotaOn(), resetOn: resetOn(),
       quota: autoQuotaSnapshot(t), reset: autoResetSnapshot(t),
       guard: { cooldownUntil: autoSt.cooldownUntil, frozen: autoSt.frozen, inFlight: !!autoSt.inFlight } };
@@ -848,16 +870,6 @@ function createQuotaClient(opts) {
       percent: d.decision ? d.decision.percent : null,
       resetRemainMs: d.decision ? d.decision.resetRemainMs : null,
       cardRemainMs: d.decision ? d.decision.cardRemainMs : null };
-    /* v621：配置损坏（阈值越界/不可读）必须推一帧——否则面板停在旧帧，引擎已暂停却仍显「待命中」+ 旧值，
-     * 用户完全不知道功能停了（存量 max=0 真机实证）。只在 configError 状态翻转时推，防每拍刷屏。 */
-    if (cfg.configError) {
-      if (autoSt.lastConfigError !== cfg.configError) {
-        autoSt.lastConfigError = cfg.configError;
-        if (onUpdate) onUpdate();
-      }
-      return;
-    }
-    if (autoSt.lastConfigError) { autoSt.lastConfigError = ""; if (onUpdate) onUpdate(); }   // 修好配置：推一帧恢复「待命中」
     if (!d.ok) return;
     const cred = resolveResetCred(RESET_FAMILIES[0]);
     if (!cred || cred.decryptFailed || cred.team || !cred.oauth || !cred.jwt) {   // 评估已过，执行前再验一次；缺失可观测（不计数）

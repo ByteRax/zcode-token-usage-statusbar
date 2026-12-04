@@ -203,12 +203,12 @@ Phase 1 留了两种候选方式；Phase 2 审计后**定为方式二**。理由
 
 设计系统不新建抢占式的全局浮层管理器；浮层的触发、保活、关闭与销毁仍归各自的既有规格。本节把现状登记成契约，新增浮层时照此复用共享资源。
 
-桌面浮层共 29 个（行内 chip 没有独立浮层的不计）：
+桌面浮层共 30 个（行内 chip 没有独立浮层的不计）：
 
 | 归属 | 数量 | 成员 | 生命周期 |
 |---|---|---|---|
 | 文档级单例 | 20 | `01` 分片的 14 个 tooltip（rateTip、quotaTip、rstTip、tpsTip、spdLegendTip、spdHoverPortal、subTip、enhanceTip、updNoteTip、ehFull、fxTip、ctxBkdTip、gitTip、sysTip）、峰谷横幅、统计详情弹框（`.zu-ud-dlg`，`05-usage-detail-dialog.js`，specs/usage-detail-center.md）与宠物库「添加宠物」弹窗（`.zu-pet-lib-dlg`，`05-pet-library-ui.js`，specs/pet-library.md，v554）、宠物右键菜单（`.zu-pet3-menu`，子菜单 flyout `.zu-pet3-sub` 挂菜单根内，`05-pet-menu-ui.js`，specs/smart-pet-center-ui.md）、宠物轻对话框（`.zu-pet3-dlg`，`05-pet-center-ui.js`，同规格）与宠物聊天浮窗（`.zu-pet3-chat`，`05-pet-chat-ui.js`，specs/smart-pet-env-chat.md，样式表 `style.zu-pet3-chat-style` 随代际自清） | 每代创建一份挂 `body`；`00` 启动自清清旧代；document 级监听先过 `stale()` |
-| 实例级闭包 | 8 | 主统计 tip、子代理抽屉、设置面板、「···」面板、det 错误横幅、压缩确认框、模型拉取弹框、额度浮窗 | 随 `spawnInstance` 创建，`dispose` 整链解绑 |
+| 实例级闭包 | 9 | 主统计 tip、子代理抽屉、设置面板、「···」面板、det 错误横幅、压缩确认框、模型拉取弹框、额度浮窗、自动核销记录弹框（`.zu-arc-logdlg`，`09` 分片，打开时迁挂 `body`、节点带实例令牌，specs/auto-reset-card.md §6b） | 随 `spawnInstance` 创建，`dispose` 整链解绑 |
 | 进程级单例 | 3 | 资源中心 tooltip、资源中心菜单、词包弹框 | `06` 之前的分片模块变量 |
 | 瞬态 | 1 | `zuConfirm` | 每次调用新建，用完即删 |
 

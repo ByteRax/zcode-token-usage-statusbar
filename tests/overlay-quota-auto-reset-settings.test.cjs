@@ -5,7 +5,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("vm");
-const { sliceOverlay } = require("./helpers/overlay-extract.cjs");
+const fs = require("fs");
+const path = require("path");
+const { sliceOverlay, readOverlayPart } = require("./helpers/overlay-extract.cjs");
 
 function runFn(slice, ctx) {
   vm.runInNewContext(slice, ctx);
@@ -139,6 +141,34 @@ test("saveAutoResetPrefs: unknown action error marks stale and re-syncs", () => 
   assert.equal(ctx.state.autoResetActionStale, true, "旧主进程动作未知 → 置陈旧标记");
 });
 
+test("v621 renderer validation locks floor-1 thresholds and 30s poll: 0 / 0 / 29 rejected with range hint, 1 / 1 / 30 submitted", () => {
+  // 变异批 M12 存活暴露的缺口：把保存校验换成内联旧范围表（下限 0/0/60）时没有任何用例变红——
+  // 渲染端对新下限的拦截此前没有被锁住（主进程白名单另有 inject 用例）。
+  const base = { min_used_percent: 98, min_reset_remain_min: 120, max_card_expire_min: 120, cooldown_min: 10, high_water_poll_sec: 60 };
+  function run(nums) {
+    const reqs = []; const feedback = []; const status = { textContent: "" };
+    const ctx = Object.assign(fakePanel({ nums: Object.assign({}, base, nums), status }), {
+      L: (z) => z, state: { arcDirty: {} },
+      showSettingsFeedback: (err, pending, detail) => feedback.push([!!err, !!pending, detail || ""]),
+      pluginRequest: (action, extra) => { reqs.push([action, extra]); },
+      inactive: () => false, document: { activeElement: null }, lastQuotaAll: null, setTimeout, clearTimeout,
+    });
+    runFn(sliceOverlay("function arcFmtClock", "function syncPanel"), ctx);
+    ctx.saveAutoResetPrefs();
+    return { reqs, feedback };
+  }
+  for (const [k, v, hint] of [["min_reset_remain_min", 0, /距重置超过 需为 1~300 的整数/],
+    ["max_card_expire_min", 0, /卡到期少于 需为 1~43200 的整数/], ["high_water_poll_sec", 29, /快查间隔 需为 30~600 的整数/]]) {
+    const r = run({ [k]: v });
+    assert.equal(r.reqs.length, 0, k + "=" + v + " 界面拦下，不发请求");
+    assert.match(r.feedback[0][2], hint);
+  }
+  const ok = run({ min_reset_remain_min: 1, max_card_expire_min: 1, high_water_poll_sec: 30 });
+  assert.equal(ok.reqs.length, 1, "下限边界值放行提交");
+  assert.deepEqual(JSON.parse(JSON.stringify(ok.reqs[0][1].patch)),
+    { min_used_percent: 98, min_reset_remain_min: 1, max_card_expire_min: 1, cooldown_min: 10, high_water_poll_sec: 30 });
+});
+
 test("v620 arcDescText: plain words that follow the current inputs", () => {
   const ctx = { L: (z, e) => (global.__lang === "en" ? e : z), state: {} };
   runFn(sliceOverlay("function arcFmtClock", "function syncAutoResetBlock"), ctx);
@@ -167,6 +197,75 @@ test("v620 arcDescText: plain words that follow the current inputs", () => {
     assert.match(en, /within 5 min/);
     assert.match(en, /waits 30 min/);
   } finally { global.__lang = "zh"; }
+});
+
+test("v623 body-level log dialog: owned per instance, closes on backdrop/× click, click handler wired once", () => {
+  // R2 审查 MAJOR 的回归：弹框迁挂 body 后三处操作（迁挂让位 / dispose 摘除 / 关面板收起）曾用无主的
+  // document.querySelector("body > .zu-arc-logdlg")——多窗格下 B 实例会删掉 A 的节点，A 的「查看记录」此后永久失灵。
+  // 最小假 DOM：两个实例各自的 panel + 一个共享 body。
+  function mkNode(cls) {
+    const n = { className: cls, hidden: true, children: [], parent: null, listeners: {}, wired: 0,
+      addEventListener: (t, f) => { n.listeners[t] = f; n.wired++; },
+      remove() { const p = this.parent; if (p) p.children = p.children.filter((c) => c !== this); this.parent = null; },
+      querySelector: () => null };
+    return n;
+  }
+  function mkPanel() {
+    const dlg = mkNode("zu-arc-logdlg");
+    const panel = { querySelector: (sel) => (sel === ".zu-arc-logdlg" ? dlg : null) };
+    return { panel, dlg };
+  }
+  const body = { children: [], appendChild(n) { if (n.parent) n.remove(); n.parent = this; this.children.push(n); } };
+  const A = mkPanel(), B = mkPanel();
+  const slice = sliceOverlay("function arcLogDlgOwner", "function syncArcLogDlg");   // 三个归属助手：Owner / Find / El
+  function boot(p, owner) {
+    const ctx = { L: (z) => z, state: {}, panel: p.panel, document: { body, activeElement: null }, settingsOwnerId: owner,
+      lastQuotaAll: null, showSettingsFeedback: () => {}, pluginRequest: () => {}, inactive: () => false };
+    runFn(slice, ctx);
+    return ctx;
+  }
+  const a = boot(A, "set-0-pidA"), b = boot(B, "set-1-pidB");
+  // ① A 先迁挂：打本实例令牌
+  const aDlg = a.arcLogDlgEl();
+  assert.equal(aDlg.__zuArcOwner, "set-0-pidA", "迁挂时打本实例令牌");
+  assert.equal(body.children.length, 1);
+  // ② B 再迁挂：不得动 A 的节点
+  const bDlg = b.arcLogDlgEl();
+  assert.equal(bDlg.__zuArcOwner, "set-1-pidB");
+  assert.equal(body.children.length, 2, "两个实例各有一个 body 级弹框");
+  assert.ok(body.children.includes(aDlg) && aDlg.parent === body, "A 的节点仍在 body 上，没被 B 删掉");
+  // ③ 各自只找得到自己的
+  assert.equal(a.arcLogDlgFind(), aDlg);
+  assert.equal(b.arcLogDlgFind(), bDlg);
+  // ④ A 关面板：只收起 A 的
+  const cs = sliceOverlay("if (panel.parentNode || panel.parentElement) panel.remove();", "if (typeof srcOrderReset");
+  const ctxA2 = { panel: { parentNode: null, parentElement: null, remove: () => {} }, state: { arcDirty: {} }, document: { querySelector: () => null },
+    arcLogDlgFind: a.arcLogDlgFind };
+  bDlg.hidden = false;   // B 已打开弹框
+  runFn(cs, ctxA2);
+  assert.equal(aDlg.hidden, true, "A 关面板收起 A 的弹框");
+  assert.equal(bDlg.hidden, false, "B 打开着的弹框不受 A 关面板影响");
+  // ⑤ A dispose：只摘 A 的
+  a.arcLogDlgFind().remove();
+  assert.equal(body.children.includes(aDlg), false, "A 的节点被摘除");
+  assert.ok(body.children.includes(bDlg) && bDlg.hidden === false, "B 的节点原样保留、仍是打开态");
+  // ⑥ 令牌失配的节点不算自己的（防退回无主匹配）
+  const rogue = mkNode("zu-arc-logdlg"); rogue.__zuArcOwner = "someone-else"; body.appendChild(rogue);
+  assert.equal(b.arcLogDlgFind(), bDlg, "无主/他属节点不被认领");
+  // ⑦ 节点自绑的关闭（挂 body 后面板的点击委托够不着；变异批 M20 存活暴露此交互无锁）：
+  //    点背板（target 即弹框）或 × 关闭钮收起，点卡片内部不收
+  aDlg.hidden = false;
+  aDlg.listeners.click({ target: aDlg });
+  assert.equal(aDlg.hidden, true, "点背板关闭");
+  aDlg.hidden = false;
+  aDlg.listeners.click({ target: { closest: (s) => (s === ".zu-arc-logdlg-close" ? {} : null) } });
+  assert.equal(aDlg.hidden, true, "点 × 关闭");
+  aDlg.hidden = false;
+  aDlg.listeners.click({ target: { closest: () => null } });
+  assert.equal(aDlg.hidden, false, "点卡片内部不关闭");
+  // ⑧ 点击监听只绑一次：节点被摘掉后再次取用会重新迁挂，但不叠监听（叠了会一次点击多次结算）
+  a.arcLogDlgEl();
+  assert.equal(aDlg.wired, 1, "点击监听只绑一次");
 });
 
 test("v620 closeSettings drops unsaved draft: arcDirty cleared so reopen refills saved config", () => {
@@ -245,6 +344,54 @@ test("arc log dialog renderer: rows reversed, escaped, empty state toggled", () 
   ctx.syncArcLogDlg();
   assert.equal(empty.hidden, false, "空态提示显示");
   assert.equal(tb.innerHTML, "");
+});
+
+test("v623 syncArcLogDlg is a no-op for a never-opened dialog: no icon clone, no body migration, no throw", () => {
+  // 全量 512 例红灯的根因（overlay-bridge 76 例）：面板在实例启动时就会同步一次，假 DOM 对未建树的查询惰性造桩，
+  // 弹框桩没有 hidden 属性（undefined）——曾被当成「打开」去克隆图标，图标源桩没有 cloneNode → 抛错 →
+  // 整个浮层实例起不来。锁三件事：闭着的弹框不克隆、不迁挂、不抛错；显式打开后才补图标。
+  const calls = { cloneSrc: 0, icoAppend: 0, bodyAppend: 0 };
+  const srcStub = { cloneNode: () => { calls.cloneSrc++; return {}; } };   // 可克隆的图标源（打开后换上）
+  const ico = { firstChild: null, appendChild: () => { calls.icoAppend++; } };
+  let src = {};   // 未打开时：惰性桩，没有 cloneNode
+  const dlg = {};   // hidden 为 undefined：从未显式打开
+  const panel = { querySelector: (sel) => (sel === ".zu-arc-logdlg" ? dlg : sel === '.zu-navitem[data-sec="stats"] svg' ? src : null) };
+  const body = { children: [], appendChild: () => { calls.bodyAppend++; } };
+  const ctx = { L: (z) => z, state: {}, panel, document: { body, activeElement: null }, settingsOwnerId: "set-0-p",
+    lastQuotaAll: null, showSettingsFeedback: () => {}, pluginRequest: () => {}, inactive: () => false };
+  runFn(sliceOverlay("function arcFmtClock", "function saveAutoResetPrefs"), ctx);
+  assert.doesNotThrow(() => ctx.syncArcLogDlg(), "未打开的弹框同步不抛错");
+  assert.equal(calls.cloneSrc, 0, "闭着的弹框不克隆图标");
+  assert.equal(calls.icoAppend, 0);
+  assert.equal(calls.bodyAppend, 0, "闭着的弹框不迁挂 body");
+  assert.equal(dlg.hidden, undefined, "不动弹框自身状态");
+  // 显式打开后才补图标
+  dlg.hidden = false; dlg.querySelector = (sel) => (sel === ".zu-arc-logico" ? ico : null); src = srcStub;
+  ctx.syncArcLogDlg();
+  assert.equal(calls.cloneSrc, 1, "打开后克隆一次图标");
+  assert.equal(calls.icoAppend, 1);
+});
+
+test("v623 log dialog root is registered everywhere a body-level plugin layer must be", () => {
+  // 与统计详情弹框的「九处登记」同款（tests/overlay-usage-detail-dialog.test.cjs）。v618 落地时一处都没登记，
+  // 颜色只能靠在节点上手写 Token 声明——被 Token 包装棘轮判为裸出现；登记齐全后走宿主变量透传。
+  const rd = (f) => readOverlayPart(f);
+  assert.ok(rd("00-ui-a-tokens-and-icons.js").includes('".zu-arc-logdlg", ".zusage-exc"'), "#1 ZU_UI_ROOTS（Token 根）");
+  assert.ok(rd("00-boot-state-i18n.js").includes(".zu-qd-entries,.zu-arc-logdlg,#zu-qd-style"), "#2 启动自清");
+  assert.ok(/\.zu-settings \.zu-arc-logdlg,body>\.zu-arc-logdlg\{[^}]*-webkit-app-region:no-drag\}/.test(rd("06-instance-dom-and-styles.js")),
+    "#3 no-drag（自有规则，不并入联合规则）");
+  assert.ok(rd("08-instance-bridge-and-subrate.js").includes('t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg'), "#4 tip 外点弹框豁免");
+  assert.ok(rd("09-instance-settings-and-notes.js").includes('t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg'), "#5 inModal 豁免");
+  const s10 = rd("10-instance-subpanel-and-composer.js");
+  assert.ok(s10.includes('el.closest(".zu-arc-logdlg,.zusage-tip-root,.panel,'), "#6 isOwnOverlay 名单");
+  assert.ok(s10.includes('var OWN_LAYER_SEL = ".zu-arc-logdlg,.zusage-panel,'), "#7 OWN_LAYER_SEL");
+  assert.ok(rd("05-perf-observe.js").includes('var ZU_PERF_OWN_UI_SEL = ".zu-arc-logdlg,.zusage-root,'), "#8 性能观测自有 UI 归属");
+  const spec = fs.readFileSync(path.join(__dirname, "..", "specs", "ui-design-system.md"), "utf8");
+  assert.ok(spec.includes("自动核销记录弹框（`.zu-arc-logdlg`") && spec.includes("桌面浮层共 30 个"), "#9 设计系统 §11 浮层表与总数");
+  const s01 = rd("01-git-and-doc-tooltips.js");
+  assert.ok(s01.includes('var ZU_SET_CHILD_MODAL_SEL = ".zu-arc-logdlg,') && s01.includes('var ZU_SET_OWN_DIALOG_SEL = ".zu-arc-logdlg,'),
+    "#10 设置面板子模态白名单（点弹框背板不连带关面板、不被当成宿主弹窗）");
+  assert.ok(fs.readFileSync(path.join(__dirname, "..", "overlay.js"), "utf8").includes("body>.zu-arc-logdlg"), "构建产物含弹框根规则");
 });
 
 test("syncAutoResetBlock: no view greys with update hint, armed view fills cfg, disabled view greys", () => {

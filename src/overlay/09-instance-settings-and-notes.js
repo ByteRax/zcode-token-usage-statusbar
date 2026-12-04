@@ -2492,15 +2492,32 @@
       if (map[k]) return map[k];
       return arcEsc(k);   // v619 降噪后事件只剩使用前后与异常；未知 kind 原样转义
     }
+    function arcLogDlgOwner() {
+      /* 实例令牌：多窗格多实例各有一个 body 级记录弹框，归属校验靠它（typeof 守卫兼容 VM 切片沙箱） */
+      return typeof settingsOwnerId === "string" ? settingsOwnerId : "";
+    }
+    function arcLogDlgFind() {
+      /* 只找**本实例**的 body 级弹框（按迁挂时打的令牌），绝不用无主的全局选择器——
+       * 多实例下无主查询会让 B 实例删掉/隐藏 A 的节点，A 的「查看记录」此后永久失灵（R2 审查 MAJOR） */
+      var own = arcLogDlgOwner();
+      if (!document.body || !document.body.children) return null;
+      var kids = document.body.children;
+      for (var i = 0; i < kids.length; i++) {
+        var el = kids[i];
+        if (el && el.className === "zu-arc-logdlg" && el.__zuArcOwner === own) return el;
+      }
+      return null;
+    }
     function arcLogDlgEl() {
       /* v619：设置面板容器带 transform（fixed 的 containing block）且 overflow:hidden——弹框留在面板内
-       * 会被困在面板盒并被裁掉，改挂 body（与其它弹层同款）；面板重建产生的新标记让位 body 既有副本。
+       * 会被困在面板盒并被裁掉，改挂 body（与其它弹层同款）。
+       * 归属：迁挂时打本实例令牌；面板重建（新 panel 实例）产生的新标记让位给 body 上本实例既有的那个。
        * 点击委托绑在 panel 上，节点挂 body 后不在其子树——×/遮罩在节点上自绑（幂等）。 */
       var inner = panel.querySelector(".zu-arc-logdlg");
       if (!document.body || !document.body.appendChild) return inner;   // VM 切片桩：无 body 退回面板内查找
-      var d = document.querySelector("body > .zu-arc-logdlg");
+      var d = arcLogDlgFind();
       if (inner && inner !== d) {
-        if (d) d.remove();
+        inner.__zuArcOwner = arcLogDlgOwner();   // 迁挂前先打令牌：之后任何实例都只认自己的节点
         document.body.appendChild(inner);
         d = inner;
       }
@@ -2513,14 +2530,16 @@
       return d;
     }
     function syncArcLogDlg() {
-      var dlg = arcLogDlgEl();
-      if (!dlg) return;
+      /* v623：只读现成节点、不在这里迁挂——面板在实例启动时就会同步一次，迁挂留到真正打开弹框那一步
+       * （「查看记录」入口先调 arcLogDlgEl）。未显式打开（hidden !== false）直接返回：闭着的弹框既不渲染行
+       * 也不补图标。此前启动即克隆图标，遇到没有该图标源的环境会抛错，整个实例都起不来。 */
+      var dlg = arcLogDlgFind() || panel.querySelector(".zu-arc-logdlg");
+      if (!dlg || dlg.hidden !== false) return;
       var ico = dlg.querySelector(".zu-arc-logico");
       if (ico && !ico.firstChild) {   // v619 克隆侧栏已渲染的统计图标节点：源码不新增内联 SVG（UI 棘轮按文件计数）
         var src = panel.querySelector('.zu-navitem[data-sec="stats"] svg');
         if (src) ico.appendChild(src.cloneNode(true));
       }
-      if (dlg.hidden) return;
       var view = lastQuotaAll && lastQuotaAll.autoReset && typeof lastQuotaAll.autoReset === "object" ? lastQuotaAll.autoReset : null;
       var rows = view && Array.isArray(view.log) ? view.log.slice().reverse() : [];
       var tb = dlg.querySelector("tbody");
@@ -4074,7 +4093,7 @@
        * target 阶段先执行并已把 rotPkDlg/mpModal 置 null——按 target 向上匹配弹框根类名，
        * 弹框已 detach 时 closest 仍沿残留子树命中（用户复报：点弹框外仍连关设置） */
       var t = e.target;
-      var inModal = !!(t && t.closest && t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zu-settings-backdrop"));   // v342 补压缩弹框，v554 补宠物库弹框，v566 补项目图标选择器与设置中心遮罩
+      var inModal = !!(t && t.closest && t.closest(".zu-arc-logdlg,.zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zu-settings-backdrop"));   // v342 补压缩弹框，v554 补宠物库弹框，v566 补项目图标选择器与设置中心遮罩
       /* v566：桌面端设置中心为模态窗口，遮罩默认不通过背景点击关闭（防误丢凭据草稿/测试状态）；
        * 仅移动非模态模式保留外点关闭。子代理浮层外点关闭不变。 */
       if (typeof mobileMode !== "undefined" && mobileMode && !qdGrantBusy && panel.classList.contains("open") && !inModal && !bar.contains(t) && !panel.contains(t)) {
