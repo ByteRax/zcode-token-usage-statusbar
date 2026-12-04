@@ -104,7 +104,7 @@
       var out = [], i;
       for (i = 0; i < zuQarEntries.length && out.length < 8; i++) {
         if (zuQarEntries[i].st !== "armed") continue;   // 镜像只存挂起条目；终结态靠 lastFire 与 tooltip 保留期
-        out.push({ sid: zuQarEntries[i].sid, resetAt: zuQarEntries[i].resetAt, recordedAt: zuQarEntries[i].recordedAt, attempts: zuQarEntries[i].attempts });
+        out.push({ sid: zuQarEntries[i].sid, resetAt: zuQarEntries[i].resetAt, recordedAt: zuQarEntries[i].recordedAt, attempts: zuQarEntries[i].attempts, nextTryAt: zuQarEntries[i].nextTryAt });
       }
       localStorage.setItem(ZU_QR_LS_PEND, JSON.stringify(out));
     } catch (e) { }
@@ -125,6 +125,10 @@
       for (sid in quota.sources) {
         if (!Object.prototype.hasOwnProperty.call(quota.sources, sid)) continue;
         var sv = quota.sources[sid];
+        /* stale/非 ok 源的窗口是「最近一次成功」的陈旧值：既不确认也不否决（与门关分支同一信任方向），
+         * 全部 stale 时自然落入「无匹配 → 按宿主横幅时间放行」，不会被并行端点的 401 拖成 gaveup */
+        if (sv && sv.status && sv.status !== "ok") continue;
+        if (sv && sv.stale) continue;
         var win = sv && sv.windows && sv.windows.fiveHour;
         if (!win || typeof win.resetsAt !== "number" || !isFinite(win.resetsAt)) continue;
         var rAt = win.resetsAt < 1e12 ? win.resetsAt * 1000 : win.resetsAt;   // 秒/毫秒自适应（同 05-quota-detail-core）
@@ -337,7 +341,8 @@
       zuQarEntries.push({
         sid: it.sid, resetAt: it.resetAt, recordedAt: typeof it.recordedAt === "number" ? it.recordedAt : now,
         attempts: typeof it.attempts === "number" && it.attempts >= 0 && it.attempts < ZU_QR_MAX_ATTEMPTS ? it.attempts : 0,
-        nextTryAt: it.resetAt + ZU_QR_FIRE_BUFFER_MS, st: "armed", region: region
+        nextTryAt: typeof it.nextTryAt === "number" && isFinite(it.nextTryAt) ? it.nextTryAt : it.resetAt + ZU_QR_FIRE_BUFFER_MS,
+        st: "armed", region: region
       });
     }
     zuQarPersist();

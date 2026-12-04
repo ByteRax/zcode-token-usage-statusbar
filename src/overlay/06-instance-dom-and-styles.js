@@ -455,8 +455,9 @@
      * → v589 溢出对账两道 250ms 门共用帧时钟（每日巡检 WDA-96）：trackOverflowPass 的档位探针门原自取 Date.now() 记 narrowCheckAt，与帧首 trackNow 记的 trackOvAt 相差几何段耗时 δ；届满轻量补账帧恰落在 [trackOvAt+250, narrowCheckAt+250) 窗口时对账门放行、探针门判未到期——欠账已销而档位状态机没跑，这次尺寸信号永久丢失（真机冷启动批次 14 次复现 3 次：拖宽窗口后仍停紧凑档、收窄后不进窄档）。现两处同记 trackNow（specs/perf-lag-reduction.md 规则 19），回归锁 tests/overlay-track-geometry「one clock for both gates」。
      * → v596 套餐限额恢复自动续跑（specs/quota-auto-resume.md）：宿主 5 小时限额横幅（v4-session-quota-banner）在场即记录会话与重置时刻，到点（+90s）经 quota-refresh 强刷确认额度恢复（fiveHour 窗口 percent≤90 或重置时刻前移；无数据按宿主时间放行）后，复用 v108 兜底通道（官方 E2E 输入桥 setText + 发送键 click）向同一会话发送固定续跑文案，只发一次；门控前置（会话切换丢弃/流式中不打断/草稿非空不动/桥未就绪与发送键不可用 +2min 重试、至多 3 次）；30 分钟冷却防循环；进程级单例观察器 + 30s 自续约链（stale 自停），无 body 浮层无样式表；⚙ 套餐额度分区开关（zu-qresume，zusage3.autoResume 缺省关显式 1 开，关闭零足迹）；额度 chip tooltip 增挂起/已发送/放弃状态行（zuQarTipStatus）；inject-main、快照协议、Python 零改动
      * → v597 审查修复批（自动续跑）：重试排程随 attempts 落镜像，3 次预算跨热重载成立（原实现镜像 attempts 恒 0、换代重置预算）；额度展示特性门（planQuota）关闭时跳过确认按宿主横幅时刻放行（quota-refresh 该状态下静默无操作，原实现会空转 3 次误判放弃）；多源 fiveHour 窗口同时匹配改 AND（别家账号先恢复不早发）；v4-stop 按几何可见判定（display:none 残留节点不再把可发送误判成生成中）；FATAL qrErr 计数与 qrErrLast 异常串分离
+     * → v598 复审修复批（自动续跑）：额度确认的 matched 只计 ok 且非 stale 的源——快照对失败源保留最近成功窗口并标 stale，双端点其一持续 401 时其陈旧 percent=100 曾把可发送永久否决成 gaveup（全 stale 时按无匹配落回宿主横幅时刻放行）；镜像补 nextTryAt 并在读回时保留（原实现热重载落进重试窗口会把剩余预算按缓冲时刻提前烧掉）；镜像形状锁与规格 §6 同步
      */
-    var VERSION = "v597";
+    var VERSION = "v598";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */

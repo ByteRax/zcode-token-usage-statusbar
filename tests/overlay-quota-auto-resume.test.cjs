@@ -448,7 +448,7 @@ test('镜像形状：localStorage 只存 sid/resetAt/recordedAt/attempts 且 ≤
   const pend = JSON.parse(sb.localStorage.getItem('zusage3.autoResumePend') || '[]');
   assert.equal(pend.length, 1);
   const keys = Object.keys(pend[0]).sort().join(',');
-  assert.equal(keys, 'attempts,recordedAt,resetAt,sid');
+  assert.equal(keys, 'attempts,nextTryAt,recordedAt,resetAt,sid');
 });
 
 test('v4-stop 不可见（display:none 残留）不拦截发送；可见才判手动续跑', () => {
@@ -544,6 +544,77 @@ test('stale 换代：tick 下一拍自停并断开观察器、清挂起', () => 
   sb.zuQarTick();
   assert.equal(obs.disconnected, true, '观察器断开');
   assert.equal(sb.zuQarEntries.length, 0);
+});
+
+test('stale/非 ok 源不参与确认也不否决：陈旧 percent=100 不再拖成 gaveup；全 stale 按宿主时刻放行', () => {
+  const mk = () => {
+    const sess = buildSession();
+    const sb = makeSandbox(sess);
+    sb.localStorage.setItem('zusage3.autoResume', '1');
+    sb.zuQarBoot();
+    const e = sb.zuQarEntries[0];
+    e.nextTryAt = Date.now() - 1;
+    return { sess, sb, e };
+  };
+  // 一家 ok 已恢复 + 一家 stale（陈旧 percent=100）：stale 不否决 → 发送
+  let f = mk();
+  f.sb.state.data = { quota: { sources: {
+    a: { windows: { fiveHour: { percent: 0, resetsAt: f.e.resetAt } } },
+    b: { stale: true, windows: { fiveHour: { percent: 100, resetsAt: f.e.resetAt } } },
+  } } };
+  f.sb.zuQarProcess(Date.now());
+  assert.equal(f.sess.input.api.setCalls.length, 1, 'stale 源不否决');
+  // 非 ok（error）源同理
+  f = mk();
+  f.sb.state.data = { quota: { sources: {
+    a: { windows: { fiveHour: { percent: 0, resetsAt: f.e.resetAt } } },
+    b: { status: 'error', windows: { fiveHour: { percent: 100, resetsAt: f.e.resetAt } } },
+  } } };
+  f.sb.zuQarProcess(Date.now());
+  assert.equal(f.sess.input.api.setCalls.length, 1);
+  // 全部 stale → 无匹配 → 按宿主横幅时间放行且不发刷新
+  f = mk();
+  f.sb.state.data = { quota: { sources: {
+    a: { stale: true, windows: { fiveHour: { percent: 100, resetsAt: f.e.resetAt } } },
+  } } };
+  f.sb.zuQarProcess(Date.now());
+  assert.equal(f.sess.input.api.setCalls.length, 1);
+  assert.equal(f.sb.__reqs.length, 0);
+});
+
+test('ok 且未 stale 的未恢复源仍然否决（AND 语义不受 stale 过滤削弱）', () => {
+  const sess = buildSession();
+  const sb = makeSandbox(sess);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.zuQarBoot();
+  const e = sb.zuQarEntries[0];
+  e.nextTryAt = Date.now() - 1;
+  sb.state.data = { quota: { sources: {
+    a: { windows: { fiveHour: { percent: 0, resetsAt: e.resetAt } } },
+    b: { windows: { fiveHour: { percent: 100, resetsAt: e.resetAt } } },
+  } } };
+  sb.zuQarProcess(Date.now());
+  assert.equal(e.st, 'armed');
+  assert.deepEqual(sb.__reqs.map((r) => r.action), ['quota-refresh']);
+});
+
+test('nextTryAt 随镜像落盘并在读回时保留（热重载不提前烧重试预算）', () => {
+  const TEXT = '您的限额将在 2026-12-06 09:00:00 重置。';
+  const probe = makeSandbox(null);
+  const resetAt = probe.zuQarParseReset(TEXT);
+  const sess = buildSession({ bannerText: TEXT, sid: 'session_ntr' });
+  const sb = makeSandbox(sess);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  const due = Date.now() - 1;
+  const retryAt = Date.now() + 60000;
+  sb.localStorage.setItem('zusage3.autoResumePend', JSON.stringify([
+    { sid: 'session_ntr', resetAt, recordedAt: Date.now() - 60000, attempts: 1, nextTryAt: retryAt },
+  ]));
+  sb.zuQarBoot();
+  assert.equal(sb.zuQarEntries.length, 1);
+  assert.equal(sb.zuQarEntries[0].attempts, 1);
+  assert.equal(sb.zuQarEntries[0].nextTryAt, retryAt, '重试时刻保留，不按缓冲时刻重置');
+  assert.ok(sb.zuQarEntries[0].nextTryAt > due);
 });
 
 test('01 分片接缝（源码锁）：quotaTipHTML 双参与 showQuotaTip 传 el、状态行走 typeof 守卫', () => {
