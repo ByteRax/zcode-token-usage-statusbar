@@ -1,5 +1,9 @@
 # 像素伙伴（Pixel Mascot）
 
+## 0. 相关规格
+
+智能伙伴 3.0（行为状态机、右键菜单与键盘 T/S、手动睡姿、统一物理、额度情绪、独立聊天、天气与系统通知）的契约在 [smart-pet-behavior.md](smart-pet-behavior.md)、[smart-pet-physics.md](smart-pet-physics.md)、[smart-pet-quota-notify.md](smart-pet-quota-notify.md)、[smart-pet-env-chat.md](smart-pet-env-chat.md)、[smart-pet-config.md](smart-pet-config.md)、[smart-pet-center-ui.md](smart-pet-center-ui.md)、[smart-pet-animations.md](smart-pet-animations.md)；长期约束与陷阱见 [.zcode/rules/smart-pet.md](../.zcode/rules/smart-pet.md)。本文只保留原生像素伙伴的既有契约，被 3.0 改写的部分（手动睡眠与自动打盹正交、拖拽弹簧与弹弓、设置中心三 Tab）以上述规格为准。
+
 ## 1. 功能定位
 
 在 ZCode 输入卡片顶缘渲染可交互的像素伙伴，支持 **单宠自由开关（GLM 小智 / Claude 蟹 / Gemini 猫 / GPT 白龙 / DeepSeek 蓝鲸 / 迷你小蟹角）** 与 **双宠经典 / 四宠同台 / 四宠+三蟹 / 五宠+三蟹 / 全员休息** 快捷预设（新用户默认仅开启 GLM 小智）：
@@ -55,7 +59,7 @@
 ### 物理 rAF 环（zuMascotPhysTick / zuMascotArmPhys）
 
 - `zuMascotStepPhysics` 的 `keep` 返回语义：任一演员处于 `thinkingMove` 进行中、`floorJump` 未落地或 `flying`（抛掷/互跳空中，含重力积分）即 `true`；全部落定返回 `false`，rAF 环随之停摆并归零 `zuMascotPhysLastTs`。
-- 拉环门：`zuMascotArmPhys` 仅当 `zuMascotPhysPending()`（任一 composer/自由/预览演员 `flying || floorJump || thinkingMove`）才注册 rAF；全体静止时拉环是空操作，不允许「先拉起再空步进一帧再停」的空转环。
+- 拉环门：`zuMascotArmPhys` 仅当 `zuMascotPhysPending()`（任一 composer/自由/预览演员 `flying || floorJump || thinkingMove`）才注册 rAF；全体静止时拉环是空操作，不允许「先拉起再空步进一帧再停」的空转环。**Pet 3.0 合入后（specs/smart-pet-physics.md）判据是并集**：另计入 `dragging && springMode`（弹簧拖拽）、`squashAt`（挤压）与残余速度 `|vx|+|vy| > 0.05`——只认原有三种运动态会把弹簧拖拽 / 挤压 / 惯性滑行挡在环外，一帧都不走（`tests/overlay-mascot-tick-budget.test.cjs`「Pet 3.0 运动态也过静止门」）。步进预算对 Pet 3.0 物理同样生效（拖拽中豁免，弹簧跟随仍是每帧）。
 - 步进预算：运动中至多 30 步/秒（间隔 <33ms 的 rAF 帧跳过步进、只续约下一帧）；任一演员拖拽中豁免、保持每帧。物理按 dt 缩放（封顶 40ms），跳帧不改变 `floorJump`（墙面时钟）与抛掷落地的时刻；`floorJump`/`thinkingMove` 的进度读 `Date.now()`，与步进频率无关。
 - 重新拉起点：状态相位变化（`zuMascotStartThinkingMove`）、受外力（松手抛掷、迷你蟹互跳、跨区 `zuMascotStartFloorJump`）、窗口切回可见（`zuMascotOnVisible` 对 pending 运动补拉）。
 - 物理环内的舞台宽度读 `rec.geo.stageW` 缓存（由几何重读与 ResizeObserver contentRect 维护），不再每帧 `clientWidth` 强制布局；缓存缺失时回退现读。

@@ -2,6 +2,10 @@
 
 状态：实施中（ZCode Pet v2，overlay 代际 v554 起）。依据：仓库外开发包 `zcode-pet-upgrade-final`（设计、素材与参考原型，不入库）与 P0 取证报告（仓库外证据目录）。本文是宠物库、第三方宠物（Sprite）接入与新增交互的正式规格；原生六类像素伙伴的既有契约见 [像素伙伴](pixel-mascot.md)，本文不删旧契约。
 
+## 0. 相关规格
+
+宠物库之上的新增能力（行为配置 sidecar、额度情绪与系统通知、环境与聊天、受信动画扩展、三 Tab 设置中心）分别见 [smart-pet-config.md](smart-pet-config.md)、[smart-pet-quota-notify.md](smart-pet-quota-notify.md)、[smart-pet-env-chat.md](smart-pet-env-chat.md)、[smart-pet-animations.md](smart-pet-animations.md)、[smart-pet-center-ui.md](smart-pet-center-ui.md)；长期约束见 [.zcode/rules/smart-pet.md](../.zcode/rules/smart-pet.md)。本文的宠物库、第三方宠物接入与旧 `config.json` 合同不因 3.0 改变（新键一律进 sidecar）。
+
 ## 1. 范围
 
 本版交付：

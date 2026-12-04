@@ -201,4 +201,38 @@ Copyright (c) 2026 xhwx —— 本项目自身的 MIT 许可文本见仓库根 [
 
 - **来源**：维护者提供的粉丝二创像素素材，其 `pet.json` 自述为 "A fan-made pixel fox companion inspired by the supplied GLM character references"（受智谱 GLM 角色设定启发的同人创作）。**该素材无许可证文件**，角色归属与衍生授权未获权利方书面确认。
 - **授权决定**：仓库维护者（ByteRax）于 2026-12-03 在知悉上述状态后明确决定以现状随本项目公开分发，并由其承担相应责任。如你是权利人并反对该分发，请提 issue 联系移除，我们会尽快处理。
+- **维护者说明（2026-12-03 追加）**：该素材为维护者本人的二创作品，维护者确认其拥有该二创及其衍生分发所需的授权；Pet 3.0 的扩展动画帧由 `scripts/build_pet_anim_ext.py` 基于该素材程序化派生（同一角色、同调色板、同脚底锚点 + 原创逐像素道具）并同样内嵌分发（`src/pet/15-anim-ext-asset.cjs`）。逐帧联系表是维护者本地的 QA 产物、不随仓库分发；对内嵌字节的复跑入口是 `python3 -B -m unittest tests.test_pet_atlas_qa`，派生脚本的重生成一致性由 `python3 scripts/build_pet_anim_ext.py --check` 守护。
 - **交付形态**：默认**不启用**。首次启动时按内容指纹幂等落入本机宠物库（`~/.zcode/zusage-pets/`），需用户在 ⚙ → 像素伙伴 → 我的宠物 中手动「一键启用」；用户主动移除后记录于 `builtin-state.json`，不再重播。卸载插件不删除已落库素材。
+
+## PC2005-cloud/dsh-pet（智能伙伴 3.0 的纯逻辑与交互概念参考，MIT）
+
+「智能伙伴 3.0」（`specs/smart-pet-*.md`）在 2026-12-03 参考了用户本地只读副本中的 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（来源提交 `bea9f734`，MIT）：
+
+- 统一物理（`src/overlay/05-pet-physics-core.js`，规格 specs/smart-pet-physics.md）：弹簧跟随、甩抛、弹弓、伙伴碰撞与挤压缩放的**概念与量纲**；
+- 行为状态机（`src/overlay/05-pet-behavior-core.js`，规格 specs/smart-pet-behavior.md）与环境/聊天服务的同意门与预算思路（`src/pet/12-env-service.cjs`、`src/pet/13-chat-service.cjs`，规格 specs/smart-pet-env-chat.md）：纯逻辑基线。
+
+上述内容在本项目中均为独立编写的代码，不是上游源码的拷贝；物理参数按本项目舞台实测量纲重新标定。**未移植、也未随本项目分发**：该项目的任何 WebM、音频与品牌美术素材、独立桌宠窗口与第二套 Electron 进程链、明文 HTTP 定位与第三方接口首选等做法。上游许可文本（MIT）：
+
+```
+MIT License
+
+Copyright (c) 2026 PC2005-cloud
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

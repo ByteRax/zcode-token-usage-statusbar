@@ -863,6 +863,28 @@
             rawPhase: typeof zuMascotRawPhaseOf === "function" ? zuMascotRawPhaseOf(stats) : "" });
         } catch (e) { }
       }
+      /* Pet 3.0 额度情绪（specs/smart-pet-quota-notify.md §2）：只消费本实例闭包刚解析好的额度快照与 chip 主显源
+       * （quotaSourceId / effectiveQuotaProvider），零新增轮询、零新增请求；未 start（分片缺席/移动端）或旧构建
+       * 时 onFrame 自吞，不改变帧分发与各实例渲染。只挂这一处（00 分片分发处不重复挂，避免同帧双发事件）。 */
+      if (typeof zuPetQuota !== "undefined" && zuPetQuota && typeof zuPetQuota.onFrame === "function") {
+        try {
+          zuPetQuota.onFrame(lastQuotaAll, { sourceId: quotaSourceId, provider: effectiveQuotaProvider() });
+        } catch (eQ) { }
+      }
+      /* Pet 3.0 等待确认上报（specs/smart-pet-quota-notify.md §3）：同一 sid:turnId 只在出现/解除沿上报一次；
+       * 缺 sid/turnId 不上报（无身份不建键）。主进程再过焦点门与类别开关，渲染端 fire-and-forget。 */
+      if (typeof zuPetNotify !== "undefined" && zuPetNotify && typeof zuPetNotify.report === "function") {
+        try {
+          var qRaw = typeof zuMascotRawPhaseOf === "function" ? zuMascotRawPhaseOf(stats) : "";
+          var qWaitKey = (qRaw === "pendingApproval" && h && h.sid && bridge.turnId) ? (h.sid + ":" + bridge.turnId) : "";
+          if (qWaitKey !== updateLive.__zuPetWaitKey) {
+            var prevWaitKey = updateLive.__zuPetWaitKey;
+            updateLive.__zuPetWaitKey = qWaitKey;
+            if (qWaitKey) zuPetNotify.report(h.sid, bridge.turnId, "open");
+            else if (prevWaitKey) { var pp = prevWaitKey.split(":"); zuPetNotify.report(pp[0], pp.slice(1).join(":"), "resolved"); }
+          }
+        } catch (eR) { }
+      }
       liveStatsCur = stats;
       if (typeof zuSuggestNotify === "function" && typeof pickedSid !== "undefined" && typeof wantedEl !== "undefined") {
         try {
@@ -1256,6 +1278,16 @@
       reportQuotaSelections();
       quotaSourceId = "";
       lastQuotaAll = d.quota && typeof d.quota === "object" ? d.quota : null;
+      /* Pet 3.0 聊天 follow 模式的会话模型候选（specs/smart-pet-env-chat.md §4；roles/F-integration.md §4）：取本实例
+       * 当前会话最近一次请求的 provider/model（同一行，配对一致）。zuPetChat 是文档级单例，多分栏时以最近更新的
+       * 分栏为准；主进程聊天服务仍按「可用模型白名单」复核，这里只是提供候选。 */
+      if (typeof zuPetChat !== "undefined" && zuPetChat && typeof zuPetChat.setSessionModel === "function") {
+        try {
+          var sessProv = p && p.last && typeof p.last.provider_id === "string" ? p.last.provider_id : "";
+          var sessMdl = p && p.last && typeof p.last.model === "string" ? p.last.model : "";
+          zuPetChat.setSessionModel(sessProv && sessMdl ? function () { return { providerId: sessProv, modelId: sessMdl }; } : null);
+        } catch (eSm) { }
+      }
       lastResets = lastQuotaAll && lastQuotaAll.resets && typeof lastQuotaAll.resets === "object" ? lastQuotaAll.resets : null;   // v135：重置卡独立字段（旧主进程无则 fail-closed 不渲染）
       if (lastQuotaAll && lastQuotaAll.sources) {
         var qprov = effectiveQuotaProvider();
@@ -1996,7 +2028,7 @@
           fxTip.style.display !== "block" && spdLegendTip.style.display !== "block") return;
       if (!t || !t.closest) return;
       /* 各弹框与统一子代理浮层内部不算外点：各自已有 outside/关闭链，点弹框不联动收 */
-      if (t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-sub-pop,.zu-more-panel,.zu-pet-lib-dlg,.zu-pico-ov,.zu-settings-backdrop")) return;
+      if (t.closest(".zu-rot-pk-dlg,.zu-mp-ov,.zu-compact-dlg,.zu-qd-dlg,.zu-ud-dlg,.zu-sub-pop,.zu-more-panel,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zu-settings-backdrop")) return;
       if (panel.classList.contains("open") && panel.contains(t)) return;   // 设置面板内部
       /* 悬停浮层本体内部按压是交互不是关闭（切 Tab/选维度/看图表）；
        * v362：sysmon 浮层（sysTip）同理——点 ⓘ 不联动收其它浮层 */

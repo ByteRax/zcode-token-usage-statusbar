@@ -444,6 +444,7 @@
      * → v576 估算态去掉 reduced-motion 点状下划线（用户实报截图「117.0 t/s 带虚线下划线，请去掉」；真机 CDP 定位：系统开「减弱动态效果」时 v540 估算态指示从呼吸动画回退成静态点线下划线，经 .zu-live 文本装饰传到数值与单位两段）：回退分支只保留 animation:none，.zu-est 在 reduced-motion 下与普通数值面同观感，估算/完成态区分留在 aria/tooltip 全称；同删依赖下划线存在的 .zu-ultra 兼容色规则，speed-slot 断言改锁新形状。
      * → v577 更新检查期间「重启 ZCode」按钮保持可点（用户实报按钮无法点击，2026-12-03 实机：启动 auto tick 的版本检查在慢网下卡「正在检查更新…」约 2–4 分钟，待重启横幅配着两枚 disabled 重启按钮）：旧口径按更新器 busy（+issue #548 installActive）禁用/拒绝 relaunch，但 busy 覆盖整个检查+安装管线，而纯检查阶段不落盘、被重启打断无害（下轮 tick 重来）——改为仅 installActive 或 phase=downloading/updating（下载/安装窗口，release 下载前置 downloading、market 安装 CLI 前置 updating，先置 phase 再动文件）禁用；渲染端 syncUpdate 按钮门（09 分片）与主进程 pollPluginRequests restartBlocked（inject-main.cjs，受理与 quitNow 双核验点同步收窄，冷文件需完全重启）同款语义；v576 空号由并行会话估算态下划线批（.worktrees/fix-est-underline，已部署运行目录）预留。
      * → v578 项目行「运行中」转圈（specs/project-row-running-spinner.md）：收起的项目行（fiber props.isOpen === false）任一会话实时 phase ∈ { running, prewarming } 时在名称 span 前注入 12px 开口旋转环（用户规格 2026-12-03：仅收起显示、名称 span 之前；展开不叠加——宿主已在会话行转圈，与 unread 点同语义）。状态源=行 fiber 上溯（≤48 层）取 memoizedProps.tasks 的 __zcodeSessionActivity.phase，与宿主会话行转圈同源、controller 帧流跨窗口全局；不读 DB（用量完成才入库，表达不了生成中）；hasBackgroundWork 不点亮（v512 任务侧栏标识管辖）。1500ms setTimeout 自续约对账拍（收起行 phase 变化无 DOM 变更、纯 DOM 镜像抓不到，隐藏窗口只续约不干活），WeakMap 行归属 + 孤儿清扫 + 代际标记，fail-closed（fiber、tasks、project、isOpen、锚任一形态不符该行不注入），顶层零副作用随 spawnInstance 幂等启动、移动远控不启动；.zu-proj-run 登记 ZU_UI_ROOTS；⚙ 通用新增两开关（用户规格，均缺省开、仅显式 "0" 关）：项目行运行转圈（zusage3.projRunSpin，关即对账走孤儿清理摘存量）、会话行运行转圈（zusage3.sessRunSpin，关即样式表追加宿主原生行首转圈抑制规则——项目侧栏会话行与任务侧栏行两面 LI>DIV>.animate-spin，样式表按「代际+开关」签名重建）。
+     * → v579 智能伙伴 3.0（specs/smart-pet-behavior.md、smart-pet-physics.md、smart-pet-quota-notify.md、smart-pet-env-chat.md、smart-pet-config.md、smart-pet-center-ui.md、smart-pet-animations.md）：① 行为状态机与接线——宠物随会话工作相位、等待确认与终态显示状态气泡、本地碎碎念、手动睡眠三段睡姿（右键菜单或悬停按 S，睡着后单击只唤醒）与梦话，主伙伴优先发言；右键文档级单例菜单（和我聊天 T、碎碎念、查看额度、查询天气、播放动画、睡觉、回到原位、重载配置、宠物设置、设为主伙伴、下场）与键盘 T/S（T=和我聊天，睡着不响应）、悬停时 contextmenu 键/Shift+F10 开菜单（均文档级分发；modal 门只认打开态，开菜单键不再绑在不可聚焦的伙伴节点上——真机验收实证后修正），菜单打开让位、关闭经 onClose 钩子即时归还；② 统一物理——弹簧跟随、甩抛、弹弓甩出、伙伴碰撞与挤压缩放，唯一调度仍是既有 rAF 物理步，稳重/Q弹/欢乐三预设，自由停放甩抛与重力默认关；③ 额度情绪与系统通知——只消费既有额度帧按档位触发一次性动画与低余额提醒（阈值与冷却），系统通知默认关、窗口失焦才发、文案不含会话正文并按键去重；④ 环境与聊天——主进程环境服务（Open-Meteo 地名与天气、ipwho.is 出口 IP 粗定位；查询授权与 IP 授权两道独立的门、默认关、HTTPS 域白名单、缓存与取消）与独立聊天服务（独立历史、每日预算、无隐式 fallback、回复净化、取消与超时），渲染端聊天浮窗与天气卡；⑤ 配置与设置中心——行为配置 sidecar behavior-config.json（CAS 跨窗同步、默认值冻结、与旧 config.json 互不影响），像素伙伴设置改为三 Tab 紧凑中心（宠物管理、动画预览、互动设置）；⑥ 受信动画扩展——智谱娘专属 23 动作 72 帧内嵌分发，语义动作经 animations 映射到专属动作（工作相位、余额六档、睡姿三段、点击与碰撞），原生六宠新增蹲睡与趴睡两套程序绘制睡姿；⑦ 冷文件 inject-main.cjs 新增 pet 依赖注入（Python 运行器、聊天模型候选、可信窗口聚焦、语言与时钟），首次需完全重启。
      * → v580 重置卡镜像族去重（issue #658，specs/reset-card-mirror-families.md）：同一智谱账号在 bigmodel.cn 与 z.ai 两处登录态并存时，重置卡链的两族（RESET_FAMILIES）打的是同一个 reset/status（Bearer 同为 zcodejwttoken，仅 X-Bigmodel-Authorization 随族取键），返回同一份卡——徽标「重置 · 4+4」实为 4 张、悬停明细两组逐张相同。渲染端聚合层按未到期卡多重集合（5 小时/周桶 + 到期时刻）完全相同判为镜像族并入同组：只计一次、只展示一组，组头列出全部族名（BigModel / Z.ai）；展示条目取「未过期优先、新鲜度相同取带列表明细的一方」。两族卡不同照旧「2+3」分组，团队选择只认所选家族；主进程 reset 链与 quota.resets 协议不变（status 响应在宿主 schema 里没有账号标识，凭据里的身份字段无真实账号可核对，故按卡集合判、只有完全相同才合并）。v579 由并行的宠物素材线在途占用。
      * → v581 重置卡悬停明细补输出查询状态行（specs/reset-card-mirror-families.md「状态行」）：「查询中… / 更新于 / 部分数据已过期，等待刷新」自 v135 起一直只计算、从未拼进 tooltip 输出（issue #658 审查顺带发现的既有死代码）；现随 rst-note 首行渲染（esc 后输出，与额度 tooltip 状态行同位），只遍历展示中的组——被并入的镜像族忙/过期不冒泡。规格、用户指南与行为级用例（更新于/查询中/已过期三态 + 镜像族不冒泡）随批。
      * → v582 ZCode 增强·队列卡住自动执行（specs/zcode-enhance-queue-autorun.md）：宿主 v4 队列的自动提升闸门要求 goal target 落为 complete，而验证器可能永远不被执行（运行时命令队列滞留让续跑循环静默退出，2026-12-04 实测 7 条排队项永久卡死）——⚙ 新增「ZCode 增强」分区（basics 组，提示词增强之后；移动远控页隐藏）与首项「会话结束后自动执行排队问题」（zusage3.qAutorun 缺省关仅显式开）：heavy 拍按窄口径代点队首「立即」——面板 autoDrain=true 且队首 queued 未锁且快照 phase 非 running/prewarming 且 inputRouting.mode==="startNow" 连续滞留 ≥8s（ZU_QAUTORUN_STUCK_MS）才动作，fiber onSendNow 直调优先、DOM click 兜底，同项至多 2 次；autoDrain=false 的错误/手动暂停队列、运行中、编辑锁、桥缺失一律 fail-closed 不动作。行为级用例 overlay-zcode-enhance.test.cjs 随批。
@@ -453,13 +454,21 @@
      * → v587 资源与性能中心诊断落地：渲染端开销治理与报告修正（specs/pixel-mascot.md「调度预算与几何缓存」、specs/perf-lag-reduction.md 规则 19、specs/quota-chip-responsive.md、specs/perf-observe.md、specs/resource-performance-center.md、specs/snapshot-revision-delta.md、specs/resource-metrics.md、specs/perf-patches.md §D、specs/settings-center-v2.md §4）。① track 几何段信号驱动：内嵌形态静止、宿主自改 DOM、模态打开期间零几何读取——脏标（条面重建 / 滚动 / 让位解除 / ResizeObserver 尺寸 / 视口）才读几何，溢出对账不超过 250ms，探针签名缓存 + 三克隆一次布局，崩塌守卫改无布局读取的结构探针。② 宠物调度预算：物理环按需（全体演员静止不拉环）、运动中至多 30 步/秒（拖拽豁免保持每帧）、舞台几何 rec.geo 缓存 + ResizeObserver 失效（强制布局由每 250ms 降到不低于 1s 兜底）、不可见舞台降频整帧。③ 额度 chip 测量签名缓存：同快照渲染零布局读取，容器尺寸变化经观察行锚的 ResizeObserver 失效并即时重测。④ 观测器自身开销：帧链消费面收窄（补丁全事件驱动后不再有帧环消费方）、排帧回调 4 槽预分配、侧栏宽度改 ResizeObserver 驱动、长任务与 LoAF 增「以来累计」口径。⑤ 诊断报告对齐真实快照形状（DOM / 内存、插件版本、可见性），超标任务单列、补丁条目带 hint；持久日志转发每拍 20→50 行并带归因字段、三类丢弃分列；resmon_tool 文本日志解析修正。⑥ 补丁「未验收」原因分类码（版本未登记 / 该项未登记 / 实验项）与只读适用性探测 zuPatchProbe（门面 patchProbes() 按需调用、不进同步拍），设置页据此说明；登记表与验证门不变。⑦ serve 请求可选 since：三项修订号未变只回修订号，主进程回填后帧与全量同形、渲染端零改动、无 since 时逐字节同旧；常驻空闲 30s→120s。⑧ Windows 插件范围指标补齐：内嵌 ctypes 助手按拍单次读取 GetProcessTimes / GetProcessMemoryInfo / GetProcessIoCounters，PID 复用按创建时间守卫，diskIo 标 process-io-counters（含管道等非磁盘 I/O）。⑨ ⚙ 面板关闭态整树脱离文档：创建不挂载、打开挂回、关闭全路径摘离，sync / tick 调用时机不变；17 个不带归属记号的裸类选择器（含 tooltip 根 `.tip` 自身）列为已接受债务（specs/ui-design-system.md §11.4）。⑩ 运维：deploy_hot --prune-backups 备份保留（每目标最新 10 个 + 24 小时地板，specs/dev-loop-speed.md）、doctor 备份积压中性行（specs/zusage-doctor.md）、Fastfetch 官方组件下载对瞬时失败有界重试（specs/fastfetch-sensor-enhancement.md）。v586 由在途的 PR #659 占用。
      * → v588 归档菜单项记代际（每日巡检 WDA-91）：菜单项原不带 data-zusage-arch-gen，热重载时菜单开着——dispose 只摘工具栏按钮、新代 scan 见旧属性即跳过——会留下旧代项，点击走旧代闭包把分组锚定写进已停摆的 zuArchPending，锚定静默失效（重开菜单才自愈）；现与工具栏按钮同纪律：节点记代际、scan 原位摘旧代重注入、dispose 连本代菜单项一起摘（原编号 v586 已由在途 PR #659 预留、v587 由 #666 落地，随合并顺延 v588）。
      * → v589 溢出对账两道 250ms 门共用帧时钟（每日巡检 WDA-96）：trackOverflowPass 的档位探针门原自取 Date.now() 记 narrowCheckAt，与帧首 trackNow 记的 trackOvAt 相差几何段耗时 δ；届满轻量补账帧恰落在 [trackOvAt+250, narrowCheckAt+250) 窗口时对账门放行、探针门判未到期——欠账已销而档位状态机没跑，这次尺寸信号永久丢失（真机冷启动批次 14 次复现 3 次：拖宽窗口后仍停紧凑档、收窄后不进窄档）。现两处同记 trackNow（specs/perf-lag-reduction.md 规则 19），回归锁 tests/overlay-track-geometry「one clock for both gates」。
+     * → v590 智能伙伴 3.0 界面反馈两条 + 五处实机发现的缺陷（feat/smart-pet-v3，specs/smart-pet-behavior.md §4、smart-pet-center-ui.md §4/§7/§8）：① 气泡贴可见头顶——05-pixel-mascot 的 zuMascotDraw 回传本帧实际绘制的最上行（actor.drawnTop）并新增 zuMascotHeadTop（原生伙伴取 drawnTop，图集伙伴取不透明包围盒顶），05-pet-behavior-runtime 的 bhvPlaceBubble 改以视口上沿为上界：停靠舞台只有伙伴盒子那么高，旧版恒判「上方放不下」而下翻，气泡压在状态条上（2026-12-04 真机）；② 右键菜单滚动条只在滚动时显示——空闲 scrollbar-color 透明，滚动区收到 scroll 加 .zu-pet3-scrolling、末次滚动 800ms 撤销，指针按在菜单内（拖滑块/按轨道）期间不隐藏，close 清计时器；只写标准属性，不写 ::-webkit-scrollbar（会把 macOS 悬浮滚动条变成常驻占位条）。③ 气泡被舞台重填摘掉后自愈——气泡是舞台子节点，zuMascotPopulateStage 的 innerHTML="" 会把它清掉而仲裁仍认为在显示，同一事件不再出现（热重载后配置帧到达即触发）；bhvSyncBubble 每拍核对元素仍挂在舞台上，否则按原事件重建（TTL 不重置），锚点改由 bhvAnchorActor 解析（事件 actor 失活时按 petKey 找现役同键 actor，再退到主伙伴）。④「预览对象」下拉恒空（用户反馈，真机定因）——petCenterClearChildren 写了 el.children.slice()，children 是 HTMLCollection 没有数组方法，真实浏览器里抛 TypeError 并被 zuPetCenter.sync 调用处的守卫吞掉：下拉 0 个选项、sync 自此中断（其后的预览 fixture 禁用态与互动设置回填不执行、接线时天气隐私面板挂不上）；迷你 DOM 夹具把 children 做成数组所以单测全绿。改 Array.prototype.slice.call；测试夹具补 HTMLCollection 形状的 children 用例与宠物分片静态禁令。⑤ 选中预览对象后页面卡死（隔离实例定因）——预览舞台的 childList MutationObserver 回调原走 petCenterSoloApply（先清静态框再重建），自己改舞台子节点又触发自己，渲染进程 CPU 100%+；回调改走幂等的 petCenterSoloSync（只在「目标未上场且没有静态框」或「目标已上场而静态框还在」这两种不一致时才动结构）。⑥ 原生伙伴永远对不上号——下拉的值是阵容键（g/c/k/d/w/m），舞台 actor 的 data-species 是种类名（glm/cat/cowboy…），旧实现拿键直接比种类名：原生即使在场上也被全部藏起来改画静态帧，静态帧又把键当种类名传给 zuMascotDraw，画出来是空白；改为经 05-pixel-mascot 的唯一映射表 ZU_MASCOT_PETKEY_NATIVE 对号（mini 组按 m0–m2），静态帧按种类名画（mini 组取 cowboy）。用例里的 actor 改种真机形态的 data-species，取值来自真代码（zuMascotNativeList / zuMascotActorPetKey），不再手抄。⑦ 第三方素材的静态帧永远空白（隔离实例定因）——zuPetClient.loadAsset 命中素材缓存时同步回执（先看过「宠物管理」页缩略图后的常态），而 petCenterStaticPreview 是先取素材、后把画框挂上舞台，回执那一刻画布还没连上，按「画布已不在」直接放弃；改成先挂画框再取素材。
+     * → v591 智能伙伴「发送测试通知」结果反馈 + 临时让位（用户反馈「点击后看不到，被设置弹框遮挡」，specs/smart-pet-center-ui.md §5）：测试通知是主进程直发的系统通知，点完原先没有任何反馈（成功失败都不显示、伙伴也不演出），用户以为被设置弹框挡住。现在点击即显示「正在发送…」，回执后按形状给结果（已发送请看屏幕右上角 / 系统没有显示请查系统设置与专注模式 / 不支持 / 需更新主进程 / 无回执）；主舞台伙伴演出与该类别真实事件同款的气泡与语义动作（goal 即 success、waiting、error、exhausted 即 lowQuota 与 balance-empty；显式 TTL 与独立合并键）；演出确实排上才把设置面板与遮罩加 .zu-pet3-peek（visibility:hidden，保持打开态）临时让位 4000ms，到点原样回来并把焦点还给测试按钮；closeSettings 调 zuPetCenter.endPeek()、sync 遇新 DOM、离开预览或销毁都即时结束让位。顺带修复原有缺陷：主舞台解析钩子 zuPetQuotaStageOf 从未在真机登记成功——05-pixel-mascot 的 zuMascotBoot 以 typeof 守卫要求变量已存在，却没有任何分片声明它（单测夹具预置了 null 所以一直全绿），余额变化提醒的伙伴气泡因此从不出现、通知演出也找不到舞台；现由 05-pet-quota-runtime 声明该 var，并补「不靠夹具预置」的登记用例与对照。
+     * → v592 行为配置数值滑块跟 schema 上下界并带实时读数；「AI 碎碎念日上限」不再受 AI 自动碎碎念开关限制、上限由 100 提到 500（用户反馈「滑块无法拖动 / 100 太少」，specs/smart-pet-center-ui.md §5、smart-pet-config.md）：这个设置页的数值滑块原先都没写 min/max，按浏览器缺省 0–100 计，输出预算（64–1024）、梦话最长间隔（10–180）这类滑块够不到合法值，AI 碎碎念日上限也拖不到 100 以上；现在 min/max 取自 05-pet-config-core 的 ZU_PET_CFG_UI（先界后值），行内加 .zu-pet3-val 实时读数。日上限按用户要求提升到 500（渲染端 schema、主进程 08-behavior-config 两处类型与 13-chat-service 的回退判定同步），并从依赖禁用表摘除：数值先设好，开启 AI 自动碎碎念后生效。
+     * → v593 智能伙伴「聊天模型」改为一个下拉（用户反馈「模型改为下拉框选择可选择的，可参考提示词增强中的配置来源」，用户选定「一个下拉选模型」，specs/smart-pet-center-ui.md §5、smart-pet-env-chat.md §3.2/§4）：高级配置里原「聊天模型（跟随 / 固定）」下拉与「固定模型的供应商」「固定模型的模型名」两个手填框合并为一个 select.zu-pet3-modelsel——手填两格必须逐字符对上主进程白名单且互相配套，否则聊天恒报 model_unavailable。第一项「跟随当前模型」，其后按供应商分组（optgroup，名为空用 id；多于一个供应商时选项带供应商名）列出全部可用模型，同一供应商内只差大小写的重复写法只留规范写法；选模型一次写 chat.mode / providerId / modelId 三键，选跟随只写 mode（已存的一对保留）。列表来自新增只读动作 pet-lib-chat-models（13-chat-service 把 deps.chatModels() 白名单原样透出，只含 providerId / modelId / providerName；puller 的 chatModelCandidates 条目新增 providerName 供分组标签），模块级缓存 5 分钟、失败退避 30 秒、聊天能力缺席不发。已存的一对不在列表（供应商丢了 Key / 旧版手填）时追加「已保存（不在可用列表）」原样显示并提示，不改写用户配置；选项按签名重建，不在每次回填时重建 select。失去使用方的手填框通用路径（.zu-pet3-text 的回填 / 写回 / 样式）一并移除。同一分区的摘要行（.zu-pet3-chat-status）改读已存的 chat 段：固定时显示模型名、跟随时显示「跟随当前会话」——此前读 zuPetChat.status().model，该字段从不存在，摘要恒显「跟随当前会话」。
+     * → v594 「查询天气」点了没反应（用户反馈，specs/smart-pet-env-chat.md §2.3/§5.2/§6、smart-pet-behavior.md 菜单项）：四处断点。① 右键菜单「查询天气」读 sidecar 的 weather.city，而面板填的城市只记在内存、从不落盘，空城市被主进程拒后一律显示「天气暂时查不到」；现在面板点查询、点候选都把城市名写进 sidecar，菜单在没设城市、同名地点未选定两种情况下改为指引去哪儿弄。② 同名地点点候选只重发城市名，主进程再次判成 ambiguous 且候选被清空，等于点了没点（严格同名规则下多数常见城市名都会撞上）；现在点选带该候选的坐标（pet-lib-env-query 新增可选 latitude/longitude，仅 city 模式），主进程按坐标在刚才列出的候选里认人（候选缓存有效期内零联网，缓存丢了联网取回再认），认定后记住地点，之后只带城市名（菜单）也直接采用；坐标越界、单边、ip 模式带坐标一律 invalid；撤销同意与 dispose 清候选缓存。③ 完整天气面板此前没写过样式（按钮粘成小字）；现在有行布局、药丸按钮、候选药丸、结果卡（地点 / 气温 / 观测三行，署名只在面板底部），空城市在面板本地拦截不发请求。④ IP 粗定位从未成功过（用户实际用的就是这一档）：请求 ipwho.is 时带了 fields，接口只返回列出的字段，而 fields 没列 success，解析却硬性要求 success 为 true，每次成功都被判成「未查到」；现在 fields 显式列 success（实测成功回 success:true，保留地址 / 非法地址回 success:false，照旧不采信），测试替身改按真实语义只回列出的字段。点选的记忆存渲染端 localStorage（zusage3.petEnvPick，键为归一城市名；sidecar 键集严格校验不便加键），面板查询与右键菜单都据此带坐标，主进程重启后也不用再选一遍；撤销同意即清。⑤ 选了「IP 粗定位」后整行「城市输入 / 查询 / 取消」被一起隐藏，面板里没有按钮可点，只剩一句「未查询」（用户实际用的就是这一档）；现在 IP 模式只藏城市输入框，点查询发 ip 模式请求、不写城市。独立审查收口三条：坐标对不上任何同名候选时不替用户改选、照旧重列候选（规格与注释对齐）；面板重挂时结果卡按当前视图重画；env-get 回执带来源与 approximate，面板重挂或渲染端热重载后 IP 来源的缓存天气仍标「按 IP 粗估」。独立审查 R3 收口两条：⑥ 面板挂载时写死手动城市而 cfg 订阅不重放现值，已是 IP 粗定位的用户重开面板看到的是手动城市被选中、城市输入框露出来，点查询按城市模式发（实机复现：发出的请求带记住的城市与坐标，模式却是城市）；现在挂载按 sidecar 现值回填（模式单选、授权勾选、已存城市预填输入框，不写 sidecar）。⑦ 菜单在 IP 粗定位档而 IP 授权没开时指引去天气与隐私里勾 IP 授权，不再落「天气暂时查不到」。
+     * → v595 聊天浮窗 UI 优化 + 可拖动（用户选定四项全做、拖标题栏、位置与大小只在本次运行记住，specs/smart-pet-env-chat.md §5.4）：标题栏可拖（Pointer Events + 指针捕获，监听器只挂浮窗自己的节点，整窗钳在视口内），右下角把手可调大小（最小 280×220、最大不超视口），位置与大小记在模块状态、关闭再开沿用、重启或热重载后回默认、不写 localStorage，浮窗开着时跟随宿主窗口缩放（resize 监听随浮窗开关挂摘，否则贴边的浮窗会整个跑到屏幕外）；「历史轮数 / 模型来源 / 清理历史」从底部一行收进标题栏「⋯」菜单（浮窗内绝对定位，点菜单外 / Esc / 关窗收起，Esc 先收菜单再关窗），底部只剩状态文案与今日用量；消息气泡加「角色名 · 时间」，长消息按整行折叠为 5 行、右下角「展开」提示（只有长消息可折叠），字号放大一级；标题改用宠物显示名（取不到回「伙伴」）；发送 / 停止合成一个按钮；输入框高度随内容自适应。浮窗几何与宠物键映射是 05-pet-chat-core 的纯函数。
+     * → v600 「查看额度」点了没反应：这条菜单以前只发刷新、从不出明细泡（只有额度档位刚好变差才说话），用户侧就是「没反应」；现在立刻出缓存里的明细泡（纯函数 zuPetQuotaDetailText：最高档短语 + 方案名 + 各窗口已用%，余额类型出余额；specs/smart-pet-quota-notify.md §1.6/§2），缓存不可用就说「额度暂时查不到，稍后再试。」并等刷新之后的那一帧补一次（换源 / 点击后超过 60 秒作废，判定都在 onFrame 内、零定时器）；来源消失时连主显源一起清掉（报「没有来源」而不是「查不到」）。
      * → v596 套餐限额恢复自动续跑（specs/quota-auto-resume.md）：宿主 5 小时限额横幅（v4-session-quota-banner）在场即记录会话与重置时刻，到点（+90s）经 quota-refresh 强刷确认额度恢复（fiveHour 窗口 percent≤90 或重置时刻前移；无数据按宿主时间放行）后，复用 v108 兜底通道（官方 E2E 输入桥 setText + 发送键 click）向同一会话发送固定续跑文案，只发一次；门控前置（会话切换丢弃/流式中不打断/草稿非空不动/桥未就绪与发送键不可用 +2min 重试、至多 3 次）；30 分钟冷却防循环；进程级单例观察器 + 30s 自续约链（stale 自停），无 body 浮层无样式表；⚙ 套餐额度分区开关（zu-qresume，zusage3.autoResume 缺省关显式 1 开，关闭零足迹）；额度 chip tooltip 增挂起/已发送/放弃状态行（zuQarTipStatus）；inject-main、快照协议、Python 零改动
      * → v597 审查修复批（自动续跑）：重试排程随 attempts 落镜像，3 次预算跨热重载成立（原实现镜像 attempts 恒 0、换代重置预算）；额度展示特性门（planQuota）关闭时跳过确认按宿主横幅时刻放行（quota-refresh 该状态下静默无操作，原实现会空转 3 次误判放弃）；多源 fiveHour 窗口同时匹配改 AND（别家账号先恢复不早发）；v4-stop 按几何可见判定（display:none 残留节点不再把可发送误判成生成中）；FATAL qrErr 计数与 qrErrLast 异常串分离
      * → v598 复审修复批（自动续跑）：额度确认的 matched 只计 ok 且非 stale 的源——快照对失败源保留最近成功窗口并标 stale，双端点其一持续 401 时其陈旧 percent=100 曾把可发送永久否决成 gaveup（全 stale 时按无匹配落回宿主横幅时刻放行）；镜像补 nextTryAt 并在读回时保留（原实现热重载落进重试窗口会把剩余预算按缓冲时刻提前烧掉）；镜像形状锁与规格 §6 同步
      * → v599 限额恢复自动续跑开关迁区（用户规格）：行自「套餐额度」分区整体迁入「ZCode 增强」分区首位（q-autorun 之前），文案逐字节不变——该功能不依赖额度 chip 显示，放额度分区受 planQuota 特性门连带隐藏反而错位；09 分片两处 planQuota 变更白名单摘除 zu-qresume（分区外不再受特性门拦截，change/syncPanel 按类名认领零改动）
      * → v600 限额恢复自动续跑提前恢复探测（用户实问「用了重置卡能否检测到」）：原实现只认宿主横幅标定时刻，重置卡提前恢复时白等到点；现挂起满 5 分钟起经 quota-poke 软刷新（30s 防抖、门关不发），额度数据明确显示已恢复（fresh 源 percent≤90 或重置时刻前移，stale 源不参与）即提前续跑，仅发一次与既有门控不变
+     * → v602 与 main（宠物线台账并入，其 v596/v600 与本线撞号、b7b14458 已记载「并行线 feat/quota-auto-resume 已占 v596–v599」）合流：双方台账条目并存，生效号顺延为 v602（版本锁同步）
      */
-    var VERSION = "v600";
+    var VERSION = "v602";
     /* issue #55：这三个 var 必须先于下方 buildPanel() 的调用完成赋值——var 只提升声明不提升
      * 赋值，而 buildPanel → syncUpdate 首轮执行就会读它们（赋值语句曾排在调用点之后，
      * v1.5.2 首轮读到 undefined 抛 TypeError 拖垮实例创建）。配套函数是声明有提升，留在原位。 */
@@ -1508,6 +1517,135 @@
       "@media (max-width:480px){.zu-pet-lib-card{padding:10px;gap:8px}.zu-pet-lib-foot .zu-pet-lib-btn{flex:1 1 auto}}" +
       /* 减动效组必须排在本块全部受控规则之后（同特异性源序后者胜，06:2352 既有注释同规） */
       "@media (prefers-reduced-motion:reduce){.zu-pet-lib-bar{animation:none;transition:none}.zu-pet-lib-dlg,.zu-pet-lib-card,.zu-pet-lib-btn,.zu-pet-lib-link,.zu-pet-lib-x{animation:none;transition:none}}" +
+      /* v574 Pet 3.0 三 Tab 设置中心（specs/smart-pet-center-ui.md）：Tab 条/搜索筛选分页/紧凑经典卡
+       * （容器查询列数）/单宠预览行/互动设置行；右键菜单与轻对话框是 body 级根（.zu-pet3-menu/
+       * .zu-pet3-dlg），九处登记（ZU_UI_ROOTS/启动自清/isOwnOverlay/OWN_LAYER_SEL/tip 外点豁免/
+       * inModal 豁免/性能观测/规格浮层表）由主 Agent 按 roles/B-integration.md 执行，JS 侧已带内联
+       * no-drag 兜底。颜色/字号/字族/层级一律 Token 包装；颜色字面量只在 var 回退位（棘轮豁免位）。 */
+      ".zu-settings .zu-pet3-tabs{display:flex;gap:6px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));margin:0 0 10px}" +
+      ".zu-settings .zu-pet3-tab{padding:6px 12px;border:none;border-bottom:2px solid transparent;background:none;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer}" +
+      ".zu-settings .zu-pet3-tab[aria-selected=\"true\"]{color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));border-bottom-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));font-weight:600}" +
+      ".zu-settings .zu-pet3-tab:focus-visible{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +
+      ".zu-settings .zu-pet3-pane{min-width:0}.zu-settings .zu-pet3-pane[hidden]{display:none}" +
+      ".zu-settings .zu-pet3-petcard{container-type:inline-size;container-name:zu-pet3card}" +
+      ".zu-settings .zu-pet3-toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}" +
+      ".zu-settings .zu-pet3-search{flex:1 1 160px;min-width:0;padding:6px 10px;border:1px solid var(--zu-ui-c-input-border,var(--color-input-border,rgba(255,255,255,.14)));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-input,var(--color-input,rgba(255,255,255,.12)));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit}" +
+      ".zu-settings .zu-pet3-search:focus{outline:1px solid var(--zu-ui-c-focus,var(--color-input-border-focused,#57c8ff));outline-offset:1px}" +
+      ".zu-settings .zu-pet3-filter{flex:0 0 auto;max-width:180px;padding:5px 8px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit}" +
+      ".zu-settings .zu-pet3-listmode{container-type:inline-size}.zu-settings .zu-pet3-listmode .zu-pet-item{min-height:46px;padding:5px 8px;gap:8px}" +
+      ".zu-settings .zu-pet3-listmode .zu-pet-thumb{width:32px;height:35px}" +
+      ".zu-settings .zu-pet3-listmode .zu-pet-name,.zu-settings .zu-pet3-listmode .zu-pet-sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".zu-settings .zu-pet3-listmode .zu-pet-danger{display:none}" +
+      ".zu-settings .zu-pet3-more{flex:0 0 auto;min-width:30px;min-height:30px;padding:2px 8px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;cursor:pointer}" +
+      ".zu-settings .zu-pet3-star{flex:0 0 auto;color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff));font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}.zu-settings .zu-pet3-star[hidden]{display:none}" +
+      ".zu-settings .zu-pet3-filtered-empty{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
+      ".zu-settings .zu-pet3-pager{display:flex;align-items:center;gap:8px;justify-content:center}.zu-settings .zu-pet3-pager[hidden]{display:none}" +
+      ".zu-settings .zu-pet3-pg-prev,.zu-settings .zu-pet3-pg-next{min-width:30px;min-height:30px;padding:2px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;cursor:pointer}" +
+      ".zu-settings .zu-pet3-pg-prev:disabled,.zu-settings .zu-pet3-pg-next:disabled{opacity:.5;cursor:default}" +
+      ".zu-settings .zu-pet3-pageinfo{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
+      /* 管理列表 ≥680px 两列、<680px 一列（范围查询，specs/smart-pet-center-ui.md §3） */
+      "@container (min-width:680px){.zu-settings .zu-pet3-listmode{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}}" +
+      ".zu-settings .zu-pet3-classic-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:8px}" +
+      ".zu-settings .zu-pet3-actor-total{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
+      ".zu-settings .zu-pet3-classic-card{container-type:inline-size;container-name:zu-pet3classic}" +
+      ".zu-settings .zu-pet3-classic-grid{grid-template-columns:1fr;gap:6px;margin-bottom:10px;padding:0}" +
+      ".zu-settings .zu-pet3-classic{flex-direction:row;justify-content:flex-start;gap:8px;padding:5px 10px;min-height:36px;text-align:left}" +
+      ".zu-settings .zu-pet3-classic .zu-mascot-card-title{flex:1 1 auto;min-width:0}" +
+      ".zu-settings .zu-pet3-classic .zu-pet3-cname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+      ".zu-settings .zu-pet3-classic .zu-mascot-pill{flex:0 0 auto}" +
+      /* 经典伙伴列数：≥900px 6 列 / 540–899 3 列 / 320–539 2 列 / <320 1 列（无 5+1） */
+      "@container (min-width:320px){.zu-settings .zu-pet3-classic-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}" +
+      "@container (min-width:540px){.zu-settings .zu-pet3-classic-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}" +
+      "@container (min-width:900px){.zu-settings .zu-pet3-classic-grid{grid-template-columns:repeat(6,minmax(0,1fr))}}" +
+      /* 预览 pane：舞台基础高 128–160（覆盖上方 96px 旧值，同特异性源序后者胜）；solo 静态框与 fixture 行 */
+      ".zu-settings .zu-mascot-preview-stage{height:140px}" +
+      ".zu-settings .zu-pet3-prevrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 12px 8px}" +
+      ".zu-settings .zu-pet3-prevlab,.zu-settings .zu-pet3-fixlab{display:inline-flex;align-items:center;gap:6px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));white-space:nowrap}" +
+      ".zu-settings .zu-pet3-solo-sel,.zu-settings .zu-pet3-bubble-sel{max-width:260px;padding:5px 8px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit}" +
+      ".zu-settings .zu-pet3-simnote{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
+      ".zu-settings .zu-pet3-quota-range{flex:1 1 140px;min-width:0;accent-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff))}" +
+      ".zu-settings .zu-pet3-sleep-btn,.zu-settings .zu-pet3-bubble-play,.zu-settings .zu-pet3-quota-clear{padding:4px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));cursor:pointer;white-space:nowrap}" +
+      ".zu-settings .zu-pet3-sleep-btn:disabled,.zu-settings .zu-pet3-bubble-play:disabled,.zu-settings .zu-pet3-quota-clear:disabled,.zu-settings .zu-pet3-quota-range:disabled,.zu-settings .zu-pet3-bubble-sel:disabled,.zu-settings .zu-pet3-notify-test:disabled,.zu-settings .zu-pet3-env-query:disabled{opacity:.5;cursor:default}" +
+      ".zu-settings .zu-pet3-solostatic{position:absolute;left:12px;bottom:8px;display:flex;align-items:flex-end;gap:8px;pointer-events:none}" +
+      ".zu-settings .zu-pet3-solocv{image-rendering:pixelated}" +
+      ".zu-settings .zu-pet3-solo-note{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
+      ".zu-settings .zu-pet3-cat{display:flex;flex-wrap:wrap;gap:6px;align-items:center;flex:1 1 100%;padding:2px 0}" +
+      ".zu-settings .zu-pet3-catname{flex:0 0 52px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
+      /* 互动设置 pane：宽区（容器 ≥680px）双列、窄区单列；低频子项 details 折叠 */
+      ".zu-settings .zu-pet3-paneset{container-type:inline-size;container-name:zu-pet3set}" +
+      ".zu-settings .zu-pet3-scard{margin:0 0 12px;padding:12px;display:flex;flex-direction:column;gap:10px}" +
+      ".zu-settings .zu-pet3-sec{display:flex;align-items:baseline;gap:8px}" +
+      ".zu-settings .zu-pet3-rows{border-top:0;padding-top:0}" +
+      "@container (min-width:680px){.zu-settings .zu-pet3-rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 16px;align-items:start}}" +
+      ".zu-settings .zu-pet3-row{display:flex;align-items:flex-start;gap:8px;padding:4px 0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));cursor:pointer}" +
+      ".zu-settings .zu-pet3-row>input[type=checkbox],.zu-settings .zu-pet3-row>select,.zu-settings .zu-pet3-row>input[type=range]{flex:0 0 auto}" +
+      ".zu-settings .zu-pet3-row>select{max-width:200px;padding:4px 8px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit}" +
+      ".zu-settings .zu-pet3-row>select.zu-pet3-modelsel{max-width:min(100%,280px)}" +
+      ".zu-settings .zu-pet3-row>input[type=range]{flex:1 1 90px;min-width:0;accent-color:var(--zu-ui-c-accent,var(--color-brand,#57c7ff))}" +
+      ".zu-settings .zu-pet3-row span{flex:1 1 auto;min-width:0;display:grid;gap:2px}" +
+      ".zu-settings .zu-pet3-row em{font-style:normal;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
+      /* v592 行为配置数值滑块的实时读数（标题行内，tabular 数字） */
+      ".zu-settings .zu-pet3-row span.zu-pet3-t{display:block;min-width:0}" +
+      ".zu-settings .zu-pet3-val{font-weight:600;font-variant-numeric:tabular-nums;color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));margin-right:4px}" +
+      ".zu-settings .zu-pet3-det{border-top:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));padding-top:8px}" +
+      ".zu-settings .zu-pet3-det summary{cursor:pointer;padding:4px 0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+      ".zu-settings .zu-pet3-detbody{display:flex;flex-direction:column;gap:2px;padding:4px 0 8px;min-width:0}" +
+      ".zu-settings .zu-pet3-inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));min-width:0}" +
+      ".zu-settings .zu-pet3-inline select{max-width:180px;padding:4px 8px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit}" +
+      ".zu-settings .zu-pet3-notify-test,.zu-settings .zu-pet3-env-query{padding:4px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));cursor:pointer;white-space:nowrap}" +
+      ".zu-settings .zu-pet3-hint,.zu-settings .zu-pet3-notify-status,.zu-settings .zu-pet3-env-status,.zu-settings .zu-pet3-chat-status{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}.zu-settings .zu-pet3-hint[hidden]{display:none}" +
+      /* v594 天气隐私面板（05-pet-env-ui 挂在 .zu-pet3-env-host 里的 .zu-pet3-env）：此前只有回退行有样式，完整面板按浏览器
+         缺省渲染——「查询」「取消」粘成一串小字、候选地点挤在一行、查完看不到天气。行式布局 + 药丸按钮，Token 包装写法同上。 */
+      ".zu-settings .zu-pet3-env{display:flex;flex-direction:column;gap:2px;min-width:0;padding:6px 0 2px}" +
+      ".zu-settings .zu-pet3-env-head{font-weight:600;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5))}" +
+      ".zu-settings .zu-pet3-env-note{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));line-height:1.5;overflow-wrap:anywhere}" +
+      ".zu-settings .zu-pet3-env-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;padding:4px 0;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+      ".zu-settings label.zu-pet3-env-row{cursor:pointer}" +
+      ".zu-settings .zu-pet3-env-row>input{flex:0 0 auto;margin:0}" +
+      ".zu-settings .zu-pet3-env-cityrow>input[type=text]{flex:1 1 160px;min-width:0;min-height:30px;margin:0;padding:5px 10px;border:1px solid var(--zu-ui-c-border,var(--color-border,#666));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background-color:var(--zu-ui-c-input,var(--color-input,transparent));color:var(--zu-ui-c-text,var(--color-foreground,inherit));font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px))}" +
+      ".zu-settings .zu-pet3-env-btn{padding:4px 12px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));cursor:pointer;white-space:nowrap}" +
+      ".zu-settings .zu-pet3-env-btn:disabled{opacity:.5;cursor:default}" +
+      ".zu-settings .zu-pet3-env>.zu-pet3-env-btn{align-self:flex-start}" +
+      ".zu-settings .zu-pet3-env-cands{display:flex;flex-wrap:wrap;gap:6px;padding:4px 0}" +
+      ".zu-settings .zu-pet3-env-cands:empty{display:none}" +
+      ".zu-settings .zu-pet3-env-cands-title{flex:1 1 100%;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
+      ".zu-settings .zu-pet3-env-cand{padding:4px 10px;border-radius:999px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:transparent;color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));cursor:pointer;white-space:nowrap}" +
+      ".zu-settings .zu-pet3-env-view{display:flex;flex-direction:column;gap:2px;padding:6px 0 2px}" +
+      ".zu-settings .zu-pet3-env-view:empty{display:none}" +
+      ".zu-settings .zu-pet3-env-view-title{font-weight:600;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));overflow-wrap:anywhere}" +
+      ".zu-settings .zu-pet3-env-view-line{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
+      ".zu-settings .zu-pet3-env-attr{padding-top:4px;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px))}" +
+      ".zu-settings .zu-pet3-env .zu-pet3-env-status{padding:2px 0}" +
+      /* v591「发送测试通知」临时让位：面板与遮罩只隐藏不可见，保持打开态（分区/Tab/滚动不动），摘类即原样回来 */
+      ".zu-settings.zu-pet3-peek,.zu-settings-backdrop.zu-pet3-peek{visibility:hidden}" +
+      /* 右键菜单（body 级单例根 .zu-pet3-menu）：标题+副标题、单一滚动区、disabled+reason、子菜单 flyout */
+      ".zu-pet3-menu{position:fixed;z-index:var(--zu-ui-z-modal,2147483647);display:flex;flex-direction:column;min-width:180px;max-width:320px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-lg,var(--radius-lg,0.5rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));box-shadow:var(--zu-ui-sh-panel,inset 0 1px 0 rgba(255,255,255,.05),0 4px 14px rgba(0,0,0,.38));font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:var(--ui-font-size,14px);-webkit-app-region:no-drag}" +
+      ".zu-pet3-menu-head{display:flex;flex-direction:column;gap:2px;padding:8px 12px;border-bottom:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a))}" +
+      ".zu-pet3-menu-title{font-weight:600;overflow-wrap:anywhere}" +
+      ".zu-pet3-menu-sub{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
+      /* 滚动条只在滚动时显示（v590，specs/smart-pet-center-ui.md §7）：空闲滑块/轨道透明，.zu-pet3-scrolling
+       * 由 05-pet-menu-ui 在 scroll 时加在滚动区上；只写标准属性，不写 ::-webkit-scrollbar（会把 macOS 悬浮滚动条变成常驻占位条） */
+      ".zu-pet3-menu-list{display:flex;flex-direction:column;gap:1px;padding:4px;max-height:min(320px,calc(100vh - 64px));overflow:auto;scrollbar-width:thin;scrollbar-color:transparent transparent}" +
+      ".zu-pet3-scrolling{scrollbar-color:var(--zu-ui-c-border,var(--color-border,rgba(128,128,128,.45))) transparent}" +
+      ".zu-pet3-menu-item{display:flex;align-items:center;gap:8px;padding:6px 10px;border:none;border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:transparent;color:inherit;font:inherit;font-size:var(--zu-ui-fs-sm,calc(var(--ui-font-size,14px) - 2px));text-align:left;cursor:pointer;white-space:nowrap}" +
+      ".zu-pet3-menu-item:hover,.zu-pet3-menu-item:focus-visible{background:var(--zu-ui-c-surface-active,var(--color-menu-hover,#363636));outline:none}" +
+      ".zu-pet3-menu-item[aria-disabled=\"true\"]{opacity:.45;cursor:default}.zu-pet3-menu-item[aria-disabled=\"true\"]:hover{background:transparent}" +
+      ".zu-pet3-menu-item.zu-pet3-danger{color:var(--zu-ui-c-danger,var(--color-destructive,#ff5c77))}" +
+      ".zu-pet3-menu-item.zu-pet3-haschild::after{content:\"›\";margin-left:auto;color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999))}" +
+      ".zu-pet3-menu-sep{height:1px;margin:4px 8px;background:var(--zu-ui-c-border,var(--color-border,#ffffff1a))}" +
+      ".zu-pet3-sub{position:fixed;z-index:var(--zu-ui-z-modal,2147483647);display:flex;flex-direction:column;gap:1px;padding:4px;min-width:150px;max-width:280px;max-height:min(280px,calc(100vh - 64px));overflow:auto;scrollbar-width:thin;scrollbar-color:transparent transparent;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-lg,var(--radius-lg,0.5rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));box-shadow:var(--zu-ui-sh-panel,inset 0 1px 0 rgba(255,255,255,.05),0 4px 14px rgba(0,0,0,.38));font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:var(--ui-font-size,14px);-webkit-app-region:no-drag}" +
+      /* 轻对话框（详情/人设/睡姿，body 级单例根 .zu-pet3-dlg） */
+      ".zu-pet3-dlg{position:fixed;inset:0;z-index:var(--zu-ui-z-modal,2147483647);display:flex;align-items:center;justify-content:center;padding:16px;background:color-mix(in srgb,var(--zu-ui-c-bg,var(--color-background,#111)) 45%,transparent);font-family:var(--font-sans,system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:var(--ui-font-size,14px);color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));-webkit-app-region:no-drag}" +
+      ".zu-pet3-dlgcard{width:min(380px,calc(100vw - 24px));max-height:min(520px,calc(100vh - 32px));display:flex;flex-direction:column;gap:10px;box-sizing:border-box;padding:14px;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-xl,var(--radius-xl,0.75rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));box-shadow:var(--zu-ui-sh-panel,inset 0 1px 0 rgba(255,255,255,.05),0 4px 14px rgba(0,0,0,.38));overflow:auto}" +
+      ".zu-pet3-dlghead{display:flex;align-items:center;gap:8px}" +
+      ".zu-pet3-dlgx{margin-left:auto;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));cursor:pointer}" +
+      ".zu-pet3-dlgnote{color:var(--zu-ui-c-text-subtle,var(--color-foreground-subtle,#999));font-size:var(--zu-ui-fs-xs,calc(var(--ui-font-size,14px) - 4px));overflow-wrap:anywhere}" +
+      ".zu-pet3-dlgta{min-height:90px;resize:vertical;padding:8px 10px;border:1px solid var(--zu-ui-c-input-border,var(--color-input-border,rgba(255,255,255,.14)));border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));background:var(--zu-ui-c-input,var(--color-input,rgba(255,255,255,.12)));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit}" +
+      ".zu-pet3-dlgfoot{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}" +
+      ".zu-pet3-dlgbtn{padding:6px 12px;border-radius:var(--zu-ui-r-md,var(--radius-md,0.375rem));border:1px solid var(--zu-ui-c-border,var(--color-border,#ffffff1a));background:var(--zu-ui-c-surface,var(--color-card,#2b2b2b));color:var(--zu-ui-c-text,var(--color-foreground,#f5f5f5));font:inherit;cursor:pointer}" +
+      ".zu-pet3-dlgbtn.zu-pet3-primary{background:var(--zu-ui-c-primary,var(--color-primary,#fff));color:var(--zu-ui-c-on-primary,var(--color-primary-foreground,#111));border-color:transparent}" +
+      /* 宠物聊天浮窗（body 级单例根 .zu-pet3-chat，specs/smart-pet-env-chat.md）：与 body 级浮层组同权的 no-drag（分片自带内联兜底，这里是登记面的对称） */
+      ".zu-pet3-chat,.zu-pet3-chat *{-webkit-app-region:no-drag}" +
       ".zu-settings .zu-ec-grant{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}.zu-settings .zu-ec-grant-state{min-width:0;overflow-wrap:anywhere}" +
       /* 「管理或撤销授权」是状态行的伴随操作，不该用表单大按钮的方框：改成轻量文字链接，与 .zu-notes-lnk 同款 */
       /* 宿主 --color-brand 在部分主题是白色，链接会与旁边状态文字撞色；继承前景色，靠下划线与 hover 区分 */
@@ -2924,14 +3062,56 @@
       (typeof zuRotatorSectionHtml === "function" ? zuRotatorSectionHtml(secOpen("rotator") === "") : "") +
       '<section class="zu-settings-section" data-sec="mascot"' + secHiddenAttr("mascot") + '><div class="zu-mascot-heading"><div class="cap">' + L("像素伙伴", "Pixel mascot") + '</div>' +
       '<button type="button" class="zu-mascot-guide zu-mascot-preset-btn">' + L("怎么和宠物互动？ ↗", "How to interact with pets ↗") + '</button></div>' +
-      '<div class="zu-settings-card">' +
-      '<div class="zu-mascot-roster-grid">' +
-      '<button type="button" class="zu-mascot-card" data-roster="g" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="g"></span>' + L("GLM 小智", "GLM Xiaozhi") + '</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
-      '<button type="button" class="zu-mascot-card" data-roster="c" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="c"></span>Claude 蟹</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
-      '<button type="button" class="zu-mascot-card" data-roster="k" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="k"></span>Gemini 猫</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
-      '<button type="button" class="zu-mascot-card" data-roster="d" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="d"></span>GPT 白龙</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
-      '<button type="button" class="zu-mascot-card" data-roster="w" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="w"></span>DeepSeek 蓝鲸</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
-      '<button type="button" class="zu-mascot-card" data-roster="m" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="m"></span>' + L("迷你小蟹角", "Mini Crabs") + '</span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      /* v574 Pet 3.0 三 Tab 紧凑设置中心（specs/smart-pet-center-ui.md）：Tab 条 + 管理/预览/互动设置三 pane。
+       * 行为全在 05-pet-center-ui.js（zuPetCenter：Tab 内存态、列表搜索/筛选/分页、单宠预览、行为配置回填）；
+       * 本分片承载静态骨架与文案（随语言重建）。预览只在活动 Tab（离开/关闭/语言重建立即释放，
+       * zuMascotStopPreview 归还样式表）；「我的宠物」按新规格置顶（原 v555 顺序随之调整）。
+       * 旧锚点类名（.zu-pet-* / .zu-mascot-*）全部保留，09 委托与 05-pet-library-ui 回填契约不变。 */
+      '<div class="zu-pet3-root">' +
+      '<div class="zu-pet3-tabs" role="tablist">' +
+      '<button type="button" class="zu-pet3-tab" data-pane="manage" aria-selected="true" aria-controls="zu-pet3-pane-manage">' + L("宠物管理", "Manage pets") + '</button>' +
+      '<button type="button" class="zu-pet3-tab" data-pane="preview" aria-selected="false" aria-controls="zu-pet3-pane-preview">' + L("动画预览", "Animations") + '</button>' +
+      '<button type="button" class="zu-pet3-tab" data-pane="settings" aria-selected="false" aria-controls="zu-pet3-pane-settings">' + L("互动设置", "Interaction") + '</button></div>' +
+      '<div class="zu-pet3-pane" data-pane="manage" id="zu-pet3-pane-manage">' +
+      '<div class="zu-settings-card zu-pet-card zu-pet3-petcard" hidden>' +
+      '<div class="zu-pet-head"><span class="zu-pet-title">' + L("我的宠物", "My pets") + '</span>' +
+      '<span class="zu-pet-count"></span>' +
+      '<button type="button" class="zu-pet-add">' + (typeof zuIcon === "function" ? zuIcon("plus", 14) : "") + L("添加宠物", "Add a pet") + '</button></div>' +
+      '<div class="zu-pet-status" role="status" aria-live="polite"></div>' +
+      /* v558 内置宠横幅：外壳静态 hidden，由 05-pet-library-ui 按「在库未启用且未关闭」回填（种子幂等/关闭语义不变） */
+      '<div class="zu-pet-builtin" hidden><span class="zu-pet-builtin-text">' +
+      L("内置宠物「", "Built-in pet \u201c") + '<span class="zu-pet-builtin-name"></span>' +
+      L("」已就绪，一键启用。", "\u201d is ready \u2014 enable it with one click.") + '</span>' +
+      '<button type="button" class="zu-pet-builtin-on">' + L("一键启用", "Enable") + '</button>' +
+      '<button type="button" class="zu-pet-builtin-x" aria-label="' + L("知道了", "Dismiss") + '">' +
+      (typeof zuIcon === "function" ? zuIcon("x", 12) : "") + '</button></div>' +
+      '<div class="zu-pet3-toolbar">' +
+      '<input type="text" class="zu-pet3-search" spellcheck="false" placeholder="' + L("搜索宠物名或 ID", "Search pets by name or ID") + '" aria-label="' + L("搜索宠物名或 ID", "Search pets by name or ID") + '">' +
+      '<select class="zu-pet3-filter" aria-label="' + L("筛选宠物", "Filter pets") + '">' +
+      '<option value="all">' + L("全部", "All") + '</option>' +
+      '<option value="active">' + L("上场", "Active") + '</option>' +
+      '<option value="rest">' + L("休息", "Resting") + '</option>' +
+      '<option value="v1">V1</option>' +
+      '<option value="v2">V2</option></select></div>' +
+      '<div class="zu-pet-list"></div>' +
+      '<div class="zu-pet3-filtered-empty" hidden>' + L("没有匹配的宠物。", "No pets match the filter.") + '</div>' +
+      '<div class="zu-pet3-pager" hidden>' +
+      '<button type="button" class="zu-pet3-pg-prev" aria-label="' + L("上一页", "Previous page") + '">‹</button>' +
+      '<span class="zu-pet3-pageinfo"></span>' +
+      '<button type="button" class="zu-pet3-pg-next" aria-label="' + L("下一页", "Next page") + '">›</button></div>' +
+      '<div class="zu-pet-empty" hidden>' + L("还没有宠物。粘贴安装命令在线安装，或导入本地 ZIP。", "No pets yet. Install online with an install command, or import a local ZIP.") + '</div>' +
+      '<div class="zu-pet-note">' + L("素材只保存在本机，不会上传。", "Assets stay on this machine. Nothing is uploaded.") + '</div></div>' +
+      /* 经典伙伴：素材库之后的紧凑行式整卡按钮（34–38px，色点+名称+末端状态），锚点与 aria 契约不变；
+       * 列数按内容宽容器查询（≥900px 6 列 / 540–899 3 列 / 320–539 2 列 / <320 1 列），无 5+1 */
+      '<div class="zu-settings-card zu-pet3-classic-card">' +
+      '<div class="zu-pet3-classic-head"><strong>' + L("经典伙伴", "Classic pets") + '</strong><span class="zu-pet3-actor-total"></span></div>' +
+      '<div class="zu-mascot-roster-grid zu-pet3-classic-grid">' +
+      '<button type="button" class="zu-mascot-card zu-pet3-classic" data-roster="g" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="g"></span><span class="zu-pet3-cname">' + L("GLM 小智", "GLM Xiaozhi") + '</span></span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      '<button type="button" class="zu-mascot-card zu-pet3-classic" data-roster="c" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="c"></span><span class="zu-pet3-cname">Claude 蟹</span></span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      '<button type="button" class="zu-mascot-card zu-pet3-classic" data-roster="k" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="k"></span><span class="zu-pet3-cname">' + L("Gemini 猫", "Gemini Cat") + '</span></span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      '<button type="button" class="zu-mascot-card zu-pet3-classic" data-roster="d" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="d"></span><span class="zu-pet3-cname">' + L("GPT 白龙", "GPT White Dragon") + '</span></span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      '<button type="button" class="zu-mascot-card zu-pet3-classic" data-roster="w" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="w"></span><span class="zu-pet3-cname">' + L("DeepSeek 蓝鲸", "DeepSeek Whale") + '</span></span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
+      '<button type="button" class="zu-mascot-card zu-pet3-classic" data-roster="m" aria-pressed="false"><span class="zu-mascot-card-title"><span class="zu-mascot-dot" data-dot="m"></span><span class="zu-pet3-cname">' + L("迷你小蟹角", "Mini Crabs") + '</span></span><span class="zu-mascot-pill">' + L("休息中", "Resting") + '</span></button>' +
       '</div>' +
       '<div class="zu-mascot-presets">' +
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="duo" aria-pressed="false">' + L("双宠经典", "Duo") + '</button>' +
@@ -2939,74 +3119,73 @@
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="quad_crabs" aria-pressed="false">' + L("四宠+三蟹", "4 Pets + 3 Crabs") + '</button>' +
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="five_crabs" aria-pressed="false">' + L("五宠+三蟹", "5 Pets + 3 Crabs") + '</button>' +
       '<button type="button" class="zu-mascot-preset-btn" data-mpreset="off" aria-pressed="true">' + L("全员休息", "All Off") + '</button>' +
-      '</div>' +
-      settingRow('<input type="checkbox" class="zu-mascot-habitat-enable">', L("显示昼夜像素摆件", "Show day/night habitat prop"), L("在输入卡片顶缘最右侧随时间展示 11 款昼夜像素摆件（台灯、灯笼、烛火、篝火、水晶、星光罐、仙人掌、沙漏、热咖啡、书堆、黑胶唱片），单击摆件可切换款式。默认开启。", "Displays 11 time-of-day pixel habitat props on the right edge (lamp, lantern, candle, campfire, crystal, star jar, cactus, hourglass, coffee, books, vinyl). Click the prop to cycle styles. On by default.")) +
-      '</div>' +
+      '</div></div></div>' +
+      '<div class="zu-pet3-pane" data-pane="preview" id="zu-pet3-pane-preview" hidden>' +
       '<div class="zu-settings-card">' +
-      '<div class="zu-layout-head"><strong>' + L("全状态实时预览", "Live state preview") + '</strong></div>' +
-      '<div class="pnote">' + L("点击下方按钮预览当前宠物配置的所有状态动画，也可在预览框中轻戳左右、快速 4 连击挠痒痒（6 连击会生气）、拖拽叠成 5 层高塔（≥3 层触发 Gemini 猫专属彩虹极光；快速 4 连击 GLM 小智触发专属代码星光）。专属按钮只展示对应宠物的效果；白龙喷火为白龙的随机彩蛋。输入 /plan /goal /learn /compact /team 可触发道具。", "Click any state below to preview, or poke left/right, 4-click tickle (6-click angry), drag to stack up to 5 tiers (3+ triggers Gemini Cat’s exclusive aura; 4-click GLM Xiaozhi for its exclusive code sparkles). Exclusive buttons show effects for the named pet; Dragon flame is a random Dragon easter egg. Type /plan /goal /learn /compact /team for props.") + '</div>' +
+      '<div class="zu-layout-head"><strong>' + L("动画预览", "Animation preview") + '</strong></div>' +
+      '<div class="pnote">' + L("点击姿态按钮预览当前配置的状态动画；可轻戳左右、4 连击挠痒痒（6 连击生气）、拖拽叠 5 层塔（≥3 层触发 Gemini 猫彩虹极光；4 连击 GLM 小智代码星光）。专属按钮只展示对应宠物效果。", "Click a pose to preview it; poke left/right, 4-click to tickle (6-click angry), drag to stack up to 5 tiers (3+ triggers the Gemini aura; 4 clicks give GLM its code sparkles). Exclusive buttons show that pet only.") + '</div>' +
+      '<div class="zu-pet3-prevrow"><span class="zu-pet3-simnote">' + L("以下均为模拟：预览不发真实通知/天气/余额刷新/模型请求，也不保存位置。", "Everything below is simulated: no real notifications, weather, quota refresh, or model calls; nothing is saved.") + '</span></div>' +
+      '<div class="zu-pet3-prevrow"><label class="zu-pet3-prevlab"><span>' + L("预览对象", "Preview target") + '</span><select class="zu-pet3-solo-sel" aria-label="' + L("预览对象", "Preview target") + '"></select></label></div>' +
       '<div class="zu-mascot-preview-stage" aria-label="' + L("像素伙伴预览舞台", "Pixel mascot preview stage") + '"></div>' +
+      '<div class="zu-pet3-prevrow"><span class="zu-pet3-fixlab">' + L("余额六档", "Quota tiers") + '</span>' +
+      '<input type="range" class="zu-pet3-quota-range" min="0" max="100" step="5" value="0" aria-label="' + L("余额已用百分比（模拟）", "Used quota percent (simulated)") + '">' +
+      '<button type="button" class="zu-pet3-quota-clear">' + L("清除", "Clear") + '</button>' +
+      '<span class="zu-pet3-fixlab">' + L("睡眠模拟", "Sleep simulate") + '</span>' +
+      '<button type="button" class="zu-pet3-sleep-btn" data-sleep="enter">' + L("入睡", "Fall asleep") + '</button>' +
+      '<button type="button" class="zu-pet3-sleep-btn" data-sleep="loop">' + L("睡中", "Asleep") + '</button>' +
+      '<button type="button" class="zu-pet3-sleep-btn" data-sleep="exit">' + L("醒来", "Wake") + '</button></div>' +
+      '<div class="zu-pet3-prevrow"><span class="zu-pet3-fixlab">' + L("气泡样例", "Bubble sample") + '</span>' +
+      '<select class="zu-pet3-bubble-sel" aria-label="' + L("气泡种类（模拟）", "Bubble kind (simulated)") + '">' +
+      '<option value="work">' + L("工作", "Work") + '</option>' +
+      '<option value="waiting">' + L("等待", "Waiting") + '</option>' +
+      '<option value="success">' + L("成功", "Success") + '</option>' +
+      '<option value="error">' + L("出错", "Error") + '</option>' +
+      '<option value="manual">' + L("碎碎念", "Whisper") + '</option>' +
+      '<option value="lowQuota">' + L("低余额", "Low quota") + '</option>' +
+      '<option value="weather">' + L("天气", "Weather") + '</option>' +
+      '<option value="click">' + L("点击", "Click") + '</option></select>' +
+      '<button type="button" class="zu-pet3-bubble-play">' + L("冒个泡（模拟）", "Show bubble (simulated)") + '</button></div>' +
       '<div class="zu-mascot-pose-grid">' +
+      /* 姿态按分类分组（data-pose 值逐字保留，每个旧动作都可达）；余额为 fixture 行（上方滑块），无原生姿态 */
+      '<div class="zu-pet3-cat" data-zu-pet3-cat="daily"><span class="zu-pet3-catname">' + L("日常", "Daily") + '</span>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="idle" aria-pressed="true">' + L("待机呼吸", "Idle") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="idle-look" aria-pressed="false">' + L("左顾右盼", "Look around") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="idle-wave" aria-pressed="false">' + L("举钳打招呼", "Wave") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="idle-laptop" aria-pressed="false">' + L("抱本本敲代码", "Laptop") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="walk" aria-pressed="false">' + L("水平漫步巡逻", "Walk patrol") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="walk" aria-pressed="false">' + L("水平漫步巡逻", "Walk patrol") + '</button></div>' +
+      '<div class="zu-pet3-cat" data-zu-pet3-cat="work"><span class="zu-pet3-catname">' + L("工作", "Work") + '</span>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="thinking" aria-pressed="false">' + L("托腮思考", "Thinking") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="typing" aria-pressed="false">' + L("飞速打字", "Typing") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="building" aria-pressed="false">' + L("搞建设", "Building") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="compacting" aria-pressed="false">' + L("打包整理", "Compacting") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="compacting" aria-pressed="false">' + L("打包整理", "Compacting") + '</button></div>' +
+      '<div class="zu-pet3-cat" data-zu-pet3-cat="interactive"><span class="zu-pet3-catname">' + L("互动", "Play") + '</span>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="music" aria-pressed="false">' + L("戴耳机听歌", "Music") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="conducting" aria-pressed="false">' + L("挥指挥棒", "Conducting") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="happy" aria-pressed="false">' + L("撒花庆祝", "Happy") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="glmCode" aria-pressed="false">' + L("代码星光（GLM 小智专属）", "Code sparkles (GLM Xiaozhi only)") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="chroma" aria-pressed="false">' + L("彩虹极光（Gemini 猫专属）", "Chroma aura (Gemini Cat only)") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="dragonFlame" aria-pressed="false">' + L("喷火（GPT 白龙专属）", "Flame (GPT White Dragon only)") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="chaseDot" aria-pressed="false">' + L("追激光红点", "Chase laser dot") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="angry" aria-pressed="false">' + L("连续戳生气", "Angry") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="slashPlan" aria-pressed="false">' + L("蓝图 (/plan)", "Blueprint (/plan)") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="slashLearnBulb" aria-pressed="false">' + L("亮灯泡 (/learn)", "Idea bulb (/learn)") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="slashTeam" aria-pressed="false">' + L("举旗 (/team)", "Team flag (/team)") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="peek" aria-pressed="false">' + L("探头偷看", "Peek") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="notification" aria-pressed="false">' + L("来新消息", "Notification") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="error" aria-pressed="false">' + L("报错慌张", "Error") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="sleeping" aria-pressed="false">' + L("60s 空闲打盹", "Sleeping (Zzz)") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="waking" aria-pressed="false">' + L("睡醒伸懒腰", "Waking") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="poke-left" aria-pressed="false">' + L("轻戳左边", "Poke left") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="poke-right" aria-pressed="false">' + L("轻戳右边", "Poke right") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="tickle" aria-pressed="false">' + L("疯狂挠痒痒", "Tickle") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="angry" aria-pressed="false">' + L("连续戳生气", "Angry") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="chaseDot" aria-pressed="false">' + L("追激光红点", "Chase laser dot") + '</button>' +
       '<button type="button" class="zu-mascot-pose-btn" data-pose="drag" aria-pressed="false">' + L("拎起悬空晃", "Drag dangle") + '</button>' +
-      '<button type="button" class="zu-mascot-pose-btn" data-pose="squash" aria-pressed="false">' + L("落地挤压回弹", "Landing squash") + '</button>' +
-      '</div></div>' +
-      /* v555 起「我的宠物」卡移至「全状态实时预览」卡之后（用户指定顺序）：与主卡、预览卡同级，
-       * 外壳静态、hidden 直到 05-pet-library-ui 的 zuPetLibSyncPanel 判 supported=true；动态内容全部由该分片回填 */
-      /* v554 宠物库「我的宠物」卡：外壳静态、hidden 直到 05-pet-library-ui 的 zuPetLibSyncPanel 判 supported=true；
-       * 动态内容（计数/条目列表/控件值态/aria/状态区文本）全部由该分片回填，卡片文案随 buildPanel 语言重建 */
-      '<div class="zu-settings-card zu-pet-card" hidden>' +
-      '<div class="zu-pet-head"><span class="zu-pet-title">' + L("我的宠物", "My pets") + '</span>' +
-      '<span class="zu-pet-count"></span>' +
-      '<button type="button" class="zu-pet-add">' + (typeof zuIcon === "function" ? zuIcon("plus", 14) : "") + L("添加宠物", "Add a pet") + '</button></div>' +
-      '<div class="zu-pet-status" role="status" aria-live="polite"></div>' +
-      /* v558 内置宠横幅：外壳静态 hidden，由 05-pet-library-ui 按「在库未启用且未关闭」回填 */
-      '<div class="zu-pet-builtin" hidden><span class="zu-pet-builtin-text">' +
-      L("内置宠物「", "Built-in pet \u201c") + '<span class="zu-pet-builtin-name"></span>' +
-      L("」已就绪，一键启用。", "\u201d is ready \u2014 enable it with one click.") + '</span>' +
-      '<button type="button" class="zu-pet-builtin-on">' + L("一键启用", "Enable") + '</button>' +
-      '<button type="button" class="zu-pet-builtin-x" aria-label="' + L("知道了", "Dismiss") + '">' +
-      (typeof zuIcon === "function" ? zuIcon("x", 12) : "") + '</button></div>' +
-      '<div class="zu-pet-list"></div>' +
-      '<div class="zu-pet-empty" hidden>' + L("还没有宠物。粘贴安装命令在线安装，或导入本地 ZIP。", "No pets yet. Install online with an install command, or import a local ZIP.") + '</div>' +
-      '<div class="zu-pet-ctl">' +
-      '<div class="zu-pet-ctl-row"><span>' + L("停放位置", "Placement") + '</span><span class="zu-pet-seg">' +
-      '<button type="button" class="zu-pet-seg-btn" data-placement="composer" aria-pressed="true">' + L("输入框舞台", "Composer stage") + '</button>' +
-      '<button type="button" class="zu-pet-seg-btn" data-placement="free" aria-pressed="false">' + L("窗口内自由停放", "Free roaming in window") + '</button></span></div>' +
-      '<label class="zu-pet-ctl-row"><span>' + L("尺寸", "Size") + '</span><input type="range" class="zu-pet-range" data-ctl="scale" min="50" max="150" step="5" value="100" aria-label="' + L("尺寸", "Size") + '"><span class="zu-pet-val">100%</span></label>' +
-      '<label class="zu-pet-ctl-row"><span>' + L("打招呼", "Greeting wave") + '</span><input type="checkbox" class="zu-pet-chk" data-ctl="hover" checked></label>' +
-      '<label class="zu-pet-ctl-row"><span>' + L("环视", "Look around") + '</span><input type="checkbox" class="zu-pet-chk" data-ctl="look" checked><input type="range" class="zu-pet-range" data-ctl="radius" min="100" max="500" step="10" value="220" aria-label="' + L("环视半径", "Look radius") + '"><span class="zu-pet-val">220px</span></label>' +
-      '<div class="zu-pet-looknote" hidden>' + L("环视仅 V2 图集可用。", "Look around needs a V2 spritesheet.") + '</div>' +
-      '<button type="button" class="zu-pet-reset">' + L("重置位置", "Reset placement") + '</button></div>' +
-      '<div class="zu-pet-note">' + L("素材只保存在本机，不会上传。", "Assets stay on this machine. Nothing is uploaded.") + '</div></div>' +
-      '</section>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="squash" aria-pressed="false">' + L("落地挤压回弹", "Landing squash") + '</button></div>' +
+      '<div class="zu-pet3-cat" data-zu-pet3-cat="sleep"><span class="zu-pet3-catname">' + L("睡眠", "Sleep") + '</span>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="sleeping" aria-pressed="false">' + L("60s 空闲打盹", "Sleeping (Zzz)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="waking" aria-pressed="false">' + L("睡醒伸懒腰", "Waking") + '</button></div>' +
+      '<div class="zu-pet3-cat" data-zu-pet3-cat="exclusive"><span class="zu-pet3-catname">' + L("专属", "Exclusive") + '</span>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="glmCode" aria-pressed="false">' + L("代码星光（GLM 小智专属）", "Code sparkles (GLM Xiaozhi only)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="chroma" aria-pressed="false">' + L("彩虹极光（Gemini 猫专属）", "Chroma aura (Gemini Cat only)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="dragonFlame" aria-pressed="false">' + L("喷火（GPT 白龙专属）", "Flame (GPT White Dragon only)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="slashPlan" aria-pressed="false">' + L("蓝图 (/plan)", "Blueprint (/plan)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="slashLearnBulb" aria-pressed="false">' + L("亮灯泡 (/learn)", "Idea bulb (/learn)") + '</button>' +
+      '<button type="button" class="zu-mascot-pose-btn" data-pose="slashTeam" aria-pressed="false">' + L("举旗 (/team)", "Team flag (/team)") + '</button></div>' +
+      '</div></div></div>' +
+      '<div class="zu-pet3-pane zu-pet3-paneset" data-pane="settings" id="zu-pet3-pane-settings" hidden>' +
+      (typeof zuPetCenterSettingsHtml === "function" ? zuPetCenterSettingsHtml() : "") +
+      '</div></div></section>' +
       '<section class="zu-settings-section" data-sec="enhance-provider"' + secHiddenAttr("enhance-provider") + '><div class="cap">' + L("提示词增强", "Prompt enhancement") + '</div>' +
       '<div class="zu-settings-card">' +
       settingRow('<input type="checkbox" class="zu-enhance-toggle">', L("增强提示词按钮", "Prompt enhance button"), typeof mobileMode !== "undefined" && mobileMode
@@ -3266,6 +3445,7 @@
     }
     function closeSettings(restoreFocus) {
       if (typeof zuAccountHubSecStop === "function") zuAccountHubSecStop();
+      if (typeof zuPetCenter !== "undefined" && zuPetCenter && typeof zuPetCenter.endPeek === "function") { try { zuPetCenter.endPeek(); } catch (ePcPeek) { } }   /* v591：关设置即结束「发送测试通知」的临时让位 */
       if (typeof epTest !== "undefined" && epTest && epTest.id && typeof epTestStop === "function") epTestStop(L("测试已取消。", "Test cancelled."));
       panel.classList.remove("open");
       if (panel.style && panel.style.display === "none") panel.style.display = "";

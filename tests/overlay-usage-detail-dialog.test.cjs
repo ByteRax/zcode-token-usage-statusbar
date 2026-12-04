@@ -656,10 +656,10 @@ test('九处登记点齐全：ZU_UI_ROOTS / 启动自清 / no-drag / tip 外点�
   const s08 = rd(path.join(SRC, '08-instance-bridge-and-subrate.js'));
   assert.ok(s08.includes('.zu-qd-dlg,.zu-ud-dlg,.zu-sub-pop'), '#4 tip 外点弹框豁免登记');
   const s09 = rd(path.join(SRC, '09-instance-settings-and-notes.js'));
-  assert.ok(s09.includes('.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pico-ov,.zu-settings-backdrop"))'), '#5 inModal 豁免登记（v554 宠物库、v563 补项目图标选择器与设置中心遮罩）');
+  assert.ok(s09.includes('.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-pico-ov,.zu-settings-backdrop"))'), '#5 inModal 豁免登记（v554 宠物库、v563 补项目图标选择器与设置中心遮罩、Pet 3.0 右键菜单与轻对话框根）');
   const s10 = rd(path.join(SRC, '10-instance-subpanel-and-composer.js'));
   assert.ok(s10.includes('.zu-qd-dlg,.zu-ud-dlg,.zusage-upd-note-tip'), '#6 isOwnOverlay 名单登记');
-  assert.ok(s10.includes('.zu-pico-ov,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-settings-backdrop";'), '#7 OWN_LAYER_SEL 登记（v554 宠物库、v563 设置中心遮罩）');
+  assert.ok(s10.includes('.zu-pico-ov,.zu-qd-dlg,.zu-ud-dlg,.zu-pet-lib-dlg,.zu-pet3-menu,.zu-pet3-dlg,.zu-pet3-chat,.zu-settings-backdrop";'), '#7 OWN_LAYER_SEL 登记（v554 宠物库、v563 设置中心遮罩、Pet 3.0 右键菜单与轻对话框根）');
   const perf = rd(path.join(SRC, '05-perf-observe.js'));
   assert.ok(perf.includes('.zu-qd-dlg,.zu-ud-dlg,.zu-qd-entries'), '#8 性能观测自有 UI 归属登记');
   const spec = rd(path.join(ROOT, 'specs', 'ui-design-system.md'));
