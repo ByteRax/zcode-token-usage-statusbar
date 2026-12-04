@@ -135,13 +135,16 @@ function zuPetQuotaTransition(prev, view, now, opts) {
   return { events: events, state: st };
 }
 
-/* ---------- 「查看额度」明细文案（v596） ---------- */
-/* 窗口键 → 句子里用的名字与顺序（顺序同 chip：今日 / 5 小时 / 7 天 / 月 / 套餐）；未知键排在最后、键名原样。 */
-var ZU_PET_QUOTA_WIN_ORDER = ["daily", "fiveHour", "weekly", "monthly", "plan"];
+/* ---------- 「查看额度」明细文案（v600） ---------- */
+/* 窗口键 → 句子里用的名字；键的书写顺序就是 chip 的窗口顺序（今日 / 5 小时 / 7 天 / 月 / 套餐），未知键排在最后、键名原样。
+ * 顺序表从名字表派生、不另写一遍字符串：daily 等退役词包 id 是词包测试的保留字面量（tests/overlay-status-rotator 的
+ * RETIRED_PACK_IDS——退役词包 id 不得以双引号字面量出现在轮播分片范围内，注释里也不行；v600 全量回归实证），
+ * 在这里只能以对象键的形式出现。 */
 var ZU_PET_QUOTA_WIN_NAMES = {
   daily: { zh: "今日", en: "today" }, fiveHour: { zh: "5 小时窗", en: "5-hour" }, weekly: { zh: "7 天窗", en: "weekly" },
   monthly: { zh: "本月", en: "monthly" }, plan: { zh: "套餐", en: "plan" }
 };
+var ZU_PET_QUOTA_WIN_ORDER = Object.keys(ZU_PET_QUOTA_WIN_NAMES);
 var ZU_PET_QUOTA_DETAIL_MAX_WINDOWS = 3;
 
 function zuPetQuotaWinRank(key) {

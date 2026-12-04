@@ -213,7 +213,7 @@ test('runtime: manualQuery 睡眠禁用；醒着经 quota-refresh 复用既有�
   assert.equal(st.requests[0].action, 'quota-refresh');
   assert.equal(st.requests[0].extra.sourceId, 'bigmodel');
   // 冷却解除一次：50→85（档4 事件）→30（回落）→85（冷却内自动抑制 / manual 放行）
-  //（v596 起 manualQuery 自己会出一条 manual 类明细泡，这里只数 lowQuota 类的自动事件）
+  //（v600 起 manualQuery 自己会出一条 manual 类明细泡，这里只数 lowQuota 类的自动事件）
   const lowSays = (s) => s.says.filter((x) => x.kind === 'lowQuota').length;
   const st2 = makeHarness({ withBhv: true });
   st2.q.start();
@@ -231,7 +231,7 @@ test('runtime: manualQuery 睡眠禁用；醒着经 quota-refresh 复用既有�
   assert.equal(lowSays(st2), 2);
 });
 
-test('runtime: manualQuery（v596）缓存可用 → 立刻出明细泡（manual 类，带点击的舞台与宠物）并照发刷新；后续帧不重复出', () => {
+test('runtime: manualQuery（v600）缓存可用 → 立刻出明细泡（manual 类，带点击的舞台与宠物）并照发刷新；后续帧不重复出', () => {
   const st = makeHarness({ withBhv: true });
   st.q.start();
   st.onFrame(quotaFrame(23), FRAME);
@@ -249,7 +249,7 @@ test('runtime: manualQuery（v596）缓存可用 → 立刻出明细泡（manual
   assert.equal(st.says.length, 1, '刷新后的帧不重复出明细（tier 没变也不出自动泡）');
 });
 
-test('runtime: manualQuery（v596）缓存不可用 → 立刻说「暂时查不到」并挂 pending；刷新后的新帧（fetchedAt ≥ 点击）可用才再出一次明细；旧帧不消费；只消费一次', () => {
+test('runtime: manualQuery（v600）缓存不可用 → 立刻说「暂时查不到」并挂 pending；刷新后的新帧（fetchedAt ≥ 点击）可用才再出一次明细；旧帧不消费；只消费一次', () => {
   const T0 = 1800000000000;
   const st = makeHarness({ withBhv: true, now: T0 });
   st.q.start();
@@ -269,7 +269,7 @@ test('runtime: manualQuery（v596）缓存不可用 → 立刻说「暂时查不
   assert.equal(st.says.length, 2, 'pending 只消费一次');
 });
 
-test('runtime: manualQuery（v596）pending 的作废——刷新后仍不可用不再叠泡；换源作废；超过 60 秒作废；stop 清掉；来源消失后回 false', () => {
+test('runtime: manualQuery（v600）pending 的作废——刷新后仍不可用不再叠泡；换源作废；超过 60 秒作废；stop 清掉；来源消失后回 false', () => {
   const T0 = 1800000000000;
   const src = (status, fetchedAt, pct) => ({ status, stale: status !== 'ok', fetchedAt, windows: { fiveHour: { percent: pct, resetsAt: T0 + 3600000 } } });
   const bad = () => quotaFrame(50, { sources: { bigmodel: src('network_error', T0 - 60000, 50) } });
@@ -317,7 +317,7 @@ test('runtime: manualQuery（v596）pending 的作废——刷新后仍不可用
   assert.deepEqual(st.requests, [], '来源没了就不发刷新');
 });
 
-test('runtime: manualQuery（v596）英文界面出英文明细；zuPetBhv 缺席时不炸、仍回 true', () => {
+test('runtime: manualQuery（v600）英文界面出英文明细；zuPetBhv 缺席时不炸、仍回 true', () => {
   let st = makeHarness({ withBhv: true, lang: 'en' });
   st.q.start(); st.onFrame(quotaFrame(23), FRAME);
   assert.equal(st.q.manualQuery(null), true);

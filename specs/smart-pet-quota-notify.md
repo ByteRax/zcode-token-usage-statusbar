@@ -100,7 +100,7 @@
    （重置后 epoch 变化才可能再发）。
 9. 多窗口并存：每窗口独立基线独立事件（并发窗口不互相抵消、不加和）。
 
-### 1.6 `zuPetQuotaDetailText(view)` → `{ zh, en }` | null（v596）
+### 1.6 `zuPetQuotaDetailText(view)` → `{ zh, en }` | null（v600）
 
 「查看额度」的明细文案，输入是 `zuPetQuotaView` 的归一视图：
 
@@ -137,13 +137,13 @@
   `animId` 按 §1.1 `animHint`（`idle` 不发 requestAnim）。
 - **previewSet(usedPct)**：`null` 清除；数字 → 合成预览视图（`view()` 返回预览视图，事件
   **不**外发 zuPetBhv——预览 scope 隔离，预览 Tab 的气泡由 B 的预览管线经 `view()` 自取）。
-- **manualQuery(rec, actor)**（v596 起 `actor` 可选）：睡眠中（rec 非空且 `zuPetBhv.isManualAsleep(rec)` 为真）→ 不动、
+- **manualQuery(rec, actor)**（v600 起 `actor` 可选）：睡眠中（rec 非空且 `zuPetBhv.isManualAsleep(rec)` 为真）→ 不动、
   回 `false`；没有主显源（从未收到可用帧，或来源已消失——`onFrame` 的两条早退路径都清空 `sourceKey`）→ 回 `false`
   （菜单据此给「还没有可查看的套餐额度来源。」）；否则
   `pluginRequest("quota-refresh", { sourceId: <当前主显源> })`（复用既有刷新链，不新增 API），
   并记 `manualAt`；下一帧同源评估带 `manual:true`（冷却解除一次）。缓存优先、显式刷新复用既有
   限流/熔断——本分片不发明第二条查询链。
-  **点了就要看得到（v596；以前只发刷新不出泡，只有档位刚好变差才说话，用户侧就是「点了没反应」）**：
+  **点了就要看得到（v600；以前只发刷新不出泡，只有档位刚好变差才说话，用户侧就是「点了没反应」）**：
   - 缓存视图可用 → 立刻出一条 `manual` 类明细泡（`zuPetQuotaDetailText(st.view)`，挂在点击的 `rec` / `actor` 上；C 侧
     默认 10 秒、睡眠 gating 照常）；刷新结果静默更新 chip 与缓存，不重复出泡。
   - 缓存不可用 / 还没有 → 立刻出「额度暂时查不到，稍后再试。」并挂 `manualPending`：等刷新之后的那一帧（同源、
@@ -298,7 +298,7 @@ python3 zusage.py pet-events --db <path> --since-turn-rowid <n> --since-target-t
 | G05 六档边界 | §1.2 边界表 + `tests/overlay-pet-quota-core.test.cjs` 0/19.9/20/…/100/>100 |
 | G05 remaining/负金额/unknown | §1.3（remaining=100−u 补数；负金额保留原值标透支；usable=false 不落 0/100） |
 | G05 源切换/重置/并发窗口 | §1.5 规则 1/9 + §2 切源丢基线 |
-| G05 睡眠/手动刷新 | §2 manualQuery 睡眠禁用；自动泡经 C 的睡眠 gating；v596 手动查询必出可见反馈（缓存明细 / 查不到 + 补泡），`tests/overlay-pet-quota-runtime.test.cjs`「manualQuery（v596）」四条、`overlay-pet-quota-core` 明细文案两条、`overlay-mascot-behavior-wiring` 菜单接线 |
+| G05 睡眠/手动刷新 | §2 manualQuery 睡眠禁用；自动泡经 C 的睡眠 gating；v600 手动查询必出可见反馈（缓存明细 / 查不到 + 补泡），`tests/overlay-pet-quota-runtime.test.cjs`「manualQuery（v600）」四条、`overlay-pet-quota-core` 明细文案两条、`overlay-mascot-behavior-wiring` 菜单接线 |
 | G05 无新轮询/刷新频率不增长 | §2 零定时器；quota-refresh 复用既有链 |
 | G06 前台/失焦 | §4.3 规则 2–4（`windowActivity()`；聚焦只记时间戳不查询） |
 | G06 Goal 终态/等待/失败/耗尽 | §4.3 规则 6/7/8/9 |

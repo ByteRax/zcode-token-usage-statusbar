@@ -6,7 +6,7 @@
  * （zuPetBhv.cfg() 守卫，缺席用冻结默认 follow），不替用户切账号。事件经 zuPetBhv.say/requestAnim
  * 守卫外发（对方分片未合并时静默）；睡眠禁自动泡/动画的最终裁决在 C 的 say/requestAnim gating
  * （睡眠期间只 dream/wake，interfaces §7），本分片在 isManualAsleep 可确认时再自查一道。
- * 手动查询复用既有 quota-refresh 动作（不新增 API），睡眠中禁用；v596 起点了就看得到——明细泡从缓存
+ * 手动查询复用既有 quota-refresh 动作（不新增 API），睡眠中禁用；v600 起点了就看得到——明细泡从缓存
  * 立刻出，缓存不可用则说「暂时查不到」并等刷新后的那一帧补一次（明细文案是 core 的 zuPetQuotaDetailText）；
  * previewSet 供预览 Tab 合成档位视图，事件不外发（预览 scope 隔离，interfaces §0/§2）。 */
 /* 主舞台解析钩子：由 05-pixel-mascot 的 zuMascotBoot 登记为 zuMascotQuotaStageOfImpl、dispose 归还 null。
@@ -21,7 +21,7 @@ var zuPetQuota = (function () {
     tstate: null,        // zuPetQuotaTransition 的 state（切源/换纪元由 core 静默重建）
     manualAt: 0,         // 手动查询时刻；下一次同源帧消费 manual:true 后清零
     manualSource: "",
-    manualPending: false, // 手动查询时缓存不可用：等刷新后的那一帧补一次明细（v596）
+    manualPending: false, // 手动查询时缓存不可用：等刷新后的那一帧补一次明细（v600）
     manualPendingAt: 0,   // 挂 pending 的那次点击时刻（manualAt 会被下一帧消费清零，补泡判定不能依赖它）
     previewPct: null,
   };
@@ -84,7 +84,7 @@ var zuPetQuota = (function () {
     }
   }
 
-  /* 「查看额度」的明细泡（v596）：manual 类（C 侧默认 10 秒、睡眠 gating 照常）；点在谁头上就出在谁头上 */
+  /* 「查看额度」的明细泡（v600）：manual 类（C 侧默认 10 秒、睡眠 gating 照常）；点在谁头上就出在谁头上 */
   function sayManual(rec, actor, text) {
     if (!text || typeof zuPetBhv === "undefined" || !zuPetBhv || typeof zuPetBhv.say !== "function") return;
     var s = typeof L === "function" ? L(text.zh, text.en) : text.zh;
@@ -125,7 +125,7 @@ var zuPetQuota = (function () {
     var sid = pickSource(quota, frame);
     var src = sid ? sources[sid] : null;
     if (!src || typeof src !== "object") {
-      // 来源消失：连记住的主显源一起清掉，否则「查看额度」会对着不存在的源发刷新、报「查不到」而不是「没有来源」（v596）
+      // 来源消失：连记住的主显源一起清掉，否则「查看额度」会对着不存在的源发刷新、报「查不到」而不是「没有来源」（v600）
       st.view = null; st.sourceKey = ""; return;
     }
     var manual = false;
@@ -163,7 +163,7 @@ var zuPetQuota = (function () {
     },
     /* 手动查询（specs/smart-pet-quota-notify.md §2）：睡眠中禁用；复用既有 quota-refresh 动作（缓存优先、
      * 显式刷新走既有 TTL/熔断豁免），结果经下一帧 onFrame 回流并解除一次同档冷却。
-     * v596：点了就要看得到——以前只发刷新、不出泡（只有档位刚好变差才说话），用户侧就是「点了没反应」。
+     * v600：点了就要看得到——以前只发刷新、不出泡（只有档位刚好变差才说话），用户侧就是「点了没反应」。
      * 缓存里有可用明细就立刻出泡（actor = 点击的宠物）；没有就说「暂时查不到」并挂 pending 等刷新后的那一帧。 */
     manualQuery: function (rec, actor) {
       // 回执：true = 已发出刷新（明细泡已出或已挂 pending）；false = 睡眠 / 无来源 / 发送失败（调用方据此给中性提示）

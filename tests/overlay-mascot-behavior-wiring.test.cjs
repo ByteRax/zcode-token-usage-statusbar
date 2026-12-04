@@ -1279,7 +1279,7 @@ test('integration: 菜单「查看额度」无可查来源、「查询天气」�
   const onSelect = menu.__opens[menu.__opens.length - 1].onSelect;
   const lastSay = () => bhv.__calls.say[bhv.__calls.say.length - 1];
 
-  // 查看额度：manualQuery 回 false → 中性提示；回 true → 明细泡由 zuPetQuota 自己出（v596：点了就要看得到），菜单不叠第二条
+  // 查看额度：manualQuery 回 false → 中性提示；回 true → 明细泡由 zuPetQuota 自己出（v600：点了就要看得到），菜单不叠第二条
   let qRet = false;
   let qArgs = null;
   h.ctx.zuPetQuota = { manualQuery(r, a) { qArgs = { rec: r, actor: a }; return qRet; } };

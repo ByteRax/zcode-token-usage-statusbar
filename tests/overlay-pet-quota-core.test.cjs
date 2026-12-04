@@ -325,8 +325,11 @@ test('transition: 不可用视图（usable=false）不动基线不产事件；�
   assert.equal(r2.events.length, 1, '跨入未告警过的新档（3）不受同档冷却');
 });
 
-test('core: 明细文案 zuPetQuotaDetailText（v596）——窗口按 chip 顺序、百分数最多一位小数、取最高档短语、带方案名、stale 标注', () => {
+test('core: 明细文案 zuPetQuotaDetailText（v600）——窗口按 chip 顺序、百分数最多一位小数、取最高档短语、带方案名、stale 标注', () => {
   const c = loadCore();
+  // 顺序表从名字表派生（键的书写顺序 = chip 顺序）；分片里不得出现词包测试的保留字面量 "daily"（v600 全量回归实证）
+  assert.deepEqual([...c.ZU_PET_QUOTA_WIN_ORDER], ['daily', 'fiveHour', 'weekly', 'monthly', 'plan']);
+  assert.equal(SRC.indexOf('"daily"'), -1, '"daily" 是 tests/overlay-status-rotator 的保留字面量，只能以对象键出现');
   const v = c.zuPetQuotaView(SRC_OK({ monthly: WIN(40.34), fiveHour: WIN(23) }, { label: 'GLM Coding Plan' }), { now: NOW });
   let t = c.zuPetQuotaDetailText(v);
   assert.equal(t.zh, '钱袋如常：GLM Coding Plan · 5 小时窗已用 23%，本月已用 40.3%。');
@@ -346,7 +349,7 @@ test('core: 明细文案 zuPetQuotaDetailText（v596）——窗口按 chip 顺�
   assert.equal(t.en, 'Purse as usual: tokens 55% used.');
 });
 
-test('core: 明细文案 zuPetQuotaDetailText（v596）——余额类型 / 币种 / 透支；不可用、未知类型、空视图回 null', () => {
+test('core: 明细文案 zuPetQuotaDetailText（v600）——余额类型 / 币种 / 透支；不可用、未知类型、空视图回 null', () => {
   const c = loadCore();
   const bal = (amount, currency, label) => c.zuPetQuotaView(SRC_OK({}, { status: 'ok', fetchedAt: NOW, label, balance: { amount, currency } }), { now: NOW });
   let t = c.zuPetQuotaDetailText(bal(12.346, 'USD', 'OpenCode Go'));
