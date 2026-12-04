@@ -617,6 +617,61 @@ test('nextTryAt 随镜像落盘并在读回时保留（热重载不提前烧重�
   assert.ok(sb.zuQarEntries[0].nextTryAt > due);
 });
 
+test('提前恢复探测：挂起满 5 分钟且额度数据已恢复 → 不等横幅时刻提前发送；发了 quota-poke', () => {
+  const sess = buildSession({ bannerText: '您的限额将在 2026-12-06 09:00:00 重置。', sid: 'session_early' });
+  const sb = makeSandbox(sess);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.zuQarBoot();
+  const e = sb.zuQarEntries[0];
+  assert.ok(e.nextTryAt > Date.now(), '夹具：横幅时刻在未来，条目未到期');
+  e.recordedAt = Date.now() - 360000;   // 挂起 6 分钟（>PROBE/EARLY）
+  // nextTryAt 仍在未来（resetAt 未到）——到点前
+  sb.state.data = { quota: { sources: { s1: { windows: { fiveHour: { percent: 0, resetsAt: e.resetAt } } } } } };
+  sb.zuQarProcess(Date.now());
+  assert.deepEqual(sess.input.api.setCalls, ['继续刚才因套餐额度用尽而中断的任务。'], '重置卡提前恢复即提前续跑');
+  assert.equal(sb.zuQarEntries.length, 0);
+  assert.ok(sb.__reqs.some((r) => r.action === 'quota-poke'), '挂起期发过软刷新');
+});
+
+test('提前恢复的门：挂起不足 5 分钟不早发；数据 stale 不早发；额度门关不早发', () => {
+  const FUTURE = '您的限额将在 2026-12-06 11:00:00 重置。';
+  // 挂起 1 分钟 + 已恢复 → 不早发
+  let sess = buildSession({ bannerText: FUTURE, sid: 'session_gate1' });
+  let sb = makeSandbox(sess);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.zuQarBoot();
+  let e = sb.zuQarEntries[0];
+  e.recordedAt = Date.now() - 60000;
+  sb.state.data = { quota: { sources: { s1: { windows: { fiveHour: { percent: 0, resetsAt: e.resetAt } } } } } };
+  sb.zuQarProcess(Date.now());
+  assert.deepEqual(sess.input.api.setCalls, [], '数据管道至少一轮刷新前不早发');
+  assert.equal(e.st, 'armed');
+  // 挂起 6 分钟 + stale 数据 → 不早发
+  sess = buildSession({ bannerText: FUTURE, sid: 'session_gate2' });
+  sb = makeSandbox(sess);
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.zuQarBoot();
+  e = sb.zuQarEntries[0];
+  e.recordedAt = Date.now() - 360000;
+  sb.state.data = { quota: { sources: { s1: { stale: true, windows: { fiveHour: { percent: 0, resetsAt: e.resetAt } } } } } };
+  sb.zuQarProcess(Date.now());
+  assert.deepEqual(sess.input.api.setCalls, [], 'stale 数据不构成提前恢复');
+  assert.equal(e.st, 'armed');
+  // 挂起 6 分钟 + 门关 → 不早发（无数据通道，照旧等横幅时刻）
+  sess = buildSession({ bannerText: FUTURE, sid: 'session_gate3' });
+  sb = makeSandbox(sess);
+  sb.zuFeatureEnabled = () => false;
+  sb.localStorage.setItem('zusage3.autoResume', '1');
+  sb.zuQarBoot();
+  e = sb.zuQarEntries[0];
+  e.recordedAt = Date.now() - 360000;
+  sb.state.data = { quota: { sources: { s1: { windows: { fiveHour: { percent: 0, resetsAt: e.resetAt } } } } } };
+  sb.zuQarProcess(Date.now());
+  assert.deepEqual(sess.input.api.setCalls, [], '门关时无早发路径');
+  assert.equal(sb.__reqs.filter((r) => r.action === 'quota-poke').length, 0, '门关不发软刷新');
+  assert.equal(e.st, 'armed');
+});
+
 test('设置行位置锁（源码）：开关在「ZCode 增强」分区首位，不在「套餐额度」分区、不受 planQuota 白名单拦截', () => {
   const s06 = readOverlayPart('06-instance-dom-and-styles.js');
   const iEnh = s06.indexOf('data-sec="zcode-enhance"');
