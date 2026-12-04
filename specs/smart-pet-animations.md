@@ -277,3 +277,19 @@ semantic:<原语义 id>}`；未列入映射的语义动作仍走标准九行/道
   （`tests/pet-anim-ext.test.cjs`、`tests/test_pet_atlas_qa.py::PetAtlasQaRealExtTests`）。
 - 视觉 QA：`roles/H-anim/` 逐动作联系表 + preview.html 经人工目检——闭眼线/压扁/道具可辨、
   脚底一致、身份可辨；蹲睡（保持坐高 0.93）与趴睡（0.78+横向 1.08）帧差可辨。
+
+## 9. 动作显示名（v601）
+
+右键菜单「播放动画 ▸」的二级条目此前直接显示动作 id（`balance-full`、`sleepCrouchStart`…）；
+2026-12-04 用户反馈「动画名字改为中文」后，条目文案改为动作显示名。
+
+- **单一来源**：`ZU_PET_ANIM_NAMES`（`src/overlay/05-pet-anim-core.js`）——`ZU_PET_ANIM_IDS` 全集每个 id
+  恰好一项 `{ zh, en }`。其中 30 个与「动画预览」Tab 姿态按钮的既有文案逐字相同
+  （`待机呼吸`、`托腮思考`、`撒花庆祝`…），同一动作在全插件只有一个叫法。
+- **取名**：门面 `zuPetAnim.name(animId, langEn)`——中文界面取 `zh`、英文界面（`state.lang === "en"`）
+  取 `en`；不在表里的 id 原样返回（将来新增动作漏配名字时显示的是内部 id，不抛错）。
+- **消费点**：`05-pixel-mascot.js` 右键菜单的播放动画子菜单 `label`；条目 `id` 仍是 `anim:<动作 id>`，
+  `disabled` / `reason`、分类分隔与顺序都不变。`zuPetMenu` 只把 `label` 当文本渲染（转义不变）。
+- **预览 Tab 的姿态按钮**（`06-instance-dom-and-styles.js` 的字面量 `L(…)`)本期不重构；
+  `tests/overlay-pet-anim-core.test.cjs` 守住「按钮文案 === 名表」，两处不得漂移。
+- 新增动作 id 时必须同时补 `ZU_PET_ANIM_NAMES`（同测试要求全集每项都有中英名、名表没有多余项）。

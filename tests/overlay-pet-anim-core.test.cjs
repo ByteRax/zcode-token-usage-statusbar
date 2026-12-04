@@ -39,6 +39,33 @@ test('ids cover every data-pose button in the mascot settings preview', () => {
   }
 });
 
+test('names: every anim id has a zh/en display name; unknown ids come back as-is (spec §9)', () => {
+  const ctx = loadCtx();
+  const names = ctx.ZU_PET_ANIM_NAMES;
+  assert.equal(Object.keys(names).length, [...ctx.zuPetAnim.ids].length, '名表恰好覆盖全集（无多余、无遗漏）');
+  for (const id of ctx.zuPetAnim.ids) {
+    const n = names[id];
+    assert.ok(n && typeof n.zh === 'string' && n.zh.trim() && typeof n.en === 'string' && n.en.trim(), id + ' 有中英名');
+    assert.equal(ctx.zuPetAnim.name(id, false), n.zh, id + ' 中文界面取 zh');
+    assert.equal(ctx.zuPetAnim.name(id, true), n.en, id + ' 英文界面取 en');
+  }
+  assert.equal(ctx.zuPetAnim.name('not-an-anim', false), 'not-an-anim', '未知 id 原样返回');
+  assert.equal(ctx.zuPetAnim.name('not-an-anim', true), 'not-an-anim', '未知 id 原样返回（英文界面）');
+  assert.equal(ctx.zuPetAnim.name('', false), '', '空 id 原样返回');
+  assert.equal(ctx.zuPetAnim.name('constructor', true), 'constructor', '原型键不当成名表项');
+  assert.equal(ctx.zuPetAnim.name(null, false), null, '非字符串原样返回');
+});
+
+test('names match the literal labels of the mascot settings preview buttons (no drift, spec §9)', () => {
+  const ctx = loadCtx();
+  const dom = readOverlayPart('06-instance-dom-and-styles.js');
+  const pairs = [...dom.matchAll(/data-pose="([^"]+)"[^>]*>[^<]*?L\("([^"]+)", "([^"]+)"\)/g)];
+  assert.ok(pairs.length >= 29, 'fixture extraction sanity');
+  for (const [, pose, zh, en] of pairs) {
+    assert.deepEqual(JSON.parse(JSON.stringify(ctx.ZU_PET_ANIM_NAMES[pose])), { zh, en }, '预览按钮 ' + pose + ' 与名表同文案');
+  }
+});
+
 test('categories partition ids exactly', () => {
   const ctx = loadCtx();
   const cats = { ...ctx.zuPetAnim.categories };
