@@ -1,229 +1,278 @@
-# 市场行情中心 · 数据层规格（草案）
+# 市场行情中心（Market Center V3.0）· 总纲与冻结接口
 
-> **状态：草案（Draft PR，未接线、未分发）。** 正式的 Market Center V3.0 工作包到位后以其为准修订本文件；
-> 与工作包冲突时以工作包为准。本文件只冻结**不依赖 UI 决策的数据层契约**，挂载形态、面板布局、默认开关
-> 与代际号一律留待工作包定案（见 §9）。
+> **状态：Draft（实现中，未合并、未部署、未发版）。** 四个候选数据源在准入登记表里**全部是 BLOCKED**：
+> 登记表改成 APPROVED 之前，模块不会向任何真实上游发请求。默认总开关为关。
+>
+> 本文是跨模块契约的唯一真值。细则分册：架构与生命周期 `specs/market-architecture.md`、数据契约
+> `specs/market-data-contract.md`、引擎内部 `specs/market-engine.md`、界面 `specs/market-ui.md`。
+> 改任何冻结接口必须同时改本文、对应分册与契约测试，三者不一致以本文为准。
+>
+> 契约来源优先级（工作包 `zcode-market-center-goal-v3`，2026-12-03 版）：`SECURITY_RELEASE.md` >
+> `ARCHITECTURE.md` / `DATA_CONTRACT.md` > `PRODUCT.md` > `DESIGN.md` > 原型 HTML 与截图。
+> 仓库 `AGENTS.md` 与 scoped rules 更严时从仓库。原型里的行情、日历、快讯全是示例，不进生产。
 
 ## 1. 范围
 
-本阶段只交付主进程数据层纯逻辑模块 `market-client.cjs`（分片源码 `src/market/0N-*.cjs`，经零依赖
-`scripts/build_market.py` 拼接），**不接线**：
+**Release A（本 PR）**：原生扩展进程内的唯一行情引擎 + 本地网关；原生视图 `market`（总览 / 自选 / 行情 /
+日历 / 快讯 / 设置 / 诊断）；`sidePane.launcher` 入口一条；`composer.status` 芯片一条；可选只读 MCP
+`market_mcp.py`（7 个工具，默认关）；「新建 AI 解读草稿」。
 
-- 不改 `inject-main.cjs`、`overlay.js`、`src/overlay/*`、`config.example.json`、`sync_plugin.py`、`check_all.py`；
-- 不登记任何分发清单（`sync_plugin.py` 的 `FILES` 及派生集合、两份 `plugin.json`、`release_*`、`install.py` 等），
-  因此不进插件包、不进运行目录、不对用户生效；
-- 模块自身不起定时器、不读配置、不写文件；**加载期零 I/O、零网络、零定时器**。
+**不在本 PR**：真实 OHLC（`chart.ohlc`）、交易时钟、预警、全球市场扩展源、可选 Overlay 增强、宠物联动
+（以上属 Release B，A 的门禁通过后另开 PR）；自定义协议 / 远控 / WorkBuddy / 移动端 / 独立安装（Release C
+与其它宿主，只保留契约，不装模块）。不改宿主 `app.asar`，不改 `inject-main.cjs`、`overlay.js` 与
+`src/overlay/*`，不改 `usage_mcp.py` 的现有工具契约。
 
-移植来源与许可：品种代码表、各源字段序与坑点注释、金十上游语义、数据源路由移植自
-`zcode-jin10-plugins/jin10-market`（MIT，Copyright (c) 2026 yong）；熔断器思路与「缺字段不伪造 0」原则参照
-`daily_stock_analysis`（MIT，Copyright (c) 2026 ZhuLinsen）；受限传输层照本仓 `src/pet/03-fetch.cjs` 重写。
-两个参考项目都依赖第三方包，这里按本仓约定（Python 3.8+ / Node 零 npm 依赖）重写，不引入任何依赖。
+## 2. 决策记录（ADR 索引）
 
-## 2. 数据源与授权
+完整论证（备选、证据位置、代价）见 `specs/market-architecture.md`。这里只列结论。
 
-| 源 | priority | 能力 | 覆盖 | 授权 / 凭据 | 上游 |
-|---|---|---|---|---|---|
-| sina | 1 | `quote`、`kline`（当日分钟线，无游标） | 贵金属/能源（`XAUUSD` `XAGUSD` `USOIL` `UKOIL` `XPTUSD` `NGAS`）、9 个外汇直盘、`HSI`（仅 quote） | 免费免 Key；公开网页接口，**无官方开放协议与 SLA** | `hq.sinajs.cn`（GBK）、`stock2.finance.sina.com.cn` |
-| tencent | 2 | `quote`、`kline`（当日分时 + A 股 5 分钟线，无游标） | A 股指数（`000001` `000300` `399001` `399006`）、`HSI`、美股指数（`DJI` `SPX` `NDX`） | 免费免 Key；公开网页接口，**无官方开放协议与 SLA** | `qt.gtimg.cn`（GBK）、`web.ifzq.gtimg.cn`、`ifzq.gtimg.cn` |
-| jin10 | 9 | `quote`、`kline`（支持时间游标）、`calendar`（唯一）、`flash`、`searchFlash` | 30+ 全球品种 + 财经日历 + 快讯 | **需用户自备 Bearer Token**（`https://mcp.jin10.com/app/` 申请）；行情数据版权归金十数据所有；按工具计每日额度 | `mcp.jin10.com/mcp`（Streamable HTTP MCP） |
-| eastmoney | 10 | `flash`（无关键词搜索） | 7×24 财经快讯 | 免费免 Key；公开网页接口，**无官方开放协议与 SLA** | `np-listapi.eastmoney.com` |
-
-授权口径：三个免费源是公开网页接口，没有授权条款，**不保证可用、不保证字段稳定**——这是合并前必须由
-维护者确认的数据授权门禁（§9）。未确认前模块不分发。金十只走用户自己的 Token，缺失时按「未配置」降级，绝不外发密文或猜测凭据。
-
-## 3. 统一数据结构
-
-```js
-// 报价：缺失字段一律 null，绝不伪造 0
-{ code, name, price, open, high, low, change, changePercent, volume, decimals, time, source }
-// 分钟线：升序
-{ code, name, klines: [{ time, open, high, low, close, volume }] }
-// 日历事件
-{ time, title, star, actual, consensus, previous, impact }
-// 快讯
-{ time, content, url, important }
-```
-
-- 品种代码一律大写去空白；`CODES`（名称表）与 `SHORT`（短名表）沿用金十参考 `src/shared/jin10.mjs`。
-- `change` / `changePercent` 由**昨收**自算：新浪 `hf_` 用字段 `[7]`（不是 `[3]` 今开）、`fx_s` 用 `[5]`
-  （`[10]` 是「点」、`[11]` 单位不统一）；昨收缺失或为 0 时两值为 `null`。
-- 新浪 `rt_` 与腾讯 `qt`：优先用上游给的涨跌字段，缺失时由昨收自算；昨收也缺失则为 `null`。
-- `decimals`：指数与高价品种 2 位，汇率 4 位；金十按原串小数位。
-- 涨跌符号由消费端按 `changePercent` 判定，数据层不写颜色。
-
-## 4. 路由、回退与熔断
-
-1. **按能力路由**：某能力的源链 = 按 priority 升序、声明了该能力、支持该品种、且该 `(源, 能力)` 未被熔断的源。
-   源链为空 → `no_source`（不发请求）。
-2. **失败回退**：按源链逐个尝试，首个成功即返回 `{ result, source, timeCursor }`；全部失败抛出最后一个错误。
-3. **额度熔断**：错误 `code === "quota"` → 把该 `(源, 能力)` 熔断到**北京时间次日 0 点**，其余能力不受影响
-   （金十额度按工具分别计算），并经 `onQuota` 通知；免费源接手。
-4. **预算让位**：金十本地日预算 `quote 50 / kline 30 / searchFlash 30`，**发起即计**（失败的调用同样计入，
-   与金十参考一致），北京时间换日归零；超预算抛 `budget` 并**静默**让位免费源，不计入错误。
-5. **无凭据**：未配置金十 Token 时不注册金十源；`calendar()` 直接返回降级结果（`degraded: true`、
-   `reason: "no_credentials"`），`flash()` 落到东方财富。
-6. `hasFreeKline(code)`：装饰性数据（迷你走势）只在没有免费分钟线源时才允许考虑付费源，由调用方据此跳过。
-
-## 5. 缓存、新鲜度与降级
-
-状态所有者是客户端实例；未来的宿主（`inject-main.cjs`）只管生命周期与配置，渲染端不持有数据。
-
-| 数据 | TTL | 失败时 |
+| 编号 | 决策 | 否决的备选与原因 |
 |---|---|---|
-| 报价 | 60s | 保留最近成功值并标 `stale: true`；整轮错误写入 `error` |
-| 分钟线 | 30s | 同上 |
-| 日历 | 12h | 保留最近成功值并标 `stale: true` |
-| 快讯 | 30min | 同上 |
+| D01 | 沿用分支 `feat/market-center-data-layer` 与 Draft PR #671，基线 `fork/main` `d092468e` | 另开 `feat/market-center-v3-*`：工作流规定已有 PR 则更新同一 PR |
+| D02 | 引擎放**原生扩展宿主进程**，作为本插件扩展的一个模块 | 主进程热换模块（渲染端无法安全接入，且不是「唯一采集引擎」）；独立常驻子进程（违背 0 新增常驻进程）；MCP 进程内采集（会话级进程，没有常驻的需求方） |
+| D03 | 产物 `market-engine.cjs` **只放插件目录**；源码 `src/market/{core,transport,providers,services,gateway,lifecycle}/NN-*.cjs`，固定拼接顺序 core→transport→providers→services→gateway→lifecycle | 放仓库根并登记 `FILES`：`FILES` 同时是独立安装的运行目录清单，会让不承诺行情的独立安装转发行情模块 |
+| D04 | owner 竞争用 OS 级「监听原子」当锁：POSIX Unix domain socket、Windows named pipe；描述符与认证材料分文件放 `<dataPath>/market/` | PID 或过期时间判断可接管（PID 会重用）；租约代替锁；仅在有实证证明 socket/pipe 不可用时才评估 loopback + CSPRNG |
+| D05 | 视图经宿主视图工具与资源连引擎：2 个工具 + 1 个资源 + `notify` 变更信号；非 owner 实例经网关只读代理（一次性请求 + 短需求租约，无推送） | 页面直连 socket（认证材料不得进视图）；扩展自管 McpServer |
+| D06 | 入口：`sidePane.launcher` 一条 + `composer.status` 一条；**不加 `nav.primary`**；`market-side` 推迟到 B | 让 insights 让出 `nav.primary`（改变现有产品）；第二个视图（宿主没有停靠插槽语义） |
+| D07 | 配置走宿主 `userConfig` + `settings.get/update/clear`；凭据键 `sensitive:true` | 运行目录 `config.json` 与 `quota-secrets.json`（那是主进程链的接缝）；读宿主 secrets 文件 |
+| D08 | 四个候选源全部 BLOCKED（含金十），用户不能覆盖 | 把金十标成「有条件通过」：条款正文未归档，真实协议也没用合法账号验证过 |
+| D09 | 分时是价格序列（`chart.intraday` = `IntradayPoint`），不是 K 线；`chart.sparkline` 由同一数据源的 `chart.intraday` 降采样得到 | 用现价填开高低收冒充 OHLC；跨数据源拼接 |
+| D10 | MCP：`.mcp.json` 第二个 server `market`，`enabled:false`；用户手动启用 + 引擎侧 `market_mcp_enabled` 双门禁 | 扩展动态注册（宿主没有这个通道）；并入 `usage_mcp.py`（改现有契约且默认注册）；始终起进程、在工具里报错（模块关时仍有额外进程和模型 schema） |
+| D11 | `market-engine.cjs`、`market_mcp.py`、`extension-view-market.js` 按 `extension-main.cjs` 先例登记为**插件目录直跑的扩展模块**：不进运行目录清单与冷 / 热清单；扩展宿主下次启动生效 | 进 `FILES` / `COLD_FILES`（会被独立安装转发，或被当成主进程热换对象误报热更） |
+| D12 | `extension-view-market.js` 对 UI 一致性棘轮**零新增指纹**：颜色 / 字号 / 字族只走宿主变量或 `var()` 回退位，图表用 canvas，不写内联 SVG，`z-index` < 1000 | 重新生成棘轮基线（每次变更都要独立审查，且会放宽门禁） |
+| D13 | A 不自建代理；宿主代理与 CA 设置若能经宿主能力读到就用于传输，读不到则直连并在诊断页写明；SSRF 守卫不放松 | 忽略宿主代理（契约要求尊重） |
+| D14 | Mock 只存在于测试：生产代码没有 mock 数据源，也不读环境变量开关；命令行只有离线 `--selftest` 与经网关的 `--health` | 保留 `JIN10_MOCK` 环境变量（mock 可能被当成真实数据） |
+| D15 | 扩展进程事件循环卫生：引擎内不出现超过 50ms 的同步块；解析、解码、大 JSON 一律异步分片；定时器结算后自续约，没有按窗格的 `setInterval` | 同步解析（扩展进程被阻塞会被宿主整进程杀掉，连累 insights / context） |
+| D16 | 工作包原型数据与截图只作设计参考 | 把原型数据或真实上游响应提交进仓库 |
 
-- **拉取式（pull）**：模块不起定时器。`refreshQuotes` / `kline` / `calendar` / `flash` 在数据过期时才发起请求，
-  未过期直接回缓存；并发的同键请求合并为一次网络调用（防抖动重复打源）。合并表按代际隔离：
-  旧代在途请求迟到结算时，不会删除新代的合并键。
-- 分钟线以 `minutes` 为目标根数：不支持游标的源一次给够，支持游标的源（金十）按 100 根翻页。缓存命中只看
-  TTL——盘中数据不足 `minutes` 根时同样复用，不因根数不够而绕过 TTL 反复打源。
-- 快讯累计最多保留 200 条（最新的在前），超出丢弃最旧的。
-- 报价缓存最多 64 个品种、分钟线缓存最多 32 个品种，超出淘汰最久未刷新的条目（有金十源时调用方可传
-  任意品种代码）。
-- **失败不抛**：上游 / 数据错误一律以带 `error` 的结果返回（无缓存时 `degraded: true`），只有入参非法或客户端
-  已 `stop()` 才抛。将来的桥接层不必处处 `try/catch`。
-- **代际守卫**：`setApiKey()` 与 `stop()` 会中止在途请求；旧代际的在途请求即使迟到结算，也不得写入新状态（含额度通知），也不得把新代缓存当作自己的旧缓存返回，也不得把新代数据当作自己的成功返回。
-- 周期调度由宿主在接线阶段按需启动（与 `sysmon-client.cjs` 的订阅制同思路），本阶段不提供。
-- 熔断期间保留额度提示，不被「本轮无错误」覆盖。
+## 3. 模块地图与归属
 
-## 6. 安全边界
+| 路径 | 职责 | 写入角色 |
+|---|---|---|
+| `src/market/core/` | 常量与限额、统一错误、时间工具、资产目录与登记、清洗与纯函数 | 03 Core |
+| `src/market/transport/` | 受控出站传输（白名单、逐跳重验、DNS 守卫、大小上限、deadline / abort、`Retry-After` 采集）、GBK 解码 | 03 Core |
+| `src/market/providers/` | 数据源登记（含准入门）、四个适配器及其 manifest | 04 Provider |
+| `src/market/services/` | 缓存（L1 在途 / L2 TTL + LRU / last-good）、三态熔断、调度与需求、路由与服务门面、指标 | 03 Core |
+| `src/market/gateway/` | 网关线上协议、服务端（socket / pipe）、一次性客户端 | 02 Host/Gateway |
+| `src/market/lifecycle/` | owner 选举、描述符与认证材料、引擎装配、停用 1 秒内的同步 fence、命令行自检 | 02 Host/Gateway |
+| `plugins/zcode-token-usage-statusbar/market-engine.cjs` | 拼接产物（由 `scripts/build_market.py` 从 `src/market/` 生成） | 主 Agent |
+| `plugins/zcode-token-usage-statusbar/extension-main.cjs` | 挂载：视图 / 插槽 / 命令 / 配置 / 凭据 / 草稿 / MCP 开关 | 02 + 06 |
+| `plugins/zcode-token-usage-statusbar/extension-view-market.js` | 原生视图页面（内容是自包含 HTML） | 05 UI |
+| `plugins/zcode-token-usage-statusbar/market_mcp.py` | 可选只读 MCP（标准库，stdio） | 06 Integration |
+| `tests/market-*.test.cjs`、`tests/extension-view-market.test.cjs`、`tests/test_market_mcp.py` | 离线回归 | 07 + 08 |
+| `specs/market-*.md` | 本组规格 | 01 + 主 Agent |
 
-1. **出站主机白名单**，且仅此七个：`hq.sinajs.cn`、`stock2.finance.sina.com.cn`、`qt.gtimg.cn`、
-   `web.ifzq.gtimg.cn`、`ifzq.gtimg.cn`、`np-listapi.eastmoney.com`、`mcp.jin10.com`。其余一律 `unsupported_host`，不发请求。
-   白名单、品种映射表与预算表的查表只认自有属性——`__proto__`、`constructor` 之类的继承属性名不算命中。
-2. **逐跳重验**：重定向最多 2 跳，每一跳都必须仍在白名单；303（以及 POST 的 301/302）转 GET 并丢弃请求体，
-   307/308 保持原样；**任何重定向跳都不携带凭据类请求头**（`Authorization`、`Cookie`、`Proxy-Authorization`、`Proxy-Cookie`）。解析出的地址必须是公网地址
-   （回环、私有、链路本地、组播、未指定一律拒绝）。本机代理环境的 fake-ip（`198.18.0.0/15`）按
-   `src/pet/03-fetch.cjs` 的既有规则放行——这类地址由本机代理接管，不是内网。
-3. **有界读取**：单请求超时 8 秒；响应体上限 报价 256KB / 分钟线 1MB / 快讯 512KB / 金十 1MB，超限即断开；
-   2xx 均视为成功（金十 MCP 的通知返回 202）。
-4. **凭据只在内存**：Token 仅作为金十请求的 `Authorization` 头；错误对象、`sourcesInfo`、`snapshot()`、
-   日志回调里不得出现 Token——脱敏只允许 `sk-…` 一种形式；上游错误消息若原样回显 Token，对外前一律替换，
-   且裸客户端与源适配器两层各自独立清洗；响应体解析失败的消息（带响应体片段）同样清洗。
-5. **解析失败不抛未捕获异常**：GBK 解码失败、JSON 异常、字段缺失一律转成带 `code` 的 `SourceError`。
-6. **不读环境变量**：模块本体不读 `process.env`（Mock 模式经 `opts.mock` 显式开启）；只有命令行入口
-   `node market-client.cjs --smoke` 读 `JIN10_API_KEY` / `JIN10_MOCK`。
-7. **东财翻页游标**只接受 `[0-9A-Za-z ._,:+-]`、最长 64 字符，其余 fail-closed 不发请求（实测真实游标为纯数字串）。
+共享入口、两份 manifest、`.mcp.json`、分发清单与生成产物只由主 Agent 串行整合。
 
-## 7. 接口
+## 4. 冻结接口
+
+### 4.1 服务 API（`services` 层导出，`lifecycle` 装配）
 
 ```js
-// market-client.cjs（构建产物）
-module.exports = {
-  createMarketClient(opts),   // 工厂；加载期零副作用
-  _internals,                 // 解析器、SourceManager、常量，供测试
-};
-
-const mc = createMarketClient({
-  apiKey,        // 可选；空 = 不注册金十源
-  mock,          // 可选；true / "ok" / "quota" / "badkey" / "down" → 全部数据源走确定性离线 Mock，零联网
-  now,           // 可选；() => 毫秒，默认 Date.now（测试用）
-  transport,     // 可选；注入传输实现（测试零联网）
-  lookupImpl,    // 可选；注入 DNS 解析（测试零联网）
-  log,           // 可选；日志回调
-});
-
-await mc.refreshQuotes(codes);        // → { ok: [code], failed: [{ code, error }], error }；单次最多 32 个品种，缺省为默认自选
-await mc.kline(code, minutes);        // → { code, name, minutes, bars, at, source, stale, error }；minutes ∈ [60,120,240]
-await mc.calendar();                  // → { events, at, today, stale, degraded, reason, error }
-await mc.flash({ more, keyword });    // → { items, at, hasMore, nextCursor, source, stale, degraded, reason, error }
-mc.snapshot({ codes });               // → { at, quotes, stale, error, quota, sources }（纯读，不发请求）
-mc.hasFreeKline(code);                // → boolean
-mc.sourcesInfo;                       // → [{ name, priority, capabilities, disabledUntil, disabledCaps, usage }]
-mc.setApiKey(key);                    // 换 Key：中止在途请求并关闭旧管理器，重建金十源，清空熔断与全部缓存
-await mc.stop();                      // 中止在途请求，幂等
+mktCreateService(deps) → service
+// deps（全部可注入，测试用 fake clock / 假传输 / 假登记表）：
+//   now()          epoch ms
+//   transport      (url, opts, call{signal, deadline}) → {statusCode, headers, stream, abort}
+//   lookupImpl     DNS 解析注入
+//   registry       { instruments, providers, routes }（已按准入门过滤）
+//   budgetStore    可选 { load(), save(obj) }：本地日计数持久化
+//   jitter         可选 () => number ∈ [0,1)（熔断抖动；测试注入 0）
+//   log            { info, warn, error }（只接收已清洗文本）
+//   onEvent        (evt) => void（订阅推送出口）
+service.enable()                  // 幂等；不做网络
+service.disable()                 // 同步：generation++，中止全部在途，清排程与需求；缓存冻结保留
+service.subscribe(demand)         // → { subscriberId, generation, unsubscribe() } | null
+service.unsubscribe(subscriberId)
+service.query(query, opts?)       // → Promise<MarketResult>；opts = { signal, leaseMs }
+service.refresh(scope)            // 手动刷新：绕过 L2 TTL，不绕过熔断 / 预算 / 并发
+service.health()                  // → HealthSnapshot
+service.applyConfig(cfg)          // 校验后的配置；变更即代际 fence（只影响相关凭据档）
+service.setCredential(profileId, value|null)
+service.dispose()                 // 同步、幂等：disable + 释放全部资源
+// demand = { subscriberId, generation, visibility:"visible"|"background"|"hidden",
+//            capabilities:[…], ids:[instrumentId…], priority:0|1, expiresAt: epochMs|null }
 ```
 
-- `reason`：无凭据 = `"no_credentials"`；上游失败且无缓存 = `"quota"`（额度熔断，含熔断存续期内日历不可用）或 `"error"`。
-- `snapshot().quotes` 的每项是报价加 `stale` / `at`；尚未取到的品种为 `{ code, name, pending: true }`。
-- 并发同键请求合并：报价按品种、分钟线按 `(品种, minutes)`、日历一键；快讯不合并（重复页按 `time|content` 去重）。
+硬规则：`disable()` / `dispose()` 返回时不得留下任何定时器、socket、文件句柄或在途请求；旧 `generation`
+的迟到结果既不写缓存也不发事件；凭据撤销只重置对应凭据档的代际，**不重置本地预算**。
 
-命令行入口（仅用于技术验证，不写盘）：`node market-client.cjs --smoke [--mock] [--json]`。
-对默认自选跑一次 `refreshQuotes`，逐品种打印 `代码 名称 价格 涨跌% 源`；Mock 模式首行标注
-`(mock 模式：离线确定数据，非真实行情)`，JSON 模式带顶层 `mock` 布尔；至少一个品种成功退出码 0，否则 2。
+### 4.2 网关线上协议（socket / pipe，一次性请求）
 
-## 8. Mock 契约
+- 一个连接只处理一次握手和一次请求，应答后服务端关闭。每行一个 JSON（UTF-8，`\n` 结尾）。
+- 握手请求 ≤ 4KB：`{"v":1,"auth":"<token hex>","role":"mcp"|"peer","instanceId":"<调用方标识>"}`
+  握手应答：`{"v":1,"ok":true,"generation":n,"instanceId":"<owner>"}` 或
+  `{"v":1,"ok":false,"error":"unauthorized"|"bad_version"|"busy"}`，然后关闭。
+- 请求 ≤ 16KB：`{"id":"<id>","generation":n,"action":"query"|"health","query":MarketQuery?,"leaseMs":0..120000}`
+  应答 ≤ 2MB：`{"id","generation","result":MarketResult|HealthSnapshot}` 或 `{"id","error":{code,message}}`。
+- 权限：`mcp` 只能 `query`（限 7 个 MCP 工具用到的能力）与 `health`，不带需求租约；`peer` 另可带
+  `leaseMs`。**网关不接受任何配置写、凭据写、订阅推送或通知动作。**
+- 限流：并发连接 ≤ 8，每连接空闲 5 秒即关；畸形帧、超大帧、认证失败都是快拒绝并计数。
+- 代际不符回 `stale_generation`；owner 身份丢失时监听立即关闭。
 
-`opts.mock` 为真时全部数据源换成确定性的离线实现（价格由代码哈希与分钟数推导），**零联网**：
+### 4.3 视图桥（宿主视图工具 / 资源）
 
-- `true` / `"ok"`：正常数据；
-- `"quota"`：金十所有调用返回「今日该工具调用次数已达上限」（测熔断）；
-- `"badkey"`：金十返回「API Key 无效」（测错误提示）；
-- `"down"`：全部数据源不可用（测全失败降级与命令行退出码 2）；
-- 免费源在 Mock 下也返回确定数据，日历与快讯同样有固定样本；路由语义与真实模式一致。
+页面只用两个工具和一个资源，页面到扩展的写路径只有 `market_action`：
 
-## 9. 未验证项与待定决策
+| 名称 | 入参（全部有界并校验） | 出参 |
+|---|---|---|
+| `market_snapshot` | `{ section:"overview"\|"watchlist"\|"quotes"\|"calendar"\|"news"\|"settings"\|"diagnostics", params }` | 对应分节投影 |
+| `market_action` | `{ action, …args }`，动作白名单见下 | `{ ok, error?, data? }` |
+| 资源 `ui://market/state` | 无 | 与 `market_snapshot("overview")` 同形的投影，≤ 512KB |
+
+动作白名单：`watch.add` `watch.remove` `watch.pin` `watch.reorder` `watch.group` `watch.set_chip`
+`chip.set` `refresh` `settings.update` `credential.set` `credential.clear` `cache.clear` `settings.reset`
+`news.more` `news.search` `calendar.filter` `draft.create` `probe` `mcp.set_enabled`。
+
+引擎有更新时扩展调 `view.notify("ui://market/state")`，页面单飞重拉。投影只含归一化后的字段：
+不含原始上游响应、不含凭据、不含请求头或 URL 查询串。
+
+### 4.4 配置键（宿主 `userConfig`，均带默认值）
+
+| 键 | 类型 / 默认 | 说明 |
+|---|---|---|
+| `market_enabled` | boolean / `false` | 总开关；关闭时取消全部在途、排程、订阅，保留自选与偏好 |
+| `market_nav_enabled` | boolean / `true` | 是否显示 `sidePane.launcher` 入口 |
+| `market_chip_enabled` | boolean / `true` | 芯片显示 |
+| `market_chip_instrument` | string / `commodity:spot:XAUUSD` | 芯片品种（须在资产目录内） |
+| `market_chip_mode` | enum / `fixed` | `fixed` `compact` `hidden`；`events` `rotate` 在 A 按宿主只支持短文本降级为 `fixed` |
+| `market_watchlist` | string（JSON）/ `{"version":1,"items":[],"highFreq":[]}` | 最多 50 条，高频最多 12 条；只含偏好 |
+| `market_providers` | string（JSON）/ 四源 `enabled:false` | 每源启用开关；**没有**准入字段 |
+| `market_routes` | string（JSON）/ `{}` | 每个能力的候选顺序；只能排已准入且声明了该能力的源 |
+| `market_refresh_base_seconds` | number / `30`（30–120） | 芯片刷新间隔；其余 TTL 按乘数派生 |
+| `market_color_mode` | enum / `cn` | `cn` 红涨绿跌，`intl` 绿涨红跌；健康色不随它交换 |
+| `market_mcp_enabled` | boolean / `false` | MCP 第二道门 |
+| `market_jin10_token` | string（`sensitive:true`）/ 空 | 只写不读：表单提交后只显示「已设置 / 未设置」 |
+
+未知的旧字段忽略；schema 校验失败时整份配置不生效并保持关闭。类型以宿主 `userConfig` schema 支持的为准，
+宿主不支持的类型降级为字符串编码（实现时按宿主源码核对后写进 `specs/market-architecture.md`）。
+
+### 4.5 清单贡献
+
+- `contributes.views`：`market`（`scope:"app"`）。
+- `contributes.commands`：`open-market`（打开市场行情）。模块关闭时入口隐藏，命令仍可用。
+- `slots["sidePane.launcher"]`：`market` → `{ view:"market" }`；`slots["composer.status"]`：`market-chip`
+  → `{ command:"open-market" }`，动态值 `text` ≤ 40 个 UTF-16 单元、`tooltip` ≤ 200，超出即截断，
+  更新同步抛错时吞掉并记诊断。
+- `contributes.userConfig`：§4.4 各键。
+
+## 5. 安全与准入不变量
+
+1. 网络默认关闭。只有同时满足「模块已启用 + 数据源已启用 + 登记表 APPROVED + 存在有效需求」才发请求。
+   准入状态只来自受审登记表（`specs/market-data-contract.md` §准入 与 `providers/` 里的登记数据），
+   配置里没有准入字段，用户不能手写绕过。Mock 只用于测试。
+2. `activate()` 只做注册、读本地配置、登记视图；**零外网**，总预算 10 秒。任何失败都吞在市场模块内，
+   保持「模块禁用 + 原因」状态，不让 `activate()` 抛错，不影响 insights / context / usage。
+3. `deactivate()` 与 `dispose()` 同步完成 fence 与中止，不等待网络。旧 owner 必须失去监听才可能被接管；
+   禁止删除仍存活 owner 的 socket。任何时刻最多一个上游采集器。
+4. 凭据只存在于扩展进程内存与宿主敏感设置。不进普通配置、缓存、日志、截图、渲染端、MCP 响应、命令行
+   参数、URL 与 git。设置表单只显示掩码或「已设置」。错误信息不含原始请求头、URL 查询串与响应体。
+5. 传输只走 HTTPS 且校验证书；域名 / 协议白名单、逐跳重验的重定向、公网地址守卫、响应体上限、全局预算。
+   不向第三方转发凭据，不规避反爬 / 地域 / 额度限制。
+6. 网关只允许本用户、带正确认证材料与协议版本的调用方；不监听 `0.0.0.0`，不提供文件路径、命令执行、
+  URL 转发；认证材料不给视图。
+7. 新闻与快讯是不可信文本：渲染一律 `textContent`，链接只允许白名单域的 `https`，没有链接就禁用跳转。
+   不用 `innerHTML` 写入未转义内容，不加载远程脚本或 CDN。AI 解读只在用户点击时**新建**草稿，
+   ≤ 4000 字符，不自动发送，不覆盖已有输入。
+8. 第三方数据只在授权允许的范围内本地展示；不持久化行情载荷（A），不进 usage 数据库，没有遥测。
+
+## 6. 预算与限额
+
+| 项 | 值 |
+|---|---|
+| 候选数据源上限 | 3 |
+| 单次查询总 deadline | 10 000 ms（含排队与解析） |
+| 单请求超时 | min(5 000 ms, 剩余预算) |
+| 并发 | 全局 4，单源 2（含 UI / MCP / 手动刷新） |
+| 最大响应体 | 2 MB；各源 manifest 更严者从其值 |
+| 内存行情载荷 | ≤ 5 MB（L2 + last-good 合计，按序列化字节数记账） |
+| L2 条目 | 报价 128 个品种、分时 32 个品种、日历 4 份、快讯 4 页（每页 ≤ 200 条） |
+| last-good | 每个 (能力, 资产) 1 份，计入 5 MB 总量；失败时不更新其时间戳 |
+| 需求订阅数 | ≤ 64；过期即回收 |
+| 自选 / 高频 | 50 / 12 |
+| `market_overview` 资产数 | ≤ 12 |
+| 本地日预算（发起即计） | 全局 5 000 次 / 日；金十：报价 50、分时 30、搜索 30 / 日；免费源每能力 3 000 / 日 |
+| 网关 | 握手 ≤ 4KB、请求 ≤ 16KB、应答 ≤ 2MB、并发连接 ≤ 8、空闲 5 秒 |
+| 视图投影 | ≤ 512KB |
+| 芯片 | `text` ≤ 40，`tooltip` ≤ 200 |
+| AI 草稿 | ≤ 4000 字符 |
+| MCP `market_news` | 每页 ≤ 50 条 |
+
+TTL 默认值（数据源准入记录里的条款更严时从其值）：
+
+| 场景 | TTL |
+|---|---|
+| 芯片 | `market_refresh_base_seconds`（默认 30 秒） |
+| 自选其余品种 | 120 秒 |
+| 选中资产分时图 | 30 秒 |
+| 迷你图 | 随分时图 |
+| 经济日历 | 6 小时；事件临近或公布后按预算加倍刷新 |
+| 快讯 | 5 分钟 |
+| 快讯搜索 | 10 分钟 |
+
+降频：窗口不可见（需求 `hidden`）暂停采集；后台（`background`）TTL × 4；连续 3 次刷新上游时间戳没有
+前进，该资产间隔 × 2，上限 15 分钟，时间戳恢复前进立即还原；没有需求就暂停。睡眠恢复后合并排程，
+不补发积压。
+
+## 7. 错误码与质量分轴
+
+统一错误码 16 个：`disabled` `no_owner` `unconfigured` `unsupported` `auth` `quota` `rate_limit` `timeout`
+`network` `http` `parse` `invalid_data` `stale` `budget` `cancelled` `unavailable`。传输层的策略拒绝
+（白名单外主机、私网地址、重定向被拒）归 `network`，细节只以脱敏的 `detail` 码附带。
+
+| 情形 | `data` | `error` | `quality.status` / `freshness` |
+|---|---|---|---|
+| 新鲜成功 | 值 | `null` | `ok` 或 `partial` / `live` `delayed` `unknown` |
+| L2 缓存命中（TTL 内） | 值（`fetchedAt` 为原始抓取时间） | `null` | 同上 |
+| 全部候选失败，有 last-good | last-good（时间戳不更新） | 失败原因 | `partial` / `stale` |
+| 全部候选失败，无 last-good | `null` | 失败原因 | `unavailable` / `unknown` |
+| 合法空（当天无事件、无快讯） | `[]` | `null` | `ok` / `live` |
+| 没有对应范围 | `null` | `unavailable` | `unavailable` / `unknown` |
+
+休市不是故障：A 没有交易时钟，`marketStatus` 诚实地为 `unknown`，不得把休市报成 `stale` 或 `error`。
+
+## 8. 测试编号与门禁映射
+
+测试标题以 `[MC-<域>-<序号>]` 开头。门禁定义见工作包 `qa/acceptance.json`；每个门禁的最终状态以
+运行状态文件里的证据为准，不在规格里写结论。
+
+| 域前缀 | 覆盖 | 对应门禁 |
+|---|---|---|
+| `MC-CORE` | 资产身份、类型校验、清洗、时间 | G07 G10 |
+| `MC-XPORT` | 白名单、重定向、DNS 守卫、大小上限、deadline | G10 |
+| `MC-PROV` | 各源解析语义、字段缺失、游标绑定、manifest 精确能力 | G07 G08 |
+| `MC-SVC` | SingleFlight、缓存与 last-good、熔断三态、并发与 deadline、预算、代际 | G06 G08 G09 |
+| `MC-GW` | 握手、权限、帧上限、代际、快拒绝 | G03 G10 |
+| `MC-LC` | owner 选举、崩溃恢复、停用 1 秒、资源回收 | G03 G06 |
+| `MC-EXT` | 挂载、插槽 40 / 200、配置、凭据、草稿、激活零外网 | G01 G04 G11 G14 G15 |
+| `MC-VIEW` | 六页状态与操作、不可信文本渲染、零假按钮 | G12 G13 |
+| `MC-MCP` | 7 个只读工具、双门禁、无 owner 不采集 | G14 |
+| `MC-REL` | 分发清单、旧解包器契约、升级与回滚 | G19 G26 |
+| `MC-E2E` | 隔离实例真机 | G01 G03 G11 G13 G15 G20 |
+
+## 9. 分发、升级、回滚
+
+- 登记点（以真实代码为准，改动后跑 `python3 sync_plugin.py --check` 与 `--verify-manifests`）：
+  `sync_plugin.py` 的 `PLUGIN_ONLY_FILES` 与 `_BUNDLE_BUILDERS`、`release_unpack.py` 的 `PLUGIN_FILES`、
+  两份 `plugin.json` 的 `packageLayout.files`（有序数组）、`overlay_install.py` 的 `NATIVE_VIEW_ENTRIES`、
+  `scripts/check_all.py` 的 `SYNTAX_TARGETS`。
+- 不登记：`FILES`、`COLD_FILES`、`RESTART_HASH_FILES`、`install.py` 与 `overlay_install.py` 的
+  `RUNTIME_FILES`、`restart_notice.py`、`plugin-updater.cjs` 冷清单、`scripts/deploy_hot.py`（D11）。
+- 升级：旧配置没有行情键 → 模块关闭。回滚：常规 revert PR，不 reset main；关闭总开关即可隔离。
+- 卸载：只清本插件 `dataPath/market/` 下的描述符、认证材料与本地计数，不动其它数据。
+
+## 10. 未验证项与阻塞
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| Market Center V3.0 工作包 | **缺失** | 指定路径实为 Smart Pet 3.0 工作包；本规格是待其确认的提案 |
-| 挂载形态 / 面板布局 / 芯片 / 设置分区 / MCP 工具 / 默认开关 | 待定 | 必须由工作包定案，本阶段不实现 |
-| 代际号（`VERSION` 台账） | 待定 | 接线时按实时合入顺序顺延 |
-| 分发登记（6 处清单、`check_all.py`、`sync_plugin.py`） | 待定 | 随接线一并登记 |
-| 金十真实协议 | **未验证** | 本机无合法 Token；仅按金十参考与 MCP 规范实现，以 Mock 传输测试，待真实账号校准 |
-| 免费源数据授权 | **门禁未过** | 公开网页接口无授权条款，需维护者确认后才可分发 |
-| 免费源可用性 | 单次验证 | 2026-12-04 03:37（北京时间）自本机验证：7 个端点全部 HTTP 200，延迟 88~310ms；新浪不带 `Referer` 返回 403。仅代表验证时刻与该网络环境 |
-| 东财游标字符集 | 单次验证 | 实测 `sortEnd` 为纯数字串；白名单外的字符（如 `/`、`%`）一律拒绝（fail-closed），字符集待真实联调确认 |
-| 真实 socket 路径 | 单次验证 | 2026-12-04 04:25（北京时间）自本机以最终产物真实走 DNS 守卫 + https 传输：报价 6/6、三条 240 根分钟线、快讯两页全部成功（见 PR 正文）。仅代表该时刻与网络环境；接线时按 `.zcode/rules/tests.md` §4 实机验收 |
+| 数据源准入 | **阻塞** | 四源均 BLOCKED；维护者批准路径见 `specs/market-data-contract.md` §准入 |
+| 真实数据验收（G16） | **阻塞** | 没有 ≥ 2 个已授权真实源，无法做两市场类与等价回退的真实证明 |
+| 三平台真机（G20）、24 小时运行（G18）、Windows 多 Goal 性能（G17） | 未做 | 本机只有 macOS ARM64 |
+| 宿主实机项 U1–U6 | 未做 | 敏感设置写入、socket / pipe 实际监听、GBK 解码、双实例竞争、草稿行为、MCP 手动启用；见 `specs/market-architecture.md` |
+| 远端 CI（G27） | 未做 | 仓库规则：不主动触发；PR 也不自动触发 CI |
 
-## 10. 验收场景
+## 11. 第三方与许可
 
-| 编号 | 场景 | 期望 |
-|---|---|---|
-| M01 | 加载产物 | 零网络、零定时器、零文件读写 |
-| M02 | 构建一致性 | `market-client.cjs` 与分片拼接结果逐字节一致 |
-| M03 | 品种代码 | 小写 / 带空白归一；未知代码各源均 `unsupported` |
-| M03b | 原型链 | `__proto__` / `constructor` 等继承属性名既不是主机也不是品种 |
-| M04 | 新浪 `hf_` 解析 | 涨跌用 `[7]` 昨收；`[3]` 今开不参与涨跌 |
-| M05 | 新浪 `fx_s` 解析 | 涨跌用 `[5]` 昨收自算，忽略 `[10]` `[11]`；今开为 `null` |
-| M06 | 新浪 `rt_` 解析 | 恒指名称/现价/涨跌字段正确 |
-| M07 | 腾讯 `qt` 解析 | GBK 解码；`~` 字段序正确；`none_match` 跳过 |
-| M07c | 新浪请求头 | 报价与分钟线请求都带 `Referer` |
-| M08 | 腾讯分时 | `HHMM 价格 量` 行解析、按日期补全时间戳、升序 |
-| M08b | 分钟线窗口 | 免费源 `minutes=240` 返回 240 根，不被截成 100 |
-| M09 | 东方财富快讯 | `code !== "1"` 报错；`sortEnd` 作为下一页游标 |
-| M09b | 东财游标 | 字符集受限；不安全游标 fail-closed 零请求 |
-| M10 | 缺字段 | 任一数值缺失时为 `null`，不是 `0` |
-| M11 | 路由 | 报价先新浪后腾讯；`HSI` 报价落新浪、分时落腾讯 |
-| M12 | 回退 | 首选源网络错误 → 落到下一源并回报实际 `source` |
-| M13 | 全部失败 | 缓存保留旧值并标 `stale` |
-| M13b | 失败不抛 | 无缓存时 `kline` / `calendar` / `flash` 上游失败返回 `error` 与降级结果，不 reject |
-| M14 | 额度熔断 | 金十 `quota` 只熔断该能力到北京时间 0 点，其余能力可用 |
-| M14b | 熔断期日历 | 日历熔断存续期内 `reason` 为 `quota` |
-| M14c | 跨北京时间 0 点 | 熔断自动解除、预算归零 |
-| M15 | 预算让位 | 超日预算抛 `budget`，静默回退，不计错误 |
-| M15b | 预算计数 | 发起即计，失败调用同样计入 |
-| M16 | 无凭据 | 不注册金十源；`calendar()` 不发请求并降级；`flash()` 落东方财富 |
-| M17 | TTL | 未过期不发请求；过期才发；并发同键只发一次 |
-| M17b | TTL 与根数 | 盘中只有 30 行时 TTL 内再次调用不发请求 |
-| M17c | 快讯缓存 | 30 分钟 TTL 门；`{more}` 翻页与去重 |
-| M17d | 并发窗口 | 不同 `minutes` 的并发分钟线请求不合并 |
-| M17e | 快讯上限 | 最多 200 条且保持最新在前 |
-| M17f | 快照占位 | 未取过的品种为 `pending` |
-| M17g | 合并表代际 | 旧代在途请求迟到结算时，不删除新代的合并键 |
-| M17h | 缓存上限 | 报价缓存最多 64 个品种、分钟线缓存最多 32 个品种，超出淘汰最久未刷新的条目 |
-| M18 | 主机白名单 | 非白名单主机 `unsupported_host` 且零请求 |
-| M18b | 重定向语义 | 重定向跳不携带凭据类请求头（含 `Proxy-*`）；303 转 GET 丢弃请求体 |
-| M19 | 重定向 | 跳到非白名单主机被拒且零外发；白名单内跳转放行且不超过 2 跳 |
-| M20 | 解析地址 | 私有/回环地址被拒；fake-ip `198.18.x` 按既有规则放行 |
-| M21 | 响应上限 | 超限响应被断开并报 `too_large` |
-| M22 | 凭据 | Token 不出现在错误、`sourcesInfo`，`snapshot()`，日志中 |
-| M22b | Token 清洗 | 上游错误消息回显 Token 时对外一律替换为 `sk-…` |
-| M22c | 两层清洗 | 裸客户端与源适配器各自独立清洗 |
-| M22d | 解析错误清洗 | initialize 返回畸形 JSON（错误消息带响应体片段）且回显 Token 时，裸客户端的错误消息已清洗 |
-| M23 | Mock | `ok` / `quota` / `badkey` 行为确定且零联网；`down` 见 M25c |
-| M24 | 生命周期 | `stop()` 后在途请求中止、无残留句柄，测试进程不挂起 |
-| M25 | 命令行 | `--smoke --mock` 离线退出码 0；输出不含 Token |
-| M25b | 命令行标注 | `--smoke --mock` 首行标明是 mock 数据 |
-| M25c | 退出码 | 全部失败时 `--smoke` 退出码 2 |
-| M26 | 换 Key | `setApiKey` 中止在途（旧请求以 `cancelled` 结束）、关闭旧管理器，快照仍是 `pending`；新代正常写回 |
-| M26b | 换 Key 期间的一轮报价 | 被 `setApiKey` 取消的旧一轮报价如实报失败，取消错误不写进新状态 |
-| M26c | 换 Key 期间的额度结算 | 旧代迟到的额度结算不挂回新状态 |
-| M26d | 换 Key 期间的失败 | 旧代的失败按降级返回，不把新代缓存当自己的旧缓存 |
-| M26e | 换 Key 期间的迟到成功 | 旧代迟到的成功不写进新代缓存（日历 / 分钟线 / 报价 / 快讯）；报价与快讯按 `cancelled` 结束 |
-| M26f | 换 Key 期间的迟到失败 | 旧代的失败不把新代的新鲜报价标成 `stale` |
-
-门禁映射：M01–M26 由 `tests/market-*.test.cjs` 覆盖；变异验证另跑，确认关键守卫被测试真正抓住。
+品种代码表、各源字段序与坑点、金十上游语义移植自 `eacape/zcode-jin10-plugins`（MIT，Copyright (c) 2026
+yong，参考提交 `c8e2f0bd`）；三态熔断骨架与「缺字段不伪造 0」参照 `ZhuLinsen/daily_stock_analysis`
+（MIT，Copyright (c) 2026 ZhuLinsen，参考提交 `603c6efd`）。两者在本仓按零 npm 依赖重写，声明登记在
+`THIRD_PARTY_NOTICES.md`。代码许可不等于数据权利：各源的数据授权以其准入记录为准。
